@@ -236,7 +236,7 @@ export function createHubServer() {
 
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
-        return json(res, 200, { ok: true, version: "0.1.0", liveSessions: registry.list().length, idleMs: IDLE_MS });
+        return json(res, 200, { ok: true, version: "0.2.0", liveSessions: registry.list().length, idleMs: IDLE_MS });
       }
 
       // GET /v1/models
