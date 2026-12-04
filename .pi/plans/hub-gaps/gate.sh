@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# gate for pi-hub 服务端缺口批次。退出码：0=PASS 1=FAIL 77=SKIP（诚实跳过，必须打印原因）
+# 用法：
+#   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server
+#   bash .pi/plans/hub-gaps/gate.sh --all
+#   bash .pi/plans/hub-gaps/gate.sh --selftest      # 证明本 gate 会红，不是恒绿
+# 环境：GATE_ROOT=<repo>（默认由脚本位置推出）
+set -uo pipefail
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=${GATE_ROOT:-$(cd "$SELF_DIR/../../.." && pwd)}
+cd "$ROOT" || { echo "[gate] FAIL cannot cd $ROOT"; exit 1; }
+
+fails=0
+skips=0
+pass() { echo "[gate] PASS $*"; }
+fail() { echo "[gate] FAIL $*"; fails=$((fails + 1)); }
+skip() { echo "[gate] SKIP $*"; skips=$((skips + 1)); }
+
+LANE=""
+MODE="run"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lane) LANE=${2:-}; shift 2 ;;
+    --all) LANE=all; shift ;;
+    --selftest) MODE=selftest; shift ;;
+    -h|--help) sed -n '2,9p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "[gate] FAIL unknown arg $1"; exit 1 ;;
+  esac
+done
+
+# ---------- 边界表（越界即 FAIL） ----------
+allow_for() {
+  case "$1" in
+    session)  echo "src/pi-session.mjs test/events-passthrough.mjs" ;;
+    registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
+    server)   echo "src/server.mjs README.md test/smoke.mjs package.json" ;;
+    researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
+    *) echo "" ;;
+  esac
+}
+
+# ---------- A：静态不变量 ----------
+check_syntax() {
+  local bad=0 f
+  for f in src/*.mjs test/*.mjs bin/*.mjs; do
+    [ -f "$f" ] || continue
+    if ! node --check "$f" >/dev/null 2>&1; then fail "A1 syntax $f"; bad=1; fi
+  done
+  [ $bad -eq 0 ] && pass "A1 node --check 全部通过"
+}
+
+check_no_deps() {
+  if [ -d node_modules ]; then fail "A2 出现 node_modules（本仓必须零第三方依赖）"; return; fi
+  if ! node -e 'const p=require("./package.json");const d=p.dependencies||{};process.exit(Object.keys(d).length?1:0)' 2>/dev/null; then
+    fail "A2 package.json 出现 dependencies"; return
+  fi
+  pass "A2 零第三方依赖"
+}
+
+check_boundary() {
+  local lane=$1
+  git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
+  # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
+  # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
+  local union; union=$(for l in session registry server researcher; do allow_for "$l"; done)
+  local changed out="" owner list=""
+  changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
+  local f a ok
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
+    ok=0; owner="?"
+    for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
+    for l in session registry server researcher; do
+      for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
+    done
+    [ $ok -eq 0 ] && out="$out $f"
+    list="$list\n    $f <- $owner"
+  done <<< "$changed"
+  echo -e "[gate] A3 lane=$lane 改动归属:$list"
+  if [ -n "$out" ]; then fail "A3 白名单并集之外的改动:$out"; else pass "A3 无白名单外改动"; fi
+}
+
+# ---------- S：分层自测 ----------
+run_node_test() {
+  local lane=$1 file=$2
+  [ -f "$file" ] || { fail "S[$lane] 缺少自测文件 $file（不许缺席放行）"; return; }
+  local log; log=$(mktemp)
+  if timeout -k 5 180 node "$file" >"$log" 2>&1; then
+    pass "S[$lane] $file"; tail -5 "$log" | sed 's/^/    /'
+  else
+    local code=$?
+    if grep -qE 'ECONNREFUSED 127\.0\.0\.1:4000|Model not found|429|gateway' "$log"; then
+      skip "S[$lane] $file 因网关不可用（exit=$code），原因见下"
+      tail -5 "$log" | sed 's/^/    /'
+    else
+      fail "S[$lane] $file exit=$code"; tail -25 "$log" | sed 's/^/    /'
+    fi
+  fi
+  rm -f "$log"
+}
+
+check_lane_selftest() {
+  case "$1" in
+    session)  run_node_test session  test/events-passthrough.mjs ;;
+    registry) run_node_test registry test/registry-evict.mjs ;;
+    server)   run_node_test server   test/smoke.mjs ;;
+    researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
+    all)
+      run_node_test session  test/events-passthrough.mjs
+      run_node_test registry test/registry-evict.mjs
+      run_node_test server   test/smoke.mjs
+      ;;
+    *) fail "S 未知 lane '$1'" ;;
+  esac
+}
+
+# ---------- selftest：证明 gate 会红 ----------
+selftest() {
+  local tmp rc bad=0
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' RETURN
+  cp -a src test bin package.json "$tmp"/ 2>/dev/null
+  ( cd "$tmp" && git init -q && git add -A && git -c user.email=g@x -c user.name=g commit -qm base ) >/dev/null 2>&1
+
+  # 1) 语法坏 → A1 必红
+  echo 'const = ;' > "$tmp/src/pi-session.mjs"
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane session >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 语法坏必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 语法坏仍绿"; bad=1; }
+
+  # 2) 越界改动 → A3 必红
+  ( cd "$tmp" && git checkout -q -- . && echo '// x' > src/evil.mjs )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane session >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 越界必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 越界仍绿"; bad=1; }
+
+  # 3) 自测文件不存在 → S 必红（显式删掉，因为 temp 副本会带上仓库里的测试文件）
+  ( cd "$tmp" && rm -f src/evil.mjs test/registry-evict.mjs )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane registry >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 缺自测必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 缺自测仍绿"; bad=1; }
+
+  [ $bad -eq 0 ] && { echo "[gate] SELFTEST: OK"; return 0; }
+  echo "[gate] SELFTEST: FAIL"; return 1
+}
+
+if [ "$MODE" = selftest ]; then selftest; exit $?; fi
+
+[ -n "$LANE" ] || { echo "[gate] FAIL 需要 --lane <name> 或 --all"; exit 1; }
+
+echo "[gate] root=$ROOT lane=$LANE $(date -Is)"
+check_syntax
+check_no_deps
+[ "$LANE" = all ] || check_boundary "$LANE"
+check_lane_selftest "$LANE"
+
+echo "[gate] fails=$fails skips=$skips"
+if [ $fails -gt 0 ]; then exit 1; fi
+if [ $skips -gt 0 ]; then
+  [ "$LANE" = all ] && { echo "[gate] --all 不允许 SKIP，判 FAIL"; exit 1; }
+  exit 77
+fi
+echo "[gate] RESULT: PASS"
+exit 0

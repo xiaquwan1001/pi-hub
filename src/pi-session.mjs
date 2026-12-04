@@ -5,6 +5,10 @@ import { claim, peek, release } from "./session-lock.mjs";
 
 const RING_MAX = 2000;
 const CMD_TIMEOUT_MS = 30000;
+/** message_update 顶层 usage 的最小发送间隔。 */
+export const USAGE_THROTTLE_MS = 500;
+/** entry_appended 的 entry 序列化上限，超过则降级为 {type,id,truncated:true}。 */
+export const ENTRY_APPENDED_MAX_BYTES = 8192;
 
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
@@ -33,6 +37,8 @@ export class LiveSession {
     /** @type {string[]} */
     this.stderrTail = [];
     this.closed = false;
+    /** 上次发出 usage 的时间戳，null 表示本回复内还没发过（节流状态挂在实例上）。 */
+    this.lastUsageAt = null;
     this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, messageCount: 0 };
     this.onClose = null;
   }
@@ -169,91 +175,20 @@ export class LiveSession {
       this.#write({ type: "extension_ui_response", id: rec.id, cancelled: true });
       return;
     }
-    this.#normalize(rec);
-  }
-
-  #normalize(ev) {
-    switch (ev.type) {
-      case "agent_start":
-        this.state.status = "running";
-        this.state.isStreaming = true;
-        return this.emit({ type: "status", status: "running" });
-      case "turn_start":
-        this.state.status = "thinking";
-        return this.emit({ type: "status", status: "thinking" });
-      case "message_start": {
-        const m = ev.message;
-        if (m?.role === "user") {
-          const text = extractText(m);
-          return this.emit({ type: "user_message", text, ts: tsIso(m) });
-        }
-        if (m?.role === "assistant") return this.emit({ type: "assistant_start", ts: tsIso(m) });
-        return;
-      }
-      case "message_update": {
-        const e = ev.assistantMessageEvent;
-        if (!e) return;
-        if (e.type === "text_delta") return this.emit({ type: "text_delta", index: e.contentIndex, delta: e.delta });
-        if (e.type === "thinking_delta") return this.emit({ type: "thinking_delta", index: e.contentIndex, delta: e.delta });
-        if (e.type === "text_end") return this.emit({ type: "text_end", index: e.contentIndex, text: e.content });
-        if (e.type === "thinking_end") return this.emit({ type: "thinking_end", index: e.contentIndex, text: e.content });
-        if (e.type === "toolcall_end" && e.toolCall) {
-          return this.emit({ type: "tool_call", id: e.toolCall.id, name: e.toolCall.name, args: e.toolCall.args });
-        }
-        if (e.type === "error") return this.emit({ type: "error", message: e.error?.message ?? String(e.error ?? e.reason ?? "stream error") });
-        return;
-      }
-      case "message_end": {
-        const m = ev.message;
-        if (!m) return;
-        if (m.role === "assistant") {
-          return this.emit({
-            type: "assistant_message",
-            text: extractText(m),
-            thinking: extractThinking(m),
-            ts: tsIso(m),
-            stopReason: m.stopReason,
-            usage: m.usage ?? null,
-            model: m.model ?? null,
-            provider: m.provider ?? null,
-            durationMs: m.durationMs ?? null,
-          });
-        }
-        return;
-      }
-      case "tool_execution_start":
-        return this.emit({ type: "tool_start", id: ev.toolCallId, name: ev.toolName, args: ev.args });
-      case "tool_execution_end":
-        return this.emit({ type: "tool_end", id: ev.toolCallId, name: ev.toolName, isError: Boolean(ev.isError), durationMs: ev.durationMs, preview: previewText(ev.result) });
-      case "turn_end":
-        return this.emit({ type: "turn_end", usage: ev.message?.usage ?? null });
-      case "agent_end":
-        return this.emit({ type: "agent_end", willRetry: Boolean(ev.willRetry) });
-      case "agent_settled":
-        this.state.status = "idle";
-        this.state.isStreaming = false;
-        return this.emit({ type: "settled", aborted: Boolean(ev.aborted), status: "idle" });
-      case "compaction_start":
-        this.state.isCompacting = true;
-        return this.emit({ type: "status", status: "compacting", reason: ev.reason });
-      case "compaction_end":
-        this.state.isCompacting = false;
-        return this.emit({ type: "compaction_end", aborted: Boolean(ev.aborted), tokensBefore: ev.result?.tokensBefore ?? null });
-      case "auto_retry_start":
-        return this.emit({ type: "retry", attempt: ev.attempt, maxAttempts: ev.maxAttempts, delayMs: ev.delayMs, error: ev.errorMessage });
-      case "auto_retry_end":
-        return this.emit({ type: "retry_end", success: Boolean(ev.success), error: ev.finalError ?? null });
-      case "session_info_changed":
-        this.name = ev.name ?? null;
+    const out = normalizeEvent(rec, { lastUsageAt: this.lastUsageAt, now: Date.now() });
+    if (out.status !== undefined) this.state.status = out.status;
+    if (out.streaming !== undefined) this.state.isStreaming = out.streaming;
+    if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
+    if (out.emit) {
+      // normalizeEvent 是纯函数，改名这类实例副作用只能在这里落地。
+      if (out.emit.type === "session_renamed") {
+        this.name = out.emit.name ?? null;
         this.state.sessionName = this.name;
-        return this.emit({ type: "session_renamed", name: this.name });
-      case "queue_update":
-        return this.emit({ type: "queue", steering: ev.steering ?? [], followUp: ev.followUp ?? [] });
-      case "thinking_level_changed":
-        return this.emit({ type: "thinking_level", level: ev.level });
-      default:
-        return;
+      }
+      this.emit(out.emit);
     }
+    if (out.usageAt != null) this.lastUsageAt = out.usageAt;
+    if (out.usageEmit) this.emit(out.usageEmit);
   }
 
   #write(rec) {
@@ -367,6 +302,169 @@ export class LiveSession {
     this.emit({ type: "closed", reason });
     this.onClose?.(reason);
   }
+}
+
+/**
+ * 把一条 pi RPC 事件规整成 hub 事件 + 状态增量。纯函数：不碰 session 实例，
+ * 所以 usage 节流状态由调用方以参数传入（`ctx.lastUsageAt`），发出决定回传（`usageAt`）。
+ *
+ * @param {any} ev pi RPC 事件记录（`type` 为事件名）
+ * @param {{lastUsageAt?: number|null, now?: number}} [ctx] usage 节流上下文
+ * @returns {{emit: object|null, status?: string, streaming?: boolean, compacting?: boolean,
+ *            usageEmit?: object|null, usageAt?: number|null}}
+ *   `emit` 是主事件（null = 不对外发）；`status`/`streaming`/`compacting` 是状态增量；
+ *   `usageEmit`/`usageAt` 是需要额外发出的 usage 事件与更新后的节流时间戳。
+ */
+export function normalizeEvent(ev, ctx = {}) {
+  if (!ev || typeof ev !== "object") return { emit: null };
+  switch (ev.type) {
+    case "agent_start":
+      return { emit: { type: "status", status: "running" }, status: "running", streaming: true };
+    case "turn_start":
+      return { emit: { type: "status", status: "thinking" }, status: "thinking" };
+    case "message_start": {
+      const m = ev.message;
+      if (m?.role === "user") return { emit: { type: "user_message", text: extractText(m), ts: tsIso(m) } };
+      if (m?.role === "assistant") return { emit: { type: "assistant_start", ts: tsIso(m) } };
+      return { emit: null };
+    }
+    case "message_update":
+      return normalizeMessageUpdate(ev, ctx);
+    case "message_end": {
+      const m = ev.message;
+      if (!m) return { emit: null };
+      if (m.role !== "assistant") return { emit: null };
+      const emit = {
+        type: "assistant_message",
+        text: extractText(m),
+        thinking: extractThinking(m),
+        ts: tsIso(m),
+        stopReason: m.stopReason,
+        usage: m.usage ?? null,
+        model: m.model ?? null,
+        provider: m.provider ?? null,
+        durationMs: m.durationMs ?? null,
+      };
+      // message_end 强制发最后一次 usage，不受节流影响。
+      return { emit, ...usageUpdate(m.usage, ctx, true) };
+    }
+    case "tool_execution_start":
+      return { emit: { type: "tool_start", id: ev.toolCallId, name: ev.toolName, args: ev.args } };
+    case "tool_execution_update":
+      return {
+        emit: { type: "tool_progress", id: ev.toolCallId, name: ev.toolName, args: ev.args, preview: previewText(ev.partialResult) },
+      };
+    case "tool_execution_end":
+      return {
+        emit: {
+          type: "tool_end",
+          id: ev.toolCallId,
+          name: ev.toolName,
+          isError: Boolean(ev.isError),
+          durationMs: ev.durationMs,
+          preview: previewText(ev.result),
+        },
+      };
+    case "turn_end":
+      return { emit: { type: "turn_end", usage: ev.message?.usage ?? null } };
+    case "agent_end":
+      return { emit: { type: "agent_end", willRetry: Boolean(ev.willRetry) } };
+    case "agent_settled":
+      return { emit: { type: "settled", aborted: Boolean(ev.aborted), status: "idle" }, status: "idle", streaming: false };
+    case "compaction_start":
+      return { emit: { type: "status", status: "compacting", reason: ev.reason }, compacting: true };
+    case "compaction_end":
+      return {
+        emit: {
+          type: "compaction_end",
+          aborted: Boolean(ev.aborted),
+          tokensBefore: ev.result?.tokensBefore ?? null,
+          estimatedTokensAfter: ev.result?.estimatedTokensAfter ?? null,
+          firstKeptEntryId: ev.result?.firstKeptEntryId ?? null,
+          willRetry: Boolean(ev.willRetry),
+          errorMessage: ev.errorMessage ?? null,
+        },
+        compacting: false,
+      };
+    case "auto_retry_start":
+      return {
+        emit: { type: "retry", attempt: ev.attempt, maxAttempts: ev.maxAttempts, delayMs: ev.delayMs, error: ev.errorMessage },
+      };
+    case "auto_retry_end":
+      return { emit: { type: "retry_end", success: Boolean(ev.success), error: ev.finalError ?? null } };
+    case "summarization_retry_scheduled":
+      return { emit: summarizeRetry("scheduled", ev) };
+    case "summarization_retry_attempt_start":
+      return { emit: summarizeRetry("attempt_start", ev) };
+    case "summarization_retry_finished":
+      return { emit: summarizeRetry("finished", ev) };
+    case "entry_appended":
+      return { emit: { type: "entry_appended", entry: entryForWire(ev.entry) } };
+    case "extension_error":
+      return {
+        emit: { type: "extension_error", extensionPath: ev.extensionPath ?? null, event: ev.event ?? null, error: ev.error ?? null },
+      };
+    case "session_info_changed":
+      return { emit: { type: "session_renamed", name: ev.name ?? null } };
+    case "queue_update":
+      return { emit: { type: "queue", steering: ev.steering ?? [], followUp: ev.followUp ?? [] } };
+    case "thinking_level_changed":
+      return { emit: { type: "thinking_level", level: ev.level } };
+    default:
+      return { emit: null };
+  }
+}
+
+/** message_update：内容块增量 + 顶层 usage（500ms 节流，text_end 强制发最后一次）。 */
+function normalizeMessageUpdate(ev, ctx) {
+  const e = ev.assistantMessageEvent;
+  let emit = null;
+  if (e) {
+    if (e.type === "text_delta") emit = { type: "text_delta", index: e.contentIndex, delta: e.delta };
+    else if (e.type === "thinking_delta") emit = { type: "thinking_delta", index: e.contentIndex, delta: e.delta };
+    else if (e.type === "text_end") emit = { type: "text_end", index: e.contentIndex, text: e.content };
+    else if (e.type === "thinking_end") emit = { type: "thinking_end", index: e.contentIndex, text: e.content };
+    else if (e.type === "toolcall_end" && e.toolCall) {
+      emit = { type: "tool_call", id: e.toolCall.id, name: e.toolCall.name, args: e.toolCall.args };
+    } else if (e.type === "error") {
+      emit = { type: "error", message: e.error?.message ?? String(e.error ?? e.reason ?? "stream error") };
+    }
+  }
+  const force = e?.type === "text_end";
+  return { emit, ...usageUpdate(ev.usage, ctx, force) };
+}
+
+/** 节流决定：`force` 或距上次发出已 ≥ USAGE_THROTTLE_MS 才发。 */
+function usageUpdate(usage, { lastUsageAt = null, now = Date.now() } = {}, force = false) {
+  if (!usage) return {};
+  if (!force && lastUsageAt != null && now - lastUsageAt < USAGE_THROTTLE_MS) return {};
+  return { usageEmit: { type: "usage", usage }, usageAt: now };
+}
+
+function summarizeRetry(phase, ev) {
+  return {
+    type: "summarization_retry",
+    phase,
+    attempt: ev.attempt ?? null,
+    maxAttempts: ev.maxAttempts ?? null,
+    delayMs: ev.delayMs ?? null,
+    error: ev.errorMessage ?? null,
+    source: ev.source ?? null,
+    reason: ev.reason ?? null,
+  };
+}
+
+/** entry_appended：序列化超 8 KB 时只保留 {type,id,truncated:true}，避免 SSE 被大 entry 撑爆。 */
+function entryForWire(entry) {
+  if (!entry || typeof entry !== "object") return entry ?? null;
+  let size;
+  try {
+    size = Buffer.byteLength(JSON.stringify(entry), "utf8");
+  } catch {
+    return { type: entry.type ?? null, id: entry.id ?? null, truncated: true };
+  }
+  if (size <= ENTRY_APPENDED_MAX_BYTES) return entry;
+  return { type: entry.type ?? null, id: entry.id ?? null, truncated: true };
 }
 
 function extractText(m) {

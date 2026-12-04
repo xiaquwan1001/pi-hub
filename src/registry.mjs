@@ -1,4 +1,4 @@
-import { MAX_LIVE } from "./config.mjs";
+import { MAX_LIVE, EVICT_IDLE_MS } from "./config.mjs";
 import { LiveSession } from "./pi-session.mjs";
 
 export class HttpError extends Error {
@@ -10,10 +10,53 @@ export class HttpError extends Error {
 }
 
 export class Registry {
-  constructor({ log }) {
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any}} [deps] */
+  constructor({ log = () => {}, createSession = (opts) => new LiveSession(opts) } = {}) {
     this.log = log;
+    this.createSession = createSession;
     /** @type {Map<string, LiveSession>} */
     this.live = new Map();
+  }
+
+  /** 空闲即可淘汰：不在跑、不在压缩、且已 settled。 */
+  #isEvictableIdle(session) {
+    return session.status === "idle" && !session.isStreaming && !session.isCompacting;
+  }
+
+  /**
+   * 唯一一份阈值逻辑：按 lastActivity 升序返回超过 thresholdMs 未活动的会话。
+   * onlyIdle=true 时只算空闲会话（evictIdle）；false 时全部超时项（reap）。
+   */
+  #expired(thresholdMs, now = Date.now(), { onlyIdle = false } = {}) {
+    const out = [];
+    for (const [id, session] of this.live) {
+      if (now - session.lastActivity < thresholdMs) continue;
+      if (onlyIdle && !this.#isEvictableIdle(session)) continue;
+      out.push({ id, session });
+    }
+    out.sort((a, b) => a.session.lastActivity - b.session.lastActivity);
+    return out;
+  }
+
+  /**
+   * 撞 MAX_LIVE 时的腾位：淘汰最久空闲的一个会话。
+   * @param {number} thresholdMs 空闲多久才算可淘汰
+   * @param {{dryRun?:boolean}} [opts] dryRun 只返回会淘汰的 id，不停不删
+   * @returns {string|null} 被淘汰（或将被淘汰）的 id；无可淘汰项返回 null
+   */
+  evictIdle(thresholdMs, { dryRun = false } = {}) {
+    const [candidate] = this.#expired(thresholdMs, Date.now(), { onlyIdle: true });
+    if (!candidate) return null;
+    if (dryRun) return candidate.id;
+    const idleSec = Math.round((Date.now() - candidate.session.lastActivity) / 1000);
+    this.log("evict", candidate.id, `idle ${idleSec}s`);
+    try {
+      candidate.session.stop("evicted");
+    } catch (err) {
+      this.log("evict error", candidate.id, err.message);
+    }
+    this.live.delete(candidate.id);
+    return candidate.id;
   }
 
   get(id) {
@@ -33,9 +76,19 @@ export class Registry {
     const existing = this.get(opts.id);
     if (existing) return existing;
     if (this.live.size >= MAX_LIVE) {
-      throw new HttpError(429, `too many live sessions (max ${MAX_LIVE}); close one first`, "too_many_live");
+      const evicted = this.evictIdle(EVICT_IDLE_MS);
+      if (evicted) this.log("open", opts.id, `evicted ${evicted}`);
     }
-    const session = new LiveSession({ ...opts, log: this.log });
+    if (this.live.size >= MAX_LIVE) {
+      const evictable = this.#expired(EVICT_IDLE_MS, Date.now(), { onlyIdle: true }).length;
+      const idle = [...this.live.values()].filter((s) => this.#isEvictableIdle(s)).length;
+      throw new HttpError(
+        429,
+        `too many live sessions (max ${MAX_LIVE}); evictable ${evictable}, idle ${idle} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
+        "too_many_live",
+      );
+    }
+    const session = this.createSession({ ...opts, log: this.log });
     session.onClose = () => {
       if (this.live.get(session.id) === session) this.live.delete(session.id);
     };
@@ -55,15 +108,23 @@ export class Registry {
     this.live.set(newId, session);
   }
 
-  /** 空闲回收：长时间无活动的会话子进程退出，历史留在会话文件里。 */
+  /** 空闲回收：长时间无活动的会话子进程退出，历史留在会话文件里。返回淘汰数量。 */
   reap(idleMs) {
-    const now = Date.now();
-    for (const [id, session] of [...this.live]) {
-      if (now - session.lastActivity <= idleMs) continue;
-      this.log("reap", id, `idle ${Math.round((now - session.lastActivity) / 1000)}s`);
-      session.stop("idle");
-      this.live.delete(id);
+    let reaped = 0;
+    for (;;) {
+      const [candidate] = this.#expired(idleMs, Date.now(), { onlyIdle: false });
+      if (!candidate) break;
+      const idleSec = Math.round((Date.now() - candidate.session.lastActivity) / 1000);
+      this.log("reap", candidate.id, `idle ${idleSec}s`);
+      try {
+        candidate.session.stop("idle");
+      } catch (err) {
+        this.log("reap error", candidate.id, err.message);
+      }
+      this.live.delete(candidate.id);
+      reaped++;
     }
+    return reaped;
   }
 
   closeAll() {

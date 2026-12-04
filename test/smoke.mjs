@@ -106,6 +106,40 @@ try {
   const history = await api("GET", `/v1/sessions/${id}/history?limit=5`);
   check("history readable", (history.messages ?? []).length > 0, `source=${history.source} messages=${(history.messages ?? []).length}`);
 
+  const commands = await api("GET", "/v1/commands");
+  check("commands listed", (commands.commands ?? []).length > 0 && commands.commands.every((c) => typeof c.source === "string"), `count=${(commands.commands ?? []).length}`);
+
+  const entries = await api("GET", `/v1/sessions/${id}/entries?limit=5`);
+  const entriesAfter = entries.nextSince
+    ? await api("GET", `/v1/sessions/${id}/entries?since=${encodeURIComponent(entries.nextSince)}`)
+    : { entries: [], nextSince: null };
+  check(
+    "entries cursor",
+    Boolean(entries.leafId) && entries.nextSince === entries.leafId && entriesAfter.nextSince === entries.leafId && entriesAfter.entries.length === 0,
+    `leafId=${entries.leafId} entries=${(entries.entries ?? []).length} replay=${entriesAfter.entries.length}`,
+  );
+
+  const stats = await api("GET", `/v1/sessions/${id}/stats`);
+  check("stats readable", Boolean(stats.stats?.contextUsage) || Boolean(stats.stats?.tokens), `tokens=${stats.stats?.tokens?.total ?? "null"}`);
+
+  const cleared = await api("POST", `/v1/sessions/${id}/queue/clear`);
+  check("queue cleared", Array.isArray(cleared.steering) && Array.isArray(cleared.followUp), `steering=${cleared.steering.length} followUp=${cleared.followUp.length}`);
+
+  const retryAbort = await api("POST", `/v1/sessions/${id}/retry/abort`);
+  check("retry aborted", retryAbort.ok === true);
+
+  const ignoredPath = path.join(os.tmpdir(), `pi-hub-smoke-ignored-${process.pid}.html`);
+  const exported = await api("POST", `/v1/sessions/${id}/export`, { outputPath: ignoredPath });
+  const exportMode = exported.path ? fs.statSync(exported.path).mode & 0o777 : 0;
+  check(
+    "export written",
+    Boolean(exported.path) && fs.existsSync(exported.path) && exportMode === 0o600 && !fs.existsSync(ignoredPath),
+    `path=${exported.path} size=${exported.size} mode=${exportMode.toString(8)}`,
+  );
+
+  const one = await api("GET", "/v1/sessions?limit=1");
+  check("sessions limit=1", (one.sessions ?? []).length === 1, `count=${(one.sessions ?? []).length}`);
+
   log(`event types: ${[...new Set(events.map((e) => e.type))].join(",")}`);
   log(`session id (kept for inspection): ${id}`);
   await api("DELETE", `/v1/sessions/${id}`); // 只停进程，保留会话文件

@@ -92,6 +92,21 @@ function normalizeMessages(messages, limit = 0) {
   return limit > 0 ? out.slice(-limit) : out;
 }
 
+let commandsCache = { at: 0, value: null };
+/** 可发现的斜杠命令（扩展 / prompt 模板 / skill），缓存 5 分钟。 */
+async function listCommands() {
+  if (Date.now() - commandsCache.at < 5 * 60 * 1000 && commandsCache.value) return commandsCache.value;
+  const data = await rpcOnce("get_commands", {}, { timeoutMs: 30000 });
+  const commands = (data?.commands ?? []).map((c) => ({
+    name: c.name,
+    description: c.description ?? null,
+    source: c.source ?? null,
+    sourceInfo: c.sourceInfo ?? null,
+  }));
+  commandsCache = { at: Date.now(), value: commands };
+  return commands;
+}
+
 let thinkingCache = { at: 0, value: null };
 /** 默认（未开会话）时 pi 支持的推理强度，缓存 5 分钟。 */
 async function defaultThinking() {
@@ -109,9 +124,20 @@ async function defaultThinking() {
   return value;
 }
 
-function mergedSessions(registry) {
+const MAX_SESSIONS_LIMIT = 1000;
+
+/**
+ * 会话库 + 存活状态合并。
+ * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
+ * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
+ */
+function mergedSessions(registry, { limit, before } = {}) {
+  const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
+  const cutoff = before ? Date.parse(before) : null;
+  if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
-  const rows = listSessions({ limit: 200 }).map((entry) => {
+  const diskRows = listSessions({ limit: cutoff === null ? cap : MAX_SESSIONS_LIMIT });
+  const rows = diskRows.map((entry) => {
     const session = live.get(entry.id);
     return {
       id: entry.id,
@@ -130,7 +156,9 @@ function mergedSessions(registry) {
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: session.model, updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
   }
-  return rows;
+  // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
+  const kept = cutoff === null ? rows : rows.filter((r) => Date.parse(r.updatedAt) < cutoff);
+  return limit === undefined ? kept : kept.slice(0, cap);
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -194,9 +222,14 @@ export function createHubServer() {
         return json(res, 200, { models });
       }
 
-      // GET /v1/sessions
+      // GET /v1/sessions?limit=&before=
       if (method === "GET" && url.pathname === "/v1/sessions") {
-        return json(res, 200, { sessions: mergedSessions(registry) });
+        const limitParam = url.searchParams.get("limit");
+        const limit = limitParam === null ? undefined : Number(limitParam);
+        if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
+          throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
+        }
+        return json(res, 200, { sessions: mergedSessions(registry, { limit, before: url.searchParams.get("before") }) });
       }
 
       // POST /v1/sessions
@@ -239,6 +272,82 @@ export function createHubServer() {
           const entry = findSession(sessionId);
           if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
           return json(res, 200, { source: "file", messages: readHistory(entry.file, { limit }) });
+        }
+
+        // GET /v1/sessions/:id/stats
+        if (method === "GET" && leaf === "stats") {
+          const session = await requireLive(registry, sessionId);
+          const data = await session.command("get_session_stats");
+          return json(res, 200, {
+            stats: {
+              userMessages: data?.userMessages ?? 0,
+              assistantMessages: data?.assistantMessages ?? 0,
+              toolCalls: data?.toolCalls ?? 0,
+              toolResults: data?.toolResults ?? 0,
+              totalMessages: data?.totalMessages ?? 0,
+              tokens: data?.tokens ?? null,
+              cost: data?.cost ?? 0,
+              contextUsage: data?.contextUsage ?? null,
+            },
+          });
+        }
+
+        // GET /v1/sessions/:id/entries?since=&limit=
+        if (method === "GET" && leaf === "entries") {
+          const since = url.searchParams.get("since") || null;
+          const limit = Number(url.searchParams.get("limit") ?? 0);
+          const session = await requireLive(registry, sessionId);
+          // pi 在 since 不匹配任何 entry id 时回 success:false（command() 只在这个分支带 .command）
+          const data = since
+            ? await session.command("get_entries", { since }).catch((err) => {
+                if (err.command === "get_entries") throw new HttpError(409, err.message, "stale_cursor");
+                throw new HttpError(500, err.message);
+              })
+            : await session.command("get_entries");
+          const entries = Array.isArray(data?.entries) ? data.entries : [];
+          const leafId = data?.leafId ?? null;
+          return json(res, 200, {
+            entries: Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries,
+            leafId,
+            nextSince: leafId ?? since,
+          });
+        }
+
+        // POST /v1/sessions/:id/queue/clear
+        if (method === "POST" && leaf === "queue" && parts[4] === "clear") {
+          const session = await requireLive(registry, sessionId);
+          const data = await session.command("clear_queue");
+          return json(res, 200, { steering: data?.steering ?? [], followUp: data?.followUp ?? [] });
+        }
+
+        // POST /v1/sessions/:id/retry/abort
+        if (method === "POST" && leaf === "retry" && parts[4] === "abort") {
+          const session = await requireLive(registry, sessionId);
+          await session.command("abort_retry");
+          return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/export  (忽略客户端 outputPath，只写 UPLOAD_DIR/exports)
+        if (method === "POST" && leaf === "export") {
+          const session = await requireLive(registry, sessionId);
+          const dir = path.resolve(UPLOAD_DIR, "exports");
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+          fs.chmodSync(dir, 0o700);
+          const file = path.join(dir, `${path.basename(sessionId)}-${Date.now()}.html`);
+          const data = await session.command("export_html", { outputPath: file }).catch((err) => {
+            // pi 对空会话回 success:false "Nothing to export yet"（无 data），别当 500
+            if (err.command === "export_html" && /nothing to export/i.test(err.message)) {
+              throw new HttpError(409, err.message, "nothing_to_export");
+            }
+            throw err;
+          });
+          const exported = path.resolve(data?.path ?? file);
+          if (path.dirname(exported) !== dir) throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
+          // pi 按默认 umask 落盘（0644），统一收紧到 0600
+          fs.chmodSync(exported, 0o600);
+          const stat = fs.statSync(exported);
+          log("export", exported, stat.size);
+          return json(res, 200, { path: exported, size: stat.size });
         }
 
         // GET /v1/sessions/:id/events (SSE)
@@ -405,6 +514,14 @@ export function createHubServer() {
           await session.command("compact", {});
           return json(res, 200, { ok: true });
         }
+      }
+
+      // GET /v1/commands  (扩展命令 / prompt 模板 / skill；缓存 5 min)
+      if (method === "GET" && url.pathname === "/v1/commands") {
+        const commands = await listCommands().catch((err) => {
+          throw new HttpError(503, `cannot list commands: ${err.message}`);
+        });
+        return json(res, 200, { commands });
       }
 
       // POST /v1/upload?name=foo.pdf  (原始二进制；落盘到 UPLOAD_DIR，返回可被 agent 读取的绝对路径)

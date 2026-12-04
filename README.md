@@ -49,7 +49,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 |---|---|---|
 | GET | `/v1/health` | `{ok, version, liveSessions, idleMs}` |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
-| GET | `/v1/sessions` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}` |
+| GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于） |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
@@ -63,12 +63,25 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | POST | `/v1/sessions/:id/name` | `{name}` |
 | POST | `/v1/sessions/:id/compact` | 触发压缩 |
 | GET | `/v1/sessions/:id/state` | 存活快照 `{state}` |
+| GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`（`get_session_stats`） |
+| GET | `/v1/sessions/:id/entries?since=&limit=N` | 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`；`since` 传上次的 `nextSince`，`limit>0` 取尾部 N 条；游标失效 → `409 {code:"stale_cursor"}` |
+| GET | `/v1/commands` | `{commands:[{name,description,source,sourceInfo}]}`：扩展命令 / prompt 模板 / skill（缓存 5 min） |
+| POST | `/v1/sessions/:id/queue/clear` | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
+| POST | `/v1/sessions/:id/retry/abort` | 中止正在等待的自动重试 → `{ok:true}` |
+| POST | `/v1/sessions/:id/export` | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
 | GET | `/v1/sessions/:id/thinking` | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
 | GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
 | POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
+
+### 统计 / 原始条目会自动拉起会话
+
+`GET /v1/sessions/:id/stats` 与 `GET /v1/sessions/:id/entries` 走 `get_session_stats` / `get_entries`
+这两个 **live** 会话才有的 RPC：会话不在内存时服务端会 spawn 一个 `pi --mode rpc --session-id <id>`
+子进程（与 `/history` 的非 live 分支只读会话文件不同），用完继续按 `PI_HUB_IDLE_MS` 空闲回收。
+仍在写会话文件的桌面客户端会触发 `409 session_locked`。
 
 ### 历史里的用量
 
@@ -138,4 +151,5 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
 - 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。
+- `/v1/sessions/:id/export` 只写 `PI_HUB_UPLOAD_DIR/exports`（目录 0700、文件 0600），不接受客户端给的路径，避免越权写盘。
 - `GET /v1/sessions` 的 live 会话若还没写进会话文件，不能再调 `snapshot()`（registry.list 返回的已是快照）—— 2026-12-05 修。
