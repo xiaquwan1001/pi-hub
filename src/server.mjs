@@ -1,13 +1,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, HOST, IDLE_MS, PORT, SESSIONS_DIR, ensureToken, readToken } from "./config.mjs";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { AUTH_DISABLED, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 
-const MAX_BODY = 2 * 1024 * 1024;
+const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
+const MAX_UPLOAD = 32 * 1024 * 1024;
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
@@ -32,6 +33,17 @@ function authorized(req, token) {
   const expected = Buffer.from(token ?? "");
   if (given.length !== expected.length) return false;
   return timingSafeEqual(given, expected);
+}
+
+async function readRawBody(req, max = MAX_UPLOAD) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > max) throw new HttpError(413, "body too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 async function readJsonBody(req) {
@@ -87,7 +99,8 @@ function mergedSessions(registry) {
   });
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
-    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: session.model, updatedAt: session.snapshot().lastActivity, createdAt: session.snapshot().startedAt, live: true, status: session.status });
+    // registry.list() 返回的已经是快照，不要再调 .snapshot()
+    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: session.model, updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
   }
   return rows;
 }
@@ -211,10 +224,12 @@ export function createHubServer() {
         // POST /v1/sessions/:id/prompt
         if (method === "POST" && leaf === "prompt") {
           const body = await readJsonBody(req);
-          if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+          const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text && !images.length) throw new HttpError(400, "text or images is required");
           const session = await requireLive(registry, sessionId);
-          const payload = { message: body.text };
-          if (Array.isArray(body.images) && body.images.length) payload.images = body.images;
+          const payload = { message: text || "请看这些图片。" };
+          if (images.length) payload.images = images;
           if (typeof body.streamingBehavior === "string") payload.streamingBehavior = body.streamingBehavior;
           const data = await session.command("prompt", payload).catch((err) => {
             throw new HttpError(409, err.message, "prompt_rejected");
@@ -291,6 +306,19 @@ export function createHubServer() {
           await session.command("compact", {});
           return json(res, 200, { ok: true });
         }
+      }
+
+      // POST /v1/upload?name=foo.pdf  (原始二进制；落盘到 UPLOAD_DIR，返回可被 agent 读取的绝对路径)
+      if (method === "POST" && url.pathname === "/v1/upload") {
+        const rawName = url.searchParams.get("name") || "attachment";
+        const safe = path.basename(rawName).replace(/[^\w.\- ()\u4e00-\u9fa5]/g, "_").slice(-120) || "attachment";
+        const buf = await readRawBody(req);
+        if (!buf.length) throw new HttpError(400, "empty body");
+        fs.mkdirSync(UPLOAD_DIR, { recursive: true, mode: 0o700 });
+        const file = path.join(UPLOAD_DIR, `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}-${safe}`);
+        fs.writeFileSync(file, buf, { mode: 0o600 });
+        log("upload", file, buf.length);
+        return json(res, 201, { path: file, name: safe, size: buf.length });
       }
 
       // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)

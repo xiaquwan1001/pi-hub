@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto";
 export const HOME = os.homedir();
 export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".config", "pi-hub");
 export const LOCK_DIR = path.join(CONFIG_DIR, "locks");
+export const UPLOAD_DIR =
+  process.env.PI_HUB_UPLOAD_DIR || path.join(HOME, ".cache", "pi-hub", "uploads");
 export const SESSIONS_DIR =
   process.env.PI_CODING_AGENT_SESSION_DIR || path.join(HOME, ".pi", "agent", "sessions");
 

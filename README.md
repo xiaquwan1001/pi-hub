@@ -28,6 +28,7 @@ curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | he
 | `PI_HUB_PORT` / `--port` | `6768` | 监听端口 |
 | `PI_HUB_HOST` / `--host` | `0.0.0.0` | 监听地址 |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
+| `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
 | `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
@@ -53,7 +54,8 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
-| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}` |
+| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text |
+| POST | `/v1/upload?name=foo.pdf` | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
 | POST | `/v1/sessions/:id/steer` | `{text}` 流中插话 |
 | POST | `/v1/sessions/:id/abort` | 停止当前 run |
 | POST | `/v1/sessions/:id/model` | `{provider, modelId}` |
@@ -124,4 +126,5 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - 无 TLS：和 daemon 一样是明文 HTTP。局域网/校园网直接用；出门走 Tailscale，别裸奔公网。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
-- 无附件上传：`prompt` 的 `images` 走 base64（小图可用），大文件后续再做。
+- 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。
+- `GET /v1/sessions` 的 live 会话若还没写进会话文件，不能再调 `snapshot()`（registry.list 返回的已是快照）—— 2026-12-05 修。
