@@ -5,7 +5,7 @@
 ## 目标与验收
 
 - 目标一句话：把对照 pi RPC 得出的 6 项 P0 缺口补到 `pi-hub` 服务端，保持「零第三方依赖、一个会话一个 `pi --mode rpc` 子进程」不破。
-- 基线（L0 实测 2026-12-04 20:50）：`node test/smoke.mjs` → `SMOKE: OK`，13 项 PASS。
+- 基线（L0 实测 2026-12-04 20:50）：`node test/smoke.mjs` → `SMOKE: OK`，12 项 PASS（`git show b5366eb:test/smoke.mjs | grep -c '  check('` = 12）。
 - 全局 gate：`.pi/plans/hub-gaps/gate.sh`（0=PASS，1=FAIL，77=SKIP；非 0 一律未验收）
 - 不改动声明（本批不碰）：
   - `src/session-lock.mjs`、`src/sessions-index.mjs`、`src/rpc-once.mjs`、`bin/pi-hub.mjs`、`systemd/`
@@ -91,5 +91,10 @@
 | 21:00 | R-reuse | 采纳「继续自建」结论，借鉴 ⑤ 的 8 条设计进 TODO | 本地锚点实核通过（`internal/workers/manager.go:98 DefaultIdleTTL`、`internal/rpc/stream.go:21`）；5 个仓库 URL 实测 HTTP 200 |
 | 21:05 | L0 | 修 `export` 空会话映射 + 重写 A3 为并集判定，`--all` 与 `--selftest` 双绿 | 两条 gate 退出码 0 |
 | 21:20 | R-verify | **REJECT**：session ACCEPT；registry 读 `session.status`（真实在 `this.state`）⇒ 生产 evict 恒空操作；smoke stats 断言 `a||b` 空断言；`?before=` 绕过默认 200（实测 1001 行） | 复核者 pull request 级证据：`pi-session.mjs:42` vs `registry.mjs:23`、变异 a 仍绿、实测行数 |
-| 21:30 | L0 | 三处全修：`#isEvictableIdle` 走 `state ?? session`；smoke stats 改严格字段断言；`mergedSessions` 一律 `slice(0,cap)`；测试 stub 改嵌套 `state` 形状 + 新增真实 `LiveSession` 回归用例；smoke 增 `before-only capped` 检查 | L0 自跑 3 个变异全红：扁平 status / `contextUsageX` / before 无截断 → exit 1；`gate --all` exit 0（smoke 20→21 项） |
+| 21:30 | L0 | 三处全修：`#isEvictableIdle` 走 `state ?? session`；smoke stats 改严格字段断言；`mergedSessions` 一律 `slice(0,cap)`；测试 stub 改嵌套 `state` 形状 + 新增真实 `LiveSession` 回归用例；smoke 增 `before-only capped` 检查 | L0 自跑 3 个变异全红：扁平 status / `contextUsageX` / before 无截断 → exit 1；`gate --all` exit 0（smoke check 数 19→20，全文件 20 项） |
 
+## 复核遗留 P2（不阻塞，已登记未修）
+
+- `test/smoke.mjs` `sessions listed from disk`：仅 `Array.isArray`，返回 0 行也绿。
+- `test/smoke.mjs` `queue cleared`：仅校验两个数组存在，未证明「真的清空」（smoke 里没有排队消息可清，证据力上限就在这）。
+- `test/smoke.mjs` `before-only capped`：`1..200` 皆过；已把上限钉到 `min(200, 总数)`，但未钉「取的是最前 200 条」。

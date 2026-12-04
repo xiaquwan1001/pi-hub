@@ -152,9 +152,16 @@ try {
   check("sessions limit=1", (one.sessions ?? []).length === 1, `count=${(one.sessions ?? []).length}`);
 
   // 回归：`?before=` 单独用不许绕过默认 200（reviewer 曾实测回 1001 行）
+  // 钉死期望值 = min(200, 总数)，不用 `<=200` 这种弱断言
+  const all = await api("GET", "/v1/sessions?limit=1000");
+  const total = (all.sessions ?? []).length;
   const beforeOnly = await api("GET", `/v1/sessions?before=${encodeURIComponent(new Date(Date.now() + 60000).toISOString())}`);
   const beforeCount = (beforeOnly.sessions ?? []).length;
-  check("sessions before-only capped", beforeCount > 0 && beforeCount <= 200, `count=${beforeCount} (cap=200)`);
+  check(
+    "sessions before-only capped",
+    beforeCount === Math.min(200, total),
+    `count=${beforeCount} expected=${Math.min(200, total)} (total=${total}, cap=200)`,
+  );
 
   log(`event types: ${[...new Set(events.map((e) => e.type))].join(",")}`);
   log(`session id (kept for inspection): ${id}`);
