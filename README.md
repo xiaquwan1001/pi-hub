@@ -73,6 +73,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`（`get_session_stats`） |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`；`since` 传上次的 `nextSince`，`limit>0` 取尾部 N 条；游标失效 → `409 {code:"stale_cursor"}` |
 | GET | `/v1/commands` | `{commands:[{name,description,source,sourceInfo}]}`：扩展命令 / prompt 模板 / skill（缓存 5 min） |
+| GET | `/v1/extensions` | `{extensions:[{path,ok,error?}],extras:[...],source}`：本实例真正加载的扩展（`--no-extensions -e <path>`，真源 `pi-args.extensionPaths()`；`ok` = 路径存在）+ 除扩展外的启动参数 |
 | POST | `/v1/sessions/:id/queue/clear` | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
 | POST | `/v1/sessions/:id/retry/abort` | 中止正在等待的自动重试 → `{ok:true}` |
 | POST | `/v1/sessions/:id/export` | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |

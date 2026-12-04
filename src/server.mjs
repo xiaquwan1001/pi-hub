@@ -6,6 +6,7 @@ import { AUTH_DISABLED, HEARTBEAT_MS, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
+import { extensionPaths, piArgs } from "./pi-args.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -143,6 +144,50 @@ async function defaultThinking() {
 }
 
 const MAX_SESSIONS_LIMIT = 1000;
+/**
+ * 会话快照里的 `model` 是完整对象（id/name/provider/baseUrl…），
+ * 但列表接口对外约定是字符串别名（客户端直接拿它做筛选/展示）。
+ * 不转换时客户端 `JSONObject.optString("model")` 会拿到整段 JSON，
+ * 底栏模型 chip 就变成「…/127.0.0.1」（实测）。
+ */
+function modelAlias(model) {
+  if (!model) return null;
+  if (typeof model === "string") return model;
+  if (model.provider && model.id) return `${model.provider}/${model.id}`;
+  return model.id ?? null;
+}
+/** pi 的会话 id 是 UUID（大小写不论）；用来把「文件名被误当 id」的 artifact 行筛掉。 */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `GET /v1/extensions` 的正文：当前进程拉 pi 时真正会加载的扩展。
+ * hub 用 `--no-extensions -e <path>` 起 pi，生效列表就是 extensionPaths() 的结果；
+ * 每个路径做一次存在性探测（缺失=加载必然失败）。extras 是除扩展之外的启动参数。
+ */
+function describeExtensions() {
+  const extensions = extensionPaths().map((p) => {
+    try {
+      if (!fs.statSync(p).isFile()) return { path: p, ok: false, error: "not a file" };
+      return { path: p, ok: true };
+    } catch (err) {
+      return { path: p, ok: false, error: err.code === "ENOENT" ? "not found" : err.message };
+    }
+  });
+  const args = piArgs({});
+  const extras = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-e") {
+      i++;
+      continue;
+    }
+    extras.push(args[i]);
+  }
+  return {
+    extensions,
+    extras,
+    source: process.env.PI_HUB_EXTENSIONS === undefined ? "default" : "env",
+  };
+}
 
 /**
  * 会话库 + 存活状态合并。
@@ -162,7 +207,7 @@ function mergedSessions(registry, { limit, before } = {}) {
       name: session?.name ?? entry.name,
       preview: entry.preview,
       cwd: entry.cwd,
-      model: session?.model ?? entry.model,
+      model: modelAlias(session?.model ?? entry.model),
       updatedAt: entry.updatedAt,
       createdAt: entry.createdAt,
       live: Boolean(session),
@@ -172,12 +217,29 @@ function mergedSessions(registry, { limit, before } = {}) {
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
-    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: session.model, updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
+    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
   }
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
   const kept = cutoff === null ? rows : rows.filter((r) => Date.parse(r.updatedAt) < cutoff);
+  // 去重：同一个会话文件可能在多个项目目录里各有一份（扫出来 id 相同）；
+  // 子代理 artifact（*_worker_transcript.jsonl）会被文件名解析成 id "transcript" 这种非会话行。
+  // 不去重的话客户端 LazyColumn 直接崩（Key was already used），且 findSession 会拿到错的会话。
+  const seen = new Map();
+  const unique = [];
+  for (const r of kept) {
+    if (!UUID_RE.test(r.id) && !r.cwd && !r.createdAt && !r.name && !r.preview) continue;
+    const prev = seen.get(r.id);
+    if (!prev) {
+      seen.set(r.id, r);
+      unique.push(r);
+      continue;
+    }
+    // 同一 id 多行：字段级合并（空值被非空覆盖），排序位保留先到（更新）那行。
+    // 真例：同一会话文件在两个项目目录各一份，其中一份是空文件——只丢掉它会让会话变成幽灵行。
+    for (const k of ["name", "preview", "cwd", "model", "createdAt"]) if (!prev[k] && r[k]) prev[k] = r[k];
+  }
   // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
-  return kept.slice(0, cap);
+  return unique.slice(0, cap);
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -245,6 +307,11 @@ export function createHubServer() {
           throw new HttpError(503, `cannot list models: ${err.message}`);
         });
         return json(res, 200, { models });
+      }
+
+      // GET /v1/extensions  (当前实例实际加载的扩展 + 除扩展外的启动参数)
+      if (method === "GET" && url.pathname === "/v1/extensions") {
+        return json(res, 200, describeExtensions());
       }
 
       // GET /v1/sessions?limit=&before=

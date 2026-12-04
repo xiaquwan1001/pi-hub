@@ -44,6 +44,21 @@ try {
   const list = await api("GET", "/v1/sessions");
   check("sessions listed from disk", Array.isArray(list.sessions), `count=${list.sessions.length}`);
 
+  // id 唯一性是客户端的硬需求：重复 id 在 LazyColumn 里 = Key already used 直接崩
+  // （真坑：同一 UUID 的会话文件在多个项目目录各一份；子代理 artifact `*_worker_transcript.jsonl` 被文件名解析成 id "transcript"）
+  const ids = (list.sessions ?? []).map((s) => s.id);
+  const dupIds = ids.filter((id, i) => ids.indexOf(id) !== i);
+  // 幽灵行：既没有 cwd/createdAt 也没有 name/preview（子代理 artifact 被当成会话时的形状）
+  const ghosts = (list.sessions ?? []).filter((s) => !s.cwd && !s.createdAt && !s.name && !s.preview).map((s) => s.id);
+  // model 必须是字符串别名（provider/id 或磁盘上的 id）；整段 JSON 对象会被客户端当字符串吞下去
+  const badModel = (list.sessions ?? []).filter((s) => s.model !== null && typeof s.model !== "string").map((s) => s.id);
+  check("sessions model is string", badModel.length === 0, `bad=${JSON.stringify(badModel.slice(0, 3))}`);
+  check(
+    "sessions ids unique",
+    dupIds.length === 0 && ghosts.length === 0,
+    `dup=${JSON.stringify(dupIds.slice(0, 3))} ghosts=${JSON.stringify(ghosts.slice(0, 3))}`,
+  );
+
   const created = await api("POST", "/v1/sessions", { cwd: CWD, model: MODEL });
   const id = created.session.id;
   check("session spawned", Boolean(id), `id=${id} pid=${created.session.pid} model=${created.session.model?.id ?? MODEL}`);
@@ -108,6 +123,19 @@ try {
 
   const commands = await api("GET", "/v1/commands");
   check("commands listed", (commands.commands ?? []).length > 0 && commands.commands.every((c) => typeof c.source === "string"), `count=${(commands.commands ?? []).length}`);
+
+  // /v1/extensions：形状 + 每条路径的 ok 必须与磁盘真值一致（ok 恒 true 或恒 false 都要红）
+  const exts = await api("GET", "/v1/extensions");
+  const extList = Array.isArray(exts.extensions) ? exts.extensions : [];
+  const extShapeOk = extList.every(
+    (e) => typeof e.path === "string" && e.path.startsWith("/") && typeof e.ok === "boolean" && (e.ok || typeof e.error === "string"),
+  );
+  const extTruthOk = extList.every((e) => e.ok === fs.existsSync(e.path));
+  check(
+    "extensions listed",
+    extShapeOk && extTruthOk && Array.isArray(exts.extras) && exts.extras.includes("--no-extensions"),
+    `count=${extList.length} ok=${extList.filter((e) => e.ok).length} extras=${JSON.stringify(exts.extras)} source=${exts.source}`,
+  );
 
   const entries = await api("GET", `/v1/sessions/${id}/entries?limit=5`);
   const entriesAfter = entries.nextSince
