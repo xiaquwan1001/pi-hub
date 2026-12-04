@@ -1,0 +1,325 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { AUTH_DISABLED, HOST, IDLE_MS, PORT, ensureToken, readToken } from "./config.mjs";
+import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
+import { HttpError, Registry } from "./registry.mjs";
+import { listModels, rpcOnce } from "./rpc-once.mjs";
+
+const MAX_BODY = 2 * 1024 * 1024;
+
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+function json(res, status, value) {
+  const body = JSON.stringify(value);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+  });
+  res.end(body);
+}
+
+function authorized(req, token) {
+  if (AUTH_DISABLED) return true;
+  const header = req.headers.authorization ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match) return false;
+  const given = Buffer.from(match[1].trim());
+  const expected = Buffer.from(token ?? "");
+  if (given.length !== expected.length) return false;
+  return timingSafeEqual(given, expected);
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > MAX_BODY) throw new HttpError(413, "body too large");
+    chunks.push(chunk);
+  }
+  if (!total) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "invalid JSON body");
+  }
+}
+
+function mergedSessions(registry) {
+  const live = new Map(registry.list().map((s) => [s.id, s]));
+  const rows = listSessions({ limit: 200 }).map((entry) => {
+    const session = live.get(entry.id);
+    return {
+      id: entry.id,
+      name: session?.name ?? entry.name,
+      preview: entry.preview,
+      cwd: entry.cwd,
+      model: session?.model ?? entry.model,
+      updatedAt: entry.updatedAt,
+      createdAt: entry.createdAt,
+      live: Boolean(session),
+      status: session?.status ?? null,
+    };
+  });
+  for (const [id, session] of live) {
+    if (rows.some((r) => r.id === id)) continue;
+    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: session.model, updatedAt: session.snapshot().lastActivity, createdAt: session.snapshot().startedAt, live: true, status: session.status });
+  }
+  return rows;
+}
+
+async function resolveTarget(registry, sessionId) {
+  const live = registry.get(sessionId);
+  if (live) return { live, entry: findSession(sessionId) };
+  const entry = findSession(sessionId);
+  if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+  return { live: null, entry };
+}
+
+async function requireLive(registry, sessionId) {
+  const live = registry.get(sessionId);
+  if (live) return live;
+  const { entry } = await resolveTarget(registry, sessionId);
+  return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file });
+}
+
+function sse(req, res, session, since) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+  const unsubscribe = session.subscribe(write, since);
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15000);
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
+}
+
+export function createHubServer() {
+  const registry = new Registry({ log });
+  const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
+  const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
+  reaper.unref();
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const parts = url.pathname.split("/").filter(Boolean);
+    try {
+      if (!authorized(req, token)) throw new HttpError(401, "unauthorized", "unauthorized");
+      const method = req.method ?? "GET";
+
+      // GET /v1/health
+      if (method === "GET" && url.pathname === "/v1/health") {
+        return json(res, 200, { ok: true, version: "0.1.0", liveSessions: registry.list().length, idleMs: IDLE_MS });
+      }
+
+      // GET /v1/models
+      if (method === "GET" && url.pathname === "/v1/models") {
+        const models = await listModels().catch((err) => {
+          throw new HttpError(503, `cannot list models: ${err.message}`);
+        });
+        return json(res, 200, { models });
+      }
+
+      // GET /v1/sessions
+      if (method === "GET" && url.pathname === "/v1/sessions") {
+        return json(res, 200, { sessions: mergedSessions(registry) });
+      }
+
+      // POST /v1/sessions
+      if (method === "POST" && url.pathname === "/v1/sessions") {
+        const body = await readJsonBody(req);
+        const cwd = typeof body.cwd === "string" && body.cwd ? path.resolve(body.cwd) : null;
+        if (!cwd) throw new HttpError(400, "cwd is required");
+        if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`);
+        const resumeId = typeof body.id === "string" && body.id ? body.id : null;
+        const entry = resumeId ? findSession(resumeId) : null;
+        const id = resumeId ?? randomUUID();
+        const session = await registry.open({
+          id,
+          cwd: entry?.cwd ?? cwd,
+          name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
+          model: typeof body.model === "string" ? body.model : null,
+          sessionFile: entry?.file ?? null,
+        });
+        return json(res, 201, { session: session.snapshot() });
+      }
+
+      if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {
+        const sessionId = parts[2];
+        const leaf = parts[3];
+
+        // GET /v1/sessions/:id
+        if (method === "GET" && !leaf) {
+          const { live, entry } = await resolveTarget(registry, sessionId);
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live) });
+        }
+
+        // GET /v1/sessions/:id/history
+        if (method === "GET" && leaf === "history") {
+          const limit = Number(url.searchParams.get("limit") ?? 0);
+          const live = registry.get(sessionId);
+          if (live) {
+            const data = await live.command("get_messages");
+            return json(res, 200, { source: "live", messages: data?.messages ?? [] });
+          }
+          const entry = findSession(sessionId);
+          if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+          return json(res, 200, { source: "file", messages: readHistory(entry.file, { limit }) });
+        }
+
+        // GET /v1/sessions/:id/events (SSE)
+        if (method === "GET" && leaf === "events") {
+          const sinceParam = Number(url.searchParams.get("since") ?? req.headers["last-event-id"] ?? 0);
+          const since = Number.isFinite(sinceParam) ? sinceParam : 0;
+          const session = await requireLive(registry, sessionId);
+          return sse(req, res, session, since);
+        }
+
+        // POST /v1/sessions/:id/prompt
+        if (method === "POST" && leaf === "prompt") {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+          const session = await requireLive(registry, sessionId);
+          const payload = { message: body.text };
+          if (Array.isArray(body.images) && body.images.length) payload.images = body.images;
+          if (typeof body.streamingBehavior === "string") payload.streamingBehavior = body.streamingBehavior;
+          const data = await session.command("prompt", payload).catch((err) => {
+            throw new HttpError(409, err.message, "prompt_rejected");
+          });
+          return json(res, 200, { disposition: data?.disposition ?? null });
+        }
+
+        // POST /v1/sessions/:id/steer
+        if (method === "POST" && leaf === "steer") {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+          const session = await requireLive(registry, sessionId);
+          await session.command("steer", { message: body.text });
+          return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/abort
+        if (method === "POST" && leaf === "abort") {
+          const session = await requireLive(registry, sessionId);
+          await session.command("abort", {});
+          return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/model  {provider, modelId}
+        if (method === "POST" && leaf === "model") {
+          const body = await readJsonBody(req);
+          if (typeof body.provider !== "string" || typeof body.modelId !== "string") {
+            throw new HttpError(400, "provider and modelId are required");
+          }
+          const session = await requireLive(registry, sessionId);
+          const data = await session.command("set_model", { provider: body.provider, modelId: body.modelId });
+          return json(res, 200, { model: data?.id ?? body.modelId });
+        }
+
+        // POST /v1/sessions/:id/thinking  {level}
+        if (method === "POST" && leaf === "thinking") {
+          const body = await readJsonBody(req);
+          if (typeof body.level !== "string") throw new HttpError(400, "level is required");
+          const session = await requireLive(registry, sessionId);
+          await session.command("set_thinking_level", { level: body.level });
+          return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/name  {name}
+        if (method === "POST" && leaf === "name") {
+          const body = await readJsonBody(req);
+          if (typeof body.name !== "string") throw new HttpError(400, "name is required");
+          const session = await requireLive(registry, sessionId);
+          await session.command("set_session_name", { name: body.name });
+          return json(res, 200, { name: body.name });
+        }
+
+        // GET /v1/sessions/:id/state
+        if (method === "GET" && leaf === "state") {
+          const session = await requireLive(registry, sessionId);
+          return json(res, 200, { state: session.snapshot() });
+        }
+
+        // DELETE /v1/sessions/:id[?delete=1]
+        if (method === "DELETE" && !leaf) {
+          const live = registry.get(sessionId);
+          if (live) live.stop("deleted");
+          if (url.searchParams.get("delete") === "1") {
+            const entry = findSession(sessionId);
+            if (entry) fs.rmSync(entry.file, { force: true });
+            return json(res, 200, { deleted: true, file: Boolean(entry) });
+          }
+          return json(res, 200, { stopped: Boolean(live) });
+        }
+
+        // POST /v1/sessions/:id/compact
+        if (method === "POST" && leaf === "compact") {
+          const session = await requireLive(registry, sessionId);
+          await session.command("compact", {});
+          return json(res, 200, { ok: true });
+        }
+      }
+
+      // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)
+      if (method === "POST" && url.pathname === "/v1/doctor") {
+        const result = { pi: null, models: null, sessionsDir: null };
+        try {
+          const state = await rpcOnce("get_state", {}, { timeoutMs: 25000 });
+          result.pi = { ok: true, sessionFile: state?.sessionFile ?? null, model: state?.model?.id ?? null };
+        } catch (err) {
+          result.pi = { ok: false, error: err.message };
+        }
+        try {
+          const models = await listModels();
+          result.models = { ok: true, count: models.length };
+        } catch (err) {
+          result.models = { ok: false, error: err.message };
+        }
+        return json(res, 200, result);
+      }
+
+      throw new HttpError(404, `no route: ${method} ${url.pathname}`, "no_route");
+    } catch (err) {
+      const status = err.status ?? err.statusCode ?? 500;
+      if (status >= 500) log("error", req.method, url.pathname, err.stack ?? err.message);
+      if (!res.headersSent) json(res, status, { error: { message: err.message, code: err.code ?? null } });
+      else res.end();
+    }
+  });
+
+  server.on("clientError", (_err, socket) => {
+    try {
+      socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+    } catch {
+      // ignore
+    }
+  });
+
+  return {
+    server,
+    registry,
+    token,
+    listen({ port = PORT, host = HOST } = {}) {
+      return new Promise((resolve) => {
+        server.listen(port, host, () => resolve(server.address()));
+      });
+    },
+    close() {
+      clearInterval(reaper);
+      registry.closeAll();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

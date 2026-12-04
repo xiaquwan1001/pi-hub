@@ -1,0 +1,20 @@
+[Unit]
+Description=pi-hub (minimal HTTP+SSE hub over pi RPC sessions)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/pi-hub
+ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/src/pi-hub/bin/pi-hub.mjs serve
+Restart=on-failure
+RestartSec=3
+Environment=PI_HUB_PORT=6768
+# 只监听局域网/校园网地址时可改成具体 IP
+Environment=PI_HUB_HOST=0.0.0.0
+# 每个 pi 子进程 200-300MB，按机器内存调
+Environment=PI_HUB_MAX_LIVE=3
+Environment=PI_HUB_IDLE_MS=600000
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+{
+  "name": "pi-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal HTTP+SSE hub over pi RPC mode: one writer per session, many readers",
+  "engines": { "node": ">=22.19" },
+  "bin": { "pi-hub": "./bin/pi-hub.mjs" },
+  "scripts": {
+    "start": "node bin/pi-hub.mjs serve",
+    "token": "node bin/pi-hub.mjs token",
+    "doctor": "node bin/pi-hub.mjs doctor",
+    "smoke": "node test/smoke.mjs"
+  }
+}

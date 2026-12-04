@@ -1,0 +1,113 @@
+# pi-hub
+
+pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用 Node 内置模块），一个会话一个 `pi --mode rpc` 子进程。
+
+用途：给手机客户端（Kotlin/Compose）当后端，替代 paseo daemon。手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`），手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
+
+## 快速开始
+
+```bash
+cd ~/src/pi-hub
+node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
+node bin/pi-hub.mjs serve           # 默认 0.0.0.0:6768，token 打到 stdout
+node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
+node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
+```
+
+首次启动会生成 `~/.config/pi-hub/token`（0600）。所有请求带 `authorization: Bearer <token>`。
+
+```bash
+TOKEN=$(node bin/pi-hub.mjs token)
+curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
+```
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PI_HUB_PORT` / `--port` | `6768` | 监听端口 |
+| `PI_HUB_HOST` / `--host` | `0.0.0.0` | 监听地址 |
+| `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
+| `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
+| `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
+| `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
+| `PI_HUB_EXTENSIONS` | 自动探测 `better-custom-provider` | 冒号分隔的 `-e` 路径列表，见下 |
+| `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
+
+## 为什么必须显式加载一个扩展
+
+hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wechat / context-meter / nightly）带进手机会话。但本机的自定义 provider（`custom.ustc-pool`、`custom.nexavlinks-com`）是由扩展 **`better-custom-provider`** 注册的 —— 不加载它，`--model custom.ustc-pool/ustc-dsf` 会直接报 `Model not found`（实测）。
+
+默认自动加载 `~/.pi/agent/npm/node_modules/better-custom-provider/index.ts`；要换用别的，设 `PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`（空串 = 不加载任何扩展）。
+
+## API
+
+所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/health` | `{ok, version, liveSessions, idleMs}` |
+| GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input}]}`（缓存 5 min） |
+| GET | `/v1/sessions` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}` |
+| POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
+| GET | `/v1/sessions/:id` | `{session, index, live}` |
+| GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
+| GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头 |
+| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}` |
+| POST | `/v1/sessions/:id/steer` | `{text}` 流中插话 |
+| POST | `/v1/sessions/:id/abort` | 停止当前 run |
+| POST | `/v1/sessions/:id/model` | `{provider, modelId}` |
+| POST | `/v1/sessions/:id/thinking` | `{level}` |
+| POST | `/v1/sessions/:id/name` | `{name}` |
+| POST | `/v1/sessions/:id/compact` | 触发压缩 |
+| GET | `/v1/sessions/:id/state` | 存活快照 `{state}` |
+| DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删 |
+| POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
+
+### SSE 事件
+
+每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
+
+| `type` | 关键字段 | 说明 |
+|---|---|---|
+| `ready` | `session` | 子进程就绪（`get_state` 已返回） |
+| `user_message` | `text, ts` | 用户输入回显 |
+| `assistant_start` | `ts` | 助手消息开始 |
+| `text_delta` | `index, delta` | **流式正文增量**（追加） |
+| `thinking_delta` | `index, delta` | 思考增量 |
+| `text_end` / `thinking_end` | `index, text` | 该块权威文本（用它替换累计值） |
+| `tool_call` | `id, name, args` | 模型发起工具调用 |
+| `tool_start` / `tool_end` | `id, name, args/isError, durationMs, preview` | 工具执行生命周期 |
+| `assistant_message` | `text, thinking, ts, stopReason` | 一条助手消息的权威全文（覆盖增量） |
+| `turn_end` | `usage` | 一个 assistant turn 结束 |
+| `agent_end` | `willRetry` | 一次底层 run 结束（可能还有重试/压缩） |
+| `settled` | `aborted, status` | **本轮真的结束了**（客户端以此解除"生成中"） |
+| `status` | `status: running\|thinking\|idle\|compacting` | 状态机 |
+| `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
+| `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
+| `session_renamed` | `name` | 重命名 |
+| `queue` | `steering, followUp` | 排队消息 |
+| `error` | `message` | 会话级错误 |
+| `closed` | `reason` | 子进程退出（客户端应重连/重建） |
+
+客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
+
+## 单写者语义
+
+pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
+
+1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
+2. **跨进程**：与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` **共用同一锁命名空间** `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
+   - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
+   - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"`；
+   - 子进程退出/删除/空闲回收时 `release()`。
+   - 判定沿用扩展的口径：只有能证明「另一个活进程」时才判冲突，跨主机 / owner.json 残缺 / boot_id 不符一律 fail-open。
+
+已知边界：spawn 到 `get_state` 之间（几百毫秒）pi 会先写 `model_change`/`thinking_level_change` 元数据，这段窗口内锁尚未落地。
+
+## 限制
+
+- 无 TLS：和 daemon 一样是明文 HTTP。局域网/校园网直接用；出门走 Tailscale，别裸奔公网。
+- 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
+- 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
+- 无附件上传：`prompt` 的 `images` 走 base64（小图可用），大文件后续再做。
