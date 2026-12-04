@@ -53,7 +53,7 @@ export class LiveSession {
   }
 
   #claimLock(sessionFile) {
-    const result = claim(sessionFile);
+    const result = claim(sessionFile, { writerPid: this.child?.pid });
     if (!result.ok) {
       const err = new Error(
         `cannot own session ${this.id}: ${result.reason}${result.owner ? ` (pid ${result.owner.pid})` : ""}`,

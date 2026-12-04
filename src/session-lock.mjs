@@ -48,6 +48,7 @@ function isAlive(pid) {
 
 let cachedIdentity = null;
 
+/** hub 进程自身的身份；锁里记录的 pid 是**实际写者**（pi 子进程），见 claim()。 */
 export function identity() {
   if (!cachedIdentity) {
     cachedIdentity = {
@@ -57,8 +58,6 @@ export function identity() {
       bootId: readBootId(),
       startTicks: readStartTicks(process.pid),
       instanceId: crypto.randomUUID(),
-      acquiredAt: new Date().toISOString(),
-      source: "pi-hub",
     };
   }
   return cachedIdentity;
@@ -86,7 +85,7 @@ function readOwner(dir) {
 
 function classify(owner) {
   const me = identity();
-  if (owner.pid === me.pid && owner.instanceId === me.instanceId) return { kind: "self", reason: "held by this hub process" };
+  if (owner.instanceId === me.instanceId) return { kind: "self", reason: "held by this hub process" };
   if (owner.host !== HOST) return { kind: "unknown", reason: `owner on another host (${owner.host})` };
   if (owner.bootId && owner.bootId === me.bootId && !isAlive(owner.pid)) return { kind: "dead", reason: `pid ${owner.pid} is gone` };
   if (owner.bootId !== me.bootId) return { kind: "dead", reason: "host rebooted since lock was taken" };
@@ -106,15 +105,29 @@ export function peek(sessionFile) {
   return { state: verdict.kind, dir, owner, reason: verdict.reason };
 }
 
-/** 认领锁（mkdir 原子抢占）。返回 {ok, dir, reason}。 */
-export function claim(sessionFile) {
+/**
+ * 认领锁（mkdir 原子抢占）。返回 {ok, dir, reason}。
+ *
+ * `writerPid` 必传实际写盘进程（pi 子进程）的 pid：锁的存活判定必须反映"谁在写"，
+ * 否则 hub 被 SIGKILL 后锁会被判死回收，而孤儿 pi 子进程还在写 —— 正是要防的串台。
+ */
+export function claim(sessionFile, { writerPid } = {}) {
   if (!ENABLED) return { ok: true, dir: null, reason: "disabled" };
   const dir = lockDirFor(sessionFile);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
       fs.mkdirSync(dir, { mode: 0o700 });
-      const owner = { ...identity(), sessionFile, acquiredAt: new Date().toISOString() };
+      const writer = writerPid ?? process.pid;
+      const owner = {
+        ...identity(),
+        pid: writer,
+        startTicks: readStartTicks(writer),
+        hubPid: process.pid,
+        source: "pi-hub",
+        sessionFile,
+        acquiredAt: new Date().toISOString(),
+      };
       fs.writeFileSync(path.join(dir, "owner.json"), `${JSON.stringify(owner, null, 2)}\n`, { mode: 0o600 });
       return { ok: true, dir, reason: "claimed" };
     } catch (error) {
@@ -141,7 +154,7 @@ export function release(dir) {
   if (!dir) return;
   try {
     const owner = readOwner(dir);
-    if (owner && owner.pid === process.pid && owner.instanceId === identity().instanceId) {
+    if (owner && owner.instanceId === identity().instanceId) {
       fs.rmSync(path.join(dir, "owner.json"), { force: true });
       fs.rmdirSync(dir);
     }

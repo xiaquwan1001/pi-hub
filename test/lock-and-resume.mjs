@@ -46,7 +46,13 @@ try {
   const owner = fs.existsSync(`${lockDir}/owner.json`)
     ? JSON.parse(fs.readFileSync(`${lockDir}/owner.json`, "utf8"))
     : null;
-  check("hub claimed cross-process lock", owner?.source === "pi-hub" && owner?.pid === process.pid, `pid=${owner?.pid}`);
+  // 锁里记录的 pid 必须是实际写者（pi 子进程），而不是 hub 自己：
+  // hub 若被 SIGKILL，锁会随写者一起被判死，而不是留下"锁死了但有人在写"的洞。
+  check(
+    "hub claimed lock as the pi child",
+    owner?.source === "pi-hub" && owner?.pid === opened.body.session.pid && owner?.hubPid === process.pid,
+    `writer=${owner?.pid} hub=${owner?.hubPid} child=${opened.body.session.pid}`,
+  );
 
   const hist = await api("GET", `/v1/sessions/${target.id}/history`);
   check(
