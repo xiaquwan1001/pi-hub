@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/src/pi-hub
-ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/src/pi-hub/bin/pi-hub.mjs serve
+WorkingDirectory=%h/src/pi-hub-suite/pi-hub
+ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/src/pi-hub-suite/pi-hub/bin/pi-hub.mjs serve
 Restart=on-failure
 RestartSec=3
 Environment=PI_HUB_PORT=6768
