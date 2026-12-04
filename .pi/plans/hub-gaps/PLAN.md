@@ -90,3 +90,6 @@
 | 20:59 | L1×3 | 三 lane 全部收下，A3 假红由 L0 修 gate 解决 | `gate.sh --all` exit 0；`sha256` 留档；原 17 个事件名 grep 全在 |
 | 21:00 | R-reuse | 采纳「继续自建」结论，借鉴 ⑤ 的 8 条设计进 TODO | 本地锚点实核通过（`internal/workers/manager.go:98 DefaultIdleTTL`、`internal/rpc/stream.go:21`）；5 个仓库 URL 实测 HTTP 200 |
 | 21:05 | L0 | 修 `export` 空会话映射 + 重写 A3 为并集判定，`--all` 与 `--selftest` 双绿 | 两条 gate 退出码 0 |
+| 21:20 | R-verify | **REJECT**：session ACCEPT；registry 读 `session.status`（真实在 `this.state`）⇒ 生产 evict 恒空操作；smoke stats 断言 `a||b` 空断言；`?before=` 绕过默认 200（实测 1001 行） | 复核者 pull request 级证据：`pi-session.mjs:42` vs `registry.mjs:23`、变异 a 仍绿、实测行数 |
+| 21:30 | L0 | 三处全修：`#isEvictableIdle` 走 `state ?? session`；smoke stats 改严格字段断言；`mergedSessions` 一律 `slice(0,cap)`；测试 stub 改嵌套 `state` 形状 + 新增真实 `LiveSession` 回归用例；smoke 增 `before-only capped` 检查 | L0 自跑 3 个变异全红：扁平 status / `contextUsageX` / before 无截断 → exit 1；`gate --all` exit 0（smoke 20→21 项） |
+

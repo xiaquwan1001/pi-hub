@@ -120,7 +120,18 @@ try {
   );
 
   const stats = await api("GET", `/v1/sessions/${id}/stats`);
-  check("stats readable", Boolean(stats.stats?.contextUsage) || Boolean(stats.stats?.tokens), `tokens=${stats.stats?.tokens?.total ?? "null"}`);
+  // 严格断言：字段名改一个字就该红（旧写法 `contextUsage || tokens` 是空断言，变异测试能过=假绿）
+  const cu = stats.stats?.contextUsage;
+  check(
+    "stats readable",
+    Boolean(cu) &&
+      typeof cu.contextWindow === "number" &&
+      typeof cu.tokens === "number" &&
+      typeof cu.percent === "number" &&
+      typeof stats.stats?.tokens?.total === "number" &&
+      typeof stats.stats?.totalMessages === "number",
+    `ctx=${cu?.tokens}/${cu?.contextWindow} pct=${cu?.percent} total=${stats.stats?.tokens?.total}`,
+  );
 
   const cleared = await api("POST", `/v1/sessions/${id}/queue/clear`);
   check("queue cleared", Array.isArray(cleared.steering) && Array.isArray(cleared.followUp), `steering=${cleared.steering.length} followUp=${cleared.followUp.length}`);
@@ -139,6 +150,11 @@ try {
 
   const one = await api("GET", "/v1/sessions?limit=1");
   check("sessions limit=1", (one.sessions ?? []).length === 1, `count=${(one.sessions ?? []).length}`);
+
+  // 回归：`?before=` 单独用不许绕过默认 200（reviewer 曾实测回 1001 行）
+  const beforeOnly = await api("GET", `/v1/sessions?before=${encodeURIComponent(new Date(Date.now() + 60000).toISOString())}`);
+  const beforeCount = (beforeOnly.sessions ?? []).length;
+  check("sessions before-only capped", beforeCount > 0 && beforeCount <= 200, `count=${beforeCount} (cap=200)`);
 
   log(`event types: ${[...new Set(events.map((e) => e.type))].join(",")}`);
   log(`session id (kept for inspection): ${id}`);

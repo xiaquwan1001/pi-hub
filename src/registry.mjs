@@ -18,9 +18,14 @@ export class Registry {
     this.live = new Map();
   }
 
-  /** 空闲即可淘汰：不在跑、不在压缩、且已 settled。 */
+  /**
+   * 空闲即可淘汰：不在跑、不在压缩、且已 settled。
+   * 注意真实 `LiveSession` 把这三项放在 `this.state` 里（`pi-session.mjs:42`），
+   * 没有同名实例属性；这里必须走 `state ?? session`，否则生产路径 evict 恒为空操作。
+   */
   #isEvictableIdle(session) {
-    return session.status === "idle" && !session.isStreaming && !session.isCompacting;
+    const st = session.state ?? session;
+    return st.status === "idle" && !st.isStreaming && !st.isCompacting;
   }
 
   /**

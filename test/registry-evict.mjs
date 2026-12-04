@@ -1,27 +1,29 @@
 import assert from "node:assert/strict";
 import { MAX_LIVE, EVICT_IDLE_MS } from "../src/config.mjs";
 import { HttpError, Registry } from "../src/registry.mjs";
+import { LiveSession } from "../src/pi-session.mjs";
 
 // 纯单测：createSession 用 stub，绝不 spawn pi、不联网。
 const logs = [];
 const log = (...args) => logs.push(args.join(" "));
 
-/** 造一个 LiveSession 形状的 stub。 */
+/**
+ * 造一个与真实 LiveSession **同形状**的 stub：状态放在 `state` 里（不是扁平属性）。
+ * 扁平 stub 曾让生产 bug（registry 读 session.status）在测试里全绿 —— 别再改回扁平。
+ */
 function makeStub(opts) {
   return {
     id: opts.id,
     cwd: opts.cwd,
     name: opts.name ?? null,
-    status: "idle",
-    isStreaming: false,
-    isCompacting: false,
+    state: { status: "idle", isStreaming: false, isCompacting: false },
     lastActivity: Date.now(),
     startedAt: Date.now(),
     closed: false,
     onClose: null,
     stops: [],
     snapshot() {
-      return { id: this.id, cwd: this.cwd, name: this.name, status: this.status };
+      return { id: this.id, cwd: this.cwd, name: this.name, status: this.state.status };
     },
     async start() {},
     stop(reason) {
@@ -101,8 +103,8 @@ async function caseFullAllActive() {
   {
     const { registry, created } = makeRegistry();
     await fill(registry, MAX_LIVE, (s) => {
-      s.isStreaming = true;
-      s.status = "running";
+      s.state.isStreaming = true;
+      s.state.status = "running";
       s.lastActivity = Date.now() - STALE;
     });
     await assert.rejects(
@@ -179,11 +181,39 @@ async function caseVictimStopped() {
   console.log("  ok 被淘汰会话调用过 stop(\"evicted\")；dryRun 只探测");
 }
 
+/**
+ * 回归用例（reviewer 逮到的生产 bug）：真实 LiveSession 的 status/isStreaming/isCompacting
+ * 在 `this.state` 里，registry 若读扁平属性，evict 在生产路径恒为空操作而测试仍全绿。
+ * 这里用真类构造（不 start，故不 spawn），只走 dryRun 判定。
+ */
+function caseRealLiveSessionShape() {
+  const real = new LiveSession({ id: "real-0", cwd: "/tmp/real" });
+  assert.equal(real.status, undefined, "真实 LiveSession 没有扁平 status 属性（形状前提）");
+  real.state.status = "idle";
+  real.lastActivity = Date.now() - STALE;
+
+  const registry = new Registry({ log }); // 不注入工厂，避免任何 spawn
+  registry.live.set(real.id, real);
+  assert.equal(registry.evictIdle(EVICT_IDLE_MS, { dryRun: true }), "real-0", "真实形状的 idle 会话必须可被判为可淘汰");
+
+  real.lastActivity = Date.now();
+  assert.equal(registry.evictIdle(EVICT_IDLE_MS, { dryRun: true }), null, "刚活动过的不可淘汰");
+
+  real.lastActivity = Date.now() - STALE;
+  real.state.isStreaming = true;
+  assert.equal(registry.evictIdle(EVICT_IDLE_MS, { dryRun: true }), null, "流式中的不可淘汰");
+  real.state.isStreaming = false;
+  real.state.isCompacting = true;
+  assert.equal(registry.evictIdle(EVICT_IDLE_MS, { dryRun: true }), null, "压缩中的不可淘汰");
+  console.log("  ok 真实 LiveSession 形状（state 嵌套）可被正确判空/判忙");
+}
+
 await caseNotFullNoEvict();
 await caseEvictStaleIdle();
 await caseFullAllActive();
 await caseReapMany();
 await caseVictimStopped();
+caseRealLiveSessionShape();
 
 console.log("REGISTRY-EVICT: OK");
 process.exit(0);

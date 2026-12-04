@@ -158,7 +158,8 @@ function mergedSessions(registry, { limit, before } = {}) {
   }
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
   const kept = cutoff === null ? rows : rows.filter((r) => Date.parse(r.updatedAt) < cutoff);
-  return limit === undefined ? kept : kept.slice(0, cap);
+  // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
+  return kept.slice(0, cap);
 }
 
 async function resolveTarget(registry, sessionId) {
