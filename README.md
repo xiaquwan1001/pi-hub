@@ -62,6 +62,13 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | POST | `/v1/sessions/:id/thinking` | `{level}` |
 | POST | `/v1/sessions/:id/name` | `{name}` |
 | POST | `/v1/sessions/:id/compact` | 触发压缩 |
+| POST | `/v1/sessions/:id/lease` | 只续活动时间（重置空闲回收），**绝不 spawn**；回 `{ok,live,status}` |
+| POST | `/v1/sessions/:id/auto-compaction` | `{enabled:boolean}` 开关自动压缩 |
+| POST | `/v1/sessions/:id/auto-retry` | `{enabled:boolean}` 开关自动重试 |
+| POST | `/v1/sessions/:id/steering-mode` | `{mode:"all"\|"one-at-a-time"}` |
+| POST | `/v1/sessions/:id/follow-up-mode` | `{mode:"all"\|"one-at-a-time"}` |
+| POST | `/v1/sessions/:id/ui/:uiId` | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request` |
+| GET | `/v1/files?path=/abs/file` | 下载 `PI_HUB_UPLOAD_DIR` 子树内的文件（export 分享用）；子目录外回 `403 path_not_allowed`，不存在回 `404 file_not_found` |
 | GET | `/v1/sessions/:id/state` | 存活快照 `{state}` |
 | GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`（`get_session_stats`） |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`；`since` 传上次的 `nextSince`，`limit>0` 取尾部 N 条；游标失效 → `409 {code:"stale_cursor"}` |
@@ -120,8 +127,18 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
 | `queue` | `steering, followUp` | 排队消息 |
+| `tool_progress` | `id,name,args,preview` | 工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容 |
+| `usage` | `usage` | 流式期间累计用量，**500 ms 节流**；`text_end`/`assistant_message` 时强制补发最后一次 |
+| `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |
+| `entry_appended` | `entry` | 扩展追加的自定义条目；序列化超 8 KB 时降级 `{type,id,truncated:true}` |
+| `extension_error` | `extensionPath,event,error` | 扩展抛错（不阻断对话） |
+| `ui_request` | `uiId,method,title,message?,options?,placeholder?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放 |
+| `ui_notify` | `uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,text?` | 扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答 |
+| `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
 | `error` | `message` | 会话级错误 |
 | `closed` | `reason` | 子进程退出（客户端应重连/重建） |
+
+`tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
 
@@ -137,7 +154,13 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
    - `owner.pid` 记的是 **pi 子进程**（真正写盘的那个），`ownerPid` 记 hub 自己 —— 这样 hub 被 SIGKILL 后锁会随写者一起判死，不会留下「锁死了但孤儿还在写」的洞。
    - 判定沿用扩展的口径：只有能证明「另一个活进程」时才判冲突，跨主机 / owner.json 残缺 / boot_id 不符一律 fail-open。
 
-已知边界：spawn 到 `get_state` 之间（几百毫秒）pi 会先写 `model_change`/`thinking_level_change` 元数据，这段窗口内锁尚未落地。
+已知边界：spawn 到 `get_state` 之间（几百毫秒）pi 会先写 `model_change`/`thinking_level_change` 元数据，这段窗口内锁尚未落地（续会话时先按已知文件路径抢锁，新会话只能等 `get_state`）。
+
+### 扩展 UI 桥的实测边界
+
+- pi 的对话框是**阻塞**的：扩展 `await ctx.ui.confirm(...)` 期间，pi 不处理后续命令的响应。所以 `POST /prompt` 的命令响应最长等 **5 分钟**（不是默认 30 s），否则客户端还没看到 `ui_request` 就收到 `409 prompt_rejected`。
+- **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
+- 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
 
 ### 依赖
 

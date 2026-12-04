@@ -4,6 +4,10 @@ import { piArgs } from "./pi-args.mjs";
 import { claim, peek, release } from "./session-lock.mjs";
 
 const RING_MAX = 2000;
+/** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
+const UI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
+/** 扩展没给 timeout 时，pending 表保留多久（超时后回答判 409）。 */
+const UI_PENDING_TTL_MS = 15 * 60 * 1000;
 const CMD_TIMEOUT_MS = 30000;
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
@@ -32,6 +36,10 @@ export class LiveSession {
     this.subscribers = new Set();
     this.pending = new Map();
     this.cmdSeq = 0;
+    /** 扩展 UI 对话框请求：uiId -> {method, at, timer}。回答后删除，超时后判 409。 */
+    this.uiPending = new Map();
+    /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
+    this.activeTools = new Map();
     this.child = null;
     this.stdoutBuf = "";
     /** @type {string[]} */
@@ -39,6 +47,10 @@ export class LiveSession {
     this.closed = false;
     /** 上次发出 usage 的时间戳，null 表示本回复内还没发过（节流状态挂在实例上）。 */
     this.lastUsageAt = null;
+    /** readiness 是否已完成（get_state 返回）。 */
+    this.ready = false;
+    /** @type {Promise<boolean>|null} */
+    this.readiness = null;
     this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, messageCount: 0 };
     this.onClose = null;
   }
@@ -100,6 +112,9 @@ export class LiveSession {
     });
     this.child.stdout.on("data", (chunk) => this.#onStdout(chunk));
 
+    // 续会话时文件路径已经知道，先把锁抢下来（spawn→get_state 的窗口里 pi 会写元数据）。
+    if (this.sessionFile) this.#claimLock(this.sessionFile);
+
     let state = null;
     try {
       state = await this.command("get_state");
@@ -112,7 +127,7 @@ export class LiveSession {
     }
     this.sessionFile = state.sessionFile ?? this.sessionFile;
     try {
-      if (this.sessionFile) this.#claimLock(this.sessionFile);
+      if (this.sessionFile && !this.lockDir) this.#claimLock(this.sessionFile);
     } catch (err) {
       this.#shutdown("lock_conflict");
       throw err;
@@ -127,6 +142,7 @@ export class LiveSession {
       isStreaming: Boolean(state.isStreaming),
     };
     this.name = this.state.sessionName;
+    this.ready = true;
     this.emit({ type: "ready", session: this.snapshot() });
     return this;
   }
@@ -171,8 +187,7 @@ export class LiveSession {
       return;
     }
     if (rec.type === "extension_ui_request") {
-      // --no-extensions 下不应出现；防御性回绝，避免确认框把会话挂住。
-      this.#write({ type: "extension_ui_response", id: rec.id, cancelled: true });
+      this.#handleUiRequest(rec);
       return;
     }
     const out = normalizeEvent(rec, { lastUsageAt: this.lastUsageAt, now: Date.now() });
@@ -185,10 +200,80 @@ export class LiveSession {
         this.name = out.emit.name ?? null;
         this.state.sessionName = this.name;
       }
+      this.#trackTools(out.emit);
       this.emit(out.emit);
     }
     if (out.usageAt != null) this.lastUsageAt = out.usageAt;
     if (out.usageEmit) this.emit(out.usageEmit);
+  }
+
+  /**
+   * 扩展 UI 子协议：对话框（select/confirm/input/editor）转发给客户端并等回答；
+   * 其余（notify/setStatus/setWidget/...）是 fire-and-forget，只当事件转发。
+   * 不再一律回 cancelled —— 那会让带确认的扩展在手机上等于「全部默认拒绝」。
+   */
+  #handleUiRequest(rec) {
+    const { event, dialog, ttlMs } = uiRequestEvent(rec);
+    if (!dialog) {
+      this.emit(event);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.uiPending.delete(rec.id);
+      this.log("ui request expired", rec.id, rec.method);
+    }, ttlMs);
+    timer.unref?.();
+    this.uiPending.set(rec.id, { method: rec.method, at: Date.now(), timer });
+    this.emit(event);
+  }
+
+  /** 客户端回答一个 ui_request。返回 true；未知/过期 id 抛 409 语义的错误。 */
+  answerUi(uiId, payload = {}) {
+    const entry = this.uiPending.get(uiId);
+    if (!entry) {
+      const err = new Error(`unknown or expired ui request: ${uiId}`);
+      err.statusCode = 409;
+      err.code = "unknown_ui_request";
+      throw err;
+    }
+    clearTimeout(entry.timer);
+    this.uiPending.delete(uiId);
+    /** @type {Record<string, unknown>} */
+    const res = { type: "extension_ui_response", id: uiId };
+    if (payload.cancelled === true) res.cancelled = true;
+    else {
+      if (payload.value !== undefined) res.value = payload.value;
+      if (payload.confirmed !== undefined) res.confirmed = Boolean(payload.confirmed);
+    }
+    this.#write(res);
+    return true;
+  }
+
+  #trackTools(ev) {
+    if (ev.type === "tool_start") {
+      this.activeTools.set(ev.id, { name: ev.name, args: ev.args ?? null, startedAt: Date.now(), preview: null });
+      return;
+    }
+    if (ev.type === "tool_progress") {
+      const tool = this.activeTools.get(ev.id);
+      if (tool) tool.preview = ev.preview ?? null;
+      return;
+    }
+    if (ev.type === "tool_end") this.activeTools.delete(ev.id);
+  }
+
+  /**
+   * 重连补状态：仍在跑的工具 → 合成 tool_start / tool_progress（带 replay:true、elapsedMs）。
+   * 这些帧**不进环形缓冲、不占 seq**，只发给新订阅者，避免污染 since 回放。
+   */
+  activeToolEvents() {
+    const out = [];
+    for (const [id, tool] of this.activeTools) {
+      const elapsedMs = Date.now() - tool.startedAt;
+      out.push({ type: "tool_start", id, name: tool.name, args: tool.args, replay: true, elapsedMs });
+      if (tool.preview) out.push({ type: "tool_progress", id, name: tool.name, args: tool.args, preview: tool.preview, replay: true, elapsedMs });
+    }
+    return out;
   }
 
   #write(rec) {
@@ -224,6 +309,7 @@ export class LiveSession {
       name: this.name,
       model: this.state.model,
       status: this.state.status,
+      ready: this.ready,
       isStreaming: this.state.isStreaming,
       isCompacting: this.state.isCompacting,
       sessionFile: this.state.sessionFile,
@@ -297,6 +383,9 @@ export class LiveSession {
       waiter.reject(new Error(`session closed: ${reason}`));
     }
     this.pending.clear();
+    for (const [, entry] of this.uiPending) clearTimeout(entry.timer);
+    this.uiPending.clear();
+    this.activeTools.clear();
     release(this.lockDir);
     this.lockDir = null;
     this.emit({ type: "closed", reason });
@@ -413,6 +502,53 @@ export function normalizeEvent(ev, ctx = {}) {
     default:
       return { emit: null };
   }
+}
+
+/**
+ * 扩展 UI 请求 → hub 事件（纯函数，便于单测）。
+ * 对话框方法（select/confirm/input/editor）要用户回答；其余是 fire-and-forget 通知。
+ * @returns {{event:object, dialog:boolean, ttlMs:number}}
+ */
+export function uiRequestEvent(rec) {
+  const dialog = UI_DIALOG_METHODS.has(rec.method);
+  if (!dialog) {
+    return {
+      dialog: false,
+      ttlMs: 0,
+      event: {
+        type: "ui_notify",
+        uiId: rec.id,
+        method: rec.method ?? null,
+        // 按 pi 的真实字段名透传（notify→notifyType、setStatus→statusKey/statusText、
+        // setWidget→widgetKey/widgetLines、setTitle→title、set_editor_text→text）
+        title: rec.title ?? null,
+        message: rec.message ?? null,
+        level: rec.level ?? rec.notifyType ?? null,
+        notifyType: rec.notifyType ?? null,
+        statusKey: rec.statusKey ?? null,
+        statusText: rec.statusText ?? null,
+        widgetKey: rec.widgetKey ?? null,
+        widgetLines: Array.isArray(rec.widgetLines) ? rec.widgetLines : null,
+        widgetPlacement: rec.widgetPlacement ?? null,
+        text: rec.text ?? null,
+      },
+    };
+  }
+  const ttlMs = Number.isFinite(rec.timeout) && rec.timeout > 0 ? rec.timeout + 5000 : UI_PENDING_TTL_MS;
+  return {
+    dialog: true,
+    ttlMs,
+    event: {
+      type: "ui_request",
+      uiId: rec.id,
+      method: rec.method,
+      title: rec.title ?? null,
+      message: rec.message ?? null,
+      options: Array.isArray(rec.options) ? rec.options : null,
+      placeholder: rec.placeholder ?? null,
+      timeout: Number.isFinite(rec.timeout) ? rec.timeout : null,
+    },
+  };
 }
 
 /** message_update：内容块增量 + 顶层 usage（500ms 节流，text_end 强制发最后一次）。 */

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 纯单测：只 import normalizeEvent，喂假 pi RPC 事件。不 spawn pi、不联网、不读磁盘。
 import assert from "node:assert/strict";
-import { normalizeEvent, USAGE_THROTTLE_MS, ENTRY_APPENDED_MAX_BYTES } from "../src/pi-session.mjs";
+import { normalizeEvent, uiRequestEvent, LiveSession, USAGE_THROTTLE_MS, ENTRY_APPENDED_MAX_BYTES } from "../src/pi-session.mjs";
 
 let pass = 0;
 let fail = 0;
@@ -377,6 +377,104 @@ test("normalizeEvent 不改传入事件（纯函数）", () => {
   const snapshot = JSON.stringify(ev);
   normalizeEvent(ev);
   assert.equal(JSON.stringify(ev), snapshot);
+});
+
+// ---------- 五、扩展 UI 子协议（P1） ----------
+test("uiRequestEvent：confirm 是对话框，带 ttl = timeout+5s，字段齐全", () => {
+  const out = uiRequestEvent({ type: "extension_ui_request", id: "u1", method: "confirm", title: "允许危险命令?", message: "rm -rf", timeout: 10000 });
+  assert.equal(out.dialog, true);
+  assert.equal(out.ttlMs, 15000);
+  assert.equal(out.event.type, "ui_request");
+  assert.equal(out.event.uiId, "u1");
+  assert.equal(out.event.method, "confirm");
+  assert.equal(out.event.title, "允许危险命令?");
+  assert.equal(out.event.message, "rm -rf");
+  assert.equal(out.event.timeout, 10000);
+});
+
+test("uiRequestEvent：select 的 options 原样转发，非数组降级 null", () => {
+  const ok = uiRequestEvent({ id: "u2", method: "select", options: ["Allow", "Block"] });
+  assert.deepEqual(ok.event.options, ["Allow", "Block"]);
+  const bad = uiRequestEvent({ id: "u3", method: "select", options: "nope" });
+  assert.equal(bad.event.options, null);
+});
+
+test("uiRequestEvent：无 timeout 时用默认 TTL（15min）", () => {
+  const out = uiRequestEvent({ id: "u4", method: "input", placeholder: "type..." });
+  assert.equal(out.dialog, true);
+  assert.equal(out.ttlMs, 15 * 60 * 1000);
+  assert.equal(out.event.placeholder, "type...");
+  assert.equal(out.event.timeout, null);
+});
+
+test("uiRequestEvent：notify 是 fire-and-forget，不算对话框、无 TTL", () => {
+  const out = uiRequestEvent({ id: "u5", method: "notify", message: "构建完成", level: "info" });
+  assert.equal(out.dialog, false);
+  assert.equal(out.ttlMs, 0);
+  assert.equal(out.event.type, "ui_notify");
+  assert.equal(out.event.method, "notify");
+  assert.equal(out.event.message, "构建完成");
+  assert.equal(out.event.level, "info");
+});
+
+test("uiRequestEvent：不是对话框的方法都不进 pending（含 setStatus/setWidget）", () => {
+  for (const method of ["setStatus", "setWidget", "setTitle", "set_editor_text", "notify"]) {
+    assert.equal(uiRequestEvent({ id: "x", method }).dialog, false, method);
+  }
+});
+
+test("uiRequestEvent：editor 也是对话框", () => {
+  const out = uiRequestEvent({ id: "u6", method: "editor", title: "编辑", timeout: 1000 });
+  assert.equal(out.dialog, true);
+  assert.equal(out.ttlMs, 6000);
+});
+
+// ---------- 六、answerUi 真的把 extension_ui_response 写进子进程 ----------
+test("answerUi：未知 id 抛 409 unknown_ui_request", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  session.child = { pid: 1, stdin: { write() {} } };
+  assert.throws(() => session.answerUi("nope", { confirmed: true }), (err) => err.statusCode === 409 && err.code === "unknown_ui_request");
+});
+
+test("answerUi：confirmed 写入 extension_ui_response 并从 pending 删除", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  let written = "";
+  session.child = { pid: 1, stdin: { write: (chunk) => { written += chunk; } } };
+  session.uiPending.set("u9", { method: "confirm", at: Date.now(), timer: setTimeout(() => {}, 1e6) });
+  session.answerUi("u9", { confirmed: true });
+  const rec = JSON.parse(written.trim());
+  assert.deepEqual(rec, { type: "extension_ui_response", id: "u9", confirmed: true });
+  assert.equal(session.uiPending.has("u9"), false);
+  assert.throws(() => session.answerUi("u9", { confirmed: true }), (err) => err.code === "unknown_ui_request");
+});
+
+test("answerUi：cancelled 优先，且不会同时带 value", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  let written = "";
+  session.child = { pid: 1, stdin: { write: (chunk) => { written += chunk; } } };
+  session.uiPending.set("u10", { method: "input", at: Date.now(), timer: setTimeout(() => {}, 1e6) });
+  session.answerUi("u10", { cancelled: true, value: "ignored" });
+  assert.deepEqual(JSON.parse(written.trim()), { type: "extension_ui_response", id: "u10", cancelled: true });
+});
+
+// ---------- 七、重连补工具状态 ----------
+test("activeToolEvents：只有仍在跑的工具，带 replay 与 elapsedMs", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  session.activeTools.set("t1", { name: "bash", args: { command: "sleep 30" }, startedAt: Date.now() - 5000, preview: "started\n" });
+  session.activeTools.set("t2", { name: "read", args: { path: "/x" }, startedAt: Date.now() - 1000, preview: null });
+  const events = session.activeToolEvents();
+  assert.equal(events.length, 3, "t1 两条（start+progress）、t2 一条（start）");
+  assert.deepEqual(Object.keys(events[0]).sort(), ["args", "elapsedMs", "id", "name", "replay", "type"]);
+  assert.equal(events[0].type, "tool_start");
+  assert.equal(events[0].replay, true);
+  assert.ok(events[0].elapsedMs >= 4000, `elapsedMs=${events[0].elapsedMs}`);
+  assert.equal(events[1].type, "tool_progress");
+  assert.equal(events[1].preview, "started\n");
+  assert.ok(events.every((e) => e.seq === undefined), "补状态帧不许带 seq");
+});
+
+test("activeToolEvents：空表返回空数组", () => {
+  assert.deepEqual(new LiveSession({ id: "s", cwd: "/tmp" }).activeToolEvents(), []);
 });
 
 console.log(`\nEVENTS-PASSTHROUGH: pass=${pass} fail=${fail}`);

@@ -98,3 +98,36 @@
 - `test/smoke.mjs` `sessions listed from disk`：仅 `Array.isArray`，返回 0 行也绿。
 - `test/smoke.mjs` `queue cleared`：仅校验两个数组存在，未证明「真的清空」（smoke 里没有排队消息可清，证据力上限就在这）。
 - `test/smoke.mjs` `before-only capped`：`1..200` 皆过；已把上限钉到 `min(200, 总数)`，但未钉「取的是最前 200 条」。
+
+---
+
+## P1 批次（2026-12-04 21:45 起，L0 自己实现服务端 + 1 个客户端子代理并行）
+
+分工：L0 做服务端（本文件下方 lane P1-server/P1-session 由 L0 兼任），客户端 lane 由 worker 子代理
+在 `pi-hub-android` 独立 repo 完成（`7eb3253c`），契约 `CLIENT-CONTRACT.md`，跨 lane 同步走 subagent 消息通道。
+
+| lane | 角色 | 文件边界 | gate | 依赖 |
+|---|---|---|---|---|
+| P1-session | L0 兼任 | `src/pi-session.mjs`、`test/events-passthrough.mjs` | `gate.sh --lane session` | — |
+| P1-server | L0 兼任 | `src/server.mjs`、`README.md`、`test/smoke.mjs` | `gate.sh --lane server` | P1-session 的事件名（先定名后写路由） |
+| P1-client | worker 子代理 | `pi-hub-android/**` | `gradle :app:assembleDebug`（build-slot） | CLIENT-CONTRACT |
+
+P1 交付项（服务端）：
+1. `GET /v1/files?path=`：限 `UPLOAD_DIR` 子树（realpath 前缀校验），供 export 下载。
+2. `POST /v1/sessions/:id/lease`：只 `touch()`，**绝不 spawn**；`{ok,live,status}`。
+3. 设置类：`POST /:id/auto-compaction{enabled}`、`/auto-retry{enabled}`、`/steering-mode{mode}`、`/follow-up-mode{mode}`。
+4. `extension_ui_request` 转发：`notify`/`setStatus` 等 fire-and-forget → 事件 `ui_notify`；`select|confirm|input|editor` → 事件 `ui_request`（进环形缓冲可回放，pending 表 15 min TTL）+ 回答路由 `POST /v1/sessions/:id/ui/:uiId`（body `{value|confirmed|cancelled}`）。**不再一律回 cancelled**；超时/未知 id 回 409 `unknown_ui_request`。
+5. SSE 心跳：保留 `: ping` 注释，另发**无 id** 的 `data:{"type":"heartbeat"}`（不占 seq，不影响 `since` 回放）。
+6. 重连补状态：`since>0` 订阅后补发仍在校的工具 `tool_start`/最新 `tool_progress`（带 `replay:true,elapsedMs`，无 `id:` 行，不进环形缓冲）。
+7. README + smoke 覆盖；events 单测覆盖 ui_request 转发与 pending 过期。
+
+### P1 实测结论（2026-12-04 21:30）
+
+- **`session_start` 里 await 对话框会让 pi 直接退出（exit 0）**，`get_state` 拿不到响应 → `POST /sessions` 400。
+  我一度为此把 readiness 改成非阻塞（`open()` 先回 `starting`），但根因在 pi 侧、非阻塞也救不了该场景，
+  且会改变 `POST /sessions` 语义 ⇒ **已回滚**，只保留「续会话时先按已知路径抢锁」+ 快照加 `ready` 字段。
+- 命令 / 工具钩子里的对话框正常：pi 会**卡住后续命令响应**直到回答 ⇒ `POST /prompt` 响应超时从 30 s 提到 5 min，
+  否则客户端还没看到 `ui_request` 就收到 `409 prompt_rejected`。
+- `notify` 的真实字段是 `notifyType`，`setStatus` 是 `statusKey/statusText`，`setWidget` 是 `widgetKey/widgetLines`
+  ⇒ `ui_notify` 按真名透传（`level` 作为 `notifyType` 的别名同时给出）。
+- 端到端夹具 `test/fixtures/ui-probe.ts` + `test/ui-bridge.mjs`（12 项断言）证明 pi 侧真的收到 `confirmed:true`。

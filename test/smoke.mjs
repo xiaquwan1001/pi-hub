@@ -148,6 +148,53 @@ try {
     `path=${exported.path} size=${exported.size} mode=${exportMode.toString(8)}`,
   );
 
+  // ---- P1：lease / 设置开关 / 扩展 UI / 文件下载 ----
+  const raw = async (method, p, body) => {
+    const res = await fetch(base + p, {
+      method,
+      headers: { ...auth, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  };
+
+  const lease = await api("POST", `/v1/sessions/${id}/lease`);
+  check("lease ok", lease.ok === true && lease.live === true && typeof lease.status === "string", `live=${lease.live} status=${lease.status}`);
+
+  const autoRetry = await api("POST", `/v1/sessions/${id}/auto-retry`, { enabled: false });
+  check("auto-retry toggled", autoRetry.ok === true && autoRetry.enabled === false, `enabled=${autoRetry.enabled}`);
+
+  const autoCompact = await api("POST", `/v1/sessions/${id}/auto-compaction`, { enabled: true });
+  check("auto-compaction toggled", autoCompact.ok === true && autoCompact.enabled === true);
+
+  const steering = await api("POST", `/v1/sessions/${id}/steering-mode`, { mode: "all" });
+  check("steering mode set", steering.ok === true && steering.mode === "all", `mode=${steering.mode}`);
+  await api("POST", `/v1/sessions/${id}/steering-mode`, { mode: "one-at-a-time" }); // 复位
+
+  const badMode = await raw("POST", `/v1/sessions/${id}/steering-mode`, { mode: "nope" });
+  check("steering mode validates", badMode.status === 400, `status=${badMode.status}`);
+
+  const uiUnknown = await raw("POST", `/v1/sessions/${id}/ui/does-not-exist`, { confirmed: true });
+  check(
+    "ui unknown id 409",
+    uiUnknown.status === 409 && JSON.parse(uiUnknown.text || "{}").error?.code === "unknown_ui_request",
+    `status=${uiUnknown.status} body=${uiUnknown.text.slice(0, 80)}`,
+  );
+
+  const dl = await raw("GET", `/v1/files?path=${encodeURIComponent(exported.path)}`);
+  check(
+    "files download",
+    dl.status === 200 && (dl.headers.get("content-type") ?? "").includes("text/html") && dl.text.includes("<html"),
+    `status=${dl.status} type=${dl.headers.get("content-type")} bytes=${dl.text.length}`,
+  );
+
+  const outside = await raw("GET", `/v1/files?path=${encodeURIComponent("/etc/passwd")}`);
+  check(
+    "files outside upload dir 403",
+    outside.status === 403 && JSON.parse(outside.text || "{}").error?.code === "path_not_allowed",
+    `status=${outside.status}`,
+  );
+
   const one = await api("GET", "/v1/sessions?limit=1");
   check("sessions limit=1", (one.sessions ?? []).length === 1, `count=${(one.sessions ?? []).length}`);
 

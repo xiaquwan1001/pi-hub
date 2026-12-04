@@ -107,6 +107,24 @@ async function listCommands() {
   return commands;
 }
 
+const MIME_BY_EXT = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".zip": "application/zip",
+};
+
+function mimeForFile(file) {
+  return MIME_BY_EXT[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+}
+
 let thinkingCache = { at: 0, value: null };
 /** 默认（未开会话）时 pi 支持的推理强度，缓存 5 分钟。 */
 async function defaultThinking() {
@@ -188,7 +206,13 @@ function sse(req, res, session, since) {
   const unsubscribe = session.subscribe(write, since);
   // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
   res.write(": live\n\n");
-  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15000);
+  // 重连补状态：仍在校的工具（无 `id:` 行、不占 seq，避免污染 since 回放）
+  for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  const heartbeat = setInterval(() => {
+    // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
+    res.write(": ping\n\n");
+    res.write(`data: ${JSON.stringify({ type: "heartbeat", ts: Date.now() })}\n\n`);
+  }, 15000);
   const cleanup = () => {
     clearInterval(heartbeat);
     unsubscribe();
@@ -369,7 +393,9 @@ export function createHubServer() {
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
           if (typeof body.streamingBehavior === "string") payload.streamingBehavior = body.streamingBehavior;
-          const data = await session.command("prompt", payload).catch((err) => {
+          // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
+          // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
+          const data = await session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
             throw new HttpError(409, err.message, "prompt_rejected");
           });
           return json(res, 200, { disposition: data?.disposition ?? null });
@@ -515,6 +541,52 @@ export function createHubServer() {
           await session.command("compact", {});
           return json(res, 200, { ok: true });
         }
+
+        // POST /v1/sessions/:id/lease  只续活动时间，绝不 spawn（手机前台服务保活用）
+        if (method === "POST" && leaf === "lease") {
+          const session = registry.get(sessionId);
+          if (!session) return json(res, 200, { ok: true, live: false, status: null });
+          session.touch();
+          return json(res, 200, { ok: true, live: true, status: session.state?.status ?? null });
+        }
+
+        // 设置类开关：{enabled} / {mode}
+        if (method === "POST" && (leaf === "auto-compaction" || leaf === "auto-retry")) {
+          const body = await readJsonBody(req);
+          if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
+          const session = await requireLive(registry, sessionId);
+          const cmd = leaf === "auto-compaction" ? "set_auto_compaction" : "set_auto_retry";
+          await session.command(cmd, { enabled: body.enabled });
+          return json(res, 200, { ok: true, enabled: body.enabled });
+        }
+
+        if (method === "POST" && (leaf === "steering-mode" || leaf === "follow-up-mode")) {
+          const body = await readJsonBody(req);
+          if (body.mode !== "all" && body.mode !== "one-at-a-time") {
+            throw new HttpError(400, 'mode must be "all" or "one-at-a-time"', "invalid_mode");
+          }
+          const session = await requireLive(registry, sessionId);
+          const cmd = leaf === "steering-mode" ? "set_steering_mode" : "set_follow_up_mode";
+          await session.command(cmd, { mode: body.mode });
+          return json(res, 200, { ok: true, mode: body.mode });
+        }
+
+        // POST /v1/sessions/:id/ui/:uiId  回答扩展 UI 对话框
+        // body: {value} | {confirmed} | {cancelled:true}
+        if (method === "POST" && leaf === "ui" && parts[4]) {
+          const body = await readJsonBody(req);
+          const session = registry.get(sessionId);
+          if (!session) throw new HttpError(404, `session ${sessionId} is not live`, "not_live");
+          const hasAnswer =
+            body.cancelled === true || typeof body.value === "string" || typeof body.confirmed === "boolean";
+          if (!hasAnswer) throw new HttpError(400, "value, confirmed or cancelled is required");
+          try {
+            session.answerUi(parts[4], body);
+          } catch (err) {
+            throw new HttpError(err.statusCode ?? 409, err.message, err.code ?? "unknown_ui_request");
+          }
+          return json(res, 200, { ok: true });
+        }
       }
 
       // GET /v1/commands  (扩展命令 / prompt 模板 / skill；缓存 5 min)
@@ -541,6 +613,39 @@ export function createHubServer() {
       // GET /v1/thinking  (未开会话时的默认推理强度 + 可选档位)
       if (method === "GET" && url.pathname === "/v1/thinking") {
         return json(res, 200, await defaultThinking());
+      }
+
+      // GET /v1/files?path=/abs/file  (下载 UPLOAD_DIR 子树内的文件；export 分享用)
+      if (method === "GET" && url.pathname === "/v1/files") {
+        const raw = url.searchParams.get("path");
+        if (!raw) throw new HttpError(400, "path is required");
+        let root;
+        try {
+          root = fs.realpathSync(UPLOAD_DIR);
+        } catch {
+          throw new HttpError(404, `upload dir does not exist: ${UPLOAD_DIR}`, "file_not_found");
+        }
+        let real;
+        try {
+          real = fs.realpathSync(path.resolve(raw));
+        } catch {
+          throw new HttpError(404, `file not found: ${raw}`, "file_not_found");
+        }
+        if (real !== root && !real.startsWith(root + path.sep)) {
+          throw new HttpError(403, "path outside upload dir", "path_not_allowed");
+        }
+        const stat = fs.statSync(real);
+        if (!stat.isFile()) throw new HttpError(404, "not a file", "file_not_found");
+        res.writeHead(200, {
+          "content-type": mimeForFile(real),
+          "content-length": stat.size,
+          "content-disposition": `attachment; filename="${encodeURIComponent(path.basename(real))}"`,
+          "cache-control": "no-store",
+        });
+        const stream = fs.createReadStream(real);
+        stream.on("error", () => res.destroy());
+        stream.pipe(res);
+        return;
       }
 
       // GET /v1/workspace?path=/home/x/foo  (工作区路径校验)
