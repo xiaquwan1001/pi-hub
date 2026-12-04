@@ -76,9 +76,37 @@ function normalizeMessages(messages, limit = 0) {
       else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
     }
     const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : (m.timestamp ?? null);
-    out.push({ entryId: m.id ?? null, role: m.role, text: parts.join("\n"), toolCalls, ts });
+    out.push({
+      entryId: m.id ?? null,
+      role: m.role,
+      text: parts.join("\n"),
+      toolCalls,
+      ts,
+      usage: m.usage ?? null,
+      model: m.model ?? null,
+      provider: m.provider ?? null,
+      durationMs: m.durationMs ?? null,
+      stopReason: m.stopReason ?? null,
+    });
   }
   return limit > 0 ? out.slice(-limit) : out;
+}
+
+let thinkingCache = { at: 0, value: null };
+/** 默认（未开会话）时 pi 支持的推理强度，缓存 5 分钟。 */
+async function defaultThinking() {
+  if (Date.now() - thinkingCache.at < 5 * 60 * 1000 && thinkingCache.value) return thinkingCache.value;
+  const [state, levels] = await Promise.all([
+    rpcOnce("get_state", {}, { timeoutMs: 30000 }).catch(() => null),
+    rpcOnce("get_available_thinking_levels", {}, { timeoutMs: 30000 }).catch(() => null),
+  ]);
+  const value = {
+    level: state?.thinkingLevel ?? "medium",
+    levels: levels?.levels ?? ["off", "low", "medium", "high"],
+    model: state?.model?.id ?? null,
+  };
+  thinkingCache = { at: Date.now(), value };
+  return value;
 }
 
 function mergedSessions(registry) {
@@ -288,6 +316,77 @@ export function createHubServer() {
           return json(res, 200, { state: session.snapshot() });
         }
 
+        // GET /v1/sessions/:id/thinking  (当前档位 + 该模型支持的档位)
+        if (method === "GET" && leaf === "thinking") {
+          const session = await requireLive(registry, sessionId);
+          const [state, levels] = await Promise.all([
+            session.command("get_state"),
+            session.command("get_available_thinking_levels").catch(() => null),
+          ]);
+          return json(res, 200, {
+            level: state?.thinkingLevel ?? "medium",
+            levels: levels?.levels ?? ["off", "low", "medium", "high"],
+            model: state?.model?.id ?? null,
+          });
+        }
+
+        // POST /v1/sessions/:id/fork  {entryId?, clone?} -> 新会话
+        // fork：从某个 user 消息处分叉（新会话不含该消息，返回其文本供编辑）
+        // clone：复制当前分支到末尾（“从这里继续”用这个）
+        if (method === "POST" && leaf === "fork") {
+          const body = await readJsonBody(req);
+          const session = await requireLive(registry, sessionId);
+          const snap = session.snapshot();
+          const clone = body.clone === true;
+          const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
+          const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
+          let entryId = null;
+          let data;
+          if (clone) {
+            data = await session.command("clone", {});
+          } else {
+            entryId = typeof body.entryId === "string" && body.entryId ? body.entryId : null;
+            // live 会话的 get_messages 不带 entryId，用 pi 的 get_fork_messages 按序号解析
+            if (!entryId && Number.isInteger(body.userIndex)) {
+              const forkable = await session.command("get_fork_messages").catch(() => null);
+              entryId = forkable?.messages?.[body.userIndex]?.entryId ?? null;
+            }
+            if (!entryId) {
+              entryId = [...history].reverse().find((m) => m.role === "user")?.entryId ?? null;
+            }
+            if (!entryId) throw new HttpError(400, "no user message to fork from");
+            data = await session.command("fork", { entryId });
+          }
+          if (data?.cancelled) return json(res, 200, { cancelled: true });
+          const state = await session.command("get_state");
+          const newId = state?.sessionId;
+          if (!newId) throw new HttpError(500, "fork did not return a new session id");
+          const oldId = session.rekey({
+            id: newId,
+            sessionFile: state?.sessionFile ?? null,
+            name: state?.sessionName ?? snap.name,
+            cwd: state?.cwd ?? snap.cwd,
+            model: state?.model ?? null,
+          });
+          registry.rekey(oldId, newId, session);
+          {
+            const base = (snap.name || firstUserText || "会话").trim().slice(0, 44);
+            const name = base.endsWith("· 分支") ? base : `${base} · 分支`;
+            await session.command("set_session_name", { name }).then(() => {
+              session.name = name;
+              session.state.sessionName = name;
+            }).catch(() => {});
+          }
+          // 已连着的 SSE 客户端不用重连：直接告诉它 id 变了
+          session.emit({ type: "forked", from: oldId, session: session.snapshot() });
+          log("fork", oldId, "->", newId);
+          return json(res, 201, {
+            cancelled: false,
+            text: data?.text ?? null,
+            session: session.snapshot(),
+          });
+        }
+
         // DELETE /v1/sessions/:id[?delete=1]
         if (method === "DELETE" && !leaf) {
           const live = registry.get(sessionId);
@@ -319,6 +418,24 @@ export function createHubServer() {
         fs.writeFileSync(file, buf, { mode: 0o600 });
         log("upload", file, buf.length);
         return json(res, 201, { path: file, name: safe, size: buf.length });
+      }
+
+      // GET /v1/thinking  (未开会话时的默认推理强度 + 可选档位)
+      if (method === "GET" && url.pathname === "/v1/thinking") {
+        return json(res, 200, await defaultThinking());
+      }
+
+      // GET /v1/workspace?path=/home/x/foo  (工作区路径校验)
+      if (method === "GET" && url.pathname === "/v1/workspace") {
+        const raw = url.searchParams.get("path");
+        if (!raw) throw new HttpError(400, "path is required");
+        const abs = path.resolve(raw);
+        try {
+          const stat = fs.statSync(abs);
+          return json(res, 200, { path: abs, exists: true, isDir: stat.isDirectory() });
+        } catch {
+          return json(res, 200, { path: abs, exists: false, isDir: false });
+        }
       }
 
       // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)

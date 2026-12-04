@@ -75,6 +75,8 @@ export async function listModels({ cwd } = {}) {
     contextWindow: m.contextWindow ?? null,
     reasoning: Boolean(m.reasoning),
     input: m.input ?? [],
+    cost: m.cost ?? null,
+    maxTokens: m.maxTokens ?? null,
   }));
   modelsCache = { at: Date.now(), value: models };
   return models;

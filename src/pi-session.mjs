@@ -207,7 +207,17 @@ export class LiveSession {
         const m = ev.message;
         if (!m) return;
         if (m.role === "assistant") {
-          return this.emit({ type: "assistant_message", text: extractText(m), thinking: extractThinking(m), ts: tsIso(m), stopReason: m.stopReason });
+          return this.emit({
+            type: "assistant_message",
+            text: extractText(m),
+            thinking: extractThinking(m),
+            ts: tsIso(m),
+            stopReason: m.stopReason,
+            usage: m.usage ?? null,
+            model: m.model ?? null,
+            provider: m.provider ?? null,
+            durationMs: m.durationMs ?? null,
+          });
         }
         return;
       }
@@ -307,6 +317,24 @@ export class LiveSession {
     for (const ev of this.ring) if (ev.seq > since) fn(ev);
     this.subscribers.add(fn);
     return () => this.subscribers.delete(fn);
+  }
+
+  /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */
+  rekey({ id, sessionFile, name, cwd, model }) {
+    const oldId = this.id;
+    if (this.lockDir) {
+      release(this.lockDir);
+      this.lockDir = null;
+    }
+    this.id = id;
+    this.sessionFile = sessionFile ?? this.sessionFile;
+    this.name = name ?? this.name;
+    this.cwd = cwd ?? this.cwd;
+    this.state.sessionFile = this.sessionFile;
+    this.state.sessionName = this.name;
+    if (model) this.state.model = model;
+    if (this.sessionFile) this.#claimLock(this.sessionFile);
+    return oldId;
   }
 
   stop(reason = "stop") {

@@ -37,7 +37,7 @@ export class Registry {
     }
     const session = new LiveSession({ ...opts, log: this.log });
     session.onClose = () => {
-      if (this.live.get(opts.id) === session) this.live.delete(opts.id);
+      if (this.live.get(session.id) === session) this.live.delete(session.id);
     };
     this.live.set(opts.id, session);
     try {
@@ -47,6 +47,12 @@ export class Registry {
       throw err;
     }
     return session;
+  }
+
+  /** fork 后把同一个子进程从旧 id 改挂到新 id。 */
+  rekey(oldId, newId, session) {
+    if (this.live.get(oldId) === session) this.live.delete(oldId);
+    this.live.set(newId, session);
   }
 
   /** 空闲回收：长时间无活动的会话子进程退出，历史留在会话文件里。 */

@@ -48,7 +48,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/health` | `{ok, version, liveSessions, idleMs}` |
-| GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input}]}`（缓存 5 min） |
+| GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
 | GET | `/v1/sessions` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}` |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
@@ -63,8 +63,19 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | POST | `/v1/sessions/:id/name` | `{name}` |
 | POST | `/v1/sessions/:id/compact` | 触发压缩 |
 | GET | `/v1/sessions/:id/state` | 存活快照 `{state}` |
+| GET | `/v1/sessions/:id/thinking` | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
+| GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
+| POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
+| GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
+
+### 历史里的用量
+
+`/history` 的每条 assistant 消息带 `usage`（input/output/cacheRead/cacheWrite/totalTokens/cost）、
+`model`、`provider`、`durationMs`、`entryId`；live 会话的 `assistant_message` 事件同样带这些字段，
+客户端可直接算缓存命中率与平均生成速率。`entryId` 在 live 的 `get_messages` 里可能为 null，
+分叉请用 `userIndex`（服务端经 `get_fork_messages` 解析）。
 
 ### 历史来源两种形状
 

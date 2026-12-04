@@ -168,6 +168,11 @@ export function readHistory(file, opts = {}) {
       text: textParts.join("\n"),
       toolCalls,
       ts: m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp,
+      usage: m.usage ?? null,
+      model: m.model ?? null,
+      provider: m.provider ?? null,
+      durationMs: m.durationMs ?? null,
+      stopReason: m.stopReason ?? null,
     });
   }
   return limit > 0 ? out.slice(-limit) : out;
