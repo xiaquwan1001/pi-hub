@@ -40,3 +40,14 @@
 
 `get_tree` / 分支导航、`bash`、`extension_ui_request` 弹窗（本轮 L0 正在加，形状未定，先别接）、
 `cycle_model`、`set_auto_*` 开关（若 L0 本轮加完会另外通知）。
+
+## 四、批次二增量（2026-12-04 22:0x，已上线）
+
+| 能力 | 契约 |
+|---|---|
+| 扩展 UI 对话框 | 事件 `ui_request{uiId,method:"select"\|"confirm"\|"input"\|"editor",title,message?,options?,placeholder?,prefill?,timeout?}`；回答 `POST /v1/sessions/:id/ui/:uiId`，body `{value}`/`{confirmed}`/`{cancelled:true}`；过期/未知 → `409 unknown_ui_request`（TTL = `timeout+5s`，否则 15 min） |
+| 扩展 UI 通知 | 事件 `ui_notify{uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,widgetPlacement?,text?}`，fire-and-forget，不要弹模态 |
+| 心跳 | `data:{"type":"heartbeat","ts"}`，**无 `id:` 行、不占 seq**；建议 75 s 无帧判死重连 |
+| 重连补状态 | 带 `replay:true,elapsedMs` 的 `tool_start`/`tool_progress`（无 `id:` 行），按 `id` 复用卡片 |
+| 租约 | `POST /v1/sessions/:id/lease` → `{ok,live,status}`，只续活动时间绝不 spawn；SSE 断开期间 30 s 一次，`live:false` 停止 |
+| 文件下载 | `GET /v1/files?path=<绝对路径>` → 二进制 + `content-disposition`；`403 path_not_allowed` / `404 file_not_found` |
