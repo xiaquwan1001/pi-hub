@@ -52,7 +52,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
-| GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头 |
+| GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
 | POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}` |
 | POST | `/v1/sessions/:id/steer` | `{text}` 流中插话 |
 | POST | `/v1/sessions/:id/abort` | 停止当前 run |
@@ -64,9 +64,16 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
 
+### 历史来源两种形状
+
+`GET /v1/sessions/:id/history`：会话不在内存时读会话文件、在内存时走 RPC `get_messages`，
+两种来源都规整成同一形状 `{entryId, role, text, toolCalls:[{id,name,args}], ts}`，
+客户端不需要区分 `source`。
+
 ### SSE 事件
 
 每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
+连接建立后、回放完缓冲时写一行 `: live`：客户端首次订阅（`since=0`）可据此丢弃历史回放，只应用边界之后的新事件。
 
 | `type` | 关键字段 | 说明 |
 |---|---|---|

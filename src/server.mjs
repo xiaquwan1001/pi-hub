@@ -50,6 +50,25 @@ async function readJsonBody(req) {
   }
 }
 
+
+/** 把 RPC get_messages 的 content 数组规整成与会话文件相同的历史形状。 */
+function normalizeMessages(messages, limit = 0) {
+  const out = [];
+  for (const m of messages ?? []) {
+    if (!m || !m.role) continue;
+    const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
+    const parts = [];
+    const toolCalls = [];
+    for (const b of blocks) {
+      if (b?.type === "text" && b.text) parts.push(b.text);
+      else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
+    }
+    const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : (m.timestamp ?? null);
+    out.push({ entryId: m.id ?? null, role: m.role, text: parts.join("\n"), toolCalls, ts });
+  }
+  return limit > 0 ? out.slice(-limit) : out;
+}
+
 function mergedSessions(registry) {
   const live = new Map(registry.list().map((s) => [s.id, s]));
   const rows = listSessions({ limit: 200 }).map((entry) => {
@@ -97,6 +116,8 @@ function sse(req, res, session, since) {
   });
   const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
   const unsubscribe = session.subscribe(write, since);
+  // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
+  res.write(": live\n\n");
   const heartbeat = setInterval(() => res.write(": ping\n\n"), 15000);
   const cleanup = () => {
     clearInterval(heartbeat);
@@ -172,7 +193,7 @@ export function createHubServer() {
           const live = registry.get(sessionId);
           if (live) {
             const data = await live.command("get_messages");
-            return json(res, 200, { source: "live", messages: data?.messages ?? [] });
+            return json(res, 200, { source: "live", messages: normalizeMessages(data?.messages ?? [], limit) });
           }
           const entry = findSession(sessionId);
           if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
