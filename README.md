@@ -7,7 +7,7 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 ## 快速开始
 
 ```bash
-cd ~/src/pi-hub-suite/pi-hub
+cd ~/pi-hub-suite/pi-hub
 node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
 node bin/pi-hub.mjs serve           # 默认 0.0.0.0:6768，token 打到 stdout
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
