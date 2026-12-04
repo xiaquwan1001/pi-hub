@@ -50,8 +50,8 @@ try {
   // hub 若被 SIGKILL，锁会随写者一起被判死，而不是留下"锁死了但有人在写"的洞。
   check(
     "hub claimed lock as the pi child",
-    owner?.source === "pi-hub" && owner?.pid === opened.body.session.pid && owner?.hubPid === process.pid,
-    `writer=${owner?.pid} hub=${owner?.hubPid} child=${opened.body.session.pid}`,
+    owner?.source === "pi-hub" && owner?.pid === opened.body.session.pid && owner?.ownerPid === process.pid,
+    `writer=${owner?.pid} hub=${owner?.ownerPid} child=${opened.body.session.pid}`,
   );
 
   const hist = await api("GET", `/v1/sessions/${target.id}/history`);

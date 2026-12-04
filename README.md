@@ -92,18 +92,25 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
 
-## 单写者语义
+## 单写者语义（与桌面扩展共用一份实现）
 
 pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
 
 1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
-2. **跨进程**：与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` **共用同一锁命名空间** `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
+2. **跨进程**：锁实现**不是 hub 自己的副本**，而是 import 插件 `~/pi-plugins/pi-session-lock/core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），命名空间 `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
    - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
    - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"`；
    - 子进程退出/删除/空闲回收时 `release()`。
+   - `owner.pid` 记的是 **pi 子进程**（真正写盘的那个），`ownerPid` 记 hub 自己 —— 这样 hub 被 SIGKILL 后锁会随写者一起判死，不会留下「锁死了但孤儿还在写」的洞。
    - 判定沿用扩展的口径：只有能证明「另一个活进程」时才判冲突，跨主机 / owner.json 残缺 / boot_id 不符一律 fail-open。
 
 已知边界：spawn 到 `get_state` 之间（几百毫秒）pi 会先写 `model_change`/`thinking_level_change` 元数据，这段窗口内锁尚未落地。
+
+### 依赖
+
+`src/session-lock.mjs` 是转发层，按以下顺序找 core：
+`PI_HUB_SESSION_LOCK_CORE` → `~/pi-plugins/pi-session-lock/core.mjs` → `~/.pi/agent/npm/node_modules/pi-session-lock/core.mjs`。
+找不到就直接抛错（宁可起不来，也不要无锁写会话文件）。
 
 ## 限制
 
