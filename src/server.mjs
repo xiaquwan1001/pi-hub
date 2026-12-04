@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, HOST, IDLE_MS, PORT, ensureToken, readToken } from "./config.mjs";
+import { AUTH_DISABLED, HOST, IDLE_MS, PORT, SESSIONS_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
@@ -275,6 +275,12 @@ export function createHubServer() {
       // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)
       if (method === "POST" && url.pathname === "/v1/doctor") {
         const result = { pi: null, models: null, sessionsDir: null };
+        try {
+          const stat = fs.statSync(SESSIONS_DIR);
+          result.sessionsDir = { ok: stat.isDirectory(), path: SESSIONS_DIR, sessions: listSessions({ limit: 5000, force: true }).length };
+        } catch (err) {
+          result.sessionsDir = { ok: false, path: SESSIONS_DIR, error: err.message };
+        }
         try {
           const state = await rpcOnce("get_state", {}, { timeoutMs: 25000 });
           result.pi = { ok: true, sessionFile: state?.sessionFile ?? null, model: state?.model?.id ?? null };

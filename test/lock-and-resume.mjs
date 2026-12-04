@@ -1,59 +1,89 @@
 #!/usr/bin/env node
-// 会话复用 + 跨进程锁：复用已有会话能读到历史；桌面 TUI（或别的 hub）持有会话时 hub 拒绝 attach
-import path from "node:path";
-import { createHubServer } from "/home/xuqianhui/src/pi-hub/src/server.mjs";
-import { lockFile } from "/home/xuqianhui/src/pi-hub/src/config.mjs";
+// 会话复用 + 跨进程锁：
+//   1) 复用会话库里的既有会话，能读到历史（source=live）
+//   2) hub 认领锁后 owner.json 里 source="pi-hub"，停会话后锁被释放
+//   3) 伪造「另一个活进程」持有该会话时，hub 拒绝 attach（409 session_locked）
+import fs from "node:fs";
+import os from "node:os";
+import { createHubServer } from "../src/server.mjs";
+import { lockDirFor } from "../src/session-lock.mjs";
 
 const hub = createHubServer();
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
 const auth = { authorization: `Bearer ${hub.token}` };
 const api = async (method, p, body) => {
-  const res = await fetch(base + p, { method, headers: { ...auth, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(base + p, {
+    method,
+    headers: { ...auth, ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 
-const list = (await api("GET", "/v1/sessions")).body.sessions;
-console.log("PASS sessions", list.length);
-const target = list.find((s) => s.cwd?.endsWith("pi-hub-smoke") && !s.live);
-console.log("target", target?.id, target?.cwd, target?.name);
-if (!target) { console.log("FAIL no smoke session in index"); process.exit(1); }
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
 
-const opened = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
-console.log(opened.status, "resume ->", opened.body?.session?.id, "file=", opened.body?.session?.sessionFile);
+try {
+  const list = (await api("GET", "/v1/sessions")).body.sessions;
+  check("sessions listed", list.length > 0, `count=${list.length}`);
+  // 只挑 hub 自己产出的会话（cwd 含 pi-hub-），避免碰到桌面 TUI 正在写的那一份
+  const target = list.find((s) => !s.live && s.cwd?.includes("pi-hub-"));
+  if (!target) {
+    console.log("SKIP: no reusable hub session in index; run test/smoke.mjs first");
+    process.exit(0);
+  }
+  console.log(`target: ${target.id} cwd=${target.cwd}`);
 
-import os from "node:os";
-import { lockDirFor } from "/home/xuqianhui/src/pi-hub/src/session-lock.mjs";
-const lockDir = lockDirFor(opened.body?.session?.sessionFile ?? "");
-const lockOwner = fs.existsSync(lockDir) ? JSON.parse(fs.readFileSync(lockDir + "/owner.json", "utf8")) : null;
-console.log("lock dir exists:", fs.existsSync(lockDir), "owner source:", lockOwner?.source, "pid:", lockOwner?.pid, "hub pid:", process.pid);
+  const opened = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
+  check("resume opens existing session", opened.status === 201, `file=${opened.body?.session?.sessionFile}`);
+  const file = opened.body?.session?.sessionFile;
+  const lockDir = lockDirFor(file);
 
-const hist = await api("GET", `/v1/sessions/${target.id}/history`);
-console.log("history source", hist.body?.source, "messages", hist.body?.messages?.length, "roles", [...new Set((hist.body?.messages ?? []).map(m=>m.role))]);
+  const owner = fs.existsSync(`${lockDir}/owner.json`)
+    ? JSON.parse(fs.readFileSync(`${lockDir}/owner.json`, "utf8"))
+    : null;
+  check("hub claimed cross-process lock", owner?.source === "pi-hub" && owner?.pid === process.pid, `pid=${owner?.pid}`);
 
-const again = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
-console.log("re-open same id status", again.status, "(should reuse, not spawn)");
+  const hist = await api("GET", `/v1/sessions/${target.id}/history`);
+  check(
+    "history readable from live session",
+    (hist.body?.messages ?? []).length > 0,
+    `source=${hist.body?.source} n=${hist.body?.messages?.length}`,
+  );
 
-// 跨进程锁：伪造一个「另一个活进程」的 owner（pid 1，bootId/startTicks 对得上 → 判 live）
-await api("DELETE", `/v1/sessions/${target.id}`);
-const file = opened.body.session.sessionFile;
-const dir = lockDirFor(file);
-fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-fs.writeFileSync(dir + "/owner.json", JSON.stringify({
-  v: 1, pid: 1, host: os.hostname(),
-  bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
-  startTicks: fs.readFileSync("/proc/1/stat", "utf8").split(") ")[1].split(" ")[19],
-  sessionFile: file, instanceId: "foreign", acquiredAt: new Date().toISOString(),
-}));
-const conflict = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
-console.log("lock conflict ->", conflict.status, conflict.body?.error?.message);
-fs.rmSync(dir, { recursive: true, force: true });
+  const again = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
+  check("re-open reuses live session", again.status === 201 && again.body.session.pid === opened.body.session.pid);
 
-await api("DELETE", `/v1/sessions/${target.id}`);
-await hub.close();
-const lockGone = !fs.existsSync(lockDir);
-console.log("lock released after stop:", lockGone);
-const ok = lockOwner?.source === "pi-hub" && lockGone && opened.status === 201 && conflict.status === 409 && (hist.body?.messages?.length ?? 0) > 0 && again.status === 201;
-console.log("components:", {opened: opened.status, again: again.status, src: lockOwner?.source, lockGone, conflict: conflict.status});
-console.log(ok ? "RESUME/LOCK: OK" : "RESUME/LOCK: FAIL");
-process.exit(ok ? 0 : 1);
+  await api("DELETE", `/v1/sessions/${target.id}`);
+  check("lock released on stop", !fs.existsSync(lockDir));
+
+  // 伪造另一个活进程（pid 1）的锁，再试 attach
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    `${lockDir}/owner.json`,
+    JSON.stringify({
+      v: 1,
+      pid: 1,
+      host: os.hostname(),
+      bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      startTicks: fs.readFileSync("/proc/1/stat", "utf8").split(") ")[1].split(" ")[19],
+      sessionFile: file,
+      instanceId: "foreign",
+      acquiredAt: new Date().toISOString(),
+    }),
+  );
+  const conflict = await api("POST", "/v1/sessions", { id: target.id, cwd: target.cwd });
+  check("refuses session held elsewhere", conflict.status === 409, conflict.body?.error?.message);
+  fs.rmSync(lockDir, { recursive: true, force: true });
+} catch (err) {
+  failures++;
+  console.error("TEST ERROR", err);
+} finally {
+  await hub.close();
+  console.log(failures === 0 ? "LOCK/RESUME: OK" : `LOCK/RESUME: ${failures} FAILURE(S)`);
+  process.exit(failures === 0 ? 0 : 1);
+}
