@@ -116,6 +116,7 @@ async function waitProbe(kind, timeoutMs = 20000) {
 let stream = null;
 let stream2 = null;
 let stream3 = null;
+let promptPromise2 = null;
 try {
   const unknownLease = await api("POST", "/v1/sessions/00000000-0000-4000-8000-000000000000/lease");
   check(
@@ -189,6 +190,34 @@ try {
   stream2 = openStream(id, 0);
   const replay = await waitFor(stream2, (ev) => ev.type === "ui_request");
   check("ui_request 可从环形缓冲回放", Boolean(replay), replay ? `seq=${replay.seq}` : "超时");
+
+  // ---- 真定时器过期（不是「已回答再答」那种替代断言）----
+  promptPromise2 = api("POST", `/v1/sessions/${id}/prompt`, { text: "/probe-timeout" });
+  const ttlReq = await waitFor(stream2, (ev) => ev.type === "ui_request" && (ev.title ?? "").includes("timeout"));
+  check("带 timeout 的 ui_request 到达且透出 timeout", Boolean(ttlReq) && ttlReq.timeout === 1000, ttlReq ? `timeout=${ttlReq.timeout}` : "超时");
+  await new Promise((r) => setTimeout(r, 6800)); // timeout 1000ms + hub 缓冲 5s
+  const expired = await api("POST", `/v1/sessions/${id}/ui/${ttlReq.uiId}`, { confirmed: true });
+  check(
+    "待答表真过期（超 timeout+5s 后回答 409）",
+    expired.status === 409 && expired.body?.error?.code === "unknown_ui_request",
+    `status=${expired.status} code=${expired.body?.error?.code}`,
+  );
+  const ttlDone = await waitProbe("timeout_confirm", 6000);
+  check("pi 侧按自己的 timeout 兜底（拿到 false 而不是挂住）", ttlDone?.confirmed === false, JSON.stringify(ttlDone));
+  await promptPromise2;
+
+  // ---- editor 预填透传（P2 修复的回归）----
+  promptPromise2 = api("POST", `/v1/sessions/${id}/prompt`, { text: "/probe-editor" });
+  const editorReq = await waitFor(stream2, (ev) => ev.type === "ui_request" && ev.method === "editor");
+  check(
+    "editor 的 prefill 透传",
+    Boolean(editorReq) && editorReq.prefill === "# 预填内容\n第二行",
+    editorReq ? JSON.stringify(editorReq.prefill) : "超时",
+  );
+  await api("POST", `/v1/sessions/${id}/ui/${editorReq.uiId}`, { value: "# 改过的内容" });
+  const editorDone = await waitProbe("editor", 6000);
+  check("editor 回答 value 回传 pi", editorDone?.text === "# 改过的内容", JSON.stringify(editorDone));
+  await promptPromise2;
 
   await api("DELETE", `/v1/sessions/${id}`);
 } catch (err) {

@@ -132,7 +132,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |
 | `entry_appended` | `entry` | 扩展追加的自定义条目；序列化超 8 KB 时降级 `{type,id,truncated:true}` |
 | `extension_error` | `extensionPath,event,error` | 扩展抛错（不阻断对话） |
-| `ui_request` | `uiId,method,title,message?,options?,placeholder?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放 |
+| `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放 |
 | `ui_notify` | `uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,text?` | 扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答 |
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
 | `error` | `message` | 会话级错误 |

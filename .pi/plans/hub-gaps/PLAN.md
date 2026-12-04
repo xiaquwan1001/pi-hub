@@ -139,3 +139,11 @@ P1 交付项（服务端）：
 - 5 个变异全部红（改坏实现看门禁是否真会报）：
   `ui` 分支改回一律 cancelled、删 `activeToolEvents` 补状态、删 data 心跳帧、`lease` 改成 `requireLive`、`/v1/files` 去掉路径前缀校验。
 - `test/lock-and-resume.mjs` 与 `test/interop-desktop-lock.mjs` 仍 OK（先前一次失败的根因是它们按 `cwd.includes("pi-hub-")` 挑目标，误命中本机正在跑的桌面会话 `pi-hub-suite`，被 409 挡住 —— 环境问题，非回归）。
+
+### P1 复核（R-verify，ACCEPT with notes）与 P2 修复
+
+- 复核独立重跑 `gate --all` / `--selftest` 均绿，4/4 变异红（含符号链接越界实测 403、TTL 手工实测生效）。
+- P2-1 已修：`ui_request` 漏转发 editor 的 `prefill`（会让手机端覆盖用户原文）→ 事件加 `prefill`，单测 + ui-bridge 端到端各一条。
+- P2-2 已修：原先「409 过期」只是替代断言（已回答再答），**真定时器过期无自动化覆盖** → 夹具加 `/probe-timeout`（timeout 1000ms），ui-bridge 实测「等 6.8 s 后回答 → 409」且 `pi 侧拿到 false 不挂住`。
+- 顺手加 `/probe-editor`：验证 `prefill` 透传 + `value` 回传（`editor` 回答路径此前未测）。
+- ui-bridge 现 **20 项断言**（含 6.8 s TTL 等待，gate 总时长 +7 s）。

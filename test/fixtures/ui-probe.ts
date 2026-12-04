@@ -22,6 +22,23 @@ export default function (pi) {
     }
   };
 
+  pi.registerCommand("probe-timeout", {
+    description: "pi-hub e2e: 发一个带 1s timeout 的 confirm，用来验证 hub 侧待答表过期",
+    handler: async (_args, ctx) => {
+      record({ kind: "timeout_start" });
+      const confirmed = await ctx.ui.confirm("pi-hub e2e timeout", "这条不会有人回答", { timeout: 1000 });
+      record({ kind: "timeout_confirm", confirmed: Boolean(confirmed) });
+    },
+  });
+
+  pi.registerCommand("probe-editor", {
+    description: "pi-hub e2e: 发一个带 prefill 的 editor，验证预填文本透传",
+    handler: async (_args, ctx) => {
+      const text = await ctx.ui.editor("编辑这段", "# 预填内容\n第二行");
+      record({ kind: "editor", text: text ?? null });
+    },
+  });
+
   pi.registerCommand("probe", {
     description: "pi-hub e2e: 发一个 confirm 对话框并记录答案",
     handler: async (_args, ctx) => {

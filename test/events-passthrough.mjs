@@ -423,6 +423,14 @@ test("uiRequestEvent：不是对话框的方法都不进 pending（含 setStatus
   }
 });
 
+test("uiRequestEvent：editor 的 prefill 原样透传（漏了会清空用户原文）", () => {
+  const out = uiRequestEvent({ id: "u7", method: "editor", title: "编辑", prefill: "第一行\n第二行" });
+  assert.equal(out.dialog, true);
+  assert.equal(out.event.prefill, "第一行\n第二行");
+  const noPrefill = uiRequestEvent({ id: "u8", method: "editor" });
+  assert.equal(noPrefill.event.prefill, null);
+});
+
 test("uiRequestEvent：editor 也是对话框", () => {
   const out = uiRequestEvent({ id: "u6", method: "editor", title: "编辑", timeout: 1000 });
   assert.equal(out.dialog, true);

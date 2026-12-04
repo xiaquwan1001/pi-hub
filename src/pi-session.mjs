@@ -546,6 +546,8 @@ export function uiRequestEvent(rec) {
       message: rec.message ?? null,
       options: Array.isArray(rec.options) ? rec.options : null,
       placeholder: rec.placeholder ?? null,
+      // editor 的预填文本（漏了它手机会把原文本清空）
+      prefill: typeof rec.prefill === "string" ? rec.prefill : null,
       timeout: Number.isFinite(rec.timeout) ? rec.timeout : null,
     },
   };
