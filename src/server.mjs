@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
+import { AUTH_DISABLED, HEARTBEAT_MS, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
@@ -212,7 +212,7 @@ function sse(req, res, session, since) {
     // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
     res.write(": ping\n\n");
     res.write(`data: ${JSON.stringify({ type: "heartbeat", ts: Date.now() })}\n\n`);
-  }, 15000);
+  }, HEARTBEAT_MS);
   const cleanup = () => {
     clearInterval(heartbeat);
     unsubscribe();

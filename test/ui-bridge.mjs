@@ -23,6 +23,7 @@ fs.writeFileSync(OUT, "");
 // 必须在 import server 之前设：piArgs() 在 spawn 时读这两个变量
 process.env.PI_HUB_EXTENSIONS = FIXTURE;
 process.env.UI_PROBE_OUT = OUT;
+process.env.PI_HUB_HEARTBEAT_MS = "250"; // 只在测试里压缩心跳间隔
 
 const { createHubServer } = await import("../src/server.mjs");
 
@@ -114,7 +115,15 @@ async function waitProbe(kind, timeoutMs = 20000) {
 
 let stream = null;
 let stream2 = null;
+let stream3 = null;
 try {
+  const unknownLease = await api("POST", "/v1/sessions/00000000-0000-4000-8000-000000000000/lease");
+  check(
+    "非 live 会话 lease 不 spawn",
+    unknownLease.status === 200 && unknownLease.body?.live === false && hub.registry.list().length === 0,
+    `status=${unknownLease.status} live=${unknownLease.body?.live} liveCount=${hub.registry.list().length}`,
+  );
+
   const created = await api("POST", "/v1/sessions", { cwd: CWD });
   check("session created", created.status === 201, `status=${created.status}`);
   const id = created.body.session.id;
@@ -159,6 +168,22 @@ try {
   const again = await api("POST", `/v1/sessions/${id}/ui/${uiRequest.uiId}`, { confirmed: true });
   check("已回答的 id 再答回 409", again.status === 409 && again.body?.error?.code === "unknown_ui_request", `status=${again.status}`);
 
+  // 心跳：data 帧（无 id 行）必须到达，客户端才能做静默判死
+  const beat = await waitFor(stream, (ev) => ev.type === "heartbeat", 5000);
+  check("heartbeat data 帧到达", Boolean(beat) && typeof beat.ts === "number", beat ? `ts=${beat.ts}` : "超时");
+
+  // 重连补状态：把「正在跑的工具」直接注入 live session，重连时必须收到 replay 帧
+  const live = hub.registry.get(id);
+  live.activeTools.set("t-replay", { name: "bash", args: { command: "sleep 30" }, startedAt: Date.now() - 3000, preview: "partial output" });
+  stream.stop();
+  stream3 = openStream(id, 1); // since>0 = 重连
+  const replayStart = await waitFor(stream3, (ev) => ev.type === "tool_start" && ev.id === "t-replay" && ev.replay === true);
+  const replayProgress = await waitFor(stream3, (ev) => ev.type === "tool_progress" && ev.id === "t-replay" && ev.replay === true);
+  check("重连补 tool_start（replay:true + elapsedMs）", Boolean(replayStart) && replayStart.elapsedMs >= 2000, replayStart ? `elapsedMs=${replayStart.elapsedMs}` : "超时");
+  check("重连补 tool_progress（带部分输出）", Boolean(replayProgress) && replayProgress.preview === "partial output", replayProgress?.preview);
+  live.activeTools.clear();
+  stream3.stop();
+
   // 重连回放：ui_request 在环形缓冲里，从 since=0 重订阅仍能看到
   stream.stop();
   stream2 = openStream(id, 0);
@@ -172,6 +197,7 @@ try {
 } finally {
   stream?.stop();
   stream2?.stop();
+  stream3?.stop();
   await hub.close();
   fs.rmSync(CWD, { recursive: true, force: true });
   console.log(failures === 0 ? "UI-BRIDGE: OK" : `UI-BRIDGE: ${failures} FAILURE(S)`);

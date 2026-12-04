@@ -16,6 +16,8 @@ export const PORT = Number(process.env.PI_HUB_PORT || 6768);
 export const HOST = process.env.PI_HUB_HOST || "0.0.0.0";
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
+/** SSE 心跳间隔（注释帧 + data 帧各一条）。 */
+export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || 15000);
 export const EVICT_IDLE_MS = Number(process.env.PI_HUB_EVICT_IDLE_MS || 30000);
 export const AUTH_DISABLED = process.env.PI_HUB_NO_AUTH === "1";
 
