@@ -33,6 +33,16 @@ node bin/pi-hub.mjs doctor
 node bin/pi-hub.mjs serve
 ```
 
+也可以从 npm 装（包名是 scoped 的 `@xuqianhui/pi-hub`；CLI 仍叫 `pi-hub`）：
+
+```bash
+npm i -g @xuqianhui/pi-hub     # 或 npx @xuqianhui/pi-hub doctor
+pi-hub doctor
+pi-hub serve
+```
+
+> 为什么是 scoped：npm 对新包名做相似度拦截，unscoped 的 `pi-hub` 首次发布被 403 拒绝（"name too similar"）。
+
 推 `v*` tag 时 CI 用 `npm pack` 打 tarball 并挂到 Release：
 
 ```bash
