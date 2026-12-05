@@ -60,11 +60,84 @@ unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用�
 systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报 `spawn pi ENOENT`（建会话/模型列表全挂），
 而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
 
+## 鉴权：四种入口
+
+| 入口 | 谁用 | 怎么开 | 要点 |
+|---|---|---|---|
+| **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用 |
+| **M2** 设备令牌 + ECDSA 签名 | 手机 App | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；嗅探到令牌也签不出请求 |
+| **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
+| **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web-login` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
+
+加分项：**M5** TOTP 二因子（`PI_HUB_TOTP_SECRET` + `pi-hub totp setup`）、**M6** 反向代理可信身份
+（Tailscale Serve / Cloudflare Access，`PI_HUB_TRUST_PROXY=1` + shared secret）。
+完整选型指南、失败码表、吊销/轮换与威胁边界见 [docs/AUTH.md](docs/AUTH.md)。
+
+```bash
+pi-hub web-login                 # 打印 http://<host>:<port>/#code=XXXX-XXXX（码 2 min 有效，不打印令牌）
+pi-hub web-sessions              # id / createdAt / lastSeenAt / expiresAt / ip
+pi-hub web-sessions --revoke <id|all>
+pi-hub totp setup                # 打印 base32 secret + otpauth URI（不写文件）
+pi-hub totp verify 123456
+```
+
+> `pi-hub web-login --ttl 30m` 的 `--ttl` 是**兑换出的浏览器会话有效期**（60s..90d，缺省跟
+> `PI_HUB_WEB_TTL_MS`），**不是一次性码的有效期**（码固定 2 min）。
+
+## 网页界面
+
+hub 自带同源网页 SPA（`web/`，原生 ES module、无框架、无 CDN、无构建步骤），手机浏览器直接开就是客户端：
+
+```bash
+node bin/pi-hub.mjs serve
+# 手机与主机在同一 Tailscale/WireGuard 网段时打开：http://<主机地址>:6768/
+```
+
+- **登录**：手机页面粘贴主令牌（`node bin/pi-hub.mjs token` 查看）。`POST /v1/web/login` 成功后浏览器拿到
+  `HttpOnly; SameSite=Strict; Path=/` 的 `pihub_session` cookie，默认 **30 天**免登录（`PI_HUB_WEB_TTL_MS` 可改）；
+  服务端内存里只存 `sha256(session)`，hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）。令牌本身不进 localStorage。
+- **写操作防 CSRF**：`GET /v1/web/csrf` 下发与 cookie 绑定的 token，非 GET/HEAD 请求必须带 `x-pi-csrf`，不匹配回 `403 {code:"csrf"}`
+  （double-submit；Bearer / 设备签名请求不需要）。cookie 与 bearer 同时存在时 bearer 优先，坏 bearer 不会静默降级成 cookie。
+- **PWA 安装**：Android Chrome / 华为浏览器打开 `http://<主机>:6768/` → 菜单「添加到主屏幕」。
+  页面带 `manifest.webmanifest`（`name`/`short_name` `pi hub`、`start_url` `/`、`display` `standalone`、深色 `theme_color`）、
+  `/icons/icon.svg` 与 service worker（`/sw.js`，只缓存静态壳，API/SSE 永远走网络）；装完是独立窗口、无地址栏。
+- **界面**：会话抽屉（搜索 / 按时间分组 / 新建会话 + 工作区 cwd 选择）、聊天页（历史回放、SSE 流式、自研 markdown 轻渲染含代码块转义、
+  思考折叠、工具卡片合并、发送/停止、模型与推理强度选择、图片与文档上传）、用量/上下文显示；布局用 `100dvh` + `env(safe-area-inset-*)`，暗色为主。
+- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/style.css`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读，
+  白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
+  `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
+  `content-security-policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`。
+
+> 网页与 API 同源、走同一套鉴权（Bearer / 设备签名 / cookie）。`http://` 下 cookie 没有 `Secure` 也是同网段可嗅探的，
+> 出门请走 Tailscale/WireGuard（见「限制」）。
+
+## 更新检查
+
+`GET /v1/update` 是客户端的**唯一更新源**（手机不直连 GitHub；hub 不可达时客户端只显示「无法检查」）：
+
+```json
+{ "checkedAt":"2026-12-05T07:00:00.000Z", "source":"github", "error":null,
+  "server":  { "current":"0.3.0", "latest":"0.3.0", "url":"https://github.com/xiaquwan1001/pi-hub/releases/latest" },
+  "android": { "current":"0.2.0", "latest":"0.2.0", "url":"https://github.com/xiaquwan1001/pi-hub-android/releases/latest" } }
+```
+
+- `server.current` 取本包 `package.json` 版本；`?android=<版本>` 回填 `android.current`（客户端传 `BuildConfig.VERSION_NAME`），不传为 `null`。
+- 缓存 **1 h**；上游失败仍回 **200**，原因写进 `error`、`latest` 为 `null`，绝不 500（UI 显示「检查失败」而不是打挂页面）。
+- 取数顺序：`curl -fsS --max-time 8`（**继承宿主 `HTTPS_PROXY`/`HTTP_PROXY`**，有代理的机器把代理 env 放进 hub 的启动环境，systemd unit 里同样生效）
+  → Node `https` 直连兜底。任一路径拿到 JSON 即可，两路都失败才置 `error`。
+- 版本比较是纯函数 `compareVersions(a, b)`（`x.y.z` + 可选 `-pre`，`-pre` 小于同号正式版），单测在 `test/update-check.mjs`。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_HUB_PORT` / `--port` | `6768` | 监听端口 |
+| `PI_HUB_WEB_TTL_MS` | `2592000000`（30 天） | 网页会话 cookie 有效期（毫秒） |
+| `PI_HUB_TOTP_SECRET` | 空（不启用） | base32 TOTP secret；设了则 `/v1/web/login` 与 `/v1/web/otp/redeem` 必须带 `totp`（`pi-hub totp setup` 生成） |
+| `PI_HUB_TRUST_PROXY` | off | `1` = 信任反向代理身份头（等价主令牌），见 `PI_HUB_PROXY_*` 与 docs/AUTH.md |
+| `PI_HUB_PROXY_SECRET` | 空 | 反代共享 secret，须与请求头 `x-pi-proxy-secret` 相同；为空则拒绝所有代理身份 |
+| `PI_HUB_PROXY_CIDRS` | 空（仅 loopback） | 逗号分隔的可信来源网段（裸 IP = /32），如 `100.64.0.0/10,127.0.0.1` |
+| `PI_HUB_PROXY_USER_HEADER` | `x-pi-proxy-user` | 承载用户身份的头名（会进日志/审计） |
 | `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
@@ -88,6 +161,15 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/health` | `{ok, version, liveSessions, idleMs}` |
+| POST | `/v1/web/login` | 主令牌换网页会话 cookie：`{token, totp?}` → `{ok,expiresAt}` + `Set-Cookie: pihub_session=…`（`HttpOnly; SameSite=Strict; Path=/`，https 加 `Secure`）；`AUTH_DISABLED` 时直接放行并回 `{ok,authDisabled:true}`；错令牌 `401 invalid_token`（≥250 ms 失败延迟），设了 `PI_HUB_TOTP_SECRET` 而缺/错 `totp` → `401 bad_totp`，每 IP 10 次/分 → `429 rate_limited` |
+| GET | `/v1/web/session` | 网页启动自检：`{ok,expiresAt}`（cookie 有效或带主令牌 Bearer 都算 `ok:true`；未登录也回 200，`ok:false`） |
+| GET | `/v1/web/sessions` | 网页会话列表（cookie 会话，或主令牌/可信代理身份）：`{ok,sessions:[{id,createdAt,lastSeenAt,expiresAt,ip,uaHash}],currentId}` |
+| DELETE | `/v1/web/sessions/:id` | 吊销一条网页会话 → `{ok:true,id}`；cookie 鉴权需 `x-pi-csrf`，未知 id → `404 session_not_found` |
+| POST | `/v1/web/otp` | **本机管理**（loopback + 主令牌）：生成一次性登录码 → `201 {code,expiresAt}`；码 2 min、单次、每 IP 10 次/分 |
+| POST | `/v1/web/otp/redeem` | 兑换一次性登录码（**无鉴权**，每 IP 10 次/分）：`{code, totp?, sessionTtlMs?}` → `200 {ok,expiresAt}` + session cookie；`sessionTtlMs` 只覆盖本次会话有效期（60s..90d），码本身仍 2 min；`unknown→400 invalid_code`、`expired→410 code_expired`、`used→410 code_used`、`too_many→429 too_many_attempts` |
+| POST | `/v1/web/logout` | 删会话并 `Set-Cookie: pihub_session=; Max-Age=0`；cookie 鉴权下仍需 `x-pi-csrf` |
+| GET | `/v1/web/csrf` | 下发与 cookie 绑定的 CSRF token `{csrf,expiresAt}`；cookie 鉴权下非 GET/HEAD 必须带 `x-pi-csrf`，缺失/不匹配 → `403 {code:"csrf"}` |
+| GET | `/v1/update?android=<ver>` | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
 | GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于） |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |

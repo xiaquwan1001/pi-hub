@@ -1,15 +1,47 @@
 {
   "name": "pi-hub",
-  "version": "0.2.0",
-  "private": true,
+  "version": "0.3.0",
   "type": "module",
-  "description": "Minimal HTTP+SSE hub over pi RPC mode: one writer per session, many readers",
-  "engines": { "node": ">=22.19" },
-  "bin": { "pi-hub": "./bin/pi-hub.mjs" },
+  "description": "HTTP+SSE hub over pi RPC mode with a built-in web UI: one writer per session, many readers",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-hub.git"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-hub#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-hub/issues"
+  },
+  "keywords": [
+    "pi",
+    "agent",
+    "android",
+    "self-hosted",
+    "sse"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "systemd",
+    "LICENSE",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "bin": {
+    "pi-hub": "./bin/pi-hub.mjs"
+  },
   "scripts": {
     "start": "node bin/pi-hub.mjs serve",
     "token": "node bin/pi-hub.mjs token",
     "doctor": "node bin/pi-hub.mjs doctor",
-    "smoke": "node test/smoke.mjs"
+    "smoke": "node test/smoke.mjs",
+    "prepublishOnly": "node --check bin/pi-hub.mjs && for f in src/*.mjs; do node --check \"$f\"; done"
   }
 }

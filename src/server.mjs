@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -9,6 +9,12 @@ import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, piArgs } from "./pi-args.mjs";
 import { peek as peekSessionLock } from "./session-lock.mjs";
 import { PairingStore, publicDevice } from "./pairing.mjs";
+import { mimeForFile, serveStatic } from "./static.mjs";
+import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
+import { createOtpStore } from "./otp.mjs";
+import { base32Decode, verifyTotp } from "./totp.mjs";
+import { parseTrustProxyEnv, resolveProxyIdentity } from "./proxy-auth.mjs";
+import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -17,12 +23,15 @@ function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
 
-function json(res, status, value) {
+// API 响应一律 no-store；content-security-policy 只对 HTML/JS document 有意义，
+// 由 src/static.mjs 的 serveStatic 下发（这里不重复加）。
+function json(res, status, value, extraHeaders = {}) {
   const body = JSON.stringify(value);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
     "cache-control": "no-store",
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -30,6 +39,62 @@ function json(res, status, value) {
 function bearerToken(req) {
   const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
   return match ? match[1].trim() : null;
+}
+
+/** 登录失败延迟：只在路由层加，AUTH-1 的纯函数保持不阻塞（单测不被拖慢）。 */
+const LOGIN_FAILURE_DELAY_MS = 250;
+/** 一次性码兑换可选的会话 TTL（`sessionTtlMs`）允许范围。 */
+const SESSION_TTL_MIN_MS = 60 * 1000;
+const SESSION_TTL_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+const OTP_RATE_LIMIT = 10;
+const OTP_RATE_WINDOW_MS = 60 * 1000;
+const TOTP_COUNTER_TTL_MS = 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 固定窗口限速：每 ip 每 windowMs 最多 limit 次；返回 true 表示本次被拒（不计数）。 */
+function slidingWindowLimiter({ limit = OTP_RATE_LIMIT, windowMs = OTP_RATE_WINDOW_MS } = {}) {
+  const hits = new Map();
+  return (ip) => {
+    const key = ip || "unknown";
+    const now = Date.now();
+    const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= limit) {
+      hits.set(key, recent);
+      return true;
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    return false;
+  };
+}
+
+/** OTP 兑换可选的会话 TTL；缺省返回 null（用 WebAuth 默认 30 天）。 */
+function readSessionTtl(raw) {
+  if (raw === undefined || raw === null) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < SESSION_TTL_MIN_MS || value > SESSION_TTL_MAX_MS) {
+    throw new HttpError(
+      400,
+      `sessionTtlMs must be an integer in ${SESSION_TTL_MIN_MS}..${SESSION_TTL_MAX_MS}`,
+      "invalid_session_ttl",
+    );
+  }
+  return value;
+}
+
+/** base32 secret → Buffer；坏值只停用 TOTP（绝不因此把用户挡在门外）。 */
+function loadTotpSecret(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  try {
+    const secret = base32Decode(text);
+    if (secret.length) return secret;
+    log("PI_HUB_TOTP_SECRET 为空密钥，TOTP 已停用");
+  } catch (err) {
+    log("PI_HUB_TOTP_SECRET 不是合法 base32，TOTP 已停用:", err.message);
+  }
+  return null;
 }
 
 /** 主令牌：恒时比较（长度也参与判定，行为与旧实现一致）。 */
@@ -42,23 +107,34 @@ function matchesPrimaryToken(given, token) {
 }
 
 /**
- * 鉴权：主令牌（无签名）或设备令牌 + 完整签名。
+ * 鉴权优先级：主令牌（Bearer）> 设备令牌 + 完整签名 > Web 会话 cookie。
+ * - 带了 Bearer 就只按 Bearer/设备签名判（失败不回落 cookie，否则令牌错误会被静默降级）。
+ * - cookie 只承载「浏览器登录态」，因此非 GET/HEAD 必须再带 `x-pi-csrf`（与 cookie 绑定）。
  * 设备签名覆盖 SHA256(body)，所以调用前 req.rawBody 必须已就绪。
  */
-function authenticate(req, token, rawBody, pairing) {
-  if (AUTH_DISABLED) return { ok: true, primary: true, device: null };
+function authenticate(req, token, rawBody, pairing, webAuth) {
+  if (AUTH_DISABLED) return { ok: true, primary: true, device: null, via: "disabled" };
   const given = bearerToken(req);
-  if (!given) return { ok: false, code: "unauthorized", message: "unauthorized" };
-  if (matchesPrimaryToken(given, token)) return { ok: true, primary: true, device: null };
-  const verdict = pairing.verifyDeviceSignature({
-    method: req.method ?? "GET",
-    path: req.url ?? "/",
-    headers: req.headers,
-    rawBody,
-    token: given,
-  });
-  if (!verdict.ok) return { ok: false, code: verdict.code, message: verdict.message };
-  return { ok: true, primary: false, device: verdict.device };
+  if (given) {
+    if (matchesPrimaryToken(given, token)) return { ok: true, primary: true, device: null, via: "bearer" };
+    const verdict = pairing.verifyDeviceSignature({
+      method: req.method ?? "GET",
+      path: req.url ?? "/",
+      headers: req.headers,
+      rawBody,
+      token: given,
+    });
+    if (!verdict.ok) return { ok: false, code: verdict.code, message: verdict.message };
+    return { ok: true, primary: false, device: verdict.device, via: "device" };
+  }
+  const cookie = webAuth.cookieValue(req);
+  const web = webAuth.session(cookie);
+  if (!web.ok) return { ok: false, code: "unauthorized", message: "unauthorized" };
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && !webAuth.verifyCsrf(cookie, req.headers["x-pi-csrf"])) {
+    return { ok: false, status: 403, code: "csrf", message: "x-pi-csrf header required" };
+  }
+  return { ok: true, primary: false, device: null, via: "cookie" };
 }
 
 function clientIp(req) {
@@ -142,24 +218,6 @@ async function listCommands() {
   }));
   commandsCache = { at: Date.now(), value: commands };
   return commands;
-}
-
-const MIME_BY_EXT = {
-  ".html": "text/html; charset=utf-8",
-  ".htm": "text/html; charset=utf-8",
-  ".md": "text/markdown; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".zip": "application/zip",
-};
-
-function mimeForFile(file) {
-  return MIME_BY_EXT[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 
 let thinkingCache = { at: 0, value: null };
@@ -671,10 +729,60 @@ function sse(req, res, session, since) {
   res.on("close", cleanup);
 }
 
-export function createHubServer() {
+export function createHubServer({ fetchJson } = {}) {
   const registry = new Registry({ log });
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
   const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
+  // Web 会话只在内存：hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）
+  const webAuth = new WebAuth({ token, log });
+  // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
+  const otpStore = createOtpStore();
+  const otpCreateLimited = slidingWindowLimiter();
+  const otpRedeemLimited = slidingWindowLimiter();
+  // 反代可信身份（M6）与 TOTP（M5）在进程启动时各读一次 env：
+  // PI_HUB_TRUST_PROXY / PI_HUB_PROXY_SECRET / PI_HUB_PROXY_CIDRS / PI_HUB_PROXY_USER_HEADER、PI_HUB_TOTP_SECRET
+  const proxyTrust = parseTrustProxyEnv(process.env);
+  const totpSecret = loadTotpSecret(process.env.PI_HUB_TOTP_SECRET);
+  /** TOTP 已用步号（防同窗口重放）：步号 → 命中时间，60 s 清理。 */
+  const totpCounters = new Map();
+  const checkTotp = (code) => {
+    if (!totpSecret) return true;
+    const now = Date.now();
+    for (const [counter, at] of totpCounters) if (now - at > TOTP_COUNTER_TTL_MS) totpCounters.delete(counter);
+    return verifyTotp(totpSecret, code, {
+      usedCounters: {
+        has: (counter) => totpCounters.has(counter),
+        add: (counter) => totpCounters.set(counter, now),
+      },
+    });
+  };
+  /**
+   * 建网页会话 + 下发 cookie。`ttlMs` 只用于一次性码兑换（`sessionTtlMs`）：
+   * web-auth.mjs 的 createSession 没有 per-call TTL，这里建完再改台账条目的 expiresAt，
+   * 保证 cookie Max-Age 与台账一致（模块本身不改，归 AUTH-1）。
+   */
+  function issueWebSession(req, res, { ip = null, ttlMs = null, reason = "web" } = {}) {
+    const issued = webAuth.createSession({ ip, ua: req.headers["user-agent"] ?? null });
+    let expiresAt = issued.expiresAt;
+    if (ttlMs !== null) {
+      expiresAt = Date.now() + ttlMs;
+      const entry = webAuth.sessions.get(createHash("sha256").update(issued.session).digest("hex"));
+      if (entry) entry.expiresAt = expiresAt;
+    }
+    log("web session issued", reason, ip ?? "unknown", ttlMs === null ? "default-ttl" : `${ttlMs}ms`);
+    return json(
+      res,
+      200,
+      { ok: true, expiresAt: new Date(expiresAt).toISOString() },
+      {
+        "set-cookie": sessionCookie(issued.session, {
+          secure: isSecureRequest(req),
+          maxAgeSeconds: ttlMs === null ? webAuth.ttlSeconds : Math.floor(ttlMs / 1000),
+        }),
+      },
+    );
+  }
+  const updates = new UpdateChecker(fetchJson ? { fetchJson } : {});
   const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
   reaper.unref();
 
@@ -683,11 +791,128 @@ export function createHubServer() {
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
     try {
+      // 静态资源必须先于鉴权：登录页本身不能要求 cookie（否则浏览器永远进不来）。
+      // 路由白名单在 src/static.mjs，未命中返回 false 继续走 /v1。
+      if (serveStatic(req, res, url)) return;
+
       // 入口一次性 buffer：设备签名覆盖 SHA256(body)。上限按路由定：上传 32 MB，其余 JSON 16 MB。
       req.rawBody =
         method === "GET" || method === "HEAD"
           ? Buffer.alloc(0)
           : await bufferBody(req, url.pathname === "/v1/upload" ? MAX_UPLOAD : MAX_BODY);
+
+      // 反向代理可信身份（M6）：命中就等价主令牌，未启用或头不匹配时完全不影响后面的鉴权链。
+      const proxyIdentity = resolveProxyIdentity(req.headers, clientIp(req), proxyTrust);
+      if (proxyIdentity.ok) req.auth = { kind: "proxy", user: proxyIdentity.user };
+
+      // ---------- 同源 Web 会话（cookie 注入鉴权，PLAN C5） ----------
+      // POST /v1/web/login {token, totp?}：主令牌换 session cookie（每 IP 10 次/分；失败延迟 250 ms）
+      if (method === "POST" && url.pathname === "/v1/web/login") {
+        const ip = clientIp(req);
+        if (webAuth.rateLimited(ip)) {
+          throw new HttpError(429, "too many login attempts", "rate_limited");
+        }
+        const body = readJsonBody(req);
+        const presented = typeof body.token === "string" ? body.token : "";
+        const tokenOk = AUTH_DISABLED || matchesPrimaryToken(presented, token);
+        const totpOk = tokenOk ? checkTotp(body.totp) : true;
+        if (!tokenOk || !totpOk) {
+          webAuth.limiter.fail(ip);
+          log(tokenOk ? "web login rejected (totp)" : "web login rejected", ip);
+          await sleep(LOGIN_FAILURE_DELAY_MS);
+          if (!tokenOk) throw new HttpError(401, "invalid token", "invalid_token");
+          throw new HttpError(401, "invalid TOTP code", "bad_totp");
+        }
+        const verdict = webAuth.login({ token: presented, ip, ua: req.headers["user-agent"] ?? null });
+        if (verdict.disabled) return json(res, 200, { ok: true, authDisabled: true, expiresAt: null });
+        webAuth.limiter.succeed(ip);
+        log("web login", ip);
+        return json(
+          res,
+          200,
+          { ok: true, expiresAt: new Date(verdict.expiresAt).toISOString() },
+          { "set-cookie": sessionCookie(verdict.session, { secure: isSecureRequest(req), maxAgeSeconds: webAuth.ttlSeconds }) },
+        );
+      }
+
+      // GET /v1/web/session：SPA 启动时问「我现在算不算登录」；无 cookie 时 Bearer 也算登录
+      if (method === "GET" && url.pathname === "/v1/web/session") {
+        const web = webAuth.session(webAuth.cookieValue(req));
+        if (web.ok) return json(res, 200, { ok: true, expiresAt: new Date(web.expiresAt).toISOString() });
+        if (webAuth.authDisabled) return json(res, 200, { ok: true, expiresAt: null, authDisabled: true });
+        if (token && matchesPrimaryToken(bearerToken(req), token)) return json(res, 200, { ok: true, expiresAt: null });
+        return json(res, 200, { ok: false, expiresAt: null });
+      }
+
+      // POST /v1/web/logout：删会话 + 让 cookie 立即过期（cookie 鉴权下仍需 CSRF）
+      if (method === "POST" && url.pathname === "/v1/web/logout") {
+        const cookie = webAuth.cookieValue(req);
+        const web = webAuth.session(cookie);
+        if (web.ok && !webAuth.verifyCsrf(cookie, req.headers["x-pi-csrf"])) {
+          throw new HttpError(403, "x-pi-csrf header required", "csrf");
+        }
+        webAuth.logout(cookie);
+        return json(res, 200, { ok: true }, { "set-cookie": clearSessionCookie({ secure: isSecureRequest(req) }) });
+      }
+
+      // GET /v1/web/csrf：下发与 cookie 绑定的 CSRF token（double-submit）
+      if (method === "GET" && url.pathname === "/v1/web/csrf") {
+        const web = webAuth.session(webAuth.cookieValue(req));
+        if (!web.ok) {
+          if (webAuth.authDisabled) return json(res, 200, { csrf: null, authDisabled: true });
+          throw new HttpError(401, "unauthorized", "unauthorized");
+        }
+        return json(res, 200, { csrf: web.csrf, expiresAt: new Date(web.expiresAt).toISOString() });
+      }
+
+      // POST /v1/web/otp/redeem {code, totp?, sessionTtlMs?}：无鉴权但限速（每 IP 10 次/分）
+      if (method === "POST" && url.pathname === "/v1/web/otp/redeem") {
+        const ip = clientIp(req);
+        if (otpRedeemLimited(ip)) throw new HttpError(429, "too many otp redeem attempts", "rate_limited");
+        const body = readJsonBody(req);
+        // TOTP 先于兑换：错码不能把一次性码消耗掉
+        if (!checkTotp(body.totp)) {
+          log("web otp redeem rejected (totp)", ip);
+          throw new HttpError(401, "invalid TOTP code", "bad_totp");
+        }
+        const ttlMs = readSessionTtl(body.sessionTtlMs);
+        const verdict = otpStore.redeem(typeof body.code === "string" ? body.code : "");
+        if (!verdict.ok) {
+          const [status, message, code] = {
+            unknown: [400, "invalid or unknown code", "invalid_code"],
+            meta_mismatch: [400, "invalid or unknown code", "invalid_code"],
+            expired: [410, "code expired", "code_expired"],
+            used: [410, "code already used", "code_used"],
+            too_many: [429, "too many failed attempts", "too_many_attempts"],
+          }[verdict.reason] ?? [400, "invalid or unknown code", "invalid_code"];
+          log("web otp redeem failed", ip, verdict.reason);
+          throw new HttpError(status, message, code);
+        }
+        return issueWebSession(req, res, { ip, ttlMs, reason: "otp" });
+      }
+
+      // GET /v1/web/sessions：网页会话列表（cookie 会话，或主令牌 / 可信代理身份）
+      if (method === "GET" && url.pathname === "/v1/web/sessions") {
+        const out = handleWebSessionsList(req, {
+          webAuth,
+          ip: clientIp(req),
+          secure: isSecureRequest(req),
+          primary: proxyIdentity.ok || (!AUTH_DISABLED && matchesPrimaryToken(bearerToken(req), token)),
+        });
+        return json(res, out.status, out.body, out.headers);
+      }
+
+      // DELETE /v1/web/sessions/:id：吊销一条（cookie 会话需 x-pi-csrf；未知 id → 404）
+      if (method === "DELETE" && parts[0] === "v1" && parts[1] === "web" && parts[2] === "sessions" && parts[3]) {
+        const out = handleWebSessionRevoke(req, {
+          webAuth,
+          ip: clientIp(req),
+          secure: isSecureRequest(req),
+          params: { id: decodeURIComponent(parts[3]) },
+          primary: proxyIdentity.ok || (!AUTH_DISABLED && matchesPrimaryToken(bearerToken(req), token)),
+        });
+        return json(res, out.status, out.body, out.headers);
+      }
 
       // POST /v1/pair/request  (无鉴权；TTL 5 min；每 IP 10 次/分)
       if (method === "POST" && url.pathname === "/v1/pair/request") {
@@ -705,8 +930,10 @@ export function createHubServer() {
         return json(res, 200, pairing.status(pairId));
       }
 
-      const auth = authenticate(req, token, req.rawBody, pairing);
-      if (!auth.ok) throw new HttpError(401, auth.message, auth.code);
+      const auth = proxyIdentity.ok
+        ? { ok: true, primary: true, device: null, via: "proxy", user: proxyIdentity.user }
+        : authenticate(req, token, req.rawBody, pairing, webAuth);
+      if (!auth.ok) throw new HttpError(auth.status ?? 401, auth.message, auth.code);
 
       // 本地管理路由（仅 loopback + 主令牌，给 CLI 用；pending 只在 hub 内存）
       if (url.pathname === "/v1/pair/pending" || url.pathname === "/v1/pair/approve" || url.pathname === "/v1/pair/deny") {
@@ -734,6 +961,16 @@ export function createHubServer() {
         throw new HttpError(404, `no route: ${method} ${url.pathname}`, "no_route");
       }
 
+      // POST /v1/web/otp：生成一次性登录码（仅 loopback + 主令牌，同 /v1/pair/pending 口径；每 IP 10 次/分）
+      if (method === "POST" && url.pathname === "/v1/web/otp") {
+        if (!isLoopback(req)) throw new HttpError(403, "otp generation is loopback-only", "local_only");
+        if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
+        if (otpCreateLimited(clientIp(req))) throw new HttpError(429, "too many otp requests", "rate_limited");
+        const created = otpStore.create();
+        log("web otp created", clientIp(req));
+        return json(res, 201, { code: created.code, expiresAt: new Date(created.expiresAt).toISOString() });
+      }
+
       // GET /v1/devices  (仅主令牌)
       if (method === "GET" && url.pathname === "/v1/devices") {
         if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
@@ -753,7 +990,13 @@ export function createHubServer() {
 
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
-        return json(res, 200, { ok: true, version: "0.2.0", liveSessions: registry.list().length, idleMs: IDLE_MS });
+        return json(res, 200, { ok: true, version: HUB_VERSION, liveSessions: registry.list().length, idleMs: IDLE_MS });
+      }
+
+      // GET /v1/update[?android=<当前客户端版本>]  最新版本（缓存 1 h；上游失败也回 200 + error）
+      if (method === "GET" && url.pathname === "/v1/update") {
+        const androidCurrent = url.searchParams.get("android") || null;
+        return json(res, 200, await updates.get({ androidCurrent }));
       }
 
       // GET /v1/models

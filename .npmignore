@@ -1,0 +1,7 @@
+# Belt-and-braces exclusions; package.json "files" is the allowlist.
+.pi/
+test/
+.github/
+*.jks
+*.keystore
+*.log

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1115" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>pi hub</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <!-- 登录页：一块令牌输入 + 「保持登录」说明 -->
+    <section id="login" class="screen login" hidden>
+      <form id="login-form" class="login-card" autocomplete="off">
+        <h1>pi hub</h1>
+        <p class="hint">粘贴主机令牌（<code>pi-hub token</code> 可查看），或输入主机上 <code>pi-hub web-login</code> 打印的一次性码。</p>
+        <label class="field">
+          <span>令牌</span>
+          <input id="login-token" type="password" inputmode="text" autocomplete="off" spellcheck="false" placeholder="bearer token" required />
+        </label>
+        <label class="field" id="login-totp-wrap" hidden>
+          <span>验证器码（TOTP）</span>
+          <input id="login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="6 位数字" />
+        </label>
+        <button id="login-submit" class="btn primary" type="submit">登录</button>
+        <p id="login-error" class="error" hidden></p>
+        <p class="hint small">
+          登录后浏览器会拿到一枚 <code>HttpOnly</code> 会话 cookie，默认 <strong>30 天</strong> 免登录；
+          在服务器上 <code>PI_HUB_WEB_TTL_MS</code> 可改有效期。令牌本身不落 localStorage。
+        </p>
+      </form>
+    </section>
+
+    <!-- 聊天页 -->
+    <section id="app" class="screen app" hidden>
+      <header class="topbar">
+        <button id="btn-drawer" class="icon-btn" type="button" aria-label="会话列表">☰</button>
+        <div class="title-block">
+          <span id="session-title" class="title">pi hub</span>
+          <span id="session-sub" class="sub"></span>
+        </div>
+        <span id="conn-dot" class="dot off" title="未连接"></span>
+        <button id="btn-menu" class="icon-btn" type="button" aria-label="更多">⋯</button>
+      </header>
+
+      <div id="menu" class="menu" hidden>
+        <button id="btn-rename" type="button">重命名会话</button>
+        <button id="btn-compact" type="button">压缩上下文</button>
+        <button id="btn-update" type="button">检查更新</button>
+        <button id="btn-logout" type="button" class="danger">退出登录</button>
+      </div>
+
+      <main id="messages" class="messages" tabindex="0"></main>
+
+      <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
+
+      <footer class="composer">
+        <div id="usage-bar" class="usage-bar" hidden>
+          <span id="usage-context"></span>
+          <span id="usage-cost"></span>
+        </div>
+        <div id="attachments" class="attachments" hidden></div>
+        <div id="ui-requests" class="ui-requests" hidden></div>
+        <textarea id="prompt" rows="1" placeholder="发消息…（Shift+Enter 换行）" spellcheck="false"></textarea>
+        <div class="composer-row">
+          <label class="select" title="模型">
+            <span class="sr">模型</span>
+            <select id="model-select"><option value="">模型…</option></select>
+          </label>
+          <label class="select" title="推理强度">
+            <span class="sr">推理强度</span>
+            <select id="thinking-select"><option value="">强度…</option></select>
+          </label>
+          <label class="icon-btn file" title="上传图片">
+            <input id="image-input" type="file" accept="image/*" multiple hidden />
+            <span>🖼</span>
+          </label>
+          <label class="icon-btn file" title="上传文档">
+            <input id="doc-input" type="file" hidden />
+            <span>📎</span>
+          </label>
+          <button id="btn-send" class="btn primary send" type="button">发送</button>
+          <button id="btn-stop" class="btn danger send" type="button" hidden>停止</button>
+        </div>
+      </footer>
+    </section>
+
+    <!-- 会话抽屉：搜索 / 分组 / 新建 -->
+    <aside id="drawer" class="drawer" hidden>
+      <div class="drawer-head">
+        <input id="session-search" type="search" placeholder="搜索会话…" spellcheck="false" />
+        <button id="btn-drawer-close" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div id="session-list" class="session-list"></div>
+      <form id="new-session" class="new-session" autocomplete="off">
+        <div class="drawer-head">
+          <strong>新建会话</strong>
+        </div>
+        <label class="field">
+          <span>工作区 cwd</span>
+          <input id="new-cwd" list="cwd-options" placeholder="/home/me/project" spellcheck="false" required />
+          <datalist id="cwd-options"></datalist>
+        </label>
+        <label class="field">
+          <span>模型（可选）</span>
+          <select id="new-model"><option value="">默认</option></select>
+        </label>
+        <button class="btn primary" type="submit">开始</button>
+        <p id="new-error" class="error" hidden></p>
+      </form>
+    </aside>
+    <div id="scrim" class="scrim" hidden></div>
+
+    <div id="toast" class="toast" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

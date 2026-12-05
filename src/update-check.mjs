@@ -1,0 +1,218 @@
+// 更新检查：GET /v1/update 背后的纯函数 + 上游取数（缓存 1 h）。
+// 取数顺序：spawn `curl -fsS --max-time 8`（继承宿主代理 env）→ Node https 直连兜底；
+// 全失败回 {error}，绝不抛、绝不 500（PLAN C4）。
+import fs from "node:fs";
+import path from "node:path";
+import https from "node:https";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+/** 服务端版本以 package.json 为唯一真源（/v1/health 与 /v1/update 都读它）。 */
+export const HUB_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, "..", "package.json"), "utf8")).version;
+
+export const HUB_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub/releases/latest";
+export const ANDROID_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub-android/releases/latest";
+const HUB_API_URL = "https://api.github.com/repos/xiaquwan1001/pi-hub/releases/latest";
+const ANDROID_API_URL = "https://api.github.com/repos/xiaquwan1001/pi-hub-android/releases/latest";
+
+export const UPDATE_TTL_MS = 60 * 60 * 1000;
+export const UPDATE_FETCH_TIMEOUT_MS = 8000;
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+
+function parseVersion(value) {
+  const text = String(value ?? "").trim().replace(/^[vV]/, "");
+  const match = SEMVER_RE.exec(text);
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), pre: match[4] ?? null };
+}
+
+/** semver 简化：数字标识比字母标识小，标识多者（前缀相同时）更大。 */
+function comparePrerelease(a, b) {
+  const left = a.split(".");
+  const right = b.split(".");
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const l = left[i];
+    const r = right[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    const ln = /^\d+$/.test(l);
+    const rn = /^\d+$/.test(r);
+    if (ln && rn) {
+      const diff = Number(l) - Number(r);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      continue;
+    }
+    if (ln !== rn) return ln ? -1 : 1;
+    if (l !== r) return l < r ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * `compareVersions(a,b)` → -1 / 0 / 1。
+ * `x.y.z` + 可选 `-pre`；带 pre 的小于同号正式版。解析不了的按字符串比较（行为确定，不抛）。
+ */
+export function compareVersions(a, b) {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (!left || !right) {
+    const ls = String(a ?? "");
+    const rs = String(b ?? "");
+    if (ls === rs) return 0;
+    return ls < rs ? -1 : 1;
+  }
+  for (const key of ["major", "minor", "patch"]) {
+    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+  }
+  if (left.pre === right.pre) return 0;
+  if (left.pre === null) return 1;
+  if (right.pre === null) return -1;
+  return comparePrerelease(left.pre, right.pre);
+}
+
+/** `tag_name` / `name` → 去掉前导 v 的版本串；取不到返回 null。 */
+export function tagToVersion(release) {
+  const raw = release?.tag_name ?? release?.name ?? null;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  return raw.trim().replace(/^[vV]/, "");
+}
+
+/** curl 优先（继承 HTTPS_PROXY）；失败抛错，由调用方决定是否走 Node 兜底。 */
+function curlJson(url, { timeoutMs = UPDATE_FETCH_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "curl",
+      [
+        "-fsS",
+        "--max-time",
+        String(Math.ceil(timeoutMs / 1000)),
+        "-H",
+        "accept: application/vnd.github+json",
+        "-H",
+        "user-agent: pi-hub-update-check",
+        url,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const out = [];
+    const err = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", (e) => reject(e));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        const detail = Buffer.concat(err).toString("utf8").trim().slice(0, 200);
+        reject(new Error(`curl exit ${code}${detail ? `: ${detail}` : ""}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(out).toString("utf8")));
+      } catch (e) {
+        reject(new Error(`curl returned non-JSON: ${e.message}`));
+      }
+    });
+  });
+}
+
+function httpsJson(url, { timeoutMs = UPDATE_FETCH_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      { headers: { accept: "application/vnd.github+json", "user-agent": "pi-hub-update-check" } },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          if (status !== 200) {
+            reject(new Error(`http ${status}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch (e) {
+            reject(new Error(`non-JSON response: ${e.message}`));
+          }
+        });
+        res.on("error", reject);
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`timeout after ${timeoutMs} ms`)));
+    req.on("error", reject);
+  });
+}
+
+/** 默认取数：curl 优先，失败再 https 直连。 */
+export async function fetchJsonCurlThenHttps(url, options = {}) {
+  try {
+    return await curlJson(url, options);
+  } catch (curlErr) {
+    try {
+      return await httpsJson(url, options);
+    } catch (httpsErr) {
+      throw new Error(`${curlErr.message} / https: ${httpsErr.message}`);
+    }
+  }
+}
+
+function errorText(err) {
+  return String(err?.message ?? err).slice(0, 200);
+}
+
+/**
+ * 1 h 缓存的上游结果（只缓存「最新版本 + 错误」，当前版本每次现算）。
+ * 一个仓库失败不影响另一个；两者都失败仍然返回 200 + error。
+ */
+export class UpdateChecker {
+  constructor({ fetchJson = fetchJsonCurlThenHttps, now = () => Date.now(), ttlMs = UPDATE_TTL_MS } = {}) {
+    this.fetchJson = fetchJson;
+    this.now = now;
+    this.ttlMs = ttlMs;
+    /** {at, serverLatest, androidLatest, error} */
+    this.cache = null;
+  }
+
+  async upstream() {
+    const now = this.now();
+    if (this.cache && now - this.cache.at < this.ttlMs) return this.cache;
+    const [hub, android] = await Promise.all([
+      this.fetchJson(HUB_API_URL).catch((e) => ({ __error: `pi-hub: ${errorText(e)}` })),
+      this.fetchJson(ANDROID_API_URL).catch((e) => ({ __error: `pi-hub-android: ${errorText(e)}` })),
+    ]);
+    const errors = [hub.__error, android.__error].filter(Boolean);
+    this.cache = {
+      at: now,
+      serverLatest: hub.__error ? null : tagToVersion(hub),
+      androidLatest: android.__error ? null : tagToVersion(android),
+      error: errors.length ? errors.join("; ") : null,
+    };
+    return this.cache;
+  }
+
+  /** 对外的 /v1/update 响应（形状见 PLAN C4）；只读操作，任何失败都不抛。 */
+  async get({ androidCurrent = null } = {}) {
+    const upstream = await this.upstream().catch((e) => ({
+      at: this.now(),
+      serverLatest: null,
+      androidLatest: null,
+      error: errorText(e),
+    }));
+    return {
+      checkedAt: new Date(upstream.at).toISOString(),
+      source: "github",
+      error: upstream.error,
+      server: { current: HUB_VERSION, latest: upstream.serverLatest, url: HUB_RELEASES_URL },
+      android: { current: androidCurrent ?? null, latest: upstream.androidLatest, url: ANDROID_RELEASES_URL },
+    };
+  }
+}
+
+export const updateChecker = new UpdateChecker();
+
+/** 便捷入口（进程内单例缓存）。 */
+export function getUpdateInfo(options = {}) {
+  return updateChecker.get(options);
+}

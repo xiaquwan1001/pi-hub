@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+/**
+ * Web 路由端到端（假 req/res 的上一级：真 http server 但只监听 127.0.0.1:0，不 spawn pi、不碰公网）。
+ * 覆盖：静态路由 + CSP/ETag/304 + 穿越防护 + 登录/会话/CSRF + bearer 优先 + /v1/update 形状。
+ * /v1/update 的网络取数用注入的 fetchJson 替身，测试不依赖 GitHub。
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-webroutes-"));
+process.env.PI_HUB_CONFIG_DIR = tmp;
+delete process.env.PI_HUB_NO_AUTH;
+
+const { createHubServer } = await import("../src/server.mjs");
+const { resolveStaticPath } = await import("../src/static.mjs");
+const { HUB_VERSION } = await import("../src/update-check.mjs");
+
+const fakeFetchJson = async (url) =>
+  url.includes("pi-hub-android") ? { tag_name: "v9.9.9" } : { tag_name: "v0.4.0" };
+
+const hub = createHubServer({ fetchJson: fakeFetchJson });
+const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+const base = `http://127.0.0.1:${address.port}`;
+const { port } = address;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+/** 原样发送 path（fetch 会把 `..` 规范化掉，穿越测试必须绕开它）。 */
+function rawGet(rawPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: rawPath, method: "GET" }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+const get = (p, headers = {}) => fetch(base + p, { headers });
+
+async function login(token) {
+  const res = await fetch(`${base}/v1/web/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const setCookie = res.headers.getSetCookie?.()[0] ?? res.headers.get("set-cookie") ?? "";
+  return { res, body: await res.json(), setCookie, cookie: setCookie.split(";")[0] };
+}
+
+try {
+  // ---------- 静态路由（免鉴权） ----------
+  {
+    const res = await get("/");
+    const body = await res.text();
+    check("GET / → 200 且是 HTML", res.status === 200 && /text\/html/.test(res.headers.get("content-type") ?? ""));
+    check("GET / 含登录页骨架", body.includes("login-form") && body.includes("/app.js"));
+    check("GET / 带 CSP", (res.headers.get("content-security-policy") ?? "").includes("default-src 'self'"));
+    check("GET / 不缓存（no-cache）", res.headers.get("cache-control") === "no-cache");
+    check("GET / 需要 if-none-match 才有 ETag", Boolean(res.headers.get("etag")));
+  }
+
+  for (const [p, type] of [
+    ["/index.html", "text/html"],
+    ["/app.js", "text/javascript"],
+    ["/style.css", "text/css"],
+    ["/manifest.webmanifest", "application/manifest+json"],
+    ["/sw.js", "text/javascript"],
+    ["/icons/icon.svg", "image/svg+xml"],
+  ]) {
+    const res = await get(p);
+    check(`GET ${p} → 200 + ${type}`, res.status === 200 && (res.headers.get("content-type") ?? "").startsWith(type), res.headers.get("content-type") ?? "");
+    // 读完 body，避免 keep-alive 连接挂着
+    await res.text();
+  }
+
+  {
+    const res = await get("/app.js");
+    check("JS 响应带 CSP", (res.headers.get("content-security-policy") ?? "").includes("script-src 'self'"));
+    check("JS 缓存 5 分钟", res.headers.get("cache-control") === "public, max-age=300");
+    await res.text();
+  }
+
+  // ETag / 304
+  {
+    const first = await get("/style.css");
+    const etag = first.headers.get("etag");
+    await first.text();
+    const second = await get("/style.css", { "if-none-match": etag });
+    const body = await second.text();
+    check("If-None-Match 命中 → 304 空 body", second.status === 304 && body === "");
+  }
+
+  // ---------- 穿越防护 ----------
+  {
+    check("resolveStaticPath 拒绝 ..", resolveStaticPath("/icons/../app.js") === null && resolveStaticPath("/../package.json") === null);
+    check("resolveStaticPath 拒绝绝对路径/未登记名", resolveStaticPath("/package.json") === null && resolveStaticPath("/src/server.mjs") === null);
+    check("resolveStaticPath 只放行白名单", resolveStaticPath("/app.js")?.endsWith("/web/app.js") === true);
+
+    for (const p of ["/icons/../../package.json", "/../src/server.mjs", "/icons/..%2f..%2fpackage.json", "/%2e%2e/package.json"]) {
+      const res = await rawGet(p);
+      check(`穿越 ${p} 拿不到文件`, res.status !== 200 && !res.body.includes('"pi-hub"'), `status=${res.status}`);
+    }
+  }
+
+  // ---------- 未登录 ----------
+  {
+    const res = await get("/v1/sessions");
+    const body = await res.json();
+    check("GET /v1/sessions 无凭据 → 401", res.status === 401 && body.error?.code === "unauthorized");
+    const sess = await get("/v1/web/session");
+    const sessBody = await sess.json();
+    check("GET /v1/web/session 未登录 → {ok:false}", sess.status === 200 && sessBody.ok === false);
+  }
+
+  // ---------- 登录 ----------
+  const bad = await login("wrong-token");
+  check("登录错误令牌 → 401 invalid_token", bad.res.status === 401 && bad.body.error?.code === "invalid_token");
+
+  const good = await login(hub.token);
+  check("登录成功 → 200 + ok", good.res.status === 200 && good.body.ok === true);
+  check("Set-Cookie 是 HttpOnly + SameSite=Strict + Path=/", /HttpOnly/.test(good.setCookie) && /SameSite=Strict/.test(good.setCookie) && /Path=\//.test(good.setCookie));
+  check("明文 session 不出现在响应体", !JSON.stringify(good.body).includes("pihub_session"));
+
+  const cookie = { cookie: good.cookie };
+
+  {
+    const res = await get("/v1/web/session", cookie);
+    const body = await res.json();
+    check("cookie 查会话 → {ok:true,expiresAt}", res.status === 200 && body.ok === true && Number.isFinite(Date.parse(body.expiresAt)));
+  }
+  {
+    const res = await get("/v1/sessions", cookie);
+    check("cookie 可读会话列表", res.status === 200 && Array.isArray((await res.json()).sessions));
+  }
+
+  const csrfRes = await get("/v1/web/csrf", cookie);
+  const csrfBody = await csrfRes.json();
+  const csrf = csrfBody.csrf;
+  check("GET /v1/web/csrf → 32B token", csrfRes.status === 200 && /^[A-Za-z0-9_-]{43}$/.test(csrf ?? ""));
+
+  // ---------- CSRF ----------
+  {
+    const res = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { ...cookie, "content-type": "application/json" },
+      body: JSON.stringify({ cwd: "/definitely/not/here" }),
+    });
+    const body = await res.json();
+    check("cookie + 非 GET 无 CSRF → 403 csrf", res.status === 403 && body.error?.code === "csrf");
+  }
+  {
+    const res = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { ...cookie, "content-type": "application/json", "x-pi-csrf": csrf },
+      body: JSON.stringify({ cwd: "/definitely/not/here" }),
+    });
+    const body = await res.json();
+    check("cookie + CSRF → 通过鉴权（业务 400）", res.status === 400 && /cwd/.test(body.error?.message ?? ""), `status=${res.status} ${JSON.stringify(body)}`);
+  }
+
+  // ---------- bearer 优先 / 设备管理 ----------
+  {
+    const res = await fetch(`${base}/v1/sessions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${hub.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ cwd: "/definitely/not/here" }),
+    });
+    check("bearer 不需要 CSRF", res.status === 400);
+    await res.text();
+  }
+  {
+    const res = await get("/v1/devices", cookie);
+    const body = await res.json();
+    check("cookie 不是主令牌 → /v1/devices 403", res.status === 403 && body.error?.code === "primary_token_required");
+    const ok = await get("/v1/devices", { authorization: `Bearer ${hub.token}` });
+    check("bearer 可读 /v1/devices", ok.status === 200);
+    await ok.text();
+  }
+  {
+    // cookie 与 bearer 同时存在：bearer 优先（坏的 bearer 不该被 cookie 救活）
+    const res = await get("/v1/sessions", { ...cookie, authorization: "Bearer wrong" });
+    check("坏 bearer + 好 cookie → 401（不回落 cookie）", res.status === 401);
+    await res.text();
+  }
+
+  // ---------- /v1/update ----------
+  {
+    const res = await get("/v1/update", cookie);
+    const body = await res.json();
+    check(
+      "/v1/update 形状（C4）",
+      res.status === 200 &&
+        Number.isFinite(Date.parse(body.checkedAt)) &&
+        body.source === "github" &&
+        body.error === null &&
+        body.server?.current === HUB_VERSION &&
+        body.server?.latest === "0.4.0" &&
+        body.server?.url === "https://github.com/xiaquwan1001/pi-hub/releases/latest" &&
+        body.android?.latest === "9.9.9" &&
+        body.android?.url === "https://github.com/xiaquwan1001/pi-hub-android/releases/latest",
+      JSON.stringify(body),
+    );
+    const withAndroid = await (await get("/v1/update?android=0.2.0", cookie)).json();
+    check("/v1/update?android= 回填客户端当前版本", withAndroid.android?.current === "0.2.0");
+    const unauth = await get("/v1/update");
+    check("/v1/update 需要鉴权", unauth.status === 401);
+    await unauth.text();
+  }
+
+  // ---------- 登出 ----------
+  {
+    const res = await fetch(`${base}/v1/web/logout`, {
+      method: "POST",
+      headers: { ...cookie, "x-pi-csrf": csrf, "content-type": "application/json" },
+      body: "{}",
+    });
+    const setCookie = res.headers.getSetCookie?.()[0] ?? res.headers.get("set-cookie") ?? "";
+    check("logout → 200 + Max-Age=0", res.status === 200 && /Max-Age=0/.test(setCookie));
+    await res.text();
+    const after = await get("/v1/sessions", cookie);
+    check("logout 后旧 cookie 失效", after.status === 401);
+    await after.text();
+  }
+
+  // ---------- 登录限速（放最后：会消耗本 IP 的额度） ----------
+  {
+    let saw429 = false;
+    for (let i = 0; i < 12 && !saw429; i += 1) {
+      const attempt = await login("wrong-token");
+      saw429 = attempt.res.status === 429;
+    }
+    check("登录每 IP 10 次/分 → 429", saw429);
+  }
+} catch (err) {
+  failures += 1;
+  console.log(`FAIL 异常退出 — ${err?.stack ?? err}`);
+} finally {
+  await hub.close().catch(() => {});
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log(failures === 0 ? "WEB-ROUTES: OK" : `WEB-ROUTES: ${failures} failure(s)`);
+process.exit(failures === 0 ? 0 : 1);
