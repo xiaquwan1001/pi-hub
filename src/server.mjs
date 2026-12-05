@@ -2,12 +2,13 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
+import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, piArgs } from "./pi-args.mjs";
 import { peek as peekSessionLock } from "./session-lock.mjs";
+import { PairingStore, publicDevice } from "./pairing.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -26,18 +27,52 @@ function json(res, status, value) {
   res.end(body);
 }
 
-function authorized(req, token) {
-  if (AUTH_DISABLED) return true;
-  const header = req.headers.authorization ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  if (!match) return false;
-  const given = Buffer.from(match[1].trim());
-  const expected = Buffer.from(token ?? "");
-  if (given.length !== expected.length) return false;
-  return timingSafeEqual(given, expected);
+function bearerToken(req) {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
+  return match ? match[1].trim() : null;
 }
 
-async function readRawBody(req, max = MAX_UPLOAD) {
+/** 主令牌：恒时比较（长度也参与判定，行为与旧实现一致）。 */
+function matchesPrimaryToken(given, token) {
+  if (typeof given !== "string" || !given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token ?? "");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * 鉴权：主令牌（无签名）或设备令牌 + 完整签名。
+ * 设备签名覆盖 SHA256(body)，所以调用前 req.rawBody 必须已就绪。
+ */
+function authenticate(req, token, rawBody, pairing) {
+  if (AUTH_DISABLED) return { ok: true, primary: true, device: null };
+  const given = bearerToken(req);
+  if (!given) return { ok: false, code: "unauthorized", message: "unauthorized" };
+  if (matchesPrimaryToken(given, token)) return { ok: true, primary: true, device: null };
+  const verdict = pairing.verifyDeviceSignature({
+    method: req.method ?? "GET",
+    path: req.url ?? "/",
+    headers: req.headers,
+    rawBody,
+    token: given,
+  });
+  if (!verdict.ok) return { ok: false, code: verdict.code, message: verdict.message };
+  return { ok: true, primary: false, device: verdict.device };
+}
+
+function clientIp(req) {
+  return String(req.socket?.remoteAddress ?? "unknown").replace(/^::ffff:/, "");
+}
+
+/** 配对管理路由只允许本机（CLI）访问，非 loopback 一律 403 local_only。 */
+function isLoopback(req) {
+  const addr = clientIp(req);
+  return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
+}
+
+/** 请求入口一次性读完整 body：设备签名要算 SHA256(body)，鉴权前拿不到原文就没法验签。 */
+async function bufferBody(req, max) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -48,17 +83,17 @@ async function readRawBody(req, max = MAX_UPLOAD) {
   return Buffer.concat(chunks);
 }
 
-async function readJsonBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > MAX_BODY) throw new HttpError(413, "body too large");
-    chunks.push(chunk);
-  }
-  if (!total) return {};
+function readRawBody(req, max = MAX_UPLOAD) {
+  const body = req.rawBody ?? Buffer.alloc(0);
+  if (body.length > max) throw new HttpError(413, "body too large");
+  return body;
+}
+
+function readJsonBody(req) {
+  const raw = readRawBody(req, MAX_BODY);
+  if (!raw.length) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(raw.toString("utf8"));
   } catch {
     throw new HttpError(400, "invalid JSON body");
   }
@@ -639,15 +674,82 @@ function sse(req, res, session, since) {
 export function createHubServer() {
   const registry = new Registry({ log });
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
+  const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
   const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
   reaper.unref();
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const parts = url.pathname.split("/").filter(Boolean);
+    const method = req.method ?? "GET";
     try {
-      if (!authorized(req, token)) throw new HttpError(401, "unauthorized", "unauthorized");
-      const method = req.method ?? "GET";
+      // 入口一次性 buffer：设备签名覆盖 SHA256(body)。上限按路由定：上传 32 MB，其余 JSON 16 MB。
+      req.rawBody =
+        method === "GET" || method === "HEAD"
+          ? Buffer.alloc(0)
+          : await bufferBody(req, url.pathname === "/v1/upload" ? MAX_UPLOAD : MAX_BODY);
+
+      // POST /v1/pair/request  (无鉴权；TTL 5 min；每 IP 10 次/分)
+      if (method === "POST" && url.pathname === "/v1/pair/request") {
+        if (pairing.rateLimited(clientIp(req))) {
+          throw new HttpError(429, "too many pairing requests", "rate_limited");
+        }
+        const body = readJsonBody(req);
+        return json(res, 201, pairing.createRequest({ name: body.name, platform: body.platform, publicKey: body.publicKey }));
+      }
+
+      // GET /v1/pair/status?pairId=  (无鉴权；token 只交付一次)
+      if (method === "GET" && url.pathname === "/v1/pair/status") {
+        const pairId = url.searchParams.get("pairId");
+        if (!pairId) throw new HttpError(400, "pairId is required", "invalid_pair_id");
+        return json(res, 200, pairing.status(pairId));
+      }
+
+      const auth = authenticate(req, token, req.rawBody, pairing);
+      if (!auth.ok) throw new HttpError(401, auth.message, auth.code);
+
+      // 本地管理路由（仅 loopback + 主令牌，给 CLI 用；pending 只在 hub 内存）
+      if (url.pathname === "/v1/pair/pending" || url.pathname === "/v1/pair/approve" || url.pathname === "/v1/pair/deny") {
+        if (!isLoopback(req)) throw new HttpError(403, "pairing admin routes are loopback-only", "local_only");
+        if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
+        if (method === "GET" && url.pathname === "/v1/pair/pending") {
+          return json(res, 200, { pending: pairing.listPending() });
+        }
+        if (method === "POST" && url.pathname === "/v1/pair/approve") {
+          const body = readJsonBody(req);
+          const code = typeof body.code === "string" ? body.code.trim() : "";
+          if (!code) throw new HttpError(400, "code is required", "invalid_code");
+          const { device, token: deviceToken } = pairing.approveCode(code);
+          log("pair approve", device.id, device.name);
+          return json(res, 200, { ...publicDevice(device), deviceId: device.id, token: deviceToken });
+        }
+        if (method === "POST" && url.pathname === "/v1/pair/deny") {
+          const body = readJsonBody(req);
+          const code = typeof body.code === "string" ? body.code.trim() : "";
+          if (!code) throw new HttpError(400, "code is required", "invalid_code");
+          pairing.denyCode(code);
+          log("pair deny", code);
+          return json(res, 200, { ok: true });
+        }
+        throw new HttpError(404, `no route: ${method} ${url.pathname}`, "no_route");
+      }
+
+      // GET /v1/devices  (仅主令牌)
+      if (method === "GET" && url.pathname === "/v1/devices") {
+        if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
+        return json(res, 200, { devices: pairing.listDevices() });
+      }
+
+      // DELETE /v1/devices/:id  (仅主令牌；已吊销再调是幂等的)
+      if (method === "DELETE" && parts[0] === "v1" && parts[1] === "devices" && parts[2]) {
+        if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
+        const device = pairing.revokeDevice(decodeURIComponent(parts[2]));
+        log("device revoke", device.id, device.name);
+        return json(res, 200, { ok: true, device });
+      }
+
+      // 设备请求成功：刷新 lastSeenAt（节流 ≥60 s；吊销检查已在验签里每次都做）
+      if (auth.device) pairing.touchDevice(auth.device.id);
 
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {

@@ -1,0 +1,397 @@
+// 设备配对：SSH/TTY 一次性批准 + 设备令牌 + ECDSA 签名校验。
+// 协议与存储契约见 .pi/plans/pairing/PLAN.md §2/§3。只用 Node 内置模块。
+import fs from "node:fs";
+import path from "node:path";
+import {
+  createHash,
+  createPublicKey,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+  verify as cryptoVerify,
+} from "node:crypto";
+import { CONFIG_DIR } from "./config.mjs";
+
+/** 配对码 TTL：5 min。 */
+export const PAIR_TTL_MS = 5 * 60 * 1000;
+/** 已批准后 token 交付窗口：首次取走后 60 s 内可重取，之后 410。 */
+export const PAIR_TOKEN_GRACE_MS = 60 * 1000;
+/** 配对申请限速：每 IP 每 60 s 最多 10 次。 */
+export const PAIR_RATE_LIMIT = 10;
+export const PAIR_RATE_WINDOW_MS = 60 * 1000;
+/** 签名时间戳允许偏差：±180 s。 */
+export const SIGNATURE_SKEW_MS = 180 * 1000;
+/** nonce 去重窗口：10 min。 */
+export const NONCE_TTL_MS = 10 * 60 * 1000;
+/** lastSeenAt 落盘节流：≥60 s。 */
+export const LAST_SEEN_THROTTLE_MS = 60 * 1000;
+export const DEVICES_VERSION = 1;
+/** 过期很久的 pending 记录从内存里清掉（保留 10 min 供 status 查询到 expired）。 */
+const PENDING_GC_MS = 10 * 60 * 1000;
+
+export class PairingError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * 批准动作只允许来自「主机侧的人」：SSH 会话、SSH 的 tty、或主机本地终端。
+ * 手机端不跑 SSH 客户端，所以这条判定就是「人在这台机器上」。
+ */
+export function isTrustedApprovalChannel(env = process.env, stdin = process.stdin) {
+  return Boolean(env.SSH_CONNECTION || env.SSH_TTY || stdin?.isTTY === true);
+}
+
+function sha256hex(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function headerValue(headers, name) {
+  const value = headers?.[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/** 设备条目对外形状（不含公钥/token hash）。 */
+function publicDevice(device) {
+  return {
+    id: device.id,
+    name: device.name,
+    platform: device.platform,
+    createdAt: device.createdAt,
+    lastSeenAt: device.lastSeenAt ?? null,
+    revoked: device.revoked === true,
+    fingerprintShort: String(device.fingerprint ?? "").slice(0, 16),
+  };
+}
+
+export { publicDevice };
+
+export class PairingStore {
+  constructor({ configDir = CONFIG_DIR, now = () => Date.now(), log = () => {} } = {}) {
+    this.configDir = configDir;
+    this.devicesFile = path.join(configDir, "devices.json");
+    this.now = now;
+    this.log = log;
+    /** pairId → 待批准/已批准请求（只在内存，不落盘） */
+    this.pending = new Map();
+    /** ip → 最近 60 s 内的申请时间戳 */
+    this.rate = new Map();
+    /** `${deviceId}:${nonce}` → 首次出现时间 */
+    this.nonces = new Map();
+    /** devices.json 按 mtime 重载，外部 revoke/手改也生效 */
+    this.cache = { mtimeMs: -1, size: -1, devices: [] };
+  }
+
+  // ---------- 限速 / 清理 ----------
+
+  /** 返回 true 表示该 IP 本轮被限速（调用即计数）。 */
+  rateLimited(ip) {
+    const now = this.now();
+    const key = ip || "unknown";
+    const hits = (this.rate.get(key) ?? []).filter((t) => now - t < PAIR_RATE_WINDOW_MS);
+    if (hits.length >= PAIR_RATE_LIMIT) {
+      this.rate.set(key, hits);
+      return true;
+    }
+    hits.push(now);
+    this.rate.set(key, hits);
+    return false;
+  }
+
+  sweep() {
+    const now = this.now();
+    for (const [pairId, p] of this.pending) {
+      const done = p.status !== "pending" || now > p.expiresAt;
+      if (done && now - p.createdAt > PAIR_TTL_MS + PENDING_GC_MS) this.pending.delete(pairId);
+    }
+  }
+
+  pruneNonces() {
+    const now = this.now();
+    for (const [key, at] of this.nonces) {
+      if (now - at > NONCE_TTL_MS) this.nonces.delete(key);
+    }
+  }
+
+  // ---------- 配对请求 ----------
+
+  /**
+   * 手机端发起配对：只接受 EC P-256 的 SPKI DER 公钥（base64）。
+   * 返回 {pairId, code, expiresAt}；expiresAt 为 ISO 时间串（与 /v1/sessions 的 createdAt 一致）。
+   */
+  createRequest({ name, platform, publicKey }) {
+    const deviceName = typeof name === "string" ? name.trim() : "";
+    const devicePlatform = typeof platform === "string" ? platform.trim() : "";
+    if (!deviceName || deviceName.length > 64) {
+      throw new PairingError(400, "invalid_name", "name must be a non-empty string (≤64 chars)");
+    }
+    if (!devicePlatform || devicePlatform.length > 64) {
+      throw new PairingError(400, "invalid_platform", "platform must be a non-empty string (≤64 chars)");
+    }
+    let key;
+    let der;
+    try {
+      der = Buffer.from(String(publicKey ?? ""), "base64");
+      if (!der.length) throw new Error("empty");
+      key = createPublicKey({ key: der, format: "der", type: "spki" });
+    } catch {
+      throw new PairingError(400, "invalid_public_key", "publicKey must be base64 X.509 (SPKI) DER");
+    }
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
+      throw new PairingError(400, "invalid_public_key", "publicKey must be an EC P-256 key");
+    }
+
+    this.sweep();
+    const now = this.now();
+    const pairId = randomUUID();
+    let code = null;
+    for (let i = 0; i < 20 && !code; i++) {
+      const candidate = String(Math.floor(100000 + Math.random() * 900000));
+      if (![...this.pending.values()].some((p) => p.code === candidate && p.status === "pending")) code = candidate;
+    }
+    if (!code) throw new PairingError(503, "pair_code_exhausted", "too many pending pairing requests");
+
+    const expiresAt = now + PAIR_TTL_MS;
+    this.pending.set(pairId, {
+      pairId,
+      code,
+      name: deviceName,
+      platform: devicePlatform,
+      publicKeyPem: key.export({ type: "spki", format: "pem" }),
+      fingerprint: sha256hex(der),
+      createdAt: now,
+      expiresAt,
+      status: "pending",
+      deviceId: null,
+      token: null,
+      tokenFirstReadAt: null,
+    });
+    return { pairId, code, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  findByCode(code) {
+    const needle = String(code ?? "").trim();
+    if (!needle) return null;
+    let found = null;
+    for (const p of this.pending.values()) {
+      if (p.code === needle && (!found || p.createdAt > found.createdAt)) found = p;
+    }
+    return found;
+  }
+
+  /** 待批准列表（CLI `pi-hub pair`）；activity 时间都是 ISO 串。 */
+  listPending() {
+    this.sweep();
+    const now = this.now();
+    return [...this.pending.values()]
+      .filter((p) => p.status === "pending" && now <= p.expiresAt)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((p) => ({
+        pairId: p.pairId,
+        code: p.code,
+        name: p.name,
+        platform: p.platform,
+        createdAt: new Date(p.createdAt).toISOString(),
+        expiresAt: new Date(p.expiresAt).toISOString(),
+        status: p.status,
+      }));
+  }
+
+  /** 手机端轮询：token 只交付一次（首取后 60 s 内可重取，之后 410）。 */
+  status(pairId) {
+    this.sweep();
+    const p = this.pending.get(String(pairId ?? ""));
+    if (!p) throw new PairingError(404, "unknown_pair", `unknown pairId ${pairId}`);
+    const now = this.now();
+    if (p.status === "pending") return { status: now > p.expiresAt ? "expired" : "pending" };
+    if (p.status === "denied") return { status: "denied" };
+    if (p.tokenFirstReadAt === null) p.tokenFirstReadAt = now;
+    else if (now - p.tokenFirstReadAt > PAIR_TOKEN_GRACE_MS) {
+      throw new PairingError(410, "pair_token_expired", "pairing token was already delivered");
+    }
+    return { status: "approved", deviceId: p.deviceId, token: p.token, deviceName: p.name };
+  }
+
+  /** 批准：生成 deviceId + 32 B token，写 devices.json(0600)，明文 token 只回给调用方一次。 */
+  approveCode(code) {
+    this.sweep();
+    const p = this.findByCode(code);
+    if (!p) throw new PairingError(404, "unknown_pair_code", `no pending pairing with code ${code}`);
+    if (p.status === "approved") throw new PairingError(409, "already_approved", "pairing was already approved");
+    if (p.status === "denied") throw new PairingError(409, "already_denied", "pairing was already denied");
+    if (this.now() > p.expiresAt) throw new PairingError(410, "pair_expired", "pairing code expired");
+
+    const now = this.now();
+    const token = randomBytes(32).toString("base64url");
+    const device = {
+      id: randomUUID(),
+      name: p.name,
+      platform: p.platform,
+      publicKeyPem: p.publicKeyPem,
+      tokenSha256: sha256hex(token),
+      fingerprint: p.fingerprint,
+      createdAt: new Date(now).toISOString(),
+      lastSeenAt: null,
+      revoked: false,
+    };
+    const devices = this.loadDevices();
+    devices.push(device);
+    this.saveDevices(devices);
+
+    p.status = "approved";
+    p.deviceId = device.id;
+    p.token = token;
+    p.tokenFirstReadAt = null;
+    return { device, token };
+  }
+
+  denyCode(code) {
+    this.sweep();
+    const p = this.findByCode(code);
+    if (!p) throw new PairingError(404, "unknown_pair_code", `no pending pairing with code ${code}`);
+    if (p.status === "approved") throw new PairingError(409, "already_approved", "pairing was already approved");
+    if (p.status === "denied") throw new PairingError(409, "already_denied", "pairing was already denied");
+    p.status = "denied";
+    return { status: "denied" };
+  }
+
+  // ---------- devices.json ----------
+
+  loadDevices() {
+    let stat;
+    try {
+      stat = fs.statSync(this.devicesFile);
+    } catch {
+      this.cache = { mtimeMs: -1, size: -1, devices: [] };
+      return this.cache.devices;
+    }
+    if (stat.mtimeMs === this.cache.mtimeMs && stat.size === this.cache.size) return this.cache.devices;
+    const raw = fs.readFileSync(this.devicesFile, "utf8");
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new PairingError(500, "devices_file_corrupt", `devices.json is not valid JSON: ${this.devicesFile}`);
+    }
+    const devices = Array.isArray(parsed?.devices) ? parsed.devices : [];
+    this.cache = { mtimeMs: stat.mtimeMs, size: stat.size, devices };
+    return devices;
+  }
+
+  saveDevices(devices) {
+    fs.mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
+    const data = `${JSON.stringify({ version: DEVICES_VERSION, devices }, null, 2)}\n`;
+    const tmp = `${this.devicesFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, this.devicesFile);
+    const stat = fs.statSync(this.devicesFile);
+    this.cache = { mtimeMs: stat.mtimeMs, size: stat.size, devices };
+  }
+
+  listDevices() {
+    return this.loadDevices().map(publicDevice);
+  }
+
+  /** 按 id 或 name 吊销（name 必须是精确匹配；重名时要求用 id）。 */
+  revokeDevice(idOrName) {
+    const needle = String(idOrName ?? "").trim();
+    if (!needle) throw new PairingError(400, "invalid_device", "device id or name is required");
+    const devices = this.loadDevices();
+    const byId = devices.find((d) => d.id === needle);
+    const byName = devices.filter((d) => d.name === needle);
+    if (!byId && byName.length > 1) {
+      throw new PairingError(409, "ambiguous_device", `${byName.length} devices named ${needle}; revoke by id`);
+    }
+    const device = byId ?? byName[0];
+    if (!device) throw new PairingError(404, "unknown_device", `no device matches ${needle}`);
+    if (!device.revoked) {
+      device.revoked = true;
+      device.revokedAt = new Date(this.now()).toISOString();
+      this.saveDevices(devices);
+    }
+    return publicDevice(device);
+  }
+
+  /** 设备请求成功后刷新 lastSeenAt（节流 ≥60 s）。 */
+  touchDevice(deviceId) {
+    const devices = this.loadDevices();
+    const device = devices.find((d) => d.id === deviceId);
+    if (!device) return;
+    const now = this.now();
+    const last = device.lastSeenAt ? Date.parse(device.lastSeenAt) : NaN;
+    if (Number.isFinite(last) && now - last < LAST_SEEN_THROTTLE_MS) return;
+    device.lastSeenAt = new Date(now).toISOString();
+    this.saveDevices(devices);
+  }
+
+  // ---------- 设备签名 ----------
+
+  /**
+   * 校验设备令牌 + 签名。校验顺序逐字照 PLAN §2：
+   * token 命中设备 → 未吊销 → ts 偏差 → nonce 未用 → 公钥验签。
+   * @returns {{ok:true, device:object} | {ok:false, code:string, message:string}}
+   */
+  verifyDeviceSignature({ method = "GET", path: reqPath = "/", headers = {}, rawBody = Buffer.alloc(0), token } = {}) {
+    const fail = (code, message) => ({ ok: false, code, message });
+    if (!token) return fail("bad_signature", "missing bearer token");
+
+    // token 命中设备：恒时比较 sha256(token) 与落盘的 tokenSha256（不提前 break）。
+    const givenHash = Buffer.from(sha256hex(token), "utf8");
+    let device = null;
+    for (const candidate of this.loadDevices()) {
+      const stored = Buffer.from(String(candidate.tokenSha256 ?? ""), "utf8");
+      if (stored.length === givenHash.length && timingSafeEqual(stored, givenHash)) device = candidate;
+    }
+    if (!device) return fail("bad_signature", "unknown device token");
+
+    const deviceId = headerValue(headers, "x-pi-device");
+    if (!deviceId || String(deviceId) !== device.id) {
+      return fail("bad_signature", "x-pi-device does not match the device token");
+    }
+    // 吊销检查每次请求都做（不在缓存里短路）
+    if (device.revoked === true) return fail("device_revoked", `device ${device.name ?? device.id} is revoked`);
+
+    const tsText = String(headerValue(headers, "x-pi-ts") ?? "");
+    if (!/^\d+$/.test(tsText)) return fail("bad_signature", "x-pi-ts must be epoch millis");
+    if (Math.abs(this.now() - Number(tsText)) > SIGNATURE_SKEW_MS) {
+      return fail("stale_timestamp", "x-pi-ts is outside ±180 s");
+    }
+
+    const nonce = String(headerValue(headers, "x-pi-nonce") ?? "");
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) return fail("bad_signature", "x-pi-nonce must be base64url");
+    this.pruneNonces();
+    const nonceKey = `${device.id}:${nonce}`;
+    if (this.nonces.has(nonceKey)) return fail("replay", "nonce was already used");
+    this.nonces.set(nonceKey, this.now());
+
+    const signature = String(headerValue(headers, "x-pi-sig") ?? "");
+    if (!signature) return fail("bad_signature", "missing x-pi-sig");
+    const payload = [
+      "PIHUB1",
+      String(method).toUpperCase(),
+      reqPath,
+      tsText,
+      nonce,
+      sha256hex(rawBody),
+    ].join("\n");
+
+    let key;
+    try {
+      key = createPublicKey(device.publicKeyPem);
+    } catch {
+      return fail("bad_signature", "stored public key is unreadable");
+    }
+    let verified = false;
+    try {
+      verified = cryptoVerify("sha256", Buffer.from(payload, "utf8"), key, Buffer.from(signature, "base64"));
+    } catch {
+      verified = false;
+    }
+    if (!verified) return fail("bad_signature", "signature does not verify");
+    return { ok: true, device };
+  }
+}

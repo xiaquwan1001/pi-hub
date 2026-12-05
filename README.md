@@ -125,6 +125,13 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前 `peek()` 会话锁：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
+| POST | `/v1/pair/request` | 设备配对第一步（**无鉴权**）：`{name, platform, publicKey}`，公钥是 base64 X.509(SPKI) DER 的 EC P-256 → `201 {pairId, code, expiresAt}`；TTL 5 min，每 IP 10 次/分 → `429 rate_limited` |
+| GET | `/v1/pair/status?pairId=` | 轮询配对结果（无鉴权）：`{status:"pending"\|"approved"\|"denied"\|"expired", deviceId?, token?, deviceName?}`；token 只交付一次（首取后 60 s 内可重取，之后 `410 pair_token_expired`） |
+| GET | `/v1/pair/pending` | **本机管理**（loopback + 主令牌）：`{pending:[{pairId,code,name,platform,createdAt,expiresAt,status}]}` |
+| POST | `/v1/pair/approve` | **本机管理**：`{code}` → `{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort,deviceId,token}`（token 只回这一次） |
+| POST | `/v1/pair/deny` | **本机管理**：`{code}` → `{ok:true}` |
+| GET | `/v1/devices` | 主令牌：`{devices:[{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort}]}` |
+| DELETE | `/v1/devices/:id` | 主令牌：吊销（`:id` 也可传 name）→ `{ok:true, device}`；已吊销再调幂等 |
 
 ### `/v1/plugins` 的边界（只读，不安装）
 
@@ -194,6 +201,78 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
+
+## 设备配对（SSH 一次性鉴权）+ 设备签名
+
+手机不再需要抄长期令牌：在主机上执行一次 `pi-hub pair --approve <code>`（必须在 SSH 会话或主机 TTY 里），
+之后手机用「设备令牌 + Android Keystore 私钥签名」访问。SSH 只用于**批准那一次**，不做隧道/端口转发。
+
+### 流程
+
+1. 手机端（设置页）发起配对：`POST /v1/pair/request`，公钥来自 AndroidKeyStore 里不可导出的 EC P-256
+   （X.509/SPKI DER，base64）。界面显示 6 位码。
+2. 主机上批准（二选一）：
+
+```bash
+ssh pi-host 'pi-hub pair'                    # 列表：code / pairId 短码 / 设备名 / 平台 / 时间
+ssh pi-host 'pi-hub pair --approve 123456'   # 批准：生成 deviceId + 32 B 令牌，写 devices.json(0600)
+ssh pi-host 'pi-hub pair --deny 123456'      # 拒绝
+```
+
+   `pi-hub pair` 走本机 loopback 管理路由（`/v1/pair/pending|approve|deny`，仅 loopback + 主令牌），
+   因为待批准请求只活在 hub 进程内存里。批准动作还要求 `SSH_CONNECTION || SSH_TTY || isatty(0)`：
+   在 cron / CI / 裸管道里执行会直接 `exit 1`（提示「必须在 SSH 会话或主机 TTY 里执行」）。令牌只打印一次。
+3. 手机轮询 `GET /v1/pair/status?pairId=…` 拿到 `deviceId + token`（token 只交付一次，60 s 后 410），之后所有请求带签名。
+
+### 签名协议（服务端与客户端逐字一致）
+
+请求头：
+
+```
+authorization: Bearer <deviceToken>
+x-pi-device: <deviceId>
+x-pi-ts: <epoch millis>
+x-pi-nonce: <base64url 16B>
+x-pi-sig: <base64(DER ECDSA-SHA256)>
+```
+
+签名原文（UTF-8，`\n` 分隔，末尾无换行）：
+
+```
+PIHUB1
+<METHOD>
+<PATH_WITH_QUERY>
+<TS>
+<NONCE>
+<SHA256_HEX(body)>
+```
+
+服务端校验顺序：token 命中设备 → 未吊销 → ts 偏差 ≤180 s → nonce 10 min 未用过 → 公钥验签；
+失败回 `401 {"error":{"code":"bad_signature"|"stale_timestamp"|"replay"|"device_revoked"}}`。
+body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上限仍是上传 32 MB / JSON 16 MB。
+
+### 吊销 / 查看
+
+```bash
+pi-hub devices                        # id / name / platform / 指纹短码 / createdAt / lastSeenAt / 是否吊销
+pi-hub devices --revoke <id|name>     # 立即失效；下一次请求就是 401 device_revoked
+curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/devices
+```
+
+`pi-hub devices` 优先问运行中的 hub（`GET /v1/devices`），hub 没跑时退回直读 `~/.config/pi-hub/devices.json`；
+hub 按 mtime 重载该文件，所以外部手工吊销/改文件同样生效。
+
+存储：`~/.config/pi-hub/devices.json`（0600，`{version:1,devices:[…]}`），每条含
+`id/name/platform/publicKeyPem/tokenSha256/fingerprint/createdAt/lastSeenAt/revoked`；
+**只存令牌的 sha256，不存明文**；待批准请求只在内存。设备请求成功后 `lastSeenAt` 按 ≥60 s 节流更新。
+
+### 安全边界
+
+- **设备令牌离开签名无效**：同网段嗅探到 Bearer 也用不了，签名私钥在 Android Keystore 里不可导出。
+- 重放：ts ±180 s + nonce 10 min 去重；改 body 会让 `SHA256(body)` 对不上 → `401 bad_signature`。
+- 丢手机：`pi-hub devices --revoke <id>`；卸载重装（Keystore 密钥丢失）后旧令牌必然验签失败，重新配对即可。
+- 主令牌（`~/.config/pi-hub/token`）继续有效且**不需要签名** —— 配对出问题时 curl / CI 仍能进，不会把用户锁在外面。
+- 配对码：6 位数字 + 5 min TTL + 每 IP 10 次/分 + 只允许 SSH/TTY 批准。
 
 ## 单写者语义（与桌面扩展共用一份实现）
 

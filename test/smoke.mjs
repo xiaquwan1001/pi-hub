@@ -43,6 +43,15 @@ try {
   const unauth = await fetch(base + "/v1/sessions");
   check("auth rejects missing token", unauth.status === 401, `status=${unauth.status}`);
 
+  // 回归：配对上线后主令牌仍是「无签名可用」（curl/CI/旧手机的回退路径）
+  const masterNoSig = await fetch(base + "/v1/health", { headers: auth });
+  const masterNoSigBody = await masterNoSig.json().catch(() => null);
+  check(
+    "master token works without device signature",
+    masterNoSig.status === 200 && masterNoSigBody?.ok === true && masterNoSigBody?.error?.code !== "bad_signature",
+    `status=${masterNoSig.status} code=${masterNoSigBody?.error?.code ?? "-"}`,
+  );
+
   const list = await api("GET", "/v1/sessions");
   check("sessions listed from disk", Array.isArray(list.sessions), `count=${list.sessions.length}`);
 
