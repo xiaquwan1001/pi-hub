@@ -62,7 +62,26 @@
 
 Windows 上仍会被 cmd 展开的已知口子（写进 README）：命令行里的 `%VAR%` 片段。会话名/路径里别用 `%…%`。
 
-## 三、证据（怎么复核）
+## 三、CI 实测（2026-12-05，master 推送后 GitHub 云 runner）
+
+| 仓 | run | 结果 |
+|---|---|---|
+| `xiaquwan1001/pi-hub` | [47528672956](https://github.com/xiaquwan1001/pi-hub/actions/runs/47528672956) | **success**：`ubuntu-latest/node22`、`ubuntu-latest/node24`、**`windows-latest/node22`**、**`windows-latest/node24`** 四个 job 全绿；run 页 **ANNOTATIONS 段为空**（node20 deprecation 警告已消失） |
+| `xiaquwan1001/pi-hub-android` | [47528345929](https://github.com/xiaquwan1001/pi-hub-android/actions/runs/47528345929) | **success**（assembleDebug 3m28s，artifact `app-debug-apk`） |
+
+Windows job 头两次是红的，**红的都是测试自己的 Linux 假设**（这正是加这个 job 的意义）：
+
+1. `test/lock-fallback.mjs`：子脚本用裸绝对路径 `import { … } from "D:\a\…\session-lock-fallback.mjs"`
+   → `ERR_UNSUPPORTED_ESM_URL_SCHEME`（Windows 盘符被当成 URL scheme）。改成 `pathToFileURL().href`。
+2. `test/listen.mjs`（以及 `smoke.mjs`/`pairing.mjs` 同类断言）：`mode & 0o777 === 0o600`。
+   Windows 的 `chmod` 是 no-op（读回恒 `666`），这条在 win32 上**诚实 SKIP/不适用**，不当缺陷。
+   顺带确认：`events-passthrough`（53 项）、`registry-evict`、`pi-spawn` 在 windows-latest 上一开始就全绿。
+
+android 仓现在还剩**一条与 node 无关**的 annotation：
+`Gradle 8.14.3 is out of date`（gradle/actions v6 的 EOL 检查新加的提示）。
+不在本批范围：AGP 8.13.0 不支持 Gradle 9.x，要消掉它得 AGP→9 + Gradle→9 一起升并且过真机回归，属独立任务。
+
+## 四、证据（怎么复核）
 
 ```bash
 cd pi-hub
@@ -75,14 +94,15 @@ node test/smoke.mjs                          # 端到端：真 pi 子进程（�
   - 阴性控制（临时副本注入 3 处破坏）→ `GATE: FAIL (3)`，A3/A4/A5 各红一条
   - `node test/check-syntax.mjs` → `43/43 files ok`
   - `node test/smoke.mjs` → `SMOKE: OK`（含 `export written` 433486 B、`files outside upload dir 403`、`delete locked session 409`）
-- **Windows 真机判据只有 CI 能给**：`pi-hub` workflow 的矩阵已改成 `os: [ubuntu-latest, windows-latest] × node: ["22","24"]`，
-  同一个 job 跑语法检查 + `events-passthrough` / `registry-evict` / `pi-spawn` / `lock-fallback` / `listen`。
-  推送后看该 job 全绿 = Windows 上服务端可跑；本机 Linux 无法替代这一条（不拿单测当 Windows 证据）。
+- **Windows 判据由 CI 给**：`pi-hub` workflow 的矩阵是 `os: [ubuntu-latest, windows-latest] × node: ["22","24"]`，
+  同一个 job 跑语法检查 + `events-passthrough` / `registry-evict` / `pi-spawn` / `lock-fallback` / `listen`（结果见上节）。
 - CI 里原来的「bash glob 语法检查」已换成 `npm run check`（`test/check-syntax.mjs`，Node 枚举文件）：
   PowerShell 不展开 glob，旧写法在 Windows 上会静默什么都不查；`prepublishOnly` 一并换成同一脚本。
 
-## 四、剩余待办（未做，按需）
+## 五、剩余待办（未做，按需）
 
-- 真机 Windows 的**手工**验收（`pi-hub serve` + 手机连上建会话）还没做：本机无 Windows，CI 只覆盖到单测层。
+- 真机 Windows 的**手工**验收（`pi-hub serve` + 手机连上建会话）还没做：本机无 Windows，CI 只覆盖到单测层
+  （`piSpawnSpec` 的 win32 分支有离线单测，但没有在真 Windows 上跑过真的 `pi.cmd`）。
+- android 仓的 Gradle EOL 提示（见上节），要升 AGP 9 才能消。
 - Windows 开机自启没有提供脚本（任务计划程序的 XML / pm2 ecosystem 文件），README 只给做法描述。
 - `pi-hub-android` 的构建在 Windows 上未验证（不在本批目标内；`gradlew.bat` 已存在）。
