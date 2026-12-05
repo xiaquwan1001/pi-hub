@@ -44,7 +44,12 @@ try {
   {
     const file = writeListenFile({ host: "0.0.0.0", port: 7001 }, configDir);
     const mode = fs.statSync(file).mode & 0o777;
-    check("writeListenFile 落 0600", mode === 0o600, `mode=${mode.toString(8)} path=${file}`);
+    if (process.platform === "win32") {
+      // 权限位不是 Windows 的概念（chmod 是 no-op，读回来恒 666）——这里诚实跳过，不当 PASS 也不当 FAIL。
+      console.log(`SKIP writeListenFile 落 0600 — win32 没有 POSIX 权限位（mode=${mode.toString(8)}）`);
+    } else {
+      check("writeListenFile 落 0600", mode === 0o600, `mode=${mode.toString(8)} path=${file}`);
+    }
     check("listen.json 路径正确", file === listenFile(configDir));
     const resolved = resolveListen({ env: {}, configDir, interactive: false, ask: neverAsk });
     check("file 层生效（0.0.0.0:7001）", resolved.host === "0.0.0.0" && resolved.port === 7001 && resolved.source === "file", JSON.stringify(resolved));

@@ -334,9 +334,11 @@ try {
   const ignoredPath = path.join(os.tmpdir(), `pi-hub-smoke-ignored-${process.pid}.html`);
   const exported = await api("POST", `/v1/sessions/${id}/export`, { outputPath: ignoredPath });
   const exportMode = exported.path ? fs.statSync(exported.path).mode & 0o777 : 0;
+  // 权限位只在 POSIX 上有意义（Windows 的 chmod 是 no-op，读回恒 666）。
+  const exportModeOk = process.platform === "win32" ? true : exportMode === 0o600;
   check(
     "export written",
-    Boolean(exported.path) && fs.existsSync(exported.path) && exportMode === 0o600 && !fs.existsSync(ignoredPath),
+    Boolean(exported.path) && fs.existsSync(exported.path) && exportModeOk && !fs.existsSync(ignoredPath),
     `path=${exported.path} size=${exported.size} mode=${exportMode.toString(8)}`,
   );
 

@@ -345,9 +345,11 @@ try {
   const devicesParsed = JSON.parse(devicesRaw);
   const devicesMode = fs.statSync(devicesFile).mode & 0o777;
   const storedEntry = (devicesParsed.devices ?? []).find((d) => d.id === deviceId);
+  // win32 没有 POSIX 权限位（chmod no-op，读回 666），只核文件内容那几条。
+  const devicesModeOk = process.platform === "win32" ? true : devicesMode === 0o600;
   check(
     "devices.json 0600 / version 1 / 只存 tokenSha256 不含明文",
-    devicesMode === 0o600 &&
+    devicesModeOk &&
       devicesParsed.version === 1 &&
       !devicesRaw.includes(deviceToken) &&
       storedEntry?.tokenSha256 === sha256hex(deviceToken) &&
