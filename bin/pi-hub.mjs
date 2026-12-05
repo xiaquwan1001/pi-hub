@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
-import { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken } from "../src/config.mjs";
+import { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken, tokenFile } from "../src/config.mjs";
 import { createHubServer } from "../src/server.mjs";
 import { SOURCE_LABELS, formatListenUrl, listenFile, removeListenFile, resolveListen, writeListenFile } from "../src/listen.mjs";
 import { listSessions } from "../src/sessions-index.mjs";
@@ -439,7 +439,8 @@ const address = await hub.listen({ port, host });
 const token = hub.token;
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
-if (token) console.log(`  token: ${token.length} chars (file: ~/.config/pi-hub/token) — 查看用 \`pi-hub token\``);
+// 路径必须走 CONFIG_DIR：PI_HUB_CONFIG_DIR 换目录时写死 ~/.config 会误导（V1 验收实测）。
+if (token) console.log(`  token: ${token.length} chars (file: ${tokenFile()}) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);
 // 启动即生成一次性 6 位配对码（C1.4）；生成失败不影响 serve。
 let startupCode = null;
