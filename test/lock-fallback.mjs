@@ -8,11 +8,14 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { claim, lockDirFor, peek, readOwner, release } from "../src/session-lock-fallback.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FALLBACK = path.join(HERE, "..", "src", "session-lock-fallback.mjs");
+// ESM import 只认 URL：Windows 的 `D:\a\...` 会被当成 scheme（ERR_UNSUPPORTED_ESM_URL_SCHEME），
+// 所以写进子脚本的一律是 file:// URL，不是裸路径。
+const FALLBACK_URL = pathToFileURL(FALLBACK).href;
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -38,7 +41,7 @@ fs.writeFileSync(sessionFile, "");
 const holderScript = path.join(tmp, "holder.mjs");
 fs.writeFileSync(
   holderScript,
-  `import { claim, release } from ${JSON.stringify(FALLBACK)};
+  `import { claim, release } from ${JSON.stringify(FALLBACK_URL)};
 const [sessionFile, agentDir, holdMs] = process.argv.slice(2);
 const res = claim(sessionFile, { agentDir, source: "holder" });
 console.log(JSON.stringify({ ok: res.ok, state: res.state, reason: res.reason }));
