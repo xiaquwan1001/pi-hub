@@ -24,6 +24,14 @@ Environment=PI_HUB_HOST=0.0.0.0
 #   然后下面两行同时启用（服务地址改成 https://<节点名>.<tailnet>.ts.net/）
 #Environment=PI_HUB_HOST=127.0.0.1
 #Environment=PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128   # Serve 从本机回环转发进来
+#
+# 还要从**公网**（客户端不装 Tailscale）访问时，把同一入口改成 Funnel，并打开 xff 采信：
+#   tailscale funnel --bg http://127.0.0.1:6768     # 公网 HTTPS；关闭：tailscale funnel --https=443 off
+#Environment=PI_HUB_HOST=127.0.0.1
+#Environment=PI_HUB_TRUST_FORWARDED_FOR=1
+#Environment=PI_HUB_PROXY_CIDRS=127.0.0.1/32     # 反代/Funnel 跑在本机就是这个
+# 公网模式下建议同时开 TOTP（PI_HUB_TOTP_SECRET=`,pi-hub totp setup` 生成）；
+# 配对批准与一次性码生成仍然只在主机本机可用（带代理头的请求一律 403 local_only）。
 # 每个 pi 子进程 200-300MB，按机器内存调
 Environment=PI_HUB_MAX_LIVE=5
 Environment=PI_HUB_IDLE_MS=600000

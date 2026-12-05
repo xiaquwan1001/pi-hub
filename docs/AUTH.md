@@ -128,8 +128,12 @@ Environment=PI_HUB_PROXY_CIDRS=127.0.0.1/32        # 反代跑在本机就这样
 
 原因：反代在本机时 hub 看到的对端恒为 `127.0.0.1`，所有限速器会退化成**全客户端共用一个桶**——
 一个人刷 `/v1/web/login` 就能把其他人全部锁在外面（429）。
-开启后仅当对端在 `PI_HUB_PROXY_CIDRS` 内才采信 `x-forwarded-for` 的**最左一跳**；
-对端不可信或值非法一律回退对端地址（`test/public-proxy.mjs` 逐条钉住）。
+开启后仅当对端在 `PI_HUB_PROXY_CIDRS` 内才采信 `x-forwarded-for`，且取**最右一跳**：
+Caddy / nginx 默认把客户端地址**追加**到已有 XFF 右侧，左边那截是客户端自己送的、可伪造。
+多级反代链要按跳数自行收窄。对端不可信或值非法一律回退对端地址（`test/public-proxy.mjs` 逐条钉住）。
+
+> 实测（Tailscale Serve/Funnel）：客户端自己带 `x-forwarded-for: 9.9.9.9` 打进来，hub 记下的仍是真实
+> 对端 IP —— Serve 会整个覆盖 XFF，不存在伪造窗口。
 
 `PI_HUB_ALLOW_CIDRS` 保持默认即可：反代从回环进来，对端落在 `127.0.0.0/8` 里。
 

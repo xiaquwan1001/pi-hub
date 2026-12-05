@@ -51,7 +51,11 @@ export function hasForwardedHeaders(headers) {
  * 默认只看 socket 对端。公网模式的典型拓扑是「cloudflared / caddy 跑在本机、hub 只听回环」，
  * 这时对端恒为 127.0.0.1 —— 若拿它当限速键，全世界共用一个桶：一个人刷就能把别人锁在外面。
  * 所以 `PI_HUB_TRUST_FORWARDED_FOR=1` 时，**仅当对端在 `PI_HUB_PROXY_CIDRS` 内**才采信
- * `x-forwarded-for` 的最左一跳（原始客户端）；对端不可信 / 值非法 一律回退到对端地址。
+ * `x-forwarded-for`；对端不可信 / 值非法 一律回退到对端地址。
+ *
+ * 取**最右一跳**而不是最左：Caddy/nginx 默认是把客户端地址**追加**到已有 XFF 右边，
+ * 左边那截是客户端自己送的、可伪造（实测 Tailscale Serve/Funnel 会整个覆盖 XFF，
+ * 此时最右一跳同样是真实客户端）。多级反代链要按跳数自行收窄，别指望这里猜。
  */
 export function resolveClientIp(req, cfg = {}) {
   const peer = normalizeIp(String(req?.socket?.remoteAddress ?? "unknown"));
@@ -61,9 +65,11 @@ export function resolveClientIp(req, cfg = {}) {
   if (!allowed) return peer;
   const raw = headerValue(req?.headers, "x-forwarded-for");
   if (!raw) return peer;
-  // 最左一跳是原始客户端；右边是对端代理链（不采信，避免伪造）。
-  const first = normalizeIp(raw.split(",")[0]);
-  return parseIp(first) ? first : peer;
+  const hops = raw.split(",").map((h) => normalizeIp(h)).filter(Boolean);
+  if (!hops.length) return peer;
+  // 最右一跳 = 紧邻我们的代理追加的那个地址（左边可能被客户端伪造）。
+  const nearest = hops[hops.length - 1];
+  return parseIp(nearest) ? nearest : peer;
 }
 
 /**

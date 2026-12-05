@@ -45,12 +45,16 @@ const fakeReq = (peer, headers = {}) => ({ socket: { remoteAddress: peer }, head
 
   const on = parseTrustProxyEnv({ PI_HUB_TRUST_FORWARDED_FOR: "1" });
   check(
-    "开启后：可信对端 → 取 xff 首跳",
+    "开启后：可信对端 → 取 xff 地址",
     resolveClientIp(fakeReq("127.0.0.1", { "x-forwarded-for": "8.8.8.8" }), on) === "8.8.8.8",
   );
   check(
-    "开启后：多跳取最左一跳",
-    resolveClientIp(fakeReq("127.0.0.1", { "x-forwarded-for": "8.8.8.8, 10.0.0.1, 127.0.0.1" }), on) === "8.8.8.8",
+    "开启后：多跳取最右一跳（左边可被客户端伪造）",
+    resolveClientIp(fakeReq("127.0.0.1", { "x-forwarded-for": "1.2.3.4, 8.8.8.8" }), on) === "8.8.8.8",
+  );
+  check(
+    "开启后：客户端伪造的最左地址不生效",
+    resolveClientIp(fakeReq("127.0.0.1", { "x-forwarded-for": "9.9.9.9, 203.0.113.50" }), on) === "203.0.113.50",
   );
   check(
     "开启后：IPv4-mapped 与空白归一化",
