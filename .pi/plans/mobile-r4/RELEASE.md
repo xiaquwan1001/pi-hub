@@ -13,7 +13,8 @@
   手动 `gh release upload` 上传（CI 的签名发布步骤需要 repo secret，当前未配 ⇒ 该步 SKIP，不产出资产）。
 - 真机安装同一 APK：`install -r` Success，`lastUpdateTime=2026-12-05 16:19:51`（见 `pi-hub-android/.pi/plans/mobile-r4/DEVICE-VERIFY.md`）。
 - tag 均为**首次创建**（推前 `git tag -l` 为空），未移动/覆盖既有 tag。
-- CI：`pi-hub` master+tag 全绿（10 s / 23 s）；`pi-hub-android` master+tag 在跑（本轮结束时未出结果，含新增单测任务）。
+- CI：`pi-hub` master+tag 全绿（10 s / 23 s）；`pi-hub-android` master（2 m 12 s）+ tag（1 m 30 s）全绿，
+  tag 上 `assembleDebug` 与 `assembleRelease (signed, tag only)` 两个 job 都 success（签名步因缺 secret SKIP，资产仍由本机上传）。
 
 ## 2 npm（**被 registry 拒绝，未发布**）
 
