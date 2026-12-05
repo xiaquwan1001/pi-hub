@@ -2,8 +2,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
-import { AUTH_DISABLED, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken } from "../src/config.mjs";
+import { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken } from "../src/config.mjs";
 import { createHubServer } from "../src/server.mjs";
+import { SOURCE_LABELS, formatListenUrl, listenFile, removeListenFile, resolveListen, writeListenFile } from "../src/listen.mjs";
 import { listSessions } from "../src/sessions-index.mjs";
 import { PairingStore, isTrustedApprovalChannel } from "../src/pairing.mjs";
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../src/totp.mjs";
@@ -15,6 +16,35 @@ const flag = (name, fallback) => {
   return i >= 0 ? argv[i + 1] : fallback;
 };
 const has = (name) => argv.includes(name);
+
+/** 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。 */
+function readPromptSync(prompt) {
+  process.stdout.write(prompt);
+  const buf = Buffer.alloc(256);
+  let text = "";
+  while (!text.includes("\n")) {
+    let n;
+    try {
+      n = fs.readSync(0, buf, 0, buf.length, null);
+    } catch (err) {
+      if (err.code === "EAGAIN") continue;
+      if (err.code === "EOF") break;
+      throw err;
+    }
+    if (n === 0) break;
+    text += buf.toString("utf8", 0, n);
+  }
+  return text.split("\n")[0];
+}
+
+/** 本机是否有 Tailscale TUN（没有 TUN 时 serve 的 stderr 提一句出门怎么连）。 */
+function hasTailscaleTun() {
+  try {
+    return fs.readdirSync("/sys/class/net").some((name) => name.startsWith("tailscale"));
+  } catch {
+    return false;
+  }
+}
 
 /** `--ttl` 的会话有效期上下界（与 server.mjs 的 sessionTtlMs 校验一致）。 */
 const SESSION_TTL_MIN_MS = 60 * 1000;
@@ -91,10 +121,15 @@ if (command === "token") {
 if (command === "pair") {
   const approve = flag("--approve", null);
   const deny = flag("--deny", null);
+  const force = has("--force");
   if (approve !== null || deny !== null) {
-    if (!isTrustedApprovalChannel()) {
+    if (!isTrustedApprovalChannel(process.env, process.stdin, { force })) {
       console.error("拒绝：批准/拒绝配对必须在 SSH 会话或主机 TTY 里执行（SSH_CONNECTION / SSH_TTY / 终端）。");
+      console.error("      无终端的主机侧通道（agent/无头会话）可显式加 --force 跳过这条判定；其余防线不变。");
       process.exit(1);
+    }
+    if (force && !(process.env.SSH_CONNECTION || process.env.SSH_TTY || process.stdin?.isTTY === true)) {
+      console.error("注意：--force 跳过了「有终端」判定（无 SSH/TTY 会话）。其余防线不变：loopback + 主令牌 + 6 位码 + 5 min TTL。");
     }
     if (approve !== null && !approve) {
       console.error("用法: pi-hub pair --approve <code>");
@@ -147,6 +182,53 @@ if (command === "pair") {
       `${p.code}  ${String(p.pairId).slice(0, 8)}  ${String(p.name).slice(0, 20).padEnd(20)} ${String(p.platform).slice(0, 16).padEnd(16)} ${p.createdAt}  ${left}s`,
     );
   }
+  process.exit(0);
+}
+
+if (command === "pair-code") {
+  let result;
+  try {
+    result = await hubApi("POST", "/v1/pair/code");
+  } catch (err) {
+    console.error(`无法连接 hub（127.0.0.1:${Number(flag("--port", PORT))}）：${err.message}；serve 是否在跑？`);
+    process.exit(1);
+  }
+  if (!result.ok) reportHubError(result.status, result.data, "生成配对码失败");
+  const code = result.data?.code ?? "";
+  const expiresAt = Date.parse(result.data?.expiresAt ?? "");
+  const seconds = Number.isFinite(expiresAt) ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000)) : 0;
+  console.log(`配对码 ${code}（${seconds}s 内有效，一次性）`);
+  console.log(`  手机 App 设置页输入这 6 位数字`);
+  process.exit(0);
+}
+
+if (command === "listen") {
+  if (has("--reset")) {
+    const removed = removeListenFile(CONFIG_DIR);
+    console.log(removed ? `已删除 ${listenFile(CONFIG_DIR)}` : `${listenFile(CONFIG_DIR)} 不存在，无需重置`);
+    process.exit(0);
+  }
+  const argvHost = flag("--host", null);
+  const argvPort = flag("--port", null);
+  if (argvHost !== null || argvPort !== null) {
+    const current = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
+    const host = argvHost ?? current.host;
+    const port = argvPort ?? current.port;
+    let file;
+    try {
+      file = writeListenFile({ host, port }, CONFIG_DIR);
+    } catch (err) {
+      console.error(`写 ${listenFile(CONFIG_DIR)} 失败：${err.message}`);
+      process.exit(1);
+    }
+    console.log(`已保存 ${file}`);
+    console.log(`  ${host}:${port}（下次 \`pi-hub serve\` 生效；运行中的 hub 需重启）`);
+    process.exit(0);
+  }
+  const current = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
+  console.log(`监听地址：${formatListenUrl(current.host, current.port)}`);
+  console.log(`  来源：${SOURCE_LABELS[current.source] ?? current.source}（host=${current.sources.host}, port=${current.sources.port}）`);
+  console.log(`  配置文件：${current.file}${current.fileExists ? "" : "（不存在）"}`);
   process.exit(0);
 }
 
@@ -319,26 +401,63 @@ if (command === "totp") {
 
 if (command !== "serve") {
   console.error(
-    `unknown command: ${command}\nusage: pi-hub [serve|token|sessions|doctor|pair|devices|web-login|web-sessions|totp] [--port N] [--host H] [--no-auth]`,
+    `unknown command: ${command}\nusage: pi-hub [serve|token|sessions|doctor|pair|pair-code|devices|listen|web-login|web-sessions|totp] [--port N] [--host H] [--no-auth]`,
   );
   process.exit(2);
 }
 
 // serve
 if (has("--no-auth")) process.env.PI_HUB_NO_AUTH = "1";
-const port = Number(flag("--port", PORT));
-const host = flag("--host", HOST);
+let listen;
+try {
+  listen = resolveListen({
+    argvHost: flag("--host", null),
+    argvPort: flag("--port", null),
+    env: process.env,
+    configDir: CONFIG_DIR,
+    // 只有 stdin 是 TTY 且 listen.json 不存在时 resolveListen 才会真提问
+    interactive: process.stdin?.isTTY === true,
+    ask: readPromptSync,
+  });
+} catch (err) {
+  console.error(err.message);
+  process.exit(err.exitCode ?? 1);
+}
+if (listen.prompted) {
+  try {
+    const file = writeListenFile({ host: listen.host, port: listen.port }, CONFIG_DIR);
+    console.log(`已保存 ${file}`);
+  } catch (err) {
+    console.error(`写 ${listenFile(CONFIG_DIR)} 失败：${err.message}`);
+  }
+}
+const port = listen.port;
+const host = listen.host;
 const hub = createHubServer();
 
 const address = await hub.listen({ port, host });
 const token = hub.token;
-console.log(`pi-hub listening on http://${host}:${address.port}`);
+console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
 if (token) console.log(`  token: ${token.length} chars (file: ~/.config/pi-hub/token) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);
-console.log(`  pairing: ssh host 'pi-hub pair'  (设备配对见 README「设备配对」)`);
+// 启动即生成一次性 6 位配对码（C1.4）；生成失败不影响 serve。
+let startupCode = null;
+try {
+  startupCode = hub.pairing.createCode();
+} catch (err) {
+  console.error(`生成配对码失败：${err.message}（可用 pi-hub pair-code 重试）`);
+}
+if (startupCode) {
+  console.log(`配对码 ${startupCode.code}（5 分钟内有效，一次性）`);
+}
+console.log(`  浏览器/App 打开 ${formatListenUrl(listen.host, address.port)}`);
+console.log(`  legacy 设备配对: ssh host 'pi-hub pair'  (见 README「设备配对」)`);
+if (["127.0.0.1", "localhost", "::1"].includes(host) && !hasTailscaleTun()) {
+  console.error("提示：未检测到 Tailscale TUN，当前只监听回环；要在手机上连，走 Tailscale/WireGuard 或 `pi-hub listen --host 0.0.0.0`。");
+}
 console.log(
-  `  try: curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:${address.port}/v1/sessions | head -c 400`,
+  `  try: curl -s -H "authorization: Bearer $(pi-hub token)" ${formatListenUrl("127.0.0.1", address.port)}/v1/sessions | head -c 400`,
 );
 
 let closing = false;

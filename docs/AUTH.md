@@ -1,15 +1,17 @@
 # 鉴权
 
 pi-hub 是单用户、自托管、**无 TLS** 的 HTTP+SSE 后端。默认只监听 `127.0.0.1`；对外必须走
-Tailscale / WireGuard（见文末「威胁边界」）。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
-实现见 `src/web-auth.mjs`（cookie/CSRF）、`src/pairing.mjs`（设备签名）、`src/otp.mjs`（一次性码）、
+Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 `serve --host/--port` > `PI_HUB_HOST/PORT`
+> `~/.config/pi-hub/listen.json` > 首次交互询问 > 默认决定，`pi-hub listen` 可查看/设置（0600）。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
+实现见 `src/web-auth.mjs`（cookie/CSRF）、`src/pairing.mjs`（6 位码配对 / 设备 token / legacy 签名）、`src/otp.mjs`（一次性码）、
 `src/totp.mjs`（TOTP）、`src/proxy-auth.mjs`（反代身份）与 `src/server.mjs` 的接线。
 
 ## 选哪种
 
 | 场景 | 用哪个 | 怎么开 |
 |---|---|---|
-| 个人手机上的 App | **M2** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub pair --approve <code>` |
+| 个人手机上的 App | **M2** 6 位码配对 + 设备 token（默认只带 Bearer） | 电脑 banner 的配对码（或 `pi-hub pair-code`）→ 手机 `POST /v1/pair/claim` |
+| 旧版 App（至少保留一个版本） | **M2-legacy** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub pair --approve <code>`（无终端的 agent 通道加 `--force`） |
 | 浏览器（本机或同网段手机） | **M3** 网页会话 cookie（+ CSRF），配合 **M4** 一次性登录码免抄令牌 | `pi-hub web-login` 打印 `http://<host>:<port>/#code=XXXX-XXXX`，浏览器输入 8 位码兑换 |
 | 已配 Tailscale Serve / Cloudflare Access 隧道 | **M6** 反向代理可信身份头 | hub 环境里设 `PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET=<shared secret>` |
 | curl / CI / 桌面脚本 / 机器对机器 | **M1** 主令牌 Bearer（`~/.config/pi-hub/token`） | `pi-hub token` |
@@ -27,10 +29,42 @@ curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/sess
 
 恒时比较（`timingSafeEqual`）；关掉鉴权只用 `PI_HUB_NO_AUTH=1`（本机调试）。
 
-## 设备令牌 + 签名（M2）
+## 6 位码配对 + 设备 token（M2，默认）
 
-协议与配对流程见 README「设备配对」。要点：只存 `sha256(token)`，私钥不可导出，
-签名覆盖 `METHOD/PATH/TS/NONCE/SHA256(body)`，ts ±180 s、nonce 10 min 去重。
+电脑屏幕上的一次性 6 位码 + 手机自己生成的 32 B 随机 token，一次交互换长期凭据：
+
+1. 电脑：`pi-hub serve` 启动 banner 打印 `配对码 123456（5 分钟内有效，一次性）`；也可随时
+   `pi-hub pair-code` 再生成（本机 loopback + 主令牌，agent 可调）。
+2. 手机：`token = base64url(SecureRandom(32 B))`（43 字符），然后
+
+```bash
+curl -s -X POST http://<host>:<port>/v1/pair/claim \
+  -H 'content-type: application/json' \
+  -d '{"code":"123456","name":"HUAWEI ELS-AN00","platform":"android","token":"<43 字符>"}'
+# 200 {"ok":true,"deviceId":"…","deviceName":"HUAWEI ELS-AN00"}
+```
+
+3. 服务端只存 `tokenSha256`（`devices.json`，0600，`source:"code"`，无 `publicKeyPem`），
+   码标记已用并立即从可兑换集合移除；响应不回显 token。
+4. 之后请求只带 `Authorization: Bearer <token>`。默认**不要求签名**，`x-pi-device`/`x-pi-ts`/
+   `x-pi-nonce`/`x-pi-sig` 等头一律忽略。
+
+码的边界：TTL 固定 5 min、单次消费、同时最多 8 个未消费码（第 9 个 `429 too_many_codes`）、
+生成与兑换各每 IP 10 次/分；同一码（或同一码字串）失败 5 次即 `429 code_locked`。
+失败码见文末失败码表。
+
+### 签名是可选的（`PI_HUB_REQUIRE_SIGNATURE`）
+
+- 默认关：设备 token 只做 `sha256` 恒时比较 + 未吊销判定，通过即放行。
+- `PI_HUB_REQUIRE_SIGNATURE=1`：第 3 步之后仍走 `verifyDeviceSignature()`（ts ±180 s、nonce 10 min 去重、
+  ECDSA 验签），失败 `401 bad_signature`。这是旧版 App 的口径，保留一个版本。
+- 主令牌与网页 cookie 从不要求签名。
+
+## 设备令牌 + ECDSA 签名（M2-legacy）
+
+旧版 App 的链路，协议与配对流程见 README「设备配对（legacy）」。要点：只存 `sha256(token)`，
+私钥不可导出，签名覆盖 `METHOD/PATH/TS/NONCE/SHA256(body)`，ts ±180 s、nonce 10 min 去重。
+默认已不要求签名；只有 `PI_HUB_REQUIRE_SIGNATURE=1` 时才恢复强制验签。
 
 ## 网页会话 cookie（M3）
 
@@ -163,8 +197,8 @@ Cloudflare 上建议再叠一层 Access（配合 M6）或至少 WAF 速率限制
 ### 暴露后的额外风险
 
 - 这台机器上的 pi 能执行任意命令：公网暴露 = 把 shell 挂到互联网门口。只给可信设备开。
-- 无鉴权端点只剩 `/v1/health`、`/v1/pair/request`、`/v1/pair/status`、`/v1/web/login`、`/v1/web/otp/redeem`，
-  全部有限速；配对申请另有待批准表封顶。
+- 无鉴权端点只剩 `/v1/health`、`/v1/pair/claim`、`/v1/pair/request`（legacy）、`/v1/pair/status`（legacy）、
+  `/v1/web/login`、`/v1/web/otp/redeem`，全部有限速；配对申请另有待批准表封顶，6 位码另有失败锁定。
 - 主令牌一旦泄漏，公网侧立即可用：轮换见下节，`rm ~/.config/pi-hub/token` 后重启即换。
 
 ## 失败码表
@@ -174,7 +208,13 @@ Cloudflare 上建议再叠一层 Access（配合 M6）或至少 WAF 速率限制
 | 401 | `unauthorized` | 所有需鉴权路由 | 没带凭据 / cookie 过期或被吊销 |
 | 401 | `invalid_token` | `POST /v1/web/login` | 主令牌不对（有 ≥250 ms 失败延迟） |
 | 401 | `bad_totp` | `POST /v1/web/login`、`/v1/web/otp/redeem` | 设了 TOTP 但没带 / 码错 / 同窗口重放 |
-| 401 | `bad_signature` / `stale_timestamp` / `replay` / `device_revoked` | 所有带设备签名的请求 | 签名不对 / 时间偏差 >180 s / nonce 重放 / 设备已吊销 |
+| 401 | `bad_signature` / `stale_timestamp` / `replay` / `device_revoked` | `PI_HUB_REQUIRE_SIGNATURE=1` 时的设备请求 | 签名不对 / 时间偏差 >180 s / nonce 重放 / 设备已吊销 |
+| 400 | `invalid_name` / `invalid_platform` / `invalid_token` / `invalid_code` | `POST /v1/pair/claim` | 字段形状非法（name/platform 空或 >64；token 非 43 字符 base64url；code 非 6 位数字） |
+| 401 | `invalid_code` | `POST /v1/pair/claim` | 该 6 位码不存在 |
+| 409 | `code_used` | `POST /v1/pair/claim` | 该码已被兑换（单次消费，重放即此码） |
+| 410 | `code_expired` | `POST /v1/pair/claim` | 超过 5 min TTL |
+| 429 | `code_locked` | `POST /v1/pair/claim` | 该码失败次数达到 5（防暴力猜码） |
+| 429 | `too_many_codes` | `POST /v1/pair/code` | 同时未消费的码已达 8 个 |
 | 403 | `csrf` | cookie 鉴权的非 GET 请求 | 缺 `x-pi-csrf` 或不匹配 |
 | 403 | `primary_token_required` | `/v1/devices`、`/v1/web/otp` | 该动作只给主令牌（设备令牌/cookie 不够） |
 | 403 | `local_only` | `/v1/pair/*`（管理路由）、`/v1/web/otp` | 不是「本机直连」：对端非回环，**或带了任何代理头**（防本地反代穿透） |
@@ -209,6 +249,8 @@ pi-hub totp setup                             # 轮换 TOTP：重新生成 secre
   hub 只信显式配置的代理头 + shared secret，且来源必须在 `PI_HUB_PROXY_CIDRS` 内（默认 loopback）。
 - **cookie 无 `Secure`**：明文 http 下浏览器不会给不带 `Secure` 的 cookie 加密传输；`x-forwarded-proto: https`
   时 hub 自动加 `Secure`。
+- **配对码 6 位（1e6 空间）**：5 min 窗口 + 单次消费 + 每码 5 次失败锁定 + 每 IP 10 次/分 ⇒
+  单 IP 在窗口内命中概率 < 1e-2 且失败即锁码；生成只在 loopback + 主令牌。
 - **一次性码 40 bit**：2 min 窗口 + 单次消费 + 每码 5 次失败 + 每 IP 10 次/分 ⇒ 命中概率 < 1e-9；
   但它仍是「短时 bearer」，只应通过 TTY/SSH 生成、不要贴到聊天记录里。
 - **TOTP 防的是口令泄漏，不防已控主机**：secret 在 hub 进程环境里，能读 `systemd` unit 或 `/proc/<pid>/environ`

@@ -89,7 +89,10 @@ export class LiveSession {
     this.log("spawn", PI_BIN, args.join(" "), "cwd=", this.cwd);
     this.child = spawn(PI_BIN, args, {
       cwd: this.cwd,
-      env: { ...process.env, PI_HUB: "1" },
+      // hub 自己就是进程外的锁管理者（#claimLock）：子进程若也加载 host 的 session-lock 扩展，
+      // 它会在 session_start 先认领会话锁，hub 再认领就得到 conflict（默认加载全部扩展后实测）。
+      // PI_SESSION_LOCK=off 只关掉**子进程内**的扩展认领，hub 侧的 claim/peek 不受影响。
+      env: { ...process.env, PI_HUB: "1", PI_SESSION_LOCK: "off" },
       stdio: ["pipe", "pipe", "pipe"],
     });
 

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { resolveListen } from "./listen.mjs";
 
 export const HOME = os.homedir();
 export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".config", "pi-hub");
@@ -12,8 +13,13 @@ export const SESSIONS_DIR =
   process.env.PI_CODING_AGENT_SESSION_DIR || path.join(HOME, ".pi", "agent", "sessions");
 
 export const PI_BIN = process.env.PI_HUB_PI_BIN || "pi";
-export const PORT = Number(process.env.PI_HUB_PORT || 6768);
-export const HOST = process.env.PI_HUB_HOST || "127.0.0.1";
+// HOST/PORT 走与 CLI 同一套解析（env > listen.json > 默认；--host/--port 由 bin 覆盖）。
+// 导出名与类型保持不变：仍然是 string / number，旧调用方无需改动。
+const LISTEN = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
+export const PORT = LISTEN.port;
+export const HOST = LISTEN.host;
+/** 生效来源：flag（模块层不参与）/ env / file / default，broadcast 到 banner 与 `pi-hub listen`。 */
+export const LISTEN_SOURCE = LISTEN.source;
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
 /** SSE 心跳间隔（注释帧 + data 帧各一条）。 */

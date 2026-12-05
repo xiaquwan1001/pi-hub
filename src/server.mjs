@@ -6,9 +6,9 @@ import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SES
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
-import { extensionPaths, piArgs } from "./pi-args.mjs";
+import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { peek as peekSessionLock } from "./session-lock.mjs";
-import { PairingStore, publicDevice } from "./pairing.mjs";
+import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
 import { createOtpStore } from "./otp.mjs";
@@ -108,25 +108,35 @@ function matchesPrimaryToken(given, token) {
 }
 
 /**
- * 鉴权优先级：主令牌（Bearer）> 设备令牌 + 完整签名 > Web 会话 cookie。
- * - 带了 Bearer 就只按 Bearer/设备签名判（失败不回落 cookie，否则令牌错误会被静默降级）。
+ * 鉴权优先级（PLAN auth-simple §1.3）：主令牌（Bearer）> 设备令牌（只验 sha256）> Web 会话 cookie。
+ * - 带了 Bearer 就只按 Bearer/设备令牌判（失败不回落 cookie，否则令牌错误会被静默降级）。
+ * - 设备令牌默认只比 `sha256(token)` + 未吊销，**不要求任何签名头**；
+ *   `PI_HUB_REQUIRE_SIGNATURE=1` 时才额外走旧的 `verifyDeviceSignature()`（ts/nonce/sig 齐全）。
  * - cookie 只承载「浏览器登录态」，因此非 GET/HEAD 必须再带 `x-pi-csrf`（与 cookie 绑定）。
  * 设备签名覆盖 SHA256(body)，所以调用前 req.rawBody 必须已就绪。
  */
-function authenticate(req, token, rawBody, pairing, webAuth) {
+function authenticate(req, token, rawBody, pairing, webAuth, { requireSignature: needSignature = false } = {}) {
   if (AUTH_DISABLED) return { ok: true, primary: true, device: null, via: "disabled" };
   const given = bearerToken(req);
   if (given) {
     if (matchesPrimaryToken(given, token)) return { ok: true, primary: true, device: null, via: "bearer" };
-    const verdict = pairing.verifyDeviceSignature({
-      method: req.method ?? "GET",
-      path: req.url ?? "/",
-      headers: req.headers,
-      rawBody,
-      token: given,
-    });
+    const tokenVerdict = pairing.verifyDeviceToken(given);
+    const signed = () =>
+      pairing.verifyDeviceSignature({
+        method: req.method ?? "GET",
+        path: req.url ?? "/",
+        headers: req.headers,
+        rawBody,
+        token: given,
+      });
+    if (!needSignature) {
+      if (tokenVerdict.ok) return { ok: true, primary: false, device: tokenVerdict.device, via: "device" };
+      return { ok: false, code: tokenVerdict.code ?? "unauthorized", message: tokenVerdict.message ?? "unauthorized" };
+    }
+    // 强制签名模式（旧口径）：签名失败的错误码（replay/stale_timestamp/device_revoked）保持不变。
+    const verdict = signed();
     if (!verdict.ok) return { ok: false, code: verdict.code, message: verdict.message };
-    return { ok: true, primary: false, device: verdict.device, via: "device" };
+    return { ok: true, primary: false, device: verdict.device, via: "device_signature" };
   }
   const cookie = webAuth.cookieValue(req);
   const web = webAuth.session(cookie);
@@ -246,10 +256,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * `GET /v1/extensions` 的正文：当前进程拉 pi 时真正会加载的扩展。
- * hub 用 `--no-extensions -e <path>` 起 pi，生效列表就是 extensionPaths() 的结果；
- * 每个路径做一次存在性探测（缺失=加载必然失败）。extras 是除扩展之外的启动参数。
+ * 默认 mode: "all"（不传 --no-extensions，pi 自己发现扩展）；PI_HUB_EXTENSIONS=off ⇒ mode: "none"；
+ * 显式路径 ⇒ mode: "explicit"（--no-extensions + 每个 -e，旧白名单语义）。
+ * `extensions` 是 `-e` 显式列表（真源 pi-args.extensionPaths()）；extras 是除扩展之外的启动参数。
  */
 function describeExtensions() {
+  const mode = extensionsMode();
   const extensions = extensionPaths().map((p) => {
     try {
       if (!fs.statSync(p).isFile()) return { path: p, ok: false, error: "not a file" };
@@ -271,6 +283,7 @@ function describeExtensions() {
     extensions,
     extras,
     source: process.env.PI_HUB_EXTENSIONS === undefined ? "default" : "env",
+    mode,
   };
 }
 
@@ -727,6 +740,8 @@ export function createHubServer({ fetchJson } = {}) {
   const registry = new Registry({ log });
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
   const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
+  // 签名口径在进程启动时读一次 env：默认只验设备 token 的 sha256；=1 才强制 ECDSA。
+  const needSignature = requireSignature(process.env);
   // Web 会话只在内存：hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）
   const webAuth = new WebAuth({ token, log });
   // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
@@ -957,10 +972,38 @@ export function createHubServer({ fetchJson } = {}) {
         return json(res, 200, pairing.status(pairId));
       }
 
+      // POST /v1/pair/claim  (无鉴权；每 IP 10 次/分；客户端自生成 token，响应不回显)
+      if (method === "POST" && url.pathname === "/v1/pair/claim") {
+        if (pairing.redeemRateLimited(peerIp(req))) {
+          throw new HttpError(429, "too many pairing claims", "rate_limited");
+        }
+        const body = readJsonBody(req);
+        const claimed = pairing.claimCode({
+          code: body.code,
+          name: body.name,
+          platform: body.platform,
+          token: body.token,
+        });
+        log("pair claim", claimed.deviceId, body.name);
+        return json(res, 200, claimed);
+      }
+
       const auth = proxyIdentity.ok
         ? { ok: true, primary: true, device: null, via: "proxy", user: proxyIdentity.user }
-        : authenticate(req, token, req.rawBody, pairing, webAuth);
+        : authenticate(req, token, req.rawBody, pairing, webAuth, { requireSignature: needSignature });
       if (!auth.ok) throw new HttpError(auth.status ?? 401, auth.message, auth.code);
+
+      // POST /v1/pair/code：生成 6 位配对码（仅 loopback + 主令牌，与 /v1/pair/pending 同口径）
+      if (method === "POST" && url.pathname === "/v1/pair/code") {
+        if (!isLocalRequest(req)) throw new HttpError(403, "pairing admin routes are local-only", "local_only");
+        if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
+        if (pairing.codeRateLimited(peerIp(req))) {
+          throw new HttpError(429, "too many pairing code requests", "rate_limited");
+        }
+        const created = pairing.createCode();
+        log("pair code created", peerIp(req));
+        return json(res, 201, created);
+      }
 
       // 本地管理路由（仅 loopback + 主令牌，给 CLI 用；pending 只在 hub 内存）
       if (url.pathname === "/v1/pair/pending" || url.pathname === "/v1/pair/approve" || url.pathname === "/v1/pair/deny") {
@@ -1544,6 +1587,7 @@ export function createHubServer({ fetchJson } = {}) {
   return {
     server,
     registry,
+    pairing,
     token,
     listen({ port = PORT, host = HOST } = {}) {
       return new Promise((resolve) => {

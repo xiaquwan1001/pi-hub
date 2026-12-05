@@ -3,19 +3,40 @@ import path from "node:path";
 import { HOME, PI_BIN } from "./config.mjs";
 
 /**
- * hub 启动 pi 时要显式加载的扩展。
+ * hub 启动 pi 时的扩展加载口径（PLAN auth-simple §3 / C3）。
  *
- * `--no-extensions` 会关掉全局扩展（loop/wechat/context-meter 等不该在手机上被触发），
- * 但自定义 provider（本机 custom.ustc-pool / custom.nexavlinks-com）也是由扩展
- * `better-custom-provider` 注册的 —— 不加载它，`--model custom.ustc-pool/ustc-dsf` 会报
- * "Model not found"（实测）。
+ * 默认 **不再** 传 `--no-extensions`：pi 按自己的规则发现 `~/.pi/agent/extensions/*`、
+ * settings 里 `pi install` 的包、npm/local-packages。手机上触发的会话因此能用桌面扩展
+ * 注册的 slash 命令/工具。
  *
- * 覆盖：PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts（冒号分隔）。
+ * 三种模式（`extensionsMode()`）：
+ * - `all`（默认）：不加 `--no-extensions`；`extensionPaths()` 命中的显式 `-e` 仍作为补充列表
+ *   （`better-custom-provider` 注册本机自定义 provider，缺了 `--model custom.*` 会报 Model not found）。
+ * - `explicit`（`PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义）。
+ * - `none`（`PI_HUB_EXTENSIONS=off` / `none` / 空串）：只传 `--no-extensions`，不加载任何扩展（旧行为一行回退）。
  */
-export function extensionPaths() {
-  const fromEnv = process.env.PI_HUB_EXTENSIONS;
-  if (fromEnv !== undefined) {
-    return fromEnv
+export const OFF_VALUES = Object.freeze(["off", "none"]);
+
+/** 当前生效的扩展模式：`all` | `explicit` | `none`。 */
+export function extensionsMode(env = process.env) {
+  const raw = env.PI_HUB_EXTENSIONS;
+  if (raw === undefined) return "all";
+  const text = String(raw).trim().toLowerCase();
+  if (text === "" || OFF_VALUES.includes(text)) return "none";
+  return "explicit";
+}
+
+/**
+ * hub 启动 pi 时要显式加载的扩展路径。
+ *
+ * 显式配置（`PI_HUB_EXTENSIONS=a.ts:b.ts`）逐字使用；`off`/`none`/空串返回空；
+ * 默认探测 `better-custom-provider`（自定义 provider 必需）。
+ */
+export function extensionPaths(env = process.env) {
+  const mode = extensionsMode(env);
+  if (mode === "none") return [];
+  if (mode === "explicit") {
+    return String(env.PI_HUB_EXTENSIONS ?? "")
       .split(":")
       .map((s) => s.trim())
       .filter(Boolean);
@@ -37,7 +58,9 @@ export function extensionPaths() {
  * @returns {string[]}
  */
 export function piArgs(opts = {}) {
-  const args = ["--mode", "rpc", "--no-extensions"];
+  const mode = extensionsMode();
+  const args = ["--mode", "rpc"];
+  if (mode !== "all") args.push("--no-extensions");
   for (const ext of extensionPaths()) args.push("-e", ext);
   if (opts.noSession) args.push("--no-session");
   // 不给 --session-dir：默认目录会按 cwd 分到 --<path>-- 子目录，与桌面 TUI 共用同一批会话。

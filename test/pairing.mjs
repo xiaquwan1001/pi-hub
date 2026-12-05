@@ -15,6 +15,9 @@ const UPLOAD_DIR = path.join(CONFIG_DIR, "uploads");
 process.env.PI_HUB_CONFIG_DIR = CONFIG_DIR;
 process.env.PI_HUB_UPLOAD_DIR = UPLOAD_DIR;
 process.env.PI_HUB_NO_AUTH = "0";
+// 本文件是 legacy ECDSA 签名协议（M2）的回归套件：整套在「强制签名」模式下跑，
+// 断言语义不变（默认模式只带 Bearer 的行为由 test/pair-simple.mjs 覆盖）。
+process.env.PI_HUB_REQUIRE_SIGNATURE = "1";
 
 const { createHubServer } = await import(new URL("../src/server.mjs", import.meta.url));
 
@@ -272,6 +275,21 @@ try {
       cliStatus.data?.status === "approved" &&
       cliStatus.data?.token === cliToken,
     `exit=${cliTrusted.exitCode} out=${cliTrusted.out.trim().slice(0, 160)}`,
+  );
+
+  // ---------- 无 TTY 通道的显式放宽：--force（负向对照在上面的 #7） ----------
+  const pairForce = await httpJson("POST", "/v1/pair/request", {
+    body: { name: "无终端通道", platform: "android 15", publicKey: publicKeyB64 },
+  });
+  const cliForced = await runCli(["pair", "--approve", pairForce.data.code, "--force", "--port", String(address.port)]);
+  const forcedStatus = await httpJson("GET", `/v1/pair/status?pairId=${pairForce.data.pairId}`);
+  check(
+    "--force 在非 SSH/TTY 下批准成功，且仍打印一次性 token",
+    cliForced.exitCode === 0 &&
+      /--force 跳过了/.test(cliForced.err) &&
+      (cliForced.out.match(/token:/g) ?? []).length === 1 &&
+      forcedStatus.data?.status === "approved",
+    `exit=${cliForced.exitCode} stderr=${cliForced.err.trim().slice(0, 120)} status=${forcedStatus.data?.status}`,
   );
 
   // ---------- deny ----------

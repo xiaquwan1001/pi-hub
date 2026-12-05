@@ -6,6 +6,7 @@ import {
   createHash,
   createPublicKey,
   randomBytes,
+  randomInt,
   randomUUID,
   timingSafeEqual,
   verify as cryptoVerify,
@@ -16,6 +17,14 @@ import { CONFIG_DIR } from "./config.mjs";
 export const PAIR_TTL_MS = 5 * 60 * 1000;
 /** 已批准后 token 交付窗口：首次取走后 60 s 内可重取，之后 410。 */
 export const PAIR_TOKEN_GRACE_MS = 60 * 1000;
+/** 6 位码同时未消费的上限。 */
+export const PAIR_MAX_ACTIVE_CODES = 8;
+/** 同一码/同一码字串的失败尝试上限（达到即 code_locked）。 */
+export const PAIR_CODE_FAILURE_LIMIT = 5;
+/** 生成码与兑换的限速：每 IP 每 60 s 最多 10 次。 */
+export const PAIR_CODE_RATE_LIMIT = 10;
+/** 客户端自生成 token 的形状：32 字节随机 = base64url 43 字符（无填充）。 */
+export const PAIR_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** 配对申请限速：每 IP 每 60 s 最多 10 次。 */
 export const PAIR_RATE_LIMIT = 10;
 /**
@@ -46,9 +55,24 @@ export class PairingError extends Error {
 /**
  * 批准动作只允许来自「主机侧的人」：SSH 会话、SSH 的 tty、或主机本地终端。
  * 手机端不跑 SSH 客户端，所以这条判定就是「人在这台机器上」。
+ *
+ * `force`（CLI `--force`）是**显式**放宽：给无 TTY 的主机侧通道（agent / 无头会话 / 裸管道）。
+ * 它只跳过「有终端」这一条，其余防线不变（本机 loopback 管理路由 + 主令牌 + 6 位码 + 5 min TTL）。
+ * 默认关；需要时逐次显式加 flag，不落任何持久配置。
  */
-export function isTrustedApprovalChannel(env = process.env, stdin = process.stdin) {
+export function isTrustedApprovalChannel(env = process.env, stdin = process.stdin, { force = false } = {}) {
+  if (force) return true;
   return Boolean(env.SSH_CONNECTION || env.SSH_TTY || stdin?.isTTY === true);
+}
+
+/**
+ * 是否需要设备签名（PLAN auth-simple §1.3）。
+ * 默认 **不需要**：设备 token 只验 sha256；设 `PI_HUB_REQUIRE_SIGNATURE=1` 才回到旧口径
+ * （ts/nonce/sig 齐全 + ECDSA 验签）。
+ */
+export function requireSignature(env = process.env) {
+  const raw = String(env.PI_HUB_REQUIRE_SIGNATURE ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
 function sha256hex(data) {
@@ -87,6 +111,13 @@ export class PairingStore {
     this.rate = new Map();
     /** `${deviceId}:${nonce}` → 首次出现时间 */
     this.nonces = new Map();
+    /** 6 位码表：code → {code, createdAt, expiresAt, usedAt, failures, deviceId}（只在内存） */
+    this.codes = new Map();
+    /** 生成码 / 兑换各自的每 IP 限速桶 */
+    this.codeRate = new Map();
+    this.redeemRate = new Map();
+    /** 不存在的码字串的失败计数（防 6 位码暴力枚举）：code → {count, at} */
+    this.codeFailures = new Map();
     /** devices.json 按 mtime 重载，外部 revoke/手改也生效 */
     this.cache = { mtimeMs: -1, size: -1, devices: [] };
     const fromEnv = Number(process.env.PI_HUB_PAIR_MAX_PENDING ?? "");
@@ -361,6 +392,33 @@ export class PairingStore {
     this.saveDevices(devices);
   }
 
+  // ---------- 设备令牌（默认口径，不要求签名） ----------
+
+  /** 按 sha256(token) 恒时比较找设备；找不到返回 null，吊销状态由调用方判定。 */
+  findDeviceByToken(token) {
+    if (typeof token !== "string" || !token) return null;
+    const givenHash = Buffer.from(sha256hex(token), "utf8");
+    let device = null;
+    for (const candidate of this.loadDevices()) {
+      const stored = Buffer.from(String(candidate.tokenSha256 ?? ""), "utf8");
+      if (stored.length === givenHash.length && timingSafeEqual(stored, givenHash)) device = candidate;
+    }
+    return device;
+  }
+
+  /**
+   * 只验设备 token（sha256 + 未吊销），不看任何 `x-pi-*` 头。
+   * @returns {{ok:true, device:object} | {ok:false, code:string, message:string}}
+   */
+  verifyDeviceToken(token) {
+    const device = this.findDeviceByToken(token);
+    if (!device) return { ok: false, code: "unauthorized", message: "unknown device token" };
+    if (device.revoked === true) {
+      return { ok: false, code: "device_revoked", message: `device ${device.name ?? device.id} is revoked` };
+    }
+    return { ok: true, device };
+  }
+
   // ---------- 设备签名 ----------
 
   /**
@@ -426,5 +484,170 @@ export class PairingStore {
     }
     if (!verified) return fail("bad_signature", "signature does not verify");
     return { ok: true, device };
+  }
+
+  // ---------- 6 位配对码（C1：简化后的默认链路） ----------
+  // 与上面的 ECDSA 签名请求协议（legacy）并存：code 链路拿到 token 后只带 Bearer 即可。
+
+  /** 生成码的每 IP 限速（10 次/分）。返回 true 表示本次被限。 */
+  codeRateLimited(ip) {
+    return this.#windowLimited(this.codeRate, ip);
+  }
+
+  /** 兑换的每 IP 限速（10 次/分）。返回 true 表示本次被限。 */
+  redeemRateLimited(ip) {
+    return this.#windowLimited(this.redeemRate, ip);
+  }
+
+  #windowLimited(map, ip) {
+    const now = this.now();
+    const key = ip || "unknown";
+    const hits = (map.get(key) ?? []).filter((t) => now - t < PAIR_RATE_WINDOW_MS);
+    if (hits.length >= PAIR_CODE_RATE_LIMIT) {
+      map.set(key, hits);
+      return true;
+    }
+    hits.push(now);
+    map.set(key, hits);
+    return false;
+  }
+
+  /** 清掉过期很久的码与失败计数（保留 TTL+10 min，让过期/已用还能回 410/409）。 */
+  pruneCodes() {
+    const now = this.now();
+    for (const [code, record] of this.codes) {
+      if (now - record.expiresAt > PENDING_GC_MS) this.codes.delete(code);
+    }
+    for (const [code, record] of this.codeFailures) {
+      if (now - record.at > NONCE_TTL_MS) this.codeFailures.delete(code);
+    }
+    // 上限兜底：公网/多 IP 刷不出来无限增长的 Map。
+    while (this.codeFailures.size > 2048) {
+      const first = this.codeFailures.keys().next().value;
+      this.codeFailures.delete(first);
+    }
+  }
+
+  activeCodeCount() {
+    const now = this.now();
+    let active = 0;
+    for (const record of this.codes.values()) {
+      if (record.usedAt === null && now <= record.expiresAt) active += 1;
+    }
+    return active;
+  }
+
+  /** 生成 6 位码（字符串，允许前导 0）。返回值只含码与 ISO 过期时间。 */
+  createCode() {
+    this.pruneCodes();
+    const now = this.now();
+    if (this.activeCodeCount() >= PAIR_MAX_ACTIVE_CODES) {
+      throw new PairingError(
+        429,
+        "too_many_codes",
+        `too many unconsumed pairing codes (max ${PAIR_MAX_ACTIVE_CODES})`,
+      );
+    }
+    let code = null;
+    for (let i = 0; i < 50 && !code; i += 1) {
+      const candidate = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      if (!this.codes.has(candidate)) code = candidate;
+    }
+    if (!code) throw new PairingError(503, "code_exhausted", "cannot allocate a pairing code");
+    const record = {
+      code,
+      createdAt: now,
+      expiresAt: now + PAIR_TTL_MS,
+      usedAt: null,
+      failures: 0,
+      deviceId: null,
+    };
+    this.codes.set(code, record);
+    return { code, expiresAt: new Date(record.expiresAt).toISOString() };
+  }
+
+  /** 不存在的码字串的失败计数（加一后返回当前值）。 */
+  noteCodeFailure(code) {
+    const now = this.now();
+    const record = this.codeFailures.get(code) ?? { count: 0, at: now };
+    record.count += 1;
+    record.at = now;
+    this.codeFailures.set(code, record);
+    return record.count;
+  }
+
+  /**
+   * 手机兑换：客户端自己生成 32 B token，服务端只存 `tokenSha256`，响应不回显 token。
+   * 校验顺序逐字按 PLAN §1.2；成功即单次消费（重放同一码 → 409 code_used）。
+   * 失败尝试计到该码上（存在则 record.failures，不存在按码字串计数），≥5 → 429 code_locked。
+   * @returns {{ok:true, deviceId:string, deviceName:string}}
+   */
+  claimCode({ code, name, platform, token } = {}) {
+    this.pruneCodes();
+    const now = this.now();
+    const needle = typeof code === "string" ? code.trim() : "";
+    const wellFormed = /^\d{6}$/.test(needle);
+    const record = wellFormed ? (this.codes.get(needle) ?? null) : null;
+
+    // 400 级校验失败也计入该码的失败次数（防对单个已知码刷字段）。
+    const reject = (status, errorCode, message) => {
+      if (record) record.failures += 1;
+      else if (wellFormed) this.noteCodeFailure(needle);
+      throw new PairingError(status, errorCode, message);
+    };
+
+    const deviceName = typeof name === "string" ? name.trim() : "";
+    const devicePlatform = typeof platform === "string" ? platform.trim() : "";
+    const deviceToken = typeof token === "string" ? token : "";
+
+    // 1. name / platform
+    if (!deviceName || deviceName.length > 64) {
+      reject(400, "invalid_name", "name must be a non-empty string (≤64 chars)");
+    }
+    if (!devicePlatform || devicePlatform.length > 64) {
+      reject(400, "invalid_platform", "platform must be a non-empty string (≤64 chars)");
+    }
+    // 2. token：必须由客户端生成 32 B（base64url 43 字符）
+    if (!PAIR_TOKEN_RE.test(deviceToken)) {
+      reject(400, "invalid_token", "token must be 32 random bytes as base64url (43 chars)");
+    }
+    // 3. code 形状
+    if (!wellFormed) throw new PairingError(400, "invalid_code", "code must be 6 digits");
+
+    // 4. 码状态
+    if (!record) {
+      const failures = this.noteCodeFailure(needle);
+      if (failures >= PAIR_CODE_FAILURE_LIMIT) {
+        throw new PairingError(429, "code_locked", "too many failed attempts for this code");
+      }
+      throw new PairingError(401, "invalid_code", "unknown pairing code");
+    }
+    if (record.usedAt !== null) throw new PairingError(409, "code_used", "pairing code was already used");
+    if (now > record.expiresAt) throw new PairingError(410, "code_expired", "pairing code expired");
+
+    // 5. 失败次数锁定
+    if (record.failures >= PAIR_CODE_FAILURE_LIMIT) {
+      throw new PairingError(429, "code_locked", "pairing code is locked after too many failed attempts");
+    }
+
+    // 6. 成功：写设备（只存 tokenSha256；publicKeyPem 只有 legacy 签名协议才写），码立刻作废
+    const device = {
+      id: randomUUID(),
+      name: deviceName,
+      platform: devicePlatform,
+      tokenSha256: sha256hex(deviceToken),
+      source: "code",
+      createdAt: new Date(now).toISOString(),
+      lastSeenAt: null,
+      revoked: false,
+    };
+    const devices = this.loadDevices();
+    devices.push(device);
+    this.saveDevices(devices);
+
+    record.usedAt = now;
+    record.deviceId = device.id;
+    this.codeFailures.delete(needle);
+    return { ok: true, deviceId: device.id, deviceName: device.name };
   }
 }

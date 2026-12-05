@@ -11,12 +11,22 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 ```bash
 cd ~/pi-hub-suite/pi-hub
 node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
-node bin/pi-hub.mjs serve           # 默认 127.0.0.1:6768（token 不落日志，用 pi-hub token 查看）
+node bin/pi-hub.mjs serve           # 默认 127.0.0.1:6768；首次在 TTY 里启动会问监听地址/端口并写 listen.json
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
 node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
 ```
 
-首次启动会生成 `~/.config/pi-hub/token`（0600）。所有请求带 `authorization: Bearer <token>`。
+首次启动会生成 `~/.config/pi-hub/token`（0600），并在 banner 打印一次性 **6 位配对码**（5 分钟有效）与访问地址。
+所有请求带 `authorization: Bearer <token>`。
+
+监听地址/端口的优先级：`serve --host/--port` > `PI_HUB_HOST/PI_HUB_PORT` > `~/.config/pi-hub/listen.json`（0600）
+> 首次交互询问（仅 TTY 且文件不存在）> 默认 `127.0.0.1:6768`。查看/修改：
+
+```bash
+pi-hub listen                                  # 打印生效值 + 来源（flag/env/file/default）
+pi-hub listen --host 0.0.0.0 --port 6768       # 写入 listen.json（下次 serve 生效）
+pi-hub listen --reset                          # 删除 listen.json
+```
 
 ```bash
 TOKEN=$(node bin/pi-hub.mjs token)
@@ -76,7 +86,8 @@ systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启�
 | 入口 | 谁用 | 怎么开 | 要点 |
 |---|---|---|---|
 | **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用 |
-| **M2** 设备令牌 + ECDSA 签名 | 手机 App | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；嗅探到令牌也签不出请求 |
+| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `serve` banner 的配对码 / `pi-hub pair-code` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
+| **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
 | **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
 | **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web-login` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
 
@@ -152,20 +163,21 @@ node bin/pi-hub.mjs serve
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PI_HUB_PORT` / `--port` | `6768` | 监听端口 |
+| `PI_HUB_PORT` / `--port` | `6768` | 监听端口（优先级：flag > env > `listen.json` > 默认；`pi-hub listen` 查看/写文件） |
 | `PI_HUB_WEB_TTL_MS` | `2592000000`（30 天） | 网页会话 cookie 有效期（毫秒） |
 | `PI_HUB_TOTP_SECRET` | 空（不启用） | base32 TOTP secret；设了则 `/v1/web/login` 与 `/v1/web/otp/redeem` 必须带 `totp`（`pi-hub totp setup` 生成） |
 | `PI_HUB_TRUST_PROXY` | off | `1` = 信任反向代理身份头（等价主令牌），见 `PI_HUB_PROXY_*` 与 docs/AUTH.md |
 | `PI_HUB_PROXY_SECRET` | 空 | 反代共享 secret，须与请求头 `x-pi-proxy-secret` 相同；为空则拒绝所有代理身份 |
 | `PI_HUB_PROXY_CIDRS` | 空（仅 loopback） | 逗号分隔的可信来源网段（裸 IP = /32），如 `100.64.0.0/10,127.0.0.1` |
 | `PI_HUB_PROXY_USER_HEADER` | `x-pi-proxy-user` | 承载用户身份的头名（会进日志/审计） |
-| `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（对外必须走 Tailscale/WireGuard，见「限制」） |
+| `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（同上优先级；对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
 | `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
-| `PI_HUB_EXTENSIONS` | 自动探测 `better-custom-provider` | 冒号分隔的 `-e` 路径列表，见下 |
+| `PI_HUB_EXTENSIONS` | 空（= 允许 pi 自己发现全部扩展） | `off`/`none` = 回退旧的 `--no-extensions`（不加载任何扩展）；冒号分隔路径 = 显式白名单 `--no-extensions -e a.ts -e b.ts`，见下 |
+| `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
 | `PI_HUB_AGENT_DIR` | `~/.pi/agent` | `/v1/plugins` 扫描的主机 pi 资源根（只读） |
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
@@ -173,11 +185,28 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |
 | `PI_HUB_PAIR_MAX_PENDING` | `32` | 待批准配对表上限；满了 `POST /v1/pair/request` 回 `429 pair_queue_full`（公网暴露时防匿名刷内存/刷主机待批准列表） |
 
-## 为什么必须显式加载一个扩展
+## 插件加载（扩展）
 
-hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wechat / context-meter / nightly）带进手机会话。但本机的自定义 provider（`custom.ustc-pool`、`custom.nexavlinks-com`）是由扩展 **`better-custom-provider`** 注册的 —— 不加载它，`--model custom.ustc-pool/ustc-dsf` 会直接报 `Model not found`（实测）。
+hub 拉 `pi --mode rpc` 的默认口径是 **允许加载插件**：不再传 `--no-extensions`，pi 按自己的规则发现
+`~/.pi/agent/extensions/*`、settings 里 `pi install` 的包、npm/local-packages。手机上触发的会话因此能用
+扩展注册的 slash 命令/工具，`GET /v1/extensions` 会报 `mode:"all"`。
 
-默认自动加载 `~/.pi/agent/npm/node_modules/better-custom-provider/index.ts`；要换用别的，设 `PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`（空串 = 不加载任何扩展）。
+三种模式（真源 `src/pi-args.mjs`）：
+
+| `PI_HUB_EXTENSIONS` | 模式 | 传给 pi 的参数 |
+|---|---|---|
+| 未设（默认） | `all` | `--mode rpc [-e <显式补充路径>]`，不加 `--no-extensions` |
+| `off` / `none` / 空串 | `none` | `--mode rpc --no-extensions`（旧行为，一行回退） |
+| `/path/a.ts:/path/b.ts` | `explicit` | `--mode rpc --no-extensions -e /path/a.ts -e /path/b.ts`（旧白名单语义） |
+
+默认模式仍会把 `better-custom-provider` 作为显式 `-e` 补充进去（它注册本机自定义 provider，
+缺了 `--model custom.ustc-pool/*` 会报 `Model not found`）。不想要任何主机扩展：
+
+```bash
+PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:"none"}
+```
+
+已知风险（用户明确接受）：loop/wechat 类扩展在手机触发的会话里同样可被触发。
 
 ## API
 
@@ -221,7 +250,7 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）** |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
 | GET | `/v1/commands` | `{commands:[{name,description,source,sourceInfo}]}`：扩展命令 / prompt 模板 / skill（缓存 5 min） |
-| GET | `/v1/extensions` | `{extensions:[{path,ok,error?}],extras:[...],source}`：本实例真正加载的扩展（`--no-extensions -e <path>`，真源 `pi-args.extensionPaths()`；`ok` = 路径存在）+ 除扩展外的启动参数 |
+| GET | `/v1/extensions` | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`） |
 | GET | `/v1/plugins` | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
 | POST | `/v1/sessions/:id/queue/clear` | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
 | POST | `/v1/sessions/:id/retry/abort` | 中止正在等待的自动重试 → `{ok:true}` |
@@ -232,11 +261,13 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前 `peek()` 会话锁：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
-| POST | `/v1/pair/request` | 设备配对第一步（**无鉴权**）：`{name, platform, publicKey}`，公钥是 base64 X.509(SPKI) DER 的 EC P-256 → `201 {pairId, code, expiresAt}`；TTL 5 min，每 IP 10 次/分 → `429 rate_limited` |
+| POST | `/v1/pair/code` | **本机管理**（loopback + 主令牌）：生成 6 位配对码 → `201 {code,expiresAt}`；TTL 5 min、单次消费、同时最多 8 个未消费码（第 9 个 `429 too_many_codes`）、每 IP 10 次/分（`429 rate_limited`） |
+| POST | `/v1/pair/claim` | **无鉴权**（每 IP 10 次/分）：`{code, name, platform, token}` → `200 {ok,deviceId,deviceName}`；`token` 由客户端生成（32 B，base64url 43 字符），服务端只存 `tokenSha256`，响应不回显 token；错误：`400 invalid_name/invalid_platform/invalid_token/invalid_code`、`401 invalid_code`、`409 code_used`、`410 code_expired`、`429 code_locked/rate_limited` |
+| POST | `/v1/pair/request` | **legacy** 设备配对第一步（**无鉴权**）：`{name, platform, publicKey}`，公钥是 base64 X.509(SPKI) DER 的 EC P-256 → `201 {pairId, code, expiresAt}`；TTL 5 min，每 IP 10 次/分 → `429 rate_limited` |
 | GET | `/v1/pair/status?pairId=` | 轮询配对结果（无鉴权）：`{status:"pending"\|"approved"\|"denied"\|"expired", deviceId?, token?, deviceName?}`；token 只交付一次（首取后 60 s 内可重取，之后 `410 pair_token_expired`） |
-| GET | `/v1/pair/pending` | **本机管理**（loopback + 主令牌）：`{pending:[{pairId,code,name,platform,createdAt,expiresAt,status}]}` |
-| POST | `/v1/pair/approve` | **本机管理**：`{code}` → `{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort,deviceId,token}`（token 只回这一次） |
-| POST | `/v1/pair/deny` | **本机管理**：`{code}` → `{ok:true}` |
+| GET | `/v1/pair/pending` | **legacy 本机管理**（loopback + 主令牌）：`{pending:[{pairId,code,name,platform,createdAt,expiresAt,status}]}` |
+| POST | `/v1/pair/approve` | **legacy 本机管理**：`{code}` → `{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort,deviceId,token}`（token 只回这一次） |
+| POST | `/v1/pair/deny` | **legacy 本机管理**：`{code}` → `{ok:true}` |
 | GET | `/v1/devices` | 主令牌：`{devices:[{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort}]}` |
 | DELETE | `/v1/devices/:id` | 主令牌：吊销（`:id` 也可传 name）→ `{ok:true, device}`；已吊销再调幂等 |
 
@@ -316,12 +347,61 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
 
-## 设备配对（SSH 一次性鉴权）+ 设备签名
+## 设备配对（6 位码，默认）
 
-手机不再需要抄长期令牌：在主机上执行一次 `pi-hub pair --approve <code>`（必须在 SSH 会话或主机 TTY 里），
+手机不需要抄长期令牌，也不需要私钥/签名：**电脑屏幕上的 6 位码 + 手机自己生成的随机 token** 就完成配对。
+
+### 流程（默认）
+
+1. 电脑：`pi-hub serve` 启动 banner 打印 `配对码 123456（5 分钟内有效，一次性）`；码过期/用掉后
+   `pi-hub pair-code` 可再生成一个（走本机 loopback + 主令牌，agent 也能调）。
+2. 手机（App 设置页）：填服务器地址 + 6 位码 → 点配对。客户端生成
+   `token = base64url(SecureRandom(32 B))`（43 字符）并调用：
+
+```bash
+curl -s -X POST http://<host>:<port>/v1/pair/claim \
+  -H 'content-type: application/json' \
+  -d '{"code":"123456","name":"HUAWEI ELS-AN00","platform":"android","token":"<43 字符>"}'
+# → 200 {"ok":true,"deviceId":"…","deviceName":"HUAWEI ELS-AN00"}
+```
+
+3. 服务端只存 `sha256(token)`（`devices.json`，0600；`source:"code"`，**不写 publicKeyPem**），
+   码标记已用并立即作废；响应**不回显 token**。
+4. 之后手机只带 `Authorization: Bearer <token>` 访问 —— 默认不要求任何签名头。
+
+失败码：`400 invalid_name/invalid_platform/invalid_token/invalid_code`、`401 invalid_code`（码不存在）、
+`409 code_used`（已用，重放同一码）、`410 code_expired`（超过 5 min）、`429 code_locked`（该码失败 5 次）、
+`429 rate_limited`（每 IP 10 次/分）。
+
+### 签名是可选的
+
+- 默认（`PI_HUB_REQUIRE_SIGNATURE` 未设）：`x-pi-device` / `x-pi-ts` / `x-pi-nonce` / `x-pi-sig` **全部忽略**，
+  设备 token 只做 `sha256` 恒时比较 + 未吊销判定。
+- `PI_HUB_REQUIRE_SIGNATURE=1`：设备 token 校验通过后仍必须带齐签名头并验签成功（旧口径），否则 `401 bad_signature`。
+- 主令牌与网页 cookie 从来不要求签名。
+
+```bash
+PI_HUB_REQUIRE_SIGNATURE=1 pi-hub serve    # 回到「每个设备请求都验 ECDSA」的旧行为
+```
+
+### 吊销 / 查看（两种配对共用）
+
+```bash
+pi-hub devices                        # id / name / platform / createdAt / lastSeenAt / 是否吊销
+pi-hub devices --revoke <id|name>     # id 支持唯一前缀（≥6 字符）
+```
+
+`pi-hub devices` 优先问运行中的 hub（`GET /v1/devices`），hub 没跑时退回直读 `~/.config/pi-hub/devices.json`；
+hub 按 mtime 重载该文件，所以外部手工吊销/改文件同样生效。
+
+## 设备配对（legacy：SSH 一次性批准 + ECDSA 签名）
+
+> 旧版 App 的链路，服务端至少保留一个版本。新装 App 用上面的 6 位码流程。
+
+手机不再需要抄长期令牌：在主机上执行一次 `pi-hub pair --approve <code>`（SSH 会话或主机 TTY；无终端的主机侧通道可显式加 `--force`，见下文），
 之后手机用「设备令牌 + Android Keystore 私钥签名」访问。SSH 只用于**批准那一次**，不做隧道/端口转发。
 
-### 流程
+### 流程（legacy）
 
 1. 手机端（设置页）发起配对：`POST /v1/pair/request`，公钥来自 AndroidKeyStore 里不可导出的 EC P-256
    （X.509/SPKI DER，base64）。界面显示 6 位码。
@@ -336,6 +416,15 @@ ssh pi-host 'pi-hub pair --deny 123456'      # 拒绝
    `pi-hub pair` 走本机 loopback 管理路由（`/v1/pair/pending|approve|deny`，仅 loopback + 主令牌），
    因为待批准请求只活在 hub 进程内存里。批准动作还要求 `SSH_CONNECTION || SSH_TTY || isatty(0)`：
    在 cron / CI / 裸管道里执行会直接 `exit 1`（提示「必须在 SSH 会话或主机 TTY 里执行」）。令牌只打印一次。
+
+   无终端的主机侧通道（本机 agent、无头会话、裸管道）可以**逐次显式**加 `--force`：
+
+```bash
+pi-hub pair --approve 123456 --force   # 跳过「有终端」判定，stderr 会打一条注意行
+```
+
+   `--force` 只放宽这一条，其余防线不变：本机 loopback 管理路由 + 主令牌 + 6 位码 + 5 min TTL。
+   默认仍是严格模式（不带 flag 就拒绝），也不写任何持久配置——想恢复严格，去掉 flag 即可。
 3. 手机轮询 `GET /v1/pair/status?pairId=…` 拿到 `deviceId + token`（token 只交付一次，60 s 后 410），之后所有请求带签名。
 
 ### 签名协议（服务端与客户端逐字一致）
@@ -365,28 +454,20 @@ PIHUB1
 失败回 `401 {"error":{"code":"bad_signature"|"stale_timestamp"|"replay"|"device_revoked"}}`。
 body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上限仍是上传 32 MB / JSON 16 MB。
 
-### 吊销 / 查看
+### 存储（legacy 设备条目）
 
-```bash
-pi-hub devices                        # id / name / platform / 指纹短码 / createdAt / lastSeenAt / 是否吊销
-pi-hub devices --revoke <id|name>       # id 支持唯一前缀（≥6 字符，手机端显示前 8 位）     # 立即失效；下一次请求就是 401 device_revoked
-curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/devices
-```
-
-`pi-hub devices` 优先问运行中的 hub（`GET /v1/devices`），hub 没跑时退回直读 `~/.config/pi-hub/devices.json`；
-hub 按 mtime 重载该文件，所以外部手工吊销/改文件同样生效。
-
-存储：`~/.config/pi-hub/devices.json`（0600，`{version:1,devices:[…]}`），每条含
+`~/.config/pi-hub/devices.json`（0600，`{version:1,devices:[…]}`）：legacy 条目含
 `id/name/platform/publicKeyPem/tokenSha256/fingerprint/createdAt/lastSeenAt/revoked`；
-**只存令牌的 sha256，不存明文**；待批准请求只在内存。设备请求成功后 `lastSeenAt` 按 ≥60 s 节流更新。
+6 位码条目只含 `id/name/platform/tokenSha256/source:"code"/createdAt/lastSeenAt/revoked`。
+**只存令牌的 sha256，不存明文**；待批准请求与配对码只在内存。设备请求成功后 `lastSeenAt` 按 ≥60 s 节流更新。
 
 ### 安全边界
 
-- **设备令牌离开签名无效**：同网段嗅探到 Bearer 也用不了，签名私钥在 Android Keystore 里不可导出。
-- 重放：ts ±180 s + nonce 10 min 去重；改 body 会让 `SHA256(body)` 对不上 → `401 bad_signature`。
-- 丢手机：`pi-hub devices --revoke <id>`；卸载重装（Keystore 密钥丢失）后旧令牌必然验签失败，重新配对即可。
+- legacy 设备令牌离开签名无效（`PI_HUB_REQUIRE_SIGNATURE` 未设时签名不再是必需项，靠的是 token 保密 + TLS/隧道）。
+- 重放（legacy 签名模式）：ts ±180 s + nonce 10 min 去重；改 body 会让 `SHA256(body)` 对不上 → `401 bad_signature`。
+- 丢手机：`pi-hub devices --revoke <id>`；6 位码配对重新配一次即可（服务端只存哈希，旧 token 吊销后立即失效）。
 - 主令牌（`~/.config/pi-hub/token`）继续有效且**不需要签名** —— 配对出问题时 curl / CI 仍能进，不会把用户锁在外面。
-- 配对码：6 位数字 + 5 min TTL + 每 IP 10 次/分 + 只允许 SSH/TTY 批准。
+- 配对码：6 位数字 + 5 min TTL + 单次消费 + 每码失败 5 次锁定 + 每 IP 10 次/分 + 只允许 loopback 生成。
 
 ## 单写者语义（与桌面扩展共用一份实现）
 

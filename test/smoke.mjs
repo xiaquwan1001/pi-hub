@@ -118,7 +118,14 @@ try {
     const liveCount = events.filter((e) => e.type === "live").length;
     check("回放边界 live 帧只有一帧", liveCount === 1, `count=${liveCount}`);
     check("live 帧带 since=0", events[liveAt]?.since === 0, `since=${events[liveAt]?.since}`);
-    check("live 之前的帧是回放（ready 在前）", liveAt >= 0 && events.slice(0, liveAt).every((e) => e.type === "ready"), `before=${events.slice(0, liveAt).map((e) => e.type).join(",") || "(空)"}`);
+    // C3：默认加载主机扩展后，扩展可能在 ready 前就发出 ui_notify 等启动通知，
+    // 它们同样是回放缓冲里的旧事件。判据改为“live 之前包含 ready 且还没有 prompt 产生的正文”。
+    const before = events.slice(0, liveAt).map((e) => e.type);
+    check(
+      "live 之前的帧是回放（含 ready，无 prompt 正文）",
+      liveAt > 0 && before.includes("ready") && !before.some((t) => t === "text_delta" || t === "assistant_message"),
+      `before=${before.join(",") || "(空)"}`,
+    );
   }
 
   const prompt = await api("POST", `/v1/sessions/${id}/prompt`, { text: PROMPT });
@@ -190,10 +197,13 @@ try {
     (e) => typeof e.path === "string" && e.path.startsWith("/") && typeof e.ok === "boolean" && (e.ok || typeof e.error === "string"),
   );
   const extTruthOk = extList.every((e) => e.ok === fs.existsSync(e.path));
+  // C3：默认 mode=all（不传 --no-extensions）；显式/关闭模式下才是 --no-extensions + -e 白名单。
+  const extModeOk =
+    exts.mode === "all" ? !(exts.extras ?? []).includes("--no-extensions") : (exts.extras ?? []).includes("--no-extensions");
   check(
     "extensions listed",
-    extShapeOk && extTruthOk && Array.isArray(exts.extras) && exts.extras.includes("--no-extensions"),
-    `count=${extList.length} ok=${extList.filter((e) => e.ok).length} extras=${JSON.stringify(exts.extras)} source=${exts.source}`,
+    extShapeOk && extTruthOk && ["all", "explicit", "none"].includes(exts.mode) && extModeOk,
+    `count=${extList.length} ok=${extList.filter((e) => e.ok).length} extras=${JSON.stringify(exts.extras)} source=${exts.source} mode=${exts.mode}`,
   );
 
   // ---- B1-1：/v1/plugins 主机只读清单（契约 PLAN §3） ----
