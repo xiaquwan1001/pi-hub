@@ -18,6 +18,12 @@ Environment=PI_HUB_HOST=0.0.0.0
 # 即绑 0.0.0.0 也只是对私有网/Tailscale 可达，公网可路由来源一律 403。
 # 前面有反代并自己负责 TLS/访问控制时再放开：
 #Environment=PI_HUB_ALLOW_CIDRS=*
+#
+# 有 TLS 的推荐组合（Tailscale Serve 当 HTTPS 入口，hub 只听回环）：
+#   tailscale serve --bg http://127.0.0.1:6768   # 需先在 tailnet 控制台启用 HTTPS Certificates
+#   然后下面两行同时启用（服务地址改成 https://<节点名>.<tailnet>.ts.net/）
+#Environment=PI_HUB_HOST=127.0.0.1
+#Environment=PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128   # Serve 从本机回环转发进来
 # 每个 pi 子进程 200-300MB，按机器内存调
 Environment=PI_HUB_MAX_LIVE=5
 Environment=PI_HUB_IDLE_MS=600000

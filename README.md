@@ -419,6 +419,8 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
   要对外暴露必须显式 `PI_HUB_ALLOW_CIDRS=*`，并自己负责前面有反代/TLS。
 - 真要 HTTPS：`tailscale serve --bg http://127.0.0.1:6768`（需先在 tailnet 控制台启用 HTTPS Certificates），
   之后用 `https://<节点名>.<tailnet>.ts.net/` 访问，cookie 才会带 `Secure`、PWA / service worker 才装得稳。
+  此时把 unit 改成 `PI_HUB_HOST=127.0.0.1` + `PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128`：Serve 从本机回环转发进来，
+  LAN/校园网彻底不再监听（USB 调试用的 `adb reverse tcp:6768 tcp:6768` 也是回环，不受影响）。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
 - 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。
