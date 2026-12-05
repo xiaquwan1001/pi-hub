@@ -12,6 +12,8 @@ const WIDE_QUERY = "(min-width: 900px)";
 const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
 
 const STORE_KEYS = { session: "pihub.session", cwd: "pihub.cwd", commands: "pihub.commands" };
+/** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
+const AUTHED_KEY = "pihub.authed";
 const COMMAND_TTL_MS = 5 * 60 * 1000;
 const IMAGE_MAX_EDGE = 1568;
 const IMAGE_QUALITY = 0.82;
@@ -515,11 +517,15 @@ function renderMessages() {
     box.append(empty);
     return;
   }
+  // 先离屏拼好再一次性插入：逐条 append 会让每条消息各触发一次布局，
+  // 60 条历史在低端机/公网上就是肉眼可见的卡顿。
+  const frag = document.createDocumentFragment();
   for (const item of state.items) {
     const el = buildItemEl(item);
-    box.append(el);
+    frag.append(el);
     patchItem(item);
   }
+  box.append(frag);
   scrollToBottom();
 }
 
@@ -1041,7 +1047,8 @@ async function openSession(id) {
   setStreamingUi(false);
   $("session-title").textContent = id.slice(0, 8);
   $("session-sub").textContent = "";
-  renderMessages();
+  // 这里不再 renderMessages()：history 一到就整屏重画，先画空态只会多一次闪烁。
+  $("messages").textContent = "";
   closeDrawer();
   store(STORE_KEYS.session, id);
   renderDrawer();
@@ -1056,10 +1063,12 @@ async function openSession(id) {
   connectStream();
   refreshStats();
   loadThinking(id).catch(() => {});
-  loadSessions().catch(() => {});
+  // 会话列表不在这里重拉：start() 已经拉过，改名/新建走 session_renamed 事件与对应入口。
 }
 
 async function loadThinking(id) {
+  // 必须先问 /state：`GET /v1/sessions/:id/thinking` 走 requireLive ⇒ 非 live 会话会被**spawn** 出来，
+  // 只为读一个档位列表就起一个 pi 子进程（占 MAX_LIVE 槽、抢会话锁），绝不划算。所以保持串行。
   const info = await api(`/v1/sessions/${id}/state`).catch(() => null);
   const live = info?.live === true;
   const data = live ? await api(`/v1/sessions/${id}/thinking`) : await api("/v1/thinking");
@@ -1287,9 +1296,14 @@ function toast(message) {
   }, 3200);
 }
 
-function openDrawer() {
+/** 只让抽屉可见（数据已经在 state 里），不重新拉列表。 */
+function showDrawer() {
   $("drawer").hidden = false;
   $("scrim").hidden = false;
+}
+
+function openDrawer() {
+  showDrawer();
   loadSessions().catch(() => {});
 }
 
@@ -1299,6 +1313,7 @@ function closeDrawer() {
 }
 
 function showLogin(message) {
+  $("boot")?.remove();
   $("app").hidden = true;
   $("login").hidden = false;
   if (message) {
@@ -1309,22 +1324,44 @@ function showLogin(message) {
 }
 
 function showApp() {
+  $("boot")?.remove();
   $("login").hidden = true;
   $("app").hidden = false;
 }
 
 async function start() {
+  // 首屏三路并发：以前是 csrf → models → sessions 串行，实测 models 与 sessions 各 ~450 ms，
+  // 串起来就是 1 s 多的「空态反复重排」，低端机/公网隧道路径下非常明显。
   showApp();
-  await loadCsrf();
-  await loadModels();
-  await loadSessions();
+  markAuthed(true);
+  await Promise.all([loadCsrf(), loadModels(), loadSessions()]);
   loadCommands().catch(() => {});
   const remembered = store(STORE_KEYS.session);
   if (remembered && state.sessions.some((s) => s.id === remembered)) {
     await openSession(remembered);
   } else {
     renderMessages();
-    openDrawer();
+    // 会话列表已经在 loadSessions 里渲染过了，这里只负责「让抽屉可见」，
+    // 不要再 loadSessions 一次（那会整块重建抽屉 = 第二次闪烁）。
+    showDrawer();
+  }
+}
+
+/** 记住「上次是已登录」：首帧据此直接给 App 骨架，不用先闪一下登录页。 */
+function markAuthed(on) {
+  try {
+    if (on) sessionStorage.setItem(AUTHED_KEY, "1");
+    else sessionStorage.removeItem(AUTHED_KEY);
+  } catch {
+    // 隐私模式下 sessionStorage 不可写：退化成每次先闪登录页，不是错误
+  }
+}
+
+function wasAuthed() {
+  try {
+    return sessionStorage.getItem(AUTHED_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -1623,6 +1660,11 @@ function wire() {
 async function boot() {
   wire();
   autosize();
+  // 首帧定屏：两屏在 HTML 里都带 hidden，若等 /v1/web/session 往返结束才显示，
+  // 首次访问会先看到一片纯背景色（这就是「第一次进来闪一下」）。
+  // 这里同步按上次登录态先画一屏骨架，拿到真实结果再纠正。
+  if (wasAuthed()) showApp();
+  else showLogin();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
@@ -1636,6 +1678,7 @@ async function boot() {
     await start();
     return;
   }
+  markAuthed(false);
   // `pi-hub web-login` 打印的链接带 #code=XXXX-XXXX：直接兑换成 cookie，不要求手输。
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   const code = hash.get("code");

@@ -2,17 +2,13 @@
 // 不缓存 /v1 响应（会话与 SSE 都是实时的，缓存只会让状态错乱）。
 "use strict";
 
-const CACHE = "pihub-shell-v1";
-const SHELL = ["/", "/index.html", "/app.js", "/style.css", "/manifest.webmanifest", "/icons/icon.svg"];
+const CACHE = "pihub-shell-v2";
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting()),
-  );
+// install 阶段**不**预热外壳：原来的 `cache.addAll([...])` 会让首访多下 4 个已在路上的文件
+// （实测 `GET /` 304 + `/index.html` + `/manifest.webmanifest` 全被重复拉一次），
+// 在慢网络下与页面自身加载抢带宽，首屏更卡。外壳靠下面的 fetch 处理按需填充。
+self.addEventListener("install", () => {
+  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {

@@ -52,6 +52,41 @@ body {
   inset: 0;
 }
 
+/* ---------- 首帧骨架 ---------- */
+.boot {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(1200px 600px at 50% -10%, #1b2436 0%, var(--bg) 60%);
+}
+
+.boot-mark {
+  font-size: 40px;
+  color: var(--accent);
+  opacity: 0.75;
+  animation: boot-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes boot-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-mark {
+    animation: none;
+  }
+}
+
 /* ---------- 登录 ---------- */
 .login {
   display: flex;
@@ -162,7 +197,10 @@ select:focus {
 .app {
   display: grid;
   grid-template-rows: auto 1fr auto;
-  height: 100dvh;
+  /*
+   * 不要写 `height: 100dvh`：`.screen` 已经是 `position: fixed; inset: 0`，高度由视口定。
+   * 显式 dvh 会随移动端地址栏收起/展开变化 ⇒ 首次滚动时整页重排（肉眼就是「闪一下/卡」）。
+   */
 }
 
 .topbar {

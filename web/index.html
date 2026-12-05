@@ -13,6 +13,13 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <!--
+      首帧骨架：两屏都带 hidden，控制权在 JS 手里。这块是纯静态 HTML+CSS，
+      保证「首次访问」的第一帧不是一片纯背景（此前要等 /v1/web/session 往返才有内容）。
+      JS 决定画哪屏后把它移除；sessionStorage 记得上次登录态时通常来不及被绘制。
+    -->
+    <div id="boot" class="boot" aria-hidden="true"><span class="boot-mark">π</span></div>
+
     <!-- 登录页：一块令牌输入 + 「保持登录」说明 -->
     <section id="login" class="screen login" hidden>
       <form id="login-form" class="login-card" autocomplete="off">

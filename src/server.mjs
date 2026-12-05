@@ -795,10 +795,21 @@ export function createHubServer({ fetchJson } = {}) {
   const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
   reaper.unref();
 
+  // 可选访问日志（`PI_HUB_ACCESS_LOG=1`）：一行一个请求，带状态码与耗时。
+  // 只用来量首屏到底发了多少请求、哪几个是串行的；默认关。
+  const accessLog = process.env.PI_HUB_ACCESS_LOG === "1";
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
+    const t0 = accessLog ? process.hrtime.bigint() : 0n;
+    if (accessLog) {
+      res.on("finish", () => {
+        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        log("access", method, url.pathname, res.statusCode, `${ms.toFixed(1)}ms`);
+      });
+    }
     try {
       // 来源网段白名单：先于静态资源与鉴权（明文 HTTP 下“谁连得上”比“令牌对不对”更靠前）。
       // 默认只放行回环 + RFC1918 + CGNAT + 链路本地，公网可路由的地址一律 403。

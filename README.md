@@ -170,6 +170,7 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
+| `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |
 | `PI_HUB_PAIR_MAX_PENDING` | `32` | 待批准配对表上限；满了 `POST /v1/pair/request` 回 `429 pair_queue_full`（公网暴露时防匿名刷内存/刷主机待批准列表） |
 
 ## 为什么必须显式加载一个扩展
