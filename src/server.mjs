@@ -298,7 +298,11 @@ function resolvePackageDir(source) {
   return path.resolve(AGENT_DIR, source);
 }
 
-/** settingsPackages：严格限定 realpath 落在 agentDir 内，出界的本地包直接剔除（契约 §3 不放宽）。 */
+/**
+ * settingsPackages：声明项全保留（B1b）。`npm:`/远程源维持原逻辑，仅当 realpath 落在
+ * agentDir 内才算存在；相对路径按 settings.json 所在目录解析，出界也保留并标
+ * `path`/`realPath`/`outsideAgentDir`（与 extensions 同口径：只 realpath 一次、不递归）。
+ */
 function collectSettingsPackages(root, errors) {
   const file = path.join(AGENT_DIR, "settings.json");
   const settings = readJsonFile(file);
@@ -307,6 +311,7 @@ function collectSettingsPackages(root, errors) {
     if (safeStat(file)) errors.push({ path: file, error: "settings.json is not valid JSON" });
     return out;
   }
+  const settingsDir = path.dirname(file);
   const list = Array.isArray(settings.packages) ? settings.packages : [];
   for (const raw of list) {
     const source = typeof raw === "string" ? raw : raw?.source;
@@ -315,10 +320,26 @@ function collectSettingsPackages(root, errors) {
       errors.push({ path: file, error: `invalid packages entry: ${JSON.stringify(raw)}` });
       continue;
     }
-    const dir = resolvePackageDir(source);
-    const real = dir ? safeRealpath(dir) : null;
-    if (real && !pathInside(root, real)) continue;
-    out.push({ source, scope, exists: Boolean(real) });
+    const isNpm = source.startsWith("npm:");
+    const isRemote = /^(?:git|github|https?):/.test(source);
+    if (isNpm || isRemote) {
+      const dir = resolvePackageDir(source);
+      const real = dir ? safeRealpath(dir) : null;
+      if (real && !pathInside(root, real)) continue; // npm 包仍严格限定在 agentDir 内
+      out.push({ source, scope, exists: Boolean(real) });
+      continue;
+    }
+    const abs = path.resolve(settingsDir, source);
+    const real = safeRealpath(abs);
+    const outsideAgentDir = real !== null && !pathInside(root, real);
+    out.push({
+      source,
+      scope,
+      exists: real !== null,
+      path: abs,
+      ...(real ? { realPath: real } : {}),
+      outsideAgentDir,
+    });
   }
   return out;
 }

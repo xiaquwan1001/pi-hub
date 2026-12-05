@@ -176,6 +176,31 @@ try {
       ),
     `counts=${JSON.stringify(pluginCounts)} errors=${plugins.host?.errors?.length ?? "?"}`,
   );
+  // B1b：settingsPackages 必须保留全部声明项，出界相对路径不剔（用 plugins.host.agentDir 读同一份 settings.json）
+  const settingsFile = path.join(plugins.host?.agentDir ?? path.join(os.homedir(), ".pi", "agent"), "settings.json");
+  const settingsJson = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {};
+  const declaredPackages = Array.isArray(settingsJson.packages) ? settingsJson.packages : [];
+  const settingsPackages = Array.isArray(plugins.host?.settingsPackages) ? plugins.host.settingsPackages : [];
+  check(
+    "plugins settingsPackages declared kept",
+    settingsPackages.length === declaredPackages.length,
+    `count=${settingsPackages.length} declared=${declaredPackages.length}`,
+  );
+  const outsideSettings = settingsPackages.filter((p) => p.outsideAgentDir === true);
+  check(
+    "plugins settingsPackages outside relative",
+    outsideSettings.length > 0 &&
+      outsideSettings.every(
+        (p) =>
+          typeof p.source === "string" &&
+          typeof p.path === "string" &&
+          p.path.startsWith("/") &&
+          typeof p.realPath === "string" &&
+          p.realPath.startsWith("/") &&
+          p.exists === true,
+      ),
+    `outside=${outsideSettings.length}`,
+  );
 
   // ---- A1-P0-1 哨兵：非 live 的只读 GET 不得 spawn（/v1/health.liveSessions 前后必须相等） ----
   const diskOnly = listSessions({ limit: 50, force: true }).find((s) => !hub.registry.get(s.id));
