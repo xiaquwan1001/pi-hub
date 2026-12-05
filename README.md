@@ -150,7 +150,7 @@ node bin/pi-hub.mjs serve
 ```json
 { "checkedAt":"2026-12-05T07:00:00.000Z", "source":"github", "error":null,
   "server":  { "current":"0.3.0", "latest":"0.3.0", "url":"https://github.com/xiaquwan1001/pi-hub/releases/latest" },
-  "android": { "current":"0.2.0", "latest":"0.2.0", "url":"https://github.com/xiaquwan1001/pi-hub-android/releases/latest" } }
+  "android": { "current":"0.3.0", "latest":"0.3.0", "url":"https://github.com/xiaquwan1001/pi-hub-android/releases/latest" } }
 ```
 
 - `server.current` 取本包 `package.json` 版本；`?android=<版本>` 回填 `android.current`（客户端传 `BuildConfig.VERSION_NAME`），不传为 `null`。
