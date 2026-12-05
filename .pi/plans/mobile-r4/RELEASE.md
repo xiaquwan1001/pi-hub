@@ -7,6 +7,7 @@
 | 仓 | tag → commit | Release | 资产 |
 |---|---|---|---|
 | `xiaquwan1001/pi-hub` | `v0.3.0` → `49d2b55` | <https://github.com/xiaquwan1001/pi-hub/releases/tag/v0.3.0> | 自动 source 包 |
+| `xiaquwan1001/pi-hub` | `v0.3.1` → `1cfbbf7` | <https://github.com/xiaquwan1001/pi-hub/releases/tag/v0.3.1> | 自动 source 包（npm scoped 改名 + 版本提升） |
 | `xiaquwan1001/pi-hub-android` | `v0.2.0` → `bcb3d1c` | <https://github.com/xiaquwan1001/pi-hub-android/releases/tag/v0.2.0> | `pi-hub-android-v0.2.0-release.apk`（11 366 518 B，signed） |
 
 - APK 由本机 `scripts/release-android.sh` 构建并 `apksigner verify` 通过（cert SHA-256 `a40fefb9…cbcdee2`），
@@ -16,28 +17,28 @@
 - CI：`pi-hub` master+tag 全绿（10 s / 23 s）；`pi-hub-android` master（2 m 12 s）+ tag（1 m 30 s）全绿，
   tag 上 `assembleDebug` 与 `assembleRelease (signed, tag only)` 两个 job 都 success（签名步因缺 secret SKIP，资产仍由本机上传）。
 
-## 2 npm（**被 registry 拒绝，未发布**）
+## 2 npm（scoped 包已发布）
 
-```
-$ npm-pub whoami
-xuqianhui                       # 凭据有效（keyring service=npm）
-$ npm view pi-hub version
-404                             # 名字在 registry 上不存在
-$ npm-pub publish               # pi-hub@0.3.0，27 文件，96.1 kB
-npm error code E403
-npm error 403 403 Forbidden - PUT https://registry.npmjs.org/pi-hub
-npm error 403 Package name too similar to existing package github;
-            try renaming your package to '@xuqianhui/pi-hub' and publishing with 'npm publish --access=public' instead
+用户 2026-12-05 16:26 选「路线 1：scoped 改名」。执行：
+
+| 步骤 | 结果 |
+|---|---|
+| `package.json` | `name` → `@xuqianhui/pi-hub`，`version` → `0.3.1`（`publishConfig.access=public` 不变） |
+| 提交/tag | `1cfbbf7`，tag `v0.3.1`，Release <https://github.com/xiaquwan1001/pi-hub/releases/tag/v0.3.1> |
+| `npm-pub publish` | `PUT → 202`，`+ @xuqianhui/pi-hub@0.3.1`；约 90 s 后 registry 200 |
+| 注册表现状 | `dist-tags.latest = 0.3.1`，`versions = [0.0.0-stage, 0.3.1]`（`0.0.0-stage` 是 npm 首发 staged 占位，正常；不可 install） |
+| 安装验证 | `npm i @xuqianhui/pi-hub` 到临时目录 → `node_modules/.bin/pi-hub doctor` 输出 `sessions dir ok / token present / devices 3 paired / sessions visible 838` |
+| 本地 hub | `systemctl --user restart pi-hub` → `/v1/health.version = 0.3.1`，`/v1/update` = server `0.3.1 → 0.3.1`、android `0.2.0` |
+
+安装入口（README 已改）：
+
+```bash
+npm i -g @xuqianhui/pi-hub     # 或 npx @xuqianhui/pi-hub doctor
+pi-hub doctor && pi-hub serve
 ```
 
-- 这是 npm 的**新包名相似度策略**（不是凭据问题：`whoami` 通过、`npm view` 404）。按 PLAN §5 的处理方式
-  「首发被挡就停下并回报，不改名」，**本轮没有改名、没有发布**。
-- 可选路线（需用户拍板其一）：
-  1. **scoped 发布**：`name` 改 `@xuqianhui/pi-hub`（`publishConfig.access=public`），版本提到 `0.3.1`，新建 tag；
-     `npx @xuqianhui/pi-hub` 安装。GitHub 侧的 `pi-hub` 名字与 CLI `pi-hub` 不变。
-  2. **申请人工申诉**：npm support 提工单说明同名 GitHub 项目，等解除相似度拦截后再发 `pi-hub@0.3.1`。
-  3. **不发 npm**：只保留 GitHub Release + `git clone` 安装（README 已可用）。
-- 受影响文档：根 `README.md` 与 `pi-hub/README.md` 里「npm 包 `pi-hub`」的表述需按最终路线改（当前措辞见下）。
+- unscoped `pi-hub` 仍被 npm 相似度策略拒绝（403 "name too similar"，与自己的 `github` 无关的误判），
+  所以 README/根 README 都标注了「包名 scoped、CLI 仍叫 `pi-hub`」。
 
 ## 3 收尾清单
 
@@ -45,4 +46,4 @@ npm error 403 Package name too similar to existing package github;
 - [x] tag `v0.3.0` / `v0.2.0` + GitHub Release + 签名 APK 资产
 - [x] master gate `bash .pi/plans/mobile-r4/gate.sh --all` = 0
 - [x] `pi-hub/.pi/plans/hub-gaps/gate.sh --all` = 0、`pi-hub-android/.pi/plans/mobile-r3/check-ui.sh` = 0
-- [ ] npm 发布（阻塞，见 §2）
+- [x] npm 发布：`@xuqianhui/pi-hub@0.3.1`（scoped，用户选路线 1）
