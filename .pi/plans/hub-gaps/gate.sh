@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gate for pi-hub 服务端缺口批次。退出码：0=PASS 1=FAIL 77=SKIP（诚实跳过，必须打印原因）
 # 用法：
-#   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server
+#   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server|ui|net|pubproxy
 #   bash .pi/plans/hub-gaps/gate.sh --all
 #   bash .pi/plans/hub-gaps/gate.sh --selftest      # 证明本 gate 会红，不是恒绿
 # 环境：GATE_ROOT=<repo>（默认由脚本位置推出）
@@ -37,6 +37,7 @@ allow_for() {
     server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs package.json" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
+    pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac
@@ -65,7 +66,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui researcher; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy researcher; do allow_for "$l"; done)
   local changed out="" owner list=""
   changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
   local f a ok
@@ -74,7 +75,7 @@ check_boundary() {
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui researcher; do
+    for l in session registry server ui net pubproxy researcher; do
       for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -110,6 +111,7 @@ check_lane_selftest() {
     server)   run_node_test server   test/smoke.mjs ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
+    pubproxy) run_node_test pubproxy test/public-proxy.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     all)
       run_node_test session  test/events-passthrough.mjs
@@ -117,6 +119,7 @@ check_lane_selftest() {
       run_node_test server   test/smoke.mjs
       run_node_test ui       test/ui-bridge.mjs
       run_node_test net      test/net-allow.mjs
+      run_node_test pubproxy test/public-proxy.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac

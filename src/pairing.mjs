@@ -18,6 +18,12 @@ export const PAIR_TTL_MS = 5 * 60 * 1000;
 export const PAIR_TOKEN_GRACE_MS = 60 * 1000;
 /** 配对申请限速：每 IP 每 60 s 最多 10 次。 */
 export const PAIR_RATE_LIMIT = 10;
+/**
+ * 待批准表上限。公网暴露时 `POST /v1/pair/request` 是**无鉴权**的，
+ * 不封顶就等于让任何人往 hub 内存和主机 `pi-hub pair` 列表里灌条目。
+ * 默认 32（一个人配几台设备远远用不到），可用 `PI_HUB_PAIR_MAX_PENDING` 调。
+ */
+export const PAIR_MAX_PENDING_DEFAULT = 32;
 export const PAIR_RATE_WINDOW_MS = 60 * 1000;
 /** 签名时间戳允许偏差：±180 s。 */
 export const SIGNATURE_SKEW_MS = 180 * 1000;
@@ -70,7 +76,7 @@ function publicDevice(device) {
 export { publicDevice };
 
 export class PairingStore {
-  constructor({ configDir = CONFIG_DIR, now = () => Date.now(), log = () => {} } = {}) {
+  constructor({ configDir = CONFIG_DIR, now = () => Date.now(), log = () => {}, maxPending = null } = {}) {
     this.configDir = configDir;
     this.devicesFile = path.join(configDir, "devices.json");
     this.now = now;
@@ -83,6 +89,20 @@ export class PairingStore {
     this.nonces = new Map();
     /** devices.json 按 mtime 重载，外部 revoke/手改也生效 */
     this.cache = { mtimeMs: -1, size: -1, devices: [] };
+    const fromEnv = Number(process.env.PI_HUB_PAIR_MAX_PENDING ?? "");
+    this.maxPending =
+      Number.isFinite(maxPending) && maxPending !== null
+        ? maxPending
+        : Number.isInteger(fromEnv) && fromEnv > 0
+          ? fromEnv
+          : PAIR_MAX_PENDING_DEFAULT;
+  }
+
+  /** 当前仍在等批准的条目数（已批准/已拒绝/过期的不算）。 */
+  pendingCount() {
+    let n = 0;
+    for (const p of this.pending.values()) if (p.status === "pending" && this.now() <= p.expiresAt) n += 1;
+    return n;
   }
 
   // ---------- 限速 / 清理 ----------
@@ -145,6 +165,13 @@ export class PairingStore {
     }
 
     this.sweep();
+    if (this.pendingCount() >= this.maxPending) {
+      throw new PairingError(
+        429,
+        "pair_queue_full",
+        `too many pending pairing requests (max ${this.maxPending}); approve or deny them first`,
+      );
+    }
     const now = this.now();
     const pairId = randomUUID();
     let code = null;

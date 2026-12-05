@@ -13,7 +13,7 @@ import { mimeForFile, serveStatic } from "./static.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
-import { parseTrustProxyEnv, resolveProxyIdentity } from "./proxy-auth.mjs";
+import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 
@@ -136,16 +136,6 @@ function authenticate(req, token, rawBody, pairing, webAuth) {
     return { ok: false, status: 403, code: "csrf", message: "x-pi-csrf header required" };
   }
   return { ok: true, primary: false, device: null, via: "cookie" };
-}
-
-function clientIp(req) {
-  return String(req.socket?.remoteAddress ?? "unknown").replace(/^::ffff:/, "");
-}
-
-/** 配对管理路由只允许本机（CLI）访问，非 loopback 一律 403 local_only。 */
-function isLoopback(req) {
-  const addr = clientIp(req);
-  return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
 }
 
 /** 请求入口一次性读完整 body：设备签名要算 SHA256(body)，鉴权前拿不到原文就没法验签。 */
@@ -755,6 +745,12 @@ export function createHubServer({ fetchJson } = {}) {
     log("PI_HUB_ALLOW_CIDRS invalid:", err.message);
     throw err;
   }
+  /**
+   * 限速/审计用的客户端 IP。默认是 socket 对端；`PI_HUB_TRUST_FORWARDED_FOR=1` 且对端在
+   * `PI_HUB_PROXY_CIDRS` 内时改用 `x-forwarded-for` 首跳（公网反代场景，否则全世界共用一个桶）。
+   * 注意：`PI_HUB_ALLOW_CIDRS` 的判定仍用**对端**地址，不受这里影响。
+   */
+  const peerIp = (req) => resolveClientIp(req, proxyTrust);
   const totpSecret = loadTotpSecret(process.env.PI_HUB_TOTP_SECRET);
   /** TOTP 已用步号（防同窗口重放）：步号 → 命中时间，60 s 清理。 */
   const totpCounters = new Map();
@@ -821,13 +817,14 @@ export function createHubServer({ fetchJson } = {}) {
           : await bufferBody(req, url.pathname === "/v1/upload" ? MAX_UPLOAD : MAX_BODY);
 
       // 反向代理可信身份（M6）：命中就等价主令牌，未启用或头不匹配时完全不影响后面的鉴权链。
-      const proxyIdentity = resolveProxyIdentity(req.headers, clientIp(req), proxyTrust);
+      // 代理身份的可信度按**对端**地址判（不是 xff 里的客户端地址），否则采信 xff 后就永远对不上 CIDR。
+      const proxyIdentity = resolveProxyIdentity(req.headers, req.socket?.remoteAddress, proxyTrust);
       if (proxyIdentity.ok) req.auth = { kind: "proxy", user: proxyIdentity.user };
 
       // ---------- 同源 Web 会话（cookie 注入鉴权，PLAN C5） ----------
       // POST /v1/web/login {token, totp?}：主令牌换 session cookie（每 IP 10 次/分；失败延迟 250 ms）
       if (method === "POST" && url.pathname === "/v1/web/login") {
-        const ip = clientIp(req);
+        const ip = peerIp(req);
         if (webAuth.rateLimited(ip)) {
           throw new HttpError(429, "too many login attempts", "rate_limited");
         }
@@ -886,7 +883,7 @@ export function createHubServer({ fetchJson } = {}) {
 
       // POST /v1/web/otp/redeem {code, totp?, sessionTtlMs?}：无鉴权但限速（每 IP 10 次/分）
       if (method === "POST" && url.pathname === "/v1/web/otp/redeem") {
-        const ip = clientIp(req);
+        const ip = peerIp(req);
         if (otpRedeemLimited(ip)) throw new HttpError(429, "too many otp redeem attempts", "rate_limited");
         const body = readJsonBody(req);
         // TOTP 先于兑换：错码不能把一次性码消耗掉
@@ -914,7 +911,7 @@ export function createHubServer({ fetchJson } = {}) {
       if (method === "GET" && url.pathname === "/v1/web/sessions") {
         const out = handleWebSessionsList(req, {
           webAuth,
-          ip: clientIp(req),
+          ip: peerIp(req),
           secure: isSecureRequest(req),
           primary: proxyIdentity.ok || (!AUTH_DISABLED && matchesPrimaryToken(bearerToken(req), token)),
         });
@@ -925,7 +922,7 @@ export function createHubServer({ fetchJson } = {}) {
       if (method === "DELETE" && parts[0] === "v1" && parts[1] === "web" && parts[2] === "sessions" && parts[3]) {
         const out = handleWebSessionRevoke(req, {
           webAuth,
-          ip: clientIp(req),
+          ip: peerIp(req),
           secure: isSecureRequest(req),
           params: { id: decodeURIComponent(parts[3]) },
           primary: proxyIdentity.ok || (!AUTH_DISABLED && matchesPrimaryToken(bearerToken(req), token)),
@@ -935,7 +932,7 @@ export function createHubServer({ fetchJson } = {}) {
 
       // POST /v1/pair/request  (无鉴权；TTL 5 min；每 IP 10 次/分)
       if (method === "POST" && url.pathname === "/v1/pair/request") {
-        if (pairing.rateLimited(clientIp(req))) {
+        if (pairing.rateLimited(peerIp(req))) {
           throw new HttpError(429, "too many pairing requests", "rate_limited");
         }
         const body = readJsonBody(req);
@@ -956,7 +953,7 @@ export function createHubServer({ fetchJson } = {}) {
 
       // 本地管理路由（仅 loopback + 主令牌，给 CLI 用；pending 只在 hub 内存）
       if (url.pathname === "/v1/pair/pending" || url.pathname === "/v1/pair/approve" || url.pathname === "/v1/pair/deny") {
-        if (!isLoopback(req)) throw new HttpError(403, "pairing admin routes are loopback-only", "local_only");
+        if (!isLocalRequest(req)) throw new HttpError(403, "pairing admin routes are local-only", "local_only");
         if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
         if (method === "GET" && url.pathname === "/v1/pair/pending") {
           return json(res, 200, { pending: pairing.listPending() });
@@ -982,11 +979,11 @@ export function createHubServer({ fetchJson } = {}) {
 
       // POST /v1/web/otp：生成一次性登录码（仅 loopback + 主令牌，同 /v1/pair/pending 口径；每 IP 10 次/分）
       if (method === "POST" && url.pathname === "/v1/web/otp") {
-        if (!isLoopback(req)) throw new HttpError(403, "otp generation is loopback-only", "local_only");
+        if (!isLocalRequest(req)) throw new HttpError(403, "otp generation is local-only", "local_only");
         if (!auth.primary) throw new HttpError(403, "primary token required", "primary_token_required");
-        if (otpCreateLimited(clientIp(req))) throw new HttpError(429, "too many otp requests", "rate_limited");
+        if (otpCreateLimited(peerIp(req))) throw new HttpError(429, "too many otp requests", "rate_limited");
         const created = otpStore.create();
-        log("web otp created", clientIp(req));
+        log("web otp created", peerIp(req));
         return json(res, 201, { code: created.code, expiresAt: new Date(created.expiresAt).toISOString() });
       }
 

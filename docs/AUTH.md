@@ -91,6 +91,78 @@ hub 启动时读一次 env，请求入口在常规鉴权**之前**尝试解析�
 命中后 `req.auth = {kind:"proxy", user}`，权限等价主令牌（可读 `/v1/devices`、`/v1/web/sessions` 等）。
 `/v1/web/otp` 仍要求 loopback + 主权限，所以反代机器上生成一次性码仍要走本机 CLI。
 
+## 公网模式（Tailscale 不可用时）
+
+Tailscale 装不了、tailnet 掉了、或者只是想把 hub 分享给一个临时浏览器 —— 这时只能把 hub 暴露到公网。
+安全前提只有一条：**TLS 必须在某个终止点结束，hub 自己永远只听回环**。
+
+### 拓扑
+
+```
+客户端（任何设备，无需装 Tailscale）
+   │  HTTPS
+   ▼
+反代/隧道（cloudflared / caddy / nginx / frp）   ← 证书在这里
+   │  http://127.0.0.1:6768
+   ▼
+hub（PI_HUB_HOST=127.0.0.1）
+```
+
+### 三条可以过公网的鉴权通道
+
+| 通道 | 公网上能做什么 | 为什么安全 |
+|---|---|---|
+| 设备配对 M2 | `POST /v1/pair/request` 拿一个 6 位码，`GET /v1/pair/status` 轮询 | 申请匿名但限速（10 次/分/IP）+ 待批准表封顶（`PI_HUB_PAIR_MAX_PENDING`，默认 32）；**批准只能在主机本机做**（`pi-hub pair --approve`）；token 只交付一次 |
+| 一次性码 M4 | 浏览器直接打开 `https://<域名>/#code=XXXX-XXXX` | 码只能在主机 TTY 生成、8 位/40 bit、2 min、单次、每码 5 次失败上限 |
+| 反代身份 M6 | Cloudflare Access / oauth2-proxy 等把用户身份交给 hub | hub 只认 `x-pi-proxy-secret`（恒时比较）+ 来源在 `PI_HUB_PROXY_CIDRS` 内；两者缺一即拒 |
+
+**建议同时开 TOTP（M5）**：`PI_HUB_TOTP_SECRET` 一设，`/v1/web/login` 与 `/v1/web/otp/redeem` 都必须带验证器码，
+主令牌 / 一次性码泄漏也不至于直接被用。
+
+### 必须打开的一个开关
+
+```bash
+Environment=PI_HUB_TRUST_FORWARDED_FOR=1
+Environment=PI_HUB_PROXY_CIDRS=127.0.0.1/32        # 反代跑在本机就这样写
+```
+
+原因：反代在本机时 hub 看到的对端恒为 `127.0.0.1`，所有限速器会退化成**全客户端共用一个桶**——
+一个人刷 `/v1/web/login` 就能把其他人全部锁在外面（429）。
+开启后仅当对端在 `PI_HUB_PROXY_CIDRS` 内才采信 `x-forwarded-for` 的**最左一跳**；
+对端不可信或值非法一律回退对端地址（`test/public-proxy.mjs` 逐条钉住）。
+
+`PI_HUB_ALLOW_CIDRS` 保持默认即可：反代从回环进来，对端落在 `127.0.0.0/8` 里。
+
+### 本机反代 **不能** 穿透管理鉴权
+
+`/v1/pair/pending|approve|deny` 与 `/v1/web/otp` 要求的是「**本机直连**」：
+对端是回环 **且** 不带任何代理头（`x-forwarded-for` / `x-forwarded-proto` / `x-forwarded-host` / `x-real-ip` / `forwarded`）。
+
+这条区分不是洁癖：cloudflared / caddy 跑在本机时也从 `127.0.0.1` 进来，只判回环地址的话，
+公网请求就会被当成「主机 CLI」，从而拿到批准配对、生成一次性码的能力（只要它同时拿到了主令牌）。
+`test/public-proxy.mjs` 的两个 403 用例就是钉这个边界。
+
+### 两条实际部署命令
+
+```bash
+# A. Cloudflare Tunnel（需要有域名托管在 Cloudflare；隧道是出站的，不用开端口）
+cloudflared tunnel --url http://127.0.0.1:6768     # 临时试用
+cloudflared tunnel create pi-hub                    # 正式：配 CNAME + ingress 到 127.0.0.1:6768
+
+# B. Caddy（有公网 80/443 或能做 DNS-01 时）
+caddy reverse-proxy --from hub.example.com --to 127.0.0.1:6768
+```
+
+两者都会自己办证书并带 `x-forwarded-proto: https`（hub 据此给 cookie 加 `Secure`）。
+Cloudflare 上建议再叠一层 Access（配合 M6）或至少 WAF 速率限制。
+
+### 暴露后的额外风险
+
+- 这台机器上的 pi 能执行任意命令：公网暴露 = 把 shell 挂到互联网门口。只给可信设备开。
+- 无鉴权端点只剩 `/v1/health`、`/v1/pair/request`、`/v1/pair/status`、`/v1/web/login`、`/v1/web/otp/redeem`，
+  全部有限速；配对申请另有待批准表封顶。
+- 主令牌一旦泄漏，公网侧立即可用：轮换见下节，`rm ~/.config/pi-hub/token` 后重启即换。
+
 ## 失败码表
 
 | 状态 | `error.code` | 出现在 | 含义 |
@@ -101,12 +173,13 @@ hub 启动时读一次 env，请求入口在常规鉴权**之前**尝试解析�
 | 401 | `bad_signature` / `stale_timestamp` / `replay` / `device_revoked` | 所有带设备签名的请求 | 签名不对 / 时间偏差 >180 s / nonce 重放 / 设备已吊销 |
 | 403 | `csrf` | cookie 鉴权的非 GET 请求 | 缺 `x-pi-csrf` 或不匹配 |
 | 403 | `primary_token_required` | `/v1/devices`、`/v1/web/otp` | 该动作只给主令牌（设备令牌/cookie 不够） |
-| 403 | `local_only` | `/v1/pair/*`、`/v1/web/otp` | 非 loopback 来源 |
+| 403 | `local_only` | `/v1/pair/*`（管理路由）、`/v1/web/otp` | 不是「本机直连」：对端非回环，**或带了任何代理头**（防本地反代穿透） |
 | 400 | `invalid_code` | `POST /v1/web/otp/redeem` | 一次性码不存在/格式非法 |
 | 410 | `code_expired` | `POST /v1/web/otp/redeem` | 一次性码超过 2 min |
 | 410 | `code_used` | `POST /v1/web/otp/redeem` | 一次性码已被兑换 |
 | 429 | `too_many_attempts` | `POST /v1/web/otp/redeem` | 该码失败次数用尽（≥5），码作废 |
-| 429 | `rate_limited` | 登录 / 配对 / OTP | 每 IP 每分钟额度用尽 |
+| 429 | `rate_limited` | 登录 / 配对 / OTP | 每 IP 每分钟额度用尽（开了 `PI_HUB_TRUST_FORWARDED_FOR` 时按 xff 首跳分桶） |
+| 429 | `pair_queue_full` | `POST /v1/pair/request` | 待批准配对表到顶（`PI_HUB_PAIR_MAX_PENDING`，默认 32），先批准/拒绝再申请 |
 | 400 | `invalid_session_ttl` | `POST /v1/web/otp/redeem` | `sessionTtlMs` 不在 60s..90d |
 | 404 | `session_not_found` | `DELETE /v1/web/sessions/:id` | 会话 id 不存在（已被吊销/重启后内存清空） |
 

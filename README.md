@@ -168,6 +168,9 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_EXTENSIONS` | 自动探测 `better-custom-provider` | 冒号分隔的 `-e` 路径列表，见下 |
 | `PI_HUB_AGENT_DIR` | `~/.pi/agent` | `/v1/plugins` 扫描的主机 pi 资源根（只读） |
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
+| `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
+| `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for` **最左一跳**当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
+| `PI_HUB_PAIR_MAX_PENDING` | `32` | 待批准配对表上限；满了 `POST /v1/pair/request` 回 `429 pair_queue_full`（公网暴露时防匿名刷内存/刷主机待批准列表） |
 
 ## 为什么必须显式加载一个扩展
 
@@ -421,6 +424,10 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
   之后用 `https://<节点名>.<tailnet>.ts.net/` 访问，cookie 才会带 `Secure`、PWA / service worker 才装得稳。
   此时把 unit 改成 `PI_HUB_HOST=127.0.0.1` + `PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128`：Serve 从本机回环转发进来，
   LAN/校园网彻底不再监听（USB 调试用的 `adb reverse tcp:6768 tcp:6768` 也是回环，不受影响）。
+- **TLS 但没有 Tailscale**（cloudflared / caddy / 任何反代）：同一套拓扑（hub 只听回环），
+  额外把 `PI_HUB_TRUST_FORWARDED_FOR=1` + `PI_HUB_PROXY_CIDRS=127.0.0.1/32` 打开，否则限速器会退化成
+  「全客户端共用一个桶」。三条公网可用通道（设备配对 / 一次性码 / 反代可信身份）、两条部署命令与额外风险见
+  **[docs/AUTH.md](docs/AUTH.md)「公网模式（Tailscale 不可用时）」**。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
 - 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。
