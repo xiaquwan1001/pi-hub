@@ -16,6 +16,10 @@ node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt
 node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
 ```
 
+`pi-hub server` / `pi-hub start` 也认（`serve` 的口语别名）；`listen.json` 只在监听**成功之后**才落盘，
+启动失败不会留下一个下次还会撞车的端口配置。端口被占时不会甩 Node 栈，而是报一句人话：
+认出占用者是不是另一个 pi-hub（直接用它就行）、不是就给出查进程命令和换端口办法。
+
 首次启动会生成 `~/.config/pi-hub/token`（0600），并在 banner 打印一次性 **6 位配对码**（5 分钟有效）与访问地址。
 所有请求带 `authorization: Bearer <token>`。
 

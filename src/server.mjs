@@ -1621,9 +1621,24 @@ export function createHubServer({ fetchJson } = {}) {
     token,
     /** 实际使用的锁来源与插件路径（banner / 测试读它，避免每处各自重新解析）。 */
     sessionLock: { source: sessionLockSource, corePath: sessionLockCorePath },
+    /**
+     * 起监听。**失败必须 reject**（旧实现只挂 listening 回调、没有 error 监听）：
+     * EADDRINUSE 会变成 `server` 上的未处理 'error' 事件，Node 直接打整屏栈崩掉 ——
+     * 从零安装实测第二次 `pi-hub serve` 就踩（上一次的 hub 还在跑）。
+     */
     listen({ port = PORT, host = HOST } = {}) {
-      return new Promise((resolve) => {
-        server.listen(port, host, () => resolve(server.address()));
+      return new Promise((resolve, reject) => {
+        const onError = (err) => {
+          server.off("listening", onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.off("error", onError);
+          resolve(server.address());
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen(port, host);
       });
     },
     close() {

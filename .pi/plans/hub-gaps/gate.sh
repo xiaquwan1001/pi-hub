@@ -34,7 +34,7 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs test/events-passthrough.mjs" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs package.json" ;;
+    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs test/cli-serve.mjs package.json" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
@@ -109,7 +109,8 @@ check_lane_selftest() {
   case "$1" in
     session)  run_node_test session  test/events-passthrough.mjs ;;
     registry) run_node_test registry test/registry-evict.mjs ;;
-    server)   run_node_test server   test/smoke.mjs ;;
+    server)   run_node_test server   test/smoke.mjs
+              run_node_test server   test/cli-serve.mjs ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
     pubproxy) run_node_test pubproxy test/public-proxy.mjs ;;
@@ -119,6 +120,7 @@ check_lane_selftest() {
       run_node_test session  test/events-passthrough.mjs
       run_node_test registry test/registry-evict.mjs
       run_node_test server   test/smoke.mjs
+      run_node_test server   test/cli-serve.mjs
       run_node_test ui       test/ui-bridge.mjs
       run_node_test net      test/net-allow.mjs
       run_node_test pubproxy test/public-proxy.mjs

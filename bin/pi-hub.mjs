@@ -7,7 +7,19 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
-const command = argv.find((a) => !a.startsWith("-")) ?? "serve";
+const COMMANDS = ["web", "serve", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
+/**
+ * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
+ * 这种一眼能认的写法直接接受，不要让人先去查文档。
+ */
+const COMMAND_ALIASES = new Map([
+  ["server", "serve"],
+  ["start", "serve"],
+  ["service", "serve"],
+  ["sessions-index", "sessions"],
+]);
+const rawCommand = argv.find((a) => !a.startsWith("-")) ?? "serve";
+const command = COMMAND_ALIASES.get(rawCommand) ?? rawCommand;
 const flag = (name, fallback) => {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : fallback;
@@ -592,9 +604,27 @@ if (command === "totp") {
   process.exit(2);
 }
 
+/** 编辑距离（拿去猜命令笔误；命令表很短，O(n·m) 无所谓）。 */
+function editDistance(a, b) {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+}
+
 if (command !== "serve") {
+  const guess = COMMANDS.map((name) => ({ name, d: editDistance(command, name) })).sort((x, y) => x.d - y.d)[0];
+  const hint = guess && guess.d <= 2 ? `\n提示: 你可能是想 \`pi-hub ${guess.name}\`。` : "";
   console.error(
-    `unknown command: ${command}\nusage: pi-hub [web|serve|token|sessions|doctor|pair|pair-code|devices|listen|web-login|web-sessions|totp] [--port N] [--host H] [--no-auth]`,
+    `unknown command: ${command}${hint}\nusage: pi-hub [${COMMANDS.join("|")}] [--port N] [--host H] [--no-auth]\n` +
+      "  pi-hub serve = 起 hub（最常用）；pi-hub doctor = 自检；pi-hub web = 起回环 hub 并打开带一次性码的网页",
   );
   process.exit(2);
 }
@@ -615,20 +645,72 @@ try {
   console.error(err.message);
   process.exit(err.exitCode ?? 1);
 }
+const port = listen.port;
+const host = listen.host;
+/**
+ * 端口占用时先判「占用者是不是另一个 pi-hub」：带主令牌打一次 /v1/health。
+ * 200 + {ok:true} → 就是 hub，把版本/锁来源/live sessions 一并报出来；
+ * 401 + {error:{code:"unauthorized"}} → 形状对得上，也是 hub（只是令牌不一致）。
+ * 连不上/其它形状 → 不是 hub（或不是 HTTP），让用户自己去查进程。
+ */
+async function probeRunningHub({ host, port, token }) {
+  const targets = host === "0.0.0.0" || host === "::" ? ["127.0.0.1"] : [host];
+  for (const target of targets) {
+    const url = formatListenUrl(target, port);
+    try {
+      const res = await fetch(`${url}/v1/health`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+        signal: AbortSignal.timeout(1500),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.ok) {
+        return { url, version: body.version ?? null, sessionLock: body.sessionLock ?? null, liveSessions: body.liveSessions ?? null };
+      }
+      if (res.status === 401 && body?.error?.code === "unauthorized") return { url, unauthenticated: true };
+    } catch {
+      // 不是 HTTP / 没在监听：继续下一个候选
+    }
+  }
+  return null;
+}
+
+const hub = createHubServer();
+
+let address;
+try {
+  address = await hub.listen({ port, host });
+} catch (err) {
+  if (err.code !== "EADDRINUSE") {
+    console.error(`启动失败：${err.code ? `${err.code} ` : ""}${err.message}`);
+    process.exit(1);
+  }
+  const running = await probeRunningHub({ host, port, token: readToken() });
+  console.error(`端口 ${port} 已被占用（${host}:${port}），本次没有启动。`);
+  if (running?.version) {
+    console.error(
+      `  占用者就是另一个 pi-hub：${running.url}（v${running.version}，session lock: ${running.sessionLock}，live sessions: ${running.liveSessions}）`,
+    );
+    console.error("  直接用它就行（不用再起一个）；要重启：systemctl --user restart pi-hub，或先结束那个进程");
+  } else if (running) {
+    console.error(`  ${running.url}/v1/health 回答 unauthorized —— 占用者很可能是另一个 pi-hub（本机令牌与它不一致）`);
+    console.error("  直接用它就行；要重启先结束占用进程");
+  } else {
+    console.error("  占用者不是 pi-hub（/v1/health 没有应答）。查是谁占着：");
+    console.error(process.platform === "win32" ? `    netstat -ano | findstr :${port}` : `    ss -ltnp | grep ':${port}'`);
+  }
+  console.error(`  换端口：pi-hub serve --port ${port === 65535 ? 65534 : port + 1}（要长期生效：pi-hub listen --port <N>）`);
+  process.exit(1);
+}
+const token = hub.token;
+// listen.json 只在**监听真的成功之后**才落盘：以前先写后启动，端口被占时留下一个
+// 占着旧端口的文件，下一次 serve 直接读它又崩一次，而且再也不提问（从零安装实测）。
 if (listen.prompted) {
   try {
-    const file = writeListenFile({ host: listen.host, port: listen.port }, CONFIG_DIR);
-    console.log(`已保存 ${file}`);
+    console.log(`已保存 ${writeListenFile({ host: listen.host, port: listen.port }, CONFIG_DIR)}`);
   } catch (err) {
     console.error(`写 ${listenFile(CONFIG_DIR)} 失败：${err.message}`);
   }
 }
-const port = listen.port;
-const host = listen.host;
-const hub = createHubServer();
-
-const address = await hub.listen({ port, host });
-const token = hub.token;
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
 // 降级不许静默：banner 也报一份，和后端 /v1/health 的 sessionLock 字段同一口径。
