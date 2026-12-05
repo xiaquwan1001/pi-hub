@@ -2,12 +2,12 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
+import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
-import { peek as peekSessionLock } from "./session-lock.mjs";
+import { peek as peekSessionLock, corePath as sessionLockCorePath, lockSource as sessionLockSource } from "./session-lock.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
@@ -16,6 +16,7 @@ import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
+import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -807,6 +808,9 @@ export function createHubServer({ fetchJson } = {}) {
     );
   }
   const updates = new UpdateChecker(fetchJson ? { fetchJson } : {});
+  // pi 版本可见性（PLAN 约束 5）：后台探测一次并每 10 min 刷新，`/v1/health` 读快照。
+  // 不 await：pi 挂死时 health 不能跟着挂；拿不到版本就只是字段为 null。
+  startPiVersionRefresh(PI_BIN);
   const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
   reaper.unref();
 
@@ -1060,7 +1064,20 @@ export function createHubServer({ fetchJson } = {}) {
 
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
-        return json(res, 200, { ok: true, version: HUB_VERSION, liveSessions: registry.list().length, idleMs: IDLE_MS });
+        const piVersion = piVersionSnapshot();
+        return json(res, 200, {
+          ok: true,
+          version: HUB_VERSION,
+          liveSessions: registry.list().length,
+          idleMs: IDLE_MS,
+          // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
+          unknownEvents: registry.unknownEvents(),
+          // 锁的实际来源：plugin = pi-session-lock，fallback = 仓内最小实现（与 doctor/banner 同口径）。
+          sessionLock: sessionLockSource,
+          // pi 实测版本（后台探测）；未探到时为 null。
+          piVersion: piVersion.version,
+          piVersionCheckedAt: piVersion.checkedAt,
+        });
       }
 
       // GET /v1/update[?android=<当前客户端版本>]  最新版本（缓存 1 h；上游失败也回 200 + error）
@@ -1589,6 +1606,8 @@ export function createHubServer({ fetchJson } = {}) {
     registry,
     pairing,
     token,
+    /** 实际使用的锁来源与插件路径（banner / 测试读它，避免每处各自重新解析）。 */
+    sessionLock: { source: sessionLockSource, corePath: sessionLockCorePath },
     listen({ port = PORT, host = HOST } = {}) {
       return new Promise((resolve) => {
         server.listen(port, host, () => resolve(server.address()));

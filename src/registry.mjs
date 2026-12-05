@@ -1,5 +1,5 @@
 import { MAX_LIVE, EVICT_IDLE_MS } from "./config.mjs";
-import { LiveSession } from "./pi-session.mjs";
+import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 
 export class HttpError extends Error {
   constructor(status, message, code = undefined) {
@@ -62,6 +62,15 @@ export class Registry {
     }
     this.live.delete(candidate.id);
     return candidate.id;
+  }
+
+  /**
+   * 未知 pi 事件累计（跨会话聚合）。进程级单调计数：会话被淘汰后也不回落，
+   * 因为「这个 hub 见过多少不认识的事件」是升级漂移的证据，不该随会话消失。
+   * 直接给 `/v1/health.unknownEvents` 用。
+   */
+  unknownEvents() {
+    return unknownEventStats().total;
   }
 
   get(id) {

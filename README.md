@@ -51,6 +51,24 @@ pi-hub doctor
 pi-hub serve
 ```
 
+### 前置：`pi` 必须在 PATH，锁插件是可选安装
+
+- **`pi` 必须在 PATH 里**（`command -v pi` 有输出，或已 `npm i -g @earendil-works/pi-coding-agent`）。
+  hub 只是 pi 的代理：`pi-hub doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
+  取不到版本就直接**非 0 退出**（会话目录缺失、没 token 只算 WARN）。
+  想用别的二进制：`PI_HUB_PI_BIN=/path/to/pi`。
+- **`pi-session-lock` 是可选安装，缺了自动降级**（不是硬依赖，所以装在 `optionalDependencies`）：
+
+  ```bash
+  npm i -g pi-session-lock       # 可选：会话单写者判定用插件里的唯一实现
+  ```
+
+  装了就自动用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`，
+  `/v1/health` 里 `sessionLock: "plugin"`；没装（或用了 `npm i --omit=optional`）则降级到仓内自带
+  的最小实现，同样打 `session lock: fallback`。**互斥口径不变**：还是 mkdir 原子抢锁 +
+  `owner.json` 判死，降级的只是插件侧的「让锁 / 自动 fork」等策略。
+  `doctor` 永远标注实际来源，所以「为什么我没装插件也没坏」和「我装了插件到底有没有生效」都是一眼可见的。
+
 > 为什么不是 `pi-hub`：unscoped 的 `pi-hub` 首发被 npm 相似度策略 403 拒绝（"name too similar"），
 > 因此 `pi-hub-server` 才是 npm 上的正式名字；早先的 scoped 包 `@xuqianhui/pi-hub@0.3.1` 已弃用。
 

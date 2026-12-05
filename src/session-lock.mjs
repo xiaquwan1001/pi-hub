@@ -1,42 +1,94 @@
 /**
- * 会话锁 —— 只是 `~/pi-plugins/pi-session-lock/core.mjs` 的转发层。
+ * 会话锁 —— 优先用 `pi-session-lock` 插件的唯一实现，找不到就降级到内置最小实现。
  *
- * 唯一实现（含判定口径）在 plugin 里；pi 侧扩展与进程外调用方（pi-hub）共用它，
- * 避免两份算法漂移。找不到就直接报错：宁可 hub 起不来，也不要无锁写会话文件。
+ * 加载期**不再 throw**：全新机器上 `pi-hub doctor` / `pi-hub serve` 必须能起来
+ * （开箱即用是硬指标；旧实现 `throw new Error("pi-session-lock core not found")` 让
+ * 所有子命令连 import 都过不去）。降级不等于静默：`lockSource` 由 serve banner、
+ * `pi-hub doctor` 与 `/v1/health` 打出来，`corePath` 指到实际加载的那份。
+ *
+ * 解析顺序（显式优先，其次各处常见安装位置）：
+ *   1. `PI_HUB_SESSION_LOCK_CORE`（显式指定，gate S6 用它验证 plugin 分支）
+ *   2. 自身 node_modules —— `require.resolve`，覆盖 `npm i -g pi-session-lock`（全局时是本包的
+ *      嵌套依赖）与仓内 `npm i pi-session-lock` 两种装法
+ *   3. 兄弟全局目录 `<prefix>/lib/node_modules/pi-session-lock/core.mjs`（两个包各自全局装）
+ *   4. `~/pi-plugins/pi-session-lock/core.mjs`（插件仓直接 clone 的装法）
+ *   5. `~/.pi/agent/npm/node_modules/pi-session-lock/core.mjs`（pi 自己的 npm 布局）
  */
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOME } from "./config.mjs";
+import * as fallbackLock from "./session-lock-fallback.mjs";
 
-const candidates = [
-  process.env.PI_HUB_SESSION_LOCK_CORE,
-  path.join(HOME, "pi-plugins", "pi-session-lock", "core.mjs"),
-  path.join(HOME, ".pi", "agent", "npm", "node_modules", "pi-session-lock", "core.mjs"),
-].filter(Boolean);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-const found = candidates.find((p) => {
+/** 插件必须给出的函数（= 本模块导出的全部读写面）；缺一个就当没装（降级要显式，不能半残着跑）。 */
+const REQUIRED = ["identity", "lockDirFor", "peek", "claim", "release", "classify", "readOwner"];
+
+function resolveInstalled() {
+  const require = createRequire(import.meta.url);
+  // 插件的 exports 表里 "." 与 "./core" 都指向 core.mjs；两种写法都试，避免依赖表细节。
+  for (const specifier of ["pi-session-lock/core", "pi-session-lock"]) {
+    try {
+      return require.resolve(specifier);
+    } catch {
+      // 换下一个写法
+    }
+  }
+  return null;
+}
+
+function candidates() {
+  return [
+    process.env.PI_HUB_SESSION_LOCK_CORE,
+    resolveInstalled(),
+    path.join(HERE, "..", "node_modules", "pi-session-lock", "core.mjs"),
+    path.join(HERE, "..", "..", "pi-session-lock", "core.mjs"),
+    path.join(HOME, "pi-plugins", "pi-session-lock", "core.mjs"),
+    path.join(HOME, ".pi", "agent", "npm", "node_modules", "pi-session-lock", "core.mjs"),
+  ].filter(Boolean);
+}
+
+function exists(p) {
   try {
     return fs.existsSync(p);
   } catch {
     return false;
   }
-});
-
-if (!found) {
-  throw new Error(
-    `pi-session-lock core not found (looked in: ${candidates.join(", ")}).\n` +
-      `Install the plugin at ~/pi-plugins/pi-session-lock or set PI_HUB_SESSION_LOCK_CORE.`,
-  );
 }
 
-const core = await import(pathToFileURL(found).href);
+const foundPath = candidates().find(exists) ?? null;
 
-export const corePath = found;
-export const identity = core.identity;
-export const lockDirFor = core.lockDirFor;
-export const peek = core.peek;
-export const claim = core.claim;
-export const release = core.release;
-export const classify = core.classify;
-export const readOwner = core.readOwner;
+async function loadPlugin() {
+  if (!foundPath) return null;
+  let mod;
+  try {
+    mod = await import(pathToFileURL(foundPath).href);
+  } catch (err) {
+    console.error(`pi-session-lock（${foundPath}）加载失败，降级到内置实现：${err.message}`);
+    return null;
+  }
+  const missing = REQUIRED.filter((name) => typeof mod[name] !== "function");
+  if (missing.length) {
+    console.error(`pi-session-lock（${foundPath}）缺少 ${missing.join(", ")}，降级到内置实现`);
+    return null;
+  }
+  return mod;
+}
+
+const plugin = await loadPlugin();
+const impl = plugin ?? fallbackLock;
+
+/** 实际使用的锁实现来源："plugin" | "fallback"（serve banner / doctor / /v1/health 都打它）。 */
+export const lockSource = plugin ? "plugin" : "fallback";
+/** 插件 core.mjs 的绝对路径；降级时为 null（内置实现的路径就是本仓 src/session-lock-fallback.mjs）。 */
+export const corePath = plugin ? foundPath : null;
+
+export const identity = impl.identity;
+export const lockDirFor = impl.lockDirFor;
+export const peek = impl.peek;
+export const claim = impl.claim;
+export const release = impl.release;
+export const classify = impl.classify;
+export const readOwner = impl.readOwner;

@@ -14,6 +14,26 @@ export const USAGE_THROTTLE_MS = 500;
 /** entry_appended 的 entry 序列化上限，超过则降级为 {type,id,truncated:true}。 */
 export const ENTRY_APPENDED_MAX_BYTES = 8192;
 
+/**
+ * 未知 pi 事件计数（进程级）。
+ * pi 升级改名/新增事件时，hub 的 switch 会落到 default 分支：不静默丢弃，计数后由
+ * Registry 聚合到 `/v1/health.unknownEvents` —— 漂移的第一眼证据。
+ * 进程级（而不是按会话）是因为会话会被回收，而「这个 hub 见过多少不认识的事件」不该被回收掉。
+ */
+const unknownEvents = { total: 0, byType: new Map() };
+
+/** 记一条不认识的事件类型（type 可能缺失，统一记成 "(missing type)"）。 */
+export function noteUnknownEvent(type) {
+  unknownEvents.total += 1;
+  const key = typeof type === "string" && type ? type : "(missing type)";
+  unknownEvents.byType.set(key, (unknownEvents.byType.get(key) ?? 0) + 1);
+}
+
+/** 只读快照：`total` 进 /v1/health，`byType` 供日志/排查。 */
+export function unknownEventStats() {
+  return { total: unknownEvents.total, byType: Object.fromEntries(unknownEvents.byType) };
+}
+
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
   /**
@@ -114,6 +134,9 @@ export class LiveSession {
       }
     });
     this.child.stdout.on("data", (chunk) => this.#onStdout(chunk));
+    // 子进程早退后往 stdin 写会 EPIPE：没有 error 监听时那是未捕获异常，会把 hub 一起带走。
+    // 真正的「只回 5xx」由 #write 的 writable 检查负责，这里只负责不让事件逃出去。
+    this.child.stdin.on("error", (err) => this.log("pi.stdin error", this.id, err.message));
 
     // 续会话时文件路径已经知道，先把锁抢下来（spawn→get_state 的窗口里 pi 会写元数据）。
     if (this.sessionFile) this.#claimLock(this.sessionFile);
@@ -194,6 +217,7 @@ export class LiveSession {
       return;
     }
     const out = normalizeEvent(rec, { lastUsageAt: this.lastUsageAt, now: Date.now() });
+    if (out.unknown) noteUnknownEvent(out.unknown);
     if (out.status !== undefined) this.state.status = out.status;
     if (out.streaming !== undefined) this.state.isStreaming = out.streaming;
     if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
@@ -281,7 +305,24 @@ export class LiveSession {
 
   #write(rec) {
     if (!this.child || this.closed) throw new Error("session closed");
-    this.child.stdin.write(`${JSON.stringify(rec)}\n`);
+    const stdin = this.child.stdin;
+    // spawn 失败（ENOENT / 坏 PI_HUB_PI_BIN）或子进程早退时 stdin 已不可写：
+    // 裸 write 只会得到 EPIPE，而 stdin 上没有 error 监听就是未捕获异常 ⇒ 带走整个 hub。
+    // 这里改成「只让这一次请求失败」，由上层回 5xx。
+    if (!stdin || stdin.destroyed || !stdin.writable) {
+      const err = new Error(`pi stdin is not writable (${this.id})`);
+      err.statusCode = 503;
+      err.code = "pi_stdin_closed";
+      throw err;
+    }
+    try {
+      stdin.write(`${JSON.stringify(rec)}\n`);
+    } catch (error) {
+      const err = new Error(`pi stdin write failed (${this.id}): ${error.message}`);
+      err.statusCode = 503;
+      err.code = "pi_stdin_closed";
+      throw err;
+    }
   }
 
   /** 发命令并等对应 response。 */
@@ -503,7 +544,8 @@ export function normalizeEvent(ev, ctx = {}) {
     case "thinking_level_changed":
       return { emit: { type: "thinking_level", level: ev.level } };
     default:
-      return { emit: null };
+      // 不认识的事件类型：不静默丢弃，交回调用方计数（→ /v1/health.unknownEvents）。
+      return { emit: null, unknown: ev.type ?? "(missing type)" };
   }
 }
 

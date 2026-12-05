@@ -2,12 +2,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
-import { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken, tokenFile } from "../src/config.mjs";
-import { createHubServer } from "../src/server.mjs";
-import { SOURCE_LABELS, formatListenUrl, listenFile, removeListenFile, resolveListen, writeListenFile } from "../src/listen.mjs";
-import { listSessions } from "../src/sessions-index.mjs";
-import { PairingStore, isTrustedApprovalChannel } from "../src/pairing.mjs";
-import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../src/totp.mjs";
 
 const argv = process.argv.slice(2);
 const command = argv.find((a) => !a.startsWith("-")) ?? "serve";
@@ -16,6 +10,25 @@ const flag = (name, fallback) => {
   return i >= 0 ? argv[i + 1] : fallback;
 };
 const has = (name) => argv.includes(name);
+
+/**
+ * `--no-auth` 必须在 config.mjs 求值之前落到 env。
+ * ESM 静态 import 先于模块体执行，旧写法（import 之后再 `process.env.PI_HUB_NO_AUTH = "1"`）
+ * 永远晚一步 —— `AUTH_DISABLED` 在 config.mjs 里已经定死，flag 等于空转。
+ * 所以这里先扫 argv，再动态 import 全部依赖；只有 serve 读这个 flag（其余子命令走 HTTP
+ * 主令牌，行为不变）。
+ */
+if (command === "serve" && has("--no-auth")) process.env.PI_HUB_NO_AUTH = "1";
+
+const { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken, tokenFile } = await import("../src/config.mjs");
+const { createHubServer } = await import("../src/server.mjs");
+const { SOURCE_LABELS, formatListenUrl, listenFile, removeListenFile, resolveListen, writeListenFile } = await import("../src/listen.mjs");
+const { listSessions } = await import("../src/sessions-index.mjs");
+const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
+const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
+// 锁来源与 pi 版本：doctor/banner 必须能报出「真的在用哪份实现」，降级不许静默。
+const { corePath: lockCorePath, lockSource } = await import("../src/session-lock.mjs");
+const { probePiVersion } = await import("../src/pi-version.mjs");
 
 /** 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。 */
 function readPromptSync(prompt) {
@@ -291,14 +304,34 @@ if (command === "sessions") {
   process.exit(0);
 }
 
+/**
+ * `pi-hub doctor` 的口径（PLAN 约束 2）：
+ *   - pi 不可用 ⇒ 退出码非 0，并且输出里点名**那个坏路径**（假自检正是要治的病）
+ *   - 会话目录缺失 / 没 token / 锁降级 ⇒ 只是 WARN，退出码仍 0
+ *     （全新机器第一次跑时这些都还没生成，报错退出等于把开箱即用又堵死）
+ */
 if (command === "doctor") {
-  const checks = [];
-  checks.push(["pi binary", PI_BIN]);
-  checks.push(["sessions dir", `${SESSIONS_DIR} ${fs.existsSync(SESSIONS_DIR) ? "ok" : "MISSING"}`]);
-  checks.push(["token", readToken() ? "present" : "will be created on first serve"]);
-  checks.push(["devices", `${new PairingStore().listDevices().length} paired`]);
-  checks.push(["sessions visible", String(listSessions({ limit: 5000, force: true }).length)]);
-  for (const [k, v] of checks) console.log(`${k}: ${v}`);
+  const pi = await probePiVersion(PI_BIN);
+  console.log(`pi binary: ${PI_BIN}`);
+  if (pi.ok) console.log(`pi version: ${pi.version}`);
+  console.log(`session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
+  if (lockSource === "fallback") {
+    console.log("WARN 没找到 pi-session-lock，已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）");
+    console.log("     可选安装：npm i -g pi-session-lock（装上后这里会变成 session lock: plugin）");
+  }
+  const sessionsPresent = fs.existsSync(SESSIONS_DIR);
+  console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
+  const token = readToken();
+  console.log(`token: ${token ? "present" : "will be created on first serve"}`);
+  console.log(`devices: ${new PairingStore().listDevices().length} paired`);
+  console.log(`sessions visible: ${listSessions({ limit: 5000, force: true }).length}`);
+  if (!sessionsPresent) console.log("WARN 会话目录还不存在：首次 serve / 第一次跑 pi 之后才会生成（不算失败）");
+  if (!token) console.log(`WARN token 还没有：首次 serve 会自动生成 ${tokenFile()}（不算失败）`);
+  if (!pi.ok) {
+    console.log(`FAIL pi 不可用（${PI_BIN}）：${pi.error}`);
+    console.log("     hub 只是 pi 的代理：先把 pi 装进 PATH（或改 PI_HUB_PI_BIN 指到可用的二进制）。");
+    process.exit(1);
+  }
   process.exit(0);
 }
 
@@ -406,8 +439,7 @@ if (command !== "serve") {
   process.exit(2);
 }
 
-// serve
-if (has("--no-auth")) process.env.PI_HUB_NO_AUTH = "1";
+// serve（--no-auth 已在文件顶部写进 env，晚于 import 会无效）
 let listen;
 try {
   listen = resolveListen({
@@ -439,6 +471,8 @@ const address = await hub.listen({ port, host });
 const token = hub.token;
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
+// 降级不许静默：banner 也报一份，和后端 /v1/health 的 sessionLock 字段同一口径。
+console.log(`  session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
 // 路径必须走 CONFIG_DIR：PI_HUB_CONFIG_DIR 换目录时写死 ~/.config 会误导（V1 验收实测）。
 if (token) console.log(`  token: ${token.length} chars (file: ${tokenFile()}) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);

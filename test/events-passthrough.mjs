@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 纯单测：只 import normalizeEvent，喂假 pi RPC 事件。不 spawn pi、不联网、不读磁盘。
 import assert from "node:assert/strict";
-import { normalizeEvent, uiRequestEvent, LiveSession, USAGE_THROTTLE_MS, ENTRY_APPENDED_MAX_BYTES } from "../src/pi-session.mjs";
+import { normalizeEvent, noteUnknownEvent, unknownEventStats, uiRequestEvent, LiveSession, USAGE_THROTTLE_MS, ENTRY_APPENDED_MAX_BYTES } from "../src/pi-session.mjs";
 
 let pass = 0;
 let fail = 0;
@@ -185,9 +185,20 @@ test("thinking_level_changed → thinking_level", () => {
 });
 
 test("未知/畸形事件不发事件", () => {
-  assert.deepEqual(normalizeEvent({ type: "nope" }), { emit: null });
+  // 未知 type 不静默丢弃：返回值里带 unknown，由 #route 计数 → /v1/health.unknownEvents。
+  assert.deepEqual(normalizeEvent({ type: "nope" }), { emit: null, unknown: "nope" });
   assert.deepEqual(normalizeEvent(null), { emit: null });
   assert.deepEqual(normalizeEvent({ type: "message_end" }), { emit: null });
+});
+
+test("noteUnknownEvent：未知 type 累计（type 缺失也记）", () => {
+  const before = unknownEventStats();
+  noteUnknownEvent("nope");
+  noteUnknownEvent(undefined);
+  const after = unknownEventStats();
+  assert.equal(after.total, before.total + 2);
+  assert.equal(after.byType.nope, (before.byType.nope ?? 0) + 1);
+  assert.equal(after.byType["(missing type)"], 1);
 });
 
 // ---------- 二、新增映射 ----------
@@ -440,14 +451,14 @@ test("uiRequestEvent：editor 也是对话框", () => {
 // ---------- 六、answerUi 真的把 extension_ui_response 写进子进程 ----------
 test("answerUi：未知 id 抛 409 unknown_ui_request", () => {
   const session = new LiveSession({ id: "s", cwd: "/tmp" });
-  session.child = { pid: 1, stdin: { write() {} } };
+  session.child = { pid: 1, stdin: { writable: true, destroyed: false, write() {} } };
   assert.throws(() => session.answerUi("nope", { confirmed: true }), (err) => err.statusCode === 409 && err.code === "unknown_ui_request");
 });
 
 test("answerUi：confirmed 写入 extension_ui_response 并从 pending 删除", () => {
   const session = new LiveSession({ id: "s", cwd: "/tmp" });
   let written = "";
-  session.child = { pid: 1, stdin: { write: (chunk) => { written += chunk; } } };
+  session.child = { pid: 1, stdin: { writable: true, destroyed: false, write: (chunk) => { written += chunk; } } };
   session.uiPending.set("u9", { method: "confirm", at: Date.now(), timer: setTimeout(() => {}, 1e6) });
   session.answerUi("u9", { confirmed: true });
   const rec = JSON.parse(written.trim());
@@ -459,10 +470,31 @@ test("answerUi：confirmed 写入 extension_ui_response 并从 pending 删除", 
 test("answerUi：cancelled 优先，且不会同时带 value", () => {
   const session = new LiveSession({ id: "s", cwd: "/tmp" });
   let written = "";
-  session.child = { pid: 1, stdin: { write: (chunk) => { written += chunk; } } };
+  session.child = { pid: 1, stdin: { writable: true, destroyed: false, write: (chunk) => { written += chunk; } } };
   session.uiPending.set("u10", { method: "input", at: Date.now(), timer: setTimeout(() => {}, 1e6) });
   session.answerUi("u10", { cancelled: true, value: "ignored" });
   assert.deepEqual(JSON.parse(written.trim()), { type: "extension_ui_response", id: "u10", cancelled: true });
+});
+
+test("#write：stdin 已不可写（子进程早退/ spawn 失败）时只抛 503，不写死管道", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  let attempted = false;
+  session.child = {
+    pid: 1,
+    stdin: {
+      writable: false,
+      destroyed: true,
+      write() {
+        attempted = true;
+      },
+    },
+  };
+  session.uiPending.set("u11", { method: "input", at: Date.now(), timer: setTimeout(() => {}, 1e6) });
+  assert.throws(
+    () => session.answerUi("u11", { cancelled: true }),
+    (err) => err.statusCode === 503 && err.code === "pi_stdin_closed",
+  );
+  assert.equal(attempted, false, "不可写时不该真的去写");
 });
 
 // ---------- 七、重连补工具状态 ----------

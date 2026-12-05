@@ -30,6 +30,26 @@ export function rpcOnce(type, payload = {}, opts = {}) {
       err ? reject(err) : resolve(value);
     };
     const timer = setTimeout(() => done(new Error(`pi rpc timeout: ${type}`)), timeoutMs);
+    /**
+     * 写一行到子进程 stdin，失败只判本次调用失败（→ 上层 5xx）。
+     * 裸 write 在子进程已退出 / spawn 失败时只会得到 EPIPE，而 stdin 没有 error 监听
+     * 就是未捕获异常 —— 实测 `PI_HUB_PI_BIN=/bin/true` 下一个 /v1/models 就能带走整个 hub。
+     */
+    const writeLine = (rec) => {
+      const stdin = child.stdin;
+      if (!stdin || stdin.destroyed || !stdin.writable) {
+        done(new Error(`pi stdin is not writable (${type})`));
+        return false;
+      }
+      try {
+        stdin.write(`${JSON.stringify(rec)}\n`);
+        return true;
+      } catch (err) {
+        done(new Error(`pi stdin write failed (${type}): ${err.message}`));
+        return false;
+      }
+    };
+    child.stdin.on("error", (err) => done(new Error(`pi stdin failed (${type}): ${err.message}`)));
     child.on("error", (err) => done(new Error(`spawn pi failed: ${err.message}`)));
     child.on("exit", (code) => {
       if (!settled) done(new Error(`pi exited (${code}) before answering ${type}`));
@@ -48,7 +68,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
           continue;
         }
         if (rec.type === "extension_ui_request") {
-          child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: rec.id, cancelled: true })}\n`);
+          writeLine({ type: "extension_ui_response", id: rec.id, cancelled: true });
           continue;
         }
         if (rec.type === "response" && rec.command === type) {
@@ -58,7 +78,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
         }
       }
     });
-    child.stdin.write(`${JSON.stringify({ id: "one", type, ...payload })}\n`);
+    writeLine({ id: "one", type, ...payload });
   });
 }
 

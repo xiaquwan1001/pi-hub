@@ -814,6 +814,9 @@ function setStreamingUi(busy) {
 
 // ---------- UI 对话框（扩展 UI 桥） ----------
 
+// 扩展对话框的兜底占位符：服务端（扩展）给了 ev.placeholder 就用它的；没给才用统一默认文案。
+const UI_PLACEHOLDER_DEFAULT = { input: "输入…", editor: "输入多行文本…" };
+
 function renderUiRequest(ev) {
   const box = $("ui-requests");
   const wrap = document.createElement("div");
@@ -850,9 +853,13 @@ function renderUiRequest(ev) {
     button("确定", { confirmed: true }, "btn primary");
     button("取消", { confirmed: false });
   } else {
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = ev.placeholder ?? "";
+    // `editor` 是多行语义（pi 的 editor 请求），必须用 textarea；`input` 仍是单行。
+    // 两者都优先用服务端给的 placeholder / prefill，只有 placeholder 缺省时才回退到统一文案。
+    const multiline = ev.method === "editor";
+    const input = document.createElement(multiline ? "textarea" : "input");
+    if (multiline) input.rows = 8;
+    else input.type = "text";
+    input.placeholder = ev.placeholder || (multiline ? UI_PLACEHOLDER_DEFAULT.editor : UI_PLACEHOLDER_DEFAULT.input);
     input.value = ev.prefill ?? "";
     row.append(input);
     button("提交", null, "btn primary");
