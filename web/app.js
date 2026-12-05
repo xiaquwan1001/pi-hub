@@ -11,7 +11,8 @@ const $ = (id) => document.getElementById(id);
 const WIDE_QUERY = "(min-width: 900px)";
 const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
 
-const STORE_KEYS = { session: "pihub.session", cwd: "pihub.cwd" };
+const STORE_KEYS = { session: "pihub.session", cwd: "pihub.cwd", commands: "pihub.commands" };
+const COMMAND_TTL_MS = 5 * 60 * 1000;
 const IMAGE_MAX_EDGE = 1568;
 const IMAGE_QUALITY = 0.82;
 
@@ -32,6 +33,12 @@ const state = {
   usage: null,
   search: "",
   pinned: true,
+  // SSE 游标：已应用的最大 seq。首连(since=0)时回放都是历史，discard 到 `live` 边界为止。
+  lastSeq: 0,
+  awaitLive: true,
+  reconnectTimer: null,
+  commands: null,
+  slash: { open: false, items: [], active: 0, from: -1, to: -1 },
 };
 
 function store(key, value) {
@@ -425,8 +432,20 @@ function buildItemEl(item) {
   const meta = document.createElement("div");
   meta.className = "meta";
 
-  wrap.append(thinking, bubble, tools, meta);
-  item.refs = { thinking, thinkingBody, bubble, tools, meta, toolEls: new Map() };
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+  actions.hidden = true;
+  for (const [act, label] of [["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini";
+    btn.dataset.act = act;
+    btn.textContent = label;
+    actions.append(btn);
+  }
+
+  wrap.append(thinking, bubble, tools, actions, meta);
+  item.refs = { thinking, thinkingBody, bubble, tools, actions, meta, toolEls: new Map() };
   item.el = wrap;
   return wrap;
 }
@@ -475,6 +494,8 @@ function patchItem(item) {
   if (item.usage?.totalTokens) metaParts.push(`${formatTokens(item.usage.totalTokens)} tokens`);
   if (item.stopReason && item.stopReason !== "stop") metaParts.push(item.stopReason);
   refs.meta.textContent = metaParts.join(" · ");
+  // 生成中不露操作行（正文还在长，复制/分叉没有意义）
+  if (refs.actions) refs.actions.hidden = item.streaming || !item.text;
 }
 
 function formatTokens(n) {
@@ -587,18 +608,47 @@ function connectStream() {
     state.stream.close();
     state.stream = null;
   }
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
   if (!state.sessionId) return;
   setConn("busy", "连接中");
-  const es = new EventSource(`/v1/sessions/${state.sessionId}/events?since=0`);
+  // 不用 EventSource 的内置重连：它把 URL 里的 `since` 原样重发，而服务端
+  // `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次断线都从头回放（历史重复渲染）。
+  // 所以游标自己管：首连 since=0 丢掉 `live` 之前的回放（历史已由 /history 渲染），
+  // 断开后按 since=lastSeq 重连，回放里出现的就只是断线期间的新事件。
+  const id = state.sessionId;
+  const es = new EventSource(`/v1/sessions/${id}/events?since=${state.lastSeq}`);
   state.stream = es;
   es.onopen = () => setConn("", "已连接");
-  es.onerror = () => setConn("off", "连接断开，浏览器会自动重连");
+  es.onerror = () => {
+    // 内置重连会重复回放，这里一律关掉自己重开（同会话才重连）。
+    es.close();
+    if (state.stream === es) state.stream = null;
+    setConn("off", "连接断开，正在重连…");
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = setTimeout(() => {
+      if (state.sessionId === id && !state.stream) connectStream();
+    }, 2000);
+  };
   es.onmessage = (event) => {
     let payload = null;
     try {
       payload = JSON.parse(event.data);
     } catch {
       return;
+    }
+    const seq = Number(event.lastEventId);
+    const hasSeq = Number.isFinite(seq) && seq > 0;
+    if (state.awaitLive) {
+      // 回放段：只推进游标，不渲染（它对应的是 /history 已经画过的东西）
+      if (hasSeq && seq > state.lastSeq) state.lastSeq = seq;
+      if (payload.type === "live") state.awaitLive = false;
+      return;
+    }
+    // 重连竞态下同一帧可能到两次：按 seq 单调去重
+    if (hasSeq) {
+      if (seq <= state.lastSeq) return;
+      state.lastSeq = seq;
     }
     handleEvent(payload);
   };
@@ -925,6 +975,7 @@ async function send() {
   try {
     const id = await ensureSession();
     input.value = "";
+    hideSlash();
     autosize();
     state.images = [];
     state.docs = [];
@@ -982,6 +1033,10 @@ async function openSession(id) {
   state.streaming = false;
   state.stats = null;
   state.usage = null;
+  state.lastSeq = 0;
+  state.awaitLive = true;
+  state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
+  hideSlash();
   renderUsage();
   setStreamingUi(false);
   $("session-title").textContent = id.slice(0, 8);
@@ -1039,6 +1094,178 @@ async function loadModels() {
   }
 }
 
+// ---------- slash 命令补全（GET /v1/commands）----------
+
+async function loadCommands() {
+  if (state.commands) return state.commands;
+  // 客户端缓存 5 min（与 hub 自己的服务端缓存同量级），存在 localStorage 跨刷新复用
+  try {
+    const raw = store(STORE_KEYS.commands);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.at && Date.now() - parsed.at < COMMAND_TTL_MS && Array.isArray(parsed.items)) {
+        state.commands = parsed.items;
+        return state.commands;
+      }
+    }
+  } catch {
+    // 坏缓存当作没有
+  }
+  try {
+    const data = await api("/v1/commands");
+    state.commands = data?.commands ?? [];
+    store(STORE_KEYS.commands, JSON.stringify({ at: Date.now(), items: state.commands }));
+  } catch {
+    state.commands = [];
+  }
+  return state.commands;
+}
+
+function hideSlash() {
+  state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
+  const box = $("slash");
+  if (box) {
+    box.hidden = true;
+    box.textContent = "";
+  }
+}
+
+/** 光标前的 `/token` → 候选列表；只在行首或空白后的 `/` 触发，避免 URL/路径误弹。 */
+function updateSlash() {
+  const ta = $("prompt");
+  const pos = ta.selectionStart ?? ta.value.length;
+  const head = ta.value.slice(0, pos);
+  const match = /(^|\s)\/([A-Za-z0-9_:.-]*)$/.exec(head);
+  if (!match) return hideSlash();
+  const all = state.commands ?? [];
+  if (!all.length) return hideSlash();
+  const needle = match[2].toLowerCase();
+  const items = all
+    .filter((c) => String(c?.name ?? "").replace(/^\//, "").toLowerCase().includes(needle))
+    .slice(0, 8);
+  if (!items.length) return hideSlash();
+  const from = pos - match[2].length - 1;
+  renderSlash(items, from, pos);
+}
+
+function renderSlash(items, from, to) {
+  const box = $("slash");
+  box.textContent = "";
+  state.slash = { open: true, items, active: 0, from, to };
+  items.forEach((cmd, index) => {
+    const row = document.createElement("div");
+    row.className = `slash-item${index === 0 ? " active" : ""}`;
+    row.setAttribute("role", "option");
+    row.dataset.index = String(index);
+    const name = document.createElement("span");
+    name.className = "slash-name";
+    name.textContent = `/${String(cmd?.name ?? "").replace(/^\//, "")}`;
+    const src = document.createElement("span");
+    src.className = "slash-src";
+    src.textContent = cmd?.source ?? "";
+    const desc = document.createElement("span");
+    desc.className = "slash-desc";
+    desc.textContent = cmd?.description ?? "";
+    row.append(name, src, desc);
+    // mousedown 而不是 click：click 前 texarea 会先失焦，选区就没了
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      applySlash(index);
+    });
+    box.append(row);
+  });
+  box.hidden = false;
+}
+
+function moveSlash(delta) {
+  const s = state.slash;
+  if (!s.open || !s.items.length) return;
+  s.active = (s.active + delta + s.items.length) % s.items.length;
+  const rows = $("slash").children;
+  for (let i = 0; i < rows.length; i += 1) rows[i].classList.toggle("active", i === s.active);
+}
+
+function applySlash(index) {
+  const s = state.slash;
+  const cmd = s.items[index ?? s.active];
+  if (!cmd) return;
+  const ta = $("prompt");
+  const inserted = `/${String(cmd.name ?? "").replace(/^\//, "")} `;
+  ta.value = ta.value.slice(0, s.from) + inserted + ta.value.slice(s.to);
+  const caret = s.from + inserted.length;
+  ta.setSelectionRange(caret, caret);
+  hideSlash();
+  autosize();
+  ta.focus();
+}
+
+// ---------- 分叉 / 导出 ----------
+
+/** 这条 assistant 消息之前最后一个 user 消息的序号（0 基，即 fork 的 userIndex）。 */
+function userIndexFor(item) {
+  let index = -1;
+  for (const it of state.items) {
+    if (it === item) return index;
+    if (it.role === "user") index += 1;
+  }
+  return index;
+}
+
+async function forkSession({ item = null, clone = false } = {}) {
+  if (!state.sessionId) return;
+  const userIndex = item ? userIndexFor(item) : -1;
+  if (!clone && userIndex < 0) {
+    toast("这条回答之前没有用户消息，无法分叉");
+    return;
+  }
+  try {
+    const body = clone ? { clone: true } : { userIndex };
+    const data = await api(`/v1/sessions/${state.sessionId}/fork`, { method: "POST", body });
+    if (data?.cancelled) {
+      toast("已取消分叉");
+      return;
+    }
+    const nextId = data?.session?.sessionId;
+    if (!nextId) {
+      toast("分叉失败：服务端没返回新会话");
+      return;
+    }
+    await loadSessions().catch(() => {});
+    await openSession(nextId);
+    // 非 clone 时服务端回传被分叉的那条 user 文本：回填输入框方便改完重问
+    if (!clone && data.text) {
+      $("prompt").value = data.text;
+      autosize();
+      $("prompt").focus();
+    }
+    toast("已分叉到新会话");
+  } catch (err) {
+    toast(`分叉失败：${err.message}`);
+  }
+}
+
+async function exportSession() {
+  if (!state.sessionId) return;
+  try {
+    const data = await api(`/v1/sessions/${state.sessionId}/export`, { method: "POST", body: {} });
+    const res = await fetch(`/v1/files?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`下载失败 ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const name = data.path.split("/").pop() || "session.html";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    toast(`已导出 ${name}`);
+  } catch (err) {
+    toast(`导出失败：${err.message}`);
+  }
+}
+
 async function loadCsrf() {
   try {
     const data = await api("/v1/web/csrf");
@@ -1091,6 +1318,7 @@ async function start() {
   await loadCsrf();
   await loadModels();
   await loadSessions();
+  loadCommands().catch(() => {});
   const remembered = store(STORE_KEYS.session);
   if (remembered && state.sessions.some((s) => s.id === remembered)) {
     await openSession(remembered);
@@ -1225,8 +1453,31 @@ function wire() {
       error.hidden = false;
     }
   });
-  $("prompt").addEventListener("input", autosize);
+  $("prompt").addEventListener("input", () => {
+    autosize();
+    updateSlash();
+  });
+  $("prompt").addEventListener("blur", hideSlash);
   $("prompt").addEventListener("keydown", (event) => {
+    // 命令补全浮层打开时优先吞掉导航键（不能把 Enter 当发送）
+    if (state.slash.open) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveSlash(event.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        applySlash();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        hideSlash();
+        return;
+      }
+    }
+    if (event.key === "Escape" && state.slash.open) hideSlash();
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       send();
@@ -1269,6 +1520,38 @@ function wire() {
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
   $("messages").addEventListener("click", async (event) => {
+    // 消息操作行（复制/分叉/用量）
+    const actBtn = event.target.closest("[data-act]");
+    if (actBtn && actBtn.closest(".msg-actions")) {
+      const item = state.items.find((it) => it.el === actBtn.closest(".msg"));
+      if (!item) return;
+      const act = actBtn.dataset.act;
+      if (act === "copy") {
+        try {
+          await navigator.clipboard.writeText(item.text ?? "");
+          toast("已复制全文");
+        } catch {
+          toast("复制失败（浏览器不允许）");
+        }
+        return;
+      }
+      if (act === "fork") {
+        await forkSession({ item });
+        return;
+      }
+      if (act === "usage") {
+        const u = item.usage;
+        if (!u) {
+          toast("这条回答没有用量数据");
+          return;
+        }
+        const rate = item.durationMs && u.outputTokens
+          ? ` · ${(u.outputTokens / (item.durationMs / 1000)).toFixed(1)} tok/s`
+          : "";
+        toast(`入 ${formatTokens(u.inputTokens)} · 出 ${formatTokens(u.outputTokens)} · 共 ${formatTokens(u.totalTokens)}${rate}`);
+      }
+      return;
+    }
     const copy = event.target.closest("[data-copy]");
     if (!copy) return;
     const code = copy.closest(".code-card")?.querySelector("code");
@@ -1320,6 +1603,14 @@ function wire() {
   $("btn-update").addEventListener("click", async () => {
     $("menu").hidden = true;
     await checkUpdate();
+  });
+  $("btn-fork-clone").addEventListener("click", async () => {
+    $("menu").hidden = true;
+    await forkSession({ clone: true });
+  });
+  $("btn-export").addEventListener("click", async () => {
+    $("menu").hidden = true;
+    await exportSession();
   });
   $("btn-logout").addEventListener("click", async () => {
     $("menu").hidden = true;

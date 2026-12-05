@@ -307,6 +307,44 @@ select:focus {
   flex-wrap: wrap;
 }
 
+/* 消息操作行：默认淡出，指针移到消息上或键盘聚焦时亮起（移动端无 hover，直接常驻） */
+.msg-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.msg:hover .msg-actions,
+.msg-actions:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-actions {
+    opacity: 0.85;
+  }
+}
+
+button.mini {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button.mini:hover {
+  color: var(--fg);
+  border-color: var(--accent-dim);
+  background: var(--bg-raise);
+}
+
 .empty {
   margin: auto;
   color: var(--fg-dim);
@@ -539,12 +577,70 @@ select:focus {
 
 /* ---------- 输入区 ---------- */
 .composer {
+  position: relative;
   border-top: 1px solid var(--line);
   background: var(--bg-soft);
   padding: 8px 10px calc(8px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 命令补全浮层：悬在输入区上方（不撑动布局） */
+.slash {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% - 4px);
+  max-height: 40dvh;
+  overflow-y: auto;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: var(--bg-raise);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.slash-item.active,
+.slash-item:hover {
+  background: var(--accent-dim);
+}
+
+.slash-name {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.slash-src {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
+.slash-desc {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer textarea {

@@ -111,6 +111,15 @@ try {
   // 等 ready 再发 prompt
   for (let i = 0; i < 100 && !events.some((e) => e.type === "ready"); i++) await new Promise((r) => setTimeout(r, 100));
   check("ready event", events.some((e) => e.type === "ready"));
+  // 回放边界：`live` 必须到达（EventSource 看不到 `: live` 注释，只能靠这个 data 帧），
+  // 它之前的帧一律是环形缓冲回放（本例就是 spawn 时的 `ready`），之后才是新事件。
+  {
+    const liveAt = events.findIndex((e) => e.type === "live");
+    const liveCount = events.filter((e) => e.type === "live").length;
+    check("回放边界 live 帧只有一帧", liveCount === 1, `count=${liveCount}`);
+    check("live 帧带 since=0", events[liveAt]?.since === 0, `since=${events[liveAt]?.since}`);
+    check("live 之前的帧是回放（ready 在前）", liveAt >= 0 && events.slice(0, liveAt).every((e) => e.type === "ready"), `before=${events.slice(0, liveAt).map((e) => e.type).join(",") || "(空)"}`);
+  }
 
   const prompt = await api("POST", `/v1/sessions/${id}/prompt`, { text: PROMPT });
   check("prompt accepted", prompt.disposition === "started" || prompt.disposition === "queued", `disposition=${prompt.disposition}`);
@@ -124,7 +133,46 @@ try {
   const text = dels.map((e) => e.delta).join("") || (final.at(-1)?.text ?? "");
   check("text deltas streamed", dels.length > 0, `deltas=${dels.length}`);
   check("agent settled", events.some((e) => e.type === "settled"));
+  // live 边界之后才是新事件：settled 必须排在边界帧后面（否则回放/实时会混）
+  check(
+    "新事件在 live 边界之后",
+    events.findIndex((e) => e.type === "settled") > events.findIndex((e) => e.type === "live"),
+    `liveAt=${events.findIndex((e) => e.type === "live")} settledAt=${events.findIndex((e) => e.type === "settled")}`,
+  );
   check("reply non-empty", Boolean(text), `reply=${JSON.stringify(text.slice(0, 40))}`);
+
+  // 重连语义：since 很大时回放必须为空，只回一个边界帧 + 心跳。
+  // 网页端就是靠「since=lastSeq ⇒ 回放里只剩断线期间的新事件」来避免重复渲染。
+  {
+    const ctl = new AbortController();
+    const res = await fetch(`${base}/v1/sessions/${id}/events?since=999999`, { headers: auth, signal: ctl.signal });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    const got = [];
+    const until = Date.now() + 1200;
+    while (Date.now() < until && got.length < 5) {
+      const { value, done } = await Promise.race([
+        reader.read(),
+        new Promise((r) => setTimeout(() => r({ value: null, done: false }), 200)),
+      ]);
+      if (done) break;
+      if (!value) continue;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+        if (!dataLine) continue;
+        got.push({ ev: JSON.parse(dataLine.slice(6)), hasId: frame.split("\n").some((l) => l.startsWith("id: ")) });
+      }
+    }
+    ctl.abort();
+    check("重连回放为空（只有边界帧）", got.length === 1 && got[0].ev.type === "live", `frames=${got.map((g) => g.ev.type).join(",")}`);
+    check("边界帧不带 id（不污染 seq）", got[0] ? !got[0].hasId : false);
+    check("边界帧回显 since", got[0]?.ev?.since === 999999, `since=${got[0]?.ev?.since}`);
+  }
 
   const state = await api("GET", `/v1/sessions/${id}/state`);
   check("state idle", state.state.status === "idle", `status=${state.state.status}`);

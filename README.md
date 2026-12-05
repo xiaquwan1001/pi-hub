@@ -118,6 +118,12 @@ node bin/pi-hub.mjs serve
   正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
 - **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Esc` 关「更多」菜单，窄屏下再关抽屉
   （宽屏下抽屉是布局的一部分，`Esc` 不关它）。
+- **消息操作行**：每条回答下方 `复制` / `分叉` / `用量`。`分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex`
+  定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`，被分叉的原文回填输入框方便改完重问。
+- **更多菜单**：「复制为新分支」（`fork {clone:true}`）、「导出会话（HTML）」（`POST /export` → `GET /v1/files`
+  下载到本地），以及重命名 / 压缩 / 检查更新 / 退出登录。
+- **`/` 命令补全**：输入框打 `/` 弹候选（`GET /v1/commands`，≤ 8 条，`skill`/`prompt`/`extension` 角标），
+  `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。
 - **静态资源**：`GET /`、`/index.html`、`/app.js`、`/style.css`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读，
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
@@ -263,7 +269,14 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 ### SSE 事件
 
 每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
-连接建立后、回放完缓冲时写一行 `: live`：客户端首次订阅（`since=0`）可据此丢弃历史回放，只应用边界之后的新事件。
+连接建立后、回放完缓冲时写两帧边界：注释 `: live` **和** 无 `id:` 的 `data: {"type":"live","since":N}`。
+注释行只对自解帧的客户端（安卓）可见，**浏览器 `EventSource` 不交付注释**，所以网页端靠 data 边界帧判断
+「它之前的都是回放」；客户端首次订阅（`since=0`）据此丢弃历史回放，只应用边界之后的新事件。
+边界帧不占 `seq`、不进环形缓冲，老客户端按未知类型忽略（向后兼容）。
+
+> 网页端**不用** `EventSource` 的内置重连：它会把 URL 里的 `since` 原样重发，而服务端
+> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`web/app.js` 自己管游标：
+> 断开后关掉连接、按 `since=lastSeq` 重开，并按 `seq` 单调去重。
 
 | `type` | 关键字段 | 说明 |
 |---|---|---|

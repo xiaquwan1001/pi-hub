@@ -712,10 +712,13 @@ function sse(req, res, session, since) {
   });
   const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
   const unsubscribe = session.subscribe(write, since);
-  // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
-  res.write(": live\n\n");
   // 重连补状态：仍在校的工具（无 `id:` 行、不占 seq，避免污染 since 回放）
   for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
+  // 注释帧只对自解帧的客户端（安卓）可见；EventSource 的内置解析器不交付注释，
+  // 所以再补一帧无 `id:` 的 data 边界（不占 seq、不进环形缓冲，老客户端按未知类型忽略）。
+  res.write(": live\n\n");
+  res.write(`data: ${JSON.stringify({ type: "live", since, ts: Date.now() })}\n\n`);
   const heartbeat = setInterval(() => {
     // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
     res.write(": ping\n\n");
