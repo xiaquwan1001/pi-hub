@@ -36,6 +36,7 @@ allow_for() {
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
     server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs package.json" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
+    net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac
@@ -108,12 +109,14 @@ check_lane_selftest() {
     registry) run_node_test registry test/registry-evict.mjs ;;
     server)   run_node_test server   test/smoke.mjs ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
+    net)      run_node_test net      test/net-allow.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     all)
       run_node_test session  test/events-passthrough.mjs
       run_node_test registry test/registry-evict.mjs
       run_node_test server   test/smoke.mjs
       run_node_test ui       test/ui-bridge.mjs
+      run_node_test net      test/net-allow.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac

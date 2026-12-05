@@ -14,6 +14,10 @@ Environment=PATH=%h/.pi/agent/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/
 Environment=PI_HUB_PORT=6768
 # 只监听局域网/校园网地址时可改成具体 IP
 Environment=PI_HUB_HOST=0.0.0.0
+# 入站来源网段白名单（先于鉴权）：默认已是 回环+RFC1918+CGNAT+链路本地，
+# 即绑 0.0.0.0 也只是对私有网/Tailscale 可达，公网可路由来源一律 403。
+# 前面有反代并自己负责 TLS/访问控制时再放开：
+#Environment=PI_HUB_ALLOW_CIDRS=*
 # 每个 pi 子进程 200-300MB，按机器内存调
 Environment=PI_HUB_MAX_LIVE=5
 Environment=PI_HUB_IDLE_MS=600000

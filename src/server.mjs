@@ -14,6 +14,7 @@ import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsL
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
 import { parseTrustProxyEnv, resolveProxyIdentity } from "./proxy-auth.mjs";
+import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
@@ -745,6 +746,15 @@ export function createHubServer({ fetchJson } = {}) {
   // 反代可信身份（M6）与 TOTP（M5）在进程启动时各读一次 env：
   // PI_HUB_TRUST_PROXY / PI_HUB_PROXY_SECRET / PI_HUB_PROXY_CIDRS / PI_HUB_PROXY_USER_HEADER、PI_HUB_TOTP_SECRET
   const proxyTrust = parseTrustProxyEnv(process.env);
+  // 入站来源网段白名单（独立于鉴权）：默认只放行回环 + RFC1918 + CGNAT + 链路本地，
+  // `PI_HUB_ALLOW_CIDRS=*` 关闭限制。写错了就让进程起不来，不要静默变成“全放行”。
+  let allowCidrs;
+  try {
+    allowCidrs = allowCidrsFromEnv(process.env);
+  } catch (err) {
+    log("PI_HUB_ALLOW_CIDRS invalid:", err.message);
+    throw err;
+  }
   const totpSecret = loadTotpSecret(process.env.PI_HUB_TOTP_SECRET);
   /** TOTP 已用步号（防同窗口重放）：步号 → 命中时间，60 s 清理。 */
   const totpCounters = new Map();
@@ -794,6 +804,12 @@ export function createHubServer({ fetchJson } = {}) {
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
     try {
+      // 来源网段白名单：先于静态资源与鉴权（明文 HTTP 下“谁连得上”比“令牌对不对”更靠前）。
+      // 默认只放行回环 + RFC1918 + CGNAT + 链路本地，公网可路由的地址一律 403。
+      if (!isPeerAllowed(req.socket?.remoteAddress, allowCidrs)) {
+        log("peer not allowed", req.socket?.remoteAddress ?? "unknown", url.pathname);
+        return json(res, 403, { error: { message: "peer address not in PI_HUB_ALLOW_CIDRS", code: "ip_not_allowed" } });
+      }
       // 静态资源必须先于鉴权：登录页本身不能要求 cookie（否则浏览器永远进不来）。
       // 路由白名单在 src/static.mjs，未命中返回 false 继续走 /v1。
       if (serveStatic(req, res, url)) return;

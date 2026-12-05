@@ -413,8 +413,12 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 ## 限制
 
 - **无 TLS：明文 HTTP = 同网段 RCE**。pi 以当前用户全权限执行模型生成的命令，抓到一次 `Authorization` 头就等于拿到你的 shell；
-  默认只监听 `127.0.0.1`（`PI_HUB_HOST` 未设时），**出门必须走 Tailscale / WireGuard**，别在共享网络（宿舍网/校园网/咖啡厅）里
-  用 `PI_HUB_HOST=0.0.0.0` 裸跑（systemd unit 显式设了 `0.0.0.0`，那是给已配好的 Tailscale 机器用的）。
+  默认只监听 `127.0.0.1`（`PI_HUB_HOST` 未设时），**出门必须走 Tailscale / WireGuard**。
+- **来源网段闸**：`PI_HUB_ALLOW_CIDRS` 默认只放行回环 + RFC1918 + CGNAT + 链路本地，所以即使按 systemd unit 绑了
+  `0.0.0.0`（给 USB 网络共享 / 手机热点 / Tailscale 用），**公网可路由的来源（校园网/宿舍网直连地址）也会被 403 挡在外面**。
+  要对外暴露必须显式 `PI_HUB_ALLOW_CIDRS=*`，并自己负责前面有反代/TLS。
+- 真要 HTTPS：`tailscale serve --bg http://127.0.0.1:6768`（需先在 tailnet 控制台启用 HTTPS Certificates），
+  之后用 `https://<节点名>.<tailnet>.ts.net/` 访问，cookie 才会带 `Secure`、PWA / service worker 才装得稳。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
 - 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。
