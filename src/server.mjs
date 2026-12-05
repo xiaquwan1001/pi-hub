@@ -185,9 +185,11 @@ function normalizeMessages(messages, limit = 0) {
     if (!m || !m.role) continue;
     const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
     const parts = [];
+    const thinkingParts = [];
     const toolCalls = [];
     for (const b of blocks) {
       if (b?.type === "text" && b.text) parts.push(b.text);
+      else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
       else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
     }
     const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : (m.timestamp ?? null);
@@ -195,6 +197,9 @@ function normalizeMessages(messages, limit = 0) {
       entryId: m.id ?? null,
       role: m.role,
       text: parts.join("\n"),
+      // 与会话文件路径（sessions-index.readHistory）同口径：思考正文回放给客户端「过程」折叠块。
+      thinking: thinkingParts.join("\n"),
+      toolCallId: m.toolCallId ?? null,
       toolCalls,
       ts,
       usage: m.usage ?? null,

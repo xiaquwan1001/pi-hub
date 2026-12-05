@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 const command = argv.find((a) => !a.startsWith("-")) ?? "serve";
@@ -22,7 +25,8 @@ if (command === "serve" && has("--no-auth")) process.env.PI_HUB_NO_AUTH = "1";
 
 const { AUTH_DISABLED, CONFIG_DIR, PI_BIN, PORT, HOST, SESSIONS_DIR, ensureToken, readToken, tokenFile } = await import("../src/config.mjs");
 const { createHubServer } = await import("../src/server.mjs");
-const { SOURCE_LABELS, formatListenUrl, listenFile, removeListenFile, resolveListen, writeListenFile } = await import("../src/listen.mjs");
+const { SOURCE_LABELS, formatListenUrl, listenFile, parsePort, removeListenFile, resolveListen, writeListenFile } = await import("../src/listen.mjs");
+const { openerFor, openerArgs } = await import("../src/open-browser.mjs");
 const { listSessions } = await import("../src/sessions-index.mjs");
 const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
 const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
@@ -379,6 +383,138 @@ if (command === "web-login") {
   process.exit(0);
 }
 
+/**
+ * 探活 `GET /v1/health`。返回 `{up, ok, version, status}`：
+ * - `up=false`：连不上（没有进程在听这个端口）；
+ * - `up=true, ok=false`：端口有人，但不认当前令牌（AUTH_DISABLED 的 hub 不带令牌也回 200，
+ *   所以再打一次无凭据请求，用来区分「关了鉴权」与「令牌对不上」）。
+ */
+async function probeHub(apiBase, token) {
+  const attempt = async (headers) => {
+    const res = await fetch(`${apiBase}/v1/health`, { headers, signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return { up: true, ok: false, status: res.status };
+    const data = await res.json().catch(() => null);
+    return { up: true, ok: data?.ok === true, status: res.status, version: data?.version ?? null };
+  };
+  try {
+    const first = await attempt(token ? { authorization: `Bearer ${token}` } : {});
+    if (first.ok || first.status !== 401) return first;
+    return await attempt({});
+  } catch {
+    return { up: false, ok: false, status: null };
+  }
+}
+
+if (command === "web") {
+  const ttlMs = readTtlFlag();
+  const rawPort = flag("--port", null);
+  const port = rawPort === null ? PORT : parsePort(rawPort);
+  if (port === null) {
+    console.error(`--port 无效：${rawPort}（应为 1..65535）`);
+    process.exit(2);
+  }
+  const host = flag("--host", HOST);
+  const noOpen = has("--no-open") || has("--print");
+  // 一次性码只能由主令牌换（`POST /v1/web/otp` 要求 loopback + primary）；
+  // 令牌文件不存在时先生成一份——它本来就该在首次 serve 时生成，这里提前做不改变权限模型。
+  const token = readToken() ?? ensureToken();
+  const apiBase = `http://127.0.0.1:${port}`;
+
+  let health = await probeHub(apiBase, token);
+  let launched = null;
+  let logFile = null;
+  if (!health.up) {
+    logFile = path.join(CONFIG_DIR, "hub.log");
+    try {
+      fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+      const out = fs.openSync(logFile, "a", 0o600);
+      const child = spawn(
+        process.execPath,
+        [fileURLToPath(import.meta.url), "serve", "--host", host, "--port", String(port)],
+        { detached: true, stdio: ["ignore", out, out], env: process.env },
+      );
+      child.unref();
+      fs.closeSync(out);
+      launched = child.pid;
+    } catch (err) {
+      console.error(`后台启动 hub 失败：${err.message}`);
+      process.exit(1);
+    }
+    // 等它开始 listen：pi 版本探测在后台跑，健康检查本身很快，15 s 足够慢机器起来。
+    for (let i = 0; i < 75; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      health = await probeHub(apiBase, token);
+      if (health.up) break;
+    }
+    if (!health.ok) {
+      console.error(`后台 hub 没起来（127.0.0.1:${port}）。日志尾巴 ${logFile}：`);
+      try {
+        console.error(fs.readFileSync(logFile, "utf8").trim().split("\n").slice(-20).join("\n"));
+      } catch {
+        console.error("（日志读不到）");
+      }
+      console.error("提示：端口被别的进程占用时换 `--port`，或用 `pi-hub listen --port N` 固定下来。");
+      process.exit(1);
+    }
+  } else if (!health.ok) {
+    console.error(`127.0.0.1:${port} 上有服务在听，但不认当前主令牌（HTTP ${health.status ?? "?"}）。`);
+    console.error(`  令牌文件：${tokenFile()}（同一个 PI_HUB_CONFIG_DIR 才能复用）`);
+    console.error("  换端口/换配置目录，或先 `pi-hub web-sessions` 确认连的是哪个 hub。");
+    process.exit(1);
+  }
+
+  let otp;
+  try {
+    const res = await fetch(`${apiBase}/v1/web/otp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(ttlMs === null ? {} : { sessionTtlMs: ttlMs }),
+      signal: AbortSignal.timeout(5000),
+    });
+    otp = await res.json().catch(() => null);
+    if (!res.ok) {
+      const code = otp?.error?.code ?? `http_${res.status}`;
+      console.error(`生成一次性登录码失败（${code}）：${otp?.error?.message ?? ""}`.trim());
+      if (code === "rate_limited") console.error("  每 IP 10 次/分钟，等一分钟再试。");
+      process.exit(1);
+    }
+  } catch (err) {
+    console.error(`生成一次性登录码失败：${err.message}`);
+    process.exit(1);
+  }
+
+  // 通配监听（0.0.0.0 / ::）时本机浏览器要连回环地址；具体 host 原样用。
+  const urlHost = ["0.0.0.0", "::", "[::]"].includes(host) ? "127.0.0.1" : host;
+  const url = `${formatListenUrl(urlHost, port)}/#code=${otp.code}`;
+
+  console.log(`网页已就绪：${url}`);
+  console.log(
+    launched === null
+      ? `  hub: 复用已在运行的进程（127.0.0.1:${port}${health.version ? `, v${health.version}` : ""}）`
+      : `  hub: 已后台启动（pid ${launched}，日志 ${logFile}）`,
+  );
+  console.log("  一次性码 2 min 内有效、单次使用；码只显示这一次（链接里带的就是它）");
+  console.log(
+    ttlMs === null
+      ? "  浏览器会话默认 30 天（--ttl 30m 可改成临时会话）"
+      : `  浏览器会话有效期：${describeDuration(ttlMs)}（--ttl，不是码的有效期）`,
+  );
+  if (noOpen) {
+    console.log("  未自动打开浏览器（--no-open）：请手动打开上面的链接");
+    process.exit(0);
+  }
+  const opener = openerFor(process.platform);
+  try {
+    const child = spawn(opener.command, openerArgs(url, process.platform), { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+    console.log(`  已在浏览器打开（${opener.command}）；没弹窗就手动开上面的链接，或用 --no-open 只打印`);
+  } catch {
+    console.log(`  打开浏览器失败：手动打开上面的链接（或用 --no-open 只打印）`);
+  }
+  process.exit(0);
+}
+
 if (command === "web-sessions") {
   const revoke = flag("--revoke", null);
   let result;
@@ -458,7 +594,7 @@ if (command === "totp") {
 
 if (command !== "serve") {
   console.error(
-    `unknown command: ${command}\nusage: pi-hub [serve|token|sessions|doctor|pair|pair-code|devices|listen|web-login|web-sessions|totp] [--port N] [--host H] [--no-auth]`,
+    `unknown command: ${command}\nusage: pi-hub [web|serve|token|sessions|doctor|pair|pair-code|devices|listen|web-login|web-sessions|totp] [--port N] [--host H] [--no-auth]`,
   );
   process.exit(2);
 }

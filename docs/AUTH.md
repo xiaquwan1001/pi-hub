@@ -69,7 +69,8 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim \
 ## 网页会话 cookie（M3）
 
 ```bash
-pi-hub web-login                              # 一次性码（见 M4），也可直接 POST /v1/web/login {token}
+pi-hub web                                    # 本机最快路径：确保回环 hub 在跑 + 一次性码 + 打开浏览器
+pi-hub web-login                              # 只发码（hub 已在跑时用这个），也可直接 POST /v1/web/login {token}
 pi-hub web-sessions                           # id / createdAt / lastSeenAt / expiresAt / ip
 pi-hub web-sessions --revoke <id>             # 吊销一条（浏览器会立即掉线）
 pi-hub web-sessions --revoke all              # 吊销全部
@@ -93,6 +94,7 @@ pi-hub web-sessions --revoke all              # 吊销全部
 ```bash
 pi-hub web-login                              # 码默认 2 min，兑换出的会话默认 30 天
 pi-hub web-login --ttl 30m                    # 临时设备：会话 30 分钟后自动失效
+pi-hub web --no-open                          # 同一次性码流程，但只打印链接（远程/无桌面环境）
 curl -s -X POST http://127.0.0.1:6768/v1/web/otp/redeem \
   -H 'content-type: application/json' -d '{"code":"XXXX-XXXX","sessionTtlMs":1800000}'
 ```

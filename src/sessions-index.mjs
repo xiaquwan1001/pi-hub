@@ -157,15 +157,22 @@ export function readHistory(file, opts = {}) {
     if (!m) continue;
     const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
     const textParts = [];
+    const thinkingParts = [];
     const toolCalls = [];
     for (const b of blocks) {
       if (b?.type === "text" && b.text) textParts.push(b.text);
+      else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
       else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
     }
     out.push({
       entryId: rec.id,
       role: m.role,
       text: textParts.join("\n"),
+      // 思考正文：以前不回放，客户端「过程」折叠块重开会话后读不到思考内容（R4 实测）。
+      // 无 thinking 块时是空串，旧客户端忽略这个字段，契约向后兼容。
+      thinking: thinkingParts.join("\n"),
+      // toolResult 靠它并回对应工具卡片（多工具轮次里只看「上一条 tool」会堆错位置）。
+      toolCallId: m.toolCallId ?? null,
       toolCalls,
       ts: m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp,
       usage: m.usage ?? null,

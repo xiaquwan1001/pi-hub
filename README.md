@@ -156,6 +156,11 @@ pi-hub totp verify 123456
 hub 自带同源网页 SPA（`web/`，原生 ES module、无框架、无 CDN、无构建步骤），手机浏览器直接开就是客户端：
 
 ```bash
+# 本机最快路径：一条命令 = 确保回环 hub 在跑（没跑就后台起）+ 一次性码 + 直接打开浏览器
+pi-hub web                      # http://127.0.0.1:6768/#code=XXXX-XXXX（码 2 min、单次）
+pi-hub web --no-open            # 只打印链接（远程/无桌面环境）
+pi-hub web --port 6799 --ttl 30m  # 换端口 + 浏览器会话 30 分钟后过期
+
 node bin/pi-hub.mjs serve
 # 手机与主机在同一 Tailscale/WireGuard 网段时打开：http://<主机地址>:6768/
 ```
@@ -343,8 +348,9 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 ### 历史来源两种形状
 
 `GET /v1/sessions/:id/history`：会话不在内存时读会话文件、在内存时走 RPC `get_messages`，
-两种来源都规整成同一形状 `{entryId, role, text, toolCalls:[{id,name,args}], ts}`，
-客户端不需要区分 `source`。
+两种来源都规整成同一形状 `{entryId, role, text, thinking, toolCallId, toolCalls:[{id,name,args}], ts}`，
+客户端不需要区分 `source`。`thinking` 是思考正文拼接（无则空串）：历史回放也能展开「过程」里的思考，
+`toolCallId`（仅 toolResult 有）让多个工具轮次能把输出并回正确的卡片；旧客户端忽略这两个字段。
 
 ### SSE 事件
 
