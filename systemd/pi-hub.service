@@ -9,6 +9,8 @@ WorkingDirectory=%h/pi-hub-suite/pi-hub
 ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/pi-hub-suite/pi-hub/bin/pi-hub.mjs serve
 Restart=on-failure
 RestartSec=3
+# systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上
+Environment=PATH=%h/.pi/agent/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PI_HUB_PORT=6768
 # 只监听局域网/校园网地址时可改成具体 IP
 Environment=PI_HUB_HOST=0.0.0.0

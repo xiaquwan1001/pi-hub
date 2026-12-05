@@ -21,6 +21,17 @@ TOKEN=$(node bin/pi-hub.mjs token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
 ```
 
+## systemd 用户服务
+
+```bash
+install -m 644 systemd/pi-hub.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now pi-hub
+```
+
+unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用的是 PATH 查找，
+systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报 `spawn pi ENOENT`（建会话/模型列表全挂），
+而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
