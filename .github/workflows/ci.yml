@@ -14,10 +14,6 @@ concurrency:
 permissions:
   contents: write
 
-env:
-  # 只用 Node 内置模块；CI 不跑需要真 pi 二进制的 smoke / lock 测试
-  PI_HUB_CI: "1"
-
 jobs:
   test:
     name: node ${{ matrix.node }}
@@ -42,6 +38,14 @@ jobs:
             node --check "$f" || fail=1
           done
           exit $fail
+
+      # src/session-lock.mjs 是 pi-session-lock 插件的转发层（本仓零依赖，插件按需装在别处）。
+      # 单测会 import 到它，所以这里把插件包装到仓库外并用环境变量指过去。
+      - name: Provide pi-session-lock core (test-only, not a runtime dependency)
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/lock-core" pi-session-lock@0.3.1
+          echo "PI_HUB_SESSION_LOCK_CORE=$RUNNER_TEMP/lock-core/node_modules/pi-session-lock/core.mjs" >> "$GITHUB_ENV"
 
       - name: Unit tests (no pi binary required)
         run: |
