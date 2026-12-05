@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  # 只用 Node 内置模块；CI 不跑需要真 pi 二进制的 smoke / lock 测试
+  PI_HUB_CI: "1"
+
+jobs:
+  test:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Syntax check (node --check)
+        run: |
+          set -euo pipefail
+          fail=0
+          for f in src/*.mjs test/*.mjs bin/*.mjs; do
+            echo "check $f"
+            node --check "$f" || fail=1
+          done
+          exit $fail
+
+      - name: Unit tests (no pi binary required)
+        run: |
+          set -euo pipefail
+          node test/events-passthrough.mjs
+          node test/registry-evict.mjs
+
+  pack:
+    name: npm pack + release
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: npm pack
+        run: |
+          set -euo pipefail
+          npm pack
+          ls -l ./*.tgz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-hub-tarball
+          path: ./*.tgz
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 || \
+            gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" --generate-notes
+          gh release upload "${{ github.ref_name }}" ./*.tgz --clobber

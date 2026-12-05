@@ -1,5 +1,7 @@
 # pi-hub
 
+[![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
+
 pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用 Node 内置模块），一个会话一个 `pi --mode rpc` 子进程。
 
 用途：给手机客户端（Kotlin/Compose）当后端，替代 paseo daemon。手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`），手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
@@ -20,6 +22,32 @@ node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
 TOKEN=$(node bin/pi-hub.mjs token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
 ```
+
+## 安装 / 从源码构建
+
+需要 Node ≥ 22.19，零第三方依赖（不 `npm install` 也能跑）：
+
+```bash
+git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
+node bin/pi-hub.mjs doctor
+node bin/pi-hub.mjs serve
+```
+
+推 `v*` tag 时 CI 用 `npm pack` 打 tarball 并挂到 Release：
+
+```bash
+npm pack                                                    # 本地打同样一个包
+gh release download <tag> -R xiaquwan1001/pi-hub           # 或从 Release 下载
+```
+
+## CI
+
+`.github/workflows/ci.yml` 只跑 GitHub 云 runner（`ubuntu-latest`）：Node 22 / 24 矩阵 →
+`node --check` 全量（`src/`、`test/`、`bin/`）→ `node test/events-passthrough.mjs` +
+`node test/registry-evict.mjs`（纯函数单测，不需要 `pi` 二进制）。
+
+**不跑** `test/smoke.mjs` / `test/lock-and-resume.mjs`：它们要真 `pi` 可执行文件与会话目录，
+云 runner 上没有，跑了只会假红。`concurrency` 同 ref 去重、`timeout-minutes: 15`。
 
 ## systemd 用户服务
 
