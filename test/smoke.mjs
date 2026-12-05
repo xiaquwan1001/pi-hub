@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHubServer } from "../src/server.mjs";
+import { listSessions } from "../src/sessions-index.mjs";
+import { lockDirFor } from "../src/session-lock.mjs";
 
 const MODEL = process.env.PI_HUB_SMOKE_MODEL || "custom.ustc-pool/ustc-dsf";
 const CWD = process.env.PI_HUB_SMOKE_CWD || path.join(os.tmpdir(), "pi-hub-smoke");
@@ -137,6 +139,76 @@ try {
     `count=${extList.length} ok=${extList.filter((e) => e.ok).length} extras=${JSON.stringify(exts.extras)} source=${exts.source}`,
   );
 
+  // ---- B1-1：/v1/plugins 主机只读清单（契约 PLAN §3） ----
+  const plugins = await api("GET", "/v1/plugins");
+  const hostExt = Array.isArray(plugins.host?.extensions) ? plugins.host.extensions : [];
+  // 本机 extensions/ 里全是指向 ~/pi-plugins 的 symlink：必须靠 outsideAgentDir/realPath 保住，全剔=0 要红
+  const hostExtShapeOk =
+    hostExt.length > 0 &&
+    hostExt.every(
+      (e) =>
+        typeof e.path === "string" &&
+        e.path.startsWith("/") &&
+        typeof e.exists === "boolean" &&
+        typeof e.realPath === "string" &&
+        typeof e.outsideAgentDir === "boolean" &&
+        (e.exists ? e.ok === true : e.ok === false),
+    );
+  check(
+    "plugins host extensions",
+    hostExtShapeOk,
+    `count=${hostExt.length} outside=${hostExt.filter((e) => e.outsideAgentDir).length}`,
+  );
+  const hubMirrors = JSON.stringify(plugins.hub?.loaded) === JSON.stringify(exts.extensions) &&
+    JSON.stringify(plugins.hub?.extras) === JSON.stringify(exts.extras) &&
+    plugins.hub?.source === exts.source;
+  check(
+    "plugins hub mirrors /v1/extensions",
+    hubMirrors,
+    `loaded=${plugins.hub?.loaded?.length} source=${plugins.hub?.source}`,
+  );
+  const pluginCounts = plugins.host?.counts ?? {};
+  check(
+    "plugins counts + caps",
+    ["skills", "prompts", "themes", "mcpServers"].every((k) => typeof pluginCounts[k] === "number") &&
+      [hostExt, plugins.host?.settingsPackages ?? [], plugins.host?.npmPackages ?? [], plugins.host?.localPackages ?? []].every(
+        (list) => list.length <= 200,
+      ),
+    `counts=${JSON.stringify(pluginCounts)} errors=${plugins.host?.errors?.length ?? "?"}`,
+  );
+
+  // ---- A1-P0-1 哨兵：非 live 的只读 GET 不得 spawn（/v1/health.liveSessions 前后必须相等） ----
+  const diskOnly = listSessions({ limit: 50, force: true }).find((s) => !hub.registry.get(s.id));
+  if (!diskOnly) {
+    log("SKIP non-live read sentinel (no non-live session on disk)");
+  } else {
+    const before = await api("GET", "/v1/health");
+    const nstate = await api("GET", `/v1/sessions/${diskOnly.id}/state`);
+    const nstats = await api("GET", `/v1/sessions/${diskOnly.id}/stats`);
+    const nentries = await api("GET", `/v1/sessions/${diskOnly.id}/entries`);
+    const after = await api("GET", "/v1/health");
+    check(
+      "non-live state is file-derived",
+      nstate.live === false && nstate.state?.id === diskOnly.id && nstate.state?.pid === null && nstate.state?.status === "idle",
+      `id=${nstate.state?.id} status=${nstate.state?.status} pid=${nstate.state?.pid}`,
+    );
+    check(
+      "non-live stats is file-derived",
+      nstats.stats?.contextUsage === null && typeof nstats.stats?.totalMessages === "number" && typeof nstats.stats?.tokens?.total === "number",
+      `total=${nstats.stats?.totalMessages} tokens=${nstats.stats?.tokens?.total} cost=${nstats.stats?.cost}`,
+    );
+    check(
+      "non-live entries empty not 500",
+      Array.isArray(nentries.entries) && nentries.entries.length === 0 && nentries.leafId === null,
+      `entries=${nentries.entries?.length} leafId=${nentries.leafId}`,
+    );
+    check(
+      "non-live GET does not spawn",
+      before.liveSessions === after.liveSessions,
+      `liveSessions ${before.liveSessions} -> ${after.liveSessions}`,
+    );
+  }
+
   const entries = await api("GET", `/v1/sessions/${id}/entries?limit=5`);
   const entriesAfter = entries.nextSince
     ? await api("GET", `/v1/sessions/${id}/entries?since=${encodeURIComponent(entries.nextSince)}`)
@@ -202,6 +274,26 @@ try {
   const badMode = await raw("POST", `/v1/sessions/${id}/steering-mode`, { mode: "nope" });
   check("steering mode validates", badMode.status === 400, `status=${badMode.status}`);
 
+  // ---- B1-6：prompt/follow-up 的 streamingBehavior 白名单 ----
+  const badBehavior = await raw("POST", `/v1/sessions/${id}/prompt`, { text: "x", streamingBehavior: "bogus" });
+  check(
+    "prompt streamingBehavior whitelist",
+    badBehavior.status === 400 && JSON.parse(badBehavior.text || "{}").error?.code === "invalid_streaming_behavior",
+    `status=${badBehavior.status} body=${badBehavior.text.slice(0, 80)}`,
+  );
+  const badFollow = await raw("POST", `/v1/sessions/${id}/follow-up`, { text: "x", streamingBehavior: "bogus" });
+  check(
+    "follow-up streamingBehavior whitelist",
+    badFollow.status === 400 && JSON.parse(badFollow.text || "{}").error?.code === "invalid_streaming_behavior",
+    `status=${badFollow.status} body=${badFollow.text.slice(0, 80)}`,
+  );
+  const emptyFollow = await raw("POST", `/v1/sessions/${id}/follow-up`, {});
+  check(
+    "follow-up route validates body",
+    emptyFollow.status === 400 && JSON.parse(emptyFollow.text || "{}").error?.message === "text or images is required",
+    `status=${emptyFollow.status} body=${emptyFollow.text.slice(0, 80)}`,
+  );
+
   const uiUnknown = await raw("POST", `/v1/sessions/${id}/ui/does-not-exist`, { confirmed: true });
   check(
     "ui unknown id 409",
@@ -240,6 +332,51 @@ try {
 
   log(`event types: ${[...new Set(events.map((e) => e.type))].join(",")}`);
   log(`session id (kept for inspection): ${id}`);
+
+  // ---- B1-4：DELETE ?delete=1 必须先 peek() 会话锁（被其它活进程持有 → 409 且不删文件） ----
+  // 造一个「活 peer」：owner.json 用本进程 pid（确实活着）+ 真实 startTicks/bootId，但 instanceId 不同 →
+  // core.classify 判 live（不是 self）。不去碰任何真实已有锁，也不删任何真实会话。
+  if (process.env.PI_HUB_NO_SESSION_LOCK === "1" || (process.env.PI_SESSION_LOCK ?? "").toLowerCase() === "off") {
+    log("SKIP delete lock test (session lock disabled by env)");
+  } else {
+    const victims = listSessions({ limit: 200, force: true }).filter((s) => !hub.registry.get(s.id) && fs.existsSync(s.file));
+    const victim = victims.find((s) => !fs.existsSync(lockDirFor(s.file)));
+    if (!victim) {
+      log("SKIP delete lock test (no unlocked non-live session on disk)");
+    } else {
+      const startTicks = (pid) => {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+      };
+      const lockDir = lockDirFor(victim.file);
+      fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        path.join(lockDir, "owner.json"),
+        JSON.stringify({
+          v: 1,
+          pid: process.pid,
+          host: os.hostname(),
+          bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+          startTicks: startTicks(process.pid),
+          instanceId: "smoke-peer-holder",
+          source: "smoke-test",
+          sessionFile: victim.file,
+        }),
+      );
+      try {
+        const locked = await raw("DELETE", `/v1/sessions/${victim.id}?delete=1`);
+        const body = JSON.parse(locked.text || "{}");
+        check(
+          "delete locked session 409",
+          locked.status === 409 && body.error?.code === "session_locked" && fs.existsSync(victim.file),
+          `status=${locked.status} code=${body.error?.code} fileStillThere=${fs.existsSync(victim.file)}`,
+        );
+      } finally {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      }
+    }
+  }
+
   await api("DELETE", `/v1/sessions/${id}`); // 只停进程，保留会话文件
   log("session stopped");
 } catch (err) {

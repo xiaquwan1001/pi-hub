@@ -11,7 +11,7 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 ```bash
 cd ~/pi-hub-suite/pi-hub
 node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
-node bin/pi-hub.mjs serve           # 默认 0.0.0.0:6768，token 打到 stdout
+node bin/pi-hub.mjs serve           # 默认 127.0.0.1:6768（token 不落日志，用 pi-hub token 查看）
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
 node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
 ```
@@ -65,13 +65,14 @@ systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启�
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_HUB_PORT` / `--port` | `6768` | 监听端口 |
-| `PI_HUB_HOST` / `--host` | `0.0.0.0` | 监听地址 |
+| `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
 | `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
 | `PI_HUB_EXTENSIONS` | 自动探测 `better-custom-provider` | 冒号分隔的 `-e` 路径列表，见下 |
+| `PI_HUB_AGENT_DIR` | `~/.pi/agent` | `/v1/plugins` 扫描的主机 pi 资源根（只读） |
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
 
 ## 为什么必须显式加载一个扩展
@@ -93,7 +94,8 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
-| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text |
+| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
+| POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；非法 `streamingBehavior` → 400 |
 | POST | `/v1/upload?name=foo.pdf` | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
 | POST | `/v1/sessions/:id/steer` | `{text}` 流中插话 |
 | POST | `/v1/sessions/:id/abort` | 停止当前 run |
@@ -108,11 +110,12 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | POST | `/v1/sessions/:id/follow-up-mode` | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/ui/:uiId` | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request` |
 | GET | `/v1/files?path=/abs/file` | 下载 `PI_HUB_UPLOAD_DIR` 子树内的文件（export 分享用）；子目录外回 `403 path_not_allowed`，不存在回 `404 file_not_found` |
-| GET | `/v1/sessions/:id/state` | 存活快照 `{state}` |
-| GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`（`get_session_stats`） |
-| GET | `/v1/sessions/:id/entries?since=&limit=N` | 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`；`since` 传上次的 `nextSince`，`limit>0` 取尾部 N 条；游标失效 → `409 {code:"stale_cursor"}` |
+| GET | `/v1/sessions/:id/state` | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
+| GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）** |
+| GET | `/v1/sessions/:id/entries?since=&limit=N` | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
 | GET | `/v1/commands` | `{commands:[{name,description,source,sourceInfo}]}`：扩展命令 / prompt 模板 / skill（缓存 5 min） |
 | GET | `/v1/extensions` | `{extensions:[{path,ok,error?}],extras:[...],source}`：本实例真正加载的扩展（`--no-extensions -e <path>`，真源 `pi-args.extensionPaths()`；`ok` = 路径存在）+ 除扩展外的启动参数 |
+| GET | `/v1/plugins` | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
 | POST | `/v1/sessions/:id/queue/clear` | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
 | POST | `/v1/sessions/:id/retry/abort` | 中止正在等待的自动重试 → `{ok:true}` |
 | POST | `/v1/sessions/:id/export` | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
@@ -120,14 +123,24 @@ hub 用 `--no-extensions` 启动 pi，避免把桌面那套扩展（loop / wecha
 | GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
 | POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
-| DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删 |
+| DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前 `peek()` 会话锁：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
 
-### 统计 / 原始条目会自动拉起会话
+### `/v1/plugins` 的边界（只读，不安装）
 
-`GET /v1/sessions/:id/stats` 与 `GET /v1/sessions/:id/entries` 走 `get_session_stats` / `get_entries`
-这两个 **live** 会话才有的 RPC：会话不在内存时服务端会 spawn 一个 `pi --mode rpc --session-id <id>`
-子进程（与 `/history` 的非 live 分支只读会话文件不同），用完继续按 `PI_HUB_IDLE_MS` 空闲回收。
+`host.extensions` 描述的是**用户在 `~/.pi/agent/extensions/` 显式声明的条目**，不是「已证明位于 agentDir 内」：
+用户把扩展目录做成指向仓库的 symlink 是 pi 的正常用法，所以这类条目允许 realpath 出界，但会带
+`realPath` 与 `outsideAgentDir:true`；只解析一跳、不递归、不跟随链中链，`exists:false` 的条目保留并 `ok:false`。
+`settingsPackages` / `npmPackages` / `localPackages` 则**严格**限定 realpath 落在 `agentDir` 子树内，出界一律剔除。
+所有段只 `stat`/读 `package.json` 元数据，不读扩展/技能文件内容，也不写任何主机配置。
+
+### 只读 GET 不会拉起会话
+
+`GET /v1/sessions/:id/state`、`/stats`、`/entries` 对**非 live** 会话只读会话文件/索引：`/state` 返回
+`{state:{...},live:false}`（`pid:null`、`status:"idle"`），`/stats` 由消息里的 `usage` 聚合
+（`contextUsage:null`），`/entries` 诚实返回空集 `{entries:[],leafId:null,nextSince:since}`。
+这些请求**不会 spawn `pi --mode rpc`、不会抢会话锁、不会占用 `MAX_LIVE` 槽位**。
+写接口与 `/events`、`/export`、`/fork` 仍需 live：会话不在内存时会拉起子进程（用完按 `PI_HUB_IDLE_MS` 回收）。
 仍在写会话文件的桌面客户端会触发 `409 session_locked`。
 
 ### 历史里的用量
@@ -210,7 +223,9 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 
 ## 限制
 
-- 无 TLS：和 daemon 一样是明文 HTTP。局域网/校园网直接用；出门走 Tailscale，别裸奔公网。
+- **无 TLS：明文 HTTP = 同网段 RCE**。pi 以当前用户全权限执行模型生成的命令，抓到一次 `Authorization` 头就等于拿到你的 shell；
+  默认只监听 `127.0.0.1`（`PI_HUB_HOST` 未设时），**出门必须走 Tailscale / WireGuard**，别在共享网络（宿舍网/校园网/咖啡厅）里
+  用 `PI_HUB_HOST=0.0.0.0` 裸跑（systemd unit 显式设了 `0.0.0.0`，那是给已配好的 Tailscale 机器用的）。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。
 - 只驱动 pi：没有多 provider adapter；要 claude-code / codex 就在 pi 里配，或换别的后端。
 - 图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径。

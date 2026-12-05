@@ -2,11 +2,12 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, HEARTBEAT_MS, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
+import { AUTH_DISABLED, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, piArgs } from "./pi-args.mjs";
+import { peek as peekSessionLock } from "./session-lock.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 const MAX_UPLOAD = 32 * 1024 * 1024;
@@ -189,6 +190,337 @@ function describeExtensions() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// GET /v1/plugins —— 主机侧 pi 资源的只读清单（契约见 PLAN §3）
+// ---------------------------------------------------------------------------
+
+/** 主机侧 pi 资源根：`PI_HUB_AGENT_DIR` 优先（测试隔离用），否则 `~/.pi/agent`。 */
+const AGENT_DIR = process.env.PI_HUB_AGENT_DIR ?? path.join(HOME, ".pi", "agent");
+/** 每段最多返回多少条；超出时 host.truncated 标出段名。 */
+const PLUGIN_SEGMENT_MAX = 200;
+const EXTENSION_FILE_RE = /\.(?:ts|js|mjs|cjs)$/;
+
+function safeStat(p, { lstat = false } = {}) {
+  try {
+    return lstat ? fs.lstatSync(p) : fs.statSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function safeRealpath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function readJsonFile(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function pathInside(root, real) {
+  return real === root || real.startsWith(root + path.sep);
+}
+
+/** pi 的扩展发现规则（docs/extensions.md）：`*.ts/js` 文件、含 `index.*` 的目录、`pi.extensions` 非空的包。 */
+function isExtensionEntry(abs) {
+  const stat = safeStat(abs);
+  if (!stat) return false;
+  if (stat.isFile()) return EXTENSION_FILE_RE.test(abs);
+  if (!stat.isDirectory()) return false;
+  if (["index.ts", "index.js", "index.mjs"].some((name) => safeStat(path.join(abs, name))?.isFile())) return true;
+  const pkg = readJsonFile(path.join(abs, "package.json"));
+  return Array.isArray(pkg?.pi?.extensions) && pkg.pi.extensions.length > 0;
+}
+
+/**
+ * `agentDir/extensions/` 的一级条目。按 A4-P1-3 的两档判定：
+ * 用户在这里声明的 symlink 允许 realpath 出界（`outsideAgentDir:true` + `realPath`），
+ * 但只解析一跳、不递归、不跟随链中链；出界条目不会被当作路径泄露删掉，否则本机 7 条扩展全消失。
+ */
+function collectHostExtensions(root, errors) {
+  const dir = path.join(AGENT_DIR, "extensions");
+  const out = [];
+  let dirents = [];
+  try {
+    dirents = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const dirent of dirents) {
+    if (dirent.name.startsWith(".")) continue;
+    const abs = path.join(dir, dirent.name);
+    if (!isExtensionEntry(abs)) continue; // 备份文件 / 无 entry 的目录不是扩展
+    const link = safeStat(abs, { lstat: true })?.isSymbolicLink() ?? false;
+    const stat = safeStat(abs);
+    let realPath = null;
+    if (link) {
+      try {
+        const target = path.resolve(dir, fs.readlinkSync(abs));
+        // 链中链：只记录第一跳，不再展开（避免跟随攻击者链条）
+        realPath = target;
+      } catch {
+        realPath = null;
+      }
+    } else {
+      realPath = safeRealpath(abs);
+    }
+    if (realPath === null && stat) errors.push({ path: abs, error: "unresolvable path" });
+    out.push({
+      path: abs,
+      name: dirent.name.replace(EXTENSION_FILE_RE, ""),
+      kind: "local",
+      exists: Boolean(stat),
+      ok: Boolean(stat),
+      mtime: stat ? stat.mtime.toISOString() : null,
+      realPath,
+      outsideAgentDir: realPath !== null && !pathInside(root, realPath),
+    });
+  }
+  return out;
+}
+
+/** settings.json 的 `packages[]`：npm 包解析到 `agentDir/npm/node_modules`，本地路径相对 agentDir。 */
+function resolvePackageDir(source) {
+  if (source.startsWith("npm:")) {
+    const spec = source.slice(4);
+    const at = spec.lastIndexOf("@");
+    const name = at > 0 ? spec.slice(0, at) : spec;
+    return path.join(AGENT_DIR, "npm", "node_modules", ...name.split("/"));
+  }
+  if (/^(?:git|github|https?):/.test(source)) return null; // 远程源没有本地落地路径
+  return path.resolve(AGENT_DIR, source);
+}
+
+/** settingsPackages：严格限定 realpath 落在 agentDir 内，出界的本地包直接剔除（契约 §3 不放宽）。 */
+function collectSettingsPackages(root, errors) {
+  const file = path.join(AGENT_DIR, "settings.json");
+  const settings = readJsonFile(file);
+  const out = [];
+  if (!settings) {
+    if (safeStat(file)) errors.push({ path: file, error: "settings.json is not valid JSON" });
+    return out;
+  }
+  const list = Array.isArray(settings.packages) ? settings.packages : [];
+  for (const raw of list) {
+    const source = typeof raw === "string" ? raw : raw?.source;
+    const scope = typeof raw === "object" && typeof raw?.scope === "string" ? raw.scope : "user";
+    if (typeof source !== "string" || !source) {
+      errors.push({ path: file, error: `invalid packages entry: ${JSON.stringify(raw)}` });
+      continue;
+    }
+    const dir = resolvePackageDir(source);
+    const real = dir ? safeRealpath(dir) : null;
+    if (real && !pathInside(root, real)) continue;
+    out.push({ source, scope, exists: Boolean(real) });
+  }
+  return out;
+}
+
+/** npmPackages：只列 pi 包（`pi` 字段或 `keywords` 含 `pi-package`），出界的 symlink 包剔除。 */
+function collectNpmPackages(root) {
+  const base = path.join(AGENT_DIR, "npm", "node_modules");
+  const out = [];
+  let dirents = [];
+  try {
+    dirents = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  const packageDirs = [];
+  for (const dirent of dirents) {
+    if (dirent.name.startsWith(".")) continue;
+    const abs = path.join(base, dirent.name);
+    if (dirent.name.startsWith("@")) {
+      let scoped = [];
+      try {
+        scoped = fs.readdirSync(abs, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const s of scoped) packageDirs.push(path.join(abs, s.name));
+    } else {
+      packageDirs.push(abs);
+    }
+  }
+  for (const dir of packageDirs) {
+    const real = safeRealpath(dir);
+    if (!real || !pathInside(root, real)) continue;
+    const pkg = readJsonFile(path.join(dir, "package.json"));
+    if (!pkg) continue;
+    const hasPiManifest = Boolean(pkg.pi) || (Array.isArray(pkg.keywords) && pkg.keywords.includes("pi-package"));
+    if (!hasPiManifest) continue;
+    out.push({ name: pkg.name ?? path.basename(dir), version: pkg.version ?? null, hasPiManifest });
+  }
+  return out;
+}
+
+/** localPackages：`agentDir/local-packages/*`（`pi install -l`），同样限定在 agentDir 内。 */
+function collectLocalPackages(root) {
+  const base = path.join(AGENT_DIR, "local-packages");
+  const out = [];
+  let dirents = [];
+  try {
+    dirents = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const dirent of dirents) {
+    if (dirent.name.startsWith(".")) continue;
+    const abs = path.join(base, dirent.name);
+    const real = safeRealpath(abs);
+    if (!real || !pathInside(root, real)) continue;
+    const pkg = readJsonFile(path.join(abs, "package.json"));
+    out.push({ path: abs, name: pkg?.name ?? dirent.name });
+  }
+  return out;
+}
+
+function countFiles(dir, predicate) {
+  let total = 0;
+  const walk = (current, depth) => {
+    if (depth > 8) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const abs = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(abs, depth + 1);
+      else if (entry.isFile() && predicate(abs, entry.name)) total++;
+    }
+  };
+  walk(dir, 0);
+  return total;
+}
+
+function countEntries(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith(".") && e.isFile()).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** `GET /v1/plugins` 正文：主机已安装资源（只读）+ hub 已加载扩展 + 客户端接入点。 */
+function describePlugins() {
+  const root = safeRealpath(AGENT_DIR) ?? path.resolve(AGENT_DIR);
+  const errors = [];
+  const trim = (list) => {
+    if (list.length <= PLUGIN_SEGMENT_MAX) return { list, truncated: false };
+    return { list: list.slice(0, PLUGIN_SEGMENT_MAX), truncated: true };
+  };
+  const settings = trim(collectSettingsPackages(root, errors));
+  const extensions = trim(collectHostExtensions(root, errors));
+  const npm = trim(collectNpmPackages(root));
+  const local = trim(collectLocalPackages(root));
+  const truncated = {};
+  for (const [name, segment] of [
+    ["settingsPackages", settings],
+    ["extensions", extensions],
+    ["npmPackages", npm],
+    ["localPackages", local],
+  ]) {
+    if (segment.truncated) truncated[name] = true;
+  }
+  const mcp = readJsonFile(path.join(AGENT_DIR, "mcp.json"));
+  const describe = describeExtensions();
+  return {
+    host: {
+      agentDir: AGENT_DIR,
+      settingsPackages: settings.list,
+      extensions: extensions.list,
+      npmPackages: npm.list,
+      localPackages: local.list,
+      counts: {
+        skills: countFiles(path.join(AGENT_DIR, "skills"), (_abs, name) => name === "SKILL.md"),
+        prompts: countEntries(path.join(AGENT_DIR, "prompts")),
+        themes: countEntries(path.join(AGENT_DIR, "themes")),
+        mcpServers: Object.keys(mcp?.mcpServers ?? {}).length,
+      },
+      errors,
+      ...(Object.keys(truncated).length ? { truncated } : {}),
+    },
+    hub: { loaded: describe.extensions, extras: describe.extras, source: describe.source },
+    clientIntegrationPoints: [
+      { id: "slash-commands", name: "斜杠命令", source: "/v1/commands", writable: false },
+      { id: "ui-request", name: "扩展 UI 对话框", source: "/v1/sessions/:id/ui/:uiId", writable: false },
+      { id: "extensions", name: "hub 扩展加载", source: "PI_HUB_EXTENSIONS", writable: false },
+    ],
+  };
+}
+
+/** 非 live 会话的状态快照：形状与 live `snapshot()` 一致的最小集，全部来自会话文件/索引。 */
+function fileSessionSnapshot(entry) {
+  return {
+    id: entry.id,
+    cwd: entry.cwd,
+    name: entry.name,
+    model: entry.model,
+    status: "idle",
+    ready: false,
+    isStreaming: false,
+    isCompacting: false,
+    sessionFile: entry.file,
+    pid: null,
+    startedAt: entry.createdAt,
+    lastActivity: entry.updatedAt,
+  };
+}
+
+/** 从会话文件的消息聚合出 `get_session_stats` 的同一字段集；`contextUsage` 需要模型上下文窗口，非 live 时给 null。 */
+function fileSessionStats(entry) {
+  const messages = readHistory(entry.file);
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  let cost = 0;
+  let userMessages = 0;
+  let assistantMessages = 0;
+  let toolCalls = 0;
+  let toolResults = 0;
+  for (const m of messages) {
+    if (m.role === "user") userMessages++;
+    else if (m.role === "assistant") assistantMessages++;
+    else if (m.role === "toolResult") toolResults++;
+    toolCalls += m.toolCalls?.length ?? 0;
+    if (m.role !== "assistant" || !m.usage) continue;
+    const u = m.usage;
+    tokens.input += u.input ?? 0;
+    tokens.output += u.output ?? 0;
+    tokens.cacheRead += u.cacheRead ?? 0;
+    tokens.cacheWrite += u.cacheWrite ?? 0;
+    tokens.total += u.totalTokens ?? (u.input ?? 0) + (u.output ?? 0);
+    cost += u.cost?.total ?? 0;
+  }
+  return {
+    userMessages,
+    assistantMessages,
+    toolCalls,
+    toolResults,
+    totalMessages: messages.length,
+    tokens,
+    cost,
+    contextUsage: null,
+  };
+}
+
+/** `prompt`/`follow-up` 共用的 streamingBehavior 白名单：pi 只认这两个值。 */
+function readStreamingBehavior(body) {
+  if (body.streamingBehavior === undefined) return undefined;
+  if (body.streamingBehavior !== "steer" && body.streamingBehavior !== "followUp") {
+    throw new HttpError(400, 'streamingBehavior must be "steer" or "followUp"', "invalid_streaming_behavior");
+  }
+  return body.streamingBehavior;
+}
+
 /**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
@@ -314,6 +646,11 @@ export function createHubServer() {
         return json(res, 200, describeExtensions());
       }
 
+      // GET /v1/plugins  (主机已安装的 pi 资源只读清单 + hub 已加载扩展 + 客户端接入点)
+      if (method === "GET" && url.pathname === "/v1/plugins") {
+        return json(res, 200, describePlugins());
+      }
+
       // GET /v1/sessions?limit=&before=
       if (method === "GET" && url.pathname === "/v1/sessions") {
         const limitParam = url.searchParams.get("limit");
@@ -366,10 +703,15 @@ export function createHubServer() {
           return json(res, 200, { source: "file", messages: readHistory(entry.file, { limit }) });
         }
 
-        // GET /v1/sessions/:id/stats
+        // GET /v1/sessions/:id/stats  (live 走 RPC；非 live 由会话文件消息聚合，绝不 spawn)
         if (method === "GET" && leaf === "stats") {
-          const session = await requireLive(registry, sessionId);
-          const data = await session.command("get_session_stats");
+          const live = registry.get(sessionId);
+          if (!live) {
+            const entry = findSession(sessionId);
+            if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            return json(res, 200, { stats: fileSessionStats(entry) });
+          }
+          const data = await live.command("get_session_stats");
           return json(res, 200, {
             stats: {
               userMessages: data?.userMessages ?? 0,
@@ -388,14 +730,20 @@ export function createHubServer() {
         if (method === "GET" && leaf === "entries") {
           const since = url.searchParams.get("since") || null;
           const limit = Number(url.searchParams.get("limit") ?? 0);
-          const session = await requireLive(registry, sessionId);
+          const live = registry.get(sessionId);
+          if (!live) {
+            // 非 live 不 spawn：会话文件里的 entries 没有 RPC 树节点，诚实返回空集而不是 500。
+            const entry = findSession(sessionId);
+            if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            return json(res, 200, { entries: [], leafId: null, nextSince: since });
+          }
           // pi 在 since 不匹配任何 entry id 时回 success:false（command() 只在这个分支带 .command）
           const data = since
-            ? await session.command("get_entries", { since }).catch((err) => {
+            ? await live.command("get_entries", { since }).catch((err) => {
                 if (err.command === "get_entries") throw new HttpError(409, err.message, "stale_cursor");
                 throw new HttpError(500, err.message);
               })
-            : await session.command("get_entries");
+            : await live.command("get_entries");
           const entries = Array.isArray(data?.entries) ? data.entries : [];
           const leafId = data?.leafId ?? null;
           return json(res, 200, {
@@ -456,14 +804,31 @@ export function createHubServer() {
           const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
           const text = typeof body.text === "string" ? body.text.trim() : "";
           if (!text && !images.length) throw new HttpError(400, "text or images is required");
+          const streamingBehavior = readStreamingBehavior(body);
           const session = await requireLive(registry, sessionId);
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
-          if (typeof body.streamingBehavior === "string") payload.streamingBehavior = body.streamingBehavior;
+          if (streamingBehavior) payload.streamingBehavior = streamingBehavior;
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
           const data = await session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
             throw new HttpError(409, err.message, "prompt_rejected");
+          });
+          return json(res, 200, { disposition: data?.disposition ?? null });
+        }
+
+        // POST /v1/sessions/:id/follow-up  {text, images?} → 转发 pi `follow_up`（agent 说完再说）
+        if (method === "POST" && leaf === "follow-up") {
+          const body = await readJsonBody(req);
+          readStreamingBehavior(body); // follow_up 本身没有排队语义，但客户端传了非法值一样 400
+          const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text && !images.length) throw new HttpError(400, "text or images is required");
+          const session = await requireLive(registry, sessionId);
+          const payload = { message: text || "请看这些图片。" };
+          if (images.length) payload.images = images;
+          const data = await session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+            throw new HttpError(409, err.message, "follow_up_rejected");
           });
           return json(res, 200, { disposition: data?.disposition ?? null });
         }
@@ -513,10 +878,13 @@ export function createHubServer() {
           return json(res, 200, { name: body.name });
         }
 
-        // GET /v1/sessions/:id/state
+        // GET /v1/sessions/:id/state  (非 live 读会话文件/索引，绝不 spawn)
         if (method === "GET" && leaf === "state") {
-          const session = await requireLive(registry, sessionId);
-          return json(res, 200, { state: session.snapshot() });
+          const live = registry.get(sessionId);
+          if (live) return json(res, 200, { state: live.snapshot(), live: true });
+          const entry = findSession(sessionId);
+          if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+          return json(res, 200, { state: fileSessionSnapshot(entry), live: false });
         }
 
         // GET /v1/sessions/:id/thinking  (当前档位 + 该模型支持的档位)
@@ -596,7 +964,18 @@ export function createHubServer() {
           if (live) live.stop("deleted");
           if (url.searchParams.get("delete") === "1") {
             const entry = findSession(sessionId);
-            if (entry) fs.rmSync(entry.file, { force: true });
+            if (entry) {
+              // 只读判活：其它活进程（桌面 TUI / 别的 hub）正写这个会话时，删文件 = 不可恢复的数据丢失
+              const probe = peekSessionLock(entry.file);
+              if (probe.state === "live") {
+                throw new HttpError(
+                  409,
+                  `session ${sessionId} is open in another live process (${probe.reason})`,
+                  "session_locked",
+                );
+              }
+              fs.rmSync(entry.file, { force: true });
+            }
             return json(res, 200, { deleted: true, file: Boolean(entry) });
           }
           return json(res, 200, { stopped: Boolean(live) });

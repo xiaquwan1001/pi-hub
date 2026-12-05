@@ -13,7 +13,7 @@ export const SESSIONS_DIR =
 
 export const PI_BIN = process.env.PI_HUB_PI_BIN || "pi";
 export const PORT = Number(process.env.PI_HUB_PORT || 6768);
-export const HOST = process.env.PI_HUB_HOST || "0.0.0.0";
+export const HOST = process.env.PI_HUB_HOST || "127.0.0.1";
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
 /** SSE 心跳间隔（注释帧 + data 帧各一条）。 */

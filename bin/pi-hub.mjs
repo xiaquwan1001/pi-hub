@@ -52,9 +52,11 @@ const address = await hub.listen({ port, host });
 const token = hub.token;
 console.log(`pi-hub listening on http://${host}:${address.port}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
-if (token) console.log(`  token: ${token}  (file: ~/.config/pi-hub/token)`);
+if (token) console.log(`  token: ${token.length} chars (file: ~/.config/pi-hub/token) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);
-console.log(`  try: curl -s -H 'authorization: Bearer ${token ?? "x"}' http://127.0.0.1:${address.port}/v1/sessions | head -c 400`);
+console.log(
+  `  try: curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:${address.port}/v1/sessions | head -c 400`,
+);
 
 let closing = false;
 for (const signal of ["SIGINT", "SIGTERM"]) {
