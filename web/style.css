@@ -780,3 +780,69 @@ select:focus {
     max-width: 70%;
   }
 }
+
+/* ---------- 桌面（≥900px）：抽屉常驻左侧固定侧栏 ---------- */
+/*
+ * 移动端抽屉是浮层（hidden 控制 + scrim），桌面上改成布局的一部分：
+ * - 不受 `hidden` 影响（JS 里 closeDrawer() 仍可调用，窄窗口恢复原语义）
+ * - 不画 scrim、不显示开关按钮
+ * - 登录页在前时整块隐藏，避免侧栏压在登录卡上方
+ */
+@media (min-width: 900px) {
+  :root {
+    --sidebar: 300px;
+  }
+
+  .drawer,
+  .drawer[hidden] {
+    display: flex !important;
+    width: var(--sidebar);
+    transform: none;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  #login:not([hidden]) ~ #drawer {
+    display: none !important;
+  }
+
+  .scrim {
+    display: none !important;
+  }
+
+  #btn-drawer,
+  #btn-drawer-close {
+    display: none;
+  }
+
+  .app {
+    left: var(--sidebar);
+  }
+
+  .session-item:hover {
+    background: var(--bg-raise);
+  }
+
+  .topbar {
+    padding-top: calc(10px + var(--safe-top));
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .messages {
+    padding: 20px max(20px, calc((100% - 860px) / 2));
+  }
+
+  .composer {
+    padding-left: max(12px, calc((100% - 860px) / 2));
+    padding-right: max(12px, calc((100% - 860px) / 2));
+  }
+
+  .toast {
+    left: calc(50% + var(--sidebar) / 2);
+  }
+
+  .msg.user .bubble {
+    max-width: 76%;
+  }
+}

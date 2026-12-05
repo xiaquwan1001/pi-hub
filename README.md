@@ -114,6 +114,10 @@ node bin/pi-hub.mjs serve
   `/icons/icon.svg` 与 service worker（`/sw.js`，只缓存静态壳，API/SSE 永远走网络）；装完是独立窗口、无地址栏。
 - **界面**：会话抽屉（搜索 / 按时间分组 / 新建会话 + 工作区 cwd 选择）、聊天页（历史回放、SSE 流式、自研 markdown 轻渲染含代码块转义、
   思考折叠、工具卡片合并、发送/停止、模型与推理强度选择、图片与文档上传）、用量/上下文显示；布局用 `100dvh` + `env(safe-area-inset-*)`，暗色为主。
+- **桌面布局**：`@media (min-width: 900px)` 把会话抽屉变成左侧**常驻侧栏**（300px，无 scrim、无 ☰/✕ 按钮，登录页在前时整块隐藏），
+  正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
+- **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Esc` 关「更多」菜单，窄屏下再关抽屉
+  （宽屏下抽屉是布局的一部分，`Esc` 不关它）。
 - **静态资源**：`GET /`、`/index.html`、`/app.js`、`/style.css`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读，
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带

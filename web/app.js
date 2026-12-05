@@ -4,6 +4,13 @@
 
 const $ = (id) => document.getElementById(id);
 
+/**
+ * 桌面断点：必须与 style.css 里 `.drawer` 常驻侧栏的 `@media (min-width: 900px)` 一致。
+ * 宽屏时抽屉是布局的一部分（CSS 强制显示），所以 Esc 不该把它关掉。
+ */
+const WIDE_QUERY = "(min-width: 900px)";
+const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
+
 const STORE_KEYS = { session: "pihub.session", cwd: "pihub.cwd" };
 const IMAGE_MAX_EDGE = 1568;
 const IMAGE_QUALITY = 0.82;
@@ -1176,6 +1183,25 @@ function wire() {
   $("btn-drawer").addEventListener("click", openDrawer);
   $("btn-drawer-close").addEventListener("click", closeDrawer);
   $("scrim").addEventListener("click", closeDrawer);
+  // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!$("menu").hidden) {
+        $("menu").hidden = true;
+        return;
+      }
+      // 宽屏下抽屉是常驻侧栏，不接受 Esc 关闭
+      if (!isWideScreen() && !$("drawer").hidden) closeDrawer();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openDrawer();
+      const search = $("session-search");
+      search.focus();
+      search.select();
+    }
+  });
   $("session-search").addEventListener("input", (event) => {
     state.search = event.target.value;
     renderDrawer();
