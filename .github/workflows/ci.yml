@@ -16,42 +16,45 @@ permissions:
 
 jobs:
   test:
-    name: node ${{ matrix.node }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: ${{ matrix.os }} / node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        # Windows 是硬要求（服务端要能在 win 上直接跑），所以它不是加分项而是同等的 gate。
+        os: [ubuntu-latest, windows-latest]
         node: ["22", "24"]
+    # windows-latest 自带 Git Bash：命令统一按 POSIX 写，两个平台只差 shell 实现。
+    # 语法检查已改成 node 脚本（npm run check），不依赖 bash glob。
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # 各 action 用 node24 的 major（v7/v6），CC 里那两条 "targets Node.js 20" 的
+      # deprecation 警告就是旧 major 引起的。
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
-      - name: Syntax check (node --check)
-        run: |
-          set -euo pipefail
-          fail=0
-          for f in src/*.mjs test/*.mjs bin/*.mjs; do
-            echo "check $f"
-            node --check "$f" || fail=1
-          done
-          exit $fail
+      - name: Syntax check (node --check, cross-platform)
+        run: npm run check
 
-      # src/session-lock.mjs 是 pi-session-lock 插件的转发层（本仓零依赖，插件按需装在别处）。
-      # 单测会 import 到它，所以这里把插件包装到仓库外并用环境变量指过去。
+      # src/session-lock.mjs 是 pi-session-lock 插件的转发层（本仓零依赖，插件是 optional）。
+      # 装上只是为了覆盖 plugin 分支（session-lock.mjs 的 resolveInstalled 会自己找到它）；
+      # 不设任何环境变量，Windows 上也不用拼 $RUNNER_TEMP 路径。
       - name: Provide pi-session-lock core (test-only, not a runtime dependency)
-        run: |
-          set -euo pipefail
-          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/lock-core" pi-session-lock@0.3.1
-          echo "PI_HUB_SESSION_LOCK_CORE=$RUNNER_TEMP/lock-core/node_modules/pi-session-lock/core.mjs" >> "$GITHUB_ENV"
+        run: npm install --no-save --no-package-lock pi-session-lock@0.3.1
 
       - name: Unit tests (no pi binary required)
         run: |
           set -euo pipefail
           node test/events-passthrough.mjs
           node test/registry-evict.mjs
+          node test/pi-spawn.mjs
+          node test/lock-fallback.mjs
+          node test/listen.mjs
 
   pack:
     name: npm pack + release
@@ -60,8 +63,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -71,7 +74,7 @@ jobs:
           npm pack
           ls -l ./*.tgz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pi-hub-tarball
           path: ./*.tgz

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
+import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { claim, peek, release } from "./session-lock.mjs";
 
 const RING_MAX = 2000;
@@ -61,6 +62,8 @@ export class LiveSession {
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
     this.child = null;
+    /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
+    this.childExited = false;
     this.stdoutBuf = "";
     /** @type {string[]} */
     this.stderrTail = [];
@@ -106,8 +109,11 @@ export class LiveSession {
   async start() {
     this.#precheckLock();
     const args = piArgs({ sessionId: this.id, name: this.name, model: this.model });
-    this.log("spawn", PI_BIN, args.join(" "), "cwd=", this.cwd);
-    this.child = spawn(PI_BIN, args, {
+    // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
+    const spec = piSpawnSpec(PI_BIN, args);
+    this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
+    this.child = spawn(spec.file, spec.args, {
+      ...spec.options,
       cwd: this.cwd,
       // hub 自己就是进程外的锁管理者（#claimLock）：子进程若也加载 host 的 session-lock 扩展，
       // 它会在 session_start 先认领会话锁，hub 再认领就得到 conflict（默认加载全部扩展后实测）。
@@ -117,10 +123,12 @@ export class LiveSession {
     });
 
     this.child.on("error", (err) => {
+      this.childExited = true;
       this.emit({ type: "error", message: `spawn failed: ${err.message}` });
       this.#shutdown("spawn_error");
     });
     this.child.on("exit", (code, signal) => {
+      this.childExited = true;
       this.log("exit", this.id, code, signal);
       this.#shutdown(`exit:${code ?? signal}`);
     });
@@ -411,14 +419,13 @@ export class LiveSession {
     this.closed = true;
     this.state.status = "closed";
     try {
-      this.child?.kill("SIGTERM");
-      setTimeout(() => {
-        try {
-          this.child?.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-      }, 3000).unref();
+      // 子进程已经自己退了就不要再按 pid 发信号（Windows 上 pid 复用会误杀无关进程）。
+      if (!this.childExited && this.child) {
+        killChildTree(this.child);
+        setTimeout(() => {
+          killChildTree(this.child, { force: true });
+        }, 3000).unref();
+      }
     } catch {
       // ignore
     }

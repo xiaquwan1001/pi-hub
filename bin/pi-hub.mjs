@@ -27,10 +27,16 @@ const { listSessions } = await import("../src/sessions-index.mjs");
 const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
 const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
 // 锁来源与 pi 版本：doctor/banner 必须能报出「真的在用哪份实现」，降级不许静默。
-const { corePath: lockCorePath, lockSource } = await import("../src/session-lock.mjs");
+const { capabilities: lockCapabilities, corePath: lockCorePath, lockSource } = await import("../src/session-lock.mjs");
 const { probePiVersion } = await import("../src/pi-version.mjs");
 
-/** 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。 */
+/**
+ * 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。
+ *
+ * `fs.readSync(0, ...)` 只在 POSIX TTY 上可靠：Windows 的控制台句柄不支持同步读
+ * （ENXIO/EINVAL/EOF），旧实现在那里会把「第一次 serve」直接抛崩。读不了就当空输入
+ * （= 取默认值），交互只是便利功能，不该挡住启动。
+ */
 function readPromptSync(prompt) {
   process.stdout.write(prompt);
   const buf = Buffer.alloc(256);
@@ -42,7 +48,11 @@ function readPromptSync(prompt) {
     } catch (err) {
       if (err.code === "EAGAIN") continue;
       if (err.code === "EOF") break;
-      throw err;
+      process.stdout.write(
+        `\n（当前终端不支持同步读入：${err.code ?? err.message}，已取默认值；` +
+          "可用 --host/--port 或 PI_HUB_HOST/PI_HUB_PORT 指定）\n",
+      );
+      return "";
     }
     if (n === 0) break;
     text += buf.toString("utf8", 0, n);
@@ -50,13 +60,24 @@ function readPromptSync(prompt) {
   return text.split("\n")[0];
 }
 
-/** 本机是否有 Tailscale TUN（没有 TUN 时 serve 的 stderr 提一句出门怎么连）。 */
+/**
+ * 本机是否有 Tailscale 出口（没有时 serve 的 stderr 提一句出门怎么连）。
+ *
+ * 以前读 `/sys/class/net`，那是 Linux 专有路径（Windows/macOS 直接 false）。
+ * 改用 `os.networkInterfaces()`：Linux 的 `tailscale0`、Windows 的 `Tailscale` 适配器
+ * 都按名字命中；macOS 是 utunN（名字看不出），再按 Tailscale 固定网段 100.64.0.0/10 判。
+ */
 function hasTailscaleTun() {
-  try {
-    return fs.readdirSync("/sys/class/net").some((name) => name.startsWith("tailscale"));
-  } catch {
-    return false;
+  const interfaces = os.networkInterfaces() ?? {};
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (name.toLowerCase().startsWith("tailscale")) return true;
+    for (const addr of addrs ?? []) {
+      if (addr.family !== "IPv4" || addr.internal) continue;
+      const [a, b] = String(addr.address).split(".").map(Number);
+      if (a === 100 && b >= 64 && b <= 127) return true;
+    }
   }
+  return false;
 }
 
 /** `--ttl` 的会话有效期上下界（与 server.mjs 的 sessionTtlMs 校验一致）。 */
@@ -312,9 +333,12 @@ if (command === "sessions") {
  */
 if (command === "doctor") {
   const pi = await probePiVersion(PI_BIN);
+  console.log(`platform: ${process.platform} ${process.arch} node ${process.version}`);
   console.log(`pi binary: ${PI_BIN}`);
   if (pi.ok) console.log(`pi version: ${pi.version}`);
   console.log(`session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
+  const lockCaps = lockCapabilities();
+  if (lockCaps?.note) console.log(`WARN 会话锁能力降级：${lockCaps.note}`);
   if (lockSource === "fallback") {
     console.log("WARN 没找到 pi-session-lock，已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）");
     console.log("     可选安装：npm i -g pi-session-lock（装上后这里会变成 session lock: plugin）");
@@ -496,7 +520,9 @@ console.log(
 );
 
 let closing = false;
-for (const signal of ["SIGINT", "SIGTERM"]) {
+// SIGBREAK 是 Windows 上 Ctrl+Break / 任务管理器「关闭」的信号；POSIX 没有它，按平台挑。
+const STOP_SIGNALS = process.platform === "win32" ? ["SIGINT", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
+for (const signal of STOP_SIGNALS) {
   process.on(signal, async () => {
     if (closing) return;
     closing = true;

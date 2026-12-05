@@ -10,8 +10,10 @@
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 
-const TIMEOUT_BIN = ["/usr/bin/timeout", "/bin/timeout"].find((p) => {
+/** Windows 上没有 timeout(1)，也起不了 .cmd 之外的东西 —— 直接由本进程的计时器兜底。 */
+const TIMEOUT_BIN = process.platform === "win32" ? null : ["/usr/bin/timeout", "/bin/timeout"].find((p) => {
   try {
     return fs.existsSync(p);
   } catch {
@@ -29,12 +31,13 @@ const DEFAULT_TIMEOUT_MS = 15000;
  */
 export function probePiVersion(piBin, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const seconds = Math.ceil(timeoutMs / 1000);
-  const command = TIMEOUT_BIN ?? piBin;
-  const args = TIMEOUT_BIN ? ["-k", "2", String(seconds), piBin, "--version"] : ["--version"];
+  const spec = piSpawnSpec(piBin, ["--version"]);
+  const command = TIMEOUT_BIN ?? spec.file;
+  const args = TIMEOUT_BIN ? ["-k", "2", String(seconds), piBin, "--version"] : spec.args;
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...(TIMEOUT_BIN ? {} : spec.options) });
     } catch (err) {
       resolve({ ok: false, error: `spawn failed: ${err.message}` });
       return;
@@ -46,11 +49,8 @@ export function probePiVersion(piBin, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // 已经退出
-      }
+      // 超时后整棵树收掉（Windows 上 pi 是 cmd.exe→pi.cmd→node，只杀直接子进程会留孤儿）。
+      killChildTree(child, { force: true });
       resolve(value);
     };
     // 比 timeout(1) 多给 5s：正常情况下是 timeout 先动手并留下 124。

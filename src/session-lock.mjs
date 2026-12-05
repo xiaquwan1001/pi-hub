@@ -92,3 +92,6 @@ export const claim = impl.claim;
 export const release = impl.release;
 export const classify = impl.classify;
 export const readOwner = impl.readOwner;
+/** 判活能力（plugin 若没导出就报 plugin，doctor 只用来提示平台差异）。 */
+export const capabilities =
+  typeof impl.capabilities === "function" ? impl.capabilities : () => ({ platform: process.platform, note: null });

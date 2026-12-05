@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
+import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 
 /**
  * 一次性 pi RPC 调用（用于取模型表等不属于某会话的信息）。
@@ -11,7 +12,10 @@ import { piArgs } from "./pi-args.mjs";
 export function rpcOnce(type, payload = {}, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? 20000;
   return new Promise((resolve, reject) => {
-    const child = spawn(PI_BIN, piArgs({ noSession: true }), {
+    // 同 pi-session：Windows 上 pi 是 pi.cmd，必须经 cmd.exe（见 pi-spawn.mjs）。
+    const spec = piSpawnSpec(PI_BIN, piArgs({ noSession: true }));
+    const child = spawn(spec.file, spec.args, {
+      ...spec.options,
       cwd: opts.cwd ?? process.cwd(),
       env: { ...process.env, PI_HUB: "1" },
       stdio: ["pipe", "pipe", "ignore"],
@@ -22,11 +26,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
+      killChildTree(child, { force: true });
       err ? reject(err) : resolve(value);
     };
     const timer = setTimeout(() => done(new Error(`pi rpc timeout: ${type}`)), timeoutMs);

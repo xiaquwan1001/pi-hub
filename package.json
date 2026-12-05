@@ -45,6 +45,7 @@
     "token": "node bin/pi-hub.mjs token",
     "doctor": "node bin/pi-hub.mjs doctor",
     "smoke": "node test/smoke.mjs",
-    "prepublishOnly": "node --check bin/pi-hub.mjs && for f in src/*.mjs; do node --check \"$f\"; done"
+    "prepublishOnly": "node test/check-syntax.mjs",
+    "check": "node test/check-syntax.mjs"
   }
 }

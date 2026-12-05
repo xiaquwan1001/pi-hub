@@ -322,8 +322,14 @@ function readJsonFile(file) {
   }
 }
 
+/** Windows 的盘符/路径大小写不敏感，比较前统一小写（POSIX 上保持逐字比较，避免把不同目录混为一谈）。 */
+function samePath(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function pathInside(root, real) {
-  return real === root || real.startsWith(root + path.sep);
+  return samePath(real, root) || real.startsWith(root + path.sep);
 }
 
 /** pi 的扩展发现规则（docs/extensions.md）：`*.ts/js` 文件、含 `index.*` 的目录、`pi.extensions` 非空的包。 */
@@ -1235,7 +1241,9 @@ export function createHubServer({ fetchJson } = {}) {
             throw err;
           });
           const exported = path.resolve(data?.path ?? file);
-          if (path.dirname(exported) !== dir) throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
+          // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
+          if (!samePath(path.dirname(exported), dir))
+            throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
           // pi 按默认 umask 落盘（0644），统一收紧到 0600
           fs.chmodSync(exported, 0o600);
           const stat = fs.statSync(exported);

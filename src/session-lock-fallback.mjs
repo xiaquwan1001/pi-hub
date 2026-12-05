@@ -34,6 +34,26 @@ export function enabled() {
   return true;
 }
 
+/**
+ * 本平台的判活能力（doctor 打印；不影响互斥强度）。
+ *
+ * Linux 有 /proc：能拿到 boot_id 与 starttime，可以识别「pid 被复用」和「重启过」。
+ * 其他平台（Windows/macOS）没有等价节点：boot_id 读不到就留空（跳过重启判定），
+ * starttime 留空（跳过 pid 复用判定），只剩 pid 存活这一条 —— 仍能证明「已死」，
+ * 但判错方向永远是 fail-open（宁可判 unknown 也不误判 dead），互斥不受影响。
+ */
+export function capabilities() {
+  const linux = process.platform === "linux";
+  return {
+    platform: process.platform,
+    bootId: linux,
+    startTicks: linux,
+    note: linux
+      ? null
+      : `${process.platform} 没有 /proc：只按 pid 存活判死，pid 复用与重启检测不可用（互斥口径不变）`,
+  };
+}
+
 function readBootId() {
   try {
     return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();

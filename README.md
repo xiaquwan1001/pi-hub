@@ -81,9 +81,12 @@ gh release download <tag> -R xiaquwan1001/pi-hub           # 或从 Release 下�
 
 ## CI
 
-`.github/workflows/ci.yml` 只跑 GitHub 云 runner（`ubuntu-latest`）：Node 22 / 24 矩阵 →
-`node --check` 全量（`src/`、`test/`、`bin/`）→ `node test/events-passthrough.mjs` +
-`node test/registry-evict.mjs`（纯函数单测，不需要 `pi` 二进制）。
+`.github/workflows/ci.yml` 只跑 GitHub 云 runner，矩阵是 **`ubuntu-latest` + `windows-latest` × Node 22 / 24**：
+`npm run check`（`node --check` 全量 `src/`、`test/`、`bin/`，由 Node 自己枚举文件，不依赖 shell glob）→
+`test/events-passthrough.mjs`、`test/registry-evict.mjs`、`test/pi-spawn.mjs`、`test/lock-fallback.mjs`、
+`test/listen.mjs`（都不需要 `pi` 二进制）。
+
+Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上直接跑（见下节）。
 
 **不跑** `test/smoke.mjs` / `test/lock-and-resume.mjs`：它们要真 `pi` 可执行文件与会话目录，
 云 runner 上没有，跑了只会假红。`concurrency` 同 ref 去重、`timeout-minutes: 15`。
@@ -98,6 +101,30 @@ systemctl --user daemon-reload && systemctl --user enable --now pi-hub
 unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用的是 PATH 查找，
 systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报 `spawn pi ENOENT`（建会话/模型列表全挂），
 而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
+
+## Windows
+
+hub 本身是纯 Node（零依赖、无原生模块），Windows 上直接可用，但有三处平台差异必须知道：
+
+```powershell
+npm i -g pi-hub-server
+pi-hub doctor          # 打印 platform: win32 x64 node vX / pi binary / session lock 来源
+pi-hub serve
+```
+
+- **`pi` 是 `pi.cmd`**：npm 在 Windows 上装出来的是批处理 shim，`spawn("pi")` 会直接 `EINVAL`。
+  hub 内部统一经 `src/pi-spawn.mjs`：裸命令名走 `cmd.exe /d /s /c` 并逐参数加引号，
+  显式给成 `PI_HUB_PI_BIN=C:\nodejs\node.exe` 之类的 `.exe` 时仍直连（不经 shell）。
+  命令行里 `%VAR%` 形式的片段仍会被 cmd 展开 —— 会话名/路径里别用 `%…%`。
+- **没有 systemd**：Windows 上要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd serve`，
+  「起始于」填工作目录），或用 `pm2 start pi-hub -- serve`。`systemd/pi-hub.service` 只对 Linux 有意义。
+- **会话锁降级口子**：`pi-session-lock` 插件与仓内降级实现都靠 `/proc` 拿 boot_id 与进程 starttime。
+  Windows/macOS 上没有 `/proc`，这两条判定跳过，只剩「pid 还活着吗」——仍能证明持锁进程已死，
+  但 pid 复用检测不可用（方向永远是 fail-open，互斥口径不变）。`pi-hub doctor` 会打印一行
+  `WARN 会话锁能力降级：…`，不是故障。
+- 其余差异都由代码吸收掉了：`~/.config`、`~/.cache` 这类路径按 `os.homedir()` 拼（Windows 上是
+  `C:\Users\<你>`），`chmod 0600/0700` 在 Windows 上是 no-op，Tailscale 检测按网卡名/100.64.0.0/10 判而不读 `/sys/class/net`，
+  首次 `serve` 的交互提问在 Windows 控制台读不了同步 stdin 时自动取默认值（不再抛崩）。
 
 ## 鉴权：四种入口
 
