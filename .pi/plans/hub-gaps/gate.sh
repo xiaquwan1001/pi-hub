@@ -34,7 +34,7 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs test/events-passthrough.mjs" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs README.md test/smoke.mjs package.json" ;;
+    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs package.json" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;

@@ -300,6 +300,27 @@ try {
     `status=${afterRevoke.status} code=${afterRevoke.data?.error?.code ?? "-"}`,
   );
 
+  // ---------- #9 按 id 前缀吊销（手机端 UI 只显示前 8 位，提示里也是前缀） ----------
+  {
+    const kp2 = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pub2 = kp2.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const pr2 = await httpJson("POST", "/v1/pair/request", {
+      body: { name: "前缀吊销测试", platform: "test", publicKey: pub2 },
+    });
+    const ap2 = await httpJson("POST", "/v1/pair/approve", {
+      body: { code: pr2.data?.code },
+      headers: primaryJson,
+    });
+    const id2 = ap2.data?.deviceId ?? "";
+    const prefix = id2.slice(0, 8);
+    const rev2 = await httpJson("DELETE", `/v1/devices/${prefix}`, { headers: primary });
+    check(
+      "#9 按 id 前 8 位吊销 → 200",
+      rev2.status === 200 && rev2.data?.device?.id === id2 && rev2.data?.device?.revoked === true,
+      `prefix=${prefix} status=${rev2.status} body=${rev2.text.slice(0, 100)}`,
+    );
+  }
+
   // ---------- 存储安全 ----------
   const devicesFile = path.join(CONFIG_DIR, "devices.json");
   const devicesRaw = fs.readFileSync(devicesFile, "utf8");

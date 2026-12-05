@@ -301,8 +301,14 @@ export class PairingStore {
     const needle = String(idOrName ?? "").trim();
     if (!needle) throw new PairingError(400, "invalid_device", "device id or name is required");
     const devices = this.loadDevices();
-    const byId = devices.find((d) => d.id === needle);
+    // id 支持唯一前缀（手机端只显示前 8 位，UI 提示里的就是前缀，别让用户去翻全 id）。
+    const byIdExact = devices.find((d) => d.id === needle);
+    const byIdPrefix = needle.length >= 6 ? devices.filter((d) => d.id.startsWith(needle)) : [];
     const byName = devices.filter((d) => d.name === needle);
+    if (!byIdExact && byIdPrefix.length > 1) {
+      throw new PairingError(409, "ambiguous_device", `${byIdPrefix.length} devices match id prefix ${needle}; use more characters`);
+    }
+    const byId = byIdExact ?? byIdPrefix[0];
     if (!byId && byName.length > 1) {
       throw new PairingError(409, "ambiguous_device", `${byName.length} devices named ${needle}; revoke by id`);
     }

@@ -255,7 +255,7 @@ body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上�
 
 ```bash
 pi-hub devices                        # id / name / platform / 指纹短码 / createdAt / lastSeenAt / 是否吊销
-pi-hub devices --revoke <id|name>     # 立即失效；下一次请求就是 401 device_revoked
+pi-hub devices --revoke <id|name>       # id 支持唯一前缀（≥6 字符，手机端显示前 8 位）     # 立即失效；下一次请求就是 401 device_revoked
 curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/devices
 ```
 
