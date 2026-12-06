@@ -251,5 +251,101 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("隐藏命令面不再列 web-login", !help.includes("devices·web-login"));
 }
 
+// ---------- 20) 草稿按会话隔离（F7）/ 贴底才跟随（F8）/ 执行中也能发（F9） ----------
+// 纯逻辑部分（isPinned / draftKeyOf）的行为面由 test/web-compose.mjs 直接跑；
+// 这里只钉「app.js 真的调了那个纯函数、真的在这些时机做了该做的事」。
+{
+  const compose = read("web/compose.js");
+  const sendBody = app.slice(app.indexOf("async function send()"), app.indexOf("async function stop()"));
+  const openBody = app.slice(app.indexOf("async function openSession("), app.indexOf("async function loadThinking("));
+  const eventBody = app.slice(app.indexOf("function handleEvent("), app.indexOf("function setStreamingUi("));
+  const appendBody = app.slice(app.indexOf("function appendItemEl("), app.indexOf("function patchItem("));
+
+  // ---- F8：贴底判定抽成纯函数 ----
+  check(
+    "贴底阈值/判定在 compose.js（可 node 单测）",
+    /export const PIN_BOTTOM_THRESHOLD = 32;/.test(compose) && /export function isPinned\(metrics\)/.test(compose),
+  );
+  check("app.js 从 compose.js 引入 isPinned/draftKeyOf", /import \{[^}]*isPinned[^}]*\} from "\.\/compose\.js"/.test(app) && /import \{[^}]*draftKeyOf[^}]*\} from "\.\/compose\.js"/.test(app));
+  check("阈值只有一处（app.js 不再留 60/32 的裸算式）", !/clientHeight < 60/.test(app) && !/clientHeight < 32/.test(app) && !/clientHeight < PIN_BOTTOM_THRESHOLD/.test(app));
+  check(
+    "滚动监听用 isPinned 判贴底并切 btn-jump",
+    /const pinned = isPinned\(box\);/.test(app) &&
+      /state\.pinned = pinned;/.test(app) &&
+      app.includes('$("btn-jump").hidden = pinned;'),
+  );
+  check("静态路由放行 /compose.js", (resolveStaticPath("/compose.js") ?? "").endsWith("/web/compose.js"));
+
+  // 事件路径（流式 delta / 工具卡 / 定稿消息）里每一处 scrollToBottom 都必须带贴底判定
+  const eventScrolls = eventBody.match(/^\s*.*scrollToBottom\(\)[^\n]*$/gm) ?? [];
+  check(
+    "流式/工具/定稿事件全部只在贴底时滚（无一无条件跟随）",
+    eventScrolls.length >= 3 && eventScrolls.every((line) => line.includes("if (state.pinned)")),
+    eventScrolls.map((l) => l.trim()).join(" | "),
+  );
+  check("新消息追加只在贴底时跟随", /if \(state\.pinned\) scrollToBottom\(\);/.test(appendBody));
+  check(
+    "整屏重画（开会话/载历史）是显式的强制贴底",
+    /box\.append\(frag\);\n  \/\/[^\n]*\n  \/\/[^\n]*\n  scrollToBottom\(\);/.test(app),
+  );
+  check(
+    "用户发送 = 唯一无条件贴底的时机（pinned=true + 滚底）",
+    /state\.pinned = true;\n    scrollToBottom\(\);/.test(sendBody),
+  );
+
+  // ---- F7：草稿按会话/窗口隔离 ----
+  check(
+    "草稿键抽成 compose.draftKeyOf + 带 pihub.draft. 前缀",
+    /export function draftKeyOf\(sessionId, cwd\)/.test(compose) &&
+      /export const DRAFT_STORAGE_PREFIX = "pihub\.draft\."/.test(compose) &&
+      app.includes("draftStorageKey("),
+  );
+  check("开/切会话时换草稿副本（旧键先落盘）", /switchDraft\(draftKeyOf\(id, null\)\);/.test(openBody) && /if \(previous && previous !== nextKey\) saveDraft\(previous, text\);/.test(app));
+  check(
+    "空窗口先打的字跟着 cwd 搬进 n:<cwd>（不丢、也不串到会话）",
+    /if \(!next && text && previous === draftKeyOf\(null, ""\) && nextKey\.startsWith\("n:"\)\)/.test(app),
+  );
+  check(
+    "新会话窗口（含空 cwd）领取自己的草稿",
+    /switchDraft\(draftKeyOf\(null, \$\("new-cwd"\)\.value\.trim\(\)\)\);/.test(app),
+  );
+  check("首屏载入上次工作区的草稿", /switchDraft\(draftKeyOf\(null, store\(STORE_KEYS\.cwd\) \?\? ""\)\);/.test(app));
+  check("边打边存", /saveDraft\(state\.draftKey, \$\("prompt"\)\.value\);/.test(app));
+  check(
+    "发送成功后清草稿（写字时的键 + 当前键都清）",
+    sendBody.includes('saveDraft(sentDraftKey, "")') && sendBody.includes('saveDraft(state.draftKey, "")'),
+  );
+  check("发送失败把文字写回草稿", /saveDraft\(state\.draftKey, text\);/.test(sendBody));
+  check(
+    "localStorage 不可写（隐私模式）时静默降级",
+    /function saveDraft[\s\S]{0,120}store\(draftStorageKey\(key\), text\)/.test(app) &&
+      /function unstore\(key\) \{\n  try \{\n    localStorage\.removeItem\(key\);\n  \} catch \{/.test(app),
+  );
+  check("分叉回填的文本也进草稿（不丢）", /saveDraft\(state\.draftKey, data\.text\);/.test(app));
+  check("草稿纯逻辑有独立单测", fs.existsSync(path.join(ROOT, "test/web-compose.mjs")));
+
+  // ---- F9：执行中发送键仍在 ----
+  check(
+    "发送键不再 hidden=busy（执行中始终可见）",
+    !/\$\("btn-send"\)\.hidden = busy/.test(app) && app.includes('$("btn-send").hidden = false;'),
+  );
+  check("执行中额外显示停止键（两键并存）", /\$\("btn-stop"\)\.hidden = !busy;/.test(app));
+  check(
+    "执行中发送不清流、不重置 streaming 状态",
+    !/state\.stream\?\.close\(\)|state\.stream\.close\(\)/.test(sendBody) &&
+      !/setStreamingUi\(false\)/.test(sendBody) &&
+      !/state\.streaming = false/.test(sendBody),
+  );
+  check(
+    "执行中发送仍走 /prompt + 排队 toast",
+    /\/v1\/sessions\/\$\{id\}\/prompt/.test(sendBody) && sendBody.includes('data?.disposition === "queued"'),
+  );
+  check("发送后焦点回输入框（F7 焦点回底部）", /input\.focus\(\);/.test(sendBody) && /state\.pinned = true;\n    scrollToBottom\(\);\n    input\.focus\(\);/.test(sendBody));
+  check(
+    "HTML：发送键不带 hidden，停止键默认 hidden",
+    /id="btn-send"[^>]*>发送</.test(html) && !/id="btn-send"[^>]*hidden/.test(html) && /id="btn-stop"[^>]*hidden>停止</.test(html),
+  );
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);
