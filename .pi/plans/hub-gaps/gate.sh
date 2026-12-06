@@ -41,7 +41,7 @@ allow_for() {
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
-    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs" ;;
+    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs test/no-plugin.mjs test/interop-desktop-lock.mjs" ;;
     *) echo "" ;;
   esac
 }
@@ -61,7 +61,11 @@ check_no_deps() {
   if ! node -e 'const p=require("./package.json");const d=p.dependencies||{};process.exit(Object.keys(d).length?1:0)' 2>/dev/null; then
     fail "A2 package.json 出现 dependencies"; return
   fi
-  pass "A2 零第三方依赖"
+  # 会话锁插件必须由用户显式安装：出现在 optionalDependencies 就等于「预设它存在」。
+  if ! node -e 'const p=require("./package.json");const o=p.optionalDependencies||{};process.exit("pi-session-lock" in o?1:0)' 2>/dev/null; then
+    fail "A2 package.json 又把它声明成依赖：optionalDependencies.pi-session-lock（插件是可选增强，不是依赖）"; return
+  fi
+  pass "A2 零第三方依赖（且不预设会话锁插件）"
 }
 
 check_boundary() {
@@ -164,6 +168,7 @@ check_lane_selftest() {
               run_node_test webui    test/workspace-list.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     plugindeps) run_node_test plugindeps test/session-lock-compat.mjs
+                run_node_test plugindeps test/no-plugin.mjs
                 run_node_test plugindeps test/lock-conformance.mjs
                 run_node_test plugindeps test/lock-plugins.mjs ;;
     all)
@@ -184,6 +189,7 @@ check_lane_selftest() {
       run_node_test webui    test/history-pages.mjs
       run_node_test webui    test/workspace-list.mjs
       run_node_test plugindeps test/session-lock-compat.mjs
+      run_node_test plugindeps test/no-plugin.mjs
       run_node_test plugindeps test/lock-conformance.mjs
       run_node_test plugindeps test/lock-plugins.mjs
       ;;
@@ -219,6 +225,12 @@ selftest() {
       && sed -i -e 's/if (typeof api !== "number")/if (false)/' -e 's/if (api !== SUPPORTED_CORE_API)/if (false)/' src/session-lock.mjs )
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane plugindeps >/dev/null 2>&1; rc=$?
   [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 版本闸门失效必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 版本闸门失效仍绿"; bad=1; }
+
+  # 5) 把会话锁插件重新声明成可选依赖 → A2 必红（证明「不预设插件存在」不是恒真）
+  ( cd "$tmp" && git checkout -q -- . \
+      && node -e 'const fs=require("fs");const p=require("./package.json");p.optionalDependencies={"pi-session-lock":"^0.7.1"};fs.writeFileSync("package.json",JSON.stringify(p,null,2))' )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane plugindeps >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 插件重新变成依赖必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 插件重新变成依赖仍绿"; bad=1; }
 
   [ $bad -eq 0 ] && { echo "[gate] SELFTEST: OK"; return 0; }
   echo "[gate] SELFTEST: FAIL"; return 1

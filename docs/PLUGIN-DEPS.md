@@ -4,13 +4,17 @@
 > 插件仓 `~/pi-plugins/**` 只读；本文件的 `core.mjs:行` 以**本机 0.7.1（`15fc6c7`）**为准，
 > 插件升级后行号会漂，符号名与 `CORE_API_VERSION` 才是契约。
 > 机器可执行的断言：`test/session-lock-compat.mjs`（版本闸门）、`test/lock-conformance.mjs`（落盘协议一致性，
-> 插件与内置实现跑同一批夹具逐条比对）、`test/lock-plugins.mjs`（参与面健壮性）。
+> 插件与内置实现跑同一批夹具逐条比对）、`test/no-plugin.mjs`（**无插件矩阵**：隔离副本不带 node_modules
+> 跑 import/claim/conflict/release/serve+/v1/health，再用假 fixture 跑同一批证明插件通道没坏）、
+> `test/lock-plugins.mjs`（参与面健壮性 + 显式指针配错口径）。
 
 ## 0. 一句话结论
 
-hub 只在**一个插件**上有代码级依赖：`pi-session-lock` 的 `core.mjs`（进程外 import，不是扩展）。
-而且只消费它的「抢锁 / 判活 / 释放」；插件 0.6.0 冻结的 `CORE_API_VERSION` 现在由
-`src/session-lock.mjs` 强制校验，不匹配就降级到 `src/session-lock-fallback.mjs` 并打一行原因。
+hub 只在**一个插件**上有代码级**互通面**：`pi-session-lock` 的 `core.mjs`（进程外 import，不是扩展）。
+它**不是依赖**：`package.json` 不声明它，没装时 hub 用自带的 `src/session-lock-fallback.mjs` 完整工作
+（hub 内多端/多会话互斥、`409 session_locked`、锁交还全部照常）；装了才多一项能力 —— **与桌面 pi
+共用同一份锁**。插件 0.6.0 冻结的 `CORE_API_VERSION` 由 `src/session-lock.mjs` 强制校验，
+不匹配就不用插件并打一行原因（`lockSource` 回到 `fallback`）。
 
 **耦合面已经收成两条**（2026-12-06 lane lock-decouple）：①`core.mjs` 的消费面（7 个符号 + API 版本），
 ②**落盘协议** —— 锁目录命名、`owner.json` 字段、`dead` 才能回收。第 ② 条以前是"两份实现靠人眼对齐"，
@@ -26,15 +30,21 @@ hub 只在**一个插件**上有代码级依赖：`pi-session-lock` 的 `core.mj
 定义（fallback 与加载器的同一个真源），`session-lock.mjs` 从那里 import。
 
 **自动发现只认三种安装布局**（`lockProto.lockCoreCandidates`，每条都带理由，`test/lock-conformance.mjs`
-钉死这个集合）：①本包 `node_modules` 的嵌套安装 ②`<prefix>/lib/node_modules` 并列全局安装
-③pi 自己的包目录 `~/.pi/agent/npm/node_modules`。**不再扫作者本机的仓目录布局**（原先的
+钉死这个集合）：①本包依赖解析命中（你自己 `npm i pi-session-lock`）②`<prefix>/lib/node_modules`
+并列全局安装 ③pi 自己的包目录 `~/.pi/agent/npm/node_modules`。**不再扫作者本机的仓目录布局**（原先的
 `~/pi-plugins/pi-session-lock` 与同级 checkout 两条已删）——发布包不该在用户 home 里找别人的源码仓。
 插件只在源码仓里（没装进上述任一位置）时，用 `PI_HUB_SESSION_LOCK_CORE=/path/to/core.mjs` 显式指；
-`pi-hub doctor` 在降级分支会打出这行提示。
+`pi-hub doctor` 与 `serve` banner 在 `fallback` 分支会打出这行提示。
+
+**显式指针 = 用户点名**：`PI_HUB_SESSION_LOCK_CORE` 指到不存在的文件/目录时**不再顺着上面这张表往下猜**，
+而是进 `lockSource: "error"`：`serve`/`doctor` 打一行明确错误并以非 0 退出，锁操作（`claim`/`peek`/
+`release`/…）抛同一条错误；**绝不静默换成内置锁**（那会让用户以为在共享锁，其实没有）。
+import 期仍然不 throw —— `src/session-lock.mjs` 被所有子命令共享，import-time throw 会连带打死
+`pi-hub token` / `-h` / `status`；这条不变量由 `test/no-plugin.mjs` + `test/lock-plugins.mjs` 钉住。
 
 | 插件符号（0.7.1） | hub 侧使用点 | hub 缺失时的行为 | 备注 |
 |---|---|---|---|
-| `CORE_API_VERSION`（`core.mjs:35`） | `src/session-lock.mjs:99-103` 校验 | 缺失/≠1 ⇒ 整体降级 + 一行原因 | 0.6.0 起冻结；「不匹配就自己降级，不要猜算法」 |
+| `CORE_API_VERSION`（`core.mjs:35`） | `src/session-lock.mjs` 校验 | 缺失/≠1 ⇒ 不用插件（内置锁）+ 一行原因 | 0.6.0 起冻结；「不匹配就自己降级，不要猜算法」 |
 | `claim(sessionFile, opts)`（`core.mjs:205`） | `src/pi-session.mjs:112`（写前 / spawn 窗口认领） | fallback `claim`（`src/session-lock-fallback.mjs:143`） | owner 带 `source:"pi-hub"`、`idleYield:true`、写者 pid |
 | `peek(sessionFile, opts)`（`core.mjs:262`） | `src/pi-session.mjs:98`（attach 前冲突检查）、`src/server.mjs:1517`（删会话前判活） | fallback `peek`（`src/session-lock-fallback.mjs:202`） | 只读，不创建锁目录 |
 | `release(dir)`（`core.mjs:278`） | `src/pi-session.mjs:135`（`#releaseLock`）、退出口 `:484` | fallback `release`（`src/session-lock-fallback.mjs:215`） | 只释放自己 claim 的目录 |
@@ -45,14 +55,16 @@ hub 只在**一个插件**上有代码级依赖：`pi-session-lock` 的 `core.mj
 
 **上报口径**（`src/server.mjs` 的 `sessionLockInfo()`，`/v1/health.sessionLockInfo`）：
 
-| 字段 | plugin 分支 | fallback 分支 |
-|---|---|---|
-| `source` | `"plugin"` | `"fallback"` |
-| `corePath` | 实际 import 的 `core.mjs` | `null` |
-| `pluginVersion` | 同目录 `package.json` 的 `version`（本机 `0.7.1`） | `null` |
-| `coreApiVersion` | `1` | `null` |
-| `supportedCoreApi` | `1` | `1` |
-| `reason` | `null` | 一行降级原因 |
+| 字段 | plugin 分支 | fallback 分支（默认） | error 分支（显式指针配错） |
+|---|---|---|---|
+| `source` | `"plugin"` | `"fallback"` | `"error"` |
+| `corePath` | 实际 import 的 `core.mjs` | `null` | `null` |
+| `pluginVersion` | 同目录 `package.json` 的 `version`（本机 `0.7.1`） | `null` | `null` |
+| `coreApiVersion` | `1` | `null` | `null` |
+| `supportedCoreApi` | `1` | `1` | `1` |
+| `reason` | `null` | 一行中性原因（如「没有找到 pi-session-lock 插件（默认用内置锁）」） | 那条配置错误 |
+| `hint` | `null` | 一行「要不要装」的可操作提示 | `null` |
+| `explicitPointerError` | `null` | `null` | 一行配置错误（与 `reason` 同一条） |
 
 `sessionLock`（字符串）保持旧形状不变，网页/安卓/`probeRunningHub` 不用改。
 
@@ -105,17 +117,17 @@ hub 对这批包的**唯一写死假设**：pi 发现扩展的目录布局（`~/
 
 | 插件侧变化（版本） | hub 现状 | 影响 | 处置 |
 |---|---|---|---|
-| `CORE_API_VERSION=1` 冻结（0.6.0） | 旧 `src/session-lock.mjs` 只查 7 个函数存在性 | **会 break 的隐患**：插件升到 2 时 hub 会拿未知算法抢锁 | **已改**：`:99` 先验版本，不匹配降级 + `lockReason` 上报；`test/session-lock-compat.mjs` 有 v0/缺失/缺函数/抛异常 4 个降级断言 |
+| `CORE_API_VERSION=1` 冻结（0.6.0） | 旧 `src/session-lock.mjs` 只查 7 个函数存在性 | **会 break 的隐患**：插件升到 2 时 hub 会拿未知算法抢锁 | **已改**：先验版本，不匹配就不用插件 + `lockReason` 上报；`test/session-lock-compat.mjs` 有 v0/缺失/缺函数/抛异常 4 个断言 |
 | fork + 重放吸收进 `lib/fork.mjs`，`pi-session-fork` 退役（0.7.1） | hub 不 import fork/重放，也不暴露 `/fork-session` | 无 break；hub 的 `/v1/sessions/:id/fork` 走 pi 原生 RPC（`src/server.mjs:1455`） | 登记：hub 的 fork 语义不依赖插件命令 |
 | 只读跟随拆到 `pi-session-follow`（0.7.0） | hub 没有跟随功能，也不 import follow | 无影响；`/v1/plugins` 的 npm 清单可能多出 `pi-session-follow` 条目 | 登记：`collectNpmPackages` 只按 `pi` 字段/`pi-package` 关键词收集（`src/server.mjs:489`/`:519`），不硬编码包名 |
 | 冲突策略改 ask/fork/follow/block（0.6.x） | hub attach 前只 `peek` → 409（`src/pi-session.mjs:98`） | **缓解 E9**：桌面 TUI 不再「被硬拦」，可弹窗选择 fork/follow（`extensions/session-lock.ts:10-16`） | 登记：hub 继续 409，不实现询问 |
 | 让锁协议 `yield-request.json`（0.6.x） | hub 在 `agent_settled` 释放（`:283`），空闲不持锁 | 回合内不让锁（正确）；attach 后首轮前的窗口仍持锁 | **本轮不做**，理由见 D6 |
 | 孤儿锁回收 `pruneLocks`（0.7.0） | hub 靠 `#shutdown` 释放 + fallback 判死 | 无 break；hub 崩溃留下的锁由桌面 `/session-lock-gc` 或下次 `claim` 判死回收 | 登记：不重复实现扫描 |
 | `owner.sessionFile` 改绝对路径（0.7.0） | hub 写 owner 时只透传 `sessionFile`（`src/pi-session.mjs:112`） | 无 break；hub 的 fallback 与插件写同一字段 | 登记：hub 不做路径重写 |
-| 依赖声明从 `^0.3.1` 落后到 `0.7.1` | `package.json:42` | `npm i --omit=optional` 时 0.3.x 没有 `CORE_API_VERSION` ⇒ 现在会被判降级（旧行为是静默使用） | **已改**：`optionalDependencies` 对齐 `^0.7.1` |
+| 依赖声明从 `^0.3.1` 落后到 `0.7.1` | `package.json` | `npm i --omit=optional` 时 0.3.x 没有 `CORE_API_VERSION` ⇒ 会被判「不匹配」而不用插件（旧行为是静默使用） | **已改（2026-12-06 lane lock-optional）**：`optionalDependencies` **整条删除** —— hub 不预设插件存在，装不装由用户决定 |
 
 **时间线**：0.3.x（hub 最初对齐的版本）→ 0.6.0 冻结 `CORE_API_VERSION` → 0.7.0 拆 follow/fork +
-孤儿锁回收 → 0.7.1 吸收 fork 重放。hub 本轮只跟到「读版本 + 降级 + 上报」，不追 fork/follow/yield 功能。
+孤儿锁回收 → 0.7.1 吸收 fork 重放。hub 本轮只跟到「读版本 + 决定用不用 + 上报」，不追 fork/follow/yield 功能。
 
 ### D6：让锁协议（`requestYield`）/ E9「空闲 attach 是否让锁」——本轮**不做**，理由
 
@@ -133,30 +145,32 @@ hub 对这批包的**唯一写死假设**：pi 发现扩展的目录布局（`~/
    `#releaseLock()`；`rekey()` 保持认领（换文件发生在写命令内部）」——**不要在写命令的 response
    回调里释放**，pi 的 response 可能早于 `agent_settled`。
 
-## 6. 降级行为矩阵（`src/session-lock.mjs`）
+## 6. 模式矩阵（`src/session-lock.mjs`）
 
 | 场景 | `lockSource` | 控制台 | `sessionLockInfo` |
 |---|---|---|---|
-| 找到 v1 core + 7 函数齐 | `plugin` | 无 | 版本/路径齐全 |
+| 找到 v1 core + 7 函数齐 | `plugin` | 无 | 版本/路径齐全，`reason`/`hint` 皆 null |
+| 找不到 core.mjs（**默认**） | `fallback` | **无**（不刷屏） | `reason`=「没有找到…」+ `hint`=「要不要装」那一行 |
 | `CORE_API_VERSION` 缺失 | `fallback` | 一行：缺少 CORE_API_VERSION | `reason` 同上，版本字段 null |
 | `CORE_API_VERSION` ≠ 1 | `fallback` | 一行：`CORE_API_VERSION=x` 不兼容 | 同上 |
 | 缺任一 `REQUIRED` 函数 | `fallback` | 一行：缺少 xxx | 同上 |
 | `import` 抛异常 | `fallback` | 一行：加载失败：… | 同上 |
-| 找不到 core.mjs | `fallback` | 一行：没有找到 core.mjs | 同上 |
-| `PI_HUB_SESSION_LOCK_CORE` 指向坏路径 | 继续找下一候选；都没有才 fallback | 同上 | 坏路径不会让 import 崩 |
+| `PI_HUB_SESSION_LOCK_CORE` 指向坏路径 | `error` | `serve`/`doctor` 一行明确错误 + 非 0 退出 | `reason` = `explicitPointerError`，`hint` null；锁操作抛同一条 |
 
-降级只影响「判定实现」，不放宽互斥：fallback 用 `mkdir` 原子性 + owner 判死
-（`src/session-lock-fallback.mjs:10-14`），与插件共用同一锁目录布局。
+`fallback` 是**正常状态**，不是「降级事故」：它只影响「判定实现」，不放宽互斥（`mkdir` 原子性 + owner 判死，
+`src/session-lock-fallback.mjs:10-14`），与插件共用同一锁目录布局 —— 差异只在「能不能与桌面 pi 互相看见」。
 
 ## 7. 复现 / 验证
 
 ```bash
 node test/session-lock-compat.mjs                 # 6 个假 core 场景（含版本闸门阴性对照）
+node test/no-plugin.mjs                           # 无插件矩阵：隔离副本（无 node_modules）+ 假 core 各跑一遍
 node test/lock-conformance.mjs                    # 插件 vs 内置：锁目录/判定表/claim/release/owner.json 逐条比对
 PI_SESSION_LOCK_CONFORMANCE_CORE=~/pi-plugins/pi-session-lock/core.mjs node test/lock-conformance.mjs  # 指定要比对的插件本体
-HOME=$(mktemp -d) node test/lock-conformance.mjs  # 未装插件分支：只校验内置实现 + 常量表（诚实 SKIP 提示）
-node test/lock-plugins.mjs                        # 断链/空目录/权限拒绝下 /v1/plugins、/v1/extensions
-HOME=$(mktemp -d) PI_HUB_SESSION_LOCK_CORE=/nonexistent node bin/pi-hub.mjs doctor   # 降级分支：plugin=null coreApi=null + 一行原因
+HOME=$(mktemp -d) node test/lock-conformance.mjs  # 未装插件：只校验内置实现 + 常量表（插件侧逐条 SKIP 并说明）
+node test/lock-plugins.mjs                        # 断链/空目录/权限拒绝 + 显式指针配错（serve/doctor 非 0、锁操作报错、其它命令不受影响）
+HOME=$(mktemp -d) node bin/pi-hub.mjs doctor                                  # fallback：一行中性原因 + 一行「要不要装」
+HOME=$(mktemp -d) PI_HUB_SESSION_LOCK_CORE=/nonexistent node bin/pi-hub.mjs doctor   # error：一行明确错误 + 退出码 1
 bash .pi/plans/hub-gaps/gate.sh --lane plugindeps
 bash .pi/plans/hub-gaps/gate.sh --lane server
 bash .pi/plans/hub-gaps/gate.sh --all

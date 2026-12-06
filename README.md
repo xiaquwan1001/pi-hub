@@ -87,18 +87,19 @@ pi-hub serve
   hub 只是 pi 的代理：`pi-hub doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
   取不到版本就直接**非 0 退出**（会话目录缺失、没 token 只算 WARN）。
   想用别的二进制：`PI_HUB_PI_BIN=/path/to/pi`。
-- **`pi-session-lock` 是可选安装，缺了自动降级**（不是硬依赖，所以装在 `optionalDependencies`）：
+- **`pi-session-lock` 是可选安装，缺了照常用内置锁**（`package.json` 里不再声明这个依赖）：
 
   ```bash
-  npm i -g pi-session-lock       # 可选：会话单写者判定用插件里的唯一实现
+  npm i -g pi-session-lock       # 可选：装上才与桌面 pi 共用同一份锁（否则只有 hub 自己那套互斥）
   ```
 
-  装了就自动用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`
+  装了就用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`
   以及 `plugin=<版本> coreApi=<CORE_API_VERSION>`，`/v1/health` 里是 `sessionLock: "plugin"` +
   `sessionLockInfo:{pluginVersion,coreApiVersion,...}`。hub 只消费插件冻结的 `CORE_API_VERSION=1`：
-  插件缺失、版本不匹配或缺函数都会**显式降级**到仓内最小实现并打一行原因（`doctor` 的 `version:` 行
-  `plugin=null coreApi=null`）。**互斥口径不变**：还是 mkdir 原子抢锁 + `owner.json` 判死。
-  `doctor` 永远标注实际来源与版本，所以「为什么我没装插件也没坏」「我装了插件到底有没有生效」
+  没装时 `/v1/health` 是 `sessionLock: "fallback"` + 一行中性原因 + 一行「要不要装」的提示；
+  装了但不匹配/缺函数则回到内置锁并打一行原因（`doctor` 的 `version:` 行 `plugin=null coreApi=null`）。
+  **互斥口径两种模式相同**：mkdir 原子抢锁 + `owner.json` 判死。
+  `doctor` 永远标注实际来源与版本，所以「没装插件会不会坏」「装了插件到底有没有生效」
   「插件重构后 hub 还能不能跑」都是一眼可见的。依赖/参与面全表见
   [`docs/PLUGIN-DEPS.md`](docs/PLUGIN-DEPS.md)。
 
@@ -152,10 +153,10 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
   命令行里 `%VAR%` 形式的片段仍会被 cmd 展开 —— 会话名/路径里别用 `%…%`。
 - **没有 systemd**：Windows 上要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd serve`，
   「起始于」填工作目录），或用 `pm2 start pi-hub -- serve`。`systemd/pi-hub.service` 只对 Linux 有意义。
-- **会话锁降级口子**：`pi-session-lock` 插件与仓内降级实现都靠 `/proc` 拿 boot_id 与进程 starttime。
+- **会话锁的平台口子**：`pi-session-lock` 插件与 hub 的内置锁都靠 `/proc` 拿 boot_id 与进程 starttime。
   Windows/macOS 上没有 `/proc`，这两条判定跳过，只剩「pid 还活着吗」——仍能证明持锁进程已死，
   但 pid 复用检测不可用（方向永远是 fail-open，互斥口径不变）。`pi-hub doctor` 会打印一行
-  `WARN 会话锁能力降级：…`，不是故障。
+  `WARN 会话锁能力受限：…`，不是故障。
 - 其余差异都由代码吸收掉了：`~/.config`、`~/.cache` 这类路径按 `os.homedir()` 拼（Windows 上是
   `C:\Users\<你>`），`chmod 0600/0700` 在 Windows 上是 no-op，Tailscale 检测按网卡名/100.64.0.0/10 判而不读 `/sys/class/net`，
   首次 `serve` 的交互提问在 Windows 控制台读不了同步 stdin 时自动取默认值（不再抛崩）。
@@ -577,12 +578,15 @@ body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上�
 - 主令牌（`~/.config/pi-hub/token`）继续有效且**不需要签名** —— 配对出问题时 curl / CI 仍能进，不会把用户锁在外面。
 - 配对码：6 位数字 + 5 min TTL + 单次消费 + 每码失败 5 次锁定 + 每 IP 10 次/分 + 只允许 loopback 生成。
 
-## 单写者语义（与桌面扩展共用一份实现）
+## 单写者语义（内置锁；装插件则与桌面扩展共用同一份）
 
 pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
 
 1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
-2. **跨进程**：锁实现**不是 hub 自己的副本**，而是 import 插件 `~/pi-plugins/pi-session-lock/core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），命名空间 `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
+2. **跨进程**：hub 自带一份最小实现（`src/session-lock-fallback.mjs`）并**总是**用它作为默认；
+   装了 `pi-session-lock` 插件时改成 import 插件 `core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），
+   于是能与桌面 pi / 其它装了插件的进程**互相看见同一把锁**。两种模式落盘命名空间完全相同：
+   `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
    - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
    - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"` 与 `idleYield:true`；
    - **按轮持锁（2026-12-05 起）**：回合结束（`agent_settled` = pi 不会再自动干活）立即 `release()`，
@@ -602,11 +606,30 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
 - 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
 
-### 依赖
+### 依赖：**没有**必需插件；会话锁插件是可选互通增强
 
-`src/session-lock.mjs` 是转发层，按以下顺序找 core：
-`PI_HUB_SESSION_LOCK_CORE` → `~/pi-plugins/pi-session-lock/core.mjs` → `~/.pi/agent/npm/node_modules/pi-session-lock/core.mjs`。
-找不到就直接抛错（宁可起不来，也不要无锁写会话文件）。
+`src/session-lock.mjs` 是转发层，两种模式都是正常状态：
+
+| 模式 | 什么时候 | 意思 |
+|---|---|---|
+| `fallback`（默认） | 没装 `pi-session-lock` | 用 hub 自带的内置锁：**hub 内多端/多会话互斥照常**，`409 session_locked` 照常；只是不与桌面 pi 共用同一份锁 |
+| `plugin` | 装了插件（或用 `PI_HUB_SESSION_LOCK_CORE` 显式指） | 与桌面 pi / 其它装了插件的进程共用同一份锁，双向判活 |
+
+想互通就自己装（hub 不会顺手拉它：`package.json` 里没有这个依赖）：
+
+```bash
+npm i -g pi-session-lock                                        # 自动发现（本包 node_modules / 全局并列 / pi 的包目录）
+PI_HUB_SESSION_LOCK_CORE=/abs/path/core.mjs pi-hub serve        # 源码仓装法：显式指到 core.mjs
+```
+
+口径都在明面上：`pi-hub doctor` 与 `serve` banner 会打实际来源（`session lock: plugin|fallback`）；
+`/v1/health` 里是 `sessionLock` + `sessionLockInfo:{source,corePath,pluginVersion,coreApiVersion,reason,hint,explicitPointerError}`。
+`fallback` 会附一行中性原因 + 一行「要不要装」的提示，**不是失败/降级异常**。
+装坏了（`CORE_API_VERSION` 不匹配、缺函数、import 抛错）也只会回到内置锁并打一行原因。
+
+唯一会报错的是**显式配置错误**：`PI_HUB_SESSION_LOCK_CORE` 指到不存在的文件/目录时，`serve`/`doctor`
+打一行明确错误并以非 0 退出、锁操作直接失败（**绝不静默换成内置锁** —— 那会让你以为在共享锁，其实没有）。
+依赖/参与面全表见 [`docs/PLUGIN-DEPS.md`](docs/PLUGIN-DEPS.md)，无插件矩阵见 `test/no-plugin.mjs`。
 
 ## 限制
 

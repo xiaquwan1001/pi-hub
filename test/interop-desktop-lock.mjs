@@ -1,9 +1,33 @@
 #!/usr/bin/env node
 // 互操作：hub 占住会话时，**加载了 session-lock 扩展的 pi**（= 桌面 TUI 那条路）
 // 必须把输入拦下来（prompt 回 disposition="handled"），证明两边共用同一个锁命名空间。
+//
+// 前提是两面都在：hub 用插件通道（与桌面同一份锁）+ 桌面侧装了 session-lock 扩展。
+// 缺任一面时这条互操作没有可比的一面 ⇒ **诚实 SKIP**（打印原因，exit 0），不是失败：
+// 「没装插件」是默认状态，不是环境坏了。
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createHubServer } from "../src/server.mjs";
 import { PI_BIN } from "../src/config.mjs";
+import { lockSource } from "../src/session-lock.mjs";
+
+const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+const DESKTOP_EXT = path.join(AGENT_DIR, "extensions", "session-lock.ts");
+
+if (lockSource !== "plugin") {
+  console.log(
+    `SKIP: hub 没有用 pi-session-lock 插件（session lock: ${lockSource}）——` +
+      "装上（npm i -g pi-session-lock）或用 PI_HUB_SESSION_LOCK_CORE=<core.mjs> 显式指再跑这条；" +
+      "内置锁的互斥面由 test/lock-conformance.mjs 与 test/no-plugin.mjs 覆盖。",
+  );
+  process.exit(0);
+}
+if (!fs.existsSync(DESKTOP_EXT)) {
+  console.log(`SKIP: 桌面 pi 没装 session-lock 扩展（${DESKTOP_EXT} 不存在），无法构造「桌面也来抢同一把锁」的一面。`);
+  process.exit(0);
+}
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

@@ -38,9 +38,6 @@
   "bin": {
     "pi-hub": "./bin/pi-hub.mjs"
   },
-  "optionalDependencies": {
-    "pi-session-lock": "^0.7.1"
-  },
   "scripts": {
     "start": "node bin/pi-hub.mjs serve",
     "token": "node bin/pi-hub.mjs token",

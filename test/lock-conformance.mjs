@@ -156,6 +156,8 @@ test("内置实现导出了消费面全集（缺一个就是 fallback 自己半�
   }
 });
 
+// 插件侧的比对：没装插件时**诚实 SKIP**（打印原因，不假装比过两边），不是失败。
+const NO_PLUGIN_WHY = "没找到 pi-session-lock 的 core.mjs（未安装插件 / 没设 PI_SESSION_LOCK_CONFORMANCE_CORE）";
 if (PLUGIN) {
   test("插件 CORE_API_VERSION 与协议一致", () => {
     assert.equal(PLUGIN.CORE_API_VERSION, PROTOCOL.SUPPORTED_CORE_API);
@@ -169,6 +171,10 @@ if (PLUGIN) {
     assert.equal(PLUGIN.identity().instanceId, FALLBACK.identity().instanceId);
     assert.equal(PLUGIN.identity().instanceId, globalThis[PROTOCOL.IDENTITY_KEY]?.instanceId);
   });
+} else {
+  skipTest("插件 CORE_API_VERSION 与协议一致", NO_PLUGIN_WHY);
+  skipTest("插件导出消费面全集", NO_PLUGIN_WHY);
+  skipTest("同进程加载两实现 ⇒ 共用同一个身份", NO_PLUGIN_WHY);
 }
 
 test("自动发现候选：固定形状、每条都写理由、不扫作者本机的仓目录布局", () => {
@@ -326,6 +332,8 @@ test("两实现写下的 owner.json 必备字段与 sessionFile 口径一致", (
   }
   if (shapes.length === 2) {
     assert.deepEqual(shapes[0][1], shapes[1][1], "两实现写下的字段集不同（读方需要按并集容忍）");
+  } else {
+    skipTest("两实现写下的字段集逐字相同", NO_PLUGIN_WHY);
   }
   assert.equal(FALLBACK.identity().instanceId, me.instanceId, "身份在原地被换掉了");
 });

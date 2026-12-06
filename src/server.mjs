@@ -13,6 +13,8 @@ import {
   coreApiVersion as sessionLockCoreApiVersion,
   lockSource as sessionLockSource,
   lockReason as sessionLockReason,
+  lockHint as sessionLockHint,
+  explicitPointerError as sessionLockExplicitPointerError,
   pluginVersion as sessionLockPluginVersion,
   supportedCoreApi as sessionLockSupportedCoreApi,
 } from "./session-lock.mjs";
@@ -280,7 +282,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // 会话锁来源 / 版本面
 // ---------------------------------------------------------------------------
 
-/** `/v1/health.sessionLockInfo` 与 createHubServer().sessionLock 的同一份口径。 */
+/**
+ * `/v1/health.sessionLockInfo` 与 createHubServer().sessionLock 的同一份口径。
+ *
+ * `source:"fallback"` 是**默认状态**（内置锁），不是故障：`hint` 给出「要不要装插件」的那一行，
+ * `explicitPointerError` 只在用户把 `PI_HUB_SESSION_LOCK_CORE` 指坏时非 null（那时 serve 不会起来）。
+ */
 function sessionLockInfo() {
   return {
     source: sessionLockSource,
@@ -289,6 +296,8 @@ function sessionLockInfo() {
     coreApiVersion: sessionLockCoreApiVersion,
     supportedCoreApi: sessionLockSupportedCoreApi,
     reason: sessionLockReason,
+    hint: sessionLockHint,
+    explicitPointerError: sessionLockExplicitPointerError,
   };
 }
 
@@ -1193,9 +1202,9 @@ export function createHubServer({ fetchJson } = {}) {
           idleMs: IDLE_MS,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
-          // 锁的实际来源：plugin = pi-session-lock，fallback = 仓内最小实现（与 doctor/banner 同口径）。
+          // 锁的来源：plugin = 与桌面 pi 共用一份锁（装了插件），fallback = hub 内置锁（默认状态）。
           sessionLock: sessionLockSource,
-          // 版本面：插件版本 + 冻结的 core API 版本；降级时为 null（不报错），reason 是降级的一行原因。
+          // 版本面：没用插件时版本字段为 null（不报错），reason 是一行中性原因，hint 是「要不要装」的提示。
           sessionLockInfo: sessionLockInfo(),
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
