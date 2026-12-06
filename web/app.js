@@ -3,6 +3,7 @@
 "use strict";
 
 import { renderMarkdown } from "./markdown.js";
+import { draftKeyOf, draftStorageKey, isPinned } from "./compose.js";
 import {
   formatDuration,
   formatTokens,
@@ -71,6 +72,8 @@ const state = {
   usage: null,
   search: "",
   pinned: true,
+  /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
+  draftKey: "",
   /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
   sidebarCollapsed: false,
   /** 抽屉里已折叠的工作区 cwd 列表（跨刷新保持）。 */
@@ -91,6 +94,50 @@ function store(key, value) {
     // 隐私模式下 localStorage 可能不可写：会话记忆丢失不算错误
   }
   return null;
+}
+
+function unstore(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // 同上：删不掉就当没存过
+  }
+}
+
+// ---------- 输入框草稿（F7：按会话/窗口隔离） ----------
+// 键由 compose.draftKeyOf 决定：会话=会话 id，还没建会话的新窗口=`n:<cwd>`。
+// 隐私模式（localStorage 抛异常）下 store/unstore 静默失败 ⇒ 退化成「刷新即丢」，不是错误。
+
+function saveDraft(key, text) {
+  if (!key) return;
+  if (text) store(draftStorageKey(key), text);
+  else unstore(draftStorageKey(key));
+}
+
+function loadDraft(key) {
+  return (key && store(draftStorageKey(key))) || "";
+}
+
+/**
+ * 换草稿副本：先把当前键的输入落盘，再从 localStorage 载入新键。
+ * 切会话 / 开新会话窗口都走这里，所以旧会话的字不会串到新会话里。
+ */
+function switchDraft(nextKey) {
+  const input = $("prompt");
+  const previous = state.draftKey;
+  const text = input.value;
+  if (previous && previous !== nextKey) saveDraft(previous, text);
+  state.draftKey = nextKey;
+  let next = loadDraft(nextKey);
+  // 同一份新会话缓冲的“搬家”：还没选工作区（`n:`）时先打的字，选好 cwd 后要跟着进 `n:<cwd>`，
+  // 否则用户「先打字、再点仓库组的 ＋」时会整段字看着没了。会话 ↔ 窗口之间从不搬。
+  if (!next && text && previous === draftKeyOf(null, "") && nextKey.startsWith("n:")) {
+    next = text;
+    saveDraft(nextKey, text);
+  }
+  if (input.value !== next) input.value = next;
+  hideSlash();
+  autosize();
 }
 
 class ApiError extends Error {
@@ -439,6 +486,7 @@ function appendItemEl(item) {
   const el = buildItemEl(item);
   box.append(el);
   patchItem(item);
+  // 新消息只在贴底时跟随（F8）；用户上滑后在读上文，位置必须原地不动
   if (state.pinned) scrollToBottom();
 }
 
@@ -501,12 +549,15 @@ function renderMessages() {
     patchItem(item);
   }
   box.append(frag);
+  // 整屏重画只在开会话/载入历史时发生（F8 的「用户主动进入」），这里强制贴底；
+  // 流式追加绝不能走这条路（否则上滑阅读会被冲刷）
   scrollToBottom();
 }
 
 function scrollToBottom() {
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
+  // 程序化滚底后 scroll 事件会异步回来复核一次，这里先把状态置上，避免在回包前被当成“已上滑”
   state.pinned = true;
   $("btn-jump").hidden = true;
 }
@@ -935,6 +986,7 @@ function handleEvent(ev) {
       if (ev.thinking !== undefined) item.thinking = ev.thinking;
       item.streaming = false;
       patchItem(item);
+      if (state.pinned) scrollToBottom();
       break;
     }
     case "turn_end": {
@@ -1003,9 +1055,14 @@ function handleEvent(ev) {
   }
 }
 
+/**
+ * 执行态 UI（F9）：发送键**始终**可见可点（agent 跑着也能发 = 服务端排队 follow-up），
+ * 额外多出停止键。两键并存，不是以前那样 `hidden = busy` 互斥替换。
+ * 一律只改 `hidden`，不碰 `state.stream`/正在流的消息。
+ */
 function setStreamingUi(busy) {
   state.streaming = busy;
-  $("btn-send").hidden = busy;
+  $("btn-send").hidden = false;
   $("btn-stop").hidden = !busy;
 }
 
@@ -1177,6 +1234,9 @@ async function send() {
   const input = $("prompt");
   const text = input.value.trim();
   if (!text && !state.images.length && !state.docs.length) return;
+  // 发送成功后要清的草稿键：ensureSession 新建会话时 state.draftKey 会换成新会话 id，
+  // 所以这里先把「写字时那个键」记下来，两边都清。
+  const sentDraftKey = state.draftKey;
   let finalText = text;
   for (const doc of state.docs) {
     finalText += `${finalText ? "\n\n" : ""}[附件] ${doc.path}`;
@@ -1185,19 +1245,26 @@ async function send() {
   try {
     const id = await ensureSession();
     input.value = "";
+    saveDraft(sentDraftKey, "");
+    saveDraft(state.draftKey, "");
     hideSlash();
     autosize();
     state.images = [];
     state.docs = [];
     renderAttachments();
+    // 用户自己发言 = 唯一无条件跟随的时机（F8）：强制贴底并滚到底，焦点回输入框（F7）
     state.pinned = true;
+    scrollToBottom();
+    input.focus();
     const body = { text: finalText };
     if (images.length) body.images = images;
     const data = await api(`/v1/sessions/${id}/prompt`, { method: "POST", body });
+    // 执行中发送（F9）：服务端自行排队 follow-up，UI 只提示一句，不改 streaming 也不清流
     if (data?.disposition === "queued") toast("已排队（正在生成）");
     setStreamingUi(true);
   } catch (err) {
     input.value = text;
+    saveDraft(state.draftKey, text);
     toast(`发送失败：${err.message}`);
   }
 }
@@ -1265,6 +1332,8 @@ function selectSessionModel(select, model) {
 
 async function openSession(id) {
   state.sessionId = id;
+  // 草稿换成这条会话的副本（F7）：先把上一个键的输入落盘，再载入这里（新建的会话是空草稿）
+  switchDraft(draftKeyOf(id, null));
   state.items = [];
   state.streaming = false;
   state.stats = null;
@@ -1485,6 +1554,7 @@ async function forkSession({ item = null, clone = false } = {}) {
     // 非 clone 时服务端回传被分叉的那条 user 文本：回填输入框方便改完重问
     if (!clone && data.text) {
       $("prompt").value = data.text;
+      saveDraft(state.draftKey, data.text);
       autosize();
       $("prompt").focus();
     }
@@ -1653,6 +1723,8 @@ function openNewSession(cwd) {
   } else showDrawer();
   loadSessions().catch(() => {});
   setNewSessionOpen(true, cwd);
+  // 新会话窗口有自己的草稿副本（F7）：按表单里实际生效的 cwd 取键（`n:<cwd>`，空 cwd 也有一份）
+  switchDraft(draftKeyOf(null, $("new-cwd").value.trim()));
 }
 
 function showLogin(message) {
@@ -1862,6 +1934,8 @@ function wire() {
   $("prompt").addEventListener("input", () => {
     autosize();
     updateSlash();
+    // 边打边存：切会话/刷新都不丢（F7）；隐私模式下 saveDraft 静默失败
+    saveDraft(state.draftKey, $("prompt").value);
   });
   $("prompt").addEventListener("blur", hideSlash);
   $("prompt").addEventListener("keydown", (event) => {
@@ -1920,9 +1994,11 @@ function wire() {
   });
   $("messages").addEventListener("scroll", () => {
     const box = $("messages");
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-    state.pinned = atBottom;
-    $("btn-jump").hidden = atBottom;
+    // 贴底判定走 compose.isPinned（阈值 32，可 node 单测）：差半屏不再算贴底，
+    // 用户从上方滚回阈值内则自然恢复跟随。
+    const pinned = isPinned(box);
+    state.pinned = pinned;
+    $("btn-jump").hidden = pinned;
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
   $("messages").addEventListener("click", async (event) => {
@@ -2004,6 +2080,8 @@ async function boot() {
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
   wire();
   autosize();
+  // 首屏草稿（F7）：还没开会话时用「上次工作区」的新会话键；记住的会话在 openSession 里换副本
+  switchDraft(draftKeyOf(null, store(STORE_KEYS.cwd) ?? ""));
   // 首帧定屏：两屏在 HTML 里都带 hidden，若等 /v1/web/session 往返结束才显示，
   // 首次访问会先看到一片纯背景色（这就是「第一次进来闪一下」）。
   // 这里同步按上次登录态先画一屏骨架，拿到真实结果再纠正。
