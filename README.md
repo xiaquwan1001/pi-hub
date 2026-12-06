@@ -9,35 +9,58 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 ## 快速开始
 
 ```bash
-cd ~/pi-hub-suite/pi-hub
-node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
-node bin/pi-hub.mjs -h              # 全部命令 + 三个常见场景（本机自用 / 局域网手机连 / 外网安全接入）
-node bin/pi-hub.mjs tutorial        # 打开网页教程：监听地址、端口、六种接法怎么配
-node bin/pi-hub.mjs serve           # 默认 127.0.0.1:6768；首次在 TTY 里启动会问监听地址/端口并写 listen.json
-node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
-node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
-node test/lock-per-turn.mjs         # 按轮持锁：settled 让锁 / 写前重抢 / 只读不抢锁 / 409
+pi-hub -v                           # 版本号（单行；不读端口、不碰配置）
+pi-hub -h                           # 全部命令 + 三个常见场景（本机自用 / 局域网手机连 / 外网安全接入）
+pi-hub status                       # 现在在跑吗：地址、systemd 状态、版本、live 会话（只读，94 ms 量级）
+pi-hub start                        # 起 hub：有 systemd 单元交给 systemd，否则后台 detach 一个
+pi-hub restart                      # 停 → 起 → 等到 /v1/health 应答，每步耗时都打出来
+pi-hub stop                         # 停，并确认端口不再应答才返回
+pi-hub web                          # 本机最快路径：起（若没在跑）+ 一次性登录码 + 开浏览器
+pi-hub auth                         # 给手机 App 的 6 位配对码（+ 手机该填的地址）；--token 打主令牌
 ```
 
-`pi-hub server` / `pi-hub start` 也认（`serve` 的口语别名）；`listen.json` 只在监听**成功之后**才落盘，
+命令面就这 6 条（`status/start/restart/stop/web/auth`）+ `-v/-h`；**不加参数 = `status`**（不会再一上来就抢端口起服务）。
+其余命令（`serve/token/doctor/listen/pair-code/devices/sessions/tutorial/web-login/web-sessions/totp/pair`）
+仍然可用但已收进隐藏命令面：`pi-hub --help <command>` 看单条说明。
+
+`start/restart/stop` 都**以实测为准**：`start` 等到 `/v1/health` 应答才返回，`restart` 逐步打印
+`stop / start / health` 的耗时，`stop` 确认端口不再应答才返回；本来没跑也算成功（幂等）。
+
+> 2026-12-06 实测修复：以前只能手敲 `systemctl --user restart pi-hub`，旧进程的 SSE 长连接不断，
+> `server.close()` 要等满 30 s（`journalctl` 里是 `Consuming …` 一路拖到 TimeoutStopSec 前），
+> 现在 `close()` 会主动 `closeAllConnections()`，SIGTERM 后再挂 3 s 硬闸 —— **restart 从 31 s 降到 0.26 s**。
+
+`pi-hub serve` 仍是前台启动入口（systemd 单元的 `ExecStart` 就是它）；`listen.json` 只在监听**成功之后**才落盘，
 启动失败不会留下一个下次还会撞车的端口配置。端口被占时不会甩 Node 栈，而是报一句人话：
 认出占用者是不是另一个 pi-hub（直接用它就行）、不是就给出查进程命令和换端口办法。
 
 首次启动会生成 `~/.config/pi-hub/token`（0600），并在 banner 打印一次性 **6 位配对码**（5 分钟有效）与访问地址。
 所有请求带 `authorization: Bearer <token>`。
 
-监听地址/端口的优先级：`serve --host/--port` > `PI_HUB_HOST/PI_HUB_PORT` > `~/.config/pi-hub/listen.json`（0600）
-> 首次交互询问（仅 TTY 且文件不存在）> 默认 `127.0.0.1:6768`。查看/修改：
+监听地址/端口的优先级：`--host/--port` > `PI_HUB_HOST/PI_HUB_PORT` > `~/.config/pi-hub/listen.json`（0600）
+> 首次交互询问（仅 TTY 且文件不存在）> 默认 `127.0.0.1:6768`。查看/修改走隐藏命令：
 
 ```bash
 pi-hub listen                                  # 打印生效值 + 来源（flag/env/file/default）
-pi-hub listen --host 0.0.0.0 --port 6768       # 写入 listen.json（下次 serve 生效）
+pi-hub listen --host 0.0.0.0 --port 6768       # 写入 listen.json（下次 start/serve 生效）
 pi-hub listen --reset                          # 删除 listen.json
 ```
 
 ```bash
-TOKEN=$(node bin/pi-hub.mjs token)
+TOKEN=$(pi-hub auth --token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
+```
+
+`start` 用 detached 模式时会写 `~/.config/pi-hub/hub.json`（pid/port/host/startedAt）并把日志追加到
+`~/.config/pi-hub/hub.log`；`stop` 优先按它精确定位进程（SIGTERM，5 s 不退再 SIGKILL）。
+
+自测与冒烟测试（源码仓内）：
+
+```bash
+node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
+node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
+node test/cli-serve.mjs             # CLI：-v/-h/status/start/restart/stop/auth + 端口占用人话
+node test/lock-per-turn.mjs         # 按轮持锁：settled 让锁 / 写前重抢 / 只读不抢锁 / 409
 ```
 
 ## 安装 / 从源码构建
@@ -106,6 +129,7 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 ```bash
 install -m 644 systemd/pi-hub.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now pi-hub
+pi-hub status        # 之后日常就用 status / start / restart / stop，它们会自动走这个单元
 ```
 
 unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用的是 PATH 查找，
@@ -119,7 +143,7 @@ hub 本身是纯 Node（零依赖、无原生模块），Windows 上直接可用
 ```powershell
 npm i -g pi-hub-server
 pi-hub doctor          # 打印 platform: win32 x64 node vX / pi binary / session lock 来源
-pi-hub serve
+pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid 记 hub.json）
 ```
 
 - **`pi` 是 `pi.cmd`**：npm 在 Windows 上装出来的是批处理 shim，`spawn("pi")` 会直接 `EINVAL`。
@@ -140,8 +164,8 @@ pi-hub serve
 
 | 入口 | 谁用 | 怎么开 | 要点 |
 |---|---|---|---|
-| **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用 |
-| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `serve` banner 的配对码 / `pi-hub pair-code` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
+| **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub auth --token`（隐藏命令 `token` 同效） | 兜底根凭据，永远可用 |
+| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `pi-hub auth`（隐藏命令 `pair-code` 同效） | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
 | **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
 | **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
 | **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web-login` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |

@@ -141,9 +141,28 @@ try {
     const res = await runCli(["-h"]);
     check("-h 退出码 0", res.code === 0, String(res.code));
     check("-h 打印通用帮助（含三种场景）", /先看这里：三种常见场景/.test(res.out) && /本机自用/.test(res.out) && /外网安全接入/.test(res.out));
-    check("-h 列全关键命令", ["serve", "web", "tutorial", "listen", "pair-code", "web-login", "web-sessions", "totp"].every((c) => new RegExp(`^  ${c} `, "m").test(res.out)));
-    check("-h 说明监听地址/端口优先级", /serve --host\/--port > PI_HUB_HOST\/PI_HUB_PORT/.test(res.out));
+    check(
+      "-h 列全 6 个对外命令",
+      ["status", "start", "restart", "stop", "web", "auth"].every((c) => new RegExp(`^  ${c} `, "m").test(res.out)),
+      res.out.split("\n").filter((l) => /^  \w/.test(l)).map((l) => l.trim().split(/\s/)[0]).join(","),
+    );
+    check("-h 不再把 serve 当主命令列", !/^  serve /m.test(res.out));
+    check("-h 说明监听地址/端口优先级", /--host\/--port > PI_HUB_HOST\/PI_HUB_PORT/.test(res.out));
     check("-h 不启动 hub", !/pi-hub listening on/.test(res.out) && res.code !== null);
+  }
+  // ---------- 4b2. `-v` / `--version`：只打印版本，跟端口/配置无关 ----------
+  {
+    const holder = await occupy();
+    const busy = { env: { PI_HUB_PORT: String(holder.port) } };
+    for (const flag of ["-v", "--version"]) {
+      const res = await runCli([flag], busy);
+      const lines = res.out.trim().split("\n");
+      check(`${flag} 只打一行 pi-hub <version>`, res.code === 0 && lines.length === 1 && /^pi-hub \d+\.\d+\.\d+/.test(lines[0]), `${res.code} ${res.out.trim()}${res.err.trim()}`);
+      check(`${flag} 不因端口被占而报错`, !/已被占用|listening on/.test(res.out + res.err));
+    }
+    const help = await runCli(["-h"], busy);
+    check("-h 在端口被占时也照常打印（不撞端口）", help.code === 0 && /用法/.test(help.out) && !/已被占用/.test(help.out + help.err));
+    await holder.close();
   }
   {
     const res = await runCli(["--help", "serve"]);
@@ -162,6 +181,35 @@ try {
     const res = await runCli(["tutorial", "--print"], { env: { PI_HUB_PORT: "6768" } });
     check("tutorial --print 只打印不打开浏览器", res.code === 0 && /tutorial\.html/.test(res.out));
     check("tutorial --print 给出 hub 上同一页地址", /127\.0\.0\.1:6768\/tutorial\.html/.test(res.out));
+  }
+
+  // ---------- 4c. status / start / restart / stop / auth（无 systemd 的 detach 模式） ----------
+  {
+    const port = await freePort();
+    const env = { PI_HUB_NO_SYSTEMD: "1" };
+    const args = ["--port", String(port), "--host", "127.0.0.1"];
+    const stopped = await runCli(["status", ...args], { env });
+    check("status 未运行 → 退出码 1 且说「未运行」", stopped.code === 1 && /未运行/.test(stopped.out), `${stopped.code} ${stopped.out.trim().split("\n")[1] ?? ""}`);
+    const noArg = await runCli([], { env: { ...env, PI_HUB_PORT: String(port) } });
+    check("不带参数 = status（不会再起服务）", noArg.code === 1 && /未运行/.test(noArg.out) && !/listening on/.test(noArg.out));
+    const started = await runCli(["start", ...args], { env });
+    check("start 起来并确认 /v1/health", started.code === 0 && /已启动/.test(started.out) && /v\d+\.\d+\.\d+/.test(started.out), `${started.code} ${started.out.trim().split("\n")[0]}`);
+    const again = await runCli(["start", ...args], { env });
+    check("start 幂等（已在跑只提醒一句）", again.code === 0 && /已经在跑/.test(again.out), again.out.trim().split("\n")[0]);
+    const running = await runCli(["status", ...args], { env });
+    check("status 运行中 → 退出码 0", running.code === 0 && /运行中/.test(running.out) && /live/.test(running.out));
+    const restarted = await runCli(["restart", ...args], { env });
+    check("restart 逐步报 stop/start 并确认应答", restarted.code === 0 && /ok    stop/.test(restarted.out) && /✓ 已重启并确认应答/.test(restarted.out), `${restarted.code} ${restarted.out.trim().split("\n")[0]}`);
+    const auth = await runCli(["auth", ...args], { env });
+    check("auth 给出 6 位配对码 + 手机该填的地址", auth.code === 0 && /配对码 \d{6}/.test(auth.out) && /App 里填地址：http:\/\/127\.0\.0\.1:\d+/.test(auth.out), auth.out.trim().split("\n")[0]);
+    const tok = await runCli(["auth", "--token", ...args], { env });
+    check("auth --token 只打印主令牌", tok.code === 0 && /^[A-Za-z0-9_-]{16,}$/.test(tok.out.trim()));
+    const stop = await runCli(["stop", ...args], { env });
+    check("stop 成功且确认端口无应答", stop.code === 0 && /已停止/.test(stop.out), stop.out.trim());
+    const afterStop = await runCli(["status", ...args], { env });
+    check("stop 之后 status 退出码 1", afterStop.code === 1 && /未运行/.test(afterStop.out));
+    const stopAgain = await runCli(["stop", ...args], { env });
+    check("stop 幂等（本来没跑也算成功）", stopAgain.code === 0 && /本来就没在跑/.test(stopAgain.out));
   }
 
   // ---------- 5. 端口被占用：人话，不是 Node 栈 ----------

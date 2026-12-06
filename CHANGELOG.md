@@ -5,6 +5,35 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.8.0 — 2026-12-06
+
+CLI 命令面收敛 + 进程控制变成「实测确认」，`-v/-h` 不再碰端口。
+
+**命令面（用户口径：只留日常真会用的）**
+- 对外 6 条：`status` / `start` / `restart` / `stop` / `web` / `auth`；`-v` `-h` 照旧
+- **不加参数 = `status`**（以前是 `serve`：什么都不带就抢端口起服务，占用了只甩一段报错）
+- `start` 不再等于前台 `serve`：有 systemd 用户单元交给 systemd，否则后台 detach（pid 记
+  `~/.config/pi-hub/hub.json`，日志 `hub.log`）；已在跑只提醒一句（幂等）
+- `auth` = 给手机 App 的 6 位配对码（hub 没跑先起），`auth --token` 打主令牌
+- 其余命令（`serve/token/doctor/listen/pair/pair-code/devices/sessions/tutorial/web-login/web-sessions/totp`）
+  仍可用，但已收进**隐藏命令面**：不进 `-h`，`pi-hub --help <command>` 仍可查
+
+**修**
+- `-v` / `--version` 新增，且与 `-h` 一样在**任何**配置/端口解析之前拦截：只读 `package.json`。
+  以前 `-v` 落到 `serve`，端口被占时用户拿到的是「端口 6768 已被占用」
+- `restart` 从 **31 s 降到 0.26 s**：`hub.close()` 以前只 `server.close()`，SSE 长连接不断，
+  回调永远不来（systemd 一路等到 30 s 才报 Stopped）。现在 `close()` 主动 `closeAllConnections()`，
+  SIGTERM 处理再加 3 s 硬闸兜底；`systemd/pi-hub.service` 补 `TimeoutStopSec=15`
+- `start/restart/stop` 都以实测为准：起完等 `/v1/health` 应答才返回，`restart` 逐步打印
+  `stop/start/health` 耗时，`stop` 确认端口无应答才返回；没在跑也算成功（幂等）
+- `start` 前先落 token 文件：否则 CLI 拿 null 探测一直 401，把「已经起来了」误报成启动失败
+
+**测试**
+- `test/cli-serve.mjs` 新增：`-v/--version` 在端口被占时仍只打一行版本、`-h` 不撞端口、
+  `status` 未运行退出码 1、无参=status、`start` 幂等、`restart` 步骤输出、`auth` 6 位码 + `--token`、
+  `stop` 幂等（全部走 `PI_HUB_NO_SYSTEMD=1` 的 detach 模式）
+- gate `A4` 改为校验 6 个对外命令 + 隐藏命令「不占命令区但有单条帮助」+ `-v` 单行版本
+
 ## v0.7.0 — 2026-12-06
 
 历史分页（客户端懒加载/本地缓存的服务端契约）。

@@ -7,18 +7,31 @@ import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const argv = process.argv.slice(2);
-const COMMANDS = ["web", "serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
+/**
+ * 对外命令面（-h 只列这些；用户 2026-12-06 收敛到 8 条：只留日常真会用到的）。
+ * 顺序即帮助里的顺序：先「看一眼」，再「起停」，最后「怎么连」。
+ */
+const PUBLIC_COMMANDS = ["status", "start", "restart", "stop", "web", "auth"];
+/**
+ * 隐藏命令：功能保留（systemd ExecStart 用 serve、测试/脚本用 doctor/token/…），
+ * 但**不进 -h**。老用户按 `pi-hub --help <command>` 仍查得到单条说明。
+ */
+const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
+const COMMANDS = [...PUBLIC_COMMANDS, ...HIDDEN_COMMANDS];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
  * 这种一眼能认的写法直接接受，不要让人先去查文档。
+ * `server/service` 仍是 serve 的别名；**`start` 现在是自己的一等命令**（后台起 + 确认结果），
+ * 不再等于「前台 serve」——前台 serve 只剩 systemd 用，或显式 `pi-hub serve`。
  */
 const COMMAND_ALIASES = new Map([
   ["server", "serve"],
-  ["start", "serve"],
   ["service", "serve"],
   ["sessions-index", "sessions"],
+  ["version", "-v"],
 ]);
-const rawCommand = argv.find((a) => !a.startsWith("-")) ?? "serve";
+/** 不加参数 = status（用户实测：`pi-hub` 什么都没带就起服务，端口被占时只看到一段报错）。 */
+const rawCommand = argv.find((a) => !a.startsWith("-")) ?? "status";
 const command = COMMAND_ALIASES.get(rawCommand) ?? rawCommand;
 const flag = (name, fallback) => {
   const i = argv.indexOf(name);
@@ -32,7 +45,16 @@ const has = (name) => argv.includes(name);
  * 目标命令取「第一个不是 flag 的词」，再按 COMMAND_ALIASES 归一（server → serve）。
  */
 const { generalHelp, commandHelp } = await import("../src/help-text.mjs");
-const HUB_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const HUB_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8").trim()).version;
+/**
+ * `-v` / `--version` 在**任何**配置/端口解析之前拦截：
+ * 版本号只读 package.json，跟 hub 是否在跑、端口被谁占着毫无关系。
+ * 以前没有这个分支，`pi-hub -v` 会被当成 serve 直接撞端口，用户只拿到一段「已被占用」。
+ */
+if (argv.some((a) => a === "-v" || a === "--version") && !argv.some((a) => a === "-h" || a === "--help")) {
+  console.log(`pi-hub ${HUB_VERSION}`);
+  process.exit(0);
+}
 if (argv.some((a) => a === "-h" || a === "--help")) {
   const rawTarget = argv.find((a) => !a.startsWith("-") && a !== "-h" && a !== "--help") ?? null;
   const target = rawTarget === null ? null : (COMMAND_ALIASES.get(rawTarget) ?? rawTarget);
@@ -188,6 +210,192 @@ function reportHubError(status, data, fallback) {
   const code = data?.error?.code ? ` ${data.error.code}` : "";
   console.error(`${fallback}（HTTP ${status}${code}）：${data?.error?.message ?? ""}`.trim());
   process.exit(1);
+}
+
+/**
+ * 控制面（status / start / restart / stop / auth）共用的取值。
+ * `--port` 显式给了就是「临时实例」模式：所有操作只针对这个端口，不碰 systemd 单元。
+ */
+const {
+  clearPidFile,
+  formatDuration,
+  probeHealth,
+  restartHub,
+  startHub,
+  statusSnapshot,
+  stopHub,
+  systemdState,
+  writePidFile,
+  UNIT,
+} = await import("../src/cli-control.mjs");
+const SELF_ENTRY = fileURLToPath(import.meta.url);
+/** 手机该填哪个地址：监听通配时取本机第一个非回环 IPv4，否则用监听地址。 */
+function reachableHost(host) {
+  if (!["0.0.0.0", "::", "[::]"].includes(host)) return host;
+  for (const addrs of Object.values(os.networkInterfaces() ?? {})) {
+    for (const addr of addrs ?? []) {
+      if (addr.family === "IPv4" && !addr.internal) return addr.address;
+    }
+  }
+  return "127.0.0.1";
+}
+
+function listenSourceText() {
+  const current = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
+  return `来源 ${SOURCE_LABELS[current.source] ?? current.source}（${current.sources.host}/${current.sources.port}）`;
+}
+
+/** `status` 的一屏输出；返回是否在跑（调用方拿去定退出码）。 */
+function printStatus({ port, host, snap }) {
+  const svc = snap.svc;
+  const health = snap.health;
+  const running = health.up;
+  const svcText = svc.usable
+    ? `systemd ${svc.unit}.service ${svc.active}/${svc.sub}${svc.mainPid ? `，pid ${svc.mainPid}` : ""}`
+    : `${svc.reason ?? "无 systemd 单元"}${snap.pidfile?.pid ? `；pidfile pid ${snap.pidfile.pid}${snap.pidAlive ? "（进程在）" : "（进程已退，残留）"}` : ""}`;
+  console.log(`pi-hub ${HUB_VERSION}`);
+  console.log(`状态  ${running ? "运行中" : "未运行"}  —  ${svcText}`);
+  console.log(`地址  ${formatListenUrl(host, port)}${["0.0.0.0", "::", "[::]"].includes(host) ? `（手机填 ${formatListenUrl(reachableHost(host), port)}）` : ""}`);
+  if (!svc.usable) console.log(`监听  ${listenSourceText()}`);
+  if (health.ok) {
+    const lock = health.sessionLockInfo?.version ? `${health.sessionLock} ${health.sessionLockInfo.version}` : health.sessionLock;
+    console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  锁 ${lock ?? "?"}`);
+    console.log(`令牌  ${tokenFile()}`);
+  } else if (health.unauthorized) {
+    console.log(`端口  ${port} 上有 hub，但不认本机主令牌（HTTP 401）—— 令牌文件 ${tokenFile()}`);
+  } else if (health.forbidden) {
+    console.log(`端口  ${port} 上有 hub，但拒绝本机来源（HTTP 403，看 PI_HUB_ALLOW_CIDRS）`);
+  } else if (snap.pidfile?.pid && !snap.pidAlive) {
+    console.log("提示  残留的 pidfile：下次 start 会覆盖（也可 `pi-hub stop` 清掉）");
+  }
+  console.log(running ? `
+启停  pi-hub restart / pi-hub stop；手机连：pi-hub auth` : `\n启动  pi-hub start（或 pi-hub web 直接开浏览器）`);
+  return running;
+}
+
+if (command === "status") {
+  const port = Number(flag("--port", PORT));
+  const host = flag("--host", HOST);
+  const snap = await statusSnapshot({ port, host, configDir: CONFIG_DIR, token: readToken() });
+  const running = printStatus({ port, host, snap });
+  process.exit(running ? 0 : 1);
+}
+
+if (command === "start") {
+  const port = Number(flag("--port", PORT));
+  const host = flag("--host", HOST);
+  // 先落 token：detach/serve 的子进程从同一个文件读它，否则 CLI 拿着 null 探测会一直 401。
+  const token = readToken() ?? ensureToken();
+  const already = await probeHealth({ port, token });
+  if (already.ok) {
+    console.log(`已经在跑：${formatListenUrl(host, port)}（v${already.version}，${already.liveSessions} live）—— 要重启用 pi-hub restart`);
+    process.exit(0);
+  }
+  const res = await startHub({ entry: SELF_ENTRY, port, host, configDir: CONFIG_DIR, token });
+  if (!res.ok) {
+    console.error(`启动失败（${res.mode}）：${res.error ?? "未知原因"}`);
+    if (res.health?.error) console.error(`  /v1/health：${res.health.error}（等了 ${formatDuration(res.health.waitedMs ?? 0)}）`);
+    if (res.logFile) {
+      console.error(`  日志尾巴 ${res.logFile}：`);
+      try {
+        console.error(fs.readFileSync(res.logFile, "utf8").trim().split("\n").slice(-15).join("\n"));
+      } catch {
+        console.error("（日志读不到）");
+      }
+    }
+    if (res.mode === "systemd") console.error("  看 systemd 怎么说：journalctl --user -u pi-hub -n 30 --no-pager");
+    process.exit(1);
+  }
+  console.log(
+    `已启动（${res.mode === "systemd" ? `systemd ${UNIT}.service` : `后台 pid ${res.pid ?? "?"}`}，` +
+      `确认 /v1/health 应答用了 ${formatDuration(res.waitedMs ?? 0)}）`,
+  );
+  console.log(`  ${formatListenUrl(reachableHost(host), port)}  —  v${res.health.version}，${res.health.liveSessions ?? "?"} live`);
+  if (res.logFile) console.log(`  日志：${res.logFile}`);
+  process.exit(0);
+}
+
+if (command === "restart") {
+  const port = Number(flag("--port", PORT));
+  const host = flag("--host", HOST);
+  const token = readToken() ?? ensureToken();
+  const svc = await systemdState({ unit: UNIT });
+  console.log(`重启中…（${svc.usable ? `systemd ${UNIT}.service` : "后台进程"}，端口 ${port}）`);
+  const res = await restartHub({ entry: SELF_ENTRY, port, host, configDir: CONFIG_DIR, token });
+  for (const step of res.steps) {
+    console.log(`  ${step.ok ? "ok  " : "FAIL"}  ${step.name.padEnd(18)} ${formatDuration(step.ms).padStart(5)}${step.detail ? `  ${step.detail}` : ""}`);
+  }
+  if (!res.ok) {
+    console.error(`重启失败（${res.mode}，共 ${formatDuration(res.totalMs)}）`);
+    console.error("  看 systemd 日志：journalctl --user -u pi-hub -n 40 --no-pager");
+    process.exit(1);
+  }
+  console.log(
+    `✓ 已重启并确认应答：${formatListenUrl(reachableHost(host), port)}  v${res.health.version}，` +
+      `${res.health.liveSessions ?? "?"} live（共 ${formatDuration(res.totalMs)}）`,
+  );
+  process.exit(0);
+}
+
+if (command === "stop") {
+  const port = Number(flag("--port", PORT));
+  const res = await stopHub({ port, configDir: CONFIG_DIR, token: readToken() });
+  if (!res.ok) {
+    console.error(`停止失败（${res.mode}）：${res.error ?? "进程仍在应答 /v1/health"}`);
+    console.error("  看 systemd 日志：journalctl --user -u pi-hub -n 40 --no-pager");
+    process.exit(1);
+  }
+  if (!res.wasRunning) {
+    console.log(`本来就没在跑（端口 ${port}）：已确认 /v1/health 无应答`);
+    process.exit(0);
+  }
+  console.log(`已停止（${res.mode === "systemd" ? `systemd ${UNIT}.service` : `pid ${res.how === "sigkill" ? "被 SIGKILL（5 s 没退）" : "已 SIGTERM"}`}，确认端口 ${port} 无应答）`);
+  process.exit(0);
+}
+
+/**
+ * `auth` —— 给手机 App 配对用的 6 位码（用户口径里就是「给手机配对 token」）。
+ * hub 没在跑就先起一个：配对码只活在 hub 进程内存里，CLI 另开进程只能走 HTTP。
+ * `--token` 才打印主令牌（curl/CI 用；不主动往屏幕上糊凭据）。
+ */
+if (command === "auth") {
+  const port = Number(flag("--port", PORT));
+  const host = flag("--host", HOST);
+  if (has("--token")) {
+    console.log(readToken() ?? ensureToken());
+    process.exit(0);
+  }
+  const token = readToken() ?? ensureToken();
+  let health = await probeHealth({ port, token });
+  if (!health.up) {
+    const started = await startHub({ entry: SELF_ENTRY, port, host, configDir: CONFIG_DIR, token });
+    if (!started.ok) {
+      console.error(`hub 没起来（${started.mode}）：${started.error ?? "未知原因"}；先把 hub 起好再配对`);
+      if (started.logFile) console.error(`  日志：${started.logFile}`);
+      process.exit(1);
+    }
+    health = started.health;
+    console.log(`（hub 没在跑，已顺便启动：${formatListenUrl(reachableHost(host), port)}）`);
+  } else if (!health.ok) {
+    console.error(`端口 ${port} 上有服务，但不认本机主令牌（HTTP ${health.status ?? "?"}）；令牌文件 ${tokenFile()}`);
+    process.exit(1);
+  }
+  let result;
+  try {
+    result = await hubApi("POST", "/v1/pair/code");
+  } catch (err) {
+    console.error(`无法连接 hub（127.0.0.1:${port}）：${err.message}`);
+    process.exit(1);
+  }
+  if (!result.ok) reportHubError(result.status, result.data, "生成配对码失败");
+  const code = result.data?.code ?? "";
+  const expiresAt = Date.parse(result.data?.expiresAt ?? "");
+  const seconds = Number.isFinite(expiresAt) ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000)) : 0;
+  console.log(`配对码 ${code}（${seconds}s 内有效，一次性）`);
+  console.log(`  App 里填地址：${formatListenUrl(reachableHost(host), port)}`);
+  console.log(`  设置页「设备配对」输入上面这 6 位数字`);
+  console.log(`  主令牌（curl/CI 用）：pi-hub auth --token`);
+  process.exit(0);
 }
 
 if (command === "token") {
@@ -766,6 +974,9 @@ try {
   process.exit(1);
 }
 const token = hub.token;
+// pidfile：detach 模式（`pi-hub start` / `web` 后台拉起）与 systemd 都对得上号的唯一凭据，
+// stop 靠它精确 SIGTERM，不用去扫端口猜 pid。写失败不影响服务。
+writePidFile(CONFIG_DIR, { pid: process.pid, port: address.port, host: listen.host, startedAt: new Date().toISOString() });
 // listen.json 只在**监听真的成功之后**才落盘：以前先写后启动，端口被占时留下一个
 // 占着旧端口的文件，下一次 serve 直接读它又崩一次，而且再也不提问（从零安装实测）。
 if (listen.prompted) {
@@ -811,7 +1022,20 @@ for (const signal of STOP_SIGNALS) {
     if (closing) return;
     closing = true;
     console.log(`\n${signal}: closing hub + child sessions`);
-    await hub.close();
+    // 硬闸：SSE/keep-alive 连接没断干净时 server.close() 会一直等（实测 systemd restart 要 30 s，
+    // 用户不知道成没成功）。3 s 内收不完就自己走：进程已经收到停止信号，硬退不会漏掉写入。
+    const hardExit = setTimeout(() => {
+      console.error("关闭超时（3s）：强制退出（未断的 SSE 由客户端重连处理）");
+      clearPidFile(CONFIG_DIR);
+      process.exit(0);
+    }, 3000);
+    hardExit.unref();
+    try {
+      await hub.close();
+    } catch (err) {
+      console.error(`关闭出错：${err.message}`);
+    }
+    clearPidFile(CONFIG_DIR);
     process.exit(0);
   });
 }

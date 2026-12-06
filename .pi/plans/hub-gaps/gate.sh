@@ -34,7 +34,7 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs src/help-text.mjs README.md test/smoke.mjs test/pairing.mjs test/cli-serve.mjs package.json" ;;
+    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs README.md test/smoke.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
@@ -107,27 +107,41 @@ run_node_test() {
   rm -f "$log"
 }
 
-# A4 帮助口径：-h 必须覆盖全部命令 + 三个场景 + 地址/端口优先级（防止以后加命令忘了写帮助）
+# A4 帮助口径：-h 覆盖全部**对外**命令 + 三个场景 + 地址/端口优先级，
+# 且隐藏命令不再占命令区（用户 2026-12-06 收敛命令面到 6 条）。
+PUBLIC_CMDS="status start restart stop web auth"
+HIDDEN_CMDS="serve tutorial token sessions doctor pair pair-code devices listen web-login web-sessions totp"
 check_help_text() {
   local out bad="" c f impl flags
   out=$(PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs -h 2>&1)
-  for c in serve web tutorial token sessions doctor pair pair-code devices listen web-login web-sessions totp; do
+  for c in $PUBLIC_CMDS; do
     grep -qE "^  $c( |\$)" <<<"$out" || bad="$bad 缺命令:$c"
   done
-  for c in "先看这里：三种常见场景" "本机自用" "局域网手机连" "外网安全接入" "serve --host/--port > PI_HUB_HOST/PI_HUB_PORT"; do
-    grep -qF "$c" <<<"$out" || bad="$bad 缺口径:$c"
+  for c in $HIDDEN_CMDS; do
+    grep -qE "^  $c( |\$)" <<<"$out" && bad="$bad 隐藏命令仍占命令区:$c"
+    PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs --help "$c" >/dev/null 2>&1 \
+      || bad="$bad 隐藏命令没有单条帮助:$c"
   done
+  for c in "先看这里：三种常见场景" "本机自用" "局域网手机连" "外网安全接入" "--host/--port > PI_HUB_HOST/PI_HUB_PORT"; do
+    grep -qF -- "$c" <<<"$out" || bad="$bad 缺口径:$c"
+  done
+  # -v 必须只打版本：不碰端口、不读 listen.json（以前 -v 直接落到 serve 撞端口）
+  local ver vout
+  ver=$(node -e 'console.log(require("./package.json").version)')
+  vout=$(PI_HUB_CONFIG_DIR=$(mktemp -d) PI_HUB_PORT=6768 timeout -k 5 10 node bin/pi-hub.mjs -v 2>&1) \
+    && [ "$vout" = "pi-hub $ver" ] || bad="$bad -v 不是单行版本号（$vout）"
   # 帮助里提到的每个 --flag 都必须是本 CLI 真实现的（--bg / --help 例外：
   # --bg 是 tailscale serve 的 flag，--help 由 argv 扫描实现、不走 flag()/has()）
   impl=$(grep -oE '(flag|has)\("--[a-z-]+"' bin/pi-hub.mjs | grep -oE '\--[a-z-]+' | sort -u)
   flags=$(grep -oE '\--[a-z][a-z-]+' <<<"$out" | sort -u)
   for f in $flags; do
     case "$f" in
-      --bg|--help) continue ;;
+      # --bg 是 tailscale serve 的 flag；--help/--version 由 argv 扫描实现，不走 flag()/has()
+      --bg|--help|--version) continue ;;
     esac
     grep -qxF -- "$f" <<<"$impl" || bad="$bad 帮助提到未实现的 $f"
   done
-  [ -z "$bad" ] && pass "A4 -h 覆盖 13 命令 + 三场景 + flag 均可指回实现" || fail "A4$bad"
+  [ -z "$bad" ] && pass "A4 -h 覆盖 6 个对外命令（隐藏命令有单条帮助）+ 三场景 + -v 单行版本" || fail "A4$bad"
 }
 
 check_lane_selftest() {

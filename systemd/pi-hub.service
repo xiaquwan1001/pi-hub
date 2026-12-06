@@ -9,6 +9,8 @@ WorkingDirectory=%h/pi-hub-suite/pi-hub
 ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/pi-hub-suite/pi-hub/bin/pi-hub.mjs serve
 Restart=on-failure
 RestartSec=3
+# 停止上限：hub 收到 SIGTERM 会自己断连接并退（3 s 硬闸）；卡住就是真有问题，别让 systemd 干等 90 s
+TimeoutStopSec=15
 # systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上
 Environment=PATH=%h/.pi/agent/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PI_HUB_PORT=6768

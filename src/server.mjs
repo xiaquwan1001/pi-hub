@@ -1773,7 +1773,13 @@ export function createHubServer({ fetchJson } = {}) {
     close() {
       clearInterval(reaper);
       registry.closeAll();
-      return new Promise((resolve) => server.close(() => resolve()));
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+        // server.close() 只停 accept，**不**断已有连接：SSE 是长连接，浏览器/手机不主动断，
+        // 回调就永远不来（实测 systemctl restart 卡 30 s、Consumed 才报出来）。
+        // engines 是 node >=22.19，closeAllConnections 一定有（18.2 起）。
+        server.closeAllConnections();
+      });
     },
   };
 }

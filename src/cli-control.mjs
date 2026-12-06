@@ -1,0 +1,309 @@
+// cli-control.mjs —— `pi-hub status|start|restart|stop` 的进程控制面（与 bin 解耦，好单测）。
+//
+// 设计口径（2026-12-06 用户实测反馈）：
+//   1) 控制类命令一律「确认到结果再返回」：start/restart 结尾必须打印实测的 health 与耗时，
+//      不许只把 systemctl 的退出码当成成功（以前 `systemctl restart` 停旧进程要等 30 s，用户不知道好没好）。
+//   2) 两种运行模式，判定顺序固定：
+//        有 systemd 用户单元（LoadState=loaded）→ 交给 systemd（restart/stop 才能一次停干净 cgroup）
+//        否则 → 自己 detach 一个 serve 进程，pid 落 CONFIG_DIR/hub.json
+//      `--port` 显式给了端口 = 一定是「临时实例」模式（测试与多实例都靠它，不碰 systemd）。
+//   3) 所有外部命令都带 timeout（系统级硬规则）：systemctl/health 探测都不许无限等。
+import fs from "node:fs";
+import path from "node:path";
+import { execFile, spawn } from "node:child_process";
+
+export const UNIT = "pi-hub";
+/** systemd 单次操作的上限：正常 stop/start 都在 1 s 级，卡住就是真有东西拖着，早点报出来。 */
+export const SYSTEMCTL_TIMEOUT_MS = 20000;
+/** 起进程之后等 health 的上限（慢机器 + pi 版本探测在后台跑，不需要它）。 */
+export const HEALTH_TIMEOUT_MS = 15000;
+
+/** execFile 的 promise 化；**永远**带 timeout + killSignal，绝不裸调。 */
+export function run(cmd, args, { timeout = 5000, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout, killSignal: "SIGKILL", env, encoding: "utf8" }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        code: err ? (err.code ?? 1) : 0,
+        timedOut: Boolean(err?.killed),
+        stdout: String(stdout ?? ""),
+        stderr: String(stderr ?? ""),
+      });
+    });
+  });
+}
+
+function parseShow(text) {
+  const out = {};
+  for (const line of String(text).split("\n")) {
+    const i = line.indexOf("=");
+    if (i <= 0) continue;
+    out[line.slice(0, i)] = line.slice(i + 1);
+  }
+  return out;
+}
+
+/**
+ * 本机 systemd 用户单元是否可用（只读判定，不改任何状态）。
+ * 返回 `{usable, loaded, active, sub, mainPid, since, reason}`。
+ * 非 Linux / systemctl 不在 PATH / 单元没装 —— 都只是 `usable:false`，调用方退回 detach 模式。
+ */
+export async function systemdState({ unit = UNIT, env = process.env, timeout = 4000 } = {}) {
+  if (process.platform !== "linux") return { usable: false, reason: "非 Linux，没有 systemd 用户单元" };
+  if (env.PI_HUB_NO_SYSTEMD === "1") return { usable: false, reason: "PI_HUB_NO_SYSTEMD=1" };
+  const res = await run(
+    "systemctl",
+    ["--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", "-p", "MainPID", "-p", "ExecMainStartTimestamp", "-p", "NRestarts"],
+    { timeout, env },
+  );
+  if (!res.ok) return { usable: false, reason: `systemctl 不可用（${(res.stderr || res.stdout).trim().split("\n")[0] || `exit ${res.code}`}）` };
+  const props = parseShow(res.stdout);
+  const loaded = props.LoadState === "loaded";
+  return {
+    usable: loaded,
+    loaded,
+    unit,
+    reason: loaded ? null : `单元 ${unit}.service 未安装（LoadState=${props.LoadState ?? "?"}）`,
+    active: props.ActiveState ?? "unknown",
+    sub: props.SubState ?? "unknown",
+    mainPid: Number(props.MainPID ?? 0) || null,
+    since: props.ExecMainStartTimestamp || null,
+    nRestarts: Number(props.NRestarts ?? 0) || 0,
+  };
+}
+
+/** pidfile：detach 起来的 hub 自己写（serve 监听成功后写一次），stop 靠它精确定位。 */
+export function pidFile(configDir) {
+  return path.join(configDir, "hub.json");
+}
+
+export function readPidFile(configDir) {
+  try {
+    const data = JSON.parse(fs.readFileSync(pidFile(configDir), "utf8"));
+    return Number.isInteger(data?.pid) && data.pid > 0 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePidFile(configDir, info) {
+  try {
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(pidFile(configDir), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPidFile(configDir) {
+  try {
+    fs.unlinkSync(pidFile(configDir));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 进程还活着吗（`kill(pid,0)`；EPERM 也算活着）。 */
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+/**
+ * 探一次 /v1/health。`{up, ok, version, liveSessions, sessionLock, piVersion, ms}`。
+ * 200 + ok / 401 unauthorized（形状对得上但不认令牌）都算 `up`——端口上确实有 hub。
+ */
+export async function probeHealth({ port, host = "127.0.0.1", token = null, timeout = 1500 } = {}) {
+  const started = Date.now();
+  try {
+    const res = await fetch(`http://${host}:${port}/v1/health`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(timeout),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body?.ok) {
+      return {
+        up: true,
+        ok: true,
+        ms: Date.now() - started,
+        version: body.version ?? null,
+        liveSessions: body.liveSessions ?? null,
+        sessionLock: body.sessionLock ?? null,
+        sessionLockInfo: body.sessionLockInfo ?? null,
+        piVersion: body.piVersion ?? null,
+      };
+    }
+    if (res.status === 401) return { up: true, ok: false, unauthorized: true, status: 401, ms: Date.now() - started };
+    if (res.status === 403) return { up: true, ok: false, forbidden: true, status: 403, ms: Date.now() - started };
+    return { up: true, ok: false, status: res.status, ms: Date.now() - started };
+  } catch (err) {
+    return { up: false, ok: false, ms: Date.now() - started, error: err.name === "TimeoutError" ? "timeout" : err.code ?? err.message };
+  }
+}
+
+/** 轮询直到 health 通（或超时）。返回最后一次探测结果 + 从调用起的耗时。 */
+export async function waitHealthy({ port, token = null, timeoutMs = HEALTH_TIMEOUT_MS, intervalMs = 120 } = {}) {
+  const started = Date.now();
+  let last = { up: false, ok: false, error: "not_started" };
+  while (Date.now() - started < timeoutMs) {
+    last = await probeHealth({ port, token, timeout: Math.min(1500, timeoutMs) });
+    if (last.ok) return { ...last, waitedMs: Date.now() - started };
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return { ...last, waitedMs: Date.now() - started, timedOut: true };
+}
+
+/** detach 一个 serve：日志追加到 CONFIG_DIR/hub.log（0600），父进程立刻返回 pid。 */
+export function spawnDetachedHub({ entry, port, host, configDir, env = process.env }) {
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const logFile = path.join(configDir, "hub.log");
+  const out = fs.openSync(logFile, "a", 0o600);
+  const child = spawn(process.execPath, [entry, "serve", "--host", host, "--port", String(port)], {
+    detached: true,
+    stdio: ["ignore", out, out],
+    env,
+  });
+  child.unref();
+  fs.closeSync(out);
+  return { pid: child.pid, logFile };
+}
+
+/** SIGTERM → 等它自己退（最多 timeoutMs）→ 还在就 SIGKILL。返回真正用的手段。 */
+export async function terminatePid(pid, { timeoutMs = 5000 } = {}) {
+  if (!pidAlive(pid)) return "already_gone";
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return "gone";
+  }
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (!pidAlive(pid)) return "sigterm";
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    /* 已经退了 */
+  }
+  return "sigkill";
+}
+
+/**
+ * `start` 的实现（只保证「起来且能应答」这一点，不做 auth/配对）。
+ * 返回 `{ok, mode, pid, health, waitedMs, logFile, error}`。
+ */
+export async function startHub({ entry, port, host, configDir, token, env = process.env, unit = UNIT }) {
+  const svc = await systemdState({ unit, env });
+  const mode = svc.usable ? "systemd" : "detached";
+  let pid = null;
+  let logFile = null;
+  if (svc.usable) {
+    const res = await run("systemctl", ["--user", "start", unit], { timeout: SYSTEMCTL_TIMEOUT_MS, env });
+    if (!res.ok) return { ok: false, mode, error: `systemctl --user start 失败：${(res.stderr || res.stdout).trim() || `exit ${res.code}`}` };
+  } else {
+    const spawned = spawnDetachedHub({ entry, port, host, configDir, env });
+    pid = spawned.pid;
+    logFile = spawned.logFile;
+  }
+  const health = await waitHealthy({ port, token });
+  if (!health.ok) {
+    // 端口上确实是 hub、只是不认本机令牌（换了 PI_HUB_CONFIG_DIR / 令牌文件不一致）：
+    // 进程起来了就得如实说「起来了但有令牌问题」，别报成「启动失败」让人重复拉起。
+    if (health.unauthorized) return { ok: true, mode, pid, logFile, health, warn: `本机令牌与 hub 不一致（${health.status}）：检查 PI_HUB_CONFIG_DIR` };
+    return { ok: false, mode, pid, logFile, health, error: "hub 起来了但 /v1/health 没有应答" };
+  }
+  const after = pid ? null : await systemdState({ unit, env });
+  return { ok: true, mode, pid: pid ?? after?.mainPid ?? null, logFile, health, waitedMs: health.waitedMs };
+}
+
+/**
+ * `stop`：有 systemd 就走 stop（一次停干净整个 cgroup），否则 pidfile → SIGTERM → SIGKILL。
+ * `{ok, mode, how, wasRunning}`；本来就没跑 = `ok:true, wasRunning:false`（幂等，不算错）。
+ */
+export async function stopHub({ port, configDir, token, env = process.env, unit = UNIT, timeoutMs = 8000 }) {
+  const svc = await systemdState({ unit, env });
+  if (svc.usable) {
+    const before = await probeHealth({ port, token });
+    const res = await run("systemctl", ["--user", "stop", unit], { timeout: timeoutMs, env });
+    if (!res.ok) return { ok: false, mode: "systemd", error: `systemctl --user stop 失败：${(res.stderr || res.stdout).trim() || `exit ${res.code}`}`, timedOut: res.timedOut };
+    const after = await waitHealthDown({ port, token, timeoutMs: 5000 });
+    return { ok: after.down, mode: "systemd", how: "systemd", wasRunning: before.up, health: after };
+  }
+  const info = readPidFile(configDir);
+  const before = await probeHealth({ port, token });
+  if (!before.up && !pidAlive(info?.pid)) {
+    clearPidFile(configDir);
+    return { ok: true, mode: "detached", how: "none", wasRunning: false };
+  }
+  const how = info?.pid ? await terminatePid(info.pid, { timeoutMs }) : "no_pidfile";
+  const after = await waitHealthDown({ port, token, timeoutMs: 5000 });
+  if (after.down) clearPidFile(configDir);
+  return { ok: after.down, mode: "detached", how, wasRunning: before.up || Boolean(info?.pid), health: after };
+}
+
+async function waitHealthDown({ port, token, timeoutMs = 5000 }) {
+  const started = Date.now();
+  let last = await probeHealth({ port, token });
+  while (last.up && Date.now() - started < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    last = await probeHealth({ port, token });
+  }
+  return { ...last, down: !last.up, waitedMs: Date.now() - started };
+}
+
+/**
+ * `restart` = stop + start，但**每一步都单独报**（哪一步慢了用户得看得见）。
+ * 返回 `{ok, mode, steps:[{name, ok, ms, detail}], health, totalMs}`。
+ */
+export async function restartHub({ entry, port, host, configDir, token, env = process.env, unit = UNIT }) {
+  const started = Date.now();
+  const steps = [];
+  const svc = await systemdState({ unit, env });
+  if (svc.usable) {
+    const res = await run("systemctl", ["--user", "restart", unit], { timeout: SYSTEMCTL_TIMEOUT_MS, env });
+    steps.push({
+      name: "systemctl restart",
+      ok: res.ok,
+      ms: Date.now() - started,
+      detail: res.ok ? null : (res.stderr || res.stdout).trim() || `exit ${res.code}`,
+    });
+    if (!res.ok) return { ok: false, mode: "systemd", steps, totalMs: Date.now() - started };
+    const health = await waitHealthy({ port, token });
+    steps.push({ name: "health", ok: health.ok, ms: health.waitedMs, detail: health.ok ? `v${health.version}` : health.error ?? `HTTP ${health.status}` });
+    return { ok: health.ok, mode: "systemd", steps, health, totalMs: Date.now() - started };
+  }
+
+  const stopped = await stopHub({ port, configDir, token, env, unit });
+  steps.push({ name: "stop", ok: stopped.ok, ms: 0, detail: stopped.wasRunning ? stopped.how : "本来就没跑" });
+  if (!stopped.ok) return { ok: false, mode: "detached", steps, totalMs: Date.now() - started };
+  const startedHub = await startHub({ entry, port, host, configDir, token, env, unit });
+  steps.push({ name: "start", ok: startedHub.ok, ms: startedHub.waitedMs ?? 0, detail: startedHub.ok ? `pid ${startedHub.pid ?? "?"}` : startedHub.error });
+  return { ok: startedHub.ok, mode: "detached", steps, health: startedHub.health, pid: startedHub.pid, logFile: startedHub.logFile, totalMs: Date.now() - started };
+}
+
+/** `status` 的取数（不打 systemctl 改状态；只读 + 一次 health）。 */
+export async function statusSnapshot({ port, host, configDir, token, env = process.env, unit = UNIT }) {
+  const [svc, health] = await Promise.all([
+    systemdState({ unit, env }),
+    probeHealth({ port, token }),
+  ]);
+  const info = readPidFile(configDir);
+  return { port, host, svc, health, pidfile: info, pidAlive: pidAlive(info?.pid) };
+}
+
+export function formatDuration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return `${h}h${m % 60 ? `${m % 60}m` : ""}`;
+}

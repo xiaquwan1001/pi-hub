@@ -4,28 +4,30 @@
 // 而且它是「命令与 flag 的对外口径」，改 flag 时必须在同一条 commit 里改这里（WIRING 有 gate 断言）。
 // 占位符 __VERSION__ 由 generalHelp() 用 package.json 的版本替换（不做模板插值，避免与文案里的 $ 冲突）。
 
-/** 通用帮助（`pi-hub -h` / `pi-hub --help`）。 */
+/** 通用帮助（`pi-hub -h` / `pi-hub --help`）。命令面按用户 2026-12-06 的口径收敛到 6 条。 */
 const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 HTTP + SSE hub
 
 用法
+  pi-hub -v | --version    只打印版本号（不读端口、不碰配置、不启动任何东西）
+  pi-hub -h | --help       这份说明（pi-hub --help <command> 看单条命令）
   pi-hub <command> [options]
-  pi-hub -h | --help [<command>]        这份说明 / 单个命令的说明
-  pi-hub tutorial [--print] [--no-open] 打开网页教程（监听地址、端口、配对怎么配）
 
 命令
-  serve          起 hub（最常用；别名 server / start / service）
-  web            确保回环 hub 在跑 → 一次性登录码 → 打开浏览器（本机最快路径）
-  tutorial       打开网页教程页（web/tutorial.html；--tutorial 是它在 web 下的别名）
-  listen         查看 / 写入监听地址与端口（~/.config/pi-hub/listen.json）
-  token          打印主令牌
-  doctor         自检：pi 二进制 / 会话目录 / token / 可见会话数
-  sessions       列出会话文件（--limit N，默认 20）
-  pair-code      生成 6 位配对码（手机 App 配对用）
-  pair           legacy 配对：列待批准 / --approve <code> / --deny <code> [--force]
-  devices        已配对设备 / --revoke <id|name>
-  web-login      生成一次性网页登录码（--ttl 30m 改兑换出的浏览器会话有效期）
-  web-sessions   网页会话列表 / --revoke <id|all>
-  totp           setup [--account U --issuer S] / verify <code>
+  status         现在在跑吗：地址/端口、systemd 状态、版本、live 会话（只读）
+  start          起 hub（有 systemd 用户单元就交给 systemd，否则后台起一个）
+  restart        重启：停 → 起 → 等到 /v1/health 应答，每步耗时都打出来
+  stop           停 hub（确认端口不再应答才返回）
+  web            起（若没在跑）+ 一次性登录码 + 打开浏览器（本机最快路径）
+  auth           生成 6 位配对码给手机 App；auth --token 打印主令牌
+
+  不带参数 = status（不会再一上来就抢端口起服务）。
+
+常用选项
+  --port N      目标：临时实例的端口 / 要操作的 hub 端口（默认取 PI_HUB_PORT > listen.json > 6768）
+  --host H      临时实例监听地址（默认取 PI_HUB_HOST > listen.json > 127.0.0.1）
+  --no-open     web / auth 只打印，不开浏览器；--print 等价
+  --ttl 30m     web 的浏览器会话有效期 60s..90d（不是一次性码的有效期）
+  --token       auth：打印主令牌而不是配对码
 
 先看这里：三种常见场景
   1) 本机自用（浏览器和 hub 同一台机器）
@@ -33,9 +35,9 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
      → 后台起 hub（若没在跑）+ 一次性码 + 打开浏览器：http://127.0.0.1:6768/
 
   2) 局域网手机连（手机与电脑同一个 WiFi）
-       pi-hub listen --host 0.0.0.0 --port 6768   # 写入 listen.json，下次 serve 生效
-       pi-hub serve                               # 或一次性：pi-hub serve --host 0.0.0.0
-       pi-hub pair-code                           # 手机 App 里输入这 6 位码
+       pi-hub listen --host 0.0.0.0 --port 6768   # 写进 listen.json（隐藏命令，下次 start 生效）
+       pi-hub start
+       pi-hub auth                                # 手机 App 里输入这 6 位码
      → 手机填 http://<电脑局域网 IP>:6768/（IP 用 ip -4 addr 或 hostname -I 查）
      ⚠ 明文 HTTP：同网段可嗅探（抓到 Authorization 头 ≈ 拿到你的 shell），只在自己信任的网络里这样做
 
@@ -44,25 +46,55 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
      → 手机/浏览器打开 https://<节点名>.<tailnet>.ts.net/
      没有 Tailscale：caddy / cloudflared 反代到 127.0.0.1:6768，见 pi-hub tutorial 第 ⑤ 节
 
-监听地址 / 端口怎么定（优先级，高 → 低）
-  serve --host/--port > PI_HUB_HOST/PI_HUB_PORT > ~/.config/pi-hub/listen.json
-  > 首次交互询问（仅 TTY 且 listen.json 不存在）> 默认 127.0.0.1:6768
-  pi-hub listen                          打印生效值 + 来源 + 配置文件路径
-  pi-hub listen --host 0.0.0.0 --port N  写入 listen.json（下次 serve 生效；运行中的 hub 要重启）
-  pi-hub listen --reset                  删掉 listen.json（回到默认/交互）
+监听地址 / 端口怎么定（优先级，高 → 低，只影响 start / web / 临时实例）
+  --host/--port > PI_HUB_HOST/PI_HUB_PORT > ~/.config/pi-hub/listen.json > 默认 127.0.0.1:6768
 
-常用选项
-  --host H     监听地址：127.0.0.1（只本机，默认）/ 0.0.0.0（所有网卡）
-  --port N     监听端口：1..65535，默认 6768（管理类命令里它指「hub 在哪个端口」）
-  --no-auth    关鉴权（只用于本机调试；serve / web）
-  --no-open    只打印链接、不打开浏览器（web / tutorial）；--print 等价
-  --ttl 30m    浏览器会话有效期 60s..90d（web / web-login；不是一次性码的有效期）
+隐藏命令（仍可用，只是不占帮助版面；pi-hub --help <command> 看单条说明）
+  serve（前台起，systemd 单元用它）·token·doctor·sessions·listen·tutorial
+  pair·pair-code·devices·web-login·web-sessions·totp
 
-更多：pi-hub --help <command>；pi-hub doctor 自检；整页场景矩阵见 pi-hub tutorial`;
+更多：pi-hub --help <command>；整页场景矩阵见 pi-hub tutorial`;
 
 /** 单命令帮助（`pi-hub --help <command>`）；键是**规范命令名**，别名先经 COMMAND_ALIASES 归一。 */
 const COMMANDS = {
-  "serve": `pi-hub serve — 起 hub（HTTP + SSE），一个会话一个 pi --mode rpc 子进程
+  "status": `pi-hub status — 现在到底什么状态（只读，不会启动/修改任何东西）
+
+用法: pi-hub status [--port N] [--host H]
+
+打印：版本 / 是否在跑（systemd 单元 active 状态或 pidfile）/ 访问地址 / live 会话数 / 锁来源 / 令牌路径。
+退出码：0 = 在跑，1 = 没在跑（方便脚本 if 判）。
+不带参数运行 pi-hub 就是本命令。`,
+  "start": `pi-hub start — 起 hub，并**确认 /v1/health 应答**之后才返回
+
+用法: pi-hub start [--port N] [--host H]
+
+有 systemd 用户单元（pi-hub.service）就 systemctl --user start；没有就后台 detach 一个 serve，
+pid 记在 ~/.config/pi-hub/hub.json，日志追加到 ~/.config/pi-hub/hub.log。
+已在跑（health 通）→ 只提醒一句，退出码 0（幂等）。
+组合 --port N = 临时实例，不碰 systemd 单元。`,
+  "restart": `pi-hub restart — 重启，并逐步报「停 / 起 / health」与各自耗时
+
+用法: pi-hub restart [--port N] [--host H]
+
+以前只能手敲 systemctl --user restart：卡 30 s 也不知道成没成。现在：
+  1) stop：systemd 走 stop（整 cgroup），否则 pidfile → SIGTERM（5 s 不退就 SIGKILL）
+  2) start：同 pi-hub start
+  3) 等 /v1/health 应答（最多 15 s），成功才打 ✓ 并退出 0；否则退出 1 并给出看日志的命令`,
+  "stop": `pi-hub stop — 停 hub，确认端口 /v1/health 不再应答才返回
+
+用法: pi-hub stop [--port N]
+
+有 systemd 单元走 systemctl --user stop（一次停干净）；否则按 pidfile SIGTERM。
+本来就没在跑 = 退出码 0（幂等）。`,
+  "auth": `pi-hub auth — 给手机 App 配对的 6 位码
+
+用法: pi-hub auth [--port N] [--host H] [--no-open]
+      pi-hub auth --token
+
+hub 没在跑会先 start（配对码只活在 hub 进程内存里，CLI 必须走 HTTP）。
+码 5 分钟有效、一次性；同时打印手机该填的地址（监听通配时取本机非回环 IPv4）。
+--token  打印主令牌（curl / CI 用），不打印配对码。`,
+  "serve": `pi-hub serve — 前台起 hub（HTTP + SSE），一个会话一个 pi --mode rpc 子进程
 
 用法: pi-hub serve [--host H] [--port N] [--no-auth]
 
