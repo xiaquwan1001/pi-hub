@@ -23,3 +23,12 @@
 - `bin/pi-hub.mjs`（命令面 + 5 个新命令 + pidfile + SIGTERM 硬闸）
 - `src/server.mjs`（`close()` 断连接，这是 31 s→0.26 s 的关键一行）
 - `src/help-text.mjs`、`README.md`、`web/tutorial.html`、`systemd/pi-hub.service`、`test/cli-serve.mjs`、gate A3/A4
+
+## npm 发版状态（2026-12-06）
+
+- registry 上 `pi-hub-server` 的 `latest` 还是 **0.4.2**（`npm view pi-hub-server version`）—— 0.5–0.7 从未发出，这就是本机
+  `pi-hub` 还是老的「`-h` 撞端口」版本的原因。
+- `npm-pub whoami` = `xuqianhui`（keyring token 有效），但 `npm-pub publish` 被 **EOTP** 挡住：该 token 是
+  AUTH-AND-WRITES，需要一次性验证码。**发版这一步卡在人工 OTP**，命令：
+  `npm-pub publish --otp=<6位码>`（或 `npm login` 后在同一窗口发）。
+- 成功后再打 tag：`git tag v0.8.0 && git push origin v0.8.0`（tag 会触发 CI 打包挂 Release）。
