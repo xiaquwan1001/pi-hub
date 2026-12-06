@@ -7,7 +7,15 @@ import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
-import { peek as peekSessionLock, corePath as sessionLockCorePath, lockSource as sessionLockSource } from "./session-lock.mjs";
+import {
+  peek as peekSessionLock,
+  corePath as sessionLockCorePath,
+  coreApiVersion as sessionLockCoreApiVersion,
+  lockSource as sessionLockSource,
+  lockReason as sessionLockReason,
+  pluginVersion as sessionLockPluginVersion,
+  supportedCoreApi as sessionLockSupportedCoreApi,
+} from "./session-lock.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
@@ -267,6 +275,22 @@ function modelAlias(model) {
 }
 /** pi 的会话 id 是 UUID（大小写不论）；用来把「文件名被误当 id」的 artifact 行筛掉。 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---------------------------------------------------------------------------
+// 会话锁来源 / 版本面
+// ---------------------------------------------------------------------------
+
+/** `/v1/health.sessionLockInfo` 与 createHubServer().sessionLock 的同一份口径。 */
+function sessionLockInfo() {
+  return {
+    source: sessionLockSource,
+    corePath: sessionLockCorePath,
+    pluginVersion: sessionLockPluginVersion,
+    coreApiVersion: sessionLockCoreApiVersion,
+    supportedCoreApi: sessionLockSupportedCoreApi,
+    reason: sessionLockReason,
+  };
+}
 
 /**
  * `GET /v1/extensions` 的正文：当前进程拉 pi 时真正会加载的扩展。
@@ -1133,6 +1157,8 @@ export function createHubServer({ fetchJson } = {}) {
           unknownEvents: registry.unknownEvents(),
           // 锁的实际来源：plugin = pi-session-lock，fallback = 仓内最小实现（与 doctor/banner 同口径）。
           sessionLock: sessionLockSource,
+          // 版本面：插件版本 + 冻结的 core API 版本；降级时为 null（不报错），reason 是降级的一行原因。
+          sessionLockInfo: sessionLockInfo(),
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
@@ -1702,8 +1728,8 @@ export function createHubServer({ fetchJson } = {}) {
     registry,
     pairing,
     token,
-    /** 实际使用的锁来源与插件路径（banner / 测试读它，避免每处各自重新解析）。 */
-    sessionLock: { source: sessionLockSource, corePath: sessionLockCorePath },
+    /** 实际使用的锁来源、插件路径与版本面（banner / 测试读它，避免每处各自重新解析）。 */
+    sessionLock: sessionLockInfo(),
     /**
      * 起监听。**失败必须 reject**（旧实现只挂 listening 回调、没有 error 监听）：
      * EADDRINUSE 会变成 `server` 上的未处理 'error' 事件，Node 直接打整屏栈崩掉 ——

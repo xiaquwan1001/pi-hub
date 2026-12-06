@@ -70,11 +70,14 @@ pi-hub serve
   npm i -g pi-session-lock       # 可选：会话单写者判定用插件里的唯一实现
   ```
 
-  装了就自动用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`，
-  `/v1/health` 里 `sessionLock: "plugin"`；没装（或用了 `npm i --omit=optional`）则降级到仓内自带
-  的最小实现，同样打 `session lock: fallback`。**互斥口径不变**：还是 mkdir 原子抢锁 +
-  `owner.json` 判死，降级的只是插件侧的「让锁 / 自动 fork」等策略。
-  `doctor` 永远标注实际来源，所以「为什么我没装插件也没坏」和「我装了插件到底有没有生效」都是一眼可见的。
+  装了就自动用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`
+  以及 `plugin=<版本> coreApi=<CORE_API_VERSION>`，`/v1/health` 里是 `sessionLock: "plugin"` +
+  `sessionLockInfo:{pluginVersion,coreApiVersion,...}`。hub 只消费插件冻结的 `CORE_API_VERSION=1`：
+  插件缺失、版本不匹配或缺函数都会**显式降级**到仓内最小实现并打一行原因（`doctor` 的 `version:` 行
+  `plugin=null coreApi=null`）。**互斥口径不变**：还是 mkdir 原子抢锁 + `owner.json` 判死。
+  `doctor` 永远标注实际来源与版本，所以「为什么我没装插件也没坏」「我装了插件到底有没有生效」
+  「插件重构后 hub 还能不能跑」都是一眼可见的。依赖/参与面全表见
+  [`docs/PLUGIN-DEPS.md`](docs/PLUGIN-DEPS.md)。
 
 > 为什么不是 `pi-hub`：unscoped 的 `pi-hub` 首发被 npm 相似度策略 403 拒绝（"name too similar"），
 > 因此 `pi-hub-server` 才是 npm 上的正式名字；早先的 scoped 包 `@xuqianhui/pi-hub@0.3.1` 已弃用。

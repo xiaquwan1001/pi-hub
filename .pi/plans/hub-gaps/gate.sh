@@ -41,6 +41,7 @@ allow_for() {
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
+    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs" ;;
     *) echo "" ;;
   esac
 }
@@ -68,7 +69,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web webui researcher; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui researcher plugindeps; do allow_for "$l"; done)
   local changed out="" owner list=""
   changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
   local f a ok
@@ -77,7 +78,7 @@ check_boundary() {
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web webui researcher; do
+    for l in session registry server ui net pubproxy web webui researcher plugindeps; do
       for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -147,6 +148,8 @@ check_lane_selftest() {
               run_node_test webui    test/history-tools.mjs
               run_node_test webui    test/workspace-list.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
+    plugindeps) run_node_test plugindeps test/session-lock-compat.mjs
+                run_node_test plugindeps test/lock-plugins.mjs ;;
     all)
       run_node_test session  test/events-passthrough.mjs
       run_node_test session  test/lock-per-turn.mjs
@@ -163,6 +166,8 @@ check_lane_selftest() {
       run_node_test webui    test/web-ui.mjs
       run_node_test webui    test/history-tools.mjs
       run_node_test webui    test/workspace-list.mjs
+      run_node_test plugindeps test/session-lock-compat.mjs
+      run_node_test plugindeps test/lock-plugins.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac
@@ -190,6 +195,12 @@ selftest() {
   ( cd "$tmp" && rm -f src/evil.mjs test/registry-evict.mjs )
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane registry >/dev/null 2>&1; rc=$?
   [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 缺自测必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 缺自测仍绿"; bad=1; }
+
+  # 4) 兼容闸门失效（版本校验改成恒假）→ plugindeps 必红（证明新断言不是恒绿）
+  ( cd "$tmp" && git checkout -q -- . \
+      && sed -i -e 's/if (typeof api !== "number")/if (false)/' -e 's/if (api !== SUPPORTED_CORE_API)/if (false)/' src/session-lock.mjs )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane plugindeps >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 版本闸门失效必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 版本闸门失效仍绿"; bad=1; }
 
   [ $bad -eq 0 ] && { echo "[gate] SELFTEST: OK"; return 0; }
   echo "[gate] SELFTEST: FAIL"; return 1

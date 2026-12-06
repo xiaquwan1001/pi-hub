@@ -63,7 +63,15 @@ const { listSessions } = await import("../src/sessions-index.mjs");
 const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
 const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
 // 锁来源与 pi 版本：doctor/banner 必须能报出「真的在用哪份实现」，降级不许静默。
-const { capabilities: lockCapabilities, corePath: lockCorePath, lockSource } = await import("../src/session-lock.mjs");
+const {
+  capabilities: lockCapabilities,
+  coreApiVersion: lockCoreApiVersion,
+  corePath: lockCorePath,
+  lockReason: lockReasonText,
+  lockSource,
+  pluginVersion: lockPluginVersion,
+  supportedCoreApi: lockSupportedCoreApi,
+} = await import("../src/session-lock.mjs");
 const { probePiVersion } = await import("../src/pi-version.mjs");
 
 /**
@@ -373,10 +381,13 @@ if (command === "doctor") {
   console.log(`pi binary: ${PI_BIN}`);
   if (pi.ok) console.log(`pi version: ${pi.version}`);
   console.log(`session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
+  console.log(
+    `  version: plugin=${lockPluginVersion ?? "null"} coreApi=${lockCoreApiVersion ?? "null"} (hub supports ${lockSupportedCoreApi})`,
+  );
   const lockCaps = lockCapabilities();
   if (lockCaps?.note) console.log(`WARN 会话锁能力降级：${lockCaps.note}`);
   if (lockSource === "fallback") {
-    console.log("WARN 没找到 pi-session-lock，已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）");
+    console.log(`WARN 已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）：${lockReasonText ?? "原因未知"}`);
     console.log("     可选安装：npm i -g pi-session-lock（装上后这里会变成 session lock: plugin）");
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
@@ -766,8 +777,10 @@ if (listen.prompted) {
 }
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
-// 降级不许静默：banner 也报一份，和后端 /v1/health 的 sessionLock 字段同一口径。
+// 降级不许静默：banner 也报一份，和后端 /v1/health 的 sessionLock 字段同一口径（含版本面）。
 console.log(`  session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
+console.log(`  session lock version: plugin=${lockPluginVersion ?? "null"} coreApi=${lockCoreApiVersion ?? "null"}`);
+if (lockSource === "fallback") console.log(`  session lock fallback reason: ${lockReasonText ?? "原因未知"}`);
 // 路径必须走 CONFIG_DIR：PI_HUB_CONFIG_DIR 换目录时写死 ~/.config 会误导（V1 验收实测）。
 if (token) console.log(`  token: ${token.length} chars (file: ${tokenFile()}) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);

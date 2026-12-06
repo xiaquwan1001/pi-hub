@@ -5,6 +5,34 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.6.0 — 2026-12-06
+
+跨端一致性修复（网页侧 7 项）+ pi 插件依赖/参与面治理（重点是会话锁）。
+对应提交：`e92708c`（网页一致性）+ 本批插件治理（`src/session-lock.mjs` / `docs/PLUGIN-DEPS.md` / 新测试）。
+
+**网页端（按 consistency-audit 的 P1）**
+- 用量口径对齐安卓：tokens 两位 M、速率与缓存命中 1 位、成本 3 位
+- 推理强度本地化 `off→关 / minimal→极简 / low→低 / medium→中 / high→高 / xhigh→极高 / max→最大`
+  （option 的 value 仍是原始 level）
+- 会话组头 = 名称 + `~` 缩写路径，去掉 `text-transform:uppercase`
+- 错误从 3.2s toast 升级为可回看横幅（export/compact/fork/rename 四个 catch），不挡输入框
+- 消息菜单文案对齐安卓；工作区组头加 `⋮`（查看全部 / 折叠该组），复用 `openMenuAt(anchor)`
+- 文案统一：缓存命中 / 速率 / 思考过程
+
+**插件治理（会话锁）**
+- `src/session-lock.mjs` 先校验插件的 `CORE_API_VERSION`（插件 0.6.0 起冻结 = 1）再校验 8 个必需函数，
+  任一失败**显式降级**并打一行原因；新增导出 `pluginVersion` / `coreApiVersion` / `lockReason` / `supportedCoreApi`
+- `/v1/health` 新增 `sessionLockInfo`（`sessionLock` 字符串形状不变，老客户端不受影响）；
+  `pi-hub doctor` 与 serve banner 打 `plugin=<版本> coreApi=<n>`
+- `optionalDependencies`：`pi-session-lock ^0.3.1 → ^0.7.1`（本机与 npm latest 均 0.7.1）；「没装也能跑」仍成立
+- 新增 `docs/PLUGIN-DEPS.md`：hub ↔ 插件符号契约（8 个必需 + 9 个未用能力）、宿主 8 个包与 3 个 extension
+  的依赖结论、插件重构影响时间线（fork 吸收 / follow 拆分 / 询问式冲突策略 / mailbox 同源 / paseo 轮次锁）
+- 新增 `test/session-lock-compat.mjs`（假 core：v1 / v0 / 缺版本 / 缺函数 / import 抛 / 仅 `./core` 导出）
+  与 `test/lock-plugins.mjs`（断链 symlink、空目录、`chmod 000` 下 `/v1/plugins`、`/v1/extensions` 不 500）；
+  gate 新增 `plugindeps` lane 并接入 `--all` 与 `--selftest`
+- **D6（让锁协议 / 空闲 attach 释放）本轮不做**：hub 已按轮持锁，剩余窗口由插件 0.7 的 `ask` 策略缓解；
+  改它须同批动 3 处 + 桌面 TUI 对照（r7 曾半改被打红撤回）。理由与实现建议见 `docs/PLUGIN-DEPS.md` §5
+
 ## v0.5.0 — 2026-12-06
 
 网页 UI 两批 + 命令帮助/网页教程 + 目录列举。对应提交：`0e4197c` `4b51bba` `84fd858` `0c659ea`。
