@@ -5,7 +5,7 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
-## 未发布
+## v0.9.0 — 2026-12-06
 
 - 会话锁插件变成**彻底可选**（lane lock-optional）：`pi-hub` 不再预设 `pi-session-lock` 存在
   - `package.json` 删除 `optionalDependencies: pi-session-lock`：装不装由用户决定

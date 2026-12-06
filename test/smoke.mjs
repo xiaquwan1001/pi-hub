@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { createHubServer } from "../src/server.mjs";
 import { listSessions } from "../src/sessions-index.mjs";
 import { lockDirFor } from "../src/session-lock.mjs";
@@ -27,6 +28,61 @@ const api = async (method, p, body) => {
   if (!res.ok) throw new Error(`${method} ${p} -> ${res.status} ${text}`);
   return text ? JSON.parse(text) : null;
 };
+
+/**
+ * 在隔离的 agentDir 夹具里起一个子 hub，返回它 `/v1/plugins` 的 host.extensions。
+ * 为什么开子进程：AGENT_DIR 是模块期常量（src/server.mjs），同进程换不了。
+ */
+async function hostExtensionsFromFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-hostfix-"));
+  const agent = path.join(dir, "agent");
+  const outside = path.join(dir, "outside");
+  const exts = path.join(agent, "extensions");
+  fs.mkdirSync(path.join(exts, "inner"), { recursive: true });
+  fs.writeFileSync(path.join(exts, "inner", "index.js"), "export default {};\n");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, "index.js"), "export default {};\n");
+  fs.symlinkSync(outside, path.join(exts, "linked"));
+  fs.writeFileSync(path.join(exts, "notes.txt"), "not an extension\n");
+  const root = path.resolve(import.meta.dirname, "..");
+  const script = `
+    import { createHubServer } from ${JSON.stringify(path.join(root, "src", "server.mjs"))};
+    const hub = createHubServer();
+    const addr = await hub.listen({ port: 0, host: "127.0.0.1" });
+    const res = await fetch("http://127.0.0.1:" + addr.port + "/v1/plugins", {
+      headers: { authorization: "Bearer " + hub.token },
+    });
+    const body = await res.json();
+    process.stdout.write(JSON.stringify(body.host?.extensions ?? []));
+    await hub.close();
+  `;
+  const out = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+      env: {
+        ...process.env,
+        PI_HUB_AGENT_DIR: agent,
+        PI_HUB_CONFIG_DIR: path.join(dir, "config"),
+        PI_HUB_UPLOAD_DIR: path.join(dir, "uploads"),
+        PI_HUB_PORT: "0",
+        PI_HUB_HOST: "127.0.0.1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks = [];
+    const errs = [];
+    child.stdout.on("data", (c) => chunks.push(c));
+    child.stderr.on("data", (c) => errs.push(c));
+    child.on("close", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      try {
+        resolve({ list: JSON.parse(text), outsideTarget: outside });
+      } catch {
+        resolve({ list: [], outsideTarget: outside, error: Buffer.concat(errs).toString("utf8").slice(0, 300) });
+      }
+    });
+  }).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return out;
+}
 
 const t0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
@@ -209,22 +265,37 @@ try {
   // ---- B1-1：/v1/plugins 主机只读清单（契约 PLAN §3） ----
   const plugins = await api("GET", "/v1/plugins");
   const hostExt = Array.isArray(plugins.host?.extensions) ? plugins.host.extensions : [];
-  // 本机 extensions/ 里全是指向 ~/pi-plugins 的 symlink：必须靠 outsideAgentDir/realPath 保住，全剔=0 要红
-  const hostExtShapeOk =
-    hostExt.length > 0 &&
-    hostExt.every(
-      (e) =>
-        typeof e.path === "string" &&
-        e.path.startsWith("/") &&
-        typeof e.exists === "boolean" &&
-        typeof e.realPath === "string" &&
-        typeof e.outsideAgentDir === "boolean" &&
-        (e.exists ? e.ok === true : e.ok === false),
-    );
+  // 本机真值只校验形状（条目数随用户装法变化，不能拿它当判据）；
+  // 「symlink 出界条目不许被剔除」这条不变量改由下面的夹具子进程确定性验证。
+  const hostExtShapeOk = hostExt.every(
+    (e) =>
+      typeof e.path === "string" &&
+      e.path.startsWith("/") &&
+      typeof e.exists === "boolean" &&
+      typeof e.realPath === "string" &&
+      typeof e.outsideAgentDir === "boolean" &&
+      (e.exists ? e.ok === true : e.ok === false),
+  );
   check(
-    "plugins host extensions",
+    "plugins host extensions shape",
     hostExtShapeOk,
     `count=${hostExt.length} outside=${hostExt.filter((e) => e.outsideAgentDir).length}`,
+  );
+  const fixtureExt = await hostExtensionsFromFixture();
+  // 夹具：一个仓内实目录 + 一个指向仓外的 symlink + 一个非扩展文件（必须被忽略）
+  const byName = Object.fromEntries((fixtureExt.list ?? []).map((e) => [e.name, e]));
+  const fixtureOk =
+    Boolean(byName.inner && byName.linked) &&
+    !byName["notes.txt"] &&
+    byName.inner.exists === true &&
+    byName.inner.outsideAgentDir === false &&
+    byName.linked.exists === true &&
+    byName.linked.outsideAgentDir === true &&
+    byName.linked.realPath === fixtureExt.outsideTarget;
+  check(
+    "plugins host extensions fixture (symlink outside survives)",
+    fixtureOk,
+    `names=${Object.keys(byName).join(",") || "-"} linkedOutside=${byName.linked?.outsideAgentDir}`,
   );
   const hubMirrors = JSON.stringify(plugins.hub?.loaded) === JSON.stringify(exts.extensions) &&
     JSON.stringify(plugins.hub?.extras) === JSON.stringify(exts.extras) &&
