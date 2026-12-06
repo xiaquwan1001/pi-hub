@@ -265,7 +265,7 @@ function printStatus({ port, host, snap }) {
   console.log(`地址  ${formatListenUrl(host, port)}${["0.0.0.0", "::", "[::]"].includes(host) ? `（手机填 ${formatListenUrl(reachableHost(host), port)}）` : ""}`);
   if (!svc.usable) console.log(`监听  ${listenSourceText()}`);
   if (health.ok) {
-    const lock = health.sessionLockInfo?.version ? `${health.sessionLock} ${health.sessionLockInfo.version}` : health.sessionLock;
+    const lock = health.sessionLockInfo?.pluginVersion ? `${health.sessionLock} ${health.sessionLockInfo.pluginVersion}` : health.sessionLock;
     console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  锁 ${lock ?? "?"}`);
     console.log(`令牌  ${tokenFile()}`);
   } else if (health.unauthorized) {
