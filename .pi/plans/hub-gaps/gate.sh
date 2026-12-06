@@ -41,7 +41,7 @@ allow_for() {
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
-    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs" ;;
+    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs" ;;
     *) echo "" ;;
   esac
 }
@@ -164,6 +164,7 @@ check_lane_selftest() {
               run_node_test webui    test/workspace-list.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     plugindeps) run_node_test plugindeps test/session-lock-compat.mjs
+                run_node_test plugindeps test/lock-conformance.mjs
                 run_node_test plugindeps test/lock-plugins.mjs ;;
     all)
       run_node_test session  test/events-passthrough.mjs
@@ -183,6 +184,7 @@ check_lane_selftest() {
       run_node_test webui    test/history-pages.mjs
       run_node_test webui    test/workspace-list.mjs
       run_node_test plugindeps test/session-lock-compat.mjs
+      run_node_test plugindeps test/lock-conformance.mjs
       run_node_test plugindeps test/lock-plugins.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;

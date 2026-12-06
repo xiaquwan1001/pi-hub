@@ -1,0 +1,50 @@
+# lane lock-decouple / 第 A 步：把会话锁耦合收成可机检的契约
+
+- 分支：`lock-decouple`（worktree `/tmp/wt/lock-decouple`，基底 `master@8193986`）
+- 范围：纯加载层 + 测试，**不改任何消费语义**（`pi-session.mjs` 一行未动）
+- 目标：hub 与 `pi-session-lock` 之间只剩两条契约 —— ①消费面（7 符号 + `CORE_API_VERSION`）
+  ②落盘协议（目录命名 / `owner.json` / 只有 `dead` 可回收），且第 ② 条有闸门
+
+## 改了什么
+
+| 文件 | 变化 |
+|---|---|
+| `src/lock-protocol.mjs`（新） | 落盘协议唯一常量表：`SUPPORTED_CORE_API`、`REQUIRED_CORE_EXPORTS`、`IDENTITY_KEY`、`LOCK_ROOT_DIRNAME`/`LOCK_DIR_SUFFIX`/`OWNER_FILE_NAME`、`OWNER_REQUIRED_FIELDS`、`OWNER_VERDICTS`、`resolveAgentDir`/`canonicalSessionPath`/`lockDirFor`/`ownerPath` |
+| `src/session-lock-fallback.mjs` | 删掉自己那份常量与 `lockDirFor` 实现，改 import 协议；`owner.sessionFile` 与插件同口径写规范绝对路径（原先写调用者传入原文） |
+| `src/session-lock.mjs` | `SUPPORTED_CORE_API`/`REQUIRED` 从协议 import（加载逻辑不变） |
+| `test/lock-conformance.mjs`（新） | 插件 + 内置实现跑同一批夹具逐条比对 |
+| `test/session-lock-compat.mjs` | tmp 复制清单补 `lock-protocol.mjs`（新模块依赖） |
+| `.pi/plans/hub-gaps/gate.sh` | plugindeps lane 白名单 + 自测加 `test/lock-conformance.mjs` |
+| `docs/PLUGIN-DEPS.md` / `CHANGELOG.md` | 记录两条契约与闸门 |
+
+## 数字
+
+```
+node test/lock-conformance.mjs                 → 23 pass, 0 fail, 0 skip（plugin + fallback）
+HOME=$(mktemp -d) node test/lock-conformance.mjs → 20 pass, 0 fail, 0 skip（仅 fallback，带未装插件提示）
+gate.sh --lane plugindeps                      → PASS（compat 6 / conformance 23 / plugins 3）
+gate.sh --lane session                         → PASS（events 53 / lock-per-turn 5）
+check-syntax.mjs                               → 62/62 files ok
+```
+
+## 判别力（阴性对照，全部在 `/tmp/negctl` 副本上做，主工作区未受影响）
+
+| 注入的坏改动 | 结果 |
+|---|---|
+| `lock-protocol.mjs` 哈希 sha256→md5 | FAIL：锁目录命名 4 条全红 |
+| fallback `peek` 把 verdict 映射成固定 `live` | FAIL：dead/重启判定用例红 |
+| fallback `claim` 把 conflict 当 owned | FAIL：`claim 遇到活着的别人 ⇒ conflict` 红 |
+| `SUPPORTED_CORE_API` 改成 2 | FAIL：`session-lock-compat` 两条红（版本闸门生效） |
+
+## 基线对照（不是本次引入）
+
+`test/interop-desktop-lock.mjs`（1 FAIL）与 `test/lock-and-resume.mjs`（2 FAIL，`file=undefined`
+→ 插件 `lockDirFor` 收到 undefined）依赖**正在跑的本机 hub 实例**，在 `master` 的 `git archive`
+副本上结果一模一样；`test/smoke.mjs` 的 `plugins host extensions — count=0` 同样在 master 副本上红。
+三者都不在 gate 的 lane 里（需活会话/宿主扩展目录），本次未改动相关代码。
+
+## 后续（B/C，未做）
+
+- B：反转默认（hub 自带实现为唯一默认，插件只在显式 `--lock-core`/env 时启用），删掉
+  `src/session-lock.mjs` 的 5 条安装路径猜测（对 pi npm 布局与 `~/pi-plugins` 的硬编码假设）
+- C：锁交还给 pi 子进程（不设 `PI_SESSION_LOCK=off`），牵动 `docs/PLUGIN-DEPS.md` §5/D6 的 E9
