@@ -4,6 +4,8 @@ import { SESSIONS_DIR } from "./config.mjs";
 
 const HEAD_BYTES = 64 * 1024;
 const CACHE_TTL_MS = 3000;
+/** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
+export const PREVIEW_MAX = 160;
 
 /** @type {{at:number, entries:any[]}} */
 let cache = { at: 0, entries: [] };
@@ -49,7 +51,7 @@ function parseHead(text) {
               .filter((b) => b?.type === "text")
               .map((b) => b.text)
               .join("\n");
-      if (text) meta.preview = text.slice(0, 160);
+      if (text) meta.preview = text.slice(0, PREVIEW_MAX);
       if (meta.name && meta.id) break;
     }
   }
@@ -70,8 +72,43 @@ function readFileMeta(file, stat) {
 }
 
 /**
+ * 单个会话文件里首条用户消息的文本（截断 `PREVIEW_MAX`）；文件不存在/坏行/还没有用户消息 → null。
+ * 续会话（resume）时 `LiveSession` 用它补 `firstUserText`：pi 不会重放首条用户消息。
+ * @param {string} file
+ * @returns {string|null}
+ */
+export function readFilePreview(file) {
+  try {
+    return parseHead(readHead(file)).preview ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 会话列表行的唯一排序口径：`updatedAt` 降序，同 timestamp 用 `id` 升序兜底。
+ * 稳定且确定：两个 hub 请求之间同 timestamp 的行不会互换位置（客户端列表不会抖）。
+ * 原地排序并返回同一个数组（调用方持有 rows 的所有权）。
+ * @template {{id:string, updatedAt?:string|null}} T
+ * @param {T[]} rows
+ * @returns {T[]}
+ */
+export function sortSessionRows(rows) {
+  const at = (row) => {
+    const ms = Date.parse(row?.updatedAt ?? "");
+    return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+  };
+  return rows.sort((a, b) => {
+    const diff = at(b) - at(a);
+    if (diff) return diff;
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+}
+
+/**
  * 列出会话库里的一级会话文件（不追 subagent 嵌套目录）。
- * @param {{limit?:number}} [opts]
+ * @param {{limit?:number, force?:boolean}} [opts]
  */
 export function listSessions(opts = {}) {
   const limit = opts.limit ?? 200;
@@ -120,7 +157,7 @@ export function listSessions(opts = {}) {
       });
     }
   }
-  entries.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  sortSessionRows(entries);
   cache = { at: now, entries };
   return entries.slice(0, limit);
 }
