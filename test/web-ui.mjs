@@ -127,10 +127,10 @@ check("菜单销毁路径：blur", app.includes('window.addEventListener("blur",
 check("菜单销毁路径：Escape", /event\.key === "Escape"\) closeCtxMenu\(\)/.test(app));
 check("菜单销毁路径：滚动", app.includes('box.addEventListener("scroll", closeCtxMenu)'));
 check(
-  "菜单项 = 复制 / 分叉 / 用量详情",
-  app.includes('{ act: "copy", label: "复制" }') &&
-    app.includes('{ act: "fork", label: "分叉" }') &&
-    app.includes('{ act: "usage", label: "用量详情" }'),
+  "菜单项文案对齐安卓 = 复制全文 / 分叉会话 / 用量统计",
+  app.includes('{ act: "copy", label: "复制全文" }') &&
+    app.includes('{ act: "fork", label: "分叉会话" }') &&
+    app.includes('{ act: "usage", label: "用量统计" }'),
 );
 check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="[^"]*modal/.test(app));
 
@@ -162,7 +162,7 @@ check("菜单层级高于抽屉（rail ⋯ 的菜单要盖在侧栏上）", menu
 check("rail ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-rail-more"))'));
 check("顶栏 ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-menu"))'));
 check("不再有直接切 #menu.hidden 的入口", !/\$\("menu"\)\.hidden = !/.test(app));
-check("销毁路径：外部 pointerdown", app.includes("closeAnchoredMenu();") && /if \(menu.contains\(event.target\) \|\| anchoredMenu.anchor.contains\(event.target\)\) return;/.test(app));
+check("销毁路径：外部 pointerdown", app.includes("closeAnchoredMenu();") && /if \(anchoredMenu\.el\.contains\(event\.target\) \|\| anchoredMenu\.anchor\.contains\(event\.target\)\) return;/.test(app));
 check("销毁路径：失焦", /window.addEventListener\("blur", \(\) => closeAnchoredMenu\(\)\)/.test(app));
 check("销毁路径：任何滚动（捕获阶段）", /window.addEventListener\("scroll", \(\) => closeAnchoredMenu\(\), true\)/.test(app));
 check("销毁路径：Escape", /if \(closeAnchoredMenu\(\)\) return;/.test(app));
@@ -170,7 +170,7 @@ check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(
 
 // ---------- 13) 收起/展开线索对称（R8-F2） ----------
 check("抽屉收起按钮用 ‹", /id="btn-drawer-close"[^>]*aria-label="收起侧栏"[^>]*>‹</.test(html));
-check("不再用 ✕ 图标", !/>✕</.test(html));
+check("抽屉收起按钮不再用 ✕ 图标", !/id="btn-drawer-close"[^>]*>✕</.test(html));
 check("与折叠态 › 成对（展开侧栏）", /id="btn-rail-expand"[^>]*aria-label="展开侧栏"[^>]*>›</.test(html));
 check(
   "新建会话标题行有 ▸/▾ 两态（由 aria-expanded 驱动）",
@@ -200,6 +200,45 @@ check(
 );
 check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);\n  \/\/ 这里不再 renderMessages/.test(app));
 check("首帧未开会话仍保留「模型…」占位", html.includes("<option value=\"\">模型…</option>"));
+
+// ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
+const model = read("web/model.js");
+check("速率一位小数（不再 Math.round）", model.includes("速率 ${rate.toFixed(1)} tok/s") && !model.includes("Math.round(rate)"));
+check("命中率一位小数且字段名 = 缓存命中", model.includes("缓存命中 ${(hit * 100).toFixed(1)}%") && !model.includes("Math.round(hit * 100)"));
+check("M 两位（对齐安卓 1.00M）", /\.toFixed\(2\)\}M/.test(model));
+check("成本 3 位（对齐安卓 $3.087）", model.includes("$${cost.toFixed(3)}"));
+check("强度 option label 走本地化映射", app.includes("option.textContent = thinkingLevelLabel(level)"));
+check("强度 option 的 value 仍是原始 level", app.includes("option.value = level;"));
+check("强度映射表在 model.js 且含 关/极简/低/中/高/极高/最大", /off: "关"/.test(model) && /minimal: "极简"/.test(model) && /low: "低"/.test(model) && /medium: "中"/.test(model) && /high: "高"/.test(model) && /xhigh: "极高"/.test(model) && /max: "最大"/.test(model));
+check("组头走 workspaceHeader（名称 + ~ 路径）", app.includes("workspaceHeader(group.cwd, home)") && /export function workspaceHeader/.test(model));
+check("组头路径副行有独立元素 .cwd-path", app.includes('path.className = "cwd-path"'));
+check("组头去掉了 text-transform:uppercase", !/\.group-title\s*\{[^}]*text-transform:\s*uppercase/.test(css));
+check("组头不再整条绝对路径大写（cwd 只放名称）", app.includes("cwd.textContent = groupName"));
+check("思考块统一叫「思考过程」", app.includes('summaryLabel.textContent = "思考过程"'));
+
+// ---------- 17) 错误从 3.2s toast 升级成常驻横幅（P1-9） ----------
+check("HTML 有常驻错误横幅 + 关闭按钮", html.includes('id="error-banner"') && html.includes('id="error-banner-close"'));
+check("横幅在顶栏之后、消息区之前（不挡输入框）", html.indexOf('id="error-banner"') > html.indexOf('class="topbar"') && html.indexOf('id="error-banner"') < html.indexOf('id="messages"'));
+check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
+check("保留手动关闭", app.includes('$("error-banner-close").addEventListener("click", hideError)') && /function hideError\(\)/.test(app));
+for (const [fn, msg] of [
+  ["exportSession", "导出失败"],
+  ["forkSession", "分叉失败"],
+]) {
+  const body = app.slice(app.indexOf(`async function ${fn}`));
+  check(`${fn} 的 catch 走 showError（${msg}）`, body.includes(`showError(\`${msg}：`), msg);
+}
+check("rename catch 走 showError", app.includes("showError(`重命名失败："));
+check("compact catch 走 showError", app.includes("showError(`压缩失败："));
+check("横幅有 CSS 且 hidden 时 display:none", /\.error-banner\s*\{[^}]*position:\s*fixed/.test(css) && /\.error-banner\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
+
+// ---------- 18) 工作区组头 ⋮ 复用 openMenuAt（P1-11） ----------
+check("HTML 有组头菜单两项", html.includes('id="group-menu"') && html.includes('id="btn-group-all"') && html.includes('id="btn-group-toggle"'));
+check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
+check("组头菜单项 = 查看全部会话 / 折叠该组", app.includes("`查看全部会话（${count}）`") && app.includes('"折叠该组"'));
+check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
+check("两张锚定菜单共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu")])'));
+check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

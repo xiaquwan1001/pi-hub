@@ -1022,8 +1022,6 @@ select:focus {
   font-size: 11px;
   color: var(--fg-dim);
   padding: 10px 6px 4px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 /* 分组头本体是 button（可折叠，R8-F3）：chevron 旋转 + aria-expanded + 折叠态显示会话数 */
@@ -1037,8 +1035,6 @@ select:focus {
   background: transparent;
   color: inherit;
   font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
   text-align: left;
   padding: 0;
   cursor: pointer;
@@ -1058,11 +1054,24 @@ select:focus {
 }
 
 .group-title .group-toggle .cwd {
+  flex: 0 1 auto;
+  max-width: 60%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+/* 组头副行 = `~` 缩写路径（对齐安卓 WorkspaceHeader）；以前这里画的是整条大写绝对路径 */
+.group-title .group-toggle .cwd-path {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 10px;
+  opacity: 0.75;
 }
 
 /* 折叠态才显示「N 个会话」：展开时列表本身就是答案 */
@@ -1095,10 +1104,24 @@ select:focus {
   cursor: pointer;
 }
 
-.group-title .group-new:hover {
+.group-title .group-new:hover,
+.group-title .group-more:hover {
   color: var(--fg);
   border-color: var(--line);
   background: var(--bg-raise);
+}
+
+/* 组头 ⋮（P1-11）：与 ＋ 同一档视觉，菜单走 openMenuAt(anchor) */
+.group-title .group-more {
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 .session-item {
@@ -1220,6 +1243,52 @@ select:focus {
   font-size: 13px;
   z-index: 50;
   max-width: 90vw;
+}
+
+/* 常驻错误横幅（P1-9）：顶栏下方、不自动消失、可手动关闭；不覆盖输入框 */
+.error-banner {
+  position: fixed;
+  top: calc(56px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(720px, calc(100vw - 24px));
+  background: #2a1b1f;
+  border: 1px solid var(--danger);
+  color: #ffd9d9;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  z-index: 44;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.error-banner[hidden] {
+  display: none;
+}
+
+.error-banner #error-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.error-banner button {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.error-banner button:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 @media (min-width: 760px) {

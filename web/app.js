@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatTokens,
   groupCollapsedText,
+  guessHome,
   historyToItems,
   matchModelValue,
   menuPlacement,
@@ -14,10 +15,12 @@ import {
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
+  thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
   usageLines,
+  workspaceHeader,
 } from "./model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -191,10 +194,13 @@ function renderDrawer() {
   }
 
   let groupIndex = 0;
+  // home 从 cwd 里认（对齐安卓 guessHome）：网页拿不到服务端 home，认不出来就按原路径画
+  const home = guessHome(state.sessions.map((s) => s.cwd));
   for (const group of groupSessions(filtered)) {
     // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
     // （它的 cwd 就是 groupSessions 里那句「(未知工作区)」占位 key）。
     const rowsId = `group-rows-${(groupIndex += 1)}`;
+    const { name: groupName, path: groupPath } = workspaceHeader(group.cwd, home);
     const head = document.createElement("div");
     head.className = "group-title";
     const toggle = document.createElement("button");
@@ -204,12 +210,17 @@ function renderDrawer() {
     toggle.setAttribute("aria-controls", rowsId);
     const cwd = document.createElement("span");
     cwd.className = "cwd";
-    cwd.textContent = group.cwd;
+    // 组头文案 = 名称 + `~` 缩写路径（对齐安卓 WorkspaceHeader）；以前是整条绝对路径大写
+    cwd.textContent = groupName;
     cwd.title = group.cwd;
+    const path = document.createElement("span");
+    path.className = "cwd-path";
+    path.textContent = groupPath;
+    path.title = group.cwd;
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = groupCollapsedText(group.rows.length);
-    toggle.append(cwd, count);
+    toggle.append(cwd, path, count);
     // 同一仓库直接开新会话：不用滚到抽屉底部那个表单
     const add = document.createElement("button");
     add.type = "button";
@@ -221,7 +232,20 @@ function renderDrawer() {
       event.stopPropagation();
       openNewSession(group.cwd);
     });
-    head.append(toggle, add);
+    // 工作区组头 ⋮（对齐安卓工作区长按菜单）：复用 openMenuAt(anchor) 定点定位
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "group-more";
+    more.textContent = "⋮";
+    more.dataset.cwd = group.cwd;
+    more.dataset.count = String(group.rows.length);
+    more.title = `${groupName} 更多操作`;
+    more.setAttribute("aria-label", `${groupName} 更多操作`);
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleGroupMenu(more);
+    });
+    head.append(toggle, add, more);
     list.append(head);
 
     const rows = document.createElement("div");
@@ -525,9 +549,10 @@ function ensureCtxMenu() {
 }
 
 function msgMenuItems(item) {
-  const items = [{ act: "copy", label: "复制" }];
-  if (item.role === "assistant") items.push({ act: "fork", label: "分叉" });
-  if (item.usage) items.push({ act: "usage", label: "用量详情" });
+  // 文案对齐安卓（`messageMenuActions`）：复制全文 / 分叉会话 / 用量统计
+  const items = [{ act: "copy", label: "复制全文" }];
+  if (item.role === "assistant") items.push({ act: "fork", label: "分叉会话" });
+  if (item.usage) items.push({ act: "usage", label: "用量统计" });
   return items;
 }
 
@@ -654,6 +679,8 @@ const anchoredMenu = { el: null, anchor: null };
 
 /** @param {HTMLElement} menu @param {HTMLElement} anchor */
 function openMenuAt(menu, anchor) {
+  // 另一张锚定菜单（顶栏 ⋯ / 组头 ⋮）还开着就先收掉，免得两张菜单叠在一起
+  if (anchoredMenu.el && anchoredMenu.el !== menu) anchoredMenu.el.hidden = true;
   menu.hidden = false;
   menu.style.position = "fixed";
   // 先挪到窗口外量尺寸：量完再定位，否则首帧会从旧位置闪一次
@@ -690,16 +717,63 @@ function toggleMenuAt(anchor) {
   else openMenuAt(menu, anchor);
 }
 
+/** 组头 ⋮ 菜单当前指向的 cwd（抽屉重画后锚点会换新，选择存这里不掉）。 */
+let groupMenuCwd = null;
+
+/**
+ * 工作区组头 ⋮：复用同一个 openMenuAt(anchor) 定位器（不另写一套）。
+ * 项集合先上安卓工作区长按菜单里的前两项（查看全部会话 / 折叠该组）。
+ */
+function toggleGroupMenu(anchor) {
+  const menu = $("group-menu");
+  if (anchoredMenu.anchor === anchor && !menu.hidden) {
+    closeAnchoredMenu();
+    return;
+  }
+  groupMenuCwd = anchor.dataset.cwd ?? null;
+  const count = Number(anchor.dataset.count) || 0;
+  const collapsed = state.collapsedGroups.includes(groupMenuCwd);
+  $("btn-group-all").textContent = `查看全部会话（${count}）`;
+  $("btn-group-toggle").textContent = collapsed ? "展开该组" : "折叠该组";
+  openMenuAt(menu, anchor);
+}
+
+/** 「查看全部会话」= 清掉搜索过滤并展开该组，把这一组会话全部列出来。 */
+function showAllGroupSessions() {
+  const cwd = groupMenuCwd;
+  closeAnchoredMenu();
+  if (!cwd) return;
+  if (state.collapsedGroups.includes(cwd)) {
+    state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, cwd);
+    store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
+  }
+  if (state.search) {
+    state.search = "";
+    $("session-search").value = "";
+  }
+  renderDrawer();
+}
+
+function toggleGroupCollapsed() {
+  const cwd = groupMenuCwd;
+  closeAnchoredMenu();
+  if (!cwd) return;
+  state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, cwd);
+  store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
+  renderDrawer();
+}
+
 /** 销毁路径：外部点击 / 失焦 / 任何滚动（fixed 菜单不跟滚）/ resize（窗口变了就得重算）。 */
 function bindAnchoredMenu() {
-  const menu = $("menu");
-  menu.addEventListener("pointerdown", (event) => event.stopPropagation());
+  for (const menu of [$("menu"), $("group-menu")]) {
+    menu.addEventListener("pointerdown", (event) => event.stopPropagation());
+  }
   document.addEventListener(
     "pointerdown",
     (event) => {
       if (!anchoredMenu.anchor) return;
-      // 锚点自己的点击交给 toggleMenuAt，否则会「先关再开」
-      if (menu.contains(event.target) || anchoredMenu.anchor.contains(event.target)) return;
+      // 锚点自己的点击交给 toggle* 入口，否则会「先关再开」
+      if (anchoredMenu.el.contains(event.target) || anchoredMenu.anchor.contains(event.target)) return;
       closeAnchoredMenu();
     },
     true,
@@ -1244,8 +1318,9 @@ async function loadThinking(id) {
   select.textContent = "";
   for (const level of state.levels) {
     const option = document.createElement("option");
+    // value 保持原始 level（POST /thinking 认它）；只把 label 本地化成 关/极简/低/中/高
     option.value = level;
-    option.textContent = level;
+    option.textContent = thinkingLevelLabel(level);
     select.append(option);
   }
   if (state.level) select.value = state.level;
@@ -1415,7 +1490,7 @@ async function forkSession({ item = null, clone = false } = {}) {
     }
     toast("已分叉到新会话");
   } catch (err) {
-    toast(`分叉失败：${err.message}`);
+    showError(`分叉失败：${err.message}`);
   }
 }
 
@@ -1437,7 +1512,7 @@ async function exportSession() {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
     toast(`已导出 ${name}`);
   } catch (err) {
-    toast(`导出失败：${err.message}`);
+    showError(`导出失败：${err.message}`);
   }
 }
 
@@ -1460,6 +1535,19 @@ function toast(message) {
   toast.timer = setTimeout(() => {
     box.hidden = true;
   }, 3200);
+}
+
+/**
+ * 常驻错误横幅（P1-9）：3.2s toast 一闪就没、错误的 `message` 根本没机会读。
+ * 横幅不自动消失（保留手动关闭 ✕），位置在顶栏下方，不遮输入框。
+ */
+function showError(message) {
+  $("error-banner-text").textContent = message;
+  $("error-banner").hidden = false;
+}
+
+function hideError() {
+  $("error-banner").hidden = true;
 }
 
 /** 只让抽屉可见（数据已经在 state 里），不重新拉列表。 */
@@ -1717,6 +1805,10 @@ function wire() {
   $("btn-rail-expand").addEventListener("click", () => setSidebarCollapsed(false));
   bindMsgContextMenu();
   bindAnchoredMenu();
+  // 组头 ⋮ 菜单（与顶栏 ⋯ 同一个 openMenuAt 定位器）
+  $("btn-group-all").addEventListener("click", showAllGroupSessions);
+  $("btn-group-toggle").addEventListener("click", toggleGroupCollapsed);
+  $("error-banner-close").addEventListener("click", hideError);
   // 跨断点拖窗：顶栏入口要不要让位给图标栏跟着宽度变
   window.addEventListener("resize", applyTopbarChrome);
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
@@ -1874,7 +1966,7 @@ function wire() {
       await api(`/v1/sessions/${state.sessionId}/name`, { method: "POST", body: { name } });
       $("session-title").textContent = name;
     } catch (err) {
-      toast(`重命名失败：${err.message}`);
+      showError(`重命名失败：${err.message}`);
     }
   });
   $("btn-compact").addEventListener("click", async () => {
@@ -1884,7 +1976,7 @@ function wire() {
       await api(`/v1/sessions/${state.sessionId}/compact`, { method: "POST", body: {} });
       toast("已请求压缩");
     } catch (err) {
-      toast(`压缩失败：${err.message}`);
+      showError(`压缩失败：${err.message}`);
     }
   });
   $("btn-update").addEventListener("click", async () => {

@@ -3,9 +3,11 @@
 // 重点：toolResult 行必须按 toolCallId 并回工具卡片（否则重开会话后 bash 卡片只有「完成」、
 // 展开没内容、也没有耗时）。
 import {
+  displayPathLabel,
   formatDuration,
   formatTokens,
   groupCollapsedText,
+  guessHome,
   historyToItems,
   matchModelValue,
   menuPlacement,
@@ -13,10 +15,12 @@ import {
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
+  thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
   usageLines,
+  workspaceHeader,
 } from "../web/model.js";
 
 let failures = 0;
@@ -136,16 +140,46 @@ const STATS = {
 };
 const lines = usageLines(STATS, null);
 check(
-  "宽屏一行：上下文/占用/tok·s/缓存/成本",
-  lines.full === "上下文 16% · 160.0k/1.0M · 100 tok/s · 缓存 98% · $1.2346",
+  "宽屏一行：上下文/占用/速率/缓存命中/成本",
+  lines.full === "上下文 16% · 160.0k/1.00M · 速率 100.3 tok/s · 缓存命中 98.2% · $1.235",
   lines.full,
 );
 check("窄屏只留 16% · $1.23", lines.narrow === "16% · $1.23", lines.narrow);
 const noRates = usageLines({ ...STATS, tokensPerSecond: null, cacheHitRate: null }, null);
-check("速率为 null 时整段不画", !noRates.full.includes("tok/s") && !noRates.full.includes("缓存"), noRates.full);
+check("速率为 null 时整段不画", !noRates.full.includes("tok/s") && !noRates.full.includes("缓存命中"), noRates.full);
 check("没上下文时回退本机累计", usageLines({}, { totalTokens: 1234 }).full === "本机累计 1.2k tokens");
 check("全空给空串（脚注整体隐藏）", usageLines(null, null).full === "");
-check("formatTokens 口径", formatTokens(1_600_000) === "1.6M" && formatTokens(160_000) === "160.0k" && formatTokens(980) === "980");
+check(
+  "formatTokens 口径：M 两位（对齐安卓 1.00M / 28.39M）",
+  formatTokens(1_600_000) === "1.60M" && formatTokens(28_390_000) === "28.39M" && formatTokens(160_000) === "160.0k" && formatTokens(980) === "980",
+  `${formatTokens(1_600_000)} / ${formatTokens(28_390_000)}`,
+);
+// 边界：越界值不能变成 `1.00M` 以下 —— 1 000 000 整刚好进 M 档
+check("formatTokens 1000 与 1000000 的档位边界", formatTokens(999) === "999" && formatTokens(1_000_000) === "1.00M");
+
+// ---------- 推理强度本地化（P1-5） ----------
+check("off → 关", thinkingLevelLabel("off") === "关");
+check("minimal → 极简", thinkingLevelLabel("minimal") === "极简" && thinkingLevelLabel("MINIMAL") === "极简");
+check("low/medium/high", thinkingLevelLabel("low") === "低" && thinkingLevelLabel("medium") === "中" && thinkingLevelLabel("high") === "高");
+check("xhigh/max 也对齐安卓（极高 / 最大）", thinkingLevelLabel("xhigh") === "极高" && thinkingLevelLabel("max") === "最大");
+check("未知 level 原样返回（不丢信息）", thinkingLevelLabel("turbo") === "turbo" && thinkingLevelLabel(null) === "");
+
+// ---------- 组头路径（P1-7：名称 + ~ 缩写路径） ----------
+check("home 从 /home/<user> 猜", guessHome(["/tmp/x", "/home/me/a/b"]) === "/home/me");
+check("home 从 /Users/<user> 与 /root 猜", guessHome(["/Users/me/x"]) === "/Users/me" && guessHome(["/root/y"]) === "/root");
+check("猜不到 home 给 null", guessHome(["/srv/app", ""]) === null && guessHome(undefined) === null);
+check("home 下的路径缩写为 ~/x", displayPathLabel("/home/me/pi-plugins", "/home/me") === "~/pi-plugins");
+check("home 本身就是 ~", displayPathLabel("/home/me", "/home/me") === "~");
+check("末两段以内原样返回", displayPathLabel("/srv/app", null) === "/srv/app");
+check("超过两段只留末两段", displayPathLabel("/home/me/a/b/c", "/home/me") === "~/…/b/c");
+check("无 home 也按绝对路径缩到末两段", displayPathLabel("/srv/a/b/c", null) === "/…/b/c");
+check("根路径保持 /", displayPathLabel("/", null) === "/");
+check("空路径给空串", displayPathLabel("", "/home/me") === "" && displayPathLabel(null, null) === "");
+const head = workspaceHeader("/home/me/pi-plugins", "/home/me");
+check("组头名称 = cwd 末段", head.name === "pi-plugins" && head.path === "~/pi-plugins", JSON.stringify(head));
+const ungrouped = workspaceHeader("(未知工作区)", null);
+check("未分类组不重复画同名路径", ungrouped.name === "(未知工作区)" && ungrouped.path === "", JSON.stringify(ungrouped));
+check("尾斜杠不影响末段", workspaceHeader("/home/me/pi-hub-suite/", "/home/me").name === "pi-hub-suite");
 
 // ---------- 锚定菜单落点（R8-F1：菜单从被点的按钮旁长出，不出窗口） ----------
 const VIEW = { width: 1440, height: 900 };

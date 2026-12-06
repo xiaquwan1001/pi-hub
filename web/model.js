@@ -14,6 +14,25 @@ export function formatDuration(ms) {
   return `${minutes}m${String(seconds).padStart(2, "0")}s`;
 }
 
+/**
+ * 推理强度的中文标签（`off` → 关 …）。`#thinking-select` 的 option **value 仍是原始 level**，
+ * 只换 label，否则 `POST /v1/sessions/:id/thinking` 会收到中文串。
+ */
+const THINKING_LEVEL_LABELS = {
+  off: "关",
+  minimal: "极简",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最大",
+};
+
+export function thinkingLevelLabel(level) {
+  const raw = String(level ?? "");
+  return THINKING_LEVEL_LABELS[raw.trim().toLowerCase()] ?? raw;
+}
+
 /** 工具卡右侧状态文案：耗时一律带上（只有「完成」看不出这条命令跑了多久）。 */
 export function toolStateText(tool, now = Date.now()) {
   const took = formatDuration(tool.durationMs);
@@ -40,17 +59,22 @@ export function sessionTitle(session, fallbackId = "") {
   return id ? id.slice(0, 8) : "pi hub";
 }
 
-/** token 数 → `1.6M` / `160.0k` / `980`（脚注与历史回放同一套口径）。 */
+/**
+ * token 数 → `1.60M` / `160.0k` / `980`（脚注与历史回放同一套口径）。
+ * M 两位是安卓 `Stats.kt` 的口径（`1.00M / 28.39M`）：同一会话换端看数字不能变。
+ */
 export function formatTokens(n) {
   const v = Number(n) || 0;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
   if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
   return String(v);
 }
 
 /**
  * 底部用量脚注：同一条信息只出现一次，合成一行（W1-b）。
- * 宽屏 `上下文 16% · 160.0k/1.0M · 100 tok/s · 缓存 98% · $1.2346`；窄屏（<420px，CSS 切）只留 `16% · $1.23`。
+ * 宽屏 `上下文 16% · 160.0k/1.00M · 速率 100.3 tok/s · 缓存命中 98.2% · $1.235`；
+ * 窄屏（<420px，CSS 切）只留 `16% · $1.23`。
+ * 四舍五入口径对齐安卓（速率/命中率 1 位、M 两位、成本 3 位），字段名对齐「速率 / 缓存命中」。
  * 字段缺失就整段不画，不编数字；`tokensPerSecond`/`cacheHitRate` 为 null 一律跳过。
  */
 export function usageLines(stats, usage) {
@@ -69,12 +93,12 @@ export function usageLines(stats, usage) {
     parts.push(`本机累计 ${formatTokens(usage.totalTokens)} tokens`);
   }
   const rate = stats?.tokensPerSecond;
-  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) parts.push(`${Math.round(rate)} tok/s`);
+  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) parts.push(`速率 ${rate.toFixed(1)} tok/s`);
   const hit = stats?.cacheHitRate;
-  if (typeof hit === "number" && Number.isFinite(hit)) parts.push(`缓存 ${Math.round(hit * 100)}%`);
+  if (typeof hit === "number" && Number.isFinite(hit)) parts.push(`缓存命中 ${(hit * 100).toFixed(1)}%`);
   const cost = stats?.cost ?? usage?.cost ?? null;
   if (typeof cost === "number" && cost > 0) {
-    parts.push(`$${cost.toFixed(4)}`);
+    parts.push(`$${cost.toFixed(3)}`);
     narrow.push(`$${cost.toFixed(2)}`);
   }
   return { full: parts.join(" · "), narrow: narrow.join(" · ") };
@@ -224,6 +248,61 @@ export function menuPlacement(anchorRect, menuSize, viewport, gap = 10) {
   if (ab + gap + mh <= vh - EDGE) return { left, top: ab + gap, placement: "below" };
   if (at - gap - mh >= EDGE) return { left, top: at - gap - mh, placement: "above" };
   return { left, top: clamp(ab + gap, vh - mh - EDGE), placement: "clamped" };
+}
+
+/**
+ * 主机 home 的最佳猜测（对齐安卓 `guessHome`）：只认 `/home/<user>`、`/Users/<user>`、`/root`。
+ * 猜不到返回 null，路径展示退化为原样 —— 网页拿不到服务端 home，只能从 cwd 里认。
+ */
+export function guessHome(paths) {
+  const re = /^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(\/|$)/;
+  for (const path of paths ?? []) {
+    const hit = re.exec(String(path ?? "").trim());
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
+/** 路径的 `~` 缩写（`/home/me/x` + home=/home/me → `~/x`）。 */
+function shortenHome(path, home) {
+  const p = String(path ?? "").trim().replace(/[/\\]+$/, "");
+  const h = String(home ?? "").trim().replace(/[/\\]+$/, "");
+  if (!p) return "";
+  if (!h) return p;
+  if (p === h) return "~";
+  if (p.startsWith(`${h}/`)) return `~${p.slice(h.length)}`;
+  return p;
+}
+
+/**
+ * 窄屏路径标签（对齐安卓 `pathDisplayLabel`）：`~` 缩写后只留末两段（`~/…/foo/bar`）。
+ * 末两段以内原样返回，保证「看得出是哪一层」。
+ */
+export function displayPathLabel(path, home) {
+  const raw = String(path ?? "").trim();
+  if (!raw) return "";
+  if (raw === "/") return "/";
+  const shortened = shortenHome(raw, home) || "/";
+  if (shortened === "~" || shortened === "/") return shortened;
+  const homeBased = shortened.startsWith("~/");
+  const body = shortened.replace(/^~\//, "").replace(/^\//, "");
+  const segs = body.split("/").filter(Boolean);
+  if (segs.length <= 2) return shortened;
+  const prefix = homeBased ? "~/" : shortened.startsWith("/") ? "/" : "";
+  return `${prefix}…/${segs.slice(-2).join("/")}`;
+}
+
+/**
+ * 会话组头的两段文案（对齐安卓「名称 + ~ 缩写路径」）：
+ * 名称 = cwd 末段，路径 = displayPathLabel；路径与名称相同时不重复画。
+ */
+export function workspaceHeader(cwd, home) {
+  const raw = String(cwd ?? "").trim();
+  if (!raw) return { name: "(未知工作区)", path: "" };
+  const trimmed = raw.replace(/[/\\]+$/, "");
+  const name = trimmed.split(/[/\\]/).pop()?.trim() || raw;
+  const path = displayPathLabel(raw, home);
+  return { name, path: path === name ? "" : path };
 }
 
 /** 工作区分组折叠态存成 JSON 数组（按 cwd 记，含「未分类」组用的那句占位 cwd）。 */

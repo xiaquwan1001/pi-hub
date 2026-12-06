@@ -65,6 +65,12 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
+      <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框 -->
+      <div id="error-banner" class="error-banner" role="alert" hidden>
+        <span id="error-banner-text"></span>
+        <button id="error-banner-close" type="button" aria-label="关闭错误提示" title="关闭">✕</button>
+      </div>
+
       <main id="messages" class="messages" tabindex="0"></main>
 
       <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
@@ -141,6 +147,13 @@
       </div>
     </aside>
     <div id="scrim" class="scrim" hidden></div>
+
+    <!-- 工作区组头 ⋮ 的菜单（P1-11）：同一套 .menu 样式 + 同一个 openMenuAt(anchor) 定位器。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面会被抽屉（z-index:40）盖住。 -->
+    <div id="group-menu" class="menu" hidden>
+      <button id="btn-group-all" type="button">查看全部会话</button>
+      <button id="btn-group-toggle" type="button">折叠该组</button>
+    </div>
 
     <div id="toast" class="toast" hidden></div>
     <script type="module" src="/app.js"></script>
