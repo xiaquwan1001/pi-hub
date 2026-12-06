@@ -97,11 +97,13 @@ function url(host, port) {
  * 生成接入方案。
  * - `host` 是 hub 实际监听的地址：回环 ⇒ 只有本机浏览器能直连（手机要走 USB / Tailscale serve / 反代）
  * - `port` 是实际端口
+ * - `publicEntry`（可选）是反代/Funnel 的对外地址（`src/public-url.mjs` 发现的）：
+ *   有它就把这条候选标成 `usable=true`，因为它是**唯一一根本不在网卡上**但真能用的路。
  * - 返回 `{ listeningAll, candidates, nextStep }`：
  *   `candidates` 按难度升序，每项 `{ mode, label, url, usable, hint }`；
  *   `usable=false` 是「这条路现在没开，得先做一步」，不是错误。
  */
-export function reachPlan({ host, port, interfaces } = {}) {
+export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
   const found = interfaces ?? probeInterfaces();
   const loopbackOnly = !isWildcardHost(host) && isLoopbackHost(host);
   const publicish = !isWildcardHost(host) && !isLoopbackHost(host);
@@ -150,23 +152,41 @@ export function reachPlan({ host, port, interfaces } = {}) {
       hint: "主机装 Tailscale 后：tailscale ip -4 拿地址；不想开 0.0.0.0 就用 tailscale serve --bg http://127.0.0.1:" + port,
     });
   }
-  candidates.push({
-    mode: "funnel",
-    label: REACH_MODES[4].label,
-    url: "https://<机器名>.<tailnet>.ts.net",
-    usable: false,
-    hint: `tailscale funnel --bg http://127.0.0.1:${port}（公网 HTTPS，会同时开 serve）；或自建反代 + 证书`,
-  });
+  candidates.push(
+    publicEntry?.url
+      ? {
+          mode: publicEntry.mode === "tailscale" ? "tailscale" : "funnel",
+          label: publicEntry.mode === "tailscale" ? "Tailscale serve（HTTPS，装 Tailscale 的设备都能连）" : REACH_MODES[4].label,
+          url: publicEntry.url,
+          usable: true,
+          hint:
+            publicEntry.mode === "tailscale"
+              ? "tailscale serve 已就绪（只对 tailnet 内有效）：手机装 Tailscale 并登录同一账号后直接填这个地址"
+              : "公网 HTTPS 已就绪（Funnel / 反代，任何网络都能连）：建议同时开 TOTP（`pi-hub totp setup`）",
+          publicEntry: true,
+        }
+      : {
+          mode: "funnel",
+          label: REACH_MODES[4].label,
+          url: "https://<机器名>.<tailnet>.ts.net",
+          usable: false,
+          hint: `tailscale funnel --bg http://127.0.0.1:${port}（公网 HTTPS，会同时开 serve）；或自建反代 + 证书`,
+        },
+  );
+  const publicUrl = publicEntry?.url ?? null;
   const nextStep = loopbackOnly
-    ? tsList.length
-      ? "手机要连：走 USB（adb reverse）或 Tailscale serve（不用改监听地址）"
-      : "手机要连：从易到难 = USB 数据线 / 同一 WiFi（pi-hub listen --host 0.0.0.0）/ Tailscale"
+    ? publicUrl
+      ? `手机要连：填 ${publicUrl}（公网 HTTPS 已就绪，不用改监听地址）`
+      : tsList.length
+        ? "手机要连：走 USB（adb reverse）或 Tailscale serve（不用改监听地址）"
+        : "手机要连：从易到难 = USB 数据线 / 同一 WiFi（pi-hub listen --host 0.0.0.0）/ Tailscale"
     : "手机照下面任意一条可用的地址填";
   return {
     listeningAll: isWildcardHost(host),
     listeningLoopbackOnly: loopbackOnly,
     candidates,
     interfaces: { lan: found.lan, tailscale: found.tailscale },
+    publicEntry: publicEntry ?? null,
     nextStep,
   };
 }
@@ -174,16 +194,19 @@ export function reachPlan({ host, port, interfaces } = {}) {
 /** banner/CLI 用的一屏文案（只列「现在能用」的，再补一行「还能怎么接」）。 */
 export function formatReachLines(plan, { indent = "  " } = {}) {
   const lines = [];
+  const nameOf = (mode) =>
+    mode === "loopback" ? "本机" : mode === "lan" ? "局域网" : mode === "tailscale" ? "Tailscale" : "公网 HTTPS";
   for (const c of plan.candidates) {
     if (!c.usable) continue;
-    lines.push(`${indent}${c.mode === "loopback" ? "本机" : c.mode === "lan" ? "局域网" : "Tailscale"}  ${c.url}`);
+    lines.push(`${indent}${nameOf(c.mode)}  ${c.url}`);
   }
   const later = plan.candidates.filter((c) => !c.usable);
   if (later.length) {
     lines.push(`${indent}还能这样接（从易到难）：`);
     for (const c of later) lines.push(`${indent}  · ${c.label}：${c.hint}`);
   }
-  lines.push(`${indent}完整教程：pi-hub tutorial（本机）或 ${plan.candidates[0].url}/tutorial.html`);
+  const tutorialBase = plan.publicEntry?.url ?? plan.candidates.find((c) => c.mode === "loopback")?.url ?? "";
+  lines.push(`${indent}完整教程：pi-hub tutorial（本机）或 ${tutorialBase}/tutorial.html`);
   return lines;
 }
 

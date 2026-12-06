@@ -104,6 +104,7 @@ const {
 const { probePiVersion } = await import("../src/pi-version.mjs");
 // 「手机该填哪个地址」的唯一真源：banner / auth / status / 网页向导都读它。
 const { formatFirstRunLines, formatReachLines, probeInterfaces, reachPlan, reachableHost: reachableHostFrom } = await import("../src/reach.mjs");
+const { createPublicEntryCache } = await import("../src/public-url.mjs");
 const { getUpdateInfo, updateNotice } = await import("../src/update-check.mjs");
 
 /**
@@ -225,6 +226,9 @@ function reachableHost(host) {
   return reachableHostFrom(host, probeInterfaces());
 }
 
+/** 公网入口（Funnel / 反代）：env 优先，其次 `tailscale serve status`；60 s 缓存，失败即「没有」。 */
+const publicEntryFor = createPublicEntryCache({});
+
 function listenSourceText() {
   const current = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
   return `来源 ${SOURCE_LABELS[current.source] ?? current.source}（${current.sources.host}/${current.sources.port}）`;
@@ -246,7 +250,7 @@ function printStatus({ port, host, snap }) {
     : `${svc.reason ?? "无 systemd 单元"}${snap.pidfile?.pid ? `；pidfile pid ${snap.pidfile.pid}${snap.pidAlive ? "（进程在）" : "（进程已退，残留）"}` : ""}`;
   console.log(`pi-hub ${HUB_VERSION}`);
   console.log(`状态  ${running ? "运行中" : "未运行"}  —  ${svcText}`);
-  const reach = reachPlan({ host, port, interfaces: probeInterfaces() });
+  const reach = reachPlan({ host, port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(port) });
   const phoneUrls = reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
   console.log(`地址  ${formatListenUrl(host, port)}${phoneUrls.length ? `（手机填 ${phoneUrls.join(" 或 ")}）` : "（只在回环：手机要连见 pi-hub tutorial）"}`);
   if (!svc.usable) console.log(`监听  ${listenSourceText()}`);
@@ -385,7 +389,7 @@ if (command === "auth") {
   const expiresAt = Date.parse(result.data?.expiresAt ?? "");
   const seconds = Number.isFinite(expiresAt) ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000)) : 0;
   console.log(`配对码 ${code}（${seconds}s 内有效，一次性）`);
-  const reach = reachPlan({ host, port, interfaces: probeInterfaces() });
+  const reach = reachPlan({ host, port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(port) });
   const phoneUrls = reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
   console.log(`  App 里填地址：${phoneUrls.length ? phoneUrls.join(" 或 ") : `${formatListenUrl("127.0.0.1", port)}（仅回环；手机要用请先看 pi-hub tutorial 的 USB/Tailscale 两种接法）`}`);
   console.log(`  设置页「设备配对」输入上面这 6 位数字`);
@@ -1004,7 +1008,7 @@ if (startupCode) {
 }
 // 「从易到难」的连接清单：只列现在真能用的地址，其余按难度给一句提示。
 // 以前只打一行 127.0.0.1，手机怎么填、局域网地址是什么全靠用户自己猜（首次部署最大的坑）。
-const reach = reachPlan({ host, port: address.port, interfaces: probeInterfaces() });
+const reach = reachPlan({ host, port: address.port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(address.port) });
 for (const line of formatReachLines(reach)) console.log(line);
 console.log(`  legacy 设备配对: ssh host 'pi-hub pair'  (见 README「设备配对」)`);
 try {

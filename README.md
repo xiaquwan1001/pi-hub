@@ -279,6 +279,15 @@ node bin/pi-hub.mjs serve
 
 - 地址是**实测**的：枚举本机网卡并跳过 `docker0`/`veth`/`br-*` 这类对端连不上的虚拟网桥
   （`src/reach.mjs`），Tailscale 段按 `100.64.0.0/10` 单独识别；`usable:false` 的条目带「先做这一步」的具体命令。
+- **反代/Funnel 入口不在网卡上**：`publicEntry` 是它被发现后的样子（`src/public-url.mjs`）——
+  `PI_HUB_PUBLIC_URL` 显式配置优先，否则读 `tailscale serve status` 里代理到本端口的那个 https
+  （`source: "env" | "tailscale"`，`funnelOn` 区分公网与只走 tailnet），发现结果 60 s 缓存：
+
+  ```json
+  "publicEntry": { "url": "https://xuqianhui.tail7a2807.ts.net", "mode": "funnel", "source": "tailscale", "funnelOn": true }
+  ```
+
+  发现到就把 funnel 候选标成 `usable: true`（`nextStep` 也会直接说「填这个地址」）；没发现则保持占位与 `false`。
 - `firstRun` = 还没配对过任何设备；网页端据此决定是否弹首次运行向导。
 - 顺序固定为从易到难：`loopback → lan → tailscale → funnel`（`usb` 永远在 `loopback` 之后、`usable:false`）。
 

@@ -128,6 +128,11 @@ cloudflared tunnel --url http://127.0.0.1:6768
 ```
 
 - 手机/浏览器填 `https://<节点名>.<tailnet>.ts.net/`（Funnel）或自己的 `https://<域名>/`，端口 443 不写。
+- **不用手抄这个地址**：hub 现在会自己发现反代入口 —— `tailscale serve status` 里「代理到本端口的那个 https」
+  自动算一个候选（Funnel on ⇒ 公网，`serve` ⇒ 只走 tailnet），或显式配置
+  `PI_HUB_PUBLIC_URL=https://hub.example.com`（`PI_HUB_PUBLIC_MODE=tailscale` 表示只对内网发布）。
+  `pi-hub serve` 的 banner、`pi-hub status`、`pi-hub pair-code` 与 `GET /v1/reach` 都会把它列成
+  **可用**地址（客户端「从服务器获取可用地址」一键加进地址表）。发现结果缓存 60 s，命令失败就当没有。
 - 配对与一次性码**必须在主机本机**生成：经反代调 `/v1/pair/*`、`/v1/web/otp` 一律 `403 local_only`。
 - 强烈建议同时开 TOTP（`pi-hub totp setup`）；反向代理侧再加一层访问控制（`PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET`）。
 - 判据与失败：

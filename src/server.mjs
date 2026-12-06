@@ -27,6 +27,7 @@ import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdenti
 import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
+import { createPublicEntryCache } from "./public-url.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
@@ -37,6 +38,12 @@ const MAX_UPLOAD = 32 * 1024 * 1024;
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
+
+/**
+ * 公网入口（Funnel / 反代）的发现缓存：/v1/reach 每次刷新都问一遍，
+ * 但 `tailscale serve status` 是 spawn，60 s 内复用同一结果。
+ */
+const publicEntryFor = createPublicEntryCache({});
 
 // API 响应一律 no-store；content-security-policy 只对 HTML/JS document 有意义，
 // 由 src/static.mjs 的 serveStatic 下发（这里不重复加）。
@@ -1228,7 +1235,13 @@ export function createHubServer({ fetchJson } = {}) {
         const bound = server.address() ?? {};
         const boundPort = typeof bound.port === "number" ? bound.port : PORT;
         const boundHost = typeof bound.address === "string" ? bound.address : HOST;
-        const plan = reachPlan({ host: boundHost, port: boundPort, interfaces: probeInterfaces() });
+        const plan = reachPlan({
+          host: boundHost,
+          port: boundPort,
+          interfaces: probeInterfaces(),
+          // Funnel / 反代入口不在网卡上：从 env 或 `tailscale serve status` 发现（60 s 缓存）
+          publicEntry: publicEntryFor(boundPort),
+        });
         return json(res, 200, {
           ...plan,
           port: boundPort,

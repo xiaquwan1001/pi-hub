@@ -55,6 +55,8 @@ jobs:
           node test/pi-spawn.mjs
           node test/lock-fallback.mjs
           node test/listen.mjs
+          node test/public-url.mjs
+          node test/reach.mjs
 
   pack:
     name: npm pack + release
