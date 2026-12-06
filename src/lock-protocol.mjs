@@ -75,7 +75,8 @@ export function ownerPath(dir) {
  * 包不该扫用户的 home 找别人的源码仓；这类装法用 `PI_HUB_SESSION_LOCK_CORE` 显式指。
  *
  * 注意：这里的每一项都是「猜位置」，所以命中后要报 `corePath`（`/v1/health` 与 banner 都打），
- * 让用户看得到 hub 到底加载了哪一份。
+ * 让用户看得到 hub 到底加载了哪一份。而 `PI_HUB_SESSION_LOCK_CORE` 是**用户点名的**：
+ * 指到不存在的文件时 `session-lock.mjs` 直接进 error 状态，不会顺着这张表往下猜。
  *
  * @param {{here:string, home:string, resolved?:string|null}} ctx
  *   here = 本模块所在目录（`<prefix>/lib/node_modules/pi-hub-server/src`）
@@ -86,11 +87,11 @@ export function lockCoreCandidates({ here, home, resolved = null }) {
   if (process.env.PI_HUB_SESSION_LOCK_CORE) {
     list.push({ file: process.env.PI_HUB_SESSION_LOCK_CORE, why: "显式指定：PI_HUB_SESSION_LOCK_CORE" });
   }
-  if (resolved) list.push({ file: resolved, why: "本包声明的可选依赖（package.json optionalDependencies 解析）" });
+  if (resolved) list.push({ file: resolved, why: "本包依赖解析命中（用户自己 npm i pi-session-lock 落在本包 node_modules）" });
   list.push(
     {
       file: path.join(here, "..", "node_modules", "pi-session-lock", "core.mjs"),
-      why: "本包 node_modules 里的嵌套安装（npm i 时 optionalDependency 落在包内）",
+      why: "本包 node_modules 里的嵌套安装（npm i pi-session-lock 落在包内；hub 不再声明这个依赖）",
     },
     {
       file: path.join(here, "..", "..", "pi-session-lock", "core.mjs"),

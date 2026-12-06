@@ -163,7 +163,8 @@ export class LiveSession {
       cwd: this.cwd,
       // hub 自己就是进程外的锁管理者（#claimLock）：子进程若也加载 host 的 session-lock 扩展，
       // 它会在 session_start 先认领会话锁，hub 再认领就得到 conflict（默认加载全部扩展后实测）。
-      // PI_SESSION_LOCK=off 只关掉**子进程内**的扩展认领，hub 侧的 claim/peek 不受影响。
+      // `PI_SESSION_LOCK=off` 是**社区插件自己的开关**（`pi-session-lock` 扩展读它），不是 hub 对它的依赖：
+      // 没装插件时这个变量没人看，hub 的 claim/peek 照走内置实现，行为不变。
       env: { ...process.env, PI_HUB: "1", PI_SESSION_LOCK: "off" },
       stdio: ["pipe", "pipe", "pipe"],
     });

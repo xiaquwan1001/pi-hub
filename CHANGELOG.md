@@ -7,6 +7,28 @@
 
 ## 未发布
 
+- 会话锁插件变成**彻底可选**（lane lock-optional）：`pi-hub` 不再预设 `pi-session-lock` 存在
+  - `package.json` 删除 `optionalDependencies: pi-session-lock`：装不装由用户决定
+    （想与桌面 pi 共用同一份锁就 `npm i -g pi-session-lock`，或 `PI_HUB_SESSION_LOCK_CORE=/abs/path/core.mjs`）；
+    没装时用内置锁，hub 内多端互斥/`409 session_locked`/按轮交还全部照常
+  - `PI_HUB_SESSION_LOCK_CORE` 指到不存在的文件/目录 = **配置错误**，不再静默回退：
+    进 `sessionLock: "error"`，`serve`/`doctor` 打一行明确错误并以非 0 退出，锁操作抛同一条；
+    import 期仍不 throw（`token`/`-h`/`status` 不受影响，`test/no-plugin.mjs` 与
+    `test/lock-plugins.mjs` 钉住这条不变量）
+  - 文案中性化：`/v1/health`、`doctor`、`serve` banner 不再说「降级到内置实现」，改成
+    「内置锁（hub 内多端互斥照常；要与桌面 pi 共享同一份锁需装插件）」+ 一行「要不要装」的提示；
+    `sessionLockInfo` 新增 `hint` 与 `explicitPointerError` 两个字段（旧字段形状不变）
+  - 新增 `test/no-plugin.mjs`（gate `--lane plugindeps`）：隔离副本（复制 `src/*.mjs` + `package.json`，
+    **不带 node_modules**，`HOME`/`PI_CODING_AGENT_DIR` 指临时目录）证明 import 不抛、
+    `lockDirFor`/`claim`/`peek`/`release` 正常、跨进程两个 claim 冲突、释放后可 claim、
+    `serve` 起来后 `/v1/health.sessionLock === "fallback"` 且带原因与提示；再用假 core fixture
+    跑同一批矩阵 ⇒ `"plugin"`（证明插件通道没坏，`fallback` 确实是「没装」而非「加载器坏了」）
+  - 插件缺失时既有测试改为诚实 SKIP（打印原因）：`test/lock-conformance.mjs` 的插件比对段逐条
+    `SKIP`，`test/interop-desktop-lock.mjs` 在 hub 未用插件 / 桌面没装扩展时 `SKIP`（exit 0）
+  - gate `--lane plugindeps` 增加 `test/no-plugin.mjs`，A2 增加「`optionalDependencies` 里不许再出现
+    `pi-session-lock`」，selftest 增加对应的阴性对照（把它加回依赖 ⇒ 必红）
+  - 文档：README/docs/PLUGIN-DEPS.md 改成「两种模式」口径（默认内置锁 / 装了才互通），
+    删掉「找不到 core 就抛错」「插件是唯一实现」这类过时说法
 - 会话锁与 `pi-session-lock` 的耦合收成两条可机检的契约（lane lock-decouple）：
   新增 `src/lock-protocol.mjs` 作为落盘协议的**唯一常量表**（锁目录命名 / `owner.json` 必备字段 /
   判定取值域 / `SUPPORTED_CORE_API` / `REQUIRED_CORE_EXPORTS`），`session-lock.mjs` 与

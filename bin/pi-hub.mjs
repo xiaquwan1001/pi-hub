@@ -89,13 +89,15 @@ const { openerFor, openerArgs } = await import("../src/open-browser.mjs");
 const { listSessions } = await import("../src/sessions-index.mjs");
 const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
 const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
-// 锁来源与 pi 版本：doctor/banner 必须能报出「真的在用哪份实现」，降级不许静默。
+// 锁来源与 pi 版本：doctor/banner 必须能报出「真的在用哪份实现」，以及显式指针配错的情况。
 const {
   capabilities: lockCapabilities,
   coreApiVersion: lockCoreApiVersion,
   corePath: lockCorePath,
+  lockHint: lockHintText,
   lockReason: lockReasonText,
   lockSource,
+  explicitPointerError: lockExplicitPointerError,
   pluginVersion: lockPluginVersion,
   supportedCoreApi: lockSupportedCoreApi,
 } = await import("../src/session-lock.mjs");
@@ -585,7 +587,8 @@ if (command === "sessions") {
 /**
  * `pi-hub doctor` 的口径（PLAN 约束 2）：
  *   - pi 不可用 ⇒ 退出码非 0，并且输出里点名**那个坏路径**（假自检正是要治的病）
- *   - 会话目录缺失 / 没 token / 锁降级 ⇒ 只是 WARN，退出码仍 0
+ *   - `PI_HUB_SESSION_LOCK_CORE` 指坏 ⇒ 退出码非 0（配置错误；内置锁不是它的退路）
+ *   - 会话目录缺失 / 没 token / 没用插件（内置锁） ⇒ 只是 WARN，退出码仍 0
  *     （全新机器第一次跑时这些都还没生成，报错退出等于把开箱即用又堵死）
  */
 if (command === "doctor") {
@@ -598,11 +601,13 @@ if (command === "doctor") {
     `  version: plugin=${lockPluginVersion ?? "null"} coreApi=${lockCoreApiVersion ?? "null"} (hub supports ${lockSupportedCoreApi})`,
   );
   const lockCaps = lockCapabilities();
-  if (lockCaps?.note) console.log(`WARN 会话锁能力降级：${lockCaps.note}`);
-  if (lockSource === "fallback") {
-    console.log(`WARN 已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）：${lockReasonText ?? "原因未知"}`);
-    console.log("     可选安装：npm i -g pi-session-lock（装上后这里会变成 session lock: plugin）");
-    console.log("     或显式指定已有的一份：PI_HUB_SESSION_LOCK_CORE=/path/to/pi-session-lock/core.mjs（doctor 不再猜本机仓目录）");
+  if (lockCaps?.note && lockSource !== "error") console.log(`WARN 会话锁能力受限：${lockCaps.note}`);
+  if (lockExplicitPointerError) {
+    console.error(`FAIL ${lockExplicitPointerError}`);
+  } else if (lockSource !== "plugin") {
+    // 内置锁是**默认状态**，不是故障：一句中性说明 + 一句「要不要装」。
+    console.log(`  built-in lock：${lockReasonText ?? "原因未知"}`);
+    console.log(`  ${lockHintText}`);
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
@@ -615,6 +620,10 @@ if (command === "doctor") {
   if (!pi.ok) {
     console.log(`FAIL pi 不可用（${PI_BIN}）：${pi.error}`);
     console.log("     hub 只是 pi 的代理：先把 pi 装进 PATH（或改 PI_HUB_PI_BIN 指到可用的二进制）。");
+    process.exit(1);
+  }
+  if (lockExplicitPointerError) {
+    console.log("     显式指针优先于一切自动发现：改对 PI_HUB_SESSION_LOCK_CORE，或清掉它让 hub 用内置锁。");
     process.exit(1);
   }
   process.exit(0);
@@ -936,6 +945,13 @@ async function probeRunningHub({ host, port, token }) {
   return null;
 }
 
+// 显式指针配错 = 配置错误：监听之前就打一行并非 0 退出。
+// 不能拿内置锁顶上 —— 那正是「你以为在和桌面 pi 共享锁，其实没有」的静默回退。
+if (lockExplicitPointerError) {
+  console.error(lockExplicitPointerError);
+  process.exit(1);
+}
+
 const hub = createHubServer();
 
 let address;
@@ -978,10 +994,13 @@ if (listen.prompted) {
 }
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
-// 降级不许静默：banner 也报一份，和后端 /v1/health 的 sessionLock 字段同一口径（含版本面）。
+// 内置锁是默认状态，不是故障：banner 与 /v1/health.sessionLockInfo 同一口径（source + reason + hint）。
 console.log(`  session lock: ${lockSource}${lockCorePath ? ` (${lockCorePath})` : ""}`);
 console.log(`  session lock version: plugin=${lockPluginVersion ?? "null"} coreApi=${lockCoreApiVersion ?? "null"}`);
-if (lockSource === "fallback") console.log(`  session lock fallback reason: ${lockReasonText ?? "原因未知"}`);
+if (lockSource !== "plugin") {
+  console.log(`  built-in lock: ${lockReasonText ?? "原因未知"}`);
+  console.log(`  ${lockHintText}`);
+}
 // 路径必须走 CONFIG_DIR：PI_HUB_CONFIG_DIR 换目录时写死 ~/.config 会误导（V1 验收实测）。
 if (token) console.log(`  token: ${token.length} chars (file: ${tokenFile()}) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);
