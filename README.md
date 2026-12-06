@@ -358,7 +358,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/v1/health` | `{ok, version, liveSessions, idleMs}` |
+| GET | `/v1/health` | `{ok, version, liveSessions, idleMs, listen:{host,port}, sessionLock, piVersion}` |
 | POST | `/v1/web/login` | 主令牌换网页会话 cookie：`{token, totp?}` → `{ok,expiresAt}` + `Set-Cookie: pihub_session=…`（`HttpOnly; SameSite=Strict; Path=/`，https 加 `Secure`）；`AUTH_DISABLED` 时直接放行并回 `{ok,authDisabled:true}`；错令牌 `401 invalid_token`（≥250 ms 失败延迟），设了 `PI_HUB_TOTP_SECRET` 而缺/错 `totp` → `401 bad_totp`，每 IP 10 次/分 → `429 rate_limited` |
 | GET | `/v1/web/session` | 网页启动自检：`{ok,expiresAt}`（cookie 有效或带主令牌 Bearer 都算 `ok:true`；未登录也回 200，`ok:false`） |
 | GET | `/v1/web/sessions` | 网页会话列表（cookie 会话，或主令牌/可信代理身份）：`{ok,sessions:[{id,createdAt,lastSeenAt,expiresAt,ip,uaHash}],currentId}` |
@@ -414,6 +414,10 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | POST | `/v1/pair/deny` | **legacy 本机管理**：`{code}` → `{ok:true}` |
 | GET | `/v1/devices` | 主令牌：`{devices:[{id,name,platform,createdAt,lastSeenAt,revoked,fingerprintShort}]}` |
 | DELETE | `/v1/devices/:id` | 主令牌：吊销（`:id` 也可传 name）→ `{ok:true, device}`；已吊销再调幂等 |
+
+`listen` 是**真的在监听**的地址（`server.address()`），不是配置里写的那个：systemd unit 的
+`Environment=PI_HUB_HOST` 会覆盖 `listen.json`，`pi-hub status` 以这个字段为准纠正展示
+（否则会打出一个没人监听的地址，手机照着填必然连不上）。
 
 ### `/v1/plugins` 的边界（只读，不安装）
 
