@@ -746,7 +746,11 @@ const LIVE_RUNNING_STATES = new Set(["starting", "running", "thinking", "compact
  * @returns {"running"|"done"|"aborted"|"error"}
  */
 function rowLastStatus(session, diskLastStatus) {
-  if (session && LIVE_RUNNING_STATES.has(session.status)) return "running";
+  // 只在状态字段上判会漏掉「prompt 已到、pi 的 status 事件还没到」的瞬时空窗：
+  // 那时磁盘尾行是刚写入的 user 消息，会被判成 error 红点。isStreaming/isCompacting 一并对齐。
+  if (session && (LIVE_RUNNING_STATES.has(session.status) || session.isStreaming || session.isCompacting)) {
+    return "running";
+  }
   return diskLastStatus ?? "done";
 }
 

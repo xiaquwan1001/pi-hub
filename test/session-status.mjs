@@ -56,6 +56,7 @@ const ID_PARTIAL = id(9);const ID_LIVE_DISK = id(10);
 const ID_LIVE_ONLY = id(11);
 const ID_CACHE = id(12);
 const ID_USER_TAIL = id(13);
+const ID_HUGE_TAIL = id(14);
 
 const NOW = Date.now();
 const rec = (o) => JSON.stringify(o);
@@ -114,6 +115,14 @@ writeSession("big", [
 const partialFile = writeSession("partial", [header(ID_PARTIAL), userMsg("你好"), assistantMsg("stop")]);
 fs.appendFileSync(partialFile, '{"type":"message","message":{"role":"assistant","stopRe');
 fs.utimesSync(partialFile, new Date(NOW), new Date(NOW));
+// 最后一条记录**本身** >64KB（长回答/大工具输出）：64KB 尾窗口里没有完整 message 行，
+// 必须换 1MB 窗口重试，不能把 aborted/error 画成 done（R2 用 100KB 尾记录复现过）。
+const HUGE = "y".repeat(120_000);
+writeSession("huge_tail", [
+  header(ID_HUGE_TAIL),
+  userMsg("写很长的东西"),
+  assistantMsg("aborted", { text: HUGE, entryId: "a1" }),
+]);
 // live 覆盖：磁盘行是「跑工具被杀」（error），live 用 thinking/idle 覆盖它。
 writeSession("live_disk", [header(ID_LIVE_DISK), userMsg("看看磁盘"), assistantMsg("toolUse", { toolCall: true }), toolResultMsg()]);
 
@@ -188,6 +197,21 @@ try {
       `size=${bigSize} lastStatus=${diskStatus(ID_BIG)}`,
     );
     checkWithBadSample("大文件尾部窗口断言不是恒真", (v) => v === "error", diskStatus(ID_BIG), diskStatus(ID_EMPTY), `big=${diskStatus(ID_BIG)}`);
+  }
+  {
+    // R2 回归：尾记录本身超窗口 ⇒ 1MB 重试后仍要判 aborted（不能退化成 done）
+    check(
+      "最后一条记录 >64KB：换 1MB 窗口重试后仍判 aborted",
+      diskStatus(ID_HUGE_TAIL) === "aborted",
+      `lastStatus=${diskStatus(ID_HUGE_TAIL)}`,
+    );
+    checkWithBadSample(
+      "超长尾记录断言不是恒真（对照 done 会话）",
+      (v) => v === "aborted",
+      diskStatus(ID_HUGE_TAIL),
+      diskStatus(ID_DONE),
+      `huge=${diskStatus(ID_HUGE_TAIL)} done=${diskStatus(ID_DONE)}`,
+    );
 
     check(
       "磁盘行：尾部半行（写一半的坏行）被跳过，回落到前一条完整记录 ⇒ done",

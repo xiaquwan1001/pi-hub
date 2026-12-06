@@ -5,6 +5,8 @@ import { SESSIONS_DIR } from "./config.mjs";
 const HEAD_BYTES = 64 * 1024;
 /** 判定 `lastStatus` 只读文件尾部这么多字节：一轮的收尾记录一定在最后，无需整文件扫描。 */
 const TAIL_BYTES = 64 * 1024;
+/** 尾窗口里没有完整 message 行时（最后一条记录本身 >64KB）重试一次的窗口。 */
+const TAIL_RETRY_BYTES = 1024 * 1024;
 const CACHE_TTL_MS = 3000;
 /** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
 export const PREVIEW_MAX = 160;
@@ -60,8 +62,8 @@ function parseHead(text) {
   return meta;
 }
 
-function readTail(file, size) {
-  const start = Math.max(0, size - TAIL_BYTES);
+function readTail(file, size, window = TAIL_BYTES) {
+  const start = Math.max(0, size - window);
   const length = size - start;
   if (length <= 0) return { text: "", truncated: false };
   const fd = fs.openSync(file, "r");
@@ -104,8 +106,9 @@ function statusOfMessage(message) {
 /**
  * 从文件尾部判定 `lastStatus`：取最后一条完整的 `type=message` 记录。
  * 坏行/半行（并发写入被截断）跳过；空会话（没有 message）⇒ `done`。
+ * 截断窗口里一条完整 message 都没找到（最后一条记录本身超过窗口）⇒ `null`，调用方换大窗口重试。
  * @param {{text:string, truncated:boolean}} tail `readTail` 的结果
- * @returns {"done"|"aborted"|"error"}
+ * @returns {"done"|"aborted"|"error"|null}
  */
 function parseTailStatus(tail) {
   const lines = tail.text.split("\n");
@@ -123,7 +126,9 @@ function parseTailStatus(tail) {
     if (rec?.type !== "message" || !rec.message) continue;
     return statusOfMessage(rec.message);
   }
-  return "done";
+  // 窗口被截断却一行 message 都没解析出来（最后一条记录 >窗口）：不知道就说不知道，
+  // 别把 aborted/error 画成 done（R2 用 100KB 尾记录复现过）。
+  return tail.truncated ? null : "done";
 }
 
 function readFileMeta(file, stat) {
@@ -132,7 +137,10 @@ function readFileMeta(file, stat) {
   let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
-    meta.lastStatus = parseTailStatus(readTail(file, stat.size));
+    // 先 64KB，未命中再 1MB；两次都没有完整 message 行才退回 done（空会话/超长单条记录）。
+    meta.lastStatus = parseTailStatus(readTail(file, stat.size, TAIL_BYTES))
+      ?? parseTailStatus(readTail(file, stat.size, TAIL_RETRY_BYTES))
+      ?? "done";
   } catch {
     // 忽略损坏/被并发重写的文件
   }
