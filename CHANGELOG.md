@@ -7,6 +7,10 @@
 
 ## 未发布
 
+- `GET /v1/sessions` 每行新增 `lastStatus`（`running|done|aborted|error`）：非 live 行读会话文件尾部
+  最后一条 message 判定（`stopReason=error/aborted`、尾部停在不收尾的工具结果/工具调用 = 进程被杀），
+  live 行按运行时状态归一为 `running`；客户端用它显示「进行中/完成未读/异常退出」三态
+
 **网页端（r10）**
 - 输入草稿按会话隔离（`localStorage`：会话 id / `n:<cwd>` 新会话窗口）：切会话换副本、发送即清、刷新仍在
 - 跟随滚动只认「贴底」（32px）：用户上滑时流式输出不再冲刷当前位置；只有贴底或自己发送才跟随
