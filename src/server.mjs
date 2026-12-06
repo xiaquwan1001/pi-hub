@@ -733,6 +733,24 @@ function livePreview(session) {
 }
 
 /**
+ * live 状态里算「还在跑」的那几个：客户端行尾要转圈。
+ * `starting` 是刚 spawn 还没收到第一条事件（同样不该显示成「完成」），`idle`/`closed` 落到文件行。
+ */
+const LIVE_RUNNING_STATES = new Set(["starting", "running", "thinking", "compacting"]);
+
+/**
+ * 会话行的 `lastStatus`：live 会话能判「进行中」，其余（含 idle）回落到文件尾部的判定，
+ * 没有文件的行（刚建、未落盘）当 `done`。
+ * @param {{status?:string}|null|undefined} session registry 快照
+ * @param {"done"|"aborted"|"error"|undefined} diskLastStatus 同 id 的磁盘行判定
+ * @returns {"running"|"done"|"aborted"|"error"}
+ */
+function rowLastStatus(session, diskLastStatus) {
+  if (session && LIVE_RUNNING_STATES.has(session.status)) return "running";
+  return diskLastStatus ?? "done";
+}
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
@@ -758,13 +776,14 @@ function mergedSessions(registry, { limit, before } = {}) {
       createdAt: entry.createdAt,
       live: Boolean(session),
       status: session?.status ?? null,
+      lastStatus: rowLastStatus(session, entry.lastStatus),
     };
   });
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
