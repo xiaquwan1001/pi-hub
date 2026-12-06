@@ -161,6 +161,9 @@ export function claim(sessionFile, opts = {}) {
         pid: writer,
         startTicks: readStartTicks(writer),
         source: opts.source ?? "pi-hub-fallback",
+        // 与插件同口径：`idleYield` 是给桌面扩展看的「空闲就会让锁」标记（漏了它，桌面只能看到
+        // 「被占着」而不知道对面会松手，冲突提示就退化成硬拦）。
+        ...(opts.idleYield ? { idleYield: true } : {}),
         // 与插件同口径：记规范绝对路径（相对路径在这里就消掉，读方不必知道调用者的 cwd）。
         sessionFile: canonicalSessionPath(sessionFile),
         acquiredAt: new Date().toISOString(),

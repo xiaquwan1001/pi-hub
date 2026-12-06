@@ -25,6 +25,13 @@ hub 只在**一个插件**上有代码级依赖：`pi-session-lock` 的 `core.mj
 `SUPPORTED_CORE_API = 1` 是 hub 能消费的冻结版本 —— 两个常量现在都只在 `src/lock-protocol.mjs`
 定义（fallback 与加载器的同一个真源），`session-lock.mjs` 从那里 import。
 
+**自动发现只认三种安装布局**（`lockProto.lockCoreCandidates`，每条都带理由，`test/lock-conformance.mjs`
+钉死这个集合）：①本包 `node_modules` 的嵌套安装 ②`<prefix>/lib/node_modules` 并列全局安装
+③pi 自己的包目录 `~/.pi/agent/npm/node_modules`。**不再扫作者本机的仓目录布局**（原先的
+`~/pi-plugins/pi-session-lock` 与同级 checkout 两条已删）——发布包不该在用户 home 里找别人的源码仓。
+插件只在源码仓里（没装进上述任一位置）时，用 `PI_HUB_SESSION_LOCK_CORE=/path/to/core.mjs` 显式指；
+`pi-hub doctor` 在降级分支会打出这行提示。
+
 | 插件符号（0.7.1） | hub 侧使用点 | hub 缺失时的行为 | 备注 |
 |---|---|---|---|
 | `CORE_API_VERSION`（`core.mjs:35`） | `src/session-lock.mjs:99-103` 校验 | 缺失/≠1 ⇒ 整体降级 + 一行原因 | 0.6.0 起冻结；「不匹配就自己降级，不要猜算法」 |
@@ -146,6 +153,7 @@ hub 对这批包的**唯一写死假设**：pi 发现扩展的目录布局（`~/
 ```bash
 node test/session-lock-compat.mjs                 # 6 个假 core 场景（含版本闸门阴性对照）
 node test/lock-conformance.mjs                    # 插件 vs 内置：锁目录/判定表/claim/release/owner.json 逐条比对
+PI_SESSION_LOCK_CONFORMANCE_CORE=~/pi-plugins/pi-session-lock/core.mjs node test/lock-conformance.mjs  # 指定要比对的插件本体
 HOME=$(mktemp -d) node test/lock-conformance.mjs  # 未装插件分支：只校验内置实现 + 常量表（诚实 SKIP 提示）
 node test/lock-plugins.mjs                        # 断链/空目录/权限拒绝下 /v1/plugins、/v1/extensions
 HOME=$(mktemp -d) PI_HUB_SESSION_LOCK_CORE=/nonexistent node bin/pi-hub.mjs doctor   # 降级分支：plugin=null coreApi=null + 一行原因

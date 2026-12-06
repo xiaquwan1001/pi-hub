@@ -24,7 +24,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOME } from "./config.mjs";
-import { REQUIRED_CORE_EXPORTS, SUPPORTED_CORE_API } from "./lock-protocol.mjs";
+import { REQUIRED_CORE_EXPORTS, SUPPORTED_CORE_API, lockCoreCandidates } from "./lock-protocol.mjs";
 import * as fallbackLock from "./session-lock-fallback.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -45,15 +45,9 @@ function resolveInstalled() {
   return null;
 }
 
+/** 自动发现候选（`lock-protocol.mjs` 里带每条的理由；**不扫作者本机的仓目录布局**）。 */
 function candidates() {
-  return [
-    process.env.PI_HUB_SESSION_LOCK_CORE,
-    resolveInstalled(),
-    path.join(HERE, "..", "node_modules", "pi-session-lock", "core.mjs"),
-    path.join(HERE, "..", "..", "pi-session-lock", "core.mjs"),
-    path.join(HOME, "pi-plugins", "pi-session-lock", "core.mjs"),
-    path.join(HOME, ".pi", "agent", "npm", "node_modules", "pi-session-lock", "core.mjs"),
-  ].filter(Boolean);
+  return lockCoreCandidates({ here: HERE, home: HOME, resolved: resolveInstalled() }).map((c) => c.file);
 }
 
 function exists(p) {

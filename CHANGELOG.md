@@ -12,6 +12,10 @@
   判定取值域 / `SUPPORTED_CORE_API` / `REQUIRED_CORE_EXPORTS`），`session-lock.mjs` 与
   `session-lock-fallback.mjs` 都从它 import，不再各写一份；内置实现写下的 `owner.sessionFile`
   与插件同口径改为规范绝对路径（`canonicalSessionPath`）
+- 插件 `core.mjs` 的**自动发现不再扫作者本机的仓目录布局**：删掉 `~/pi-plugins/pi-session-lock`
+  与同级 checkout 两条候选，只保留「本包声明的可选依赖 / `<prefix>/lib/node_modules` 并列全局安装 /
+  pi 自己的包目录」三种文档化布局（`lockCoreCandidates`，每条带理由并在闸门里钉死形状）；
+  源码仓装法改用 `PI_HUB_SESSION_LOCK_CORE=/path/to/core.mjs` 显式指，`doctor` 降级分支会提示这一行
 - 新增 `test/lock-conformance.mjs`（gate `--lane plugindeps`）：插件与内置实现跑同一批夹具
   （none/live/dead/重启/跨主机/pid 复用/缺 owner/坏 JSON/缺 pid）逐条比对 `peek` 判定、
   `lockDirFor` 命名（含相对路径与符号链接）、`claim` 的 conflict/回收语义、`release` 只删自己、

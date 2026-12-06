@@ -66,3 +66,40 @@ export function lockDirFor(sessionFile, opts = {}) {
 export function ownerPath(dir) {
   return path.join(dir, OWNER_FILE_NAME);
 }
+
+/**
+ * 自动发现插件 `core.mjs` 的候选位置（顺序即优先级），每条都带**它能被写进发布包的理由**。
+ *
+ * 判据：候选只能是「本包自己的依赖解析」或「插件/pi 明确文档化的安装位置」。
+ * **作者本机的仓目录布局（`~/pi-plugins/**`、同级 checkout）不进候选** —— 发布出去的
+ * 包不该扫用户的 home 找别人的源码仓；这类装法用 `PI_HUB_SESSION_LOCK_CORE` 显式指。
+ *
+ * 注意：这里的每一项都是「猜位置」，所以命中后要报 `corePath`（`/v1/health` 与 banner 都打），
+ * 让用户看得到 hub 到底加载了哪一份。
+ *
+ * @param {{here:string, home:string, resolved?:string|null}} ctx
+ *   here = 本模块所在目录（`<prefix>/lib/node_modules/pi-hub-server/src`）
+ * @returns {{file:string, why:string}[]}
+ */
+export function lockCoreCandidates({ here, home, resolved = null }) {
+  const list = [];
+  if (process.env.PI_HUB_SESSION_LOCK_CORE) {
+    list.push({ file: process.env.PI_HUB_SESSION_LOCK_CORE, why: "显式指定：PI_HUB_SESSION_LOCK_CORE" });
+  }
+  if (resolved) list.push({ file: resolved, why: "本包声明的可选依赖（package.json optionalDependencies 解析）" });
+  list.push(
+    {
+      file: path.join(here, "..", "node_modules", "pi-session-lock", "core.mjs"),
+      why: "本包 node_modules 里的嵌套安装（npm i 时 optionalDependency 落在包内）",
+    },
+    {
+      file: path.join(here, "..", "..", "pi-session-lock", "core.mjs"),
+      why: "全局并列安装（npm i -g pi-session-lock：两个包各自的 <prefix>/lib/node_modules）",
+    },
+    {
+      file: path.join(home, ".pi", "agent", "npm", "node_modules", "pi-session-lock", "core.mjs"),
+      why: "pi 自己的包目录（pi install pi-session-lock）",
+    },
+  );
+  return list;
+}
