@@ -31,4 +31,11 @@
 - `npm-pub whoami` = `xuqianhui`（keyring token 有效），但 `npm-pub publish` 被 **EOTP** 挡住：该 token 是
   AUTH-AND-WRITES，需要一次性验证码。**发版这一步卡在人工 OTP**，命令：
   `npm-pub publish --otp=<6位码>`（或 `npm login` 后在同一窗口发）。
-- 成功后再打 tag：`git tag v0.8.0 && git push origin v0.8.0`（tag 会触发 CI 打包挂 Release）。
+- **根因（用户定位）**：`~/.npmrc` 里那行是**字面旧 token**，把 `npm-pub` 的 keyring 注入盖掉了；改成
+  `//registry.npmjs.org/:_authToken=${NPM_TOKEN}` 后 publish 一次通过。EOTP ≠ token 失效。
+- **已发布（2026-12-06 15:19 CST）**：`npm view pi-hub-server version` → **0.8.0**，`dist-tags.latest` = 0.8.0；
+  发布瞬间回 `Your package is being processed…`、dist-tags 约 3 min 后才动，期间重发会 `E409 Cannot publish over
+  previously staged version`（不是失败，别重试别改名）。
+- 从 registry 全新安装验证：`npm i -g --prefix $T pi-hub-server@0.8.0` → `pi-hub -v` = `pi-hub 0.8.0`。
+- `git tag v0.8.0`（= 486d0a4）已推；CI `pack` job success，Release `v0.8.0` 资产 `pi-hub-server-0.8.0.tgz`；
+  `master` push CI success。
