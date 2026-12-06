@@ -3,6 +3,8 @@ import path from "node:path";
 import { SESSIONS_DIR } from "./config.mjs";
 
 const HEAD_BYTES = 64 * 1024;
+/** 判定 `lastStatus` 只读文件尾部这么多字节：一轮的收尾记录一定在最后，无需整文件扫描。 */
+const TAIL_BYTES = 64 * 1024;
 const CACHE_TTL_MS = 3000;
 /** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
 export const PREVIEW_MAX = 160;
@@ -58,12 +60,79 @@ function parseHead(text) {
   return meta;
 }
 
+function readTail(file, size) {
+  const start = Math.max(0, size - TAIL_BYTES);
+  const length = size - start;
+  if (length <= 0) return { text: "", truncated: false };
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(length);
+    const n = fs.readSync(fd, buf, 0, length, start);
+    return { text: buf.subarray(0, n).toString("utf8"), truncated: start > 0 };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** assistant 消息是否以工具调用收尾（本轮还没收口：工具结果或下一轮还没落盘）。 */
+function hasToolCall(content) {
+  if (!Array.isArray(content)) return false;
+  return content.some((b) => b?.type === "toolCall");
+}
+
+/**
+ * 一条 `type=message` 记录对应的会话状态（`running` 只能由 live 状态给出，见 `mergedSessions`）。
+ * @param {any} message 会话文件里的 `message` 字段
+ * @returns {"done"|"aborted"|"error"}
+ */
+function statusOfMessage(message) {
+  const role = message?.role;
+  if (role === "assistant") {
+    const stop = message.stopReason;
+    if (stop === "error") return "error";
+    if (stop === "aborted") return "aborted";
+    // stopReason=toolUse 或带 toolCall 块：这一轮在等工具结果，没有收尾记录 ⇒ 进程被杀了。
+    if (stop === "toolUse" || hasToolCall(message.content)) return "error";
+    // end_turn / stop / max_tokens 等正常结束
+    return "done";
+  }
+  if (role === "toolResult") return "error"; // 工具跑完但助手没回话：中途退出
+  if (role === "user") return "error"; // 用户发完就断了，这一轮没开始/没收尾
+  return "done";
+}
+
+/**
+ * 从文件尾部判定 `lastStatus`：取最后一条完整的 `type=message` 记录。
+ * 坏行/半行（并发写入被截断）跳过；空会话（没有 message）⇒ `done`。
+ * @param {{text:string, truncated:boolean}} tail `readTail` 的结果
+ * @returns {"done"|"aborted"|"error"}
+ */
+function parseTailStatus(tail) {
+  const lines = tail.text.split("\n");
+  // 尾部 64KB 从行中间切进来时，第一行必然不完整，丢掉（与 readHistory 丢弃半行同口径）。
+  if (tail.truncated) lines.shift();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (rec?.type !== "message" || !rec.message) continue;
+    return statusOfMessage(rec.message);
+  }
+  return "done";
+}
+
 function readFileMeta(file, stat) {
   const cached = fileCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.meta;
-  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null };
+  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
+    meta.lastStatus = parseTailStatus(readTail(file, stat.size));
   } catch {
     // 忽略损坏/被并发重写的文件
   }
@@ -108,6 +177,8 @@ export function sortSessionRows(rows) {
 
 /**
  * 列出会话库里的一级会话文件（不追 subagent 嵌套目录）。
+ * 每行带 `lastStatus`（`running|done|aborted|error`）：这里只能从文件尾部判出后三种，
+ * `running` 由 `mergedSessions` 拿 live 状态补；缓存键仍是 mtime+size（同一文件不改不动）。
  * @param {{limit?:number, force?:boolean}} [opts]
  */
 export function listSessions(opts = {}) {
@@ -149,6 +220,8 @@ export function listSessions(opts = {}) {
         preview: meta.preview,
         model: meta.model,
         createdAt: meta.createdAt,
+        // 行尾三态图标（进行中/完成未读/异常退出）只有 live 行能判「进行中」，磁盘行看文件尾部。
+        lastStatus: meta.lastStatus ?? "done",
         updatedAt: new Date(stat.mtimeMs).toISOString(),
         updatedAtMs: stat.mtimeMs,
         file,
