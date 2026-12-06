@@ -74,7 +74,17 @@ Environment=PI_HUB_SESSION_LOCK_CORE=%h/pi-plugins/pi-session-lock/core.mjs
 
 （`~/.config/systemd/user/pi-hub.service`）。**本次未改这台机器的线上服务**，等确认后再动。
 
-## 后续（C，未做）
+## 第 C 步（锁交还给 pi 子进程）：核查后判定 **不做**
 
-- C：锁交还给 pi 子进程（不设 `PI_SESSION_LOCK=off`），牵动 `docs/PLUGIN-DEPS.md` §5/D6 的 E9、
-  409 语义与 `test/lock-per-turn.mjs` 断言 —— 单独一轮，不要与本分支混
+原计划 C = 去掉 `PI_SESSION_LOCK=off`，让子进程里的扩展管锁、hub 只问结果。查了插件 0.7.1
+的适配层（`~/pi-plugins/pi-session-lock/extensions/session-lock.ts`）后，收益已经蒸发：
+
+| 事实（行号=0.7.1） | 含义 |
+|---|---|
+| `:20`（header）：`session_start` 不认领 → `input`/`agent_start` 认领 → `agent_settled` 释放 | 扩展**已经**是「按轮持锁」，与 hub 的 `#ensureLock`/`agent_settled` 释放形状相同，C 不会改变空闲占锁问题（E9 的真正剩余窗口是 `start()` 后首轮前，C 也不解决） |
+| `:449` `claim(sessionFile, {source})`、`:619-623` `release(held.dir)`、`:664` `session_shutdown` 释放 | 可被 C 移走的只有 claim/release 两处 |
+| 冲突要给 409 必须**写前只读探测** = `peek` + 锁目录布局 + `owner.json` + 「什么算活着」 | 这部分**留不下也移不走**，协议耦合仍在；C 只删掉约 40 行 claim/release |
+| 扩展策略默认 `PI_SESSION_LOCK_CONFLICT=ask`（弹窗 fork/跟随），无 TUI 时回退 fork | hub 没有交互界面，C 之后冲突会变成「子进程自己 fork 新会话」——**改变产品语义**（手机端点同一个会话可能被悄悄分叉） |
+
+结论：C 不减少协议耦合、只改行为、还要把插件变成硬依赖（与「开箱即用」冲突）⇒ **不做**。
+`docs/PLUGIN-DEPS.md` §5/D6 的 E9（attach 后首轮前不释放锁）仍是独立问题，与拆耦无关。
