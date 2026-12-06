@@ -5,6 +5,22 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.7.0 — 2026-12-06
+
+历史分页（客户端懒加载/本地缓存的服务端契约）。
+
+**新增**
+- `GET /v1/sessions/:id/history?limit=N&before=<entryId>`：响应新增 `hasMore` / `total` / `nextBefore`；
+  `before` 取「更旧一页」，页边界**对齐 user 消息**（一轮的起点）——客户端按页独立解析，
+  一页若从 `toolResult` 中间开始，那半轮的工具输出会变成孤立卡片
+- 纯函数 `sliceHistoryPage(messages, {limit, before})`（`src/sessions-index.mjs`），live 与文件两条来源共用
+- 游标指向已失效 entryId（压缩/分叉后）→ `409 stale_history_cursor`，客户端据此退回 `limit=0` 全量重拉
+- `limit=0`（缺省）仍是全部，老客户端行为不变
+
+**测试**
+- 新增 `test/history-pages.mjs`（21 条）：页边界不拆轮、逐页倒走**不重不漏**拼回整段历史、
+  游标失效 409、`limit=0` 兼容；已接入 gate `webui` lane
+
 ## v0.6.0 — 2026-12-06
 
 跨端一致性修复（网页侧 7 项）+ pi 插件依赖/参与面治理（重点是会话锁）。

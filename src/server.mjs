@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { findSession, listSessions, readHistory } from "./sessions-index.mjs";
+import { findSession, listSessions, readHistory, sliceHistoryPage } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -1228,17 +1228,37 @@ export function createHubServer({ fetchJson } = {}) {
           return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live) });
         }
 
-        // GET /v1/sessions/:id/history
+        // GET /v1/sessions/:id/history?limit=N&before=<entryId>
+        // limit 缺省/0 = 全部（老客户端）；before 走「更早一页」，见 sessions-index.sliceHistoryPage。
         if (method === "GET" && leaf === "history") {
           const limit = Number(url.searchParams.get("limit") ?? 0);
+          const before = url.searchParams.get("before");
           const live = registry.get(sessionId);
+          let source = "live";
+          let all;
           if (live) {
             const data = await live.command("get_messages");
-            return json(res, 200, { source: "live", messages: normalizeMessages(data?.messages ?? [], limit) });
+            all = normalizeMessages(data?.messages ?? []);
+          } else {
+            const entry = findSession(sessionId);
+            if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            source = "file";
+            all = readHistory(entry.file);
           }
-          const entry = findSession(sessionId);
-          if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
-          return json(res, 200, { source: "file", messages: readHistory(entry.file, { limit }) });
+          let page;
+          try {
+            page = sliceHistoryPage(all, { limit, before });
+          } catch (err) {
+            if (err?.code === "stale_cursor") throw new HttpError(409, err.message, "stale_history_cursor");
+            throw err;
+          }
+          return json(res, 200, {
+            source,
+            messages: page.messages,
+            hasMore: page.hasMore,
+            total: page.total,
+            nextBefore: page.nextBefore,
+          });
         }
 
         // GET /v1/sessions/:id/stats  (live 走 RPC；非 live 由会话文件消息聚合，绝不 spawn)

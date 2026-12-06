@@ -192,3 +192,47 @@ export function readHistory(file, opts = {}) {
   }
   return limit > 0 ? out.slice(-limit) : out;
 }
+/**
+ * 历史分页切片（「更早一页」）。live 与文件两条来源共用同一份语义。
+ *
+ * - `before` 缺省：返回**最新** `limit` 条（`limit<=0` = 全部，向后兼容老客户端）。
+ * - `before=<entryId>`：返回该条之前（更旧）的一页，找不到该 entryId 抛 `code=stale_cursor`
+ *   （客户端会话被压缩/分叉后游标会失效，必须能区分「没有更早的了」和「游标错了」）。
+ *
+ * 页边界一律**对齐到 user 消息**（一轮的起点）：
+ * 客户端按页独立解析历史，若一页从 `toolResult` 中间开始，那半轮的工具输出会变成孤立卡片、
+ * 对应的 `toolCalls` 在上一页又只有输入没有输出（真机可见）。因此 `start` 只会往「更旧」方向
+ * 退到一个 user 消息；代价是一页可能略多于 `limit` 条（单个超长轮次会整轮返回），这是有意的。
+ *
+ * @param {Array<{role?:string, entryId?:string|null}>} messages 按时间升序的规整历史
+ * @param {{limit?:number, before?:string|null}} [opts]
+ * @returns {{messages:Array, hasMore:boolean, total:number, nextBefore:string|null}}
+ */
+export function sliceHistoryPage(messages, opts = {}) {
+  const all = Array.isArray(messages) ? messages : [];
+  const total = all.length;
+  const limit = Number(opts.limit ?? 0);
+  const before = opts.before == null || opts.before === "" ? null : String(opts.before);
+  let end = total;
+  if (before != null) {
+    const idx = all.findIndex((m) => m && m.entryId === before);
+    if (idx < 0) {
+      const err = new Error(`unknown history cursor ${before}`);
+      err.code = "stale_cursor";
+      throw err;
+    }
+    end = idx;
+  }
+  if (limit <= 0) return { messages: all.slice(0, end), hasMore: false, total, nextBefore: null };
+  let start = Math.max(0, end - limit);
+  while (start > 0 && all[start]?.role !== "user") start--;
+  const page = all.slice(start, end);
+  return {
+    messages: page,
+    hasMore: start > 0,
+    total,
+    // 客户端下一次 `before`：本页最旧一条的 entryId；为 null 说明这条没有 id（老会话），
+    // 客户端必须退回「全量重拉」，不能拿 null 当游标。
+    nextBefore: start > 0 ? (page[0]?.entryId ?? null) : null,
+  };
+}

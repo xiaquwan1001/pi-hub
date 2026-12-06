@@ -298,7 +298,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于） |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
-| GET | `/v1/sessions/:id/history?limit=N` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages}` |
+| GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
 | POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
 | POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；非法 `streamingBehavior` → 400 |
@@ -369,7 +369,16 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 
 `GET /v1/sessions/:id/history`：会话不在内存时读会话文件、在内存时走 RPC `get_messages`，
 两种来源都规整成同一形状 `{entryId, role, text, thinking, toolCallId, toolCalls:[{id,name,args}], ts}`，
-客户端不需要区分 `source`。`thinking` 是思考正文拼接（无则空串）：历史回放也能展开「过程」里的思考，
+客户端不需要区分 `source`。
+
+### 历史分页（往上翻阅更早内容）
+
+`?limit=N` 只给**最新** N 条；再往上要带 `?limit=N&before=<本页最旧的 entryId>`，响应多三个字段：
+`hasMore`（还有更早的）、`total`（整段历史条数）、`nextBefore`（下一页游标，`hasMore=false` 时为 `null`）。
+页边界**对齐到 user 消息**（一轮的起点）：客户端按页独立解析，一页若从 `toolResult` 中间开始，
+那半轮的工具输出会变成孤立卡片、上一页的 `toolCalls` 又只有输入没有输出。代价是一页可能略多于 `N`
+（单个超长轮次整轮返回），这是有意的。`before` 指向已失效的 entryId（压缩/分叉后）→ `409 stale_history_cursor`，
+客户端据此退回 `limit=0` 全量重拉。`limit=0` 仍是全部，老客户端行为不变。`thinking` 是思考正文拼接（无则空串）：历史回放也能展开「过程」里的思考，
 `toolCallId`（仅 toolResult 有）让多个工具轮次能把输出并回正确的卡片；旧客户端忽略这两个字段。
 
 ### SSE 事件
