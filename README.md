@@ -11,9 +11,12 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 ```bash
 cd ~/pi-hub-suite/pi-hub
 node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
+node bin/pi-hub.mjs -h              # 全部命令 + 三个常见场景（本机自用 / 局域网手机连 / 外网安全接入）
+node bin/pi-hub.mjs tutorial        # 打开网页教程：监听地址、端口、六种接法怎么配
 node bin/pi-hub.mjs serve           # 默认 127.0.0.1:6768；首次在 TTY 里启动会问监听地址/端口并写 listen.json
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
 node test/lock-and-resume.mjs       # 会话复用 + 跨进程锁冲突
+node test/lock-per-turn.mjs         # 按轮持锁：settled 让锁 / 写前重抢 / 只读不抢锁 / 409
 ```
 
 `pi-hub server` / `pi-hub start` 也认（`serve` 的口语别名）；`listen.json` 只在监听**成功之后**才落盘，
@@ -179,17 +182,27 @@ node bin/pi-hub.mjs serve
   `/icons/icon.svg` 与 service worker（`/sw.js`，只缓存静态壳，API/SSE 永远走网络）；装完是独立窗口、无地址栏。
 - **界面**：会话抽屉（搜索 / 按时间分组 / 新建会话 + 工作区 cwd 选择）、聊天页（历史回放、SSE 流式、自研 markdown 轻渲染含代码块转义、
   思考折叠、工具卡片合并、发送/停止、模型与推理强度选择、图片与文档上传）、用量/上下文显示；布局用 `100dvh` + `env(safe-area-inset-*)`，暗色为主。
-- **桌面布局**：`@media (min-width: 900px)` 把会话抽屉变成左侧**常驻侧栏**（300px，无 scrim、无 ☰/✕ 按钮，登录页在前时整块隐藏），
-  正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
-- **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Esc` 关「更多」菜单，窄屏下再关抽屉
-  （宽屏下抽屉是布局的一部分，`Esc` 不关它）。
+- **新建会话入口**：顶栏右侧 `＋`（用当前会话的 cwd 预填）、会话抽屉里每个工作区分组右侧的 `＋`（用该分组 cwd 预填）；
+  抽屉底部「新建会话」表单**默认收起**，把高度全留给历史列表，点一下才展开。
+- **消息折叠块**：思考块与工具卡都是 `<details>`，头部带 `▸`/`▾` 指示器（无默认三角），右侧显示状态 ——
+  思考块给 `N 字`/`思考中…`，工具卡给 `完成 · 2.4s`/`失败 · 45ms`/`运行中… 12s`。工具卡展开后分「参数 / 输出」两段
+  （bash 的单键 `command` 直接显示命令本体）；输出与耗时来自服务端历史里的 `toolResult` 行，重开会话后照样能展开、有时长。
+- **markdown 表格**：`|` 表格画完整边框 + 表头底色 + 奇偶行区分，`:---:`/`---:` 对齐生效；宽表外层 `.table-wrap` 横向滚动，不撑破气泡。
+- **模块切分**：`web/markdown.js`（渲染器）与 `web/model.js`（历史 → 渲染项、时长/状态文案）是不碰 DOM 的纯模块，
+  可在 node 里直接单测（`test/markdown.mjs`、`test/web-model.mjs`）；`web/app.js` 只做事件与 DOM。
+- **桌面布局**：`@media (min-width: 900px)` 把会话抽屉变成左侧**常驻侧栏**（300px，无 scrim，登录页在前时整块隐藏），
+  正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。侧栏可折叠：顶栏 `☰`、侧栏头部 `✕` 或 `Ctrl`(`⌘`)+`B`
+  切换，折叠态记在 `localStorage["pihub.sidebarCollapsed"]` 跨刷新保持（折叠时主区 `left:0`、侧栏完全让位）。
+  桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
+- **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Ctrl`(`⌘`)+`B` 折叠/展开桌面侧栏；
+  `Esc` 关「更多」菜单，窄屏下再关抽屉（宽屏下抽屉是布局的一部分，`Esc` 不关它）。
 - **消息操作行**：每条回答下方 `复制` / `分叉` / `用量`。`分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex`
   定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`，被分叉的原文回填输入框方便改完重问。
 - **更多菜单**：「复制为新分支」（`fork {clone:true}`）、「导出会话（HTML）」（`POST /export` → `GET /v1/files`
   下载到本地），以及重命名 / 压缩 / 检查更新 / 退出登录。
 - **`/` 命令补全**：输入框打 `/` 弹候选（`GET /v1/commands`，≤ 8 条，`skill`/`prompt`/`extension` 角标），
   `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。
-- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/style.css`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读，
+- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读（`/tutorial.html` 是 `pi-hub tutorial` 的网页版，零脚本、免鉴权、不含令牌），
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
   `content-security-policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`。
@@ -312,7 +325,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions/:id/thinking` | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
 | GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
 | POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
-| GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}` |
+| GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}`；加 `&list=1` 额外返回 `{home, entries:[{name,isDir}]}`（只列一级、目录优先、上限 500，移动端路径联想用） |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前 `peek()` 会话锁：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
 | POST | `/v1/pair/code` | **本机管理**（loopback + 主令牌）：生成 6 位配对码 → `201 {code,expiresAt}`；TTL 5 min、单次消费、同时最多 8 个未消费码（第 9 个 `429 too_many_codes`）、每 IP 10 次/分（`429 rate_limited`） |
@@ -531,7 +544,12 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
 2. **跨进程**：锁实现**不是 hub 自己的副本**，而是 import 插件 `~/pi-plugins/pi-session-lock/core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），命名空间 `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
    - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
-   - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"`；
+   - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"` 与 `idleYield:true`；
+   - **按轮持锁（2026-12-05 起）**：回合结束（`agent_settled` = pi 不会再自动干活）立即 `release()`，
+     下一次写会话（`prompt` / `follow_up` / `steer` / 改模型…）前重新 `claim()`；只读命令
+     （`get_state` / `get_messages` / `get_entries` / `export_html`…）永远不抢锁。
+     空闲的 hub 因此**不占会话**：桌面 TUI 直接就能打开（此前它攥到进程退出，桌面只能 fork 或只读跟随）；
+     反过来桌面这时占着，手机再发消息会拿到 `409 session_locked`（不许无锁写），等桌面关了再发即可；
    - 子进程退出/删除/空闲回收时 `release()`。
    - `owner.pid` 记的是 **pi 子进程**（真正写盘的那个），`ownerPid` 记 hub 自己 —— 这样 hub 被 SIGKILL 后锁会随写者一起判死，不会留下「锁死了但孤儿还在写」的洞。
    - 判定沿用扩展的口径：只有能证明「另一个活进程」时才判冲突，跨主机 / owner.json 残缺 / boot_id 不符一律 fail-open。

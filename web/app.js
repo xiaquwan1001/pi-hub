@@ -2,16 +2,26 @@
 // 鉴权：cookie 会话（GET 免 CSRF，非 GET 带 x-pi-csrf）。上传与流式都走同源 /v1。
 "use strict";
 
+import { renderMarkdown } from "./markdown.js";
+import { formatDuration, historyToItems, matchModelValue, toolInputText, toolStateText } from "./model.js";
+
 const $ = (id) => document.getElementById(id);
 
 /**
  * 桌面断点：必须与 style.css 里 `.drawer` 常驻侧栏的 `@media (min-width: 900px)` 一致。
- * 宽屏时抽屉是布局的一部分（CSS 强制显示），所以 Esc 不该把它关掉。
+ * 宽屏时抽屉是布局的一部分（CSS 里没有折叠态时强制显示），Esc 不把它关掉；
+ * 折叠/展开只由顶栏 ☰ 与侧栏内按钮切换（折叠态记在 localStorage）。
  */
 const WIDE_QUERY = "(min-width: 900px)";
 const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
 
-const STORE_KEYS = { session: "pihub.session", cwd: "pihub.cwd", commands: "pihub.commands" };
+const STORE_KEYS = {
+  session: "pihub.session",
+  cwd: "pihub.cwd",
+  commands: "pihub.commands",
+  /** 桌面侧栏是否收起："1" 收起，其他/缺省展开（窄屏不看这个键，抽屉语义不变）。 */
+  sidebarCollapsed: "pihub.sidebarCollapsed",
+};
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
 const COMMAND_TTL_MS = 5 * 60 * 1000;
@@ -35,6 +45,8 @@ const state = {
   usage: null,
   search: "",
   pinned: true,
+  /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
+  sidebarCollapsed: false,
   // SSE 游标：已应用的最大 seq。首连(since=0)时回放都是历史，discard 到 `live` 边界为止。
   lastSeq: 0,
   awaitLive: true,
@@ -103,157 +115,7 @@ async function api(path, options = {}) {
   }
 }
 
-// ---------- markdown（自研轻渲染：先转义再拼标签，代码块整体转义） ----------
-
-const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
-}
-
-function safeHref(href) {
-  const raw = href.replace(/&amp;/g, "&");
-  if (/^https?:\/\//i.test(raw) || /^mailto:/i.test(raw) || raw.startsWith("/")) return true;
-  return false;
-}
-
-/** 输入必须是已转义文本，输出只含我们自己生成的标签。 */
-function inlineMarkdown(escaped) {
-  let out = escaped;
-  out = out.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/(^|[\s(])\*([^*\s][^*\n]*)\*/g, "$1<em>$2</em>");
-  out = out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) =>
-    safeHref(href) ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>` : label,
-  );
-  return out;
-}
-
-function isTableSeparator(line) {
-  return /^\s*\|?[\s:-]*-[\s|:-]*$/.test(line) && line.includes("-");
-}
-
-function renderMarkdown(source) {
-  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const out = [];
-  let para = [];
-  const flush = () => {
-    if (para.length) {
-      out.push(`<p>${para.map((l) => inlineMarkdown(escapeHtml(l))).join("<br>")}</p>`);
-      para = [];
-    }
-  };
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-
-    // 代码块：内容整体转义，语言标记只用于角标
-    const fence = /^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/.exec(line);
-    if (fence) {
-      flush();
-      const marker = fence[1][0];
-      const lang = fence[2] || "";
-      const body = [];
-      i += 1;
-      while (i < lines.length) {
-        const closing = new RegExp(`^\\s{0,3}${marker}{${fence[1].length},}\\s*$`);
-        if (closing.test(lines[i])) {
-          i += 1;
-          break;
-        }
-        body.push(lines[i]);
-        i += 1;
-      }
-      out.push(
-        `<div class="code-card"><div class="code-head"><span>${escapeHtml(lang || "code")}</span>` +
-          `<button type="button" class="copy" data-copy>复制</button></div>` +
-          `<pre><code>${escapeHtml(body.join("\n"))}</code></pre></div>`,
-      );
-      continue;
-    }
-
-    if (/^\s*$/.test(line)) {
-      flush();
-      i += 1;
-      continue;
-    }
-
-    const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
-    if (heading) {
-      flush();
-      const level = Math.min(heading[1].length, 4);
-      out.push(`<h${level}>${inlineMarkdown(escapeHtml(heading[2]))}</h${level}>`);
-      i += 1;
-      continue;
-    }
-
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
-      flush();
-      out.push("<hr />");
-      i += 1;
-      continue;
-    }
-
-    const quote = /^\s{0,3}>\s?(.*)$/.exec(line);
-    if (quote) {
-      flush();
-      const body = [];
-      while (i < lines.length) {
-        const q = /^\s{0,3}>\s?(.*)$/.exec(lines[i]);
-        if (!q) break;
-        body.push(q[1]);
-        i += 1;
-      }
-      out.push(`<blockquote>${inlineMarkdown(escapeHtml(body.join("\n")))}</blockquote>`);
-      continue;
-    }
-
-    const bullet = /^\s{0,3}([-*+])\s+(.*)$/.exec(line);
-    const numbered = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/.exec(line);
-    if (bullet || numbered) {
-      flush();
-      const ordered = Boolean(numbered);
-      const items = [];
-      while (i < lines.length) {
-        const b = ordered ? /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/.exec(lines[i]) : /^\s{0,3}([-*+])\s+(.*)$/.exec(lines[i]);
-        if (!b) break;
-        items.push(`<li>${inlineMarkdown(escapeHtml(b[2]))}</li>`);
-        i += 1;
-      }
-      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
-      continue;
-    }
-
-    // 表格：表头 + 分隔行才认，否则按普通段落
-    if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      flush();
-      const cells = (row) =>
-        row
-          .replace(/^\s*\|/, "")
-          .replace(/\|\s*$/, "")
-          .split("|")
-          .map((c) => inlineMarkdown(escapeHtml(c.trim())));
-      const head = cells(line);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && lines[i].includes("|") && !/^\s*$/.test(lines[i])) {
-        rows.push(`<tr>${cells(lines[i]).map((c) => `<td>${c}</td>`).join("")}</tr>`);
-        i += 1;
-      }
-      out.push(
-        `<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`,
-      );
-      continue;
-    }
-
-    para.push(line);
-    i += 1;
-  }
-  flush();
-  return out.join("");
-}
+// ---------- markdown（渲染器在 web/markdown.js，node 可直接单测） ----------
 
 // ---------- 会话列表 ----------
 
@@ -306,8 +168,22 @@ function renderDrawer() {
   for (const group of groupSessions(filtered)) {
     const title = document.createElement("div");
     title.className = "group-title";
-    title.textContent = group.cwd;
-    title.title = group.cwd;
+    const cwd = document.createElement("span");
+    cwd.className = "cwd";
+    cwd.textContent = group.cwd;
+    cwd.title = group.cwd;
+    // 同一仓库直接开新会话：不用滚到抽屉底部那个表单
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "group-new";
+    add.textContent = "＋";
+    add.title = `在 ${group.cwd} 新建会话`;
+    add.setAttribute("aria-label", `在 ${group.cwd} 新建会话`);
+    add.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openNewSession(group.cwd);
+    });
+    title.append(cwd, add);
     list.append(title);
     for (const row of group.rows) {
       const item = document.createElement("div");
@@ -366,6 +242,17 @@ function ensureAssistant() {
   return item;
 }
 
+/**
+ * 程序化改 `details.open` 也会派发 toggle 事件（且是异步的）——不隔离的话
+ * 「流式中自动展开」会被当成用户手动展开，之后永远收不起来。
+ * 用 dataset.auto 标记一次，由 messages 上的 toggle 捕获监听器消掉。
+ */
+function setDetailsOpen(el, open) {
+  if (el.open === open) return;
+  el.dataset.auto = "1";
+  el.open = open;
+}
+
 function createToolCard(item, tool) {
   const card = document.createElement("details");
   card.className = "tool-card";
@@ -377,8 +264,6 @@ function createToolCard(item, tool) {
   summary.append(name, status);
   const body = document.createElement("div");
   body.className = "tool-body";
-  const pre = document.createElement("pre");
-  body.append(pre);
   card.append(summary, body);
   const existing = item.refs.toolEls.get(tool.id);
   if (existing) existing.remove();
@@ -387,23 +272,46 @@ function createToolCard(item, tool) {
   return card;
 }
 
-function toolStateText(tool) {
-  if (tool.isError) return "失败";
-  if (tool.state === "done") return tool.durationMs ? `完成 · ${Math.round(tool.durationMs)}ms` : "完成";
-  if (tool.state === "running") return "运行中…";
-  return "排队中";
+/** 卡片正文分「参数 / 输出」两段；空段不画。 */
+function toolSections(tool) {
+  const sections = [];
+  const input = toolInputText(tool);
+  if (input) sections.push({ title: "参数", text: input, isError: false });
+  if (tool.preview) sections.push({ title: tool.isError ? "错误输出" : "输出", text: tool.preview, isError: Boolean(tool.isError) });
+  return sections;
 }
 
-function toolBodyText(tool) {
-  if (tool.preview) return tool.preview;
-  if (tool.args !== undefined) {
-    try {
-      return JSON.stringify(tool.args, null, 2);
-    } catch {
-      return String(tool.args);
-    }
+function renderToolBody(body, tool) {
+  const sections = toolSections(tool);
+  // 只在内容真变了才重建：流式 tool_progress 每帧都来，重建会丢滚动位置
+  const signature = `${tool.isError ? "E" : "O"}|${sections.map((s) => `${s.title}\u0000${s.text}`).join("\u0001")}`;
+  if (body.dataset.sig === signature) return;
+  body.dataset.sig = signature;
+  body.textContent = "";
+  if (!sections.length) {
+    const empty = document.createElement("div");
+    empty.className = "tool-empty";
+    empty.textContent = tool.state === "done" ? "（这次调用没有文本输出）" : "等待输出…";
+    body.append(empty);
+    return;
   }
-  return "";
+  for (const section of sections) {
+    const wrap = document.createElement("div");
+    wrap.className = "tool-section";
+    const title = document.createElement("h4");
+    title.textContent = section.title;
+    const pre = document.createElement("pre");
+    if (section.isError) pre.classList.add("is-error");
+    pre.textContent = section.text;
+    wrap.append(title, pre);
+    body.append(wrap);
+  }
+}
+
+function thinkingHint(item) {
+  if (item.streaming) return "思考中…";
+  const chars = [...(item.thinking ?? "")].length;
+  return chars ? `${chars} 字` : "";
 }
 
 function buildItemEl(item) {
@@ -422,7 +330,11 @@ function buildItemEl(item) {
   const thinking = document.createElement("details");
   thinking.className = "thinking-block";
   const summary = document.createElement("summary");
-  summary.textContent = "思考过程";
+  const summaryLabel = document.createElement("span");
+  summaryLabel.textContent = "思考过程";
+  const thinkingHintEl = document.createElement("span");
+  thinkingHintEl.className = "thinking-hint";
+  summary.append(summaryLabel, thinkingHintEl);
   const thinkingBody = document.createElement("div");
   thinkingBody.className = "thinking-body";
   thinking.append(summary, thinkingBody);
@@ -447,7 +359,7 @@ function buildItemEl(item) {
   }
 
   wrap.append(thinking, bubble, tools, actions, meta);
-  item.refs = { thinking, thinkingBody, bubble, tools, actions, meta, toolEls: new Map() };
+  item.refs = { thinking, thinkingBody, thinkingHint: thinkingHintEl, bubble, tools, actions, meta, toolEls: new Map() };
   item.el = wrap;
   return wrap;
 }
@@ -469,14 +381,20 @@ function patchItem(item) {
     refs.bubble.innerHTML = renderMarkdown(item.text);
     return;
   }
-  if (item.thinking) {
-    refs.thinking.hidden = false;
-    refs.thinkingBody.textContent = item.thinking;
+  // 思考块：没有思考正文就整块不画（以前会留一个空的虚线框，看着像空行）
+  const thinking = item.thinking ?? "";
+  refs.thinking.hidden = !thinking;
+  if (thinking) {
+    refs.thinkingBody.textContent = thinking;
+    refs.thinkingHint.textContent = thinkingHint(item);
     // 用户手动折叠/展开过就不再自动覆盖；否则流式中展开、结束后收起
-    const touched = refs.thinking.dataset.touched === "1";
-    refs.thinking.open = touched ? refs.thinking.open : item.streaming;
+    if (refs.thinking.dataset.touched !== "1") setDetailsOpen(refs.thinking, Boolean(item.streaming));
   }
-  refs.bubble.innerHTML = renderMarkdown(item.text) + (item.streaming ? '<span class="typing"></span>' : "");
+  // 正文为空时不画气泡（否则「思考过程」与工具卡之间多出一个空框）
+  const html = renderMarkdown(item.text);
+  const visible = Boolean(item.text);
+  refs.bubble.hidden = !visible;
+  refs.bubble.innerHTML = visible ? html + (item.streaming ? '<span class="typing"></span>' : "") : "";
   for (const id of item.toolOrder) {
     const tool = item.tools.get(id);
     if (!tool) continue;
@@ -485,14 +403,12 @@ function patchItem(item) {
     const status = card.querySelector(".tool-state");
     status.textContent = toolStateText(tool);
     status.classList.toggle("err", Boolean(tool.isError));
-    const pre = card.querySelector("pre");
-    const body = toolBodyText(tool);
-    if (pre.textContent !== body) pre.textContent = body;
-    if (tool.state === "running") card.open = true;
+    renderToolBody(card.querySelector(".tool-body"), tool);
+    if (card.dataset.touched !== "1") setDetailsOpen(card, tool.state === "running");
   }
   const metaParts = [];
   if (item.model) metaParts.push(item.model);
-  if (item.durationMs) metaParts.push(`${(item.durationMs / 1000).toFixed(1)}s`);
+  if (item.durationMs) metaParts.push(formatDuration(item.durationMs));
   if (item.usage?.totalTokens) metaParts.push(`${formatTokens(item.usage.totalTokens)} tokens`);
   if (item.stopReason && item.stopReason !== "stop") metaParts.push(item.stopReason);
   refs.meta.textContent = metaParts.join(" · ");
@@ -534,40 +450,6 @@ function scrollToBottom() {
   box.scrollTop = box.scrollHeight;
   state.pinned = true;
   $("btn-jump").hidden = true;
-}
-
-function historyToItems(messages) {
-  const items = [];
-  for (const m of messages ?? []) {
-    if (m.role === "user") {
-      items.push({ role: "user", text: m.text ?? "", ts: m.ts });
-      continue;
-    }
-    if (m.role !== "assistant") continue;
-    const toolMap = new Map();
-    const order = [];
-    for (const call of m.toolCalls ?? []) {
-      if (!call?.id) continue;
-      toolMap.set(call.id, { id: call.id, name: call.name ?? "tool", args: call.args, state: "done" });
-      order.push(call.id);
-    }
-    items.push({
-      role: "assistant",
-      text: m.text ?? "",
-      thinking: m.thinking ?? "",
-      tools: toolMap,
-      toolOrder: order,
-      streaming: false,
-      usage: m.usage ?? null,
-      model: m.model ?? null,
-      durationMs: m.durationMs ?? null,
-      stopReason: m.stopReason ?? null,
-      ts: m.ts,
-      el: null,
-      refs: null,
-    });
-  }
-  return items;
 }
 
 // ---------- 用量 ----------
@@ -716,7 +598,10 @@ function handleEvent(ev) {
         item.toolOrder.push(id);
       }
       if (ev.args !== undefined) tool.args = ev.args;
-      if (ev.type === "tool_start") tool.state = "running";
+      if (ev.type === "tool_start") {
+        tool.state = "running";
+        tool.startedAt = Date.now();
+      }
       if (ev.type === "tool_call") tool.state = tool.state === "running" ? "running" : "queued";
       if (ev.type === "tool_progress") {
         tool.state = "running";
@@ -1024,20 +909,33 @@ function applySession(session) {
   if (session?.model) parts.push(session.model);
   if (session?.status) parts.push(session.status);
   $("session-sub").textContent = parts.join(" · ");
-  if (session?.model) selectIfPresent($("model-select"), modelValueOf(session.model));
+  if (session?.model) selectSessionModel($("model-select"), session.model);
 }
 
-function modelValueOf(model) {
-  if (model && typeof model === "object") {
-    return model.provider ? `${model.provider}/${model.id}` : (model.id ?? "");
+/**
+ * 会话模型落到 `#model-select`：
+ * 1. 先按选项 value（`provider/id`）精确/按 id 部分匹配（历史行的 model 是裸 id）；
+ * 2. 匹配不上就补一条「当前模型（不在列表）」选项 —— 用户要看到这条会话到底用什么模型，
+ *    而不是停在「模型…」占位（R5 实测）。
+ * @param {HTMLSelectElement} select
+ * @param {string|{provider?:string,id?:string}} model
+ */
+function selectSessionModel(select, model) {
+  select.querySelector('option[data-current="1"]')?.remove();
+  const values = [...select.options].map((option) => option.value).filter((value) => value !== "");
+  const matched = matchModelValue(values, model);
+  if (matched !== null) {
+    select.value = matched;
+    return;
   }
-  return String(model ?? "");
-}
-
-function selectIfPresent(select, value) {
-  if (!value) return;
-  const option = [...select.options].find((o) => o.value === value);
-  if (option) select.value = value;
+  const label = typeof model === "object" ? [model.provider, model.id].filter(Boolean).join("/") : String(model);
+  if (!label) return;
+  const option = document.createElement("option");
+  option.value = label;
+  option.textContent = `${label}（不在列表）`;
+  option.dataset.current = "1";
+  select.append(option);
+  select.value = label;
 }
 
 async function openSession(id) {
@@ -1077,6 +975,9 @@ async function loadThinking(id) {
   // 必须先问 /state：`GET /v1/sessions/:id/thinking` 走 requireLive ⇒ 非 live 会话会被**spawn** 出来，
   // 只为读一个档位列表就起一个 pi 子进程（占 MAX_LIVE 槽、抢会话锁），绝不划算。所以保持串行。
   const info = await api(`/v1/sessions/${id}/state`).catch(() => null);
+  // 非 live 会话不会收到 SSE `ready` 帧（那一帧只在 spawn 时发），模型/工作区展示
+  // 只能靠这里补：不补就留在「模型…」占位（R5 实测）。已打开的会话幂等。
+  if (info?.state) applySession(info.state);
   const live = info?.live === true;
   const data = live ? await api(`/v1/sessions/${id}/thinking`) : await api("/v1/thinking");
   state.levels = data?.levels ?? [];
@@ -1309,7 +1210,32 @@ function showDrawer() {
   $("scrim").hidden = false;
 }
 
+/**
+ * 桌面侧栏折叠态落到 DOM：`body.sidebar-collapsed` 只在 `@media (min-width:900px)`
+ * 里生效（窄屏抽屉的 hidden/scrim 语义一点不动）；两个按钮的 aria-expanded 跟着走。
+ */
+function applySidebarCollapsed() {
+  document.body.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  const expanded = String(!state.sidebarCollapsed);
+  $("btn-drawer")?.setAttribute("aria-expanded", expanded);
+  $("btn-drawer-close")?.setAttribute("aria-expanded", expanded);
+}
+
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  store(STORE_KEYS.sidebarCollapsed, collapsed ? "1" : "0");
+  applySidebarCollapsed();
+}
+
+/** 顶栏 ☰ / 侧栏收起按钮：宽屏切折叠态，窄屏还是原来的抽屉开关。 */
+function toggleSidebar() {
+  if (isWideScreen()) setSidebarCollapsed(!state.sidebarCollapsed);
+  else if ($("drawer").hidden) openDrawer();
+  else closeDrawer();
+}
+
 function openDrawer() {
+  if (isWideScreen() && state.sidebarCollapsed) setSidebarCollapsed(false);
   showDrawer();
   loadSessions().catch(() => {});
 }
@@ -1317,6 +1243,29 @@ function openDrawer() {
 function closeDrawer() {
   $("drawer").hidden = true;
   $("scrim").hidden = true;
+}
+
+/**
+ * 抽屉底部「新建会话」表单默认收起（常驻展开会把历史列表挤掉一大截）。
+ * @param {boolean} open
+ * @param {string} [cwd] 预填的工作区（顶栏 ＋ 用当前会话 cwd，仓库分组 ＋ 用该组 cwd）
+ */
+function setNewSessionOpen(open, cwd) {
+  const form = $("new-session");
+  const toggle = $("btn-new-session-toggle");
+  form.hidden = !open;
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (!open) return;
+  if (cwd) $("new-cwd").value = cwd;
+  else if (!$("new-cwd").value) $("new-cwd").value = store(STORE_KEYS.cwd) ?? state.session?.cwd ?? "";
+  $("new-cwd").focus();
+}
+
+/** 顶栏 / 分组 ＋：展开表单（窄屏先把抽屉拉出来）。 */
+function openNewSession(cwd) {
+  if (!isWideScreen()) showDrawer();
+  loadSessions().catch(() => {});
+  setNewSessionOpen(true, cwd);
 }
 
 function showLogin(message) {
@@ -1334,6 +1283,9 @@ function showApp() {
   $("boot")?.remove();
   $("login").hidden = true;
   $("app").hidden = false;
+  // 折叠态跨刷新保持：先回放上次的选择，再让 CSS 根据 body class 收缩布局。
+  state.sidebarCollapsed = store(STORE_KEYS.sidebarCollapsed) === "1";
+  applySidebarCollapsed();
 }
 
 async function start() {
@@ -1452,8 +1404,10 @@ async function checkUpdate() {
 
 function wire() {
   $("login-form").addEventListener("submit", login);
-  $("btn-drawer").addEventListener("click", openDrawer);
-  $("btn-drawer-close").addEventListener("click", closeDrawer);
+  $("btn-drawer").addEventListener("click", toggleSidebar);
+  $("btn-drawer-close").addEventListener("click", () => (isWideScreen() ? setSidebarCollapsed(true) : closeDrawer()));
+  $("btn-new").addEventListener("click", () => openNewSession(state.session?.cwd ?? null));
+  $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
   $("scrim").addEventListener("click", closeDrawer);
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
   document.addEventListener("keydown", (event) => {
@@ -1472,6 +1426,12 @@ function wire() {
       const search = $("session-search");
       search.focus();
       search.select();
+      return;
+    }
+    // Ctrl/⌘+B：折叠/展开侧栏（与参考端 DSH 的 sidebar.left.toggle 同一个键位习惯）
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      toggleSidebar();
     }
   });
   $("session-search").addEventListener("input", (event) => {
@@ -1491,6 +1451,7 @@ function wire() {
       if (model) body.model = model;
       const data = await api("/v1/sessions", { method: "POST", body });
       store(STORE_KEYS.cwd, check.path);
+      setNewSessionOpen(false);
       await openSession(data.session.id);
     } catch (err) {
       error.textContent = `新建失败：${err.message}`;
@@ -1610,12 +1571,19 @@ function wire() {
       toast("复制失败（浏览器不允许）");
     }
   });
-  // toggle 不冒泡，但捕获阶段仍会经过祖先：记下用户手动开关过思考块
+  // toggle 不冒泡，但捕获阶段仍会经过祖先：记下用户手动开关过思考块 / 工具卡。
+  // `dataset.auto` 是 setDetailsOpen() 打的标记（程序化改动不算用户意图）。
   $("messages").addEventListener(
     "toggle",
     (event) => {
       const block = event.target;
-      if (block?.classList?.contains("thinking-block")) block.dataset.touched = "1";
+      const isFold = block?.classList?.contains("thinking-block") || block?.classList?.contains("tool-card");
+      if (!isFold) return;
+      if (block.dataset.auto === "1") {
+        delete block.dataset.auto;
+        return;
+      }
+      block.dataset.touched = "1";
     },
     true,
   );

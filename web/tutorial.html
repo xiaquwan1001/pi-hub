@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>pi-hub 教程：监听地址、端口与配对</title>
+    <!--
+      教程页：与本仓 web/index.html 同一套设计语言（暗色 + 同一批 CSS 变量）。
+      - 相对路径引 style.css：file:// 直接打开（web/tutorial.html）和 hub 上 /tutorial.html 都能用。
+      - 零第三方资源、零脚本：所有命令都是可复制的纯文本，CSP 下不需要额外白名单。
+      - 页面不含任何令牌/密钥，可以随手发给手机看；真令牌只在主机上用 pi-hub token 查看。
+    -->
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      /* 教程页自己的布局：只复用 style.css 的 :root 变量与字体，不覆盖主 SPA 的任何选择器。 */
+      html,
+      body {
+        height: auto;
+        overflow: visible;
+      }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        line-height: 1.6;
+      }
+      .tut {
+        max-width: 900px;
+        margin: 0 auto;
+        padding: calc(20px + var(--safe-top)) 16px calc(48px + var(--safe-bottom));
+      }
+      .tut-head {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 18px;
+        background: radial-gradient(900px 380px at 20% -20%, #1b2436 0%, var(--bg-soft) 70%);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+      }
+      .tut-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+        color: var(--fg-dim);
+      }
+      .tut-mark {
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: var(--accent-dim);
+        color: var(--accent);
+        font-size: 16px;
+        flex: none;
+      }
+      .tut h1 {
+        margin: 0;
+        font-size: 24px;
+        line-height: 1.3;
+        letter-spacing: 0.01em;
+      }
+      .tut-sub {
+        margin: 0;
+        color: var(--fg-dim);
+        font-size: 14px;
+      }
+      .tut-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 16px 0 20px;
+      }
+      .tut-nav a {
+        border: 1px solid var(--line);
+        background: var(--bg-raise);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 13px;
+        color: var(--fg);
+        text-decoration: none;
+        overflow-wrap: anywhere;
+      }
+      .tut-nav a:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .tut-card {
+        background: var(--bg-soft);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 16px;
+        margin-bottom: 14px;
+      }
+      .tut-card > h2 {
+        margin: 0 0 4px;
+        font-size: 18px;
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .tut-num {
+        color: var(--accent);
+        font-size: 16px;
+      }
+      .tut-when {
+        margin: 0 0 10px;
+        color: var(--fg-dim);
+        font-size: 13px;
+      }
+      .tut-facts {
+        display: grid;
+        grid-template-columns: 112px minmax(0, 1fr);
+        gap: 8px 12px;
+        margin: 0;
+        font-size: 14px;
+      }
+      .tut-facts dt {
+        color: var(--fg-dim);
+        font-size: 13px;
+        padding-top: 1px;
+      }
+      .tut-facts dd {
+        margin: 0;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .tut-facts ul {
+        margin: 0;
+        padding-left: 18px;
+      }
+      .tut-facts li {
+        margin-bottom: 4px;
+      }
+      .tut code {
+        background: #0b0e14;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 1px 5px;
+        font-size: 12.5px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        overflow-wrap: anywhere;
+      }
+      .tut pre {
+        margin: 6px 0;
+        background: #0b0e14;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px;
+        overflow-x: auto;
+      }
+      .tut pre code {
+        background: none;
+        border: none;
+        padding: 0;
+        font-size: 12.5px;
+        line-height: 1.55;
+        display: block;
+        white-space: pre;
+        overflow-wrap: normal;
+      }
+      .tut table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      .tut .tut-scroll {
+        overflow-x: auto;
+      }
+      /* 窄屏让表格自己横向滚动（而不是把列挤成两三个字），页面本身不溢出 */
+      .tut .tut-scroll table {
+        min-width: 520px;
+      }
+      .tut th,
+      .tut td {
+        border: 1px solid var(--line);
+        padding: 7px 9px;
+        text-align: left;
+        vertical-align: top;
+      }
+      .tut th {
+        background: var(--bg-raise);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .tut-note {
+        margin: 10px 0 0;
+        border-left: 3px solid var(--accent);
+        padding: 6px 0 6px 10px;
+        color: var(--fg-dim);
+        font-size: 13px;
+      }
+      .tut-note.warn {
+        border-left-color: var(--warn);
+      }
+      .tut-note.danger {
+        border-left-color: var(--danger);
+      }
+      .tut-note b {
+        color: var(--fg);
+      }
+      .tut-foot {
+        margin-top: 22px;
+        color: var(--fg-dim);
+        font-size: 12px;
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
+      }
+      .tut-foot a {
+        color: var(--accent);
+      }
+      @media (max-width: 520px) {
+        .tut-facts {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 2px;
+        }
+        .tut-facts dt {
+          margin-top: 8px;
+          color: var(--accent);
+        }
+        .tut h1 {
+          font-size: 21px;
+        }
+        .tut-card {
+          padding: 14px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="tut">
+      <header class="tut-head">
+        <div class="tut-brand"><span class="tut-mark">π</span><span>pi hub · 教程</span></div>
+        <h1>监听地址、端口、配对：六种接法怎么配</h1>
+        <p class="tut-sub">
+          每一节都按同一顺序写：适用情况 → 主机命令 → 浏览器/手机填什么 → 安全提示 → 连不上怎么查。
+          命令块可以直接抄。
+        </p>
+      </header>
+
+      <nav class="tut-nav" aria-label="目录">
+        <a href="#quick">先记住三件事</a>
+        <a href="#s1">① 本机回环</a>
+        <a href="#s2">② 局域网同 WiFi</a>
+        <a href="#s3">③ Tailscale</a>
+        <a href="#s4">④ SSH 隧道 / USB</a>
+        <a href="#s5">⑤ 反代 + HTTPS</a>
+        <a href="#s6">⑥ 换端口与长驻</a>
+        <a href="#pair">配对方式对照</a>
+      </nav>
+
+      <section class="tut-card" id="quick">
+        <h2><span class="tut-num">§0</span>先记住三件事</h2>
+        <div class="tut-facts">
+          <dt>端口</dt>
+          <dd>默认 <code>6768</code>。只有两处会改它：启动参数 <code>--port N</code>，或持久化的
+            <code>~/.config/pi-hub/listen.json</code>（用 <code>pi-hub listen --port N</code> 写，0600）。</dd>
+          <dt>监听地址</dt>
+          <dd><code>127.0.0.1</code>（默认）= 只有本机能连；<code>0.0.0.0</code> = 所有网卡都能连。
+            「谁能连上」先由监听地址决定，再由来源网段白名单 <code>PI_HUB_ALLOW_CIDRS</code> 决定，最后才轮到令牌。</dd>
+          <dt>优先级</dt>
+          <dd><code>serve --host/--port</code> &gt; <code>PI_HUB_HOST/PI_HUB_PORT</code> &gt;
+            <code>~/.config/pi-hub/listen.json</code> &gt; 首次交互询问（仅 TTY 且文件不存在）&gt;
+            默认 <code>127.0.0.1:6768</code>。当前生效值随时用 <code>pi-hub listen</code> 查（会打印来源）。</dd>
+        </div>
+        <p class="tut-note warn">
+          <b>明文 HTTP = 同网段可嗅探。</b>pi 以你的用户权限执行模型生成的命令，抓到一次
+          <code>Authorization</code> 头 ≈ 拿到你的 shell。所以默认只监听回环；出门优先 Tailscale/WireGuard，
+          或者反代终止 TLS。
+        </p>
+        <div class="tut-scroll">
+          <table>
+            <thead>
+              <tr><th>你的情况</th><th>用哪节</th><th>手机/浏览器填</th><th>要 TLS 吗</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>只有这台电脑</td><td>① 本机回环</td><td><code>http://127.0.0.1:6768/</code></td><td>不用</td></tr>
+              <tr><td>手机和电脑同一个 WiFi</td><td>② 局域网</td><td><code>http://&lt;电脑局域网 IP&gt;:6768/</code></td><td>建议只在自家网络</td></tr>
+              <tr><td>不在同一网络、设备都能装 Tailscale</td><td>③ Tailscale</td><td><code>http://100.x.y.z:6768/</code> 或 <code>https://…ts.net/</code></td><td>Serve 提供</td></tr>
+              <tr><td>不想开任何端口 / 只有 USB</td><td>④ SSH 隧道 / USB</td><td><code>http://127.0.0.1:6768/</code></td><td>不用（链路自己加密）</td></tr>
+              <tr><td>要给别人短期用、必须 HTTPS</td><td>⑤ 反代 + HTTPS</td><td><code>https://你的域名/</code></td><td>必须</td></tr>
+              <tr><td>6768 被占用 / 要长驻开机自启</td><td>⑥ 换端口与长驻</td><td>跟着新端口改</td><td>看前面几节</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s1">
+        <h2><span class="tut-num">①</span>本机回环（默认）</h2>
+        <p class="tut-when">适用：浏览器和 hub 在同一台机器上。什么都不用配，开箱就是这个。</p>
+        <div class="tut-facts">
+          <dt>主机命令</dt>
+          <dd>
+            <pre><code>pi-hub web        # 确保回环 hub 在跑（没跑就后台起）+ 一次性码 + 直接开浏览器
+pi-hub serve      # 只要服务：banner 会打印地址、token 文件、一次性 6 位配对码
+pi-hub doctor     # 起不来先跑这个：pi 二进制 / 会话目录 / token / 会话数</code></pre>
+          </dd>
+          <dt>手机/浏览器填</dt>
+          <dd>
+            浏览器：<code>http://127.0.0.1:6768/</code>。手机填不了 —— 回环地址只在本机有效，
+            手机上的 <code>127.0.0.1</code> 指的是手机自己。
+          </dd>
+          <dt>安全提示</dt>
+          <dd>本机回环不经网卡，同网段的人连不上；仍然建议给浏览器会话设个有效期
+            （<code>pi-hub web --ttl 30m</code>），公用电脑上尤其如此。</dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li><code>pi-hub listen</code> —— 看生效的 host/port 和来源（flag / env / file / default）。</li>
+            <li><code>ss -ltnp | grep ':6768'</code> —— 有没有进程在听、听的是 <code>127.0.0.1</code> 还是 <code>0.0.0.0</code>。</li>
+            <li><code>curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/health</code>
+              —— <code>200</code> 正常；<code>401</code> 说明服务在跑但令牌不对。</li>
+            <li><code>pi-hub web</code> 后台起的 hub 日志在 <code>~/.config/pi-hub/hub.log</code>。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s2">
+        <h2><span class="tut-num">②</span>局域网同 WiFi（手机连电脑）</h2>
+        <p class="tut-when">适用：手机和电脑连同一个路由器/同一个 WiFi，又不想为它装 Tailscale。</p>
+        <div class="tut-facts">
+          <dt>主机命令</dt>
+          <dd>
+            <pre><code># 1) 把监听地址改成所有网卡（写进 listen.json，下次 serve 生效）
+pi-hub listen --host 0.0.0.0 --port 6768
+pi-hub serve
+
+# 或者只这一次：
+pi-hub serve --host 0.0.0.0
+
+# 2) 查电脑的局域网 IP（挑 192.168.x.x / 10.x.x.x 那条）
+hostname -I
+ip -4 -o addr show scope global
+
+# 3) 生成手机要的 6 位配对码（5 分钟、一次性）
+pi-hub pair-code</code></pre>
+          </dd>
+          <dt>手机填什么</dt>
+          <dd>
+            App「服务器地址」：<code>http://192.168.7.9:6768</code>（换成你 <code>hostname -I</code> 里那条私网地址）。
+            然后「设备配对」卡片输入 <code>pi-hub pair-code</code> 打印的 6 位数字 → 配对。
+            浏览器则打开同一地址，用 <code>pi-hub web-login</code> 打印的一次性码登录（或粘贴 <code>pi-hub token</code>）。
+          </dd>
+          <dt>安全提示</dt>
+          <dd>
+            <b>只在自己信任的网络里绑 <code>0.0.0.0</code>。</b>明文 HTTP + 同网段任何人可嗅探；
+            宿舍网/咖啡厅 WiFi 请改用 ③ 或 ④。来源网段闸默认只放行回环 + 私网 + CGNAT + 链路本地，
+            公网可路由来源一律 <code>403 ip_not_allowed</code>，但这不是 TLS 的替代品。
+          </dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li>电脑上先自测：<code>curl -s -o /dev/null -w '%{http_code}\n' http://192.168.7.9:6768/v1/health</code>
+              → <code>401</code> 就是通的（有鉴权，未带令牌），<code>000</code> 才是没通。</li>
+            <li><code>ss -ltnp | grep ':6768'</code> 必须看到 <code>0.0.0.0:6768</code>；看到 <code>127.0.0.1:6768</code>
+              说明监听地址没改（<code>listen.json</code> 写了但 hub 没重启）。</li>
+            <li>系统防火墙（ufw/firewalld/Windows 防火墙）可能拦了入站 6768。</li>
+            <li>手机和电脑是否在同一个子网？访客网络/AP 隔离会让两台设备互相不可见。</li>
+            <li>连上但一直 401/配对失败：确认手机地址里没有多余的路径，配对码是否已过期（重新 <code>pi-hub pair-code</code>）。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s3">
+        <h2><span class="tut-num">③</span>Tailscale / 组网（推荐的外网接法）</h2>
+        <p class="tut-when">适用：手机不在家里，或者你不想让 hub 出现在任何可被公网扫到的地址上。</p>
+        <div class="tut-facts">
+          <dt>主机命令</dt>
+          <dd>
+            <pre><code># 方案 A：Tailscale 直连（手机也装 Tailscale 并登录同一个 tailnet）
+tailscale ip -4            # 例如 100.126.217.90
+pi-hub listen --host 0.0.0.0 --port 6768   # 或 --host 100.x.y.z 只绑 Tailscale 网卡
+pi-hub serve
+
+# 方案 B：Tailscale Serve 提供 HTTPS（hub 继续只听回环，最省心）
+tailscale serve --bg http://127.0.0.1:6768
+# 需先在 tailnet 控制台启用 HTTPS Certificates；之后浏览器/手机用
+#   https://&lt;节点名&gt;.&lt;tailnet&gt;.ts.net/
+# 此时把 hub 收紧成只听回环：
+pi-hub listen --host 127.0.0.1 --port 6768
+# 并把来源闸收窄（Serve 从本机回环转发进来）：
+PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128 pi-hub serve</code></pre>
+          </dd>
+          <dt>手机/浏览器填什么</dt>
+          <dd>
+            方案 A：<code>http://100.126.217.90:6768/</code>（用 <code>tailscale ip -4</code> 的输出），配对用 6 位码；
+            方案 B：<code>https://&lt;节点名&gt;.&lt;tailnet&gt;.ts.net/</code>，登录用 <code>pi-hub web-login</code> 的一次性码，
+            或者粘贴 <code>pi-hub token</code>。HTTPS 下浏览器 cookie 才有 <code>Secure</code>，PWA 也才装得稳。
+          </dd>
+          <dt>安全提示</dt>
+          <dd>
+            WireGuard 链路加密，但 hub 本身仍是 HTTP：只在 tailnet 内部可达就等于已经被隧道保护。
+            <b>不要</b>再把 6768 端口映射到公网。真要从公网访问但客户端装不了 Tailscale，用 Funnel +
+            <code>PI_HUB_TRUST_FORWARDED_FOR=1</code>（见 ⑤），并同时开 TOTP。
+          </dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li><code>tailscale status</code> —— 两台设备是否都在线、是否同一 tailnet。</li>
+            <li><code>tailscale ping &lt;手机设备名&gt;</code> —— 打不通是 tailnet 的问题，不是 pi-hub 的问题。</li>
+            <li>Serve 方案报 502/连接被拒：<code>tailscale serve status</code> 看转发目标是不是 <code>127.0.0.1:6768</code>，以及 hub 是否在跑。</li>
+            <li>Serve 方案下 <code>pi-hub web-login</code>/<code>pi-hub pair-code</code> 仍要<b>在主机本机</b>执行：
+              带代理头的请求一律 <code>403 local_only</code>，这是防「本机反代穿透管理鉴权」的硬边界。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s4">
+        <h2><span class="tut-num">④</span>SSH 隧道 / USB（一个端口都不开）</h2>
+        <p class="tut-when">适用：hub 只绑回环，但你想从笔记本的浏览器、或 USB 连着手机用。</p>
+        <div class="tut-facts">
+          <dt>主机命令</dt>
+          <dd>
+            <pre><code># 主机（远端）什么都不用改：只听 127.0.0.1:6768 就行
+pi-hub listen --host 127.0.0.1 --port 6768
+pi-hub serve</code></pre>
+          </dd>
+          <dt>笔记本 / 手机侧</dt>
+          <dd>
+            <pre><code># 笔记本：把远端的 6768 映射到本地 6768
+ssh -N -L 6768:127.0.0.1:6768 用户@主机
+# 然后笔记本浏览器打开 http://127.0.0.1:6768/ ，再用主机上跑的 pi-hub web-login 取码
+
+# 手机（USB 连着）：adb 反向转发，让手机上的 127.0.0.1:6768 指向电脑
+adb reverse tcp:6768 tcp:6768
+# App「服务器地址」填 http://127.0.0.1:6768 ，配对码用 pi-hub pair-code</code></pre>
+          </dd>
+          <dt>安全提示</dt>
+          <dd>不开任何监听端口、不经过局域网，链路本身由 SSH/USB 保护；隧道断开会话就结束。
+            <code>adb reverse</code> 只在该 USB 连接存续期间有效。</dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li>笔记本：<code>curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:6768/v1/health</code> → <code>401</code> 即通。</li>
+            <li><code>ssh -v -N -L 6768:127.0.0.1:6768 用户@主机</code> 看是否 <code>open failed: connect failed</code>（远端 hub 没跑）。</li>
+            <li>USB：<code>adb devices</code> 确认设备在线（多设备时要 <code>-s &lt;serial&gt;</code>）；<code>adb reverse --list</code> 看转发是否还在。</li>
+            <li>本机 6768 已被别的进程占用时，换本地端口：<code>ssh -N -L 6799:127.0.0.1:6768 …</code>，浏览器开 6799。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s5">
+        <h2><span class="tut-num">⑤</span>反向代理 + HTTPS（公网可用）</h2>
+        <p class="tut-when">适用：要给临时设备/别人的浏览器用 HTTPS 访问；或者你已经有域名与证书。
+          安全前提只有一条：<b>TLS 在反代终止，hub 永远只听回环。</b></p>
+        <div class="tut-facts">
+          <dt>拓扑</dt>
+          <dd>
+            <pre><code>客户端 ──HTTPS──▶ 反代/隧道（证书在这里） ──http──▶ hub(127.0.0.1:6768)</code></pre>
+          </dd>
+          <dt>主机命令</dt>
+          <dd>
+            <pre><code>pi-hub listen --host 127.0.0.1 --port 6768
+PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub serve
+
+# 反代（任选一种，三种都指向 127.0.0.1:6768）
+tailscale serve --bg http://127.0.0.1:6768          # 已在本机可用
+caddy reverse-proxy --from hub.example.com --to 127.0.0.1:6768
+cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 tunnel create + ingress</code></pre>
+            <p class="tut-note"><code>caddy</code> / <code>cloudflared</code> 的命令是上游标准用法，
+              本机没有安装它们，未做实测；<code>tailscale serve</code> 是实测可用的那条。</p>
+          </dd>
+          <dt>浏览器/手机填什么</dt>
+          <dd><code>https://你的域名/</code>。登录用 <code>pi-hub web-login</code>（在主机本机执行）打印的一次性码，
+            或粘贴 <code>pi-hub token</code>。</dd>
+          <dt>安全提示</dt>
+          <dd><ul>
+            <li><code>PI_HUB_TRUST_FORWARDED_FOR=1</code> + <code>PI_HUB_PROXY_CIDRS=127.0.0.1/32</code> 必须一起开：
+              否则反代在本机时 hub 看到的对端恒为 <code>127.0.0.1</code>，所有限速器退化成「全客户端共用一个桶」。</li>
+            <li>反代进来的请求<b>不能</b>调 <code>/v1/pair/*</code> 管理路由与 <code>/v1/web/otp</code>（<code>403 local_only</code>）：
+              配对批准与一次性码必须在主机本机生成。</li>
+            <li>公网暴露 = 把 shell 挂到互联网门口。建议同时开 TOTP（<code>pi-hub totp setup</code>），
+              并给反代加一层访问控制（Cloudflare Access / oauth2-proxy，配合 <code>PI_HUB_TRUST_PROXY=1</code> + <code>PI_HUB_PROXY_SECRET</code>）。</li>
+            <li>主令牌一旦泄漏，公网侧立即可用：<code>rm ~/.config/pi-hub/token</code> 后重启即换新。</li>
+          </ul></dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li><code>403 ip_not_allowed</code> —— 来源不在 <code>PI_HUB_ALLOW_CIDRS</code>；
+              反代从回环进来就应在默认白名单里，检查反代是否真的转发到 <code>127.0.0.1</code>。</li>
+            <li><code>403 local_only</code> —— 你在通过反代调管理路由（配对/一次性码），改到主机本机执行。</li>
+            <li><code>429 rate_limited</code> 且所有人都被限 —— 没开 <code>PI_HUB_TRUST_FORWARDED_FOR</code>。</li>
+            <li>cookie 每次都要重登 —— HTTPS 没真正终止（<code>x-forwarded-proto: https</code> 缺失），
+              cookie 拿不到 <code>Secure</code>/被浏览器丢弃。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="s6">
+        <h2><span class="tut-num">⑥</span>端口冲突、换端口、长驻</h2>
+        <p class="tut-when">适用：6768 被别的进程占了；或者你想开机自启、不想每次手敲 <code>serve</code>。</p>
+        <div class="tut-facts">
+          <dt>先看是谁占着</dt>
+          <dd>
+            <pre><code>ss -ltnp | grep ':6768'
+# 若占用者本身是 pi-hub，serve 会直接认出来并让你「直接用那个」：
+#   端口 6768 已被占用（127.0.0.1:6768），本次没有启动。
+#   占用者就是另一个 pi-hub：http://127.0.0.1:6768（v0.4.2，session lock: …）
+#   换端口：pi-hub serve --port 6769（要长期生效：pi-hub listen --port &lt;N&gt;）</code></pre>
+          </dd>
+          <dt>换端口</dt>
+          <dd>
+            <pre><code>pi-hub serve --port 6799          # 只这一次
+pi-hub listen --port 6799         # 长期生效（写 listen.json，下次 serve 生效，运行中的 hub 要重启）
+pi-hub listen                     # 确认生效值和来源
+pi-hub listen --reset             # 删掉 listen.json，回到默认/首次交互</code></pre>
+            <p>换了端口，手机地址/浏览器 URL 里的端口也要一起改；反代与 SSH 隧道目标同理。</p>
+          </dd>
+          <dt>长驻（systemd 用户服务，Linux）</dt>
+          <dd>
+            <pre><code>install -m 644 systemd/pi-hub.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now pi-hub
+systemctl --user status pi-hub
+journalctl --user -u pi-hub -n 50</code></pre>
+            <p>unit 里必须显式给 <code>PATH</code>（含 <code>%h/.pi/agent/bin</code>），否则开机后 spawn pi 报
+              <code>ENOENT</code>，而手工 <code>systemctl restart</code> 又看不出来（它继承了登录 shell 的 PATH）。
+              监听地址/端口就写 <code>Environment=PI_HUB_HOST=…</code> / <code>Environment=PI_HUB_PORT=…</code>，
+              这是持久化配置的最高优先来源（除命令行 flag 外）。</p>
+          </dd>
+          <dt>安全提示</dt>
+          <dd>换端口只是避开冲突，<b>不提供任何安全收益</b>。长驻时把监听地址固定成 <code>127.0.0.1</code>
+            再配 Tailscale/反代，比绑 <code>0.0.0.0</code> 安全得多。</dd>
+          <dt>连不上怎么查</dt>
+          <dd><ul>
+            <li>改了 <code>listen.json</code> 但没生效 —— 运行中的 hub 不会重读它，要重启。</li>
+            <li>systemd 下起了又退 —— <code>journalctl --user -u pi-hub -n 50</code> 看 <code>spawn pi ENOENT</code>（PATH）或
+              <code>EADDRINUSE</code>（端口）。</li>
+            <li><code>pi-hub listen</code> 显示的来源是 <code>file</code> 还是 <code>env</code>？
+              环境变量优先级高于文件，systemd unit 与 shell 里都设过时以 unit 为准。</li>
+          </ul></dd>
+        </div>
+      </section>
+
+      <section class="tut-card" id="pair">
+        <h2><span class="tut-num">§7</span>配对方式对照（手机 App / 浏览器）</h2>
+        <div class="tut-scroll">
+          <table>
+            <thead>
+              <tr><th>谁</th><th>怎么配</th><th>令牌从哪来</th><th>有效期</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>手机 App（默认）</td>
+                <td>设置页填地址 → 输 6 位码 → 点「配对」（<code>POST /v1/pair/claim</code>）</td>
+                <td><code>pi-hub pair-code</code> 或 serve banner 打印的码；令牌由手机自己生成（32 B），服务端只存哈希</td>
+                <td>长期（设备令牌），可在主机 <code>pi-hub devices --revoke</code> 吊销</td>
+              </tr>
+              <tr>
+                <td>浏览器（网页版）</td>
+                <td>打开地址 → 输入 <code>pi-hub web-login</code> 打印的 8 位一次性码</td>
+                <td>同上；也可以直接粘贴 <code>pi-hub token</code> 的主令牌</td>
+                <td>浏览器会话默认 30 天（<code>--ttl</code> / <code>PI_HUB_WEB_TTL_MS</code>），码本身 2 分钟</td>
+              </tr>
+              <tr>
+                <td>curl / CI / 脚本</td>
+                <td><code>-H "authorization: Bearer $(pi-hub token)"</code></td>
+                <td>主令牌 <code>~/.config/pi-hub/token</code></td>
+                <td>长期（<code>rm</code> 后重启即轮换）</td>
+              </tr>
+              <tr>
+                <td>旧版 App（legacy）</td>
+                <td>手机发起 → 主机 <code>pi-hub pair --approve &lt;code&gt;</code></td>
+                <td>主机批准时生成，只打印一次</td>
+                <td>长期；可加 <code>PI_HUB_REQUIRE_SIGNATURE=1</code> 恢复强制签名</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="tut-note">
+          主令牌<b>永远可用</b>（M1 兜底根凭据）：配对/一次性码出问题时，用它还能进，不会把自己锁在外面。
+          设备配对失败码：<code>401 invalid_code</code>（码不存在）、<code>409 code_used</code>（已用过）、
+          <code>410 code_expired</code>（超过 5 分钟）、<code>429 code_locked</code>（该码失败 5 次）、
+          <code>429 rate_limited</code>（每 IP 10 次/分）。
+        </p>
+      </section>
+
+      <footer class="tut-foot">
+        同仓文档：<code>README.md</code>（安装 / 环境变量 / API）、<code>docs/AUTH.md</code>（鉴权选型 / 失败码 / 公网模式）。
+        命令行速查：<code>pi-hub -h</code>、<code>pi-hub --help &lt;command&gt;</code>、<code>pi-hub listen</code>。
+        这页不含任何令牌，可以随手发给手机看。
+      </footer>
+    </main>
+  </body>
+</html>

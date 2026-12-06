@@ -162,7 +162,12 @@ export function readHistory(file, opts = {}) {
     for (const b of blocks) {
       if (b?.type === "text" && b.text) textParts.push(b.text);
       else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
-      else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
+      else if (b?.type === "toolCall") {
+        // pi 落盘（以及 RPC get_messages）里的工具参数键是 `arguments`，
+        // 以前只读 `b.args` ⇒ 历史回放的 toolCalls[].args 恒为 null，网页端展开工具卡
+        // 只剩「输出」段看不到命令本体（R5 实测）。两条键都收，`args` 留着兼容旧夹具。
+        toolCalls.push({ id: b.id, name: b.name, args: b.arguments ?? b.args ?? null });
+      }
     }
     out.push({
       entryId: rec.id,
@@ -173,6 +178,9 @@ export function readHistory(file, opts = {}) {
       thinking: thinkingParts.join("\n"),
       // toolResult 靠它并回对应工具卡片（多工具轮次里只看「上一条 tool」会堆错位置）。
       toolCallId: m.toolCallId ?? null,
+      // toolResult 行才有的字段：客户端拿它显示「完成 · 耗时」与错误色，没有就回退到「完成」。
+      toolName: m.toolName ?? null,
+      isError: m.isError === true,
       toolCalls,
       ts: m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp,
       usage: m.usage ?? null,

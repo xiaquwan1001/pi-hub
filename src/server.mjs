@@ -19,6 +19,8 @@ import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
+// /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
+const WORKSPACE_LIST_MAX = 500;
 const MAX_UPLOAD = 32 * 1024 * 1024;
 
 function log(...args) {
@@ -190,7 +192,10 @@ function normalizeMessages(messages, limit = 0) {
     for (const b of blocks) {
       if (b?.type === "text" && b.text) parts.push(b.text);
       else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
-      else if (b?.type === "toolCall") toolCalls.push({ id: b.id, name: b.name, args: b.args });
+      else if (b?.type === "toolCall") {
+        // 与 sessions-index.readHistory 同口径：pi 的 toolCall 块字段是 `arguments`（RPC get_messages 亦然）。
+        toolCalls.push({ id: b.id, name: b.name, args: b.arguments ?? b.args ?? null });
+      }
     }
     const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : (m.timestamp ?? null);
     out.push({
@@ -200,6 +205,9 @@ function normalizeMessages(messages, limit = 0) {
       // 与会话文件路径（sessions-index.readHistory）同口径：思考正文回放给客户端「过程」折叠块。
       thinking: thinkingParts.join("\n"),
       toolCallId: m.toolCallId ?? null,
+      // 与 sessions-index.readHistory 同口径：toolResult 行的工具名与失败标记。
+      toolName: m.toolName ?? null,
+      isError: m.isError === true,
       toolCalls,
       ts,
       usage: m.usage ?? null,
@@ -1277,7 +1285,9 @@ export function createHubServer({ fetchJson } = {}) {
           if (streamingBehavior) payload.streamingBehavior = streamingBehavior;
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
+          // session_locked 要原样透出：hub 回合结束会主动让锁，写前重抢；桌面这时已经占着就不能闷成 prompt_rejected。
           const data = await session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+            if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "prompt_rejected");
           });
           return json(res, 200, { disposition: data?.disposition ?? null });
@@ -1294,6 +1304,7 @@ export function createHubServer({ fetchJson } = {}) {
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
           const data = await session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+            if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "follow_up_rejected");
           });
           return json(res, 200, { disposition: data?.disposition ?? null });
@@ -1561,16 +1572,43 @@ export function createHubServer({ fetchJson } = {}) {
       }
 
       // GET /v1/workspace?path=/home/x/foo  (工作区路径校验)
+      //   &list=1 时额外返回一级目录列举（移动端路径联想用，见 PLAN mobile-r6 §5）：
+      //   { path, exists, isDir, home, entries:[{name,isDir}] }，只列一级、上限 500、不递归。
       if (method === "GET" && url.pathname === "/v1/workspace") {
         const raw = url.searchParams.get("path");
         if (!raw) throw new HttpError(400, "path is required");
         const abs = path.resolve(raw);
+        const wantList = url.searchParams.get("list") === "1";
+        let stat;
         try {
-          const stat = fs.statSync(abs);
-          return json(res, 200, { path: abs, exists: true, isDir: stat.isDirectory() });
+          stat = fs.statSync(abs);
         } catch {
-          return json(res, 200, { path: abs, exists: false, isDir: false });
+          if (!wantList) return json(res, 200, { path: abs, exists: false, isDir: false });
+          // list=1 缺路径要能被客户端与本机其它 404 区分开：复用 file_not_found 错误码。
+          throw new HttpError(404, `path not found: ${abs}`, "file_not_found");
         }
+        const isDir = stat.isDirectory();
+        if (!wantList) return json(res, 200, { path: abs, exists: true, isDir });
+        if (!isDir) return json(res, 200, { path: abs, exists: true, isDir: false, home: HOME, entries: [] });
+        let dirents;
+        try {
+          dirents = fs.readdirSync(abs, { withFileTypes: true });
+        } catch (err) {
+          // 权限/竞态：403 让客户端退化成「本地前缀过滤」，不要用 500 把联想区打成报错。
+          throw new HttpError(403, `cannot list ${abs}: ${err.code ?? err.message}`, "path_not_allowed");
+        }
+        const entries = [];
+        for (const d of dirents) {
+          const entry = { name: d.name, isDir: d.isDirectory() };
+          if (!entry.isDir && d.isSymbolicLink()) {
+            // 符号链接按目标判定，方便 ~/ 下的链接目录也能点进去
+            try { entry.isDir = fs.statSync(path.join(abs, d.name)).isDirectory(); } catch { /* 断链当文件 */ }
+          }
+          entries.push(entry);
+          if (entries.length >= WORKSPACE_LIST_MAX) break;
+        }
+        entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+        return json(res, 200, { path: abs, exists: true, isDir: true, home: HOME, entries });
       }
 
       // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)

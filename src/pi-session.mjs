@@ -10,6 +10,18 @@ const UI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 /** 扩展没给 timeout 时，pending 表保留多久（超时后回答判 409）。 */
 const UI_PENDING_TTL_MS = 15 * 60 * 1000;
 const CMD_TIMEOUT_MS = 30000;
+/**
+ * 只读命令：不碰会话文件，**不需要**持锁。
+ * 其余命令一律「写前确保持锁」（见 `#ensureLock`）—— 手机端轮询状态/历史不应该因为桌面开着会话而 409。
+ */
+const READ_ONLY_COMMANDS = new Set([
+  "get_state",
+  "get_messages",
+  "get_session_stats",
+  "get_entries",
+  "get_available_thinking_levels",
+  "export_html",
+]);
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
 /** entry_appended 的 entry 序列化上限，超过则降级为 {type,id,truncated:true}。 */
@@ -47,6 +59,8 @@ export class LiveSession {
     this.model = opts.model ?? null;
     this.sessionFile = opts.sessionFile ?? null;
     this.lockDir = null;
+    /** 锁对应的会话文件（回合结束让锁后还留着，下次写前按它重抢）。 */
+    this.lockSessionFile = opts.sessionFile ?? null;
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
@@ -94,7 +108,8 @@ export class LiveSession {
   }
 
   #claimLock(sessionFile) {
-    const result = claim(sessionFile, { writerPid: this.child?.pid, source: "pi-hub" });
+    // idleYield：声明「回合结束就会让锁」——桌面扩展看到这个标记就知道对方不会一直占着（只是这一轮在写）。
+    const result = claim(sessionFile, { writerPid: this.child?.pid, source: "pi-hub", idleYield: true });
     if (!result.ok) {
       const err = new Error(
         `cannot own session ${this.id}: ${result.reason}${result.owner ? ` (pid ${result.owner.pid})` : ""}`,
@@ -104,6 +119,31 @@ export class LiveSession {
       throw err;
     }
     this.lockDir = result.dir;
+    this.lockSessionFile = sessionFile;
+  }
+
+  /**
+   * 让出锁（回合结束 / 停机）。hub 的会话是常驻的（手机随时可能接着聊），但**空闲时不该占着**会话：
+   * 否则桌面 TUI 一打开就看到「正被 pi-hub 使用（在线但空闲）」，用户只能 fork 或只读跟随。
+   * 让出之后 hub 仍持有这个已启动的 pi 子进程，下一次写会话（prompt/steer/改模型…）会重新认领。
+   */
+  #releaseLock() {
+    if (!this.lockDir) return;
+    const dir = this.lockDir;
+    this.lockDir = null;
+    try {
+      release(dir);
+    } catch {
+      /* 锁目录已经坏了也不该阻塞关会话 */
+    }
+  }
+
+  /** 写会话前确保自己是持锁者：锁不在手上就重抢，抢不到抛 409（另一个活进程在写）。 */
+  #ensureLock() {
+    if (this.lockDir) return;
+    const file = this.sessionFile ?? this.lockSessionFile;
+    if (!file) return;
+    this.#claimLock(file);
   }
 
   async start() {
@@ -141,7 +181,7 @@ export class LiveSession {
         this.log("pi.stderr", line.slice(0, 400));
       }
     });
-    this.child.stdout.on("data", (chunk) => this.#onStdout(chunk));
+    this.child.stdout.on("data", (chunk) => this.onStdout(chunk));
     // 子进程早退后往 stdin 写会 EPIPE：没有 error 监听时那是未捕获异常，会把 hub 一起带走。
     // 真正的「只回 5xx」由 #write 的 writable 检查负责，这里只负责不让事件逃出去。
     this.child.stdin.on("error", (err) => this.log("pi.stdin error", this.id, err.message));
@@ -181,7 +221,11 @@ export class LiveSession {
     return this;
   }
 
-  #onStdout(chunk) {
+  /**
+   * 吃一段 stdout（按行拆 JSON + 交给 #route）。
+   * 公开只为可测：单测用假 child 直接喂 RPC 行（test/lock-per-turn.mjs），不必真的 spawn pi。
+   */
+  onStdout(chunk) {
     this.stdoutBuf += chunk.toString("utf8");
     let idx;
     while ((idx = this.stdoutBuf.indexOf("\n")) >= 0) {
@@ -235,6 +279,8 @@ export class LiveSession {
         this.name = out.emit.name ?? null;
         this.state.sessionName = this.name;
       }
+      // 回合结束（agent_settled = pi 不会再自动干活）⇒ 立即让锁：空闲的 hub 不该占着会话。
+      if (out.emit.type === "settled") this.#releaseLock();
       this.#trackTools(out.emit);
       this.emit(out.emit);
     }
@@ -333,8 +379,9 @@ export class LiveSession {
     }
   }
 
-  /** 发命令并等对应 response。 */
+  /** 发命令并等对应 response（写会话的命令先确保持锁，抢不到抛 409 session_locked）。 */
   command(type, payload = {}, { timeoutMs = CMD_TIMEOUT_MS } = {}) {
+    if (!READ_ONLY_COMMANDS.has(type)) this.#ensureLock();
     const id = `c${++this.cmdSeq}`;
     this.#write({ id, type, ...payload });
     return new Promise((resolve, reject) => {
@@ -395,10 +442,7 @@ export class LiveSession {
   /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
-    if (this.lockDir) {
-      release(this.lockDir);
-      this.lockDir = null;
-    }
+    this.#releaseLock();
     this.id = id;
     this.sessionFile = sessionFile ?? this.sessionFile;
     this.name = name ?? this.name;
@@ -437,8 +481,7 @@ export class LiveSession {
     for (const [, entry] of this.uiPending) clearTimeout(entry.timer);
     this.uiPending.clear();
     this.activeTools.clear();
-    release(this.lockDir);
-    this.lockDir = null;
+    this.#releaseLock();
     this.emit({ type: "closed", reason });
     this.onClose?.(reason);
   }

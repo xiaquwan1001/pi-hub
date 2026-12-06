@@ -71,7 +71,12 @@ try {
   for (const [p, type] of [
     ["/index.html", "text/html"],
     ["/app.js", "text/javascript"],
+    // 网页端拆出的两个纯模块（渲染器 / 数据层）也是白名单静态路由
+    ["/markdown.js", "text/javascript"],
+    ["/model.js", "text/javascript"],
     ["/style.css", "text/css"],
+    // 教程页：免鉴权可达，且不允许出现脚本（CSP 无内联脚本，页面本身零 JS）
+    ["/tutorial.html", "text/html"],
     ["/manifest.webmanifest", "application/manifest+json"],
     ["/sw.js", "text/javascript"],
     ["/icons/icon.svg", "image/svg+xml"],
@@ -80,6 +85,14 @@ try {
     check(`GET ${p} → 200 + ${type}`, res.status === 200 && (res.headers.get("content-type") ?? "").startsWith(type), res.headers.get("content-type") ?? "");
     // 读完 body，避免 keep-alive 连接挂着
     await res.text();
+  }
+
+  {
+    const res = await get("/tutorial.html");
+    const body = await res.text();
+    check("GET /tutorial.html → 200 且免鉴权（不带 cookie/bearer）", res.status === 200);
+    check("教程页零脚本（CSP 下不需要额外白名单）", !/<script/i.test(body) && !/\son[a-z]+=/i.test(body));
+    check("教程页六节场景 + 地址端口口径都在", ["先记住三件事", "本机回环", "局域网同 WiFi", "Tailscale", "SSH 隧道", "反向代理 + HTTPS", "端口冲突、换端口、长驻", "127.0.0.1", "0.0.0.0", "PI_HUB_HOST"].every((s) => body.includes(s)));
   }
 
   {

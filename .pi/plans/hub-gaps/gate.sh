@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gate for pi-hub 服务端缺口批次。退出码：0=PASS 1=FAIL 77=SKIP（诚实跳过，必须打印原因）
 # 用法：
-#   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server|ui|net|pubproxy|web
+#   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server|ui|net|pubproxy|web|webui
 #   bash .pi/plans/hub-gaps/gate.sh --all
 #   bash .pi/plans/hub-gaps/gate.sh --selftest      # 证明本 gate 会红，不是恒绿
 # 环境：GATE_ROOT=<repo>（默认由脚本位置推出）
@@ -32,13 +32,14 @@ done
 # ---------- 边界表（越界即 FAIL） ----------
 allow_for() {
   case "$1" in
-    session)  echo "src/pi-session.mjs test/events-passthrough.mjs" ;;
+    session)  echo "src/pi-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs README.md test/smoke.mjs test/pairing.mjs test/cli-serve.mjs package.json" ;;
+    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs bin/pi-hub.mjs src/help-text.mjs README.md test/smoke.mjs test/pairing.mjs test/cli-serve.mjs package.json" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
-    web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest src/static.mjs test/web-routes.mjs README.md" ;;
+    web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
+    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/workspace-list.mjs README.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac
@@ -67,7 +68,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web researcher; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui researcher; do allow_for "$l"; done)
   local changed out="" owner list=""
   changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
   local f a ok
@@ -76,7 +77,7 @@ check_boundary() {
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web researcher; do
+    for l in session registry server ui net pubproxy web webui researcher; do
       for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -105,26 +106,63 @@ run_node_test() {
   rm -f "$log"
 }
 
+# A4 帮助口径：-h 必须覆盖全部命令 + 三个场景 + 地址/端口优先级（防止以后加命令忘了写帮助）
+check_help_text() {
+  local out bad="" c f impl flags
+  out=$(PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs -h 2>&1)
+  for c in serve web tutorial token sessions doctor pair pair-code devices listen web-login web-sessions totp; do
+    grep -qE "^  $c( |\$)" <<<"$out" || bad="$bad 缺命令:$c"
+  done
+  for c in "先看这里：三种常见场景" "本机自用" "局域网手机连" "外网安全接入" "serve --host/--port > PI_HUB_HOST/PI_HUB_PORT"; do
+    grep -qF "$c" <<<"$out" || bad="$bad 缺口径:$c"
+  done
+  # 帮助里提到的每个 --flag 都必须是本 CLI 真实现的（--bg / --help 例外：
+  # --bg 是 tailscale serve 的 flag，--help 由 argv 扫描实现、不走 flag()/has()）
+  impl=$(grep -oE '(flag|has)\("--[a-z-]+"' bin/pi-hub.mjs | grep -oE '\--[a-z-]+' | sort -u)
+  flags=$(grep -oE '\--[a-z][a-z-]+' <<<"$out" | sort -u)
+  for f in $flags; do
+    case "$f" in
+      --bg|--help) continue ;;
+    esac
+    grep -qxF -- "$f" <<<"$impl" || bad="$bad 帮助提到未实现的 $f"
+  done
+  [ -z "$bad" ] && pass "A4 -h 覆盖 13 命令 + 三场景 + flag 均可指回实现" || fail "A4$bad"
+}
+
 check_lane_selftest() {
   case "$1" in
-    session)  run_node_test session  test/events-passthrough.mjs ;;
+    session)  run_node_test session  test/events-passthrough.mjs
+              run_node_test session  test/lock-per-turn.mjs ;;
     registry) run_node_test registry test/registry-evict.mjs ;;
     server)   run_node_test server   test/smoke.mjs
-              run_node_test server   test/cli-serve.mjs ;;
+              run_node_test server   test/cli-serve.mjs
+              check_help_text ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
     pubproxy) run_node_test pubproxy test/public-proxy.mjs ;;
     web)      run_node_test web      test/web-routes.mjs ;;
+    webui)    run_node_test webui    test/markdown.mjs
+              run_node_test webui    test/web-model.mjs
+              run_node_test webui    test/web-ui.mjs
+              run_node_test webui    test/history-tools.mjs
+              run_node_test webui    test/workspace-list.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     all)
       run_node_test session  test/events-passthrough.mjs
+      run_node_test session  test/lock-per-turn.mjs
       run_node_test registry test/registry-evict.mjs
       run_node_test server   test/smoke.mjs
       run_node_test server   test/cli-serve.mjs
+      check_help_text
       run_node_test ui       test/ui-bridge.mjs
       run_node_test net      test/net-allow.mjs
       run_node_test pubproxy test/public-proxy.mjs
       run_node_test web      test/web-routes.mjs
+      run_node_test webui    test/markdown.mjs
+      run_node_test webui    test/web-model.mjs
+      run_node_test webui    test/web-ui.mjs
+      run_node_test webui    test/history-tools.mjs
+      run_node_test webui    test/workspace-list.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac

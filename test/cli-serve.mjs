@@ -136,6 +136,34 @@ try {
     check("未知命令带 did-you-mean 提示", /可能是想 `pi-hub serve`/.test(res.err), res.err.trim().split("\n").slice(0, 2).join(" | "));
   }
 
+  // ---------- 4b. `-h` / `--help`：不许落到 serve（那会真起一个服务） ----------
+  {
+    const res = await runCli(["-h"]);
+    check("-h 退出码 0", res.code === 0, String(res.code));
+    check("-h 打印通用帮助（含三种场景）", /先看这里：三种常见场景/.test(res.out) && /本机自用/.test(res.out) && /外网安全接入/.test(res.out));
+    check("-h 列全关键命令", ["serve", "web", "tutorial", "listen", "pair-code", "web-login", "web-sessions", "totp"].every((c) => new RegExp(`^  ${c} `, "m").test(res.out)));
+    check("-h 说明监听地址/端口优先级", /serve --host\/--port > PI_HUB_HOST\/PI_HUB_PORT/.test(res.out));
+    check("-h 不启动 hub", !/pi-hub listening on/.test(res.out) && res.code !== null);
+  }
+  {
+    const res = await runCli(["--help", "serve"]);
+    check("--help serve 给单命令帮助", res.code === 0 && /用法: pi-hub serve \[--host H\] \[--port N\] \[--no-auth\]/.test(res.out));
+    check("--help serve 列全三个 flag", /--host H/.test(res.out) && /--port N/.test(res.out) && /--no-auth/.test(res.out));
+  }
+  {
+    const res = await runCli(["--help", "server"]);
+    check("--help 认别名（server → serve）", res.code === 0 && /pi-hub serve —/.test(res.out));
+  }
+  {
+    const res = await runCli(["--help", "nosuchthing"]);
+    check("--help 未知目标退出码 2 且指路 -h", res.code === 2 && /用 pi-hub -h 看全部命令/.test(res.err));
+  }
+  {
+    const res = await runCli(["tutorial", "--print"], { env: { PI_HUB_PORT: "6768" } });
+    check("tutorial --print 只打印不打开浏览器", res.code === 0 && /tutorial\.html/.test(res.out));
+    check("tutorial --print 给出 hub 上同一页地址", /127\.0\.0\.1:6768\/tutorial\.html/.test(res.out));
+  }
+
   // ---------- 5. 端口被占用：人话，不是 Node 栈 ----------
   {
     const holder = await occupy();

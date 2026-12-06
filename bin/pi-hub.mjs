@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const argv = process.argv.slice(2);
-const COMMANDS = ["web", "serve", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
+const COMMANDS = ["web", "serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
  * 这种一眼能认的写法直接接受，不要让人先去查文档。
@@ -25,6 +25,26 @@ const flag = (name, fallback) => {
   return i >= 0 ? argv[i + 1] : fallback;
 };
 const has = (name) => argv.includes(name);
+
+/**
+ * `-h` / `--help` 必须在命令解析之前拦截：`rawCommand` 的兜底值是 "serve"，
+ * 所以 `pi-hub -h` 原本会被当成 serve 直接起一个服务（用户只是想看说明）。
+ * 目标命令取「第一个不是 flag 的词」，再按 COMMAND_ALIASES 归一（server → serve）。
+ */
+const { generalHelp, commandHelp } = await import("../src/help-text.mjs");
+const HUB_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+if (argv.some((a) => a === "-h" || a === "--help")) {
+  const rawTarget = argv.find((a) => !a.startsWith("-") && a !== "-h" && a !== "--help") ?? null;
+  const target = rawTarget === null ? null : (COMMAND_ALIASES.get(rawTarget) ?? rawTarget);
+  const text = target === null ? generalHelp(HUB_VERSION) : commandHelp(target);
+  if (text === null) {
+    console.error(`没有这个命令的帮助：${rawTarget} —— 用 pi-hub -h 看全部命令。`);
+    console.log(generalHelp(HUB_VERSION));
+    process.exit(2);
+  }
+  console.log(text);
+  process.exit(0);
+}
 
 /**
  * `--no-auth` 必须在 config.mjs 求值之前落到 env。
@@ -417,6 +437,38 @@ async function probeHub(apiBase, token) {
   }
 }
 
+/**
+ * `pi-hub tutorial`：打开网页教程（web/tutorial.html）。
+ * 默认开本机文件（file://）：教程讲的正是「监听地址/端口怎么配、连不上怎么查」，
+ * 这一刻 hub 往往没在跑，所以不能依赖 hub、也不该要求登录。
+ * `--print` / `--no-open` 只打印；hub 在跑时同一页也在 http://<host>:<port>/tutorial.html
+ * （静态白名单路由），发给手机看用那条。`pi-hub web --tutorial` 是它的别名。
+ */
+if (command === "tutorial" || (command === "web" && has("--tutorial"))) {
+  const file = fileURLToPath(new URL("../web/tutorial.html", import.meta.url));
+  const port = Number(flag("--port", PORT));
+  const host = flag("--host", HOST);
+  const urlHost = ["0.0.0.0", "::", "[::]"].includes(host) ? "127.0.0.1" : host;
+  if (!fs.existsSync(file)) {
+    console.error(`教程页缺失：${file}（安装不完整？重新 npm i -g pi-hub-server）`);
+    process.exit(1);
+  }
+  const fileUrl = pathToFileURL(file).href;
+  console.log(`教程：${fileUrl}`);
+  console.log(`  同一页（hub 在跑时）：${formatListenUrl(urlHost, port)}/tutorial.html`);
+  if (has("--print") || has("--no-open")) process.exit(0);
+  const opener = openerFor(process.platform);
+  try {
+    const child = spawn(opener.command, openerArgs(fileUrl, process.platform), { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+    console.log(`  已在浏览器打开（${opener.command}）；没弹窗就手动开上面的地址`);
+  } catch {
+    console.log("  打开浏览器失败：手动开上面的地址（或用 --print 只打印）");
+  }
+  process.exit(0);
+}
+
 if (command === "web") {
   const ttlMs = readTtlFlag();
   const rawPort = flag("--port", null);
@@ -624,7 +676,8 @@ if (command !== "serve") {
   const hint = guess && guess.d <= 2 ? `\n提示: 你可能是想 \`pi-hub ${guess.name}\`。` : "";
   console.error(
     `unknown command: ${command}${hint}\nusage: pi-hub [${COMMANDS.join("|")}] [--port N] [--host H] [--no-auth]\n` +
-      "  pi-hub serve = 起 hub（最常用）；pi-hub doctor = 自检；pi-hub web = 起回环 hub 并打开带一次性码的网页",
+      "  pi-hub serve = 起 hub（最常用）；pi-hub doctor = 自检；pi-hub web = 起回环 hub 并打开带一次性码的网页\n" +
+      "  看全部命令与常见场景：pi-hub -h（本机自用 / 局域网手机连 / 外网安全接入）",
   );
   process.exit(2);
 }

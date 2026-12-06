@@ -124,6 +124,11 @@ body {
   font-size: 12px;
 }
 
+/* 登录页里的教程链接：没这行浏览器默认蓝紫在暗底上不可读 */
+.hint a {
+  color: var(--accent);
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -337,6 +342,12 @@ select:focus {
   max-width: 88%;
 }
 
+/* 空正文气泡（只有思考/工具、还没出文字）不画框：否则「思考过程」和工具卡之间
+ * 会多出一个空的白板框，看着像空行。 */
+.bubble:empty {
+  display: none;
+}
+
 .meta {
   font-size: 11px;
   color: var(--fg-dim);
@@ -406,8 +417,52 @@ button.mini:hover {
 .md ol,
 .md blockquote,
 .md pre,
-.md table {
+.md .table-wrap {
   margin: 0 0 8px;
+}
+
+/* 表格：md 表格必须画线（此前只有 margin，纯文本一样糊在一起）；
+ * 宽表靠 .table-wrap 横向滚动，不撑破气泡。 */
+.md .table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md table {
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin: 0;
+  width: auto;
+  max-width: 100%;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.md th,
+.md td {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  vertical-align: top;
+  text-align: left;
+}
+
+.md thead th {
+  background: var(--bg-raise);
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.md tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.md .al-c {
+  text-align: center;
+}
+
+.md .al-r {
+  text-align: right;
 }
 
 .md h1,
@@ -513,22 +568,62 @@ button.mini:hover {
   color: var(--fg-dim);
 }
 
+/* 折叠头：一律带 ▸/▾ 指示器（浏览器默认三角被 list-style:none 关掉了，
+ * 之前完全没有可点的视觉提示，看不出能展开）。 */
+.thinking-block > summary,
+.tool-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  user-select: none;
+}
+
+.thinking-block > summary::before,
+.tool-card > summary::before {
+  content: "▸";
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--fg-dim);
+  transition: transform 0.12s ease;
+}
+
+.thinking-block[open] > summary::before,
+.tool-card[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .thinking-block > summary {
   padding: 6px 10px;
   cursor: pointer;
   font-size: 12px;
   color: var(--fg-dim);
-  list-style: none;
 }
 
-.thinking-block > summary::-webkit-details-marker {
+.thinking-block > summary:hover,
+.tool-card > summary:hover {
+  color: var(--fg);
+}
+
+.thinking-block > summary::-webkit-details-marker,
+.tool-card > summary::-webkit-details-marker {
   display: none;
+}
+
+.thinking-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-dim);
+  opacity: 0.8;
 }
 
 .thinking-body {
   padding: 0 10px 8px;
   white-space: pre-wrap;
   line-height: 1.55;
+  max-height: 45vh;
+  overflow: auto;
 }
 
 .tool-card {
@@ -542,14 +637,6 @@ button.mini:hover {
 .tool-card > summary {
   padding: 6px 10px;
   cursor: pointer;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  list-style: none;
-}
-
-.tool-card > summary::-webkit-details-marker {
-  display: none;
 }
 
 .tool-name {
@@ -558,8 +645,10 @@ button.mini:hover {
 }
 
 .tool-state {
+  margin-left: auto;
   color: var(--fg-dim);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .tool-state.err {
@@ -580,6 +669,34 @@ button.mini:hover {
   font-size: 11.5px;
   color: var(--fg-dim);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 工具卡片正文：参数段 + 结果段各自带小标题，空段不画（展开后不再是空白一片） */
+.tool-section {
+  margin: 0 0 8px;
+}
+
+.tool-section:last-child {
+  margin-bottom: 0;
+}
+
+.tool-section > h4 {
+  margin: 0 0 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+}
+
+.tool-section > pre.is-error {
+  color: var(--danger);
+}
+
+.tool-empty {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  opacity: 0.75;
 }
 
 .typing::after {
@@ -821,14 +938,41 @@ button.mini:hover {
 }
 
 .group-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   color: var(--fg-dim);
   padding: 10px 6px 4px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.group-title .cwd {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 每个仓库分组右侧的 ＋：在当前 cwd 直接开新会话，不用再往下找表单 */
+.group-title .group-new {
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.group-title .group-new:hover {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--bg-raise);
 }
 
 .session-item {
@@ -876,12 +1020,46 @@ button.mini:hover {
   color: var(--ok);
 }
 
-.new-session {
+.drawer-foot {
   border-top: 1px solid var(--line);
-  padding: 8px 10px 12px;
+  flex: none;
+}
+
+.new-session-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  padding: 11px 14px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.new-session-toggle:hover,
+.new-session-toggle[aria-expanded="true"] {
+  color: var(--fg);
+  background: var(--bg-raise);
+}
+
+.new-session-toggle .plus {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.new-session {
+  padding: 0 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.new-session[hidden] {
+  display: none;
 }
 
 .scrim {
@@ -915,11 +1093,12 @@ button.mini:hover {
   }
 }
 
-/* ---------- 桌面（≥900px）：抽屉常驻左侧固定侧栏 ---------- */
+/* ---------- 桌面（≥900px）：抽屉常驻左侧固定侧栏（可折叠） ---------- */
 /*
  * 移动端抽屉是浮层（hidden 控制 + scrim），桌面上改成布局的一部分：
- * - 不受 `hidden` 影响（JS 里 closeDrawer() 仍可调用，窄窗口恢复原语义）
- * - 不画 scrim、不显示开关按钮
+ * - 展开态不受 `hidden` 影响（JS 里 closeDrawer() 仍可调用，窄窗口恢复原语义）
+ * - 折叠态由 `body.sidebar-collapsed` 驱动：侧栏彻底让位、主区 left:0（跨刷新保持）
+ * - 不画 scrim；开合入口是顶栏 ☰ / 侧栏头部的收起按钮（窄屏仍是抽屉语义）
  * - 登录页在前时整块隐藏，避免侧栏压在登录卡上方
  */
 @media (min-width: 900px) {
@@ -936,6 +1115,11 @@ button.mini:hover {
     padding-bottom: 0;
   }
 
+  body.sidebar-collapsed .drawer,
+  body.sidebar-collapsed .drawer[hidden] {
+    display: none !important;
+  }
+
   #login:not([hidden]) ~ #drawer {
     display: none !important;
   }
@@ -944,13 +1128,12 @@ button.mini:hover {
     display: none !important;
   }
 
-  #btn-drawer,
-  #btn-drawer-close {
-    display: none;
-  }
-
   .app {
     left: var(--sidebar);
+  }
+
+  body.sidebar-collapsed .app {
+    left: 0;
   }
 
   .session-item:hover {
@@ -974,6 +1157,10 @@ button.mini:hover {
 
   .toast {
     left: calc(50% + var(--sidebar) / 2);
+  }
+
+  body.sidebar-collapsed .toast {
+    left: 50%;
   }
 
   .msg.user .bubble {
