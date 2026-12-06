@@ -322,7 +322,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于） |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
-| GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | live → 走 `get_messages`；否则读会话文件（只吃完整行）→ `{source, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
+| GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
 | POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
 | POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；非法 `streamingBehavior` → 400 |
@@ -391,9 +391,13 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 
 ### 历史来源两种形状
 
-`GET /v1/sessions/:id/history`：会话不在内存时读会话文件、在内存时走 RPC `get_messages`，
-两种来源都规整成同一形状 `{entryId, role, text, thinking, toolCallId, toolCalls:[{id,name,args}], ts}`，
-客户端不需要区分 `source`。
+`GET /v1/sessions/:id/history`：**优先**读会话文件（live 会话也一样，只要 `sessionFile` 里已有消息），
+文件读不到/还没有消息时才退回 RPC `get_messages`，两种来源都规整成同一形状
+`{entryId, role, text, thinking, toolCallId, toolCalls:[{id,name,args}], ts}`。
+
+优先文件的原因是 `entryId`：pi 的 `get_messages` 消息**不带 id**，退回 RPC 时 `entryId` 只能是 `null`
+（客户端据此隐藏「编辑并发送」、分页退化全量重拉）；文件每行的 `id` 才是 `POST /fork {entryId}` 认的
+entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会话的历史取自文件时额外带 `fromFile: true`。
 
 ### 历史分页（往上翻阅更早内容）
 

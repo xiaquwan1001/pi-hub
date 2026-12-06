@@ -1273,10 +1273,21 @@ export function createHubServer({ fetchJson } = {}) {
           const before = url.searchParams.get("before");
           const live = registry.get(sessionId);
           let source = "live";
+          let fromFile = false;
           let all;
           if (live) {
-            const data = await live.command("get_messages");
-            all = normalizeMessages(data?.messages ?? []);
+            // 优先读会话文件：pi 的 `get_messages` 消息**不带 id**，`normalizeMessages` 只能给
+            // entryId=null ⇒ 客户端「编辑并发送」被 entryId 门控而消失，`nextBefore` 也为 null
+            // 导致分页退化全量重拉（R11 真机 F2/F4）。文件里的 `rec.id` 才是 fork 认的 entryId。
+            all = live.sessionFile ? readHistory(live.sessionFile) : [];
+            if (all.length) {
+              fromFile = true;
+            } else {
+              // 降级：文件还没落盘（刚 spawn、首轮未写、或读不到）时才退回 RPC。此时 entryId
+              // 仍可能是 null，客户端会退回全量重拉 —— 可接受降级，不当错误。
+              const data = await live.command("get_messages");
+              all = normalizeMessages(data?.messages ?? []);
+            }
           } else {
             const entry = findSession(sessionId);
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
@@ -1292,6 +1303,8 @@ export function createHubServer({ fetchJson } = {}) {
           }
           return json(res, 200, {
             source,
+            // 只在「live 会话但历史取自文件」时出现：source 仍表示会话是 live 还是纯文件会话。
+            ...(fromFile ? { fromFile: true } : {}),
             messages: page.messages,
             hasMore: page.hasMore,
             total: page.total,
