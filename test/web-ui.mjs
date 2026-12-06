@@ -13,6 +13,11 @@ const app = read("web/app.js");
 const { resolveStaticPath } = await import("../src/static.mjs");
 
 let failures = 0;
+const listenerUsesIsPinned = () => {
+  const l = app.slice(app.indexOf('$("messages").addEventListener("scroll"'), app.indexOf('$("btn-jump").addEventListener'));
+  return l.includes("isPinned(box)") && l.includes('$("btn-jump").hidden = state.pinned');
+};
+
 const check = (name, ok, detail = "") => {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
@@ -270,9 +275,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("阈值只有一处（app.js 不再留 60/32 的裸算式）", !/clientHeight < 60/.test(app) && !/clientHeight < 32/.test(app) && !/clientHeight < PIN_BOTTOM_THRESHOLD/.test(app));
   check(
     "滚动监听用 isPinned 判贴底并切 btn-jump",
-    /const pinned = isPinned\(box\);/.test(app) &&
-      /state\.pinned = pinned;/.test(app) &&
-      app.includes('$("btn-jump").hidden = pinned;'),
+    listenerUsesIsPinned(),
   );
   check("静态路由放行 /compose.js", (resolveStaticPath("/compose.js") ?? "").endsWith("/web/compose.js"));
 
@@ -345,6 +348,17 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "HTML：发送键不带 hidden，停止键默认 hidden",
     /id="btn-send"[^>]*>发送</.test(html) && !/id="btn-send"[^>]*hidden/.test(html) && /id="btn-stop"[^>]*hidden>停止</.test(html),
   );
+}
+
+// ---------- 20) F8/F9 行为修复（W-VERIFY 实测发现的两个坑） ----------
+{
+  const sendBody = app.slice(app.indexOf("async function send"), app.indexOf("async function stop"));
+  check("执行中发送显式声明 streamingBehavior=followUp", /if \(state\.streaming\) body\.streamingBehavior = "followUp";/.test(sendBody) || sendBody.includes('streamingBehavior = "followUp"'));
+  // 滚动监听不能因为内容变长（scrollTop 没变小）就失跟
+  const listener = app.slice(app.indexOf('$("messages").addEventListener("scroll"'), app.indexOf('$("btn-jump").addEventListener'));
+  check("滚动监听按方向判定失跟（top < prev - 2）", /top < prev - 2/.test(listener));
+  check("滚动监听不再无条件 state.pinned = isPinned(...)", !/state\.pinned = pinned;/.test(listener));
+  check("scrollToBottom 同步 lastScrollTop", /state\.lastScrollTop = box\.scrollTop;/.test(app));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

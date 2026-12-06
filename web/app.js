@@ -72,6 +72,8 @@ const state = {
   usage: null,
   search: "",
   pinned: true,
+  /** 上一次 scroll 事件的 scrollTop：用来区分「用户主动上滑」和「内容变长」。 */
+  lastScrollTop: 0,
   /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
   draftKey: "",
   /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
@@ -559,6 +561,7 @@ function scrollToBottom() {
   box.scrollTop = box.scrollHeight;
   // 程序化滚底后 scroll 事件会异步回来复核一次，这里先把状态置上，避免在回包前被当成“已上滑”
   state.pinned = true;
+  state.lastScrollTop = box.scrollTop;
   $("btn-jump").hidden = true;
 }
 
@@ -1258,6 +1261,9 @@ async function send() {
     input.focus();
     const body = { text: finalText };
     if (images.length) body.images = images;
+    // F9：执行中发送必须显式声明排队语义（服务端 readStreamingBehavior 只认 steer/followUp），
+    // 不传就会被 pi 以 409 prompt_rejected 拒掉（W-VERIFY 实测）。
+    if (state.streaming) body.streamingBehavior = "followUp";
     const data = await api(`/v1/sessions/${id}/prompt`, { method: "POST", body });
     // 执行中发送（F9）：服务端自行排队 follow-up，UI 只提示一句，不改 streaming 也不清流
     if (data?.disposition === "queued") toast("已排队（正在生成）");
@@ -1994,11 +2000,15 @@ function wire() {
   });
   $("messages").addEventListener("scroll", () => {
     const box = $("messages");
-    // 贴底判定走 compose.isPinned（阈值 32，可 node 单测）：差半屏不再算贴底，
-    // 用户从上方滚回阈值内则自然恢复跟随。
-    const pinned = isPinned(box);
-    state.pinned = pinned;
-    $("btn-jump").hidden = pinned;
+    // 贴底判定走 compose.isPinned（阈值 32，可 node 单测）。
+    // F8 修复（W-VERIFY）：流式 append 会让 scrollHeight 变长而 scrollTop 不动，
+    // 此刻 gap>32 不等于「用户上滑」——只有 scrollTop 真的变小才失跟，否则保持原状态。
+    const top = box.scrollTop;
+    const prev = state.lastScrollTop;
+    if (isPinned(box)) state.pinned = true;
+    else if (top < prev - 2) state.pinned = false;
+    state.lastScrollTop = top;
+    $("btn-jump").hidden = state.pinned;
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
   $("messages").addEventListener("click", async (event) => {
