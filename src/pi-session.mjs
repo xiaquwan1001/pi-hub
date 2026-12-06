@@ -206,10 +206,6 @@ export class LiveSession {
       this.#shutdown("lock_conflict");
       throw err;
     }
-    // 启动窗口结束：subprocess 已经过了「启动即写元数据」的阶段，空闲 attach 不该继续占锁。
-    // 否则只 attach 不跑回合的会话（手机翻开历史会话）会永久挡住桌面 TUI —— 孤儿死锁。
-    // 之后任何写会话的命令都会在 command() 前 #ensureLock() 重新认领。
-    this.#releaseLock();
     this.state = {
       ...this.state,
       status: "idle",
@@ -455,8 +451,6 @@ export class LiveSession {
     this.state.sessionName = this.name;
     if (model) this.state.model = model;
     if (this.sessionFile) this.#claimLock(this.sessionFile);
-    // 与 start() 同理：rekey 只保护切换瞬间，空闲不占锁；写命令前会重新认领。
-    this.#releaseLock();
     return oldId;
   }
 
