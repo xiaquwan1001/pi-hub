@@ -43,6 +43,9 @@ const lines = [
       ],
       model: "ustc-dsf",
       stopReason: "toolUse",
+      durationMs: 2000,
+      // 用量字段：/stats 的 tokensPerSecond / cacheHitRate 从这里算（W1-d）
+      usage: { input: 1000, output: 100, cacheRead: 3000, cacheWrite: 50, totalTokens: 4150, cost: { total: 0.01 } },
       timestamp: 1_767_000_002_000,
     },
   }),
@@ -116,7 +119,17 @@ check(
   check("失败的工具结果不会写坏 isError（user 行是 false）", rows.find((r) => r.role === "user")?.isError === false);
 
   // ---------- 2) HTTP 路由透出 ----------
-  const { createHubServer } = await import("../src/server.mjs");
+  const { createHubServer, tokenRates } = await import("../src/server.mjs");
+  // W1-d：回合级速率纯函数，分母为 0/缺失一律 null（不允许编 0）
+  check("tokenRates 零分母全 null", JSON.stringify(tokenRates({})) === JSON.stringify({ tokensPerSecond: null, cacheHitRate: null }));
+  check(
+    "tokenRates 有耗时才算 tok/s",
+    tokenRates({ outputTokens: 100, generationMs: 2000 }).tokensPerSecond === 50,
+  );
+  check(
+    "cacheHitRate = cacheRead/(input+cacheRead)",
+    tokenRates({ inputTokens: 1000, cacheReadTokens: 3000 }).cacheHitRate === 0.75,
+  );
   const hub = createHubServer();
   const address = await hub.listen({ port: 0, host: "127.0.0.1" });
   const res = await fetch(`http://127.0.0.1:${address.port}/v1/sessions/${SESSION_ID}/history`);
@@ -134,6 +147,12 @@ check(
     viaHttpTool?.args?.command === "df -h",
     JSON.stringify(viaHttpTool?.args),
   );
+  // W1-d：文件聚合路径也要给两个速率字段（不 spawn）
+  const statsRes = await fetch(`http://127.0.0.1:${address.port}/v1/sessions/${SESSION_ID}/stats`);
+  const stats = (await statsRes.json()).stats;
+  check("GET /stats 200", statsRes.status === 200, String(statsRes.status));
+  check("非 live /stats 的 tok/s = output/生成耗时", stats?.tokensPerSecond === 50, String(stats?.tokensPerSecond));
+  check("非 live /stats 的 cacheHitRate = cacheRead/(input+cacheRead)", stats?.cacheHitRate === 0.75, String(stats?.cacheHitRate));
   await hub.close?.();
 } catch (err) {
   failures++;

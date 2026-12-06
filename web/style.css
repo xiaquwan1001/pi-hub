@@ -16,6 +16,8 @@
   --ok: #4ade80;
   --warn: #fbbf24;
   --radius: 12px;
+  /* 桌面折叠态侧栏宽度（图标栏）；必须与 app.js 的 SIDEBAR_RAIL 一致。 */
+  --sidebar-rail: 56px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -356,42 +358,39 @@ select:focus {
   flex-wrap: wrap;
 }
 
-/* 消息操作行：默认淡出，指针移到消息上或键盘聚焦时亮起（移动端无 hover，直接常驻） */
-.msg-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  opacity: 0.55;
-  transition: opacity 0.15s ease;
-}
+/* 消息操作不再常显：复制/分叉/用量走气泡上的右键 / 长按上下文菜单（见 .ctx-menu）。
+ * 以前常显的 `.msg-actions` 行即使 hover 才提亮也永久占一行高度（W1-a/W1-b）。 */
 
-.msg:hover .msg-actions,
-.msg-actions:focus-within {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .msg-actions {
-    opacity: 0.85;
-  }
-}
-
-button.mini {
+/* 上下文菜单：position:fixed，坐标由 app.js 按指针位置给定并在视口内 clamp。 */
+.ctx-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 132px;
+  background: var(--bg-raise);
   border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.ctx-menu button {
+  border: none;
   background: transparent;
-  color: var(--fg-dim);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11px;
-  line-height: 1.6;
+  color: var(--fg);
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-family: inherit;
   cursor: pointer;
   touch-action: manipulation;
 }
 
-button.mini:hover {
-  color: var(--fg);
-  border-color: var(--accent-dim);
-  background: var(--bg-raise);
+.ctx-menu button:hover,
+.ctx-menu button:focus-visible {
+  background: var(--bg-soft);
 }
 
 .empty {
@@ -838,12 +837,27 @@ button.mini:hover {
 }
 
 .usage-bar {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
+  /* 一行就够：上下文/占用/tok·s/缓存命中/成本合并成一句（W1-b），窄屏再用 CSS 切窄版。 */
   font-size: 11px;
   color: var(--fg-dim);
   padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#usage-narrow {
+  display: none;
+}
+
+@media (max-width: 419.98px) {
+  #usage-full {
+    display: none;
+  }
+
+  #usage-narrow {
+    display: inline;
+  }
 }
 
 .attachments {
@@ -922,6 +936,66 @@ button.mini:hover {
 
 .drawer[hidden] {
   display: none;
+}
+
+/* 折叠态图标栏（只在桌面折叠时显示，见文末 @media (min-width:900px)）。 */
+.rail {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  width: 100%;
+}
+
+.rail {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  width: 100%;
+}
+
+/* 图标栏与顶栏同一套尺寸：36×36、圆角 8px、居中留白 10px（--sidebar-rail 56 - 36 = 20） */
+.rail-logo {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--fg);
+}
+
+.rail-btn {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 18px;
+  padding: 0;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.rail-btn:hover,
+.rail-btn:focus-visible {
+  color: var(--fg);
+  background: var(--bg-raise);
+}
+
+.rail-btn:last-child {
+  margin-top: auto;
 }
 
 .drawer-head {
@@ -1093,12 +1167,13 @@ button.mini:hover {
   }
 }
 
-/* ---------- 桌面（≥900px）：抽屉常驻左侧固定侧栏（可折叠） ---------- */
+/* ---------- 桌面（≥900px）：抽屉常驻左侧固定侧栏（可折叠为 56px 图标栏） ---------- */
 /*
  * 移动端抽屉是浮层（hidden 控制 + scrim），桌面上改成布局的一部分：
  * - 展开态不受 `hidden` 影响（JS 里 closeDrawer() 仍可调用，窄窗口恢复原语义）
- * - 折叠态由 `body.sidebar-collapsed` 驱动：侧栏彻底让位、主区 left:0（跨刷新保持）
- * - 不画 scrim；开合入口是顶栏 ☰ / 侧栏头部的收起按钮（窄屏仍是抽屉语义）
+ * - 折叠态（`body.sidebar-collapsed`）把 `--sidebar` 换成 56px 图标栏：logo/＋/搜索/⋯/展开
+ *   仍在（对齐 DSH 的 SIDEBAR_COLLAPSED），主区靠 `left: var(--sidebar)` 自动跟着重排（W1-c）
+ * - 不画 scrim；开合入口是顶栏 ☰ / 侧栏头部收起按钮 / 图标栏展开按钮
  * - 登录页在前时整块隐藏，避免侧栏压在登录卡上方
  */
 @media (min-width: 900px) {
@@ -1115,9 +1190,18 @@ button.mini:hover {
     padding-bottom: 0;
   }
 
-  body.sidebar-collapsed .drawer,
-  body.sidebar-collapsed .drawer[hidden] {
-    display: none !important;
+  body.sidebar-collapsed {
+    --sidebar: var(--sidebar-rail);
+  }
+
+  body.sidebar-collapsed .drawer-head,
+  body.sidebar-collapsed .session-list,
+  body.sidebar-collapsed .drawer-foot {
+    display: none;
+  }
+
+  body.sidebar-collapsed .rail {
+    display: flex;
   }
 
   #login:not([hidden]) ~ #drawer {
@@ -1130,10 +1214,6 @@ button.mini:hover {
 
   .app {
     left: var(--sidebar);
-  }
-
-  body.sidebar-collapsed .app {
-    left: 0;
   }
 
   .session-item:hover {
@@ -1157,10 +1237,6 @@ button.mini:hover {
 
   .toast {
     left: calc(50% + var(--sidebar) / 2);
-  }
-
-  body.sidebar-collapsed .toast {
-    left: 50%;
   }
 
   .msg.user .bubble {

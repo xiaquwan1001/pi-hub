@@ -26,6 +26,60 @@ export function toolStateText(tool, now = Date.now()) {
   return "排队中";
 }
 
+/**
+ * 会话标题：`name` → `cwd` 的目录名 → 短 id（8 字符）。
+ * 以前直接拿 `sessionId` 当标题，顶栏整行就是一条 UUID（用户截图实测）；完整值放 title 属性。
+ */
+export function sessionTitle(session, fallbackId = "") {
+  const name = String(session?.name ?? "").trim();
+  if (name) return name;
+  const cwd = String(session?.cwd ?? "").replace(/[/\\]+$/, "");
+  const base = cwd.split(/[/\\]/).pop()?.trim();
+  if (base) return base;
+  const id = String(session?.sessionId ?? fallbackId ?? "");
+  return id ? id.slice(0, 8) : "pi hub";
+}
+
+/** token 数 → `1.6M` / `160.0k` / `980`（脚注与历史回放同一套口径）。 */
+export function formatTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+  return String(v);
+}
+
+/**
+ * 底部用量脚注：同一条信息只出现一次，合成一行（W1-b）。
+ * 宽屏 `上下文 16% · 160.0k/1.0M · 100 tok/s · 缓存 98% · $1.2346`；窄屏（<420px，CSS 切）只留 `16% · $1.23`。
+ * 字段缺失就整段不画，不编数字；`tokensPerSecond`/`cacheHitRate` 为 null 一律跳过。
+ */
+export function usageLines(stats, usage) {
+  const parts = [];
+  const narrow = [];
+  const ctx = stats?.contextUsage ?? null;
+  if (ctx && Number.isFinite(ctx.percent)) {
+    const pct = `${Math.round(ctx.percent)}%`;
+    parts.push(`上下文 ${pct}`);
+    narrow.push(pct);
+    if (Number.isFinite(ctx.tokens)) {
+      const window = Number.isFinite(ctx.contextWindow) ? `/${formatTokens(ctx.contextWindow)}` : "";
+      parts.push(`${formatTokens(ctx.tokens)}${window}`);
+    }
+  } else if (usage?.totalTokens) {
+    parts.push(`本机累计 ${formatTokens(usage.totalTokens)} tokens`);
+  }
+  const rate = stats?.tokensPerSecond;
+  if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) parts.push(`${Math.round(rate)} tok/s`);
+  const hit = stats?.cacheHitRate;
+  if (typeof hit === "number" && Number.isFinite(hit)) parts.push(`缓存 ${Math.round(hit * 100)}%`);
+  const cost = stats?.cost ?? usage?.cost ?? null;
+  if (typeof cost === "number" && cost > 0) {
+    parts.push(`$${cost.toFixed(4)}`);
+    narrow.push(`$${cost.toFixed(2)}`);
+  }
+  return { full: parts.join(" · "), narrow: narrow.join(" · ") };
+}
+
 /** 参数文本：单键 `command` 直接给命令本体，其余按 JSON 缩进（bash 展开后第一眼就是命令）。 */
 export function toolInputText(tool) {
   const args = tool.args;

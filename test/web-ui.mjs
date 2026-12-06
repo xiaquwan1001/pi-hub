@@ -68,27 +68,85 @@ for (const name of ["markdown.js", "model.js", "app.js"]) {
 check("未知路径仍 404（白名单没放宽）", resolveStaticPath("/evil.js") === null);
 check("HTML 引用 /app.js 与 /style.css", html.includes('src="/app.js"') && html.includes('href="/style.css"'));
 
-// ---------- 7) 桌面侧栏可折叠（R5 缺陷 3） ----------
+// ---------- 7) 桌面侧栏折叠 = 56px 图标栏（W1-c，对齐 DSH SIDEBAR_COLLAPSED） ----------
+check("折叠宽度常量 SIDEBAR_RAIL = 56", /const SIDEBAR_RAIL = 56;/.test(app));
+check("CSS 变量 --sidebar-rail: 56px", /--sidebar-rail:\s*56px/.test(css));
 check(
-  "折叠态让侧栏让位（body.sidebar-collapsed）",
-  /body\.sidebar-collapsed \.drawer,\s*\n\s*body\.sidebar-collapsed \.drawer\[hidden\]\s*\{[^}]*display:\s*none !important/.test(css),
+  "折叠态把 --sidebar 换成图标栏宽度",
+  /body\.sidebar-collapsed\s*\{[^}]*--sidebar:\s*var\(--sidebar-rail\)/.test(css),
 );
-check("折叠态主区归 0", /body\.sidebar-collapsed \.app\s*\{[^}]*left:\s*0/.test(css));
 check(
-  "桌面断点不再藏掉开合按钮",
-  !/#btn-drawer,\s*\n\s*#btn-drawer-close\s*\{[^}]*display:\s*none/.test(css),
+  "折叠态真正 display:none 掉抽屉内容（不是靠宽度裁切）",
+  /body\.sidebar-collapsed \.drawer-head,[\s\S]{0,200}display:\s*none/.test(css),
 );
-check("折叠态只在桌面断点内生效", /@media \(min-width: 900px\) \{[\s\S]*body\.sidebar-collapsed \.drawer/.test(css));
+check("折叠态显示图标栏", /body\.sidebar-collapsed \.rail\s*\{[^}]*display:\s*flex/.test(css));
+check(
+  "主区按 --sidebar 重排（折叠不再写死 left:0）",
+  /\.app\s*\{[^}]*left:\s*var\(--sidebar\)/.test(css) && !/body\.sidebar-collapsed \.app\s*\{/.test(css),
+);
+for (const [id, label] of [
+  ["btn-rail-new", "新建会话"],
+  ["btn-rail-search", "搜索会话"],
+  ["btn-rail-more", "更多"],
+  ["btn-rail-expand", "展开侧栏"],
+]) {
+  check(`图标栏 ${id} 有 aria-label+title`, new RegExp(`id="${id}"[^>]*aria-label="${label}"[^>]*title="${label}"`).test(html));
+}
+check("图标栏有 logo 位", /class="rail-logo"[^>]*>π</.test(html));
+check("折叠/展开后钉住滚动锚点", app.includes("captureScrollAnchor()") && app.includes("restoreScrollAnchor(anchor)"));
 check("顶栏 ☰ 切折叠（不是只开抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
 check("Ctrl/⌘+B 也能切", /event\.key\.toLowerCase\(\) === "b"/.test(app));
+// 同一动作全屏只许一个入口：桌面折叠态顶栏三个按钮 hidden，由图标栏接管
+check("桌面折叠态顶栏按钮 hidden（不是 CSS 遮盖）", /function applyTopbarChrome/.test(app) && /el\.hidden = railOnly/.test(app));
+check("顶栏让位名单 = ☰/＋/⋯", /\["btn-drawer", "btn-new", "btn-menu"\]/.test(app));
 
 // ---------- 8) 打开历史会话就显示会话模型（R5 缺陷 2） ----------
 check("模型选择用 id 部分匹配", /matchModelValue/ .test(app) && /export function matchModelValue/.test(read("web/model.js")));
 check("匹配不上时画「不在列表」项，不留占位", app.includes("（不在列表）") && app.includes('option[data-current="1"]'));
 check("打开会话用 /state 补模型（非 live 没有 ready 帧）", /applySession\(info\.state\)/.test(app));
+
+// ---------- 9) 气泡上下文菜单（W1-a） ----------
+check(
+  "不再有常显操作行（JS 不建、CSS 无规则）",
+  !app.includes('className = "msg-actions"') && !/\.msg-actions\s*\{/.test(css),
+);
+check("右键 contextmenu 在指针坐标打开菜单", app.includes('box.addEventListener("contextmenu"') && app.includes("event.clientX, event.clientY"));
+check("长按 500ms 触发", /const LONG_PRESS_MS = 500;/.test(app) && app.includes("}, LONG_PRESS_MS);"));
+check("长按期间移动超阈值即取消", /LONG_PRESS_MOVE_PX/.test(app));
+check(
+  "菜单 position:fixed 且按视口 clamp",
+  /\.ctx-menu\s*\{[^}]*position:\s*fixed/.test(css) &&
+    app.includes("window.innerWidth - width") &&
+    app.includes("window.innerHeight - height"),
+);
+check("菜单销毁路径：外部 pointerdown", app.includes('document.addEventListener("pointerdown"') && app.includes("closeCtxMenu();"));
+check("菜单销毁路径：blur", app.includes('window.addEventListener("blur", closeCtxMenu)'));
+check("菜单销毁路径：Escape", /event\.key === "Escape"\) closeCtxMenu\(\)/.test(app));
+check("菜单销毁路径：滚动", app.includes('box.addEventListener("scroll", closeCtxMenu)'));
+check(
+  "菜单项 = 复制 / 分叉 / 用量详情",
+  app.includes('{ act: "copy", label: "复制" }') &&
+    app.includes('{ act: "fork", label: "分叉" }') &&
+    app.includes('{ act: "usage", label: "用量详情" }'),
+);
+check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="[^"]*modal/.test(app));
+
+// ---------- 10) 用量去重 + 省固定空间（W1-b） ----------
+check("消息 meta 不再带 N tokens", !/metaParts\.push\(`\$\{formatTokens/.test(app) && !app.includes("tokens`);"));
+check("metaParts 只留 model / 耗时 / stopReason", /metaParts\.push\(item\.model\)/.test(app) && /metaParts\.push\(formatDuration/.test(app));
+check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]'));
+check("脚注一行：usage-full + usage-narrow", html.includes('id="usage-full"') && html.includes('id="usage-narrow"'));
+check("窄屏 <420px 只留短版", /@media \(max-width: 419\.98px\)/.test(css) && /#usage-narrow\s*\{\s*display:\s*inline/.test(css));
+check("脚注排版交给 model.js 的 usageLines", app.includes("usageLines(state.stats, state.usage)"));
+
+// ---------- 11) 工具卡只留 pi 原生字段（W1-e，不做 bash/read/diff 专用卡） ----------
+check("没有工具专用卡分支", !/tool-card-(bash|read|diff|search|web)/.test(app + css));
+check("没有按 tool.name 分派渲染", !/tool\.name === ["'](bash|read|diff)["']/.test(app));
+check("工具卡只有 参数 / 输出 两段", app.includes('title: "参数"') && app.includes('title: tool.isError ? "错误输出" : "输出"'));
+check("工具卡字段来自 pi（toolName + 参数 + 输出 + 错误态）", app.includes("toolInputText(tool)") && app.includes("tool.isError"));
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

@@ -2,7 +2,7 @@
 // web/model.js 的单测：工具卡片状态文案 / 时长格式 / 参数文本 / 历史消息 → 渲染项。
 // 重点：toolResult 行必须按 toolCallId 并回工具卡片（否则重开会话后 bash 卡片只有「完成」、
 // 展开没内容、也没有耗时）。
-import { formatDuration, historyToItems, matchModelValue, modelValueCandidates, toolInputText, toolStateText } from "../web/model.js";
+import { formatDuration, formatTokens, historyToItems, matchModelValue, modelValueCandidates, sessionTitle, toolInputText, toolStateText, usageLines } from "../web/model.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -102,6 +102,35 @@ check("role=tool 的旧格式也能并回", legacy[0]?.tools.get("k")?.preview =
 
 // 空历史
 check("空历史给空数组", historyToItems(undefined).length === 0);
+
+// ---------- 会话标题（顶栏不能整行 UUID） ----------
+check("有 name 就用 name", sessionTitle({ name: "修路由", cwd: "/home/me/x" }) === "修路由");
+check("没 name 用 cwd 目录名", sessionTitle({ cwd: "/home/me/pi-hub-suite/" }) === "pi-hub-suite");
+check(
+  "没 name 没 cwd 用短 id（不是 36 字符 UUID）",
+  sessionTitle({ sessionId: "01a248f5-eb99-767c-a52b-a39162540514" }) === "01a248f5",
+);
+check("全空给默认标题", sessionTitle(null) === "pi hub");
+
+// ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
+const STATS = {
+  contextUsage: { percent: 16.2, tokens: 160_000, contextWindow: 1_000_000 },
+  tokensPerSecond: 100.3,
+  cacheHitRate: 0.9823,
+  cost: 1.23456,
+};
+const lines = usageLines(STATS, null);
+check(
+  "宽屏一行：上下文/占用/tok·s/缓存/成本",
+  lines.full === "上下文 16% · 160.0k/1.0M · 100 tok/s · 缓存 98% · $1.2346",
+  lines.full,
+);
+check("窄屏只留 16% · $1.23", lines.narrow === "16% · $1.23", lines.narrow);
+const noRates = usageLines({ ...STATS, tokensPerSecond: null, cacheHitRate: null }, null);
+check("速率为 null 时整段不画", !noRates.full.includes("tok/s") && !noRates.full.includes("缓存"), noRates.full);
+check("没上下文时回退本机累计", usageLines({}, { totalTokens: 1234 }).full === "本机累计 1.2k tokens");
+check("全空给空串（脚注整体隐藏）", usageLines(null, null).full === "");
+check("formatTokens 口径", formatTokens(1_600_000) === "1.6M" && formatTokens(160_000) === "160.0k" && formatTokens(980) === "980");
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
 process.exit(failures ? 1 : 0);

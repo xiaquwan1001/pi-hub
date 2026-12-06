@@ -3,7 +3,17 @@
 "use strict";
 
 import { renderMarkdown } from "./markdown.js";
-import { formatDuration, historyToItems, matchModelValue, toolInputText, toolStateText } from "./model.js";
+import {
+  formatDuration,
+  formatTokens,
+  historyToItems,
+  matchModelValue,
+  modelValueCandidates,
+  sessionTitle,
+  toolInputText,
+  toolStateText,
+  usageLines,
+} from "./model.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -14,6 +24,12 @@ const $ = (id) => document.getElementById(id);
  */
 const WIDE_QUERY = "(min-width: 900px)";
 const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
+
+/**
+ * 桌面折叠态=图标栏宽度（对齐 DSH 的 `SIDEBAR_COLLAPSED=56`）。
+ * 必须与 style.css 里的 `--sidebar-rail` 一致；主区靠 `left: var(--sidebar)` 自动跟着重排。
+ */
+const SIDEBAR_RAIL = 56;
 
 const STORE_KEYS = {
   session: "pihub.session",
@@ -346,20 +362,9 @@ function buildItemEl(item) {
   const meta = document.createElement("div");
   meta.className = "meta";
 
-  const actions = document.createElement("div");
-  actions.className = "msg-actions";
-  actions.hidden = true;
-  for (const [act, label] of [["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "mini";
-    btn.dataset.act = act;
-    btn.textContent = label;
-    actions.append(btn);
-  }
-
-  wrap.append(thinking, bubble, tools, actions, meta);
-  item.refs = { thinking, thinkingBody, thinkingHint: thinkingHintEl, bubble, tools, actions, meta, toolEls: new Map() };
+  // 不再有常显操作行（`.msg-actions`）：复制/分叉/用量走气泡上的右键 / 长按上下文菜单
+  wrap.append(thinking, bubble, tools, meta);
+  item.refs = { thinking, thinkingBody, thinkingHint: thinkingHintEl, bubble, tools, meta, toolEls: new Map() };
   item.el = wrap;
   return wrap;
 }
@@ -406,21 +411,12 @@ function patchItem(item) {
     renderToolBody(card.querySelector(".tool-body"), tool);
     if (card.dataset.touched !== "1") setDetailsOpen(card, tool.state === "running");
   }
+  // token 数只在底部脚注出现一次（W1-b）：消息 meta 只留 `model · 耗时`。
   const metaParts = [];
   if (item.model) metaParts.push(item.model);
   if (item.durationMs) metaParts.push(formatDuration(item.durationMs));
-  if (item.usage?.totalTokens) metaParts.push(`${formatTokens(item.usage.totalTokens)} tokens`);
   if (item.stopReason && item.stopReason !== "stop") metaParts.push(item.stopReason);
   refs.meta.textContent = metaParts.join(" · ");
-  // 生成中不露操作行（正文还在长，复制/分叉没有意义）
-  if (refs.actions) refs.actions.hidden = item.streaming || !item.text;
-}
-
-function formatTokens(n) {
-  const v = Number(n) || 0;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return String(v);
 }
 
 function renderMessages() {
@@ -456,20 +452,157 @@ function scrollToBottom() {
 
 function renderUsage() {
   const bar = $("usage-bar");
-  const ctx = state.stats?.contextUsage ?? null;
-  const parts = [];
-  if (ctx && Number.isFinite(ctx.percent)) {
-    const pct = Math.round(ctx.percent);
-    const used = formatTokens(ctx.tokens);
-    const window = ctx.contextWindow ? ` / ${formatTokens(ctx.contextWindow)}` : "";
-    parts.push(`上下文 ${pct}% · ${used}${window}`);
-  } else if (state.usage?.totalTokens) {
-    parts.push(`本机累计 ${formatTokens(state.usage.totalTokens)} tokens`);
+  const lines = usageLines(state.stats, state.usage);
+  $("usage-full").textContent = lines.full;
+  $("usage-narrow").textContent = lines.narrow;
+  bar.hidden = !lines.full;
+}
+
+// ---------- 气泡上下文菜单 ----------
+// 鼠标右键 / 触摸长按 ≥500ms 在**指针坐标**画一个 position:fixed 的小菜单（不是顶层页面、不是底栏 sheet）；
+// pointerdown 到菜单外 / 窗口 blur / Escape / 消息区滚动 即销毁（W1-a）。
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_MOVE_PX = 10;
+/** @type {{el: HTMLElement, hideTimer: number}|null} */
+const ctxMenu = { el: null, forItem: null };
+
+function ensureCtxMenu() {
+  if (ctxMenu.el) return ctxMenu.el;
+  const menu = document.createElement("div");
+  menu.id = "ctx-menu";
+  menu.className = "ctx-menu";
+  menu.setAttribute("role", "menu");
+  menu.hidden = true;
+  menu.addEventListener("pointerdown", (event) => event.stopPropagation());
+  menu.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-act]");
+    if (!btn || !ctxMenu.forItem) return;
+    runMsgAction(btn.dataset.act, ctxMenu.forItem);
+    closeCtxMenu();
+  });
+  document.body.append(menu);
+  ctxMenu.el = menu;
+  return menu;
+}
+
+function msgMenuItems(item) {
+  const items = [{ act: "copy", label: "复制" }];
+  if (item.role === "assistant") items.push({ act: "fork", label: "分叉" });
+  if (item.usage) items.push({ act: "usage", label: "用量详情" });
+  return items;
+}
+
+/** 在视口内 clamp：菜单贴右边/底部时向左上翻转，永不溢出窗口。 */
+function positionCtxMenu(menu, x, y) {
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  const { width, height } = menu.getBoundingClientRect();
+  const left = Math.max(4, Math.min(x, window.innerWidth - width - 4));
+  const top = Math.max(4, Math.min(y, window.innerHeight - height - 4));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function openCtxMenu(item, x, y) {
+  const menu = ensureCtxMenu();
+  menu.textContent = "";
+  for (const { act, label } of msgMenuItems(item)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.act = act;
+    btn.setAttribute("role", "menuitem");
+    btn.textContent = label;
+    menu.append(btn);
   }
-  const cost = state.stats?.cost ?? state.usage?.cost ?? null;
-  $("usage-context").textContent = parts.join(" · ");
-  $("usage-cost").textContent = typeof cost === "number" && cost > 0 ? `$${cost.toFixed(4)}` : "";
-  bar.hidden = !(parts.length || $("usage-cost").textContent);
+  ctxMenu.forItem = item;
+  menu.hidden = false;
+  positionCtxMenu(menu, x, y);
+}
+
+function closeCtxMenu() {
+  if (!ctxMenu.el || ctxMenu.el.hidden) return;
+  ctxMenu.el.hidden = true;
+  ctxMenu.forItem = null;
+}
+
+async function runMsgAction(act, item) {
+  if (act === "copy") {
+    try {
+      await navigator.clipboard.writeText(item.text ?? "");
+      toast("已复制全文");
+    } catch {
+      toast("复制失败（浏览器不允许）");
+    }
+    return;
+  }
+  if (act === "fork") {
+    await forkSession({ item });
+    return;
+  }
+  if (act === "usage") {
+    const u = item.usage;
+    if (!u) {
+      toast("这条回答没有用量数据");
+      return;
+    }
+    const rate = item.durationMs && u.outputTokens
+      ? ` · ${(u.outputTokens / (item.durationMs / 1000)).toFixed(1)} tok/s`
+      : "";
+    toast(`入 ${formatTokens(u.inputTokens)} · 出 ${formatTokens(u.outputTokens)} · 共 ${formatTokens(u.totalTokens)}${rate}`);
+  }
+}
+
+/** 消息元素 → 渲染项（菜单要拿 item 才能复制/分叉）。 */
+function itemForEl(el) {
+  const root = el?.closest?.(".msg");
+  return root ? state.items.find((it) => it.el === root) ?? null : null;
+}
+
+function bindMsgContextMenu() {
+  const box = $("messages");
+  let press = null; // {timer, point}
+
+  box.addEventListener("contextmenu", (event) => {
+    const item = itemForEl(event.target);
+    if (!item) return;
+    event.preventDefault();
+    openCtxMenu(item, event.clientX, event.clientY);
+  });
+
+  const cancel = () => {
+    clearTimeout(press?.timer);
+    press = null;
+  };
+  box.addEventListener("pointerdown", (event) => {
+    // 鼠标左键/触摸/笔都认；鼠标右键交给 contextmenu（否则会先起长按计时）
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const item = itemForEl(event.target);
+    if (!item) return;
+    cancel();
+    const point = { x: event.clientX, y: event.clientY };
+    const timer = setTimeout(() => {
+      press = null;
+      openCtxMenu(item, point.x, point.y);
+    }, LONG_PRESS_MS);
+    press = { timer, point };
+  });
+
+  box.addEventListener("pointermove", (event) => {
+    if (!press) return;
+    if (Math.hypot(event.clientX - press.point.x, event.clientY - press.point.y) > LONG_PRESS_MOVE_PX) cancel();
+  });
+  box.addEventListener("pointerup", cancel);
+  box.addEventListener("pointercancel", cancel);
+  // 菜单开着时在消息区滚动（滚轮/触摸滑动都会触发 scroll）就销毁
+  box.addEventListener("scroll", closeCtxMenu);
+  // 点菜单以外任何地方销毁（capture 阶段，免得被 stopPropagation 绕开）
+  document.addEventListener("pointerdown", (event) => {
+    if (ctxMenu.el && !ctxMenu.el.hidden && !ctxMenu.el.contains(event.target)) closeCtxMenu();
+  }, true);
+  window.addEventListener("blur", closeCtxMenu);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeCtxMenu();
+  });
 }
 
 async function refreshStats() {
@@ -902,11 +1035,15 @@ async function stop() {
 
 function applySession(session) {
   state.session = session;
-  const title = session?.name || session?.sessionId || state.sessionId || "pi hub";
+  const title = sessionTitle(session, state.sessionId);
   $("session-title").textContent = title;
+  // 完整值放 title 属性（标题只显示人读的那段，hover 才能看到全路径/全 id）
+  $("session-title").title = session?.name || session?.cwd || session?.sessionId || state.sessionId || "";
   const parts = [];
   if (session?.cwd) parts.push(session.cwd);
-  if (session?.model) parts.push(session.model);
+  // live 快照的 model 是 `{provider,id}` 对象：直接拼字符串会渲染成 `[object Object]`（实测）
+  const modelLabel = modelValueCandidates(session?.model)[0];
+  if (modelLabel) parts.push(modelLabel);
   if (session?.status) parts.push(session.status);
   $("session-sub").textContent = parts.join(" · ");
   if (session?.model) selectSessionModel($("model-select"), session.model);
@@ -951,6 +1088,7 @@ async function openSession(id) {
   renderUsage();
   setStreamingUi(false);
   $("session-title").textContent = id.slice(0, 8);
+  $("session-title").title = id;
   $("session-sub").textContent = "";
   // 这里不再 renderMessages()：history 一到就整屏重画，先画空态只会多一次闪烁。
   $("messages").textContent = "";
@@ -1219,12 +1357,49 @@ function applySidebarCollapsed() {
   const expanded = String(!state.sidebarCollapsed);
   $("btn-drawer")?.setAttribute("aria-expanded", expanded);
   $("btn-drawer-close")?.setAttribute("aria-expanded", expanded);
+  $("btn-rail-expand")?.setAttribute("aria-expanded", expanded);
+  applyTopbarChrome();
+}
+
+/**
+ * 同一动作全屏只允许一个入口（W1-c 补充）：
+ * - 桌面折叠态：图标栏负责 ＋/🔍/⋯/展开 ⇒ 顶栏只留标题 + 连接点（三个按钮 `hidden`）
+ * - 桌面展开态 / <900px：图标栏不可见（CSS `display:none`，不在 tab 序列），顶栏保留 ☰/＋/⋯
+ * 用 `hidden` 属性而不是 CSS 遮盖，保证「看不见 = 不可点 = 不可 tab」。
+ */
+function applyTopbarChrome() {
+  const railOnly = isWideScreen() && state.sidebarCollapsed;
+  for (const id of ["btn-drawer", "btn-new", "btn-menu"]) {
+    const el = $(id);
+    if (el) el.hidden = railOnly;
+  }
+}
+
+/**
+ * 折叠/展开前后钉住「当前视口顶部那条消息」（W1-c）：主区宽度变了会重排，
+ * 不锚定的话滚动条会跳到别的位置。返回锚点元素 + 它距滚动容器顶的距离。
+ */
+function captureScrollAnchor() {
+  const box = $("messages");
+  const top = box.getBoundingClientRect().top;
+  const first = [...box.querySelectorAll(".msg")].find((el) => el.getBoundingClientRect().bottom > top + 1);
+  return first ? { el: first, offset: first.getBoundingClientRect().top - top } : null;
+}
+
+function restoreScrollAnchor(anchor) {
+  if (!anchor) return;
+  const box = $("messages");
+  const drift = anchor.el.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(drift) > 0.5) box.scrollTop += drift;
 }
 
 function setSidebarCollapsed(collapsed) {
+  if (collapsed === state.sidebarCollapsed) return;
+  const anchor = state.pinned ? null : captureScrollAnchor();
   state.sidebarCollapsed = collapsed;
   store(STORE_KEYS.sidebarCollapsed, collapsed ? "1" : "0");
   applySidebarCollapsed();
+  restoreScrollAnchor(anchor);
 }
 
 /** 顶栏 ☰ / 侧栏收起按钮：宽屏切折叠态，窄屏还是原来的抽屉开关。 */
@@ -1261,9 +1436,11 @@ function setNewSessionOpen(open, cwd) {
   $("new-cwd").focus();
 }
 
-/** 顶栏 / 分组 ＋：展开表单（窄屏先把抽屉拉出来）。 */
+/** 顶栏 / 分组 ＋：展开表单（窄屏先把抽屉拉出来，宽屏折叠态先展开图标栏）。 */
 function openNewSession(cwd) {
-  if (!isWideScreen()) showDrawer();
+  if (isWideScreen()) {
+    if (state.sidebarCollapsed) setSidebarCollapsed(false);
+  } else showDrawer();
   loadSessions().catch(() => {});
   setNewSessionOpen(true, cwd);
 }
@@ -1407,6 +1584,19 @@ function wire() {
   $("btn-drawer").addEventListener("click", toggleSidebar);
   $("btn-drawer-close").addEventListener("click", () => (isWideScreen() ? setSidebarCollapsed(true) : closeDrawer()));
   $("btn-new").addEventListener("click", () => openNewSession(state.session?.cwd ?? null));
+  // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
+  $("btn-rail-new").addEventListener("click", () => openNewSession(state.session?.cwd ?? null));
+  $("btn-rail-search").addEventListener("click", () => {
+    setSidebarCollapsed(false);
+    $("session-search").focus();
+  });
+  $("btn-rail-more").addEventListener("click", () => {
+    $("menu").hidden = !$("menu").hidden;
+  });
+  $("btn-rail-expand").addEventListener("click", () => setSidebarCollapsed(false));
+  bindMsgContextMenu();
+  // 跨断点拖窗：顶栏入口要不要让位给图标栏跟着宽度变
+  window.addEventListener("resize", applyTopbarChrome);
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
   $("scrim").addEventListener("click", closeDrawer);
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
@@ -1525,38 +1715,6 @@ function wire() {
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
   $("messages").addEventListener("click", async (event) => {
-    // 消息操作行（复制/分叉/用量）
-    const actBtn = event.target.closest("[data-act]");
-    if (actBtn && actBtn.closest(".msg-actions")) {
-      const item = state.items.find((it) => it.el === actBtn.closest(".msg"));
-      if (!item) return;
-      const act = actBtn.dataset.act;
-      if (act === "copy") {
-        try {
-          await navigator.clipboard.writeText(item.text ?? "");
-          toast("已复制全文");
-        } catch {
-          toast("复制失败（浏览器不允许）");
-        }
-        return;
-      }
-      if (act === "fork") {
-        await forkSession({ item });
-        return;
-      }
-      if (act === "usage") {
-        const u = item.usage;
-        if (!u) {
-          toast("这条回答没有用量数据");
-          return;
-        }
-        const rate = item.durationMs && u.outputTokens
-          ? ` · ${(u.outputTokens / (item.durationMs / 1000)).toFixed(1)} tok/s`
-          : "";
-        toast(`入 ${formatTokens(u.inputTokens)} · 出 ${formatTokens(u.outputTokens)} · 共 ${formatTokens(u.totalTokens)}${rate}`);
-      }
-      return;
-    }
     const copy = event.target.closest("[data-copy]");
     if (!copy) return;
     const code = copy.closest(".code-card")?.querySelector("code");

@@ -615,6 +615,45 @@ function fileSessionSnapshot(entry) {
   };
 }
 
+/**
+ * 生成耗时合计：只认 assistant 消息自带的 `durationMs`（pi 落盘的生成耗时）。
+ * live 与文件两条 stats 路径共用，口径一致：思考/工具/排队时间不进分母。
+ */
+function generationMsTotal(messages) {
+  let ms = 0;
+  for (const m of messages ?? []) {
+    if (m.role === "assistant" && m.usage && Number.isFinite(m.durationMs)) ms += m.durationMs;
+  }
+  return ms;
+}
+
+/**
+ * 回合级速率（W1-d）：`tokensPerSecond` = 输出 token / 生成耗时秒数（无耗时 → null）；
+ * `cacheHitRate` = cacheRead / (input + cacheRead)，0..1（分母 0 → null）。
+ * cacheWrite 单列、不进命中率分母（与 DSH 的 Cache hit 口径一致）。
+ * 字段只增不改：老客户端忽略两个新字段即可。
+ */
+export function tokenRates({ outputTokens = 0, generationMs = 0, inputTokens = 0, cacheReadTokens = 0 } = {}) {
+  const seconds = generationMs / 1000;
+  const tokensPerSecond = seconds > 0 && outputTokens > 0 ? Math.round((outputTokens / seconds) * 10) / 10 : null;
+  const denom = inputTokens + cacheReadTokens;
+  const cacheHitRate = denom > 0 ? Math.round((cacheReadTokens / denom) * 10000) / 10000 : null;
+  return { tokensPerSecond, cacheHitRate };
+}
+
+/**
+ * 会话消息 + 已聚合的 tokens → 两个速率字段。file 路径传自己聚合的 tokens，
+ * live 路径传 pi `get_session_stats` 的 tokens（分母同源，不混两套账）。
+ */
+function sessionRates(messages, tokens) {
+  return tokenRates({
+    outputTokens: tokens?.output ?? 0,
+    generationMs: generationMsTotal(messages),
+    inputTokens: tokens?.input ?? 0,
+    cacheReadTokens: tokens?.cacheRead ?? 0,
+  });
+}
+
 /** 从会话文件的消息聚合出 `get_session_stats` 的同一字段集；`contextUsage` 需要模型上下文窗口，非 live 时给 null。 */
 function fileSessionStats(entry) {
   const messages = readHistory(entry.file);
@@ -647,6 +686,7 @@ function fileSessionStats(entry) {
     tokens,
     cost,
     contextUsage: null,
+    ...sessionRates(messages, tokens),
   };
 }
 
@@ -1184,6 +1224,10 @@ export function createHubServer({ fetchJson } = {}) {
             return json(res, 200, { stats: fileSessionStats(entry) });
           }
           const data = await live.command("get_session_stats");
+          // 速率字段：tokens 直接用 pi 的聚合，生成耗时长从会话文件里的 assistant `durationMs` 求和
+          // （pi 的 SessionStats 不带耗时）。文件读不到就只靠 tokens 算缓存命中率，tok/s 诚实地 null。
+          const file = live.sessionFile;
+          const rates = sessionRates(file ? readHistory(file) : [], data?.tokens ?? null);
           return json(res, 200, {
             stats: {
               userMessages: data?.userMessages ?? 0,
@@ -1194,6 +1238,7 @@ export function createHubServer({ fetchJson } = {}) {
               tokens: data?.tokens ?? null,
               cost: data?.cost ?? 0,
               contextUsage: data?.contextUsage ?? null,
+              ...rates,
             },
           });
         }
