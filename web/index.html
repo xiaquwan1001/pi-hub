@@ -65,6 +65,13 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
+      <!-- 自动更新提示：只在「库里有更新版」时出现（服务端 /v1/update，24 h 一次），可关闭 -->
+      <div id="update-banner" class="notice-banner" role="status" hidden>
+        <span id="update-banner-text"></span>
+        <a id="update-banner-link" href="https://github.com/xiaquwan1001/pi-hub/releases/latest" target="_blank" rel="noopener">发布页</a>
+        <button id="update-banner-close" type="button" aria-label="关闭更新提示" title="关闭">✕</button>
+      </div>
+
       <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框 -->
       <div id="error-banner" class="error-banner" role="alert" hidden>
         <span id="error-banner-text"></span>
@@ -155,6 +162,22 @@
       <button id="btn-group-all" type="button">查看全部会话</button>
       <button id="btn-group-toggle" type="button">折叠该组</button>
     </div>
+
+    <!-- 首次运行向导（新手友好）：还没配对过设备时自动弹出，讲清「从易到难」怎么连。
+         内容由 app.js 用 /v1/reach 的真实地址填充，关一次就不再自动弹（localStorage）。 -->
+    <section id="first-run" class="modal" role="dialog" aria-modal="true" aria-labelledby="first-run-title" hidden>
+      <div class="modal-card">
+        <h2 id="first-run-title">第一次用 pi hub？</h2>
+        <ul id="first-run-lines" class="first-run-lines"></ul>
+        <p class="hint small">
+          完整教程（含每种连法的命令、判据与坑）：<a id="first-run-tutorial" href="/tutorial.html" target="_blank" rel="noopener">打开教程</a>；
+          主机上也可以 <code>pi-hub tutorial</code>。
+        </p>
+        <div class="modal-actions">
+          <button id="first-run-close" class="btn primary" type="button">知道了</button>
+        </div>
+      </div>
+    </section>
 
     <div id="toast" class="toast" hidden></div>
     <script type="module" src="/app.js"></script>

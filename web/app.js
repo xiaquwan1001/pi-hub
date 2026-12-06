@@ -5,6 +5,7 @@
 import { renderMarkdown } from "./markdown.js";
 import { draftKeyOf, draftStorageKey, isPinned } from "./compose.js";
 import {
+  firstRunGuide,
   formatDuration,
   formatTokens,
   groupCollapsedText,
@@ -16,10 +17,12 @@ import {
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
+  shouldAutoCheckUpdate,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  updateNoticeText,
   usageLines,
   workspaceHeader,
 } from "./model.js";
@@ -48,6 +51,10 @@ const STORE_KEYS = {
   sidebarCollapsed: "pihub.sidebarCollapsed",
   /** 抽屉里已折叠的工作区分组（JSON 数组，按 cwd 记）。 */
   collapsedGroups: "pihub.collapsedGroups",
+  /** 上次自动检查更新的时间戳（24 h 一次，别每次刷新都去问 GitHub）。 */
+  updateCheckedAt: "pihub.updateCheckedAt",
+  /** 首次运行向导关掉过就不再自动弹（用户已经知道怎么连了）。 */
+  firstRunSeen: "pihub.firstRunSeen",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -1760,6 +1767,9 @@ async function start() {
   markAuthed(true);
   await Promise.all([loadCsrf(), loadModels(), loadSessions()]);
   loadCommands().catch(() => {});
+  // 两件「新手友好」的事与主流程解耦：失败不挡聊天
+  maybeShowFirstRun();
+  checkUpdateNotice();
   const remembered = store(STORE_KEYS.session);
   if (remembered && state.sessions.some((s) => s.id === remembered)) {
     await openSession(remembered);
@@ -2067,8 +2077,13 @@ function wire() {
   });
   $("btn-update").addEventListener("click", async () => {
     closeAnchoredMenu();
+    store(STORE_KEYS.updateCheckedAt, String(Date.now()));
     await checkUpdate();
   });
+  $("update-banner-close").addEventListener("click", () => {
+    $("update-banner").hidden = true;
+  });
+  $("first-run-close").addEventListener("click", dismissFirstRun);
   $("btn-fork-clone").addEventListener("click", async () => {
     closeAnchoredMenu();
     await forkSession({ clone: true });
@@ -2081,6 +2096,76 @@ function wire() {
     closeAnchoredMenu();
     await logout();
   });
+}
+
+// ---------- 自动更新提示 ----------
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 自动检查更新（24 h 一次）：有新版才显示横幅，取数失败/旧服务端没这路由一律静默。
+ * 手动入口还在菜单里（检查更新 → toast），两条路读同一个 `/v1/update`（服务端 1 h 缓存）。
+ */
+async function checkUpdateNotice() {
+  try {
+    if (!shouldAutoCheckUpdate(store(STORE_KEYS.updateCheckedAt), Date.now(), UPDATE_CHECK_INTERVAL_MS)) return;
+    // 先落时间戳：离线/代理坏时不该每次刷新都再试一遍（失败也没有可操作的信息）。
+    store(STORE_KEYS.updateCheckedAt, String(Date.now()));
+    const data = await api("/v1/update");
+    const text = updateNoticeText(data);
+    if (!text) return;
+    $("update-banner-text").textContent = text;
+    if (data?.server?.url) $("update-banner-link").href = data.server.url;
+    $("update-banner").hidden = false;
+  } catch {
+    // 离线、内网、旧服务端（404）：不打扰
+  }
+}
+
+// ---------- 首次运行向导（新手友好） ----------
+
+/**
+ * 还没配对过任何设备时弹一次「从易到难怎么连」。地址全部来自 `/v1/reach`（服务端实测），
+ * 不在前端猜 127.0.0.1 / 192.168.x.x —— 那正是新手填错的第一来源。
+ */
+async function maybeShowFirstRun() {
+  if (store(STORE_KEYS.firstRunSeen) === "1") return;
+  try {
+    const reach = await api("/v1/reach");
+    if (!reach?.firstRun) {
+      // 已经配对过：不弹，也不再来问（服务端判定「firstRun」只对全新部署为真）
+      store(STORE_KEYS.firstRunSeen, "1");
+      return;
+    }
+    const guide = firstRunGuide(reach);
+    $("first-run-title").textContent = guide.title;
+    const list = $("first-run-lines");
+    list.textContent = "";
+    for (const line of guide.lines) {
+      const li = document.createElement("li");
+      // 文案里的 `code` 用反引号标出：切段插入，别 innerHTML（服务端地址来自网络）。
+      const parts = String(line).split("`");
+      parts.forEach((part, i) => {
+        if (!part) return;
+        if (i % 2 === 1) {
+          const code = document.createElement("code");
+          code.textContent = part;
+          li.append(code);
+        } else {
+          li.append(document.createTextNode(part));
+        }
+      });
+      list.append(li);
+    }
+    $("first-run-tutorial").href = guide.tutorialUrl;
+    $("first-run").hidden = false;
+  } catch {
+    // 旧服务端没有 /v1/reach：安静降级到「看教程」（登录页本来就有链接）
+  }
+}
+
+function dismissFirstRun() {
+  $("first-run").hidden = true;
+  store(STORE_KEYS.firstRunSeen, "1");
 }
 
 // ---------- 启动 ----------

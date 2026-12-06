@@ -3,7 +3,9 @@
 // 重点：toolResult 行必须按 toolCallId 并回工具卡片（否则重开会话后 bash 卡片只有「完成」、
 // 展开没内容、也没有耗时）。
 import {
+  compareVersionText,
   displayPathLabel,
+  firstRunGuide,
   formatDuration,
   formatTokens,
   groupCollapsedText,
@@ -15,10 +17,12 @@ import {
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
+  shouldAutoCheckUpdate,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  updateNoticeText,
   usageLines,
   workspaceHeader,
 } from "../web/model.js";
@@ -214,6 +218,58 @@ check("快照没 model 退回最后一条带 model 的历史", pickSessionModel(
 check("历史也没有 ⇒ null（调用方显示「默认」）", pickSessionModel(null, [{ model: null }]) === null);
 check("都空 ⇒ null", pickSessionModel(undefined, undefined) === null);
 check("快照的 model 是空串时不当作有", pickSessionModel("", [{ model: "b" }]) === "b");
+
+// ---------- 自动更新提示（r13：网页端 24 h 自动查一次，只在有新版时出横幅） ----------
+check("compareVersionText 数值比较（不是字典序）", compareVersionText("0.9.0", "0.10.0") === -1 && compareVersionText("0.10.0", "0.9.0") === 1);
+check("compareVersionText 带 v 前缀与相等", compareVersionText("v0.9.0", "0.9.0") === 0);
+check("compareVersionText 正式版大于 pre", compareVersionText("1.0.0-rc.1", "1.0.0") === -1);
+check("compareVersionText 坏输入返回 null（不猜）", compareVersionText("abc", "1.0.0") === null && compareVersionText(null, undefined) === null);
+check("shouldAutoCheckUpdate 没查过 / 坏值 ⇒ 查", shouldAutoCheckUpdate(null, 1e12) === true && shouldAutoCheckUpdate("oops", 1e12) === true);
+check("shouldAutoCheckUpdate 24h 内不查", shouldAutoCheckUpdate(1e12, 1e12 + 60_000) === false);
+check("shouldAutoCheckUpdate 到点再查", shouldAutoCheckUpdate(1e12, 1e12 + 24 * 3600 * 1000) === true);
+check(
+  "updateNoticeText 有新版给一行（含升级命令）",
+  (updateNoticeText({ server: { current: "0.9.0", latest: "0.10.0" } }) ?? "").includes("0.9.0 → 0.10.0"),
+);
+check(
+  "updateNoticeText 带升级命令与重启提示",
+  (updateNoticeText({ server: { current: "0.9.0", latest: "0.10.0" } }) ?? "").includes("npm i -g pi-hub-server@latest"),
+);
+check("updateNoticeText 已是最新 ⇒ null", updateNoticeText({ server: { current: "0.9.0", latest: "0.9.0" } }) === null);
+check("updateNoticeText 本地版本更新 ⇒ null（开发中不误报）", updateNoticeText({ server: { current: "0.10.0", latest: "0.9.0" } }) === null);
+check("updateNoticeText 上游失败（latest=null）⇒ null 不打扰", updateNoticeText({ error: "timeout", server: { current: "0.9.0", latest: null } }) === null);
+check("updateNoticeText 坏响应不抛", updateNoticeText(null) === null && updateNoticeText({}) === null);
+
+// ---------- 首次运行向导（地址全部来自 /v1/reach，不在前端猜） ----------
+const guideAll = firstRunGuide({
+  port: 6768,
+  firstRun: true,
+  candidates: [
+    { mode: "loopback", url: "http://127.0.0.1:6768", usable: true },
+    { mode: "usb", url: "http://127.0.0.1:6768", usable: false },
+    { mode: "lan", url: "http://192.168.42.97:6768", usable: true },
+    { mode: "tailscale", url: "http://100.126.217.90:6768", usable: true },
+    { mode: "funnel", url: "https://x.ts.net", usable: false },
+  ],
+});
+check("向导第①条是本机回环地址", guideAll.lines[0].includes("http://127.0.0.1:6768"));
+check("向导第②条列出全部可用手机地址", guideAll.lines[1].includes("192.168.42.97:6768") && guideAll.lines[1].includes("100.126.217.90:6768"));
+check("向导只列 usable 的地址（funnel/usb 不进手机地址）", !guideAll.lines.join(" ").includes("ts.net"));
+check("向导给出配对码入口 pi-hub auth", guideAll.lines[1].includes("pi-hub auth"));
+check("向导链到教程页", guideAll.tutorialUrl === "/tutorial.html");
+
+const guideLoop = firstRunGuide({
+  port: 6768,
+  firstRun: true,
+  candidates: [
+    { mode: "loopback", url: "http://127.0.0.1:6768", usable: true },
+    { mode: "usb", url: "http://127.0.0.1:6768", usable: false },
+    { mode: "lan", url: "http://100.x.y.z:6768", usable: false },
+    { mode: "funnel", url: "https://x.ts.net", usable: false },
+  ],
+});
+check("只有回环时给 USB/Tailscale 两条具体路（不列连不上的地址）", guideLoop.lines[1].includes("adb reverse") && guideLoop.lines[1].includes("tailscale serve"));
+check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRunGuide({ firstRun: false, candidates: [] }).firstRun === false);
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
 process.exit(failures ? 1 : 0);

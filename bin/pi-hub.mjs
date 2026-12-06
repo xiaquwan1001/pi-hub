@@ -102,6 +102,9 @@ const {
   supportedCoreApi: lockSupportedCoreApi,
 } = await import("../src/session-lock.mjs");
 const { probePiVersion } = await import("../src/pi-version.mjs");
+// 「手机该填哪个地址」的唯一真源：banner / auth / status / 网页向导都读它。
+const { formatFirstRunLines, formatReachLines, probeInterfaces, reachPlan, reachableHost: reachableHostFrom } = await import("../src/reach.mjs");
+const { getUpdateInfo, updateNotice } = await import("../src/update-check.mjs");
 
 /**
  * 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。
@@ -131,26 +134,6 @@ function readPromptSync(prompt) {
     text += buf.toString("utf8", 0, n);
   }
   return text.split("\n")[0];
-}
-
-/**
- * 本机是否有 Tailscale 出口（没有时 serve 的 stderr 提一句出门怎么连）。
- *
- * 以前读 `/sys/class/net`，那是 Linux 专有路径（Windows/macOS 直接 false）。
- * 改用 `os.networkInterfaces()`：Linux 的 `tailscale0`、Windows 的 `Tailscale` 适配器
- * 都按名字命中；macOS 是 utunN（名字看不出），再按 Tailscale 固定网段 100.64.0.0/10 判。
- */
-function hasTailscaleTun() {
-  const interfaces = os.networkInterfaces() ?? {};
-  for (const [name, addrs] of Object.entries(interfaces)) {
-    if (name.toLowerCase().startsWith("tailscale")) return true;
-    for (const addr of addrs ?? []) {
-      if (addr.family !== "IPv4" || addr.internal) continue;
-      const [a, b] = String(addr.address).split(".").map(Number);
-      if (a === 100 && b >= 64 && b <= 127) return true;
-    }
-  }
-  return false;
 }
 
 /** `--ttl` 的会话有效期上下界（与 server.mjs 的 sessionTtlMs 校验一致）。 */
@@ -237,14 +220,9 @@ const {
 } = await import("../src/cli-control.mjs");
 const SELF_ENTRY = fileURLToPath(import.meta.url);
 /** 手机该填哪个地址：监听通配时取本机第一个非回环 IPv4，否则用监听地址。 */
+/** 对端能用的字面地址（多网卡时排除 docker0/veth 这类连不上的虚拟网桥，见 src/reach.mjs）。 */
 function reachableHost(host) {
-  if (!["0.0.0.0", "::", "[::]"].includes(host)) return host;
-  for (const addrs of Object.values(os.networkInterfaces() ?? {})) {
-    for (const addr of addrs ?? []) {
-      if (addr.family === "IPv4" && !addr.internal) return addr.address;
-    }
-  }
-  return "127.0.0.1";
+  return reachableHostFrom(host, probeInterfaces());
 }
 
 function listenSourceText() {
@@ -262,7 +240,9 @@ function printStatus({ port, host, snap }) {
     : `${svc.reason ?? "无 systemd 单元"}${snap.pidfile?.pid ? `；pidfile pid ${snap.pidfile.pid}${snap.pidAlive ? "（进程在）" : "（进程已退，残留）"}` : ""}`;
   console.log(`pi-hub ${HUB_VERSION}`);
   console.log(`状态  ${running ? "运行中" : "未运行"}  —  ${svcText}`);
-  console.log(`地址  ${formatListenUrl(host, port)}${["0.0.0.0", "::", "[::]"].includes(host) ? `（手机填 ${formatListenUrl(reachableHost(host), port)}）` : ""}`);
+  const reach = reachPlan({ host, port, interfaces: probeInterfaces() });
+  const phoneUrls = reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
+  console.log(`地址  ${formatListenUrl(host, port)}${phoneUrls.length ? `（手机填 ${phoneUrls.join(" 或 ")}）` : "（只在回环：手机要连见 pi-hub tutorial）"}`);
   if (!svc.usable) console.log(`监听  ${listenSourceText()}`);
   if (health.ok) {
     const lock = health.sessionLockInfo?.pluginVersion ? `${health.sessionLock} ${health.sessionLockInfo.pluginVersion}` : health.sessionLock;
@@ -399,7 +379,9 @@ if (command === "auth") {
   const expiresAt = Date.parse(result.data?.expiresAt ?? "");
   const seconds = Number.isFinite(expiresAt) ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000)) : 0;
   console.log(`配对码 ${code}（${seconds}s 内有效，一次性）`);
-  console.log(`  App 里填地址：${formatListenUrl(reachableHost(host), port)}`);
+  const reach = reachPlan({ host, port, interfaces: probeInterfaces() });
+  const phoneUrls = reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
+  console.log(`  App 里填地址：${phoneUrls.length ? phoneUrls.join(" 或 ") : `${formatListenUrl("127.0.0.1", port)}（仅回环；手机要用请先看 pi-hub tutorial 的 USB/Tailscale 两种接法）`}`);
   console.log(`  设置页「设备配对」输入上面这 6 位数字`);
   console.log(`  主令牌（curl/CI 用）：pi-hub auth --token`);
   process.exit(0);
@@ -1014,14 +996,39 @@ try {
 if (startupCode) {
   console.log(`配对码 ${startupCode.code}（5 分钟内有效，一次性）`);
 }
-console.log(`  浏览器/App 打开 ${formatListenUrl(listen.host, address.port)}`);
+// 「从易到难」的连接清单：只列现在真能用的地址，其余按难度给一句提示。
+// 以前只打一行 127.0.0.1，手机怎么填、局域网地址是什么全靠用户自己猜（首次部署最大的坑）。
+const reach = reachPlan({ host, port: address.port, interfaces: probeInterfaces() });
+for (const line of formatReachLines(reach)) console.log(line);
 console.log(`  legacy 设备配对: ssh host 'pi-hub pair'  (见 README「设备配对」)`);
-if (["127.0.0.1", "localhost", "::1"].includes(host) && !hasTailscaleTun()) {
-  console.error("提示：未检测到 Tailscale TUN，当前只监听回环；要在手机上连，走 Tailscale/WireGuard 或 `pi-hub listen --host 0.0.0.0`。");
+try {
+  // 首次运行 = 还没配对过任何设备：多打一段「下一步」。
+  if (hub.pairing.listDevices().length === 0) {
+    for (const line of formatFirstRunLines({
+      loopbackUrl: formatListenUrl("127.0.0.1", address.port),
+      phoneUrls: reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url),
+      code: startupCode?.code,
+    })) console.log(line);
+  }
+} catch (err) {
+  console.error(`读取已配对设备失败：${err.message}`);
 }
 console.log(
   `  try: curl -s -H "authorization: Bearer $(pi-hub token)" ${formatListenUrl("127.0.0.1", address.port)}/v1/sessions | head -c 400`,
 );
+
+// 自动检查更新（不阻塞启动、失败静默）：只打一行「有新版 + 升级命令」。
+// 为什么放在 serve 而不是每次命令都查：serve 是长驻进程，一天查一次的成本比 CLI 每次启动都发请求低。
+async function announceUpdate() {
+  try {
+    const info = await getUpdateInfo();
+    const line = updateNotice({ current: info?.server?.current, latest: info?.server?.latest });
+    if (line) console.log(line);
+  } catch {
+    // 断网/代理坏/上游 5xx 都不该影响服务启动
+  }
+}
+announceUpdate();
 
 let closing = false;
 // SIGBREAK 是 Windows 上 Ctrl+Break / 任务管理器「关闭」的信号；POSIX 没有它，按平台挑。

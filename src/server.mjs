@@ -26,6 +26,7 @@ import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
+import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
@@ -1209,6 +1210,22 @@ export function createHubServer({ fetchJson } = {}) {
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
+        });
+      }
+
+      // GET /v1/reach  这台 hub 现在能从哪些地址连上（网页端新手向导用；需鉴权，别裸奔内网 IP）
+      if (method === "GET" && url.pathname === "/v1/reach") {
+        // 用真实绑定值（`listen({port:0})` 与 --port 覆盖时 HOST/PORT 常量会对不上）。
+        const bound = server.address() ?? {};
+        const boundPort = typeof bound.port === "number" ? bound.port : PORT;
+        const boundHost = typeof bound.address === "string" ? bound.address : HOST;
+        const plan = reachPlan({ host: boundHost, port: boundPort, interfaces: probeInterfaces() });
+        return json(res, 200, {
+          ...plan,
+          port: boundPort,
+          host: boundHost,
+          // 还没配对过任何设备 = 第一次上手，前端据此把引导展开（已配对的人不该每次都被挡）。
+          firstRun: pairing.listDevices().length === 0,
         });
       }
 

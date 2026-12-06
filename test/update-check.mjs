@@ -3,7 +3,7 @@
  * 更新检查（src/update-check.mjs）纯单测：不 spawn curl、不访问网络（fetchJson 全部注入）。
  * 覆盖：compareVersions（含 -pre）/ tagToVersion / C4 响应形状 / 1 h 缓存 / 上游全挂时回 error 不抛。
  */
-import { HUB_VERSION, UpdateChecker, compareVersions, tagToVersion } from "../src/update-check.mjs";
+import { HUB_VERSION, UpdateChecker, compareVersions, tagToVersion, updateNotice } from "../src/update-check.mjs";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -107,6 +107,24 @@ const check = (name, ok, detail = "") => {
   const mixed = await partial.get();
   check("单仓失败不影响另一仓", mixed.server.latest === "0.4.0" && mixed.android.latest === null && /android/.test(mixed.error ?? ""));
 }
+
+// ---- updateNotice：serve 启动时那一行「有新版」（纯函数） ----
+const notices = [
+  [{ current: "0.9.0", latest: "0.10.0" }, true, "0.9.0 → 0.10.0"],
+  [{ current: "0.9.0", latest: "v0.9.1" }, true, "v0.9.1"],
+  [{ current: "0.9.0", latest: "0.9.0" }, false, ""],
+  [{ current: "0.9.0", latest: "0.8.9" }, false, ""],
+  [{ current: "1.0.0-rc.1", latest: "1.0.0" }, true, "1.0.0"],
+  [{ current: "0.9.0", latest: null }, false, ""],
+  [{}, false, ""],
+];
+for (const [args, want, expectText] of notices) {
+  const got = updateNotice(args);
+  check(`updateNotice(${JSON.stringify(args)}) ${want ? "提醒" : "不提醒"}`, Boolean(got) === want, got ?? "null");
+  if (want) check(`updateNotice 行内含 ${expectText}`, got.includes(expectText), got);
+}
+check("updateNotice 默认命令是 npm 全局升级", (updateNotice({ current: "0.1.0", latest: "0.2.0" }) ?? "").includes("npm i -g pi-hub-server@latest"));
+check("updateNotice 可换命令（源码仓/容器）", (updateNotice({ current: "0.1.0", latest: "0.2.0", command: "cd repo && git pull" }) ?? "").includes("cd repo && git pull"));
 
 console.log(failures === 0 ? "UPDATE-CHECK: OK" : `UPDATE-CHECK: ${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

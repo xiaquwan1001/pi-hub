@@ -6,6 +6,30 @@ pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用
 
 用途：给手机客户端（Kotlin/Compose）当后端，替代 paseo daemon。手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`），手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
 
+## 第一次部署（新手先读这篇）
+
+**目标：五分钟内让手机或浏览器连上。** 完整版（每种接法的命令、判据、失败排查）在
+[docs/FIRST-RUN.md](docs/FIRST-RUN.md)；网页版同源教程是 `pi-hub tutorial`（或 `/tutorial.html`）。
+
+```bash
+npm i -g pi-hub-server
+pi-hub serve        # 前台起；常驻用 pi-hub start
+```
+
+第一次启动会打印**按难度排好的地址清单**（枚举本机网卡，跳过 docker0 这类对端连不上的虚拟网桥，
+单独识别 Tailscale 段），照抄就行；手机配对码也在同一屏。网页端在还没配对过设备时会弹一次同样的引导。
+
+| 从易到难 | 场景 | 手机/浏览器填 | 动监听地址吗 |
+|---|---|---|---|
+| ① | 只有这台电脑 | `http://127.0.0.1:6768/` | 不用 |
+| ② | 同一 WiFi（或手机热点） | `http://<电脑局域网 IP>:6768/` | `pi-hub listen --host 0.0.0.0` |
+| ③ | 外网、两端都能装 Tailscale | `http://100.x.y.z:6768/` 或 `https://<节点>.ts.net/` | `--host 0.0.0.0`，或 `tailscale serve`（保持回环） |
+| ④ | 手机就在手边、不想开端口 | `http://127.0.0.1:6768/`（`adb reverse` / `ssh -L`） | 不用 |
+| ⑤ | 任何浏览器都要能开 | `https://<域名>/`（`tailscale funnel` 或反代） | 不用（反代连回环） |
+
+三层自检（顺序反了会浪费很多时间）：**网络层**（在那台设备上打开 `/tutorial.html`）→
+**鉴权层**（登录页能进）→ **pi 层**（新建会话发一句能收到流式输出）。
+
 ## 快速开始
 
 ```bash
@@ -253,6 +277,11 @@ node bin/pi-hub.mjs serve
 - 取数顺序：`curl -fsS --max-time 8`（**继承宿主 `HTTPS_PROXY`/`HTTP_PROXY`**，有代理的机器把代理 env 放进 hub 的启动环境，systemd unit 里同样生效）
   → Node `https` 直连兜底。任一路径拿到 JSON 即可，两路都失败才置 `error`。
 - 版本比较是纯函数 `compareVersions(a, b)`（`x.y.z` + 可选 `-pre`，`-pre` 小于同号正式版），单测在 `test/update-check.mjs`。
+
+**自动检查（不用手动点）**：
+- 服务端：`pi-hub serve` 启动时后台查一次（不阻塞启动、断网/代理坏时静默），有新版打一行
+  `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`（`src/update-check.mjs` 的 `updateNotice`，纯函数有单测）；
+- 网页端：登录后每 24 h 查一次，有新版在顶栏下方出可关闭横幅；菜单「检查更新」仍可手动查（同一条路由、同一份 1 h 缓存）。
 
 ## 环境变量
 

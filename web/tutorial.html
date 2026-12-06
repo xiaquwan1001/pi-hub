@@ -234,10 +234,11 @@
     <main class="tut">
       <header class="tut-head">
         <div class="tut-brand"><span class="tut-mark">π</span><span>pi hub · 教程</span></div>
-        <h1>监听地址、端口、配对：六种接法怎么配</h1>
+        <h1>监听地址、端口、配对：从易到难六种接法</h1>
         <p class="tut-sub">
+          ①→⑤ 就是难度顺序（本机回环 → 局域网 → Tailscale → USB/SSH → 公网反代）；新手按顺序试，卡住再往下走。
           每一节都按同一顺序写：适用情况 → 主机命令 → 浏览器/手机填什么 → 安全提示 → 连不上怎么查。
-          命令块可以直接抄。
+          命令块可以直接抄。更短的版本：仓库里的 <code>docs/FIRST-RUN.md</code>（首次部署一页纸）。
         </p>
       </header>
 
@@ -274,7 +275,7 @@
         <div class="tut-scroll">
           <table>
             <thead>
-              <tr><th>你的情况</th><th>用哪节</th><th>手机/浏览器填</th><th>要 TLS 吗</th></tr>
+              <tr><th>你的情况（从上到下 = 从易到难）</th><th>用哪节</th><th>手机/浏览器填</th><th>要 TLS 吗</th></tr>
             </thead>
             <tbody>
               <tr><td>只有这台电脑</td><td>① 本机回环</td><td><code>http://127.0.0.1:6768/</code></td><td>不用</td></tr>
@@ -453,10 +454,14 @@ adb reverse tcp:6768 tcp:6768
             <pre><code>pi-hub listen --host 127.0.0.1 --port 6768
 PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub serve
 
-# 反代（任选一种，三种都指向 127.0.0.1:6768）
-tailscale serve --bg http://127.0.0.1:6768          # 已在本机可用
+# 反代（任选一种，都指向 127.0.0.1:6768）
+tailscale funnel --bg http://127.0.0.1:6768         # 公网 HTTPS（会同时开 serve）；需在 tailnet 控制台启用 Funnel + HTTPS 证书
+tailscale serve --bg http://127.0.0.1:6768          # 只在 tailnet 内可用（更安全，先试这个）
 caddy reverse-proxy --from hub.example.com --to 127.0.0.1:6768
 cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 tunnel create + ingress</code></pre>
+            <p class="tut-note"><b>Funnel 与 Serve 的区别</b>：Serve 只在你的 tailnet 内可达（等价于「带 HTTPS 的局域组网」）；
+              Funnel 直接挂到公网，拿到的是 https://&lt;节点名&gt;.&lt;tailnet&gt;.ts.net/ ——
+              先把 Serve 跑通、确认安全边界（TOTP、访问控制）再开 Funnel。</p>
             <p class="tut-note"><code>caddy</code> / <code>cloudflared</code> 的命令是上游标准用法，
               本机没有安装它们，未做实测；<code>tailscale serve</code> 是实测可用的那条。</p>
           </dd>

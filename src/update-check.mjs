@@ -212,6 +212,17 @@ export class UpdateChecker {
 
 export const updateChecker = new UpdateChecker();
 
+/**
+ * 一行「有新版」提示（纯函数）：没有新版 / 上游没拿到 / 解析不了 → null。
+ * `latest` 必须真的更大（`compareVersions`）；相等或更旧都不提醒 —— 开发中版本号
+ * 领先远端是常态，那种情况提醒只会变成噪音。
+ */
+export function updateNotice({ current, latest, command = "npm i -g pi-hub-server@latest" } = {}) {
+  if (!current || !latest) return null;
+  if (compareVersions(current, latest) >= 0) return null;
+  return `有新版：pi-hub ${current} → ${latest}  升级：${command}`;
+}
+
 /** 便捷入口（进程内单例缓存）。 */
 export function getUpdateInfo(options = {}) {
   return updateChecker.get(options);

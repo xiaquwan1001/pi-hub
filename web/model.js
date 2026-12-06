@@ -340,3 +340,70 @@ export function pickSessionModel(sessionModel, items) {
   }
   return null;
 }
+
+// ---------- 新手引导 / 自动更新检查（纯函数，node 可测） ----------
+
+/**
+ * 网页端用的版本比较（`x.y.z` + 可选 `-pre`；带 pre 的小于同号正式版）。
+ * 服务端有一份严谨实现（src/update-check.mjs），但浏览器不能 import 服务端模块，
+ * 这里只做「要不要提示」这一个判断，遇到解析不了的一律当作不比较（返回 null）。
+ */
+export function compareVersionText(a, b) {
+  const parse = (value) => {
+    const match = /^[vV]?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(value ?? "").trim());
+    return match ? { n: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ?? null } : null;
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (left.n[i] !== right.n[i]) return left.n[i] < right.n[i] ? -1 : 1;
+  }
+  if (left.pre === right.pre) return 0;
+  if (left.pre === null) return 1;
+  if (right.pre === null) return -1;
+  return left.pre < right.pre ? -1 : 1;
+}
+
+/** 距上次自动检查是否够久（默认 24 h）；坏时间戳当作「没查过」。 */
+export function shouldAutoCheckUpdate(lastCheckedAt, now = Date.now(), ttlMs = 24 * 60 * 60 * 1000) {
+  const at = Number(lastCheckedAt);
+  if (!Number.isFinite(at) || at <= 0) return true;
+  return now - at >= ttlMs;
+}
+
+/**
+ * `/v1/update` 的响应 → 一条「有新版」横幅文案；没有新版/取数失败/解析不了 → null。
+ * 取数失败（`error`）刻意不打扰：新手第一眼最不需要的就是「检查更新失败」。
+ */
+export function updateNoticeText(payload, { command = "npm i -g pi-hub-server@latest" } = {}) {
+  const current = payload?.server?.current;
+  const latest = payload?.server?.latest;
+  if (!current || !latest) return null;
+  const cmp = compareVersionText(current, latest);
+  if (cmp === null || cmp >= 0) return null;
+  return `服务端有新版本 ${current} → ${latest}（升级：${command}，升级后重启 hub）`;
+}
+
+/**
+ * `/v1/reach` 的响应 → 新手引导的条目（`{title, lines[]}`）。
+ * 只做文案，不碰 DOM：网页端首启弹窗与 README/教程共用同一套「从易到难」措辞。
+ */
+export function firstRunGuide(reach) {
+  const usable = (reach?.candidates ?? []).filter((c) => c.usable);
+  const phoneUrls = usable.filter((c) => c.mode !== "loopback").map((c) => c.url);
+  const loopbackUrl = usable.find((c) => c.mode === "loopback")?.url ?? `http://127.0.0.1:${reach?.port ?? 6768}`;
+  const lines = [
+    `① 这台电脑上：浏览器直接开 ${loopbackUrl}，令牌用主机上的 \`pi-hub token\``,
+    phoneUrls.length
+      ? `② 手机上：App 里填 ${phoneUrls.join(" 或 ")}；配对码在主机上跑 \`pi-hub auth\``
+      : `② 手机上：现在只监听回环 —— 最快两步是 USB 数据线（adb reverse）或 Tailscale（tailscale serve --bg ${loopbackUrl}），详见教程 §1/§3`,
+    "③ 外网也要用：Tailscale（内网）或 tailscale funnel（公网 HTTPS），见教程 §3/§5",
+  ];
+  return {
+    title: "第一次用 pi hub？从易到难挑一条接法",
+    lines,
+    tutorialUrl: "/tutorial.html",
+    firstRun: reach?.firstRun !== false,
+  };
+}

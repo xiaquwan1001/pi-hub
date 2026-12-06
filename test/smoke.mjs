@@ -108,6 +108,24 @@ try {
     `status=${masterNoSig.status} code=${masterNoSigBody?.error?.code ?? "-"}`,
   );
 
+  // GET /v1/reach：网页端新手向导的唯一数据源（地址必须来自真实绑定值 + 网卡探测）
+  const reach = await api("GET", "/v1/reach");
+  check(
+    "reach shape",
+    Array.isArray(reach.candidates) &&
+      reach.candidates.length >= 3 &&
+      reach.candidates.every((c) => typeof c.url === "string" && typeof c.mode === "string" && typeof c.usable === "boolean"),
+    `modes=${(reach.candidates ?? []).map((c) => c.mode).join(",")}`,
+  );
+  check(
+    "reach 用真实端口且本机地址可用",
+    reach.port === address.port && reach.candidates.some((c) => c.mode === "loopback" && c.url === `http://127.0.0.1:${address.port}`),
+    `port=${reach.port} want=${address.port}`,
+  );
+  check("reach 带 firstRun 判据", typeof reach.firstRun === "boolean", `firstRun=${reach.firstRun}`);
+  const reachNoAuth = await fetch(base + "/v1/reach");
+  check("reach 需鉴权（不裸奔内网 IP）", reachNoAuth.status === 401, `status=${reachNoAuth.status}`);
+
   const list = await api("GET", "/v1/sessions");
   check("sessions listed from disk", Array.isArray(list.sessions), `count=${list.sessions.length}`);
 

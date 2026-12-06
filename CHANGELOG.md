@@ -5,6 +5,38 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.10.0 — 2026-12-06
+
+**新手友好的首次部署（lane onboarding-r13）**
+- 新增 `src/reach.mjs`：「对端该填哪个地址」的唯一真源。枚举本机网卡时**跳过 `docker0`/`veth`/`br-*` 这类
+  对端连不上的虚拟网桥**（旧 `reachableHost()` 取「第一个非回环 IPv4」，多网卡机器上会挑到 docker0），
+  并单独识别 Tailscale 段 `100.64.0.0/10`；`reachPlan()` 输出**按难度排序**的候选（loopback → lan →
+  tailscale → funnel），每条带 `usable` 与「现在不通就先做这一步」的具体命令。`test/reach.mjs` 钉住。
+- `pi-hub serve` 的 banner 改成「从易到难」清单：只列现在真能用的地址（实测端口/网卡），其余给命令提示，
+  并指向 `pi-hub tutorial` / `/tutorial.html`；首次运行（还没配对过任何设备）再多打一段三步走。
+- `pi-hub auth` 与 `pi-hub status` 的「手机填」改用同一份探测结果（多地址时全列出来，不再只给第一个）。
+- 新增 `GET /v1/reach`（需鉴权，不裸奔内网 IP）：返回同一份候选 + 真实绑定端口 + `firstRun` 判据，
+  供网页端新手向导与客户端使用。
+- 网页端首次运行向导：还没配对过设备时登录后弹一次「从易到难挑一条接法」（地址来自 `/v1/reach`，
+  关一次不再自动弹，`localStorage`）；登录页本来就有的教程链接保留。
+- 新增 `docs/FIRST-RUN.md`（一页纸：决策表 + 五种接法的命令/判据/失败排查 + 三层自检）；
+  README 顶部加「第一次部署」摘要表；`web/tutorial.html` 标注难度顺序并补 `tailscale funnel` 与
+  「Serve vs Funnel」的安全边界说明。
+- 安卓教程屏同步成同一顺序（见 pi-hub-android CHANGELOG）。
+
+**自动检查更新**
+- `pi-hub serve` 启动时后台查一次（不阻塞、断网/代理坏时静默），有新版打一行
+  `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`；纯函数
+  `updateNotice()` 在 `src/update-check.mjs`，`test/update-check.mjs` 覆盖「相等/本地更高/上游失败不提醒」。
+- 网页端登录后每 24 h 自动查一次 `/v1/update`，有新版在顶栏下方出一条可关闭横幅（`web/model.js` 的
+  `compareVersionText`/`shouldAutoCheckUpdate`/`updateNoticeText` + `test/web-model.mjs` 单测）；
+  菜单里的「检查更新」仍是手动入口，两条路共用同一路由与 1 h 缓存。
+
+**测试修复**
+- `test/smoke.mjs` 的 `/v1/plugins` host extensions 断言原来依赖作者本机 `~/.pi/agent/extensions` 里有
+  指向 `~/pi-plugins` 的软链（扩展改成 npm 包后本机 count=0，gate 直接红）。改成：本机只校验形状，
+  「symlink 出界条目不许被剔除」用**临时目录夹具 + 子进程 hub**（`PI_HUB_AGENT_DIR`）确定性验证。
+
 ## v0.9.0 — 2026-12-06
 
 - 会话锁插件变成**彻底可选**（lane lock-optional）：`pi-hub` 不再预设 `pi-session-lock` 存在

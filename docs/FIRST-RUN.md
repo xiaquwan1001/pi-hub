@@ -1,0 +1,163 @@
+# 第一次部署：从易到难挑一条接法
+
+> 这份文档只有一件事：**让一个没配过网络的人，五步之内把手机/浏览器连上 hub。**
+> 更细的排障在 `web/tutorial.html`（`pi-hub tutorial` 打开，网页版同源），
+> 接口契约在 `README.md`。三处顺序一致：同一 WiFi → 热点 → Tailscale → USB → 公网反代/Funnel。
+
+## 0. 先跑起来（所有接法共用）
+
+```bash
+npm i -g pi-hub-server        # 或者从源码：git clone 后 npm link
+pi-hub serve                  # 前台起；要后台常驻用 pi-hub start
+```
+
+第一次 `serve` 会打印三段东西，**按顺序读就是答案**：
+
+1. `token: 32 chars (file: ~/.config/pi-hub/token)` —— 本机令牌，`pi-hub token` 随时再查；
+2. `配对码 123456（5 分钟内有效，一次性）` —— 给手机 App 用的 6 位码；
+3. 一份**按难度排好**的地址清单：
+
+```
+  本机  http://127.0.0.1:6768
+  局域网  http://192.168.42.97:6768
+  Tailscale  http://100.126.217.90:6768
+  还能这样接（从易到难）：
+    · USB 数据线（adb reverse，手机不开任何端口）：ssh -L / adb reverse tcp:6768 tcp:6768 …
+    · Tailscale Funnel / 反向代理 + HTTPS（给没有 Tailscale 的人用）：tailscale funnel --bg http://127.0.0.1:6768
+  完整教程：pi-hub tutorial（本机）或 http://127.0.0.1:6768/tutorial.html
+```
+
+清单是**实测出来的**，不是猜的：hub 会枚举本机网卡（跳过 `docker0`/`veth` 这类对端根本连不上的虚拟网桥，
+单独识别 Tailscale 的 `100.64.0.0/10`），只把真能连的地址列成「可用」；剩下的按难度给一句具体命令
+（`src/reach.mjs`，`test/reach.mjs` 钉住）。**手机照着抄这一行就不会填错。**
+
+网页端也有一条同样的引导：还没配对过任何设备时，登录后弹一次「从易到难挑一条接法」，
+地址来自 `GET /v1/reach`（同一份探测结果），关掉后不再自动弹。
+
+## 1. 决策表（按容易程度）
+
+| 你的情况 | 用哪节 | 手机/浏览器填 | 要动监听地址吗 | 难度 |
+|---|---|---|---|---|
+| 只有这台电脑 | ① 本机回环 | `http://127.0.0.1:6768/` | 不用（默认就是回环） | 0 |
+| 手机和电脑同一个 WiFi | ② 局域网 | `http://<电脑局域网 IP>:6768/` | `--host 0.0.0.0` | ★ |
+| 没有共同 WiFi（手机开热点） | ②b 热点 | `http://<电脑在热点网段的 IP>:6768/` | `--host 0.0.0.0` | ★ |
+| 不在同一网络，两台设备都能装 Tailscale | ③ Tailscale | `http://100.x.y.z:6768/` | `--host 0.0.0.0` 或 `--host 100.x.y.z` | ★★ |
+| 手机就在手边，不想开任何端口 | ④ USB / SSH | `http://127.0.0.1:6768/`（走转发） | 不用（保持回环） | ★★ |
+| 任意网络、任何浏览器都要能开 | ⑤ Funnel / 反代 | `https://<节点名>.<tailnet>.ts.net/` | 不用（反代连回环） | ★★★ |
+
+「难度」不是理论值：`pi-hub serve` 打印的顺序、`pi-hub status` 的「手机填」、网页端首次弹窗、
+安卓 App 的教程屏，全部使用这张表的顺序。
+
+## 2. ① 本机回环（默认，什么都不用配）
+
+```bash
+pi-hub web          # 起（若没在跑）+ 一次性登录码 + 打开浏览器
+```
+
+- 判据：浏览器出登录页；`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6768/v1/health` 回 `401` = 通的（没带令牌）。
+- 常见失败：`EADDRINUSE` —— 已经有一个 hub 在跑，直接用它（`pi-hub status`）。
+
+## 3. ② 局域网（同一 WiFi / 手机热点）
+
+```bash
+pi-hub listen --host 0.0.0.0 --port 6768    # 写进 listen.json，下次 start/serve 生效
+pi-hub restart
+pi-hub auth                                 # 打印「App 里填地址：http://192.168.x.x:6768」+ 6 位码
+```
+
+- 判据（在**另一台**设备上执行，别在主机上自测）：
+
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' http://192.168.x.x:6768/v1/health    # 期望 401
+  ss -ltnp | grep :6768                                                          # 期望 0.0.0.0:6768，不是 127.0.0.1
+  ```
+
+- 常见失败，按出现概率：
+  1. `ss` 还显示 `127.0.0.1` —— 只改了 `listen.json` 没重启（`pi-hub restart`）；
+  2. 防火墙拦入站 6768（`sudo ufw allow 6768/tcp` / Windows 防火墙放行 Node）；
+  3. 访客 WiFi 或路由器开了 **AP 隔离**：两台设备在各自网段互不可见，换热点试；
+  4. 电脑有多个地址（Tailscale + 有线 + 热点）—— 用 `pi-hub auth` 打出来的那几行，别用默认路由那条猜。
+- 安全：明文 HTTP，同网段可嗅探（抓到一次 `Authorization` ≈ 拿到 shell）。只在自己家网络这样用。
+
+## 4. ③ Tailscale（外网也能连，端口不对公网开）
+
+```bash
+tailscale ip -4                              # 100.126.217.90 这种
+pi-hub listen --host 0.0.0.0 --port 6768     # 或更紧：--host 100.126.217.90
+pi-hub restart
+```
+
+- 手机装 Tailscale、登录**同一个 tailnet**，地址填 `http://100.x.y.z:6768/`，配对用 6 位码。
+- 更省心的一种（hub 继续只听回环，由 Tailscale 提供 HTTPS）：
+
+  ```bash
+  tailscale serve --bg http://127.0.0.1:6768
+  # 手机上填 https://<节点名>.<tailnet>.ts.net/
+  ```
+
+  这条路浏览器 cookie 才拿得到 `Secure`，PWA 也才装得稳。
+- 判据：`tailscale status` 两台都在线；`tailscale ping <手机名>` 通；
+  Serve 方案再 `tailscale serve status` 看转发目标是 `127.0.0.1:6768`。
+- 常见失败：手机地址填了 `127.0.0.1`（那指手机自己）；`tailscale ping` 不通 = 组网问题，不是 hub。
+
+## 5. ④ USB 数据线 / SSH 隧道（一个端口都不开）
+
+```bash
+pi-hub listen --host 127.0.0.1 --port 6768
+pi-hub serve &
+adb -s <serial> reverse tcp:6768 tcp:6768    # 安卓：手机的 6768 → 电脑的 6768
+# 笔记本浏览器用 SSH 转发：ssh -N -L 6768:127.0.0.1:6768 user@host
+```
+
+- 手机地址填 `http://127.0.0.1:6768`，配对用 6 位码。断开 USB 转发即失效，重新插上要再 `adb reverse`。
+- 判据：`adb reverse --list` 里有 `tcp:6768 tcp:6768`；浏览器在电脑上能开同一个地址。
+- 常见失败：`adb devices` 里设备 `unauthorized`（手机上点「允许 USB 调试」）；多设备时漏了 `-s`。
+
+## 6. ⑤ 公网：Tailscale Funnel / 反向代理 + HTTPS
+
+适用：任何网络下都要能开，或者临时给别人用。**硬前提：TLS 在反代终止，hub 只听回环。**
+
+```bash
+pi-hub listen --host 127.0.0.1 --port 6768
+PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub serve
+
+# 任选一种反代（都指向 127.0.0.1:6768）
+tailscale funnel --bg http://127.0.0.1:6768    # 公网 HTTPS，会同时开 serve；需在 tailnet 控制台启用 Funnel 与 HTTPS 证书
+caddy reverse-proxy --from hub.example.com --to 127.0.0.1:6768
+cloudflared tunnel --url http://127.0.0.1:6768
+```
+
+- 手机/浏览器填 `https://<节点名>.<tailnet>.ts.net/`（Funnel）或自己的 `https://<域名>/`，端口 443 不写。
+- 配对与一次性码**必须在主机本机**生成：经反代调 `/v1/pair/*`、`/v1/web/otp` 一律 `403 local_only`。
+- 强烈建议同时开 TOTP（`pi-hub totp setup`）；反向代理侧再加一层访问控制（`PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET`）。
+- 判据与失败：
+  - `403 ip_not_allowed` —— 来源不在 `PI_HUB_ALLOW_CIDRS`；
+  - `429 rate_limited` 且所有人都被限 —— 没开 `PI_HUB_TRUST_FORWARDED_FOR`；
+  - cookie 每次都要重登 —— HTTPS 没真正终止（缺 `x-forwarded-proto: https`）；
+  - Funnel 报 502 —— `tailscale funnel status` 看转发目标，以及 hub 是否真的在跑。
+
+## 7. 配对的三种入口（都对，挑一个）
+
+| 入口 | 命令 | 适合 |
+|---|---|---|
+| 6 位配对码（默认） | 主机 `pi-hub auth`（或 `pi-hub pair-code`）；手机设置页输码 | 手机 App，最常用 |
+| 一次性网页码 | `pi-hub web` 打印并直接开浏览器；或 `pi-hub web-login` | 浏览器/PWA |
+| 主令牌 | `pi-hub auth --token`，粘到「访问令牌」 | 配对出问题时的回退路径、curl/CI |
+
+## 8. 怎么确认「部署成功」而不是「看着像成功」
+
+1. `pi-hub status` 显示「运行中」，地址与端口对得上；
+2. **在要用的那台设备上**打开 `/tutorial.html`（免鉴权静态页）能出教程 = 网络层通了；
+3. 打开登录页输令牌/一次性码能进 = 鉴权层通了；
+4. 新建一个会话、发一句「只回复两个字：收到」能收到流式输出 = pi 子进程层通了。
+
+三层任一失败，先看它前面那层 —— 顺序反了会浪费很多时间。
+
+## 9. 更新检查
+
+- 服务端：`pi-hub serve` 启动时自动查一次（不阻塞、失败静默），有新版打一行
+  `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`。
+- 网页端：登录后每 24 h 自动查一次 `/v1/update`，有新版在顶栏下方出一条可关闭的横幅；
+  菜单里的「检查更新」随时手动查。
+- 安卓端：设置页/关于处的手动检查读同一个 `/v1/update`（手机不直连 GitHub）。
+- 上游失败（断网/代理坏）一律不提示 —— 新手第一眼最不需要的是「检查更新失败」。
