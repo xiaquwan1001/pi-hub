@@ -114,14 +114,16 @@
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索会话…" spellcheck="false" />
-        <button id="btn-drawer-close" class="icon-btn" type="button" aria-label="关闭">✕</button>
+        <!-- 收起侧栏（R8-F2）：图标与折叠态图标栏的「展开侧栏」› 对称成 ‹，别再用「✕」（像关闭窗口） -->
+        <button id="btn-drawer-close" class="icon-btn" type="button" aria-label="收起侧栏" title="收起侧栏">‹</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
            顶栏 ＋ 与每个仓库分组右侧的 ＋ 都会展开它并预填 cwd。 -->
       <div class="drawer-foot">
-        <button id="btn-new-session-toggle" class="new-session-toggle" type="button" aria-expanded="false">
-          <span class="plus">＋</span><span>新建会话</span>
+        <!-- 展开/收起线索（R8-F2）：▸ 收起 ↔ ▾ 展开，两态由 aria-expanded 驱动（CSS 只认这一个开关） -->
+        <button id="btn-new-session-toggle" class="new-session-toggle" type="button" aria-expanded="false" aria-controls="new-session">
+          <span class="caret" aria-hidden="true"></span><span>新建会话</span>
         </button>
         <form id="new-session" class="new-session" autocomplete="off" hidden>
           <label class="field">

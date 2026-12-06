@@ -6,10 +6,15 @@ import { renderMarkdown } from "./markdown.js";
 import {
   formatDuration,
   formatTokens,
+  groupCollapsedText,
   historyToItems,
   matchModelValue,
+  menuPlacement,
   modelValueCandidates,
+  parseCollapsedGroups,
+  pickSessionModel,
   sessionTitle,
+  toggleCollapsedGroup,
   toolInputText,
   toolStateText,
   usageLines,
@@ -37,6 +42,8 @@ const STORE_KEYS = {
   commands: "pihub.commands",
   /** 桌面侧栏是否收起："1" 收起，其他/缺省展开（窄屏不看这个键，抽屉语义不变）。 */
   sidebarCollapsed: "pihub.sidebarCollapsed",
+  /** 抽屉里已折叠的工作区分组（JSON 数组，按 cwd 记）。 */
+  collapsedGroups: "pihub.collapsedGroups",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -63,6 +70,8 @@ const state = {
   pinned: true,
   /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
   sidebarCollapsed: false,
+  /** 抽屉里已折叠的工作区 cwd 列表（跨刷新保持）。 */
+  collapsedGroups: [],
   // SSE 游标：已应用的最大 seq。首连(since=0)时回放都是历史，discard 到 `live` 边界为止。
   lastSeq: 0,
   awaitLive: true,
@@ -181,13 +190,26 @@ function renderDrawer() {
     list.append(empty);
   }
 
+  let groupIndex = 0;
   for (const group of groupSessions(filtered)) {
-    const title = document.createElement("div");
-    title.className = "group-title";
+    // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
+    // （它的 cwd 就是 groupSessions 里那句「(未知工作区)」占位 key）。
+    const rowsId = `group-rows-${(groupIndex += 1)}`;
+    const head = document.createElement("div");
+    head.className = "group-title";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "group-toggle";
+    toggle.dataset.cwd = group.cwd;
+    toggle.setAttribute("aria-controls", rowsId);
     const cwd = document.createElement("span");
     cwd.className = "cwd";
     cwd.textContent = group.cwd;
     cwd.title = group.cwd;
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = groupCollapsedText(group.rows.length);
+    toggle.append(cwd, count);
     // 同一仓库直接开新会话：不用滚到抽屉底部那个表单
     const add = document.createElement("button");
     add.type = "button";
@@ -199,8 +221,25 @@ function renderDrawer() {
       event.stopPropagation();
       openNewSession(group.cwd);
     });
-    title.append(cwd, add);
-    list.append(title);
+    head.append(toggle, add);
+    list.append(head);
+
+    const rows = document.createElement("div");
+    rows.className = "session-group";
+    rows.id = rowsId;
+    const applyCollapsed = (collapsed) => {
+      toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      toggle.title = collapsed ? `展开 ${group.cwd}（${groupCollapsedText(group.rows.length)}）` : `折叠 ${group.cwd}`;
+      rows.hidden = collapsed;
+    };
+    applyCollapsed(state.collapsedGroups.includes(group.cwd));
+    toggle.addEventListener("click", () => {
+      state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, group.cwd);
+      store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
+      applyCollapsed(state.collapsedGroups.includes(group.cwd));
+    });
+    list.append(rows);
+
     for (const row of group.rows) {
       const item = document.createElement("div");
       item.className = "session-item" + (row.id === state.sessionId ? " active" : "");
@@ -215,7 +254,7 @@ function renderDrawer() {
       line.append(badge, document.createTextNode(` ${row.preview || ""}`));
       item.append(name, line);
       item.addEventListener("click", () => openSession(row.id));
-      list.append(item);
+      rows.append(item);
     }
   }
 
@@ -603,6 +642,72 @@ function bindMsgContextMenu() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeCtxMenu();
   });
+}
+
+/**
+ * 锚定弹出菜单（#menu，R8-F1）：rail ⋯ / 顶栏 ⋯ / 任何「贴着按钮」的菜单都走 openMenuAt(anchor)。
+ * 以前 #menu 是 `.menu { position:absolute; top:48px; right:8px }`，挂在折叠态被 `hidden` 的
+ * #btn-menu 上 ⇒ 点图标栏 ⋯ 菜单出现在窗口右上角（用户截图）。现在落点现算：fixed + 视口
+ * clamp + 下方放不下就上翻 + 左窄栏从按钮右侧长出（menuPlacement 纯函数）。
+ */
+const anchoredMenu = { el: null, anchor: null };
+
+/** @param {HTMLElement} menu @param {HTMLElement} anchor */
+function openMenuAt(menu, anchor) {
+  menu.hidden = false;
+  menu.style.position = "fixed";
+  // 先挪到窗口外量尺寸：量完再定位，否则首帧会从旧位置闪一次
+  menu.style.left = "-9999px";
+  menu.style.top = "0px";
+  const size = menu.getBoundingClientRect();
+  const pos = menuPlacement(anchor.getBoundingClientRect(), size, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+  menu.style.left = `${Math.round(pos.left)}px`;
+  menu.style.top = `${Math.round(pos.top)}px`;
+  menu.dataset.placement = pos.placement;
+  menu.dataset.anchor = anchor.id;
+  anchoredMenu.el = menu;
+  anchoredMenu.anchor = anchor;
+}
+
+/** @returns {boolean} 这次调用是否真关掉了菜单（Escape 用它决定要不要继续往下处理） */
+function closeAnchoredMenu() {
+  const menu = anchoredMenu.el;
+  if (!menu || menu.hidden) return false;
+  menu.hidden = true;
+  delete menu.dataset.anchor;
+  anchoredMenu.el = null;
+  anchoredMenu.anchor = null;
+  return true;
+}
+
+/** 点同一个按钮＝开关；点另一个锚点＝就地改挂到新按钮旁。 */
+function toggleMenuAt(anchor) {
+  const menu = $("menu");
+  if (anchoredMenu.anchor === anchor && !menu.hidden) closeAnchoredMenu();
+  else openMenuAt(menu, anchor);
+}
+
+/** 销毁路径：外部点击 / 失焦 / 任何滚动（fixed 菜单不跟滚）/ resize（窗口变了就得重算）。 */
+function bindAnchoredMenu() {
+  const menu = $("menu");
+  menu.addEventListener("pointerdown", (event) => event.stopPropagation());
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!anchoredMenu.anchor) return;
+      // 锚点自己的点击交给 toggleMenuAt，否则会「先关再开」
+      if (menu.contains(event.target) || anchoredMenu.anchor.contains(event.target)) return;
+      closeAnchoredMenu();
+    },
+    true,
+  );
+  window.addEventListener("blur", () => closeAnchoredMenu());
+  // 捕获阶段收所有滚动容器（消息区 / 会话列表 / 窗口）的事件
+  window.addEventListener("scroll", () => closeAnchoredMenu(), true);
+  window.addEventListener("resize", () => closeAnchoredMenu());
 }
 
 async function refreshStats() {
@@ -1046,7 +1151,16 @@ function applySession(session) {
   if (modelLabel) parts.push(modelLabel);
   if (session?.status) parts.push(session.status);
   $("session-sub").textContent = parts.join(" · ");
-  if (session?.model) selectSessionModel($("model-select"), session.model);
+  // 快照没有 model 时（`starting` 的新会话）再从历史消息里拿；都没有就显示「默认」，不停在「模型…」
+  const model = pickSessionModel(session?.model, state.items);
+  if (model) selectSessionModel($("model-select"), model);
+  setModelPlaceholder($("model-select"), "默认");
+}
+
+/** 无模型时的占位文案：会话已打开就不再是「模型…」，而是这条会话在用的「默认」模型。 */
+function setModelPlaceholder(select, text) {
+  const option = select.querySelector('option[value=""]');
+  if (option && option.textContent !== text) option.textContent = text;
 }
 
 /**
@@ -1090,6 +1204,9 @@ async function openSession(id) {
   $("session-title").textContent = id.slice(0, 8);
   $("session-title").title = id;
   $("session-sub").textContent = "";
+  // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
+  // 等状态/历史到了再由 applySession / 历史回填成真模型。
+  setModelPlaceholder($("model-select"), "默认");
   // 这里不再 renderMessages()：history 一到就整屏重画，先画空态只会多一次闪烁。
   $("messages").textContent = "";
   closeDrawer();
@@ -1100,6 +1217,9 @@ async function openSession(id) {
     const hist = await api(`/v1/sessions/${id}/history`);
     state.items = historyToItems(hist?.messages ?? []);
     renderMessages();
+    // 历史里最后一条 assistant 带 model 就选上（/state 拿不到时的补路，F4）
+    const model = pickSessionModel(state.session?.model, state.items);
+    if (model) selectSessionModel($("model-select"), model);
   } catch (err) {
     toast(`历史加载失败：${err.message}`);
   }
@@ -1353,6 +1473,8 @@ function showDrawer() {
  * 里生效（窄屏抽屉的 hidden/scrim 语义一点不动）；两个按钮的 aria-expanded 跟着走。
  */
 function applySidebarCollapsed() {
+  // 折叠/展开会把锚点按钮自己藏起来（rail ⋯ ↔ 顶栏 ⋯），菜单得跟着消失
+  closeAnchoredMenu();
   document.body.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
   const expanded = String(!state.sidebarCollapsed);
   $("btn-drawer")?.setAttribute("aria-expanded", expanded);
@@ -1590,11 +1712,11 @@ function wire() {
     setSidebarCollapsed(false);
     $("session-search").focus();
   });
-  $("btn-rail-more").addEventListener("click", () => {
-    $("menu").hidden = !$("menu").hidden;
-  });
+  // 图标栏 ⋯ 与顶栏 ⋯ 走同一个定位器：菜单从被点的按钮旁长出（R8-F1）
+  $("btn-rail-more").addEventListener("click", () => toggleMenuAt($("btn-rail-more")));
   $("btn-rail-expand").addEventListener("click", () => setSidebarCollapsed(false));
   bindMsgContextMenu();
+  bindAnchoredMenu();
   // 跨断点拖窗：顶栏入口要不要让位给图标栏跟着宽度变
   window.addEventListener("resize", applyTopbarChrome);
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
@@ -1602,10 +1724,7 @@ function wire() {
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
-      if (!$("menu").hidden) {
-        $("menu").hidden = true;
-        return;
-      }
+      if (closeAnchoredMenu()) return;
       // 宽屏下抽屉是常驻侧栏，不接受 Esc 关闭
       if (!isWideScreen() && !$("drawer").hidden) closeDrawer();
       return;
@@ -1745,11 +1864,9 @@ function wire() {
     },
     true,
   );
-  $("btn-menu").addEventListener("click", () => {
-    $("menu").hidden = !$("menu").hidden;
-  });
+  $("btn-menu").addEventListener("click", () => toggleMenuAt($("btn-menu")));
   $("btn-rename").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     if (!state.sessionId) return;
     const name = window.prompt("会话名称", state.session?.name ?? "");
     if (!name) return;
@@ -1761,7 +1878,7 @@ function wire() {
     }
   });
   $("btn-compact").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     if (!state.sessionId) return;
     try {
       await api(`/v1/sessions/${state.sessionId}/compact`, { method: "POST", body: {} });
@@ -1771,19 +1888,19 @@ function wire() {
     }
   });
   $("btn-update").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     await checkUpdate();
   });
   $("btn-fork-clone").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     await forkSession({ clone: true });
   });
   $("btn-export").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     await exportSession();
   });
   $("btn-logout").addEventListener("click", async () => {
-    $("menu").hidden = true;
+    closeAnchoredMenu();
     await logout();
   });
 }
@@ -1791,6 +1908,8 @@ function wire() {
 // ---------- 启动 ----------
 
 async function boot() {
+  // 抽屉分组折叠态跨刷新保持（F3）：坏数据由 parseCollapsedGroups 吃掉
+  state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
   wire();
   autosize();
   // 首帧定屏：两屏在 HTML 里都带 hidden，若等 /v1/web/session 往返结束才显示，

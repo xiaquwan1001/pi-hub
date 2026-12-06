@@ -2,7 +2,22 @@
 // web/model.js 的单测：工具卡片状态文案 / 时长格式 / 参数文本 / 历史消息 → 渲染项。
 // 重点：toolResult 行必须按 toolCallId 并回工具卡片（否则重开会话后 bash 卡片只有「完成」、
 // 展开没内容、也没有耗时）。
-import { formatDuration, formatTokens, historyToItems, matchModelValue, modelValueCandidates, sessionTitle, toolInputText, toolStateText, usageLines } from "../web/model.js";
+import {
+  formatDuration,
+  formatTokens,
+  groupCollapsedText,
+  historyToItems,
+  matchModelValue,
+  menuPlacement,
+  modelValueCandidates,
+  parseCollapsedGroups,
+  pickSessionModel,
+  sessionTitle,
+  toggleCollapsedGroup,
+  toolInputText,
+  toolStateText,
+  usageLines,
+} from "../web/model.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -131,6 +146,40 @@ check("速率为 null 时整段不画", !noRates.full.includes("tok/s") && !noRa
 check("没上下文时回退本机累计", usageLines({}, { totalTokens: 1234 }).full === "本机累计 1.2k tokens");
 check("全空给空串（脚注整体隐藏）", usageLines(null, null).full === "");
 check("formatTokens 口径", formatTokens(1_600_000) === "1.6M" && formatTokens(160_000) === "160.0k" && formatTokens(980) === "980");
+
+// ---------- 锚定菜单落点（R8-F1：菜单从被点的按钮旁长出，不出窗口） ----------
+const VIEW = { width: 1440, height: 900 };
+const MENU = { width: 170, height: 230 };
+// 56px 图标栏里的 ⋯（按钮 x=10..46）：右缘对齐会跑到窗口左边界外 ⇒ 必须从按钮右侧长出
+const rail = menuPlacement({ left: 10, right: 46, top: 100, bottom: 136 }, MENU, VIEW);
+check("rail ⋯ 的菜单在按钮右侧（不是右上角）", rail.placement === "right" && rail.left >= 46, JSON.stringify(rail));
+check("rail ⋯ 的菜单竖向贴住按钮", rail.top === 100, String(rail.top));
+// 顶栏 ⋯（贴右边）：默认下方、右缘对齐
+const topbar = menuPlacement({ left: 1388, right: 1424, top: 10, bottom: 46 }, MENU, VIEW);
+check("顶栏 ⋯ 的菜单在按钮下方且右对齐", topbar.placement === "below" && topbar.left === 1424 - 170 && topbar.top === 56, JSON.stringify(topbar));
+// 抽屉底部的新建按钮：下方放不下 ⇒ 上翻
+const bottom = menuPlacement({ left: 10, right: 200, top: 800, bottom: 836 }, MENU, VIEW);
+check("下方放不下时上翻", bottom.placement === "above" && bottom.top + MENU.height <= 800, JSON.stringify(bottom));
+// 极端视口：哪儿都放不下也不能溢出
+const tiny = menuPlacement({ left: 4, right: 40, top: 4, bottom: 40 }, { width: 500, height: 800 }, { width: 300, height: 400 });
+check("极端视口下夹在窗口内", tiny.left >= 4 && tiny.top >= 4 && tiny.left + 500 >= 300, JSON.stringify(tiny));
+
+// ---------- 工作区分组折叠（R8-F3：按 cwd 存 localStorage） ----------
+check("空/坏 localStorage 当作没折叠", parseCollapsedGroups(null).length === 0 && parseCollapsedGroups("{oops").length === 0);
+check("非字符串条目被丢掉", JSON.stringify(parseCollapsedGroups('[\"/a\",3,null]')) === JSON.stringify(["/a"]));
+check("toggle 折叠新 cwd", JSON.stringify(toggleCollapsedGroup([], "/a")) === JSON.stringify(["/a"]));
+check("toggle 再点恢复（按 cwd 精确匹配）", JSON.stringify(toggleCollapsedGroup(["/a"], "/a")) === JSON.stringify([]));
+check("别的 cwd 不受影响", JSON.stringify(toggleCollapsedGroup(["/a"], "/b")) === JSON.stringify(["/a", "/b"]));
+check("未分类组同权（占位 cwd 也能折叠）", JSON.stringify(toggleCollapsedGroup([], "(未知工作区)")) === JSON.stringify(["(未知工作区)"]));
+check("不改入参", (() => { const src = ["/a"]; toggleCollapsedGroup(src, "/b"); return src.length === 1; })());
+check("折叠态文案带会话数", groupCollapsedText(3) === "3 个会话" && groupCollapsedText(0) === "0 个会话");
+
+// ---------- 会话模型回填（R8-F4：starting 时 /state 没 model，退回历史） ----------
+check("快照有 model 就用快照", pickSessionModel({ provider: "p", id: "m" }, [])?.id === "m");
+check("快照没 model 退回最后一条带 model 的历史", pickSessionModel(null, [{ model: "a" }, { model: null }, { model: "b" }]) === "b");
+check("历史也没有 ⇒ null（调用方显示「默认」）", pickSessionModel(null, [{ model: null }]) === null);
+check("都空 ⇒ null", pickSessionModel(undefined, undefined) === null);
+check("快照的 model 是空串时不当作有", pickSessionModel("", [{ model: "b" }]) === "b");
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
 process.exit(failures ? 1 : 0);

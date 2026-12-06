@@ -195,3 +195,69 @@ export function historyToItems(messages) {
   }
   return items;
 }
+
+/**
+ * 锚定菜单的落点（F1）：菜单必须从**被点的那一个按钮**旁长出，且永不出窗口。
+ * 顺序：左窄栏（图标栏）里右缘对齐会溢出左边 ⇒ 从按钮右侧长出；否则优先下方，
+ * 下方放不下就上翻，仍放不下就夹在视口内（clamp）。
+ * 纯函数，交给 `test/web-model.mjs` 用假矩形验算；实际测量在 app.js 的 openMenuAt()。
+ * @param {{left:number,right:number,top:number,bottom:number}} anchorRect
+ * @param {{width:number,height:number}} menuSize
+ * @param {{width:number,height:number}} viewport
+ * @param {number} [gap] 菜单与按钮之间的缝（px）
+ * @returns {{left:number,top:number,placement:"right"|"below"|"above"|"clamped"}}
+ */
+export function menuPlacement(anchorRect, menuSize, viewport, gap = 10) {
+  const EDGE = 4;
+  const { right: ar, top: at, bottom: ab } = anchorRect;
+  const mw = menuSize.width;
+  const mh = menuSize.height;
+  const vw = viewport.width;
+  const vh = viewport.height;
+  const clamp = (v, max) => Math.max(EDGE, Math.min(Math.round(v), Math.round(max)));
+  const alignRight = ar - mw;
+  // 56px 图标栏：按钮右缘对齐会把菜单推到窗口左边界外，改从按钮右侧长出来
+  if (alignRight < EDGE && vw - ar >= mw + gap + EDGE) {
+    return { left: ar + gap, top: clamp(at, vh - mh - EDGE), placement: "right" };
+  }
+  const left = clamp(alignRight, vw - mw - EDGE);
+  if (ab + gap + mh <= vh - EDGE) return { left, top: ab + gap, placement: "below" };
+  if (at - gap - mh >= EDGE) return { left, top: at - gap - mh, placement: "above" };
+  return { left, top: clamp(ab + gap, vh - mh - EDGE), placement: "clamped" };
+}
+
+/** 工作区分组折叠态存成 JSON 数组（按 cwd 记，含「未分类」组用的那句占位 cwd）。 */
+export function parseCollapsedGroups(raw) {
+  try {
+    const parsed = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string") : [];
+  } catch {
+    // 坏数据当作没折叠过，不能因为一条 localStorage 就让抽屉渲染不出来
+    return [];
+  }
+}
+
+/** 翻转某个 cwd 的折叠态，返回新数组（不改入参）。 */
+export function toggleCollapsedGroup(list, cwd) {
+  const current = [...(list ?? [])];
+  return current.includes(cwd) ? current.filter((value) => value !== cwd) : [...current, cwd];
+}
+
+/** 折叠态分组头右侧的会话数（展开态不显示：列表本身就是答案）。 */
+export function groupCollapsedText(count) {
+  return `${Number(count) || 0} 个会话`;
+}
+
+/**
+ * 会话用的模型：优先 `/state` 的会话快照，其次历史里最后一条带 model 的 assistant 消息。
+ * `starting` 的新会话 live 快照常常还没有 model（F4 用户截图），没有它就只能停在占位；
+ * 都拿不到返回 null —— 调用方据此显示「默认」而不是空占位。
+ */
+export function pickSessionModel(sessionModel, items) {
+  if (modelValueCandidates(sessionModel).length) return sessionModel;
+  for (let i = (items?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const model = items[i]?.model;
+    if (modelValueCandidates(model).length) return model;
+  }
+  return null;
+}

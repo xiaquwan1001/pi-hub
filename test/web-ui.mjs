@@ -148,5 +148,58 @@ check("没有按 tool.name 分派渲染", !/tool\.name === ["'](bash|read|diff)[
 check("工具卡只有 参数 / 输出 两段", app.includes('title: "参数"') && app.includes('title: tool.isError ? "错误输出" : "输出"'));
 check("工具卡字段来自 pi（toolName + 参数 + 输出 + 错误态）", app.includes("toolInputText(tool)") && app.includes("tool.isError"));
 
+// ---------- 12) 菜单从被点的按钮旁长出（R8-F1） ----------
+check("统一锚定定位器 openMenuAt(anchor)", /function openMenuAt\(menu, anchor\)/.test(app));
+check(
+  "定位走 model.js 的 menuPlacement（fixed + clamp + 上翻可单测）",
+  app.includes("menuPlacement(anchor.getBoundingClientRect()") && /export function menuPlacement/.test(read("web/model.js")),
+);
+check("定位前先量尺寸再摆位", app.includes('menu.style.left = "-9999px"') && app.includes("const size = menu.getBoundingClientRect()"));
+check("终端 CSS 是 position:fixed（不再 absolute+top:48px）", /\.menu\s*\{[^}]*position:\s*fixed/.test(css) && !/\.menu\s*\{[^}]*top:\s*calc\(48px/.test(css));
+const menuZ = Number((css.match(/\.menu\s*\{[^}]*z-index:\s*(\d+)/) ?? [])[1]);
+const drawerZ = Number((/\.drawer\s*\{[^}]*z-index:\s*(\d+)/.exec(css) ?? [])[1]);
+check("菜单层级高于抽屉（rail ⋯ 的菜单要盖在侧栏上）", menuZ > drawerZ, `menu=${menuZ} drawer=${drawerZ}`);
+check("rail ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-rail-more"))'));
+check("顶栏 ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-menu"))'));
+check("不再有直接切 #menu.hidden 的入口", !/\$\("menu"\)\.hidden = !/.test(app));
+check("销毁路径：外部 pointerdown", app.includes("closeAnchoredMenu();") && /if \(menu.contains\(event.target\) \|\| anchoredMenu.anchor.contains\(event.target\)\) return;/.test(app));
+check("销毁路径：失焦", /window.addEventListener\("blur", \(\) => closeAnchoredMenu\(\)\)/.test(app));
+check("销毁路径：任何滚动（捕获阶段）", /window.addEventListener\("scroll", \(\) => closeAnchoredMenu\(\), true\)/.test(app));
+check("销毁路径：Escape", /if \(closeAnchoredMenu\(\)\) return;/.test(app));
+check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(\) \{\n  \/\/[^\n]*\n  closeAnchoredMenu\(\);/.test(app));
+
+// ---------- 13) 收起/展开线索对称（R8-F2） ----------
+check("抽屉收起按钮用 ‹", /id="btn-drawer-close"[^>]*aria-label="收起侧栏"[^>]*>‹</.test(html));
+check("不再用 ✕ 图标", !/>✕</.test(html));
+check("与折叠态 › 成对（展开侧栏）", /id="btn-rail-expand"[^>]*aria-label="展开侧栏"[^>]*>›</.test(html));
+check(
+  "新建会话标题行有 ▸/▾ 两态（由 aria-expanded 驱动）",
+  /\.new-session-toggle \.caret::before\s*\{[^}]*content:\s*"▸"/.test(css) &&
+    /\.new-session-toggle\[aria-expanded="true"\] \.caret::before\s*\{[^}]*content:\s*"▾"/.test(css),
+);
+check("toggle 与表单关联（aria-controls）", /id="btn-new-session-toggle"[^>]*aria-controls="new-session"/.test(html));
+check("表单 hidden 由 JS 切、aria-expanded 同步", /toggle\.setAttribute\("aria-expanded", open \? "true" : "false"\)/.test(app));
+check("窄屏同一套 DOM（抽屉无第二份副本）", (html.match(/id="btn-new-session-toggle"/g) ?? []).length === 1);
+
+// ---------- 14) 工作区分组可折叠（R8-F3） ----------
+check("组头本体是 button.group-toggle", app.includes('toggle.className = "group-toggle"') && app.includes('toggle.type = "button"'));
+check("组头带 aria-expanded + aria-controls", app.includes('toggle.setAttribute("aria-controls", rowsId)') && app.includes('toggle.setAttribute("aria-expanded", collapsed ? "false" : "true")'));
+check("会话行包在可隐藏的 .session-group 里", app.includes('rows.className = "session-group"') && /rows\.hidden = collapsed/.test(app));
+check("折叠后整块不占高度", /\.session-group\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
+check("chevron 随 aria-expanded 旋转", /\.group-title \.group-toggle\[aria-expanded="true"\]::before\s*\{[^}]*transform:\s*rotate\(90deg\)/.test(css));
+check("折叠态显示「N 个会话」", app.includes("groupCollapsedText(group.rows.length)") && /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
+check("状态按 cwd 存 localStorage", /collapsedGroups: "pihub\.collapsedGroups"/.test(app) && app.includes("store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups))"));
+check("刷新后回放折叠态", app.includes("state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups))"));
+check("折叠用 model.js 的纯函数（可单测）", app.includes("toggleCollapsedGroup(state.collapsedGroups, group.cwd)"));
+
+// ---------- 15) 非 live 会话不停在「模型…」（R8-F4） ----------
+check("模型回填走 pickSessionModel（快照 → 历史）", app.includes("pickSessionModel(session?.model, state.items)") && app.includes("pickSessionModel(state.session?.model, state.items)"));
+check(
+  "没有模型时占位显示「默认」",
+  app.includes('setModelPlaceholder($("model-select"), "默认")') && app.includes(`select.querySelector('option[value=""]')`),
+);
+check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);\n  \/\/ 这里不再 renderMessages/.test(app));
+check("首帧未开会话仍保留「模型…」占位", html.includes("<option value=\"\">模型…</option>"));
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

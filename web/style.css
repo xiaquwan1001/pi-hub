@@ -273,11 +273,15 @@ select:focus {
   background: var(--warn);
 }
 
+/* 落点由 app.js 的 openMenuAt(anchor) 现算（fixed + 视口 clamp + 越界上翻）：
+   以前写死 `absolute; top:48px; right:8px`，菜单挂在折叠态被 hidden 的 #btn-menu 上，
+   点图标栏 ⋯ 就跑到窗口右上角（R8-F1）。 */
 .menu {
-  position: absolute;
-  top: calc(48px + var(--safe-top));
-  right: 8px;
-  z-index: 30;
+  position: fixed;
+  left: 0;
+  top: 0;
+  /* 必须高于抽屉（z-index:40）与 scrim（35）：rail ⋯ 的菜单要盖在侧栏上；toast(50) 仍在上 */
+  z-index: 45;
   background: var(--bg-raise);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1022,12 +1026,60 @@ select:focus {
   letter-spacing: 0.04em;
 }
 
-.group-title .cwd {
+/* 分组头本体是 button（可折叠，R8-F3）：chevron 旋转 + aria-expanded + 折叠态显示会话数 */
+.group-title .group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.group-title .group-toggle::before {
+  content: "▸";
+  display: inline-block;
+  flex: none;
+  font-size: 9px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.group-title .group-toggle[aria-expanded="true"]::before {
+  transform: rotate(90deg);
+}
+
+.group-title .group-toggle .cwd {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 折叠态才显示「N 个会话」：展开时列表本身就是答案 */
+.group-title .group-toggle .count {
+  display: none;
+  flex: none;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.group-title .group-toggle[aria-expanded="false"] .count {
+  display: inline;
+}
+
+/* 折叠＝整块不占高度（不是 visibility/高度动画），列表无缝缩短 */
+.session-group[hidden] {
+  display: none;
 }
 
 /* 每个仓库分组右侧的 ＋：在当前 cwd 直接开新会话，不用再往下找表单 */
@@ -1120,9 +1172,21 @@ select:focus {
   background: var(--bg-raise);
 }
 
-.new-session-toggle .plus {
-  font-size: 14px;
+/* 展开/收起线索（R8-F2）：▸ 收起 ↔ ▾ 展开，与 aria-expanded 一一对应 */
+.new-session-toggle .caret {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  font-size: 11px;
   line-height: 1;
+}
+
+.new-session-toggle .caret::before {
+  content: "▸";
+}
+
+.new-session-toggle[aria-expanded="true"] .caret::before {
+  content: "▾";
 }
 
 .new-session {
