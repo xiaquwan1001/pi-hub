@@ -132,7 +132,7 @@ await test("安装位置的 exports 表只有 './core'（没有 '.'）仍能解�
   const root = path.join(TMP, "core-only-layout");
   const srcDir = path.join(root, "src");
   fs.mkdirSync(srcDir, { recursive: true });
-  for (const file of ["session-lock.mjs", "session-lock-fallback.mjs", "config.mjs", "listen.mjs"]) {
+  for (const file of ["session-lock.mjs", "session-lock-fallback.mjs", "lock-protocol.mjs", "config.mjs", "listen.mjs"]) {
     fs.copyFileSync(path.join(SRC, file), path.join(srcDir, file));
   }
   const pkgDir = path.join(root, "node_modules", "pi-session-lock");

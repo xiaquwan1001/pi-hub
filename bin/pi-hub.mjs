@@ -602,6 +602,7 @@ if (command === "doctor") {
   if (lockSource === "fallback") {
     console.log(`WARN 已降级到仓内最小实现（mkdir 原子抢锁 + owner.json 判死，互斥口径不变）：${lockReasonText ?? "原因未知"}`);
     console.log("     可选安装：npm i -g pi-session-lock（装上后这里会变成 session lock: plugin）");
+    console.log("     或显式指定已有的一份：PI_HUB_SESSION_LOCK_CORE=/path/to/pi-session-lock/core.mjs（doctor 不再猜本机仓目录）");
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);

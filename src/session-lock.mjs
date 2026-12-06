@@ -24,15 +24,13 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOME } from "./config.mjs";
+import { REQUIRED_CORE_EXPORTS, SUPPORTED_CORE_API, lockCoreCandidates } from "./lock-protocol.mjs";
 import * as fallbackLock from "./session-lock-fallback.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/** hub 能消费的 core API 版本；插件 README「冻结面」要求消费方不匹配就降级。 */
-const SUPPORTED_CORE_API = 1;
-
-/** 插件必须给出的函数（= 本模块导出的全部读写面）；缺一个就当没装（降级要显式，不能半残着跑）。 */
-const REQUIRED = ["identity", "lockDirFor", "peek", "claim", "release", "classify", "readOwner"];
+/** 插件必须给出的函数与可消费版本：常量表在 `lock-protocol.mjs`（与 fallback 同源）。 */
+const REQUIRED = REQUIRED_CORE_EXPORTS;
 
 function resolveInstalled() {
   const require = createRequire(import.meta.url);
@@ -47,15 +45,9 @@ function resolveInstalled() {
   return null;
 }
 
+/** 自动发现候选（`lock-protocol.mjs` 里带每条的理由；**不扫作者本机的仓目录布局**）。 */
 function candidates() {
-  return [
-    process.env.PI_HUB_SESSION_LOCK_CORE,
-    resolveInstalled(),
-    path.join(HERE, "..", "node_modules", "pi-session-lock", "core.mjs"),
-    path.join(HERE, "..", "..", "pi-session-lock", "core.mjs"),
-    path.join(HOME, "pi-plugins", "pi-session-lock", "core.mjs"),
-    path.join(HOME, ".pi", "agent", "npm", "node_modules", "pi-session-lock", "core.mjs"),
-  ].filter(Boolean);
+  return lockCoreCandidates({ here: HERE, home: HOME, resolved: resolveInstalled() }).map((c) => c.file);
 }
 
 function exists(p) {

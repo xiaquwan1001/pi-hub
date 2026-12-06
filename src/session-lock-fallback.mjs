@@ -12,20 +12,30 @@
  *   3. 只有能证明 owner 已死（pid 没了 / pid 被复用 / 关机重启）才回收，其余一律 fail-open
  * 降级不放宽互斥：抢到手的锁靠 mkdir 原子性保证，不依赖任何进程内状态。
  * 删掉的是插件的额外策略（yield 请求、paseo 轮次、follow 转发），那些不影响互斥。
+ *
+ * 落盘协议（目录命名 / owner.json 字段 / 判定取值）**不在本文件里定义**：
+ * 常量与路径计算统一来自 `lock-protocol.mjs`，与插件的差异由
+ * `test/lock-conformance.mjs` 用同一批夹具逐条比对（漂了就红）。
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import {
+  IDENTITY_KEY,
+  canonicalSessionPath,
+  lockDirFor as protocolLockDirFor,
+  ownerPath,
+  resolveAgentDir,
+} from "./lock-protocol.mjs";
 
 const HOST = os.hostname();
 
 /** 与插件同一个 globalThis 键：真插件与 fallback 同进程加载时不会互相判成「别人」。 */
-const IDENTITY = Symbol.for("pi.session-lock.identity");
+const IDENTITY = IDENTITY_KEY;
 
-export function resolveAgentDir(explicit) {
-  return explicit || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-}
+/** 锁根目录的解析口径与协议同源（生产代码在本文件内不再自带一份）。 */
+export { resolveAgentDir };
 
 /** 逃生阀：`PI_SESSION_LOCK=off`（插件口径）/ `PI_HUB_NO_SESSION_LOCK=1` 都关锁。 */
 export function enabled() {
@@ -98,22 +108,12 @@ export function identity() {
   return g[IDENTITY];
 }
 
-/** 与插件逐字一致的锁目录：sha256(realpath(session))，文件还没落盘时退化为 path.resolve。 */
-export function lockDirFor(sessionFile, opts = {}) {
-  const canonical = (() => {
-    try {
-      return fs.realpathSync(sessionFile);
-    } catch {
-      return path.resolve(sessionFile);
-    }
-  })();
-  const hash = crypto.createHash("sha256").update(canonical).digest("hex");
-  return path.join(resolveAgentDir(opts.agentDir), "session-locks", `${hash}.lock`);
-}
+/** 与插件逐字一致的锁目录（协议实现只有 `lock-protocol.mjs` 一份）。 */
+export const lockDirFor = protocolLockDirFor;
 
 export function readOwner(dir) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, "owner.json"), "utf8"));
+    return JSON.parse(fs.readFileSync(ownerPath(dir), "utf8"));
   } catch {
     return null;
   }
@@ -161,14 +161,18 @@ export function claim(sessionFile, opts = {}) {
         pid: writer,
         startTicks: readStartTicks(writer),
         source: opts.source ?? "pi-hub-fallback",
-        sessionFile,
+        // 与插件同口径：`idleYield` 是给桌面扩展看的「空闲就会让锁」标记（漏了它，桌面只能看到
+        // 「被占着」而不知道对面会松手，冲突提示就退化成硬拦）。
+        ...(opts.idleYield ? { idleYield: true } : {}),
+        // 与插件同口径：记规范绝对路径（相对路径在这里就消掉，读方不必知道调用者的 cwd）。
+        sessionFile: canonicalSessionPath(sessionFile),
         acquiredAt: new Date().toISOString(),
       };
       // hub 代管时 pid 是 pi 子进程：hub 被 SIGKILL 后子进程也走了，锁随之判死；
       // ownerPid 只为排查「谁认领的」。
       if (me.pid !== writer) owner.ownerPid = me.pid;
       try {
-        fs.writeFileSync(path.join(dir, "owner.json"), `${JSON.stringify(owner, null, 2)}\n`, { mode: 0o600 });
+        fs.writeFileSync(ownerPath(dir), `${JSON.stringify(owner, null, 2)}\n`, { mode: 0o600 });
       } catch (error) {
         // 目录建了但 owner.json 写不进去：清掉，别留一把谁也认不出的锁。
         try {

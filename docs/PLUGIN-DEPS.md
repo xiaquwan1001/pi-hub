@@ -3,20 +3,34 @@
 > 批次：第十批 lane P1（2026-12-06）。范围：`pi-hub/` 服务端。
 > 插件仓 `~/pi-plugins/**` 只读；本文件的 `core.mjs:行` 以**本机 0.7.1（`15fc6c7`）**为准，
 > 插件升级后行号会漂，符号名与 `CORE_API_VERSION` 才是契约。
-> 机器可执行的断言：`test/session-lock-compat.mjs`（版本闸门）、`test/lock-plugins.mjs`（参与面健壮性）。
+> 机器可执行的断言：`test/session-lock-compat.mjs`（版本闸门）、`test/lock-conformance.mjs`（落盘协议一致性，
+> 插件与内置实现跑同一批夹具逐条比对）、`test/lock-plugins.mjs`（参与面健壮性）。
 
 ## 0. 一句话结论
 
 hub 只在**一个插件**上有代码级依赖：`pi-session-lock` 的 `core.mjs`（进程外 import，不是扩展）。
 而且只消费它的「抢锁 / 判活 / 释放」；插件 0.6.0 冻结的 `CORE_API_VERSION` 现在由
 `src/session-lock.mjs` 强制校验，不匹配就降级到 `src/session-lock-fallback.mjs` 并打一行原因。
+
+**耦合面已经收成两条**（2026-12-06 lane lock-decouple）：①`core.mjs` 的消费面（7 个符号 + API 版本），
+②**落盘协议** —— 锁目录命名、`owner.json` 字段、`dead` 才能回收。第 ② 条以前是"两份实现靠人眼对齐"，
+现在常量只有一份（`src/lock-protocol.mjs`），差异由 `test/lock-conformance.mjs` 用同一批夹具
+（none/live/dead/重启/跨主机/pid 复用/缺 owner/坏 JSON/缺 pid）跑两边逐条比对，漂了就红。
 其余 7 个 host 包与 `extensions/` 3 项对 hub **没有代码依赖**：它们只跑在 hub spawn 的 pi
 子进程里（`all` 模式由 pi 自己发现），hub 对它们的参与面是「只读清单 + 透传 `-e`」。
 
 ## 1. 依赖契约：`pi-session-lock` 的符号
 
-`src/session-lock.mjs` 是唯一转发层；`REQUIRED`（`src/session-lock.mjs:35`）要求 7 个函数，
-`SUPPORTED_CORE_API = 1`（`src/session-lock.mjs:32`）是 hub 能消费的冻结版本。
+`src/session-lock.mjs` 是唯一转发层；`REQUIRED_CORE_EXPORTS` 要求 7 个函数、
+`SUPPORTED_CORE_API = 1` 是 hub 能消费的冻结版本 —— 两个常量现在都只在 `src/lock-protocol.mjs`
+定义（fallback 与加载器的同一个真源），`session-lock.mjs` 从那里 import。
+
+**自动发现只认三种安装布局**（`lockProto.lockCoreCandidates`，每条都带理由，`test/lock-conformance.mjs`
+钉死这个集合）：①本包 `node_modules` 的嵌套安装 ②`<prefix>/lib/node_modules` 并列全局安装
+③pi 自己的包目录 `~/.pi/agent/npm/node_modules`。**不再扫作者本机的仓目录布局**（原先的
+`~/pi-plugins/pi-session-lock` 与同级 checkout 两条已删）——发布包不该在用户 home 里找别人的源码仓。
+插件只在源码仓里（没装进上述任一位置）时，用 `PI_HUB_SESSION_LOCK_CORE=/path/to/core.mjs` 显式指；
+`pi-hub doctor` 在降级分支会打出这行提示。
 
 | 插件符号（0.7.1） | hub 侧使用点 | hub 缺失时的行为 | 备注 |
 |---|---|---|---|
@@ -138,6 +152,9 @@ hub 对这批包的**唯一写死假设**：pi 发现扩展的目录布局（`~/
 
 ```bash
 node test/session-lock-compat.mjs                 # 6 个假 core 场景（含版本闸门阴性对照）
+node test/lock-conformance.mjs                    # 插件 vs 内置：锁目录/判定表/claim/release/owner.json 逐条比对
+PI_SESSION_LOCK_CONFORMANCE_CORE=~/pi-plugins/pi-session-lock/core.mjs node test/lock-conformance.mjs  # 指定要比对的插件本体
+HOME=$(mktemp -d) node test/lock-conformance.mjs  # 未装插件分支：只校验内置实现 + 常量表（诚实 SKIP 提示）
 node test/lock-plugins.mjs                        # 断链/空目录/权限拒绝下 /v1/plugins、/v1/extensions
 HOME=$(mktemp -d) PI_HUB_SESSION_LOCK_CORE=/nonexistent node bin/pi-hub.mjs doctor   # 降级分支：plugin=null coreApi=null + 一行原因
 bash .pi/plans/hub-gaps/gate.sh --lane plugindeps
