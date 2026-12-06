@@ -240,5 +240,16 @@ check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function 
 check("两张锚定菜单共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
+// ---------- 19) web-login 并入 web（2026-12-06） ----------
+{
+  const cli = read("bin/pi-hub.mjs");
+  const help = read("src/help-text.mjs");
+  check("网页登录页提示改成 pi-hub web", html.includes("<code>pi-hub web</code>") && !html.includes("pi-hub web-login"));
+  check("app.js 注释不再提 web-login", !app.includes("pi-hub web-login"));
+  check("CLI 保留 web-login 别名（等价 web --no-open）", /\["web-login",\s*"web"\]/.test(cli) && cli.includes("legacyWebLogin"));
+  check("web-login 不再单列实现（无独立命令分支）", !/command === "web-login"/.test(cli));
+  check("隐藏命令面不再列 web-login", !help.includes("devices·web-login"));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

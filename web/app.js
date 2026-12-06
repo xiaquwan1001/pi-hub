@@ -2023,7 +2023,7 @@ async function boot() {
     return;
   }
   markAuthed(false);
-  // `pi-hub web-login` 打印的链接带 #code=XXXX-XXXX：直接兑换成 cookie，不要求手输。
+  // `pi-hub web` 打印的链接带 #code=XXXX-XXXX：直接兑换成 cookie，不要求手输。
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   const code = hash.get("code");
   if (code) {

@@ -16,7 +16,7 @@ const PUBLIC_COMMANDS = ["status", "start", "restart", "stop", "web", "auth"];
  * 隐藏命令：功能保留（systemd ExecStart 用 serve、测试/脚本用 doctor/token/…），
  * 但**不进 -h**。老用户按 `pi-hub --help <command>` 仍查得到单条说明。
  */
-const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-login", "web-sessions", "totp"];
+const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp"];
 const COMMANDS = [...PUBLIC_COMMANDS, ...HIDDEN_COMMANDS];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
@@ -29,9 +29,14 @@ const COMMAND_ALIASES = new Map([
   ["service", "serve"],
   ["sessions-index", "sessions"],
   ["version", "-v"],
+  // 2026-12-06：`web-login` 已并入 `web`（它本来就是 web 的「只发码、不开浏览器」形态）。
+  // 保留成别名，老脚本/文档不用改；等价行为 = `pi-hub web --no-open`。
+  ["web-login", "web"],
 ]);
 /** 不加参数 = status（用户实测：`pi-hub` 什么都没带就起服务，端口被占时只看到一段报错）。 */
 const rawCommand = argv.find((a) => !a.startsWith("-")) ?? "status";
+/** 老命令名（web-login）走 web 的代码路径，但强制 --no-open：保持「只打印码」的旧行为。 */
+const legacyWebLogin = rawCommand === "web-login";
 const command = COMMAND_ALIASES.get(rawCommand) ?? rawCommand;
 const flag = (name, fallback) => {
   const i = argv.indexOf(name);
@@ -614,26 +619,6 @@ if (command === "doctor") {
   process.exit(0);
 }
 
-if (command === "web-login") {
-  const ttlMs = readTtlFlag();
-  let result;
-  try {
-    result = await hubApi("POST", "/v1/web/otp", ttlMs === null ? {} : { sessionTtlMs: ttlMs });
-  } catch (err) {
-    console.error(`无法连接 hub（127.0.0.1:${Number(flag("--port", PORT))}）：${err.message}；serve 是否在跑？`);
-    process.exit(1);
-  }
-  if (!result.ok) reportHubError(result.status, result.data, "生成一次性登录码失败");
-  const code = result.data?.code ?? "";
-  const expiresAt = Date.parse(result.data?.expiresAt ?? "");
-  const seconds = Number.isFinite(expiresAt) ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000)) : 0;
-  console.log(`一次性登录码：${code}（${seconds}s 内有效，单次使用）`);
-  console.log(`  浏览器打开：http://${flag("--host", HOST)}:${Number(flag("--port", PORT))}/#code=${code}`);
-  if (ttlMs !== null) console.log(`  兑换出的浏览器会话有效期：${describeDuration(ttlMs)}（--ttl，不是码的有效期）`);
-  console.log("  码只显示这一次；兑换接口 POST /v1/web/otp/redeem {code}");
-  process.exit(0);
-}
-
 /**
  * 探活 `GET /v1/health`。返回 `{up, ok, version, status}`：
  * - `up=false`：连不上（没有进程在听这个端口）；
@@ -697,7 +682,11 @@ if (command === "web") {
     process.exit(2);
   }
   const host = flag("--host", HOST);
-  const noOpen = has("--no-open") || has("--print");
+  // 老命令 `web-login` 的语义就是「只发码、不开浏览器」：别名进来时按 --no-open 处理。
+  if (legacyWebLogin) {
+    console.log("提示：`pi-hub web-login` 已并入 `pi-hub web`（本次按 --no-open 执行，行为等价；以后直接用 pi-hub web）");
+  }
+  const noOpen = legacyWebLogin || has("--no-open") || has("--print");
   // 一次性码只能由主令牌换（`POST /v1/web/otp` 要求 loopback + primary）；
   // 令牌文件不存在时先生成一份——它本来就该在首次 serve 时生成，这里提前做不改变权限模型。
   const token = readToken() ?? ensureToken();

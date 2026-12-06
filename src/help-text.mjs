@@ -51,7 +51,7 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
 
 隐藏命令（仍可用，只是不占帮助版面；pi-hub --help <command> 看单条说明）
   serve（前台起，systemd 单元用它）·token·doctor·sessions·listen·tutorial
-  pair·pair-code·devices·web-login·web-sessions·totp
+  pair·pair-code·devices·web-sessions·totp
 
 更多：pi-hub --help <command>；整页场景矩阵见 pi-hub tutorial`;
 
@@ -116,7 +116,8 @@ hub 没在跑会先 start（配对码只活在 hub 进程内存里，CLI 必须�
   --tutorial            不启动 hub，等价 pi-hub tutorial
 
 hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
-一次性码固定 2 分钟、单次使用；码只显示这一次。`,
+一次性码固定 2 分钟、单次使用；码只显示这一次。
+老命令 web-login 仍然可用，是它的等价别名（= --no-open，只打印码、不开浏览器）。`,
   "tutorial": `pi-hub tutorial — 打开网页教程：监听地址/端口怎么配、不同网络怎么配对
 
 用法: pi-hub tutorial [--print] [--no-open] [--host H] [--port N]
@@ -163,14 +164,6 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
 
   --revoke <id|name>  吊销（id 支持唯一前缀）；手机下一次请求即 401 device_revoked，需重新配对
   --port N            hub 不在跑或换了端口时指定端口；hub 没跑时直接改 devices.json（同样生效）`,
-  "web-login": `pi-hub web-login — 生成一次性网页登录码（在主机 TTY 里用；不打印主令牌）
-
-用法: pi-hub web-login [--ttl 30m] [--host H] [--port N]
-
-  --ttl 30m            兑换出的浏览器会话有效期（60s..90d；缺省跟 PI_HUB_WEB_TTL_MS，默认 30 天）
-  --host H / --port N  打印链接里用的地址（默认取 listen.json / env / 127.0.0.1:6768）
-
-码是 8 位（XXXX-XXXX，Crockford base32），固定 2 分钟、单次使用；只能在主机本机生成。`,
   "web-sessions": `pi-hub web-sessions — 浏览器会话列表 / 吊销
 
 用法: pi-hub web-sessions [--port N]

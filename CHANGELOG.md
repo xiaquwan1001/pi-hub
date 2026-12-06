@@ -5,6 +5,12 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## 未发布
+
+- `web-login` 并入 `web`：两者本来就是同一条流程（起/复用回环 hub → 一次性登录码），
+  `pi-hub web-login` 现在是 `pi-hub web --no-open` 的别名（老脚本不用改，运行时打一行提示）；
+  网页登录页的提示文案同步改成 `pi-hub web`，`-h` 的隐藏命令面里不再列 `web-login`
+
 ## v0.8.0 — 2026-12-06
 
 CLI 命令面收敛 + 进程控制变成「实测确认」，`-v/-h` 不再碰端口。

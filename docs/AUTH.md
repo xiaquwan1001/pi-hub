@@ -12,7 +12,7 @@ Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 
 |---|---|---|
 | 个人手机上的 App | **M2** 6 位码配对 + 设备 token（默认只带 Bearer） | 电脑 banner 的配对码（或 `pi-hub pair-code`）→ 手机 `POST /v1/pair/claim` |
 | 旧版 App（至少保留一个版本） | **M2-legacy** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub pair --approve <code>`（无终端的 agent 通道加 `--force`） |
-| 浏览器（本机或同网段手机） | **M3** 网页会话 cookie（+ CSRF），配合 **M4** 一次性登录码免抄令牌 | `pi-hub web-login` 打印 `http://<host>:<port>/#code=XXXX-XXXX`，浏览器输入 8 位码兑换 |
+| 浏览器（本机或同网段手机） | **M3** 网页会话 cookie（+ CSRF），配合 **M4** 一次性登录码免抄令牌 | `pi-hub web` 打印 `http://<host>:<port>/#code=XXXX-XXXX`（老命令 `web-login` 是它的别名），浏览器输入 8 位码兑换 |
 | 已配 Tailscale Serve / Cloudflare Access 隧道 | **M6** 反向代理可信身份头 | hub 环境里设 `PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET=<shared secret>` |
 | curl / CI / 桌面脚本 / 机器对机器 | **M1** 主令牌 Bearer（`~/.config/pi-hub/token`） | `pi-hub token` |
 | 想给 cookie/码类登录加第二因子 | **M5** TOTP（RFC 6238） | `pi-hub totp setup` 打印 secret → 写进 hub 启动环境 `PI_HUB_TOTP_SECRET=<base32>` |
@@ -70,7 +70,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim \
 
 ```bash
 pi-hub web                                    # 本机最快路径：确保回环 hub 在跑 + 一次性码 + 打开浏览器
-pi-hub web-login                              # 只发码（hub 已在跑时用这个），也可直接 POST /v1/web/login {token}
+pi-hub web --no-open                          # 只发码（等价老命令 web-login），也可直接 POST /v1/web/login {token}
 pi-hub web-sessions                           # id / createdAt / lastSeenAt / expiresAt / ip
 pi-hub web-sessions --revoke <id>             # 吊销一条（浏览器会立即掉线）
 pi-hub web-sessions --revoke all              # 吊销全部
@@ -84,7 +84,7 @@ pi-hub web-sessions --revoke all              # 吊销全部
 
 ### 一次性登录码（M4）
 
-`pi-hub web-login [--ttl 30m]` 只在 **loopback + 主令牌** 下限时生成（同 `/v1/pair/pending` 口径）：
+`pi-hub web [--no-open] [--ttl 30m]` 只在 **loopback + 主令牌** 下限时生成（同 `/v1/pair/pending` 口径；老命令 `web-login` 是 `web --no-open` 的别名）：
 
 - 8 位 Crockford base32（`XXXX-XXXX`，40 bit），**固定 2 min TTL、单次消费**、每码最多 5 次失败；
 - 每 IP 10 次/分；生成时**不绑定 User-Agent**（码是人工从 TTY 抄到浏览器的，UA 必然不同）；
@@ -92,8 +92,8 @@ pi-hub web-sessions --revoke all              # 吊销全部
   **不是一次性码的有效期**——码永远是 2 min。对应接口参数是 `POST /v1/web/otp/redeem` 的 `sessionTtlMs`。
 
 ```bash
-pi-hub web-login                              # 码默认 2 min，兑换出的会话默认 30 天
-pi-hub web-login --ttl 30m                    # 临时设备：会话 30 分钟后自动失效
+pi-hub web --no-open                          # 码默认 2 min，兑换出的会话默认 30 天
+pi-hub web --no-open --ttl 30m                # 临时设备：会话 30 分钟后自动失效
 pi-hub web --no-open                          # 同一次性码流程，但只打印链接（远程/无桌面环境）
 curl -s -X POST http://127.0.0.1:6768/v1/web/otp/redeem \
   -H 'content-type: application/json' -d '{"code":"XXXX-XXXX","sessionTtlMs":1800000}'

@@ -20,7 +20,7 @@ pi-hub auth                         # 给手机 App 的 6 位配对码（+ 手�
 ```
 
 命令面就这 6 条（`status/start/restart/stop/web/auth`）+ `-v/-h`；**不加参数 = `status`**（不会再一上来就抢端口起服务）。
-其余命令（`serve/token/doctor/listen/pair-code/devices/sessions/tutorial/web-login/web-sessions/totp/pair`）
+其余命令（`serve/token/doctor/listen/pair-code/devices/sessions/tutorial/web-sessions/totp/pair`）
 仍然可用但已收进隐藏命令面：`pi-hub --help <command>` 看单条说明。
 
 `start/restart/stop` 都**以实测为准**：`start` 等到 `/v1/health` 应答才返回，`restart` 逐步打印
@@ -168,21 +168,21 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
 | **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `pi-hub auth`（隐藏命令 `pair-code` 同效） | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
 | **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
 | **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
-| **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web-login` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
+| **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web`（老命令 `web-login` 是它的别名） | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
 
 加分项：**M5** TOTP 二因子（`PI_HUB_TOTP_SECRET` + `pi-hub totp setup`）、**M6** 反向代理可信身份
 （Tailscale Serve / Cloudflare Access，`PI_HUB_TRUST_PROXY=1` + shared secret）。
 完整选型指南、失败码表、吊销/轮换与威胁边界见 [docs/AUTH.md](docs/AUTH.md)。
 
 ```bash
-pi-hub web-login                 # 打印 http://<host>:<port>/#code=XXXX-XXXX（码 2 min 有效，不打印令牌）
+pi-hub web --no-open             # 打印 http://<host>:<port>/#code=XXXX-XXXX（码 2 min 有效，不打印令牌）
 pi-hub web-sessions              # id / createdAt / lastSeenAt / expiresAt / ip
 pi-hub web-sessions --revoke <id|all>
 pi-hub totp setup                # 打印 base32 secret + otpauth URI（不写文件）
 pi-hub totp verify 123456
 ```
 
-> `pi-hub web-login --ttl 30m` 的 `--ttl` 是**兑换出的浏览器会话有效期**（60s..90d，缺省跟
+> `pi-hub web --no-open --ttl 30m` 的 `--ttl` 是**兑换出的浏览器会话有效期**（60s..90d，缺省跟
 > `PI_HUB_WEB_TTL_MS`），**不是一次性码的有效期**（码固定 2 min）。
 
 ## 网页界面
