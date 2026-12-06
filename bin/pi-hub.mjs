@@ -235,6 +235,12 @@ function printStatus({ port, host, snap }) {
   const svc = snap.svc;
   const health = snap.health;
   const running = health.up;
+  // 服务真的绑在哪个地址上以 /v1/health.listen 为准：systemd 的 PI_HUB_HOST 会覆盖
+  // listen.json，以前 status 打的是「配置里写的」，可能根本没人在监听（新手照着填就错）。
+  if (running && health.listen && typeof health.listen.host === "string") {
+    host = health.listen.host;
+    port = Number(health.listen.port) || port;
+  }
   const svcText = svc.usable
     ? `systemd ${svc.unit}.service ${svc.active}/${svc.sub}${svc.mainPid ? `，pid ${svc.mainPid}` : ""}`
     : `${svc.reason ?? "无 systemd 单元"}${snap.pidfile?.pid ? `；pidfile pid ${snap.pidfile.pid}${snap.pidAlive ? "（进程在）" : "（进程已退，残留）"}` : ""}`;

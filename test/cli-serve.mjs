@@ -212,6 +212,31 @@ try {
     check("stop 幂等（本来没跑也算成功）", stopAgain.code === 0 && /本来就没在跑/.test(stopAgain.out));
   }
 
+  // ---------- 4d. status 的「地址」以 /v1/health.listen 为准（不是配置里写的那个） ----------
+  // 真坑：systemd unit 的 Environment=PI_HUB_HOST=127.0.0.1 会覆盖 listen.json 的 0.0.0.0，
+  // 旧 status 照配置打「0.0.0.0」，用户照着这个地址填手机，永远连不上（本机服务实测踩到）。
+  {
+    const fake = await occupy((req, res) => {
+      if (String(req.url).startsWith("/v1/health")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, version: "9.9.9", liveSessions: 0, listen: { host: "127.0.0.2", port: 4242 } }));
+        return;
+      }
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "unauthorized" } }));
+    });
+    try {
+      const res = await runCli(["status", "--port", String(fake.port), "--host", "0.0.0.0"], { env: { PI_HUB_NO_SYSTEMD: "1" } });
+      check(
+        "status 地址取 /v1/health.listen（配置写 0.0.0.0 也不算数）",
+        res.code === 0 && /地址\s+http:\/\/127\.0\.0\.2:4242/.test(res.out) && !/0\.0\.0\.0:4242/.test(res.out),
+        res.out.split("\n").find((l) => l.includes("地址")) ?? res.out.trim().split("\n")[0],
+      );
+    } finally {
+      await fake.close();
+    }
+  }
+
   // ---------- 5. 端口被占用：人话，不是 Node 栈 ----------
   {
     const holder = await occupy();

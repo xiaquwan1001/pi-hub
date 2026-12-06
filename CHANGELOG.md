@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.10.1 — 2026-12-06
+
+**`/v1/health` 报真实监听地址 + `pi-hub status` 用它纠偏**
+- `/v1/health` 新增 `listen: {host, port}`（取 `server.address()`，即真的在监听的那个地址）。
+- 真机踩到：systemd unit 里 `Environment=PI_HUB_HOST=127.0.0.1` 覆盖了 `listen.json` 的 `0.0.0.0`，
+  `pi-hub status` 照配置打 `http://0.0.0.0:6768（手机填 192.168…）`——**根本没人监听这个地址**，
+  新手照着填必然连不上。现在 `status` 优先读 `health.listen`，实测同一条命令变成
+  `http://127.0.0.1:6768（只在回环：手机要连见 pi-hub tutorial）`。
+- `test/cli-serve.mjs` 加确定性用例：假 health 回 `listen:{host:"127.0.0.2",port:4242}`，
+  `status --host 0.0.0.0` 必须打前者、不许打后者（阴性对照：改回旧逻辑必红）；`test/smoke.mjs` 断言
+  `health.listen` 与真实绑定一致。
+
 ## v0.10.0 — 2026-12-06
 
 **新手友好的首次部署（lane onboarding-r13）**

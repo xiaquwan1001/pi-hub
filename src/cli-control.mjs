@@ -138,6 +138,8 @@ export async function probeHealth({ port, host = "127.0.0.1", token = null, time
         sessionLock: body.sessionLock ?? null,
         sessionLockInfo: body.sessionLockInfo ?? null,
         piVersion: body.piVersion ?? null,
+        // 真实绑定地址（`pi-hub status` 用它纠正 listen.json 与实际监听不一致的情形）
+        listen: body.listen && typeof body.listen === "object" ? body.listen : null,
       };
     }
     if (res.status === 401) return { up: true, ok: false, unauthorized: true, status: 401, ms: Date.now() - started };

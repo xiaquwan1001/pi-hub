@@ -1210,6 +1210,15 @@ export function createHubServer({ fetchJson } = {}) {
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
+          // 真实绑定值（`server.address()`）：CLI `status` 以前显示 listen.json 里的值，
+          // 被 systemd 的 PI_HUB_HOST 覆盖时就报了一个没人监听的地址（新手会照着填）。
+          listen: (() => {
+            const bound = server.address() ?? {};
+            return {
+              host: typeof bound.address === "string" ? bound.address : HOST,
+              port: typeof bound.port === "number" ? bound.port : PORT,
+            };
+          })(),
         });
       }
 

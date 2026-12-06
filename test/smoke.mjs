@@ -118,6 +118,11 @@ try {
     `modes=${(reach.candidates ?? []).map((c) => c.mode).join(",")}`,
   );
   check(
+    "health.listen 报真实绑定值（status 靠它纠正配置漂移）",
+    health.listen?.host === "127.0.0.1" && health.listen?.port === address.port,
+    JSON.stringify(health.listen),
+  );
+  check(
     "reach 用真实端口且本机地址可用",
     reach.port === address.port && reach.candidates.some((c) => c.mode === "loopback" && c.url === `http://127.0.0.1:${address.port}`),
     `port=${reach.port} want=${address.port}`,
