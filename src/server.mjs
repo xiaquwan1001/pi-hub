@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { findSession, listSessions, readHistory, sliceHistoryPage } from "./sessions-index.mjs";
+import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -724,9 +724,20 @@ function readStreamingBehavior(body) {
 }
 
 /**
+ * live 会话的标题来源：`firstUserText`（prompt/follow-up 记录或 resume 时从文件补）截到 160。
+ * 拿不到就 null —— 客户端回退到「新会话」。
+ */
+function livePreview(session) {
+  const text = typeof session?.firstUserText === "string" ? session.firstUserText.trim() : "";
+  return text ? text.slice(0, PREVIEW_MAX) : null;
+}
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
+ * 结果全局按 `updatedAt` 降序（同 timestamp 用 id 兜底，见 `sortSessionRows`）：
+ * 主机侧新建/刚活动的会话必须能把位置顶到前面，不能靠「live 行前插」这种偶然顺序。
  */
 function mergedSessions(registry, { limit, before } = {}) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
@@ -739,7 +750,8 @@ function mergedSessions(registry, { limit, before } = {}) {
     return {
       id: entry.id,
       name: session?.name ?? entry.name,
-      preview: entry.preview,
+      // 文件里已解析出首条用户消息就用它；还没写盘（刚建会话/首轮未 flush）用 live 记录的兜底。
+      preview: entry.preview ?? livePreview(session),
       cwd: entry.cwd,
       model: modelAlias(session?.model ?? entry.model),
       updatedAt: entry.updatedAt,
@@ -751,8 +763,11 @@ function mergedSessions(registry, { limit, before } = {}) {
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
-    rows.unshift({ id, name: session.name, preview: null, cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
+    // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status });
   }
+  // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
+  sortSessionRows(rows);
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
   const kept = cutoff === null ? rows : rows.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 去重：同一个会话文件可能在多个项目目录里各有一份（扫出来 id 相同）；
@@ -1381,6 +1396,8 @@ export function createHubServer({ fetchJson } = {}) {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "prompt_rejected");
           });
+          // 列表标题：未命名会话显示首条用户消息（只在还没有首条时写入）。
+          session.noteUserText(text);
           return json(res, 200, { disposition: data?.disposition ?? null });
         }
 
@@ -1398,6 +1415,8 @@ export function createHubServer({ fetchJson } = {}) {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "follow_up_rejected");
           });
+          // 只有 follow-up 的首条消息也算「会话第一句话」（用户可能直接排队等 agent 说完）。
+          session.noteUserText(text);
           return json(res, 200, { disposition: data?.disposition ?? null });
         }
 

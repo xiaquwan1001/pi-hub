@@ -3,6 +3,7 @@ import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { claim, peek, release } from "./session-lock.mjs";
+import { PREVIEW_MAX, readFilePreview } from "./sessions-index.mjs";
 
 const RING_MAX = 2000;
 /** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
@@ -57,6 +58,11 @@ export class LiveSession {
     this.cwd = opts.cwd;
     this.name = opts.name ?? null;
     this.model = opts.model ?? null;
+    /**
+     * 会话首条用户消息（截断 `PREVIEW_MAX`）。会话列表里「未命名会话」的标题来源：
+     * 没落盘 / 刚落盘还没写用户消息的 live 行拿不到文件里的 `preview`，只能靠这里。
+     */
+    this.firstUserText = null;
     this.sessionFile = opts.sessionFile ?? null;
     this.lockDir = null;
     /** 锁对应的会话文件（回合结束让锁后还留着，下次写前按它重抢）。 */
@@ -200,6 +206,8 @@ export class LiveSession {
       throw failure;
     }
     this.sessionFile = state.sessionFile ?? this.sessionFile;
+    // 续会话：pi 不会重放首条用户消息，从会话文件头部补一份（列表标题用，只读不写）。
+    this.adoptFirstUserText();
     try {
       if (this.sessionFile && !this.lockDir) this.#claimLock(this.sessionFile);
     } catch (err) {
@@ -397,6 +405,32 @@ export class LiveSession {
     this.#write({ type, ...payload });
   }
 
+  /**
+   * 记录首条用户消息文本（prompt / follow-up 的入参文本）。
+   * 只认第一条：会话列表的标题是「这个会话第一句话在说什么」，后续消息不覆盖。
+   * @param {string} text
+   * @returns {boolean} 是否真的写入了（空文本 / 已有首条 → false）
+   */
+  noteUserText(text) {
+    if (this.firstUserText) return false;
+    const trimmed = typeof text === "string" ? text.trim() : "";
+    if (!trimmed) return false;
+    this.firstUserText = trimmed.slice(0, PREVIEW_MAX);
+    return true;
+  }
+
+  /**
+   * 续会话时从会话文件补 `firstUserText`（首条用户消息）。只读头部，不 spawn、不写文件。
+   * @returns {boolean} 是否真的写入了（已有首条 / 不知道文件 / 文件里还没有用户消息 → false）
+   */
+  adoptFirstUserText() {
+    if (this.firstUserText || !this.sessionFile) return false;
+    const preview = readFilePreview(this.sessionFile);
+    if (!preview) return false;
+    this.firstUserText = preview;
+    return true;
+  }
+
   touch() {
     this.lastActivity = Date.now();
   }
@@ -406,6 +440,8 @@ export class LiveSession {
       id: this.id,
       cwd: this.cwd,
       name: this.name,
+      // 列表标题的实时来源（未落盘/刚建会话拿不到文件 preview 时用）。
+      firstUserText: this.firstUserText,
       model: this.state.model,
       status: this.state.status,
       ready: this.ready,
