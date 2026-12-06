@@ -5,6 +5,23 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.11.0 — 2026-12-06
+
+**Funnel / 反代入口变成一等公民（用户反馈：「funnel 模式也能用于监听非局域网访问」）**
+- 以前 `reachPlan` 只能给一条占位 `https://<机器名>.<tailnet>.ts.net` 且 `usable=false`：
+  hub 是「只听回环 + 反代终止 TLS」时，**实际已经能用的公网地址根本不出现在候选表里**，
+  App 的「从服务器获取可用地址」于是永远不推荐它，banner/`status`/`pair-code` 也只说「走 USB 或 Tailscale」。
+- 新增 `src/public-url.mjs`：从 `PI_HUB_PUBLIC_URL`（显式配，`PI_HUB_PUBLIC_MODE=tailscale` 可标成只走内网）
+  或 `tailscale serve status`（自动认「代理到本端口的那个 https 入口」，Funnel on ⇒ `funnel`，否则 `tailscale`）
+  发现公网入口；纯函数 `normalizePublicUrl` / `parseServeStatus` / `selectPublicEntry` + 60 s TTL 缓存
+  （`createPublicEntryCache`，避免每次 `/v1/reach` 都 spawn tailscale，2 s 硬上限、失败即「没有」）。
+- `reachPlan({..., publicEntry})` 把这条标成 `usable=true` 并给出真实 URL；`nextStep` 从「走 USB / Tailscale」
+  变成「手机要连：填 https://…（公网 HTTPS 已就绪，不用改监听地址）」；`formatReachLines` 修掉
+  「除本机/局域网外一律打 Tailscale」的标签错，公网那行现在显示「公网 HTTPS」，教程链接也指向公网入口。
+- 线上实测（本机 systemd + `tailscale funnel`）：banner 多一行 `公网 HTTPS  https://xuqianhui.tail7a2807.ts.net`，
+  `/v1/reach` 的 funnel 候选从 `usable=false` 变 `usable=true`，`publicEntry.source=tailscale`。
+- `test/public-url.mjs`（11 条，含 reachPlan 联动与缓存 TTL）进 CI 清单。
+
 ## v0.10.1 — 2026-12-06
 
 **`/v1/health` 报真实监听地址 + `pi-hub status` 用它纠偏**
