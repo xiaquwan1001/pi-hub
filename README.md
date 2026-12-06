@@ -262,6 +262,26 @@ node bin/pi-hub.mjs serve
 > 网页与 API 同源、走同一套鉴权（Bearer / 设备签名 / cookie）。`http://` 下 cookie 没有 `Secure` 也是同网段可嗅探的，
 > 出门请走 Tailscale/WireGuard（见「限制」）。
 
+## `/v1/reach`（客户端/网页向导读它）
+
+`GET /v1/reach`（需鉴权！不裸奔内网 IP）返回「这台 hub 现在能从哪些地址连上」：
+
+```json
+{ "listeningAll": true, "listeningLoopbackOnly": false, "port": 6768, "host": "0.0.0.0", "firstRun": true,
+  "candidates": [
+    { "mode": "loopback",  "url": "http://127.0.0.1:6768",     "usable": true,  "hint": "…" },
+    { "mode": "usb",       "url": "http://127.0.0.1:6768",     "usable": false, "hint": "… adb -s <serial> reverse tcp:6768 tcp:6768" },
+    { "mode": "lan",       "url": "http://192.168.42.97:6768", "usable": true,  "hint": "…" },
+    { "mode": "tailscale", "url": "http://100.126.217.90:6768","usable": true,  "hint": "…" },
+    { "mode": "funnel",    "url": "https://<机器名>.<tailnet>.ts.net", "usable": false, "hint": "tailscale funnel --bg http://127.0.0.1:6768" }
+  ] }
+```
+
+- 地址是**实测**的：枚举本机网卡并跳过 `docker0`/`veth`/`br-*` 这类对端连不上的虚拟网桥
+  （`src/reach.mjs`），Tailscale 段按 `100.64.0.0/10` 单独识别；`usable:false` 的条目带「先做这一步」的具体命令。
+- `firstRun` = 还没配对过任何设备；网页端据此决定是否弹首次运行向导。
+- 顺序固定为从易到难：`loopback → lan → tailscale → funnel`（`usb` 永远在 `loopback` 之后、`usable:false`）。
+
 ## 更新检查
 
 `GET /v1/update` 是客户端的**唯一更新源**（手机不直连 GitHub；hub 不可达时客户端只显示「无法检查」）：
