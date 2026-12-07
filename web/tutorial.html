@@ -256,6 +256,10 @@
       <section class="tut-card" id="quick">
         <h2><span class="tut-num">§0</span>先记住三件事</h2>
         <div class="tut-facts">
+          <dt>前提：pi 必须能用</dt>
+          <dd>hub 只是 <code>pi</code> 的代理。先跑一次 <code>pi</code> 完成 provider 登录/选模型，
+            再执行 <code>pi-hub doctor</code>，看到 <code>models: N available</code> 才说明「第一句话」能成功。
+            <code>models: 0 available</code> 时 hub 健康但发消息必失败。</dd>
           <dt>端口</dt>
           <dd>默认 <code>6768</code>。只有两处会改它：启动参数 <code>--port N</code>，或持久化的
             <code>~/.config/pi-hub/listen.json</code>（用 <code>pi-hub listen --port N</code> 写，0600）。</dd>

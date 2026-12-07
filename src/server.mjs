@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
+import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
@@ -29,6 +29,7 @@ import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
+import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -346,8 +347,7 @@ function describeExtensions() {
 // GET /v1/plugins —— 主机侧 pi 资源的只读清单（契约见 PLAN §3）
 // ---------------------------------------------------------------------------
 
-/** 主机侧 pi 资源根：`PI_HUB_AGENT_DIR` 优先（测试隔离用），否则 `~/.pi/agent`。 */
-const AGENT_DIR = process.env.PI_HUB_AGENT_DIR ?? path.join(HOME, ".pi", "agent");
+/* 主机侧 pi 资源根统一由 config.mjs 解析（AGENT_DIR，见 E2）。 */
 /** 每段最多返回多少条；超出时 host.truncated 标出段名。 */
 const PLUGIN_SEGMENT_MAX = 200;
 const EXTENSION_FILE_RE = /\.(?:ts|js|mjs|cjs)$/;
@@ -884,8 +884,23 @@ function sse(req, res, session, since) {
   res.on("close", cleanup);
 }
 
-export function createHubServer({ fetchJson } = {}) {
+/**
+ * @param {{fetchJson?:Function, pruneUploads?:boolean}} [opts]
+ *   `pruneUploads` 只在真正的 serve 入口（bin/pi-hub.mjs）打开：测试经常只隔离
+ *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
+ */
+export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
   const registry = new Registry({ log });
+  // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
+  // 目录不存在或为空时是一次 readdir 的 no-op。
+  if (pruneUploads) {
+    try {
+      const pruned = pruneFiles(UPLOAD_DIR, pruneOptionsFromEnv(process.env));
+      if (pruned.removed) log("uploads pruned:", pruned.removed, "files,", pruned.freedBytes, "bytes freed");
+    } catch (err) {
+      log("uploads prune skipped:", err.message);
+    }
+  }
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
   const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
   // 签名口径在进程启动时读一次 env：默认只验设备 token 的 sha256；=1 才强制 ECDSA。

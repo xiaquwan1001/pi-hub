@@ -8,8 +8,13 @@
 
 ```bash
 npm i -g pi-hub-server        # 或者从源码：git clone 后 npm link
+pi-hub doctor                 # 确认 pi 可执行 + 至少有一个可用模型（models: N available）
 pi-hub serve                  # 前台起；要后台常驻用 pi-hub start
 ```
+
+> **pi 必须先能用**：hub 只是 `pi` 的代理。`pi` 装上还不够——先跑一次 `pi` 完成 provider 登录/选模型，
+> 否则客户端「新建会话 → 发消息」会失败（hub 本身是健康的）。`pi-hub doctor` 的
+> `models: ...` 行就是这条判据；`models: 0 available` 只 WARN，不判 doctor 失败。
 
 第一次 `serve` 会打印三段东西，**按顺序读就是答案**：
 

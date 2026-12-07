@@ -84,10 +84,10 @@ export function rpcOnce(type, payload = {}, opts = {}) {
 
 let modelsCache = { at: 0, value: null };
 
-/** 缓存 5 分钟的可选模型列表。 */
-export async function listModels({ cwd } = {}) {
+/** 缓存 5 分钟的可选模型列表。`timeoutMs` 给 CLI doctor 这类自检用（不要让开箱自检卡住）。 */
+export async function listModels({ cwd, timeoutMs } = {}) {
   if (Date.now() - modelsCache.at < 5 * 60 * 1000 && modelsCache.value) return modelsCache.value;
-  const data = await rpcOnce("get_available_models", {}, { cwd });
+  const data = await rpcOnce("get_available_models", {}, { cwd, timeoutMs });
   const models = (data?.models ?? []).map((m) => ({
     provider: m.provider,
     id: m.id,

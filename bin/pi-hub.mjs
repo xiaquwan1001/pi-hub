@@ -102,6 +102,8 @@ const {
   supportedCoreApi: lockSupportedCoreApi,
 } = await import("../src/session-lock.mjs");
 const { probePiVersion } = await import("../src/pi-version.mjs");
+const { listModels } = await import("../src/rpc-once.mjs");
+const { logMaxBytesFromEnv, rotateLogFile } = await import("../src/log-rotate.mjs");
 // 「手机该填哪个地址」的唯一真源：banner / auth / status / 网页向导都读它。
 const { formatFirstRunLines, formatReachLines, probeInterfaces, reachPlan, reachableHost: reachableHostFrom } = await import("../src/reach.mjs");
 const { createPublicEntryCache } = await import("../src/public-url.mjs");
@@ -607,6 +609,18 @@ if (command === "doctor") {
   console.log(`token: ${token ? "present" : "will be created on first serve"}`);
   console.log(`devices: ${new PairingStore().listDevices().length} paired`);
   console.log(`sessions visible: ${listSessions({ limit: 5000, force: true }).length}`);
+  // 模型可用性（审计 E1）：「pi 装了」不等于「第一句话能成功」。models 为空/读不到时显式 WARN，
+  // 但不判失败——全新机器还没配 provider 是常态，fresh-install 依赖 doctor 退出码 0。
+  try {
+    const models = await listModels({ timeoutMs: 10_000 });
+    const providers = [...new Set(models.map((m) => m.provider).filter(Boolean))];
+    console.log(`models: ${models.length} available${providers.length ? ` (${providers.join(", ")})` : ""}`);
+    if (!models.length) {
+      console.log("WARN 没有可用模型：先跑一次 pi 完成登录/provider 配置，否则第一条消息会失败（不算 doctor 失败）");
+    }
+  } catch (err) {
+    console.log(`WARN 模型探测失败：${err.message}（先确认 pi 能登录并列出模型，否则第一条消息会失败）`);
+  }
   if (!sessionsPresent) console.log("WARN 会话目录还不存在：首次 serve / 第一次跑 pi 之后才会生成（不算失败）");
   if (!token) console.log(`WARN token 还没有：首次 serve 会自动生成 ${tokenFile()}（不算失败）`);
   if (!pi.ok) {
@@ -701,6 +715,7 @@ if (command === "web") {
     logFile = path.join(CONFIG_DIR, "hub.log");
     try {
       fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+      rotateLogFile(logFile, logMaxBytesFromEnv(process.env));
       const out = fs.openSync(logFile, "a", 0o600);
       const child = spawn(
         process.execPath,
@@ -944,7 +959,7 @@ if (lockExplicitPointerError) {
   process.exit(1);
 }
 
-const hub = createHubServer();
+const hub = createHubServer({ pruneUploads: true });
 
 let address;
 try {

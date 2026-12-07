@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { logMaxBytesFromEnv, rotateLogFile } from "./log-rotate.mjs";
 
 export const UNIT = "pi-hub";
 /** systemd 单次操作的上限：正常 stop/start 都在 1 s 级，卡住就是真有东西拖着，早点报出来。 */
@@ -166,6 +167,8 @@ export async function waitHealthy({ port, token = null, timeoutMs = HEALTH_TIMEO
 export function spawnDetachedHub({ entry, port, host, configDir, env = process.env }) {
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const logFile = path.join(configDir, "hub.log");
+  // 后台常驻进程的日志无限追加会吃满盘（审计 E3）：超过上限先轮转成 hub.log.1。
+  rotateLogFile(logFile, logMaxBytesFromEnv(env));
   const out = fs.openSync(logFile, "a", 0o600);
   const child = spawn(process.execPath, [entry, "serve", "--host", host, "--port", String(port)], {
     detached: true,

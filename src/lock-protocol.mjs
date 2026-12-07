@@ -18,7 +18,7 @@
  * 进程外消费者（hub）能消费的插件版本：`SUPPORTED_CORE_API`。
  */
 import fs from "node:fs";
-import os from "node:os";
+import { AGENT_DIR } from "./config.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 
@@ -41,9 +41,9 @@ export const OWNER_REQUIRED_FIELDS = ["v", "pid", "host", "bootId", "startTicks"
 /** `classify` 的取值域；只有 `dead` 允许回收别人的锁目录。 */
 export const OWNER_VERDICTS = ["self", "live", "dead", "unknown"];
 
-/** 锁根目录：显式参数 > `PI_CODING_AGENT_DIR` > `~/.pi/agent`（与 pi/插件同式）。 */
+/** 锁根目录：显式参数 > 统一解析的 `AGENT_DIR`（见 config.mjs）。 */
 export function resolveAgentDir(explicit) {
-  return explicit || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+  return explicit || AGENT_DIR;
 }
 
 /** 会话文件的规范绝对路径：相对路径按当前 cwd 解析，存在时取 realpath。 */

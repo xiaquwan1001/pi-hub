@@ -9,8 +9,21 @@ export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".con
 export const LOCK_DIR = path.join(CONFIG_DIR, "locks");
 export const UPLOAD_DIR =
   process.env.PI_HUB_UPLOAD_DIR || path.join(HOME, ".cache", "pi-hub", "uploads");
+/**
+ * pi 的 agent 目录（单一真源）。优先级：
+ *   1) `PI_HUB_AGENT_DIR` —— hub 自己的测试隔离/多实例覆盖（显式、最具体）；
+ *   2) `PI_CODING_AGENT_DIR` —— pi 的标准变量（用户按 pi 方式配置时必须被尊重）；
+ *   3) `~/.pi/agent`。
+ * 以前锁协议、/v1/plugins、扩展路径各算一套，用户设了 `PI_CODING_AGENT_DIR` 而会话库
+ * 仍指 `~/.pi/agent/sessions` ⇒ 列表静默变空（审计 E2）。
+ */
+export const AGENT_DIR =
+  process.env.PI_HUB_AGENT_DIR ||
+  process.env.PI_CODING_AGENT_DIR ||
+  path.join(HOME, ".pi", "agent");
+/** 会话库：显式 `PI_CODING_AGENT_SESSION_DIR` 最优先，否则跟 `AGENT_DIR/sessions`（pi 同式）。 */
 export const SESSIONS_DIR =
-  process.env.PI_CODING_AGENT_SESSION_DIR || path.join(HOME, ".pi", "agent", "sessions");
+  process.env.PI_CODING_AGENT_SESSION_DIR || path.join(AGENT_DIR, "sessions");
 /**
  * 额外的会话库根（冒号分隔）。用于把「项目级 `.pi/settings.json` 的 `sessionDir`」接进来：
  * pi 会把这类项目的会话写到项目目录下（如 `<proj>/.pi/sessions`），而 hub 默认只扫

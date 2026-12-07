@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { HOME, PI_BIN } from "./config.mjs";
+import { AGENT_DIR, PI_BIN } from "./config.mjs";
 
 /**
  * hub 启动 pi 时的扩展加载口径（PLAN auth-simple §3 / C3）。
@@ -42,7 +42,7 @@ export function extensionPaths(env = process.env) {
       .filter(Boolean);
   }
   const candidates = [
-    path.join(HOME, ".pi", "agent", "npm", "node_modules", "better-custom-provider", "index.ts"),
+    path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
   ];
   return candidates.filter((p) => {
     try {
