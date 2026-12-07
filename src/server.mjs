@@ -783,7 +783,9 @@ function mergedSessions(registry, { limit, before } = {}) {
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
-  const diskRows = listSessions({ limit: cutoff === null ? cap : MAX_SESSIONS_LIMIT });
+  // 全量扫描：total/truncated 需要全局计数，且 `before` 游标翻到底时不能被 MAX_SESSIONS_LIMIT 卡住
+  // （验收夹具就是 1200 条会话，翻到第 1 条必须能扫过 1000）。limit 只在最后切片时生效。
+  const diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
   const rows = diskRows.map((entry) => {
     const session = live.get(entry.id);
     return {
@@ -808,14 +810,13 @@ function mergedSessions(registry, { limit, before } = {}) {
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
-  // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
-  const kept = cutoff === null ? rows : rows.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 去重：同一个会话文件可能在多个项目目录里各有一份（扫出来 id 相同）；
   // 子代理 artifact（*_worker_transcript.jsonl）会被文件名解析成 id "transcript" 这种非会话行。
   // 不去重的话客户端 LazyColumn 直接崩（Key was already used），且 findSession 会拿到错的会话。
+  // 去重必须在 before 过滤**之前**：`total` 是全局数，翻页时不能被游标越翻越小。
   const seen = new Map();
   const unique = [];
-  for (const r of kept) {
+  for (const r of rows) {
     if (!UUID_RE.test(r.id) && !r.cwd && !r.createdAt && !r.name && !r.preview) continue;
     const prev = seen.get(r.id);
     if (!prev) {
@@ -827,8 +828,16 @@ function mergedSessions(registry, { limit, before } = {}) {
     // 真例：同一会话文件在两个项目目录各一份，其中一份是空文件——只丢掉它会让会话变成幽灵行。
     for (const k of ["name", "preview", "cwd", "model", "createdAt"]) if (!prev[k] && r[k]) prev[k] = r[k];
   }
+  const total = unique.length;
+  // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
+  const kept = cutoff === null ? unique : unique.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
-  return unique.slice(0, cap);
+  const sessions = kept.slice(0, cap);
+  // 契约（只增字段，向后兼容）：
+  //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响）
+  //   truncated = 已加载窗口之外还有会话（total > 本次返回条数）
+  // 客户端据此显示「列表被截断」，并用返回最后一行的 updatedAt 当 `before` 游标继续翻。
+  return { sessions, total, truncated: total > sessions.length };
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -1282,7 +1291,8 @@ export function createHubServer({ fetchJson } = {}) {
         if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
           throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
         }
-        return json(res, 200, { sessions: mergedSessions(registry, { limit, before: url.searchParams.get("before") }) });
+        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before") });
+        return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
 
       // POST /v1/sessions

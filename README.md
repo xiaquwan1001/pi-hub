@@ -410,7 +410,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/web/csrf` | 下发与 cookie 绑定的 CSRF token `{csrf,expiresAt}`；cookie 鉴权下非 GET/HEAD 必须带 `x-pi-csrf`，缺失/不匹配 → `403 {code:"csrf"}` |
 | GET | `/v1/update?android=<ver>` | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
-| GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}]}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于） |
+| GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}], total, truncated}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`） |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |

@@ -202,15 +202,14 @@ export function sortSessionRows(rows) {
 }
 
 /**
- * 列出会话库里的一级会话文件（不追 subagent 嵌套目录）。
- * 每行带 `lastStatus`（`running|done|aborted|error`）：这里只能从文件尾部判出后三种，
- * `running` 由 `mergedSessions` 拿 live 状态补；缓存键仍是 mtime+size（同一文件不改不动）。
- * @param {{limit?:number, force?:boolean}} [opts]
+ * 扫描会话库并返回**完整**（已排序、未按 limit 截断）的一级会话文件列表。
+ * `listSessions` / `countSessions` 都基于这里：扫描本身是全量的，limit 只影响返回切片，
+ * 所以总数（`/v1/sessions` 的 `total`/`truncated`）可以直接用扫描结果长度。
+ * @returns {any[]}
  */
-export function listSessions(opts = {}) {
-  const limit = opts.limit ?? 200;
+function scanSessions(force = false) {
   const now = Date.now();
-  if (now - cache.at < CACHE_TTL_MS && !opts.force) return cache.entries.slice(0, limit);
+  if (now - cache.at < CACHE_TTL_MS && !force) return cache.entries;
 
   const entries = [];
   const seenFiles = new Set();
@@ -312,7 +311,27 @@ export function listSessions(opts = {}) {
 
   sortSessionRows(entries);
   cache = { at: now, entries };
-  return entries.slice(0, limit);
+  return entries;
+}
+
+/**
+ * 列出会话库里的一级会话文件（不追 subagent 嵌套目录，按 limit 截断）。
+ * 每行带 `lastStatus`（`running|done|aborted|error`）：这里只能从文件尾部判出后三种，
+ * `running` 由 `mergedSessions` 拿 live 状态补；缓存键仍是 mtime+size（同一文件不改不动）。
+ * @param {{limit?:number, force?:boolean}} [opts]
+ */
+export function listSessions(opts = {}) {
+  const limit = opts.limit ?? 200;
+  return scanSessions(Boolean(opts.force)).slice(0, limit);
+}
+
+/**
+ * 会话库中一级会话文件的总数（不受 `listSessions` 的 limit 影响）。
+ * 给 `/v1/sessions` 的 `total` 用：扫描已是全量，这里只是不切片。
+ * @param {{force?:boolean}} [opts]
+ */
+export function countSessions(opts = {}) {
+  return scanSessions(Boolean(opts.force)).length;
 }
 
 /**
