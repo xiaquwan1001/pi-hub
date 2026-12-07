@@ -57,6 +57,7 @@ jobs:
           node test/listen.mjs
           node test/public-url.mjs
           node test/reach.mjs
+          node test/project-session-dir.mjs
 
   pack:
     name: npm pack + release

@@ -8,6 +8,15 @@ import os from "node:os";
 import { createHubServer } from "../src/server.mjs";
 import { lockDirFor } from "../src/session-lock.mjs";
 
+// 这条测试**按设计**要复用真实会话库里的既有会话（会 spawn 真 pi、并在真实
+// `<agentDir>/session-locks/` 建/删锁），所以不做自动隔离。为防止随手跑污染用户数据，
+// 必须显式 opt-in；默认 SKIP 并说明原因（与 interop-desktop-lock 同口径）。
+if (process.env.PI_HUB_REUSE_REAL !== "1") {
+  console.log("SKIP: lock-and-resume 需要真实会话库（会 spawn 真 pi、动真实锁目录），未设 PI_HUB_REUSE_REAL=1。");
+  console.log("      确认可接受后：PI_HUB_REUSE_REAL=1 node test/lock-and-resume.mjs（建议先跑一次 smoke 造会话）。");
+  process.exit(0);
+}
+
 const hub = createHubServer();
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;

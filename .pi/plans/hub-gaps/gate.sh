@@ -34,14 +34,14 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/listen.mjs README.md docs/FIRST-RUN.md test/smoke.mjs test/reach.mjs test/update-check.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service" ;;
-    ui)       echo "src/pi-session.mjs src/server.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
+    server)   echo "src/server.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/listen.mjs README.md docs/FIRST-RUN.md test/_isolate.mjs test/smoke.mjs test/project-session-dir.mjs test/reach.mjs test/update-check.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
-    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs test/no-plugin.mjs test/interop-desktop-lock.mjs" ;;
+    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs test/no-plugin.mjs test/interop-desktop-lock.mjs test/lock-and-resume.mjs" ;;
     *) echo "" ;;
   esac
 }
@@ -154,6 +154,7 @@ check_lane_selftest() {
               run_node_test session  test/lock-per-turn.mjs ;;
     registry) run_node_test registry test/registry-evict.mjs ;;
     server)   run_node_test server   test/smoke.mjs
+              run_node_test server   test/project-session-dir.mjs
               run_node_test server   test/cli-serve.mjs
               run_node_test server   test/reach.mjs
               run_node_test server   test/update-check.mjs
@@ -178,6 +179,7 @@ check_lane_selftest() {
       run_node_test session  test/lock-per-turn.mjs
       run_node_test registry test/registry-evict.mjs
       run_node_test server   test/smoke.mjs
+      run_node_test server   test/project-session-dir.mjs
       run_node_test server   test/cli-serve.mjs
       check_help_text
       run_node_test ui       test/ui-bridge.mjs

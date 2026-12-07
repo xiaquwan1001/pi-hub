@@ -16,6 +16,14 @@ import { lockSource } from "../src/session-lock.mjs";
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 const DESKTOP_EXT = path.join(AGENT_DIR, "extensions", "session-lock.ts");
 
+// 互操作必然要拿**真实**桌面安装与真实会话库当道具（它要 spawn 桌面 pi 并向真实会话发一条 prompt）。
+// 为防止随手跑污染用户数据，必须显式 opt-in；默认 SKIP 并说明原因。
+if (process.env.PI_HUB_INTEROP_REAL !== "1") {
+  console.log("SKIP: interop-desktop-lock 会用真实桌面安装与真实会话（含一条 prompt），未设 PI_HUB_INTEROP_REAL=1。");
+  console.log("      确认可接受后：PI_HUB_INTEROP_REAL=1 node test/interop-desktop-lock.mjs");
+  process.exit(0);
+}
+
 if (lockSource !== "plugin") {
   console.log(
     `SKIP: hub 没有用 pi-session-lock 插件（session lock: ${lockSource}）——` +

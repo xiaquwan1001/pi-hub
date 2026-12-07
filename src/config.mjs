@@ -11,6 +11,16 @@ export const UPLOAD_DIR =
   process.env.PI_HUB_UPLOAD_DIR || path.join(HOME, ".cache", "pi-hub", "uploads");
 export const SESSIONS_DIR =
   process.env.PI_CODING_AGENT_SESSION_DIR || path.join(HOME, ".pi", "agent", "sessions");
+/**
+ * 额外的会话库根（冒号分隔）。用于把「项目级 `.pi/settings.json` 的 `sessionDir`」接进来：
+ * pi 会把这类项目的会话写到项目目录下（如 `<proj>/.pi/sessions`），而 hub 默认只扫
+ * `SESSIONS_DIR`，于是这些项目在任何客户端都不可见。显式声明最可靠；
+ * `sessions-index.mjs` 另外会对**已知 cwd** 自动尝试它的 `.pi/settings.json`。
+ */
+export const EXTRA_SESSION_DIRS = (process.env.PI_HUB_EXTRA_SESSION_DIRS || "")
+  .split(path.delimiter)
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 export const PI_BIN = process.env.PI_HUB_PI_BIN || "pi";
 // HOST/PORT 走与 CLI 同一套解析（env > listen.json > 默认；--host/--port 由 bin 覆盖）。

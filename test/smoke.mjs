@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 // 端到端冒烟：起 hub → 列会话 → 建会话 → 订阅 SSE → prompt → 收到文本增量与 settled → 关闭
+//
+// 隔离：这里会 spawn 真 pi。`./_isolate.mjs` 必须排在所有 `../src/*` 之前 import ——
+// 它把 config/uploads/session 目录指到一次性临时根，避免污染用户真实会话库与 token。
+// （历史教训：不做隔离时本机真实会话库被塞进 241 个冒烟会话，客户端列表被挤满。）
+import { tempDir, writeSessionFixture } from "./_isolate.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,10 +14,15 @@ import { listSessions } from "../src/sessions-index.mjs";
 import { lockDirFor } from "../src/session-lock.mjs";
 
 const MODEL = process.env.PI_HUB_SMOKE_MODEL || "custom.ustc-pool/ustc-dsf";
-const CWD = process.env.PI_HUB_SMOKE_CWD || path.join(os.tmpdir(), "pi-hub-smoke");
+const CWD = process.env.PI_HUB_SMOKE_CWD || tempDir("cwd");
 const PROMPT = process.env.PI_HUB_SMOKE_PROMPT || "只回复两个字：收到";
 
 fs.mkdirSync(CWD, { recursive: true });
+// 隔离后真库里没有别的会话：自己造一个非 live 夹具，保住「只读不 spawn」与
+// 「delete 锁 409」两条断言（否则它们会静默降级成 SKIP）。
+if (!process.env.PI_HUB_SMOKE_CWD) {
+  writeSessionFixture("00000000-0000-4000-8000-0000000000f1", tempDir("fixture-project"));
+}
 
 const hub = createHubServer();
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });

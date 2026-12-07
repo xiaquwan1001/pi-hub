@@ -12,6 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// 隔离垫片必须先于 ../src/* import：本测试会 spawn 真 pi，不隔离会把空的
+// `--...uibridge-*--` 项目目录写进用户真实会话库（本机实测残留 174 个）。
+import "./_isolate.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(here, "fixtures", "ui-probe.ts");

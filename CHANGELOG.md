@@ -5,7 +5,25 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
-## v0.11.0 — 2026-12-06
+## 未发布
+
+**会话可见性（用户反馈：「活跃项目在客户端始终不出现，测试目录却一大堆」）**
+- **项目级 `sessionDir` 现在会被扫描**：pi 允许项目 `.pi/settings.json` 写 `sessionDir`（如 y700-elden 的
+  `.pi/sessions`），这类会话不在 `SESSIONS_DIR` 下，以前在任何客户端都不可见。现在：① 对**已有会话的项目**
+  自动读它的 `.pi/settings.json` 并并入；② 从未出现过的项目用 `PI_HUB_EXTRA_SESSION_DIRS`（冒号分隔）显式加；
+  ③ 同时支持 pi 在该目录下的**平铺** `*.jsonl` 布局（不只是 `--<cwd>--` 子目录）。
+- **preview 不再一半为空**：首条 user 消息落在 64KB 之后的会话（y700 实测 33/244）以前没有标题，
+  现在缺 preview 时只对那个文件补读 1MB 窗口（结果仍按 mtime+size 缓存）。
+- **测试不再污染真实会话库**：`test/smoke.mjs`、`test/ui-bridge.mjs` 经 `test/_isolate.mjs` 把
+  config/uploads/session 目录指到一次性临时根（退出即删）；`lock-and-resume` / `interop-desktop-lock`
+  按设计要用真实会话，改为默认 SKIP、显式 `PI_HUB_REUSE_REAL=1` / `PI_HUB_INTEROP_REAL=1` 才跑。
+  背景：不做隔离时本机真实会话库被塞进 241 个冒烟会话 / 174 个空 uibridge 目录，把客户端列表窗口挤满。
+- **systemd 单元可移植**：`ExecStart` 改为 `/usr/bin/env pi-hub serve`，去掉写死的 `~/pi-hub-suite` 与
+  fnm 版本号；出厂不再默认 `PI_HUB_HOST=0.0.0.0`（与 README「默认只听回环」对齐，改为注释示例）。
+- npm 环境变量表补齐 `PI_HUB_CONFIG_DIR` / `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR` /
+  `PI_HUB_EXTRA_SESSION_DIRS` / `PI_HUB_NO_SYSTEMD` / `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS`。
+- 新增 `test/project-session-dir.mjs`（进 CI 与 gate server lane）。
+
 
 **Funnel / 反代入口变成一等公民（用户反馈：「funnel 模式也能用于监听非局域网访问」）**
 - 以前 `reachPlan` 只能给一条占位 `https://<机器名>.<tailnet>.ts.net` 且 `usable=false`：

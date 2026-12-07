@@ -149,6 +149,21 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 **不跑** `test/smoke.mjs` / `test/lock-and-resume.mjs`：它们要真 `pi` 可执行文件与会话目录，
 云 runner 上没有，跑了只会假红。`concurrency` 同 ref 去重、`timeout-minutes: 15`。
 
+### 本地跑测试会写哪里（先看这里）
+
+- `test/smoke.mjs`、`test/ui-bridge.mjs` 会 **spawn 真 `pi`**。它们现在通过 `test/_isolate.mjs`
+  把 config / uploads / session 目录指到一次性临时根（退出即删，`PI_HUB_TEST_KEEP=1` 留现场），
+  **不碰**你真实的 `~/.pi/agent/sessions` 与 `~/.config/pi-hub`。
+- `test/lock-and-resume.mjs`、`test/interop-desktop-lock.mjs` **按设计**要用真实会话库/桌面安装
+  （后者还会往真实会话发一条 prompt），所以默认 **SKIP**；确认可接受时显式 opt-in：
+
+  ```bash
+  PI_HUB_REUSE_REAL=1 node test/lock-and-resume.mjs
+  PI_HUB_INTEROP_REAL=1 node test/interop-desktop-lock.mjs
+  ```
+
+  在干净机器上跑它们会污染真实会话库——这正是过去客户端「一堆测试目录、项目不出现」的成因。
+
 ## systemd 用户服务
 
 ```bash
@@ -160,6 +175,17 @@ pi-hub status        # 之后日常就用 status / start / restart / stop，它�
 unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用的是 PATH 查找，
 systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报 `spawn pi ENOENT`（建会话/模型列表全挂），
 而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
+
+**装之前先确认 `ExecStart` 找得到 `pi-hub`**：仓库里的 unit 用 `ExecStart=/usr/bin/env pi-hub serve`
+（不写死任何人的家目录/fnm 版本）。如果你的 `pi-hub` 不在 systemd 的 PATH 里（`which pi-hub` 有、
+但 `systemctl --user show-environment | grep PATH` 没有），把 `ExecStart` 改成绝对路径：
+
+```ini
+ExecStart=/path/to/node /path/to/pi-hub/bin/pi-hub.mjs serve
+```
+
+另外：unit 里的 `Environment=` **优先级高于 `listen.json`**，装了 unit 之后 `pi-hub listen --host …`
+不会生效——要改监听地址就改 unit 里的 `PI_HUB_HOST`（或 `systemctl --user edit`）。
 
 ## Windows
 
@@ -326,6 +352,9 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（同上优先级；对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
+| `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub.json`）；多实例或测试隔离就靠它 |
+| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置） |
+| `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须在这里显式列出（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
 | `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
@@ -333,6 +362,9 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
 | `PI_HUB_AGENT_DIR` | `~/.pi/agent` | `/v1/plugins` 扫描的主机 pi 资源根（只读） |
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | 会话锁目录与插件发现的 agent 根（`session-locks/` 落在这里） |
+| `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS` | 见 `src/config.mjs` | 淘汰空闲会话阈值 / SSE 心跳间隔（后者主要用于测试压缩间隔） |
+| `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
 | `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |

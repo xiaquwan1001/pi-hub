@@ -1,13 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
-import { SESSIONS_DIR } from "./config.mjs";
+import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
 
 const HEAD_BYTES = 64 * 1024;
+/**
+ * 头部里还没见到用户消息时重试一次的窗口。不是所有会话都以用户消息开头：
+ * y700-elden 的 `.pi/sessions` 有 33/244 个文件第一条 user 在 64KB 之后（model/thinking 记录很长），
+ * 只读 64KB 会让这些会话在客户端显示成「没有标题」。只在 preview 仍为空时才读大窗口。
+ */
+const HEAD_RETRY_BYTES = 1024 * 1024;
 /** 判定 `lastStatus` 只读文件尾部这么多字节：一轮的收尾记录一定在最后，无需整文件扫描。 */
 const TAIL_BYTES = 64 * 1024;
 /** 尾窗口里没有完整 message 行时（最后一条记录本身 >64KB）重试一次的窗口。 */
 const TAIL_RETRY_BYTES = 1024 * 1024;
 const CACHE_TTL_MS = 3000;
+/** 项目级会话目录的上限：已知 cwd 可能有几百个，只对前这么多做一次 stat/read。 */
+const PROJECT_SESSION_DIR_MAX = 200;
 /** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
 export const PREVIEW_MAX = 160;
 
@@ -16,11 +24,11 @@ let cache = { at: 0, entries: [] };
 /** file -> {mtimeMs, size, meta} */
 const fileCache = new Map();
 
-function readHead(file) {
+function readHead(file, maxBytes = HEAD_BYTES) {
   const fd = fs.openSync(file, "r");
   try {
-    const buf = Buffer.alloc(HEAD_BYTES);
-    const n = fs.readSync(fd, buf, 0, HEAD_BYTES, 0);
+    const buf = Buffer.alloc(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
     return buf.subarray(0, n).toString("utf8");
   } finally {
     fs.closeSync(fd);
@@ -137,6 +145,16 @@ function readFileMeta(file, stat) {
   let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
+    // preview 是客户端「未命名会话」的标题：小窗口没见到用户消息时读一次大窗口。
+    // 只在缺 preview 时付出额外 I/O，结果仍按 mtime+size 缓存。
+    if (!meta.preview) {
+      const big = parseHead(readHead(file, HEAD_RETRY_BYTES));
+      if (big.preview) meta.preview = big.preview;
+      if (!meta.name && big.name) meta.name = big.name;
+      if (!meta.id && big.id) meta.id = big.id;
+      if (!meta.cwd && big.cwd) meta.cwd = big.cwd;
+      if (!meta.model && big.model) meta.model = big.model;
+    }
     // 先 64KB，未命中再 1MB；两次都没有完整 message 行才退回 done（空会话/超长单条记录）。
     meta.lastStatus = parseTailStatus(readTail(file, stat.size, TAIL_BYTES))
       ?? parseTailStatus(readTail(file, stat.size, TAIL_RETRY_BYTES))
@@ -195,34 +213,52 @@ export function listSessions(opts = {}) {
   if (now - cache.at < CACHE_TTL_MS && !opts.force) return cache.entries.slice(0, limit);
 
   const entries = [];
-  let dirs = [];
-  try {
-    dirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true });
-  } catch {
-    cache = { at: now, entries };
-    return entries;
-  }
-  for (const dir of dirs) {
-    if (!dir.isDirectory() || !dir.name.startsWith("--")) continue;
-    const dirPath = path.join(SESSIONS_DIR, dir.name);
-    let files = [];
+  const seenFiles = new Set();
+  const seenRoots = new Set();
+  const cwds = new Set();
+  const roots = [];
+
+  const addRoot = (dir) => {
     try {
-      files = fs.readdirSync(dirPath, { withFileTypes: true });
+      const real = fs.realpathSync(dir);
+      if (seenRoots.has(real)) return;
+      seenRoots.add(real);
+      roots.push(real);
     } catch {
-      continue;
+      /* 根不存在（项目被删/未挂载）就跳过，不影响其它根 */
     }
-    for (const f of files) {
-      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
-      const file = path.join(dirPath, f.name);
+  };
+
+  addRoot(SESSIONS_DIR);
+  for (const d of EXTRA_SESSION_DIRS) addRoot(d);
+
+  /**
+   * 扫描一个会话根：既认 `--<cwd>--` 项目子目录（默认布局），也认**平铺**在根下的
+   * `*.jsonl`（pi 在 `sessionDir` 显式指向某目录时会这么存，例如 y700-elden 的
+   * `.pi/sessions/` 有 244 个顶层 jsonl）。把发现的 cwd 收进 cwds。
+   */
+  const scanRoot = (root) => {
+    let dirents = [];
+    try {
+      dirents = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    /** 读一个会话文件并压入 entries（两处布局共用，保证字段口径一致）。 */
+    const pushFile = (file, fallbackName, projectDir) => {
+      if (seenFiles.has(file)) return;
       let stat;
       try {
         stat = fs.statSync(file);
       } catch {
-        continue;
+        return;
       }
+      seenFiles.add(file);
       const meta = readFileMeta(file, stat);
+      if (meta.cwd) cwds.add(meta.cwd);
       entries.push({
-        id: meta.id ?? f.name.replace(/\.jsonl$/, "").split("_").pop(),
+        id: meta.id ?? fallbackName.replace(/\.jsonl$/, "").split("_").pop(),
         cwd: meta.cwd,
         name: meta.name,
         preview: meta.preview,
@@ -234,13 +270,66 @@ export function listSessions(opts = {}) {
         updatedAtMs: stat.mtimeMs,
         file,
         size: stat.size,
-        projectDir: dir.name.replace(/^--/, "").replace(/--$/, ""),
+        projectDir,
       });
+    };
+
+    for (const d of dirents) {
+      if (d.isFile() && d.name.endsWith(".jsonl")) {
+        pushFile(path.join(root, d.name), d.name, null);
+        continue;
+      }
+      if (!d.isDirectory() || !d.name.startsWith("--")) continue;
+      const dirPath = path.join(root, d.name);
+      const projectDir = d.name.replace(/^--/, "").replace(/--$/, "");
+      let files = [];
+      try {
+        files = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const f of files) {
+        if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+        pushFile(path.join(dirPath, f.name), f.name, projectDir);
+      }
     }
+  };
+
+  for (const root of roots.slice()) scanRoot(root);
+
+  // 二阶段：pi 允许项目级 `.pi/settings.json` 写 `sessionDir`（相对 cwd 解析），
+  // 这类项目的会话根本不在 SESSIONS_DIR 里。对**已发现的 cwd** 看一眼它的设置，有就并进来。
+  // 只扩一层、且有上限：不让一个畸形 cwd 触发全盘扫描。
+  let extra = 0;
+  for (const cwd of cwds) {
+    if (extra >= PROJECT_SESSION_DIR_MAX) break;
+    const dir = projectSessionDir(cwd);
+    if (!dir || seenRoots.has(dir)) continue;
+    addRoot(dir);
+    extra++;
+    scanRoot(dir);
   }
+
   sortSessionRows(entries);
   cache = { at: now, entries };
   return entries.slice(0, limit);
+}
+
+/**
+ * `<cwd>/.pi/settings.json` 的 `sessionDir`（按 pi 的口径相对 cwd 解析）。
+ * 不存在/坏 JSON/非字符串 → null（静默降级，不影响主会话库）。
+ * @param {string} cwd
+ * @returns {string|null}
+ */
+export function projectSessionDir(cwd) {
+  if (!cwd || typeof cwd !== "string") return null;
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(cwd, ".pi", "settings.json"), "utf8"));
+    if (typeof s?.sessionDir !== "string" || !s.sessionDir.trim()) return null;
+    return path.resolve(cwd, s.sessionDir);
+  } catch {
+    return null;
+  }
 }
 
 export function findSession(sessionId) {

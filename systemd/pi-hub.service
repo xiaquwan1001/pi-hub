@@ -5,17 +5,25 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/pi-hub-suite/pi-hub
-ExecStart=%h/.local/share/fnm/node-versions/v24.22.0/installation/bin/node %h/pi-hub-suite/pi-hub/bin/pi-hub.mjs serve
+# 不要写死本机绝对路径：任何第二台机器/换用户都会 CHDIR/EXEC 失败。
+# pi-hub 需要在 PATH 里；若不在（例如 npm 全局前缀不在默认 PATH），把 ExecStart 改成：
+#   ExecStart=/path/to/node /path/to/pi-hub/bin/pi-hub.mjs serve
+ExecStart=/usr/bin/env pi-hub serve
+WorkingDirectory=%h
 Restart=on-failure
 RestartSec=3
 # 停止上限：hub 收到 SIGTERM 会自己断连接并退（3 s 硬闸）；卡住就是真有问题，别让 systemd 干等 90 s
 TimeoutStopSec=15
 # systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上
-Environment=PATH=%h/.pi/agent/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PI_HUB_PORT=6768
-# 只监听局域网/校园网地址时可改成具体 IP
-Environment=PI_HUB_HOST=0.0.0.0
+# 项目级 sessionDir 的会话库（可选）：pi 允许项目 `.pi/settings.json` 写 `sessionDir`，
+# 这类项目的会话不在默认会话库里。已有会话的项目会被自动发现；从没出现过的项目需显式列。
+#Environment=PI_HUB_EXTRA_SESSION_DIRS=%h/myproject/.pi/sessions
+# 默认只监听回环（与 README「出门走 Tailscale」一致）。
+# 要让局域网/校园网直连时取消下一行；注意**环境变量优先级高于 listen.json**，
+# `pi-hub listen --host …` 在装了本 unit 后不会生效，必须改这里（或 `systemctl --user edit`）。
+#Environment=PI_HUB_HOST=0.0.0.0
 # 入站来源网段白名单（先于鉴权）：默认已是 回环+RFC1918+CGNAT+链路本地，
 # 即绑 0.0.0.0 也只是对私有网/Tailscale 可达，公网可路由来源一律 403。
 # 前面有反代并自己负责 TLS/访问控制时再放开：
