@@ -1,0 +1,459 @@
+/**
+ * attach 模式会话：**手机只读跟随桌面那个写者**，hub 自己不 spawn `pi`。
+ *
+ * 为什么要有它（2026-12-07）：pi 不给会话文件加锁，桌面 TUI 与 hub 各起一个 `pi --mode rpc --session S`
+ * 就是两个写者，各按自己加载时的 leaf 追加 ⇒ 文件长出两条支，最后落盘的一支成为可见主线。
+ * 桌面上已有活主人（`pi-session-integrity` 的 owner 指针）时，hub 的正确姿势是**跟随**：
+ *   - 读：tail 会话 `.jsonl` 做投影（`get_state` / `get_messages` / `get_session_stats` / `get_entries`）；
+ *   - 写：把 prompt/steer/follow-up 投进主人的信箱（`pi-mailbox` 协议），接口返回 `202 attached`；
+ *   - 其余写命令一律 `409 attached_read_only` —— 只读跟随不能假装能改别人的会话。
+ *
+ * 明确的边界（客户端/README 同一口径）：
+ *   1. **没有 token 流**：attach 只到「完整消息」粒度，`assistant_message` 是落盘后的整条消息；
+ *   2. **不发 `user_message`**：手机自己发的消息客户端已有乐观气泡，桌面自己敲的消息靠刷新历史，
+ *      否则同一句话会出现两个气泡；
+ *   3. 工具调用细节从 `.jsonl` 的 toolCall/toolResult 投影（没有 `tool_progress` 增量）；
+ *   4. owner 掉线（指针消失/过期/心跳停）⇒ 自查到就 `stop("owner_gone")`，下一次写请求自然接管。
+ *
+ * 对外形状与 `LiveSession` 同形（`pi-session.mjs`），server 不需要分支就能接上 SSE / snapshot。
+ */
+import fs from "node:fs";
+import { HttpError } from "./registry.mjs";
+import { PREVIEW_MAX, readHistory } from "./sessions-index.mjs";
+import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
+
+const RING_MAX = 2000;
+/** tail 轮询间隔：桌面写一行 → 手机最迟 500 ms 后看到（无 token 流，够用且不烧 CPU）。 */
+export const ATTACH_TAIL_MS = 500;
+/** 文件多久没再增长就认为这一轮结束（`settled`）。 */
+export const ATTACH_SETTLE_MS = 1200;
+/** `isStreaming` 的判定窗口：最近 1.5 s 文件有增长。 */
+const STREAMING_WINDOW_MS = 1500;
+/** attach 模式下允许的只读命令（与 `LiveSession.READ_ONLY_COMMANDS` 的只读子集同口径）。 */
+const READ_ONLY_COMMANDS = new Set([
+  "get_state",
+  "get_messages",
+  "get_session_stats",
+  "get_entries",
+  "get_available_thinking_levels",
+]);
+/** 写命令 → 信箱的投递方式（`steer` 本轮插话，`followUp` 等 agent 说完）。 */
+const MAILBOX_COMMANDS = { prompt: "steer", steer: "steer", follow_up: "followUp" };
+
+export class AttachedSession {
+  /**
+   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile:string,
+   *          owner:object, log?:(...a:any[])=>void}} opts
+   */
+  constructor(opts) {
+    this.id = opts.id;
+    this.cwd = opts.cwd;
+    this.name = opts.name ?? null;
+    this.model = opts.model ?? null;
+    this.sessionFile = opts.sessionFile;
+    this.owner = opts.owner;
+    this.mode = "attached";
+    this.firstUserText = null;
+    this.log = opts.log ?? (() => {});
+    this.startedAt = Date.now();
+    this.lastActivity = Date.now();
+    this.seq = 0;
+    /** @type {any[]} */
+    this.ring = [];
+    /** @type {Set<(ev:any)=>void>} */
+    this.subscribers = new Set();
+    this.ready = false;
+    this.closed = false;
+    this.onClose = null;
+    /** `activeToolEvents` 的空实现：attach 没有跨轮的工具增量（server SSE 用可选链，所以也能不实现）。 */
+    this.activeTools = new Map();
+    this.state = {
+      status: "idle",
+      isStreaming: false,
+      isCompacting: false,
+      sessionFile: this.sessionFile,
+      sessionName: this.name,
+      model: this.model,
+      messageCount: 0,
+    };
+    /** tail 游标：`consumed` = 已解析到的字节偏移（含 `partial`），`ino` = 上次看到的 inode。 */
+    this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
+    this.lastGrowthAt = 0;
+    /** @type {NodeJS.Timeout|null} */
+    this.timer = null;
+  }
+
+  /** 打开：只读投影一次（不 spawn、不抢锁），然后开始 tail。 */
+  async start() {
+    if (!fs.existsSync(this.sessionFile)) {
+      throw new HttpError(404, `session file not found: ${this.sessionFile}`, "unknown_session");
+    }
+    this.log("attach mode", this.id, `owner pid ${this.owner.pid}`, this.sessionFile);
+    this.adoptFirstUserText();
+    this.#refreshProjection();
+    // 起点对齐到当前文件尾：打开会话不能把整份历史当成「刚发生」重放（客户端会看到一串重复气泡）。
+    const stat = fs.statSync(this.sessionFile);
+    this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
+    this.ready = true;
+    this.emit({ type: "ready", session: this.snapshot() });
+    this.#scheduleTail();
+    return this;
+  }
+
+  /** 只读投影：`messageCount` / 首条用户消息 / `isStreaming`。 */
+  #refreshProjection() {
+    const messages = readHistory(this.sessionFile);
+    this.state.messageCount = messages.length;
+    this.state.isStreaming = this.lastGrowthAt > 0 && Date.now() - this.lastGrowthAt < STREAMING_WINDOW_MS;
+    if (!this.firstUserText) {
+      const first = messages.find((m) => m.role === "user" && m.text);
+      if (first) this.firstUserText = first.text.slice(0, PREVIEW_MAX);
+    }
+    return messages;
+  }
+
+  #scheduleTail() {
+    if (this.closed || this.timer) return;
+    this.timer = setInterval(() => {
+      try {
+        this.#tick();
+      } catch (err) {
+        this.log("attach tail error", this.id, err.message);
+      }
+    }, ATTACH_TAIL_MS);
+    this.timer.unref?.();
+  }
+
+  /** 一次 tail：增量读、只吃完整行、复查 owner、必要时发 settled。 */
+  #tick() {
+    if (this.closed) return;
+    const ownerState = readOwner(this.sessionFile);
+    if (!ownerState.alive) {
+      this.log("attach owner gone", this.id, ownerState.reason);
+      this.emit({ type: "settled", aborted: false, status: "idle" });
+      this.stop("owner_gone");
+      return;
+    }
+    this.owner = ownerState.owner ?? this.owner;
+
+    let stat;
+    try {
+      stat = fs.statSync(this.sessionFile);
+    } catch {
+      return;
+    }
+    const rotated = this.tail.ino !== null && (this.tail.ino !== stat.ino || stat.size < this.tail.consumed);
+    if (rotated) {
+      // 文件被替换/截断（桌面 fork/压缩后重写）：静默重同步，不补发历史（否则同一句话两个气泡）。
+      this.log("attach resync", this.id, `ino=${stat.ino} size=${stat.size}`);
+      this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
+      this.#refreshProjection();
+      return;
+    }
+    this.tail.ino = stat.ino;
+    if (stat.size <= this.tail.consumed) {
+      if (this.state.status === "running" && Date.now() - this.lastGrowthAt >= ATTACH_SETTLE_MS) {
+        this.state.status = "idle";
+        this.state.isStreaming = false;
+        this.#refreshProjection();
+        this.emit({ type: "settled", aborted: false, status: "idle" });
+      }
+      return;
+    }
+
+    const chunk = Buffer.allocUnsafe(stat.size - this.tail.consumed);
+    const fd = fs.openSync(this.sessionFile, "r");
+    let read = 0;
+    try {
+      while (read < chunk.length) {
+        const got = fs.readSync(fd, chunk, read, chunk.length - read, this.tail.consumed + read);
+        if (got === 0) break;
+        read += got;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const data = Buffer.concat([this.tail.partial, chunk.subarray(0, read)]);
+    this.tail.consumed += read;
+    const lastNewline = data.lastIndexOf(10);
+    if (lastNewline < 0) {
+      // 只有半行：留着等下一次（半行 JSON 解析必失败，丢了就是永久缺一句）。
+      this.tail.partial = data;
+      this.lastGrowthAt = Date.now();
+      this.#markRunning();
+      return;
+    }
+    this.tail.partial = data.subarray(lastNewline + 1);
+    this.lastGrowthAt = Date.now();
+    this.#markRunning();
+    for (const line of data.subarray(0, lastNewline).toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let rec;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        continue; // 半行/坏行丢弃（与 readHistory 同口径）
+      }
+      this.#emitRecord(rec);
+    }
+  }
+
+  #markRunning() {
+    this.touch();
+    if (this.state.status === "running") return;
+    this.state.status = "running";
+    this.state.isStreaming = true;
+    this.emit({ type: "status", status: "running" });
+  }
+
+  /**
+   * 一条落盘记录 → hub 事件。
+   * **不发 `user_message`**（客户端发送时已有乐观气泡；桌面自己敲的消息靠刷新历史，避免双气泡）。
+   */
+  #emitRecord(rec) {
+    if (!rec || rec.type !== "message" || !rec.message) return;
+    const m = rec.message;
+    const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
+    if (m.role === "assistant") {
+      this.state.messageCount += 1;
+      this.emit({ type: "assistant_start", ts });
+      for (const block of Array.isArray(m.content) ? m.content : []) {
+        if (block?.type === "toolCall") {
+          this.emit({ type: "tool_start", id: block.id, name: block.name, args: block.arguments ?? block.args ?? null });
+        }
+      }
+      this.emit({
+        type: "assistant_message",
+        text: textOf(m),
+        thinking: thinkingOf(m),
+        ts,
+        stopReason: m.stopReason ?? null,
+        usage: m.usage ?? null,
+        model: m.model ?? null,
+        provider: m.provider ?? null,
+        durationMs: m.durationMs ?? null,
+      });
+      this.emit({ type: "turn_end", usage: m.usage ?? null, durationMs: m.durationMs ?? null });
+      return;
+    }
+    if (m.role === "toolResult") {
+      this.state.messageCount += 1;
+      this.emit({
+        type: "tool_end",
+        id: m.toolCallId ?? null,
+        name: m.toolName ?? null,
+        isError: m.isError === true,
+        durationMs: m.durationMs ?? null,
+        preview: textOf(m).slice(0, 2000),
+      });
+      return;
+    }
+    if (m.role === "user") this.state.messageCount += 1;
+  }
+
+  /**
+   * 命令入口（形状与 `LiveSession.command` 一致）：只读走投影，prompt/steer/follow-up 走信箱，
+   * 其余写命令一律 409 `attached_read_only`。
+   */
+  async command(type, payload = {}) {
+    if (this.closed) throw new HttpError(409, `session ${this.id} is closed`, "session_closed");
+    this.touch();
+    const mailbox = MAILBOX_COMMANDS[type];
+    if (mailbox) return this.#forward(type, payload, mailbox);
+    if (type === "get_state") return this.#state();
+    if (type === "get_messages") return { messages: readHistory(this.sessionFile) };
+    if (type === "get_session_stats") return this.#stats();
+    if (type === "get_entries") return { entries: [], leafId: null, nextSince: null };
+    if (type === "get_available_thinking_levels") return { levels: ["off", "low", "medium", "high"] };
+    if (READ_ONLY_COMMANDS.has(type)) return null;
+    throw this.#readOnlyError(type);
+  }
+
+  #readOnlyError(type) {
+    return new HttpError(
+      409,
+      `session ${this.id} is read-only here: it is owned by a live pi process (pid ${this.owner?.pid}); ` +
+        `command "${type}" must be run there, or close that session first (close /steer /prompt are still forwarded)`,
+      "attached_read_only",
+    );
+  }
+
+  /** prompt / steer / follow-up → 主人的信箱（`deliverAs` 默认 steer = 本轮插话，不等收尾）。 */
+  #forward(type, payload, deliverAs) {
+    if (Array.isArray(payload?.images) && payload.images.length) {
+      throw new HttpError(
+        409,
+        `attach 模式只转发文本（没有 token 流也没有图片通道）：prompt 的 images 无法送达 pid ${this.owner?.pid}`,
+        "attached_read_only",
+      );
+    }
+    const text = typeof payload?.message === "string" ? payload.message : typeof payload?.text === "string" ? payload.text : "";
+    if (!text.trim()) throw new HttpError(400, "text is required", "empty_message");
+    const file = sendMailboxMessage({ pid: this.owner.pid, text, from: "pi-hub", deliverAs });
+    this.log("attach forward", this.id, `${type}→pid ${this.owner.pid}`, file);
+    this.touch();
+    return { mode: "attached", owner: this.owner.pid, forwarded: true, deliverAs, file, command: type };
+  }
+
+  #state() {
+    this.#refreshProjection();
+    return {
+      sessionId: this.id,
+      sessionFile: this.sessionFile,
+      cwd: this.cwd,
+      sessionName: this.name,
+      model: this.state.model,
+      messageCount: this.state.messageCount,
+      isStreaming: this.state.isStreaming,
+    };
+  }
+
+  /** 从 jsonl 聚合 `get_session_stats` 的同一字段集（`contextUsage` 需要模型窗口，attach 诚实给 null）。 */
+  #stats() {
+    const messages = readHistory(this.sessionFile);
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+    let cost = 0;
+    let userMessages = 0;
+    let assistantMessages = 0;
+    let toolCalls = 0;
+    let toolResults = 0;
+    for (const m of messages) {
+      if (m.role === "user") userMessages++;
+      else if (m.role === "assistant") assistantMessages++;
+      else if (m.role === "toolResult") toolResults++;
+      toolCalls += m.toolCalls?.length ?? 0;
+      if (m.role !== "assistant" || !m.usage) continue;
+      const u = m.usage;
+      tokens.input += u.input ?? 0;
+      tokens.output += u.output ?? 0;
+      tokens.cacheRead += u.cacheRead ?? 0;
+      tokens.cacheWrite += u.cacheWrite ?? 0;
+      tokens.total += u.totalTokens ?? (u.input ?? 0) + (u.output ?? 0);
+      cost += u.cost?.total ?? 0;
+    }
+    return {
+      userMessages,
+      assistantMessages,
+      toolCalls,
+      toolResults,
+      totalMessages: messages.length,
+      tokens,
+      cost,
+      contextUsage: null,
+    };
+  }
+
+  /** 写 stdin 的动作在 attach 下没有对象：不静默吞掉，按只读错误报出去。 */
+  send(type) {
+    throw this.#readOnlyError(type);
+  }
+
+  answerUi(uiId) {
+    throw new HttpError(409, `session ${this.id} is attached (read-only): extension dialogs live in pid ${this.owner?.pid}`, "attached_read_only");
+  }
+
+  noteUserText(text) {
+    if (this.firstUserText) return false;
+    const trimmed = typeof text === "string" ? text.trim() : "";
+    if (!trimmed) return false;
+    this.firstUserText = trimmed.slice(0, PREVIEW_MAX);
+    return true;
+  }
+
+  adoptFirstUserText() {
+    if (this.firstUserText) return false;
+    const first = readHistory(this.sessionFile).find((m) => m.role === "user" && m.text);
+    if (!first) return false;
+    this.firstUserText = first.text.slice(0, PREVIEW_MAX);
+    return true;
+  }
+
+  touch() {
+    this.lastActivity = Date.now();
+  }
+
+  /** 与 `LiveSession.snapshot()` 同形（server 的会话列表/状态接口直接吃它）+ attach 专有字段。 */
+  snapshot() {
+    return {
+      id: this.id,
+      cwd: this.cwd,
+      name: this.name,
+      firstUserText: this.firstUserText,
+      model: this.state.model,
+      status: this.state.status,
+      ready: this.ready,
+      isStreaming: this.state.isStreaming,
+      isCompacting: this.state.isCompacting,
+      sessionFile: this.state.sessionFile,
+      pid: this.owner?.pid ?? null,
+      startedAt: new Date(this.startedAt).toISOString(),
+      lastActivity: new Date(this.lastActivity).toISOString(),
+      mode: "attached",
+      ownerPid: this.owner?.pid ?? null,
+    };
+  }
+
+  emit(event) {
+    const ev = { seq: ++this.seq, ...event };
+    this.ring.push(ev);
+    if (this.ring.length > RING_MAX) this.ring.splice(0, this.ring.length - RING_MAX);
+    for (const sub of this.subscribers) {
+      try {
+        sub(ev);
+      } catch (err) {
+        this.log("subscriber error", err.message);
+      }
+    }
+    return ev;
+  }
+
+  /** @param {(ev:any)=>void} fn @param {number} [since] @returns {()=>void} */
+  subscribe(fn, since = 0) {
+    for (const ev of this.ring) if (ev.seq > since) fn(ev);
+    this.subscribers.add(fn);
+    return () => this.subscribers.delete(fn);
+  }
+
+  /** attach 下没有「同一子进程改挂新会话」这回事（fork 是写命令，早被 409 挡下）。 */
+  rekey({ id, sessionFile, name, cwd, model }) {
+    const oldId = this.id;
+    this.id = id;
+    this.sessionFile = sessionFile ?? this.sessionFile;
+    this.name = name ?? this.name;
+    this.cwd = cwd ?? this.cwd;
+    if (model) this.model = model;
+    this.state.sessionFile = this.sessionFile;
+    this.state.sessionName = this.name;
+    this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
+    return oldId;
+  }
+
+  activeToolEvents() {
+    return [];
+  }
+
+  stop(reason = "stop") {
+    if (this.closed) return;
+    this.closed = true;
+    this.state.status = "closed";
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.emit({ type: "closed", reason });
+    this.onClose?.(reason);
+  }
+}
+
+function textOf(m) {
+  if (typeof m.content === "string") return m.content;
+  return (Array.isArray(m.content) ? m.content : [])
+    .filter((b) => b?.type === "text" && b.text)
+    .map((b) => b.text)
+    .join("\n");
+}
+
+function thinkingOf(m) {
+  return (Array.isArray(m.content) ? m.content : [])
+    .filter((b) => b?.type === "thinking" && b.thinking)
+    .map((b) => b.thinking)
+    .join("\n");
+}

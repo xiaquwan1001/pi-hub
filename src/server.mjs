@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
@@ -860,7 +861,13 @@ function mergedSessions(registry, { limit, before } = {}) {
 async function resolveTarget(registry, sessionId) {
   const live = registry.get(sessionId);
   if (live) return { live, entry: findSession(sessionId) };
-  const entry = findSession(sessionId);
+  let entry = findSession(sessionId);
+  if (!entry) {
+    // 0 消息的桌面会话：pi 还没建 jsonl（或头部没有 session 行）⇒ findSession 扫不到。
+    // 指针里写着 sessionFile，按 id 兜底定位一次；拿到文件才能判 attach，否则又会 spawn 双写。
+    const file = findSessionFileById(sessionId);
+    if (file) entry = { id: sessionId, cwd: null, name: null, file };
+  }
   if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
   return { live: null, entry };
 }
@@ -1453,7 +1460,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (!cwd) throw new HttpError(400, "cwd is required");
         if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`);
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
-        const entry = resumeId ? findSession(resumeId) : null;
+        let entry = resumeId ? findSession(resumeId) : null;
+        if (resumeId && !entry) {
+          // 同 resolveTarget：0 消息桌面会话还没有可被 findSession 扫到的 jsonl，按 id 找文件后再判 owner。
+          const file = findSessionFileById(resumeId);
+          if (file) entry = { id: resumeId, cwd: null, name: null, file };
+        }
         const id = resumeId ?? randomUUID();
         const session = await registry.open({
           id,
@@ -1634,6 +1646,18 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
           if (streamingBehavior) payload.streamingBehavior = streamingBehavior;
+          // attach 模式：会话的写者是桌面那个 pi 进程，hub 只把 prompt 投进它的信箱（本轮插话），
+          // 所以回 202（已接受、已转发）而不是 200（pi 已执行）——客户端据此显示「已转给桌面 pid X」。
+          if (session.mode === "attached") {
+            const forwarded = await session.command("prompt", payload);
+            session.noteUserText(text);
+            return json(res, 202, {
+              mode: "attached",
+              owner: forwarded?.owner ?? session.owner?.pid ?? null,
+              forwarded: true,
+              disposition: "attached",
+            });
+          }
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
           // session_locked 要原样透出：hub 回合结束会主动让锁，写前重抢；桌面这时已经占着就不能闷成 prompt_rejected。
@@ -1656,6 +1680,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const session = await requireLive(registry, sessionId);
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
+          if (session.mode === "attached") {
+            await session.command("follow_up", payload);
+            session.noteUserText(text);
+            return json(res, 202, { ok: true, mode: "attached", forwarded: true });
+          }
           const data = await session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "follow_up_rejected");
@@ -1670,6 +1699,10 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const body = await readJsonBody(req);
           if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
           const session = await requireLive(registry, sessionId);
+          if (session.mode === "attached") {
+            await session.command("steer", { message: body.text });
+            return json(res, 200, { ok: true, mode: "attached", forwarded: true });
+          }
           await session.command("steer", { message: body.text });
           return json(res, 200, { ok: true });
         }

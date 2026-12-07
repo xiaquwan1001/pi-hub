@@ -425,6 +425,7 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
 | `PI_HUB_AGENT_DIR` | 跟随 `PI_CODING_AGENT_DIR` | hub 自己的 agent 根覆盖（测试隔离/多实例用，优先级最高）；不设则用 `PI_CODING_AGENT_DIR`，再退 `~/.pi/agent` |
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
+| `PI_HUB_ATTACH=off` | on | 关掉 attach 模式（桌面持有会话时也照样 spawn，退回「两个写者」；只用于排障） |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi 的标准 agent 根（**单一真源**）：会话锁目录、`/v1/plugins`、扩展发现、默认会话库都从这里派生（`resolveAgentDir`/`AGENT_DIR`） |
 | `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS` | 见 `src/config.mjs` | 淘汰空闲会话阈值 / SSE 心跳间隔（后者主要用于测试压缩间隔） |
 | `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
@@ -508,10 +509,10 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
-| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
-| POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；非法 `streamingBehavior` → 400 |
+| POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；**attach 模式（桌面持有会话）→ `202 {mode:"attached",owner,forwarded:true,disposition:"attached"}`**（转信箱，见下文 attach 章节）；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
+| POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；**attach → `202 {ok:true,mode:"attached",forwarded:true}`**；非法 `streamingBehavior` → 400 |
 | POST | `/v1/upload?name=foo.pdf` | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
-| POST | `/v1/sessions/:id/steer` | `{text}` 流中插话 |
+| POST | `/v1/sessions/:id/steer` | `{text}` 流中插话；**attach → `200 {ok:true,mode:"attached",forwarded:true}`**（转信箱） |
 | POST | `/v1/sessions/:id/abort` | 停止当前 run |
 | POST | `/v1/sessions/:id/model` | `{provider, modelId}` |
 | POST | `/v1/sessions/:id/thinking` | `{level}` |
@@ -788,6 +789,45 @@ body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上�
 - 主令牌（`~/.config/pi-hub/token`）继续有效且**不需要签名** —— 配对出问题时 curl / CI 仍能进，不会把用户锁在外面。
 - 配对码：6 位数字 + 5 min TTL + 单次消费 + 每码失败 5 次锁定 + 每 IP 10 次/分 + 只允许 loopback 生成。
 
+## attach 模式：桌面在写时，手机只读跟随（一个写者）
+
+桌面 `pi` 打开会话 S 时，S 的真正写者是那个 pi 进程；hub 再起一个 `pi --mode rpc --session S` 就是**两个写者**
+（pi 不给会话文件加锁，两边各按自己加载时的 leaf 追加 ⇒ 文件长出两条支）。所以 hub 在 spawn 之前先读
+**主人指针**（`pi-session-integrity` 的 `<agentDir>/session-integrity/owners/<key>.owner.json`）：
+
+- **有活主人且不是 hub 自己的子进程 → attach 模式**：hub 不起子进程，手机变成**只读跟随**（`GET /v1/sessions/:id`
+  的 `session.mode` 是 `"attached"`，`pid` 是桌面那个 pi）。
+  判据用 **presence（`mailbox/presence/<pid>.json` 的 `sessionId`）+ `readlink /proc/<pid>/cwd`** 两路；
+  **不要**用 `pgrep -fa 'pi --mode rpc.*<id>'`：pi 1.8.0 启动后把 `argv` 改写成单字 `pi`，该 pattern 对桌面与 hub 子进程都恒 0（假读数）。
+- **无指针 / 指针已死 / 指针就是 hub 自己** → 正常 spawn（子进程会自己抢指针成为 owner）＝**接管**。
+  判活口径：`pid` 在 `/proc` 里 + starttime 一致 + 心跳 `updatedAt` 在 **45 s** 内；
+  坏 JSON / 缺 `updatedAt` / 判不出来一律**当没主人**（宁可多起一个 pi，也不静默把会话变成只读）。
+- 运维回退开关：**`PI_HUB_ATTACH=off`** 关掉整个 attach 分支（退回「两个写者」的老行为，只在排障时用）。
+
+attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
+
+| 请求 | attach 下的行为 |
+|---|---|
+| `get_state` / `get_messages` / `get_session_stats` / `get_entries` / `get_available_thinking_levels` | 从会话 `.jsonl` 投影（`get_entries` 诚实返回 `{entries:[],leafId:null}`：attach 没有树节点） |
+| `POST /prompt` | **`202`** `{mode:"attached", owner:<桌面 pid>, forwarded:true, disposition:"attached"}`：文本投进主人的信箱（`inbox/<ownerPid>/*.json`，`deliverAs:"steer"` = 本轮插话，不等收尾） |
+| `POST /follow-up` / `POST /steer` | `202` / `200` + `{ok:true, mode:"attached", forwarded:true}`：分别以 `deliverAs:"followUp"` / `"steer"` 投递 |
+| 其余写接口（`/model`、`/thinking`、`/name`、`/abort`、`/compact`、`/fork`、`/export`、`queue/clear`…） | **`409 {code:"attached_read_only"}`**：只读跟随不假装能改别人的会话；要在桌面上做，或先关掉桌面那个会话 |
+
+边界（客户端要照它做 UI，别指望更多）：
+
+- **没有 token 流**：attach 只到「完整消息」粒度。tail 每 500 ms 增量读 `.jsonl`（只吃完整行），
+  落盘的 assistant 消息以 `assistant_start` + `assistant_message` + `turn_end` 发出，工具调用细节从
+  toolCall/toolResult 投影成 `tool_start` / `tool_end`（没有 `tool_progress` 增量）。
+- **不发 `user_message`**：手机自己发的消息客户端已有乐观气泡；桌面自己敲的消息靠刷新历史（重拉 `/messages`），
+  否则同一句话会出现两个气泡。
+- **图片不转发**：信箱只带文本，`prompt` 带 `images` 会 `409 attached_read_only`（不静默丢图）。
+- **owner 掉线 ⇒ 自动退出 attach**：轮询复查指针，主人消失/心跳过期就发 `settled` 再 `stop("owner_gone")`；
+  下一次写请求自然改走 spawn（= 主线交接）。
+- **重启是人工步骤**：改完这些行为不自动重启 hub（`systemctl --user restart pi-hub` 或 `pi-hub restart` 由你自己决定时机）。
+
+> 版本提醒：主人指针由 `pi-session-integrity` 写。**没装它就没有指针**，hub 一律 spawn（attach 不会触发）——
+> 这与「锁插件是可选安装」同一个思路：hub 不预设邻居装了哪个插件。
+
 ## 单写者语义（内置锁；装插件则与桌面扩展共用同一份）
 
 pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
@@ -797,6 +837,8 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
    装了 `pi-session-lock` 插件时改成 import 插件 `core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），
    于是能与桌面 pi / 其它装了插件的进程**互相看见同一把锁**。两种模式落盘命名空间完全相同：
    `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
+   - **第一真源是主人指针**（`session-integrity/owners/*.owner.json`，桌面 pi 与 hub 的子 pi 都写它）：
+   写入口先问指针，有活主人 ⇒ `409 session_locked`（`source:"integrity"`）。旧的 `session-locks/` 只剩兼容读；
    - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
    - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"` 与 `idleYield:true`；
    - **按轮持锁（2026-12-05 起）**：回合结束（`agent_settled` = pi 不会再自动干活）立即 `release()`，

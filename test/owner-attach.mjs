@@ -1,0 +1,574 @@
+#!/usr/bin/env node
+// attach 模式（一个写者 + 手机只读跟随）的单测：判活矩阵 / attach 判定 / 只读投影 / 信箱投递 / tail。
+//
+// 零依赖、不 spawn 真 pi、不联网、不碰真实 `~/.pi`：
+//   - `PI_HUB_AGENT_DIR` + `PI_MAILBOX_DIR` + `PI_HUB_CONFIG_DIR` + `PI_CODING_AGENT_SESSION_DIR`
+//     全部指到一次性临时目录（config.mjs 在 import 期就读这些常量，所以必须在 import 前设）；
+//   - 会话 `.jsonl` 是自己写的夹具；「活主人」用**真的活着的 pid**（父进程）+ 真实 `/proc` starttime，
+//     这样判活路径走的是生产代码，不用桩；
+//   - 「坏样本自证」把 `src/` 整个复制一份、把判活改成恒 false，attach 断言必须红 —— 证明这组测试不是恒绿。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-owner-attach-"));
+const AGENT_DIR = path.join(TMP, "agent");
+const MAILBOX_DIR = path.join(TMP, "mailbox");
+fs.mkdirSync(AGENT_DIR, { recursive: true });
+fs.mkdirSync(MAILBOX_DIR, { recursive: true });
+process.env.PI_HUB_AGENT_DIR = AGENT_DIR;
+process.env.PI_MAILBOX_DIR = MAILBOX_DIR;
+process.env.PI_HUB_CONFIG_DIR = path.join(TMP, "config");
+process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TMP, "sessions");
+delete process.env.PI_HUB_ATTACH;
+
+const { ownerPath, readOwner, sendMailboxMessage, findSessionFileById, OWNER_TTL_MS } = await import("../src/session-owner.mjs");
+const { AttachedSession, ATTACH_TAIL_MS } = await import("../src/attached-session.mjs");
+const { Registry } = await import("../src/registry.mjs");
+const lock = await import("../src/session-lock.mjs");
+
+let pass = 0;
+let fail = 0;
+const results = [];
+function test(name, fn) {
+  try {
+    const out = fn();
+    if (out && typeof out.then === "function") throw new Error("test() 只收同步用例，异步用 awaitTest");
+    results.push({ name, ok: true });
+    pass++;
+    console.log(`PASS ${name}`);
+  } catch (err) {
+    results.push({ name, ok: false, detail: err.message });
+    fail++;
+    console.log(`FAIL ${name}\n     ${err.message}`);
+  }
+}
+async function awaitTest(name, fn) {
+  try {
+    await fn();
+    pass++;
+    console.log(`PASS ${name}`);
+  } catch (err) {
+    fail++;
+    console.log(`FAIL ${name}\n     ${err.message}`);
+  }
+}
+
+const nowIso = () => new Date().toISOString();
+const SELF = process.pid;
+
+/** 一个**真的活着**的 pid（父进程 = npm/node 的父），用它扮演桌面 pi。 */
+const LIVE_PID = process.ppid;
+
+function startTimeOf(pid) {
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+}
+
+let fixtureSeq = 0;
+function sessionFileFixture(lines = []) {
+  const file = path.join(TMP, `sess-${++fixtureSeq}.jsonl`);
+  fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + (lines.length ? "\n" : ""));
+  return file;
+}
+
+/** 写一份 owner 指针（与 `pi-session-integrity` 逐字段一致）。 */
+function writePointer(file, patch = {}) {
+  const pointer = ownerPath(file);
+  fs.mkdirSync(path.dirname(pointer), { recursive: true });
+  const record = {
+    v: 1,
+    token: "fixture-token",
+    pid: LIVE_PID,
+    startTime: startTimeOf(LIVE_PID),
+    sessionFile: fs.realpathSync(file),
+    cwd: TMP,
+    mode: "owner",
+    claimedAt: nowIso(),
+    updatedAt: nowIso(),
+    ...patch,
+  };
+  fs.writeFileSync(pointer, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  return record;
+}
+const dropPointer = (file) => fs.rmSync(ownerPath(file), { force: true });
+
+// ---------------------------------------------------------------- 1) 判活矩阵
+{
+  const file = sessionFileFixture([{ type: "session", id: "s-owner", cwd: TMP, timestamp: nowIso() }]);
+
+  test("无指针 → no-pointer（fail-open 到 spawn）", () => {
+    dropPointer(file);
+    const st = readOwner(file);
+    assert.equal(st.alive, false);
+    assert.equal(st.owner, null);
+    assert.equal(st.reason, "no-pointer");
+    assert.equal(st.stalePointer, false);
+  });
+
+  test("活主人（真 pid + 真 starttime + 新鲜心跳）", () => {
+    writePointer(file);
+    const st = readOwner(file);
+    assert.equal(st.alive, true, st.reason);
+    assert.equal(st.reason, "alive");
+    assert.equal(st.owner.pid, LIVE_PID);
+    assert.equal(st.stalePointer, false);
+  });
+
+  test("pid 消失 → pid-gone（可接管）", () => {
+    writePointer(file, { pid: 999_999, startTime: "1" });
+    const st = readOwner(file);
+    assert.equal(st.alive, false);
+    assert.equal(st.reason, "pid-gone");
+    assert.equal(st.stalePointer, true);
+  });
+
+  test("starttime 不符（pid 被复用）→ starttime-mismatch", () => {
+    writePointer(file, { startTime: "1" });
+    const st = readOwner(file);
+    assert.equal(st.alive, false);
+    assert.equal(st.reason, "starttime-mismatch");
+  });
+
+  test(`心跳过期（> ${OWNER_TTL_MS}ms）→ stale-heartbeat`, () => {
+    writePointer(file, { updatedAt: new Date(Date.now() - OWNER_TTL_MS - 5_000).toISOString() });
+    const st = readOwner(file);
+    assert.equal(st.alive, false);
+    assert.equal(st.reason, "stale-heartbeat");
+    assert.equal(st.stalePointer, true);
+  });
+
+  test("updatedAt 缺失 → 不活（判不出新旧就不许沉默进只读）", () => {
+    writePointer(file);
+    const pointer = ownerPath(file);
+    fs.writeFileSync(pointer, JSON.stringify({ ...JSON.parse(fs.readFileSync(pointer, "utf8")), updatedAt: undefined }));
+    assert.equal(readOwner(file).alive, false);
+  });
+
+  test("坏 JSON → bad-json + stalePointer（可接管）", () => {
+    dropPointer(file);
+    fs.mkdirSync(path.dirname(ownerPath(file)), { recursive: true });
+    fs.writeFileSync(ownerPath(file), '{"pid": 12');
+    const st = readOwner(file);
+    assert.equal(st.alive, false);
+    assert.equal(st.reason, "bad-json");
+    assert.equal(st.stalePointer, true);
+  });
+
+  test("selfPid（指针就是本进程）→ 活，reason=self", () => {
+    writePointer(file, { pid: SELF, startTime: startTimeOf(SELF) });
+    const st = readOwner(file);
+    assert.equal(st.alive, true);
+    assert.equal(st.reason, "self");
+  });
+
+  test("selfPid 可注入（判活口径不绑死 process.pid）", () => {
+    writePointer(file);
+    assert.equal(readOwner(file, { selfPid: LIVE_PID }).reason, "self");
+  });
+
+  test("锁协议先查指针：活主人 → peek live / claim conflict", () => {
+    writePointer(file);
+    const probe = lock.peek(file);
+    assert.equal(probe.state, "live");
+    assert.equal(probe.source, "integrity");
+    const claimed = lock.claim(file, { writerPid: 4242 });
+    assert.equal(claimed.ok, false);
+    assert.equal(claimed.state, "conflict");
+    assert.equal(claimed.owner.pid, LIVE_PID);
+  });
+
+  test("锁协议：写者 pid 就是主人 / 死指针 → 透传原实现", () => {
+    writePointer(file);
+    // writerPid = 主人 pid（hub 代管时是 pi 子进程）不算冲突
+    assert.notEqual(lock.claim(file, { writerPid: LIVE_PID }).state, "conflict");
+    dropPointer(file);
+    assert.notEqual(lock.peek(file).state, "live");
+  });
+}
+
+// ---------------------------------------------------------------- 2) Registry.open：attach vs spawn
+const attachFile = sessionFileFixture([
+  { type: "session", id: "s-attach", cwd: TMP, timestamp: nowIso() },
+  { type: "message", id: "m1", parentId: null, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "手机能看到吗" }] } },
+  {
+    type: "message",
+    id: "m2",
+    parentId: "m1",
+    timestamp: nowIso(),
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "看到了" },
+        { type: "toolCall", id: "t1", name: "bash", arguments: { cmd: "ls" } },
+      ],
+      usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 1, totalTokens: 15, cost: { total: 0.01 } },
+      durationMs: 120,
+      stopReason: "toolUse",
+      model: "fixture-model",
+      timestamp: Date.now(),
+    },
+  },
+  {
+    type: "message",
+    id: "m3",
+    parentId: "m2",
+    timestamp: nowIso(),
+    message: { role: "toolResult", toolCallId: "t1", toolName: "bash", isError: false, durationMs: 50, content: [{ type: "text", text: "out" }] },
+  },
+  {
+    type: "message",
+    id: "m4",
+    parentId: "m3",
+    timestamp: nowIso(),
+    message: { role: "assistant", content: [{ type: "text", text: "做完了" }], timestamp: Date.now() },
+  },
+]);
+
+/** 假 LiveSession：只记「有没有被叫去 spawn」，绝不真起 pi。 */
+function fakeRegistry() {
+  const spawned = [];
+  const registry = new Registry({
+    log: () => {},
+    createSession: (opts) => {
+      spawned.push(opts.id);
+      return {
+        id: opts.id,
+        cwd: opts.cwd,
+        sessionFile: opts.sessionFile ?? null,
+        name: opts.name ?? null,
+        state: { status: "idle", isStreaming: false, isCompacting: false },
+        snapshot() {
+          return { id: this.id, status: "idle", isStreaming: false, isCompacting: false };
+        },
+        async start() {
+          return this;
+        },
+        stop() {},
+        closed: false,
+      };
+    },
+  });
+  return { registry, spawned };
+}
+
+const openCase = (file, patch) => {
+  writePointer(file, patch);
+  const { registry, spawned } = fakeRegistry();
+  return registry.open({ id: `id-${path.basename(file)}`, cwd: TMP, sessionFile: file }).then((session) => ({ session, spawned }));
+};
+
+const attachOpened = await openCase(attachFile);
+test("Registry.open：活主人 + 别的 pid ⇒ AttachedSession（不 spawn）", () => {
+  assert.equal(attachOpened.session.mode, "attached");
+  assert.equal(attachOpened.session.owner.pid, LIVE_PID);
+  assert.deepEqual(attachOpened.spawned, []);
+});
+
+const deadOpened = await openCase(sessionFileFixture([{ type: "session", id: "s-dead", timestamp: nowIso() }]), { pid: 999_999, startTime: "1" });
+test("Registry.open：死指针 ⇒ 走 spawn（= 接管）", () => {
+  assert.equal(deadOpened.session.mode, undefined);
+  assert.equal(deadOpened.spawned.length, 1);
+});
+
+process.env.PI_HUB_ATTACH = "off";
+const offOpened = await openCase(attachFile);
+delete process.env.PI_HUB_ATTACH;
+test("Registry.open：PI_HUB_ATTACH=off ⇒ 关掉 attach 分支（运维回退）", () => {
+  assert.equal(offOpened.session.mode, undefined);
+  assert.equal(offOpened.spawned.length, 1);
+});
+
+const selfOpened = await openCase(attachFile, { pid: SELF, startTime: startTimeOf(SELF) });
+test("Registry.open：指针是本进程 ⇒ spawn（hub 自己起的子进程不算 attach）", () => {
+  assert.equal(selfOpened.session.mode, undefined);
+  assert.equal(selfOpened.spawned.length, 1);
+});
+
+// ---------------------------------------------------------------- 3) 只读投影
+const projectionFile = sessionFileFixture([
+  { type: "session", id: "s-proj", cwd: TMP, timestamp: nowIso() },
+  { type: "message", id: "m1", timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "第一句" }] } },
+  {
+    type: "message",
+    id: "m2",
+    timestamp: nowIso(),
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "想想" },
+        { type: "text", text: "答案" },
+        { type: "toolCall", id: "t1", name: "read", arguments: { file: "a" } },
+      ],
+      usage: { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, totalTokens: 120, cost: { total: 0.02 } },
+      model: "fixture-model",
+      timestamp: Date.now(),
+    },
+  },
+  { type: "message", id: "m3", timestamp: nowIso(), message: { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "内容" }] } },
+]);
+writePointer(projectionFile);
+const attached = new AttachedSession({ id: "s-proj", cwd: TMP, name: "投影", model: "fixture-model", sessionFile: projectionFile, owner: writePointer(projectionFile), log: () => {} });
+await attached.start();
+
+await awaitTest("get_state：messageCount / isStreaming / sessionFile", async () => {
+  const state = await attached.command("get_state");
+  assert.equal(state.sessionId, "s-proj");
+  assert.equal(state.sessionFile, projectionFile);
+  assert.equal(state.messageCount, 3);
+  assert.equal(state.isStreaming, false);
+});
+
+await awaitTest("get_session_stats：message 计数 + tokens 聚合", async () => {
+  const stats = await attached.command("get_session_stats");
+  assert.deepEqual(
+    { userMessages: stats.userMessages, assistantMessages: stats.assistantMessages, toolCalls: stats.toolCalls, toolResults: stats.toolResults, totalMessages: stats.totalMessages },
+    { userMessages: 1, assistantMessages: 1, toolCalls: 1, toolResults: 1, totalMessages: 3 },
+  );
+  assert.deepEqual(stats.tokens, { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, total: 120 });
+  assert.equal(stats.cost, 0.02);
+  assert.equal(stats.contextUsage, null);
+});
+
+await awaitTest("get_messages：从会话文件投影出完整历史", async () => {
+  const data = await attached.command("get_messages");
+  assert.equal(data.messages.length, 3);
+  assert.equal(data.messages[0].text, "第一句");
+  assert.equal(data.messages[1].text, "答案");
+  assert.equal(data.messages[1].thinking, "想想");
+  assert.deepEqual(data.messages[1].toolCalls, [{ id: "t1", name: "read", args: { file: "a" } }]);
+  assert.equal(data.messages[2].role, "toolResult");
+});
+
+await awaitTest("get_entries 诚实空集 / get_available_thinking_levels", async () => {
+  assert.deepEqual(await attached.command("get_entries"), { entries: [], leafId: null, nextSince: null });
+  assert.deepEqual(await attached.command("get_available_thinking_levels"), { levels: ["off", "low", "medium", "high"] });
+});
+
+await awaitTest("snapshot：与 LiveSession 同形 + mode/ownerPid", async () => {
+  const snap = attached.snapshot();
+  for (const key of ["id", "cwd", "name", "model", "status", "ready", "isStreaming", "isCompacting", "sessionFile", "pid", "startedAt", "lastActivity"]) {
+    assert.ok(key in snap, `snapshot 缺字段 ${key}`);
+  }
+  assert.equal(snap.mode, "attached");
+  assert.equal(snap.ownerPid, LIVE_PID);
+  assert.equal(snap.pid, LIVE_PID);
+});
+
+// ---------------------------------------------------------------- 4) 信箱投递
+const inboxOf = (pid) => path.join(MAILBOX_DIR, "inbox", String(pid));
+const readInbox = (pid) =>
+  fs.existsSync(inboxOf(pid))
+    ? fs.readdirSync(inboxOf(pid)).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(inboxOf(pid), f), "utf8")))
+    : [];
+
+await awaitTest("prompt → inbox/<ownerPid>/*.json（deliverAs=steer，0600）", async () => {
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  const data = await attached.command("prompt", { message: "手机插一句" });
+  assert.equal(data.mode, "attached");
+  assert.equal(data.owner, LIVE_PID);
+  assert.equal(data.forwarded, true);
+  const files = fs.readdirSync(inboxOf(LIVE_PID)).filter((f) => f.endsWith(".json"));
+  assert.equal(files.length, 1);
+  const file = path.join(inboxOf(LIVE_PID), files[0]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const payload = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(payload.text, "手机插一句");
+  assert.equal(payload.from, "pi-hub");
+  assert.equal(payload.deliverAs, "steer");
+  assert.ok(Number.isFinite(Date.parse(payload.ts)));
+});
+
+await awaitTest("follow_up → deliverAs=followUp；steer → steer", async () => {
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  await attached.command("follow_up", { message: "说完再做" });
+  await attached.command("steer", { message: "插话" });
+  const payloads = readInbox(LIVE_PID);
+  assert.deepEqual(payloads.map((p) => p.deliverAs).sort(), ["followUp", "steer"]);
+  assert.deepEqual(payloads.map((p) => p.text).sort(), ["插话", "说完再做"]);
+});
+
+await awaitTest("sendMailboxMessage 原子写（目录里不留 tmp 残留）", async () => {
+  fs.rmSync(inboxOf(777_001), { recursive: true, force: true });
+  sendMailboxMessage({ pid: 777_001, text: "直接投递", deliverAs: "steer" });
+  const entries = fs.readdirSync(inboxOf(777_001));
+  assert.equal(entries.filter((f) => f.includes(".tmp")).length, 0);
+  assert.equal(entries.filter((f) => f.endsWith(".json")).length, 1);
+});
+
+// ---------------------------------------------------------------- 5) 写命令一律 409 attached_read_only
+await awaitTest("写命令 → 409 attached_read_only（不假装能改别人的会话）", async () => {
+  const writes = [
+    ["set_model", { provider: "p", modelId: "m" }],
+    ["set_thinking_level", { level: "high" }],
+    ["set_session_name", { name: "x" }],
+    ["abort", {}],
+    ["compact", {}],
+    ["fork", { entryId: "m1" }],
+    ["clear_queue", {}],
+    ["export_html", { outputPath: path.join(TMP, "x.html") }],
+  ];
+  for (const [type, payload] of writes) {
+    await assert.rejects(
+      () => attached.command(type, payload),
+      (err) => {
+        assert.equal(err.status, 409, `${type} 应为 409，实际 ${err.status}`);
+        assert.equal(err.code, "attached_read_only", `${type} code=${err.code}`);
+        return true;
+      },
+    );
+  }
+  assert.throws(() => attached.send("prompt", {}), (err) => err.code === "attached_read_only");
+});
+
+await awaitTest("prompt 带图片 → 409（attach 没有图片通道，不静默丢图）", async () => {
+  await assert.rejects(
+    () => attached.command("prompt", { message: "看图", images: [{ data: "x", mimeType: "image/png" }] }),
+    (err) => err.code === "attached_read_only",
+  );
+});
+
+// ---------------------------------------------------------------- 6) tail：整条消息粒度
+await awaitTest("tail：追加一条 assistant 行 → assistant_message/turn_end/tool_*（不发 user_message）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-tail", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-tail", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0; // start 的 ready 不算
+
+  const append = (rec) => fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+  append({ type: "message", id: "u1", timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "桌面敲的" }] } });
+  append({
+    type: "message",
+    id: "a1",
+    timestamp: nowIso(),
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "桌面的回答" },
+        { type: "toolCall", id: "tc1", name: "bash", arguments: { cmd: "pwd" } },
+      ],
+      usage: { input: 7, output: 3, totalTokens: 10 },
+      durationMs: 88,
+      timestamp: Date.now(),
+    },
+  });
+  append({ type: "message", id: "r1", timestamp: nowIso(), message: { role: "toolResult", toolCallId: "tc1", toolName: "bash", content: [{ type: "text", text: "/tmp" }] } });
+
+  const deadline = Date.now() + 2_000; // 短轮询上限 2s（tail 间隔 500ms）
+  while (Date.now() < deadline && !events.some((ev) => ev.type === "assistant_message")) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  session.stop("test-done");
+
+  const types = events.map((ev) => ev.type);
+  assert.ok(types.includes("assistant_message"), `没等到 assistant_message（拿到 ${types.join(",")}）`);
+  const message = events.find((ev) => ev.type === "assistant_message");
+  assert.equal(message.text, "桌面的回答");
+  assert.equal(message.durationMs, 88);
+  assert.equal(message.stopReason ?? null, null);
+  assert.ok(types.includes("assistant_start"));
+  assert.ok(types.includes("turn_end"));
+  assert.ok(types.includes("tool_start") && events.find((ev) => ev.type === "tool_start").id === "tc1");
+  assert.ok(types.includes("tool_end") && events.find((ev) => ev.type === "tool_end").preview === "/tmp");
+  assert.equal(types.filter((t) => t === "user_message").length, 0, "attach 不许发 user_message（会双气泡）");
+  assert.ok(types.includes("status"), "文件增长应发 status");
+});
+
+await awaitTest("tail：owner 掉线 ⇒ settled + stop(owner_gone)，registry 里被移除", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-gone", cwd: TMP, timestamp: nowIso() }]);
+  const { registry, spawned } = fakeRegistry();
+  writePointer(file);
+  const session = await registry.open({ id: "s-gone", cwd: TMP, sessionFile: file });
+  assert.equal(session.mode, "attached");
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  const closed = new Promise((resolve) => session.subscribe((ev) => ev.type === "closed" && resolve(ev.reason)));
+  dropPointer(file);
+  const reason = await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve("timeout"), 3 * ATTACH_TAIL_MS))]);
+  assert.equal(reason, "owner_gone");
+  assert.ok(events.some((ev) => ev.type === "settled"));
+  assert.equal(registry.get("s-gone"), null);
+  assert.equal(spawned.length, 0);
+});
+
+await awaitTest("0 消息桌面会话：entry=null 时按 id 从 owner 指针定位文件并 attach（不 spawn）", async () => {
+  const id = `0msg-${Date.now().toString(36)}`;
+  const file = path.join(TMP, `2026-12-07_${id}.jsonl`);
+  fs.writeFileSync(file, ""); // 桌面刚开会话：0 消息、findSession 扫不到
+  writePointer(file);
+  const found = findSessionFileById(id);
+  assert.equal(found, fs.realpathSync(file), "按 id 应能从 pointer.sessionFile 定位到文件");
+  assert.equal(findSessionFileById(`absent-${id}`), null, "不存在的 id 必须返回 null（不许凭猜 attach）");
+  const { registry, spawned } = fakeRegistry();
+  const session = await registry.open({ id, cwd: TMP, sessionFile: found });
+  assert.equal(session.mode, "attached", `0 消息会话仍应 attach（mode=${session.mode}）`);
+  assert.equal(spawned.length, 0, "attach 不许 spawn");
+  session.stop("test-done");
+});
+
+// ---------------------------------------------------------------- 7) 坏样本自证
+const probeSrc = path.join(TMP, "probe");
+fs.cpSync(path.join(ROOT, "src"), path.join(probeSrc, "src"), { recursive: true });
+const probeFile = sessionFileFixture([{ type: "session", id: "s-probe", cwd: TMP, timestamp: nowIso() }]);
+writePointer(probeFile);
+const probeRunner = path.join(probeSrc, "probe-runner.mjs");
+fs.writeFileSync(
+  probeRunner,
+  `import { Registry } from "./src/registry.mjs";
+const registry = new Registry({
+  log: () => {},
+  // 假 LiveSession：坏样本里也不能真 spawn pi
+  createSession: () => ({ id: "fake", closed: false, state: { status: "idle" }, async start() { return this; }, stop() {}, snapshot: () => ({}) }),
+});
+const session = await registry.open({ id: "s-probe", cwd: ${JSON.stringify(TMP)}, sessionFile: ${JSON.stringify(probeFile)} });
+if (session.mode !== "attached") {
+  console.error("NOT ATTACHED mode=" + session.mode);
+  process.exit(1);
+}
+session.stop("probe");
+console.log("ATTACHED");
+`,
+);
+const probeEnv = { ...process.env };
+const runProbe = () =>
+  spawnSync(process.execPath, [probeRunner], { cwd: probeSrc, env: probeEnv, encoding: "utf8", timeout: 30_000 });
+
+test("坏样本自证：基线（真源码）probe 必须 attach", () => {
+  const run = runProbe();
+  assert.equal(run.status, 0, `probe exit=${run.status} ${run.stderr}`);
+  assert.match(run.stdout, /ATTACHED/);
+});
+
+test("坏样本自证：把「活 owner 判活」改成恒 false ⇒ attach 断言必须红", () => {
+  const target = path.join(probeSrc, "src", "session-owner.mjs");
+  const original = fs.readFileSync(target, "utf8");
+  const mutated = original.replace(/alive: true/g, "alive: false");
+  assert.notEqual(mutated, original, "坏样本没改到任何一行（锚点漂了，这条自证会变成恒绿）");
+  fs.writeFileSync(target, mutated);
+  try {
+    const run = runProbe();
+    assert.notEqual(run.status, 0, `判活恒 false 时 probe 仍通过：${run.stdout}`);
+    assert.match(run.stderr + run.stdout, /NOT ATTACHED/);
+  } finally {
+    fs.writeFileSync(target, original);
+  }
+});
+
+// ---------------------------------------------------------------- 收尾
+for (const session of [attached, attachOpened.session, deadOpened.session, offOpened.session, selfOpened.session]) {
+  try {
+    session?.stop?.("test-done");
+  } catch {
+    /* ignore */
+  }
+}
+fs.rmSync(TMP, { recursive: true, force: true });
+console.log(fail === 0 ? `OWNER-ATTACH: OK (${pass} passed)` : `OWNER-ATTACH: ${fail} FAILURE(S)`);
+process.exit(fail === 0 ? 0 : 1);

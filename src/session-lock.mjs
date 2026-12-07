@@ -39,6 +39,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOME } from "./config.mjs";
 import { REQUIRED_CORE_EXPORTS, SUPPORTED_CORE_API, lockCoreCandidates } from "./lock-protocol.mjs";
+import { readOwner } from "./session-owner.mjs";
 import * as fallbackLock from "./session-lock-fallback.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -174,11 +175,68 @@ export const supportedCoreApi = SUPPORTED_CORE_API;
 
 export const identity = impl.identity;
 export const lockDirFor = impl.lockDirFor;
-export const peek = impl.peek;
-export const claim = impl.claim;
 export const release = impl.release;
 export const classify = impl.classify;
-export const readOwner = impl.readOwner;
+/**
+ * 两套「owner」文件，不要混：
+ *   - **主人指针**（A lane `pi-session-integrity`，`<agentDir>/session-integrity/owners/<key>.owner.json`）
+ *     —— 桌面 pi / hub 的子 pi 都会写，是本模块判「有活主人」的第一真源；内部用 `readOwner`（import 自
+ *     `session-owner.mjs`）读它，**本模块不写**。
+ *   - **锁协议 owner.json**（`<agentDir>/session-locks/<key>.lock/owner.json`，`lock-protocol.mjs` 定义）
+ *     —— 只有装了 `pi-session-lock` 的进程写它，旧机器兼容读。它的读方沿用原导出名 `readOwner`（对外 API 不变）。
+ */
+const readLockOwner = impl.readOwner;
+export { readLockOwner as readOwner };
+
+/**
+ * 会话锁的**第一真源**：`pi-session-integrity` 的 owner 指针（PLAN §1.4）。
+ *
+ * 旧的 `session-locks/` 命名空间只有装了 `pi-session-lock` 的进程会写，桌面 pi 不写它 ⇒
+ * 「桌面正开着这份会话」在 hub 里看不见（真机上 doctor 打印 `session lock: fallback`）。
+ * 现在所有写入口先问指针：**有活主人就是 live**，这就是 `409 session_locked` 的唯一真源。
+ *
+ * `writerPid` = 真正写盘的那个进程：hub 代管时是 pi 子进程 pid（它自己会抢指针，于是 pid 对得上），
+ * 本进程 pid 同理不算冲突。其余情况（插件/内置锁）照原实现走，`session-locks/` 只作兼容读。
+ */
+function ownerHolder(file, writerPid) {
+  if (!file) return null;
+  const state = readOwner(file);
+  if (!state.alive || !state.owner) return null;
+  if (state.owner.pid === writerPid || state.owner.pid === process.pid) return null;
+  return state.owner;
+}
+
+/** 只读探测：活主人优先报 live（`source: "integrity"`），否则透传 impl.peek。 */
+export function peek(sessionFile, opts = {}) {
+  const owner = ownerHolder(sessionFile, opts.writerPid);
+  if (owner) {
+    return {
+      state: "live",
+      dir: null,
+      owner,
+      source: "integrity",
+      reason: `owned by live pi pid ${owner.pid} (session-integrity owner pointer)`,
+    };
+  }
+  return impl.peek(sessionFile, opts);
+}
+
+/** 认领：活主人优先判 conflict，否则透传 impl.claim（fallback 保留）。 */
+export function claim(sessionFile, opts = {}) {
+  const owner = ownerHolder(sessionFile, opts.writerPid);
+  if (owner) {
+    return {
+      ok: false,
+      state: "conflict",
+      dir: null,
+      owner,
+      source: "integrity",
+      reason: `owned by live pi pid ${owner.pid} (session-integrity owner pointer)`,
+    };
+  }
+  return impl.claim(sessionFile, opts);
+}
+
 /** 判活能力（插件若没导出就报 plugin，doctor 只用来提示平台差异）。 */
 export const capabilities =
   typeof impl.capabilities === "function"

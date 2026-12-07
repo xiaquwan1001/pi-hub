@@ -1,5 +1,7 @@
 import { MAX_LIVE, EVICT_IDLE_MS } from "./config.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
+import { AttachedSession } from "./attached-session.mjs";
+import { readOwner } from "./session-owner.mjs";
 
 export class HttpError extends Error {
   constructor(status, message, code = undefined) {
@@ -7,6 +9,14 @@ export class HttpError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+/**
+ * attach 分支的运维回退开关：`PI_HUB_ATTACH=off` ⇒ 永远 spawn（等于退回「两个写者」的老行为）。
+ * 每次 `open()` 现读环境变量（而不是模块常量），这样同一个进程里测/排障都能切换。
+ */
+function attachEnabled(env = process.env) {
+  return String(env.PI_HUB_ATTACH ?? "").toLowerCase() !== "off";
 }
 
 export class Registry {
@@ -102,7 +112,7 @@ export class Registry {
         "too_many_live",
       );
     }
-    const session = this.createSession({ ...opts, log: this.log });
+    const session = this.#create(opts);
     session.onClose = () => {
       if (this.live.get(session.id) === session) this.live.delete(session.id);
     };
@@ -114,6 +124,21 @@ export class Registry {
       throw err;
     }
     return session;
+  }
+
+  /**
+   * attach 判定（PLAN §1.2）：**有活 owner 且不是本进程** ⇒ 只读跟随，不 spawn。
+   * 无指针 / 死指针 / 指针就是自己 ⇒ 走原来的 LiveSession（子进程会自己抢指针成为 owner）。
+   * 判不出（坏 JSON、坏心跳）一律 spawn：宁可多起一个 pi，也不静默把会话变成只读。
+   */
+  #create(opts) {
+    const ownerState = opts.sessionFile && attachEnabled() ? readOwner(opts.sessionFile) : null;
+    const owner = ownerState?.alive && ownerState.owner.pid !== process.pid ? ownerState.owner : null;
+    if (owner) {
+      this.log("attach", opts.id, `owned by live pi pid ${owner.pid} (${ownerState.reason})`);
+      return new AttachedSession({ ...opts, owner, log: this.log });
+    }
+    return this.createSession({ ...opts, log: this.log });
   }
 
   /** fork 后把同一个子进程从旧 id 改挂到新 id。 */

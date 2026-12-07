@@ -5,11 +5,36 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.14.0 — 2026-12-07
+
+**attach 模式：桌面在写时，手机只读跟随（一个写者）**
+- **spawn 之前先读主人指针**（`pi-session-integrity` 的 `session-integrity/owners/<key>.owner.json`，新增 `src/session-owner.mjs`）：
+  有活主人且不是 hub 自己的子进程 ⇒ **不起 `pi` 子进程**，改用 `src/attached-session.mjs` 只读跟随；
+  无指针/死指针/指针就是本进程 ⇒ 照旧 spawn（子进程自己抢指针成为 owner = 接管）。判活口径与插件逐条一致
+  （`/proc` 存在 + starttime 一致 + 心跳 `updatedAt` ≤ 45 s），坏 JSON/缺心跳一律当没主人（fail-open 到 spawn）。
+  运维回退开关 `PI_HUB_ATTACH=off`。
+- **attach 读**：`get_state`/`get_messages`/`get_session_stats`/`get_entries`/`get_available_thinking_levels` 从会话 `.jsonl` 投影
+  （`get_entries` 诚实返回空集）；SSE 每 500 ms 增量 tail（按 `(ino,size)`、只吃完整行），落盘的 assistant 消息发
+  `settled`。**没有 token 流、不发 `user_message`**（避免和客户端乐观气泡重复/双气泡）。
+- **attach 写**：`prompt`/`steer`/`follow-up` 投进主人信箱（`inbox/<ownerPid>/*.json`，原子 tmp+rename、0600，
+  `deliverAs` = `steer`/`followUp`），`POST /prompt` 回 **`202 {mode:"attached",owner,forwarded:true,disposition:"attached"}`**，
+  `follow-up`/`steer` 回 `{ok:true,mode:"attached",forwarded:true}`；其余写接口（`/model`、`/abort`、`/compact`、`/fork`、`/export`…）
+  一律 `409 attached_read_only`。带 `images` 的 prompt 也 409（信箱只带文本，不静默丢图）。
+- **锁协议收敛**：`src/session-lock.mjs` 的 `peek`/`claim` 先查主人指针（活主人 ⇒ `peek` `{state:"live",source:"integrity"}` /
+  `claim` `{ok:false,state:"conflict"}`），旧 `session-locks/` 命名空间与 fallback 实现照原样保留（兼容读 + 没装插件也能跑）。
+  于是「桌面 TUI 正开着这份会话」终于能被 hub 看见，不再只能靠装了 `pi-session-lock` 的进程写的那把锁。
+- **owner 掉线自动退出**：attach 会话每轮复查指针，主人消失/心跳过期就先发 `settled` 再 `stop("owner_gone")`，
+  下一次写请求自然改走 spawn。重启 hub 仍是**人工步骤**（不自动重启）。
+- 新增 `test/owner-attach.mjs`（29 条断言：判活矩阵 / attach-vs-spawn / 只读投影 / 信箱字段与 0600 / 409 只读 /
+  tail 事件 / **坏样本自证**「判活改成恒 false ⇒ attach 断言必须红」），接入 `.pi/plans/owner-attach/gate.sh`；
+  `test/lock-per-turn.mjs`、`test/smoke.mjs` 不回归。
+- README 新增「attach 模式」章节（202 契约、四条边界：无 token 流 / 不发 user_message / 写接口 409 / 重启是人工步骤）。
+
 ## 未发布
 
-> 版本策略：这批改动**不动** `package.json` 的 `version`（当前 0.13.0）。发版时由发版流程先把 `version`
-> 提到 0.13.1、再把这批条目从「未发布」挪到 `## v0.13.1 — <日期>` 段并打同名 tag。
-> 提前写一个 `## v0.13.1` 段会让 `src/changelog.mjs` 把它当成「比本版新的已发布版本」
+> 版本策略：这批改动**不动** `package.json` 的 `version`（当前 0.14.0）。发版时由发版流程先把 `version`
+> 提到 0.14.1、再把这批条目从「未发布」挪到 `## v0.14.1 — <日期>` 段并打同名 tag。
+> 提前写一个 `## v0.14.1` 段会让 `src/changelog.mjs` 把它当成「比本版新的已发布版本」
 > （`/v1/update` 的 `server.newer`），客户端会看到并不存在的升级。
 
 **手机能点开服务端文件：会话 cwd 根 + Range/HEAD + 一级文件浏览（服务端侧）**

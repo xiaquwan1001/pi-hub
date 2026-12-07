@@ -132,7 +132,8 @@ await test("安装位置的 exports 表只有 './core'（没有 '.'）仍能解�
   const root = path.join(TMP, "core-only-layout");
   const srcDir = path.join(root, "src");
   fs.mkdirSync(srcDir, { recursive: true });
-  for (const file of ["session-lock.mjs", "session-lock-fallback.mjs", "lock-protocol.mjs", "config.mjs", "listen.mjs"]) {
+  // session-owner.mjs 是 session-lock.mjs 的静态依赖（主人指针 = 第一真源），最小运行面里必须有它。
+  for (const file of ["session-lock.mjs", "session-lock-fallback.mjs", "lock-protocol.mjs", "session-owner.mjs", "config.mjs", "listen.mjs"]) {
     fs.copyFileSync(path.join(SRC, file), path.join(srcDir, file));
   }
   const pkgDir = path.join(root, "node_modules", "pi-session-lock");
