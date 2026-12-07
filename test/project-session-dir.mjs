@@ -20,9 +20,16 @@ for (const d of [main, projSessions, extraOnly]) fs.mkdirSync(d, { recursive: tr
 
 fs.writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ sessionDir: ".pi/sessions" }));
 
-/** 写一个最小 pi 会话文件；目录名按 pi 的 `--<cwd 斜杠换横线>--` 规则。 */
+/**
+ * 写一个最小 pi 会话文件；目录名按 pi 的 `--<cwd 斜杠换横线>--` 规则。
+ * Windows 盘符的 `:` 不是合法目录名字符，要一并去掉（否则 mkdir 直接 ENOENT）。
+ */
+function sessionDirName(cwd) {
+  return `--${cwd.replace(/^[A-Za-z]:/, "").replace(/^[\\/]/, "").replace(/[\\/]/g, "-")}--`;
+}
+
 function writeSession(root, { id, cwd, text }) {
-  const name = `--${cwd.replace(/^\//, "").replaceAll("/", "-")}--`;
+  const name = sessionDirName(cwd);
   const dir = path.join(root, name);
   fs.mkdirSync(dir, { recursive: true });
   const ts = new Date().toISOString();

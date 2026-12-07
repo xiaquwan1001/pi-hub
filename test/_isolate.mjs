@@ -49,6 +49,17 @@ export function tempDir(name) {
 export const TEST_ROOT = ROOT;
 
 /**
+ * pi 把 cwd 换成目录名：分隔符 → `-`。Windows 盘符的 `:` 不是合法目录名里的字符，
+ * 必须一并去掉（否则 windows-latest 上 `mkdir 'C:\\…'` 直接 ENOENT）。
+ */
+export function sessionDirName(cwd) {
+  return `--${String(cwd)
+    .replace(/^[A-Za-z]:/, "")
+    .replace(/^[\\/]/, "")
+    .replace(/[\\/]/g, "-")}--`;
+}
+
+/**
  * 在隔离会话库里造一个**非 live** 的会话夹具（JSONL）。
  * 冒烟里的「非 live 只读不 spawn 哨兵」与「delete 锁 409」需要磁盘上有一个不属于
  * 本进程 registry 的会话；隔离后真库里没有了，就自己造一个，别把这两条断言降级成 SKIP。
@@ -57,7 +68,7 @@ export const TEST_ROOT = ROOT;
  */
 export function writeSessionFixture(id, cwd, text = "隔离会话夹具（非 live 只读哨兵）") {
   const root = process.env.PI_CODING_AGENT_SESSION_DIR;
-  const projDir = path.join(root, `--${cwd.replace(/^\//, "").replaceAll("/", "-")}--`);
+  const projDir = path.join(root, sessionDirName(cwd));
   fs.mkdirSync(projDir, { recursive: true });
   const ts = new Date().toISOString();
   const lines = [
