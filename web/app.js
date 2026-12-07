@@ -1979,6 +1979,49 @@ async function login(event) {
   }
 }
 
+/**
+ * 删除当前会话（H2：网页补齐安卓已有的删除能力）。`?delete=1` 连会话文件一起删；
+ * 被其它活进程持锁时服务端回 409 session_locked —— 这时不删文件，提示用户先关掉那个进程。
+ * 删除后回到空态；列表里还有会话就打开最新一条，避免停在一个已不存在的会话上。
+ */
+async function deleteSession() {
+  if (!state.sessionId) return;
+  const id = state.sessionId;
+  const label = state.session?.name || state.sessions.find((s) => s.id === id)?.name || id.slice(0, 8);
+  if (!window.confirm(`删除会话「${label}」？会话文件会一并删除，不可恢复。`)) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
+    toast("会话已删除");
+  } catch (err) {
+    if (err.code === "session_locked") showError("会话被其它进程占用，先关闭它再删除");
+    else showError(`删除失败：${err.message}`);
+    return;
+  }
+  state.stream?.close();
+  state.stream = null;
+  stopFrameWatchdog();
+  stopLease();
+  state.sessionId = null;
+  state.session = null;
+  state.items = [];
+  state.lastSeq = 0;
+  state.awaitLive = true;
+  state.streaming = false;
+  state.stats = null;
+  state.usage = null;
+  store(STORE_KEYS.session, "");
+  $("messages").textContent = "";
+  $("session-title").textContent = "pi hub";
+  $("session-title").title = "";
+  $("session-sub").textContent = "";
+  setStreamingUi(false);
+  renderUsage();
+  await loadSessions().catch(() => {});
+  const next = state.sessions[0];
+  if (next) await openSession(next.id).catch(() => {});
+  else renderDrawer();
+}
+
 async function logout() {
   try {
     await api("/v1/web/logout", { method: "POST", body: {} });
@@ -2226,6 +2269,10 @@ function wire() {
   $("btn-export").addEventListener("click", async () => {
     closeAnchoredMenu();
     await exportSession();
+  });
+  $("btn-delete-session").addEventListener("click", async () => {
+    closeAnchoredMenu();
+    await deleteSession();
   });
   $("btn-logout").addEventListener("click", async () => {
     closeAnchoredMenu();

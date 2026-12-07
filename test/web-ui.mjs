@@ -398,5 +398,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("X3 切会话清掉旧节流定时器", /for \(const it of state\.items\) if \(it\.flushTimer\) clearTimeout/.test(app));
 }
 
+// ---------- 23) 会话删除（H2：与安卓对齐） ----------
+{
+  check("菜单有删除会话入口", /id="btn-delete-session"[^>]*>删除会话</.test(html));
+  check("删除走 DELETE ?delete=1", app.includes("/v1/sessions/${encodeURIComponent(id)}?delete=1") && app.includes('"DELETE"'));
+  check("删除前二次确认", /window\.confirm\(`删除会话/.test(app));
+  check("409 session_locked 给出可操作提示", /err\.code === "session_locked"/.test(app));
+  check("删除后清空当前会话态并回到列表", /state\.sessionId = null;/ .test(app.slice(app.indexOf("async function deleteSession"), app.indexOf("async function logout"))) && /await loadSessions\(\)\.catch/.test(app));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);
