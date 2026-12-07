@@ -5,23 +5,37 @@
 import { renderMarkdown } from "./markdown.js";
 import { draftKeyOf, draftStorageKey, isPinned } from "./compose.js";
 import {
+  FONT_SCALE_CHOICES,
+  HISTORY_CACHE_PREFIX,
+  THEME_CHOICES,
   firstRunGuide,
+  fontScaleZoom,
   formatDuration,
   formatTokens,
   groupCollapsedText,
   guessHome,
   hasOlderSessions,
+  historyCacheExpired,
+  historyCacheKey,
+  historyPageQuery,
   historyToItems,
   lastSessionCursor,
   matchModelValue,
+  mergeNewestPage,
+  mergeOlderPage,
   mergeSessionPages,
   menuPlacement,
   modelValueCandidates,
+  normalizeFontScale,
+  normalizeOrigin,
+  normalizeTheme,
+  oldestEntryId,
   olderSessionsQuery,
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
   shouldAutoCheckUpdate,
+  speechText,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
@@ -59,6 +73,9 @@ const STORE_KEYS = {
   updateCheckedAt: "pihub.updateCheckedAt",
   /** 首次运行向导关掉过就不再自动弹（用户已经知道怎么连了）。 */
   firstRunSeen: "pihub.firstRunSeen",
+  /** 设置面（X4）：字号档位与主题，跨刷新保持。 */
+  fontScale: "pihub.fontScale",
+  theme: "pihub.theme",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -72,6 +89,12 @@ const FRAME_SILENCE_MS = 75_000;
 const FRAME_CHECK_MS = 15_000;
 const LEASE_INTERVAL_MS = 30_000;
 const DELTA_FLUSH_MS = 80;
+// X1 长按阈值（与安卓 Compose `combinedClickable` 默认 400ms 同值；INTERACTION-SPEC X1）。
+const LONG_PRESS_MS = 400;
+// 历史分页（X5）：首屏/每页的原始消息条数、本地缓存上限与保留期。
+const HISTORY_PAGE_SIZE = 60;
+const HISTORY_CACHE_MAX = 300;
+const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const state = {
   csrf: null,
@@ -82,6 +105,16 @@ const state = {
   sessionTruncated: false,
   /** 正在翻页（防连点）。 */
   sessionsLoadingOlder: false,
+  /** 当前会话已载入的原始历史消息（升序）：缓存/分页都以它为准，渲染时再转 items。 */
+  historyRaw: [],
+  /** 服务端全量历史条数（`/history.total`）：判断还有没有更早的一页。 */
+  historyTotal: 0,
+  /** 下一次「加载更早」的 before 游标（最旧一条的 entryId）；null = 老消息没 id，退回全量。 */
+  historyNextBefore: null,
+  /** 是否还有更早历史未载入。 */
+  historyHasMore: false,
+  /** 正在加载更早一页（防连点）。 */
+  historyLoadingOlder: false,
   sessionId: null,
   session: null,
   items: [],
@@ -426,6 +459,8 @@ function ensureAssistant() {
     streaming: true,
     usage: null,
     model: null,
+    // live 项由 SSE 追加，不在 historyRaw 里；历史 prepend 重画时必须原样保留。
+    live: true,
     ts: Date.now(),
     el: null,
     refs: null,
@@ -619,7 +654,7 @@ function patchItem(item) {
   refs.meta.textContent = metaParts.join(" · ");
 }
 
-function renderMessages() {
+function renderMessages({ keepScroll = false } = {}) {
   const box = $("messages");
   box.textContent = "";
   if (!state.items.length) {
@@ -638,9 +673,9 @@ function renderMessages() {
     patchItem(item);
   }
   box.append(frag);
-  // 整屏重画只在开会话/载入历史时发生（F8 的「用户主动进入」），这里强制贴底；
-  // 流式追加绝不能走这条路（否则上滑阅读会被冲刷）
-  scrollToBottom();
+  // 整屏重画只在开会话/载入历史时发生（F8 的「主动进入」），默认强制贴底；
+  // 「加载更早」是 prepend，必须由调用方先 captureScrollAnchor 再 restore，绝不贴底。
+  if (!keepScroll) scrollToBottom();
 }
 
 function scrollToBottom() {
@@ -663,12 +698,13 @@ function renderUsage() {
 }
 
 // ---------- 气泡上下文菜单 ----------
-// 鼠标右键 / 触摸长按 ≥500ms 在**指针坐标**画一个 position:fixed 的小菜单（不是顶层页面、不是底栏 sheet）；
+// 鼠标右键 / 触摸长按 ≥LONG_PRESS_MS 在**指针坐标**画一个 position:fixed 的小菜单（不是顶层页面、不是底栏 sheet）；
 // pointerdown 到菜单外 / 窗口 blur / Escape / 消息区滚动 即销毁（W1-a）。
-const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
 /** @type {{el: HTMLElement, hideTimer: number}|null} */
 const ctxMenu = { el: null, forItem: null };
+/** 当前朗读中的消息项（SpeechSynthesis 全屏只允许一条；再点同一项就是停止）。 */
+let speakingItem = null;
 
 function ensureCtxMenu() {
   if (ctxMenu.el) return ctxMenu.el;
@@ -690,11 +726,45 @@ function ensureCtxMenu() {
 }
 
 function msgMenuItems(item) {
-  // 文案对齐安卓（`messageMenuActions`）：复制全文 / 分叉会话 / 用量统计
+  // 文案对齐安卓（`messageMenuActions`）：复制全文 / 朗读 / 分叉会话 / 用量统计
   const items = [{ act: "copy", label: "复制全文" }];
-  if (item.role === "assistant") items.push({ act: "fork", label: "分叉会话" });
+  if (item.role === "assistant") {
+    const speaking = speakingItem === item;
+    items.push({ act: "speak", label: speaking ? "停止朗读" : "朗读" });
+    items.push({ act: "fork", label: "分叉会话" });
+  }
   if (item.usage) items.push({ act: "usage", label: "用量统计" });
   return items;
+}
+
+/** 朗读/停止一条 assistant 消息（TTS；与安卓同一交互：进行中再点即停）。 */
+function toggleSpeak(item) {
+  const synth = window.speechSynthesis;
+  if (!synth || typeof window.SpeechSynthesisUtterance !== "function") {
+    toast("当前浏览器不支持朗读");
+    return;
+  }
+  if (speakingItem === item) {
+    synth.cancel();
+    speakingItem = null;
+    return;
+  }
+  const text = speechText(item.text);
+  if (!text) {
+    toast("这条回答没有可朗读的正文");
+    return;
+  }
+  synth.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "zh-CN";
+  utterance.onend = () => {
+    if (speakingItem === item) speakingItem = null;
+  };
+  utterance.onerror = () => {
+    if (speakingItem === item) speakingItem = null;
+  };
+  speakingItem = item;
+  synth.speak(utterance);
 }
 
 /** 在视口内 clamp：菜单贴右边/底部时向左上翻转，永不溢出窗口。 */
@@ -738,6 +808,10 @@ async function runMsgAction(act, item) {
     } catch {
       toast("复制失败（浏览器不允许）");
     }
+    return;
+  }
+  if (act === "speak") {
+    toggleSpeak(item);
     return;
   }
   if (act === "fork") {
@@ -1054,7 +1128,7 @@ function handleEvent(ev) {
       break;
     }
     case "user_message": {
-      state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null });
+      state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
       appendItemEl(state.items[state.items.length - 1]);
       break;
     }
@@ -1481,6 +1555,11 @@ async function openSession(id) {
   // 切换会话前清掉旧消息上的增量节流定时器（否则会把已经丢弃的 item 再 patch 一次）
   for (const it of state.items) if (it.flushTimer) clearTimeout(it.flushTimer);
   state.items = [];
+  state.historyRaw = [];
+  state.historyTotal = 0;
+  state.historyNextBefore = null;
+  state.historyHasMore = false;
+  state.historyLoadingOlder = false;
   state.streaming = false;
   state.stats = null;
   state.usage = null;
@@ -1496,26 +1575,152 @@ async function openSession(id) {
   // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
   // 等状态/历史到了再由 applySession / 历史回填成真模型。
   setModelPlaceholder($("model-select"), "默认");
-  // 这里不再 renderMessages()：history 一到就整屏重画，先画空态只会多一次闪烁。
   $("messages").textContent = "";
+  renderHistoryMore();
   closeDrawer();
   store(STORE_KEYS.session, id);
   renderDrawer();
 
-  try {
-    const hist = await api(`/v1/sessions/${id}/history`);
-    state.items = historyToItems(hist?.messages ?? []);
+  // 本地缓存先出内容（X5）：打开用过的会话不先白屏等网络；随后最新一页到了再合并覆盖。
+  const cached = loadHistoryCache(id);
+  if (cached.length) {
+    state.historyRaw = cached;
+    state.items = historyToItems(state.historyRaw);
     renderMessages();
+  }
+
+  try {
+    const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
+    const fresh = hist?.messages ?? [];
+    if (!state.historyRaw.length) {
+      state.historyRaw = fresh;
+    } else {
+      // 缓存通常比这一页更长（之前往上翻过）：保留更早前缀，重叠段用服务端最新覆盖。
+      state.historyRaw = mergeNewestPage(state.historyRaw, fresh);
+    }
+    state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : state.historyRaw.length;
+    state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(state.historyRaw);
+    state.historyHasMore = state.historyRaw.length < state.historyTotal;
+    // 载入最新一页时用户没在读旧页（刚打开）：整屏重画并贴底。
+    state.items = historyToItems(state.historyRaw);
+    renderMessages();
+    renderHistoryMore();
+    saveHistoryCache(id, state.historyRaw);
     // 历史里最后一条 assistant 带 model 就选上（/state 拿不到时的补路，F4）
     const model = pickSessionModel(state.session?.model, state.items);
     if (model) selectSessionModel($("model-select"), model);
   } catch (err) {
+    // 有缓存就继续用缓存，只是提示拿不到最新（不让整屏变空）。
     toast(`历史加载失败：${err.message}`);
   }
   connectStream();
   refreshStats();
   loadThinking(id).catch(() => {});
   // 会话列表不在这里重拉：start() 已经拉过，改名/新建走 session_renamed 事件与对应入口。
+}
+
+// ---------- 历史分页 / 本地缓存（X5） ----------
+
+function loadHistoryCache(id) {
+  try {
+    const raw = store(historyCacheKey(id));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.messages)) return [];
+    if (historyCacheExpired(parsed.at, Date.now(), HISTORY_CACHE_TTL_MS)) {
+      unstore(historyCacheKey(id));
+      return [];
+    }
+    return parsed.messages;
+  } catch {
+    return [];
+  }
+}
+
+function saveHistoryCache(id, messages) {
+  if (!id || !Array.isArray(messages) || !messages.length) return;
+  try {
+    // 只留尾部（最新）HISTORY_CACHE_MAX 条：往上翻过很多页也不至于把 localStorage 写爆。
+    store(historyCacheKey(id), JSON.stringify({ at: Date.now(), messages: messages.slice(-HISTORY_CACHE_MAX) }));
+  } catch {
+    // 配额满/隐私模式：缓存是增强，不阻塞主流程
+  }
+}
+
+function clearHistoryCaches() {
+  let removed = 0;
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) {
+      localStorage.removeItem(key);
+      removed += 1;
+    }
+  } catch {
+    // 隐私模式：没得清
+  }
+  return removed;
+}
+
+/** 「加载更早」：按最旧一条的 entryId 拉上一页，prepend 后锚定当前阅读位置。 */
+async function loadOlderHistory() {
+  const id = state.sessionId;
+  if (!id || state.historyLoadingOlder || !state.historyHasMore) return;
+  state.historyLoadingOlder = true;
+  renderHistoryMore();
+  // 先记锚点再改 DOM：prepend 后把视口顶部那条消息贴回原位置。
+  const anchor = captureScrollAnchor();
+  try {
+    const before = state.historyNextBefore || oldestEntryId(state.historyRaw);
+    const hist = before
+      ? await api(historyPageQuery(id, before, HISTORY_PAGE_SIZE))
+      : await api(historyPageQuery(id, null, 0)); // 老消息没 entryId：退回全量，诚实降级
+    const older = hist?.messages ?? [];
+    state.historyRaw = before ? mergeOlderPage(older, state.historyRaw) : older;
+    state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : state.historyRaw.length;
+    state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(state.historyRaw);
+    state.historyHasMore = state.historyRaw.length < state.historyTotal;
+    renderHistoryPreservingLive({ keepScroll: true });
+    restoreScrollAnchor(anchor);
+    saveHistoryCache(id, state.historyRaw);
+  } catch (err) {
+    if (err.code === "stale_history_cursor") {
+      // 会话被压缩/分叉后游标失效：清空重拉最新一页（不装作「没有更早」）。
+      toast("历史游标已失效，正在重新加载");
+      unstore(historyCacheKey(id));
+      state.historyRaw = [];
+      state.historyNextBefore = null;
+      await openSession(id);
+      return;
+    }
+    showError(`加载更早失败：${err.message}`);
+  } finally {
+    state.historyLoadingOlder = false;
+    renderHistoryMore();
+  }
+}
+
+/** 重画历史但保留流式/live 追加项（用户上翻时可能在生成），并可用 keepScroll 保住阅读位置。 */
+function renderHistoryPreservingLive({ keepScroll = false } = {}) {
+  const live = state.items.filter((it) => it.live);
+  state.items = historyToItems(state.historyRaw).concat(live);
+  renderMessages({ keepScroll });
+}
+
+function renderHistoryMore() {
+  const wrap = $("history-more");
+  if (!wrap) return;
+  const more = Boolean(state.sessionId) && state.historyHasMore && state.historyRaw.length > 0;
+  wrap.hidden = !more;
+  const btn = $("btn-load-history");
+  if (!btn) return;
+  btn.disabled = state.historyLoadingOlder;
+  btn.textContent = state.historyLoadingOlder
+    ? "加载中…"
+    : `加载更早（${state.historyRaw.length}/${state.historyTotal}）`;
 }
 
 async function loadThinking(id) {
@@ -1710,25 +1915,55 @@ async function forkSession({ item = null, clone = false } = {}) {
   }
 }
 
+/** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。 */
+async function fetchExport() {
+  const data = await api(`/v1/sessions/${state.sessionId}/export`, { method: "POST", body: {} });
+  const res = await fetch(`/v1/files?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`下载失败 ${res.status}`);
+  const blob = await res.blob();
+  const name = data.path.split("/").pop() || "session.html";
+  return { blob, name };
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
 async function exportSession() {
   if (!state.sessionId) return;
   try {
-    const data = await api(`/v1/sessions/${state.sessionId}/export`, { method: "POST", body: {} });
-    const res = await fetch(`/v1/files?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
-    if (!res.ok) throw new Error(`下载失败 ${res.status}`);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const name = data.path.split("/").pop() || "session.html";
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    const { blob, name } = await fetchExport();
+    downloadBlob(blob, name);
     toast(`已导出 ${name}`);
   } catch (err) {
     showError(`导出失败：${err.message}`);
+  }
+}
+
+/** 分享（对齐安卓 H2：导出 HTML → 系统分享；不支持 Web Share 就下载）。 */
+async function shareSession() {
+  if (!state.sessionId) return;
+  try {
+    const { blob, name } = await fetchExport();
+    const title = sessionTitle(state.session, state.sessionId);
+    const file = new File([blob], name, { type: blob.type || "text/html" });
+    if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+      await navigator.share({ files: [file], title: `分享会话：${title}` });
+      return;
+    }
+    downloadBlob(blob, name);
+    toast("当前浏览器不支持系统分享，已下载 HTML");
+  } catch (err) {
+    // 用户取消系统分享不算错误
+    if (err?.name === "AbortError") return;
+    showError(`分享失败：${err.message}`);
   }
 }
 
@@ -1817,6 +2052,83 @@ function restoreScrollAnchor(anchor) {
   const box = $("messages");
   const drift = anchor.el.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset;
   if (Math.abs(drift) > 0.5) box.scrollTop += drift;
+}
+
+// ---------- 设置面（X4：字号 / 主题 / 本地缓存 / 服务端地址） ----------
+
+function applyTheme() {
+  const mode = normalizeTheme(store(STORE_KEYS.theme));
+  document.documentElement.dataset.theme = mode;
+}
+
+function applyFontScale() {
+  const mode = normalizeFontScale(store(STORE_KEYS.fontScale));
+  document.documentElement.dataset.font = mode;
+  document.documentElement.style.setProperty("--message-zoom", String(fontScaleZoom(mode)));
+}
+
+function historyCacheStats() {
+  let count = 0;
+  let bytes = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(HISTORY_CACHE_PREFIX)) continue;
+      count += 1;
+      bytes += (localStorage.getItem(key) || "").length;
+    }
+  } catch {
+    // 隐私模式
+  }
+  return { count, bytes };
+}
+
+function formatBytes(bytes) {
+  const v = Number(bytes) || 0;
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+  if (v >= 1024) return `${(v / 1024).toFixed(0)} KB`;
+  return `${v} B`;
+}
+
+function buildChips(container, choices, current, onPick) {
+  container.textContent = "";
+  for (const [value, label] of choices) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip" + (value === current ? " active" : "");
+    chip.dataset.value = value;
+    chip.textContent = label;
+    chip.setAttribute("aria-pressed", value === current ? "true" : "false");
+    chip.addEventListener("click", () => onPick(value));
+    container.append(chip);
+  }
+}
+
+function renderSettings() {
+  buildChips($("font-scale-chips"), FONT_SCALE_CHOICES, normalizeFontScale(store(STORE_KEYS.fontScale)), (value) => {
+    store(STORE_KEYS.fontScale, value);
+    applyFontScale();
+    renderSettings();
+  });
+  buildChips($("theme-chips"), THEME_CHOICES, normalizeTheme(store(STORE_KEYS.theme)), (value) => {
+    store(STORE_KEYS.theme, value);
+    applyTheme();
+    renderSettings();
+  });
+  $("settings-origin").textContent = `当前：${location.origin}`;
+  const stats = historyCacheStats();
+  $("settings-cache").textContent = stats.count
+    ? `已缓存 ${stats.count} 个会话历史 · ${formatBytes(stats.bytes)}`
+    : "还没有本地缓存的会话历史";
+}
+
+function openSettings() {
+  renderSettings();
+  $("settings").hidden = false;
+}
+
+function closeSettings() {
+  $("settings").hidden = true;
 }
 
 function setSidebarCollapsed(collapsed) {
@@ -2270,6 +2582,37 @@ function wire() {
     closeAnchoredMenu();
     await exportSession();
   });
+  $("btn-share").addEventListener("click", async () => {
+    closeAnchoredMenu();
+    await shareSession();
+  });
+  $("btn-settings").addEventListener("click", () => {
+    closeAnchoredMenu();
+    openSettings();
+  });
+  $("settings-close").addEventListener("click", closeSettings);
+  $("settings").addEventListener("click", (event) => {
+    if (event.target === $("settings")) closeSettings();
+  });
+  $("btn-clear-cache").addEventListener("click", () => {
+    const removed = clearHistoryCaches();
+    renderSettings();
+    toast(removed ? `已清理 ${removed} 个会话缓存` : "没有可清理的缓存");
+  });
+  $("settings-origin-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const target = normalizeOrigin($("settings-origin-input").value);
+    if (!target) {
+      toast("地址不合法（需 http(s)://host[:port]）");
+      return;
+    }
+    if (target === location.origin) {
+      toast("已经是当前地址");
+      return;
+    }
+    location.href = `${target}/`;
+  });
+  $("btn-load-history").addEventListener("click", () => loadOlderHistory());
   $("btn-delete-session").addEventListener("click", async () => {
     closeAnchoredMenu();
     await deleteSession();
@@ -2353,6 +2696,9 @@ function dismissFirstRun() {
 // ---------- 启动 ----------
 
 async function boot() {
+  // 设置面（X4）先落主题/字号再画首屏，避免先闪默认样式。
+  applyTheme();
+  applyFontScale();
   // 抽屉分组折叠态跨刷新保持（F3）：坏数据由 parseCollapsedGroups 吃掉
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
   wire();

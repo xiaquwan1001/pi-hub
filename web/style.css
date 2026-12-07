@@ -1504,3 +1504,110 @@ select:focus {
   gap: 8px;
   margin-top: 12px;
 }
+
+/* ---------- 设置面（X4）+ 历史分页（X5） ---------- */
+
+/* 主题：深浅两套 token；auto 跟随系统（对齐安卓 isSystemInDarkTheme）。 */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-soft: #f4f5f7;
+  --bg-raise: #ffffff;
+  --line: #e4e6eb;
+  --fg: #141414;
+  --fg-dim: #6b7280;
+  --accent: #4d6bfe;
+  --accent-dim: #eaf0ff;
+  --danger: #d93025;
+  --ok: #16a34a;
+  --warn: #b45309;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-soft: #f4f5f7;
+    --bg-raise: #ffffff;
+    --line: #e4e6eb;
+    --fg: #141414;
+    --fg-dim: #6b7280;
+    --accent: #4d6bfe;
+    --accent-dim: #eaf0ff;
+    --danger: #d93025;
+    --ok: #16a34a;
+    --warn: #b45309;
+  }
+}
+
+/* 字号档位只缩放阅读区（固定层/侧栏不动）。 */
+.messages {
+  zoom: var(--message-zoom, 1);
+}
+
+.history-more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 12px 0;
+}
+.history-more[hidden] {
+  display: none;
+}
+.history-more button {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--fg-dim);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.history-more button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-card {
+  width: min(460px, calc(100vw - 32px));
+}
+.settings-group {
+  margin: 0 0 16px;
+}
+.settings-label {
+  font-size: 13px;
+  color: var(--fg-dim);
+  margin-bottom: 8px;
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--fg);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.chip.active,
+.chip[aria-pressed="true"] {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.settings-origin-form {
+  display: flex;
+  gap: 8px;
+}
+.settings-origin-form input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}

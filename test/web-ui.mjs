@@ -119,7 +119,7 @@ check(
   !app.includes('className = "msg-actions"') && !/\.msg-actions\s*\{/.test(css),
 );
 check("右键 contextmenu 在指针坐标打开菜单", app.includes('box.addEventListener("contextmenu"') && app.includes("event.clientX, event.clientY"));
-check("长按 500ms 触发", /const LONG_PRESS_MS = 500;/.test(app) && app.includes("}, LONG_PRESS_MS);"));
+check("长按 400ms 触发（X1 与安卓同值）", /const LONG_PRESS_MS = 400;/.test(app) && app.includes("}, LONG_PRESS_MS);"));
 check("长按期间移动超阈值即取消", /LONG_PRESS_MOVE_PX/.test(app));
 check(
   "菜单 position:fixed 且按视口 clamp",
@@ -203,7 +203,7 @@ check(
   "没有模型时占位显示「默认」",
   app.includes('setModelPlaceholder($("model-select"), "默认")') && app.includes(`select.querySelector('option[value=""]')`),
 );
-check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);\n  \/\/ 这里不再 renderMessages/.test(app));
+check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);/.test(app));
 check("首帧未开会话仍保留「模型…」占位", html.includes("<option value=\"\">模型…</option>"));
 
 // ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
@@ -288,8 +288,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check("新消息追加只在贴底时跟随", /if \(state\.pinned\) scrollToBottom\(\);/.test(appendBody));
   check(
-    "整屏重画（开会话/载历史）是显式的强制贴底",
-    /box\.append\(frag\);\n  \/\/[^\n]*\n  \/\/[^\n]*\n  scrollToBottom\(\);/.test(app),
+    "整屏重画默认强制贴底，prepend 走 keepScroll",
+    /function renderMessages\(\{ keepScroll = false \} = \{\}\)/.test(app) && /if \(!keepScroll\) scrollToBottom\(\);/.test(app),
   );
   check(
     "用户发送 = 唯一无条件贴底的时机（pinned=true + 滚底）",
@@ -405,6 +405,43 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("删除前二次确认", /window\.confirm\(`删除会话/.test(app));
   check("409 session_locked 给出可操作提示", /err\.code === "session_locked"/.test(app));
   check("删除后清空当前会话态并回到列表", /state\.sessionId = null;/ .test(app.slice(app.indexOf("async function deleteSession"), app.indexOf("async function logout"))) && /await loadSessions\(\)\.catch/.test(app));
+}
+
+// ---------- 24) 历史分页 + 缓存 + 锚定（X5） ----------
+{
+  check("历史区有「加载更早」入口", /id="btn-load-history"/.test(html) && /id="history-more"/.test(html));
+  check(
+    "app 引入历史分页纯函数",
+    ["mergeNewestPage", "mergeOlderPage", "historyPageQuery", "oldestEntryId", "historyCacheKey"].every((n) => app.includes(n)),
+  );
+  check("openSession 首屏按页拉取并合并缓存", app.includes("historyPageQuery(id, null, HISTORY_PAGE_SIZE)") && app.includes("mergeNewestPage(state.historyRaw, fresh)"));
+  check("首屏先画本地缓存", /const cached = loadHistoryCache\(id\);/.test(app) && /if \(cached\.length\)/.test(app));
+  check("缓存写入按会话键且限长", app.includes("historyCacheKey(id)") && app.includes("messages.slice(-HISTORY_CACHE_MAX)"));
+  check("加载更早用 before 游标 + prepend 去重", /loadOlderHistory/.test(app) && app.includes("historyPageQuery(id, before, HISTORY_PAGE_SIZE)") && app.includes("mergeOlderPage(older, state.historyRaw)"));
+  check("prepend 前后锚定阅读位置", /const anchor = captureScrollAnchor\(\);/.test(app) && /restoreScrollAnchor\(anchor\)/.test(app));
+  check("prepend 不贴底（keepScroll）", app.includes("renderHistoryPreservingLive({ keepScroll: true })") && /renderMessages\(\{ keepScroll \}\)/.test(app));
+  check("prepend 保留流式 live 项", /state\.items\.filter\(\(it\) => it\.live\)/.test(app));
+  check("stale_history_cursor 有明确降级", app.includes('err.code === "stale_history_cursor"'));
+  check("有更早历史时才显示按钮（按 total）", app.includes("state.historyRaw.length < state.historyTotal") && app.includes("renderHistoryMore()"));
+}
+
+// ---------- 25) 设置面最小集（X4：字号 / 主题 / 缓存 / 地址） ----------
+{
+  check("菜单有设置入口", /id="btn-settings"[^>]*>设置</.test(html));
+  check("设置弹层含四组入口", /id="settings"/.test(html) && /id="font-scale-chips"/.test(html) && /id="theme-chips"/.test(html) && /id="btn-clear-cache"/.test(html) && /id="settings-origin-form"/.test(html));
+  check("字号/主题档位对齐安卓常量", app.includes("FONT_SCALE_CHOICES") && app.includes("THEME_CHOICES") && model.includes('["xxlarge", "特大+"]'));
+  check("主题/字号落 documentElement 并持久化", app.includes("document.documentElement.dataset.theme") && app.includes("document.documentElement.dataset.font") && app.includes("STORE_KEYS.theme") && app.includes("STORE_KEYS.fontScale"));
+  check("清缓存按前缀清历史缓存", app.includes("clearHistoryCaches") && app.includes("HISTORY_CACHE_PREFIX"));
+  check("地址切换用 normalizeOrigin 校验", app.includes("normalizeOrigin($(\"settings-origin-input\").value)") && app.includes("location.href = `${target}/`"));
+}
+
+// ---------- 26) 朗读（TTS）与分享（对齐安卓） ----------
+{
+  check("assistant 菜单有朗读", app.includes('act: "speak"') && /speak.*停止朗读|停止朗读.*speak/.test(app));
+  check("朗读用 SpeechSynthesis + 纯文本清洗", app.includes("new SpeechSynthesisUtterance") && app.includes("speechText(item.text)"));
+  check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
+  check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
+  check("菜单有分享入口", /id="btn-share"[^>]*>分享会话</.test(html));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

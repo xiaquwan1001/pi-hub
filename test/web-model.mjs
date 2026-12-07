@@ -11,17 +11,29 @@ import {
   formatTokens,
   groupCollapsedText,
   guessHome,
+  historyCacheExpired,
+  historyCacheKey,
+  historyPageQuery,
   historyToItems,
   lastSessionCursor,
   matchModelValue,
   menuPlacement,
+  mergeNewestPage,
+  mergeOlderPage,
   mergeSessionPages,
+  normalizeFontScale,
+  normalizeOrigin,
+  normalizeTheme,
+  oldestEntryId,
   olderSessionsQuery,
+  rawEntryId,
   modelValueCandidates,
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
   shouldAutoCheckUpdate,
+  speechText,
+  fontScaleZoom,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
@@ -300,6 +312,55 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("hasOlderSessions total>loaded 才为真", hasOlderSessions(1200, 200) === true);
   check("hasOlderSessions 已载满为假", hasOlderSessions(200, 200) === false && hasOlderSessions(0, 0) === false);
   check("hasOlderSessions 坏 total 为假", hasOlderSessions(null, 5) === false && hasOlderSessions("x", 5) === false);
+}
+
+// ---------- 历史分页 / 缓存（X5） ----------
+{
+  const raw = (id) => ({ entryId: id, role: "user", text: id });
+  check("rawEntryId 取字符串 entryId", rawEntryId(raw("a")) === "a");
+  check("rawEntryId 空串/缺失给 null", rawEntryId({ entryId: "" }) === null && rawEntryId({}) === null);
+  check("oldestEntryId 取第一条", oldestEntryId([raw("old"), raw("new")]) === "old" && oldestEntryId([]) === null);
+
+  const cached = [raw("a"), raw("b")];
+  const fresh = [raw("b"), raw("c")];
+  const merged = mergeNewestPage(cached, fresh);
+  check("mergeNewestPage 保留更早缓存前缀", merged.map((m) => m.entryId).join(",") === "a,b,c", merged.map((m) => m.entryId).join(","));
+  check("mergeNewestPage 缓存为空直接用新页", mergeNewestPage([], fresh) === fresh);
+  check("mergeNewestPage 找不到重叠（压缩/分叉）换成新页", mergeNewestPage([raw("x")], fresh) === fresh);
+  check("mergeNewestPage 无 id 保守用新页", mergeNewestPage([raw("a")], [{ role: "user" }]).length === 1);
+
+  const older = [raw("z"), raw("a")];
+  const prepended = mergeOlderPage(older, [raw("a"), raw("b")]);
+  check("mergeOlderPage 去重且更早在前", prepended.map((m) => m.entryId).join(",") === "z,a,b", prepended.map((m) => m.entryId).join(","));
+
+  check("historyPageQuery 最新一页", historyPageQuery("sid", null, 60) === "/v1/sessions/sid/history?limit=60");
+  check(
+    "historyPageQuery 带 before 且编码",
+    historyPageQuery("sid", "a b", 60) === `/v1/sessions/sid/history?limit=60&before=${encodeURIComponent("a b")}`,
+  );
+  check("historyPageQuery limit<=0 退回全量", historyPageQuery("sid", null, 0) === "/v1/sessions/sid/history");
+
+  check("缓存键按会话隔离", historyCacheKey("s1") === "pihub.history.s1" && historyCacheKey("s2") !== historyCacheKey("s1"));
+  check("historyCacheExpired 超期即过期", historyCacheExpired(1000, 1000 + 8 * 86400000, 7 * 86400000) === true);
+  check("historyCacheExpired 未超期/关闭清理", historyCacheExpired(1000, 2000, 86400000) === false && historyCacheExpired(1, 9e12, 0) === false);
+}
+
+// ---------- 设置面（X4） ----------
+{
+  check("字号档位对齐安卓（5 档）", normalizeFontScale("xlarge") === "xlarge" && normalizeFontScale("large") === "large");
+  check("未知字号回退标准", normalizeFontScale("huge") === "normal" && normalizeFontScale(undefined) === "normal");
+  check("字号缩放值单调", fontScaleZoom("small") < 1 && fontScaleZoom("normal") === 1 && fontScaleZoom("xxlarge") > fontScaleZoom("large"));
+  check("主题未知值回退跟随系统", normalizeTheme("dark") === "dark" && normalizeTheme("auto") === "auto" && normalizeTheme("nope") === "auto");
+
+  check("地址补协议", normalizeOrigin("192.168.1.2:6768") === "http://192.168.1.2:6768");
+  check("地址保留 https 与路径前的主机", normalizeOrigin("https://x.ts.net/abc") === "https://x.ts.net");
+  check("非法地址给 null", normalizeOrigin("ftp://x") === null && normalizeOrigin("") === null && normalizeOrigin("http://u:p@h") === null);
+}
+
+// ---------- 朗读文本（TTS） ----------
+{
+  check("speechText 去围栏/行内代码标记", speechText("```\nls -la\n```") === "ls -la" && speechText("用 `rg` 搜") === "用 rg 搜");
+  check("speechText 去标题/强调/链接语法", speechText("## 标题\n**粗体** [链接](http://x)") === "标题\n粗体 链接");
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

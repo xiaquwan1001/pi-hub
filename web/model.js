@@ -364,6 +364,149 @@ export function hasOlderSessions(total, loaded) {
   return Number.isFinite(Number(total)) && Number(total) > (Number(loaded) || 0);
 }
 
+// ---------- 会话历史分页 / 本地缓存（X5，对齐安卓 HistoryPaging.kt） ----------
+
+/** 一条原始历史消息的 `entryId`；缺失/空串算没有（老会话的 live 消息可能没 id）。 */
+export function rawEntryId(msg) {
+  const id = msg?.entryId;
+  return typeof id === "string" && id ? id : null;
+}
+
+/** 已载入历史里最旧一条的 entryId = 下一次 `before` 游标；没有 id 时返回 null。 */
+export function oldestEntryId(messages) {
+  if (!Array.isArray(messages) || !messages.length) return null;
+  return rawEntryId(messages[0]);
+}
+
+/**
+ * 打开会话时把「首屏最新一页」并到本地缓存上（对齐安卓 `mergeNewestPage`）：
+ * - 新页第一条能在缓存里找到（下标 k）⇒ `缓存[0,k) + 新页`，更早的缓存前缀保留；
+ * - 找不到（会话被压缩/分叉，或缓存已是另一段历史）⇒ 换成新页，诚实丢掉过期前缀。
+ * 不带 id 的消息一律保守处理：找不到就换成新页。
+ */
+export function mergeNewestPage(cached, fresh) {
+  const old = Array.isArray(cached) ? cached : [];
+  const next = Array.isArray(fresh) ? fresh : [];
+  if (!old.length) return next;
+  if (!next.length) return old;
+  const head = rawEntryId(next[0]);
+  if (!head) return next;
+  const k = old.findIndex((m) => rawEntryId(m) === head);
+  if (k < 0) return next;
+  return [...old.slice(0, k), ...next];
+}
+
+/**
+ * 更早一页拼到现有历史前面：按 entryId 去重（已有条目为准，避免同一页被点两次时重复插入）。
+ * 缺 id 的条目无法去重，保留在页内（服务端分页已按轮对齐，重复概率低）。
+ */
+export function mergeOlderPage(older, existing) {
+  const seen = new Set();
+  for (const m of existing ?? []) {
+    const id = rawEntryId(m);
+    if (id) seen.add(id);
+  }
+  const out = [];
+  for (const m of older ?? []) {
+    const id = rawEntryId(m);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    out.push(m);
+  }
+  return [...out, ...(Array.isArray(existing) ? existing : [])];
+}
+
+/** 历史请求路径；`limit<=0` = 全量（老服务端向后兼容），`before` 为空 = 最新一页。 */
+export function historyPageQuery(sessionId, before, limit = 60) {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  const base = `/v1/sessions/${encodeURIComponent(sessionId ?? "")}/history`;
+  const query = cap ? `?limit=${cap}` : "";
+  if (!before) return base + query;
+  return `${base}${query ? `${query}&` : "?"}before=${encodeURIComponent(before)}`;
+}
+
+/** 历史缓存在 localStorage 里的键（按会话隔离；设置页按前缀统一清理）。 */
+export const HISTORY_CACHE_PREFIX = "pihub.history.";
+export function historyCacheKey(sessionId) {
+  return `${HISTORY_CACHE_PREFIX}${sessionId ?? ""}`;
+}
+
+/** 缓存是否过期（按最后写入时刻；`ttlMs <= 0` = 不自动清理）。 */
+export function historyCacheExpired(at, now, ttlMs) {
+  if (!(ttlMs > 0)) return false;
+  const ts = Number(at);
+  if (!Number.isFinite(ts) || ts <= 0) return true;
+  return now - ts > ttlMs;
+}
+
+// ---------- 设置面（X4） ----------
+
+/** 字号档位（对齐安卓 Api.kt fontScale：small/normal/large/xlarge/xxlarge）。 */
+export const FONT_SCALE_CHOICES = [
+  ["small", "小"],
+  ["normal", "标准"],
+  ["large", "大"],
+  ["xlarge", "特大"],
+  ["xxlarge", "特大+"],
+];
+
+/** 网页的缩放只作用于阅读区（`.messages`），不缩放固定层/侧栏。 */
+const FONT_SCALE_ZOOM = { small: 0.9, normal: 1, large: 1.12, xlarge: 1.25, xxlarge: 1.4 };
+export function normalizeFontScale(mode) {
+  return Object.prototype.hasOwnProperty.call(FONT_SCALE_ZOOM, mode) ? mode : "normal";
+}
+export function fontScaleZoom(mode) {
+  return FONT_SCALE_ZOOM[normalizeFontScale(mode)];
+}
+
+/** 主题：auto（跟随系统）/ light / dark；未知值退回 auto。 */
+export const THEME_CHOICES = [
+  ["auto", "跟随系统"],
+  ["light", "浅色"],
+  ["dark", "深色"],
+];
+export function normalizeTheme(mode) {
+  return mode === "light" || mode === "dark" ? mode : "auto";
+}
+
+/**
+ * 服务端地址重配：接受 `host:port` / `http(s)://host[:port][/path]`，返回同源根地址；
+ * 非法（非 http(s)、空、带凭证）返回 null。网页本身由服务端托管，换地址 = 跳到新源重新登录。
+ */
+export function normalizeOrigin(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const withScheme = /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  if (!url.hostname) return null;
+  return `${url.protocol}//${url.host}`;
+}
+
+/**
+ * 朗读用的纯文本：去掉代码围栏/行内代码反引号、标题井号、强调符号与链接语法，保留可读正文。
+ * 与安卓 `Tts.kt` 同口径（保留代码内容，只去标记），避免语音把 `**` `[]()` 念出来。
+ */
+export function speechText(markdown) {
+  return String(markdown ?? "")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/(\*|_)(.*?)\1/g, "$2")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .trim();
+}
+
 /**
  * 会话用的模型：优先 `/state` 的会话快照，其次历史里最后一条带 model 的 assistant 消息。
  * `starting` 的新会话 live 快照常常还没有 model（F4 用户截图），没有它就只能停在占位；

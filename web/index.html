@@ -60,8 +60,10 @@
         <button id="btn-rename" type="button">重命名会话</button>
         <button id="btn-fork-clone" type="button">复制为新分支</button>
         <button id="btn-export" type="button">导出会话（HTML）</button>
+        <button id="btn-share" type="button">分享会话</button>
         <button id="btn-compact" type="button">压缩上下文</button>
         <button id="btn-update" type="button">检查更新</button>
+        <button id="btn-settings" type="button">设置</button>
         <button id="btn-delete-session" type="button" class="danger">删除会话</button>
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
@@ -77,6 +79,11 @@
       <div id="error-banner" class="error-banner" role="alert" hidden>
         <span id="error-banner-text"></span>
         <button id="error-banner-close" type="button" aria-label="关闭错误提示" title="关闭">✕</button>
+      </div>
+
+      <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置 -->
+      <div id="history-more" class="history-more" hidden>
+        <button id="btn-load-history" type="button">加载更早</button>
       </div>
 
       <main id="messages" class="messages" tabindex="0"></main>
@@ -178,6 +185,38 @@
         </p>
         <div class="modal-actions">
           <button id="first-run-close" class="btn primary" type="button">知道了</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置面（X4，最小集）：字号 / 主题 / 服务端地址 / 本地缓存清理 -->
+    <section id="settings" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+      <div class="modal-card settings-card">
+        <h2 id="settings-title">设置</h2>
+        <div class="settings-group">
+          <div class="settings-label">字号</div>
+          <div id="font-scale-chips" class="chip-row" role="group" aria-label="字号"></div>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">主题</div>
+          <div id="theme-chips" class="chip-row" role="group" aria-label="主题"></div>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">服务端地址</div>
+          <p id="settings-origin" class="hint small"></p>
+          <form id="settings-origin-form" class="settings-origin-form" autocomplete="off">
+            <input id="settings-origin-input" type="text" inputmode="url" placeholder="http://host:6768" spellcheck="false" />
+            <button class="btn" type="submit">切换</button>
+          </form>
+          <p class="hint small">网页由服务端托管，切换地址会跳到新源并重新登录。</p>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">本地缓存</div>
+          <p id="settings-cache" class="hint small"></p>
+          <button id="btn-clear-cache" class="btn" type="button">清理本地缓存</button>
+        </div>
+        <div class="modal-actions">
+          <button id="settings-close" class="btn primary" type="button">关闭</button>
         </div>
       </div>
     </section>
