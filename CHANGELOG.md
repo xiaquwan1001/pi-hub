@@ -7,6 +7,33 @@
 
 ## 未发布
 
+（暂无）
+
+## v0.12.0 — 2026-12-07
+
+**Web 客户端补齐翻页 / 判死 / 删除 / 历史 / TTS / 分享 / 设置（对齐安卓 X1–X5、H2）**
+- **会话列表翻页**：`/v1/sessions` 新增 `total` / `truncated`（只增字段，向后兼容），`before` 游标能翻过 1000 条上限；
+  `mergedSessions` 去重先于 before 过滤，所以 `total` 全局恒定（含 live 行）。`listSessions` 拆出全量 `scanSessions`，
+  新增 `countSessions`；`test/session-paging.mjs` 用 1200 条夹具一路翻到底，带坏样本自证与小语料 `truncated=false`。
+  抽屉底部因此有「加载更早（已载入/总数）」，截断对用户可见、防连点；纯函数 `lastSessionCursor` / `olderSessionsQuery` /
+  `mergeSessionPages` / `hasOlderSessions`。
+- **SSE 心跳判死与续租**：75 s 无帧判死、15 s 探活、断线 30 s 续租（与安卓同值）；`text_delta` / `thinking_delta`
+  80 ms 合并重渲，终止事件立即 flush，切会话清掉旧节流定时器（提交信息里的 X2/X3）。
+- **删除会话入口**：顶栏菜单 → `DELETE /v1/sessions/:id?delete=1` + 二次确认；409 `session_locked` 给出「先关闭占用进程」
+  的可操作提示，删除后清空当前会话态并回到最新一条/空列表。
+- **历史消息分页与本地缓存锚定**：`mergeNewestPage` 打开会话时把首屏新页并到本地缓存（能对上 `entryId` 才保留前缀，
+  否则诚实丢过期缓存）；`mergeOlderPage` 按 `entryId` 去重往前拼；`oldestEntryId` 作下一次 `before` 游标。
+- **TTS / 分享 / 设置面**：回答朗读（浏览器 speechSynthesis）、会话分享、设置面板（对齐安卓 X4/X5）。
+- `test/web-model.mjs`、`test/web-ui.mjs` 覆盖纯逻辑与 DOM 接线（含静态断言钉住交互入口）。
+
+**运维面：agentDir 单一真源 + doctor 探针 + 日志轮转/上传回收**
+- `AGENT_DIR` 统一解析（`PI_HUB_AGENT_DIR` > `PI_CODING_AGENT_DIR` > `~/.pi/agent`）：会话库跟着 `AGENT_DIR/sessions`，
+  锁/插件/扩展同源，不再各处自己拼路径。
+- `doctor` 实际探一次模型表（10 s 超时）；0 个模型只 WARN，fresh install 仍退出 0。
+- `hub.log` 5 MB 轮转成 `.1`；`serve` 启动时按 7 天 / 2000 个 / 500 MB 回收 `uploads`。
+- 新增 `docs/MIGRATION.md`；README / FIRST-RUN / tutorial 补「pi 必须先能用」。
+- 新增 `test/agent-dir.mjs`、`test/ops-maintenance.mjs`，接入 gate。
+
 **会话可见性（用户反馈：「活跃项目在客户端始终不出现，测试目录却一大堆」）**
 - **项目级 `sessionDir` 现在会被扫描**：pi 允许项目 `.pi/settings.json` 写 `sessionDir`（如 y700-elden 的
   `.pi/sessions`），这类会话不在 `SESSIONS_DIR` 下，以前在任何客户端都不可见。现在：① 对**已有会话的项目**
@@ -24,6 +51,7 @@
   `PI_HUB_EXTRA_SESSION_DIRS` / `PI_HUB_NO_SYSTEMD` / `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS`。
 - 新增 `test/project-session-dir.mjs`（进 CI 与 gate server lane）。
 
+## v0.11.0 — 2026-12-06
 
 **Funnel / 反代入口变成一等公民（用户反馈：「funnel 模式也能用于监听非局域网访问」）**
 - 以前 `reachPlan` 只能给一条占位 `https://<机器名>.<tailnet>.ts.net` 且 `usable=false`：
