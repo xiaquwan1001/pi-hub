@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { HttpError, Registry } from "./registry.mjs";
+import { aggregateWorkspaces } from "./workspaces.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import {
@@ -20,12 +21,14 @@ import {
 } from "./session-lock.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
+import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
+import { AdminControl, RESTART_EXIT_DELAY_MS } from "./admin.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
@@ -168,6 +171,20 @@ function authenticate(req, token, rawBody, pairing, webAuth, { requireSignature:
     return { ok: false, status: 403, code: "csrf", message: "x-pi-csrf header required" };
   }
   return { ok: true, primary: false, device: null, via: "cookie" };
+}
+
+/**
+ * 管理面鉴权口径：主令牌或设备令牌，**不接受 cookie**（网页会话只读展示）。
+ * 单独成函数是为了让每条路由第一行都是同一个判定，不靠人记。
+ */
+function tokenIdentity(auth) {
+  return Boolean(auth.primary || auth.device);
+}
+
+function requireAdminToken(auth) {
+  if (!tokenIdentity(auth)) {
+    throw new HttpError(403, "primary token or device token required", "admin_requires_token");
+  }
 }
 
 /** 请求入口一次性读完整 body：设备签名要算 SHA256(body)，鉴权前拿不到原文就没法验签。 */
@@ -885,11 +902,13 @@ function sse(req, res, session, since) {
 }
 
 /**
- * @param {{fetchJson?:Function, pruneUploads?:boolean}} [opts]
+ * @param {{fetchJson?:Function, pruneUploads?:boolean, admin?:{exit?:Function, spawnImpl?:Function, now?:Function, env?:object}}} [opts]
  *   `pruneUploads` 只在真正的 serve 入口（bin/pi-hub.mjs）打开：测试经常只隔离
  *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
+ *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
  */
-export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
+export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {} } = {}) {
+  const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
   const registry = new Registry({ log });
   // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
   // 目录不存在或为空时是一次 readdir 的 no-op。
@@ -976,9 +995,60 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
   const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
   reaper.unref();
 
+  /** 进程启动时间（`/v1/health.startedAt`；客户端靠它算「重启成功了没」/运行时长）。 */
+  const startedAt = new Date().toISOString();
+
+  let exitingForRestart = false;
+  /**
+   * 重启已 spawn：响应发出后 ~300 ms 关服务并退出，让新进程接过端口。
+   * 关之前必须清掉 SSE 长连接（`closeAllConnections`），否则 server.close() 会一直等下去。
+   */
+  function exitSoonForRestart() {
+    if (exitingForRestart) return;
+    exitingForRestart = true;
+    setTimeout(() => {
+      try {
+        clearInterval(reaper);
+        registry.closeAll();
+        server.close();
+        server.closeAllConnections();
+      } catch (err) {
+        log("restart exit error", err.message);
+      }
+      adminDeps.exit(0);
+    }, RESTART_EXIT_DELAY_MS);
+  }
+
+  // 管理面（手机端运维卡）：鉴权在下面的路由里，落盘/调度/恢复全在 admin.mjs。
+  const admin = new AdminControl({
+    configDir: CONFIG_DIR,
+    registry,
+    version: HUB_VERSION,
+    startedAt,
+    log,
+    env: adminOptions.env,
+    now: adminOptions.now,
+    spawnImpl: adminOptions.spawnImpl,
+    exitSoon: exitSoonForRestart,
+    boundAddress: () => {
+      const bound = server.address() ?? {};
+      return {
+        host: typeof bound.address === "string" ? bound.address : HOST,
+        port: typeof bound.port === "number" ? bound.port : PORT,
+      };
+    },
+  });
+
   // 可选访问日志（`PI_HUB_ACCESS_LOG=1`）：一行一个请求，带状态码与耗时。
   // 只用来量首屏到底发了多少请求、哪几个是串行的；默认关。
   const accessLog = process.env.PI_HUB_ACCESS_LOG === "1";
+
+  /**
+   * `session=<id>` → 会话行（文件下载/浏览的第二个允许根）。
+   * 先查会话库（历史会话），再回落 live registry：刚建、还没落盘的会话也得能当根
+   * （PLAN file-download-r1 §2.1：「live 或历史均可」）。两个来源都只需 `cwd` 一个字段。
+   */
+  const sessionForFiles = (id) => findSession(id) ?? registry.get(id) ?? null;
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -1224,6 +1294,50 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
       // 设备请求成功：刷新 lastSeenAt（节流 ≥60 s；吊销检查已在验签里每次都做）
       if (auth.device) pairing.touchDevice(auth.device.id);
 
+      // ---------- 管理面（手机端运维卡；PLAN update-settings-r1 §2.3） ----------
+      // 鉴权 = 主令牌或设备令牌：**不接受 cookie**。网页只读展示，写操作必须在手机 App
+      // 或主机 CLI 里做（少一条跨站请求就能重启 hub 的路）。
+      //   GET  /v1/admin/status      版本 / 模式 / 开关 / 中断与 live 会话
+      //   POST /v1/admin/restart     {"confirm":"restart"} → 202 + restartId（系统重启或 reexec）
+      //   GET  /v1/admin/restart/:id 轮询新进程是否 ready
+      //   POST /v1/admin/update      {"confirm":"update"}；默认关闭：PI_HUB_ALLOW_SELF_UPDATE !== "1" → 403+hint
+      //   GET  /v1/admin/update/:id  安装日志尾巴与退出码
+      //   POST /v1/admin/settings    {"resumeAfterRestart":bool}
+      // 判定与落盘都在 src/admin.mjs；这里只做鉴权 + 薄接线。
+      if (url.pathname === '/v1/admin/status' && method === "GET") {
+        requireAdminToken(auth);
+        return json(res, 200, await admin.status());
+      }
+      if (url.pathname === '/v1/admin/settings' && method === "POST") {
+        requireAdminToken(auth);
+        const body = readJsonBody(req);
+        return json(res, 200, admin.saveSettings({ resumeAfterRestart: body.resumeAfterRestart }));
+      }
+      if (url.pathname === '/v1/admin/restart' && method === "POST") {
+        requireAdminToken(auth);
+        const body = readJsonBody(req);
+        const result = await admin.scheduleRestart({ confirm: body.confirm, resume: body.resume, reason: body.reason });
+        log("admin restart", result.restartId, result.mode, `resume=${result.resume}`);
+        return json(res, 202, result);
+      }
+      if (url.pathname === '/v1/admin/update' && method === "POST") {
+        requireAdminToken(auth);
+        const body = readJsonBody(req);
+        const result = admin.scheduleUpdate({ confirm: body.confirm, restart: body.restart, resume: body.resume });
+        log("admin update", result.updateId, `restart=${result.restart}`);
+        return json(res, 202, result);
+      }
+      if (parts[0] === "v1" && parts[1] === "admin" && parts[3]) {
+        requireAdminToken(auth);
+        const id = decodeURIComponent(parts[3]);
+        if (parts[2] === "restart" && method === "GET") return json(res, 200, admin.restartState(id));
+        if (parts[2] === "update" && method === "GET") return json(res, 200, admin.updateState(id));
+      }
+      if (parts[0] === "v1" && parts[1] === "admin") {
+        requireAdminToken(auth);
+        throw new HttpError(404, `no route: ${method} ${url.pathname}`, "no_route");
+      }
+
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
         const piVersion = piVersionSnapshot();
@@ -1241,6 +1355,13 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
+          // 本进程何时起的（客户端算运行时长 / 确认重启真的换了进程）。
+          startedAt,
+          // 这次进程是不是由 `/v1/admin/restart` 拉起来的（reexec 会传 PI_HUB_RESTART_ID）。
+          restartId: process.env.PI_HUB_RESTART_ID ?? null,
+          // 上次重启/停止时被中断的会话数（网页设置面「服务器运维」只读展示用）：
+          // /v1/admin/status 要主令牌/设备令牌，cookie 会话读不到，这里给个计数。
+          interrupted: admin.interruptedCount(),
           // 真实绑定值（`server.address()`）：CLI `status` 以前显示 listen.json 里的值，
           // 被 systemd 的 PI_HUB_HOST 覆盖时就报了一个没人监听的地址（新手会照着填）。
           listen: (() => {
@@ -1254,7 +1375,7 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
       }
 
       // GET /v1/reach  这台 hub 现在能从哪些地址连上（网页端新手向导用；需鉴权，别裸奔内网 IP）
-      if (method === "GET" && url.pathname === "/v1/reach") {
+      if (method === "GET" && url.pathname === '/v1/reach') {
         // 用真实绑定值（`listen({port:0})` 与 --port 覆盖时 HOST/PORT 常量会对不上）。
         const bound = server.address() ?? {};
         const boundPort = typeof bound.port === "number" ? bound.port : PORT;
@@ -1280,7 +1401,6 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
         const androidCurrent = url.searchParams.get("android") || null;
         return json(res, 200, await updates.get({ androidCurrent }));
       }
-
       // GET /v1/models
       if (method === "GET" && url.pathname === "/v1/models") {
         const models = await listModels().catch((err) => {
@@ -1308,6 +1428,22 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
         }
         const page = mergedSessions(registry, { limit, before: url.searchParams.get("before") });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
+      }
+
+      // GET /v1/workspaces?limit=  工作区汇总（客户端抽屉 / 新建工作区候选的数据源）
+      // 复用 `listSessions` 的全量扫描（内部 3 s 缓存），**不**另起一套目录遍历；
+      // live 计数来自 registry 快照。鉴权与其他 `/v1/*` 同一入口，不需要主令牌。
+      if (method === "GET" && url.pathname === "/v1/workspaces") {
+        const limitParam = url.searchParams.get("limit");
+        const limit = limitParam === null ? 500 : Number(limitParam);
+        if (!Number.isInteger(limit) || limit <= 0) {
+          throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
+        }
+        return json(res, 200, aggregateWorkspaces(
+          listSessions({ limit: Number.MAX_SAFE_INTEGER }),
+          registry.list(),
+          { limit },
+        ));
       }
 
       // POST /v1/sessions
@@ -1757,37 +1893,95 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
         return json(res, 200, await defaultThinking());
       }
 
-      // GET /v1/files?path=/abs/file  (下载 UPLOAD_DIR 子树内的文件；export 分享用)
-      if (method === "GET" && url.pathname === "/v1/files") {
+      // GET|HEAD /v1/files?path=/abs/file&session=<id>[&download=1]
+      //   下载两个允许根（`UPLOAD_DIR` 子树、会话 cwd 子树）内的文件；export 分享走的还是这里。
+      //   `session` 给了就用该会话 cwd 解析相对 path（绝对 path 也必须在 cwd 或 UPLOAD_DIR 内）；
+      //   `Range` → 206/416，`HEAD` 只回头；成功下载写一行审计日志（不打印文件内容）。
+      //   鉴权边界：会话 cwd 根**只对主令牌/设备令牌**开放（与 /v1/admin 同口径），cookie 带
+      //   `session=<id>` 一律 403 `session_files_require_token`；`UPLOAD_DIR` 根对 cookie 照旧可用，
+      //   所以网页导出/分享不回归。会话 cwd 可以是 `$HOME`，因此 CONFIG_DIR/AGENT_DIR 子树
+      //   （主令牌、设备台账、provider key）在任何身份下都 403 `path_not_allowed`。
+      //   根解析/Range/ETag 全在 src/files.mjs；错误码：400（缺 path）、404 `file_not_found` /
+      //   `not_a_file`、403 `path_not_allowed`（越界、符号链接逃逸或命中 CONFIG_DIR/AGENT_DIR）、
+      //   403 `session_files_require_token`（cookie 请求会话根）、403 `session_files_disabled`
+      //   （`PI_HUB_ALLOW_SESSION_FILES=0` 且路径只命中会话 cwd）。`download=1` 只是显式要求附件，
+      //   本路由默认就是 `content-disposition: attachment`，值本身不改变响应。
+      if ((method === "GET" || method === "HEAD") && url.pathname === "/v1/files") {
         const raw = url.searchParams.get("path");
         if (!raw) throw new HttpError(400, "path is required");
-        let root;
+        const { real } = resolveDownloadRoot({
+          path: raw,
+          sessionId: url.searchParams.get("session") || null,
+          uploadDir: UPLOAD_DIR,
+          findSession: sessionForFiles,
+          allowSessionRoot: tokenIdentity(auth),
+        });
+        // 重新 stat 而不是复用根解析里那次：解析完到发头之间文件可能被删（导出回收/用户 rm），
+        // 这种竞态应当回 404 file_not_found，而不是 500。
+        let stat;
         try {
-          root = fs.realpathSync(UPLOAD_DIR);
-        } catch {
-          throw new HttpError(404, `upload dir does not exist: ${UPLOAD_DIR}`, "file_not_found");
-        }
-        let real;
-        try {
-          real = fs.realpathSync(path.resolve(raw));
+          stat = fs.statSync(real);
         } catch {
           throw new HttpError(404, `file not found: ${raw}`, "file_not_found");
         }
-        if (real !== root && !real.startsWith(root + path.sep)) {
-          throw new HttpError(403, "path outside upload dir", "path_not_allowed");
-        }
-        const stat = fs.statSync(real);
-        if (!stat.isFile()) throw new HttpError(404, "not a file", "file_not_found");
-        res.writeHead(200, {
+        const headers = {
           "content-type": mimeForFile(real),
-          "content-length": stat.size,
-          "content-disposition": `attachment; filename="${encodeURIComponent(path.basename(real))}"`,
+          "accept-ranges": "bytes",
+          etag: etagFor(stat),
+          "last-modified": new Date(stat.mtimeMs).toUTCString(),
+          "content-disposition": contentDisposition(real),
           "cache-control": "no-store",
+        };
+        const range = rangeFor(req.headers.range, stat.size);
+        if (range?.invalid) {
+          // 416 必须带 `bytes */<size>`：客户端据此知道真实大小并整段重取。
+          res.writeHead(416, { ...headers, "content-length": 0, "content-range": `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        const start = range ? range.start : 0;
+        const end = range ? range.end : stat.size - 1;
+        const length = stat.size === 0 ? 0 : end - start + 1;
+        res.writeHead(range ? 206 : 200, {
+          ...headers,
+          "content-length": length,
+          ...(range ? { "content-range": `bytes ${start}-${end}/${stat.size}` } : {}),
         });
-        const stream = fs.createReadStream(real);
+        if (method === "HEAD" || stat.size === 0) {
+          res.end();
+          return;
+        }
+        log("download", real, stat.size, peerIp(req), auth.device ? `device:${auth.device.id}` : auth.primary ? "primary" : "cookie");
+        const stream = fs.createReadStream(real, range ? { start, end } : undefined);
         stream.on("error", () => res.destroy());
         stream.pipe(res);
         return;
+      }
+
+      // GET /v1/files/list?session=<id>|root=uploads[&dir=<相对路径>][&limit=200][&includeHidden=1]
+      //   文件浏览（PLAN file-download-r1 §2.2）：只列一层，`{root,dir,parent,entries,truncated}`。
+      //   排序（目录先 / mtime 降序 / 名字升序）、`.git` 跳过、隐藏文件开关、`..` 与绝对 dir 的
+      //   400 全在 src/files.mjs；这里只解析查询串与回 JSON。
+      //   鉴权同上下载：`session=<id>` 需主令牌/设备令牌（cookie → 403 `session_files_require_token`），
+      //   `root=uploads` 对 cookie 可用；CONFIG_DIR/AGENT_DIR 子树 403 `path_not_allowed` 且不出现在列举里。
+      if (method === "GET" && url.pathname === "/v1/files/list") {
+        const { root } = resolveListRoot({
+          sessionId: url.searchParams.get("session") || null,
+          rootKind: url.searchParams.get("root") || null,
+          uploadDir: UPLOAD_DIR,
+          findSession: sessionForFiles,
+          allowSessionRoot: tokenIdentity(auth),
+        });
+        return json(
+          res,
+          200,
+          listFiles({
+            root,
+            dir: url.searchParams.get("dir") ?? "",
+            limit: url.searchParams.get("limit"),
+            includeHidden: url.searchParams.get("includeHidden") === "1",
+          }),
+        );
       }
 
       // GET /v1/workspace?path=/home/x/foo  (工作区路径校验)
@@ -1858,8 +2052,12 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
     } catch (err) {
       const status = err.status ?? err.statusCode ?? 500;
       if (status >= 500) log("error", req.method, url.pathname, err.stack ?? err.message);
-      if (!res.headersSent) json(res, status, { error: { message: err.message, code: err.code ?? null } });
-      else res.end();
+      if (!res.headersSent) {
+        // `hint` 只在 403 门禁那种「用户得自己去主机上做一步」时带（如 self_update_disabled）。
+        const error = { message: err.message, code: err.code ?? null };
+        if (err.hint) error.hint = err.hint;
+        json(res, status, { error });
+      } else res.end();
     }
   });
 
@@ -1876,6 +2074,10 @@ export function createHubServer({ fetchJson, pruneUploads = false } = {}) {
     registry,
     pairing,
     token,
+    /** 管理面（重启 / 自更新 / 恢复）；bin 启动成功后用它 markReady。 */
+    admin,
+    /** 进程启动时间（banner / 测试读它，避免各自 new Date()）。 */
+    startedAt,
     /** 实际使用的锁来源、插件路径与版本面（banner / 测试读它，避免每处各自重新解析）。 */
     sessionLock: sessionLockInfo(),
     /**

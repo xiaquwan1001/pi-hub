@@ -34,10 +34,13 @@ import {
   shouldAutoCheckUpdate,
   speechText,
   fontScaleZoom,
+  formatUptime,
+  releaseView,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  updateBannerView,
   updateNoticeText,
   usageLines,
   workspaceHeader,
@@ -255,6 +258,37 @@ check("updateNoticeText 已是最新 ⇒ null", updateNoticeText({ server: { cur
 check("updateNoticeText 本地版本更新 ⇒ null（开发中不误报）", updateNoticeText({ server: { current: "0.10.0", latest: "0.9.0" } }) === null);
 check("updateNoticeText 上游失败（latest=null）⇒ null 不打扰", updateNoticeText({ error: "timeout", server: { current: "0.9.0", latest: null } }) === null);
 check("updateNoticeText 坏响应不抛", updateNoticeText(null) === null && updateNoticeText({}) === null);
+
+// ---------- 更新内容（PLAN update-settings-r1 §2.6：条目全部来自 API，前端不硬编码） ----------
+{
+  const payload = {
+    server: {
+      current: "0.13.0",
+      latest: "0.13.1",
+      currentNotes: { version: "0.13.0", date: "2026-12-07", title: "本版", items: ["本版一", "本版二"] },
+      newer: [{ version: "0.13.1", date: "2026-12-08", title: "新版", items: ["一", "二", "三", "四"] }],
+    },
+  };
+  const view = updateBannerView(payload);
+  check("updateBannerView：有新版时横幅文案来自 updateNoticeText", (view?.text ?? "").includes("0.13.0 → 0.13.1"));
+  check("updateBannerView：前 3 条取自 server.newer[0].items", JSON.stringify(view?.items) === JSON.stringify(["一", "二", "三"]), JSON.stringify(view?.items));
+  check("updateBannerView：展开列表是完整 newer[0].items", JSON.stringify(view?.all) === JSON.stringify(["一", "二", "三", "四"]));
+  check("updateBannerView：更多按钮文案带条数", (view?.moreLabel ?? "").includes("4"), view?.moreLabel ?? "");
+  check("updateBannerView：没有新版 ⇒ null（横幅不出现）", updateBannerView({ server: { current: "0.13.1", latest: "0.13.1" } }) === null);
+  const noNewer = updateBannerView({ server: { current: "0.13.0", latest: "0.13.1", newer: [], currentNotes: { version: "0.13.0", items: ["本版一"] } } });
+  check("updateBannerView：服务端没给 newer 时退回本版段（仍然有内容可说）", JSON.stringify(noNewer?.items) === JSON.stringify(["本版一"]) && noNewer.all.length === 0);
+
+  const rel = releaseView(payload, { startedAt: "2026-12-07T00:00:00.000Z", listen: { host: "127.0.0.1", port: 6768 }, liveSessions: 2, interrupted: 1 });
+  check("releaseView：本版段 + 日期来自 currentNotes", rel.version === "0.13.0" && rel.date === "2026-12-07" && rel.items.length === 2);
+  check("releaseView：运维字段来自 /v1/health", rel.listen.port === 6768 && rel.liveSessions === 2 && rel.interrupted === 1 && rel.startedAt === "2026-12-07T00:00:00.000Z");
+  check("releaseView：旧服务端（无 currentNotes）退回 server.current", releaseView({ server: { current: "0.9.0" } })?.version === "0.9.0");
+
+  check("formatUptime 秒/分钟/小时/天", formatUptime("2026-12-07T00:00:00.000Z", Date.parse("2026-12-07T00:00:30Z")) === "30 秒" &&
+    formatUptime("2026-12-07T00:00:00.000Z", Date.parse("2026-12-07T00:05:00Z")) === "5 分钟" &&
+    formatUptime("2026-12-07T00:00:00.000Z", Date.parse("2026-12-07T03:10:00Z")) === "3 小时 10 分钟" &&
+    formatUptime("2026-12-07T00:00:00.000Z", Date.parse("2026-12-09T05:00:00Z")) === "2 天 5 小时");
+  check("formatUptime 坏时间戳给空串", formatUptime(null) === "" && formatUptime("oops") === "");
+}
 
 // ---------- 首次运行向导（地址全部来自 /v1/reach，不在前端猜） ----------
 const guideAll = firstRunGuide({

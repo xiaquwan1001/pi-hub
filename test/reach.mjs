@@ -123,6 +123,80 @@ check("formatReachLines 只列可用地址 + 一段「还能这样」+ 教程入
   assert.equal(loop.some((l) => l.includes("http://192.168.42.97")), false, "回环监听时不能列一个连不上的地址");
 });
 
+// ---------- PLAN update-settings-r1 §2.2：监听态 + 全量网卡候选（含不可用项） ----------
+check("reachPlan 带 listen 块与 interfaces.all（客户端据此说「只监听回环」）", () => {
+  const plan = reachPlan({ host: "127.0.0.1", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  assert.deepEqual(plan.listen, { host: "127.0.0.1", port: 6768, loopbackOnly: true, wildcard: false });
+  assert.equal(plan.interfaces.lan.length, 2);
+  assert.equal(plan.interfaces.all.some((a) => a.kind === "bridge"), true, "all 保留 bridge 做诊断");
+  const wild = reachPlan({ host: "0.0.0.0", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  assert.deepEqual(wild.listen, { host: "0.0.0.0", port: 6768, loopbackOnly: false, wildcard: true });
+});
+
+check("loopback-only：lan/tailscale 的每个网卡地址仍是候选（usable=false + reason/requires/action）", () => {
+  const plan = reachPlan({ host: "127.0.0.1", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  const lan = plan.candidates.filter((c) => c.mode === "lan");
+  assert.deepEqual(lan.map((c) => c.url), ["http://192.168.42.97:6768", "http://10.0.0.8:6768"]);
+  for (const c of lan) {
+    assert.equal(c.usable, false);
+    assert.equal(c.reason, "loopback_only");
+    assert.equal(c.requires, "listen");
+    assert.equal(c.action, "pi-hub listen --host 0.0.0.0");
+    assert.equal(c.source, "interface");
+    assert.equal(typeof c.hint, "string");
+  }
+  const ts = plan.candidates.filter((c) => c.mode === "tailscale");
+  assert.deepEqual(ts.map((c) => c.url), ["http://100.126.217.90:6768"]);
+  assert.equal(ts[0].usable, false);
+  assert.equal(ts[0].reason, "loopback_only");
+  assert.equal(ts[0].requires, "tailscale");
+  assert.equal(ts[0].action, "tailscale serve --bg http://127.0.0.1:6768");
+  // 不可用的地址不能进「现在能用」的清单（firstRunGuide/status 会直接拿去用）
+  assert.deepEqual(plan.candidates.filter((c) => c.usable).map((c) => c.mode), ["loopback"]);
+});
+
+check("wildcard：同一个 lan 地址变 usable=true 且不带修复命令", () => {
+  const plan = reachPlan({ host: "0.0.0.0", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  const lan = plan.candidates.filter((c) => c.mode === "lan");
+  assert.equal(lan.every((c) => c.usable === true), true);
+  assert.equal(lan.every((c) => c.reason === null && c.requires === null && c.action === null), true);
+  assert.deepEqual(lan.map((c) => c.source), ["interface", "interface"]);
+});
+
+check("候选顺序 loopback → usb → lan → tailscale → funnel", () => {
+  const order = (plan) => plan.candidates.map((c) => c.mode).filter((m, i, all) => all.indexOf(m) === i);
+  for (const host of ["127.0.0.1", "0.0.0.0", "10.0.0.8"]) {
+    const plan = reachPlan({ host, port: 6768, interfaces: classifyInterfaces(IFACES) });
+    assert.deepEqual(order(plan), ["loopback", "usb", "lan", "tailscale", "funnel"], `host=${host} got ${order(plan).join(",")}`);
+  }
+});
+
+check("reason/requires/source 取值在契约枚举内，可用项不带 action", () => {
+  const REASONS = new Set(["loopback_only", "no_tailscale", "no_public_entry", "usb_adb_required", null]);
+  const REQUIRES = new Set(["listen", "tailscale", "adb", "funnel", null]);
+  const SOURCES = new Set(["listen", "interface", "public"]);
+  for (const host of ["127.0.0.1", "0.0.0.0", "10.0.0.8"]) {
+    const plan = reachPlan({ host, port: 6768, interfaces: classifyInterfaces(IFACES) });
+    for (const c of plan.candidates) {
+      assert.equal(REASONS.has(c.reason), true, `reason=${c.reason}`);
+      assert.equal(REQUIRES.has(c.requires), true, `requires=${c.requires}`);
+      assert.equal(SOURCES.has(c.source), true, `source=${c.source}`);
+      assert.equal(c.usable === true ? c.action === null : typeof c.action === "string", true, `usable=${c.usable} action=${c.action}`);
+    }
+  }
+});
+
+check("firstRunGuide 口径不回归：只挑 usable，回环监听时手机地址为空", () => {
+  const plan = reachPlan({ host: "127.0.0.1", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  const phoneUrls = plan.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
+  assert.deepEqual(phoneUrls, []);
+  const wild = reachPlan({ host: "0.0.0.0", port: 6768, interfaces: classifyInterfaces(IFACES) });
+  assert.deepEqual(
+    wild.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url),
+    ["http://192.168.42.97:6768", "http://10.0.0.8:6768", "http://100.126.217.90:6768"],
+  );
+});
+
 check("formatFirstRunLines：有手机地址就给地址，只有回环就给 USB/Tailscale 两条路", () => {
   const withPhone = formatFirstRunLines({ loopbackUrl: "http://127.0.0.1:6768", phoneUrls: ["http://192.168.42.97:6768"], code: "123456" });
   assert.match(withPhone[2], /192\.168\.42\.97:6768/);

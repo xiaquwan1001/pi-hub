@@ -566,6 +566,60 @@ export function updateNoticeText(payload, { command = "npm i -g pi-hub-server@la
 }
 
 /**
+ * `/v1/update` → 更新横幅要显示的内容（`{text, items, all, moreLabel, notesVersion}`）。
+ * 条目全部取自 API 的 `server.newer[0]`（本机 CHANGELOG 里比 current 新的段）——
+ * 前端不硬编码任何 changelog：服务端解析出什么，三端就显示什么。
+ * 没有新版 / 没有条目时返回 `{text, items: [], all: []}`（横幅只显示版本行）。
+ */
+export function updateBannerView(payload, { maxItems = 3 } = {}) {
+  const text = updateNoticeText(payload);
+  if (!text) return null;
+  const newest = payload?.server?.newer?.[0] ?? null;
+  const notes = newest ?? payload?.server?.currentNotes ?? null;
+  const all = Array.isArray(newest?.items) ? newest.items : [];
+  const items = (all.length ? all : (notes?.items ?? [])).slice(0, maxItems);
+  return {
+    text,
+    items,
+    all,
+    moreLabel: `展开改了什么（${all.length} 条）`,
+    notesVersion: notes?.version ?? null,
+  };
+}
+
+/**
+ * `/v1/update` + `/v1/health` → 设置面板「本版更新 / 关于」的内容。
+ * 版本号、日期、条目、运行时长全部来自 API 字段（网页不猜、不写死）。
+ */
+export function releaseView(update, health = null) {
+  const notes = update?.server?.currentNotes ?? null;
+  const version = notes?.version ?? update?.server?.current ?? null;
+  return {
+    version,
+    date: notes?.date ?? null,
+    title: notes?.title ?? null,
+    items: Array.isArray(notes?.items) ? notes.items : [],
+    startedAt: health?.startedAt ?? null,
+    listen: health?.listen && typeof health.listen === "object" ? health.listen : null,
+    liveSessions: Number.isFinite(health?.liveSessions) ? health.liveSessions : null,
+    interrupted: Number.isFinite(health?.interrupted) ? health.interrupted : null,
+  };
+}
+
+/** 运行时长（`startedAt` ISO → 「3 天 2 小时」）；坏时间戳给空串。 */
+export function formatUptime(startedAt, now = Date.now()) {
+  const ts = Date.parse(startedAt ?? "");
+  if (!Number.isFinite(ts)) return "";
+  const seconds = Math.max(0, Math.round((now - ts) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ""}`;
+  return `${Math.floor(hours / 24)} 天${hours % 24 ? ` ${hours % 24} 小时` : ""}`;
+}
+
+/**
  * `/v1/reach` 的响应 → 新手引导的条目（`{title, lines[]}`）。
  * 只做文案，不碰 DOM：网页端首启弹窗与 README/教程共用同一套「从易到难」措辞。
  */

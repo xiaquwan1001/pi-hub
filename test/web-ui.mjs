@@ -435,6 +435,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("地址切换用 normalizeOrigin 校验", app.includes("normalizeOrigin($(\"settings-origin-input\").value)") && app.includes("location.href = `${target}/`"));
 }
 
+// ---------- 25b) 更新内容 / 服务端运维（只读） ----------
+{
+  check("更新横幅有前 3 条 + 展开全部两处列表", /id="update-banner-notes"/.test(html) && /id="update-banner-all"/.test(html) && /id="update-banner-more"/.test(html));
+  check("横幅文案与条目由 API 字段驱动（不在前端写死 changelog）", app.includes("updateBannerView(") && app.includes("fillNotes($(\"update-banner-notes\")") && !/0\.13\.0|更新了什么[：:]/.test(app));
+  check("设置面板有「关于 / 服务端」组（本版更新列表）", /id="settings-notes"/.test(html) && /id="settings-server"/.test(html) && app.includes("renderServerInfo(") && app.includes("releaseView("));
+  check("运维只读：网页不调 /v1/admin 写路由", !/\/v1\/admin\/(restart|update|settings)/.test(app) && app.includes("/v1/health"));
+}
+
 // ---------- 26) 朗读（TTS）与分享（对齐安卓） ----------
 {
   check("assistant 菜单有朗读", app.includes('act: "speak"') && /speak.*停止朗读|停止朗读.*speak/.test(app));

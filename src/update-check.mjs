@@ -1,16 +1,23 @@
 // 更新检查：GET /v1/update 背后的纯函数 + 上游取数（缓存 1 h）。
 // 取数顺序：spawn `curl -fsS --max-time 8`（继承宿主代理 env）→ Node https 直连兜底；
 // 全失败回 {error}，绝不抛、绝不 500（PLAN C4）。
+//
+// 「改了什么」的真源是本机 CHANGELOG.md（src/changelog.mjs 解析，离线可用）：
+//   currentNotes = 当前版本段；newer = 本机 CHANGELOG 里比 current 新、且不晚于远端 latest 的段。
+// Android 的 notes 来自同一个 release 响应体（缓存里带 body），不为它多发一次请求。
 import fs from "node:fs";
 import path from "node:path";
 import https from "node:https";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { notesForVersion, parseChangelog, releaseNotesFromBody } from "./changelog.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** 服务端版本以 package.json 为唯一真源（/v1/health 与 /v1/update 都读它）。 */
 export const HUB_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, "..", "package.json"), "utf8")).version;
+
+const CHANGELOG_FILE = path.join(HERE, "..", "CHANGELOG.md");
 
 export const HUB_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub/releases/latest";
 export const ANDROID_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub-android/releases/latest";
@@ -162,17 +169,55 @@ function errorText(err) {
   return String(err?.message ?? err).slice(0, 200);
 }
 
+/** 本机 CHANGELOG.md 原文；读不到 = 空串（更新提示只是缺内容，不报错）。 */
+function readChangelogText() {
+  try {
+    return fs.readFileSync(CHANGELOG_FILE, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+let localEntries = null;
+/** 本机 CHANGELOG 的解析结果（进程内只解析一次：`/v1/update` 每次调用都要用）。 */
+export function localChangelogEntries() {
+  if (localEntries === null) localEntries = parseChangelog(readChangelogText());
+  return localEntries;
+}
+
+/**
+ * 本机 CHANGELOG 里「比 current 新、且不晚于远端 latest」的段，新→旧。
+ * latest 取不到（断网/限流）→ 空数组：没有远端锚点就不该猜哪几版算新。
+ */
+export function selectNewerNotes(entries, { current, latest }) {
+  if (!current || !latest) return [];
+  return (entries ?? [])
+    .filter((entry) => compareVersions(entry.version, current) > 0 && compareVersions(entry.version, latest) <= 0)
+    .sort((a, b) => compareVersions(b.version, a.version))
+    .map((entry) => ({ version: entry.version, date: entry.date ?? null, title: entry.title ?? null, items: [...(entry.items ?? [])] }));
+}
+
 /**
  * 1 h 缓存的上游结果（只缓存「最新版本 + 错误」，当前版本每次现算）。
  * 一个仓库失败不影响另一个；两者都失败仍然返回 200 + error。
  */
 export class UpdateChecker {
-  constructor({ fetchJson = fetchJsonCurlThenHttps, now = () => Date.now(), ttlMs = UPDATE_TTL_MS } = {}) {
+  /**
+   * @param {object} [opts]
+   *   `changelogText` 只给测试用：注入一份 CHANGELOG 原文，避免把断言绑在真实发版历史上。
+   */
+  constructor({ fetchJson = fetchJsonCurlThenHttps, now = () => Date.now(), ttlMs = UPDATE_TTL_MS, changelogText = null } = {}) {
     this.fetchJson = fetchJson;
     this.now = now;
     this.ttlMs = ttlMs;
-    /** {at, serverLatest, androidLatest, error} */
+    this.changelogText = typeof changelogText === "string" ? changelogText : null;
+    /** {at, serverLatest, androidLatest, serverBody, androidBody, error} */
     this.cache = null;
+  }
+
+  /** 解析后的本机 CHANGELOG 段（注入了 changelogText 就当「本机文件」用）。 */
+  changelogEntries() {
+    return this.changelogText === null ? localChangelogEntries() : parseChangelog(this.changelogText);
   }
 
   async upstream() {
@@ -187,25 +232,45 @@ export class UpdateChecker {
       at: now,
       serverLatest: hub.__error ? null : tagToVersion(hub),
       androidLatest: android.__error ? null : tagToVersion(android),
+      // release body 一起进缓存：`android.notes` 靠它，不为「改了什么」再发一次请求。
+      serverBody: hub.__error ? null : (typeof hub.body === "string" ? hub.body : null),
+      androidBody: android.__error ? null : (typeof android.body === "string" ? android.body : null),
       error: errors.length ? errors.join("; ") : null,
     };
     return this.cache;
   }
 
-  /** 对外的 /v1/update 响应（形状见 PLAN C4）；只读操作，任何失败都不抛。 */
+  /**
+   * 对外的 /v1/update 响应（形状见 PLAN update-settings-r1 §2.1，只增字段）；只读操作，任何失败都不抛。
+   * 更新内容一律来自本机 CHANGELOG（currentNotes/newer）与 release body（android.notes）。
+   */
   async get({ androidCurrent = null } = {}) {
     const upstream = await this.upstream().catch((e) => ({
       at: this.now(),
       serverLatest: null,
       androidLatest: null,
+      serverBody: null,
+      androidBody: null,
       error: errorText(e),
     }));
+    const entries = this.changelogEntries();
     return {
       checkedAt: new Date(upstream.at).toISOString(),
       source: "github",
       error: upstream.error,
-      server: { current: HUB_VERSION, latest: upstream.serverLatest, url: HUB_RELEASES_URL },
-      android: { current: androidCurrent ?? null, latest: upstream.androidLatest, url: ANDROID_RELEASES_URL },
+      server: {
+        current: HUB_VERSION,
+        latest: upstream.serverLatest,
+        url: HUB_RELEASES_URL,
+        currentNotes: notesForVersion(entries, HUB_VERSION),
+        newer: selectNewerNotes(entries, { current: HUB_VERSION, latest: upstream.serverLatest }),
+      },
+      android: {
+        current: androidCurrent ?? null,
+        latest: upstream.androidLatest,
+        url: ANDROID_RELEASES_URL,
+        notes: upstream.androidLatest ? releaseNotesFromBody(upstream.androidBody, upstream.androidLatest) : null,
+      },
     };
   }
 }

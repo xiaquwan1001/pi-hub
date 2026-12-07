@@ -68,11 +68,17 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
-      <!-- 自动更新提示：只在「库里有更新版」时出现（服务端 /v1/update，24 h 一次），可关闭 -->
+      <!-- 自动更新提示：只在「库里有更新版」时出现（服务端 /v1/update，24 h 一次），可关闭。
+           更新内容（少则 3 条 / 展开全部）全部来自 API 的 server.newer，不在前端硬编码 changelog。 -->
       <div id="update-banner" class="notice-banner" role="status" hidden>
-        <span id="update-banner-text"></span>
-        <a id="update-banner-link" href="https://github.com/xiaquwan1001/pi-hub/releases/latest" target="_blank" rel="noopener">发布页</a>
-        <button id="update-banner-close" type="button" aria-label="关闭更新提示" title="关闭">✕</button>
+        <div class="notice-banner-row">
+          <span id="update-banner-text"></span>
+          <a id="update-banner-link" href="https://github.com/xiaquwan1001/pi-hub/releases/latest" target="_blank" rel="noopener">发布页</a>
+          <button id="update-banner-close" type="button" aria-label="关闭更新提示" title="关闭">✕</button>
+        </div>
+        <ul id="update-banner-notes" class="update-notes" hidden></ul>
+        <button id="update-banner-more" class="update-more" type="button" hidden>展开改了什么</button>
+        <ul id="update-banner-all" class="update-notes" hidden></ul>
       </div>
 
       <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框 -->
@@ -214,6 +220,15 @@
           <div class="settings-label">本地缓存</div>
           <p id="settings-cache" class="hint small"></p>
           <button id="btn-clear-cache" class="btn" type="button">清理本地缓存</button>
+        </div>
+        <!-- 关于 / 服务端运维（只读）：字段全部来自 /v1/update 与 /v1/health，网页不提供写操作 -->
+        <div class="settings-group">
+          <div class="settings-label">关于 / 服务端</div>
+          <p id="settings-server" class="hint small"></p>
+          <div id="settings-notes-title" class="settings-label small"></div>
+          <ul id="settings-notes" class="update-notes"></ul>
+          <p class="hint small">重启 / 更新服务端在手机 App「服务器运维」或主机 `pi-hub restart` 里做；网页只读展示。</p>
+          <p class="hint small"><a id="settings-repo" href="https://github.com/xiaquwan1001/pi-hub" target="_blank" rel="noopener">源码仓库</a> · <a href="/tutorial.html" target="_blank" rel="noopener">教程</a></p>
         </div>
         <div class="modal-actions">
           <button id="settings-close" class="btn primary" type="button">关闭</button>

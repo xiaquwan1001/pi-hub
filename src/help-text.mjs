@@ -51,7 +51,7 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
 
 隐藏命令（仍可用，只是不占帮助版面；pi-hub --help <command> 看单条说明）
   serve（前台起，systemd 单元用它）·token·doctor·sessions·listen·tutorial
-  pair·pair-code·devices·web-sessions·totp
+  pair·pair-code·devices·web-sessions·totp·changelog（这一版改了什么）
 
 更多：pi-hub --help <command>；整页场景矩阵见 pi-hub tutorial`;
 
@@ -184,6 +184,16 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
 
 pi 不可用 → 退出码 1 并点名叫出那个坏路径；
 会话目录缺失 / 没 token / 会话锁降级只是 WARN（退出码仍 0，全新机器第一次跑属于正常）。`,
+  "changelog": `pi-hub changelog — 这一版改了什么（内容来自安装目录里的 CHANGELOG.md）
+
+用法: pi-hub changelog [--since <ver>] [--json]
+
+  不带参数        打印本版（package.json 的 version）那一段 + 比它新的段（远端有新版时）
+  --since <ver>   只要该版本之后的段（升级完想知道「多了哪些」）
+  --json          原样输出 /v1/update 的解析结构（currentNotes / newer / android.notes）
+
+同一份解析结果是网页更新横幅与 /v1/update 的来源，所以 CLI / 网页 / 手机看到的是同一条目。
+离线可用：current 段只读本机 CHANGELOG.md；「有新版」才需要网络。`,
   "token": `pi-hub token — 打印主令牌（首次 serve 时生成到 ~/.config/pi-hub/token，0600）
 
 用法: pi-hub token

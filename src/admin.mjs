@@ -1,0 +1,651 @@
+// src/admin.mjs —— 手机端运维入口（重启 / 自更新 / 中断会话恢复）的服务端实现。
+//
+// 为什么单独成模块：`server.mjs` 只做鉴权 + 薄接线；这里把「判定 + 落盘 + 调度 + 恢复」
+// 收成一份依赖可注入的实现，`test/admin.mjs` 用假 registry / 假 spawn 直接覆盖
+// （真 spawn 会重启进程，单元测试绝不能碰真的）。
+//
+// 硬约束（PLAN update-settings-r1 §1 / §2.3 / §2.4）：
+//   · 绝不自动重发被中断的那一轮 prompt：resume 只 `registry.open()` 重建 **idle** 会话；
+//   · update 默认关闭（`PI_HUB_ALLOW_SELF_UPDATE !== "1"` → 403 `self_update_disabled` + hint）；
+//   · restart / update 互斥（409 `busy`），两者都要 `confirm` 字面量；
+//   · 绝不调用 `pi-hub restart` CLI（那会再套一层 systemctl/stop，与调用方意图打结）；
+//   · 状态文件都在 CONFIG_DIR，写盘一律 0600。
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { HttpError } from "./registry.mjs";
+// systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
+import { run as runCommand } from "./cli-control.mjs";
+
+/** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
+export const RESTART_EXIT_DELAY_MS = 300;
+/** 客户端等的「多久能重新连上」（纯文案，实际由新进程监听决定）。 */
+export const RESTART_ETA_MS = 1500;
+/** 自更新最长跑多久（npm 卡住不能把 hub 永远占在 busy 里）。 */
+export const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
+/** 状态文件里保留的日志尾巴长度。 */
+export const LOG_TAIL_CHARS = 2000;
+/** 探测 unit 归属的上限：systemctl 卡住也不许把重启拖成「点了没反应」。 */
+export const SYSTEMD_PROBE_TIMEOUT_MS = 4000;
+/** 只有这个时间窗内的 pending 记录才认为「说的是我刚重启」（systemd 路径不传 env）。 */
+export const PENDING_RESTART_MAX_AGE_MS = 10 * 60 * 1000;
+/** update 关闭时给主机侧的命令（403 响应体的 `hint`）。 */
+export const SELF_UPDATE_HINT = "在主机上执行：npm i -g pi-hub-server@latest && pi-hub restart";
+export const UPDATE_COMMAND = ["i", "-g", "pi-hub-server@latest"];
+
+/** CONFIG_DIR 下的状态文件（全部 0600）。 */
+export const STATE_FILES = Object.freeze({
+  admin: "admin.json",
+  restart: "restart.json",
+  update: "update.json",
+  interrupted: "interrupted.json",
+  updateLog: "update.log",
+});
+
+/** `restart.json` / `update.json` 在读的时候允许的中间态（只有这两个会被「新进程」改写成 ready）。 */
+const PENDING_STATES = new Set(["scheduled", "starting", "running"]);
+
+/** 带 `hint` 的 HttpError：403 门禁要给主机侧可复制的命令，不只是一个错误码。 */
+function httpErrorWithHint(status, message, code, hint = null) {
+  const err = new HttpError(status, message, code);
+  if (hint) err.hint = hint;
+  return err;
+}
+
+export function statePath(configDir, file) {
+  return path.join(configDir, file);
+}
+
+export function readState(configDir, file) {
+  try {
+    return JSON.parse(fs.readFileSync(statePath(configDir, file), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** 写状态文件（0600；目录 0700）。写失败只返回 false：运维面不该因为写不了盘就 500。 */
+export function writeState(configDir, file, value) {
+  const target = statePath(configDir, file);
+  try {
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      // 老文件由别的用户/模式创建时 chmod 可能失败：内容已写进去，不在这里放大成错误。
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 日志文件最后 N 个字符（update.log 的尾巴；读不到给 null）。 */
+export function readLogTail(file, maxChars = LOG_TAIL_CHARS) {
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    return text.length > maxChars ? text.slice(-maxChars) : text;
+  } catch {
+    return null;
+  }
+}
+
+/** `admin.json`：目前只有 `resumeAfterRestart` 一项。 */
+export function readAdminSettings(configDir) {
+  const raw = readState(configDir, STATE_FILES.admin) ?? {};
+  return { resumeAfterRestart: raw.resumeAfterRestart === true };
+}
+
+export function writeAdminSettings(configDir, { resumeAfterRestart }) {
+  const settings = { resumeAfterRestart: resumeAfterRestart === true };
+  writeState(configDir, STATE_FILES.admin, settings);
+  return settings;
+}
+
+/**
+ * `systemctl --user show` 的输出 → 归属判定：这个 unit 现在是不是**指着当前进程**。
+ * 只有 loaded + active + `MainPID === process.pid` 才算「我是它」，其余一律不算。
+ */
+export function parseSystemdOwnership(text, { mainPid = process.pid } = {}) {
+  const props = {};
+  for (const line of String(text ?? "").split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) props[line.slice(0, i)] = line.slice(i + 1).trim();
+  }
+  const pid = Number(props.MainPID ?? 0) || null;
+  const loadState = props.LoadState ?? null;
+  const activeState = props.ActiveState ?? null;
+  const owned = loadState === "loaded" && activeState === "active" && pid === Number(mainPid);
+  return { owned, mainPid: pid, loadState, activeState };
+}
+
+/**
+ * 重启实现怎么选（纯函数，探测结果由调用方给出）：
+ *   · `PI_HUB_NO_SYSTEMD=1` → 一律 reexec（与 cli-control.mjs 的 start/stop 同一约定）；
+ *   · 没有 `INVOCATION_ID` / `SYSTEMD_EXEC_PID` → reexec（不是 systemd 起的）；
+ *   · 有那两个 env **也只是「可能」**：从 systemd 会话继承 env 的手工 hub 也会命中。
+ *     只有该 unit 真 loaded/active 且 MainPID 就是当前进程（`ownership.owned`）才走 systemd。
+ * 走 systemd 的意义：`systemctl --user restart` 一次停干净整个 cgroup（unit 语义不变）；
+ * 误判的代价是「去重启一个不是自己的 unit」——所以这里必须保守。
+ */
+export function restartModeOf(env = process.env, ownership = null) {
+  if (env.PI_HUB_NO_SYSTEMD === "1") return "reexec";
+  if (!(env.INVOCATION_ID || env.SYSTEMD_EXEC_PID)) return "reexec";
+  return ownership?.owned === true ? "systemd" : "reexec";
+}
+
+/** 可覆盖的 unit 名（默认 `pi-hub`，容器/多实例可以各用各的）。 */
+export function systemdUnitOf(env = process.env) {
+  return env.PI_HUB_SYSTEMD_UNIT || "pi-hub";
+}
+
+/**
+ * 问 systemd「这个 unit 的 MainPID 是谁」。失败/超时/解析不了都只是 `owned:false`
+ * （**绝不**让探测失败变成重启失败：盲选 systemd 才是真正的错）。
+ */
+export async function detectSystemdOwnership({
+  unit,
+  env = process.env,
+  runner = runCommand,
+  timeout = SYSTEMD_PROBE_TIMEOUT_MS,
+  pid = process.pid,
+} = {}) {
+  let out;
+  try {
+    out = await runner("systemctl", ["--user", "show", unit, "-p", "MainPID,LoadState,ActiveState"], { timeout, env });
+  } catch (err) {
+    return { owned: false, reason: `systemctl show 探测失败：${String(err?.message ?? err).slice(0, 160)}` };
+  }
+  if (!out?.ok) {
+    const detail = String(out?.stderr || out?.stdout || `exit ${out?.code ?? "?"}`).trim().split("\n")[0];
+    return { owned: false, reason: `systemctl show 失败：${detail.slice(0, 160)}` };
+  }
+  const parsed = parseSystemdOwnership(out.stdout, { mainPid: pid });
+  return {
+    ...parsed,
+    reason: parsed.owned
+      ? null
+      : `unit ${unit}.service 不指向本进程（MainPID=${parsed.mainPid ?? "?"}，${parsed.loadState ?? "?"}/${parsed.activeState ?? "?"}）`,
+  };
+}
+
+/** live 会话快照 → `interrupted.json` 的条目（只记重建 idle 会话所需的最小集合）。 */
+export function snapshotLiveSessions(registry, { at = new Date().toISOString() } = {}) {
+  return (registry.list?.() ?? []).map((session) => ({
+    sessionId: session.id,
+    title: session.name ?? session.firstUserText ?? null,
+    cwd: session.cwd ?? null,
+    sessionFile: session.sessionFile ?? null,
+    wasStreaming: session.isStreaming === true,
+    at,
+  }));
+}
+
+/**
+ * 重启后要不要恢复：显式 env（`PI_HUB_RESUME_AFTER_RESTART`，测试/容器用）>
+ * 本次重启请求里的 `resume`（用户在确认框里选的）> `admin.json.resumeAfterRestart`。
+ * 默认 false：宁可只在 UI 报「中断了 N 个会话」，也不擅自起子进程。
+ */
+export function resumeEnabled({ settings = {}, env = process.env, pendingRestart = null } = {}) {
+  const fromEnv = env.PI_HUB_RESUME_AFTER_RESTART;
+  if (fromEnv === "1") return true;
+  if (fromEnv === "0") return false;
+  if (pendingRestart && typeof pendingRestart.resume === "boolean") return pendingRestart.resume;
+  return settings.resumeAfterRestart === true;
+}
+
+/**
+ * 恢复计划（纯函数，不 spawn）：只决定「哪些快照值得试一次」。
+ * 没有 `sessionFile` 的快照重建不出会话（没有历史文件就没有会话），直接 skipped。
+ * 关着恢复时返回空计划 —— 任何情况下都不会有会话被拉起来。
+ */
+export function planResume({ interrupted = [], enabled = false } = {}) {
+  const candidates = [];
+  const skipped = [];
+  for (const row of interrupted ?? []) {
+    if (!row?.sessionId) {
+      skipped.push({ sessionId: null, reason: "invalid_snapshot" });
+      continue;
+    }
+    if (!row.cwd) {
+      skipped.push({ sessionId: row.sessionId, reason: "no_cwd" });
+      continue;
+    }
+    if (!row.sessionFile) {
+      skipped.push({ sessionId: row.sessionId, reason: "no_session_file" });
+      continue;
+    }
+    candidates.push({ id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile });
+  }
+  if (!enabled) return { enabled: false, candidates: [], skipped };
+  return { enabled: true, candidates, skipped };
+}
+
+/** 打开失败的稳定分类（锁冲突 / 文件缺失 / 超过 MAX_LIVE / 权限）。 */
+export function resumeSkipReason(err) {
+  const code = err?.code ?? null;
+  const text = String(err?.message ?? "");
+  if (code === "too_many_live") return "too_many_live";
+  if (code === "session_locked" || code === "lock_conflict" || code === "ELOCKED" || /lock/i.test(text)) return "lock_conflict";
+  if (code === "ENOENT" || code === "file_not_found" || /no such file/i.test(text)) return "file_missing";
+  if (code === "EACCES" || code === "EPERM") return "permission_denied";
+  return "open_failed";
+}
+
+/**
+ * 落地恢复计划：**只 `registry.open()`（重建 idle 会话），绝不发 prompt、不产生任何消息**。
+ * 走的就是交互式打开会话那条路径，所以 `sessionLock=plugin` 与内置 fallback 锁行为一致
+ * （同一份 registry.open、同一份锁协议）。失败只记 `skipped + reason`，不影响启动。
+ */
+export async function applyResume({ candidates = [], registry, log = () => {} }) {
+  const resumed = [];
+  const skipped = [];
+  for (const item of candidates) {
+    try {
+      await registry.open(item);
+      resumed.push(item.id);
+      log("resume session", item.id);
+    } catch (err) {
+      const reason = resumeSkipReason(err);
+      skipped.push({ sessionId: item.id, reason, message: String(err?.message ?? err).slice(0, 200) });
+      log("resume skipped", item.id, reason);
+    }
+  }
+  return { resumed, skipped };
+}
+
+/** `{inProgress, last}` 的 last 只留客户端真正用的三个字段。 */
+function lastSummary(record) {
+  if (!record) return null;
+  return { id: record.id ?? null, state: record.state ?? null, at: record.at ?? null };
+}
+
+/**
+ * 运维面的单例：所有落盘路径 / 调度口径都收在这里，`server.mjs` 只负责鉴权与薄接线。
+ * 依赖全部可注入（registry / spawn / 退出回调），所以 `test/admin.mjs` 不需要真的重启进程。
+ */
+export class AdminControl {
+  /**
+   * @param {object} opts
+   *   `configDir` 状态目录（PI_HUB_CONFIG_DIR）
+   *   `registry`  真实 Registry 或测试替身（只需要 `list()` / `open()`）
+   *   `boundAddress()` 真实绑定值（reexec 要把同一个端口接回来）
+   *   `exitSoon()` 重启已 spawn：调用方安排「关服务 + 退出」（测试注入空函数）
+   *   `spawnImpl` 只给测试注入（默认 `child_process.spawn`）
+   */
+  constructor({
+    configDir,
+    registry,
+    version,
+    startedAt = new Date().toISOString(),
+    log = () => {},
+    env = process.env,
+    now = () => Date.now(),
+    spawnImpl = spawn,
+    runner = runCommand,
+    boundAddress = () => ({}),
+    exitSoon = () => {},
+  } = {}) {
+    this.configDir = configDir;
+    this.registry = registry;
+    this.version = version;
+    this.startedAt = startedAt;
+    this.log = log;
+    this.env = env;
+    this.now = now;
+    this.spawnImpl = spawnImpl;
+    this.runner = runner;
+    /** systemd 归属探测结果（MainPID 在一个进程生命周期内不变，探一次就够）。 */
+    this.systemdOwnership = null;
+    this.boundAddress = boundAddress;
+    this.exitSoon = exitSoon;
+    this.restartInProgress = false;
+    this.updateInProgress = false;
+    /** 最近一次 spawn 起来的 npm 子进程（超时/退出回调要用）。 */
+    this.updateChild = null;
+  }
+
+  read(file) {
+    return readState(this.configDir, file);
+  }
+
+  write(file, value) {
+    return writeState(this.configDir, file, value);
+  }
+
+  get settings() {
+    return readAdminSettings(this.configDir);
+  }
+
+  /** `interrupted.json` 的条目（数组或 `{at, reason, sessions}` 两种形状都吃）。 */
+  interruptedRows() {
+    const snapshot = this.read(STATE_FILES.interrupted);
+    const rows = Array.isArray(snapshot) ? snapshot : (snapshot?.sessions ?? []);
+    return rows.map((row) => ({
+      sessionId: row?.sessionId ?? null,
+      title: row?.title ?? null,
+      cwd: row?.cwd ?? null,
+      wasStreaming: row?.wasStreaming === true,
+      at: row?.at ?? null,
+      resumed: row?.resumed === true,
+      reason: row?.reason ?? null,
+    }));
+  }
+
+  interruptedCount() {
+    return this.interruptedRows().length;
+  }
+
+  /**
+   * 本次重启会走哪条路（`systemd` / `reexec`）。带一次 systemd 归属探测并缓存结果：
+   * 客户端在运维卡上看到的 mode 与真按下重启时用的 mode 必须是同一个。
+   */
+  async restartMode() {
+    if (this.systemdOwnership === null) {
+      if (this.env.PI_HUB_NO_SYSTEMD === "1" || !(this.env.INVOCATION_ID || this.env.SYSTEMD_EXEC_PID)) {
+        this.systemdOwnership = { owned: false, reason: "no_systemd_env" };
+      } else {
+        this.systemdOwnership = await detectSystemdOwnership({
+          unit: systemdUnitOf(this.env),
+          env: this.env,
+          runner: this.runner,
+        });
+      }
+    }
+    return restartModeOf(this.env, this.systemdOwnership);
+  }
+
+  async status() {
+    const settings = this.settings;
+    const canUpdate = this.env.PI_HUB_ALLOW_SELF_UPDATE === "1";
+    return {
+      ok: true,
+      version: this.version,
+      startedAt: this.startedAt,
+      pid: process.pid,
+      mode: await this.restartMode(),
+      modeReason: this.systemdOwnership?.reason ?? null,
+      canRestart: true,
+      canUpdate,
+      updateDisabledReason: canUpdate ? null : "PI_HUB_ALLOW_SELF_UPDATE 未开启",
+      resumeAfterRestart: settings.resumeAfterRestart,
+      restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
+      update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
+      interrupted: this.interruptedRows(),
+      liveSessions: (this.registry.list?.() ?? []).map((session) => ({
+        id: session.id,
+        title: session.name ?? session.firstUserText ?? null,
+        streaming: session.isStreaming === true,
+      })),
+    };
+  }
+
+  /**
+   * 把当前 live 会话写进 `interrupted.json`（重启请求与 SIGTERM 都走这里）。
+   * 恢复开关关着时快照**照样要写**：客户端靠它说「上次重启中断了 N 个会话」。
+   */
+  captureInterrupted({ reason = "restart" } = {}) {
+    const at = new Date(this.now()).toISOString();
+    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({ ...row, resumed: false, reason: null }));
+    this.write(STATE_FILES.interrupted, { at, reason, sessions });
+    return sessions;
+  }
+
+  /** `POST /v1/admin/settings`：持久化「重启后恢复」开关。 */
+  saveSettings({ resumeAfterRestart } = {}) {
+    if (typeof resumeAfterRestart !== "boolean") {
+      throw new HttpError(400, "resumeAfterRestart must be a boolean", "invalid_setting");
+    }
+    const settings = writeAdminSettings(this.configDir, { resumeAfterRestart });
+    return { ok: true, resumeAfterRestart: settings.resumeAfterRestart };
+  }
+
+  /** `POST /v1/admin/restart`：快照 → 落盘 → spawn → 安排退出，返回 202 的正文。 */
+  async scheduleRestart({ confirm, resume, reason } = {}) {
+    if (confirm !== "restart") {
+      throw new HttpError(400, 'confirm must be the literal "restart"', "invalid_confirm");
+    }
+    this.#assertIdle("restart");
+    const id = randomUUID();
+    // 归属探测在快照之前：探测失败也只是回退 reexec，不该白写一张中断快照。
+    const mode = await this.restartMode();
+    const at = new Date(this.now()).toISOString();
+    // 请求里没给 resume 就按持久化开关走（别把「没说」当成「不要」把设置压掉）。
+    const resumeFlag = typeof resume === "boolean" ? resume : this.settings.resumeAfterRestart;
+    // 先快照：spawn 之后 live 会话会开始退，那时候再取就只剩空表。
+    const live = this.captureInterrupted({ reason: "restart" });
+    const record = {
+      id,
+      state: "scheduled",
+      at,
+      mode,
+      resume: resumeFlag,
+      reason: typeof reason === "string" ? reason.slice(0, 200) : null,
+      liveSessions: live.length,
+      pid: process.pid,
+    };
+    this.restartInProgress = true;
+    this.write(STATE_FILES.restart, record);
+    try {
+      this.#spawnRestart({ id, mode });
+    } catch (err) {
+      this.restartInProgress = false;
+      this.write(STATE_FILES.restart, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
+      throw new HttpError(500, `cannot spawn restart: ${err?.message ?? err}`, "spawn_failed");
+    }
+    // 响应由调用方随后写出（≤ 同一次事件循环），300 ms 后才真的关服务退出。
+    this.exitSoon();
+    return { ok: true, restartId: id, mode, etaMs: RESTART_ETA_MS, resume: resumeFlag, liveSessions: live.length };
+  }
+
+  restartState(id) {
+    const record = this.read(STATE_FILES.restart);
+    if (!record || record.id !== id) throw new HttpError(404, `unknown restart id ${id}`, "unknown_restart_id");
+    return record;
+  }
+
+  /** `POST /v1/admin/update`：门禁 → 后台 npm → （可选）走同一条重启路径。 */
+  scheduleUpdate({ confirm, restart, resume } = {}) {
+    if (confirm !== "update") {
+      throw new HttpError(400, 'confirm must be the literal "update"', "invalid_confirm");
+    }
+    if (this.env.PI_HUB_ALLOW_SELF_UPDATE !== "1") {
+      throw httpErrorWithHint(
+        403,
+        "self update is disabled on this host (PI_HUB_ALLOW_SELF_UPDATE !== 1)",
+        "self_update_disabled",
+        SELF_UPDATE_HINT,
+      );
+    }
+    this.#assertIdle("update");
+    const id = randomUUID();
+    const at = new Date(this.now()).toISOString();
+    const restartAfter = restart === true;
+    const resumeFlag = resume === true;
+    const record = {
+      id,
+      state: "running",
+      at,
+      restart: restartAfter,
+      resume: resumeFlag,
+      command: `npm ${UPDATE_COMMAND.join(" ")}`,
+      logFile: statePath(this.configDir, STATE_FILES.updateLog),
+      pid: process.pid,
+    };
+    this.updateInProgress = true;
+    this.write(STATE_FILES.update, record);
+    try {
+      this.#spawnUpdate({ id, restartAfter, resumeFlag });
+    } catch (err) {
+      this.updateInProgress = false;
+      this.write(STATE_FILES.update, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
+      throw new HttpError(500, `cannot spawn npm: ${err?.message ?? err}`, "spawn_failed");
+    }
+    return { ok: true, updateId: id, etaMs: UPDATE_TIMEOUT_MS, restart: restartAfter, logFile: record.logFile };
+  }
+
+  updateState(id) {
+    const record = this.read(STATE_FILES.update);
+    if (!record || record.id !== id) throw new HttpError(404, `unknown update id ${id}`, "unknown_update_id");
+    return record;
+  }
+
+  /**
+   * 新进程监听成功后调用：把 pending 的重启记录标成 ready，并按开关重建中断的会话。
+   * 认领记录的条件：env `PI_HUB_RESTART_ID` 命中，或者记录还是中间态且在 10 分钟内
+   * （systemd 路径不会把 pid 级 env 传到新进程，只能靠时间窗）。
+   */
+  async markReady({ startedAt = new Date(this.now()).toISOString(), host = null, port = null } = {}) {
+    const record = this.read(STATE_FILES.restart);
+    const envId = this.env.PI_HUB_RESTART_ID ?? null;
+    const recent = record ? this.now() - Date.parse(record.at ?? 0) <= PENDING_RESTART_MAX_AGE_MS : false;
+    const matched = Boolean(record) && (envId ? record.id === envId : PENDING_STATES.has(record.state) && recent);
+    const enabled = resumeEnabled({ settings: this.settings, env: this.env, pendingRestart: matched ? record : null });
+    const snapshot = this.read(STATE_FILES.interrupted);
+    const rows = Array.isArray(snapshot) ? snapshot : (snapshot?.sessions ?? []);
+    const plan = planResume({ interrupted: rows, enabled });
+    const applied = plan.enabled
+      ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log })
+      : { resumed: [], skipped: [] };
+    const skipped = [...plan.skipped, ...applied.skipped];
+    if (rows.length) {
+      const reasonById = new Map(skipped.map((row) => [row.sessionId, row.reason]));
+      const resumedIds = new Set(applied.resumed);
+      this.write(STATE_FILES.interrupted, {
+        at: snapshot?.at ?? startedAt,
+        reason: snapshot?.reason ?? "restart",
+        resume: enabled,
+        sessions: rows.map((row) => ({
+          ...row,
+          resumed: resumedIds.has(row.sessionId),
+          reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? (enabled ? "not_attempted" : "resume_disabled")),
+        })),
+      });
+    }
+    if (matched) {
+      this.write(STATE_FILES.restart, {
+        ...record,
+        state: "ready",
+        startedAt,
+        readyAt: new Date(this.now()).toISOString(),
+        resumed: applied.resumed.length,
+        skipped: skipped.length,
+        listen: host && port ? { host, port } : null,
+      });
+    }
+    return { restartId: matched ? record.id : null, resume: enabled, resumed: applied.resumed.length, skipped: skipped.length };
+  }
+
+  #assertIdle(action) {
+    if (this.restartInProgress || this.updateInProgress) {
+      throw new HttpError(409, `another restart/update is already in progress (${action})`, "busy");
+    }
+  }
+
+  /**
+   * 两种重启实现（判定见 `restartModeOf`）：
+   *   systemd：`systemctl --user restart <unit>`（整 cgroup 一次停干净，unit 语义不变）；
+   *   reexec ：同一份 node + 同一份 argv 再起一个 serve，带上端口与重启 id；
+   *            新进程靠 `PI_HUB_WAIT_PORT_FREE=1` 等旧进程把端口放开。
+   * **不调用 `pi-hub restart` CLI**：那会再套一层 systemctl/stop，与调用方意图打结。
+   */
+  #spawnRestart({ id, mode }) {
+    if (mode === "systemd") {
+      const unit = systemdUnitOf(this.env);
+      const child = this.spawnImpl("systemctl", ["--user", "restart", unit], { detached: true, stdio: "ignore" });
+      child?.on?.("error", (err) => this.log("restart spawn error", err.message));
+      child?.unref?.();
+      return child;
+    }
+    const bound = this.boundAddress?.() ?? {};
+    const port = Number(bound.port);
+    const host = bound.host ?? this.env.PI_HUB_HOST ?? "127.0.0.1";
+    const child = this.spawnImpl(process.execPath, process.argv.slice(1), {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...this.env,
+        PI_HUB_RESTART_ID: id,
+        PI_HUB_WAIT_PORT_FREE: "1",
+        PI_HUB_PORT: String(port),
+        PI_HUB_HOST: String(host),
+      },
+    });
+    child?.on?.("error", (err) => this.log("restart spawn error", err.message));
+    child?.unref?.();
+    return child;
+  }
+
+  /** 后台跑 `npm i -g pi-hub-server@latest`：日志进 `CONFIG_DIR/update.log`，10 min 超时就杀。 */
+  #spawnUpdate({ id, restartAfter, resumeFlag }) {
+    fs.mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
+    const logFile = statePath(this.configDir, STATE_FILES.updateLog);
+    const out = fs.openSync(logFile, "a", 0o600);
+    let child;
+    try {
+      child = this.spawnImpl("npm", UPDATE_COMMAND, { detached: true, stdio: ["ignore", out, out], env: this.env });
+    } finally {
+      fs.closeSync(out);
+    }
+    this.updateChild = child;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      this.log("update timeout, killing npm", id);
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 已经退了
+      }
+    }, UPDATE_TIMEOUT_MS);
+    timer.unref?.();
+    // 'error' 与 'close' 都可能来（ENOENT 会两个都发）：只认第一次，别把失败原因覆盖成 "exit ?"。
+    let settled = false;
+    const settle = (fields) => {
+      if (settled) return Promise.resolve(null);
+      settled = true;
+      clearTimeout(timer);
+      return this.#finishUpdate({ id, restartAfter, resumeFlag, ...fields }).catch((err) => {
+        this.log("update finish failed", err?.message ?? err);
+        return null;
+      });
+    };
+    child?.on?.("error", (err) => settle({ state: "failed", error: `spawn: ${err.message}` }));
+    child?.on?.("close", (code, signal) => {
+      if (timedOut) return settle({ state: "failed", error: `timeout after ${UPDATE_TIMEOUT_MS} ms` });
+      if (signal) return settle({ state: "failed", signal, error: `killed by ${signal}` });
+      if (code === 0) return settle({ state: "ok", exitCode: 0 });
+      return settle({ state: "failed", exitCode: code ?? null, error: `npm exit ${code ?? "?"}` });
+    });
+    return child;
+  }
+
+  /** 更新收尾：写 `update.json`；`restart:true` 且安装成功就走与 restart 完全相同的路径。 */
+  async #finishUpdate({ id, state, restartAfter = false, resumeFlag = false, exitCode = null, signal = null, error = null }) {
+    this.updateInProgress = false;
+    const previous = this.read(STATE_FILES.update) ?? {};
+    const record = {
+      ...previous,
+      id,
+      state,
+      finishedAt: new Date(this.now()).toISOString(),
+      exitCode,
+      signal,
+      error,
+      logTail: readLogTail(statePath(this.configDir, STATE_FILES.updateLog)),
+    };
+    this.write(STATE_FILES.update, record);
+    if (state === "ok" && restartAfter) {
+      try {
+        const restart = await this.scheduleRestart({ confirm: "restart", resume: resumeFlag, reason: `update ${id}` });
+        this.write(STATE_FILES.update, { ...record, restartId: restart.restartId });
+      } catch (err) {
+        this.log("update restart failed", err.message);
+        this.write(STATE_FILES.update, { ...record, restartError: String(err?.message ?? err).slice(0, 200) });
+      }
+    }
+    return record;
+  }
+}

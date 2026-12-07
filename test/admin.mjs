@@ -1,0 +1,554 @@
+#!/usr/bin/env node
+/**
+ * src/admin.mjs 单测 + 管理路由端到端（PLAN update-settings-r1 §2.3 / §2.4）。
+ *
+ * 为什么必须注入：restart/update 真的会重启进程、真的会跑 npm；单测里都用假 registry /
+ * 假 spawn / 假退出回调，只验「判定 + 落盘 + 调度参数」，不碰真的进程与网络。
+ * 端到端那段用真 http server（127.0.0.1:0）+ 注入 exit，验鉴权/confirm/busy/403 门禁。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-admin-"));
+process.env.PI_HUB_CONFIG_DIR = tmp;
+delete process.env.PI_HUB_NO_AUTH;
+delete process.env.PI_HUB_ALLOW_SELF_UPDATE;
+delete process.env.PI_HUB_RESTART_ID;
+delete process.env.PI_HUB_RESUME_AFTER_RESTART;
+
+const adminMod = await import("../src/admin.mjs");
+const {
+  AdminControl,
+  applyResume,
+  detectSystemdOwnership,
+  LOG_TAIL_CHARS,
+  parseSystemdOwnership,
+  planResume,
+  readAdminSettings,
+  readLogTail,
+  readState,
+  restartModeOf,
+  resumeEnabled,
+  resumeSkipReason,
+  SELF_UPDATE_HINT,
+  snapshotLiveSessions,
+  STATE_FILES,
+  SYSTEMD_PROBE_TIMEOUT_MS,
+  systemdUnitOf,
+  writeAdminSettings,
+  writeState,
+} = adminMod;
+const { HttpError } = await import("../src/registry.mjs");
+const { createHubServer } = await import("../src/server.mjs");
+const { HUB_VERSION } = await import("../src/update-check.mjs");
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+const checkEq = (name, actual, expected) =>
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), `got ${JSON.stringify(actual)} want ${JSON.stringify(expected)}`);
+
+/** 假 registry：只记 open() 调用，list() 返回注入的快照。**没有 prompt/steer 任何写接口**。 */
+function fakeRegistry({ sessions = [], failWith = null } = {}) {
+  const opens = [];
+  return {
+    opens,
+    list: () => sessions,
+    async open(opts) {
+      opens.push(opts);
+      const failure = typeof failWith === "function" ? failWith(opts) : failWith;
+      if (failure) throw failure;
+      return { id: opts.id, snapshot: () => ({ id: opts.id }) };
+    },
+  };
+}
+
+/** 假子进程：EventEmitter + kill/unref，测试自己 emit("close", code)。 */
+function fakeChild() {
+  const child = new EventEmitter();
+  child.killed = null;
+  child.kill = (signal) => {
+    child.killed = signal;
+    return true;
+  };
+  child.unref = () => {};
+  return child;
+}
+
+const LIVE = [
+  { id: "s-live-1", cwd: "/tmp/proj", name: "修个 bug", sessionFile: "/tmp/proj/s1.jsonl", isStreaming: true, status: "streaming" },
+  { id: "s-idle-2", cwd: "/tmp/proj", name: null, firstUserText: "看下这个报错", sessionFile: null, isStreaming: false, status: "idle" },
+];
+
+// ---------- 1) 重启模式判定（env 只算「可能」，真正算数的是 unit 归属） ----------
+check("没有 systemd env ⇒ reexec", restartModeOf({}) === "reexec");
+check("只有 INVOCATION_ID（继承来的 env）⇒ reexec（保守，不再盲选 systemd）", restartModeOf({ INVOCATION_ID: "abc" }) === "reexec");
+check("只有 SYSTEMD_EXEC_PID ⇒ reexec", restartModeOf({ SYSTEMD_EXEC_PID: "1234" }) === "reexec");
+check("env + unit 真指向本进程 ⇒ systemd", restartModeOf({ INVOCATION_ID: "abc" }, { owned: true }) === "systemd");
+check("env + unit 不指向本进程 ⇒ reexec", restartModeOf({ INVOCATION_ID: "abc" }, { owned: false }) === "reexec");
+check("PI_HUB_NO_SYSTEMD=1 强制 reexec（即使 unit 真指向本进程）", restartModeOf({ PI_HUB_NO_SYSTEMD: "1", INVOCATION_ID: "abc" }, { owned: true }) === "reexec");
+check("unit 名可覆盖（PI_HUB_SYSTEMD_UNIT）", systemdUnitOf({}) === "pi-hub" && systemdUnitOf({ PI_HUB_SYSTEMD_UNIT: "pi-hub-2" }) === "pi-hub-2");
+
+{
+  const ownedOut = `MainPID=${process.pid}\nLoadState=loaded\nActiveState=active`;
+  const parsed = parseSystemdOwnership(ownedOut);
+  check("parseSystemdOwnership：loaded+active+MainPID=pid ⇒ owned", parsed.owned === true && parsed.mainPid === process.pid && parsed.loadState === "loaded");
+  check("parseSystemdOwnership：MainPID 不匹配 ⇒ 不算 owned", parseSystemdOwnership("MainPID=1\nLoadState=loaded\nActiveState=active").owned === false);
+  check("parseSystemdOwnership：unit 未加载（not-found）⇒ 不算 owned", parseSystemdOwnership(`MainPID=${process.pid}\nLoadState=not-found\nActiveState=inactive`).owned === false);
+  check("parseSystemdOwnership：乱输出 / 空 ⇒ 不算 owned", parseSystemdOwnership("").owned === false && parseSystemdOwnership(null).owned === false && parseSystemdOwnership("garbage").owned === false);
+
+  const calls = [];
+  const owned = await detectSystemdOwnership({ unit: "pi-hub", runner: async (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { ok: true, stdout: ownedOut }; } });
+  check("detectSystemdOwnership：只查 MainPID,LoadState,ActiveState + 4 s 超时", calls[0]?.cmd === "systemctl" && JSON.stringify(calls[0]?.args) === JSON.stringify(["--user", "show", "pi-hub", "-p", "MainPID,LoadState,ActiveState"]) && calls[0]?.opts?.timeout === SYSTEMD_PROBE_TIMEOUT_MS && SYSTEMD_PROBE_TIMEOUT_MS === 4000, JSON.stringify(calls[0]?.args ?? []));
+  check("detectSystemdOwnership：匹配 ⇒ owned 且无 reason", owned.owned === true && owned.reason === null, JSON.stringify(owned));
+  const mismatch = await detectSystemdOwnership({ unit: "pi-hub", runner: async () => ({ ok: true, stdout: "MainPID=999999\nLoadState=loaded\nActiveState=active" }) });
+  check("detectSystemdOwnership：MainPID 不匹配 ⇒ owned=false + 一行原因", mismatch.owned === false && /MainPID=999999/.test(mismatch.reason ?? ""), mismatch.reason ?? "");
+  const failed = await detectSystemdOwnership({ unit: "pi-hub", runner: async () => ({ ok: false, code: 1, stdout: "", stderr: "Failed to connect to bus" }) });
+  check("detectSystemdOwnership：命令失败 ⇒ owned=false（不让重启失败）", failed.owned === false && /Failed to connect/.test(failed.reason ?? ""), failed.reason ?? "");
+  const thrown = await detectSystemdOwnership({ unit: "pi-hub", runner: async () => { throw new Error("ENOENT systemctl"); } });
+  check("detectSystemdOwnership：runner 抛错 ⇒ owned=false（不抛出去）", thrown.owned === false && /ENOENT/.test(thrown.reason ?? ""), thrown.reason ?? "");
+}
+
+// ---------- 2) 会话快照 ----------
+{
+  const rows = snapshotLiveSessions(fakeRegistry({ sessions: LIVE }), { at: "2026-12-07T00:00:00.000Z" });
+  checkEq("快照只留重建 idle 会话所需字段（含 sessionFile/wasStreaming）", rows, [
+    { sessionId: "s-live-1", title: "修个 bug", cwd: "/tmp/proj", sessionFile: "/tmp/proj/s1.jsonl", wasStreaming: true, at: "2026-12-07T00:00:00.000Z" },
+    { sessionId: "s-idle-2", title: "看下这个报错", cwd: "/tmp/proj", sessionFile: null, wasStreaming: false, at: "2026-12-07T00:00:00.000Z" },
+  ]);
+}
+
+// ---------- 3) 恢复开关与计划 ----------
+check("resume 默认关（env 没设、设置里也没有）", resumeEnabled({ settings: {}, env: {} }) === false);
+check("env PI_HUB_RESUME_AFTER_RESTART 优先于设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } }) === true);
+check("env =0 也能把设置里的 true 压下去", resumeEnabled({ settings: { resumeAfterRestart: true }, env: { PI_HUB_RESUME_AFTER_RESTART: "0" } }) === false);
+check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: {}, pendingRestart: { resume: true } }) === true);
+
+{
+  const rows = [
+    { sessionId: "a", cwd: "/tmp", title: "A", sessionFile: "/tmp/a.jsonl", wasStreaming: true },
+    { sessionId: "b", cwd: "/tmp", title: "B", sessionFile: null, wasStreaming: false },
+    { sessionId: "c", cwd: null, title: "C", sessionFile: "/tmp/c.jsonl", wasStreaming: false },
+    { sessionId: null, cwd: "/tmp", title: "坏行", sessionFile: "/tmp/x.jsonl" },
+  ];
+  const off = planResume({ interrupted: rows, enabled: false });
+  check("关着恢复 ⇒ 计划为空（绝不 spawn 任何会话）", off.enabled === false && off.candidates.length === 0);
+  check("关着也照样把结构性坏行标成 skipped（可解释）", off.skipped.map((s) => s.reason).join(",") === "no_session_file,no_cwd,invalid_snapshot", JSON.stringify(off.skipped));
+  const on = planResume({ interrupted: rows, enabled: true });
+  checkEq("开着恢复 ⇒ 只把「有 sessionFile + 有 cwd」的快照排进计划", on.candidates, [
+    { id: "a", cwd: "/tmp", name: "A", sessionFile: "/tmp/a.jsonl" },
+  ]);
+  check("缺 sessionFile / cwd 的记 skipped", on.skipped.map((s) => `${s.sessionId}:${s.reason}`).join(",") === "b:no_session_file,c:no_cwd,null:invalid_snapshot");
+}
+
+// ---------- 4) 恢复落地：只 open，不发 prompt ----------
+{
+  const registry = fakeRegistry();
+  const out = await applyResume({
+    candidates: [{ id: "a", cwd: "/tmp", name: "A", sessionFile: "/tmp/a.jsonl" }],
+    registry,
+    log: () => {},
+  });
+  checkEq("恢复调用 registry.open 的参数", registry.opens, [{ id: "a", cwd: "/tmp", name: "A", sessionFile: "/tmp/a.jsonl" }]);
+  check("恢复成功计入 resumed", out.resumed.join(",") === "a" && out.skipped.length === 0);
+  check("恢复只碰 open（假 registry 没有 prompt/steer 可调用 = 结构上不可能重发消息）", !Object.hasOwn(registry, "prompt") && !Object.hasOwn(registry, "steer"));
+}
+{
+  const locked = new HttpError(409, "session is locked by another pi process", "session_locked");
+  const out = await applyResume({ candidates: [{ id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" }], registry: fakeRegistry({ failWith: locked }) });
+  check("锁冲突 ⇒ skipped + reason=lock_conflict（不影响别条/启动）", out.skipped[0]?.reason === "lock_conflict", JSON.stringify(out.skipped));
+  const missing = Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
+  const miss = await applyResume({ candidates: [{ id: "b", cwd: "/tmp", sessionFile: "/tmp/b.jsonl" }], registry: fakeRegistry({ failWith: missing }) });
+  check("会话文件缺失 ⇒ file_missing", miss.skipped[0]?.reason === "file_missing", JSON.stringify(miss.skipped));
+  const tooMany = new HttpError(429, "too many live sessions (max 3)", "too_many_live");
+  const many = await applyResume({ candidates: [{ id: "c", cwd: "/tmp", sessionFile: "/tmp/c.jsonl" }], registry: fakeRegistry({ failWith: tooMany }) });
+  check("超过 MAX_LIVE ⇒ too_many_live", many.skipped[0]?.reason === "too_many_live");
+  check("错误分类兜底 open_failed", resumeSkipReason(new Error("boom")) === "open_failed" && resumeSkipReason({ code: "EACCES" }) === "permission_denied");
+}
+
+// ---------- 5) 状态文件（0600）与设置 ----------
+{
+  const dir = fs.mkdtempSync(path.join(tmp, "state-"));
+  writeAdminSettings(dir, { resumeAfterRestart: true });
+  const file = path.join(dir, STATE_FILES.admin);
+  check("admin.json 落盘且 0600", fs.existsSync(file) && (fs.statSync(file).mode & 0o777) === 0o600, `mode=${(fs.statSync(file).mode & 0o777).toString(8)}`);
+  check("设置读回", readAdminSettings(dir).resumeAfterRestart === true);
+  writeAdminSettings(dir, { resumeAfterRestart: "yes" });
+  check("非 true 一律当 false（不猜真值）", readAdminSettings(dir).resumeAfterRestart === false);
+  check("readState 对缺失文件返回 null（不抛）", readState(dir, "nope.json") === null);
+  writeState(dir, "log.txt", { a: 1 });
+  check("writeState 写 JSON 且可读回", readState(dir, "log.txt").a === 1);
+  const logFile = path.join(dir, "update.log");
+  fs.writeFileSync(logFile, "x".repeat(LOG_TAIL_CHARS + 500));
+  check(`readLogTail 最多 ${LOG_TAIL_CHARS} 字符（取尾部）`, readLogTail(logFile).length === LOG_TAIL_CHARS && readLogTail(logFile).endsWith("x"));
+  check("readLogTail 读不到给 null", readLogTail(path.join(dir, "missing.log")) === null);
+}
+
+// ---------- 6) AdminControl：restart 调度 ----------
+const NOT_OUR_UNIT = { ok: true, stdout: "MainPID=0\nLoadState=not-found\nActiveState=inactive" };
+
+function makeAdmin({
+  env = {},
+  registry = fakeRegistry({ sessions: LIVE }),
+  spawnImpl = () => fakeChild(),
+  runner = async () => NOT_OUR_UNIT,
+  dir = null,
+} = {}) {
+  const configDir = dir ?? fs.mkdtempSync(path.join(tmp, "admin-"));
+  const calls = { exit: 0 };
+  const control = new AdminControl({
+    configDir,
+    registry,
+    version: HUB_VERSION,
+    startedAt: "2026-12-07T00:00:00.000Z",
+    log: () => {},
+    env,
+    now: () => Date.parse("2026-12-07T01:00:00.000Z"),
+    spawnImpl,
+    runner,
+    boundAddress: () => ({ host: "127.0.0.1", port: 6799 }),
+    exitSoon: () => {
+      calls.exit += 1;
+    },
+  });
+  return { control, configDir, calls, registry };
+}
+
+{
+  const spawned = [];
+  const { control, configDir, calls } = makeAdmin({ env: {}, spawnImpl: (...args) => { spawned.push(args); return fakeChild(); } });
+  const result = await control.scheduleRestart({ confirm: "restart", resume: true, reason: "手机点重启" });
+  check("202 正文：restartId/mode/etaMs/resume/liveSessions", Boolean(result.restartId) && result.mode === "reexec" && result.etaMs > 0 && result.resume === true && result.liveSessions === 2, JSON.stringify(result));
+  check("reexec：同一个 node + 同一份 argv", spawned[0]?.[0] === process.execPath && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(process.argv.slice(1)), JSON.stringify(spawned[0]?.slice(0, 2)));
+  const options = spawned[0]?.[2] ?? {};
+  check("reexec 传 PI_HUB_WAIT_PORT_FREE/PI_HUB_PORT/PI_HUB_HOST/PI_HUB_RESTART_ID", options.detached === true && options.stdio === "ignore" && options.env.PI_HUB_WAIT_PORT_FREE === "1" && options.env.PI_HUB_PORT === "6799" && options.env.PI_HUB_HOST === "127.0.0.1" && options.env.PI_HUB_RESTART_ID === result.restartId, JSON.stringify({ ...options.env, PATH: undefined }));
+  check("不调用 pi-hub restart CLI（argv 里没有 restart 子命令）", !(spawned[0]?.[1] ?? []).includes("restart"));
+  const restartState = readState(configDir, STATE_FILES.restart);
+  check("restart.json：scheduled + 同一 id + resume 标记 0600", restartState?.state === "scheduled" && restartState.id === result.restartId && restartState.resume === true && (fs.statSync(path.join(configDir, STATE_FILES.restart)).mode & 0o777) === 0o600);
+  const interrupted = readState(configDir, STATE_FILES.interrupted);
+  check("interrupted.json 记录 live 会话（含 sessionFile/wasStreaming）", interrupted?.sessions?.length === 2 && interrupted.sessions[0].sessionFile === "/tmp/proj/s1.jsonl" && interrupted.sessions[0].wasStreaming === true, JSON.stringify(interrupted?.sessions));
+  check("已安排退出（响应后 ~300 ms 由调用方关服务）", calls.exit === 1);
+  let busy = null;
+  try {
+    await control.scheduleRestart({ confirm: "restart" });
+  } catch (err) {
+    busy = err;
+  }
+  check("同一时刻只允许一个重启/更新 ⇒ 409 busy", busy?.status === 409 && busy.code === "busy", `${busy?.status} ${busy?.code}`);
+  check("restartState 按 id 取回", control.restartState(result.restartId).id === result.restartId);
+  let unknown = null;
+  try {
+    control.restartState("nope");
+  } catch (err) {
+    unknown = err;
+  }
+  check("未知 restartId ⇒ 404", unknown?.status === 404 && unknown.code === "unknown_restart_id");
+}
+
+{
+  // systemd 路径：unit 真的指向本进程才走 systemctl（unit 名可覆盖，unit 文件语义不变）
+  const spawned = [];
+  const probes = [];
+  const { control, configDir } = makeAdmin({
+    env: { INVOCATION_ID: "x", PI_HUB_SYSTEMD_UNIT: "pi-hub-2" },
+    spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
+    runner: async (cmd, args, opts) => {
+      probes.push({ cmd, args, timeout: opts?.timeout });
+      return { ok: true, stdout: `MainPID=${process.pid}\nLoadState=loaded\nActiveState=active` };
+    },
+  });
+  const result = await control.scheduleRestart({ confirm: "restart" });
+  check("systemd：systemctl --user restart <unit>（unit 可覆盖）", result.mode === "systemd" && spawned[0]?.[0] === "systemctl" && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(["--user", "restart", "pi-hub-2"]), JSON.stringify(spawned[0]?.slice(0, 2)));
+  check("走 systemd 之前先确认 unit 归属（systemctl show <unit> -p MainPID,...）", probes.length === 1 && JSON.stringify(probes[0].args) === JSON.stringify(["--user", "show", "pi-hub-2", "-p", "MainPID,LoadState,ActiveState"]) && probes[0].timeout === SYSTEMD_PROBE_TIMEOUT_MS, JSON.stringify(probes[0]?.args ?? []));
+  check("systemd 路径不传 PI_HUB_RESTART_ID（新进程靠时间窗认领）", spawned[0]?.[2]?.env === undefined);
+  check("systemd 判定写进 restart.json（客户端轮询看到同一个 mode）", readState(configDir, STATE_FILES.restart)?.mode === "systemd");
+}
+
+{
+  // 继承 systemd env、但 unit 不指向本进程（手工起的 hub）：必须回退 reexec，绝不 systemctl
+  const spawned = [];
+  const { control } = makeAdmin({
+    env: { INVOCATION_ID: "inherited-from-session" },
+    spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
+    runner: async () => ({ ok: true, stdout: "MainPID=2786646\nLoadState=loaded\nActiveState=active" }),
+  });
+  const result = await control.scheduleRestart({ confirm: "restart" });
+  check("MainPID 不匹配 ⇒ 回退 reexec（不碰别人的 unit）", result.mode === "reexec" && spawned[0]?.[0] === process.execPath && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(process.argv.slice(1)), JSON.stringify(spawned[0]?.slice(0, 2)));
+  check("status.mode 与真正按下重启的 mode 一致", (await control.status()).mode === "reexec");
+}
+
+{
+  // unit 未加载 / systemctl 不可用：都回退 reexec，重启照常成功
+  for (const [name, runner] of [
+    ["unit 未加载", async () => ({ ok: true, stdout: `MainPID=${process.pid}\nLoadState=not-found\nActiveState=inactive` })],
+    ["systemctl 失败", async () => ({ ok: false, code: 1, stdout: "", stderr: "Failed to connect to bus" })],
+    ["systemctl 不存在", async () => { throw new Error("spawn systemctl ENOENT"); }],
+  ]) {
+    const spawned = [];
+    const { control } = makeAdmin({
+      env: { SYSTEMD_EXEC_PID: "2290" },
+      spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
+      runner,
+    });
+    const result = await control.scheduleRestart({ confirm: "restart" });
+    check(`${name} ⇒ 回退 reexec（绝不让重启失败）`, result.mode === "reexec" && spawned[0]?.[0] === process.execPath, JSON.stringify(result.mode));
+  }
+}
+
+{
+  // PI_HUB_NO_SYSTEMD=1（容器/无 systemd）：强制 reexec，连探测都不做
+  const spawned = [];
+  const probes = [];
+  const { control } = makeAdmin({
+    env: { PI_HUB_NO_SYSTEMD: "1", INVOCATION_ID: "x" },
+    spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
+    runner: async (...args) => { probes.push(args); return { ok: true, stdout: `MainPID=${process.pid}\nLoadState=loaded\nActiveState=active` }; },
+  });
+  const result = await control.scheduleRestart({ confirm: "restart" });
+  check("PI_HUB_NO_SYSTEMD=1 ⇒ 强制 reexec", result.mode === "reexec" && spawned[0]?.[0] === process.execPath);
+  check("PI_HUB_NO_SYSTEMD=1 时不跑 systemctl 探测（与 cli-control 同一约定）", probes.length === 0, String(probes.length));
+}
+
+{
+  const { control, configDir, calls } = makeAdmin({ env: {}, spawnImpl: () => { throw new Error("ENOENT npm"); } });
+  let failed = null;
+  try {
+    await control.scheduleRestart({ confirm: "restart" });
+  } catch (err) {
+    failed = err;
+  }
+  check("spawn 失败 ⇒ 500 且不退出", failed?.status === 500 && failed.code === "spawn_failed" && calls.exit === 0, `${failed?.status} exit=${calls.exit}`);
+  check("spawn 失败也落盘 state=failed（运维面能看见）", readState(configDir, STATE_FILES.restart)?.state === "failed");
+  check("spawn 失败后不占着 busy（可以重试）", (await control.status()).restart.inProgress === false);
+}
+
+// ---------- 7) confirm 字面量 / update 门禁 ----------
+{
+  const { control, calls } = makeAdmin({ env: {} });
+  for (const [method, args] of [
+    ["restart", { confirm: "RESTART" }],
+    ["restart", {}],
+    ["update", { confirm: "yes" }],
+  ]) {
+    let err = null;
+    try {
+      if (method === "restart") await control.scheduleRestart(args);
+      else control.scheduleUpdate(args);
+    } catch (e) {
+      err = e;
+    }
+    check(`${method} confirm 不是字面量 ⇒ 400 invalid_confirm`, err?.status === 400 && err.code === "invalid_confirm", `${err?.status} ${err?.code}`);
+  }
+  check("confirm 校验失败不退出进程", calls.exit === 0);
+  let gate = null;
+  try {
+    control.scheduleUpdate({ confirm: "update" });
+  } catch (err) {
+    gate = err;
+  }
+  check("update 默认关闭 ⇒ 403 self_update_disabled", gate?.status === 403 && gate.code === "self_update_disabled", `${gate?.status} ${gate?.code}`);
+  check("403 带主机侧命令 hint", gate?.hint === SELF_UPDATE_HINT && SELF_UPDATE_HINT.includes("npm i -g pi-hub-server@latest"), gate?.hint ?? "");
+}
+
+// ---------- 8) update 任务（注入 spawn，假子进程收尾） ----------
+{
+  const spawned = [];
+  let child = null;
+  const { control, configDir } = makeAdmin({
+    env: { PI_HUB_ALLOW_SELF_UPDATE: "1" },
+    spawnImpl: (...args) => {
+      spawned.push(args);
+      child = fakeChild();
+      return child;
+    },
+  });
+  const result = control.scheduleUpdate({ confirm: "update", restart: true, resume: true });
+  check("202 正文：updateId/restart/logFile", Boolean(result.updateId) && result.restart === true && result.logFile.endsWith("update.log"), JSON.stringify(result));
+  check("后台 npm i -g pi-hub-server@latest（detached，日志进 update.log）", spawned[0]?.[0] === "npm" && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(["i", "-g", "pi-hub-server@latest"]) && spawned[0]?.[2]?.detached === true, JSON.stringify(spawned[0]?.slice(0, 2)));
+  check("update.json：running", readState(configDir, STATE_FILES.update)?.state === "running");
+  check("status 里 update.inProgress = true", (await control.status()).update.inProgress === true);
+  let busy = null;
+  try {
+    control.scheduleUpdate({ confirm: "update" });
+  } catch (err) {
+    busy = err;
+  }
+  check("update 进行中再请求 ⇒ 409 busy", busy?.status === 409 && busy.code === "busy");
+  fs.appendFileSync(path.join(configDir, STATE_FILES.updateLog), "added 1 package in 4s\n");
+  child.emit("close", 0, null);
+  // 收尾是异步的（成功且 restart:true 时要 await 重启判定），等 restartId 落盘
+  for (let i = 0; i < 100; i += 1) {
+    const row = readState(configDir, STATE_FILES.update);
+    if (row?.state !== "running" && (row?.restartId || row?.restartError)) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const done = control.updateState(result.updateId);
+  check("npm 成功 ⇒ state=ok + exitCode=0 + logTail", done.state === "ok" && done.exitCode === 0 && String(done.logTail).includes("added 1 package"), JSON.stringify(done).slice(0, 300));
+  check("restart:true 且成功 ⇒ 走同一条重启路径（update.json 带 restartId）", Boolean(done.restartId) && readState(configDir, STATE_FILES.restart)?.id === done.restartId, JSON.stringify(done).slice(0, 200));
+}
+{
+  const children = [];
+  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => { const c = fakeChild(); children.push(c); return c; } });
+  const result = control.scheduleUpdate({ confirm: "update" });
+  children[0].emit("close", 7, null);
+  for (let i = 0; i < 50 && readState(configDir, STATE_FILES.update)?.state === "running"; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const failed = control.updateState(result.updateId);
+  check("npm 非 0 ⇒ state=failed + exitCode", failed.state === "failed" && failed.exitCode === 7 && readState(configDir, STATE_FILES.update).state === "failed");
+  check("没选 restart 就不重启（restart.json 不存在）", readState(configDir, STATE_FILES.restart) === null);
+}
+
+// ---------- 9) markReady：重启后认领 + 恢复（off 不 spawn / on 只 open） ----------
+{
+  const registry = fakeRegistry({ sessions: LIVE });
+  const spawned = [];
+  const { control, configDir } = makeAdmin({ registry, env: {}, spawnImpl: (...args) => { spawned.push(args); return fakeChild(); } });
+  const scheduled = await control.scheduleRestart({ confirm: "restart", resume: false });
+  const ready = await control.markReady({ startedAt: "2026-12-07T02:00:00.000Z", host: "127.0.0.1", port: 6799 });
+  const record = readState(configDir, STATE_FILES.restart);
+  // skipped=1：s-idle-2 没有 sessionFile（没有历史文件就重建不出会话），恢复关着也照样记原因。
+  check("新进程 markReady ⇒ state=ready + startedAt/resumed/skipped", record.state === "ready" && record.startedAt === "2026-12-07T02:00:00.000Z" && record.resumed === 0 && record.skipped === 1, JSON.stringify(record).slice(0, 300));
+  check("ready 的记录带 listen（客户端能确认新进程真监听上了）", record.listen?.port === 6799);
+  check("markReady 返回 restartId（供 banner/日志）", ready.restartId === scheduled.restartId);
+  check("resume=false ⇒ 一个会话都不 open（只报中断）", registry.opens.length === 0);
+  const rows = control.interruptedRows();
+  check(
+    "interrupted 行标成 resume_disabled 且 resumed=false（缺 sessionFile 的另给原因）",
+    rows.length === 2 && rows.every((r) => r.resumed === false) && rows[0].reason === "resume_disabled" && rows[1].reason === "no_session_file",
+    JSON.stringify(rows),
+  );
+}
+{
+  const registry = fakeRegistry({ sessions: LIVE });
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  await control.scheduleRestart({ confirm: "restart", resume: true });
+  const ready = await control.markReady({ host: "127.0.0.1", port: 6799 });
+  check("resume=true ⇒ 只为有 sessionFile 的快照重建 idle 会话", registry.opens.length === 1 && registry.opens[0].sessionFile === "/tmp/proj/s1.jsonl", JSON.stringify(registry.opens));
+  const rows = control.interruptedRows();
+  check("恢复过的行标 resumed=true，缺 sessionFile 的行给原因", rows[0].resumed === true && rows[1].resumed === false && rows[1].reason === "no_session_file", JSON.stringify(rows));
+  check("markReady 计数：resumed=1 skipped=1", ready.resumed === 1 && ready.skipped === 1, JSON.stringify(ready));
+}
+{
+  // 锁冲突：开着恢复也只记 skipped，不影响启动
+  const registry = fakeRegistry({ sessions: LIVE, failWith: () => new HttpError(409, "locked", "session_locked") });
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  await control.scheduleRestart({ confirm: "restart" });
+  const ready = await control.markReady({});
+  check("锁冲突 ⇒ skipped + reason=lock_conflict，resumed=0", ready.resumed === 0 && control.interruptedRows()[0].reason === "lock_conflict", JSON.stringify(ready));
+}
+{
+  // 不是重启起来的新进程（无 env、无 pending 记录）→ 什么都不做
+  const registry = fakeRegistry({ sessions: LIVE });
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  const ready = await control.markReady({});
+  check("普通启动（没有 pending restart）⇒ 不认领、不 spawn", ready.restartId === null && registry.opens.length === 0, JSON.stringify(ready));
+}
+
+// ---------- 10) status 形状（§2.3） ----------
+{
+  const { control } = makeAdmin({ env: {} });
+  const status = await control.status();
+  for (const key of ["ok", "version", "startedAt", "pid", "mode", "canRestart", "canUpdate", "updateDisabledReason", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"]) {
+    check(`status.${key} 存在`, Object.hasOwn(status, key), Object.keys(status).join(","));
+  }
+  check("status.canRestart=true，canUpdate=false + 一句原因", status.canRestart === true && status.canUpdate === false && /PI_HUB_ALLOW_SELF_UPDATE/.test(status.updateDisabledReason));
+  check("status.restart/update 都是 {inProgress,last}", status.restart.inProgress === false && status.update.inProgress === false && status.restart.last === null);
+  check("status.liveSessions 有 id/title/streaming", status.liveSessions.length === 2 && status.liveSessions[0].streaming === true && status.liveSessions[0].id === "s-live-1");
+  checkEq("settings 校验：非 boolean ⇒ 400", (() => {
+    try {
+      control.saveSettings({ resumeAfterRestart: "1" });
+      return "no-throw";
+    } catch (err) {
+      return err.status;
+    }
+  })(), 400);
+  checkEq("saveSettings 落盘并回显", control.saveSettings({ resumeAfterRestart: true }), { ok: true, resumeAfterRestart: true });
+}
+
+// ---------- 11) 管理路由端到端（鉴权 / confirm / busy / 403 hint） ----------
+async function liveServerTests() {
+  const spawnCalls = [];
+  const triggers = { exit: 0 };
+  const hub = createHubServer({
+    fetchJson: async () => ({ tag_name: "v0.0.0" }),
+    admin: {
+      // 显式 env={}：本机可能带着 systemd 的 INVOCATION_ID（图形会话/服务里跑测试），
+      // 那样重启模式会判成 systemd 并真的去 systemctl 动 unit —— 测试必须钉死成 reexec。
+      env: {},
+      exit: () => {
+        triggers.exit += 1;
+      },
+      spawnImpl: (...args) => {
+        spawnCalls.push(args);
+        return fakeChild();
+      },
+    },
+  });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const bearer = { authorization: `Bearer ${hub.token}`, "content-type": "application/json" };
+  const call = async (method, apiPath, { headers = bearer, body } = {}) => {
+    const res = await fetch(base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  try {
+    const health = await call("GET", "/v1/health");
+    check("/v1/health 增 startedAt（ISO）", Number.isFinite(Date.parse(health.body?.startedAt)), health.body?.startedAt ?? "");
+    check("/v1/health 增 restartId（无重启时 null）", health.body?.restartId === null);
+    check("/v1/health 增 interrupted 计数（网页运维卡只读展示用）", health.body?.interrupted === 0, String(health.body?.interrupted));
+
+    const status = await call("GET", "/v1/admin/status");
+    check("GET /v1/admin/status（主令牌）⇒ 200 + ok", status.status === 200 && status.body.ok === true && status.body.version === HUB_VERSION, `${status.status}`);
+
+    const anon = await call("GET", "/v1/admin/status", { headers: {} });
+    check("无凭据 ⇒ 401", anon.status === 401);
+    const cookieOnly = await call("GET", "/v1/admin/status", { headers: { cookie: "pihub_session=bogus" } });
+    check("cookie（网页会话）不被接受 ⇒ 401/403", cookieOnly.status === 401 || cookieOnly.status === 403, String(cookieOnly.status));
+
+    const noConfirm = await call("POST", "/v1/admin/restart", { body: {} });
+    check("POST /v1/admin/restart 缺 confirm ⇒ 400 invalid_confirm", noConfirm.status === 400 && noConfirm.body.error?.code === "invalid_confirm", JSON.stringify(noConfirm.body));
+
+    const gate = await call("POST", "/v1/admin/update", { body: { confirm: "update" } });
+    check("POST /v1/admin/update 默认 403 + code + hint", gate.status === 403 && gate.body.error?.code === "self_update_disabled" && String(gate.body.error?.hint).includes("npm i -g pi-hub-server@latest"), JSON.stringify(gate.body));
+
+    const settings = await call("POST", "/v1/admin/settings", { body: { resumeAfterRestart: true } });
+    check("POST /v1/admin/settings ⇒ 200 + 回显，并持久化", settings.status === 200 && settings.body.resumeAfterRestart === true && readAdminSettings(tmp).resumeAfterRestart === true, JSON.stringify(settings.body));
+
+    const restart = await call("POST", "/v1/admin/restart", { body: { confirm: "restart", resume: false, reason: "e2e" } });
+    check("POST /v1/admin/restart ⇒ 202 + restartId/mode/liveSessions", restart.status === 202 && typeof restart.body.restartId === "string" && restart.body.liveSessions === 0, JSON.stringify(restart.body));
+    check("202 里 mode=reexec（测试环境无 INVOCATION_ID）", restart.body.mode === "reexec");
+    const again = await call("POST", "/v1/admin/restart", { body: { confirm: "restart" } });
+    check("重启进行中再请求 ⇒ 409 busy", again.status === 409 && again.body.error?.code === "busy", JSON.stringify(again.body));
+    const polled = await call("GET", `/v1/admin/restart/${restart.body.restartId}`);
+    check("GET /v1/admin/restart/:id ⇒ scheduled 记录", polled.status === 200 && polled.body.state === "scheduled" && polled.body.mode === "reexec", JSON.stringify(polled.body));
+    const unknown = await call("GET", "/v1/admin/restart/does-not-exist");
+    check("未知 restartId ⇒ 404 unknown_restart_id", unknown.status === 404 && unknown.body.error?.code === "unknown_restart_id");
+    const noRoute = await call("GET", "/v1/admin/nope");
+    check("未登记的管理子路由 ⇒ 404 no_route", noRoute.status === 404 && noRoute.body.error?.code === "no_route");
+    check("restart 路由真的 spawn 了一个新进程（假 spawn 记录到 1 次）", spawnCalls.length === 1, String(spawnCalls.length));
+    // 响应已发出；~300 ms 后 exitSoonForRestart 会调注入的 exit（不真的退测试进程）
+    const waited = Date.now();
+    while (triggers.exit === 0 && Date.now() - waited < 2000) await new Promise((resolve) => setTimeout(resolve, 50));
+    check("202 之后 ~300 ms 调用退出回调（注入的空实现，不真的退出）", triggers.exit === 1, String(triggers.exit));
+  } finally {
+    await hub.close().catch(() => {});
+  }
+}
+
+try {
+  await liveServerTests();
+} catch (err) {
+  failures += 1;
+  console.log(`FAIL 端到端异常 — ${err?.stack ?? err}`);
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log(failures === 0 ? "ADMIN: OK" : `ADMIN: ${failures} failure(s)`);
+process.exit(failures === 0 ? 0 : 1);

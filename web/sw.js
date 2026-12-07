@@ -2,7 +2,7 @@
 // 不缓存 /v1 响应（会话与 SSE 都是实时的，缓存只会让状态错乱）。
 "use strict";
 
-const CACHE = "pihub-shell-v3";
+const CACHE = "pihub-shell-v4";
 
 // install 阶段**不**预热外壳：原来的 `cache.addAll([...])` 会让首访多下 4 个已在路上的文件
 // （实测 `GET /` 304 + `/index.html` + `/manifest.webmanifest` 全被重复拉一次），

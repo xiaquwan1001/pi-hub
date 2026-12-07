@@ -12,6 +12,7 @@ import {
   fontScaleZoom,
   formatDuration,
   formatTokens,
+  formatUptime,
   groupCollapsedText,
   guessHome,
   hasOlderSessions,
@@ -33,6 +34,7 @@ import {
   olderSessionsQuery,
   parseCollapsedGroups,
   pickSessionModel,
+  releaseView,
   sessionTitle,
   shouldAutoCheckUpdate,
   speechText,
@@ -40,7 +42,7 @@ import {
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
-  updateNoticeText,
+  updateBannerView,
   usageLines,
   workspaceHeader,
 } from "./model.js";
@@ -2120,6 +2122,39 @@ function renderSettings() {
   $("settings-cache").textContent = stats.count
     ? `已缓存 ${stats.count} 个会话历史 · ${formatBytes(stats.bytes)}`
     : "还没有本地缓存的会话历史";
+  renderServerInfo();
+}
+
+/**
+ * 设置面板「关于 / 服务端」（只读）：版本 / 运行时长 / 监听地址 / live 与中断会话数，
+ * 全部来自 `/v1/update` 与 `/v1/health` 字段；写操作（重启/更新）只在手机 App 与 CLI 里做。
+ */
+async function renderServerInfo() {
+  const line = $("settings-server");
+  const title = $("settings-notes-title");
+  const list = $("settings-notes");
+  line.textContent = "读取服务端信息…";
+  title.textContent = "";
+  fillNotes(list, []);
+  try {
+    const [update, health] = await Promise.all([api("/v1/update").catch(() => null), api("/v1/health").catch(() => null)]);
+    const view = releaseView(update, health);
+    const parts = [`服务端 v${view.version ?? "?"}`];
+    const uptime = formatUptime(view.startedAt);
+    if (uptime) parts.push(`已运行 ${uptime}`);
+    if (view.listen?.host) parts.push(`监听 ${view.listen.host}:${view.listen.port ?? "?"}`);
+    if (view.liveSessions !== null) parts.push(`${view.liveSessions} 个 live 会话`);
+    if (view.interrupted !== null) parts.push(`上次重启中断 ${view.interrupted} 个`);
+    line.textContent = parts.join(" · ");
+    // 本版更新段直接用 `/v1/update` 的 server.currentNotes（旧服务端没有它就只显示版本号）。
+    const currentNotes = update?.server?.currentNotes ?? null;
+    title.textContent = currentNotes
+      ? `本版更新（v${currentNotes.version}${currentNotes.date ? ` — ${currentNotes.date}` : ""}）`
+      : `本版更新${view.version ? `（v${view.version}）` : ""}`;
+    fillNotes(list, currentNotes?.items ?? view.items);
+  } catch {
+    line.textContent = "服务端信息读取失败（可能是旧版服务端，升级后可见）";
+  }
 }
 
 function openSettings() {
@@ -2573,6 +2608,11 @@ function wire() {
   $("update-banner-close").addEventListener("click", () => {
     $("update-banner").hidden = true;
   });
+  $("update-banner-more").addEventListener("click", () => {
+    const full = $("update-banner-all");
+    full.hidden = !full.hidden;
+    $("update-banner-more").textContent = full.hidden ? "展开改了什么" : "收起";
+  });
   $("first-run-close").addEventListener("click", dismissFirstRun);
   $("btn-fork-clone").addEventListener("click", async () => {
     closeAnchoredMenu();
@@ -2630,16 +2670,33 @@ const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
  * 自动检查更新（24 h 一次）：有新版才显示横幅，取数失败/旧服务端没这路由一律静默。
  * 手动入口还在菜单里（检查更新 → toast），两条路读同一个 `/v1/update`（服务端 1 h 缓存）。
  */
+/** 一组纯文本条目填进 <ul>（服务端/`CHANGELOG.md` 的内容一律走 textContent，不拼 HTML）。 */
+function fillNotes(list, items) {
+  list.textContent = "";
+  for (const text of items ?? []) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    list.append(li);
+  }
+  list.hidden = (items?.length ?? 0) === 0;
+}
+
 async function checkUpdateNotice() {
   try {
     if (!shouldAutoCheckUpdate(store(STORE_KEYS.updateCheckedAt), Date.now(), UPDATE_CHECK_INTERVAL_MS)) return;
     // 先落时间戳：离线/代理坏时不该每次刷新都再试一遍（失败也没有可操作的信息）。
     store(STORE_KEYS.updateCheckedAt, String(Date.now()));
     const data = await api("/v1/update");
-    const text = updateNoticeText(data);
-    if (!text) return;
-    $("update-banner-text").textContent = text;
+    const view = updateBannerView(data);
+    if (!view) return;
+    $("update-banner-text").textContent = view.text;
     if (data?.server?.url) $("update-banner-link").href = data.server.url;
+    // 前 3 条 + 「展开改了什么」：条目全部来自 API 的 server.newer（不在这里写死 changelog）。
+    fillNotes($("update-banner-notes"), view.items);
+    fillNotes($("update-banner-all"), view.all);
+    $("update-banner-all").hidden = true;
+    $("update-banner-more").hidden = view.all.length <= view.items.length;
+    $("update-banner-more").textContent = view.moreLabel;
     $("update-banner").hidden = false;
   } catch {
     // 离线、内网、旧服务端（404）：不打扰

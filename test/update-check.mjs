@@ -108,7 +108,7 @@ const check = (name, ok, detail = "") => {
   check("单仓失败不影响另一仓", mixed.server.latest === "0.4.0" && mixed.android.latest === null && /android/.test(mixed.error ?? ""));
 }
 
-// ---- updateNotice：serve 启动时那一行「有新版」（纯函数） ----
+// ---------- updateNotice：serve 启动时那一行「有新版」（纯函数） ----------
 const notices = [
   [{ current: "0.9.0", latest: "0.10.0" }, true, "0.9.0 → 0.10.0"],
   [{ current: "0.9.0", latest: "v0.9.1" }, true, "v0.9.1"],
@@ -125,6 +125,45 @@ for (const [args, want, expectText] of notices) {
 }
 check("updateNotice 默认命令是 npm 全局升级", (updateNotice({ current: "0.1.0", latest: "0.2.0" }) ?? "").includes("npm i -g pi-hub-server@latest"));
 check("updateNotice 可换命令（源码仓/容器）", (updateNotice({ current: "0.1.0", latest: "0.2.0", command: "cd repo && git pull" }) ?? "").includes("cd repo && git pull"));
+
+// ---------- 更新内容（PLAN update-settings-r1 §2.1：currentNotes / newer / android.notes） ----------
+{
+  const checker = new UpdateChecker({
+    fetchJson: async (url) =>
+      url.includes("pi-hub-android")
+        ? { tag_name: "v0.5.0", body: "## v0.5.0 — 2026-12-07\n**安卓主题与设置归类**\n- 主题模式真正生效\n- 设置分成 6 类" }
+        : { tag_name: "v0.4.1" },
+  });
+  const info = await checker.get({ androidCurrent: "0.5.0" });
+  check("server.currentNotes 取本机 CHANGELOG 的当前版本段", info.server.currentNotes?.version === HUB_VERSION && (info.server.currentNotes.items ?? []).length >= 3, JSON.stringify(info.server.currentNotes?.version));
+  check("currentNotes 有日期（用户看到的「这一版是什么时候的」）", typeof info.server.currentNotes?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(info.server.currentNotes.date), info.server.currentNotes?.date ?? "");
+  check("currentNotes 条目是纯文本（无 markdown 标记）", (info.server.currentNotes?.items ?? []).every((t) => !t.includes("**") && !t.includes("`")));
+  check("远端 latest 比 current 旧 ⇒ newer 为空（不乱报旧版本）", Array.isArray(info.server.newer) && info.server.newer.length === 0);
+  check("android.notes 从 release body 解析（同一个响应，不多发请求）", info.android.notes?.version === "0.5.0" && info.android.notes.items.length === 2, JSON.stringify(info.android.notes));
+  check("android.latest 取不到 ⇒ notes=null（契约 null = 没取到）", (await new UpdateChecker({ fetchJson: async () => { throw new Error("offline"); } }).get()).android.notes === null);
+}
+
+{
+  // newer：本机 CHANGELOG 比运行版本新（git pull 了新版本但还没重启）时，要能提前看到改动。
+  const ahead = new UpdateChecker({
+    fetchJson: async (url) => (url.includes("android") ? { tag_name: "v0.5.0" } : { tag_name: "v9.9.10", body: "" }),
+    changelogText: [
+      "## v9.9.10 — 2026-02-01",
+      "**最新一版**",
+      "- 第十版",
+      "## v9.9.9 — 2026-01-15",
+      "- 第九版",
+      "## v0.1.0 — 2025-01-01",
+      "- 很早的版本",
+    ].join("\n"),
+  });
+  const info = await ahead.get();
+  check("newer 只留「比 current 新且不晚于 latest」的段，新→旧", info.server.newer.map((n) => n.version).join(",") === "9.9.10,9.9.9", info.server.newer.map((n) => n.version).join(","));
+  check("newer 的段带 items（展开能看到具体改动）", info.server.newer[0].items[0] === "第十版");
+  check("注入的 CHANGELOG 里没有当前版本段 ⇒ currentNotes=null", info.server.currentNotes === null);
+  const bounded = await new UpdateChecker({ fetchJson: async () => ({ tag_name: "v9.9.9" }), changelogText: "## v9.9.10 — 2026-02-01\n- 超过 latest 的段\n## v9.9.9 — 2026-01-15\n- 正好 latest\n" }).get();
+  check("newer 上界是 latest（比 latest 还新的段不算「有新版」）", bounded.server.newer.map((n) => n.version).join(",") === "9.9.9", bounded.server.newer.map((n) => n.version).join(","));
+}
 
 console.log(failures === 0 ? "UPDATE-CHECK: OK" : `UPDATE-CHECK: ${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

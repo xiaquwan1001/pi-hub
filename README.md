@@ -315,7 +315,24 @@ node bin/pi-hub.mjs serve
 
   发现到就把 funnel 候选标成 `usable: true`（`nextStep` 也会直接说「填这个地址」）；没发现则保持占位与 `false`。
 - `firstRun` = 还没配对过任何设备；网页端据此决定是否弹首次运行向导。
-- 顺序固定为从易到难：`loopback → lan → tailscale → funnel`（`usb` 永远在 `loopback` 之后、`usable:false`）。
+- 顺序固定为从易到难：`loopback → usb → lan → tailscale → funnel`（`usb` 永远在 `loopback` 之后、`usable:false`）。
+- **响应里还带「为什么连不上」（v0.13.0 起，只增字段）**：
+
+  ```json
+  "listen": { "host": "127.0.0.1", "port": 6768, "loopbackOnly": true, "wildcard": false },
+  "interfaces": { "lan": ["192.168.7.9"], "tailscale": [], "all": [{ "name": "wlp2s0", "address": "192.168.7.9", "kind": "lan" }] },
+  "candidates": [
+    { "mode": "lan", "url": "http://192.168.7.9:6768", "usable": false,
+      "reason": "loopback_only", "requires": "listen",
+      "action": "pi-hub listen --host 0.0.0.0", "source": "interface" }
+  ]
+  ```
+
+  `interfaces.lan` / `interfaces.tailscale` 里**每个地址都有一条候选**（即使 `usable:false`）：
+  只监听回环时，客户端仍能看见「这台机器有 192.168.7.9，只是 hub 没监听它」，并给出一行可复制的修复命令。
+  `reason` ∈ `loopback_only | no_tailscale | no_public_entry | usb_adb_required | null`，
+  `requires` ∈ `listen | tailscale | adb | funnel | null`，`source` ∈ `listen | interface | public`。
+  `usable` 的语义不变（网页/App 只挑 `usable`，所以老逻辑不受影响）。
 
 ## 更新检查
 
@@ -332,11 +349,56 @@ node bin/pi-hub.mjs serve
 - 取数顺序：`curl -fsS --max-time 8`（**继承宿主 `HTTPS_PROXY`/`HTTP_PROXY`**，有代理的机器把代理 env 放进 hub 的启动环境，systemd unit 里同样生效）
   → Node `https` 直连兜底。任一路径拿到 JSON 即可，两路都失败才置 `error`。
 - 版本比较是纯函数 `compareVersions(a, b)`（`x.y.z` + 可选 `-pre`，`-pre` 小于同号正式版），单测在 `test/update-check.mjs`。
+- **「改了什么」也在同一个响应里（v0.13.0 起，只增字段）**：真源是**安装目录里**的 `CHANGELOG.md`
+  （`src/changelog.mjs` 解析，离线可用），不是 GitHub：
+  - `server.currentNotes` = 本版那一段 `{version, date, title, items}`；
+  - `server.newer` = 本机 CHANGELOG 里「比 current 新、且不晚于远端 latest」的段（新→旧，`latest` 取不到时为空）；
+  - `android.notes` = 安卓 release body 解析（同一个响应体，不多发一次请求；取不到为 `null`）。
+  `items` 是清洗后的纯文本（去 markdown 标记，单条 ≤300 字符、最多 12 条）。
+- CLI：`pi-hub changelog [--since <ver>] [--json]` 看清单；`pi-hub status` 打「本版更新（vX）」+ 3 条，
+  有新版时再打版本行与 `pi-hub changelog` 入口；`serve` 启动与 `pi-hub restart`（版本变了）同样打前 3 条。
+- 网页：更新横幅「前 3 条 + 展开改了什么」，设置面板「关于 / 服务端」常驻「本版更新」列表
+  （文案全部来自接口字段，网页不硬编码 changelog）。
 
 **自动检查（不用手动点）**：
 - 服务端：`pi-hub serve` 启动时后台查一次（不阻塞启动、断网/代理坏时静默），有新版打一行
   `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`（`src/update-check.mjs` 的 `updateNotice`，纯函数有单测）；
 - 网页端：登录后每 24 h 查一次，有新版在顶栏下方出可关闭横幅；菜单「检查更新」仍可手动查（同一条路由、同一份 1 h 缓存）。
+
+## 服务端运维：`/v1/admin/*`（手机 App 的重启 / 自更新卡读它）
+
+想从手机上一键重启或更新服务端，但**不接受网页 cookie**（网页只读展示）：
+
+| 路由 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /v1/admin/status` | 主令牌或设备令牌 | 版本 / 运行时长 / 重启模式（`systemd` / `reexec`）/ `canUpdate` / 中断会话 / live 会话 |
+| `POST /v1/admin/restart` | 同上 + `{"confirm":"restart"}` | 202 `{restartId, mode, etaMs, resume, liveSessions}`；把 live 会话写进 `interrupted.json`，响应发出后 ~300 ms 关服务退出 |
+| `GET /v1/admin/restart/:id` | 同上 | `{id, state, at, mode, resume, startedAt, resumed, skipped}`；新进程监听成功后 state 变 `ready` |
+| `POST /v1/admin/update` | 同上 + `{"confirm":"update"}` | 后台 `npm i -g pi-hub-server@latest`，日志 `CONFIG_DIR/update.log`，10 min 超时；`restart:true` 成功后走同一条重启路径 |
+| `POST /v1/admin/settings` | 同上 | `{"resumeAfterRestart":bool}` → `CONFIG_DIR/admin.json`（0600） |
+| `GET /v1/admin/update/:id` | 同上 | `{id, state: running|ok|failed, exitCode, error, logTail}` |
+
+- **自更新默认关闭**：`PI_HUB_ALLOW_SELF_UPDATE !== "1"` 时 `POST /v1/admin/update` 直接 403
+  `{"error":{"code":"self_update_disabled","hint":"在主机上执行：npm i -g pi-hub-server@latest && pi-hub restart"}}`。
+  打开它等于把「能装包」的权限交给带令牌的客户端，自己判断要不要开。
+- 重启/更新**互斥**且都要 `confirm` 字面量（写错 → 400 `invalid_confirm`，并发 → 409 `busy`）。
+- 重启实现两种，自动判定（`src/admin.mjs` 的 `restartModeOf` + `detectSystemdOwnership`）：
+  `PI_HUB_NO_SYSTEMD=1` → 一律 reexec（与 `pi-hub start`/`stop` 同一约定）；
+  有 `INVOCATION_ID` / `SYSTEMD_EXEC_PID` **也只算「可能」**——还要
+  `systemctl --user show <unit> -p MainPID,LoadState,ActiveState`（4 s 超时）确认该 unit 真
+  `loaded`/`active` 且 `MainPID` 就是当前进程，才交给 `systemctl --user restart ${PI_HUB_SYSTEMD_UNIT:-pi-hub}`；
+  否则（从 systemd 会话继承 env 的手工 hub / unit 未加载 / MainPID 不符 / 探测失败或超时）回退
+  「同一个 node + 同一份 argv 再起一个 `serve`」（带 `PI_HUB_RESTART_ID` / `PI_HUB_WAIT_PORT_FREE=1` /
+  同一个 host+port，新进程对 `EADDRINUSE` 最多重试 15 s）。**绝不调用 `pi-hub restart` CLI**；
+  探测永远不让重启失败 —— 判不准就 reexec。`GET /v1/admin/status` 的 `mode` / `modeReason` 就是这次判定的结果。
+- `/v1/health` 增 `startedAt`（进程启动时间）、`restartId`（reexec 起来的进程才有，否则 `null`）、
+  `interrupted`（上次中断的会话数，网页只读展示用）。
+- **重启后恢复中断会话（保守，v0.13.0）**：重启请求与 `SIGTERM` 都会把 live 会话写进
+  `CONFIG_DIR/interrupted.json`（`sessionId/cwd/title/sessionFile/wasStreaming`）。
+  `resumeAfterRestart` 默认 **false**：一个会话都不重建，只在客户端/状态里报「上次中断了 N 个会话」。
+  打开（`POST /v1/admin/settings`，或 env `PI_HUB_RESUME_AFTER_RESTART=1`）也只 `registry.open()`
+  重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
+  锁冲突 / 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
 
 ## 环境变量
 
@@ -351,7 +413,8 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_PROXY_USER_HEADER` | `x-pi-proxy-user` | 承载用户身份的头名（会进日志/审计） |
 | `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（同上优先级；对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
-| `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录 |
+| `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录（也是 `GET /v1/files` 的默认允许根） |
+| `PI_HUB_ALLOW_SESSION_FILES=0` | 开 | `0` = **关掉** `GET /v1/files`/`/v1/files/list` 的「会话 cwd 根」，只留 `PI_HUB_UPLOAD_DIR`（会话文件改回 403 `session_files_disabled`）；上传目录内的下载不受影响 |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub.json`）；多实例或测试隔离就靠它 |
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
 | `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须在这里显式列出（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
@@ -364,9 +427,13 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi 的标准 agent 根（**单一真源**）：会话锁目录、`/v1/plugins`、扩展发现、默认会话库都从这里派生（`resolveAgentDir`/`AGENT_DIR`） |
 | `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS` | 见 `src/config.mjs` | 淘汰空闲会话阈值 / SSE 心跳间隔（后者主要用于测试压缩间隔） |
-| `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd） |
+| `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
+| `PI_HUB_ALLOW_SELF_UPDATE` | off（`!= "1"` 即关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑 `npm i -g pi-hub-server@latest`（默认关闭，403 会给主机侧命令） |
+| `PI_HUB_SYSTEMD_UNIT` | `pi-hub` | `/v1/admin/restart` 走 systemd 路径时重启哪个用户单元（多实例/容器可覆盖） |
+| `PI_HUB_RESUME_AFTER_RESTART` | off（跟随 `admin.json`） | `1`/`0` 覆盖「重启后重建中断会话」开关；**只重建 idle 会话，绝不重发 prompt** |
+| `PI_HUB_WAIT_PORT_FREE` | off | `1` = 绑定端口撞 `EADDRINUSE` 时最多重试 15 s（reexec 重启的新进程会自动带上） |
 | `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |
 | `PI_HUB_LOG_MAX_BYTES` | `5242880`（5 MB） | `hub.log` 单份上限；超过先改名 `hub.log.1`（只留一份历史）再新建 |
 | `PI_HUB_UPLOAD_TTL_MS` | `604800000`（7 天） | `uploads/`（含 `exports/`）文件保留时长；启动时清理更旧的 |
@@ -436,6 +503,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/update?android=<ver>` | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
 | GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}], total, truncated}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`） |
+| GET | `/v1/workspaces?limit=500` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
@@ -455,7 +523,8 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | POST | `/v1/sessions/:id/steering-mode` | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/follow-up-mode` | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/ui/:uiId` | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request` |
-| GET | `/v1/files?path=/abs/file` | 下载 `PI_HUB_UPLOAD_DIR` 子树内的文件（export 分享用）；子目录外回 `403 path_not_allowed`，不存在回 `404 file_not_found` |
+| GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | 下载**两个允许根**内的文件：`PI_HUB_UPLOAD_DIR` 子树（export 分享走这条），或 `session=<id>` 对应会话的 cwd 子树（相对 `path` 按 cwd 解析）。**安全边界**：cwd 根**只对主令牌/设备令牌**开放（与 `/v1/admin` 同口径），cookie（网页会话）带 `session=<id>` 一律 `403 session_files_require_token`，而不带 `session` 的 `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用（网页导出/分享不回归）；且无论哪种身份，`CONFIG_DIR`（`token`/`devices.json`…）与 `AGENT_DIR`（`auth.json` 等 provider key）子树**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/符号链接逃逸/命中 CONFIG_DIR\|AGENT_DIR `403 path_not_allowed`、cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
+| GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需主令牌/设备令牌（cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
 | GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage,tokensPerSecond,cacheHitRate}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）**。`tokensPerSecond` = `tokens.output / 生成耗时秒`（无 assistant `durationMs` → `null`；live 的耗时同样取自会话文件里 assistant 的 `durationMs`），`cacheHitRate` = `cacheRead/(input+cacheRead)` 的 0..1 数字（分母 0 → `null`），两个字段只增不改 |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
@@ -484,6 +553,28 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 `listen` 是**真的在监听**的地址（`server.address()`），不是配置里写的那个：systemd unit 的
 `Environment=PI_HUB_HOST` 会覆盖 `listen.json`，`pi-hub status` 以这个字段为准纠正展示
 （否则会打出一个没人监听的地址，手机照着填必然连不上）。
+
+### 文件下载与浏览的边界（`/v1/files`）
+
+服务端**只**暴露两个根（`src/files.mjs`，判定只有一处）：`PI_HUB_UPLOAD_DIR` 子树与会话 cwd 子树
+（`session=<id>` 先查会话库、再回落 live registry，所以刚建还没落盘的会话也能浏览）。
+两者都在 `realpath` 之后按「等于 root 或以 `root+sep` 开头」判边界，所以 `..` 穿越、符号链接逃逸、
+同前缀的兄弟目录（`uploads-evil`）一律 `403 path_not_allowed`；目标不存在回 `404 file_not_found`，
+目标是目录回 `404 not_a_file`。**会话 cwd 根 = 设备令牌就能读该会话项目的全部文件**（和 `read` 工具
+同权限），不想要这个面就设 `PI_HUB_ALLOW_SESSION_FILES=0`，只留上传目录；每次成功下载都在日志里留
+`download <path> <size> <ip> <身份>`。`Range`/`HEAD`/`ETag` 让大文件不必整块进内存；
+`/v1/files/list` 只列一层（不递归）、`limit` 上限 500，避免手机端拉一次几十 MB 的 JSON。
+
+两条额外的硬边界（与上面的根判定同层，`src/files.mjs` 一处实现）：
+
+- **会话 cwd 根需 token，cookie 不可用**：`session=<id>` 只接受主令牌或设备令牌（与 `/v1/admin`
+  同一个口径），网页 cookie 带 `session` 一律 `403 session_files_require_token`；不带 `session` 的
+  `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用，所以网页的导出/分享下载不回归。
+- **`CONFIG_DIR` / `AGENT_DIR` 永不外泄**：会话 cwd 可以是 `$HOME`，那里就有主令牌
+  （`~/.config/pi-hub/token`）、设备台账（`devices.json`）与 provider key（`~/.pi/agent/auth.json`）。
+  因此无论哪种身份，`realpath` 命中这两个目录的子树（含符号链接指向）一律 `403 path_not_allowed`，
+  `/v1/files/list` 同样拒绝，且这两棵树不会出现在上级目录列表里。两个根取自 `src/config.mjs`
+  （`CONFIG_DIR`、`AGENT_DIR`，后者跟 `PI_HUB_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`）。
 
 ### `/v1/plugins` 的边界（只读，不安装）
 

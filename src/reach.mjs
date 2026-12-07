@@ -99,19 +99,67 @@ function url(host, port) {
  * - `port` 是实际端口
  * - `publicEntry`（可选）是反代/Funnel 的对外地址（`src/public-url.mjs` 发现的）：
  *   有它就把这条候选标成 `usable=true`，因为它是**唯一一根本不在网卡上**但真能用的路。
- * - 返回 `{ listeningAll, candidates, nextStep }`：
- *   `candidates` 按难度升序，每项 `{ mode, label, url, usable, hint }`；
- *   `usable=false` 是「这条路现在没开，得先做一步」，不是错误。
+ * - 返回 `{ listeningAll, listeningLoopbackOnly, listen, candidates, interfaces, nextStep }`：
+ *   `candidates` 按难度升序（loopback → usb → lan → tailscale → funnel），
+ *   每项 `{ mode, label, url, usable, hint, reason, requires, action, source }`；
+ *   `usable=false` 是「这条路现在没开，得先做一步」，同时给可复制的 `action`。
+ *
+ * **回环监听的陷阱（用户反馈的原话：「只回当前网址」）**：以前 loopback-only 时根本不列局域网地址，
+ * 手机上只看到一个 127.0.0.1。现在网卡上的每个 lan/tailscale 地址都照样列出来，
+ * 只是 `usable=false` + `reason:"loopback_only"` + `action`（可复制的修复命令）——
+ * 客户端才能说「这台机器有 192.168.7.9，但 hub 没监听它，跑这行就行」。
+ * 监听在**具体某个非回环地址**时仍只列那一个：其余地址就算列出来也无药可救（那是另一个地址）。
  */
 export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
   const found = interfaces ?? probeInterfaces();
   const loopbackOnly = !isWildcardHost(host) && isLoopbackHost(host);
+  const wildcard = isWildcardHost(host);
   const publicish = !isWildcardHost(host) && !isLoopbackHost(host);
   // 监听在具体某个非回环地址时，只有它自己是通的（其余地址都进不来）。
   const boundTo = publicish ? [String(host)] : [];
-  const lanList = isWildcardHost(host) ? found.lan : boundTo.filter((a) => classifyAddress("", a) === "lan");
-  const tsList = isWildcardHost(host) ? found.tailscale : boundTo.filter((a) => isTailscaleV4(a));
   const loopbackUrl = url("127.0.0.1", port);
+  const listenHost = String(host ?? "");
+  const listenFix = "pi-hub listen --host 0.0.0.0";
+  const serveFix = `tailscale serve --bg http://127.0.0.1:${port}`;
+  const funnelFix = `tailscale funnel --bg http://127.0.0.1:${port}`;
+  const adbFix = `adb -s <serial> reverse tcp:${port} tcp:${port}`;
+  const lanList = wildcard ? found.lan : boundTo.filter((a) => classifyAddress("", a) === "lan");
+  const tsList = wildcard ? found.tailscale : boundTo.filter((a) => isTailscaleV4(a));
+  // 回环监听时把网卡地址也列出来（usable=false）：客户端要能看见「机器其实有这些地址，只是没监听」。
+  const lanRows = loopbackOnly ? found.lan : lanList;
+  const tsRows = loopbackOnly ? found.tailscale : tsList;
+  const lanCandidate = (address) => {
+    const usable = wildcard || lanList.includes(address);
+    return {
+      mode: "lan",
+      label: REACH_MODES[2].label,
+      url: url(address, port),
+      usable,
+      hint: usable
+        ? "手机与这台电脑连同一个 WiFi；连不上多半是电脑防火墙挡了端口"
+        : "hub 现在只监听回环，这个局域网地址还没人应答：改监听地址后它才生效",
+      reason: usable ? null : "loopback_only",
+      requires: usable ? null : "listen",
+      action: usable ? null : listenFix,
+      source: "interface",
+    };
+  };
+  const tailscaleCandidate = (address) => {
+    const usable = wildcard || tsList.includes(address);
+    return {
+      mode: "tailscale",
+      label: REACH_MODES[3].label,
+      url: url(address, port),
+      usable,
+      hint: usable
+        ? "手机装 Tailscale 并登录同一账号；地址是 tailscale ip -4 的值"
+        : `hub 现在只监听回环：不用改监听地址，跑 ${serveFix} 后填这个地址`,
+      reason: usable ? null : "loopback_only",
+      requires: usable ? null : "tailscale",
+      action: usable ? null : serveFix,
+      source: "interface",
+    };
+  };
   const candidates = [
     {
       mode: "loopback",
@@ -119,37 +167,37 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
       url: loopbackUrl,
       usable: true,
       hint: "同一台电脑上的浏览器直接打开；换机器连不上它",
+      reason: null,
+      requires: null,
+      action: null,
+      source: "listen",
     },
     {
       mode: "usb",
       label: REACH_MODES[1].label,
       url: loopbackUrl,
       usable: false,
-      hint: `一根数据线 + adb -s <serial> reverse tcp:${port} tcp:${port}，然后手机填 ${loopbackUrl}`,
+      hint: `一根数据线 + ${adbFix}，然后手机填 ${loopbackUrl}`,
+      reason: "usb_adb_required",
+      requires: "adb",
+      action: adbFix,
+      source: "listen",
     },
-    ...lanList.map((address) => ({
-      mode: "lan",
-      label: REACH_MODES[2].label,
-      url: url(address, port),
-      usable: true,
-      hint: "手机与这台电脑连同一个 WiFi；连不上多半是电脑防火墙挡了端口",
-    })),
-    ...tsList.map((address) => ({
-      mode: "tailscale",
-      label: REACH_MODES[3].label,
-      url: url(address, port),
-      usable: true,
-      hint: "手机装 Tailscale 并登录同一账号；地址是 tailscale ip -4 的值",
-    })),
+    ...lanRows.map(lanCandidate),
+    ...tsRows.map(tailscaleCandidate),
   ];
-  if (!tsList.length) {
+  if (!tsRows.length) {
     // Tailscale 可以不解绑 0.0.0.0：serve 代理到回环就行；funnel 还能直接给公网。
     candidates.push({
       mode: "tailscale",
       label: REACH_MODES[3].label,
       url: url("100.x.y.z", port),
       usable: false,
-      hint: "主机装 Tailscale 后：tailscale ip -4 拿地址；不想开 0.0.0.0 就用 tailscale serve --bg http://127.0.0.1:" + port,
+      hint: `主机装 Tailscale 后：tailscale ip -4 拿地址；不想开 0.0.0.0 就用 ${serveFix}`,
+      reason: "no_tailscale",
+      requires: "tailscale",
+      action: serveFix,
+      source: "listen",
     });
   }
   candidates.push(
@@ -163,6 +211,10 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
             publicEntry.mode === "tailscale"
               ? "tailscale serve 已就绪（只对 tailnet 内有效）：手机装 Tailscale 并登录同一账号后直接填这个地址"
               : "公网 HTTPS 已就绪（Funnel / 反代，任何网络都能连）：建议同时开 TOTP（`pi-hub totp setup`）",
+          reason: null,
+          requires: null,
+          action: null,
+          source: "public",
           publicEntry: true,
         }
       : {
@@ -170,7 +222,11 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
           label: REACH_MODES[4].label,
           url: "https://<机器名>.<tailnet>.ts.net",
           usable: false,
-          hint: `tailscale funnel --bg http://127.0.0.1:${port}（公网 HTTPS，会同时开 serve）；或自建反代 + 证书`,
+          hint: `${funnelFix}（公网 HTTPS，会同时开 serve）；或自建反代 + 证书`,
+          reason: "no_public_entry",
+          requires: "funnel",
+          action: funnelFix,
+          source: "listen",
         },
   );
   const publicUrl = publicEntry?.url ?? null;
@@ -182,10 +238,13 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
         : "手机要连：从易到难 = USB 数据线 / 同一 WiFi（pi-hub listen --host 0.0.0.0）/ Tailscale"
     : "手机照下面任意一条可用的地址填";
   return {
-    listeningAll: isWildcardHost(host),
+    listeningAll: wildcard,
     listeningLoopbackOnly: loopbackOnly,
+    // 服务端现在到底怎么监听的（客户端据此说「只监听回环」+ 给修复命令，不再自己猜）。
+    listen: { host: listenHost, port: Number(port), loopbackOnly, wildcard },
     candidates,
-    interfaces: { lan: found.lan, tailscale: found.tailscale },
+    // `all` 含 bridge/other（诊断用），候选只来自 lan/tailscale（对端真能连的那两类）。
+    interfaces: { lan: found.lan, tailscale: found.tailscale, all: found.all ?? [] },
     publicEntry: publicEntry ?? null,
     nextStep,
   };
@@ -200,7 +259,14 @@ export function formatReachLines(plan, { indent = "  " } = {}) {
     if (!c.usable) continue;
     lines.push(`${indent}${nameOf(c.mode)}  ${c.url}`);
   }
-  const later = plan.candidates.filter((c) => !c.usable);
+  // 不可用的按**接法**去重（同一接法多块网卡时一行就够，别把 banner 刷成一片）。
+  const later = [];
+  const seen = new Set();
+  for (const c of plan.candidates) {
+    if (c.usable || seen.has(c.mode)) continue;
+    seen.add(c.mode);
+    later.push(c);
+  }
   if (later.length) {
     lines.push(`${indent}还能这样接（从易到难）：`);
     for (const c of later) lines.push(`${indent}  · ${c.label}：${c.hint}`);

@@ -16,7 +16,7 @@ const PUBLIC_COMMANDS = ["status", "start", "restart", "stop", "web", "auth"];
  * 隐藏命令：功能保留（systemd ExecStart 用 serve、测试/脚本用 doctor/token/…），
  * 但**不进 -h**。老用户按 `pi-hub --help <command>` 仍查得到单条说明。
  */
-const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp"];
+const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp", "changelog"];
 const COMMANDS = [...PUBLIC_COMMANDS, ...HIDDEN_COMMANDS];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
@@ -107,7 +107,9 @@ const { logMaxBytesFromEnv, rotateLogFile } = await import("../src/log-rotate.mj
 // 「手机该填哪个地址」的唯一真源：banner / auth / status / 网页向导都读它。
 const { formatFirstRunLines, formatReachLines, probeInterfaces, reachPlan, reachableHost: reachableHostFrom } = await import("../src/reach.mjs");
 const { createPublicEntryCache } = await import("../src/public-url.mjs");
-const { getUpdateInfo, updateNotice } = await import("../src/update-check.mjs");
+const { compareVersions, getUpdateInfo, localChangelogEntries, updateNotice } = await import("../src/update-check.mjs");
+// 「这一版改了什么」的唯一解析层：status / changelog / 启动提示 / 重启提示共用。
+const { formatChangelogLines, notesForVersion } = await import("../src/changelog.mjs");
 
 /**
  * 同步读一行（serve 首次启动的 listen.json 交互）。空输入 = 取默认。
@@ -236,8 +238,50 @@ function listenSourceText() {
   return `来源 ${SOURCE_LABELS[current.source] ?? current.source}（${current.sources.host}/${current.sources.port}）`;
 }
 
+/** 本机 CHANGELOG 里某一版的段（离线可用；`/v1/update` 的 `currentNotes` 是同一份解析）。 */
+function localNotesFor(version) {
+  return notesForVersion(localChangelogEntries(), version);
+}
+
+/**
+ * 打印一段「改了什么」：标题 + 最多 N 条（内容全部来自 CHANGELOG 解析，这里不写死文案）。
+ * 默认按终端宽度截断（一眼扫过）；`maxChars: 0` = 完整条目不截断（`pi-hub changelog` 用）。
+ */
+function printNotes(heading, notes, { maxItems = 3, maxChars = 110 } = {}) {
+  const lines = formatChangelogLines(notes, { maxItems, maxChars });
+  if (!lines.length) return false;
+  console.log(heading);
+  for (const line of lines) console.log(line);
+  return true;
+}
+
+/**
+ * `status` 的更新内容：本版段直接读本机 CHANGELOG（离线、零网络）；
+ * 「有新版」需要远端版本号，优先问**本机 hub**（它自己 1 h 缓存，通常是毫秒级回环请求）。
+ * hub 没跑就只给本版段 —— 不在 status 里现发两个 GitHub 请求（断网时会白等 8 s）。
+ */
+async function statusUpdateInfo({ port, token }) {
+  const fallback = { latest: null, currentNotes: localNotesFor(HUB_VERSION), newer: [], error: null };
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/v1/update`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return fallback;
+    const data = await res.json();
+    return {
+      latest: data?.server?.latest ?? null,
+      currentNotes: data?.server?.currentNotes ?? fallback.currentNotes,
+      newer: Array.isArray(data?.server?.newer) ? data.server.newer : [],
+      error: data?.error ?? null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 /** `status` 的一屏输出；返回是否在跑（调用方拿去定退出码）。 */
-function printStatus({ port, host, snap }) {
+function printStatus({ port, host, snap, updateInfo = null }) {
   const svc = snap.svc;
   const health = snap.health;
   const running = health.up;
@@ -267,6 +311,20 @@ function printStatus({ port, host, snap }) {
   } else if (snap.pidfile?.pid && !snap.pidAlive) {
     console.log("提示  残留的 pidfile：下次 start 会覆盖（也可 `pi-hub stop` 清掉）");
   }
+  // 「改了什么」：本版段（离线）+ 有新版时的版本行。内容来自 CHANGELOG.mjs，和 /v1/update 同源。
+  const currentNotes = updateInfo?.currentNotes ?? localNotesFor(HUB_VERSION);
+  const currentVersion = currentNotes?.version ?? HUB_VERSION;
+  if (currentNotes?.items?.length) {
+    const heading = `\n本版更新（v${currentVersion}${currentNotes.date ? ` — ${currentNotes.date}` : ""}）`;
+    printNotes(heading, currentNotes, { maxItems: 3 });
+  }
+  const latest = updateInfo?.latest ?? null;
+  if (latest && compareVersions(latest, currentVersion) > 0) {
+    console.log(`有新版 v${currentVersion} → v${latest}`);
+    const newerNotes = updateInfo?.newer?.[0] ?? null;
+    printNotes(`  新版本改了什么（v${newerNotes?.version ?? latest}）`, newerNotes ?? currentNotes, { maxItems: 3 });
+    console.log("  完整改动：pi-hub changelog    升级：npm i -g pi-hub-server@latest");
+  }
   console.log(running ? `
 启停  pi-hub restart / pi-hub stop；手机连：pi-hub auth` : `\n启动  pi-hub start（或 pi-hub web 直接开浏览器）`);
   return running;
@@ -275,9 +333,49 @@ function printStatus({ port, host, snap }) {
 if (command === "status") {
   const port = Number(flag("--port", PORT));
   const host = flag("--host", HOST);
-  const snap = await statusSnapshot({ port, host, configDir: CONFIG_DIR, token: readToken() });
-  const running = printStatus({ port, host, snap });
+  const token = readToken();
+  const snap = await statusSnapshot({ port, host, configDir: CONFIG_DIR, token });
+  const updateInfo = await statusUpdateInfo({ port, token });
+  const running = printStatus({ port, host, snap, updateInfo });
   process.exit(running ? 0 : 1);
+}
+
+/**
+ * `changelog`（隐藏命令）——「改了什么」，默认本版段 + 比它新的段。
+ *   `--since <ver>`  只要该版本之后的段（升级完想知道「多了哪些」）
+ *   `--json`         原样输出 `/v1/update` 的解析结构（脚本用）
+ */
+if (command === "changelog") {
+  const since = flag("--since", null);
+  const wanted = since === null ? null : String(since).trim().replace(/^[vV]/, "");
+  const info = await getUpdateInfo().catch((err) => ({
+    error: String(err?.message ?? err).slice(0, 200),
+    server: { current: HUB_VERSION, latest: null, currentNotes: localNotesFor(HUB_VERSION), newer: [] },
+  }));
+  if (has("--json")) {
+    console.log(JSON.stringify(info, null, 2));
+    process.exit(0);
+  }
+  const server = info?.server ?? {};
+  const currentNotes = server.currentNotes ?? localNotesFor(HUB_VERSION);
+  const isNewer = (version) => wanted === null || compareVersions(version, wanted) > 0;
+  let printed = 0;
+  if (currentNotes?.items?.length && isNewer(currentNotes.version)) {
+    printNotes(`本版更新（v${currentNotes.version}${currentNotes.date ? ` — ${currentNotes.date}` : ""}）`, currentNotes, { maxItems: 12, maxChars: 0 });
+    printed += 1;
+  }
+  for (const note of (server.newer ?? []).filter((n) => isNewer(n.version))) {
+    printNotes(`v${note.version}${note.date ? ` — ${note.date}` : ""}${note.title ? `：${note.title}` : ""}`, note, { maxItems: 12, maxChars: 0 });
+    printed += 1;
+  }
+  if (!printed) {
+    console.log(wanted ? `没有比 v${wanted} 更新的记录（本机 CHANGELOG.md 里查不到）` : "本机 CHANGELOG.md 里没有这一版的记录");
+  }
+  if (server.latest && currentNotes?.version && compareVersions(server.latest, currentNotes.version) > 0) {
+    console.log(`\n有新版：v${currentNotes.version} → v${server.latest}（升级：npm i -g pi-hub-server@latest && pi-hub restart）`);
+  }
+  if (info?.error) console.log(`（远端版本没取到：${info.error}）`);
+  process.exit(0);
 }
 
 if (command === "start") {
@@ -318,6 +416,8 @@ if (command === "restart") {
   const port = Number(flag("--port", PORT));
   const host = flag("--host", HOST);
   const token = readToken() ?? ensureToken();
+  // 重启前的版本：升级后重启要知道「这是新版本」，才能提示改了什么。
+  const beforeVersion = (await probeHealth({ port, token })).version ?? null;
   const svc = await systemdState({ unit: UNIT });
   console.log(`重启中…（${svc.usable ? `systemd ${UNIT}.service` : "后台进程"}，端口 ${port}）`);
   const res = await restartHub({ entry: SELF_ENTRY, port, host, configDir: CONFIG_DIR, token });
@@ -333,6 +433,14 @@ if (command === "restart") {
     `✓ 已重启并确认应答：${formatListenUrl(reachableHost(host), port)}  v${res.health.version}，` +
       `${res.health.liveSessions ?? "?"} live（共 ${formatDuration(res.totalMs)}）`,
   );
+  // 版本变了 = 这次重启顺带升了级：把新版本改了什么说清楚（内容来自本机 CHANGELOG.md）。
+  if (res.health.version && res.health.version !== beforeVersion) {
+    const notes = localNotesFor(res.health.version);
+    if (notes?.items?.length) {
+      printNotes(`\n新版本更新（v${notes.version}${notes.date ? ` — ${notes.date}` : ""}）`, notes, { maxItems: 3 });
+      console.log("  完整清单：pi-hub changelog");
+    }
+  }
   process.exit(0);
 }
 
@@ -959,11 +1067,34 @@ if (lockExplicitPointerError) {
   process.exit(1);
 }
 
+/**
+ * 绑定端口。`PI_HUB_WAIT_PORT_FREE=1`（`/v1/admin/restart` 的 reexec 新进程会带它）时
+ * 对 EADDRINUSE 重试最多 15 s：旧进程收到退出指令到真的放开端口有几十毫秒窗口，
+ * 不重试就会「新进程自己撞上还没退干净的旧进程」，一次良性重启变成起不来。
+ */
+async function listenWithPortWait(hubServer, { port, host, env = process.env, timeoutMs = 15000, intervalMs = 200 } = {}) {
+  const started = Date.now();
+  for (;;) {
+    try {
+      return await hubServer.listen({ port, host });
+    } catch (err) {
+      if (err.code !== "EADDRINUSE" || env.PI_HUB_WAIT_PORT_FREE !== "1") throw err;
+      if (Date.now() - started >= timeoutMs) {
+        const timeout = new Error(`端口 ${port} 等了 ${Math.round(timeoutMs / 1000)}s 仍被占用（旧进程没让出端口）`);
+        timeout.code = "EADDRINUSE";
+        throw timeout;
+      }
+      console.error(`端口 ${port} 还占着（旧进程正在退），${intervalMs} ms 后重试绑定…`);
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+}
+
 const hub = createHubServer({ pruneUploads: true });
 
 let address;
 try {
-  address = await hub.listen({ port, host });
+  address = await listenWithPortWait(hub, { port, host });
 } catch (err) {
   if (err.code !== "EADDRINUSE") {
     console.error(`启动失败：${err.code ? `${err.code} ` : ""}${err.message}`);
@@ -990,6 +1121,18 @@ const token = hub.token;
 // pidfile：detach 模式（`pi-hub start` / `web` 后台拉起）与 systemd 都对得上号的唯一凭据，
 // stop 靠它精确 SIGTERM，不用去扫端口猜 pid。写失败不影响服务。
 writePidFile(CONFIG_DIR, { pid: process.pid, port: address.port, host: listen.host, startedAt: new Date().toISOString() });
+// 重启后的收尾：把 restart.json 标 ready，并按开关重建被中断的会话（**绝不重发 prompt**）。
+// 放在监听成功之后：新进程真的占住端口了才算「重启成功」，客户端轮询 restart 状态等这一笔。
+try {
+  const ready = await hub.admin.markReady({ startedAt: new Date().toISOString(), host: listen.host, port: address.port });
+  if (ready.restartId) {
+    console.log(`  restart ${ready.restartId}: ready（恢复会话 ${ready.resumed}，跳过 ${ready.skipped}）`);
+  } else if (ready.resumed || ready.skipped) {
+    console.log(`  上次中断的会话：已重建 ${ready.resumed}，跳过 ${ready.skipped}`);
+  }
+} catch (err) {
+  console.error(`重启后恢复会话失败（不影响启动）：${err.message}`);
+}
 // listen.json 只在**监听真的成功之后**才落盘：以前先写后启动，端口被占时留下一个
 // 占着旧端口的文件，下一次 serve 直接读它又崩一次，而且再也不提问（从零安装实测）。
 if (listen.prompted) {
@@ -1048,7 +1191,13 @@ async function announceUpdate() {
   try {
     const info = await getUpdateInfo();
     const line = updateNotice({ current: info?.server?.current, latest: info?.server?.latest });
-    if (line) console.log(line);
+    if (!line) return;
+    console.log(line);
+    // 有新版时顺手说清「改了什么」：内容来自本机 CHANGELOG 里 current 之后的段（/v1/update 的 newer），
+    // 取不到（远端没有对应段）就只说版本，不编造条目。
+    const notes = info?.server?.newer?.[0] ?? null;
+    printNotes("  改了什么：", notes, { maxItems: 3 });
+    console.log("  完整清单：pi-hub changelog");
   } catch {
     // 断网/代理坏/上游 5xx 都不该影响服务启动
   }
@@ -1063,6 +1212,12 @@ for (const signal of STOP_SIGNALS) {
     if (closing) return;
     closing = true;
     console.log(`\n${signal}: closing hub + child sessions`);
+    // 被信号停掉也要留快照：下次启动才能告诉用户「上次中断了 N 个会话」（默认不恢复）。
+    try {
+      hub.admin.captureInterrupted({ reason: signal });
+    } catch (err) {
+      console.error(`写中断会话快照失败：${err.message}`);
+    }
     // 硬闸：SSE/keep-alive 连接没断干净时 server.close() 会一直等（实测 systemd restart 要 30 s，
     // 用户不知道成没成功）。3 s 内收不完就自己走：进程已经收到停止信号，硬退不会漏掉写入。
     const hardExit = setTimeout(() => {

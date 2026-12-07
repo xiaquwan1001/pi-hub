@@ -7,7 +7,67 @@
 
 ## 未发布
 
-（暂无）
+> 版本策略：这批改动**不动** `package.json` 的 `version`（当前 0.13.0）。发版时由发版流程先把 `version`
+> 提到 0.13.1、再把这批条目从「未发布」挪到 `## v0.13.1 — <日期>` 段并打同名 tag。
+> 提前写一个 `## v0.13.1` 段会让 `src/changelog.mjs` 把它当成「比本版新的已发布版本」
+> （`/v1/update` 的 `server.newer`），客户端会看到并不存在的升级。
+
+**手机能点开服务端文件：会话 cwd 根 + Range/HEAD + 一级文件浏览（服务端侧）**
+- **`GET|HEAD /v1/files` 多了「会话 cwd」根**：`session=<id>` 时相对 `path` 按该会话 cwd 解析，绝对 `path` 也必须在
+  cwd 或 `PI_HUB_UPLOAD_DIR` 子树内（`session` 先查会话库，再回落 live registry：刚建、还没落盘的会话也能当根）。realpath 之后的路径前缀判定（`root` 或 `root+sep` 开头）挡住 `..` 穿越、
+  符号链接逃逸与同前缀兄弟目录；`PI_HUB_ALLOW_SESSION_FILES=0` 可整体关掉 cwd 根（只留上传目录，403 `session_files_disabled`）。
+  新增 `src/files.mjs`（根解析 / Range / ETag / 列举的纯函数），`src/server.mjs` 只做薄接线。
+- **大文件可断点、不 OOM**：`Range: bytes=a-b|a-|-n` → `206` + `content-range`，语法坏/越界/多段 → `416` + `bytes */<size>`；
+  `HEAD` 只回头；新增 `accept-ranges`、`etag`（`"<size>-<mtimeMs>"`）、`last-modified`，`content-disposition` 改成
+  「ASCII 回落 + `filename*=UTF-8''`」（中文文件名在手机上不再是百分号乱码）。成功下载写审计日志
+  `download <path> <size> <ip> <device:ID|primary|cookie>`（不打印文件内容）。
+- **`GET /v1/files/list`（新）**：文件浏览数据源，`session=<id>` 或 `root=uploads`，`dir` 相对路径，只列一层，
+  返回 `{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；目录先 → `mtime` 降序 → 名字升序，
+  默认跳过点文件与 `.git`，`limit` 默认 200 / 上限 500，`..` 与绝对 `dir` 一律 400。
+- 新增 `test/files.mjs`（132 条断言，真临时目录 + 符号链接逃逸 + 坏样本自证），接入 `hub-gaps` 的 server lane 与 `--all`。
+- **安全边界（复核 P1）**：`session` 根只对**主令牌/设备令牌**开放（与 `/v1/admin` 同口径）：cookie（网页会话）带
+  `session=<id>` 一律 403 `session_files_require_token`，`PI_HUB_UPLOAD_DIR` 根仍对 cookie 可用（网页导出/分享不回归）；
+  另外无论哪种身份，命中 hub 自己的 `CONFIG_DIR`（主令牌 / 设备台账）或 `AGENT_DIR`（provider key）子树
+  （含符号链接指向）一律 403 `path_not_allowed`，`/v1/files/list` 同样拒绝并不列。会话 cwd 可以是 `$HOME`，
+  这条堵住「cwd 根 → 读出 `~/.config/pi-hub/token` 再调 `/v1/admin/*`」的绕过路径。denylist 源于 `src/config.mjs`
+  的 `CONFIG_DIR`/`AGENT_DIR`（`PI_HUB_AGENT_DIR`/`PI_CODING_AGENT_DIR`/`~/.pi/agent`），`denyRoots` 可注入便于测试隔离。
+- README 补 `/v1/files` 的两个根、Range/HEAD、`/v1/files/list` 形状与 `PI_HUB_ALLOW_SESSION_FILES`、审计日志口径，
+  安全边界段补「session 根需 token（cookie 不可用）+ CONFIG_DIR/AGENT_DIR 永不外泄」；测试里的假 HOME /
+  CONFIG_DIR / AGENT_DIR / 符号链接全在临时目录，不碰用户真实的 `~/.config` 与 `~/.pi`。
+
+**工作区汇总：手机抽屉能看见「服务端活跃但你还没打开过」的工作区（服务端侧）**
+- **`GET /v1/workspaces`（新）**：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd**
+  分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一条），空 cwd 的会话不入表；`sessions` 是会话文件数、
+  `live` 是 `registry` 里该 cwd 的活跃会话数（两者分开计数：刚建未落盘是 `sessions:0, live:1`），
+  `lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)，都不知道时间时为 `null`（客户端按 0 = 最近，不隐藏）。
+  排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序，请求之间不抖；`limit` 默认 500 / 上限 2000，`truncated` = 组数大于 `limit`。
+- **不新起全盘扫描**：复用 `sessions-index` 的全量扫描与 3 s 缓存（`listSessions({limit: 全量})`），live 一条 `registry.list()`；
+  鉴权走现有全局入口，不需要主令牌。新增 `src/workspaces.mjs`（纯函数 `normalizeWorkspacePath` / `aggregateWorkspaces`，
+  不做 realpath、不碰文件系统）+ `test/workspaces.mjs`（41 条断言，含坏样本：`/w/` 与 `/w` 同组、`../` 折叠、空 cwd 不入表、
+  `limit` 截断、live 合并、`limit` 夹 1..2000），接入 `hub-gaps` 的 server lane 与 `--all`。README API 表补一行。
+
+## v0.13.0 — 2026-12-07
+
+**更新内容看得见 / 手机能重启服务端 / 地址推荐说清「为什么连不上」（服务端侧）**
+- **更新完能看见改了什么**：`/v1/update` 新增 `server.currentNotes`（本版那一段）、`server.newer`（比本版新的段）、
+  `android.notes`（安卓 release body 解析）。真源是安装目录里的 `CHANGELOG.md`（`src/changelog.mjs` 解析，离线可用），
+  所以 CLI / 网页 / 手机显示的是同一条目。新增 `pi-hub changelog [--since <ver>] [--json]`；
+  `pi-hub status` 打「本版更新（vX）」+ 3 条，有新版时再打版本行与完整清单入口；网页更新横幅前 3 条 + 「展开改了什么」。
+- **手机上的服务端运维**：`GET /v1/admin/status`、`POST /v1/admin/restart`（202 + `restartId`，
+  reexec / systemd 两种实现，`PI_HUB_SYSTEMD_UNIT` 可覆盖 unit；**判定不再只看 env**：
+  `PI_HUB_NO_SYSTEMD=1` 强制 reexec，有 systemd env 时还要 `systemctl --user show` 确认 unit 的
+  `MainPID` 就是当前进程，否则回退 reexec —— 手工起的 hub 不会再跑去重启别人的 unit）、`POST /v1/admin/update`
+  （默认关闭：`PI_HUB_ALLOW_SELF_UPDATE=1` 才允许，日志 `CONFIG_DIR/update.log`，10 min 超时）、
+  `POST /v1/admin/settings`（`resumeAfterRestart`）。鉴权要主令牌或设备令牌（不接受网页 cookie），
+  重启/更新都要 `confirm` 字面量，同一时刻只允许一个（409 `busy`）；`/v1/health` 增 `startedAt` / `restartId`。
+- **重载后恢复中断的会话（保守）**：重启请求与 SIGTERM 会把 live 会话写进 `interrupted.json`；
+  默认**不**自动重建，只在客户端报「上次中断了 N 个会话」；开关打开也只 `registry.open()` 重建 idle 会话，
+  **绝不重发被中断的那一轮 prompt**（锁冲突/文件缺失/超过上限只记 skipped）。
+- **地址推荐能看见「为什么连不上」**：`/v1/reach` 增 `listen`（真实监听地址 + 是否只回环）与全量网卡候选；
+  只监听回环时局域网 / Tailscale 的每个网卡地址照样列出，带 `reason` / `requires` 与可复制的修复命令
+  （`pi-hub listen --host 0.0.0.0`、`tailscale serve --bg …`、`adb reverse …`），客户端才能一句话说清下一步。
+- 新增 `src/changelog.mjs`、`src/admin.mjs`、`test/changelog.mjs`、`test/admin.mjs`；README / FIRST-RUN 补
+  `PI_HUB_ALLOW_SELF_UPDATE`、`PI_HUB_SYSTEMD_UNIT`、`PI_HUB_RESUME_AFTER_RESTART` 与 resume 语义。
 
 ## v0.12.0 — 2026-12-07
 
