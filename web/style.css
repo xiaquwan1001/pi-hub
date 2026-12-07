@@ -1174,6 +1174,34 @@ select:focus {
   flex: none;
 }
 
+/* 会话列表分页：被截断时抽屉底部的「加载更早」 */
+.load-older {
+  display: block;
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.load-older:hover:not(:disabled) {
+  background: var(--bg-soft);
+  color: var(--fg);
+}
+
+.load-older:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.load-older[hidden] {
+  display: none;
+}
+
 .new-session-toggle {
   display: flex;
   align-items: center;

@@ -10,10 +10,14 @@ import {
   formatTokens,
   groupCollapsedText,
   guessHome,
+  hasOlderSessions,
   historyToItems,
+  lastSessionCursor,
   matchModelValue,
+  mergeSessionPages,
   menuPlacement,
   modelValueCandidates,
+  olderSessionsQuery,
   parseCollapsedGroups,
   pickSessionModel,
   sessionTitle,
@@ -65,6 +69,12 @@ const IMAGE_QUALITY = 0.82;
 const state = {
   csrf: null,
   sessions: [],
+  /** 服务端全量会话数（`/v1/sessions.total`）；`sessionTruncated` 见下。 */
+  sessionTotal: 0,
+  /** 已载入窗口之外还有会话 ⇒ 抽屉底部显示「加载更早」。 */
+  sessionTruncated: false,
+  /** 正在翻页（防连点）。 */
+  sessionsLoadingOlder: false,
   sessionId: null,
   session: null,
   items: [],
@@ -226,10 +236,33 @@ function groupSessions(sessions) {
     .sort((a, b) => Date.parse(b.rows[0].updatedAt) - Date.parse(a.rows[0].updatedAt));
 }
 
-async function loadSessions() {
-  const data = await api("/v1/sessions?limit=200");
-  state.sessions = data?.sessions ?? [];
-  renderDrawer();
+/**
+ * 会话列表分页（lane A/C）：首屏 `limit=200`，服务端回 `{sessions,total,truncated}`；
+ * `older=true` 用已载入最后一行的 `updatedAt` 当 `before` 游标，追加更早一页。
+ * 服务端 total 是全局数（不受 limit/before 影响），所以「还有更早」由 total 判定，
+ * 不用「返回条数 < limit」去猜（那会把最后一页误判成还有）。
+ */
+async function loadSessions({ older = false } = {}) {
+  if (older && state.sessionsLoadingOlder) return;
+  if (older) state.sessionsLoadingOlder = true;
+  try {
+    const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : "/v1/sessions?limit=200";
+    const data = await api(query);
+    const incoming = data?.sessions ?? [];
+    if (!older) {
+      state.sessions = incoming;
+    } else {
+      const before = state.sessions.length;
+      state.sessions = mergeSessionPages(state.sessions, incoming);
+      // 游标卡住（返回的行都已载入）时停掉翻页，避免连点打同一页
+      if (state.sessions.length === before) state.sessionTruncated = false;
+    }
+    state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
+    if (typeof data?.truncated === "boolean") state.sessionTruncated = data.truncated;
+    renderDrawer();
+  } finally {
+    if (older) state.sessionsLoadingOlder = false;
+  }
 }
 
 function renderDrawer() {
@@ -344,6 +377,17 @@ function renderDrawer() {
     const option = document.createElement("option");
     option.value = cwd;
     datalist.append(option);
+  }
+
+  // 列表被截断时的可见提示 + 「加载更早」入口（不依赖搜索结果，搜索时隐藏避免误导）
+  const older = $("btn-load-older");
+  if (older) {
+    const more = !needle && hasOlderSessions(state.sessionTotal, state.sessions.length);
+    older.hidden = !more;
+    older.disabled = state.sessionsLoadingOlder;
+    older.textContent = state.sessionsLoadingOlder
+      ? "加载中…"
+      : `加载更早（${state.sessions.length}/${state.sessionTotal}）`;
   }
 }
 
@@ -1900,6 +1944,8 @@ function wire() {
   // 跨断点拖窗：顶栏入口要不要让位给图标栏跟着宽度变
   window.addEventListener("resize", applyTopbarChrome);
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
+  // 会话列表「加载更早」：before=已载入最后一行 updatedAt
+  $("btn-load-older").addEventListener("click", () => loadSessions({ older: true }).catch((err) => toast(`加载失败：${err.message}`)));
   $("scrim").addEventListener("click", closeDrawer);
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
   document.addEventListener("keydown", (event) => {

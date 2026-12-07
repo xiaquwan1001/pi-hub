@@ -361,5 +361,25 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("scrollToBottom 同步 lastScrollTop", /state\.lastScrollTop = box\.scrollTop;/.test(app));
 }
 
+// ---------- 21) 会话列表分页（lane A/C：total/truncated + before 游标） ----------
+{
+  const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("function renderDrawer"));
+  check("抽屉底部有「加载更早」按钮", /id="btn-load-older"/.test(html) && /隐藏|hidden/.test(html));
+  check("按钮默认 hidden 且有样式", /class="load-older"/.test(html) && /\.load-older\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
+  check(
+    "app 从 model.js 引入分页纯函数",
+    /hasOlderSessions/.test(app) && /lastSessionCursor/.test(app) && /mergeSessionPages/.test(app) && /olderSessionsQuery/.test(app),
+  );
+  check("loadSessions 支持 older 参数并用 before 游标", /async function loadSessions\(\{ older = false \} = \{\}\)/.test(app) && loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions))"));
+  check("loadSessions 消费服务端 total/truncated", loadBody.includes("data?.total") && loadBody.includes("data?.truncated"));
+  check("更早页按 id 合并去重", loadBody.includes("mergeSessionPages(state.sessions, incoming)"));
+  check("抽屉渲染用 total 判断是否还有更早", /hasOlderSessions\(state\.sessionTotal, state\.sessions\.length\)/.test(app));
+  check(
+    "按钮点击走 loadSessions({ older: true })",
+    app.includes('$("btn-load-older").addEventListener') && app.includes("loadSessions({ older: true })"),
+  );
+  check("翻页有防连点状态", /sessionsLoadingOlder/.test(app));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

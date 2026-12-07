@@ -6,13 +6,17 @@ import {
   compareVersionText,
   displayPathLabel,
   firstRunGuide,
+  hasOlderSessions,
   formatDuration,
   formatTokens,
   groupCollapsedText,
   guessHome,
   historyToItems,
+  lastSessionCursor,
   matchModelValue,
   menuPlacement,
+  mergeSessionPages,
+  olderSessionsQuery,
   modelValueCandidates,
   parseCollapsedGroups,
   pickSessionModel,
@@ -270,6 +274,33 @@ const guideLoop = firstRunGuide({
 });
 check("只有回环时给 USB/Tailscale 两条具体路（不列连不上的地址）", guideLoop.lines[1].includes("adb reverse") && guideLoop.lines[1].includes("tailscale serve"));
 check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRunGuide({ firstRun: false, candidates: [] }).firstRun === false);
+
+// ---------- 会话列表分页（服务端 {sessions,total,truncated}） ----------
+{
+  const rows = [
+    { id: "b", updatedAt: "2026-12-07T10:00:00.000Z" },
+    { id: "a", updatedAt: "2026-12-07T09:00:00.000Z" },
+  ];
+  check("lastSessionCursor 取最后一行的 updatedAt", lastSessionCursor(rows) === "2026-12-07T09:00:00.000Z");
+  check("lastSessionCursor 空列表给 null", lastSessionCursor([]) === null && lastSessionCursor(null) === null);
+  check("lastSessionCursor 坏时间戳给 null", lastSessionCursor([{ id: "x", updatedAt: "nope" }]) === null);
+  check(
+    "olderSessionsQuery 带 before 且编码",
+    olderSessionsQuery("2026-12-07T09:00:00.000Z") === `/v1/sessions?limit=200&before=${encodeURIComponent("2026-12-07T09:00:00.000Z")}`,
+    olderSessionsQuery("2026-12-07T09:00:00.000Z"),
+  );
+  check("olderSessionsQuery 无游标 → 第一页", olderSessionsQuery(null) === "/v1/sessions?limit=200");
+  check("olderSessionsQuery 自定义 limit", olderSessionsQuery(null, 50) === "/v1/sessions?limit=50");
+
+  const merged = mergeSessionPages(rows, [{ id: "a", updatedAt: "2026-12-07T09:00:00.000Z" }, { id: "0", updatedAt: "2026-12-07T08:00:00.000Z" }]);
+  check("mergeSessionPages 去重且保留旧页顺序", merged.map((r) => r.id).join(",") === "b,a,0", merged.map((r) => r.id).join(","));
+  check("mergeSessionPages 容错非数组", mergeSessionPages(null, undefined).length === 0);
+  check("mergeSessionPages 丢掉没有 id 的行", mergeSessionPages([{ id: "x" }], [{ updatedAt: "t" }]).length === 1);
+
+  check("hasOlderSessions total>loaded 才为真", hasOlderSessions(1200, 200) === true);
+  check("hasOlderSessions 已载满为假", hasOlderSessions(200, 200) === false && hasOlderSessions(0, 0) === false);
+  check("hasOlderSessions 坏 total 为假", hasOlderSessions(null, 5) === false && hasOlderSessions("x", 5) === false);
+}
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
 process.exit(failures ? 1 : 0);

@@ -135,6 +135,8 @@
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
            顶栏 ＋ 与每个仓库分组右侧的 ＋ 都会展开它并预填 cwd。 -->
       <div class="drawer-foot">
+        <!-- 列表被截断时的入口：服务端 total > 已载入条数才显示（见 app.js loadSessions） -->
+        <button id="btn-load-older" class="load-older" type="button" hidden>加载更早</button>
         <!-- 展开/收起线索（R8-F2）：▸ 收起 ↔ ▾ 展开，两态由 aria-expanded 驱动（CSS 只认这一个开关） -->
         <button id="btn-new-session-toggle" class="new-session-toggle" type="button" aria-expanded="false" aria-controls="new-session">
           <span class="caret" aria-hidden="true"></span><span>新建会话</span>

@@ -328,6 +328,43 @@ export function groupCollapsedText(count) {
 }
 
 /**
+ * 会话列表分页（服务端契约 `{sessions,total,truncated}`，见 README `/v1/sessions`）。
+ * 这里只放纯逻辑，`app.js` 负责请求与渲染：
+ *   - 游标取「已载入列表最后一行」的 `updatedAt`（服务端语义：严格小于）；
+ *   - 合并按 id 去重，保留先到的行（同 id 不重复渲染）；
+ *   - `hasOlderSessions` 用 total 判断是否还有更早的（不靠返回值长度猜）。
+ */
+export function lastSessionCursor(sessions) {
+  const last = Array.isArray(sessions) && sessions.length ? sessions[sessions.length - 1] : null;
+  if (!last?.updatedAt) return null;
+  return Number.isFinite(Date.parse(last.updatedAt)) ? last.updatedAt : null;
+}
+
+/** 「加载更早」的请求路径；没有游标时退化为第一页。 */
+export function olderSessionsQuery(before, limit = 200) {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 200;
+  if (!before) return `/v1/sessions?limit=${cap}`;
+  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}`;
+}
+
+/** 分页合并：按 id 去重，先到的行保留（旧页在前，新页追加）。 */
+export function mergeSessionPages(existing, incoming) {
+  const seen = new Set();
+  const out = [];
+  for (const row of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!row || !row.id || seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
+/** 是否还有更早的会话没载入（total 来自服务端全量计数）。 */
+export function hasOlderSessions(total, loaded) {
+  return Number.isFinite(Number(total)) && Number(total) > (Number(loaded) || 0);
+}
+
+/**
  * 会话用的模型：优先 `/state` 的会话快照，其次历史里最后一条带 model 的 assistant 消息。
  * `starting` 的新会话 live 快照常常还没有 model（F4 用户截图），没有它就只能停在占位；
  * 都拿不到返回 null —— 调用方据此显示「默认」而不是空占位。
