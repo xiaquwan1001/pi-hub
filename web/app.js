@@ -66,6 +66,13 @@ const COMMAND_TTL_MS = 5 * 60 * 1000;
 const IMAGE_MAX_EDGE = 1568;
 const IMAGE_QUALITY = 0.82;
 
+// 跨端统一值（单一真源 .pi/plans/cross-platform/INTERACTION-SPEC.md X2/X3；与安卓同值）：
+//   SSE 心跳判死 75s、探活 15s、断线续租 30s、流式增量渲染节流 80ms。
+const FRAME_SILENCE_MS = 75_000;
+const FRAME_CHECK_MS = 15_000;
+const LEASE_INTERVAL_MS = 30_000;
+const DELTA_FLUSH_MS = 80;
+
 const state = {
   csrf: null,
   sessions: [],
@@ -101,6 +108,13 @@ const state = {
   lastSeq: 0,
   awaitLive: true,
   reconnectTimer: null,
+  /** 最近一帧（含 heartbeat/注释以外的 data 帧）到达时间：心跳判死用。 */
+  lastFrameAt: 0,
+  /** 心跳探活定时器（每 FRAME_CHECK_MS 检查一次）。 */
+  frameWatchdog: null,
+  /** 断线期间的 /lease 续租定时器与目标会话。 */
+  leaseTimer: null,
+  leaseSessionId: null,
   commands: null,
   slash: { open: false, items: [], active: 0, from: -1, to: -1 },
 };
@@ -543,6 +557,28 @@ function appendItemEl(item) {
   if (state.pinned) scrollToBottom();
 }
 
+/**
+ * 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：text_delta/thinking_delta 可能每帧都到，
+ * 80ms 内只重渲一次；text_end/assistant_message 等终止事件必须 flushPatch 立即落屏。
+ */
+function schedulePatch(item) {
+  if (!item || item.flushTimer) return;
+  item.flushTimer = setTimeout(() => {
+    item.flushTimer = null;
+    patchItem(item);
+    if (state.pinned) scrollToBottom();
+  }, DELTA_FLUSH_MS);
+}
+
+function flushPatch(item) {
+  if (!item) return;
+  if (item.flushTimer) {
+    clearTimeout(item.flushTimer);
+    item.flushTimer = null;
+  }
+  patchItem(item);
+}
+
 function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
@@ -908,11 +944,51 @@ function setConn(cls, title) {
   dot.title = title;
 }
 
+function stopFrameWatchdog() {
+  clearInterval(state.frameWatchdog);
+  state.frameWatchdog = null;
+}
+
+function stopLease() {
+  clearInterval(state.leaseTimer);
+  state.leaseTimer = null;
+  state.leaseSessionId = null;
+}
+
+/** 断线期间每 30s 打一次 /lease；回 live:false 说明服务端已回收，停止打点。 */
+function startLease(id) {
+  if (state.leaseTimer && state.leaseSessionId === id) return;
+  stopLease();
+  state.leaseSessionId = id;
+  state.leaseTimer = setInterval(() => {
+    // 已重连或已切会话就不再续租
+    if (state.sessionId !== id || state.stream) return;
+    api(`/v1/sessions/${id}/lease`, { method: "POST", body: {} })
+      .then((res) => {
+        if (res && res.live === false) stopLease();
+      })
+      .catch(() => {});
+  }, LEASE_INTERVAL_MS);
+}
+
+/** SSE 断开后的统一收尾：关探活、起续租、按 2s 退避重连（同会话才重连）。 */
+function onStreamDown(id) {
+  stopFrameWatchdog();
+  startLease(id);
+  if (state.sessionId !== id || state.stream) return;
+  setConn("off", "连接断开，正在重连…");
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = setTimeout(() => {
+    if (state.sessionId === id && !state.stream) connectStream();
+  }, 2000);
+}
+
 function connectStream() {
   if (state.stream) {
     state.stream.close();
     state.stream = null;
   }
+  stopFrameWatchdog();
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = null;
   if (!state.sessionId) return;
@@ -924,18 +1000,30 @@ function connectStream() {
   const id = state.sessionId;
   const es = new EventSource(`/v1/sessions/${id}/events?since=${state.lastSeq}`);
   state.stream = es;
-  es.onopen = () => setConn("", "已连接");
+  state.lastFrameAt = Date.now();
+  es.onopen = () => {
+    state.lastFrameAt = Date.now();
+    stopLease();
+    setConn("", "已连接");
+  };
+  // 心跳判死（X2）：服务端每 15s 发 `heartbeat` data 帧；75s 没有任何帧 = 链路半开
+  // （Wi-Fi 掉/运营商 NAT 超时），主动关掉走 onStreamDown，而不是等 EventSource 自己发现。
+  state.frameWatchdog = setInterval(() => {
+    if (state.stream !== es) return;
+    if (Date.now() - state.lastFrameAt > FRAME_SILENCE_MS) {
+      try { es.close(); } catch { /* ignore */ }
+      if (state.stream === es) state.stream = null;
+      onStreamDown(id);
+    }
+  }, FRAME_CHECK_MS);
   es.onerror = () => {
     // 内置重连会重复回放，这里一律关掉自己重开（同会话才重连）。
-    es.close();
+    try { es.close(); } catch { /* ignore */ }
     if (state.stream === es) state.stream = null;
-    setConn("off", "连接断开，正在重连…");
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = setTimeout(() => {
-      if (state.sessionId === id && !state.stream) connectStream();
-    }, 2000);
+    onStreamDown(id);
   };
   es.onmessage = (event) => {
+    state.lastFrameAt = Date.now();
     let payload = null;
     try {
       payload = JSON.parse(event.data);
@@ -980,26 +1068,25 @@ function handleEvent(ev) {
     case "text_delta": {
       const item = ensureAssistant();
       item.text += ev.delta ?? "";
-      patchItem(item);
-      if (state.pinned) scrollToBottom();
+      schedulePatch(item);
       break;
     }
     case "text_end": {
       const item = ensureAssistant();
       item.text = ev.text ?? item.text;
-      patchItem(item);
+      flushPatch(item);
       break;
     }
     case "thinking_delta": {
       const item = ensureAssistant();
       item.thinking += ev.delta ?? "";
-      patchItem(item);
+      schedulePatch(item);
       break;
     }
     case "thinking_end": {
       const item = ensureAssistant();
       item.thinking = ev.text ?? item.thinking;
-      patchItem(item);
+      flushPatch(item);
       break;
     }
     case "tool_call":
@@ -1039,7 +1126,7 @@ function handleEvent(ev) {
       item.text = ev.text ?? item.text;
       if (ev.thinking !== undefined) item.thinking = ev.thinking;
       item.streaming = false;
-      patchItem(item);
+      flushPatch(item);
       if (state.pinned) scrollToBottom();
       break;
     }
@@ -1391,6 +1478,8 @@ async function openSession(id) {
   state.sessionId = id;
   // 草稿换成这条会话的副本（F7）：先把上一个键的输入落盘，再载入这里（新建的会话是空草稿）
   switchDraft(draftKeyOf(id, null));
+  // 切换会话前清掉旧消息上的增量节流定时器（否则会把已经丢弃的 item 再 patch 一次）
+  for (const it of state.items) if (it.flushTimer) clearTimeout(it.flushTimer);
   state.items = [];
   state.streaming = false;
   state.stats = null;

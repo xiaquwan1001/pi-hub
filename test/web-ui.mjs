@@ -283,7 +283,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   const eventScrolls = eventBody.match(/^\s*.*scrollToBottom\(\)[^\n]*$/gm) ?? [];
   check(
     "流式/工具/定稿事件全部只在贴底时滚（无一无条件跟随）",
-    eventScrolls.length >= 3 && eventScrolls.every((line) => line.includes("if (state.pinned)")),
+    eventScrolls.length >= 2 && eventScrolls.every((line) => line.includes("if (state.pinned)")),
     eventScrolls.map((l) => l.trim()).join(" | "),
   );
   check("新消息追加只在贴底时跟随", /if \(state\.pinned\) scrollToBottom\(\);/.test(appendBody));
@@ -379,6 +379,23 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     app.includes('$("btn-load-older").addEventListener') && app.includes("loadSessions({ older: true })"),
   );
   check("翻页有防连点状态", /sessionsLoadingOlder/.test(app));
+}
+
+// ---------- 22) 跨端硬条款 X2（心跳判死/lease）与 X3（80ms 渲染节流） ----------
+{
+  const streamBody = app.slice(app.indexOf("function connectStream"), app.indexOf("function handleEvent"));
+  // X2：75s 无帧判死 / 15s 探活 / 断线 30s 续租，与安卓同值
+  check("X2 心跳判死 75s / 探活 15s / 续租 30s 常量", /const FRAME_SILENCE_MS = 75_000;/.test(app) && /const FRAME_CHECK_MS = 15_000;/.test(app) && /const LEASE_INTERVAL_MS = 30_000;/.test(app));
+  check("X2 每帧刷新 lastFrameAt（含 heartbeat data 帧）", /state\.lastFrameAt = Date\.now\(\);/.test(streamBody));
+  check("X2 静默超时主动关流并走统一重连", /Date\.now\(\) - state\.lastFrameAt > FRAME_SILENCE_MS/.test(streamBody) && /onStreamDown\(id\)/.test(streamBody));
+  check("X2 断线期间 /lease 续租、live:false 停打", app.includes("startLease(id)") && app.includes("/v1/sessions/${id}/lease") && app.includes("res.live === false"));
+  check("X2 重连成功停续租", /stopLease\(\);/.test(streamBody));
+  // X3：80ms 节流 + 终止事件立即 flush（与安卓 deltaFlushMs=80 同值）
+  check("X3 增量节流常量 80ms", /const DELTA_FLUSH_MS = 80;/.test(app));
+  check("X3 text_delta/thinking_delta 走节流", /case "text_delta":[\s\S]{0,120}schedulePatch\(item\)/.test(app) && /case "thinking_delta":[\s\S]{0,120}schedulePatch\(item\)/.test(app));
+  check("X3 终止事件立即 flush（text_end/assistant_message）", /case "text_end":[\s\S]{0,120}flushPatch\(item\)/.test(app) && /case "assistant_message":[\s\S]{0,200}flushPatch\(item\)/.test(app));
+  check("X3 schedulePatch 同 item 80ms 内只排一次", /if \(!item \|\| item\.flushTimer\) return;/.test(app) && /\}, DELTA_FLUSH_MS\);/.test(app));
+  check("X3 切会话清掉旧节流定时器", /for \(const it of state\.items\) if \(it\.flushTimer\) clearTimeout/.test(app));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
