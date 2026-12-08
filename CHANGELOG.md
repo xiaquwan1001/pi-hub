@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.7 — 2026-12-08
+
+**上游慢时不再把「还在等模型」判成本轮结束（attach 收口看尾部语义，不看静默时长）**
+
+- 收口判据从「会话文件静默 1.2 s 就算结束」改成「文件尾部最后一条 message 的语义」（新导出 `turnPending`）：
+  `user` / `toolResult` / `assistant(stopReason=toolUse 或含 toolCall)` ⇒ 这一轮还在跑（`status: thinking|running`），
+  **绝不**早发 `settled`；只有终态 `assistant`（无 toolCall、stopReason 正常）才 `settled`，且立即收口、不再等静默窗口。
+- 修的是用户报的「模型网关上游答复慢时手机端不显示正在思考、会话被判成停止」：旧实现 1.2 s 静默就 emit `settled`，
+  安卓按契约清掉 `streaming/statusText`，顶栏「思考中…」消失、会话行变「完成」，看起来像 AI 工作中断。
+- `isStreaming` / `get_state` 同义改为「这一轮还没收口」：打开会话时按同一语义定初值（半路进入就显示 thinking/running）；
+  只有 owner 活着但 30 min 没有任何收口记录（进程卡死）才兜底收口，正常收口不经过它。
+- `test/owner-attach.mjs` 增 5 条回归（慢上游不 settled / toolResult 尾巴 / 终态立即 settled / 半路进会话 / 纯函数矩阵；
+  42 passed）；负样本（把 `turnPending` 桩成恒 false）实测 7 FAIL，证明断言不是恒绿；README attach 边界段同步改写。
+
 ## v0.17.6 — 2026-12-08
 
 **attach 模式收手机图片/文件：只传地址，不传二进制**
