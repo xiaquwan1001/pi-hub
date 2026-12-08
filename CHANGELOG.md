@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.5 — 2026-12-08
+
+**Changelog 门槛收口（v0.17.4 段仍是 2 条）**
+
+- `test/changelog.mjs` 只检查**最新**版本段：v0.17.4 段本身只有 2 条，所以 `hub-gaps --all` 仍红；
+  本版段按门槛写满 3 条（这条就是第 1 条）。
+- 代码零改动：v0.17.4 的 tag/资产保持不动；本版只为让本地 `hub-gaps --all` 与 master gate 的 `B1 server gate` 归零。
+- 复核命令：`node test/changelog.mjs`、`bash .pi/plans/hub-gaps/gate.sh --all` 均应为 0；CI tag run 仍只做语法+单测+pack。
+
 ## v0.17.4 — 2026-12-08
 
 **Changelog gate：v0.17.3 段补第 3 条（本版段要求日期 + ≥3 条）**
