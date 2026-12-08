@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.1 — 2026-12-08
+
+**CI 装上两个协议真源依赖（v0.17.0 的 tag run 未出产物）**
+
+- v0.17.0 起 hub 有两个运行时依赖（`pi-session-integrity/core` + `pi-mailbox/contract`），但仓库以前零依赖、
+  CI 测试 job 没有 `npm install`，tag run 在 `node test/lock-fallback.mjs` 处 `ERR_MODULE_NOT_FOUND: pi-mailbox`。
+- `.github/workflows/ci.yml` 在 syntax/tests 前加 `npm install --no-audit --no-fund`（ubuntu + windows 同一 bash 口径）；
+  依赖版本仍由 `package.json` 声明。`v0.17.0` tag 不重打，本版为可安装产物。
+
 ## v0.17.0 — 2026-12-08
 
 **投递走 mailbox 契约（不再自抄一份）：`~` 展开与 `expiresAt`（审计 2026-12-08 §3.2 P1-6）**
