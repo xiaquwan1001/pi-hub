@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.15.0 — 2026-12-08
+
+**原生命令可用 / 会话锁内置化 / 网页与手机对齐**
+
+- **原生斜杠命令**：`GET /v1/commands` 改为合并表——pi builtin（`source:"builtin"`，含 `usage`/`supported`/`hint`）+ 既有扩展命令 / 模板 / skill；
+  新增 `POST /v1/sessions/:id/command {text}` 执行 `/model`、`/thinking`、`/name`、`/compact`、`/fork`、`/clone`、`/export`、`/copy`、
+  `/session`、`/clear`、`/abort`、`/help`（表在 `src/native-commands.mjs`）。只能在本机终端跑的（`/settings`、`/login`、`/quit`、`/tree`…）
+  返回 **400 `unsupported_native_command` + 中文 hint**，不再被当普通消息静默发给模型；`POST /prompt` 语义不变。
+- **`/compact` 前置条件失败改 409**：pi 回 `Nothing to compact` 时 `/compact` 与 `/command` 两条路径都返回
+  **409 `compact_unavailable`**（原来 500），附 hint 说明先有内容再压缩。
+- **会话锁内置化（去插件）**：删除 `pi-session-lock` 插件发现/加载/版本校验与 `PI_HUB_SESSION_LOCK_CORE` 逃生阀、
+  `src/session-lock-fallback.mjs`（实现并入 `src/session-lock.mjs`）、`docs/PLUGIN-DEPS.md`、5 个插件互通测试与 CI 步骤；
+  `/v1/health` 的 `sessionLock` 固定 `"builtin"`，`sessionLockInfo` 保留键形状（插件字段 `null`）。锁协议常量与
+  主人指针判活行为不变。
+- **网页对齐安卓**：抽屉按工作区分档截断（≤3 全显，3–7 档，当前工作区 +1）+「显示全部 N 个会话」；工作区组按会话总数降序
+  （tie：live → 最近使用 → 路径）；会话行 `⋮` 菜单支持**非当前会话**的分享 / 删除 / 压缩；删除常驻用量条，改为每轮 assistant 末尾
+  一条用量行，顶栏 `⋯` 增加「用量统计」弹层；侧栏收起/展开入口统一到顶部 rail。
+- **运维**：`PI_HUB_ACCESS_LOG=1` 打开逐请求访问日志（一行一请求 + 状态码 + 耗时），用于量化首屏请求瀑布。
+- 门禁：`hub-gaps/gate.sh` 删掉 `plugindeps` lane 与 optionalDependencies 死断言，selftest 靶子改为锁来源 / dependencies；
+  新增 `A5 锁来源固定 builtin`。`test/lock-fallback.mjs` 补身份复用断言，`test/smoke.mjs` 补 2 条 health 断言。
+
 ## v0.14.0 — 2026-12-07
 
 **attach 模式：桌面在写时，手机只读跟随（一个写者）**
@@ -15,6 +36,7 @@
   运维回退开关 `PI_HUB_ATTACH=off`。
 - **attach 读**：`get_state`/`get_messages`/`get_session_stats`/`get_entries`/`get_available_thinking_levels` 从会话 `.jsonl` 投影
   （`get_entries` 诚实返回空集）；SSE 每 500 ms 增量 tail（按 `(ino,size)`、只吃完整行），落盘的 assistant 消息发
+  `assistant_start`+`assistant_message`+`turn_end`、工具调用发 `tool_start`/`tool_end`，文件增长发 `status running`、静默 1.2 s 发
   `settled`。**没有 token 流、不发 `user_message`**（避免和客户端乐观气泡重复/双气泡）。
 - **attach 写**：`prompt`/`steer`/`follow-up` 投进主人信箱（`inbox/<ownerPid>/*.json`，原子 tmp+rename、0600，
   `deliverAs` = `steer`/`followUp`），`POST /prompt` 回 **`202 {mode:"attached",owner,forwarded:true,disposition:"attached"}`**，
