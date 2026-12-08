@@ -50,7 +50,7 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
   --host/--port > PI_HUB_HOST/PI_HUB_PORT > ~/.config/pi-hub/listen.json > 默认 127.0.0.1:6768
 
 隐藏命令（仍可用，只是不占帮助版面；pi-hub --help <command> 看单条说明）
-  serve（前台起，systemd 单元用它）·token·doctor·sessions·listen·tutorial
+  serve（前台起，systemd 单元用它）·token·doctor·sessions·boot·listen·tutorial
   pair·pair-code·devices·web-sessions·totp·changelog（这一版改了什么）
 
 更多：pi-hub --help <command>；整页场景矩阵见 pi-hub tutorial`;
@@ -178,6 +178,25 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
 用法: pi-hub sessions [--limit N]
 
   --limit N   最多列多少条（默认 20）`,
+  "boot": `pi-hub boot — 开机按白名单拉起会话（systemd user unit pi-hub-boot.service 调它）
+
+用法: pi-hub boot [--config <path>] [--dry-run] [--json] [--wait-ready 60s] [--port N]
+
+  --config <path>    配置文件（默认 $PI_HUB_CONFIG_DIR/boot-sessions.json）
+  --dry-run          只打判定，不开会话、不发消息
+  --json             机器可读 {file,missing,dryRun,liveCount,opened,skipped}
+  --wait-ready 60s   先轮询 /v1/health 到就绪（After= 只保证顺序，不保证已经能应答）
+
+配置（version 1）
+  {"version":1,"sessions":[{"cwd":"/abs","name":"...","model":"...","prompt":"...","enabled":true,"maxAgeHours":24}]}
+  prompt 缺省 = 只开 idle 会话，不发送任何消息；maxAgeHours 默认 24（该 cwd 最近一次会话
+  活动超过它就跳过 reason=expired，断电一天后再开机不该照样烧额度）。
+
+幂等：按 realpath(cwd) 对 live 集合匹配，已有活会话的目录跳 reason=live。
+日志一行一条（unit 直落 journal）：
+  BOOT ok id=<id> cwd=<real> prompt=sent|none
+  BOOT skip cwd=<real> reason=<disabled|missing_dir|live|expired|too_many_live|lock_conflict|session_locked|prompt_rejected|file_missing|permission_denied|open_failed|hub_unreachable|hub_too_old>
+退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（包括全部 SKIP）= 0。`,
   "doctor": `pi-hub doctor — 自检：pi 二进制 / 会话目录 / token / 会话锁来源 / 可见会话数
 
 用法: pi-hub doctor

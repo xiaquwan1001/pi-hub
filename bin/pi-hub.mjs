@@ -16,7 +16,7 @@ const PUBLIC_COMMANDS = ["status", "start", "restart", "stop", "web", "auth"];
  * 隐藏命令：功能保留（systemd ExecStart 用 serve、测试/脚本用 doctor/token/…），
  * 但**不进 -h**。老用户按 `pi-hub --help <command>` 仍查得到单条说明。
  */
-const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp", "changelog"];
+const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "boot", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp", "changelog"];
 const COMMANDS = [...PUBLIC_COMMANDS, ...HIDDEN_COMMANDS];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
@@ -661,6 +661,119 @@ if (command === "devices") {
   for (const d of devices) {
     console.log(
       `${d.revoked ? "REVOKED" : "active "}  ${d.id}  ${String(d.name).slice(0, 20).padEnd(20)} ${String(d.platform).slice(0, 16).padEnd(16)} fp=${d.fingerprintShort}  created=${d.createdAt}  lastSeen=${d.lastSeenAt ?? "never"}`,
+    );
+  }
+  process.exit(0);
+}
+
+if (command === "boot") {
+  /**
+   * 开机按白名单拉起会话（systemd user unit `pi-hub-boot.service` 调它）。
+   * 判定逻辑全在 src/boot.mjs；这里只做三件事：读配置、问 hub「现在有哪些 live」、按判定发 HTTP。
+   * 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
+   */
+  const boot = await import("../src/boot.mjs");
+  const { MAX_LIVE } = await import("../src/config.mjs");
+  const jsonOut = has("--json");
+  const dryRun = has("--dry-run");
+  const cfgFlag = flag("--config", null);
+  const waitRaw = flag("--wait-ready", null);
+  const port = Number(flag("--port", PORT));
+  const emit = (line) => {
+    if (!jsonOut) console.log(line);
+  };
+
+  let config;
+  try {
+    config = boot.readBootFile(cfgFlag ? path.resolve(cfgFlag) : boot.bootConfigPath(CONFIG_DIR));
+  } catch (err) {
+    if (err instanceof boot.BootConfigError) {
+      console.error(`pi-hub boot: ${err.message}`);
+      process.exit(boot.BOOT_EXIT_CONFIG);
+    }
+    throw err;
+  }
+
+  // `After=` 只保证启动顺序，不保证 hub 已经能应答：自己轮询 /v1/health 到超时。
+  if (waitRaw !== null) {
+    const waitMs = parseDurationMs(waitRaw);
+    if (waitMs === null) {
+      console.error("--wait-ready 格式：60s / 2m");
+      process.exit(1);
+    }
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const health = await probeHealth({ port, token: readToken() });
+      if (health.ok) break;
+      if (Date.now() >= deadline) {
+        console.error(`pi-hub boot: hub 在 ${describeDuration(waitMs)} 内没有就绪（端口 ${port}）`);
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  /** 把 HTTP 失败翻成带 `code` 的 Error：executeBoot 用 code 定 skip reason。 */
+  const apiError = (data, status) => {
+    const err = new Error(data?.error?.message ?? `HTTP ${status}`);
+    err.code = data?.error?.code ?? null;
+    return err;
+  };
+
+  // live 集合必须来自 `?live=1`（registry 快照）。老 hub 不认这个参数时返回的是合并列表，
+  // 里面混着磁盘行——拿它判「已有活会话」会把所有目录误判成 live，所以宁可诚实跳过。
+  let live = [];
+  let skipAllReason = null;
+  try {
+    const res = await hubApi("GET", "/v1/sessions?live=1");
+    if (!res.ok) skipAllReason = "hub_unreachable";
+    else if (res.data?.live !== true) skipAllReason = "hub_too_old";
+    else if (Array.isArray(res.data?.sessions)) live = res.data.sessions;
+  } catch {
+    skipAllReason = "hub_unreachable";
+  }
+
+  const latestActivity = boot.latestActivityByCwd(listSessions({ limit: Number.MAX_SAFE_INTEGER }));
+  const plan = boot.planBootSessions({ sessions: config.sessions, live, maxLive: MAX_LIVE, latestActivity });
+
+  let opened = [];
+  let skipped = [];
+  if (skipAllReason) {
+    for (const decision of plan.decisions) {
+      const entry = { ...decision, action: "skip", reason: skipAllReason };
+      skipped.push(entry);
+      emit(`BOOT skip cwd=${entry.realCwd} reason=${skipAllReason}`);
+    }
+  } else {
+    const result = await boot.executeBoot({
+      decisions: plan.decisions,
+      dryRun,
+      log: emit,
+      openSession: async ({ cwd, name, model }) => {
+        const res = await hubApi("POST", "/v1/sessions", {
+          cwd,
+          ...(name ? { name } : {}),
+          ...(model ? { model } : {}),
+        });
+        if (!res.ok) throw apiError(res.data, res.status);
+        return res.data?.session ?? null;
+      },
+      promptSession: async (id, text) => {
+        const res = await hubApi("POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text });
+        if (!res.ok) throw apiError(res.data, res.status);
+      },
+    });
+    opened = result.opened;
+    skipped = result.skipped;
+  }
+
+  if (jsonOut) {
+    console.log(
+      JSON.stringify(
+        { file: config.file, missing: Boolean(config.missing), dryRun, liveCount: plan.liveCount, opened, skipped },
+        null,
+        2,
+      ),
     );
   }
   process.exit(0);

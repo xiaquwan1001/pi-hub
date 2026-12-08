@@ -1517,6 +1517,14 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         return json(res, 200, describePlugins());
       }
 
+      // GET /v1/sessions?live=1  只回 registry 快照（≤ MAX_LIVE 行，含 cwd/status）
+      // 为什么单开一支：合并列表按 updatedAt 降序且只给 200 行窗口，live 但 idle 久的会话
+      // 会被挤出窗口，`pi-hub boot` 靠它判「这个 cwd 已经有活会话」就不可靠。
+      if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
+        const live = registry.list();
+        return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
+      }
+
       // GET /v1/sessions?limit=&before=
       if (method === "GET" && url.pathname === "/v1/sessions") {
         const limitParam = url.searchParams.get("limit");

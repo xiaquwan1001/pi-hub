@@ -34,7 +34,7 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs src/session-lock.mjs src/lock-protocol.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/native-commands.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/lock-protocol.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/lock-protocol.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
@@ -118,7 +118,7 @@ run_node_test() {
 # A4 帮助口径：-h 覆盖全部**对外**命令 + 三个场景 + 地址/端口优先级，
 # 且隐藏命令不再占命令区（用户 2026-12-06 收敛命令面到 6 条）。
 PUBLIC_CMDS="status start restart stop web auth"
-HIDDEN_CMDS="serve tutorial token sessions doctor pair pair-code devices listen web-login web-sessions totp changelog"
+HIDDEN_CMDS="serve tutorial token sessions boot doctor pair pair-code devices listen web-login web-sessions totp changelog"
 check_help_text() {
   local out bad="" c f impl flags
   out=$(PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs -h 2>&1)
@@ -170,6 +170,7 @@ check_lane_selftest() {
               run_node_test server   test/update-check.mjs
               run_node_test server   test/changelog.mjs
               run_node_test server   test/admin.mjs
+              run_node_test server   test/boot.mjs
               check_help_text ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
@@ -198,6 +199,7 @@ check_lane_selftest() {
       run_node_test server   test/cli-serve.mjs
       run_node_test server   test/changelog.mjs
       run_node_test server   test/admin.mjs
+      run_node_test server   test/boot.mjs
       check_help_text
       run_node_test ui       test/ui-bridge.mjs
       run_node_test net      test/net-allow.mjs
