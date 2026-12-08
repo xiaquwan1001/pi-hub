@@ -105,6 +105,15 @@ const check = (name, ok, detail = "") => {
 try {
   const health = await api("GET", "/v1/health");
   check("health", health.ok === true, `live=${health.liveSessions}`);
+  check("health.sessionLock 恒为 builtin（内置锁是唯一实现）", health.sessionLock === "builtin", String(health.sessionLock));
+  check(
+    "health.sessionLockInfo 键形状保留（插件字段为 null）",
+    health.sessionLockInfo?.source === "builtin" &&
+      ["corePath", "pluginVersion", "coreApiVersion", "supportedCoreApi", "reason", "hint", "explicitPointerError"].every(
+        (k) => health.sessionLockInfo[k] === null,
+      ),
+    JSON.stringify(health.sessionLockInfo),
+  );
 
   const unauth = await fetch(base + "/v1/sessions");
   check("auth rejects missing token", unauth.status === 401, `status=${unauth.status}`);
@@ -534,7 +543,7 @@ try {
   // ---- B1-4：DELETE ?delete=1 必须先 peek() 会话锁（被其它活进程持有 → 409 且不删文件） ----
   // 造一个「活 peer」：owner.json 用本进程 pid（确实活着）+ 真实 startTicks/bootId，但 instanceId 不同 →
   // core.classify 判 live（不是 self）。不去碰任何真实已有锁，也不删任何真实会话。
-  if (process.env.PI_HUB_NO_SESSION_LOCK === "1" || (process.env.PI_SESSION_LOCK ?? "").toLowerCase() === "off") {
+  if (process.env.PI_HUB_NO_SESSION_LOCK === "1") {
     log("SKIP delete lock test (session lock disabled by env)");
   } else {
     const victims = listSessions({ limit: 200, force: true }).filter((s) => !hub.registry.get(s.id) && fs.existsSync(s.file));

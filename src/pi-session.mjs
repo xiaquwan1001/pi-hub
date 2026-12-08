@@ -161,11 +161,9 @@ export class LiveSession {
     this.child = spawn(spec.file, spec.args, {
       ...spec.options,
       cwd: this.cwd,
-      // hub 自己就是进程外的锁管理者（#claimLock）：子进程若也加载 host 的 session-lock 扩展，
-      // 它会在 session_start 先认领会话锁，hub 再认领就得到 conflict（默认加载全部扩展后实测）。
-      // `PI_SESSION_LOCK=off` 是**社区插件自己的开关**（`pi-session-lock` 扩展读它），不是 hub 对它的依赖：
-      // 没装插件时这个变量没人看，hub 的 claim/peek 照走内置实现，行为不变。
-      env: { ...process.env, PI_HUB: "1", PI_SESSION_LOCK: "off" },
+      // hub 自己就是进程外的锁管理者（#claimLock）：pi 1.8 没有原生会话锁，子进程不会自己认领，
+      // hub 的 claim/peek 走内置实现（`session-lock.mjs`）。`PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」。
+      env: { ...process.env, PI_HUB: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -586,7 +584,8 @@ export function normalizeEvent(ev, ctx = {}) {
         },
       };
     case "turn_end":
-      return { emit: { type: "turn_end", usage: ev.message?.usage ?? null } };
+      // durationMs 只增字段（WEB-AUDIT P0-1）：网页「本轮速率」需要它，老客户端忽略即可
+      return { emit: { type: "turn_end", usage: ev.message?.usage ?? null, durationMs: ev.message?.durationMs ?? null } };
     case "agent_end":
       return { emit: { type: "agent_end", willRetry: Boolean(ev.willRetry) } };
     case "agent_settled":

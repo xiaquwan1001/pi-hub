@@ -105,27 +105,17 @@ pi-hub doctor
 pi-hub serve
 ```
 
-### 前置：`pi` 必须在 PATH，锁插件是可选安装
+### 前置：`pi` 必须在 PATH；会话锁是 hub 内置的
 
 - **`pi` 必须在 PATH 里**（`command -v pi` 有输出，或已 `npm i -g @earendil-works/pi-coding-agent`）。
   hub 只是 pi 的代理：`pi-hub doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
   取不到版本就直接**非 0 退出**（会话目录缺失、没 token 只算 WARN）。
   想用别的二进制：`PI_HUB_PI_BIN=/path/to/pi`。
-- **`pi-session-lock` 是可选安装，缺了照常用内置锁**（`package.json` 里不再声明这个依赖）：
-
-  ```bash
-  npm i -g pi-session-lock       # 可选：装上才与桌面 pi 共用同一份锁（否则只有 hub 自己那套互斥）
-  ```
-
-  装了就用插件——`pi-hub doctor` 与 `serve` banner 会打 `session lock: plugin (<core.mjs 路径>)`
-  以及 `plugin=<版本> coreApi=<CORE_API_VERSION>`，`/v1/health` 里是 `sessionLock: "plugin"` +
-  `sessionLockInfo:{pluginVersion,coreApiVersion,...}`。hub 只消费插件冻结的 `CORE_API_VERSION=1`：
-  没装时 `/v1/health` 是 `sessionLock: "fallback"` + 一行中性原因 + 一行「要不要装」的提示；
-  装了但不匹配/缺函数则回到内置锁并打一行原因（`doctor` 的 `version:` 行 `plugin=null coreApi=null`）。
-  **互斥口径两种模式相同**：mkdir 原子抢锁 + `owner.json` 判死。
-  `doctor` 永远标注实际来源与版本，所以「没装插件会不会坏」「装了插件到底有没有生效」
-  「插件重构后 hub 还能不能跑」都是一眼可见的。依赖/参与面全表见
-  [`docs/PLUGIN-DEPS.md`](docs/PLUGIN-DEPS.md)。
+- **会话锁是 hub 内置实现的（唯一实现）**：pi 1.8 没有原生会话锁，hub 按一份落盘协议
+  （`<agentDir>/session-locks/<sha256(realpath)>.lock/owner.json`）自己抢锁，
+  **多端/多会话互斥照常**（mkdir 原子抢锁 + `owner.json` 判死），`409 session_locked` 照常。
+  不需要装任何插件：`pi-hub doctor` 与 `serve` banner 打 `session lock: builtin`，
+  `/v1/health` 里是 `sessionLock: "builtin"`（`sessionLockInfo.source` 同值，其余插件字段恒 `null`）。
 
 > 为什么不是 `pi-hub`：unscoped 的 `pi-hub` 首发被 npm 相似度策略 403 拒绝（"name too similar"），
 > 因此 `pi-hub-server` 才是 npm 上的正式名字；早先的 scoped 包 `@xuqianhui/pi-hub@0.3.1` 已弃用。
@@ -154,15 +144,13 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 - `test/smoke.mjs`、`test/ui-bridge.mjs` 会 **spawn 真 `pi`**。它们现在通过 `test/_isolate.mjs`
   把 config / uploads / session 目录指到一次性临时根（退出即删，`PI_HUB_TEST_KEEP=1` 留现场），
   **不碰**你真实的 `~/.pi/agent/sessions` 与 `~/.config/pi-hub`。
-- `test/lock-and-resume.mjs`、`test/interop-desktop-lock.mjs` **按设计**要用真实会话库/桌面安装
-  （后者还会往真实会话发一条 prompt），所以默认 **SKIP**；确认可接受时显式 opt-in：
+- `test/lock-and-resume.mjs` **按设计**要用真实会话库，所以默认 **SKIP**；确认可接受时显式 opt-in：
 
   ```bash
   PI_HUB_REUSE_REAL=1 node test/lock-and-resume.mjs
-  PI_HUB_INTEROP_REAL=1 node test/interop-desktop-lock.mjs
   ```
 
-  在干净机器上跑它们会污染真实会话库——这正是过去客户端「一堆测试目录、项目不出现」的成因。
+  在干净机器上跑它会污染真实会话库——这正是过去客户端「一堆测试目录、项目不出现」的成因。
 
 ## systemd 用户服务
 
@@ -203,7 +191,7 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
   命令行里 `%VAR%` 形式的片段仍会被 cmd 展开 —— 会话名/路径里别用 `%…%`。
 - **没有 systemd**：Windows 上要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd serve`，
   「起始于」填工作目录），或用 `pm2 start pi-hub -- serve`。`systemd/pi-hub.service` 只对 Linux 有意义。
-- **会话锁的平台口子**：`pi-session-lock` 插件与 hub 的内置锁都靠 `/proc` 拿 boot_id 与进程 starttime。
+- **会话锁的平台口子**：hub 内置锁靠 `/proc` 拿 boot_id 与进程 starttime。
   Windows/macOS 上没有 `/proc`，这两条判定跳过，只剩「pid 还活着吗」——仍能证明持锁进程已死，
   但 pid 复用检测不可用（方向永远是 fail-open，互斥口径不变）。`pi-hub doctor` 会打印一行
   `WARN 会话锁能力受限：…`，不是故障。
@@ -259,7 +247,16 @@ node bin/pi-hub.mjs serve
   页面带 `manifest.webmanifest`（`name`/`short_name` `pi hub`、`start_url` `/`、`display` `standalone`、深色 `theme_color`）、
   `/icons/icon.svg` 与 service worker（`/sw.js`，只缓存静态壳，API/SSE 永远走网络）；装完是独立窗口、无地址栏。
 - **界面**：会话抽屉（搜索 / 按时间分组 / 新建会话 + 工作区 cwd 选择）、聊天页（历史回放、SSE 流式、自研 markdown 轻渲染含代码块转义、
-  思考折叠、工具卡片合并、发送/停止、模型与推理强度选择、图片与文档上传）、用量/上下文显示；布局用 `100dvh` + `env(safe-area-inset-*)`，暗色为主。
+  思考折叠、工具卡片合并、发送/停止、模型与推理强度选择、图片与文档上传）；布局用 `100dvh` + `env(safe-area-inset-*)`，暗色为主。
+- **抽屉的工作区**（对齐安卓）：分组键是**归一化 cwd**（与 `/v1/workspaces` 同一套 POSIX 折叠），组头数字用服务端
+  `/v1/workspaces.sessions`（磁盘行数口径，**不与 `live` 相加**：同一个在跑的会话两边各算一次）；组序 = `sessions` 降序 →
+  `live` 降序 → `lastUsedAt` 降序 → `path` 升序，未分类固定最后；每组默认只显示前几行（≤3 全显，之后 3/4/5/6/7 分档，
+  当前会话所在组 +1，同安卓 `workspacePreviewLimit`），尾部「显示全部 N 个会话」就地展开（内存态，刷新回到截断）；搜索态不截断。
+- **每轮用量**：每条 assistant 的 meta 末尾一行 `缓存命中 X% · 本轮上下文 Nk / M% · 速率 X tok/s · $X.XXX`
+  （取本轮 `turn_end.usage` = `input/output/cacheRead/cacheWrite/cost.total` 与 `durationMs`）；会话累计用量（上下文%/tokens/窗口/
+  速率/缓存命中/成本）在顶栏 `⋯ → 用量统计` 弹层里，页面没有常驻用量条。
+- **会话行 `⋮`**：重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文，都作用于**该行**会话（非当前会话也能操作）；
+  注意 `name/export/fork/compact` 在服务端走 `requireLive()`，对非 live 会话会拉起一个 pi 子进程（秒级），删除不 spawn。
 - **新建会话入口**：顶栏右侧 `＋`（用当前会话的 cwd 预填）、会话抽屉里每个工作区分组右侧的 `＋`（用该分组 cwd 预填）；
   抽屉底部「新建会话」表单**默认收起**，把高度全留给历史列表，点一下才展开。
 - **消息折叠块**：思考块与工具卡都是 `<details>`，头部带 `▸`/`▾` 指示器（无默认三角），右侧显示状态 ——
@@ -278,8 +275,10 @@ node bin/pi-hub.mjs serve
   定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`，被分叉的原文回填输入框方便改完重问。
 - **更多菜单**：「复制为新分支」（`fork {clone:true}`）、「导出会话（HTML）」（`POST /export` → `GET /v1/files`
   下载到本地），以及重命名 / 压缩 / 检查更新 / 退出登录。
-- **`/` 命令补全**：输入框打 `/` 弹候选（`GET /v1/commands`，≤ 8 条，`skill`/`prompt`/`extension` 角标），
-  `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。
+- **`/` 命令补全与内置命令**：输入框打 `/` 弹候选（`GET /v1/commands`，≤ 8 条，`内置`/`skill`/`prompt`/`extension` 角标），
+  `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。候选只列
+  `supported !== false` 的命令；选中后回车走 `POST /v1/sessions/:id/command` 执行 pi 内置命令（不产生用户气泡），
+  只能在终端用的命令（`/tree`、`/login`…）会直接 toast 服务端给的中文 `hint`。
 - **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读（`/tutorial.html` 是 `pi-hub tutorial` 的网页版，零脚本、免鉴权、不含令牌），
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
@@ -518,6 +517,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | POST | `/v1/sessions/:id/thinking` | `{level}` |
 | POST | `/v1/sessions/:id/name` | `{name}` |
 | POST | `/v1/sessions/:id/compact` | 触发压缩 |
+| POST | `/v1/sessions/:id/command` | `{text}` 执行 pi 内置斜杠命令（`/model`、`/thinking`、`/name`、`/compact`、`/fork <entryId>`、`/clone`、`/export`、`/copy`、`/session`、`/clear`、`/abort`、`/help`）→ `{ok:true,command,message?,text?,stats?,session?,path?,size?,removed?,list?}`；错误：不以 `/` 开头 `400 invalid_command_text`、不在 builtin 表 `400 unknown_native_command`、只能在 pi 终端用 `400 unsupported_native_command`（带 `hint`）、参数不对 `400 invalid_command_args`。`/help` 不需要 live 会话，其余复用 `requireLive`。**`POST /prompt` 语义不变**（不拦 slash，路由由客户端负责） |
 | POST | `/v1/sessions/:id/lease` | 只续活动时间（重置空闲回收），**绝不 spawn**；回 `{ok,live,status}` |
 | POST | `/v1/sessions/:id/auto-compaction` | `{enabled:boolean}` 开关自动压缩 |
 | POST | `/v1/sessions/:id/auto-retry` | `{enabled:boolean}` 开关自动重试 |
@@ -529,7 +529,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions/:id/state` | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
 | GET | `/v1/sessions/:id/stats` | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage,tokensPerSecond,cacheHitRate}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）**。`tokensPerSecond` = `tokens.output / 生成耗时秒`（无 assistant `durationMs` → `null`；live 的耗时同样取自会话文件里 assistant 的 `durationMs`），`cacheHitRate` = `cacheRead/(input+cacheRead)` 的 0..1 数字（分母 0 → `null`），两个字段只增不改 |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
-| GET | `/v1/commands` | `{commands:[{name,description,source,sourceInfo}]}`：扩展命令 / prompt 模板 / skill（缓存 5 min） |
+| GET | `/v1/commands` | `{commands:[{name,aliases,usage,description,source:"builtin",supported,hint}] + 扩展项}]`：**pi 内置斜杠命令在前**（`source:"builtin"`，`supported:false` 时带中文 `hint`；见 `src/native-commands.mjs` 的 `BUILTIN_COMMANDS`），后面跟原来 `get_commands` 的扩展命令 / prompt 模板 / skill（字段不变；缓存 5 min） |
 | GET | `/v1/extensions` | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`） |
 | GET | `/v1/plugins` | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
 | POST | `/v1/sessions/:id/queue/clear` | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
@@ -644,7 +644,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `tool_call` | `id, name, args` | 模型发起工具调用 |
 | `tool_start` / `tool_end` | `id, name, args/isError, durationMs, preview` | 工具执行生命周期 |
 | `assistant_message` | `text, thinking, ts, stopReason` | 一条助手消息的权威全文（覆盖增量） |
-| `turn_end` | `usage` | 一个 assistant turn 结束 |
+| `turn_end` | `usage, durationMs` | 一个 assistant turn 结束（`usage` 真实字段 `input/output/cacheRead/cacheWrite/totalTokens/cost.total`；`durationMs` 是本轮耗时，网页据此算 tok/s） |
 | `agent_end` | `willRetry` | 一次底层 run 结束（可能还有重试/压缩） |
 | `settled` | `aborted, status` | **本轮真的结束了**（客户端以此解除"生成中"） |
 | `status` | `status: running\|thinking\|idle\|compacting` | 状态机 |
@@ -826,17 +826,15 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
 - **重启是人工步骤**：改完这些行为不自动重启 hub（`systemctl --user restart pi-hub` 或 `pi-hub restart` 由你自己决定时机）。
 
 > 版本提醒：主人指针由 `pi-session-integrity` 写。**没装它就没有指针**，hub 一律 spawn（attach 不会触发）——
-> 这与「锁插件是可选安装」同一个思路：hub 不预设邻居装了哪个插件。
+> hub 不预设邻居装了什么。
 
-## 单写者语义（内置锁；装插件则与桌面扩展共用同一份）
+## 单写者语义（内置锁，唯一实现）
 
 pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
 
 1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
-2. **跨进程**：hub 自带一份最小实现（`src/session-lock-fallback.mjs`）并**总是**用它作为默认；
-   装了 `pi-session-lock` 插件时改成 import 插件 `core.mjs`（与桌面扩展 `~/.pi/agent/extensions/session-lock.ts` 同一个 core），
-   于是能与桌面 pi / 其它装了插件的进程**互相看见同一把锁**。两种模式落盘命名空间完全相同：
-   `<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
+2. **跨进程**：hub 自带一份内置锁（`src/session-lock.mjs`，**唯一实现**）并在每次写会话时使用它，
+   落盘命名空间：`<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
    - **第一真源是主人指针**（`session-integrity/owners/*.owner.json`，桌面 pi 与 hub 的子 pi 都写它）：
    写入口先问指针，有活主人 ⇒ `409 session_locked`（`source:"integrity"`）。旧的 `session-locks/` 只剩兼容读；
    - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
@@ -858,30 +856,15 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
 - 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
 
-### 依赖：**没有**必需插件；会话锁插件是可选互通增强
+### 依赖：**零第三方依赖**；会话锁是内置实现
 
-`src/session-lock.mjs` 是转发层，两种模式都是正常状态：
+`package.json` 没有 `dependencies` / `optionalDependencies`（CI 的 `A2` 与 `npm i -g pi-hub-server` 都靠这条）。
+会话锁不需要装任何东西：`src/session-lock.mjs` 是**唯一实现**，落盘协议在 `src/lock-protocol.mjs`。
 
-| 模式 | 什么时候 | 意思 |
-|---|---|---|
-| `fallback`（默认） | 没装 `pi-session-lock` | 用 hub 自带的内置锁：**hub 内多端/多会话互斥照常**，`409 session_locked` 照常；只是不与桌面 pi 共用同一份锁 |
-| `plugin` | 装了插件（或用 `PI_HUB_SESSION_LOCK_CORE` 显式指） | 与桌面 pi / 其它装了插件的进程共用同一份锁，双向判活 |
-
-想互通就自己装（hub 不会顺手拉它：`package.json` 里没有这个依赖）：
-
-```bash
-npm i -g pi-session-lock                                        # 自动发现（本包 node_modules / 全局并列 / pi 的包目录）
-PI_HUB_SESSION_LOCK_CORE=/abs/path/core.mjs pi-hub serve        # 源码仓装法：显式指到 core.mjs
-```
-
-口径都在明面上：`pi-hub doctor` 与 `serve` banner 会打实际来源（`session lock: plugin|fallback`）；
-`/v1/health` 里是 `sessionLock` + `sessionLockInfo:{source,corePath,pluginVersion,coreApiVersion,reason,hint,explicitPointerError}`。
-`fallback` 会附一行中性原因 + 一行「要不要装」的提示，**不是失败/降级异常**。
-装坏了（`CORE_API_VERSION` 不匹配、缺函数、import 抛错）也只会回到内置锁并打一行原因。
-
-唯一会报错的是**显式配置错误**：`PI_HUB_SESSION_LOCK_CORE` 指到不存在的文件/目录时，`serve`/`doctor`
-打一行明确错误并以非 0 退出、锁操作直接失败（**绝不静默换成内置锁** —— 那会让你以为在共享锁，其实没有）。
-依赖/参与面全表见 [`docs/PLUGIN-DEPS.md`](docs/PLUGIN-DEPS.md)，无插件矩阵见 `test/no-plugin.mjs`。
+口径都在明面上：`pi-hub doctor` 与 `serve` banner 打 `session lock: builtin`；
+`/v1/health` 里是 `sessionLock: "builtin"` +
+`sessionLockInfo:{source,corePath,pluginVersion,coreApiVersion,supportedCoreApi,reason,hint,explicitPointerError}`
+（`source` 恒 `"builtin"`，其余键保留形状、值恒 `null` —— 老客户端读它们不会崩）。
 
 ## 限制
 

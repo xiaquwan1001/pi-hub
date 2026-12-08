@@ -1,21 +1,22 @@
 #!/usr/bin/env node
-// 内置 fallback 锁的跨进程互斥（gate S7 直接跑本文件）：
-//   1) 命名空间与插件一致：<agentDir>/session-locks/<sha256(realpath)>.lock/owner.json
-//   2) 两个进程抢同一个 session 文件：一个 owned、一个 conflict（降级不许放宽互斥）
+// hub 内置会话锁（唯一实现）的跨进程互斥（gate S7 直接跑本文件）：
+//   1) 锁目录命名空间：<agentDir>/session-locks/<sha256(realpath)>.lock/owner.json
+//   2) 两个进程抢同一个 session 文件：一个 owned、一个 conflict（互斥不放宽）
 //   3) 持有者被 SIGKILL（= hub 被 kill -9 的最坏情况）后，锁能判死并被回收
+//   4) 同进程身份复用：多次取 identity 是同一份，classify 判 self（扩展 reload 不会变默认 instanceId）
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { claim, lockDirFor, peek, readOwner, release } from "../src/session-lock-fallback.mjs";
+import { claim, classify, identity, lockDirFor, peek, readOwner, release } from "../src/session-lock.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FALLBACK = path.join(HERE, "..", "src", "session-lock-fallback.mjs");
+const LOCK_MODULE = path.join(HERE, "..", "src", "session-lock.mjs");
 // ESM import 只认 URL：Windows 的 `D:\a\...` 会被当成 scheme（ERR_UNSUPPORTED_ESM_URL_SCHEME），
 // 所以写进子脚本的一律是 file:// URL，不是裸路径。
-const FALLBACK_URL = pathToFileURL(FALLBACK).href;
+const LOCK_MODULE_URL = pathToFileURL(LOCK_MODULE).href;
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -24,11 +25,9 @@ const check = (name, ok, detail = "") => {
   return ok;
 };
 
-// 逃生阀（PI_SESSION_LOCK=off / PI_HUB_NO_SESSION_LOCK=1）在本机环境里若被设上，测的就不是锁了。
+// 逃生阀（PI_HUB_NO_SESSION_LOCK=1）在本机环境里若被设上，测的就不是锁了。
 const env = { ...process.env };
-delete env.PI_SESSION_LOCK;
 delete env.PI_HUB_NO_SESSION_LOCK;
-delete process.env.PI_SESSION_LOCK;
 delete process.env.PI_HUB_NO_SESSION_LOCK;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-lock-fallback-"));
@@ -41,7 +40,7 @@ fs.writeFileSync(sessionFile, "");
 const holderScript = path.join(tmp, "holder.mjs");
 fs.writeFileSync(
   holderScript,
-  `import { claim, release } from ${JSON.stringify(FALLBACK_URL)};
+  `import { claim, release } from ${JSON.stringify(LOCK_MODULE_URL)};
 const [sessionFile, agentDir, holdMs] = process.argv.slice(2);
 const res = claim(sessionFile, { agentDir, source: "holder" });
 console.log(JSON.stringify({ ok: res.ok, state: res.state, reason: res.reason }));
@@ -79,10 +78,14 @@ const startHolder = (holdMs) =>
 try {
   const lockDir = lockDirFor(sessionFile, { agentDir });
   check(
-    "锁目录沿用插件命名空间",
+    "锁目录命名空间",
     /session-locks[/\\][0-9a-f]{64}\.lock$/.test(lockDir),
     lockDir,
   );
+
+  // ---- 0) 同进程身份复用（扩展 reload / 模块重复加载不改 instanceId）
+  check("identity() 多次调用是同一份", identity() === identity());
+  check("classify(自己的身份) 判 self", classify(identity()).kind === "self");
 
   // ---- 1) 第一个进程持锁
   const holder = startHolder(60000);

@@ -18,7 +18,6 @@ import path from "node:path";
 
 const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-lock-per-turn-"));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
-delete process.env.PI_SESSION_LOCK;
 delete process.env.PI_HUB_NO_SESSION_LOCK;
 
 const { LiveSession } = await import("../src/pi-session.mjs");
@@ -127,7 +126,7 @@ test("让锁之后的下一条写命令重新认领；期间被别的活进程�
       bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
       startTicks: fs.readFileSync("/proc/1/stat", "utf8").split(") ")[1].split(" ")[19],
       sessionFile,
-      source: "pi-session-lock",
+      source: "desktop",
       instanceId: "desktop-test",
     }),
   );

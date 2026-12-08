@@ -4,8 +4,8 @@
 # 这里留一份可以直接手动跑的版本（不需要 gate、不需要 git）。
 #
 # 覆盖两种安装：
-#   1. 默认安装（npm 会装 optionalDependencies，可能带 pi-session-lock → session lock: plugin）
-#   2. `--omit=optional`（真的没有插件 → 必须 session lock: fallback，且仍然可用）
+#   1. 默认安装（npm 装出来的包直接可用）⇒ doctor 报 `session lock: builtin`
+#   2. 非全局（`--omit=optional`）安装 ⇒ 同一个内置锁，`session lock: builtin`，仍然可用
 # 退出码：0=全过 1=有失败 77=本机缺 npm/pi，诚实跳过。
 set -uo pipefail
 
@@ -39,8 +39,8 @@ if install_prefix "$d1"; then
   out=$(doctor_out "$d1"); rc=$?
   if [ $rc -ne 0 ]; then
     fail "默认安装 doctor 退出码 $rc: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
-  elif ! printf '%s' "$out" | grep -Eq 'session lock: (fallback|plugin)'; then
-    fail "doctor 没标注 session lock 来源: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
+  elif ! printf '%s' "$out" | grep -q 'session lock: builtin'; then
+    fail "doctor 没标注 session lock: builtin: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
   elif ! printf '%s' "$out" | grep -Eq 'pi version: *[0-9]+\.[0-9]+\.[0-9]+'; then
     fail "doctor 没打印 pi version: x.y.z"
   else
@@ -50,25 +50,20 @@ else
   fail "默认安装失败（npm pack / npm i -g）"
 fi
 
-# ---- 2. 没有插件时（必须 fallback）
-# 坑：npm 11 的 `npm i -g --omit=optional` **仍然**装 optionalDependencies（实测 added 2 packages），
-# 只有非全局安装才真的 omit 得掉。所以这里用 --prefix 装目录 + 直接 node 跑包里的 bin。
+# ---- 2. 非全局安装（`--omit=optional`）：同一个内置锁，doctor 仍报 builtin 且退出码 0
+# 坑：npm 11 的 `npm i -g --omit=optional` 仍是全局装，只有非全局安装才真的 omit 得掉
+# （本仓零依赖，omit 与否不影响锁，但保持这条路径被跑一次）。
 d2="$TMP/noopt"; mkdir -p "$d2"
 if ( cd "$HUB" && npm pack --pack-destination "$d2" >/dev/null 2>&1 ) &&
    npm install --prefix "$d2/prefix" --omit=optional "$d2"/*.tgz >/dev/null 2>&1; then
-  plugin_hit=$(find "$d2/prefix" -name pi-session-lock -print -quit 2>/dev/null)
-  if [ -n "$plugin_hit" ]; then
-    echo "[fresh] SKIP --omit=optional 仍装上了 pi-session-lock（npm 行为变化）：$plugin_hit"
+  mkdir -p "$d2/home"
+  out=$( cd "$TMP" && HOME="$d2/home" timeout -k 5 120 node "$d2/prefix/node_modules/pi-hub-server/bin/pi-hub.mjs" doctor 2>&1 ); rc=$?
+  if [ $rc -ne 0 ]; then
+    fail "非全局安装 doctor 退出码 $rc: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
+  elif ! printf '%s' "$out" | grep -q 'session lock: builtin'; then
+    fail "非全局安装没标注 session lock: builtin: $(printf '%s' "$out" | grep -i 'session lock' | head -2 | tr '\n' ' ')"
   else
-    mkdir -p "$d2/home"
-    out=$( cd "$TMP" && HOME="$d2/home" timeout -k 5 120 node "$d2/prefix/node_modules/pi-hub-server/bin/pi-hub.mjs" doctor 2>&1 ); rc=$?
-    if [ $rc -ne 0 ]; then
-      fail "无插件时 doctor 退出码 $rc: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
-    elif ! printf '%s' "$out" | grep -q 'session lock: fallback'; then
-      fail "无插件时没标注 session lock: fallback: $(printf '%s' "$out" | grep -i 'session lock' | head -2 | tr '\n' ' ')"
-    else
-      pass "无插件（--omit=optional，非全局安装）自动降级且可用"
-    fi
+    pass "非全局安装（--omit=optional）内置锁且可用"
   fi
 else
   fail "--omit=optional 安装失败"

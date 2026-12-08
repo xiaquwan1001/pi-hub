@@ -236,7 +236,7 @@ export function resumeSkipReason(err) {
 
 /**
  * 落地恢复计划：**只 `registry.open()`（重建 idle 会话），绝不发 prompt、不产生任何消息**。
- * 走的就是交互式打开会话那条路径，所以 `sessionLock=plugin` 与内置 fallback 锁行为一致
+ * 走的就是交互式打开会话那条路径，所以与会话锁（`sessionLock="builtin"`，唯一实现）行为一致
  * （同一份 registry.open、同一份锁协议）。失败只记 `skipped + reason`，不影响启动。
  */
 export async function applyResume({ candidates = [], registry, log = () => {} }) {

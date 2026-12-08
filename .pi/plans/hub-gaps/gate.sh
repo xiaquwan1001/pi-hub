@@ -32,16 +32,15 @@ done
 # ---------- 边界表（越界即 FAIL） ----------
 allow_for() {
   case "$1" in
-    session)  echo "src/pi-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs README.md" ;;
+    session)  echo "src/pi-session.mjs src/session-lock.mjs src/lock-protocol.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/lock-protocol.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    server)   echo "src/server.mjs src/native-commands.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/lock-protocol.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
-    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md" ;;
+    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
-    plugindeps) echo "src/session-lock.mjs src/session-lock-fallback.mjs src/lock-protocol.mjs docs/PLUGIN-DEPS.md test/session-lock-compat.mjs test/lock-plugins.mjs test/lock-conformance.mjs test/no-plugin.mjs test/interop-desktop-lock.mjs test/lock-and-resume.mjs" ;;
     *) echo "" ;;
   esac
 }
@@ -61,11 +60,16 @@ check_no_deps() {
   if ! node -e 'const p=require("./package.json");const d=p.dependencies||{};process.exit(Object.keys(d).length?1:0)' 2>/dev/null; then
     fail "A2 package.json 出现 dependencies"; return
   fi
-  # 会话锁插件必须由用户显式安装：出现在 optionalDependencies 就等于「预设它存在」。
-  if ! node -e 'const p=require("./package.json");const o=p.optionalDependencies||{};process.exit("pi-session-lock" in o?1:0)' 2>/dev/null; then
-    fail "A2 package.json 又把它声明成依赖：optionalDependencies.pi-session-lock（插件是可选增强，不是依赖）"; return
+  pass "A2 零第三方依赖"
+}
+
+# 会话锁是 hub 内置的唯一实现：source 只能是 "builtin"（改回 plugin/fallback = 旧插件路径复活）。
+check_lock_source() {
+  if node -e 'const fs=require("fs");const s=fs.readFileSync("src/session-lock.mjs","utf8");process.exit(/export const lockSource = "builtin"/.test(s)?0:1)' 2>/dev/null; then
+    pass "A5 锁来源固定 builtin（唯一实现）"
+  else
+    fail "A5 src/session-lock.mjs 的 lockSource 不是 \"builtin\"（插件路径又回来了？）"
   fi
-  pass "A2 零第三方依赖（且不预设会话锁插件）"
 }
 
 check_boundary() {
@@ -73,7 +77,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web webui researcher plugindeps; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui researcher; do allow_for "$l"; done)
   local changed out="" owner list=""
   changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
   local f a ok
@@ -82,7 +86,7 @@ check_boundary() {
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web webui researcher plugindeps; do
+    for l in session registry server ui net pubproxy web webui researcher; do
       for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -154,6 +158,7 @@ check_lane_selftest() {
               run_node_test session  test/lock-per-turn.mjs ;;
     registry) run_node_test registry test/registry-evict.mjs ;;
     server)   run_node_test server   test/smoke.mjs
+              run_node_test server   test/native-slash.mjs
               run_node_test server   test/files.mjs
               run_node_test server   test/workspaces.mjs
               run_node_test server   test/project-session-dir.mjs
@@ -175,17 +180,15 @@ check_lane_selftest() {
               run_node_test webui    test/web-ui.mjs
               run_node_test webui    test/history-tools.mjs
               run_node_test webui    test/history-pages.mjs
-              run_node_test webui    test/workspace-list.mjs ;;
+              run_node_test webui    test/workspace-list.mjs
+              run_node_test webui    test/web-slash.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
-    plugindeps) run_node_test plugindeps test/session-lock-compat.mjs
-                run_node_test plugindeps test/no-plugin.mjs
-                run_node_test plugindeps test/lock-conformance.mjs
-                run_node_test plugindeps test/lock-plugins.mjs ;;
     all)
       run_node_test session  test/events-passthrough.mjs
       run_node_test session  test/lock-per-turn.mjs
       run_node_test registry test/registry-evict.mjs
       run_node_test server   test/smoke.mjs
+      run_node_test server   test/native-slash.mjs
       run_node_test server   test/files.mjs
       run_node_test server   test/workspaces.mjs
       run_node_test server   test/project-session-dir.mjs
@@ -206,10 +209,7 @@ check_lane_selftest() {
       run_node_test webui    test/history-tools.mjs
       run_node_test webui    test/history-pages.mjs
       run_node_test webui    test/workspace-list.mjs
-      run_node_test plugindeps test/session-lock-compat.mjs
-      run_node_test plugindeps test/no-plugin.mjs
-      run_node_test plugindeps test/lock-conformance.mjs
-      run_node_test plugindeps test/lock-plugins.mjs
+      run_node_test webui    test/web-slash.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac
@@ -238,17 +238,17 @@ selftest() {
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane registry >/dev/null 2>&1; rc=$?
   [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 缺自测必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 缺自测仍绿"; bad=1; }
 
-  # 4) 兼容闸门失效（版本校验改成恒假）→ plugindeps 必红（证明新断言不是恒绿）
+  # 4) 锁来源被改回 "plugin"（旧插件路径复活）→ A5 必红
   ( cd "$tmp" && git checkout -q -- . \
-      && sed -i -e 's/if (typeof api !== "number")/if (false)/' -e 's/if (api !== SUPPORTED_CORE_API)/if (false)/' src/session-lock.mjs )
-  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane plugindeps >/dev/null 2>&1; rc=$?
-  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 版本闸门失效必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 版本闸门失效仍绿"; bad=1; }
+      && sed -i 's/export const lockSource = "builtin"/export const lockSource = "plugin"/' src/session-lock.mjs )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane session >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 锁来源非 builtin 必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 锁来源非 builtin 仍绿"; bad=1; }
 
-  # 5) 把会话锁插件重新声明成可选依赖 → A2 必红（证明「不预设插件存在」不是恒真）
+  # 5) package.json 出现 dependencies → A2 必红（证明「零依赖」不是恒真）
   ( cd "$tmp" && git checkout -q -- . \
-      && node -e 'const fs=require("fs");const p=require("./package.json");p.optionalDependencies={"pi-session-lock":"^0.7.1"};fs.writeFileSync("package.json",JSON.stringify(p,null,2))' )
-  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane plugindeps >/dev/null 2>&1; rc=$?
-  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 插件重新变成依赖必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 插件重新变成依赖仍绿"; bad=1; }
+      && node -e 'const fs=require("fs");const p=require("./package.json");p.dependencies={leftpad:"1.0.0"};fs.writeFileSync("package.json",JSON.stringify(p,null,2))' )
+  GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane session >/dev/null 2>&1; rc=$?
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 出现 dependencies 必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 出现 dependencies 仍绿"; bad=1; }
 
   [ $bad -eq 0 ] && { echo "[gate] SELFTEST: OK"; return 0; }
   echo "[gate] SELFTEST: FAIL"; return 1
@@ -261,6 +261,7 @@ if [ "$MODE" = selftest ]; then selftest; exit $?; fi
 echo "[gate] root=$ROOT lane=$LANE $(date -Is)"
 check_syntax
 check_no_deps
+check_lock_source
 [ "$LANE" = all ] || check_boundary "$LANE"
 check_lane_selftest "$LANE"
 

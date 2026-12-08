@@ -131,7 +131,13 @@ test("tool_execution_end → tool_end（预览截断 2000）", () => {
 
 test("turn_end → turn_end", () => {
   const out = normalizeEvent({ type: "turn_end", message: { usage: { totalTokens: 9 } } });
-  assert.deepEqual(out.emit, { type: "turn_end", usage: { totalTokens: 9 } });
+  assert.deepEqual(out.emit, { type: "turn_end", usage: { totalTokens: 9 }, durationMs: null });
+});
+
+test("turn_end 透传本轮 durationMs（网页「本轮速率」需要）", () => {
+  const out = normalizeEvent({ type: "turn_end", message: { usage: { totalTokens: 9 }, durationMs: 2600 } });
+  assert.equal(out.emit.durationMs, 2600);
+  assert.deepEqual(out.emit.usage, { totalTokens: 9 });
 });
 
 test("agent_end → agent_end", () => {

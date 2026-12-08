@@ -11,14 +11,7 @@ import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import {
   peek as peekSessionLock,
-  corePath as sessionLockCorePath,
-  coreApiVersion as sessionLockCoreApiVersion,
   lockSource as sessionLockSource,
-  lockReason as sessionLockReason,
-  lockHint as sessionLockHint,
-  explicitPointerError as sessionLockExplicitPointerError,
-  pluginVersion as sessionLockPluginVersion,
-  supportedCoreApi as sessionLockSupportedCoreApi,
 } from "./session-lock.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
@@ -34,6 +27,7 @@ import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
+import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -312,19 +306,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /**
  * `/v1/health.sessionLockInfo` 与 createHubServer().sessionLock 的同一份口径。
  *
- * `source:"fallback"` 是**默认状态**（内置锁），不是故障：`hint` 给出「要不要装插件」的那一行，
- * `explicitPointerError` 只在用户把 `PI_HUB_SESSION_LOCK_CORE` 指坏时非 null（那时 serve 不会起来）。
+ * 内置锁是**唯一实现**：`source:"builtin"` 不是故障；曾经表示「用了哪份外部实现」的字段
+ * （路径/版本/原因/提示）保留键名、值固定 `null`，老客户端读 `sessionLockInfo.*` 不会崩。
  */
 function sessionLockInfo() {
   return {
     source: sessionLockSource,
-    corePath: sessionLockCorePath,
-    pluginVersion: sessionLockPluginVersion,
-    coreApiVersion: sessionLockCoreApiVersion,
-    supportedCoreApi: sessionLockSupportedCoreApi,
-    reason: sessionLockReason,
-    hint: sessionLockHint,
-    explicitPointerError: sessionLockExplicitPointerError,
+    corePath: null,
+    pluginVersion: null,
+    coreApiVersion: null,
+    supportedCoreApi: null,
+    reason: null,
+    hint: null,
+    explicitPointerError: null,
   };
 }
 
@@ -879,6 +873,103 @@ async function requireLive(registry, sessionId) {
   return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file });
 }
 
+/**
+ * live 会话的统计聚合（`GET /v1/sessions/:id/stats` 与 `/session` 命令共用一份口径）。
+ * 速率字段：tokens 直接用 pi 的聚合，生成耗时长从会话文件里的 assistant `durationMs` 求和
+ * （pi 的 SessionStats 不带耗时）。文件读不到就只靠 tokens 算缓存命中率，tok/s 诚实地 null。
+ */
+async function liveSessionStats(live) {
+  const data = await live.command("get_session_stats");
+  const file = live.sessionFile;
+  const rates = sessionRates(file ? readHistory(file) : [], data?.tokens ?? null);
+  return {
+    userMessages: data?.userMessages ?? 0,
+    assistantMessages: data?.assistantMessages ?? 0,
+    toolCalls: data?.toolCalls ?? 0,
+    toolResults: data?.toolResults ?? 0,
+    totalMessages: data?.totalMessages ?? 0,
+    tokens: data?.tokens ?? null,
+    cost: data?.cost ?? 0,
+    contextUsage: data?.contextUsage ?? null,
+    ...rates,
+  };
+}
+
+/** 导出 HTML 到 `UPLOAD_DIR/exports`（`POST /export` 与 `/export` 命令共用一份逻辑）。 */
+async function exportSessionFile(session, sessionId) {
+  const dir = path.resolve(UPLOAD_DIR, "exports");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const file = path.join(dir, `${path.basename(sessionId)}-${Date.now()}.html`);
+  const data = await session.command("export_html", { outputPath: file }).catch((err) => {
+    // pi 对空会话回 success:false "Nothing to export yet"（无 data），别当 500
+    if (err.command === "export_html" && /nothing to export/i.test(err.message)) {
+      throw new HttpError(409, err.message, "nothing_to_export");
+    }
+    throw err;
+  });
+  const exported = path.resolve(data?.path ?? file);
+  // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
+  if (!samePath(path.dirname(exported), dir)) throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
+  // pi 按默认 umask 落盘（0644），统一收紧到 0600
+  fs.chmodSync(exported, 0o600);
+  const stat = fs.statSync(exported);
+  log("export", exported, stat.size);
+  return { path: exported, size: stat.size };
+}
+
+/**
+ * 分叉 / 克隆（`POST /v1/sessions/:id/fork` 与 `/fork`、`/clone` 命令共用一份逻辑）。
+ * fork：从某条 user 消息处分叉（新会话不含该消息，返回其文本供编辑）；clone：复制当前分支到末尾。
+ */
+async function forkSession(registry, session, body = {}) {
+  const snap = session.snapshot();
+  const clone = body.clone === true;
+  const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
+  const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
+  let entryId = null;
+  let data;
+  if (clone) {
+    data = await session.command("clone", {});
+  } else {
+    entryId = typeof body.entryId === "string" && body.entryId ? body.entryId : null;
+    // live 会话的 get_messages 不带 entryId，用 pi 的 get_fork_messages 按序号解析
+    if (!entryId && Number.isInteger(body.userIndex)) {
+      const forkable = await session.command("get_fork_messages").catch(() => null);
+      entryId = forkable?.messages?.[body.userIndex]?.entryId ?? null;
+    }
+    if (!entryId) {
+      entryId = [...history].reverse().find((m) => m.role === "user")?.entryId ?? null;
+    }
+    if (!entryId) throw new HttpError(400, "no user message to fork from");
+    data = await session.command("fork", { entryId });
+  }
+  if (data?.cancelled) return { cancelled: true };
+  const state = await session.command("get_state");
+  const newId = state?.sessionId;
+  if (!newId) throw new HttpError(500, "fork did not return a new session id");
+  const oldId = session.rekey({
+    id: newId,
+    sessionFile: state?.sessionFile ?? null,
+    name: state?.sessionName ?? snap.name,
+    cwd: state?.cwd ?? snap.cwd,
+    model: state?.model ?? null,
+  });
+  registry.rekey(oldId, newId, session);
+  {
+    const base = (snap.name || firstUserText || "会话").trim().slice(0, 44);
+    const name = base.endsWith("· 分支") ? base : `${base} · 分支`;
+    await session.command("set_session_name", { name }).then(() => {
+      session.name = name;
+      session.state.sessionName = name;
+    }).catch(() => {});
+  }
+  // 已连着的 SSE 客户端不用重连：直接告诉它 id 变了
+  session.emit({ type: "forked", from: oldId, session: session.snapshot() });
+  log("fork", oldId, "->", newId);
+  return { cancelled: false, text: data?.text ?? null, session: session.snapshot() };
+}
+
 function sse(req, res, session, since) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
@@ -1355,9 +1446,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           idleMs: IDLE_MS,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
-          // 锁的来源：plugin = 与桌面 pi 共用一份锁（装了插件），fallback = hub 内置锁（默认状态）。
+          // 锁的来源：hub 内置锁是唯一实现，恒为 "builtin"（键名与值域保留，老客户端不受影响）。
           sessionLock: sessionLockSource,
-          // 版本面：没用插件时版本字段为 null（不报错），reason 是一行中性原因，hint 是「要不要装」的提示。
+          // 版本面：已无外部实现，插件字段恒 null；`source` 恒 "builtin"。
           sessionLockInfo: sessionLockInfo(),
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
@@ -1541,24 +1632,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             return json(res, 200, { stats: fileSessionStats(entry) });
           }
-          const data = await live.command("get_session_stats");
-          // 速率字段：tokens 直接用 pi 的聚合，生成耗时长从会话文件里的 assistant `durationMs` 求和
-          // （pi 的 SessionStats 不带耗时）。文件读不到就只靠 tokens 算缓存命中率，tok/s 诚实地 null。
-          const file = live.sessionFile;
-          const rates = sessionRates(file ? readHistory(file) : [], data?.tokens ?? null);
-          return json(res, 200, {
-            stats: {
-              userMessages: data?.userMessages ?? 0,
-              assistantMessages: data?.assistantMessages ?? 0,
-              toolCalls: data?.toolCalls ?? 0,
-              toolResults: data?.toolResults ?? 0,
-              totalMessages: data?.totalMessages ?? 0,
-              tokens: data?.tokens ?? null,
-              cost: data?.cost ?? 0,
-              contextUsage: data?.contextUsage ?? null,
-              ...rates,
-            },
-          });
+          return json(res, 200, { stats: await liveSessionStats(live) });
         }
 
         // GET /v1/sessions/:id/entries?since=&limit=
@@ -1605,26 +1679,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // POST /v1/sessions/:id/export  (忽略客户端 outputPath，只写 UPLOAD_DIR/exports)
         if (method === "POST" && leaf === "export") {
           const session = await requireLive(registry, sessionId);
-          const dir = path.resolve(UPLOAD_DIR, "exports");
-          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-          fs.chmodSync(dir, 0o700);
-          const file = path.join(dir, `${path.basename(sessionId)}-${Date.now()}.html`);
-          const data = await session.command("export_html", { outputPath: file }).catch((err) => {
-            // pi 对空会话回 success:false "Nothing to export yet"（无 data），别当 500
-            if (err.command === "export_html" && /nothing to export/i.test(err.message)) {
-              throw new HttpError(409, err.message, "nothing_to_export");
-            }
-            throw err;
-          });
-          const exported = path.resolve(data?.path ?? file);
-          // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
-          if (!samePath(path.dirname(exported), dir))
-            throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
-          // pi 按默认 umask 落盘（0644），统一收紧到 0600
-          fs.chmodSync(exported, 0o600);
-          const stat = fs.statSync(exported);
-          log("export", exported, stat.size);
-          return json(res, 200, { path: exported, size: stat.size });
+          return json(res, 200, await exportSessionFile(session, sessionId));
         }
 
         // GET /v1/sessions/:id/events (SSE)
@@ -1772,55 +1827,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (method === "POST" && leaf === "fork") {
           const body = await readJsonBody(req);
           const session = await requireLive(registry, sessionId);
-          const snap = session.snapshot();
-          const clone = body.clone === true;
-          const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
-          const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
-          let entryId = null;
-          let data;
-          if (clone) {
-            data = await session.command("clone", {});
-          } else {
-            entryId = typeof body.entryId === "string" && body.entryId ? body.entryId : null;
-            // live 会话的 get_messages 不带 entryId，用 pi 的 get_fork_messages 按序号解析
-            if (!entryId && Number.isInteger(body.userIndex)) {
-              const forkable = await session.command("get_fork_messages").catch(() => null);
-              entryId = forkable?.messages?.[body.userIndex]?.entryId ?? null;
-            }
-            if (!entryId) {
-              entryId = [...history].reverse().find((m) => m.role === "user")?.entryId ?? null;
-            }
-            if (!entryId) throw new HttpError(400, "no user message to fork from");
-            data = await session.command("fork", { entryId });
-          }
-          if (data?.cancelled) return json(res, 200, { cancelled: true });
-          const state = await session.command("get_state");
-          const newId = state?.sessionId;
-          if (!newId) throw new HttpError(500, "fork did not return a new session id");
-          const oldId = session.rekey({
-            id: newId,
-            sessionFile: state?.sessionFile ?? null,
-            name: state?.sessionName ?? snap.name,
-            cwd: state?.cwd ?? snap.cwd,
-            model: state?.model ?? null,
-          });
-          registry.rekey(oldId, newId, session);
-          {
-            const base = (snap.name || firstUserText || "会话").trim().slice(0, 44);
-            const name = base.endsWith("· 分支") ? base : `${base} · 分支`;
-            await session.command("set_session_name", { name }).then(() => {
-              session.name = name;
-              session.state.sessionName = name;
-            }).catch(() => {});
-          }
-          // 已连着的 SSE 客户端不用重连：直接告诉它 id 变了
-          session.emit({ type: "forked", from: oldId, session: session.snapshot() });
-          log("fork", oldId, "->", newId);
-          return json(res, 201, {
-            cancelled: false,
-            text: data?.text ?? null,
-            session: session.snapshot(),
-          });
+          const result = await forkSession(registry, session, body);
+          return json(res, result.cancelled ? 200 : 201, result);
         }
 
         // DELETE /v1/sessions/:id[?delete=1]
@@ -1849,8 +1857,35 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // POST /v1/sessions/:id/compact
         if (method === "POST" && leaf === "compact") {
           const session = await requireLive(registry, sessionId);
-          await session.command("compact", {});
+          try {
+            await session.command("compact", {});
+          } catch (err) {
+            // 「Nothing to compact」是用户态可恢复的前置条件失败 ⇒ 409，不是 500。
+            throw mapCompactFailure(err);
+          }
           return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/command  {text}  pi 内置斜杠命令（native-slash-r1）
+        // 先校验文本再 requireLive：`/help` 不需要会话，错误码（未知/不支持/参数错）也不需要拉起 pi。
+        if (method === "POST" && leaf === "command") {
+          const body = await readJsonBody(req);
+          const text = typeof body.text === "string" ? body.text : "";
+          const parsed = checkNativeCommand(text);
+          if (parsed.cmd.action === "help") {
+            return json(res, 200, await runNativeCommand({ text }));
+          }
+          const session = await requireLive(registry, sessionId);
+          const result = await runNativeCommand({
+            session,
+            text,
+            hooks: {
+              fork: (payload) => forkSession(registry, session, payload),
+              export: () => exportSessionFile(session, sessionId),
+              stats: () => liveSessionStats(session),
+            },
+          });
+          return json(res, 200, result);
         }
 
         // POST /v1/sessions/:id/lease  只续活动时间，绝不 spawn（手机前台服务保活用）
@@ -1900,12 +1935,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         }
       }
 
-      // GET /v1/commands  (扩展命令 / prompt 模板 / skill；缓存 5 min)
+      // GET /v1/commands  (builtin 斜杠命令 + 扩展命令 / prompt 模板 / skill；缓存 5 min)
       if (method === "GET" && url.pathname === "/v1/commands") {
         const commands = await listCommands().catch((err) => {
           throw new HttpError(503, `cannot list commands: ${err.message}`);
         });
-        return json(res, 200, { commands });
+        return json(res, 200, { commands: mergeCommands(commands) });
       }
 
       // POST /v1/upload?name=foo.pdf  (原始二进制；落盘到 UPLOAD_DIR，返回可被 agent 读取的绝对路径)
@@ -2111,7 +2146,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     admin,
     /** 进程启动时间（banner / 测试读它，避免各自 new Date()）。 */
     startedAt,
-    /** 实际使用的锁来源、插件路径与版本面（banner / 测试读它，避免每处各自重新解析）。 */
+    /** 实际使用的锁来源（banner / 测试读它，避免每处各自重新解析）：恒 "builtin"。 */
     sessionLock: sessionLockInfo(),
     /**
      * 起监听。**失败必须 reject**（旧实现只挂 listening 回调、没有 error 监听）：

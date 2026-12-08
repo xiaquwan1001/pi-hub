@@ -10,7 +10,7 @@
 | # | 断言 | 读数 | 结论 |
 |---|---|---|---|
 | 1 | 外部 writer 起后 owner 指针出现且 `pid` = 外部 pi | `01-owner-pointer-pgrep.txt`：指针 `pid:2725461`、`startTime:5840392`、`mode:"owner"`、`updatedAt` 每 15 s 刷新；`/proc/2725461` 在 | PASS |
-| 1b | `pgrep -fa 'pi --mode rpc.*<id>'` = 1 条 | **pattern 读数为 0**：本机 pi 1.8.0 启动后把 `argv[0]` 改写为 `pi`，`/proc/<pid>/cmdline` 只有 `pi` ⇒ 任何 `pi --mode rpc …` 的 cmdline 匹配都读不到。改用同一事实的三路证据：`mailbox/presence/2725461.json`（`sessionId` 命中）、`readlink /proc/<pid>/cwd` = 样本 cwd、hub 日志 `attach … owned by live pi pid 2725461` | PASS（口径改判，见 §2 Q1） |
+| 1b | 外部 writer 唯一：presence + `/proc/<pid>/cwd` | `mailbox/presence/2725461.json`（`sessionId` 命中）、`readlink /proc/<pid>/cwd` = 样本 cwd、hub 日志 `attach … owned by live pi pid 2725461` 三路一致。**不用** `pgrep -fa 'pi --mode rpc.*<id>'`：本机 pi 1.8.0 启动后把 `argv[0]` 改写为 `pi`（`/proc/<pid>/cmdline` 只有 `pi`），该 pattern 对桌面与 hub 子进程都恒 0，没有判别力（旧读数 0 仅作反证） | PASS（口径已改判，见 §2 Q1） |
 | 2 | `POST /v1/sessions {cwd,id}` ⇒ `session.mode=="attached"`、`ownerPid`=外部 pid | `02-attached-session.txt`：`HTTP 201`，`"mode":"attached","ownerPid":2725461,"pid":2725461`；hub 日志两行 `attach … owned by live pi pid 2725461 (alive)` + `attach mode …` | PASS |
 | 2b | hub **没有 spawn** pi | `02-*.txt`：session cwd 上的 `pi` 进程只有 `pid=2725461`；`presence` 里该 session 只有 `2725461.json`；hub 日志无 `spawn` 行（spawn 只出现在 §5 的第 5 步） | PASS |
 | 2c | 只读投影可读 | 同上：snapshot 里 `sessionFile` 指向 jsonl、`firstUserText:"只回一个词：ready"`、`status:"idle"`、`ready:true`（`get_state` 从文件投影，未起子进程） | PASS |
@@ -29,7 +29,7 @@
 - **Q1（判据不可测，PLAN §1/B1 口径）**：PLAN 与 LANE-B 都把「`pgrep -fa 'pi --mode rpc.*<id>'` 只有桌面那条」当验收读数，但本机 pi 1.8.0 启动即把 `argv` 改写成单字 `pi`（`/proc/2725461/cmdline` = `pi`），该 pattern 对**桌面与 hub 子进程都恒返回 0**（已在 findings-r1 按派单要求把 README/PLAN/gate 的口径改成 presence + `/proc/<pid>/cwd`）（第 2 步、第 5 步两次都读到 0，尽管第 5 步确实有 hub 子进程 2875904）。这条判据在本机没有判别力，不能作为「hub 没 spawn」的正证。
 - **Q2（等价替代已落地，供 PLAN 改写）**：`mailbox/presence/<pid>.json` 里有 `sessionId`/`sessionFile`/`mode:"rpc"`/`busy`，且 `readlink /proc/<pid>/cwd` 能区分会话；两路合起来能唯一数出「谁在写这份会话」。本轮全部 pass 用的就是这套等效读数（01/02/07 号证据）。
 - **Q3（attach 覆盖不到 0 消息会话）**：`pi --session-id <新 id>` 在没写过任何消息时**不建 jsonl**（实测目录空），此时 `findSession(id)` 查不到 ⇒ `POST /v1/sessions` 的 `entry=null` ⇒ `registry.open` 拿不到 `sessionFile` ⇒ 跳过 `readOwner` 直接 spawn。已在代码路径上确认（`src/server.mjs:1554` → `registry.mjs #create` 的 `opts.sessionFile && …`），未做真机复现（会额外起一个 writer，破坏验收样本）。⇒ 桌面刚开、一句话没说时手机打开同一 id 仍可能双写。
-- **Q4（启动环境变量）**：派单里的 `PI_HUB_LISTEN=127.0.0.1` 不是 hub 认识的变量（`src/listen.mjs:148` 只读 `PI_HUB_HOST/PI_HUB_PORT`）。第一次起实例实测绑定 `0.0.0.0:6791`，改用 `PI_HUB_HOST=127.0.0.1` 后才只监听回环。本机回环/局域网都无裸露证据，属口径问题。
+- **Q4（启动环境变量）**：派单里写的监听变量名不是 hub 认识的（`src/listen.mjs:148` 只读 `PI_HUB_HOST/PI_HUB_PORT`）。第一次起实例实测绑定 `0.0.0.0:6791`，改用 `PI_HUB_HOST=127.0.0.1` 后才只监听回环。本机回环/局域网都无裸露证据，属口径问题。
 - **Q5（锁来源）**：临时实例 banner 是 `session lock: fallback`（`pi-session-lock` 已退役）。本轮 attach 的主源是 owner 指针，不依赖该锁；`lock-per-turn` 5 pass 说明 fallback 未回归。
 
 ## 3 P0/P1
@@ -37,7 +37,7 @@
 - **P0：无。** 契约主链（判定 attach、不 spawn、202 转发、mailbox steer 真消费、SSE assistant_message、owner 死→接管）全部真进程 PASS，且第 6 步回归全绿。
 - **P1-1（Q3）**：0 消息会话的 attach 缺口 ⇒ `POST /v1/sessions` 在 `entry=null` 时若同 id 有活 owner 指针却拿不到文件路径，无法判定。建议实现侧补：拿不到 `entry` 时先按 `id` 在 sessions 目录做一次「文件名含 id」的定位（或让客户端传 `sessionFile`），再决定 attach/spawn。
 - **P1-2（Q1/Q2）**：PLAN §1/B1 与 gate 的 `pgrep -fa 'pi --mode rpc.*<id>'` 判据在本机恒 0，属**假读数风险**（既不能证明「有」，也不能证明「无」）。建议 gate/文档改成 `presence` + `/proc/<pid>/cwd` 口径，或至少注明本机 argv 改写。
-- **P2（Q4）**：派单/文档里的 `PI_HUB_LISTEN` 应为 `PI_HUB_HOST`。
+- **P2（Q4）**：派单/文档里的监听变量名应为 `PI_HUB_HOST`（已按此更正）。
 
 ## 4 不改/风险
 
