@@ -38,6 +38,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # 运行时依赖是两个协议真源（pi-session-integrity/core + pi-mailbox/contract），
+      # 以前零依赖所以 CI 不装；现在不装就 ERR_MODULE_NOT_FOUND（v0.17.0 tag run 的失败原因）。
+      - name: Install runtime deps (two protocol sources)
+        run: npm install --no-audit --no-fund
+
       - name: Syntax check (node --check, cross-platform)
         run: npm run check
 
