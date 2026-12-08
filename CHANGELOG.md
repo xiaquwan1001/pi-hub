@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.4 — 2026-12-08
+
+**Changelog gate：v0.17.3 段补第 3 条（本版段要求日期 + ≥3 条）**
+
+- `test/changelog.mjs` 的硬门槛是「最新版本段必须有日期且 ≥3 条条目」；v0.17.3 只写了 2 条
+  ⇒ `hub-gaps --all` / master gate 的 `B1 server gate` 判红（release CI 本身是绿的，因为 CI 不跑 changelog 测试）。
+- 本版只补文档段，不改代码；`v0.17.3` 的 tag 与资产保持不动，本版为门禁可过的收口版本。
+
 ## v0.17.3 — 2026-12-08
 
 **Windows CI：owner 判活依赖 /proc，跨进程用例改诚实 SKIP**
