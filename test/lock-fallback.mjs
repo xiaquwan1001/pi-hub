@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-owner-fallback-"));
@@ -36,9 +36,11 @@ const check = (name, ok, detail = "") => {
 
 // 子进程：用插件的 `tryClaimOwner` 认领 → 打印结果 → 持住 pid（0 = 立即退出）。
 const holderScript = path.join(tmp, "holder.mjs");
+// Windows：动态 import 只接受 file:// URL（绝对路径 D:\… 会 ERR_UNSUPPORTED_ESM_URL_SCHEME）。
+const coreUrl = pathToFileURL(path.join(ROOT, "node_modules", "pi-session-integrity", "core.mjs")).href;
 fs.writeFileSync(
   holderScript,
-  `const core = await import(${JSON.stringify(path.join(ROOT, "node_modules", "pi-session-integrity", "core.mjs"))});
+  `const core = await import(${JSON.stringify(coreUrl)});
 const [file, agentDir, holdMs] = process.argv.slice(2);
 const res = core.tryClaimOwner(file, { cwd: agentDir, token: "holder-" + process.pid }, { agentDir });
 console.log(JSON.stringify({ ok: res.ok, reason: res.reason ?? null, pid: res.owner?.pid ?? null }));
