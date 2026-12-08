@@ -87,6 +87,14 @@ try {
   check("无指针 ⇒ 不冲突（接管 spawn）", ownerConflict(sessionFile) === null);
   assert.equal(readOwner(sessionFile).reason, "no-pointer");
 
+  // owner 指针的「活/死」判据来自 pi-session-integrity 的 /proc 取证（pid + starttime + boot_id）：
+  // 非 Linux 只能 fail-open（读不到 /proc ⇒ 判死 ⇒ 接管），跨进程判活没有可验证的语义。
+  // 诚实 SKIP，不假装通过；Windows 上 hub 的行为写进 README「诚实边界」。
+  if (process.platform !== "linux") {
+    console.log(`lock-fallback: SKIP 跨进程判活（owner 指针依赖 /proc，本平台 ${process.platform}）`);
+    process.exit(failures ? 1 : 0);
+  }
+
   // ---- 1) 桌面进程认领指针 ⇒ hub 判冲突（跨进程互斥）
   const holder = startHolder(60000);
   const held = await firstResult(holder);
