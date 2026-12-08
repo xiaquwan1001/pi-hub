@@ -5,6 +5,58 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.0 — 2026-12-08
+
+**投递走 mailbox 契约（不再自抄一份）：`~` 展开与 `expiresAt`（审计 2026-12-08 §3.2 P1-6）**
+
+- `src/session-owner.mjs`：删掉本地 `mailboxRoot()` 与手写「tmp+rename 写 inbox」的实现，改为
+  `import { writeMessage } from "pi-mailbox/contract"`；`package.json` 加 `"pi-mailbox": "^0.6.2"`。
+- 两处已修的漂移：① `PI_MAILBOX_DIR=~/mbox` 之前 hub 写 `./~/mbox/...`、pi-mailbox 读 `$HOME/mbox/...`
+  ⇒ **静默丢信**；现在用契约的 `mailboxRoot()`（会展开 `~`）。② 投递件之前没有 `expiresAt`，绕过了
+  pi-mailbox「pid 复用后不把旧指令当新消息」的拦截；现在固定写 `expiresAt = now + 10min`
+  （`MAILBOX_TTL_MS`，10 分钟的理由：hub 投的是「现在该干什么」，超时未读就该由人重发，而不是隔夜执行）。
+- `test/owner-attach.mjs`：payload 断言加 `expiresAt`，新增「`mailboxRoot()` 展开 `~`」用例（33 passed）。
+- 上线依赖：`pi-mailbox@0.6.2`（2026-12-08 已发 npm）。
+
+**主人指针协议不再抄副本：hub 消费 `pi-session-integrity/core`（审计 §2.1）**
+
+- `src/session-owner.mjs`：删掉 `sha256(realpath)[:32]` key、`/proc` starttime 判活、`OWNER_TTL_MS=45_000`
+  这三份副本，改为 `require("pi-session-integrity/core")`；`sessionKey` / `canonicalSessionPath` 现在**就是**
+  插件导出的那两个函数（不是「算得一样」的副本）。hub 只留自己的三件事：「为什么死」的 reason 翻译
+  （attach 日志与 `peek` 告警要可读）、按会话 id 定位 jsonl、往主人 pid 的信箱投递。
+- 两条退化路径都 fail-open 到 spawn（= 接管），绝不静默进只读 attach：`CORE_API_VERSION !== 3` ⇒ 不按旧字段
+  猜协议；core 解析不到 ⇒ CLI `pi-session-integrity owner <session> --json` 兜底；CLI 也不在 PATH ⇒ 判无指针。
+  新增导出 `CORE_STATUS`（`ok` / `api-mismatch(N)` / 解析错误码），一眼分清「协议没变」和「根本没装上」。
+- `package.json`：新增 `"dependencies": {"pi-session-integrity": "^0.5.0"}`（0.5.0 起才有 owners 指针 +
+  `CORE_API_VERSION=3` + `owner` CLI）。**不用 `file:`** —— hub 是独立发布包，绝对路径会跟着进消费者机器。
+- `test/owner-attach.mjs`：夹具改用插件的 `tryClaimOwner` 生成指针（手写「与插件逐字段一致」的 JSON 正是
+  隐式依赖的来源），新增 2 条依赖判据（core 可解析且 v3；`sessionKey`/`canonicalSessionPath` 与插件
+  reference-equal），坏样本自证保留（把 hub 的 `node_modules` 链进副本，副本才走真依赖而不是 CLI 兜底）。实测 32 passed。
+- 上线依赖：`pi-session-integrity@0.5.0` 已于 2026-12-08 发到 npm（registry latest = 0.5.0），不再是 ETARGET。
+
+**会话锁退役：写保护唯一真源 = owner 指针（mobile-r14 #3）**
+
+- **删**：`src/session-lock.mjs`、`src/lock-protocol.mjs`（内置 mkdir 锁 + 落盘协议常量表），
+  `pi-session.mjs` 的 `claim/peek/release`、`lockDir/lockSessionFile`、`#precheckLock/#claimLock/#releaseLock/#ensureLock`，
+  以及 `PI_HUB_NO_SESSION_LOCK` 逃生阀。hub 现在**不持锁、不抢锁、不释放**，也就没有「回合结束让锁」。
+- **写保护只剩一条**：`src/session-owner.mjs` 读 `pi-session-integrity/core` 的 owner 指针。
+  spawn 前与每次写命令前做同一次判定（活主人且不是本进程/本会话的子进程 ⇒ `409 session_locked`），
+  只读命令（`get_state`/`get_messages`/`get_entries`/`export_html`…）不查；`DELETE ?delete=1` 删文件前也查一次。
+  `409 session_locked` 错误码与语义保留（对客户端是稳定契约），文案改成「正被另一个 pi 进程写」。
+- **`/v1/health`**：删掉 `sessionLockInfo` 对象；`sessionLock` 保键、值固定 `"owner"`（字符串形状对老客户端不变）。
+  `createHubServer().sessionLock` 同值；`pi-hub status` / `serve` banner 打 `write guard: owner pointer`；
+  `doctor` 打 `write guard: owner pointer` + `session-integrity core: <CORE_STATUS>`（解析不到 WARN，退出码仍 0）。
+- **测试**：`test/lock-per-turn.mjs`（13 条）/ `test/lock-fallback.mjs` / `test/lock-and-resume.mjs` 改成 owner 指针语义
+  （夹具一律用插件的 `tryClaimOwner`），`test/lock-per-turn.mjs` 保留「坏样本自证」（把冲突判定改成恒 null ⇒ 必红）；
+  `smoke.mjs` 的「删除前 409」夹具改成活 peer 指针；`agent-dir.mjs` 改断言 owner 指针目录跟随 `AGENT_DIR`。
+- **诚实边界（写进 README/docs）**：无插件/无指针 ⇒ fail-open 到 spawn（可能双写）；两个 hub 抢新会话时，
+  竞态兜底改为插件的 follower 语义，不再有 hub 侧 mkdir 锁兜底。
+
+**网页搜索提示与行为对齐（mobile-r14 #8）**
+
+- `web/index.html`：rail 搜索按钮 `aria-label`/`title` 与搜索框 `placeholder` 统一为「搜索工作区/会话…」
+  （实际行为是 `/v1/sessions?q` 同时匹配会话标题与 cwd）。`test/web-ui.mjs` 断言新文案存在、旧文案清零。
+
 ## v0.16.2 — 2026-12-08
 
 **自更新命令可被主机覆盖（git 检出部署也能从手机更新）+ 冒烟夹具不受宿主 env 影响**
