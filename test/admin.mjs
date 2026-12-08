@@ -34,10 +34,12 @@ const {
   resumeEnabled,
   resumeSkipReason,
   SELF_UPDATE_HINT,
+  selfUpdateHint,
   snapshotLiveSessions,
   STATE_FILES,
   SYSTEMD_PROBE_TIMEOUT_MS,
   systemdUnitOf,
+  updateCommandOf,
   writeAdminSettings,
   writeState,
 } = adminMod;
@@ -353,6 +355,26 @@ function makeAdmin({
   }
   check("update 默认关闭 ⇒ 403 self_update_disabled", gate?.status === 403 && gate.code === "self_update_disabled", `${gate?.status} ${gate?.code}`);
   check("403 带主机侧命令 hint", gate?.hint === SELF_UPDATE_HINT && SELF_UPDATE_HINT.includes("npm i -g pi-hub-server@latest"), gate?.hint ?? "");
+  // 自更新命令可被主机覆盖（git 检出 / 自定义部署）：403 的 hint 也要跟着变，
+  // 否则手机端会照着一条在这台机器上根本不生效的 npm 命令做无用功。
+  const gitCmd = "git -C /srv/pi-hub pull --ff-only";
+  const gitEnv = { PI_HUB_UPDATE_CMD: gitCmd };
+  checkEq("updateCommandOf: 默认 npm 全局装", updateCommandOf({}).label, "npm i -g pi-hub-server@latest");
+  checkEq("updateCommandOf: PI_HUB_UPDATE_CMD ⇒ sh -c 自定义命令", updateCommandOf(gitEnv), {
+    kind: "custom",
+    command: "/bin/sh",
+    args: ["-c", gitCmd],
+    label: gitCmd,
+  });
+  checkEq("updateCommandOf: 空白 PI_HUB_UPDATE_CMD 不算覆盖", updateCommandOf({ PI_HUB_UPDATE_CMD: "  " }).kind, "npm");
+  check("selfUpdateHint: 自定义命令的 hint 带原命令", selfUpdateHint(gitEnv).includes(gitCmd) && !selfUpdateHint(gitEnv).includes("npm i -g"), selfUpdateHint(gitEnv));
+  let gitGate = null;
+  try {
+    makeAdmin({ env: gitEnv }).control.scheduleUpdate({ confirm: "update" });
+  } catch (err) {
+    gitGate = err;
+  }
+  check("403 hint 跟着更新方式走（git 部署不报 npm）", gitGate?.status === 403 && String(gitGate?.hint).includes(gitCmd), gitGate?.hint ?? "");
 }
 
 // ---------- 8) update 任务（注入 spawn，假子进程收尾） ----------
@@ -402,6 +424,28 @@ function makeAdmin({
   const failed = control.updateState(result.updateId);
   check("npm 非 0 ⇒ state=failed + exitCode", failed.state === "failed" && failed.exitCode === 7 && readState(configDir, STATE_FILES.update).state === "failed");
   check("没选 restart 就不重启（restart.json 不存在）", readState(configDir, STATE_FILES.restart) === null);
+}
+// 主机自定义更新命令（git 检出部署）：spawn 的是 sh -c <cmd>，状态里给的也是同一条。
+{
+  const gitCmd = "git -C /srv/pi-hub pull --ff-only";
+  const spawned = [];
+  const children = [];
+  const { control, configDir } = makeAdmin({
+    env: { PI_HUB_ALLOW_SELF_UPDATE: "1", PI_HUB_UPDATE_CMD: gitCmd },
+    spawnImpl: (...args) => { spawned.push(args); const c = fakeChild(); children.push(c); return c; },
+  });
+  const status = await control.status();
+  check("status.canUpdate=true（开关开了）", status.canUpdate === true, String(status.canUpdate));
+  check("status.updateMethod 给客户端看真命令", status.updateMethod === gitCmd && status.updateHint === null, `${status.updateMethod} / ${status.updateHint}`);
+  const result = control.scheduleUpdate({ confirm: "update" });
+  checkEq("自定义命令 ⇒ /bin/sh -c <cmd>", spawned[0]?.slice(0, 2), ["/bin/sh", ["-c", gitCmd]]);
+  check("update.json.command 与 status.updateMethod 一致", readState(configDir, STATE_FILES.update)?.command === gitCmd);
+  check("202 正文带 logFile", result.logFile.endsWith("update.log"), String(result.logFile));
+  children[0].emit("close", 0, null);
+  for (let i = 0; i < 50 && readState(configDir, STATE_FILES.update)?.state === "running"; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  check("自定义命令成功 ⇒ state=ok", control.updateState(result.updateId).state === "ok");
 }
 
 // ---------- 9) markReady：重启后认领 + 恢复（off 不 spawn / on 只 open） ----------

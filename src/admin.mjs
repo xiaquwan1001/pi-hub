@@ -30,9 +30,35 @@ export const LOG_TAIL_CHARS = 2000;
 export const SYSTEMD_PROBE_TIMEOUT_MS = 4000;
 /** 只有这个时间窗内的 pending 记录才认为「说的是我刚重启」（systemd 路径不传 env）。 */
 export const PENDING_RESTART_MAX_AGE_MS = 10 * 60 * 1000;
-/** update 关闭时给主机侧的命令（403 响应体的 `hint`）。 */
+/** update 关闭时给主机侧的命令（403 响应体的 `hint`；npm 部署的默认口径）。 */
 export const SELF_UPDATE_HINT = "在主机上执行：npm i -g pi-hub-server@latest && pi-hub restart";
 export const UPDATE_COMMAND = ["i", "-g", "pi-hub-server@latest"];
+/** 自定义更新命令的执行体（要支持 `git -C … pull` / `a && b` 这类组合）。 */
+const UPDATE_SHELL = "/bin/sh";
+
+/**
+ * 自更新实际要跑什么（纯函数：只看 env，不碰文件系统/网络）。
+ *
+ * 默认 `npm i -g pi-hub-server@latest`（绝大多数自托管就是全局装）。
+ * 从 git 检出跑的部署（npm link / 直接 node bin/pi-hub.mjs）`npm -g` 装的包根本不生效，
+ * 那种主机用 `PI_HUB_UPDATE_CMD="git -C /path/to/pi-hub pull --ff-only"` 覆盖，
+ * `label` 原样进状态/日志/客户端，手机端看到的就是真会执行的那条命令。
+ */
+export function updateCommandOf(env = process.env) {
+  const custom = String(env.PI_HUB_UPDATE_CMD ?? "").trim();
+  if (custom) {
+    return { kind: "custom", command: UPDATE_SHELL, args: ["-c", custom], label: custom };
+  }
+  const args = [...UPDATE_COMMAND];
+  return { kind: "npm", command: "npm", args, label: `npm ${args.join(" ")}` };
+}
+
+/** 403 的 `hint` 按实际更新方式给，别让 git 部署的机器照着 npm 命令做无用功。 */
+export function selfUpdateHint(env = process.env) {
+  const { kind, label } = updateCommandOf(env);
+  if (kind === "npm") return SELF_UPDATE_HINT;
+  return `在主机上执行：${label}，然后重启 hub（systemctl --user restart pi-hub）`;
+}
 
 /** CONFIG_DIR 下的状态文件（全部 0600）。 */
 export const STATE_FILES = Object.freeze({
@@ -297,13 +323,15 @@ export class AdminControl {
     this.now = now;
     this.spawnImpl = spawnImpl;
     this.runner = runner;
+    /** 自更新的命令口径（env 定，进程生命周期内不变；状态里给客户端看同一份 label）。 */
+    this.updateCommand = updateCommandOf(env);
     /** systemd 归属探测结果（MainPID 在一个进程生命周期内不变，探一次就够）。 */
     this.systemdOwnership = null;
     this.boundAddress = boundAddress;
     this.exitSoon = exitSoon;
     this.restartInProgress = false;
     this.updateInProgress = false;
-    /** 最近一次 spawn 起来的 npm 子进程（超时/退出回调要用）。 */
+    /** 最近一次 spawn 起来的更新子进程（超时/退出回调要用）。 */
     this.updateChild = null;
   }
 
@@ -370,6 +398,9 @@ export class AdminControl {
       canRestart: true,
       canUpdate,
       updateDisabledReason: canUpdate ? null : "PI_HUB_ALLOW_SELF_UPDATE 未开启",
+      // 手机端要能看见「点了更新会跑哪条命令」：npm 全局装 vs 主机自定义（如 git pull）。
+      updateMethod: this.updateCommand.label,
+      updateHint: canUpdate ? null : selfUpdateHint(this.env),
       resumeAfterRestart: settings.resumeAfterRestart,
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
@@ -446,7 +477,7 @@ export class AdminControl {
     return record;
   }
 
-  /** `POST /v1/admin/update`：门禁 → 后台 npm → （可选）走同一条重启路径。 */
+  /** `POST /v1/admin/update`：门禁 → 后台更新命令（默认 npm）→ （可选）走同一条重启路径。 */
   scheduleUpdate({ confirm, restart, resume } = {}) {
     if (confirm !== "update") {
       throw new HttpError(400, 'confirm must be the literal "update"', "invalid_confirm");
@@ -456,7 +487,7 @@ export class AdminControl {
         403,
         "self update is disabled on this host (PI_HUB_ALLOW_SELF_UPDATE !== 1)",
         "self_update_disabled",
-        SELF_UPDATE_HINT,
+        selfUpdateHint(this.env),
       );
     }
     this.#assertIdle("update");
@@ -470,7 +501,7 @@ export class AdminControl {
       at,
       restart: restartAfter,
       resume: resumeFlag,
-      command: `npm ${UPDATE_COMMAND.join(" ")}`,
+      command: this.updateCommand.label,
       logFile: statePath(this.configDir, STATE_FILES.updateLog),
       pid: process.pid,
     };
@@ -481,7 +512,7 @@ export class AdminControl {
     } catch (err) {
       this.updateInProgress = false;
       this.write(STATE_FILES.update, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
-      throw new HttpError(500, `cannot spawn npm: ${err?.message ?? err}`, "spawn_failed");
+      throw new HttpError(500, `cannot spawn update command: ${err?.message ?? err}`, "spawn_failed");
     }
     return { ok: true, updateId: id, etaMs: UPDATE_TIMEOUT_MS, restart: restartAfter, logFile: record.logFile };
   }
@@ -578,14 +609,15 @@ export class AdminControl {
     return child;
   }
 
-  /** 后台跑 `npm i -g pi-hub-server@latest`：日志进 `CONFIG_DIR/update.log`，10 min 超时就杀。 */
+  /** 后台跑自更新命令（默认 `npm i -g pi-hub-server@latest`，可被 `PI_HUB_UPDATE_CMD` 覆盖）：日志进 `CONFIG_DIR/update.log`，10 min 超时就杀。 */
   #spawnUpdate({ id, restartAfter, resumeFlag }) {
     fs.mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
     const logFile = statePath(this.configDir, STATE_FILES.updateLog);
     const out = fs.openSync(logFile, "a", 0o600);
     let child;
     try {
-      child = this.spawnImpl("npm", UPDATE_COMMAND, { detached: true, stdio: ["ignore", out, out], env: this.env });
+      const { command, args } = this.updateCommand;
+      child = this.spawnImpl(command, args, { detached: true, stdio: ["ignore", out, out], env: this.env });
     } finally {
       fs.closeSync(out);
     }
@@ -593,7 +625,7 @@ export class AdminControl {
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      this.log("update timeout, killing npm", id);
+      this.log("update timeout, killing update command", id);
       try {
         child.kill("SIGKILL");
       } catch {
@@ -617,7 +649,7 @@ export class AdminControl {
       if (timedOut) return settle({ state: "failed", error: `timeout after ${UPDATE_TIMEOUT_MS} ms` });
       if (signal) return settle({ state: "failed", signal, error: `killed by ${signal}` });
       if (code === 0) return settle({ state: "ok", exitCode: 0 });
-      return settle({ state: "failed", exitCode: code ?? null, error: `npm exit ${code ?? "?"}` });
+      return settle({ state: "failed", exitCode: code ?? null, error: `update command exit ${code ?? "?"}` });
     });
     return child;
   }
