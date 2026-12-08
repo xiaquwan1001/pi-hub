@@ -32,7 +32,7 @@ done
 # ---------- 边界表（越界即 FAIL） ----------
 allow_for() {
   case "$1" in
-    session)  echo "src/pi-session.mjs src/session-owner.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/owner-attach.mjs test/fresh-install.sh README.md" ;;
+    session)  echo "src/pi-session.mjs src/session-owner.mjs src/attached-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/owner-attach.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
     server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;

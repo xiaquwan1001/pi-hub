@@ -24,6 +24,10 @@ process.env.PI_HUB_AGENT_DIR = AGENT_DIR;
 process.env.PI_MAILBOX_DIR = MAILBOX_DIR;
 process.env.PI_HUB_CONFIG_DIR = path.join(TMP, "config");
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TMP, "sessions");
+// attach 的图片落盘目录（`config.mjs` 在 import 期读成常量，所以也必须在 import 前指定）。
+const UPLOAD_DIR = path.join(TMP, "uploads");
+process.env.PI_HUB_UPLOAD_DIR = UPLOAD_DIR;
+// 刻意**不**预建：目录必须由 attach 自己以 0700 建出来（下面的 mode 断言就是这条）。
 delete process.env.PI_HUB_ATTACH;
 
 const {
@@ -453,11 +457,104 @@ await awaitTest("写命令 → 409 attached_read_only（不假装能改别人的
   assert.throws(() => attached.send("prompt", {}), (err) => err.code === "attached_read_only");
 });
 
-await awaitTest("prompt 带图片 → 409（attach 没有图片通道，不静默丢图）", async () => {
+// ---------------------------------------------------------------- 5b) 图片/附件 → 落盘 + 正文给地址
+const PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+const uploadsNow = () => (fs.existsSync(UPLOAD_DIR) ? fs.readdirSync(UPLOAD_DIR) : []);
+
+await awaitTest("prompt 带 1 张图 → UPLOAD_DIR 落盘（0600/.png）+ 正文含 `[附件] <绝对路径>`", async () => {
+  for (const f of uploadsNow()) fs.rmSync(path.join(UPLOAD_DIR, f));
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  const data = await attached.command("prompt", {
+    message: "看图",
+    images: [{ type: "image", data: PNG_B64, mimeType: "image/png" }],
+  });
+  // 返回体：原字段不变 + 新增 attachments/skipped
+  assert.equal(data.mode, "attached");
+  assert.equal(data.forwarded, true);
+  assert.equal(data.deliverAs, "steer");
+  assert.ok(fs.existsSync(data.file), `信箱文件不存在：${data.file}`);
+  assert.equal(data.skipped, 0);
+  assert.equal(data.attachments.length, 1);
+
+  const saved = data.attachments[0];
+  assert.ok(path.isAbsolute(saved), `附件路径必须是绝对路径：${saved}`);
+  assert.equal(path.dirname(saved), UPLOAD_DIR, "必须落在 UPLOAD_DIR（复用 /v1/upload 约定）");
+  assert.match(path.basename(saved), /^[0-9a-z]+-[0-9a-f]{6}-attachment[.]png$/);
+  assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(UPLOAD_DIR).mode & 0o777, 0o700);
+  assert.deepEqual(fs.readFileSync(saved), Buffer.from(PNG_B64, "base64"), "落盘字节必须等于解码后的图片");
+
+  const inbox = readInbox(LIVE_PID);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].text, `看图\n\n[附件] ${saved}`);
+  assert.equal(inbox[0].deliverAs, "steer");
+});
+
+await awaitTest("图片条目缺字段/坏数据 → 降级 skipped（不 500、不丢文本）", async () => {
+  for (const f of uploadsNow()) fs.rmSync(path.join(UPLOAD_DIR, f));
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  const data = await attached.command("prompt", {
+    message: "文字照发",
+    images: [
+      {},
+      { data: PNG_B64 },
+      { mimeType: "image/png" },
+      { data: "", mimeType: "image/png" },
+      { data: PNG_B64, mimeType: "application/x-unknown-thing" },
+    ],
+  });
+  assert.equal(data.skipped, 4, `4 条坏条目应跳过（实际 ${data.skipped}）`);
+  assert.equal(data.attachments.length, 1, "唯一能用的那条仍要落盘");
+  assert.match(path.basename(data.attachments[0]), /[.]bin$/, "未知 mimeType 用 .bin");
+  assert.equal(uploadsNow().length, 1, "坏条目不许留下半成品文件");
+  const inbox = readInbox(LIVE_PID);
+  assert.equal(inbox[0].text, `文字照发\n\n[附件] ${data.attachments[0]}`);
+});
+
+await awaitTest("超过字节闸的图 → skipped 降级，不写盘（不能绕过 /v1/upload 的 MAX_UPLOAD）", async () => {
+  for (const f of uploadsNow()) fs.rmSync(path.join(UPLOAD_DIR, f));
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  // 32MB 闸 +1 字节：base64 后体积另有 4/3 膨胀，这里按解码后字节算
+  const oversize = Buffer.alloc(32 * 1024 * 1024 + 1, 0x41).toString("base64");
+  const data = await attached.command("prompt", {
+    message: "大图",
+    images: [
+      { data: oversize, mimeType: "image/png" },
+      { data: PNG_B64, mimeType: "image/png" },
+    ],
+  });
+  assert.equal(data.skipped, 1, "超限那张必须计 skipped");
+  assert.equal(data.attachments.length, 1, "合规那张仍要落盘");
+  assert.equal(uploadsNow().length, 1, "超限图不许写盘（否则可绕过 /v1/upload 限制写满盘）");
+  for (const f of uploadsNow()) {
+    assert.ok(fs.statSync(path.join(UPLOAD_DIR, f)).size <= 32 * 1024 * 1024, "落盘文件不得超 32MB");
+  }
+  const inbox = readInbox(LIVE_PID);
+  assert.equal(inbox[0].text, `大图\n\n[附件] ${data.attachments[0]}`);
+});
+
+await awaitTest("无文本只有图 → 正文就是附件引用行", async () => {
+  for (const f of uploadsNow()) fs.rmSync(path.join(UPLOAD_DIR, f));
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
+  const data = await attached.command("follow_up", { images: [{ data: PNG_B64, mimeType: "image/png" }] });
+  assert.equal(data.deliverAs, "followUp");
+  const inbox = readInbox(LIVE_PID);
+  assert.equal(inbox[0].text, `[附件] ${data.attachments[0]}`);
+  assert.equal(inbox[0].deliverAs, "followUp");
+});
+
+await awaitTest("无文本且图片全不可用 → 400 empty_message（不放空信进信箱）", async () => {
+  fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
   await assert.rejects(
-    () => attached.command("prompt", { message: "看图", images: [{ data: "x", mimeType: "image/png" }] }),
-    (err) => err.code === "attached_read_only",
+    () => attached.command("prompt", { images: [{}, { data: PNG_B64 }] }),
+    (err) => {
+      assert.equal(err.status, 400);
+      assert.equal(err.code, "empty_message");
+      return true;
+    },
   );
+  assert.equal(readInbox(LIVE_PID).length, 0, "失败时不许留下投递件");
 });
 
 // ---------------------------------------------------------------- 6) tail：整条消息粒度

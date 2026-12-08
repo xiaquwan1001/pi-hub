@@ -813,7 +813,7 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
 | 请求 | attach 下的行为 |
 |---|---|
 | `get_state` / `get_messages` / `get_session_stats` / `get_entries` / `get_available_thinking_levels` | 从会话 `.jsonl` 投影（`get_entries` 诚实返回 `{entries:[],leafId:null}`：attach 没有树节点） |
-| `POST /prompt` | **`202`** `{mode:"attached", owner:<桌面 pid>, forwarded:true, disposition:"attached"}`：文本投进主人的信箱（`inbox/<ownerPid>/*.json`，`deliverAs:"steer"` = 本轮插话，不等收尾） |
+| `POST /prompt` | **`202`** `{mode:"attached", owner:<桌面 pid>, forwarded:true, disposition:"attached"}`：文本投进主人的信箱（`inbox/<ownerPid>/*.json`，`deliverAs:"steer"` = 本轮插话，不等收尾）。`images` 也收：base64 落到 `PI_HUB_UPLOAD_DIR`（与 `/v1/upload` 同目录/0600/命名），正文追加 `[附件] <绝对路径>`（空行隔开），见下面「图片/文件」条 |
 | `POST /follow-up` / `POST /steer` | `202` / `200` + `{ok:true, mode:"attached", forwarded:true}`：分别以 `deliverAs:"followUp"` / `"steer"` 投递 |
 | 其余写接口（`/model`、`/thinking`、`/name`、`/abort`、`/compact`、`/fork`、`/export`、`queue/clear`…） | **`409 {code:"attached_read_only"}`**：只读跟随不假装能改别人的会话；要在桌面上做，或先关掉桌面那个会话 |
 
@@ -824,7 +824,13 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
   toolCall/toolResult 投影成 `tool_start` / `tool_end`（没有 `tool_progress` 增量）。
 - **不发 `user_message`**：手机自己发的消息客户端已有乐观气泡；桌面自己敲的消息靠刷新历史（重拉 `/messages`），
   否则同一句话会出现两个气泡。
-- **图片不转发**：信箱只带文本，`prompt` 带 `images` 会 `409 attached_read_only`（不静默丢图）。
+- **图片/文件只传地址**（`prompt` / `follow-up` 的 `images`）：信箱是纯文本协议，所以 hub 先把每张 `{data,mimeType}`
+  base64 解码落到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`；目录 0700、文件 0600、
+  命名 `<ts36>-<rand6>-attachment<ext>`，扩展名按 mimeType 推，认不出就 `.bin`），再把 `[附件] <绝对路径>`
+  拼在用户文本之后（空行隔开）投递；桌面那个 pi 用 `read` 工具自己取图（没有二进制通道）。
+  坏条目（缺 `data`/`mimeType`、空数据、写盘失败）**降级跳过**：不 500、不 409，返回体里 `skipped` 计数；
+  一条都用不了且没有文本时才 `400 empty_message`。上传目录里的文件按 `/v1/upload` 的老规矩自己轮转清理
+  （`PI_HUB_UPLOAD_TTL_MS` / `PI_HUB_UPLOAD_MAX_FILES` / `PI_HUB_UPLOAD_MAX_BYTES`，见 `src/prune-files.mjs`），attach 不额外删。
 - **owner 掉线 ⇒ 自动退出 attach**：轮询复查指针，主人消失/心跳过期就发 `settled` 再 `stop("owner_gone")`；
   下一次写请求自然改走 spawn（= 主线交接）。
 - **重启是人工步骤**：改完这些行为不自动重启 hub（`systemctl --user restart pi-hub` 或 `pi-hub restart` 由你自己决定时机）。

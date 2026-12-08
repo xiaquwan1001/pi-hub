@@ -208,6 +208,20 @@
 > 提前写一个 `## v0.14.1` 段会让 `src/changelog.mjs` 把它当成「比本版新的已发布版本」
 > （`/v1/update` 的 `server.newer`），客户端会看到并不存在的升级。
 
+**attach 模式也能收图片/文件：落盘成路径再投信箱（只传地址，不传二进制）**
+- `src/attached-session.mjs` 的 `#forward` 不再对 `payload.images` 抛 `409 attached_read_only`：每张 `{data,mimeType}`
+  base64 解码后写到 `PI_HUB_UPLOAD_DIR`（与 `POST /v1/upload` 同一约定：目录 0700、文件 0600、
+  `<ts36>-<rand6>-attachment<ext>`，扩展名按 mimeType 推、认不出 `.bin`），结果是绝对路径。
+  正文变成「用户文本 + 空行 + 每张一行 `[附件] <绝对路径>`」（网页端 `/v1/upload` 加附件用的是同一个 `[附件] ` 前缀，
+  客户端 UI 不用为 attach 再分支），仍是一条 `sendMailboxMessage`（`deliverAs`/节流/日志不变）。
+- **降级**：缺 `data`/`mimeType`、空数据、写盘异常的条目跳过并计入返回体 `skipped`（不 500、不 409）；
+  一条都不能用且没有文本时仍是 `400 empty_message`。`#forward` 返回体保留 `forwarded`/`deliverAs`/`file`，
+  新增 `attachments:[absPath…]`（`/prompt`、`/follow-up` 的 202 响应体形状不变，server 不透出这两个字段）。
+- `test/owner-attach.mjs` 把「prompt 带图 ⇒ 409」改成 4 条正向用例（落盘 0600/.png + 正文含
+  `[附件] <绝对路径>`；坏条目降级 `skipped`；无文本只有图仍投递；全不可用且无文本 ⇒ 400），36 passed；
+  README 的 attach 章节删掉「图片不转发」，改为「图片/文件只传地址」并写明目录/权限/命名/降级口径。
+- 未动 `pi-mailbox`（信箱协议仍是纯文本）与客户端：手机上发图本来就走 `/prompt` 的 `images`，hub 侧补完即可。
+
 **手机能点开服务端文件：会话 cwd 根 + Range/HEAD + 一级文件浏览（服务端侧）**
 - **`GET|HEAD /v1/files` 多了「会话 cwd」根**：`session=<id>` 时相对 `path` 按该会话 cwd 解析，绝对 `path` 也必须在
   cwd 或 `PI_HUB_UPLOAD_DIR` 子树内（`session` 先查会话库，再回落 live registry：刚建、还没落盘的会话也能当根）。realpath 之后的路径前缀判定（`root` 或 `root+sep` 开头）挡住 `..` 穿越、

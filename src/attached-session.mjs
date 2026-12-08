@@ -13,11 +13,16 @@
  *   2. **不发 `user_message`**：手机自己发的消息客户端已有乐观气泡，桌面自己敲的消息靠刷新历史，
  *      否则同一句话会出现两个气泡；
  *   3. 工具调用细节从 `.jsonl` 的 toolCall/toolResult 投影（没有 `tool_progress` 增量）；
- *   4. owner 掉线（指针消失/过期/心跳停）⇒ 自查到就 `stop("owner_gone")`，下一次写请求自然接管。
+ *   4. owner 掉线（指针消失/过期/心跳停）⇒ 自查到就 `stop("owner_gone")`，下一次写请求自然接管；
+ *   5. **图片/文件只传地址**：信箱是纯文本协议，所以 base64 先落到 `UPLOAD_DIR`（`/v1/upload` 同一约定），
+ *      正文里给 `[附件] <绝对路径>`；主人那边靠 read 工具自己取（没有二进制通道）。
  *
  * 对外形状与 `LiveSession` 同形（`pi-session.mjs`），server 不需要分支就能接上 SSE / snapshot。
  */
 import fs from "node:fs";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
 import { PREVIEW_MAX, readHistory } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
@@ -39,6 +44,47 @@ const READ_ONLY_COMMANDS = new Set([
 ]);
 /** 写命令 → 信箱的投递方式（`steer` 本轮插话，`followUp` 等 agent 说完）。 */
 const MAILBOX_COMMANDS = { prompt: "steer", steer: "steer", follow_up: "followUp" };
+/**
+ * attach 的图片/文件投递方式：**只给地址，不传二进制**。
+ * 信箱是纯文本协议（`pi-mailbox` 一行 JSON，没有二进制字段），而主人那边的 agent 有 read 工具，
+ * 所以 hub 把 base64 落到 `UPLOAD_DIR`（与 `POST /v1/upload` 同一目录/权限/命名），正文里给绝对路径。
+ * 扩展名按 mimeType 推，猜不到就 `.bin`（不假装认路）。
+ */
+const MIME_EXT = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/bmp": ".bmp",
+  "image/heic": ".heic",
+  "application/pdf": ".pdf",
+};
+
+/**
+ * 一张 `{data, mimeType}` → `UPLOAD_DIR` 里的绝对路径；不可用返回 `null`（调用方记 `skipped`）。
+ * 目录 0700、文件 0600、文件名 `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}-attachment<ext>`
+ * —— 与 `/v1/upload` 的落盘约定逐条一致，`/v1/files` 的上传根因此能直接列到它。
+ */
+/**
+ * 单个附件的字节闸：与 `POST /v1/upload` 的 `MAX_UPLOAD` 同口径（`src/server.mjs:32`，32MB）。
+ * 客户端已把图片压到长边 1568px / q82，但服务端不能信任它——不设闸的话，attach 路径能绕过
+ * `/v1/upload` 的 body 限制直接写满盘。超限的那张计入 `skipped` 降级，不写盘。
+ */
+const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+function writeAttachment(image) {
+  const data = typeof image?.data === "string" ? image.data : "";
+  const mimeType = typeof image?.mimeType === "string" ? image.mimeType.trim().toLowerCase() : "";
+  if (!data || !mimeType) return null;
+  const buf = Buffer.from(data, "base64");
+  if (!buf.length || buf.length > MAX_ATTACHMENT_BYTES) return null;
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true, mode: 0o700 });
+  const safe = `attachment${MIME_EXT[mimeType] ?? ".bin"}`;
+  const file = path.join(UPLOAD_DIR, `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}-${safe}`);
+  fs.writeFileSync(file, buf, { mode: 0o600 });
+  return file;
+}
 
 export class AttachedSession {
   /**
@@ -278,21 +324,41 @@ export class AttachedSession {
     );
   }
 
-  /** prompt / steer / follow-up → 主人的信箱（`deliverAs` 默认 steer = 本轮插话，不等收尾）。 */
+  /**
+   * prompt / steer / follow-up → 主人的信箱（`deliverAs` 默认 steer = 本轮插话，不等收尾）。
+   * `images` 落盘成绝对路径后拼进正文（`[附件] <path>`，空行隔开），仍是一次纯文本投递。
+   * 坏条目/写盘失败只降级成 `skipped`（不 500、不静默丢：返回体里数得出来）。
+   */
   #forward(type, payload, deliverAs) {
-    if (Array.isArray(payload?.images) && payload.images.length) {
-      throw new HttpError(
-        409,
-        `attach 模式只转发文本（没有 token 流也没有图片通道）：prompt 的 images 无法送达 pid ${this.owner?.pid}`,
-        "attached_read_only",
-      );
-    }
     const text = typeof payload?.message === "string" ? payload.message : typeof payload?.text === "string" ? payload.text : "";
-    if (!text.trim()) throw new HttpError(400, "text is required", "empty_message");
-    const file = sendMailboxMessage({ pid: this.owner.pid, text, from: "pi-hub", deliverAs });
-    this.log("attach forward", this.id, `${type}→pid ${this.owner.pid}`, file);
+    const attachments = [];
+    let skipped = 0;
+    for (const image of Array.isArray(payload?.images) ? payload.images : []) {
+      let written = null;
+      try {
+        written = writeAttachment(image);
+      } catch (err) {
+        this.log("attach attachment failed", this.id, err.message);
+      }
+      if (written) attachments.push(written);
+      else skipped += 1;
+    }
+    if (!text.trim() && !attachments.length) throw new HttpError(400, "text is required", "empty_message");
+    const refs = attachments.map((file) => `[附件] ${file}`).join("\n");
+    const body = text.trim() ? (refs ? `${text}\n\n${refs}` : text) : refs;
+    const file = sendMailboxMessage({ pid: this.owner.pid, text: body, from: "pi-hub", deliverAs });
+    this.log("attach forward", this.id, `${type}→pid ${this.owner.pid}`, file, `attachments=${attachments.length} skipped=${skipped}`);
     this.touch();
-    return { mode: "attached", owner: this.owner.pid, forwarded: true, deliverAs, file, command: type };
+    return {
+      mode: "attached",
+      owner: this.owner.pid,
+      forwarded: true,
+      deliverAs,
+      file,
+      command: type,
+      attachments,
+      skipped,
+    };
   }
 
   #state() {
