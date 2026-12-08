@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.3 — 2026-12-08
+
+**Windows CI：owner 判活依赖 /proc，跨进程用例改诚实 SKIP**
+
+- `test/lock-fallback.mjs` 的跨进程判活（活主人 ⇒ 409 / SIGKILL / 心跳过期）依赖
+  `pi-session-integrity` 的 `/proc` 取证（pid + starttime + boot_id）；Windows 上读不到 ⇒ 插件一律判死
+  ⇒ hub fail-open 接管。用例在非 Linux 打印 SKIP 并退出 0（不假装通过），Linux 覆盖不变。
+- 这是插件的既有平台边界，不是本仓回归；hub 在 Windows 上仍能起、能写，只是没有跨进程互斥。
+
 ## v0.17.2 — 2026-12-08
 
 **Windows CI：lock-fallback 的子进程动态 import 改 file:// URL**
