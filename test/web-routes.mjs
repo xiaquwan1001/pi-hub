@@ -8,13 +8,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import zlib from "node:zlib";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-webroutes-"));
 process.env.PI_HUB_CONFIG_DIR = tmp;
 delete process.env.PI_HUB_NO_AUTH;
 
 const { createHubServer } = await import("../src/server.mjs");
-const { resolveStaticPath } = await import("../src/static.mjs");
+const { assetVersion, resolveStaticPath } = await import("../src/static.mjs");
 const { HUB_VERSION } = await import("../src/update-check.mjs");
 
 const fakeFetchJson = async (url) =>
@@ -45,6 +46,19 @@ function rawGet(rawPath) {
 }
 
 const get = (p, headers = {}) => fetch(base + p, { headers });
+
+/** 原始字节请求：fetch 会自动解压，测压缩协商必须绕开它，显式带 accept-encoding。 */
+function rawRequest(rawPath, headers = {}, method = "GET") {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: rawPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 async function login(token) {
   const res = await fetch(`${base}/v1/web/login`, {
@@ -98,8 +112,54 @@ try {
   {
     const res = await get("/app.js");
     check("JS 响应带 CSP", (res.headers.get("content-security-policy") ?? "").includes("script-src 'self'"));
-    check("JS 缓存 5 分钟", res.headers.get("cache-control") === "public, max-age=300");
+    // 裸 URL（无 ?v=）的文本类一律 no-cache，靠内容哈希 ETag 走 304；长缓存只给带 ?v= 的 URL
+    check("JS 裸 URL 不长缓存（no-cache）", res.headers.get("cache-control") === "no-cache", res.headers.get("cache-control"));
+    check("JS 文本类带 vary: accept-encoding", (res.headers.get("vary") ?? "").includes("accept-encoding"));
     await res.text();
+  }
+
+  // ---------- 静态预压缩 / 内容哈希 ETag（web-mobile-perf R2 I1–I3） ----------
+  {
+    const identity = await rawRequest("/app.js", { "accept-encoding": "identity" });
+    const gz = await rawRequest("/app.js", { "accept-encoding": "gzip" });
+    const br = await rawRequest("/app.js", { "accept-encoding": "gzip, br" });
+    check("identity：无 content-encoding", !identity.headers["content-encoding"], identity.headers["content-encoding"] ?? "");
+    check("gzip：content-encoding=gzip", gz.headers["content-encoding"] === "gzip", gz.headers["content-encoding"]);
+    check("gzip：content-length = 实际下发字节", Number(gz.headers["content-length"]) === gz.body.length, `${gz.headers["content-length"]} vs ${gz.body.length}`);
+    check("gzip：解码后与原文逐字节相等", zlib.gunzipSync(gz.body).equals(identity.body));
+    check("gzip：压缩后更小", gz.body.length < identity.body.length, `${gz.body.length} < ${identity.body.length}`);
+    check("br 优先：content-encoding=br", br.headers["content-encoding"] === "br", br.headers["content-encoding"]);
+    check("br：解码后与原文逐字节相等", zlib.brotliDecompressSync(br.body).equals(identity.body));
+    check("br：比 gzip 更小", br.body.length < gz.body.length, `${br.body.length} < ${gz.body.length}`);
+    check("ETag 是内容哈希前 16 位（不是 size-mtime）", /^"[0-9a-f]{16}"$/.test(identity.headers.etag ?? ""), identity.headers.etag);
+    check("编码变体 ETag 带后缀（-br / -gz）", /-br"$/.test(br.headers.etag ?? "") && /-gz"$/.test(gz.headers.etag ?? ""), `${br.headers.etag} / ${gz.headers.etag}`);
+    const headBr = await rawRequest("/app.js", { "accept-encoding": "br" }, "HEAD");
+    check("HEAD：无 body 且 content-length 取协商后长度", headBr.body.length === 0 && Number(headBr.headers["content-length"]) === br.body.length, `${headBr.headers["content-length"]} vs ${br.body.length}`);
+    const gz304 = await rawRequest("/app.js", { "accept-encoding": "gzip", "if-none-match": gz.headers.etag });
+    check("304：仍带 vary: accept-encoding", (gz304.headers["vary"] ?? "").includes("accept-encoding"), gz304.headers["vary"]);
+  }
+
+  // ---------- HTML ?v= 注入 / modulepreload / immutable（R2 I4–I6） ----------
+  {
+    const html = await (await get("/")).text();
+    const vApp = (html.match(/\/app\.js\?v=([0-9a-f]{10})/) ?? [])[1];
+    check("HTML：/app.js 带 ?v=（= assetVersion 前 10 位）", Boolean(vApp) && vApp === assetVersion("/app.js"), `${vApp} vs ${assetVersion("/app.js")}`);
+    check("HTML：/style.css 带 ?v=", html.includes(`/style.css?v=${assetVersion("/style.css")}`));
+    const preloaded = ["markdown.js", "compose.js", "model.js"].every((n) => html.includes(`rel="modulepreload" href="/${n}?v=`));
+    check("HTML：head 内三条 modulepreload 且带 ?v=", preloaded);
+    check("HTML：源码里的裸引用已全部替换", !/src="\/app\.js"/.test(html));
+
+    const imm = await rawRequest(`/app.js?v=${vApp}`, { "accept-encoding": "identity" });
+    check("?v= 命中 → 1 年 immutable", imm.headers["cache-control"] === "public, max-age=31536000, immutable", imm.headers["cache-control"]);
+    const stamped = imm.body.toString("utf8");
+    check("JS：静态 import 也打了 ?v=", stamped.includes(`from "./markdown.js?v=${assetVersion("/markdown.js")}"`) && stamped.includes(`from "./compose.js?v=${assetVersion("/compose.js")}"`));
+    check("JS：跨行 import 块里的 model.js 也打了 ?v=", stamped.includes(`./model.js?v=${assetVersion("/model.js")}"`));
+    const cssImm = await rawRequest(`/style.css?v=${assetVersion("/style.css")}`, { "accept-encoding": "identity" });
+    check("CSS ?v= 命中 → 1 年 immutable", (cssImm.headers["cache-control"] ?? "").includes("immutable"));
+    const stale = await rawRequest("/app.js?v=deadbeef00", { "accept-encoding": "identity" });
+    check("?v= 不匹配 → 回落 no-cache", stale.headers["cache-control"] === "no-cache", stale.headers["cache-control"]);
+    const sw = await rawRequest("/sw.js", { "accept-encoding": "gzip" });
+    check("SW 恒 no-cache", sw.headers["cache-control"] === "no-cache", sw.headers["cache-control"]);
   }
 
   // ETag / 304

@@ -376,6 +376,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /hasOlderSessions/.test(app) && /lastSessionCursor/.test(app) && /mergeSessionPages/.test(app) && /olderSessionsQuery/.test(app),
   );
   check("loadSessions 支持 older 参数并用 before 游标", /async function loadSessions\(\{ older = false \} = \{\}\)/.test(app) && loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions))"));
+  // R2：首屏 40 行（慢网小响应），翻页仍默认 200；首屏不再有裸 limit=200 字面量
+  check("首屏用 FIRST_PAGE_LIMIT（无裸 /v1/sessions?limit=200）", loadBody.includes("olderSessionsQuery(null, FIRST_PAGE_LIMIT)") && !loadBody.includes('"/v1/sessions?limit=200"'));
+  check("FIRST_PAGE_LIMIT 从 model.js 引入", /\bFIRST_PAGE_LIMIT,/.test(app));
   check("loadSessions 消费服务端 total/truncated", loadBody.includes("data?.total") && loadBody.includes("data?.truncated"));
   check("更早页按 id 合并去重", loadBody.includes("mergeSessionPages(state.sessions, incoming)"));
   check("抽屉渲染用 total 判断是否还有更早", /hasOlderSessions\(state\.sessionTotal, state\.sessions\.length\)/.test(app));

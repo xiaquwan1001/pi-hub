@@ -5,6 +5,36 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.16.0 — 2026-12-08
+
+**开机拉起会话（pi-hub boot）/ 网页静态层提速（web-mobile-perf R2）**
+
+### 开机拉起会话
+
+- 新增隐藏命令 `pi-hub boot`：读 `~/.config/pi-hub/boot-sessions.json`（`{version:1,sessions:[{cwd,name?,model?,prompt?,enabled?,maxAgeHours?}]}`），
+  按 `realpath(cwd)` 对 live 集合幂等拉起；`prompt` 缺省只开 idle，`maxAgeHours`（默认 24）按该目录最近一次会话活动判定，过期 `skip reason=expired`。
+- 失败口径：配置坏/字段非法 → exit 2；单条失败（`missing_dir`/`too_many_live`/`lock_conflict`/`prompt_rejected`/`hub_unreachable`/`hub_too_old`…）
+  只记 `BOOT skip` 一行、不影响其它条目、整体 exit 0。`--dry-run --json --config --wait-ready` 齐全。
+- `GET /v1/sessions?live=1` 只回 `registry.list()` 快照（合并列表 200 行窗口会把 live 但 idle 久的会话挤出去，不能拿来判 live）。
+- 典型部署：`pi-hub-boot.timer`（`OnBootSec=90s`）+ oneshot service（`After=pi-hub.service`）。
+
+**手机网页加载提速（静态层放大器的收窄，web-mobile-perf R2）**
+
+- **静态预压缩**：`src/static.mjs` 按 `accept-encoding` 协商 **br 优先 / gzip 兜底**，带 `content-encoding` 与
+  `vary: accept-encoding`（200 与 304 都有）；只压文本类（html/js/mjs/css/json/webmanifest/svg/md/txt）且 `size >= 256`，
+  按 `(realpath, mtimeMs, size)` 缓存压缩产物。首屏静态 215,042 → **59,966 bytes（br，省 72.1 %）** / 73,088（gzip，省 66.0 %）。
+- **内容哈希 ETag + immutable**：ETag 改为 sha256 前 16 位（br/gzip 变体加 `-br`/`-gz` 后缀），不再用 size+mtime；
+  文本类带 `?v=<内容哈希前 10 位>` 时下发 `public, max-age=31536000, immutable`，`v` 不匹配或裸 URL 回落 `no-cache`，
+  HTML 与 `sw.js` 恒 `no-cache`（图片等非文本维持 `max-age=300`）。
+- **宿主端版本注入**：`web/index.html` 只放 `<!--__PRELOADS__-->` 占位，宿主端下发时把 `href/src` 的 `/x.css|/x.js` 补 `?v=`、
+  展开成 `markdown.js`/`compose.js`/`model.js` 三条 `modulepreload`；`/app.js` 的静态 `import` 与动态 `import()` 也打 `?v=`
+  （依赖换版本 → app.js 的 ETag 也跟着换，不会串版本缓存）。
+- **首屏会话 40 行**：`web/model.js` 导出 `FIRST_PAGE_LIMIT = 40`，首屏 `/v1/sessions` 由 `limit=200`（90 KB 响应）降到 40 行；
+  「加载更早」翻页仍默认 200 行，服务端语义不变。
+- **SW 缓存名递增**：`pihub-shell-v4` → `pihub-shell-v5`（仍 network-first、install 不预热，策略未改）。
+- 门禁：`test/web-routes.mjs` 增 br/gzip 解码比对、`vary`、HEAD 长度、内容哈希 ETag、`?v=` immutable、HTML/modulepreload 注入断言；
+  `test/web-model.mjs` / `test/web-ui.mjs` 钉 `FIRST_PAGE_LIMIT` 与「首屏无裸 limit=200」。
+
 ## v0.15.0 — 2026-12-08
 
 **原生命令可用 / 会话锁内置化 / 网页与手机对齐**

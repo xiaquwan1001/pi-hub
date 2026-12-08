@@ -5,6 +5,7 @@
 import { renderMarkdown } from "./markdown.js";
 import { draftKeyOf, draftStorageKey, isPinned } from "./compose.js";
 import {
+  FIRST_PAGE_LIMIT,
   FONT_SCALE_CHOICES,
   HISTORY_CACHE_PREFIX,
   THEME_CHOICES,
@@ -335,7 +336,7 @@ function activeWorkspacePath() {
 }
 
 /**
- * 会话列表分页（lane A/C）：首屏 `limit=200`，服务端回 `{sessions,total,truncated}`；
+ * 会话列表分页（lane A/C）：首屏 `FIRST_PAGE_LIMIT`（40 行，慢网下小响应），服务端回 `{sessions,total,truncated}`；
  * `older=true` 用已载入最后一行的 `updatedAt` 当 `before` 游标，追加更早一页。
  * 服务端 total 是全局数（不受 limit/before 影响），所以「还有更早」由 total 判定，
  * 不用「返回条数 < limit」去猜（那会把最后一页误判成还有）。
@@ -346,7 +347,7 @@ async function loadSessions({ older = false } = {}) {
   if (older && state.sessionsLoadingOlder) return;
   if (older) state.sessionsLoadingOlder = true;
   try {
-    const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : "/v1/sessions?limit=200";
+    const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : olderSessionsQuery(null, FIRST_PAGE_LIMIT);
     const [data, workspaceData] = await Promise.all([
       api(query),
       older ? null : api("/v1/workspaces?limit=2000").catch(() => null),

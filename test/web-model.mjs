@@ -3,6 +3,7 @@
 // 重点：toolResult 行必须按 toolCallId 并回工具卡片（否则重开会话后 bash 卡片只有「完成」、
 // 展开没内容、也没有耗时）。
 import {
+  FIRST_PAGE_LIMIT,
   compareVersionText,
   displayPathLabel,
   firstRunGuide,
@@ -342,6 +343,10 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   );
   check("olderSessionsQuery 无游标 → 第一页", olderSessionsQuery(null) === "/v1/sessions?limit=200");
   check("olderSessionsQuery 自定义 limit", olderSessionsQuery(null, 50) === "/v1/sessions?limit=50");
+  // 首屏小响应（R1-DIAGNOSIS M6）：40 行，翻页仍默认 200
+  check("FIRST_PAGE_LIMIT = 40", FIRST_PAGE_LIMIT === 40, String(FIRST_PAGE_LIMIT));
+  check("首屏查询走 FIRST_PAGE_LIMIT", olderSessionsQuery(null, FIRST_PAGE_LIMIT) === "/v1/sessions?limit=40");
+  check("不带 limit 参数时仍是 200（翻页语义不变）", olderSessionsQuery("2026-12-07T09:00:00.000Z").startsWith("/v1/sessions?limit=200&before="));
 
   const merged = mergeSessionPages(rows, [{ id: "a", updatedAt: "2026-12-07T09:00:00.000Z" }, { id: "0", updatedAt: "2026-12-07T08:00:00.000Z" }]);
   check("mergeSessionPages 去重且保留旧页顺序", merged.map((r) => r.id).join(",") === "b,a,0", merged.map((r) => r.id).join(","));

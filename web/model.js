@@ -328,6 +328,12 @@ export function groupCollapsedText(count) {
 }
 
 /**
+ * 首屏会话行数：手机慢网下 `/v1/sessions?limit=200` 单响应 90 KB（R1-DIAGNOSIS M6），
+ * 首屏只要够填满抽屉的一屏即可，更多由「加载更早」（默认 200）继续翻。
+ */
+export const FIRST_PAGE_LIMIT = 40;
+
+/**
  * 会话列表分页（服务端契约 `{sessions,total,truncated}`，见 README `/v1/sessions`）。
  * 这里只放纯逻辑，`app.js` 负责请求与渲染：
  *   - 游标取「已载入列表最后一行」的 `updatedAt`（服务端语义：严格小于）；
