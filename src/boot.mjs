@@ -168,7 +168,8 @@ export function planBootSessions({
   for (const row of live) {
     if (typeof row?.cwd === "string" && row.cwd) liveKeys.add(realpath(row.cwd));
   }
-  let liveCount = liveKeys.size;
+  const liveBefore = liveKeys.size;
+  let liveCount = liveBefore;
   const decisions = [];
   const counts = { open: 0, skip: 0 };
   for (const [index, item] of sessions.entries()) {
@@ -212,7 +213,9 @@ export function planBootSessions({
     counts.open += 1;
     decisions.push(base);
   }
-  return { decisions, counts, liveCount };
+  // liveBefore = 判前已有 live 数；liveAfter = 判后（含计划 open）；willOpen = counts.open。
+  // 以前只回一个 liveCount（= liveAfter），调用方容易读成「当前 live 数」。
+  return { decisions, counts, liveBefore, liveAfter: liveCount, willOpen: counts.open };
 }
 
 /** 打开失败的 code → 契约里的 skip reason（会话锁 / MAX_LIVE 与会话恢复共用一套口径）。 */
@@ -248,8 +251,10 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
       continue;
     }
     if (dryRun) {
-      opened.push({ ...decision, id: null, prompt: "dry-run" });
-      log(`BOOT dry-run cwd=${decision.realCwd}`);
+      // 判定清单要看的是「真跑会发什么」：保留 decision.prompt 原文，只额外标 wouldPrompt。
+      const wouldPrompt = Boolean(decision.prompt);
+      opened.push({ ...decision, id: null, wouldPrompt });
+      log(`BOOT dry-run cwd=${decision.realCwd} would_prompt=${wouldPrompt ? "yes" : "no"}`);
       continue;
     }
     let session;
@@ -262,7 +267,7 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
       continue;
     }
     const id = session?.id ?? session?.session?.id ?? null;
-    let promptState = "none";
+    let promptSent = false;
     if (decision.prompt) {
       if (!id) {
         // 服务端没回 id 就发不了 prompt：按 open_failed 记，不静默当作成功。
@@ -272,7 +277,7 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
       }
       try {
         await promptSession(id, decision.prompt);
-        promptState = "sent";
+        promptSent = true;
       } catch (err) {
         const reason = promptFailureReason(err);
         skipped.push({ ...decision, action: "skip", reason, id });
@@ -280,8 +285,8 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
         continue;
       }
     }
-    opened.push({ ...decision, id, prompt: promptState });
-    log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd} prompt=${promptState}`);
+    opened.push({ ...decision, id, promptSent });
+    log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd} prompt=${promptSent ? "sent" : "none"}`);
   }
   return { opened, skipped };
 }

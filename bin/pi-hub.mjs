@@ -770,7 +770,16 @@ if (command === "boot") {
   if (jsonOut) {
     console.log(
       JSON.stringify(
-        { file: config.file, missing: Boolean(config.missing), dryRun, liveCount: plan.liveCount, opened, skipped },
+        {
+          file: config.file,
+          missing: Boolean(config.missing),
+          dryRun,
+          liveBefore: plan.liveBefore,
+          willOpen: plan.willOpen,
+          liveAfter: plan.liveAfter,
+          opened,
+          skipped,
+        },
         null,
         2,
       ),

@@ -158,7 +158,12 @@ const mk = (over = {}) => ({ name: null, model: null, prompt: null, enabled: tru
     ["/e", "skip", "expired"],
     ["/f", "skip", "missing_dir"],
   ]);
-  checkEq("计数：open=1 skip=5 liveCount=2", [plan.counts, plan.liveCount], [{ open: 1, skip: 5 }, 2]);
+  checkEq("计数：open=1 skip=5 / liveBefore=1 liveAfter=2 willOpen=1", [plan.counts, plan.liveBefore, plan.liveAfter, plan.willOpen], [
+    { open: 1, skip: 5 },
+    1,
+    2,
+    1,
+  ]);
 }
 {
   const plan = planBootSessions({
@@ -236,6 +241,11 @@ const openOk = (calls) => async (opts) => {
   });
   checkEq("开成功的两条进 opened，skip 的原样进 skipped", [result.opened.length, result.skipped.length], [2, 1]);
   checkEq("有 prompt 的发一次、无 prompt 的不发", prompts, [["id-a", "干活"]]);
+  checkEq("opened 保留 prompt 原文 + promptSent 标记（不把文本覆盖成状态词）", [result.opened[0].prompt, result.opened[0].promptSent, result.opened[1].promptSent], [
+    "干活",
+    true,
+    false,
+  ]);
   checkEq("journal 行：ok 带 id 与 prompt=sent|none", lines, [
     "BOOT ok id=id-a cwd=/a prompt=sent",
     "BOOT ok id=id-b cwd=/b prompt=none",
@@ -245,14 +255,21 @@ const openOk = (calls) => async (opts) => {
 {
   const { lines, log } = collect();
   const calls = [];
-  await executeBoot({
+  const prompts = [];
+  const result = await executeBoot({
     decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
     openSession: openOk(calls),
     promptSession: async () => {},
     log,
     dryRun: true,
   });
-  checkEq("dry-run：一条都不开（零副作用），只打判定", [calls.length, lines], [0, ["BOOT dry-run cwd=/a"]]);
+  checkEq("dry-run：一条都不开（零副作用），只打判定 + 保留会发的 prompt 原文", [calls.length, lines, result.opened[0].prompt, result.opened[0].wouldPrompt], [
+    0,
+    ["BOOT dry-run cwd=/a would_prompt=yes"],
+    "干活",
+    true,
+  ]);
+  checkEq("dry-run 不真发：promptSession 零调用", prompts.length, 0);
 }
 {
   const { lines, log } = collect();

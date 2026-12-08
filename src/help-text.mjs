@@ -184,7 +184,8 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
 
   --config <path>    配置文件（默认 $PI_HUB_CONFIG_DIR/boot-sessions.json）
   --dry-run          只打判定，不开会话、不发消息
-  --json             机器可读 {file,missing,dryRun,liveCount,opened,skipped}
+  --json             机器可读 {file,missing,dryRun,liveBefore,willOpen,liveAfter,opened,skipped}
+                     liveBefore/willOpen/liveAfter 分开给，避免把「判后 live 数」读成「当前 live 数」
   --wait-ready 60s   先轮询 /v1/health 到就绪（After= 只保证顺序，不保证已经能应答）
 
 配置（version 1）
@@ -195,6 +196,7 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
 幂等：按 realpath(cwd) 对 live 集合匹配，已有活会话的目录跳 reason=live。
 日志一行一条（unit 直落 journal）：
   BOOT ok id=<id> cwd=<real> prompt=sent|none
+  BOOT dry-run cwd=<real> would_prompt=<yes|no>
   BOOT skip cwd=<real> reason=<disabled|missing_dir|live|expired|too_many_live|lock_conflict|session_locked|prompt_rejected|file_missing|permission_denied|open_failed|hub_unreachable|hub_too_old>
 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（包括全部 SKIP）= 0。`,
   "doctor": `pi-hub doctor — 自检：pi 二进制 / 会话目录 / token / 会话锁来源 / 可见会话数
