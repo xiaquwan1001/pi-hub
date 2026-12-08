@@ -30,10 +30,43 @@ import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 const RING_MAX = 2000;
 /** tail 轮询间隔：桌面写一行 → 手机最迟 500 ms 后看到（无 token 流，够用且不烧 CPU）。 */
 export const ATTACH_TAIL_MS = 500;
-/** 文件多久没再增长就认为这一轮结束（`settled`）。 */
-export const ATTACH_SETTLE_MS = 1200;
-/** `isStreaming` 的判定窗口：最近 1.5 s 文件有增长。 */
-const STREAMING_WINDOW_MS = 1500;
+/**
+ * 一轮「等待中」最长维持多久：owner 活着但文件再也没有收口记录（进程卡死/被 SIGSTOP）。
+ * 这是兜底，不是正常收口路径 —— 正常收口只看**文件尾部消息的语义**，不看静默时长。
+ */
+export const ATTACH_PENDING_MAX_MS = 30 * 60_000;
+/**
+ * 终态 stopReason：出现这些才算「这一轮真的说完了」。
+ * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
+ */
+const TERMINAL_STOP_REASONS = new Set(["stop", "end_turn", "endTurn", "max_tokens", "length", "content_filter", "aborted", "error"]);
+
+/** assistant 消息是否以工具调用收尾（这一轮还在等工具结果/下一次模型调用）。 */
+function hasToolCall(content) {
+  if (!Array.isArray(content)) return false;
+  return content.some((b) => b?.type === "toolCall");
+}
+
+/**
+ * 一条会话消息对应的「这一轮还在不在跑」（纯函数，单测 `test/owner-attach.mjs`）：
+ * - `user`：prompt 已落盘、模型还没出第一个字 ⇒ **等待中**（上游慢也不许收口）；
+ * - `toolResult`：工具跑完、等下一次模型调用 ⇒ 等待中；
+ * - `assistant`：带 toolCall / stopReason=toolUse ⇒ 等待中；否则按终态 stopReason 收口；
+ * - 其它（不认识的消息类型）⇒ `null`（调用方保持现状，不据此改状态）。
+ *
+ * 为什么不能用「文件静默 1.2s」当收口判据：上游网关慢时首 token 可能几十秒才来，
+ * 静默判据会把还在跑的这轮 emit 成 `settled`，手机端「思考中…」消失、会话显示已完成。
+ */
+export function turnPending(message) {
+  const role = message?.role;
+  if (role === "user" || role === "toolResult") return true;
+  if (role === "assistant") {
+    if (message.stopReason === "toolUse" || hasToolCall(message.content)) return true;
+    if (message.stopReason == null) return null; // 缺字段：不知道就不知道，别猜
+    return !TERMINAL_STOP_REASONS.has(message.stopReason);
+  }
+  return null;
+}
 /** attach 模式下允许的只读命令（与 `LiveSession.READ_ONLY_COMMANDS` 的只读子集同口径）。 */
 const READ_ONLY_COMMANDS = new Set([
   "get_state",
@@ -125,6 +158,12 @@ export class AttachedSession {
     /** tail 游标：`consumed` = 已解析到的字节偏移（含 `partial`），`ino` = 上次看到的 inode。 */
     this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
     this.lastGrowthAt = 0;
+    /** 这一轮是否还没收口（见 `turnPending`）：由文件尾部最后一条 message 的语义决定。 */
+    this.pendingTurn = false;
+    /** 最后一条 message 的 role（user ⇒ 客户端显示「思考中…」，其余 ⇒ 「正在回答…」）。 */
+    this.lastRole = null;
+    /** 进入 pending 的时刻（只给 `ATTACH_PENDING_MAX_MS` 兜底用）。 */
+    this.pendingSince = 0;
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
   }
@@ -137,6 +176,9 @@ export class AttachedSession {
     this.log("attach mode", this.id, `owner pid ${this.owner.pid}`, this.sessionFile);
     this.adoptFirstUserText();
     this.#refreshProjection();
+    // 打开时主人还在跑（刚发完 prompt、上游慢）⇒ 快照里就得是 running/thinking，
+    // 手机进会话才显示「思考中…」而不是「已完成」。
+    if (this.pendingTurn) this.state.status = this.#statusForPending();
     // 起点对齐到当前文件尾：打开会话不能把整份历史当成「刚发生」重放（客户端会看到一串重复气泡）。
     const stat = fs.statSync(this.sessionFile);
     this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
@@ -146,16 +188,40 @@ export class AttachedSession {
     return this;
   }
 
-  /** 只读投影：`messageCount` / 首条用户消息 / `isStreaming`。 */
+  /** 只读投影：`messageCount` / 首条用户消息 / 这一轮是否还在跑（`isStreaming`）。 */
   #refreshProjection() {
     const messages = readHistory(this.sessionFile);
     this.state.messageCount = messages.length;
-    this.state.isStreaming = this.lastGrowthAt > 0 && Date.now() - this.lastGrowthAt < STREAMING_WINDOW_MS;
+    this.#syncPending(messages);
+    // isStreaming 的语义改成「这一轮还没收口」，不再用「最近 1.5 s 有增长」：
+    // 上游慢时文件长时间不增长，但这一轮明确还在跑（尾部是 user / toolResult / 带 toolCall 的 assistant）。
+    this.state.isStreaming = this.pendingTurn;
     if (!this.firstUserText) {
       const first = messages.find((m) => m.role === "user" && m.text);
       if (first) this.firstUserText = first.text.slice(0, PREVIEW_MAX);
     }
     return messages;
+  }
+
+  /** 用一组消息（文件投影）刷新 pending 状态；进入 pending 时记时间戳（兜底超时用）。 */
+  #syncPending(messages) {
+    const last = [...messages].reverse().find((m) => m?.role === "user" || m?.role === "assistant" || m?.role === "toolResult") ?? null;
+    this.#applyMessageState(last);
+  }
+
+  /** 一条 message 落地：更新 pending/角色/进入时刻。`turnPending` 返回 null（缺字段/不认识）时保持现状。 */
+  #applyMessageState(message) {
+    const pending = message ? turnPending(message) : false;
+    if (message) this.lastRole = message.role ?? null;
+    if (pending === null) return;
+    if (pending && !this.pendingTurn) this.pendingSince = Date.now();
+    if (!pending) this.pendingSince = 0;
+    this.pendingTurn = pending;
+  }
+
+  /** 等待中的状态文案口径：尾部是 user（模型还没出第一个字）⇒ thinking，其余 ⇒ running。 */
+  #statusForPending() {
+    return this.lastRole === "user" ? "thinking" : "running";
   }
 
   #scheduleTail() {
@@ -170,7 +236,11 @@ export class AttachedSession {
     this.timer.unref?.();
   }
 
-  /** 一次 tail：增量读、只吃完整行、复查 owner、必要时发 settled。 */
+  /** 一次 tail：增量读、只吃完整行、复查 owner、必要时发 settled。
+   *
+   * 收口判据 = **文件尾部最后一条 message 的语义**（`turnPending`），不是「文件静默多久」：
+   * 上游模型慢时，user 消息落盘后可能几分钟没有新行，静默判据会把这轮误判成结束，
+   * 手机端「思考中…」被清掉、会话显示成已完成（用户 2026-12-08 报的「中间断一段」）。 */
   #tick() {
     if (this.closed) return;
     const ownerState = readOwner(this.sessionFile);
@@ -198,12 +268,7 @@ export class AttachedSession {
     }
     this.tail.ino = stat.ino;
     if (stat.size <= this.tail.consumed) {
-      if (this.state.status === "running" && Date.now() - this.lastGrowthAt >= ATTACH_SETTLE_MS) {
-        this.state.status = "idle";
-        this.state.isStreaming = false;
-        this.#refreshProjection();
-        this.emit({ type: "settled", aborted: false, status: "idle" });
-      }
+      this.#reconcileTurn();
       return;
     }
 
@@ -226,12 +291,12 @@ export class AttachedSession {
       // 只有半行：留着等下一次（半行 JSON 解析必失败，丢了就是永久缺一句）。
       this.tail.partial = data;
       this.lastGrowthAt = Date.now();
-      this.#markRunning();
+      // 只有半行（还没写完的消息）：先按「有内容在动」显示 running，下一 tick 解析出语义再修正。
+      if (!this.pendingTurn && this.state.status === "idle") this.#markRunning("running");
       return;
     }
     this.tail.partial = data.subarray(lastNewline + 1);
     this.lastGrowthAt = Date.now();
-    this.#markRunning();
     for (const line of data.subarray(0, lastNewline).toString("utf8").split("\n")) {
       if (!line.trim()) continue;
       let rec;
@@ -242,14 +307,46 @@ export class AttachedSession {
       }
       this.#emitRecord(rec);
     }
+    // 这批记录解析完：按尾部语义对齐状态（刚落进终态 assistant ⇒ 立即收口，不再等静默计时）。
+    this.#reconcileTurn();
   }
 
-  #markRunning() {
+  /**
+   * 按文件尾部的语义把状态对齐到「还在跑」或「已收口」；一个 tick 内最多发一次事件。
+   * - pending ⇒ 保持/切到 thinking|running（**绝不**因为静默就 settled）；
+   * - 非 pending ⇒ 若状态还是 running/thinking 就收口（settled + idle）。
+   */
+  #reconcileTurn() {
+    if (this.pendingTurn) {
+      if (Date.now() - this.pendingSince >= ATTACH_PENDING_MAX_MS) {
+        // 兜底：owner 活着但这一轮 30 min 没有落任何收口记录（进程卡死）。收口成 idle，避免永远转圈。
+        this.log("attach pending timeout", this.id, `${this.lastRole ?? "?"} > ${ATTACH_PENDING_MAX_MS}ms`);
+        this.pendingTurn = false;
+        this.pendingSince = 0;
+        this.#settle();
+        return;
+      }
+      this.#markRunning(this.#statusForPending());
+      return;
+    }
+    if (this.state.status === "running" || this.state.status === "thinking") this.#settle();
+  }
+
+  #settle() {
+    this.state.status = "idle";
+    this.state.isStreaming = false;
+    this.emit({ type: "settled", aborted: false, status: "idle" });
+  }
+
+  #markRunning(status = "running") {
     this.touch();
-    if (this.state.status === "running") return;
-    this.state.status = "running";
+    if (this.state.status === status) {
+      this.state.isStreaming = true;
+      return;
+    }
+    this.state.status = status;
     this.state.isStreaming = true;
-    this.emit({ type: "status", status: "running" });
+    this.emit({ type: "status", status });
   }
 
   /**
@@ -259,6 +356,8 @@ export class AttachedSession {
   #emitRecord(rec) {
     if (!rec || rec.type !== "message" || !rec.message) return;
     const m = rec.message;
+    // 每落一条 message 就刷新「这一轮还在不在跑」：收口/等待都由内容决定，不看静默时长。
+    this.#applyMessageState(m);
     const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
     if (m.role === "assistant") {
       this.state.messageCount += 1;

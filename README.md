@@ -831,6 +831,12 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
   坏条目（缺 `data`/`mimeType`、空数据、写盘失败）**降级跳过**：不 500、不 409，返回体里 `skipped` 计数；
   一条都用不了且没有文本时才 `400 empty_message`。上传目录里的文件按 `/v1/upload` 的老规矩自己轮转清理
   （`PI_HUB_UPLOAD_TTL_MS` / `PI_HUB_UPLOAD_MAX_FILES` / `PI_HUB_UPLOAD_MAX_BYTES`，见 `src/prune-files.mjs`），attach 不额外删。
+- **本轮结束看“文件尾部消息的语义”，不看静默时长**（2026-12-08 修）：attach 每 500 ms tail，一句话落盘后用
+  `user` / `toolResult` / `assistant(toolUse|含 toolCall)` 判“这一轮还在跑”（`status: thinking|running`，绝不早发 `settled`），
+  只有尾部是终态 `assistant`（`stopReason` 不是 `toolUse`、也不带 toolCall）才发 `settled`。
+  这里原来用“文件静默 1.2 s 就算结束”：上游模型慢、首 token 几十秒不来时，手机端「思考中…」会提前消失、
+  会话被判成“已完成”，看起来像 AI 工作中断了。`isStreaming` 与 `get_state` 的同一字段现在也是这个语义
+  （“这一轮还没收口”），只有 owner 活着但 30 min 没有收口记录才兜底收口。
 - **owner 掉线 ⇒ 自动退出 attach**：轮询复查指针，主人消失/心跳过期就发 `settled` 再 `stop("owner_gone")`；
   下一次写请求自然改走 spawn（= 主线交接）。
 - **重启是人工步骤**：改完这些行为不自动重启 hub（`systemctl --user restart pi-hub` 或 `pi-hub restart` 由你自己决定时机）。

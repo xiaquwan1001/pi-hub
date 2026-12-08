@@ -341,7 +341,9 @@ await awaitTest("get_state：messageCount / isStreaming / sessionFile", async ()
   assert.equal(state.sessionId, "s-proj");
   assert.equal(state.sessionFile, projectionFile);
   assert.equal(state.messageCount, 3);
-  assert.equal(state.isStreaming, false);
+  // 语义变更（chat-scroll-r1 同日修）：isStreaming = 「这一轮还没收口」。
+  // 夹具尾行是 toolResult（工具跑完等下次模型调用）⇒ 还在跑；旧实现用「最近 1.5s 有增长」会误报 false。
+  assert.equal(state.isStreaming, true);
 });
 
 await awaitTest("get_session_stats：message 计数 + tokens 聚合", async () => {
@@ -604,6 +606,108 @@ await awaitTest("tail：追加一条 assistant 行 → assistant_message/turn_en
   assert.ok(types.includes("tool_end") && events.find((ev) => ev.type === "tool_end").preview === "/tmp");
   assert.equal(types.filter((t) => t === "user_message").length, 0, "attach 不许发 user_message（会双气泡）");
   assert.ok(types.includes("status"), "文件增长应发 status");
+});
+
+// ---------------------------------------------------------------- 6b) 慢上游：收口看尾部语义，不看静默时长
+// 用户 2026-12-08 报的 bug：网关上游慢时，手机端「思考中…」1.2s 后消失、会话被判成已停止。
+// 根因是旧实现用 ATTACH_SETTLE_MS=1200 的「文件静默」当收口判据。
+const appendLine = (file, rec) => fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+const userRec = (text) => ({ type: "message", id: `u-${Math.random().toString(36).slice(2, 7)}`, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text }] } });
+const assistantRec = (opts = {}) => ({
+  type: "message",
+  id: `a-${Math.random().toString(36).slice(2, 7)}`,
+  timestamp: nowIso(),
+  message: {
+    role: "assistant",
+    content: opts.content ?? [{ type: "text", text: "答完了" }],
+    stopReason: opts.stopReason,
+    timestamp: Date.now(),
+  },
+});
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+await awaitTest("慢上游：user 消息后静默 2.5s 不得 settled，状态保持 thinking（客户端才显示思考中…）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-slow", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-slow", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  appendLine(file, userRec("上游很慢的一句"));
+  // > 旧阈值（1200ms）：旧实现会在 1.2s 静默后发 settled
+  await waitMs(ATTACH_TAIL_MS * 2 + 1_300);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, "慢上游被误判成收口（settled）");
+  assert.ok(events.some((ev) => ev.type === "status" && ev.status === "thinking"), `应发 status=thinking（拿到 ${events.map((e) => e.type + ":" + (e.status ?? "")).join(",")}）`);
+  assert.equal(snap.status, "thinking", `状态应保持 thinking（拿到 ${snap.status}）`);
+  assert.equal(snap.isStreaming, true, "isStreaming 应为 true");
+});
+
+await awaitTest("慢上游：toolResult / assistant(toolUse) 尾巴同样算 running，不 settled", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-tool", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-tool", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  appendLine(file, userRec("跑个工具"));
+  appendLine(file, assistantRec({ stopReason: "toolUse", content: [{ type: "toolCall", id: "tc-slow", name: "bash", arguments: { cmd: "sleep 90" } }] }));
+  appendLine(file, { type: "message", id: "r-slow", timestamp: nowIso(), message: { role: "toolResult", toolCallId: "tc-slow", toolName: "bash", content: [{ type: "text", text: "ok" }] } });
+  await waitMs(ATTACH_TAIL_MS * 2 + 1_300);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, "工具/等模型阶段被误判收口");
+  assert.equal(snap.status, "running");
+  assert.equal(snap.isStreaming, true);
+});
+
+await awaitTest("终态 assistant 落地 ⇒ 立即 settled（不再等静默窗口），状态回 idle", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-done", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-done", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  appendLine(file, userRec("快答"));
+  await waitMs(ATTACH_TAIL_MS + 200); // 让 user 行先落到 pending
+  appendLine(file, assistantRec({ stopReason: "stop" }));
+  const deadline = Date.now() + 1_500;
+  while (Date.now() < deadline && !events.some((ev) => ev.type === "settled")) await waitMs(30);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 1, "终态落盘后应收口一次");
+  assert.equal(snap.status, "idle");
+  assert.equal(snap.isStreaming, false);
+});
+
+await awaitTest("进会话时主人还在跑（尾部是 user）⇒ 快照就是 thinking/running，不是已完成", async () => {
+  const file = sessionFileFixture([
+    { type: "session", id: "s-mid", cwd: TMP, timestamp: nowIso() },
+    userRec("半路进来看"),
+  ]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-mid", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  await session.start();
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(snap.status, "thinking", `尾行是 user 应判 thinking（拿到 ${snap.status}）`);
+  assert.equal(snap.isStreaming, true);
+});
+
+await awaitTest("turnPending 纯函数：user/toolResult/toolUse ⇒ true；终态 assistant ⇒ false；未知 ⇒ null", async () => {
+  const { turnPending } = await import("../src/attached-session.mjs");
+  assert.equal(turnPending({ role: "user", content: [] }), true);
+  assert.equal(turnPending({ role: "toolResult", content: [] }), true);
+  assert.equal(turnPending({ role: "assistant", stopReason: "toolUse", content: [] }), true);
+  assert.equal(turnPending({ role: "assistant", stopReason: "stop", content: [{ type: "toolCall", id: "t" }] }), true);
+  assert.equal(turnPending({ role: "assistant", stopReason: "stop", content: [] }), false);
+  assert.equal(turnPending({ role: "assistant", stopReason: "aborted", content: [] }), false);
+  assert.equal(turnPending({ role: "system" }), null);
+  assert.equal(turnPending(null), null);
 });
 
 await awaitTest("tail：owner 掉线 ⇒ settled + stop(owner_gone)，registry 里被移除", async () => {
