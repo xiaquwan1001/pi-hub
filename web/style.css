@@ -362,6 +362,15 @@ select:focus {
   flex-wrap: wrap;
 }
 
+/* 每轮用量（W4）：跟在 assistant 的 `model · 耗时` 后面，同一条 meta 行；无数据时 hidden */
+.meta .turn-usage {
+  opacity: 0.9;
+}
+
+.meta .turn-usage[hidden] {
+  display: none;
+}
+
 /* 消息操作不再常显：复制/分叉/用量走气泡上的右键 / 长按上下文菜单（见 .ctx-menu）。
  * 以前常显的 `.msg-actions` 行即使 hover 才提亮也永久占一行高度（W1-a/W1-b）。 */
 
@@ -840,30 +849,6 @@ select:focus {
   white-space: nowrap;
 }
 
-.usage-bar {
-  /* 一行就够：上下文/占用/tok·s/缓存命中/成本合并成一句（W1-b），窄屏再用 CSS 切窄版。 */
-  font-size: 11px;
-  color: var(--fg-dim);
-  padding: 0 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#usage-narrow {
-  display: none;
-}
-
-@media (max-width: 419.98px) {
-  #usage-full {
-    display: none;
-  }
-
-  #usage-narrow {
-    display: inline;
-  }
-}
-
 .attachments {
   display: flex;
   gap: 8px;
@@ -998,9 +983,8 @@ select:focus {
   background: var(--bg-raise);
 }
 
-.rail-btn:last-child {
-  margin-top: auto;
-}
+/* 折叠态四个 rail 按钮（＋ / 🔍 / ⋯ / ›）从顶部连续排（W6）：以前 `:last-child{margin-top:auto}`
+ * 把「展开侧栏 ›」推到底部，与顶部的「收起侧栏 ‹」不对称。现在两个入口都在顶部。 */
 
 .drawer-head {
   display: flex;
@@ -1126,11 +1110,65 @@ select:focus {
 
 .session-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 6px;
   padding: 8px 10px;
   border-radius: 10px;
   cursor: pointer;
+}
+
+/* 会话行主体（名称 + 副行）：与右侧 ⋮ 同一行，文本过长时只占剩余宽度 */
+.session-item .session-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 会话行 ⋮（W3）：默认半隐，hover/聚焦或当前行才完全显形（不抢列表视觉重点） */
+.session-item .session-more {
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.session-item:hover .session-more,
+.session-item.active .session-more,
+.session-item .session-more:focus-visible {
+  opacity: 1;
+}
+
+.session-item .session-more:hover {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--bg-raise);
+}
+
+/* 被截断的组尾部「显示全部 N 个会话」（W1）：与安卓 ShowAllSessionsRow 同一位置语义 */
+.show-all {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  padding: 6px 10px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.show-all:hover,
+.show-all:focus-visible {
+  color: var(--fg);
+  background: var(--bg-raise);
 }
 
 .session-item.active {
@@ -1543,6 +1581,36 @@ select:focus {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
+}
+
+/* 用量统计弹层（W4）：一行一个字段，标签左值右，缺失字段不渲染 */
+.usage-stats-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.usage-stat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+  padding: 2px 0 6px;
+}
+
+.usage-stat:last-child {
+  border-bottom: none;
+}
+
+.usage-stat-label {
+  color: var(--fg-dim);
+}
+
+.usage-stat-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ---------- 设置面（X4）+ 历史分页（X5） ---------- */

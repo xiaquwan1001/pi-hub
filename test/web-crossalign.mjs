@@ -1,0 +1,299 @@
+#!/usr/bin/env node
+/**
+ * 网页端 × 安卓端对齐 R1（`.pi/plans/crossalign-r1/PLAN.md` §3）的纯函数 + 静态锚点单测。
+ *
+ * 覆盖：
+ *   1) `workspacePreviewLimit`：与安卓 `Ui.kt:3939` 的**逐档表**（WEB-AUDIT §1）全扫比对（total 0..250 × active），
+ *      并验证 total<=3 优先返回（active 无效）、夹在 3..7；
+ *   2) `normalizeWorkspacePath`：与 `src/workspaces.mjs` 的 11 条夹具 parity（前端必须是服务端的逐字等价实现）；
+ *   3) 分组排序：`sessions` 降序 → `live` 降序 → `lastUsedAt` 降序 → `path` 升序，`sessions+live` 双计会排错；
+ *   4) 每轮用量：真机 `turn_end.usage` 的**真实字段**（input/output/cacheRead/cacheWrite/cost.total）格式化；
+ *   5) 会话行 ⋮ 菜单项顺序（重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文）；
+ *   6) 坏样本自证：每类断言都配一条「改错必须红」的反例。
+ *
+ * 纯逻辑：不启动 server、不 spawn pi、不碰网络与 DOM。
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  compareWorkspaceGroups,
+  normalizeWorkspacePath,
+  sortWorkspaceGroups,
+  statsUsageRows,
+  turnUsageText,
+  workspacePreviewLimit,
+} from "../web/model.js";
+import { normalizeWorkspacePath as serverNormalizeWorkspacePath } from "../src/workspaces.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+/** 坏样本自证：同一条断言在坏样本上必须为红，否则这条断言是恒真的。 */
+const checkWithBadSample = (name, assertion, good, bad, detail = "") => {
+  const green = assertion(good) === true;
+  const red = assertion(bad) === false;
+  check(`${name}（坏样本自证：${red ? "红" : "恒真 ✗"}）`, green && red, detail);
+};
+
+// ============================================================
+// 1) 预览分档：与安卓逐档表（WEB-AUDIT §1）全扫比对
+// ============================================================
+// 表来自审计报告 §1（由 Ui.kt:3939-3950 直接算出）：[下界, 上界, 该档 base]。
+// total<=3 单独先判；active 时 base+1；结果 = min(total, min(7, max(3, bumped)))。
+const ANDROID_BANDS = [
+  [4, 5, 3],
+  [6, 10, 4],
+  [11, 20, 5],
+  [21, 35, 6],
+  [36, Number.POSITIVE_INFINITY, 7],
+];
+function expectedFromAuditTable(total, active) {
+  if (total <= 3) return total;
+  const band = ANDROID_BANDS.find(([lo, hi]) => total >= lo && total <= hi);
+  const bumped = active ? band[2] + 1 : band[2];
+  return Math.min(total, Math.min(7, Math.max(3, bumped)));
+}
+
+{
+  const mismatches = [];
+  for (let total = 0; total <= 250; total += 1) {
+    for (const active of [false, true]) {
+      const got = workspacePreviewLimit(total, active);
+      const want = expectedFromAuditTable(total, active);
+      if (got !== want) mismatches.push(`total=${total} active=${active} got=${got} want=${want}`);
+    }
+  }
+  check("预览分档：total 0..250 × active 全扫与安卓逐档表一致", mismatches.length === 0, mismatches.slice(0, 3).join(" | "));
+
+  // 审计表里点名的那几档（防止上面的循坏被同一个错误实现带偏）
+  const spot = [
+    [0, false, 0], [1, false, 1], [2, false, 2], [3, false, 3], [3, true, 3],
+    [4, false, 3], [4, true, 4], [5, false, 3], [5, true, 4],
+    [6, false, 4], [6, true, 5], [10, false, 4], [10, true, 5],
+    [11, false, 5], [11, true, 6], [20, false, 5], [20, true, 6],
+    [21, false, 6], [21, true, 7], [35, false, 6], [35, true, 7],
+    [36, false, 7], [249, false, 7], [249, true, 7],
+  ];
+  const bad = spot.filter(([total, active, want]) => workspacePreviewLimit(total, active) !== want);
+  check("预览分档：24 个指档位点值", bad.length === 0, bad.map(([t, a, w]) => `${t}/${a} want ${w}`).join(", "));
+
+  // 坏样本：忘记 active +1 → 在上面的点名档位上必须红
+  const noBump = (total) => {
+    if (total <= 3) return total;
+    const base = total <= 5 ? 3 : total <= 10 ? 4 : total <= 20 ? 5 : total <= 35 ? 6 : 7;
+    return Math.min(total, Math.min(7, Math.max(3, base)));
+  };
+  checkWithBadSample(
+    "预览分档：少算 active +1 的实现在档位点上判红",
+    (impl) => spot.every(([total, active, want]) => impl(total, active) === want),
+    (total, active) => workspacePreviewLimit(total, active),
+    noBump,
+  );
+  // 坏样本：忘记夹 3..7（total=36 active=false 会得到 7 没问题，但 total=4 时应为 3 而不是 4）
+  const noClamp = (total, active) => {
+    if (total <= 3) return total;
+    const base = total <= 5 ? 4 : total <= 10 ? 4 : total <= 20 ? 5 : total <= 35 ? 6 : 7;
+    return Math.min(total, base + (active ? 1 : 0));
+  };
+  checkWithBadSample(
+    "预览分档：分档边界写错（4..5 用 4）的实现判红",
+    (impl) => spot.every(([total, active, want]) => impl(total, active) === want),
+    (total, active) => workspacePreviewLimit(total, active),
+    noClamp,
+  );
+  check("预览分档：非数字/负数当 0（不产 NaN）", workspacePreviewLimit(undefined, false) === 0 && workspacePreviewLimit(-5, true) === 0);
+}
+
+// ============================================================
+// 2) 归一化 cwd：11 条夹具 + 与服务端逐字等价
+// ============================================================
+{
+  // 夹具原样取自 WEB-AUDIT P1-1（即 test/workspaces.mjs:43-61 的 9 条 + 2 条）
+  const fixtures = [
+    ["/w/", "/w", "去尾 /"],
+    ["/w//x", "/w/x", "合并重复 //"],
+    ["/w/./a/../b", "/w/b", "消 . 与 .."],
+    ["/w/a/b/../..", "/w", ".. 回退到祖先"],
+    ["/", "/", "根 / 特例"],
+    ["///", "/", "重复 / 只剩根"],
+    ["/../w", "/w", "绝对路径 .. 越过根停在 /"],
+    ["", "", "空串"],
+    ["plain/dir/", "plain/dir", "相对路径只折叠不补 /"],
+    ["/definitely-not-a-real-dir-xyz/w/", "/definitely-not-a-real-dir-xyz/w", "不做 realpath"],
+    ["null/undefined/42", "", "非字符串 → 空串"],
+  ];
+  for (const [input, want, why] of fixtures) {
+    const label = input === "null/undefined/42" ? "null/undefined/42" : JSON.stringify(input);
+    if (input === "null/undefined/42") {
+      check(`归一化 ${label} → ${JSON.stringify(want)}：${why}`,
+        normalizeWorkspacePath(null) === "" && normalizeWorkspacePath(undefined) === "" && normalizeWorkspacePath(42) === "");
+    } else {
+      const got = normalizeWorkspacePath(input);
+      check(`归一化 ${label} → ${JSON.stringify(want)}：${why}`, got === want, `got=${JSON.stringify(got)}`);
+    }
+  }
+
+  // parity：前端实现必须与服务端逐字等价（同一组输入两边输出相同）
+  const corpus = [
+    "", "/", "//", "/w", "/w/", "/w//x", "/w/./a/../b", "/w/a/b/../..", "/../w",
+    "w/", "./w", "../w", "a/../../b", "/a/b/../../../c", "/home/u/x/", null, undefined, 42, "/.hidden/x",
+  ];
+  const parityMiss = corpus.filter((v) => normalizeWorkspacePath(v) !== serverNormalizeWorkspacePath(v));
+  check("归一化：前端实现与服务端 workspaces.mjs 逐字等价（19 条语料）", parityMiss.length === 0,
+    parityMiss.map((v) => JSON.stringify(v)).join(", "));
+
+  // 坏样本：不做 `..` 折叠的实现必须与上面夹具冲突（证明夹具在起作用）
+  const naive = (raw) => String(raw ?? "").replace(/\/+$/, "");
+  checkWithBadSample(
+    "归一化：只去尾 / 的实现在 `/w/./a/../b` 上判红",
+    (impl) => impl("/w/./a/../b") === "/w/b",
+    normalizeWorkspacePath,
+    naive,
+  );
+}
+
+// ============================================================
+// 3) 分组排序：5 条 tie + 未分类固定最后
+// ============================================================
+{
+  const order = (groups) => sortWorkspaceGroups(groups).map((g) => g.path);
+  const g = (p, sessions, live, lastUsedAt = null) => ({ path: p, sessions, live, lastUsedAt });
+
+  // (a) sessions 降序压过 live
+  check("排序 A：sessions 降序优先于 live",
+    JSON.stringify(order([g("/b", 2, 3), g("/a", 5, 0)])) === JSON.stringify(["/a", "/b"]));
+  // (b) sessions 相同 → live 降序
+  check("排序 B：sessions 相同按 live 降序",
+    JSON.stringify(order([g("/b", 4, 0), g("/a", 4, 2)])) === JSON.stringify(["/a", "/b"]));
+  // (c) sessions+live 相同 → lastUsedAt 降序（null 最后）
+  check("排序 C：再相同按 lastUsedAt 降序（null 最后）",
+    JSON.stringify(order([
+      g("/none", 4, 1, null),
+      g("/old", 4, 1, "2026-01-01T00:00:00.000Z"),
+      g("/new", 4, 1, "2026-12-01T00:00:00.000Z"),
+    ])) === JSON.stringify(["/new", "/old", "/none"]));
+  // (d) 全部相同 → path 升序（稳定）
+  check("排序 D：全相同按 path 升序",
+    JSON.stringify(order([g("/c", 1, 0), g("/a", 1, 0), g("/b", 1, 0)])) === JSON.stringify(["/a", "/b", "/c"]));
+  // (e) 「未分类」（path 为空）固定最后，哪怕 sessions 最大
+  check("排序 E：未分类组固定最后",
+    JSON.stringify(order([g("", 999, 0), g("/x", 1, 0)])) === JSON.stringify(["/x", ""]));
+
+  // 坏样本：`sessions + live` 求和（WEB-AUDIT P1-1 明确禁止）会把顺序排反
+  const sumOrder = (groups) =>
+    [...groups].sort((a, b) => (b.sessions + b.live) - (a.sessions + a.live)).map((x) => x.path);
+  const pair = [g("/few-but-live", 2, 3), g("/many", 4, 0)];
+  check("排序：双计反例里正确序是 sessions 大的在前", JSON.stringify(order(pair)) === JSON.stringify(["/many", "/few-but-live"]));
+  checkWithBadSample(
+    "排序：sessions+live 求和的实现把这对排反（证明我们没在求和）",
+    (impl) => JSON.stringify(impl(pair)) === JSON.stringify(["/many", "/few-but-live"]),
+    order,
+    sumOrder,
+  );
+
+  // 接口不可达（sessions=null）时退回本地行数排序
+  check("排序：无 /v1/workspaces 时退回本地 rows.length",
+    JSON.stringify(order([{ path: "/b", sessions: null, live: null, rows: [1] }, { path: "/a", sessions: null, live: null, rows: [1, 2] }])) ===
+      JSON.stringify(["/a", "/b"]));
+  check("排序：compareWorkspaceGroups 同组返回 0", compareWorkspaceGroups(g("/a", 1, 0), g("/a", 1, 0)) === 0);
+}
+
+// ============================================================
+// 4) 每轮用量：真机 usage JSON → 一行文案
+// ============================================================
+{
+  // ~/.pi/agent/sessions/--home-xuqianhui-mprime--/2026-11-07T01-47-36-306Z_*.jsonl 的真实一条
+  const realUsage = {
+    input: 3477,
+    output: 162,
+    cacheRead: 4032,
+    cacheWrite: 0,
+    reasoning: 14,
+    totalTokens: 7671,
+    cost: { input: 0.003477, output: 0.000162, cacheRead: 0.0004032, cacheWrite: 0, total: 0.0040422, totalFromProvider: false },
+  };
+  const line = turnUsageText(realUsage, { durationMs: 2600, contextWindow: 1_000_000 });
+  check("用量：真机 JSON → 命中/上下文/速率/成本 一行",
+    line === "缓存命中 53.7% · 本轮上下文 7.5k / 1% · 速率 62.3 tok/s · $0.004", line);
+  // prompt = input + cacheRead + cacheWrite = 7509（不是 totalTokens 7671：totalTokens 含 output/reasoning）
+  check("用量：本轮上下文取 input+cacheRead+cacheWrite（7.5k），不是 totalTokens",
+    turnUsageText(realUsage, {}) .includes("本轮上下文 7.5k") && !turnUsageText(realUsage, {}).includes("7.7k"),
+    turnUsageText(realUsage, {}));
+  check("用量：没有 durationMs 就不编速率", !turnUsageText(realUsage, {}).includes("tok/s"));
+  check("用量：没有 contextWindow 只报 tokens（不带 %）", !turnUsageText(realUsage, {}).includes("/ 1%"));
+  check("用量：cost 是对象时取 cost.total", turnUsageText(realUsage, {}).includes("$0.004"));
+  check("用量：null / 空对象 → 空串（整行不渲染）", turnUsageText(null) === "" && turnUsageText({}) === "");
+  check("用量：缓存命中率与 stats 弹层同一套四舍五入",
+    statsUsageRows({ cacheHitRate: 0.9927 })[0][1] === "99.3%",
+    JSON.stringify(statsUsageRows({ cacheHitRate: 0.9927 })));
+
+  // stats 弹层：字段全部来自 /stats，缺失字段不显示
+  const statsRows = statsUsageRows({
+    totalMessages: 267,
+    tokens: { input: 120572, output: 75125, cacheRead: 16371840, cacheWrite: 0, total: 16567537 },
+    cost: 1.832881,
+    contextUsage: { tokens: 199405, contextWindow: 1_000_000, percent: 19.9405 },
+    tokensPerSecond: 51,
+    cacheHitRate: 0.9927,
+  });
+  check("用量弹层：live stats → 上下文/窗口/速率/命中/成本/累计齐全",
+    JSON.stringify(statsRows) ===
+      JSON.stringify([
+        ["上下文占用", "20%"],
+        ["上下文 tokens", "199.4k"],
+        ["上下文窗口", "1.00M"],
+        ["速率", "51.0 tok/s"],
+        ["缓存命中", "99.3%"],
+        ["累计成本", "$1.833"],
+        ["累计 tokens", "16.57M"],
+        ["消息条数", "267"],
+      ]),
+    JSON.stringify(statsRows));
+  check("用量弹层：非 live（contextUsage=null）不显示上下文占比行",
+    statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 }).every(([label]) => !label.startsWith("上下文占用")));
+
+  // 坏样本：旧的错误字段名（inputTokens/outputTokens）什么都渲染不出来
+  const legacyUsage = { inputTokens: 3477, outputTokens: 162, totalTokens: 7671 };
+  checkWithBadSample(
+    "用量：旧字段名 inputTokens/outputTokens 的 payload 判红（证明字段名真的被校验）",
+    (u) => turnUsageText(u, { durationMs: 1000 }).length > 0,
+    realUsage,
+    legacyUsage,
+  );
+}
+
+// ============================================================
+// 5) 会话行 ⋮ 菜单：项顺序 + 不含全局项（静态锚点）
+// ============================================================
+{
+  const html = read("web/index.html");
+  const app = read("web/app.js");
+  const menuStart = html.indexOf('id="session-menu"');
+  // 只取 #session-menu 这个 div 本身（后面紧跟的弹层里还有「设置」之类的字样，不能算进菜单）
+  const block = html.slice(menuStart, html.indexOf("</div>", menuStart));
+  const items = [...block.matchAll(/<button id="btn-session-[a-z-]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  check("会话行菜单项顺序 = 重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文",
+    JSON.stringify(items) === JSON.stringify(["重命名", "复制为新分支", "导出（HTML）", "分享", "删除", "压缩上下文"]),
+    items.join(" / "));
+  check("会话行菜单不含全局项（检查更新/设置/退出登录）",
+    !block.includes("检查更新") && !block.includes(">设置<") && !block.includes("退出登录"));
+  check("会话行 ⋮ 走统一 openMenuAt 定位器", /function toggleSessionMenu\(anchor, id\)[\s\S]{0,400}openMenuAt\(menu, anchor\)/.test(app));
+  check("⋮ 点击不触发打开会话（stopPropagation 在 openSession 之前）",
+    /rowMore\.addEventListener\("click", \(event\) => \{\s*event\.stopPropagation\(\);\s*toggleSessionMenu\(rowMore, row\.id\);/.test(app));
+
+  // 加载时机（WEB-AUDIT P2-1）：首屏会话列表与工作区汇总同一个 Promise.all，后者失败降级
+  const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("function renderDrawer"));
+  check("首屏一次 loadSessions 只发一对请求（sessions + workspaces 并发）",
+    (loadBody.match(/api\(/g) ?? []).length === 2 &&
+      loadBody.includes('api("/v1/workspaces?limit=2000").catch(() => null)'));
+}
+
+console.log(failures ? `\nWEB-CROSSALIGN: FAIL (${failures})` : "\nWEB-CROSSALIGN: OK");
+process.exit(failures ? 1 : 0);

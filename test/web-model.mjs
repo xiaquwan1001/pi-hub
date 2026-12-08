@@ -36,14 +36,19 @@ import {
   fontScaleZoom,
   formatUptime,
   releaseView,
+  normalizeWorkspacePath,
+  sortWorkspaceGroups,
+  statsUsageRows,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  turnUsageText,
   updateBannerView,
   updateNoticeText,
   usageLines,
   workspaceHeader,
+  workspacePreviewLimit,
 } from "../web/model.js";
 
 let failures = 0;
@@ -395,6 +400,23 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
 {
   check("speechText 去围栏/行内代码标记", speechText("```\nls -la\n```") === "ls -la" && speechText("用 `rg` 搜") === "用 rg 搜");
   check("speechText 去标题/强调/链接语法", speechText("## 标题\n**粗体** [链接](http://x)") === "标题\n粗体 链接");
+}
+
+// ---------- 跨端对齐 R1（crossalign-r1）：纯函数接入面 ----------
+// 完整表（安卓逐档全扫 / 11 条归一化夹具 / 5 条 tie / 坏样本自证）在 test/web-crossalign.mjs；
+// 这里只放最小冒烟，保证 hub-gaps --lane webui 也守得住这几个函数的形状。
+{
+  check("workspacePreviewLimit 与安卓同表（4/6/11/21/36）",
+    workspacePreviewLimit(4, false) === 3 && workspacePreviewLimit(6, true) === 5 &&
+      workspacePreviewLimit(11, false) === 5 && workspacePreviewLimit(21, true) === 7 && workspacePreviewLimit(36, false) === 7);
+  check("normalizeWorkspacePath 与服务端同口径", normalizeWorkspacePath("/w/./a/../b") === "/w/b" && normalizeWorkspacePath(null) === "");
+  check("sortWorkspaceGroups：sessions 降序、未分类最后",
+    JSON.stringify(sortWorkspaceGroups([{ path: "", sessions: 9 }, { path: "/a", sessions: 1 }, { path: "/b", sessions: 4 }]).map((g) => g.path)) ===
+      JSON.stringify(["/b", "/a", ""]));
+  check("turnUsageText 取真实字段（input/cacheRead/cost.total）",
+    turnUsageText({ input: 100, output: 10, cacheRead: 100, cacheWrite: 0, cost: { total: 0.5 } }, { durationMs: 1000 }) ===
+      "缓存命中 50.0% · 本轮上下文 200 · 速率 10.0 tok/s · $0.500");
+  check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

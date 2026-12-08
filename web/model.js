@@ -641,3 +641,213 @@ export function firstRunGuide(reach) {
     firstRun: reach?.firstRun !== false,
   };
 }
+
+// ---------- pi 内置斜杠命令（native-slash-r1）----------
+// 这些命令由服务端 `/v1/sessions/:id/command` 执行，**不是**发给模型的普通消息；
+// 判定条件见 PLAN §1.3：去空白后以 `/` 开头、首 token 命中 `source === "builtin"` 的 name/alias。
+
+/**
+ * `text` → `null` 或 `{name, args, cmd}`。
+ * `commands` 是 `GET /v1/commands` 的合并表：没有 builtin 行（老服务端 / 拉取失败）时一律 null，
+ * 客户端于是照旧走 `/prompt`，不会把 `/xxx` 文本误拦成命令。
+ */
+export function parseNativeSlash(text, commands = []) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed.startsWith("/")) return null;
+  const tokens = trimmed.split(/\s+/);
+  const name = tokens[0].slice(1).toLowerCase();
+  if (!name) return null;
+  const cmd = (commands ?? []).find(
+    (c) =>
+      c?.source === "builtin" &&
+      (String(c.name ?? "").toLowerCase() === name ||
+        (Array.isArray(c.aliases) ? c.aliases : []).some((a) => String(a).toLowerCase() === name)),
+  );
+  if (!cmd) return null;
+  return { name: cmd.name, args: tokens.slice(1).join(" "), cmd };
+}
+
+/** 路由决策：null = 走原 `/prompt`；否则 `{kind:"command"|"unsupported", parsed}`。 */
+export function nativeSlashRoute(text, commands = []) {
+  const parsed = parseNativeSlash(text, commands);
+  if (!parsed) return null;
+  return { kind: parsed.cmd.supported === false ? "unsupported" : "command", parsed };
+}
+
+/** 输入框候选过滤：只列可执行的命令（unsupported 的 builtin 不占候选位）。 */
+export function slashCandidates(commands = [], needle = "", limit = 8) {
+  const q = String(needle ?? "").toLowerCase();
+  return (commands ?? [])
+    .filter((c) => c && c.supported !== false)
+    .filter((c) => String(c.name ?? "").replace(/^\//, "").toLowerCase().includes(q))
+    .slice(0, limit);
+}
+
+/** 候选右侧的来源文案（builtin 是「内置」，其余沿用服务端 source）。 */
+export function slashSourceLabel(source) {
+  if (source === "builtin") return "内置";
+  return source ?? "";
+}
+
+/** `/help` 的本地渲染（命令表来自 localStorage 缓存，不发请求）。 */
+export function nativeHelpText(commands = []) {
+  const rows = (commands ?? []).filter((c) => c?.source === "builtin" && c.supported !== false);
+  if (!rows.length) return "服务端没有返回内置命令表，请升级 pi-hub";
+  return [
+    "内置命令（输入框里打 / 也能补全）：",
+    ...rows.map((c) => `${c.usage || `/${c.name}`} — ${c.description ?? ""}`.trim()),
+  ].join("\n");
+}
+
+/**
+ * `/model` 无参的返回（`{message, list}`）→ 一条可读摘要：
+ * `当前模型 X；可用 8 个：a、b、c、d…`。
+ * `message` 是服务端已经写好的「当前模型 X」，这里只补清单，不改它的措辞；
+ * 清单按 `maxItems` 截断（toast 一行放不下 8 个模型别名），末尾用 `…` 表示还有。
+ * 安卓 `NativeSlash.nativeModelListText` 同口径。
+ */
+export function nativeModelListText(message, list, { maxItems = 4 } = {}) {
+  const head = String(message ?? "").trim() || "当前会话还没选模型";
+  const items = (Array.isArray(list) ? list : []).map((v) => String(v ?? "").trim()).filter(Boolean);
+  if (!items.length) return head;
+  const cap = Number.isFinite(maxItems) && maxItems > 0 ? Math.floor(maxItems) : items.length;
+  const shown = items.slice(0, cap).join("、");
+  return `${head}；可用 ${items.length} 个：${shown}${items.length > cap ? "…" : ""}`;
+}
+
+// ---------- 跨端对齐 R1（crossalign-r1 §3）：工作区截断 / 排序 / 每轮用量 ----------
+
+/**
+ * 工作区抽屉里每组最多显示几个会话（逐字复刻安卓 `Ui.kt:3939` `workspacePreviewLimit`）：
+ * `total <= 3` 全显；否则 base 按 3/4/5/6/7 分档；当前会话所在工作区 +1；结果夹在 3..7。
+ * `total` 由调用方给「本组实际能显示的行数」（本地 rows.length，不是服务端磁盘行数）。
+ */
+export function workspacePreviewLimit(total, active) {
+  const n = Math.max(0, Math.trunc(Number(total) || 0));
+  if (n <= 3) return n;
+  const base = n <= 5 ? 3 : n <= 10 ? 4 : n <= 20 ? 5 : n <= 35 ? 6 : 7;
+  const bumped = active ? base + 1 : base;
+  return Math.min(n, Math.min(7, Math.max(3, bumped)));
+}
+
+/**
+ * POSIX 归一化 cwd（与 `src/workspaces.mjs:20-36` 逐字等价，纯字符串、不做 realpath）：
+ * 合并重复 `/`、去掉 `.` 段、消解 `..` 段、去尾 `/`；空串/非字符串 → `""`（调用方丢弃 → 进「未分类」）。
+ * 绝对路径的 `..` 越过根停在 `/`；相对路径的 `..` 保留（不猜基准目录）。
+ * 为什么前端也要有一份：抽屉分组键必须与服务端 `/v1/workspaces` 的 `path` 对齐，
+ * 否则同一目录的 `/w/` 与 `/w` 会拆成两组、组头数字也挂不上（W2）。
+ */
+export function normalizeWorkspacePath(raw) {
+  if (typeof raw !== "string" || raw === "") return "";
+  const absolute = raw.startsWith("/");
+  const segments = [];
+  for (const seg of raw.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (segments.length > 0 && segments[segments.length - 1] !== "..") segments.pop();
+      else if (!absolute) segments.push("..");
+      continue;
+    }
+    segments.push(seg);
+  }
+  const joined = segments.join("/");
+  return absolute ? `/${joined}` : joined;
+}
+
+/** 组内时间 → 毫秒；`lastUsedAt` 是 ISO 串或 null，坏值当 0（排序放在最后）。 */
+function groupLastUsedMs(group) {
+  const ms = Date.parse(group?.lastUsedAt ?? "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** 组会话数：优先服务端 `sessions`，接口不可达时退回本地行数（绝不用 `sessions + live` 求和）。 */
+function groupSessionCount(group) {
+  return Number.isFinite(group?.sessions) ? group.sessions : (group?.rows?.length ?? 0);
+}
+
+/**
+ * 工作区分组排序键（W2）：`sessions` 降序 → `live` 降序 → `lastUsedAt` 降序（null 最后）→ `path` 升序。
+ * **禁止 `sessions + live` 求和**：`/v1/workspaces` 的两个计数器互相独立——已落盘的 live 会话
+ * 在 `sessions`（磁盘行数）与 `live`（registry 活进程）里各算一次（WEB-AUDIT P1-1 实测
+ * `Σ workspaces.sessions=1182 > /v1/sessions total=1173`）。求和会把每个在跑的会话多算一次。
+ * 「未分类」组（`path === ""`，没有 cwd 的会话）固定排最后，不参与分档比较。
+ * @param {{path:string, rows?:Array<any>, sessions?:number|null, live?:number|null, lastUsedAt?:string|null}} a
+ * @param {typeof a} b
+ */
+export function compareWorkspaceGroups(a, b) {
+  const aUncategorized = !a?.path;
+  const bUncategorized = !b?.path;
+  if (aUncategorized !== bUncategorized) return aUncategorized ? 1 : -1;
+  const sessions = groupSessionCount(b) - groupSessionCount(a);
+  if (sessions !== 0) return sessions;
+  const live = (b?.live ?? 0) - (a?.live ?? 0);
+  if (live !== 0) return live;
+  const used = groupLastUsedMs(b) - groupLastUsedMs(a);
+  if (used !== 0) return used;
+  const ap = String(a?.path ?? "");
+  const bp = String(b?.path ?? "");
+  if (ap === bp) return 0;
+  return ap < bp ? -1 : 1;
+}
+
+/** 排好序的分组（不改入参；「未分类」组固定最后，见 compareWorkspaceGroups）。 */
+export function sortWorkspaceGroups(groups) {
+  return [...(groups ?? [])].sort(compareWorkspaceGroups);
+}
+
+/**
+ * 每轮用量行（W4）：`turn_end.usage` 的真实字段是
+ * `{input, output, cacheRead, cacheWrite, reasoning, totalTokens, cost:{total}}`
+ * —— 不是 `inputTokens/outputTokens`（WEB-AUDIT P0-1）。
+ * 本轮 prompt = `input + cacheRead + cacheWrite`；缓存命中 = `cacheRead / prompt`；
+ * 速率 = `output / (durationMs/1000)`（`durationMs` 由 `pi-session.mjs` 的 `turn_end` 透传）；
+ * 成本取 `cost.total`（是对象，不是数字）。缺数据的段整段跳过，不编数字。
+ * @param {any} usage
+ * @param {{durationMs?:number|null, contextWindow?:number|null}} [opts]
+ * @returns {string} `缓存命中 53.7% · 本轮上下文 7.5k / 1% · 速率 62.3 tok/s · $0.004` 或 `""`
+ */
+export function turnUsageText(usage, { durationMs = null, contextWindow = null } = {}) {
+  if (!usage || typeof usage !== "object") return "";
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const parts = [];
+  const prompt = num(usage.input) + num(usage.cacheRead) + num(usage.cacheWrite);
+  if (prompt > 0) {
+    parts.push(`缓存命中 ${((num(usage.cacheRead) / prompt) * 100).toFixed(1)}%`);
+    const window = num(contextWindow);
+    parts.push(
+      window > 0
+        ? `本轮上下文 ${formatTokens(prompt)} / ${Math.round((prompt / window) * 100)}%`
+        : `本轮上下文 ${formatTokens(prompt)}`,
+    );
+  }
+  const output = num(usage.output);
+  const ms = Number(durationMs);
+  if (output > 0 && Number.isFinite(ms) && ms > 0) parts.push(`速率 ${(output / (ms / 1000)).toFixed(1)} tok/s`);
+  const cost = typeof usage.cost === "number" ? usage.cost : num(usage.cost?.total);
+  if (cost > 0) parts.push(`$${cost.toFixed(3)}`);
+  return parts.join(" · ");
+}
+
+/**
+ * 顶栏 ⋯「用量统计」弹层（W4）的行：`state.stats`（会话累计）的每个字段一行，缺失的不显示。
+ * 与每轮用量分开取数：`stats.contextUsage` 对非 live 会话是 `null`（README `/v1/sessions/:id/stats`），
+ * 所以「本轮上下文」绝不能读它——那是 `turnUsageText(usage)` 的事。
+ * @returns {Array<[string, string]>} `[标签, 值]`
+ */
+export function statsUsageRows(stats) {
+  const rows = [];
+  const ctx = stats?.contextUsage ?? null;
+  if (ctx && Number.isFinite(ctx.percent)) rows.push(["上下文占用", `${Math.round(ctx.percent)}%`]);
+  const ctxTokens = Number.isFinite(ctx?.tokens) ? ctx.tokens : stats?.tokens?.total;
+  if (Number.isFinite(ctxTokens)) rows.push(["上下文 tokens", formatTokens(ctxTokens)]);
+  if (Number.isFinite(ctx?.contextWindow)) rows.push(["上下文窗口", formatTokens(ctx.contextWindow)]);
+  const rate = Number(stats?.tokensPerSecond);
+  if (Number.isFinite(rate) && rate > 0) rows.push(["速率", `${rate.toFixed(1)} tok/s`]);
+  const hit = Number(stats?.cacheHitRate);
+  if (Number.isFinite(hit) && hit >= 0) rows.push(["缓存命中", `${(hit * 100).toFixed(1)}%`]);
+  const cost = Number(stats?.cost);
+  if (Number.isFinite(cost) && cost > 0) rows.push(["累计成本", `$${cost.toFixed(3)}`]);
+  if (Number.isFinite(stats?.tokens?.total)) rows.push(["累计 tokens", formatTokens(stats.tokens.total)]);
+  if (Number.isFinite(stats?.totalMessages)) rows.push(["消息条数", String(stats.totalMessages)]);
+  return rows;
+}

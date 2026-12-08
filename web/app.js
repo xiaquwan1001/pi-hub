@@ -11,7 +11,6 @@ import {
   firstRunGuide,
   fontScaleZoom,
   formatDuration,
-  formatTokens,
   formatUptime,
   groupCollapsedText,
   guessHome,
@@ -27,9 +26,13 @@ import {
   mergeSessionPages,
   menuPlacement,
   modelValueCandidates,
+  nativeHelpText,
+  nativeModelListText,
+  nativeSlashRoute,
   normalizeFontScale,
   normalizeOrigin,
   normalizeTheme,
+  normalizeWorkspacePath,
   oldestEntryId,
   olderSessionsQuery,
   parseCollapsedGroups,
@@ -37,14 +40,19 @@ import {
   releaseView,
   sessionTitle,
   shouldAutoCheckUpdate,
+  slashCandidates,
+  slashSourceLabel,
+  sortWorkspaceGroups,
   speechText,
+  statsUsageRows,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  turnUsageText,
   updateBannerView,
-  usageLines,
   workspaceHeader,
+  workspacePreviewLimit,
 } from "./model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -129,8 +137,15 @@ const state = {
   docs: [],
   stats: null,
   usage: null,
+  /** `/v1/workspaces` 的服务端汇总（组头数字与组序的单一来源；拉不到时为空数组）。 */
+  workspaces: [],
   search: "",
   pinned: true,
+  /**
+   * 本次浏览已「显示全部」的工作区（W1）。**只是内存态**：刷新/重开页面回到截断态，
+   * 因为安卓那边「查看全部」是导航二级页，网页没有这条路由，就地展开是等价物（WEB-AUDIT P1-2）。
+   */
+  expandedGroups: new Set(),
   /** 上一次 scroll 事件的 scrollTop：用来区分「用户主动上滑」和「内容变长」。 */
   lastScrollTop: 0,
   /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
@@ -209,10 +224,12 @@ function switchDraft(nextKey) {
 }
 
 class ApiError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, hint) {
     super(message || `HTTP ${status}`);
     this.status = status;
     this.code = code;
+    // 403 门禁那种「得去电脑上做一步」的提示（本轮：unsupported_native_command 的中文 hint）
+    this.hint = hint;
   }
 }
 
@@ -240,7 +257,12 @@ async function request(path, { method = "GET", body, raw = false, contentType } 
     }
   }
   if (!res.ok) {
-    throw new ApiError(res.status, payload?.error?.code ?? null, payload?.error?.message ?? `HTTP ${res.status}`);
+    throw new ApiError(
+      res.status,
+      payload?.error?.code ?? null,
+      payload?.error?.message ?? `HTTP ${res.status}`,
+      payload?.error?.hint ?? null,
+    );
   }
   return payload;
 }
@@ -273,16 +295,43 @@ function formatTime(iso) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function groupSessions(sessions) {
-  const groups = new Map();
+/**
+ * 会话 → 工作区分组（W2）：分组键是**归一化 cwd**（与 `src/workspaces.mjs:20-36` 同一套 POSIX 折叠），
+ * 组序交给 model.js 的 `sortWorkspaceGroups`：`sessions` 降序 → `live` 降序 → `lastUsedAt` 降序 → `path` 升序。
+ * 组头数字只用服务端 `/v1/workspaces.sessions`（磁盘行数口径）；接口不可达时 `sessions: null`，
+ * 渲染端退回本地行数，**绝不**把 `sessions + live` 相加（同一 live 会话在两个计数器里各算一次，WEB-AUDIT P1-1）。
+ * @param {Array<any>} sessions `/v1/sessions` 的行
+ * @param {Array<any>} [workspaces] `/v1/workspaces.workspaces`（不可达时为空数组）
+ */
+function groupSessions(sessions, workspaces = []) {
+  const byPath = new Map();
   for (const s of sessions) {
-    const cwd = s.cwd || "(未知工作区)";
-    if (!groups.has(cwd)) groups.set(cwd, []);
-    groups.get(cwd).push(s);
+    // 「未分类」组用空串当键：没有 cwd 的会话不知道属于哪个工作区（与服务端 `normalizeWorkspacePath` 的丢弃口径同源）
+    const path = normalizeWorkspacePath(s.cwd);
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push(s);
   }
-  return [...groups.entries()]
-    .map(([cwd, rows]) => ({ cwd, rows: rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) }))
-    .sort((a, b) => Date.parse(b.rows[0].updatedAt) - Date.parse(a.rows[0].updatedAt));
+  const server = new Map((workspaces ?? []).map((w) => [normalizeWorkspacePath(w?.path), w]));
+  const groups = [...byPath.entries()].map(([path, rows]) => {
+    const stat = server.get(path) ?? null;
+    const newest = rows.reduce((max, row) => Math.max(max, Date.parse(row.updatedAt) || 0), 0);
+    return {
+      path,
+      // 组头/新建会话用的 cwd：未分类组是空串，`workspaceHeader("")` 会给占位文案
+      cwd: path,
+      rows: rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+      sessions: stat && Number.isFinite(Number(stat.sessions)) ? Number(stat.sessions) : null,
+      live: stat && Number.isFinite(Number(stat.live)) ? Number(stat.live) : null,
+      lastUsedAt: stat?.lastUsedAt ?? (newest ? new Date(newest).toISOString() : null),
+    };
+  });
+  return sortWorkspaceGroups(groups);
+}
+
+/** 当前会话所在工作区（归一化后）；没有会话/没有 cwd 返回 ""（「未分类」组永远不是 active）。 */
+function activeWorkspacePath() {
+  const row = state.sessions.find((s) => s.id === state.sessionId);
+  return normalizeWorkspacePath(row?.cwd ?? state.session?.cwd ?? "");
 }
 
 /**
@@ -290,16 +339,22 @@ function groupSessions(sessions) {
  * `older=true` 用已载入最后一行的 `updatedAt` 当 `before` 游标，追加更早一页。
  * 服务端 total 是全局数（不受 limit/before 影响），所以「还有更早」由 total 判定，
  * 不用「返回条数 < limit」去猜（那会把最后一页误判成还有）。
+ * 工作区汇总（W2）与首屏会话**同一个 Promise.all**：两请求共享服务端 3s 扫描缓存，
+ * 增量 < 2 ms（WEB-AUDIT 5-W6）；拉不到就 `.catch(() => null)` 降级，不挡聊天。
  */
 async function loadSessions({ older = false } = {}) {
   if (older && state.sessionsLoadingOlder) return;
   if (older) state.sessionsLoadingOlder = true;
   try {
     const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : "/v1/sessions?limit=200";
-    const data = await api(query);
+    const [data, workspaceData] = await Promise.all([
+      api(query),
+      older ? null : api("/v1/workspaces?limit=2000").catch(() => null),
+    ]);
     const incoming = data?.sessions ?? [];
     if (!older) {
       state.sessions = incoming;
+      state.workspaces = Array.isArray(workspaceData?.workspaces) ? workspaceData.workspaces : [];
     } else {
       const before = state.sessions.length;
       state.sessions = mergeSessionPages(state.sessions, incoming);
@@ -334,10 +389,18 @@ function renderDrawer() {
   let groupIndex = 0;
   // home 从 cwd 里认（对齐安卓 guessHome）：网页拿不到服务端 home，认不出来就按原路径画
   const home = guessHome(state.sessions.map((s) => s.cwd));
-  for (const group of groupSessions(filtered)) {
+  // W1：搜索态不截断（对齐安卓 `searchQuery.isBlank()` 的反面）；
+  // `state.expandedGroups` 是内存态，刷新页面回到截断态（与安卓导航式二级页的差异见 WEB-AUDIT P1-2）。
+  const searching = Boolean(needle);
+  const activePath = activeWorkspacePath();
+  for (const group of groupSessions(filtered, state.workspaces)) {
     // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
-    // （它的 cwd 就是 groupSessions 里那句「(未知工作区)」占位 key）。
+    // （它的 cwd 是空串，`workspaceHeader("")` 给「(未知工作区)」占位文案）。
     const rowsId = `group-rows-${(groupIndex += 1)}`;
+    const groupLabel = group.cwd || "未分类";
+    // 组头数字口径 = 服务端 `sessions`（磁盘行数）；接口不可达才退回本地行数。
+    // 两者不混用、不相加（`sessions + live` 会双计在跑的已落盘会话）。
+    const groupTotal = group.sessions ?? group.rows.length;
     const { name: groupName, path: groupPath } = workspaceHeader(group.cwd, home);
     const head = document.createElement("div");
     head.className = "group-title";
@@ -350,22 +413,22 @@ function renderDrawer() {
     cwd.className = "cwd";
     // 组头文案 = 名称 + `~` 缩写路径（对齐安卓 WorkspaceHeader）；以前是整条绝对路径大写
     cwd.textContent = groupName;
-    cwd.title = group.cwd;
+    cwd.title = groupLabel;
     const path = document.createElement("span");
     path.className = "cwd-path";
     path.textContent = groupPath;
-    path.title = group.cwd;
+    path.title = groupLabel;
     const count = document.createElement("span");
     count.className = "count";
-    count.textContent = groupCollapsedText(group.rows.length);
+    count.textContent = groupCollapsedText(groupTotal);
     toggle.append(cwd, path, count);
     // 同一仓库直接开新会话：不用滚到抽屉底部那个表单
     const add = document.createElement("button");
     add.type = "button";
     add.className = "group-new";
     add.textContent = "＋";
-    add.title = `在 ${group.cwd} 新建会话`;
-    add.setAttribute("aria-label", `在 ${group.cwd} 新建会话`);
+    add.title = `在 ${groupLabel} 新建会话`;
+    add.setAttribute("aria-label", `在 ${groupLabel} 新建会话`);
     add.addEventListener("click", (event) => {
       event.stopPropagation();
       openNewSession(group.cwd);
@@ -376,7 +439,7 @@ function renderDrawer() {
     more.className = "group-more";
     more.textContent = "⋮";
     more.dataset.cwd = group.cwd;
-    more.dataset.count = String(group.rows.length);
+    more.dataset.count = String(groupTotal);
     more.title = `${groupName} 更多操作`;
     more.setAttribute("aria-label", `${groupName} 更多操作`);
     more.addEventListener("click", (event) => {
@@ -391,7 +454,7 @@ function renderDrawer() {
     rows.id = rowsId;
     const applyCollapsed = (collapsed) => {
       toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
-      toggle.title = collapsed ? `展开 ${group.cwd}（${groupCollapsedText(group.rows.length)}）` : `折叠 ${group.cwd}`;
+      toggle.title = collapsed ? `展开 ${groupLabel}（${groupCollapsedText(groupTotal)}）` : `折叠 ${groupLabel}`;
       rows.hidden = collapsed;
     };
     applyCollapsed(state.collapsedGroups.includes(group.cwd));
@@ -402,9 +465,20 @@ function renderDrawer() {
     });
     list.append(rows);
 
-    for (const row of group.rows) {
+    // 预览分档（W1）：`total` 用本地 rows.length（本组实际能显示的行），与服务端的组头总数不是一个口径；
+    // active = 当前会话就在这一组（「未分类」组永远不是 active，对齐安卓 `isNotBlank()` 短路）。
+    const active = Boolean(group.cwd) && group.cwd === activePath;
+    const limit = state.expandedGroups.has(group.cwd)
+      ? Infinity
+      : workspacePreviewLimit(group.rows.length, active);
+    const truncated = !searching && group.rows.length > limit;
+    const shown = truncated ? group.rows.slice(0, limit) : group.rows;
+
+    for (const row of shown) {
       const item = document.createElement("div");
       item.className = "session-item" + (row.id === state.sessionId ? " active" : "");
+      const body = document.createElement("div");
+      body.className = "session-body";
       const name = document.createElement("div");
       name.className = "name";
       name.textContent = row.name || row.preview || row.id.slice(0, 8);
@@ -414,9 +488,34 @@ function renderDrawer() {
       badge.className = "badge" + (row.live ? " live" : "");
       badge.textContent = row.live ? "运行中" : formatTime(row.updatedAt);
       line.append(badge, document.createTextNode(` ${row.preview || ""}`));
-      item.append(name, line);
+      body.append(name, line);
+      // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话
+      const rowMore = document.createElement("button");
+      rowMore.type = "button";
+      rowMore.className = "session-more";
+      rowMore.textContent = "⋮";
+      rowMore.title = `${name.textContent} 更多操作`;
+      rowMore.setAttribute("aria-label", rowMore.title);
+      rowMore.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleSessionMenu(rowMore, row.id);
+      });
+      item.append(body, rowMore);
       item.addEventListener("click", () => openSession(row.id));
       rows.append(item);
+    }
+
+    if (truncated) {
+      // 被截断的组尾部一个入口：点开就地展开**本组**（内存态），其它组仍然截断
+      const all = document.createElement("button");
+      all.type = "button";
+      all.className = "show-all";
+      all.textContent = `显示全部 ${group.rows.length} 个会话`;
+      all.addEventListener("click", () => {
+        state.expandedGroups.add(group.cwd);
+        renderDrawer();
+      });
+      rows.append(all);
     }
   }
 
@@ -654,6 +753,22 @@ function patchItem(item) {
   if (item.durationMs) metaParts.push(formatDuration(item.durationMs));
   if (item.stopReason && item.stopReason !== "stop") metaParts.push(item.stopReason);
   refs.meta.textContent = metaParts.join(" · ");
+  // 每轮用量（W4）：本轮 usage + durationMs 一行；历史消息有 usage 同样渲染，缺数据整行不画。
+  // 上下文占比需要窗口，窗口来自会话级 stats（`contextUsage.contextWindow`），拿不到就只报 tokens。
+  const usageText = turnUsageText(item.usage, {
+    durationMs: item.durationMs,
+    contextWindow: state.stats?.contextUsage?.contextWindow ?? null,
+  });
+  let usageEl = refs.usage;
+  if (!usageEl) {
+    usageEl = document.createElement("span");
+    usageEl.className = "turn-usage";
+    refs.usage = usageEl;
+  }
+  // 与 `model · 耗时` 之间补一个「·」：meta 是 flex 行，只有 gap 时两段会看着连成一句
+  usageEl.textContent = usageText && metaParts.length ? `· ${usageText}` : usageText;
+  usageEl.hidden = !usageText;
+  refs.meta.append(usageEl);
 }
 
 function renderMessages({ keepScroll = false } = {}) {
@@ -689,14 +804,51 @@ function scrollToBottom() {
   $("btn-jump").hidden = true;
 }
 
-// ---------- 用量 ----------
+// ---------- 用量（每轮行 + 顶栏 ⋯ 「用量统计」弹层，W4） ----------
 
-function renderUsage() {
-  const bar = $("usage-bar");
-  const lines = usageLines(state.stats, state.usage);
-  $("usage-full").textContent = lines.full;
-  $("usage-narrow").textContent = lines.narrow;
-  bar.hidden = !lines.full;
+/**
+ * 会话级 `stats` 落地：缓存到 `state.stats` 并重画每轮用量行（上下文占比需要窗口）。
+ * 不再有常驻用量条：统计只在「每轮末尾」与「顶栏 ⋯ → 用量统计」两处出现。
+ */
+function applyStats(stats) {
+  state.stats = stats;
+  for (const item of state.items) if (item.role === "assistant" && item.usage) patchItem(item);
+  if ($("usage-stats") && !$("usage-stats").hidden) renderUsageStats();
+}
+
+/** 弹层内容：`state.stats` 的每个字段一行（缺失的不显示，不编数字）。 */
+function renderUsageStats() {
+  const box = $("usage-stats-grid");
+  box.textContent = "";
+  const rows = statsUsageRows(state.stats);
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint small";
+    empty.textContent = state.sessionId ? "还没有用量数据（先发一条消息，或等本轮结束）" : "先打开一个会话";
+    box.append(empty);
+    return;
+  }
+  for (const [label, value] of rows) {
+    const row = document.createElement("div");
+    row.className = "usage-stat";
+    const key = document.createElement("span");
+    key.className = "usage-stat-label";
+    key.textContent = label;
+    const val = document.createElement("span");
+    val.className = "usage-stat-value";
+    val.textContent = value;
+    row.append(key, val);
+    box.append(row);
+  }
+}
+
+function openUsageStats() {
+  renderUsageStats();
+  $("usage-stats").hidden = false;
+}
+
+function closeUsageStats() {
+  $("usage-stats").hidden = true;
 }
 
 // ---------- 气泡上下文菜单 ----------
@@ -826,10 +978,13 @@ async function runMsgAction(act, item) {
       toast("这条回答没有用量数据");
       return;
     }
-    const rate = item.durationMs && u.outputTokens
-      ? ` · ${(u.outputTokens / (item.durationMs / 1000)).toFixed(1)} tok/s`
-      : "";
-    toast(`入 ${formatTokens(u.inputTokens)} · 出 ${formatTokens(u.outputTokens)} · 共 ${formatTokens(u.totalTokens)}${rate}`);
+    // 字段名以 `turn_end.usage` 的真实 JSON 为准（input/output/cacheRead/cacheWrite/cost.total），
+    // 以前用的是不存在的 `inputTokens/outputTokens` → 永远「入 0 · 出 0」（WEB-AUDIT P0-1）。
+    const text = turnUsageText(u, {
+      durationMs: item.durationMs,
+      contextWindow: state.stats?.contextUsage?.contextWindow ?? null,
+    });
+    toast(text ? `本轮用量：${text}` : "这条回答没有用量数据");
   }
 }
 
@@ -955,6 +1110,30 @@ function toggleGroupMenu(anchor) {
   openMenuAt(menu, anchor);
 }
 
+/** 会话行 ⋮ 当前指向的会话 id（抽屉重画后锚点会换新，选择存这里不掉）。 */
+let sessionMenuId = null;
+
+/**
+ * 会话行 ⋮（W3）：复用同一个 openMenuAt(anchor) 定位器（不另写一套）。
+ * 菜单项顺序固定：重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文（PLAN §3）。
+ * 注意 `rename/export/fork/compact` 走服务端 `requireLive()`：对**非当前会话**操作会 spawn
+ * 一个 pi 子进程（秒级 + 占会话锁）；`delete` 不 spawn（只删文件，live 时才 stop）。
+ */
+function toggleSessionMenu(anchor, id) {
+  const menu = $("session-menu");
+  if (anchoredMenu.anchor === anchor && !menu.hidden) {
+    closeAnchoredMenu();
+    return;
+  }
+  sessionMenuId = id ?? null;
+  openMenuAt(menu, anchor);
+}
+
+/** 会话行菜单的目标 id（缺省 = 当前会话，顶栏 ⋯ 行为不变）。 */
+function sessionMenuTarget() {
+  return sessionMenuId ?? state.sessionId;
+}
+
 /** 「查看全部会话」= 清掉搜索过滤并展开该组，把这一组会话全部列出来。 */
 function showAllGroupSessions() {
   const cwd = groupMenuCwd;
@@ -982,7 +1161,7 @@ function toggleGroupCollapsed() {
 
 /** 销毁路径：外部点击 / 失焦 / 任何滚动（fixed 菜单不跟滚）/ resize（窗口变了就得重算）。 */
 function bindAnchoredMenu() {
-  for (const menu of [$("menu"), $("group-menu")]) {
+  for (const menu of [$("menu"), $("group-menu"), $("session-menu")]) {
     menu.addEventListener("pointerdown", (event) => event.stopPropagation());
   }
   document.addEventListener(
@@ -1005,8 +1184,7 @@ async function refreshStats() {
   if (!state.sessionId) return;
   try {
     const data = await api(`/v1/sessions/${state.sessionId}/stats`);
-    state.stats = data?.stats ?? null;
-    renderUsage();
+    applyStats(data?.stats ?? null);
   } catch {
     // 统计失败不影响聊天
   }
@@ -1210,9 +1388,10 @@ function handleEvent(ev) {
       const item = lastAssistant();
       if (item && ev.usage) {
         item.usage = ev.usage;
+        // 本轮速率要 `durationMs`：`src/pi-session.mjs` 的 turn_end 透传（服务端只增字段）
+        if (ev.durationMs !== undefined && ev.durationMs !== null) item.durationMs = ev.durationMs;
         state.usage = ev.usage;
         patchItem(item);
-        renderUsage();
       }
       break;
     }
@@ -1451,6 +1630,15 @@ async function send() {
   const input = $("prompt");
   const text = input.value.trim();
   if (!text && !state.images.length && !state.docs.length) return;
+  // pi 内置斜杠命令（native-slash-r1 §1.3）：在「建会话 / 加乐观气泡」**之前**分流，
+  // 因为命令不是发给模型的用户消息。带图/附件时不当命令（/model 之类没法携带附件）。
+  if (text && !state.images.length && !state.docs.length) {
+    const route = nativeSlashRoute(text, await loadCommands());
+    if (route) {
+      await runNativeSlash(route, input);
+      return;
+    }
+  }
   // 发送成功后要清的草稿键：ensureSession 新建会话时 state.draftKey 会换成新会话 id，
   // 所以这里先把「写字时那个键」记下来，两边都清。
   const sentDraftKey = state.draftKey;
@@ -1487,6 +1675,107 @@ async function send() {
     saveDraft(state.draftKey, text);
     toast(`发送失败：${err.message}`);
   }
+}
+
+/**
+ * 执行内置命令（native-slash-r1 §1.3）。三条分支：
+ * - unsupported：只 toast 服务端给的中文 hint，不发请求（也不弹错误横幅，命令没执行不算故障）；
+ * - 无当前会话：toast「先新建会话再执行 /x」；
+ * - supported：POST `/v1/sessions/:id/command`，结果按类型落地。
+ */
+async function runNativeSlash(route, input) {
+  const parsed = route.parsed;
+  const name = parsed.cmd.name;
+  if (route.kind === "unsupported") {
+    toast(parsed.cmd.hint || `/${name} 不能在网页上执行`);
+    return;
+  }
+  if (name === "help") {
+    // 本地渲染缓存的命令表，不必为了一个目录去拉起 pi
+    toast(nativeHelpText(state.commands ?? []));
+    return;
+  }
+  if (!state.sessionId) {
+    toast(`先新建会话再执行 /${name}`);
+    return;
+  }
+  const text = input.value.trim();
+  const sentDraftKey = state.draftKey;
+  try {
+    const result = await api(`/v1/sessions/${state.sessionId}/command`, { method: "POST", body: { text } });
+    input.value = "";
+    saveDraft(sentDraftKey, "");
+    saveDraft(state.draftKey, "");
+    hideSlash();
+    autosize();
+    input.focus();
+    await applyNativeResult(result, name);
+  } catch (err) {
+    // 400 的 code/hint 是契约（unsupported/invalid args）；hint 优于服务端 message
+    toast(`/${name} 失败：${err.hint || err.message}`);
+  }
+}
+
+/** 命令结果落地：text→剪贴板 / session→打开新会话 / path→下载 / stats→用量条 / 其余 toast。 */
+async function applyNativeResult(result, name) {
+  if (!result) return;
+  const command = result.command || name;
+  if (typeof result.text === "string" && result.text) {
+    try {
+      await navigator.clipboard.writeText(result.text);
+      toast(result.message || "已复制最后一条回答");
+    } catch {
+      toast("复制失败（浏览器不允许）");
+    }
+    return;
+  }
+  if (result.session?.sessionId) {
+    await loadSessions().catch(() => {});
+    await openSession(result.session.sessionId);
+    toast(result.message || "已新建会话");
+    return;
+  }
+  if (result.path) {
+    // /export：文件已经在服务端落盘，走现有 /v1/files 下载链路
+    const res = await fetch(`/v1/files?path=${encodeURIComponent(result.path)}`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`下载失败 ${res.status}`);
+    const fileName = result.path.split("/").pop() || "session.html";
+    downloadBlob(await res.blob(), fileName);
+    toast(result.message || `已导出 ${fileName}`);
+    return;
+  }
+  if (result.stats) {
+    applyStats(result.stats);
+    toast(result.message || statsUsageRows(result.stats).map(([k, v]) => `${k} ${v}`).join(" · ") || "会话统计已更新");
+    return;
+  }
+  if (command === "model" || command === "thinking" || command === "name") {
+    await refreshAfterNativeStateChange(command, result);
+    return;
+  }
+  toast(result.message || `/${command} 已执行`);
+}
+
+/** /model /thinking /name 改了会话状态：刷新选择器、标题、用量（都是现有函数，不新增状态源）。 */
+async function refreshAfterNativeStateChange(command, result) {
+  if (command === "name" && result.name) {
+    $("session-title").textContent = result.name;
+    $("session-title").title = result.name;
+  }
+  // 无参 `/model`：服务端回当前模型 + `list`（可选清单）；只 toast「当前模型 X」等于把清单丢了（V-2）。
+  if (command === "model" && result.model) {
+    const select = $("model-select");
+    if (![...select.options].some((o) => o.value === result.model)) {
+      select.append(new Option(result.model, result.model));
+    }
+    select.value = result.model;
+  }
+  // /state 带回模型别名、标题与推理强度：一次刷新覆盖三处展示
+  await loadThinking(state.sessionId).catch(() => {});
+  await refreshStats();
+  loadSessions().catch(() => {});
+  const modelList = command === "model" && !result.model ? result.list : null;
+  toast(Array.isArray(modelList) && modelList.length ? nativeModelListText(result.message, modelList) : result.message || "已更新");
 }
 
 async function stop() {
@@ -1569,7 +1858,6 @@ async function openSession(id) {
   state.awaitLive = true;
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   hideSlash();
-  renderUsage();
   setStreamingUi(false);
   $("session-title").textContent = id.slice(0, 8);
   $("session-title").title = id;
@@ -1811,10 +2099,8 @@ function updateSlash() {
   if (!match) return hideSlash();
   const all = state.commands ?? [];
   if (!all.length) return hideSlash();
-  const needle = match[2].toLowerCase();
-  const items = all
-    .filter((c) => String(c?.name ?? "").replace(/^\//, "").toLowerCase().includes(needle))
-    .slice(0, 8);
+  // 只列可执行的命令（unsupported 的 builtin 不占候选位），与安卓 NativeSlash.slashCandidates 同口径
+  const items = slashCandidates(all, match[2]);
   if (!items.length) return hideSlash();
   const from = pos - match[2].length - 1;
   renderSlash(items, from, pos);
@@ -1834,7 +2120,7 @@ function renderSlash(items, from, to) {
     name.textContent = `/${String(cmd?.name ?? "").replace(/^\//, "")}`;
     const src = document.createElement("span");
     src.className = "slash-src";
-    src.textContent = cmd?.source ?? "";
+    src.textContent = slashSourceLabel(cmd?.source);
     const desc = document.createElement("span");
     desc.className = "slash-desc";
     desc.textContent = cmd?.description ?? "";
@@ -1883,8 +2169,15 @@ function userIndexFor(item) {
   return index;
 }
 
-async function forkSession({ item = null, clone = false } = {}) {
-  if (!state.sessionId) return;
+/**
+ * 分叉会话。
+ * @param {{id?:string, item?:any|null, clone?:boolean}} [opts]
+ *   `id` 缺省 = 当前会话（顶栏 ⋯ 行为不变）；`item` 只能是当前会话里的消息
+ *   （`userIndex` 只对本会话有意义）；`clone=false` 且没给 `item` 时无法定位分叉点。
+ * 服务端 `POST /v1/sessions/:id/fork` 走 `requireLive()`：对非当前/非 live 会话会 spawn pi 子进程。
+ */
+async function forkSession({ id = state.sessionId, item = null, clone = false } = {}) {
+  if (!id) return;
   const userIndex = item ? userIndexFor(item) : -1;
   if (!clone && userIndex < 0) {
     toast("这条回答之前没有用户消息，无法分叉");
@@ -1892,7 +2185,7 @@ async function forkSession({ item = null, clone = false } = {}) {
   }
   try {
     const body = clone ? { clone: true } : { userIndex };
-    const data = await api(`/v1/sessions/${state.sessionId}/fork`, { method: "POST", body });
+    const data = await api(`/v1/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", body });
     if (data?.cancelled) {
       toast("已取消分叉");
       return;
@@ -1917,9 +2210,10 @@ async function forkSession({ item = null, clone = false } = {}) {
   }
 }
 
-/** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。 */
-async function fetchExport() {
-  const data = await api(`/v1/sessions/${state.sessionId}/export`, { method: "POST", body: {} });
+/** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。`id` 缺省 = 当前会话。 */
+async function fetchExport(id = state.sessionId) {
+  if (!id) throw new Error("没有会话");
+  const data = await api(`/v1/sessions/${encodeURIComponent(id)}/export`, { method: "POST", body: {} });
   const res = await fetch(`/v1/files?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
   if (!res.ok) throw new Error(`下载失败 ${res.status}`);
   const blob = await res.blob();
@@ -1938,10 +2232,11 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-async function exportSession() {
-  if (!state.sessionId) return;
+/** 导出指定会话（缺省 = 当前会话）。服务端 `/export` 走 `requireLive()`：非 live 会话会 spawn pi 子进程。 */
+async function exportSession(id = state.sessionId) {
+  if (!id) return;
   try {
-    const { blob, name } = await fetchExport();
+    const { blob, name } = await fetchExport(id);
     downloadBlob(blob, name);
     toast(`已导出 ${name}`);
   } catch (err) {
@@ -1949,12 +2244,16 @@ async function exportSession() {
   }
 }
 
-/** 分享（对齐安卓 H2：导出 HTML → 系统分享；不支持 Web Share 就下载）。 */
-async function shareSession() {
-  if (!state.sessionId) return;
+/**
+ * 分享指定会话（缺省 = 当前会话）：对齐安卓 H2（导出 HTML → 系统分享；不支持 Web Share 就下载）。
+ * 标题从会话列表里按 id 取（非当前会话没有 `state.session`）。
+ */
+async function shareSession(id = state.sessionId) {
+  if (!id) return;
   try {
-    const { blob, name } = await fetchExport();
-    const title = sessionTitle(state.session, state.sessionId);
+    const { blob, name } = await fetchExport(id);
+    const row = state.sessions.find((s) => s.id === id);
+    const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
     const file = new File([blob], name, { type: blob.type || "text/html" });
     if (navigator.canShare?.({ files: [file] }) && navigator.share) {
       await navigator.share({ files: [file], title: `分享会话：${title}` });
@@ -1983,6 +2282,11 @@ async function loadCsrf() {
 function toast(message) {
   const box = $("toast");
   box.textContent = message;
+  // /help 是多行目录：默认 pill 样式会把换行挤成一行
+  const multiline = String(message).includes("\n");
+  box.style.whiteSpace = multiline ? "pre-line" : "";
+  box.style.borderRadius = multiline ? "14px" : "";
+  box.style.textAlign = multiline ? "left" : "";
   box.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => {
@@ -2331,10 +2635,17 @@ async function login(event) {
  * 被其它活进程持锁时服务端回 409 session_locked —— 这时不删文件，提示用户先关掉那个进程。
  * 删除后回到空态；列表里还有会话就打开最新一条，避免停在一个已不存在的会话上。
  */
-async function deleteSession() {
-  if (!state.sessionId) return;
-  const id = state.sessionId;
-  const label = state.session?.name || state.sessions.find((s) => s.id === id)?.name || id.slice(0, 8);
+/**
+ * 删除会话（H2）：`?delete=1` 连会话文件一起删；被其它活进程持锁时服务端回 409 session_locked ——
+ * 这时不删文件，提示用户先关掉那个进程（这条路径对非当前会话同样透出）。
+ * @param {string} [target] 目标会话 id，缺省 = 当前会话（顶栏 ⋯ 行为不变）。
+ * 删非当前会话：只刷新列表，当前会话视图（消息/流/统计）完全不动。
+ * 删当前会话：回到空态，列表里还有会话就打开最新一条。
+ */
+async function deleteSession(target = state.sessionId) {
+  if (!target) return;
+  const id = target;
+  const label = state.sessions.find((s) => s.id === id)?.name || (id === state.sessionId ? state.session?.name : null) || id.slice(0, 8);
   if (!window.confirm(`删除会话「${label}」？会话文件会一并删除，不可恢复。`)) return;
   try {
     await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
@@ -2342,6 +2653,12 @@ async function deleteSession() {
   } catch (err) {
     if (err.code === "session_locked") showError("会话被其它进程占用，先关闭它再删除");
     else showError(`删除失败：${err.message}`);
+    return;
+  }
+  if (id !== state.sessionId) {
+    // 删的不是当前会话：只重拉列表（顺带刷新 /v1/workspaces 计数），不动当前视图
+    await loadSessions().catch(() => {});
+    renderDrawer();
     return;
   }
   state.stream?.close();
@@ -2362,11 +2679,45 @@ async function deleteSession() {
   $("session-title").title = "";
   $("session-sub").textContent = "";
   setStreamingUi(false);
-  renderUsage();
   await loadSessions().catch(() => {});
   const next = state.sessions[0];
   if (next) await openSession(next.id).catch(() => {});
   else renderDrawer();
+}
+
+/**
+ * 重命名指定会话（缺省 = 当前会话）。非当前会话只刷新抽屉，不动顶栏标题。
+ * 服务端 `POST /v1/sessions/:id/name` 走 `requireLive()`：非 live 会话会 spawn 一个 pi 子进程（秒级 + 占锁）。
+ */
+async function renameSession(id = state.sessionId) {
+  if (!id) return;
+  const row = state.sessions.find((s) => s.id === id) ?? (id === state.sessionId ? state.session : null);
+  const name = window.prompt("会话名称", row?.name ?? "");
+  if (!name) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/name`, { method: "POST", body: { name } });
+    if (id === state.sessionId) {
+      $("session-title").textContent = name;
+      if (state.session) state.session.name = name;
+    }
+    await loadSessions().catch(() => {});
+  } catch (err) {
+    showError(`重命名失败：${err.message}`);
+  }
+}
+
+/**
+ * 压缩指定会话上下文（缺省 = 当前会话）。服务端 `POST /v1/sessions/:id/compact` 走 `requireLive()`：
+ * 对非当前会话操作会 spawn 一个 pi 子进程（秒级 + 占锁）。
+ */
+async function compactSession(id = state.sessionId) {
+  if (!id) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/compact`, { method: "POST", body: {} });
+    toast("已请求压缩");
+  } catch (err) {
+    showError(`压缩失败：${err.message}`);
+  }
 }
 
 async function logout() {
@@ -2580,25 +2931,51 @@ function wire() {
   $("btn-menu").addEventListener("click", () => toggleMenuAt($("btn-menu")));
   $("btn-rename").addEventListener("click", async () => {
     closeAnchoredMenu();
-    if (!state.sessionId) return;
-    const name = window.prompt("会话名称", state.session?.name ?? "");
-    if (!name) return;
-    try {
-      await api(`/v1/sessions/${state.sessionId}/name`, { method: "POST", body: { name } });
-      $("session-title").textContent = name;
-    } catch (err) {
-      showError(`重命名失败：${err.message}`);
-    }
+    await renameSession();
   });
   $("btn-compact").addEventListener("click", async () => {
     closeAnchoredMenu();
-    if (!state.sessionId) return;
-    try {
-      await api(`/v1/sessions/${state.sessionId}/compact`, { method: "POST", body: {} });
-      toast("已请求压缩");
-    } catch (err) {
-      showError(`压缩失败：${err.message}`);
-    }
+    await compactSession();
+  });
+  // 顶栏 ⋯ 「用量统计」弹层（W4）：读 state.stats，不再有常驻用量条
+  $("btn-usage-stats").addEventListener("click", () => {
+    closeAnchoredMenu();
+    openUsageStats();
+  });
+  $("usage-stats-close").addEventListener("click", closeUsageStats);
+  $("usage-stats").addEventListener("click", (event) => {
+    if (event.target === $("usage-stats")) closeUsageStats();
+  });
+  // 会话行 ⋮ 菜单（W3）：每一项都作用于**该行**会话；顶栏 ⋯ 仍作用于当前会话
+  $("btn-session-rename").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await renameSession(id);
+  });
+  $("btn-session-fork").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await forkSession({ id, clone: true });
+  });
+  $("btn-session-export").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await exportSession(id);
+  });
+  $("btn-session-share").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await shareSession(id);
+  });
+  $("btn-session-delete").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await deleteSession(id);
+  });
+  $("btn-session-compact").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await compactSession(id);
   });
   $("btn-update").addEventListener("click", async () => {
     closeAnchoredMenu();

@@ -139,13 +139,18 @@ check(
 );
 check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="[^"]*modal/.test(app));
 
-// ---------- 10) 用量去重 + 省固定空间（W1-b） ----------
+// ---------- 10) 用量去重 + 省固定空间（W1-b / crossalign W4） ----------
 check("消息 meta 不再带 N tokens", !/metaParts\.push\(`\$\{formatTokens/.test(app) && !app.includes("tokens`);"));
 check("metaParts 只留 model / 耗时 / stopReason", /metaParts\.push\(item\.model\)/.test(app) && /metaParts\.push\(formatDuration/.test(app));
 check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]'));
-check("脚注一行：usage-full + usage-narrow", html.includes('id="usage-full"') && html.includes('id="usage-narrow"'));
-check("窄屏 <420px 只留短版", /@media \(max-width: 419\.98px\)/.test(css) && /#usage-narrow\s*\{\s*display:\s*inline/.test(css));
-check("脚注排版交给 model.js 的 usageLines", app.includes("usageLines(state.stats, state.usage)"));
+// W4：常驻用量条删除 → 改成「每轮末尾 .turn-usage」+ 顶栏 ⋯ 「用量统计」弹层
+check("常驻 #usage-bar 已删除（HTML + 三个子节点）", !html.includes('id="usage-bar"') && !html.includes('id="usage-full"') && !html.includes('id="usage-narrow"'));
+check("常驻用量条 CSS 已删除", !/\.usage-bar\s*\{/.test(css) && !/#usage-narrow\s*\{/.test(css));
+check("app.js 不再有 renderUsage()", !app.includes("function renderUsage(") && !/\brenderUsage\(\)/.test(app));
+check("每条 assistant 的 meta 末尾渲染 .turn-usage", /usageEl\.className = "turn-usage"/.test(app) && /refs\.meta\.append\(usageEl\)/.test(app));
+check("本轮用量走 model.js 的 turnUsageText（真实字段名）", app.includes("turnUsageText(item.usage") && !app.includes("u.inputTokens") && !app.includes("u.outputTokens"));
+check("顶栏 ⋯ 有「用量统计」入口 + 弹层", /id="btn-usage-stats"[^>]*>用量统计</.test(html) && html.includes('id="usage-stats"') && html.includes('id="usage-stats-grid"'));
+check("弹层字段来自 statsUsageRows(state.stats)", app.includes("statsUsageRows(state.stats)"));
 
 // ---------- 11) 工具卡只留 pi 原生字段（W1-e，不做 bash/read/diff 专用卡） ----------
 check("没有工具专用卡分支", !/tool-card-(bash|read|diff|search|web)/.test(app + css));
@@ -192,7 +197,7 @@ check("组头带 aria-expanded + aria-controls", app.includes('toggle.setAttribu
 check("会话行包在可隐藏的 .session-group 里", app.includes('rows.className = "session-group"') && /rows\.hidden = collapsed/.test(app));
 check("折叠后整块不占高度", /\.session-group\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 check("chevron 随 aria-expanded 旋转", /\.group-title \.group-toggle\[aria-expanded="true"\]::before\s*\{[^}]*transform:\s*rotate\(90deg\)/.test(css));
-check("折叠态显示「N 个会话」", app.includes("groupCollapsedText(group.rows.length)") && /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
+check("折叠态显示「N 个会话」", app.includes("groupCollapsedText(groupTotal)") && /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
 check("状态按 cwd 存 localStorage", /collapsedGroups: "pihub\.collapsedGroups"/.test(app) && app.includes("store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups))"));
 check("刷新后回放折叠态", app.includes("state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups))"));
 check("折叠用 model.js 的纯函数（可单测）", app.includes("toggleCollapsedGroup(state.collapsedGroups, group.cwd)"));
@@ -242,7 +247,7 @@ check("HTML 有组头菜单两项", html.includes('id="group-menu"') && html.inc
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
 check("组头菜单项 = 查看全部会话 / 折叠该组", app.includes("`查看全部会话（${count}）`") && app.includes('"折叠该组"'));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
-check("两张锚定菜单共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu")])'));
+check("三张锚定菜单（顶栏/组头/会话行）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 // ---------- 19) web-login 并入 web（2026-12-06） ----------
@@ -450,6 +455,35 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
   check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
   check("菜单有分享入口", /id="btn-share"[^>]*>分享会话</.test(html));
+}
+
+// ---------- 27) 跨端对齐 R1（crossalign-r1）：W1/W2/W3/W5/W6 静态锚点 ----------
+// 行为面（分档参考表 / 归一化夹具 / 组序 tie / 每轮用量格式化）由 test/web-crossalign.mjs 跑纯函数；
+// 这里只钉「app.js/CSS/HTML 真的接上了那条链路」，防后续改动悄悄删掉。
+{
+  const modelSrc = read("web/model.js");
+  // W1：抽屉截断 + 「显示全部」 + 内存展开态
+  check("W1 引入 workspacePreviewLimit 并在每组算 limit", app.includes("workspacePreviewLimit(group.rows.length, active)"));
+  check("W1 截断只在非搜索态生效", /!searching && group\.rows\.length > limit/.test(app));
+  check("W1 尾部行文案固定「显示全部 N 个会话」", app.includes("显示全部 ${group.rows.length} 个会话"));
+  check("W1 展开态是内存 Set（不落 localStorage）", /expandedGroups: new Set\(\)/.test(app) && !/STORE_KEYS\.expandedGroups/.test(app));
+  check("W1 分档纯函数在 model.js（与安卓同表）", /export function workspacePreviewLimit\(total, active\)/.test(modelSrc));
+  // W2：归一化 + 服务端计数 + 组序
+  check("W2 组键用 normalizeWorkspacePath", /const path = normalizeWorkspacePath\(s\.cwd\)/.test(app));
+  check("W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）", /Promise\.all\(\[\s*api\(query\),\s*older \? null : api\("\/v1\/workspaces\?limit=2000"\)\.catch\(\(\) => null\)/.test(app));
+  check("W2 组头数字来自服务端 sessions（不求和）", app.includes("group.sessions ?? group.rows.length") && !/\.sessions\s*\+\s*[a-zA-Z]*\.live/.test(app));
+  check("W2 排序纯函数 sortWorkspaceGroups 在 model.js", /export function sortWorkspaceGroups\(groups\)/.test(modelSrc));
+  // W3：会话行 ⋮ + 菜单顺序
+  check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /event\.stopPropagation\(\);\s*\n\s*toggleSessionMenu\(rowMore, row\.id\)/.test(app));
+  check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
+  check("W3 删非当前会话只刷新列表", /if \(id !== state\.sessionId\) \{[\s\S]{0,160}renderDrawer\(\);\s*\n\s*return;/.test(app));
+  check("W3 删除二次确认带会话名", /window\.confirm\(`删除会话「\$\{label\}」/.test(app));
+  // W5：折叠才显示会话数（回归：禁改反）
+  check("W5 默认 .count display:none", /\.group-title \.group-toggle \.count\s*\{[^}]*display:\s*none/.test(css));
+  check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
+  // W6：折叠态 4 个 rail 按钮顶部连续（不再 last-child margin-top:auto）
+  check("W6 .rail-btn:last-child 不再 margin-top:auto", !/\.rail-btn:last-child\s*\{[^}]*margin-top:\s*auto/.test(css));
+  check("W6 折叠态 4 个 rail 按钮都在 DOM 里", ["btn-rail-new", "btn-rail-search", "btn-rail-more", "btn-rail-expand"].every((id) => html.includes(`id="${id}"`)));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
