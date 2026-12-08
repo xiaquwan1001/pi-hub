@@ -378,8 +378,13 @@ node bin/pi-hub.mjs serve
 | `GET /v1/admin/update/:id` | 同上 | `{id, state: running|ok|failed, exitCode, error, logTail}` |
 
 - **自更新默认关闭**：`PI_HUB_ALLOW_SELF_UPDATE !== "1"` 时 `POST /v1/admin/update` 直接 403
-  `{"error":{"code":"self_update_disabled","hint":"在主机上执行：npm i -g pi-hub-server@latest && pi-hub restart"}}`。
+  `{"error":{"code":"self_update_disabled","hint":"在主机上执行：… 然后重启 hub"}}`。
   打开它等于把「能装包」的权限交给带令牌的客户端，自己判断要不要开。
+- **更新命令可覆盖**：默认 `npm i -g pi-hub-server@latest`；从 git 检出跑 `bin/pi-hub.mjs` 的部署
+  （`npm -g` 装的那份根本不会被 unit 用到）用
+  `Environment="PI_HUB_UPDATE_CMD=git -C /path/to/pi-hub pull --ff-only"` 覆盖（非空即走 `/bin/sh -c "<cmd>"`）。
+  `GET /v1/admin/status` 的 `updateMethod` 就是这条命令（`updateHint` 在开关关着时给同一口径的主机侧命令），
+  手机端「服务器运维」卡直接显示它。
 - 重启/更新**互斥**且都要 `confirm` 字面量（写错 → 400 `invalid_confirm`，并发 → 409 `busy`）。
 - 重启实现两种，自动判定（`src/admin.mjs` 的 `restartModeOf` + `detectSystemdOwnership`）：
   `PI_HUB_NO_SYSTEMD=1` → 一律 reexec（与 `pi-hub start`/`stop` 同一约定）；

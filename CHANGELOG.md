@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.16.2 — 2026-12-08
+
+**自更新命令可被主机覆盖（git 检出部署也能从手机更新）+ 冒烟夹具不受宿主 env 影响**
+
+- `PI_HUB_UPDATE_CMD`：非空时自更新改跑 `/bin/sh -c "<cmd>"`（默认仍是 `npm i -g pi-hub-server@latest`）。
+  从 git 检出跑 `bin/pi-hub.mjs` 的部署（`npm -g` 装了也不会被 unit 用到）因此可以从手机「更新服务端」：
+  `Environment="PI_HUB_UPDATE_CMD=git -C /path/to/pi-hub pull --ff-only"`。实测 `POST /v1/admin/update` → `update.log` = `已经是最新的。`、`update.json.state=ok`。
+- `GET /v1/admin/status` 增 `updateMethod`（真会执行的命令，如 `git -C … pull --ff-only`）与 `updateHint`
+  （关着自更新时按部署方式给的主机侧命令）；403 `self_update_disabled` 的 `hint` 同样跟着更新方式走，不再一律给 npm 命令。
+  `update.json.command` 记录同一份 label（`/bin/sh` 覆盖时不再谎称跑了 npm）。
+- 修 `test/smoke.mjs` 的 host-extensions 夹具：子进程显式 `PI_HUB_ACCESS_LOG=0`。宿主 env（例如从 hub 子进程里跑 gate）
+  带着 `PI_HUB_ACCESS_LOG=1` 时，访问日志混进夹具 stdout，`JSON.parse` 失败 → 把 `/v1/plugins` 判成空表（假红）。
+- `test/admin.mjs` 新增 11 条断言（默认 npm / 自定义 sh -c / 空白值不算覆盖 / hint 跟随方式 / `status.updateMethod` / `update.json.command`）。
+
 ## v0.16.1 — 2026-12-08
 
 **`pi-hub boot` 输出契约修正（只动 boot，无行为变更）**

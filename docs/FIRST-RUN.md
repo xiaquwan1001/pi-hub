@@ -174,6 +174,8 @@ cloudflared tunnel --url http://127.0.0.1:6768
 - **更新完想知道改了什么**：`pi-hub changelog`（本版段 + 有新版时的段；`--since 0.12.0` 只看之后的，
   `--json` 给脚本）。网页横幅「展开改了什么」、手机「关于」页读的是同一份解析结果（安装目录的 `CHANGELOG.md`）。
 - **在手机上重启/更新服务端**：设置 → 服务器运维（`/v1/admin/*`，要设备令牌）。
-  自更新默认关闭，想开就在主机上给 hub 加 `PI_HUB_ALLOW_SELF_UPDATE=1`（README「服务端运维」一节）。
+  自更新默认关闭，想开就在主机上给 hub 加 `PI_HUB_ALLOW_SELF_UPDATE=1`（README「服务端运维」一节）；
+  从 git 检出跑（不是 `npm -g` 装的）再加 `PI_HUB_UPDATE_CMD="git -C <repo> pull --ff-only"`，
+  否则默认的 `npm i -g` 装了也不会被当前 unit 用到。
   重启后默认**不**自动重建被中断的会话；打开 `resumeAfterRestart` 也只重建 idle 会话，
   **不会重发那一轮没答完的 prompt**。
