@@ -6,13 +6,10 @@ import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS
 import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
+import { ownerConflict } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
-import {
-  peek as peekSessionLock,
-  lockSource as sessionLockSource,
-} from "./session-lock.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic } from "./static.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
@@ -300,27 +297,15 @@ function modelAlias(model) {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ---------------------------------------------------------------------------
-// 会话锁来源 / 版本面
+// 写保护：`/v1/health.sessionLock` 的取值
 // ---------------------------------------------------------------------------
 
 /**
- * `/v1/health.sessionLockInfo` 与 createHubServer().sessionLock 的同一份口径。
- *
- * 内置锁是**唯一实现**：`source:"builtin"` 不是故障；曾经表示「用了哪份外部实现」的字段
- * （路径/版本/原因/提示）保留键名、值固定 `null`，老客户端读 `sessionLockInfo.*` 不会崩。
+ * 写保护的唯一真源是 `pi-session-integrity` 的 **owner 指针**（`session-integrity/owners/*.owner.json`）。
+ * 键名 `sessionLock` 保留字符串形式（老客户端读它不会崩），值固定 `"owner"`；
+ * 曾经那个带 `source`/`corePath` 字段的对象随内置锁退役一起删除。
  */
-function sessionLockInfo() {
-  return {
-    source: sessionLockSource,
-    corePath: null,
-    pluginVersion: null,
-    coreApiVersion: null,
-    supportedCoreApi: null,
-    reason: null,
-    hint: null,
-    explicitPointerError: null,
-  };
-}
+const WRITE_GUARD = "owner";
 
 /**
  * `GET /v1/extensions` 的正文：当前进程拉 pi 时真正会加载的扩展。
@@ -1446,10 +1431,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           idleMs: IDLE_MS,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
-          // 锁的来源：hub 内置锁是唯一实现，恒为 "builtin"（键名与值域保留，老客户端不受影响）。
-          sessionLock: sessionLockSource,
-          // 版本面：已无外部实现，插件字段恒 null；`source` 恒 "builtin"。
-          sessionLockInfo: sessionLockInfo(),
+          // 写保护 = owner 指针（`pi-session-integrity`）；键名与字符串值域保留，老客户端不受影响。
+          sessionLock: "owner",
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
@@ -1723,7 +1706,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           }
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
-          // session_locked 要原样透出：hub 回合结束会主动让锁，写前重抢；桌面这时已经占着就不能闷成 prompt_rejected。
+          // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
           const data = await session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "prompt_rejected");
@@ -1846,12 +1829,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           if (url.searchParams.get("delete") === "1") {
             const entry = findSession(sessionId);
             if (entry) {
-              // 只读判活：其它活进程（桌面 TUI / 别的 hub）正写这个会话时，删文件 = 不可恢复的数据丢失
-              const probe = peekSessionLock(entry.file);
-              if (probe.state === "live") {
+              // 只读判活：其它活进程（桌面 TUI / 别的 hub）正写这个会话时，删文件 = 不可恢复的数据丢失。
+              const conflict = ownerConflict(entry.file);
+              if (conflict) {
                 throw new HttpError(
                   409,
-                  `session ${sessionId} is open in another live process (${probe.reason})`,
+                  `session ${sessionId} 正被另一个 pi 进程写（pid ${conflict.owner.pid}, ${conflict.reason}）`,
                   "session_locked",
                 );
               }
@@ -2154,8 +2137,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     admin,
     /** 进程启动时间（banner / 测试读它，避免各自 new Date()）。 */
     startedAt,
-    /** 实际使用的锁来源（banner / 测试读它，避免每处各自重新解析）：恒 "builtin"。 */
-    sessionLock: sessionLockInfo(),
+    /** 实际使用的写保护来源（banner / 测试读它，避免每处各自重新解析）：恒 "owner"。 */
+    sessionLock: WRITE_GUARD,
     /**
      * 起监听。**失败必须 reject**（旧实现只挂 listening 回调、没有 error 监听）：
      * EADDRINUSE 会变成 `server` 上的未处理 'error' 事件，Node 直接打整屏栈崩掉 ——

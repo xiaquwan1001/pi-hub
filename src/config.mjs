@@ -6,7 +6,6 @@ import { resolveListen } from "./listen.mjs";
 
 export const HOME = os.homedir();
 export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".config", "pi-hub");
-export const LOCK_DIR = path.join(CONFIG_DIR, "locks");
 export const UPLOAD_DIR =
   process.env.PI_HUB_UPLOAD_DIR || path.join(HOME, ".cache", "pi-hub", "uploads");
 /**
@@ -52,7 +51,6 @@ export const AUTH_DISABLED = process.env.PI_HUB_NO_AUTH === "1";
 
 export function ensureDirs() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(LOCK_DIR, { recursive: true, mode: 0o700 });
 }
 
 export function tokenFile() {
@@ -76,8 +74,4 @@ export function ensureToken() {
   const token = randomBytes(24).toString("base64url");
   fs.writeFileSync(tokenFile(), `${token}\n`, { mode: 0o600 });
   return token;
-}
-
-export function lockFile(sessionId) {
-  return path.join(LOCK_DIR, `${sessionId}.lock`);
 }

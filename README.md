@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
 
-pi 会话的最小自托管后端：**HTTP + SSE**，零第三方依赖（只用 Node 内置模块），一个会话一个 `pi --mode rpc` 子进程。
+pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（只用 Node 内置模块与两个协议真源包），一个会话一个 `pi --mode rpc` 子进程。
 
 用途：给手机客户端（Kotlin/Compose）当后端，替代 paseo daemon。手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`），手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
 
@@ -84,12 +84,12 @@ curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | he
 node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
 node test/cli-serve.mjs             # CLI：-v/-h/status/start/restart/stop/auth + 端口占用人话
-node test/lock-per-turn.mjs         # 按轮持锁：settled 让锁 / 写前重抢 / 只读不抢锁 / 409
+node test/lock-per-turn.mjs         # 写保护：活主人 ⇒ 409 / hub 不写指针 / 只读不查 / fail-open
 ```
 
 ## 安装 / 从源码构建
 
-需要 Node ≥ 22.19，零第三方依赖（不 `npm install` 也能跑）：
+需要 Node ≥ 22.19；运行时依赖只有两个纯 JS 包（`pi-session-integrity` + `pi-mailbox`，见 §依赖），不装它们也能起，只是 attach / 信箱投递会退化：
 
 ```bash
 git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
@@ -105,17 +105,17 @@ pi-hub doctor
 pi-hub serve
 ```
 
-### 前置：`pi` 必须在 PATH；会话锁是 hub 内置的
+### 前置：`pi` 必须在 PATH；写保护 = `pi-session-integrity` 的 owner 指针
 
 - **`pi` 必须在 PATH 里**（`command -v pi` 有输出，或已 `npm i -g @earendil-works/pi-coding-agent`）。
   hub 只是 pi 的代理：`pi-hub doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
   取不到版本就直接**非 0 退出**（会话目录缺失、没 token 只算 WARN）。
   想用别的二进制：`PI_HUB_PI_BIN=/path/to/pi`。
-- **会话锁是 hub 内置实现的（唯一实现）**：pi 1.8 没有原生会话锁，hub 按一份落盘协议
-  （`<agentDir>/session-locks/<sha256(realpath)>.lock/owner.json`）自己抢锁，
-  **多端/多会话互斥照常**（mkdir 原子抢锁 + `owner.json` 判死），`409 session_locked` 照常。
-  不需要装任何插件：`pi-hub doctor` 与 `serve` banner 打 `session lock: builtin`，
-  `/v1/health` 里是 `sessionLock: "builtin"`（`sessionLockInfo.source` 同值，其余插件字段恒 `null`）。
+- **写保护不由 hub 自己实现**：谁在写一份会话由 `pi-session-integrity` 的 **owner 指针**说了算
+  （`<agentDir>/session-integrity/owners/<key>.owner.json`）。hub 只**读**它：有活主人 ⇒ `409 session_locked`
+  （attach 开着时改走只读跟随）；没有 / 已死 ⇒ spawn 接管。`pi-hub doctor` 与 `serve` banner 打
+  `write guard: owner pointer`，`/v1/health` 里是 `sessionLock: "owner"`。
+  hub **不写指针**，所以也没有自己的锁目录、没有「回合结束让锁」。
 
 > 为什么不是 `pi-hub`：unscoped 的 `pi-hub` 首发被 npm 相似度策略 403 拒绝（"name too similar"），
 > 因此 `pi-hub-server` 才是 npm 上的正式名字；早先的 scoped 包 `@xuqianhui/pi-hub@0.3.1` 已弃用。
@@ -177,11 +177,11 @@ ExecStart=/path/to/node /path/to/pi-hub/bin/pi-hub.mjs serve
 
 ## Windows
 
-hub 本身是纯 Node（零依赖、无原生模块），Windows 上直接可用，但有三处平台差异必须知道：
+hub 本身是纯 Node（纯 JS 依赖、无原生模块），Windows 上直接可用，但有三处平台差异必须知道：
 
 ```powershell
 npm i -g pi-hub-server
-pi-hub doctor          # 打印 platform: win32 x64 node vX / pi binary / session lock 来源
+pi-hub doctor          # 打印 platform: win32 x64 node vX / pi binary / write guard 来源
 pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid 记 hub.json）
 ```
 
@@ -191,10 +191,10 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
   命令行里 `%VAR%` 形式的片段仍会被 cmd 展开 —— 会话名/路径里别用 `%…%`。
 - **没有 systemd**：Windows 上要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd serve`，
   「起始于」填工作目录），或用 `pm2 start pi-hub -- serve`。`systemd/pi-hub.service` 只对 Linux 有意义。
-- **会话锁的平台口子**：hub 内置锁靠 `/proc` 拿 boot_id 与进程 starttime。
-  Windows/macOS 上没有 `/proc`，这两条判定跳过，只剩「pid 还活着吗」——仍能证明持锁进程已死，
-  但 pid 复用检测不可用（方向永远是 fail-open，互斥口径不变）。`pi-hub doctor` 会打印一行
-  `WARN 会话锁能力受限：…`，不是故障。
+- **写保护的平台口子**：判活（pid / starttime / 心跳 TTL）来自 `pi-session-integrity`，它靠 `/proc`。
+  Windows/macOS 上没有 `/proc`，starttime 与 pid 复用检测不可用，只剩「pid 还活着吗」——
+  方向永远是 fail-open（宁可接管，也不误判成「有人写」）。`pi-hub doctor` 会打印
+  `session-integrity core: <状态>` 一行，不是故障。
 - 其余差异都由代码吸收掉了：`~/.config`、`~/.cache` 这类路径按 `os.homedir()` 拼（Windows 上是
   `C:\Users\<你>`），`chmod 0600/0700` 在 Windows 上是 no-op，Tailscale 检测按网卡名/100.64.0.0/10 判而不读 `/sys/class/net`，
   首次 `serve` 的交互提问在 Windows 控制台读不了同步 stdin 时自动取默认值（不再抛崩）。
@@ -402,7 +402,7 @@ node bin/pi-hub.mjs serve
   `resumeAfterRestart` 默认 **false**：一个会话都不重建，只在客户端/状态里报「上次中断了 N 个会话」。
   打开（`POST /v1/admin/settings`，或 env `PI_HUB_RESUME_AFTER_RESTART=1`）也只 `registry.open()`
   重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
-  锁冲突 / 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
+  写保护冲突（有活主人）/ 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
 
 ## 环境变量
 
@@ -428,9 +428,8 @@ node bin/pi-hub.mjs serve
 | `PI_HUB_EXTENSIONS` | 空（= 允许 pi 自己发现全部扩展） | `off`/`none` = 回退旧的 `--no-extensions`（不加载任何扩展）；冒号分隔路径 = 显式白名单 `--no-extensions -e a.ts -e b.ts`，见下 |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
 | `PI_HUB_AGENT_DIR` | 跟随 `PI_CODING_AGENT_DIR` | hub 自己的 agent 根覆盖（测试隔离/多实例用，优先级最高）；不设则用 `PI_CODING_AGENT_DIR`，再退 `~/.pi/agent` |
-| `PI_HUB_NO_SESSION_LOCK=1` | off | 关掉跨进程会话锁（不建议） |
 | `PI_HUB_ATTACH=off` | on | 关掉 attach 模式（桌面持有会话时也照样 spawn，退回「两个写者」；只用于排障） |
-| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi 的标准 agent 根（**单一真源**）：会话锁目录、`/v1/plugins`、扩展发现、默认会话库都从这里派生（`resolveAgentDir`/`AGENT_DIR`） |
+| `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi 的标准 agent 根（**单一真源**）：owner 指针目录（`session-integrity/`）、`/v1/plugins`、扩展发现、默认会话库都从这里派生（`resolveAgentDir`/`AGENT_DIR`） |
 | `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS` | 见 `src/config.mjs` | 淘汰空闲会话阈值 / SSE 心跳间隔（后者主要用于测试压缩间隔） |
 | `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
@@ -544,7 +543,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
 | POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}`；加 `&list=1` 额外返回 `{home, entries:[{name,isDir}]}`（只列一级、目录优先、上限 500，移动端路径联想用） |
-| DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前 `peek()` 会话锁：被其它活进程持有 → `409 session_locked` 且文件保留 |
+| DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前先读 owner 指针：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
 | POST | `/v1/pair/code` | **本机管理**（loopback + 主令牌）：生成 6 位配对码 → `201 {code,expiresAt}`；TTL 5 min、单次消费、同时最多 8 个未消费码（第 9 个 `429 too_many_codes`）、每 IP 10 次/分（`429 rate_limited`） |
 | POST | `/v1/pair/claim` | **无鉴权**（每 IP 10 次/分）：`{code, name, platform, token}` → `200 {ok,deviceId,deviceName}`；`token` 由客户端生成（32 B，base64url 43 字符），服务端只存 `tokenSha256`，响应不回显 token；错误：`400 invalid_name/invalid_platform/invalid_token/invalid_code`、`401 invalid_code`、`409 code_used`、`410 code_expired`、`429 code_locked/rate_limited` |
@@ -595,7 +594,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 `GET /v1/sessions/:id/state`、`/stats`、`/entries` 对**非 live** 会话只读会话文件/索引：`/state` 返回
 `{state:{...},live:false}`（`pid:null`、`status:"idle"`），`/stats` 由消息里的 `usage` 聚合
 （`contextUsage:null`），`/entries` 诚实返回空集 `{entries:[],leafId:null,nextSince:since}`。
-这些请求**不会 spawn `pi --mode rpc`、不会抢会话锁、不会占用 `MAX_LIVE` 槽位**。
+这些请求**不会 spawn `pi --mode rpc`、不查 owner 指针、不会占用 `MAX_LIVE` 槽位**。
 写接口与 `/events`、`/export`、`/fork` 仍需 live：会话不在内存时会拉起子进程（用完按 `PI_HUB_IDLE_MS` 回收）。
 仍在写会话文件的桌面客户端会触发 `409 session_locked`。
 
@@ -833,27 +832,29 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
 > 版本提醒：主人指针由 `pi-session-integrity` 写。**没装它就没有指针**，hub 一律 spawn（attach 不会触发）——
 > hub 不预设邻居装了什么。
 
-## 单写者语义（内置锁，唯一实现）
+## 单写者语义（写保护 = owner 指针）
 
 pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件会长出两棵叉树；compaction 的整文件重写会抹掉对方条目）。hub 因此做两件事：
 
 1. **hub 内**：同一 `sessionId` 只允许一个 `LiveSession`；`PI_HUB_MAX_LIVE` 限制总量；空闲回收。
-2. **跨进程**：hub 自带一份内置锁（`src/session-lock.mjs`，**唯一实现**）并在每次写会话时使用它，
-   落盘命名空间：`<agentDir>/session-locks/<sha256(realpath(session))>.lock/owner.json`：
-   - **第一真源是主人指针**（`session-integrity/owners/*.owner.json`，桌面 pi 与 hub 的子 pi 都写它）：
-   写入口先问指针，有活主人 ⇒ `409 session_locked`（`source:"integrity"`）。旧的 `session-locks/` 只剩兼容读；
-   - 续会话前 `peek()`：若被另一个活进程持有 → `409 session_locked`（附 pid 与建议），**不 spawn**；
-   - `get_state` 拿到文件路径后 `claim()`（mkdir 原子抢占），hub 在写 `owner.json` 时带 `source:"pi-hub"` 与 `idleYield:true`；
-   - **按轮持锁（2026-12-05 起）**：回合结束（`agent_settled` = pi 不会再自动干活）立即 `release()`，
-     下一次写会话（`prompt` / `follow_up` / `steer` / 改模型…）前重新 `claim()`；只读命令
-     （`get_state` / `get_messages` / `get_entries` / `export_html`…）永远不抢锁。
-     空闲的 hub 因此**不占会话**：桌面 TUI 直接就能打开（此前它攥到进程退出，桌面只能 fork 或只读跟随）；
-     反过来桌面这时占着，手机再发消息会拿到 `409 session_locked`（不许无锁写），等桌面关了再发即可；
-   - 子进程退出/删除/空闲回收时 `release()`。
-   - `owner.pid` 记的是 **pi 子进程**（真正写盘的那个），`ownerPid` 记 hub 自己 —— 这样 hub 被 SIGKILL 后锁会随写者一起判死，不会留下「锁死了但孤儿还在写」的洞。
-   - 判定沿用扩展的口径：只有能证明「另一个活进程」时才判冲突，跨主机 / owner.json 残缺 / boot_id 不符一律 fail-open。
+2. **跨进程**：唯一真源是 `pi-session-integrity` 的 **owner 指针**
+   （`<agentDir>/session-integrity/owners/<key>.owner.json`，桌面 pi 与 hub 的子 pi 都写它，hub 只读不写）：
+   - **spawn 前**：有活主人且不是本进程 / 本会话的子进程 ⇒ `409 session_locked`，**不 spawn**
+     （attach 开着时改走只读跟随，见上一节）；
+   - **写命令前**（`prompt` / `follow_up` / `steer` / 改模型…）：做同一次判定；只读命令
+     （`get_state` / `get_messages` / `get_entries` / `export_html`…）永远不查 —— 手机端轮询不会被桌面挡住；
+   - **hub 不持锁、不抢锁、不释放**：没有「回合结束让锁」这回事。回合结束（`agent_settled`）、
+     停会话、`rekey` 都不动指针 —— 指针是插件写的「谁在写这份会话」，不是 hub 的租约；
+   - `DELETE ?delete=1` 删文件前也做同一次判定：别的活进程正写着 ⇒ `409 session_locked` 且文件保留。
 
-已知边界：spawn 到 `get_state` 之间（几百毫秒）pi 会先写 `model_change`/`thinking_level_change` 元数据，这段窗口内锁尚未落地（续会话时先按已知文件路径抢锁，新会话只能等 `get_state`）。
+### 诚实边界
+
+- **没有插件 / 没有指针 ⇒ fail-open**：hub 判「无主人」直接 spawn 接管（attach 不触发）。这是刻意的：
+  宁可多起一个 pi，也不静默把会话变成只读。
+- **两个 hub 同时抢一个新会话**：判据是「子进程里的插件先认领指针」。spawn → 插件写指针这几百毫秒的窗口里
+  两边都可能起来，兜底是插件的 follower 语义（后到的那个按只读跟随），**不再有 hub 侧的 mkdir 锁兜底**。
+- 判死只有一个方向：只有能证明「主人已消失」（pid 没了 / starttime 不符 / 心跳过期 > 45 s）才接管；
+  坏 JSON / 坏指针 / 跨主机一律按「没有主人」处理（fail-open），绝不永久 409。
 
 ### 扩展 UI 桥的实测边界
 
@@ -861,15 +862,21 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
 - 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
 
-### 依赖：**零第三方依赖**；会话锁是内置实现
+### 依赖：两个协议真源（`pi-session-integrity` + `pi-mailbox`）
 
-`package.json` 没有 `dependencies` / `optionalDependencies`（CI 的 `A2` 与 `npm i -g pi-hub-server` 都靠这条）。
-会话锁不需要装任何东西：`src/session-lock.mjs` 是**唯一实现**，落盘协议在 `src/lock-protocol.mjs`。
+`package.json` 的 `dependencies` 只有两个纯 JS 包，都是**协议真源**，hub 不复制它们的常量：
 
-口径都在明面上：`pi-hub doctor` 与 `serve` banner 打 `session lock: builtin`；
-`/v1/health` 里是 `sessionLock: "builtin"` +
-`sessionLockInfo:{source,corePath,pluginVersion,coreApiVersion,supportedCoreApi,reason,hint,explicitPointerError}`
-（`source` 恒 `"builtin"`，其余键保留形状、值恒 `null` —— 老客户端读它们不会崩）。
+- `pi-session-integrity`（owner 指针协议的**真源**）：hub 用 `require("pi-session-integrity/core")` 读它，
+  **不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
+- `pi-mailbox`（信箱投递协议的**真源**）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage`
+  投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
+
+其余全部是 Node 内置模块（CI 的 `A2` 只放行这两个包，多一个就红）；`node_modules` 也只允许这两个包
+（本地开发时可以是 symlink）。
+
+口径都在明面上：`pi-hub doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`
+（解析不到时给一行 WARN，退出码仍 0）；`serve` banner 同一行；
+`/v1/health` 里是 `sessionLock: "owner"`（字符串形状保留，老客户端读它不会崩）。
 
 ## 限制
 

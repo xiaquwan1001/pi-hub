@@ -11,7 +11,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createHubServer } from "../src/server.mjs";
 import { listSessions } from "../src/sessions-index.mjs";
-import { lockDirFor } from "../src/session-lock.mjs";
+import { ownerPath } from "../src/session-owner.mjs";
+import * as integrityCore from "pi-session-integrity/core";
 
 const MODEL = process.env.PI_HUB_SMOKE_MODEL || "custom.ustc-pool/ustc-dsf";
 const CWD = process.env.PI_HUB_SMOKE_CWD || tempDir("cwd");
@@ -108,14 +109,11 @@ const check = (name, ok, detail = "") => {
 try {
   const health = await api("GET", "/v1/health");
   check("health", health.ok === true, `live=${health.liveSessions}`);
-  check("health.sessionLock 恒为 builtin（内置锁是唯一实现）", health.sessionLock === "builtin", String(health.sessionLock));
+  check("health.sessionLock = owner（写保护真源是 owner 指针）", health.sessionLock === "owner", String(health.sessionLock));
   check(
-    "health.sessionLockInfo 键形状保留（插件字段为 null）",
-    health.sessionLockInfo?.source === "builtin" &&
-      ["corePath", "pluginVersion", "coreApiVersion", "supportedCoreApi", "reason", "hint", "explicitPointerError"].every(
-        (k) => health.sessionLockInfo[k] === null,
-      ),
-    JSON.stringify(health.sessionLockInfo),
+    "health 的写保护字段只剩 sessionLock 一个（旧版本面已退役）",
+    Object.keys(health).filter((k) => k.startsWith("sessionLock")).join(",") === "sessionLock",
+    Object.keys(health).filter((k) => k.startsWith("sessionLock")).join(","),
   );
 
   const unauth = await fetch(base + "/v1/sessions");
@@ -543,46 +541,27 @@ try {
   log(`event types: ${[...new Set(events.map((e) => e.type))].join(",")}`);
   log(`session id (kept for inspection): ${id}`);
 
-  // ---- B1-4：DELETE ?delete=1 必须先 peek() 会话锁（被其它活进程持有 → 409 且不删文件） ----
-  // 造一个「活 peer」：owner.json 用本进程 pid（确实活着）+ 真实 startTicks/bootId，但 instanceId 不同 →
-  // core.classify 判 live（不是 self）。不去碰任何真实已有锁，也不删任何真实会话。
-  if (process.env.PI_HUB_NO_SESSION_LOCK === "1") {
-    log("SKIP delete lock test (session lock disabled by env)");
-  } else {
+  // ---- B1-4：DELETE ?delete=1 必须先问 owner 指针（被其它活进程持有 → 409 且不删文件） ----
+  // 造一个「活 peer」：指针本主用**活着的父进程 pid**（不是本进程 ⇒ 不是 self），
+  // 认领动作交给插件的 `tryClaimOwner`。不去碰真实已有指针，也不删任何真实会话。
+  {
     const victims = listSessions({ limit: 200, force: true }).filter((s) => !hub.registry.get(s.id) && fs.existsSync(s.file));
-    const victim = victims.find((s) => !fs.existsSync(lockDirFor(s.file)));
+    const victim = victims.find((s) => !fs.existsSync(ownerPath(s.file)));
     if (!victim) {
-      log("SKIP delete lock test (no unlocked non-live session on disk)");
+      log("SKIP delete owner-pointer test (no pointer-free non-live session on disk)");
     } else {
-      const startTicks = (pid) => {
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-        return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-      };
-      const lockDir = lockDirFor(victim.file);
-      fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(
-        path.join(lockDir, "owner.json"),
-        JSON.stringify({
-          v: 1,
-          pid: process.pid,
-          host: os.hostname(),
-          bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
-          startTicks: startTicks(process.pid),
-          instanceId: "smoke-peer-holder",
-          source: "smoke-test",
-          sessionFile: victim.file,
-        }),
-      );
+      const claimed = integrityCore.tryClaimOwner(victim.file, { pid: process.ppid, cwd: victim.cwd, token: "smoke-peer-holder" });
+      check("夹具：活 peer 指针认领成功", claimed.ok === true, claimed.ok ? "" : claimed.reason);
       try {
         const locked = await raw("DELETE", `/v1/sessions/${victim.id}?delete=1`);
         const body = JSON.parse(locked.text || "{}");
         check(
-          "delete locked session 409",
+          "delete session held by live owner ⇒ 409",
           locked.status === 409 && body.error?.code === "session_locked" && fs.existsSync(victim.file),
           `status=${locked.status} code=${body.error?.code} fileStillThere=${fs.existsSync(victim.file)}`,
         );
       } finally {
-        fs.rmSync(lockDir, { recursive: true, force: true });
+        fs.rmSync(ownerPath(victim.file), { force: true });
       }
     }
   }

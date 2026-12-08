@@ -2,7 +2,7 @@
 
 > 状态：现行（最后核实 2026-12-07）。适用：换主机 / 重建容器 / 备份恢复。
 
-hub 的状态不在一个目录里：配置、凭据、会话库、上传文件、锁分属不同位置。
+hub 的状态不在一个目录里：配置、凭据、会话库、上传文件、owner 指针分属不同位置。
 **只拷 `~/.config/pi-hub` 不够**，缺一项就会出现「连上了但列表空」「设备要全部重配」这类问题。
 
 ## 0. 先决条件（新机器）
@@ -52,21 +52,28 @@ systemctl --user daemon-reload && systemctl --user restart pi-hub
 systemctl --user status pi-hub --no-pager
 ```
 
-## 4. 会话锁（跨机/容器重建后）
+## 4. 写保护（跨机/容器重建后）
 
-锁目录在 `$AGENT_DIR/session-locks/`（`AGENT_DIR` 见 README 环境变量）。锁的 `owner.json` 里有
-`host` / `bootId` / `startTicks`：**换主机名或容器重建后旧锁会被判 `unknown`**，旧会话可能一直 409。
-确认没有进程还在用那份会话后，删掉对应锁目录即可；或临时 `PI_HUB_NO_SESSION_LOCK=1` 排查。
+写保护只有一份真源：`pi-session-integrity` 的 **owner 指针**，在
+`$AGENT_DIR/session-integrity/owners/<key>.owner.json`（`AGENT_DIR` 见 README 环境变量）。
+指针记 `pid` / `startTime` / `updatedAt`（心跳 TTL 45 s）：**换主机名或容器重建后 pid 与 starttime
+都对不上，指针会被判死并由新进程接管**（不再有「旧锁把会话永久 409」的情形）。
+
+排查时看指针与 owner 是谁：
 
 ```bash
-ls "$AGENT_DIR/session-locks/"            # 看锁
-rm -rf "$AGENT_DIR/session-locks/<hash>.lock"   # 确认无主后删
+ls "$AGENT_DIR/session-integrity/owners/"                         # 有哪些会话被认领
+pi-session-integrity owner <session.jsonl> --json                 # 谁在写（pid / startTime / 新鲜度）
+rm -f "$AGENT_DIR/session-integrity/owners/<key>.owner.json"      # 确认无人在写后再删
 ```
+
+`pi-hub doctor` 会打 `write guard: owner pointer` 与 `session-integrity core: <状态>`；
+`core` 解析不到时写保护退化为 fail-open（无指针 ⇒ 接管 spawn），此时与桌面**可能双写**，先修依赖。
 
 ## 5. 迁移后自检
 
 ```bash
-pi-hub doctor                          # pi/模型/会话库/锁来源
+pi-hub doctor                          # pi/模型/会话库/写保护来源
 curl -s -H "authorization: Bearer $(cat "$PI_HUB_CONFIG_DIR/token")" \
   http://127.0.0.1:6768/v1/sessions | head -c 400   # total/truncated + 列表非空
 ```

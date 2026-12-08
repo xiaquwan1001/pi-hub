@@ -32,9 +32,9 @@ done
 # ---------- 边界表（越界即 FAIL） ----------
 allow_for() {
   case "$1" in
-    session)  echo "src/pi-session.mjs src/session-lock.mjs src/lock-protocol.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/fresh-install.sh README.md" ;;
+    session)  echo "src/pi-session.mjs src/session-owner.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/owner-attach.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs test/registry-evict.mjs" ;;
-    server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/lock-protocol.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
@@ -55,20 +55,36 @@ check_syntax() {
   [ $bad -eq 0 ] && pass "A1 node --check 全部通过"
 }
 
+# 允许的运行时依赖（两个纯 JS 协议真源，都是 hub 的硬依赖）：
+#   pi-session-integrity —— owner 指针协议（谁在写这份会话）
+#   pi-mailbox          —— 信箱投递协议（attach 模式下 prompt/steer 的投递件）
+# 除这两个之外的任何依赖/ node_modules 内容都判红。
 check_no_deps() {
-  if [ -d node_modules ]; then fail "A2 出现 node_modules（本仓必须零第三方依赖）"; return; fi
-  if ! node -e 'const p=require("./package.json");const d=p.dependencies||{};process.exit(Object.keys(d).length?1:0)' 2>/dev/null; then
-    fail "A2 package.json 出现 dependencies"; return
+  local bad extra
+  if ! bad=$(node -e 'const p=require("./package.json");const d=Object.keys(p.dependencies||{});process.stdout.write(d.filter((n)=>!["pi-session-integrity","pi-mailbox"].includes(n)).join(","))' 2>/dev/null); then
+    fail "A2 package.json 读不出来"
+    return
   fi
-  pass "A2 零第三方依赖"
+  if [ -n "$bad" ]; then fail "A2 出现 pi-session-integrity/pi-mailbox 之外的依赖: $bad"; return; fi
+  if [ -d node_modules ]; then
+    extra=$(ls -A node_modules 2>/dev/null | grep -vE '^(pi-session-integrity|pi-mailbox|\.bin|\.package-lock\.json)$' | tr '\n' ' ')
+    if [ -n "${extra// /}" ]; then fail "A2 node_modules 有允许依赖之外的内容: $extra"; return; fi
+  fi
+  pass "A2 依赖只有 pi-session-integrity + pi-mailbox（两个协议真源）"
 }
 
-# 会话锁是 hub 内置的唯一实现：source 只能是 "builtin"（改回 plugin/fallback = 旧插件路径复活）。
-check_lock_source() {
-  if node -e 'const fs=require("fs");const s=fs.readFileSync("src/session-lock.mjs","utf8");process.exit(/export const lockSource = "builtin"/.test(s)?0:1)' 2>/dev/null; then
-    pass "A5 锁来源固定 builtin（唯一实现）"
+# 写保护的唯一真源是 owner 指针：hub 不再自带锁实现（会话锁已退役），
+# 只读 `pi-session-integrity/core`，且写入口真的走它。
+check_write_guard() {
+  local bad=""
+  grep -q 'pi-session-integrity/core' src/session-owner.mjs || bad="$bad 指针没消费插件 core"
+  grep -q 'from "./session-owner.mjs"' src/pi-session.mjs || bad="$bad pi-session 没读 owner 指针"
+  [ -e src/session-lock.mjs ] && bad="$bad 锁实现复活(src/session-lock.mjs)"
+  [ -e src/lock-protocol.mjs ] && bad="$bad 锁协议复活(src/lock-protocol.mjs)"
+  if [ -z "$bad" ]; then
+    pass "A5 写保护真源 = owner 指针（pi-session-integrity/core）"
   else
-    fail "A5 src/session-lock.mjs 的 lockSource 不是 \"builtin\"（插件路径又回来了？）"
+    fail "A5 写保护真源不唯一:$bad"
   fi
 }
 
@@ -78,12 +94,15 @@ check_boundary() {
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
   local union; union=$(for l in session registry server ui net pubproxy web webui researcher; do allow_for "$l"; done)
+  # 本批退役的文件：删除本身是合法改动（不再出现在任何 lane 的白名单里，避免「已删文件还能改」）。
+  local retired="src/session-lock.mjs src/lock-protocol.mjs"
   local changed out="" owner list=""
   changed=$(git status --porcelain -uall 2>/dev/null | awk '{print $NF}' | grep -v '^$' || true)
   local f a ok
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
+    case " $retired " in *" $f "*) ok=1; owner=retired; list="$list\n    $f <- $owner(删除)"; continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
     for l in session registry server ui net pubproxy web webui researcher; do
@@ -240,11 +259,11 @@ selftest() {
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane registry >/dev/null 2>&1; rc=$?
   [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 缺自测必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 缺自测仍绿"; bad=1; }
 
-  # 4) 锁来源被改回 "plugin"（旧插件路径复活）→ A5 必红
+  # 4) 指针不再消费插件 core（写保护失去真源）→ A5 必红
   ( cd "$tmp" && git checkout -q -- . \
-      && sed -i 's/export const lockSource = "builtin"/export const lockSource = "plugin"/' src/session-lock.mjs )
+      && sed -i 's#pi-session-integrity/core#pi-session-integrity/gone#' src/session-owner.mjs )
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane session >/dev/null 2>&1; rc=$?
-  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 锁来源非 builtin 必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 锁来源非 builtin 仍绿"; bad=1; }
+  [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 指针真源丢失必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 指针真源丢失仍绿"; bad=1; }
 
   # 5) package.json 出现 dependencies → A2 必红（证明「零依赖」不是恒真）
   ( cd "$tmp" && git checkout -q -- . \
@@ -263,7 +282,7 @@ if [ "$MODE" = selftest ]; then selftest; exit $?; fi
 echo "[gate] root=$ROOT lane=$LANE $(date -Is)"
 check_syntax
 check_no_deps
-check_lock_source
+check_write_guard
 [ "$LANE" = all ] || check_boundary "$LANE"
 check_lane_selftest "$LANE"
 

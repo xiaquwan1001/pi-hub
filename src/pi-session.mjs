@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
-import { claim, peek, release } from "./session-lock.mjs";
+import { readOwner } from "./session-owner.mjs";
 import { PREVIEW_MAX, readFilePreview } from "./sessions-index.mjs";
 
 const RING_MAX = 2000;
@@ -12,8 +12,9 @@ const UI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const UI_PENDING_TTL_MS = 15 * 60 * 1000;
 const CMD_TIMEOUT_MS = 30000;
 /**
- * 只读命令：不碰会话文件，**不需要**持锁。
- * 其余命令一律「写前确保持锁」（见 `#ensureLock`）—— 手机端轮询状态/历史不应该因为桌面开着会话而 409。
+ * 只读命令：不碰会话文件，**不做**写保护检查。
+ * 其余命令写前做一次 owner 指针冲突检查（见 `#assertOwnerFree`）——
+ * 手机端轮询状态/历史不应该因为桌面开着会话而 409。
  */
 const READ_ONLY_COMMANDS = new Set([
   "get_state",
@@ -25,6 +26,23 @@ const READ_ONLY_COMMANDS = new Set([
 ]);
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
+
+/**
+ * 写保护冲突判定（唯一真源 = `pi-session-integrity/core` 的 owner 指针）：
+ * 有活主人、且不是本进程、也不是本会话的 pi 子进程 ⇒ 返回它。
+ * 无指针 / 死指针（可接管）/ 指针就是自己 ⇒ null（fail-open 到 spawn 或直接写）。
+ * @param {string|null} sessionFile
+ * @param {{childPid?:number|null}} [opts]
+ * @returns {{owner:object, reason:string}|null}
+ */
+export function ownerConflict(sessionFile, { childPid = null } = {}) {
+  if (!sessionFile) return null;
+  const state = readOwner(sessionFile);
+  if (!state.alive || !state.owner) return null;
+  if (state.owner.pid === process.pid) return null;
+  if (childPid && state.owner.pid === childPid) return null;
+  return { owner: state.owner, reason: state.reason };
+}
 /** entry_appended 的 entry 序列化上限，超过则降级为 {type,id,truncated:true}。 */
 export const ENTRY_APPENDED_MAX_BYTES = 8192;
 
@@ -64,9 +82,6 @@ export class LiveSession {
      */
     this.firstUserText = null;
     this.sessionFile = opts.sessionFile ?? null;
-    this.lockDir = null;
-    /** 锁对应的会话文件（回合结束让锁后还留着，下次写前按它重抢）。 */
-    this.lockSessionFile = opts.sessionFile ?? null;
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
@@ -98,62 +113,24 @@ export class LiveSession {
     this.onClose = null;
   }
 
-  /** 复用已有会话前的只读冲突检查（能在桌面 TUI 正开着时提前 409，而不是写坏文件）。 */
-  #precheckLock() {
-    if (!this.sessionFile) return;
-    const probe = peek(this.sessionFile);
-    if (probe.state === "live") {
-      const err = new Error(
-        `session ${this.id} is open in another pi process (${probe.reason}); close it there or use /clone`,
-      );
-      err.statusCode = 409;
-      err.code = "session_locked";
-      throw err;
-    }
-    if (probe.state === "unknown") this.log("session lock unknown, proceeding:", probe.reason);
-  }
-
-  #claimLock(sessionFile) {
-    // idleYield：声明「回合结束就会让锁」——桌面扩展看到这个标记就知道对方不会一直占着（只是这一轮在写）。
-    const result = claim(sessionFile, { writerPid: this.child?.pid, source: "pi-hub", idleYield: true });
-    if (!result.ok) {
-      const err = new Error(
-        `cannot own session ${this.id}: ${result.reason}${result.owner ? ` (pid ${result.owner.pid})` : ""}`,
-      );
-      err.statusCode = 409;
-      err.code = "session_locked";
-      throw err;
-    }
-    this.lockDir = result.dir;
-    this.lockSessionFile = sessionFile;
-  }
-
   /**
-   * 让出锁（回合结束 / 停机）。hub 的会话是常驻的（手机随时可能接着聊），但**空闲时不该占着**会话：
-   * 否则桌面 TUI 一打开就看到「正被 pi-hub 使用（在线但空闲）」，用户只能 fork 或只读跟随。
-   * 让出之后 hub 仍持有这个已启动的 pi 子进程，下一次写会话（prompt/steer/改模型…）会重新认领。
+   * 写保护检查（唯一真源 = `pi-session-integrity` 的 owner 指针）：活主人不是本进程、
+   * 也不是本会话的 pi 子进程 ⇒ `409 session_locked`。hub **不持锁、不抢锁、不释放**。
    */
-  #releaseLock() {
-    if (!this.lockDir) return;
-    const dir = this.lockDir;
-    this.lockDir = null;
-    try {
-      release(dir);
-    } catch {
-      /* 锁目录已经坏了也不该阻塞关会话 */
-    }
-  }
-
-  /** 写会话前确保自己是持锁者：锁不在手上就重抢，抢不到抛 409（另一个活进程在写）。 */
-  #ensureLock() {
-    if (this.lockDir) return;
-    const file = this.sessionFile ?? this.lockSessionFile;
-    if (!file) return;
-    this.#claimLock(file);
+  #assertOwnerFree() {
+    const conflict = ownerConflict(this.sessionFile, { childPid: this.child?.pid ?? null });
+    if (!conflict) return;
+    const err = new Error(
+      `session ${this.id} 正被另一个 pi 进程写（pid ${conflict.owner.pid}, ${conflict.reason}）；关掉那边或 /clone`,
+    );
+    err.statusCode = 409;
+    err.code = "session_locked";
+    throw err;
   }
 
   async start() {
-    this.#precheckLock();
+    // spawn 前先问一次指针：桌面 TUI 正开着这份会话时提前 409，而不是起一个写者去写坏文件。
+    this.#assertOwnerFree();
     const args = piArgs({ sessionId: this.id, name: this.name, model: this.model });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
@@ -161,8 +138,8 @@ export class LiveSession {
     this.child = spawn(spec.file, spec.args, {
       ...spec.options,
       cwd: this.cwd,
-      // hub 自己就是进程外的锁管理者（#claimLock）：pi 1.8 没有原生会话锁，子进程不会自己认领，
-      // hub 的 claim/peek 走内置实现（`session-lock.mjs`）。`PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」。
+      // 谁在写这份会话由子进程里的 `pi-session-integrity` 插件自己认领（owner 指针），hub 不代认领。
+      // `PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」。
       env: { ...process.env, PI_HUB: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -191,9 +168,6 @@ export class LiveSession {
     // 真正的「只回 5xx」由 #write 的 writable 检查负责，这里只负责不让事件逃出去。
     this.child.stdin.on("error", (err) => this.log("pi.stdin error", this.id, err.message));
 
-    // 续会话时文件路径已经知道，先把锁抢下来（spawn→get_state 的窗口里 pi 会写元数据）。
-    if (this.sessionFile) this.#claimLock(this.sessionFile);
-
     let state = null;
     try {
       state = await this.command("get_state");
@@ -207,12 +181,6 @@ export class LiveSession {
     this.sessionFile = state.sessionFile ?? this.sessionFile;
     // 续会话：pi 不会重放首条用户消息，从会话文件头部补一份（列表标题用，只读不写）。
     this.adoptFirstUserText();
-    try {
-      if (this.sessionFile && !this.lockDir) this.#claimLock(this.sessionFile);
-    } catch (err) {
-      this.#shutdown("lock_conflict");
-      throw err;
-    }
     this.state = {
       ...this.state,
       status: "idle",
@@ -230,7 +198,7 @@ export class LiveSession {
 
   /**
    * 吃一段 stdout（按行拆 JSON + 交给 #route）。
-   * 公开只为可测：单测用假 child 直接喂 RPC 行（test/lock-per-turn.mjs），不必真的 spawn pi。
+   * 公开只为可测：单测用假 child 直接喂 RPC 行（test/events-passthrough.mjs），不必真的 spawn pi。
    */
   onStdout(chunk) {
     this.stdoutBuf += chunk.toString("utf8");
@@ -286,8 +254,6 @@ export class LiveSession {
         this.name = out.emit.name ?? null;
         this.state.sessionName = this.name;
       }
-      // 回合结束（agent_settled = pi 不会再自动干活）⇒ 立即让锁：空闲的 hub 不该占着会话。
-      if (out.emit.type === "settled") this.#releaseLock();
       this.#trackTools(out.emit);
       this.emit(out.emit);
     }
@@ -386,9 +352,9 @@ export class LiveSession {
     }
   }
 
-  /** 发命令并等对应 response（写会话的命令先确保持锁，抢不到抛 409 session_locked）。 */
+  /** 发命令并等对应 response（写会话的命令先做一次 owner 冲突检查，活着的主人 ⇒ 409 session_locked）。 */
   command(type, payload = {}, { timeoutMs = CMD_TIMEOUT_MS } = {}) {
-    if (!READ_ONLY_COMMANDS.has(type)) this.#ensureLock();
+    if (!READ_ONLY_COMMANDS.has(type)) this.#assertOwnerFree();
     const id = `c${++this.cmdSeq}`;
     this.#write({ id, type, ...payload });
     return new Promise((resolve, reject) => {
@@ -477,7 +443,6 @@ export class LiveSession {
   /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
-    this.#releaseLock();
     this.id = id;
     this.sessionFile = sessionFile ?? this.sessionFile;
     this.name = name ?? this.name;
@@ -485,7 +450,6 @@ export class LiveSession {
     this.state.sessionFile = this.sessionFile;
     this.state.sessionName = this.name;
     if (model) this.state.model = model;
-    if (this.sessionFile) this.#claimLock(this.sessionFile);
     return oldId;
   }
 
@@ -516,7 +480,6 @@ export class LiveSession {
     for (const [, entry] of this.uiPending) clearTimeout(entry.timer);
     this.uiPending.clear();
     this.activeTools.clear();
-    this.#releaseLock();
     this.emit({ type: "closed", reason });
     this.onClose?.(reason);
   }

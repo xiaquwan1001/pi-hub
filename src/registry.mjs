@@ -93,7 +93,7 @@ export class Registry {
   }
 
   /**
-   * 打开（或复用）一个会话子进程。「一写」由 registry + lock 文件共同保证。
+   * 打开（或复用）一个会话子进程。「一写」由 registry（进程内）+ owner 指针（跨进程）共同保证。
    * @param {{id:string, cwd:string, name?:string|null, model?:string|null}} opts
    */
   async open(opts) {

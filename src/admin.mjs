@@ -254,7 +254,7 @@ export function resumeSkipReason(err) {
   const code = err?.code ?? null;
   const text = String(err?.message ?? "");
   if (code === "too_many_live") return "too_many_live";
-  if (code === "session_locked" || code === "lock_conflict" || code === "ELOCKED" || /lock/i.test(text)) return "lock_conflict";
+  if (code === "session_locked") return "lock_conflict";
   if (code === "ENOENT" || code === "file_not_found" || /no such file/i.test(text)) return "file_missing";
   if (code === "EACCES" || code === "EPERM") return "permission_denied";
   return "open_failed";
@@ -262,8 +262,8 @@ export function resumeSkipReason(err) {
 
 /**
  * 落地恢复计划：**只 `registry.open()`（重建 idle 会话），绝不发 prompt、不产生任何消息**。
- * 走的就是交互式打开会话那条路径，所以与会话锁（`sessionLock="builtin"`，唯一实现）行为一致
- * （同一份 registry.open、同一份锁协议）。失败只记 `skipped + reason`，不影响启动。
+ * 走的就是交互式打开会话那条路径，所以与手动打开行为一致（同一份 `registry.open`、
+ * 同一份 owner 指针判定）。失败只记 `skipped + reason`，不影响启动。
  */
 export async function applyResume({ candidates = [], registry, log = () => {} }) {
   const resumed = [];

@@ -89,8 +89,8 @@ const { openerFor, openerArgs } = await import("../src/open-browser.mjs");
 const { listSessions } = await import("../src/sessions-index.mjs");
 const { PairingStore, isTrustedApprovalChannel } = await import("../src/pairing.mjs");
 const { base32Decode, base32Encode, otpauthUri, verifyTotp } = await import("../src/totp.mjs");
-// 锁来源与平台能力：doctor/banner 必须能报出「真的在用哪份实现」（内置锁是唯一实现）。
-const { capabilities: lockCapabilities, lockSource } = await import("../src/session-lock.mjs");
+// 写保护来源：唯一真源是 `pi-session-integrity` 的 owner 指针（`core` 能不能解析由 doctor 报）。
+const { CORE_STATUS } = await import("../src/session-owner.mjs");
 const { probePiVersion } = await import("../src/pi-version.mjs");
 const { listModels } = await import("../src/rpc-once.mjs");
 const { logMaxBytesFromEnv, rotateLogFile } = await import("../src/log-rotate.mjs");
@@ -291,7 +291,7 @@ function printStatus({ port, host, snap, updateInfo = null }) {
   console.log(`地址  ${formatListenUrl(host, port)}${phoneUrls.length ? `（手机填 ${phoneUrls.join(" 或 ")}）` : "（只在回环：手机要连见 pi-hub tutorial）"}`);
   if (!svc.usable) console.log(`监听  ${listenSourceText()}`);
   if (health.ok) {
-    console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  锁 ${health.sessionLock ?? "?"}`);
+    console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  write guard: ${health.sessionLock === "owner" ? "owner pointer" : health.sessionLock ?? "?"}`);
     console.log(`令牌  ${tokenFile()}`);
   } else if (health.unauthorized) {
     console.log(`端口  ${port} 上有 hub，但不认本机主令牌（HTTP 401）—— 令牌文件 ${tokenFile()}`);
@@ -800,7 +800,7 @@ if (command === "sessions") {
 /**
  * `pi-hub doctor` 的口径（PLAN 约束 2）：
  *   - pi 不可用 ⇒ 退出码非 0，并且输出里点名**那个坏路径**（假自检正是要治的病）
- *   - 会话目录缺失 / 没 token / 内置锁 ⇒ 只是 WARN，退出码仍 0
+ *   - 会话目录缺失 / 没 token / `pi-session-integrity` core 不可解析 ⇒ 只是 WARN，退出码仍 0
  *     （全新机器第一次跑时这些都还没生成，报错退出等于把开箱即用又堵死）
  */
 if (command === "doctor") {
@@ -808,9 +808,11 @@ if (command === "doctor") {
   console.log(`platform: ${process.platform} ${process.arch} node ${process.version}`);
   console.log(`pi binary: ${PI_BIN}`);
   if (pi.ok) console.log(`pi version: ${pi.version}`);
-  console.log(`session lock: ${lockSource}`);
-  const lockCaps = lockCapabilities();
-  if (lockCaps?.note) console.log(`WARN 会话锁能力受限：${lockCaps.note}`);
+  console.log(`write guard: owner pointer`);
+  console.log(`session-integrity core: ${CORE_STATUS}`);
+  if (CORE_STATUS !== "ok") {
+    console.log("WARN 读不到 `pi-session-integrity/core`：写保护退化为 fail-open（无指针 ⇒ 接管 spawn，与桌面可能双写）");
+  }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
   const token = readToken();
@@ -1193,7 +1195,7 @@ try {
   console.error(`端口 ${port} 已被占用（${host}:${port}），本次没有启动。`);
   if (running?.version) {
     console.error(
-      `  占用者就是另一个 pi-hub：${running.url}（v${running.version}，session lock: ${running.sessionLock}，live sessions: ${running.liveSessions}）`,
+      `  占用者就是另一个 pi-hub：${running.url}（v${running.version}，write guard: ${running.sessionLock ?? "?"}，live sessions: ${running.liveSessions}）`,
     );
     console.error("  直接用它就行（不用再起一个）；要重启：systemctl --user restart pi-hub，或先结束那个进程");
   } else if (running) {
@@ -1233,8 +1235,8 @@ if (listen.prompted) {
 }
 console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
 console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
-// 内置锁是唯一实现，不是故障：banner 与 /v1/health.sessionLockInfo 同一口径（source:"builtin"）。
-console.log(`  session lock: ${lockSource}`);
+// 写保护 = owner 指针（`pi-session-integrity`）；banner 与 `/v1/health.sessionLock` 同一口径。
+console.log(`  write guard: owner pointer`);
 // 路径必须走 CONFIG_DIR：PI_HUB_CONFIG_DIR 换目录时写死 ~/.config 会误导（V1 验收实测）。
 if (token) console.log(`  token: ${token.length} chars (file: ${tokenFile()}) — 查看用 \`pi-hub token\``);
 console.log(`  sessions dir: ${SESSIONS_DIR}`);

@@ -1,65 +1,182 @@
 /**
  * 会话「主人指针」的只读客户端 + 信箱投递 —— hub 侧的 attach 模式靠它判定「谁在写这份会话」。
  *
- * 指针协议的真源是 `pi-session-integrity`（A lane，已发布 0.5.0），落盘位置：
+ * 指针协议（状态目录名 / key 算法 / 字段表 / TTL / `/proc` 判活）的真源是
+ * `pi-session-integrity/core`（本文件**不复制**任何一条，见 REPORT §2.1）：
  *   `<agentDir>/session-integrity/owners/<sha256(realpath(session))[:32]>.owner.json`
- *   `{v, token, pid, startTime, sessionFile, cwd, mode, claimedAt, updatedAt}`
  *
- * **本模块只读指针，一个字节都不写**：写指针是 pi 子进程里的插件的事。hub 起的子进程会自己抢指针
- * 成为 owner，于是「hub 自己那个 pid」天然出现在指针里 —— 那个情形不算 attach（见 registry.open）。
+ * 本文件只留三件 hub 自己的事：
+ *   1) 把 core 的「活/死」翻译成 hub 的诊断 reason（attach 日志、`peek` 告警要可读）；
+ *   2) 按会话 id 定位 jsonl（`findSessionFileById`）；
+ *   3) 往主人 pid 的信箱投递（`sendMailboxMessage`）—— 实现委托给 `pi-mailbox/contract`（同 D4 的做法）。
  *
- * 判活口径与插件逐条一致（`core.mjs` 的 `ownerAlive`）：
- *   pid > 0 + `/proc/<pid>` 存在 + `/proc/<pid>/stat` 第 22 字段 === startTime +
- *   `Date.now() - Date.parse(updatedAt) <= 45_000`（主人每 15 s 刷一次，45 s = 3 个心跳）。
- *   任何一条说不上来都按「不活」处理 —— fail-open 到 spawn（= 接管），绝不静默进只读 attach。
- *   `pid === selfPid` 视为活（自证：那个 pid 就是本进程）。
+ * 信箱（根解析 / 投递件字段表 / 原子写）的真源是 `pi-mailbox/contract`（`package.json` 的 dependencies
+ * 声明同一个包），本文件**不复制**任何一条：以前这里自己拼 `inbox/<pid>/<ms>-<rand>.json`，于是漏了
+ * `~` 展开（`PI_MAILBOX_DIR=~/mbox` 两侧落点不同 ⇒ 静默丢信）与 `expiresAt`（pid 复用后旧指令像新消息）。
+ *
+ * **一个字节都不写指针**：写指针是 pi 子进程里的插件的事。hub 起的子进程会自己抢指针成为 owner，
+ * 于是「hub 自己那个 pid」天然出现在指针里 —— 那个情形不算 attach（见 `registry.open`）。
+ *
+ * 两条退化路径，方向都是 fail-open 到 spawn（= 接管），绝不静默进只读 attach：
+ *   - core 解析不到 ⇒ 先用 CLI `pi-session-integrity owner <session> --json` 兜底（同一份判定）；
+ *     CLI 也不在 PATH ⇒ 判「无指针」。
+ *   - core 在但 `CORE_API_VERSION !== 3` ⇒ 不按旧假设猜协议，判「无指针」。
  */
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
-import { AGENT_DIR, EXTRA_SESSION_DIRS, HOME, SESSIONS_DIR } from "./config.mjs";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { mailboxRoot, writeMessage } from "pi-mailbox/contract";
+import { AGENT_DIR, EXTRA_SESSION_DIRS, SESSIONS_DIR } from "./config.mjs";
 
-/** 指针有效期（= 插件 `DEFAULT_TTL_MS`，3 个心跳周期）。 */
-export const OWNER_TTL_MS = 45_000;
-/** 指针所在的目录名（与插件 `STATE_DIRNAME` 同源）。 */
-export const STATE_DIRNAME = "session-integrity";
+/** 信箱根的唯一解析口径在 `pi-mailbox/contract`（`PI_MAILBOX_DIR` 优先，`~` 前缀展开）。 */
+export { mailboxRoot };
 
-/** 规范绝对路径（realpath 失败时退回 resolve）：指针的 key 按它算，两种写法必须是同一个 key。 */
-export function canonicalSessionPath(file) {
+/** 协议真源（`pi-hub/package.json` 的 dependencies 里声明同一个包）。 */
+const CORE_SPEC = "pi-session-integrity/core";
+/** 本文件认识的 core 契约版本；插件侧改了语义就 fail-open，而不是按旧字段判活。 */
+const REQUIRED_CORE_API = 3;
+
+const requireCore = createRequire(import.meta.url);
+
+/**
+ * 解析 `pi-session-integrity/core`：`require()` 直接同步拿 ESM（core 无顶层 await）。
+ * @returns {{mod: object|null, problem: string}}
+ */
+function resolveCore() {
   try {
-    return fs.realpathSync(file);
-  } catch {
-    return path.resolve(file);
+    return { mod: requireCore(CORE_SPEC), problem: "" };
+  } catch (error) {
+    return { mod: null, problem: `${error.code ?? "resolve-failed"}: ${error.message}` };
   }
 }
 
-/** 会话文件 → 指针文件名的 key（sha256 前 32 位十六进制）。 */
-export function sessionKey(file) {
-  return crypto.createHash("sha256").update(canonicalSessionPath(file)).digest("hex").slice(0, 32);
+const resolved = resolveCore();
+const core = resolved.mod && resolved.mod.CORE_API_VERSION === REQUIRED_CORE_API ? resolved.mod : null;
+
+/**
+ * core 的可用性（`ok` / `api-mismatch(N)` / 解析错误码）：`doctor` 与测试用它一眼分清
+ * 「协议没变」和「根本没装上」。
+ */
+export const CORE_STATUS = core
+  ? "ok"
+  : resolved.mod
+    ? `api-mismatch(${resolved.mod.CORE_API_VERSION ?? "none"}, want ${REQUIRED_CORE_API})`
+    : resolved.problem;
+
+/** 指针有效期（= core 的 `DEFAULT_TTL_MS`，3 个心跳周期）；core 不可用时为 0（本进程不判活）。 */
+export const OWNER_TTL_MS = core ? core.DEFAULT_TTL_MS : 0;
+/** 指针所在的状态目录名（来自 core 的 `STATE_DIRNAME`）；core 不可用时为 null。 */
+export const STATE_DIRNAME = core ? core.STATE_DIRNAME : null;
+
+/** core 不可用时的替身：算这类东西本来就要协议知识，明确报错比返回一个猜的路径好。 */
+function unavailable(name) {
+  return () => {
+    throw new Error(`pi-session-integrity/core 不可用（${CORE_STATUS}）：算不出 ${name}`);
+  };
 }
 
+// 导出面**就是插件的函数本身**（不是「算得一样」的副本）：谁在 hub 里内联一份等价实现，
+// `test/owner-attach.mjs` 的 identity 断言立刻红。
+/** 规范绝对路径：指针 key、锁协议、定位三处都按它算，两种写法必须同一个 key。 */
+export const canonicalSessionPath = core ? core.canonicalSessionPath : unavailable("canonicalSessionPath");
+/** 会话文件 → 指针文件名的 key。 */
+export const sessionKey = core ? core.sessionKey : unavailable("sessionKey");
+
+/** 这两个要带 hub 的 `AGENT_DIR` 默认值，所以是薄包装（协议本身仍在 core）。 */
 export function ownersDir(agentDir = AGENT_DIR) {
-  return path.join(agentDir, STATE_DIRNAME, "owners");
+  if (!core) return unavailable("ownersDir")();
+  return core.ownersDir({ agentDir });
 }
 
 export function ownerPath(file, agentDir = AGENT_DIR) {
-  return path.join(ownersDir(agentDir), `${sessionKey(file)}.owner.json`);
+  if (!core) return unavailable("ownerPath")();
+  return core.ownerPath(file, { agentDir });
 }
 
-/** `/proc/<pid>/stat` 第 22 字段（starttime）；进程不在返回 null。用于排除 pid 复用。 */
-function procStartTime(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  let stat;
+/**
+ * 兜底：本机 PATH 上有 `pi-session-integrity`、但模块解析不到时，用它的 CLI 拿同一份判定。
+ * 退出码 3 = 「有死指针」也是正常返回（JSON 照旧可用），所以只看 stdout。
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, reason:string}|null} 不可用返回 null
+ */
+function readOwnerViaCli(file, agentDir) {
+  const run = spawnSync("pi-session-integrity", ["owner", file, "--json"], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+  });
+  if (run.error || typeof run.stdout !== "string" || !run.stdout.trim()) return null;
+  let parsed;
   try {
-    stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    parsed = JSON.parse(run.stdout);
   } catch {
     return null;
   }
-  // comm 里可能带空格/括号：按最后一个 ")" 之后再切字段。
-  const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return rest[19] ?? null;
+  if (parsed?.owner?.pid) {
+    return { owner: parsed.owner, alive: true, stalePointer: false, reason: "cli" };
+  }
+  if (parsed?.stalePointer?.pid) {
+    return { owner: null, alive: false, stalePointer: true, reason: "cli-stale" };
+  }
+  return { owner: null, alive: false, stalePointer: false, reason: "no-pointer" };
 }
 
+/**
+ * 读一份会话的 owner 指针并判活。
+ * @param {string} file 会话 `.jsonl`
+ * @param {{selfPid?:number, agentDir?:string}} [opts]
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, reason:string}}
+ *   `reason`：`no-pointer` / `bad-json` / `bad-pointer` / `self` / `pid-gone` /
+ *   `starttime-mismatch` / `stale-heartbeat` / `alive`（core 判活）；`cli` / `cli-stale`（CLI 兜底）；
+ *   `no-core(<原因>)`（两条退化路径都走不通 ⇒ fail-open 到 spawn）。
+ *   `stalePointer` = 文件在但主人已死（可接管）。
+ */
+export function readOwner(file, opts = {}) {
+  const agentDir = opts.agentDir ?? AGENT_DIR;
+  const selfPid = opts.selfPid ?? process.pid;
+  if (!core) {
+    return (
+      readOwnerViaCli(file, agentDir) ?? {
+        owner: null,
+        alive: false,
+        stalePointer: false,
+        reason: `no-core(${CORE_STATUS})`,
+      }
+    );
+  }
+  const pointer = core.ownerPath(file, { agentDir });
+  let raw;
+  try {
+    raw = fs.readFileSync(pointer, "utf8");
+  } catch {
+    return { owner: null, alive: false, stalePointer: false, reason: "no-pointer" };
+  }
+  let owner;
+  try {
+    owner = JSON.parse(raw);
+  } catch {
+    return { owner: null, alive: false, stalePointer: true, reason: "bad-json" };
+  }
+  if (!owner || typeof owner !== "object" || !Number.isInteger(owner.pid) || owner.pid <= 0) {
+    return { owner: null, alive: false, stalePointer: true, reason: "bad-pointer" };
+  }
+  if (owner.pid === selfPid) {
+    return { owner, alive: true, stalePointer: false, reason: "self" };
+  }
+  // 判活只有一处：`core.ownerAlive`（pid + starttime + 心跳 TTL 全在插件里）。这里只把
+  // 「为什么死」翻译成 hub 的 reason —— 少了它，attach 日志与 peek 告警就只剩「不活」两个字。
+  const startTime = core.procStartTime(owner.pid);
+  if (startTime === null) {
+    return { owner, alive: false, stalePointer: true, reason: "pid-gone" };
+  }
+  if (!owner.startTime || String(owner.startTime) !== startTime) {
+    return { owner, alive: false, stalePointer: true, reason: "starttime-mismatch" };
+  }
+  if (!core.ownerAlive(owner, { agentDir, selfPid })) {
+    return { owner, alive: false, stalePointer: true, reason: "stale-heartbeat" };
+  }
+  return { owner, alive: true, stalePointer: false, reason: "alive" };
+}
 
 /**
  * `entry=null` 时的兜底：按会话 id 找 jsonl 文件。
@@ -78,9 +195,10 @@ export function findSessionFileById(id, opts = {}) {
   const wanted = typeof id === "string" ? id.trim() : "";
   if (!wanted || wanted.length < 8 || !/^[\w.-]+$/.test(wanted)) return null;
   const agentDir = opts.agentDir ?? AGENT_DIR;
-  const dir = ownersDir(agentDir);
+  // core 不可用时 owners/ 的路径都不知道 ⇒ 跳过这一段，直接按会话目录找。
   try {
-    for (const name of fs.readdirSync(dir)) {
+    const dir = core ? core.ownersDir({ agentDir }) : "";
+    for (const name of dir ? fs.readdirSync(dir) : []) {
       if (!name.endsWith(".owner.json")) continue;
       let rec;
       try {
@@ -91,7 +209,7 @@ export function findSessionFileById(id, opts = {}) {
       const file = typeof rec?.sessionFile === "string" ? rec.sessionFile : "";
       if (!file || !path.basename(file).includes(wanted)) continue;
       try {
-        if (fs.statSync(file).isFile()) return canonicalSessionPath(file);
+        if (fs.statSync(file).isFile()) return core.canonicalSessionPath(file);
       } catch {
         // 指针里的路径已经不在了：继续找
       }
@@ -127,89 +245,20 @@ export function findSessionFileById(id, opts = {}) {
 }
 
 /**
- * pid 是否活着且就是指针记的那个进程。
+ * 投递件的有效期：10 分钟。
  *
- * 非 Linux 没有 `/proc`：只剩 `kill(pid, 0)` 这一条（判不出 pid 复用，方向是 fail-open ——
- * 宁可判「说不清 → 不 attach」而多 spawn 一个 pi，也不会把死主当活主）。
+ * 为什么写死这个值：读方（`pi-mailbox/index.ts` 的 drain）每 4s 扫一次 `inbox/<pid>/`，10 分钟 ≈ 150 次
+ * 扫盘都没投出去，只可能是「主人 pid 已死、新会话复用了这个 pid」——那时这条指令是给上一个会话的，
+ * 必须被扣下（`delivery.ts` 的 `isExpired()`）而不是当新消息执行。手机端在 hub 上发的 prompt 是「现在就说」，
+ * 不排队过夜，所以这个窗口给得足够宽（远大于 150 次轮询），不做成配置项。
  */
-export function pidAlive(pid, startTime) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (process.platform !== "linux") {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      return error.code === "EPERM";
-    }
-  }
-  const actual = procStartTime(pid);
-  if (actual === null) return false;
-  if (!startTime) return false; // 指针没记 starttime ⇒ 无法排除 pid 复用 ⇒ 不认
-  return String(startTime) === actual;
-}
-
-/**
- * 读一份会话的 owner 指针并判活。
- * @param {string} file 会话 `.jsonl`
- * @param {{now?:number, selfPid?:number, agentDir?:string}} [opts]
- * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, reason:string}}
- *   `reason`：`no-pointer` / `bad-json` / `bad-pointer` / `self` / `pid-gone` /
- *   `starttime-mismatch` / `stale-heartbeat` / `alive`。`stalePointer` = 文件在但主人已死（可接管）。
- */
-export function readOwner(file, opts = {}) {
-  const now = opts.now ?? Date.now();
-  const selfPid = opts.selfPid ?? process.pid;
-  const pointer = ownerPath(file, opts.agentDir);
-  let raw;
-  try {
-    raw = fs.readFileSync(pointer, "utf8");
-  } catch {
-    return { owner: null, alive: false, stalePointer: false, reason: "no-pointer" };
-  }
-  let owner;
-  try {
-    owner = JSON.parse(raw);
-  } catch {
-    return { owner: null, alive: false, stalePointer: true, reason: "bad-json" };
-  }
-  if (!owner || typeof owner !== "object" || !Number.isInteger(owner.pid) || owner.pid <= 0) {
-    return { owner: null, alive: false, stalePointer: true, reason: "bad-pointer" };
-  }
-  if (owner.pid === selfPid) {
-    return { owner, alive: true, stalePointer: false, reason: "self" };
-  }
-  const actual = procStartTime(owner.pid);
-  if (actual === null) {
-    return { owner, alive: false, stalePointer: true, reason: "pid-gone" };
-  }
-  if (!owner.startTime || String(owner.startTime) !== actual) {
-    return { owner, alive: false, stalePointer: true, reason: "starttime-mismatch" };
-  }
-  // updatedAt 缺失/坏 ⇒ 不活（fail-open 到 spawn）：判不出心跳新旧时沉默进只读是更坏的结果。
-  const age = now - Date.parse(owner.updatedAt ?? "");
-  if (!Number.isFinite(age) || age > OWNER_TTL_MS) {
-    return { owner, alive: false, stalePointer: true, reason: "stale-heartbeat" };
-  }
-  return { owner, alive: true, stalePointer: false, reason: "alive" };
-}
-
-/**
- * 信箱根（与 `pi-mailbox` 同一口径，四选一）：
- * `PI_MAILBOX_DIR` > `PI_AUTO_MAILBOX_DIR` > `PI_WECHAT_MAILBOX` > `~/.pi/agent/mailbox`。
- */
-export function mailboxRoot(env = process.env, home = HOME) {
-  for (const key of ["PI_MAILBOX_DIR", "PI_AUTO_MAILBOX_DIR", "PI_WECHAT_MAILBOX"]) {
-    const value = typeof env[key] === "string" ? env[key].trim() : "";
-    if (value) return value;
-  }
-  return path.join(home, ".pi", "agent", "mailbox");
-}
+const HUB_MAILBOX_TTL_MS = 10 * 60_000;
 
 /**
  * 往某个 pi 进程的信箱投一条消息：`<root>/inbox/<pid>/<ms>-<rand>.json`。
  *
- * 原子写（tmp + rename，0600）：读方按 `*.json` 扫目录，半截文件会被当成坏件扣掉 = 消息丢失。
- * 字段表与 `pi-mailbox/contract.writeMessage` 一致：`{text, from, ts, deliverAs?}`。
+ * 实现是 `pi-mailbox/contract.writeMessage()`（原子写 + 字段表都由它定，本函数只补 hub 的两个口径）：
+ * `from` 默认 `"pi-hub"`、`expiresAt` 固定写（见 `HUB_MAILBOX_TTL_MS`）。
  *
  * @param {{pid:number, text:string, from?:string, deliverAs?:"steer"|"followUp", root?:string, now?:number}} message
  * @returns {string} 落盘路径
@@ -221,23 +270,13 @@ export function sendMailboxMessage(message) {
     throw new Error("sendMailboxMessage: text is required");
   }
   const now = message.now ?? Date.now();
-  const dir = path.join(message.root ?? mailboxRoot(), "inbox", String(pid));
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${now}-${Math.random().toString(36).slice(2, 8)}.json`);
-  /** @type {Record<string, unknown>} */
-  const payload = { text: message.text, from: message.from ?? "pi-hub", ts: new Date(now).toISOString() };
-  if (message.deliverAs) payload.deliverAs = message.deliverAs;
-  const tmp = path.join(dir, `.${path.basename(file)}.tmp.${process.pid}`);
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch (error) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* best effort */
-    }
-    throw error;
-  }
-  return file;
+  return writeMessage({
+    pid,
+    text: message.text,
+    from: message.from ?? "pi-hub",
+    deliverAs: message.deliverAs,
+    expiresAt: new Date(now + HUB_MAILBOX_TTL_MS).toISOString(),
+    root: message.root ?? mailboxRoot(),
+    now,
+  });
 }

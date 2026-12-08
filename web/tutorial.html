@@ -503,7 +503,7 @@ cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 t
             <pre><code>ss -ltnp | grep ':6768'
 # 若占用者本身是 pi-hub，serve 会直接认出来并让你「直接用那个」：
 #   端口 6768 已被占用（127.0.0.1:6768），本次没有启动。
-#   占用者就是另一个 pi-hub：http://127.0.0.1:6768（v0.4.2，session lock: …）
+#   占用者就是另一个 pi-hub：http://127.0.0.1:6768（v0.16.2，write guard: owner）
 #   换端口：pi-hub serve --port 6769（要长期生效：pi-hub listen --port &lt;N&gt;）
 #   或者在跑的那个直接 restart：pi-hub restart</code></pre>
           </dd>

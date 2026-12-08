@@ -91,13 +91,19 @@ check(
 );
 for (const [id, label] of [
   ["btn-rail-new", "新建会话"],
-  ["btn-rail-search", "搜索会话"],
+  ["btn-rail-search", "搜索工作区/会话"],
   ["btn-rail-more", "更多"],
   ["btn-rail-expand", "展开侧栏"],
 ]) {
   check(`图标栏 ${id} 有 aria-label+title`, new RegExp(`id="${id}"[^>]*aria-label="${label}"[^>]*title="${label}"`).test(html));
 }
 check("图标栏有 logo 位", /class="rail-logo"[^>]*>π</.test(html));
+// mobile-r14 #8：搜索框与 rail 按钮都说清「工作区也会被搜到」（实际行为：/v1/sessions?q 同时匹配 cwd）
+check("搜索框提示 = 搜索工作区/会话…", html.includes('placeholder="搜索工作区/会话…"'));
+check(
+  "旧提示（只提会话）清零",
+  !html.includes('placeholder="搜索会话…"') && !html.includes('aria-label="搜索会话"') && !html.includes('title="搜索会话"'),
+);
 check("折叠/展开后钉住滚动锚点", app.includes("captureScrollAnchor()") && app.includes("restoreScrollAnchor(anchor)"));
 check("顶栏 ☰ 切折叠（不是只开抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));

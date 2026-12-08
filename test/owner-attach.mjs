@@ -26,10 +26,22 @@ process.env.PI_HUB_CONFIG_DIR = path.join(TMP, "config");
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TMP, "sessions");
 delete process.env.PI_HUB_ATTACH;
 
-const { ownerPath, readOwner, sendMailboxMessage, findSessionFileById, OWNER_TTL_MS } = await import("../src/session-owner.mjs");
+const {
+  ownerPath,
+  readOwner,
+  sendMailboxMessage,
+  mailboxRoot,
+  findSessionFileById,
+  OWNER_TTL_MS,
+  CORE_STATUS,
+  sessionKey,
+  canonicalSessionPath,
+} = await import("../src/session-owner.mjs");
+// 夹具用**插件自己的写函数**生成指针（目录名/key/字段表都由它决定），所以这里也直接 import 插件。
+const core = await import("pi-session-integrity/core");
 const { AttachedSession, ATTACH_TAIL_MS } = await import("../src/attached-session.mjs");
 const { Registry } = await import("../src/registry.mjs");
-const lock = await import("../src/session-lock.mjs");
+const { ownerConflict } = await import("../src/pi-session.mjs");
 
 let pass = 0;
 let fail = 0;
@@ -64,11 +76,6 @@ const SELF = process.pid;
 /** 一个**真的活着**的 pid（父进程 = npm/node 的父），用它扮演桌面 pi。 */
 const LIVE_PID = process.ppid;
 
-function startTimeOf(pid) {
-  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-}
-
 let fixtureSeq = 0;
 function sessionFileFixture(lines = []) {
   const file = path.join(TMP, `sess-${++fixtureSeq}.jsonl`);
@@ -76,26 +83,41 @@ function sessionFileFixture(lines = []) {
   return file;
 }
 
-/** 写一份 owner 指针（与 `pi-session-integrity` 逐字段一致）。 */
+/**
+ * 写一份 owner 指针：**用插件自己的 `tryClaimOwner`**（目录名 / key / 字段表 / starttime 全由它算），
+ * 手写一份「与插件逐字段一致」的 JSON 正是跨仓隐式依赖的来源（REPORT §2.1）。
+ * 只有造**坏样本**时才在读回的记录上打补丁（`patch`），补丁字段是测试故意改坏的那几个。
+ */
 function writePointer(file, patch = {}) {
+  dropPointer(file);
+  const pid = Number.isInteger(patch.pid) ? patch.pid : LIVE_PID;
+  const { pid: _pid, ...overrides } = patch;
+  const claim = core.tryClaimOwner(file, { pid, cwd: TMP, token: "fixture-token" }, { agentDir: AGENT_DIR });
+  assert.equal(claim.ok, true, `tryClaimOwner 失败：${claim.reason ?? "?"}`);
+  if (Object.keys(overrides).length === 0) return claim.owner;
   const pointer = ownerPath(file);
-  fs.mkdirSync(path.dirname(pointer), { recursive: true });
-  const record = {
-    v: 1,
-    token: "fixture-token",
-    pid: LIVE_PID,
-    startTime: startTimeOf(LIVE_PID),
-    sessionFile: fs.realpathSync(file),
-    cwd: TMP,
-    mode: "owner",
-    claimedAt: nowIso(),
-    updatedAt: nowIso(),
-    ...patch,
-  };
+  const record = { ...JSON.parse(fs.readFileSync(pointer, "utf8")), ...overrides };
   fs.writeFileSync(pointer, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
   return record;
 }
 const dropPointer = (file) => fs.rmSync(ownerPath(file), { force: true });
+
+// 依赖显式化（REPORT §2.1）：指针协议必须真的来自插件，而不是 hub 里的一份副本。
+// 这两条红了就说明 `session-owner.mjs` 在走退化路径（CLI 兜底 / fail-open），后面的用例就不再是
+// 「hub 消费插件协议」的证明。
+test("依赖：pi-session-integrity/core 可解析且契约版本 = 3", () => {
+  assert.equal(CORE_STATUS, "ok", `CORE_STATUS=${CORE_STATUS}`);
+  assert.equal(core.CORE_API_VERSION, 3);
+});
+test("依赖：OWNER_TTL_MS / key 函数就是插件导出的那一个（hub 不再自带副本）", () => {
+  assert.equal(OWNER_TTL_MS, core.DEFAULT_TTL_MS);
+  // identity，不是「数值相等」：谁把 key 算法内联回 hub，这里必红（NC 见 LANE.md）。
+  assert.equal(sessionKey, core.sessionKey);
+  assert.equal(canonicalSessionPath, core.canonicalSessionPath);
+  const file = sessionFileFixture([{ type: "session", id: "s-path", timestamp: nowIso() }]);
+  assert.equal(ownerPath(file), core.ownerPath(file, { agentDir: AGENT_DIR }));
+  assert.match(path.basename(ownerPath(file)), new RegExp(`^${core.sessionKey(file)}[.]owner[.]json$`));
+});
 
 // ---------------------------------------------------------------- 1) 判活矩阵
 {
@@ -143,9 +165,7 @@ const dropPointer = (file) => fs.rmSync(ownerPath(file), { force: true });
   });
 
   test("updatedAt 缺失 → 不活（判不出新旧就不许沉默进只读）", () => {
-    writePointer(file);
-    const pointer = ownerPath(file);
-    fs.writeFileSync(pointer, JSON.stringify({ ...JSON.parse(fs.readFileSync(pointer, "utf8")), updatedAt: undefined }));
+    writePointer(file, { updatedAt: undefined });
     assert.equal(readOwner(file).alive, false);
   });
 
@@ -160,7 +180,7 @@ const dropPointer = (file) => fs.rmSync(ownerPath(file), { force: true });
   });
 
   test("selfPid（指针就是本进程）→ 活，reason=self", () => {
-    writePointer(file, { pid: SELF, startTime: startTimeOf(SELF) });
+    writePointer(file, { pid: SELF });
     const st = readOwner(file);
     assert.equal(st.alive, true);
     assert.equal(st.reason, "self");
@@ -171,23 +191,20 @@ const dropPointer = (file) => fs.rmSync(ownerPath(file), { force: true });
     assert.equal(readOwner(file, { selfPid: LIVE_PID }).reason, "self");
   });
 
-  test("锁协议先查指针：活主人 → peek live / claim conflict", () => {
+  test("写保护先查指针：活主人 ⇒ ownerConflict（409 session_locked 的来源）", () => {
     writePointer(file);
-    const probe = lock.peek(file);
-    assert.equal(probe.state, "live");
-    assert.equal(probe.source, "integrity");
-    const claimed = lock.claim(file, { writerPid: 4242 });
-    assert.equal(claimed.ok, false);
-    assert.equal(claimed.state, "conflict");
-    assert.equal(claimed.owner.pid, LIVE_PID);
+    const conflict = ownerConflict(file);
+    assert.ok(conflict, "活主人必须判冲突");
+    assert.equal(conflict.owner.pid, LIVE_PID);
+    assert.equal(conflict.reason, "alive");
   });
 
-  test("锁协议：写者 pid 就是主人 / 死指针 → 透传原实现", () => {
+  test("写保护：主人就是本会话的 pi 子进程 / 死指针 ⇒ 不冲突", () => {
     writePointer(file);
-    // writerPid = 主人 pid（hub 代管时是 pi 子进程）不算冲突
-    assert.notEqual(lock.claim(file, { writerPid: LIVE_PID }).state, "conflict");
+    // childPid = 主人 pid（hub 代管时是 pi 子进程）不算冲突
+    assert.equal(ownerConflict(file, { childPid: LIVE_PID }), null);
     dropPointer(file);
-    assert.notEqual(lock.peek(file).state, "live");
+    assert.equal(ownerConflict(file), null);
   });
 }
 
@@ -283,7 +300,7 @@ test("Registry.open：PI_HUB_ATTACH=off ⇒ 关掉 attach 分支（运维回退�
   assert.equal(offOpened.spawned.length, 1);
 });
 
-const selfOpened = await openCase(attachFile, { pid: SELF, startTime: startTimeOf(SELF) });
+const selfOpened = await openCase(attachFile, { pid: SELF });
 test("Registry.open：指针是本进程 ⇒ spawn（hub 自己起的子进程不算 attach）", () => {
   assert.equal(selfOpened.session.mode, undefined);
   assert.equal(selfOpened.spawned.length, 1);
@@ -381,6 +398,17 @@ await awaitTest("prompt → inbox/<ownerPid>/*.json（deliverAs=steer，0600）"
   assert.equal(payload.from, "pi-hub");
   assert.equal(payload.deliverAs, "steer");
   assert.ok(Number.isFinite(Date.parse(payload.ts)));
+  // expiresAt 由写方（这里 = hub）写明：pid 被新会话复用时，读方靠它把旧指令扣成 .expired。
+  assert.ok(Number.isFinite(Date.parse(payload.expiresAt)), `缺 expiresAt：${JSON.stringify(payload)}`);
+  assert.ok(Date.parse(payload.expiresAt) > Date.parse(payload.ts));
+});
+
+// 漂移点（2026-12-08）：根解析曾在本文件自己实现、不展开 `~`，于是 `PI_MAILBOX_DIR=~/mbox` 时
+// hub 写 `<cwd>/~/mbox`、pi-mailbox 读 `$HOME/mbox` = 静默丢信。口径必须来自 `pi-mailbox/contract`。
+test("mailboxRoot 展开 ~（与 pi-mailbox 同一口径）", () => {
+  assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
+  assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
+  assert.equal(mailboxRoot({}), path.join(os.homedir(), ".pi", "agent", "mailbox"));
 });
 
 await awaitTest("follow_up → deliverAs=followUp；steer → steer", async () => {
@@ -516,6 +544,10 @@ await awaitTest("0 消息桌面会话：entry=null 时按 id 从 owner 指针定
 // ---------------------------------------------------------------- 7) 坏样本自证
 const probeSrc = path.join(TMP, "probe");
 fs.cpSync(path.join(ROOT, "src"), path.join(probeSrc, "src"), { recursive: true });
+// 坏样本副本也要能解析真依赖（`pi-session-integrity/core`）：把 hub 自己的 node_modules 链进去，
+// 否则副本会退到 CLI 兜底，这两条自证就不再是「hub 消费插件协议」的阴性控制。
+const hubModules = path.join(ROOT, "node_modules");
+if (fs.existsSync(hubModules)) fs.symlinkSync(hubModules, path.join(probeSrc, "node_modules"), "dir");
 const probeFile = sessionFileFixture([{ type: "session", id: "s-probe", cwd: TMP, timestamp: nowIso() }]);
 writePointer(probeFile);
 const probeRunner = path.join(probeSrc, "probe-runner.mjs");

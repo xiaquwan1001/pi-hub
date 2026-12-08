@@ -255,7 +255,7 @@ try {
     const holder = await occupy((req, res) => {
       if (req.url === "/v1/health") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, version: "0.4.1", sessionLock: "builtin", liveSessions: 2 }));
+        res.end(JSON.stringify({ ok: true, version: "0.4.1", sessionLock: "owner", liveSessions: 2 }));
         return;
       }
       res.writeHead(404).end();
@@ -263,7 +263,7 @@ try {
     const res = await runCli(["serve", "--port", String(holder.port), "--host", "127.0.0.1"]);
     check("占用者是 hub → 报「占用者就是另一个 pi-hub」", /占用者就是另一个 pi-hub/.test(res.err), res.err.trim().split("\n")[1] ?? "");
     check("占用者是 hub → 打印它的 URL", new RegExp(`127\\.0\\.0\\.1:${holder.port}`).test(res.err));
-    check("占用者是 hub → 报版本与锁来源", /v0\.4\.1/.test(res.err) && /session lock: builtin/.test(res.err));
+    check("占用者是 hub → 报版本与写保护来源", /v0\.4\.1/.test(res.err) && /write guard: owner/.test(res.err));
     check("占用者认出来 → 不再教用户去查进程", !/ss -ltnp|netstat -ano/.test(res.err));
     await holder.close();
   }

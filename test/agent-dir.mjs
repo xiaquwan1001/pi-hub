@@ -17,12 +17,12 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-agentdir-"));
 
 const CHILD = `
 import { AGENT_DIR, SESSIONS_DIR } from ${JSON.stringify(path.join(ROOT, "src/config.mjs"))};
-import { resolveAgentDir } from ${JSON.stringify(path.join(ROOT, "src/lock-protocol.mjs"))};
+import { ownersDir } from ${JSON.stringify(path.join(ROOT, "src/session-owner.mjs"))};
 import { extensionPaths } from ${JSON.stringify(path.join(ROOT, "src/pi-args.mjs"))};
 console.log(JSON.stringify({
   agentDir: AGENT_DIR,
   sessionsDir: SESSIONS_DIR,
-  resolveAgentDir: resolveAgentDir(),
+  ownersDir: ownersDir(),
   extensions: extensionPaths(process.env),
 }));
 `;
@@ -51,7 +51,11 @@ try {
     const got = readConfig({ PI_CODING_AGENT_DIR: path.join(tmp, "agentA") });
     check("PI_CODING_AGENT_DIR 决定 AGENT_DIR", got.agentDir === path.join(tmp, "agentA"), got.agentDir);
     check("会话库跟 AGENT_DIR/sessions", got.sessionsDir === path.join(tmp, "agentA", "sessions"), got.sessionsDir);
-    check("锁协议与 config 同源", got.resolveAgentDir === got.agentDir, got.resolveAgentDir);
+    check(
+      "owner 指针目录跟随 config 的 AGENT_DIR",
+      got.ownersDir.startsWith(`${got.agentDir}${path.sep}`),
+      got.ownersDir,
+    );
   }
 
   // 2) hub 自己的隔离变量（测试/多实例）优先于 pi 变量
