@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.6 — 2026-12-08
+
+**attach 模式收手机图片/文件：只传地址，不传二进制**
+
+- `attached-session` 的 `#forward()` 不再对 `payload.images` 抛 409：逐张 base64 解码落到 `UPLOAD_DIR`（与 `POST /v1/upload` 同目录 0700 / 文件 0600 / 同命名规则），正文追加 `[附件] <绝对路径>`，仍走原有纯文本 `sendMailboxMessage` 投给 owner，由 owner 用 read 工具取。
+- 单附件字节闸 `MAX_ATTACHMENT_BYTES` = 32 MB（与 `MAX_UPLOAD` 同口径）：超限那张计 `skipped` 降级、不写盘，避免绕过 `/v1/upload` 的 body 限制写满盘。
+- 返回体新增 `attachments` / `skipped`；无文本只有图时正文即引用行，正文文本原样保留（文档附件的 `[附件] <path>` 不会丢）。
+- `test/owner-attach.mjs` 增 4 条正向用例 + 1 条超限降级用例（37 passed）；`README.md` 边界口径同步为「图片/文件只传地址」。
+
 ## v0.17.5 — 2026-12-08
 
 **Changelog 门槛收口（v0.17.4 段仍是 2 条）**
