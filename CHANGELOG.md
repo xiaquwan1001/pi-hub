@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.17.2 — 2026-12-08
+
+**Windows CI：lock-fallback 的子进程动态 import 改 file:// URL**
+
+- `test/lock-fallback.mjs` 里 holder 脚本用 `await import("D:\\…\\core.mjs")`，Windows 上 Node 只接受
+  `file://` URL ⇒ `ERR_UNSUPPORTED_ESM_URL_SCHEME`（v0.17.1 的 windows-latest 失败点）。
+  改用 `pathToFileURL(...).href` 注入；ubuntu/windows 同一份脚本。v0.17.1 的 tag 不重打。
+
 ## v0.17.1 — 2026-12-08
 
 **CI 装上两个协议真源依赖（v0.17.0 的 tag run 未出产物）**
