@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.16.1 — 2026-12-08
+
+**`pi-hub boot` 输出契约修正（只动 boot，无行为变更）**
+
+- `--json` 把原来歧义的 `liveCount` 拆成 `liveBefore` / `willOpen` / `liveAfter`（0 现有 + 3 待开不再读成「3 个 live」）。
+- `--dry-run` 的 `opened[]` 不再把 `prompt` 覆盖成 `"dry-run"`：保留配置原文 + `wouldPrompt` 布尔；
+  journal 行改为 `BOOT dry-run cwd=<real> would_prompt=<yes|no>`；真跑同样保留原文 + `promptSent` 布尔。
+  （dry-run 的意义是「先看清单」，看不到会发什么就失去价值。）
+- `test/boot.mjs` 40 条断言（新增 dry-run 不真发、prompt 原文 / promptSent 两组）。
+
 ## v0.16.0 — 2026-12-08
 
 **开机拉起会话（pi-hub boot）/ 网页静态层提速（web-mobile-perf R2）**
