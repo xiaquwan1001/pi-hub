@@ -75,6 +75,9 @@ async function hostExtensionsFromFixture() {
         PI_HUB_UPLOAD_DIR: path.join(dir, "uploads"),
         PI_HUB_PORT: "0",
         PI_HUB_HOST: "127.0.0.1",
+        // 夹具子进程的 stdout 要当 JSON 解析：宿主 env 里可能带着 PI_HUB_ACCESS_LOG=1
+        // （从 hub 子进程里跑 gate 就是这样），访问日志会混进 stdout 把 JSON.parse 弄挂。
+        PI_HUB_ACCESS_LOG: "0",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
