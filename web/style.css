@@ -1265,7 +1265,7 @@ select:focus {
   height: 6px;
   border-radius: 50%;
   background: var(--ok);
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.18);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 20%, transparent);
   animation: mark-pulse 1.6s ease-in-out infinite;
 }
 

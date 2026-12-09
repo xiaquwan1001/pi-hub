@@ -110,9 +110,9 @@ check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
 check("Ctrl/⌘+B 也能切", /event\.key\.toLowerCase\(\) === "b"/.test(app));
-// 同一动作全屏只许一个入口：桌面折叠态顶栏三个按钮 hidden，由图标栏接管
-check("桌面折叠态顶栏按钮 hidden（不是 CSS 遮盖）", /function applyTopbarChrome/.test(app) && /el\.hidden = railOnly/.test(app));
-check("顶栏让位名单 = ☰/＋/⋯", /\["btn-drawer", "btn-new", "btn-menu"\]/.test(app));
+// 同一动作全屏只许一个入口：宽屏 ☰ 恒藏（收/开由抽屉头 ‹ 与图标栏 › 负责），折叠态 ＋/⋯ 让位图标栏
+check("宽屏顶栏 ☰ 恒藏（与抽屉头 ‹ 不重复）", /function applyTopbarChrome/.test(app) && /drawerBtn\.hidden = wide/.test(app));
+check("桌面折叠态 ＋/⋯ hidden（不是 CSS 遮盖）", /for \(const id of \["btn-new", "btn-menu"\]\)/.test(app) && /el\.hidden = railOnly/.test(app));
 
 // ---------- 8) 打开历史会话就显示会话模型（R5 缺陷 2） ----------
 check("模型选择用 id 部分匹配", /matchModelValue/ .test(app) && /export function matchModelValue/.test(read("web/model.js")));
@@ -530,20 +530,37 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // 页面上同一个动作散在多处。判据：同一动作全屏只留一个入口（低频才进 ⋯）。
 {
   // ① 活跃会话清单
-  check("徽标点开是清单（不是直接跳设置）", app.includes("async function toggleLiveMenu(anchor)") && /live-live|live-menu-item/.test(app));
+  check("徽标点开是清单（不是直接跳设置）", app.includes("async function toggleLiveMenu(anchor)") && app.includes("live-menu-item") && !app.includes('$("live-slot").addEventListener("click", openSettings)'));
+  check("清单内容落地后重新量一次落点（避免长清单溢出视口）", /renderLiveMenu\(data\?\.sessions \?\? \[\]\);\s*\n\s*\/\/[^\n]*\n\s*openMenuAt\(menu, anchor\)/.test(app));
   check("清单行显示会话名 + 状态 + cwd", app.includes("live-menu-name") && app.includes("live-menu-meta") && app.includes("liveRowState(row)"));
   // ② ＋ 直达：目标工作区已知就不再弹表单
   check("createSessionIn 是唯一建会话实现（表单与 ＋ 共用）", /async function createSessionIn\(cwd, model = ""\)/.test(app) && app.includes("await createSessionIn(cwd, model)") && app.includes("await createSessionIn(target)"));
   check("＋ 直达先校验目录再 POST（与表单同口径）", app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)") && app.includes('api("/v1/sessions", { method: "POST", body })'));
-  check("＋ 失败才退回表单并显示错误", app.includes("openNewSession(target);") && app.includes('error.textContent = `新建失败：${err.message}`'));
+  check("＋ 失败才退回表单并显示错误（且不切草稿）", app.includes("showNewSessionForm(target);") && !/catch \(err\) \{\s*openNewSession\(target\)/.test(app) && app.includes('error.textContent = `新建失败：${err.message}`'));
+  {
+    // 守卫三件套都要在：在飞抛错 + finally 复位 + ＋ 连点静默返回（缺一个就红）
+    const createBody = app.slice(app.indexOf("async function createSessionIn"), app.indexOf("async function newSessionIn"));
+    check(
+      "防连点守卫下沉进 createSessionIn（在飞抛错 + finally 复位）",
+      /if \(creatingSession\) throw new Error/.test(createBody) && /\} finally \{\s*creatingSession = false;\s*\}/.test(createBody),
+    );
+    check("＋ 连点静默返回（不弹第二个错误）", /if \(creatingSession\) return;/.test(app));
+  }
   check("抽屉底部表单是低频「指定工作区」路径", html.includes("新建会话（指定工作区）"));
   // ③ 折叠组活跃标识
-  check("组头有 .group-live 绿点（纯判据 groupHasActive）", app.includes("function groupHasActive(group)") && app.includes('activeDot.className = "group-live"') && /\.group-title \.group-live\s*\{/.test(css));
+  check("组头有 .group-live 绿点（纯判据 groupHasActive，且 hidden 由判据驱动）", app.includes("function groupHasActive(group)") && app.includes('activeDot.className = "group-live"') && app.includes("activeDot.hidden = !groupHasActive(group)") && /[^.]\.group-title \.group-live\s*\{/.test(css));
   check("活跃判据覆盖 live / running / 当前会话 streaming", /row\.live === true : Boolean\(row\.live\) \|\| row\.lastStatus === "running"/.test(app) && app.includes("state.streaming || row.live === true"));
   check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
   // ④ 菜单去重：6 个高频动作只在直达条
   check("⋯ 菜单不再重复分叉/导出/分享/压缩/用量", !["btn-fork-clone", "btn-export", "btn-share", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   check("⋯ 菜单保留低频入口（重命名/检查更新/设置/删除/退出）", ["btn-rename", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  {
+    // 语义闸（不只是「这 5 个 id 不复现」）：#menu 切片里必须正好 5 个 button，多/少都红
+    const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
+    const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
+    check("⋯ 菜单正好 5 个按钮（多一个重复入口就红）", menuButtons === 5, `#menu buttons=${menuButtons}`);
+  }
+  check("组头 ⋮「查看全部会话」对截断组真展开（与尾部行同口径）", /state\.expandedGroups\.add\(cwd\);?[\s\S]{0,80}renderDrawer\(\);/.test(app));
   check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
   check("活跃清单菜单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
 }

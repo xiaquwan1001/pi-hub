@@ -956,11 +956,11 @@ function scrollToBottom() {
   $("btn-jump").hidden = true;
 }
 
-// ---------- 用量（每轮行 + 顶栏 ⋯ 「用量统计」弹层，W4） ----------
+// ---------- 用量（每轮行 + 直达条 ◔ 用量弹层，W4） ----------
 
 /**
  * 会话级 `stats` 落地：缓存到 `state.stats` 并重画每轮用量行（上下文占比需要窗口）。
- * 不再有常驻用量条：统计只在「每轮末尾」与「顶栏 ⋯ → 用量统计」两处出现。
+ * 不再有常驻用量条：统计只在「每轮末尾」与「直达条 ◔ 用量」两处出现。
  */
 function applyStats(stats) {
   state.stats = stats;
@@ -1346,6 +1346,8 @@ function showAllGroupSessions() {
     state.search = "";
     $("session-search").value = "";
   }
+  // 与尾部「显示全部 N 个会话」同口径：截断组要真展开，否则这条菜单在截断组上是空操作
+  state.expandedGroups.add(cwd);
   renderDrawer();
 }
 
@@ -2536,13 +2538,17 @@ function applySidebarCollapsed() {
 
 /**
  * 同一动作全屏只允许一个入口（W1-c 补充）：
- * - 桌面折叠态：图标栏负责 ＋/🔍/⋯/展开 ⇒ 顶栏只留标题 + 连接点（三个按钮 `hidden`）
- * - 桌面展开态 / <900px：图标栏不可见（CSS `display:none`，不在 tab 序列），顶栏保留 ☰/＋/⋯
+ * - 宽屏：抽屉常驻，收/开都由抽屉头 ‹ 与图标栏 › 负责 ⇒ 顶栏 ☰ 恒藏（以前展开态里
+ *   ☰ 与 ‹ 两个按钮做同一件事）；折叠态再由图标栏接管 ＋/🔍/⋯。
+ * - <900px：抽屉是浮层，顶栏保留 ☰/＋/⋯（图标栏 CSS `display:none`，不在 tab 序列）。
  * 用 `hidden` 属性而不是 CSS 遮盖，保证「看不见 = 不可点 = 不可 tab」。
  */
 function applyTopbarChrome() {
-  const railOnly = isWideScreen() && state.sidebarCollapsed;
-  for (const id of ["btn-drawer", "btn-new", "btn-menu"]) {
+  const wide = isWideScreen();
+  const drawerBtn = $("btn-drawer");
+  if (drawerBtn) drawerBtn.hidden = wide;
+  const railOnly = wide && state.sidebarCollapsed;
+  for (const id of ["btn-new", "btn-menu"]) {
     const el = $(id);
     if (el) el.hidden = railOnly;
   }
@@ -2755,7 +2761,11 @@ async function toggleLiveMenu(anchor) {
   try {
     const data = await api("/v1/sessions?live=1");
     // 请求途中菜单可能被关掉/改挂：只在它还挂在同一个锚点上时落内容
-    if (anchoredMenu.el === menu && anchoredMenu.anchor === anchor) renderLiveMenu(data?.sessions ?? []);
+    if (anchoredMenu.el === menu && anchoredMenu.anchor === anchor) {
+      renderLiveMenu(data?.sessions ?? []);
+      // 落点是在「读取中…」的尺寸上算的：内容真填进来后重量一次，避免长清单溢出视口
+      openMenuAt(menu, anchor);
+    }
   } catch (err) {
     if (anchoredMenu.el === menu) $("live-menu-list").textContent = `读取失败：${err.message}`;
   }
@@ -2830,33 +2840,48 @@ function setNewSessionOpen(open, cwd) {
   $("new-cwd").focus();
 }
 
-/** 新会话表单：窄屏先把抽屉拉出来，宽屏折叠态先展开图标栏。 */
-function openNewSession(cwd) {
+/**
+ * 只把「指定工作区」表单露出来（窄屏先拉抽屉，宽屏折叠态先展开侧栏），不动草稿。
+ * 失败回退走这里：当前会话还在眼前，输入框必须继续是这条会话的草稿。
+ */
+function showNewSessionForm(cwd) {
   if (isWideScreen()) {
     if (state.sidebarCollapsed) setSidebarCollapsed(false);
   } else showDrawer();
   loadSessions().catch(() => {});
   setNewSessionOpen(true, cwd);
+}
+
+/** 新会话表单（开一个新窗口）：露出表单 + 把草稿切到 `n:<cwd>` 这份副本。 */
+function openNewSession(cwd) {
+  showNewSessionForm(cwd);
   // 新会话窗口有自己的草稿副本（F7）：按表单里实际生效的 cwd 取键（`n:<cwd>`，空 cwd 也有一份）
   switchDraft(draftKeyOf(null, $("new-cwd").value.trim()));
 }
 
+/** 新建会话请求在飞（防连点建出两个会话）：表单提交与 ＋ 直达共用这一个开关。 */
+let creatingSession = false;
+
 /**
  * 新建会话的唯一实现（顶部/分组 ＋ 直达 与 抽屉表单提交 共用一份）。
  * 先校验目录再 POST，避免把「不存在/不是目录」的路径送进 registry。
+ * 守卫放这里而不是各入口：组头＋ 在飞时表单里回车也不能再发一次 POST。
  */
 async function createSessionIn(cwd, model = "") {
-  const check = await api(`/v1/workspace?path=${encodeURIComponent(cwd)}`);
-  if (!check.exists || !check.isDir) throw new Error(`${cwd} 不是目录`);
-  const body = { cwd: check.path };
-  if (model) body.model = model;
-  const data = await api("/v1/sessions", { method: "POST", body });
-  store(STORE_KEYS.cwd, check.path);
-  return data.session;
+  if (creatingSession) throw new Error("上一个新建请求还在进行，请稍候");
+  creatingSession = true;
+  try {
+    const check = await api(`/v1/workspace?path=${encodeURIComponent(cwd)}`);
+    if (!check.exists || !check.isDir) throw new Error(`${cwd} 不是目录`);
+    const body = { cwd: check.path };
+    if (model) body.model = model;
+    const data = await api("/v1/sessions", { method: "POST", body });
+    store(STORE_KEYS.cwd, check.path);
+    return data.session;
+  } finally {
+    creatingSession = false;
+  }
 }
-
-/** ＋ 的直达路径正在跑（防连点建出两会话）。 */
-let creatingSession = false;
 
 /**
  * 顶部 / 分组 ＋ 的入口（用户反馈的本轮主线）：目标工作区**已知**就直接建会话，
@@ -2870,19 +2895,17 @@ async function newSessionIn(cwd) {
     return;
   }
   if (creatingSession) return;
-  creatingSession = true;
   $("new-error").hidden = true;
   try {
     const session = await createSessionIn(target);
     setNewSessionOpen(false);
     await openSession(session.id);
   } catch (err) {
-    openNewSession(target);
+    // 失败回退不切草稿（showNewSessionForm）：用户还在原会话里，打了一半的字不能换键
+    showNewSessionForm(target);
     const error = $("new-error");
     error.textContent = `新建失败：${err.message}`;
     error.hidden = false;
-  } finally {
-    creatingSession = false;
   }
 }
 

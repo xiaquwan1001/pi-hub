@@ -68,7 +68,7 @@
         <button id="act-export" class="act" type="button" title="导出会话为 HTML 文件">↧ 导出</button>
         <button id="act-share" class="act" type="button" title="分享会话（复制链接 / 下载）">⇪ 分享</button>
         <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
-        <span id="live-slot" class="live-slot" hidden title="同时存活会话 / 上限（点开设置可改）"></span>
+        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
       </div>
 
       <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：分叉/回滚/压缩/导出/分享/用量已经在
@@ -281,7 +281,7 @@
       </div>
     </section>
 
-    <!-- 用量统计弹层（W4）：顶栏 ⋯ 入口，字段全部来自 /v1/sessions/:id/stats（state.stats）。
+    <!-- 用量统计弹层（W4）：顶栏直达条 ◔ 用量入口，字段全部来自 /v1/sessions/:id/stats（state.stats）。
          会话累计口径；每轮的数字在每条 assistant 消息末尾的 .turn-usage 行里。 -->
     <section id="usage-stats" class="modal" role="dialog" aria-modal="true" aria-labelledby="usage-stats-title" hidden>
       <div class="modal-card">

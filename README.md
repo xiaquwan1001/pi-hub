@@ -255,7 +255,7 @@ node bin/pi-hub.mjs serve
   组里有 live / 正在生成的会话时，组头点一颗绿点（`/v1/sessions?live=1` 判 cwd），**折叠后也看得见**哪个工作区在忙。
 - **每轮用量**：每条 assistant 的 meta 末尾一行 `缓存命中 X% · 本轮上下文 Nk / M% · 速率 X tok/s · $X.XXX`
   （取本轮 `turn_end.usage` = `input/output/cacheRead/cacheWrite/cost.total` 与 `durationMs`）；会话累计用量（上下文%/tokens/窗口/
-  速率/缓存命中/成本）在顶栏 `⋯ → 用量统计` 弹层里，页面没有常驻用量条。
+  速率/缓存命中/成本）在顶栏下方直达条的 `◔ 用量` 弹层里，页面没有常驻用量条。
 - **会话行 `⋮`**：重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文，都作用于**该行**会话（非当前会话也能操作）；
   注意 `name/export/fork/compact` 在服务端走 `requireLive()`，对非 live 会话会拉起一个 pi 子进程（秒级），删除不 spawn。
 - **新建会话入口**：顶栏右侧 `＋` 与会话抽屉里每个工作区分组右侧的 `＋` 都是**直达**的 —— 目标工作区已知就直接建好并打开，
