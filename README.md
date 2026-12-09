@@ -256,6 +256,9 @@ node bin/pi-hub.mjs serve
 - **每轮用量**：每条 assistant 的 meta 末尾一行 `缓存命中 X% · 本轮上下文 Nk / M% · 速率 X tok/s · $X.XXX`
   （取本轮 `turn_end.usage` = `input/output/cacheRead/cacheWrite/cost.total` 与 `durationMs`）；会话累计用量（上下文%/tokens/窗口/
   速率/缓存命中/成本）在顶栏下方直达条的 `◔ 用量` 弹层里，页面没有常驻用量条。
+- **工作区 `⋮`**：折叠/展开该组 + **删除工作区**（红字，二次确认写明会话数与「不删磁盘目录/文件」）——
+  删除 = 逐个删该 cwd 下的会话（连会话文件，先补拉全量再统计数量）+ 清掉本地入口；与安卓 mobile-r14 #4 同一口径。
+  「查看全部会话」入口已删（与组尾「显示全部 N 个会话」重复）。
 - **会话行 `⋮`**：重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文，都作用于**该行**会话（非当前会话也能操作）；
   注意 `name/export/fork/compact` 在服务端走 `requireLive()`，对非 live 会话会拉起一个 pi 子进程（秒级），删除不 spawn。
 - **新建会话入口**：顶栏右侧 `＋` 与会话抽屉里每个工作区分组右侧的 `＋` 都是**直达**的 —— 目标工作区已知就直接建好并打开，
@@ -268,8 +271,9 @@ node bin/pi-hub.mjs serve
 - **模块切分**：`web/markdown.js`（渲染器）与 `web/model.js`（历史 → 渲染项、时长/状态文案）是不碰 DOM 的纯模块，
   可在 node 里直接单测（`test/markdown.mjs`、`test/web-model.mjs`）；`web/app.js` 只做事件与 DOM。
 - **桌面布局**：`@media (min-width: 900px)` 把会话抽屉变成左侧**常驻侧栏**（300px，无 scrim，登录页在前时整块隐藏），
-  正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。侧栏可折叠：顶栏 `☰`、侧栏头部 `✕` 或 `Ctrl`(`⌘`)+`B`
-  切换，折叠态记在 `localStorage["pihub.sidebarCollapsed"]` 跨刷新保持（折叠时主区 `left:0`、侧栏完全让位）。
+  正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。侧栏开关全屏只有**一个** `☰`（fixed 在窗口左上角，
+  展开 300px / 折叠 56px / 窄屏抽屉三种状态位置不变；`‹`/`›` 两个重复入口已删除），也可用 `Ctrl`(`⌘`)+`B` 切换；
+  折叠态记在 `localStorage["pihub.sidebarCollapsed"]` 跨刷新保持（折叠时主区 `left:0`、侧栏完全让位）。
   桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
 - **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Ctrl`(`⌘`)+`B` 折叠/展开桌面侧栏；
   `Esc` 关「更多」菜单，窄屏下再关抽屉（宽屏下抽屉是布局的一部分，`Esc` 不关它）。

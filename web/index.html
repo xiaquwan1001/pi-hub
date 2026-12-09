@@ -47,8 +47,10 @@
 
     <!-- 聊天页 -->
     <section id="app" class="screen app" hidden>
+      <!-- 唯一的侧栏开关：固定窗口左上角，展开/折叠/窄屏抽屉三种状态都在同一位置。
+           以前三处入口（顶栏 ☰ / 抽屉头 ‹ / 图标栏 ›）各画一个，现在只留这一个 ☰。 -->
+      <button id="btn-drawer" class="icon-btn drawer-toggle" type="button" aria-label="会话列表 / 收起侧栏" title="会话列表 / 收起侧栏" aria-controls="drawer" aria-expanded="true">☰</button>
       <header class="topbar">
-        <button id="btn-drawer" class="icon-btn" type="button" aria-label="会话列表">☰</button>
         <div class="title-block">
           <span id="session-title" class="title">pi hub</span>
           <span id="session-sub" class="sub"></span>
@@ -147,12 +149,9 @@
         <button id="btn-rail-new" class="rail-btn" type="button" aria-label="新建会话" title="新建会话">＋</button>
         <button id="btn-rail-search" class="rail-btn" type="button" aria-label="搜索工作区/会话" title="搜索工作区/会话">🔍</button>
         <button id="btn-rail-more" class="rail-btn" type="button" aria-label="更多" title="更多">⋯</button>
-        <button id="btn-rail-expand" class="rail-btn" type="button" aria-label="展开侧栏" aria-expanded="true" title="展开侧栏">›</button>
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
-        <!-- 收起侧栏（R8-F2）：图标与折叠态图标栏的「展开侧栏」› 对称成 ‹，别再用「✕」（像关闭窗口） -->
-        <button id="btn-drawer-close" class="icon-btn" type="button" aria-label="收起侧栏" title="收起侧栏">‹</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
@@ -186,8 +185,10 @@
     <!-- 工作区组头 ⋮ 的菜单（P1-11）：同一套 .menu 样式 + 同一个 openMenuAt(anchor) 定位器。
          必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面会被抽屉（z-index:40）盖住。 -->
     <div id="group-menu" class="menu" hidden>
-      <button id="btn-group-all" type="button">查看全部会话</button>
       <button id="btn-group-toggle" type="button">折叠该组</button>
+      <!-- 删除工作区 = 删该 cwd 下全部会话 + 移出入口，不删磁盘目录/文件（对齐安卓 mobile-r14 #4）；
+           红字 + 二次确认（数量与「目录未动」写进确认文案）。 -->
+      <button id="btn-group-delete" type="button" class="danger">删除工作区</button>
     </div>
 
     <!-- 活跃会话清单（顶栏直达条右侧的 N/M 徽标）：点开看「哪几个活着」，不只是数字。

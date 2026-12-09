@@ -522,7 +522,6 @@ function renderDrawer() {
     more.className = "group-more";
     more.textContent = "⋮";
     more.dataset.cwd = group.cwd;
-    more.dataset.count = String(groupTotal);
     more.title = `${groupName} 更多操作`;
     more.setAttribute("aria-label", `${groupName} 更多操作`);
     more.addEventListener("click", (event) => {
@@ -1293,7 +1292,8 @@ let groupMenuCwd = null;
 
 /**
  * 工作区组头 ⋮：复用同一个 openMenuAt(anchor) 定位器（不另写一套）。
- * 项集合先上安卓工作区长按菜单里的前两项（查看全部会话 / 折叠该组）。
+ * 项集合 = 折叠/展开该组（低频）+ 删除工作区（红字，二次确认）。
+ * 「查看全部会话」已删：与组尾「显示全部 N 个会话」是同一动作的重复入口。
  */
 function toggleGroupMenu(anchor) {
   const menu = $("group-menu");
@@ -1302,10 +1302,10 @@ function toggleGroupMenu(anchor) {
     return;
   }
   groupMenuCwd = anchor.dataset.cwd ?? null;
-  const count = Number(anchor.dataset.count) || 0;
   const collapsed = state.collapsedGroups.includes(groupMenuCwd);
-  $("btn-group-all").textContent = `查看全部会话（${count}）`;
   $("btn-group-toggle").textContent = collapsed ? "展开该组" : "折叠该组";
+  // 「未分类」（cwd 空串）不是一个真实工作区：没有可删的 cwd，删除项直接不出
+  $("btn-group-delete").hidden = !groupMenuCwd;
   openMenuAt(menu, anchor);
 }
 
@@ -1333,22 +1333,76 @@ function sessionMenuTarget() {
   return sessionMenuId ?? state.sessionId;
 }
 
-/** 「查看全部会话」= 清掉搜索过滤并展开该组，把这一组会话全部列出来。 */
-function showAllGroupSessions() {
+/** 拉全量会话（删除工作区前统计用）：单页上限 1000，按 updatedAt 游标翻到底（最多 20 页防死循环）。 */
+async function fetchAllSessions() {
+  const rows = [];
+  let before = null;
+  for (let page = 0; page < 20; page += 1) {
+    const data = await api(olderSessionsQuery(before, 1000));
+    const pageRows = Array.isArray(data?.sessions) ? data.sessions : [];
+    rows.push(...pageRows);
+    if (!data?.truncated || !pageRows.length) break;
+    const cursor = pageRows[pageRows.length - 1]?.updatedAt;
+    if (!cursor || cursor === before) break;
+    before = cursor;
+  }
+  return mergeSessionPages(rows, []);
+}
+
+/**
+ * 删除工作区（对齐安卓 mobile-r14 #4）：把该 cwd 下的会话逐个删掉（`?delete=1` 连会话文件），
+ * 再清掉本地的折叠/展开/上次 cwd 入口；**磁盘上的目录/文件不动**。
+ * 数量先补拉全量再统计 —— 抽屉只载入首页，按已载入行数算会少删（257 个会话的工作区就是这种）。
+ */
+async function deleteWorkspace() {
   const cwd = groupMenuCwd;
   closeAnchoredMenu();
   if (!cwd) return;
-  if (state.collapsedGroups.includes(cwd)) {
-    state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, cwd);
+  let rows;
+  try {
+    toast("正在统计该工作区的会话…");
+    rows = await fetchAllSessions();
+  } catch (err) {
+    showError(`统计会话失败：${err.message}`);
+    return;
+  }
+  const ids = rows.filter((row) => normalizeWorkspacePath(row.cwd) === cwd).map((row) => row.id);
+  const ok = window.confirm(
+    `删除工作区「${cwd}」下的 ${ids.length} 个会话？\n\n会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。`,
+  );
+  if (!ok) return;
+  if (ids.length) toast(`正在删除 ${ids.length} 个会话…`);
+  const deletedIds = new Set();
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
+      deletedIds.add(id);
+    } catch {
+      // 单条失败（409 被别的进程持锁 / 404）不中断整批，最后一次性报数
+      failed += 1;
+    }
+  }
+  // 只有全部删成功才移入口：有失败时工作区里还留着会话，收掉入口等于把它们藏起来
+  if (!failed) {
+    state.collapsedGroups = state.collapsedGroups.filter((path) => path !== cwd);
     store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
+    state.expandedGroups.delete(cwd);
+    if (normalizeWorkspacePath(store(STORE_KEYS.cwd) || "") === cwd) unstore(STORE_KEYS.cwd);
   }
-  if (state.search) {
-    state.search = "";
-    $("session-search").value = "";
+  // 用「真删成功」的集合判断当前会话：409 持锁时它还在，不能把用户踢出去
+  const currentDeleted = Boolean(state.sessionId) && deletedIds.has(state.sessionId);
+  if (currentDeleted) await resetSessionView();
+  else {
+    await loadSessions().catch(() => {});
+    renderDrawer();
   }
-  // 与尾部「显示全部 N 个会话」同口径：截断组要真展开，否则这条菜单在截断组上是空操作
-  state.expandedGroups.add(cwd);
-  renderDrawer();
+  const done = deletedIds.size;
+  toast(
+    failed
+      ? `已删除 ${done} 个会话，${failed} 个失败（可能被其它进程持锁；工作区未移除）`
+      : `已删除 ${done} 个会话（磁盘目录/文件未动）`,
+  );
 }
 
 function toggleGroupCollapsed() {
@@ -2519,6 +2573,8 @@ function hideError() {
 function showDrawer() {
   $("drawer").hidden = false;
   $("scrim").hidden = false;
+  // 窄屏抽屉的开关语义也落在同一个 ☰ 上（宽屏由 applySidebarCollapsed 管折叠态）
+  if (!isWideScreen()) $("btn-drawer")?.setAttribute("aria-expanded", "true");
 }
 
 /**
@@ -2529,25 +2585,22 @@ function applySidebarCollapsed() {
   // 折叠/展开会把锚点按钮自己藏起来（rail ⋯ ↔ 顶栏 ⋯），菜单得跟着消失
   closeAnchoredMenu();
   document.body.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
-  const expanded = String(!state.sidebarCollapsed);
-  $("btn-drawer")?.setAttribute("aria-expanded", expanded);
-  $("btn-drawer-close")?.setAttribute("aria-expanded", expanded);
-  $("btn-rail-expand")?.setAttribute("aria-expanded", expanded);
+  // 唯一的开关：宽屏看折叠态，窄屏看抽屉是否真的开着（跨断点 resize 时两者会切换）
+  const expanded = isWideScreen() ? !state.sidebarCollapsed : !$("drawer").hidden;
+  $("btn-drawer")?.setAttribute("aria-expanded", String(expanded));
   applyTopbarChrome();
 }
 
 /**
  * 同一动作全屏只允许一个入口（W1-c 补充）：
- * - 宽屏：抽屉常驻，收/开都由抽屉头 ‹ 与图标栏 › 负责 ⇒ 顶栏 ☰ 恒藏（以前展开态里
- *   ☰ 与 ‹ 两个按钮做同一件事）；折叠态再由图标栏接管 ＋/🔍/⋯。
- * - <900px：抽屉是浮层，顶栏保留 ☰/＋/⋯（图标栏 CSS `display:none`，不在 tab 序列）。
+ * - 侧栏开关只有 `#btn-drawer` 一个（fixed 在窗口左上角，展开/折叠/窄屏同一位置）；
+ *   以前顶栏 ☰、抽屉头 ‹、图标栏 › 三个按钮做同一件事，已删后两个。
+ * - 宽屏折叠态：图标栏接管 ＋/🔍/⋯ ⇒ 顶栏 ＋/⋯ 让位（`hidden`）。
+ * - <900px：图标栏 CSS `display:none`（不在 tab 序列），顶栏保留 ＋/⋯。
  * 用 `hidden` 属性而不是 CSS 遮盖，保证「看不见 = 不可点 = 不可 tab」。
  */
 function applyTopbarChrome() {
-  const wide = isWideScreen();
-  const drawerBtn = $("btn-drawer");
-  if (drawerBtn) drawerBtn.hidden = wide;
-  const railOnly = wide && state.sidebarCollapsed;
+  const railOnly = isWideScreen() && state.sidebarCollapsed;
   for (const id of ["btn-new", "btn-menu"]) {
     const el = $(id);
     if (el) el.hidden = railOnly;
@@ -2822,6 +2875,8 @@ function openDrawer() {
 function closeDrawer() {
   $("drawer").hidden = true;
   $("scrim").hidden = true;
+  // 宽屏抽屉常驻（CSS 强制 display），只有窄屏才是「真的关了」
+  if (!isWideScreen()) $("btn-drawer")?.setAttribute("aria-expanded", "false");
 }
 
 /**
@@ -3046,6 +3101,11 @@ async function deleteSession(target = state.sessionId) {
     renderDrawer();
     return;
   }
+  await resetSessionView();
+}
+
+/** 当前会话已不存在（被删）时的视图复位：关流、清消息区，回到最新一条会话或空态。 */
+async function resetSessionView() {
   state.stream?.close();
   state.stream = null;
   stopFrameWatchdog();
@@ -3141,7 +3201,6 @@ async function checkUpdate() {
 function wire() {
   $("login-form").addEventListener("submit", login);
   $("btn-drawer").addEventListener("click", toggleSidebar);
-  $("btn-drawer-close").addEventListener("click", () => (isWideScreen() ? setSidebarCollapsed(true) : closeDrawer()));
   $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
@@ -3151,15 +3210,14 @@ function wire() {
   });
   // 图标栏 ⋯ 与顶栏 ⋯ 走同一个定位器：菜单从被点的按钮旁长出（R8-F1）
   $("btn-rail-more").addEventListener("click", () => toggleMenuAt($("btn-rail-more")));
-  $("btn-rail-expand").addEventListener("click", () => setSidebarCollapsed(false));
   bindMsgContextMenu();
   bindAnchoredMenu();
   // 组头 ⋮ 菜单（与顶栏 ⋯ 同一个 openMenuAt 定位器）
-  $("btn-group-all").addEventListener("click", showAllGroupSessions);
   $("btn-group-toggle").addEventListener("click", toggleGroupCollapsed);
+  $("btn-group-delete").addEventListener("click", () => deleteWorkspace());
   $("error-banner-close").addEventListener("click", hideError);
-  // 跨断点拖窗：顶栏入口要不要让位给图标栏跟着宽度变
-  window.addEventListener("resize", applyTopbarChrome);
+  // 跨断点拖窗：顶栏入口/☰ 的 aria 语义都跟着宽度变（applySidebarCollapsed 内部会转调 applyTopbarChrome）
+  window.addEventListener("resize", applySidebarCollapsed);
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
   // 会话列表「加载更早」：before=已载入最后一行 updatedAt
   $("btn-load-older").addEventListener("click", () => loadSessions({ older: true }).catch((err) => toast(`加载失败：${err.message}`)));

@@ -93,7 +93,6 @@ for (const [id, label] of [
   ["btn-rail-new", "新建会话"],
   ["btn-rail-search", "搜索工作区/会话"],
   ["btn-rail-more", "更多"],
-  ["btn-rail-expand", "展开侧栏"],
 ]) {
   check(`图标栏 ${id} 有 aria-label+title`, new RegExp(`id="${id}"[^>]*aria-label="${label}"[^>]*title="${label}"`).test(html));
 }
@@ -110,8 +109,13 @@ check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
 check("Ctrl/⌘+B 也能切", /event\.key\.toLowerCase\(\) === "b"/.test(app));
-// 同一动作全屏只许一个入口：宽屏 ☰ 恒藏（收/开由抽屉头 ‹ 与图标栏 › 负责），折叠态 ＋/⋯ 让位图标栏
-check("宽屏顶栏 ☰ 恒藏（与抽屉头 ‹ 不重复）", /function applyTopbarChrome/.test(app) && /drawerBtn\.hidden = wide/.test(app));
+// 同一动作全屏只许一个入口：侧栏开关只剩一个 ☰（fixed 在同一位置），折叠态 ＋/⋯ 让位图标栏
+check("侧栏开关只剩一个 ☰（‹/› 已删）", (html.match(/id="btn-drawer"/g) ?? []).length === 1 && !html.includes('id="btn-drawer-close"') && !html.includes('id="btn-rail-expand"'));
+check("☰ fixed 在窗口左上角（展开/折叠/窄屏同一位置）", /\.drawer-toggle\s*\{[^}]*position:\s*fixed/.test(css) && /\.drawer-toggle\s*\{[^}]*z-index:\s*42/.test(css));
+// fixed 子节点会被祖先的 transform/filter/contain 改成「相对祖先」定位 ⇒ 这正是 ☰ 漂移的失效模式
+check("☰ 的定位链上没有 transform/filter/contain（fixed 才锚视口）", !/\.app\s*\{[^}]*transform:/.test(css) && !/\.app\s*\{[^}]*filter:/.test(css) && !/\.app\s*\{[^}]*contain:/.test(css));
+check("跨断点 resize 会重算 ☰ 的 aria（不是只调 applyTopbarChrome）", /window\.addEventListener\("resize", applySidebarCollapsed\)/.test(app));
+check("顶栏与抽屉头/图标栏都为 fixed ☰ 留出同一条视觉线", /\.topbar\s*\{[^}]*padding:[^;]*48px/.test(css) && /\.drawer-head\s*\{[^}]*padding:[^;]*48px/.test(css) && /\.rail\s*\{[^}]*padding:\s*52px 0 10px/.test(css));
 check("桌面折叠态 ＋/⋯ hidden（不是 CSS 遮盖）", /for \(const id of \["btn-new", "btn-menu"\]\)/.test(app) && /el\.hidden = railOnly/.test(app));
 
 // ---------- 8) 打开历史会话就显示会话模型（R5 缺陷 2） ----------
@@ -184,10 +188,11 @@ check("销毁路径：任何滚动（捕获阶段）", /window.addEventListener\
 check("销毁路径：Escape", /if \(closeAnchoredMenu\(\)\) return;/.test(app));
 check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(\) \{\n  \/\/[^\n]*\n  closeAnchoredMenu\(\);/.test(app));
 
-// ---------- 13) 收起/展开线索对称（R8-F2） ----------
-check("抽屉收起按钮用 ‹", /id="btn-drawer-close"[^>]*aria-label="收起侧栏"[^>]*>‹</.test(html));
-check("抽屉收起按钮不再用 ✕ 图标", !/id="btn-drawer-close"[^>]*>✕</.test(html));
-check("与折叠态 › 成对（展开侧栏）", /id="btn-rail-expand"[^>]*aria-label="展开侧栏"[^>]*>›</.test(html));
+// ---------- 13) 侧栏开关收敛成一个 ☰（v0.21：用户要求删掉 ‹ / ›） ----------
+check("☰ 一个按钮同时承担开/收（aria-expanded 按形态算）", /id="btn-drawer"[^>]*aria-controls="drawer"[^>]*aria-expanded="true"/.test(html) && /const expanded = isWideScreen\(\) \? !state\.sidebarCollapsed : !\$\("drawer"\)\.hidden/.test(app) && /\$\("btn-drawer"\)\?\.setAttribute\("aria-expanded", String\(expanded\)\)/.test(app));
+check("旧的三处入口 DOM 清零", !html.includes("btn-drawer-close") && !html.includes("btn-rail-expand"));
+check("☰ 的点击仍是 toggleSidebar（宽屏折叠 / 窄屏抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
+check("窄屏开/收抽屉也同步 ☰ 的 aria-expanded（宽屏不覆盖折叠态）", /function showDrawer\(\)[\s\S]{0,300}if \(!isWideScreen\(\)\)[^\n]*aria-expanded", "true"/.test(app) && /function closeDrawer\(\)[\s\S]{0,300}if \(!isWideScreen\(\)\)[^\n]*aria-expanded", "false"/.test(app));
 check(
   "新建会话标题行有 ▸/▾ 两态（由 aria-expanded 驱动）",
   /\.new-session-toggle \.caret::before\s*\{[^}]*content:\s*"▸"/.test(css) &&
@@ -249,9 +254,9 @@ check("compact catch 走 showError", app.includes("showError(`压缩失败："))
 check("横幅有 CSS 且 hidden 时 display:none", /\.error-banner\s*\{[^}]*position:\s*fixed/.test(css) && /\.error-banner\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 
 // ---------- 18) 工作区组头 ⋮ 复用 openMenuAt（P1-11） ----------
-check("HTML 有组头菜单两项", html.includes('id="group-menu"') && html.includes('id="btn-group-all"') && html.includes('id="btn-group-toggle"'));
+check("HTML 有组头菜单两项（折叠/展开 + 删除工作区）", html.includes('id="group-menu"') && html.includes('id="btn-group-toggle"') && html.includes('id="btn-group-delete"') && !html.includes('id="btn-group-all"'));
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
-check("组头菜单项 = 查看全部会话 / 折叠该组", app.includes("`查看全部会话（${count}）`") && app.includes('"折叠该组"'));
+check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('"折叠该组"') && /id="btn-group-delete"[^>]*class="danger"[^>]*>删除工作区</.test(html) && !/查看全部会话（/.test(app));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
 check("四张锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
@@ -492,7 +497,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
   // W6：折叠态 4 个 rail 按钮顶部连续（不再 last-child margin-top:auto）
   check("W6 .rail-btn:last-child 不再 margin-top:auto", !/\.rail-btn:last-child\s*\{[^}]*margin-top:\s*auto/.test(css));
-  check("W6 折叠态 4 个 rail 按钮都在 DOM 里", ["btn-rail-new", "btn-rail-search", "btn-rail-more", "btn-rail-expand"].every((id) => html.includes(`id="${id}"`)));
+  check("W6 折叠态 3 个 rail 按钮都在 DOM 里（› 已删）", ["btn-rail-new", "btn-rail-search", "btn-rail-more"].every((id) => html.includes(`id="${id}"`)) && !html.includes("btn-rail-expand"));
 }
 
 // ---------- 28) 网页端「直达操作」与幕僚态（web-action-r1） ----------
@@ -560,7 +565,15 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
     check("⋯ 菜单正好 5 个按钮（多一个重复入口就红）", menuButtons === 5, `#menu buttons=${menuButtons}`);
   }
-  check("组头 ⋮「查看全部会话」对截断组真展开（与尾部行同口径）", /state\.expandedGroups\.add\(cwd\);?[\s\S]{0,80}renderDrawer\(\);/.test(app));
+  // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
+  check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
+  check("删除工作区二次确认：数量 + 不可恢复 + 不删磁盘目录/文件", app.includes("`删除工作区「${cwd}」下的 ${ids.length} 个会话？") && app.includes("会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。"));
+  check("删除工作区逐个删会话（?delete=1）且失败不中断", /api\(`\/v1\/sessions\/\$\{encodeURIComponent\(id\)\}\?delete=1`, \{ method: "DELETE", body: \{\} \}\)/.test(app) && /failed \+= 1;/.test(app));
+  check("删除后清折叠/展开/上次 cwd 入口并复位被删的当前会话", app.includes("state.collapsedGroups = state.collapsedGroups.filter((path) => path !== cwd)") && app.includes("state.expandedGroups.delete(cwd)") && app.includes("resetSessionView()"));
+  check("入口清理只在全部删成功时做（部分失败不藏会话）", /if \(!failed\) \{\s*state\.collapsedGroups = state\.collapsedGroups\.filter/.test(app));
+  check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
+  check("部分失败提示写明「工作区未移除」", app.includes("可能被其它进程持锁；工作区未移除"));
+  check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
   check("活跃清单菜单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
 }

@@ -227,7 +227,8 @@ select:focus {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(8px + var(--safe-top)) 10px 8px;
+  /* 左侧 48px = 让出 fixed 的 #btn-drawer（窄屏顶栏与它在同一行） */
+  padding: calc(8px + var(--safe-top)) 10px 8px 48px;
   background: var(--bg-soft);
   border-bottom: 1px solid var(--line);
 }
@@ -245,6 +246,31 @@ select:focus {
 }
 
 .icon-btn:active {
+  background: var(--bg-raise);
+}
+
+/* 唯一的侧栏开关：fixed 在窗口左上角 ⇒ 侧栏展开(300px)/折叠(56px)/窄屏抽屉三种状态
+   都在同一个屏幕位置，不再随 `.app { left: var(--sidebar) }` 漂移。层级压在抽屉(40)上、
+   菜单(45)之下：窄屏抽屉打开时它仍可点（点击即收起）。 */
+.drawer-toggle {
+  position: fixed;
+  top: calc(8px + var(--safe-top));
+  left: 10px;
+  z-index: 42;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.drawer-toggle:hover,
+.drawer-toggle:focus-visible {
+  color: var(--fg);
   background: var(--bg-raise);
 }
 
@@ -1115,24 +1141,15 @@ select:focus {
   display: none;
 }
 
-/* 折叠态图标栏（只在桌面折叠时显示，见文末 @media (min-width:900px)）。 */
-.rail {
-  display: none;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 0;
-  width: 100%;
-}
-
+/* 折叠态图标栏（只在桌面折叠时显示，见文末 @media (min-width:900px)）。
+   顶部 52px 让出 fixed 的 #btn-drawer（与展开态抽屉头的 48px 同一条视觉线）。 */
 .rail {
   display: none;
   flex: 1;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 10px 0;
+  padding: 52px 0 10px;
   width: 100%;
 }
 
@@ -1171,14 +1188,15 @@ select:focus {
   background: var(--bg-raise);
 }
 
-/* 折叠态四个 rail 按钮（＋ / 🔍 / ⋯ / ›）从顶部连续排（W6）：以前 `:last-child{margin-top:auto}`
- * 把「展开侧栏 ›」推到底部，与顶部的「收起侧栏 ‹」不对称。现在两个入口都在顶部。 */
+/* 折叠态三个 rail 按钮（＋ / 🔍 / ⋯）从顶部连续排（W6）：展开/收起侧栏已统一成窗口左上角的
+ * 唯一 ☰（fixed，见 .drawer-toggle），rail 里不再有自己的 › 入口。 */
 
 .drawer-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px;
+  /* 左 48px = fixed #btn-drawer 的位置（抽屉展开时它就压在头的左上角） */
+  padding: 10px 10px 10px 48px;
 }
 
 .session-list {
