@@ -1,4 +1,5 @@
-import { MAX_LIVE, EVICT_IDLE_MS } from "./config.mjs";
+import { EVICT_IDLE_MS } from "./config.mjs";
+import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { AttachedSession } from "./attached-session.mjs";
 import { readOwner } from "./session-owner.mjs";
@@ -54,7 +55,7 @@ export class Registry {
   }
 
   /**
-   * 撞 MAX_LIVE 时的腾位：淘汰最久空闲的一个会话。
+   * 撞存活上限（`resolveMaxLive()`）时的腾位：淘汰最久空闲的一个会话。
    * @param {number} thresholdMs 空闲多久才算可淘汰
    * @param {{dryRun?:boolean}} [opts] dryRun 只返回会淘汰的 id，不停不删
    * @returns {string|null} 被淘汰（或将被淘汰）的 id；无可淘汰项返回 null
@@ -99,16 +100,18 @@ export class Registry {
   async open(opts) {
     const existing = this.get(opts.id);
     if (existing) return existing;
-    if (this.live.size >= MAX_LIVE) {
+    // 上限每次现读（settings.json > PI_HUB_MAX_LIVE > 3）：网页/CLI 改完立即生效，不用重启 hub。
+    const cap = resolveMaxLive().value;
+    if (this.live.size >= cap) {
       const evicted = this.evictIdle(EVICT_IDLE_MS);
       if (evicted) this.log("open", opts.id, `evicted ${evicted}`);
     }
-    if (this.live.size >= MAX_LIVE) {
+    if (this.live.size >= cap) {
       const evictable = this.#expired(EVICT_IDLE_MS, Date.now(), { onlyIdle: true }).length;
       const idle = [...this.live.values()].filter((s) => this.#isEvictableIdle(s)).length;
       throw new HttpError(
         429,
-        `too many live sessions (max ${MAX_LIVE}); evictable ${evictable}, idle ${idle} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
+        `too many live sessions (max ${cap}); evictable ${evictable}, idle ${idle} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
         "too_many_live",
       );
     }

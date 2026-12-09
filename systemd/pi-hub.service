@@ -42,8 +42,10 @@ Environment=PI_HUB_PORT=6768
 #Environment=PI_HUB_PROXY_CIDRS=127.0.0.1/32     # 反代/Funnel 跑在本机就是这个
 # 公网模式下建议同时开 TOTP（PI_HUB_TOTP_SECRET=`,pi-hub totp setup` 生成）；
 # 配对批准与一次性码生成仍然只在主机本机可用（带代理头的请求一律 403 local_only）。
-# 每个 pi 子进程 200-300MB，按机器内存调
-Environment=PI_HUB_MAX_LIVE=5
+# 每个 pi 子进程 200-300MB。这一行只是**部署默认值**：用户设置
+# （~/.config/pi-hub/settings.json 的 maxLive，或网页/App「设置」、`pi-hub settings --max-live N`）
+# 优先，且运行时现读 —— 改上限不需要改这个 unit、也不需要重启 hub。
+#Environment=PI_HUB_MAX_LIVE=5
 Environment=PI_HUB_IDLE_MS=600000
 
 [Install]

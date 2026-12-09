@@ -39,6 +39,7 @@ import {
   parseCollapsedGroups,
   pickSessionModel,
   releaseView,
+  sessionIndicator,
   sessionTitle,
   shouldAutoCheckUpdate,
   slashCandidates,
@@ -50,6 +51,7 @@ import {
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  turnTails,
   turnUsageText,
   updateBannerView,
   workspaceHeader,
@@ -87,6 +89,8 @@ const STORE_KEYS = {
   /** 设置面（X4）：字号档位与主题，跨刷新保持。 */
   fontScale: "pihub.fontScale",
   theme: "pihub.theme",
+  /** 会话已读时间戳（id → epoch ms，JSON）：抽屉「完成未读」蓝点用（对齐安卓 readAt）。 */
+  readAt: "pihub.readAt",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -109,6 +113,8 @@ const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const state = {
   csrf: null,
+  /** 会话已读时间戳（id → ms）。只存本机 localStorage：跨设备不一致可接受（服务端没有已读口径）。 */
+  readAt: {},
   sessions: [],
   /** 服务端全量会话数（`/v1/sessions.total`）；`sessionTruncated` 见下。 */
   sessionTotal: 0,
@@ -353,6 +359,7 @@ async function loadSessions({ older = false } = {}) {
       older ? null : api("/v1/workspaces?limit=2000").catch(() => null),
     ]);
     const incoming = data?.sessions ?? [];
+    seedReadAt(incoming);
     if (!older) {
       state.sessions = incoming;
       state.workspaces = Array.isArray(workspaceData?.workspaces) ? workspaceData.workspaces : [];
@@ -368,6 +375,55 @@ async function loadSessions({ older = false } = {}) {
   } finally {
     if (older) state.sessionsLoadingOlder = false;
   }
+}
+
+/** 已读时间戳表：localStorage JSON；坏值/隐私模式一律当空表（不影响聊天）。 */
+function loadReadAt() {
+  try {
+    const raw = JSON.parse(store(STORE_KEYS.readAt) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReadAt() {
+  try {
+    store(STORE_KEYS.readAt, JSON.stringify(state.readAt));
+  } catch {
+    // 隐私模式/配额满：已读标记失效只是多点几个未读点，不挡使用
+  }
+}
+
+/** 标记一条会话为已读（打开会话、或它当前可见时链路有新事件）。 */
+function markRead(id) {
+  if (!id) return;
+  state.readAt[id] = Date.now();
+  saveReadAt();
+}
+
+/**
+ * 首次载入的会话行当作「已看过」：没有这步的话，第一次打开网页时所有历史会话
+ * 都会因为 readAt 缺省（0）而显示未读蓝点 —— 未读只应该表示「载入之后又更新了」。
+ */
+function seedReadAt(rows) {
+  const now = Date.now();
+  let changed = false;
+  for (const row of rows ?? []) {
+    if (!row?.id || state.readAt[row.id]) continue;
+    state.readAt[row.id] = now;
+    changed = true;
+  }
+  if (changed) saveReadAt();
+}
+
+/** 当前会话还在眼前时收到新内容 ⇒ 持续刷新已读时间戳（后台标签页不算，否则「未读」永远不亮）。 */
+let readRefreshTimer = null;
+function noteCurrentRead() {
+  if (!state.sessionId || document.visibilityState === "hidden") return;
+  markRead(state.sessionId);
+  clearTimeout(readRefreshTimer);
+  readRefreshTimer = setTimeout(() => renderDrawer(), 400);
 }
 
 function renderDrawer() {
@@ -476,8 +532,21 @@ function renderDrawer() {
     const shown = truncated ? group.rows.slice(0, limit) : group.rows;
 
     for (const row of shown) {
+      const marks = sessionIndicator(row, {
+        readAtMs: state.readAt[row.id] ?? 0,
+        isCurrent: row.id === state.sessionId,
+      });
       const item = document.createElement("div");
-      item.className = "session-item" + (row.id === state.sessionId ? " active" : "");
+      item.className =
+        "session-item" +
+        (row.id === state.sessionId ? " active" : "") +
+        (marks.unread ? " unread" : "");
+      // 状态点（对齐安卓抽屉三态）：进行中=绿脉冲、完成未读=蓝点；都没有就不占位
+      const mark = document.createElement("span");
+      mark.className = "session-mark" + (marks.streaming ? " streaming" : "");
+      mark.hidden = !marks.streaming && !marks.unread;
+      mark.title = marks.streaming ? "正在生成" : "有未读更新";
+      mark.setAttribute("aria-label", mark.title);
       const body = document.createElement("div");
       body.className = "session-body";
       const name = document.createElement("div");
@@ -487,7 +556,7 @@ function renderDrawer() {
       line.className = "line";
       const badge = document.createElement("span");
       badge.className = "badge" + (row.live ? " live" : "");
-      badge.textContent = row.live ? "运行中" : formatTime(row.updatedAt);
+      badge.textContent = marks.streaming ? "生成中" : row.live ? "运行中" : formatTime(row.updatedAt);
       line.append(badge, document.createTextNode(` ${row.preview || ""}`));
       body.append(name, line);
       // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话
@@ -501,7 +570,7 @@ function renderDrawer() {
         event.stopPropagation();
         toggleSessionMenu(rowMore, row.id);
       });
-      item.append(body, rowMore);
+      item.append(mark, body, rowMore);
       item.addEventListener("click", () => openSession(row.id));
       rows.append(item);
     }
@@ -714,6 +783,61 @@ function flushPatch(item) {
     item.flushTimer = null;
   }
   patchItem(item);
+  // 只有终止事件（text_end / assistant_message / settled / turn_end）会走 flushPatch：
+  // 在这里同步「每轮操作行」的挂载/摘除，流式增量（schedulePatch）不做整表扫描。
+  syncTurnActions();
+}
+
+/**
+ * 每轮回答末尾的直达按键（对齐安卓 TurnActions / PLAN mobile-r12 F1）：
+ * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条有正文的 assistant（见 `turnTails`）。
+ */
+const TURN_ACTION_DEFS = [
+  { act: "copy", label: "复制", title: "复制这条回答全文" },
+  { act: "speak", label: "朗读", title: "朗读 / 停止（浏览器 TTS）" },
+  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },
+  { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },
+  { act: "usage", label: "用量", title: "这一轮的用量" },
+];
+
+function syncTurnActions() {
+  const tails = turnTails(state.items, { streaming: state.streaming });
+  const byReply = new Map(tails.map((tail) => [tail.reply, tail]));
+  for (const item of state.items) {
+    const refs = item.refs;
+    if (item.role !== "assistant" || !refs) continue;
+    const tail = byReply.get(item);
+    if (!tail) {
+      if (refs.actions) {
+        refs.actions.remove();
+        refs.actions = null;
+      }
+      continue;
+    }
+    if (!refs.actions) {
+      const row = document.createElement("div");
+      row.className = "turn-actions";
+      row.setAttribute("role", "group");
+      row.setAttribute("aria-label", "这一轮的操作");
+      for (const def of TURN_ACTION_DEFS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.act = def.act;
+        btn.textContent = def.label;
+        btn.title = def.title;
+        btn.addEventListener("click", () => runMsgAction(def.act, item));
+        row.append(btn);
+      }
+      refs.actions = row;
+      item.el.append(row);
+    }
+    const speak = refs.actions.querySelector('[data-act="speak"]');
+    if (speak) speak.textContent = speakingItem === item ? "停止" : "朗读";
+    const usage = refs.actions.querySelector('[data-act="usage"]');
+    if (usage) usage.hidden = !item.usage;
+    const rewind = refs.actions.querySelector('[data-act="rewind"]');
+    if (rewind) rewind.hidden = !tail.user;
+  }
 }
 
 function patchItem(item) {
@@ -791,6 +915,7 @@ function renderMessages({ keepScroll = false } = {}) {
     patchItem(item);
   }
   box.append(frag);
+  syncTurnActions();
   // 整屏重画只在开会话/载入历史时发生（F8 的「主动进入」），默认强制贴底；
   // 「加载更早」是 prepend，必须由调用方先 captureScrollAnchor 再 restore，绝不贴底。
   if (!keepScroll) scrollToBottom();
@@ -881,15 +1006,58 @@ function ensureCtxMenu() {
 }
 
 function msgMenuItems(item) {
-  // 文案对齐安卓（`messageMenuActions`）：复制全文 / 朗读 / 分叉会话 / 用量统计
+  // 文案对齐安卓（`messageMenuActions`）：复制全文 / 朗读 / 分叉会话 / 回滚 / 用量统计
   const items = [{ act: "copy", label: "复制全文" }];
   if (item.role === "assistant") {
     const speaking = speakingItem === item;
     items.push({ act: "speak", label: speaking ? "停止朗读" : "朗读" });
     items.push({ act: "fork", label: "分叉会话" });
+    items.push({ act: "rewind", label: "回滚这一轮（编辑上一条提问）" });
+  } else if (item.role === "user") {
+    items.push({ act: "rewind", label: "回滚并编辑这条" });
   }
   if (item.usage) items.push({ act: "usage", label: "用量统计" });
   return items;
+}
+
+/** 这条消息所在那一轮的 user 消息（assistant 往前找最近一条 user；user 自带）。 */
+function turnUserFor(item) {
+  if (!item) return null;
+  if (item.role === "user") return item;
+  const start = state.items.indexOf(item);
+  for (let i = start; i >= 0; i -= 1) {
+    if (state.items[i].role === "user") return state.items[i];
+  }
+  return null;
+}
+
+/**
+ * 回滚（对齐安卓「分叉 / 编辑并发送」）：从该轮 user 消息处分叉出新分支（**不动原会话**），
+ * 服务端返回那条提问的原文，`forkSession` 已经把它回填到输入框，改完直接重发。
+ */
+async function rewindTo(item) {
+  if (!state.sessionId) return;
+  if (state.streaming) {
+    toast("正在生成，先停止或等这一轮结束再回滚");
+    return;
+  }
+  const userItem = turnUserFor(item);
+  if (!userItem) {
+    toast("这条回答之前没有用户消息，无法回滚");
+    return;
+  }
+  await forkSession({ item: userItem });
+}
+
+/** 顶栏「回滚」：回滚最后一轮提问（最新一条 user 消息）。 */
+function rewindLastTurn() {
+  for (let i = state.items.length - 1; i >= 0; i -= 1) {
+    if (state.items[i].role === "user") {
+      rewindTo(state.items[i]);
+      return;
+    }
+  }
+  toast("还没有可回滚的提问");
 }
 
 /** 朗读/停止一条 assistant 消息（TTS；与安卓同一交互：进行中再点即停）。 */
@@ -971,6 +1139,10 @@ async function runMsgAction(act, item) {
   }
   if (act === "fork") {
     await forkSession({ item });
+    return;
+  }
+  if (act === "rewind") {
+    await rewindTo(item);
     return;
   }
   if (act === "usage") {
@@ -1309,6 +1481,7 @@ function handleEvent(ev) {
       break;
     }
     case "user_message": {
+      noteCurrentRead();
       state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
       appendItemEl(state.items[state.items.length - 1]);
       break;
@@ -1382,6 +1555,7 @@ function handleEvent(ev) {
       if (ev.thinking !== undefined) item.thinking = ev.thinking;
       item.streaming = false;
       flushPatch(item);
+      noteCurrentRead();
       if (state.pinned) scrollToBottom();
       break;
     }
@@ -1397,6 +1571,7 @@ function handleEvent(ev) {
       break;
     }
     case "settled": {
+      noteCurrentRead();
       const item = lastAssistant();
       if (item) {
         item.streaming = false;
@@ -1866,10 +2041,14 @@ async function openSession(id) {
   // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
   // 等状态/历史到了再由 applySession / 历史回填成真模型。
   setModelPlaceholder($("model-select"), "默认");
+  $("session-actions").hidden = false;
+  refreshLiveSettings();
   $("messages").textContent = "";
   renderHistoryMore();
   closeDrawer();
   store(STORE_KEYS.session, id);
+  // 打开即已读（对齐安卓）：抽屉里这条的蓝点立刻消失
+  markRead(id);
   renderDrawer();
 
   // 本地缓存先出内容（X5）：打开用过的会话不先白屏等网络；随后最新一页到了再合并覆盖。
@@ -2462,8 +2641,53 @@ async function renderServerInfo() {
   }
 }
 
+// ---------- 服务端设置：同时存活会话上限（settings.json / PI_HUB_MAX_LIVE） ----------
+
+const MAX_LIVE_SOURCE_LABEL = { settings: "settings.json", env: "PI_HUB_MAX_LIVE", default: "默认值" };
+/** 上次问 /v1/settings 的时间：会话栏徽标按需刷新，不跟着每条事件抖。 */
+let liveLimitAt = 0;
+
+/** 把 /v1/settings 的视图落到会话栏徽标 + 设置面板（两处读同一份数据，不各算一套）。 */
+function applyLiveLimit(view) {
+  if (!view?.effective) return;
+  const cap = Number(view.effective.value);
+  const count = Number(view.live?.count ?? 0);
+  const slot = $("live-slot");
+  if (slot) {
+    slot.hidden = !state.sessionId;
+    slot.textContent = `${count}/${cap}`;
+    slot.title = `同时存活会话 ${count}/${cap}（上限来源：${MAX_LIVE_SOURCE_LABEL[view.effective.source] ?? view.effective.source}；点这里去设置里改）`;
+    slot.classList.toggle("full", count >= cap);
+  }
+  const status = $("settings-maxlive-status");
+  if (status) {
+    const source = MAX_LIVE_SOURCE_LABEL[view.effective.source] ?? view.effective.source;
+    const err = view.error ? ` · WARN ${view.error}` : "";
+    status.textContent = `当前生效 ${cap}（来源：${source}）· 已用 ${count}/${cap} · 文件：${view.file ?? "settings.json"}${err}`;
+  }
+  const input = $("settings-maxlive-input");
+  if (input && document.activeElement !== input) input.value = String(cap);
+}
+
+async function refreshLiveSettings({ force = false } = {}) {
+  if (!state.sessionId && !force) return null;
+  if (!force && Date.now() - liveLimitAt < 5000) return null;
+  liveLimitAt = Date.now();
+  try {
+    const view = await api("/v1/settings");
+    applyLiveLimit(view);
+    return view;
+  } catch {
+    // 旧服务端没有这个路由：徽标保持隐藏，不影响聊天
+    const slot = $("live-slot");
+    if (slot) slot.hidden = true;
+    return null;
+  }
+}
+
 function openSettings() {
   renderSettings();
+  refreshLiveSettings({ force: true });
   $("settings").hidden = false;
 }
 
@@ -2732,6 +2956,8 @@ async function logout() {
   state.sessionId = null;
   state.csrf = null;
   store(STORE_KEYS.session, "");
+  $("session-actions").hidden = true;
+  $("live-slot").hidden = true;
   showLogin();
 }
 
@@ -2996,6 +3222,40 @@ function wire() {
     closeAnchoredMenu();
     await forkSession({ clone: true });
   });
+  // 会话操作直达条（顶栏下方）：与 ⋯ 菜单同源同函数，只是少点一步
+  $("act-fork").addEventListener("click", async () => {
+    if (!state.sessionId) return;
+    await forkSession({ clone: true });
+  });
+  $("act-rewind").addEventListener("click", rewindLastTurn);
+  $("act-compact").addEventListener("click", async () => {
+    await compactSession();
+    refreshLiveSettings({ force: true });
+  });
+  $("act-export").addEventListener("click", async () => {
+    await exportSession();
+  });
+  $("act-share").addEventListener("click", async () => {
+    await shareSession();
+  });
+  $("act-usage").addEventListener("click", openUsageStats);
+  $("live-slot").addEventListener("click", openSettings);
+  $("settings-maxlive-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = Number($("settings-maxlive-input").value);
+    if (!Number.isInteger(value) || value < 1 || value > 32) {
+      toast("上限需为 1–32 的整数");
+      return;
+    }
+    try {
+      const view = await api("/v1/settings", { method: "POST", body: { maxLive: value } });
+      liveLimitAt = Date.now();
+      applyLiveLimit(view);
+      toast(`已改为 ${view.effective.value}（立即生效，不用重启 hub）`);
+    } catch (err) {
+      toast(`保存失败：${err.message}`);
+    }
+  });
   $("btn-export").addEventListener("click", async () => {
     closeAnchoredMenu();
     await exportSession();
@@ -3136,6 +3396,12 @@ async function boot() {
   applyFontScale();
   // 抽屉分组折叠态跨刷新保持（F3）：坏数据由 parseCollapsedGroups 吃掉
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
+  // 已读时间戳（未读蓝点）也从 localStorage 回放：坏值当空表
+  state.readAt = loadReadAt();
+  // 切回前台算「看到了」：后台期间攒下的更新在回来那一刻清掉未读
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") noteCurrentRead();
+  });
   wire();
   autosize();
   // 首屏草稿（F7）：还没开会话时用「上次工作区」的新会话键；记住的会话在 openSession 里换副本

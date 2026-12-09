@@ -271,8 +271,17 @@ node bin/pi-hub.mjs serve
   桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
 - **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Ctrl`(`⌘`)+`B` 折叠/展开桌面侧栏；
   `Esc` 关「更多」菜单，窄屏下再关抽屉（宽屏下抽屉是布局的一部分，`Esc` 不关它）。
-- **消息操作行**：每条回答下方 `复制` / `分叉` / `用量`。`分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex`
-  定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`，被分叉的原文回填输入框方便改完重问。
+- **每轮操作行（常显，对齐安卓 `TurnActions`）**：每轮最后一条回答落定后，正文下方固定挂一行
+  `复制` / `朗读` / `分叉` / `回滚` / `用量`（流式中的那条不挂，避免点在半成品上；没有用量数据时 `用量` 隐藏）。
+  右键/长按仍保留同一套菜单（含「回滚并编辑这条」）。`分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex`
+  定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`；`回滚` 从这一轮的提问处分叉出新分支
+  （原会话不动）并把原文回填输入框，改完直接重发。
+- **会话操作直达条**：顶栏下方的常驻工具条把最常用的六个动作摊开 —— `分叉`（clone 当前分支）/ `回滚`
+  （最新一条提问）/ `压缩` / `导出` / `分享` / `用量`，不再需要先点 `⋯` 或右键；右边是 `已用/上限` 槽位徽标
+  （点开设置可改上限）。窄屏横向可滚。
+- **抽屉状态标记（对齐安卓三态）**：会话行首绿点 + `生成中` = 正在跑（`status` 为 running/thinking/compacting）；
+  蓝点 + 名称加粗 = 载入之后又有更新（本机已读时间戳存 `localStorage["pihub.readAt"]`，只表示「这个浏览器看过」）；
+  当前会话永远不算未读。`运行中` = live 但空闲。
 - **更多菜单**：「复制为新分支」（`fork {clone:true}`）、「导出会话（HTML）」（`POST /export` → `GET /v1/files`
   下载到本地），以及重命名 / 压缩 / 检查更新 / 退出登录。
 - **`/` 命令补全与内置命令**：输入框打 `/` 弹候选（`GET /v1/commands`，≤ 8 条，`内置`/`skill`/`prompt`/`extension` 角标），
@@ -404,6 +413,28 @@ node bin/pi-hub.mjs serve
   重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
   写保护冲突（有活主人）/ 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
 
+## 设置（运行时可改，不用改 systemd）
+
+`~/.config/pi-hub/settings.json`（0600，目录 0700）是用户级设置，**优先级高于环境变量**；
+读取发生在每次打开会话时，所以改完立即生效、不需要重启 hub。
+
+```bash
+pi-hub settings                 # 打印生效上限、来源（settings/env/default）、文件路径
+pi-hub settings --max-live 8    # 写文件；运行中的 hub 下一次开会话就按 8 判定
+pi-hub settings --reset         # 删掉这一项，回落到 PI_HUB_MAX_LIVE / 默认 3
+```
+
+对应 API（cookie 会话也能写，非 GET 已强制 `x-pi-csrf`；它既不能重启也不能删数据，只是软上限）：
+
+```text
+GET  /v1/settings   → { settings:{maxLive}, effective:{value,source}, limits:{min:1,max:32}, live:{count,cap}, file, error }
+POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
+```
+
+网页「设置 → 服务端同时存活会话上限」与手机 App（服务器运维）读的是同一份数据；
+到达上限时先淘汰最久空闲的会话（`PI_HUB_EVICT_IDLE_MS`），淘汰不动才回 `429 too_many_live`。
+坏 JSON / 非法字段不会被静默覆盖（`pi-hub settings` 会打印 WARN，`POST` 回 400）。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -423,7 +454,7 @@ node bin/pi-hub.mjs serve
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
 | `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须在这里显式列出（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
-| `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限（每个 pi 子进程 RSS ~200–300 MB） |
+| `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限的**部署默认值**（每个 pi 子进程 RSS ~200–300 MB）。用户设置 `~/.config/pi-hub/settings.json` 的 `maxLive` 优先，见下节 |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
 | `PI_HUB_EXTENSIONS` | 空（= 允许 pi 自己发现全部扩展） | `off`/`none` = 回退旧的 `--no-extensions`（不加载任何扩展）；冒号分隔路径 = 显式白名单 `--no-extensions -e a.ts -e b.ts`，见下 |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
@@ -508,7 +539,7 @@ PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
 | GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}], total, truncated}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`） |
 | GET | `/v1/workspaces?limit=500` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
-| POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?}` → `201 {session}`；续会话时 `id` 必填 |
+| POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip） |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |

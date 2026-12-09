@@ -495,5 +495,33 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W6 折叠态 4 个 rail 按钮都在 DOM 里", ["btn-rail-new", "btn-rail-search", "btn-rail-more", "btn-rail-expand"].every((id) => html.includes(`id="${id}"`)));
 }
 
+// ---------- 28) 网页端「直达操作」与幕僚态（web-action-r1） ----------
+// 用户的原始诉求：网页按钮藏得太深（分叉/回滚要开 ⋯ 或右键），且抽屉看不到进行中/未读。
+{
+  const modelSrc = read("web/model.js");
+  // 会话操作直达条：6 个入口 + 槽位徽标，全部在顶栏下方（不在 ⋯ 里）
+  check("会话操作条 6 个直达键都在 HTML 里", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
+  check("直达键全部接线到 app.js 的同一个动作函数", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
+  check("操作条默认 hidden、开会话后显示", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && /\$\("session-actions"\)\.hidden = false/.test(app));
+  // 每轮末尾操作行
+  check("每轮操作行落点用 model.js 的 turnTails（与安卓同口径）", app.includes("turnTails(state.items") && /export function turnTails\(/.test(modelSrc));
+  const flushBody = app.slice(app.indexOf("function flushPatch"), app.indexOf("/**\n * 每轮回答末尾的直达按键"));
+  check("操作行在终止事件后同步（flushPatch 内部调 syncTurnActions）", flushBody.includes("syncTurnActions();"));
+  check("操作行按键含 复制/朗读/分叉/回滚/用量", ["copy", "speak", "fork", "rewind", "usage"].every((a) => new RegExp(`act: "${a}"`).test(app)));
+  // 回滚逻辑：从该轮 user 消息分叉并回填输入框（forkSession 已有回填）
+  check("回滚定位到该轮 user 消息（turnUserFor）", /function turnUserFor\(item\)/.test(app) && /await forkSession\(\{ item: userItem \}\)/.test(app));
+  check("回滚在生成中拒绝（不抢同一会话）", /正在生成，先停止或等这一轮结束再回滚/.test(app));
+  check("右键菜单也给了回滚入口", /act: "rewind"/.test(app));
+  // 抽屉三态：进行中脉冲 / 未读蓝点，纯函数可单测
+  check("抽屉状态纯函数 sessionIndicator 在 model.js", /export function sessionIndicator\(/.test(modelSrc));
+  check("会话行首有 .session-mark，未读行加 .unread", /mark\.className = "session-mark"/.test(app) && /marks\.unread \? " unread" : ""/.test(app));
+  check("CSS 有进行中脉冲与未读加粗", /\.session-mark\.streaming\s*\{[^}]*animation:/.test(css) && /\.session-item\.unread \.name\s*\{[^}]*font-weight:/.test(css));
+  check("已读时间戳落 localStorage（pihub.readAt）", /readAt: "pihub.readAt"/.test(app) && /function markRead\(id\)/.test(app));
+  // 服务端上限设置（settings.json）在设置面板里可改
+  check("设置面板有存活上限输入 + 保存", html.includes('id="settings-maxlive-input"') && app.includes('$("settings-maxlive-form").addEventListener'));
+  check("保存走 POST /v1/settings", /api\("\/v1\/settings", \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app));
+  check("槽位徽标显示 count/cap 并可点开设置", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", openSettings\)/.test(app));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

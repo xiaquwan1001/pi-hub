@@ -16,7 +16,7 @@ const PUBLIC_COMMANDS = ["status", "start", "restart", "stop", "web", "auth"];
  * 隐藏命令：功能保留（systemd ExecStart 用 serve、测试/脚本用 doctor/token/…），
  * 但**不进 -h**。老用户按 `pi-hub --help <command>` 仍查得到单条说明。
  */
-const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "boot", "doctor", "pair", "pair-code", "devices", "listen", "web-sessions", "totp", "changelog"];
+const HIDDEN_COMMANDS = ["serve", "tutorial", "token", "sessions", "boot", "doctor", "pair", "pair-code", "devices", "listen", "settings", "web-sessions", "totp", "changelog"];
 const COMMANDS = [...PUBLIC_COMMANDS, ...HIDDEN_COMMANDS];
 /**
  * 口语别名。从零安装实测的第一脚就是 `pi-hub server`（README 写的是 `serve`）：
@@ -616,6 +616,38 @@ if (command === "listen") {
   process.exit(0);
 }
 
+if (command === "settings") {
+  /**
+   * 运行时设置（目前只有「同时存活会话上限」maxLive）。写 ~/.config/pi-hub/settings.json，
+   * 运行中的 hub 下次 open 会话时现读生效（不用重启）；env PI_HUB_MAX_LIVE 只是部署默认种子。
+   */
+  const { MIN_MAX_LIVE, MAX_MAX_LIVE, readSettings, resolveMaxLive, saveSettings } = await import("../src/settings.mjs");
+  const rawMax = flag("--max-live", null);
+  const reset = has("--reset");
+  if (reset || rawMax !== null) {
+    let saved;
+    try {
+      saved = saveSettings({ maxLive: reset ? null : rawMax });
+    } catch (err) {
+      console.error(`写设置失败：${err.message}`);
+      process.exit(1);
+    }
+    console.log(`已保存 ${saved.file}`);
+    console.log(`  maxLive：${saved.maxLive === null ? "（未设置，回落 env/默认）" : saved.maxLive}`);
+    console.log(`  生效值：${saved.effective.value}（来源：${saved.effective.source}；运行中的 hub 无需重启）`);
+    process.exit(0);
+  }
+  const effective = resolveMaxLive();
+  const file = readSettings();
+  console.log(`同时存活会话上限：${effective.value}（来源：${effective.source}）`);
+  console.log(`  配置文件：${file.file}${file.maxLive === null ? "（未设置这一项）" : `（maxLive=${file.maxLive}）`}`);
+  console.log(`  环境变量：PI_HUB_MAX_LIVE=${process.env.PI_HUB_MAX_LIVE ?? "（未设置）"}`);
+  console.log(`  合法范围：${MIN_MAX_LIVE}–${MAX_MAX_LIVE}（整数）`);
+  if (file.error) console.log(`  WARN ${file.error}`);
+  console.log(`\n改上限：pi-hub settings --max-live 8   清除：pi-hub settings --reset`);
+  process.exit(0);
+}
+
 if (command === "devices") {
   const revoke = flag("--revoke", null);
   if (revoke !== null) {
@@ -673,7 +705,8 @@ if (command === "boot") {
    * 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
    */
   const boot = await import("../src/boot.mjs");
-  const { MAX_LIVE } = await import("../src/config.mjs");
+  // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 3），与 registry.open 同一口径。
+  const { resolveMaxLive } = await import("../src/settings.mjs");
   const jsonOut = has("--json");
   const dryRun = has("--dry-run");
   const cfgFlag = flag("--config", null);
@@ -734,7 +767,7 @@ if (command === "boot") {
   }
 
   const latestActivity = boot.latestActivityByCwd(listSessions({ limit: Number.MAX_SAFE_INTEGER }));
-  const plan = boot.planBootSessions({ sessions: config.sessions, live, maxLive: MAX_LIVE, latestActivity });
+  const plan = boot.planBootSessions({ sessions: config.sessions, live, maxLive: resolveMaxLive().value, latestActivity });
 
   let opened = [];
   let skipped = [];
@@ -745,6 +778,12 @@ if (command === "boot") {
       emit(`BOOT skip cwd=${entry.realCwd} reason=${skipAllReason}`);
     }
   } else {
+    // 配置里还留着 prompt ⇒ hub 会额外发一条 prompt，与插件首轮简报形成**双投**（插件无法检测）。
+    // 用户口径（2026-12-08）：prompt 维持全空、临时写了只 warn，所以这里不拒绝、只提醒。
+    const withPrompt = config.sessions.filter((s) => s.enabled && s.prompt);
+    if (withPrompt.length) {
+      emit(`BOOT warn prompt_and_boot_flag 条目=${withPrompt.length}（prompt 会与 boot-brief 简报双投；建议保持 prompt 为空）`);
+    }
     const result = await boot.executeBoot({
       decisions: plan.decisions,
       dryRun,
@@ -754,8 +793,17 @@ if (command === "boot") {
           cwd,
           ...(name ? { name } : {}),
           ...(model ? { model } : {}),
+          // 开机拉起：让 hub 给子进程加 `PI_HUB_BOOT=1`（会话内 boot-brief 插件据此注入首轮简报）。
+          boot: true,
         });
         if (!res.ok) throw apiError(res.data, res.status);
+        // 回显缺失 = 老 hub 把未知字段静默丢弃（不 skip，否则升级期每次开机全跳过）；
+        // 回显 false = 该会话被别的 pi 持有，hub 走 attached 不 spawn，boot 位物理不可达。
+        if (res.data?.boot === undefined) {
+          emit("BOOT warn boot_env=unsupported（hub 未回显 boot；升级 hub 后开机简报才会注入）");
+        } else if (res.data.boot !== true) {
+          emit(`BOOT warn boot_env=attached cwd=${cwd}（会话被别的 pi 持有，不 spawn，简报不会注入）`);
+        }
         return res.data?.session ?? null;
       },
       promptSession: async (id, text) => {

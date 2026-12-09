@@ -240,6 +240,43 @@ try {
     check("cookie + CSRF → 通过鉴权（业务 400）", res.status === 400 && /cwd/.test(body.error?.message ?? ""), `status=${res.status} ${JSON.stringify(body)}`);
   }
 
+  // ---------- /v1/settings（存活上限运行时设置） ----------
+  {
+    const res = await get("/v1/settings", cookie);
+    const body = await res.json();
+    check("GET /v1/settings → settings/effective/limits", res.status === 200 && "maxLive" in (body.settings ?? {}) && Number.isInteger(body.effective?.value) && body.limits?.max === 32);
+    check("GET /v1/settings 给出 live 槽位用量", body.live?.count === 0 && body.live?.cap === body.effective.value);
+  }
+  {
+    const res = await fetch(`${base}/v1/settings`, {
+      method: "POST",
+      headers: { ...cookie, "content-type": "application/json" },
+      body: JSON.stringify({ maxLive: 9 }),
+    });
+    check("cookie + 无 CSRF 的 POST /v1/settings → 403", res.status === 403);
+    await res.text();
+  }
+  {
+    const post = (payload) =>
+      fetch(`${base}/v1/settings`, {
+        method: "POST",
+        headers: { ...cookie, "content-type": "application/json", "x-pi-csrf": csrf },
+        body: JSON.stringify(payload),
+      });
+    const bad = await post({ maxLive: 0 });
+    check("POST /v1/settings 非法值 → 400 invalid_max_live", bad.status === 400 && (await bad.json()).error?.code === "invalid_max_live");
+    const missing = await post({});
+    check("POST /v1/settings 缺字段 → 400", missing.status === 400);
+    const ok = await post({ maxLive: 9 });
+    const body = await ok.json();
+    check("POST /v1/settings → 生效值 9（来源 settings）", ok.status === 200 && body.settings?.maxLive === 9 && body.effective?.value === 9 && body.effective?.source === "settings");
+    const health = await (await get("/v1/health", cookie)).json();
+    check("/v1/health.liveLimit 同步生效值", health.liveLimit?.value === 9 && health.liveLimit?.source === "settings");
+    const reset = await post({ maxLive: null });
+    const resetBody = await reset.json();
+    check("POST /v1/settings {maxLive:null} → 清除这一项", reset.status === 200 && resetBody.settings?.maxLive === null && resetBody.effective?.source !== "settings");
+  }
+
   // ---------- bearer 优先 / 设备管理 ----------
   {
     const res = await fetch(`${base}/v1/sessions`, {

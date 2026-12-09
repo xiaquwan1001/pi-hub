@@ -857,3 +857,61 @@ export function statsUsageRows(stats) {
   if (Number.isFinite(stats?.totalMessages)) rows.push(["消息条数", String(stats.totalMessages)]);
   return rows;
 }
+
+/**
+ * 「每轮回答末尾的快捷操作行」落点（对齐安卓 `TurnActions.kt#turnTails`）：
+ * **一轮里最后一条有正文的 assistant** 才是宿主；正在流式的那条不挂（正文还会变长，
+ * 按键没有稳定落点）。返回顺序 = 会话顺序，供渲染层按 item 对象挂 `.turn-actions`。
+ *
+ * @param {Array<any>} items `state.items`（historyToItems + 流式事件拼出来的渲染项）
+ * @param {{streaming?:boolean}} [opts] 整条会话是否正在生成（尾部那条即使 `streaming` 标还没置上也跳过）
+ * @returns {Array<{reply:any, user:any|null}>}
+ */
+export function turnTails(items, { streaming = false } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const last = list[list.length - 1] ?? null;
+  const out = [];
+  let turn = null;
+  const flush = () => {
+    if (!turn) return;
+    let reply = null;
+    for (let i = turn.length - 1; i >= 0; i -= 1) {
+      const m = turn[i];
+      if (m.role === "assistant" && String(m.text ?? "").trim()) {
+        reply = m;
+        break;
+      }
+    }
+    const user = turn.find((m) => m.role === "user") ?? null;
+    if (reply && !reply.streaming && !(streaming && reply === last)) out.push({ reply, user });
+  };
+  for (const item of list) {
+    if (item.role === "user") {
+      flush();
+      turn = [item];
+      continue;
+    }
+    if (turn) turn.push(item);
+    else turn = [item]; // 会话首条 assistant（没有 user 前缀）也算一轮
+  }
+  flush();
+  return out;
+}
+
+/**
+ * 抽屉会话行的状态标记（网页版的「进行中 / 完成未读」）：
+ * - `streaming`：live 且状态是 running/thinking/compacting ⇒ 转圈/脉冲点
+ * - `unread`：不是当前会话，且 `updatedAt` 晚于本机已读时间戳 ⇒ 未读点
+ *
+ * 已读时间戳只存 localStorage（`pihub.readAt`）：跨设备不一致是可接受的，
+ * 服务端没有「谁读过」的口径，也不该为这个加接口。
+ */
+export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) {
+  const status = String(row?.status ?? "");
+  const live = Boolean(row?.live);
+  const streaming = live && ["running", "thinking", "compacting"].includes(status);
+  const updated = Date.parse(row?.updatedAt ?? "");
+  const seen = Number(readAtMs) || 0;
+  const unread = !streaming && !isCurrent && Number.isFinite(updated) && updated > seen;
+  return { streaming, unread };
+}

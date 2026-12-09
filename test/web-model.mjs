@@ -42,6 +42,8 @@ import {
   statsUsageRows,
   thinkingLevelLabel,
   toggleCollapsedGroup,
+  sessionIndicator,
+  turnTails,
   toolInputText,
   toolStateText,
   turnUsageText,
@@ -422,6 +424,39 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     turnUsageText({ input: 100, output: 10, cacheRead: 100, cacheWrite: 0, cost: { total: 0.5 } }, { durationMs: 1000 }) ===
       "缓存命中 50.0% · 本轮上下文 200 · 速率 10.0 tok/s · $0.500");
   check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
+}
+
+// ---------- 每轮末尾操作行落点（对齐安卓 turnTails） ----------
+{
+  const u1 = { role: "user", text: "q1" };
+  const a1 = { role: "assistant", text: "a1" };
+  const u2 = { role: "user", text: "q2" };
+  const a2 = { role: "assistant", text: "" }; // 只有思考/工具，没有正文
+  const a2b = { role: "assistant", text: "a2" };
+  const tails = turnTails([u1, a1, u2, a2, a2b]);
+  check("turnTails：每轮挂一条，宿主是本轮最后一条有正文的回答", tails.length === 2 && tails[0].reply === a1 && tails[0].user === u1 && tails[1].reply === a2b && tails[1].user === u2);
+  const streamingReply = { role: "assistant", text: "还在写", streaming: true };
+  check("turnTails：流式中的回答不挂操作行", turnTails([u1, streamingReply], { streaming: true }).length === 0);
+  check("turnTails：会话首条 assistant（无 user）也算一轮、user=null", (() => {
+    const t = turnTails([a1]);
+    return t.length === 1 && t[0].user === null && t[0].reply === a1;
+  })());
+  check("turnTails：空输入不炸", turnTails(null).length === 0 && turnTails([]).length === 0);
+}
+
+// ---------- 抽屉会话行三态标记 ----------
+{
+  const now = Date.now();
+  const iso = (msAgo) => new Date(now - msAgo).toISOString();
+  check("sessionIndicator：live+thinking ⇒ streaming", sessionIndicator({ live: true, status: "thinking", updatedAt: iso(1000) }, { readAtMs: now }).streaming === true);
+  check("sessionIndicator：非当前会话且更新晚于已读 ⇒ unread", sessionIndicator({ live: false, status: null, updatedAt: iso(60_000) }, { readAtMs: now - 120_000 }).unread === true);
+  check("sessionIndicator：更新早于已读 ⇒ 不标未读", sessionIndicator({ updatedAt: iso(180_000) }, { readAtMs: now }).unread === false);
+  check("sessionIndicator：当前会话永远不标未读", sessionIndicator({ updatedAt: iso(1) }, { readAtMs: 0, isCurrent: true }).unread === false);
+  check("sessionIndicator：streaming 优先于 unread（不双标）", (() => {
+    const r = sessionIndicator({ live: true, status: "running", updatedAt: iso(1) }, { readAtMs: 0 });
+    return r.streaming && !r.unread;
+  })());
+  check("sessionIndicator：坏 updatedAt 不误判", sessionIndicator({ updatedAt: "nope" }, { readAtMs: 0 }).unread === false);
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

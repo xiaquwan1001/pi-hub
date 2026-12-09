@@ -201,13 +201,26 @@ select:focus {
 }
 
 /* ---------- 主界面 ---------- */
+/*
+ * 纵向 flex（原来是 `grid-template-rows: auto 1fr auto`）：顶栏 / 操作条 / 「加载更早」/
+ * 消息区 / 输入区都是**在流内**的兄弟节点，行数会随横幅与分页按钮增减；
+ * 固定三行模板遇到第 4 个在流节点就会把 `1fr` 分给错误的元素（消息区被挤扁）。
+ * 改为 flex：消息区吃掉剩余高度（`min-height: 0` 才允许内部滚动）。
+ */
 .app {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   /*
    * 不要写 `height: 100dvh`：`.screen` 已经是 `position: fixed; inset: 0`，高度由视口定。
    * 显式 dvh 会随移动端地址栏收起/展开变化 ⇒ 首次滚动时整页重排（肉眼就是「闪一下/卡」）。
    */
+}
+
+.topbar,
+.session-actions,
+.history-more,
+.composer {
+  flex: none;
 }
 
 .topbar {
@@ -273,6 +286,108 @@ select:focus {
   background: var(--warn);
 }
 
+/* 会话操作直达条（align 安卓会话页顶部动作）：贴在顶栏下方，一行横向可滚。
+   不做 hover 隐藏——这几个键就是「少点一步」的目的，藏起来等于没加。 */
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-soft);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.session-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.session-actions .act {
+  flex: none;
+  border: 1px solid var(--line);
+  background: var(--bg-raise);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.session-actions .act:hover,
+.session-actions .act:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.session-actions .act:active {
+  background: var(--accent-dim);
+}
+
+.session-actions .act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.live-slot {
+  flex: none;
+  margin-left: auto;
+  /* 窄屏时操作条横向滚动，槽位徽标要一直贴在右端可见（否则「5/5」被滚到屏外） */
+  position: sticky;
+  right: 0;
+  background: var(--bg-soft);
+  box-shadow: -10px 0 10px var(--bg-soft);
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.live-slot.full {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+/* 每轮回答末尾的快捷操作行（对齐安卓 TurnActions）：落定后常显，图标+短文案，
+   不占正文高度太多；触摸目标 ≥ 28px。 */
+.turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.turn-actions button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.turn-actions button:hover,
+.turn-actions button:focus-visible {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--bg-raise);
+}
+
+.turn-actions button.active {
+  color: var(--accent);
+}
+
 /* 落点由 app.js 的 openMenuAt(anchor) 现算（fixed + 视口 clamp + 越界上翻）：
    以前写死 `absolute; top:48px; right:8px`，菜单挂在折叠态被 hidden 的 #btn-menu 上，
    点图标栏 ⋯ 就跑到窗口右上角（R8-F1）。 */
@@ -312,6 +427,9 @@ select:focus {
 
 /* ---------- 消息 ---------- */
 .messages {
+  flex: 1 1 auto;
+  /* flex 项默认 min-height:auto（内容高度）⇒ 会顶出容器、内部滚动失效；必须显式 0 */
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px 12px 4px;
@@ -1205,6 +1323,38 @@ select:focus {
 .badge.live {
   border-color: #2f6b3f;
   color: var(--ok);
+}
+
+/* 会话行状态标记（对齐安卓抽屉三态）：进行中 = 绿色脉冲点，完成未读 = 蓝点。
+   只占 8px，名前一颗点，不抢 ⇢ ⋮ 的点击区。 */
+.session-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.session-mark.streaming {
+  background: var(--ok);
+  animation: mark-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes mark-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.session-item.unread .name {
+  font-weight: 600;
 }
 
 .drawer-foot {

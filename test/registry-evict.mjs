@@ -1,3 +1,5 @@
+// 先隔离：settings.json 现在能让「存活上限」偏离 env/3，不隔离就会被本机真实设置污染判定。
+import "./_isolate.mjs";
 import assert from "node:assert/strict";
 import { MAX_LIVE, EVICT_IDLE_MS } from "../src/config.mjs";
 import { HttpError, Registry } from "../src/registry.mjs";

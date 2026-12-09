@@ -25,6 +25,7 @@ import { createPublicEntryCache } from "./public-url.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
+import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -1428,6 +1429,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           ok: true,
           version: HUB_VERSION,
           liveSessions: registry.list().length,
+          // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
+          liveLimit: resolveMaxLive(),
           idleMs: IDLE_MS,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
@@ -1452,6 +1455,47 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
               port: typeof bound.port === "number" ? bound.port : PORT,
             };
           })(),
+        });
+      }
+
+      // GET /v1/settings   运行时设置的当前值 + 生效来源 + 合法范围（网页/App 设置面用）
+      // POST /v1/settings  {"maxLive":N} 写 settings.json（N=null 删掉这一项，回落 env/默认）
+      // 为什么允许 cookie 会话写：它既不能重启也不能删数据，只改「同时存活会话数」这个软上限；
+      // 非 GET 的 CSRF 校验已经在 authenticate() 里强制（cookie 必须带 x-pi-csrf）。
+      if (url.pathname === "/v1/settings" && method === "GET") {
+        const effective = resolveMaxLive();
+        const file = readSettings();
+        return json(res, 200, {
+          settings: { maxLive: file.maxLive },
+          effective,
+          limits: { min: MIN_MAX_LIVE, max: MAX_MAX_LIVE },
+          live: { count: registry.list().length, cap: effective.value },
+          file: file.file,
+          error: file.error,
+        });
+      }
+      if (url.pathname === "/v1/settings" && method === "POST") {
+        const body = await readJsonBody(req);
+        if (!Object.prototype.hasOwnProperty.call(body, "maxLive")) {
+          throw new HttpError(400, "maxLive is required", "invalid_settings");
+        }
+        if (body.maxLive !== null && normalizeMaxLive(body.maxLive) === null) {
+          throw new HttpError(400, `maxLive must be an integer ${MIN_MAX_LIVE}–${MAX_MAX_LIVE}`, "invalid_max_live");
+        }
+        let saved;
+        try {
+          saved = saveSettings({ maxLive: body.maxLive });
+        } catch (err) {
+          throw new HttpError(400, err.message, "invalid_settings");
+        }
+        log("settings", "maxLive", String(saved.maxLive), `effective=${saved.effective.value}(${saved.effective.source})`);
+        return json(res, 200, {
+          settings: { maxLive: saved.maxLive },
+          effective: saved.effective,
+          limits: { min: MIN_MAX_LIVE, max: MAX_MAX_LIVE },
+          live: { count: registry.list().length, cap: saved.effective.value },
+          file: saved.file,
+          error: null,
         });
       }
 
@@ -1549,14 +1593,21 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           if (file) entry = { id: resumeId, cwd: null, name: null, file };
         }
         const id = resumeId ?? randomUUID();
+        // `boot` 只从 spawn 时刻透传（`pi-hub boot` 用）：注册成子进程 env 的 `PI_HUB_BOOT=1`，
+        // 给会话内插件一个「这次是开机拉起」的判据。只认布尔 true（`"1"`/`1` 当 false，不新增错误码）；
+        // 不落会话文件、不进 admin 恢复路径。attach（桌面持有会话）不 spawn ⇒ echo 会回 false。
+        const wantBoot = body.boot === true;
         const session = await registry.open({
           id,
           cwd: entry?.cwd ?? cwd,
           name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
           model: typeof body.model === "string" ? body.model : null,
           sessionFile: entry?.file ?? null,
+          boot: wantBoot,
         });
-        return json(res, 201, { session: session.snapshot() });
+        // 回显的是「真生效了吗」：老客户端不发/不看不受影响，新 CLI 靠它区分
+        // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
+        return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
       }
 
       if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {

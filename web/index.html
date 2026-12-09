@@ -58,6 +58,19 @@
         <button id="btn-menu" class="icon-btn" type="button" aria-label="更多">⋯</button>
       </header>
 
+      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：以前分叉/回滚/压缩/导出/分享/用量
+           全压在 ⋯ 里，网页上要两步才点得到；这里把最常用的直接摊在会话栏下方，
+           任何一屏都不需要展开菜单。窄屏横向可滚（不换行挤掉标题）。 -->
+      <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
+        <button id="act-fork" class="act" type="button" title="复制当前分支为新会话（原会话保留）">⑂ 分叉</button>
+        <button id="act-rewind" class="act" type="button" title="回滚到上一条用户消息：分叉新分支并把原文回填输入框">↺ 回滚</button>
+        <button id="act-compact" class="act" type="button" title="压缩上下文（保留最近的对话）">◱ 压缩</button>
+        <button id="act-export" class="act" type="button" title="导出会话为 HTML 文件">↧ 导出</button>
+        <button id="act-share" class="act" type="button" title="分享会话（复制链接 / 下载）">⇪ 分享</button>
+        <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
+        <span id="live-slot" class="live-slot" hidden title="同时存活会话 / 上限（点开设置可改）"></span>
+      </div>
+
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button">重命名会话</button>
         <button id="btn-fork-clone" type="button">复制为新分支</button>
@@ -227,6 +240,19 @@
             <button class="btn" type="submit">切换</button>
           </form>
           <p class="hint small">网页由服务端托管，切换地址会跳到新源并重新登录。</p>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">服务端同时存活会话上限</div>
+          <p id="settings-maxlive-status" class="hint small">读取中…</p>
+          <form id="settings-maxlive-form" class="settings-origin-form" autocomplete="off">
+            <input id="settings-maxlive-input" type="number" min="1" max="32" step="1" inputmode="numeric" placeholder="3" />
+            <button class="btn" type="submit">保存</button>
+          </form>
+          <p class="hint small">
+            每个 pi 子进程约 200–300 MB；改完立即生效，不用重启 hub（写
+            <code>~/.config/pi-hub/settings.json</code>，优先级高于 <code>PI_HUB_MAX_LIVE</code>）。
+            到达上限时先淘汰最久空闲的会话，淘汰不动就返回 429。
+          </p>
         </div>
         <div class="settings-group">
           <div class="settings-label">本地缓存</div>

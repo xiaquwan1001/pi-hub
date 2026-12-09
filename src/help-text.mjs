@@ -157,6 +157,18 @@ hub 在跑时同一页也能从 http://<host>:<port>/tutorial.html 打开，适�
                     其余防线不变：loopback + 主令牌 + 6 位码 + 5 min TTL）
 
 新装 App 不必用这个：默认走 pi-hub pair-code 的 6 位码配对（手机自己生成令牌）。`,
+  "settings": `pi-hub settings — 运行时设置（同时存活会话上限 maxLive）
+
+用法: pi-hub settings
+      pi-hub settings --max-live N
+      pi-hub settings --reset
+
+  不带参数        打印生效上限、来源（settings/env/default）与配置文件路径
+  --max-live N    写 ~/.config/pi-hub/settings.json（1–32 的整数；运行中的 hub 立即生效，不用重启）
+  --reset         删掉这一项，回落到 PI_HUB_MAX_LIVE / 默认 3
+
+优先级：settings.json > PI_HUB_MAX_LIVE > 3。每个 pi 子进程约 200–300 MB，上限按机器内存定。
+网页「设置」面板与手机 App（服务器运维）读的是同一个 /v1/settings。`,
   "devices": `pi-hub devices — 已配对设备（id / 名称 / 平台 / 指纹 / 创建 / 最近使用 / 是否吊销）
 
 用法: pi-hub devices [--port N]
