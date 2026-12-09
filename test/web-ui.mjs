@@ -62,8 +62,8 @@ check("抽屉底部是收起态切换按钮", html.includes('id="btn-new-session
 check("新建表单默认收起", /<form id="new-session"[^>]*hidden/.test(html));
 check("表单收起时 display:none", /\.new-session\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 check("分组标题有 + 按钮样式", /\.group-title\s+\.group-new\s*\{/.test(css));
-check("分组 + 调 openNewSession(cwd)", /openNewSession\(group\.cwd\)/.test(app));
-check("顶栏 + 用当前会话 cwd", /btn-new"\)\.addEventListener\("click", \(\) => openNewSession\(state\.session\?\.cwd/.test(app));
+check("分组 + 直达建会话（不再弹选工作区表单）", /newSessionIn\(group\.cwd\)/.test(app) && !/openNewSession\(group\.cwd\)/.test(app));
+check("顶栏 + 用当前会话 cwd（直达）", /btn-new"\)\.addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd/.test(app));
 
 // ---------- 6) 静态路由放行新模块 ----------
 for (const name of ["markdown.js", "model.js", "app.js"]) {
@@ -155,7 +155,7 @@ check("常驻用量条 CSS 已删除", !/\.usage-bar\s*\{/.test(css) && !/#usage
 check("app.js 不再有 renderUsage()", !app.includes("function renderUsage(") && !/\brenderUsage\(\)/.test(app));
 check("每条 assistant 的 meta 末尾渲染 .turn-usage", /usageEl\.className = "turn-usage"/.test(app) && /refs\.meta\.append\(usageEl\)/.test(app));
 check("本轮用量走 model.js 的 turnUsageText（真实字段名）", app.includes("turnUsageText(item.usage") && !app.includes("u.inputTokens") && !app.includes("u.outputTokens"));
-check("顶栏 ⋯ 有「用量统计」入口 + 弹层", /id="btn-usage-stats"[^>]*>用量统计</.test(html) && html.includes('id="usage-stats"') && html.includes('id="usage-stats-grid"'));
+check("用量统计入口在直达条（act-usage）+ 弹层", /id="act-usage"/.test(html) && html.includes('id="usage-stats"') && html.includes('id="usage-stats-grid"'));
 check("弹层字段来自 statsUsageRows(state.stats)", app.includes("statsUsageRows(state.stats)"));
 
 // ---------- 11) 工具卡只留 pi 原生字段（W1-e，不做 bash/read/diff 专用卡） ----------
@@ -253,7 +253,7 @@ check("HTML 有组头菜单两项", html.includes('id="group-menu"') && html.inc
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
 check("组头菜单项 = 查看全部会话 / 折叠该组", app.includes("`查看全部会话（${count}）`") && app.includes('"折叠该组"'));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
-check("三张锚定菜单（顶栏/组头/会话行）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu")])'));
+check("四张锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 // ---------- 19) web-login 并入 web（2026-12-06） ----------
@@ -463,7 +463,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("朗读用 SpeechSynthesis + 纯文本清洗", app.includes("new SpeechSynthesisUtterance") && app.includes("speechText(item.text)"));
   check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
   check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
-  check("菜单有分享入口", /id="btn-share"[^>]*>分享会话</.test(html));
+  check("分享入口在直达条（act-share），⋯ 菜单不再重复", /id="act-share"/.test(html) && !html.includes('id="btn-share"'));
 }
 
 // ---------- 27) 跨端对齐 R1（crossalign-r1）：W1/W2/W3/W5/W6 静态锚点 ----------
@@ -520,7 +520,32 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // 服务端上限设置（settings.json）在设置面板里可改
   check("设置面板有存活上限输入 + 保存", html.includes('id="settings-maxlive-input"') && app.includes('$("settings-maxlive-form").addEventListener'));
   check("保存走 POST /v1/settings", /api\("\/v1\/settings", \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app));
-  check("槽位徽标显示 count/cap 并可点开设置", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", openSettings\)/.test(app));
+  check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
+  check("活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转", app.includes('api("/v1/sessions?live=1")') && app.includes("openSession(row.id)"));
+  check("清单底部保留低频「调整存活上限」入口", /id="btn-live-settings"[^>]*>调整存活上限…</.test(html) && /\$\("btn-live-settings"\)\.addEventListener/.test(app));
+}
+
+// ---------- 29) 入口去重 + 活跃标识（web-dedup-r1） ----------
+// 用户原始诉求：右上 N/M 只有数字看不到是谁；分组/顶栏 ＋ 还要再选一次工作区；折叠组看不出活跃；
+// 页面上同一个动作散在多处。判据：同一动作全屏只留一个入口（低频才进 ⋯）。
+{
+  // ① 活跃会话清单
+  check("徽标点开是清单（不是直接跳设置）", app.includes("async function toggleLiveMenu(anchor)") && /live-live|live-menu-item/.test(app));
+  check("清单行显示会话名 + 状态 + cwd", app.includes("live-menu-name") && app.includes("live-menu-meta") && app.includes("liveRowState(row)"));
+  // ② ＋ 直达：目标工作区已知就不再弹表单
+  check("createSessionIn 是唯一建会话实现（表单与 ＋ 共用）", /async function createSessionIn\(cwd, model = ""\)/.test(app) && app.includes("await createSessionIn(cwd, model)") && app.includes("await createSessionIn(target)"));
+  check("＋ 直达先校验目录再 POST（与表单同口径）", app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)") && app.includes('api("/v1/sessions", { method: "POST", body })'));
+  check("＋ 失败才退回表单并显示错误", app.includes("openNewSession(target);") && app.includes('error.textContent = `新建失败：${err.message}`'));
+  check("抽屉底部表单是低频「指定工作区」路径", html.includes("新建会话（指定工作区）"));
+  // ③ 折叠组活跃标识
+  check("组头有 .group-live 绿点（纯判据 groupHasActive）", app.includes("function groupHasActive(group)") && app.includes('activeDot.className = "group-live"') && /\.group-title \.group-live\s*\{/.test(css));
+  check("活跃判据覆盖 live / running / 当前会话 streaming", /row\.live === true : Boolean\(row\.live\) \|\| row\.lastStatus === "running"/.test(app) && app.includes("state.streaming || row.live === true"));
+  check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
+  // ④ 菜单去重：6 个高频动作只在直达条
+  check("⋯ 菜单不再重复分叉/导出/分享/压缩/用量", !["btn-fork-clone", "btn-export", "btn-share", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
+  check("⋯ 菜单保留低频入口（重命名/检查更新/设置/删除/退出）", ["btn-rename", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
+  check("活跃清单菜单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

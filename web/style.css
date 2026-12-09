@@ -425,6 +425,76 @@ select:focus {
   color: var(--danger);
 }
 
+/* 活跃会话清单（N/M 徽标的弹层）：每行一个会话，可点跳转；顶部小标题 + 底部低频「调上限」 */
+.live-menu {
+  min-width: 260px;
+  max-width: min(360px, calc(100vw - 24px));
+}
+
+.live-menu-head {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.live-menu-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.live-menu-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.live-menu-item.active {
+  background: var(--accent-dim);
+}
+
+.live-menu-item .live-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.live-menu-item .live-dot.busy {
+  animation: mark-pulse 1.2s ease-in-out infinite;
+}
+
+.live-menu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.live-menu-name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-menu-meta {
+  font-size: 10px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-menu-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
 /* ---------- 消息 ---------- */
 .messages {
   flex: 1 1 auto;
@@ -1186,6 +1256,17 @@ select:focus {
 
 .group-title .group-toggle[aria-expanded="false"] .count {
   display: inline;
+}
+
+/* 组头活跃标识（用户反馈 3）：工作区里有 live / 正在生成的会话时点一颗绿点，折叠后也看得见。 */
+.group-title .group-live {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.18);
+  animation: mark-pulse 1.6s ease-in-out infinite;
 }
 
 /* 折叠＝整块不占高度（不是 visibility/高度动画），列表无缝缩短 */

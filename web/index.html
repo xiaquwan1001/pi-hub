@@ -71,13 +71,10 @@
         <span id="live-slot" class="live-slot" hidden title="同时存活会话 / 上限（点开设置可改）"></span>
       </div>
 
+      <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：分叉/回滚/压缩/导出/分享/用量已经在
+           顶栏下方的直达条里（同一动作全屏只留一个入口），菜单里不再重复一份。 -->
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button">重命名会话</button>
-        <button id="btn-fork-clone" type="button">复制为新分支</button>
-        <button id="btn-export" type="button">导出会话（HTML）</button>
-        <button id="btn-share" type="button">分享会话</button>
-        <button id="btn-compact" type="button">压缩上下文</button>
-        <button id="btn-usage-stats" type="button">用量统计</button>
         <button id="btn-update" type="button">检查更新</button>
         <button id="btn-settings" type="button">设置</button>
         <button id="btn-delete-session" type="button" class="danger">删除会话</button>
@@ -165,8 +162,10 @@
         <button id="btn-load-older" class="load-older" type="button" hidden>加载更早</button>
         <!-- 展开/收起线索（R8-F2）：▸ 收起 ↔ ▾ 展开，两态由 aria-expanded 驱动（CSS 只认这一个开关） -->
         <button id="btn-new-session-toggle" class="new-session-toggle" type="button" aria-expanded="false" aria-controls="new-session">
-          <span class="caret" aria-hidden="true"></span><span>新建会话</span>
+          <span class="caret" aria-hidden="true"></span><span>新建会话（指定工作区）</span>
         </button>
+        <!-- 这里只留「选一个还没开过的工作区」这条低频路径：顶栏 ＋ / 分组 ＋ 在目标工作区
+             已知时直接建会话，不再弹这张表单让人二次确认路径（早期遗留）。 -->
         <form id="new-session" class="new-session" autocomplete="off" hidden>
           <label class="field">
             <span>工作区 cwd</span>
@@ -189,6 +188,14 @@
     <div id="group-menu" class="menu" hidden>
       <button id="btn-group-all" type="button">查看全部会话</button>
       <button id="btn-group-toggle" type="button">折叠该组</button>
+    </div>
+
+    <!-- 活跃会话清单（顶栏直达条右侧的 N/M 徽标）：点开看「哪几个活着」，不只是数字。
+         内容每次点开时从 /v1/sessions?live=1 现取（registry 快照），行可点直接跳过去。 -->
+    <div id="live-menu" class="menu live-menu" hidden>
+      <div class="live-menu-head">活跃会话<span id="live-menu-count"></span></div>
+      <div id="live-menu-list" class="live-menu-list"></div>
+      <button id="btn-live-settings" type="button">调整存活上限…</button>
     </div>
 
     <!-- 会话行 ⋮ 的菜单（W3）：与顶栏 ⋯ / 组头 ⋮ 共用同一个 openMenuAt(anchor) 定位器。

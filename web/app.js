@@ -146,6 +146,11 @@ const state = {
   usage: null,
   /** `/v1/workspaces` 的服务端汇总（组头数字与组序的单一来源；拉不到时为空数组）。 */
   workspaces: [],
+  /**
+   * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
+   * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
+   */
+  liveSessions: [],
   search: "",
   pinned: true,
   /**
@@ -354,9 +359,10 @@ async function loadSessions({ older = false } = {}) {
   if (older) state.sessionsLoadingOlder = true;
   try {
     const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : olderSessionsQuery(null, FIRST_PAGE_LIMIT);
-    const [data, workspaceData] = await Promise.all([
+    const [data, workspaceData, liveData] = await Promise.all([
       api(query),
       older ? null : api("/v1/workspaces?limit=2000").catch(() => null),
+      api("/v1/sessions?live=1").catch(() => null),
     ]);
     const incoming = data?.sessions ?? [];
     seedReadAt(incoming);
@@ -369,6 +375,7 @@ async function loadSessions({ older = false } = {}) {
       // 游标卡住（返回的行都已载入）时停掉翻页，避免连点打同一页
       if (state.sessions.length === before) state.sessionTruncated = false;
     }
+    if (Array.isArray(liveData?.sessions)) state.liveSessions = liveData.sessions;
     state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
     if (typeof data?.truncated === "boolean") state.sessionTruncated = data.truncated;
     renderDrawer();
@@ -426,6 +433,18 @@ function noteCurrentRead() {
   readRefreshTimer = setTimeout(() => renderDrawer(), 400);
 }
 
+/**
+ * 组里有没有活跃会话（组头绿点用）：live 进程 / 续行中 / 当前会话正在生成。
+ * 当前会话的 streaming 是内存态（比 `/v1/sessions` 快照新），所以单独判它。
+ */
+function groupHasActive(group) {
+  if (!group.cwd) return false;
+  if (state.liveSessions.some((row) => normalizeWorkspacePath(row.cwd) === group.cwd)) return true;
+  return group.rows.some((row) =>
+    row.id === state.sessionId ? state.streaming || row.live === true : Boolean(row.live) || row.lastStatus === "running",
+  );
+}
+
 function renderDrawer() {
   const list = $("session-list");
   list.textContent = "";
@@ -478,8 +497,15 @@ function renderDrawer() {
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = groupCollapsedText(groupTotal);
-    toggle.append(cwd, path, count);
-    // 同一仓库直接开新会话：不用滚到抽屉底部那个表单
+    // 折叠组的活跃标识（用户反馈）：组里只要有 live / 正在生成的会话，就在组头留一个绿点，
+    // 否则整个工作区收起后完全看不出「里面有东西在跑」。展开态也显示（同一份判据，不另算）。
+    const activeDot = document.createElement("span");
+    activeDot.className = "group-live";
+    activeDot.hidden = !groupHasActive(group);
+    activeDot.title = "该工作区有活跃会话";
+    activeDot.setAttribute("aria-label", "该工作区有活跃会话");
+    toggle.append(cwd, path, count, activeDot);
+    // 同一仓库直接开新会话：不再弹「再选一次工作区」的表单（目标 cwd 已知）
     const add = document.createElement("button");
     add.type = "button";
     add.className = "group-new";
@@ -488,7 +514,7 @@ function renderDrawer() {
     add.setAttribute("aria-label", `在 ${groupLabel} 新建会话`);
     add.addEventListener("click", (event) => {
       event.stopPropagation();
-      openNewSession(group.cwd);
+      newSessionIn(group.cwd);
     });
     // 工作区组头 ⋮（对齐安卓工作区长按菜单）：复用 openMenuAt(anchor) 定点定位
     const more = document.createElement("button");
@@ -1334,7 +1360,7 @@ function toggleGroupCollapsed() {
 
 /** 销毁路径：外部点击 / 失焦 / 任何滚动（fixed 菜单不跟滚）/ resize（窗口变了就得重算）。 */
 function bindAnchoredMenu() {
-  for (const menu of [$("menu"), $("group-menu"), $("session-menu")]) {
+  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]) {
     menu.addEventListener("pointerdown", (event) => event.stopPropagation());
   }
   document.addEventListener(
@@ -2656,7 +2682,8 @@ function applyLiveLimit(view) {
   if (slot) {
     slot.hidden = !state.sessionId;
     slot.textContent = `${count}/${cap}`;
-    slot.title = `同时存活会话 ${count}/${cap}（上限来源：${MAX_LIVE_SOURCE_LABEL[view.effective.source] ?? view.effective.source}；点这里去设置里改）`;
+    slot.title = `活跃会话 ${count}/${cap}：点开看是哪几个；上限来源：${MAX_LIVE_SOURCE_LABEL[view.effective.source] ?? view.effective.source}`;
+    slot.setAttribute("aria-label", `活跃会话 ${count}/${cap}（上限 ${cap}），点开看清单`);
     slot.classList.toggle("full", count >= cap);
   }
   const status = $("settings-maxlive-status");
@@ -2667,6 +2694,71 @@ function applyLiveLimit(view) {
   }
   const input = $("settings-maxlive-input");
   if (input && document.activeElement !== input) input.value = String(cap);
+}
+
+/** 活跃会话清单（N/M 徽标的弹层）：把「数字」变成「哪几个」，行可点直接跳过去。 */
+function liveRowState(row) {
+  const busy = row.isStreaming || row.isCompacting || row.status === "running" || row.status === "thinking";
+  return busy ? "生成中" : "运行中";
+}
+
+function renderLiveMenu(rows) {
+  const list = $("live-menu-list");
+  list.textContent = "";
+  const live = Array.isArray(rows) ? rows : [];
+  $("live-menu-count").textContent = live.length ? `（${live.length}）` : "";
+  if (!live.length) {
+    const empty = document.createElement("div");
+    empty.className = "live-menu-empty";
+    empty.textContent = "当前没有存活的会话进程";
+    list.append(empty);
+    return;
+  }
+  for (const row of live) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "live-menu-item" + (row.id === state.sessionId ? " active" : "");
+    const dot = document.createElement("span");
+    dot.className = "live-dot" + (liveRowState(row) === "生成中" ? " busy" : "");
+    const body = document.createElement("span");
+    body.className = "live-menu-body";
+    const name = document.createElement("span");
+    name.className = "live-menu-name";
+    name.textContent =
+      row.name ||
+      row.firstUserText ||
+      String(row.cwd ?? "").split("/").filter(Boolean).pop() ||
+      row.id.slice(0, 8);
+    const meta = document.createElement("span");
+    meta.className = "live-menu-meta";
+    meta.textContent = [liveRowState(row), row.cwd].filter(Boolean).join(" · ");
+    body.append(name, meta);
+    item.append(dot, body);
+    item.title = `${name.textContent}（${row.id}）`;
+    item.addEventListener("click", () => {
+      closeAnchoredMenu();
+      openSession(row.id);
+    });
+    list.append(item);
+  }
+}
+
+async function toggleLiveMenu(anchor) {
+  const menu = $("live-menu");
+  if (anchoredMenu.anchor === anchor && !menu.hidden) {
+    closeAnchoredMenu();
+    return;
+  }
+  $("live-menu-count").textContent = "";
+  $("live-menu-list").textContent = "读取中…";
+  openMenuAt(menu, anchor);
+  try {
+    const data = await api("/v1/sessions?live=1");
+    // 请求途中菜单可能被关掉/改挂：只在它还挂在同一个锚点上时落内容
+    if (anchoredMenu.el === menu && anchoredMenu.anchor === anchor) renderLiveMenu(data?.sessions ?? []);
+  } catch (err) {
+    if (anchoredMenu.el === menu) $("live-menu-list").textContent = `读取失败：${err.message}`;
+  }
 }
 
 async function refreshLiveSettings({ force = false } = {}) {
@@ -2738,7 +2830,7 @@ function setNewSessionOpen(open, cwd) {
   $("new-cwd").focus();
 }
 
-/** 顶栏 / 分组 ＋：展开表单（窄屏先把抽屉拉出来，宽屏折叠态先展开图标栏）。 */
+/** 新会话表单：窄屏先把抽屉拉出来，宽屏折叠态先展开图标栏。 */
 function openNewSession(cwd) {
   if (isWideScreen()) {
     if (state.sidebarCollapsed) setSidebarCollapsed(false);
@@ -2747,6 +2839,51 @@ function openNewSession(cwd) {
   setNewSessionOpen(true, cwd);
   // 新会话窗口有自己的草稿副本（F7）：按表单里实际生效的 cwd 取键（`n:<cwd>`，空 cwd 也有一份）
   switchDraft(draftKeyOf(null, $("new-cwd").value.trim()));
+}
+
+/**
+ * 新建会话的唯一实现（顶部/分组 ＋ 直达 与 抽屉表单提交 共用一份）。
+ * 先校验目录再 POST，避免把「不存在/不是目录」的路径送进 registry。
+ */
+async function createSessionIn(cwd, model = "") {
+  const check = await api(`/v1/workspace?path=${encodeURIComponent(cwd)}`);
+  if (!check.exists || !check.isDir) throw new Error(`${cwd} 不是目录`);
+  const body = { cwd: check.path };
+  if (model) body.model = model;
+  const data = await api("/v1/sessions", { method: "POST", body });
+  store(STORE_KEYS.cwd, check.path);
+  return data.session;
+}
+
+/** ＋ 的直达路径正在跑（防连点建出两会话）。 */
+let creatingSession = false;
+
+/**
+ * 顶部 / 分组 ＋ 的入口（用户反馈的本轮主线）：目标工作区**已知**就直接建会话，
+ * 不再弹抽屉底部那张「再选一次工作区路径」的表单（早期遗留）。
+ * 只有不知道 cwd（还没开会话的空白页）或建会话失败时，才退回表单让人改路径 / 看错误。
+ */
+async function newSessionIn(cwd) {
+  const target = typeof cwd === "string" ? cwd.trim() : "";
+  if (!target) {
+    openNewSession(null);
+    return;
+  }
+  if (creatingSession) return;
+  creatingSession = true;
+  $("new-error").hidden = true;
+  try {
+    const session = await createSessionIn(target);
+    setNewSessionOpen(false);
+    await openSession(session.id);
+  } catch (err) {
+    openNewSession(target);
+    const error = $("new-error");
+    error.textContent = `新建失败：${err.message}`;
+    error.hidden = false;
+  } finally {
+    creatingSession = false;
+  }
 }
 
 function showLogin(message) {
@@ -2982,9 +3119,9 @@ function wire() {
   $("login-form").addEventListener("submit", login);
   $("btn-drawer").addEventListener("click", toggleSidebar);
   $("btn-drawer-close").addEventListener("click", () => (isWideScreen() ? setSidebarCollapsed(true) : closeDrawer()));
-  $("btn-new").addEventListener("click", () => openNewSession(state.session?.cwd ?? null));
+  $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
-  $("btn-rail-new").addEventListener("click", () => openNewSession(state.session?.cwd ?? null));
+  $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   $("btn-rail-search").addEventListener("click", () => {
     setSidebarCollapsed(false);
     $("session-search").focus();
@@ -3037,14 +3174,9 @@ function wire() {
     const error = $("new-error");
     error.hidden = true;
     try {
-      const check = await api(`/v1/workspace?path=${encodeURIComponent(cwd)}`);
-      if (!check.exists || !check.isDir) throw new Error(`${cwd} 不是目录`);
-      const body = { cwd: check.path };
-      if (model) body.model = model;
-      const data = await api("/v1/sessions", { method: "POST", body });
-      store(STORE_KEYS.cwd, check.path);
+      const session = await createSessionIn(cwd, model);
       setNewSessionOpen(false);
-      await openSession(data.session.id);
+      await openSession(session.id);
     } catch (err) {
       error.textContent = `新建失败：${err.message}`;
       error.hidden = false;
@@ -3160,15 +3292,6 @@ function wire() {
     closeAnchoredMenu();
     await renameSession();
   });
-  $("btn-compact").addEventListener("click", async () => {
-    closeAnchoredMenu();
-    await compactSession();
-  });
-  // 顶栏 ⋯ 「用量统计」弹层（W4）：读 state.stats，不再有常驻用量条
-  $("btn-usage-stats").addEventListener("click", () => {
-    closeAnchoredMenu();
-    openUsageStats();
-  });
   $("usage-stats-close").addEventListener("click", closeUsageStats);
   $("usage-stats").addEventListener("click", (event) => {
     if (event.target === $("usage-stats")) closeUsageStats();
@@ -3218,11 +3341,7 @@ function wire() {
     $("update-banner-more").textContent = full.hidden ? "展开改了什么" : "收起";
   });
   $("first-run-close").addEventListener("click", dismissFirstRun);
-  $("btn-fork-clone").addEventListener("click", async () => {
-    closeAnchoredMenu();
-    await forkSession({ clone: true });
-  });
-  // 会话操作直达条（顶栏下方）：与 ⋯ 菜单同源同函数，只是少点一步
+  // 会话操作直达条（顶栏下方）：高频会话动作的**唯一入口**（⋯ 菜单不再重复这 6 项）
   $("act-fork").addEventListener("click", async () => {
     if (!state.sessionId) return;
     await forkSession({ clone: true });
@@ -3239,7 +3358,12 @@ function wire() {
     await shareSession();
   });
   $("act-usage").addEventListener("click", openUsageStats);
-  $("live-slot").addEventListener("click", openSettings);
+  // 槽位徽标 = 活跃会话清单（哪几个活着），清单底部再给「调整上限」一个低频入口
+  $("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")));
+  $("btn-live-settings").addEventListener("click", () => {
+    closeAnchoredMenu();
+    openSettings();
+  });
   $("settings-maxlive-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const value = Number($("settings-maxlive-input").value);
@@ -3255,14 +3379,6 @@ function wire() {
     } catch (err) {
       toast(`保存失败：${err.message}`);
     }
-  });
-  $("btn-export").addEventListener("click", async () => {
-    closeAnchoredMenu();
-    await exportSession();
-  });
-  $("btn-share").addEventListener("click", async () => {
-    closeAnchoredMenu();
-    await shareSession();
   });
   $("btn-settings").addEventListener("click", () => {
     closeAnchoredMenu();
