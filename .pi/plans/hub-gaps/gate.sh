@@ -34,7 +34,7 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs src/session-owner.mjs src/attached-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/owner-attach.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs src/settings.mjs test/registry-evict.mjs test/settings.mjs test/boot-flag.mjs" ;;
-    server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/settings.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    server)   echo "src/server.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/settings.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/agent-dir.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/cli-stop-guard.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
@@ -134,32 +134,55 @@ run_node_test() {
   rm -f "$log"
 }
 
-# A4 帮助口径：-h 覆盖全部**对外**命令 + 三个场景 + 地址/端口优先级，
-# 且隐藏命令不再占命令区（用户 2026-12-06 收敛命令面到 6 条）。
-PUBLIC_CMDS="status start restart stop web auth"
-HIDDEN_CMDS="serve tutorial token sessions boot doctor pair pair-code devices listen settings web-login web-sessions totp changelog"
+# A4 帮助口径：-h 覆盖全部**对外**命令 + 三个场景 + 地址/端口优先级 + `-v` 只打版本。
+# 真源：bin/pi-hub.mjs 的 PUBLIC_COMMANDS / INTERNAL_COMMANDS（0.22 命令面 9 条）。
+# 被删旧名/别名的逐条契约（exit 2 + unknown、-h 不出现）由 test/help-surface.mjs 守，
+# 这里不再复制第二套更弱的断言。
+PUBLIC_CMDS="status start restart stop web token update install uninstall"
+INTERNAL_CMDS="serve boot"
 check_help_text() {
-  local out bad="" c f impl flags
-  out=$(PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs -h 2>&1)
+  local out bad="" c f impl flags hrc hout hport spid i ver vout extra tmp
+  tmp=$(mktemp -d)
+  out=$(PI_HUB_CONFIG_DIR=$tmp/cfg timeout -k 5 30 node bin/pi-hub.mjs -h 2>&1)
   for c in $PUBLIC_CMDS; do
     grep -qE "^  $c( |\$)" <<<"$out" || bad="$bad 缺命令:$c"
   done
-  for c in $HIDDEN_CMDS; do
-    grep -qE "^  $c( |\$)" <<<"$out" && bad="$bad 隐藏命令仍占命令区:$c"
-    PI_HUB_CONFIG_DIR=$(mktemp -d) timeout -k 5 30 node bin/pi-hub.mjs --help "$c" >/dev/null 2>&1 \
-      || bad="$bad 隐藏命令没有单条帮助:$c"
+  # internal（serve/boot，给 systemd 用）：不进 -h 命令区、不给单条帮助，但照常可执行
+  for c in $INTERNAL_CMDS; do
+    grep -qE "^  $c( |\$)" <<<"$out" && bad="$bad internal 命令仍占命令区:$c"
+    hout=$(PI_HUB_CONFIG_DIR=$tmp/cfg timeout -k 5 30 node bin/pi-hub.mjs --help "$c" 2>&1); hrc=$?
+    { [ $hrc -eq 2 ] && grep -q '没有这个命令的帮助' <<<"$hout"; } \
+      || bad="$bad internal 命令给了对外帮助:$c"
   done
+  # serve 真能起来（出现 banner）且 stderr 首行标明 internal；端口用临时空闲端口，不碰用户 hub
+  hport=$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})')
+  PI_HUB_CONFIG_DIR=$tmp/serve timeout -k 2 30 node bin/pi-hub.mjs serve --port "$hport" --host 127.0.0.1 \
+    >"$tmp/serve.out" 2>"$tmp/serve.err" &
+  spid=$!
+  for i in $(seq 1 200); do grep -q 'pi-hub listening on' "$tmp/serve.out" 2>/dev/null && break; sleep 0.1; done
+  kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+  grep -q 'pi-hub listening on' "$tmp/serve.out" 2>/dev/null || bad="$bad internal serve 起不来（不可执行）"
+  grep -q 'internal' <<<"$(head -1 "$tmp/serve.err")" || bad="$bad serve stderr 首行没标 internal"
+  # boot 可直接执行（缺配置也不报 unknown）且 stderr 首行标明 internal
+  PI_HUB_CONFIG_DIR=$tmp/boot timeout -k 5 30 node bin/pi-hub.mjs boot --json --config "$tmp/no-such.json" \
+    >/dev/null 2>"$tmp/boot.err" || bad="$bad internal boot 不可执行"
+  grep -q 'internal' <<<"$(head -1 "$tmp/boot.err")" || bad="$bad boot stderr 首行没标 internal"
   for c in "先看这里：三种常见场景" "本机自用" "局域网手机连" "外网安全接入" "--host/--port > PI_HUB_HOST/PI_HUB_PORT"; do
     grep -qF -- "$c" <<<"$out" || bad="$bad 缺口径:$c"
   done
-  # -v 必须只打版本：不碰端口、不读 listen.json（以前 -v 直接落到 serve 撞端口）
-  local ver vout
+  # -v 契约（0.22）：首行严格 `pi-hub <ver>`，其后只允许 entry / node 两行；
+  # 全程不得出现 listening / http://（以前 -v 直接落到 serve 撞端口 → 证明不碰端口、不读 listen.json）
   ver=$(node -e 'console.log(require("./package.json").version)')
-  vout=$(PI_HUB_CONFIG_DIR=$(mktemp -d) PI_HUB_PORT=6768 timeout -k 5 10 node bin/pi-hub.mjs -v 2>&1) \
-    && [ "$vout" = "pi-hub $ver" ] || bad="$bad -v 不是单行版本号（$vout）"
+  vout=$(PI_HUB_CONFIG_DIR=$tmp/ver PI_HUB_PORT=6768 timeout -k 5 10 node bin/pi-hub.mjs -v 2>&1)
+  [ "$(head -1 <<<"$vout")" = "pi-hub $ver" ] \
+    || bad="$bad -v 首行不是严格 'pi-hub $ver'（$(head -1 <<<"$vout")）"
+  extra=$(grep -vE "^(pi-hub $ver|entry |node )" <<<"$vout" | grep -v '^$' | tr '\n' ' ')
+  [ -z "$extra" ] || bad="$bad -v 出现 entry/node 之外的行:$extra"
+  grep -qE 'listening|http://' <<<"$vout" && bad="$bad -v 打印了端口/URL（说明碰了端口）"
   # 帮助里提到的每个 --flag 都必须是本 CLI 真实现的（--bg / --help 例外：
-  # --bg 是 tailscale serve 的 flag，--help 由 argv 扫描实现、不走 flag()/has()）
-  impl=$(grep -oE '(flag|has)\("--[a-z-]+"' bin/pi-hub.mjs | grep -oE '\--[a-z-]+' | sort -u)
+  # --bg 是 tailscale serve 的 flag，--help 由 argv 扫描实现、不走 flag()/has()；
+  # flag()/has() 由 bin 提供、各命令在 src/cli/*.mjs 里调用，两处都要扫）
+  impl=$(grep -ohE '(flag|has)\("--[a-z-]+"' bin/pi-hub.mjs src/cli/*.mjs | grep -oE '\--[a-z-]+' | sort -u)
   flags=$(grep -oE '\--[a-z][a-z-]+' <<<"$out" | sort -u)
   for f in $flags; do
     case "$f" in
@@ -168,7 +191,8 @@ check_help_text() {
     esac
     grep -qxF -- "$f" <<<"$impl" || bad="$bad 帮助提到未实现的 $f"
   done
-  [ -z "$bad" ] && pass "A4 -h 覆盖 6 个对外命令（隐藏命令有单条帮助）+ 三场景 + -v 单行版本" || fail "A4$bad"
+  rm -rf "$tmp"
+  [ -z "$bad" ] && pass "A4 -h 覆盖 9 条对外命令 + 三场景 + 地址优先级 + internal 不进帮助 + -v 只打版本" || fail "A4$bad"
 }
 
 check_lane_selftest() {
@@ -179,6 +203,7 @@ check_lane_selftest() {
               run_node_test registry test/settings.mjs
               run_node_test registry test/boot-flag.mjs ;;
     server)   run_node_test server   test/smoke.mjs
+              run_node_test server   test/cli-stop-guard.mjs
               run_node_test server   test/native-slash.mjs
               run_node_test server   test/files.mjs
               run_node_test server   test/workspaces.mjs
@@ -219,6 +244,7 @@ check_lane_selftest() {
       run_node_test server   test/agent-dir.mjs
       run_node_test server   test/ops-maintenance.mjs
       run_node_test server   test/cli-serve.mjs
+      run_node_test server   test/cli-stop-guard.mjs
       run_node_test server   test/changelog.mjs
       run_node_test server   test/admin.mjs
       run_node_test server   test/boot.mjs

@@ -261,15 +261,20 @@ check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function 
 check("四张锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
-// ---------- 19) web-login 并入 web（2026-12-06） ----------
+// ---------- 19) web-login 并入 web（2026-12-06）；0.22 起它不再是命令 ----------
 {
   const cli = read("bin/pi-hub.mjs");
   const help = read("src/help-text.mjs");
+  // 只比文案数据，跳过模块头注释（那里按「旧名已并入」的历史说明还会提到 web-login）
+  const helpText = help
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n");
   check("网页登录页提示改成 pi-hub web", html.includes("<code>pi-hub web</code>") && !html.includes("pi-hub web-login"));
   check("app.js 注释不再提 web-login", !app.includes("pi-hub web-login"));
-  check("CLI 保留 web-login 别名（等价 web --no-open）", /\["web-login",\s*"web"\]/.test(cli) && cli.includes("legacyWebLogin"));
+  check("web-login 不再是对外命令（bin 无别名映射 / 无 legacyWebLogin）", !cli.includes("legacyWebLogin") && !/["']web-login["']/.test(cli));
+  check("帮助文案不再列 web-login（命令区与单条帮助都没有它）", !/web-login/.test(helpText));
   check("web-login 不再单列实现（无独立命令分支）", !/command === "web-login"/.test(cli));
-  check("隐藏命令面不再列 web-login", !help.includes("devices·web-login"));
 }
 
 // ---------- 20) 草稿按会话隔离（F7）/ 贴底才跟随（F8）/ 执行中也能发（F9） ----------
