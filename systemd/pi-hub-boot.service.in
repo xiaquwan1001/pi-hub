@@ -10,10 +10,15 @@ After=pi-hub.service
 Type=oneshot
 # __NODE__ / __ENTRY__ 由 `pi-hub install` 渲染成本机绝对路径（同 pi-hub.service）。
 # --wait-ready：After= 只保证顺序，不保证 /v1/health 能应答，自己轮询到 60 s。
-ExecStart=__NODE__ __ENTRY__ boot --wait-ready 60s
+# --desktop-grace 5m：开机 5 min 内人进了图形桌面就整批跳过（reason=desktop_present），
+# 免得自动化会话跟人在同一个 cwd 撞锁/抢 CPU；headless 开机则等到 boot+5m 再放行。
+# 判据与时间轴见 src/desktop-gate.mjs；不想要这个闸门就从 ExecStart 删掉该参数。
+ExecStart=__NODE__ __ENTRY__ boot --wait-ready 60s --desktop-grace 5m
 WorkingDirectory=__HOME__
 # oneshot 失败不重启：白名单判定是幂等的，下一次开机（timer 只 OnBootSec 触发）会重放；
 # 反复重启只会把 journal 刷满。判定逻辑在 src/boot.mjs，不由 unit 承担。
-TimeoutStartSec=120
+# 与闸门的预算对齐：boot+90s 起、最多等到 boot+300s（gate）再等 60s hub 就绪 ≈ 280s。
+# 120s 会把自己的闸门 mid-wait SIGTERM 掉（那等于白装），所以给到 7 min。
+TimeoutStartSec=420
 
 # 没有 [Install]：本单元只由 pi-hub-boot.timer 触发，`pi-hub install` enable 的是 timer。

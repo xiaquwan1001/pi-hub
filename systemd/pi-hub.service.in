@@ -24,6 +24,9 @@ Environment=PATH=%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/
 # `-` = 文件不存在也不报错（没跑过 pi-hub install 的机器照样能起）。
 # 写这个文件：`pi-hub install --host … --port …`（0600；改完 systemctl --user restart pi-hub）。
 EnvironmentFile=-__CONFIG_DIR__/hub.env
+# 附件落盘根（上传 / 导出 / attach 图片）：**同时是 pi 子进程的继承值**（`liveSessionEnv()` 在父 env 上叠加），
+# pi-mailbox 等会话内插件据此校验附件白名单。默认由 `pi-hub install` 写入 hub.env，一般不用改。
+#Environment=PI_HUB_UPLOAD_DIR=%h/.cache/pi-hub/uploads
 #Environment=PI_HUB_PORT=6768
 # 项目级 sessionDir 的会话库（可选）：pi 允许项目 `.pi/settings.json` 写 `sessionDir`，
 # 这类项目的会话不在默认会话库里。已有会话的项目会被自动发现；从没出现过的项目需显式列。

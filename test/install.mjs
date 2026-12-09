@@ -180,6 +180,10 @@ const read = (file) => fs.readFileSync(file, "utf8");
   const commented = hubEnvLines("#PI_HUB_HOST=old\n", { host: "new" });
   check("注释行保留 + 追加生效行", commented.includes("#PI_HUB_HOST=old") && commented.includes("PI_HUB_HOST=new"));
   check("readHubEnvValue 只认生效行", readHubEnvValue("#PI_HUB_HOST=old\nPI_HUB_PORT=6790\n", "PI_HUB_HOST") === null);
+  const up = hubEnvLines("", { uploadDir: "/home/u/.cache/pi-hub/uploads" });
+  check("hub.env 能写 PI_HUB_UPLOAD_DIR", up.includes("PI_HUB_UPLOAD_DIR=/home/u/.cache/pi-hub/uploads"));
+  const upKeep = hubEnvLines("PI_HUB_UPLOAD_DIR=/mnt/big/uploads\n", { uploadDir: "/x" });
+  check("重写不冲突（install 侧负责保已有值，hubEnvLines 自身按 patch 改）", upKeep.includes("PI_HUB_UPLOAD_DIR=/x"));
 }
 
 // ---------- B. 安装：绝对路径 / 权限 / 幂等 ----------
@@ -195,6 +199,9 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("unit 不含 /usr/bin/env pi-hub", !unitText.includes("/usr/bin/env pi-hub"));
   check("unit 引用 hub.env（渲染成 configDir 绝对路径）", unitText.includes(`EnvironmentFile=-${path.join(process.env.PI_HUB_CONFIG_DIR ?? "", "hub.env")}`) || unitText.includes("EnvironmentFile=-/"), unitText.split("\n").find((l) => l.startsWith("EnvironmentFile")));
   check("hub.env 权限 0600", modeOf(box.hubEnv) === 0o600, modeOf(box.hubEnv).toString(8));
+  const envText = read(box.hubEnv);
+  check("install 把 PI_HUB_UPLOAD_DIR 写进 hub.env（与默认落盘根一致）", envText.includes(`PI_HUB_UPLOAD_DIR=${path.join(box.env.HOME, ".cache", "pi-hub", "uploads")}`), envText.trim().split("\n").filter((l) => l.startsWith("PI_HUB_UPLOAD_DIR")).join(" | "));
+  check("unit 注释给了 PI_HUB_UPLOAD_DIR 示例（子进程继承口径）", unitText.includes("PI_HUB_UPLOAD_DIR") && unitText.includes("liveSessionEnv"), unitText.split("\n").filter((l) => l.includes("PI_HUB_UPLOAD_DIR")).join(" | "));
   check("systemctl 走了 daemon-reload + enable --now", box.calls().includes("systemctl --user daemon-reload") && box.calls().includes("systemctl --user enable --now pi-hub.service"));
   check("调用了 loginctl 查 linger", box.calls().includes("loginctl show-user"));
   check("收尾行给下一句", /已安装：pi-hub\.service；下一句：pi-hub start/.test(first.out));
@@ -211,11 +218,12 @@ const read = (file) => fs.readFileSync(file, "utf8");
 // ---------- C. --host/--port 写 hub.env 且保留用户内容 ----------
 {
   const box = makeEnv("merge");
-  fs.writeFileSync(box.hubEnv, "# 我自己的注释\nPI_HUB_IDLE_MS=123456\nPI_HUB_HOST=1.2.3.4\n", { mode: 0o600 });
+  fs.writeFileSync(box.hubEnv, "# 我自己的注释\nPI_HUB_IDLE_MS=123456\nPI_HUB_HOST=1.2.3.4\nPI_HUB_UPLOAD_DIR=/mnt/big/uploads\n", { mode: 0o600 });
   const res = await runCli(["install", "--host", "0.0.0.0", "--port", "6790"], box.env);
   check("--host/--port 退出 0", res.code === 0, res.all.trim().split("\n").pop());
   const text = read(box.hubEnv);
   check("保留用户注释与其它键", text.includes("# 我自己的注释") && text.includes("PI_HUB_IDLE_MS=123456"));
+  check("用户自定义 PI_HUB_UPLOAD_DIR 不被 install 改回默认", text.includes("PI_HUB_UPLOAD_DIR=/mnt/big/uploads") && (text.match(/^PI_HUB_UPLOAD_DIR=/gm) ?? []).length === 1);
   check("PI_HUB_HOST 被改写且只一处", (text.match(/^PI_HUB_HOST=/gm) ?? []).length === 1 && text.includes("PI_HUB_HOST=0.0.0.0"));
   check("PI_HUB_PORT 写入", text.includes("PI_HUB_PORT=6790"));
   check("hub.env 仍是 0600", modeOf(box.hubEnv) === 0o600);

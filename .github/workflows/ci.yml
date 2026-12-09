@@ -60,6 +60,7 @@ jobs:
           node test/cli-serve.mjs
           node test/help-surface.mjs
           node test/update-cli.mjs
+          node test/desktop-gate.mjs
           node test/install.mjs
           node test/systemd-smoke.mjs
 

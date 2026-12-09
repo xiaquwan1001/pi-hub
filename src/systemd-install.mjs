@@ -100,6 +100,7 @@ const HUB_ENV_KEYS = {
   port: "PI_HUB_PORT",
   maxLive: "PI_HUB_MAX_LIVE",
   totpSecret: "PI_HUB_TOTP_SECRET",
+  uploadDir: "PI_HUB_UPLOAD_DIR",
 };
 
 /** hub.env 为空（首次安装）时的表头：说明这份文件谁写、改完怎么生效。 */
@@ -206,6 +207,14 @@ export function planInstall({ env = process.env, node, entry, home, bootFileExis
     port: opts.port,
     maxLive: opts.maxLive,
     totpSecret: opts.totpSecret,
+    // 附件落盘根必须写在部署面：这里是 hub 与**它拉起的 pi 子进程**（liveSessionEnv 继承）共同的真源。
+    // 优先级：用户 hub.env 里已有值 > 安装时显式传入 > 安装器环境变量 > 默认。
+    // （已有值不覆盖：用户自定义过 uploads 根时，重跑 install 不能把它改回去。）
+    uploadDir:
+      readHubEnvValue(opts.currentHubEnv ?? "", "PI_HUB_UPLOAD_DIR") ??
+      opts.uploadDir ??
+      env.PI_HUB_UPLOAD_DIR ??
+      path.join(home, ".cache", "pi-hub", "uploads"),
   });
   files.push({ label: HUB_ENV_NAME, path: hubEnvPath(opts.configDir), content: hubEnv, mode: 0o600 });
   return { files, dir, bootInstalled, hubEnv };
@@ -303,7 +312,7 @@ export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, bootInstalled 
   ];
   if (bootInstalled) {
     steps.push(`写入 ${path.join(dir, bootServiceNameOf(unitName))} 与 ${path.join(dir, bootTimerNameOf(unitName))}（0644）`);
-    steps.push(`systemctl --user enable --now ${bootTimerNameOf(unitName)}（开机 90s 后按白名单拉会话）`);
+    steps.push(`systemctl --user enable --now ${bootTimerNameOf(unitName)}（开机 90s 后按白名单拉会话；--desktop-grace 5m：人已在桌面则跳过）`);
   }
   steps.push("loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）");
   return steps;

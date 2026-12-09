@@ -1,6 +1,7 @@
 // src/cli/boot.mjs —— 开机按白名单拉起会话（internal：`pi-hub-boot.service` 的 ExecStart）。
 //
-// 判定逻辑全在 src/boot.mjs；这里只做三件事：读配置、问 hub「现在有哪些 live」、按判定发 HTTP。
+// 判定逻辑全在 src/boot.mjs；这里只做四件事：读配置、过图形桌面闸门（src/desktop-gate.mjs）、
+// 问 hub「现在有哪些 live」、按判定发 HTTP。
 // 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
 import path from "node:path";
 
@@ -9,6 +10,7 @@ import { probeHealth } from "../cli-control.mjs";
 import { listSessions } from "../sessions-index.mjs";
 import { resolveMaxLive } from "../settings.mjs";
 
+import { awaitDesktopGate, bootTimeMs, isDesktopActive } from "../desktop-gate.mjs";
 import { describeDuration, hubApi, parseDurationMs } from "./shared.mjs";
 
 export async function run(ctx) {
@@ -17,6 +19,7 @@ export async function run(ctx) {
   const dryRun = ctx.has("--dry-run");
   const cfgFlag = ctx.flag("--config", null);
   const waitRaw = ctx.flag("--wait-ready", null);
+  const graceRaw = ctx.flag("--desktop-grace", null);
   const port = Number(ctx.flag("--port", ctx.PORT));
   const emit = (line) => {
     if (!jsonOut) console.log(line);
@@ -31,6 +34,55 @@ export async function run(ctx) {
       process.exit(boot.BOOT_EXIT_CONFIG);
     }
     throw err;
+  }
+
+  // 图形桌面闸门：人已在桌面就把整批白名单跳过（reason=desktop_present），不 spawn 任何会话。
+  // 放在 --wait-ready 之前：等 60s hub 就绪再发现「人不该拉」是白等；dry-run 不等待（只演示判定）。
+  let gate = null;
+  if (graceRaw !== null) {
+    const graceMs = parseDurationMs(graceRaw);
+    if (graceMs === null) {
+      console.error("--desktop-grace 格式：5m / 90s");
+      process.exit(1);
+    }
+    if (dryRun) {
+      emit(`BOOT dry-run desktop_gate=bypassed grace=${describeDuration(graceMs)}`);
+    } else {
+      const bt = bootTimeMs();
+      if (!bt.ok) emit("BOOT warn desktop_gate=no_btime（读不到 /proc/stat btime，grace 从此刻起算）");
+      gate = await awaitDesktopGate({ graceMs, bootMs: bt.bootMs, probe: () => isDesktopActive(), log: emit });
+      if (gate.skipped) {
+        // 逐条打 skip：journal 里要能对上 boot-sessions.json 的每一项（与其它 skip 同格式）。
+        const skipped = config.sessions.map((item, index) => ({
+          index,
+          cwd: item.cwd,
+          realCwd: boot.realpathSafe(item.cwd),
+          name: item.name,
+          model: item.model,
+          prompt: item.prompt,
+          action: "skip",
+          reason: "desktop_present",
+        }));
+        for (const entry of skipped) emit(`BOOT skip cwd=${entry.realCwd} reason=desktop_present`);
+        if (jsonOut) {
+          console.log(
+            JSON.stringify(
+              {
+                file: config.file,
+                missing: Boolean(config.missing),
+                dryRun,
+                gate: { skipped: true, waitedMs: gate.waitedMs, polls: gate.polls },
+                opened: [],
+                skipped,
+              },
+              null,
+              2,
+            ),
+          );
+        }
+        return 0;
+      }
+    }
   }
 
   // `After=` 只保证启动顺序，不保证 hub 已经能应答：自己轮询 /v1/health 到超时。
@@ -129,6 +181,7 @@ export async function run(ctx) {
           file: config.file,
           missing: Boolean(config.missing),
           dryRun,
+          gate: gate ? { skipped: false, waitedMs: gate.waitedMs, polls: gate.polls } : null,
           liveBefore: plan.liveBefore,
           willOpen: plan.willOpen,
           liveAfter: plan.liveAfter,

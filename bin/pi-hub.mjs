@@ -47,6 +47,7 @@ const VALUE_FLAGS = new Set([
   "--revoke",
   "--config",
   "--wait-ready",
+  "--desktop-grace",
   "--max-live",
   "--account",
   "--issuer",

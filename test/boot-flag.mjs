@@ -130,10 +130,9 @@ await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，boot/admin/registr
 });
 
 await check("boot CLI 发 boot:true，对「无回显」与「attached」各留 warn，且两者都不产生 skip", () => {
-  const src = read("bin/pi-hub.mjs");
-  const start = src.indexOf('if (command === "boot")');
-  const end = src.indexOf('if (command === "sessions")');
-  const body = src.slice(start, end);
+  // 2026-12-09 修：boot 的 CLI 主体早已从 bin/pi-hub.mjs 挪到 src/cli/boot.mjs（命令面收敛），
+  // 旧写法按 `if (command === "boot")` 切片 → 切出空串（恒 FAIL）。按现在的落点读文件。
+  const body = read("src/cli/boot.mjs");
   assert.match(body, /\n\s+boot: true,/);
   assert.match(body, /boot_env=unsupported/);
   assert.match(body, /boot_env=attached/);
@@ -146,7 +145,7 @@ await check("boot CLI 发 boot:true，对「无回显」与「attached」各留 
 });
 
 await check("配置里带 prompt 时会 warn 双投（用户口径：不拒绝）", () => {
-  const body = read("bin/pi-hub.mjs");
+  const body = read("src/cli/boot.mjs");
   assert.match(body, /prompt_and_boot_flag/);
   assert.match(body, /const withPrompt = config\.sessions\.filter\(\(s\) => s\.enabled && s\.prompt\)/);
 });
