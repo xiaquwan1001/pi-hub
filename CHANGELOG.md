@@ -5,6 +5,41 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.19.0 — 2026-12-08
+
+**存活会话上限变成用户设置（settings.json > env > 3，运行时不重启生效）+ 网页直达操作与未读标记**
+
+- `PI_HUB_MAX_LIVE` 以前只能写死在 systemd/env 里（本机被 unit 钉成 5）：新增
+  `~/.config/pi-hub/settings.json`（0600，tmp+rename 原子写）+ `src/settings.mjs#resolveMaxLive()`，
+  优先级 **settings.json > `PI_HUB_MAX_LIVE` > 3**，`registry.open` 每次现读 ⇒ 改完立即生效，不用重启 hub。
+  新 CLI `pi-hub settings [--max-live N|--reset]`、`GET/POST /v1/settings`（cookie+CSRF 可写，不含重启/删除面）、
+  `/v1/health.liveLimit`、网页「设置 → 服务端同时存活会话上限」与顶栏 `已用/上限` 徽标共用同一份数据；
+  坏 JSON 不被静默覆盖（写路径回 400，读路径回落 env/默认并带 `error`）。
+- 网页加「会话操作直达条」（顶栏下方常驻 6 个键：分叉 / 回滚 / 压缩 / 导出 / 分享 / 用量）与
+  「每轮回答末尾操作行」（复制 / 朗读 / 分叉 / 回滚 / 用量，落点用与安卓同口径的纯函数 `turnTails`）；
+  「回滚」= 从该轮提问分叉新分支并把原文回填输入框（原会话不动），生成中拒绝以避免抢同一会话。
+  右键/长按菜单保留并补上「回滚」入口。
+- 网页抽屉补三态标记（对齐安卓）：`生成中` 绿点脉冲（`status` running/thinking/compacting）、
+  载入后又有更新的会话名加粗 + 蓝点（本机已读时间戳 `localStorage["pihub.readAt"]`，跨设备不一致可接受）、
+  当前会话永远不算未读；`.app` 由固定三行 grid 改纵向 flex，操作条/分页条这类新在流节点不会再挤扁消息区。
+- 新增 `test/settings.mjs`（20 条：取值/优先级/坏文件/权限/registry 真按 settings 判定 + 改完即时生效）与
+  `test/web-model.mjs` 的 `turnTails`/`sessionIndicator` 纯函数用例；`test/web-routes.mjs` 增 8 条
+  `/v1/settings` 路由断言；`test/web-ui.mjs` 增 22 条静态不变量；`test/registry-evict.mjs` 加 `_isolate`
+  垫片（避免本机真实 settings.json 污染判定）。`bash .pi/plans/hub-gaps/gate.sh --all` 与 master gate 归零。
+
+## v0.18.0 — 2026-12-08
+
+**`POST /v1/sessions` 增可选 `boot`：只给子进程一个「这次是开机拉起」的标记（消费逻辑不在 hub）**
+
+- `boot:true`（只认布尔真值，`"1"`/`1` 当 false）⇒ spawn env 多一项 `PI_HUB_BOOT=1`（新纯函数 `liveSessionEnv()`），
+  给会话内插件一个判据（区分「开机拉起」与「手机/桌面手开」）；**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**（会话行形状不变）。
+- 201 响应回显 `boot`（真生效值）：老 hub 会静默丢字段 ⇒ 回显缺失，`pi-hub boot` 只打 `BOOT warn boot_env=unsupported` 不改 skip；
+  桌面 TUI 持有会话时 hub 走 attached（不 spawn）⇒ 回显 `false` + `BOOT warn boot_env=attached`（该格天然不可达，文档已写）。
+- 配置里仍带 `prompt` 时 `pi-hub boot` 多打一条 `BOOT warn prompt_and_boot_flag`（会与会话内首轮简报双投，插件无法检测）；
+  用户口径 = prompt 维持全空、临时写了只 warn 不拒绕。
+- 新增 `test/boot-flag.mjs`（10 条：registry 透传 / env 真值口径 / 三条接线防漏），接进 `hub-gaps` registry lane；
+  `test/boot.mjs` 的 43 条断言零改动（`src/boot.mjs` 一行未改）。
+
 ## v0.17.7 — 2026-12-08
 
 **上游慢时不再把「还在等模型」判成本轮结束（attach 收口看尾部语义，不看静默时长）**
