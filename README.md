@@ -85,7 +85,7 @@ pi-hub install                      # 装开机自启与部署配置（Linux/sys
 
 ```bash
 pi-hub install --host 0.0.0.0 --port 6768   # 长期生效：写单元环境 + ~/.config/pi-hub/hub.env，再 pi-hub restart
-pi-hub start --host 0.0.0.0 --port 6768     # 未装 systemd 单元时的临时实例（装了单元这条会报错，改用 install --port）
+pi-hub start --host 0.0.0.0 --port 6768     # 一次性临时实例：不碰 systemd 单元，另起一个 detached hub
 pi-hub status                               # 生效值看 status 的 listen 字段（socket 真正绑的地址）
 ```
 
@@ -94,8 +94,13 @@ TOKEN=$(pi-hub token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
 ```
 
-`start` 用 detached 模式时会写 `~/.config/pi-hub/hub.json`（pid/port/host/startedAt）并把日志追加到
+`start` 用 detached 模式时会写 `~/.config/pi-hub/hub-<port>.json`（pid/port/host/startedAt，0600）并把日志追加到
 `~/.config/pi-hub/hub.log`；`stop` 优先按它精确定位进程（SIGTERM，5 s 不退再 SIGKILL）。
+pidfile 按端口分文件，pid/日志互不覆盖；升级前留下的单份 `hub.json` 只在 `port` 与目标端口一致时才被读（不迁移、不删）。
+
+**临时实例（契约 A）**：显式 `--port`/`--host` = 临时实例 —— `start` 一律后台 detach（即使装了 systemd 单元也不碰它），
+`stop --port N` 只按该端口 pidfile 停（没有 pidfile → 退出码 1 并指路，不动 systemd），`restart --port N` 只重启该端口。
+长期改端口/监听地址用 `pi-hub install --port N --host H`（写 `hub.env`，再 `pi-hub restart`）。
 
 自测与冒烟测试（源码仓内）：
 
@@ -235,6 +240,13 @@ pi-hub uninstall --purge    # 额外删 ~/.config/pi-hub/hub.env 与 update-cach
 `spawn pi ENOENT`（建会话/模型列表全挂），而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
 `install` 渲染的单元会把 `%h/.pi/agent/bin` 放在 PATH 最前，并写绝对路径启动 node。
 
+### 真 systemd 冒烟（`scripts/systemd-smoke.sh`）
+
+单测用假 `systemctl`，验不了真 systemd 语义（`EnvironmentFile` 是否进进程环境、cgroup 停得干净、单元文件真消失）。
+本机想验一遍就跑：`PI_HUB_REAL_SYSTEMD=1 bash scripts/systemd-smoke.sh`（或 `PI_HUB_REAL_SYSTEMD=1 node test/systemd-smoke.mjs`）。
+它会临时建一个 `pi-hub-smoke-<pid>-<rand>` 用户单元 + 临时 `PI_HUB_CONFIG_DIR` + 随机端口，跑完在 `trap` 里删掉；
+**不碰你的 `pi-hub` 单元与 `~/.config/pi-hub`**。不加开关时只打用法 / 打 `SKIP`（CI 不跑真 systemd）。
+
 ## 维护者：内部命令（`serve` / `boot`）
 
 这两条接受、能跑，但**不出现在 `-h` 里、也没有 `--help` 文案**（被用户敲到时会照常执行，只在 stderr 前加一行
@@ -264,7 +276,7 @@ hub 本身是纯 Node（纯 JS 依赖、无原生模块），Windows 上直接�
 ```powershell
 npm i -g pi-hub-server@latest
 pi-hub status --doctor # 打印 platform: win32 x64 node vX / pi binary / write guard 来源
-pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid 记 hub.json）
+pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid 记 hub-<port>.json）
 ```
 
 - **`pi` 是 `pi.cmd`**：npm 在 Windows 上装出来的是批处理 shim，`spawn("pi")` 会直接 `EINVAL`。
@@ -557,7 +569,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PI_HUB_PORT` / `--port` | `6768` | 监听端口（优先级：flag > env > `listen.json` > 默认；长期生效用 `pi-hub install --port N`） |
+| `PI_HUB_PORT` / `--port` | `6768` | 监听端口（优先级：flag > env > `listen.json` > 默认；长期生效用 `pi-hub install --port N`，显式 `--port` 只起临时实例） |
 | `PI_HUB_WEB_TTL_MS` | `2592000000`（30 天） | 网页会话 cookie 有效期（毫秒） |
 | `PI_HUB_TOTP_SECRET` | 空（不启用） | base32 TOTP secret；设了则 `/v1/web/login` 与 `/v1/web/otp/redeem` 必须带 `totp`（`pi-hub install --totp` 生成） |
 | `PI_HUB_TRUST_PROXY` | off | `1` = 信任反向代理身份头（等价主令牌），见 `PI_HUB_PROXY_*` 与 docs/AUTH.md |
@@ -568,7 +580,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录（也是 `GET /v1/files` 的默认允许根） |
 | `PI_HUB_ALLOW_SESSION_FILES=0` | 开 | `0` = **关掉** `GET /v1/files`/`/v1/files/list` 的「会话 cwd 根」，只留 `PI_HUB_UPLOAD_DIR`（会话文件改回 403 `session_files_disabled`）；上传目录内的下载不受影响 |
-| `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub.json`）；多实例或测试隔离就靠它 |
+| `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub-<port>.json`）；多实例或测试隔离就靠它 |
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
 | `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须在这里显式列出（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
@@ -580,7 +592,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_ATTACH=off` | on | 关掉 attach 模式（桌面持有会话时也照样 spawn，退回「两个写者」；只用于排障） |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | pi 的标准 agent 根（**单一真源**）：owner 指针目录（`session-integrity/`）、`/v1/plugins`、扩展发现、默认会话库都从这里派生（`resolveAgentDir`/`AGENT_DIR`） |
 | `PI_HUB_EVICT_IDLE_MS` / `PI_HUB_HEARTBEAT_MS` | 见 `src/config.mjs` | 淘汰空闲会话阈值 / SSE 心跳间隔（后者主要用于测试压缩间隔） |
-| `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
+| `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub-<port>.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
 | `PI_HUB_ALLOW_SELF_UPDATE` | off（`!= "1"` 即关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑 `npm i -g pi-hub-server@latest`（默认关闭，403 会给主机侧命令） |

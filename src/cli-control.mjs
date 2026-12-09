@@ -5,8 +5,9 @@
 //      不许只把 systemctl 的退出码当成成功（以前 `systemctl restart` 停旧进程要等 30 s，用户不知道好没好）。
 //   2) 两种运行模式，判定顺序固定：
 //        有 systemd 用户单元（LoadState=loaded）→ 交给 systemd（restart/stop 才能一次停干净 cgroup）
-//        否则 → 自己 detach 一个 serve 进程，pid 落 CONFIG_DIR/hub.json
-//      `--port` 显式给了端口 = 一定是「临时实例」模式（测试与多实例都靠它，不碰 systemd）。
+//        否则 → 自己 detach 一个 serve 进程，pid 落 CONFIG_DIR/hub-<port>.json
+//      显式给了 `--port` 或 `--host` = 一定是「临时实例」模式（调用方传 forceDetach；不碰 systemd 单元）。
+//      pidfile 按端口分文件，多端口实例互不覆盖；旧的单份 hub.json 只在端口匹配时被读（不迁移、不删）。
 //   3) 所有外部命令都带 timeout（系统级硬规则）：systemctl/health 探测都不许无限等。
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +15,16 @@ import { execFile, spawn } from "node:child_process";
 import { logMaxBytesFromEnv, rotateLogFile } from "./log-rotate.mjs";
 
 export const UNIT = "pi-hub";
+/**
+ * 单元基本名（不带 `.service`）：`PI_HUB_UNIT_NAME` 覆盖，默认 `UNIT`。
+ * 冒烟脚本（scripts/systemd-smoke.sh）靠它用一个临时 unit 名跑真 systemd，绝不碰用户的 `pi-hub`。
+ * 末尾的 `.service`/`.timer` 后缀接受但在名字里去掉：`--unit pi-hub.service` 不该生成 `pi-hub.service.service`。
+ */
+export function unitNameOf(env = process.env) {
+  const raw = String(env.PI_HUB_UNIT_NAME ?? "").trim();
+  if (!raw) return UNIT;
+  return raw.replace(/\.(service|timer)$/, "");
+}
 /** systemd 单次操作的上限：正常 stop/start 都在 1 s 级，卡住就是真有东西拖着，早点报出来。 */
 export const SYSTEMCTL_TIMEOUT_MS = 20000;
 /** 起进程之后等 health 的上限（慢机器 + pi 版本探测在后台跑，不需要它）。 */
@@ -49,7 +60,7 @@ function parseShow(text) {
  * 返回 `{usable, loaded, active, sub, mainPid, since, reason}`。
  * 非 Linux / systemctl 不在 PATH / 单元没装 —— 都只是 `usable:false`，调用方退回 detach 模式。
  */
-export async function systemdState({ unit = UNIT, env = process.env, timeout = 4000 } = {}) {
+export async function systemdState({ env = process.env, unit = unitNameOf(env), timeout = 4000 } = {}) {
   if (process.platform !== "linux") return { usable: false, reason: "非 Linux，没有 systemd 用户单元" };
   if (env.PI_HUB_NO_SYSTEMD === "1") return { usable: false, reason: "PI_HUB_NO_SYSTEMD=1" };
   const res = await run(
@@ -73,33 +84,55 @@ export async function systemdState({ unit = UNIT, env = process.env, timeout = 4
   };
 }
 
-/** pidfile：detach 起来的 hub 自己写（serve 监听成功后写一次），stop 靠它精确定位。 */
-export function pidFile(configDir) {
+/**
+ * pidfile：detach 起来的 hub 自己写（serve 监听成功后写一次），stop 靠它精确定位。
+ * 按端口分文件（`hub-<port>.json`）：同机跑多个端口的临时实例时不会互相覆盖。
+ */
+export function pidFile(configDir, port) {
+  return path.join(configDir, `hub-${port}.json`);
+}
+
+/** cli-r1 及更早的单份 pidfile（不分端口）；只在端口匹配时兼容读，不迁移、不删。 */
+export function legacyPidFile(configDir) {
   return path.join(configDir, "hub.json");
 }
 
-export function readPidFile(configDir) {
+function readPidFileAt(file) {
   try {
-    const data = JSON.parse(fs.readFileSync(pidFile(configDir), "utf8"));
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
     return Number.isInteger(data?.pid) && data.pid > 0 ? data : null;
   } catch {
     return null;
   }
 }
 
+/**
+ * 读目标端口的 pidfile：先 `hub-<port>.json`，再回落旧 `hub.json`（**仅当**它的 port 就是这个端口）。
+ * 回落只为兼容升级前留下的老实例；旧文件保持原样（在跑的老实例还要靠它被 stop 认出来）。
+ */
+export function readPidFile(configDir, port) {
+  const own = readPidFileAt(pidFile(configDir, port));
+  if (own) return own;
+  const legacy = readPidFileAt(legacyPidFile(configDir));
+  if (legacy && Number(legacy.port) === Number(port)) return legacy;
+  return null;
+}
+
+/** 写 pidfile：用 info.port 决定文件名（serve 传的是真正绑定的端口）。 */
 export function writePidFile(configDir, info) {
   try {
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(pidFile(configDir), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    fs.writeFileSync(pidFile(configDir, info.port), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     return true;
   } catch {
     return false;
   }
 }
 
-export function clearPidFile(configDir) {
+/** 按端口清 pidfile（旧 `hub.json` 不动：那是别的端口/老实例的凭据）。 */
+export function clearPidFile(configDir, port) {
   try {
-    fs.unlinkSync(pidFile(configDir));
+    fs.unlinkSync(pidFile(configDir, port));
     return true;
   } catch {
     return false;
@@ -202,10 +235,11 @@ export async function terminatePid(pid, { timeoutMs = 5000 } = {}) {
 
 /**
  * `start` 的实现（只保证「起来且能应答」这一点，不做 auth/配对）。
+ * `forceDetach`：显式 --port/--host 的临时实例——即使装了 systemd 单元也一律 detach，连探测都不打。
  * 返回 `{ok, mode, pid, health, waitedMs, logFile, error}`。
  */
-export async function startHub({ entry, port, host, configDir, token, env = process.env, unit = UNIT }) {
-  const svc = await systemdState({ unit, env });
+export async function startHub({ entry, port, host, configDir, token, env = process.env, unit = unitNameOf(env), forceDetach = false }) {
+  const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
   const mode = svc.usable ? "systemd" : "detached";
   let pid = null;
   let logFile = null;
@@ -222,18 +256,30 @@ export async function startHub({ entry, port, host, configDir, token, env = proc
     // 端口上确实是 hub、只是不认本机令牌（换了 PI_HUB_CONFIG_DIR / 令牌文件不一致）：
     // 进程起来了就得如实说「起来了但有令牌问题」，别报成「启动失败」让人重复拉起。
     if (health.unauthorized) return { ok: true, mode, pid, logFile, health, warn: `本机令牌与 hub 不一致（${health.status}）：检查 PI_HUB_CONFIG_DIR` };
-    return { ok: false, mode, pid, logFile, health, error: "hub 起来了但 /v1/health 没有应答" };
+    // detach 起来但没应答：把刚 spawn 的子进程回收，别在端口上留一个半死的 serve（best-effort）。
+    let cleaned = false;
+    if (pid) {
+      try {
+        await terminatePid(pid, { timeoutMs: 3000 });
+      } catch {
+        /* best-effort */
+      }
+      cleaned = !pidAlive(pid);
+    }
+    return { ok: false, mode, pid, logFile, health, cleaned, error: "hub 起来了但 /v1/health 没有应答" };
   }
-  const after = pid ? null : await systemdState({ unit, env });
+  const after = pid || forceDetach ? null : await systemdState({ unit, env }); // detach 时 pid 已由 serve 写进 pidfile
   return { ok: true, mode, pid: pid ?? after?.mainPid ?? null, logFile, health, waitedMs: health.waitedMs };
 }
 
 /**
  * `stop`：有 systemd 就走 stop（一次停干净整个 cgroup），否则 pidfile → SIGTERM → SIGKILL。
+ * `pidfileOnly`（显式 --port 的临时实例）：只认这个端口的 pidfile，绝不碰 systemd；
+ * 没有 pidfile 就返回 `noInstance:true`（调用方据此 exit 1 并指路），不猜、不扫端口杀进程。
  * `{ok, mode, how, wasRunning}`；本来就没跑 = `ok:true, wasRunning:false`（幂等，不算错）。
  */
-export async function stopHub({ port, configDir, token, env = process.env, unit = UNIT, timeoutMs = 8000 }) {
-  const svc = await systemdState({ unit, env });
+export async function stopHub({ port, configDir, token, env = process.env, unit = unitNameOf(env), timeoutMs = 8000, pidfileOnly = false }) {
+  const svc = pidfileOnly ? { usable: false } : await systemdState({ unit, env });
   if (svc.usable) {
     const before = await probeHealth({ port, token });
     const res = await run("systemctl", ["--user", "stop", unit], { timeout: timeoutMs, env });
@@ -241,15 +287,31 @@ export async function stopHub({ port, configDir, token, env = process.env, unit 
     const after = await waitHealthDown({ port, token, timeoutMs: 5000 });
     return { ok: after.down, mode: "systemd", how: "systemd", wasRunning: before.up, health: after };
   }
-  const info = readPidFile(configDir);
+  const info = readPidFile(configDir, port);
+  if (pidfileOnly && !info) return { ok: false, mode: "detached", how: "none", wasRunning: false, noInstance: true };
+  // pidfile 可能是旧 `hub.json` 里 systemd 实例的 MainPID（0.22.0 的 systemd hub 也写它）：
+  // 只读探一次 systemd，MainPID 相同就拒绕 —— 绝不向 systemd 的 MainPID 发信号。
+  if (pidfileOnly) {
+    const sysd = await systemdState({ unit, env });
+    if (sysd.usable && sysd.mainPid && sysd.mainPid === info.pid) {
+      return {
+        ok: false,
+        mode: "systemd",
+        how: "none",
+        wasRunning: true,
+        systemdOwned: true,
+        error: `端口 ${port} 上是 systemd 管的实例（MainPID 相同）→ 用不带 --port 的 \`pi-hub stop\``,
+      };
+    }
+  }
   const before = await probeHealth({ port, token });
   if (!before.up && !pidAlive(info?.pid)) {
-    clearPidFile(configDir);
+    clearPidFile(configDir, port);
     return { ok: true, mode: "detached", how: "none", wasRunning: false };
   }
   const how = info?.pid ? await terminatePid(info.pid, { timeoutMs }) : "no_pidfile";
   const after = await waitHealthDown({ port, token, timeoutMs: 5000 });
-  if (after.down) clearPidFile(configDir);
+  if (after.down) clearPidFile(configDir, port);
   return { ok: after.down, mode: "detached", how, wasRunning: before.up || Boolean(info?.pid), health: after };
 }
 
@@ -267,10 +329,10 @@ async function waitHealthDown({ port, token, timeoutMs = 5000 }) {
  * `restart` = stop + start，但**每一步都单独报**（哪一步慢了用户得看得见）。
  * 返回 `{ok, mode, steps:[{name, ok, ms, detail}], health, totalMs}`。
  */
-export async function restartHub({ entry, port, host, configDir, token, env = process.env, unit = UNIT }) {
+export async function restartHub({ entry, port, host, configDir, token, env = process.env, unit = unitNameOf(env), forceDetach = false }) {
   const started = Date.now();
   const steps = [];
-  const svc = await systemdState({ unit, env });
+  const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
   if (svc.usable) {
     const res = await run("systemctl", ["--user", "restart", unit], { timeout: SYSTEMCTL_TIMEOUT_MS, env });
     steps.push({
@@ -285,21 +347,27 @@ export async function restartHub({ entry, port, host, configDir, token, env = pr
     return { ok: health.ok, mode: "systemd", steps, health, totalMs: Date.now() - started };
   }
 
-  const stopped = await stopHub({ port, configDir, token, env, unit });
-  steps.push({ name: "stop", ok: stopped.ok, ms: 0, detail: stopped.wasRunning ? stopped.how : "本来就没跑" });
-  if (!stopped.ok) return { ok: false, mode: "detached", steps, totalMs: Date.now() - started };
-  const startedHub = await startHub({ entry, port, host, configDir, token, env, unit });
+  const stopped = await stopHub({ port, configDir, token, env, unit, pidfileOnly: forceDetach });
+  // 临时实例没有 pidfile = 本来就没在跑：直接起，不算失败。
+  steps.push({
+    name: "stop",
+    ok: stopped.ok || Boolean(stopped.noInstance),
+    ms: 0,
+    detail: stopped.error ?? (stopped.noInstance ? "没有临时实例（直接起）" : stopped.wasRunning ? stopped.how : "本来就没跑"),
+  });
+  if (!stopped.ok && !stopped.noInstance) return { ok: false, mode: "detached", steps, error: stopped.error, totalMs: Date.now() - started };
+  const startedHub = await startHub({ entry, port, host, configDir, token, env, unit, forceDetach });
   steps.push({ name: "start", ok: startedHub.ok, ms: startedHub.waitedMs ?? 0, detail: startedHub.ok ? `pid ${startedHub.pid ?? "?"}` : startedHub.error });
   return { ok: startedHub.ok, mode: "detached", steps, health: startedHub.health, pid: startedHub.pid, logFile: startedHub.logFile, totalMs: Date.now() - started };
 }
 
 /** `status` 的取数（不打 systemctl 改状态；只读 + 一次 health）。 */
-export async function statusSnapshot({ port, host, configDir, token, env = process.env, unit = UNIT }) {
+export async function statusSnapshot({ port, host, configDir, token, env = process.env, unit = unitNameOf(env) }) {
   const [svc, health] = await Promise.all([
     systemdState({ unit, env }),
     probeHealth({ port, token }),
   ]);
-  const info = readPidFile(configDir);
+  const info = readPidFile(configDir, port);
   return { port, host, svc, health, pidfile: info, pidAlive: pidAlive(info?.pid) };
 }
 

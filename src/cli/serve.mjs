@@ -58,7 +58,8 @@ export async function run(ctx) {
   }
   const token = hub.token;
   // pidfile：detach 模式（`pi-hub start` / `web` 后台拉起）与 systemd 都对得上号的唯一凭据，
-  // stop 靠它精确 SIGTERM，不用去扫端口猜 pid。写失败不影响服务。
+  // stop 靠它精确 SIGTERM，不用去扫端口猜 pid。按端口命名（hub-<port>.json）：
+  // 同一台机器上的多个临时实例各写各的。写失败不影响服务。
   writePidFile(CONFIG_DIR, { pid: process.pid, port: address.port, host: listen.host, startedAt: new Date().toISOString() });
   // 重启后的收尾：把 restart.json 标 ready，并按开关重建被中断的会话（**绝不重发 prompt**）。
   // 放在监听成功之后：新进程真的占住端口了才算「重启成功」，客户端轮询 restart 状态等这一笔。
@@ -138,7 +139,7 @@ export async function run(ctx) {
       // 用户不知道成没成功）。3 s 内收不完就自己走：进程已经收到停止信号，硬退不会漏掉写入。
       const hardExit = setTimeout(() => {
         console.error("关闭超时（3s）：强制退出（未断的 SSE 由客户端重连处理）");
-        clearPidFile(CONFIG_DIR);
+        clearPidFile(CONFIG_DIR, address.port);
         process.exit(0);
       }, 3000);
       hardExit.unref();
@@ -147,7 +148,7 @@ export async function run(ctx) {
       } catch (err) {
         console.error(`关闭出错：${err.message}`);
       }
-      clearPidFile(CONFIG_DIR);
+      clearPidFile(CONFIG_DIR, address.port);
       process.exit(0);
     });
   }

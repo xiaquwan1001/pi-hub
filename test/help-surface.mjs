@@ -154,6 +154,20 @@ try {
     check("status --port 越界 → exit 2", outOfRange.code === 2 && /1\.\.65535/.test(outOfRange.err), `${outOfRange.code} ${outOfRange.err.trim().split("\n")[0]}`);
   }
 
+  // ---------- 5c. 契约 A：显式 --port/--host = 临时实例的口径 ----------
+  {
+    const start = await runCli(["--help", "start"]);
+    check("--help start 讲清临时实例（不碰 systemd 单元）", /临时实例/.test(start.out) && /不碰 systemd 单元/.test(start.out), start.out.split("\n").find((l) => l.includes("临时实例")) ?? "");
+    check("--help start 指路 install --port N --host H", /install --port N --host H/.test(start.out));
+    check("--help start 不再说「会直接报错」", !/会直接报错/.test(start.out));
+    const stop = await runCli(["--help", "stop"]);
+    check("--help stop 讲清 --port 只停临时实例", /临时实例/.test(stop.out) && /不带 --port/.test(stop.out));
+    const restart = await runCli(["--help", "restart"]);
+    check("--help restart 讲清 --port 只重启临时实例", /临时实例/.test(restart.out) && /install --port N --host H/.test(restart.out));
+    const general = await runCli(["-h"]);
+    check("-h 的地址段讲清临时实例 vs install", /临时实例/.test(general.out) && /install --host\/--port/.test(general.out));
+  }
+
   // ---------- 6. internal：没有对外帮助，但照常可执行 ----------
   for (const name of ["serve", "boot"]) {
     const help = await runCli(["--help", name]);

@@ -65,6 +65,7 @@ async function web(ctx) {
       fs.mkdirSync(ctx.CONFIG_DIR, { recursive: true, mode: 0o700 });
       rotateLogFile(logFile, logMaxBytesFromEnv(process.env));
       const out = fs.openSync(logFile, "a", 0o600);
+      // pidfile 由 serve 自己在监听成功后按端口写（hub-<port>.json）：这里只管起进程，不复制一份。
       const child = spawn(process.execPath, [ctx.SELF_ENTRY, "serve", "--host", host, "--port", String(port)], {
         detached: true,
         stdio: ["ignore", out, out],

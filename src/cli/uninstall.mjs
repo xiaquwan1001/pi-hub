@@ -7,14 +7,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { systemdState } from "../cli-control.mjs";
+import { systemdState, unitNameOf } from "../cli-control.mjs";
 import {
-  UNIT_FILES,
   UPDATE_CACHE_NAME,
   applySystemctl,
   hubEnvPath,
   systemctlUsable,
   unitDir,
+  unitFilesOf,
 } from "../systemd-install.mjs";
 
 /** 卸载时不许碰的用户数据（`--purge` 也不碰）。 */
@@ -29,16 +29,41 @@ const exists = (pathname) => {
   }
 };
 
+/**
+ * `--unit <name>`（隐藏 flag）：与分析 `install --unit` 同一套规则（systemd 单元基本名，
+ * `.service`/`.timer` 后缀可省）。默认取 `PI_HUB_UNIT_NAME` / `pi-hub`。
+ */
+function unitNameFrom(ctx) {
+  const raw = ctx.flag("--unit", null);
+  if (raw === null) {
+    // `--unit` 出现却不带值（末尾，或后面是另一个 flag）不是「用默认值」，是用法错误。
+    if (ctx.has("--unit")) {
+      console.error("pi-hub uninstall: --unit 需要一个 systemd 单元名（没给值）");
+      process.exit(2);
+    }
+    return unitNameOf(process.env);
+  }
+  const name = String(raw).trim().replace(/\.(service|timer)$/, "");
+  if (!/^[A-Za-z0-9_.-]+$/.test(name) || name.startsWith("-")) {
+    console.error(`pi-hub uninstall: --unit 需要合法的 systemd 单元名（收到 ${raw}）`);
+    process.exit(2);
+  }
+  return name;
+}
+
 export async function run(ctx) {
   const dryRun = ctx.has("--dry-run");
   const purge = ctx.has("--purge");
   // 隐藏 flag：与 install 对称，只给测试/非标准部署用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
+  // 隐藏 flag `--unit <name>`：只卸这个单元名（冒烟脚本靠它删临时单元，绝不碰用户的 `pi-hub`）。
+  const unitName = unitNameFrom(ctx);
+  process.env.PI_HUB_UNIT_NAME = unitName;
 
   const dir = unitDir(process.env);
   const configDir = ctx.CONFIG_DIR;
-  const unitFiles = UNIT_FILES.map((name) => ({ name, path: path.join(dir, name) })).filter((unit) => exists(unit.path));
+  const unitFiles = unitFilesOf(unitName).map((name) => ({ name, path: path.join(dir, name) })).filter((unit) => exists(unit.path));
   const purgeFiles = [hubEnvPath(configDir), path.join(configDir, UPDATE_CACHE_NAME)].filter((file) => exists(file));
   const kept = KEPT_FILES.filter((file) => exists(path.join(configDir, file)));
 

@@ -261,8 +261,8 @@
             再执行 <code>pi-hub status --doctor</code>，看到 <code>models: N available</code> 才说明「第一句话」能成功。
             <code>models: 0 available</code> 时 hub 健康但发消息必失败。</dd>
           <dt>端口</dt>
-          <dd>默认 <code>6768</code>。只有两处会改它：启动参数 <code>--port N</code>，或持久化的
-            <code>~/.config/pi-hub/hub.env</code>（用 <code>pi-hub install --port N</code> 写，0600）。</dd>
+          <dd>默认 <code>6768</code>。两处会改它：一次性启动参数 <code>--port N</code>（= 临时实例），
+            或持久化的 <code>~/.config/pi-hub/hub.env</code>（用 <code>pi-hub install --port N</code> 写，0600）。</dd>
           <dt>监听地址</dt>
           <dd><code>127.0.0.1</code>（默认）= 只有本机能连；<code>0.0.0.0</code> = 所有网卡都能连。
             「谁能连上」先由监听地址决定，再由来源网段白名单 <code>PI_HUB_ALLOW_CIDRS</code> 决定，最后才轮到令牌。</dd>
@@ -333,8 +333,8 @@ pi-hub restart    # 停 → 起 → 等应答，每步耗时都打出来</code><
 pi-hub install --host 0.0.0.0 --port 6768
 pi-hub restart
 
-# 装了 systemd 单元后 --port/--host 不生效（会直接报错），长期改端口用 pi-hub install --port N；
-# 未装单元时才这样起临时实例：
+# 显式 --port/--host = 临时实例（不碰 systemd 单元，另起一个后台 hub）；
+# 长期改端口/监听地址用 pi-hub install --port N --host H（写 hub.env，再 pi-hub restart）：
 pi-hub start --host 0.0.0.0
 
 # 2) 查电脑的局域网 IP（挑 192.168.x.x / 10.x.x.x 那条）
@@ -510,7 +510,7 @@ cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 t
           </dd>
           <dt>换端口</dt>
           <dd>
-            <pre><code>pi-hub start --port 6799          # 未装单元时才有效（临时实例；装了单元会报错）
+            <pre><code>pi-hub start --port 6799          # 临时实例（不碰 systemd 单元；停它用 pi-hub stop --port 6799）
 pi-hub install --port 6799        # 长期生效（写 hub.env，运行中的 hub 要 restart）
 pi-hub status                     # 确认生效值和来源
 # 想回默认：删掉 hub.env 里的 PI_HUB_PORT 那行，再 pi-hub restart</code></pre>

@@ -56,10 +56,9 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
 
 地址 / 端口怎么定（优先级，高 → 低）
   命令行 --host/--port > PI_HUB_HOST/PI_HUB_PORT > 保存过的地址配置（~/.config/pi-hub 下）> 默认 127.0.0.1:6768
-  长期固定用 pi-hub install --host/--port（写进 systemd 单元的启动环境）；
-  没装 systemd 单元时，start / web / status 的 --host/--port 才是「这一次」的临时实例；
-  装了单元后这两个 flag 不生效（start 会直接报错），改端口请用 pi-hub install --port N。
-  （那份保存下来的地址配置文件归 install 管，路径见 pi-hub --help install。）
+  长期固定用 pi-hub install --host/--port（写 hub.env，再 pi-hub restart；详见 pi-hub --help install）；
+  显式 --port/--host = 临时实例（不碰 systemd 单元，另起一个 detached hub，日志 hub.log），
+  只影响这一次操作：长期改端口/监听地址用 pi-hub install --port N --host H。
 
 更多：pi-hub --help <command>；整页场景矩阵见 pi-hub web --tutorial`;
 
@@ -82,13 +81,14 @@ const COMMANDS = {
 用法: pi-hub start [--port N] [--host H] [--no-open]
 
 有 systemd 用户单元（pi-hub.service）就 systemctl --user start；没有就后台 detach 一个 serve，
-pid 记在 ~/.config/pi-hub/hub.json，日志追加到 ~/.config/pi-hub/hub.log。
+pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/hub.log。
 已在跑（health 通）→ 只提醒一句，仍然打印配对码，退出码 0（幂等）。
 
 收尾那行「配对码 NNNNNN」就是手机 App 设置页要的 6 位数字（5 分钟有效、一次性），
 同时打印手机该填的地址。要单独再要一个码：pi-hub token --pair。
---port/--host：装了 systemd 用户单元后不生效（会直接报错），长期改端口用 pi-hub install --port N；
-未装单元时才走临时实例（不碰 systemd）。
+--port/--host：显式给了任何一个 = 临时实例（不碰 systemd 单元，一律后台 detach 一个 serve，
+               自己的 pidfile 是 hub-<port>.json）；长期改端口/监听地址用 pi-hub install --port N --host H
+               （写 hub.env，再 pi-hub restart）。不给这两个 flag 时有单元走 systemd、没单元才 detach。
 --no-open  兼容旧写法（start 本来就不开浏览器；要看网页用 pi-hub web）。`,
 
   "restart": `pi-hub restart — 重启，并逐步报「停 / 起 / health」与各自耗时
@@ -99,14 +99,20 @@ pid 记在 ~/.config/pi-hub/hub.json，日志追加到 ~/.config/pi-hub/hub.log�
   1) stop：systemd 走 stop（整 cgroup），否则 pidfile → SIGTERM（5 s 不退就 SIGKILL）
   2) start：同 pi-hub start
   3) 等 /v1/health 应答（最多 15 s），成功才打 ✓ 并退出 0；否则退出 1 并给出看日志的命令
+--port/--host：显式给了 = 只重启这个端口的临时实例（pidfile 缺失 = 没在跑，直接起），
+             不碰 systemd 单元；长期改端口/监听地址用 pi-hub install --port N --host H。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,
 
   "stop": `pi-hub stop — 停 hub，确认端口 /v1/health 不再应答才返回
 
-用法: pi-hub stop [--port N]
+用法: pi-hub stop [--port N] [--host H]
 
 有 systemd 单元走 systemctl --user stop（一次停干净整个 cgroup）；否则按 pidfile SIGTERM。
-本来就没在跑 = 退出码 0（幂等）。`,
+本来就没在跑 = 退出码 0（幂等）。
+--port N / --host H：只停这个端口的临时实例（只认 pidfile，绝不碰 systemd）；没有 pidfile、或查到该端口
+          其实是 systemd 管的实例（MainPID 与 pidfile 相同）→ 退出码 1，并指路：用不带 --port（也不带 --host）的
+          \`pi-hub stop\` 走 systemctl，停干净整个 cgroup。
+长期改端口/监听地址用 pi-hub install --port N --host H（写 hub.env）。`,
 
   "web": `pi-hub web — 本机最快路径：确保回环 hub 在跑 → 一次性登录码 → 打开浏览器
 
@@ -172,6 +178,7 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
   --boot                额外装开机拉起会话的 timer（仅当 boot-sessions.json 存在）
   --dry-run / --print   只打印要写的文件全文，不执行任何 systemctl、不落盘
   --restart             装完直接重启 hub（走 pi-hub restart）
+  （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）
 
 幂等：内容相同就打 SKIP(unchanged)；不同则覆盖并打印 WROTE。绝不删用户手写的
 pi-hub.service.d/*.conf。开机自启还需要一句（不替你做 sudo）：
@@ -188,6 +195,7 @@ pi-hub.service.d/*.conf。开机自启还需要一句（不替你做 sudo）：
   --dry-run 只打印将要执行的动作，不执行任何 systemctl、不删文件
   --purge   额外删 hub.env 与 update-cache.json
             （token / devices.json / settings.json / boot-sessions.json 一律保留）
+  （隐藏）--unit <name> 只卸这个单元名（只给冒烟脚本用；默认 pi-hub）
 
 退出码：0 成功；1 systemctl 失败；2 参数/环境非法。`,
 };

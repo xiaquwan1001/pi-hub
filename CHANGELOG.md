@@ -5,6 +5,24 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.22.1 — 2026-12-09
+
+**临时实例真落地 + 依赖从 125 包降到 5 包 + 真 systemd 冒烟**
+
+- **显式 `--port/--host` = 真临时实例**（cli-r1 里只是提前报错）：`start`/`restart` 在这两个 flag 下**一律 detach**，
+  即使装了 systemd 单元也不调 `systemctl`（实测 0 次调用）；`stop --port N` 只停该端口的临时实例，
+  没有 pidfile 时明确指路「systemd 管的实例用不带 --port 的 `pi-hub stop`」，不再误停单元。
+- **pidfile 按端口分离**：`~/.config/pi-hub/hub-<port>.json`（0600），多个临时实例不再互相覆盖；
+  兼容旧 `hub.json`——仅当 `hub.json.port` 与目标端口一致时才采用，不迁移、不删除。
+- **依赖减肥**：`pi-mailbox` 0.7.4 把 `@earendil-works/pi-coding-agent` 的 peer 标 optional
+  （`pi-session-integrity` 早已如此），pi-hub 依赖抬到 `pi-mailbox ^0.7.4` / `pi-session-integrity ^0.5.3`。
+  实测 `npm i` 的包数 **125 → 5**、`node_modules` **171 MB → 1.7 MB**（pi-hub 只 import 两包的 `./contract`/`./core`，
+  运行期不需要 pi-coding-agent）。
+- **真 systemd 冒烟**：新增 `scripts/systemd-smoke.sh`（`PI_HUB_REAL_SYSTEMD=1` 才跑）——install → daemon-reload →
+  start → 健康检查 → `hub.env` 生效 → stop（端口无应答 + inactive）→ uninstall（unit 消失、token/settings 保留），
+  全程用临时 unit 名 `pi-hub-smoke-*`（新 `PI_HUB_UNIT_NAME` / 隐藏 `--unit`），`trap` 无条件清理，**不碰你的 `pi-hub` 单元**。
+  `test/systemd-smoke.mjs` 默认诚实 SKIP，CI 不会去碰 systemd。
+
 ## v0.22.0 — 2026-12-09
 
 **CLI 命令面收敛到 10 条 + `update` / `install` / `uninstall` 家族 + systemd 职责划分**

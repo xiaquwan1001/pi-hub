@@ -5,6 +5,9 @@
  *   2. 端口已被占用时 **不许打整屏 Node 栈崩**：要 reject + 一句人话，并且认得出占用者是另一个 pi-hub；
  *   3. 新命令面的日常路径：无参=status、start 幂等且打配对码、restart 步骤、stop 幂等、
  *      token 只输出令牌、token --pair 出 6 位码、status --doctor 的退出码口径。
+ *   4. 契约 A（临时实例）：显式 --port/--host 时即使装了 systemd 单元也一律 detach（0 次非探测
+ *      systemctl）、pidfile 是 hub-<port>.json；stop --port 只认该端口 pidfile（没有就 exit 1 并指路）；
+ *      旧 hub.json 仅在 port 匹配时被采用（不迁移、不删）。
  * 另外守一条不变量：listen.json 只在监听成功之后才写（失败不留污染下一次启动的配置）。
  *
  * 不 spawn pi：只跑 createHubServer().listen() 与 `bin/pi-hub.mjs`（后者启动时会后台探 pi 版本，
@@ -232,39 +235,165 @@ try {
     check("stop 成功且确认端口无应答", stop.code === 0 && /已停止/.test(stop.out), stop.out.trim());
     const afterStop = await runCli(["status", ...args], { env });
     check("stop 之后 status 退出码 1", afterStop.code === 1 && /未运行/.test(afterStop.out));
-    const stopAgain = await runCli(["stop", ...args], { env });
-    check("stop 幂等（本来没跑也算成功）", stopAgain.code === 0 && /本来就没在跑/.test(stopAgain.out));
+    // 显式 --port 的 stop 只认该端口的 pidfile：pidfile 已经清掉 ⇒ 退出码 1 并指路（契约 A）。
+    const stopAgainPort = await runCli(["stop", ...args], { env });
+    check(
+      "stop --port 再跑一次：没有 pidfile → exit 1 并指路",
+      stopAgainPort.code === 1 && /没有临时实例/.test(`${stopAgainPort.out}${stopAgainPort.err}`),
+      `${stopAgainPort.code} ${`${stopAgainPort.out}${stopAgainPort.err}`.trim().split("\n")[0]}`,
+    );
+    // 不带 --port 的 stop 仍幂等（没在跑 = 成功）。
+    const stopAgain = await runCli(["stop"], { env: { ...env, PI_HUB_PORT: String(port) } });
+    check("stop（不带 --port）幂等（本来没跑也算成功）", stopAgain.code === 0 && /本来就没在跑/.test(stopAgain.out), `${stopAgain.code} ${stopAgain.out.trim().split("\n")[0]}`);
   }
 
-  // ---------- 4c2. 装了 systemd 单元时 start --port 提前报错（不再等 15 s health） ----------
-  // 非 Linux 没有 systemd 用户单元（systemdState 直接判 not usable），skip 而不是伪造 PASS/FAIL。
+  // ---------- 4c2. 显式 --port/--host = 临时实例：装了 systemd 单元也一律 detach ----------
+  // 契约 A：假 systemctl 报 LoadState=loaded（单元在），start --port 仍必须后台 detach：
+  // 不调 systemctl start/stop/restart（连探测都不该有），pidfile 落在 hub-<port>.json。
+  // 非 Linux 没有 systemd 用户单元，这些用例没法验「装了单元也 detach」⇒ 诚实 SKIP。
   if (process.platform !== "linux") {
-    console.log("SKIP 4c2（需要 Linux + systemd 用户单元；当前 " + process.platform + "）");
+    console.log("SKIP 4c2/4c3（需要 Linux + 假 systemctl；当前 " + process.platform + "）");
   } else {
     const fakeBin = path.join(tmp, "fake-systemd-bin");
+    const fakeLog = path.join(tmp, "fake-systemctl.log");
     fs.mkdirSync(fakeBin, { recursive: true });
     fs.writeFileSync(
       path.join(fakeBin, "systemctl"),
       `#!/bin/sh
+printf '%s\\n' "$*" >> "${fakeLog}"
 case "$*" in
-  *LoadState*) printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nNRestarts=0\n'; exit 0 ;;
+  *LoadState*) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n'; exit 0 ;;
 esac
 exit 0
 `,
       { mode: 0o755 },
     );
+    const cfg = path.join(tmp, "cfg-temp-instance");
     const port = await freePort();
-    const began = Date.now();
-    const res = await runCli(["start", "--port", String(port), "--host", "127.0.0.1"], {
-      env: { PATH: `${fakeBin}:${process.env.PATH}`, PI_HUB_NO_SYSTEMD: "" },
-    });
-    check("有 systemd 单元时 start --port → exit 2", res.code === 2, `${res.code} ${res.err.trim().split("\n")[0]}`);
-    check(
-      "start --port 说清「--port/--host 不生效」并指 install --port",
-      /--port\/--host 不生效/.test(res.err) && /install --port/.test(res.err),
-      res.err.trim().split("\n").slice(0, 2).join(" | "),
-    );
-    check("start --port 提前返回（不等 health 15 s）", Date.now() - began < 10000, `${Date.now() - began}ms`);
+    const env = { PATH: `${fakeBin}:${process.env.PATH}`, PI_HUB_CONFIG_DIR: cfg, PI_HUB_PORT: String(port) };
+    const pidfile = path.join(cfg, `hub-${port}.json`);
+    const systemctlCalls = () => {
+      try {
+        return fs.readFileSync(fakeLog, "utf8").split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    };
+
+    const started = await runCli(["start", "--port", String(port), "--host", "127.0.0.1"], { env });
+    check("有 systemd 单元时 start --port 仍 detach（exit 0，不再 exit 2）", started.code === 0, `${started.code} ${started.err.trim().split("\n")[0]}`);
+    check("start --port 输出点明「临时实例」", /临时实例/.test(started.out) && /不碰 systemd 单元/.test(started.out), started.out.trim().split("\n")[0]);
+    let info = null;
+    try {
+      info = JSON.parse(fs.readFileSync(pidfile, "utf8"));
+    } catch {
+      info = null;
+    }
+    check("临时实例写按端口的 pidfile hub-<port>.json（含 pid/port/host/startedAt）", info?.port === port && Number.isInteger(info?.pid) && info?.host === "127.0.0.1" && Boolean(info?.startedAt), `${pidfile} → ${JSON.stringify(info)}`);
+    check("不再写旧的单份 hub.json", !fs.existsSync(path.join(cfg, "hub.json")));
+    const up = await fetch(`http://127.0.0.1:${port}/v1/health`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
+    check("临时实例 /v1/health 有应答", up !== null, up ? `HTTP ${up.status}` : "无应答");
+    const callsAfterStart = systemctlCalls();
+    check("start 期间一次 systemctl 都没调（含探测）", callsAfterStart.length === 0, callsAfterStart.join(" | "));
+
+    const stopped = await runCli(["stop", "--port", String(port)], { env });
+    check("stop --port 停掉临时实例", stopped.code === 0 && /已停止/.test(stopped.out), `${stopped.code} ${stopped.out.trim().split("\n")[0]}`);
+    check("stop --port 后 pidfile 已清", !fs.existsSync(pidfile));
+    const down = await fetch(`http://127.0.0.1:${port}/v1/health`, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+    check("stop --port 后端口无应答", down === null);
+    const callsAfterStop = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable)\b/.test(line));
+    check("stop --port 没碰 systemd（无 start/stop/restart 调用）", callsAfterStop.length === 0, callsAfterStop.join(" | "));
+
+    // ---------- 4c3. 没有 pidfile 的端口：stop --port 必须 exit 1 + 指路，且不动 systemd ----------
+    {
+      const emptyCfg = path.join(tmp, "cfg-no-instance");
+      const otherPort = await freePort();
+      const res = await runCli(["stop", "--port", String(otherPort)], { env: { ...env, PI_HUB_CONFIG_DIR: emptyCfg } });
+      const text = `${res.out}${res.err}`;
+      check("没有 pidfile 时 stop --port → exit 1", res.code === 1, `${res.code} ${text.trim().split("\n")[0]}`);
+      check("stop --port 指路：临时实例 / 不带 --port 的 pi-hub stop", /没有临时实例/.test(text) && /不带 --port 的/.test(text), text.trim().split("\n").slice(0, 2).join(" | "));
+      const paused = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable)\b/.test(line));
+      check("没有 pidfile 时 stop --port 不碰 systemd", paused.length === 0, paused.join(" | "));
+      check("没有 pidfile 的 stop --port 不乱写 pidfile", !fs.existsSync(path.join(emptyCfg, `hub-${otherPort}.json`)));
+    }
+
+    // ---------- 4c3b. `stop --host` = 临时实例口径：不得调 systemctl stop ----------
+    {
+      fs.writeFileSync(fakeLog, "");
+      const hostCfg = path.join(tmp, "cfg-host-only");
+      const hostPort = await freePort();
+      const res = await runCli(["stop", "--host", "127.0.0.1"], { env: { ...env, PI_HUB_CONFIG_DIR: hostCfg, PI_HUB_PORT: String(hostPort) } });
+      const text = `${res.out}${res.err}`;
+      check("stop --host 走临时实例口径（exit 1 + 没有临时实例）", res.code === 1 && /没有临时实例/.test(text), `${res.code} ${text.trim().split("\n")[0]}`);
+      const mutations = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable)\b/.test(line));
+      check("stop --host 不调 systemctl stop（与 --port 同口径）", mutations.length === 0, mutations.join(" | "));
+    }
+  }
+
+  // ---------- 4c4. 旧 hub.json 兼容：只在 port 与目标端口一致时采用（不迁移、不删） ----------
+  {
+    const { pidFile, readPidFile } = await import("../src/cli-control.mjs");
+    const dir = path.join(tmp, "cfg-legacy-pid");
+    fs.mkdirSync(dir, { recursive: true });
+    const legacy = path.join(dir, "hub.json");
+    const legacyInfo = { pid: process.pid, port: 51234, host: "127.0.0.1", startedAt: new Date().toISOString() };
+    fs.writeFileSync(legacy, JSON.stringify(legacyInfo));
+    check("pidfile 命名是 hub-<port>.json", pidFile(dir, 6799) === path.join(dir, "hub-6799.json"), pidFile(dir, 6799));
+    check("旧 hub.json 端口匹配时被采用", readPidFile(dir, 51234)?.pid === process.pid, JSON.stringify(readPidFile(dir, 51234)));
+    check("旧 hub.json 端口不匹配时被忽略", readPidFile(dir, 51235) === null, JSON.stringify(readPidFile(dir, 51235)));
+    check("读旧 hub.json 不迁移也不删（文件仍在）", fs.existsSync(legacy) && !fs.existsSync(pidFile(dir, 51234)));
+    fs.writeFileSync(pidFile(dir, 51234), JSON.stringify({ pid: process.pid + 1, port: 51234, host: "127.0.0.1" }));
+    check("按端口的 pidfile 优先于旧 hub.json", readPidFile(dir, 51234)?.pid === process.pid + 1, JSON.stringify(readPidFile(dir, 51234)));
+  }
+
+  // ---------- 4c5. 旧 hub.json 指向 systemd MainPID：stop --port 必须拒绕，绝不 SIGTERM MainPID ----------
+  if (process.platform !== "linux") {
+    console.log("SKIP 4c5（需要 Linux + 假 systemctl；当前 " + process.platform + "）");
+  } else {
+    const { pidAlive } = await import("../src/cli-control.mjs");
+    const target = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const fakeBinMainPid = path.join(tmp, "fake-systemd-mainpid");
+      const fakeLogMainPid = path.join(tmp, "fake-systemctl-mainpid.log");
+      fs.mkdirSync(fakeBinMainPid, { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeBinMainPid, "systemctl"),
+        `#!/bin/sh
+printf '%s\\n' "$*" >> "${fakeLogMainPid}"
+case "$*" in
+  *LoadState*) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=${target.pid}\nNRestarts=0\n'; exit 0 ;;
+esac
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const cfg = path.join(tmp, "cfg-systemd-owned");
+      fs.mkdirSync(cfg, { recursive: true });
+      const port = await freePort();
+      fs.writeFileSync(path.join(cfg, "hub.json"), JSON.stringify({ pid: target.pid, port, host: "127.0.0.1", startedAt: new Date().toISOString() }));
+      const res = await runCli(["stop", "--port", String(port)], { env: { PATH: `${fakeBinMainPid}:${process.env.PATH}`, PI_HUB_CONFIG_DIR: cfg } });
+      const text = `${res.out}${res.err}`;
+      check("stop --port 遇到 systemd MainPID → exit 1", res.code === 1, `${res.code} ${text.trim().split("\n")[0]}`);
+      check("输出指路「systemd 管的实例」", /systemd 管的实例/.test(text), text.trim().split("\n")[0]);
+      check("靶进程未被杀（没有 SIGTERM systemd MainPID）", pidAlive(target.pid), `pid ${target.pid}`);
+      let calls = [];
+      try {
+        calls = fs.readFileSync(fakeLogMainPid, "utf8").split("\n").filter(Boolean);
+      } catch {
+        calls = [];
+      }
+      const mutations = calls.filter((line) => / (start|stop|restart|enable|disable)\b/.test(line));
+      check("判 systemd 管只做只读探测（0 次变更类 systemctl）", mutations.length === 0, mutations.join(" | "));
+    } finally {
+      target.kill("SIGKILL");
+      await new Promise((resolve) => target.once("close", resolve));
+    }
+  }
+
+  // ---------- 4f. `install --unit` 不带值 = 用法错误（不是静默用默认值） ----------
+  {
+    const res = await runCli(["install", "--dry-run", "--unit"]);
+    check("install --dry-run --unit（无值）→ exit 2", res.code === 2 && /--unit/.test(res.err), `${res.code} ${res.err.trim().split("\n")[0]}`);
   }
 
   // ---------- 4d. status 的「地址」以 /v1/health.listen 为准（不是配置里写的那个） ----------

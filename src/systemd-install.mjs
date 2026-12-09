@@ -13,12 +13,28 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { run as defaultRun } from "./cli-control.mjs";
+import { UNIT as DEFAULT_UNIT_NAME, run as defaultRun } from "./cli-control.mjs";
 
-/** 单元名。`uninstall` 按这张表删，`install` 按这张表写。 */
-export const SERVICE_NAME = "pi-hub.service";
-export const BOOT_SERVICE_NAME = "pi-hub-boot.service";
-export const BOOT_TIMER_NAME = "pi-hub-boot.timer";
+/**
+ * 单元基本名：默认 `pi-hub`（与 `src/cli-control.mjs` 的 `UNIT` 同源）。
+ * `install`/`uninstall --unit <name>` 会给别的名字（冒烟脚本用临时名字，避免撞用户单元）。
+ * 文件名一律 `<unit>.service` / `<unit>-boot.service` / `<unit>-boot.timer`。
+ */
+export { DEFAULT_UNIT_NAME };
+export const SERVICE_NAME = `${DEFAULT_UNIT_NAME}.service`;
+export const BOOT_SERVICE_NAME = `${DEFAULT_UNIT_NAME}-boot.service`;
+export const BOOT_TIMER_NAME = `${DEFAULT_UNIT_NAME}-boot.timer`;
+
+export function serviceNameOf(unitName = DEFAULT_UNIT_NAME) {
+  return `${unitName}.service`;
+}
+export function bootServiceNameOf(unitName = DEFAULT_UNIT_NAME) {
+  return `${unitName}-boot.service`;
+}
+export function bootTimerNameOf(unitName = DEFAULT_UNIT_NAME) {
+  return `${unitName}-boot.timer`;
+}
+
 export const HUB_ENV_NAME = "hub.env";
 export const UPDATE_CACHE_NAME = "update-cache.json";
 /** systemctl 单次操作的上限：daemon-reload / enable 正常都是亚秒级，卡住就是真有东西拖着。 */
@@ -34,8 +50,10 @@ export function readTemplate(name, { fsImpl = fs } = {}) {
 /**
  * 模板 → unit 正文：`__NODE__`/`__ENTRY__`/`__HOME__` 换成本机绝对路径。
  * 三处占位必须全部替换掉：漏一个就等于把占位符交给 systemd（ExecStart 直接启动失败）。
+ * 模板里的单元交叉引用（boot 单元的 `Requires=`/`After=`、timer 的 `Unit=`）跟着 `unitName` 走：
+ * 模板不改成占位符（它是产品名 `pi-hub` 写成的），非默认名字时做一次前缀替换。
  */
-export function renderUnit(template, { node, entry, home, configDir }) {
+export function renderUnit(template, { node, entry, home, configDir, unitName = DEFAULT_UNIT_NAME }) {
   const values = {
     __NODE__: node,
     __ENTRY__: entry,
@@ -48,6 +66,13 @@ export function renderUnit(template, { node, entry, home, configDir }) {
     if (!value) throw new Error(`renderUnit: ${placeholder} 没有值`);
   }
   let out = String(template);
+  if (unitName !== DEFAULT_UNIT_NAME) {
+    // 在替换占位符**之前**改模板里的单元引用（`Requires=`/`After=`/`Unit=`）：
+    // 之后做的话，`__ENTRY__` 换进来的 `.../bin/pi-hub.mjs` 会被当成 `pi-hub.` 前缀一起改掉（ExecStart 直接挂）。
+    // 先换长名字（`pi-hub-boot.`），否则 `pi-hub.` 会先把 `pi-hub-boot.service` 的前缀吃掉。
+    out = out.split(`${DEFAULT_UNIT_NAME}-boot.`).join(`${unitName}-boot.`);
+    out = out.split(`${DEFAULT_UNIT_NAME}.`).join(`${unitName}.`);
+  }
   for (const [placeholder, value] of Object.entries(values)) out = out.split(placeholder).join(value);
   const leftover = /__[A-Z]+__/.exec(out);
   if (leftover) throw new Error(`renderUnit: 模板里还有未替换的占位符 ${leftover[0]}`);
@@ -156,21 +181,22 @@ export function readHubEnvValue(content, key) {
  */
 export function planInstall({ env = process.env, node, entry, home, bootFileExists = false, opts = {}, fsImpl = fs }) {
   const dir = opts.systemdDir ? path.resolve(opts.systemdDir) : unitDir(env);
+  const unitName = opts.unitName ?? DEFAULT_UNIT_NAME;
   const files = [];
   const rendered = (name) =>
-    renderUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir: opts.configDir });
-  files.push({ label: SERVICE_NAME, path: path.join(dir, SERVICE_NAME), content: rendered("pi-hub.service.in"), mode: 0o644 });
+    renderUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir: opts.configDir, unitName });
+  files.push({ label: serviceNameOf(unitName), path: path.join(dir, serviceNameOf(unitName)), content: rendered("pi-hub.service.in"), mode: 0o644 });
   const bootInstalled = Boolean(opts.boot) && Boolean(bootFileExists);
   if (bootInstalled) {
     files.push({
-      label: BOOT_SERVICE_NAME,
-      path: path.join(dir, BOOT_SERVICE_NAME),
+      label: bootServiceNameOf(unitName),
+      path: path.join(dir, bootServiceNameOf(unitName)),
       content: rendered("pi-hub-boot.service.in"),
       mode: 0o644,
     });
     files.push({
-      label: BOOT_TIMER_NAME,
-      path: path.join(dir, BOOT_TIMER_NAME),
+      label: bootTimerNameOf(unitName),
+      path: path.join(dir, bootTimerNameOf(unitName)),
       content: rendered("pi-hub-boot.timer.in"),
       mode: 0o644,
     });
@@ -265,19 +291,19 @@ export async function lingerState({ runImpl = defaultRun, env = process.env, tim
  * 「装的时候到底发生了什么」——dry-run 打印这一份，真装时按同一顺序执行。
  * 顺序与 PLAN §4.2 的序列一致：daemon-reload → enable --now（已在跑只 enable）。
  */
-export function installSteps({ dir, bootInstalled = false, unitActive = false, restart = false } = {}) {
+export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, bootInstalled = false, unitActive = false, restart = false } = {}) {
   const steps = [
-    `写入 ${path.join(dir, SERVICE_NAME)}（0644）与 hub.env（0600）`,
+    `写入 ${path.join(dir, serviceNameOf(unitName))}（0644）与 hub.env（0600）`,
     "systemctl --user daemon-reload",
     restart
-      ? "systemctl --user restart pi-hub（--restart：走 pi-hub restart 并等 /v1/health）"
+      ? `systemctl --user restart ${unitName}（--restart：走 pi-hub restart 并等 /v1/health）`
       : unitActive
-        ? "systemctl --user enable pi-hub.service（已在跑：只设开机自启，不动进程）"
-        : "systemctl --user enable --now pi-hub.service",
+        ? `systemctl --user enable ${serviceNameOf(unitName)}（已在跑：只设开机自启，不动进程）`
+        : `systemctl --user enable --now ${serviceNameOf(unitName)}`,
   ];
   if (bootInstalled) {
-    steps.push(`写入 ${path.join(dir, BOOT_SERVICE_NAME)} 与 ${path.join(dir, BOOT_TIMER_NAME)}（0644）`);
-    steps.push("systemctl --user enable --now pi-hub-boot.timer（开机 90s 后按白名单拉会话）");
+    steps.push(`写入 ${path.join(dir, bootServiceNameOf(unitName))} 与 ${path.join(dir, bootTimerNameOf(unitName))}（0644）`);
+    steps.push(`systemctl --user enable --now ${bootTimerNameOf(unitName)}（开机 90s 后按白名单拉会话）`);
   }
   steps.push("loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）");
   return steps;
@@ -285,3 +311,8 @@ export function installSteps({ dir, bootInstalled = false, unitActive = false, r
 
 /** uninstall 要删的单元（顺序 = disable 顺序：先服务，再开机任务）。 */
 export const UNIT_FILES = [SERVICE_NAME, BOOT_TIMER_NAME, BOOT_SERVICE_NAME];
+
+/** 同 `UNIT_FILES`，但单元基本名可注入（`uninstall --unit <name>`）。 */
+export function unitFilesOf(unitName = DEFAULT_UNIT_NAME) {
+  return [serviceNameOf(unitName), bootTimerNameOf(unitName), bootServiceNameOf(unitName)];
+}

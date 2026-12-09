@@ -11,19 +11,19 @@ import { randomBytes } from "node:crypto";
 
 import { BOOT_CONFIG_FILE } from "../boot.mjs";
 import { readToken } from "../config.mjs";
-import { restartHub, systemdState } from "../cli-control.mjs";
+import { restartHub, systemdState, unitNameOf } from "../cli-control.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, saveSettings } from "../settings.mjs";
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs";
 import {
-  BOOT_TIMER_NAME,
-  SERVICE_NAME,
   applySystemctl,
+  bootTimerNameOf,
   hubEnvPath,
   installSteps,
   lingerState,
   planInstall,
   readHubEnvValue,
   removeHubEnvKey,
+  serviceNameOf,
   systemctlUsable,
   unitDir,
   writePlan,
@@ -64,6 +64,23 @@ function invalid(message) {
   process.exit(2);
 }
 
+/**
+ * `--unit <name>`（隐藏 flag，只在 `-h` 里占一行）：给冒烟脚本用，把单元换成临时名字，
+ * 不与用户真实的 `pi-hub` 单元撞名。默认取 `PI_HUB_UNIT_NAME` / `pi-hub`。
+ * 单元名只允许 systemd 基本名字符：带 `/` 就能写到任意路径，带空格会变成两个 systemctl 参数。
+ */
+function unitNameFrom(ctx) {
+  const raw = ctx.flag("--unit", null);
+  if (raw === null) {
+    // `--unit` 出现却不带值（末尾，或后面是另一个 flag）不是「用默认值」，是用法错误。
+    if (ctx.has("--unit")) invalid("--unit 需要一个 systemd 单元名（没给值）");
+    return unitNameOf(process.env);
+  }
+  const name = String(raw).trim().replace(/\.(service|timer)$/, "");
+  if (!/^[A-Za-z0-9_.-]+$/.test(name) || name.startsWith("-")) invalid(`--unit 需要合法的 systemd 单元名（收到 ${raw}）`);
+  return name;
+}
+
 export async function run(ctx) {
   const dryRun = ctx.has("--dry-run") || ctx.has("--print");
   const force = ctx.has("--force");
@@ -71,6 +88,11 @@ export async function run(ctx) {
   // 隐藏 flag：只给测试/非标准部署把单元目录挪走用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
+  // 单元名必须在任何 systemctl/写盘之前定下：cli-control 的 systemdState/restartHub 也从 env 读它。
+  const unitName = unitNameFrom(ctx);
+  process.env.PI_HUB_UNIT_NAME = unitName;
+  const serviceName = serviceNameOf(unitName);
+  const bootTimerName = bootTimerNameOf(unitName);
 
   // ---------- 1. 前置校验（环境不合法就诚实说，不静默降级成 detach） ----------
   if (process.platform !== "linux") {
@@ -157,7 +179,7 @@ export async function run(ctx) {
     entry: ctx.SELF_ENTRY,
     home: process.env.HOME || os.homedir(),
     bootFileExists,
-    opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv },
+    opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv, unitName },
   });
 
   // ---------- 4. dry-run：打印全部内容 + 将要执行的步骤，零落盘、零 systemctl ----------
@@ -178,7 +200,7 @@ export async function run(ctx) {
     if (totpNote) console.log(`\n# TOTP：${totpNote}`);
     if (totpSecret) printTotpSecret(totpSecret, account, envFile, { dryRun: true });
     console.log("\n将执行：");
-    for (const step of installSteps({ dir, bootInstalled: plan.bootInstalled, restart })) console.log(`  · ${step}`);
+    for (const step of installSteps({ dir, unitName, bootInstalled: plan.bootInstalled, restart })) console.log(`  · ${step}`);
     console.log("\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）");
     return 0;
   }
@@ -221,9 +243,9 @@ export async function run(ctx) {
 
   const actions = [{ args: ["daemon-reload"] }];
   // 已在跑就只设开机自启（不动进程）；--restart 才是显式「装完顺手重启」。
-  if (!restart && before.usable && before.active === "active") actions.push({ args: ["enable", SERVICE_NAME] });
-  else actions.push({ args: ["enable", "--now", SERVICE_NAME] });
-  if (plan.bootInstalled) actions.push({ args: ["enable", "--now", BOOT_TIMER_NAME] });
+  if (!restart && before.usable && before.active === "active") actions.push({ args: ["enable", serviceName] });
+  else actions.push({ args: ["enable", "--now", serviceName] });
+  if (plan.bootInstalled) actions.push({ args: ["enable", "--now", bootTimerName] });
 
   const applied = await applySystemctl({ actions });
   for (const result of applied.results) console.log(`${result.ok ? "OK  " : "FAIL"} ${result.label}${result.detail ? `：${result.detail}` : ""}`);
@@ -236,7 +258,7 @@ export async function run(ctx) {
     const res = await restartHub({ entry: ctx.SELF_ENTRY, port: ctx.PORT, host: ctx.HOST, configDir, token: readToken() });
     for (const step of res.steps) console.log(`${step.ok ? "OK  " : "FAIL"} restart ${step.name}（${step.ms}ms）${step.detail ? `：${step.detail}` : ""}`);
     if (!res.ok) {
-      console.error("pi-hub install: 服务已装好，但重启没成功（看 journalctl --user -u pi-hub -n 30）");
+      console.error(`pi-hub install: 服务已装好，但重启没成功（看 journalctl --user -u ${unitName} -n 30）`);
       return 1;
     }
   }
@@ -249,7 +271,7 @@ export async function run(ctx) {
     console.log(`开机自启还差一步（要 root，这条不替你做；${why}）：sudo loginctl enable-linger ${linger.user}`);
   }
 
-  const summary = plan.bootInstalled ? `${SERVICE_NAME} (+ ${BOOT_TIMER_NAME})` : SERVICE_NAME;
+  const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName})` : serviceName;
   console.log(`已安装：${summary}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
   await ctx.noticeUpdate();
   return 0;
