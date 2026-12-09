@@ -160,53 +160,135 @@ export function matchModelValue(values, model) {
 }
 
 /**
- * 历史消息 → 客户端渲染项。
- * `toolResult` 是独立消息行，必须按 `toolCallId` 并回对应工具卡片；丢弃它的话重开会话后
- * 卡片只有「完成」，展开看不到输出、也没有耗时（R4 网页实测）。
- * @param {Array<any>} messages `/history` 返回的 messages
+ * 块序的稳定排序：`index`（`content[]` 下标）升序，同 `index` 按 `seq`（到达序）升序。
+ * 返回新数组 —— 调用方拿它决定 DOM 顺序，不能动原数组（重排要可反复执行）。
+ * @template {{index?:number, seq?:number}} T
+ * @param {T[]} blocks
+ * @returns {T[]}
  */
-export function historyToItems(messages) {
+export function orderBlocks(blocks) {
+  return [...(blocks ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
+}
+
+/**
+ * 工具卡配对（批量口径）：`tool_use.id` ↔ `tool_result.toolCallId`。
+ * 每条调用**恰好一张卡**，顺序 = 声明序（`tool_result` 乱序到达也不改卡片顺序，只填状态与输出）；
+ * `Map` 的插入序就是声明序，客户端不再用 `${name}-${序号}` 合成 id。
+ * @param {Array<{kind:"toolUse"|"toolResult", id?:string, name?:string, args?:any,
+ *                preview?:string, isError?:boolean, durationMs?:number}>} events
+ * @returns {Map<string, {id:string,name:string,args:any,state:"done",preview:string|null,isError:boolean,durationMs:number|null}>}
+ */
+export function pairTools(events) {
+  const cards = new Map();
+  for (const ev of events ?? []) {
+    const id = ev?.id ?? null;
+    if (!id) continue;
+    let card = cards.get(id);
+    if (!card) {
+      card = { id, name: ev.name ?? "tool", args: ev.args ?? null, state: "done", preview: null, isError: false, durationMs: null };
+      cards.set(id, card);
+    }
+    if (ev.kind === "toolUse") {
+      if (ev.name) card.name = ev.name;
+      if (ev.args !== undefined) card.args = ev.args;
+      continue;
+    }
+    // toolResult：并回同一张卡（历史里 tool_use 一定已完整，状态就是「完成」）
+    if (ev.name) card.name = ev.name;
+    card.isError = ev.isError === true;
+    if (ev.durationMs !== undefined && ev.durationMs !== null) card.durationMs = ev.durationMs;
+    if (ev.preview) card.preview = ev.preview;
+  }
+  return cards;
+}
+
+/**
+ * 一条历史 message 的块：优先用服务端下发的保序 `blocks[]`；
+ * 老服务端 / 本地旧缓存没有它，就按改前口径合成「思考 → 正文 → 工具」（顺序信息的诚实降级）。
+ * @param {any} m
+ * @returns {Array<{type:"thinking"|"text"|"toolCall", index:number}>}
+ */
+function wireBlocks(m) {
+  if (Array.isArray(m.blocks) && m.blocks.length) return m.blocks;
+  const out = [];
+  if (m.thinking) out.push({ type: "thinking", index: 0, text: m.thinking });
+  if (m.text) out.push({ type: "text", index: 1, text: m.text });
+  (m.toolCalls ?? []).forEach((call, i) => out.push({ type: "toolCall", index: 2 + i, id: call?.id, name: call?.name, args: call?.args }));
+  return out;
+}
+
+/**
+ * 历史消息 → 客户端渲染项（**唯一**构建函数；live 由 app.js 往同一份块模型里增量写）。
+ *
+ * 一条 assistant message = 一个 item，`blocks` 按 `index` 排（思考/正文/工具卡可以任意交错），
+ * 客户端因此不再有「思考槽在工具槽之前」这种写死的槽位顺序。`toolResult` 是独立消息行，
+ * 必须按 `toolCallId` 并回对应工具卡片；丢弃它的话重开会话后卡片只有「完成」、展开看不到输出。
+ * @param {Array<any>} messages `/history` 返回的 messages
+ * @returns {Array<any>}
+ */
+export function blocksToItems(messages) {
+  const list = messages ?? [];
+  // 第一遍：先把 tool_use 与 tool_result 配对（结果行可能乱序，块顺序不能跟着结果序走）。
+  const uses = [];
+  for (const m of list) {
+    if (m?.role !== "assistant") continue;
+    for (const b of wireBlocks(m)) {
+      if (b.type === "toolCall" && b.id) uses.push({ kind: "toolUse", id: b.id, name: b.name, args: b.args });
+    }
+  }
+  const useIds = new Set(uses.map((u) => u.id));
+  const results = [];
+  for (const m of list) {
+    if (m?.role === "toolResult" || m?.role === "tool") {
+      if (!m.toolCallId || !useIds.has(m.toolCallId)) continue; // 孤立结果：没有宿主卡片，丢弃（不新增假消息）
+    } else continue;
+    results.push({
+      kind: "toolResult",
+      id: m.toolCallId,
+      name: m.toolName,
+      preview: m.text,
+      isError: m.isError === true,
+      durationMs: m.durationMs,
+    });
+  }
+  const cards = pairTools([...uses, ...results]);
+
+  // 第二遍：按消息建 item + 块。
   const items = [];
-  const byCallId = new Map();
-  for (const m of messages ?? []) {
-    if (m.role === "user") {
-      items.push({ role: "user", text: m.text ?? "", ts: m.ts });
+  for (const m of list) {
+    if (m?.role === "user") {
+      items.push({ role: "user", text: m.text ?? "", ts: m.ts, el: null, refs: null });
       continue;
     }
-    if (m.role === "toolResult" || m.role === "tool") {
-      const tool = byCallId.get(m.toolCallId);
-      if (!tool) continue;
-      tool.state = "done";
-      tool.isError = m.isError === true;
-      if (m.durationMs !== undefined && m.durationMs !== null) tool.durationMs = m.durationMs;
-      if (m.toolName) tool.name = m.toolName;
-      if (m.text) tool.preview = m.text;
-      continue;
+    if (m?.role !== "assistant") continue;
+    const blocks = [];
+    for (const b of wireBlocks(m)) {
+      const index = Number.isFinite(b.index) ? b.index : blocks.length;
+      if (b.type === "thinking") {
+        blocks.push({ kind: "thinking", index, seq: index, key: `thinking:${index}`, text: b.text ?? "" });
+      } else if (b.type === "text") {
+        blocks.push({ kind: "text", index, seq: index, key: `text:${index}`, text: b.text ?? "" });
+      } else if (b.type === "toolCall" && b.id && cards.has(b.id)) {
+        // 卡片按 tool_use 的块位置挂，不按「当前 item」/到达序
+        blocks.push({ kind: "toolCall", index, seq: index, key: `tool:${b.id}`, tool: cards.get(b.id) });
+      }
     }
-    if (m.role !== "assistant") continue;
-    const toolMap = new Map();
-    const order = [];
-    for (const call of m.toolCalls ?? []) {
-      if (!call?.id) continue;
-      const tool = {
-        id: call.id,
-        name: call.name ?? "tool",
-        args: call.args,
-        state: "done",
-        preview: null,
-        isError: false,
-        durationMs: null,
-      };
-      toolMap.set(call.id, tool);
-      byCallId.set(call.id, tool);
-      order.push(call.id);
+    const ordered = orderBlocks(blocks);
+    const tools = new Map();
+    const toolOrder = [];
+    for (const b of ordered) {
+      if (b.kind !== "toolCall") continue;
+      tools.set(b.tool.id, b.tool);
+      toolOrder.push(b.tool.id);
     }
     items.push({
       role: "assistant",
-      text: m.text ?? "",
-      thinking: m.thinking ?? "",
-      tools: toolMap,
-      toolOrder: order,
+      blocks: ordered,
+      // 兼容视图（turnTails / 复制 / 朗读 / 历史测试都读它们）：文本由块聚合而来，不在渲染时另算一份
+      text: ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n"),
+      thinking: ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n"),
+      tools,
+      toolOrder,
       streaming: false,
       usage: m.usage ?? null,
       model: m.model ?? null,
@@ -218,6 +300,11 @@ export function historyToItems(messages) {
     });
   }
   return items;
+}
+
+/** `blocksToItems` 的旧名字（薄包装）：两条入口共用同一个构建函数，别再分叉。 */
+export function historyToItems(messages) {
+  return blocksToItems(messages);
 }
 
 /**
@@ -346,11 +433,19 @@ export function lastSessionCursor(sessions) {
   return Number.isFinite(Date.parse(last.updatedAt)) ? last.updatedAt : null;
 }
 
-/** 「加载更早」的请求路径；没有游标时退化为第一页。 */
-export function olderSessionsQuery(before, limit = 200) {
+/**
+ * 「加载更早」的请求路径；没有游标时退化为第一页。
+ * `opts.hideEmpty` 追加 `hide_empty=1`：网页抽屉不列「没真的聊过」的空会话
+ * （服务端同一开关，`total`/`truncated` 都不含这些行，翻页计数才与看到的一致）。
+ * @param {string|null} before `updatedAt` 游标
+ * @param {number} [limit]
+ * @param {{hideEmpty?:boolean}} [opts]
+ */
+export function olderSessionsQuery(before, limit = 200, { hideEmpty = false } = {}) {
   const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 200;
-  if (!before) return `/v1/sessions?limit=${cap}`;
-  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}`;
+  const hide = hideEmpty ? "&hide_empty=1" : "";
+  if (!before) return `/v1/sessions?limit=${cap}${hide}`;
+  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}${hide}`;
 }
 
 /** 分页合并：按 id 去重，先到的行保留（旧页在前，新页追加）。 */
@@ -860,8 +955,11 @@ export function statsUsageRows(stats) {
 
 /**
  * 「每轮回答末尾的快捷操作行」落点（对齐安卓 `TurnActions.kt#turnTails`）：
- * **一轮里最后一条有正文的 assistant** 才是宿主；正在流式的那条不挂（正文还会变长，
- * 按键没有稳定落点）。返回顺序 = 会话顺序，供渲染层按 item 对象挂 `.turn-actions`。
+ * **一轮里最后一条定稿的 assistant** 才是宿主；正在流式的那条不挂（正文还会变长，
+ * 按键没有稳定落点）。优先选有正文的那条（复制/朗読/用量才有意义），
+ * 本轮一条正文都没有（被 abort 的空回答、只跑了工具）时退回最后一条定稿 assistant：
+ * 那一轮仍然要能「回滚 / 撤回」——以前这种轮拿不到按键，中断了就撒不回来。
+ * 返回顺序 = 会话顺序，供渲染层按 item 对象挂 `.turn-actions`。
  *
  * @param {Array<any>} items `state.items`（historyToItems + 流式事件拼出来的渲染项）
  * @param {{streaming?:boolean}} [opts] 整条会话是否正在生成（尾部那条即使 `streaming` 标还没置上也跳过）
@@ -875,15 +973,19 @@ export function turnTails(items, { streaming = false } = {}) {
   const flush = () => {
     if (!turn) return;
     let reply = null;
+    let fallback = null;
     for (let i = turn.length - 1; i >= 0; i -= 1) {
       const m = turn[i];
-      if (m.role === "assistant" && String(m.text ?? "").trim()) {
+      if (m.role !== "assistant" || m.streaming) continue;
+      if (!fallback) fallback = m;
+      if (String(m.text ?? "").trim()) {
         reply = m;
         break;
       }
     }
+    if (!reply) reply = fallback;
     const user = turn.find((m) => m.role === "user") ?? null;
-    if (reply && !reply.streaming && !(streaming && reply === last)) out.push({ reply, user });
+    if (reply && !(streaming && reply === last)) out.push({ reply, user });
   };
   for (const item of list) {
     if (item.role === "user") {

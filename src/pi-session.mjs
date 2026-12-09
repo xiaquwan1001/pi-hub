@@ -3,7 +3,7 @@ import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { readOwner } from "./session-owner.mjs";
-import { PREVIEW_MAX, readFilePreview } from "./sessions-index.mjs";
+import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
 
 const RING_MAX = 2000;
 /** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
@@ -121,6 +121,14 @@ export class LiveSession {
     this.closed = false;
     /** 上次发出 usage 的时间戳，null 表示本回复内还没发过（节流状态挂在实例上）。 */
     this.lastUsageAt = null;
+    /**
+     * 顺序三元组的会话内计数：`turn_start` 推进 turnIndex，assistant 的 `message_start` 推进 messageIndex。
+     * 三元组的唯一用途是让客户端按「块在 message 里的位置」排序，而不是按到达顺序。
+     */
+    this.turnIndex = 0;
+    this.messageIndex = 0;
+    /** toolCallId -> 声明它的 assistant 块位置 {turnIndex, messageIndex, blockIndex}（tool_execution_* 靠它归位）。 */
+    this.toolBlocks = new Map();
     /** readiness 是否已完成（get_state 返回）。 */
     this.ready = false;
     /** @type {Promise<boolean>|null} */
@@ -259,8 +267,20 @@ export class LiveSession {
       this.#handleUiRequest(rec);
       return;
     }
-    const out = normalizeEvent(rec, { lastUsageAt: this.lastUsageAt, now: Date.now() });
+    const out = normalizeEvent(rec, {
+      lastUsageAt: this.lastUsageAt,
+      now: Date.now(),
+      turnIndex: this.turnIndex,
+      messageIndex: this.messageIndex,
+      toolBlocks: this.toolBlocks,
+    });
     if (out.unknown) noteUnknownEvent(out.unknown);
+    // 计数推进与 toolCall→块位置都是实例状态（normalizeEvent 保持纯函数）。
+    if (out.turnIndex != null) this.turnIndex = out.turnIndex;
+    if (out.messageIndex != null) this.messageIndex = out.messageIndex;
+    for (const b of out.blocks ?? []) {
+      if (b.type === "toolCall" && b.id) this.toolBlocks.set(b.id, { turnIndex: b.turnIndex, messageIndex: b.messageIndex, blockIndex: b.index });
+    }
     if (out.status !== undefined) this.state.status = out.status;
     if (out.streaming !== undefined) this.state.isStreaming = out.streaming;
     if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
@@ -321,7 +341,15 @@ export class LiveSession {
 
   #trackTools(ev) {
     if (ev.type === "tool_start") {
-      this.activeTools.set(ev.id, { name: ev.name, args: ev.args ?? null, startedAt: Date.now(), preview: null });
+      this.activeTools.set(ev.id, {
+        name: ev.name,
+        args: ev.args ?? null,
+        startedAt: Date.now(),
+        preview: null,
+        turnIndex: ev.turnIndex ?? null,
+        messageIndex: ev.messageIndex ?? null,
+        blockIndex: ev.blockIndex ?? null,
+      });
       return;
     }
     if (ev.type === "tool_progress") {
@@ -340,8 +368,10 @@ export class LiveSession {
     const out = [];
     for (const [id, tool] of this.activeTools) {
       const elapsedMs = Date.now() - tool.startedAt;
-      out.push({ type: "tool_start", id, name: tool.name, args: tool.args, replay: true, elapsedMs });
-      if (tool.preview) out.push({ type: "tool_progress", id, name: tool.name, args: tool.args, preview: tool.preview, replay: true, elapsedMs });
+      // 三元组只在知道时带上（老会话/合成帧没有就不编）。
+      const where = tool.turnIndex != null ? { turnIndex: tool.turnIndex, messageIndex: tool.messageIndex, blockIndex: tool.blockIndex } : {};
+      out.push({ type: "tool_start", id, name: tool.name, args: tool.args, replay: true, elapsedMs, ...where });
+      if (tool.preview) out.push({ type: "tool_progress", id, name: tool.name, args: tool.args, preview: tool.preview, replay: true, elapsedMs, ...where });
     }
     return out;
   }
@@ -506,23 +536,36 @@ export class LiveSession {
  * 所以 usage 节流状态由调用方以参数传入（`ctx.lastUsageAt`），发出决定回传（`usageAt`）。
  *
  * @param {any} ev pi RPC 事件记录（`type` 为事件名）
- * @param {{lastUsageAt?: number|null, now?: number}} [ctx] usage 节流上下文
+ * @param {{lastUsageAt?: number|null, now?: number, turnIndex?: number, messageIndex?: number,
+ *          toolBlocks?: Map<string, {turnIndex: number, messageIndex: number, blockIndex: number}>}} [ctx]
+ *   `lastUsageAt`/`now` 是 usage 节流上下文；`turnIndex`/`messageIndex` 是调用方的顺序计数；
+ *   `toolBlocks` 是「toolCallId → 声明它的块位置」表（`tool_execution_*` 不带 contentIndex，靠它归位）。
  * @returns {{emit: object|null, status?: string, streaming?: boolean, compacting?: boolean,
- *            usageEmit?: object|null, usageAt?: number|null}}
+ *            usageEmit?: object|null, usageAt?: number|null, turnIndex?: number, messageIndex?: number, blocks?: any[]}}
  *   `emit` 是主事件（null = 不对外发）；`status`/`streaming`/`compacting` 是状态增量；
- *   `usageEmit`/`usageAt` 是需要额外发出的 usage 事件与更新后的节流时间戳。
+ *   `usageEmit`/`usageAt` 是需要额外发出的 usage 事件与更新后的节流时间戳；
+ *   `turnIndex`/`messageIndex` 是推进后的计数（调用方落地）；`blocks` 是本条 message 的保序块。
  */
 export function normalizeEvent(ev, ctx = {}) {
   if (!ev || typeof ev !== "object") return { emit: null };
+  const turnIndex = Number.isFinite(ctx.turnIndex) ? ctx.turnIndex : 0;
+  const messageIndex = Number.isFinite(ctx.messageIndex) ? ctx.messageIndex : 0;
   switch (ev.type) {
     case "agent_start":
       return { emit: { type: "status", status: "running" }, status: "running", streaming: true };
     case "turn_start":
-      return { emit: { type: "status", status: "thinking" }, status: "thinking" };
+      return { emit: { type: "status", status: "thinking" }, status: "thinking", turnIndex: turnIndex + 1 };
     case "message_start": {
       const m = ev.message;
       if (m?.role === "user") return { emit: { type: "user_message", text: extractText(m), ts: tsIso(m) } };
-      if (m?.role === "assistant") return { emit: { type: "assistant_start", ts: tsIso(m) } };
+      if (m?.role === "assistant") {
+        const nextMessage = messageIndex + 1;
+        // blockIndex=null：这是整条 message 的起点，不是某一块。
+        return {
+          emit: { type: "assistant_start", ts: tsIso(m), turnIndex, messageIndex: nextMessage, blockIndex: null },
+          messageIndex: nextMessage,
+        };
+      }
       return { emit: null };
     }
     case "message_update":
@@ -541,26 +584,26 @@ export function normalizeEvent(ev, ctx = {}) {
         model: m.model ?? null,
         provider: m.provider ?? null,
         durationMs: m.durationMs ?? null,
+        turnIndex,
+        messageIndex,
+        blockIndex: null,
       };
       // message_end 强制发最后一次 usage，不受节流影响。
-      return { emit, ...usageUpdate(m.usage, ctx, true) };
+      // blocks 用与 history 相同的投影函数：调用方据此登记「toolCallId → 声明它的块位置」，
+      // 客户端两条来源（live / history）因此排出一致的顺序。
+      return { emit, blocks: projectMessageBlocks(m, { turnIndex, messageIndex }), ...usageUpdate(m.usage, ctx, true) };
     }
     case "tool_execution_start":
-      return { emit: { type: "tool_start", id: ev.toolCallId, name: ev.toolName, args: ev.args } };
+      return { emit: toolEvent("tool_start", ev, { turnIndex, messageIndex }, ctx) };
     case "tool_execution_update":
-      return {
-        emit: { type: "tool_progress", id: ev.toolCallId, name: ev.toolName, args: ev.args, preview: previewText(ev.partialResult) },
-      };
+      return { emit: toolEvent("tool_progress", ev, { turnIndex, messageIndex }, ctx, { preview: previewText(ev.partialResult) }) };
     case "tool_execution_end":
       return {
-        emit: {
-          type: "tool_end",
-          id: ev.toolCallId,
-          name: ev.toolName,
+        emit: toolEvent("tool_end", ev, { turnIndex, messageIndex }, ctx, {
           isError: Boolean(ev.isError),
           durationMs: ev.durationMs,
           preview: previewText(ev.result),
-        },
+        }),
       };
     case "turn_end":
       // durationMs 只增字段（WEB-AUDIT P0-1）：网页「本轮速率」需要它，老客户端忽略即可
@@ -663,17 +706,41 @@ export function uiRequestEvent(rec) {
   };
 }
 
+/**
+ * `tool_execution_*` → 带块位置的帧。这些事件只有 `toolCallId`（没有 contentIndex），
+ * 所以块位置从 `ctx.toolBlocks`（assistant `message_end` 登记）反查；查不到就退回当前 message、
+ * `blockIndex=null`（客户端按「缺位置」走 unpaired 分支，不猜位置）。
+ */
+function toolEvent(type, ev, { turnIndex, messageIndex }, ctx, extra = {}) {
+  const where = ctx.toolBlocks?.get(ev.toolCallId) ?? null;
+  return {
+    type,
+    id: ev.toolCallId,
+    name: ev.toolName,
+    args: ev.args,
+    ...extra,
+    turnIndex: where?.turnIndex ?? turnIndex,
+    messageIndex: where?.messageIndex ?? messageIndex,
+    blockIndex: where?.blockIndex ?? null,
+  };
+}
+
 /** message_update：内容块增量 + 顶层 usage（500ms 节流，text_end 强制发最后一次）。 */
 function normalizeMessageUpdate(ev, ctx) {
   const e = ev.assistantMessageEvent;
+  const turnIndex = Number.isFinite(ctx.turnIndex) ? ctx.turnIndex : 0;
+  const messageIndex = Number.isFinite(ctx.messageIndex) ? ctx.messageIndex : 0;
+  // pi 的增量/收尾事件都带 contentIndex（= content[] 下标 = blockIndex）；缺了就留 null，不编。
+  const blockIndex = Number.isFinite(e?.contentIndex) ? e.contentIndex : null;
+  const where = { turnIndex, messageIndex, blockIndex };
   let emit = null;
   if (e) {
-    if (e.type === "text_delta") emit = { type: "text_delta", index: e.contentIndex, delta: e.delta };
-    else if (e.type === "thinking_delta") emit = { type: "thinking_delta", index: e.contentIndex, delta: e.delta };
-    else if (e.type === "text_end") emit = { type: "text_end", index: e.contentIndex, text: e.content };
-    else if (e.type === "thinking_end") emit = { type: "thinking_end", index: e.contentIndex, text: e.content };
+    if (e.type === "text_delta") emit = { type: "text_delta", index: blockIndex, delta: e.delta, ...where };
+    else if (e.type === "thinking_delta") emit = { type: "thinking_delta", index: blockIndex, delta: e.delta, ...where };
+    else if (e.type === "text_end") emit = { type: "text_end", index: blockIndex, text: e.content, ...where };
+    else if (e.type === "thinking_end") emit = { type: "thinking_end", index: blockIndex, text: e.content, ...where };
     else if (e.type === "toolcall_end" && e.toolCall) {
-      emit = { type: "tool_call", id: e.toolCall.id, name: e.toolCall.name, args: e.toolCall.args };
+      emit = { type: "tool_call", id: e.toolCall.id, name: e.toolCall.name, args: e.toolCall.args, ...where };
     } else if (e.type === "error") {
       emit = { type: "error", message: e.error?.message ?? String(e.error ?? e.reason ?? "stream error") };
     }

@@ -284,7 +284,10 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   const compose = read("web/compose.js");
   const sendBody = app.slice(app.indexOf("async function send()"), app.indexOf("async function stop()"));
   const openBody = app.slice(app.indexOf("async function openSession("), app.indexOf("async function loadThinking("));
-  const eventBody = app.slice(app.indexOf("function handleEvent("), app.indexOf("function setStreamingUi("));
+  // 事件路径含工具卡 upsert（块级渲染后工具事件走 upsertToolBlock），两段一起查贴底守卫
+  const eventBody =
+    app.slice(app.indexOf("function handleEvent("), app.indexOf("function setStreamingUi(")) +
+    app.slice(app.indexOf("function upsertToolBlock("), app.indexOf("function createToolCard("));
   const appendBody = app.slice(app.indexOf("function appendItemEl("), app.indexOf("function patchItem("));
 
   // ---- F8：贴底判定抽成纯函数 ----
@@ -391,9 +394,17 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "app 从 model.js 引入分页纯函数",
     /hasOlderSessions/.test(app) && /lastSessionCursor/.test(app) && /mergeSessionPages/.test(app) && /olderSessionsQuery/.test(app),
   );
-  check("loadSessions 支持 older 参数并用 before 游标", /async function loadSessions\(\{ older = false \} = \{\}\)/.test(app) && loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions))"));
+  check("loadSessions 支持 older 参数并用 before 游标", /async function loadSessions\(\{ older = false \} = \{\}\)/.test(app) && loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions)"));
+  // 空会话隐藏（用户诉求）：抽屉列表与工作区组头数字同一开关，首屏/翻页都带 hide_empty=1
+  check(
+    "抽屉请求带 hide_empty=1（首屏 + 翻页 + 工作区汇总同一口径）",
+    /olderSessionsQuery\(null, FIRST_PAGE_LIMIT, \{ hideEmpty: true \}\)/.test(loadBody) &&
+      /olderSessionsQuery\(lastSessionCursor\(state.sessions\), 200, \{ hideEmpty: true \}\)/.test(loadBody) &&
+      loadBody.includes('/v1/workspaces?limit=2000&hide_empty=1'),
+  );
+  check("新会话第一条消息落地后重拉列表（否则空会话行永远不出现）", /if \(state\.sessionRowMissing\) \{/.test(app) && app.includes("state.sessionRowMissing = !state.sessions.some((row) => row.id === id)"));
   // R2：首屏 40 行（慢网小响应），翻页仍默认 200；首屏不再有裸 limit=200 字面量
-  check("首屏用 FIRST_PAGE_LIMIT（无裸 /v1/sessions?limit=200）", loadBody.includes("olderSessionsQuery(null, FIRST_PAGE_LIMIT)") && !loadBody.includes('"/v1/sessions?limit=200"'));
+  check("首屏用 FIRST_PAGE_LIMIT（无裸 /v1/sessions?limit=200）", loadBody.includes("olderSessionsQuery(null, FIRST_PAGE_LIMIT") && !loadBody.includes('"/v1/sessions?limit=200"'));
   check("FIRST_PAGE_LIMIT 从 model.js 引入", /\bFIRST_PAGE_LIMIT,/.test(app));
   check("loadSessions 消费服务端 total/truncated", loadBody.includes("data?.total") && loadBody.includes("data?.truncated"));
   check("更早页按 id 合并去重", loadBody.includes("mergeSessionPages(state.sessions, incoming)"));
@@ -416,8 +427,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("X2 重连成功停续租", /stopLease\(\);/.test(streamBody));
   // X3：80ms 节流 + 终止事件立即 flush（与安卓 deltaFlushMs=80 同值）
   check("X3 增量节流常量 80ms", /const DELTA_FLUSH_MS = 80;/.test(app));
-  check("X3 text_delta/thinking_delta 走节流", /case "text_delta":[\s\S]{0,120}schedulePatch\(item\)/.test(app) && /case "thinking_delta":[\s\S]{0,120}schedulePatch\(item\)/.test(app));
-  check("X3 终止事件立即 flush（text_end/assistant_message）", /case "text_end":[\s\S]{0,120}flushPatch\(item\)/.test(app) && /case "assistant_message":[\s\S]{0,200}flushPatch\(item\)/.test(app));
+  check("X3 text_delta/thinking_delta 走节流", /case "text_delta":[\s\S]{0,120}schedulePatch\(/.test(app) && /case "thinking_delta":[\s\S]{0,120}schedulePatch\(/.test(app));
+  check("X3 终止事件立即 flush（text_end/assistant_message）", /case "text_end":[\s\S]{0,120}flushPatch\(/.test(app) && /case "assistant_message":[\s\S]{0,200}flushPatch\(/.test(app));
   check("X3 schedulePatch 同 item 80ms 内只排一次", /if \(!item \|\| item\.flushTimer\) return;/.test(app) && /\}, DELTA_FLUSH_MS\);/.test(app));
   check("X3 切会话清掉旧节流定时器", /for \(const it of state\.items\) if \(it\.flushTimer\) clearTimeout/.test(app));
 }
@@ -489,7 +500,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W1 分档纯函数在 model.js（与安卓同表）", /export function workspacePreviewLimit\(total, active\)/.test(modelSrc));
   // W2：归一化 + 服务端计数 + 组序
   check("W2 组键用 normalizeWorkspacePath", /const path = normalizeWorkspacePath\(s\.cwd\)/.test(app));
-  check("W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）", /Promise\.all\(\[\s*api\(query\),\s*older \? null : api\("\/v1\/workspaces\?limit=2000"\)\.catch\(\(\) => null\)/.test(app));
+  check("W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）", /Promise\.all\(\[\s*api\(query\),\s*(\/\/[^\n]*\n\s*)?older \? null : api\("\/v1\/workspaces\?limit=2000&hide_empty=1"\)\.catch\(\(\) => null\)/.test(app));
   check("W2 组头数字来自服务端 sessions（不求和）", app.includes("group.sessions ?? group.rows.length") && !/\.sessions\s*\+\s*[a-zA-Z]*\.live/.test(app));
   check("W2 排序纯函数 sortWorkspaceGroups 在 model.js", /export function sortWorkspaceGroups\(groups\)/.test(modelSrc));
   // W3：会话行 ⋮ + 菜单顺序
@@ -581,6 +592,81 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
   check("活跃清单菜单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
+}
+
+// ---------- 31) 网页「思考/工具」块顺序（mobile-r15 #3） ----------
+// 用户原始诉求：工具之后的思考被画在工具卡上方。根因是「三槽位固定顺序」+「条目身份取最后一条 streaming」。
+// 判据：块顺序由数据（index）决定、条目身份是一条 message、工具卡按 id 会话级配对。
+{
+  const modelSrc = read("web/model.js");
+  check(
+    "model.js 的 blocksToItems 是唯一入口（historyToItems 只是薄包装）",
+    /export function blocksToItems\(/.test(modelSrc) && /export function historyToItems\(messages\) \{\s*\n\s*return blocksToItems\(messages\);\s*\n\}/.test(modelSrc),
+  );
+  check("model.js 有 orderBlocks 稳定排序 + pairTools 按 id 配对", /export function orderBlocks\(/.test(modelSrc) && /export function pairTools\(/.test(modelSrc));
+  check("app.js 渲染单个 .msg-blocks 容器", app.includes('className = "msg-blocks"'));
+  check("不再用三槽位固定顺序（wrap.append(thinking, bubble, tools, meta) 已删）", !app.includes("wrap.append(thinking, bubble, tools, meta)"));
+  check("不再「复用最后一条 streaming」跨 message 合并", !/current && current\.streaming\) return current/.test(app));
+  check("不再用 toolOrder.length 合成 tool id", !app.includes("toolOrder.length"));
+  check(
+    "ensureAssistant 按 turnIndex:messageIndex 查 byKey（条目身份 = 一条 message）",
+    /function ensureAssistant\(ev\)/.test(app) && app.includes("state.byKey.get(key)") && app.includes("function liveKey(ev)"),
+  );
+  check("工具事件按 id 会话级 upsert（cardByCallId，不是「当前 item」）", app.includes("state.cardByCallId") && app.includes("function upsertToolBlock(ev)"));
+  check("live 工具缺 id 时按 blockIndex 归位并标 unpaired（不合成 id）", app.includes("unpaired") && /function liveToolKey\(ev, item\)/.test(app));
+  check("渲染按 orderBlocks 稳定重排（insertBefore，不整段重画）", app.includes("orderBlocks(item.blocks") && app.includes("insertBefore"));
+  // 服务端：两条路径共用同一投影函数产出三元组
+  for (const f of ["src/pi-session.mjs", "src/attached-session.mjs"]) {
+    const src = read(f);
+    check(`${f} 带 messageIndex/blockIndex 且共用 projectMessageBlocks`, src.includes("messageIndex") && src.includes("blockIndex") && src.includes("projectMessageBlocks"));
+  }
+  const indexSrc = read("src/sessions-index.mjs");
+  check("history 下发保序 blocks[]（与实时同一投影函数）", /export function projectMessageBlocks\(/.test(indexSrc) && /blocks: projectMessageBlocks\(m, \{ turnIndex, messageIndex \}\)/.test(indexSrc));
+}
+
+// ---------- 32) 提问侧常显入口 + 中断空轮可撤回（web-msg-r1） ----------
+// 用户原始诉求：① 网页 abort 后那个空的被中断轮没任何按键，这条对话撤不回去；
+// ② 用户消息一侧没有图标可复制 / 回到此处编辑（只能右键或长按才发现）；
+// ③ 每个工作区建的空会话占着左栏一行 —— 没真的聊过就不该显示。
+{
+  check(
+    "用户气泡旁有常显图标条（复制 / 回到此处编辑）",
+    /function createUserTools\(item\)/.test(app) && app.includes('row.className = "msg-tools"') && /wrap\.append\(bubble, tools\)/.test(app),
+  );
+  check(
+    "图标按钮带 aria-label + title（不只靠图形）",
+    /btn\.setAttribute\("aria-label", def\.label\)/.test(app) && /btn\.title = def\.label/.test(app) && /复制这条提问/.test(app) && /回到此处编辑/.test(app),
+  );
+  check(
+    "图标指向已有的 runMsgAction（copy/rewind 同一套逻辑，不另写一份）",
+    /btn\.addEventListener\("click", \(\) => runMsgAction\(def\.act, item\)\)/.test(app) && /\{ act: "copy", glyph:/.test(app) && /\{ act: "rewind", glyph:/.test(app),
+  );
+  check("CSS 有 .msg-tools（不占行高、默认半透明）", /\.msg-tools\s*\{[^}]*display:\s*flex/.test(css) && /\.msg-tools button\s*\{[^}]*opacity:/.test(css));
+  const modelSrc2 = read("web/model.js");
+  check(
+    "turnTails 空轮退回最后一条定稿 assistant（有正文优先，否则退回）",
+    /if \(!reply\) reply = fallback;/.test(modelSrc2) && /m\.role !== "assistant" \|\| m\.streaming\) continue;/.test(modelSrc2),
+  );
+  check(
+    "空轮把回滚改叫「撤回本轮」并隐藏复制/朗读（没正文时没意义）",
+    /rewind\.textContent = hasText \? "回滚" : "撤回本轮"/.test(app) && /if \(btn\) btn\.hidden = !hasText;/.test(app),
+  );
+  check(
+    "分叉/命令结果读 session.id（带 sessionId 兼容回退；以前只读 sessionId ⇒ 永远「服务端没返回新会话」）",
+    /data\?\.session\?\.id \?\? data\?\.session\?\.sessionId/.test(app) && /result\.session\.id \?\? result\.session\.sessionId/.test(app),
+  );
+  check("SSE forked 事件跟着切到新会话（其他端发起也能跟随）", /case "forked":/.test(app) && /nextId !== state\.sessionId/.test(app));
+  {
+    // abort 的空轮可能只有 settled 收口（没有 assistant_message）：settled 分支必须同步一次操作行
+    const settledBody = app.slice(app.indexOf('case "settled":'), app.indexOf('case "status":'));
+    check("settled 收口后同步操作行（空轮撤回键立刻出现）", settledBody.includes("syncTurnActions();"));
+  }
+  // 服务端：空会话开关与 `empty` 字段（只增字段，向后兼容）
+  const indexSrc = read("src/sessions-index.mjs");
+  const serverSrc = read("src/server.mjs");
+  check("索引层有 empty 判定（无 message 记录 + 未命名）", /function isEmptyMeta\(meta\)/.test(indexSrc) && indexSrc.includes("empty: isEmptyMeta(meta)"));
+  check("服务端两条路由都认 hide_empty=1", /isTruthyParam\(url\.searchParams\.get\("hide_empty"\)\)/.test(serverSrc) && (serverSrc.match(/hide_empty/g) ?? []).length >= 4);
+  check("hide_empty 过滤在 total 之前（total 与列表同口径）", /const visible = hideEmpty \? unique\.filter\(\(r\) => !r\.empty\) : unique;/.test(serverSrc) && serverSrc.includes("total: visible.length"));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

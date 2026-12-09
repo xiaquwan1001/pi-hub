@@ -24,7 +24,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, readHistory } from "./sessions-index.mjs";
+import { PREVIEW_MAX, projectMessageBlocks, readHistory } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 
 const RING_MAX = 2000;
@@ -146,6 +146,11 @@ export class AttachedSession {
     this.onClose = null;
     /** `activeToolEvents` 的空实现：attach 没有跨轮的工具增量（server SSE 用可选链，所以也能不实现）。 */
     this.activeTools = new Map();
+    /** 顺序三元组的计数（口径与 live 相同）：turnIndex 按 user 记录推进、messageIndex 按 assistant 记录推进。 */
+    this.turnIndex = 0;
+    this.messageIndex = 0;
+    /** toolCallId -> 声明它的 assistant 块位置（toolResult 记录 → tool_end 靠它归位，前端不按到达序猜）。 */
+    this.toolBlocks = new Map();
     this.state = {
       status: "idle",
       isStreaming: false,
@@ -393,10 +398,30 @@ export class AttachedSession {
     const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
     if (m.role === "assistant") {
       this.state.messageCount += 1;
-      this.emit({ type: "assistant_start", ts });
-      for (const block of Array.isArray(m.content) ? m.content : []) {
-        if (block?.type === "toolCall") {
-          this.emit({ type: "tool_start", id: block.id, name: block.name, args: block.arguments ?? block.args ?? null });
+      this.messageIndex += 1;
+      const messageIndex = this.messageIndex;
+      const turnIndex = Math.max(1, this.turnIndex);
+      // jsonl 的 `content[]` 下标就是 blockIndex（与 spawn 路径同一个投影函数）。
+      const blocks = projectMessageBlocks(m, { turnIndex, messageIndex });
+      for (const block of blocks) {
+        if (block.type === "toolCall" && block.id) this.toolBlocks.set(block.id, { turnIndex, messageIndex, blockIndex: block.index });
+      }
+      this.emit({ type: "assistant_start", ts, turnIndex, messageIndex, blockIndex: null });
+      // **按块序发**：以前先发全部 tool_start、最后才发带 thinking 的 assistant_message，
+      // 工具卡因此永远排在「后到的思考」上方（R3 实测）。attach 没有 token 流，块内容一次到齐，
+      // 用 *_end 帧表达「这一块完整了」；tool_start 仍即时发，但带上 blockIndex 让前端归位。
+      for (const block of blocks) {
+        if (block.type === "toolCall") {
+          this.emit({ type: "tool_start", id: block.id, name: block.name, args: block.args, turnIndex, messageIndex, blockIndex: block.index });
+        } else {
+          this.emit({
+            type: block.type === "thinking" ? "thinking_end" : "text_end",
+            index: block.index,
+            text: block.text,
+            turnIndex,
+            messageIndex,
+            blockIndex: block.index,
+          });
         }
       }
       this.emit({
@@ -409,12 +434,16 @@ export class AttachedSession {
         model: m.model ?? null,
         provider: m.provider ?? null,
         durationMs: m.durationMs ?? null,
+        turnIndex,
+        messageIndex,
+        blockIndex: null,
       });
       this.emit({ type: "turn_end", usage: m.usage ?? null, durationMs: m.durationMs ?? null });
       return;
     }
     if (m.role === "toolResult") {
       this.state.messageCount += 1;
+      const where = m.toolCallId ? this.toolBlocks.get(m.toolCallId) : null;
       this.emit({
         type: "tool_end",
         id: m.toolCallId ?? null,
@@ -422,10 +451,16 @@ export class AttachedSession {
         isError: m.isError === true,
         durationMs: m.durationMs ?? null,
         preview: textOf(m).slice(0, 2000),
+        turnIndex: where?.turnIndex ?? Math.max(1, this.turnIndex),
+        messageIndex: where?.messageIndex ?? this.messageIndex,
+        blockIndex: where?.blockIndex ?? null,
       });
       return;
     }
-    if (m.role === "user") this.state.messageCount += 1;
+    if (m.role === "user") {
+      this.turnIndex += 1;
+      this.state.messageCount += 1;
+    }
   }
 
   /**

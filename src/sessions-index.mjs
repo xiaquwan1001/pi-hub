@@ -35,9 +35,13 @@ function readHead(file, maxBytes = HEAD_BYTES) {
   }
 }
 
-/** 只解析头部若干行；遇半行/坏行即停（读者安全：不猜）。 */
+/**
+ * 只解析头部若干行；遇半行/坏行即停（读者安全：不猜）。
+ * `hasMessage` = 头部窗口里出现过任意 `type=message` 记录：空会话（刚建、还没发过一句话）
+ * 只有 `session`/`model_change` 之类的元数据行，客户端据此隐藏「没真的聊过」的会话行。
+ */
 function parseHead(text) {
-  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null };
+  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false };
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let rec;
@@ -54,7 +58,9 @@ function parseHead(text) {
       meta.model = rec.model?.id ?? rec.modelId ?? meta.model;
     } else if (rec.type === "session_info") {
       if (rec.name) meta.name = rec.name;
-    } else if (rec.type === "message" && rec.message?.role === "user") {
+    } else if (rec.type === "message") {
+      meta.hasMessage = true;
+      if (rec.message?.role !== "user") continue;
       const content = rec.message.content;
       const text =
         typeof content === "string"
@@ -142,7 +148,7 @@ function parseTailStatus(tail) {
 function readFileMeta(file, stat) {
   const cached = fileCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.meta;
-  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, lastStatus: "done" };
+  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
     // preview 是客户端「未命名会话」的标题：小窗口没见到用户消息时读一次大窗口。
@@ -154,6 +160,8 @@ function readFileMeta(file, stat) {
       if (!meta.id && big.id) meta.id = big.id;
       if (!meta.cwd && big.cwd) meta.cwd = big.cwd;
       if (!meta.model && big.model) meta.model = big.model;
+      // 大窗口里见到过 message 记录就不能再判「空会话」（首条用户消息落得很晚的文件）
+      if (big.hasMessage) meta.hasMessage = true;
     }
     // 先 64KB，未命中再 1MB；两次都没有完整 message 行才退回 done（空会话/超长单条记录）。
     meta.lastStatus = parseTailStatus(readTail(file, stat.size, TAIL_BYTES))
@@ -164,6 +172,17 @@ function readFileMeta(file, stat) {
   }
   fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
   return meta;
+}
+
+/**
+ * 「没真的聊过」的会话行（刚建、还没发过一句话）：文件里没有任何 `type=message` 记录，
+ * 也没被用户命名过。客户端用它隐藏空会话（用户没真建会话就不该在列表里占一行）。
+ * 只增字段：老客户端会忽略它，行为不变。
+ * @param {any} meta `readFileMeta` 的结果
+ * @returns {boolean}
+ */
+function isEmptyMeta(meta) {
+  return !meta?.hasMessage && !meta?.name;
 }
 
 /**
@@ -263,6 +282,8 @@ function scanSessions(force = false) {
         preview: meta.preview,
         model: meta.model,
         createdAt: meta.createdAt,
+        // 空会话（没有 message 记录、也没命名）：客户端 `hide_empty=1` 时隐藏
+        empty: isEmptyMeta(meta),
         // 行尾三态图标（进行中/完成未读/异常退出）只有 live 行能判「进行中」，磁盘行看文件尾部。
         lastStatus: meta.lastStatus ?? "done",
         updatedAt: new Date(stat.mtimeMs).toISOString(),
@@ -357,6 +378,35 @@ export function findSession(sessionId) {
 }
 
 /**
+ * 一条 message 的 `content[]` → **保序块**（网页/安卓「思考/工具」顺序的唯一真源）。
+ *
+ * `index` 是 `content[]` 的下标；`turnIndex`/`messageIndex` 是这条 message 在会话里的位置，
+ * 由调用方按自己的计数口径传入（spawn 路径 = `turn_start` / assistant `message_start`，
+ * attach 与 history 路径 = 落盘记录序）。三者的组合就是「这一块属于哪条消息的哪个位置」，
+ * 客户端不再靠事件到达顺序去猜。
+ *
+ * 空的 text/thinking 块直接跳过（不编空块，客户端「空块不画」才可信）；下标保持原值不动。
+ * @param {any} message pi 的 message（`content` 数组或纯字符串）
+ * @param {{turnIndex?:number, messageIndex?:number}} [pos]
+ * @returns {Array<{type:"thinking"|"text"|"toolCall", index:number, turnIndex:number, messageIndex:number, text?:string, id?:string|null, name?:string|null, args?:any}>}
+ */
+export function projectMessageBlocks(message, { turnIndex = 0, messageIndex = 0 } = {}) {
+  const content = Array.isArray(message?.content) ? message.content : [{ type: "text", text: message?.content ?? "" }];
+  const out = [];
+  content.forEach((b, index) => {
+    if (b?.type === "text") {
+      if (b.text) out.push({ type: "text", index, turnIndex, messageIndex, text: b.text });
+    } else if (b?.type === "thinking") {
+      if (b.thinking) out.push({ type: "thinking", index, turnIndex, messageIndex, text: b.thinking });
+    } else if (b?.type === "toolCall") {
+      // pi 落盘（以及 RPC get_messages）里的工具参数键是 `arguments`，`args` 只为兼容旧夹具。
+      out.push({ type: "toolCall", index, turnIndex, messageIndex, id: b.id ?? null, name: b.name ?? null, args: b.arguments ?? b.args ?? null });
+    }
+  });
+  return out;
+}
+
+/**
  * 从会话文件读取历史消息（只读；按完整 JSONL 行解析，半行丢弃）。
  * @param {string} file
  * @param {{limit?:number}} [opts]
@@ -370,6 +420,10 @@ export function readHistory(file, opts = {}) {
     return [];
   }
   const out = [];
+  // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant。
+  // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
+  let turnIndex = 0;
+  let messageIndex = 0;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let rec;
@@ -381,11 +435,13 @@ export function readHistory(file, opts = {}) {
     if (rec.type !== "message") continue;
     const m = rec.message;
     if (!m) continue;
-    const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
+    if (m.role === "user") turnIndex += 1;
+    else if (m.role === "assistant") messageIndex += 1;
+    const content = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
     const textParts = [];
     const thinkingParts = [];
     const toolCalls = [];
-    for (const b of blocks) {
+    for (const b of content) {
       if (b?.type === "text" && b.text) textParts.push(b.text);
       else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
       else if (b?.type === "toolCall") {
@@ -408,6 +464,10 @@ export function readHistory(file, opts = {}) {
       toolName: m.toolName ?? null,
       isError: m.isError === true,
       toolCalls,
+      // 保序块（additive）：旧客户端忽略它，继续读 text/thinking/toolCalls。
+      blocks: projectMessageBlocks(m, { turnIndex, messageIndex }),
+      turnIndex,
+      messageIndex,
       ts: m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp,
       usage: m.usage ?? null,
       model: m.model ?? null,

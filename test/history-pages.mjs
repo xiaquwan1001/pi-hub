@@ -52,7 +52,9 @@ for (let i = 0; i < TURNS; i++) {
   };
   add(1, "user", { content: [{ type: "text", text: `问题 ${i}` }] });
   add(2, "assistant", {
+    // content[] 的顺序就是渲染顺序（mobile-r15 #3）：思考 → 正文 → 工具调用。
     content: [
+      { type: "thinking", thinking: `想 ${i}` },
       { type: "text", text: `答 ${i}` },
       { type: "toolCall", id: `call_${i}`, name: "bash", arguments: { command: `echo ${i}` } },
     ],
@@ -61,7 +63,7 @@ for (let i = 0; i < TURNS; i++) {
 }
 fs.writeFileSync(file, `${lines.join("\n")}\n`);
 
-const { sliceHistoryPage } = await import("../src/sessions-index.mjs");
+const { readHistory, sliceHistoryPage } = await import("../src/sessions-index.mjs");
 
 try {
   // ---------- 1) 纯函数：页边界对齐 user 消息 ----------
@@ -118,6 +120,32 @@ try {
   const whole = sliceHistoryPage(all, { limit: 0 });
   check("limit=0 仍是全部（老客户端契约）", whole.messages.length === all.length && whole.hasMore === false);
 
+  // ---------- 5) blocks[] 保序（mobile-r15 #3：网页块顺序的唯一真源随 history 下发） ----------
+  // 旧字段（text/thinking/toolCalls）必须保留：老客户端忽略 blocks[]。
+  const read = readHistory(file);
+  const assistant = read.find((m) => m.role === "assistant");
+  check("assistant 带 blocks[]（additive）", Array.isArray(assistant?.blocks), JSON.stringify(assistant?.blocks));
+  check(
+    "blocks[] 与 content[] 同序（thinking → text → toolCall）",
+    assistant?.blocks?.map((b) => b.type).join(",") === "thinking,text,toolCall",
+    assistant?.blocks?.map((b) => b.type).join(","),
+  );
+  check(
+    "blocks[].index = content[] 下标（升序且无洞）",
+    assistant?.blocks?.map((b) => b.index).join(",") === "0,1,2",
+    assistant?.blocks?.map((b) => b.index).join(","),
+  );
+  check("toolCall 块带 id/name/args（参数段数据源）", assistant?.blocks?.[2]?.id === "call_0" && assistant?.blocks?.[2]?.args?.command === "echo 0");
+  check("旧字段仍在（text/thinking/toolCalls）", assistant?.text === "答 0" && assistant?.thinking === "想 0" && assistant?.toolCalls?.[0]?.id === "call_0");
+  check(
+    "每条 message 都带 turnIndex/messageIndex（与实时同一投影口径）",
+    read.every((m) => Number.isFinite(m.turnIndex) && Number.isFinite(m.messageIndex)),
+  );
+  check(
+    "turnIndex 按 user 消息推进、messageIndex 按 assistant 推进",
+    read[0].turnIndex === 1 && assistant?.messageIndex === 1 && read.at(-1)?.messageIndex === TURNS,
+  );
+
   // ---------- 4) HTTP 路由（非 live，走会话文件） ----------
   const { createHubServer } = await import("../src/server.mjs");
   const hub = createHubServer();
@@ -130,6 +158,12 @@ try {
   check("路由带 hasMore/total/nextBefore 三个字段", typeof b1.hasMore === "boolean" && typeof b1.total === "number" && "nextBefore" in b1, JSON.stringify(Object.keys(b1)));
   check("路由仍带 source/messages（向后兼容）", b1.source === "file" && Array.isArray(b1.messages));
   check("HTTP 首页条数 = 纯函数口径", b1.messages.length === page1.messages.length, `${b1.messages.length} vs ${page1.messages.length}`);
+  const httpAssistant = (b1.messages ?? []).find((m) => m.role === "assistant");
+  check(
+    "HTTP /history 也下发保序 blocks[]",
+    httpAssistant?.blocks?.map((b) => b.type).join(",") === "thinking,text,toolCall",
+    JSON.stringify(httpAssistant?.blocks?.map((b) => b.type)),
+  );
 
   const r2 = await fetch(`${base}?limit=4&before=${encodeURIComponent(b1.nextBefore)}`);
   const b2 = await r2.json();

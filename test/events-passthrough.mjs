@@ -45,7 +45,8 @@ test("message_start(user) → user_message", () => {
 
 test("message_start(assistant) → assistant_start", () => {
   const out = normalizeEvent({ type: "message_start", message: { role: "assistant", timestamp: TS } });
-  assert.deepEqual(out.emit, { type: "assistant_start", ts: TS_ISO });
+  assert.deepEqual(out.emit, { type: "assistant_start", ts: TS_ISO, turnIndex: 0, messageIndex: 1, blockIndex: null });
+  assert.equal(out.messageIndex, 1);
 });
 
 test("message_start(其他角色) → 不发事件", () => {
@@ -54,23 +55,23 @@ test("message_start(其他角色) → 不发事件", () => {
 
 test("message_update text_delta → text_delta", () => {
   const out = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "ab" } });
-  assert.deepEqual(out.emit, { type: "text_delta", index: 1, delta: "ab" });
+  assert.deepEqual(out.emit, { type: "text_delta", index: 1, delta: "ab", turnIndex: 0, messageIndex: 0, blockIndex: 1 });
   assert.equal(out.usageEmit, undefined);
 });
 
 test("message_update thinking_delta → thinking_delta", () => {
   const out = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "t" } });
-  assert.deepEqual(out.emit, { type: "thinking_delta", index: 0, delta: "t" });
+  assert.deepEqual(out.emit, { type: "thinking_delta", index: 0, delta: "t", turnIndex: 0, messageIndex: 0, blockIndex: 0 });
 });
 
 test("message_update text_end → text_end", () => {
   const out = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "full" } });
-  assert.deepEqual(out.emit, { type: "text_end", index: 0, text: "full" });
+  assert.deepEqual(out.emit, { type: "text_end", index: 0, text: "full", turnIndex: 0, messageIndex: 0, blockIndex: 0 });
 });
 
 test("message_update thinking_end → thinking_end", () => {
   const out = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "think" } });
-  assert.deepEqual(out.emit, { type: "thinking_end", index: 0, text: "think" });
+  assert.deepEqual(out.emit, { type: "thinking_end", index: 0, text: "think", turnIndex: 0, messageIndex: 0, blockIndex: 0 });
 });
 
 test("message_update toolcall_end → tool_call", () => {
@@ -78,7 +79,7 @@ test("message_update toolcall_end → tool_call", () => {
     type: "message_update",
     assistantMessageEvent: { type: "toolcall_end", toolCall: { id: "c1", name: "bash", args: { command: "ls" } } },
   });
-  assert.deepEqual(out.emit, { type: "tool_call", id: "c1", name: "bash", args: { command: "ls" } });
+  assert.deepEqual(out.emit, { type: "tool_call", id: "c1", name: "bash", args: { command: "ls" }, turnIndex: 0, messageIndex: 0, blockIndex: null });
 });
 
 test("message_update error → error", () => {
@@ -110,7 +111,7 @@ test("message_end(assistant) → assistant_message", () => {
 
 test("tool_execution_start → tool_start", () => {
   const out = normalizeEvent({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "ls" } });
-  assert.deepEqual(out.emit, { type: "tool_start", id: "c1", name: "bash", args: { command: "ls" } });
+  assert.deepEqual(out.emit, { type: "tool_start", id: "c1", name: "bash", args: { command: "ls" }, turnIndex: 0, messageIndex: 0, blockIndex: null });
 });
 
 test("tool_execution_end → tool_end（预览截断 2000）", () => {
@@ -368,7 +369,7 @@ test("usage：text_end 强制发最后一次（无视节流）", () => {
     { type: "message_update", usage: usageAt(42), assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "done" } },
     { lastUsageAt: 1000, now: 1010 },
   );
-  assert.deepEqual(out.emit, { type: "text_end", index: 0, text: "done" });
+  assert.deepEqual(out.emit, { type: "text_end", index: 0, text: "done", turnIndex: 0, messageIndex: 0, blockIndex: 0 });
   assert.deepEqual(out.usageEmit, { type: "usage", usage: usageAt(42) });
   assert.equal(out.usageAt, 1010);
 });
@@ -521,6 +522,64 @@ test("activeToolEvents：只有仍在跑的工具，带 replay 与 elapsedMs", (
 
 test("activeToolEvents：空表返回空数组", () => {
   assert.deepEqual(new LiveSession({ id: "s", cwd: "/tmp" }).activeToolEvents(), []);
+});
+
+// ---------- 八、顺序三元组（mobile-r15 #3）：(turnIndex, messageIndex, blockIndex) ----------
+// 网页靠这三个字段把「思考/正文/工具卡」按数据结构排，而不是按到达顺序塞固定槽位。
+test("turn_start → turnIndex 递增", () => {
+  const out = normalizeEvent({ type: "turn_start" }, { turnIndex: 2, messageIndex: 5 });
+  assert.equal(out.turnIndex, 3);
+  assert.equal(out.emit.status, "thinking");
+});
+
+test("message_start(assistant) 带 turnIndex/messageIndex（blockIndex=null：整条 message）", () => {
+  const out = normalizeEvent(
+    { type: "message_start", message: { role: "assistant", timestamp: TS } },
+    { turnIndex: 3, messageIndex: 5 },
+  );
+  assert.equal(out.emit.turnIndex, 3);
+  assert.equal(out.emit.messageIndex, 6);
+  assert.equal(out.emit.blockIndex, null);
+  assert.equal(out.messageIndex, 6, "调用方据此推进消息计数");
+});
+
+test("text_delta/thinking_delta/tool_call 都带 messageIndex + blockIndex(=contentIndex)", () => {
+  const ctx = { turnIndex: 4, messageIndex: 6 };
+  const text = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 2, delta: "x" } }, ctx);
+  assert.deepEqual([text.emit.messageIndex, text.emit.blockIndex, text.emit.turnIndex], [6, 2, 4]);
+  const think = normalizeEvent({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "t" } }, ctx);
+  assert.deepEqual([think.emit.messageIndex, think.emit.blockIndex], [6, 0]);
+  const call = normalizeEvent(
+    { type: "message_update", assistantMessageEvent: { type: "toolcall_end", contentIndex: 1, toolCall: { id: "c9", name: "bash", args: {} } } },
+    ctx,
+  );
+  assert.deepEqual([call.emit.messageIndex, call.emit.blockIndex, call.emit.turnIndex], [6, 1, 4]);
+});
+
+test("tool_start/tool_end 按 toolCallId 反查声明它的块位置（不靠到达顺序）", () => {
+  const toolBlocks = new Map([["c1", { turnIndex: 3, messageIndex: 7, blockIndex: 1 }]]);
+  const ctx = { turnIndex: 3, messageIndex: 8, toolBlocks };
+  const start = normalizeEvent({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: {} }, ctx);
+  assert.deepEqual([start.emit.turnIndex, start.emit.messageIndex, start.emit.blockIndex], [3, 7, 1]);
+  const end = normalizeEvent({ type: "tool_execution_end", toolCallId: "c1", toolName: "bash", result: { content: [] } }, ctx);
+  assert.deepEqual([end.emit.turnIndex, end.emit.messageIndex, end.emit.blockIndex], [3, 7, 1]);
+});
+
+test("message_end 用同一投影函数返回保序 blocks（history 与实时同源）", () => {
+  const out = normalizeEvent(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        timestamp: TS,
+        content: [{ type: "thinking", thinking: "想" }, { type: "toolCall", id: "c1", name: "bash", arguments: {} }, TEXT("答")],
+      },
+    },
+    { turnIndex: 2, messageIndex: 3 },
+  );
+  assert.deepEqual(out.blocks.map((b) => [b.type, b.index]), [["thinking", 0], ["toolCall", 1], ["text", 2]]);
+  assert.equal(out.emit.blockIndex, null);
+  assert.equal(out.emit.messageIndex, 3);
 });
 
 console.log(`\nEVENTS-PASSTHROUGH: pass=${pass} fail=${fail}`);

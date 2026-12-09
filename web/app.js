@@ -21,6 +21,7 @@ import {
   historyPageQuery,
   historyToItems,
   lastSessionCursor,
+  orderBlocks,
   matchModelValue,
   mergeNewestPage,
   mergeOlderPage,
@@ -135,6 +136,14 @@ const state = {
   sessionId: null,
   session: null,
   items: [],
+  /**
+   * live 条目的身份索引：`L<turnIndex>:<messageIndex>` → item。
+   * 身份是一条 **message**（服务端三元组），不是「最后一条还在 streaming 的 assistant」；
+   * `L` 前缀把 live 键与历史项隔开（byKey 只装 live 项，不会和历史项撞键误合并）。
+   */
+  byKey: new Map(),
+  /** 会话级工具卡：`tool_use.id` ↔ `tool_result.toolCallId`（tool_call/tool_start/tool_end 落到同一张卡）。 */
+  cardByCallId: new Map(),
   stream: null,
   models: [],
   levels: [],
@@ -151,6 +160,11 @@ const state = {
    * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
    */
   liveSessions: [],
+  /**
+   * 当前会话在抽屉里还没有行（刚建的空会话被 `hide_empty=1` 藏了）：
+   * 发出第一条消息后重拉一次列表，让这一行出现（否则新会话永远不在抽屉里）。
+   */
+  sessionRowMissing: false,
   search: "",
   pinned: true,
   /**
@@ -358,10 +372,13 @@ async function loadSessions({ older = false } = {}) {
   if (older && state.sessionsLoadingOlder) return;
   if (older) state.sessionsLoadingOlder = true;
   try {
-    const query = older ? olderSessionsQuery(lastSessionCursor(state.sessions)) : olderSessionsQuery(null, FIRST_PAGE_LIMIT);
+    const query = older
+      ? olderSessionsQuery(lastSessionCursor(state.sessions), 200, { hideEmpty: true })
+      : olderSessionsQuery(null, FIRST_PAGE_LIMIT, { hideEmpty: true });
     const [data, workspaceData, liveData] = await Promise.all([
       api(query),
-      older ? null : api("/v1/workspaces?limit=2000").catch(() => null),
+      // 组头会话数必须与列表同一口径（都不含空会话），否则会出现「有 N 个会话」却列不出一行的组
+      older ? null : api("/v1/workspaces?limit=2000&hide_empty=1").catch(() => null),
       api("/v1/sessions?live=1").catch(() => null),
     ]);
     const incoming = data?.sessions ?? [];
@@ -643,15 +660,34 @@ function lastAssistant() {
   return null;
 }
 
-function ensureAssistant() {
-  const current = lastAssistant();
-  if (current && current.streaming) return current;
+/** live 条目的身份 = 一条 message：`turnIndex:messageIndex`（服务端给的三元组）；缺三元组返回 null。 */
+function liveKey(ev) {
+  const turnIndex = Number(ev?.turnIndex);
+  const messageIndex = Number(ev?.messageIndex);
+  return Number.isFinite(turnIndex) && Number.isFinite(messageIndex) ? `L${turnIndex}:${messageIndex}` : null;
+}
+
+/**
+ * 取这条事件所属的 assistant 条目：按 message 身份查 `state.byKey`，没有就新建一条。
+ * **不再**复用「最后一条 streaming 的 assistant」：那样工具事件之后到达的 thinking
+ * 会被并进上一条消息（R3 的根因之一），两条连续 assistant message 也会被合成一条。
+ */
+function ensureAssistant(ev) {
+  const key = liveKey(ev);
+  if (key) {
+    const hit = state.byKey.get(key);
+    if (hit) return hit;
+  } else {
+    // 老服务端不带三元组：只能挂到最后一条 assistant 上（新服务端不会走这条路）
+    const last = lastAssistant();
+    if (last) return last;
+  }
   const item = {
     role: "assistant",
+    key,
+    blocks: [],
     text: "",
     thinking: "",
-    tools: new Map(),
-    toolOrder: [],
     streaming: true,
     usage: null,
     model: null,
@@ -661,9 +697,65 @@ function ensureAssistant() {
     el: null,
     refs: null,
   };
+  if (key) state.byKey.set(key, item);
   state.items.push(item);
   appendItemEl(item);
   return item;
+}
+
+/**
+ * 在 item.blocks 里 upsert 一个文本块（思考/正文）：同一 `kind:index` 只有一块。
+ * `index` = 服务端给的 `blockIndex`；缺了就追加到该 kind 已有的块数之后（不编位置，只保到达序）。
+ */
+function upsertTextBlock(item, kind, blockIndex, text, { append = false } = {}) {
+  const index = Number.isFinite(blockIndex) ? blockIndex : item.blocks.filter((b) => b.kind === kind).length;
+  const key = `${kind}:${index}`;
+  let block = item.blocks.find((b) => b.key === key);
+  if (!block) {
+    block = { kind, index, seq: item.blocks.length, key, text: "" };
+    item.blocks.push(block);
+  }
+  block.text = append ? block.text + text : text;
+  return block;
+}
+
+/**
+ * 思考/正文类事件 → 这条 message 的条目 + 对应块的一次写入。
+ * `append=true` 是流式增量，否则是收尾的整段文本；返回 item 供调用方节流/立即渲染。
+ */
+function textEvent(ev, kind, value, append = false) {
+  const item = ensureAssistant(ev);
+  upsertTextBlock(item, kind, ev.blockIndex, value ?? "", { append });
+  return item;
+}
+
+/**
+ * 定稿整段文本写回对应块。**只在同类最多一块时**写：一条 message 有多块同类型内容时
+ * 定稿文本是它们的聚合串，塞进最后一块会渲染出重复正文，增量已经是对的，就不覆盖。
+ */
+function syncFinalText(item, kind, text) {
+  if (text === undefined) return;
+  if (item.blocks.filter((b) => b.kind === kind).length > 1) return;
+  setKindText(item, kind, text);
+}
+
+/** 定稿后的整条 message：正文/思考写回各自块，收尾标记由调用方置。 */
+function finalizeMessage(item, ev) {
+  syncFinalText(item, "text", ev.text);
+  syncFinalText(item, "thinking", ev.thinking);
+  return item;
+}
+
+/** 定稿帧的整段文本写回该 kind 的最后一块；没有块（回放/attach 只给定稿）才新建。 */
+function setKindText(item, kind, text) {
+  const value = String(text ?? "");
+  const same = item.blocks.filter((b) => b.kind === kind);
+  if (same.length) {
+    same[same.length - 1].text = value;
+    return;
+  }
+  if (!value) return; // 没有内容就不建空块
+  upsertTextBlock(item, kind, kind === "thinking" ? 0 : 1, value);
 }
 
 /**
@@ -677,7 +769,74 @@ function setDetailsOpen(el, open) {
   el.open = open;
 }
 
-function createToolCard(item, tool) {
+/**
+ * live 工具块的身份键：有 `tool_use.id` 就按 id（并行工具各一张卡）；
+ * 缺 id 时**不合成**（旧实现用 `${name}-${序号}`，并行时会造出重复卡），
+ * 按 `blockIndex` 归位并标 `unpaired`，让它在块序里有个确定位置。
+ */
+function liveToolKey(ev, item) {
+  if (ev.id) return `tool:${ev.id}`;
+  return Number.isFinite(ev.blockIndex) ? `unpaired:${ev.blockIndex}` : `unpaired:${item.blocks.length}`;
+}
+
+/**
+ * 工具事件（tool_call / tool_start / tool_progress / tool_end）一律 upsert **同一张卡**：
+ * 身份 = `tool_use.id`（wire 上 tool_call.id / tool_start.id / tool_end.id 同源），
+ * 卡片挂在声明它的 assistant message 的块位置（不是「当前 item」），并按 id 记进会话级
+ * `state.cardByCallId` —— 历史里已有的卡片也能被后到的 `tool_end` 收口。
+ */
+function upsertToolBlock(ev) {
+  let card = ev.id ? state.cardByCallId.get(ev.id) : null;
+  if (!card) {
+    const item = ensureAssistant(ev);
+    const key = liveToolKey(ev, item);
+    let block = item.blocks.find((b) => b.key === key);
+    if (!block) {
+      block = {
+        kind: "toolCall",
+        index: Number.isFinite(ev.blockIndex) ? ev.blockIndex : item.blocks.length,
+        seq: item.blocks.length,
+        key,
+        // 没有 id 的调用无法与结果配对：标出来，不假装它是完整的一张卡
+        unpaired: !ev.id,
+        tool: {
+          id: ev.id ?? null,
+          name: ev.name ?? "tool",
+          args: ev.args ?? null,
+          state: "queued",
+          preview: null,
+          isError: false,
+          durationMs: null,
+          startedAt: null,
+        },
+      };
+      item.blocks.push(block);
+    }
+    card = { item, block, tool: block.tool };
+    if (ev.id) state.cardByCallId.set(ev.id, card);
+  }
+  const tool = card.tool;
+  if (ev.name) tool.name = ev.name;
+  if (ev.args !== undefined) tool.args = ev.args;
+  if (ev.type === "tool_start") {
+    tool.state = "running";
+    tool.startedAt = Date.now();
+  } else if (ev.type === "tool_progress") {
+    tool.state = "running";
+    tool.preview = ev.preview ?? tool.preview;
+  } else if (ev.type === "tool_end") {
+    tool.state = "done";
+    tool.isError = ev.isError === true;
+    tool.durationMs = ev.durationMs ?? null;
+    tool.preview = ev.preview ?? tool.preview;
+  }
+  patchItem(card.item);
+  if (state.pinned) scrollToBottom();
+  return card;
+}
+
+/** 工具卡元素（块序里的一个位置；内容由 `patchBlock` 填）。 */
+function createToolCard() {
   const card = document.createElement("details");
   card.className = "tool-card";
   const summary = document.createElement("summary");
@@ -689,11 +848,7 @@ function createToolCard(item, tool) {
   const body = document.createElement("div");
   body.className = "tool-body";
   card.append(summary, body);
-  const existing = item.refs.toolEls.get(tool.id);
-  if (existing) existing.remove();
-  item.refs.toolEls.set(tool.id, card);
-  item.refs.tools.append(card);
-  return card;
+  return { el: card, refs: { card, name, status, body } };
 }
 
 /** 卡片正文分「参数 / 输出」两段；空段不画。 */
@@ -738,6 +893,60 @@ function thinkingHint(item) {
   return chars ? `${chars} 字` : "";
 }
 
+/** 思考块元素（块序里的一个位置）：折叠头 + 正文，内容由 `patchBlock` 填。 */
+function createThinkingEl() {
+  const thinking = document.createElement("details");
+  thinking.className = "thinking-block";
+  const summary = document.createElement("summary");
+  const summaryLabel = document.createElement("span");
+  summaryLabel.textContent = "思考过程";
+  const hint = document.createElement("span");
+  hint.className = "thinking-hint";
+  summary.append(summaryLabel, hint);
+  const body = document.createElement("div");
+  body.className = "thinking-body";
+  thinking.append(summary, body);
+  return { el: thinking, refs: { thinking, thinkingBody: body, thinkingHint: hint } };
+}
+
+/** 按块类型造元素（每个块位置一个元素，存在 `block.refs` 上复用）。 */
+function createBlockEl(block) {
+  if (block.kind === "thinking") return createThinkingEl();
+  if (block.kind === "text") {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble md";
+    return { el: bubble, refs: { bubble } };
+  }
+  return createToolCard();
+}
+
+/**
+ * 用户气泡旁的两个常显图钉（用户反馈：提问侧原来没有图标可复制、也没法回到一处编辑，
+ * 只能右键/长按才发现）：复制原文 + 回到此处编辑（回滚到这条提问，把原文回填输入框）。
+ * 用图标按钮而不是文字条，是为了不占行高；大小按触控下限（44px 高用 padding 撑）。
+ * @param {any} item 渲染项
+ * @returns {HTMLElement}
+ */
+function createUserTools(item) {
+  const row = document.createElement("div");
+  row.className = "msg-tools";
+  const defs = [
+    { act: "copy", glyph: "⧉", label: "复制这条提问" },
+    { act: "rewind", glyph: "✎", label: "回到此处编辑（回滚到这条提问并回填输入框）" },
+  ];
+  for (const def of defs) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.act = def.act;
+    btn.textContent = def.glyph;
+    btn.title = def.label;
+    btn.setAttribute("aria-label", def.label);
+    btn.addEventListener("click", () => runMsgAction(def.act, item));
+    row.append(btn);
+  }
+  return row;
+}
+
 function buildItemEl(item) {
   const wrap = document.createElement("div");
   wrap.className = `msg ${item.role}`;
@@ -745,34 +954,31 @@ function buildItemEl(item) {
   if (item.role === "user") {
     const bubble = document.createElement("div");
     bubble.className = "bubble md";
-    wrap.append(bubble);
-    item.refs = { bubble };
+    const tools = createUserTools(item);
+    wrap.append(bubble, tools);
+    item.refs = { bubble, tools };
     item.el = wrap;
     return wrap;
   }
 
-  const thinking = document.createElement("details");
-  thinking.className = "thinking-block";
-  const summary = document.createElement("summary");
-  const summaryLabel = document.createElement("span");
-  summaryLabel.textContent = "思考过程";
-  const thinkingHintEl = document.createElement("span");
-  thinkingHintEl.className = "thinking-hint";
-  summary.append(summaryLabel, thinkingHintEl);
-  const thinkingBody = document.createElement("div");
-  thinkingBody.className = "thinking-body";
-  thinking.append(summary, thinkingBody);
-
-  const bubble = document.createElement("div");
-  bubble.className = "bubble md";
-  const tools = document.createElement("div");
-  tools.className = "tools";
+  const blocks = document.createElement("div");
+  blocks.className = "msg-blocks";
+  // 竖排 + 6px 间距（与 .msg 的 gap 同值）：块顺序完全由数据决定，不再有固定槽位
+  blocks.style.display = "flex";
+  blocks.style.flexDirection = "column";
+  blocks.style.gap = "6px";
+  blocks.style.minWidth = "0";
   const meta = document.createElement("div");
   meta.className = "meta";
 
   // 不再有常显操作行（`.msg-actions`）：复制/分叉/用量走气泡上的右键 / 长按上下文菜单
-  wrap.append(thinking, bubble, tools, meta);
-  item.refs = { thinking, thinkingBody, thinkingHint: thinkingHintEl, bubble, tools, meta, toolEls: new Map() };
+  wrap.append(blocks, meta);
+  item.refs = { blocks, meta };
+  // 整屏重画后旧块元素已脱离文档：清掉元素引用，让 patchItem 重新造（块数据留在 item.blocks 上）
+  for (const block of item.blocks ?? []) {
+    block.el = null;
+    block.refs = null;
+  }
   item.el = wrap;
   return wrap;
 }
@@ -815,7 +1021,8 @@ function flushPatch(item) {
 
 /**
  * 每轮回答末尾的直达按键（对齐安卓 TurnActions / PLAN mobile-r12 F1）：
- * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条有正文的 assistant（见 `turnTails`）。
+ * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条定稿的 assistant（见 `turnTails`）；
+ * 本轮没有正文（被 abort 的空回答 / 只跑了工具）时只留「回滚（撤回本轮）」与分叉。
  */
 const TURN_ACTION_DEFS = [
   { act: "copy", label: "复制", title: "复制这条回答全文" },
@@ -856,13 +1063,55 @@ function syncTurnActions() {
       refs.actions = row;
       item.el.append(row);
     }
+    // 正文为空（abort 空回答 / 只跑了工具）时复制与朗读没有意义，回滚改叫「撤回本轮」：
+    // 用户报的就是这个——中断后的空轮没任何按键，撤不回去。
+    const hasText = Boolean(String(item.text ?? "").trim());
+    for (const act of ["copy", "speak"]) {
+      const btn = refs.actions.querySelector(`[data-act="${act}"]`);
+      if (btn) btn.hidden = !hasText;
+    }
     const speak = refs.actions.querySelector('[data-act="speak"]');
     if (speak) speak.textContent = speakingItem === item ? "停止" : "朗读";
     const usage = refs.actions.querySelector('[data-act="usage"]');
     if (usage) usage.hidden = !item.usage;
     const rewind = refs.actions.querySelector('[data-act="rewind"]');
-    if (rewind) rewind.hidden = !tail.user;
+    if (rewind) {
+      rewind.hidden = !tail.user;
+      rewind.textContent = hasText ? "回滚" : "撤回本轮";
+      rewind.title = hasText
+        ? "回滚到这一轮之前：分叉新分支并把用户原文回填输入框"
+        : "撤回这一轮（被中断/没有回答）：分叉到这条提问之前，并把提问原文回填输入框";
+    }
   }
+}
+
+/** 渲染一个块（思考 / 正文 / 工具卡）。只填空，不决定位置 —— 位置由 `patchItem` 按块序摆。 */
+function patchBlock(item, block) {
+  if (block.kind === "thinking") {
+    // 没有思考正文就整块不画（以前会留一个空的虚线框，看着像空行）
+    const thinking = block.text ?? "";
+    block.refs.thinking.hidden = !thinking;
+    if (!thinking) return;
+    block.refs.thinkingBody.textContent = thinking;
+    block.refs.thinkingHint.textContent = thinkingHint(item);
+    // 用户手动折叠/展开过就不再自动覆盖；否则流式中展开、结束后收起
+    if (block.refs.thinking.dataset.touched !== "1") setDetailsOpen(block.refs.thinking, Boolean(item.streaming));
+    return;
+  }
+  if (block.kind === "text") {
+    // 正文为空时不画气泡（否则「思考过程」与工具卡之间多出一个空框）
+    const html = renderMarkdown(block.text ?? "");
+    const visible = Boolean(block.text);
+    block.refs.bubble.hidden = !visible;
+    block.refs.bubble.innerHTML = visible ? html + (item.streaming ? '<span class="typing"></span>' : "") : "";
+    return;
+  }
+  const tool = block.tool;
+  block.refs.name.textContent = tool.name || "tool";
+  block.refs.status.textContent = toolStateText(tool);
+  block.refs.status.classList.toggle("err", Boolean(tool.isError));
+  renderToolBody(block.refs.body, tool);
+  if (block.refs.card.dataset.touched !== "1") setDetailsOpen(block.refs.card, tool.state === "running");
 }
 
 function patchItem(item) {
@@ -872,30 +1121,22 @@ function patchItem(item) {
     refs.bubble.innerHTML = renderMarkdown(item.text);
     return;
   }
-  // 思考块：没有思考正文就整块不画（以前会留一个空的虚线框，看着像空行）
-  const thinking = item.thinking ?? "";
-  refs.thinking.hidden = !thinking;
-  if (thinking) {
-    refs.thinkingBody.textContent = thinking;
-    refs.thinkingHint.textContent = thinkingHint(item);
-    // 用户手动折叠/展开过就不再自动覆盖；否则流式中展开、结束后收起
-    if (refs.thinking.dataset.touched !== "1") setDetailsOpen(refs.thinking, Boolean(item.streaming));
-  }
-  // 正文为空时不画气泡（否则「思考过程」与工具卡之间多出一个空框）
-  const html = renderMarkdown(item.text);
-  const visible = Boolean(item.text);
-  refs.bubble.hidden = !visible;
-  refs.bubble.innerHTML = visible ? html + (item.streaming ? '<span class="typing"></span>' : "") : "";
-  for (const id of item.toolOrder) {
-    const tool = item.tools.get(id);
-    if (!tool) continue;
-    const card = refs.toolEls.get(id) ?? createToolCard(item, tool);
-    card.querySelector(".tool-name").textContent = tool.name || "tool";
-    const status = card.querySelector(".tool-state");
-    status.textContent = toolStateText(tool);
-    status.classList.toggle("err", Boolean(tool.isError));
-    renderToolBody(card.querySelector(".tool-body"), tool);
-    if (card.dataset.touched !== "1") setDetailsOpen(card, tool.state === "running");
+  // 块顺序 = 数据顺序（index 升序、同 index 按到达序 seq）。文本聚合也从块算，只有一处真源。
+  const ordered = orderBlocks(item.blocks);
+  item.text = ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n");
+  item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
+  // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）
+  let anchor = null;
+  for (const block of ordered) {
+    if (!block.el) {
+      const made = createBlockEl(block);
+      block.el = made.el;
+      block.refs = made.refs;
+    }
+    const want = anchor ? anchor.nextSibling : refs.blocks.firstChild;
+    if (want !== block.el) refs.blocks.insertBefore(block.el, want);
+    patchBlock(item, block);
+    anchor = block.el;
   }
   // token 数只在底部脚注出现一次（W1-b）：消息 meta 只留 `model · 耗时`。
   const metaParts = [];
@@ -924,6 +1165,16 @@ function patchItem(item) {
 function renderMessages({ keepScroll = false } = {}) {
   const box = $("messages");
   box.textContent = "";
+  // 渲染即重建会话级索引：byKey 只装 live 项（身份 = 一条 message），
+  // cardByCallId 覆盖历史 + 实时两个来源（历史卡片也能被后到的 tool_end 收口）。
+  state.byKey.clear();
+  state.cardByCallId.clear();
+  for (const item of state.items) {
+    if (item.key) state.byKey.set(item.key, item);
+    for (const block of item.blocks ?? []) {
+      if (block.kind === "toolCall" && block.tool?.id) state.cardByCallId.set(block.tool.id, { item, block, tool: block.tool });
+    }
+  }
   if (!state.items.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -1566,75 +1817,47 @@ function handleEvent(ev) {
       noteCurrentRead();
       state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
       appendItemEl(state.items[state.items.length - 1]);
+      // 刚建的空会话被抽屉隐了（服务端 `hide_empty=1`）：第一条消息落地就重拉一次列表，
+      // 让它在工作区里出现（只重拉一次，不跟着每条消息刷）。
+      if (state.sessionRowMissing) {
+        state.sessionRowMissing = false;
+        loadSessions().catch(() => {});
+      }
       break;
     }
     case "assistant_start": {
-      const item = ensureAssistant();
+      const item = ensureAssistant(ev);
       item.streaming = true;
       patchItem(item);
       setStreamingUi(true);
       break;
     }
     case "text_delta": {
-      const item = ensureAssistant();
-      item.text += ev.delta ?? "";
-      schedulePatch(item);
+      schedulePatch(textEvent(ev, "text", ev.delta, true));
       break;
     }
     case "text_end": {
-      const item = ensureAssistant();
-      item.text = ev.text ?? item.text;
-      flushPatch(item);
+      flushPatch(textEvent(ev, "text", ev.text));
       break;
     }
     case "thinking_delta": {
-      const item = ensureAssistant();
-      item.thinking += ev.delta ?? "";
-      schedulePatch(item);
+      schedulePatch(textEvent(ev, "thinking", ev.delta, true));
       break;
     }
     case "thinking_end": {
-      const item = ensureAssistant();
-      item.thinking = ev.text ?? item.thinking;
-      flushPatch(item);
+      flushPatch(textEvent(ev, "thinking", ev.text));
       break;
     }
     case "tool_call":
     case "tool_start":
     case "tool_progress":
     case "tool_end": {
-      const item = ensureAssistant();
-      const id = ev.id ?? `${ev.name}-${item.toolOrder.length}`;
-      let tool = item.tools.get(id);
-      if (!tool) {
-        tool = { id, name: ev.name ?? "tool", args: ev.args, state: "queued", preview: null, isError: false };
-        item.tools.set(id, tool);
-        item.toolOrder.push(id);
-      }
-      if (ev.args !== undefined) tool.args = ev.args;
-      if (ev.type === "tool_start") {
-        tool.state = "running";
-        tool.startedAt = Date.now();
-      }
-      if (ev.type === "tool_call") tool.state = tool.state === "running" ? "running" : "queued";
-      if (ev.type === "tool_progress") {
-        tool.state = "running";
-        tool.preview = ev.preview ?? tool.preview;
-      }
-      if (ev.type === "tool_end") {
-        tool.state = "done";
-        tool.isError = ev.isError === true;
-        tool.durationMs = ev.durationMs ?? null;
-        tool.preview = ev.preview ?? tool.preview;
-      }
-      patchItem(item);
-      if (state.pinned) scrollToBottom();
+      // 四类工具事件落到同一张卡（按 tool_use.id / blockIndex 归位），不按到达顺序叠卡
+      upsertToolBlock(ev);
       break;
     }
     case "assistant_message": {
-      const item = ensureAssistant();
-      item.text = ev.text ?? item.text;
-      if (ev.thinking !== undefined) item.thinking = ev.thinking;
+      const item = finalizeMessage(ensureAssistant(ev), ev);
       item.streaming = false;
       flushPatch(item);
       noteCurrentRead();
@@ -1660,6 +1883,9 @@ function handleEvent(ev) {
         patchItem(item);
       }
       setStreamingUi(false);
+      // 空轮收口（abort/没有 assistant_message）只到这里：必须在这里同步一次操作行，
+      // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
+      syncTurnActions();
       refreshStats();
       break;
     }
@@ -1697,6 +1923,16 @@ function handleEvent(ev) {
     }
     case "error": {
       toast(`会话错误：${ev.message ?? "未知"}`);
+      break;
+    }
+    case "forked": {
+      // 会话被分叉（本端或其他端发起）：服务端 rekey 了同一个对象并广播新 id，跟着切过去。
+      // `forkSession()` 自己也调 openSession，两个入口用 state.sessionId 去重，不会双开。
+      const nextId = ev.session?.id ?? ev.session?.sessionId;
+      if (nextId && nextId !== state.sessionId) {
+        loadSessions().catch(() => {});
+        openSession(nextId).catch((err) => toast(`切到分叉会话失败：${err.message}`));
+      }
       break;
     }
     case "closed": {
@@ -1987,9 +2223,10 @@ async function applyNativeResult(result, name) {
     }
     return;
   }
-  if (result.session?.sessionId) {
+  if (result.session?.id || result.session?.sessionId) {
+    const newId = result.session.id ?? result.session.sessionId;
     await loadSessions().catch(() => {});
-    await openSession(result.session.sessionId);
+    await openSession(newId);
     toast(result.message || "已新建会话");
     return;
   }
@@ -2051,7 +2288,7 @@ function applySession(session) {
   const title = sessionTitle(session, state.sessionId);
   $("session-title").textContent = title;
   // 完整值放 title 属性（标题只显示人读的那段，hover 才能看到全路径/全 id）
-  $("session-title").title = session?.name || session?.cwd || session?.sessionId || state.sessionId || "";
+  $("session-title").title = session?.name || session?.cwd || session?.id || session?.sessionId || state.sessionId || "";
   const parts = [];
   if (session?.cwd) parts.push(session.cwd);
   // live 快照的 model 是 `{provider,id}` 对象：直接拼字符串会渲染成 `[object Object]`（实测）
@@ -2099,11 +2336,15 @@ function selectSessionModel(select, model) {
 
 async function openSession(id) {
   state.sessionId = id;
+  // 抽屉里没有这一行（刚建的空会话被隐藏 / 还没落盘）：消息落地后重拉一次列表（见 user_message）
+  state.sessionRowMissing = !state.sessions.some((row) => row.id === id);
   // 草稿换成这条会话的副本（F7）：先把上一个键的输入落盘，再载入这里（新建的会话是空草稿）
   switchDraft(draftKeyOf(id, null));
   // 切换会话前清掉旧消息上的增量节流定时器（否则会把已经丢弃的 item 再 patch 一次）
   for (const it of state.items) if (it.flushTimer) clearTimeout(it.flushTimer);
   state.items = [];
+  state.byKey.clear();
+  state.cardByCallId.clear();
   state.historyRaw = [];
   state.historyTotal = 0;
   state.historyNextBefore = null;
@@ -2452,13 +2693,14 @@ async function forkSession({ id = state.sessionId, item = null, clone = false } 
       toast("已取消分叉");
       return;
     }
-    const nextId = data?.session?.sessionId;
+    // 服务端快照的主键是 `id`（会话行/`/v1/sessions` 同一口径）；`sessionId` 只作老版本的兼容回退。
+    const nextId = data?.session?.id ?? data?.session?.sessionId ?? null;
     if (!nextId) {
       toast("分叉失败：服务端没返回新会话");
       return;
     }
     await loadSessions().catch(() => {});
-    await openSession(nextId);
+    if (state.sessionId !== nextId) await openSession(nextId);
     // 非 clone 时服务端回传被分叉的那条 user 文本：回填输入框方便改完重问
     if (!clone && data.text) {
       $("prompt").value = data.text;
@@ -3113,6 +3355,8 @@ async function resetSessionView() {
   state.sessionId = null;
   state.session = null;
   state.items = [];
+  state.byKey.clear();
+  state.cardByCallId.clear();
   state.lastSeq = 0;
   state.awaitLive = true;
   state.streaming = false;

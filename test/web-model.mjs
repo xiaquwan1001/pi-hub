@@ -42,6 +42,9 @@ import {
   statsUsageRows,
   thinkingLevelLabel,
   toggleCollapsedGroup,
+  blocksToItems,
+  orderBlocks,
+  pairTools,
   sessionIndicator,
   turnTails,
   toolInputText,
@@ -349,6 +352,15 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("FIRST_PAGE_LIMIT = 40", FIRST_PAGE_LIMIT === 40, String(FIRST_PAGE_LIMIT));
   check("首屏查询走 FIRST_PAGE_LIMIT", olderSessionsQuery(null, FIRST_PAGE_LIMIT) === "/v1/sessions?limit=40");
   check("不带 limit 参数时仍是 200（翻页语义不变）", olderSessionsQuery("2026-12-07T09:00:00.000Z").startsWith("/v1/sessions?limit=200&before="));
+  // 空会话隐藏（网页抽屉）：同一个查询构造器追加 hide_empty=1，首屏/翻页都要带
+  check(
+    "olderSessionsQuery hideEmpty 追加 hide_empty=1（首屏/翻页都带）",
+    olderSessionsQuery(null, 40, { hideEmpty: true }) === "/v1/sessions?limit=40&hide_empty=1" &&
+      olderSessionsQuery("2026-12-07T09:00:00.000Z", 200, { hideEmpty: true }) ===
+        `/v1/sessions?limit=200&before=${encodeURIComponent("2026-12-07T09:00:00.000Z")}&hide_empty=1`,
+    olderSessionsQuery("2026-12-07T09:00:00.000Z", 200, { hideEmpty: true }),
+  );
+  check("olderSessionsQuery 默认不带 hide_empty（老调用/老服务端不变）", !olderSessionsQuery(null).includes("hide_empty"));
 
   const merged = mergeSessionPages(rows, [{ id: "a", updatedAt: "2026-12-07T09:00:00.000Z" }, { id: "0", updatedAt: "2026-12-07T08:00:00.000Z" }]);
   check("mergeSessionPages 去重且保留旧页顺序", merged.map((r) => r.id).join(",") === "b,a,0", merged.map((r) => r.id).join(","));
@@ -426,6 +438,75 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
 }
 
+// ---------- 网页块顺序（mobile-r15 #3） ----------
+// 唯一顺序真源 = (turnIndex, messageIndex, blockIndex)：块顺序由数据决定，不由「到达顺序 + 固定槽位」决定。
+{
+  // orderBlocks：index 升序；同 index 按 seq 升序（稳定）
+  const shuffled = [{ index: 2, seq: 0, key: "c" }, { index: 0, seq: 0, key: "a" }, { index: 1, seq: 0, key: "b" }];
+  check("orderBlocks 按 index 升序", orderBlocks(shuffled).map((b) => b.key).join("") === "abc");
+  const tie = [{ index: 1, seq: 5, key: "second" }, { index: 1, seq: 3, key: "first" }, { index: 0, seq: 9, key: "zero" }];
+  check("orderBlocks 同 index 按 seq 升序（稳定）", orderBlocks(tie).map((b) => b.key).join(",") === "zero,first,second");
+  check("orderBlocks 不改原数组", shuffled.map((b) => b.index).join("") === "201");
+  check("orderBlocks 空输入不炸", orderBlocks(undefined).length === 0);
+
+  // blocksToItems 保序：content[] 的真实顺序是 thinking → toolCall → text
+  const ordered = blocksToItems([
+    { role: "user", text: "跑一下" },
+    {
+      role: "assistant",
+      blocks: [
+        { type: "thinking", index: 0, text: "先想" },
+        { type: "toolCall", index: 1, id: "A", name: "bash", args: { command: "ls" } },
+        { type: "text", index: 2, text: "结果如下" },
+      ],
+    },
+  ]);
+  check("blocksToItems 单条 assistant 一个 item", ordered.length === 2 && ordered[1].role === "assistant");
+  check(
+    "blocksToItems 保留 content[] 块序（thinking→tool→text）",
+    ordered[1].blocks.map((b) => b.kind).join(",") === "thinking,toolCall,text",
+    ordered[1].blocks.map((b) => b.kind).join(","),
+  );
+  check("blocksToItems 工具块挂 tool_use.id 且已收口", ordered[1].blocks[1].tool?.id === "A" && ordered[1].blocks[1].tool?.state === "done");
+
+  // 两条连续的 assistant message：每个 message 一个 item，不许跨 message 合并
+  const two = blocksToItems([
+    {
+      role: "assistant",
+      blocks: [
+        { type: "thinking", index: 0, text: "想1" },
+        { type: "toolCall", index: 1, id: "A", name: "bash" },
+      ],
+    },
+    {
+      role: "assistant",
+      blocks: [
+        { type: "thinking", index: 0, text: "想2" },
+        { type: "toolCall", index: 1, id: "B", name: "bash" },
+      ],
+    },
+  ]);
+  check("两条连续 assistant 各自成 item（禁止跨 message 合并）", two.length === 2, String(two.length));
+  check("第二条 item 从自己的 thinking 开始", two[1].blocks[0].kind === "thinking" && two[1].blocks[0].text === "想2");
+  check("第一条 item 不含第二条的块", two[0].blocks.length === 2 && two[0].blocks.every((b) => b.tool?.id !== "B"));
+
+  // 没有 blocks[] 的旧缓存/老服务端：按「思考 → 正文 → 工具」合成（与改前口径一致，不许退化成空 item）
+  const legacyItem = blocksToItems([{ role: "assistant", text: "答", thinking: "想", toolCalls: [{ id: "A", name: "bash" }] }]);
+  check("缺 blocks[] 时按思考→正文→工具合成", legacyItem[0].blocks.map((b) => b.kind).join(",") === "thinking,text,toolCall");
+
+  // pairTools：两个 tool_use + 乱序 tool_result ⇒ 每 id 一张卡，顺序仍按声明序
+  const cards = pairTools([
+    { kind: "toolUse", id: "A", name: "bash", args: { command: "a" } },
+    { kind: "toolUse", id: "B", name: "read", args: { path: "b" } },
+    { kind: "toolResult", id: "B", preview: "out-b", durationMs: 200 },
+    { kind: "toolResult", id: "A", preview: "out-a", durationMs: 100 },
+  ]);
+  check("pairTools 每个 id 只有一张卡", cards.size === 2, String(cards.size));
+  check("pairTools 卡片顺序 = 声明序（结果乱序不改顺序）", [...cards.keys()].join(",") === "A,B");
+  check("pairTools 结果并回各自卡片", cards.get("A").preview === "out-a" && cards.get("B").preview === "out-b");
+  check("pairTools 状态都是 done", cards.get("A").state === "done" && cards.get("B").state === "done");
+}
+
 // ---------- 每轮末尾操作行落点（对齐安卓 turnTails） ----------
 {
   const u1 = { role: "user", text: "q1" };
@@ -437,6 +518,23 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("turnTails：每轮挂一条，宿主是本轮最后一条有正文的回答", tails.length === 2 && tails[0].reply === a1 && tails[0].user === u1 && tails[1].reply === a2b && tails[1].user === u2);
   const streamingReply = { role: "assistant", text: "还在写", streaming: true };
   check("turnTails：流式中的回答不挂操作行", turnTails([u1, streamingReply], { streaming: true }).length === 0);
+  // 被 abort 的空回答（没有正文、只跑了工具）：仍然要挂操作行，否则这一轮没有「回滚/撤回」入口
+  const aborted = { role: "assistant", text: "", stopReason: "aborted" };
+  const emptyTails = turnTails([{ role: "user", text: "q" }, aborted]);
+  check(
+    "turnTails：本轮无正文（abort 空回答）时宿主退回最后一条定稿 assistant",
+    emptyTails.length === 1 && emptyTails[0].reply === aborted && emptyTails[0].user?.text === "q",
+  );
+  const toolOnly = { role: "assistant", text: "", blocks: [{ kind: "tool", tool: { name: "bash", state: "done" } }] };
+  check("turnTails：只跑了工具的轮次同样可回滚", turnTails([{ role: "user", text: "q" }, toolOnly])[0]?.reply === toolOnly);
+  check("turnTails：空轮后面还有正文既时仍归到有正文的那条（不重复挂）", (() => {
+    const t = turnTails([{ role: "user", text: "q" }, aborted, { role: "assistant", text: "有正文" }]);
+    return t.length === 1 && t[0].reply.text === "有正文";
+  })());
+  check("turnTails：本轮唯一回答还在流式 ⇒ 不挂（无定稿可挂）", (() => {
+    const t = turnTails([{ role: "user", text: "q" }, { role: "assistant", text: "", streaming: true }]);
+    return t.length === 0;
+  })());
   check("turnTails：会话首条 assistant（无 user）也算一轮、user=null", (() => {
     const t = turnTails([a1]);
     return t.length === 1 && t[0].user === null && t[0].reply === a1;

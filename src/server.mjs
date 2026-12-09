@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { PREVIEW_MAX, findSession, listSessions, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { PREVIEW_MAX, findSession, listSessions, projectMessageBlocks, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict } from "./pi-session.mjs";
@@ -212,13 +212,18 @@ function readJsonBody(req) {
 /** 把 RPC get_messages 的 content 数组规整成与会话文件相同的历史形状。 */
 function normalizeMessages(messages, limit = 0) {
   const out = [];
+  // 与 `sessions-index.readHistory` 同一口径的顺序计数（两条来源的 blocks[] 必须能对齐）。
+  let turnIndex = 0;
+  let messageIndex = 0;
   for (const m of messages ?? []) {
     if (!m || !m.role) continue;
-    const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
+    if (m.role === "user") turnIndex += 1;
+    else if (m.role === "assistant") messageIndex += 1;
+    const content = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
     const parts = [];
     const thinkingParts = [];
     const toolCalls = [];
-    for (const b of blocks) {
+    for (const b of content) {
       if (b?.type === "text" && b.text) parts.push(b.text);
       else if (b?.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
       else if (b?.type === "toolCall") {
@@ -238,6 +243,10 @@ function normalizeMessages(messages, limit = 0) {
       toolName: m.toolName ?? null,
       isError: m.isError === true,
       toolCalls,
+      // 保序块（additive）：与文件路径同一个投影函数，旧客户端忽略。
+      blocks: projectMessageBlocks(m, { turnIndex, messageIndex }),
+      turnIndex,
+      messageIndex,
       ts,
       usage: m.usage ?? null,
       model: m.model ?? null,
@@ -738,6 +747,12 @@ function readStreamingBehavior(body) {
   return body.streamingBehavior;
 }
 
+/** 布尔查询参数：`1`/`true`/`yes`/`on` 算真（缺省/其它值算假，不抛错——只增开关，老链接不受影响）。 */
+function isTruthyParam(value) {
+  if (typeof value !== "string") return false;
+  return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
 /**
  * live 会话的标题来源：`firstUserText`（prompt/follow-up 记录或 resume 时从文件补）截到 160。
  * 拿不到就 null —— 客户端回退到「新会话」。
@@ -773,10 +788,12 @@ function rowLastStatus(session, diskLastStatus) {
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
+ * `hideEmpty` 时丢掉「空会话」（没有 message 记录、也没命名过；见 `sessions-index.isEmptyMeta`）：
+ * 网页每次新建工作区会话都会先落一个空文件，用户没真发过话就不该在抽屉里占一行。
  * 结果全局按 `updatedAt` 降序（同 timestamp 用 id 兜底，见 `sortSessionRows`）：
  * 主机侧新建/刚活动的会话必须能把位置顶到前面，不能靠「live 行前插」这种偶然顺序。
  */
-function mergedSessions(registry, { limit, before } = {}) {
+function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
@@ -798,13 +815,15 @@ function mergedSessions(registry, { limit, before } = {}) {
       live: Boolean(session),
       status: session?.status ?? null,
       lastStatus: rowLastStatus(session, entry.lastStatus),
+      // 只增字段：`empty` = 这条会话没真的聊过（磁盘没有 message 记录、live 也没首条提问、没命名）
+      empty: Boolean(entry.empty) && !entry.preview && !session?.name && !livePreview(session),
     };
   });
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -827,15 +846,18 @@ function mergedSessions(registry, { limit, before } = {}) {
     for (const k of ["name", "preview", "cwd", "model", "createdAt"]) if (!prev[k] && r[k]) prev[k] = r[k];
   }
   const total = unique.length;
+  // 空会话过滤在去重之后、`total` 之前：`total`/`truncated` 必须与真正的列表同一口径，
+  // 否则抽屉会显示「加载更早（40/1200）」却永远翻到已隐藏的空行。
+  const visible = hideEmpty ? unique.filter((r) => !r.empty) : unique;
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
-  const kept = cutoff === null ? unique : unique.filter((r) => Date.parse(r.updatedAt) < cutoff);
+  const kept = cutoff === null ? visible : visible.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
   const sessions = kept.slice(0, cap);
   // 契约（只增字段，向后兼容）：
-  //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响）
+  //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响；`hide_empty=1` 时不含空会话）
   //   truncated = 已加载窗口之外还有会话（total > 本次返回条数）
   // 客户端据此显示「列表被截断」，并用返回最后一行的 updatedAt 当 `before` 游标继续翻。
-  return { sessions, total, truncated: total > sessions.length };
+  return { sessions, total: visible.length, truncated: visible.length > sessions.length };
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -1553,13 +1575,17 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       }
 
       // GET /v1/sessions?limit=&before=
+      // GET | /v1/sessions?limit=&before=&hide_empty=1
+      // `hide_empty=1`（网页用）：不列「没真的聊过」的空会话（无 message 记录、未命名），
+      // `total`/`truncated` 与列表同口径；不带这个参数时行为与以前一字不变（老客户端不受影响）。
       if (method === "GET" && url.pathname === "/v1/sessions") {
         const limitParam = url.searchParams.get("limit");
         const limit = limitParam === null ? undefined : Number(limitParam);
         if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
           throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
         }
-        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before") });
+        const hideEmpty = isTruthyParam(url.searchParams.get("hide_empty"));
+        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
 
@@ -1572,11 +1598,16 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (!Number.isInteger(limit) || limit <= 0) {
           throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
         }
-        return json(res, 200, aggregateWorkspaces(
-          listSessions({ limit: Number.MAX_SAFE_INTEGER }),
-          registry.list(),
-          { limit },
-        ));
+        // `hide_empty=1` 与 /v1/sessions 同口径：组头会话数不能把已隐藏的空会话算进去
+        // （否则抽屉里会出现「N 个会话」的组却一行都列不出来）。
+        const hideEmpty = isTruthyParam(url.searchParams.get("hide_empty"));
+        let diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
+        let liveRows = registry.list();
+        if (hideEmpty) {
+          diskRows = diskRows.filter((row) => !row.empty);
+          liveRows = liveRows.filter((row) => row.firstUserText || row.name);
+        }
+        return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit }));
       }
 
       // POST /v1/sessions

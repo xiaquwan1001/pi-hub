@@ -585,6 +585,42 @@ select:focus {
   display: none;
 }
 
+/* 用户气泡旁的常显图标（复制 / 回到此处编辑）：用户反馈提问侧没有可见入口，
+ * 只能右键或长按才找到菜单。图标按钮不占行高，默认半透明，hover/聚焦才提亮。 */
+.msg-tools {
+  display: flex;
+  gap: 2px;
+  margin-top: -2px;
+}
+
+.msg-tools button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  opacity: 0.75;
+  touch-action: manipulation;
+}
+
+.msg-tools button:hover,
+.msg-tools button:focus-visible {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--bg-raise);
+  opacity: 1;
+}
+
+.msg-tools button[hidden] {
+  display: none;
+}
+
 /* 消息操作不再常显：复制/分叉/用量走气泡上的右键 / 长按上下文菜单（见 .ctx-menu）。
  * 以前常显的 `.msg-actions` 行即使 hover 才提亮也永久占一行高度（W1-a/W1-b）。 */
 
