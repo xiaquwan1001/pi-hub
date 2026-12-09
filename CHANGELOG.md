@@ -5,6 +5,24 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.22.2 — 2026-12-09
+
+**临时实例停服不再误杀 + 重同步丢 pending 不再立刻误收口**
+
+- **`stop --port` 身份核查**：pidfile 现在额外记进程启动时刻（`pidStart`，`/proc/<pid>/stat` 第 22 字段）。
+  pid 被无关进程复用时 `stop --port` **拒不发信号**（exit 1、清过期 pidfile、说明原因）；
+  无 `pidStart` 时用 `startedAt` 与进程启动时间比对（偏差 >120 s 判复用），拿不到证据则不改变旧行为。
+- **systemd 归属兜底**：除 `MainPID` 相同外，`/proc/<pid>/cgroup` 命中 `pi-hub*.service` 且 cmdline 含 `serve`
+  也判 systemd 管、拒绕并指路「用不带 `--port` 的 `pi-hub stop`」。`systemctl` 正常路径一字未改。
+- **`restart --port` 遇过期 pidfile 不再单次失败**：过期凭据已被清、没有活实例要停，直接起新实例
+  （手动 `stop --port` 仍是 exit 1 + 解释，那是结论不是故障）。
+- **重同步丢 pending 不立刻收口**：compaction/fork 重写会话文件、尾行不是 message 记录时，
+  `#refreshProjection` 不再把「pending 丢失」当收口证据；只有 owner 心跳不活 / 终态 `stopReason` 落地 /
+  `ATTACH_PENDING_MAX_MS`（30 min）到期才 settled，新 message 落地恢复正常 running。
+- 门禁同步：`hub-gaps` 的 A4/`web-ui` §19 对齐 0.22 命令面（9 条对外命令 + `serve`/`boot` internal 契约，
+  `-v` 允许 entry/node 两行但不许碰端口）；`test/cli-stop-guard.mjs` 接入 server lane；
+  新增 30 min 兜底与 `restart --port` 过期 pidfile 的回归用例（变异已验证会红）。
+
 ## v0.22.1 — 2026-12-09
 
 **临时实例真落地 + 依赖从 125 包降到 5 包 + 真 systemd 冒烟**
