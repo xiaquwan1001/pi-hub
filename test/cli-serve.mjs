@@ -237,7 +237,10 @@ try {
   }
 
   // ---------- 4c2. 装了 systemd 单元时 start --port 提前报错（不再等 15 s health） ----------
-  {
+  // 非 Linux 没有 systemd 用户单元（systemdState 直接判 not usable），skip 而不是伪造 PASS/FAIL。
+  if (process.platform !== "linux") {
+    console.log("SKIP 4c2（需要 Linux + systemd 用户单元；当前 " + process.platform + "）");
+  } else {
     const fakeBin = path.join(tmp, "fake-systemd-bin");
     fs.mkdirSync(fakeBin, { recursive: true });
     fs.writeFileSync(
@@ -341,7 +344,12 @@ exit 0
   failures += 1;
   console.error(`FAIL 测试自身异常：${err.stack ?? err.message}`);
 } finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
+  // Windows 上刚 spawn 过的临时目录可能还被句柄占着（EPERM/EBUSY）：重试几次，失败只警告不判红。
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (err) {
+    console.log(`WARN 临时目录清理失败（不影响结论）：${err.code ?? err.message} ${tmp}`);
+  }
 }
 
 console.log(failures === 0 ? "cli-serve: OK" : `cli-serve: ${failures} failure(s)`);

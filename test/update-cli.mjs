@@ -65,8 +65,13 @@ const cacheRow = (over) => ({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.0.1",
   check("writeCache 成功", writeCache(dir, data) === true);
   const back = readCache(dir);
   check("readCache 回读字段", back?.npm === "0.0.1" && back?.local === LOCAL_VERSION && back?.checkedAt === T0);
-  const mode = fs.statSync(updateCachePath(dir)).mode & 0o777;
-  check("缓存文件权限 0600", mode === 0o600, mode.toString(8));
+  if (process.platform === "win32") {
+    // Windows 没有 POSIX 权限位（stat 一律 0o666），这条断言在那边没有意义：诚实 skip。
+    console.log("SKIP 缓存文件权限 0600（Windows 无 POSIX 权限位）");
+  } else {
+    const mode = fs.statSync(updateCachePath(dir)).mode & 0o777;
+    check("缓存文件权限 0600", mode === 0o600, mode.toString(8));
+  }
   fs.writeFileSync(updateCachePath(dir), "{ this is not json");
   check("坏 JSON 缓存当没有（不抛）", readCache(dir) === null);
   check("不存在的目录读缓存 = null", readCache(path.join(dir, "nope")) === null);

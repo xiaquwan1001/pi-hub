@@ -22,6 +22,14 @@ import {
   renderUnit,
   unitDir,
 } from "../src/systemd-install.mjs";
+
+// 这套断言测的是 Linux systemd 用户单元的渲染/幂等/卸载语义：
+// 非 Linux 上 `pi-hub install` 本来就按契约 exit 2（"只在 Linux + systemd 上装用户单元"），
+// 所以这里诚实 SKIP 并给原因，而不是把平台差异记成 FAIL。
+if (process.platform !== "linux") {
+  console.log(`SKIP install 单测（需要 Linux + systemd 用户单元；当前 ${process.platform}）`);
+  process.exit(0);
+}
 import { base32Decode, totp } from "../src/totp.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
