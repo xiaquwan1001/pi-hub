@@ -118,11 +118,106 @@ export function readPidFile(configDir, port) {
   return null;
 }
 
+/**
+ * procfs 根目录：正常就是 `/proc`；`PI_HUB_PROC_ROOT` 只给测试指到假的 procfs 目录用
+ * （真机没法把随便一个进程塞进 pi-hub.service 的 cgroup 去验归属兜底）。
+ */
+export function procRootOf(env = process.env) {
+  return env.PI_HUB_PROC_ROOT || "/proc";
+}
+
+/**
+ * `/proc/<pid>/stat` 第 22 字段 `starttime`（开机以来的 jiffies）= 进程身份，pid 复用时必变。
+ * comm（第 2 字段）里可以有空格和括号，所以从**最后一个** `)` 之后切：切出来第 1 个是第 3 字段 state，
+ * 于是第 22 字段 = 下标 19。进程不在/不是 Linux ⇒ `null`（身份核查走保守分支）。
+ */
+export function procPidStart(pid, { procRoot = "/proc" } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  let stat;
+  try {
+    stat = fs.readFileSync(path.join(procRoot, String(pid), "stat"), "utf8");
+  } catch {
+    return null;
+  }
+  const cut = stat.lastIndexOf(")");
+  if (cut < 0) return null;
+  const fields = stat.slice(cut + 1).trim().split(/\s+/);
+  const starttime = Number(fields[19]);
+  return Number.isInteger(starttime) && starttime >= 0 ? starttime : null;
+}
+
+/** Linux 的 USER_HZ 恒为 100（starttime 的 jiffies 单位）；120 s 的容差远超它带来的误差。 */
+const PROC_HZ = 100;
+/** 老 pidfile 只有 `startedAt` 时的容差：进程启动时间与 startedAt 差多少算「不是同一个进程」。 */
+export const PIDFILE_START_SKEW_MS = 120_000;
+
+/** 进程启动的墙钟时间（`/proc/stat` 的 btime + starttime jiffies）。拿不到 ⇒ `null`。 */
+export function procStartEpochMs(pid, { procRoot = "/proc" } = {}) {
+  const ticks = procPidStart(pid, { procRoot });
+  if (ticks === null) return null;
+  let btime = null;
+  try {
+    const m = /^btime (\d+)$/m.exec(fs.readFileSync(path.join(procRoot, "stat"), "utf8"));
+    if (m) btime = Number(m[1]);
+  } catch {
+    return null;
+  }
+  if (!Number.isFinite(btime)) return null;
+  return btime * 1000 + Math.round((ticks * 1000) / PROC_HZ);
+}
+
+/**
+ * pidfile 里的 pid 还是当初写它的那个进程吗？
+ * 先比 `pidStart`（精确）；老 pidfile 没有 `pidStart` 但有 `startedAt` 时比进程启动时间（±120 s）。
+ * **拿不到证据一律不算复用**（宁可走旧行为，也不阻塞一次合法的停服）。
+ * 返回 `{reused, why}`。
+ */
+export function pidfileIdentity(info, { procRoot = "/proc" } = {}) {
+  const pidStart = procPidStart(info?.pid, { procRoot });
+  if (pidStart === null) return { reused: false, why: null };
+  if (Number.isInteger(info?.pidStart)) {
+    return pidStart === info.pidStart
+      ? { reused: false, why: null }
+      : { reused: true, why: `starttime ${info.pidStart} ≠ 当前 ${pidStart}` };
+  }
+  const startedAt = Date.parse(info?.startedAt ?? "");
+  if (!Number.isFinite(startedAt)) return { reused: false, why: null };
+  const startMs = procStartEpochMs(info.pid, { procRoot });
+  if (startMs === null) return { reused: false, why: null };
+  const skew = Math.abs(startMs - startedAt);
+  return skew > PIDFILE_START_SKEW_MS ? { reused: true, why: `进程启动时间比 startedAt 晚/早 ${Math.round(skew / 1000)}s` } : { reused: false, why: null };
+}
+
+/**
+ * `/proc/<pid>/cgroup` 落在 `pi-hub*.service` 里、且 cmdline 里有 `serve` ⇒ 它是 systemd 拉起来的。
+ * 这是 systemd 探测不可用时的兜底归属判据（读不到就说不是，绝不猜）。
+ */
+export function systemdCgroupOwned(pid, { procRoot = "/proc" } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    const cgroup = fs.readFileSync(path.join(procRoot, String(pid), "cgroup"), "utf8");
+    if (!/(^|\/)pi-hub[^/\n]*\.service(\/|$)/m.test(cgroup)) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const cmdline = fs.readFileSync(path.join(procRoot, String(pid), "cmdline"), "utf8");
+    return cmdline.split("\0").includes("serve");
+  } catch {
+    return false;
+  }
+}
+
 /** 写 pidfile：用 info.port 决定文件名（serve 传的是真正绑定的端口）。 */
 export function writePidFile(configDir, info) {
   try {
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(pidFile(configDir, info.port), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    // `pidStart` = 写文件那一瞬间的进程身份：stop 靠它认得出「pid 已被别的进程复用」。
+    // 只读**真实** /proc：`PI_HUB_PROC_ROOT` 只是测试探针的钩子，写进 pidfile 会留下假身份（之后 stop 判「pid 已被复用」）。
+    const record = { ...info };
+    const pidStart = procPidStart(info?.pid);
+    if (pidStart !== null) record.pidStart = pidStart;
+    fs.writeFileSync(pidFile(configDir, info.port), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
     return true;
   } catch {
     return false;
@@ -137,6 +232,25 @@ export function clearPidFile(configDir, port) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 清掉「刚被判定为过期」的那份 pidfile，返回清掉的路径：按端口的 `hub-<port>.json` 一定清；
+ * 身份是从旧 `hub.json` 读来的、且它确实指向同一个 pid 时也清（否则下一次 stop --port 还是撞它）。
+ */
+function clearStalePidFile(configDir, port, info) {
+  const cleared = [];
+  if (clearPidFile(configDir, port)) cleared.push(pidFile(configDir, port));
+  const legacy = readPidFileAt(legacyPidFile(configDir));
+  if (legacy && info && legacy.pid === info.pid && Number(legacy.port) === Number(port)) {
+    try {
+      fs.unlinkSync(legacyPidFile(configDir));
+      cleared.push(legacyPidFile(configDir));
+    } catch {
+      /* 清不掉就留在报告里 */
+    }
+  }
+  return cleared;
 }
 
 /** 进程还活着吗（`kill(pid,0)`；EPERM 也算活着）。 */
@@ -276,9 +390,12 @@ export async function startHub({ entry, port, host, configDir, token, env = proc
  * `stop`：有 systemd 就走 stop（一次停干净整个 cgroup），否则 pidfile → SIGTERM → SIGKILL。
  * `pidfileOnly`（显式 --port 的临时实例）：只认这个端口的 pidfile，绝不碰 systemd；
  * 没有 pidfile 就返回 `noInstance:true`（调用方据此 exit 1 并指路），不猜、不扫端口杀进程。
+ * pidfile 身份对不上（pid 被复用）⇒ `stalePidfile:true`，绝不发信号，顺手清掉那份过期凭据。
+ * 归属落 pi-hub*.service 的 cgroup 而 systemd 又探测不到 ⇒ `systemdOwned:true`（`systemdOwnedReason:"cgroup"`）。
  * `{ok, mode, how, wasRunning}`；本来就没跑 = `ok:true, wasRunning:false`（幂等，不算错）。
  */
 export async function stopHub({ port, configDir, token, env = process.env, unit = unitNameOf(env), timeoutMs = 8000, pidfileOnly = false }) {
+  const procRoot = procRootOf(env);
   const svc = pidfileOnly ? { usable: false } : await systemdState({ unit, env });
   if (svc.usable) {
     const before = await probeHealth({ port, token });
@@ -289,6 +406,24 @@ export async function stopHub({ port, configDir, token, env = process.env, unit 
   }
   const info = readPidFile(configDir, port);
   if (pidfileOnly && !info) return { ok: false, mode: "detached", how: "none", wasRunning: false, noInstance: true };
+  // 第一道守卫：pidfile 里的 pid 还是当初写它的那个进程吗？`kill(pid, 0)` 只看「有个进程占着这个号」，
+  // pid 被复用（旧 hub 退了、号被别的进程拿走）时照旧发信号就是往无关进程上捅（P2 实测）。
+  if (info) {
+    const identity = pidfileIdentity(info, { procRoot });
+    if (identity.reused) {
+      const cleared = clearStalePidFile(configDir, port, info);
+      return {
+        ok: false,
+        mode: "detached",
+        how: "none",
+        wasRunning: false,
+        stalePidfile: true,
+        stalePid: info.pid,
+        cleared,
+        error: `pidfile 过期（pid 已被复用）：pid ${info.pid} ${identity.why}`,
+      };
+    }
+  }
   // pidfile 可能是旧 `hub.json` 里 systemd 实例的 MainPID（0.22.0 的 systemd hub 也写它）：
   // 只读探一次 systemd，MainPID 相同就拒绕 —— 绝不向 systemd 的 MainPID 发信号。
   if (pidfileOnly) {
@@ -300,7 +435,21 @@ export async function stopHub({ port, configDir, token, env = process.env, unit 
         how: "none",
         wasRunning: true,
         systemdOwned: true,
+        systemdOwnedReason: "mainPid",
         error: `端口 ${port} 上是 systemd 管的实例（MainPID 相同）→ 用不带 --port 的 \`pi-hub stop\``,
+      };
+    }
+    // 第二道守卫（systemd 探测不可用时的兜底归属）：cgroup 在 pi-hub*.service 里、cmdline 又是 serve
+    // ⇒ 这个 pid 是 systemd 拉起来的（只是 systemd 一时问不到），同样不发信号。
+    if (!sysd.usable && systemdCgroupOwned(info.pid, { procRoot })) {
+      return {
+        ok: false,
+        mode: "systemd",
+        how: "none",
+        wasRunning: pidAlive(info.pid),
+        systemdOwned: true,
+        systemdOwnedReason: "cgroup",
+        error: `端口 ${port} 上的 pid ${info.pid} 在 pi-hub*.service 的 cgroup 里（systemd 探测不可用：${sysd.reason ?? "未知"}）→ 用不带 --port 的 \`pi-hub stop\``,
       };
     }
   }
@@ -348,14 +497,16 @@ export async function restartHub({ entry, port, host, configDir, token, env = pr
   }
 
   const stopped = await stopHub({ port, configDir, token, env, unit, pidfileOnly: forceDetach });
-  // 临时实例没有 pidfile = 本来就没在跑：直接起，不算失败。
+  // 「本来就没在跑」（没有 pidfile）与「pidfile 已过期」（pid 被复用、过期凭据已被清）都不是失败：
+  // 这两步本来就没有活实例要停，接着起新实例是安全的。
+  const nothingToStop = Boolean(stopped.noInstance) || Boolean(stopped.stalePidfile);
   steps.push({
     name: "stop",
-    ok: stopped.ok || Boolean(stopped.noInstance),
+    ok: stopped.ok || nothingToStop,
     ms: 0,
-    detail: stopped.error ?? (stopped.noInstance ? "没有临时实例（直接起）" : stopped.wasRunning ? stopped.how : "本来就没跑"),
+    detail: stopped.error ?? (stopped.noInstance ? "没有临时实例（直接起）" : stopped.stalePidfile ? "pidfile 已过期（已清，直接起）" : stopped.wasRunning ? stopped.how : "本来就没跑"),
   });
-  if (!stopped.ok && !stopped.noInstance) return { ok: false, mode: "detached", steps, error: stopped.error, totalMs: Date.now() - started };
+  if (!stopped.ok && !nothingToStop) return { ok: false, mode: "detached", steps, error: stopped.error, totalMs: Date.now() - started };
   const startedHub = await startHub({ entry, port, host, configDir, token, env, unit, forceDetach });
   steps.push({ name: "start", ok: startedHub.ok, ms: startedHub.waitedMs ?? 0, detail: startedHub.ok ? `pid ${startedHub.pid ?? "?"}` : startedHub.error });
   return { ok: startedHub.ok, mode: "detached", steps, health: startedHub.health, pid: startedHub.pid, logFile: startedHub.logFile, totalMs: Date.now() - started };

@@ -94,12 +94,14 @@ TOKEN=$(pi-hub token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
 ```
 
-`start` 用 detached 模式时会写 `~/.config/pi-hub/hub-<port>.json`（pid/port/host/startedAt，0600）并把日志追加到
+`start` 用 detached 模式时会写 `~/.config/pi-hub/hub-<port>.json`（pid/pidStart/port/host/startedAt，0600）并把日志追加到
 `~/.config/pi-hub/hub.log`；`stop` 优先按它精确定位进程（SIGTERM，5 s 不退再 SIGKILL）。
 pidfile 按端口分文件，pid/日志互不覆盖；升级前留下的单份 `hub.json` 只在 `port` 与目标端口一致时才被读（不迁移、不删）。
 
 **临时实例（契约 A）**：显式 `--port`/`--host` = 临时实例 —— `start` 一律后台 detach（即使装了 systemd 单元也不碰它），
 `stop --port N` 只按该端口 pidfile 停（没有 pidfile → 退出码 1 并指路，不动 systemd），`restart --port N` 只重启该端口。
+pidfile 里还记了进程启动时刻（`pidStart`）：pid 被无关进程复用时 `stop --port` **拒绝发信号**（exit 1、清 pidfile）；
+pidfile 指向 systemd 管的实例（MainPID 相同，或 `/proc/<pid>/cgroup` 命中 `pi-hub*.service`）时同样拒绕，指路用不带 `--port` 的 `pi-hub stop`。
 长期改端口/监听地址用 `pi-hub install --port N --host H`（写 `hub.env`，再 `pi-hub restart`）。
 
 自测与冒烟测试（源码仓内）：
