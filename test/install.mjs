@@ -1,0 +1,326 @@
+#!/usr/bin/env node
+/**
+ * install / uninstall 单测（PLAN 契约 C）：
+ *   - 渲染出的 unit 用绝对路径（node + entry），不再靠 PATH 上的 pi-hub（本机双前缀坑）；
+ *   - 幂等：连装两次第二次全 SKIP(unchanged)；hub.env 合并不产生重复键、不删用户行；
+ *   - `--dry-run` 零落盘、零 systemctl；`--totp` 的 secret 格式/0600/不覆盖（--force 才轮换）；
+ *   - uninstall 只删单元，`--purge` 才删 hub.env；token/devices/settings/boot-sessions 一律保留。
+ *
+ * 隔离：临时 HOME / XDG_CONFIG_HOME / PI_HUB_SYSTEMD_DIR / PI_HUB_CONFIG_DIR，
+ * 并在 tmp/bin 放**假的 systemctl / loginctl**（PATH 首位）—— 绝不执行真的 systemctl/loginctl。
+ * 退出码：0=全过 1=有失败。
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+
+import {
+  hubEnvLines,
+  readHubEnvValue,
+  readTemplate,
+  renderUnit,
+  unitDir,
+} from "../src/systemd-install.mjs";
+import { base32Decode, totp } from "../src/totp.mjs";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const BIN = path.join(ROOT, "bin", "pi-hub.mjs");
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+const FAKE_SYSTEMCTL = `#!/bin/sh
+printf '%s\\n' "systemctl $*" >> "$PI_HUB_FAKE_LOG"
+case "$*" in
+  *show-environment*) exit 0 ;;
+esac
+case "$*" in
+  *LoadState*)
+    printf 'LoadState=loaded\\nActiveState=inactive\\nSubState=dead\\nMainPID=0\\nNRestarts=0\\n'
+    exit 0 ;;
+esac
+exit 0
+`;
+
+const FAKE_LOGINCTL = `#!/bin/sh
+printf '%s\\n' "loginctl $*" >> "$PI_HUB_FAKE_LOG"
+printf 'Linger=no\\n'
+`;
+
+/** 一套完全隔离的安装环境：HOME / XDG / config / systemd 目录 + 假 systemctl / loginctl。 */
+function makeEnv(label) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `pi-hub-install-${label}-`));
+  const bin = path.join(root, "bin");
+  const home = path.join(root, "home");
+  const xdg = path.join(root, "xdg");
+  const cfg = path.join(root, "cfg");
+  const fakeLog = path.join(root, "fake-calls.log");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(xdg, { recursive: true });
+  fs.mkdirSync(cfg, { recursive: true });
+  for (const [name, body] of [["systemctl", FAKE_SYSTEMCTL], ["loginctl", FAKE_LOGINCTL]]) {
+    const file = path.join(bin, name);
+    fs.writeFileSync(file, body, { mode: 0o755 });
+  }
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: xdg,
+    PI_HUB_CONFIG_DIR: cfg,
+    PI_HUB_SYSTEMD_DIR: path.join(xdg, "systemd", "user"),
+    PI_HUB_FAKE_LOG: fakeLog,
+    PATH: `${bin}:${process.env.PATH}`,
+    PI_HUB_NO_UPDATE_CHECK: "1",
+  };
+  delete env.PI_HUB_TOTP_SECRET;
+  return {
+    root,
+    env,
+    cfg,
+    home,
+    xdg,
+    unitDir: env.PI_HUB_SYSTEMD_DIR,
+    hubEnv: path.join(cfg, "hub.env"),
+    fakeLog,
+    calls: () => {
+      try {
+        return fs.readFileSync(fakeLog, "utf8");
+      } catch {
+        return "";
+      }
+    },
+    walk() {
+      const out = [];
+      const visit = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) visit(full);
+          else out.push(full);
+        }
+      };
+      visit(root);
+      return out;
+    },
+  };
+}
+
+/** 跑一次 CLI（管道 → 非 TTY，升级提示自然不打印）。 */
+function runCli(args, env, { cwd = ROOT, timeoutMs = 30000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    child.stdout.on("data", (b) => (out += b));
+    child.stderr.on("data", (b) => (err += b));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, out, err, all: `${out}${err}` });
+    });
+  });
+}
+
+const modeOf = (file) => fs.statSync(file).mode & 0o777;
+const read = (file) => fs.readFileSync(file, "utf8");
+
+// ---------- A. 纯函数 ----------
+{
+  const template = readTemplate("pi-hub.service.in");
+  check("模板用 __NODE__ __ENTRY__ 占位", template.includes("ExecStart=__NODE__ __ENTRY__ serve"));
+  check("模板不含 /usr/bin/env pi-hub", !template.includes("/usr/bin/env pi-hub"));
+  check("模板有 EnvironmentFile=-__CONFIG_DIR__/hub.env", template.includes("EnvironmentFile=-__CONFIG_DIR__/hub.env"));
+  check(
+    "模板保留守护参数",
+    ["TimeoutStopSec=15", "Restart=on-failure", "RestartSec=3", "StartLimitIntervalSec=60", "StartLimitBurst=5"].every((k) =>
+      template.includes(k),
+    ),
+  );
+  check("模板不再硬编码 PI_HUB_PORT=6768", !/^Environment=PI_HUB_PORT=/m.test(template));
+
+  const rendered = renderUnit(template, { node: "/opt/node/bin/node", entry: "/opt/hub/bin/pi-hub.mjs", home: "/home/u" });
+  check("渲染结果带绝对 node 与入口", rendered.includes("ExecStart=/opt/node/bin/node /opt/hub/bin/pi-hub.mjs serve"));
+  check("渲染结果 WorkingDirectory 用 __HOME__", rendered.includes("WorkingDirectory=/home/u"));
+  check("渲染结果无残留占位符", !/__[A-Z]+__/.test(rendered));
+  let threw = false;
+  try {
+    renderUnit("ExecStart=__NODE__", { node: "", entry: "/x", home: "/h" });
+  } catch {
+    threw = true;
+  }
+  check("renderUnit 缺值时报错", threw);
+
+  check("unitDir 默认按 XDG", unitDir({ XDG_CONFIG_HOME: "/xdg" }) === path.join("/xdg", "systemd", "user"));
+  check("unitDir 支持 PI_HUB_SYSTEMD_DIR 覆盖", unitDir({ PI_HUB_SYSTEMD_DIR: "/tmp/units" }) === "/tmp/units");
+  check(
+    "unitDir 缺 XDG 时回落到 ~/.config",
+    unitDir({ HOME: "/home/u" }) === path.join("/home/u", ".config", "systemd", "user"),
+  );
+
+  const fresh = hubEnvLines("", { host: "127.0.0.1", port: 6768 });
+  check("空 hub.env 生成表头 + 两个键", fresh.includes("# pi-hub 启动环境") && fresh.includes("PI_HUB_HOST=127.0.0.1") && fresh.includes("PI_HUB_PORT=6768"));
+  const merged = hubEnvLines("# 我的注释\nPI_HUB_IDLE_MS=123\nPI_HUB_HOST=1.2.3.4\n", { host: "0.0.0.0", port: 6790 });
+  check("合并不删注释/其它键", merged.includes("# 我的注释") && merged.includes("PI_HUB_IDLE_MS=123"));
+  check("合并改指定键且只出现一次", (merged.match(/^PI_HUB_HOST=/gm) ?? []).length === 1 && merged.includes("PI_HUB_HOST=0.0.0.0"));
+  check("合并追加新键", merged.includes("PI_HUB_PORT=6790"));
+  const dedup = hubEnvLines("PI_HUB_PORT=1\nPI_HUB_PORT=2\n", { port: 3 });
+  check("重复键只留一处", (dedup.match(/^PI_HUB_PORT=/gm) ?? []).length === 1 && dedup.includes("PI_HUB_PORT=3"));
+  const commented = hubEnvLines("#PI_HUB_HOST=old\n", { host: "new" });
+  check("注释行保留 + 追加生效行", commented.includes("#PI_HUB_HOST=old") && commented.includes("PI_HUB_HOST=new"));
+  check("readHubEnvValue 只认生效行", readHubEnvValue("#PI_HUB_HOST=old\nPI_HUB_PORT=6790\n", "PI_HUB_HOST") === null);
+}
+
+// ---------- B. 安装：绝对路径 / 权限 / 幂等 ----------
+{
+  const box = makeEnv("basic");
+  const first = await runCli(["install"], box.env);
+  check("install 退出 0", first.code === 0, first.all.trim().split("\n").slice(-2).join(" | "));
+  const unit = path.join(box.unitDir, "pi-hub.service");
+  check("写了 pi-hub.service", fs.existsSync(unit));
+  check("unit 权限 0644", modeOf(unit) === 0o644, modeOf(unit).toString(8));
+  const unitText = read(unit);
+  check("unit 的 ExecStart 是绝对 node + 本仓入口", unitText.includes(`ExecStart=${process.execPath} ${path.join(ROOT, "bin", "pi-hub.mjs")} serve`));
+  check("unit 不含 /usr/bin/env pi-hub", !unitText.includes("/usr/bin/env pi-hub"));
+  check("unit 引用 hub.env（渲染成 configDir 绝对路径）", unitText.includes(`EnvironmentFile=-${path.join(process.env.PI_HUB_CONFIG_DIR ?? "", "hub.env")}`) || unitText.includes("EnvironmentFile=-/"), unitText.split("\n").find((l) => l.startsWith("EnvironmentFile")));
+  check("hub.env 权限 0600", modeOf(box.hubEnv) === 0o600, modeOf(box.hubEnv).toString(8));
+  check("systemctl 走了 daemon-reload + enable --now", box.calls().includes("systemctl --user daemon-reload") && box.calls().includes("systemctl --user enable --now pi-hub.service"));
+  check("调用了 loginctl 查 linger", box.calls().includes("loginctl show-user"));
+  check("收尾行给下一句", /已安装：pi-hub\.service；下一句：pi-hub start/.test(first.out));
+
+  const unitBefore = read(unit);
+  const envBefore = read(box.hubEnv);
+  const second = await runCli(["install"], box.env);
+  check("第二次 install 退出 0", second.code === 0);
+  const skips = (second.out.match(/^SKIP /gm) ?? []).length;
+  check("第二次全部 SKIP(unchanged)", skips === 2 && !/^WROTE /m.test(second.out), `SKIP=${skips}`);
+  check("第二次没改文件内容", read(unit) === unitBefore && read(box.hubEnv) === envBefore);
+}
+
+// ---------- C. --host/--port 写 hub.env 且保留用户内容 ----------
+{
+  const box = makeEnv("merge");
+  fs.writeFileSync(box.hubEnv, "# 我自己的注释\nPI_HUB_IDLE_MS=123456\nPI_HUB_HOST=1.2.3.4\n", { mode: 0o600 });
+  const res = await runCli(["install", "--host", "0.0.0.0", "--port", "6790"], box.env);
+  check("--host/--port 退出 0", res.code === 0, res.all.trim().split("\n").pop());
+  const text = read(box.hubEnv);
+  check("保留用户注释与其它键", text.includes("# 我自己的注释") && text.includes("PI_HUB_IDLE_MS=123456"));
+  check("PI_HUB_HOST 被改写且只一处", (text.match(/^PI_HUB_HOST=/gm) ?? []).length === 1 && text.includes("PI_HUB_HOST=0.0.0.0"));
+  check("PI_HUB_PORT 写入", text.includes("PI_HUB_PORT=6790"));
+  check("hub.env 仍是 0600", modeOf(box.hubEnv) === 0o600);
+
+  await runCli(["install", "--host", "0.0.0.0", "--port", "6790"], box.env);
+  const again = read(box.hubEnv);
+  check("重复写入不产生重复键", again === text, `${(again.match(/^PI_HUB_PORT=/gm) ?? []).length} 处 PI_HUB_PORT`);
+}
+
+// ---------- D. --dry-run 零落盘、零 systemctl ----------
+{
+  const box = makeEnv("dry");
+  const res = await runCli(["install", "--dry-run", "--host", "0.0.0.0"], box.env);
+  check("--dry-run 退出 0", res.code === 0, res.all.trim().split("\n").slice(-2).join(" | "));
+  check("--dry-run 打印 unit 全文", res.out.includes("[Unit]") && res.out.includes("ExecStart="));
+  check("--dry-run 打印 hub.env 全文", res.out.includes("PI_HUB_HOST=0.0.0.0"));
+  check("--dry-run 不调 systemctl/loginctl", box.calls() === "");
+  check("--dry-run 不落盘", !fs.existsSync(box.hubEnv) && !fs.existsSync(box.unitDir) && box.walk().every((f) => f.startsWith(path.join(box.root, "bin"))), box.walk().map((f) => path.relative(box.root, f)).join(","));
+}
+
+// ---------- E. --totp：格式 / 0600 / 不覆盖 / --force 轮换 / --verify ----------
+{
+  const box = makeEnv("totp");
+  const res = await runCli(["install", "--totp"], box.env);
+  check("--totp 退出 0", res.code === 0, res.all.trim().split("\n").pop());
+  const match = /TOTP secret[^：]*：([A-Z2-7]+)/.exec(res.out);
+  const secret = match?.[1] ?? "";
+  check("生成的 secret 是 32 字符 base32", /^[A-Z2-7]{32}$/.test(secret), secret || "(没有 secret)");
+  check("secret 写进 hub.env", secret !== "" && read(box.hubEnv).includes(`PI_HUB_TOTP_SECRET=${secret}`));
+  check("hub.env 含 secret 时仍是 0600", modeOf(box.hubEnv) === 0o600);
+  check("打印了 otpauth URI", res.out.includes("otpauth://totp/"));
+
+  const again = await runCli(["install", "--totp"], box.env);
+  check("已有 secret 时默认不覆盖", again.code === 0 && again.out.includes("已有 TOTP secret") && !again.out.includes(secret));
+  check("hub.env 的 secret 没变", read(box.hubEnv).includes(`PI_HUB_TOTP_SECRET=${secret}`));
+
+  const forced = await runCli(["install", "--totp", "--force"], box.env);
+  const forcedSecret = /TOTP secret[^：]*：([A-Z2-7]+)/.exec(forced.out)?.[1] ?? "";
+  check("--force 轮换出新 secret", /^[A-Z2-7]{32}$/.test(forcedSecret) && forcedSecret !== secret, forcedSecret);
+  check("hub.env 里只有新 secret", read(box.hubEnv).includes(`PI_HUB_TOTP_SECRET=${forcedSecret}`));
+
+  const code = totp(base32Decode(forcedSecret));
+  const okRes = await runCli(["install", "--totp", "--verify", code], box.env);
+  check("--totp --verify 正确码 exit 0", okRes.code === 0 && okRes.out.includes("TOTP ok"), okRes.all.trim());
+  const wrong = `${(Number(code[0]) + 5) % 10}${code.slice(1)}`;
+  const badRes = await runCli(["install", "--totp", "--verify", wrong], box.env);
+  check("--totp --verify 错误码 exit 1", badRes.code === 1 && badRes.out.includes("TOTP bad"), badRes.all.trim());
+}
+
+// ---------- F. --max-live N / reset ----------
+{
+  const box = makeEnv("maxlive");
+  const res = await runCli(["install", "--max-live", "5"], box.env);
+  check("--max-live 5 写 hub.env 种子", res.code === 0 && read(box.hubEnv).includes("PI_HUB_MAX_LIVE=5"));
+  const settingsFile = path.join(box.cfg, "settings.json");
+  fs.writeFileSync(settingsFile, `${JSON.stringify({ maxLive: 5, other: 1 }, null, 2)}\n`, { mode: 0o600 });
+  const reset = await runCli(["install", "--max-live", "reset"], box.env);
+  const saved = JSON.parse(read(settingsFile));
+  check("--max-live reset 退出 0", reset.code === 0, reset.all.trim().split("\n").pop());
+  check("--max-live reset 删掉 maxLive 保留其它键", saved.maxLive === undefined && saved.other === 1, JSON.stringify(saved));
+  check("--max-live reset 删掉 hub.env 的 PI_HUB_MAX_LIVE", !read(box.hubEnv).includes("PI_HUB_MAX_LIVE"), read(box.hubEnv).trim().split("\n").join(" | "));
+  check("--max-live reset 在输出里点名 hub.env", reset.out.includes("hub.env 的 PI_HUB_MAX_LIVE 已删除"), reset.out.trim().split("\n").slice(-2).join(" | "));
+  const bad = await runCli(["install", "--max-live", "99"], box.env);
+  check("--max-live 越界 exit 2", bad.code === 2, bad.all.trim());
+}
+
+// ---------- G. --boot：只在 boot-sessions.json 存在时装 timer ----------
+{
+  const box = makeEnv("boot");
+  const noFile = await runCli(["install", "--boot"], box.env);
+  check("--boot 但无 boot-sessions.json：不装 boot 单元", noFile.code === 0 && !fs.existsSync(path.join(box.unitDir, "pi-hub-boot.timer")));
+  fs.writeFileSync(path.join(box.cfg, "boot-sessions.json"), '{"version":1,"sessions":[]}\n', { mode: 0o600 });
+  const withFile = await runCli(["install"], box.env);
+  const bootService = path.join(box.unitDir, "pi-hub-boot.service");
+  const bootTimer = path.join(box.unitDir, "pi-hub-boot.timer");
+  check("有 boot-sessions.json：默认就装 boot 单元", withFile.code === 0 && fs.existsSync(bootService) && fs.existsSync(bootTimer));
+  check("boot service 用 boot --wait-ready", read(bootService).includes(`${process.execPath} ${path.join(ROOT, "bin", "pi-hub.mjs")} boot --wait-ready 60s`));
+  check("boot service After=/Requires= pi-hub.service", /Requires=pi-hub\.service/.test(read(bootService)) && /After=pi-hub\.service/.test(read(bootService)));
+  check("timer 是 OnBootSec=90s / Persistent=false", read(bootTimer).includes("OnBootSec=90s") && read(bootTimer).includes("Persistent=false"));
+  check("enable 了 timer", box.calls().includes("systemctl --user enable --now pi-hub-boot.timer"));
+  check("收尾行提到 timer", withFile.out.includes("pi-hub-boot.timer"));
+}
+
+// ---------- H. uninstall：只删单元；--purge 才删 hub.env ----------
+{
+  const box = makeEnv("uninstall");
+  await runCli(["install"], box.env);
+  fs.writeFileSync(path.join(box.cfg, "token"), "tok\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "devices.json"), '{"version":1,"devices":[]}\n', { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "settings.json"), "{}\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "update-cache.json"), "{}\n", { mode: 0o600 });
+
+  const beforeCalls = box.calls();
+  const dry = await runCli(["uninstall", "--dry-run"], box.env);
+  check("uninstall --dry-run 退出 0", dry.code === 0, dry.all.trim().split("\n").pop());
+  check("uninstall --dry-run 不删文件", fs.existsSync(path.join(box.unitDir, "pi-hub.service")) && fs.existsSync(box.hubEnv));
+  check("uninstall --dry-run 不调 systemctl", box.calls() === beforeCalls);
+  check("uninstall --dry-run 没给 --purge 不列 --purge 文件", !dry.out.includes("（--purge）"), dry.out.trim().split("\n").slice(-3).join(" | "));
+
+  const res = await runCli(["uninstall"], box.env);
+  check("uninstall 退出 0", res.code === 0, res.all.trim().split("\n").pop());
+  check("单元被删", !fs.existsSync(path.join(box.unitDir, "pi-hub.service")) && !fs.existsSync(path.join(box.unitDir, "pi-hub-boot.timer")));
+  check("disable --now + daemon-reload 都跑了", box.calls().includes("systemctl --user disable --now pi-hub.service") && box.calls().slice(beforeCalls.length).includes("systemctl --user daemon-reload"));
+  check("hub.env 默认保留", fs.existsSync(box.hubEnv));
+  check("token/devices/settings 保留", ["token", "devices.json", "settings.json"].every((f) => fs.existsSync(path.join(box.cfg, f))));
+  check("报告里点名保留项", res.out.includes("保留") && res.out.includes("token") && res.out.includes("devices.json"));
+
+  const purge = await runCli(["uninstall", "--purge"], box.env);
+  check("uninstall --purge 退出 0", purge.code === 0, purge.all.trim().split("\n").pop());
+  check("--purge 删 hub.env", !fs.existsSync(box.hubEnv));
+  check("--purge 删 update-cache.json", !fs.existsSync(path.join(box.cfg, "update-cache.json")));
+  check("--purge 仍保留 token 与 settings", fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "settings.json")));
+}
+
+console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
+process.exit(failures === 0 ? 0 : 1);

@@ -40,7 +40,7 @@ export const PI_BIN = process.env.PI_HUB_PI_BIN || "pi";
 const LISTEN = resolveListen({ env: process.env, configDir: CONFIG_DIR, interactive: false });
 export const PORT = LISTEN.port;
 export const HOST = LISTEN.host;
-/** 生效来源：flag（模块层不参与）/ env / file / default，broadcast 到 banner 与 `pi-hub listen`。 */
+/** 生效来源：flag（模块层不参与）/ env / file / default，broadcast 到 banner 与 `pi-hub install`（写 unit 的 host/port）。 */
 export const LISTEN_SOURCE = LISTEN.source;
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 /**

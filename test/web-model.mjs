@@ -313,7 +313,7 @@ const guideAll = firstRunGuide({
 check("向导第①条是本机回环地址", guideAll.lines[0].includes("http://127.0.0.1:6768"));
 check("向导第②条列出全部可用手机地址", guideAll.lines[1].includes("192.168.42.97:6768") && guideAll.lines[1].includes("100.126.217.90:6768"));
 check("向导只列 usable 的地址（funnel/usb 不进手机地址）", !guideAll.lines.join(" ").includes("ts.net"));
-check("向导给出配对码入口 pi-hub auth", guideAll.lines[1].includes("pi-hub auth"));
+check("向导给出配对码入口 pi-hub token --pair", guideAll.lines[1].includes("pi-hub token --pair"));
 check("向导链到教程页", guideAll.tutorialUrl === "/tutorial.html");
 
 const guideLoop = firstRunGuide({

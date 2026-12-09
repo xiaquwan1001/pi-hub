@@ -1,8 +1,8 @@
 # 鉴权
 
 pi-hub 是单用户、自托管、**无 TLS** 的 HTTP+SSE 后端。默认只监听 `127.0.0.1`；对外必须走
-Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 `serve --host/--port` > `PI_HUB_HOST/PORT`
-> `~/.config/pi-hub/listen.json` > 首次交互询问 > 默认决定，`pi-hub listen` 可查看/设置（0600）。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
+Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 `PI_HUB_HOST/PORT`
+（用 `pi-hub install --host/--port` 写进 `hub.env` 与 unit，0600）> `~/.config/pi-hub/listen.json` > 默认决定，`pi-hub status` 可查看。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
 实现见 `src/web-auth.mjs`（cookie/CSRF）、`src/pairing.mjs`（6 位码配对 / 设备 token / legacy 签名）、`src/otp.mjs`（一次性码）、
 `src/totp.mjs`（TOTP）、`src/proxy-auth.mjs`（反代身份）与 `src/server.mjs` 的接线。
 
@@ -10,12 +10,12 @@ Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 
 
 | 场景 | 用哪个 | 怎么开 |
 |---|---|---|
-| 个人手机上的 App | **M2** 6 位码配对 + 设备 token（默认只带 Bearer） | 电脑 banner 的配对码（或 `pi-hub pair-code`）→ 手机 `POST /v1/pair/claim` |
-| 旧版 App（至少保留一个版本） | **M2-legacy** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub pair --approve <code>`（无终端的 agent 通道加 `--force`） |
+| 个人手机上的 App | **M2** 6 位码配对 + 设备 token（默认只带 Bearer） | 电脑 banner 的配对码（或 `pi-hub token --pair`）→ 手机 `POST /v1/pair/claim` |
+| 旧版 App（至少保留一个版本） | **M2-legacy** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub token --pair --approve <code>`（无终端的 agent 通道加 `--force`） |
 | 浏览器（本机或同网段手机） | **M3** 网页会话 cookie（+ CSRF），配合 **M4** 一次性登录码免抄令牌 | `pi-hub web` 打印 `http://<host>:<port>/#code=XXXX-XXXX`（老命令 `web-login` 是它的别名），浏览器输入 8 位码兑换 |
 | 已配 Tailscale Serve / Cloudflare Access 隧道 | **M6** 反向代理可信身份头 | hub 环境里设 `PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET=<shared secret>` |
 | curl / CI / 桌面脚本 / 机器对机器 | **M1** 主令牌 Bearer（`~/.config/pi-hub/token`） | `pi-hub token` |
-| 想给 cookie/码类登录加第二因子 | **M5** TOTP（RFC 6238） | `pi-hub totp setup` 打印 secret → 写进 hub 启动环境 `PI_HUB_TOTP_SECRET=<base32>` |
+| 想给 cookie/码类登录加第二因子 | **M5** TOTP（RFC 6238） | `pi-hub install --totp` 生成 secret 并写进 hub 启动环境 `PI_HUB_TOTP_SECRET=<base32>` |
 
 硬约束：**主令牌永远可用**（M1 是兜底根凭据，任何新方式出问题都不会把用户锁在外面）。
 Passkey/WebAuthn（M7）与 mTLS（M8）本批只有设计，没有实现。
@@ -34,7 +34,7 @@ curl -s -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/sess
 电脑屏幕上的一次性 6 位码 + 手机自己生成的 32 B 随机 token，一次交互换长期凭据：
 
 1. 电脑：`pi-hub serve` 启动 banner 打印 `配对码 123456（5 分钟内有效，一次性）`；也可随时
-   `pi-hub pair-code` 再生成（本机 loopback + 主令牌，agent 可调）。
+   `pi-hub token --pair` 再生成（本机 loopback + 主令牌，agent 可调）。
 2. 手机：`token = base64url(SecureRandom(32 B))`（43 字符），然后
 
 ```bash
@@ -71,9 +71,9 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim \
 ```bash
 pi-hub web                                    # 本机最快路径：确保回环 hub 在跑 + 一次性码 + 打开浏览器
 pi-hub web --no-open                          # 只发码（等价老命令 web-login），也可直接 POST /v1/web/login {token}
-pi-hub web-sessions                           # id / createdAt / lastSeenAt / expiresAt / ip
-pi-hub web-sessions --revoke <id>             # 吊销一条（浏览器会立即掉线）
-pi-hub web-sessions --revoke all              # 吊销全部
+pi-hub token --web                            # id / createdAt / lastSeenAt / expiresAt / ip
+pi-hub token --web --revoke <id>              # 吊销一条（浏览器会立即掉线）
+pi-hub token --web --revoke all               # 吊销全部
 ```
 
 - cookie 名 `pihub_session`，`HttpOnly; SameSite=Strict; Path=/`（https 反代时自动加 `Secure`）。
@@ -102,12 +102,12 @@ curl -s -X POST http://127.0.0.1:6768/v1/web/otp/redeem \
 ## TOTP 二因子（M5）
 
 ```bash
-pi-hub totp setup                             # 打印 base32 secret + otpauth:// URI（不写任何文件）
-pi-hub totp verify 123456                     # 用当前 env 里的 PI_HUB_TOTP_SECRET 校验 → ok/bad
+pi-hub install --totp                         # 生成 base32 secret + otpauth:// URI，并写进 hub.env 的 PI_HUB_TOTP_SECRET
+pi-hub install --totp --verify 123456         # 用当前 env 里的 PI_HUB_TOTP_SECRET 校验 → ok/bad
 ```
 
-把 secret 写进 hub 的启动环境（systemd 用户单元：`systemctl --user edit pi-hub`，加
-`Environment=PI_HUB_TOTP_SECRET=<base32>`），重启 `pi-hub`。设了 `PI_HUB_TOTP_SECRET` 后，
+`pi-hub install --totp` 会把 secret 写进 `~/.config/pi-hub/hub.env`（0600）的
+`PI_HUB_TOTP_SECRET=<base32>`，重启后生效；手输也行：`systemctl --user edit pi-hub` 加 `Environment=`。设了 `PI_HUB_TOTP_SECRET` 后，
 `POST /v1/web/login` 与 `/v1/web/otp/redeem` **都必须带 `totp` 字段**，缺失/错误 → `401 bad_totp`。
 未设 env 时完全跳过（向后兼容）。校验用 ±1 步（30 s）窗口 + 进程内已用步号去重（60 s 清理），
 所以同一 6 位码不能在同一窗口内用两次。secret 写坏（非 base32）时只停用 TOTP，不会把登录挡死。
@@ -148,7 +148,7 @@ hub（PI_HUB_HOST=127.0.0.1）
 
 | 通道 | 公网上能做什么 | 为什么安全 |
 |---|---|---|
-| 设备配对 M2 | `POST /v1/pair/request` 拿一个 6 位码，`GET /v1/pair/status` 轮询 | 申请匿名但限速（10 次/分/IP）+ 待批准表封顶（`PI_HUB_PAIR_MAX_PENDING`，默认 32）；**批准只能在主机本机做**（`pi-hub pair --approve`）；token 只交付一次 |
+| 设备配对 M2 | `POST /v1/pair/request` 拿一个 6 位码，`GET /v1/pair/status` 轮询 | 申请匿名但限速（10 次/分/IP）+ 待批准表封顶（`PI_HUB_PAIR_MAX_PENDING`，默认 32）；**批准只能在主机本机做**（`pi-hub token --pair --approve <code>`）；token 只交付一次 |
 | 一次性码 M4 | 浏览器直接打开 `https://<域名>/#code=XXXX-XXXX` | 码只能在主机 TTY 生成、8 位/40 bit、2 min、单次、每码 5 次失败上限 |
 | 反代身份 M6 | Cloudflare Access / oauth2-proxy 等把用户身份交给 hub | hub 只认 `x-pi-proxy-secret`（恒时比较）+ 来源在 `PI_HUB_PROXY_CIDRS` 内；两者缺一即拒 |
 
@@ -232,12 +232,12 @@ Cloudflare 上建议再叠一层 Access（配合 M6）或至少 WAF 速率限制
 ## 吊销与轮换
 
 ```bash
-pi-hub devices --revoke <id|name>             # 丢手机：吊销设备令牌（下次请求 401 device_revoked）
-pi-hub web-sessions --revoke <id>             # 单个浏览器会话
-pi-hub web-sessions --revoke all              # 全部浏览器会话（等价于让所有人重新登录）
+pi-hub token --devices --revoke <id|name>     # 丢手机：吊销设备令牌（下次请求 401 device_revoked）
+pi-hub token --web --revoke <id>              # 单个浏览器会话
+pi-hub token --web --revoke all               # 全部浏览器会话（等价于让所有人重新登录）
 systemctl --user restart pi-hub               # 清空所有网页会话（会话只在内存）
 rm ~/.config/pi-hub/token && pi-hub serve     # 轮换主令牌：所有 M1 客户端立刻失效，需重新取 token
-pi-hub totp setup                             # 轮换 TOTP：重新生成 secret 并改 systemd Environment=
+pi-hub install --totp                         # 轮换 TOTP：重新生成 secret 并改写 hub.env 的 Environment=
 ```
 
 主令牌轮换不影响已配对设备；设备吊销不影响主令牌。hub 按 mtime 重载 `devices.json`，

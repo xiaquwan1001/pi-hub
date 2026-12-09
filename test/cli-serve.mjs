@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * CLI 启动路径自测（从零安装实测的两个坑）：
- *   1. `pi-hub server` 不能只报 unknown —— 必须被当成 serve（口语别名），usage 里也带提示；
- *   2. 端口已被占用时 **不许打整屏 Node 栈崩**：要 reject + 一句人话，并且认得出占用者是另一个 pi-hub。
+ * CLI 启动路径自测（从零安装实测的坑）：
+ *   1. 旧别名 `pi-hub server` 已删除：必须 exit 2 + unknown command（不再被当成 serve）；
+ *   2. 端口已被占用时 **不许打整屏 Node 栈崩**：要 reject + 一句人话，并且认得出占用者是另一个 pi-hub；
+ *   3. 新命令面的日常路径：无参=status、start 幂等且打配对码、restart 步骤、stop 幂等、
+ *      token 只输出令牌、token --pair 出 6 位码、status --doctor 的退出码口径。
  * 另外守一条不变量：listen.json 只在监听成功之后才写（失败不留污染下一次启动的配置）。
  *
  * 不 spawn pi：只跑 createHubServer().listen() 与 `bin/pi-hub.mjs`（后者启动时会后台探 pi 版本，
@@ -76,7 +78,6 @@ function runCli(args, { env = {}, until = null } = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (until && code === null) child.kill("SIGKILL");
       resolve({ code, signal, out, err, killed: code === null });
     };
     const timer = setTimeout(() => {
@@ -96,7 +97,6 @@ function runCli(args, { env = {}, until = null } = {}) {
 
 try {
   const { createHubServer } = await import("../src/server.mjs");
-  const cfgDir = path.join(tmp, "cfg");
 
   // ---------- 1. hub.listen 拒绝而不是崩 ----------
   {
@@ -121,43 +121,46 @@ try {
     await hub.close();
   }
 
-  // ---------- 3. `pi-hub server` = serve（别名） ----------
+  // ---------- 3. 旧别名 `server` 已删：unknown + exit 2 ----------
   {
-    const port = await freePort();
-    const res = await runCli(["server", "--port", String(port), "--host", "127.0.0.1"], { until: "pi-hub listening on" });
-    // serve 会一直跑；看到 banner 就 kill，能出现 banner 就说明别名生效。
-    check("`pi-hub server` 被当成 serve（出现 banner 而非 unknown command）", res.out.includes("pi-hub listening on") && !res.err.includes("unknown command"), (res.err || res.out).trim().split("\n")[0]);
+    const res = await runCli(["server"]);
+    check("`pi-hub server` 已删（exit 2 + unknown）", res.code === 2 && /unknown command: server/.test(res.err), `${res.code} ${res.err.trim().split("\n")[0]}`);
+    check("`pi-hub server` 不打 banner（没有偷偷当 serve 跑）", !/pi-hub listening on/.test(res.out));
   }
 
   // ---------- 4. 未知命令给出提示 + 退出码 2 ----------
   {
-    const res = await runCli(["serv"]);
+    const res = await runCli(["statu"]);
     check("未知命令退出码 2", res.code === 2, String(res.code));
-    check("未知命令带 did-you-mean 提示", /可能是想 `pi-hub serve`/.test(res.err), res.err.trim().split("\n").slice(0, 2).join(" | "));
+    check("未知命令带 did-you-mean 提示（只来自对外命令）", /可能是想 `pi-hub status`/.test(res.err), res.err.trim().split("\n").slice(0, 2).join(" | "));
+    const internal = await runCli(["serv"]);
+    check("笔误不会被建议到 internal 命令", internal.code === 2 && !/pi-hub serve/.test(internal.err), internal.err.trim().split("\n").slice(0, 2).join(" | "));
   }
 
-  // ---------- 4b. `-h` / `--help`：不许落到 serve（那会真起一个服务） ----------
+  // ---------- 4b. `-h` / `--help`：不许落到命令执行 ----------
   {
     const res = await runCli(["-h"]);
     check("-h 退出码 0", res.code === 0, String(res.code));
     check("-h 打印通用帮助（含三种场景）", /先看这里：三种常见场景/.test(res.out) && /本机自用/.test(res.out) && /外网安全接入/.test(res.out));
     check(
-      "-h 列全 6 个对外命令",
-      ["status", "start", "restart", "stop", "web", "auth"].every((c) => new RegExp(`^  ${c} `, "m").test(res.out)),
+      "-h 列全 9 条对外命令",
+      ["status", "start", "restart", "stop", "web", "token", "update", "install", "uninstall"].every((c) => new RegExp(`^  ${c} `, "m").test(res.out)),
       res.out.split("\n").filter((l) => /^  \w/.test(l)).map((l) => l.trim().split(/\s/)[0]).join(","),
     );
-    check("-h 不再把 serve 当主命令列", !/^  serve /m.test(res.out));
-    check("-h 说明监听地址/端口优先级", /--host\/--port > PI_HUB_HOST\/PI_HUB_PORT/.test(res.out));
+    check("-h 不把 internal serve 当主命令列", !/^  serve /m.test(res.out));
+    check("-h 说明地址/端口优先级（听 install --host/--port）", /--host\/--port > PI_HUB_HOST\/PI_HUB_PORT/.test(res.out) && /install --host\/--port/.test(res.out));
     check("-h 不启动 hub", !/pi-hub listening on/.test(res.out) && res.code !== null);
   }
-  // ---------- 4b2. `-v` / `--version`：只打印版本，跟端口/配置无关 ----------
+  // ---------- 4b2. `-v` / `--version`：只打印版本与安装位置，跟端口/配置无关 ----------
   {
     const holder = await occupy();
     const busy = { env: { PI_HUB_PORT: String(holder.port) } };
     for (const flag of ["-v", "--version"]) {
       const res = await runCli([flag], busy);
       const lines = res.out.trim().split("\n");
-      check(`${flag} 只打一行 pi-hub <version>`, res.code === 0 && lines.length === 1 && /^pi-hub \d+\.\d+\.\d+/.test(lines[0]), `${res.code} ${res.out.trim()}${res.err.trim()}`);
+      check(`${flag} 首行是 pi-hub <version>`, res.code === 0 && /^pi-hub \d+\.\d+\.\d+/.test(lines[0]), `${res.code} ${res.out.trim()}`);
+      check(`${flag} 含本文件绝对路径（双前缀坑）`, lines.some((l) => l.startsWith("entry  ") && l.includes(BIN)), res.out.trim().replace(/\n/g, " | "));
+      check(`${flag} 含 node 版本与可执行路径`, /^node {3}v\d+\.\d+\.\d+ \(\//m.test(res.out), res.out.trim().replace(/\n/g, " | "));
       check(`${flag} 不因端口被占而报错`, !/已被占用|listening on/.test(res.out + res.err));
     }
     const help = await runCli(["-h"], busy);
@@ -165,51 +168,100 @@ try {
     await holder.close();
   }
   {
-    const res = await runCli(["--help", "serve"]);
-    check("--help serve 给单命令帮助", res.code === 0 && /用法: pi-hub serve \[--host H\] \[--port N\] \[--no-auth\]/.test(res.out));
-    check("--help serve 列全三个 flag", /--host H/.test(res.out) && /--port N/.test(res.out) && /--no-auth/.test(res.out));
+    const res = await runCli(["--help", "status"]);
+    check("--help status 给单命令帮助", res.code === 0 && /用法: pi-hub status/.test(res.out) && /--doctor/.test(res.out));
   }
   {
-    const res = await runCli(["--help", "server"]);
-    check("--help 认别名（server → serve）", res.code === 0 && /pi-hub serve —/.test(res.out));
+    const res = await runCli(["--help", "serve"]);
+    check("--help serve：internal 不给对外帮助（exit 2）", res.code === 2 && /没有这个命令的帮助/.test(res.err), res.err.trim().split("\n")[0]);
   }
   {
     const res = await runCli(["--help", "nosuchthing"]);
     check("--help 未知目标退出码 2 且指路 -h", res.code === 2 && /用 pi-hub -h 看全部命令/.test(res.err));
   }
   {
-    const res = await runCli(["tutorial", "--print"], { env: { PI_HUB_PORT: "6768" } });
-    check("tutorial --print 只打印不打开浏览器", res.code === 0 && /tutorial\.html/.test(res.out));
-    check("tutorial --print 给出 hub 上同一页地址", /127\.0\.0\.1:6768\/tutorial\.html/.test(res.out));
+    const res = await runCli(["web", "--tutorial", "--print"], { env: { PI_HUB_PORT: "6768" } });
+    check("web --tutorial --print 只打印不打开浏览器", res.code === 0 && /tutorial\.html/.test(res.out));
+    check("web --tutorial 给出 hub 上同一页地址", /127\.0\.0\.1:6768\/tutorial\.html/.test(res.out));
   }
 
-  // ---------- 4c. status / start / restart / stop / auth（无 systemd 的 detach 模式） ----------
+  // ---------- 4c. status / start / restart / stop / token（无 systemd 的 detach 模式） ----------
   {
     const port = await freePort();
     const env = { PI_HUB_NO_SYSTEMD: "1" };
     const args = ["--port", String(port), "--host", "127.0.0.1"];
     const stopped = await runCli(["status", ...args], { env });
     check("status 未运行 → 退出码 1 且说「未运行」", stopped.code === 1 && /未运行/.test(stopped.out), `${stopped.code} ${stopped.out.trim().split("\n")[1] ?? ""}`);
+    check("status 打印生效 maxLive 与安装位置", /上限 {2}\d+ live（来源 (settings|env|default)）/.test(stopped.out) && /安装 {2}.*bin\/pi-hub\.mjs/.test(stopped.out), stopped.out.trim().split("\n").slice(-4).join(" | "));
+    const json = await runCli(["status", "--json", ...args], { env });
+    let parsed = null;
+    try {
+      parsed = JSON.parse(json.out);
+    } catch {
+      parsed = null;
+    }
+    check("status --json 输出可解析结构", json.code === 1 && parsed !== null && parsed.running === false && typeof parsed.version === "string", json.out.trim().slice(0, 60));
     const noArg = await runCli([], { env: { ...env, PI_HUB_PORT: String(port) } });
     check("不带参数 = status（不会再起服务）", noArg.code === 1 && /未运行/.test(noArg.out) && !/listening on/.test(noArg.out));
+    const portOnly = await runCli(["--port", String(port)], { env });
+    check("只有 --port 也是 status（argv 归一，不当命令名）", portOnly.code === 1 && /未运行/.test(portOnly.out), portOnly.out.trim().split("\n")[0]);
     const started = await runCli(["start", ...args], { env });
     check("start 起来并确认 /v1/health", started.code === 0 && /已启动/.test(started.out) && /v\d+\.\d+\.\d+/.test(started.out), `${started.code} ${started.out.trim().split("\n")[0]}`);
+    check("start 顺带打印 6 位配对码 + 手机地址", /配对码 \d{6}/.test(started.out) && /App 里填地址：http:\/\/127\.0\.0\.1:\d+/.test(started.out), started.out.trim().split("\n").slice(-5).join(" | "));
     const again = await runCli(["start", ...args], { env });
-    check("start 幂等（已在跑只提醒一句）", again.code === 0 && /已经在跑/.test(again.out), again.out.trim().split("\n")[0]);
+    check("start 幂等（已在跑只提醒一句，配对码照打）", again.code === 0 && /已经在跑/.test(again.out) && /配对码 \d{6}/.test(again.out), again.out.trim().split("\n")[0]);
     const running = await runCli(["status", ...args], { env });
     check("status 运行中 → 退出码 0", running.code === 0 && /运行中/.test(running.out) && /live/.test(running.out));
+    const runningJson = await runCli(["status", "--json", ...args], { env });
+    let runningParsed = null;
+    try {
+      runningParsed = JSON.parse(runningJson.out);
+    } catch {
+      runningParsed = null;
+    }
+    check("status --json 运行中 → running=true", runningJson.code === 0 && runningParsed?.running === true, runningJson.out.trim().slice(0, 60));
     const restarted = await runCli(["restart", ...args], { env });
     check("restart 逐步报 stop/start 并确认应答", restarted.code === 0 && /ok    stop/.test(restarted.out) && /✓ 已重启并确认应答/.test(restarted.out), `${restarted.code} ${restarted.out.trim().split("\n")[0]}`);
-    const auth = await runCli(["auth", ...args], { env });
-    check("auth 给出 6 位配对码 + 手机该填的地址", auth.code === 0 && /配对码 \d{6}/.test(auth.out) && /App 里填地址：http:\/\/127\.0\.0\.1:\d+/.test(auth.out), auth.out.trim().split("\n")[0]);
-    const tok = await runCli(["auth", "--token", ...args], { env });
-    check("auth --token 只打印主令牌", tok.code === 0 && /^[A-Za-z0-9_-]{16,}$/.test(tok.out.trim()));
+    const tok = await runCli(["token", ...args], { env });
+    check("token 只打印主令牌（stdout 一行）", tok.code === 0 && /^[A-Za-z0-9_-]{16,}$/.test(tok.out.trim()), tok.out.trim().split("\n")[0]);
+    const pairCode = await runCli(["token", "--pair", ...args], { env });
+    check("token --pair 出 6 位配对码", pairCode.code === 0 && /配对码 \d{6}/.test(pairCode.out), `${pairCode.code} ${pairCode.out.trim().split("\n")[0]}`);
+    const devices = await runCli(["token", "--devices", ...args], { env });
+    check("token --devices 走设备视图", devices.code === 0 && /没有已配对设备|设备列表/.test(devices.out), devices.out.trim().split("\n")[0]);
     const stop = await runCli(["stop", ...args], { env });
     check("stop 成功且确认端口无应答", stop.code === 0 && /已停止/.test(stop.out), stop.out.trim());
     const afterStop = await runCli(["status", ...args], { env });
     check("stop 之后 status 退出码 1", afterStop.code === 1 && /未运行/.test(afterStop.out));
     const stopAgain = await runCli(["stop", ...args], { env });
     check("stop 幂等（本来没跑也算成功）", stopAgain.code === 0 && /本来就没在跑/.test(stopAgain.out));
+  }
+
+  // ---------- 4c2. 装了 systemd 单元时 start --port 提前报错（不再等 15 s health） ----------
+  {
+    const fakeBin = path.join(tmp, "fake-systemd-bin");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeBin, "systemctl"),
+      `#!/bin/sh
+case "$*" in
+  *LoadState*) printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nNRestarts=0\n'; exit 0 ;;
+esac
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const port = await freePort();
+    const began = Date.now();
+    const res = await runCli(["start", "--port", String(port), "--host", "127.0.0.1"], {
+      env: { PATH: `${fakeBin}:${process.env.PATH}`, PI_HUB_NO_SYSTEMD: "" },
+    });
+    check("有 systemd 单元时 start --port → exit 2", res.code === 2, `${res.code} ${res.err.trim().split("\n")[0]}`);
+    check(
+      "start --port 说清「--port/--host 不生效」并指 install --port",
+      /--port\/--host 不生效/.test(res.err) && /install --port/.test(res.err),
+      res.err.trim().split("\n").slice(0, 2).join(" | "),
+    );
+    check("start --port 提前返回（不等 health 15 s）", Date.now() - began < 10000, `${Date.now() - began}ms`);
   }
 
   // ---------- 4d. status 的「地址」以 /v1/health.listen 为准（不是配置里写的那个） ----------
@@ -237,13 +289,21 @@ try {
     }
   }
 
+  // ---------- 4e. status --doctor 的退出码口径 ----------
+  {
+    const res = await runCli(["status", "--doctor"], { env: { PI_HUB_PI_BIN: "/nonexistent/pi-missing" } });
+    check("status --doctor：pi 不可用 → 退出码 1 并点名坏路径", res.code === 1 && /pi 不可用（\/nonexistent\/pi-missing）/.test(res.out), `${res.code} ${res.out.trim().split("\n").slice(-2).join(" | ")}`);
+    check("status --doctor 打印自检各段", /session-integrity core:/.test(res.out) && /devices: \d+ paired/.test(res.out));
+  }
+
   // ---------- 5. 端口被占用：人话，不是 Node 栈 ----------
   {
     const holder = await occupy();
     const res = await runCli(["serve", "--port", String(holder.port), "--host", "127.0.0.1"]);
     const text = `${res.out}${res.err}`;
+    check("internal serve 首行 stderr 是 internal 提示", /^（internal：给 systemd 用，日常请用 pi-hub start）$/m.test(res.err.trim().split("\n")[0]), res.err.trim().split("\n")[0]);
     check("占用 → 退出码 1", res.code === 1, String(res.code));
-    check("占用 → 打印「端口 … 已被占用」", /端口 \d+ 已被占用/.test(res.err), res.err.trim().split("\n")[0]);
+    check("占用 → 打印「端口 … 已被占用」", /端口 \d+ 已被占用/.test(res.err), res.err.trim().split("\n").find((l) => l.includes("已被占用")) ?? "");
     check("占用 → 不打未处理 error 栈", !/Unhandled 'error' event|node:events:/.test(text), text.slice(0, 120).replace(/\n/g, " "));
     check("占用 → 给出换端口办法", /pi-hub serve --port \d+/.test(res.err));
     check("占用者不是 hub → 说明并给出查进程命令", /占用者不是 pi-hub/.test(res.err) && /ss -ltnp|netstat -ano/.test(res.err));
@@ -261,7 +321,7 @@ try {
       res.writeHead(404).end();
     });
     const res = await runCli(["serve", "--port", String(holder.port), "--host", "127.0.0.1"]);
-    check("占用者是 hub → 报「占用者就是另一个 pi-hub」", /占用者就是另一个 pi-hub/.test(res.err), res.err.trim().split("\n")[1] ?? "");
+    check("占用者是 hub → 报「占用者就是另一个 pi-hub」", /占用者就是另一个 pi-hub/.test(res.err), res.err.trim().split("\n").find((l) => l.includes("占用者就是")) ?? "");
     check("占用者是 hub → 打印它的 URL", new RegExp(`127\\.0\\.0\\.1:${holder.port}`).test(res.err));
     check("占用者是 hub → 报版本与写保护来源", /v0\.4\.1/.test(res.err) && /write guard: owner/.test(res.err));
     check("占用者认出来 → 不再教用户去查进程", !/ss -ltnp|netstat -ano/.test(res.err));

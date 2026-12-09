@@ -1,15 +1,48 @@
 # 迁移到另一台机器（checklist）
 
-> 状态：现行（最后核实 2026-12-07）。适用：换主机 / 重建容器 / 备份恢复。
+> 状态：现行（最后核实 2026-12-09）。适用：换主机 / 重建容器 / 备份恢复。
 
 hub 的状态不在一个目录里：配置、凭据、会话库、上传文件、owner 指针分属不同位置。
 **只拷 `~/.config/pi-hub` 不够**，缺一项就会出现「连上了但列表空」「设备要全部重配」这类问题。
+
+## 命令面变更（旧命令 → 新入口）
+
+这一版把 CLI 收敛到 10 条对外命令（`status/start/restart/stop/web/token/update/install/uninstall/help`+`version`）。
+旧名一律 `exit 2 + unknown command`，脚本/别名/文档里的旧写法按这张表换：
+
+| 旧名 | 新入口 |
+|---|---|
+| `pi-hub auth` / `pi-hub pair-code` | `pi-hub start`（默认已打配对码）或 `pi-hub token --pair` |
+| `pi-hub auth --token` | `pi-hub token` |
+| `pi-hub pair`（待批准列表） | `pi-hub token --devices`（待批准列表并入设备视图） |
+| `pi-hub pair --approve/--deny <code> [--force]` | `pi-hub token --pair --approve/--deny <code> [--force]` |
+| `pi-hub devices [--revoke]` | `pi-hub token --devices [--revoke <id\|name>]` |
+| `pi-hub web-sessions [--revoke]` | `pi-hub token --web [--revoke <id\|all>]` |
+| `pi-hub doctor` | `pi-hub status --doctor` |
+| `pi-hub listen [--host/--port/--reset]` | `pi-hub install --host/--port`（长期）/ `pi-hub start --host/--port`（临时）；`--reset` 不再提供 |
+| `pi-hub settings [--max-live N]` | `pi-hub install --max-live N`；读值看 `pi-hub status` |
+| `pi-hub totp setup` / `pi-hub totp verify <code>` | `pi-hub install --totp` / `pi-hub install --totp --verify <code>` |
+| `pi-hub tutorial` | `pi-hub web --tutorial` |
+| `pi-hub changelog [--since <ver>] [--json]` | `pi-hub update --notes [--since <ver>]` / `pi-hub update --json` |
+| `pi-hub sessions` | 删除（状态与网页/App 列表已覆盖） |
+| `pi-hub web-login` / `server` / `service` / `sessions-index` | 删除（旧别名） |
+
+### 行为变化（迁移时会撞到的四件事）
+
+- **`start` 现在会打配对码**：以前要单独敲一条命令才出 6 位码；现在 `pi-hub start` 成功收尾就把码打出来，
+  过期/用掉后再 `pi-hub token --pair`。
+- **`token` 成了凭据/设备命令族**：无参 = 主令牌；`--pair` 生成/批准配对码；`--devices` 设备台账（待批准并入）；
+  `--web` 网页会话与吊销。“要凭据”和“配对”不再各占一条命令。
+- **`listen` 被 `install` 取代**：监听地址的长期落点从 `listen.json` 变成 `~/.config/pi-hub/hub.env`
+  （unit 以 `EnvironmentFile=` 引入）。优先级仍是 env 压 `listen.json`，所以旧文件不会把新配置盖回去，
+  但它自己也不再是配置入口：改地址用 `pi-hub install --host … --port …`，临时一次用 `pi-hub start --host … --port …`。
+- **`sessions` 命令删了**：命令行不再列会话，看网页抽屉或 App 列表（`GET /v1/sessions` 不变）。
 
 ## 0. 先决条件（新机器）
 
 1. 装 Node ≥ 20 与 `pi`；`pi` 必须能登录、能列模型（见 README「运行前提」）。
 2. 装/启动 hub：`npm i -g pi-hub-server`（或源码 `npm link`）。
-3. `pi-hub doctor` 末行出现 `models: N available` 再继续。
+3. `pi-hub status --doctor` 末行出现 `models: N available` 再继续。
 
 ## 1. 必须迁移的
 
@@ -42,13 +75,14 @@ tar -C "$HOME" -czf pi-hub-backup.tgz .config/pi-hub .cache/pi-hub/uploads
 
 出厂 `systemd/pi-hub.service` 是可移植模板，但**装之前**确认：
 
-- `ExecStart` 指向新机器的 `pi-hub`（默认 `/usr/bin/env pi-hub serve`，PATH 里有才行）；
+- 启动命令与绝对路径由 `pi-hub install` 渲染（`ExecStart=<node> <entry> serve`，不靠 PATH 找命令）；
+  手改过 unit 的，新机器上直接 `pi-hub install` 重生一份，再用 drop-in 放自己的东西；
 - `WorkingDirectory` 指向实际安装目录（若用源码运行）；
-- 需要额外会话库/环境变量时加 `Environment=...` 或 drop-in：
-  `~/.config/systemd/user/pi-hub.service.d/10-extra.conf`。
+- 环境变量进 `~/.config/pi-hub/hub.env`（`install` 写）或 drop-in：
+  `~/.config/systemd/user/pi-hub.service.d/10-extra.conf`（`install` 绝不删这类文件）。
 
 ```bash
-systemctl --user daemon-reload && systemctl --user restart pi-hub
+pi-hub install                     # 幂等：单元 + hub.env，daemon-reload → enable --now
 systemctl --user status pi-hub --no-pager
 ```
 
@@ -67,13 +101,13 @@ pi-session-integrity owner <session.jsonl> --json                 # 谁在写（
 rm -f "$AGENT_DIR/session-integrity/owners/<key>.owner.json"      # 确认无人在写后再删
 ```
 
-`pi-hub doctor` 会打 `write guard: owner pointer` 与 `session-integrity core: <状态>`；
+`pi-hub status --doctor` 会打 `write guard: owner pointer` 与 `session-integrity core: <状态>`；
 `core` 解析不到时写保护退化为 fail-open（无指针 ⇒ 接管 spawn），此时与桌面**可能双写**，先修依赖。
 
 ## 5. 迁移后自检
 
 ```bash
-pi-hub doctor                          # pi/模型/会话库/写保护来源
+pi-hub status --doctor                 # pi/模型/会话库/写保护来源
 curl -s -H "authorization: Bearer $(cat "$PI_HUB_CONFIG_DIR/token")" \
   http://127.0.0.1:6768/v1/sessions | head -c 400   # total/truncated + 列表非空
 ```

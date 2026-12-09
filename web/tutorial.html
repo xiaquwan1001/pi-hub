@@ -9,7 +9,7 @@
       教程页：与本仓 web/index.html 同一套设计语言（暗色 + 同一批 CSS 变量）。
       - 相对路径引 style.css：file:// 直接打开（web/tutorial.html）和 hub 上 /tutorial.html 都能用。
       - 零第三方资源、零脚本：所有命令都是可复制的纯文本，CSP 下不需要额外白名单。
-      - 页面不含任何令牌/密钥，可以随手发给手机看；真令牌只在主机上用 <code>pi-hub auth --token</code> 查看。
+      - 页面不含任何令牌/密钥，可以随手发给手机看；真令牌只在主机上用 <code>pi-hub token</code> 查看。
     -->
     <link rel="stylesheet" href="style.css" />
     <style>
@@ -258,18 +258,18 @@
         <div class="tut-facts">
           <dt>前提：pi 必须能用</dt>
           <dd>hub 只是 <code>pi</code> 的代理。先跑一次 <code>pi</code> 完成 provider 登录/选模型，
-            再执行 <code>pi-hub doctor</code>，看到 <code>models: N available</code> 才说明「第一句话」能成功。
+            再执行 <code>pi-hub status --doctor</code>，看到 <code>models: N available</code> 才说明「第一句话」能成功。
             <code>models: 0 available</code> 时 hub 健康但发消息必失败。</dd>
           <dt>端口</dt>
           <dd>默认 <code>6768</code>。只有两处会改它：启动参数 <code>--port N</code>，或持久化的
-            <code>~/.config/pi-hub/listen.json</code>（用 <code>pi-hub listen --port N</code> 写，0600）。</dd>
+            <code>~/.config/pi-hub/hub.env</code>（用 <code>pi-hub install --port N</code> 写，0600）。</dd>
           <dt>监听地址</dt>
           <dd><code>127.0.0.1</code>（默认）= 只有本机能连；<code>0.0.0.0</code> = 所有网卡都能连。
             「谁能连上」先由监听地址决定，再由来源网段白名单 <code>PI_HUB_ALLOW_CIDRS</code> 决定，最后才轮到令牌。</dd>
           <dt>优先级</dt>
           <dd><code>serve --host/--port</code> &gt; <code>PI_HUB_HOST/PI_HUB_PORT</code> &gt;
             <code>~/.config/pi-hub/listen.json</code> &gt; 首次交互询问（仅 TTY 且文件不存在）&gt;
-            默认 <code>127.0.0.1:6768</code>。当前生效值随时用 <code>pi-hub listen</code> 查（会打印来源）。</dd>
+            默认 <code>127.0.0.1:6768</code>。当前生效值随时用 <code>pi-hub status</code> 查（会打印来源）。</dd>
         </div>
         <p class="tut-note warn">
           <b>明文 HTTP = 同网段可嗅探。</b>pi 以你的用户权限执行模型生成的命令，抓到一次
@@ -314,9 +314,9 @@ pi-hub restart    # 停 → 起 → 等应答，每步耗时都打出来</code><
             （<code>pi-hub web --ttl 30m</code>），公用电脑上尤其如此。</dd>
           <dt>连不上怎么查</dt>
           <dd><ul>
-            <li><code>pi-hub listen</code> —— 看生效的 host/port 和来源（flag / env / file / default）。</li>
+            <li><code>pi-hub status</code> —— 看生效的 host/port 和来源（flag / env / file / default）。</li>
             <li><code>ss -ltnp | grep ':6768'</code> —— 有没有进程在听、听的是 <code>127.0.0.1</code> 还是 <code>0.0.0.0</code>。</li>
-            <li><code>curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $(pi-hub auth --token)" http://127.0.0.1:6768/v1/health</code>
+            <li><code>curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $(pi-hub token)" http://127.0.0.1:6768/v1/health</code>
               —— <code>200</code> 正常；<code>401</code> 说明服务在跑但令牌不对。</li>
             <li><code>pi-hub web</code> 后台起的 hub 日志在 <code>~/.config/pi-hub/hub.log</code>。</li>
           </ul></dd>
@@ -329,11 +329,12 @@ pi-hub restart    # 停 → 起 → 等应答，每步耗时都打出来</code><
         <div class="tut-facts">
           <dt>主机命令</dt>
           <dd>
-            <pre><code># 1) 把监听地址改成所有网卡（写进 listen.json，下次 start 生效）
-pi-hub listen --host 0.0.0.0 --port 6768
-pi-hub start
+            <pre><code># 1) 把监听地址改成所有网卡（写进 hub.env，下次 start 生效）
+pi-hub install --host 0.0.0.0 --port 6768
+pi-hub restart
 
-# 或者只这一次（临时实例，不碰 systemd 单元）：
+# 装了 systemd 单元后 --port/--host 不生效（会直接报错），长期改端口用 pi-hub install --port N；
+# 未装单元时才这样起临时实例：
 pi-hub start --host 0.0.0.0
 
 # 2) 查电脑的局域网 IP（挑 192.168.x.x / 10.x.x.x 那条）
@@ -341,13 +342,13 @@ hostname -I
 ip -4 -o addr show scope global
 
 # 3) 生成手机要的 6 位配对码（5 分钟、一次性；hub 没跑会先起）
-pi-hub auth</code></pre>
+pi-hub token --pair</code></pre>
           </dd>
           <dt>手机填什么</dt>
           <dd>
             App「服务器地址」：<code>http://192.168.7.9:6768</code>（换成你 <code>hostname -I</code> 里那条私网地址）。
-            然后「设备配对」卡片输入 <code>pi-hub auth</code> 打印的 6 位数字 → 配对。
-            浏览器则打开同一地址，用 <code>pi-hub web</code> 打印的一次性码登录（或粘贴 <code>pi-hub auth --token</code>）。
+            然后「设备配对」卡片输入 <code>pi-hub token --pair</code> 打印的 6 位数字 → 配对。
+            浏览器则打开同一地址，用 <code>pi-hub web</code> 打印的一次性码登录（或粘贴 <code>pi-hub token</code>）。
           </dd>
           <dt>安全提示</dt>
           <dd>
@@ -360,10 +361,10 @@ pi-hub auth</code></pre>
             <li>电脑上先自测：<code>curl -s -o /dev/null -w '%{http_code}\n' http://192.168.7.9:6768/v1/health</code>
               → <code>401</code> 就是通的（有鉴权，未带令牌），<code>000</code> 才是没通。</li>
             <li><code>ss -ltnp | grep ':6768'</code> 必须看到 <code>0.0.0.0:6768</code>；看到 <code>127.0.0.1:6768</code>
-              说明监听地址没改（<code>listen.json</code> 写了但 hub 没重启）。</li>
+              说明监听地址没改（<code>hub.env</code> 写了但 hub 没重启）。</li>
             <li>系统防火墙（ufw/firewalld/Windows 防火墙）可能拦了入站 6768。</li>
             <li>手机和电脑是否在同一个子网？访客网络/AP 隔离会让两台设备互相不可见。</li>
-            <li>连上但一直 401/配对失败：确认手机地址里没有多余的路径，配对码是否已过期（重新 <code>pi-hub auth</code>）。</li>
+            <li>连上但一直 401/配对失败：确认手机地址里没有多余的路径，配对码是否已过期（重新 <code>pi-hub token --pair</code>）。</li>
           </ul></dd>
         </div>
       </section>
@@ -376,7 +377,7 @@ pi-hub auth</code></pre>
           <dd>
             <pre><code># 方案 A：Tailscale 直连（手机也装 Tailscale 并登录同一个 tailnet）
 tailscale ip -4            # 例如 100.126.217.90
-pi-hub listen --host 0.0.0.0 --port 6768   # 或 --host 100.x.y.z 只绑 Tailscale 网卡
+pi-hub install --host 0.0.0.0 --port 6768   # 或 --host 100.x.y.z 只绑 Tailscale 网卡
 pi-hub start
 
 # 方案 B：Tailscale Serve 提供 HTTPS（hub 继续只听回环，最省心）
@@ -384,15 +385,15 @@ tailscale serve --bg http://127.0.0.1:6768
 # 需先在 tailnet 控制台启用 HTTPS Certificates；之后浏览器/手机用
 #   https://&lt;节点名&gt;.&lt;tailnet&gt;.ts.net/
 # 此时把 hub 收紧成只听回环：
-pi-hub listen --host 127.0.0.1 --port 6768
-# 并把来源闸收窄（Serve 从本机回环转发进来）：
-PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128 pi-hub serve   # serve = 前台起（隐藏命令，start 的后台版）</code></pre>
+pi-hub install --host 127.0.0.1 --port 6768
+# 并把来源闸收窄（Serve 从本机回环转发进来）：只这一次；长期生效就写进 ~/.config/pi-hub/hub.env
+PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128 pi-hub restart</code></pre>
           </dd>
           <dt>手机/浏览器填什么</dt>
           <dd>
             方案 A：<code>http://100.126.217.90:6768/</code>（用 <code>tailscale ip -4</code> 的输出），配对用 6 位码；
             方案 B：<code>https://&lt;节点名&gt;.&lt;tailnet&gt;.ts.net/</code>，登录用 <code>pi-hub web</code> 的一次性码，
-            或者粘贴 <code>pi-hub auth --token</code>。HTTPS 下浏览器 cookie 才有 <code>Secure</code>，PWA 也才装得稳。
+            或者粘贴 <code>pi-hub token</code>。HTTPS 下浏览器 cookie 才有 <code>Secure</code>，PWA 也才装得稳。
           </dd>
           <dt>安全提示</dt>
           <dd>
@@ -405,7 +406,7 @@ PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128 pi-hub serve   # serve = 前台起（隐�
             <li><code>tailscale status</code> —— 两台设备是否都在线、是否同一 tailnet。</li>
             <li><code>tailscale ping &lt;手机设备名&gt;</code> —— 打不通是 tailnet 的问题，不是 pi-hub 的问题。</li>
             <li>Serve 方案报 502/连接被拒：<code>tailscale serve status</code> 看转发目标是不是 <code>127.0.0.1:6768</code>，以及 hub 是否在跑。</li>
-            <li>Serve 方案下 <code>pi-hub web</code>/<code>pi-hub auth</code> 仍要<b>在主机本机</b>执行：
+            <li>Serve 方案下 <code>pi-hub web</code>/<code>pi-hub token --pair</code> 仍要<b>在主机本机</b>执行：
               带代理头的请求一律 <code>403 local_only</code>，这是防「本机反代穿透管理鉴权」的硬边界。</li>
           </ul></dd>
         </div>
@@ -418,8 +419,8 @@ PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128 pi-hub serve   # serve = 前台起（隐�
           <dt>主机命令</dt>
           <dd>
             <pre><code># 主机（远端）什么都不用改：只听 127.0.0.1:6768 就行
-pi-hub listen --host 127.0.0.1 --port 6768
-pi-hub serve</code></pre>
+pi-hub install --host 127.0.0.1 --port 6768
+pi-hub start</code></pre>
           </dd>
           <dt>笔记本 / 手机侧</dt>
           <dd>
@@ -429,7 +430,7 @@ ssh -N -L 6768:127.0.0.1:6768 用户@主机
 
 # 手机（USB 连着）：adb 反向转发，让手机上的 127.0.0.1:6768 指向电脑
 adb reverse tcp:6768 tcp:6768
-# App「服务器地址」填 http://127.0.0.1:6768 ，配对码用 pi-hub auth</code></pre>
+# App「服务器地址」填 http://127.0.0.1:6768 ，配对码用 pi-hub token --pair</code></pre>
           </dd>
           <dt>安全提示</dt>
           <dd>不开任何监听端口、不经过局域网，链路本身由 SSH/USB 保护；隧道断开会话就结束。
@@ -455,8 +456,8 @@ adb reverse tcp:6768 tcp:6768
           </dd>
           <dt>主机命令</dt>
           <dd>
-            <pre><code>pi-hub listen --host 127.0.0.1 --port 6768
-PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub serve
+            <pre><code>pi-hub install --host 127.0.0.1 --port 6768
+PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub restart
 
 # 反代（任选一种，都指向 127.0.0.1:6768）
 tailscale funnel --bg http://127.0.0.1:6768         # 公网 HTTPS（会同时开 serve）；需在 tailnet 控制台启用 Funnel + HTTPS 证书
@@ -471,14 +472,14 @@ cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 t
           </dd>
           <dt>浏览器/手机填什么</dt>
           <dd><code>https://你的域名/</code>。登录用 <code>pi-hub web</code>（在主机本机执行）打印的一次性码，
-            或粘贴 <code>pi-hub auth --token</code>。</dd>
+            或粘贴 <code>pi-hub token</code>。</dd>
           <dt>安全提示</dt>
           <dd><ul>
             <li><code>PI_HUB_TRUST_FORWARDED_FOR=1</code> + <code>PI_HUB_PROXY_CIDRS=127.0.0.1/32</code> 必须一起开：
               否则反代在本机时 hub 看到的对端恒为 <code>127.0.0.1</code>，所有限速器退化成「全客户端共用一个桶」。</li>
             <li>反代进来的请求<b>不能</b>调 <code>/v1/pair/*</code> 管理路由与 <code>/v1/web/otp</code>（<code>403 local_only</code>）：
               配对批准与一次性码必须在主机本机生成。</li>
-            <li>公网暴露 = 把 shell 挂到互联网门口。建议同时开 TOTP（<code>pi-hub totp setup</code>），
+            <li>公网暴露 = 把 shell 挂到互联网门口。建议同时开 TOTP（<code>pi-hub install --totp</code>），
               并给反代加一层访问控制（Cloudflare Access / oauth2-proxy，配合 <code>PI_HUB_TRUST_PROXY=1</code> + <code>PI_HUB_PROXY_SECRET</code>）。</li>
             <li>主令牌一旦泄漏，公网侧立即可用：<code>rm ~/.config/pi-hub/token</code> 后重启即换新。</li>
           </ul></dd>
@@ -496,46 +497,46 @@ cloudflared tunnel --url http://127.0.0.1:6768      # 临时试用；正式用 t
 
       <section class="tut-card" id="s6">
         <h2><span class="tut-num">⑥</span>端口冲突、换端口、长驻</h2>
-        <p class="tut-when">适用：6768 被别的进程占了；或者你想开机自启、不想每次手敲 <code>serve</code>。</p>
+        <p class="tut-when">适用：6768 被别的进程占了；或者你想开机自启、不想每次手敲 <code>start</code>。</p>
         <div class="tut-facts">
           <dt>先看是谁占着</dt>
           <dd>
             <pre><code>ss -ltnp | grep ':6768'
-# 若占用者本身是 pi-hub，serve 会直接认出来并让你「直接用那个」：
+# 若占用者本身是 pi-hub，start 会直接认出来并让你「直接用那个」：
 #   端口 6768 已被占用（127.0.0.1:6768），本次没有启动。
 #   占用者就是另一个 pi-hub：http://127.0.0.1:6768（v0.16.2，write guard: owner）
-#   换端口：pi-hub serve --port 6769（要长期生效：pi-hub listen --port &lt;N&gt;）
+#   换端口：pi-hub start --port 6769（要长期生效：pi-hub install --port &lt;N&gt;）
 #   或者在跑的那个直接 restart：pi-hub restart</code></pre>
           </dd>
           <dt>换端口</dt>
           <dd>
-            <pre><code>pi-hub serve --port 6799          # 只这一次
-pi-hub listen --port 6799         # 长期生效（写 listen.json，下次 serve 生效，运行中的 hub 要重启）
-pi-hub listen                     # 确认生效值和来源
-pi-hub listen --reset             # 删掉 listen.json，回到默认/首次交互</code></pre>
+            <pre><code>pi-hub start --port 6799          # 未装单元时才有效（临时实例；装了单元会报错）
+pi-hub install --port 6799        # 长期生效（写 hub.env，运行中的 hub 要 restart）
+pi-hub status                     # 确认生效值和来源
+# 想回默认：删掉 hub.env 里的 PI_HUB_PORT 那行，再 pi-hub restart</code></pre>
             <p>换了端口，手机地址/浏览器 URL 里的端口也要一起改；反代与 SSH 隧道目标同理。</p>
           </dd>
           <dt>长驻（systemd 用户服务，Linux）</dt>
           <dd>
-            <pre><code>install -m 644 systemd/pi-hub.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now pi-hub
+            <pre><code>pi-hub install                    # 写单元 + hub.env，daemon-reload → enable --now（幂等）
+pi-hub install --dry-run          # 不想落地就先看它会写哪几个文件
 systemctl --user status pi-hub
 journalctl --user -u pi-hub -n 50</code></pre>
-            <p>unit 里必须显式给 <code>PATH</code>（含 <code>%h/.pi/agent/bin</code>），否则开机后 spawn pi 报
-              <code>ENOENT</code>，而手工 <code>systemctl restart</code> 又看不出来（它继承了登录 shell 的 PATH）。
-              监听地址/端口就写 <code>Environment=PI_HUB_HOST=…</code> / <code>Environment=PI_HUB_PORT=…</code>，
-              这是持久化配置的最高优先来源（除命令行 flag 外）。</p>
+            <p>单元里的 <code>ExecStart</code> 是绝对路径（<code>&lt;node&gt; &lt;entry&gt; serve</code>），不靠 PATH 找命令；
+              <code>PATH</code> 里含 <code>%h/.pi/agent/bin</code>，否则开机后 spawn pi 报 <code>ENOENT</code>
+              （而手工 <code>systemctl restart</code> 又看不出来，它继承了登录 shell 的 PATH）。
+              监听地址/端口进 <code>hub.env</code>：<code>pi-hub install --host … --port …</code>。
+              想让重启后不登录也自启，还得手动一次 <code>sudo loginctl enable-linger $USER</code>。</p>
           </dd>
           <dt>安全提示</dt>
           <dd>换端口只是避开冲突，<b>不提供任何安全收益</b>。长驻时把监听地址固定成 <code>127.0.0.1</code>
             再配 Tailscale/反代，比绑 <code>0.0.0.0</code> 安全得多。</dd>
           <dt>连不上怎么查</dt>
           <dd><ul>
-            <li>改了 <code>listen.json</code> 但没生效 —— 运行中的 hub 不会重读它，要重启。</li>
+            <li>改了 <code>hub.env</code> 但没生效 —— 运行中的 hub 不会重读它，要 <code>pi-hub restart</code>。</li>
             <li>systemd 下起了又退 —— <code>journalctl --user -u pi-hub -n 50</code> 看 <code>spawn pi ENOENT</code>（PATH）或
               <code>EADDRINUSE</code>（端口）。</li>
-            <li><code>pi-hub listen</code> 显示的来源是 <code>file</code> 还是 <code>env</code>？
+            <li><code>pi-hub status</code> 显示的来源是 <code>file</code> 还是 <code>env</code>？
               环境变量优先级高于文件，systemd unit 与 shell 里都设过时以 unit 为准。</li>
           </ul></dd>
         </div>
@@ -552,24 +553,24 @@ journalctl --user -u pi-hub -n 50</code></pre>
               <tr>
                 <td>手机 App（默认）</td>
                 <td>设置页填地址 → 输 6 位码 → 点「配对」（<code>POST /v1/pair/claim</code>）</td>
-                <td><code>pi-hub auth</code>（或 serve banner）打印的码；令牌由手机自己生成（32 B），服务端只存哈希</td>
-                <td>长期（设备令牌），可在主机 <code>pi-hub devices --revoke</code> 吊销</td>
+                <td><code>pi-hub start</code>（默认已打码，或 <code>pi-hub token --pair</code>）；令牌由手机自己生成（32 B），服务端只存哈希</td>
+                <td>长期（设备令牌），可在主机 <code>pi-hub token --devices --revoke</code> 吊销</td>
               </tr>
               <tr>
                 <td>浏览器（网页版）</td>
                 <td>打开地址 → 输入 <code>pi-hub web</code> 打印的 8 位一次性码</td>
-                <td>同上；也可以直接粘贴 <code>pi-hub auth --token</code> 的主令牌</td>
+                <td>同上；也可以直接粘贴 <code>pi-hub token</code> 的主令牌</td>
                 <td>浏览器会话默认 30 天（<code>--ttl</code> / <code>PI_HUB_WEB_TTL_MS</code>），码本身 2 分钟</td>
               </tr>
               <tr>
                 <td>curl / CI / 脚本</td>
-                <td><code>-H "authorization: Bearer $(pi-hub auth --token)"</code></td>
+                <td><code>-H "authorization: Bearer $(pi-hub token)"</code></td>
                 <td>主令牌 <code>~/.config/pi-hub/token</code></td>
                 <td>长期（<code>rm</code> 后重启即轮换）</td>
               </tr>
               <tr>
                 <td>旧版 App（legacy）</td>
-                <td>手机发起 → 主机 <code>pi-hub pair --approve &lt;code&gt;</code></td>
+                <td>手机发起 → 主机 <code>pi-hub token --pair --approve &lt;code&gt;</code></td>
                 <td>主机批准时生成，只打印一次</td>
                 <td>长期；可加 <code>PI_HUB_REQUIRE_SIGNATURE=1</code> 恢复强制签名</td>
               </tr>
@@ -586,7 +587,7 @@ journalctl --user -u pi-hub -n 50</code></pre>
 
       <footer class="tut-foot">
         同仓文档：<code>README.md</code>（安装 / 环境变量 / API）、<code>docs/AUTH.md</code>（鉴权选型 / 失败码 / 公网模式）。
-        命令行速查：<code>pi-hub -h</code>、<code>pi-hub --help &lt;command&gt;</code>、<code>pi-hub listen</code>。
+        命令行速查：<code>pi-hub -h</code>、<code>pi-hub --help &lt;command&gt;</code>、<code>pi-hub status</code>。
         这页不含任何令牌，可以随手发给手机看。
       </footer>
     </main>

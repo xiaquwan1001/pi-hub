@@ -29,7 +29,7 @@ export const PAIR_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 export const PAIR_RATE_LIMIT = 10;
 /**
  * 待批准表上限。公网暴露时 `POST /v1/pair/request` 是**无鉴权**的，
- * 不封顶就等于让任何人往 hub 内存和主机 `pi-hub pair` 列表里灌条目。
+ * 不封顶就等于让任何人往 hub 内存和主机 `pi-hub token --devices` 列表里灌条目。
  * 默认 32（一个人配几台设备远远用不到），可用 `PI_HUB_PAIR_MAX_PENDING` 调。
  */
 export const PAIR_MAX_PENDING_DEFAULT = 32;
@@ -240,7 +240,7 @@ export class PairingStore {
     return found;
   }
 
-  /** 待批准列表（CLI `pi-hub pair`）；activity 时间都是 ISO 串。 */
+  /** 待批准列表（CLI `pi-hub token --devices`）；activity 时间都是 ISO 串。 */
   listPending() {
     this.sweep();
     const now = this.now();

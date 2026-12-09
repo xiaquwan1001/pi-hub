@@ -46,7 +46,7 @@ const EXACT_ROUTES = new Map([
   // 网页端的纯逻辑（贴底判定 / 草稿键）单独成模块，app.js import 它，node 单测也 import 它
   ["/compose.js", "compose.js"],
   ["/style.css", "style.css"],
-  // 教程页（pi-hub tutorial 的网页版）：静态、免鉴权、不含令牌，可以直接发给手机看。
+  // 教程页（pi-hub web --tutorial 的网页版）：静态、免鉴权、不含令牌，可以直接发给手机看。
   ["/tutorial.html", "tutorial.html"],
   ["/manifest.webmanifest", "manifest.webmanifest"],
   ["/sw.js", "sw.js"],

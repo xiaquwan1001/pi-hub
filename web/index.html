@@ -27,7 +27,7 @@
       <form id="login-form" class="login-card" autocomplete="off">
         <h1>pi hub</h1>
         <p class="hint">粘贴主机令牌（<code>pi-hub token</code> 可查看），或输入主机上 <code>pi-hub web</code> 打印的一次性码。</p>
-        <p class="hint small">连不上？看<a href="/tutorial.html" target="_blank" rel="noopener">监听地址 / 端口 / 配对教程</a>（本机也能 <code>pi-hub tutorial</code> 打开）。</p>
+        <p class="hint small">连不上？看<a href="/tutorial.html" target="_blank" rel="noopener">监听地址 / 端口 / 配对教程</a>（本机也能 <code>pi-hub web --tutorial</code> 打开）。</p>
         <label class="field">
           <span>令牌</span>
           <input id="login-token" type="password" inputmode="text" autocomplete="off" spellcheck="false" placeholder="bearer token" required />
@@ -220,7 +220,7 @@
         <ul id="first-run-lines" class="first-run-lines"></ul>
         <p class="hint small">
           完整教程（含每种连法的命令、判据与坑）：<a id="first-run-tutorial" href="/tutorial.html" target="_blank" rel="noopener">打开教程</a>；
-          主机上也可以 <code>pi-hub tutorial</code>。
+          主机上也可以 <code>pi-hub web --tutorial</code>。
         </p>
         <div class="modal-actions">
           <button id="first-run-close" class="btn primary" type="button">知道了</button>

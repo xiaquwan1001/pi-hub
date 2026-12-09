@@ -9,11 +9,12 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（只用 Node 内置
 ## 第一次部署（新手先读这篇）
 
 **目标：五分钟内让手机或浏览器连上。** 完整版（每种接法的命令、判据、失败排查）在
-[docs/FIRST-RUN.md](docs/FIRST-RUN.md)；网页版同源教程是 `pi-hub tutorial`（或 `/tutorial.html`）。
+[docs/FIRST-RUN.md](docs/FIRST-RUN.md)；网页版同源教程是 `pi-hub web --tutorial`（离线页 `/tutorial.html`）。
 
 ```bash
-npm i -g pi-hub-server
-pi-hub serve        # 前台起；常驻用 pi-hub start
+npm i -g pi-hub-server@latest
+pi-hub install      # 装开机服务与部署配置（Linux/systemd；跳过也行，直接 start）
+pi-hub start        # 起 hub，并把 6 位配对码打在屏幕上
 ```
 
 第一次启动会打印**按难度排好的地址清单**（枚举本机网卡，跳过 docker0 这类对端连不上的虚拟网桥，
@@ -22,7 +23,7 @@ pi-hub serve        # 前台起；常驻用 pi-hub start
 | 从易到难 | 场景 | 手机/浏览器填 | 动监听地址吗 |
 |---|---|---|---|
 | ① | 只有这台电脑 | `http://127.0.0.1:6768/` | 不用 |
-| ② | 同一 WiFi（或手机热点） | `http://<电脑局域网 IP>:6768/` | `pi-hub listen --host 0.0.0.0` |
+| ② | 同一 WiFi（或手机热点） | `http://<电脑局域网 IP>:6768/` | `pi-hub install --host 0.0.0.0` |
 | ③ | 外网、两端都能装 Tailscale | `http://100.x.y.z:6768/` 或 `https://<节点>.ts.net/` | `--host 0.0.0.0`，或 `tailscale serve`（保持回环） |
 | ④ | 手机就在手边、不想开端口 | `http://127.0.0.1:6768/`（`adb reverse` / `ssh -L`） | 不用 |
 | ⑤ | 任何浏览器都要能开 | `https://<域名>/`（`tailscale funnel` 或反代） | 不用（反代连回环） |
@@ -32,20 +33,38 @@ pi-hub serve        # 前台起；常驻用 pi-hub start
 
 ## 快速开始
 
+对外命令就这 10 条（`-h` 只列它们；`serve` / `boot` 是给 systemd 用的内部命令，见「维护者」）；
+**不加参数 = `status`**（不会再一上来就抢端口起服务）。
+
+| 命令 | 干什么 |
+|---|---|
+| `status` | 只读状态：进程/单元、地址、live 会话、版本、令牌路径、生效 maxLive、安装位置（末尾一行升级提示） |
+| `start` | 起 hub 并确认 `/v1/health`（有 systemd 单元交给 systemd，否则后台 detach）；**打出 6 位配对码** |
+| `restart` | 停 → 起 → 等 health，逐步打印每步耗时 |
+| `stop` | 停，确认端口不再应答才返回 |
+| `web` | 一次性登录码 + 打开浏览器；`--tutorial` 打开本机教程页 |
+| `token` | 凭据与设备：无参 = 主令牌、`--pair`、`--devices [--revoke]`、`--web [--revoke]` |
+| `update` | 检查/升级（`--check` 只检查，见「升级」） |
+| `install` | 装/更新开机服务与部署配置（见「部署与开机自启」） |
+| `uninstall` | 关掉开机服务并删单元（`--purge` 才删 `hub.env`） |
+| `help` / `version` | `-h/--help [cmd]`、`-v/--version`（version 带安装路径与 node 版本） |
+
 ```bash
-pi-hub -v                           # 版本号（单行；不读端口、不碰配置）
+pi-hub -v                           # 版本号 + 安装路径 + node 版本（不读端口、不碰配置）
 pi-hub -h                           # 全部命令 + 三个常见场景（本机自用 / 局域网手机连 / 外网安全接入）
 pi-hub status                       # 现在在跑吗：地址、systemd 状态、版本、live 会话（只读，94 ms 量级）
 pi-hub start                        # 起 hub：有 systemd 单元交给 systemd，否则后台 detach 一个
 pi-hub restart                      # 停 → 起 → 等到 /v1/health 应答，每步耗时都打出来
 pi-hub stop                         # 停，并确认端口不再应答才返回
 pi-hub web                          # 本机最快路径：起（若没在跑）+ 一次性登录码 + 开浏览器
-pi-hub auth                         # 给手机 App 的 6 位配对码（+ 手机该填的地址）；--token 打主令牌
+pi-hub token --pair                 # 再要一个手机 App 的 6 位配对码（start 默认已经打过一次）
+pi-hub token                        # 主令牌（curl / CI 用）
+pi-hub update                       # 检查并升级（--check 只判据、不动机器）
+pi-hub install                      # 装开机自启与部署配置（Linux/systemd）
 ```
 
-命令面就这 6 条（`status/start/restart/stop/web/auth`）+ `-v/-h`；**不加参数 = `status`**（不会再一上来就抢端口起服务）。
-其余命令（`serve/token/doctor/listen/pair-code/devices/sessions/tutorial/web-sessions/totp/pair`）
-仍然可用但已收进隐藏命令面：`pi-hub --help <command>` 看单条说明。
+`start` 默认就把**一次性 6 位配对码**（5 分钟、单次）打在屏幕上；码过期/用掉再 `pi-hub token --pair` 要一个。
+`pi-hub token` 无参打主令牌，`pi-hub token --devices` / `--web` 分别看已配对设备与网页会话。
 
 `start/restart/stop` 都**以实测为准**：`start` 等到 `/v1/health` 应答才返回，`restart` 逐步打印
 `stop / start / health` 的耗时，`stop` 确认端口不再应答才返回；本来没跑也算成功（幂等）。
@@ -54,24 +73,24 @@ pi-hub auth                         # 给手机 App 的 6 位配对码（+ 手�
 > `server.close()` 要等满 30 s（`journalctl` 里是 `Consuming …` 一路拖到 TimeoutStopSec 前），
 > 现在 `close()` 会主动 `closeAllConnections()`，SIGTERM 后再挂 3 s 硬闸 —— **restart 从 31 s 降到 0.26 s**。
 
-`pi-hub serve` 仍是前台启动入口（systemd 单元的 `ExecStart` 就是它）；`listen.json` 只在监听**成功之后**才落盘，
-启动失败不会留下一个下次还会撞车的端口配置。端口被占时不会甩 Node 栈，而是报一句人话：
-认出占用者是不是另一个 pi-hub（直接用它就行）、不是就给出查进程命令和换端口办法。
+`serve` 是前台真身（systemd 单元的 `ExecStart` 与 `start` 的 detach 分支都跑它，属内部命令，见「维护者」）；
+监听配置只在监听**成功之后**才落盘，启动失败不会留下一个下次还会撞车的端口配置。端口被占时不会甩 Node 栈，
+而是报一句人话：认出占用者是不是另一个 pi-hub（直接用它就行）、不是就给出查进程命令和换端口办法。
 
 首次启动会生成 `~/.config/pi-hub/token`（0600），并在 banner 打印一次性 **6 位配对码**（5 分钟有效）与访问地址。
 所有请求带 `authorization: Bearer <token>`。
 
-监听地址/端口的优先级：`--host/--port` > `PI_HUB_HOST/PI_HUB_PORT` > `~/.config/pi-hub/listen.json`（0600）
-> 首次交互询问（仅 TTY 且文件不存在）> 默认 `127.0.0.1:6768`。查看/修改走隐藏命令：
+监听地址/端口的优先级：`--host/--port` > `PI_HUB_HOST/PI_HUB_PORT`（`install` 写进 `hub.env`）
+> `~/.config/pi-hub/listen.json`（旧版遗留文件，env 在场时不起作用）> 默认 `127.0.0.1:6768`。
 
 ```bash
-pi-hub listen                                  # 打印生效值 + 来源（flag/env/file/default）
-pi-hub listen --host 0.0.0.0 --port 6768       # 写入 listen.json（下次 start/serve 生效）
-pi-hub listen --reset                          # 删除 listen.json
+pi-hub install --host 0.0.0.0 --port 6768   # 长期生效：写单元环境 + ~/.config/pi-hub/hub.env，再 pi-hub restart
+pi-hub start --host 0.0.0.0 --port 6768     # 未装 systemd 单元时的临时实例（装了单元这条会报错，改用 install --port）
+pi-hub status                               # 生效值看 status 的 listen 字段（socket 真正绑的地址）
 ```
 
 ```bash
-TOKEN=$(pi-hub auth --token)
+TOKEN=$(pi-hub token)
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | head -c 400
 ```
 
@@ -81,9 +100,9 @@ curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:6768/v1/sessions | he
 自测与冒烟测试（源码仓内）：
 
 ```bash
-node bin/pi-hub.mjs doctor          # 自检：pi 二进制 / 会话目录 / token / 可见会话数
+node bin/pi-hub.mjs status --doctor # 自检：pi 二进制 / 会话目录 / token / 可见会话数
 node test/smoke.mjs                 # 端到端冒烟：建会话→SSE→prompt→收到增量→settled
-node test/cli-serve.mjs             # CLI：-v/-h/status/start/restart/stop/auth + 端口占用人话
+node test/cli-serve.mjs             # CLI：-v/-h/status/start/restart/stop/token + 端口占用人话
 node test/lock-per-turn.mjs         # 写保护：活主人 ⇒ 409 / hub 不写指针 / 只读不查 / fail-open
 ```
 
@@ -93,27 +112,29 @@ node test/lock-per-turn.mjs         # 写保护：活主人 ⇒ 409 / hub 不写
 
 ```bash
 git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
-node bin/pi-hub.mjs doctor
-node bin/pi-hub.mjs serve
+node bin/pi-hub.mjs status --doctor
+node bin/pi-hub.mjs install --dry-run    # 看它会写哪几个单元文件（不执行）
+node bin/pi-hub.mjs start
 ```
 
 也可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`）：
 
 ```bash
-npm i -g pi-hub-server         # 或 npx pi-hub-server doctor
-pi-hub doctor
-pi-hub serve
+npm i -g pi-hub-server@latest   # 或 npx pi-hub-server start
+pi-hub status --doctor
+pi-hub install                  # Linux/systemd：装开机服务；其他平台直接 start
+pi-hub start
 ```
 
 ### 前置：`pi` 必须在 PATH；写保护 = `pi-session-integrity` 的 owner 指针
 
 - **`pi` 必须在 PATH 里**（`command -v pi` 有输出，或已 `npm i -g @earendil-works/pi-coding-agent`）。
-  hub 只是 pi 的代理：`pi-hub doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
+  hub 只是 pi 的代理：`pi-hub status --doctor` 会 spawn `pi --version` 实测并打印 `pi version: x.y.z`，
   取不到版本就直接**非 0 退出**（会话目录缺失、没 token 只算 WARN）。
   想用别的二进制：`PI_HUB_PI_BIN=/path/to/pi`。
 - **写保护不由 hub 自己实现**：谁在写一份会话由 `pi-session-integrity` 的 **owner 指针**说了算
   （`<agentDir>/session-integrity/owners/<key>.owner.json`）。hub 只**读**它：有活主人 ⇒ `409 session_locked`
-  （attach 开着时改走只读跟随）；没有 / 已死 ⇒ spawn 接管。`pi-hub doctor` 与 `serve` banner 打
+  （attach 开着时改走只读跟随）；没有 / 已死 ⇒ spawn 接管。`pi-hub status --doctor` 与 `serve` banner 打
   `write guard: owner pointer`，`/v1/health` 里是 `sessionLock: "owner"`。
   hub **不写指针**，所以也没有自己的锁目录、没有「回合结束让锁」。
 
@@ -152,7 +173,80 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 
   在干净机器上跑它会污染真实会话库——这正是过去客户端「一堆测试目录、项目不出现」的成因。
 
-## systemd 用户服务
+## 部署与开机自启（`install` / `uninstall`）
+
+职责划分的判据只有一句：
+
+> **声明式、无状态、崩溃后可安全重放 → systemd；需要读业务状态（会话/配对/更新）、需要人确认或有交互 → CLI 或 hub 进程。**
+
+落到具体事项：
+
+| 事项 | 归属 | 落点 |
+|---|---|---|
+| 进程守护 / 崩溃重启 / 停超时 | systemd | `pi-hub.service`：`Restart=on-failure`、`RestartSec=3`、`TimeoutStopSec=15`、`StartLimitIntervalSec/Burst` |
+| 开机自启（无登录会话也行） | systemd + linger | `WantedBy=default.target` + `loginctl enable-linger`（`install` 只**提示**这条命令，不自己 sudo） |
+| 启动环境（PATH/HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP） | systemd（EnvironmentFile） | `~/.config/pi-hub/hub.env`（0600，`install` 写）+ 单元里 `EnvironmentFile=-%h/.config/pi-hub/hub.env`；旧的 `environment.d`/drop-in 不强删 |
+| 日志 | systemd（journald） | stdout/stderr 由 journald 收；detach 模式仍用 `hub.log` |
+| 启动顺序 | systemd | `After=network-online.target`、`Wants=network-online.target` |
+| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --wait-ready 60s`）；**只在 `boot-sessions.json` 存在时安装** |
+| 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
+| 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 保持原样（`PI_HUB_ALLOW_SELF_UPDATE=1` 才开） |
+| 会话白名单判定 | hub 进程 | `src/boot.mjs` 的逻辑不动；systemd 只负责定时与重放 |
+
+### `pi-hub install` 干什么
+
+```bash
+pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-reload → enable --now
+pi-hub install --dry-run          # 只把 3~4 个文件的完整内容打出来，不执行任何 systemctl（--print 同义）
+pi-hub install --host 0.0.0.0 --port 6768 --max-live 5
+pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--totp --verify <code> 验证）
+pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 boot-sessions.json 存在时装）
+```
+
+落盘三个地方：
+
+- `~/.config/systemd/user/pi-hub.service` —— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，**不写 `/usr/bin/env pi-hub`**：PATH 上那份可能是旧版本）；
+- `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/PATH 等），由单元以 `EnvironmentFile=-` 引入；
+- 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单会话。
+
+幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；**绝不删你自己写的 drop-in**
+（`pi-hub.service.d/*.conf` 一律不动）。退出码：0 成功 / 1 systemctl 失败 / 2 参数或环境非法（node < 22.19、entry 不可读）。
+
+### 人工步骤：linger
+
+用户单元默认「登录才开」：重启后没人登录，hub 不会自己起来。要它开机即起（不必登录）就执行一次：
+
+```bash
+sudo loginctl enable-linger $USER   # 人工步骤：install 只提示，不代跑 sudo
+```
+
+### `pi-hub uninstall`
+
+```bash
+pi-hub uninstall            # disable --now 两个单元（存在才做）→ 删单元 → daemon-reload
+pi-hub uninstall --purge    # 额外删 ~/.config/pi-hub/hub.env 与 update-cache.json
+```
+
+`--purge` 也**不会**删 `token` / `devices.json` / `settings.json` / `boot-sessions.json` —— 凭据与业务状态不属 systemd 那半边。
+
+### 单元里必须显式给 `PATH`
+
+`spawn pi` 用的是 PATH 查找，systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报
+`spawn pi ENOENT`（建会话/模型列表全挂），而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
+`install` 渲染的单元会把 `%h/.pi/agent/bin` 放在 PATH 最前，并写绝对路径启动 node。
+
+## 维护者：内部命令（`serve` / `boot`）
+
+这两条接受、能跑，但**不出现在 `-h` 里、也没有 `--help` 文案**（被用户敲到时会照常执行，只在 stderr 前加一行
+`（internal：给 systemd 用，日常请用 pi-hub start）`）：
+
+| 命令 | 谁用 | 说明 |
+|---|---|---|
+| `serve` | `pi-hub.service` 的 `ExecStart`、`start/restart` 的 detach 分支、`web` 的后台拉起 | 前台跑 hub。**不是**兼容别名，是真身 |
+| `boot` | `pi-hub-boot.service` 的 `ExecStart` | 开机按白名单拉起会话（判定在 `src/boot.mjs`，不改） |
+
+模板在 `systemd/*.in`（含 `__NODE__ __ENTRY__ __HOME__` 占位，由 `install` 渲染）；`systemd/pi-hub.service`
+保留为「人肉复制版」：不想用 `install` 就
 
 ```bash
 install -m 644 systemd/pi-hub.service ~/.config/systemd/user/
@@ -160,28 +254,16 @@ systemctl --user daemon-reload && systemctl --user enable --now pi-hub
 pi-hub status        # 之后日常就用 status / start / restart / stop，它们会自动走这个单元
 ```
 
-unit 里必须显式给 `PATH`（`%h/.pi/agent/bin` 打头）：`spawn pi` 用的是 PATH 查找，
-systemd 开机时的默认 PATH 不含 pi 的安装目录，缺了会在重启后报 `spawn pi ENOENT`（建会话/模型列表全挂），
-而手工 `systemctl restart` 往往继承登录 shell 的 PATH，症状看不出来。
-
-**装之前先确认 `ExecStart` 找得到 `pi-hub`**：仓库里的 unit 用 `ExecStart=/usr/bin/env pi-hub serve`
-（不写死任何人的家目录/fnm 版本）。如果你的 `pi-hub` 不在 systemd 的 PATH 里（`which pi-hub` 有、
-但 `systemctl --user show-environment | grep PATH` 没有），把 `ExecStart` 改成绝对路径：
-
-```ini
-ExecStart=/path/to/node /path/to/pi-hub/bin/pi-hub.mjs serve
-```
-
-另外：unit 里的 `Environment=` **优先级高于 `listen.json`**，装了 unit 之后 `pi-hub listen --host …`
-不会生效——要改监听地址就改 unit 里的 `PI_HUB_HOST`（或 `systemctl --user edit`）。
+另外：单元里的 `Environment=` / `hub.env` **优先级高于 `listen.json`**——装完单元后改监听地址用
+`pi-hub install --host … --port …`（或直接编辑 `hub.env`），不要写 `listen.json`。
 
 ## Windows
 
 hub 本身是纯 Node（纯 JS 依赖、无原生模块），Windows 上直接可用，但有三处平台差异必须知道：
 
 ```powershell
-npm i -g pi-hub-server
-pi-hub doctor          # 打印 platform: win32 x64 node vX / pi binary / write guard 来源
+npm i -g pi-hub-server@latest
+pi-hub status --doctor # 打印 platform: win32 x64 node vX / pi binary / write guard 来源
 pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid 记 hub.json）
 ```
 
@@ -189,11 +271,12 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
   hub 内部统一经 `src/pi-spawn.mjs`：裸命令名走 `cmd.exe /d /s /c` 并逐参数加引号，
   显式给成 `PI_HUB_PI_BIN=C:\nodejs\node.exe` 之类的 `.exe` 时仍直连（不经 shell）。
   命令行里 `%VAR%` 形式的片段仍会被 cmd 展开 —— 会话名/路径里别用 `%…%`。
-- **没有 systemd**：Windows 上要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd serve`，
-  「起始于」填工作目录），或用 `pm2 start pi-hub -- serve`。`systemd/pi-hub.service` 只对 Linux 有意义。
+- **没有 systemd**：Windows 上 `pi-hub install` 什么也不装（上面那张表里 systemd 那半边在 Windows 不存在）。
+  要开机自启就用「任务计划程序」（触发器=登录时，操作=`pi-hub.cmd start`，「起始于」填工作目录），
+  或用 pm2 托管。`systemd/*` 只对 Linux 有意义。
 - **写保护的平台口子**：判活（pid / starttime / 心跳 TTL）来自 `pi-session-integrity`，它靠 `/proc`。
   Windows/macOS 上没有 `/proc`，starttime 与 pid 复用检测不可用，只剩「pid 还活着吗」——
-  方向永远是 fail-open（宁可接管，也不误判成「有人写」）。`pi-hub doctor` 会打印
+  方向永远是 fail-open（宁可接管，也不误判成「有人写」）。`pi-hub status --doctor` 会打印
   `session-integrity core: <状态>` 一行，不是故障。
 - 其余差异都由代码吸收掉了：`~/.config`、`~/.cache` 这类路径按 `os.homedir()` 拼（Windows 上是
   `C:\Users\<你>`），`chmod 0600/0700` 在 Windows 上是 no-op，Tailscale 检测按网卡名/100.64.0.0/10 判而不读 `/sys/class/net`，
@@ -203,22 +286,21 @@ pi-hub start           # Windows 无 systemd → 自动走 detached 模式（pid
 
 | 入口 | 谁用 | 怎么开 | 要点 |
 |---|---|---|---|
-| **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub auth --token`（隐藏命令 `token` 同效） | 兜底根凭据，永远可用 |
-| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `pi-hub auth`（隐藏命令 `pair-code` 同效） | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
-| **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
+| **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用 |
+| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `pi-hub start`（默认已打码）或 `pi-hub token --pair` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer`，不要求签名 |
+| **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub token --pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
 | **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
-| **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web`（老命令 `web-login` 是它的别名） | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
+| **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
 
-加分项：**M5** TOTP 二因子（`PI_HUB_TOTP_SECRET` + `pi-hub totp setup`）、**M6** 反向代理可信身份
+加分项：**M5** TOTP 二因子（`PI_HUB_TOTP_SECRET` + `pi-hub install --totp`）、**M6** 反向代理可信身份
 （Tailscale Serve / Cloudflare Access，`PI_HUB_TRUST_PROXY=1` + shared secret）。
 完整选型指南、失败码表、吊销/轮换与威胁边界见 [docs/AUTH.md](docs/AUTH.md)。
 
 ```bash
 pi-hub web --no-open             # 打印 http://<host>:<port>/#code=XXXX-XXXX（码 2 min 有效，不打印令牌）
-pi-hub web-sessions              # id / createdAt / lastSeenAt / expiresAt / ip
-pi-hub web-sessions --revoke <id|all>
-pi-hub totp setup                # 打印 base32 secret + otpauth URI（不写文件）
-pi-hub totp verify 123456
+pi-hub token --web               # 网页会话：id / createdAt / lastSeenAt / expiresAt / ip
+pi-hub token --web --revoke <id|all>
+pi-hub install --totp            # 生成 base32 secret 并写进 hub.env（--totp --verify <code> 验证）
 ```
 
 > `pi-hub web --no-open --ttl 30m` 的 `--ttl` 是**兑换出的浏览器会话有效期**（60s..90d，缺省跟
@@ -234,11 +316,10 @@ pi-hub web                      # http://127.0.0.1:6768/#code=XXXX-XXXX（码 2 
 pi-hub web --no-open            # 只打印链接（远程/无桌面环境）
 pi-hub web --port 6799 --ttl 30m  # 换端口 + 浏览器会话 30 分钟后过期
 
-node bin/pi-hub.mjs serve
-# 手机与主机在同一 Tailscale/WireGuard 网段时打开：http://<主机地址>:6768/
+pi-hub start                    # 手机与主机在同一 Tailscale/WireGuard 网段时，手机上开 http://<主机地址>:6768/
 ```
 
-- **登录**：手机页面粘贴主令牌（`node bin/pi-hub.mjs token` 查看）。`POST /v1/web/login` 成功后浏览器拿到
+- **登录**：手机页面粘贴主令牌（`pi-hub token` 查看）。`POST /v1/web/login` 成功后浏览器拿到
   `HttpOnly; SameSite=Strict; Path=/` 的 `pihub_session` cookie，默认 **30 天**免登录（`PI_HUB_WEB_TTL_MS` 可改）；
   服务端内存里只存 `sha256(session)`，hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）。令牌本身不进 localStorage。
 - **写操作防 CSRF**：`GET /v1/web/csrf` 下发与 cookie 绑定的 token，非 GET/HEAD 请求必须带 `x-pi-csrf`，不匹配回 `403 {code:"csrf"}`
@@ -295,7 +376,7 @@ node bin/pi-hub.mjs serve
   `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。候选只列
   `supported !== false` 的命令；选中后回车走 `POST /v1/sessions/:id/command` 执行 pi 内置命令（不产生用户气泡），
   只能在终端用的命令（`/tree`、`/login`…）会直接 toast 服务端给的中文 `hint`。
-- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读（`/tutorial.html` 是 `pi-hub tutorial` 的网页版，零脚本、免鉴权、不含令牌），
+- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读（`/tutorial.html` 是 `pi-hub web --tutorial` 打开的那份离线页，零脚本、免鉴权、不含令牌），
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
   `content-security-policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`。
@@ -339,7 +420,7 @@ node bin/pi-hub.mjs serve
   "candidates": [
     { "mode": "lan", "url": "http://192.168.7.9:6768", "usable": false,
       "reason": "loopback_only", "requires": "listen",
-      "action": "pi-hub listen --host 0.0.0.0", "source": "interface" }
+      "action": "pi-hub install --host 0.0.0.0", "source": "interface" }
   ]
   ```
 
@@ -370,15 +451,43 @@ node bin/pi-hub.mjs serve
   - `server.newer` = 本机 CHANGELOG 里「比 current 新、且不晚于远端 latest」的段（新→旧，`latest` 取不到时为空）；
   - `android.notes` = 安卓 release body 解析（同一个响应体，不多发一次请求；取不到为 `null`）。
   `items` 是清洗后的纯文本（去 markdown 标记，单条 ≤300 字符、最多 12 条）。
-- CLI：`pi-hub changelog [--since <ver>] [--json]` 看清单；`pi-hub status` 打「本版更新（vX）」+ 3 条，
-  有新版时再打版本行与 `pi-hub changelog` 入口；`serve` 启动与 `pi-hub restart`（版本变了）同样打前 3 条。
+- CLI：`pi-hub update --notes [--since <ver>]` 看清单（`--json` 给脚本）；`pi-hub status` 打「本版更新（vX）」+ 3 条，
+  有新版时再打版本行与 `pi-hub update --notes` 入口；`serve` 启动与 `pi-hub restart`（版本变了）同样打前 3 条。
 - 网页：更新横幅「前 3 条 + 展开改了什么」，设置面板「关于 / 服务端」常驻「本版更新」列表
   （文案全部来自接口字段，网页不硬编码 changelog）。
 
 **自动检查（不用手动点）**：
-- 服务端：`pi-hub serve` 启动时后台查一次（不阻塞启动、断网/代理坏时静默），有新版打一行
-  `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`（`src/update-check.mjs` 的 `updateNotice`，纯函数有单测）；
+- 服务端：`serve` 启动时后台查一次（不阻塞启动、断网/代理坏时静默），结果写同一份 `update-cache.json` 缓存；
+- CLI：每条对外命令收尾前最后一行给升级提示（读热缓存、零网络；冷缓存只后台刷新不等待，所以**不会拖慢命令**）。
+  管道/脚本（`stdout` 不是 TTY）、`PI_HUB_NO_UPDATE_CHECK=1`、`-v/--version`、`--json`、`update` 自身不提示；
+  `token` 打印令牌时提示走 stderr。
 - 网页端：登录后每 24 h 查一次，有新版在顶栏下方出可关闭横幅；菜单「检查更新」仍可手动查（同一条路由、同一份 1 h 缓存）。
+
+## 升级（`pi-hub update`）
+
+```bash
+pi-hub update --check     # 只打印判据：0=已最新 / 1=有可安装新版 / 2=检查失败（网络）
+pi-hub update --check --json   # {local,npm,github,notes:{version,items},updateCommand,publishChainBroken,checkedAt}
+pi-hub update             # 真升：打印将执行什么 → 执行 → 事后核对 PATH 上生效的是哪一份
+pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之后的）
+```
+
+**两个版本源，各有各的职责（别混）**：
+
+- **可安装版本 → npm registry**（`registry.npmjs.org/pi-hub-server/latest`）。这才是「 `npm i -g` 能拿到什么」；
+- **发布版本 → GitHub releases**。它只负责 notes 与「发布链告警」。
+
+三态输出（不合成）：`已是最新 v<x>` / `有新版 v<x> → v<y>；升级：pi-hub update` /
+再加一行 `⚠ 发布链告警：GitHub 有 v<gh>，npm 只有 v<npm> —— 先在主机补发 npm 版本（npm-pub publish）`。
+
+**「GitHub 比 npm 新」的告警是什么意思**：GitHub 上有 release、npm 上却没发（或没发到），
+此时 `npm i -g pi-hub-server@latest` 装了也拿不到那个新版 —— 告警不是说「你该升级」，而是说**发布链断了**，
+得先去主机把 npm 包补发。
+
+`update` 的执行路径：非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1（不静默改机器）→ 执行（10 min 硬超时）→
+事后 `readlink -f $(command -v pi-hub)` 读到的 `package.json` 版本对不上就明说「PATH 上生效的是 <路径> v<x>（npm 前缀更新的是另一份）」并 exit 3
+（本机双前缀：PATH 上的 `pi-hub` 与当前 shell 的 npm 前缀可能不是同一份）。升级后默认询问要不要 `pi-hub restart`，
+重启成功再打新版 notes（`--no-restart` 跳过）。从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
 
 ## 服务端运维：`/v1/admin/*`（手机 App 的重启 / 自更新卡读它）
 
@@ -420,16 +529,18 @@ node bin/pi-hub.mjs serve
   重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
   写保护冲突（有活主人）/ 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
 
-## 设置（运行时可改，不用改 systemd）
+## 设置（存活会话上限）
 
 `~/.config/pi-hub/settings.json`（0600，目录 0700）是用户级设置，**优先级高于环境变量**；
-读取发生在每次打开会话时，所以改完立即生效、不需要重启 hub。
+读取发生在每次打开会话时，所以改完立即生效、不需重启 hub。
 
 ```bash
-pi-hub settings                 # 打印生效上限、来源（settings/env/default）、文件路径
-pi-hub settings --max-live 8    # 写文件；运行中的 hub 下一次开会话就按 8 判定
-pi-hub settings --reset         # 删掉这一项，回落到 PI_HUB_MAX_LIVE / 默认 3
+pi-hub status                  # 读值：生效上限 + 来源（settings/env/default）+ 文件路径
+pi-hub install --max-live 8    # 写部署默认值（hub.env 里的 PI_HUB_MAX_LIVE），然后 pi-hub restart
 ```
+
+两层语义别混：`install --max-live` 改的是**部署默认值**（env 种子）；`settings.json` 仍压它一头，
+想临时改就手编（或 `POST /v1/settings`），删掉那一项就回落 `PI_HUB_MAX_LIVE` / 默认 3。
 
 对应 API（cookie 会话也能写，非 GET 已强制 `x-pi-csrf`；它既不能重启也不能删数据，只是软上限）：
 
@@ -440,15 +551,15 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 
 网页「设置 → 服务端同时存活会话上限」与手机 App（服务器运维）读的是同一份数据；
 到达上限时先淘汰最久空闲的会话（`PI_HUB_EVICT_IDLE_MS`），淘汰不动才回 `429 too_many_live`。
-坏 JSON / 非法字段不会被静默覆盖（`pi-hub settings` 会打印 WARN，`POST` 回 400）。
+坏 JSON / 非法字段不会被静默覆盖（`pi-hub status` 带 WARN，`POST` 回 400）。
 
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PI_HUB_PORT` / `--port` | `6768` | 监听端口（优先级：flag > env > `listen.json` > 默认；`pi-hub listen` 查看/写文件） |
+| `PI_HUB_PORT` / `--port` | `6768` | 监听端口（优先级：flag > env > `listen.json` > 默认；长期生效用 `pi-hub install --port N`） |
 | `PI_HUB_WEB_TTL_MS` | `2592000000`（30 天） | 网页会话 cookie 有效期（毫秒） |
-| `PI_HUB_TOTP_SECRET` | 空（不启用） | base32 TOTP secret；设了则 `/v1/web/login` 与 `/v1/web/otp/redeem` 必须带 `totp`（`pi-hub totp setup` 生成） |
+| `PI_HUB_TOTP_SECRET` | 空（不启用） | base32 TOTP secret；设了则 `/v1/web/login` 与 `/v1/web/otp/redeem` 必须带 `totp`（`pi-hub install --totp` 生成） |
 | `PI_HUB_TRUST_PROXY` | off | `1` = 信任反向代理身份头（等价主令牌），见 `PI_HUB_PROXY_*` 与 docs/AUTH.md |
 | `PI_HUB_PROXY_SECRET` | 空 | 反代共享 secret，须与请求头 `x-pi-proxy-secret` 相同；为空则拒绝所有代理身份 |
 | `PI_HUB_PROXY_CIDRS` | 空（仅 loopback） | 逗号分隔的可信来源网段（裸 IP = /32），如 `100.64.0.0/10,127.0.0.1` |
@@ -488,13 +599,14 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 hub 只是 `pi` 的代理：**pi 装上 ≠ 第一句话能成功**。全新机器至少先做一次：
 
 ```bash
-pi            # 打开 TUI，完成 provider 登录 / 选模型，发一句话确认能回答
-pi-hub doctor # 末行应出现 models: N available (providerA, providerB…)
+pi                   # 打开 TUI，完成 provider 登录 / 选模型，发一句话确认能回答
+pi-hub status --doctor   # 末行应出现 models: N available (providerA, providerB…)
 ```
 
-`doctor` 会实际向 pi 要一次模型表（10 s 超时）。`models: 0 available` 或 `WARN 模型探测失败`
+`status --doctor` 会实际向 pi 要一次模型表（10 s 超时）。`models: 0 available` 或 `WARN 模型探测失败`
 说明 provider/登录还没配好——此时客户端「新建会话 → 发消息」必然失败，但 hub 本身是健康的。
-`doctor` 对这种状态只 WARN 不判失败（全新机器还没配 provider 是常态，不能堵住开箱安装）。
+`status --doctor` 对这种状态只 WARN 不判失败（全新机器还没配 provider 是常态，不能堵住开箱安装）；
+pi 本身不可用（`pi --version` 取不到）才 exit 1。
 
 ## 日志与上传回收
 
@@ -522,7 +634,7 @@ hub 拉 `pi --mode rpc` 的默认口径是 **允许加载插件**：不再传 `-
 缺了 `--model custom.ustc-pool/*` 会报 `Model not found`）。不想要任何主机扩展：
 
 ```bash
-PI_HUB_EXTENSIONS=off pi-hub serve    # /v1/extensions → {extensions:[], mode:"none"}
+PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:"none"}
 ```
 
 已知风险（用户明确接受）：loop/wechat 类扩展在手机触发的会话里同样可被触发。
@@ -715,8 +827,8 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 
 ### 流程（默认）
 
-1. 电脑：`pi-hub serve` 启动 banner 打印 `配对码 123456（5 分钟内有效，一次性）`；码过期/用掉后
-   `pi-hub pair-code` 可再生成一个（走本机 loopback + 主令牌，agent 也能调）。
+1. 电脑：`pi-hub start` 启动时打印 `配对码 123456（5 分钟内有效，一次性）`；码过期/用掉后
+   `pi-hub token --pair` 可再生成一个（走本机 loopback + 主令牌，agent 也能调）。
 2. 手机（App 设置页）：填服务器地址 + 6 位码 → 点配对。客户端生成
    `token = base64url(SecureRandom(32 B))`（43 字符）并调用：
 
@@ -743,24 +855,24 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim \
 - 主令牌与网页 cookie 从来不要求签名。
 
 ```bash
-PI_HUB_REQUIRE_SIGNATURE=1 pi-hub serve    # 回到「每个设备请求都验 ECDSA」的旧行为
+PI_HUB_REQUIRE_SIGNATURE=1 pi-hub start    # 回到「每个设备请求都验 ECDSA」的旧行为
 ```
 
 ### 吊销 / 查看（两种配对共用）
 
 ```bash
-pi-hub devices                        # id / name / platform / createdAt / lastSeenAt / 是否吊销
-pi-hub devices --revoke <id|name>     # id 支持唯一前缀（≥6 字符）
+pi-hub token --devices                     # id / name / platform / createdAt / lastSeenAt / 是否吊销 / 待批准
+pi-hub token --devices --revoke <id|name>  # id 支持唯一前缀（≥6 字符）
 ```
 
-`pi-hub devices` 优先问运行中的 hub（`GET /v1/devices`），hub 没跑时退回直读 `~/.config/pi-hub/devices.json`；
+`pi-hub token --devices` 优先问运行中的 hub（`GET /v1/devices`），hub 没跑时退回直读 `~/.config/pi-hub/devices.json`；
 hub 按 mtime 重载该文件，所以外部手工吊销/改文件同样生效。
 
 ## 设备配对（legacy：SSH 一次性批准 + ECDSA 签名）
 
 > 旧版 App 的链路，服务端至少保留一个版本。新装 App 用上面的 6 位码流程。
 
-手机不再需要抄长期令牌：在主机上执行一次 `pi-hub pair --approve <code>`（SSH 会话或主机 TTY；无终端的主机侧通道可显式加 `--force`，见下文），
+手机不再需要抄长期令牌：在主机上执行一次 `pi-hub token --pair --approve <code>`（SSH 会话或主机 TTY；无终端的主机侧通道可显式加 `--force`，见下文），
 之后手机用「设备令牌 + Android Keystore 私钥签名」访问。SSH 只用于**批准那一次**，不做隧道/端口转发。
 
 ### 流程（legacy）
@@ -770,19 +882,19 @@ hub 按 mtime 重载该文件，所以外部手工吊销/改文件同样生效�
 2. 主机上批准（二选一）：
 
 ```bash
-ssh pi-host 'pi-hub pair'                    # 列表：code / pairId 短码 / 设备名 / 平台 / 时间
-ssh pi-host 'pi-hub pair --approve 123456'   # 批准：生成 deviceId + 32 B 令牌，写 devices.json(0600)
-ssh pi-host 'pi-hub pair --deny 123456'      # 拒绝
+ssh pi-host 'pi-hub token --devices'                  # 列表：待批准 code / pairId 短码 / 设备名 / 平台 / 时间
+ssh pi-host 'pi-hub token --pair --approve 123456'    # 批准：生成 deviceId + 32 B 令牌，写 devices.json(0600)
+ssh pi-host 'pi-hub token --pair --deny 123456'       # 拒绝
 ```
 
-   `pi-hub pair` 走本机 loopback 管理路由（`/v1/pair/pending|approve|deny`，仅 loopback + 主令牌），
+   `pi-hub token --devices` 走本机 loopback 管理路由（`/v1/pair/pending|approve|deny`，仅 loopback + 主令牌），
    因为待批准请求只活在 hub 进程内存里。批准动作还要求 `SSH_CONNECTION || SSH_TTY || isatty(0)`：
    在 cron / CI / 裸管道里执行会直接 `exit 1`（提示「必须在 SSH 会话或主机 TTY 里执行」）。令牌只打印一次。
 
    无终端的主机侧通道（本机 agent、无头会话、裸管道）可以**逐次显式**加 `--force`：
 
 ```bash
-pi-hub pair --approve 123456 --force   # 跳过「有终端」判定，stderr 会打一条注意行
+pi-hub token --pair --approve 123456 --force   # 跳过「有终端」判定，stderr 会打一条注意行
 ```
 
    `--force` 只放宽这一条，其余防线不变：本机 loopback 管理路由 + 主令牌 + 6 位码 + 5 min TTL。
@@ -827,7 +939,7 @@ body 在请求入口一次性 buffer（签名要覆盖 `SHA256(body)`），上�
 
 - legacy 设备令牌离开签名无效（`PI_HUB_REQUIRE_SIGNATURE` 未设时签名不再是必需项，靠的是 token 保密 + TLS/隧道）。
 - 重放（legacy 签名模式）：ts ±180 s + nonce 10 min 去重；改 body 会让 `SHA256(body)` 对不上 → `401 bad_signature`。
-- 丢手机：`pi-hub devices --revoke <id>`；6 位码配对重新配一次即可（服务端只存哈希，旧 token 吊销后立即失效）。
+- 丢手机：`pi-hub token --devices --revoke <id>`；6 位码配对重新配一次即可（服务端只存哈希，旧 token 吊销后立即失效）。
 - 主令牌（`~/.config/pi-hub/token`）继续有效且**不需要签名** —— 配对出问题时 curl / CI 仍能进，不会把用户锁在外面。
 - 配对码：6 位数字 + 5 min TTL + 单次消费 + 每码失败 5 次锁定 + 每 IP 10 次/分 + 只允许 loopback 生成。
 
@@ -924,7 +1036,7 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 其余全部是 Node 内置模块（CI 的 `A2` 只放行这两个包，多一个就红）；`node_modules` 也只允许这两个包
 （本地开发时可以是 symlink）。
 
-口径都在明面上：`pi-hub doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`
+口径都在明面上：`pi-hub status --doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`
 （解析不到时给一行 WARN，退出码仍 0）；`serve` banner 同一行；
 `/v1/health` 里是 `sessionLock: "owner"`（字符串形状保留，老客户端读它不会崩）。
 

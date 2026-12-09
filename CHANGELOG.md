@@ -5,6 +5,35 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.22.0 — 2026-12-09
+
+**CLI 命令面收敛到 10 条 + `update` / `install` / `uninstall` 家族 + systemd 职责划分**
+
+- **命令面只剩 10 条**（`-h` 就列这 10 条）：`status / start / restart / stop / web / token / update / install / uninstall` +
+  `help(-h)` / `version(-v)`。其余旧名/别名一律 `exit 2 + unknown command`（unknown 提示的编辑距离建议也只含对外命令）。
+  `serve` / `boot` 转成**内部命令**：能跑、`--help <name>` 不给文案、只在 README「维护者」段出现 ——
+  它们分别是 `pi-hub.service` 与 `pi-hub-boot.service` 的 `ExecStart`，不是兼容别名。
+- **`start` 默认打配对码**：原来独立配对码命令的默认行为并进 `start`（成功收尾前打出 6 位码、5 min、单次）。
+  `token` 成为凭据/设备命令族：无参 = 主令牌、`--pair`、`--devices [--revoke]`、`--web [--revoke]`。
+- **新增 `update`**：`--check`（0 已最新 / 1 有可安装新版 / 2 检查失败）、`--json`、`--notes`、`--yes`、`--no-restart`、`--force`。
+  **可安装版本的权威源是 npm registry**，GitHub release 只做 notes 与「发布链告警」（GitHub 比 npm 新 ⇒ 显式说发布链断了、先去主机补发）。
+  升级后核对 `readlink -f $(command -v pi-hub)` 读到的那份版本，对不上就明「PATH 上生效的是另一份」（本机双前缀坑）。
+- **命令行升级提示（不拖慢命令）**：对外命令收尾前最后一行读 `~/.config/pi-hub/update-cache.json` 热缓存、零网络；
+  缓存冷了只 detached 后台刷新、本次不等待。`token` 的 stdout 是令牌，提示走 stderr；
+  管道/`--json`/`-v`/`PI_HUB_NO_UPDATE_CHECK=1` 不提示。
+- **新增 `install` / `uninstall`，并把 systemd 与进程内的职责划清**：判据是「
+  **声明式、无状态、崩溃后可安全重放 → systemd；需要读业务状态（会话/配对/更新）、需要人确认或有交互 → CLI 或 hub 进程**」。
+  `install` 写 `~/.config/systemd/user/pi-hub.service`（`ExecStart` 用 node 与 entry 的绝对路径，不再 `/usr/bin/env pi-hub`）、
+  `~/.config/pi-hub/hub.env`（0600，`EnvironmentFile=-`）与可选的 `pi-hub-boot.{service,timer}`（只在 `boot-sessions.json` 存在时）；
+  幂等写（内容相同 `SKIP(unchanged)`）、不删用户 drop-in、`--dry-run` 零落盘；`enable-linger` 只提示不代跑 sudo。
+  `uninstall --purge` 才删 `hub.env` 与更新缓存，token/devices/settings/boot-sessions 一律保留。
+- **删掉的旧命令与替代入口**：`auth`/`pair-code` → `start` 或 `token --pair`；`auth --token` → `token`；
+  `pair --approve/--deny/--force` → `token --pair --approve`；`devices` → `token --devices`；`web-sessions` → `token --web`；
+  `doctor` → `status --doctor`；`listen` → `install --host/--port`（长期）/ `start --host/--port`（临时，`--reset` 不再提供）；
+  `settings` → `install --max-live N`（读值看 `status`）；`totp setup/verify` → `install --totp [--verify]`；
+  `tutorial` → `web --tutorial`；`changelog` → `update --notes`；`sessions` 删除（看网页/App 列表）；
+  `web-login` / `server` / `service` / `sessions-index` 删除（旧别名）。完整映射表在 `docs/MIGRATION.md`。
+
 ## v0.21.0 — 2026-12-09
 
 **侧栏开关收敛成一个固定位置的 ☰ + 工作区菜单支持删除工作区（对齐安卓 mobile-r14 #4）**

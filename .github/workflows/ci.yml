@@ -57,6 +57,10 @@ jobs:
           node test/public-url.mjs
           node test/reach.mjs
           node test/project-session-dir.mjs
+          node test/cli-serve.mjs
+          node test/help-surface.mjs
+          node test/update-cli.mjs
+          node test/install.mjs
 
   pack:
     name: npm pack + release

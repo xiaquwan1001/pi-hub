@@ -1,0 +1,19 @@
+[Unit]
+Description=pi-hub boot sessions (oneshot: 按 boot-sessions.json 白名单拉起会话)
+# 用 Requires= 而不是 Wants=：这是「hub 起来后再补会话」的一步，hub 本身起不来时
+# 拉会话没有任何对象（每条都会 skip），Wants= 只会给 journal 添一段没有信息量的失败。
+# Requires= 让「hub 失败 → boot 不跑」，与「开机只做一件事」的口径一致。
+Requires=pi-hub.service
+After=pi-hub.service
+
+[Service]
+Type=oneshot
+# __NODE__ / __ENTRY__ 由 `pi-hub install` 渲染成本机绝对路径（同 pi-hub.service）。
+# --wait-ready：After= 只保证顺序，不保证 /v1/health 能应答，自己轮询到 60 s。
+ExecStart=__NODE__ __ENTRY__ boot --wait-ready 60s
+WorkingDirectory=__HOME__
+# oneshot 失败不重启：白名单判定是幂等的，下一次开机（timer 只 OnBootSec 触发）会重放；
+# 反复重启只会把 journal 刷满。判定逻辑在 src/boot.mjs，不由 unit 承担。
+TimeoutStartSec=120
+
+# 没有 [Install]：本单元只由 pi-hub-boot.timer 触发，`pi-hub install` enable 的是 timer。

@@ -6,7 +6,7 @@
 // 改完不用重启进程就生效；env 只剩「部署默认种子」的作用。
 //
 // 文件纪律与 listen.json 一致：目录 0700、文件 0600、tmp+rename 原子替换；坏 JSON / 坏字段
-// 绝不因此起不来 —— 只当这一层没提供值，并把错误带回去给 `pi-hub settings` 显示。
+// 绝不因此起不来 —— 只当这一层没提供值，并把错误带回去给 `pi-hub status` / `pi-hub install` 显示。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

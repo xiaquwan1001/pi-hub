@@ -1,22 +1,24 @@
 # 第一次部署：从易到难挑一条接法
 
 > 这份文档只有一件事：**让一个没配过网络的人，五步之内把手机/浏览器连上 hub。**
-> 更细的排障在 `web/tutorial.html`（`pi-hub tutorial` 打开，网页版同源），
+> 更细的排障在 `web/tutorial.html`（`pi-hub web --tutorial` 打开，网页版同源），
 > 接口契约在 `README.md`。三处顺序一致：同一 WiFi → 热点 → Tailscale → USB → 公网反代/Funnel。
 
 ## 0. 先跑起来（所有接法共用）
 
 ```bash
-npm i -g pi-hub-server        # 或者从源码：git clone 后 npm link
-pi-hub doctor                 # 确认 pi 可执行 + 至少有一个可用模型（models: N available）
-pi-hub serve                  # 前台起；要后台常驻用 pi-hub start
+npm i -g pi-hub-server@latest   # 或者从源码：git clone 后 npm link
+pi-hub status --doctor          # 确认 pi 可执行 + 至少有一个可用模型（models: N available）
+pi-hub install                  # 装开机服务与部署配置（Linux/systemd；不想开机自启可跳过）
+pi-hub start                    # 起 hub，并把 6 位配对码与可用地址打在屏幕上
+pi-hub token --pair             # 码过期/用掉后，再要一个 6 位配对码
 ```
 
 > **pi 必须先能用**：hub 只是 `pi` 的代理。`pi` 装上还不够——先跑一次 `pi` 完成 provider 登录/选模型，
-> 否则客户端「新建会话 → 发消息」会失败（hub 本身是健康的）。`pi-hub doctor` 的
-> `models: ...` 行就是这条判据；`models: 0 available` 只 WARN，不判 doctor 失败。
+> 否则客户端「新建会话 → 发消息」会失败（hub 本身是健康的）。`pi-hub status --doctor` 的
+> `models: ...` 行就是这条判据；`models: 0 available` 只 WARN，不判失败。
 
-第一次 `serve` 会打印三段东西，**按顺序读就是答案**：
+第一次 `start` 会打印三段东西，**按顺序读就是答案**：
 
 1. `token: 32 chars (file: ~/.config/pi-hub/token)` —— 本机令牌，`pi-hub token` 随时再查；
 2. `配对码 123456（5 分钟内有效，一次性）` —— 给手机 App 用的 6 位码；
@@ -29,7 +31,7 @@ pi-hub serve                  # 前台起；要后台常驻用 pi-hub start
   还能这样接（从易到难）：
     · USB 数据线（adb reverse，手机不开任何端口）：ssh -L / adb reverse tcp:6768 tcp:6768 …
     · Tailscale Funnel / 反向代理 + HTTPS（给没有 Tailscale 的人用）：tailscale funnel --bg http://127.0.0.1:6768
-  完整教程：pi-hub tutorial（本机）或 http://127.0.0.1:6768/tutorial.html
+  完整教程：pi-hub web --tutorial（本机）或 http://127.0.0.1:6768/tutorial.html
 ```
 
 清单是**实测出来的**，不是猜的：hub 会枚举本机网卡（跳过 `docker0`/`veth` 这类对端根本连不上的虚拟网桥，
@@ -50,7 +52,7 @@ pi-hub serve                  # 前台起；要后台常驻用 pi-hub start
 | 手机就在手边，不想开任何端口 | ④ USB / SSH | `http://127.0.0.1:6768/`（走转发） | 不用（保持回环） | ★★ |
 | 任意网络、任何浏览器都要能开 | ⑤ Funnel / 反代 | `https://<节点名>.<tailnet>.ts.net/` | 不用（反代连回环） | ★★★ |
 
-「难度」不是理论值：`pi-hub serve` 打印的顺序、`pi-hub status` 的「手机填」、网页端首次弹窗、
+「难度」不是理论值：`pi-hub start` 打印的顺序、`pi-hub status` 的「手机填」、网页端首次弹窗、
 安卓 App 的教程屏，全部使用这张表的顺序。
 
 ## 2. ① 本机回环（默认，什么都不用配）
@@ -65,9 +67,9 @@ pi-hub web          # 起（若没在跑）+ 一次性登录码 + 打开浏览�
 ## 3. ② 局域网（同一 WiFi / 手机热点）
 
 ```bash
-pi-hub listen --host 0.0.0.0 --port 6768    # 写进 listen.json，下次 start/serve 生效
+pi-hub install --host 0.0.0.0 --port 6768   # 长期生效（写单元环境 + ~/.config/pi-hub/hub.env）
 pi-hub restart
-pi-hub auth                                 # 打印「App 里填地址：http://192.168.x.x:6768」+ 6 位码
+pi-hub token --pair                         # 6 位配对码（地址用 start 打印的那几行）
 ```
 
 - 判据（在**另一台**设备上执行，别在主机上自测）：
@@ -78,17 +80,17 @@ pi-hub auth                                 # 打印「App 里填地址：http:/
   ```
 
 - 常见失败，按出现概率：
-  1. `ss` 还显示 `127.0.0.1` —— 只改了 `listen.json` 没重启（`pi-hub restart`）；
+  1. `ss` 还显示 `127.0.0.1` —— 只改了监听配置没重启（`pi-hub restart`）；
   2. 防火墙拦入站 6768（`sudo ufw allow 6768/tcp` / Windows 防火墙放行 Node）；
   3. 访客 WiFi 或路由器开了 **AP 隔离**：两台设备在各自网段互不可见，换热点试；
-  4. 电脑有多个地址（Tailscale + 有线 + 热点）—— 用 `pi-hub auth` 打出来的那几行，别用默认路由那条猜。
+  4. 电脑有多个地址（Tailscale + 有线 + 热点）—— 用 `pi-hub start` / `pi-hub status` 列出来的那几行，别用默认路由那条猜。
 - 安全：明文 HTTP，同网段可嗅探（抓到一次 `Authorization` ≈ 拿到 shell）。只在自己家网络这样用。
 
 ## 4. ③ Tailscale（外网也能连，端口不对公网开）
 
 ```bash
 tailscale ip -4                              # 100.126.217.90 这种
-pi-hub listen --host 0.0.0.0 --port 6768     # 或更紧：--host 100.126.217.90
+pi-hub install --host 0.0.0.0 --port 6768    # 或更紧：--host 100.126.217.90
 pi-hub restart
 ```
 
@@ -108,8 +110,8 @@ pi-hub restart
 ## 5. ④ USB 数据线 / SSH 隧道（一个端口都不开）
 
 ```bash
-pi-hub listen --host 127.0.0.1 --port 6768
-pi-hub serve &
+pi-hub install --host 127.0.0.1 --port 6768
+pi-hub start
 adb -s <serial> reverse tcp:6768 tcp:6768    # 安卓：手机的 6768 → 电脑的 6768
 # 笔记本浏览器用 SSH 转发：ssh -N -L 6768:127.0.0.1:6768 user@host
 ```
@@ -123,8 +125,8 @@ adb -s <serial> reverse tcp:6768 tcp:6768    # 安卓：手机的 6768 → 电�
 适用：任何网络下都要能开，或者临时给别人用。**硬前提：TLS 在反代终止，hub 只听回环。**
 
 ```bash
-pi-hub listen --host 127.0.0.1 --port 6768
-PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub serve
+pi-hub install --host 127.0.0.1 --port 6768
+PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub restart
 
 # 任选一种反代（都指向 127.0.0.1:6768）
 tailscale funnel --bg http://127.0.0.1:6768    # 公网 HTTPS，会同时开 serve；需在 tailnet 控制台启用 Funnel 与 HTTPS 证书
@@ -136,10 +138,10 @@ cloudflared tunnel --url http://127.0.0.1:6768
 - **不用手抄这个地址**：hub 现在会自己发现反代入口 —— `tailscale serve status` 里「代理到本端口的那个 https」
   自动算一个候选（Funnel on ⇒ 公网，`serve` ⇒ 只走 tailnet），或显式配置
   `PI_HUB_PUBLIC_URL=https://hub.example.com`（`PI_HUB_PUBLIC_MODE=tailscale` 表示只对内网发布）。
-  `pi-hub serve` 的 banner、`pi-hub status`、`pi-hub pair-code` 与 `GET /v1/reach` 都会把它列成
+  `pi-hub start` 的地址清单、`pi-hub status`、`pi-hub token --pair` 与 `GET /v1/reach` 都会把它列成
   **可用**地址（客户端「从服务器获取可用地址」一键加进地址表）。发现结果缓存 60 s，命令失败就当没有。
 - 配对与一次性码**必须在主机本机**生成：经反代调 `/v1/pair/*`、`/v1/web/otp` 一律 `403 local_only`。
-- 强烈建议同时开 TOTP（`pi-hub totp setup`）；反向代理侧再加一层访问控制（`PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET`）。
+- 强烈建议同时开 TOTP（`pi-hub install --totp`，生成后写进 `hub.env`）；反向代理侧再加一层访问控制（`PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET`）。
 - 判据与失败：
   - `403 ip_not_allowed` —— 来源不在 `PI_HUB_ALLOW_CIDRS`；
   - `429 rate_limited` 且所有人都被限 —— 没开 `PI_HUB_TRUST_FORWARDED_FOR`；
@@ -150,9 +152,9 @@ cloudflared tunnel --url http://127.0.0.1:6768
 
 | 入口 | 命令 | 适合 |
 |---|---|---|
-| 6 位配对码（默认） | 主机 `pi-hub auth`（或 `pi-hub pair-code`）；手机设置页输码 | 手机 App，最常用 |
-| 一次性网页码 | `pi-hub web` 打印并直接开浏览器；或 `pi-hub web-login` | 浏览器/PWA |
-| 主令牌 | `pi-hub auth --token`，粘到「访问令牌」 | 配对出问题时的回退路径、curl/CI |
+| 6 位配对码（默认） | 主机 `pi-hub start`（默认已打码）或 `pi-hub token --pair`；手机设置页输码 | 手机 App，最常用 |
+| 一次性网页码 | `pi-hub web` 打印并直接开浏览器 | 浏览器/PWA |
+| 主令牌 | `pi-hub token`，粘到「访问令牌」 | 配对出问题时的回退路径、curl/CI |
 
 ## 8. 怎么确认「部署成功」而不是「看着像成功」
 
@@ -165,13 +167,13 @@ cloudflared tunnel --url http://127.0.0.1:6768
 
 ## 9. 更新检查
 
-- 服务端：`pi-hub serve` 启动时自动查一次（不阻塞、失败静默），有新版打一行
-  `有新版：pi-hub 0.9.0 → 0.10.0  升级：npm i -g pi-hub-server@latest`。
+- 服务端：hub 启动时后台查一次（不阻塞、失败静默），有新版在命令收尾行提示一行
+  `有新版：pi-hub 0.9.0 → 0.10.0  升级：pi-hub update`。
 - 网页端：登录后每 24 h 自动查一次 `/v1/update`，有新版在顶栏下方出一条可关闭的横幅；
   菜单里的「检查更新」随时手动查。
 - 安卓端：设置页/关于处的手动检查读同一个 `/v1/update`（手机不直连 GitHub）。
 - 上游失败（断网/代理坏）一律不提示 —— 新手第一眼最不需要的是「检查更新失败」。
-- **更新完想知道改了什么**：`pi-hub changelog`（本版段 + 有新版时的段；`--since 0.12.0` 只看之后的，
+- **更新完想知道改了什么**：`pi-hub update --notes`（本版段 + 有新版时的段；`--since 0.12.0` 只看之后的，
   `--json` 给脚本）。网页横幅「展开改了什么」、手机「关于」页读的是同一份解析结果（安装目录的 `CHANGELOG.md`）。
 - **在手机上重启/更新服务端**：设置 → 服务器运维（`/v1/admin/*`，要设备令牌）。
   自更新默认关闭，想开就在主机上给 hub 加 `PI_HUB_ALLOW_SELF_UPDATE=1`（README「服务端运维」一节）；

@@ -1,7 +1,7 @@
 // src/changelog.mjs —— 「这一版改了什么」的唯一解析层（纯函数，不做任何 IO）。
 //
 // 真源是本仓 `CHANGELOG.md`：`/v1/update` 的 `server.currentNotes` / `server.newer`、
-// `pi-hub changelog`、`pi-hub status` 的「本版更新」、网页更新横幅都读这一份解析结果。
+// `pi-hub update --notes`、`pi-hub status` 的「本版更新」、网页更新横幅都读这一份解析结果。
 // Android 的 GitHub release body 也走同一套解析（`releaseNotesFromBody`），
 // 于是 CLI / 网页 / App 三处显示的是同一条目，不会各写一份「改了什么」。
 //
@@ -160,7 +160,7 @@ export function releaseNotesFromBody(body, version) {
 /**
  * notes → CLI 的条目行（`maxItems` 控制条数，默认 3 条）。
  * 只产出行本体，标题由调用方按场景写（status 说「本版更新」，启动提示说「有新版」）。
- * `maxChars > 0` 再按终端宽度截断：`status`/启动提示只求一眼扫过，完整清单交给 `pi-hub changelog`。
+ * `maxChars > 0` 再按终端宽度截断：`status`/启动提示只求一眼扫过，完整清单交给 `pi-hub update --notes`。
  */
 export function formatChangelogLines(notes, { maxItems = 3, indent = "  ", bullet = "·", maxChars = 0 } = {}) {
   const items = (notes?.items ?? []).slice(0, Math.max(0, Number(maxItems) || 0));

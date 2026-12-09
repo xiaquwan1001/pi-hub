@@ -1,0 +1,120 @@
+// src/cli/status.mjs —— `pi-hub status`（只读状态）+ `--doctor`（原 `pi-hub doctor` 自检）。
+//
+// 口径（PLAN §5 裁定 2）：退出码 0=在跑 / 1=没在跑（脚本兼容）。
+// `--doctor` 时 pi 不可用 → 1，其余 WARN 不影响退出码。
+import fs from "node:fs";
+
+import { PI_BIN, SESSIONS_DIR, readToken } from "../config.mjs";
+import { statusSnapshot } from "../cli-control.mjs";
+import { resolveMaxLive } from "../settings.mjs";
+import { PairingStore } from "../pairing.mjs";
+import { CORE_STATUS } from "../session-owner.mjs";
+import { probePiVersion } from "../pi-version.mjs";
+import { listModels } from "../rpc-once.mjs";
+import { listSessions } from "../sessions-index.mjs";
+import { formatListenUrl } from "../listen.mjs";
+
+import { printStatus, statusUpdateInfo, tokenFile } from "./shared.mjs";
+
+export async function run(ctx) {
+  if (ctx.has("--doctor")) return doctor(ctx);
+  const port = Number(ctx.flag("--port", ctx.PORT));
+  const host = ctx.flag("--host", ctx.HOST);
+  const token = readToken();
+  const snap = await statusSnapshot({ port, host, configDir: ctx.CONFIG_DIR, token });
+  const maxLive = resolveMaxLive({ configDir: ctx.CONFIG_DIR });
+  const updateInfo = await statusUpdateInfo({ port, token, version: ctx.HUB_VERSION });
+
+  if (ctx.has("--json")) {
+    const running = snap.health.up;
+    console.log(
+      JSON.stringify(
+        {
+          version: ctx.HUB_VERSION,
+          entry: ctx.SELF_ENTRY,
+          node: process.version,
+          running,
+          port,
+          host,
+          url: formatListenUrl(host, port),
+          systemd: { usable: snap.svc.usable, unit: snap.svc.unit ?? null, active: snap.svc.active ?? null, sub: snap.svc.sub ?? null, mainPid: snap.svc.mainPid ?? null },
+          health: {
+            up: snap.health.up,
+            ok: snap.health.ok,
+            status: snap.health.status ?? null,
+            version: snap.health.version ?? null,
+            liveSessions: snap.health.liveSessions ?? null,
+            sessionLock: snap.health.sessionLock ?? null,
+            listen: snap.health.listen ?? null,
+          },
+          pidfile: snap.pidfile ?? null,
+          pidAlive: snap.pidAlive,
+          tokenFile: tokenFile(),
+          maxLive: { value: maxLive.value, source: maxLive.source, file: maxLive.file },
+          update: { latest: updateInfo.latest, currentNotes: updateInfo.currentNotes?.version ?? null, error: updateInfo.error },
+        },
+        null,
+        2,
+      ),
+    );
+    return running ? 0 : 1;
+  }
+
+  const running = printStatus({
+    port,
+    host,
+    snap,
+    updateInfo,
+    version: ctx.HUB_VERSION,
+    entry: ctx.SELF_ENTRY,
+    configDir: ctx.CONFIG_DIR,
+    maxLive,
+  });
+  await ctx.noticeUpdate();
+  return running ? 0 : 1;
+}
+
+/**
+ * 自检（原 `pi-hub doctor`）：
+ *   - pi 不可用 ⇒ 退出码非 0，并且输出里点名**那个坏路径**（假自检正是要治的病）
+ *   - 会话目录缺失 / 没 token / `pi-session-integrity` core 不可解析 ⇒ 只是 WARN，退出码仍 0
+ *     （全新机器第一次跑时这些都还没生成，报错退出等于把开箱即用又堵死）
+ */
+async function doctor(ctx) {
+  const pi = await probePiVersion(PI_BIN);
+  console.log(`platform: ${process.platform} ${process.arch} node ${process.version}`);
+  console.log(`entry: ${ctx.SELF_ENTRY}`);
+  console.log(`pi binary: ${PI_BIN}`);
+  if (pi.ok) console.log(`pi version: ${pi.version}`);
+  console.log(`write guard: owner pointer`);
+  console.log(`session-integrity core: ${CORE_STATUS}`);
+  if (CORE_STATUS !== "ok") {
+    console.log("WARN 读不到 `pi-session-integrity/core`：写保护退化为 fail-open（无指针 ⇒ 接管 spawn，与桌面可能双写）");
+  }
+  const sessionsPresent = fs.existsSync(SESSIONS_DIR);
+  console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
+  const token = readToken();
+  console.log(`token: ${token ? "present" : "will be created on first start"}`);
+  console.log(`devices: ${new PairingStore().listDevices().length} paired`);
+  console.log(`sessions visible: ${listSessions({ limit: 5000, force: true }).length}`);
+  // 模型可用性（审计 E1）：「pi 装了」不等于「第一句话能成功」。models 为空/读不到时显式 WARN，
+  // 但不判失败——全新机器还没配 provider 是常态，fresh-install 依赖 doctor 退出码 0。
+  try {
+    const models = await listModels({ timeoutMs: 10_000 });
+    const providers = [...new Set(models.map((m) => m.provider).filter(Boolean))];
+    console.log(`models: ${models.length} available${providers.length ? ` (${providers.join(", ")})` : ""}`);
+    if (!models.length) {
+      console.log("WARN 没有可用模型：先跑一次 pi 完成登录/provider 配置，否则第一条消息会失败（不算失败）");
+    }
+  } catch (err) {
+    console.log(`WARN 模型探测失败：${err.message}（先确认 pi 能登录并列出模型，否则第一条消息会失败）`);
+  }
+  if (!sessionsPresent) console.log("WARN 会话目录还不存在：首次 serve / 第一次跑 pi 之后才会生成（不算失败）");
+  if (!token) console.log(`WARN token 还没有：首次 start 会自动生成 ${tokenFile()}（不算失败）`);
+  if (!pi.ok) {
+    console.log(`FAIL pi 不可用（${PI_BIN}）：${pi.error}`);
+    console.log("     hub 只是 pi 的代理：先把 pi 装进 PATH（或改 PI_HUB_PI_BIN 指到可用的二进制）。");
+    return 1;
+  }
+  return 0;
+}

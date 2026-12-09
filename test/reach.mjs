@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // src/reach.mjs 单测：地址归类 / 候选排序 / 首次运行文案。
-// 为什么要钉：banner、`pi-hub auth`、`pi-hub status`、`/v1/reach`（网页向导）四处共用这份判断，
+// 为什么要钉：banner、`pi-hub start`、`pi-hub status`、`/v1/reach`（网页向导）四处共用这份判断，
 // 一旦挑到 docker0 那种对端连不上的地址，新手会照着一个永远超时的 IP 填半天。
 import assert from "node:assert/strict";
 import {
@@ -141,7 +141,7 @@ check("loopback-only：lan/tailscale 的每个网卡地址仍是候选（usable=
     assert.equal(c.usable, false);
     assert.equal(c.reason, "loopback_only");
     assert.equal(c.requires, "listen");
-    assert.equal(c.action, "pi-hub listen --host 0.0.0.0");
+    assert.equal(c.action, "pi-hub install --host 0.0.0.0");
     assert.equal(c.source, "interface");
     assert.equal(typeof c.hint, "string");
   }
@@ -204,7 +204,7 @@ check("formatFirstRunLines：有手机地址就给地址，只有回环就给 US
   const loopOnly = formatFirstRunLines({ loopbackUrl: "http://127.0.0.1:6768", phoneUrls: [], code: null });
   assert.match(loopOnly[2], /reverse tcp:6768 tcp:6768/);
   assert.match(loopOnly[2], /tailscale serve --bg http:\/\/127\.0\.0\.1:6768/);
-  assert.match(loopOnly[2], /pi-hub auth/, "没码时要说怎么再要一个");
+  assert.match(loopOnly[2], /pi-hub token --pair/, "没码时要说怎么再要一个");
 });
 
 console.log(failures === 0 ? "REACH: OK" : `REACH: ${failures} FAILURE(S)`);

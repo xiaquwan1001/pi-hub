@@ -1,6 +1,6 @@
 // 「手机/别的机器该填哪个地址」：候选枚举 + 难度排序文案（纯函数优先，探测单独一层）。
 //
-// 为什么单独成模块：banner、`pi-hub auth`、`pi-hub status`、`/v1/reach`（网页端新手向导）
+// 为什么单独成模块：banner、`pi-hub start`（打出配对码）、`pi-hub status`、`/v1/reach`（网页端新手向导）
 // 全都要同一份判断。以前只有 `reachableHost()` 一个函数，取「第一个非回环 IPv4」，
 // 在多网卡机器（Tailscale + 有线 + 虚拟网桥）上会挑到 docker0 那种别人根本连不上的地址。
 //
@@ -119,7 +119,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
   const boundTo = publicish ? [String(host)] : [];
   const loopbackUrl = url("127.0.0.1", port);
   const listenHost = String(host ?? "");
-  const listenFix = "pi-hub listen --host 0.0.0.0";
+  const listenFix = "pi-hub install --host 0.0.0.0";
   const serveFix = `tailscale serve --bg http://127.0.0.1:${port}`;
   const funnelFix = `tailscale funnel --bg http://127.0.0.1:${port}`;
   const adbFix = `adb -s <serial> reverse tcp:${port} tcp:${port}`;
@@ -210,7 +210,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
           hint:
             publicEntry.mode === "tailscale"
               ? "tailscale serve 已就绪（只对 tailnet 内有效）：手机装 Tailscale 并登录同一账号后直接填这个地址"
-              : "公网 HTTPS 已就绪（Funnel / 反代，任何网络都能连）：建议同时开 TOTP（`pi-hub totp setup`）",
+              : "公网 HTTPS 已就绪（Funnel / 反代，任何网络都能连）：建议同时开 TOTP（`pi-hub install --totp`）",
           reason: null,
           requires: null,
           action: null,
@@ -235,7 +235,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
       ? `手机要连：填 ${publicUrl}（公网 HTTPS 已就绪，不用改监听地址）`
       : tsList.length
         ? "手机要连：走 USB（adb reverse）或 Tailscale serve（不用改监听地址）"
-        : "手机要连：从易到难 = USB 数据线 / 同一 WiFi（pi-hub listen --host 0.0.0.0）/ Tailscale"
+        : "手机要连：从易到难 = USB 数据线 / 同一 WiFi（pi-hub install --host 0.0.0.0）/ Tailscale"
     : "手机照下面任意一条可用的地址填";
   return {
     listeningAll: wildcard,
@@ -272,7 +272,7 @@ export function formatReachLines(plan, { indent = "  " } = {}) {
     for (const c of later) lines.push(`${indent}  · ${c.label}：${c.hint}`);
   }
   const tutorialBase = plan.publicEntry?.url ?? plan.candidates.find((c) => c.mode === "loopback")?.url ?? "";
-  lines.push(`${indent}完整教程：pi-hub tutorial（本机）或 ${tutorialBase}/tutorial.html`);
+  lines.push(`${indent}完整教程：pi-hub web --tutorial（本机）或 ${tutorialBase}/tutorial.html`);
   return lines;
 }
 
@@ -283,14 +283,14 @@ export function formatReachLines(plan, { indent = "  " } = {}) {
  */
 export function formatFirstRunLines({ loopbackUrl, phoneUrls = [], code } = {}) {
   const base = loopbackUrl ?? "http://127.0.0.1:6768";
-  const pair = code ? `，配对码 ${code}` : "（要新码：`pi-hub auth`）";
+  const pair = code ? `，配对码 ${code}` : "（要新码：`pi-hub token --pair`）";
   const lines = [
     "第一次跑？三条路，按容易程度挑：",
     `  1) 就在这台电脑用：浏览器打开 ${base} ，令牌用 \`pi-hub token\``,
     phoneUrls.length
       ? `  2) 手机上用：App 里填 ${phoneUrls.join(" 或 ")}${pair}`
       : `  2) 手机上用：现在只监听回环。最快的两步 = USB 数据线（adb reverse tcp:${new URL(base).port} tcp:${new URL(base).port}）或 Tailscale（tailscale serve --bg ${base}）${pair}`,
-    "  3) 外网也要用：Tailscale（内网）或 tailscale funnel（公网 HTTPS），见 `pi-hub tutorial` 的 ③④⑤",
+    "  3) 外网也要用：Tailscale（内网）或 tailscale funnel（公网 HTTPS），见 `pi-hub web --tutorial` 的 ③④⑤",
   ];
   return lines;
 }
