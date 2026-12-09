@@ -39,7 +39,7 @@ allow_for() {
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
-    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs README.md .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md" ;;
+    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac
@@ -217,6 +217,7 @@ check_lane_selftest() {
               run_node_test server   test/changelog.mjs
               run_node_test server   test/admin.mjs
               run_node_test server   test/boot.mjs
+              run_node_test server   test/desktop-gate.mjs
               check_help_text ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
@@ -228,6 +229,7 @@ check_lane_selftest() {
               run_node_test webui    test/history-tools.mjs
               run_node_test webui    test/history-pages.mjs
               run_node_test webui    test/workspace-list.mjs
+              run_node_test webui    test/session-empty.mjs
               run_node_test webui    test/web-slash.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     all)
@@ -259,6 +261,7 @@ check_lane_selftest() {
       run_node_test webui    test/history-tools.mjs
       run_node_test webui    test/history-pages.mjs
       run_node_test webui    test/workspace-list.mjs
+      run_node_test webui    test/session-empty.mjs
       run_node_test webui    test/web-slash.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;

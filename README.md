@@ -192,10 +192,11 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 |---|---|---|
 | 进程守护 / 崩溃重启 / 停超时 | systemd | `pi-hub.service`：`Restart=on-failure`、`RestartSec=3`、`TimeoutStopSec=15`、`StartLimitIntervalSec/Burst` |
 | 开机自启（无登录会话也行） | systemd + linger | `WantedBy=default.target` + `loginctl enable-linger`（`install` 只**提示**这条命令，不自己 sudo） |
-| 启动环境（PATH/HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP） | systemd（EnvironmentFile） | `~/.config/pi-hub/hub.env`（0600，`install` 写）+ 单元里 `EnvironmentFile=-%h/.config/pi-hub/hub.env`；旧的 `environment.d`/drop-in 不强删 |
+| 启动环境（PATH/HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/UPLOAD_DIR） | systemd（EnvironmentFile） | `~/.config/pi-hub/hub.env`（0600，`install` 写）+ 单元里 `EnvironmentFile=-%h/.config/pi-hub/hub.env`；旧的 `environment.d`/drop-in 不强删 |
 | 日志 | systemd（journald） | stdout/stderr 由 journald 收；detach 模式仍用 `hub.log` |
 | 启动顺序 | systemd | `After=network-online.target`、`Wants=network-online.target` |
-| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --wait-ready 60s`）；**只在 `boot-sessions.json` 存在时安装** |
+| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --wait-ready 60s --desktop-grace 5m`）；**只在 `boot-sessions.json` 存在时安装** |
+| 人在桌面就不拉会话（防撞车） | CLI（`src/desktop-gate.mjs`） | `--desktop-grace 5m`：开机 5 min 内 `systemctl --user is-active graphical-session.target` 变 `active`（人进了图形桌面）⇒ 整批 `skip reason=desktop_present`，一条都不 spawn；headless 开机则等到 boot+5m 再放行。删掉该参数 = 关闸门 |
 | 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
 | 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 保持原样（`PI_HUB_ALLOW_SELF_UPDATE=1` 才开） |
 | 会话白名单判定 | hub 进程 | `src/boot.mjs` 的逻辑不动；systemd 只负责定时与重放 |
@@ -213,7 +214,7 @@ pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 b
 落盘三个地方：
 
 - `~/.config/systemd/user/pi-hub.service` —— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，**不写 `/usr/bin/env pi-hub`**：PATH 上那份可能是旧版本）；
-- `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/PATH 等），由单元以 `EnvironmentFile=-` 引入；
+- `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/PATH/UPLOAD_DIR 等），由单元以 `EnvironmentFile=-` 引入；`PI_HUB_UPLOAD_DIR` 同时决定 hub 落盘根与 pi 子进程继承值（附件白名单据此校验）；
 - 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单会话。
 
 幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；**绝不删你自己写的 drop-in**
@@ -257,7 +258,7 @@ pi-hub uninstall --purge    # 额外删 ~/.config/pi-hub/hub.env 与 update-cach
 | 命令 | 谁用 | 说明 |
 |---|---|---|
 | `serve` | `pi-hub.service` 的 `ExecStart`、`start/restart` 的 detach 分支、`web` 的后台拉起 | 前台跑 hub。**不是**兼容别名，是真身 |
-| `boot` | `pi-hub-boot.service` 的 `ExecStart` | 开机按白名单拉起会话（判定在 `src/boot.mjs`，不改） |
+| `boot` | `pi-hub-boot.service` 的 `ExecStart` | 开机按白名单拉起会话（判定在 `src/boot.mjs`）；`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门 |
 
 模板在 `systemd/*.in`（含 `__NODE__ __ENTRY__ __HOME__` 占位，由 `install` 渲染）；`systemd/pi-hub.service`
 保留为「人肉复制版」：不想用 `install` 就
@@ -374,13 +375,20 @@ pi-hub start                    # 手机与主机在同一 Tailscale/WireGuard �
   `Esc` 关「更多」菜单，窄屏下再关抽屉（宽屏下抽屉是布局的一部分，`Esc` 不关它）。
 - **每轮操作行（常显，对齐安卓 `TurnActions`）**：每轮最后一条回答落定后，正文下方固定挂一行
   `复制` / `朗读` / `分叉` / `回滚` / `用量`（流式中的那条不挂，避免点在半成品上；没有用量数据时 `用量` 隐藏）。
-  右键/长按仍保留同一套菜单（含「回滚并编辑这条」）。`分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex`
-  定位到该回答对应的那条 user 消息），新会话名追加 `· 分支`；`回滚` 从这一轮的提问处分叉出新分支
+  **本轮没有正文时（abort 掉的空回答、只跑了工具）照样挂**：`复制`/`朗读` 隐藏，`回滚` 改成 **`撤回本轮`** ——
+  中止的那一轮必须能撤回（以前这种轮一个按键都没有）。右键/长按仍保留同一套菜单（含「回滚并编辑这条」）。
+  `分叉` 走 `POST /v1/sessions/:id/fork`（用 `userIndex` 定位到该回答对应的那条 user 消息），
+  新会话名追加 `· 分支`；服务器回包的会话主键是 `session.id`；`回滚` 从这一轮的提问处分叉出新分支
   （原会话不动）并把原文回填输入框，改完直接重发。
+- **提问气泡旁的两个常显图标**：`⧉` 复制这条提问 / `✎` 回到此处编辑（= 回滚到这条提问并回填输入框）。
+  以前这两个动作只藏在右键/长按菜单里，手机上看不出来；图标条默认半透明、hover/聚焦提亮，`aria-label` 说全含义。
 - **会话操作直达条**：顶栏下方的常驻工具条把最常用的六个动作摊开 —— `分叉`（clone 当前分支）/ `回滚`
   （最新一条提问）/ `压缩` / `导出` / `分享` / `用量`，不再需要先点 `⋯` 或右键（同一动作全屏只留这一个入口，`⋯` 里不再重复）；
   右边是 `已用/上限` 槽位徽标，**点开是活跃会话清单**（`/v1/sessions?live=1`：会话名 / 生成中还是运行中 / cwd，点行直接切过去），
   清单底部才是低频的「调整存活上限…」（进设置面）。窄屏横向可滚。
+- **空会话不进抽屉**：列表与工作区组头数字都带 `hide_empty=1`（服务端同一开关）——刚建、一句都没发过的会话
+  （文件里没有任何 `type=message` 记录且没命名过）不占一行；在一个新工作区里建了会话但没聊，那个工作区组也不会出现。
+  发出第一条消息后抽屉自动重拉一次，这一行就出现了。被用户 `/name` 命名过的空会话保留（那就是「真的建过」）。
 - **抽屉状态标记（对齐安卓三态）**：会话行首绿点 + `生成中` = 正在跑（`status` 为 running/thinking/compacting）；
   蓝点 + 名称加粗 = 载入之后又有更新（本机已读时间戳存 `localStorage["pihub.readAt"]`，只表示「这个浏览器看过」）；
   当前会话永远不算未读。`运行中` = live 但空闲。
@@ -580,7 +588,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_PROXY_USER_HEADER` | `x-pi-proxy-user` | 承载用户身份的头名（会进日志/审计） |
 | `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（同上优先级；对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
-| `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录（也是 `GET /v1/files` 的默认允许根） |
+| `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录（也是 `GET /v1/files` 的默认允许根）。**写在部署面**：`pi-hub install` 会把它写进 `hub.env`（已有值不覆盖）；hub 拉起的 pi 子进程由 `liveSessionEnv()` 继承同一值，所以会话内附件插件（如 pi-mailbox 白名单）与 hub 落盘根一致；**attached 模式投递给桌面自开的 pi 会话不继承 hub 的 env**，那些会话靠插件侧的兼容根（默认 `~/.cache/pi-hub/uploads`）认文件 |
 | `PI_HUB_ALLOW_SESSION_FILES=0` | 开 | `0` = **关掉** `GET /v1/files`/`/v1/files/list` 的「会话 cwd 根」，只留 `PI_HUB_UPLOAD_DIR`（会话文件改回 403 `session_files_disabled`）；上传目录内的下载不受影响 |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub-<port>.json`）；多实例或测试隔离就靠它 |
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
@@ -670,8 +678,8 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/web/csrf` | 下发与 cookie 绑定的 CSRF token `{csrf,expiresAt}`；cookie 鉴权下非 GET/HEAD 必须带 `x-pi-csrf`，缺失/不匹配 → `403 {code:"csrf"}` |
 | GET | `/v1/update?android=<ver>` | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
-| GET | `/v1/sessions?limit=N&before=ISO` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status}], total, truncated}`；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`） |
-| GET | `/v1/workspaces?limit=500` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
+| GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1]` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty}], total, truncated}`；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs` |
+| GET | `/v1/workspaces?limit=500[&hide_empty=1]` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`；`hide_empty=1` 时与 `/v1/sessions` 同口径（`sessions` 不含空会话，只有空会话的工作区整组不出现）。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip） |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |

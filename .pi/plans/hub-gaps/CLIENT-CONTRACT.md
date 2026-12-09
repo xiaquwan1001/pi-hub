@@ -14,7 +14,7 @@
 | POST | `/v1/sessions/:id/queue/clear` | — | `{steering:[string],followUp:[string]}` | 「停止」的正确姿势：先 clear 拿回文本 → 塞回输入框 → 再 abort |
 | POST | `/v1/sessions/:id/retry/abort` | — | `{ok:true}` | 取消自动重试的退避等待（abort 只打当前 run） |
 | POST | `/v1/sessions/:id/export` | `{}` | `{path:string,size:number}` | `path` 是**服务端**绝对路径，落在 `<UPLOAD_DIR>/exports/`（0600）。客户端**不能**传自己的路径（服务端忽略）。空会话回 **409 `nothing_to_export`** |
-| GET | `/v1/sessions?limit=&before=` | 查询参数 | `{sessions:[...]}` | `limit` 默认 200、上限 1000（超了截断，不报错；`limit<=0` 或非整数回 400 `invalid_limit`）；`before` = `updatedAt` ISO，严格小于；`before` 非法回 400 `invalid_before`。**无论有无 before 都按 cap 截断** |
+| GET | `/v1/sessions?limit=&before=` | 查询参数 | `{sessions:[...]}` | `limit` 默认 200、上限 1000（超了截断，不报错；`limit<=0` 或非整数回 400 `invalid_limit`）；`before` = `updatedAt` ISO，严格小于；`before` 非法回 400 `invalid_before`。**无论有无 before 都按 cap 截断**；`hide_empty=1`（可选）不列空会话（`empty` = 文件里没有 message 记录且未命名），此时 `total`/`truncated` 同口径 |
 
 `GET /v1/files?path=<绝对路径>`（下载服务端文件，用于 export 分享）由 L0 在本批实现，
 形状约定：`200` 二进制 + `content-disposition: attachment; filename=...`；路径必须落在

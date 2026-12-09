@@ -5,6 +5,42 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.22.3 — 2026-12-09
+
+**开机闸门（人在桌面就不拉会话）+ 网页：空轮可撤回 / 提问侧图标 / 空会话不进抽屉 / 块顺序**
+
+### 开机闸门与部署面
+
+**人已在图形桌面 ⇒ 开机不拉自动化会话（防撞车）**
+
+- `pi-hub boot` 新增 `--desktop-grace <d>`（模板默认 `5m`）：服务在 boot+90s 起，每 5s 探
+  `systemctl --user is-active graphical-session.target`；5 min 内变 `active`（人进了桌面）就整批
+  `skip reason=desktop_present`、一条会话都不 spawn —— 免得自动化 agent 与人在同一 cwd 撞会话锁/抢 CPU。
+  headless/ssh 开机没人进桌面 ⇒ 等到 boot+5m 才放行（宁可晚 3.5 min）。判定与时间轴在 `src/desktop-gate.mjs`。
+- `pi-hub-boot.service` 的 `TimeoutStartSec` 120s → 420s：闸门最多等到 boot+300s 再等 60s hub 就绪，
+  旧的 120s 会在自己等待期间被 SIGTERM（装了等于没装）。`test/desktop-gate.mjs` 把这条预算做成不变量。
+- 顺手修 `test/boot-flag.mjs` 两条静态断言：boot 的 CLI 主体早已挪到 `src/cli/boot.mjs`，旧断言按
+  `if (command === "boot")` 切片得到空串（恒 FAIL）。
+
+### 网页（web-msg-r1 + mobile-r15 #3）
+
+**中断的空轮可撤回 + 提问气泡旁的常显图标 + 空会话不进抽屉 + 块顺序由数据决定**
+
+- **分叉一直失败的真因**：服务端回包的会话快照主键是 `id`，网页读的是 `session.id` 里不存在的 `sessionId`
+  ⇒ 每次都弹「分叉失败：服务端没返回新会话」。现在读 `session.id`（`sessionId` 只作老版本兼容回退），
+  同一条修正也用在 `/command`（`/fork`、`/clone`）的回包上；SSE `forked` 事件也会让网页跟着切到新会话（其他端发起同样跟随）。
+- **中断的空轮有按键了**：`turnTails` 以前只认「本轮最后一条**有正文**的 assistant」，被 abort 的空回答 / 只跑了工具的轮
+  因此一个按键都没有，撤不回去。现在退回最后一条**定稿** assistant：正文为空时隐藏 `复制`/`朗读`，
+  `回滚` 改叫 **`撤回本轮`**（分叉到这条提问之前并把原文回填输入框）。
+- **提问气泡旁两个常显图标**：`⧉` 复制这条提问 / `✎` 回到此处编辑（回滚到这条提问 + 回填输入框）。
+  以前这两个动作只在右键/长按菜单里，手机上看不出来。
+- **空会话不进抽屉**：`GET /v1/sessions` 的行新增 `empty`（文件里没有任何 `type=message` 记录且没命名过），
+  新增开关 `?hide_empty=1`：列表与 `total`/`truncated`、`/v1/workspaces?hide_empty=1` 的组头 `sessions`
+  同一口径都不含空会话（只增参数，不带时行为一字不变）。网页首屏/翻页/工作区汇总都带这个开关；
+  新会话发出第一条消息后抽屉自动重拉一次，那一行就出现。`/name` 命名过的空会话保留（用户确实建过）。
+- 门禁：`test/session-empty.mjs` 新增进 webui lane（索引层判定 / 两种口径 / 分页 total / 坏样本自证），
+  `test/web-model.mjs` + `test/web-ui.mjs` 补上「空轮撤回 / 提问侧图标 / `session.id` / `hide_empty`」的不变量。
+
 ## v0.22.2 — 2026-12-09
 
 **临时实例停服不再误杀 + 重同步丢 pending 不再立刻误收口**
