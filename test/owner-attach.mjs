@@ -43,7 +43,7 @@ const {
 } = await import("../src/session-owner.mjs");
 // 夹具用**插件自己的写函数**生成指针（目录名/key/字段表都由它决定），所以这里也直接 import 插件。
 const core = await import("pi-session-integrity/core");
-const { AttachedSession, ATTACH_TAIL_MS } = await import("../src/attached-session.mjs");
+const { AttachedSession, ATTACH_PENDING_MAX_MS, ATTACH_TAIL_MS } = await import("../src/attached-session.mjs");
 const { Registry } = await import("../src/registry.mjs");
 const { ownerConflict } = await import("../src/pi-session.mjs");
 
@@ -708,6 +708,105 @@ await awaitTest("turnPending 纯函数：user/toolResult/toolUse ⇒ true；终�
   assert.equal(turnPending({ role: "assistant", stopReason: "aborted", content: [] }), false);
   assert.equal(turnPending({ role: "system" }), null);
   assert.equal(turnPending(null), null);
+});
+
+// ---------------------------------------------------------------- 6c) 重同步：compaction/fork 重写后不许立刻误收口
+// REVIEW P2-1：重写后尾行不是 message ⇒ `#refreshProjection` 把 pending 归 false，下一 tick 立刻 settled，
+// 即使 owner 还在跑。口径：**重同步引起的 pending 丢失不算收口证据**（记 resyncPendingLostAt）。
+const restartFile = (file, lines) => {
+  // 新 inode 覆盖（真 compaction/fork 是写新文件再 rename），保证走 rotated/resync 分支。
+  const tmp = `${file}.rewrite-${Math.random().toString(36).slice(2, 7)}`;
+  fs.writeFileSync(tmp, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  fs.renameSync(tmp, file);
+};
+const compactionRecord = () => ({ type: "compaction", id: `c-${Math.random().toString(36).slice(2, 7)}`, timestamp: nowIso(), summary: "压缩后的历史摘要" });
+
+await awaitTest("重同步重写（尾行不是 message）+ owner 心跳活 ⇒ 不得 settled、不落 idle（pending 丢失不算收口证据）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-resync", cwd: TMP, timestamp: nowIso() }, userRec("跑一轮很长的")]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-resync", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  assert.equal(session.snapshot().status, "thinking", "前置：尾部是 user 应判 thinking");
+  events.length = 0; // ready 不算
+  // compaction/fork：重写成「session 头 + compaction 记录」，尾行不是 message ⇒ 投影里一条消息都没有
+  restartFile(file, [{ type: "session", id: "s-resync", cwd: TMP, timestamp: nowIso() }, compactionRecord()]);
+  await waitMs(ATTACH_TAIL_MS * 2 + 1_300);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, `重同步后 owner 还在跑，不该 settled（拿到 ${events.map((e) => e.type).join(",")}）`);
+  assert.notEqual(snap.status, "idle", `重同步丢 pending 不得落 idle（拿到 ${snap.status}）`);
+  assert.equal(snap.isStreaming, true, "重同步期间 isStreaming 应保持 true");
+});
+
+await awaitTest("重同步挂账 30 min 兜底：owner 仍活、没有新 message ⇒ 到期必须收口一次", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-resync-timeout", cwd: TMP, timestamp: nowIso() }, userRec("跑一轮很长的")]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-resync-timeout", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  restartFile(file, [{ type: "session", id: "s-resync-timeout", cwd: TMP, timestamp: nowIso() }, compactionRecord()]);
+  await waitMs(ATTACH_TAIL_MS * 2 + 300); // 走完 resync，挂账已落
+  assert.ok(session.resyncPendingLostAt > 0, "前置：重写后应挂账 resyncPendingLostAt");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, "兜底到期前不该 settled");
+  // 把「进入 pending 的时刻」回拨到超过兜底阈值：owner 心跳照样活着（没人改指针），
+  // 于是只剩 `ATTACH_PENDING_MAX_MS` 到期这一条凭据能收口 —— 判断被删掉就会永远转圈。
+  session.pendingSince = Date.now() - ATTACH_PENDING_MAX_MS - 1_000;
+  await waitMs(ATTACH_TAIL_MS * 3);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 1, `30 min 到期应恰好 settled 一次（拿到 ${events.map((e) => e.type).join(",")}）`);
+  assert.equal(snap.status, "idle", `兜底收口后状态应是 idle（拿到 ${snap.status}）`);
+  assert.equal(session.resyncPendingLostAt, 0, `收口后 resync 挂账必须清掉（拿到 ${session.resyncPendingLostAt}）`);
+});
+
+await awaitTest("重同步阴性控制：同场景但 owner 心跳停 ⇒ 必须 settled（不是恒不收口）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-resync-stale", cwd: TMP, timestamp: nowIso() }, userRec("跑一轮很长的")]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-resync-stale", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  restartFile(file, [{ type: "session", id: "s-resync-stale", cwd: TMP, timestamp: nowIso() }, compactionRecord()]);
+  // 心跳过期（updatedAt 早于 TTL）⇒ readOwner 判 stale-heartbeat ⇒ 必须收口
+  writePointer(file, { updatedAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+  const deadline = Date.now() + ATTACH_TAIL_MS * 4;
+  while (Date.now() < deadline && !events.some((ev) => ev.type === "settled")) await waitMs(30);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.ok(events.some((ev) => ev.type === "settled"), `owner 心跳停后必须 settled（拿到 ${events.map((e) => e.type).join(",")}）`);
+  assert.equal(snap.status, "closed", `owner_gone 收口后会话进 closed（拿到 ${snap.status}）`);
+});
+
+await awaitTest("重同步后落新 message ⇒ 恢复 running，终态 assistant 落地后正常 settled 一次", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-resync-live", cwd: TMP, timestamp: nowIso() }, userRec("跑一轮很长的")]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-resync-live", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  restartFile(file, [{ type: "session", id: "s-resync-live", cwd: TMP, timestamp: nowIso() }, compactionRecord()]);
+  await waitMs(ATTACH_TAIL_MS * 2 + 300); // 走完 resync + 至少一个 tick
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, "重同步后不该 settled");
+  appendLine(file, userRec("重写之后的下一句"));
+  await waitMs(ATTACH_TAIL_MS * 2 + 300);
+  const mid = session.snapshot();
+  assert.equal(mid.status, "thinking", `新 message 落地应恢复 thinking（拿到 ${mid.status}）`);
+  assert.equal(mid.isStreaming, true);
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 0, "恢复 running 期间不该 settled");
+  appendLine(file, assistantRec({ stopReason: "stop" }));
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && !events.some((ev) => ev.type === "settled")) await waitMs(30);
+  const snap = session.snapshot();
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "settled").length, 1, "终态落地应收口恰好一次");
+  assert.equal(snap.status, "idle");
+  assert.equal(snap.isStreaming, false);
 });
 
 await awaitTest("tail：owner 掉线 ⇒ settled + stop(owner_gone)，registry 里被移除", async () => {

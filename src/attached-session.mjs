@@ -164,6 +164,12 @@ export class AttachedSession {
     this.lastRole = null;
     /** 进入 pending 的时刻（只给 `ATTACH_PENDING_MAX_MS` 兜底用）。 */
     this.pendingSince = 0;
+    /**
+     * 重同步（compaction/fork 重写文件）把 pending 抹掉的时刻。非 0 表示「pending 丢了，但那不是收口证据」：
+     * `#reconcileTurn` 在标记存在时绝不凭「投影里没有待收口记录」收口，只认 owner 掉线 /
+     * 新终态 message 落地 / `ATTACH_PENDING_MAX_MS` 到期三条真凭据。
+     */
+    this.resyncPendingLostAt = 0;
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
   }
@@ -189,13 +195,22 @@ export class AttachedSession {
   }
 
   /** 只读投影：`messageCount` / 首条用户消息 / 这一轮是否还在跑（`isStreaming`）。 */
-  #refreshProjection() {
+  #refreshProjection({ resynced = false } = {}) {
+    const wasPending = this.pendingTurn;
+    const pendingSince = this.pendingSince;
     const messages = readHistory(this.sessionFile);
     this.state.messageCount = messages.length;
     this.#syncPending(messages);
+    // 重同步后投影里可能一条 message 都没有（尾行是 compaction/摘要等非 message 记录）：pending 归 false
+    // 只说明「文件里眼下没有待收口记录」，**不说明** owner 这一轮结束了 —— 记下时刻，等真凭据再收口。
+    if (resynced && wasPending && !this.pendingTurn) {
+      this.resyncPendingLostAt = Date.now();
+      this.pendingSince = pendingSince; // 30 min 兜底仍锚在进入 pending 的时刻，不因重写顺延
+      this.log("attach resync pending lost", this.id, `keep ${this.#statusForPending()} until owner evidence`);
+    }
     // isStreaming 的语义改成「这一轮还没收口」，不再用「最近 1.5 s 有增长」：
     // 上游慢时文件长时间不增长，但这一轮明确还在跑（尾部是 user / toolResult / 带 toolCall 的 assistant）。
-    this.state.isStreaming = this.pendingTurn;
+    this.state.isStreaming = this.pendingTurn || this.resyncPendingLostAt > 0;
     if (!this.firstUserText) {
       const first = messages.find((m) => m.role === "user" && m.text);
       if (first) this.firstUserText = first.text.slice(0, PREVIEW_MAX);
@@ -209,11 +224,15 @@ export class AttachedSession {
     this.#applyMessageState(last);
   }
 
-  /** 一条 message 落地：更新 pending/角色/进入时刻。`turnPending` 返回 null（缺字段/不认识）时保持现状。 */
-  #applyMessageState(message) {
+  /** 一条 message 落地：更新 pending/角色/进入时刻。`turnPending` 返回 null（缺字段/不认识）时保持现状。
+   *
+   * `live: true` = 这条来自**新落盘的记录**（不是整份文件的重投影）：它给出了明确语义，
+   * 所以重同步挂账的 `resyncPendingLostAt` 到此为止 —— 该恢复 running 就恢复，该收口就收口。 */
+  #applyMessageState(message, { live = false } = {}) {
     const pending = message ? turnPending(message) : false;
     if (message) this.lastRole = message.role ?? null;
     if (pending === null) return;
+    if (live) this.resyncPendingLostAt = 0;
     if (pending && !this.pendingTurn) this.pendingSince = Date.now();
     if (!pending) this.pendingSince = 0;
     this.pendingTurn = pending;
@@ -263,7 +282,7 @@ export class AttachedSession {
       // 文件被替换/截断（桌面 fork/压缩后重写）：静默重同步，不补发历史（否则同一句话两个气泡）。
       this.log("attach resync", this.id, `ino=${stat.ino} size=${stat.size}`);
       this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
-      this.#refreshProjection();
+      this.#refreshProjection({ resynced: true });
       return;
     }
     this.tail.ino = stat.ino;
@@ -329,6 +348,19 @@ export class AttachedSession {
       this.#markRunning(this.#statusForPending());
       return;
     }
+    if (this.resyncPendingLostAt) {
+      // 重同步把 pending 抹掉了，但这不算收口证据：owner 心跳活着（`#tick` 顶部已复查）就继续转圈，
+      // 只认 30 min 兜底 / 新终态 message 落地（清标记后走下面分支）/ owner 掉线（`#tick` 顶部）。
+      if (Date.now() - (this.pendingSince || this.resyncPendingLostAt) >= ATTACH_PENDING_MAX_MS) {
+        this.log("attach resync pending timeout", this.id, `${this.lastRole ?? "?"} > ${ATTACH_PENDING_MAX_MS}ms`);
+        this.resyncPendingLostAt = 0;
+        this.pendingSince = 0;
+        this.#settle();
+        return;
+      }
+      this.#markRunning(this.#statusForPending());
+      return;
+    }
     if (this.state.status === "running" || this.state.status === "thinking") this.#settle();
   }
 
@@ -357,7 +389,7 @@ export class AttachedSession {
     if (!rec || rec.type !== "message" || !rec.message) return;
     const m = rec.message;
     // 每落一条 message 就刷新「这一轮还在不在跑」：收口/等待都由内容决定，不看静默时长。
-    this.#applyMessageState(m);
+    this.#applyMessageState(m, { live: true });
     const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
     if (m.role === "assistant") {
       this.state.messageCount += 1;
