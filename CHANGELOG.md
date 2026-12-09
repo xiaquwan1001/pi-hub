@@ -5,6 +5,25 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.20.1 — 2026-12-09
+
+**v0.20.0 复核收尾：建会话防连点下沉、失败回退不切草稿、菜单重定位、宽屏 ☰ 去重**
+
+- `createSessionIn()` 内加唯一在飞守卫（`creatingSession`，`finally` 复位）：组头 ＋ 还在飞时在展开的表单里回车
+  不会再发第二次 `POST /v1/sessions`；`＋` 连点仍静默忽略。
+- 建会话失败回退改走新的 `showNewSessionForm(cwd)`（只露表单、**不动草稿**）：当前会话还在眼前时，输入框继续是
+  这条会话的草稿；正常「开新窗口」路径（`openNewSession`）仍按 F7 切到 `n:<cwd>` 副本。
+- 活跃会话清单异步内容落地后重新 `openMenuAt` 量一次落点：长清单/矮窗口不再溢出视口底部。
+- 宽屏顶栏 `☰` 恒藏（收/开侧栏由抽屉头 `‹` 与图标栏 `›` 负责）：去掉展开态里两个按钮做同一件事的重复入口；
+  `<900px` 的抽屉语义不变。
+- 组头 `⋮ → 查看全部会话（N）` 补 `expandedGroups.add(cwd)`：截断组上不再是与尾部行重复的空操作。
+- 文案对齐行为：徽标 `title`（点开看清单，底部改上限）、README 的 `◔ 用量` 入口，清理 `⋯ → 用量统计` 漂移；
+  `.group-live` 阴影改用 `color-mix(in srgb, var(--ok) 20%, transparent)`，浅色主题跟随。
+- 测试加固（`test/web-ui.mjs`）：`#menu` 内按钮数必须正好 5（多一个重复入口即红）、绿点 `hidden = !groupHasActive(group)`、
+  `showNewSessionForm(target)` 正向 + 旧 `openNewSession(target)` 负向、宽屏 ☰ 恒藏、清单落地后重定位；
+  `bash .pi/plans/hub-gaps/gate.sh --lane webui` 归零；守卫三条断言做过变异自证（删在飞抛错 / 删 `finally` 复位 /
+删 ＋ 连点静默，各自必红，恢复后绿）。
+
 ## v0.20.0 — 2026-12-09
 
 **网页端入口去重与活跃可见性（用户实测反馈 4 条）+ ＋ 直达建会话**
