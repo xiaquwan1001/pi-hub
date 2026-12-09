@@ -160,7 +160,7 @@ try {
       const lines = res.out.trim().split("\n");
       check(`${flag} 首行是 pi-hub <version>`, res.code === 0 && /^pi-hub \d+\.\d+\.\d+/.test(lines[0]), `${res.code} ${res.out.trim()}`);
       check(`${flag} 含本文件绝对路径（双前缀坑）`, lines.some((l) => l.startsWith("entry  ") && l.includes(BIN)), res.out.trim().replace(/\n/g, " | "));
-      check(`${flag} 含 node 版本与可执行路径`, /^node {3}v\d+\.\d+\.\d+ \(\//m.test(res.out), res.out.trim().replace(/\n/g, " | "));
+      check(`${flag} 含 node 版本与可执行路径`, /^node {3}v\d+\.\d+\.\d+ \(.+node(\.exe)?\)$/m.test(res.out), res.out.trim().replace(/\n/g, " | "));
       check(`${flag} 不因端口被占而报错`, !/已被占用|listening on/.test(res.out + res.err));
     }
     const help = await runCli(["-h"], busy);
@@ -192,7 +192,7 @@ try {
     const args = ["--port", String(port), "--host", "127.0.0.1"];
     const stopped = await runCli(["status", ...args], { env });
     check("status 未运行 → 退出码 1 且说「未运行」", stopped.code === 1 && /未运行/.test(stopped.out), `${stopped.code} ${stopped.out.trim().split("\n")[1] ?? ""}`);
-    check("status 打印生效 maxLive 与安装位置", /上限 {2}\d+ live（来源 (settings|env|default)）/.test(stopped.out) && /安装 {2}.*bin\/pi-hub\.mjs/.test(stopped.out), stopped.out.trim().split("\n").slice(-4).join(" | "));
+    check("status 打印生效 maxLive 与安装位置", /上限 {2}\d+ live（来源 (settings|env|default)）/.test(stopped.out) && /安装 {2}.*bin[\\/]pi-hub\.mjs/.test(stopped.out), stopped.out.trim().split("\n").slice(-4).join(" | "));
     const json = await runCli(["status", "--json", ...args], { env });
     let parsed = null;
     try {

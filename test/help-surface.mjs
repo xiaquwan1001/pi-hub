@@ -123,7 +123,7 @@ try {
     const res = await runCli([flag]);
     check(`${flag} 退出码 0 且首行 pi-hub ${VERSION}`, res.code === 0 && res.out.split("\n")[0] === `pi-hub ${VERSION}`, res.out.trim().split("\n")[0]);
     check(`${flag} 含本文件绝对路径`, res.out.includes(BIN), res.out.trim().replace(/\n/g, " | "));
-    check(`${flag} 含 node 版本与 node 可执行路径`, new RegExp(`^node\\s+${process.version.replace(/\./g, "\\.")} \\(.+node\\)$`, "m").test(res.out), res.out.trim().replace(/\n/g, " | "));
+    check(`${flag} 含 node 版本与 node 可执行路径`, new RegExp(`^node\\s+${process.version.replace(/\./g, "\\.")} \\(.+node(\\.exe)?\\)$`, "m").test(res.out), res.out.trim().replace(/\n/g, " | "));
   }
 
   // ---------- 4. 被删命令：exit 2 + unknown command ----------
