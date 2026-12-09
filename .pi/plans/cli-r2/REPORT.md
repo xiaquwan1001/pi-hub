@@ -21,7 +21,8 @@
 - 全部相关单测 0；`npm run check` → `check-syntax: 94/94 files ok`
 - `npm view pi-hub-server version` → 0.22.1；`npm view pi-mailbox version` → 0.7.4（peer optional）
 - pi-plugins：`36e9e6c` + `de9d95b`，双推 origin/ustc，tag `pi-mailbox@0.7.4`，公开快照 `e733ecf`；`check-release-face` offline 16/0、`--verify-snapshot` 13/0、monorepo gate 33/0/4
-- 发版：commit `152976a` → npm `+ pi-hub-server@0.22.1` → tag `v0.22.1` → CI/Release 核验中
+- 发版：commit `152976a` → npm `+ pi-hub-server@0.22.1` → tag `v0.22.1` → tag CI **success** + Release `pi-hub-server-0.22.1.tgz`；master push CI success
+- registry 全新装（`/tmp/v221`）：`added 4 packages in 856ms`、`npm ls --all` = **5**（含根）、`node_modules` **1.7 MB**、`pi-hub -v` = `pi-hub 0.22.1`、`update --check` → `已是最新 v0.22.1`
 
 ## 遗留（本批不做）
 
