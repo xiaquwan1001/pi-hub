@@ -1017,3 +1017,132 @@ export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) 
   const unread = !streaming && !isCurrent && Number.isFinite(updated) && updated > seen;
   return { streaming, unread };
 }
+
+// ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
+//
+// 口径与安卓 `ChatScrollBar.kt` 同一套（PLAN `.pi/plans/chat-scroll-r2/PLAN.md` §1）：
+// - 「内容里的位置」一律从**底部**量（安卓是 reverseLayout；网页的 `scrollTop` 从顶部量，方向相反）；
+// - 轨道顶 = 最旧、轨底 = 最新，手指归一 `p = (fingerY - railTop) / railHeight`；
+// - 落点**线性**：Δy 走多远，内容就按 `contentPx / railHeightPx` 的比例走多远，不看段首、不吸附；
+// - 轮首（每条 user 消息）只画刻度当标记，不参与落点计算，也不做触感/停顿。
+// 这里全是纯函数（`test/web-model.mjs` 直接 import）：测量与画图在 `web/app.js`。
+
+/** 可见窗口块的最小/最大高度比例（块不短于 6px 视觉，最长不超过半屏）。 */
+export const PROGRESS_WINDOW_MIN_RATIO = 0.06;
+export const PROGRESS_WINDOW_MAX_RATIO = 0.55;
+
+/** 拖动预览最多字符数（超了加省略号），与安卓 `SCROLL_BAR_PREVIEW_MAX_CHARS` 同值。 */
+export const PROGRESS_PREVIEW_MAX_CHARS = 40;
+
+/** 右缘命中区宽度（px）：只有这条竖条内起手才被进度条接管。 */
+export const PROGRESS_HIT_WIDTH_PX = 18;
+
+/** 一条渲染项高度都没测到时用的估值（px，同安卓 `SCROLL_BAR_ESTIMATED_ROW_PX`）。 */
+export const PROGRESS_ESTIMATED_ROW_PX = 200;
+
+/**
+ * 手指 y（视口坐标）→ `#messages.scrollTop` 目标值。**线性、不吸附、不读段数组**：
+ * 结果只由 content/viewport/rail 几何决定，换成另一组段首答案一个字节都不变。
+ *
+ * 距底部目标 `o = (1 - p) * maxScroll`（clamp 0..maxScroll，`maxScroll = contentPx - viewportPx`），
+ * 再换算成顶部量的 `scrollTop = maxScroll - o`，等价于 `p * maxScroll`（PLAN §1.1）。
+ * 分母是**可滚距离**、不是内容总高：整条轨道都是有效行程，不会在底部留一段拖了不动的死区。
+ *
+ * @param {{contentPx:number, viewportPx:number, railTopPx:number, railHeightPx:number, fingerY:number}} geo
+ * @returns {number} 目标 `scrollTop`（0 = 最旧，content-viewport = 最新）
+ */
+export function progressScrollTop({ contentPx = 0, viewportPx = 0, railTopPx = 0, railHeightPx = 0, fingerY = 0 }) {
+  const content = Number(contentPx) || 0;
+  const viewport = Number(viewportPx) || 0;
+  const maxScroll = Math.max(0, content - viewport);
+  if (maxScroll <= 0 || !(Number(railHeightPx) > 0)) return 0;
+  const p = Math.min(1, Math.max(0, (Number(fingerY) - Number(railTopPx)) / Number(railHeightPx)));
+  const fromBottom = Math.min(maxScroll, Math.max(0, (1 - p) * maxScroll));
+  return Math.min(maxScroll, Math.max(0, maxScroll - fromBottom));
+}
+
+/**
+ * 可见窗口块（比例）：块顶 `1 - (offsetFromBottom + viewport) / content`、块高 `viewport / content`
+ * （clamp 0.06..0.55）。网页的 `offsetFromBottom = scrollHeight - scrollTop - clientHeight`，
+ * 代入后块顶就是 `scrollTop / content`；块顶再夹到 `[0, 1 - 块高]`，到底时块不会溢出轨道。
+ *
+ * @param {{contentPx:number, viewportPx:number, scrollTop:number}} pos
+ * @returns {{top:number, height:number}} 0 = 最旧/轨道顶，1 = 最新/轨道底
+ */
+export function progressWindow({ contentPx = 0, viewportPx = 0, scrollTop = 0 }) {
+  const content = Number(contentPx) || 0;
+  const viewport = Number(viewportPx) || 0;
+  if (content <= 0 || viewport <= 0) return { top: 0, height: PROGRESS_WINDOW_MIN_RATIO };
+  const height = Math.min(PROGRESS_WINDOW_MAX_RATIO, Math.max(PROGRESS_WINDOW_MIN_RATIO, viewport / content));
+  const top = Math.min(1 - height, Math.max(0, (Number(scrollTop) || 0) / content));
+  return { top, height };
+}
+
+/**
+ * 每行上边缘距内容底部的像素（行间距算在该行下方）：段首刻度位置 = `1 - tops[i] / content`。
+ * 逐行累加，`rowHeights` 与渲染项同序（顶 → 底）。
+ *
+ * @param {number[]} rowHeights 每行高度（px，未测得的先用 `progressRowHeights` 估好）
+ * @param {number} [gapPx] 相邻两行之间的间距（`.messages` 的 flex row-gap）
+ * @returns {number[]}
+ */
+export function progressRowTops(rowHeights, gapPx = 0) {
+  const rows = Array.isArray(rowHeights) ? rowHeights : [];
+  const gap = Number(gapPx) || 0;
+  const tops = new Array(rows.length);
+  let fromBottom = 0;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    fromBottom += (Number(rows[i]) || 0) + (i < rows.length - 1 ? gap : 0);
+    tops[i] = fromBottom;
+  }
+  return tops;
+}
+
+/**
+ * 未测得的高度用**已测得项的中位数**估（安卓同一口径，避免首帧/隐藏态刻度乱跳）；
+ * 一个都没测到（首帧空内容）用 `fallbackPx`。
+ *
+ * @param {Array<number|null|undefined>} measured 按行序；null/0 = 未测得
+ * @param {number} [fallbackPx]
+ * @returns {number[]}
+ */
+export function progressRowHeights(measured, fallbackPx = PROGRESS_ESTIMATED_ROW_PX) {
+  const rows = Array.isArray(measured) ? measured : [];
+  const known = rows.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  const median = known.length ? known[Math.floor(known.length / 2)] : fallbackPx;
+  return rows.map((v) => (Number.isFinite(v) && v > 0 ? v : median));
+}
+
+/**
+ * 段首刻度在轨道上的 y 比例（0 = 轨道顶/最旧，1 = 轨道底/最新）。
+ * 只用于画 2px 标记：**不参与落点计算**。
+ */
+export function progressTickRatio(startPxFromBottom, contentPx) {
+  const content = Number(contentPx) || 0;
+  if (content <= 0) return 0;
+  return Math.min(1, Math.max(0, 1 - (Number(startPxFromBottom) || 0) / content));
+}
+
+/**
+ * 拖动预览文案：取该轮 user 消息正文的**首个非空行**，超过 `maxChars` 截断加省略号；
+ * 只有附件（正文为空）给「（附件）」。只用于提示，不影响落点。
+ */
+export function progressPreviewText(text, maxChars = PROGRESS_PREVIEW_MAX_CHARS) {
+  const line = String(text ?? "")
+    .split("\n")
+    .map((s) => s.trim())
+    .find((s) => s.length > 0);
+  if (!line) return "（附件）";
+  return line.length > maxChars ? `${line.slice(0, maxChars)}…` : line;
+}
+
+/**
+ * 起手点是否落在右缘命中区内（`clientX` 从窗口左数，`rightPx` = 消息区右缘）。
+ * 只有命中区内才接管手势，其它区域照常滚列表/选文字。
+ */
+export function progressHitTest(clientX, rightPx, hitWidthPx = PROGRESS_HIT_WIDTH_PX) {
+  const x = Number(clientX);
+  const right = Number(rightPx);
+  if (!Number.isFinite(x) || !Number.isFinite(right)) return false;
+  return x <= right && x >= right - hitWidthPx;
+}

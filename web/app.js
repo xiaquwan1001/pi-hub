@@ -39,6 +39,13 @@ import {
   olderSessionsQuery,
   parseCollapsedGroups,
   pickSessionModel,
+  progressHitTest,
+  progressPreviewText,
+  progressRowHeights,
+  progressRowTops,
+  progressScrollTop,
+  progressTickRatio,
+  progressWindow,
   releaseView,
   sessionIndicator,
   sessionTitle,
@@ -990,6 +997,7 @@ function appendItemEl(item) {
   const el = buildItemEl(item);
   box.append(el);
   patchItem(item);
+  scheduleProgress();
   // 新消息只在贴底时跟随（F8）；用户上滑后在读上文，位置必须原地不动
   if (state.pinned) scrollToBottom();
 }
@@ -1117,6 +1125,9 @@ function patchBlock(item, block) {
 function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
+  // 高度可能变了（流式正文/工具卡展开）：这一条要重量，其它条目继续吃缓存
+  progress.dirty.add(item);
+  progressInvalidate();
   if (item.role === "user") {
     refs.bubble.innerHTML = renderMarkdown(item.text);
     return;
@@ -1180,6 +1191,8 @@ function renderMessages({ keepScroll = false } = {}) {
     empty.className = "empty";
     empty.textContent = state.sessionId ? "还没有消息，直接发第一条吧。" : "从左上角选一个会话，或新建一个。";
     box.append(empty);
+    progressInvalidate();
+    drawProgress();
     return;
   }
   // 先离屏拼好再一次性插入：逐条 append 会让每条消息各触发一次布局，
@@ -1192,6 +1205,9 @@ function renderMessages({ keepScroll = false } = {}) {
   }
   box.append(frag);
   syncTurnActions();
+  // 渲染项整批换了（item 对象全新建）：高度表与刻度一起失效，窗口块按新的 scrollHeight 重画
+  progressInvalidate({ heights: true });
+  drawProgress();
   // 整屏重画只在开会话/载入历史时发生（F8 的「主动进入」），默认强制贴底；
   // 「加载更早」是 prepend，必须由调用方先 captureScrollAnchor 再 restore，绝不贴底。
   if (!keepScroll) scrollToBottom();
@@ -1204,6 +1220,283 @@ function scrollToBottom() {
   state.pinned = true;
   state.lastScrollTop = box.scrollTop;
   $("btn-jump").hidden = true;
+}
+
+// ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
+//
+// 与安卓 `ChatScrollBar` 同一套几何口径（PLAN `.pi/plans/chat-scroll-r2/PLAN.md` §1），映射全在
+// `model.js` 的纯函数里，这里只做测量 + 接线：
+// - **线性均匀拖拽**：手指在轨道内走 Δy，内容按 `contentPx / railHeightPx` 的比例走，不在刻度处吸附/停顿；
+// - 轮首（每条 user 消息）只画 2px 刻度当标记，不参与落点计算；
+// - 只有右缘 18px 内起手才接管（容器本身就是那 18px 宽的透明命中区），其它区域照常滚动/选字；
+// - 纯视觉辅助（容器 aria-hidden），内容可读性不押在它身上。
+
+/** 松手后轨道保持粗的时长（ms，与安卓 `SCROLL_BAR_ACTIVE_HOLD_MS` 同值）。 */
+const PROGRESS_RELEASE_HOLD_MS = 300;
+
+const progress = {
+  dragging: false,
+  pointerId: -1,
+  /** 手势用的轨道几何（视口 px，取自 track 的 rect；只在起手/尺寸变化时量）。 */
+  railTop: 0,
+  railHeight: 0,
+  /** 容器顶（视口 px）：预览气泡按手指 y 定位用。 */
+  barTop: 0,
+  /** 条目对象 → 高度（本地 px）。网页没有虚拟列表，渲染项可直接量；身份在列表重建前不变。 */
+  heights: new Map(),
+  /** 这一批里被 patch 过的条目：高度要重量，其它条目直接吃缓存。 */
+  dirty: new Set(),
+  /** 渲染项/字号变化就 +1；刻度 DOM 用它判断要不要重建（滚动帧一律不重建）。 */
+  rev: 0,
+  ticksRev: -1,
+  /** 轮首刻度：[{ratio, preview}]，ratio 0=轨道顶/最旧。 */
+  ticks: [],
+  drawFrame: 0,
+  seekFrame: 0,
+  pendingY: 0,
+  idleTimer: 0,
+};
+
+/** 渲染项换了（新消息 / prepend / 整屏重画）：高度表与刻度一起失效。 */
+function progressInvalidate({ heights = false } = {}) {
+  progress.rev += 1;
+  if (heights) progress.heights.clear();
+}
+
+/**
+ * 把进度条贴到消息区右缘：容器 top/height = `#messages` 的实测矩形。
+ * `#app` 是 `position: fixed`，天然是绝对定位的定位祖先，不用额外加 `position: relative`。
+ */
+function positionProgressRail() {
+  const bar = $("scroll-progress");
+  const box = $("messages");
+  if (!bar || !box) return;
+  const rect = box.getBoundingClientRect();
+  const appTop = $("app").getBoundingClientRect().top;
+  bar.style.top = `${Math.round(rect.top - appTop)}px`;
+  bar.style.height = `${Math.round(rect.height)}px`;
+  progress.barTop = rect.top;
+  const track = $("scroll-progress-track");
+  if (track) {
+    const rail = track.getBoundingClientRect();
+    progress.railTop = rail.top;
+    progress.railHeight = rail.height;
+  }
+}
+
+/** 窗口块（当前可见范围）。滚动帧只碰 transform/height，不重建 DOM（PLAN §4）。 */
+function drawProgress() {
+  const bar = $("scroll-progress");
+  const box = $("messages");
+  const track = $("scroll-progress-track");
+  const block = $("scroll-progress-window");
+  if (!bar || !box || !track || !block) return;
+  const contentPx = box.scrollHeight;
+  const viewportPx = box.clientHeight;
+  // 内容不够一屏就没有可滚的：整条收起，别在空会话/短会话右侧留一条静态噪点
+  const scrollable = contentPx - viewportPx > 1;
+  bar.hidden = !scrollable && !progress.dragging;
+  if (!scrollable) return;
+  const win = progressWindow({ contentPx, viewportPx, scrollTop: box.scrollTop });
+  // translateY 用布局 px（track.clientHeight，不受缩放的 rect 影响）；轨道本身高 = 100%
+  block.style.height = `${win.height * 100}%`;
+  block.style.transform = `translateY(${(win.top * track.clientHeight).toFixed(2)}px)`;
+}
+
+/** 合帧：滚动事件可能每帧来好几个，画窗口块并到下一帧一次。 */
+function scheduleProgress() {
+  if (progress.drawFrame) return;
+  progress.drawFrame = requestAnimationFrame(() => {
+    progress.drawFrame = 0;
+    drawProgress();
+  });
+}
+
+/**
+ * 刻度 = 每轮对话的开头（每条 user 消息），**只做标记**。
+ * 高度按条目缓存、只重量被 patch 过的条目；量不到（隐藏/首帧）用已测得的中位数估（与安卓同口径）。
+ * 只在渲染项变化后重建一次（`progress.ticksRev` 比对），滚动/hover 不重建。
+ */
+function buildProgressTicks() {
+  const box = $("messages");
+  const host = $("scroll-progress-ticks");
+  if (!box || !host) return;
+  const items = state.items ?? [];
+  const boxRect = box.getBoundingClientRect();
+  // `.messages` 上有 zoom（字号档位）：rect 是缩放后的 px，scrollHeight/clientHeight 是本地 px
+  const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
+  const measured = items.map((item) => {
+    if (!progress.dirty.has(item) && progress.heights.has(item)) return progress.heights.get(item);
+    const px = item.el ? item.el.getBoundingClientRect().height / scale : 0;
+    progress.dirty.delete(item);
+    if (!(px > 0)) return 0;
+    progress.heights.set(item, px);
+    return px;
+  });
+  const heights = progressRowHeights(measured);
+  const gapPx = Number.parseFloat(getComputedStyle(box).rowGap) || 0;
+  const tops = progressRowTops(heights, gapPx);
+  const contentPx = box.scrollHeight;
+  host.textContent = "";
+  const frag = document.createDocumentFragment();
+  const ticks = [];
+  items.forEach((item, index) => {
+    if (item.role !== "user") return;
+    const ratio = progressTickRatio(tops[index], contentPx);
+    const tick = document.createElement("div");
+    tick.className = "scroll-progress-tick";
+    tick.style.top = `${(ratio * 100).toFixed(3)}%`;
+    frag.append(tick);
+    ticks.push({ ratio, preview: progressPreviewText(item.text) });
+  });
+  host.append(frag);
+  progress.ticks = ticks;
+  progress.ticksRev = progress.rev;
+}
+
+/** 需要时重建刻度（渲染项没变就直接复用上一次的 DOM）。 */
+function refreshProgressTicks() {
+  if (progress.ticksRev === progress.rev) return;
+  positionProgressRail();
+  buildProgressTicks();
+}
+
+/** 常驻 3px / 激活 6px + 刻度显隐都挂在容器的 `.active` 上。 */
+function setProgressActive(on) {
+  const bar = $("scroll-progress");
+  if (!bar) return;
+  clearTimeout(progress.idleTimer);
+  progress.idleTimer = 0;
+  bar.classList.toggle("active", on);
+  if (on) refreshProgressTicks();
+  else $("scroll-progress-preview").hidden = true;
+}
+
+/** 松手/移出后回常态（拖动中不回落）。 */
+function scheduleProgressIdle(delayMs = PROGRESS_RELEASE_HOLD_MS) {
+  clearTimeout(progress.idleTimer);
+  progress.idleTimer = setTimeout(() => {
+    progress.idleTimer = 0;
+    if (progress.dragging) return;
+    setProgressActive(false);
+  }, delayMs);
+}
+
+/** 落在手指附近的轮首只用来填预览气泡（≤40 字），**不参与落点**。 */
+function updateProgressPreview(clientY) {
+  const preview = $("scroll-progress-preview");
+  if (!preview) return;
+  if (!progress.ticks.length || progress.railHeight <= 0) {
+    preview.hidden = true;
+    return;
+  }
+  const p = Math.min(1, Math.max(0, (clientY - progress.railTop) / progress.railHeight));
+  let best = null;
+  for (const tick of progress.ticks) {
+    if (!best || Math.abs(tick.ratio - p) < Math.abs(best.ratio - p)) best = tick;
+  }
+  preview.textContent = best?.preview ?? "";
+  preview.style.top = `${Math.round(clientY - progress.barTop)}px`;
+  preview.hidden = !preview.textContent;
+}
+
+/**
+ * 手指/鼠标 y → `#messages.scrollTop`：**线性、每帧直接赋值**（无平滑动画、无 scrollIntoView、
+ * 不在刻度处停顿）。拖动/点击都算用户意图 ⇒ 清 `state.pinned`（流式增量不再把视图拽回底部）。
+ */
+function progressSeek(clientY) {
+  const box = $("messages");
+  if (!box) return;
+  const target = progressScrollTop({
+    contentPx: box.scrollHeight,
+    viewportPx: box.clientHeight,
+    railTopPx: progress.railTop,
+    railHeightPx: progress.railHeight,
+    fingerY: clientY,
+  });
+  if (box.scrollTop !== target) box.scrollTop = target;
+  state.pinned = false;
+  state.lastScrollTop = box.scrollTop;
+  $("btn-jump").hidden = false;
+  drawProgress();
+  updateProgressPreview(clientY);
+}
+
+/** 渲染项变了 / 尺寸变了：高度表与刻度一起失效，位置重贴一次。 */
+function progressRemeasure() {
+  progressInvalidate({ heights: true });
+  positionProgressRail();
+  scheduleProgress();
+}
+
+/**
+ * 进度条手势接线：只在右缘 18px 内起手才接管（容器本身就是那条透明命中区），
+ * 单击与拖动走同一套线性映射（手指在哪，内容就到哪），拖动合帧到 requestAnimationFrame。
+ */
+function bindScrollProgress() {
+  const bar = $("scroll-progress");
+  const track = $("scroll-progress-track");
+  if (!bar || !track) return;
+  const mine = (event) => progress.dragging && event.pointerId === progress.pointerId;
+  bar.addEventListener("pointerdown", (event) => {
+    if (event.button) return; // 只认主键 / 单指
+    if (!progressHitTest(event.clientX, bar.getBoundingClientRect().right)) return; // 命中区外不接管
+    positionProgressRail();
+    if (!(progress.railHeight > 0)) return;
+    event.preventDefault();
+    progress.pointerId = event.pointerId;
+    progress.dragging = true;
+    progress.pendingY = event.clientY;
+    // 捕获指针：手指/鼠标滑出 18px 后仍由这条轨道接管（拿不到捕获也不影响拖动本身）
+    try {
+      bar.setPointerCapture?.(event.pointerId);
+    } catch {
+      /* 合成事件/已被释放的 pointerId：忽略 */
+    }
+    setProgressActive(true);
+    progressSeek(event.clientY);
+  });
+  bar.addEventListener("pointermove", (event) => {
+    if (!mine(event)) return;
+    event.preventDefault();
+    progress.pendingY = event.clientY;
+    if (progress.seekFrame) return;
+    progress.seekFrame = requestAnimationFrame(() => {
+      progress.seekFrame = 0;
+      if (progress.dragging) progressSeek(progress.pendingY);
+    });
+  });
+  const endDrag = (event) => {
+    if (!mine(event)) return;
+    progress.dragging = false;
+    progress.pointerId = -1;
+    try {
+      if (bar.hasPointerCapture?.(event.pointerId)) bar.releasePointerCapture(event.pointerId);
+    } catch {
+      /* 同上 */
+    }
+    scheduleProgressIdle(PROGRESS_RELEASE_HOLD_MS);
+  };
+  bar.addEventListener("pointerup", endDrag);
+  bar.addEventListener("pointercancel", endDrag);
+  // 鼠标悬停也显刻度（触屏没有 hover，靠按下）
+  bar.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch") return;
+    positionProgressRail();
+    setProgressActive(true);
+  });
+  bar.addEventListener("pointerleave", () => {
+    if (!progress.dragging) scheduleProgressIdle(120);
+  });
+  // 消息区尺寸变了（窗口缩放 / 输入框长高 / 字号档位）：轨道重贴 + 窗口块重画
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(() => {
+      positionProgressRail();
+      scheduleProgress();
+    }).observe($("messages"));
+  }
+  positionProgressRail();
+  scheduleProgress();
 }
 
 // ---------- 用量（每轮行 + 直达条 ◔ 用量弹层，W4） ----------
@@ -2878,6 +3171,8 @@ function applyFontScale() {
   const mode = normalizeFontScale(store(STORE_KEYS.fontScale));
   document.documentElement.dataset.font = mode;
   document.documentElement.style.setProperty("--message-zoom", String(fontScaleZoom(mode)));
+  // 字号档位改的是 .messages 的 zoom：行高跟着变，高度表与轨道位置都要重量
+  progressRemeasure();
 }
 
 function historyCacheStats() {
@@ -3579,8 +3874,11 @@ function wire() {
     else if (top < prev - 2) state.pinned = false;
     state.lastScrollTop = top;
     $("btn-jump").hidden = state.pinned;
+    // 窗口块只跟着 scroll 更新（合帧，不重建 DOM）
+    scheduleProgress();
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
+  bindScrollProgress();
   $("messages").addEventListener("click", async (event) => {
     const copy = event.target.closest("[data-copy]");
     if (!copy) return;

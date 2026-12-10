@@ -46,6 +46,13 @@ import {
   orderBlocks,
   pairTools,
   sessionIndicator,
+  progressHitTest,
+  progressPreviewText,
+  progressRowHeights,
+  progressRowTops,
+  progressScrollTop,
+  progressTickRatio,
+  progressWindow,
   turnTails,
   toolInputText,
   toolStateText,
@@ -555,6 +562,103 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     return r.streaming && !r.unread;
   })());
   check("sessionIndicator：坏 updatedAt 不误判", sessionIndicator({ updatedAt: "nope" }, { readAtMs: 0 }).unread === false);
+}
+
+// ---------- 会话右侧进度条：线性映射 / 与段集合无关 / 端部钳位（chat-scroll-r2 lane W） ----------
+{
+  // 同一条内容：content=10000、viewport=1000 ⇒ maxScroll=9000，轨道 600px 高、顶在 y=100
+  const geo = { contentPx: 10_000, viewportPx: 1_000, railTopPx: 100, railHeightPx: 600 };
+  const top = (dy) => progressScrollTop({ ...geo, fingerY: 100 + dy });
+
+  // 线性：轨内每走 60px（1/10 轨高）目标 scrollTop 等差 900px = maxScroll/10，**整条轨道都是有效行程**
+  const readouts = [0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600].map(top);
+  const steps = readouts.slice(1).map((v, i) => v - readouts[i]);
+  check(
+    "progressScrollTop：轨内位移等差 ⇒ scrollTop 等差（线性，含轨底那一格）",
+    steps.every((d) => Math.abs(d - 900) < 1e-6),
+    steps.map((d) => d.toFixed(0)).join(","),
+  );
+  check("progressScrollTop：顶=0（最旧）、轨底=maxScroll（最新）", readouts[0] === 0 && readouts[10] === 9_000);
+  check(
+    "progressScrollTop：中点 = 可滚距离一半（scrollTop = p·maxScroll）",
+    top(300) === 4_500,
+    `p=0.5 → ${top(300)}`,
+  );
+
+  // 死区回归（R2 的核心诉求）：content=2721 / viewport=655 ⇒ maxScroll=2066，轨道 639px 高、顶在 y=146
+  {
+    const dead = { contentPx: 2_721, viewportPx: 655, railTopPx: 146, railHeightPx: 639 };
+    const at = (p) => progressScrollTop({ ...dead, fingerY: 146 + p * 639 });
+    const five = [0, 0.25, 0.5, 0.75, 1].map(at);
+    const maxScroll = 2_721 - 655;
+    check(
+      "progressScrollTop：p=0/¼/½/¾/1 ⇒ scrollTop = 0/¼/½/¾/1 个 maxScroll（无死区）",
+      five.every((v, i) => Math.abs(v - (i * maxScroll) / 4) < 1e-9),
+      five.map((v) => v.toFixed(1)).join(" / "),
+    );
+    // 老口径在地板前 24% 就不动了：现在轨底最后 1% 仍然按比例走
+    check(
+      "progressScrollTop：轨底最后一段仍按比例走（p=0.99 未到 maxScroll）",
+      Math.abs(at(0.99) - 0.99 * maxScroll) < 1e-9 && at(0.99) < maxScroll,
+      `p=0.99 → ${at(0.99).toFixed(1)}（maxScroll ${maxScroll}）`,
+    );
+  }
+
+  // 与段集合无关：同一 y 传进另一组段首（甚至把段数组塞进参数）答案不变
+  const withSegments = progressScrollTop({
+    ...geo,
+    fingerY: 100 + 180,
+    segments: [0, 1200, 4800, 9000],
+    segmentCount: 4,
+  });
+  check("progressScrollTop：结果与段集合无关（不读段数组）", withSegments === top(180));
+  const otherLayout = progressScrollTop({ ...geo, contentPx: 10_000, viewportPx: 1_000, fingerY: 160, railHeightPx: 300 });
+  check("progressScrollTop：轨道高度变了也只按几何走（Δy 等比）", otherLayout === 1_800);
+
+  // 端部钳位：轨外越界不抛、钳到两端
+  check(
+    "progressScrollTop：fingerY 高于轨道顶 ⇒ 0",
+    top(-400) === 0 && progressScrollTop({ ...geo, fingerY: -1e9 }) === 0,
+  );
+  check(
+    "progressScrollTop：fingerY 在轨道底及以下 ⇒ maxScroll（不越过末尾）",
+    top(600) === 9_000 && top(900) === 9_000 && progressScrollTop({ ...geo, fingerY: 1e9 }) === 9_000,
+  );
+  check(
+    "progressScrollTop：内容不足一屏 / 轨道未测得 ⇒ 0（不抛）",
+    progressScrollTop({ contentPx: 500, viewportPx: 900, railTopPx: 0, railHeightPx: 600, fingerY: 300 }) === 0 &&
+      progressScrollTop({ contentPx: 9_000, viewportPx: 900, railTopPx: 0, railHeightPx: 0, fingerY: 300 }) === 0 &&
+      progressScrollTop({}) === 0,
+  );
+
+  // 窗口块：块顶 = scrollTop/content，块高 = viewport/content（clamp 0.06..0.55）
+  const mid = progressWindow({ contentPx: 10_000, viewportPx: 1_000, scrollTop: 4_500 });
+  check("progressWindow：块顶/块高比例", Math.abs(mid.top - 0.45) < 1e-9 && Math.abs(mid.height - 0.1) < 1e-9);
+  const bottom = progressWindow({ contentPx: 10_000, viewportPx: 1_000, scrollTop: 9_000 });
+  check("progressWindow：到底时块底贴轨底（块顶 ≤ 1 - 块高）", Math.abs(bottom.top + bottom.height - 1) < 1e-9);
+  const tiny = progressWindow({ contentPx: 100_000, viewportPx: 1_000, scrollTop: 0 });
+  check("progressWindow：块高下限 0.06", tiny.height === 0.06);
+  const huge = progressWindow({ contentPx: 1_000, viewportPx: 2_000, scrollTop: 0 });
+  check("progressWindow：块高上限 0.55", huge.height === 0.55 && huge.top === 0);
+
+  // 刻度：轮首（user 消息）位置，只做标记
+  check("progressTickRatio：最旧行 = 1 - Σh/content", Math.abs(progressTickRatio(9_000, 10_000) - 0.1) < 1e-9);
+  check("progressTickRatio：贴底/越界钳到 0", progressTickRatio(0, 10_000) === 1 && progressTickRatio(20_000, 10_000) === 0 && progressTickRatio(5, 0) === 0);
+  const tops = progressRowTops([100, 200, 300], 10);
+  check("progressRowTops：顶行距底 = Σh + 行间距", tops[0] === 620 && tops[1] === 510 && tops[2] === 300);
+  check("progressRowTops：空输入不抛", progressRowTops(null).length === 0);
+
+  // 未测得高度用中位数估
+  // 中位数取上中位（与安卓 `measured[size / 2]` 同口径）
+  const filled = progressRowHeights([null, 100, 300, 0]);
+  check("progressRowHeights：未测得用已测得中位数", filled[0] === 300 && filled[3] === 300 && filled[1] === 100 && filled[2] === 300);
+  check("progressRowHeights：一个都没测得用估值", progressRowHeights([null, null], 180).every((v) => v === 180) && progressRowHeights([null])[0] === 200);
+
+  // 预览文案 / 命中区
+  check("progressPreviewText：取首个非空行", progressPreviewText("\n\n  第一行  \n第二行") === "第一行");
+  check("progressPreviewText：超 40 字截断加省略号", progressPreviewText("字".repeat(60)).length === 41 && progressPreviewText("字".repeat(60)).endsWith("…"));
+  check("progressPreviewText：只有附件给占位", progressPreviewText("") === "（附件）" && progressPreviewText(null) === "（附件）");
+  check("progressHitTest：右缘 18px 内命中、外面不接管", progressHitTest(990, 1_000) && progressHitTest(983, 1_000) && !progressHitTest(981, 1_000) && !progressHitTest(1_001, 1_000));
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

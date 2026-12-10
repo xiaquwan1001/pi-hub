@@ -980,7 +980,8 @@ select:focus {
 
 .jump {
   position: absolute;
-  right: 14px;
+  /* 让开右侧 18px 的进度条命中区（chat-scroll-r2）：否则「↓ 最新」会盖住轨道下半截 */
+  right: 22px;
   bottom: calc(96px + var(--safe-bottom));
   z-index: 20;
   border: 1px solid var(--line);
@@ -990,6 +991,106 @@ select:focus {
   padding: 6px 12px;
   font-size: 12px;
   cursor: pointer;
+}
+
+/* ---------- 会话右侧进度条（chat-scroll-r2 lane W） ---------- */
+/*
+ * 常驻 3px 半透明轨道 + 可见范围窗口块；按下/拖动变 6px，轮首刻度只在 hover/拖动时显示。
+ * 容器本身就是右缘 18px 宽的透明命中区（不挤占正文，区外照常滚列表/选字）；
+ * 它的 top/height 与窗口块/刻度的位置由 app.js 按实测几何写入（几何不写死在 CSS 里）。
+ */
+.scroll-progress {
+  position: absolute;
+  right: 0;
+  width: 18px;
+  z-index: 12;
+  cursor: pointer;
+  /* 拖动时别让浏览器把页面当成滚动/长按选中 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.scroll-progress-track {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  /* 颜色跟着主题（`--fg` 派生）：亮色主题下白色轨道会看不见 */
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  transition: width 140ms ease, background-color 140ms ease;
+}
+
+.scroll-progress.active .scroll-progress-track {
+  width: 6px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+
+.scroll-progress-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  /* 首帧值（真实比例由 app.js 覆盖）：块高 = viewport/content，clamp 0.06..0.55 */
+  height: 20%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 40%, transparent);
+  will-change: transform, height;
+}
+
+.scroll-progress.active .scroll-progress-window {
+  background: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+
+.scroll-progress-ticks {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.scroll-progress.active .scroll-progress-ticks {
+  opacity: 1;
+}
+
+/* 轮首刻度：2px 细线，比轨道宽 2px（轨道 3px 时 5px、激活 6px 时 8px） */
+.scroll-progress-tick {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  height: 2px;
+  /* 比窗口块更实一点：刻度过窗口块时也要看得见 */
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--fg) 85%, transparent);
+}
+
+/* 拖动预览：轨道左侧浮出 1 行（最近轮首正文首行，>40 字省略，≤180px 宽） */
+.scroll-progress-preview {
+  position: absolute;
+  right: 14px;
+  transform: translateY(-50%);
+  max-width: 180px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raise);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* 窄屏（≤600px）也要能摸到：命中区不变，只把预览放宽一点点别挤掉正文 */
+@media (max-width: 600px) {
+  .scroll-progress-preview {
+    max-width: 160px;
+  }
 }
 
 /* ---------- 输入区 ---------- */

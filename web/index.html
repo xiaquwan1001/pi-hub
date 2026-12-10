@@ -109,6 +109,19 @@
 
       <main id="messages" class="messages" tabindex="0"></main>
 
+      <!--
+        会话右侧进度条（chat-scroll-r2 lane W）：纯视觉辅助（aria-hidden），可读性不依赖它。
+        容器本身就是右缘 18px 宽的透明命中区，只有在这条竖条内起手才接管手势；
+        窗口块 = 当前可见范围，2px 刻度 = 每轮对话的开头（只做标记，拖拽线性不吸附）。
+      -->
+      <div id="scroll-progress" class="scroll-progress" aria-hidden="true">
+        <div id="scroll-progress-track" class="scroll-progress-track">
+          <div id="scroll-progress-window" class="scroll-progress-window"></div>
+          <div id="scroll-progress-ticks" class="scroll-progress-ticks"></div>
+        </div>
+        <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
+      </div>
+
       <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
 
       <footer class="composer">
