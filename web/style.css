@@ -1520,6 +1520,26 @@ select:focus {
   padding: 10px 10px 10px 48px;
 }
 
+/* 抽屉内的「收起侧栏」（用户要求：整条侧栏要有一个看得见的收起入口）。
+   与左上角 ☰ 同一个动作（toggleSidebar）；这里只是把入口放到用户视线所在的抽屉顶部。 */
+.drawer-head .drawer-collapse {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--fg-dim);
+  background: var(--bg-raise);
+  border: 1px solid var(--line);
+}
+
+.drawer-head .drawer-collapse:hover,
+.drawer-head .drawer-collapse:focus-visible {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
 .session-list {
   flex: 1;
   overflow-y: auto;

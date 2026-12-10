@@ -105,6 +105,19 @@ check(
 );
 check("折叠/展开后钉住滚动锚点", app.includes("captureScrollAnchor()") && app.includes("restoreScrollAnchor(anchor)"));
 check("顶栏 ☰ 切折叠（不是只开抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
+// 用户 2026-12-10：「整条会话侧栏没法收起」⇒ 抽屉顶部要有一个显式收起键（与 ☰ 同一动作）
+check(
+  "抽屉顶部有「收起侧栏」按钮（aria-label+title）",
+  /id="btn-drawer-collapse"[^>]*aria-label="收起侧栏"[^>]*title="收起侧栏"/.test(html),
+);
+check(
+  "抽屉收起键已接线到 toggleSidebar",
+  /\$\("btn-drawer-collapse"\)\.addEventListener\("click", toggleSidebar\)/.test(app),
+);
+check(
+  "抽屉收起键有样式（不是裸文本按钮）",
+  /\.drawer-head \.drawer-collapse\s*\{/.test(css) && /\.drawer-collapse:hover/.test(css),
+);
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));

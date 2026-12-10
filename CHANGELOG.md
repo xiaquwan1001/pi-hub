@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.2 — 2026-12-10
+
+**侧栏收起入口放到抽屉自己顶部**（用户报「整条会话侧栏没法收起」）
+
+- 原来只有左上角那个 fixed 的 `☰`（8–44px 窄带、视觉上还被抽屉压着）是侧栏开关；抽屉里没有任何收起控件。
+  现在 `#btn-drawer-collapse`（`‹`，抽屉头右侧）与它**同一动作**（`toggleSidebar`）：≥900px 切 56px 图标栏、
+  <900px 关抽屉；`aria-expanded` 跟着展开态走。往返都用 localStorage 记忆（`pihub.sidebarCollapsed` 不变）。
+- `sw.js` 缓存壳 `pihub-shell-v5 → v6`：改了 HTML/CSS/JS 必须让老页面拿到新壳（否则点不到新按钮）。
+- 回归：`test/web-ui.mjs` 新增 3 条（按钮存在/已接线/有样式），整套仍 0 FAIL。
+
 ## v0.25.1 — 2026-12-10
 
 **修复 SSE 订阅时的两处「客户端只能靠事件流猜状态」缺口（长工具等待没有停止键 / 重启后网页不显示新消息）**

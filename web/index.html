@@ -153,6 +153,10 @@
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
+        <!-- 抽屉自己的「收起」：用户报「侧栏没法收起」——左上角 ☰ 太隐藏（8–44px 窄带，还被抽屉盖在下方
+             的视觉层里），所以侧栏顶部也给一个显式入口，与 ☰ 同一个动作（toggleSidebar）。 -->
+        <button id="btn-drawer-collapse" class="icon-btn drawer-collapse" type="button"
+                aria-label="收起侧栏" title="收起侧栏" aria-controls="drawer">‹</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。

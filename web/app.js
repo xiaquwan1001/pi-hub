@@ -3671,13 +3671,17 @@ function applySidebarCollapsed() {
   // 唯一的开关：宽屏看折叠态，窄屏看抽屉是否真的开着（跨断点 resize 时两者会切换）
   const expanded = isWideScreen() ? !state.sidebarCollapsed : !$("drawer").hidden;
   $("btn-drawer")?.setAttribute("aria-expanded", String(expanded));
+  // 抽屉内部的收起键只在「开着」时给 aria-expanded=true（折叠态整个 drawer-head 被 display:none）
+  $("btn-drawer-collapse")?.setAttribute("aria-expanded", String(expanded));
   applyTopbarChrome();
 }
 
 /**
- * 同一动作全屏只允许一个入口（W1-c 补充）：
- * - 侧栏开关只有 `#btn-drawer` 一个（fixed 在窗口左上角，展开/折叠/窄屏同一位置）；
- *   以前顶栏 ☰、抽屉头 ‹、图标栏 › 三个按钮做同一件事，已删后两个。
+ * 侧栏开关的入口位置：
+ * - `#btn-drawer`（fixed 窗口左上角）—— 展开/折叠/窄屏抽屉三种状态都在同一位置；
+ * - `#btn-drawer-collapse`（抽屉顶部）—— 用户 2026-12-10 报「整条侧栏没法收起」：左上角那个
+ *   8–44px 窄带容易被忽略，所以侧栏自己顶部再给一个显式 ‹，**同一个动作**（toggleSidebar）。
+ * - 图标栏（折叠态）里不再放自己的 › 入口（56px 宽塞不下、且与上面两个重复）。
  * - 宽屏折叠态：图标栏接管 ＋/🔍/⋯ ⇒ 顶栏 ＋/⋯ 让位（`hidden`）。
  * - <900px：图标栏 CSS `display:none`（不在 tab 序列），顶栏保留 ＋/⋯。
  * 用 `hidden` 属性而不是 CSS 遮盖，保证「看不见 = 不可点 = 不可 tab」。
@@ -4458,6 +4462,8 @@ async function checkUpdate() {
 function wire() {
   $("login-form").addEventListener("submit", login);
   $("btn-drawer").addEventListener("click", toggleSidebar);
+  // 抽屉顶部的「收起侧栏」（与左上角 ☰ 同一动作；用户要求整条侧栏有个看得见的收起入口）
+  $("btn-drawer-collapse").addEventListener("click", toggleSidebar);
   $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
