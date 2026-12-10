@@ -8,6 +8,7 @@ import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
+import { subagentSummary } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -1714,6 +1715,23 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           liveRows = liveRows.filter((row) => row.firstUserText || row.name);
         }
         return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit }));
+      }
+
+      // GET /v1/subagents?session=<id> —— 本会话的子代理计数（客户端徽标「N 个（活跃 M）」）。
+      // 只读、不 spawn、不进 SSE emit 路径：真源是插件落的 `<runDir>/status.json` 与
+      // `<runsRoot>/.active-runs/` marker（口径全在 src/subagent-runs.mjs）。鉴权同其他 `/v1/*`。
+      // 与 `/v1/sessions/:id/stats` 完全解耦：stats 的 live 分支是一次 RPC 往返，徽标 5 s 轮询不许挂上去。
+      if (method === "GET" && url.pathname === "/v1/subagents") {
+        const sessionId = (url.searchParams.get("session") ?? "").trim();
+        if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
+        const live = registry.get(sessionId);
+        let file = live?.sessionFile ?? null;
+        if (!file) {
+          const entry = findSession(sessionId);
+          if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+          file = entry.file;
+        }
+        return json(res, 200, subagentSummary(file));
       }
 
       // POST /v1/sessions

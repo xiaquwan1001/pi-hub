@@ -1,0 +1,330 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parentSessionIdOf } from "./sessions-index.mjs";
+
+/**
+ * 子代理 run 的只读计数（V1 徽标「N 个（活跃 M）」的唯一服务端真源）。
+ *
+ * 真源与取舍（读数见 `.pi/plans/r7-subagent-panel/DESIGN.md` §1 Q1/Q2）：
+ *   - 累计 N：父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId（1.08 MB / 1.7 ms），
+ *     再用 `<runDir>/status.json.sessionId` 复核归属。**不 listdir `async-subagent-runs` 根**
+ *     （本机 2700+ 兄弟目录 / 71 MB status.json），也不碰单条 4 MB 的事件流文件（里面也没有状态）。
+ *   - 活跃 M：`<runsRoot>/.active-runs/` 的 marker（0 字节占位文件，文件名就是 runId；
+ *     同目录的 `tool-calls/` 子目录不是 marker），只读这几份 `status.json`。
+ *   - 判死：`status.json` 的 `pid` + `bootId` + `/proc/<pid>`。marker 年龄**不是**心跳
+ *     （插件只在状态转移时重写 marker），所以年龄一律不参与判断。`pid`/`bootId` 是插件私有字段：
+ *     缺失或读不到 `/proc` 时一律**不**判定死、不抛错、不把 run 当不存在。
+ *   - 版本：`lifecycleArtifactVersion === 3` 按 v3 形状读；**缺失/非数字/其它值**不解析任何
+ *     版本相关字段（包括 `pid`/`bootId`：既不判死也不判活），只信跨版本稳定的 `state` 值域
+ *     （`running|complete|failed|partial|paused|stopped|rejected`），值域外 → `unknown`；
+ *     这类 run 在 `degraded.unversioned` 里计数（不猜旧/新 schema）。
+ *   - 归属：`status.json.sessionId` 可能是**相对路径**（实测 541/2710 条是 `.pi/sessions/...`），
+ *     先按同一份 `status.json.cwd` 拼成绝对，再用 `sessions-index.mjs` 的同一口径取会话 id。
+ *
+ * 本模块纯读：不 spawn、不写文件、不发网络请求；所有路径都可用 `PI_SUBAGENT_RUNS_DIR` 覆盖
+ * （测试必须靠它指到夹具，绝不读真实目录）。
+ */
+
+const STATUS_FILE = "status.json";
+const ACTIVE_DIR = ".active-runs";
+/** 同 session 的去抖窗口：多端同时轮询 5 s 一次，1 s 内的重复请求复用同一快照。 */
+const SNAPSHOT_TTL_MS = 1000;
+const BOOT_REFRESH_MS = 60_000;
+/** 终态：这些状态不需要再证明「进程还活着」（进程退出是正常的）。 */
+const TERMINAL_STATES = new Set(["complete", "completed", "done", "failed", "error", "stopped", "cancelled", "canceled", "partial", "rejected"]);
+/** 跨版本稳定的 `state` 值域（插件对外语义）；不在其中就不计数，不去猜。 */
+const KNOWN_STATES = new Set(["running", "complete", "failed", "partial", "paused", "stopped", "rejected"]);
+/** 认识的 `status.json` 形状版本（`lifecycleArtifactVersion`）。 */
+const LIFECYCLE_VERSION = 3;
+const UUID_BODY = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const UUID_ANY = new RegExp(UUID_BODY, "gi");
+const UUID_NAME = new RegExp(`^${UUID_BODY}$`, "i");
+
+/**
+ * run 根目录：`PI_SUBAGENT_RUNS_DIR`（测试/多实例）> `~/.cache/pi-tmp/pi-subagents-uid-<uid>/async-subagent-runs`。
+ * 每次调用现读 env（不是 import 期常量）：测试可以在同一进程里换两个根。
+ * @returns {string}
+ */
+export function runsRoot() {
+  const fromEnv = process.env.PI_SUBAGENT_RUNS_DIR;
+  if (fromEnv) return fromEnv;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return path.join(os.homedir(), ".cache", "pi-tmp", `pi-subagents-uid-${uid}`, "async-subagent-runs");
+}
+
+function statOrNull(file) {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
+/** `status.json` 解析缓存：按 mtime+size 失效；不存在/坏 JSON 缓存成 null（不许 500）。 */
+const statusCache = new Map();
+function readStatus(file) {
+  const stat = statOrNull(file);
+  if (!stat) {
+    statusCache.delete(file);
+    return null;
+  }
+  const hit = statusCache.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.status;
+  let status = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object") status = parsed;
+  } catch {
+    status = null; // 损坏/写了一半：降级为未知状态
+  }
+  statusCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, status });
+  return status;
+}
+
+/** 父会话 `.jsonl` → 它启动过的 runId 候选（按 mtime+size 缓存整份解析结果）。 */
+const sessionCache = new Map();
+function sessionRunIds(file) {
+  const stat = statOrNull(file);
+  if (!stat) return [];
+  const hit = sessionCache.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.runIds;
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const ids = new Set();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue; // 半行丢弃
+    }
+    if (rec?.type !== "message") continue;
+    const message = rec.message;
+    if (message?.role !== "toolResult" || message.toolName !== "subagent") continue;
+    // 三种真实回执都提到 runId：启动回执 `Async workflow [<id>]`、状态清单 `- <id> running`、
+    // 还有 steer/resume 回执。放宽到「整段里的 UUID」，归属由 status.json 复核（mission id、
+    // steer 请求 id 都没有 run 目录，会被复核这一步滤掉）。
+    const body = Array.isArray(message.content)
+      ? message.content.map((block) => (block?.type === "text" ? block.text : "")).join("\n")
+      : String(message.content ?? "");
+    for (const found of body.match(new RegExp(UUID_ANY.source, "gi")) ?? []) ids.add(found.toLowerCase());
+  }
+  const runIds = [...ids];
+  sessionCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, runIds });
+  return runIds;
+}
+
+/** `.active-runs/` 里的 runId（只 listdir 这一层索引目录，永不 listdir run 根）。 */
+function activeMarkerRunIds(root) {
+  const dir = path.join(root, ACTIVE_DIR);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return []; // 插件没建这个目录（没有活跃 run）⇒ 空集，不报错
+  }
+  const out = [];
+  for (const name of names) {
+    if (!UUID_NAME.test(name)) continue; // `tool-calls/`、残留临时文件等
+    const stat = statOrNull(path.join(dir, name));
+    if (!stat?.isFile()) continue;
+    out.push(name.toLowerCase());
+  }
+  return out;
+}
+
+/** 当前内核的 boot id（拿它判 `status.json.bootId` 是不是上一次开机留下的）。读不到 → null（跳过该项核对）。 */
+let bootCache = { at: 0, id: null, hasProc: false };
+function currentBoot() {
+  const now = Date.now();
+  if (now - bootCache.at < BOOT_REFRESH_MS) return bootCache;
+  const hasProc = fs.existsSync("/proc");
+  let id = null;
+  try {
+    id = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+  } catch {
+    id = null;
+  }
+  bootCache = { at: now, id, hasProc };
+  return bootCache;
+}
+
+/** `/proc/<pid>` 判活：true/false 确定，null = 没法核（没有 pid 字段）。 */
+function pidAlive(pid, boot) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (boot.hasProc) return fs.existsSync(`/proc/${pid}`);
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM"; // 有权限限制时进程存在但不可见
+  }
+}
+
+function isTerminalStatus(status) {
+  const raw = typeof status?.state === "string" ? status.state.toLowerCase() : "";
+  return raw ? TERMINAL_STATES.has(raw) : false;
+}
+
+/** 认得的 v3 形状？否则不解析任何版本相关字段（`pid`/`bootId` 都不看）。 */
+function isVersioned(status) {
+  return status?.lifecycleArtifactVersion === LIFECYCLE_VERSION;
+}
+
+/** 非终态 run 的「已确定死了」判据：pid 已不在，或 bootId 与当前内核不符（重启过）。
+ * `pid`/`bootId` 是插件的**私有**字段（不在对外契约里）：缺失、读不到 `/proc`、版本不认得时
+ * 一律返回 false —— 不得因此把 run 当成不存在，也不得凭 marker 年龄猜死。 */
+function provablyDead(status, boot) {
+  if (!status || isTerminalStatus(status)) return false;
+  if (!isVersioned(status)) return false; // 形状不认得：不判定死也不判定活
+  if (pidAlive(status.pid, boot) === false) return true;
+  if (status.bootId && boot.id && status.bootId !== boot.id) return true;
+  return false;
+}
+
+/** bootId 核得上（字段缺失或本机读不到 boot_id 时不拦，不因为私有字段缺失就降级）。 */
+function bootMatches(status, boot) {
+  if (!status.bootId || !boot.id) return true;
+  return status.bootId === boot.id;
+}
+
+/**
+ * 一个 run 对外报的状态。
+ *  - v3 形状：终态原样透传；**非终态必须有「活着」的正证据**（pid 核得上 + bootId 对得上），
+ *    否则 `unknown`（stale marker / pid 缺失 / status.json 坏掉），绝不谎报 running。
+ *  - 版本不认得（缺失/非数字/未来值）：不解析版本相关字段，只信 `state` 的跨版本值域；
+ *    值域外 → `unknown`（不拿未来 schema 的风险换一个数字）。
+ */
+function runState(status, boot) {
+  if (!status) return "unknown";
+  const raw = typeof status.state === "string" && status.state ? status.state : null;
+  if (!raw) return "unknown";
+  const state = raw.toLowerCase();
+  if (!isVersioned(status)) return KNOWN_STATES.has(state) ? raw : "unknown";
+  if (TERMINAL_STATES.has(state)) return raw;
+  return pidAlive(status.pid, boot) === true && bootMatches(status, boot) ? raw : "unknown";
+}
+
+/**
+ * `status.json.sessionId` → hub 会话 id。字段**可能是相对路径**（实测 541/2710 条是
+ * `.pi/sessions/...`，按同一份 `status.json.cwd` 解析），所以先拼绝对再取 basename。
+ * 拼不出来（相对路径且无 cwd）→ null：归属另找证据（本会话 jsonl 提到过），不猜。
+ * @param {any} status
+ * @returns {string|null}
+ */
+function sessionIdFromStatus(status) {
+  const raw = status?.sessionId;
+  if (typeof raw !== "string" || !raw) return null;
+  if (path.isAbsolute(raw)) return parentSessionIdOf(raw);
+  const cwd = typeof status.cwd === "string" && status.cwd ? status.cwd : null;
+  if (!cwd) return null;
+  return parentSessionIdOf(path.resolve(cwd, raw));
+}
+
+function runDirExists(root, runId) {
+  const stat = statOrNull(path.join(root, runId));
+  return Boolean(stat?.isDirectory());
+}
+
+/** 缓存键：同一份会话 + 同一个 run 根。 */
+function snapshotKey(sessionFile, root) {
+  return `${root}\u0000${sessionFile}`;
+}
+const snapshotCache = new Map();
+
+/**
+ * 会话的子代理计数。
+ * @param {string} sessionFile 父会话 `.jsonl` 绝对路径（`findSession()` 的 `entry.file` 或 `live.sessionFile`）
+ * @param {{root?:string, force?:boolean}} [opts]
+ * @returns {{session:string|null, total:number, active:number, states:Record<string,number>, degraded:{unversioned:number}}}
+ *   `total` = 本会话直接子代理的 run 数（jsonl 提到 ∪ 本会话的活跃 marker，按 runId 去重）；
+ *   `active` = 其中 `.active-runs` 仍挂着 marker 且没有被判死的（stale marker 只降级 `state`，不从 `total` 除名）；
+ *   `states` = 状态直方图（`running`/`complete`/`failed`/…/`unknown`）；
+ *   `degraded.unversioned` = `total` 里 `lifecycleArtifactVersion` 不是 3 的 run 数（只信 `state` 值域的那批）。
+ */
+export function subagentSummary(sessionFile, opts = {}) {
+  const root = opts.root ?? runsRoot();
+  const key = snapshotKey(sessionFile, root);
+  const now = Date.now();
+  if (!opts.force) {
+    const hit = snapshotCache.get(key);
+    if (hit && now - hit.at < SNAPSHOT_TTL_MS) return cloneSummary(hit.value);
+  }
+  const value = buildSummary(sessionFile, root);
+  snapshotCache.set(key, { at: now, value });
+  return cloneSummary(value);
+}
+
+/** 缓存里的值不能被调用方改到（`states`/`degraded` 都是对象）。 */
+function cloneSummary(value) {
+  return { ...value, states: { ...value.states }, degraded: { ...value.degraded } };
+}
+
+function buildSummary(sessionFile, root) {
+  const session = parentSessionIdOf(sessionFile);
+  const boot = currentBoot();
+  /** runId -> {status:object|null, marker:boolean}；只装本会话的 run。 */
+  const runs = new Map();
+
+  for (const runId of sessionRunIds(sessionFile)) {
+    const status = readStatus(path.join(root, runId, STATUS_FILE));
+    if (status) {
+      // 归属真源：status.json.sessionId 的 basename 去 <ISO>_ 前缀 = hub 会话 id（相对路径按 cwd 拼绝对）。
+      // jsonl 里只是「被引用」的别的会话 run（状态清单、steer 回执）在这一步滤掉。
+      const owner = sessionIdFromStatus(status);
+      if (owner !== null && owner !== session) continue;
+      runs.set(runId, { status, marker: false });
+      continue;
+    }
+    // status.json 缺失/损坏：只有在 run 目录真的存在时才留下（mission id / 请求 id 没有目录），
+    // 归属只能靠「本会话 jsonl 提到过」这条一手证据。
+    if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false });
+  }
+
+  for (const runId of activeMarkerRunIds(root)) {
+    const status = readStatus(path.join(root, runId, STATUS_FILE));
+    if (status) {
+      const owner = sessionIdFromStatus(status);
+      if (owner === null) {
+        // sessionId 拼不成绝对路径（相对路径且没 cwd）：只接受本会话 jsonl 已经认领的。
+        const known = runs.get(runId);
+        if (!known) continue;
+        known.marker = true;
+        continue;
+      }
+      if (owner !== session) continue;
+      runs.set(runId, { status, marker: true });
+      continue;
+    }
+    const known = runs.get(runId);
+    if (!known) continue; // marker 有、status 坏、jsonl 也没提过 ⇒ 归属无从判断，不猜
+    known.marker = true;
+  }
+
+  const states = {};
+  let active = 0;
+  let unversioned = 0;
+  for (const { status, marker } of runs.values()) {
+    const state = runState(status, boot);
+    states[state] = (states[state] ?? 0) + 1;
+    if (status && !isVersioned(status)) unversioned += 1;
+    if (marker && !provablyDead(status, boot)) active += 1;
+  }
+  const sorted = {};
+  for (const name of Object.keys(states).sort()) sorted[name] = states[name];
+  return { session, total: runs.size, active, states: sorted, degraded: { unversioned } };
+}
+
+/** 测试/诊断用：清掉两处进程内缓存（真实服务不需要）。 */
+export function clearSubagentCaches() {
+  statusCache.clear();
+  sessionCache.clear();
+  snapshotCache.clear();
+  bootCache = { at: 0, id: null, hasProc: false };
+}

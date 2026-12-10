@@ -1,0 +1,499 @@
+#!/usr/bin/env node
+/**
+ * V1（子代理数量徽标）的服务端契约：`src/subagent-runs.mjs` + `GET /v1/subagents?session=`。
+ *
+ * 夹子全在 tmp 下（`PI_SUBAGENT_RUNS_DIR` + `PI_CODING_AGENT_SESSION_DIR` 指过去），
+ * **绝不读真实 run 目录**（本机 2700+ 兄弟目录 / 71 MB status.json）。
+ *
+ * 口径（与 `src/subagent-runs.mjs` 头注释一致）：
+ *   total  = 父会话 jsonl 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，
+ *            按 `status.json.sessionId` 复核归属（相对路径按 `status.json.cwd` 拼绝对）；
+ *   active = total 里仍有 marker 且**没有被判死**的（判死 = pid 已不在 / bootId 与当前内核不符）；
+ *   states = 状态直方图；非终态只在线程核得上活着时报 running，否则 `unknown`（stale marker、
+ *            pid 缺失、status.json 损坏、`lifecycleArtifactVersion !== 3` 全走这条降级）。
+ *
+ * 每条断言都带坏样本自证（`checkWithBadSample`）或显式反证，防止恒真。
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+const REPO = path.resolve(import.meta.dirname, "..");
+/**
+ * 夹具根必须在本包根的 `.tmp-tests/`（已 gitignore），**不能**用 `/tmp`：
+ * `/tmp` 是 pi-file-write-guard 的豁免根，把「文件没被打/没被写」类断言放那儿会假绿。
+ */
+const TMP_BASE = path.join(REPO, ".tmp-tests");
+fs.mkdirSync(TMP_BASE, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(TMP_BASE, "subagents-"));
+const RUNS = path.join(tmp, "runs");
+const RUNS_NO_MARKERS = path.join(tmp, "runs-no-markers");
+const RUNS_CROWDED = path.join(tmp, "runs-crowded");
+const SESSIONS = path.join(tmp, "sessions");
+const PROJECT = path.join(SESSIONS, "--tmp-proj--");
+fs.mkdirSync(PROJECT, { recursive: true });
+process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
+process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS;
+// 硬约束：默认根必须被这条 env 顶掉——否则会去读本机真实 run 目录（2700+ 目录 / 71 MB）。
+process.env.PI_SUBAGENT_RUNS_DIR = RUNS;
+delete process.env.PI_HUB_NO_AUTH;
+
+const BOOT_ID = (() => {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+})();
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+/** 坏样本自证：`assertion` 在真实样本上必须绿、在 `bad` 上必须红（否则断言恒真，算失败）。 */
+const checkWithBadSample = (name, assertion, good, bad, detail = "") => {
+  const goodOk = assertion(good) === true;
+  const badOk = assertion(bad) === false;
+  check(`${name}（坏样本自证：${badOk ? "红" : "恒真 ✗"}）`, goodOk && badOk, detail);
+};
+
+const uuid = (n) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+const ID_S1 = uuid(1);
+const ID_STALE = uuid(2); // 死 pid 的 running（stale marker）
+const ID_OWNER = uuid(3); // 另一个会话的 run（串会话用例）
+const ID_OTHER = uuid(4); // 引用别人的会话（串会话用例）
+const ID_UNVERSIONED = uuid(5); // 未带 lifecycleArtifactVersion / 未来版本 / 值域外 state
+const ID_NOBOOT = uuid(6); // bootId 缺失但 pid 活着
+
+const RUN_HEALTHY = uuid(11);
+const RUN_CORRUPT = uuid(12);
+const RUN_NOPID = uuid(13);
+const RUN_DONE1 = uuid(14);
+const RUN_DONE2 = uuid(15);
+const RUN_DEAD = uuid(21);
+const RUN_FOREIGN = uuid(31);
+const RUN_UNVERSIONED = uuid(51);
+const RUN_FUTURE = uuid(52);
+const RUN_BADSTATE = uuid(53);
+const RUN_NOBOOT = uuid(61);
+
+const NOW = Date.UTC(2026, 11, 10, 4, 0, 0);
+const sessionFile = (id, at = NOW) =>
+  path.join(PROJECT, `${new Date(at).toISOString().replace(/[:.]/g, "-")}_${id}.jsonl`);
+
+/**
+ * 写一份 run 目录。`status === null` ⇒ status.json 写成坏 JSON（模拟插件写了一半/损坏）；
+ * `undefined` ⇒ 不写 status.json。`eventsBytes > 0` ⇒ 放一份假的大 `events.jsonl` 当诱饵。
+ */
+function writeRun(root, runId, status, { eventsBytes = 0 } = {}) {
+  const dir = path.join(root, runId);
+  fs.mkdirSync(dir, { recursive: true });
+  if (status === null) fs.writeFileSync(path.join(dir, "status.json"), '{"lifecycleArtifactVersion":3,"runId":');
+  else if (status !== undefined) fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify(status, null, 1));
+  if (eventsBytes > 0) fs.writeFileSync(path.join(dir, "events.jsonl"), Buffer.alloc(eventsBytes, 0x7b));
+  return dir;
+}
+
+/** `.active-runs` marker 的真格式（实测）：0 字节文件，文件名就是 runId；同目录另有 `tool-calls/` 子目录。 */
+function marker(root, runId) {
+  const dir = path.join(root, ".active-runs");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, runId), "");
+  fs.mkdirSync(path.join(dir, "tool-calls"), { recursive: true });
+}
+
+const status = (runId, over = {}) => ({
+  lifecycleArtifactVersion: 3,
+  runId,
+  sessionId: sessionFile(ID_S1),
+  mode: "single",
+  state: "running",
+  pid: process.pid, // 夹具里唯一能核的活进程就是测试自己
+  bootId: BOOT_ID ?? "unknown-boot",
+  cwd: "/tmp/proj",
+  startedAt: NOW,
+  lastUpdate: NOW,
+  toolCount: 3,
+  turnCount: 2,
+  steps: [{ agent: "worker", label: "fixture", status: "running" }],
+  ...over,
+});
+
+/** 会话 jsonl：一条 header + 若干 `subagent` toolResult（正文里带 runId，与真实回执同形状）。 */
+function writeSession(id, toolResultTexts) {
+  const file = sessionFile(id);
+  const records = [
+    { type: "session", id, cwd: "/tmp/proj", timestamp: new Date(NOW).toISOString() },
+    ...toolResultTexts.map((text, i) => ({
+      type: "message",
+      id: `t${i}`,
+      timestamp: new Date(NOW + i * 1000).toISOString(),
+      message: { role: "toolResult", toolCallId: `call_${i}`, toolName: "subagent", isError: false, content: [{ type: "text", text }] },
+    })),
+  ];
+  fs.writeFileSync(file, `${records.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  return file;
+}
+
+// ---------- 夹具 ----------
+const BIG_EVENTS = 4 * 1024 * 1024; // 真机单条 events.jsonl 3.9–4.0 MB：谁读它，字节数立刻爆出来
+writeRun(RUNS, RUN_HEALTHY, status(RUN_HEALTHY), { eventsBytes: BIG_EVENTS });
+writeRun(RUNS, RUN_CORRUPT, null, { eventsBytes: BIG_EVENTS });
+writeRun(RUNS, RUN_NOPID, status(RUN_NOPID, { pid: undefined }), { eventsBytes: BIG_EVENTS });
+writeRun(RUNS, RUN_DONE1, status(RUN_DONE1, { state: "complete", pid: 1 }), { eventsBytes: BIG_EVENTS });
+writeRun(RUNS, RUN_DONE2, status(RUN_DONE2, { state: "complete", pid: 1 }), { eventsBytes: BIG_EVENTS });
+for (const runId of [RUN_HEALTHY, RUN_CORRUPT, RUN_NOPID]) marker(RUNS, runId);
+
+// 死 pid 的 running（stale marker）：用 999999 这种一定不存在的 pid。
+writeRun(RUNS, RUN_DEAD, status(RUN_DEAD, { sessionId: sessionFile(ID_STALE), pid: 999999 }));
+marker(RUNS, RUN_DEAD);
+// 另一个会话的 run（归属必须是它自己的会话，不许串到 ID_OTHER）。
+writeRun(RUNS, RUN_FOREIGN, status(RUN_FOREIGN, { sessionId: sessionFile(ID_OWNER), state: "complete" }));
+marker(RUNS, RUN_FOREIGN);
+// 版本不认得的三类：旧形状（无字段，真实样例 b4f666f2）、未来版本、值域外的 state。
+// 定稿口径：不解析版本相关字段，只信跨版本稳定的 state 值域；值域外 → unknown。
+writeRun(RUNS, RUN_UNVERSIONED, status(RUN_UNVERSIONED, { sessionId: sessionFile(ID_UNVERSIONED), lifecycleArtifactVersion: undefined, state: "complete", pid: 1854431 }));
+writeRun(RUNS, RUN_FUTURE, status(RUN_FUTURE, { sessionId: sessionFile(ID_UNVERSIONED), lifecycleArtifactVersion: 4, state: "running", pid: 999999 }));
+marker(RUNS, RUN_FUTURE);
+writeRun(RUNS, RUN_BADSTATE, status(RUN_BADSTATE, { sessionId: sessionFile(ID_UNVERSIONED), lifecycleArtifactVersion: undefined, state: "exploded" }));
+writeRun(RUNS, RUN_NOBOOT, status(RUN_NOBOOT, { sessionId: sessionFile(ID_NOBOOT), bootId: undefined }));
+marker(RUNS, RUN_NOBOOT);
+
+const FILE_S1 = writeSession(ID_S1, [
+  // 启动回执（`Async workflow [<runId>]`）：一个 runId
+  `Run fan-out: 0/64 used, 64 remaining\nAsync workflow [${RUN_HEALTHY}]\n\nMission: ${uuid(90)} (active)`,
+  // 状态清单（`- <runId> running`）：同一批 run 的另外两个
+  `Status target: active runs\nActive async runs: 2\n\n- ${RUN_CORRUPT}\n running\n- ${RUN_NOPID}\n running`,
+  // 收尾回执：两个 complete 的 runId
+  `Async run '${RUN_DONE1}' is complete.\nAsync run '${RUN_DONE2}' is complete.`,
+]);
+const FILE_STALE = writeSession(ID_STALE, [`Async workflow [${RUN_DEAD}]`]);
+const FILE_OWNER = writeSession(ID_OWNER, [`Async workflow [${RUN_FOREIGN}]`]);
+const FILE_OTHER = writeSession(ID_OTHER, [
+  // 别人的会话在状态清单里被列出来：jsonl 提到 ≠ 归属本会话
+  `Status target: active runs\n- ${RUN_FOREIGN}\n complete`,
+]);
+const FILE_UNVERSIONED = writeSession(ID_UNVERSIONED, [
+  `Async workflow [${RUN_UNVERSIONED}]\nAsync run '${RUN_FUTURE}' is running\nAsync run '${RUN_BADSTATE}' is running`,
+]);
+const FILE_NOBOOT = writeSession(ID_NOBOOT, [`Async workflow [${RUN_NOBOOT}]`]);
+
+// 「没有 .active-runs 目录」版本（插件没起活跃索引 / 没有活跃 run 时）：active=0 且不报错
+fs.mkdirSync(RUNS_NO_MARKERS, { recursive: true });
+for (const runId of [RUN_HEALTHY, RUN_CORRUPT, RUN_NOPID, RUN_DONE1, RUN_DONE2]) {
+  fs.cpSync(path.join(RUNS, runId), path.join(RUNS_NO_MARKERS, runId), { recursive: true });
+}
+
+const { subagentSummary, runsRoot } = await import("../src/subagent-runs.mjs");
+
+// ---------- fs 访问计数：证明「不读 events.jsonl」「不 listdir 根」 ----------
+const real = {
+  readFileSync: fs.readFileSync,
+  statSync: fs.statSync,
+  readdirSync: fs.readdirSync,
+  existsSync: fs.existsSync,
+};
+const counters = { reads: [], stats: [], listdirs: [], bytes: 0 };
+const track = () => {
+  fs.readFileSync = function trackedRead(file, ...rest) {
+    counters.reads.push(String(file));
+    const out = real.readFileSync.call(fs, file, ...rest);
+    counters.bytes += Buffer.byteLength(out);
+    return out;
+  };
+  fs.statSync = function trackedStat(...args) {
+    counters.stats.push(String(args[0]));
+    return real.statSync.apply(fs, args);
+  };
+  fs.readdirSync = function trackedReaddir(...args) {
+    counters.listdirs.push(String(args[0]));
+    return real.readdirSync.apply(fs, args);
+  };
+  fs.existsSync = function trackedExists(...args) {
+    counters.stats.push(String(args[0]));
+    return real.existsSync.apply(fs, args);
+  };
+};
+const untrack = () => Object.assign(fs, real);
+const resetCounters = () => {
+  counters.reads = [];
+  counters.stats = [];
+  counters.listdirs = [];
+  counters.bytes = 0;
+};
+
+/** 一次「冷」读：绕开 1 s 快照缓存。 */
+const summarize = (file, root = RUNS) => subagentSummary(file, { root, force: true });
+
+// ---------- 1. 主口径：active=3 / total=5 ----------
+track();
+resetCounters();
+const s1 = summarize(FILE_S1);
+const s1Bytes = counters.bytes;
+const s1Reads = counters.reads.filter((p) => p.startsWith(RUNS) || p.startsWith(PROJECT));
+/** 只留 run 根里的读（对比「兄弟目录数不涨」时不算会话 jsonl）。 */
+const s1RunReads = s1Reads.filter((p) => p.startsWith(RUNS)).map((p) => p.replace(RUNS, "<root>"));
+const s1Stats = [...counters.stats];
+const s1Listdirs = [...counters.listdirs];
+untrack();
+
+check(
+  "夹子主口径 total=5 active=3 states={running:1,complete:2,unknown:2}（全是 v3 形状 ⇒ degraded.unversioned=0）",
+  s1.total === 5 && s1.active === 3 && JSON.stringify(s1.states) === JSON.stringify({ complete: 2, running: 1, unknown: 2 }) && s1.degraded.unversioned === 0,
+  JSON.stringify(s1),
+);
+check("session 字段 = 文件名里的 hub 会话 id", s1.session === ID_S1, String(s1.session));
+check(
+  "`.active-runs` 里的 `tool-calls/` 子目录不算 marker（active 仍是 3）",
+  s1.active === 3,
+  `listdirs=${JSON.stringify(s1Listdirs)}`,
+);
+checkWithBadSample(
+  "映射断言不是恒真：把 active 改成 4 就红",
+  (v) => v.active === 3,
+  s1,
+  { ...s1, active: 4 },
+);
+
+// ---------- 2. 不读 events.jsonl（4 MB × 5 份诱饵） ----------
+const eventsHit = [...s1Reads, ...s1Stats].filter((p) => p.endsWith("events.jsonl"));
+check("不读 events.jsonl：read/stat 里 0 条命中", eventsHit.length === 0, eventsHit.join(","));
+check(
+  `不读 events.jsonl：整次冷读的字节数远小于 5×4 MB（实测 ${s1Bytes} B）`,
+  s1Bytes < 1024 * 1024,
+  `bytes=${s1Bytes} reads=${s1Reads.length}`,
+);
+
+// ---------- 3. 不 listdir run 根 ----------
+check(
+  "不 listdir run 根：readdir 只出现 .active-runs",
+  s1Listdirs.length > 0 && s1Listdirs.every((p) => path.basename(p) === ".active-runs"),
+  JSON.stringify(s1Listdirs),
+);
+// 根目录放 500 个空目录（真机 2700+）：读文件数与耗时都不许涨
+fs.mkdirSync(RUNS_CROWDED, { recursive: true });
+for (const runId of fs.readdirSync(RUNS)) {
+  if (runId === ".active-runs") continue;
+  fs.cpSync(path.join(RUNS, runId), path.join(RUNS_CROWDED, runId), { recursive: true });
+}
+fs.cpSync(path.join(RUNS, ".active-runs"), path.join(RUNS_CROWDED, ".active-runs"), { recursive: true });
+for (let i = 0; i < 500; i++) fs.mkdirSync(path.join(RUNS_CROWDED, uuid(1000 + i)), { recursive: true });
+
+track();
+resetCounters();
+const t0 = process.hrtime.bigint();
+const crowded = summarize(FILE_S1, RUNS_CROWDED);
+const crowdedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+const crowdedReads = counters.reads.filter((p) => p.startsWith(RUNS_CROWDED)).map((p) => p.replace(RUNS_CROWDED, "<root>"));
+const crowdedListdirs = [...counters.listdirs];
+untrack();
+
+check(
+  "runs 根多 500 个空目录：读的文件集合一模一样（不随兄弟目录数增长）",
+  crowdedReads.join(",") === s1RunReads.join(",") && crowded.total === s1.total,
+  `${s1RunReads.length} vs ${crowdedReads.length} 次; ${crowdedMs.toFixed(1)} ms`,
+);
+check(
+  "runs 根多 500 个空目录：仍然不 listdir 根",
+  crowdedListdirs.every((p) => path.basename(p) === ".active-runs"),
+  JSON.stringify(crowdedListdirs),
+);
+
+// ---------- 4. .active-runs 缺失 ⇒ active=0 不报错 ----------
+const noMarkers = summarize(FILE_S1, RUNS_NO_MARKERS);
+check(
+  "没有 .active-runs 目录 ⇒ active=0，total 仍按 jsonl 算（5），不抛错",
+  noMarkers.active === 0 && noMarkers.total === 5,
+  JSON.stringify(noMarkers),
+);
+
+// ---------- 5. 判死：pid / bootId / lifecycleArtifactVersion 的降级链 ----------
+const stale = summarize(FILE_STALE);
+check(
+  "死 pid 的 running（marker 还在）⇒ active=0、state 降级 unknown、不从 total 除名",
+  stale.total === 1 && stale.active === 0 && stale.states.unknown === 1,
+  JSON.stringify(stale),
+);
+checkWithBadSample(
+  "stale 断言不是恒真：报成 running 就红",
+  (v) => v.states.unknown === 1,
+  stale,
+  { ...stale, states: { running: 1 } },
+);
+// 版本不认得的三类（定稿口径）：state 命中跨版本值域 ⇒ 用来计数 + degraded.unversioned++；
+// 值域外 ⇒ unknown；全程不解析 pid/bootId（所以未来版本里的活 pid 用法不影响判定）。
+const unversioned = summarize(FILE_UNVERSIONED);
+check(
+  "未带版本 / 未来版本：state 在值域内就计数（complete + running），全部记入 degraded.unversioned=3",
+  unversioned.total === 3 &&
+    unversioned.states.complete === 1 &&
+    unversioned.states.running === 1 &&
+    unversioned.degraded.unversioned === 3,
+  JSON.stringify(unversioned),
+);
+check(
+  "未带版本且 state 不在值域（`exploded`）⇒ unknown（不拿未来 schema 的风险换数字）",
+  unversioned.states.unknown === 1,
+  JSON.stringify(unversioned.states),
+);
+checkWithBadSample(
+  "值域门禁不是恒真：非法 state 被当成 complete 就红",
+  (v) => v.states.unknown === 1,
+  unversioned,
+  { ...unversioned, states: { complete: 2, running: 1 } },
+);
+check(
+  "未带版本的 ^running 不参与判活：marker 在 ⇒ active=1（不从 total 除名、也不谎报死）",
+  unversioned.active === 1,
+  JSON.stringify(unversioned),
+);
+const noBoot = summarize(FILE_NOBOOT);
+check(
+  "bootId 缺失而 pid 活着 ⇒ 仍报 running（不许因私有字段缺失就降级）",
+  noBoot.total === 1 && noBoot.active === 1 && noBoot.states.running === 1,
+  JSON.stringify(noBoot),
+);
+const noPidOnly = { ...s1 };
+check(
+  "pid 缺失的 running（夹具 RUN_NOPID）被计入 unknown 而不是 running",
+  noPidOnly.states.running === 1 && noPidOnly.states.unknown === 2 && noPidOnly.total === 5,
+  JSON.stringify(noPidOnly),
+);
+
+// ---------- 6. 归属：不按 sessionId 过滤就会串会话 ----------
+const other = summarize(FILE_OTHER);
+check(
+  "串会话：别的会话的 run 只是在 jsonl 里被列出来 ⇒ total=0 / active=0",
+  other.total === 0 && other.active === 0,
+  JSON.stringify(other),
+);
+checkWithBadSample(
+  "串会话断言不是恒真：把 total 改成 1 就红",
+  (v) => v.total === 0,
+  other,
+  { ...other, total: 1 },
+);
+
+// ---------- 7. 同 session 1 s 内复用同一快照；轮询只走 .active-runs ----------
+check(
+  "冷读的 fs 次数是有限常量：1 份会话 jsonl + 每份 status.json 一次（共 10 次；boot_id 不计入）",
+  s1Reads.length === 10 && s1RunReads.length === 9,
+  `reads=${s1Reads.length} 其中 run 目录 ${s1RunReads.length} 次, stats=${s1Stats.length}`,
+);
+
+// ---------- 7. 缓存层：1 s 内容复用同一快照；轮询只 listdir .active-runs ----------
+track();
+const mark7 = { reads: counters.reads.length, stats: counters.stats.length, listdirs: counters.listdirs.length };
+const rebuilt = subagentSummary(FILE_S1, { force: true }); // 缓存已热：重建快照只 stat，不重读文件
+const rebuildDelta = {
+  reads: counters.reads.length - mark7.reads,
+  listdirs: counters.listdirs.slice(mark7.listdirs),
+};
+const beforeSecond = { reads: counters.reads.length, stats: counters.stats.length, listdirs: counters.listdirs.length };
+const second = subagentSummary(FILE_S1); // 1 s 内：直接吃快照
+const secondDelta = {
+  reads: counters.reads.length - beforeSecond.reads,
+  stats: counters.stats.length - beforeSecond.stats,
+  listdirs: counters.listdirs.length - beforeSecond.listdirs,
+};
+untrack();
+check(
+  "重算快照不重读文件（mtime 缓存），且只 listdir .active-runs",
+  rebuildDelta.reads === 0 && rebuildDelta.listdirs.length === 1 && rebuildDelta.listdirs[0].endsWith(".active-runs") && rebuilt.total === 5,
+  `reads=${rebuildDelta.reads} listdirs=${JSON.stringify(rebuildDelta.listdirs)}`,
+);
+check(
+  "1 s 内第二次调用零 fs 访问（复用同一快照）",
+  rebuilt.total === second.total && secondDelta.reads === 0 && secondDelta.stats === 0 && secondDelta.listdirs === 0,
+  JSON.stringify(secondDelta),
+);
+track();
+resetCounters();
+await new Promise((r) => setTimeout(r, 1050));
+subagentSummary(FILE_S1);
+const cooledReads = counters.reads.length;
+const cooledListdirs = [...counters.listdirs];
+untrack();
+check(
+  "TTL 过后重算，但轮询路径只重 listdir .active-runs（jsonl 与 status.json 被 mtime 缓存住）",
+  cooledListdirs.length === 1 && cooledListdirs[0].endsWith(".active-runs") && cooledReads === 0,
+  `reads=${cooledReads} listdirs=${JSON.stringify(cooledListdirs)}`,
+);
+
+// ---------- 8. HTTP 路由 ----------
+const { createHubServer } = await import("../src/server.mjs");
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+const base = `http://127.0.0.1:${address.port}`;
+const auth = { authorization: `Bearer ${hub.token}` };
+
+const getSubagents = async (query) => {
+  const res = await fetch(`${base}/v1/subagents${query}`, { headers: auth });
+  return { status: res.status, body: await res.json() };
+};
+
+const routeOk = await getSubagents(`?session=${ID_S1}`);check(
+  "GET /v1/subagents?session=<id> → 200 {session,total,active,states,degraded}",
+  routeOk.status === 200 &&
+    routeOk.body.session === ID_S1 &&
+    routeOk.body.total === 5 &&
+    routeOk.body.active === 3 &&
+    JSON.stringify(routeOk.body.states) === JSON.stringify({ complete: 2, running: 1, unknown: 2 }) &&
+    routeOk.body.degraded?.unversioned === 0,
+  `${routeOk.status} ${JSON.stringify(routeOk.body)}`,
+);
+const routeNoParam = await getSubagents("");
+check("缺 session 参数 → 400 invalid_session", routeNoParam.status === 400 && routeNoParam.body?.error?.code === "invalid_session", JSON.stringify(routeNoParam.body));
+const routeUnknown = await getSubagents(`?session=${uuid(999)}`);
+check(
+  "未知会话 → 404 unknown_session（与其它 /v1 参数风格一致）",
+  routeUnknown.status === 404 && routeUnknown.body?.error?.code === "unknown_session",
+  JSON.stringify(routeUnknown.body),
+);
+const routeNoAuth = await fetch(`${base}/v1/subagents?session=${ID_S1}`);
+check("无鉴权 → 401（与其它 /v1/* 同一入口）", routeNoAuth.status === 401, String(routeNoAuth.status));
+
+// ---------- 9. /v1/sessions/:id/stats 响应与耗时不变 ----------
+const statsOnce = async () => {
+  const t = process.hrtime.bigint();
+  const res = await fetch(`${base}/v1/sessions/${ID_S1}/stats`, { headers: auth });
+  const body = await res.json();
+  return { status: res.status, body, ms: Number(process.hrtime.bigint() - t) / 1e6 };
+};
+track();
+resetCounters();
+const statsA = await statsOnce();
+const statsReadsA = counters.reads.length;
+const statsRunHits = [...counters.reads, ...counters.stats, ...counters.listdirs].filter((p) => p.startsWith(RUNS));
+untrack();
+await getSubagents(`?session=${ID_S1}`);
+track();
+resetCounters();
+const statsB = await statsOnce();
+untrack();
+check(
+  "stats 响应体与调用 /v1/subagents 前后一字不差（只增不改）",
+  JSON.stringify(statsA.body) === JSON.stringify(statsB.body) && statsA.status === 200,
+  `${statsA.status} bytesA=${JSON.stringify(statsA.body).length} bytesB=${JSON.stringify(statsB.body).length}`,
+);
+check(
+  "stats 的读文件数不因 /v1/subagents 存在而变（两条路完全解耦）",
+  statsReadsA === counters.reads.length,
+  `${statsReadsA} vs ${counters.reads.length}`,
+);
+check(
+  "stats 路径一次都没碰 subagent run 目录（0 条命中）",
+  statsRunHits.length === 0,
+  statsRunHits.join(","),
+);
+check(
+  `stats 耗时远低于 1 s 阈值（A=${statsA.ms.toFixed(1)} ms, B=${statsB.ms.toFixed(1)} ms）`,
+  statsA.ms < 1000 && statsB.ms < 1000,
+  "只作异常兜底，不是性能断言",
+);
+
+// ---------- 清理 ----------
+await hub.close?.();
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAIL`);
+process.exit(failures === 0 ? 0 : 1);

@@ -1,3 +1,5 @@
 node_modules/
 *.log
 *.tgz
+# 测试夹具根（断言「写入/拦截/权限」类用例必须放这里，不放 /tmp：/tmp 是 pi-file-write-guard 的豁免根，会假绿）
+.tmp-tests/
