@@ -30,7 +30,7 @@ const {
   writeCache,
 } = await import("../src/update-cache.mjs");
 const { criteriaLines, checkExitCode, updateCheckJson } = await import("../src/cli/update.mjs");
-const { installedVersionAt, installPrefixOf, linkedInstallOf, npmAtPrefix, npmPrefixOfEntry, pathShadowing, runUpdateCommand, whichPiHub } =
+const { installedVersionAt, installPrefixOf, linkedInstallOf, npmAtPrefix, npmEnvFor, npmPrefixOfEntry, pathShadowing, runUpdateCommand, whichPiHub } =
   await import("../src/update-install.mjs");
 
 let failures = 0;
@@ -413,6 +413,19 @@ const cacheRow = (over) => ({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.0.1",
   const entry = path.join(pkgDir, "bin", "pi-hub.mjs");
   check("npmAtPrefix 找到前缀内 npm", npmAtPrefix(npmPrefix) === path.join(npmPrefix, "bin", "npm"));
   check("npmAtPrefix 不存在 = null", npmAtPrefix(path.join(root, "nope")) === null);
+
+  // 回归（2026-12-10 实测）：<prefix>/bin/npm 的 shebang 是 `#!/usr/bin/env node`，npm 的
+  // globalPrefix 跟「跑它的那个 node」走 —— 只用前缀 npm 而不同时前置前缀 node，包装进另一套前缀。
+  fs.writeFileSync(path.join(npmPrefix, "bin", "node"), "#!/bin/sh\n");
+  const baseEnv = { PATH: ["__PREFIX__", "/usr/local/bin", "/usr/bin"].join(path.delimiter).split("__PREFIX__").join(path.join(root, "othernode", "bin")) };
+  const withNode = npmEnvFor(npmPrefix, baseEnv);
+  check("npmEnvFor 把 <prefix>/bin 放到 PATH 最前", withNode.PATH.split(path.delimiter)[0] === path.join(npmPrefix, "bin"), withNode.PATH);
+  check("npmEnvFor 不动原 env（不可变）", baseEnv.PATH.split(path.delimiter)[0] !== path.join(npmPrefix, "bin"));
+  check("npmEnvFor 已在最前时不重复追加",
+    npmEnvFor(npmPrefix, { PATH: [path.join(npmPrefix, "bin"), "/usr/bin"].join(path.delimiter) }).PATH === [path.join(npmPrefix, "bin"), "/usr/bin"].join(path.delimiter));
+  fs.rmSync(path.join(npmPrefix, "bin", "node"));
+  check("npmEnvFor 前缀内没有 node ⇒ 原样返回（不做假动作）", npmEnvFor(npmPrefix, baseEnv) === baseEnv);
+  check("npmEnvFor 无前缀 ⇒ 原样返回", npmEnvFor(null, baseEnv) === baseEnv);
   check("npmPrefixOfEntry 由 lib/node_modules 反推 npm 前缀", npmPrefixOfEntry(entry) === npmPrefix, String(npmPrefixOfEntry(entry)));
   check("linkedInstallOf：registry 安装不是开发检出", linkedInstallOf(entry).linked === false, JSON.stringify(linkedInstallOf(entry)));
 

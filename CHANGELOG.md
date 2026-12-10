@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.5 — 2026-12-10
+
+**修多前缀机器上 `pi-hub update` 装进錯的前缀（exit 3「装完还是旧版」）**
+
+- 根因：`<prefix>/bin/npm` 的 shebang 是 `#!/usr/bin/env node`，而 npm 的 globalPrefix 由**跑它的那个 node**
+  的安装目录推出，不看 npm 脚本自己在哪里。旧代码只把命令指到前缀内的 npm，node 还是 PATH 上那套
+  ⇒ npm 报「changed 4 packages」但包装进了另一套前缀（本机实测：fnm v26 前缀的 npm 被 PATH 上的 node v24 跑，
+  装到 v24 的 `lib/node_modules`，v26 那份依旧 0.25.3），随后被事后核对如实报成 exit 3。
+- 修法：新增 `npmEnvFor(prefix, env)`，用前缀内 npm 时同时把 `<prefix>/bin` 前置到 PATH（前缀内没 node 就原样返回）；
+  `pi-hub update` 的「将执行 …」行会把这次 PATH 前置说出来； exit 3 的提示补一句怎么核对装到哪去了。
+- 回归：`test/update-cli.mjs` 新增 5 条 `npmEnvFor` 断言；`check-syntax` 110/110、`hub-gaps --all` = PASS。
+
 ## v0.25.4 — 2026-12-10
 
 **修 `pi-hub update` 静默十几秒（看起来像卡死）**

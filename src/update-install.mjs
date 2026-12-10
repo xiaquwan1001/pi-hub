@@ -149,6 +149,24 @@ export function npmAtPrefix(prefix, { exists = (candidate) => { try { return fs.
 }
 
 /**
+ * 用某个前缀的 npm 时必须**同时把该前缀的 node 放到 PATH 最前**（否则会装到另一套前缀去）。
+ * 机制：`<prefix>/bin/npm` 的 shebang 是 `#!/usr/bin/env node`，而 npm 的 globalPrefix 由
+ * 「跑它的那个 node 的安装目录」推出（`process.execPath` 往上两级），并不看 npm 脚本自己在哪里。
+ * 实测（2026-12-10 本机，fnm v24 + v26）：v26 前缀的 npm 被 PATH 上的 node v24 跑起来，
+ * 包就装进了 v24 的 `lib/node_modules` —— v26 那份仍是旧版，`pi-hub update` 只能报 exit 3。
+ * 没有 `<prefix>/bin/node`（Windows / 非 node 前缀）就原样返回，不做假动作。
+ */
+export function npmEnvFor(prefix, env = process.env, { platform = process.platform, exists = (candidate) => { try { return fs.statSync(candidate).isFile(); } catch { return false; } } } = {}) {
+  if (!prefix) return env;
+  const binDir = path.join(prefix, "bin");
+  const nodeNames = platform === "win32" ? ["node.exe", "node"] : ["node"];
+  if (!nodeNames.some((name) => exists(path.join(binDir, name)))) return env;
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const rest = String(env[key] ?? "").split(path.delimiter).filter((dir) => dir && dir !== binDir);
+  return { ...env, [key]: [binDir, ...rest].join(path.delimiter) };
+}
+
+/**
  * 由包目录反推它所属的 npm 全局前缀：`<prefix>/lib/node_modules/pi-hub-server` → `<prefix>`。
  * 不在 npm 布局里（git 检出 / 工作区）→ null（这种安装没有「前缀内的 npm」）。
  */

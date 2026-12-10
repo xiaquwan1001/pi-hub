@@ -22,6 +22,7 @@ import {
   installPrefixOf,
   linkedInstallOf,
   npmAtPrefix,
+  npmEnvFor,
   npmPrefixOfEntry,
   npmVersionAt,
   pathShadowing,
@@ -165,9 +166,15 @@ async function upgrade(ctx) {
   }
   const { updateCommandOf } = await import("../admin.mjs");
   let command = updateCommandOf(process.env);
-  if (command.kind === "npm" && prefixNpm) command = { ...command, command: prefixNpm };
+  let installEnv = process.env;
+  if (command.kind === "npm" && prefixNpm) {
+    command = { ...command, command: prefixNpm };
+    // 光指到前缀内的 npm 不够：它的 shebang 是 `#!/usr/bin/env node`，npm 的 globalPrefix
+    // 跟着「跑它的那个 node」走。把前缀自带的 node 放到 PATH 最前，才真的装进这个前缀。
+    installEnv = npmEnvFor(installNpmPrefix, process.env);
+  }
   const commandLabel = command.kind === "custom" ? command.label : `${command.command} ${command.args.join(" ")}`;
-  console.log(`将执行 ${commandLabel}`);
+  console.log(`将执行 ${commandLabel}${installEnv !== process.env ? `（PATH 前置 ${path.join(installNpmPrefix, "bin")}：npm 的全局前缀跟跑它的 node 走）` : ""}`);
   console.log(`安装前缀 ${runningFrom}（当前 v${installedVersionAt(ctx.SELF_ENTRY) ?? "?"}）`);
 
   const yes = ctx.has("--yes");
@@ -185,7 +192,7 @@ async function upgrade(ctx) {
   }
 
   console.log(`执行中（硬超时 ${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟）…`);
-  const result = await runUpdateCommand({ env: process.env, command });
+  const result = await runUpdateCommand({ env: installEnv, command });
   if (!result.ok) {
     if (result.timedOut) console.error(`升级超时（${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟），已杀死命令`);
     else console.error(`升级命令失败：${result.error ?? `exit ${result.exitCode ?? "?"}`}`);
@@ -197,8 +204,10 @@ async function upgrade(ctx) {
   const shadow = pathShadowing({ entry: ctx.SELF_ENTRY, commandPath: whichPiHub() });
   console.log(`已安装 ${shadow.runningFrom} v${shadow.entryVersion ?? "?"}（npm 上可安装的最新：v${info.npm ?? "?"}）`);
   if (shadow.entryVersion && info.npm && compareVersions(shadow.entryVersion, info.npm) < 0) {
-    // npm 报成功但前缀里还是旧版：registry 上能装的最新就比本地旧（发布链断了）——别再让人重试。
+    // npm 报成功但前缀里还是旧版：要么发布链断了（registry 上能装的就比本地旧），
+    // 要么装进了另一套 node 前缀（npm 的 globalPrefix 跟跑它的那个 node 走）。
     console.error(`⚠ 更新命令成功，但 ${shadow.runningFrom} 里仍是 v${shadow.entryVersion}：npm registry 上能装的最新是 v${info.npm}。`);
+    console.error(`  先确认装到哪去了：${path.join(installNpmPrefix ?? "<前缀>", "bin", "node")} -e 'console.log(process.execPath)' 与 PATH 上的 node 是同一份吗（不是就会装到另一套前缀）。`);
     return 3;
   }
   if (!shadow.same) {
