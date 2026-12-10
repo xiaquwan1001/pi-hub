@@ -470,6 +470,42 @@ async function loadSessions({ older = false } = {}) {
   }
 }
 
+/**
+ * 抽屉头右端的「刷新会话列表」（会话 + 工作区，`loadSessions` 一次拉全部）。
+ *
+ * 为什么需要手动刷新：网页没有列表轮询，服务端 `session_added` 只为 hub 自己创建的会话广播
+ * ⇒ 在 TUI 里新建的会话要等下一次打开抽屉/刷新页面才出现（PLAN F6）。本轮只给手动按钮，
+ * 推送/轮询留给 P2（服务端改动不在本 lane）。注意 `hide_empty=1`：一条消息都没有的新会话
+ * 刷新也不会列出来，这是既定口径，不是 bug（PLAN F7）。
+ *
+ * `loadSessions()` 末尾会 `renderDrawer()` 重建整个列表（`scrollTop` 归 0、搜索词来自 `state.search`）。
+ * 刷新是「原地更新」：搜索词和滚动位置都必须原样保留，否则用户视野被顶到顶部 = 刷新不可用。
+ */
+async function refreshSessionList() {
+  const btn = $("btn-refresh");
+  if (!btn || btn.disabled) return;
+  const search = $("session-search");
+  const searchValue = search ? search.value : state.search;
+  const list = $("session-list");
+  const scrollTop = list ? list.scrollTop : 0;
+  // 先同步搜索态再拉列表：否则将来若是程序化改框，会出现「列表按旧词过滤、框显示新词」的一帧
+  // （R-REVIEW P2-3）。正常 input 事件下两者已同步，这一步是幂等的。
+  if (search) search.value = searchValue;
+  state.search = searchValue;
+  btn.disabled = true;
+  btn.classList.add("spinning");
+  try {
+    await loadSessions();
+    // renderDrawer 按 state.search 重建了列表：滚动位置在这里贴回去（镜头被顶到顶部 = 刷新不可用）
+    if (list) list.scrollTop = scrollTop;
+  } catch (err) {
+    toast(`刷新失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.classList.remove("spinning");
+  }
+}
+
 /** 已读时间戳表：localStorage JSON；坏值/隐私模式一律当空表（不影响聊天）。 */
 function loadReadAt() {
   try {
@@ -3671,18 +3707,14 @@ function applySidebarCollapsed() {
   // 唯一的开关：宽屏看折叠态，窄屏看抽屉是否真的开着（跨断点 resize 时两者会切换）
   const expanded = isWideScreen() ? !state.sidebarCollapsed : !$("drawer").hidden;
   $("btn-drawer")?.setAttribute("aria-expanded", String(expanded));
-  // 抽屉内部的收起键只在「开着」时给 aria-expanded=true（折叠态整个 drawer-head 被 display:none）
-  $("btn-drawer-collapse")?.setAttribute("aria-expanded", String(expanded));
   applyTopbarChrome();
 }
 
 /**
- * 侧栏开关的入口位置：
- * - `#btn-drawer`（fixed 窗口左上角）—— 展开/折叠/窄屏抽屉三种状态都在同一位置；
- * - `#btn-drawer-collapse`（抽屉顶部）—— 用户 2026-12-10 报「整条侧栏没法收起」：左上角那个
- *   8–44px 窄带容易被忽略，所以侧栏自己顶部再给一个显式 ‹，**同一个动作**（toggleSidebar）。
- * - 图标栏（折叠态）里不再放自己的 › 入口（56px 宽塞不下、且与上面两个重复）。
- * - 宽屏折叠态：图标栏接管 ＋/🔍/⋯ ⇒ 顶栏 ＋/⋯ 让位（`hidden`）。
+ * 侧栏开关的唯一入口：`#btn-drawer`（☰，fixed；宽屏在内容区顶栏行，窄屏在抽屉头左侧同一行）。
+ * 用户 2026-12-10 提「功能相近的放一起」——抽屉头的 ‹ 与图标栏的 🔍 已删：
+ * 收起 = 同一个 ☰，搜索 = 展开列表里的搜索框（`Ctrl/⌘+K` 仍直达）。
+ * - 宽屏折叠态：图标栏接管 ＋/⋯ ⇒ 顶栏 ＋/⋯ 让位（`hidden`）。
  * - <900px：图标栏 CSS `display:none`（不在 tab 序列），顶栏保留 ＋/⋯。
  * 用 `hidden` 属性而不是 CSS 遮盖，保证「看不见 = 不可点 = 不可 tab」。
  */
@@ -4462,15 +4494,10 @@ async function checkUpdate() {
 function wire() {
   $("login-form").addEventListener("submit", login);
   $("btn-drawer").addEventListener("click", toggleSidebar);
-  // 抽屉顶部的「收起侧栏」（与左上角 ☰ 同一动作；用户要求整条侧栏有个看得见的收起入口）
-  $("btn-drawer-collapse").addEventListener("click", toggleSidebar);
   $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
-  $("btn-rail-search").addEventListener("click", () => {
-    setSidebarCollapsed(false);
-    $("session-search").focus();
-  });
+  $("btn-refresh").addEventListener("click", () => refreshSessionList());
   // 图标栏 ⋯ 与顶栏 ⋯ 走同一个定位器：菜单从被点的按钮旁长出（R8-F1）
   $("btn-rail-more").addEventListener("click", () => toggleMenuAt($("btn-rail-more")));
   bindMsgContextMenu();

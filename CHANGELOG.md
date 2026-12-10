@@ -5,6 +5,25 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.3 — 2026-12-10
+
+**侧栏排版 / 入口去重 + 会话与工作区手动刷新**
+
+- **折叠态图标栏**：`π` 回到最顶部（删掉给 fixed ☰ 留的 52px 空带）；删掉 `🔍` 入口 —— 它的唯一动作是「展开侧栏 + 聚焦搜索框」，
+  而展开后的列表本来就带搜索框（用户：「搜索会话应该被展开会话列表包含」）。
+- **展开态抽屉头**：宽屏不再给 ☰ 让 48px（用户：「搜索那一栏左边有一个空的方块状占位」），搜索框吃满抽屉宽度；
+  窄屏（<900px）与 ☰ 同一行，仍保留 48px 让位。删掉抽屉头的 `‹`（与 ☰ 同一动作，一个动作全屏只留一个入口）。
+- **新增刷新按钮**（抽屉头右端 `⟳`）：网页没有会话列表轮询、`session_added` 只覆盖 hub 自己创建的会话，
+  所以 TUI 里新建的会话要等下一次拉取才出现。刷新一次同时拉会话 + 工作区，**保留搜索词与列表滚动位置**，
+  刷新中禁用并转圈（`prefers-reduced-motion` 下不转），失败 toast。注：`hide_empty=1` 下一条消息都没有的新会话仍不列（既定口径）。
+- **修窄屏 Firefox 收起入口被盖**：`#app` 是 `.screen`（`position:fixed`）⇒ 自成层叠上下文，里面的 fixed `☰`（z42）
+  压不过兄弟 `#drawer`（z40）。把 `#btn-drawer` hoist 到 `#app` 外面（`#drawer` 的兄弟），登录页由
+  `#login:not([hidden]) ~ #btn-drawer` 隐藏。Firefox 实拍：窄屏 0..48px 带由「命中 div.drawer-head」变为「命中 button#btn-drawer」。
+- `sw.js` 缓存壳 `pihub-shell-v6 → v7`。
+- 回归：`test/web-ui.mjs` 按新契约重写 8 条旧断言并新增 6 条（π 首位、两个重复入口不存在、宽屏无 48px、
+  ☰ 挂在 #app 外面、刷新保留滚动/搜索、登录页隐藏 ☰），整套 0 FAIL；`hub-gaps --lane all` = PASS；
+  Firefox BiDi 像素取证 `r1` 的 ①②③④⑤ 全 PASS（含改前 FAIL/改后 PASS 两版）。
+
 ## v0.25.2 — 2026-12-10
 
 **侧栏收起入口放到抽屉自己顶部**（用户报「整条会话侧栏没法收起」）

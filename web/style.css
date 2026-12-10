@@ -18,6 +18,9 @@
   --radius: 12px;
   /* 桌面折叠态侧栏宽度（图标栏）；必须与 app.js 的 SIDEBAR_RAIL 一致。 */
   --sidebar-rail: 56px;
+  /* 窄屏没有常驻侧栏（抽屉是浮层）⇒ 0px：☰ 的 `left: calc(var(--sidebar) + 10px)` 落到 10px，
+     与窄屏顶栏的 48px 左侧让位对齐。宽屏由 @media (min-width:900px) 改成 300px。 */
+  --sidebar: 0px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -249,13 +252,15 @@ select:focus {
   background: var(--bg-raise);
 }
 
-/* 唯一的侧栏开关：fixed 在窗口左上角 ⇒ 侧栏展开(300px)/折叠(56px)/窄屏抽屉三种状态
-   都在同一个屏幕位置，不再随 `.app { left: var(--sidebar) }` 漂移。层级压在抽屉(40)上、
-   菜单(45)之下：窄屏抽屉打开时它仍可点（点击即收起）。 */
+/* 唯一的侧栏开关：fixed 在窗口左上角（窄屏）/ 内容区顶栏行（宽屏，left 跟 --sidebar 走）
+   ⇒ 侧栏展开(300px)/折叠(56px)/窄屏抽屉三种状态都不压在抽屉内容上。层级压在抽屉(40)上、
+   菜单(45)之下：窄屏抽屉打开时它仍可点（点击即收起）。
+   **挂载位置在 #app 外面**（#app 是 position:fixed ⇒ 自成层叠上下文，里面的 fixed 子元素
+   z-index 再大也压不过兄弟 #drawer(40)，Firefox 窄屏实测抽屉会盖住 ☰）。 */
 .drawer-toggle {
   position: fixed;
   top: calc(8px + var(--safe-top));
-  left: 10px;
+  left: calc(var(--sidebar) + 10px);
   z-index: 42;
   width: 36px;
   height: 36px;
@@ -272,6 +277,11 @@ select:focus {
 .drawer-toggle:focus-visible {
   color: var(--fg);
   background: var(--bg-raise);
+}
+
+/* ☰ 挂在 #app 外面（见上），登录页显示时它不能单独露出来（宽屏的 #drawer 也有一条同样的规则） */
+#login:not([hidden]) ~ #btn-drawer {
+  display: none;
 }
 
 .title-block {
@@ -1463,14 +1473,14 @@ select:focus {
 }
 
 /* 折叠态图标栏（只在桌面折叠时显示，见文末 @media (min-width:900px)）。
-   顶部 52px 让出 fixed 的 #btn-drawer（与展开态抽屉头的 48px 同一条视觉线）。 */
+   π 在最顶部：不再给 fixed 的 #btn-drawer 留 52px 占位（宽屏 ☰ 已移到内容区顶栏行）。 */
 .rail {
   display: none;
   flex: 1;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 52px 0 10px;
+  padding: 10px 0;
   width: 100%;
 }
 
@@ -1509,23 +1519,37 @@ select:focus {
   background: var(--bg-raise);
 }
 
-/* 折叠态三个 rail 按钮（＋ / 🔍 / ⋯）从顶部连续排（W6）：展开/收起侧栏已统一成窗口左上角的
- * 唯一 ☰（fixed，见 .drawer-toggle），rail 里不再有自己的 › 入口。 */
+/* 折叠态两个 rail 按钮（＋ / ⋯）从顶部连续排（W6）：展开/收起侧栏只有内容区顶栏行的
+ * 唯一 ☰（fixed，见 .drawer-toggle），rail 里不放自己的 › / 🔍 入口（搜索已归展开列表）。 */
 
 .drawer-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  /* 左 48px = fixed #btn-drawer 的位置（抽屉展开时它就压在头的左上角） */
-  padding: 10px 10px 10px 48px;
+  /* 宽屏不给 ☰ 让位（它在内容区顶栏行）⇒ 搜索框吃满整条抽屉宽度 */
+  padding: 10px;
 }
 
-/* 抽屉内的「收起侧栏」（用户要求：整条侧栏要有一个看得见的收起入口）。
-   与左上角 ☰ 同一个动作（toggleSidebar）；这里只是把入口放到用户视线所在的抽屉顶部。 */
-.drawer-head .drawer-collapse {
+/* 搜索框吃满剩余宽度，刷新按钮固定 30px 贴右端（不用 margin-left:auto：input 已 flex:1） */
+.drawer-head input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 窄屏（<900px）抽屉是浮层：☰ 就在抽屉头**同一行左侧**（left: 10px），所以要给它 48px 让位。
+   这是 48px 的唯一一处（宽屏的 .drawer-head 是 padding: 10px）。 */
+@media (max-width: 899px) {
+  .drawer-head {
+    padding-left: 48px;
+  }
+}
+
+/* 会话/工作区刷新（抽屉头右端，30×30）：网页没有列表轮询，只能手动拉一次列表 */
+.drawer-head .drawer-refresh {
   flex: none;
   width: 30px;
   height: 30px;
+  padding: 0;
   border-radius: 8px;
   font-size: 16px;
   line-height: 1;
@@ -1534,10 +1558,37 @@ select:focus {
   border: 1px solid var(--line);
 }
 
-.drawer-head .drawer-collapse:hover,
-.drawer-head .drawer-collapse:focus-visible {
+.drawer-head .drawer-refresh:hover,
+.drawer-head .drawer-refresh:focus-visible {
   color: var(--fg);
   border-color: var(--accent);
+}
+
+/* 刷新中：禁用 + 转圈（1s 一圈，别太吵） */
+.drawer-head .drawer-refresh.spinning {
+  animation: drawer-refresh-spin 1s linear infinite;
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.drawer-head .drawer-refresh:disabled {
+  cursor: progress;
+}
+
+@keyframes drawer-refresh-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 减少动效：只保留「变淡 + 禁用」，不转 */
+@media (prefers-reduced-motion: reduce) {
+  .drawer-head .drawer-refresh.spinning {
+    animation: none;
+  }
 }
 
 .session-list {
@@ -2035,9 +2086,9 @@ select:focus {
 /*
  * 移动端抽屉是浮层（hidden 控制 + scrim），桌面上改成布局的一部分：
  * - 展开态不受 `hidden` 影响（JS 里 closeDrawer() 仍可调用，窄窗口恢复原语义）
- * - 折叠态（`body.sidebar-collapsed`）把 `--sidebar` 换成 56px 图标栏：logo/＋/搜索/⋯/展开
+ * - 折叠态（`body.sidebar-collapsed`）把 `--sidebar` 换成 56px 图标栏：logo/＋/⋯
  *   仍在（对齐 DSH 的 SIDEBAR_COLLAPSED），主区靠 `left: var(--sidebar)` 自动跟着重排（W1-c）
- * - 不画 scrim；开合入口是顶栏 ☰ / 侧栏头部收起按钮 / 图标栏展开按钮
+ * - 不画 scrim；开合入口只有内容区顶栏行的 ☰（`left` 跟 `--sidebar` 走），抽屉头/图标栏不再有别处入口
  * - 登录页在前时整块隐藏，避免侧栏压在登录卡上方
  */
 @media (min-width: 900px) {
@@ -2086,8 +2137,15 @@ select:focus {
 
   .topbar {
     padding-top: calc(10px + var(--safe-top));
-    padding-left: 16px;
+    /* 左侧 56px = 内容区里的 ☰（10 + 36 + 10），标题不被它压住 */
+    padding-left: 56px;
     padding-right: 16px;
+  }
+
+  /* 宽屏抽屉头吃满宽度（窄屏 @media (max-width:899px) 的 48px 让位只在浮层抽屉里成立）；
+     右端 30px 刷新按钮由 flex 布局贴边，不占搜索框位置。 */
+  .drawer-head {
+    padding: 10px;
   }
 
   .messages {

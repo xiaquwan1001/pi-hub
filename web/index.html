@@ -46,10 +46,12 @@
     </section>
 
     <!-- 聊天页 -->
+    <!-- 唯一的侧栏开关：必须在 #app **外面**（#app 是 .screen=position:fixed ⇒ 自成层叠上下文，
+         里面的 fixed 子元素 z-index:42 压不过兄弟 #drawer(40)；窄屏抽屉一开就把 ☰ 盖住，
+         2026-12-10 Firefox 实测命中 div.drawer-head 而不是按钮）。放在这里 = #drawer 的兄弟，
+         层级才能生效；登录页显示时由 `#login:not([hidden]) ~ #btn-drawer` 藏起来。 -->
+    <button id="btn-drawer" class="icon-btn drawer-toggle" type="button" aria-label="会话列表 / 收起侧栏" title="会话列表 / 收起侧栏" aria-controls="drawer" aria-expanded="true">☰</button>
     <section id="app" class="screen app" hidden>
-      <!-- 唯一的侧栏开关：固定窗口左上角，展开/折叠/窄屏抽屉三种状态都在同一位置。
-           以前三处入口（顶栏 ☰ / 抽屉头 ‹ / 图标栏 ›）各画一个，现在只留这一个 ☰。 -->
-      <button id="btn-drawer" class="icon-btn drawer-toggle" type="button" aria-label="会话列表 / 收起侧栏" title="会话列表 / 收起侧栏" aria-controls="drawer" aria-expanded="true">☰</button>
       <header class="topbar">
         <div class="title-block">
           <span id="session-title" class="title">pi hub</span>
@@ -148,15 +150,14 @@
       <div class="rail">
         <span class="rail-logo" aria-label="pi hub" title="pi hub">π</span>
         <button id="btn-rail-new" class="rail-btn" type="button" aria-label="新建会话" title="新建会话">＋</button>
-        <button id="btn-rail-search" class="rail-btn" type="button" aria-label="搜索工作区/会话" title="搜索工作区/会话">🔍</button>
         <button id="btn-rail-more" class="rail-btn" type="button" aria-label="更多" title="更多">⋯</button>
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
-        <!-- 抽屉自己的「收起」：用户报「侧栏没法收起」——左上角 ☰ 太隐藏（8–44px 窄带，还被抽屉盖在下方
-             的视觉层里），所以侧栏顶部也给一个显式入口，与 ☰ 同一个动作（toggleSidebar）。 -->
-        <button id="btn-drawer-collapse" class="icon-btn drawer-collapse" type="button"
-                aria-label="收起侧栏" title="收起侧栏" aria-controls="drawer">‹</button>
+        <!-- 会话/工作区刷新：网页没有列表轮询，TUI 里新建的会话要等下一次拉取才出现（见 PLAN F6/F7）。
+             这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。 -->
+        <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
+                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。

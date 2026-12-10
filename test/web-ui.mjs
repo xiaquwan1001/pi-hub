@@ -91,12 +91,22 @@ check(
 );
 for (const [id, label] of [
   ["btn-rail-new", "新建会话"],
-  ["btn-rail-search", "搜索工作区/会话"],
   ["btn-rail-more", "更多"],
 ]) {
   check(`图标栏 ${id} 有 aria-label+title`, new RegExp(`id="${id}"[^>]*aria-label="${label}"[^>]*title="${label}"`).test(html));
 }
+// 用户 2026-12-10：「搜索会话应该被展开会话列表包含」⇒ 图标栏不再有独立搜索入口
+check("图标栏没有独立搜索入口（展开列表里搜）", !html.includes("btn-rail-search") && !app.includes("btn-rail-search"));
 check("图标栏有 logo 位", /class="rail-logo"[^>]*>π</.test(html));
+// 用户 2026-12-10：「π 的符号应该在顶部，现在 π 上面有一个空占位」⇒ logo 是图标栏第一个元素
+check(
+  "π 是图标栏第一个元素（没有顶部空占位）",
+  (() => {
+    const rail = html.slice(html.indexOf('class="rail"'));
+    const first = rail.slice(0, rail.indexOf("</div>"));
+    return first.indexOf('class="rail-logo"') < first.indexOf("<button");
+  })(),
+);
 // mobile-r14 #8：搜索框与 rail 按钮都说清「工作区也会被搜到」（实际行为：/v1/sessions?q 同时匹配 cwd）
 check("搜索框提示 = 搜索工作区/会话…", html.includes('placeholder="搜索工作区/会话…"'));
 check(
@@ -107,28 +117,52 @@ check("折叠/展开后钉住滚动锚点", app.includes("captureScrollAnchor()"
 check("顶栏 ☰ 切折叠（不是只开抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
 // 用户 2026-12-10：「整条会话侧栏没法收起」⇒ 抽屉顶部要有一个显式收起键（与 ☰ 同一动作）
 check(
-  "抽屉顶部有「收起侧栏」按钮（aria-label+title）",
-  /id="btn-drawer-collapse"[^>]*aria-label="收起侧栏"[^>]*title="收起侧栏"/.test(html),
+  "抽屉头不再有重复的收起键",
+  !html.includes("btn-drawer-collapse") && !app.includes("btn-drawer-collapse"),
 );
+// 用户 2026-12-10：加会话/工作区刷新（网页没有列表轮询，TUI 新会话要手动拉一次）
 check(
-  "抽屉收起键已接线到 toggleSidebar",
-  /\$\("btn-drawer-collapse"\)\.addEventListener\("click", toggleSidebar\)/.test(app),
+  "抽屉头有刷新按钮（aria-label+title）",
+  /id="btn-refresh"[^>]*aria-label="刷新会话列表"[^>]*title="刷新会话列表"/.test(html),
 );
+check("刷新按钮接线到 refreshSessionList", /\$\("btn-refresh"\)\.addEventListener\("click", \(\) => refreshSessionList\(\)\)/.test(app));
 check(
-  "抽屉收起键有样式（不是裸文本按钮）",
-  /\.drawer-head \.drawer-collapse\s*\{/.test(css) && /\.drawer-collapse:hover/.test(css),
+  "刷新保留搜索词与列表滚动，并有加载态",
+  /async function refreshSessionList\(\)/.test(app) &&
+    app.includes("const scrollTop = list ? list.scrollTop : 0") &&
+    app.includes("list.scrollTop = scrollTop") &&
+    app.includes("state.search = searchValue") &&
+    /\.drawer-head \.drawer-refresh\.spinning\s*\{/.test(css) &&
+    /prefers-reduced-motion: reduce\)[\s\S]{0,200}drawer-refresh\.spinning[\s\S]{0,80}animation:\s*none/.test(css),
 );
+check("刷新按钮有样式（不是裸文本按钮）", /\.drawer-head \.drawer-refresh\s*\{/.test(css) && /\.drawer-refresh:hover/.test(css));
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
 check("Ctrl/⌘+B 也能切", /event\.key\.toLowerCase\(\) === "b"/.test(app));
 // 同一动作全屏只许一个入口：侧栏开关只剩一个 ☰（fixed 在同一位置），折叠态 ＋/⋯ 让位图标栏
 check("侧栏开关只剩一个 ☰（‹/› 已删）", (html.match(/id="btn-drawer"/g) ?? []).length === 1 && !html.includes('id="btn-drawer-close"') && !html.includes('id="btn-rail-expand"'));
-check("☰ fixed 在窗口左上角（展开/折叠/窄屏同一位置）", /\.drawer-toggle\s*\{[^}]*position:\s*fixed/.test(css) && /\.drawer-toggle\s*\{[^}]*z-index:\s*42/.test(css));
+check("☰ fixed（宽屏在内容区顶栏行，left 跟 --sidebar 走）", /\.drawer-toggle\s*\{[^}]*position:\s*fixed/.test(css) && /\.drawer-toggle\s*\{[^}]*z-index:\s*42/.test(css) && /\.drawer-toggle\s*\{[^}]*left:\s*calc\(var\(--sidebar\) \+ 10px\)/.test(css));
+// 2026-12-10 lane V 的 Firefox 实测：`#app` 是 .screen（position:fixed）⇒ 自成层叠上下文，
+// 里面的 fixed 子元素 z-index:42 压不过兄弟 #drawer(40)，窄屏抽屉一开就把 ☰ 盖住。
+check("☰ 挂在 #app 外面（fixed 层叠才压得过抽屉）", html.indexOf('id="btn-drawer"') < html.indexOf('id="app"'));
+check("登录页不显示孤立的 ☰", /#login:not\(\[hidden\]\) ~ #btn-drawer\s*\{[^}]*display:\s*none/.test(css));
 // fixed 子节点会被祖先的 transform/filter/contain 改成「相对祖先」定位 ⇒ 这正是 ☰ 漂移的失效模式
 check("☰ 的定位链上没有 transform/filter/contain（fixed 才锚视口）", !/\.app\s*\{[^}]*transform:/.test(css) && !/\.app\s*\{[^}]*filter:/.test(css) && !/\.app\s*\{[^}]*contain:/.test(css));
 check("跨断点 resize 会重算 ☰ 的 aria（不是只调 applyTopbarChrome）", /window\.addEventListener\("resize", applySidebarCollapsed\)/.test(app));
-check("顶栏与抽屉头/图标栏都为 fixed ☰ 留出同一条视觉线", /\.topbar\s*\{[^}]*padding:[^;]*48px/.test(css) && /\.drawer-head\s*\{[^}]*padding:[^;]*48px/.test(css) && /\.rail\s*\{[^}]*padding:\s*52px 0 10px/.test(css));
+// 用户 2026-12-10：「搜索那一栏左边有一个空的方块状占位，导致搜索栏没有占满横排空间」
+// ⇒ 宽屏抽屉头不再给 ☰ 让 48px；窄屏与 ☰ 同一行才保留 48px（且只一处）
+check(
+  "宽屏抽屉头不留 48px 让位（搜索吃满）",
+  (() => {
+    const base = css.match(/(^|\n)\.drawer-head\s*\{[^}]*\}/);
+    const narrow = css.match(/@media \(max-width: 899px\)\s*\{[\s\S]{0,400}\.drawer-head\s*\{[^}]*padding-left:\s*48px/);
+    return Boolean(base && !/48px/.test(base[0]) && narrow);
+  })(),
+);
+check("π 与图标栏顶部对齐（没有 52px 占位）", /\.rail\s*\{[^}]*padding:\s*10px 0/.test(css) && !/\.rail\s*\{[^}]*padding:\s*52px/.test(css));
+check("窄屏 --sidebar 有 0px 默认（☰ left 生效）", /--sidebar:\s*0px/.test(css));
+check("宽屏顶栏给内容区的 ☰ 让 56px", /@media \(min-width: 900px\)[\s\S]{0,4000}\.topbar\s*\{[^}]*padding-left:\s*56px/.test(css));
 check("桌面折叠态 ＋/⋯ hidden（不是 CSS 遮盖）", /for \(const id of \["btn-new", "btn-menu"\]\)/.test(app) && /el\.hidden = railOnly/.test(app));
 
 // ---------- 8) 打开历史会话就显示会话模型（R5 缺陷 2） ----------
@@ -542,9 +576,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // W5：折叠才显示会话数（回归：禁改反）
   check("W5 默认 .count display:none", /\.group-title \.group-toggle \.count\s*\{[^}]*display:\s*none/.test(css));
   check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
-  // W6：折叠态 4 个 rail 按钮顶部连续（不再 last-child margin-top:auto）
+  // W6：折叠态 rail 按钮顶部连续（不再 last-child margin-top:auto）；2026-12-10 去重后只剩 ＋/⋯
   check("W6 .rail-btn:last-child 不再 margin-top:auto", !/\.rail-btn:last-child\s*\{[^}]*margin-top:\s*auto/.test(css));
-  check("W6 折叠态 3 个 rail 按钮都在 DOM 里（› 已删）", ["btn-rail-new", "btn-rail-search", "btn-rail-more"].every((id) => html.includes(`id="${id}"`)) && !html.includes("btn-rail-expand"));
+  check("W6 折叠态 2 个 rail 按钮都在 DOM 里（›/🔍 已删）", ["btn-rail-new", "btn-rail-more"].every((id) => html.includes(`id="${id}"`)) && !html.includes("btn-rail-expand") && !html.includes("btn-rail-search"));
 }
 
 // ---------- 28) 网页端「直达操作」与幕僚态（web-action-r1） ----------
