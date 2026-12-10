@@ -16,6 +16,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 const { tempDir } = await import("./_isolate.mjs");
+// 端到端会同时开多个假 live 会话（每次交接一条）：临时抬高上限，避免 429 掩盖交接断语。
+process.env.PI_HUB_MAX_LIVE = "8";
 const { HANDOFF_MAX_BYTES, HANDOFF_MIN_CHARS, handoffCapability, kickoffText, resetHandoffDedupe, submitHandoff } =
   await import("../src/handoff.mjs");
 
@@ -138,16 +140,18 @@ const BRIEF = brief("交接简报");
 {
   const k1 = kickoffText({ from: null, cwd: "/w/a", brief: BRIEF });
   const lines1 = k1.split("\n");
-  check("kickoff 首行 unattached + cwd", lines1[0] === "[交接] 来自会话 unattached（cwd: /w/a）", lines1[0]);
+  check("kickoff 首行是冻结的插件标签", lines1[0] === "【pi:handoff:kickoff】 # （未指定目标）", lines1[0]);
+  check("kickoff 第二行 unattached + cwd", lines1[1] === "[交接] 来自会话 unattached（cwd: /w/a）", lines1[1]);
   check("kickoff 无 goal ⇒ 无「目标：」行", !k1.includes("目标："));
-  check("kickoff 空行后原样贴 brief", k1 === `[交接] 来自会话 unattached（cwd: /w/a）\n\n${BRIEF}`);
+  check("kickoff 空行后原样贴 brief", k1 === `【pi:handoff:kickoff】 # （未指定目标）\n[交接] 来自会话 unattached（cwd: /w/a）\n\n${BRIEF}`);
 
   const multi = `${BRIEF}\n\n第二段（带空行）\n- 一条清单\n`;
   const k2 = kickoffText({ from: "old-1", cwd: "/w/a", goal: "把剩余 TODO 做完", brief: multi });
   const lines2 = k2.split("\n");
-  check("kickoff 首行带 from id", lines2[0] === "[交接] 来自会话 old-1（cwd: /w/a）", lines2[0]);
-  check("kickoff goal 行格式", lines2[1] === "目标：把剩余 TODO 做完", lines2[1]);
-  check("多行 brief 一字不改", k2 === `[交接] 来自会话 old-1（cwd: /w/a）\n目标：把剩余 TODO 做完\n\n${multi}`);
+  check("kickoff 标签行带 goal", lines2[0] === "【pi:handoff:kickoff】 # 把剩余 TODO 做完", lines2[0]);
+  check("kickoff 第二行带 from id", lines2[1] === "[交接] 来自会话 old-1（cwd: /w/a）", lines2[1]);
+  check("kickoff goal 行格式", lines2[2] === "目标：把剩余 TODO 做完", lines2[2]);
+  check("多行 brief 一字不改", k2 === `【pi:handoff:kickoff】 # 把剩余 TODO 做完\n[交接] 来自会话 old-1（cwd: /w/a）\n目标：把剩余 TODO 做完\n\n${multi}`);
 
   const cap = handoffCapability();
   check(
@@ -179,7 +183,7 @@ const BRIEF = brief("交接简报");
   check("成功：响应带新会话快照", out.session?.id === out.id, JSON.stringify(out.session ?? null));
   check("成功：只开了一个会话", deps.opened.length === 1, `opened=${deps.opened.length}`);
   const first = deps.opened[0].prompts[0] ?? "";
-  check("成功：首条 user 文本以 [交接] 开头", first.startsWith("[交接]"), first.slice(0, 40));
+  check("成功：首条 user 文本以冻结标签开头", first.startsWith("【pi:handoff:kickoff】 #"), first.slice(0, 40));
   check("成功：首条 user 文本含 brief 正文", first.includes(BRIEF));
   check("成功：goal 落到 kickoff", first.includes("目标：接着做 CRC"));
   check("成功：只投一次 prompt（不碰旧会话）", deps.opened[0].prompts.length === 1 && oldIdle.prompts.length === 0);
@@ -341,7 +345,7 @@ try {
   check("201：session 快照属于新会话", first.body?.session?.id === first.body?.id);
   const created = hub.registry.get(first.body?.id);
   const kickoff = created?.prompts?.[0] ?? "";
-  check("201：新会话首条 user 文本以 [交接] 开头", kickoff.startsWith("[交接]"), kickoff.slice(0, 40));
+  check("201：新会话首条 user 文本以冻结标签开头", kickoff.startsWith("【pi:handoff:kickoff】 #"), kickoff.slice(0, 40));
   check("201：首条 user 文本含 brief 正文", kickoff.includes(briefA));
   check("201：首条 user 文本含 from id", kickoff.includes(OLD));
 
@@ -400,6 +404,11 @@ try {
     const file = path.join(process.env.PI_HUB_CONFIG_DIR, "handoffs.json");
     const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
     check("血缘落盘到 handoffs.json（重启可恢复）", saved?.links?.[childId]?.parentId === OLD && saved?.links?.[OLD]?.handedOffTo === childId, JSON.stringify(saved?.links?.[childId] ?? null));
+    check("handoffs.json 记录 kind（默认 renew）", saved?.links?.[first.body?.id]?.kind === "renew", JSON.stringify(saved?.links?.[first.body?.id] ?? null));
+    check("handoffs.json 持久化 goal", saved?.links?.[first.body?.id]?.goal === "端到端", JSON.stringify(saved?.links?.[first.body?.id] ?? null));
+    const tool = await api("POST", "/v1/handoff", { from: OLD, brief: brief("工具触发"), kind: "tool", goal: "自动触发" });
+    const saved2 = JSON.parse(fs.readFileSync(file, "utf8"));
+    check("kind=tool 原样收（不压成 renew）", tool.status === 201 && saved2?.links?.[tool.body?.id]?.kind === "tool", JSON.stringify(saved2?.links?.[tool.body?.id] ?? null));
     const mode = fs.statSync(file).mode & 0o777;
     check("handoffs.json 权限 0600", mode === 0o600, mode.toString(8));
   }

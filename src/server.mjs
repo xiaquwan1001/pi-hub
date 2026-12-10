@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -27,7 +27,7 @@ import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
-import { lineageFields, linkHandoff } from "./handoff-lineage.mjs";
+import { hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
@@ -794,6 +794,20 @@ function rowLastStatus(session, diskLastStatus) {
 }
 
 /**
+ * 血缘上下文：hub 来源（`handoffs.json` / fork 路由）+ pi 原生来源（会话头 `parentSession`）。
+ * `sessionLineage` 本身是纯函数，真源全部从这里注入（测试用假 ctx 直接单测聚合）。
+ */
+const LINEAGE_CTX = {
+  hubParentOf,
+  hubChildIdsOf: hubChildIds,
+  piParentOf,
+  piChildIdsOf: piChildIds,
+};
+
+/** 会话行的嵌套 `lineage` 字段（PLAN §3.1）；平铺 `parentId`/`handedOffTo` 继续保留。 */
+const lineageFor = (id) => sessionLineage(id, LINEAGE_CTX);
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
@@ -826,6 +840,8 @@ function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）
       ...lineageFields(entry.id),
+      // 只增字段：嵌套血缘（pi 的 parentSession 与 hub 的 handoffs.json 聚合成一条）
+      lineage: lineageFor(entry.id),
       // 只增字段：`empty` = 这条会话没真的聊过（磁盘没有 message 记录、live 也没首条提问、没命名）
       empty: Boolean(entry.empty) && !entry.preview && !session?.name && !livePreview(session),
     };
@@ -834,7 +850,7 @@ function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -941,7 +957,7 @@ async function exportSessionFile(session, sessionId) {
  * 分叉 / 克隆（`POST /v1/sessions/:id/fork` 与 `/fork`、`/clone` 命令共用一份逻辑）。
  * fork：从某条 user 消息处分叉（新会话不含该消息，返回其文本供编辑）；clone：复制当前分支到末尾。
  */
-async function forkSession(registry, session, body = {}) {
+async function forkSession(registry, session, body = {}, onForked = null) {
   const snap = session.snapshot();
   const clone = body.clone === true;
   const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
@@ -975,6 +991,9 @@ async function forkSession(registry, session, body = {}) {
     model: state?.model ?? null,
   });
   registry.rekey(oldId, newId, session);
+  // hub 自己的 fork 也记血缘（relation:"fork", source:"hub"）；
+  // 与 pi 会话头的 `parentSession` 是同一对父子时，聚合按 hub 优先去重（见 sessionLineage）。
+  linkFork(oldId, newId);
   {
     const base = (snap.name || firstUserText || "会话").trim().slice(0, 44);
     const name = base.endsWith("· 分支") ? base : `${base} · 分支`;
@@ -985,11 +1004,13 @@ async function forkSession(registry, session, body = {}) {
   }
   // 已连着的 SSE 客户端不用重连：直接告诉它 id 变了
   session.emit({ type: "forked", from: oldId, session: session.snapshot() });
+  // 其它客户端的抽屉靠全局 `session_added` 才能知道多了一条 fork 出来的会话
+  onForked?.(newId);
   log("fork", oldId, "->", newId);
   return { cancelled: false, text: data?.text ?? null, session: session.snapshot() };
 }
 
-function sse(req, res, session, since) {
+function sse(req, res, session, since, newSessionClients) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache, no-transform",
@@ -998,6 +1019,9 @@ function sse(req, res, session, since) {
   });
   const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
   const unsubscribe = session.subscribe(write, since);
+  // 全局帧（`session_added`）不带 `id:`，不占会话的 seq 环形缓冲：新会话不属于当前订阅的会话。
+  const writeGlobal = newSessionClients ? (frame) => res.write(frame) : null;
+  if (writeGlobal) newSessionClients.add(writeGlobal);
   // 重连补状态：仍在校的工具（无 `id:` 行、不占 seq，避免污染 since 回放）
   for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
   // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
@@ -1013,6 +1037,7 @@ function sse(req, res, session, since) {
   const cleanup = () => {
     clearInterval(heartbeat);
     unsubscribe();
+    if (writeGlobal) newSessionClients.delete(writeGlobal);
   };
   req.on("close", cleanup);
   res.on("close", cleanup);
@@ -1027,6 +1052,36 @@ function sse(req, res, session, since) {
 export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {} } = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
   const registry = new Registry({ log });
+  /**
+   * 已连接的 SSE 写入口（`/v1/sessions/:id/events`）。
+   * `session.emit` 只给该会话自己的订阅者；新会话出现时必须广播给**所有**连着的客户端，
+   * 否则抽屉里看不到 handoff/fork 刚派生出的那一条（PLAN r6-compat F4）。
+   * @type {Set<(frame: string) => void>}
+   */
+  const newSessionClients = new Set();
+
+  /**
+   * 广播一条新会话（`{type:"session_added", session, reason}`）。
+   * `reason`：`create`（`POST /v1/sessions`）/ `fork`（fork/clone 路由）/ `handoff`（`POST /v1/handoff` 首次 201）。
+   * `session` 行与 `/v1/sessions` 同一形状（含嵌套 `lineage`）；在枚举后构建，避免连接在手变时抛。
+   * @param {string} id
+   * @param {"create"|"fork"|"handoff"} reason
+   */
+  const broadcastSessionAdded = (id, reason) => {
+    if (!id) return;
+    const row = mergedSessions(registry).sessions.find((r) => r.id === id) ?? { id, lineage: lineageFor(id) };
+    // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
+    const payload = { type: "session_added", session: row, lineage: row.lineage, parentSessionId: piParentOf(id), reason };
+    const frame = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const write of newSessionClients) {
+      try {
+        write(frame);
+      } catch {
+        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
+      }
+    }
+    log("session_added", id, reason);
+  };
   // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
   // 目录不存在或为空时是一次 readdir 的 no-op。
   if (pruneUploads) {
@@ -1689,6 +1744,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         });
         // 回显的是「真生效了吗」：老客户端不发/不看不受影响，新 CLI 靠它区分
         // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
+        // 新会话广播（resume 已知会话不重复发「新增」）：其它客户端的抽屉靠它即时看到新行。
+        if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
         return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
       }
 
@@ -1702,6 +1759,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       if (method === "POST" && url.pathname === "/v1/handoff") {
         const body = readJsonBody(req);
         const result = await submitHandoff(handoffDeps, body);
+        // 只 201（首次）广播；200 是幂等重放，重复广播会让抽屉插出重复行。
+        if (!result.dedupe) broadcastSessionAdded(result.id, "handoff");
         return json(res, result.dedupe ? 200 : 201, result);
       }
 
@@ -1712,8 +1771,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // GET /v1/sessions/:id
         if (method === "GET" && !leaf) {
           const { live, entry } = await resolveTarget(registry, sessionId);
-          // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...lineageFields(sessionId) });
+          // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
+          // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
@@ -1852,7 +1912,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const sinceParam = Number(url.searchParams.get("since") ?? req.headers["last-event-id"] ?? 0);
           const since = Number.isFinite(sinceParam) ? sinceParam : 0;
           const session = await requireLive(registry, sessionId);
-          return sse(req, res, session, since);
+          return sse(req, res, session, since, newSessionClients);
         }
 
         // POST /v1/sessions/:id/prompt
@@ -1992,7 +2052,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (method === "POST" && leaf === "fork") {
           const body = await readJsonBody(req);
           const session = await requireLive(registry, sessionId);
-          const result = await forkSession(registry, session, body);
+          const result = await forkSession(registry, session, body, (id) => broadcastSessionAdded(id, "fork"));
           return json(res, result.cancelled ? 200 : 201, result);
         }
 
@@ -2045,7 +2105,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             session,
             text,
             hooks: {
-              fork: (payload) => forkSession(registry, session, payload),
+              fork: (payload) => forkSession(registry, session, payload, (id) => broadcastSessionAdded(id, "fork")),
               export: () => exportSessionFile(session, sessionId),
               stats: () => liveSessionStats(session),
             },

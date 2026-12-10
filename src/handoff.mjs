@@ -37,19 +37,22 @@ export function handoffCapability() {
 }
 
 /**
- * kickoff 文本（PLAN §1.2，固定形状，插件与测试都按它断言）：
+ * kickoff 文本（PLAN §1.2 的形状 + r6-compat §6.5 的冻结前缀）：
  *
  * ```
+ * 【pi:handoff:kickoff】# <goal 或 "（未指定目标）">   ← 插件侧语法冻结：客户端一条正则即可分类
  * [交接] 来自会话 <fromId 或 "unattached">（cwd: <cwd>）
  * 目标：<goal>            ← 只在给了 goal 时出现
  *
  * <brief 正文>            ← 原样，一个字不改
  * ```
+ * `#` 后留一个空格（`【pi:<source>[:<kind>]】 # <goal>`），与 kit 的 `NOTIFY_TAG_RE` 同构。
  * @param {{from?: string|null, cwd: string, goal?: string|null, brief: string}} input
  */
 export function kickoffText({ from = null, cwd, goal = null, brief }) {
+  const tag = `【pi:handoff:kickoff】 # ${goal ?? "（未指定目标）"}`;
   const head = `[交接] 来自会话 ${from ?? "unattached"}（cwd: ${cwd}）`;
-  const lines = [head];
+  const lines = [tag, head];
   if (goal) lines.push(`目标：${goal}`);
   return `${lines.join("\n")}\n\n${brief}`;
 }
@@ -107,7 +110,8 @@ async function runHandoff(deps, input) {
   const fromId = typeof input.from === "string" && input.from.trim() ? input.from.trim() : null;
   const brief = typeof input.brief === "string" ? input.brief : "";
   const goal = typeof input.goal === "string" && input.goal.trim() ? input.goal.trim() : null;
-  const kind = input.kind === "auto" ? "auto" : "renew";
+  // kind 词表按插件原样收（`tool` 是工具触发，不能被压成 renew）；未知/缺省才回落 `renew`。
+  const kind = input.kind === "auto" || input.kind === "tool" ? input.kind : "renew";
   const stopOld = input.stopOld === true;
 
   // 先校验 brief（与 cwd/from 无关的前置条件），保证「格式坏」永远先报 400。
@@ -188,8 +192,9 @@ async function runHandoff(deps, input) {
   const stoppedOld = stopOld && oldLive ? await abortOld(oldLive) : false;
 
   dedupe.set(key, { id, cwd, stoppedOld, kind, at: now });
-  // 血缘回调（可选）：server 用它把 `old -> new` 落到 handoffs.json，供会话行 `parentId`/`handedOffTo` 读。
-  if (fromId) deps.linkHandoff?.(fromId, id);
+  // 血缘回调（可选）：server 用它把 `old -> new` 落到 handoffs.json，供会话行 `parentId`/`handedOffTo`/`lineage` 读。
+  // `kind`/`goal` 随边一起持久化（客户端要显示「工具触发/renew」与交接目标）。
+  if (fromId) deps.linkHandoff?.(fromId, id, { kind, goal });
   deps.log?.("handoff", fromId ?? "unattached", "->", id, `cwd=${cwd}`, `stopOld=${stopOld} stoppedOld=${stoppedOld}`);
 
   return {

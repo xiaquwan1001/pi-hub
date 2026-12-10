@@ -18,6 +18,25 @@ const CACHE_TTL_MS = 3000;
 const PROJECT_SESSION_DIR_MAX = 200;
 /** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
 export const PREVIEW_MAX = 160;
+/** 会话文件名里的 id 段（`<timestamp>_<uuid>.jsonl`）：`parentSession` 也从这条口径取父 id。 */
+const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * 会话头 `parentSession`（父会话文件的**绝对路径**，pi 的 TUI fork/handoff 才写）→ 父会话 id。
+ * 取文件名里 `<timestamp>_<uuid>.jsonl` 的 uuid 段，与扫描时「文件名没有 session 行」的 id 兜底同一口径。
+ * 坏值（非字符串/非绝对路径/不是 `.jsonl`/没有 `<uuid>` 段）/null 一律 null：
+ * 血缘只用于展示，读者安全优先——不猜、不抛、不因此去读别的文件。
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function parentSessionIdOf(value) {
+  if (typeof value !== "string" || !path.isAbsolute(value) || !value.endsWith(".jsonl")) return null;
+  const base = path.basename(value, ".jsonl");
+  const idx = base.lastIndexOf("_");
+  if (idx <= 0) return null;
+  const id = base.slice(idx + 1);
+  return FILE_ID_RE.test(id) ? id : null;
+}
 
 /** @type {{at:number, entries:any[]}} */
 let cache = { at: 0, entries: [] };
@@ -41,7 +60,7 @@ function readHead(file, maxBytes = HEAD_BYTES) {
  * 只有 `session`/`model_change` 之类的元数据行，客户端据此隐藏「没真的聊过」的会话行。
  */
 function parseHead(text) {
-  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false };
+  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null };
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let rec;
@@ -54,6 +73,8 @@ function parseHead(text) {
       meta.id = rec.id ?? null;
       meta.cwd = rec.cwd ?? null;
       meta.createdAt = rec.timestamp ?? null;
+      // pi 原生派生关系（TUI 的 fork/handoff 写父会话文件绝对路径）；hub spawn 的会话没有这个键。
+      meta.parentSessionId = parentSessionIdOf(rec.parentSession);
     } else if (rec.type === "model_change") {
       meta.model = rec.model?.id ?? rec.modelId ?? meta.model;
     } else if (rec.type === "session_info") {
@@ -148,7 +169,7 @@ function parseTailStatus(tail) {
 function readFileMeta(file, stat) {
   const cached = fileCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.meta;
-  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, lastStatus: "done" };
+  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
     // preview 是客户端「未命名会话」的标题：小窗口没见到用户消息时读一次大窗口。
@@ -160,6 +181,7 @@ function readFileMeta(file, stat) {
       if (!meta.id && big.id) meta.id = big.id;
       if (!meta.cwd && big.cwd) meta.cwd = big.cwd;
       if (!meta.model && big.model) meta.model = big.model;
+      if (!meta.parentSessionId && big.parentSessionId) meta.parentSessionId = big.parentSessionId;
       // 大窗口里见到过 message 记录就不能再判「空会话」（首条用户消息落得很晚的文件）
       if (big.hasMessage) meta.hasMessage = true;
     }
@@ -286,6 +308,8 @@ function scanSessions(force = false) {
         empty: isEmptyMeta(meta),
         // 行尾三态图标（进行中/完成未读/异常退出）只有 live 行能判「进行中」，磁盘行看文件尾部。
         lastStatus: meta.lastStatus ?? "done",
+        // 会话头 `parentSession` 解析出的父会话 id（pi 原生派生；没有/坏值 = null）
+        parentSessionId: meta.parentSessionId ?? null,
         updatedAt: new Date(stat.mtimeMs).toISOString(),
         updatedAtMs: stat.mtimeMs,
         file,
@@ -353,6 +377,52 @@ export function listSessions(opts = {}) {
  */
 export function countSessions(opts = {}) {
   return scanSessions(Boolean(opts.force)).length;
+}
+
+/**
+ * 会话头派生关系索引：`id -> 父 id` / `id -> 子 id 列表`。
+ * 与 `scanSessions` 共用同一次目录扫描（按扫描结果数组的引用判新旧），不额外读盘。
+ * @type {{entries: any[]|null, parentOf: Map<string,string>, childIds: Map<string,string[]>}}
+ */
+let lineageIndex = { entries: null, parentOf: new Map(), childIds: new Map() };
+
+function lineageIndexNow() {
+  const entries = scanSessions(false);
+  if (lineageIndex.entries === entries) return lineageIndex;
+  const parentOf = new Map();
+  const childIds = new Map();
+  for (const entry of entries) {
+    const parent = entry.parentSessionId;
+    if (!parent || !entry.id) continue;
+    parentOf.set(entry.id, parent);
+    const kids = childIds.get(parent);
+    if (kids) {
+      if (!kids.includes(entry.id)) kids.push(entry.id);
+    } else {
+      childIds.set(parent, [entry.id]);
+    }
+  }
+  lineageIndex = { entries, parentOf, childIds };
+  return lineageIndex;
+}
+
+/**
+ * pi 会话头里写的父会话 id（TUI/原生 fork/handoff）；没有/坏值 → null。
+ * 只读会话头（`parseHead` 的头窗口），不追父文件。
+ * @param {string} id
+ * @returns {string|null}
+ */
+export function piParentOf(id) {
+  return lineageIndexNow().parentOf.get(String(id)) ?? null;
+}
+
+/**
+ * 会话头里把自己写成父会话的那些 id（可能为空数组）。
+ * @param {string} id
+ * @returns {string[]}
+ */
+export function piChildIds(id) {
+  return lineageIndexNow().childIds.get(String(id)) ?? [];
 }
 
 /**

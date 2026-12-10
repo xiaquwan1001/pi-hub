@@ -688,12 +688,12 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/web/csrf` | 下发与 cookie 绑定的 CSRF token `{csrf,expiresAt}`；cookie 鉴权下非 GET/HEAD 必须带 `x-pi-csrf`，缺失/不匹配 → `403 {code:"csrf"}` |
 | GET | `/v1/update?android=<ver>` | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
-| GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1]` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty}], total, truncated}`；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs` |
+| GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1]` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty,lineage}], total, truncated}`；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs`。**只增** `lineage`（见下方「会话血缘」）：平铺 `parentId`/`handedOffTo` 保留 |
 | GET | `/v1/workspaces?limit=500[&hide_empty=1]` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`；`hide_empty=1` 时与 `/v1/sessions` 同口径（`sessions` 不含空会话，只有空会话的工作区整组不出现）。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
-| POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip） |
+| POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip）。新会话（非续接已存在的 `id`）会向所有已连接的 SSE 客户端广播 `session_added`（`reason:"create"`） |
 | GET | `/v1/handoff` | **交接能力**（插件据此把 capability 从 `not-tui` 翻转成 `available:true, provider:"hub"`）：`200 {available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`。`available` 恒 true 是服务端事实——路由在就有这个能力；`mode` 是 hub 自己起 pi 的模式（serve 恒 `rpc`，含 attach 会话） |
-| POST | `/v1/handoff` | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）abort 旧会话。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。kickoff 形状固定：首行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时第二行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节 |
-| GET | `/v1/sessions/:id` | `{session, index, live}` |
+| POST | `/v1/handoff` | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）abort 旧会话。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。`kind` 接受 `auto|renew|tool`（原样收，`tool` 不压成 `renew`），与 `goal`（≤200 字）一起落进 `handoffs.json` 的 links 记录。kickoff 形状：首行是冻结前缀 `【pi:handoff:kickoff】 # <goal 或「（未指定目标）」>`、次行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时再一行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节。首次 `201` 广播 `session_added`（`reason:"handoff"`）；`200` 幂等重放**不**重复广播 |
+| GET | `/v1/sessions/:id` | `{session, index, live, lineage}`（`lineage` 见下方「会话血缘」，平铺 `parentId`/`handedOffTo` 保留） |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/history?around=<entryId>&limit=N` | 同一路由的**分支**（`limit`/`before` 行为一字不变）：以该 `entryId` 为中心取前后各约 `limit/2` 条（在会话首/尾**夹紧**，不留半页空白；页头仍对齐 user 消息，所以可能比 `limit` 多一条），`limit` 缺省/非正数 → `HISTORY_PAGE_DEFAULT = 60`（与两端首屏一页同口径）→ 既有 `{source, messages, hasMore, total, nextBefore}` **全部保留**，只在 `around` 分支**只增** `anchorIndex`（该条在全文里的下标，0 起）、`hasOlder`、`hasNewer`；`around` 不在该会话里 → `404 unknown_entry`（客户端据此提示「该检查点已不存在」），未知会话 → `404 unknown_session`。用途：右侧进度条跳到**没加载过**的检查点时先取回该条邻域再滚过去（`test/session-paging.mjs`） |
 | GET | `/v1/sessions/:id/marks` | **会话全局检查点**（右侧进度条刻度的唯一真源，与服务端/客户端已加载多少页无关）：`{sessionId, total, truncated, marks:[{entryId, kind:"user"\|"ai", preview, turnIndex}]}`，只读、**不 spawn**（live 读 `live.sessionFile`，否则走索引里的会话文件；都没有 → `404 unknown_session`）。口径：一轮 = 一条 user 消息开头，`user` 刻度 = 该轮 user，`ai` 刻度 = 该轮**最后一条有正文**的 assistant（同轮多条取最后一条；空回答不出刻度）；`entryId` 取会话文件里的 `rec.id`（与 `/history.nextBefore` 同源），拿不到 id 的记录**跳过、不伪造**；`turnIndex` 从 0 起、同轮 user/ai 共享；`preview` = 正文首个非空行 ≤40 字 + `…`，无正文（只有附件）→「（附件）」。文件超扫描上限（沿用索引已有的 1 MB 头 + 1 MB 尾窗口策略）→ `truncated:true` 且只给窗口内刻度（客户端标注「旧刻度缺失」）；`total` = 本次实际给出的刻度数（客户端按它均分 N 个刻度，`test/marks.mjs`） |
@@ -727,7 +727,7 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 | POST | `/v1/sessions/:id/export` | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
 | GET | `/v1/sessions/:id/thinking` | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
 | GET | `/v1/thinking` | 默认档位/可选档位（未开会话时；缓存 5 min） |
-| POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id |
+| POST | `/v1/sessions/:id/fork` | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id。hub 自己记一条 fork 血缘（`relation:"fork", source:"hub"`，与 pi 会话头 `parentSession` 去重），并向所有 SSE 客户端广播 `session_added`（`reason:"fork"`） |
 | GET | `/v1/workspace?path=/abs/dir` | `{path, exists, isDir}`；加 `&list=1` 额外返回 `{home, entries:[{name,isDir}]}`（只列一级、目录优先、上限 500，移动端路径联想用） |
 | DELETE | `/v1/sessions/:id[?delete=1]` | 停进程；`delete=1` 连会话文件一起删。删除前先读 owner 指针：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | 诊断：能否起 pi、模型表能否读到 |
@@ -884,6 +884,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
+| `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
 | `queue` | `steering, followUp` | 排队消息 |
 | `tool_progress` | `id,name,args,preview` | 工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容 |
 | `usage` | `usage` | 流式期间累计用量，**500 ms 节流**；`text_end`/`assistant_message` 时强制补发最后一次 |
@@ -899,6 +900,25 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
+
+### 会话血缘（`lineage`）
+
+会话行（`/v1/sessions`、`GET /v1/sessions/:id`）只增 `lineage` 字段：
+
+```json
+{ "parentId": "父 id 或 null", "childIds": ["派生出的 id…"], "relation": "fork|handoff|null",
+  "source": "pi|hub|null", "at": "ISO 时间或 null", "depth": 1,
+  "kind": "auto|renew|tool|null", "goal": "交接目标（无则 omit）" }
+```
+
+- 真源两个：hub 自己的 `handoffs.json`（`POST /v1/handoff` 与 fork 路由写，`source:"hub"`，知道 `relation`/`kind`/`goal`）
+  与 pi 会话文件头的 `parentSession`（TUI 的 fork/handoff 写父会话文件**绝对路径**，取文件名里 `_<uuid>.jsonl` 的 id，`source:"pi"`）。
+- **按边判**（`r6-compat` §6.1）：每一条父边先看 hub 记录、缺了才看会话头；同一行内两者不会同时生效，但混合链（祖边只有 hub、父边只有头）能串起来。
+- `kind` 按插件词表原样收 `auto|renew|tool`（`tool` 是工具触发，不压成 `renew`）；`goal` 落盘/输出截断到 200 字，没有时省略 `goal` 键。
+- 只有 `parentSession` 时 `relation:"fork"`（pi 原生分不清 fork/handoff，统一按 fork 记）。
+- `depth` = 往上数祖先层数（父=1），沿父链最多 20 层防环；没有父会话时 `depth:0`、`relation`/`source` 为 `null`。
+- 不用全文件扫描：`parentSession` 只从既有的头部窗口（64 KB，必要时 1 MB）读；血缘聚合是纯函数（`sessionLineage`）。
+- `POST /v1/handoff` 的 kickoff 首行是冻结前缀 `【pi:handoff:kickoff】 # <goal>`（插件侧 `【pi:<source>[:<kind>]】` 语法），客户端一条正则即可分类，其后仍是 `[交接] 来自会话 …` 人读头。
 
 ## 设备配对（6 位码，默认）
 

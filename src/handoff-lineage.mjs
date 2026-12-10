@@ -14,11 +14,24 @@ import { CONFIG_DIR } from "./config.mjs";
 const FILE = path.join(CONFIG_DIR, "handoffs.json");
 /** 上限：防止长期运行/坏数据把文件涨到没法解析（超出只保留最近的 N 条）。 */
 const MAX_ENTRIES = 2000;
+/** `goal` 落盘/输出的截断上限：客户端只拿它做一行标题，超长只浪费带宽。 */
+export const GOAL_MAX = 200;
+/** `kind` 词表（插件原样传，不得归并）：handoff 触发面。 */
+export const HANDOFF_KINDS = ["auto", "renew", "tool"];
 
-/** @type {Map<string, {parentId: string|null, at: string}>} id -> {parentId, at} */
+/** 血缘关系分类：hub 的 `POST /v1/handoff` 是 handoff，fork/clone 路由是 fork。 */
+/** @typedef {"handoff"|"fork"} HubRelation */
+/** 旧版 `handoffs.json` 没有 `relation` 键：那之前只写 handoff，缺省即 handoff。 */
+function relationOf(rec) {
+  return rec?.relation === "fork" ? "fork" : "handoff";
+}
+
+/** @type {Map<string, {parentId: string, relation: HubRelation, kind: string|null, goal: string|null, at: string}>} id -> 父 */
 let childToParent = new Map();
-/** @type {Map<string, {handedOffTo: string|null, at: string}>} */
+/** @type {Map<string, {handedOffTo: string, relation: HubRelation, at: string}>} */
 let parentToChild = new Map();
+/** 父 id -> 子 id 列表的反查缓存（从 `childToParent` 派生；每次 link/load 失效）。 */
+let childIndex = null;
 let loaded = false;
 
 function load() {
@@ -28,8 +41,18 @@ function load() {
     const raw = JSON.parse(fs.readFileSync(FILE, "utf8"));
     for (const [id, rec] of Object.entries(raw?.links ?? {})) {
       if (!rec || typeof rec !== "object") continue;
-      if (typeof rec.parentId === "string") childToParent.set(id, { parentId: rec.parentId, at: rec.at ?? "" });
-      if (typeof rec.childId === "string") parentToChild.set(id, { handedOffTo: rec.childId, at: rec.at ?? "" });
+      if (typeof rec.parentId === "string") {
+        childToParent.set(id, {
+          parentId: rec.parentId,
+          relation: relationOf(rec),
+          kind: typeof rec.kind === "string" && HANDOFF_KINDS.includes(rec.kind) ? rec.kind : null,
+          goal: truncateGoal(rec.goal),
+          at: rec.at ?? "",
+        });
+      }
+      // 历史文件里两种键名都出现过（旧 `save` 写 `handedOffTo`、旧 `load` 读 `childId`）：都认。
+      const child = typeof rec.handedOffTo === "string" ? rec.handedOffTo : rec.childId;
+      if (typeof child === "string") parentToChild.set(id, { handedOffTo: child, relation: relationOf(rec), at: rec.at ?? "" });
     }
   } catch {
     // 不存在/坏 JSON/权限都不影响主流程：血缘只用于展示
@@ -40,8 +63,13 @@ function save() {
   try {
     fs.mkdirSync(CONFIG_DIR, { recursive: true });
     const links = {};
-    for (const [id, rec] of childToParent) links[id] = { parentId: rec.parentId, at: rec.at };
-    for (const [id, rec] of parentToChild) links[id] = { handedOffTo: rec.handedOffTo, at: rec.at };
+    for (const [id, rec] of childToParent) {
+      const out = { parentId: rec.parentId, relation: rec.relation, at: rec.at };
+      if (rec.kind) out.kind = rec.kind;
+      if (rec.goal) out.goal = rec.goal;
+      links[id] = out;
+    }
+    for (const [id, rec] of parentToChild) links[id] = { handedOffTo: rec.handedOffTo, relation: rec.relation, at: rec.at };
     const tmp = `${FILE}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, links }, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(tmp, FILE);
@@ -59,21 +87,64 @@ function save() {
 export function resetHandoffLineage() {
   childToParent = new Map();
   parentToChild = new Map();
+  childIndex = null;
   loaded = true;
 }
 
-/** 记录一次交接：`oldId -> newId`。同 id 重复交接只保留最后一条（最新一次）。 */
-export function linkHandoff(oldId, newId) {
+function link(oldId, newId, relation, { kind = null, goal = null } = {}) {
   if (typeof oldId !== "string" || !oldId || typeof newId !== "string" || !newId) return;
   load();
   const at = new Date().toISOString();
-  childToParent.set(newId, { parentId: oldId, at });
-  parentToChild.set(oldId, { handedOffTo: newId, at });
+  const cleanKind = typeof kind === "string" && HANDOFF_KINDS.includes(kind) ? kind : null;
+  const cleanGoal = truncateGoal(goal);
+  childToParent.set(newId, { parentId: oldId, relation, kind: cleanKind, goal: cleanGoal, at });
+  parentToChild.set(oldId, { handedOffTo: newId, relation, at });
+  childIndex = null;
   if (childToParent.size + parentToChild.size > MAX_ENTRIES) {
     const oldest = [...childToParent.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))[0];
     if (oldest) childToParent.delete(oldest[0]);
   }
   save();
+}
+
+/** 记录一次交接：`oldId -> newId`。同 id 重复交接只保留最后一条（最新一次）。
+ * `meta.kind` 按插件词表原样存（`auto|renew|tool`，不归并）；`meta.goal` 截断到 `GOAL_MAX`。 */
+export function linkHandoff(oldId, newId, meta = {}) {
+  link(oldId, newId, "handoff", meta);
+}
+
+/** 记录一次 hub 自己的 fork/clone：`oldId -> newId`（与 handoff 共用一份落盘表）。 */
+export function linkFork(oldId, newId, meta = {}) {
+  link(oldId, newId, "fork", meta);
+}
+
+/** `goal` 归一化：非字符串/空串 → null；超长截到 `GOAL_MAX` 字。 */
+function truncateGoal(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.length > GOAL_MAX ? trimmed.slice(0, GOAL_MAX) : trimmed;
+}
+
+/** hub 侧父记录（`handoffs.json` / fork 路由）：`{parentId, relation, kind, goal, at}`，没有则 null。 */
+export function hubParentOf(id) {
+  load();
+  const rec = childToParent.get(String(id));
+  return rec ? { parentId: rec.parentId, relation: rec.relation, kind: rec.kind, goal: rec.goal, at: rec.at || null } : null;
+}
+
+/** hub 侧的子会话 id（同一父会话可能有多个 fork 分支）：从父记录反查，不另存一份。 */
+export function hubChildIds(id) {
+  load();
+  if (!childIndex) {
+    childIndex = new Map();
+    for (const [child, rec] of childToParent) {
+      const kids = childIndex.get(rec.parentId);
+      if (kids) kids.push(child);
+      else childIndex.set(rec.parentId, [child]);
+    }
+  }
+  return childIndex.get(String(id)) ?? [];
 }
 
 /** 这条会话是从哪条交接出来的（没有则 null）。 */
@@ -86,6 +157,65 @@ export function parentOf(id) {
 export function handedOffTo(id) {
   load();
   return parentToChild.get(id)?.handedOffTo ?? null;
+}
+
+/** 血缘链深度上限（防环/坏数据把父链走成无限循环）。 */
+export const MAX_LINEAGE_DEPTH = 20;
+
+/** 去重并保持首次出现顺序。 */
+function uniqueIds(...lists) {
+  const out = [];
+  for (const list of lists) for (const id of Array.isArray(list) ? list : []) if (id && !out.includes(id)) out.push(id);
+  return out;
+}
+
+/**
+ * 会话血缘聚合（纯函数：所有真源通过 `ctx` 注入，不读盘、不碰网络）。
+ *
+ * - `parentId`：hub 的 handoff/fork 记录优先（hub 知道 relation），否则用 pi 会话头的 `parentSession`。
+ * - `relation`：hub handoff ⇒ `handoff`；hub fork 或只有 pi `parentSession` ⇒ `fork`
+ *   （pi 原生分不清 fork/handoff，统一按 fork 记，README 有写）。
+ * - `source`：`hub` | `pi`（与 `parentId` 同一来源）；没有父会话时 `relation`/`source` 均为 null。
+ * - `at`：hub 记录的时间（pi 的 `parentSession` 不带时间）⇒ 没有则 null。
+ * - `childIds`：hub 子会话 + pi 头里把自己写成父会话的 id，去重。
+ * - `depth`：沿父链往上数（父=1）；`seen` 防环，最多 `MAX_LINEAGE_DEPTH`。
+ * - `kind`：hub 记录里的触发面（`auto|renew|tool`），pi 来源为 null。
+ * - `goal`：hub 交接目标（已截断 `GOAL_MAX`）；没有时**omit**（不输出空串）。
+ *
+ * **按边判**（r6-compat §6.1）：每一条父边先看 hub 记录，缺了才看会话头的 `parentSession`；
+ * 所以混合链（祖边只有 hub、父边只有头）能正确串起来，而不是整行二选一。
+ *
+ * @param {string} id
+ * @param {{
+ *   hubParentOf?: (id: string) => ({parentId: string, relation?: HubRelation, kind?: string|null, goal?: string|null, at?: string|null}|null),
+ *   hubChildIdsOf?: (id: string) => string[],
+ *   piParentOf?: (id: string) => (string|null),
+ *   piChildIdsOf?: (id: string) => string[],
+ * }} [ctx]
+ * @returns {{parentId: string|null, childIds: string[], relation: HubRelation|null, source: "pi"|"hub"|null, at: string|null, depth: number, kind: string|null, goal?: string}}
+ */
+export function sessionLineage(id, ctx = {}) {
+  const hubParentOf = ctx.hubParentOf ?? (() => null);
+  const hubChildIdsOf = ctx.hubChildIdsOf ?? (() => []);
+  const piParentOf = ctx.piParentOf ?? (() => null);
+  const piChildIdsOf = ctx.piChildIdsOf ?? (() => []);
+  const self = String(id);
+  const hubParent = hubParentOf(self) ?? null;
+  const piParent = piParentOf(self) ?? null;
+  const parentId = hubParent?.parentId ?? piParent ?? null;
+  const relation = parentId ? (hubParent ? (hubParent.relation === "fork" ? "fork" : "handoff") : "fork") : null;
+  const source = parentId ? (hubParent ? "hub" : "pi") : null;
+  const at = hubParent?.at ?? null;
+  const childIds = uniqueIds(hubChildIdsOf(self), piChildIdsOf(self));
+  let depth = 0;
+  let cur = parentId;
+  const seen = new Set([self]);
+  while (cur && depth < MAX_LINEAGE_DEPTH && !seen.has(cur)) {
+    seen.add(cur);
+    depth += 1;
+    cur = hubParentOf(cur)?.parentId ?? piParentOf(cur) ?? null;
+  }
+  return { parentId, childIds, relation, source, at, depth, kind: hubParent?.kind ?? null, ...(hubParent?.goal ? { goal: hubParent.goal } : {}) };
 }
 
 /**
