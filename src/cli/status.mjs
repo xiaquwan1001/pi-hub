@@ -6,7 +6,7 @@ import fs from "node:fs";
 
 import { PI_BIN, SESSIONS_DIR, readToken } from "../config.mjs";
 import { statusSnapshot } from "../cli-control.mjs";
-import { resolveMaxLive } from "../settings.mjs";
+import { deploymentConfigRows, describeConfigSource, formatConfigValue, resolveMaxLive } from "../settings.mjs";
 import { PairingStore } from "../pairing.mjs";
 import { CORE_STATUS } from "../session-owner.mjs";
 import { probePiVersion } from "../pi-version.mjs";
@@ -23,6 +23,8 @@ export async function run(ctx) {
   const token = readToken();
   const snap = await statusSnapshot({ port, host, configDir: ctx.CONFIG_DIR, token });
   const maxLive = resolveMaxLive({ configDir: ctx.CONFIG_DIR });
+  // r9：额外会话库根 / 自更新命令 / 自更新开关各来自哪一层（settings / env / 默认）。
+  const configRows = deploymentConfigRows({ configDir: ctx.CONFIG_DIR });
   const updateInfo = await statusUpdateInfo({ port, token, version: ctx.HUB_VERSION });
 
   if (ctx.has("--json")) {
@@ -51,6 +53,7 @@ export async function run(ctx) {
           pidAlive: snap.pidAlive,
           tokenFile: tokenFile(),
           maxLive: { value: maxLive.value, source: maxLive.source, file: maxLive.file },
+          config: Object.fromEntries(configRows.map((row) => [row.key, { value: row.value, source: row.source, file: row.file }])),
           update: { latest: updateInfo.latest, currentNotes: updateInfo.currentNotes?.version ?? null, error: updateInfo.error },
         },
         null,
@@ -70,8 +73,14 @@ export async function run(ctx) {
     configDir: ctx.CONFIG_DIR,
     maxLive,
   });
+  printDeploymentConfig(configRows);
   await ctx.noticeUpdate();
   return running ? 0 : 1;
+}
+
+/** 三项部署配置的生效值与来源（与 `pi-hub install` 同一套词）。 */
+function printDeploymentConfig(rows) {
+  for (const row of rows) console.log(`配置  ${row.key}=${formatConfigValue(row)}（${describeConfigSource(row.source)}）`);
 }
 
 /**
@@ -93,6 +102,8 @@ async function doctor(ctx) {
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
+  // r9：额外会话库根缺失是「看起来正常但少数据」的典型（Y700 的 378 个会话就是这么消失的）。
+  printDeploymentConfig(deploymentConfigRows({ configDir: ctx.CONFIG_DIR }));
   const token = readToken();
   console.log(`token: ${token ? "present" : "will be created on first start"}`);
   console.log(`devices: ${new PairingStore().listDevices().length} paired`);

@@ -12,7 +12,17 @@ import { randomBytes } from "node:crypto";
 import { BOOT_CONFIG_FILE } from "../boot.mjs";
 import { readToken } from "../config.mjs";
 import { restartHub, systemdState, unitNameOf } from "../cli-control.mjs";
-import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, saveSettings } from "../settings.mjs";
+import {
+  MAX_MAX_LIVE,
+  MIN_MAX_LIVE,
+  deploymentConfigRows,
+  describeConfigSource,
+  formatConfigValue,
+  normalizeExtraSessionDirs,
+  normalizeMaxLive,
+  readSettings,
+  saveSettings,
+} from "../settings.mjs";
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs";
 import {
   applySystemctl,
@@ -28,6 +38,99 @@ import {
   unitDir,
   writePlan,
 } from "../systemd-install.mjs";
+
+/**
+ * `pi-hub install` 会把这三项从「只活在 unit env」搬进 settings.json（r9）。
+ * 它们是「非 systemd 启动就静默丢」的那一批：丢 `extraSessionDirs` 的后果是工作区少数据，不会报错。
+ */
+export const MIGRATED_ENV_KEYS = Object.freeze([
+  ["extraSessionDirs", "PI_HUB_EXTRA_SESSION_DIRS"],
+  ["updateCommand", "PI_HUB_UPDATE_CMD"],
+  ["allowSelfUpdate", "PI_HUB_ALLOW_SELF_UPDATE"],
+]);
+
+/**
+ * unit env / hub.env → settings.json 的迁移计划（纯函数：只算不写）。
+ * 已在 settings.json 里出现过的键**不覆盖**：settings 是用户可改的那一层，unit/env 里的旧值只是历史遗留。
+ * @param {{configDir:string, hubEnv?:string, env?:NodeJS.ProcessEnv}} opts
+ * @returns {{patch:object, notes:string[], warnings:string[]}}
+ */
+export function planSettingsMigration({ configDir, hubEnv = "", env = process.env }) {
+  const settings = readSettings(configDir);
+  const patch = {};
+  const notes = [];
+  const warnings = [];
+  if (settings.corrupt) {
+    warnings.push(`settings.json 读不了（${settings.error}），本次跳过迁移`);
+    return { patch, notes, warnings };
+  }
+  const has = (key) => Object.prototype.hasOwnProperty.call(settings.raw ?? {}, key);
+  /** hub.env 的生效行优先，其次才是 install 自己的进程 env（EnvironmentFile 覆盖 Environment=）。 */
+  const readValue = (key) => {
+    const fromFile = readHubEnvValue(hubEnv, key);
+    if (fromFile !== null && fromFile !== "") return fromFile;
+    return String(env[key] ?? "").trim();
+  };
+
+  const extraRaw = readValue("PI_HUB_EXTRA_SESSION_DIRS");
+  if (extraRaw) {
+    if (has("extraSessionDirs")) {
+      notes.push("extraSessionDirs 在 settings.json 里已有值，不覆盖");
+    } else {
+      const { dirs, warnings: dirWarnings } = normalizeExtraSessionDirs(extraRaw);
+      warnings.push(...dirWarnings);
+      if (dirs.length) {
+        patch.extraSessionDirs = dirs;
+        notes.push(`extraSessionDirs：${dirs.length} 个目录`);
+      }
+    }
+  }
+
+  const updateRaw = readValue("PI_HUB_UPDATE_CMD");
+  if (updateRaw) {
+    if (has("updateCommand")) notes.push("updateCommand 在 settings.json 里已有值，不覆盖");
+    else {
+      patch.updateCommand = updateRaw;
+      notes.push(`updateCommand：${updateRaw}`);
+    }
+  }
+
+  const allowRaw = readValue("PI_HUB_ALLOW_SELF_UPDATE");
+  if (allowRaw) {
+    if (has("allowSelfUpdate")) notes.push("allowSelfUpdate 在 settings.json 里已有值，不覆盖");
+    else {
+      patch.allowSelfUpdate = allowRaw === "1";
+      notes.push(`allowSelfUpdate：${allowRaw === "1"}`);
+    }
+  }
+  return { patch, notes, warnings };
+}
+
+/** 打印/落地迁移：真装时写 settings.json，`--dry-run` 只说会写什么（不落盘）。 */
+function applySettingsMigration(migration, { configDir, dryRun }) {
+  for (const warning of migration.warnings) console.log(`WARN 配置迁移：${warning}`);
+  for (const note of migration.notes) console.log(`配置迁移：${note}`);
+  const keys = Object.keys(migration.patch);
+  if (!keys.length) return;
+  const target = path.join(configDir, "settings.json");
+  if (dryRun) {
+    console.log(`已从 unit env 迁移到 settings（--dry-run：未写入 ${target}）：${keys.join(", ")}`);
+    return;
+  }
+  try {
+    saveSettings(migration.patch, configDir);
+    console.log(`已从 unit env 迁移到 settings：${keys.join(", ")} → ${target}（非 systemd 启动也生效，无需重启）`);
+  } catch (err) {
+    console.log(`WARN 配置迁移没写进去（下次 install 会重试）：${err.message}`);
+  }
+}
+
+/** 把三项部署配置的生效值与来源打出来（`from settings` / `from env` / 默认）。 */
+function printDeploymentConfig({ env, configDir }) {
+  for (const row of deploymentConfigRows({ env, configDir })) {
+    console.log(`配置  ${row.key}=${formatConfigValue(row)}（${describeConfigSource(row.source)}）`);
+  }
+}
 
 /** 引擎要求（package.json engines）；unit 里写的 node 必须真的能跑这份代码。 */
 const MIN_NODE = [22, 19, 0];
@@ -167,6 +270,9 @@ export async function run(ctx) {
   const hadMaxLiveEnv = readHubEnvValue(currentHubEnv, "PI_HUB_MAX_LIVE") !== null;
   if (maxLiveReset) currentHubEnv = removeHubEnvKey(currentHubEnv, "PI_HUB_MAX_LIVE");
 
+  // r9：安装时把「只活在 unit env」的几项落进 settings.json（已有值不覆盖；--dry-run 只打印）。
+  const migration = planSettingsMigration({ configDir, hubEnv: currentHubEnv, env: process.env });
+
   const bootFileExists = exists(path.join(configDir, BOOT_CONFIG_FILE));
   // --boot 显式要就装；没给也要在 boot-sessions.json 已存在时装（否则白名单永远没人读）。
   const wantBoot = ctx.has("--boot") || bootFileExists;
@@ -199,6 +305,8 @@ export async function run(ctx) {
     }
     if (totpNote) console.log(`\n# TOTP：${totpNote}`);
     if (totpSecret) printTotpSecret(totpSecret, account, envFile, { dryRun: true });
+    applySettingsMigration(migration, { configDir, dryRun: true });
+    printDeploymentConfig({ env: process.env, configDir });
     console.log("\n将执行：");
     for (const step of installSteps({ dir, unitName, bootInstalled: plan.bootInstalled, restart })) console.log(`  · ${step}`);
     console.log("\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）");
@@ -229,6 +337,8 @@ export async function run(ctx) {
       return 2;
     }
   }
+
+  applySettingsMigration(migration, { configDir, dryRun: false });
 
   let written;
   try {
@@ -271,6 +381,7 @@ export async function run(ctx) {
     console.log(`开机自启还差一步（要 root，这条不替你做；${why}）：sudo loginctl enable-linger ${linger.user}`);
   }
 
+  printDeploymentConfig({ env: process.env, configDir });
   const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName})` : serviceName;
   console.log(`已安装：${summary}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
   await ctx.noticeUpdate();

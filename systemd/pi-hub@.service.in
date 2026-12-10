@@ -1,0 +1,41 @@
+# pi-hub 后端的一个颜色：`systemctl --user start pi-hub@blue`（6770）/ `pi-hub@green`（6771）。
+# 客户端从不直连这两个端口——它们只被 `pi-hub-front.service`（:6768）从回环拨号，
+# 所以一个颜色可以随时重启/升级，另一个颜色还在服务（切换编排见 scripts/hotupdate/switch.sh）。
+#
+# 端口放哪：**unit 模板里不写死数字**。`@blue`/`@green` 是同一个 `pi-hub@.service`，systemd 没有
+# 「把 %i 映射成端口」的能力；把 6770/6771 写进 ExecStart 就等于要渲染两份不同的 unit 文件（模板失去意义）。
+# 所以端口走每个颜色自己的 EnvironmentFile `%h/.pi-hub/bluegreen/<colour>.env`（内容就一行
+# `PI_HUB_PORT=6770`），ExecStart 里用 systemd 的 `${VAR}` 展开 —— 已实测：ExecStart 的参数里
+# `${PI_HUB_PORT}` 会在 EnvironmentFile 之后展开。switch.sh 读同一个文件取端口（`port_of()`），
+# 于是「颜色↔端口」只有一个真源。
+[Unit]
+Description=pi-hub backend (%i colour, behind pi-hub-front.service)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.pi-hub/bluegreen/%i.env
+# 只监听回环：外面只有前门（:6768）一个入口，别让 LAN 绕过 blue/green 直连某一色。
+Environment=PI_HUB_HOST=127.0.0.1
+ExecStart=__NODE__ __ENTRY__ serve --port ${PI_HUB_PORT}
+WorkingDirectory=__HOME__
+# `always`：active 色崩了要自己回来（切换期间旧色是 `systemctl stop` 的，显式 stop 会抑制 Restart）。
+Restart=always
+RestartSec=2
+# KillMode=mixed：TERM 只给 hub 主进程，让它自己跑 `closing hub + child sessions`（3s 硬闸）；
+# 到时还没退就 SIGKILL 整个 cgroup（默认的 control-group 会跳过 hub 的优雅收尾直接 TERM 子进程，
+# 见 2026-12-10 事故取证 MITIGATIONS.md §1.2）。
+KillMode=mixed
+TimeoutStopSec=10
+# systemd 默认 PATH 里没有 ~/.pi/agent/bin（spawn pi 会 ENOENT），与 pi-hub.service 同口径补上。
+Environment=PATH=%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# 其余配置（tokens/CIDR/self-update…）与单实例部署共用同一份 hub.env 与配置目录。
+EnvironmentFile=-__CONFIG_DIR__/hub.env
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+# 不 enable：两色由 switch.sh 起停；enable 只会让开机时随机起一色。

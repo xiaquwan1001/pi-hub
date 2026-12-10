@@ -6,7 +6,8 @@
 //
 // 硬约束（PLAN update-settings-r1 §1 / §2.3 / §2.4）：
 //   · 绝不自动重发被中断的那一轮 prompt：resume 只 `registry.open()` 重建 **idle** 会话；
-//   · update 默认关闭（`PI_HUB_ALLOW_SELF_UPDATE !== "1"` → 403 `self_update_disabled` + hint）；
+//   · update 默认关闭（`settings.allowSelfUpdate !== true` 且 `PI_HUB_ALLOW_SELF_UPDATE !== "1"`
+//     → 403 `self_update_disabled` + hint）；
 //   · restart / update 互斥（409 `busy`），两者都要 `confirm` 字面量；
 //   · 绝不调用 `pi-hub restart` CLI（那会再套一层 systemctl/stop，与调用方意图打结）；
 //   · 状态文件都在 CONFIG_DIR，写盘一律 0600。
@@ -17,6 +18,8 @@ import { spawn } from "node:child_process";
 import { HttpError } from "./registry.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
+// 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
+import { defaultConfigDir, resolveAllowSelfUpdate, resolveUpdateCommand } from "./settings.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -37,15 +40,19 @@ export const UPDATE_COMMAND = ["i", "-g", "pi-hub-server@latest"];
 const UPDATE_SHELL = "/bin/sh";
 
 /**
- * 自更新实际要跑什么（纯函数：只看 env，不碰文件系统/网络）。
+ * 自更新实际要跑什么（settings.json 的 `updateCommand` 优先，其次 env，最后 npm 默认）。
  *
  * 默认 `npm i -g pi-hub-server@latest`（绝大多数自托管就是全局装）。
  * 从 git 检出跑的部署（npm link / 直接 node bin/pi-hub.mjs）`npm -g` 装的包根本不生效，
- * 那种主机用 `PI_HUB_UPDATE_CMD="git -C /path/to/pi-hub pull --ff-only"` 覆盖，
+ * 那种主机用 settings 的 `updateCommand` 或 `PI_HUB_UPDATE_CMD="git -C /path/to/pi-hub pull --ff-only"` 覆盖，
  * `label` 原样进状态/日志/客户端，手机端看到的就是真会执行的那条命令。
+ * 运行时现读 settings：非 systemd 起的实例（没有 unit env）也能拿到自己的更新命令。
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [configDir] 默认取 `PI_HUB_CONFIG_DIR` / `~/.config/pi-hub`
  */
-export function updateCommandOf(env = process.env) {
-  const custom = String(env.PI_HUB_UPDATE_CMD ?? "").trim();
+export function updateCommandOf(env = process.env, configDir = defaultConfigDir()) {
+  const resolved = resolveUpdateCommand({ env, configDir });
+  const custom = resolved.value;
   if (custom) {
     return { kind: "custom", command: UPDATE_SHELL, args: ["-c", custom], label: custom };
   }
@@ -54,8 +61,8 @@ export function updateCommandOf(env = process.env) {
 }
 
 /** 403 的 `hint` 按实际更新方式给，别让 git 部署的机器照着 npm 命令做无用功。 */
-export function selfUpdateHint(env = process.env) {
-  const { kind, label } = updateCommandOf(env);
+export function selfUpdateHint(env = process.env, configDir = defaultConfigDir()) {
+  const { kind, label } = updateCommandOf(env, configDir);
   if (kind === "npm") return SELF_UPDATE_HINT;
   return `在主机上执行：${label}，然后重启 hub（systemctl --user restart pi-hub）`;
 }
@@ -323,16 +330,32 @@ export class AdminControl {
     this.now = now;
     this.spawnImpl = spawnImpl;
     this.runner = runner;
-    /** 自更新的命令口径（env 定，进程生命周期内不变；状态里给客户端看同一份 label）。 */
-    this.updateCommand = updateCommandOf(env);
-    /** systemd 归属探测结果（MainPID 在一个进程生命周期内不变，探一次就够）。 */
-    this.systemdOwnership = null;
     this.boundAddress = boundAddress;
     this.exitSoon = exitSoon;
     this.restartInProgress = false;
     this.updateInProgress = false;
+    /** systemd 归属探测结果（MainPID 在一个进程生命周期内不变，探一次就够）。 */
+    this.systemdOwnership = null;
     /** 最近一次 spawn 起来的更新子进程（超时/退出回调要用）。 */
     this.updateChild = null;
+  }
+
+  /**
+   * 自更新的命令口径（settings.json > env > npm 默认；每次现读，改完不用重启）。
+   * 状态与真正的 spawn 共用这一份，客户端看到的 label 就是真会执行的命令。
+   */
+  get updateCommand() {
+    return updateCommandOf(this.env, this.configDir);
+  }
+
+  /** 自更新命令的来源（`settings` / `env` / `default`），运维卡上告诉用户「改哪里」。 */
+  get updateCommandSource() {
+    return resolveUpdateCommand({ env: this.env, configDir: this.configDir }).source;
+  }
+
+  /** 自更新开关（settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE=1` > 关）。 */
+  selfUpdateEnabled() {
+    return resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).value;
   }
 
   read(file) {
@@ -387,7 +410,8 @@ export class AdminControl {
 
   async status() {
     const settings = this.settings;
-    const canUpdate = this.env.PI_HUB_ALLOW_SELF_UPDATE === "1";
+    const canUpdate = this.selfUpdateEnabled();
+    const allowSource = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).source;
     return {
       ok: true,
       version: this.version,
@@ -397,10 +421,11 @@ export class AdminControl {
       modeReason: this.systemdOwnership?.reason ?? null,
       canRestart: true,
       canUpdate,
-      updateDisabledReason: canUpdate ? null : "PI_HUB_ALLOW_SELF_UPDATE 未开启",
+      updateDisabledReason: canUpdate ? null : `自更新未开启（settings.json 的 allowSelfUpdate 或 PI_HUB_ALLOW_SELF_UPDATE=1；当前来源 ${allowSource}）`,
       // 手机端要能看见「点了更新会跑哪条命令」：npm 全局装 vs 主机自定义（如 git pull）。
       updateMethod: this.updateCommand.label,
-      updateHint: canUpdate ? null : selfUpdateHint(this.env),
+      updateMethodSource: this.updateCommandSource,
+      updateHint: canUpdate ? null : selfUpdateHint(this.env, this.configDir),
       resumeAfterRestart: settings.resumeAfterRestart,
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
@@ -482,12 +507,12 @@ export class AdminControl {
     if (confirm !== "update") {
       throw new HttpError(400, 'confirm must be the literal "update"', "invalid_confirm");
     }
-    if (this.env.PI_HUB_ALLOW_SELF_UPDATE !== "1") {
+    if (!this.selfUpdateEnabled()) {
       throw httpErrorWithHint(
         403,
-        "self update is disabled on this host (PI_HUB_ALLOW_SELF_UPDATE !== 1)",
+        "self update is disabled on this host (settings.json allowSelfUpdate, or PI_HUB_ALLOW_SELF_UPDATE=1)",
         "self_update_disabled",
-        selfUpdateHint(this.env),
+        selfUpdateHint(this.env, this.configDir),
       );
     }
     this.#assertIdle("update");

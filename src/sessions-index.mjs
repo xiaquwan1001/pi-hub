@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
+// 额外会话库根在**扫描时**合并：env（老 unit 兼容）∪ settings.json（运行时读）。
+// 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
+import { extraSessionDirs } from "./settings.mjs";
 
 const HEAD_BYTES = 64 * 1024;
 /**
@@ -270,7 +273,9 @@ function scanSessions(force = false) {
   };
 
   addRoot(SESSIONS_DIR);
-  for (const d of EXTRA_SESSION_DIRS) addRoot(d);
+  // 单次扫描只读一次 settings.json：几百个工作区的聚合路径不能每次都读盘。
+  const extraRoots = extraSessionDirs();
+  for (const d of new Set([...EXTRA_SESSION_DIRS, ...extraRoots.dirs])) addRoot(d);
 
   /**
    * 扫描一个会话根：既认 `--<cwd>--` 项目子目录（默认布局），也认**平铺**在根下的

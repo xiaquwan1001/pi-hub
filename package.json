@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-server",
-  "version": "0.23.3",
+  "version": "0.24.0",
   "type": "module",
   "description": "HTTP+SSE hub over pi RPC mode with a built-in web UI: one writer per session, many readers",
   "license": "MIT",

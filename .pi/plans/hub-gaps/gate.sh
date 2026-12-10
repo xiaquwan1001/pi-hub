@@ -34,12 +34,13 @@ allow_for() {
   case "$1" in
     session)  echo "src/pi-session.mjs src/session-owner.mjs src/attached-session.mjs test/events-passthrough.mjs test/lock-per-turn.mjs test/lock-fallback.mjs test/lock-and-resume.mjs test/owner-attach.mjs test/fresh-install.sh README.md" ;;
     registry) echo "src/registry.mjs src/config.mjs src/settings.mjs test/registry-evict.mjs test/settings.mjs test/boot-flag.mjs" ;;
-    server)   echo "src/server.mjs src/handoff.mjs src/handoff-lineage.mjs src/session-token.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/settings.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/update-cache.mjs src/update-install.mjs src/cli/update.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/session-lineage.mjs test/agent-dir.mjs test/handoff.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/update-cli.mjs test/marks.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/cli-stop-guard.mjs test/boot.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
+    server)   echo "src/server.mjs src/handoff.mjs src/handoff-lineage.mjs src/session-token.mjs src/boot.mjs src/files.mjs src/workspaces.mjs src/sessions-index.mjs src/config.mjs src/registry.mjs src/settings.mjs src/pairing.mjs src/cli-control.mjs bin/pi-hub.mjs src/help-text.mjs src/reach.mjs src/update-check.mjs src/changelog.mjs src/admin.mjs src/update-cache.mjs src/update-install.mjs src/cli/update.mjs src/cli/install.mjs src/cli/status.mjs src/listen.mjs src/pi-args.mjs src/rpc-once.mjs src/log-rotate.mjs src/prune-files.mjs src/subagent-runs.mjs .gitignore README.md docs/FIRST-RUN.md docs/MIGRATION.md web/tutorial.html test/_isolate.mjs test/smoke.mjs test/files.mjs test/workspaces.mjs test/project-session-dir.mjs test/session-paging.mjs test/session-lineage.mjs test/agent-dir.mjs test/install.mjs test/handoff.mjs test/native-slash.mjs test/ops-maintenance.mjs test/reach.mjs test/update-check.mjs test/update-cli.mjs test/marks.mjs test/changelog.mjs test/admin.mjs test/pairing.mjs test/cli-serve.mjs test/cli-stop-guard.mjs test/boot.mjs test/subagents.mjs test/hub-front.mjs test/hotupdate.mjs package.json CHANGELOG.md systemd/pi-hub.service .github/workflows/ci.yml" ;;
     ui)       echo "src/pi-session.mjs src/server.mjs test/_isolate.mjs test/ui-bridge.mjs test/fixtures/ui-probe.ts README.md" ;;
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
+    upgrade)  echo "src/hub-front.mjs scripts/hotupdate/lib.sh scripts/hotupdate/switch.sh scripts/hotupdate/watchdog.sh systemd/pi-hub-front.service.in systemd/pi-hub@.service.in systemd/pi-hub-watchdog.timer.in test/hub-front.mjs test/hotupdate.mjs systemd/pi-hub.service.in test/install.mjs" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac
@@ -93,7 +94,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web webui researcher; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui upgrade researcher; do allow_for "$l"; done)
   # 本批退役的文件：删除本身是合法改动（不再出现在任何 lane 的白名单里，避免「已删文件还能改」）。
   local retired="src/session-lock.mjs src/lock-protocol.mjs"
   local changed out="" owner list=""
@@ -105,7 +106,7 @@ check_boundary() {
     case " $retired " in *" $f "*) ok=1; owner=retired; list="$list\n    $f <- $owner(删除)"; continue ;; esac
     ok=0; owner="?"
     for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web webui researcher; do
+    for l in session registry server ui net pubproxy web webui upgrade researcher; do
       for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -211,6 +212,7 @@ check_lane_selftest() {
               run_node_test server   test/session-paging.mjs
               run_node_test server   test/session-lineage.mjs
               run_node_test server   test/agent-dir.mjs
+              run_node_test server   test/install.mjs
               run_node_test server   test/handoff.mjs
               run_node_test server   test/ops-maintenance.mjs
               run_node_test server   test/cli-serve.mjs
@@ -223,6 +225,9 @@ check_lane_selftest() {
               run_node_test server   test/admin.mjs
               run_node_test server   test/boot.mjs
               run_node_test server   test/desktop-gate.mjs
+              run_node_test server   test/hub-front.mjs
+              run_node_test server   test/hotupdate.mjs
+              run_node_test server   test/subagents.mjs
               check_help_text ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;

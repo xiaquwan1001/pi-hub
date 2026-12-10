@@ -215,6 +215,9 @@ pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 b
 
 - `~/.config/systemd/user/pi-hub.service` —— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，**不写 `/usr/bin/env pi-hub`**：PATH 上那份可能是旧版本）；
 - `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/PATH/UPLOAD_DIR 等），由单元以 `EnvironmentFile=-` 引入；`PI_HUB_UPLOAD_DIR` 同时决定 hub 落盘根与 pi 子进程继承值（附件白名单据此校验）；
+- `~/.config/pi-hub/settings.json`（0600）—— 用户级设置 + **部署配置**（`maxLive` / `extraSessionDirs` /
+  `updateCommand` / `allowSelfUpdate`）；`install` 会把 hub.env 里的后三项迁进来（已有值不覆盖），
+  其余未知键原样保留；
 - 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单会话。
 
 幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；**绝不删你自己写的 drop-in**
@@ -560,6 +563,36 @@ PATH 上的 `npm` 与本次运行的前缀不一致时，执行前先打印两�
   重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
   写保护冲突（有活主人）/ 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
 
+## 部署配置也在 settings.json（不再只活在 systemd unit env）
+
+同一份 `~/.config/pi-hub/settings.json` 还收三项**以前只能写进 unit / hub.env** 的部署配置：
+
+| 键 | 含义 | env 兼容 |
+|---|---|---|
+| `extraSessionDirs` | 额外会话库根（字符串数组；`~` 展开、必须绝对路径、自动去重，非法项忽略并在 `status` 报 WARN） | `PI_HUB_EXTRA_SESSION_DIRS`（冒号分隔） |
+| `updateCommand` | 手机端「更新服务端」实际执行的命令（默认 `npm i -g pi-hub-server@latest`） | `PI_HUB_UPDATE_CMD` |
+| `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（默认 `false`） | `PI_HUB_ALLOW_SELF_UPDATE=1` |
+
+口径：
+
+- **`extraSessionDirs` 取并集**：env ∪ settings，按真实路径去重 —— 老 unit 里的目录继续生效，
+  settings 里新加的目录**不用重启**（扫描时现读，受会话列表 3 s 磁盘缓存影响，最多晚 3 s 出现）。
+- `updateCommand` / `allowSelfUpdate` 与 `maxLive` 同口径：**settings > env > 默认**。
+- `pi-hub install` 会把 hub.env / unit env 里这三个变量**迁进 settings.json**（已有值不覆盖，
+  输出 `已从 unit env 迁移到 settings`）；unit 模板里同名 env 的注释示例保留一版兼容。
+- `pi-hub status` / `pi-hub status --doctor` / `pi-hub install` 都逐项打**配置来源**
+  （`from settings` / `from env` / `默认`）：实例是手工裸起的（没有 unit env）时，这里会显示
+  `extraSessionDirs=0 个（默认）`，一眼看出「工作区少数据」的原因而不是静默扫不到。
+
+```json
+{
+  "maxLive": 10,
+  "extraSessionDirs": ["~/y700-elden/.pi/sessions"],
+  "updateCommand": "git -C /home/me/pi-hub pull --ff-only",
+  "allowSelfUpdate": true
+}
+```
+
 ## 设置（存活会话上限）
 
 `~/.config/pi-hub/settings.json`（0600，目录 0700）是用户级设置，**优先级高于环境变量**；
@@ -602,7 +635,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_ALLOW_SESSION_FILES=0` | 开 | `0` = **关掉** `GET /v1/files`/`/v1/files/list` 的「会话 cwd 根」，只留 `PI_HUB_UPLOAD_DIR`（会话文件改回 403 `session_files_disabled`）；上传目录内的下载不受影响 |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub-<port>.json`）；多实例或测试隔离就靠它 |
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
-| `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须在这里显式列出（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
+| `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须显式列出。**推荐写 `settings.json` 的 `extraSessionDirs`**（运行时读、非 systemd 启动也不丢）；env 保留兼容，两者取并集（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
 | `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限的**部署默认值**（每个 pi 子进程 RSS ~200–300 MB）。用户设置 `~/.config/pi-hub/settings.json` 的 `maxLive` 优先，见下节 |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
@@ -615,7 +648,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub-<port>.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
-| `PI_HUB_ALLOW_SELF_UPDATE` | off（`!= "1"` 即关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑 `npm i -g pi-hub-server@latest`（默认关闭，403 会给主机侧命令） |
+| `PI_HUB_ALLOW_SELF_UPDATE` | off（`!= "1"` 即关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑更新命令（默认关闭，403 会给主机侧命令）。`settings.json` 的 `allowSelfUpdate` 优先，`null`/不写才看 env |
 | `PI_HUB_SYSTEMD_UNIT` | `pi-hub` | `/v1/admin/restart` 走 systemd 路径时重启哪个用户单元（多实例/容器可覆盖） |
 | `PI_HUB_RESUME_AFTER_RESTART` | off（跟随 `admin.json`） | `1`/`0` 覆盖「重启后重建中断会话」开关；**只重建 idle 会话，绝不重发 prompt** |
 | `PI_HUB_WAIT_PORT_FREE` | off | `1` = 绑定端口撞 `EADDRINUSE` 时最多重试 15 s（reexec 重启的新进程会自动带上） |

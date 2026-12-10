@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# scripts/hotupdate/lib.sh —— switch.sh 与 watchdog.sh 共用的口径（**只读**：不启动/不停止任何东西）。
+#
+# 只放「一个概念只能有一种写法」的那几件事：颜色↔端口、ACTIVE 文件、token、health 探测、
+# `ss` 在途连接数、systemd 单元名。改这里两个脚本一起改，避免 switch 与 watchdog 各算一套端口。
+#
+# 由调用方 source（不要直接执行）：`source "$(dirname "$0")/lib.sh"`。
+
+HUB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CFG_DIR="${PI_HUB_CONFIG_DIR:-$HOME/.config/pi-hub}"
+BG_DIR="${PI_HUB_BG_DIR:-$HOME/.pi-hub/bluegreen}"
+ACTIVE="$BG_DIR/ACTIVE"
+UNIT_PREFIX="${PI_HUB_UNIT_PREFIX:-pi-hub@}"
+FRONT_UNIT="${PI_HUB_FRONT_UNIT:-pi-hub-front}"
+FRONT_PORT="${PI_HUB_FRONT_PORT:-6768}"
+DEFAULT_BLUE_PORT="${PI_HUB_BLUE_PORT:-6770}"
+DEFAULT_GREEN_PORT="${PI_HUB_GREEN_PORT:-6771}"
+TOKEN=""
+[ -f "$CFG_DIR/token" ] && TOKEN="$(tr -d '[:space:]' <"$CFG_DIR/token")"
+
+# 端口真源：$BG_DIR/<colour>.env 的 PI_HUB_PORT（= `pi-hub@<colour>` 单元的 EnvironmentFile），
+# 没有就退回 PI_HUB_BLUE_PORT / PI_HUB_GREEN_PORT / 6770|6771。
+port_of() {
+	local env_file="$BG_DIR/$1.env" value=""
+	[ -f "$env_file" ] && value="$(sed -n 's/^[[:space:]]*PI_HUB_PORT[[:space:]]*=[[:space:]]*//p' "$env_file" | tail -1)"
+	if [ -z "${value// /}" ]; then
+		case "$1" in blue) value="$DEFAULT_BLUE_PORT" ;; green) value="$DEFAULT_GREEN_PORT" ;; *) value="" ;; esac
+	fi
+	printf '%s' "${value// /}"
+}
+current() { [ -f "$ACTIVE" ] && tr -d '[:space:]' <"$ACTIVE" || true; }
+unit_state() { systemctl --user is-active "${UNIT_PREFIX}$1" 2>/dev/null || true; }
+
+# 一次探测拿两样：HTTP code + 响应体里的 version（分两次请求会出现「这次 200 那次 500」的歧义）。
+# -m 显式给 curl：端口有人监听但后端卡死时，没有 -m 会挂住。
+# 注意 `/v1/health` 是**要鉴权**的（token 缺失时是 401）——401 也证明「进程活着且在应答」。
+probe() {
+	local port body code
+	port=$(port_of "$1")
+	[ -n "$port" ] || { printf '000 '; return; }
+	body=$(mktemp)
+	code=$(curl -s --noproxy '*' -m "${HEALTH_TIMEOUT:-4}" -o "$body" -w '%{http_code}' \
+		-H "authorization: Bearer ${TOKEN:-none}" "http://127.0.0.1:$port/v1/health" 2>/dev/null || echo 000)
+	# `"version":"x"` 只会命中 hub 自己的版本字段；`piVersion` 是大写 V，不会被这条 sed 匹配。
+	printf '%s %s' "${code:-000}" "$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$body" | head -1)"
+	rm -f "$body"
+}
+health_code() { printf '%s' "${1%% *}"; }
+health_version() { printf '%s' "${1#* }"; }
+# established 连接数 = 「这个色还有多少条没答完的在途流」。口径与 litellm 的 conns() 一致。
+conns() {
+	local port n
+	port=$(port_of "$1"); [ -n "$port" ] || { echo 0; return; }
+	n=$(ss -Htn state established "( sport = :$port )" 2>/dev/null | wc -l)
+	echo "$n"
+}
+# 「谁在监听这个端口」/「systemd 认为谁是主进程」——判「端口被手工进程占着」用。
+listener_pid() { ss -ltnpH "sport = :$1" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1; }
+unit_main_pid() { systemctl --user show "$1" -p MainPID --value 2>/dev/null | head -1; }

@@ -5,6 +5,29 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.24.0 — 2026-12-10
+
+**血缘可见、进度条全局化、子代理可见、配置不再只活在 unit env、升级不断流（blue/green）**
+
+- **会话血缘**：`parseHead` 读会话头 `parentSession`（pi 原生 fork/handoff 才写），会话行新增嵌套
+  `lineage{parentId,childIds,relation,source,at,depth,goal,kind}`（每条边先看 hub `handoffs.json`，缺了才看会话头）；
+  新增 SSE `session_added`（create/fork/handoff，201 才发）。hub kickoff 改用插件冻结语法 `【pi:handoff:kickoff】 # <goal>`。
+- **右侧进度条改全会话检查点**：`GET /v1/sessions/:id/marks` 给出整会话刻度；`history?around=<entryId>&limit=` 取某条邻域。
+  网页与安卓都改成**按次数均分**（`(k+0.5)/N`），拖到没加载过的检查点会先取回邻域再滚过去。
+- **懒加载焦点守恒**：网页 prepend 锚点从 DOM 元素改成 `{entryId,index,offsetPx}`（旧实现拿已被重画掉的元素算位移 ⇒ 视野上移）；
+  安卓 ReadAnchor Restore 收紧为「只有已知成因帧才纠」，过程组 key 改按轮稳定。
+- **子代理可见（V1）**：`GET /v1/subagents?session=` 返回 `{total,active,states,degraded}`（只读 `status.json` + `.active-runs`，
+  不 listdir run 根、不读 `events.jsonl`；轮询 ~1.3 ms）。
+- **配置进 settings（不再只靠 systemd env）**：`settings.json` 支持 `extraSessionDirs` / `updateCommand` / `allowSelfUpdate`，
+  **扫描时运行时合并**（改 settings 不重启就生效，3 s 扫描缓存过期后）；`pi-hub install` 把 unit env 迁移进 settings（已存在不覆盖）；
+  `status` 标注每项配置来源。这一类是 2026-12-10 事故的连带面：手工实例丢掉 `PI_HUB_EXTRA_SESSION_DIRS` 后 Y700 工作区变成 0 条会话。
+- **升级不断流（blue/green 前门）**：新增 `src/hub-front.mjs`（连接级读 `ACTIVE` 并终生绑定后端）+ `scripts/hotupdate/{switch,watchdog,lib}.sh`
+  + `systemd/{pi-hub-front,pi-hub@,pi-hub-watchdog.timer}.service.in`；`switch.sh` 起空闲色 → 断言 `/v1/health` 版本 → 翻转 → 排空 → 停旧。
+  隔离实测：翻转期间在途 SSE 不断（旧色连接数保持）、新连接落新色、连接归零后停旧色 ≈0.41 s。
+  **已知限制**：hub 现在 spawn pi 子进程，旧色停止时其子会话会一起被杀 ⇒ v1 是「客户端无感重连 + replay」，不是「会话不断」；
+  要真无缝还需会话跑独立 scope + 新色 attach 接管（报告已点名 `serve.mjs`/`pi-session.mjs`/`registry.open`/`attached-session` 四处）。
+- **`Restart=always`**：hub 的 SIGTERM 收尾是 `exit(0)`，`Restart=on-failure` 不会拉起——2026-12-10 11:22:40 被子进程误杀后脱管 28 s 就是这条。
+
 ## v0.23.3 — 2026-12-10
 
 **修 `pi-hub update` 检测不到新版（热缓存的否定结论）+ 网页 R4 四项反馈**

@@ -86,6 +86,10 @@ function makeEnv(label) {
     PI_HUB_NO_UPDATE_CHECK: "1",
   };
   delete env.PI_HUB_TOTP_SECRET;
+  // 这三项现在会被 install 迁进 settings.json（r9）：宿主环境不许把断言带偏
+  delete env.PI_HUB_EXTRA_SESSION_DIRS;
+  delete env.PI_HUB_UPDATE_CMD;
+  delete env.PI_HUB_ALLOW_SELF_UPDATE;
   return {
     root,
     env,
@@ -144,7 +148,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("模板有 EnvironmentFile=-__CONFIG_DIR__/hub.env", template.includes("EnvironmentFile=-__CONFIG_DIR__/hub.env"));
   check(
     "模板保留守护参数",
-    ["TimeoutStopSec=15", "Restart=on-failure", "RestartSec=3", "StartLimitIntervalSec=60", "StartLimitBurst=5"].every((k) =>
+    ["TimeoutStopSec=15", "Restart=always", "RestartSec=3", "StartLimitIntervalSec=60", "StartLimitBurst=5"].every((k) =>
       template.includes(k),
     ),
   );
@@ -336,6 +340,78 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("--purge 删 hub.env", !fs.existsSync(box.hubEnv));
   check("--purge 删 update-cache.json", !fs.existsSync(path.join(box.cfg, "update-cache.json")));
   check("--purge 仍保留 token 与 settings", fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "settings.json")));
+}
+
+// ---------- I. unit env → settings.json 迁移（r9） ----------
+{
+  const box = makeEnv("migrate");
+  const y700 = path.join(box.home, "y700-elden", ".pi", "sessions");
+  const other = "/mnt/other/.pi/sessions";
+  fs.writeFileSync(
+    box.hubEnv,
+    [
+      `PI_HUB_EXTRA_SESSION_DIRS=${y700}:${other}`,
+      "PI_HUB_UPDATE_CMD=git -C /src/pi-hub pull --ff-only",
+      "PI_HUB_ALLOW_SELF_UPDATE=1",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const res = await runCli(["install"], box.env);
+  check("有 unit env 时 install 退出 0", res.code === 0, res.all.trim().split("\n").slice(-2).join(" | "));
+  const settingsFile = path.join(box.cfg, "settings.json");
+  const saved = fs.existsSync(settingsFile) ? JSON.parse(read(settingsFile)) : {};
+  check(
+    "PI_HUB_EXTRA_SESSION_DIRS 迁进 settings.extraSessionDirs",
+    JSON.stringify(saved.extraSessionDirs) === JSON.stringify([y700, other]),
+    JSON.stringify(saved.extraSessionDirs),
+  );
+  check("PI_HUB_UPDATE_CMD 迁进 settings.updateCommand", saved.updateCommand === "git -C /src/pi-hub pull --ff-only", String(saved.updateCommand));
+  check("PI_HUB_ALLOW_SELF_UPDATE=1 迁成 settings.allowSelfUpdate=true", saved.allowSelfUpdate === true, String(saved.allowSelfUpdate));
+  check("输出点名「已从 unit env 迁移到 settings」", /已从 unit env 迁移到 settings/.test(res.out), res.out.trim().split("\n").slice(-4).join(" | "));
+  check("settings.json 仍是 0600", modeOf(settingsFile) === 0o600, modeOf(settingsFile).toString(8));
+  check("输出报配置来源（from settings）", /配置 +extraSessionDirs=2 个（from settings）/.test(res.out) && /allowSelfUpdate=true（from settings）/.test(res.out), res.out.trim().split("\n").filter((l) => l.startsWith("配置")).join(" | "));
+  // 幂等：再装一次不重复写、不产生第二份键
+  const again = await runCli(["install"], box.env);
+  const saved2 = JSON.parse(read(settingsFile));
+  check("第二遍 install 不覆盖已有值", again.code === 0 && JSON.stringify(saved2.extraSessionDirs) === JSON.stringify([y700, other]));
+}
+
+// ---------- J. 迁移不覆盖 settings.json 里已有的值（r9） ----------
+{
+  const box = makeEnv("migrate-keep");
+  const settingsFile = path.join(box.cfg, "settings.json");
+  fs.writeFileSync(
+    settingsFile,
+    `${JSON.stringify({ extraSessionDirs: ["/already/mine"], updateCommand: "git -C /kept pull", allowSelfUpdate: false, other: 7 }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  fs.writeFileSync(
+    box.hubEnv,
+    [
+      `PI_HUB_EXTRA_SESSION_DIRS=${path.join(box.home, "unit/.pi/sessions")}`,
+      "PI_HUB_UPDATE_CMD=git -C /from-unit pull",
+      "PI_HUB_ALLOW_SELF_UPDATE=1",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const res = await runCli(["install"], box.env);
+  const saved = JSON.parse(read(settingsFile));
+  check("已有 extraSessionDirs 不被覆盖", res.code === 0 && JSON.stringify(saved.extraSessionDirs) === JSON.stringify(["/already/mine"]), JSON.stringify(saved.extraSessionDirs));
+  check("已有 updateCommand 不被覆盖", saved.updateCommand === "git -C /kept pull", String(saved.updateCommand));
+  check("已有 allowSelfUpdate=false（显式关闭）不被覆盖", saved.allowSelfUpdate === false, String(saved.allowSelfUpdate));
+  check("未知键保留", saved.other === 7);
+  check("输出说「已有值，不覆盖」", /不覆盖/.test(res.out), res.out.trim().split("\n").filter((l) => l.includes("不覆盖")).join(" | "));
+}
+
+// ---------- K. --dry-run 只打印迁移计划，不写 settings.json ----------
+{
+  const box = makeEnv("migrate-dry");
+  fs.writeFileSync(box.hubEnv, `PI_HUB_ALLOW_SELF_UPDATE=1\n`, { mode: 0o600 });
+  const res = await runCli(["install", "--dry-run"], box.env);
+  check("--dry-run 打印迁移计划", res.code === 0 && /已从 unit env 迁移到 settings（--dry-run/.test(res.out), res.out.trim().split("\n").filter((l) => l.includes("迁移")).join(" | "));
+  check("--dry-run 不写 settings.json", !fs.existsSync(path.join(box.cfg, "settings.json")));
 }
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

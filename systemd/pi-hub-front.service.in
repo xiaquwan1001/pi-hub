@@ -1,0 +1,43 @@
+# pi-hub 的稳定前门：一个普通 TCP 泵，127.0.0.1:6768 → blue(6770) / green(6771)。
+# 目标写在 %h/.pi-hub/bluegreen/ACTIVE（一行一个颜色）：前门在 accept 时读一次并把这条连接终生
+# 绑到那个后端，所以翻转文件只影响**新连接**，在途 SSE 由旧色答完（语义照抄本机 litellm-proxy）。
+#
+#   cat %h/.pi-hub/bluegreen/ACTIVE          # 新连接现在去哪一色
+#   pi-hub/scripts/hotupdate/switch.sh       # 起空闲色 → 断言版本 → 翻转 → 排空 → 停旧色
+#   pi-hub/scripts/hotupdate/switch.sh --status
+#
+# __NODE__ / __FRONT__ 由安装步骤渲染成本机绝对路径（`pi-hub install` 目前还不渲染 __FRONT__，
+# 见 .pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md §6 的安装步骤）。
+[Unit]
+Description=pi-hub front door (blue/green TCP pump, 127.0.0.1:6768)
+Documentation=file://%h/pi-hub-suite/pi-hub/.pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md
+After=network-online.target
+Wants=network-online.target
+# 前门挂了 = 客户端全部 6768 连不上，重启限制放宽到 60s/10 次（它本身极轻，重启只需几百毫秒）。
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=__NODE__ __FRONT__
+WorkingDirectory=__HOME__
+# 前门是被误杀/崩溃都不该断服的那一层：`always` 而非 `on-failure`（hub unit 同理）。
+Restart=always
+RestartSec=2
+# 前门重启很便宜，绝不能长时间空着 6768。前门自己的停机 grace 默认 4000ms（< 这个 5s，
+# 否则 systemd 会在它收尾前 SIGKILL，见 src/hub-front.mjs 的 PI_HUB_FRONT_STOP_GRACE）。
+TimeoutStopSec=5
+# 端口/目标文件口径与 switch.sh 共用同一组变量；改这里不用改脚本。
+Environment=PI_HUB_FRONT_HOST=127.0.0.1
+Environment=PI_HUB_FRONT_PORT=6768
+Environment=PI_HUB_BLUE_PORT=6770
+Environment=PI_HUB_GREEN_PORT=6771
+Environment=PI_HUB_ACTIVE_FILE=%h/.pi-hub/bluegreen/ACTIVE
+# 双向静默 900s 断开（客户端消失不能永久钉住一个后端连接，同 litellm proxy 默认值）。
+Environment=PI_HUB_FRONT_IDLE_TIMEOUT=900
+Environment=PI_HUB_FRONT_STOP_GRACE=4000
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

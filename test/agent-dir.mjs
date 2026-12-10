@@ -4,7 +4,8 @@
  * 锁协议 / 会话库 / 扩展路径 / /v1/plugins 不能再各算一套。
  *
  * config.mjs 在 import 期读 env，所以每个用例都在子进程里换 env 再读常量。
- * 覆盖：真源变量、hub 测试隔离覆盖、会话库显式覆盖、默认回落、扩展路径跟随。
+ * 覆盖：真源变量、hub 测试隔离覆盖、会话库显式覆盖、默认回落、扩展路径跟随，
+ * 以及 r9 的配置层：额外会话库根在 env 与 settings.json 并存时取并集且去重。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -19,11 +20,14 @@ const CHILD = `
 import { AGENT_DIR, SESSIONS_DIR } from ${JSON.stringify(path.join(ROOT, "src/config.mjs"))};
 import { ownersDir } from ${JSON.stringify(path.join(ROOT, "src/session-owner.mjs"))};
 import { extensionPaths } from ${JSON.stringify(path.join(ROOT, "src/pi-args.mjs"))};
+import { extraSessionDirs } from ${JSON.stringify(path.join(ROOT, "src/settings.mjs"))};
 console.log(JSON.stringify({
   agentDir: AGENT_DIR,
   sessionsDir: SESSIONS_DIR,
   ownersDir: ownersDir(),
   extensions: extensionPaths(process.env),
+  extraDirs: extraSessionDirs().dirs,
+  extraSource: extraSessionDirs().source,
 }));
 `;
 
@@ -93,7 +97,33 @@ try {
     check("extensionPaths 在 AGENT_DIR 下发现扩展", got.extensions.includes(ext), JSON.stringify(got.extensions));
   }
 
-  // 6) 坏样本自证：把真源换掉后断言必须不成立
+  // 6) r9：额外会话库根 = env ∪ settings（并存时并集、重复项去掉）
+  {
+    const cfg = path.join(tmp, "cfg-union");
+    const envOnly = path.join(tmp, "env-only-sessions");
+    const settingsOnly = path.join(tmp, "settings-only-sessions");
+    fs.mkdirSync(cfg, { recursive: true });
+    fs.writeFileSync(
+      path.join(cfg, "settings.json"),
+      JSON.stringify({ extraSessionDirs: [settingsOnly, envOnly] }),
+    );
+    const got = readConfig({
+      PI_HUB_CONFIG_DIR: cfg,
+      // 同一个目录写两遍：env 内部与 env/settings 交叉都必须只出现一次
+      PI_HUB_EXTRA_SESSION_DIRS: `${envOnly}:${envOnly}`,
+    });
+    check(
+      "env 与 settings 并存 ⇒ 并集",
+      got.extraDirs.includes(envOnly) && got.extraDirs.includes(settingsOnly),
+      JSON.stringify(got.extraDirs),
+    );
+    check("交叉重复的目录只留一份", got.extraDirs.length === 2, JSON.stringify(got.extraDirs));
+    check("来源标 env+settings", got.extraSource === "env+settings", got.extraSource);
+    const onlySettings = readConfig({ PI_HUB_CONFIG_DIR: cfg });
+    check("去掉 env 后只剩 settings 的目录", JSON.stringify(onlySettings.extraDirs) === JSON.stringify([settingsOnly, envOnly]), JSON.stringify(onlySettings.extraDirs));
+  }
+
+  // 7) 坏样本自证：把真源换掉后断言必须不成立
   {
     const got = readConfig({ PI_CODING_AGENT_DIR: path.join(tmp, "agentA") });
     check("坏样本自证：AGENT_DIR 不等于无关目录", got.agentDir !== path.join(tmp, "nope"));

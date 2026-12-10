@@ -1,0 +1,14 @@
+[Unit]
+Description=每 60s 探活 pi-hub 前门与 active 色（blue/green）
+
+[Timer]
+# 开机 90s 后第一次，之后每 60s（口径照 ~/.config/systemd/user/litellm-watchdog.timer）。
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=10s
+# 关机期间漏掉的轮次不用补：探活是幂等的，补跑只会跟开机启动抢端口。
+Persistent=false
+Unit=pi-hub-watchdog.service
+
+[Install]
+WantedBy=timers.target
