@@ -9,6 +9,7 @@ import {
   formatFirstRunLines,
   formatReachLines,
   isLoopbackHost,
+  isGlobalV6,
   isTailscaleV4,
   isWildcardHost,
   reachPlan,
@@ -205,6 +206,58 @@ check("formatFirstRunLines：有手机地址就给地址，只有回环就给 US
   assert.match(loopOnly[2], /reverse tcp:6768 tcp:6768/);
   assert.match(loopOnly[2], /tailscale serve --bg http:\/\/127\.0\.0\.1:6768/);
   assert.match(loopOnly[2], /pi-hub token --pair/, "没码时要说怎么再要一个");
+});
+
+// ---- 公网 IPv6（E1 实测：手机走 4G 直连校园网 v6，见 .pi/plans/remote-access-r1/RESULT-E1-IPV6.md）
+const IFACES6 = {
+  ...IFACES,
+  eno1: [
+    { family: "IPv6", address: "2001:da8:d800:4684:abf:b8ff:fe8a:c793", internal: false },
+    { family: "IPv6", address: "fe80::ca33:e5ff:fe8a:5d45", internal: false },
+  ],
+  tailscale0: [
+    { family: "IPv4", address: "100.126.217.90", internal: false },
+    { family: "IPv6", address: "fd7a:115c:a1e0::a72e:d95b", internal: false },
+  ],
+};
+const V6 = "2001:da8:d800:4684:abf:b8ff:fe8a:c793";
+
+check("isGlobalV6：公网收，链路本地/ULA/回环/组播/scope id 不收", () => {
+  assert.equal(isGlobalV6(V6), true);
+  assert.equal(isGlobalV6("240e:45b:588:203b:9040:f8ff:fea7:6b56%rmnet_data1"), true, "scope id 要能剥掉");
+  for (const a of ["fe80::1", "fd7a:115c:a1e0::1", "fc00::1", "::1", "::", "ff02::1", "192.168.1.1", ""])
+    assert.equal(isGlobalV6(a), false, a);
+});
+
+check("classifyInterfaces：公网 v6 单独成桶，链路本地/ULA 不进候选", () => {
+  const found = classifyInterfaces(IFACES6);
+  assert.deepEqual(found.v6, [V6]);
+  assert.deepEqual(found.lan, ["192.168.42.97", "10.0.0.8"]);
+  assert.deepEqual(found.tailscale, ["100.126.217.90"]);
+});
+
+check("绑定具体公网 v6：候选可用 + URL 带方括号 + phoneUrls 非空（首启文案 bug）", () => {
+  const plan = reachPlan({ host: V6, port: 16768, interfaces: classifyInterfaces(IFACES6) });
+  const candidate = plan.candidates.find((x) => x.mode === "v6");
+  assert.equal(candidate.usable, true);
+  assert.equal(candidate.url, `http://[${V6}]:16768`);
+  assert.equal(plan.listen.loopbackOnly, false);
+  const phoneUrls = plan.candidates.filter((x) => x.usable && x.mode !== "loopback").map((x) => x.url);
+  assert.deepEqual(phoneUrls, [`http://[${V6}]:16768`], "phoneUrls 为空的话 banner 会误报『只监听回环』");
+  const lines = formatFirstRunLines({ loopbackUrl: "http://127.0.0.1:16768", phoneUrls, code: "123456" });
+  assert.match(lines[2], /2001:da8/, "手机那行要给出 v6 地址");
+  assert.doesNotMatch(lines[2], /只监听回环/);
+});
+
+check("通配 ::：v6 候选可用；回环监听时给 --host :: 的修复命令", () => {
+  const wild = reachPlan({ host: "::", port: 6768, interfaces: classifyInterfaces(IFACES6) });
+  assert.equal(wild.listen.wildcard, true);
+  assert.equal(wild.candidates.find((x) => x.mode === "v6").usable, true);
+  const loop = reachPlan({ host: "127.0.0.1", port: 6768, interfaces: classifyInterfaces(IFACES6) });
+  const candidate = loop.candidates.find((x) => x.mode === "v6");
+  assert.equal(candidate.usable, false);
+  assert.equal(candidate.requires, "listen");
+  assert.match(candidate.action, /--host ::/);
 });
 
 console.log(failures === 0 ? "REACH: OK" : `REACH: ${failures} FAILURE(S)`);

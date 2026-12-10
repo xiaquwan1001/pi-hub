@@ -5,6 +5,23 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.6 — 2026-12-10
+
+**公网 IPv6 直连进候选表（双栈监听 + 手机走流量也能连、不占 VPN）**
+
+- 实测前提（`.pi/plans/remote-access-r1/RESULT-E1-IPV6.md`）：手机电信 4G → CERNET IPv6 主机，
+  `GET /v1/sessions` **200 @ 91 ms**、`ping6` avg **47.9 ms**、197 KB 静态资源 **728 KB/s**，全程零中继、零 VPN。
+- 根因：`classifyInterfaces()` 以前直接丢掉所有 IPv6（`family !== "IPv4"` → continue），于是「绑了具体公网地址」时
+  `firstRunGuide` 的 `phoneUrls` 永远为空，首启 banner 误报「现在只监听回环」，用户照着走 USB/Tailscale 而不去试 v6。
+- 修法（`src/reach.mjs`）：公网 v6 单独成桶（链路本地/ULA/回环/组播不收、`%eth0` 这类 scope 剥掉），
+  `reachPlan()` 新出 `mode:"v6"` 候选（URL 自动套方括号，可用性按 `wildcard || 绑定值` 判，回环时给 `pi-hub install --host ::`），
+  banner / `status` / `token --pair` / `GET /v1/reach` 四处一起修好；`PI_HUB_HOST=::` 双栈开始有正经文案。
+- 安全默认不动：双栈 + 默认 `PI_HUB_ALLOW_CIDRS` 时，公网来源仍然 **403 ip_not_allowed**（实测手机 4G 打双栈实例回 403）；
+  要真放开必须显式写运营商前缀，不能 `*` 图省事。
+- 文档：README 接入表加 ⑥、`docs/FIRST-RUN.md` 新增 §7（白名单 / 四条判据 / 明文与 AUP 限制）、`-h` 场景 2 补 `--host ::`。
+- 回归：`test/reach.mjs` 新增 4 条（v6 归类边界、v6 桶、绑具体 v6 时 phoneUrls 非空、通配/回环两种要求）；
+  旧 15 条全绿。
+
 ## v0.25.5 — 2026-12-10
 
 **修多前缀机器上 `pi-hub update` 装进錯的前缀（exit 3「装完还是旧版」）**

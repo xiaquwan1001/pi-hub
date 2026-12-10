@@ -16,6 +16,8 @@ export const REACH_MODES = [
   { id: "lan", rank: 3, label: "同一 WiFi / 局域网（手机填电脑的 192.168.x.x）" },
   { id: "tailscale", rank: 4, label: "Tailscale 虚拟内网（在外网也能连，端口不用对公网开）" },
   { id: "funnel", rank: 5, label: "Tailscale Funnel / 反向代理 + HTTPS（给没有 Tailscale 的人用）" },
+  // 追加在末尾（前面四项的下标被 `REACH_MODES[i].label` 直接引用，不能插队）。
+  { id: "v6", rank: 6, label: "公网 IPv6 直连（手机走流量或任意 Wi-Fi 都能连，不占 VPN；需 TLS + 源白名单）" },
 ];
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1"]);
@@ -39,8 +41,7 @@ export function isTailscaleV4(address) {
   return a === 100 && b >= 64 && b <= 127;
 }
 
-function isPrivateV4(address) {
-  const parts = String(address ?? "").split(".");
+function isPrivateV4(address) {  const parts = String(address ?? "").split(".");
   if (parts.length !== 4) return false;
   const [a, b] = parts.map(Number);
   if (a === 10) return true;
@@ -50,30 +51,49 @@ function isPrivateV4(address) {
 }
 
 /**
- * 一个网卡地址的归类：`tailscale` / `lan` / `bridge`（对端连不上的虚拟网桥）/ `other`。
- * 只认 IPv4：手机 App 与 `tailscale ip -4` 都按 v4 填地址，v6 链接要额外套方括号，先不猜。
+ * 公网 IPv6（可被对端直接填的那种）：去掉 scope（`%eth0`）后排除回环/未指定/链路本地/ULA/组播。
+ * 为什么要它不是「lan」：它不依赖同一网段，手机走 4G 也能打进来，风险面与「局域网」完全不同。
+ */
+export function isGlobalV6(address) {
+  const a = String(address ?? "").split("%")[0].trim().toLowerCase();
+  if (!a.includes(":")) return false;
+  if (a === "::1" || a === "::") return false;
+  if (a.startsWith("fe80:")) return false;
+  if (a.startsWith("fc") || a.startsWith("fd")) return false;
+  if (a.startsWith("ff")) return false;
+  return true;
+}
+
+/**
+ * 一个网卡地址的归类：`tailscale` / `lan` / `v6`（公网 IPv6）/ `bridge`（对端连不上的虚拟网桥）/ `other`。
+ * 网桥判断必须在 lan/v6 之前：docker0 的 172.17.0.1 也满足「私有 v4」，但它是没人能连的网桥。
  */
 export function classifyAddress(name, address) {
   if (isTailscaleV4(address)) return "tailscale";
   if (BRIDGE_IFACE_RE.test(String(name ?? ""))) return "bridge";
   if (isPrivateV4(address)) return "lan";
+  if (isGlobalV6(address)) return "v6";
   return "other";
 }
 
 /**
- * `os.networkInterfaces()` 形状 → { all:[{name,address,kind}], tailscale, lan }。
+ * `os.networkInterfaces()` 形状 → { all:[{name,address,kind}], tailscale, lan, v6 }。
  * `bridge`/`other` 保留在 `all` 里（诊断/调试用），但绝不进候选地址。
+ * IPv6 只收**公网**的：链路本地/ULA 要带 scope id，客户端没法照抄。
  */
 export function classifyInterfaces(interfaces = {}) {
   const all = [];
   for (const [name, addrs] of Object.entries(interfaces ?? {})) {
     for (const addr of addrs ?? []) {
-      if (addr?.family !== "IPv4" || addr.internal) continue;
+      if (addr?.internal) continue;
+      const family = String(addr?.family ?? "");
+      if (family !== "IPv4" && family !== "IPv6") continue;
+      if (family === "IPv6" && !isGlobalV6(addr.address)) continue;
       all.push({ name, address: addr.address, kind: classifyAddress(name, addr.address) });
     }
   }
   const pick = (kind) => all.filter((a) => a.kind === kind).map((a) => a.address);
-  return { all, tailscale: pick("tailscale"), lan: pick("lan") };
+  return { all, tailscale: pick("tailscale"), lan: pick("lan"), v6: pick("v6") };
 }
 
 export function probeInterfaces() {
@@ -125,9 +145,12 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
   const adbFix = `adb -s <serial> reverse tcp:${port} tcp:${port}`;
   const lanList = wildcard ? found.lan : boundTo.filter((a) => classifyAddress("", a) === "lan");
   const tsList = wildcard ? found.tailscale : boundTo.filter((a) => isTailscaleV4(a));
+  const v6Fix = "pi-hub install --host ::";
+  const v6List = wildcard ? (found.v6 ?? []) : boundTo.filter((a) => isGlobalV6(a));
   // 回环监听时把网卡地址也列出来（usable=false）：客户端要能看见「机器其实有这些地址，只是没监听」。
   const lanRows = loopbackOnly ? found.lan : lanList;
   const tsRows = loopbackOnly ? found.tailscale : tsList;
+  const v6Rows = loopbackOnly ? (found.v6 ?? []) : v6List;
   const lanCandidate = (address) => {
     const usable = wildcard || lanList.includes(address);
     return {
@@ -160,6 +183,22 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
       source: "interface",
     };
   };
+  const v6Candidate = (address) => {
+    const usable = wildcard || v6List.includes(address);
+    return {
+      mode: "v6",
+      label: REACH_MODES[5].label,
+      url: url(address, port),
+      usable,
+      hint: usable
+        ? "手机走流量或任意 Wi-Fi 都能连（不占 VPN）：先把 PI_HUB_ALLOW_CIDRS 限定到你的运营商前缀（如 240e::/20、2409::/16、2408::/16）、开 TOTP；明文 HTTP 不要长期对外开放"
+        : "hub 现在没监听这个公网 IPv6：改成双栈监听后它才生效（改完还要配 PI_HUB_ALLOW_CIDRS + TOTP，否则对端会拿到 403）",
+      reason: usable ? null : "loopback_only",
+      requires: usable ? null : "listen",
+      action: usable ? null : v6Fix,
+      source: "interface",
+    };
+  };
   const candidates = [
     {
       mode: "loopback",
@@ -184,6 +223,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
       source: "listen",
     },
     ...lanRows.map(lanCandidate),
+    ...v6Rows.map(v6Candidate),
     ...tsRows.map(tailscaleCandidate),
   ];
   if (!tsRows.length) {
@@ -243,8 +283,8 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
     // 服务端现在到底怎么监听的（客户端据此说「只监听回环」+ 给修复命令，不再自己猜）。
     listen: { host: listenHost, port: Number(port), loopbackOnly, wildcard },
     candidates,
-    // `all` 含 bridge/other（诊断用），候选只来自 lan/tailscale（对端真能连的那两类）。
-    interfaces: { lan: found.lan, tailscale: found.tailscale, all: found.all ?? [] },
+    // `all` 含 bridge/other（诊断用），候选只来自 lan/v6/tailscale（对端真能连的那几类）。
+    interfaces: { lan: found.lan, tailscale: found.tailscale, v6: found.v6 ?? [], all: found.all ?? [] },
     publicEntry: publicEntry ?? null,
     nextStep,
   };
@@ -254,7 +294,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
 export function formatReachLines(plan, { indent = "  " } = {}) {
   const lines = [];
   const nameOf = (mode) =>
-    mode === "loopback" ? "本机" : mode === "lan" ? "局域网" : mode === "tailscale" ? "Tailscale" : "公网 HTTPS";
+    mode === "loopback" ? "本机" : mode === "lan" ? "局域网" : mode === "v6" ? "IPv6" : mode === "tailscale" ? "Tailscale" : "公网 HTTPS";
   for (const c of plan.candidates) {
     if (!c.usable) continue;
     lines.push(`${indent}${nameOf(c.mode)}  ${c.url}`);

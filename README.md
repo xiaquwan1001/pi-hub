@@ -27,6 +27,12 @@ pi-hub start        # 起 hub，并把 6 位配对码打在屏幕上
 | ③ | 外网、两端都能装 Tailscale | `http://100.x.y.z:6768/` 或 `https://<节点>.ts.net/` | `--host 0.0.0.0`，或 `tailscale serve`（保持回环） |
 | ④ | 手机就在手边、不想开端口 | `http://127.0.0.1:6768/`（`adb reverse` / `ssh -L`） | 不用 |
 | ⑤ | 任何浏览器都要能开 | `https://<域名>/`（`tailscale funnel` 或反代） | 不用（反代连回环） |
+| ⑥ | 手机走流量/任意 Wi-Fi 也能连，**不占 VPN 槽**（校园网/家宽有公网 IPv6） | `http://[<公网 IPv6>]:6768/` | `pi-hub install --host ::` + `PI_HUB_ALLOW_CIDRS`（见 `docs/FIRST-RUN.md` §7） |
+
+> ⑥ 的实测读数（手机电信 4G → CERNET IPv6 主机）：`/v1/sessions` **200 @ 91 ms**、`ping6` avg 47.9 ms、
+> 197 KB 静态资源 728 KB/s；证据 `.pi/plans/remote-access-r1/RESULT-E1-IPV6.md`。它和 ② 的区别是「同一个地址、
+> 换任何网络都能连」，代价是**它暴露在公网**：必须先用 `PI_HUB_ALLOW_CIDRS` 收到运营商前缀 + 开 TOTP，
+> 且明文 HTTP 只适合短期验证（加密路线见 `.pi/plans/remote-access-r1/COMPETITORS.md` 的 R2/T2）。
 
 三层自检（顺序反了会浪费很多时间）：**网络层**（在那台设备上打开 `/tutorial.html`）→
 **鉴权层**（登录页能进）→ **pi 层**（新建会话发一句能收到流式输出）。

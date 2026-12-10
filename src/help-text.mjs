@@ -44,6 +44,7 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
 
   2) 局域网手机连（手机与电脑同一个 WiFi）
        pi-hub install --host 0.0.0.0 --port 6768   # 写进部署配置（systemd 单元 + hub.env）
+       pi-hub install --host :: --port 6768        # 或双栈：同时听 IPv4/IPv6（公网 v6 要先收 PI_HUB_ALLOW_CIDRS + 开 TOTP）
        pi-hub restart                             # 让新地址生效
        pi-hub token --pair                        # 手机 App 里输入这 6 位码
      → 手机填 http://<电脑局域网 IP>:6768/（IP 用 ip -4 addr 或 hostname -I 查）
