@@ -79,6 +79,22 @@ async function killBystander(child) {
   await new Promise((resolve) => (child.exitCode !== null || child.signalCode ? resolve() : child.once("close", resolve)));
 }
 
+
+/**
+ * 在假 procfs 里造一个进程目录：`stat`（含 ppid）、`comm`、`cmdline`、`cgroup`。
+ * `ppid` 通常是另一个假进程（user manager 或 hub 的 serve）——守卫现在要读父进程。
+ */
+function fakeProc(procRoot, pid, { ppid = 1, comm = "node", cmdline = [], cgroup = "" } = {}) {
+  const dir = path.join(procRoot, String(pid));
+  fs.mkdirSync(dir, { recursive: true });
+  // 从最后一个 ")" 之后切：下标 0=state、1=ppid、…、19=starttime
+  const tail = ["S", ppid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1234];
+  fs.writeFileSync(path.join(dir, "stat"), `${pid} (${comm}) ${tail.join(" ")}\n`);
+  fs.writeFileSync(path.join(dir, "comm"), `${comm}\n`);
+  fs.writeFileSync(path.join(dir, "cmdline"), cmdline.map((a) => `${a}\0`).join(""));
+  if (cgroup) fs.writeFileSync(path.join(dir, "cgroup"), cgroup);
+}
+
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -171,15 +187,14 @@ try {
     const target = spawnBystander();
     try {
       const procRoot = path.join(tmp, "fake-proc-cgroup");
-      fs.mkdirSync(path.join(procRoot, String(target.pid)), { recursive: true });
-      fs.writeFileSync(
-        path.join(procRoot, String(target.pid), "cgroup"),
-        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-hub.service\n",
-      );
-      fs.writeFileSync(
-        path.join(procRoot, String(target.pid), "cmdline"),
-        ["/usr/bin/node", "/home/u/pi-hub/bin/pi-hub.mjs", "serve", "--port", String(port)].join("\0") + "\0",
-      );
+      // service 主进程：父进程是 systemd --user（这才是「systemd 管着」的真判据）
+      fakeProc(procRoot, 9001, { ppid: 1, comm: "systemd", cmdline: ["/usr/lib/systemd/systemd", "--user"] });
+      fakeProc(procRoot, target.pid, {
+        ppid: 9001,
+        comm: "node",
+        cmdline: ["/usr/bin/node", "/home/u/pi-hub/bin/pi-hub.mjs", "serve", "--port", String(port)],
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-hub.service\n",
+      });
       const pidfile = path.join(cfg, `hub-${port}.json`);
       // 没有 pidStart / startedAt ⇒ 身份核查无证据，走 systemd 归属兜底这条新路
       fs.writeFileSync(pidfile, JSON.stringify({ pid: target.pid, port, host: "127.0.0.1" }));
@@ -191,6 +206,39 @@ try {
       check("cgroup 命中 → 指路「不带 --port 的 pi-hub stop」", /不带 --port/.test(res.text) && /pi-hub stop/.test(res.text), res.text.trim().split("\n").slice(0, 2).join(" | "));
       check("cgroup 命中 → 该进程仍存活", alive(target.pid), `pid ${target.pid}`);
       check("cgroup 命中 → pidfile 保留（不是过期凭据，别替用户清）", fs.existsSync(pidfile), pidfile);
+    } finally {
+      await killBystander(target);
+    }
+  }
+  // ---------- G4b. 同 cgroup、ppid 也是 manager，但 pidfile 身份可核实 ⇒ **不再**拒杀 ----------
+  // 回归：hub 自己的会话与 detach 的临时实例都在 pi-hub.service 的 cgroup 里、ppid 都是 systemd --user，
+  // 旧判据只看 cgroup 就把它们全拒了（会话内 stop --port 不可用 + 测试临时实例漏 serve）。
+  // 可核实的 pidStart 只可能由本 hub 写出（systemd 路径从不写 pidfile）⇒ 放行。
+  {
+    const cfg = path.join(tmp, "cfg-cgroup-session-child");
+    fs.mkdirSync(cfg, { recursive: true });
+    const port = await freePort();
+    const target = spawnBystander();
+    try {
+      const procRoot = path.join(tmp, "fake-proc-cgroup-child");
+      // 真实形态：`start --port` detach 双 fork 后被 user manager 收养 ⇒ 父进程就是 systemd --user，
+      // 与真 systemd 主进程**无法用 cgroup/ppid 区分**（2026-12-10 实测 PPID=2170）。
+      fakeProc(procRoot, 9002, { ppid: 1, comm: "systemd", cmdline: ["/usr/lib/systemd/systemd", "--user"] });
+      fakeProc(procRoot, target.pid, {
+        ppid: 1,
+        comm: "node",
+        cmdline: ["/usr/bin/node", "/home/u/pi-hub/bin/pi-hub.mjs", "serve", "--port", String(port)],
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-hub.service\n",
+      });
+      const pidfile = path.join(cfg, `hub-${port}.json`);
+      // 本 hub 自己写的 pidfile ⇒ 带 pidStart（与假 procfs 的 stat 对齐：1234）⇒ 身份可核实
+      fs.writeFileSync(pidfile, JSON.stringify({ pid: target.pid, port, host: "127.0.0.1", pidStart: 1234 }));
+      const res = await runCli(["stop", "--port", String(port)], {
+        env: { PI_HUB_CONFIG_DIR: cfg, PI_HUB_NO_SYSTEMD: "1", PI_HUB_PROC_ROOT: procRoot },
+      });
+      check("临时实例（同 cgroup、ppid=manager 但 pidStart 可核实）→ stop --port exit 0", res.code === 0, `${res.code} ${res.text.trim().split("\n")[0]}`);
+      check("临时实例 → 真的停掉了（没被 systemd 兜底挡住）", !alive(target.pid), `pid ${target.pid}`);
+      check("临时实例 → pidfile 已清", !fs.existsSync(pidfile), pidfile);
     } finally {
       await killBystander(target);
     }

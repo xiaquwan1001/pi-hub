@@ -122,6 +122,13 @@ await check("server 的 POST /v1/sessions 透传 boot、只认布尔 true、并�
   assert.match(body, /boot: session\.boot === true/);
 });
 
+await check("PI_HUB_URL 只在显式给了 http(s) URL 时注入", () => {
+  const withUrl = liveSessionEnv({ url: "http://127.0.0.1:6768" }, {});
+  const noUrl = liveSessionEnv({}, {});
+  const bogus = liveSessionEnv({ url: "127.0.0.1:6768" }, {});
+  return withUrl.PI_HUB_URL === "http://127.0.0.1:6768" && !("PI_HUB_URL" in noUrl) && !("PI_HUB_URL" in bogus);
+});
+
 await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，boot/admin/registry/attached 都不碰", () => {
   assert.equal((read("src/pi-session.mjs").match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length, 1);
   for (const rel of ["src/boot.mjs", "src/admin.mjs", "src/registry.mjs", "src/attached-session.mjs"]) {

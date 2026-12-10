@@ -6,7 +6,7 @@ import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS
 import { PREVIEW_MAX, findSession, listSessions, projectMessageBlocks, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
-import { ownerConflict } from "./pi-session.mjs";
+import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -889,7 +889,7 @@ async function requireLive(registry, sessionId) {
   const live = registry.get(sessionId);
   if (live) return live;
   const { entry } = await resolveTarget(registry, sessionId);
-  return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file });
+  return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file, });
 }
 
 /**
@@ -1171,6 +1171,20 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    * `/v1/handoff` 的会话边界（逻辑全在 src/handoff.mjs，这里只提供「怎么碰 registry / 索引」）：
    * 取旧会话（live 优先，其次会话库索引 / 按 id 找文件，与 resolveTarget 同口径）、开新会话、remap cwd。
    */
+  /**
+   * 给 hub 拉起的 pi 子进程注入的 `PI_HUB_URL`：插件（pi-agent-handoff 的 hub provider）靠它找端点，
+   * 不用去猜 `listen.json`（那个文件只在 install 时写，`serve --port N` 只留 `hub-<port>.json`）。
+   * 用**真实绑定地址**（`server.address()`），通配监听（0.0.0.0/::）归一成回环。
+   */
+  const childBaseUrl = () => {
+    const bound = server.address() ?? {};
+    let host = typeof bound.address === "string" && bound.address ? bound.address : HOST;
+    if (host === "0.0.0.0" || host === "::" || host === "") host = "127.0.0.1";
+    const port = typeof bound.port === "number" ? bound.port : PORT;
+    const shown = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    return `http://${shown}:${port}`;
+  };
+
   const handoffDeps = {
     resolveSession: (id) => {
       const live = registry.get(id);
@@ -2285,6 +2299,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         };
         const onListening = () => {
           server.off("error", onError);
+          // 绑定成功才可能有「正确」的 URL：给后续 spawn 的会话注入 `PI_HUB_URL`。
+          setHubBaseUrl(childBaseUrl());
           resolve(server.address());
         };
         server.once("error", onError);

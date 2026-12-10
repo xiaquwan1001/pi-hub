@@ -189,8 +189,33 @@ export function pidfileIdentity(info, { procRoot = "/proc" } = {}) {
 }
 
 /**
- * `/proc/<pid>/cgroup` 落在 `pi-hub*.service` 里、且 cmdline 里有 `serve` ⇒ 它是 systemd 拉起来的。
- * 这是 systemd 探测不可用时的兜底归属判据（读不到就说不是，绝不猜）。
+ * pidfile 身份是否**可正面核实**（= 这条 pidfile 一定是本 hub 自己写的、不是 systemd 主进程的）。
+ *
+ * 为什么需要它：只用 cgroup 判不出「systemd 管的」——hub 拉起的 pi 会话、以及 `start --port` detach
+ * 出来的临时实例**都在同一个 cgroup**，而且 detach 双 fork 后父进程同样被 user manager 收养
+ * （2026-12-10 实测：临时实例 PPID=2170 = `systemd --user`，与真 systemd 主进程一模一样）。
+ *
+ * 真正的区分点是**pidfile 身份**：systemd 路径从不写 pidfile；带 `pidStart`（或带 `startedAt` 且能与
+ * 进程启动时间对上）的 pidfile 只可能由 detach / `start --port` 写出。所以：
+ * - 身份可核实 ⇒ 是本 hub 自己的实例，允许 `stop --port`；
+ * - 身份不可核实（0.22.0 的旧 `hub.json`、无 pidStart/startedAt、或拿不到 /proc）⇒ 保留拒杀（保守）。
+ */
+export function pidfileIdentityVerified(info, { procRoot = "/proc" } = {}) {
+  const pidStart = procPidStart(info?.pid, { procRoot });
+  if (pidStart === null) return false;
+  if (Number.isInteger(info?.pidStart)) return pidStart === info.pidStart;
+  const startedAt = Date.parse(info?.startedAt ?? "");
+  if (!Number.isFinite(startedAt)) return false;
+  const startMs = procStartEpochMs(info.pid, { procRoot });
+  if (startMs === null) return false;
+  return Math.abs(startMs - startedAt) <= PIDFILE_START_SKEW_MS;
+}
+
+/**
+ * systemd 归属的**事实**判定（不含决策）：这个 pid 在 `pi-hub*.service` 的 cgroup 里、cmdline 又是 serve。
+ *
+ * 它**不足以**判定「systemd 管着」（会话子进程 / detach 的临时实例都满足）。要不要拒杀由调用方结合
+ * [pidfileIdentityVerified] 决定：身份可核实 ⇒ 本 hub 自己的实例，放行。
  */
 export function systemdCgroupOwned(pid, { procRoot = "/proc" } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -439,9 +464,11 @@ export async function stopHub({ port, configDir, token, env = process.env, unit 
         error: `端口 ${port} 上是 systemd 管的实例（MainPID 相同）→ 用不带 --port 的 \`pi-hub stop\``,
       };
     }
-    // 第二道守卫（systemd 探测不可用时的兜底归属）：cgroup 在 pi-hub*.service 里、cmdline 又是 serve
-    // ⇒ 这个 pid 是 systemd 拉起来的（只是 systemd 一时问不到），同样不发信号。
-    if (!sysd.usable && systemdCgroupOwned(info.pid, { procRoot })) {
+    // 第二道守卫（systemd 探测不可用时的兜底归属）：cgroup 在 pi-hub*.service 里、cmdline 又是 serve，
+    // **且 pidfile 身份不可核实** ⇒ 保守当成 systemd 拉的（只是 systemd 一时问不到），不发信号。
+    // 身份可核实 = 本 hub 自己 detach 出来的实例（systemd 路径从不写 pidfile）⇒ 必须放行，
+    // 否则会话内 `stop --port` 全被拒、测试临时实例跟着漏 serve（2026-12-10 的真 bug）。
+    if (!sysd.usable && systemdCgroupOwned(info.pid, { procRoot }) && !pidfileIdentityVerified(info, { procRoot })) {
       return {
         ok: false,
         mode: "systemd",

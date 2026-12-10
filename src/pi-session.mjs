@@ -75,9 +75,24 @@ export function unknownEventStats() {
  * 不进 `admin.json` 的恢复路径 —— 所以断电/重启后不会「带过去」，跨天重投的幂等由插件侧保证。
  * 抽成纯函数是为了能在不起真 pi 的前提下单测（`test/boot-flag.mjs`）。
  */
-export function liveSessionEnv({ boot, token } = {}, base = process.env) {
+/**
+ * hub 的 base URL（`PI_HUB_URL` 的值）：server 真正 listen 之后用 [setHubBaseUrl] 设一次，
+ * 此后所有 spawn 出来的会话都带这个 env。放模块级是因为 `requireLive()` 等 spawn 点是模块级函数，
+ * 拿不到 createServer() 作用域里的闭包。
+ */
+let hubBaseUrl = null;
+
+/** server 绑定端口后调用（`http://<host>:<port>`，通配监听已归一成回环）。 */
+export function setHubBaseUrl(url) {
+  hubBaseUrl = typeof url === "string" && /^https?:\/\//.test(url) ? url : null;
+}
+
+export function liveSessionEnv({ boot, token, url } = {}, base = process.env) {
   const env = { ...base, PI_HUB: "1" };
   if (boot === true) env.PI_HUB_BOOT = "1";
+  // hub 自己的 base URL：插件（pi-agent-handoff 等）靠它找 `/v1/handoff`，不用去猜 listen.json。
+  // 只认显式传入的值（serve 用真实绑定地址算好再传），不在这里读配置猜。
+  if (typeof url === "string" && /^https?:\/\//.test(url)) env.PI_HUB_URL = url;
   // 窄令牌（`src/session-token.mjs`）：只够调 `/v1/handoff*` 与 prompt/abort/lease。
   // 主令牌不注入：插件要更高的权限得显式读 `~/.config/pi-hub/token`（那是它自己的选择）。
   if (typeof token === "string" && token) env.PI_HUB_TOKEN = token;
@@ -101,6 +116,8 @@ export class LiveSession {
      * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
      */
     this.hubToken = opts.token ?? (opts.noToken === true ? null : mintSessionToken(this.id));
+    /** hub 的 base URL（`PI_HUB_URL`，只进子进程 env）：插件据此调 `/v1/handoff`。 */
+    this.hubUrl = typeof opts.url === "string" ? opts.url : hubBaseUrl;
     /**
      * 会话首条用户消息（截断 `PREVIEW_MAX`）。会话列表里「未命名会话」的标题来源：
      * 没落盘 / 刚落盘还没写用户消息的 live 行拿不到文件里的 `preview`，只能靠这里。
@@ -173,7 +190,7 @@ export class LiveSession {
       cwd: this.cwd,
       // 谁在写这份会话由子进程里的 `pi-session-integrity` 插件自己认领（owner 指针），hub 不代认领。
       // `PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」；开机拉起时另有 `PI_HUB_BOOT=1`（见 liveSessionEnv）。
-      env: liveSessionEnv({ boot: this.boot, token: this.hubToken }, process.env),
+      env: liveSessionEnv({ boot: this.boot, token: this.hubToken, url: this.hubUrl }, process.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
 

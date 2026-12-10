@@ -5,6 +5,28 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.23.1 — 2026-12-10
+
+**修 `stop --port` 误拒（cgroup 兜底判据太宽）+ 补 `PI_HUB_URL` 注入**
+
+- **`stop --port` 被 systemd 兜底误拒**（真 bug，2026-12-10 报）：`systemdCgroupOwned()` 只看
+  「cgroup 落在 `pi-hub*.service` 里 + cmdline 含 serve」就判 systemd 归属，但 **hub 拉起的 pi 会话本身
+  就在该 cgroup**（实测 `/proc/self/cgroup` = `.../pi-hub.service`），而 `start --port` detach 出来的临时实例
+  双 fork 后父进程同样被 user manager 收养（PPID=2170 = `systemd --user`）⇒ cgroup/ppid 都区分不了
+  「systemd 管的」与「本 hub 自己的实例」。后果：会话内任何 `stop --port` 都被拒、`cli-stop-guard` 的临时实例
+  全被判成 systemd 管的（并泄漏 serve 进程）。
+  新判据：cgroup 命中后还要看 **pidfile 身份是否可核实**（`pidStart` 命中 `stat`，或 `startedAt` 与进程启动
+  时间差 ≤120 s）——systemd 路径从不写 pidfile，能核实的一定是本 hub 自己 detach 的实例 ⇒ 放行；
+  不可核实（0.22.0 的旧 `hub.json`、拿不到 /proc）⇒ 保留拒杀（保守）。
+  `hub-gaps gate --all` 从长期 2 条 FAIL（cli-serve / cli-stop-guard）回到 **fails=0 skips=0**。
+- **spawn env 补 `PI_HUB_URL`**（pi-plugins 的 hub provider 只差这一条）：hub listen 成功后算一次
+  `http://<真实绑定地址>:<port>`（`0.0.0.0`/`::` 归一成回环），经 `setHubBaseUrl()` 落模块级，
+  之后所有 spawn 的会话 env 都带 `PI_HUB_URL`。插件不用再去猜 `listen.json`（那个文件只在 install 时写，
+  `serve --port N` 只留 `hub-<port>.json`）。实测：隔离实例 `--port 6795` 拉起的子进程 env =
+  `PI_HUB_URL=http://127.0.0.1:6795` + 窄令牌 `PI_HUB_TOKEN` + `PI_HUB=1`。
+- 测试：`cli-stop-guard` 补「ppid 也是 manager 但 pidStart 可核实 ⇒ 必须放行」的负控（并保留
+  「身份不可核实 ⇒ 拒杀」的 G4），`boot-flag` 补 `PI_HUB_URL` 注入三态（给 URL/不给/给坏串）。
+
 ## v0.23.0 — 2026-12-10
 
 **交接服务（`/v1/handoff`）：rpc 下也能「建新会话 + 投 kickoff +（可选）停旧会话」**
