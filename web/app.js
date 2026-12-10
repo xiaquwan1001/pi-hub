@@ -1257,10 +1257,15 @@ const progress = {
   idleTimer: 0,
 };
 
-/** 渲染项换了（新消息 / prepend / 整屏重画）：高度表与刻度一起失效。 */
+/**
+ * 渲染项换了（新消息 / prepend / 整屏重画）：刻度失效。
+ * `heights=true` 时高度表一起清；`dirty` 恒清 —— 它只是「下一帧要重量这几条」的暂存，
+ * 会话切换/整屏重画后旧的 item 与旧 DOM 已经不存在，留着就是泄漏（复核 #3）。
+ */
 function progressInvalidate({ heights = false } = {}) {
   progress.rev += 1;
   if (heights) progress.heights.clear();
+  progress.dirty.clear();
 }
 
 /**
@@ -1298,9 +1303,11 @@ function drawProgress() {
   bar.hidden = !scrollable && !progress.dragging;
   if (!scrollable) return;
   const win = progressWindow({ contentPx, viewportPx, scrollTop: box.scrollTop });
-  // translateY 用布局 px（track.clientHeight，不受缩放的 rect 影响）；轨道本身高 = 100%
+  // translateY 用布局 px；轨道高度取 positionProgressRail 缓存的 railHeight（= 轨道 rect 高）。
+  // **不要**在这里读 track.clientHeight：滚动帧里「先写 style.height 再读布局」会强制一次同步布局，
+  // 长会话 60fps 下拉低帧率（复核 #1）。缓存失效由 ResizeObserver → positionProgressRail 负责。
   block.style.height = `${win.height * 100}%`;
-  block.style.transform = `translateY(${(win.top * track.clientHeight).toFixed(2)}px)`;
+  block.style.transform = `translateY(${(win.top * progress.railHeight).toFixed(2)}px)`;
 }
 
 /** 合帧：滚动事件可能每帧来好几个，画窗口块并到下一帧一次。 */
@@ -1417,7 +1424,8 @@ function progressSeek(clientY) {
   if (box.scrollTop !== target) box.scrollTop = target;
   state.pinned = false;
   state.lastScrollTop = box.scrollTop;
-  $("btn-jump").hidden = false;
+  // 拖到最底那一帧别让「回到底部」按钮闪一下（复核 #4）：只按真实贴底状态决定可见性
+  $("btn-jump").hidden = isPinned($("messages"));
   drawProgress();
   updateProgressPreview(clientY);
 }
@@ -1491,6 +1499,9 @@ function bindScrollProgress() {
   // 消息区尺寸变了（窗口缩放 / 输入框长高 / 字号档位）：轨道重贴 + 窗口块重画
   if ("ResizeObserver" in window) {
     new ResizeObserver(() => {
+      // 窗口宽度变了 ⇒ 每条消息的换行高度也变了：高度表与刻度必须一起失效（复核 #2），
+      // 否则旋转/拖窗口后刻度停在旧位置、拖拽比例也跟着错。
+      progressInvalidate({ heights: true });
       positionProgressRail();
       scheduleProgress();
     }).observe($("messages"));

@@ -604,14 +604,20 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     );
   }
 
-  // 与段集合无关：同一 y 传进另一组段首（甚至把段数组塞进参数）答案不变
-  const withSegments = progressScrollTop({
-    ...geo,
-    fingerY: 100 + 180,
-    segments: [0, 1200, 4800, 9000],
-    segmentCount: 4,
-  });
-  check("progressScrollTop：结果与段集合无关（不读段数组）", withSegments === top(180));
+  // 与段集合无关：同一 fingerY 在两套完全不同的 segments 布局下答案必须一致。
+  // 旧断言只往入参塞了一个「没用的键」+ 指向另一个 contentPx 的 `top()`，坏样本也能过（复核 #5）；
+  // 现在两套布局只差 segments，差值必须严格 <1e-9 —— 一旦真的按段吸附/停顿就会立刻红。
+  {
+    const base = { contentPx: 9_000, viewportPx: 1_000, railTopPx: 100, railHeightPx: 400, fingerY: 100 + 180 };
+    const layoutA = progressScrollTop({ ...base, segments: [0, 1200, 4800, 9000] });
+    const layoutB = progressScrollTop({ ...base, segments: [0, 4_500, 9_000, 9_000, 9_000] });
+    const noSegments = progressScrollTop({ ...base });
+    check(
+      "progressScrollTop：同一 fingerY 在两套 segments 布局下差值 <1e-9（真无吸附）",
+      Math.abs(layoutA - layoutB) < 1e-9 && Math.abs(layoutA - noSegments) < 1e-9,
+      `A=${layoutA} B=${layoutB} none=${noSegments}`,
+    );
+  }
   const otherLayout = progressScrollTop({ ...geo, contentPx: 10_000, viewportPx: 1_000, fingerY: 160, railHeightPx: 300 });
   check("progressScrollTop：轨道高度变了也只按几何走（Δy 等比）", otherLayout === 1_800);
 
