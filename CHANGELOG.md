@@ -5,6 +5,21 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.1 — 2026-12-10
+
+**修复 SSE 订阅时的两处「客户端只能靠事件流猜状态」缺口（长工具等待没有停止键 / 重启后网页不显示新消息）**
+
+- **`live` 边界帧带 `epoch`**（`pid:uuid`，每个会话对象一个）：seq 是「会话对象内从 1 数」，
+  客户端按 `since=lastSeq` 重连并按 seq 去重 ⇒ hub 重启后旧游标比新 seq 大，新事件被**整段丢掉**
+  （现象：重启后网页里用户自己发的消息不出现，必须刷新）。网页据此换 epoch 即把游标归零；安卓本就不按 seq 丢弃，无需改。
+- **边界之后补「当前状态 + 仍在跑的工具」**：原来这两类补帧写在 `live` 边界**之前**，而网页在边界前一律丢弃
+  （回放段）、安卓要求 `boundarySeen` ⇒ 谁都没收到。现在 `status{status,isStreaming,isCompacting,replay:true}`
+  与 `activeToolEvents()` 都补在边界之后（无 `id:`、不占 seq）。修掉「脚本还没返回时 web 以为 idle、没有停止/中断键」：
+  长工具执行期间 pi 不发任何事件，新开/刷新的客户端只能靠这一帧知道还在跑。
+- 回归：新增 `test/sse-restore.mjs`（14 断言，含两条反假绿变异：去掉 epoch / 把补帧挪回边界之前都必红）；
+  `test/smoke.mjs` 的重连断言从「只有边界帧」改成「回放里不含带 seq 的会话事件 + 有一帧状态补帧」。
+  `hub-gaps/gate.sh --all` = fails 0 / skips 0。
+
 ## v0.25.0 — 2026-12-10
 
 **子代理面板 V2（服务端 `agents[]` + 网页徽标/抽屉）· `pi-hub uninstall --front` 补齐**

@@ -21,7 +21,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readHistory } from "./sessions-index.mjs";
@@ -137,6 +137,8 @@ export class AttachedSession {
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
     this.seq = 0;
+    /** seq 的命名空间（与 LiveSession 同口径）：换进程/换对象 ⇒ 客户端重置 since 游标。 */
+    this.epoch = `${process.pid}:${randomUUID()}`;
     /** @type {any[]} */
     this.ring = [];
     /** @type {Set<(ev:any)=>void>} */

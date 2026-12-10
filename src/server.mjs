@@ -1023,13 +1023,20 @@ function sse(req, res, session, since, newSessionClients) {
   // 全局帧（`session_added`）不带 `id:`，不占会话的 seq 环形缓冲：新会话不属于当前订阅的会话。
   const writeGlobal = newSessionClients ? (frame) => res.write(frame) : null;
   if (writeGlobal) newSessionClients.add(writeGlobal);
-  // 重连补状态：仍在校的工具（无 `id:` 行、不占 seq，避免污染 since 回放）
-  for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
   // 回放结束的边界：客户端首次订阅时用它区分「历史回放」与「新事件」。
   // 注释帧只对自解帧的客户端（安卓）可见；EventSource 的内置解析器不交付注释，
   // 所以再补一帧无 `id:` 的 data 边界（不占 seq、不进环形缓冲，老客户端按未知类型忽略）。
   res.write(": live\n\n");
-  res.write(`data: ${JSON.stringify({ type: "live", since, ts: Date.now() })}\n\n`);
+  // `epoch` = seq 的命名空间（本进程 + 本会话对象）。hub 重启后 seq 从 1 重数，而客户端按
+  // `since=lastSeq` 重连并按 seq 去重 ⇒ 游标比新 seq 大，新事件会被整段丢掉（重启后网页里
+  // 用户消息不出现，必须刷新）。客户端看到 epoch 变了就把游标归零。
+  res.write(`data: ${JSON.stringify({ type: "live", since, ts: Date.now(), epoch: session.epoch ?? null })}\n\n`);
+  // 边界**之后**立刻补「当前状态 + 仍在跑的工具」：长工具执行期间没有任何新事件，新订阅的
+  // 客户端只能靠这两帧知道「还在跑」，否则会显示空闲、没有停止键（脚本没返回时 web 以为 idle）。
+  // 别写回边界之前：网页在 `live` 之前的帧一律丢弃（回放段），安卓同样要求 `boundarySeen`。
+  const snap = session.snapshot?.() ?? {};
+  res.write(`data: ${JSON.stringify({ type: "status", status: snap.status ?? null, isStreaming: snap.isStreaming ?? null, isCompacting: snap.isCompacting ?? null, replay: true })}\n\n`);
+  for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
   const heartbeat = setInterval(() => {
     // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
     res.write(": ping\n\n");

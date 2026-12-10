@@ -231,6 +231,8 @@ const state = {
   collapsedGroups: [],
   // SSE 游标：已应用的最大 seq。首连(since=0)时回放都是历史，discard 到 `live` 边界为止。
   lastSeq: 0,
+  /** 服务端的 seq 命名空间（`live` 帧的 `epoch` = 进程 + 会话对象）：变了就把游标归零。 */
+  epoch: null,
   awaitLive: true,
   reconnectTimer: null,
   /** 最近一帧（含 heartbeat/注释以外的 data 帧）到达时间：心跳判死用。 */
@@ -2525,7 +2527,10 @@ function connectStream() {
     if (state.awaitLive) {
       // 回放段：只推进游标，不渲染（它对应的是 /history 已经画过的东西）
       if (hasSeq && seq > state.lastSeq) state.lastSeq = seq;
-      if (payload.type === "live") state.awaitLive = false;
+      if (payload.type === "live") {
+        applyLiveEpoch(payload);
+        state.awaitLive = false;
+      }
       return;
     }
     // 重连竞态下同一帧可能到两次：按 seq 单调去重
@@ -2537,8 +2542,23 @@ function connectStream() {
   };
 }
 
+/**
+ * `live` 边界帧的 epoch 与本地不同 ⇒ 服务端换过 seq 命名空间（hub 重启 / 会话对象重建），
+ * 把游标归零，否则后面 seq 更小的新事件会被去重丢掉（重启后网页里用户消息不出现）。
+ */
+function applyLiveEpoch(ev) {
+  const next = ev?.epoch ?? null;
+  if (next === state.epoch) return;
+  state.epoch = next;
+  state.lastSeq = 0;
+}
+
 function handleEvent(ev) {
   switch (ev.type) {
+    case "live":
+      // 重连时也会收到边界帧：epoch 变了就归零游标。
+      applyLiveEpoch(ev);
+      break;
     case "ready": {
       if (ev.session) applySession(ev.session);
       break;
@@ -3168,6 +3188,7 @@ async function openSession(id) {
   state.stats = null;
   state.usage = null;
   state.lastSeq = 0;
+  state.epoch = null;
   state.awaitLive = true;
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   hideSlash();

@@ -275,8 +275,17 @@ try {
       }
     }
     ctl.abort();
-    check("重连回放为空（只有边界帧）", got.length === 1 && got[0].ev.type === "live", `frames=${got.map((g) => g.ev.type).join(",")}`);
+    // 边界帧（`live`）+ 之后紧跟的**当前状态补帧**（`status`、无 id、不占 seq）都是设计内契约：
+    // 长工具执行期间没有新事件，新订阅的客户端只能靠这帧知道「还在跑」（2026-12-10 用户报）。
+    // 所以这里断言「回放里不含任何带 seq 的会话事件」，而不是「只有一帧」。
+    const replayed = got.filter((g) => g.hasId || g.ev.seq !== undefined);
+    check(
+      "重连回放为空（只有边界帧 + 状态补帧）",
+      got.length >= 1 && got[0].ev.type === "live" && got.filter((g) => g.ev.type === "status").length === 1 && replayed.length === 0,
+      `frames=${got.map((g) => g.ev.type).join(",")}`,
+    );
     check("边界帧不带 id（不污染 seq）", got[0] ? !got[0].hasId : false);
+    check("状态补帧也不带 id（不污染 seq）", got.filter((g) => g.ev.type === "status").every((g) => !g.hasId));
     check("边界帧回显 since", got[0]?.ev?.since === 999999, `since=${got[0]?.ev?.since}`);
   }
 

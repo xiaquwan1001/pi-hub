@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
@@ -128,6 +129,14 @@ export class LiveSession {
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
     this.seq = 0;
+    /**
+     * seq 的「命名空间」：seq 从 1 开始、只在本对象内单调。hub 重启（或会话被回收后重建）
+     * 会得到一个新对象、seq 重新从 1 数，而客户端是拿 `since=lastSeq` 重连并按 seq 去重的
+     * ⇒ 旧游标比新 seq 大，新事件会被**整段丢掉**（2026-12-10 用户报：重启后网页里用户
+     * 消息不出现，必须刷新）。`/events` 的 `live` 边界帧带这个值，客户端见到换 epoch 就重置游标。
+     */
+    // 用 UUID 而不是 `pid-startedAt`：同一毫秒建两个会话对象会撞号（测试实测撞过）。
+    this.epoch = `${process.pid}:${randomUUID()}`;
     /** @type {any[]} */
     this.ring = [];
     /** @type {Set<(ev:any)=>void>} */
