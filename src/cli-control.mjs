@@ -10,6 +10,7 @@
 //      pidfile 按端口分文件，多端口实例互不覆盖；旧的单份 hub.json 只在端口匹配时被读（不迁移、不删）。
 //   3) 所有外部命令都带 timeout（系统级硬规则）：systemctl/health 探测都不许无限等。
 import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { logMaxBytesFromEnv, rotateLogFile } from "./log-rotate.mjs";
@@ -292,15 +293,82 @@ export function pidAlive(pid) {
 /**
  * 探一次 /v1/health。`{up, ok, version, liveSessions, sessionLock, piVersion, ms}`。
  * 200 + ok / 401 unauthorized（形状对得上但不认令牌）都算 `up`——端口上确实有 hub。
+ *
+ * TLS：hub 可能是 https（`pi-hub install --tls-init`），而 CLI 不一定带着那对 env（值藏在 hub.env 里、
+ * systemd 才读）。所以这里先试 http，连不上（握手失败）再试 https——只用于本地探活，证书校验关掉：
+ * 这一步回答的是「端口上有没有东西应」，不是「对面是不是可信 hub」（后者靠令牌与指纹）。
  */
 export async function probeHealth({ port, host = "127.0.0.1", token = null, timeout = 1500 } = {}) {
-  const started = Date.now();
   try {
-    const res = await fetch(`http://${host}:${port}/v1/health`, {
-      headers: token ? { authorization: `Bearer ${token}` } : {},
-      signal: AbortSignal.timeout(timeout),
-    });
-    const body = await res.json().catch(() => null);
+    return await probeHealthOnce({ port, host, token, timeout, scheme: "http" });
+  } catch (err) {
+    // 明文探活失败时，唯一值得再试一次的可能就是「它其实是 https」。
+    try {
+      return await probeHealthOnce({ port, host, token, timeout, scheme: "https" });
+    } catch {
+      return { up: false, ok: false, ms: err.__probe?.ms ?? 0, error: err.name === "TimeoutError" ? "timeout" : err.code ?? err.message };
+    }
+  }
+}
+
+/** 用 node:https 发一次 GET（自签证书要能连，所以 rejectUnauthorized:false）。
+ * `fetch()` 没有这个开关（undici 的 dispatcher 不是公开 API），所以这里只给 https 探活用。 */
+function httpsJson(url, { token = null, timeout = 1500 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const hostname = u.hostname.replace(/^\[|\]$/g, ""); // URL 会给 IPv6 套方括号，https.request 不认
+    const req = https.request(
+      {
+        hostname,
+        port: u.port || 443,
+        path: `${u.pathname}${u.search}`,
+        method: "GET",
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+        rejectUnauthorized: false,
+        timeout,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
+            json: () => {
+              try {
+                return JSON.parse(body);
+              } catch {
+                return null;
+              }
+            },
+          });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("health probe timeout")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function probeHealthOnce({ port, host, token, timeout, scheme }) {
+  const started = Date.now();
+  const target = `${scheme}://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}/v1/health`;
+  try {
+    const res =
+      scheme === "https"
+        ? await httpsJson(target, { token, timeout })
+        : await fetch(target, {
+            headers: token ? { authorization: `Bearer ${token}` } : {},
+            signal: AbortSignal.timeout(timeout),
+          });
+    // fetch 的 json() 返 promise，httpsJson 的返普通值 —— 统一包一层（两种都吃）。
+    const body = await Promise.resolve()
+      .then(() => res.json())
+      .catch(() => null);
     if (res.ok && body?.ok) {
       return {
         up: true,
@@ -312,13 +380,18 @@ export async function probeHealth({ port, host = "127.0.0.1", token = null, time
         piVersion: body.piVersion ?? null,
         // 真实绑定地址（`pi-hub status` 用它纠正 listen.json 与实际监听不一致的情形）
         listen: body.listen && typeof body.listen === "object" ? body.listen : null,
+        // 本进程是 http 还是 https（CLI 据此拼地址、决定要不要打指纹）
+        tls: body.tls && typeof body.tls === "object" ? body.tls : null,
+        scheme,
       };
     }
-    if (res.status === 401) return { up: true, ok: false, unauthorized: true, status: 401, ms: Date.now() - started };
-    if (res.status === 403) return { up: true, ok: false, forbidden: true, status: 403, ms: Date.now() - started };
-    return { up: true, ok: false, status: res.status, ms: Date.now() - started };
+    if (res.status === 401) return { up: true, ok: false, unauthorized: true, status: 401, ms: Date.now() - started, scheme };
+    if (res.status === 403) return { up: true, ok: false, forbidden: true, status: 403, ms: Date.now() - started, scheme };
+    return { up: true, ok: false, status: res.status, ms: Date.now() - started, scheme };
   } catch (err) {
-    return { up: false, ok: false, ms: Date.now() - started, error: err.name === "TimeoutError" ? "timeout" : err.code ?? err.message };
+    // 网络层失败必须**招上去**：外层要靠这个异常判断「是不是该换 https 再试」。
+    err.__probe = { ms: Date.now() - started, scheme };
+    throw err;
   }
 }
 
@@ -543,7 +616,8 @@ export async function restartHub({ entry, port, host, configDir, token, env = pr
 export async function statusSnapshot({ port, host, configDir, token, env = process.env, unit = unitNameOf(env) }) {
   const [svc, health] = await Promise.all([
     systemdState({ unit, env }),
-    probeHealth({ port, token }),
+    // 漏传 host 时永远探 127.0.0.1：绑在具体网卡地址上的临时实例会永远报「未运行」（实测 2026-12-10）。
+    probeHealth({ port, host, token }),
   ]);
   const info = readPidFile(configDir, port);
   return { port, host, svc, health, pidfile: info, pidAlive: pidAlive(info?.pid) };

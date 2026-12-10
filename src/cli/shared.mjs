@@ -7,6 +7,7 @@ import { readToken, tokenFile } from "../config.mjs";
 import { SOURCE_LABELS, formatListenUrl, resolveListen } from "../listen.mjs";
 import { probeInterfaces, reachPlan, reachableHost as reachableHostFrom } from "../reach.mjs";
 import { createPublicEntryCache } from "../public-url.mjs";
+import { readTlsConfig } from "../tls.mjs";
 import { formatChangelogLines, notesForVersion } from "../changelog.mjs";
 import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 
@@ -114,9 +115,27 @@ export function reachableHost(host) {
 /** 公网入口（Funnel / 反代）：env 优先，其次 `tailscale serve status`；60 s 缓存，失败即「没有」。 */
 export const publicEntryFor = createPublicEntryCache({});
 
+/**
+ * 本进程应当按 http 还是 https 说话：跟 hub 进程读同一对 env（`PI_HUB_TLS_CERT/KEY`）。
+ * 读不了（只配了一半、文件没了）就如实退成 null，不把 CLI 弄崩 —— 真出错会在 hub 启动时报。
+ */
+export function tlsStateFor(env = process.env) {
+  try {
+    const t = readTlsConfig(env);
+    return t.enabled ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `https` 只在真的配了证书时用（否则 CLI 会拼出一个不存在的 https 地址）。 */
+export function schemeFor(tls = tlsStateFor()) {
+  return tls?.enabled ? "https" : "http";
+}
+
 /** 手机真能连上的地址（排除 loopback / 连不上的虚拟网桥，见 src/reach.mjs）。 */
-export function phoneUrlsFor(host, port) {
-  const reach = reachPlan({ host, port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(port) });
+export function phoneUrlsFor(host, port, scheme = schemeFor()) {
+  const reach = reachPlan({ host, port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(port), scheme });
   return reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url);
 }
 
@@ -184,10 +203,15 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
     : `${svc.reason ?? "无 systemd 单元"}${snap.pidfile?.pid ? `；pidfile pid ${snap.pidfile.pid}${snap.pidAlive ? "（进程在）" : "（进程已退，残留）"}` : ""}`;
   console.log(`pi-hub ${version}`);
   console.log(`状态  ${running ? "运行中" : "未运行"}  —  ${svcText}`);
-  const phoneUrls = phoneUrlsFor(host, port);
+  const scheme = health?.tls?.enabled ? "https" : schemeFor();
+  const phoneUrls = phoneUrlsFor(host, port, scheme);
   console.log(
-    `地址  ${formatListenUrl(host, port)}${phoneUrls.length ? `（手机填 ${phoneUrls.join(" 或 ")}）` : "（只在回环：手机要连同网/反代，见 pi-hub web --tutorial）"}`,
+    `地址  ${formatListenUrl(host, port, scheme)}${phoneUrls.length ? `（手机填 ${phoneUrls.join(" 或 ")}）` : "（只在回环：手机要连同网/反代，见 pi-hub web --tutorial）"}`,
   );
+  const tls = health?.tls?.enabled ? health.tls : tlsStateFor();
+  if (tls?.enabled !== false && tls?.fingerprint256) {
+    console.log(`TLS   ${tls.selfSigned ? "自签" : "CA 签发"}  指纹 sha256 ${tls.fingerprint256}${tls.validTo ? `  到期 ${tls.validTo}` : ""}`);
+  }
   if (!svc.usable) console.log(`监听  ${listenSourceText(configDir)}`);
   if (health.ok) {
     console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  write guard: ${health.sessionLock === "owner" ? "owner pointer" : health.sessionLock ?? "?"}`);
@@ -241,9 +265,11 @@ export async function createPairCode(ctx) {
 export async function printPairCode(ctx, { port, host }) {
   const { code, seconds } = await createPairCode(ctx);
   console.log(`配对码 ${code}（${seconds}s 内有效，一次性）`);
-  const phoneUrls = phoneUrlsFor(host, port);
-  const hint = phoneUrls.length ? phoneUrls.join(" 或 ") : `${formatListenUrl("127.0.0.1", port)}（仅回环；手机要用见 pi-hub web --tutorial 的 USB/Tailscale 两种接法）`;
+  const phoneUrls = phoneUrlsFor(host, port, schemeFor());
+  const hint = phoneUrls.length ? phoneUrls.join(" 或 ") : `${formatListenUrl("127.0.0.1", port, schemeFor())}（仅回环；手机要用见 pi-hub web --tutorial 的 USB/Tailscale 两种接法）`;
   console.log(`  App 里填地址：${hint}`);
+  const tls = tlsStateFor();
+  if (tls) console.log(`  TLS 指纹（自签证书时手动核对）：sha256 ${tls.fingerprint256}`);
   console.log("  设置页「设备配对」输入上面这 6 位数字");
   console.log("  主令牌（curl/CI 用）：pi-hub token");
 }

@@ -101,6 +101,10 @@ const HUB_ENV_KEYS = {
   maxLive: "PI_HUB_MAX_LIVE",
   totpSecret: "PI_HUB_TOTP_SECRET",
   uploadDir: "PI_HUB_UPLOAD_DIR",
+  // HTTPS 的证书/私钥路径（`pi-hub install --tls-init` 生成后自己写进 hub.env；
+  // 也可以用 --tls-cert/--tls-key 指到自己的证书，例如 Let's Encrypt DNS-01 签下来的）。
+  tlsCert: "PI_HUB_TLS_CERT",
+  tlsKey: "PI_HUB_TLS_KEY",
 };
 
 /** hub.env 为空（首次安装）时的表头：说明这份文件谁写、改完怎么生效。 */
@@ -207,6 +211,8 @@ export function planInstall({ env = process.env, node, entry, home, bootFileExis
     port: opts.port,
     maxLive: opts.maxLive,
     totpSecret: opts.totpSecret,
+    tlsCert: opts.tlsCert,
+    tlsKey: opts.tlsKey,
     // 附件落盘根必须写在部署面：这里是 hub 与**它拉起的 pi 子进程**（liveSessionEnv 继承）共同的真源。
     // 优先级：用户 hub.env 里已有值 > 安装时显式传入 > 安装器环境变量 > 默认。
     // （已有值不覆盖：用户自定义过 uploads 根时，重跑 install 不能把它改回去。）

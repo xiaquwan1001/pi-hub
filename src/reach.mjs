@@ -107,10 +107,10 @@ export function reachableHost(host, interfaces) {
   return found.lan[0] ?? found.tailscale[0] ?? found.all[0]?.address ?? "127.0.0.1";
 }
 
-function url(host, port) {
+function urlOf(host, port, scheme = "http") {
   const text = String(host);
   const hasBracket = text.includes(":") && !text.startsWith("[");
-  return `http://${hasBracket ? `[${text}]` : text}:${port}`;
+  return `${scheme}://${hasBracket ? `[${text}]` : text}:${port}`;
 }
 
 /**
@@ -130,7 +130,10 @@ function url(host, port) {
  * 客户端才能说「这台机器有 192.168.7.9，但 hub 没监听它，跑这行就行」。
  * 监听在**具体某个非回环地址**时仍只列那一个：其余地址就算列出来也无药可救（那是另一个地址）。
  */
-export function reachPlan({ host, port, interfaces, publicEntry = null } = {}) {
+export function reachPlan({ host, port, interfaces, publicEntry = null, scheme = "http" } = {}) {
+  const proto = scheme === "https" ? "https" : "http";
+  // 候选 URL 统一走这里：TLS 开启时全部变 https（端口不动，避免与反向代理的 443 习惯混淆）。
+  const url = (h, p) => urlOf(h, p, proto);
   const found = interfaces ?? probeInterfaces();
   const loopbackOnly = !isWildcardHost(host) && isLoopbackHost(host);
   const wildcard = isWildcardHost(host);

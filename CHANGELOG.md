@@ -5,6 +5,25 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.7 — 2026-12-10
+
+**HTTPS 接线（`pi-hub install --tls-init`）+ 三处真实 bug**
+
+- 新增 `src/tls.mjs`（零新依赖）：证书解析走 `node:crypto` 的 `X509Certificate`，解析不出就拒绝启动；
+  自签生成走系统 `openssl`（EC P-256 / SHA-256 / 825 天，SAN 含本机全部 v4/v6 与主机名；
+  已存在不覆盖，`--force` 才重生 —— 指纹是 App 的信任锚）。没 openssl 时如实 exit 78，不自己手搮 ASN.1。
+- 接线：`PI_HUB_TLS_CERT/KEY` 同时给出才走 `https.createServer`（**只给一半直接拒绝启动**，
+  不允许静默退回明文）；`/v1/health.tls` 回指纹/自签/到期；`/v1/pair/status` 带 `tlsFingerprint`
+  （信任锚随配对码交付）；`/v1/reach`、banner、`status`、`token --pair` 的地址全部变 `https://`；
+  给 pi 子进程改注 `NODE_EXTRA_CA_CERTS` 指向同张证书（插件的 hub provider 回调不再报证书错）。
+- 修 bug 1（**真实存在**）：`statusSnapshot()` 调 `probeHealth({port, token})` **漏传 host** ⇒ 绑在具体网卡地址上的
+  实例（`--host 192.168.7.9`）永远报「未运行」。现在如实传，且 `probeHealth()` 先试 http、失败再试 https
+  （证书校验关掉：这一步只回答「端口上有没有东西应」；可信性靠令牌 + 指纹）。
+- 修 bug 2：`formatListenUrl` / `reachPlan` 拿不到 scheme，TLS 开启后仍拼 `http://` —— 现在统一按
+  `health.tls` / env 判，候选与提示全部 https。
+- 回归：新增 `test/tls.mjs`（7 条，含「只配一半必须抛错」与指纹与 `openssl -fingerprint` 逐字一致）与
+  `test/tls-server.mjs`（8 条：不混协议 / health.tls / 候选全 https / 配对交付指纹），均入 `hub-gaps` server lane。
+
 ## v0.25.6 — 2026-12-10
 
 **公网 IPv6 直连进候选表（双栈监听 + 手机走流量也能连、不占 VPN）**

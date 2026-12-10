@@ -24,6 +24,7 @@ import {
   saveSettings,
 } from "../settings.mjs";
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs";
+import { defaultTlsDir, fingerprintOf, initSelfSigned, readTlsConfig } from "../tls.mjs";
 import {
   applySystemctl,
   bootServiceNameOf,
@@ -481,6 +482,52 @@ export async function run(ctx) {
   const hadMaxLiveEnv = readHubEnvValue(currentHubEnv, "PI_HUB_MAX_LIVE") !== null;
   if (maxLiveReset) currentHubEnv = removeHubEnvKey(currentHubEnv, "PI_HUB_MAX_LIVE");
 
+  // ---------- 3b. TLS（自签证书 / 自己的证书 / 关掉） ----------
+  // 与 --totp 同一套口径：生成物写进 0600 目录，路径写进 hub.env，全部可重放。
+  const tlsInit = ctx.has("--tls-init");
+  const tlsOff = ctx.has("--tls-off");
+  const certFlag = ctx.flag("--tls-cert", null);
+  const keyFlag = ctx.flag("--tls-key", null);
+  let tlsCert = null;
+  let tlsKey = null;
+  let tlsNote = null;
+  if (tlsInit && (certFlag || keyFlag)) invalid("--tls-init 与 --tls-cert/--tls-key 只能选一种");
+  if (tlsOff && (tlsInit || certFlag || keyFlag)) invalid("--tls-off 不与 --tls-init/--tls-cert/--tls-key 同用");
+  if (tlsOff) {
+    currentHubEnv = removeHubEnvKey(currentHubEnv, "PI_HUB_TLS_CERT");
+    currentHubEnv = removeHubEnvKey(currentHubEnv, "PI_HUB_TLS_KEY");
+    tlsNote = "已从 hub.env 移除 TLS 配置（重启后回到明文 HTTP）";
+  } else if (tlsInit) {
+    try {
+      const out = initSelfSigned({ dir: defaultTlsDir(configDir), force });
+      tlsCert = out.certPath;
+      tlsKey = out.keyPath;
+      tlsNote = out.reused
+        ? `已有自签证书（指纹 ${out.fingerprint256}；--force 重生成会换指纹，已配对设备需要重新配对）`
+        : `已生成自签证书 → ${out.certPath}（指纹 ${out.fingerprint256}）`;
+    } catch (err) {
+      if (err.code === "OPENSSL_MISSING") {
+        console.error(`pi-hub install: ${err.message}`);
+        return 78;
+      }
+      throw err;
+    }
+  } else if (certFlag || keyFlag) {
+    if (!certFlag || !keyFlag) invalid("--tls-cert 与 --tls-key 必须同时给（只给半张会静默退回明文）");
+    const abs = { cert: path.resolve(certFlag), key: path.resolve(keyFlag) };
+    let fingerprint;
+    try {
+      const parsed = readTlsConfig({ PI_HUB_TLS_CERT: abs.cert, PI_HUB_TLS_KEY: abs.key });
+      fingerprint = parsed.fingerprint256;
+    } catch (err) {
+      console.error(`pi-hub install: 读不了这对证书/私钥：${err.message}`);
+      return 2;
+    }
+    tlsCert = abs.cert;
+    tlsKey = abs.key;
+    tlsNote = `使用自有证书（指纹 ${fingerprint}）`;
+  }
+
   // r9：安装时把「只活在 unit env」的几项落进 settings.json（已有值不覆盖；--dry-run 只打印）。
   const migration = planSettingsMigration({ configDir, hubEnv: currentHubEnv, env: process.env });
 
@@ -498,7 +545,7 @@ export async function run(ctx) {
     entry: ctx.SELF_ENTRY,
     home,
     bootFileExists,
-    opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv, unitName },
+    opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv, unitName, tlsCert, tlsKey },
   });
   // --front：单实例 unit → 前门 + 两色模板 + 看门狗 + 两色端口 env；不传时 plan 一字不动（F5）。
   const plan = front
@@ -541,6 +588,7 @@ export async function run(ctx) {
       console.log(`\n# --max-live reset：会删掉 ${path.join(configDir, "settings.json")} 的 maxLive 与 hub.env 的 PI_HUB_MAX_LIVE（回到默认）`);
     }
     if (totpNote) console.log(`\n# TOTP：${totpNote}`);
+    if (tlsNote) console.log(`\n# TLS：${tlsNote}`);
     if (totpSecret) printTotpSecret(totpSecret, account, envFile, { dryRun: true });
     applySettingsMigration(migration, { configDir, dryRun: true });
     printDeploymentConfig({ env: process.env, configDir });
@@ -589,6 +637,7 @@ export async function run(ctx) {
   }
   for (const file of written) console.log(`${file.status === "SKIP(unchanged)" ? "SKIP" : file.status} ${file.path}（0${file.mode.toString(8)}）`);
   if (totpNote) console.log(`TOTP：${totpNote}`);
+  if (tlsNote) console.log(`TLS：${tlsNote}`);
   if (totpSecret) printTotpSecret(totpSecret, account, envFile);
 
   // ACTIVE 幂等初始化：已存在就一个字不碰（把正在服务的色换掉 = 新连接直接掉到冷端口）。

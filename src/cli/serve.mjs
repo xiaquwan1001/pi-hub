@@ -8,6 +8,7 @@ import { formatListenUrl, listenFile, resolveListen, writeListenFile } from "../
 import { formatFirstRunLines, formatReachLines, probeInterfaces, reachPlan } from "../reach.mjs";
 import { createPublicEntryCache } from "../public-url.mjs";
 import { clearPidFile, writePidFile } from "../cli-control.mjs";
+import { readTlsConfig } from "../tls.mjs";
 
 export async function run(ctx) {
   // serve（--no-auth 已由 bin 在 import 之前写进 env，晚于 import 会无效）
@@ -82,7 +83,22 @@ export async function run(ctx) {
       console.error(`写 ${listenFile(CONFIG_DIR)} 失败：${err.message}`);
     }
   }
-  console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port)}`);
+  // TLS：hub 自己读同一对 env；这里只负责把「现在是 https 还是明文」如实打出来。
+  let tls = null;
+  try {
+    const parsed = readTlsConfig(process.env);
+    tls = parsed.enabled ? parsed : null;
+  } catch (err) {
+    console.error(`TLS 配置有问题：${err.message}（现在按上一次的状态说，实际能不能起看 hub 自己）`);
+  }
+  const scheme = tls ? "https" : "http";
+  console.log(`pi-hub listening on ${formatListenUrl(listen.host, address.port, scheme)}`);
+  if (tls) {
+    console.log(`  tls: ${tls.selfSigned ? "self-signed" : "CA-signed"}  sha256 ${tls.fingerprint256}`);
+    if (tls.selfSigned) console.log("  ⚠ 自签证书：浏览器要手动信任；自带 pinning 的客户端按指纹校验（`pi-hub status` 也印这一行）");
+  } else {
+    console.log("  tls: off（明文 HTTP）");
+  }
   console.log(`  auth: ${AUTH_DISABLED ? "DISABLED" : "bearer token"}`);
   // 写保护 = owner 指针（`pi-session-integrity`）；banner 与 `/v1/health.sessionLock` 同一口径。
   console.log(`  write guard: owner pointer`);
@@ -100,14 +116,14 @@ export async function run(ctx) {
     console.log(`配对码 ${startupCode.code}（5 分钟内有效，一次性）`);
   }
   // 「从易到难」的连接清单：只列现在真能用的地址，其余按难度给一句提示。
-  const reach = reachPlan({ host, port: address.port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(address.port) });
+  const reach = reachPlan({ host, port: address.port, interfaces: probeInterfaces(), publicEntry: publicEntryFor(address.port), scheme });
   for (const line of formatReachLines(reach)) console.log(line);
   console.log(`  legacy 设备配对: ssh host 'pi-hub token --pair'  (见 README「设备配对」)`);
   try {
     // 首次运行 = 还没配对过任何设备：多打一段「下一步」。
     if (hub.pairing.listDevices().length === 0) {
       for (const line of formatFirstRunLines({
-        loopbackUrl: formatListenUrl("127.0.0.1", address.port),
+        loopbackUrl: formatListenUrl("127.0.0.1", address.port, scheme),
         phoneUrls: reach.candidates.filter((c) => c.usable && c.mode !== "loopback").map((c) => c.url),
         code: startupCode?.code,
       })) console.log(line);
@@ -116,7 +132,7 @@ export async function run(ctx) {
     console.error(`读取已配对设备失败：${err.message}`);
   }
   console.log(
-    `  try: curl -s -H "authorization: Bearer $(pi-hub token)" ${formatListenUrl("127.0.0.1", address.port)}/v1/sessions | head -c 400`,
+    `  try: curl -s${scheme === "https" ? "k" : ""} -H "authorization: Bearer $(pi-hub token)" ${formatListenUrl("127.0.0.1", address.port, scheme)}/v1/sessions | head -c 400`,
   );
 
   await announceUpdate(ctx);

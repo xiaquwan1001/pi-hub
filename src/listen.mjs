@@ -98,11 +98,11 @@ export function portPromptText() {
   return `端口 [${DEFAULT_PORT}]: `;
 }
 
-/** IPv6 字面量在 URL 里要加方括号。 */
-export function formatListenUrl(host, port) {
+/** IPv6 字面量在 URL 里要加方括号；`scheme` 由调用方按 TLS 状态给（默认 http）。 */
+export function formatListenUrl(host, port, scheme = "http") {
   const text = String(host ?? "");
   const bracketed = text.includes(":") ? `[${text}]` : text;
-  return `http://${bracketed}:${port}`;
+  return `${scheme === "https" ? "https" : "http"}://${bracketed}:${port}`;
 }
 
 function highestSource(sources) {

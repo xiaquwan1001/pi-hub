@@ -34,6 +34,25 @@ pi-hub start        # 起 hub，并把 6 位配对码打在屏幕上
 > 换任何网络都能连」，代价是**它暴露在公网**：必须先用 `PI_HUB_ALLOW_CIDRS` 收到运营商前缀 + 开 TOTP，
 > 且明文 HTTP 只适合短期验证（加密路线见 `.pi/plans/remote-access-r1/COMPETITORS.md` 的 R2/T2）。
 
+### 公网入口必须开 TLS（`--tls-init`）
+
+明文 HTTP 上，`Authorization: Bearer` 在链路上就是裸的。上公网前先给自己一张证书：
+
+```bash
+pi-hub install --tls-init      # 自签 EC P-256，SAN 含本机全部 IP/主机名，路径写进 hub.env
+pi-hub install --totp          # 二因子（公网入口必备）
+pi-hub restart                 # 之后 hub 走 HTTPS（同端口，不混协议）
+pi-hub status                  # 地址变 https://… ，并多一行 TLS 指纹 sha256
+```
+
+- **用自己的证书**（例：Let's Encrypt DNS-01，不需要 80/443 入站）：
+  `pi-hub install --tls-cert /path/fullchain.pem --tls-key /path/key.pem`
+- `pi-hub install --tls-off` 删掉两行回到明文（只在可信网络里用）。
+- 自签证书对**浏览器**要手动信任；`pi-hub-android` 走证书指纹 pinning（配对载荷 `/v1/pair/status` 里带 `tlsFingerprint`，
+  与 `pi-hub status` 印的那行同源）。换证书（`--tls-init --force`）会换指纹，已配对设备要重新配对。
+- 诊断：`pi-hub status` 报「未运行」但端口有人 —— CLI 探活会先试 http 再试 https；
+  若两个都失败，看 `journalctl --user -u pi-hub -n 50` 里 `PI_HUB_TLS_CERT/KEY` 的报错（配了一半会直接拒绝启动）。
+
 三层自检（顺序反了会浪费很多时间）：**网络层**（在那台设备上打开 `/tutorial.html`）→
 **鉴权层**（登录页能进）→ **pi 层**（新建会话发一句能收到流式输出）。
 

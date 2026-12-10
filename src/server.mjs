@@ -1,4 +1,5 @@
 import http from "node:http";
+import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -23,6 +24,7 @@ import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { AdminControl, RESTART_EXIT_DELAY_MS } from "./admin.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
+import { readTlsConfig } from "./tls.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
@@ -1234,8 +1236,17 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    * `/v1/handoff` 的会话边界（逻辑全在 src/handoff.mjs，这里只提供「怎么碰 registry / 索引」）：
    * 取旧会话（live 优先，其次会话库索引 / 按 id 找文件，与 resolveTarget 同口径）、开新会话、remap cwd。
    */
-  /**
-   * 给 hub 拉起的 pi 子进程注入的 `PI_HUB_URL`：插件（pi-agent-handoff 的 hub provider）靠它找端点，
+  // 公网入口（尤其公网 IPv6）不能拿明文 HTTP 跑：配了指纹/证书就走 https。
+  // 配错（只给半张、文件不存在）一律**快速失败**：静默退回明文比起不来危险得多。
+  const tlsConfig = readTlsConfig(process.env);
+  if (tlsConfig.enabled && !process.env.NODE_EXTRA_CA_CERTS) {
+    // hub 拉起对话子进程，插件的 hub provider 要回调本服务（PI_HUB_URL 已是 https）：
+    // 自签证书得让子进程也认，否则它会当作证书错误。显式设过的值不覆盖。
+    process.env.NODE_EXTRA_CA_CERTS = tlsConfig.certPath;
+  }
+  const childScheme = tlsConfig.enabled ? "https" : "http";
+
+  /** 给 hub 拉起的 pi 子进程注入的 `PI_HUB_URL`：插件（pi-agent-handoff 的 hub provider）靠它找端点，
    * 不用去猜 `listen.json`（那个文件只在 install 时写，`serve --port N` 只留 `hub-<port>.json`）。
    * 用**真实绑定地址**（`server.address()`），通配监听（0.0.0.0/::）归一成回环。
    */
@@ -1245,7 +1256,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     if (host === "0.0.0.0" || host === "::" || host === "") host = "127.0.0.1";
     const port = typeof bound.port === "number" ? bound.port : PORT;
     const shown = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-    return `http://${shown}:${port}`;
+    return `${childScheme}://${shown}:${port}`;
   };
 
   const handoffDeps = {
@@ -1265,7 +1276,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     linkHandoff,
   };
 
-  const server = http.createServer(async (req, res) => {
+  const requestListener = async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
@@ -1420,7 +1431,10 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       if (method === "GET" && url.pathname === "/v1/pair/status") {
         const pairId = url.searchParams.get("pairId");
         if (!pairId) throw new HttpError(400, "pairId is required", "invalid_pair_id");
-        return json(res, 200, pairing.status(pairId));
+        // TLS 的指纹跟配对结果一起交付：信任锚（配对码/扫码）本来就该携带它，
+        // 否则 App 没法在第一次连接时分辨「自签证书」和「中间人」。
+        const status = pairing.status(pairId);
+        return json(res, 200, tlsConfig.enabled ? { ...status, tlsFingerprint: tlsConfig.fingerprint256 } : status);
       }
 
       // POST /v1/pair/claim  (无鉴权；每 IP 10 次/分；客户端自生成 token，响应不回显)
@@ -1591,6 +1605,16 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
               port: typeof bound.port === "number" ? bound.port : PORT,
             };
           })(),
+          // 本进程是 http 还是 https，以及证书指纹（App 用它做 pinning；老客户端忽略未知字段）。
+          tls: tlsConfig.enabled
+            ? {
+                enabled: true,
+                fingerprint256: tlsConfig.fingerprint256,
+                subject: tlsConfig.subject,
+                validTo: tlsConfig.validTo,
+                selfSigned: tlsConfig.selfSigned,
+              }
+            : { enabled: false },
         });
       }
 
@@ -1645,6 +1669,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           host: boundHost,
           port: boundPort,
           interfaces: probeInterfaces(),
+          // TLS 开启时候选 URL 全部变 https（端口不变），客户端不用自己拼 scheme。
+          scheme: childScheme,
           // Funnel / 反代入口不在网卡上：从 env 或 `tailscale serve status` 发现（60 s 缓存）
           publicEntry: publicEntryFor(boundPort),
         });
@@ -2389,7 +2415,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         json(res, status, { error });
       } else res.end();
     }
-  });
+  };
+
+  const server = tlsConfig.enabled
+    ? https.createServer({ cert: tlsConfig.cert, key: tlsConfig.key }, requestListener)
+    : http.createServer(requestListener);
 
   server.on("clientError", (_err, socket) => {
     try {

@@ -162,18 +162,21 @@ ip -6 addr show scope global
 pi-hub install --host ::    # 双栈：同时听 IPv4 与 IPv6（写进 hub.env）
 # 在 ~/.config/pi-hub/hub.env 里加一行：
 #   PI_HUB_ALLOW_CIDRS=240e::/20,2409::/16,2408::/16,2001:da8::/32
+pi-hub install --tls-init   # HTTPS（自签 EC P-256，SAN 含本机全部 IP）；也可 --tls-cert/--tls-key 用自有证书
 pi-hub install --totp       # 公网入口必备的第二因子
 pi-hub restart
 ```
 
 - 手机填 `http://[<公网 IPv6>]:6768/`（**方括号不能省**；`pi-hub start` 的地址清单会直接打出这一行）。
+  开了 TLS 就是 `https://[<公网 IPv6>]:6768/`（`--tls-init` 后地址清单与 `/v1/reach` 自动变 https）。
 - 判据：
   - `pi-hub status` 的地址行出现 `http://[2001:…]:6768（手机填 …）`；
   - 手机走流量能打开 `/tutorial.html`（网络层）；
   - 带令牌 `GET /v1/sessions` 回 **200**、不带回 **401**（鉴权层）；
   - 不在白名单的来源回 **`403 ip_not_allowed`** —— 这是**正确行为**，别用 `PI_HUB_ALLOW_CIDRS=*` 图省事。
 - 已知限制：
-  - 明文 HTTP（`Authorization` 头在链路上裸奔）——只适合短期验证，长期要 TLS（自签 + 指纹 pinning，或自有域名 + DNS-01）。
+  - 明文 HTTP（`Authorization` 头在链路上裸奔）——只适合短期验证，长期必须 `--tls-init`（自签 + App 指纹 pinning）
+    或 `--tls-cert/--tls-key`（自有证书，App 不用改）。
   - 地址会变：前缀由 RA 下发（本机实测 `valid_lft≈3 天`）、后缀是 EUI-64（跟 MAC 走）；前缀一变就得换地址，长期用要 DDNS。
   - 在校园网对外开端口可能违反 AUP、且会被校内扫描发现，自行确认。
 

@@ -49,6 +49,8 @@ const VALUE_FLAGS = new Set([
   "--wait-ready",
   "--desktop-grace",
   "--max-live",
+  "--tls-cert",
+  "--tls-key",
   "--account",
   "--issuer",
   "--verify",

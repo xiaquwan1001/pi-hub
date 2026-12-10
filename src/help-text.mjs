@@ -167,6 +167,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 
 用法: pi-hub install [--dry-run | --print] [--host H] [--port N] [--max-live N|reset]
                      [--totp [--force] [--verify <code>]] [--boot] [--restart]
+                     [--tls-init [--force] | --tls-cert PEM --tls-key PEM | --tls-off]
                      [--front [--front-port N] [--blue-port N] [--green-port N]]
 
 写 ~/.config/systemd/user/pi-hub.service（模板 systemd/pi-hub.service.in 渲染，
@@ -178,6 +179,10 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
                         hub.env 已有 secret 时不覆盖（--force 才轮换，旧验证器条目随即失效）；
                         --totp --verify <code> 用现有 PI_HUB_TOTP_SECRET 校验一次
   --boot                额外装开机拉起会话的 timer（仅当 boot-sessions.json 存在）
+  --tls-init            生成自签证书（EC P-256，SAN 含本机所有 IP 与主机名）到 ~/.config/pi-hub/tls/，
+                        并把 PI_HUB_TLS_CERT/KEY 写进 hub.env → 重启后 hub 走 HTTPS；已存在不覆盖（--force 才重生）
+  --tls-cert/--tls-key  用你自己的证书（例：Let's Encrypt DNS-01）；两必须同时给，路径写进 hub.env
+  --tls-off             从 hub.env 删掉 TLS 两行（重启后回到明文 HTTP，只在可信网络里用）
   --front               blue/green 前门模式：装 pi-hub-front.service（前门，6768）+ pi-hub@.service
                         （blue/green 两个颜色、同一模板）+ pi-hub-watchdog.service/.timer；
                         不装单实例 pi-hub.service；升级/切色用 scripts/hotupdate/switch.sh，不用 restart
