@@ -33,6 +33,7 @@ import { restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 
 import { localNotesFor, printNotes } from "./shared.mjs";
+import { frontLine, frontMode } from "./install.mjs";
 
 /** 三态判据的文本（纯函数，测试直接断言；PLAN §3.1 表）。 */
 export function criteriaLines(info) {
@@ -218,6 +219,17 @@ async function upgrade(ctx) {
 
   if (ctx.has("--no-restart")) {
     console.log("（--no-restart：没有重启 hub，下次 pi-hub restart 生效）");
+    return 0;
+  }
+  // 前门（blue/green）模式：重启单实例 hub 等于什么都没发生（它可能都不存在），
+  // 真正让新版生效的是「起空闲色 → 断言版本 → 翻 ACTIVE → 排空 → 停旧色」= scripts/hotupdate/switch.sh。
+  const front = await frontMode({ env: process.env });
+  if (front.on) {
+    console.log(frontLine(front));
+    console.log("前门模式：不重启 hub（在途流不该被一次 restart 断掉）。让新版本生效：");
+    console.log("  scripts/hotupdate/switch.sh --dry-run    # 先看会执行什么（零动作）");
+    console.log("  scripts/hotupdate/switch.sh              # 起空闲色 → /v1/health 断言版本 → 翻 ACTIVE → 排空 → 停旧色");
+    console.log("  scripts/hotupdate/switch.sh --status     # 现在哪个色、版本、在途连接数");
     return 0;
   }
   return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm);

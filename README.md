@@ -209,9 +209,11 @@ pi-hub install --dry-run          # 只把 3~4 个文件的完整内容打出来
 pi-hub install --host 0.0.0.0 --port 6768 --max-live 5
 pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--totp --verify <code> 验证）
 pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 boot-sessions.json 存在时装）
+pi-hub install --front            # blue/green 前门：装 front + @.service + watchdog，不装单实例 unit
+pi-hub install --front --front-port 6768 --blue-port 6770 --green-port 6771 --dry-run   # 先看要写什么
 ```
 
-落盘三个地方：
+落盘三个地方（`--front` 多两处，见下）：
 
 - `~/.config/systemd/user/pi-hub.service` —— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，**不写 `/usr/bin/env pi-hub`**：PATH 上那份可能是旧版本）；
 - `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/PATH/UPLOAD_DIR 等），由单元以 `EnvironmentFile=-` 引入；`PI_HUB_UPLOAD_DIR` 同时决定 hub 落盘根与 pi 子进程继承值（附件白名单据此校验）；
@@ -219,6 +221,13 @@ pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 b
   `updateCommand` / `allowSelfUpdate`）；`install` 会把 hub.env 里的后三项迁进来（已有值不覆盖），
   其余未知键原样保留；
 - 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单会话。
+
+`--front`（blue/green 热更新）额外写：`pi-hub-front.service`（6768 上的 TCP 泵）、`pi-hub@.service`（blue/green
+共用的模板单元）、`pi-hub-watchdog.service` + `.timer`（60s 探活），以及
+`~/.pi-hub/bluegreen/{blue,green}.env`（各一行 `PI_HUB_PORT=`）与 `~/.pi-hub/bluegreen/ACTIVE`（当前色，
+**已存在就不覆盖**——覆盖等于把正在服务的色换掉）。这一支**不装单实例 `pi-hub.service`**（两个单元抢同一个端口），
+也不在 install 里抢 6768：端口还被人占着时只 `enable` 开机自启，并打印交接命令（先 `pi-hub stop --port 6768`）。
+升级语义与已知限制见「升级 → 前门（blue/green）模式的升级」。
 
 幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；**绝不删你自己写的 drop-in**
 （`pi-hub.service.d/*.conf` 一律不动）。退出码：0 成功 / 1 systemctl 失败 / 2 参数或环境非法（node < 22.19、entry 不可读）。
@@ -522,6 +531,30 @@ PATH 上的 `npm` 与本次运行的前缀不一致时，执行前先打印两�
 （`<prefix>/bin/npm`）——否则 `npm i -g` 会装到另一个 node 前缀里；PATH 生效的是 git 检出 / `npm link` 时
 额外提示 `npm rm -g pi-hub-server && npm i -g pi-hub-server@latest`。升级后默认询问要不要 `pi-hub restart`，
 重启成功再打新版 notes（`--no-restart` 跳过）。从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
+
+### 前门（blue/green）模式的升级：不重启，翻转 ACTIVE
+
+用 `pi-hub install --front` 安装的机器（6768 上是 `pi-hub-front.service` 这个 TCP 泵，后端是
+`pi-hub@blue`(6770) / `pi-hub@green`(6771)）**不要用 `pi-hub restart` 升级**：那会把正在服务的 hub 重建一次、
+在途 SSE 白断一轮，而且两色共用一个端口谁也起不来。正确流程是「起空闲色 → 断言版本 → 翻转 → 排空 → 停旧色」：
+
+```bash
+pi-hub update --check                    # 先看有没有新版（不动机器）
+pi-hub update --yes --no-restart         # 装包：前门模式下 update 会自己跳过 restart 并提示下一步
+pi-hub/scripts/hotupdate/switch.sh --dry-run   # 先看会执行什么命令（零动作）
+pi-hub/scripts/hotupdate/switch.sh             # 起空闲色 → /v1/health 断言 version == package.json → 翻 ACTIVE → 排空 → 停旧色
+pi-hub/scripts/hotupdate/switch.sh --status    # 哪个色、各色端口/版本/在途连接数、前门归属
+```
+
+翻转只影响**新连接**：前门在 accept 时读一次 `~/.pi-hub/bluegreen/ACTIVE` 并把这条连接终生绑到那个后端，
+所以在途流由旧色答完；撒完旧色要等**排空**——旧色端口上的 established 连接归零（或 `--drain N` 秒到点）才停。
+**已知限制（r8 实测）**：`pi-hub@<colour>` 停下时，它的 hub 进程会顺手 SIGTERM 它拉起的 pi 子进程
+（journal：`closing hub + child sessions` → `Killing process <pi> with SIGKILL`），所以旧色上**还在跑的子会话会死**，
+新色也不认识这些会话 id（`unknown session`）。v1 的真实语义是「切换期间在途流不断 + 客户端无感重连 + replay 补帧」，
+不是「会话不断」；要让子会话跨色存活还得把 spawn 改成独立 scope + 让新色 attach 回旧 owner（r8 报告 §3）。
+
+`pi-hub status` / `pi-hub doctor` 会打一行 `front: 6768 → blue(6770)/green(6771)，ACTIVE=…`；
+`pi-hub update` 在前门模式下不再重启 hub，只提示上面的 `switch.sh`。
 
 ## 服务端运维：`/v1/admin/*`（手机 App 的重启 / 自更新卡读它）
 

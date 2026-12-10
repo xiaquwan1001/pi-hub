@@ -166,6 +166,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 
 用法: pi-hub install [--dry-run | --print] [--host H] [--port N] [--max-live N|reset]
                      [--totp [--force] [--verify <code>]] [--boot] [--restart]
+                     [--front [--front-port N] [--blue-port N] [--green-port N]]
 
 写 ~/.config/systemd/user/pi-hub.service（模板 systemd/pi-hub.service.in 渲染，
 ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-hub/hub.env（0600）：
@@ -176,6 +177,12 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
                         hub.env 已有 secret 时不覆盖（--force 才轮换，旧验证器条目随即失效）；
                         --totp --verify <code> 用现有 PI_HUB_TOTP_SECRET 校验一次
   --boot                额外装开机拉起会话的 timer（仅当 boot-sessions.json 存在）
+  --front               blue/green 前门模式：装 pi-hub-front.service（前门，6768）+ pi-hub@.service
+                        （blue/green 两个颜色、同一模板）+ pi-hub-watchdog.service/.timer；
+                        不装单实例 pi-hub.service；升级/切色用 scripts/hotupdate/switch.sh，不用 restart
+  --front-port N        前门端口（默认 6768；只在 --front 下生效）
+  --blue-port N         蓝色后端端口（默认 6770；写进 ~/.pi-hub/bluegreen/blue.env）
+  --green-port N        绿色后端端口（默认 6771；写进 ~/.pi-hub/bluegreen/green.env）
   --dry-run / --print   只打印要写的文件全文，不执行任何 systemctl、不落盘
   --restart             装完直接重启 hub（走 pi-hub restart）
   （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）

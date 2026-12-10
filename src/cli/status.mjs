@@ -15,6 +15,7 @@ import { listSessions } from "../sessions-index.mjs";
 import { formatListenUrl } from "../listen.mjs";
 
 import { printStatus, statusUpdateInfo, tokenFile } from "./shared.mjs";
+import { frontLine, frontMode, portOfColour } from "./install.mjs";
 
 export async function run(ctx) {
   if (ctx.has("--doctor")) return doctor(ctx);
@@ -23,6 +24,8 @@ export async function run(ctx) {
   const token = readToken();
   const snap = await statusSnapshot({ port, host, configDir: ctx.CONFIG_DIR, token });
   const maxLive = resolveMaxLive({ configDir: ctx.CONFIG_DIR });
+  // 前门模式（blue/green）：ACTIVE 文件在、或 pi-hub-front.service 已 enabled。同一份口径给 update/doctor。
+  const front = await frontMode({ env: process.env });
   // r9：额外会话库根 / 自更新命令 / 自更新开关各来自哪一层（settings / env / 默认）。
   const configRows = deploymentConfigRows({ configDir: ctx.CONFIG_DIR });
   const updateInfo = await statusUpdateInfo({ port, token, version: ctx.HUB_VERSION });
@@ -53,6 +56,13 @@ export async function run(ctx) {
           pidAlive: snap.pidAlive,
           tokenFile: tokenFile(),
           maxLive: { value: maxLive.value, source: maxLive.source, file: maxLive.file },
+          front: {
+            on: front.on,
+            colour: front.colour,
+            activeFile: front.activeFile,
+            unitEnabled: front.enabled,
+            ports: front.ports,
+          },
           config: Object.fromEntries(configRows.map((row) => [row.key, { value: row.value, source: row.source, file: row.file }])),
           update: { latest: updateInfo.latest, currentNotes: updateInfo.currentNotes?.version ?? null, error: updateInfo.error },
         },
@@ -74,8 +84,26 @@ export async function run(ctx) {
     maxLive,
   });
   printDeploymentConfig(configRows);
+  printFront(front, { port, colourHint: true });
   await ctx.noticeUpdate();
   return running ? 0 : 1;
+}
+
+/**
+ * 前门模式的一行式报告：`front: 6768 → blue(6770)/green(6771)，ACTIVE=blue`。
+ * 不在前门模式（老的单实例部署）时也打一行「off」，免得让人以为 status 漏了这一层。
+ */
+function printFront(front, { port, colourHint = false } = {}) {
+  if (!front.on) {
+    if (colourHint) console.log(frontLine({ colour: null }) + `（off：单实例直连 ${port}；要 blue/green 热更新：pi-hub install --front）`);
+    return;
+  }
+  console.log(frontLine(front));
+  console.log(
+    `          单元 ${front.enabled ? "enabled" : "未 enable（ACTIVE 文件在）"}，ACTIVE 文件 ${front.activeFile}` +
+      (front.colour ? `；${front.colour} 监听 ${portOfColour(front.colour, front.ports)}` : "；ACTIVE 内容不是 blue|green，前门会拒掉所有新连接"),
+  );
+  if (colourHint) console.log("          升级/切色用 scripts/hotupdate/switch.sh（不要 pi-hub restart：那会白断一次在途流）");
 }
 
 /** 三项部署配置的生效值与来源（与 `pi-hub install` 同一套词）。 */
@@ -102,6 +130,14 @@ async function doctor(ctx) {
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);
+  // 前门模式（blue/green）：doctor 也要报，否则「热更新为什么没生效」又要靠猜。
+  const front = await frontMode({ env: process.env });
+  if (front.on) {
+    console.log(frontLine(front));
+    if (!front.colour) console.log(`WARN ACTIVE 文件内容不是 blue|green（${front.activeFile}）：前门会拒掉所有新连接`);
+  } else {
+    console.log(frontLine({ colour: null }) + " （off：单实例部署）");
+  }
   // r9：额外会话库根缺失是「看起来正常但少数据」的典型（Y700 的 378 个会话就是这么消失的）。
   printDeploymentConfig(deploymentConfigRows({ configDir: ctx.CONFIG_DIR }));
   const token = readToken();

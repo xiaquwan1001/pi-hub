@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 
 import { BOOT_CONFIG_FILE } from "../boot.mjs";
 import { readToken } from "../config.mjs";
-import { restartHub, systemdState, unitNameOf } from "../cli-control.mjs";
+import { pidAlive, readPidFile, restartHub, run as runCommand, systemdState, unitNameOf } from "../cli-control.mjs";
 import {
   MAX_MAX_LIVE,
   MIN_MAX_LIVE,
@@ -26,13 +26,16 @@ import {
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs";
 import {
   applySystemctl,
+  bootServiceNameOf,
   bootTimerNameOf,
   hubEnvPath,
   installSteps,
   lingerState,
   planInstall,
   readHubEnvValue,
+  readTemplate,
   removeHubEnvKey,
+  renderUnit,
   serviceNameOf,
   systemctlUsable,
   unitDir,
@@ -48,6 +51,168 @@ export const MIGRATED_ENV_KEYS = Object.freeze([
   ["updateCommand", "PI_HUB_UPDATE_CMD"],
   ["allowSelfUpdate", "PI_HUB_ALLOW_SELF_UPDATE"],
 ]);
+
+// ---------- 前门（blue/green）口径 ----------
+/**
+ * 端口默认值：前门 + 两色。**必须与另两处读数一致**（test/install.mjs 交叉断言）：
+ *   - `scripts/hotupdate/lib.sh` 的 `PI_HUB_{FRONT,BLUE,GREEN}_PORT:-…`（switch/watchdog 读它）
+ *   - `src/hub-front.mjs` 的 DEFAULT_PORTS（前门进程自己的兜底）
+ * 不一致的后果：unit 把端口写成 6770、脚本按 6771 探活 ⇒ 探活永远失败、切色拨到没人听的端口。
+ */
+export const FRONT_PORTS = Object.freeze({ front: 6768, blue: 6770, green: 6771 });
+export const FRONT_UNIT_BASE = "pi-hub-front";
+export const COLOUR_UNIT_PREFIX = "pi-hub@";
+export const WATCHDOG_UNIT_BASE = "pi-hub-watchdog";
+export const COLOURS = Object.freeze(["blue", "green"]);
+export const frontServiceName = () => `${FRONT_UNIT_BASE}.service`;
+export const colourUnitName = (colour) => `${COLOUR_UNIT_PREFIX}${colour}`;
+export const watchdogServiceName = () => `${WATCHDOG_UNIT_BASE}.service`;
+export const watchdogTimerName = () => `${WATCHDOG_UNIT_BASE}.timer`;
+
+export function portOfColour(colour, ports = FRONT_PORTS) {
+  if (colour === "blue") return ports.blue;
+  if (colour === "green") return ports.green;
+  throw new Error(`portOfColour: 未知颜色 ${colour}`);
+}
+
+/** `~/.pi-hub/bluegreen`（`PI_HUB_BG_DIR` 可盖；与 scripts/hotupdate/lib.sh 的 BG_DIR 同一口径）。 */
+export function bluegreenDir({ home = process.env.HOME || os.homedir(), env = process.env } = {}) {
+  return env.PI_HUB_BG_DIR ? path.resolve(env.PI_HUB_BG_DIR) : path.join(home, ".pi-hub", "bluegreen");
+}
+export const activeFileOf = (bgDir) => path.join(bgDir, "ACTIVE");
+export const colourEnvFileOf = (bgDir, colour) => path.join(bgDir, `${colour}.env`);
+
+/** ACTIVE 文件的当前颜色；没有文件、或内容不是 blue|green，一律 null（前门会拒掉所有新连接）。 */
+export function readActiveColour(bgDir) {
+  try {
+    const colour = String(fs.readFileSync(activeFileOf(bgDir), "utf8")).trim();
+    return COLOURS.includes(colour) ? colour : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 前门入口与看门狗脚本的绝对路径：由入口（`<root>/bin/pi-hub.mjs`）推出来，不依赖 PATH。 */
+export function frontEntryOf(entry) {
+  return path.join(path.dirname(path.dirname(entry)), "src", "hub-front.mjs");
+}
+export function watchdogScriptOf(entry) {
+  return path.join(path.dirname(path.dirname(entry)), "scripts", "hotupdate", "watchdog.sh");
+}
+
+/**
+ * 前门三件套的渲染：`__FRONT__`/`__WATCHDOG__`/`__FRONT_PORT__`/`__BLUE_PORT__`/`__GREEN_PORT__`
+ * 先换掉，再把 `__NODE__`/`__ENTRY__`/`__HOME__`/`__CONFIG_DIR__` 交给 renderUnit
+ * （它负责「换了以后不许有残留占位符」）。
+ */
+export function renderFrontUnit(template, { node, entry, home, configDir, ports = FRONT_PORTS }) {
+  const pre = String(template)
+    .split("__FRONT__")
+    .join(frontEntryOf(entry))
+    .split("__WATCHDOG__")
+    .join(watchdogScriptOf(entry))
+    .split("__FRONT_PORT__")
+    .join(String(ports.front))
+    .split("__BLUE_PORT__")
+    .join(String(ports.blue))
+    .split("__GREEN_PORT__")
+    .join(String(ports.green));
+  return renderUnit(pre, { node, entry, home, configDir });
+}
+
+/**
+ * front 模式的安装计划：单实例 `pi-hub.service` 换成前门 + 两色模板 + 看门狗 + 两色端口 env。
+ *   - 单实例 unit **不装**：它和前门抢同一个前门端口，开机时谁先起谁赢（切色直接失败）；
+ *   - hub.env 里的 `PI_HUB_PORT` 要摘掉：`pi-hub@<colour>` 先读 `<colour>.env` 再读 hub.env，
+ *     **后者胜**，留着它会让 blue/green 都监听同一个端口。
+ */
+export function withFrontUnits(
+  plan,
+  { dir, unitName, bgDir, node, entry, home, configDir, ports = FRONT_PORTS, fsImpl = fs },
+) {
+  const render = (name) => renderFrontUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir, ports });
+  const singleUnitFile = serviceNameOf(unitName);
+  const bootServiceFile = bootServiceNameOf(unitName);
+  const files = plan.files
+    .filter((file) => path.basename(file.path) !== singleUnitFile)
+    .map((file) => {
+      if (file.label === "hub.env") return { ...file, content: removeHubEnvKey(file.content, "PI_HUB_PORT") };
+      // boot 单元靠 `Requires=pi-hub.service` 排序；前门模式下这个单实例 unit 根本不装，
+      // 不改就永远起不来（Requires 找不到 = 直接失败），所以换成前门。
+      if (path.basename(file.path) === bootServiceFile) {
+        const singleRef = new RegExp(`^(Requires|After)=${singleUnitFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "gm");
+        return { ...file, content: file.content.replace(singleRef, `$1=${frontServiceName()}`) };
+      }
+      return file;
+    });
+  files.push(
+    { label: frontServiceName(), path: path.join(dir, frontServiceName()), content: render("pi-hub-front.service.in"), mode: 0o644 },
+    {
+      label: `${COLOUR_UNIT_PREFIX}.service`,
+      path: path.join(dir, `${COLOUR_UNIT_PREFIX}.service`),
+      content: render("pi-hub@.service.in"),
+      mode: 0o644,
+    },
+    { label: watchdogServiceName(), path: path.join(dir, watchdogServiceName()), content: render("pi-hub-watchdog.service.in"), mode: 0o644 },
+    { label: watchdogTimerName(), path: path.join(dir, watchdogTimerName()), content: render("pi-hub-watchdog.timer.in"), mode: 0o644 },
+  );
+  for (const colour of COLOURS) {
+    files.push({
+      label: `${colour}.env`,
+      path: colourEnvFileOf(bgDir, colour),
+      content: `PI_HUB_PORT=${portOfColour(colour, ports)}\n`,
+      mode: 0o644,
+    });
+  }
+  return { ...plan, files, front: { bgDir, activeFile: activeFileOf(bgDir), ports } };
+}
+
+/**
+ * ACTIVE 初始化：**只在文件不存在时**写（幂等——重复 install 不能把正在服务的色换掉）。
+ * 首次初始化优先「已经在跑的颜色」，否则 blue（blue 是文档里的默认起始色）。
+ */
+export function planActiveInit({ bgDir, runningColour = null }) {
+  const current = readActiveColour(bgDir);
+  if (current) return { write: false, colour: current, path: activeFileOf(bgDir), content: null };
+  const colour = COLOURS.includes(runningColour) ? runningColour : "blue";
+  return { write: true, colour, path: activeFileOf(bgDir), content: `${colour}\n` };
+}
+
+/** 已经在跑的颜色（没有就 null）：只用来给首次的 ACTIVE 选一个诚实的初始值。 */
+export async function runningColour({ env = process.env, runImpl = runCommand } = {}) {
+  for (const colour of COLOURS) {
+    const res = await runImpl("systemctl", ["--user", "is-active", colourUnitName(colour)], { timeout: 4000, env });
+    if (String(res?.stdout ?? "").trim() === "active") return colour;
+  }
+  return null;
+}
+
+/** 前门模式判定（`pi-hub status`/`doctor`/`update` 共用）：ACTIVE 文件在 **或** 前门 unit enabled。 */
+export async function frontMode({ home, env = process.env, runImpl = runCommand } = {}) {
+  const bgDir = bluegreenDir({ home: home ?? (env.HOME || os.homedir()), env });
+  const colour = readActiveColour(bgDir);
+  let enabled = false;
+  if (process.platform === "linux" && env.PI_HUB_NO_SYSTEMD !== "1") {
+    const res = await runImpl("systemctl", ["--user", "is-enabled", frontServiceName()], { timeout: 4000, env });
+    enabled = Boolean(res?.ok);
+  }
+  return { bgDir, activeFile: activeFileOf(bgDir), colour, enabled, on: colour !== null || enabled, ports: FRONT_PORTS };
+}
+
+/** 一行式描述（status/doctor 用）：`front: 6768 → blue(6770)/green(6771)，ACTIVE=green`。 */
+export function frontLine({ colour, ports = FRONT_PORTS }) {
+  return `front: ${ports.front} → blue(${ports.blue})/green(${ports.green})，ACTIVE=${colour ?? "<未设置>"}`;
+}
+
+/** 切到前门模式的交接命令（install 只打印不执行：前门端口的归属要人确认，交接会断一次）。 */
+export function frontHandoverCommands({ unitName = unitNameOf(process.env), colour = "blue", ports = FRONT_PORTS } = {}) {
+  return [
+    `systemctl --user start ${colourUnitName(colour)}`,
+    `pi-hub stop --port ${ports.front}          # 停掉还直连 ${ports.front} 的旧实例（断一次，挑时间）`,
+    `systemctl --user start ${frontServiceName()}`,
+    `systemctl --user disable ${serviceNameOf(unitName)}   # 否则开机时单实例 unit 又去抢 ${ports.front}`,
+  ];
+}
 
 /**
  * unit env / hub.env → settings.json 的迁移计划（纯函数：只算不写）。
@@ -184,10 +349,36 @@ function unitNameFrom(ctx) {
   return name;
 }
 
+/** `--front-port`/`--blue-port`/`--green-port`：缺省用 FRONT_PORTS；三个值必须互不相同。 */
+function portFlag(ctx, name, fallback) {
+  const raw = ctx.flag(name, null);
+  if (raw === null) {
+    if (ctx.has(name)) invalid(`${name} 需要一个端口号（1..65535，没给值）`);
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 65535) invalid(`${name} 需要 1..65535 的整数（收到 ${raw}）`);
+  return value;
+}
+
+function frontPortsFrom(ctx) {
+  const ports = {
+    front: portFlag(ctx, "--front-port", FRONT_PORTS.front),
+    blue: portFlag(ctx, "--blue-port", FRONT_PORTS.blue),
+    green: portFlag(ctx, "--green-port", FRONT_PORTS.green),
+  };
+  if (new Set(Object.values(ports)).size !== 3) {
+    invalid(`--front-port/--blue-port/--green-port 必须互不相同（收到 ${ports.front}/${ports.blue}/${ports.green}）`);
+  }
+  return ports;
+}
+
 export async function run(ctx) {
   const dryRun = ctx.has("--dry-run") || ctx.has("--print");
   const force = ctx.has("--force");
   const restart = ctx.has("--restart");
+  // `--front`：装 blue/green 前门那套单元（而不是单实例 pi-hub.service）。不传 = 老行为一字不变。
+  const front = ctx.has("--front");
   // 隐藏 flag：只给测试/非标准部署把单元目录挪走用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
@@ -228,6 +419,22 @@ export async function run(ctx) {
   if (maxLiveRaw !== null && !maxLiveReset) {
     maxLive = normalizeMaxLive(maxLiveRaw);
     if (maxLive === null) invalid(`--max-live 需要 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数或 reset（收到 ${maxLiveRaw}）`);
+  }
+
+  // front 模式的端口三件套（不传 = FRONT_PORTS 默认值）。
+  const frontPorts = front ? frontPortsFrom(ctx) : null;
+  if (!front) {
+    for (const name of ["--front-port", "--blue-port", "--green-port"]) {
+      if (ctx.has(name)) invalid(`${name} 只在 --front 下生效（前门模式才需要区分 blue/green 端口）`);
+    }
+  }
+  if (front && portRaw !== null) {
+    // hub.env 的 PI_HUB_PORT 会被 pi-hub@ 单元当 fallback 读（它比 <colour>.env 后读、取胜），
+    // 所以前门模式下端口只能走 --front-port/--blue-port/--green-port，不给 --port 留歧义。
+    invalid("--port 不能和 --front 同用；前门模式的端口用 --front-port/--blue-port/--green-port");
+  }
+  if (front && restart) {
+    invalid("--restart 不能和 --front 同用；前门模式没有单实例可重启，升级/切色用 scripts/hotupdate/switch.sh");
   }
 
   const configDir = ctx.CONFIG_DIR;
@@ -278,15 +485,32 @@ export async function run(ctx) {
   const wantBoot = ctx.has("--boot") || bootFileExists;
   const dir = unitDir(process.env);
   const account = process.env.USER || os.userInfo().username || "pi-hub";
+  const home = process.env.HOME || os.homedir();
+  const bgDir = bluegreenDir({ home });
 
-  const plan = planInstall({
+  const basePlan = planInstall({
     env: process.env,
     node: process.execPath,
     entry: ctx.SELF_ENTRY,
-    home: process.env.HOME || os.homedir(),
+    home,
     bootFileExists,
     opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv, unitName },
   });
+  // --front：单实例 unit → 前门 + 两色模板 + 看门狗 + 两色端口 env；不传时 plan 一字不动（F5）。
+  const plan = front
+    ? withFrontUnits(basePlan, {
+        dir,
+        unitName,
+        bgDir,
+        node: process.execPath,
+        entry: ctx.SELF_ENTRY,
+        home,
+        configDir,
+        ports: frontPorts,
+      })
+    : basePlan;
+  // ACTIVE 只在**缺文件**时初始化；有没有已经在跑的颜色决定首次写哪个（dry-run 不碰 systemctl）。
+  const activeInit = front ? planActiveInit({ bgDir, runningColour: dryRun ? null : await runningColour({ env: process.env }) }) : null;
 
   // ---------- 4. dry-run：打印全部内容 + 将要执行的步骤，零落盘、零 systemctl ----------
   if (dryRun) {
@@ -296,6 +520,15 @@ export async function run(ctx) {
     for (const file of plan.files) {
       console.log(`\n──── ${file.path}（0${file.mode.toString(8)}）────`);
       process.stdout.write(file.content);
+    }
+    if (front) {
+      console.log(`\n──── ${activeInit.path}（0644）────`);
+      if (activeInit.write) {
+        process.stdout.write(`${activeInit.content}`);
+        console.log(`# （ACTIVE 不存在 ⇒ 初始化成 ${activeInit.colour}；已有某色在跑就写它）`);
+      } else {
+        console.log(`# 已存在 ACTIVE=${activeInit.colour}：不覆盖（重复 install 不能把正在服务的色换掉）`);
+      }
     }
     if (ctx.has("--boot") && !bootFileExists) {
       console.log(`\n# 注意：--boot 给了但 ${path.join(configDir, BOOT_CONFIG_FILE)} 不存在 —— 开机拉起没有白名单，不装 timer`);
@@ -308,7 +541,10 @@ export async function run(ctx) {
     applySettingsMigration(migration, { configDir, dryRun: true });
     printDeploymentConfig({ env: process.env, configDir });
     console.log("\n将执行：");
-    for (const step of installSteps({ dir, unitName, bootInstalled: plan.bootInstalled, restart })) console.log(`  · ${step}`);
+    const steps = front
+      ? frontInstallSteps({ dir, bgDir, ports: frontPorts, colour: activeInit.colour })
+      : installSteps({ dir, unitName, bootInstalled: plan.bootInstalled, restart });
+    for (const step of steps) console.log(`  · ${step}`);
     console.log("\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）");
     return 0;
   }
@@ -351,10 +587,38 @@ export async function run(ctx) {
   if (totpNote) console.log(`TOTP：${totpNote}`);
   if (totpSecret) printTotpSecret(totpSecret, account, envFile);
 
+  // ACTIVE 幂等初始化：已存在就一个字不碰（把正在服务的色换掉 = 新连接直接掉到冷端口）。
+  if (activeInit) {
+    if (activeInit.write) {
+      try {
+        fs.mkdirSync(bgDir, { recursive: true });
+        fs.writeFileSync(activeInit.path, activeInit.content, { mode: 0o644 });
+        console.log(`WROTE ${activeInit.path}（0o644）：ACTIVE=${activeInit.colour}`);
+      } catch (err) {
+        console.error(`pi-hub install: 写 ACTIVE 失败：${err.message}`);
+        return 1;
+      }
+    } else {
+      console.log(`SKIP ${activeInit.path}（已存在 ACTIVE=${activeInit.colour}，不覆盖）`);
+    }
+  }
+
+  const frontModeNow = front ? await frontInstallMode({ configDir, ports: frontPorts, singleActive: before.usable && before.active === "active" }) : null;
   const actions = [{ args: ["daemon-reload"] }];
-  // 已在跑就只设开机自启（不动进程）；--restart 才是显式「装完顺手重启」。
-  if (!restart && before.usable && before.active === "active") actions.push({ args: ["enable", serviceName] });
-  else actions.push({ args: ["enable", "--now", serviceName] });
+  if (front) {
+    // 前门模式：只 enable（开机自启），**不在 install 里切 6768** 的钥匙——
+    // 唯一例外是「6768 空着」的全新机器：这时不 start 就什么都没有，反而让人以为装好了。
+    if (frontModeNow === "fresh") actions.push({ args: ["start", colourUnitName(activeInit.colour)] });
+    actions.push(frontModeNow === "fresh" ? { args: ["enable", "--now", frontServiceName()] } : { args: ["enable", frontServiceName()] });
+    actions.push(
+      frontModeNow === "fresh" ? { args: ["enable", "--now", watchdogTimerName()] } : { args: ["enable", watchdogTimerName()] },
+    );
+  } else if (!restart && before.usable && before.active === "active") {
+    // 已在跑就只设开机自启（不动进程）；--restart 才是显式「装完顺手重启」。
+    actions.push({ args: ["enable", serviceName] });
+  } else {
+    actions.push({ args: ["enable", "--now", serviceName] });
+  }
   if (plan.bootInstalled) actions.push({ args: ["enable", "--now", bootTimerName] });
 
   const applied = await applySystemctl({ actions });
@@ -382,10 +646,56 @@ export async function run(ctx) {
   }
 
   printDeploymentConfig({ env: process.env, configDir });
+  if (front) {
+    console.log(`已安装：${frontServiceName()} + ${COLOUR_UNIT_PREFIX}.service（blue/green）+ ${watchdogServiceName()} + ${watchdogTimerName()} + ${bgDir}/{blue,green}.env`);
+    console.log(frontLine({ colour: activeInit.colour, ports: frontPorts }));
+    if (frontModeNow === "fresh") {
+      console.log(`6768 已交给前门：新连接全部进 ${activeInit.colour}（${portOfColour(activeInit.colour, frontPorts)}）；升级用 scripts/hotupdate/switch.sh`);
+    } else {
+      console.log(
+        frontModeNow === "running"
+          ? "前门已在跑：只设了开机自启（没重启、没动 6768）；升/切色用 scripts/hotupdate/switch.sh"
+          : `6768 现在还被别的实例占着：install 没替你抢端口（改前先看 systemctl --user show ${serviceName} -p MainPID 与 ss -ltnp 'sport = :${frontPorts.front}'）。交接：`,
+      );
+      for (const line of frontHandoverCommands({ unitName, colour: activeInit.colour, ports: frontPorts })) console.log(`  ${line}`);
+      console.log(`  之后：scripts/hotupdate/switch.sh --status（升级：switch.sh --dry-run 先看，再 switch.sh）`);
+    }
+    await ctx.noticeUpdate();
+    return 0;
+  }
+
   const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName})` : serviceName;
   console.log(`已安装：${summary}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
   await ctx.noticeUpdate();
   return 0;
+}
+
+/**
+ * 前门模式的现场分类（只决定 install 到底 `enable` 还是 `enable --now`）：
+ *   running  —— 前门单元已经在跑（什么都不用动）
+ *   handover —— 前门没在跑但前门端口有人占着（老的单实例/手工实例；抢端口只会 EADDRINUSE）
+ *   fresh    —— 前门端口空着（全新机器/已经停干净）
+ */
+async function frontInstallMode({ configDir, ports, singleActive = false }) {
+  const frontUnit = await systemdState({ env: process.env, unit: frontServiceName() });
+  if (frontUnit.active === "active") return "running";
+  if (singleActive) return "handover";
+  const pid = readPidFile(configDir, ports.front);
+  if (pid && pidAlive(pid.pid)) return "handover";
+  return "fresh";
+}
+
+/** dry-run 用的前门步骤列表（真装的顺序与它一致；fresh/handover 的分支在真装时按现场定）。 */
+export function frontInstallSteps({ dir, bgDir, ports = FRONT_PORTS, colour = "blue" }) {
+  return [
+    `写入 ${path.join(dir, frontServiceName())} / ${path.join(dir, `${COLOUR_UNIT_PREFIX}.service`)} / ${path.join(dir, watchdogServiceName())} / ${path.join(dir, watchdogTimerName())}（各 0644）`,
+    `写入 ${colourEnvFileOf(bgDir, "blue")}（PI_HUB_PORT=${ports.blue}）与 ${colourEnvFileOf(bgDir, "green")}（PI_HUB_PORT=${ports.green}）；${activeFileOf(bgDir)} 不存在才初始化（= ${colour}）`,
+    "systemctl --user daemon-reload",
+    `6768 空着：systemctl --user start ${colourUnitName(colour)} && systemctl --user enable --now ${frontServiceName()}`,
+    `6768 已被占着/前门已在跑：只 systemctl --user enable ${frontServiceName()}（切流量见安装后打印的交接命令）`,
+    `systemctl --user enable --now ${watchdogTimerName()}（前门没接管前只 enable：看门狗会报「6768 被手工进程占着」）`,
+    "loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）",
+  ];
 }
 
 /** secret 只在生成时打印一次；已有 secret 时（--totp 重跑）绝不重复打印（PLAN 契约 C）。 */

@@ -1,0 +1,22 @@
+# pi-hub 看门狗（oneshot）：由 pi-hub-watchdog.timer 每 60s 拉起一次，跑 scripts/hotupdate/watchdog.sh。
+#
+# 判断逻辑全在脚本里（前门归属 / active 色探活 / reset-failed / 连续 3 次失败冷却 15min），
+# 这里只负责「绝对路径 + PATH」这几件 systemd 该管的事（与 pi-hub@.service 同口径）。
+# 脚本自身退出码恒为 0：看门狗自己失败不该让探活停摆，异常写 ~/.local/share/pi-hub-watchdog/。
+#
+# 看门狗脚本的绝对路径由 `pi-hub install --front` 渲染。
+[Unit]
+Description=pi-hub watchdog（前门 + active 色的 60s 探活，oneshot）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash __WATCHDOG__
+WorkingDirectory=__HOME__
+# systemd 默认 PATH 里没有 ~/.pi/agent/bin；补上只为与 pi-hub.service/pi-hub@.service 同一套环境。
+Environment=PATH=%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StandardOutput=journal
+StandardError=journal
+# 脚本最坏情况会 sleep 等一轮恢复（6×5s）；这个上限只防它真挂住（平时几百毫秒）。
+TimeoutStartSec=120

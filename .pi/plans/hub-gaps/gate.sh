@@ -40,7 +40,7 @@ allow_for() {
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs test/web-routes.mjs README.md" ;;
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
-    upgrade)  echo "src/hub-front.mjs scripts/hotupdate/lib.sh scripts/hotupdate/switch.sh scripts/hotupdate/watchdog.sh systemd/pi-hub-front.service.in systemd/pi-hub@.service.in systemd/pi-hub-watchdog.timer.in test/hub-front.mjs test/hotupdate.mjs systemd/pi-hub.service.in test/install.mjs" ;;
+    upgrade)  echo "src/hub-front.mjs scripts/hotupdate/lib.sh scripts/hotupdate/switch.sh scripts/hotupdate/watchdog.sh systemd/pi-hub-front.service.in systemd/pi-hub@.service.in systemd/pi-hub-watchdog.timer.in systemd/pi-hub-watchdog.service.in test/hub-front.mjs test/hotupdate.mjs systemd/pi-hub.service.in test/install.mjs" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     *) echo "" ;;
   esac

@@ -22,6 +22,8 @@ import {
   renderUnit,
   unitDir,
 } from "../src/systemd-install.mjs";
+import { FRONT_PORTS, COLOURS, activeFileOf, bluegreenDir, colourEnvFileOf, renderFrontUnit } from "../src/cli/install.mjs";
+import { DEFAULT_PORTS as HUB_FRONT_PORTS } from "../src/hub-front.mjs";
 
 // 这套断言测的是 Linux systemd 用户单元的渲染/幂等/卸载语义：
 // 非 Linux 上 `pi-hub install` 本来就按契约 exit 2（"只在 Linux + systemd 上装用户单元"），
@@ -412,6 +414,175 @@ const read = (file) => fs.readFileSync(file, "utf8");
   const res = await runCli(["install", "--dry-run"], box.env);
   check("--dry-run 打印迁移计划", res.code === 0 && /已从 unit env 迁移到 settings（--dry-run/.test(res.out), res.out.trim().split("\n").filter((l) => l.includes("迁移")).join(" | "));
   check("--dry-run 不写 settings.json", !fs.existsSync(path.join(box.cfg, "settings.json")));
+}
+
+// ---------- L. --front：前门 + 两色 + 看门狗（r10） ----------
+{
+  const box = makeEnv("front");
+  const res = await runCli(["install", "--front"], box.env);
+  check("--front 退出 0", res.code === 0, res.all.trim().split("\n").slice(-2).join(" | "));
+  const frontUnit = path.join(box.unitDir, "pi-hub-front.service");
+  const colourUnit = path.join(box.unitDir, "pi-hub@.service");
+  const watchdogService = path.join(box.unitDir, "pi-hub-watchdog.service");
+  const watchdogTimer = path.join(box.unitDir, "pi-hub-watchdog.timer");
+  check(
+    "--front 写四个 unit（前门/两色模板/看门狗 service+timer）",
+    [frontUnit, colourUnit, watchdogService, watchdogTimer].every((f) => fs.existsSync(f)),
+    box.walk().filter((f) => f.includes("systemd")).map((f) => path.basename(f)).join(","),
+  );
+  check(
+    "--front 不装单实例 unit（两个 unit 抢同一个前门端口）",
+    !fs.existsSync(path.join(box.unitDir, "pi-hub.service")),
+  );
+  const frontText = read(frontUnit);
+  check(
+    "前门 ExecStart = 绝对 node + 本仓 src/hub-front.mjs",
+    frontText.includes(`ExecStart=${process.execPath} ${path.join(ROOT, "src", "hub-front.mjs")}`),
+    frontText.split("\n").find((l) => l.startsWith("ExecStart")),
+  );
+  check(
+    "前门三个端口写进 Environment=（默认 6768/6770/6771）",
+    ["PI_HUB_FRONT_PORT=6768", "PI_HUB_BLUE_PORT=6770", "PI_HUB_GREEN_PORT=6771"].every((k) => frontText.includes(k)),
+    frontText.split("\n").filter((l) => l.startsWith("Environment=PI_HUB_")).join(" | "),
+  );
+  check("前门渲染后无残留占位符", !/__[A-Z]+__/.test(frontText));
+  const colourText = read(colourUnit);
+  check(
+    "两色模板：端口走 %i.env + ExecStart 用 ${PI_HUB_PORT}（不硬编码 6770/6771）",
+    colourText.includes("EnvironmentFile=-%h/.pi-hub/bluegreen/%i.env") &&
+      colourText.includes("serve --port ${PI_HUB_PORT}") &&
+      !/^Environment=PI_HUB_(BLUE|GREEN)_PORT=/m.test(colourText) &&
+      !/--port 677[01]\b/.test(colourText),
+  );
+  check(
+    "watchdog.service 跑本仓 scripts/hotupdate/watchdog.sh",
+    read(watchdogService).includes(`ExecStart=/bin/bash ${path.join(ROOT, "scripts", "hotupdate", "watchdog.sh")}`),
+  );
+  check("watchdog.timer 指向 watchdog.service", read(watchdogTimer).includes("Unit=pi-hub-watchdog.service"));
+
+  const bgDir = bluegreenDir({ home: box.home, env: box.env });
+  check("bluegreen 落地在 ~/.pi-hub/bluegreen", bgDir === path.join(box.home, ".pi-hub", "bluegreen"));
+  check("blue.env 写 PI_HUB_PORT=6770", read(colourEnvFileOf(bgDir, "blue")) === "PI_HUB_PORT=6770\n");
+  check("green.env 写 PI_HUB_PORT=6771", read(colourEnvFileOf(bgDir, "green")) === "PI_HUB_PORT=6771\n");
+  check("ACTIVE 初始化为 blue", read(activeFileOf(bgDir)) === "blue\n", JSON.stringify(read(activeFileOf(bgDir))));
+  check(
+    "前门/看门狗都设了开机自启（6768 空着 ⇒ enable --now）",
+    box.calls().includes("systemctl --user enable --now pi-hub-front.service") &&
+      box.calls().includes("systemctl --user enable --now pi-hub-watchdog.timer") &&
+      box.calls().includes("systemctl --user start pi-hub@blue"),
+    box.calls().trim().split("\n").filter((l) => l.includes("enable") || l.includes("start")).join(" | "),
+  );
+  check("收尾行报 ACTIVE 与端口", /front: 6768 → blue\(6770\)\/green\(6771\)，ACTIVE=blue/.test(res.out), res.out.trim().split("\n").slice(-3).join(" | "));
+
+  // 幂等：ACTIVE 已存在（green）时重跑**不得**把正在服务的色换掉
+  fs.writeFileSync(activeFileOf(bgDir), "green\n", { mode: 0o644 });
+  const again = await runCli(["install", "--front"], box.env);
+  check("重复 --front install 退出 0", again.code === 0, again.all.trim().split("\n").pop());
+  check("ACTIVE 已存在时不覆盖（幂等）", read(activeFileOf(bgDir)) === "green\n", JSON.stringify(read(activeFileOf(bgDir))));
+  check("输出明说 ACTIVE 已存在不覆盖", /已存在 ACTIVE=green，不覆盖/.test(again.out), again.out.trim().split("\n").filter((l) => l.includes("ACTIVE")).join(" | "));
+  check("第二遍 install 的 unit 内容没变（SKIP）", (again.out.match(/^SKIP /gm) ?? []).length >= 4, `SKIP=${(again.out.match(/^SKIP /gm) ?? []).length}`);
+}
+
+// ---------- M. --front --dry-run：打印但不写盘 ----------
+{
+  const box = makeEnv("front-dry");
+  const res = await runCli(["install", "--front", "--dry-run"], box.env);
+  check("--front --dry-run 退出 0", res.code === 0, res.all.trim().split("\n").slice(-2).join(" | "));
+  check("--front --dry-run 打印前门/两色/看门狗", ["pi-hub-front.service", "pi-hub@.service", "pi-hub-watchdog.service", "pi-hub-watchdog.timer"].every((n) => res.out.includes(n)));
+  check("--front --dry-run 打印端口与 ACTIVE 计划", res.out.includes("PI_HUB_FRONT_PORT=6768") && res.out.includes("PI_HUB_PORT=6770") && /bluegreen\/ACTIVE/.test(res.out), res.out.trim().split("\n").slice(-3).join(" | "));
+  check("--front --dry-run 不调 systemctl/loginctl", box.calls() === "", box.calls().slice(0, 200));
+  check("--front --dry-run 不落盘", !fs.existsSync(box.unitDir) && !fs.existsSync(path.join(box.home, ".pi-hub")) && !fs.existsSync(box.hubEnv));
+}
+
+// ---------- N. --front 也走 settings 迁移（r9 口径，已存在不覆盖） ----------
+{
+  const box = makeEnv("front-migrate");
+  const extra = path.join(box.home, "y700/.pi/sessions");
+  fs.writeFileSync(
+    box.hubEnv,
+    [`PI_HUB_EXTRA_SESSION_DIRS=${extra}`, "PI_HUB_UPDATE_CMD=git -C /src/pi-hub pull --ff-only", "PI_HUB_ALLOW_SELF_UPDATE=1", ""].join("\n"),
+    { mode: 0o600 },
+  );
+  const res = await runCli(["install", "--front"], box.env);
+  const settingsFile = path.join(box.cfg, "settings.json");
+  const saved = fs.existsSync(settingsFile) ? JSON.parse(read(settingsFile)) : {};
+  check("--front 路径也迁移 unit env → settings.json", res.code === 0 && JSON.stringify(saved.extraSessionDirs) === JSON.stringify([extra]) && saved.allowSelfUpdate === true, JSON.stringify(saved));
+  const again = await runCli(["install", "--front"], box.env);
+  check("--front 重跑不重复写 settings", again.code === 0 && JSON.stringify(JSON.parse(read(settingsFile)).extraSessionDirs) === JSON.stringify([extra]));
+}
+
+// ---------- O. 不传 --front：行为一字不变（F5） ----------
+{
+  const box = makeEnv("no-front");
+  const res = await runCli(["install"], box.env);
+  check("不传 --front 只装单实例 unit", res.code === 0 && fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
+  check(
+    "不传 --front 不装前门/两色/看门狗",
+    !fs.existsSync(path.join(box.unitDir, "pi-hub-front.service")) &&
+      !fs.existsSync(path.join(box.unitDir, "pi-hub@.service")) &&
+      !fs.existsSync(path.join(box.unitDir, "pi-hub-watchdog.service")) &&
+      !fs.existsSync(path.join(box.unitDir, "pi-hub-watchdog.timer")),
+  );
+  check("不传 --front 不建 ~/.pi-hub/bluegreen", !fs.existsSync(path.join(box.home, ".pi-hub")));
+  check("不传 --front 输出不提前门/switch.sh", !/front:|switch\.sh|blue\/green/.test(res.out), res.out.trim().split("\n").slice(-2).join(" | "));
+  check("不传 --front 仍只 enable 单实例", box.calls().includes("systemctl --user enable --now pi-hub.service") && !box.calls().includes("pi-hub-front"));
+}
+
+// ---------- P. 端口双源一致性：install 默认值 vs lib.sh vs hub-front（F2） ----------
+{
+  const lib = read(path.join(ROOT, "scripts", "hotupdate", "lib.sh"));
+  const libNum = (name) => Number(new RegExp(`${name}:-([0-9]+)`).exec(lib)?.[1]);
+  check(
+    "install 端口默认值 = scripts/hotupdate/lib.sh 默认值",
+    FRONT_PORTS.blue === libNum("PI_HUB_BLUE_PORT") && FRONT_PORTS.green === libNum("PI_HUB_GREEN_PORT") && FRONT_PORTS.front === libNum("PI_HUB_FRONT_PORT"),
+    `install=${FRONT_PORTS.front}/${FRONT_PORTS.blue}/${FRONT_PORTS.green} lib=${libNum("PI_HUB_FRONT_PORT")}/${libNum("PI_HUB_BLUE_PORT")}/${libNum("PI_HUB_GREEN_PORT")}`,
+  );
+  check(
+    "install 端口默认值 = src/hub-front.mjs 的 DEFAULT_PORTS",
+    FRONT_PORTS.blue === HUB_FRONT_PORTS.blue && FRONT_PORTS.green === HUB_FRONT_PORTS.green,
+    JSON.stringify(HUB_FRONT_PORTS),
+  );
+  check("COLOURS = blue/green", COLOURS.join(",") === "blue,green");
+
+  // 覆盖值必须真的进 unit 与两色 env（否则 --front-port 就是个摆设）
+  const box = makeEnv("front-ports");
+  const res = await runCli(
+    ["install", "--front", "--front-port", "16768", "--blue-port", "16770", "--green-port", "16771"],
+    box.env,
+  );
+  const frontText = read(path.join(box.unitDir, "pi-hub-front.service"));
+  const bgDir = bluegreenDir({ home: box.home, env: box.env });
+  check(
+    "--front-port/--blue-port/--green-port 覆盖写进 unit",
+    res.code === 0 && frontText.includes("PI_HUB_FRONT_PORT=16768") && frontText.includes("PI_HUB_BLUE_PORT=16770") && frontText.includes("PI_HUB_GREEN_PORT=16771"),
+    frontText.split("\n").filter((l) => l.startsWith("Environment=PI_HUB_")).join(" | "),
+  );
+  check("覆盖值同时写进 blue.env/green.env", read(colourEnvFileOf(bgDir, "blue")) === "PI_HUB_PORT=16770\n" && read(colourEnvFileOf(bgDir, "green")) === "PI_HUB_PORT=16771\n");
+
+  // 参数互相冲突时 exit 2（别默默忽略）
+  const clash = await runCli(["install", "--front", "--port", "6999"], box.env);
+  check("--front 与 --port 同用 exit 2", clash.code === 2, clash.all.trim());
+  const same = await runCli(["install", "--front", "--blue-port", "6768"], box.env);
+  check("三个端口撞车时 exit 2", same.code === 2 && /互不相同/.test(same.all), same.all.trim());
+  const stray = await runCli(["install", "--blue-port", "6999"], box.env);
+  check("不传 --front 时 --blue-port exit 2", stray.code === 2 && /只在 --front/.test(stray.all), stray.all.trim());
+  const restartClash = await runCli(["install", "--front", "--restart"], box.env);
+  check("--front 与 --restart 同用 exit 2", restartClash.code === 2 && /switch\.sh/.test(restartClash.all), restartClash.all.trim());
+
+  // 纯函数：渲染器把占位符换对（不依赖 CLI）
+  const rendered = renderFrontUnit(readTemplate("pi-hub-front.service.in"), {
+    node: "/opt/node/bin/node",
+    entry: "/opt/hub/bin/pi-hub.mjs",
+    home: "/home/u",
+    configDir: "/home/u/.config/pi-hub",
+    ports: { front: 16768, blue: 16770, green: 16771 },
+  });
+  check(
+    "renderFrontUnit 把 __FRONT__ 指向 <root>/src/hub-front.mjs",
+    rendered.includes("ExecStart=/opt/node/bin/node /opt/hub/src/hub-front.mjs"),
+    rendered.split("\n").find((l) => l.startsWith("ExecStart")),
+  );
+  check("renderFrontUnit 无残留占位符", !/__[A-Z]+__/.test(rendered));
 }
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

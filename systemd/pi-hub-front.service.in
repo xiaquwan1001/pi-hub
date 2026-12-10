@@ -6,10 +6,12 @@
 #   pi-hub/scripts/hotupdate/switch.sh       # 起空闲色 → 断言版本 → 翻转 → 排空 → 停旧色
 #   pi-hub/scripts/hotupdate/switch.sh --status
 #
-# __NODE__ / __FRONT__ 由安装步骤渲染成本机绝对路径（`pi-hub install` 目前还不渲染 __FRONT__，
-# 见 .pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md §6 的安装步骤）。
+# `pi-hub install --front` 把 node 与入口渲染成本机绝对路径，端口由
+# --front-port/--blue-port/--green-port 决定（默认 6768/6770/6771）。这些端口默认值必须与
+# scripts/hotupdate/lib.sh（switch/watchdog 读它）及 src/hub-front.mjs 的 DEFAULT_PORTS 一致，
+# test/install.mjs 交叉断言；三处不一致 = 前门把流量拨到没人听的端口。
 [Unit]
-Description=pi-hub front door (blue/green TCP pump, 127.0.0.1:6768)
+Description=pi-hub front door (blue/green TCP pump)
 Documentation=file://%h/pi-hub-suite/pi-hub/.pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md
 After=network-online.target
 Wants=network-online.target
@@ -29,9 +31,9 @@ RestartSec=2
 TimeoutStopSec=5
 # 端口/目标文件口径与 switch.sh 共用同一组变量；改这里不用改脚本。
 Environment=PI_HUB_FRONT_HOST=127.0.0.1
-Environment=PI_HUB_FRONT_PORT=6768
-Environment=PI_HUB_BLUE_PORT=6770
-Environment=PI_HUB_GREEN_PORT=6771
+Environment=PI_HUB_FRONT_PORT=__FRONT_PORT__
+Environment=PI_HUB_BLUE_PORT=__BLUE_PORT__
+Environment=PI_HUB_GREEN_PORT=__GREEN_PORT__
 Environment=PI_HUB_ACTIVE_FILE=%h/.pi-hub/bluegreen/ACTIVE
 # 双向静默 900s 断开（客户端消失不能永久钉住一个后端连接，同 litellm proxy 默认值）。
 Environment=PI_HUB_FRONT_IDLE_TIMEOUT=900

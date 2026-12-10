@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.24.1 — 2026-12-10
+
+**`pi-hub install --front`：一条命令装 blue/green 前门（升级不再靠手工步骤）**
+
+- `install --front` 渲染并安装 `pi-hub-front.service`（6768 对外）+ `pi-hub@.service`（blue 6770 / green 6771）+ `pi-hub-watchdog.service/.timer`
+  + `~/.pi-hub/bluegreen/{blue,green}.env`；端口 `--front-port/--blue-port/--green-port` 可覆盖，与 `scripts/hotupdate/lib.sh` 默认值由测试交叉断言。
+- `~/.pi-hub/bluegreen/ACTIVE` 幂等初始化（已存在不覆盖，不会把正在服务的色换掉）；`--front` 路径也走 r9 的 env→settings 迁移。
+- `pi-hub status` / `doctor` 报 `front: 6768 → blue(6770)/green(6771)，ACTIVE=…`；`pi-hub update` 在前门模式改为提示 `scripts/hotupdate/switch.sh`，不再直接重启。
+- README / `--help install` 写清 front 模式升级流程与**已知限制**：旧色停止时它的 pi 子会话仍会一起死 ⇒ v1 是「客户端无感重连 + replay」，真无缝需会话独立 scope + 新色 attach（后续批）。
+- 不传 `--front` 时行为一字不变（老用户不会被装上任何新 unit）。`test/install.mjs` 143 断言全绿。
+- 已知缺口：`pi-hub uninstall` 暂不删除 front/两色 unit（留作后续）。
+
 ## v0.24.0 — 2026-12-10
 
 **血缘可见、进度条全局化、子代理可见、配置不再只活在 unit env、升级不断流（blue/green）**
