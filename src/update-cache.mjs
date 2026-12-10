@@ -47,11 +47,16 @@ export function cacheTtlMs(env = process.env) {
   return Number.isFinite(raw) && raw >= 0 ? raw : UPDATE_CACHE_TTL_MS;
 }
 
-/** 读缓存：文件不存在 / 坏 JSON / 形状不对都当「没有缓存」，绝不抛。 */
+/**
+ * 读缓存：文件不存在 / 坏 JSON / 形状不对都当「没有缓存」，绝不抛。
+ * 另加一条（R4 用户问题①）：缓存的 `local` 与本机实际版本不一致 ⇒ 整份作废。
+ * 升级后残留的旧缓存会把「旧 local 比旧 npm 还是最新」的否定结论继续喂给新版本。
+ */
 export function readCache(configDir) {
   try {
     const data = JSON.parse(fs.readFileSync(updateCachePath(configDir), "utf8"));
     if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    if (typeof data.local === "string" && data.local !== LOCAL_VERSION) return null;
     return data;
   } catch {
     return null;
@@ -150,23 +155,36 @@ export async function checkVersions({
   const cached = force ? null : readCache(configDir);
   let data;
   let stale;
+  let fromCacheOnError = false;
+  let cacheAgeMs = null;
   if (isFresh(cached, { now: at, ttlMs })) {
     data = cached;
     stale = false;
   } else {
+    // force 时也留一份旧缓存：网络失败要回退到它并说明「用的是几分钟前的缓存」。
+    const fallback = cached ?? readCache(configDir);
     let npm;
     try {
       npm = await npmLatestVersion({ fetchImpl });
     } catch (err) {
-      // 失败也落一条冷却标记：否则断网/代理坏时每条命令都会再 spawn 一个刷新子进程。
-      const error = String(err?.message ?? err).slice(0, 120);
-      writeCache(configDir, { checkedAt: at, local, npm: null, github: null, error });
-      throw err;
+      if (fallback && typeof fallback.npm === "string") {
+        data = fallback;
+        stale = true;
+        fromCacheOnError = true;
+        cacheAgeMs = Math.max(0, at - (Number.isFinite(fallback.checkedAt) ? fallback.checkedAt : at));
+      } else {
+        // 失败也落一条冷却标记：否则断网/代理坏时每条命令都会再 spawn 一个刷新子进程。
+        const error = String(err?.message ?? err).slice(0, 120);
+        writeCache(configDir, { checkedAt: at, local, npm: null, github: null, error });
+        throw err;
+      }
     }
-    const github = await githubLatestVersion({ githubFetch }).catch(() => null);
-    data = { checkedAt: at, local, npm, github, updateCommand: await updateCommandLabel(env) };
-    writeCache(configDir, data);
-    stale = true;
+    if (!data) {
+      const github = await githubLatestVersion({ githubFetch }).catch(() => null);
+      data = { checkedAt: at, local, npm, github, updateCommand: await updateCommandLabel(env) };
+      writeCache(configDir, data);
+      stale = true;
+    }
   }
   const npm = typeof data.npm === "string" ? data.npm : null;
   const github = typeof data.github === "string" ? data.github : null;
@@ -179,6 +197,9 @@ export async function checkVersions({
     publishChainBroken: Boolean(github && npm && compareVersions(github, npm) > 0),
     checkedAt: Number.isFinite(data.checkedAt) ? data.checkedAt : at,
     stale,
+    // 网络失败回退到旧缓存时 true；`cacheAgeMs` 是那份缓存距今多久（打印「用的是 x 分钟前的缓存」）。
+    fromCacheOnError,
+    cacheAgeMs,
   };
 }
 

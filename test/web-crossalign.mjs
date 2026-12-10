@@ -220,8 +220,18 @@ function expectedFromAuditTable(total, active) {
     cost: { input: 0.003477, output: 0.000162, cacheRead: 0.0004032, cacheWrite: 0, total: 0.0040422, totalFromProvider: false },
   };
   const line = turnUsageText(realUsage, { durationMs: 2600, contextWindow: 1_000_000 });
-  check("用量：真机 JSON → 命中/上下文/速率/成本 一行",
-    line === "缓存命中 53.7% · 本轮上下文 7.5k / 1% · 速率 62.3 tok/s · $0.004", line);
+  // R4 新口径（PLAN `.pi/plans/r4-web-update/PLAN.md` §3 W1）：一行到底，耗时在最前、上下文按窗口档位
+  check("用量：真机 JSON → 耗时·命中·上下文·速率·成本 一行（R4 口径）",
+    line === "2.6s · 缓存命中 53.7% · 本轮上下文 7.5k/1M · 速率 62.3 tok/s · $0.004", line);
+  check("用量：字段顺序固定（耗时 → 缓存命中 → 本轮上下文 → 速率 → 费用）",
+    (() => {
+      const idx = ["2.6s", "缓存命中", "本轮上下文", "速率", "$"].map((part) => line.indexOf(part));
+      return idx.every((at, i) => at >= 0 && (i === 0 || at > idx[i - 1]));
+    })(), line);
+  check("用量：本轮上下文按 1M 窗口档位写（不是百分比）",
+    line.includes("本轮上下文 7.5k/1M") && !/本轮上下文 [^·]*\d%/.test(line), line);
+  check("用量：行里没有模型段，也没有 stopReason / toolUse",
+    !/ustc|claude|gpt|deepseek|toolUse|stopReason|aborted/i.test(line), line);
   // prompt = input + cacheRead + cacheWrite = 7509（不是 totalTokens 7671：totalTokens 含 output/reasoning）
   check("用量：本轮上下文取 input+cacheRead+cacheWrite（7.5k），不是 totalTokens",
     turnUsageText(realUsage, {}) .includes("本轮上下文 7.5k") && !turnUsageText(realUsage, {}).includes("7.7k"),
@@ -260,10 +270,11 @@ function expectedFromAuditTable(total, active) {
     statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 }).every(([label]) => !label.startsWith("上下文占用")));
 
   // 坏样本：旧的错误字段名（inputTokens/outputTokens）什么都渲染不出来
+  // 判据从「有字就行」改成「真的有命中/上下文两段」：否则新口径下的 `耗时` 段会让 legacy 样本也能非空（恒真）
   const legacyUsage = { inputTokens: 3477, outputTokens: 162, totalTokens: 7671 };
   checkWithBadSample(
     "用量：旧字段名 inputTokens/outputTokens 的 payload 判红（证明字段名真的被校验）",
-    (u) => turnUsageText(u, { durationMs: 1000 }).length > 0,
+    (u) => /缓存命中 .+ · 本轮上下文 /.test(turnUsageText(u, { durationMs: 1000 })),
     realUsage,
     legacyUsage,
   );

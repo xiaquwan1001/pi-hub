@@ -105,6 +105,29 @@ export function whichPiHub({
   return null;
 }
 
+/** PATH 里的第一个 `npm`（与 whichPiHub 同一套手扫逻辑；多前缀判断用它）。 */
+export function whichNpm({ env = process.env, platform = process.platform, exists = (candidate) => { try { return fs.statSync(candidate).isFile(); } catch { return false; } } } = {}) {
+  const names = platform === "win32" ? ["npm.cmd", "npm.exe", "npm"] : ["npm"];
+  for (const dir of String(env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/** 前缀里 npm 自己的版本（`<prefix>/lib/node_modules/npm/package.json`）；读不到 = null。 */
+export function npmVersionAt(prefix) {
+  if (!prefix) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(prefix, "lib", "node_modules", "npm", "package.json"), "utf8")).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** 符号链接解析（`readlink -f` 的等价物）；失败就返回原路径。 */
 function realPath(file) {
   try {
@@ -112,6 +135,44 @@ function realPath(file) {
   } catch {
     return file;
   }
+}
+
+/**
+ * 「按安装前缀取 npm」：npm 全局装的前缀里，npm 自己就在 `<prefix>/bin/npm`。
+ * 多前缀机器（F5）上 PATH 的 npm 属于另一个 node 前缀，`npm i -g` 会装到那边去，
+ * 所以升级命令要优先用**本次安装前缀内**的 npm。`exists` 只给测试注入。
+ */
+export function npmAtPrefix(prefix, { exists = (candidate) => { try { return fs.statSync(candidate).isFile(); } catch { return false; } } } = {}) {
+  if (!prefix) return null;
+  const candidate = path.join(prefix, "bin", "npm");
+  return exists(candidate) ? candidate : null;
+}
+
+/**
+ * 由包目录反推它所属的 npm 全局前缀：`<prefix>/lib/node_modules/pi-hub-server` → `<prefix>`。
+ * 不在 npm 布局里（git 检出 / 工作区）→ null（这种安装没有「前缀内的 npm」）。
+ */
+export function npmPrefixOfEntry(entry) {
+  const pkg = installPrefixOf(entry);
+  const nodeModules = path.dirname(pkg);
+  if (path.basename(nodeModules) !== "node_modules") return null;
+  return path.basename(path.dirname(nodeModules)) === "lib" ? path.dirname(path.dirname(nodeModules)) : path.dirname(nodeModules);
+}
+
+/**
+ * 「PATH 生效的那份是不是开发检出 / npm link」：`npm i -g` 不会替换它，必须显式告诉用户。
+ * 判据（纯函数）：realpath 与给定路径不同（符号链接）⇒ linked；realpath 后不在
+ * `node_modules/pi-hub-server` 布局里（git 检出）⇒ linked。`realpath` 只给测试注入。
+ */
+export function linkedInstallOf(entry, { realpath = realPath } = {}) {
+  if (!entry) return { linked: false, resolved: null, reason: null };
+  const resolved = realpath(entry);
+  if (resolved !== entry) return { linked: true, resolved, reason: `符号链接 → ${resolved}` };
+  const pkg = installPrefixOf(resolved);
+  if (!/[\\/]node_modules[\\/]pi-hub-server$/.test(pkg)) {
+    return { linked: true, resolved, reason: `${pkg} 不在 npm 的 node_modules/pi-hub-server 布局里（git 检出）` };
+  }
+  return { linked: false, resolved, reason: null };
 }
 
 /**

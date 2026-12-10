@@ -20,8 +20,13 @@ import {
   UPDATE_INSTALL_TIMEOUT_MS,
   installedVersionAt,
   installPrefixOf,
+  linkedInstallOf,
+  npmAtPrefix,
+  npmPrefixOfEntry,
+  npmVersionAt,
   pathShadowing,
   runUpdateCommand,
+  whichNpm,
   whichPiHub,
 } from "../update-install.mjs";
 import { restartHub } from "../cli-control.mjs";
@@ -33,6 +38,11 @@ import { localNotesFor, printNotes } from "./shared.mjs";
 export function criteriaLines(info) {
   const local = info.local ?? "?";
   const lines = [];
+  if (info.fromCacheOnError) {
+    // 网络失败回退旧缓存：必须把「这不是此刻的结论」讲出来，不许静默当已最新。
+    const minutes = Math.max(1, Math.round(Number(info.cacheAgeMs ?? 0) / 60000));
+    lines.push(`⚠ 网络取数失败：用的是 ${minutes} 分钟前的缓存（不是此刻 registry 的结论）`);
+  }
   if (!info.npm) {
     lines.push(`检查失败：拿不到 npm registry 的 latest（本地 v${local}）`);
     return lines;
@@ -83,7 +93,8 @@ async function loadVersions(ctx, { force = false } = {}) {
 }
 
 async function checkOnly(ctx) {
-  const info = await loadVersions(ctx);
+  // 显式 `update --check` = 「现在就查一次」：不吃热缓存里的否定结论（R4 用户问题①）。
+  const info = await loadVersions(ctx, { force: true });
   if (!info) return 2;
   if (ctx.has("--json")) {
     console.log(JSON.stringify(updateCheckJson(info), null, 2));
@@ -129,7 +140,8 @@ async function refreshCache(ctx) {
 
 /** `pi-hub update`：查版本 → 确认 → 装 → 核对 PATH → 重启。 */
 async function upgrade(ctx) {
-  const info = await loadVersions(ctx, { force: ctx.has("--force") });
+  // 显式 `pi-hub update` 同样强制取数；`--force` 只额外表示「同版本也重装」。
+  const info = await loadVersions(ctx, { force: true });
   if (!info) return 2;
 
   for (const line of criteriaLines(info)) console.log(line);
@@ -141,7 +153,20 @@ async function upgrade(ctx) {
 
   // 本机双前缀坑：先讲清「我更新的是哪个前缀」（PLAN §1 第二条 P0 后果）。
   const runningFrom = installPrefixOf(ctx.SELF_ENTRY);
-  console.log(`将执行 ${info.updateCommand}`);
+  const installNpmPrefix = npmPrefixOfEntry(ctx.SELF_ENTRY);
+  const pathNpm = whichNpm();
+  const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
+  const prefixNpm = npmAtPrefix(installNpmPrefix);
+  if (pathNpmPrefix && installNpmPrefix && pathNpmPrefix !== installNpmPrefix) {
+    // 多前缀（F5）：PATH 的 npm 与本次安装前缀不是同一套，说说清楚，并优先用前缀内的 npm。
+    console.log(`⚠ PATH 上的 npm：${pathNpm}（npm v${npmVersionAt(pathNpmPrefix) ?? "?"}，前缀 ${pathNpmPrefix}）`);
+    console.log(`  本次安装前缀：${installNpmPrefix}（npm v${npmVersionAt(installNpmPrefix) ?? "?"}，${prefixNpm ? `用 ${prefixNpm}` : "前缀内没有 npm，退回 PATH 上的 npm"}）`);
+  }
+  const { updateCommandOf } = await import("../admin.mjs");
+  let command = updateCommandOf(process.env);
+  if (command.kind === "npm" && prefixNpm) command = { ...command, command: prefixNpm };
+  const commandLabel = command.kind === "custom" ? command.label : `${command.command} ${command.args.join(" ")}`;
+  console.log(`将执行 ${commandLabel}`);
   console.log(`安装前缀 ${runningFrom}（当前 v${installedVersionAt(ctx.SELF_ENTRY) ?? "?"}）`);
 
   const yes = ctx.has("--yes");
@@ -159,7 +184,7 @@ async function upgrade(ctx) {
   }
 
   console.log(`执行中（硬超时 ${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟）…`);
-  const result = await runUpdateCommand({ env: process.env });
+  const result = await runUpdateCommand({ env: process.env, command });
   if (!result.ok) {
     if (result.timedOut) console.error(`升级超时（${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟），已杀死命令`);
     else console.error(`升级命令失败：${result.error ?? `exit ${result.exitCode ?? "?"}`}`);
@@ -182,6 +207,12 @@ async function upgrade(ctx) {
         : `⚠ PATH 上没有 pi-hub；刚更新的是 ${shadow.runningFrom}（v${shadow.entryVersion ?? "?"}）。`,
     );
     console.error("  日常要跑到新版：把那个前缀放进 PATH，或用绝对路径运行（pi-hub -v 会打出安装位置）。");
+    // PATH 生效的是 git 检出 / npm link 时，`npm i -g` 永远替换不到它，给可执行的换法。
+    const linked = linkedInstallOf(shadow.commandPath);
+    if (linked.linked) {
+      console.error(`⚠ PATH 上生效的这份是开发检出（${linked.reason}）：npm i -g 不会替换它。`);
+      console.error("  要用 npm 版：npm rm -g pi-hub-server && npm i -g pi-hub-server@latest");
+    }
     return 3;
   }
 

@@ -60,6 +60,37 @@ export function sessionTitle(session, fallbackId = "") {
 }
 
 /**
+ * 上下文窗口 → `1M` / `200k`（每轮用量行里 `216.2k/1M` 的分母）。
+ * 与 `formatTokens` 的 `1.00M` 不同：窗口是档位（1M / 200k），不是测量值。
+ */
+export function formatContextWindow(n) {
+  const v = Number(n) || 0;
+  if (v <= 0) return "";
+  if (v >= 1_000_000) {
+    const m = v / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (v >= 1000) {
+    const k = v / 1000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return String(v);
+}
+
+/**
+ * 每轮用量行里的耗时：一律秒（`3.7s` / `0.3s` / `1m05s`）。
+ * 与 `formatDuration` 的唯一区别是**短轮次也归一到秒**（用户口径：整行只出现一种时间单位）。
+ */
+export function formatTurnSeconds(ms) {
+  // null/undefined/空串 = 没这个数据（`Number(null)` 是 0，不先挡掉就会每轮都画一个假的 `0.0s`）
+  if (ms === null || ms === undefined || ms === "") return "";
+  const v = Number(ms);
+  if (!Number.isFinite(v) || v < 0) return "";
+  if (v < 60_000) return `${(v / 1000).toFixed(1)}s`;
+  return formatDuration(v);
+}
+
+/**
  * token 数 → `1.60M` / `160.0k` / `980`（脚注与历史回放同一套口径）。
  * M 两位是安卓 `Stats.kt` 的口径（`1.00M / 28.39M`）：同一会话换端看数字不能变。
  */
@@ -407,6 +438,50 @@ export function parseCollapsedGroups(raw) {
 export function toggleCollapsedGroup(list, cwd) {
   const current = [...(list ?? [])];
   return current.includes(cwd) ? current.filter((value) => value !== cwd) : [...current, cwd];
+}
+
+/**
+ * 「全部过程已收起」的会话集合：`{sessionId: 1}`（口径同 readAt：一个 JSON 对象，按会话记）。
+ * 坏数据当作没收起过，不能因为一条 localStorage 就让消息区渲染不出来。
+ */
+export function parseProcessFolded(raw) {
+  try {
+    const parsed = JSON.parse(raw ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [id, value] of Object.entries(parsed)) if (value) out[id] = 1;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 写入/清除某个会话的「全部过程已收起」，返回新对象（不改入参）。 */
+export function setProcessFolded(map, sessionId, folded) {
+  const next = { ...(map ?? {}) };
+  const id = String(sessionId ?? "");
+  if (!id) return next;
+  if (folded) next[id] = 1;
+  else delete next[id];
+  return next;
+}
+
+/** 顶栏 ⋯ 那一条「一下收起/展开所有过程」的文案（按当前是否全折叠取反）。 */
+export function processFoldLabel(folded) {
+  return folded ? "展开全部过程" : "收起全部过程";
+}
+
+/**
+ * 「过程」组（思考块 / 工具卡）该不该自动展开。
+ * - `foldedAll`：用户点了「收起全部过程」⇒ 一律关，**连流式新块也不重开**（R4 的核心诉求）
+ * - `touched`：用户手动开关过这一组 ⇒ 不再自动覆盖（返回 null = 保持现状）
+ * - `auto`：默认口径（思考块看 `item.streaming`、工具卡看 `state === "running"`）
+ * @returns {boolean|null} true/false = 强制开/关；null = 保持原样
+ */
+export function foldOpenFor({ foldedAll = false, touched = false, auto = false } = {}) {
+  if (foldedAll) return false;
+  if (touched) return null;
+  return Boolean(auto);
 }
 
 /** 折叠态分组头右侧的会话数（展开态不显示：列表本身就是答案）。 */
@@ -897,29 +972,30 @@ export function sortWorkspaceGroups(groups) {
 }
 
 /**
- * 每轮用量行（W4）：`turn_end.usage` 的真实字段是
+ * 每轮用量行（W4/R4）：`turn_end.usage` 的真实字段是
  * `{input, output, cacheRead, cacheWrite, reasoning, totalTokens, cost:{total}}`
  * —— 不是 `inputTokens/outputTokens`（WEB-AUDIT P0-1）。
  * 本轮 prompt = `input + cacheRead + cacheWrite`；缓存命中 = `cacheRead / prompt`；
  * 速率 = `output / (durationMs/1000)`（`durationMs` 由 `pi-session.mjs` 的 `turn_end` 透传）；
  * 成本取 `cost.total`（是对象，不是数字）。缺数据的段整段跳过，不编数字。
+ *
+ * 字段顺序固定（R4 用户口径）：`耗时 · 缓存命中 · 上下文 · 速率 · 费用`；
+ * 上下文只报 `216.2k/1M`（tokens/窗口），**不再算百分比，也不显示任何 stopReason**。
  * @param {any} usage
  * @param {{durationMs?:number|null, contextWindow?:number|null}} [opts]
- * @returns {string} `缓存命中 53.7% · 本轮上下文 7.5k / 1% · 速率 62.3 tok/s · $0.004` 或 `""`
+ * @returns {string} `3.7s · 缓存命中 99.9% · 本轮上下文 216.2k/1M · 速率 62.8 tok/s · $0.022` 或 `""`
  */
 export function turnUsageText(usage, { durationMs = null, contextWindow = null } = {}) {
-  if (!usage || typeof usage !== "object") return "";
-  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const parts = [];
+  const took = formatTurnSeconds(durationMs);
+  if (took) parts.push(took);
+  if (!usage || typeof usage !== "object") return parts.join(" · ");
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const prompt = num(usage.input) + num(usage.cacheRead) + num(usage.cacheWrite);
   if (prompt > 0) {
     parts.push(`缓存命中 ${((num(usage.cacheRead) / prompt) * 100).toFixed(1)}%`);
-    const window = num(contextWindow);
-    parts.push(
-      window > 0
-        ? `本轮上下文 ${formatTokens(prompt)} / ${Math.round((prompt / window) * 100)}%`
-        : `本轮上下文 ${formatTokens(prompt)}`,
-    );
+    const win = formatContextWindow(contextWindow);
+    parts.push(`本轮上下文 ${formatTokens(prompt)}${win ? `/${win}` : ""}`);
   }
   const output = num(usage.output);
   const ms = Number(durationMs);
@@ -927,6 +1003,17 @@ export function turnUsageText(usage, { durationMs = null, contextWindow = null }
   const cost = typeof usage.cost === "number" ? usage.cost : num(usage.cost?.total);
   if (cost > 0) parts.push(`$${cost.toFixed(3)}`);
   return parts.join(" · ");
+}
+
+/**
+ * 每轮行首的模型名：**只在模型变了时出现**（R4 用户口径：同一个模型别每轮重复一遍）。
+ * `previousModel` = 上一条已渲染轮次的模型（app.js 按 state.items 的顺序取），
+ * 相同或有空值就省略这个字段，而不是画一个占位。
+ */
+export function turnModelLabel(model, previousModel) {
+  const cur = String(model ?? "").trim();
+  if (!cur) return "";
+  return cur === String(previousModel ?? "").trim() ? "" : cur;
 }
 
 /**
@@ -1024,7 +1111,8 @@ export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) 
 // - 「内容里的位置」一律从**底部**量（安卓是 reverseLayout；网页的 `scrollTop` 从顶部量，方向相反）；
 // - 轨道顶 = 最旧、轨底 = 最新，手指归一 `p = (fingerY - railTop) / railHeight`；
 // - 落点**线性**：Δy 走多远，内容就按 `contentPx / railHeightPx` 的比例走多远，不看段首、不吸附；
-// - 轮首（每条 user 消息）只画刻度当标记，不参与落点计算，也不做触感/停顿。
+// - 轮首（每条 user 消息）与定稿回答（turnTails 的 reply）各画一种刻度当标记，
+//   不参与落点计算，也不做触感/停顿。
 // 这里全是纯函数（`test/web-model.mjs` 直接 import）：测量与画图在 `web/app.js`。
 
 /** 可见窗口块的最小/最大高度比例（块不短于 6px 视觉，最长不超过半屏）。 */
@@ -1059,6 +1147,26 @@ export function progressScrollTop({ contentPx = 0, viewportPx = 0, railTopPx = 0
   const p = Math.min(1, Math.max(0, (Number(fingerY) - Number(railTopPx)) / Number(railHeightPx)));
   const fromBottom = Math.min(maxScroll, Math.max(0, (1 - p) * maxScroll));
   return Math.min(maxScroll, Math.max(0, maxScroll - fromBottom));
+}
+
+/**
+ * 「该不该重定位 scrollTop」的唯一判据（R4：把「贴底」与「跟随生成中的尾部增长」拆开）。
+ *
+ * 三种情况下才重定位，其余一律不动 `scrollTop`：
+ * ① `reason:"user"`   用户主动操作（发送 / 点「↓ 最新」/ 进度条手势）—— 无条件；
+ * ② `reason:"block"`  新增块（新消息 / 新思考块 / 新工具卡）—— 贴底才跟到新块开头；
+ * ③ `reason:"turnEnd"` 轮次结束（assistant_message / turn_end / settled）—— 贴底才收尾。
+ * 尾部**同一个气泡/工具卡变长**（流式增量，`grewByBlock === false`）时即使贴底也不动：
+ * 每帧滚底会把上方内容不断往上顶，用户看到的就是「会话视角抽搐」。
+ *
+ * @param {{pinned?:boolean, reason?:"user"|"block"|"turnEnd"|"growth", grewByBlock?:boolean}} [opts]
+ * @returns {boolean}
+ */
+export function shouldRelocate({ pinned = false, reason = "growth", grewByBlock = false } = {}) {
+  if (reason === "user") return true;
+  if (reason === "block" || grewByBlock) return Boolean(pinned);
+  if (reason === "turnEnd") return Boolean(pinned);
+  return false;
 }
 
 /**
@@ -1121,6 +1229,38 @@ export function progressTickRatio(startPxFromBottom, contentPx) {
   const content = Number(contentPx) || 0;
   if (content <= 0) return 0;
   return Math.min(1, Math.max(0, 1 - (Number(startPxFromBottom) || 0) / content));
+}
+
+/**
+ * 侧边进度条上的刻度集合（PLAN `.pi/plans/r4-web-update/PLAN.md` §6.1）：两类标记。
+ *
+ * - `kind:"user"` = 每轮 user 条目（轮首，现状不变）；
+ * - `kind:"ai"`   = 该轮**最后一条定稿且有正文**的 assistant（判据复用 `turnTails` 的 `reply`）。
+ *   正在流式的那条不标：刻度跟着文本长会一路往下跳，而且「正式回答」还没成形。
+ *
+ * 位置用 `index`（渲染项下标）而不是像素：像素落点由 app.js 用 `progressRowTops` 算，
+ * 这条纯函数只回答「哪些行有刻度、哪种刻度、预览写什么」。
+ *
+ * @param {Array<{role?:string, text?:string, streaming?:boolean}>} items
+ * @returns {Array<{index:number, kind:"user"|"ai", preview:string}>} 按 index 升序
+ */
+export function progressTickMarks(items) {
+  const list = Array.isArray(items) ? items : [];
+  const marks = [];
+  list.forEach((item, index) => {
+    if (item?.role !== "user") return;
+    marks.push({ index, kind: "user", preview: progressPreviewText(item.text) });
+  });
+  for (const tail of turnTails(list)) {
+    const reply = tail.reply;
+    // 只有正文的回答才算「对用户的正式回答/汇报」：空回答（abort / 只跑工具）与流式中那条都跳过
+    if (!reply || reply.streaming) continue;
+    if (!String(reply.text ?? "").trim()) continue;
+    const index = list.indexOf(reply);
+    if (index < 0) continue;
+    marks.push({ index, kind: "ai", preview: progressPreviewText(reply.text) });
+  }
+  return marks.sort((a, b) => a.index - b.index);
 }
 
 /**

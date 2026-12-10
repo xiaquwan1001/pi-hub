@@ -10,8 +10,8 @@ import {
   HISTORY_CACHE_PREFIX,
   THEME_CHOICES,
   firstRunGuide,
+  foldOpenFor,
   fontScaleZoom,
-  formatDuration,
   formatUptime,
   groupCollapsedText,
   guessHome,
@@ -38,18 +38,22 @@ import {
   oldestEntryId,
   olderSessionsQuery,
   parseCollapsedGroups,
+  parseProcessFolded,
   pickSessionModel,
+  processFoldLabel,
   progressHitTest,
-  progressPreviewText,
   progressRowHeights,
   progressRowTops,
   progressScrollTop,
+  progressTickMarks,
   progressTickRatio,
   progressWindow,
   releaseView,
   sessionIndicator,
   sessionTitle,
+  setProcessFolded,
   shouldAutoCheckUpdate,
+  shouldRelocate,
   slashCandidates,
   slashSourceLabel,
   sortWorkspaceGroups,
@@ -59,6 +63,7 @@ import {
   toggleCollapsedGroup,
   toolInputText,
   toolStateText,
+  turnModelLabel,
   turnTails,
   turnUsageText,
   updateBannerView,
@@ -99,6 +104,8 @@ const STORE_KEYS = {
   theme: "pihub.theme",
   /** 会话已读时间戳（id → epoch ms，JSON）：抽屉「完成未读」蓝点用（对齐安卓 readAt）。 */
   readAt: "pihub.readAt",
+  /** 已「收起全部过程」的会话（id → 1，JSON）：顶栏 ⋯ 那一条的开关状态（见 model.js#parseProcessFolded）。 */
+  processFolded: "pihub.processFolded",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -123,6 +130,8 @@ const state = {
   csrf: null,
   /** 会话已读时间戳（id → ms）。只存本机 localStorage：跨设备不一致可接受（服务端没有已读口径）。 */
   readAt: {},
+  /** 已「收起全部过程」的会话（id → 1）：思考块 / 工具卡一律收起，流式新块也不重开。 */
+  processFolded: {},
   sessions: [],
   /** 服务端全量会话数（`/v1/sessions.total`）；`sessionTruncated` 见下。 */
   sessionTotal: 0,
@@ -431,6 +440,26 @@ function markRead(id) {
   if (!id) return;
   state.readAt[id] = Date.now();
   saveReadAt();
+}
+
+/** 当前会话是否处于「全部过程已收起」状态。 */
+function processFoldedNow() {
+  return Boolean(state.sessionId && state.processFolded[state.sessionId]);
+}
+
+/** 落 localStorage + 重算菜单文案 + 按新状态重贴每一条的折叠态。 */
+function applyProcessFolded(folded) {
+  state.processFolded = setProcessFolded(state.processFolded, state.sessionId, folded);
+  store(STORE_KEYS.processFolded, JSON.stringify(state.processFolded));
+  syncProcessFoldLabel();
+  // 只重贴 assistant 项（思考块 / 工具卡的 open 由 patchBlock 根据新状态改写）；不重建 DOM，不碰 scrollTop
+  for (const item of state.items ?? []) if (item.role === "assistant" && item.refs) patchItem(item);
+}
+
+/** 顶栏 ⋯ 那一条「收起/展开全部过程」的文案：纯函数 processFoldLabel 留在 model.js 可单测。 */
+function syncProcessFoldLabel() {
+  const btn = $("btn-process-fold");
+  if (btn) btn.textContent = processFoldLabel(processFoldedNow());
 }
 
 /**
@@ -794,11 +823,14 @@ function liveToolKey(ev, item) {
  */
 function upsertToolBlock(ev) {
   let card = ev.id ? state.cardByCallId.get(ev.id) : null;
+  // 块是这一帧新建的？只有「新工具卡」算新增块；后续 running/progress/end 都是同一张卡变长
+  let created = false;
   if (!card) {
     const item = ensureAssistant(ev);
     const key = liveToolKey(ev, item);
     let block = item.blocks.find((b) => b.key === key);
     if (!block) {
+      created = true;
       block = {
         kind: "toolCall",
         index: Number.isFinite(ev.blockIndex) ? ev.blockIndex : item.blocks.length,
@@ -838,7 +870,8 @@ function upsertToolBlock(ev) {
     tool.preview = ev.preview ?? tool.preview;
   }
   patchItem(card.item);
-  if (state.pinned) scrollToBottom();
+  // 新工具卡 = 新增块（贴底才跟到卡的开头）；同一张卡的 running/progress/end 只是变长，不重定位
+  relocateFor(created ? "block" : "growth", { grewByBlock: created });
   return card;
 }
 
@@ -999,7 +1032,7 @@ function appendItemEl(item) {
   patchItem(item);
   scheduleProgress();
   // 新消息只在贴底时跟随（F8）；用户上滑后在读上文，位置必须原地不动
-  if (state.pinned) scrollToBottom();
+  relocateFor("block", { grewByBlock: true });
 }
 
 /**
@@ -1010,8 +1043,9 @@ function schedulePatch(item) {
   if (!item || item.flushTimer) return;
   item.flushTimer = setTimeout(() => {
     item.flushTimer = null;
+    // 流式增量只是「同一个气泡变长」：**不**动 scrollTop（R4 抖动根因）；
+    // 用户的焦点就停在原位，新内容在下方追加，不会被每帧顶上去。
     patchItem(item);
-    if (state.pinned) scrollToBottom();
   }, DELTA_FLUSH_MS);
 }
 
@@ -1102,8 +1136,14 @@ function patchBlock(item, block) {
     if (!thinking) return;
     block.refs.thinkingBody.textContent = thinking;
     block.refs.thinkingHint.textContent = thinkingHint(item);
-    // 用户手动折叠/展开过就不再自动覆盖；否则流式中展开、结束后收起
-    if (block.refs.thinking.dataset.touched !== "1") setDetailsOpen(block.refs.thinking, Boolean(item.streaming));
+    // 折叠口径的唯一判据在 model.js#foldOpenFor：
+    // 「收起全部过程」下即使流式新块也不重开；用户手动开关过的不再自动覆盖；否则流式中展开、结束后收起
+    const thinkOpen = foldOpenFor({
+      foldedAll: processFoldedNow(),
+      touched: block.refs.thinking.dataset.touched === "1",
+      auto: Boolean(item.streaming),
+    });
+    if (thinkOpen !== null) setDetailsOpen(block.refs.thinking, thinkOpen);
     return;
   }
   if (block.kind === "text") {
@@ -1119,7 +1159,13 @@ function patchBlock(item, block) {
   block.refs.status.textContent = toolStateText(tool);
   block.refs.status.classList.toggle("err", Boolean(tool.isError));
   renderToolBody(block.refs.body, tool);
-  if (block.refs.card.dataset.touched !== "1") setDetailsOpen(block.refs.card, tool.state === "running");
+  // 与思考块同一套口径（foldOpenFor）：默认「跑着的卡展开、跑完收起」
+  const cardOpen = foldOpenFor({
+    foldedAll: processFoldedNow(),
+    touched: block.refs.card.dataset.touched === "1",
+    auto: tool.state === "running",
+  });
+  if (cardOpen !== null) setDetailsOpen(block.refs.card, cardOpen);
 }
 
 function patchItem(item) {
@@ -1149,28 +1195,31 @@ function patchItem(item) {
     patchBlock(item, block);
     anchor = block.el;
   }
-  // token 数只在底部脚注出现一次（W1-b）：消息 meta 只留 `model · 耗时`。
-  const metaParts = [];
-  if (item.model) metaParts.push(item.model);
-  if (item.durationMs) metaParts.push(formatDuration(item.durationMs));
-  if (item.stopReason && item.stopReason !== "stop") metaParts.push(item.stopReason);
-  refs.meta.textContent = metaParts.join(" · ");
-  // 每轮用量（W4）：本轮 usage + durationMs 一行；历史消息有 usage 同样渲染，缺数据整行不画。
-  // 上下文占比需要窗口，窗口来自会话级 stats（`contextUsage.contextWindow`），拿不到就只报 tokens。
+  // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
+  // stopReason 一律不上屏（`toolUse` 那种值只是个流式阶段的内部标记，用户看到的却是「本轮状态」）。
+  // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
   const usageText = turnUsageText(item.usage, {
     durationMs: item.durationMs,
     contextWindow: state.stats?.contextUsage?.contextWindow ?? null,
   });
-  let usageEl = refs.usage;
-  if (!usageEl) {
-    usageEl = document.createElement("span");
-    usageEl.className = "turn-usage";
-    refs.usage = usageEl;
+  const metaLine = [turnModelLabel(item.model, previousTurnModel(item)), usageText].filter(Boolean).join(" · ");
+  refs.meta.textContent = metaLine;
+  // `turn-usage` 标记：这一行带本轮用量（CSS 用它上 `tabular-nums`，流式时数字不会左右抽动）
+  refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
+}
+
+/**
+ * 上一条已渲染轮次的模型（模型名只在变时出现，见 model.js#turnModelLabel）：
+ * 先找它前面最近一条带模型的渲染项，本轮是第一条时用会话默认模型做基准。
+ */
+function previousTurnModel(item) {
+  const items = state.items ?? [];
+  const idx = items.indexOf(item);
+  for (let i = (idx === -1 ? items.length : idx) - 1; i >= 0; i -= 1) {
+    if (items[i]?.model) return items[i].model;
   }
-  // 与 `model · 耗时` 之间补一个「·」：meta 是 flex 行，只有 gap 时两段会看着连成一句
-  usageEl.textContent = usageText && metaParts.length ? `· ${usageText}` : usageText;
-  usageEl.hidden = !usageText;
-  refs.meta.append(usageEl);
+  const sessionModel = state.session?.model;
+  return typeof sessionModel === "string" ? sessionModel : (sessionModel?.id ?? "");
 }
 
 function renderMessages({ keepScroll = false } = {}) {
@@ -1220,6 +1269,19 @@ function scrollToBottom() {
   state.pinned = true;
   state.lastScrollTop = box.scrollTop;
   $("btn-jump").hidden = true;
+}
+
+/**
+ * 「要不要改 scrollTop」的唯一闸门（判据 = model.js#shouldRelocate，可 node 单测）。
+ * **贴底（pinned）不等于「跟随生成中的尾部增长」**（R4）：尾部同一个气泡/工具卡变长时不碰
+ * `scrollTop`，只有 ①用户主动 ②新增块 ③轮次结束 三种情况重定位一次。
+ * @param {"user"|"block"|"turnEnd"|"growth"} reason
+ * @returns {boolean} 真的重定位了没有
+ */
+function relocateFor(reason, { grewByBlock = false } = {}) {
+  if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;
+  scrollToBottom();
+  return true;
 }
 
 // ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
@@ -1347,15 +1409,17 @@ function buildProgressTicks() {
   host.textContent = "";
   const frag = document.createDocumentFragment();
   const ticks = [];
-  items.forEach((item, index) => {
-    if (item.role !== "user") return;
-    const ratio = progressTickRatio(tops[index], contentPx);
+  // 刻度集合 = model.js#progressTickMarks（user 轮首 + ai 定稿回答，两类不同样式）
+  for (const mark of progressTickMarks(items)) {
+    const ratio = progressTickRatio(tops[mark.index], contentPx);
+    // 只能落到两种 class 上：`.scroll-progress-tick` 本体是不上色的底样式，kind 写错就看不见刻度
+    const kind = mark.kind === "ai" ? "ai" : "user";
     const tick = document.createElement("div");
-    tick.className = "scroll-progress-tick";
+    tick.className = `scroll-progress-tick ${kind}`;
     tick.style.top = `${(ratio * 100).toFixed(3)}%`;
     frag.append(tick);
-    ticks.push({ ratio, preview: progressPreviewText(item.text) });
-  });
+    ticks.push({ ratio, preview: mark.preview, kind });
+  }
   host.append(frag);
   progress.ticks = ticks;
   progress.ticksRev = progress.rev;
@@ -1839,7 +1903,11 @@ function closeAnchoredMenu() {
 function toggleMenuAt(anchor) {
   const menu = $("menu");
   if (anchoredMenu.anchor === anchor && !menu.hidden) closeAnchoredMenu();
-  else openMenuAt(menu, anchor);
+  else {
+    // 菜单每次打开都按当前会话重算「收起/展开全部过程」的文案：状态可能被另一个会话改过
+    syncProcessFoldLabel();
+    openMenuAt(menu, anchor);
+  }
 }
 
 /** 组头 ⋮ 菜单当前指向的 cwd（抽屉重画后锚点会换新，选择存这里不掉）。 */
@@ -2165,7 +2233,8 @@ function handleEvent(ev) {
       item.streaming = false;
       flushPatch(item);
       noteCurrentRead();
-      if (state.pinned) scrollToBottom();
+      // 轮次结束：贴底才收尾（走闸门，不再无条件跟随）
+      relocateFor("turnEnd");
       break;
     }
     case "turn_end": {
@@ -3515,6 +3584,9 @@ async function newSessionIn(cwd) {
 function showLogin(message) {
   $("boot")?.remove();
   $("app").hidden = true;
+  // 更新横幅现在是 `<body>` 直接子节点（不再继承 `#app` 的 hidden）：退出登录时得自己收起来，
+  // 否则登录页上方会挂着一条「有新版本」提示
+  $("update-banner").hidden = true;
   $("login").hidden = false;
   if (message) {
     $("login-error").textContent = message;
@@ -3922,6 +3994,11 @@ function wire() {
     true,
   );
   $("btn-menu").addEventListener("click", () => toggleMenuAt($("btn-menu")));
+  // 「收起全部过程 / 展开全部过程」：一个开关，文案与状态都由 processFoldLabel(processFoldedNow()) 决定
+  $("btn-process-fold").addEventListener("click", () => {
+    closeAnchoredMenu();
+    applyProcessFolded(!processFoldedNow());
+  });
   $("btn-rename").addEventListener("click", async () => {
     closeAnchoredMenu();
     await renameSession();
@@ -4148,6 +4225,8 @@ async function boot() {
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
   // 已读时间戳（未读蓝点）也从 localStorage 回放：坏值当空表
   state.readAt = loadReadAt();
+  // 「收起全部过程」开关也回放：坏数据由 parseProcessFolded 吃掉
+  state.processFolded = parseProcessFolded(store(STORE_KEYS.processFolded));
   // 切回前台算「看到了」：后台期间攒下的更新在回来那一刻清掉未读
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") noteCurrentRead();

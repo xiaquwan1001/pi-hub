@@ -151,13 +151,21 @@ check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="
 
 // ---------- 10) 用量去重 + 省固定空间（W1-b / crossalign W4） ----------
 check("消息 meta 不再带 N tokens", !/metaParts\.push\(`\$\{formatTokens/.test(app) && !app.includes("tokens`);"));
-check("metaParts 只留 model / 耗时 / stopReason", /metaParts\.push\(item\.model\)/.test(app) && /metaParts\.push\(formatDuration/.test(app));
+// R4 新口径：一行到底 —— `模型（仅变化时） · 耗时 · 缓存命中 · 上下文 216.2k/1M · 速率 · 费用`，
+// 不再有独立的 metaParts 三段，也绝不上屏 stopReason（`toolUse` 那类流式阶段标记）
+check(
+  "meta 行只由 turnModelLabel + turnUsageText 拼成（无 stopReason / 无旧 metaParts）",
+  !app.includes("metaParts") && !app.includes("item.stopReason") && app.includes("turnModelLabel(item.model, previousTurnModel(item))")
+    && app.includes("turnUsageText(item.usage"),
+);
+check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join）", /const metaLine = \[turnModelLabel\([\s\S]{0,200}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine"));
 check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]'));
 // W4：常驻用量条删除 → 改成「每轮末尾 .turn-usage」+ 顶栏 ⋯ 「用量统计」弹层
 check("常驻 #usage-bar 已删除（HTML + 三个子节点）", !html.includes('id="usage-bar"') && !html.includes('id="usage-full"') && !html.includes('id="usage-narrow"'));
 check("常驻用量条 CSS 已删除", !/\.usage-bar\s*\{/.test(css) && !/#usage-narrow\s*\{/.test(css));
 check("app.js 不再有 renderUsage()", !app.includes("function renderUsage(") && !/\brenderUsage\(\)/.test(app));
-check("每条 assistant 的 meta 末尾渲染 .turn-usage", /usageEl\.className = "turn-usage"/.test(app) && /refs\.meta\.append\(usageEl\)/.test(app));
+check("每条 assistant 的每轮行已内联进 .msg-meta（没有单独的 .turn-usage 子节点）", !app.includes('className = "turn-usage"') && app.includes('refs.meta.classList.toggle("turn-usage", Boolean(metaLine))') && /\.meta\.turn-usage\s*\{[^}]*tabular-nums/.test(css));
+check("上一轮模型取「前面最近一条带模型的渲染项」，首轮用会话默认模型", /function previousTurnModel\(item\)[\s\S]{0,600}state\.session\?\.model/.test(app));
 check("本轮用量走 model.js 的 turnUsageText（真实字段名）", app.includes("turnUsageText(item.usage") && !app.includes("u.inputTokens") && !app.includes("u.outputTokens"));
 check("用量统计入口在直达条（act-usage）+ 弹层", /id="act-usage"/.test(html) && html.includes('id="usage-stats"') && html.includes('id="usage-stats-grid"'));
 check("弹层字段来自 statsUsageRows(state.stats)", app.includes("statsUsageRows(state.stats)"));
@@ -303,14 +311,19 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check("静态路由放行 /compose.js", (resolveStaticPath("/compose.js") ?? "").endsWith("/web/compose.js"));
 
-  // 事件路径（流式 delta / 工具卡 / 定稿消息）里每一处 scrollToBottom 都必须带贴底判定
+  // 事件路径（流式 delta / 工具卡 / 定稿消息）里不许出现裸 `scrollToBottom()`：
+  // 一律走 relocateFor(reason) 闸门，reason 只能在 user / block / turnEnd / growth 四个值里
+  // （growth = 留在原地，不重定位）PLAN §3 W4
   const eventScrolls = eventBody.match(/^\s*.*scrollToBottom\(\)[^\n]*$/gm) ?? [];
+  const eventReasons = [...eventBody.matchAll(/relocateFor\(([^)\n]*)/g)]
+    .flatMap((m) => [...m[1].matchAll(/"(\w+)"/g)].map((q) => q[1]));
   check(
-    "流式/工具/定稿事件全部只在贴底时滚（无一无条件跟随）",
-    eventScrolls.length >= 2 && eventScrolls.every((line) => line.includes("if (state.pinned)")),
-    eventScrolls.map((l) => l.trim()).join(" | "),
+    "流式/工具/定稿事件全部走 relocateFor 闸门（无一无条件跟随）",
+    eventScrolls.length === 0 && eventReasons.includes("turnEnd") && eventReasons.includes("block")
+      && eventReasons.every((r) => ["user", "block", "turnEnd", "growth"].includes(r)),
+    `rawScroll=${eventScrolls.map((l) => l.trim()).join(" | ") || "none"} reasons=${eventReasons.join(",")}`,
   );
-  check("新消息追加只在贴底时跟随", /if \(state\.pinned\) scrollToBottom\(\);/.test(appendBody));
+  check("新消息追加只在贴底时跟随（relocateFor block）", /relocateFor\("block", \{ grewByBlock: true \}\)/.test(appendBody));
   check(
     "整屏重画默认强制贴底，prepend 走 keepScroll",
     /function renderMessages\(\{ keepScroll = false \} = \{\}\)/.test(app) && /if \(!keepScroll\) scrollToBottom\(\);/.test(app),
@@ -574,12 +587,12 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
   // ④ 菜单去重：6 个高频动作只在直达条
   check("⋯ 菜单不再重复分叉/导出/分享/压缩/用量", !["btn-fork-clone", "btn-export", "btn-share", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/检查更新/设置/删除/退出）", ["btn-rename", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("⋯ 菜单保留低频入口（重命名/收起全部过程/检查更新/设置/删除/退出）", ["btn-rename", "btn-process-fold", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这 5 个 id 不复现」）：#menu 切片里必须正好 5 个 button，多/少都红
+    // 语义闸（不只是「这 6 个 id 不复现」）：#menu 切片里必须正好 6 个 button，多/少都红
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 5 个按钮（多一个重复入口就红）", menuButtons === 5, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 6 个按钮（多一个重复入口就红）", menuButtons === 6, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -667,6 +680,101 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("索引层有 empty 判定（无 message 记录 + 未命名）", /function isEmptyMeta\(meta\)/.test(indexSrc) && indexSrc.includes("empty: isEmptyMeta(meta)"));
   check("服务端两条路由都认 hide_empty=1", /isTruthyParam\(url\.searchParams\.get\("hide_empty"\)\)/.test(serverSrc) && (serverSrc.match(/hide_empty/g) ?? []).length >= 4);
   check("hide_empty 过滤在 total 之前（total 与列表同口径）", /const visible = hideEmpty \? unique\.filter\(\(r\) => !r\.empty\) : unique;/.test(serverSrc) && serverSrc.includes("total: visible.length"));
+}
+
+// ---------- 23) R4 网页四项收尾（PLAN r4-web-update §3 W2–W4）/ §6 双刻度 ----------
+// 贴检类断言不看截图，而是把「布局不变量的前提」当判据：
+// `#update-banner` 的祖先链里不能有 position:fixed / sticky，否则它的 z-index 只在那个
+// 图层上下文里比较，根上下文里被抽屉（z-index:40）整棵盖住 —— 这就是用户报的「弹窗被侧栏挡住」。
+{
+  const FIXED_ANCESTOR_SELECTORS = new Set();
+  for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/(?:^|;)\s*position\s*:\s*(?:fixed|sticky)/.test(rule[2])) continue;
+    for (const sel of rule[1].split(",")) if (sel.trim()) FIXED_ANCESTOR_SELECTORS.add(sel.trim());
+  }
+  const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+  /** 返回 id 元素的祖先链（粗粒度标签栈：足够描述「在谁的层叠上下文里」）。 */
+  const ancestorChainOf = (src, id) => {
+    const stack = [];
+    for (const m of src.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*?)(\/?)>/g)) {
+      const [, close, rawTag, attrs, selfClose] = m;
+      const tag = rawTag.toLowerCase();
+      if (close) {
+        if (stack.length && stack[stack.length - 1].tag === tag) stack.pop();
+        continue;
+      }
+      const node = {
+        tag,
+        id: /\bid=["']([^"']+)["']/.exec(attrs)?.[1] ?? null,
+        classes: (/\bclass=["']([^"']*)["']/.exec(attrs)?.[1] ?? "").split(/\s+/).filter(Boolean),
+      };
+      if (node.id === id) return stack.slice();
+      if (!VOID_TAGS.has(tag) && !selfClose) stack.push(node);
+    }
+    return null;
+  };
+  const chain = ancestorChainOf(html, "update-banner") ?? [];
+  const chainText = chain.map((n) => `${n.tag}${n.id ? `#${n.id}` : ""}${n.classes.map((c) => `.${c}`).join("")}`).join(" < ");
+  const offenders = chain.filter((n) => {
+    const wanted = [n.id ? `#${n.id}` : null, ...n.classes.map((c) => `.${c}`)].filter(Boolean);
+    return [...FIXED_ANCESTOR_SELECTORS].some((sel) => {
+      const parts = sel.split(/\s+/).pop().match(/[.#][\w-]+/g) ?? [];
+      return parts.length > 0 && parts.every((p) => wanted.includes(p));
+    });
+  });
+  check(
+    "检查更新弹层不被侧栏遮挡（stacking：祖先链无 fixed/sticky）",
+    offenders.length === 0,
+    offenders.length ? `祖先里有层叠上下文：${offenders.map((n) => `${n.tag}${n.classes.map((c) => `.${c}`).join("")}`).join("/")}（${chainText}）` : chainText,
+  );
+  // 两条独立的辅助判据：结构上不在 #app 里、z-index 真的高于抽屉 / scrim
+  check("#update-banner 是 <body> 直接子节点（不在 section#app 内）", chain.length > 0 && chain[chain.length - 1].tag === "body" && !chain.some((n) => n.id === "app"));
+  const zIndexOf = (sel) => {
+    const hit = new RegExp(`${sel}\\s*\\{[^}]*z-index:\\s*(-?\\d+)`).exec(css);
+    return hit ? Number(hit[1]) : 0;
+  };
+  const bannerZ = Math.max(zIndexOf("\\.notice-banner"), zIndexOf("#update-banner"));
+  check(
+    "更新弹层 z-index 高于抽屉与 scrim（否则被侧栏挡住）",
+    bannerZ > Math.max(zIndexOf("\\.drawer"), zIndexOf("#drawer")) && bannerZ > Math.max(zIndexOf("\\.scrim"), zIndexOf("#scrim")),
+    `banner=${bannerZ} drawer=${Math.max(zIndexOf("\\.drawer"), zIndexOf("#drawer"))} scrim=${Math.max(zIndexOf("\\.scrim"), zIndexOf("#scrim"))}`,
+  );
+}
+
+// W3「收起全部过程」：菜单项真存在、文案由纯函数取反、流式新块不重开
+{
+  check("⋯ 菜单有「收起全部过程」入口", /id="btn-process-fold"[^>]*>收起全部过程</.test(html));
+  check(
+    "menu 文案走 processFoldLabel（收起全部过程 ↔ 展开全部过程）",
+    app.includes("processFoldLabel(processFoldedNow())") && app.includes("applyProcessFolded(!processFoldedNow())"),
+  );
+  check(
+    "折叠态落 localStorage（pihub.processFolded）且由 parse/setProcessFolded 读写",
+    /processFolded: "pihub\.processFolded"/.test(app) && app.includes("parseProcessFolded(store(STORE_KEYS.processFolded))") && app.includes("setProcessFolded(state.processFolded, state.sessionId, folded)"),
+  );
+  check(
+    "patchBlock 的思考块/工具卡展开都过 foldOpenFor 闸门（流式新块不重开）",
+    (app.match(/foldOpenFor\(\{/g) ?? []).length >= 2 && !app.includes('dataset.touched !== "1") setDetailsOpen'),
+  );
+}
+
+// W6-lite 双刻度：user 轮首 + ai 定稿回答，两类样式必须真不同
+{
+  check(
+    "buildProgressTicks 按 progressTickMarks 的 kind 上 class",
+    app.includes("progressTickMarks(items)") && app.includes("tick.className = `scroll-progress-tick ${kind}`") && app.includes('mark.kind === "ai" ? "ai" : "user"'),
+  );
+  check(
+    "拖动预览与刻度同源（两类都参与），预览文案取 mark.preview",
+    app.includes("ticks.push({ ratio, preview: mark.preview, kind })"),
+  );
+  const userTick = /\.scroll-progress-tick\.user\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const aiTick = /\.scroll-progress-tick\.ai\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  check(
+    "CSS 两类刻度不同：user 亮色 --accent、ai --fg-dim 55%",
+    /var\(--accent\)/.test(userTick) && /var\(--fg-dim\)\s*55%/.test(aiTick) && userTick !== aiTick,
+  );
+  check("CSS 两类刻度长度不同：user 比轨道宽 2px（left/right:-1px），ai 与轨道等宽（0）", /left:\s*-1px/.test(userTick) && /right:\s*-1px/.test(userTick) && /left:\s*0/.test(aiTick) && /right:\s*0/.test(aiTick));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

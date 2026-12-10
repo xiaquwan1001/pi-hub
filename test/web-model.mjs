@@ -8,8 +8,11 @@ import {
   displayPathLabel,
   firstRunGuide,
   hasOlderSessions,
+  foldOpenFor,
+  formatContextWindow,
   formatDuration,
   formatTokens,
+  formatTurnSeconds,
   groupCollapsedText,
   guessHome,
   historyCacheExpired,
@@ -30,9 +33,13 @@ import {
   rawEntryId,
   modelValueCandidates,
   parseCollapsedGroups,
+  parseProcessFolded,
   pickSessionModel,
+  processFoldLabel,
   sessionTitle,
+  setProcessFolded,
   shouldAutoCheckUpdate,
+  shouldRelocate,
   speechText,
   fontScaleZoom,
   formatUptime,
@@ -51,11 +58,13 @@ import {
   progressRowHeights,
   progressRowTops,
   progressScrollTop,
+  progressTickMarks,
   progressTickRatio,
   progressWindow,
   turnTails,
   toolInputText,
   toolStateText,
+  turnModelLabel,
   turnUsageText,
   updateBannerView,
   updateNoticeText,
@@ -439,9 +448,31 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("sortWorkspaceGroups：sessions 降序、未分类最后",
     JSON.stringify(sortWorkspaceGroups([{ path: "", sessions: 9 }, { path: "/a", sessions: 1 }, { path: "/b", sessions: 4 }]).map((g) => g.path)) ===
       JSON.stringify(["/b", "/a", ""]));
-  check("turnUsageText 取真实字段（input/cacheRead/cost.total）",
+  // R4 新口径（PLAN §3 W1）：`[模型] · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`；
+  // 没有 stopReason 段，上下文写「tokens/窗口档位」而不是百分比
+  check("turnUsageText 取真实字段且按 R4 字段序（耗时·缓存命中·上下文·速率·费用）",
     turnUsageText({ input: 100, output: 10, cacheRead: 100, cacheWrite: 0, cost: { total: 0.5 } }, { durationMs: 1000 }) ===
-      "缓存命中 50.0% · 本轮上下文 200 · 速率 10.0 tok/s · $0.500");
+      "1.0s · 缓存命中 50.0% · 本轮上下文 200 · 速率 10.0 tok/s · $0.500",
+    turnUsageText({ input: 100, output: 10, cacheRead: 100, cacheWrite: 0, cost: { total: 0.5 } }, { durationMs: 1000 }));
+  check("turnUsageText 本轮上下文按 1M 档位（216.2k/1M，不是百分比）",
+    turnUsageText({ input: 160_000, output: 20, cacheRead: 56_200, cacheWrite: 0, cost: { total: 0.022 } }, { durationMs: 3_700, contextWindow: 1_000_000 }) ===
+      "3.7s · 缓存命中 26.0% · 本轮上下文 216.2k/1M · 速率 5.4 tok/s · $0.022",
+    turnUsageText({ input: 160_000, output: 20, cacheRead: 56_200, cacheWrite: 0, cost: { total: 0.022 } }, { durationMs: 3_700, contextWindow: 1_000_000 }));
+  check("turnUsageText 不含 stopReason / toolUse 段",
+    !/toolUse|stopReason|stop|aborted/.test(turnUsageText({ input: 1, output: 1, cacheRead: 1, cost: { total: 0.1 }, stopReason: "toolUse" }, { durationMs: 500 })));
+  check("formatContextWindow 是档位（1M / 200k），不是测量值",
+    formatContextWindow(1_000_000) === "1M" && formatContextWindow(200_000) === "200k" && formatContextWindow(0) === "");
+  check("formatTurnSeconds 短轮次也归一到秒（整行只一种时间单位）",
+    formatTurnSeconds(320) === "0.3s" && formatTurnSeconds(3_700) === "3.7s" && formatTurnSeconds(65_000) === "1m05s");
+  check("formatTurnSeconds 没耗时数据一律空串（不画假的 0.0s）",
+    formatTurnSeconds(null) === "" && formatTurnSeconds(undefined) === "" && formatTurnSeconds("") === "" && formatTurnSeconds(-1) === "");
+  check("turnUsageText：没有 durationMs / usage 时不拼出空壳行",
+    turnUsageText(null) === "" && turnUsageText({}) === "");
+  // 模型名只在变时出现（turnModelLabel 返回空串就整段省略，不画占位）
+  check("turnModelLabel：模型变了才出现",
+    turnModelLabel("ustc-dsf", "ustc-dsf") === "" && turnModelLabel("ustc-dsf", "claude-opus") === "ustc-dsf");
+  check("turnModelLabel：首轮（无上一条）出现，空模型永不出现",
+    turnModelLabel("ustc-dsf", "") === "ustc-dsf" && turnModelLabel("", "ustc-dsf") === "" && turnModelLabel(undefined, undefined) === "");
   check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
 }
 
@@ -665,6 +696,60 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("progressPreviewText：超 40 字截断加省略号", progressPreviewText("字".repeat(60)).length === 41 && progressPreviewText("字".repeat(60)).endsWith("…"));
   check("progressPreviewText：只有附件给占位", progressPreviewText("") === "（附件）" && progressPreviewText(null) === "（附件）");
   check("progressHitTest：右缘 18px 内命中、外面不接管", progressHitTest(990, 1_000) && progressHitTest(983, 1_000) && !progressHitTest(981, 1_000) && !progressHitTest(1_001, 1_000));
+
+  // ---- 双刻度（PLAN r4-web-update §6.1）：user 轮首 + ai 定稿回答，两类可区分 ----
+  const turnItems = [
+    { role: "user", text: "帮我看看这个 bug" },
+    { role: "assistant", text: "先读代码", streaming: false },
+    { role: "assistant", text: "改好了，原因如下", streaming: false },
+    { role: "user", text: "再跑一遍" },
+    { role: "assistant", text: "", streaming: false, stopReason: "aborted" },
+  ];
+  const marks = progressTickMarks(turnItems);
+  check(
+    "progressTickMarks：一轮里 user + ai 两个刻度，ai 落在最后一条有正文的回答上",
+    JSON.stringify(marks.map((m) => [m.index, m.kind])) === JSON.stringify([[0, "user"], [2, "ai"], [3, "user"]]),
+    JSON.stringify(marks),
+  );
+  check(
+    "progressTickMarks：预览文案取各自正文首行（ai = 回答正文）",
+    marks[0].preview === "帮我看看这个 bug" && marks[1].preview === "改好了，原因如下",
+    marks.map((m) => m.preview).join(" | "),
+  );
+  check(
+    "progressTickMarks：空回答（撤回/只跑工具）不标 ai",
+    !marks.some((m) => m.index === 4),
+  );
+  const streamingItems = [{ role: "user", text: "问题" }, { role: "assistant", text: "正在写…", streaming: true }];
+  check(
+    "progressTickMarks：正在流式的那条不标（只有 user 刻度）",
+    progressTickMarks(streamingItems).map((m) => `${m.index}:${m.kind}`).join(",") === "0:user",
+    JSON.stringify(progressTickMarks(streamingItems)),
+  );
+  check("progressTickMarks：空输入/无 user 前缀不报错", progressTickMarks(null).length === 0 && progressTickMarks([{ role: "assistant", text: "汇报" }]).map((m) => m.kind).join(",") === "ai");
+}
+
+// ---------- R4：每轮行 / 收起全部过程 / 重定位闸门（test/web-model.mjs 只钉纯函数） ----------
+{
+  // 「收起全部过程」状态：localStorage JSON（按会话），坏数据当没收起过
+  check("parseProcessFolded：坏数据当空表", JSON.stringify(parseProcessFolded("oops")) === "{}" && JSON.stringify(parseProcessFolded(null)) === "{}" && JSON.stringify(parseProcessFolded("[1]") ) === "{}");
+  check("parseProcessFolded：按会话读回（值为假的不算）", JSON.stringify(parseProcessFolded('{"s1":1,"s2":0}')) === '{"s1":1}');
+  check("setProcessFolded：置位/清除不改入参", (() => {
+    const base = { s1: 1 };
+    const on = setProcessFolded(base, "s2", true);
+    const off = setProcessFolded(on, "s1", false);
+    return JSON.stringify(base) === '{"s1":1}' && JSON.stringify(on) === '{"s1":1,"s2":1}' && JSON.stringify(off) === '{"s2":1}';
+  })());
+  check("processFoldLabel：文案随状态取反", processFoldLabel(false) === "收起全部过程" && processFoldLabel(true) === "展开全部过程");
+  // foldOpenFor：全收起优先（连流式新块也不重开），其次用户手动（null = 保持），最后 auto
+  check("foldOpenFor：全收起时连流式新块也不重开", foldOpenFor({ foldedAll: true, auto: true }) === false && foldOpenFor({ foldedAll: true, touched: true, auto: true }) === false);
+  check("foldOpenFor：手动开关过就不自动覆盖", foldOpenFor({ touched: true, auto: true }) === null);
+  check("foldOpenFor：默认口径跟 auto", foldOpenFor({ auto: true }) === true && foldOpenFor({ auto: false }) === false);
+
+  // shouldRelocate：只有 user/block/turnEnd 三种 reason 且贴底才重定位；尾部增长一律不跟随
+  check("shouldRelocate：user 无条件", shouldRelocate({ pinned: false, reason: "user" }) === true);
+  check("shouldRelocate：block / turnEnd 贴底才跟", shouldRelocate({ pinned: true, reason: "block" }) && !shouldRelocate({ pinned: false, reason: "block" }) && shouldRelocate({ pinned: true, reason: "turnEnd" }) && !shouldRelocate({ pinned: false, reason: "turnEnd" }));
+  check("shouldRelocate：流式尾部增长即使贴底也不动 scrollTop", shouldRelocate({ pinned: true, reason: "growth" }) === false && shouldRelocate({ pinned: true, reason: "growth", grewByBlock: true }) === true);
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

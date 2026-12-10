@@ -30,9 +30,8 @@ const {
   writeCache,
 } = await import("../src/update-cache.mjs");
 const { criteriaLines, checkExitCode, updateCheckJson } = await import("../src/cli/update.mjs");
-const { installedVersionAt, installPrefixOf, pathShadowing, runUpdateCommand, whichPiHub } = await import(
-  "../src/update-install.mjs"
-);
+const { installedVersionAt, installPrefixOf, linkedInstallOf, npmAtPrefix, npmPrefixOfEntry, pathShadowing, runUpdateCommand, whichPiHub } =
+  await import("../src/update-install.mjs");
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -326,6 +325,107 @@ const cacheRow = (over) => ({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.0.1",
     stdio: "ignore",
   });
   check("spawn 抛错不炸 = ok:false", spawnError.ok === false && /ENOENT/.test(spawnError.error ?? ""));
+}
+
+// ---------- R4 用户问题①：显式 update/--check 不许吃热缓存的否定结论 ----------
+{
+  // U-A：热缓存说「没有新版」（1 h 内），但显式命令必须现在查一次。
+  const dir = tempDir("explicit-force");
+  writeCache(dir, cacheRow({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.23.1", github: "0.23.2" }));
+  const fetchImpl = fakeNpm("999.0.0");
+  const info = await checkVersions({
+    configDir: dir,
+    now: () => T0 + 1000,
+    ttlMs: HOUR,
+    force: true,
+    fetchImpl,
+    githubFetch: async () => ({ tag_name: "v999.0.0" }),
+    env,
+  });
+  check("U-A 显式命令绕过热缓存（真实取数 1 次）", fetchImpl.count() === 1, `calls=${fetchImpl.count()}`);
+  check("U-A npm 字段来自真实取数而不是缓存", info.npm === "999.0.0", `npm=${info.npm}`);
+  check("U-A 判据报出可安装新版", /^有新版/.test(criteriaLines(info)[0] ?? ""), criteriaLines(info)[0]);
+  // CLI 两条显式路径（checkOnly / upgrade）都必须是 force，否则用户敲 update 仍然读旧结论。
+  const cliSrc = fs.readFileSync(new URL("../src/cli/update.mjs", import.meta.url), "utf8");
+  check(
+    "U-A cli/update.mjs 两条显式路径都走 force",
+    (cliSrc.match(/loadVersions\(ctx, \{ force: true \}\)/g) ?? []).length >= 2,
+    `matches=${(cliSrc.match(/loadVersions\(ctx, \{ force: true \}\)/g) ?? []).length}`,
+  );
+
+  // U-B：缓存 local 与本机版本不一致（升级后残留）⇒ 缓存整体作废，必须重新取数。
+  const staleLocalDir = tempDir("stale-local");
+  writeCache(staleLocalDir, cacheRow({ checkedAt: T0, local: "0.0.0-old", npm: "0.0.0-old", github: null }));
+  check("U-B readCache 丢弃 local 失配的缓存", readCache(staleLocalDir) === null);
+  const staleLocalFetch = fakeNpm("0.23.2");
+  const staleLocalInfo = await checkVersions({
+    configDir: staleLocalDir,
+    now: () => T0 + 1000,
+    ttlMs: HOUR,
+    fetchImpl: staleLocalFetch,
+    githubFetch: async () => null,
+    env,
+  });
+  check("U-B local 失配 ⇒ 重新取数", staleLocalFetch.count() === 1 && staleLocalInfo.npm === "0.23.2", `calls=${staleLocalFetch.count()} npm=${staleLocalInfo.npm}`);
+  check("U-B local 失配 ⇒ stale=true（不是热缓存命中）", staleLocalInfo.stale === true);
+
+  // U-C：force 刷新不许写坏 0600/0700（--check 仍只动缓存文件）。
+  if (process.platform !== "win32") {
+    const permDir = tempDir("force-perm");
+    const fetchImpl2 = fakeNpm("0.23.2");
+    await checkVersions({ configDir: permDir, now: () => T0, ttlMs: HOUR, force: true, fetchImpl: fetchImpl2, githubFetch: async () => null, env });
+    const dirMode = fs.statSync(permDir).mode & 0o777;
+    const fileMode = fs.statSync(updateCachePath(permDir)).mode & 0o777;
+    check("U-C force 刷新后目录 0700", dirMode === 0o700, dirMode.toString(8));
+    check("U-C force 刷新后缓存文件 0600", fileMode === 0o600, fileMode.toString(8));
+  }
+
+  // U-D：网络失败时回退到缓存，并明确说「用的是 x 分钟前的缓存」（不许静默当已最新）。
+  const fallbackDir = tempDir("fallback");
+  writeCache(fallbackDir, cacheRow({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.23.2", github: "0.23.2" }));
+  const fallbackInfo = await checkVersions({
+    configDir: fallbackDir,
+    now: () => T0 + 37 * 60 * 1000,
+    ttlMs: HOUR,
+    force: true,
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+    githubFetch: noFetch,
+    env,
+  });
+  check("U-D 网络失败回退缓存（npm 仍来自旧缓存）", fallbackInfo.npm === "0.23.2" && fallbackInfo.fromCacheOnError === true, JSON.stringify({ npm: fallbackInfo.npm, fromCacheOnError: fallbackInfo.fromCacheOnError }));
+  const fallbackLines = criteriaLines(fallbackInfo);
+  check("U-D 判据明说用的是几分钟前的缓存", fallbackLines.some((line) => /用的是 37 分钟前的缓存/.test(line)), fallbackLines.join(" | "));
+  check("U-D 回退不清空缓存（不写 npm:null）", readCache(fallbackDir)?.npm === "0.23.2");
+}
+
+// ---------- 多前缀：按安装前缀取 npm / 识别开发检出（F5）----------
+{
+  const root = tempDir("prefixes");
+  const npmPrefix = path.join(root, "installation");
+  fs.mkdirSync(path.join(npmPrefix, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(npmPrefix, "bin", "npm"), "#!/bin/sh\n");
+  const pkgDir = path.join(npmPrefix, "lib", "node_modules", "pi-hub-server");
+  fs.mkdirSync(path.join(pkgDir, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ version: "0.23.2" }));
+  fs.writeFileSync(path.join(pkgDir, "bin", "pi-hub.mjs"), "#!/usr/bin/env node\n");
+  const entry = path.join(pkgDir, "bin", "pi-hub.mjs");
+  check("npmAtPrefix 找到前缀内 npm", npmAtPrefix(npmPrefix) === path.join(npmPrefix, "bin", "npm"));
+  check("npmAtPrefix 不存在 = null", npmAtPrefix(path.join(root, "nope")) === null);
+  check("npmPrefixOfEntry 由 lib/node_modules 反推 npm 前缀", npmPrefixOfEntry(entry) === npmPrefix, String(npmPrefixOfEntry(entry)));
+  check("linkedInstallOf：registry 安装不是开发检出", linkedInstallOf(entry).linked === false, JSON.stringify(linkedInstallOf(entry)));
+
+  const gitRepo = path.join(root, "pi-hub");
+  fs.mkdirSync(path.join(gitRepo, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(gitRepo, "bin", "pi-hub.mjs"), "#!/usr/bin/env node\n");
+  const linkPath = path.join(root, "bin", "pi-hub");
+  fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+  fs.symlinkSync(path.join(gitRepo, "bin", "pi-hub.mjs"), linkPath);
+  const linked = linkedInstallOf(linkPath);
+  check("linkedInstallOf：npm link/符号链接识别为开发检出", linked.linked === true && /符号链接/.test(linked.reason ?? ""), JSON.stringify(linked));
+  check("linkedInstallOf：Git 检出目录（无 node_modules 布局）也识别", linkedInstallOf(path.join(gitRepo, "bin", "pi-hub.mjs")).linked === true);
+  check("linkedInstallOf：空路径不抛 = 未链接", linkedInstallOf(null).linked === false);
 }
 
 fs.rmSync(ROOT, { recursive: true, force: true });
