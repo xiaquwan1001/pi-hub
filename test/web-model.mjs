@@ -53,14 +53,15 @@ import {
   orderBlocks,
   pairTools,
   sessionIndicator,
+  historyAroundQuery,
+  markRatio,
+  markSeekIndex,
+  markWindow,
   progressHitTest,
   progressPreviewText,
-  progressRowHeights,
-  progressRowTops,
   progressScrollTop,
   progressTickMarks,
-  progressTickRatio,
-  progressWindow,
+  resolveMarkItemIndex,
   turnTails,
   toolInputText,
   toolStateText,
@@ -507,6 +508,18 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   );
   check("blocksToItems 工具块挂 tool_use.id 且已收口", ordered[1].blocks[1].tool?.id === "A" && ordered[1].blocks[1].tool?.state === "done");
 
+  // entryId：item 必须带着服务端记录 id（刻度 → 条目、prepend 锚点都按它认身份）
+  const withIds = blocksToItems([
+    { entryId: "u-1", role: "user", text: "问" },
+    { entryId: "a-1", role: "assistant", text: "答" },
+    { role: "user", text: "老消息没有 id" },
+  ]);
+  check(
+    "blocksToItems：user/assistant 两条分支都带 entryId（缺 id 给 null，不伪造）",
+    withIds.map((it) => it.entryId).join(",") === "u-1,a-1,",
+    JSON.stringify(withIds.map((it) => it.entryId)),
+  );
+
   // 两条连续的 assistant message：每个 message 一个 item，不许跨 message 合并
   const two = blocksToItems([
     {
@@ -668,28 +681,31 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
       progressScrollTop({}) === 0,
   );
 
-  // 窗口块：块顶 = scrollTop/content，块高 = viewport/content（clamp 0.06..0.55）
-  const mid = progressWindow({ contentPx: 10_000, viewportPx: 1_000, scrollTop: 4_500 });
-  check("progressWindow：块顶/块高比例", Math.abs(mid.top - 0.45) < 1e-9 && Math.abs(mid.height - 0.1) < 1e-9);
-  const bottom = progressWindow({ contentPx: 10_000, viewportPx: 1_000, scrollTop: 9_000 });
-  check("progressWindow：到底时块底贴轨底（块顶 ≤ 1 - 块高）", Math.abs(bottom.top + bottom.height - 1) < 1e-9);
-  const tiny = progressWindow({ contentPx: 100_000, viewportPx: 1_000, scrollTop: 0 });
-  check("progressWindow：块高下限 0.06", tiny.height === 0.06);
-  const huge = progressWindow({ contentPx: 1_000, viewportPx: 2_000, scrollTop: 0 });
-  check("progressWindow：块高上限 0.55", huge.height === 0.55 && huge.top === 0);
+  // 刻度位置按**序号**均分（PLAN r5-paging-focus §0.1）：markRatio(k, n) = (k + 0.5) / n
+  check("markRatio：首末刻度 = 半格/半格（0.5/n 与 1-0.5/n）", markRatio(0, 10) === 0.05 && Math.abs(markRatio(9, 10) - 0.95) < 1e-12);
+  check("markRatio：等距（相邻差恒为 1/n）", [0, 1, 2].every((k) => Math.abs(markRatio(k + 1, 4) - markRatio(k, 4) - 0.25) < 1e-12));
+  check(
+    "markRatio：与像素长度无关（N=3 时三条刻度固定 1/6、3/6、5/6）",
+    [0, 1, 2].map((k) => markRatio(k, 3)).join(",") === "0.16666666666666666,0.5,0.8333333333333334",
+    [0, 1, 2].map((k) => markRatio(k, 3)).join(","),
+  );
+  check("markRatio：k 越界夹到首末、n<=0 给 0（不抛）", markRatio(-3, 4) === markRatio(0, 4) && markRatio(99, 4) === markRatio(3, 4) && markRatio(1, 0) === 0 && markRatio(0, null) === 0);
 
-  // 刻度：轮首（user 消息）位置，只做标记
-  check("progressTickRatio：最旧行 = 1 - Σh/content", Math.abs(progressTickRatio(9_000, 10_000) - 0.1) < 1e-9);
-  check("progressTickRatio：贴底/越界钳到 0", progressTickRatio(0, 10_000) === 1 && progressTickRatio(20_000, 10_000) === 0 && progressTickRatio(5, 0) === 0);
-  const tops = progressRowTops([100, 200, 300], 10);
-  check("progressRowTops：顶行距底 = Σh + 行间距", tops[0] === 620 && tops[1] === 510 && tops[2] === 300);
-  check("progressRowTops：空输入不抛", progressRowTops(null).length === 0);
+  // 拖动/点按只决定序号：k = clamp(floor(p*n), 0, n-1)
+  check("markSeekIndex：p=0 ⇒ 0、p=1 ⇒ n-1", markSeekIndex(0, 7) === 0 && markSeekIndex(1, 7) === 6);
+  check("markSeekIndex：等宽区间落同一序号（不吸附像素）", markSeekIndex(0.14, 7) === 0 && markSeekIndex(0.28, 7) === 1 && markSeekIndex(0.86, 7) === 6);
+  check("markSeekIndex：p 越界/NaN 夹紧，n<=0 ⇒ -1", markSeekIndex(-1, 5) === 0 && markSeekIndex(9, 5) === 4 && markSeekIndex(Number.NaN, 5) === 0 && markSeekIndex(0.5, 0) === -1);
 
-  // 未测得高度用中位数估
-  // 中位数取上中位（与安卓 `measured[size / 2]` 同口径）
-  const filled = progressRowHeights([null, 100, 300, 0]);
-  check("progressRowHeights：未测得用已测得中位数", filled[0] === 300 && filled[3] === 300 && filled[1] === 100 && filled[2] === 300);
-  check("progressRowHeights：一个都没测得用估值", progressRowHeights([null, null], 180).every((v) => v === 180) && progressRowHeights([null])[0] === 200);
+  // 窗口块：由「首/末可见刻度序号」算，top = i/n、bottom = (j+1)/n，块高下限 0.06
+  const tenMarks = Array.from({ length: 10 }, (_, i) => ({ entryId: `e${i}`, kind: i % 2 ? "ai" : "user" }));
+  const winMid = markWindow(tenMarks, 3, 4);
+  check("markWindow：块顶/块高 = i/n、(j+1)/n - i/n", Math.abs(winMid.top - 0.3) < 1e-12 && Math.abs(winMid.height - 0.2) < 1e-12);
+  const winLast = markWindow(tenMarks, 9, 9);
+  check("markWindow：最后一条刻度块底贴轨底（top + height = 1）", Math.abs(winLast.top + winLast.height - 1) < 1e-12);
+  const twentyMarks = Array.from({ length: 20 }, (_, i) => ({ entryId: `m${i}`, kind: "user" }));
+  check("markWindow：块高下限 0.06（一格 1/20 = 0.05 ⇒ 抬到 0.06）", markWindow(twentyMarks, 5, 5).height === 0.06);
+  check("markWindow：块高上限 0.55（跨太多刻度）", markWindow(tenMarks, 0, 9).height === 0.55);
+  check("markWindow：空 marks / 越界序号不抛", markWindow([], 0, 0).height === 0.06 && markWindow(tenMarks, -5, -1).top === 0);
 
   // 预览文案 / 命中区
   check("progressPreviewText：取首个非空行", progressPreviewText("\n\n  第一行  \n第二行") === "第一行");
@@ -697,36 +713,46 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("progressPreviewText：只有附件给占位", progressPreviewText("") === "（附件）" && progressPreviewText(null) === "（附件）");
   check("progressHitTest：右缘 18px 内命中、外面不接管", progressHitTest(990, 1_000) && progressHitTest(983, 1_000) && !progressHitTest(981, 1_000) && !progressHitTest(1_001, 1_000));
 
-  // ---- 双刻度（PLAN r4-web-update §6.1）：user 轮首 + ai 定稿回答，两类可区分 ----
-  const turnItems = [
-    { role: "user", text: "帮我看看这个 bug" },
-    { role: "assistant", text: "先读代码", streaming: false },
-    { role: "assistant", text: "改好了，原因如下", streaming: false },
-    { role: "user", text: "再跑一遍" },
-    { role: "assistant", text: "", streaming: false, stopReason: "aborted" },
+  // ---- 双刻度来自**服务端** marks（PLAN r5 §0.1）：纯搬运，不再用已加载 items 自算 ----
+  const serverMarks = [
+    { entryId: "u1", kind: "user", preview: "帮我看看这个 bug", turnIndex: 0 },
+    { entryId: "a1", kind: "ai", preview: "改好了，原因如下", turnIndex: 0 },
+    { entryId: "u2", kind: "user", preview: "再跑一遍", turnIndex: 1 },
   ];
-  const marks = progressTickMarks(turnItems);
+  const marks = progressTickMarks(serverMarks);
   check(
-    "progressTickMarks：一轮里 user + ai 两个刻度，ai 落在最后一条有正文的回答上",
-    JSON.stringify(marks.map((m) => [m.index, m.kind])) === JSON.stringify([[0, "user"], [2, "ai"], [3, "user"]]),
+    "progressTickMarks：序号/类型/预览原样搬运（user + ai 两类都在）",
+    JSON.stringify(marks.map((m) => [m.index, m.kind, m.preview])) ===
+      JSON.stringify([[0, "user", "帮我看看这个 bug"], [1, "ai", "改好了，原因如下"], [2, "user", "再跑一遍"]]),
     JSON.stringify(marks),
   );
   check(
-    "progressTickMarks：预览文案取各自正文首行（ai = 回答正文）",
-    marks[0].preview === "帮我看看这个 bug" && marks[1].preview === "改好了，原因如下",
-    marks.map((m) => m.preview).join(" | "),
+    "progressTickMarks：预览超 40 字再截一次、缺失 entryId 的刻度跳过但序号不挤位",
+    progressTickMarks([
+      { entryId: "a", kind: "user", preview: "字".repeat(60) },
+      { kind: "user", preview: "无 id" },
+      { entryId: "c", kind: "ai", preview: "尾" },
+    ]).map((m) => m.index).join(",") === "0,2",
+  );
+  check("progressTickMarks：空输入不抛", progressTickMarks(null).length === 0 && progressTickMarks([]).length === 0);
+
+  // 刻度 ↔ 已加载条目：靠 entryId 认身份，未加载返回 -1（跳转据此决定要不要 around 拉页）
+  const loadedItems = [{ role: "user", entryId: "u1" }, { role: "assistant", entryId: "a1" }, { role: "user", entryId: null }];
+  check(
+    "resolveMarkItemIndex：按 entryId 命中已加载条目",
+    resolveMarkItemIndex(serverMarks[1], loadedItems) === 1,
   );
   check(
-    "progressTickMarks：空回答（撤回/只跑工具）不标 ai",
-    !marks.some((m) => m.index === 4),
+    "resolveMarkItemIndex：未加载的检查点返回 -1（不按轮次序号猜）",
+    resolveMarkItemIndex(serverMarks[2], loadedItems) === -1 && resolveMarkItemIndex({ entryId: "" }, loadedItems) === -1,
   );
-  const streamingItems = [{ role: "user", text: "问题" }, { role: "assistant", text: "正在写…", streaming: true }];
+
+  // around 请求路径：跳转到未加载检查点前先取回它的邻域
   check(
-    "progressTickMarks：正在流式的那条不标（只有 user 刻度）",
-    progressTickMarks(streamingItems).map((m) => `${m.index}:${m.kind}`).join(",") === "0:user",
-    JSON.stringify(progressTickMarks(streamingItems)),
+    "historyAroundQuery：around=<entryId> + limit 一页",
+    historyAroundQuery("s1", "e:9", 60) === "/v1/sessions/s1/history?limit=60&around=e%3A9",
+    historyAroundQuery("s1", "e:9", 60),
   );
-  check("progressTickMarks：空输入/无 user 前缀不报错", progressTickMarks(null).length === 0 && progressTickMarks([{ role: "assistant", text: "汇报" }]).map((m) => m.kind).join(",") === "ai");
 }
 
 // ---------- R4：每轮行 / 收起全部过程 / 重定位闸门（test/web-model.mjs 只钉纯函数） ----------

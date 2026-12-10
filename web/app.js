@@ -41,13 +41,13 @@ import {
   parseProcessFolded,
   pickSessionModel,
   processFoldLabel,
+  markRatio,
+  markSeekIndex,
+  markWindow,
+  historyAroundQuery,
   progressHitTest,
-  progressRowHeights,
-  progressRowTops,
-  progressScrollTop,
   progressTickMarks,
-  progressTickRatio,
-  progressWindow,
+  resolveMarkItemIndex,
   releaseView,
   sessionIndicator,
   sessionTitle,
@@ -123,6 +123,11 @@ const DELTA_FLUSH_MS = 80;
 const LONG_PRESS_MS = 400;
 // 历史分页（X5）：首屏/每页的原始消息条数、本地缓存上限与保留期。
 const HISTORY_PAGE_SIZE = 60;
+/**
+ * 上翻自动加载阈值（px）：`#messages.scrollTop` 掉进这一屏就从上面 prepend 一页
+ * （PLAN r5 §0.2-S2：网页原来只有常驻按钮、翻到头也不自动拉）。到底后 `historyHasMore=false` 自己停。
+ */
+const OLDER_SCROLL_THRESHOLD_PX = 600;
 const HISTORY_CACHE_MAX = 300;
 const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -149,6 +154,15 @@ const state = {
   historyHasMore: false,
   /** 正在加载更早一页（防连点）。 */
   historyLoadingOlder: false,
+  /**
+   * 会话**全局**检查点（`GET /v1/sessions/:id/marks`）：右侧进度条刻度的唯一真源。
+   * 与「已加载多少页」无关；拉不到就留空并隐藏整条刻度，**绝不**退回用 `state.items` 自算。
+   */
+  marks: [],
+  /** `/marks` 的 `truncated`：会话超扫描窗口 ⇒ 旧刻度缺失（界面要标注）。 */
+  marksTruncated: false,
+  marksLoading: false,
+  marksPending: false,
   sessionId: null,
   session: null,
   items: [],
@@ -1171,8 +1185,7 @@ function patchBlock(item, block) {
 function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
-  // 高度可能变了（流式正文/工具卡展开）：这一条要重量，其它条目继续吃缓存
-  progress.dirty.add(item);
+  // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）
   progressInvalidate();
   if (item.role === "user") {
     refs.bubble.innerHTML = renderMarkdown(item.text);
@@ -1229,12 +1242,15 @@ function renderMessages({ keepScroll = false } = {}) {
   // cardByCallId 覆盖历史 + 实时两个来源（历史卡片也能被后到的 tool_end 收口）。
   state.byKey.clear();
   state.cardByCallId.clear();
-  for (const item of state.items) {
+  progress.entryIndex = new Map();
+  state.items.forEach((item, index) => {
     if (item.key) state.byKey.set(item.key, item);
+    // 刻度/跳转按 entryId 认条目：拿不到就说明这条检查点还没加载（跳转会走 around 拉页）
+    if (item.entryId) progress.entryIndex.set(item.entryId, index);
     for (const block of item.blocks ?? []) {
       if (block.kind === "toolCall" && block.tool?.id) state.cardByCallId.set(block.tool.id, { item, block, tool: block.tool });
     }
-  }
+  });
   if (!state.items.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -1254,8 +1270,8 @@ function renderMessages({ keepScroll = false } = {}) {
   }
   box.append(frag);
   syncTurnActions();
-  // 渲染项整批换了（item 对象全新建）：高度表与刻度一起失效，窗口块按新的 scrollHeight 重画
-  progressInvalidate({ heights: true });
+  // 渲染项整批换了（item 对象全新建）：刻度与窗口块失效，按新的 scrollHeight 重画
+  progressInvalidate();
   drawProgress();
   // 整屏重画只在开会话/载入历史时发生（F8 的「主动进入」），默认强制贴底；
   // 「加载更早」是 prepend，必须由调用方先 captureScrollAnchor 再 restore，绝不贴底。
@@ -1284,12 +1300,13 @@ function relocateFor(reason, { grewByBlock = false } = {}) {
   return true;
 }
 
-// ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
+// ---------- 会话右侧进度条（r5：全局刻度 + 按次数均分） ----------
 //
-// 与安卓 `ChatScrollBar` 同一套几何口径（PLAN `.pi/plans/chat-scroll-r2/PLAN.md` §1），映射全在
-// `model.js` 的纯函数里，这里只做测量 + 接线：
-// - **线性均匀拖拽**：手指在轨道内走 Δy，内容按 `contentPx / railHeightPx` 的比例走，不在刻度处吸附/停顿；
-// - 轮首（每条 user 消息）只画 2px 刻度当标记，不参与落点计算；
+// 口径 = PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1，纯函数全在 `model.js`，这里只做测量 + 接线：
+// - 刻度集合来自**服务端** `GET /v1/sessions/:id/marks`（`state.marks`），与已加载多少页无关；
+// - 位置 `markRatio(k, n) = (k + 0.5) / n`：按次数均分，像素长度完全不参与；
+// - 拖动/点按只决定序号（`markSeekIndex`），落点 = 该检查点条目上边缘贴视口顶；未加载则先 `around` 拉页；
+// - 窗口块由「视口首/末可见刻度序号」算（`markWindow`），不用像素比例；
 // - 只有右缘 18px 内起手才接管（容器本身就是那 18px 宽的透明命中区），其它区域照常滚动/选字；
 // - 纯视觉辅助（容器 aria-hidden），内容可读性不押在它身上。
 
@@ -1304,15 +1321,13 @@ const progress = {
   railHeight: 0,
   /** 容器顶（视口 px）：预览气泡按手指 y 定位用。 */
   barTop: 0,
-  /** 条目对象 → 高度（本地 px）。网页没有虚拟列表，渲染项可直接量；身份在列表重建前不变。 */
-  heights: new Map(),
-  /** 这一批里被 patch 过的条目：高度要重量，其它条目直接吃缓存。 */
-  dirty: new Set(),
   /** 渲染项/字号变化就 +1；刻度 DOM 用它判断要不要重建（滚动帧一律不重建）。 */
   rev: 0,
   ticksRev: -1,
-  /** 轮首刻度：[{ratio, preview}]，ratio 0=轨道顶/最旧。 */
+  /** 刻度渲染缓存：[{ratio, preview, kind, index, entryId}]，ratio 0=轨道顶/最旧。 */
   ticks: [],
+  /** `entryId → state.items 下标`（renderMessages 时重建）：刻度/窗口块按身份查，不按像素猜。 */
+  entryIndex: new Map(),
   drawFrame: 0,
   seekFrame: 0,
   pendingY: 0,
@@ -1320,14 +1335,11 @@ const progress = {
 };
 
 /**
- * 渲染项换了（新消息 / prepend / 整屏重画）：刻度失效。
- * `heights=true` 时高度表一起清；`dirty` 恒清 —— 它只是「下一帧要重量这几条」的暂存，
- * 会话切换/整屏重画后旧的 item 与旧 DOM 已经不存在，留着就是泄漏（复核 #3）。
+ * 渲染项或刻度集合换了（新消息 / prepend / 整屏重画 / `/marks` 落地）：刻度 DOM 失效。
+ * 滚动帧不重建，只有 `rev` 变了才重建一次（`refreshProgressTicks`）。
  */
-function progressInvalidate({ heights = false } = {}) {
+function progressInvalidate() {
   progress.rev += 1;
-  if (heights) progress.heights.clear();
-  progress.dirty.clear();
 }
 
 /**
@@ -1351,7 +1363,45 @@ function positionProgressRail() {
   }
 }
 
-/** 窗口块（当前可见范围）。滚动帧只碰 transform/height，不重建 DOM（PLAN §4）。 */
+/** 视口里首/末可见刻度的序号（拿不到某刻度的已加载条目就跳过它）。 */
+function visibleMarkRange() {
+  const box = $("messages");
+  const marks = state.marks ?? [];
+  if (!box || !marks.length) return { first: -1, last: -1 };
+  const boxRect = box.getBoundingClientRect();
+  const top = boxRect.top;
+  const bottom = boxRect.bottom;
+  let firstItem = -1;
+  let lastItem = -1;
+  state.items.forEach((item, index) => {
+    if (!item.el) return;
+    const rect = item.el.getBoundingClientRect();
+    if (rect.bottom <= top + 1 || rect.top >= bottom - 1) return;
+    if (firstItem < 0) firstItem = index;
+    lastItem = index;
+  });
+  if (firstItem < 0) return { first: -1, last: -1 };
+  let first = -1;
+  let last = -1;
+  let atOrBefore = -1;
+  marks.forEach((mark, k) => {
+    const index = progress.entryIndex.get(mark?.entryId);
+    if (index === undefined) return; // 该检查点还没加载：窗口块无从映射
+    if (index <= firstItem) atOrBefore = k;
+    if (index >= firstItem && index <= lastItem) {
+      if (first < 0) first = k;
+      last = k;
+    }
+  });
+  // 视口里一个刻度都没有（超长单条）：退化到「视口顶之前的最后一条刻度」，块高给最小值
+  if (first < 0) {
+    const k = atOrBefore >= 0 ? atOrBefore : 0;
+    return { first: k, last: k };
+  }
+  return { first, last };
+}
+
+/** 窗口块（当前可见刻度范围）。滚动帧只碰 transform/height，不重建 DOM。 */
 function drawProgress() {
   const bar = $("scroll-progress");
   const box = $("messages");
@@ -1360,11 +1410,13 @@ function drawProgress() {
   if (!bar || !box || !track || !block) return;
   const contentPx = box.scrollHeight;
   const viewportPx = box.clientHeight;
-  // 内容不够一屏就没有可滚的：整条收起，别在空会话/短会话右侧留一条静态噪点
-  const scrollable = contentPx - viewportPx > 1;
-  bar.hidden = !scrollable && !progress.dragging;
-  if (!scrollable) return;
-  const win = progressWindow({ contentPx, viewportPx, scrollTop: box.scrollTop });
+  const marksCount = state.marks?.length ?? 0;
+  // 内容不够一屏就没有可滚的；刻度是服务端全局检查点，拿不到（未回/失败）就整条收起 ——
+  // 绝不退回「用已加载 items 自算」：那正是用户报的错（只看得到懒加载范围内的检查点）。
+  bar.hidden = contentPx - viewportPx <= 1 || marksCount <= 0;
+  if (bar.hidden) return;
+  const range = visibleMarkRange();
+  const win = markWindow(state.marks, range.first, range.last);
   // translateY 用布局 px；轨道高度取 positionProgressRail 缓存的 railHeight（= 轨道 rect 高）。
   // **不要**在这里读 track.clientHeight：滚动帧里「先写 style.height 再读布局」会强制一次同步布局，
   // 长会话 60fps 下拉低帧率（复核 #1）。缓存失效由 ResizeObserver → positionProgressRail 负责。
@@ -1382,47 +1434,37 @@ function scheduleProgress() {
 }
 
 /**
- * 刻度 = 每轮对话的开头（每条 user 消息），**只做标记**。
- * 高度按条目缓存、只重量被 patch 过的条目；量不到（隐藏/首帧）用已测得的中位数估（与安卓同口径）。
- * 只在渲染项变化后重建一次（`progress.ticksRev` 比对），滚动/hover 不重建。
+ * 刻度 = 服务端会话全局检查点（`state.marks`），位置按序号均分（`markRatio`）。
+ * 与已加载多少页无关，也不测任何高度：只在刻度集合/渲染项变化后重建一次（`progress.ticksRev`）。
+ * 服务端 `truncated` 时给轨道一个「旧刻度缺失」的标注（不伪造缺失的刻度）。
  */
 function buildProgressTicks() {
-  const box = $("messages");
+  const bar = $("scroll-progress");
   const host = $("scroll-progress-ticks");
-  if (!box || !host) return;
-  const items = state.items ?? [];
-  const boxRect = box.getBoundingClientRect();
-  // `.messages` 上有 zoom（字号档位）：rect 是缩放后的 px，scrollHeight/clientHeight 是本地 px
-  const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
-  const measured = items.map((item) => {
-    if (!progress.dirty.has(item) && progress.heights.has(item)) return progress.heights.get(item);
-    const px = item.el ? item.el.getBoundingClientRect().height / scale : 0;
-    progress.dirty.delete(item);
-    if (!(px > 0)) return 0;
-    progress.heights.set(item, px);
-    return px;
-  });
-  const heights = progressRowHeights(measured);
-  const gapPx = Number.parseFloat(getComputedStyle(box).rowGap) || 0;
-  const tops = progressRowTops(heights, gapPx);
-  const contentPx = box.scrollHeight;
+  if (!host) return;
+  const total = state.marks?.length ?? 0;
   host.textContent = "";
   const frag = document.createDocumentFragment();
   const ticks = [];
-  // 刻度集合 = model.js#progressTickMarks（user 轮首 + ai 定稿回答，两类不同样式）
-  for (const mark of progressTickMarks(items)) {
-    const ratio = progressTickRatio(tops[mark.index], contentPx);
+  // 刻度集合 = model.js#progressTickMarks（服务端 marks 的纯搬运，两类不同样式）
+  for (const mark of progressTickMarks(state.marks)) {
+    const ratio = markRatio(mark.index, total);
     // 只能落到两种 class 上：`.scroll-progress-tick` 本体是不上色的底样式，kind 写错就看不见刻度
     const kind = mark.kind === "ai" ? "ai" : "user";
     const tick = document.createElement("div");
     tick.className = `scroll-progress-tick ${kind}`;
     tick.style.top = `${(ratio * 100).toFixed(3)}%`;
     frag.append(tick);
-    ticks.push({ ratio, preview: mark.preview, kind });
+    ticks.push({ ratio, preview: mark.preview, kind, index: mark.index, entryId: mark.entryId });
   }
   host.append(frag);
   progress.ticks = ticks;
   progress.ticksRev = progress.rev;
+  if (bar) {
+    bar.classList.toggle("truncated", state.marksTruncated);
+    if (state.marksTruncated) bar.title = `会话过长：只标了最近 ${total} 条检查点（旧刻度缺失）`;
+    else bar.removeAttribute("title");
+  }
 }
 
 /** 需要时重建刻度（渲染项没变就直接复用上一次的 DOM）。 */
@@ -1430,6 +1472,42 @@ function refreshProgressTicks() {
   if (progress.ticksRev === progress.rev) return;
   positionProgressRail();
   buildProgressTicks();
+}
+
+/**
+ * 拉服务端会话**全局**检查点（刻度的唯一真源；`GET /v1/sessions/:id/marks`）。
+ * 切会话/收到新 assistant 定稿时重拉；请求在飞时只记一个 pending，落地后再补拉一次。
+ * 失败（老服务端没这条路由 / 网络）⇒ 清空刻度并整条隐藏。**不许**退回用 `state.items` 自算：
+ * 那只能看到懒加载范围内的一部分检查点，正是用户报的错。
+ */
+async function loadMarks(id) {
+  if (!id) return;
+  if (state.marksLoading) {
+    state.marksPending = true;
+    return;
+  }
+  state.marksLoading = true;
+  try {
+    const data = await api(`/v1/sessions/${encodeURIComponent(id)}/marks`);
+    if (state.sessionId !== id) return; // 切会话了：晚到的回包丢掉
+    state.marks = Array.isArray(data?.marks) ? data.marks : [];
+    state.marksTruncated = data?.truncated === true;
+  } catch {
+    if (state.sessionId !== id) return;
+    state.marks = [];
+    state.marksTruncated = false;
+  } finally {
+    state.marksLoading = false;
+    if (state.sessionId === id) {
+      progressInvalidate();
+      if ($("scroll-progress")?.classList.contains("active")) refreshProgressTicks();
+      drawProgress();
+    }
+    if (state.marksPending) {
+      state.marksPending = false;
+      loadMarks(state.sessionId).catch(() => {});
+    }
+  }
 }
 
 /** 常驻 3px / 激活 6px + 刻度显隐都挂在容器的 `.active` 上。 */
@@ -1471,32 +1549,113 @@ function updateProgressPreview(clientY) {
   preview.hidden = !preview.textContent;
 }
 
+/** 跳转请求合流：拖动时每帧都会来一个序号，正在拉页就先记住最后一个（避免请求风暴）。 */
+const markJump = { busy: false, pending: -1 };
+
 /**
- * 手指/鼠标 y → `#messages.scrollTop`：**线性、每帧直接赋值**（无平滑动画、无 scrollIntoView、
- * 不在刻度处停顿）。拖动/点击都算用户意图 ⇒ 清 `state.pinned`（流式增量不再把视图拽回底部）。
+ * 手指/鼠标 y → 刻度序号 → 跳到该检查点。**p 只决定序号**（`markSeekIndex`），
+ * 不吸附到像素位置、不做线性滚动（PLAN r5 §0.1）。手势 = 显式跳转 ⇒ 关跟随闸。
  */
 function progressSeek(clientY) {
-  const box = $("messages");
-  if (!box) return;
-  const target = progressScrollTop({
-    contentPx: box.scrollHeight,
-    viewportPx: box.clientHeight,
-    railTopPx: progress.railTop,
-    railHeightPx: progress.railHeight,
-    fingerY: clientY,
-  });
-  if (box.scrollTop !== target) box.scrollTop = target;
+  const marks = state.marks ?? [];
+  if (!marks.length || !(progress.railHeight > 0)) return;
+  const p = (clientY - progress.railTop) / progress.railHeight;
+  const k = markSeekIndex(p, marks.length);
   state.pinned = false;
-  state.lastScrollTop = box.scrollTop;
-  // 拖到最底那一帧别让「回到底部」按钮闪一下（复核 #4）：只按真实贴底状态决定可见性
-  $("btn-jump").hidden = isPinned($("messages"));
   drawProgress();
   updateProgressPreview(clientY);
+  seekMark(k);
 }
 
-/** 渲染项变了 / 尺寸变了：高度表与刻度一起失效，位置重贴一次。 */
+/** 发起一次跳转；上一次的 `around` 还在飞就先记下序号，落地后再跳。 */
+function seekMark(index) {
+  const marks = state.marks ?? [];
+  if (index < 0 || index >= marks.length) return;
+  if (markJump.busy) {
+    markJump.pending = index;
+    return;
+  }
+  jumpToMark(index);
+}
+
+/**
+ * 跳到第 k 条检查点（PLAN r5 §0.1 / P2）：
+ * ① `entryId` 已在已加载条目里 ⇒ 上边缘贴视口顶；
+ * ② 没加载过 ⇒ 先 `history?around=<entryId>` 取回该条邻域，重建列表（保留 live 尾部）后再滚过去 ——
+ *    「拖到没加载的检查点」必须能触发懒加载，不许点了没反应。
+ * **必须**关掉 `state.pinned`：否则紧跟的 block/turnEnd 事件会把视图拽回底部。
+ */
+async function jumpToMark(index) {
+  const mark = (state.marks ?? [])[index];
+  if (!mark) return;
+  state.pinned = false;
+  $("btn-jump").hidden = isPinned($("messages"));
+  const loaded = state.items[progress.entryIndex.get(mark.entryId)] ?? null;
+  if (loaded) {
+    scrollItemTop(loaded);
+    return;
+  }
+  markJump.busy = true;
+  try {
+    const ok = await loadMarkNeighborhood(mark.entryId);
+    if (!ok) return;
+    const landed = state.items[progress.entryIndex.get(mark.entryId)] ?? null;
+    if (landed) scrollItemTop(landed);
+  } finally {
+    markJump.busy = false;
+    const next = markJump.pending;
+    markJump.pending = -1;
+    if (next >= 0 && next !== index) jumpToMark(next);
+  }
+}
+
+/**
+ * 取回某检查点附近的一页历史（`history?around=<entryId>`），用回包重建列表并保留 live 尾部。
+ * `404 unknown_entry` ⇒ 提示「该检查点已不存在」并重拉 marks（会话被压缩/分叉后会发生）。
+ * 这一页是**目标邻域**（可能不在会话尾部），所以不写本地历史缓存。
+ */
+async function loadMarkNeighborhood(entryId) {
+  const id = state.sessionId;
+  if (!id) return false;
+  try {
+    const hist = await api(historyAroundQuery(id, entryId, HISTORY_PAGE_SIZE));
+    if (state.sessionId !== id) return false; // 期间切了会话
+    const page = hist?.messages ?? [];
+    state.historyRaw = page;
+    state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : page.length;
+    state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(page);
+    state.historyHasMore = hist?.hasOlder ?? page.length < state.historyTotal;
+    renderHistoryPreservingLive({ keepScroll: true });
+    renderHistoryMore();
+    return true;
+  } catch (err) {
+    if (err.code === "unknown_entry") {
+      toast("该检查点已不存在");
+      loadMarks(id).catch(() => {});
+      return false;
+    }
+    showError(`跳转失败：${err.message}`);
+    return false;
+  }
+}
+
+/**
+ * 跳转落点唯一语义：目标条目**上边缘贴视口顶部**，跳完不做二次纠偏（避免来回抖）。
+ * `rect` 是缩放后的视口 px（`.messages` 有 zoom 档位），`scrollTop` 是本地下 px ⇒ 除以 scale。
+ */
+function scrollItemTop(item) {
+  const box = $("messages");
+  if (!box || !item?.el) return;
+  const boxRect = box.getBoundingClientRect();
+  const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
+  const delta = (item.el.getBoundingClientRect().top - boxRect.top) / scale;
+  if (Math.abs(delta) > 0.5) box.scrollTop += delta;
+  state.lastScrollTop = box.scrollTop;
+}
+
+/** 渲染项变了 / 尺寸变了：刻度失效，位置重贴一次。 */
 function progressRemeasure() {
-  progressInvalidate({ heights: true });
+  progressInvalidate();
   positionProgressRail();
   scheduleProgress();
 }
@@ -1563,9 +1722,8 @@ function bindScrollProgress() {
   // 消息区尺寸变了（窗口缩放 / 输入框长高 / 字号档位）：轨道重贴 + 窗口块重画
   if ("ResizeObserver" in window) {
     new ResizeObserver(() => {
-      // 窗口宽度变了 ⇒ 每条消息的换行高度也变了：高度表与刻度必须一起失效（复核 #2），
-      // 否则旋转/拖窗口后刻度停在旧位置、拖拽比例也跟着错。
-      progressInvalidate({ heights: true });
+      // 尺寸变了：可见刻度范围要重算（刻度位置本身与像素无关，不必重量）
+      progressInvalidate();
       positionProgressRail();
       scheduleProgress();
     }).observe($("messages"));
@@ -2233,6 +2391,8 @@ function handleEvent(ev) {
       item.streaming = false;
       flushPatch(item);
       noteCurrentRead();
+      // 本轮定稿 ⇒ 服务端多了一条 ai 检查点：重拉全局刻度（不占用贴底/跟随那条路径）
+      loadMarks(state.sessionId).catch(() => {});
       // 轮次结束：贴底才收尾（走闸门，不再无条件跟随）
       relocateFor("turnEnd");
       break;
@@ -2723,6 +2883,11 @@ async function openSession(id) {
   state.historyNextBefore = null;
   state.historyHasMore = false;
   state.historyLoadingOlder = false;
+  // 刻度是「当前会话」的全局检查点：切会话先清空（旧会话的刻度比没有刻度更糟）
+  state.marks = [];
+  state.marksTruncated = false;
+  progress.entryIndex = new Map();
+  progressInvalidate();
   state.streaming = false;
   state.stats = null;
   state.usage = null;
@@ -2782,6 +2947,8 @@ async function openSession(id) {
   connectStream();
   refreshStats();
   loadThinking(id).catch(() => {});
+  // 全局检查点（刻度）：与历史分页并行拉，晚到也不影响首屏
+  loadMarks(id).catch(() => {});
   // 会话列表不在这里重拉：start() 已经拉过，改名/新建走 session_renamed 事件与对应入口。
 }
 
@@ -3223,20 +3390,45 @@ function applyTopbarChrome() {
 }
 
 /**
- * 折叠/展开前后钉住「当前视口顶部那条消息」（W1-c）：主区宽度变了会重排，
- * 不锚定的话滚动条会跳到别的位置。返回锚点元素 + 它距滚动容器顶的距离。
+ * 记「视口顶部第一条消息」的锚：`{entryId, index, offsetPx}`（offsetPx = 它距滚动容器顶的距离，本地 px）。
+ *
+ * **不能存 DOM 元素**：`renderMessages` 会把整棵子树换掉，旧元素脱离文档后 rect 全 0，
+ * 恢复时算出的 drift 是负数 ⇒ 视野上移进刚 prepend 的旧内容（AUDIT W5/S1，用户报的「焦点跳变」）。
+ * 身份用 `entryId`（`blocksToItems` 带进 item），老消息没有 id 时退回下标。
  */
 function captureScrollAnchor() {
   const box = $("messages");
-  const top = box.getBoundingClientRect().top;
-  const first = [...box.querySelectorAll(".msg")].find((el) => el.getBoundingClientRect().bottom > top + 1);
-  return first ? { el: first, offset: first.getBoundingClientRect().top - top } : null;
+  if (!box) return null;
+  const boxRect = box.getBoundingClientRect();
+  const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
+  const top = boxRect.top;
+  const index = state.items.findIndex((item) => item.el && item.el.getBoundingClientRect().bottom > top + 1);
+  if (index < 0) return null;
+  const item = state.items[index];
+  return {
+    entryId: item.entryId ?? null,
+    index,
+    offsetPx: (item.el.getBoundingClientRect().top - top) / scale,
+  };
 }
 
+/**
+ * 重画后按**新**元素恢复锚点：先按 `entryId` 认身份，认不到（该条没有 id）才退回按旧下标取新 item。
+ * 内容真的被换掉了（压缩/分叉/整页替换）就不猜 scrollTop —— 只记一条审计日志，绝不硬补。
+ */
 function restoreScrollAnchor(anchor) {
   if (!anchor) return;
   const box = $("messages");
-  const drift = anchor.el.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset;
+  if (!box) return;
+  let item = anchor.entryId ? state.items.find((it) => it.entryId === anchor.entryId) : null;
+  if (!item) item = state.items[anchor.index] ?? null;
+  if (!item?.el) {
+    console.warn("[pi-hub] prepend 锚点丢失（entryId/下标都没命中），跳过滚动恢复", anchor);
+    return;
+  }
+  const boxRect = box.getBoundingClientRect();
+  const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
+  const drift = (item.el.getBoundingClientRect().top - boxRect.top) / scale - anchor.offsetPx;
   if (Math.abs(drift) > 0.5) box.scrollTop += drift;
 }
 
@@ -3959,6 +4151,10 @@ function wire() {
     $("btn-jump").hidden = state.pinned;
     // 窗口块只跟着 scroll 更新（合帧，不重建 DOM）
     scheduleProgress();
+    // 上翻到阈值内就自动 prepend 一页更早历史（按钮仍保留；到底后 historyHasMore=false 自己停）
+    if (top < OLDER_SCROLL_THRESHOLD_PX && state.historyHasMore && !state.historyLoadingOlder) {
+      loadOlderHistory().catch(() => {});
+    }
   });
   $("btn-jump").addEventListener("click", scrollToBottom);
   bindScrollProgress();

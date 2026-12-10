@@ -247,7 +247,12 @@ check("思考块统一叫「思考过程」", app.includes('summaryLabel.textCon
 
 // ---------- 17) 错误从 3.2s toast 升级成常驻横幅（P1-9） ----------
 check("HTML 有常驻错误横幅 + 关闭按钮", html.includes('id="error-banner"') && html.includes('id="error-banner-close"'));
-check("横幅在顶栏之后、消息区之前（不挡输入框）", html.indexOf('id="error-banner"') > html.indexOf('class="topbar"') && html.indexOf('id="error-banner"') < html.indexOf('id="messages"'));
+// P4（r5）：旧口径要求横幅在 `#app` 里（顶栏之后、消息区之前）；但 `#app.screen` 是 `position: fixed`
+// 层叠上下文，放里面时 z-index 只在 #app 内部比较，根上下文里抽屉会整棵盖住它（与 #update-banner 同根因）。
+// 新口径：挂在 `<body>` 直下（`.app` 之外），仍排在消息区之后 ⇒ 同样不挡输入框。
+const appSection = html.slice(html.indexOf('<section id="app"'), html.indexOf("<!-- 会话抽屉"));
+check("常驻错误横幅在 .app 之外（body 直下，脱离 fixed 层叠上下文）", appSection.indexOf('id="error-banner"') < 0 && html.includes('id="error-banner"'));
+check("横幅仍排在消息区之后（不挡输入框/发送键）", html.indexOf('id="error-banner"') > html.indexOf('id="messages"'));
 check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
 check("保留手动关闭", app.includes('$("error-banner-close").addEventListener("click", hideError)') && /function hideError\(\)/.test(app));
 for (const [fn, msg] of [
@@ -758,15 +763,15 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
 }
 
-// W6-lite 双刻度：user 轮首 + ai 定稿回答，两类样式必须真不同
+// W6-lite 双刻度：user 轮首 + ai 定稿回答，两类样式必须真不同（r5：刻度来自服务端 marks）
 {
   check(
     "buildProgressTicks 按 progressTickMarks 的 kind 上 class",
-    app.includes("progressTickMarks(items)") && app.includes("tick.className = `scroll-progress-tick ${kind}`") && app.includes('mark.kind === "ai" ? "ai" : "user"'),
+    app.includes("progressTickMarks(state.marks)") && app.includes("tick.className = `scroll-progress-tick ${kind}`") && app.includes('mark.kind === "ai" ? "ai" : "user"'),
   );
   check(
     "拖动预览与刻度同源（两类都参与），预览文案取 mark.preview",
-    app.includes("ticks.push({ ratio, preview: mark.preview, kind })"),
+    app.includes("ticks.push({ ratio, preview: mark.preview, kind, index: mark.index, entryId: mark.entryId })"),
   );
   const userTick = /\.scroll-progress-tick\.user\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   const aiTick = /\.scroll-progress-tick\.ai\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
@@ -775,6 +780,44 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /var\(--accent\)/.test(userTick) && /var\(--fg-dim\)\s*55%/.test(aiTick) && userTick !== aiTick,
   );
   check("CSS 两类刻度长度不同：user 比轨道宽 2px（left/right:-1px），ai 与轨道等宽（0）", /left:\s*-1px/.test(userTick) && /right:\s*-1px/.test(userTick) && /left:\s*0/.test(aiTick) && /right:\s*0/.test(aiTick));
+}
+
+// W5/PF-W（r5）：全局刻度按次数均分 + 跳转可触发懒加载 + prepend 锚点按 entryId
+{
+  check(
+    "刻度来自服务端 /marks（app.js 真有这条请求，不是用 items 自算）",
+    app.includes('api(`/v1/sessions/${encodeURIComponent(id)}/marks`)') && app.includes("state.marks = Array.isArray(data?.marks)"),
+  );
+  check("刻度位置走 markRatio(k, n)，不再有像素比例 progressTickRatio", app.includes("markRatio(mark.index, total)") && !app.includes("progressTickRatio"));
+  check("窗口块由可见刻度序号算（markWindow），不用 progressWindow 的像素块", app.includes("markWindow(state.marks, range.first, range.last)") && !app.includes("progressWindow("));
+  check(
+    "拖动/点按只决定序号（markSeekIndex），没有线性落点 progressScrollTop",
+    app.includes("markSeekIndex(p, marks.length)") && !app.includes("progressScrollTop("),
+  );
+  // P2：跳转必须先关跟随闸（否则后续 block/turnEnd 把视图拽回底部）
+  const jumpBody = app.slice(app.indexOf("async function jumpToMark("), app.indexOf("async function loadMarkNeighborhood("));
+  check("跳转函数里 state.pinned = false（关跟随闸）", jumpBody.includes("state.pinned = false;") && jumpBody.length > 200);
+  check(
+    "未加载的检查点走 history?around= 拉页（跳转能触发懒加载）",
+    app.includes("historyAroundQuery(id, entryId, HISTORY_PAGE_SIZE)") && app.includes("loadMarkNeighborhood(mark.entryId)"),
+  );
+  check("404 unknown_entry 提示「该检查点已不存在」并重拉 marks", app.includes('err.code === "unknown_entry"') && app.includes("该检查点已不存在"));
+  // P3：锚点存「身份 + 偏移」，不许再存 DOM 元素
+  const captureBody = app.slice(app.indexOf("function captureScrollAnchor("), app.indexOf("function restoreScrollAnchor("));
+  check(
+    "captureScrollAnchor 存 {entryId, index, offsetPx}（不存 DOM 元素）",
+    captureBody.includes("entryId: item.entryId ?? null") && captureBody.includes("index,") && captureBody.includes("offsetPx:") && !captureBody.includes("return first"),
+  );
+  const restoreBody = app.slice(app.indexOf("function restoreScrollAnchor("), app.indexOf("// ---------- 设置面（X4"));
+  check(
+    "restoreScrollAnchor 按 entryId 找**新** item（退而按下标）",
+    restoreBody.includes("state.items.find((it) => it.entryId === anchor.entryId)") && restoreBody.includes("state.items[anchor.index]"),
+  );
+  check(
+    "restoreScrollAnchor 不读 anchor.el（脱离文档的旧元素 rect 全 0 ⇒ drift 为负、视野上移）",
+    !restoreBody.includes("anchor.el") && restoreBody.includes("item.el.getBoundingClientRect()"),
+  );
+  check("上翻到阈值自动加载更早一页（OLDER_SCROLL_THRESHOLD_PX）", /const OLDER_SCROLL_THRESHOLD_PX = \d+;/.test(app) && /top < OLDER_SCROLL_THRESHOLD_PX && state\.historyHasMore && !state\.historyLoadingOlder/.test(app));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

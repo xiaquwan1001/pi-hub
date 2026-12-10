@@ -1055,6 +1055,23 @@ select:focus {
   opacity: 1;
 }
 
+/* 刻度被服务端扫描窗口截断（会话过长 ⇒ 旧刻度缺失）：轨道顶端画一段虚线提示，
+   不伪造缺失的刻度（PLAN `.pi/plans/r5-paging-focus/PLAN.md` §1.1 / §0.1）。 */
+.scroll-progress.truncated .scroll-progress-track::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: -6px;
+  height: 6px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--fg-dim) 65%, transparent) 0 2px,
+    transparent 2px 4px
+  );
+}
+
 /* 刻度双标记（PLAN `.pi/plans/r4-web-update/PLAN.md` §6.1）：长度与颜色双重区分
    - `.user` 轮首（该轮 user 发言）：比轨道宽 2px（轨道 3px 时 5px、激活 6px 时 8px）、亮色 `--accent`；
    - `.ai` 该轮定稿回答：与轨道等宽（更短）、`--fg-dim` 55% 透明，不抢 user 的视觉重量。 */

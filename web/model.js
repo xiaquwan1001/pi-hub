@@ -288,7 +288,9 @@ export function blocksToItems(messages) {
   const items = [];
   for (const m of list) {
     if (m?.role === "user") {
-      items.push({ role: "user", text: m.text ?? "", ts: m.ts, el: null, refs: null });
+      // `entryId` 是服务端检查点（`/marks`）与分页（`nextBefore`/`around`）的同一把钥匙：
+      // 渲染项必须带着它，否则「刻度 → 已加载条目」和 prepend 锚点都没法按身份复原。
+      items.push({ role: "user", entryId: rawEntryId(m), text: m.text ?? "", ts: m.ts, el: null, refs: null });
       continue;
     }
     if (m?.role !== "assistant") continue;
@@ -314,6 +316,7 @@ export function blocksToItems(messages) {
     }
     items.push({
       role: "assistant",
+      entryId: rawEntryId(m),
       blocks: ordered,
       // 兼容视图（turnTails / 复制 / 朗读 / 历史测试都读它们）：文本由块聚合而来，不在渲染时另算一份
       text: ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n"),
@@ -1107,12 +1110,12 @@ export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) 
 
 // ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
 //
-// 口径与安卓 `ChatScrollBar.kt` 同一套（PLAN `.pi/plans/chat-scroll-r2/PLAN.md` §1）：
-// - 「内容里的位置」一律从**底部**量（安卓是 reverseLayout；网页的 `scrollTop` 从顶部量，方向相反）；
-// - 轨道顶 = 最旧、轨底 = 最新，手指归一 `p = (fingerY - railTop) / railHeight`；
-// - 落点**线性**：Δy 走多远，内容就按 `contentPx / railHeightPx` 的比例走多远，不看段首、不吸附；
-// - 轮首（每条 user 消息）与定稿回答（turnTails 的 reply）各画一种刻度当标记，
-//   不参与落点计算，也不做触感/停顿。
+// 刻度口径 = PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1（r5 起，与安卓同一套）：
+// - 刻度集合来自**服务端** `GET /v1/sessions/:id/marks`（会话全局检查点，与已加载多少页无关）；
+// - 位置按**序号**均分：`markRatio(k, n) = (k + 0.5) / n`（k 从 0 起、0 = 最旧）——
+//   短内容不会把触点挤在一起，像素长度完全不参与；
+// - 拖动/点按只决定序号：`markSeekIndex(p, n) = clamp(floor(p * n), 0, n-1)`；
+// - 窗口块按「首/末可见刻度序号」给：`markWindow(marks, i, j)`，高度下限 `PROGRESS_WINDOW_MIN_RATIO`。
 // 这里全是纯函数（`test/web-model.mjs` 直接 import）：测量与画图在 `web/app.js`。
 
 /** 可见窗口块的最小/最大高度比例（块不短于 6px 视觉，最长不超过半屏）。 */
@@ -1125,9 +1128,6 @@ export const PROGRESS_PREVIEW_MAX_CHARS = 40;
 /** 右缘命中区宽度（px）：只有这条竖条内起手才被进度条接管。 */
 export const PROGRESS_HIT_WIDTH_PX = 18;
 
-/** 一条渲染项高度都没测到时用的估值（px，同安卓 `SCROLL_BAR_ESTIMATED_ROW_PX`）。 */
-export const PROGRESS_ESTIMATED_ROW_PX = 200;
-
 /**
  * 手指 y（视口坐标）→ `#messages.scrollTop` 目标值。**线性、不吸附、不读段数组**：
  * 结果只由 content/viewport/rail 几何决定，换成另一组段首答案一个字节都不变。
@@ -1135,6 +1135,9 @@ export const PROGRESS_ESTIMATED_ROW_PX = 200;
  * 距底部目标 `o = (1 - p) * maxScroll`（clamp 0..maxScroll，`maxScroll = contentPx - viewportPx`），
  * 再换算成顶部量的 `scrollTop = maxScroll - o`，等价于 `p * maxScroll`（PLAN §1.1）。
  * 分母是**可滚距离**、不是内容总高：整条轨道都是有效行程，不会在底部留一段拖了不动的死区。
+ *
+ * r5 起**落点不再走这条映射**（PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1：`p` 只决定刻度序号，
+ * 由 `markSeekIndex` + 跳转到该检查点）。保留它是 chat-scroll-r2 门禁与单测钉住的线性映射口径。
  *
  * @param {{contentPx:number, viewportPx:number, railTopPx:number, railHeightPx:number, fingerY:number}} geo
  * @returns {number} 目标 `scrollTop`（0 = 最旧，content-viewport = 最新）
@@ -1170,97 +1173,123 @@ export function shouldRelocate({ pinned = false, reason = "growth", grewByBlock 
 }
 
 /**
- * 可见窗口块（比例）：块顶 `1 - (offsetFromBottom + viewport) / content`、块高 `viewport / content`
- * （clamp 0.06..0.55）。网页的 `offsetFromBottom = scrollHeight - scrollTop - clientHeight`，
- * 代入后块顶就是 `scrollTop / content`；块顶再夹到 `[0, 1 - 块高]`，到底时块不会溢出轨道。
+ * 第 k 条刻度（0 = 最旧）在轨道上的 y 比例：`(k + 0.5) / n`，n = 服务端返回的刻度数。
  *
- * @param {{contentPx:number, viewportPx:number, scrollTop:number}} pos
+ * 按**次数**均分、不按像素长度（PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1）：
+ * 一段只有一句话的轮次和一段满屏长文占同样一格，短内容不会把触点挤在一起。
+ * `k` 越界一律夹到 `[0, n-1]`（拖动到轨底那一格给最后一条刻度）。
+ *
+ * @param {number} k 刻度序号（0 = 最旧）
+ * @param {number} n 刻度总数
+ * @returns {number} 0..1（0 = 轨道顶，1 = 轨道底）
+ */
+export function markRatio(k, n) {
+  const count = Math.floor(Number(n) || 0);
+  if (count <= 0) return 0;
+  const index = Math.min(count - 1, Math.max(0, Math.floor(Number(k) || 0)));
+  return (index + 0.5) / count;
+}
+
+/**
+ * 手指在轨道上的归一位置 `p` → 刻度序号：`clamp(floor(p * n), 0, n-1)`。
+ * `p` 只决定**序号**，不决定像素落点（落点 = 该检查点条目的上边缘贴视口顶）。
+ *
+ * @param {number} p 0..1（0 = 轨道顶/最旧）
+ * @param {number} n 刻度总数
+ * @returns {number} 刻度序号；`n <= 0` ⇒ -1（没有刻度时不该接管拖动）
+ */
+export function markSeekIndex(p, n) {
+  const count = Math.floor(Number(n) || 0);
+  if (count <= 0) return -1;
+  const finger = Number(p);
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(finger) ? finger : 0));
+  return Math.min(count - 1, Math.max(0, Math.floor(clamped * count)));
+}
+
+/**
+ * 可见窗口块：由「视口里首/末可见刻度的序号」给出（不再用像素比例）。
+ *
+ * `top = i / n`、`bottom = (j + 1) / n`，块高 `bottom - top` 夹到
+ * `[PROGRESS_WINDOW_MIN_RATIO, PROGRESS_WINDOW_MAX_RATIO]`，块顶再夹到 `[0, 1 - 块高]`
+ * （到底时块不溢出轨道）。视口里一个刻度都没有（超长单条）时调用方传 i = j = 最近的刻度序号，
+ * 块自然退化成最小高度。
+ *
+ * @param {Array<any>} marks 服务端刻度（只用长度 = n）
+ * @param {number} firstVisibleMarkIndex 首可见刻度序号；-1/NaN 夹到 0
+ * @param {number} lastVisibleMarkIndex 末可见刻度序号；小于首可见时取首可见
  * @returns {{top:number, height:number}} 0 = 最旧/轨道顶，1 = 最新/轨道底
  */
-export function progressWindow({ contentPx = 0, viewportPx = 0, scrollTop = 0 }) {
-  const content = Number(contentPx) || 0;
-  const viewport = Number(viewportPx) || 0;
-  if (content <= 0 || viewport <= 0) return { top: 0, height: PROGRESS_WINDOW_MIN_RATIO };
-  const height = Math.min(PROGRESS_WINDOW_MAX_RATIO, Math.max(PROGRESS_WINDOW_MIN_RATIO, viewport / content));
-  const top = Math.min(1 - height, Math.max(0, (Number(scrollTop) || 0) / content));
-  return { top, height };
+export function markWindow(marks, firstVisibleMarkIndex, lastVisibleMarkIndex) {
+  const n = Array.isArray(marks) ? marks.length : 0;
+  if (n <= 0) return { top: 0, height: PROGRESS_WINDOW_MIN_RATIO };
+  const clampIndex = (value) => {
+    const index = Math.floor(Number(value));
+    if (!Number.isFinite(index)) return 0;
+    return Math.min(n - 1, Math.max(0, index));
+  };
+  const first = clampIndex(firstVisibleMarkIndex);
+  const last = Math.max(first, clampIndex(lastVisibleMarkIndex));
+  const top = first / n;
+  const span = (last + 1) / n - top;
+  const height = Math.min(PROGRESS_WINDOW_MAX_RATIO, Math.max(PROGRESS_WINDOW_MIN_RATIO, span));
+  return { top: Math.min(top, 1 - height), height };
 }
 
 /**
- * 每行上边缘距内容底部的像素（行间距算在该行下方）：段首刻度位置 = `1 - tops[i] / content`。
- * 逐行累加，`rowHeights` 与渲染项同序（顶 → 底）。
+ * 服务端 `/marks` → 刻度渲染列表（纯搬运 + 预览再截一次）。
  *
- * @param {number[]} rowHeights 每行高度（px，未测得的先用 `progressRowHeights` 估好）
- * @param {number} [gapPx] 相邻两行之间的间距（`.messages` 的 flex row-gap）
- * @returns {number[]}
+ * 服务端已经是「一轮一条 user + 该轮最后一条有正文的 ai」的口径，这里**不再**从 items 自算任何刻度
+ * （那正是用户报的错：只看得到已加载范围内的检查点）。`index` 保留服务端序号 k（它决定 `markRatio`），
+ * 所以缺 `entryId` 的刻度只跳过绘制、不挤占别人的位置。
+ *
+ * @param {Array<{entryId?:string, kind?:string, preview?:string, turnIndex?:number}>} marks
+ * @returns {Array<{index:number, entryId:string, kind:"user"|"ai", preview:string, turnIndex:number|null}>}
  */
-export function progressRowTops(rowHeights, gapPx = 0) {
-  const rows = Array.isArray(rowHeights) ? rowHeights : [];
-  const gap = Number(gapPx) || 0;
-  const tops = new Array(rows.length);
-  let fromBottom = 0;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    fromBottom += (Number(rows[i]) || 0) + (i < rows.length - 1 ? gap : 0);
-    tops[i] = fromBottom;
-  }
-  return tops;
-}
-
-/**
- * 未测得的高度用**已测得项的中位数**估（安卓同一口径，避免首帧/隐藏态刻度乱跳）；
- * 一个都没测到（首帧空内容）用 `fallbackPx`。
- *
- * @param {Array<number|null|undefined>} measured 按行序；null/0 = 未测得
- * @param {number} [fallbackPx]
- * @returns {number[]}
- */
-export function progressRowHeights(measured, fallbackPx = PROGRESS_ESTIMATED_ROW_PX) {
-  const rows = Array.isArray(measured) ? measured : [];
-  const known = rows.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
-  const median = known.length ? known[Math.floor(known.length / 2)] : fallbackPx;
-  return rows.map((v) => (Number.isFinite(v) && v > 0 ? v : median));
-}
-
-/**
- * 段首刻度在轨道上的 y 比例（0 = 轨道顶/最旧，1 = 轨道底/最新）。
- * 只用于画 2px 标记：**不参与落点计算**。
- */
-export function progressTickRatio(startPxFromBottom, contentPx) {
-  const content = Number(contentPx) || 0;
-  if (content <= 0) return 0;
-  return Math.min(1, Math.max(0, 1 - (Number(startPxFromBottom) || 0) / content));
-}
-
-/**
- * 侧边进度条上的刻度集合（PLAN `.pi/plans/r4-web-update/PLAN.md` §6.1）：两类标记。
- *
- * - `kind:"user"` = 每轮 user 条目（轮首，现状不变）；
- * - `kind:"ai"`   = 该轮**最后一条定稿且有正文**的 assistant（判据复用 `turnTails` 的 `reply`）。
- *   正在流式的那条不标：刻度跟着文本长会一路往下跳，而且「正式回答」还没成形。
- *
- * 位置用 `index`（渲染项下标）而不是像素：像素落点由 app.js 用 `progressRowTops` 算，
- * 这条纯函数只回答「哪些行有刻度、哪种刻度、预览写什么」。
- *
- * @param {Array<{role?:string, text?:string, streaming?:boolean}>} items
- * @returns {Array<{index:number, kind:"user"|"ai", preview:string}>} 按 index 升序
- */
-export function progressTickMarks(items) {
-  const list = Array.isArray(items) ? items : [];
-  const marks = [];
-  list.forEach((item, index) => {
-    if (item?.role !== "user") return;
-    marks.push({ index, kind: "user", preview: progressPreviewText(item.text) });
+export function progressTickMarks(marks) {
+  const list = Array.isArray(marks) ? marks : [];
+  const out = [];
+  list.forEach((mark, index) => {
+    const entryId = typeof mark?.entryId === "string" ? mark.entryId : "";
+    if (!entryId) return; // 没有 entryId 的刻度跳不过去，画了也点不动
+    out.push({
+      index,
+      entryId,
+      kind: mark.kind === "ai" ? "ai" : "user",
+      preview: progressPreviewText(mark.preview ?? ""),
+      turnIndex: Number.isFinite(Number(mark.turnIndex)) ? Number(mark.turnIndex) : null,
+    });
   });
-  for (const tail of turnTails(list)) {
-    const reply = tail.reply;
-    // 只有正文的回答才算「对用户的正式回答/汇报」：空回答（abort / 只跑工具）与流式中那条都跳过
-    if (!reply || reply.streaming) continue;
-    if (!String(reply.text ?? "").trim()) continue;
-    const index = list.indexOf(reply);
-    if (index < 0) continue;
-    marks.push({ index, kind: "ai", preview: progressPreviewText(reply.text) });
-  }
-  return marks.sort((a, b) => a.index - b.index);
+  return out;
+}
+
+/**
+ * 刻度 → 它在**已加载**渲染项里的下标；拿不到（该检查点还没加载）返回 -1。
+ * 映射靠 `entryId`（`blocksToItems` 与 live 项都带这个字段），不用轮次序号猜。
+ *
+ * @param {{entryId?:string}} mark
+ * @param {Array<{entryId?:string|null}>} items
+ * @returns {number}
+ */
+export function resolveMarkItemIndex(mark, items) {
+  const id = typeof mark?.entryId === "string" ? mark.entryId : "";
+  if (!id) return -1;
+  const list = Array.isArray(items) ? items : [];
+  return list.findIndex((item) => item?.entryId === id);
+}
+
+/**
+ * 历史请求路径（`around` 分支）：以 entryId 为中心取前后各约 limit/2 条。
+ * 服务端在会话首/尾夹紧；`around` 不在会话里 ⇒ 404 `unknown_entry`（调用方提示「该检查点已不存在」）。
+ *
+ * @param {string} sessionId
+ * @param {string} entryId
+ * @param {number} [limit]
+ * @returns {string}
+ */
+export function historyAroundQuery(sessionId, entryId, limit = 60) {
+  const base = `/v1/sessions/${encodeURIComponent(sessionId ?? "")}/history`;
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 60;
+  return `${base}?limit=${cap}&around=${encodeURIComponent(entryId ?? "")}`;
 }
 
 /**

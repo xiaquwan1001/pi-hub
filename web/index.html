@@ -86,12 +86,6 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
-      <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框 -->
-      <div id="error-banner" class="error-banner" role="alert" hidden>
-        <span id="error-banner-text"></span>
-        <button id="error-banner-close" type="button" aria-label="关闭错误提示" title="关闭">✕</button>
-      </div>
-
       <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置 -->
       <div id="history-more" class="history-more" hidden>
         <button id="btn-load-history" type="button">加载更早</button>
@@ -184,6 +178,14 @@
       </div>
     </aside>
     <div id="scrim" class="scrim" hidden></div>
+
+    <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面时 z-index:44 只在 #app 内部
+         比较，根上下文里抽屉（z-index:40）会把整棵 #app 连同横幅一起盖住（与 #update-banner 同根因）。 -->
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-banner-text"></span>
+      <button id="error-banner-close" type="button" aria-label="关闭错误提示" title="关闭">✕</button>
+    </div>
 
     <!-- 自动更新提示：只在「库里有更新版」时出现（服务端 /v1/update，24 h 一次），可关闭。
          更新内容（少则 3 条 / 展开全部）全部来自 API 的 server.newer，不在前端硬编码 changelog。
