@@ -5,6 +5,13 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.23.2 — 2026-12-10
+
+**发布补号**：v0.23.1 的 npm 发布被 registry 以「previously staged version」卡住（同号暂存条目无法 approve，`npm stage list` 已空），
+按 npm 规则同一版本号不能重发，故补 0.23.2。代码与 v0.23.1 相同（`989210b`），只改版本号。
+
+- 内容同 v0.23.1：`stop --port` 不再被 cgroup 兜底误拒（身份可核实即放行；不可核实才拒杀）+ 子进程补 `PI_HUB_URL`。
+
 ## v0.23.1 — 2026-12-10
 
 **修 `stop --port` 误拒（cgroup 兜底判据太宽）+ 补 `PI_HUB_URL` 注入**
