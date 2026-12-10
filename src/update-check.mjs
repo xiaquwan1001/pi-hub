@@ -1,5 +1,7 @@
 // 更新检查：GET /v1/update 背后的纯函数 + 上游取数（缓存 1 h）。
-// 取数顺序：spawn `curl -fsS --max-time 8`（继承宿主代理 env）→ Node https 直连兜底；
+// 取数顺序：spawn `curl -fsS --retry 0 --max-time 8`（继承宿主代理 env）→ Node https 直连兜底；
+// `--retry 0` 不能省：用户 ~/.curlrc 普遍带 `retry = 5` + `retry-all-errors`，代理回 403 时
+// curl 会把 0.9 s 的失败退避重试成 12.6 s 静默（实测，pi-hub update 因此被误判成「卡死」）；
 // 全失败回 {error}，绝不抛、绝不 500（PLAN C4）。
 //
 // 「改了什么」的真源是本机 CHANGELOG.md（src/changelog.mjs 解析，离线可用）：
@@ -87,23 +89,32 @@ export function tagToVersion(release) {
   return raw.trim().replace(/^[vV]/, "");
 }
 
+/** curl 的参数（纯函数，单测据它守住「--retry 0」这条防线）。 */
+export function curlArgs(url, { timeoutMs = UPDATE_FETCH_TIMEOUT_MS } = {}) {
+  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  // 连不上的时候别把整份预算都耗在建链上：连接超时 <= 3 s，总时限仍是 timeoutMs。
+  const connectSeconds = Math.max(1, Math.min(3, seconds));
+  return [
+    "-fsS",
+    // 显式关掉 ~/.curlrc 的 retry/retry-all-errors（见文件头注释），否则 403 会被退避重试拖成十几秒。
+    "--retry",
+    "0",
+    "--connect-timeout",
+    String(connectSeconds),
+    "--max-time",
+    String(seconds),
+    "-H",
+    "accept: application/vnd.github+json",
+    "-H",
+    "user-agent: pi-hub-update-check",
+    url,
+  ];
+}
+
 /** curl 优先（继承 HTTPS_PROXY）；失败抛错，由调用方决定是否走 Node 兜底。 */
 function curlJson(url, { timeoutMs = UPDATE_FETCH_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      "curl",
-      [
-        "-fsS",
-        "--max-time",
-        String(Math.ceil(timeoutMs / 1000)),
-        "-H",
-        "accept: application/vnd.github+json",
-        "-H",
-        "user-agent: pi-hub-update-check",
-        url,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const child = spawn("curl", curlArgs(url, { timeoutMs }), { stdio: ["ignore", "pipe", "pipe"] });
     const out = [];
     const err = [];
     child.stdout.on("data", (chunk) => out.push(chunk));

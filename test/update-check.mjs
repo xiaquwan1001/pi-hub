@@ -3,7 +3,7 @@
  * 更新检查（src/update-check.mjs）纯单测：不 spawn curl、不访问网络（fetchJson 全部注入）。
  * 覆盖：compareVersions（含 -pre）/ tagToVersion / C4 响应形状 / 1 h 缓存 / 上游全挂时回 error 不抛。
  */
-import { HUB_VERSION, UpdateChecker, compareVersions, tagToVersion, updateNotice } from "../src/update-check.mjs";
+import { HUB_VERSION, UpdateChecker, compareVersions, curlArgs, tagToVersion, updateNotice } from "../src/update-check.mjs";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -34,6 +34,18 @@ const check = (name, ok, detail = "") => {
   }
   check("compareVersions 反对称", compareVersions("1.2.3", "1.2.4") === -compareVersions("1.2.4", "1.2.3"));
   check("compareVersions 坏输入不抛", compareVersions("abc", "0.1.0") !== undefined && compareVersions(undefined, undefined) === 0);
+}
+
+// ---------- curl 参数（回归：403 曾被 ~/.curlrc 的 retry 拖成 12.6 s 静默） ----------
+{
+  const args = curlArgs("https://api.github.com/x", { timeoutMs: 8000 });
+  const at = (flag) => args[args.indexOf(flag) + 1];
+  check("curl 参数里有 --retry 0（不吃 ~/.curlrc 的 retry=5）", at("--retry") === "0", `got ${at("--retry")}`);
+  check("curl 总时限 = timeoutMs", at("--max-time") === "8", `got ${at("--max-time")}`);
+  check("curl 连接超时 <= 3 s（建链不吃光整份预算）", Number(at("--connect-timeout")) <= 3, `got ${at("--connect-timeout")}`);
+  check("curl 参数末尾是 URL", args[args.length - 1] === "https://api.github.com/x");
+  const tight = curlArgs("https://x", { timeoutMs: 1000 });
+  check("timeoutMs 很小时 max-time 不为 0", tight[tight.indexOf("--max-time") + 1] === "1", `got ${tight[tight.indexOf("--max-time") + 1]}`);
 }
 
 // ---------- tagToVersion ----------

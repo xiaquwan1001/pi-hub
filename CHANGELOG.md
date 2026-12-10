@@ -5,6 +5,19 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.4 — 2026-12-10
+
+**修 `pi-hub update` 静默十几秒（看起来像卡死）**
+
+- 根因不在网络本身：`curl` 继承 `~/.curlrc` 的 `retry = 5` + `retry-all-errors`，代理对 `api.github.com` 回
+  **403** 时会被退避重试 6 次 —— 实测 `pi-hub update --check` **13.6 s / 12.9 s**，全程零输出，用户按 ^C 判「超时没反应」。
+- 命令行显式带上 `--retry 0`（不吃 rc 的重试）+ `--connect-timeout ≤ 3 s`（建链别吃光整份预算）；
+  Node `https` 直连兜底本来就能 1.7 s 拿到 200，现在这条路真的轮得到。
+- 实测（本机）：取数 14.7 s → **0.68 s**；`pi-hub update --check` 13.6 s → **1.0–1.5 s**；
+  整条 `update --yes --force --no-restart`（查版本 → 装 → 核 PATH）**1.08 s**。
+- 回归：`test/update-check.mjs` 新增 5 条 `curlArgs` 断言（`--retry 0` / 总时限 / 连接超时 / URL 收尾），
+  `node test/check-syntax.mjs` 110/110、`bash .pi/plans/hub-gaps/gate.sh --all` = PASS（0 fail 0 skip）。
+
 ## v0.25.3 — 2026-12-10
 
 **侧栏排版 / 入口去重 + 会话与工作区手动刷新**
