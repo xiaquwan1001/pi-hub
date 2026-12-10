@@ -419,6 +419,17 @@ export function readHistory(file, opts = {}) {
   } catch {
     return [];
   }
+  const out = parseHistoryText(text);
+  return limit > 0 ? out.slice(-limit) : out;
+}
+
+/**
+ * 会话文件正文（整段或头/尾窗口）→ 规整历史（`readHistory` 与 `readHistoryWindowed` 共用）。
+ * 半行/坏行一律丢弃：窗口从行中间切进来时首尾行必然不完整。
+ * @param {string} text
+ * @returns {any[]}
+ */
+function parseHistoryText(text) {
   const out = [];
   // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant。
   // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
@@ -476,8 +487,100 @@ export function readHistory(file, opts = {}) {
       stopReason: m.stopReason ?? null,
     });
   }
-  return limit > 0 ? out.slice(-limit) : out;
+  return out;
 }
+/**
+ * 会话文件 → 历史消息 + 「是否只读到窗口」。
+ *
+ * `/marks` 要给**会话全局**刻度，但会话文件可能几十 MB（长跑会话的 thinking 就占大头）：
+ * 沿用 `readFileMeta` 已经用过的那对常量（`HEAD_RETRY_BYTES` + `TAIL_RETRY_BYTES`，各 1 MB）
+ * 当扫描上限——文件在头+尾窗口内就整份解析（与 `readHistory` 一致），超了只解析头尾两窗并置
+ * `truncated:true`，由客户端标注「旧刻度缺失」。不另造魔数，也不静默把中段刻度说成全量。
+ * @param {string} file
+ * @returns {{messages:any[], truncated:boolean}}
+ */
+export function readHistoryWindowed(file) {
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return { messages: [], truncated: false };
+  }
+  if (stat.size <= HEAD_RETRY_BYTES + TAIL_RETRY_BYTES) {
+    return { messages: readHistory(file), truncated: false };
+  }
+  const head = parseHistoryText(readHead(file, HEAD_RETRY_BYTES));
+  const tail = parseHistoryText(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
+  return { messages: [...head, ...tail], truncated: true };
+}
+
+/** 刻度 `preview` 的截断长度：正文首个非空行，40 字够认出是哪一句。 */
+export const MARK_PREVIEW_MAX = 40;
+/** 无正文时的刻度预览（只有附件/只有图片的消息，正文是空串）。 */
+export const MARK_PREVIEW_EMPTY = "（附件）";
+
+/**
+ * 一条消息的正文 → 刻度预览：首个非空行，超过 `MARK_PREVIEW_MAX` 字截断加 `…`。
+ * 按码点切（CJK/emoji 不会被腰斩）。正文为空（只有附件）→ `MARK_PREVIEW_EMPTY`。
+ * @param {string|null|undefined} text
+ * @returns {string}
+ */
+function markPreview(text) {
+  const line = String(text ?? "")
+    .split("\n")
+    .map((s) => s.trim())
+    .find(Boolean);
+  if (!line) return MARK_PREVIEW_EMPTY;
+  const chars = Array.from(line);
+  return chars.length <= MARK_PREVIEW_MAX ? line : `${chars.slice(0, MARK_PREVIEW_MAX).join("")}…`;
+}
+
+/**
+ * 会话全局检查点（右侧进度条刻度）——纯函数，输入就是 `readHistory` 的规整历史。
+ *
+ * 口径（两端逐字一致，见 `.pi/plans/r5-paging-focus/PLAN.md` §0.1/§1.1）：
+ * - 一轮 = 一条 user 消息开头；`user` 刻度 = 该轮的 user 消息。
+ * - `ai` 刻度 = 该轮**最后一条有正文**的 assistant（同一轮多条 assistant 取最后一条，
+ *   流式中那条不落盘所以不在集合里）；空回答（正文 trim 为空）不出 ai 刻度。
+ * - `entryId` 只认会话文件里的 `rec.id`（与 `sliceHistoryPage` 的 `nextBefore` 同源）；
+ *   没有 id 的记录**跳过、不伪造**（但它仍然算作一条 user/assistant，轮次归属不被它带偏）。
+ * - `turnIndex` 从 0 起，一条 user 消息 +1；同一轮的 user/ai 刻度共享同一个 `turnIndex`。
+ * @param {Array<{role?:string, entryId?:string|null, text?:string}>} historyMessages 按时间升序
+ * @returns {Array<{entryId:string, kind:"user"|"ai", preview:string, turnIndex:number}>}
+ */
+export function buildMarks(historyMessages) {
+  const all = Array.isArray(historyMessages) ? historyMessages : [];
+  const marks = [];
+  let turnIndex = -1; // 第一条 user 之前是 -1（那之前的 assistant 不成轮）
+  let aiAt = -1; // 本轮已出的 ai 刻度下标；后来的 assistant 就地覆盖它
+  for (const m of all) {
+    if (!m) continue;
+    if (m.role === "user") {
+      turnIndex += 1;
+      aiAt = -1;
+      if (!m.entryId) continue; // 没 id：这一轮仍计数，只是点不到它（不伪造 entryId）
+      marks.push({ entryId: m.entryId, kind: "user", preview: markPreview(m.text), turnIndex });
+    } else if (m.role === "assistant") {
+      if (turnIndex < 0) continue; // 首个 user 之前的 assistant（极少见）不划进任何一轮
+      if (!String(m.text ?? "").trim()) continue; // 空回答不出刻度
+      if (!m.entryId) continue;
+      const mark = { entryId: m.entryId, kind: "ai", preview: markPreview(m.text), turnIndex };
+      if (aiAt >= 0) marks[aiAt] = mark;
+      else {
+        aiAt = marks.length;
+        marks.push(mark);
+      }
+    }
+  }
+  return marks;
+}
+
+/**
+ * `around` 缺省页大小：与两端首屏一页同口径（网页 `historyPageQuery` 默认 60、安卓 `HISTORY_PAGE = 60`）。
+ * 只在 `GET /v1/sessions/:id/history?around=` 不带 `limit` 时使用；`before` 路径的「缺省 = 全部」不变。
+ */
+export const HISTORY_PAGE_DEFAULT = 60;
+
 /**
  * 历史分页切片（「更早一页」）。live 与文件两条来源共用同一份语义。
  *
@@ -520,5 +623,50 @@ export function sliceHistoryPage(messages, opts = {}) {
     // 客户端下一次 `before`：本页最旧一条的 entryId；为 null 说明这条没有 id（老会话），
     // 客户端必须退回「全量重拉」，不能拿 null 当游标。
     nextBefore: start > 0 ? (page[0]?.entryId ?? null) : null,
+  };
+}
+
+/**
+ * 以 `entryId` 为中心的一页（`GET /v1/sessions/:id/history?around=<entryId>`）。
+ *
+ * 「进度条跳到没加载过的检查点」的唯一取数路径：客户端拿到这一页后把它并进已加载历史，
+ * 再滚到该条。窗口 = `[anchor - floor((limit-1)/2), anchor + …]`，在会话首/尾处**夹紧**而不是
+ * 留半页空白（跳到最旧一条时必须能看到最新内容，反之亦然）。`limit` 缺省用
+ * `HISTORY_PAGE_DEFAULT`；`limit<=0` 也按缺省处理（`around` 要的是邻域，不是全量）。
+ *
+ * 与 `sliceHistoryPage` 一样把**页头**对齐到 user 消息（一轮的起点）：否则一页从 `toolResult`
+ * 中间开始，那半轮的工具输出会变成孤立卡片。代价同前——一页可能略多于 `limit` 条。
+ * @param {Array<{role?:string, entryId?:string|null}>} messages 按时间升序的规整历史
+ * @param {string} entryId 锚点（会话文件里的 `rec.id`）
+ * @param {number} [limit] 页大小（缺省/非正数 → `HISTORY_PAGE_DEFAULT`）
+ * @returns {{messages:Array, hasMore:boolean, total:number, nextBefore:string|null, anchorIndex:number, hasOlder:boolean, hasNewer:boolean}}
+ */
+export function sliceHistoryAround(messages, entryId, limit) {
+  const all = Array.isArray(messages) ? messages : [];
+  const total = all.length;
+  const wanted = entryId == null ? "" : String(entryId);
+  const anchorIndex = wanted ? all.findIndex((m) => m && m.entryId === wanted) : -1;
+  if (anchorIndex < 0) {
+    const err = new Error(`unknown history anchor ${wanted}`);
+    err.code = "unknown_anchor";
+    throw err;
+  }
+  const size = Number(limit) > 0 ? Math.floor(Number(limit)) : HISTORY_PAGE_DEFAULT;
+  // 前后各约一半：先按锚点居中，再整体夹进 [0, total)（夹紧后仍是连续的一页）。
+  let start = Math.max(0, anchorIndex - Math.floor((size - 1) / 2));
+  const end = Math.min(total, start + size);
+  start = Math.max(0, end - size);
+  while (start > 0 && all[start]?.role !== "user") start--;
+  const page = all.slice(start, end);
+  const hasOlder = start > 0;
+  return {
+    messages: page,
+    // 老字段保持旧语义：「还有更早的」（与 sliceHistoryPage.hasMore 一致）。
+    hasMore: hasOlder,
+    total,
+    nextBefore: hasOlder ? (page[0]?.entryId ?? null) : null,
+    anchorIndex,
+    hasOlder,
+    hasNewer: end < total,
   };
 }

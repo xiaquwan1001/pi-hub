@@ -502,13 +502,22 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 三态输出（不合成）：`已是最新 v<x>` / `有新版 v<x> → v<y>；升级：pi-hub update` /
 再加一行 `⚠ 发布链告警：GitHub 有 v<gh>，npm 只有 v<npm> —— 先在主机补发 npm 版本（npm-pub publish）`。
 
+**显式命令不吃热缓存**：`update` / `update --check` 每次都**现在查一次** registry（一次网络调用）；
+1 h 的 `update-cache.json` 只给后台提示条与 `serve` 启动公告用，命令行里的「已是最新」不再是缓存里的旧结论。
+缓存里的 `local` 与本机实际版本不一致（升级后残留的旧缓存）时整份作废、重新取数。
+网络失败时**回退到旧缓存**并打印 `⚠ 网络取数失败：用的是 x 分钟前的缓存（不是此刻 registry 的结论）`，
+不会静默把「查不到」当成「已是最新」。
+
 **「GitHub 比 npm 新」的告警是什么意思**：GitHub 上有 release、npm 上却没发（或没发到），
 此时 `npm i -g pi-hub-server@latest` 装了也拿不到那个新版 —— 告警不是说「你该升级」，而是说**发布链断了**，
 得先去主机把 npm 包补发。
 
 `update` 的执行路径：非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1（不静默改机器）→ 执行（10 min 硬超时）→
 事后 `readlink -f $(command -v pi-hub)` 读到的 `package.json` 版本对不上就明说「PATH 上生效的是 <路径> v<x>（npm 前缀更新的是另一份）」并 exit 3
-（本机双前缀：PATH 上的 `pi-hub` 与当前 shell 的 npm 前缀可能不是同一份）。升级后默认询问要不要 `pi-hub restart`，
+（本机双前缀：PATH 上的 `pi-hub` 与当前 shell 的 npm 前缀可能不是同一份）。
+PATH 上的 `npm` 与本次运行的前缀不一致时，执行前先打印两条绝对路径与各自 npm 版本，并优先用**前缀内的 npm**
+（`<prefix>/bin/npm`）——否则 `npm i -g` 会装到另一个 node 前缀里；PATH 生效的是 git 检出 / `npm link` 时
+额外提示 `npm rm -g pi-hub-server && npm i -g pi-hub-server@latest`。升级后默认询问要不要 `pi-hub restart`，
 重启成功再打新版 notes（`--no-restart` 跳过）。从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
 
 ## 服务端运维：`/v1/admin/*`（手机 App 的重启 / 自更新卡读它）
@@ -686,6 +695,8 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 | POST | `/v1/handoff` | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）abort 旧会话。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。kickoff 形状固定：首行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时第二行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
+| GET | `/v1/sessions/:id/history?around=<entryId>&limit=N` | 同一路由的**分支**（`limit`/`before` 行为一字不变）：以该 `entryId` 为中心取前后各约 `limit/2` 条（在会话首/尾**夹紧**，不留半页空白；页头仍对齐 user 消息，所以可能比 `limit` 多一条），`limit` 缺省/非正数 → `HISTORY_PAGE_DEFAULT = 60`（与两端首屏一页同口径）→ 既有 `{source, messages, hasMore, total, nextBefore}` **全部保留**，只在 `around` 分支**只增** `anchorIndex`（该条在全文里的下标，0 起）、`hasOlder`、`hasNewer`；`around` 不在该会话里 → `404 unknown_entry`（客户端据此提示「该检查点已不存在」），未知会话 → `404 unknown_session`。用途：右侧进度条跳到**没加载过**的检查点时先取回该条邻域再滚过去（`test/session-paging.mjs`） |
+| GET | `/v1/sessions/:id/marks` | **会话全局检查点**（右侧进度条刻度的唯一真源，与服务端/客户端已加载多少页无关）：`{sessionId, total, truncated, marks:[{entryId, kind:"user"\|"ai", preview, turnIndex}]}`，只读、**不 spawn**（live 读 `live.sessionFile`，否则走索引里的会话文件；都没有 → `404 unknown_session`）。口径：一轮 = 一条 user 消息开头，`user` 刻度 = 该轮 user，`ai` 刻度 = 该轮**最后一条有正文**的 assistant（同轮多条取最后一条；空回答不出刻度）；`entryId` 取会话文件里的 `rec.id`（与 `/history.nextBefore` 同源），拿不到 id 的记录**跳过、不伪造**；`turnIndex` 从 0 起、同轮 user/ai 共享；`preview` = 正文首个非空行 ≤40 字 + `…`，无正文（只有附件）→「（附件）」。文件超扫描上限（沿用索引已有的 1 MB 头 + 1 MB 尾窗口策略）→ `truncated:true` 且只给窗口内刻度（客户端标注「旧刻度缺失」）；`total` = 本次实际给出的刻度数（客户端按它均分 N 个刻度，`test/marks.mjs`） |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
 | POST | `/v1/sessions/:id/prompt` | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled"}`；**attach 模式（桌面持有会话）→ `202 {mode:"attached",owner,forwarded:true,disposition:"attached"}`**（转信箱，见下文 attach 章节）；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
 | POST | `/v1/sessions/:id/follow-up` | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；**attach → `202 {ok:true,mode:"attached",forwarded:true}`**；非法 `streamingBehavior` → 400 |

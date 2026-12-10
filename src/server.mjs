@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { PREVIEW_MAX, findSession, listSessions, projectMessageBlocks, readHistory, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -1716,11 +1716,13 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...lineageFields(sessionId) });
         }
 
-        // GET /v1/sessions/:id/history?limit=N&before=<entryId>
+        // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
         // limit 缺省/0 = 全部（老客户端）；before 走「更早一页」，见 sessions-index.sliceHistoryPage。
+        // around 走「以该检查点为中心的一页」（`before` 不受影响），见 sliceHistoryAround。
         if (method === "GET" && leaf === "history") {
           const limit = Number(url.searchParams.get("limit") ?? 0);
           const before = url.searchParams.get("before");
+          const around = url.searchParams.get("around");
           const live = registry.get(sessionId);
           let source = "live";
           let fromFile = false;
@@ -1745,10 +1747,14 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             all = readHistory(entry.file);
           }
           let page;
+          let aroundPage = null;
           try {
-            page = sliceHistoryPage(all, { limit, before });
+            if (around) aroundPage = sliceHistoryAround(all, around, limit || HISTORY_PAGE_DEFAULT);
+            page = aroundPage ?? sliceHistoryPage(all, { limit, before });
           } catch (err) {
             if (err?.code === "stale_cursor") throw new HttpError(409, err.message, "stale_history_cursor");
+            // 检查点已不存在（会话被压缩/分叉/清空）：客户端据此提示，不要把请求当 500。
+            if (err?.code === "unknown_anchor") throw new HttpError(404, err.message, "unknown_entry");
             throw err;
           }
           return json(res, 200, {
@@ -1759,7 +1765,28 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             hasMore: page.hasMore,
             total: page.total,
             nextBefore: page.nextBefore,
+            // 只增字段，且只在 around 分支出现（`anchorIndex` 在全文里的下标，0 起）。
+            ...(aroundPage
+              ? { anchorIndex: aroundPage.anchorIndex, hasOlder: aroundPage.hasOlder, hasNewer: aroundPage.hasNewer }
+              : {}),
           });
+        }
+
+        // GET /v1/sessions/:id/marks —— 会话**全局**检查点（右侧进度条刻度）
+        // 只读、不 spawn：live 读 `sessionFile`，否则用索引里的文件；都拿不到 → 404 unknown_session。
+        // 刻度口径见 sessions-index.buildMarks；文件超扫描上限（头+尾窗口）时 `truncated:true`。
+        if (method === "GET" && leaf === "marks") {
+          const live = registry.get(sessionId);
+          let file = live?.sessionFile ?? null;
+          if (!file) {
+            const entry = findSession(sessionId);
+            if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            file = entry.file;
+          }
+          const { messages, truncated } = readHistoryWindowed(file);
+          const marks = buildMarks(messages);
+          // total = 本次实际给出的刻度数（客户端按它均分 N 个刻度）：truncated 时它就是窗口内的数。
+          return json(res, 200, { sessionId, total: marks.length, truncated, marks });
         }
 
         // GET /v1/sessions/:id/stats  (live 走 RPC；非 live 由会话文件消息聚合，绝不 spawn)
