@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.25.0 — 2026-12-10
+
+**子代理面板 V2（服务端 `agents[]` + 网页徽标/抽屉）· `pi-hub uninstall --front` 补齐**
+
+- **`GET /v1/subagents?session=&agents=1&limit=`**：在 V1 计数之外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive}]`
+  + `truncated`/`source`/`scannedAt`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）。排序「活着的在前、同组按最近活动降序」；
+  缺字段一律 `null`（不填 0）；`failureReason` 只在 `failed`/`error`/`rejected` 给一行（complete 残留不显示）。
+  `agents[]` 从同一份 V1 快照派生 ⇒ 不额外读盘、不 listdir run 根、不碰 `events.jsonl`，仍不进 SSE emit 路径（`test/subagents.mjs` 54 断言）。
+- **网页**：`#agent-slot` 徽标（`子代理 N 个（活跃 M）`，0 个隐藏、旧服务端静默降级）+ 点开的 `#agent-panel`
+  （逐条 label/agent/状态/时长/工具次数/轮数，失败一行；5 s 节流轮询、切会话丢弃回包；文案与阈值全在 `web/model.js` 纯函数里单测）。
+- **`pi-hub uninstall --front`**：对称删除 `install --front` 写的四个 unit（`pi-hub-front.service` / `pi-hub@.service` /
+  `pi-hub-watchdog.service|.timer`）与 `~/.pi-hub/bluegreen/`（删前先报 ACTIVE 当前色）；只删文件 + 打印 `systemctl --user stop …`，
+  不跑 `enable/start/restart`；不传 `--front` 时行为一字不变（只在真发现前门单元时提示一句）。`test/install.mjs` 170 断言全绿。
+
 ## v0.24.1 — 2026-12-10
 
 **`pi-hub install --front`：一条命令装 blue/green 前门（升级不再靠手工步骤）**

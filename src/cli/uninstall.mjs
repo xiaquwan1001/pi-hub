@@ -3,11 +3,18 @@
 // 边界（PLAN §4.2）：只动 systemd 层与（--purge 时）hub.env / update-cache.json。
 // 凭据与用户数据 —— token、devices.json、settings.json、boot-sessions.json —— **一律保留**，
 // 并在报告里点名，避免「关服务把配对全清了」这种惊吓。
-// 退出码：0 成功（本来就是干净的也算）；1 systemctl 失败（此时不删文件，避免半卸）；2 参数非法。
+//
+// 前门（blue/green）那套由显式 `--front` 卸（r10 后续）：删 `install --front` 写的四个 unit 与
+// `~/.pi-hub/bluegreen/`。**不传 `--front` 一字不删** —— 猜「用户装的是哪套」会在别人机器上删错东西；
+// 只在发现前门单元却没说 `--front` 时打一行提示。
+// 安全硬线：前门那套 uninstall 只删文件 + 打印 `systemctl --user stop …`，**绝不**调
+// `systemctl --user enable/start/restart`（停哪个由人确认：两色都停会断在途会话）。
+// 退出码：0 成功（本来就是干净的也算）；1 systemctl 失败或删不掉（不半卸）；2 参数非法。
 import fs from "node:fs";
 import path from "node:path";
 
 import { systemdState, unitNameOf } from "../cli-control.mjs";
+import { COLOURS, bluegreenDir, frontServiceName, frontUnitFileNames, readActiveColour, watchdogTimerName } from "./install.mjs";
 import {
   UPDATE_CACHE_NAME,
   applySystemctl,
@@ -54,6 +61,7 @@ function unitNameFrom(ctx) {
 export async function run(ctx) {
   const dryRun = ctx.has("--dry-run");
   const purge = ctx.has("--purge");
+  const front = ctx.has("--front");
   // 隐藏 flag：与 install 对称，只给测试/非标准部署用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
@@ -64,11 +72,27 @@ export async function run(ctx) {
   const dir = unitDir(process.env);
   const configDir = ctx.CONFIG_DIR;
   const unitFiles = unitFilesOf(unitName).map((name) => ({ name, path: path.join(dir, name) })).filter((unit) => exists(unit.path));
+  // 前门那套（install --front 写的四个 unit + bluegreen 目录）只在显式 `--front` 时才删：
+  // 默认路径必须对非 front 用户一字不变（也不去猜别人机器上装的是哪套）。
+  const frontUnits = front
+    ? frontUnitFileNames().map((name) => ({ name, path: path.join(dir, name) })).filter((unit) => exists(unit.path))
+    : [];
+  // `PI_HUB_BG_DIR` / HOME 与 install 同一口径（bluegreenDir 的默认值与 install 调用处一致）。
+  const bgDir = front ? bluegreenDir({ env: process.env }) : null;
+  const bgExists = front && exists(bgDir);
+  const activeColour = front ? readActiveColour(bgDir) : null;
   const purgeFiles = [hubEnvPath(configDir), path.join(configDir, UPDATE_CACHE_NAME)].filter((file) => exists(file));
   const kept = KEPT_FILES.filter((file) => exists(path.join(configDir, file)));
 
-  if (!unitFiles.length && !(purge && purgeFiles.length)) {
-    console.log(`没有要卸的东西：${dir} 下没有 pi-hub 用户单元${purge ? "，hub.env / update-cache.json 也不存在" : ""}`);
+  // 没说 `--front` 但单元目录里真有前门单元：只提醒一句（不进默认输出，除非真装了前门）。
+  if (!front && frontUnitFileNames().some((name) => exists(path.join(dir, name)))) {
+    console.log(`提示：${dir} 下还有前门单元（install --front 装的）；要一起卸用 pi-hub uninstall --front`);
+  }
+
+  if (!unitFiles.length && !frontUnits.length && !bgExists && !(purge && purgeFiles.length)) {
+    console.log(
+      `没有要卸的东西：${dir} 下没有 pi-hub 用户单元${front ? "，也没有前门/两色单元与 bluegreen 目录" : ""}${purge ? "，hub.env / update-cache.json 也不存在" : ""}`,
+    );
     printKept(kept);
     return 0;
   }
@@ -81,13 +105,23 @@ export async function run(ctx) {
     console.log("将执行：");
     for (const unit of unitFiles) console.log(`  · systemctl --user disable --now ${unit.name}`);
     for (const unit of unitFiles) console.log(`  · 删除 ${unit.path}`);
-    if (unitFiles.length) console.log("  · systemctl --user daemon-reload");
+    if (front) {
+      if (activeColour) console.log(`  · 当前 ACTIVE=${activeColour}（这一色正在服务；删之前先报一声）`);
+      for (const unit of frontUnits) console.log(`  · 删除 ${unit.path}`);
+      if (bgExists) console.log(`  · 删除 ${bgDir}/（blue.env / green.env / ACTIVE）`);
+    }
+    if (unitFiles.length || frontUnits.length) console.log("  · systemctl --user daemon-reload");
     if (purge) for (const file of purgeFiles) console.log(`  · 删除 ${file}（--purge）`);
     printKept(kept);
+    if (front && (frontUnits.length || bgExists)) printFrontStopAdvice(activeColour);
     return 0;
   }
 
+  // 前门那套：只报当前正在服务的颜色（有 ACTIVE 才报），下文删完再给 stop 命令。
+  if (activeColour) console.log(`bluegreen/ACTIVE=${activeColour}（删之前先报一声：正在服务的是 ${activeColour}）`);
+
   // 只有真的被 systemd 载入的单元才 disable（没载入时 disable 会报没这个单元，是噪声不是问题）。
+  // 前门那套不进这轮：uninstall 不对它跑 enable/start/restart/--now（见文件头的安全硬线）。
   const loaded = [];
   for (const unit of unitFiles) {
     const state = await systemdState({ unit: unit.name.replace(/\.service$/, "") });
@@ -109,7 +143,7 @@ export async function run(ctx) {
     }
   }
 
-  for (const unit of unitFiles) {
+  for (const unit of [...unitFiles, ...frontUnits]) {
     try {
       fs.unlinkSync(unit.path);
       console.log(`删除 ${unit.path}`);
@@ -118,7 +152,22 @@ export async function run(ctx) {
       return 1;
     }
   }
-  if (unitFiles.length) {
+  // bluegreen 目录整目录删（unit 里的 EnvironmentFile 指向它，留着就是半生不熟的残留）。
+  // ACTIVE 已在上面报过当前色；不存在时跳过（幂等）。
+  if (bgExists) {
+    if (path.dirname(bgDir) === bgDir) {
+      console.error(`pi-hub uninstall: 拒绝删 ${bgDir}（看起来是文件系统根；PI_HUB_BG_DIR 指错了？）`);
+      return 1;
+    }
+    try {
+      fs.rmSync(bgDir, { recursive: true, force: true });
+      console.log(`删除 ${bgDir}/（blue.env / green.env / ACTIVE）`);
+    } catch (err) {
+      console.error(`pi-hub uninstall: 删不了 ${bgDir}：${err.message}`);
+      return 1;
+    }
+  }
+  if (unitFiles.length || frontUnits.length) {
     const applied = await applySystemctl({ actions: [{ args: ["daemon-reload"] }] });
     for (const result of applied.results) console.log(`${result.ok ? "OK  " : "FAIL"} ${result.label}${result.detail ? `：${result.detail}` : ""}`);
     if (!applied.ok) console.error("pi-hub uninstall: daemon-reload 失败（单元文件已删，重跑或重启后自愈）");
@@ -139,7 +188,12 @@ export async function run(ctx) {
   }
 
   printKept(kept);
-  console.log("已卸载；hub 的进程/端口应该已经没了（确认：pi-hub status）");
+  if (front && (frontUnits.length || bgExists)) {
+    console.log(`已卸载前门那套的 unit 与 ${bgDir}/；但有进程/端口没动（见下方 stop）`);
+    printFrontStopAdvice(activeColour);
+  } else {
+    console.log("已卸载；hub 的进程/端口应该已经没了（确认：pi-hub status）");
+  }
   await ctx.noticeUpdate();
   return 0;
 }
@@ -147,4 +201,15 @@ export async function run(ctx) {
 /** 「哪些东西我没动」必须点名（PLAN §4.2：token / devices / settings / boot-sessions 一律保留）。 */
 function printKept(kept) {
   console.log(`保留（凭据与用户数据，uninstall 与 --purge 都不删）：${kept.length ? kept.join(" / ") : "（本来就没有）"}`);
+}
+
+/**
+ * 前门那套的停服务提示：**只打印、不执行**（安全硬线：uninstall 不跑 enable/start/restart）。
+ * 删文件不会停掉已在跑的进程 —— 前门端口还开着、两色还在，行不行由人确认（两色全停会断在途会话）。
+ */
+function printFrontStopAdvice(colour) {
+  console.log("如需停服务（uninstall 只删文件，不跑 systemctl enable/start/restart/stop）：");
+  console.log(`  systemctl --user stop ${frontServiceName()} ${watchdogTimerName()}`);
+  const why = `# 在跑的那一色${colour ? `（删前 ACTIVE=${colour}）` : ""}；会断在途会话`;
+  console.log(`  systemctl --user stop ${COLOURS.map((c) => `pi-hub@${c}`).join(" ")}    ${why}`);
 }

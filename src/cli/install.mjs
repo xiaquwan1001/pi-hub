@@ -69,6 +69,14 @@ export const colourUnitName = (colour) => `${COLOUR_UNIT_PREFIX}${colour}`;
 export const watchdogServiceName = () => `${WATCHDOG_UNIT_BASE}.service`;
 export const watchdogTimerName = () => `${WATCHDOG_UNIT_BASE}.timer`;
 
+/**
+ * 前门模式装的四个单元文件名（`uninstall --front` 必须与 install 严格对称）。
+ * 单实例 `pi-hub.service` 不在里面：前门模式根本不装它（见 withFrontUnits）。
+ */
+export function frontUnitFileNames() {
+  return [frontServiceName(), `${COLOUR_UNIT_PREFIX}.service`, watchdogServiceName(), watchdogTimerName()];
+}
+
 export function portOfColour(colour, ports = FRONT_PORTS) {
   if (colour === "blue") return ports.blue;
   if (colour === "green") return ports.green;
@@ -145,16 +153,12 @@ export function withFrontUnits(
       }
       return file;
     });
+  const [frontUnit, colourUnit, watchdogUnit, watchdogTimerUnit] = frontUnitFileNames();
   files.push(
-    { label: frontServiceName(), path: path.join(dir, frontServiceName()), content: render("pi-hub-front.service.in"), mode: 0o644 },
-    {
-      label: `${COLOUR_UNIT_PREFIX}.service`,
-      path: path.join(dir, `${COLOUR_UNIT_PREFIX}.service`),
-      content: render("pi-hub@.service.in"),
-      mode: 0o644,
-    },
-    { label: watchdogServiceName(), path: path.join(dir, watchdogServiceName()), content: render("pi-hub-watchdog.service.in"), mode: 0o644 },
-    { label: watchdogTimerName(), path: path.join(dir, watchdogTimerName()), content: render("pi-hub-watchdog.timer.in"), mode: 0o644 },
+    { label: frontUnit, path: path.join(dir, frontUnit), content: render("pi-hub-front.service.in"), mode: 0o644 },
+    { label: colourUnit, path: path.join(dir, colourUnit), content: render("pi-hub@.service.in"), mode: 0o644 },
+    { label: watchdogUnit, path: path.join(dir, watchdogUnit), content: render("pi-hub-watchdog.service.in"), mode: 0o644 },
+    { label: watchdogTimerUnit, path: path.join(dir, watchdogTimerUnit), content: render("pi-hub-watchdog.timer.in"), mode: 0o644 },
   );
   for (const colour of COLOURS) {
     files.push({

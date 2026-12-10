@@ -11,7 +11,6 @@
  * 退出码：0=全过 1=有失败。
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -36,6 +35,9 @@ import { base32Decode, totp } from "../src/totp.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const BIN = path.join(ROOT, "bin", "pi-hub.mjs");
+/** 夹具根（仓内、gitignore）；跑完统一删，不留垃圾。 */
+const TMP_BASE = path.join(ROOT, ".tmp-tests");
+const BOXES = [];
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -63,7 +65,10 @@ printf 'Linger=no\\n'
 
 /** 一套完全隔离的安装环境：HOME / XDG / config / systemd 目录 + 假 systemctl / loginctl。 */
 function makeEnv(label) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `pi-hub-install-${label}-`));
+  // 夹具根必须在仓内 `.tmp-tests/`（已 gitignore），**不能**用 `/tmp`：/tmp 是 pi-file-write-guard
+  // 的豁免根，权限/写入类断言落那里会假绿。
+  fs.mkdirSync(TMP_BASE, { recursive: true });
+  const root = fs.mkdtempSync(path.join(TMP_BASE, `install-${label}-`));
   const bin = path.join(root, "bin");
   const home = path.join(root, "home");
   const xdg = path.join(root, "xdg");
@@ -92,7 +97,7 @@ function makeEnv(label) {
   delete env.PI_HUB_EXTRA_SESSION_DIRS;
   delete env.PI_HUB_UPDATE_CMD;
   delete env.PI_HUB_ALLOW_SELF_UPDATE;
-  return {
+  const box = {
     root,
     env,
     cfg,
@@ -121,6 +126,8 @@ function makeEnv(label) {
       return out;
     },
   };
+  BOXES.push(box);
+  return box;
 }
 
 /** 跑一次 CLI（管道 → 非 TTY，升级提示自然不打印）。 */
@@ -585,5 +592,116 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("renderFrontUnit 无残留占位符", !/__[A-Z]+__/.test(rendered));
 }
 
+// ---------- Q. uninstall --front：对称删前门/两色/看门狗 + bluegreen（r10 后续） ----------
+{
+  const FRONT_UNITS = ["pi-hub-front.service", "pi-hub@.service", "pi-hub-watchdog.service", "pi-hub-watchdog.timer"];
+  const box = makeEnv("uninstall-front");
+  const installed = await runCli(["install", "--front"], box.env);
+  const bgDir = bluegreenDir({ home: box.home, env: box.env });
+  check(
+    "前置：install --front 装上了四个 unit + bluegreen",
+    installed.code === 0 && FRONT_UNITS.every((n) => fs.existsSync(path.join(box.unitDir, n))) && fs.existsSync(activeFileOf(bgDir)),
+    installed.all.trim().split("\n").pop(),
+  );
+  fs.writeFileSync(activeFileOf(bgDir), "green\n", { mode: 0o644 });
+  fs.writeFileSync(path.join(box.cfg, "token"), "tok\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "devices.json"), '{"version":1,"devices":[]}\n', { mode: 0o600 });
+
+  const callsBefore = box.calls().length;
+  const dry = await runCli(["uninstall", "--front", "--dry-run"], box.env);
+  check("uninstall --front --dry-run 退出 0", dry.code === 0, dry.all.trim().split("\n").pop());
+  check(
+    "--front --dry-run 不删 unit、不删 bluegreen",
+    FRONT_UNITS.every((n) => fs.existsSync(path.join(box.unitDir, n))) && fs.existsSync(activeFileOf(bgDir)),
+  );
+  check("--front --dry-run 零 systemctl", box.calls().length === callsBefore, box.calls().slice(callsBefore));
+  check("--front --dry-run 先报当前色", /ACTIVE=green/.test(dry.out), dry.out.trim().split("\n").filter((l) => l.includes("ACTIVE")).join(" | "));
+  check(
+    "--front --dry-run 打印要删的四个 unit + bluegreen 目录",
+    FRONT_UNITS.every((n) => dry.out.includes(path.join(box.unitDir, n))) && dry.out.includes(`${bgDir}/（blue.env / green.env / ACTIVE）`),
+  );
+  check(
+    "--front --dry-run 打印停服务命令（但零 systemctl）",
+    dry.out.includes("systemctl --user stop pi-hub-front.service pi-hub-watchdog.timer") && dry.out.includes("systemctl --user stop pi-hub@blue pi-hub@green"),
+    dry.out.trim().split("\n").filter((l) => l.includes("stop ")).join(" | "),
+  );
+
+  const res = await runCli(["uninstall", "--front"], box.env);
+  check("uninstall --front 退出 0", res.code === 0, res.all.trim().split("\n").pop());
+  check("uninstall --front 删掉四个前门/两色/看门狗 unit", FRONT_UNITS.every((n) => !fs.existsSync(path.join(box.unitDir, n))), box.walk().filter((f) => f.includes("systemd")).join(","));
+  check("uninstall --front 删掉 bluegreen 目录（含 ACTIVE）", !fs.existsSync(bgDir));
+  const activeAt = res.out.indexOf("ACTIVE=green");
+  const firstDelAt = res.out.indexOf(`删除 ${path.join(box.unitDir, "pi-hub-front.service")}`);
+  check("输出先报当前色再删（有 ACTIVE 先打当前色）", activeAt >= 0 && firstDelAt > activeAt, `ACTIVE@${activeAt} 删除@${firstDelAt}`);
+
+  const callsAfter = box.calls().slice(callsBefore);
+  check(
+    "安全硬线：uninstall 不对前门那套跑 enable/start/restart/--now",
+    !/systemctl --user (enable|start|restart)\b/.test(callsAfter) && !callsAfter.includes("--now"),
+    callsAfter,
+  );
+  check("只跑了 daemon-reload", callsAfter.trim() === "systemctl --user daemon-reload", callsAfter);
+  check(
+    "停服务只打印不执行（输出有 stop，systemctl 里没有 stop）",
+    res.out.includes("systemctl --user stop pi-hub-front.service") && !/systemctl --user stop/.test(callsAfter),
+  );
+  check("保留 token / devices.json", fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "devices.json")));
+  check("hub.env 默认保留（--front 也不删）", fs.existsSync(box.hubEnv));
+  check("收尾明说进程/端口没动", /进程\/端口没动/.test(res.out), res.out.trim().split("\n").slice(-2).join(" | "));
+
+  const again = await runCli(["uninstall", "--front"], box.env);
+  check(
+    "重复 uninstall --front 幂等（exit 0 + 报没有要卸的东西）",
+    again.code === 0 && /没有要卸的东西/.test(again.out) && /也没有前门\/两色单元与 bluegreen 目录/.test(again.out),
+    again.all.trim(),
+  );
+  check("幂等重跑不报错", again.err.trim() === "", again.err.trim());
+}
+
+// ---------- R. uninstall 默认路径不碰前门（不传 --front） ----------
+{
+  const box = makeEnv("uninstall-no-front");
+  await runCli(["install", "--front"], box.env);
+  const bgDir = bluegreenDir({ home: box.home, env: box.env });
+  const res = await runCli(["uninstall"], box.env);
+  check(
+    "不传 --front：前门 unit 与 bluegreen 一律不删",
+    res.code === 0 &&
+      ["pi-hub-front.service", "pi-hub@.service", "pi-hub-watchdog.service", "pi-hub-watchdog.timer"].every((n) => fs.existsSync(path.join(box.unitDir, n))) &&
+      fs.existsSync(activeFileOf(bgDir)),
+    res.all.trim().split("\n").pop(),
+  );
+  check("不传 --front 但真有前门单元：只打一行提示指向 --front", /pi-hub uninstall --front/.test(res.out), res.out.trim().split("\n").find((l) => l.includes("提示")) ?? "(没有提示)");
+
+  // 非 front 用户：输出里一个 front/bluegreen 字样都不该多（默认行为一字不变）
+  const plain = makeEnv("uninstall-plain");
+  await runCli(["install"], plain.env);
+  const plainRes = await runCli(["uninstall"], plain.env);
+  check("非 front 用户 uninstall 输出不提 front/bluegreen", plainRes.code === 0 && !/front|bluegreen/.test(plainRes.out), plainRes.out.trim().split("\n").slice(-2).join(" | "));
+}
+
+// ---------- S. 只有 bluegreen 没有 unit / 全新机器：--front 也不报错 ----------
+{
+  const box = makeEnv("uninstall-front-bgonly");
+  const bgDir = bluegreenDir({ home: box.home, env: box.env });
+  fs.mkdirSync(bgDir, { recursive: true });
+  fs.writeFileSync(colourEnvFileOf(bgDir, "blue"), "PI_HUB_PORT=6770\n");
+  const res = await runCli(["uninstall", "--front"], box.env);
+  check("只有 bluegreen（unit 已手工删）：删目录 + exit 0", res.code === 0 && !fs.existsSync(bgDir), res.all.trim());
+
+  const clean = makeEnv("uninstall-front-empty");
+  const emptyRes = await runCli(["uninstall", "--front"], clean.env);
+  check("全新机器 uninstall --front：exit 0 且 stderr 空", emptyRes.code === 0 && emptyRes.err.trim() === "", emptyRes.all.trim());
+  check("全新机器 uninstall --front：一次 systemctl 都不调", clean.calls() === "", clean.calls());
+}
+
+// ---------- T. 硬线静态断言：uninstall 源码里没有 enable/start/restart 动作 ----------
+{
+  const src = read(path.join(ROOT, "src", "cli", "uninstall.mjs"));
+  check("uninstall 源码没有 enable/start/restart 的 systemctl 动作", !/args: \[\s*"(enable|start|restart)"/.test(src), src.split("\n").filter((l) => /args: \[/.test(l)).join(" | "));
+  check("uninstall 里的 --front 开关与 install 同一个 unit 名单源（frontUnitFileNames）", /frontUnitFileNames/.test(src));
+}
+
+for (const box of BOXES) fs.rmSync(box.root, { recursive: true, force: true });
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);
