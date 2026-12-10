@@ -820,5 +820,46 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("上翻到阈值自动加载更早一页（OLDER_SCROLL_THRESHOLD_PX）", /const OLDER_SCROLL_THRESHOLD_PX = \d+;/.test(app) && /top < OLDER_SCROLL_THRESHOLD_PX && state\.historyHasMore && !state\.historyLoadingOlder/.test(app));
 }
 
+// ---------- r6-compat C-W：血缘展示（抽屉徽标 / 顶栏面包屑 / session_added / 标签系统条） ----------
+{
+  const model = read("web/model.js");
+  const drawer = app.slice(app.indexOf("function buildLineageLine("), app.indexOf("function renderDrawer("));
+  const evCase = app.slice(app.indexOf('case "session_added":'), app.indexOf('case "forked":'));
+
+  // 1) 抽屉行血缘徽标：文案/关系判定全走 model.js 纯函数（不许在 app.js 里另写一份）
+  check("抽屉行用 model.js#lineageBadge 出徽标", app.includes("lineageBadge(row.lineage") && model.includes("export function lineageBadge("));
+  check("血缘徽标文案有两套（交棒自/交棒给 · 派生自/派生出）", model.includes("交棒自") && model.includes("交棒给") && model.includes("派生自") && model.includes("派生出"));
+  check("source:\"pi\" 的边补「（TUI）」", model.includes("LINEAGE_TUI_MARK = \"（TUI）\"") && app.includes("badge.parent.tui"));
+  check("父徽标点击切到父会话（openSession）", drawer.includes("openSession(badge.parent.id)") && drawer.includes('dataset.act = "lineage-parent"'));
+  check("子徽标列出子会话，≤5 条其余折叠", drawer.includes("LINEAGE_CHILD_SHOW_MAX") && app.includes("lineageChildRestText(") && drawer.includes("还有") === false && model.includes("还有 ${rest} 个"));
+  check("没有血缘的行不画徽标（buildLineageLine 返回 null）", drawer.includes("if (!badge) return null"));
+  check("徽标有样式（.lineage-chip / .lineage-children）", /\.lineage-chip\s*\{/.test(css) && /\.lineage-children\s*\{/.test(css));
+
+  // 2) 顶栏面包屑：`#session-crumbs` 在 #session-sub 里，段可点、当前段纯文本
+  check("index.html 的 #session-sub 内含 #session-crumbs", /id="session-sub"[^>]*>\s*<span id="session-crumbs"/.test(html) && html.includes('id="session-sub-text"'));
+  check("面包屑文案走 model.js#lineageCrumbs（最多 3 段 + …）", app.includes("lineageCrumbs(state.sessionId") && model.includes("LINEAGE_CRUMB_MAX = 3"));
+  const crumbsBody = app.slice(app.indexOf("function renderSessionCrumbs("), app.indexOf("function applySession("));
+  check("面包屑非当前段可点跳转、当前段 aria-current", crumbsBody.includes('btn.dataset.crumbId = seg.id') && crumbsBody.includes("openSession(seg.id)") && crumbsBody.includes('setAttribute("aria-current", "page")'));
+  check("状态文字写 #session-sub-text（不再整行 textContent 掉面包屑）", app.includes('$("session-sub-text")') && !app.includes('$("session-sub").textContent'));
+  check("面包屑有样式（.crumbs .crumb）", /\.crumbs \.crumb\s*\{/.test(css));
+
+  // 3) session_added：插入/置顶 + new 徽标 30s，且不切会话、不碰消息区滚动
+  check("handleEvent 有 session_added 分支", app.includes('case "session_added":'));
+  check("session_added 用 model.js#insertSessionRow 插行", evCase.includes("insertSessionRow(state.sessions, row)") && model.includes("export function insertSessionRow("));
+  check("session_added 不自动切会话（无 openSession / 无 loadSessions 重置列表）", !evCase.includes("openSession(") && !evCase.includes("loadSessions(") && !evCase.includes("$(\"messages\")"));
+  check("session_added 挂 new 徽标 30s", evCase.includes("markNewRow(") && app.includes("NEW_BADGE_MS") && /\.badge\.new\s*\{/.test(css) && model.includes("NEW_BADGE_MS = 30_000"));
+  check("session_added 的 handoff 给「交棒已建立：父 → 新」toast", evCase.includes("交棒已建立"));
+  check("行标题剥掉 kickoff 的插件标签（抽屉名/toast 不显示【pi:handoff:kickoff】当名字）",
+    app.slice(app.indexOf("function rowTitle("), app.indexOf("function groupSessions(")).includes("notifyTagOf(raw)")
+      && app.includes("name.textContent = rowTitle(row)"));
+  check("SSE 全局帧（无 id:）能进 handleEvent（session_added 走这条）", app.includes("if (hasSeq) {") && app.includes("handleEvent(payload);"));
+
+  // 4) 插件通知标签：正则/分类在 model.js 纯函数，app.js 渲染成折叠系统条
+  check("标签正则只在 model.js（notifyTagOf 纯函数）", model.includes("export function notifyTagOf(") && model.includes("NOTIFY_TAG_RE") && app.includes("notifyTagOf(item.text)"));
+  check("标签消息渲染成可折叠系统条（details.sys-tag）", app.includes('bar.className = "sys-tag"') && app.includes("ensureSysTag(item)") && /\.sys-tag\s*\{/.test(css));
+  check("标签消息隐藏普通用户气泡与图钉", app.includes("refs.bubble.hidden = true") && app.includes("refs.tools.hidden = true"));
+  check("无标签消息照旧走 md 气泡", app.includes("refs.bubble.innerHTML = renderMarkdown(item.text)"));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

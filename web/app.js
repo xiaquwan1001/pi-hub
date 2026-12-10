@@ -45,6 +45,15 @@ import {
   markSeekIndex,
   markWindow,
   historyAroundQuery,
+  LINEAGE_CHILD_SHOW_MAX,
+  NEW_BADGE_MS,
+  insertSessionRow,
+  lineageBadge,
+  lineageChildRestText,
+  lineageCrumbs,
+  newRowBadge,
+  notifyTagOf,
+  shortSessionId,
   progressHitTest,
   progressTickMarks,
   resolveMarkItemIndex,
@@ -195,6 +204,13 @@ const state = {
    * 发出第一条消息后重拉一次列表，让这一行出现（否则新会话永远不在抽屉里）。
    */
   sessionRowMissing: false,
+  /**
+   * `session_added` 进来的「刚出现」行（id → 徽标过期时间戳 ms）：抽屉里挂 `new` 徽标 30s
+   * （`NEW_BADGE_MS`）。只是内存态，刷新即消失。
+   */
+  newRows: new Map(),
+  /** 抽屉里展开了子会话清单的行（id → 1）。点「⇄ 交棒给 N」就地展开，不跳页。 */
+  expandedLineage: new Set(),
   search: "",
   pinned: true,
   /**
@@ -349,6 +365,24 @@ function formatTime(iso) {
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * 会话行标题：`name || preview` 的首行，没有标题退回短 id。
+ * handoff 建出来的会话 preview 就是 kickoff 正文（`【pi:handoff:kickoff】 # <goal>`）：
+ * 标签当标题读不出任何信息，取标签后面的目标行（`# <goal>`）；手敲消息原样。
+ */
+function rowTitle(row) {
+  const raw = String(row?.name || row?.preview || "").trim();
+  if (!raw) return shortSessionId(row?.id);
+  const tag = notifyTagOf(raw);
+  return ((tag ? tag.body : raw).split("\n")[0] || raw).trim();
+}
+
+/** 会话行的短标签（血缘徽标 / 交棒 toast 共用）：`rowTitle` 截到 20 字。 */
+function rowLabel(id, row = null) {
+  const found = row ?? state.sessions.find((r) => r.id === id) ?? null;
+  return rowTitle(found ?? { id }).slice(0, 20);
 }
 
 /**
@@ -512,6 +546,99 @@ function groupHasActive(group) {
   );
 }
 
+/**
+ * 给 `session_added` 插入的行挂 `new` 徽标（`NEW_BADGE_MS` = 30s）：
+ * 记过期时间戳（调用方随即 renderDrawer 显示徽标）→ 到期再重画一次把徽标摘掉
+ * （只重画抽屉，不碰 `#messages` 与滚动位置）。
+ */
+function markNewRow(id) {
+  state.newRows.set(id, Date.now() + NEW_BADGE_MS);
+  setTimeout(() => {
+    const expiresAt = state.newRows.get(id);
+    if (expiresAt === undefined) return;
+    if (newRowBadge(expiresAt)) return;
+    state.newRows.delete(id);
+    renderDrawer();
+  }, NEW_BADGE_MS + 50);
+}
+
+/**
+ * 抽屉行的血缘徽标（r6-compat lane C-W；契约 `.pi/plans/r6-compat/PLAN.md` §3.1）。
+ * 文案一律由 `model.js#lineageBadge` 定（单测在 test/web-model.mjs），这里只造 DOM + 点击：
+ * - 父徽标（`⇄ 交棒自 <父>` / `⑂ 派生自 <父>`，pi 头的边带「（TUI）」）⇒ 点它切到父会话；
+ * - 子徽标（`⇄ 交棒给 N` / `⑂ 派生出 N`）⇒ 点它就地展开子会话清单（≤5 条 + 「还有 N 个」）；
+ * - 没有血缘的行返回 null：不画空行、也不画占位。
+ * @param {any} row `/v1/sessions` 行（含嵌套 `lineage`）
+ * @returns {HTMLElement|null}
+ */
+function buildLineageLine(row) {
+  // 子边的 `relation` 契约里不单给：父会话行（自己没有父边）按子行的关系取，问不到再兜底 fork
+  const childRelationOf = (id) => state.sessions.find((r) => r.id === id)?.lineage?.relation ?? null;
+  const badge = lineageBadge(row.lineage, { childRelationOf });
+  if (!badge) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "session-lineage";
+  if (badge.parent) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "lineage-chip" + (badge.parent.tui ? " tui" : "");
+    chip.dataset.act = "lineage-parent";
+    chip.dataset.lineageId = badge.parent.id;
+    chip.textContent = badge.parent.text;
+    chip.title = `打开父会话 ${badge.parent.id}`;
+    chip.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSession(badge.parent.id);
+    });
+    wrap.append(chip);
+  }
+  if (badge.children) {
+    const open = state.expandedLineage.has(row.id);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "lineage-chip children";
+    chip.dataset.act = "lineage-children";
+    chip.dataset.lineageId = row.id;
+    chip.textContent = `${badge.children.text} ${open ? "▴" : "▾"}`;
+    chip.setAttribute("aria-expanded", String(open));
+    chip.title = open ? "收起子会话清单" : "展开子会话清单";
+    chip.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (open) state.expandedLineage.delete(row.id);
+      else state.expandedLineage.add(row.id);
+      renderDrawer();
+    });
+    wrap.append(chip);
+    if (open) {
+      const list = document.createElement("div");
+      list.className = "lineage-children";
+      const shown = badge.children.ids.slice(0, LINEAGE_CHILD_SHOW_MAX);
+      for (const childId of shown) {
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "lineage-child";
+        link.dataset.lineageId = childId;
+        link.textContent = rowLabel(childId);
+        link.title = `打开子会话 ${childId}`;
+        link.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openSession(childId);
+        });
+        list.append(link);
+      }
+      const rest = lineageChildRestText(shown.length, badge.children.count);
+      if (rest) {
+        const more = document.createElement("span");
+        more.className = "lineage-rest";
+        more.textContent = rest;
+        list.append(more);
+      }
+      wrap.append(list);
+    }
+  }
+  return wrap;
+}
+
 function renderDrawer() {
   const list = $("session-list");
   list.textContent = "";
@@ -643,14 +770,24 @@ function renderDrawer() {
       body.className = "session-body";
       const name = document.createElement("div");
       name.className = "name";
-      name.textContent = row.name || row.preview || row.id.slice(0, 8);
+      name.textContent = rowTitle(row);
       const line = document.createElement("div");
       line.className = "line";
       const badge = document.createElement("span");
       badge.className = "badge" + (row.live ? " live" : "");
       badge.textContent = marks.streaming ? "生成中" : row.live ? "运行中" : formatTime(row.updatedAt);
       line.append(badge, document.createTextNode(` ${row.preview || ""}`));
+      // `session_added` 刚插进来的行：挂 `new` 徽标 30s（`NEW_BADGE_MS`，过期由定时器重画）
+      if (newRowBadge(state.newRows.get(row.id))) {
+        const fresh = document.createElement("span");
+        fresh.className = "badge new";
+        fresh.textContent = "new";
+        fresh.title = "刚刚出现的新会话";
+        line.append(document.createTextNode(" "), fresh);
+      }
       body.append(name, line);
+      const lineageLine = buildLineageLine(row);
+      if (lineageLine) body.append(lineageLine);
       // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话
       const rowMore = document.createElement("button");
       rowMore.type = "button";
@@ -699,6 +836,8 @@ function renderDrawer() {
       ? "加载中…"
       : `加载更早（${state.sessions.length}/${state.sessionTotal}）`;
   }
+  // 行集变了 ⇒ 面包屑可能补齐了更上层祖先（父会话行刚载入）
+  renderSessionCrumbs();
 }
 
 // ---------- 消息渲染 ----------
@@ -1182,13 +1321,71 @@ function patchBlock(item, block) {
   if (cardOpen !== null) setDetailsOpen(block.refs.card, cardOpen);
 }
 
+/**
+ * 插件注入消息（pi-plugins `notifyTag`，语法冻结）的可折叠系统条：
+ * 标签在 `summary` 里当徽标，`【pi:handoff:kickoff】` 后面的正文（kickoff 的 `# <goal>`）放折叠体。
+ * 只在第一次命中标签时造一次，之后复用同一个 `<details>`（保留用户的展开状态）。
+ */
+function ensureSysTag(item) {
+  if (item.refs.sysTag) return item.refs.sysTag;
+  const bar = document.createElement("details");
+  bar.className = "sys-tag";
+  const summary = document.createElement("summary");
+  const glyph = document.createElement("span");
+  glyph.className = "sys-tag-glyph";
+  glyph.textContent = "▸";
+  const head = document.createElement("span");
+  head.className = "sys-tag-head";
+  head.textContent = "系统消息";
+  const label = document.createElement("span");
+  label.className = "sys-tag-tag";
+  summary.append(glyph, head, label);
+  const body = document.createElement("div");
+  body.className = "sys-tag-body md";
+  bar.append(summary, body);
+  item.el.insertBefore(bar, item.el.firstChild);
+  item.refs.sysTag = bar;
+  item.refs.sysTagLabel = label;
+  item.refs.sysTagBody = body;
+  return bar;
+}
+
+/**
+ * 用户侧渲染项的两种形态（r6-compat C-W 第 4 件）：
+ * - 无标签（用户手敲的普通提问）⇒ 照旧一个 md 气泡 + 复制/回填图钉；
+ * - 有 `【pi:<source>[:<kind>]】` 标签（插件注入的 handoff kickoff 等）⇒ 换成可折叠系统徽标条，
+ *   **不按普通用户气泡排**（气泡与图钉都隐藏，正文放折叠体里）。
+ */
+function patchUserItem(item) {
+  const refs = item.refs;
+  const wrap = item.el;
+  const tag = notifyTagOf(item.text);
+  if (!tag) {
+    wrap?.classList.remove("tagged");
+    if (refs.sysTag) refs.sysTag.hidden = true;
+    refs.bubble.hidden = false;
+    refs.tools.hidden = false;
+    refs.bubble.innerHTML = renderMarkdown(item.text);
+    return;
+  }
+  const bar = ensureSysTag(item);
+  bar.hidden = false;
+  bar.title = item.text ?? "";
+  wrap?.classList.add("tagged");
+  refs.bubble.hidden = true;
+  refs.bubble.innerHTML = "";
+  refs.tools.hidden = true;
+  refs.sysTagLabel.textContent = tag.tag;
+  refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+}
+
 function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
   // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）
   progressInvalidate();
   if (item.role === "user") {
-    refs.bubble.innerHTML = renderMarkdown(item.text);
+    patchUserItem(item);
     return;
   }
   // 块顺序 = 数据顺序（index 升序、同 index 按到达序 seq）。文本聚合也从块算，只有一处真源。
@@ -2438,7 +2635,7 @@ function handleEvent(ev) {
     }
     case "queue": {
       const n = (ev.steering?.length ?? 0) + (ev.followUp?.length ?? 0);
-      $("session-sub").textContent = n ? `排队 ${n} 条` : "";
+      setSubText(n ? `排队 ${n} 条` : "");
       break;
     }
     case "compaction_end": {
@@ -2456,6 +2653,26 @@ function handleEvent(ev) {
     }
     case "error": {
       toast(`会话错误：${ev.message ?? "未知"}`);
+      break;
+    }
+    case "session_added": {
+      // 新会话出现（`POST /v1/sessions` / handoff 首次 201 / fork 路由）：服务端广播
+      // `{type:"session_added", session, lineage, parentSessionId, reason}`（契约 PLAN §3.2）。
+      // 只**插入/置顶抽屉行**：不切会话、不碰 `#messages`（用户在读的位置必须原地不动）。
+      const evRow = ev.session && typeof ev.session === "object" ? ev.session : null;
+      if (!evRow?.id) break;
+      const lineage = ev.lineage ?? evRow.lineage ?? null;
+      const isNew = !state.sessions.some((r) => r.id === evRow.id);
+      // 置顶能否真的排在组头由 groupSessions 的 updatedAt 降序决定：缺时间戳就补「现在」
+      const row = { ...evRow, lineage, updatedAt: evRow.updatedAt ?? new Date().toISOString() };
+      state.sessions = insertSessionRow(state.sessions, row);
+      if (isNew) state.sessionTotal += 1;
+      markNewRow(evRow.id);
+      renderDrawer();
+      if (ev.reason === "handoff") {
+        const parentId = ev.parentSessionId ?? lineage?.parentId ?? null;
+        toast(`交棒已建立：${rowLabel(parentId)} → ${rowLabel(evRow.id, evRow)}`);
+      }
       break;
     }
     case "forked": {
@@ -2816,6 +3033,57 @@ async function stop() {
 
 // ---------- 会话切换 ----------
 
+/**
+ * 顶栏 `#session-sub` 的状态文字。面包屑是它的**兄弟节点**（`#session-crumbs`），
+ * 所以状态文字一律写 `#session-sub-text`，不能 `textContent =` 掉整行（那会把面包屑一起清掉）。
+ */
+function setSubText(text) {
+  const el = $("session-sub-text");
+  if (el) el.textContent = text ?? "";
+}
+
+/**
+ * 顶栏血缘面包屑（r6-compat lane C-W）：`祖先 › 父 › 当前`，最多 3 段、更多祖先折叠成行首 `…`。
+ * 父链完全由抽屉里已载入行的 `lineage.parentId` 走（`model.js#lineageCrumbs` 是纯函数），
+ * 每段可点跳转（当前段是纯文本，不冒充链接）。没有父链 ⇒ 整块 `hidden`，不占行高。
+ */
+function renderSessionCrumbs() {
+  const box = $("session-crumbs");
+  if (!box) return;
+  box.textContent = "";
+  const crumbs = lineageCrumbs(state.sessionId, (id) => state.sessions.find((r) => r.id === id));
+  box.hidden = crumbs.length === 0;
+  if (!crumbs.length) return;
+  crumbs.forEach((seg, i) => {
+    if (i) box.append(document.createTextNode("›"));
+    if (seg.ellipsis || !seg.id) {
+      const dots = document.createElement("span");
+      dots.className = "crumb-ellipsis";
+      dots.textContent = seg.label;
+      box.append(dots);
+      return;
+    }
+    if (seg.current) {
+      const cur = document.createElement("span");
+      cur.className = "crumb current";
+      cur.setAttribute("aria-current", "page");
+      cur.textContent = seg.label;
+      box.append(cur);
+      return;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "crumb";
+    btn.dataset.crumbId = seg.id;
+    btn.textContent = seg.label;
+    btn.title = `跳到 ${seg.id}`;
+    btn.addEventListener("click", () => {
+      openSession(seg.id);
+    });
+    box.append(btn);
+  });
+}
+
 function applySession(session) {
   state.session = session;
   const title = sessionTitle(session, state.sessionId);
@@ -2828,7 +3096,9 @@ function applySession(session) {
   const modelLabel = modelValueCandidates(session?.model)[0];
   if (modelLabel) parts.push(modelLabel);
   if (session?.status) parts.push(session.status);
-  $("session-sub").textContent = parts.join(" · ");
+  setSubText(parts.join(" · "));
+  // 顶栏状态文字变了就顺手重算面包屑：父会话行可能刚随后台列表刷新到（crumbs 只读 `state.sessions`）
+  renderSessionCrumbs();
   // 快照没有 model 时（`starting` 的新会话）再从历史消息里拿；都没有就显示「默认」，不停在「模型…」
   const model = pickSessionModel(session?.model, state.items);
   if (model) selectSessionModel($("model-select"), model);
@@ -2898,7 +3168,8 @@ async function openSession(id) {
   setStreamingUi(false);
   $("session-title").textContent = id.slice(0, 8);
   $("session-title").title = id;
-  $("session-sub").textContent = "";
+  setSubText("");
+  renderSessionCrumbs();
   // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
   // 等状态/历史到了再由 applySession / 历史回填成真模型。
   setModelPlaceholder($("model-select"), "默认");
@@ -3936,7 +4207,8 @@ async function resetSessionView() {
   $("messages").textContent = "";
   $("session-title").textContent = "pi hub";
   $("session-title").title = "";
-  $("session-sub").textContent = "";
+  setSubText("");
+  renderSessionCrumbs();
   setStreamingUi(false);
   await loadSessions().catch(() => {});
   const next = state.sessions[0];
@@ -4125,7 +4397,7 @@ function wire() {
     if (!provider || !modelId || !state.sessionId) return;
     try {
       await api(`/v1/sessions/${state.sessionId}/model`, { method: "POST", body: { provider, modelId } });
-      $("session-sub").textContent = [state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · ");
+      setSubText([state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · "));
     } catch (err) {
       toast(`切换模型失败：${err.message}`);
     }

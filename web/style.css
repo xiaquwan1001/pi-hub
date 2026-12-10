@@ -297,6 +297,39 @@ select:focus {
   text-overflow: ellipsis;
 }
 
+/* 顶栏血缘面包屑（r6-compat C-W）：`祖先 › 父 › 当前`，比状态文字更轻微（不抢标题）。
+ * 段与段之间的 `›` 由 app.js 插文本节点，所以这里只画「段」的样式。 */
+.crumbs {
+  margin-right: 6px;
+}
+
+.crumbs .crumb {
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 11px;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.crumbs .crumb:hover,
+.crumbs .crumb:focus-visible {
+  color: var(--fg);
+  text-decoration: underline;
+}
+
+.crumbs .crumb.current {
+  color: var(--fg);
+  opacity: 0.72;
+  cursor: default;
+}
+
+.crumbs .crumb-ellipsis {
+  opacity: 0.6;
+}
+
 .dot {
   width: 8px;
   height: 8px;
@@ -560,6 +593,51 @@ select:focus {
   background: #1c2a44;
   border-color: #263d63;
   max-width: 88%;
+}
+
+/* 插件注入消息（`【pi:<source>[:<kind>]】` 开头，pi-plugins `notifyTag` 语法已冻结）：
+ * 不按普通用户气泡排，而是一条可折叠的系统徽标条（默认收起，正文在折叠体里）。 */
+.sys-tag {
+  align-self: flex-start;
+  max-width: 88%;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: transparent;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.sys-tag > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.sys-tag > summary::-webkit-details-marker {
+  display: none;
+}
+
+.sys-tag-glyph {
+  transition: transform 0.12s ease;
+}
+
+.sys-tag[open] > summary .sys-tag-glyph {
+  transform: rotate(90deg);
+}
+
+.sys-tag-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--fg);
+  opacity: 0.8;
+}
+
+.sys-tag-body {
+  padding: 2px 10px 8px;
+  font-size: 13px;
+  color: var(--fg);
 }
 
 /* 空正文气泡（只有思考/工具、还没出文字）不画框：否则「思考过程」和工具卡之间
@@ -1586,6 +1664,81 @@ select:focus {
 .badge.live {
   border-color: #2f6b3f;
   color: var(--ok);
+}
+
+/* `session_added` 刚插进来的行（r6-compat C-W）：30s 的 new 徽标，过时由 app.js 摘掉 */
+.badge.new {
+  border-color: #3d5a8c;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 会话行血缘徽标（r6-compat C-W）：父「⇄ 交棒自 <id>」/ 子「⇄ 交棒给 N」。
+ * 一行小 chip，不抢名称那一行；`source:"pi"` 的边带「（TUI）」（样式只弱化成斜体区分，不改文案）。 */
+.session-lineage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.lineage-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lineage-chip:hover,
+.lineage-chip:focus-visible {
+  color: var(--fg);
+  background: var(--bg-raise);
+}
+
+.lineage-chip.tui {
+  font-style: italic;
+}
+
+/* 点开子徽标后就在行内列出子会话（≤5 条，其余折叠成「还有 N 个」），不跳页 */
+.lineage-children {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding-left: 2px;
+}
+
+.lineage-child {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  padding: 0 2px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lineage-child:hover,
+.lineage-child:focus-visible {
+  text-decoration: underline;
+}
+
+.lineage-rest {
+  color: var(--fg-dim);
+  font-size: 10px;
 }
 
 /* 会话行状态标记（对齐安卓抽屉三态）：进行中 = 绿色脉冲点，完成未读 = 蓝点。

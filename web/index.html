@@ -53,7 +53,9 @@
       <header class="topbar">
         <div class="title-block">
           <span id="session-title" class="title">pi hub</span>
-          <span id="session-sub" class="sub"></span>
+          <!-- `#session-sub` = 一行状态文字；会话有父链时在同一行前置一行血缘面包屑
+               （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
+          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span></span>
         </div>
         <span id="conn-dot" class="dot off" title="未连接"></span>
         <button id="btn-new" class="icon-btn" type="button" aria-label="新建会话" title="新建会话">＋</button>

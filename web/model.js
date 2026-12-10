@@ -1315,3 +1315,173 @@ export function progressHitTest(clientX, rightPx, hitWidthPx = PROGRESS_HIT_WIDT
   if (!Number.isFinite(x) || !Number.isFinite(right)) return false;
   return x <= right && x >= right - hitWidthPx;
 }
+
+// ---------- 会话血缘展示（r6-compat lane C-W） ----------
+//
+// 契约真源：`.pi/plans/r6-compat/PLAN.md` §3（服务端 lane C2 落的会话行 `lineage`）。
+// 三层：抽屉行徽标（`lineageBadge`）/ 会话头部面包屑（`lineageCrumbs`）/ 新会话插入（`insertSessionRow`）。
+// 全部是纯函数（`test/web-model.mjs` 直接 import 夹子行），DOM 与点击在 `web/app.js`。
+
+/** `kind`/`relation` 的展示文案（两处共用一套，不各写一份）。 */
+export const LINEAGE_BADGE_TEXT = {
+  handoff: { glyph: "⇄", parent: "交棒自", children: "交棒给" },
+  fork: { glyph: "⑂", parent: "派生自", children: "派生出" },
+};
+
+/** 徽标里的会话短 id 长度（与抽屉里「没有标题时用 id 前 8 位」同一口径）。 */
+export const SHORT_ID_LEN = 8;
+
+/** 抽屉/面包屑里的会话短名：id 前 8 位。 */
+export function shortSessionId(id, len = SHORT_ID_LEN) {
+  const raw = typeof id === "string" ? id : "";
+  return raw ? raw.slice(0, len) : "";
+}
+
+/** 徽标文案里 `source:"pi"` 的补充标记：来自 pi 原生写的会话头（TUI 的 fork/handoff）。 */
+export const LINEAGE_TUI_MARK = "（TUI）";
+
+/** 面包屑最多显示几段（含「当前」）；更长祖先链折叠成行首 `…`。 */
+export const LINEAGE_CRUMB_MAX = 3;
+/** 面包屑每段的字数上限（顶栏 `#session-sub` 只有一行）。 */
+export const LINEAGE_CRUMB_LABEL_MAX = 12;
+
+/**
+ * 抽屉行的血缘徽标文案。
+ *
+ * - 有 `parentId` ⇒ `⇄ 交棒自 <父短id>` / `⑂ 派生自 <父短id>`（按 `relation`），
+ *   `source:"pi"` 时补 `（TUI）`（这条边来自会话头，hub 没有交接记录）。
+ * - 有 `childIds` ⇒ `⇄ 交棒给 N` / `⑂ 派生出 N`。子边的 `relation` 契约里不单独给，
+ *   所以取本行的 `relation`；本行没有父边（父会话行，`relation` 为 null）时问 `childRelationOf(首个子 id)`，
+ *   都问不到才按 `fork`（pi 原生分不清 fork/handoff，服务端也是这个兜底口径）。
+ * - 没有父也没有子 ⇒ `null`：**无血缘的行一个徽标都不画**（不是画空串占位）。
+ *
+ * @param {{parentId?:string|null, childIds?:string[], relation?:string|null, source?:string|null}|null} lineage
+ * @param {{childRelationOf?:(id:string)=>("fork"|"handoff"|null)}} [opts]
+ * @returns {{parent:{relation:string,glyph:string,id:string,short:string,tui:boolean,text:string}|null,
+ *            children:{relation:string,glyph:string,ids:string[],count:number,text:string}|null}|null}
+ */
+export function lineageBadge(lineage, { childRelationOf = null } = {}) {
+  if (!lineage || typeof lineage !== "object") return null;
+  const parentId = typeof lineage.parentId === "string" && lineage.parentId ? lineage.parentId : null;
+  const childIds = (Array.isArray(lineage.childIds) ? lineage.childIds : []).filter((id) => typeof id === "string" && id);
+  if (!parentId && !childIds.length) return null;
+  const own = LINEAGE_BADGE_TEXT[lineage.relation] ? lineage.relation : null;
+  const parent = parentId
+    ? (() => {
+        const relation = own ?? "fork";
+        const meta = LINEAGE_BADGE_TEXT[relation];
+        const short = shortSessionId(parentId);
+        const tui = lineage.source === "pi";
+        return { relation, glyph: meta.glyph, id: parentId, short, tui, text: `${meta.glyph} ${meta.parent} ${short}${tui ? LINEAGE_TUI_MARK : ""}` };
+      })()
+    : null;
+  const children = childIds.length
+    ? (() => {
+        const relation = own ?? childRelationOf?.(childIds[0]) ?? "fork";
+        const meta = LINEAGE_BADGE_TEXT[relation] ?? LINEAGE_BADGE_TEXT.fork;
+        return { relation, glyph: meta.glyph, ids: childIds, count: childIds.length, text: `${meta.glyph} ${meta.children} ${childIds.length}` };
+      })()
+    : null;
+  return { parent, children };
+}
+
+/** 子会话列表最多展开几条（其余折叠成「还有 N 个」）。 */
+export const LINEAGE_CHILD_SHOW_MAX = 5;
+
+/** 子会话列表的折叠余数文案：不超出上限返回空串（不画这一行）。 */
+export function lineageChildRestText(shown, total) {
+  const n = Math.max(0, Math.min(Number(shown) || 0, Number(total) || 0));
+  const rest = (Number(total) || 0) - n;
+  return rest > 0 ? `还有 ${rest} 个` : "";
+}
+
+/**
+ * 会话头部面包屑：`祖先A › 父 › 当前`，**最多 3 段**，更长的祖先链折叠成行首 `…`。
+ * 父链一律按 `/v1/sessions` 行的 `lineage.parentId` 往上走（`rowOf` 注入），不另存一份状态；
+ * `seen` 防环（坏数据不会把面包屑走成无限循环）。
+ * 只有一段（没有父）⇒ 返回空数组：顶栏不显示一条只有自己的「面包屑」。
+ *
+ * @param {string} id 当前会话
+ * @param {(id:string)=>any} rowOf 会话行查询（抽屉里已载入的行）
+ * @param {{maxSegments?:number, labelMax?:number}} [opts]
+ * @returns {Array<{id:string|null,label:string,current:boolean,ellipsis?:boolean}>}
+ */
+export function lineageCrumbs(id, rowOf, { maxSegments = LINEAGE_CRUMB_MAX, labelMax = LINEAGE_CRUMB_LABEL_MAX } = {}) {
+  if (!id || typeof rowOf !== "function") return [];
+  const rawCap = Number(maxSegments);
+  const cap = Number.isFinite(rawCap) && rawCap >= 1 ? Math.floor(rawCap) : LINEAGE_CRUMB_MAX;
+  const chain = [{ id, label: crumbLabel(rowOf(id), id, labelMax) }];
+  const seen = new Set([id]);
+  let cur = rowOf(id)?.lineage?.parentId;
+  let guard = 0;
+  while (cur && typeof cur === "string" && !seen.has(cur) && guard < LINEAGE_CRUMB_MAX * 8) {
+    seen.add(cur);
+    guard += 1;
+    chain.unshift({ id: cur, label: crumbLabel(rowOf(cur), cur, labelMax) });
+    cur = rowOf(cur)?.lineage?.parentId;
+  }
+  if (chain.length < 2) return [];
+  const kept = chain.slice(-cap).map((seg, i, all) => ({ id: seg.id, label: seg.label, current: i === all.length - 1 }));
+  if (chain.length > cap) kept.unshift({ id: null, label: "…", ellipsis: true, current: false });
+  return kept;
+}
+
+/** 面包屑一段的文案：会话标题优先（换行压成空格），没有标题退回短 id；超长截断。 */
+function crumbLabel(row, id, maxChars) {
+  const title = String(row?.name || row?.preview || "").replace(/\s+/g, " ").trim();
+  if (!title) return shortSessionId(id);
+  const max = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : LINEAGE_CRUMB_LABEL_MAX;
+  return title.length > max ? `${title.slice(0, max)}…` : title;
+}
+
+/** 面包屑的整行文本（`#session-sub` 的纯文本口径，与可点的分段一一对应）。 */
+export function lineageCrumbText(crumbs, separator = " › ") {
+  return (Array.isArray(crumbs) ? crumbs : []).map((seg) => seg?.label ?? "").filter(Boolean).join(separator);
+}
+
+/** 抽屉里 `new` 徽标的存活时长（30s，PLAN §3.2 的「标 new 徽标 30s」）。 */
+export const NEW_BADGE_MS = 30_000;
+
+/** `new` 徽标是否还没过期（`expiresAt` 缺失/坏值 ⇒ 不显示）。 */
+export function newRowBadge(expiresAt, now = Date.now()) {
+  const at = Number(expiresAt);
+  return Number.isFinite(at) && at > Number(now);
+}
+
+/**
+ * `session_added` 落抽屉（PLAN §3.2）：新行**置顶**，同 id 的旧行按服务端这份最新快照替换
+ * （幂等重放/重连不产生重复行）。不改入参、不动当前会话。
+ * 置顶能否真的排在组头由 `groupSessions` 的 `updatedAt` 降序决定 ⇒ 调用方负责给新行一个「现在」的时间戳。
+ *
+ * @param {Array<any>} sessions 抽屉现有行
+ * @param {any} row 事件里的 `session`
+ * @returns {Array<any>}
+ */
+export function insertSessionRow(sessions, row) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  if (!row || typeof row !== "object" || typeof row.id !== "string" || !row.id) return list;
+  return [row, ...list.filter((r) => r?.id !== row.id)];
+}
+
+// ---------- 插件注入消息的标签（pi-plugins `notifyTag`，语法已冻结） ----------
+//
+// PLAN §6.5：插件注入的消息一律以 `【pi:<source>[:<kind>]】` 开头（如 `【pi:handoff:kickoff】`），
+// 用户手敲的消息没有标签。标签内**只有一个冒号分隔符**、token 只允许小写字母/数字/`.-_`：
+// 手敲的 `【注意】`、`【pi:】`、大小写混写的都不算（否则会把用户正文当系统条收起来）。
+// 标签后面的正文（kickoff 的 `# <goal>`）原样保留，由渲染端决定要不要展开。
+
+export const NOTIFY_TAG_RE = /^\s*【pi:([a-z0-9][a-z0-9._-]*)(?::([a-z0-9][a-z0-9._-]*))?】/;
+
+/**
+ * 消息正文开头的插件标签。
+ * @param {unknown} text
+ * @returns {{tag:string, source:string, kind:string|null, body:string}|null}
+ */
+export function notifyTagOf(text) {
+  const raw = typeof text === "string" ? text : "";
+  const m = NOTIFY_TAG_RE.exec(raw);
+  if (!m) return null;
+  const source = m[1];
+  const kind = m[2] ?? null;
+  return { tag: `【pi:${source}${kind ? `:${kind}` : ""}】`, source, kind, body: raw.slice(m[0].length).trim() };
+}

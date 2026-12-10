@@ -59,6 +59,14 @@ import {
   markWindow,
   progressHitTest,
   progressPreviewText,
+  insertSessionRow,
+  lineageBadge,
+  lineageChildRestText,
+  lineageCrumbText,
+  lineageCrumbs,
+  newRowBadge,
+  notifyTagOf,
+  shortSessionId,
   progressScrollTop,
   progressTickMarks,
   resolveMarkItemIndex,
@@ -776,6 +784,102 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("shouldRelocate：user 无条件", shouldRelocate({ pinned: false, reason: "user" }) === true);
   check("shouldRelocate：block / turnEnd 贴底才跟", shouldRelocate({ pinned: true, reason: "block" }) && !shouldRelocate({ pinned: false, reason: "block" }) && shouldRelocate({ pinned: true, reason: "turnEnd" }) && !shouldRelocate({ pinned: false, reason: "turnEnd" }));
   check("shouldRelocate：流式尾部增长即使贴底也不动 scrollTop", shouldRelocate({ pinned: true, reason: "growth" }) === false && shouldRelocate({ pinned: true, reason: "growth", grewByBlock: true }) === true);
+}
+
+// ---------- r6-compat C-W：血缘徽标 / 面包屑 / session_added 插入 / 插件通知标签 ----------
+{
+  const PARENT = "11111111-aaaa-bbbb-cccc-000000000001";
+  const CHILD = "22222222-aaaa-bbbb-cccc-000000000002";
+  const GRAND = "33333333-aaaa-bbbb-cccc-000000000003";
+
+  // 徽标：无血缘一个都不画（恒显示会让这一条立刻红）
+  check("lineageBadge：无 lineage / 空 lineage / 无父无子 ⇒ null", lineageBadge(null) === null
+    && lineageBadge(undefined) === null
+    && lineageBadge({ parentId: null, childIds: [], relation: null, source: null }) === null);
+
+  // 父边：文案按 relation，source:"pi" 补（TUI）
+  const handoffChild = lineageBadge({ parentId: PARENT, childIds: [], relation: "handoff", source: "hub", depth: 1, kind: "renew", goal: "收口 r6" });
+  check("lineageBadge：handoff 父 ⇒ `⇄ 交棒自 <父短id>`", handoffChild?.parent?.text === `⇄ 交棒自 ${PARENT.slice(0, 8)}` && handoffChild.parent.relation === "handoff", handoffChild?.parent?.text);
+  check("lineageBadge：handoff 父不挂（TUI）", handoffChild?.parent?.tui === false && !handoffChild.parent.text.includes("TUI"));
+  const forkChild = lineageBadge({ parentId: GRAND, childIds: [], relation: "fork", source: "pi", depth: 1 });
+  check("lineageBadge：fork 父 ⇒ `⑂ 派生自 <父短id>（TUI）`", forkChild?.parent?.text === `⑂ 派生自 ${GRAND.slice(0, 8)}（TUI）`, forkChild?.parent?.text);
+  check("lineageBadge：父边短 id 长度为 8", forkChild?.parent?.short === shortSessionId(GRAND) && forkChild.parent.short.length === 8);
+
+  // 子边：按 relation 换文案；父行没有 relation 时按首个子行的 relation，再不济 fork
+  const twoKids = [CHILD, GRAND];
+  const forkParent = lineageBadge({ parentId: null, childIds: twoKids, relation: null, source: null });
+  check("lineageBadge：两个子 ⇒ `⑂ 派生出 2`", forkParent?.children?.text === "⑂ 派生出 2" && forkParent.children.count === 2, forkParent?.children?.text);
+  check("lineageBadge：父行没有 relation 时问子行（handoff）", lineageBadge({ childIds: twoKids, relation: null }, { childRelationOf: () => "handoff" })?.children?.text === "⇄ 交棒给 2");
+  check("lineageBadge：子行 relation 也没有才兜底 fork", lineageBadge({ childIds: twoKids, relation: null }, { childRelationOf: () => null })?.children?.text === "⑂ 派生出 2");
+  check("lineageBadge：本行 relation 优先于子行", lineageBadge({ childIds: twoKids, relation: "handoff" }, { childRelationOf: () => "fork" })?.children?.text === "⇄ 交棒给 2");
+  check("lineageBadge：坏 lineage（非对象/空 id）不抛", lineageBadge("oops") === null && lineageBadge({ parentId: "", childIds: ["", null] }) === null);
+
+  // 子会话列表折叠：≤5 条全列，多于 5 条给「还有 N 个」
+  check("lineageChildRestText：5 条以内不折叠", lineageChildRestText(5, 5) === "" && lineageChildRestText(3, 3) === "");
+  check("lineageChildRestText：8 条列出 5 条 ⇒ 还有 3 个", lineageChildRestText(5, 8) === "还有 3 个");
+  check("lineageChildRestText：坏值不编造余数", lineageChildRestText(undefined, undefined) === "" && lineageChildRestText(-1, 3) === "还有 3 个");
+
+  // 面包屑：祖先 › 父 › 当前，最多 3 段，更长的折叠成 …
+  const rows = new Map([
+    [GRAND, { id: GRAND, name: "研讨总纲", lineage: { parentId: null, childIds: [PARENT] } }],
+    [PARENT, { id: PARENT, name: "收口 r6 兼容", lineage: { parentId: GRAND, childIds: [CHILD] } }],
+    [CHILD, { id: CHILD, preview: "网页展示血缘", lineage: { parentId: PARENT, childIds: [] } }],
+  ]);
+  const rowOf = (id) => rows.get(id) ?? undefined;
+  check("lineageCrumbs：链 ≤3 段时逐段列出（祖先 › 父 › 当前）", lineageCrumbText(lineageCrumbs(CHILD, rowOf)) === "研讨总纲 › 收口 r6 兼容 › 网页展示血缘", lineageCrumbText(lineageCrumbs(CHILD, rowOf)));
+  check("lineageCrumbs：只有自己（没有父）⇒ 空数组（顶栏不挂空面包屑）", lineageCrumbs(GRAND, rowOf).length === 0 && lineageCrumbs("nope", rowOf).length === 0);
+  const deep = new Map(rows);
+  deep.set("deep-1", { id: "deep-1", name: "更早的祖先", lineage: { parentId: "deep-2", childIds: [] } });
+  deep.set("deep-2", { id: "deep-2", name: "最早的祖先", lineage: { parentId: null, childIds: ["deep-1"] } });
+  deep.set(GRAND, { id: GRAND, name: "研讨总纲", lineage: { parentId: "deep-1", childIds: [PARENT] } });
+  const deepRowOf = (id) => deep.get(id) ?? undefined;
+  const deepCrumbs = lineageCrumbs(CHILD, deepRowOf);
+  check("lineageCrumbs：超过 3 层折叠成行首 `…`（只留 3 段）", lineageCrumbText(deepCrumbs) === "… › 研讨总纲 › 收口 r6 兼容 › 网页展示血缘" && deepCrumbs.length === 4 && deepCrumbs[0].ellipsis === true, lineageCrumbText(deepCrumbs));
+  check("lineageCrumbs：最后一段是当前会话，其余段可跳转", deepCrumbs.at(-1).current === true && deepCrumbs.at(-1).id === CHILD
+    && JSON.stringify(deepCrumbs.filter((c) => !c.current && c.id).map((c) => c.id)) === JSON.stringify([GRAND, PARENT]));
+  check("lineageCrumbs：环（A↔B）不死循环", (() => {
+    const loop = new Map([
+      ["a", { id: "a", name: "A", lineage: { parentId: "b" } }],
+      ["b", { id: "b", name: "B", lineage: { parentId: "a" } }],
+    ]);
+    const got = lineageCrumbs("a", (id) => loop.get(id));
+    return got.length === 2 && lineageCrumbText(got) === "B › A";
+  })());
+  check("lineageCrumbs：没标题退回短 id，长标题截断", (() => {
+    const m = new Map([["p1", { id: "p1", lineage: { parentId: "p2" } }], ["p2", { id: "p2", name: "第一二三四五六七八九十十一十二", lineage: { parentId: null } }]]);
+    const got = lineageCrumbs("p1", (id) => m.get(id));
+    return got.at(-1).label === "p1" && got[0].label.endsWith("…") && got[0].label.length === 13;
+  })());
+
+  // session_added：置顶 + 同 id 不重复；无 id / 坏入参原样返回
+  const existing = [{ id: PARENT, updatedAt: "2026-12-10T11:00:00.000Z" }, { id: "x", updatedAt: "2026-12-09T11:00:00.000Z" }];
+  const inserted = insertSessionRow(existing, { id: CHILD, updatedAt: "2026-12-10T12:00:00.000Z", lineage: { parentId: PARENT, relation: "handoff" } });
+  check("insertSessionRow：新行置顶，旧行顺序不变", inserted.length === 3 && inserted[0].id === CHILD && inserted[1].id === PARENT && inserted[2].id === "x");
+  check("insertSessionRow：不改入参", existing.length === 2 && existing[0].id === PARENT);
+  const replay = insertSessionRow(inserted, { id: CHILD, updatedAt: "2026-12-10T12:30:00.000Z" });
+  check("insertSessionRow：同 id 重放不重复（替换成最新快照）", replay.length === 3 && replay[0].updatedAt === "2026-12-10T12:30:00.000Z" && replay.filter((r) => r.id === CHILD).length === 1);
+  check("insertSessionRow：坏入参不抛", insertSessionRow(null, { id: CHILD }).length === 1 && insertSessionRow(existing, null) === existing && insertSessionRow(existing, {}) === existing);
+
+  // new 徽标 30s
+  check("newRowBadge：30s 内亮，过期不亮", newRowBadge(1_000 + 30_000, 1_000) === true && newRowBadge(1_000 + 30_000, 1_031_000) === false);
+  check("newRowBadge：缺 expiresAt 不亮", newRowBadge(undefined, 1_000) === false && newRowBadge("oops", 1_000) === false);
+
+  // 插件通知标签：合法 / 无 kind / 非法 / 无标签 / 多空格
+  const kick = notifyTagOf("【pi:handoff:kickoff】 # 收口 r6 兼容");
+  check("notifyTagOf：`【pi:handoff:kickoff】` 合法", kick?.source === "handoff" && kick.kind === "kickoff" && kick.body === "# 收口 r6 兼容" && kick.tag === "【pi:handoff:kickoff】", JSON.stringify(kick));
+  const bare = notifyTagOf("【pi:handoff】正文");
+  check("notifyTagOf：无 kind 合法（kind=null）", bare?.source === "handoff" && bare.kind === null && bare.body === "正文");
+  check("notifyTagOf：标签后多空格也认（正文 trim）", notifyTagOf("【pi:handoff:kickoff】    # goal  ")?.body === "# goal");
+  check("notifyTagOf：无标签 ⇒ null", notifyTagOf("帮我看下这个报错") === null && notifyTagOf("") === null && notifyTagOf(null) === null && notifyTagOf(undefined) === null);
+  check("notifyTagOf：非法标签一律不认（手敲的【】不当系统条）",
+    notifyTagOf("【注意】普通用户消息") === null
+    && notifyTagOf("【pi:】空 source") === null
+    && notifyTagOf("【pi: handoff】冒号后空格") === null
+    && notifyTagOf("【pi:handoff kickoff】kind 前没冒号") === null
+    && notifyTagOf("【pi:Handoff:kickoff】大写") === null
+    && notifyTagOf("[pi:handoff] 半角括号") === null
+    && notifyTagOf("【pi:handoff:kickoff:extra】多一个冒号") === null);
+  check("notifyTagOf：标签不在开头 ⇒ null（正文里提到不算）", notifyTagOf("前言【pi:handoff】后置") === null);
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
