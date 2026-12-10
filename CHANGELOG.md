@@ -14,6 +14,18 @@
 hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new` 在 rpc 下一律 `not-tui` 拒收
 （2026-12-10 的 `auto_switch handoff` 就这样静默失败）。以前这条路是「可能成功」，现在收成一次可判定的调用。
 
+### 网页侧边进度条（lane W）
+
+- 消息区右缘常驻一条细轨 + 半透明窗口块：`pointerdown` 起手即 `setPointerCapture`，
+  手指/鼠标走 Δy 按 `contentPx / railHeight` **线性**映射到 `scrollTop`（不做段落吸附、无死区，
+  p 两端 clamp）；拖拽期间不触发自动贴底与阅读锚点补偿，松手/取消都释放捕获。
+- 高度表按条缓存、`rev` 版本号失效；流式正文与工具卡展开只重量那一条。滚动帧只写 `transform/height`
+  （不读布局、不重建 DOM），`requestAnimationFrame` 合帧。
+- 复核修复（reviewer 只读审查 7 项）：去掉 `drawProgress` 里每帧读 `track.clientHeight` 造成的强制同步布局；
+  `ResizeObserver` 里补高度表失效（旋转/改窗口宽度后刻度不陈旧）；`progressInvalidate` 连 `dirty` 一起清；
+  拖到最底不再让「回到底部」按钮闪（按 `isPinned` 判）；把「与段集合无关」的弱断言换成
+  「两套 segments 布局差值 <1e-9」的真断言。
+
 ### 服务端
 
 - 新增 `POST /v1/handoff`：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）
