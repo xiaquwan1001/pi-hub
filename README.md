@@ -588,6 +588,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_PROXY_USER_HEADER` | `x-pi-proxy-user` | 承载用户身份的头名（会进日志/审计） |
 | `PI_HUB_HOST` / `--host` | `127.0.0.1` | 监听地址（同上优先级；对外必须走 Tailscale/WireGuard，见「限制」） |
 | `PI_HUB_NO_AUTH=1` / `--no-auth` | off | 关认证（只用于本机调试） |
+| `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | hub 给会话内插件的窄令牌：只放行 `GET\|POST /v1/handoff` 与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 `/v1` 面 403 `session_token_forbidden`。不是 hub 自己的配置项（不要在 hub.env 里设），不进 `snapshot()`/API 输出，子进程退出即失效 |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 文档附件落盘目录（也是 `GET /v1/files` 的默认允许根）。**写在部署面**：`pi-hub install` 会把它写进 `hub.env`（已有值不覆盖）；hub 拉起的 pi 子进程由 `liveSessionEnv()` 继承同一值，所以会话内附件插件（如 pi-mailbox 白名单）与 hub 落盘根一致；**attached 模式投递给桌面自开的 pi 会话不继承 hub 的 env**，那些会话靠插件侧的兼容根（默认 `~/.cache/pi-hub/uploads`）认文件 |
 | `PI_HUB_ALLOW_SESSION_FILES=0` | 开 | `0` = **关掉** `GET /v1/files`/`/v1/files/list` 的「会话 cwd 根」，只留 `PI_HUB_UPLOAD_DIR`（会话文件改回 403 `session_files_disabled`）；上传目录内的下载不受影响 |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | hub 自己的配置根（`token`/`devices.json`/`listen.json`/`hub-<port>.json`）；多实例或测试隔离就靠它 |
@@ -681,6 +682,8 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 | GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1]` | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty}], total, truncated}`；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs` |
 | GET | `/v1/workspaces?limit=500[&hide_empty=1]` | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`；`hide_empty=1` 时与 `/v1/sessions` 同口径（`sessions` 不含空会话，只有空会话的工作区整组不出现）。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*` |
 | POST | `/v1/sessions` | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip） |
+| GET | `/v1/handoff` | **交接能力**（插件据此把 capability 从 `not-tui` 翻转成 `available:true, provider:"hub"`）：`200 {available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`。`available` 恒 true 是服务端事实——路由在就有这个能力；`mode` 是 hub 自己起 pi 的模式（serve 恒 `rpc`，含 attach 会话） |
+| POST | `/v1/handoff` | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）abort 旧会话。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。kickoff 形状固定：首行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时第二行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节 |
 | GET | `/v1/sessions/:id` | `{session, index, live}` |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | 优先读会话文件（live 会话也先读 `sessionFile`，只吃完整行），文件没有消息时才退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/events?since=SEQ` | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
@@ -730,6 +733,49 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 `listen` 是**真的在监听**的地址（`server.address()`），不是配置里写的那个：systemd unit 的
 `Environment=PI_HUB_HOST` 会覆盖 `listen.json`，`pi-hub status` 以这个字段为准纠正展示
 （否则会打出一个没人监听的地址，手机照着填必然连不上）。
+
+### 交接服务（`/v1/handoff`，hub-handoff-r1）
+
+为什么存在：hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new` 在 rpc 下一律
+`not-tui` 拒收（2026-12-10 的 `auto_switch handoff` 就是这样静默失败的）。所以「建新会话 + 投 kickoff +
+（可选）停旧会话」收成**一次可判定**的调用：逻辑在 `src/handoff.mjs`，路由在 `src/server.mjs`，
+契约与实现口径见 `.pi/plans/hub-handoff-r1/PLAN.md` §1（定稿）。
+
+请求字段：`from`（旧会话 id，可选；给了就据此取 cwd 与旧会话状态）、`cwd`（可选，`from` 没给时必须给，
+两者都有时 `cwd` 优先）、`brief`（必填，≥40 字符且 ≤32768 字节）、`goal`（可选，一行目标）、
+`kind`（`renew`|`auto`，默认 `renew`，只用于回显与审计）、`stopOld`（默认 `false`）。
+
+| 状态 | code | 何时 |
+|---|---|---|
+| 400 | `brief_too_short` | `brief.trim()` 少于 40 字符 |
+| 400 | `brief_too_large` | `brief` 的 UTF-8 字节数超过 32768 |
+| 400 | `cwd_missing` | 没有 `from` 也没给 `cwd`；或取到的 `cwd` 不存在（含 `from` 的会话索引里 cwd 为空） |
+| 404 | `from_not_found` | `from` 既不在 live registry 也不在会话库索引里 |
+| 409 | `old_busy` | `stopOld:false` 且旧会话正在跑（`status` ∈ running/thinking/compacting，或 `isStreaming`/`isCompacting`） |
+| 409 | `same_session` | 保留位（`from` 与新会话同 id 这类错用；正常永不触发） |
+| 409 | `prompt_rejected` | kickoff 投递被 pi 拒（`message` 里带 pi 的原始 reason） |
+
+边界：**不在旧会话里投任何 prompt**（旧会话可能正在跑）；`stopOld` 只 `abort`（旧会话不 live 就是 no-op，
+`abort` 自身的失败不扩散，只体现为 `stoppedOld:false`）；不做跨工作区搬移、不做 brief 归档；
+`stoppedOld` 是「真的调了 abort 且它没抛」的如实回显，不是「旧会话已退出」。验收在 `test/handoff.mjs`。
+
+**血缘（`parentId` / `handedOffTo`）**：响应里 `parentId` = 被交接的旧会话 id（`stopOld:false` 时同样回），
+`briefHash` = `sha256(brief)` 十六进制（= 幂等键的那一半，插件写进审计可用于对账）。会话行
+（`/v1/sessions`、`/v1/sessions/:id`）**只在存在血缘时**加 `parentId` / `handedOffTo`，没有交接过的行
+不出现这两个键（行形状对老客户端不变）。血缘落 `~/.config/pi-hub/handoffs.json`（0600、原子写、
+坏文件当空表），hub 重启后仍能串起来；它**只记 id 对应关系**，幂等表仍只放内存。
+`parentId` 是 **hub 自己的血缘**，不写 pi 会话头的 `parentSession`（CLI 没有这个参数，只有 TUI 的
+`newSession({parentSession})` 会写），导出/分享出去的文件里看不到它。
+
+**`abort → idle`**：`stopOld:true` 只调 pi 的 `abort`，旧会话落 `idle`，不会被标成 `lastStatus=error`
+（客户端会把红点当成交接失败），hub 也不 kill 子进程。
+
+**窄令牌 `PI_HUB_TOKEN`**：hub spawn `pi` 时 mint 一把并注入子进程 env（`src/session-token.mjs`），
+只放行 `GET|POST /v1/handoff` 与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 `/v1` 面一律
+`403 session_token_forbidden`（含会话列表、设置、登录/配对、文件、导出）。令牌不进 `snapshot()`、
+不进任何 API 输出；子进程退出或会话被淘汰即 revoke。attach 的会话不 spawn ⇒ 不 mint，插件读不到
+`PI_HUB_TOKEN` 时退回 `~/.config/pi-hub/token`（主令牌）。**这不是安全边界**（同一 uid 读得到主令牌），
+用于把会话内插件的误用/泄漏面收窄。
 
 ### 文件下载与浏览的边界（`/v1/files`）
 

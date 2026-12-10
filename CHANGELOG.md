@@ -5,6 +5,49 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.23.0 — 2026-12-10
+
+**交接服务（`/v1/handoff`）：rpc 下也能「建新会话 + 投 kickoff +（可选）停旧会话」**
+
+### 为什么
+
+hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new` 在 rpc 下一律 `not-tui` 拒收
+（2026-12-10 的 `auto_switch handoff` 就这样静默失败）。以前这条路是「可能成功」，现在收成一次可判定的调用。
+
+### 服务端
+
+- 新增 `POST /v1/handoff`：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）
+  → 投 kickoff（**复用 `/prompt` 同一条 `session.command("prompt",{message})` 路径**）→（可选）abort 旧会话。
+  首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`。
+- **幂等**：同一 `(from, briefHash)` 10 min 内重放 ⇒ `200 {dedupe:true, id:同一个}`，不会开出第二个会话
+  （只放内存，进程重启即失效；不写盘）。
+- **错误码固定**（不是「可能成功」）：`400 brief_too_short / brief_too_large / cwd_missing`、
+  `404 from_not_found`、`409 old_busy`（`stopOld:false` 且旧会话在跑）、`409 prompt_rejected`
+  （`message` 带 pi 原始 reason）、`409 same_session`（保留位）。
+- 新增 `GET /v1/handoff`：`{available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`
+  ——插件据此在 `mode=rpc && PI_HUB=1` 时把 capability 翻转成 `available:true`。
+- kickoff 文本形状固定：首行 `[交接] 来自会话 <id|unattached>（cwd: …）`、`goal` 非空时第二行
+  `目标：<goal>`、空行后**原样**贴 brief（一个字不改）。逻辑在 `src/handoff.mjs`（纯逻辑，可单测），
+  路由只是接线；既有 `/v1/sessions` / `/prompt` / `/abort` 语义一字未改。
+- 边界：**不在旧会话里投任何 prompt**；`stopOld` 只 `abort`（旧会话不 live 就 no-op，abort 失败只体现为
+  `stoppedOld:false`）；不做跨工作区搬移、不做 brief 归档。
+- **交接血缘（`parentId` / `handedOffTo`）**：`POST /v1/handoff` 的 `201/200` 都回 `parentId`
+  （= 被交接的旧会话；`stopOld:false` 时同样回）与 `briefHash`（dedupe 用的那个 `sha256(brief)`，
+  插件写进审计可用于重放对账）。会话行（`/v1/sessions`、`/v1/sessions/:id`）在**存在血缘时**才加
+  `parentId` / `handedOffTo`（没有交接过的行不出现这两个键，行形状对老客户端不变）。
+  血缘落 `~/.config/pi-hub/handoffs.json`（0600，原子写；坏文件当空表）⇒ hub 重启后仍串得起来。
+  **与 dedupe 无关**：幂等表仍然只在内存（10 min、`(from,briefHash)`），不落盘。
+- **会话窄令牌 `PI_HUB_TOKEN`**：hub spawn `pi` 时 mint（`src/session-token.mjs`）并注入子进程 env，
+  只放行 `GET|POST /v1/handoff`、`POST /v1/sessions/:id/{prompt,abort,lease}`；其它 `/v1` 面一律
+  `403 session_token_forbidden`。令牌不进 `snapshot()`、不进任何 API 输出，子进程退出/会话淘汰即 revoke。
+  attach 的会话不 spawn ⇒ 不 mint（插件读不到就退回主令牌）。**这不是安全边界**（同 uid 读得到
+  `~/.config/pi-hub/token`），是把误用面收窄。
+- **`abort → idle`**：`stopOld:true` 只调 pi 的 `abort`，旧会话落 `idle`，**不会**被标成
+  `lastStatus=error`（客户端把红点当交接失败），hub 也不 kill 子进程。
+- 验收：`test/handoff.mjs`（87 条：纯逻辑 + 隔离 hub 端到端 + 血缘落盘 0600 + 窄令牌白名单/403/revoke
+  + `liveSessionEnv` 注入，全程不 spawn 真 pi），并接入 `.pi/plans/hub-gaps/gate.sh` 的 server lane；
+  `bash .pi/plans/hub-handoff-r1/check.sh` 全 PASS。
+
 ## v0.22.3 — 2026-12-09
 
 **开机闸门（人在桌面就不拉会话）+ 网页：空轮可撤回 / 提问侧图标 / 空会话不进抽屉 / 块顺序**

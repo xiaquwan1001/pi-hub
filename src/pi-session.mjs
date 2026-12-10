@@ -4,6 +4,7 @@ import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { readOwner } from "./session-owner.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
+import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 
 const RING_MAX = 2000;
 /** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
@@ -74,9 +75,12 @@ export function unknownEventStats() {
  * 不进 `admin.json` 的恢复路径 —— 所以断电/重启后不会「带过去」，跨天重投的幂等由插件侧保证。
  * 抽成纯函数是为了能在不起真 pi 的前提下单测（`test/boot-flag.mjs`）。
  */
-export function liveSessionEnv({ boot } = {}, base = process.env) {
+export function liveSessionEnv({ boot, token } = {}, base = process.env) {
   const env = { ...base, PI_HUB: "1" };
   if (boot === true) env.PI_HUB_BOOT = "1";
+  // 窄令牌（`src/session-token.mjs`）：只够调 `/v1/handoff*` 与 prompt/abort/lease。
+  // 主令牌不注入：插件要更高的权限得显式读 `~/.config/pi-hub/token`（那是它自己的选择）。
+  if (typeof token === "string" && token) env.PI_HUB_TOKEN = token;
   return env;
 }
 
@@ -92,6 +96,11 @@ export class LiveSession {
     this.model = opts.model ?? null;
     /** 只影响 spawn 时的 env（`liveSessionEnv`），不进 `snapshot()`：那是会话行的常驻形状。 */
     this.boot = opts.boot === true;
+    /**
+     * 会话窄令牌：只进子进程 env（`PI_HUB_TOKEN`），**不进 `snapshot()`/任何 API 输出**。
+     * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
+     */
+    this.hubToken = opts.token ?? (opts.noToken === true ? null : mintSessionToken(this.id));
     /**
      * 会话首条用户消息（截断 `PREVIEW_MAX`）。会话列表里「未命名会话」的标题来源：
      * 没落盘 / 刚落盘还没写用户消息的 live 行拿不到文件里的 `preview`，只能靠这里。
@@ -164,7 +173,7 @@ export class LiveSession {
       cwd: this.cwd,
       // 谁在写这份会话由子进程里的 `pi-session-integrity` 插件自己认领（owner 指针），hub 不代认领。
       // `PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」；开机拉起时另有 `PI_HUB_BOOT=1`（见 liveSessionEnv）。
-      env: liveSessionEnv({ boot: this.boot }, process.env),
+      env: liveSessionEnv({ boot: this.boot, token: this.hubToken }, process.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -506,6 +515,8 @@ export class LiveSession {
   #shutdown(reason) {
     if (this.closed) return;
     this.closed = true;
+    // 子进程没了，窄令牌立即失效（会话重新 open 时会 mint 新的）
+    revokeSessionToken(this.id);
     this.state.status = "closed";
     try {
       // 子进程已经自己退了就不要再按 pid 发信号（Windows 上 pid 复用会误杀无关进程）。

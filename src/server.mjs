@@ -26,6 +26,9 @@ import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
+import { handoffCapability, submitHandoff } from "./handoff.mjs";
+import { lineageFields, linkHandoff } from "./handoff-lineage.mjs";
+import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -149,6 +152,12 @@ function authenticate(req, token, rawBody, pairing, webAuth, { requireSignature:
       });
     if (!needSignature) {
       if (tokenVerdict.ok) return { ok: true, primary: false, device: tokenVerdict.device, via: "device" };
+      // 会话窄令牌（`PI_HUB_TOKEN`，hub spawn pi 时注入）：只够调交接/投话/abort/续租。
+      // 放在设备令牌之后：两种令牌撞车时以设备令牌（显式配对过）为准。
+      const sessionVerdict = verifySessionToken(given);
+      if (sessionVerdict.ok) {
+        return { ok: true, primary: false, device: null, via: "session", scope: "session", sessionId: sessionVerdict.sessionId };
+      }
       return { ok: false, code: tokenVerdict.code ?? "unauthorized", message: tokenVerdict.message ?? "unauthorized" };
     }
     // 强制签名模式（旧口径）：签名失败的错误码（replay/stale_timestamp/device_revoked）保持不变。
@@ -815,6 +824,8 @@ function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
       live: Boolean(session),
       status: session?.status ?? null,
       lastStatus: rowLastStatus(session, entry.lastStatus),
+      // 交接血缘（只增字段，没有血缘的行不出现这两个键）
+      ...lineageFields(entry.id),
       // 只增字段：`empty` = 这条会话没真的聊过（磁盘没有 message 记录、live 也没首条提问、没命名）
       empty: Boolean(entry.empty) && !entry.preview && !session?.name && !livePreview(session),
     };
@@ -823,7 +834,7 @@ function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -1156,6 +1167,27 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    */
   const sessionForFiles = (id) => findSession(id) ?? registry.get(id) ?? null;
 
+  /**
+   * `/v1/handoff` 的会话边界（逻辑全在 src/handoff.mjs，这里只提供「怎么碰 registry / 索引」）：
+   * 取旧会话（live 优先，其次会话库索引 / 按 id 找文件，与 resolveTarget 同口径）、开新会话、remap cwd。
+   */
+  const handoffDeps = {
+    resolveSession: (id) => {
+      const live = registry.get(id);
+      if (live) return { live, cwd: live.snapshot().cwd ?? null };
+      const entry = findSession(id);
+      if (entry) return { live: null, cwd: entry.cwd ?? null };
+      // 0 消息的桌面会话：pi 还没建 jsonl ⇒ findSession 扫不到，按 id 找文件判「存在但 cwd 未知」（交给 body.cwd）。
+      return findSessionFileById(id) ? { live: null, cwd: null } : null;
+    },
+    // 与 `POST /v1/sessions` 建新会话同一条路（同一 registry.open；不续会话，所以不带 sessionFile）。
+    openSession: ({ id, cwd }) => registry.open({ id, cwd, name: null, model: null, sessionFile: null }),
+    liveSession: (id) => registry.get(id),
+    log,
+    // 血缘落盘（`handoffs.json`）：会话行据此回 `parentId`/`handedOffTo`
+    linkHandoff,
+  };
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const parts = url.pathname.split("/").filter(Boolean);
@@ -1334,6 +1366,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         ? { ok: true, primary: true, device: null, via: "proxy", user: proxyIdentity.user }
         : authenticate(req, token, req.rawBody, pairing, webAuth, { requireSignature: needSignature });
       if (!auth.ok) throw new HttpError(auth.status ?? 401, auth.message, auth.code);
+      // 窄令牌白名单：`PI_HUB_TOKEN` 只允许交接/投话/abort/续租，其余 /v1 面一律 403
+      // （含会话列表、设置、登录/配对、文件、导出 —— 见 src/session-token.mjs 的路由表）。
+      if (auth.scope === "session" && !sessionTokenAllows(method, url.pathname)) {
+        throw new HttpError(403, `session token may not call ${method} ${url.pathname}`, "session_token_forbidden");
+      }
 
       // POST /v1/pair/code：生成 6 位配对码（仅 loopback + 主令牌，与 /v1/pair/pending 同口径）
       if (method === "POST" && url.pathname === "/v1/pair/code") {
@@ -1641,6 +1678,19 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
       }
 
+      // GET /v1/handoff   交接能力（hub-handoff-r1 定稿：available 恒 true；插件据此把 capability 翻转）
+      if (method === "GET" && url.pathname === "/v1/handoff") {
+        return json(res, 200, handoffCapability());
+      }
+
+      // POST /v1/handoff  {from?, cwd?, brief, goal?, kind?, stopOld?} → 201 新会话 / 200 命中幂等
+      // 建新会话 + 投 kickoff（同一个 prompt 路径）；（可选）abort 旧会话。code 全集见 src/handoff.mjs。
+      if (method === "POST" && url.pathname === "/v1/handoff") {
+        const body = readJsonBody(req);
+        const result = await submitHandoff(handoffDeps, body);
+        return json(res, result.dedupe ? 200 : 201, result);
+      }
+
       if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {
         const sessionId = parts[2];
         const leaf = parts[3];
@@ -1648,7 +1698,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // GET /v1/sessions/:id
         if (method === "GET" && !leaf) {
           const { live, entry } = await resolveTarget(registry, sessionId);
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live) });
+          // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...lineageFields(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>
