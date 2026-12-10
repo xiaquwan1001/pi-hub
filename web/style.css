@@ -414,6 +414,25 @@ select:focus {
   border-color: var(--warn);
 }
 
+/* 子代理徽标（r7 V1）：与 live 徽标同一视觉族，紧贴其右；0 个时不渲染（JS 置 hidden）。 */
+.agent-slot {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.agent-slot:hover,
+.agent-slot:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* 每轮回答末尾的快捷操作行（对齐安卓 TurnActions）：落定后常显，图标+短文案，
    不占正文高度太多；触摸目标 ≥ 28px。 */
 .turn-actions {
@@ -552,6 +571,66 @@ select:focus {
   padding: 8px 10px;
   font-size: 12px;
   color: var(--fg-dim);
+}
+
+/* 子代理面板（r7 V2）：复用 live-menu 的清单样式与同一套 openMenuAt 定位；
+   小屏靠 max-width: calc(100vw - 24px) 与清单内部滚动，不让面板顶出视口。 */
+.agent-panel {
+  min-width: 280px;
+  max-width: min(420px, calc(100vw - 24px));
+}
+
+.agent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
+.agent-row-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.agent-row-label {
+  flex: 1 1 auto;
+  font-size: 13px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-row-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.agent-row-state.failed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.agent-row-meta {
+  font-size: 10px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-row-failure {
+  font-size: 11px;
+  color: var(--danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- 消息 ---------- */

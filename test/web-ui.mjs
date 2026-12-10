@@ -271,7 +271,7 @@ check("HTML 有组头菜单两项（折叠/展开 + 删除工作区）", html.in
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
 check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('"折叠该组"') && /id="btn-group-delete"[^>]*class="danger"[^>]*>删除工作区</.test(html) && !/查看全部会话（/.test(app));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
-check("四张锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
+check("锚定菜单（顶栏/组头/会话行/活跃清单/子代理）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 // ---------- 19) web-login 并入 web（2026-12-06）；0.22 起它不再是命令 ----------
@@ -609,7 +609,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("部分失败提示写明「工作区未移除」", app.includes("可能被其它进程持锁；工作区未移除"));
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
-  check("活跃清单菜单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
+  check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
 }
 
 // ---------- 31) 网页「思考/工具」块顺序（mobile-r15 #3） ----------
@@ -859,6 +859,55 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("标签消息渲染成可折叠系统条（details.sys-tag）", app.includes('bar.className = "sys-tag"') && app.includes("ensureSysTag(item)") && /\.sys-tag\s*\{/.test(css));
   check("标签消息隐藏普通用户气泡与图钉", app.includes("refs.bubble.hidden = true") && app.includes("refs.tools.hidden = true"));
   check("无标签消息照旧走 md 气泡", app.includes("refs.bubble.innerHTML = renderMarkdown(item.text)"));
+}
+
+// ---------- r7-subagent-panel：V1 徽标 + V2 面板（静态接线；行为面在 test/web-model.mjs） ----------
+{
+  const model = read("web/model.js");
+  const actions = html.slice(html.indexOf('id="session-actions"'), html.indexOf('id="menu"'));
+  const badge = app.slice(app.indexOf("function applyAgentBadge("), app.indexOf("function clearAgentBadge("));
+  const refresh = app.slice(app.indexOf("async function refreshSubagents("), app.indexOf("function renderAgentPanelEmpty("));
+  const panel = app.slice(app.indexOf("function renderAgentPanel("), app.indexOf("async function toggleAgentPanel("));
+  const toggle = app.slice(app.indexOf("async function toggleAgentPanel("), app.indexOf("function openSettings("));
+  const openFn = app.slice(app.indexOf("async function openSession("), app.indexOf("// ---------- 历史分页"));
+  const logoutFn = app.slice(app.indexOf("async function logout("), app.indexOf("async function checkUpdate("));
+
+  // 1) 徽标位置与元素
+  check("index.html：#agent-slot 在 #session-actions 内、#live-slot 右边", actions.includes('id="agent-slot"') && actions.indexOf('id="live-slot"') < actions.indexOf('id="agent-slot"'));
+  check("index.html：#agent-panel 是 .menu（复用 openMenuAt 定位，并在 .app 外）", /<div id="agent-panel" class="menu agent-panel" hidden>/.test(html) && html.indexOf('id="agent-panel"') > html.indexOf('id="live-menu"'));
+  check("index.html：面板清单用 live-menu-list（小屏内部滚动）", html.includes('id="agent-panel-list" class="live-menu-list agent-panel-list"'));
+
+  // 2) 数据面：徽标走 V1，面板才带 agents=1&limit=
+  check("refreshSubagents 调 /v1/subagents?session=", refresh.includes("/v1/subagents?session="));
+  check("徽标请求不带 agents=1（V1 轻量口径）", !refresh.includes("agents=1"));
+  check("面板现取 agents=1&limit=", toggle.includes("agents=1&limit=") && app.includes("SUBAGENT_PANEL_LIMIT"));
+  check("refreshSubagents 5s 节流（同 refreshLiveSettings 口径）", /SUBAGENT_POLL_MS = 5000/.test(app) && refresh.includes("Date.now() - subagentAt < SUBAGENT_POLL_MS"));
+  check("请求途中切会话就不落回包", refresh.includes("state.sessionId !== id") && toggle.includes("state.sessionId === id"));
+
+  // 3) 降级：旧服务端 404/缺字段 ⇒ 静默隐藏，不报错
+  check("旧服务端 404/缺字段静默降级（catch ⇒ clearAgentBadge）", /\} catch \{[\s\S]*?clearAgentBadge\(\);[\s\S]*?return null;/.test(refresh));
+  check("降级路径不弹错（不是 toast/showError）", !refresh.includes("toast(") && !refresh.includes("showError("));
+  check("0 个时隐藏徽标（文案空 ⇒ hidden）", badge.includes("subagentBadgeText(view)") && badge.includes("slot.hidden = !state.sessionId || !text"));
+  check("徽标文案/降级判定在 model.js 纯函数（应用层不另算）", model.includes("export function subagentBadgeText(") && model.includes("export function subagentPanelView(") && badge.includes("subagentBadgeText(view)"));
+
+  // 4) 面板渲染：状态原样 / 失败一行 / 空与无法枚举两种提示
+  check("面板用 model.js#subagentPanelView", panel.includes("subagentPanelView(data)"));
+  check("无法枚举与暂无子代理两种提示（不画空面板）", panel.includes("无法枚举") && panel.includes("暂无子代理") && panel.includes("renderAgentPanelEmpty("));
+  check("状态值原样显示（不翻译）", panel.includes("state.textContent = row.state"));
+  check("失败原因只在 failed 时出一行", panel.includes("if (row.failure)") && panel.includes("失败：${row.failure}"));
+  check("字段全覆盖：agent / 时长 / 工具 / 轮次", panel.includes("row.agent") && panel.includes("row.durationText") && panel.includes("row.toolsText") && panel.includes("row.turnsText"));
+  check("内容填进来后重新量一次位置", toggle.includes("renderAgentPanel(data)") && toggle.lastIndexOf("openMenuAt(panel, anchor)") > toggle.indexOf("renderAgentPanel(data)"));
+
+  // 5) 会话切换 / 退出登录时清空；点徽标开面板
+  check("openSession 先清徽标再拉本会话的", openFn.includes("clearAgentBadge();") && openFn.includes("refreshSubagents({ force: true });"));
+  check("logout 清掉徽标", logoutFn.includes("clearAgentBadge();"));
+  check("点 #agent-slot 开/收面板", app.includes('$("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")))'));
+  check("#agent-panel 参与锚定菜单的 pointerdown 隔离", app.includes('$("live-menu"), $("agent-panel")'));
+
+  // 6) 样式：徽标与 live-slot 同族、面板小屏不溢出
+  check("css 有 .agent-slot 规则", /\.agent-slot\s*\{/.test(css));
+  check("css 面板 max-width 用 100vw（小屏不溢出）", /\.agent-panel\s*\{[^}]*max-width:\s*min\([^}]*100vw/.test(css));
+  check("css 有 .agent-row-failure 一行规则", /\.agent-row-failure\s*\{[^}]*white-space:\s*nowrap/.test(css));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

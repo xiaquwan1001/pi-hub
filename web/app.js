@@ -68,6 +68,9 @@ import {
   sortWorkspaceGroups,
   speechText,
   statsUsageRows,
+  subagentBadgeText,
+  subagentPanelView,
+  SUBAGENT_FAILURE_STATE,
   thinkingLevelLabel,
   toggleCollapsedGroup,
   toolInputText,
@@ -2394,7 +2397,7 @@ function toggleGroupCollapsed() {
 
 /** 销毁路径：外部点击 / 失焦 / 任何滚动（fixed 菜单不跟滚）/ resize（窗口变了就得重算）。 */
 function bindAnchoredMenu() {
-  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]) {
+  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]) {
     menu.addEventListener("pointerdown", (event) => event.stopPropagation());
   }
   document.addEventListener(
@@ -2581,6 +2584,8 @@ function handleEvent(ev) {
     case "tool_end": {
       // 四类工具事件落到同一张卡（按 tool_use.id / blockIndex 归位），不按到达顺序叠卡
       upsertToolBlock(ev);
+      // 子代理经 subagent 工具启动/收尾：徽标跟着工具事件走（5 s 节流，不会多打请求）
+      refreshSubagents();
       break;
     }
     case "assistant_message": {
@@ -2617,6 +2622,7 @@ function handleEvent(ev) {
       // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
       syncTurnActions();
       refreshStats();
+      refreshSubagents();
       break;
     }
     case "status": {
@@ -3175,6 +3181,9 @@ async function openSession(id) {
   setModelPlaceholder($("model-select"), "默认");
   $("session-actions").hidden = false;
   refreshLiveSettings();
+  // 子代理徽标跟会话走：先清掉上一个会话的计数，再拉本会话的
+  clearAgentBadge();
+  refreshSubagents({ force: true });
   $("messages").textContent = "";
   renderHistoryMore();
   closeDrawer();
@@ -3920,6 +3929,146 @@ async function refreshLiveSettings({ force = false } = {}) {
   }
 }
 
+// ---------- 子代理徽标 / 面板（r7-subagent-panel V1+V2） ----------
+
+/** 同一个会话的 `GET /v1/subagents` 最短间隔（多端同时刷新不去掉 RPC；与 live 徽标同口径）。 */
+const SUBAGENT_POLL_MS = 5000;
+/** 面板一次最多列多少条（服务端默认 20、上限 100；面板要能一眼看到一屏之上，取 50）。 */
+const SUBAGENT_PANEL_LIMIT = 50;
+/** 上次问 `/v1/subagents` 的时间（毫秒）：徽标不跟着每条事件抖。 */
+let subagentAt = 0;
+
+/** 把 `/v1/subagents`（V1 字段）落到会话栏徽标；`total` 为 0 / 旧服务端缺字段 ⇒ 隐藏。 */
+function applyAgentBadge(view) {
+  const slot = $("agent-slot");
+  if (!slot) return;
+  const text = subagentBadgeText(view);
+  slot.hidden = !state.sessionId || !text;
+  slot.textContent = text;
+  if (!text) return;
+  const total = Number(view.total);
+  const active = Number(view.active) || 0;
+  const states = view.states && typeof view.states === "object" ? view.states : {};
+  const detail = Object.entries(states)
+    .filter(([, n]) => Number(n) > 0)
+    .map(([name, n]) => `${name} ${n}`)
+    .join(" · ");
+  slot.title = `子代理 ${total} 个（活跃 ${active}）${detail ? `：${detail}` : ""}；点开看清单`;
+  slot.setAttribute("aria-label", `子代理 ${total} 个（活跃 ${active}），点开看清单`);
+}
+
+/** 切会话 / 退出登录时清徽标：旧会话的计数不能留在新会话头上。 */
+function clearAgentBadge() {
+  const slot = $("agent-slot");
+  if (!slot) return;
+  slot.hidden = true;
+  slot.textContent = "";
+  slot.removeAttribute("title");
+  slot.removeAttribute("aria-label");
+}
+
+/**
+ * 徽标数据：`GET /v1/subagents?session=`（V1）。5 s 节流 + 旧服务端 404/缺字段静默降级
+ * （结构照 `refreshLiveSettings`）。请求途中切了会话就丢弃回包。
+ */
+async function refreshSubagents({ force = false } = {}) {
+  const id = state.sessionId;
+  if (!id) return null;
+  if (!force && Date.now() - subagentAt < SUBAGENT_POLL_MS) return null;
+  subagentAt = Date.now();
+  try {
+    const view = await api(`/v1/subagents?session=${encodeURIComponent(id)}`);
+    if (state.sessionId !== id) return null;
+    applyAgentBadge(view);
+    return view;
+  } catch {
+    // 旧服务端没有这条路由（404）/ 响应缺字段：徽标保持隐藏，不影响聊天
+    if (state.sessionId === id) clearAgentBadge();
+    return null;
+  }
+}
+
+/** 面板里的提示行（无清单 / 无法枚举）：不用空面板。 */
+function renderAgentPanelEmpty(text) {
+  const list = $("agent-panel-list");
+  list.textContent = "";
+  const empty = document.createElement("div");
+  empty.className = "live-menu-empty";
+  empty.textContent = text;
+  list.append(empty);
+}
+
+/** 把 `/v1/subagents?agents=1` 画进 #agent-panel（行文案全部来自 model.js#subagentPanelView）。 */
+function renderAgentPanel(data) {
+  const view = subagentPanelView(data);
+  $("agent-panel-count").textContent =
+    view.unavailable || view.empty ? "" : `（${view.rows.length}${view.truncated ? "+" : ""}）`;
+  if (view.unavailable) {
+    renderAgentPanelEmpty("当前服务端无法枚举子代理（旧版 hub，升级后可见）");
+    return;
+  }
+  if (view.empty) {
+    renderAgentPanelEmpty("暂无子代理");
+    return;
+  }
+  const list = $("agent-panel-list");
+  list.textContent = "";
+  for (const row of view.rows) {
+    const item = document.createElement("div");
+    item.className = "agent-row";
+    item.title = row.runId || row.label;
+    const top = document.createElement("div");
+    top.className = "agent-row-top";
+    const label = document.createElement("span");
+    label.className = "agent-row-label";
+    label.textContent = row.label;
+    const state = document.createElement("span");
+    // 状态值原样显示（running/queued/complete/failed…）：不翻译，免得与服务端对不上号
+    state.className = "agent-row-state" + (row.state === SUBAGENT_FAILURE_STATE ? " failed" : "");
+    state.textContent = row.state;
+    top.append(label, state);
+    const meta = document.createElement("div");
+    meta.className = "agent-row-meta";
+    meta.textContent = [row.agent, row.durationText, row.toolsText, row.turnsText].filter(Boolean).join(" · ");
+    item.append(top, meta);
+    // 失败原因只在 failed 时出现（model.js 已把其它状态的原因滤成空串）
+    if (row.failure) {
+      const failure = document.createElement("div");
+      failure.className = "agent-row-failure";
+      failure.textContent = `失败：${row.failure}`;
+      item.append(failure);
+    }
+    list.append(item);
+  }
+}
+
+/** 点徽标 = 展开/收起面板；每次打开现取（复用 openMenuAt(anchor) 定位，小屏自动 clamp 在视口内）。 */
+async function toggleAgentPanel(anchor) {
+  const panel = $("agent-panel");
+  if (anchoredMenu.anchor === anchor && !panel.hidden) {
+    closeAnchoredMenu();
+    return;
+  }
+  if (!state.sessionId) return;
+  const id = state.sessionId;
+  $("agent-panel-count").textContent = "";
+  $("agent-panel-list").textContent = "读取中…";
+  openMenuAt(panel, anchor);
+  try {
+    const data = await api(
+      `/v1/subagents?session=${encodeURIComponent(id)}&agents=1&limit=${SUBAGENT_PANEL_LIMIT}`,
+    );
+    // 请求途中菜单可能被关掉/改挂/切了会话：只在还挂在同一锚点上时落内容
+    if (anchoredMenu.el === panel && anchoredMenu.anchor === anchor && state.sessionId === id) {
+      renderAgentPanel(data);
+      // 落点是在「读取中…」的尺寸上算的：内容真填进来后重量一次，避免长清单溢出视口
+      openMenuAt(panel, anchor);
+    }
+  } catch (err) {
+    if (anchoredMenu.el === panel) $("agent-panel-list").textContent = `读取失败：${err.message}`;
+  }
+}
+
 function openSettings() {
   renderSettings();
   refreshLiveSettings({ force: true });
@@ -4264,6 +4413,7 @@ async function logout() {
   store(STORE_KEYS.session, "");
   $("session-actions").hidden = true;
   $("live-slot").hidden = true;
+  clearAgentBadge();
   showLogin();
 }
 
@@ -4539,6 +4689,8 @@ function wire() {
   $("act-usage").addEventListener("click", openUsageStats);
   // 槽位徽标 = 活跃会话清单（哪几个活着），清单底部再给「调整上限」一个低频入口
   $("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")));
+  // 子代理徽标 = 本会话子代理面板（V2）：点开现取，不做后台轮询
+  $("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")));
   $("btn-live-settings").addEventListener("click", () => {
     closeAnchoredMenu();
     openSettings();

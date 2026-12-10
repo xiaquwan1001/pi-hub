@@ -252,13 +252,31 @@ export function subagentSummary(sessionFile, opts = {}) {
   const root = opts.root ?? runsRoot();
   const key = snapshotKey(sessionFile, root);
   const now = Date.now();
-  if (!opts.force) {
-    const hit = snapshotCache.get(key);
-    if (hit && now - hit.at < SNAPSHOT_TTL_MS) return cloneSummary(hit.value);
+  let hit = opts.force ? null : snapshotCache.get(key);
+  if (!hit || now - hit.at >= SNAPSHOT_TTL_MS) {
+    hit = { at: now, ...buildSummary(sessionFile, root) };
+    snapshotCache.set(key, hit);
   }
-  const value = buildSummary(sessionFile, root);
-  snapshotCache.set(key, { at: now, value });
-  return cloneSummary(value);
+  const out = cloneSummary(hit.value);
+  if (opts.agents) {
+    // V2：展开列表（`&agents=1&limit=`）。agent 条目从同一份快照派生，**不额外碰磁盘**；
+    // `limit` 只切返回数组，缓存里始终是完整列表（同 session 1 s 内多端不同 limit 复用同一快照）。
+    const limit = normalizeAgentLimit(opts.limit);
+    out.agents = hit.agents.slice(0, limit).map((entry) => ({ ...entry }));
+    out.truncated = hit.agents.length > limit;
+    out.source = "index";
+    out.scannedAt = new Date().toISOString();
+  }
+  return out;
+}
+
+/** `limit` 缺省 20、上限 100（路由层对非法值回 400；这里只做防御性夹取，不抛）。 */
+export const DEFAULT_AGENT_LIMIT = 20;
+export const MAX_AGENT_LIMIT = 100;
+export function normalizeAgentLimit(value) {
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) value = Number(value.trim());
+  if (!Number.isInteger(value) || value <= 0) return DEFAULT_AGENT_LIMIT;
+  return Math.min(value, MAX_AGENT_LIMIT);
 }
 
 /** 缓存里的值不能被调用方改到（`states`/`degraded` 都是对象）。 */
@@ -310,15 +328,114 @@ function buildSummary(sessionFile, root) {
   const states = {};
   let active = 0;
   let unversioned = 0;
-  for (const { status, marker } of runs.values()) {
+  const agents = [];
+  for (const [runId, { status, marker }] of runs) {
     const state = runState(status, boot);
     states[state] = (states[state] ?? 0) + 1;
     if (status && !isVersioned(status)) unversioned += 1;
-    if (marker && !provablyDead(status, boot)) active += 1;
+    const alive = marker && !provablyDead(status, boot);
+    if (alive) active += 1;
+    agents.push(agentEntry(runId, status, state, alive));
   }
+  agents.sort(compareAgents);
   const sorted = {};
   for (const name of Object.keys(states).sort()) sorted[name] = states[name];
-  return { session, total: runs.size, active, states: sorted, degraded: { unversioned } };
+  return {
+    value: { session, total: runs.size, active, states: sorted, degraded: { unversioned } },
+    agents,
+  };
+}
+
+/** 失败态才带 `failureReason`：其余状态一律 null（客户端可以无脑显示一行）。 */
+const FAILURE_STATES = new Set(["failed", "error", "rejected"]);
+
+function numberOrNull(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+/** 时间戳字段：真源是 ms 数字（`startedAt`/`lastUpdate`）；也容忍 ISO 字符串，读不出来 → null。 */
+function msOrNull(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function isoOrNull(ms) {
+  return ms === null ? null : new Date(ms).toISOString();
+}
+
+/** 单行文本：压空白、截 200 字符（面板只放一行，正文不许把响应撑大）。 */
+function oneLine(value) {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  return text.length > 200 ? `${text.slice(0, 199)}…` : text;
+}
+
+function firstStep(status) {
+  const steps = Array.isArray(status?.steps) ? status.steps : [];
+  return steps.find((step) => step && typeof step === "object") ?? null;
+}
+
+/** 失败原因：run 级字段优先，其次 step 级；只在失败态返回（`complete` 带 error 字段也不显示）。 */
+function failureReasonOf(status, state) {
+  if (!FAILURE_STATES.has(String(state).toLowerCase())) return null;
+  const step = firstStep(status);
+  const candidates = [
+    status?.failureReason,
+    status?.failure?.reason,
+    status?.failure?.message,
+    status?.error?.message,
+    typeof status?.error === "string" ? status.error : null,
+    step?.failureReason,
+    step?.error?.message,
+    typeof step?.error === "string" ? step.error : null,
+  ];
+  for (const candidate of candidates) {
+    const text = oneLine(candidate);
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * V2 面板的一行。字段口径：`label`/`agent` 取第一个 step（真机 `steps[0]` 是最外层执行体），
+ * `toolCount`/`turnCount` 缺失 → null（不许填 0 冒充「调用过 0 次」）；
+ * `durationMs` = `lastUpdate`（无则 `lastActivityAt`）− `startedAt`，缺失 → null。
+ * 状态与徽标同一套 `runState()` 判据，`unknown` 原样给出（客户端显示「状态未知」）。
+ */
+function agentEntry(runId, status, state, alive) {
+  const step = firstStep(status);
+  const startedAt = msOrNull(status?.startedAt);
+  const lastAt = msOrNull(status?.lastUpdate) ?? msOrNull(status?.lastActivityAt);
+  const durationMs = startedAt !== null && lastAt !== null ? Math.max(0, lastAt - startedAt) : null;
+  return {
+    runId,
+    label: oneLine(step?.label ?? status?.label ?? status?.title ?? null),
+    agent: oneLine(step?.agent ?? status?.agent ?? null),
+    state,
+    toolCount: numberOrNull(status?.toolCount ?? step?.toolCount),
+    turnCount: numberOrNull(status?.turnCount),
+    durationMs,
+    startedAt: isoOrNull(startedAt),
+    lastActivityAt: isoOrNull(lastAt),
+    failureReason: failureReasonOf(status, state),
+    alive,
+  };
+}
+
+/** 排序：活着的在前；同组按最近活动降序（没有时间戳的排后），最后按 runId 稳定定序。 */
+function compareAgents(a, b) {
+  if (a.alive !== b.alive) return a.alive ? -1 : 1;
+  const at = a.lastActivityAt ? Date.parse(a.lastActivityAt) : Number.NEGATIVE_INFINITY;
+  const bt = b.lastActivityAt ? Date.parse(b.lastActivityAt) : Number.NEGATIVE_INFINITY;
+  if (at !== bt) return bt - at;
+  return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
 }
 
 /** 测试/诊断用：清掉两处进程内缓存（真实服务不需要）。 */

@@ -77,6 +77,13 @@ const RUN_FUTURE = uuid(52);
 const RUN_BADSTATE = uuid(53);
 const RUN_NOBOOT = uuid(61);
 
+// V2 面板夹具（独立 run 根，不动 V1 主口径的期望值）
+const ID_V2 = uuid(7);
+const RUN_V2_HOT = uuid(71);
+const RUN_V2_FAIL = uuid(72);
+const RUN_V2_DONE = uuid(73);
+const RUN_V2_UNK = uuid(74);
+
 const NOW = Date.UTC(2026, 11, 10, 4, 0, 0);
 const sessionFile = (id, at = NOW) =>
   path.join(PROJECT, `${new Date(at).toISOString().replace(/[:.]/g, "-")}_${id}.jsonl`);
@@ -177,6 +184,61 @@ const FILE_UNVERSIONED = writeSession(ID_UNVERSIONED, [
   `Async workflow [${RUN_UNVERSIONED}]\nAsync run '${RUN_FUTURE}' is running\nAsync run '${RUN_BADSTATE}' is running`,
 ]);
 const FILE_NOBOOT = writeSession(ID_NOBOOT, [`Async workflow [${RUN_NOBOOT}]`]);
+
+// ---------- V2 夹具：展开列表（label/agent/state/toolCount/turnCount/durationMs/failureReason） ----------
+const RUNS_V2 = path.join(tmp, "runs-v2");
+writeRun(
+  RUNS_V2,
+  RUN_V2_HOT,
+  status(RUN_V2_HOT, {
+    sessionId: sessionFile(ID_V2),
+    state: "running",
+    startedAt: NOW - 120_000,
+    lastUpdate: NOW - 1_000,
+    toolCount: 12,
+    turnCount: 5,
+    steps: [{ agent: "worker", label: "lane hot", status: "running", toolCount: 12 }],
+  }),
+);
+marker(RUNS_V2, RUN_V2_HOT);
+writeRun(
+  RUNS_V2,
+  RUN_V2_FAIL,
+  status(RUN_V2_FAIL, {
+    sessionId: sessionFile(ID_V2),
+    state: "failed",
+    pid: 1,
+    startedAt: NOW - 60_000,
+    lastUpdate: NOW - 2_000,
+    toolCount: 9,
+    turnCount: 4,
+    failureReason: "boom\n  worker exit 2",
+    steps: [{ agent: "reviewer", label: "复核 A", status: "failed", toolCount: 7 }],
+  }),
+);
+writeRun(
+  RUNS_V2,
+  RUN_V2_DONE,
+  status(RUN_V2_DONE, {
+    sessionId: sessionFile(ID_V2),
+    state: "complete",
+    pid: 1,
+    startedAt: NOW - 600_000,
+    lastUpdate: NOW - 300_000,
+    toolCount: undefined,
+    turnCount: undefined,
+    steps: [],
+    // 真实残留：complete 的 run 也可能留着上一轮的 failureReason ⇒ 只在失败态才展示（判据的坏样本）
+    failureReason: "earlier attempt failed",
+  }),
+);
+// status.json 缺失但目录存在 + 本会话 jsonl 提到过 ⇒ unknown，各项读数为 null（不填 0）
+writeRun(RUNS_V2, RUN_V2_UNK, undefined);
+marker(RUNS_V2, RUN_V2_UNK);
+const FILE_V2 = writeSession(ID_V2, [
+  `Async workflow [${RUN_V2_HOT}]\nAsync workflow [${RUN_V2_FAIL}]`,
+  `Async run '${RUN_V2_DONE}' is complete.\nAsync run '${RUN_V2_UNK}' is running`,
+]);
 
 // 「没有 .active-runs 目录」版本（插件没起活跃索引 / 没有活跃 run 时）：active=0 且不报错
 fs.mkdirSync(RUNS_NO_MARKERS, { recursive: true });
@@ -420,6 +482,107 @@ check(
   `reads=${cooledReads} listdirs=${JSON.stringify(cooledListdirs)}`,
 );
 
+// ---------- 6c. V2：agents[] 展开列表 ----------
+const v2 = summarize(FILE_V2, RUNS_V2);
+check(
+  "V2 夹具主口径：total=4 active=2（HOT + 无 status.json 的 UNK），不给 agents 时不带 agents 字段",
+  v2.total === 4 && v2.active === 2 && v2.agents === undefined,
+  JSON.stringify(v2),
+);
+track();
+resetCounters();
+const v2Agents = subagentSummary(FILE_V2, { root: RUNS_V2, force: true, agents: true });
+const v2ScannedBytes = counters.bytes;
+const v2EventsHit = [...counters.reads, ...counters.stats].filter((p) => p.endsWith("events.jsonl"));
+const v2RootListdirs = counters.listdirs.filter((p) => p === RUNS_V2);
+untrack();
+check(
+  "agents=1 不额外读盘：不碰 events.jsonl、不 listdir run 根",
+  v2EventsHit.length === 0 && v2RootListdirs.length === 0,
+  `bytes=${v2ScannedBytes} events=${v2EventsHit.length} root=${v2RootListdirs.length}`,
+);
+check(
+  "agents[] 长度 = total，含全部约定字段（只增字段，不认识的多给无妨）",
+  Array.isArray(v2Agents.agents) &&
+    v2Agents.agents.length === 4 &&
+    v2Agents.agents.every(
+      (entry) =>
+        typeof entry.runId === "string" &&
+        ["runId", "label", "agent", "state", "toolCount", "turnCount", "durationMs", "startedAt", "lastActivityAt", "failureReason"].every((k) => k in entry),
+    ),
+  JSON.stringify(v2Agents.agents.map((a) => a.runId)),
+);
+const byRun = Object.fromEntries(v2Agents.agents.map((entry) => [entry.runId, entry]));
+check(
+  "entry 字段逐项对得上 status.json：label/agent/toolCount/turnCount/durationMs",
+  byRun[RUN_V2_HOT].label === "lane hot" &&
+    byRun[RUN_V2_HOT].agent === "worker" &&
+    byRun[RUN_V2_HOT].toolCount === 12 &&
+    byRun[RUN_V2_HOT].turnCount === 5 &&
+    byRun[RUN_V2_HOT].durationMs === 119_000 &&
+    byRun[RUN_V2_HOT].state === "running" &&
+    byRun[RUN_V2_HOT].failureReason === null,
+  JSON.stringify(byRun[RUN_V2_HOT]),
+);
+check(
+  "failed 的 failureReason 压成一行（换行/多余空白不留）；complete 即使带 failureReason 残留也一律 null",
+  byRun[RUN_V2_FAIL].failureReason === "boom worker exit 2" &&
+    byRun[RUN_V2_FAIL].state === "failed" &&
+    byRun[RUN_V2_FAIL].label === "复核 A" &&
+    byRun[RUN_V2_DONE].failureReason === null,
+  JSON.stringify({ fail: byRun[RUN_V2_FAIL].failureReason, done: byRun[RUN_V2_DONE].failureReason }),
+);
+checkWithBadSample(
+  "失败原因不是恒有：把完整 run 的 failureReason 改成有值就红",
+  (v) => v.failureReason === null,
+  byRun[RUN_V2_DONE],
+  { ...byRun[RUN_V2_DONE], failureReason: "boom" },
+);
+check(
+  "缺字段不填 0：complete 的 toolCount/turnCount=null，无 status.json 的 UNK 全 null 且 state=unknown",
+  byRun[RUN_V2_DONE].toolCount === null &&
+    byRun[RUN_V2_DONE].turnCount === null &&
+    byRun[RUN_V2_DONE].label === null &&
+    byRun[RUN_V2_DONE].agent === null &&
+    byRun[RUN_V2_UNK].state === "unknown" &&
+    byRun[RUN_V2_UNK].toolCount === null &&
+    byRun[RUN_V2_UNK].durationMs === null,
+  JSON.stringify({ done: byRun[RUN_V2_DONE], unk: byRun[RUN_V2_UNK] }),
+);
+check(
+  "排序：活着的在前；同组按最近活动降序（HOT → UNK → FAIL → DONE）",
+  JSON.stringify(v2Agents.agents.map((entry) => entry.runId)) === JSON.stringify([RUN_V2_HOT, RUN_V2_UNK, RUN_V2_FAIL, RUN_V2_DONE]),
+  JSON.stringify(v2Agents.agents.map((entry) => entry.runId)),
+);
+checkWithBadSample(
+  "排序断言不是恒真：把末尾两条换位就红",
+  (v) => v.at(-1).runId === RUN_V2_DONE,
+  v2Agents.agents,
+  [v2Agents.agents[0], v2Agents.agents[1], v2Agents.agents[3], v2Agents.agents[2]],
+);
+const v2Limited = subagentSummary(FILE_V2, { root: RUNS_V2, force: true, agents: true, limit: 2 });
+check(
+  "limit 只切返回数组：2 条 + truncated=true，快照仍是完整 4 条",
+  v2Limited.agents.length === 2 && v2Limited.truncated === true,
+  JSON.stringify({ n: v2Limited.agents.length, truncated: v2Limited.truncated }),
+);
+checkWithBadSample(
+  "truncated 不是恒真：全量返回时必须 false",
+  (v) => v.truncated === false,
+  subagentSummary(FILE_V2, { root: RUNS_V2, force: true, agents: true, limit: 10 }),
+  v2Limited,
+);
+check(
+  "agents=1 才带 source/scannedAt；不带 agents 的响应保持 V1 形状（只增字段）",
+  v2Agents.source === "index" && typeof v2Agents.scannedAt === "string" && v2.source === undefined && v2.scannedAt === undefined,
+  JSON.stringify({ source: v2Agents.source, scannedAt: v2Agents.scannedAt }),
+);
+check(
+  "同一快照派生不同 limit：不再重建（缓存里是完整列表）",
+  subagentSummary(FILE_V2, { root: RUNS_V2, agents: true, limit: 4 }).agents.length === 4,
+  "紧随 force 后的 1 s 内调用",
+);
+
 // ---------- 8. HTTP 路由 ----------
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
@@ -452,6 +615,52 @@ check(
 );
 const routeNoAuth = await fetch(`${base}/v1/subagents?session=${ID_S1}`);
 check("无鉴权 → 401（与其它 /v1/* 同一入口）", routeNoAuth.status === 401, String(routeNoAuth.status));
+
+// V2 路由参数：agents=1&limit=；非法 limit 400；不带 agents 时形状与 V1 一致
+/** 路由层按 `PI_SUBAGENT_RUNS_DIR` 现读 run 根：V2 夹具在独立根里，切一下再切回来。 */
+const withRunsRoot = async (root, fn) => {
+  const prev = process.env.PI_SUBAGENT_RUNS_DIR;
+  process.env.PI_SUBAGENT_RUNS_DIR = root;
+  try {
+    return await fn();
+  } finally {
+    process.env.PI_SUBAGENT_RUNS_DIR = prev;
+  }
+};
+const routeAgents = await withRunsRoot(RUNS_V2, () => getSubagents(`?session=${ID_V2}&agents=1&limit=2`));
+check(
+  "GET ?agents=1&limit=2 → 200，agents 2 条 + truncated=true + source=index",
+  routeAgents.status === 200 &&
+    routeAgents.body.agents?.length === 2 &&
+    routeAgents.body.truncated === true &&
+    routeAgents.body.source === "index" &&
+    routeAgents.body.total === 4,
+  `${routeAgents.status} ${JSON.stringify(routeAgents.body).slice(0, 200)}`,
+);
+const routeAgentsDefault = await withRunsRoot(RUNS_V2, () => getSubagents(`?session=${ID_V2}&agents=1`));
+check(
+  "limit 缺省 20：4 条 run 全返回、truncated=false",
+  routeAgentsDefault.body.agents?.length === 4 && routeAgentsDefault.body.truncated === false,
+  JSON.stringify({ n: routeAgentsDefault.body.agents?.length, truncated: routeAgentsDefault.body.truncated }),
+);
+const routeBadLimit = await withRunsRoot(RUNS_V2, () => getSubagents(`?session=${ID_V2}&agents=1&limit=0`));
+check(
+  "limit=0 → 400 invalid_limit（缺省/上限之外一律拒绝）",
+  routeBadLimit.status === 400 && routeBadLimit.body?.error?.code === "invalid_limit",
+  JSON.stringify(routeBadLimit.body),
+);
+const routeHugeLimit = await withRunsRoot(RUNS_V2, () => getSubagents(`?session=${ID_V2}&agents=1&limit=101`));
+check(
+  "limit=101 → 400 invalid_limit（上限 100）",
+  routeHugeLimit.status === 400 && routeHugeLimit.body?.error?.code === "invalid_limit",
+  JSON.stringify(routeHugeLimit.body),
+);
+const routeAgentsOff = await withRunsRoot(RUNS_V2, () => getSubagents(`?session=${ID_V2}&agents=0`));
+check(
+  "agents=0 ⇒ 走 V1 形状（无 agents/source/scannedAt 字段）",
+  routeAgentsOff.status === 200 && routeAgentsOff.body.agents === undefined && routeAgentsOff.body.source === undefined,
+  JSON.stringify(routeAgentsOff.body).slice(0, 160),
+);
 
 // ---------- 9. /v1/sessions/:id/stats 响应与耗时不变 ----------
 const statsOnce = async () => {

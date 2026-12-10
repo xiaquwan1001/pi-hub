@@ -73,6 +73,8 @@
         <button id="act-share" class="act" type="button" title="分享会话（复制链接 / 下载）">⇪ 分享</button>
         <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
         <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
+        <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
+        <span id="agent-slot" class="agent-slot" hidden title="本会话的子代理（点开看清单）"></span>
       </div>
 
       <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：分叉/回滚/压缩/导出/分享/用量已经在
@@ -219,6 +221,13 @@
       <div class="live-menu-head">活跃会话<span id="live-menu-count"></span></div>
       <div id="live-menu-list" class="live-menu-list"></div>
       <button id="btn-live-settings" type="button">调整存活上限…</button>
+    </div>
+
+    <!-- 子代理面板（r7 V2）：点徽标从 /v1/subagents?agents=1 现取，逐条显示 label / agent /
+         状态 / 时长 / 工具次数 / 失败原因。旧服务端没有 agents 字段 ⇒ 「无法枚举」，不报错不空面板。 -->
+    <div id="agent-panel" class="menu agent-panel" hidden>
+      <div class="live-menu-head">子代理<span id="agent-panel-count"></span></div>
+      <div id="agent-panel-list" class="live-menu-list agent-panel-list"></div>
     </div>
 
     <!-- 会话行 ⋮ 的菜单（W3）：与顶栏 ⋯ / 组头 ⋮ 共用同一个 openMenuAt(anchor) 定位器。

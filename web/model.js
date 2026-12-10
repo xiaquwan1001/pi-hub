@@ -1485,3 +1485,60 @@ export function notifyTagOf(text) {
   const kind = m[2] ?? null;
   return { tag: `【pi:${source}${kind ? `:${kind}` : ""}】`, source, kind, body: raw.slice(m[0].length).trim() };
 }
+
+// ---------- 子代理徽标 / 面板（r7-subagent-panel V1+V2） ----------
+
+/**
+ * 徽标文案（`子代理 15 个（活跃 5）`）。空会话 / 缺字段 / 旧服务端 ⇒ 空串，调用方据此隐藏徽标。
+ * 口径与服务端 `GET /v1/subagents` 的 `total`/`active` 一致（前端不另算）。
+ */
+export function subagentBadgeText(view) {
+  const total = Number(view?.total);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  const active = Number(view?.active);
+  return `子代理 ${total} 个（活跃 ${Number.isFinite(active) ? Math.max(0, active) : 0}）`;
+}
+
+/** 失败原因是 failed 专属行：其它状态（含 complete/stopped）即使带了字段也不显示。 */
+export const SUBAGENT_FAILURE_STATE = "failed";
+
+/** `status.json.steps[]` 的 label 可能为空：退回 agent 名，再退回短 runId。 */
+function subagentRowLabel(raw) {
+  const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  if (label) return label;
+  const agent = typeof raw.agent === "string" ? raw.agent.trim() : "";
+  if (agent) return agent;
+  return shortSessionId(String(raw.runId ?? ""));
+}
+
+/**
+ * 面板一行（展示文案全部在这里定，app.js 只负责画 DOM）。
+ * @param {Record<string, unknown>} raw 服务端 `agents[]` 的一项
+ */
+export function subagentRow(raw) {
+  const state = typeof raw?.state === "string" && raw.state ? raw.state : "unknown";
+  const tools = Number(raw?.toolCount);
+  const turns = Number(raw?.turnCount);
+  const reason = typeof raw?.failureReason === "string" ? raw.failureReason.trim() : "";
+  return {
+    runId: typeof raw?.runId === "string" ? raw.runId : "",
+    label: subagentRowLabel(raw ?? {}),
+    agent: typeof raw?.agent === "string" ? raw.agent : "",
+    state,
+    durationText: formatDuration(raw?.durationMs),
+    toolsText: Number.isFinite(tools) ? `工具 ${Math.max(0, tools)} 次` : "",
+    turnsText: Number.isFinite(turns) ? `${Math.max(0, turns)} 轮` : "",
+    failure: state === SUBAGENT_FAILURE_STATE ? reason : "",
+  };
+}
+
+/**
+ * 面板视图：区分「旧服务端没有 agents 字段（无法枚举）」「空会话（暂无子代理）」「有清单」。
+ * 旧服务端只回 V1 字段 ⇒ `agents` 缺失，`unavailable` 为 true，**不抛错、不把面板画空**。
+ */
+export function subagentPanelView(data) {
+  const agents = Array.isArray(data?.agents) ? data.agents : null;
+  if (!agents) return { unavailable: true, empty: false, truncated: false, rows: [] };
+  const rows = agents.map(subagentRow);
+  return { unavailable: false, empty: rows.length === 0, truncated: data?.truncated === true, rows };
+}

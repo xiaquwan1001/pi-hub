@@ -8,7 +8,7 @@ import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
-import { subagentSummary } from "./subagent-runs.mjs";
+import { subagentSummary, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -1731,7 +1731,19 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
           file = entry.file;
         }
-        return json(res, 200, subagentSummary(file));
+        // V2 面板：`&agents=1&limit=<n>` 额外返回 `agents[]`（同一次快照派生，不额外读盘）。
+        // limit 缺省 20、上限 100；非法值 400（与其它 `/v1/*` 的参数风格一致）。
+        const wantAgents = isTruthyParam(url.searchParams.get("agents"));
+        let limit = DEFAULT_AGENT_LIMIT;
+        const limitParam = url.searchParams.get("limit");
+        if (limitParam !== null) {
+          const parsed = /^\d+$/.test(limitParam.trim()) ? Number(limitParam.trim()) : NaN;
+          if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_AGENT_LIMIT) {
+            throw new HttpError(400, `limit must be an integer in 1..${MAX_AGENT_LIMIT}`, "invalid_limit");
+          }
+          limit = parsed;
+        }
+        return json(res, 200, subagentSummary(file, wantAgents ? { agents: true, limit } : undefined));
       }
 
       // POST /v1/sessions
