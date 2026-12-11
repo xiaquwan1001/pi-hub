@@ -50,6 +50,11 @@ export async function run(ctx) {
             version: snap.health.version ?? null,
             liveSessions: snap.health.liveSessions ?? null,
             sessionLock: snap.health.sessionLock ?? null,
+            // K1：版本错配可见性（ops-stability-r1）
+            installedVersion: snap.health.installedVersion ?? null,
+            versionSkew: snap.health.versionSkew === true,
+            webAssetsVersion: snap.health.webAssetsVersion ?? null,
+            webAssetsSkew: snap.health.webAssetsSkew === true,
             listen: snap.health.listen ?? null,
           },
           pidfile: snap.pidfile ?? null,

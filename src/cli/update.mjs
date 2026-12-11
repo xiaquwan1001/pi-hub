@@ -33,7 +33,16 @@ import {
 import { restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 
-import { localNotesFor, printNotes } from "./shared.mjs";
+import {
+  clearRestartIntent,
+  liveSessionLines,
+  localNotesFor,
+  probeLiveSessions,
+  printNotes,
+  printVersionSkew,
+  resolveResumeFlag,
+  writeRestartIntent,
+} from "./shared.mjs";
 import { frontLine, frontMode } from "./install.mjs";
 
 /** 三态判据的文本（纯函数，测试直接断言；PLAN §3.1 表）。 */
@@ -102,6 +111,14 @@ async function checkOnly(ctx) {
     console.log(JSON.stringify(updateCheckJson(info), null, 2));
   } else {
     for (const line of criteriaLines(info)) console.log(line);
+    // K1：磁盘已装新版但进程没重启时，这里必须能看出来。
+    try {
+      const { probeHealth } = await import("../cli-control.mjs");
+      const health = await probeHealth({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
+      if (health.ok) printVersionSkew(health);
+    } catch {
+      // 只读提示，探活失败不影响 --check 的退出码
+    }
   }
   return checkExitCode(info);
 }
@@ -177,6 +194,29 @@ async function upgrade(ctx) {
   console.log(`将执行 ${commandLabel}${installEnv !== process.env ? `（PATH 前置 ${path.join(installNpmPrefix, "bin")}：npm 的全局前缀跟跑它的 node 走）` : ""}`);
   console.log(`安装前缀 ${runningFrom}（当前 v${installedVersionAt(ctx.SELF_ENTRY) ?? "?"}）`);
 
+  // K2：升级会重启 hub，先把「会打断谁」摆出来（确认框在同一屏里，不用再翻日志）。
+  const resume = resolveResumeFlag(ctx);
+  if (resume.error) {
+    console.error(resume.error);
+    return 1;
+  }
+  try {
+    const live = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
+    if (live.count > 0) {
+      console.log(`升级后会重启 hub，打断 ${live.count} 个活跃会话：`);
+      for (const line of liveSessionLines(live.rows)) console.log(line);
+      console.log(
+        resume.value === true
+          ? "  重启后会重建这些会话（--resume；只 open，不重发消息）。"
+          : resume.value === false
+            ? "  重启后不会重建这些会话（--no-resume）。"
+            : "  重启后是否重建：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 开关。",
+      );
+    }
+  } catch {
+    // 探活失败不当成错误：升级本身不需要 hub 在线
+  }
+
   const yes = ctx.has("--yes");
   if (!yes) {
     // 非交互环境**绝不静默改机器**（CI/脚本里少一个 --yes 就该什么都不发生）。
@@ -227,7 +267,8 @@ async function upgrade(ctx) {
   }
 
   if (ctx.has("--no-restart")) {
-    console.log("（--no-restart：没有重启 hub，下次 pi-hub restart 生效）");
+    console.log(`（--no-restart：新版本已装到磁盘，运行中的进程仍是旧版；下次 pi-hub restart 生效）`);
+    console.log("  现在重启：pi-hub restart（会先提示会打断哪些活跃会话）");
     return 0;
   }
   // 前门（blue/green）模式：重启单实例 hub 等于什么都没发生（它可能都不存在），
@@ -249,8 +290,12 @@ async function restartAfterUpgrade(ctx, newVersion) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
   console.log("重启 hub 让新版本生效…");
+  // K3：与 `pi-hub restart` 写同一份意图，新进程才知道这是「重启」而不是普通停止。
+  const resume = resolveResumeFlag(ctx);
+  writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume: resume.value ?? null });
   const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token: readToken() });
   if (!res.ok) {
+    clearRestartIntent(ctx.CONFIG_DIR);
     console.error(`重启失败（${res.mode}）：看 journalctl --user -u pi-hub -n 40 --no-pager；手动重试 pi-hub restart`);
     return 1;
   }

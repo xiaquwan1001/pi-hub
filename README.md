@@ -91,6 +91,12 @@ pi-hub install                      # 装开机自启与部署配置（Linux/sys
 `start` 默认就把**一次性 6 位配对码**（5 分钟、单次）打在屏幕上；码过期/用掉再 `pi-hub token --pair` 要一个。
 `pi-hub token` 无参打主令牌，`pi-hub token --devices` / `--web` 分别看已配对设备与网页会话。
 
+`restart` / `stop` 在 live 会话 >0 时会先列出会打断哪些会话并要求确认：交互终端问 `继续？[y/N]`；
+脚本/非交互环境必须加 `--yes`（否则退出码 **4**）；`--dry-run` 只打印计划、绝不发信号。
+`restart` 另接受 `--resume` / `--no-resume`：重启后是否重建中断的会话（只 open，不重发消息、不跑工具；
+不给就按 `settings.json` 的 `resumeAfterRestart` / `PI_HUB_RESUME_AFTER_RESTART` 开关）。普通 `stop` 不恢复。
+`status` 会同时打「进程 vX / 磁盘 vY」，两者不一致时提示重启（npm 升级后未重启的场景）。
+
 `start/restart/stop` 都**以实测为准**：`start` 等到 `/v1/health` 应答才返回，`restart` 逐步打印
 `stop / start / health` 的耗时，`stop` 确认端口不再应答才返回；本来没跑也算成功（幂等）。
 

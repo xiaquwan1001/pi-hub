@@ -1,14 +1,32 @@
 // src/cli/stop.mjs —— `pi-hub stop`：停并确认端口 /v1/health 不再应答（幂等）。
 // 显式 `--port`/`--host` = 只停这个端口的临时实例（只认 pidfile）：没有 pidfile、pidfile 的 pid 已被复用、
 // 或查到是 systemd 管的，一律不发信号并指路给不带 flag 的 `pi-hub stop`。
+//
+// ops-stability-r1（K2）：live>0 时先列会话并要求确认（TTY 提问；非 TTY 拒绝并 exit 4，`--yes` 才执行）；
+// `--dry-run` 只打印「会打断谁」，零信号。普通 stop **不**写重启意图 —— 下一次 start 不会自动恢复会话。
 import { readToken } from "../config.mjs";
 import { stopHub, unitNameOf } from "../cli-control.mjs";
+
+import { confirmLiveGuard } from "./shared.mjs";
 
 export async function run(ctx) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   // 与 start/restart 同口径：显式 --port 或 --host = 临时实例（只认 pidfile）。
   const pidfileOnly = ctx.has("--port") || ctx.has("--host");
-  const res = await stopHub({ port, configDir: ctx.CONFIG_DIR, token: readToken(), pidfileOnly });
+  const token = readToken();
+  const dryRun = ctx.has("--dry-run");
+  const guard = await confirmLiveGuard(ctx, {
+    action: "停止",
+    port,
+    token,
+    resumeText: "停止不是重启：下次 start 不会自动恢复这些会话（要重启后恢复请用 pi-hub restart）。",
+  });
+  if (!guard.proceed) return guard.code;
+  if (dryRun) {
+    console.log(`（--dry-run）没有向任何进程发信号：端口 ${port}，${pidfileOnly ? "只认 pidfile（临时实例）" : "systemd / 后台进程"}`);
+    return 0;
+  }
+  const res = await stopHub({ port, configDir: ctx.CONFIG_DIR, token, pidfileOnly });
   if (res.noInstance) {
     console.error(`端口 ${port} 上没有临时实例（没有 pidfile）。`);
     console.error(`  临时实例是 \`pi-hub start --port ${port}\` 起的；systemd 管的实例用不带 --port 的 \`pi-hub stop\`。`);

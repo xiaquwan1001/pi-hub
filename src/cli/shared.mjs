@@ -4,6 +4,8 @@
 // 凡是不止一个命令会用到的逻辑都落在这里（避免每条命令各抄一份，
 // 也避免收敛命令面时又长回第二条大 if 链）。单命令专属的流程留在 src/cli/<name>.mjs。
 import { readToken, tokenFile } from "../config.mjs";
+import { probeHealth } from "../cli-control.mjs";
+import { clearRestartIntent, readRestartIntent, writeRestartIntent } from "../admin.mjs";
 import { SOURCE_LABELS, formatListenUrl, resolveListen } from "../listen.mjs";
 import { probeInterfaces, reachPlan, reachableHost as reachableHostFrom } from "../reach.mjs";
 import { createPublicEntryCache } from "../public-url.mjs";
@@ -13,6 +15,139 @@ import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 
 export { formatDuration } from "../cli-control.mjs";
 export { tokenFile };
+export { clearRestartIntent, readRestartIntent, writeRestartIntent };
+
+// ---------- 活跃会话闸门（ops-stability-r1 K2） ----------
+
+/** 一行会话怎么展示（标题回退链与服务端/两端 UI 同口径，不暴露裸 id）。 */
+export function liveSessionLabel(row) {
+  const raw = row?.title ?? row?.name ?? row?.preview ?? null;
+  const first = typeof raw === "string" ? raw.split("\n")[0].trim() : "";
+  const shortId = String(row?.id ?? "").slice(0, 8) || "?";
+  return { id: shortId, title: first ? (first.length > 40 ? `${first.slice(0, 40)}…` : first) : "（未命名）", streaming: row?.streaming === true || row?.status === "running" };
+}
+
+/** 至多 N 行清单（TTY 里不刷屏；非 TTY 的 stderr 也够定位）。 */
+export function liveSessionLines(rows, { limit = 6 } = {}) {
+  const lines = (rows ?? []).slice(0, limit).map((row) => {
+    const v = liveSessionLabel(row);
+    return `  · ${v.id}  ${v.title}${v.streaming ? "（正在生成）" : ""}`;
+  });
+  if ((rows ?? []).length > limit) lines.push(`  … 还有 ${rows.length - limit} 个`);
+  return lines;
+}
+
+/**
+ * 纯决策（测试直接断言）：live>0 时是否要问、直接做、还是拒绝。
+ * - 无 live / --yes / --dry-run → proceed
+ * - 交互 TTY → ask
+ * - 非交互且没 --yes → refuse（调用方 exit 4）
+ */
+export function planLiveGuard({ liveCount = 0, isTTY = false, yes = false, dryRun = false } = {}) {
+  if (liveCount <= 0) return "proceed";
+  if (yes) return "proceed";
+  if (dryRun) return "proceed";
+  return isTTY ? "ask" : "refuse";
+}
+
+/** 读本机 hub 的 live 会话（health 计数 + /v1/sessions?live=1 标题；不可达时只报 0/unknown）。 */
+export async function probeLiveSessions({ port, token = readToken(), timeout = 1500 } = {}) {
+  const health = await probeHealth({ port, host: "127.0.0.1", token, timeout });
+  if (!health.ok) return { reachable: health.up === true, ok: false, count: 0, rows: [] };
+  let rows = [];
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/v1/sessions?live=1`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      rows = (data?.sessions ?? []).filter((row) => row?.live === true).map((row) => ({ id: row.id, title: row.name ?? row.preview ?? null, streaming: row.status === "running" }));
+    }
+  } catch {
+    // 标题拿不到不影响计数：退回 health.liveSessions
+  }
+  return { reachable: true, ok: true, count: health.liveSessions ?? rows.length, rows };
+}
+
+async function askLine(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * restart/stop/update 的统一闸门：live>0 时打印清单并确认。
+ * @returns {Promise<{proceed:boolean, code?:number, live?:object}>}
+ *   `code` 只在拒绝时给：1 = 用户答 N；4 = 非交互缺 --yes（稳定退出码，脚本可判）。
+ */
+export async function confirmLiveGuard(ctx, { action = "重启", port, token = readToken(), resumeText = null, out = console, isTTY = process.stdin?.isTTY === true, ask = askLine } = {}) {
+  const yes = ctx.has("--yes") || ctx.has("-y");
+  const dryRun = ctx.has("--dry-run");
+  let live;
+  try {
+    live = await probeLiveSessions({ port, token });
+  } catch {
+    live = { reachable: false, ok: false, count: 0, rows: [] };
+  }
+  const decision = planLiveGuard({ liveCount: live.count, isTTY, yes, dryRun });
+  if (decision === "proceed") {
+    if (dryRun && live.count > 0) {
+      out.log(`${action}会打断 ${live.count} 个活跃会话：`);
+      for (const line of liveSessionLines(live.rows)) out.log(line);
+      if (resumeText) out.log(resumeText);
+    }
+    return { proceed: true, live };
+  }
+  if (decision === "refuse") {
+    out.error(`检测到 ${live.count} 个活跃会话（${action}会打断它们）：`);
+    for (const line of liveSessionLines(live.rows)) out.error(line);
+    if (resumeText) out.error(resumeText);
+    out.error(`当前不是交互终端：确认后加 --yes 再跑；--dry-run 只打印计划。`);
+    return { proceed: false, code: 4, live };
+  }
+  out.log(`${action}会打断 ${live.count} 个活跃会话：`);
+  for (const line of liveSessionLines(live.rows)) out.log(line);
+  if (resumeText) out.log(resumeText);
+  const answer = await ask("继续？[y/N] ");
+  if (!/^(y|yes)$/i.test(String(answer ?? "").trim())) {
+    out.log("已取消（没有改动任何东西）");
+    return { proceed: false, code: 1, live };
+  }
+  return { proceed: true, live };
+}
+
+/** `--resume` / `--no-resume`（同给 = 用法错误，返回 `{error:true}`）。 */
+export function resolveResumeFlag(ctx) {
+  const on = ctx.has("--resume");
+  const off = ctx.has("--no-resume");
+  if (on && off) return { error: "--resume 与 --no-resume 不能同时给" };
+  if (on) return { value: true };
+  if (off) return { value: false };
+  return { value: undefined };
+}
+
+/** `status` 的版本错配行（K1）；老 hub / 读不到磁盘版本时不出噪声。 */
+export function printVersionSkew(health, { out = console } = {}) {
+  if (!health?.ok) return false;
+  const running = health.version ?? null;
+  const disk = health.installedVersion ?? null;
+  if (!running) return false;
+  if (!disk) {
+    out.log(`版本  进程 v${running}（磁盘版本读不到）`);
+    return true;
+  }
+  if (health.versionSkew) {
+    out.log(`版本  进程 v${running} / 磁盘 v${disk}  ⚠ 版本不一致：重启后生效（pi-hub restart）`);
+  } else {
+    out.log(`版本  进程 v${running} / 磁盘 v${disk}`);
+  }
+  if (health.webAssetsSkew) out.log("      ⚠ web 资产已在磁盘上更新（启动后被换）：旧进程正在托管新页面，重启后一致");
+  return true;
+}
 
 /** `--ttl` 的会话有效期上下界（与 server.mjs 的 sessionTtlMs 校验一致）。 */
 export const SESSION_TTL_MIN_MS = 60 * 1000;
@@ -215,6 +350,8 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
   if (!svc.usable) console.log(`监听  ${listenSourceText(configDir)}`);
   if (health.ok) {
     console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  write guard: ${health.sessionLock === "owner" ? "owner pointer" : health.sessionLock ?? "?"}`);
+    // K1：进程版本 / 磁盘版本（npm 升级后未重启时这里必须亮）。
+    printVersionSkew(health);
     console.log(`令牌  ${tokenFile()}`);
   } else if (health.unauthorized) {
     console.log(`端口  ${port} 上有 hub，但不认本机主令牌（HTTP 401）—— 令牌文件 ${tokenFile()}`);

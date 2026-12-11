@@ -94,7 +94,7 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
 
   "restart": `pi-hub restart — 重启，并逐步报「停 / 起 / health」与各自耗时
 
-用法: pi-hub restart [--port N] [--host H]
+用法: pi-hub restart [--port N] [--host H] [--resume|--no-resume] [--yes] [--dry-run]
 
 以前只能手敲 systemctl --user restart：卡 30 s 也不知道成没成。现在：
   1) stop：systemd 走 stop（整 cgroup），否则 pidfile → SIGTERM（5 s 不退就 SIGKILL）
@@ -102,17 +102,24 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
   3) 等 /v1/health 应答（最多 15 s），成功才打 ✓ 并退出 0；否则退出 1 并给出看日志的命令
 --port/--host：显式给了 = 只重启这个端口的临时实例（pidfile 缺失 = 没在跑，直接起），
              不碰 systemd 单元；长期改端口/监听地址用 pi-hub install --port N --host H。
+活跃会话：live>0 时先列出会打断哪些会话并要求确认。非交互终端没有 --yes 时拒绝并退出码 4；
+         --dry-run 只打印计划、绝不发信号。
+--resume / --no-resume：重启后是否重建中断的会话（只 open，不重发消息、不跑工具）；
+         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,
 
   "stop": `pi-hub stop — 停 hub，确认端口 /v1/health 不再应答才返回
 
-用法: pi-hub stop [--port N] [--host H]
+用法: pi-hub stop [--port N] [--host H] [--yes] [--dry-run]
 
 有 systemd 单元走 systemctl --user stop（一次停干净整个 cgroup）；否则按 pidfile SIGTERM。
 本来就没在跑 = 退出码 0（幂等）。
 --port N / --host H：只停这个端口的临时实例（只认 pidfile，绝不碰 systemd）；没有 pidfile、或查到该端口
           其实是 systemd 管的实例（MainPID 与 pidfile 相同）→ 退出码 1，并指路：用不带 --port（也不带 --host）的
           \`pi-hub stop\` 走 systemctl，停干净整个 cgroup。
+活跃会话：live>0 时先列出会打断哪些会话并要求确认（非交互终端加 --yes；退出码 4 = 需要确认）。
+普通 stop 不写重启意图：下一次 start 不会自动恢复这些会话（要重启后恢复请用 pi-hub restart）。
+--dry-run 只打印计划，绝不发信号。
 长期改端口/监听地址用 pi-hub install --port N --host H（写 hub.env）。`,
 
   "web": `pi-hub web — 本机最快路径：确保回环 hub 在跑 → 一次性登录码 → 打开浏览器
@@ -149,13 +156,14 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 
   "update": `pi-hub update — 检查 / 升级到最新版（可安装版本以 npm registry 为准）
 
-用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart]
+用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart] [--resume|--no-resume]
 
   --check        只打印判据：退出码 0=已最新 / 1=有可安装新版 / 2=检查失败（网络）
   --json         机器可读 {local,npm,github,notes,updateCommand,publishChainBroken,checkedAt}
   --notes        打印「改了什么」（内容来自安装目录里的 CHANGELOG.md）；--since <ver> 只要该版本之后
   --yes          非交互环境也真的执行升级（没有 TTY 且没 --yes ⇒ 只打印命令并退出 1）
-  --no-restart   升级完不重启 hub（默认装完直接重启）
+  --no-restart   升级完不重启 hub（默认装完直接重启；不重启时进程仍是旧版，pi-hub restart 生效）
+  --resume / --no-resume  重启后是否重建中断的会话（同 pi-hub restart；不给按开关走）
   --force        忽略「已是最新」的判据再执行一次
 
 判据分两路：可安装版本 = npm registry 的 latest（能不能真升上去），

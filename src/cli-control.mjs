@@ -378,6 +378,11 @@ async function probeHealthOnce({ port, host, token, timeout, scheme }) {
         liveSessions: body.liveSessions ?? null,
         sessionLock: body.sessionLock ?? null,
         piVersion: body.piVersion ?? null,
+        // K1（ops-stability-r1）：版本错配可见性只读取字段，老 hub 没有就是 undefined/null。
+        installedVersion: body.installedVersion ?? null,
+        versionSkew: body.versionSkew === true,
+        webAssetsVersion: body.webAssetsVersion ?? null,
+        webAssetsSkew: body.webAssetsSkew === true,
         // 真实绑定地址（`pi-hub status` 用它纠正 listen.json 与实际监听不一致的情形）
         listen: body.listen && typeof body.listen === "object" ? body.listen : null,
         // 本进程是 http 还是 https（CLI 据此拼地址、决定要不要打指纹）
