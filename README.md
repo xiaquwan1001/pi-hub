@@ -1264,6 +1264,12 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 其余全部是 Node 内置模块（CI 的 `A2` 只放行这两个包，多一个就红）；`node_modules` 也只允许这两个包
 （本地开发时可以是 symlink）。
 
+**版本声明与锁文件（2026-12-11）**：两条依赖都按实装的插件版本写（`pi-mailbox ^0.10.1` /
+`pi-session-integrity ^0.5.6`，0.x 的 caret 只覆盖同一 minor，写旧了会装不到 `contract`/`core` 的新导出），
+`package-lock.json` 按 registry 解析后入库（CI `npm install` 走锁文件，钉住 `pi-plugin-kit 0.5.0` 这条间接依赖）。
+本机开发对着 `~/pi-plugins` 工作树测契约时 `node_modules` 是 symlink：**不要在这个仓跑 `npm install`**
+（会把 symlink 换回 registry 副本，测的就不是工作树了）；需要恢复就重做 `ln -s ../../../pi-plugins/<pkg> node_modules/<pkg>`。
+
 口径都在明面上：`pi-hub status --doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`
 （解析不到时给一行 WARN，退出码仍 0）；`serve` banner 同一行；
 `/v1/health` 里是 `sessionLock: "owner"`（字符串形状保留，老客户端读它不会崩）。

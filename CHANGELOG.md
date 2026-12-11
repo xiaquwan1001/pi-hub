@@ -5,6 +5,21 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.26.2 — 2026-12-11（依赖声明对齐 + 锁文件）
+
+**两条协议真源的版本声明追上实装；CI 首次带上 `package-lock.json`**
+
+- `dependencies`：`pi-mailbox ^0.7.4 → ^0.10.1`、`pi-session-integrity ^0.5.3 → ^0.5.6`。
+  0.x 的 caret 只覆盖同一 minor（`^0.7.4` = `>=0.7.4 <0.8.0`），旧声明在新机器上装的是 0.7.x，
+  而 hub 用的 `pi-mailbox/contract`（`mailboxRoot` / `writeMessage`）与 `pi-session-integrity/core`
+  都是 0.10.x / 0.5.6 的形状 —— 声明与实装不一致时，「装依赖能起」只是本机 symlink 的假象。
+- 新增 `package-lock.json`（按 registry 解析：`pi-mailbox 0.10.1` / `pi-session-integrity 0.5.6` /
+  间接 `pi-plugin-kit 0.5.0`）；CI 的 `npm install` 走锁文件，不再每次随 `^` 漂移。
+- 本机 dev 的 `node_modules` 仍是指向 `~/pi-plugins` 工作树的 symlink：README §依赖 写明**不要在这个仓跑
+  `npm install`**（会换回 registry 副本，契约就测不到工作树了），恢复命令一并写上。
+- `hub-gaps` gate 的 `server` lane 边界加 `package-lock.json`（新增文件必须登记，否则越界即 FAIL）。
+- 无运行时行为改动：`gate.sh --all` = PASS（零依赖退化路径、owner 指针、attach 投递用例全绿）。
+
 ## v0.26.1 — 2026-12-11（公网 IPv4 直连候选 + 白名单回环告警）
 
 **`/v1/reach` 多出「公网 IPv4 直连」一条路，白名单收窄不再静默锁死本机**

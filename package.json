@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-server",
-  "version": "0.26.1",
+  "version": "0.26.2",
   "type": "module",
   "description": "HTTP+SSE hub over pi RPC mode with a built-in web UI: one writer per session, many readers",
   "license": "MIT",
@@ -36,8 +36,8 @@
     "node": ">=22.19"
   },
   "dependencies": {
-    "pi-mailbox": "^0.7.4",
-    "pi-session-integrity": "^0.5.3"
+    "pi-mailbox": "^0.10.1",
+    "pi-session-integrity": "^0.5.6"
   },
   "bin": {
     "pi-hub": "./bin/pi-hub.mjs"
