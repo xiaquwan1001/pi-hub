@@ -91,6 +91,17 @@ check("resolveResumeFlag 两个同给 → error", Boolean(resolveResumeFlag(ctxH
   lines.length = 0;
   printVersionSkew({ ok: true, version: "1.0.0", installedVersion: null, versionSkew: false }, { out: { log: (s) => lines.push(s) } });
   check("磁盘版本读不到：不误报 ⚠", lines.length === 1 && !lines[0].includes("⚠"));
+  // 老 hub（<0.27.0）没有 installedVersion 字段：CLI 自己读磁盘版本，仍要把错配亮出来。
+  lines.length = 0;
+  printVersionSkew({ ok: true, version: "1.0.0" }, { out: { log: (s) => lines.push(s) }, diskVersion: "1.2.0" });
+  check(
+    "老 hub + 本地磁盘版本 → 打出进程/磁盘与 ⚠",
+    lines.length === 1 && lines[0].includes("进程 v1.0.0 / 磁盘 v1.2.0") && lines[0].includes("⚠"),
+    lines.join(" | "),
+  );
+  lines.length = 0;
+  printVersionSkew({ ok: true, version: "1.2.0" }, { out: { log: (s) => lines.push(s) }, diskVersion: "1.2.0" });
+  check("老 hub + 本地磁盘版本一致 → 无 ⚠", lines.length === 1 && !lines[0].includes("⚠"), lines.join(" | "));
 }
 
 // ---------- 2) restart：非 TTY + live>0 → exit 4 ----------

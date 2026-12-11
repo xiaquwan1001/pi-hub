@@ -130,17 +130,27 @@ export function resolveResumeFlag(ctx) {
   return { value: undefined };
 }
 
-/** `status` 的版本错配行（K1）；老 hub / 读不到磁盘版本时不出噪声。 */
-export function printVersionSkew(health, { out = console } = {}) {
+/**
+ * `status` 的版本错配行（K1）；老 hub / 读不到磁盘版本时不出噪声。
+ *
+ * 磁盘版本优先取运行进程自己报的 `health.installedVersion`（它才知道自己安装前缀里是什么），
+ * 但**老 hub（< 0.27.0）根本没这个字段** —— 而 CLI 就跑在磁盘上，它自己能读本份 package.json。
+ * 所以调用方用 `diskVersion` 把本地读到的那份传进来：否则「npm 升级了但服务没重启」这个
+ * 最该被看到的场景会退化成一句误导的「磁盘版本读不到」。
+ */
+export function printVersionSkew(health, { out = console, diskVersion = null } = {}) {
   if (!health?.ok) return false;
   const running = health.version ?? null;
-  const disk = health.installedVersion ?? null;
+  const reported = health.installedVersion ?? null;
+  const disk = reported ?? (typeof diskVersion === "string" && diskVersion ? diskVersion : null);
   if (!running) return false;
   if (!disk) {
     out.log(`版本  进程 v${running}（磁盘版本读不到）`);
     return true;
   }
-  if (health.versionSkew) {
+  // 进程报的 skew 权威（它比对的是自己启动时与现在）；老 hub 没报就自己比。
+  const skew = reported ? health.versionSkew === true : running !== disk;
+  if (skew) {
     out.log(`版本  进程 v${running} / 磁盘 v${disk}  ⚠ 版本不一致：重启后生效（pi-hub restart）`);
   } else {
     out.log(`版本  进程 v${running} / 磁盘 v${disk}`);
@@ -323,7 +333,7 @@ export async function statusUpdateInfo({ port, token, version }) {
 }
 
 /** `status` 的一屏输出；返回是否在跑（调用方拿去定退出码）。 */
-export function printStatus({ port, host, snap, updateInfo = null, version, entry, configDir, maxLive }) {
+export function printStatus({ port, host, snap, updateInfo = null, version, entry, configDir, maxLive, diskVersion = null }) {
   const svc = snap.svc;
   const health = snap.health;
   const running = health.up;
@@ -351,7 +361,7 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
   if (health.ok) {
     console.log(`会话  ${health.liveSessions ?? "?"} live${health.piVersion ? `  —  pi ${health.piVersion}` : ""}  —  write guard: ${health.sessionLock === "owner" ? "owner pointer" : health.sessionLock ?? "?"}`);
     // K1：进程版本 / 磁盘版本（npm 升级后未重启时这里必须亮）。
-    printVersionSkew(health);
+    printVersionSkew(health, { diskVersion: diskVersion ?? version });
     console.log(`令牌  ${tokenFile()}`);
   } else if (health.unauthorized) {
     console.log(`端口  ${port} 上有 hub，但不认本机主令牌（HTTP 401）—— 令牌文件 ${tokenFile()}`);
@@ -364,8 +374,11 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
   console.log(`上限  ${maxLive.value} live（来源 ${maxLive.source}）`);
   // 本机双前缀坑：PATH 上的 pi-hub 可能是另一份安装，status 必须说清「我这份在哪」。
   console.log(`安装  ${entry}（node ${process.version}）`);
-  // 「改了什么」：本版段（离线）+ 有新版时的版本行。内容来自 CHANGELOG.mjs，和 /v1/update 同源。
-  const currentNotes = updateInfo?.currentNotes ?? localNotesFor(version);
+  // 「改了什么」：本地 CHANGELOG 是磁盘真源（刚装的那版），/v1/update 的 currentNotes 只是
+  // 运行中进程自己的版本段 —— 进程没重启时它会比磁盘旧，拿它当「本版」就会打出
+  // 「本版更新 v0.26.2 / 有新版 v0.26.2 → v0.27.0」这种自相矛盾的读数。
+  const localNotes = localNotesFor(version);
+  const currentNotes = localNotes?.items?.length ? localNotes : (updateInfo?.currentNotes ?? localNotes);
   const currentVersion = currentNotes?.version ?? version;
   if (currentNotes?.items?.length) {
     const heading = `\n本版更新（v${currentVersion}${currentNotes.date ? ` — ${currentNotes.date}` : ""}）`;

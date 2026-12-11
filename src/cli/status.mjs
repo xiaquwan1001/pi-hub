@@ -14,6 +14,7 @@ import { listModels } from "../rpc-once.mjs";
 import { listSessions } from "../sessions-index.mjs";
 import { formatListenUrl } from "../listen.mjs";
 
+import { installedVersionAt } from "../update-install.mjs";
 import { printStatus, statusUpdateInfo, tokenFile } from "./shared.mjs";
 import { frontLine, frontMode, portOfColour } from "./install.mjs";
 
@@ -87,6 +88,9 @@ export async function run(ctx) {
     entry: ctx.SELF_ENTRY,
     configDir: ctx.CONFIG_DIR,
     maxLive,
+    // 磁盘版本：老 hub（<0.27.0）的 /v1/health 没有 installedVersion，这里自己读一份，
+    // 否则「npm 升级了但没重启」会被打成「磁盘版本读不到」。
+    diskVersion: installedVersionAt(ctx.SELF_ENTRY) ?? ctx.HUB_VERSION,
   });
   printDeploymentConfig(configRows);
   printFront(front, { port, colourHint: true });

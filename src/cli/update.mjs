@@ -115,7 +115,8 @@ async function checkOnly(ctx) {
     try {
       const { probeHealth } = await import("../cli-control.mjs");
       const health = await probeHealth({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
-      if (health.ok) printVersionSkew(health);
+      // 老 hub 没报 installedVersion：磁盘版本本进程自己就能读（CLI 就跑在磁盘上）。
+      if (health.ok) printVersionSkew(health, { diskVersion: installedVersionAt(ctx.SELF_ENTRY) ?? ctx.HUB_VERSION });
     } catch {
       // 只读提示，探活失败不影响 --check 的退出码
     }
