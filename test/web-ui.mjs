@@ -10,7 +10,16 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const css = read("web/style.css");
 const html = read("web/index.html");
 const app = read("web/app.js");
-const { resolveStaticPath } = await import("../src/static.mjs");
+const { resolveStaticPath, webRoot } = await import("../src/static.mjs");
+/** 静态 root 可能是 web/ 也可能走 web/dist：断言与当前 root 对齐，不写死目录名。 */
+const servedFromRoot = (name) => {
+  const resolved = resolveStaticPath(`/${name}`);
+  try {
+    return resolved === fs.realpathSync(path.join(webRoot(), name));
+  } catch {
+    return false;
+  }
+};
 
 let failures = 0;
 const listenerUsesIsPinned = () => {
@@ -67,8 +76,7 @@ check("顶栏 + 用当前会话 cwd（直达）", /btn-new"\)\.addEventListener\
 
 // ---------- 6) 静态路由放行新模块 ----------
 for (const name of ["markdown.js", "model.js", "app.js"]) {
-  const resolved = resolveStaticPath(`/${name}`);
-  check(`静态路由放行 /${name}`, typeof resolved === "string" && resolved.endsWith(`/web/${name}`), String(resolved));
+  check(`静态路由放行 /${name}`, servedFromRoot(name), String(resolveStaticPath(`/${name}`)));
 }
 check("未知路径仍 404（白名单没放宽）", resolveStaticPath("/evil.js") === null);
 check("HTML 引用 /app.js 与 /style.css", html.includes('src="/app.js"') && html.includes('href="/style.css"'));
@@ -361,7 +369,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "滚动监听用 isPinned 判贴底并切 btn-jump",
     listenerUsesIsPinned(),
   );
-  check("静态路由放行 /compose.js", (resolveStaticPath("/compose.js") ?? "").endsWith("/web/compose.js"));
+  check("静态路由放行 /compose.js", servedFromRoot("compose.js"));
 
   // 事件路径（流式 delta / 工具卡 / 定稿消息）里不许出现裸 `scrollToBottom()`：
   // 一律走 relocateFor(reason) 闸门，reason 只能在 user / block / turnEnd / growth 四个值里
