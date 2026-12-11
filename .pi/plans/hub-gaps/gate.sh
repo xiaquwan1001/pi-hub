@@ -2,6 +2,7 @@
 # gate for pi-hub 服务端缺口批次。退出码：0=PASS 1=FAIL 77=SKIP（诚实跳过，必须打印原因）
 # 用法：
 #   bash .pi/plans/hub-gaps/gate.sh --lane session|registry|server|ui|net|pubproxy|web|webui
+#   bash .pi/plans/hub-gaps/gate.sh --lane core      # 纯 server 面（session+registry+server+ui+net+pubproxy，不含 web/webui）
 #   bash .pi/plans/hub-gaps/gate.sh --all
 #   bash .pi/plans/hub-gaps/gate.sh --selftest      # 证明本 gate 会红，不是恒绿
 # 环境：GATE_ROOT=<repo>（默认由脚本位置推出）
@@ -232,6 +233,7 @@ check_lane_selftest() {
               run_node_test server   test/subagents.mjs
               run_node_test server   test/sse-restore.mjs
               check_help_text ;;
+    core)     for l in session registry server ui net pubproxy; do check_lane_selftest "$l"; done ;;
     ui)       run_node_test ui       test/ui-bridge.mjs ;;
     net)      run_node_test net      test/net-allow.mjs ;;
     pubproxy) run_node_test pubproxy test/public-proxy.mjs ;;
@@ -305,6 +307,13 @@ selftest() {
   ( cd "$tmp" && rm -f src/evil.mjs test/registry-evict.mjs )
   GATE_ROOT=$tmp bash "$SELF_DIR/gate.sh" --lane registry >/dev/null 2>&1; rc=$?
   [ $rc -ne 0 ] && echo "[gate] SELFTEST OK 缺自测必红 (exit=$rc)" || { echo "[gate] SELFTEST FAIL 缺自测仍绿"; bad=1; }
+
+  # 3b) core lane 定义里不得出现 web（证明「server 验收不带 web」不是口头承诺）
+  if awk '/^    core\)/{f=1} f{print} f&&/;;/{exit}' "$SELF_DIR/gate.sh" | grep -q 'web'; then
+    echo "[gate] SELFTEST FAIL core lane 仍包含 web"; bad=1
+  else
+    echo "[gate] SELFTEST OK core lane 不含 web"
+  fi
 
   # 4) 指针不再消费插件 core（写保护失去真源）→ A5 必红
   ( cd "$tmp" && git checkout -q -- . \
