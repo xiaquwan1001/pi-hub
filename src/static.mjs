@@ -1,4 +1,7 @@
-// 同源网页（web/）的静态文件服务：白名单路由 + 路径穿越防护 + 内容哈希 ETag + br/gzip 协商。
+// 同源网页（web/ 或 web/dist/）的静态托管：目录子树 + 扩展名白名单 + 哑托管（decouple-r1 C-ROOT）。
+//
+// 服务端**不认识任何 web 文件名**：只要文件在 root 子树内、扩展名在白名单、是普通文件就下发；
+// 其余一律 404。运行时不再做 `?v=` 注入（版本串由构建产物自己写死，见 C-DIST）。
 // 只用 Node 内置模块；mime 表由本文件唯一持有（server.mjs 的 /v1/files 也从这里取）。
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -6,8 +9,32 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
-/** web/ 根目录（相对本文件定位，安装到 node_modules 后同样有效）。 */
-export const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+/** 包内自带的 web 源目录（相对本文件定位，安装到 node_modules 后同样有效）。 */
+export const BUNDLED_WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+/** 构建产物目录：存在时优先于源目录（发布包只带 dist 的语义，dev 直接跑源目录）。 */
+export const DIST_ROOT = path.join(BUNDLED_WEB_ROOT, "dist");
+
+/** 静态托管放行的扩展名（白名单，收窄面）：不在表里的一律 404，不按 MIME 猜。 */
+export const STATIC_EXTENSIONS = new Set([
+  ".html",
+  ".htm",
+  ".js",
+  ".mjs",
+  ".css",
+  ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".ico",
+  ".json",
+  ".webmanifest",
+  ".woff2",
+  ".woff",
+  ".ttf",
+  ".txt",
+  ".md",
+]);
 
 export const MIME_BY_EXT = {
   ".html": "text/html; charset=utf-8",
@@ -20,6 +47,10 @@ export const MIME_BY_EXT = {
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
   ".pdf": "application/pdf",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -36,39 +67,71 @@ export function mimeForFile(file) {
 export const CONTENT_SECURITY_POLICY =
   "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'";
 
-/** 只暴露 SPA 需要的那几个名字；其余路径一律 404（不目录列举、不兜底 index）。 */
-const EXACT_ROUTES = new Map([
-  ["/", "index.html"],
-  ["/index.html", "index.html"],
-  ["/app.js", "app.js"],
-  ["/markdown.js", "markdown.js"],
-  ["/model.js", "model.js"],
-  // 网页端的纯逻辑（贴底判定 / 草稿键）单独成模块，app.js import 它，node 单测也 import 它
-  ["/compose.js", "compose.js"],
-  ["/style.css", "style.css"],
-  // 教程页（pi-hub web --tutorial 的网页版）：静态、免鉴权、不含令牌，可以直接发给手机看。
-  ["/tutorial.html", "tutorial.html"],
-  ["/manifest.webmanifest", "manifest.webmanifest"],
-  ["/sw.js", "sw.js"],
-]);
-
-const ICON_ROUTE = /^\/icons\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/**
- * 路由名 → web/ 内的相对路径；不在白名单里返回 null。
- * 白名单本身已排除 `..` 与绝对路径，这里仍复核一次（防未来改表引入穿越）。
- */
-export function resolveStaticPath(pathname, root = WEB_ROOT) {
-  let rel = EXACT_ROUTES.get(pathname) ?? null;
-  if (rel === null && ICON_ROUTE.test(pathname)) rel = pathname.slice(1);
-  if (rel === null) return null;
-  if (rel.includes("..") || path.isAbsolute(rel) || rel.includes("\0")) return null;
-  return path.join(root, rel);
+/** `PI_HUB_WEB=off` → 纯 API 部署：静态面与 `/v1/web/*` 全部 404（调用方负责后者）。 */
+export function webEnabled(env = process.env) {
+  return env.PI_HUB_WEB !== "off";
 }
 
-// ---------- 内容哈希 / 预压缩 / 版本注入 ----------
+/**
+ * root 优先级：`PI_HUB_WEB_ROOT`（显式、绝对路径优先）> `<repo>/web/dist`（存在时）> `<repo>/web`。
+ * 每请求/每调用现读 env，测试与多实例验证不需要重启进程。
+ */
+export function pickWebRoot({ env = process.env, distRoot = DIST_ROOT, sourceRoot = BUNDLED_WEB_ROOT } = {}) {
+  const explicit = String(env.PI_HUB_WEB_ROOT ?? "").trim();
+  if (explicit) return path.resolve(explicit);
+  try {
+    if (fs.statSync(distRoot).isDirectory()) return distRoot;
+  } catch {
+    // 没有 dist 就是 dev 形态，走源目录
+  }
+  return sourceRoot;
+}
 
-/** 参与压缩与 `vary` 协商的文本类扩展名；图片、PDF、zip 等二进制不压。 */
+export function webRoot(env = process.env) {
+  return pickWebRoot({ env });
+}
+
+/**
+ * pathname → root 子树内的真实文件（realpath）；不合法/不存在/出界一律 null。
+ * 拒绝：`..` 段、反斜杠、NUL、非白名单扩展名、目录、realpath 逃出 root（symlink）、
+ *      以及任何无法解释成「root 内普通文件」的输入。返回值已 realpath，调用方直接读。
+ */
+export function resolveStaticPath(pathname, root = webRoot()) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) return null;
+  // 目录形态（结尾 `/`）不解析成文件：静态面没有目录索引
+  if (decoded.length > 1 && decoded.endsWith("/")) return null;
+  const segments = decoded.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg === ".." || seg === ".")) return null;
+  const rel = segments.join("/");
+  if (!STATIC_EXTENSIONS.has(path.extname(rel).toLowerCase())) return null;
+
+  let realRoot;
+  let real;
+  try {
+    realRoot = fs.realpathSync(root);
+    real = fs.realpathSync(path.join(realRoot, rel));
+  } catch {
+    return null;
+  }
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
+  try {
+    if (!fs.statSync(real).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return real;
+}
+
+// ---------- 内容哈希 / 预压缩 ----------
+
+/** 参与压缩与 `vary` 协商的文本类扩展名；图片、字体等二进制不压。 */
 const TEXT_EXT = new Set([".html", ".htm", ".js", ".mjs", ".css", ".json", ".webmanifest", ".svg", ".md", ".txt"]);
 
 /** 小文件压缩收益抵不过 CPU（还会让 content-length 变大），低于这个体积不压。 */
@@ -77,104 +140,26 @@ const MIN_COMPRESS_BYTES = 256;
 /** ETag 取 sha256 前 16 位：强校验器，与体积/mtime 无关（大小不变的内容改动也能失效）。 */
 const ETAG_HEX_LEN = 16;
 
-/** URL 版本串取 sha256 前 10 位：够短能塞进首屏 HTML，40 bit 足够区分本仓的几十个文件。 */
+/** URL 版本串取 sha256 前 10 位：构建产物里写的 `?v=` 就按这个长度。 */
 const VERSION_HEX_LEN = 10;
 
-/** index.html 里 `<!--__PRELOADS__-->` 的展开点：app.js 的三个静态 import 依赖。 */
-const PRELOAD_MODULES = ["/markdown.js", "/compose.js", "/model.js"];
-const PRELOAD_MARKER = "<!--__PRELOADS__-->";
-
-/**
- * 已生成的静态资产，key 是 realpath：
- *   { stamp, refs, sig, body, hash, gz, br }
- * `stamp` = mtimeMs+size（源文件换了就重建）；`sig` = 被注入依赖的版本串（依赖换了也重建）。
- */
+/** 已生成的静态资产，key 是 realpath：{ stamp, body, hash, gz, br }。 */
 const ASSETS = new Map();
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-/** 给一个静态路由打上当前内容版本；文件不存在返回 null。 */
-export function assetVersion(pathname) {
-  const clean = String(pathname ?? "").split("?")[0];
-  const file = resolveStaticPath(clean);
-  if (!file) return null;
-  let realRoot;
-  let real;
-  let stat;
-  try {
-    realRoot = fs.realpathSync(WEB_ROOT);
-    real = fs.realpathSync(file);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
-    stat = fs.statSync(real);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile()) return null;
-  return assetFor(real, stat).hash.slice(0, VERSION_HEX_LEN);
-}
-
-function versionedRef(pathname) {
-  const v = assetVersion(pathname);
-  return v ? `${pathname}?v=${v}` : pathname;
-}
-
-/** 需要宿主端注入 `?v=` 的引用清单；返回 null 表示这个文件不做注入。 */
-function injectedRefs(real, text) {
-  const base = path.basename(real);
-  if (base === "app.js") {
-    const imports = [...text.matchAll(/(?:from\s*"|import\(\s*")(\.\/[^"]+\.js)"/g)].map((m) => `/${m[1].slice(2)}`);
-    return [...new Set(imports)];
-  }
-  if (path.extname(real).toLowerCase() === ".html") {
-    const refs = [...text.matchAll(/(?:href|src)="(\/[^"?]+\.(?:css|js))"/g)].map((m) => m[1]);
-    return [...new Set(text.includes(PRELOAD_MARKER) ? [...refs, ...PRELOAD_MODULES] : refs)];
-  }
-  return null;
-}
-
-function sigOf(refs) {
-  return refs ? refs.map((r) => assetVersion(r) ?? "-").join(",") : "";
-}
-
-/** HTML 里的 `<link href="/x.css">` / `<script src="/x.js">` 补 `?v=`，并展开 modulepreload。 */
-function stampHtml(src) {
-  const stamped = src.replace(/(\b(?:href|src)=")(\/[^"?]+\.(?:css|js))"/g, (whole, lead, pathname) => {
-    const v = assetVersion(pathname);
-    return v ? `${lead}${pathname}?v=${v}"` : whole;
-  });
-  if (!stamped.includes(PRELOAD_MARKER)) return stamped;
-  const preloads = PRELOAD_MODULES.map((p) => `<link rel="modulepreload" href="${versionedRef(p)}" />`).join("\n    ");
-  return stamped.replace(PRELOAD_MARKER, preloads);
-}
-
-/** app.js 的静态 import 与动态 `import()` 也打版本串：依赖换了，app.js 的 ETag 也换。 */
-function stampJsImports(src) {
-  return src.replace(/((?:from\s*"|import\(\s*")(\.\/[^"?]+\.js))"/g, (whole, chunk, spec) => {
-    const v = assetVersion(`/${spec.slice(2)}`);
-    return v ? `${chunk}?v=${v}"` : whole;
-  });
-}
-
 function buildAsset(real, stat) {
   const raw = fs.readFileSync(real);
-  const refs = injectedRefs(real, raw.toString("utf8"));
-  let body = raw;
-  if (refs) {
-    const text = path.basename(real) === "app.js" ? stampJsImports(raw.toString("utf8")) : stampHtml(raw.toString("utf8"));
-    body = Buffer.from(text, "utf8");
-  }
   const ext = path.extname(real).toLowerCase();
-  const compressible = TEXT_EXT.has(ext) && body.length >= MIN_COMPRESS_BYTES;
+  const compressible = TEXT_EXT.has(ext) && raw.length >= MIN_COMPRESS_BYTES;
   const entry = {
     stamp: `${stat.mtimeMs}|${stat.size}`,
-    refs,
-    sig: sigOf(refs),
-    body,
-    hash: sha256(body),
-    gz: compressible ? zlib.gzipSync(body, { level: 9 }) : null,
-    br: compressible ? zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }) : null,
+    body: raw,
+    hash: sha256(raw),
+    gz: compressible ? zlib.gzipSync(raw, { level: 9 }) : null,
+    br: compressible ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }) : null,
   };
   ASSETS.set(real, entry);
   return entry;
@@ -182,8 +167,7 @@ function buildAsset(real, stat) {
 
 function assetFor(real, stat) {
   const hit = ASSETS.get(real);
-  // 缓存按 (realpath, mtimeMs, size) 失效；注入过的文件还要看依赖版本有没有变
-  if (hit && hit.stamp === `${stat.mtimeMs}|${stat.size}` && (!hit.refs || hit.sig === sigOf(hit.refs))) return hit;
+  if (hit && hit.stamp === `${stat.mtimeMs}|${stat.size}`) return hit;
   return buildAsset(real, stat);
 }
 
@@ -201,7 +185,7 @@ function negotiateEncoding(headers, entry) {
  *   - HTML 与 sw.js 恒 `no-cache`（入口与 SW 必须跟着版本走）；
  *   - 文本类且 `?v=` 命中当前内容哈希 → `public, max-age=31536000, immutable`（内容变了 URL 就变）；
  *   - 文本类其余（裸 URL）→ `no-cache`，靠 ETag 走 304；
- *   - 图片等非文本 → `public, max-age=300`。
+ *   - 图片、字体等非文本 → `public, max-age=300`。
  */
 export function cacheControlFor(file, { version = null, hash = null } = {}) {
   const ext = path.extname(file).toLowerCase();
@@ -228,62 +212,55 @@ function send(res, status, body, headers) {
   res.end(body);
 }
 
+function notFound(res, method) {
+  send(res, 404, method === "HEAD" ? undefined : "not found", {
+    "content-type": "text/plain; charset=utf-8",
+    "cache-control": "no-store",
+  });
+}
+
 /**
- * 静态路由：命中返回 true（响应已写完），未命中返回 false（交给 /v1 路由）。
- * 出界（realpath 不在 web/ 内）、符号链接失效、非普通文件一律 404，不泄漏是否存在。
+ * 静态面（哑托管）：`/v1` 之外的 GET/HEAD 全部由这里裁决 —— 命中返回 true（响应已写完），
+ * `/v1` 前缀返回 false（交给 API 路由）。穿界、NUL、反斜杠、非白名单扩展名、目录、
+ * 符号链接逃逸、不存在的文件一律 404，不泄漏文件是否存在。
  */
-export function serveStatic(req, res, url, { root = WEB_ROOT, method = req.method ?? "GET" } = {}) {
-  if (method !== "GET" && method !== "HEAD") return false;
-  const file = resolveStaticPath(url.pathname, root);
-  if (!file) return false;
+export function serveStatic(req, res, url, { root = webRoot(), method = req.method ?? "GET" } = {}) {
+  const pathname = url.pathname;
+  if (pathname === "/v1" || pathname.startsWith("/v1/")) return false;
+  if (method !== "GET" && method !== "HEAD") {
+    notFound(res, method);
+    return true;
+  }
+  // `/` 与 `/index.html` 都是入口；其余按 root 子树原样解析。
+  const file = resolveStaticPath(pathname === "/" ? "/index.html" : pathname, root);
+  if (!file) {
+    notFound(res, method);
+    return true;
+  }
 
-  const notFound = () =>
-    send(res, 404, method === "HEAD" ? undefined : "not found", {
-      "content-type": "text/plain; charset=utf-8",
-      "cache-control": "no-store",
-    });
-
-  let realRoot;
-  let real;
   let stat;
   try {
-    realRoot = fs.realpathSync(root);
-    real = fs.realpathSync(file);
+    stat = fs.statSync(file);
   } catch {
-    notFound();
-    return true;
-  }
-  // 符号链接出界（web/icons 里放到别处的链接）也按不存在处理
-  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
-    notFound();
-    return true;
-  }
-  try {
-    stat = fs.statSync(real);
-  } catch {
-    notFound();
-    return true;
-  }
-  if (!stat.isFile()) {
-    notFound();
+    notFound(res, method);
     return true;
   }
 
   let entry;
   try {
-    entry = assetFor(real, stat);
+    entry = assetFor(file, stat);
   } catch {
-    notFound();
+    notFound(res, method);
     return true;
   }
 
-  const ext = path.extname(real).toLowerCase();
+  const ext = path.extname(file).toLowerCase();
   const encoding = negotiateEncoding(req.headers, entry);
   const body = encoding === "br" ? entry.br : encoding === "gzip" ? entry.gz : entry.body;
   const etag = `"${entry.hash.slice(0, ETAG_HEX_LEN)}${encoding === "identity" ? "" : encoding === "br" ? "-br" : "-gz"}"`;
   const headers = {
-    "content-type": mimeForFile(real),
-    "cache-control": cacheControlFor(real, { version: url.searchParams.get("v"), hash: entry.hash }),
+    "content-type": mimeForFile(file),
+    "cache-control": cacheControlFor(file, { version: url.searchParams.get("v"), hash: entry.hash }),
     etag,
     "x-content-type-options": "nosniff",
   };

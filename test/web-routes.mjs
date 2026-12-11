@@ -15,7 +15,7 @@ process.env.PI_HUB_CONFIG_DIR = tmp;
 delete process.env.PI_HUB_NO_AUTH;
 
 const { createHubServer } = await import("../src/server.mjs");
-const { assetVersion, resolveStaticPath } = await import("../src/static.mjs");
+const { BUNDLED_WEB_ROOT, DIST_ROOT, pickWebRoot, resolveStaticPath, webRoot } = await import("../src/static.mjs");
 const { HUB_VERSION } = await import("../src/update-check.mjs");
 
 const fakeFetchJson = async (url) =>
@@ -71,7 +71,7 @@ async function login(token) {
 }
 
 try {
-  // ---------- 静态路由（免鉴权） ----------
+  // ---------- 静态托管（C-ROOT 哑托管） ----------
   {
     const res = await get("/");
     const body = await res.text();
@@ -79,17 +79,16 @@ try {
     check("GET / 含登录页骨架", body.includes("login-form") && body.includes("/app.js"));
     check("GET / 带 CSP", (res.headers.get("content-security-policy") ?? "").includes("default-src 'self'"));
     check("GET / 不缓存（no-cache）", res.headers.get("cache-control") === "no-cache");
-    check("GET / 需要 if-none-match 才有 ETag", Boolean(res.headers.get("etag")));
+    check("GET / 有 ETag", Boolean(res.headers.get("etag")));
   }
 
   for (const [p, type] of [
     ["/index.html", "text/html"],
     ["/app.js", "text/javascript"],
-    // 网页端拆出的两个纯模块（渲染器 / 数据层）也是白名单静态路由
     ["/markdown.js", "text/javascript"],
     ["/model.js", "text/javascript"],
+    ["/compose.js", "text/javascript"],
     ["/style.css", "text/css"],
-    // 教程页：免鉴权可达，且不允许出现脚本（CSP 无内联脚本，页面本身零 JS）
     ["/tutorial.html", "text/html"],
     ["/manifest.webmanifest", "application/manifest+json"],
     ["/sw.js", "text/javascript"],
@@ -112,13 +111,30 @@ try {
   {
     const res = await get("/app.js");
     check("JS 响应带 CSP", (res.headers.get("content-security-policy") ?? "").includes("script-src 'self'"));
-    // 裸 URL（无 ?v=）的文本类一律 no-cache，靠内容哈希 ETag 走 304；长缓存只给带 ?v= 的 URL
     check("JS 裸 URL 不长缓存（no-cache）", res.headers.get("cache-control") === "no-cache", res.headers.get("cache-control"));
     check("JS 文本类带 vary: accept-encoding", (res.headers.get("vary") ?? "").includes("accept-encoding"));
     await res.text();
   }
 
-  // ---------- 静态预压缩 / 内容哈希 ETag（web-mobile-perf R2 I1–I3） ----------
+  // ---------- 源目录 / dist 回落（C-ROOT） ----------
+  {
+    const sourceRoot = BUNDLED_WEB_ROOT;
+    const distTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-dist-"));
+    fs.writeFileSync(path.join(distTmp, "index.html"), "<!doctype html><title>dist</title>");
+    check("无 dist → root 回落 web/ 源目录", pickWebRoot({ env: {}, distRoot: path.join(distTmp, "missing"), sourceRoot }) === sourceRoot);
+    check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot }) === distTmp);
+    check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: path.join(distTmp, "missing"), sourceRoot }) === distTmp);
+    check("实际 root 与 dist 存在性一致", webRoot() === (fs.existsSync(DIST_ROOT) ? DIST_ROOT : sourceRoot));
+    fs.rmSync(distTmp, { recursive: true, force: true });
+    // dev 形态直接从 web/ 取四个入口文件（不查 ?v=，原样下发）
+    for (const p of ["/index.html", "/app.js", "/style.css", "/tutorial.html"]) {
+      const res = await get(p);
+      const expected = fs.readFileSync(path.join(webRoot(), p.slice(1)), "utf8");
+      check(`源目录可直取 ${p}（原样字节）`, res.status === 200 && (await res.text()) === expected);
+    }
+  }
+
+  // ---------- 静态预压缩 / 内容哈希 ETag ----------
   {
     const identity = await rawRequest("/app.js", { "accept-encoding": "identity" });
     const gz = await rawRequest("/app.js", { "accept-encoding": "gzip" });
@@ -139,23 +155,16 @@ try {
     check("304：仍带 vary: accept-encoding", (gz304.headers["vary"] ?? "").includes("accept-encoding"), gz304.headers["vary"]);
   }
 
-  // ---------- HTML ?v= 注入 / modulepreload / immutable（R2 I4–I6） ----------
+  // ---------- 哑托管：原样下发 + `?v=` 缓存语义 ----------
   {
     const html = await (await get("/")).text();
-    const vApp = (html.match(/\/app\.js\?v=([0-9a-f]{10})/) ?? [])[1];
-    check("HTML：/app.js 带 ?v=（= assetVersion 前 10 位）", Boolean(vApp) && vApp === assetVersion("/app.js"), `${vApp} vs ${assetVersion("/app.js")}`);
-    check("HTML：/style.css 带 ?v=", html.includes(`/style.css?v=${assetVersion("/style.css")}`));
-    const preloaded = ["markdown.js", "compose.js", "model.js"].every((n) => html.includes(`rel="modulepreload" href="/${n}?v=`));
-    check("HTML：head 内三条 modulepreload 且带 ?v=", preloaded);
-    check("HTML：源码里的裸引用已全部替换", !/src="\/app\.js"/.test(html));
-
-    const imm = await rawRequest(`/app.js?v=${vApp}`, { "accept-encoding": "identity" });
-    check("?v= 命中 → 1 年 immutable", imm.headers["cache-control"] === "public, max-age=31536000, immutable", imm.headers["cache-control"]);
-    const stamped = imm.body.toString("utf8");
-    check("JS：静态 import 也打了 ?v=", stamped.includes(`from "./markdown.js?v=${assetVersion("/markdown.js")}"`) && stamped.includes(`from "./compose.js?v=${assetVersion("/compose.js")}"`));
-    check("JS：跨行 import 块里的 model.js 也打了 ?v=", stamped.includes(`./model.js?v=${assetVersion("/model.js")}"`));
-    const cssImm = await rawRequest(`/style.css?v=${assetVersion("/style.css")}`, { "accept-encoding": "identity" });
-    check("CSS ?v= 命中 → 1 年 immutable", (cssImm.headers["cache-control"] ?? "").includes("immutable"));
+    const sourceHtml = fs.readFileSync(path.join(webRoot(), "index.html"), "utf8");
+    check("HTML 原样下发（服务端不做 ?v= 注入 / modulepreload 展开）", html === sourceHtml);
+    const identity = await rawRequest("/app.js", { "accept-encoding": "identity" });
+    check("JS 原样下发（import 未被运行时改写）", identity.body.equals(fs.readFileSync(path.join(webRoot(), "app.js"))));
+    const hash10 = identity.headers.etag.replace(/"/g, "").slice(0, 10);
+    const imm = await rawRequest(`/app.js?v=${hash10}`, { "accept-encoding": "identity" });
+    check("?v= 命中当前内容哈希 → 1 年 immutable", imm.headers["cache-control"] === "public, max-age=31536000, immutable", imm.headers["cache-control"]);
     const stale = await rawRequest("/app.js?v=deadbeef00", { "accept-encoding": "identity" });
     check("?v= 不匹配 → 回落 no-cache", stale.headers["cache-control"] === "no-cache", stale.headers["cache-control"]);
     const sw = await rawRequest("/sw.js", { "accept-encoding": "gzip" });
@@ -172,15 +181,95 @@ try {
     check("If-None-Match 命中 → 304 空 body", second.status === 304 && body === "");
   }
 
-  // ---------- 穿越防护 ----------
+  // ---------- 安全不变量：穿越 / 绝对路径 / NUL / 反斜杠 / 目录 / 白名单 ----------
   {
     check("resolveStaticPath 拒绝 ..", resolveStaticPath("/icons/../app.js") === null && resolveStaticPath("/../package.json") === null);
-    check("resolveStaticPath 拒绝绝对路径/未登记名", resolveStaticPath("/package.json") === null && resolveStaticPath("/src/server.mjs") === null);
-    check("resolveStaticPath 只放行白名单", resolveStaticPath("/app.js")?.endsWith("/web/app.js") === true);
+    check("resolveStaticPath 拒绝 root 外文件/未登记名", resolveStaticPath("/package.json") === null && resolveStaticPath("/src/server.mjs") === null);
+    check("resolveStaticPath 只放行 root 内白名单文件", resolveStaticPath("/app.js")?.endsWith("/web/app.js") === true);
+    check("resolveStaticPath 拒绝非白名单扩展名", resolveStaticPath("/package.sh") === null && resolveStaticPath("/icons/icon.pdf") === null);
 
-    for (const p of ["/icons/../../package.json", "/../src/server.mjs", "/icons/..%2f..%2fpackage.json", "/%2e%2e/package.json"]) {
+    for (const p of [
+      "/icons/../../package.json",
+      "/../src/server.mjs",
+      "/icons/..%2f..%2fpackage.json",
+      "/%2e%2e/package.json",
+      "/../../etc/passwd",
+      "//etc/passwd",
+      "/%00.html",
+      "/..%5c..%5cpackage.json",
+    ]) {
       const res = await rawGet(p);
-      check(`穿越 ${p} 拿不到文件`, res.status !== 200 && !res.body.includes('"pi-hub"'), `status=${res.status}`);
+      check(`穿越/越界 ${p} → 404`, res.status === 404 && !res.body.includes('"pi-hub"') && !res.body.includes("root:"), `status=${res.status}`);
+    }
+    for (const p of ["/icons", "/icons/", "/v1x", "/app.js/"]) {
+      const res = await rawGet(p);
+      check(`目录/无扩展名 ${p} → 404（不列目录）`, res.status === 404, `status=${res.status}`);
+    }
+  }
+
+  // ---------- 纯度：任意新文件放进 root 即 200（src 零改动） ----------
+  {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-webroot-"));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-outside-"));
+    fs.writeFileSync(path.join(root, "probe.js"), "export const probe = 1;\n");
+    fs.writeFileSync(path.join(root, "probe.sh"), "echo owned\n");
+    fs.mkdirSync(path.join(root, "sub"));
+    fs.writeFileSync(path.join(root, "sub", "nested.js"), "export const nested = 1;\n");
+    fs.writeFileSync(path.join(outside, "escape.html"), "<!doctype html><title>outside</title>");
+    fs.symlinkSync(path.join(outside, "escape.html"), path.join(root, "escape.html"));
+    const saved = process.env.PI_HUB_WEB_ROOT;
+    process.env.PI_HUB_WEB_ROOT = root;
+    try {
+      const probe = await get("/probe.js");
+      const probeBody = await probe.text();
+      check("新文件放 root 即 200（服务端不认识文件名）", probe.status === 200 && probeBody.includes("probe"));
+      check("根路径 / 无 index.html → 404（不兜底）", (await get("/")).status === 404);
+      const sh = await get("/probe.sh");
+      await sh.text();
+      check("非白名单扩展名 .sh → 404", sh.status === 404);
+      const sym = await get("/escape.html");
+      const symBody = await sym.text();
+      check("symlink 指向 root 外 → 404", sym.status === 404 && !symBody.includes("outside"));
+      const dir = await get("/sub/");
+      const dirBody = await dir.text();
+      check("目录请求 → 404 且不列目录", dir.status === 404 && !dirBody.includes("nested.js"));
+      const nested = await get("/sub/nested.js");
+      check("root 子目录内白名单文件 → 200", nested.status === 200);
+      await nested.text();
+    } finally {
+      if (saved === undefined) delete process.env.PI_HUB_WEB_ROOT;
+      else process.env.PI_HUB_WEB_ROOT = saved;
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  }
+
+  // ---------- PI_HUB_WEB=off：纯 API 部署 ----------
+  {
+    const saved = process.env.PI_HUB_WEB;
+    process.env.PI_HUB_WEB = "off";
+    try {
+      for (const p of ["/", "/index.html", "/app.js", "/style.css"]) {
+        const res = await get(p);
+        await res.text();
+        check(`PI_HUB_WEB=off：${p} → 404`, res.status === 404, `status=${res.status}`);
+      }
+      const login = await fetch(`${base}/v1/web/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: hub.token }),
+      });
+      await login.text();
+      check("PI_HUB_WEB=off：POST /v1/web/login → 404", login.status === 404, `status=${login.status}`);
+      const sess = await get("/v1/web/session");
+      await sess.text();
+      check("PI_HUB_WEB=off：GET /v1/web/session → 404", sess.status === 404, `status=${sess.status}`);
+      const health = await get("/v1/health", { authorization: `Bearer ${hub.token}` });
+      const healthBody = await health.json();
+      check("PI_HUB_WEB=off：GET /v1/health 照常 200", health.status === 200 && healthBody.ok === true);
+    } finally {
+      if (saved === undefined) delete process.env.PI_HUB_WEB;
+      else process.env.PI_HUB_WEB = saved;
     }
   }
 
