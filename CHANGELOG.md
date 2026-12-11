@@ -5,6 +5,21 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.26.1 — 2026-12-11（公网 IPv4 直连候选 + 白名单回环告警）
+
+**`/v1/reach` 多出「公网 IPv4 直连」一条路，白名单收窄不再静默锁死本机**
+
+- `classifyAddress` 新增 `v4public` 桶（公网可路由 IPv4：排除私网/CGNAT/回环/链路本地/组播/保留段），
+  `reachPlan()` 因此多出 `mode:"v4public"` 候选（难度排在 v6 之后），`formatReachLines` 记为「公网 IPv4」。
+  文案写明**有公网 v4 ≠ 入站可达**：vivo 实测校园网 `114.214.195.61` 从 4G ping 100% 丢包、
+  6768/18090 任意端口都超时（校园网 IPv4 入站被封），所以候选只保证「服务端在这块网卡上监听」，可达性以手机实测为准。
+- 新增纯函数 `allowCidrsCoverLoopback(cidrs)`；hub 启动时若 `PI_HUB_ALLOW_CIDRS` 不含 `127.0.0.0/8,::1/128`
+  就打一行告警 —— `PI_HUB_ALLOW_CIDRS` 是**完全替换**默认集合，按文档收窄成运营商前缀会把本机回环一起取消，
+  于是 `adb reverse` 配对 / 本机浏览器 / CLI 管理路由全变 `403 ip_not_allowed`（vivo 配对时踩到）。
+  语义不变（显式列表就是显式列表），只把它变成显眼的告警。
+- `docs/FIRST-RUN.md` §7 与 `src/reach.mjs` 的 v6 提示补上 `127.0.0.0/8,::1/128` 与「已知限制」。
+- 测试：`test/net-allow.mjs` +6 条（含覆盖判据的四个边界），`test/reach.mjs` +2 条（isGlobalV4 收/不收 + v4public 候选与回环监听下的修复命令）。
+
 ## v0.26.0 — 2026-12-11（预约启动 B-1 + 运行中发送 steer B-2）
 
 **`boot-sessions.json` 支持 `at` / `every` / `windowMinutes`，timer 拆成两对**

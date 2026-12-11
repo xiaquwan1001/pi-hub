@@ -132,3 +132,16 @@ export function isPeerAllowed(rawAddr, cidrs) {
 export function allowCidrsFromEnv(env = process.env) {
   return parseAllowCidrs(env.PI_HUB_ALLOW_CIDRS);
 }
+
+/**
+ * 显式白名单是否覆盖本机回环（`null` = 不限制，算覆盖）。
+ *
+ * 为什么要这个判据（2026-12-11 vivo 实测）：`PI_HUB_ALLOW_CIDRS` 一旦写值就是「完全替换默认集合」，
+ * 按文档把来源收到运营商前缀（`240e::/20,...`）后，本机回环也被一并取消 —— `adb reverse` 配对、
+ * 本机浏览器、CLI 管理路由全部回 403 `ip_not_allowed`，而错误文案看起来像“手机网络问题”。
+ * 语义不变（显式列表就是显式列表），只把它变成启动时一条显眼的告警。
+ */
+export function allowCidrsCoverLoopback(cidrs) {
+  if (cidrs === null) return true;
+  return isPeerAllowed("127.0.0.1", cidrs) && isPeerAllowed("::1", cidrs);
+}

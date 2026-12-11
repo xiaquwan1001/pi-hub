@@ -158,10 +158,10 @@ cloudflared tunnel --url http://127.0.0.1:6768
 # 1) 本机有公网 v6 吗（2001:/240e:/2409:/2408: 开头且 scope global 的就是）
 ip -6 addr show scope global
 
-# 2) 先收白名单（电信移动 240e::/20、联通 2409::/16、移动 2408::/16、CERNET 2001:da8::/32）
+# 2) 先收白名单（电信 240e::/20、联通 2409::/16、移动 2408::/16、CERNET 2001:da8::/32）
 pi-hub install --host ::    # 双栈：同时听 IPv4 与 IPv6（写进 hub.env）
-# 在 ~/.config/pi-hub/hub.env 里加一行：
-#   PI_HUB_ALLOW_CIDRS=240e::/20,2409::/16,2408::/16,2001:da8::/32
+# 在 ~/.config/pi-hub/hub.env 里加一行（**本机回环必须写进去**，否则 USB 转发配对/本机浏览器/CLI 都会 403）：
+#   PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128,240e::/20,2409::/16,2408::/16,2001:da8::/32
 pi-hub install --tls-init   # HTTPS（自签 EC P-256，SAN 含本机全部 IP）；也可 --tls-cert/--tls-key 用自有证书
 pi-hub install --totp       # 公网入口必备的第二因子
 pi-hub restart
@@ -175,6 +175,9 @@ pi-hub restart
   - 带令牌 `GET /v1/sessions` 回 **200**、不带回 **401**（鉴权层）；
   - 不在白名单的来源回 **`403 ip_not_allowed`** —— 这是**正确行为**，别用 `PI_HUB_ALLOW_CIDRS=*` 图省事。
 - 已知限制：
+  - `PI_HUB_ALLOW_CIDRS` 一旦写值就是**完全替换**默认集合（默认含回环 + RFC1918 + CGNAT + 链路本地）：
+    只写运营商前缀会连本机回环一起取消，`adb reverse` 配对 / 本机浏览器 / CLI 管理路由都会回 `403 ip_not_allowed`；
+    hub 启动日志在这种情况下会打 `⚠ PI_HUB_ALLOW_CIDRS 不含本机回环…`。
   - 明文 HTTP（`Authorization` 头在链路上裸奔）——只适合短期验证，长期必须 `--tls-init`（自签 + App 指纹 pinning）
     或 `--tls-cert/--tls-key`（自有证书，App 不用改）。
   - 地址会变：前缀由 RA 下发（本机实测 `valid_lft≈3 天`）、后缀是 EUI-64（跟 MAC 走）；前缀一变就得换地址，长期用要 DDNS。

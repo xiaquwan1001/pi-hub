@@ -10,6 +10,7 @@ import {
   formatReachLines,
   isLoopbackHost,
   isGlobalV6,
+  isGlobalV4,
   isTailscaleV4,
   isWildcardHost,
   reachPlan,
@@ -61,7 +62,8 @@ check("classifyAddress：tailscale 优先于网桥正则（tailscale0 名字也�
   assert.equal(classifyAddress("docker0", "172.17.0.1"), "bridge");
   assert.equal(classifyAddress("br-3f2a", "172.18.0.1"), "bridge");
   assert.equal(classifyAddress("enp4s0", "192.168.42.97"), "lan");
-  assert.equal(classifyAddress("enp4s0", "8.8.8.8"), "other");
+  assert.equal(classifyAddress("enp4s0", "8.8.8.8"), "v4public");
+  assert.equal(classifyAddress("enp4s0", "114.214.195.61"), "v4public");
 });
 
 check("classifyInterfaces 排除网桥、只留 IPv4 非内部地址", () => {
@@ -222,6 +224,14 @@ const IFACES6 = {
 };
 const V6 = "2001:da8:d800:4684:abf:b8ff:fe8a:c793";
 
+check("isGlobalV4：公网收，私网/CGNAT/回环/链路本地/组播与保留段不收", () => {
+  assert.equal(isGlobalV4("114.214.195.61"), true);
+  assert.equal(isGlobalV4("8.8.8.8"), true);
+  for (const no of ["10.1.2.3", "192.168.1.5", "172.20.1.1", "127.0.0.1", "100.126.217.90", "169.254.3.4", "224.0.0.1", "0.0.0.0", "255.255.255.255", "198.18.0.1", "not-an-ip", "", undefined]) {
+    assert.equal(isGlobalV4(no), false, `不该收 ${no}`);
+  }
+});
+
 check("isGlobalV6：公网收，链路本地/ULA/回环/组播/scope id 不收", () => {
   assert.equal(isGlobalV6(V6), true);
   assert.equal(isGlobalV6("240e:45b:588:203b:9040:f8ff:fea7:6b56%rmnet_data1"), true, "scope id 要能剥掉");
@@ -247,6 +257,24 @@ check("绑定具体公网 v6：候选可用 + URL 带方括号 + phoneUrls 非�
   const lines = formatFirstRunLines({ loopbackUrl: "http://127.0.0.1:16768", phoneUrls, code: "123456" });
   assert.match(lines[2], /2001:da8/, "手机那行要给出 v6 地址");
   assert.doesNotMatch(lines[2], /只监听回环/);
+});
+
+check("公网 IPv4：单独成桶 + 候选带「入站是否放行」的诚实文案（vivo 实测 114.214.x 从 4G 打不通）", () => {
+  const found = classifyInterfaces({
+    ...IFACES,
+    eno1: [{ family: "IPv4", address: "114.214.195.61", internal: false }],
+  });
+  assert.deepEqual(found.v4public, ["114.214.195.61"], "校园网/家宽公网 IPv4 要进 v4public");
+  const plan = reachPlan({ host: "0.0.0.0", port: 6768, interfaces: found });
+  const candidate = plan.candidates.find((x) => x.mode === "v4public");
+  assert.equal(candidate.usable, true);
+  assert.equal(candidate.url, "http://114.214.195.61:6768");
+  assert.match(candidate.hint, /放行入站/, "文案必须说清「有公网 v4 ≠ 入站可达」");
+  const loopbackPlan = reachPlan({ host: "127.0.0.1", port: 6768, interfaces: found });
+  const ro = loopbackPlan.candidates.find((x) => x.mode === "v4public");
+  assert.equal(ro.usable, false);
+  assert.equal(ro.action, "pi-hub install --host 0.0.0.0");
+  assert.match(formatReachLines(plan).join("\n"), /公网 IPv4 {2}http:\/\/114\.214\.195\.61:6768/);
 });
 
 check("通配 ::：v6 候选可用；回环监听时给 --host :: 的修复命令", () => {

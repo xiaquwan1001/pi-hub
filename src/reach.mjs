@@ -18,6 +18,8 @@ export const REACH_MODES = [
   { id: "funnel", rank: 5, label: "Tailscale Funnel / 反向代理 + HTTPS（给没有 Tailscale 的人用）" },
   // 追加在末尾（前面四项的下标被 `REACH_MODES[i].label` 直接引用，不能插队）。
   { id: "v6", rank: 6, label: "公网 IPv6 直连（手机走流量或任意 Wi-Fi 都能连，不占 VPN；需 TLS + 源白名单）" },
+  // 同样追加在末尾（不扰动前面的下标）：公网 IPv4 直连——能不能用取决于运营商/校园网是否放行入站。
+  { id: "v4public", rank: 7, label: "公网 IPv4 直连（需要公网 IPv4 + 入站放行；多数家宽 NAT / 校园网封入站时不可用）" },
 ];
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1"]);
@@ -65,7 +67,27 @@ export function isGlobalV6(address) {
 }
 
 /**
- * 一个网卡地址的归类：`tailscale` / `lan` / `v6`（公网 IPv6）/ `bridge`（对端连不上的虚拟网桥）/ `other`。
+ * 公网可路由 IPv4（可被对端直接填的那种）：排除私网 / CGNAT / 回环 / 链路本地 / 组播与保留段。
+ * 为什么它不能归进 `lan`：它不依赖同网段，风险面与「局域网」完全不同（vivo 实测：校园网 v4
+ * 114.214.x 从手机 4G 打过来 100% 丢包、任意端口都超时 ⇒ 有公网 v4 ≠ 入站可达，所以候选文案必须带这句）。
+ */
+export function isGlobalV4(address) {
+  const parts = String(address ?? "").split(".");
+  if (parts.length !== 4) return false;
+  if (!parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return false;
+  const [a, b] = parts.map(Number);
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT（含 Tailscale）
+  if (a === 198 && (b === 18 || b === 19)) return false; // 基准测试段
+  if (a >= 224) return false; // 组播 + 保留
+  return true;
+}
+
+/**
+ * 一个网卡地址的归类：`tailscale` / `lan` / `v6`（公网 IPv6）/ `v4public`（公网 IPv4）/ `bridge` / `other`。
  * 网桥判断必须在 lan/v6 之前：docker0 的 172.17.0.1 也满足「私有 v4」，但它是没人能连的网桥。
  */
 export function classifyAddress(name, address) {
@@ -73,6 +95,7 @@ export function classifyAddress(name, address) {
   if (BRIDGE_IFACE_RE.test(String(name ?? ""))) return "bridge";
   if (isPrivateV4(address)) return "lan";
   if (isGlobalV6(address)) return "v6";
+  if (isGlobalV4(address)) return "v4public";
   return "other";
 }
 
@@ -93,7 +116,7 @@ export function classifyInterfaces(interfaces = {}) {
     }
   }
   const pick = (kind) => all.filter((a) => a.kind === kind).map((a) => a.address);
-  return { all, tailscale: pick("tailscale"), lan: pick("lan"), v6: pick("v6") };
+  return { all, tailscale: pick("tailscale"), lan: pick("lan"), v6: pick("v6"), v4public: pick("v4public") };
 }
 
 export function probeInterfaces() {
@@ -150,10 +173,13 @@ export function reachPlan({ host, port, interfaces, publicEntry = null, scheme =
   const tsList = wildcard ? found.tailscale : boundTo.filter((a) => isTailscaleV4(a));
   const v6Fix = "pi-hub install --host ::";
   const v6List = wildcard ? (found.v6 ?? []) : boundTo.filter((a) => isGlobalV6(a));
+  const v4Fix = "pi-hub install --host 0.0.0.0";
+  const v4List = wildcard ? (found.v4public ?? []) : boundTo.filter((a) => isGlobalV4(a));
   // 回环监听时把网卡地址也列出来（usable=false）：客户端要能看见「机器其实有这些地址，只是没监听」。
   const lanRows = loopbackOnly ? found.lan : lanList;
   const tsRows = loopbackOnly ? found.tailscale : tsList;
   const v6Rows = loopbackOnly ? (found.v6 ?? []) : v6List;
+  const v4Rows = loopbackOnly ? (found.v4public ?? []) : v4List;
   const lanCandidate = (address) => {
     const usable = wildcard || lanList.includes(address);
     return {
@@ -194,11 +220,27 @@ export function reachPlan({ host, port, interfaces, publicEntry = null, scheme =
       url: url(address, port),
       usable,
       hint: usable
-        ? "手机走流量或任意 Wi-Fi 都能连（不占 VPN）：先把 PI_HUB_ALLOW_CIDRS 限定到你的运营商前缀（如 240e::/20、2409::/16、2408::/16）、开 TOTP；明文 HTTP 不要长期对外开放"
+        ? "手机走流量或任意 Wi-Fi 都能连（不占 VPN）：先把 PI_HUB_ALLOW_CIDRS 限定到你的运营商前缀（如 240e::/20、2409::/16、2408::/16，**别忘了加上本机回环 127.0.0.0/8,::1/128，否则 USB 转发与本机浏览器会被 403 挡住**）、开 TOTP；明文 HTTP 不要长期对外开放"
         : "hub 现在没监听这个公网 IPv6：改成双栈监听后它才生效（改完还要配 PI_HUB_ALLOW_CIDRS + TOTP，否则对端会拿到 403）",
       reason: usable ? null : "loopback_only",
       requires: usable ? null : "listen",
       action: usable ? null : v6Fix,
+      source: "interface",
+    };
+  };
+  const v4Candidate = (address) => {
+    const usable = wildcard || v4List.includes(address);
+    return {
+      mode: "v4public",
+      label: REACH_MODES[6].label,
+      url: url(address, port),
+      usable,
+      hint: usable
+        ? "手机走流量也能填这个地址，但**能不能进来取决于运营商/校园网是否放行入站**（多数家宽是 NAT、校园网常封入站 —— 本机实测 114.214.x 从 4G 打过来任意端口都超时）：以手机侧实测延迟为准；能用时先把 PI_HUB_ALLOW_CIDRS 收到来源前缀（含 127.0.0.0/8,::1/128）并开 TOTP"
+        : "hub 没监听这个公网 IPv4：改成 --host 0.0.0.0 后它才生效（改完还要配 PI_HUB_ALLOW_CIDRS + TOTP，否则对端会拿到 403）",
+      reason: usable ? null : "loopback_only",
+      requires: usable ? null : "listen",
+      action: usable ? null : v4Fix,
       source: "interface",
     };
   };
@@ -226,6 +268,7 @@ export function reachPlan({ host, port, interfaces, publicEntry = null, scheme =
       source: "listen",
     },
     ...lanRows.map(lanCandidate),
+    ...v4Rows.map(v4Candidate),
     ...v6Rows.map(v6Candidate),
     ...tsRows.map(tailscaleCandidate),
   ];
@@ -286,8 +329,8 @@ export function reachPlan({ host, port, interfaces, publicEntry = null, scheme =
     // 服务端现在到底怎么监听的（客户端据此说「只监听回环」+ 给修复命令，不再自己猜）。
     listen: { host: listenHost, port: Number(port), loopbackOnly, wildcard },
     candidates,
-    // `all` 含 bridge/other（诊断用），候选只来自 lan/v6/tailscale（对端真能连的那几类）。
-    interfaces: { lan: found.lan, tailscale: found.tailscale, v6: found.v6 ?? [], all: found.all ?? [] },
+    // `all` 含 bridge/other（诊断用），候选只来自 lan/v4public/v6/tailscale（对端真能连的那几类）。
+    interfaces: { lan: found.lan, tailscale: found.tailscale, v6: found.v6 ?? [], v4public: found.v4public ?? [], all: found.all ?? [] },
     publicEntry: publicEntry ?? null,
     nextStep,
   };
@@ -296,8 +339,15 @@ export function reachPlan({ host, port, interfaces, publicEntry = null, scheme =
 /** banner/CLI 用的一屏文案（只列「现在能用」的，再补一行「还能怎么接」）。 */
 export function formatReachLines(plan, { indent = "  " } = {}) {
   const lines = [];
-  const nameOf = (mode) =>
-    mode === "loopback" ? "本机" : mode === "lan" ? "局域网" : mode === "v6" ? "IPv6" : mode === "tailscale" ? "Tailscale" : "公网 HTTPS";
+  const REACH_NAME = {
+    loopback: "本机",
+    lan: "局域网",
+    v6: "IPv6",
+    v4public: "公网 IPv4",
+    tailscale: "Tailscale",
+    funnel: "公网 HTTPS",
+  };
+  const nameOf = (mode) => REACH_NAME[mode] ?? "公网 HTTPS";
   for (const c of plan.candidates) {
     if (!c.usable) continue;
     lines.push(`${indent}${nameOf(c.mode)}  ${c.url}`);

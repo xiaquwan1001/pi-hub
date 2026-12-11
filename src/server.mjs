@@ -19,7 +19,7 @@ import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsL
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
-import { allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
+import { allowCidrsCoverLoopback, allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { AdminControl, RESTART_EXIT_DELAY_MS } from "./admin.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
@@ -1123,6 +1123,14 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
   } catch (err) {
     log("PI_HUB_ALLOW_CIDRS invalid:", err.message);
     throw err;
+  }
+  // 显式白名单是「完全替换默认集合」：按文档收窄成运营商前缀后，本机回环也会被一并取消 ——
+  // 那会让 adb reverse 配对 / 本机浏览器 / CLI 管理路由全回 403，而用户只会看到“连不上”。
+  // 只告警不改语义（显式就是显式）。
+  if (!allowCidrsCoverLoopback(allowCidrs)) {
+    log(
+      "⚠ PI_HUB_ALLOW_CIDRS 不含本机回环（127.0.0.0/8,::1/128）：USB 转发配对、本机浏览器、CLI 管理路由都会回 403 ip_not_allowed",
+    );
   }
   /**
    * 限速/审计用的客户端 IP。默认是 socket 对端；`PI_HUB_TRUST_FORWARDED_FOR=1` 且对端在

@@ -14,9 +14,8 @@ process.env.PI_HUB_CONFIG_DIR = tmp;
 process.env.PI_HUB_NO_AUTH = "1";
 delete process.env.PI_HUB_ALLOW_CIDRS;
 
-const { DEFAULT_ALLOW_CIDRS, isPeerAllowed, parseAllowCidrs, parseCidr, normalizePeer } = await import(
-  "../src/net-allow.mjs"
-);
+const { DEFAULT_ALLOW_CIDRS, allowCidrsCoverLoopback, isPeerAllowed, parseAllowCidrs, parseCidr, normalizePeer } =
+  await import("../src/net-allow.mjs");
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -75,6 +74,16 @@ try {
 check("非法条目抛错（不静默全放行）", threw);
 check("掩码越界抛错", (() => { try { parseCidr("10.0.0.0/33"); return false; } catch { return true; } })());
 check("normalizePeer 折叠 mapped", normalizePeer("::ffff:192.168.1.5")?.family === 4);
+
+// ---------- 显式白名单是否覆盖回环（2026-12-11 vivo 实测：收窄到运营商前缀会连回环一起取消） ----------
+check("覆盖判据：默认集合含回环", allowCidrsCoverLoopback(parseAllowCidrs(undefined)));
+check("覆盖判据：`*` 算覆盖", allowCidrsCoverLoopback(parseAllowCidrs("*")));
+check("覆盖判据：只写运营商前缀 → 不含回环（启动时会告警）", allowCidrsCoverLoopback(parseAllowCidrs("240e::/20")) === false);
+check(
+  "覆盖判据：补上回环就覆盖（文档示例那条串）",
+  allowCidrsCoverLoopback(parseAllowCidrs("127.0.0.0/8,::1/128,240e::/20,2001:da8::/32")),
+);
+check("覆盖判据：只有 v4 回环不算覆盖 v6", allowCidrsCoverLoopback(parseAllowCidrs("127.0.0.0/8")) === false);
 
 // ---------- 真 server：403 ip_not_allowed ----------
 const { createHubServer } = await import("../src/server.mjs");
