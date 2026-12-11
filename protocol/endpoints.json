@@ -1,0 +1,848 @@
+{
+  "protocolVersion": 1,
+  "generatedFrom": "pi-hub/src + README@6ad8d0b",
+  "endpoints": [
+    {
+      "id": "health",
+      "method": "GET",
+      "path": "/v1/health",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "探活 + 版本 + 监听地址 + 存活会话上限 + TLS 指纹"
+    },
+    {
+      "id": "web-login",
+      "method": "POST",
+      "path": "/v1/web/login",
+      "auth": "none",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "主令牌换网页会话 cookie（每 IP 10 次/分，失败延迟 250ms）"
+    },
+    {
+      "id": "web-session",
+      "method": "GET",
+      "path": "/v1/web/session",
+      "auth": "none",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "网页启动自检：cookie 有效或 Bearer 主令牌算 ok:true"
+    },
+    {
+      "id": "web-csrf",
+      "method": "GET",
+      "path": "/v1/web/csrf",
+      "auth": "web-cookie",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "下发与 cookie 绑定的 CSRF token（double-submit）"
+    },
+    {
+      "id": "web-logout",
+      "method": "POST",
+      "path": "/v1/web/logout",
+      "auth": "web-cookie",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "删网页会话 + 清 cookie（cookie 鉴权下需 x-pi-csrf）"
+    },
+    {
+      "id": "web-sessions-list",
+      "method": "GET",
+      "path": "/v1/web/sessions",
+      "auth": "web-cookie",
+      "clients": [
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "网页会话列表（cookie 会话，或主令牌/可信代理身份）"
+    },
+    {
+      "id": "web-sessions-revoke",
+      "method": "DELETE",
+      "path": "/v1/web/sessions/:id",
+      "auth": "web-cookie",
+      "clients": [
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "吊销一条网页会话（未知 id → 404 session_not_found）"
+    },
+    {
+      "id": "web-otp-create",
+      "method": "POST",
+      "path": "/v1/web/otp",
+      "auth": "local",
+      "clients": [
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "本机管理生成一次性登录码（码 2 min、单次、每 IP 10 次/分）"
+    },
+    {
+      "id": "web-otp-redeem",
+      "method": "POST",
+      "path": "/v1/web/otp/redeem",
+      "auth": "none",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "兑换一次性登录码（无鉴权，每 IP 10 次/分）"
+    },
+    {
+      "id": "pair-code",
+      "method": "POST",
+      "path": "/v1/pair/code",
+      "auth": "local",
+      "clients": [
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "生成 6 位配对码（仅 loopback + 主令牌；TTL 5 min）"
+    },
+    {
+      "id": "pair-claim",
+      "method": "POST",
+      "path": "/v1/pair/claim",
+      "auth": "none",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "用 6 位码换取设备登记（客户端自生成 token，不签名）"
+    },
+    {
+      "id": "pair-request",
+      "method": "POST",
+      "path": "/v1/pair/request",
+      "auth": "none",
+      "clients": [
+        "admin"
+      ],
+      "status": "legacy",
+      "summary": "legacy 配对第一步：公钥换 pairId + code"
+    },
+    {
+      "id": "pair-status",
+      "method": "GET",
+      "path": "/v1/pair/status",
+      "auth": "none",
+      "clients": [
+        "cli"
+      ],
+      "status": "legacy",
+      "summary": "轮询配对结果（token 只交付一次）"
+    },
+    {
+      "id": "pair-pending",
+      "method": "GET",
+      "path": "/v1/pair/pending",
+      "auth": "local",
+      "clients": [
+        "cli"
+      ],
+      "status": "legacy",
+      "summary": "legacy 本机管理：待批准配对列表"
+    },
+    {
+      "id": "pair-approve",
+      "method": "POST",
+      "path": "/v1/pair/approve",
+      "auth": "local",
+      "clients": [
+        "cli"
+      ],
+      "status": "legacy",
+      "summary": "legacy 本机管理：批准配对（token 只回这一次）"
+    },
+    {
+      "id": "pair-deny",
+      "method": "POST",
+      "path": "/v1/pair/deny",
+      "auth": "local",
+      "clients": [
+        "cli"
+      ],
+      "status": "legacy",
+      "summary": "legacy 本机管理：拒绝配对"
+    },
+    {
+      "id": "devices-list",
+      "method": "GET",
+      "path": "/v1/devices",
+      "auth": "primary",
+      "clients": [
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "设备台账（仅主令牌）"
+    },
+    {
+      "id": "devices-revoke",
+      "method": "DELETE",
+      "path": "/v1/devices/:id",
+      "auth": "primary",
+      "clients": [
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "吊销设备（:id 也可传 name；幂等）"
+    },
+    {
+      "id": "settings-get",
+      "method": "GET",
+      "path": "/v1/settings",
+      "auth": "device",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "读取 hub 设置（maxLive 软上限）"
+    },
+    {
+      "id": "settings-set",
+      "method": "POST",
+      "path": "/v1/settings",
+      "auth": "device",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "写入 hub 设置（maxLive 软上限）"
+    },
+    {
+      "id": "reach",
+      "method": "GET",
+      "path": "/v1/reach",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "客户端/网页向导可达性探测"
+    },
+    {
+      "id": "update-check",
+      "method": "GET",
+      "path": "/v1/update",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "最新版本检查（缓存 1 h）"
+    },
+    {
+      "id": "models",
+      "method": "GET",
+      "path": "/v1/models",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "可用模型表（缓存 5 min）"
+    },
+    {
+      "id": "extensions",
+      "method": "GET",
+      "path": "/v1/extensions",
+      "auth": "device",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "显式扩展列表 + 启动参数 + 扩展模式"
+    },
+    {
+      "id": "plugins",
+      "method": "GET",
+      "path": "/v1/plugins",
+      "auth": "device",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "主机插件只读清单（不安装、不 spawn）"
+    },
+    {
+      "id": "sessions-list",
+      "method": "GET",
+      "path": "/v1/sessions",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）"
+    },
+    {
+      "id": "sessions-create",
+      "method": "POST",
+      "path": "/v1/sessions",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "建/续会话（boot:true 只加 PI_HUB_BOOT=1；新会话广播 session_added）"
+    },
+    {
+      "id": "workspaces",
+      "method": "GET",
+      "path": "/v1/workspaces",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "按 POSIX 归一化 cwd 分组的工作区汇总"
+    },
+    {
+      "id": "subagents",
+      "method": "GET",
+      "path": "/v1/subagents",
+      "auth": "device",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "本会话子代理计数与状态直方图（V2 面板 &agents=1）"
+    },
+    {
+      "id": "handoff-capability",
+      "method": "GET",
+      "path": "/v1/handoff",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "交接能力（会话内插件读它翻 capability）"
+    },
+    {
+      "id": "handoff",
+      "method": "POST",
+      "path": "/v1/handoff",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "一次调用完成交接（建新会话 + 投 kickoff + 可选 abort 旧会话）"
+    },
+    {
+      "id": "commands",
+      "method": "GET",
+      "path": "/v1/commands",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "pi 内置斜杠命令 + 扩展命令 / prompt 模板 / skill（缓存 5 min）"
+    },
+    {
+      "id": "upload",
+      "method": "POST",
+      "path": "/v1/upload",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "原始二进制上传（≤32 MB）落 PI_HUB_UPLOAD_DIR"
+    },
+    {
+      "id": "thinking-defaults",
+      "method": "GET",
+      "path": "/v1/thinking",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "未开会话时的默认档位/可选档位（缓存 5 min）"
+    },
+    {
+      "id": "files",
+      "method": "GET",
+      "path": "/v1/files",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "下载上传目录或会话 cwd 子树内的文件（支持 Range/HEAD）"
+    },
+    {
+      "id": "files-head",
+      "method": "HEAD",
+      "path": "/v1/files",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "与 GET /v1/files 同路由的 HEAD（响应头/ETag/Range 元信息）"
+    },
+    {
+      "id": "files-list",
+      "method": "GET",
+      "path": "/v1/files/list",
+      "auth": "device",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "文件浏览（只列一层，目录优先）"
+    },
+    {
+      "id": "workspace",
+      "method": "GET",
+      "path": "/v1/workspace",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "路径是否存在/是目录；&list=1 列一级供路径联想"
+    },
+    {
+      "id": "doctor",
+      "method": "POST",
+      "path": "/v1/doctor",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "internal",
+      "summary": "诊断：能否起 pi、模型表能否读到"
+    },
+    {
+      "id": "session-detail",
+      "method": "GET",
+      "path": "/v1/sessions/:id",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "单条会话详情（session/index/live/lineage）"
+    },
+    {
+      "id": "session-delete",
+      "method": "DELETE",
+      "path": "/v1/sessions/:id",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "停进程；delete=1 连会话文件一起删（被其它活进程持有 → 409）"
+    },
+    {
+      "id": "session-history",
+      "method": "GET",
+      "path": "/v1/sessions/:id/history",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "会话历史（优先读会话文件；limit/before 翻页、around 取邻域）"
+    },
+    {
+      "id": "session-marks",
+      "method": "GET",
+      "path": "/v1/sessions/:id/marks",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "会话全局检查点（右侧进度条刻度真源，只读不 spawn）"
+    },
+    {
+      "id": "session-stats",
+      "method": "GET",
+      "path": "/v1/sessions/:id/stats",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "消息/工具/用量统计（非 live 由会话文件聚合）"
+    },
+    {
+      "id": "session-entries",
+      "method": "GET",
+      "path": "/v1/sessions/:id/entries",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "live 原始条目增量；非 live 诚实返回空集"
+    },
+    {
+      "id": "session-state",
+      "method": "GET",
+      "path": "/v1/sessions/:id/state",
+      "auth": "device",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "会话状态快照（非 live 读文件/索引，不 spawn）"
+    },
+    {
+      "id": "session-thinking-get",
+      "method": "GET",
+      "path": "/v1/sessions/:id/thinking",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "当前思考档位 + 该模型支持的档位"
+    },
+    {
+      "id": "session-events",
+      "method": "GET",
+      "path": "/v1/sessions/:id/events",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "SSE 事件流（since/last-event-id 回放）"
+    },
+    {
+      "id": "session-prompt",
+      "method": "POST",
+      "path": "/v1/sessions/:id/prompt",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "投一条 prompt（attach 模式转信箱回 202）"
+    },
+    {
+      "id": "session-follow-up",
+      "method": "POST",
+      "path": "/v1/sessions/:id/follow-up",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "转发 pi follow_up（说完再处理；attach 转信箱）"
+    },
+    {
+      "id": "session-steer",
+      "method": "POST",
+      "path": "/v1/sessions/:id/steer",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "流中插话（attach 转信箱）"
+    },
+    {
+      "id": "session-abort",
+      "method": "POST",
+      "path": "/v1/sessions/:id/abort",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "停止当前 run"
+    },
+    {
+      "id": "session-model",
+      "method": "POST",
+      "path": "/v1/sessions/:id/model",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "设置会话模型 {provider, modelId}"
+    },
+    {
+      "id": "session-thinking-set",
+      "method": "POST",
+      "path": "/v1/sessions/:id/thinking",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "设置思考档位 {level}"
+    },
+    {
+      "id": "session-name",
+      "method": "POST",
+      "path": "/v1/sessions/:id/name",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "重命名会话 {name}"
+    },
+    {
+      "id": "session-compact",
+      "method": "POST",
+      "path": "/v1/sessions/:id/compact",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "触发压缩"
+    },
+    {
+      "id": "session-command",
+      "method": "POST",
+      "path": "/v1/sessions/:id/command",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "执行 pi 内置斜杠命令（/model /fork /export …）"
+    },
+    {
+      "id": "session-lease",
+      "method": "POST",
+      "path": "/v1/sessions/:id/lease",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "只续活动时间，绝不 spawn"
+    },
+    {
+      "id": "session-auto-compaction",
+      "method": "POST",
+      "path": "/v1/sessions/:id/auto-compaction",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "开关自动压缩 {enabled}"
+    },
+    {
+      "id": "session-auto-retry",
+      "method": "POST",
+      "path": "/v1/sessions/:id/auto-retry",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "开关自动重试 {enabled}"
+    },
+    {
+      "id": "session-steering-mode",
+      "method": "POST",
+      "path": "/v1/sessions/:id/steering-mode",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "设置插话模式 {mode:all|one-at-a-time}"
+    },
+    {
+      "id": "session-follow-up-mode",
+      "method": "POST",
+      "path": "/v1/sessions/:id/follow-up-mode",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "设置 follow-up 模式 {mode:all|one-at-a-time}"
+    },
+    {
+      "id": "session-ui-answer",
+      "method": "POST",
+      "path": "/v1/sessions/:id/ui/:uiId",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "回答扩展 UI 对话框（未知/过期 → 409 unknown_ui_request）"
+    },
+    {
+      "id": "session-queue-clear",
+      "method": "POST",
+      "path": "/v1/sessions/:id/queue/clear",
+      "auth": "device",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "清空排队消息，返回被移除的文本"
+    },
+    {
+      "id": "session-retry-abort",
+      "method": "POST",
+      "path": "/v1/sessions/:id/retry/abort",
+      "auth": "device",
+      "clients": [
+        "admin"
+      ],
+      "status": "stable",
+      "summary": "中止正在等待的自动重试"
+    },
+    {
+      "id": "session-export",
+      "method": "POST",
+      "path": "/v1/sessions/:id/export",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "导出 HTML 到 PI_HUB_UPLOAD_DIR/exports/"
+    },
+    {
+      "id": "session-fork",
+      "method": "POST",
+      "path": "/v1/sessions/:id/fork",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "分叉/克隆分支，返回新 session 并广播 session_added"
+    },
+    {
+      "id": "admin-status",
+      "method": "GET",
+      "path": "/v1/admin/status",
+      "auth": "primary",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "运维卡：版本/模式/开关/中断与 live 会话（主令牌或设备令牌）"
+    },
+    {
+      "id": "admin-settings",
+      "method": "POST",
+      "path": "/v1/admin/settings",
+      "auth": "primary",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "运维卡设置 {resumeAfterRestart}"
+    },
+    {
+      "id": "admin-restart",
+      "method": "POST",
+      "path": "/v1/admin/restart",
+      "auth": "primary",
+      "clients": [
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "重启 hub（confirm=restart）→ 202 + restartId"
+    },
+    {
+      "id": "admin-restart-state",
+      "method": "GET",
+      "path": "/v1/admin/restart/:id",
+      "auth": "primary",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "轮询新进程是否 ready"
+    },
+    {
+      "id": "admin-update",
+      "method": "POST",
+      "path": "/v1/admin/update",
+      "auth": "primary",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "自更新（confirm=update；默认关闭，PI_HUB_ALLOW_SELF_UPDATE!==1 → 403）"
+    },
+    {
+      "id": "admin-update-state",
+      "method": "GET",
+      "path": "/v1/admin/update/:id",
+      "auth": "primary",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "安装日志尾巴与退出码"
+    }
+  ]
+}
