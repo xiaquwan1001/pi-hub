@@ -15,6 +15,8 @@ import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
+// 协议版本（`/v1/health.protocolVersion`）：真源是 `protocol/endpoints.json`，此处由门禁对齐。
+import { PROTOCOL_VERSION } from "./protocol.mjs";
 import { createWebSurface } from "./web-surface.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
@@ -1511,6 +1513,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         });
         return json(res, 200, {
           ok: true,
+          // 协议契约的版本（`protocol/endpoints.json`）：客户端据此判断能不能用某批字段/事件；
+          // 只增字段不递增，破坏性变更才 +1（docs/PROTOCOL.md「版本与弃用策略」）。
+          protocolVersion: PROTOCOL_VERSION,
           version: HUB_VERSION,
           // K1（只增）：旧进程 + 新磁盘包 / 新 dist 的错配可见性。任一无值 → false，不造假警。
           installedVersion,

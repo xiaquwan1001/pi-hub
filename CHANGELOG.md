@@ -5,6 +5,24 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.28.0 — 2026-12-11（协议层抽象第二轮：SSE 事件与错误码进契约）
+
+**协议的三块（端点 / 事件 / 错误码）现在都由同一份契约 + 同一道门禁钉住**
+
+- **事件进契约**：`protocol/endpoints.json` 新增 `events[]`（34 条 `type`，带 `clients`/`status`）。
+  `scripts/check-protocol.mjs` 做四向对照：服务端 `type: "x"` 字面 ↔ 契约 ↔ `docs/PROTOCOL.md` 事件表 ↔
+  web `case "x"` / android `when (type)` 的实测消费。改名/新增/删除事件必须三处同批改，否则门禁红。
+  另外把文档漏掉的 `live`（边界帧）/`thinking_level`/`forked`（legacy）三条补进事件表。
+- **错误码进契约**：新增 `errors[]`（94 条，`code`/`http`/`status`，按端标注 `clients`）。服务端从
+  `HttpError(…, "code")` / `PairingError` / `fail()` / `reject()` / `errorBody()` / `code: "x"` / 错误三元组抽取；
+  与客户端的分支（web `code === "x"`、android `errorCode == "x"` 与 `when (…errorCode)`）和文档表三方对照。
+  文档表同时补齐 21 条此前漏登记的真实错误码（`already_approved`/`unknown_device`/`web_disabled`/`pair_*` legacy 等）。
+- **`/v1/health` 增 `protocolVersion`**：客户端据此判断对面 hub 的契约能力，不再拿产品版本号猜。
+  真源是契约顶层 `protocolVersion`；服务端常量在 `src/protocol.mjs`，两者不一致由门禁红。
+- **契约随包发布**：`package.json` 的 `files` 补 `protocol`（此前 npm 包里 README 引用的「唯一真源」根本不存在）。
+- 门禁：`bash .pi/plans/protocol-r2/gate.sh --lane all`；`--selftest` 5 条坏样本（删事件/客户端标注不符/
+  客户端用未声明错误码/文档表删行/`files` 去掉 protocol）全部必红。
+
 ## v0.27.1 — 2026-12-11（CLI：老 hub 场景的版本错配读数）
 
 **「npm 升级了但服务没重启」不再被误报成「磁盘版本读不到」**

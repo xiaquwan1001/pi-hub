@@ -36,6 +36,7 @@ const opt = (name, dflt) => {
 const HUB = path.resolve(path.dirname(SELF), "..");
 const ROOT = path.resolve(opt("--root", path.resolve(HUB, "..")));
 const ANDROID_API = path.join(ROOT, "pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt");
+const ANDROID_DIR = path.dirname(ANDROID_API);
 
 /** 客户端把它当拼接前缀用，服务端并不存在这条路由（Api.kt 的 admin base）。 */
 const CLIENT_PREFIXES = new Set(["/v1/admin"]);
@@ -193,6 +194,253 @@ function matchesDeclared(declared, consumed) {
   return (A.length > B.length ? A.slice(n) : B.slice(n)).every((x) => x === "*");
 }
 
+// ---------- 2b) SSE 事件与错误码抽取（protocol-r2） ----------
+/**
+ * `type: "x"` / `case "x"` 里**不是 SSE 事件**的值。只允许下面这几条，且每条必须写理由；
+ * 条目数由 `--selftest` 钉住（>6 红），防止白名单变成「所有对不上的都跳过」的逃生门。
+ */
+const NON_EVENT_LITERALS = new Map([
+  ["spki", "pairing.mjs：TLS 公钥指纹字段（`/v1/pair/status` 响应），不是 SSE 帧"],
+  ["extension_ui_response", "rpc-once.mjs + pi-session.mjs：给 pi 的 RPC 应答对象，走 stdout 不走 SSE"],
+  ["text", "sessions-index.mjs / web：历史条目块类型（`history.entries[].type`）"],
+  ["thinking", "sessions-index.mjs / web：历史条目块类型"],
+]);
+const SHAPE = /^[a-z][a-z0-9_]*$/;
+/** 这些单字在构造器参数里是同名对象/枚举/编码，不是错误码。 */
+const NOT_CODE_WORDS = new Set([
+  "code", "type", "text", "thinking", "error", "message", "status", "id", "name", "json", "html", "utf", "utf8",
+  "phase", "string", "number", "object", "none", "true", "false", "get", "post", "put", "patch", "delete", "head",
+  "options", "local", "primary", "device", "content", "buffer", "chunk", "ascii", "base64", "hex", "sha256",
+]);
+/**
+ * 单字错误码：`code` 经典上带下划线，所以「无下划线」默认当普通字面量丢掉；这几条是例外，
+ * 写死在这里并有自测钉住（否则 `"restart"`/`"update"` 这类消息里的字会混进来）。
+ */
+const SINGLE_WORD_CODES = new Set(["busy", "replay", "csrf", "unauthorized"]);
+const codeShaped = (v) => v.length >= 3 && !NOT_CODE_WORDS.has(v) && (v.includes("_") || SINGLE_WORD_CODES.has(v));
+
+const ktFiles = (dir) =>
+  fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kt")).map((f) => path.join(dir, f)) : [];
+
+/** 服务端事件字面量：`type: "x"`（含 `type:"x"`），去掉非事件白名单。 */
+export function extractSourceEventTypes(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/\btype:\s*"([a-z][a-z0-9_]*)"/g)) {
+    if (!NON_EVENT_LITERALS.has(m[1])) out.add(m[1]);
+  }
+  return out;
+}
+
+/** web 消费：`case "x":` 事件分发 + `X.type === "x"` / `X.type == "x"`。 */
+export function extractWebEvents(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/\bcase\s+"([a-z][a-z0-9_]*)"\s*:/g)) out.add(m[1]);
+  for (const m of text.matchAll(/\.type\s*===?\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  for (const v of NON_EVENT_LITERALS.keys()) out.delete(v);
+  return out;
+}
+
+/**
+ * android 消费：SSE 帧类型是 `when (type)` / `when (e.type)` / `when (ev.type)` 的主体。
+ * 只取**该 when 块第一层**的 `"x" ->`（嵌套 when 是状态机/枚举，不是帧类型）。
+ * 另收 `type == "x"`（`session_added` 在 when 之前单独判）。
+ * 刻意不认 `when (b.optString("type"))`：那是历史条目块类型，不是 SSE 帧。
+ */
+export function extractAndroidEvents(text) {
+  const out = new Set();
+  const lines = text.split("\n");
+  let depth = -1;
+  for (const line of lines) {
+    const opened = depth < 0 && /when\s*\(\s*(?:[A-Za-z_$][\w$]*\.)*type\s*\)\s*\{/.test(line);
+    if (opened) {
+      depth = 0;
+      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+    } else if (depth < 0) {
+      for (const m of line.matchAll(/\btype\s*==\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+      continue;
+    } else {
+      const before = depth;
+      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+      if (before === 1) {
+        const m = line.match(/^\s*((?:"[a-z][a-z0-9_]*"\s*,\s*)*"[a-z][a-z0-9_]*")\s*->/);
+        if (m) for (const q of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) out.add(q[1]);
+      }
+    }
+    if (depth === 0) depth = -1;
+  }
+  return out;
+}
+
+/** 从 `(` 起做括号配平，返回真正属于这次调用的参数区间文本。 */
+function argsAfter(text, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return text.slice(openIdx + 1, i);
+  }
+  return "";
+}
+
+const CODE_CALLS = /\b(?:new\s+(?:HttpError|PairingError|NativeCommandError|HubError|BootError|WebAuthError)|fail|reject|errorBody|httpErrorWithHint)\s*\(/g;
+
+/**
+ * 服务端错误码字面量。口径（都要求「code 形状」= 全小写+下划线、不含空格）：
+ *   a) 错误构造器 / `fail()` / `reject()` / `errorBody()` 的参数里的字符串字面量；
+ *   b) `err.code = "x"`；
+ *   c) `code: "x"`；
+ *   d) 错误映射三元组 `[<status>, "msg", "code"]`。
+ * 消息文本带空格/大写，天然被形状过滤掉。
+ */
+export function extractSourceCodes(text) {
+  const out = new Set();
+  const take = (s) => {
+    for (const m of s.matchAll(/"([a-z][a-z0-9_]*)"/g)) {
+      if (codeShaped(m[1])) out.add(m[1]);
+    }
+  };
+  for (const m of text.matchAll(CODE_CALLS)) take(argsAfter(text, m.index + m[0].length - 1));
+  for (const m of text.matchAll(/\.code\s*=\s*"([a-z][a-z0-9_]*)"/g)) if (codeShaped(m[1])) out.add(m[1]);
+  for (const m of text.matchAll(/\bcode:\s*"([a-z][a-z0-9_]*)"/g)) if (codeShaped(m[1])) out.add(m[1]);
+  for (const m of text.matchAll(/\[\s*\d{3}\s*,\s*"[^"]*"\s*,\s*"([a-z][a-z0-9_]*)"\s*\]/g)) out.add(m[1]);
+  return out;
+}
+
+/** web 消费的错误码：`code === "x"` / `errorCode === "x"` / `X.code == "x"`。 */
+export function extractWebCodes(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/(?:errorCode|\bcode)\s*===?\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  return out;
+}
+
+/** android 消费的错误码：`err.errorCode == "x"` + `when (…errorCode) { "x" -> }`。 */
+export function extractAndroidCodes(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/(?:errorCode|\.code)\s*==\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  const lines = text.split("\n");
+  let depth = -1;
+  for (const line of lines) {
+    const opened = depth < 0 && /when\s*\([^)]*errorCode\s*\)\s*\{/.test(line);
+    if (opened) {
+      depth = 0;
+      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+    } else if (depth < 0) continue;
+    else {
+      const before = depth;
+      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+      if (before === 1) {
+        const m = line.match(/^\s*((?:"[a-z][a-z0-9_]*"\s*,\s*)*"[a-z][a-z0-9_]*")\s*->/);
+        if (m) for (const q of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) out.add(q[1]);
+      }
+    }
+    if (depth === 0) depth = -1;
+  }
+  return out;
+}
+
+/** 文档章节（到下一个同级/更高级标题为止）。 */
+function docSection(md, heading) {
+  const i = md.indexOf(heading);
+  if (i < 0) return "";
+  const rest = md.slice(i + heading.length);
+  const end = rest.search(/\n##\s/);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** `docs/PROTOCOL.md` 事件表里的 `type`（首列里可能用 `/` 并列多条）。 */
+export function extractDocEvents(md) {
+  const out = new Set();
+  for (const line of docSection(md, "### SSE 事件").split("\n")) {
+    if (!line.startsWith("|")) continue;
+    const cell = line.split("|")[1] ?? "";
+    if (!cell.includes("`") || /^`(?:type|code)`$/.test(cell.trim())) continue; // 表头/分隔行
+    for (const m of cell.matchAll(/`([a-z][a-z0-9_]*)`/g)) out.add(m[1]);
+  }
+  return out;
+}
+
+/** `docs/PROTOCOL.md` 错误码表的 code（首列里可能用 `/` 并列多条）。 */
+export function extractDocCodes(md) {
+  const out = new Set();
+  for (const line of docSection(md, "### 错误码清单").split("\n")) {
+    if (!line.startsWith("|")) continue;
+    const cell = line.split("|")[1] ?? "";
+    if (!cell.includes("`") || /^`(?:type|code)`$/.test(cell.trim())) continue; // 表头/分隔行
+    for (const m of cell.matchAll(/`([a-z][a-z0-9_]*)`/g)) out.add(m[1]);
+  }
+  return out;
+}
+
+// ---------- 2c) 事件/错误码四向对照 ----------
+const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
+
+/**
+ * 四向：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费。
+ * FAIL 口径与端点门一致：源码有、契约没有 = FAIL；契约 stable 有、源码没有 = FAIL（legacy = WARN）；
+ * 客户端用了契约未声明的 = FAIL；契约 `clients` 标注与实测不一致 = FAIL；文档表与契约不一致 = FAIL。
+ */
+export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, androidEvents, webCodes, androidCodes, docEvents, docCodes }) {
+  const fails = [];
+  const warns = [];
+  const declaredEvents = new Set(events.map((e) => e.type));
+  const declaredCodes = new Set(errors.map((e) => e.code));
+
+  // 事件：服务端
+  for (const t of setMinus(srcEvents, declaredEvents)) fails.push(`源码发事件、契约没有：${t}`);
+  for (const e of events) {
+    if (srcEvents.has(e.type)) continue;
+    if (e.status === "legacy") warns.push(`契约声明 legacy 事件、源码已无：${e.type}`);
+    else fails.push(`契约有事件、源码没有：${e.type}（${e.id}）`);
+  }
+  // 事件：客户端
+  for (const [label, consumed] of [
+    ["web", webEvents],
+    ["android", androidEvents],
+  ]) {
+    if (!consumed) continue;
+    for (const t of setMinus(consumed, declaredEvents)) fails.push(`${label} 消费了契约未声明的事件：${t}`);
+    for (const e of events) {
+      const declared = (e.clients ?? []).includes(label);
+      const measured = consumed.has(e.type);
+      if (declared && !measured) fails.push(`clients 标注 ${label} 但实测未消费：${e.type}`);
+      if (!declared && measured) fails.push(`实测 ${label} 消费但 clients 未标：${e.type}`);
+    }
+  }
+  // 事件：文档
+  if (docEvents) {
+    for (const t of setMinus(declaredEvents, docEvents)) fails.push(`契约有事件、PROTOCOL.md 事件表没有：${t}`);
+    for (const t of setMinus(docEvents, declaredEvents)) fails.push(`PROTOCOL.md 事件表有、契约没有：${t}`);
+  }
+
+  // 错误码：服务端
+  for (const c of setMinus(srcCodes, declaredCodes)) fails.push(`源码出错误码、契约没有：${c}`);
+  for (const e of errors) {
+    if (srcCodes.has(e.code)) continue;
+    if (e.status === "legacy") warns.push(`契约声明 legacy 错误码、源码已无：${e.code}`);
+    else fails.push(`契约有错误码、源码没有：${e.code}`);
+  }
+  // 错误码：客户端
+  for (const [label, consumed] of [
+    ["web", webCodes],
+    ["android", androidCodes],
+  ]) {
+    if (!consumed) continue;
+    for (const c of setMinus(consumed, declaredCodes)) fails.push(`${label} 按契约未声明的错误码分支：${c}`);
+    for (const e of errors) {
+      if (!e.clients) continue;
+      const declared = e.clients.includes(label);
+      const measured = consumed.has(e.code);
+      if (declared && !measured) fails.push(`clients 标注 ${label} 但实测未按该 code 分支：${e.code}`);
+      if (!declared && measured) fails.push(`实测 ${label} 按该 code 分支但 clients 未标：${e.code}`);
+    }
+  }
+  // 错误码：文档
+  if (docCodes) {
+    for (const c of setMinus(declaredCodes, docCodes)) fails.push(`契约有错误码、PROTOCOL.md 错误码表没有：${c}`);
+    for (const c of setMinus(docCodes, declaredCodes)) fails.push(`PROTOCOL.md 错误码表有、契约没有：${c}`);
+  }
+  return { fails, warns };
+}
+
 // ---------- 3) 分析 ----------
 export function analyze({ contract, source, webPaths, androidPaths }) {
   const fails = [];
@@ -266,7 +514,12 @@ function selftest() {
     copy(path.join(HUB, "protocol"), path.join(hubTmp, "protocol"));
     const andDir = path.join(tmp, "pi-hub-android/app/src/main/java/dev/pi/hub");
     fs.mkdirSync(andDir, { recursive: true });
-    if (fs.existsSync(ANDROID_API)) fs.copyFileSync(ANDROID_API, path.join(andDir, "Api.kt"));
+    for (const f of ktFiles(ANDROID_DIR)) fs.copyFileSync(f, path.join(andDir, path.basename(f)));
+    // 文档对照也要在副本里能跑：拷 PROTOCOL.md（副本里缺它会被当成 SKIP，假绿）。
+    fs.mkdirSync(path.join(hubTmp, "docs"), { recursive: true });
+    const docSrc = path.join(HUB, "docs/PROTOCOL.md");
+    const docCopy = path.join(hubTmp, "docs/PROTOCOL.md");
+    if (fs.existsSync(docSrc)) fs.copyFileSync(docSrc, docCopy);
 
     const run = () => {
       try {
@@ -289,6 +542,9 @@ function selftest() {
     ok("基线副本 rc=0", run() === 0);
 
     const base = read();
+    write({ ...base, protocolVersion: (base.protocolVersion ?? 1) + 1 });
+    ok("契约 protocolVersion 与 src/protocol.mjs 不一致 → exit 1", run() === 1);
+
     write({ ...base, endpoints: base.endpoints.filter((e) => e.id !== "health") });
     ok("删掉一个端点 → exit 1", run() === 1);
 
@@ -308,6 +564,41 @@ function selftest() {
 
     write(base);
     ok("恢复后 rc=0", run() === 0);
+
+    // --- protocol-r2：事件与错误码的坏样本必红 ---
+    ok("非事件白名单 ≤6 条", NON_EVENT_LITERALS.size <= 6);
+
+    write({ ...base, events: base.events.filter((e) => e.type !== "text_delta") });
+    ok("删掉一个事件 → exit 1", run() === 1);
+
+    write({
+      ...base,
+      events: base.events.map((e) =>
+        e.type === "text_delta" ? { ...e, clients: (e.clients ?? []).filter((c) => c !== "web") } : e,
+      ),
+    });
+    ok("事件 clients 抹掉 web → exit 1", run() === 1);
+
+    write(base);
+    const webFile = path.join(hubTmp, "web/app.js");
+    const webOrig = fs.readFileSync(webFile, "utf8");
+    fs.writeFileSync(webFile, webOrig + '\nswitch (1) {\n  case "not_an_event":\n    break;\n}\n');
+    ok("客户端用未声明事件 → exit 1", run() === 1);
+    fs.writeFileSync(webFile, webOrig);
+
+    write({ ...base, errors: base.errors.filter((e) => e.code !== "csrf") });
+    ok("删掉一个错误码 → exit 1", run() === 1);
+
+    write(base);
+    const docOrig = fs.readFileSync(docCopy, "utf8");
+    fs.writeFileSync(
+      docCopy,
+      docOrig.replace(/^\|[^\n]*`csrf`[^\n]*$/m, ""),
+    );
+    ok("文档错误码表删一行 → exit 1", run() === 1);
+    fs.writeFileSync(docCopy, docOrig);
+
+    ok("恢复后 rc=0（二次）", run() === 0);
     console.log(`SELFTEST ${bad === 0 ? "OK" : "FAIL"}`);
     process.exit(bad === 0 ? 0 : 1);
   } finally {
@@ -323,23 +614,60 @@ if (!fs.existsSync(contractFile)) {
   console.error(`[protocol] FAIL 缺契约文件：${contractFile}`);
   process.exit(2);
 }
-const contract = JSON.parse(fs.readFileSync(contractFile, "utf8")).endpoints ?? [];
+const contractDoc = JSON.parse(fs.readFileSync(contractFile, "utf8"));
+const contract = contractDoc.endpoints ?? [];
+const events = contractDoc.events ?? [];
+const errors = contractDoc.errors ?? [];
 const webDir = path.join(HUB, "web");
-const webPaths = fs.existsSync(webDir)
-  ? [
-      ...new Set(
-        fs
-          .readdirSync(webDir)
-          .filter((f) => f.endsWith(".js") && f !== "sw.js")
-          .flatMap((f) => extractConsumerPaths(fs.readFileSync(path.join(webDir, f), "utf8"))),
-      ),
-    ]
-  : null;
+const webJs = fs.existsSync(webDir)
+  ? fs.readdirSync(webDir).filter((f) => f.endsWith(".js") && f !== "sw.js")
+  : [];
+const webTexts = webJs.map((f) => fs.readFileSync(path.join(webDir, f), "utf8"));
+const webPaths = fs.existsSync(webDir) ? [...new Set(webTexts.flatMap((t) => extractConsumerPaths(t)))] : null;
 const androidPaths = fs.existsSync(ANDROID_API) ? extractConsumerPaths(fs.readFileSync(ANDROID_API, "utf8")) : null;
 if (!fs.existsSync(ANDROID_API)) console.error(`[protocol] SKIP android 侧（未找到 ${ANDROID_API}）`);
 
 const source = sourceRoutes(path.join(HUB, "src"));
 const { fails, warns } = analyze({ contract, source, webPaths, androidPaths });
+
+// 事件 / 错误码（protocol-r2）：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费
+const srcDir = path.join(HUB, "src");
+const srcTexts = fs.readdirSync(srcDir).filter((f) => f.endsWith(".mjs")).map((f) => fs.readFileSync(path.join(srcDir, f), "utf8"));
+const ktTexts = ktFiles(ANDROID_DIR).map((f) => fs.readFileSync(f, "utf8"));
+const docFile = path.join(HUB, "docs/PROTOCOL.md");
+const docMd = fs.existsSync(docFile) ? fs.readFileSync(docFile, "utf8") : null;
+if (!docMd) console.error(`[protocol] SKIP 文档对照（未找到 ${docFile}）`);
+if (!ktTexts.length) console.error(`[protocol] SKIP android 事件/错误码侧（${ANDROID_DIR} 无 .kt）`);
+const srcEvents = new Set(srcTexts.flatMap((t) => [...extractSourceEventTypes(t)]));
+const srcCodes = new Set(srcTexts.flatMap((t) => [...extractSourceCodes(t)]));
+const webEvents = new Set(webTexts.flatMap((t) => [...extractWebEvents(t)]));
+const androidEvents = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidEvents(t)])) : null;
+const webConsumedCodes = new Set(webTexts.flatMap((t) => [...extractWebCodes(t)]));
+const androidConsumedCodes = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidCodes(t)])) : null;
+const wire = analyzeWire({
+  events,
+  errors,
+  srcEvents,
+  srcCodes,
+  webEvents,
+  androidEvents,
+  webCodes: webConsumedCodes,
+  androidCodes: androidConsumedCodes,
+  docEvents: docMd ? extractDocEvents(docMd) : null,
+  docCodes: docMd ? extractDocCodes(docMd) : null,
+});
+fails.push(...wire.fails);
+warns.push(...wire.warns);
+
+// 协议版本：契约顶层 `protocolVersion` 必须与服务端回给客户端的常量一致（protocol-r2）。
+const protocolSrc = path.join(HUB, "src/protocol.mjs");
+const declaredVersion = Number(
+  (fs.existsSync(protocolSrc) ? fs.readFileSync(protocolSrc, "utf8").match(/PROTOCOL_VERSION\s*=\s*(\d+)/) : null)?.[1],
+);
+if (!Number.isInteger(declaredVersion)) fails.push("src/protocol.mjs 缺 PROTOCOL_VERSION（/v1/health 回给客户端的协议版本）");
+else if (contractDoc.protocolVersion !== declaredVersion) {
+  fails.push(`protocolVersion 不一致：契约 ${contractDoc.protocolVersion} / src/protocol.mjs ${declaredVersion}`);
+}
 const both = contract.filter(
   (e) => (e.clients ?? []).includes("web") && (e.clients ?? []).includes("android"),
 ).length;
@@ -349,7 +677,21 @@ if (flag("--json")) {
     JSON.stringify(
       {
         ok: fails.length === 0,
-        counts: { contract: contract.length, source: source.length, web: webPaths?.length ?? null, android: androidPaths?.length ?? null, both },
+        counts: {
+          contract: contract.length,
+          source: source.length,
+          web: webPaths?.length ?? null,
+          android: androidPaths?.length ?? null,
+          both,
+          events: events.length,
+          srcEvents: srcEvents.size,
+          webEvents: webEvents.size,
+          androidEvents: androidEvents?.size ?? null,
+          errors: errors.length,
+          srcCodes: srcCodes.size,
+          webCodes: webConsumedCodes.size,
+          androidCodes: androidConsumedCodes?.size ?? null,
+        },
         fails,
         warns,
       },
@@ -360,6 +702,10 @@ if (flag("--json")) {
 } else {
   console.log(
     `[protocol] 契约 ${contract.length} 条；源码路由 ${source.length} 条；web 消费 ${webPaths?.length ?? "SKIP"} 条；android 消费 ${androidPaths?.length ?? "SKIP"} 条；两端共用 ${both} 条`,
+  );
+  console.log(
+    `[protocol] 事件 契约 ${events.length} / 服务端 ${srcEvents.size} / web ${webEvents.size} / android ${androidEvents?.size ?? "SKIP"}；` +
+      `错误码 契约 ${errors.length} / 服务端 ${srcCodes.size} / web ${webConsumedCodes.size} / android ${androidConsumedCodes?.size ?? "SKIP"}`,
   );
   for (const w of warns) console.log(`[protocol] WARN ${w}`);
   for (const f of fails) console.log(`[protocol] FAIL ${f}`);

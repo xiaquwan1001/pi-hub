@@ -41,6 +41,12 @@
 
 清单来自 `src/*.mjs`；`code` 是稳定契约的一部分（客户端按它分支），`message` 只供人读。
 
+> **本表是 `protocol/endpoints.json` 的 `errors[]` 副本**：code 集合、`status`（stable/legacy）与 `clients`
+> 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web/android 分支）。
+> 加/改/删错误码必须同批改 ① `src/` 抛出处 ② 契约 `errors[]` ③ 本表；只改一处必红。
+> 契约里的 `http` 是人工核对过的展示值（本表「HTTP」列同源），机检只负责 code 集合与 status。
+> `—` = 不在 HTTP 响应体里直接出现（CLI/admin 内部错误对象，或已被上层重新映射）。
+
 | code | HTTP | 何时 |
 |---|---|---|
 | `invalid_token` | 401 | 主令牌错（`/v1/web/login`、Bearer 校验） |
@@ -84,6 +90,18 @@
 | `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界 |
 | `rate_limited` / `too_many_attempts` / `too_many_codes` / `code_locked` / `too_many_live` | 429 | 限速/上限 |
 | `spawn_failed` / `pi_stdin_closed` | 500 | 拉起 pi 失败 / 子进程 stdin 关闭 |
+| `devices_file_corrupt` / `native_command_not_implemented` | 500 | `devices.json` 损坏 / 内置命令声称支持但实现缺失（服务端 bug） |
+| `code_exhausted` | 503 | 一次性登录码池耗尽（无法签发） |
+| `already_approved` / `already_denied` / `ambiguous_device` | 409 | 配对请求重复批准 / 重复拒绝 / 设备令牌对应多台设备 |
+| `compact_unavailable` / `nothing_to_export` | 409 | 该会话不支持压缩 / 没有可导出的内容 |
+| `unknown_device` | 404 | 设备 id 不存在 |
+| `unknown_pair` / `unknown_pair_code` | 404 | legacy 配对请求 / 配对码不存在 |
+| `web_disabled` | 404 | `PI_HUB_WEB=off` 时网页面整体关闭 |
+| `self_update_disabled` | 403 | `PI_HUB_ALLOW_SELF_UPDATE=0` 时禁止自更新 |
+| `invalid_device` / `invalid_max_live` / `session_required` | 400 | 设备入参 / 存活会话上限 / 缺会话参数 |
+| `pair_expired` / `pair_queue_full` / `pair_code_exhausted` | 410/429/503 | legacy 配对：请求过期 / 待批队列满 / 配对码池耗尽（`status: legacy`） |
+| `boot_config_invalid` | — | 开机预约配置不可解析（`/v1/admin/boot` 的失败原因） |
+| `unknown_anchor` | — | 历史锚点 entry id 不存在；HTTP 层重新映射为 `unknown_entry` |
 
 ## 端点表
 
@@ -281,6 +299,11 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 
 ### SSE 事件
 
+> **本表是 `protocol/endpoints.json` 的 `events[]` 副本**：`type` 集合与 `clients` 由图门
+> `node scripts/check-protocol.mjs` 四向对照（服务端 `type: "x"` 字面 ↔ 契约 ↔ 本表 ↔ web `case` / android `when (type)`）。
+> 改名/新增/删除事件必须三处同批改；服务端有、本表没有同样红。
+> `forked` 是保留给老客户端的 legacy 事件；`live`/`heartbeat` 不占 `seq`。
+
 每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
 连接建立后、回放完缓冲时写两帧边界：注释 `: live` **和** 无 `id:` 的 `data: {"type":"live","since":N}`。
 注释行只对自解帧的客户端（安卓）可见，**浏览器 `EventSource` 不交付注释**，所以网页端靠 data 边界帧判断
@@ -321,6 +344,9 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
 | `error` | `message` | 会话级错误 |
 | `closed` | `reason` | 子进程退出（客户端应重连/重建） |
+| `live` | `since, ts, epoch` | **无 `id:` 行**的边界帧（连接建立/重连时发出）：其之前都是回放；`epoch` 变了表示服务端换了 seq 命名空间（重启/会话重建），客户端必须把游标归零 |
+| `thinking_level` | `level` | pi 思考等级变化（扩展 `set_thinking_level`）；只增事件，网页端按未知类型忽略 |
+| `forked` | `session` | **legacy**：旧版 fork 广播，新代码用 `session_added`（保留给老客户端） |
 
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
@@ -347,8 +373,11 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 
 ## 版本与弃用策略
 
-- `protocolVersion`（当前 **1**）只在**破坏性**变更时递增；本轮**不改** `/v1/health` 的形状，
-  能力协商（`features[]`）留给下一批（decouple-r1 PLAN §6 N1）。
+- `protocolVersion`（当前 **1**）只在**破坏性**变更时递增。**服务端在 `GET /v1/health` 里回
+  `protocolVersion`**（`protocol-r2` 起；源码常量 `src/protocol.mjs`，由 `scripts/check-protocol.mjs`
+  与契约顶层 `protocolVersion` 对齐）。客户端拿它判断「对面这支 hub 支不支持我认的这批字段/事件」，
+  不要用 `version`（产品版本号）做协议判断。
+- `features[]` 能力协商仍未做：触发条件是**某个客户端真的要按 feature 探测**（decouple-r1 PLAN §6 N1）。
 - **只增字段**：响应里新增字段允许随时出现，客户端必须忽略不认识的键；不新增删除/改名的字段。
 - **老服务端降级**：客户端读到缺字段/旧形状时走降级分支，不把缺失当错误（例如 `empty`/`hide_empty`、
   `lineage`、`failureReason` 都是只增项）。

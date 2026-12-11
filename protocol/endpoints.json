@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "generatedFrom": "pi-hub/src + README@6ad8d0b",
+  "generatedFrom": "pi-hub/src + docs/PROTOCOL.md（protocol-r2 起，事件与错误码由 scripts/check-protocol.mjs 四向对照）",
   "endpoints": [
     {
       "id": "health",
@@ -843,6 +843,901 @@
       ],
       "status": "stable",
       "summary": "安装日志尾巴与退出码"
+    }
+  ],
+  "events": [
+    {
+      "id": "agent_end",
+      "type": "agent_end",
+      "clients": [],
+      "status": "stable",
+      "summary": "一次底层 run 结束（可能还有重试/压缩）"
+    },
+    {
+      "id": "assistant_message",
+      "type": "assistant_message",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "一条助手消息的权威全文（覆盖增量）"
+    },
+    {
+      "id": "assistant_start",
+      "type": "assistant_start",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "助手消息开始"
+    },
+    {
+      "id": "closed",
+      "type": "closed",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "子进程退出（客户端应重连/重建）"
+    },
+    {
+      "id": "compaction_end",
+      "type": "compaction_end",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "压缩结束"
+    },
+    {
+      "id": "entry_appended",
+      "type": "entry_appended",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "扩展追加的自定义条目；序列化超 8 KB 时降级 `{type,id,truncated:true}`"
+    },
+    {
+      "id": "error",
+      "type": "error",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "会话级错误"
+    },
+    {
+      "id": "extension_error",
+      "type": "extension_error",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "扩展抛错（不阻断对话）"
+    },
+    {
+      "id": "forked",
+      "type": "forked",
+      "clients": [
+        "web"
+      ],
+      "status": "legacy",
+      "summary": "旧版 fork 广播（`session`）；新代码用 `session_added`，保留给老客户端"
+    },
+    {
+      "id": "heartbeat",
+      "type": "heartbeat",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "**无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死"
+    },
+    {
+      "id": "live",
+      "type": "live",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "连接建立/重连后的边界帧：无 `id:` 行、不占 seq；`epoch` 变化表示服务端换了 seq 命名空间（重启/会话重建），客户端须把游标归零"
+    },
+    {
+      "id": "queue",
+      "type": "queue",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "排队消息"
+    },
+    {
+      "id": "ready",
+      "type": "ready",
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "子进程就绪（`get_state` 已返回）"
+    },
+    {
+      "id": "retry",
+      "type": "retry",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "自动重试"
+    },
+    {
+      "id": "retry_end",
+      "type": "retry_end",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "自动重试"
+    },
+    {
+      "id": "session_added",
+      "type": "session_added",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "\"fork\"\\"
+    },
+    {
+      "id": "session_renamed",
+      "type": "session_renamed",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "重命名"
+    },
+    {
+      "id": "settled",
+      "type": "settled",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "**本轮真的结束了**（客户端以此解除\"生成中\"）"
+    },
+    {
+      "id": "status",
+      "type": "status",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "thinking\\"
+    },
+    {
+      "id": "summarization_retry",
+      "type": "summarization_retry",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "\"attempt_start\"\\"
+    },
+    {
+      "id": "text_delta",
+      "type": "text_delta",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "**流式正文增量**（追加）"
+    },
+    {
+      "id": "text_end",
+      "type": "text_end",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "该块权威文本（用它替换累计值）"
+    },
+    {
+      "id": "thinking_delta",
+      "type": "thinking_delta",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "思考增量"
+    },
+    {
+      "id": "thinking_end",
+      "type": "thinking_end",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "该块权威文本（用它替换累计值）"
+    },
+    {
+      "id": "thinking_level",
+      "type": "thinking_level",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "pi 思考等级变化（扩展 `set_thinking_level`）；只增事件，网页端按未知类型忽略"
+    },
+    {
+      "id": "tool_call",
+      "type": "tool_call",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "模型发起工具调用"
+    },
+    {
+      "id": "tool_end",
+      "type": "tool_end",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "工具执行生命周期"
+    },
+    {
+      "id": "tool_progress",
+      "type": "tool_progress",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容"
+    },
+    {
+      "id": "tool_start",
+      "type": "tool_start",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "工具执行生命周期"
+    },
+    {
+      "id": "turn_end",
+      "type": "turn_end",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "一个 assistant turn 结束（`usage` 真实字段 `input/output/cacheRead/cacheWrite/totalTokens/cost.total`；`durationMs` 是本轮耗时，网页据此算 tok/s）"
+    },
+    {
+      "id": "ui_notify",
+      "type": "ui_notify",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答"
+    },
+    {
+      "id": "ui_request",
+      "type": "ui_request",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放"
+    },
+    {
+      "id": "usage",
+      "type": "usage",
+      "clients": [
+        "android"
+      ],
+      "status": "stable",
+      "summary": "流式期间累计用量，**500 ms 节流**；`text_end`/`assistant_message` 时强制补发最后一次"
+    },
+    {
+      "id": "user_message",
+      "type": "user_message",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "用户输入回显"
+    }
+  ],
+  "errors": [
+    {
+      "code": "admin_requires_token",
+      "http": 403,
+      "status": "stable",
+      "summary": "`/v1/admin/*` 需要主令牌或设备令牌（cookie 不行）"
+    },
+    {
+      "code": "already_approved",
+      "http": 409,
+      "status": "stable",
+      "summary": "配对请求已批准，重复批准被拒"
+    },
+    {
+      "code": "already_denied",
+      "http": 409,
+      "status": "stable",
+      "summary": "配对请求已拒绝，重复拒绝被拒"
+    },
+    {
+      "code": "ambiguous_device",
+      "http": 409,
+      "status": "stable",
+      "summary": "设备令牌匹配到多台设备，需人工解绑"
+    },
+    {
+      "code": "attached_read_only",
+      "http": 403,
+      "status": "stable",
+      "summary": "attach 模式下该写入口只读"
+    },
+    {
+      "code": "bad_signature",
+      "http": 401,
+      "status": "stable",
+      "summary": "强制签名模式下的设备签名失败"
+    },
+    {
+      "code": "bad_totp",
+      "http": 401,
+      "status": "stable",
+      "summary": "设了 `PI_HUB_TOTP_SECRET` 而 `totp` 缺失/错误"
+    },
+    {
+      "code": "boot_config_invalid",
+      "http": null,
+      "status": "stable",
+      "summary": "开机预约配置不可解析（`/v1/admin/boot` 的失败原因），HTTP 层不直接出现"
+    },
+    {
+      "code": "brief_too_large",
+      "http": 400,
+      "status": "stable",
+      "summary": "交接 brief/cwd 边界"
+    },
+    {
+      "code": "brief_too_short",
+      "http": 400,
+      "status": "stable",
+      "summary": "交接 brief/cwd 边界"
+    },
+    {
+      "code": "busy",
+      "http": 409,
+      "status": "stable",
+      "summary": "会话已关闭 / 正忙 / 交接边界"
+    },
+    {
+      "code": "code_exhausted",
+      "http": 503,
+      "status": "stable",
+      "summary": "一次性登录码池耗尽（无法签发）"
+    },
+    {
+      "code": "code_expired",
+      "http": 410,
+      "status": "stable",
+      "summary": "一次性码过期 / 已用"
+    },
+    {
+      "code": "code_locked",
+      "http": 429,
+      "status": "stable",
+      "summary": "限速/上限"
+    },
+    {
+      "code": "code_used",
+      "http": 410,
+      "status": "stable",
+      "summary": "一次性码过期 / 已用"
+    },
+    {
+      "code": "compact_unavailable",
+      "http": 409,
+      "status": "stable",
+      "summary": "该会话当前不支持压缩（非 live 或没有上下文）"
+    },
+    {
+      "code": "csrf",
+      "http": 403,
+      "status": "stable",
+      "summary": "cookie 鉴权下非 GET/HEAD 缺 `x-pi-csrf` 或不匹配"
+    },
+    {
+      "code": "cwd_missing",
+      "http": 400,
+      "status": "stable",
+      "summary": "交接 brief/cwd 边界"
+    },
+    {
+      "code": "device_revoked",
+      "http": 401,
+      "status": "stable",
+      "summary": "强制签名模式下的设备签名失败"
+    },
+    {
+      "code": "devices_file_corrupt",
+      "http": 500,
+      "status": "stable",
+      "summary": "`devices.json` 损坏，无法读出设备表"
+    },
+    {
+      "code": "empty_message",
+      "http": 400,
+      "status": "stable",
+      "summary": "消息正文为空"
+    },
+    {
+      "code": "file_not_found",
+      "http": 404,
+      "status": "stable",
+      "summary": "文件下载/浏览目标不存在或类型不对"
+    },
+    {
+      "code": "follow_up_rejected",
+      "http": 409,
+      "status": "stable",
+      "summary": "pi 拒收该 prompt/follow-up"
+    },
+    {
+      "code": "from_not_found",
+      "http": 404,
+      "status": "stable",
+      "summary": "交接的 `from` 会话不在 live registry 也不在索引里"
+    },
+    {
+      "code": "invalid_before",
+      "http": 400,
+      "status": "stable",
+      "summary": "分页/文件浏览参数不合法"
+    },
+    {
+      "code": "invalid_code",
+      "http": [
+        400,
+        401
+      ],
+      "status": "stable",
+      "summary": "配对码/一次性码无效（claim 侧是 401）"
+    },
+    {
+      "code": "invalid_command_args",
+      "http": 400,
+      "status": "stable",
+      "summary": "内置斜杠命令校验失败（`unsupported_*` 带 `hint`）"
+    },
+    {
+      "code": "invalid_command_text",
+      "http": 400,
+      "status": "stable",
+      "summary": "内置斜杠命令校验失败（`unsupported_*` 带 `hint`）"
+    },
+    {
+      "code": "invalid_confirm",
+      "http": 400,
+      "status": "stable",
+      "summary": "设置类入参不合法"
+    },
+    {
+      "code": "invalid_device",
+      "http": 400,
+      "status": "stable",
+      "summary": "设备入参不合法（令牌/公钥/名称）"
+    },
+    {
+      "code": "invalid_dir",
+      "http": 400,
+      "status": "stable",
+      "summary": "分页/文件浏览参数不合法"
+    },
+    {
+      "code": "invalid_limit",
+      "http": 400,
+      "status": "stable",
+      "summary": "分页/文件浏览参数不合法"
+    },
+    {
+      "code": "invalid_max_live",
+      "http": 400,
+      "status": "stable",
+      "summary": "存活会话上限取值不合法"
+    },
+    {
+      "code": "invalid_mode",
+      "http": 400,
+      "status": "stable",
+      "summary": "设置类入参不合法"
+    },
+    {
+      "code": "invalid_name",
+      "http": 400,
+      "status": "stable",
+      "summary": "配对入参不合法"
+    },
+    {
+      "code": "invalid_pair_id",
+      "http": 400,
+      "status": "stable",
+      "summary": "配对入参不合法"
+    },
+    {
+      "code": "invalid_platform",
+      "http": 400,
+      "status": "stable",
+      "summary": "配对入参不合法"
+    },
+    {
+      "code": "invalid_public_key",
+      "http": 400,
+      "status": "stable",
+      "summary": "配对入参不合法"
+    },
+    {
+      "code": "invalid_root",
+      "http": 400,
+      "status": "stable",
+      "summary": "分页/文件浏览参数不合法"
+    },
+    {
+      "code": "invalid_session",
+      "http": 400,
+      "status": "stable",
+      "summary": "会话入参/会话有效期不合法"
+    },
+    {
+      "code": "invalid_session_id",
+      "http": 400,
+      "status": "stable",
+      "summary": "会话入参/会话有效期不合法"
+    },
+    {
+      "code": "invalid_session_ttl",
+      "http": 400,
+      "status": "stable",
+      "summary": "会话入参/会话有效期不合法"
+    },
+    {
+      "code": "invalid_setting",
+      "http": 400,
+      "status": "stable",
+      "summary": "设置类入参不合法"
+    },
+    {
+      "code": "invalid_settings",
+      "http": 400,
+      "status": "stable",
+      "summary": "设置类入参不合法"
+    },
+    {
+      "code": "invalid_streaming_behavior",
+      "http": 400,
+      "status": "stable",
+      "summary": "`streamingBehavior` 只接受 `steer`/`followUp`"
+    },
+    {
+      "code": "invalid_token",
+      "http": 401,
+      "status": "stable",
+      "summary": "主令牌错（`/v1/web/login`、Bearer 校验）"
+    },
+    {
+      "code": "ip_not_allowed",
+      "http": 403,
+      "status": "stable",
+      "summary": "来源地址不在 `PI_HUB_ALLOW_CIDRS`"
+    },
+    {
+      "code": "local_only",
+      "http": 403,
+      "status": "stable",
+      "summary": "该路由只接受 loopback 请求"
+    },
+    {
+      "code": "native_command_not_implemented",
+      "http": 500,
+      "status": "stable",
+      "summary": "内置命令声称支持但实现缺失（服务端 bug）"
+    },
+    {
+      "code": "no_route",
+      "http": 404,
+      "status": "stable",
+      "summary": "未知 `/v1` 路由"
+    },
+    {
+      "code": "not_a_dir",
+      "http": 404,
+      "status": "stable",
+      "summary": "文件下载/浏览目标不存在或类型不对"
+    },
+    {
+      "code": "not_a_file",
+      "http": 404,
+      "status": "stable",
+      "summary": "文件下载/浏览目标不存在或类型不对"
+    },
+    {
+      "code": "not_live",
+      "http": 404,
+      "status": "stable",
+      "summary": "需要 live 会话但会话不在内存（`ui` 回答）"
+    },
+    {
+      "code": "nothing_to_export",
+      "http": 409,
+      "status": "stable",
+      "summary": "会话没有可导出的内容"
+    },
+    {
+      "code": "old_busy",
+      "http": 409,
+      "status": "stable",
+      "summary": "会话已关闭 / 正忙 / 交接边界"
+    },
+    {
+      "code": "pair_code_exhausted",
+      "http": 503,
+      "status": "legacy",
+      "summary": "legacy 配对码池耗尽"
+    },
+    {
+      "code": "pair_expired",
+      "http": 410,
+      "status": "legacy",
+      "summary": "legacy 配对请求过期"
+    },
+    {
+      "code": "pair_queue_full",
+      "http": 429,
+      "status": "legacy",
+      "summary": "legacy 配对待批队列已满"
+    },
+    {
+      "code": "pair_token_expired",
+      "http": 410,
+      "status": "legacy",
+      "summary": "legacy 配对 token 重取窗口过期"
+    },
+    {
+      "code": "path_not_allowed",
+      "http": 403,
+      "status": "stable",
+      "summary": "`/v1/files*` 越界、符号链接逃逸、命中 `CONFIG_DIR`/`AGENT_DIR`"
+    },
+    {
+      "code": "pi_stdin_closed",
+      "http": 500,
+      "status": "stable",
+      "summary": "拉起 pi 失败 / 子进程 stdin 关闭"
+    },
+    {
+      "code": "primary_token_required",
+      "http": 403,
+      "status": "stable",
+      "summary": "该路由只收主令牌（`/v1/devices`、本机管理面）"
+    },
+    {
+      "code": "prompt_rejected",
+      "http": 409,
+      "status": "stable",
+      "summary": "pi 拒收该 prompt/follow-up"
+    },
+    {
+      "code": "rate_limited",
+      "http": 429,
+      "status": "stable",
+      "summary": "限速/上限"
+    },
+    {
+      "code": "replay",
+      "http": 401,
+      "status": "stable",
+      "summary": "强制签名模式下的设备签名失败"
+    },
+    {
+      "code": "same_session",
+      "http": 409,
+      "status": "stable",
+      "summary": "会话已关闭 / 正忙 / 交接边界"
+    },
+    {
+      "code": "self_update_disabled",
+      "http": 403,
+      "status": "stable",
+      "summary": "`PI_HUB_ALLOW_SELF_UPDATE=0` 时禁止自更新"
+    },
+    {
+      "code": "session_closed",
+      "http": 409,
+      "status": "stable",
+      "summary": "会话已关闭 / 正忙 / 交接边界"
+    },
+    {
+      "code": "session_files_disabled",
+      "http": 403,
+      "status": "stable",
+      "summary": "`PI_HUB_ALLOW_SESSION_FILES=0` 时会话 cwd 根不可用"
+    },
+    {
+      "code": "session_files_require_token",
+      "http": 403,
+      "status": "stable",
+      "summary": "cookie 身份请求会话 cwd 根的文件"
+    },
+    {
+      "code": "session_locked",
+      "http": 409,
+      "status": "stable",
+      "summary": "owner 指针被其它活进程持有（写/删除前）"
+    },
+    {
+      "code": "session_not_found",
+      "http": 404,
+      "status": "stable",
+      "summary": "未知网页会话 id（吊销）"
+    },
+    {
+      "code": "session_required",
+      "http": 400,
+      "status": "stable",
+      "summary": "缺少会话参数（需要 id）"
+    },
+    {
+      "code": "session_token_forbidden",
+      "http": 403,
+      "status": "stable",
+      "summary": "会话窄令牌越权（不在白名单内）"
+    },
+    {
+      "code": "spawn_failed",
+      "http": 500,
+      "status": "stable",
+      "summary": "拉起 pi 失败 / 子进程 stdin 关闭"
+    },
+    {
+      "code": "stale_cursor",
+      "http": 409,
+      "status": "stable",
+      "summary": "`/entries` 的 `since` 不匹配任何 entry"
+    },
+    {
+      "code": "stale_history_cursor",
+      "http": 409,
+      "status": "stable",
+      "summary": "`/history` 的 `before` 游标失效（压缩/分叉后）"
+    },
+    {
+      "code": "stale_timestamp",
+      "http": 401,
+      "status": "stable",
+      "summary": "强制签名模式下的设备签名失败"
+    },
+    {
+      "code": "too_many_attempts",
+      "http": 429,
+      "status": "stable",
+      "summary": "限速/上限"
+    },
+    {
+      "code": "too_many_codes",
+      "http": 429,
+      "status": "stable",
+      "summary": "限速/上限"
+    },
+    {
+      "code": "too_many_live",
+      "http": 429,
+      "status": "stable",
+      "summary": "限速/上限"
+    },
+    {
+      "code": "unauthorized",
+      "http": 401,
+      "status": "stable",
+      "summary": "无 cookie 且无有效 Bearer"
+    },
+    {
+      "code": "unknown_anchor",
+      "http": null,
+      "status": "stable",
+      "summary": "历史锚点 entry id 不存在；HTTP 层重新映射为 `unknown_entry`"
+    },
+    {
+      "code": "unknown_device",
+      "http": 404,
+      "status": "stable",
+      "summary": "设备 id 不存在"
+    },
+    {
+      "code": "unknown_entry",
+      "http": 404,
+      "status": "stable",
+      "summary": "`?around=` 的检查点已不存在"
+    },
+    {
+      "code": "unknown_native_command",
+      "http": 400,
+      "status": "stable",
+      "summary": "内置斜杠命令校验失败（`unsupported_*` 带 `hint`）"
+    },
+    {
+      "code": "unknown_pair",
+      "http": 404,
+      "status": "legacy",
+      "summary": "legacy 配对请求 id 不存在"
+    },
+    {
+      "code": "unknown_pair_code",
+      "http": 404,
+      "status": "legacy",
+      "summary": "legacy 配对码不存在"
+    },
+    {
+      "code": "unknown_restart_id",
+      "http": 404,
+      "status": "stable",
+      "summary": "运维卡的轮询 id 不认识"
+    },
+    {
+      "code": "unknown_session",
+      "http": 404,
+      "status": "stable",
+      "summary": "会话 id/文件都不存在"
+    },
+    {
+      "code": "unknown_ui_request",
+      "http": 409,
+      "status": "stable",
+      "summary": "扩展 UI 请求未知或已过期"
+    },
+    {
+      "code": "unknown_update_id",
+      "http": 404,
+      "status": "stable",
+      "summary": "运维卡的轮询 id 不认识"
+    },
+    {
+      "code": "unsupported_native_command",
+      "http": 400,
+      "status": "stable",
+      "summary": "内置斜杠命令校验失败（`unsupported_*` 带 `hint`）"
+    },
+    {
+      "code": "web_disabled",
+      "http": 404,
+      "status": "stable",
+      "summary": "`PI_HUB_WEB=off` 时网页面整体关闭"
     }
   ]
 }

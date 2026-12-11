@@ -73,6 +73,14 @@ const base = `http://127.0.0.1:${addr.port}`;
 const health = async () => (await fetch(`${base}/v1/health`, { headers: { authorization: `Bearer ${hub.token}` } })).json();
 try {
   const first = await health();
+  // protocol-r2：/v1/health 回协议版本（真源 protocol/endpoints.json），客户端据此判断契约能力。
+  const contractVersion = JSON.parse(fs.readFileSync(new URL("../protocol/endpoints.json", import.meta.url), "utf8"))
+    .protocolVersion;
+  check(
+    "health.protocolVersion = 契约 protocolVersion",
+    first.protocolVersion === contractVersion,
+    `health=${first.protocolVersion} 契约=${contractVersion}`,
+  );
   check("health 有 installedVersion（string）", typeof first.installedVersion === "string", String(first.installedVersion));
   check("health 有 versionSkew（boolean）", typeof first.versionSkew === "boolean", String(first.versionSkew));
   check("health versionSkew = 进程版本 ≠ 磁盘版本", first.versionSkew === (HUB_VERSION !== first.installedVersion));

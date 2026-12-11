@@ -26,6 +26,7 @@ const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const AUTH = new Set(["primary", "device", "web-cookie", "local", "none"]);
 const CLIENTS = new Set(["web", "android", "cli", "admin"]);
 const STATUS = new Set(["stable", "legacy", "internal"]);
+const EVENT_CLIENTS = new Set(["web", "android"]);
 
 const file = path.join(HUB, "protocol/endpoints.json");
 check("protocol/endpoints.json 存在", fs.existsSync(file), file);
@@ -72,6 +73,71 @@ for (const e of endpoints) {
   check(`端点 ${where} 字段合法`, problems.length === 0, problems.join("；"));
 }
 check("全部端点字段合法", bad === 0, `${bad} 条有问题`);
+
+// ---- 事件（protocol-r2）：契约副本的静态合法性 ----
+const events = Array.isArray(doc?.events) ? doc.events : [];
+check("events 是非空数组", events.length > 0, `${events.length} 条`);
+const evTypes = new Set();
+let badEv = 0;
+for (const e of events) {
+  const problems = [];
+  if (typeof e?.id !== "string" || !/^[a-z][a-z0-9_]*$/.test(e.id)) problems.push("id 不是 snake_case");
+  if (typeof e?.type !== "string" || !/^[a-z][a-z0-9_]*$/.test(e.type)) problems.push("type 不合法");
+  if (evTypes.has(e?.type)) problems.push("type 重复");
+  evTypes.add(e?.type);
+  if (!Array.isArray(e?.clients)) problems.push("clients 不是数组");
+  else for (const c of e.clients) if (!EVENT_CLIENTS.has(c)) problems.push(`clients 值域外：${c}`);
+  if (!STATUS.has(e?.status)) problems.push(`status 值域外：${e?.status}`);
+  if (e?.status === "internal") problems.push("SSE 事件只能是 stable/legacy");
+  if (typeof e?.summary !== "string" || e.summary.length === 0) problems.push("summary 为空");
+  if (problems.length) badEv++;
+  check(`事件 ${e?.type ?? "(无 type)"} 字段合法`, problems.length === 0, problems.join("；"));
+}
+check("全部事件字段合法", badEv === 0, `${badEv} 条有问题`);
+
+// ---- 错误码（protocol-r2）：契约副本的静态合法性 ----
+const errors = Array.isArray(doc?.errors) ? doc.errors : [];
+check("errors 是非空数组", errors.length > 0, `${errors.length} 条`);
+const errCodes = new Set();
+const httpOk = (h) =>
+  h === null ||
+  (Number.isInteger(h) && h >= 400 && h <= 599) ||
+  (Array.isArray(h) && h.length > 1 && h.every((x) => Number.isInteger(x) && x >= 400 && x <= 599));
+let badErr = 0;
+for (const e of errors) {
+  const problems = [];
+  if (typeof e?.code !== "string" || !/^[a-z][a-z0-9_]*$/.test(e.code)) problems.push("code 不是 snake_case");
+  if (errCodes.has(e?.code)) problems.push("code 重复");
+  errCodes.add(e?.code);
+  if (!httpOk(e?.http)) problems.push(`http 不合法：${JSON.stringify(e?.http)}`);
+  if (!STATUS.has(e?.status)) problems.push(`status 值域外：${e?.status}`);
+  if (e?.clients !== undefined) {
+    if (!Array.isArray(e.clients)) problems.push("clients 不是数组");
+    else for (const c of e.clients) if (!EVENT_CLIENTS.has(c)) problems.push(`clients 值域外：${c}`);
+  }
+  if (typeof e?.summary !== "string" || e.summary.length === 0) problems.push("summary 为空");
+  if (problems.length) badErr++;
+  check(`错误码 ${e?.code ?? "(无 code)"} 字段合法`, problems.length === 0, problems.join("；"));
+}
+check("全部错误码字段合法", badErr === 0, `${badErr} 条有问题`);
+
+// ---- 发布面：契约必须随 npm 包发出（README 把 protocol/endpoints.json 当唯一真源引用） ----
+const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
+check(
+  "package.json files 包含 protocol（契约随包发布）",
+  (pkg.files ?? []).includes("protocol"),
+  `files=[${(pkg.files ?? []).join(",")}]`,
+);
+check("契约文件在 files 覆盖范围内存在", fs.existsSync(path.join(HUB, "protocol/endpoints.json")));
+
+// ---- 源码里的协议版本常量与契约顶层对齐（/v1/health 回给客户端的就是它） ----
+const protoSrc = fs.readFileSync(path.join(HUB, "src/protocol.mjs"), "utf8");
+const declared = Number(protoSrc.match(/PROTOCOL_VERSION\s*=\s*(\d+)/)?.[1]);
+check(
+  "src/protocol.mjs 的 PROTOCOL_VERSION 与契约 protocolVersion 一致",
+  declared === doc?.protocolVersion,
+  `src=${declared} 契约=${doc?.protocolVersion}`,
+);
 
 const gate = spawnSync(process.execPath, [path.join(HUB, "scripts/check-protocol.mjs")], {
   cwd: HUB,
