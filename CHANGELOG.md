@@ -5,6 +5,30 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.27.0 — 2026-12-11（服务端↔web 解耦 + 客户端协议独立 + 稳定性运维协议）
+
+**web 变成可替换的构建产物；协议有了单一真源与机检门；重启/停服前先看清会打断谁**
+
+- **服务端不再认识 web 文件名**：`src/static.mjs` 从「11 条精确路由 + 运行时 `?v=` 哈希注入」改成
+  「root 子树 + 扩展名白名单 + realpath containment」哑托管；root = `PI_HUB_WEB_ROOT` > `web/dist` > `web/`。
+  新增 `PI_HUB_WEB=off`：纯 API 部署（`/` 与 `/v1/web/*` 404，其余 `/v1` 照常）。新增 web 文件不再需要改 `src/`。
+- **web 构建器**：`scripts/build-web.mjs`（零依赖、可重复）把 `web/` 构建成 `web/dist/`（内容哈希 `?v=`、
+  `modulepreload` 静态展开、`.build.json`）；`npm run build:web` / `--check`；`prepublishOnly` 自动构建。
+  `web/README.md` 写明 dist 契约与日后换 Vue/Vite 的接缝（服务端 0 改动，CSP/SW 约束不变）。
+- **协议独立**：`protocol/endpoints.json`（73 条端点，method/path/auth/clients/status）+ `docs/PROTOCOL.md`
+  （鉴权/错误码/SSE/版本策略）+ `scripts/check-protocol.mjs` 三方对照门（服务端路由 ↔ 契约 ↔ web/android 消费）；
+  `--selftest` 证明删端点/拼错/clients 标错必红。README 的 API 段只留入口。
+- **K1 版本错配可见性**：`/v1/health` 只增 `installedVersion` / `versionSkew` / `webAssetsVersion` /
+  `webAssetsSkew`；`pi-hub status` 打「进程 vX / 磁盘 vY」，npm 升级未重启时提示重启；`status --json` 同步。
+- **K2 restart/stop 二次确认**：live>0 时先列出会打断的会话；交互终端提问，非交互必须 `--yes`（否则退出码 **4**），
+  `--dry-run` 只打印计划、绝不发信号。`update` 的确认框同样列出 live 清单。
+- **K3 重启续接（纯机械）**：开关统一到 `settings.json` 的 `resumeAfterRestart`（> `PI_HUB_RESUME_AFTER_RESTART`
+  > legacy `admin.json`）；`restart --resume/--no-resume` 写 `restart-intent.json`；只有**重启意图 + ≤10 min** 的
+  `interrupted.json` 快照才会恢复，普通 `stop` → `start` 不恢复；恢复只 `registry.open`（不重发消息、不跑工具）。
+  协议与边界：`docs/OPS-PROTOCOL.md`。
+- 门禁：`bash .pi/plans/decouple-r1/gate.sh --lane all`、`bash .pi/plans/ops-stability-r1/gate.sh --lane all`
+  均 PASS（含 `--selftest`）；`hub-gaps --lane core/server/web/webui` 与 `cross-platform --lane spec/api` 全绿。
+
 ## v0.26.2 — 2026-12-11（依赖声明对齐 + 锁文件）
 
 **两条协议真源的版本声明追上实装；CI 首次带上 `package-lock.json`**
