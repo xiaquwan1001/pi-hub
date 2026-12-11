@@ -214,6 +214,42 @@ const mk = (over = {}) => ({ name: null, model: null, prompt: null, enabled: tru
   });
   check("边界：恰好 24h 仍算新鲜（过期判据是严格大于）", edge.decisions[0].action === "open", JSON.stringify(edge.decisions[0]));
 }
+{
+  // 分工契约（PLAN §3.2/§3.6 条 C）：预约到点了也不得对**已在跑**的会话做任何事。
+  // 这里用真实链路组合判定 + 执行：判定给 live，执行器一个 HTTP 都不该发。
+  const at = "2026-12-08T06:00"; // = NOW，窗口内 ⇒ scheduleDecision 返回 run:true
+  const plan = planBootSessions({
+    sessions: [mk({ cwd: "/busy", at, windowMinutes: 10 })],
+    live: [{ cwd: "/busy" }],
+    maxLive: 3,
+    nowMs: NOW,
+    existsDir: () => true,
+    latestActivity: new Map(),
+    realpath: (p) => p,
+  });
+  checkEq("已 live 的项目根即使预约到点 ⇒ 仍判 live（不因 at/every 改判 open）", [plan.decisions[0]?.action, plan.decisions[0]?.reason], [
+    "skip",
+    "live",
+  ]);
+  const calls = { open: 0, prompt: 0 };
+  const lines = [];
+  const log = (l) => lines.push(l);
+  await executeBoot({
+    decisions: plan.decisions,
+    log,
+    openSession: async () => {
+      calls.open += 1;
+      return { id: "id-busy" };
+    },
+    promptSession: async () => {
+      calls.prompt += 1;
+    },
+  });
+  checkEq("已 live + 预约到点 ⇒ openSession/promptSession 一次都不调（hub 只负责拉起）", [calls, lines], [
+    { open: 0, prompt: 0 },
+    ["BOOT skip cwd=/busy reason=live"],
+  ]);
+}
 
 // ---------- 5. 执行 ----------
 const collect = () => {

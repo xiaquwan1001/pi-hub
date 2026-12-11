@@ -5,9 +5,10 @@
 //
 // 判据只有一个廉价事实：**此刻这个用户的图形会话是否活跃**
 //   `systemctl --user is-active graphical-session.target` → `active` / 其它
-// 为什么这个判据够：`pi-hub-boot.timer` 每次开机只触发一次（`OnBootSec`，无 `Persistent`），
-// 所以「此刻活跃」⇔「开机后（grace 窗口内）进过桌面」。要更严就得引 loginctl 时间戳解析，
-// 换不来判据强度（服务不会在别的时刻被拉起）。
+// 为什么这个判据够：闸门只挂在**开机那一批**（`pi-hub-boot.service`，`OnBootSec=90s`，无 `Persistent`），
+// 所以「此刻活跃」⇔「开机后（grace 窗口内）进过桌面」。预约条目走另一条 `pi-hub-boot-schedule.service`
+// （`OnCalendar=*:0/5`，**不带 --desktop-grace**）：定时拉起的语义就是「到点就跑」，
+// 不能因为人坐在电脑前就永远不跑。要更严就得引 loginctl 时间戳解析，换不来判据强度。
 //
 // 时间轴：服务在 boot+90s 启动。
 //   - 90s 时已活跃 → 立刻整批跳过（等都不等）；

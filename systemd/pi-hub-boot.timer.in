@@ -1,10 +1,11 @@
 [Unit]
-Description=pi-hub 开机 90s 后拉起白名单会话（一次性，不重复）
+Description=pi-hub 开机 90s 后拉起无时间字段的白名单会话（一次性，不重复）
 
 [Timer]
 # 开机后等 90 s：给 network-online 与 pi-hub.service 足够时间就绪（配合 boot --wait-ready 60s）。
 OnBootSec=90s
 # 只要开机后的这一次：hub 重启/单元重启都不该再拉起会话（Persistent=true 会在关机补偿时重放）。
+# 预约条目（at/every）不归这条管 —— 它们由 pi-hub-boot-schedule.timer 每 5 分钟判一次。
 Persistent=false
 Unit=pi-hub-boot.service
 

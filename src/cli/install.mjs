@@ -27,6 +27,8 @@ import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs"
 import { defaultTlsDir, fingerprintOf, initSelfSigned, readTlsConfig } from "../tls.mjs";
 import {
   applySystemctl,
+  bootScheduleServiceNameOf,
+  bootScheduleTimerNameOf,
   bootServiceNameOf,
   bootTimerNameOf,
   hubEnvPath,
@@ -141,14 +143,15 @@ export function withFrontUnits(
 ) {
   const render = (name) => renderFrontUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir, ports });
   const singleUnitFile = serviceNameOf(unitName);
-  const bootServiceFile = bootServiceNameOf(unitName);
+  // 两对 boot 单元都靠 `Requires=pi-hub.service` 排序，两个都要换。
+  const bootUnitFiles = new Set([bootServiceNameOf(unitName), bootScheduleServiceNameOf(unitName)]);
   const files = plan.files
     .filter((file) => path.basename(file.path) !== singleUnitFile)
     .map((file) => {
       if (file.label === "hub.env") return { ...file, content: removeHubEnvKey(file.content, "PI_HUB_PORT") };
       // boot 单元靠 `Requires=pi-hub.service` 排序；前门模式下这个单实例 unit 根本不装，
       // 不改就永远起不来（Requires 找不到 = 直接失败），所以换成前门。
-      if (path.basename(file.path) === bootServiceFile) {
+      if (bootUnitFiles.has(path.basename(file.path))) {
         const singleRef = new RegExp(`^(Requires|After)=${singleUnitFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "gm");
         return { ...file, content: file.content.replace(singleRef, `$1=${frontServiceName()}`) };
       }
@@ -392,6 +395,7 @@ export async function run(ctx) {
   process.env.PI_HUB_UNIT_NAME = unitName;
   const serviceName = serviceNameOf(unitName);
   const bootTimerName = bootTimerNameOf(unitName);
+  const bootScheduleTimerName = bootScheduleTimerNameOf(unitName);
 
   // ---------- 1. 前置校验（环境不合法就诚实说，不静默降级成 detach） ----------
   if (process.platform !== "linux") {
@@ -672,7 +676,10 @@ export async function run(ctx) {
   } else {
     actions.push({ args: ["enable", "--now", serviceName] });
   }
-  if (plan.bootInstalled) actions.push({ args: ["enable", "--now", bootTimerName] });
+  if (plan.bootInstalled) {
+    actions.push({ args: ["enable", "--now", bootTimerName] });
+    actions.push({ args: ["enable", "--now", bootScheduleTimerName] });
+  }
 
   const applied = await applySystemctl({ actions });
   for (const result of applied.results) console.log(`${result.ok ? "OK  " : "FAIL"} ${result.label}${result.detail ? `：${result.detail}` : ""}`);
@@ -717,7 +724,7 @@ export async function run(ctx) {
     return 0;
   }
 
-  const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName})` : serviceName;
+  const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName} + ${bootScheduleTimerName})` : serviceName;
   console.log(`已安装：${summary}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
   await ctx.noticeUpdate();
   return 0;

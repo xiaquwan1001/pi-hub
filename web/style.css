@@ -1394,6 +1394,15 @@ select:focus {
   white-space: nowrap;
 }
 
+/* 执行中发送方式切换（r11 契约 B）：小号幽灵键，贴在发送键左边；两种模式共用同一尺寸，切换不跳宽。 */
+.sendmode {
+  padding: 8px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--fg-dim);
+  border-style: dashed;
+}
+
 .attachments {
   display: flex;
   gap: 8px;

@@ -220,7 +220,8 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 | 启动环境（PATH/HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/UPLOAD_DIR） | systemd（EnvironmentFile） | `~/.config/pi-hub/hub.env`（0600，`install` 写）+ 单元里 `EnvironmentFile=-%h/.config/pi-hub/hub.env`；旧的 `environment.d`/drop-in 不强删 |
 | 日志 | systemd（journald） | stdout/stderr 由 journald 收；detach 模式仍用 `hub.log` |
 | 启动顺序 | systemd | `After=network-online.target`、`Wants=network-online.target` |
-| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --wait-ready 60s --desktop-grace 5m`）；**只在 `boot-sessions.json` 存在时安装** |
+| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --tick boot --wait-ready 60s --desktop-grace 5m`）；**只在 `boot-sessions.json` 存在时安装** |
+| 预约拉起会话（`at` / `every`） | systemd timer → CLI | `pi-hub-boot-schedule.timer`（`OnCalendar=*:0/5`、`Persistent=true`）→ `pi-hub-boot-schedule.service`（oneshot，`ExecStart=<abs> boot --tick schedule --wait-ready 60s`，**不带 `--desktop-grace`**：预约优先）；精度 **±5 分钟**；同一份 `boot-state.json` 去重 |
 | 人在桌面就不拉会话（防撞车） | CLI（`src/desktop-gate.mjs`） | `--desktop-grace 5m`：开机 5 min 内 `systemctl --user is-active graphical-session.target` 变 `active`（人进了图形桌面）⇒ 整批 `skip reason=desktop_present`，一条都不 spawn；headless 开机则等到 boot+5m 再放行。删掉该参数 = 关闸门 |
 | 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
 | 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 保持原样（`PI_HUB_ALLOW_SELF_UPDATE=1` 才开） |
@@ -233,7 +234,7 @@ pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-r
 pi-hub install --dry-run          # 只把 3~4 个文件的完整内容打出来，不执行任何 systemctl（--print 同义）
 pi-hub install --host 0.0.0.0 --port 6768 --max-live 5
 pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--totp --verify <code> 验证）
-pi-hub install --boot             # 允许装 pi-hub-boot.timer（默认只在 boot-sessions.json 存在时装）
+pi-hub install --boot             # 允许装两对 boot timer（默认只在 boot-sessions.json 存在时装）
 pi-hub install --front            # blue/green 前门：装 front + @.service + watchdog，不装单实例 unit
 pi-hub install --front --front-port 6768 --blue-port 6770 --green-port 6771 --dry-run   # 先看要写什么
 ```
@@ -245,7 +246,9 @@ pi-hub install --front --front-port 6768 --blue-port 6770 --green-port 6771 --dr
 - `~/.config/pi-hub/settings.json`（0600）—— 用户级设置 + **部署配置**（`maxLive` / `extraSessionDirs` /
   `updateCommand` / `allowSelfUpdate`）；`install` 会把 hub.env 里的后三项迁进来（已有值不覆盖），
   其余未知键原样保留；
-- 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单会话。
+- 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单里的**默认**条目；
+- 可选 `~/.config/systemd/user/pi-hub-boot-schedule.service` + `pi-hub-boot-schedule.timer` —— 每 5 分钟判一次
+  **预约**条目（`at`/`every`），关机跨过窗口后开机补跑一次。
 
 `--front`（blue/green 热更新）额外写：`pi-hub-front.service`（6768 上的 TCP 泵）、`pi-hub@.service`（blue/green
 共用的模板单元）、`pi-hub-watchdog.service` + `.timer`（60s 探活），以及
@@ -300,7 +303,36 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
 | 命令 | 谁用 | 说明 |
 |---|---|---|
 | `serve` | `pi-hub.service` 的 `ExecStart`、`start/restart` 的 detach 分支、`web` 的后台拉起 | 前台跑 hub。**不是**兼容别名，是真身 |
-| `boot` | `pi-hub-boot.service` 的 `ExecStart` | 开机按白名单拉起会话（判定在 `src/boot.mjs`）；`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门 |
+| `boot` | `pi-hub-boot.service` / `pi-hub-boot-schedule.service` 的 `ExecStart` | 按白名单拉起会话（判定在 `src/boot.mjs`）；`--tick boot` 只跑无时间字段条目（`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门），`--tick schedule` 只跑 `at`/`every` 预约条目（不过闸门），缺省 `--tick all` 都跑 |
+
+### 预约启动：`boot-sessions.json` 的 `at` / `every` / `windowMinutes`
+
+`~/.config/pi-hub/boot-sessions.json` 每条可选三个字段（都不写 = 老语义：每次 timer 触发都判定）：
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `at` | `YYYY-MM-DDTHH:MM`（本地时区，无秒） | **一次性**：只在 `[at, at+windowMinutes)` 内允许跑；过了窗口但 `now-at <= 23h` 仍**补跑一次**（关机补偿），超过 23h ⇒ `skip reason=expired_at` |
+| `every` | 5 段 cron（分 时 日 月 周，本地时区） | **周期**：当前分钟命中且距上次成功 `> windowMinutes` 才跑 |
+| `windowMinutes` | 整数 1-120，默认 10 | 精度窗口 + 去重窗口（同一窗口内 timer 第二次触发不重复拉起） |
+
+```json
+{
+  "version": 1,
+  "sessions": [
+    { "cwd": "/home/me/proj-a", "at": "2026-12-12T09:00", "windowMinutes": 10 },
+    { "cwd": "/home/me/proj-b", "every": "0 9 * * 1-5" }
+  ]
+}
+```
+
+- **精度 ±5 分钟**：`pi-hub-boot-schedule.timer` 是 `OnCalendar=*:0/5`，`at` 的落点误差 ≤ 5 min（不是秒级守护，
+  本仓只做判定不做守护）。
+- **去重**：`~/.config/pi-hub/boot-state.json`（`{"version":1,"runs":{"<realpath(项目根)>":"<ISO8601>"}}`），
+  只在真拉起成功后写；`at` 与 `every` 共用这张表，所以同一窗口内不会重复 `openSession`。
+- **只拉起新会话**：已在跑的会话一律 `skip reason=live`，预约到点也**不会**向它发消息（续轮归 pi-auto 的
+  `auto_switch`/handoff-watch）。
+- `at` 与 `every` 同时写、`windowMinutes` 越界、`at`/cron 格式坏 ⇒ 配置错误，`pi-hub boot` 退出 2。
+- 手工验证：`pi-hub boot --dry-run --json --tick schedule`（不写状态、不 spawn）。
 
 模板在 `systemd/*.in`（含 `__NODE__ __ENTRY__ __HOME__` 占位，由 `install` 渲染）；`systemd/pi-hub.service`
 保留为「人肉复制版」：不想用 `install` 就

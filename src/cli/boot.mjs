@@ -1,8 +1,14 @@
-// src/cli/boot.mjs —— 开机按白名单拉起会话（internal：`pi-hub-boot.service` 的 ExecStart）。
+// src/cli/boot.mjs —— 开机/预约按白名单拉起会话（internal：两条 timer 的 ExecStart）。
 //
-// 判定逻辑全在 src/boot.mjs；这里只做四件事：读配置、过图形桌面闸门（src/desktop-gate.mjs）、
-// 问 hub「现在有哪些 live」、按判定发 HTTP。
+// 判定逻辑全在 src/boot.mjs；这里只做五件事：读配置、`--tick` 分流、过图形桌面闸门
+// （src/desktop-gate.mjs）、问 hub「现在有哪些 live」、按判定发 HTTP，最后写去重状态。
 // 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
+//
+// tick 分工（PLAN §3.4）：
+//   `boot`     = pi-hub-boot.timer（OnBootSec=90s）⇒ 只跑无 at/every 的条目，保留桌面闸门；
+//   `schedule` = pi-hub-boot-schedule.timer（OnCalendar=*:0/5）⇒ 只跑有 at/every 的条目，**不过闸门**；
+//   `all`      = 手工调试，两边都跑、也不带闸门。
+// 两条 tick 共用同一份 boot-state.json（键 = realpath(项目根)）。
 import path from "node:path";
 
 import { CONFIG_DIR, readToken } from "../config.mjs";
@@ -20,10 +26,18 @@ export async function run(ctx) {
   const cfgFlag = ctx.flag("--config", null);
   const waitRaw = ctx.flag("--wait-ready", null);
   const graceRaw = ctx.flag("--desktop-grace", null);
+  const tick = String(ctx.flag("--tick", "all")).trim();
   const port = Number(ctx.flag("--port", ctx.PORT));
   const emit = (line) => {
     if (!jsonOut) console.log(line);
   };
+  // --json 下 stdout 只能有那一个 JSON：warn 必须去 stderr，否则解析方直接崩。
+  const warn = (line) => (jsonOut ? console.error(line) : console.log(line));
+
+  if (!boot.BOOT_TICKS.includes(tick)) {
+    console.error(`--tick 只支持 ${boot.BOOT_TICKS.join(" | ")}（收到 ${tick || "空"}）`);
+    return 1;
+  }
 
   let config;
   try {
@@ -37,15 +51,19 @@ export async function run(ctx) {
   }
 
   // 图形桌面闸门：人已在桌面就把整批白名单跳过（reason=desktop_present），不 spawn 任何会话。
+  // 只对 **boot tick** 生效：预约条目走 schedule timer，不能因为「人坐在电脑前」就不跑
+  // （那正是「明天 9:00 起」想要的反面），所以 schedule/all 拿到 --desktop-grace 也只记一行 warn。
   // 放在 --wait-ready 之前：等 60s hub 就绪再发现「人不该拉」是白等；dry-run 不等待（只演示判定）。
   let gate = null;
   if (graceRaw !== null) {
     const graceMs = parseDurationMs(graceRaw);
     if (graceMs === null) {
       console.error("--desktop-grace 格式：5m / 90s");
-      process.exit(1);
+      return 1;
     }
-    if (dryRun) {
+    if (tick !== "boot") {
+      emit(`BOOT warn desktop_gate=ignored tick=${tick}`);
+    } else if (dryRun) {
       emit(`BOOT dry-run desktop_gate=bypassed grace=${describeDuration(graceMs)}`);
     } else {
       const bt = bootTimeMs();
@@ -53,7 +71,12 @@ export async function run(ctx) {
       gate = await awaitDesktopGate({ graceMs, bootMs: bt.bootMs, probe: () => isDesktopActive(), log: emit });
       if (gate.skipped) {
         // 逐条打 skip：journal 里要能对上 boot-sessions.json 的每一项（与其它 skip 同格式）。
-        const skipped = config.sessions.map((item, index) => ({
+        // 只对 boot tick 的条目打 desktop_present（R-REVIEW P2-1）：给 schedule 条目刷这行是误导，
+        // 它们本来就不该被桌面闸门拦（见 :56 注释与 boot.mjs 的反噪音口径）。
+        const skipped = config.sessions
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => boot.bootTickOf(item) === "boot")
+          .map(({ item, index }) => ({
           index,
           cwd: item.cwd,
           realCwd: boot.realpathSafe(item.cwd),
@@ -125,8 +148,20 @@ export async function run(ctx) {
   }
 
   const latestActivity = boot.latestActivityByCwd(listSessions({ limit: Number.MAX_SAFE_INTEGER }));
+  // 去重状态与配置文件同目录：`--config` 指定了别的文件时，状态也跟着走（单测/临时 HOME 不污染真配置）。
+  const stateFile = cfgFlag
+    ? path.join(path.dirname(path.resolve(cfgFlag)), boot.BOOT_STATE_FILE)
+    : boot.bootStatePath(CONFIG_DIR);
+  const lastRun = boot.readBootState(stateFile);
   // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 3），与 registry.open 同一口径。
-  const plan = boot.planBootSessions({ sessions: config.sessions, live, maxLive: resolveMaxLive({ configDir: CONFIG_DIR }).value, latestActivity });
+  const plan = boot.planBootSessions({
+    sessions: config.sessions,
+    live,
+    maxLive: resolveMaxLive({ configDir: CONFIG_DIR }).value,
+    latestActivity,
+    tick,
+    lastRun,
+  });
 
   let opened = [];
   let skipped = [];
@@ -172,6 +207,21 @@ export async function run(ctx) {
     });
     opened = result.opened;
     skipped = result.skipped;
+  }
+
+  // 去重状态：只在真的 `BOOT ok` 后写（SKIP 不写）；--dry-run 不写；写失败只一行 warn，不改退出码。
+  if (!dryRun && opened.length) {
+    const runs = new Map(lastRun);
+    const stamp = Date.now();
+    for (const entry of opened) {
+      // 与 planBootSessions 同一键（realCwd|tick），否则 at 条目会被无字段条目的 lastRun 抑制。
+      runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
+    }
+    try {
+      boot.writeBootState(stateFile, runs);
+    } catch (err) {
+      warn(`BOOT warn state_write_failed file=${stateFile} err=${err?.code ?? err?.message ?? err}`);
+    }
   }
 
   if (jsonOut) {

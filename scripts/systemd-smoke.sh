@@ -109,7 +109,8 @@ cleanup() {
   # 名字取自变量（pi-hub-smoke-*），与你真实的 pi-hub 单元无关。
   sctl disable --now "$UNIT.service" >/dev/null 2>&1
   sctl reset-failed "$UNIT.service" >/dev/null 2>&1
-  rm -f "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT-boot.service" "$UNIT_DIR/$UNIT-boot.timer"
+  rm -f "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT-boot.service" "$UNIT_DIR/$UNIT-boot.timer" \
+    "$UNIT_DIR/$UNIT-boot-schedule.service" "$UNIT_DIR/$UNIT-boot-schedule.timer"
   sctl daemon-reload >/dev/null 2>&1
   [ -d "$WORK" ] && rm -rf "$WORK"
   return 0

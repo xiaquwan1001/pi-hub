@@ -5,6 +5,38 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.26.0 — 2026-12-11（预约启动 B-1 + 运行中发送 steer B-2）
+
+**`boot-sessions.json` 支持 `at` / `every` / `windowMinutes`，timer 拆成两对**
+
+- 新增可选字段（版本仍为 1）：`at`（`YYYY-MM-DDTHH:MM`，本地时区，一次性）、`every`（5 段 cron，周期）、
+  `windowMinutes`（整数 1-120，默认 10）。`at` 与 `every` 同时写 / `windowMinutes` 越界 / 格式坏 = 配置错误（exit 2）。
+- 判定抽成纯函数 `scheduleDecision(item, nowMs, lastRunMs)`（`src/boot.mjs` 导出，不碰磁盘/网络）：
+  `not_due` / `expired_at` / `ran_recently` / `ok`；落点是 `planBootSessions` 判定链**最前面**（在 live 判定与任何
+  `openSession`/`promptSession` 之前）—— 已在跑的会话不会因预约到点而收到消息。
+- 去重状态 `~/.config/pi-hub/boot-state.json`（`{version:1,runs:{<realpath(项目根)>:ISO8601}}`）：只在 `BOOT ok` 后写，
+  `at` 与 `every` 共用；同一窗口内 timer 二次触发 ⇒ `skip reason=ran_recently`，不重复拉起。
+- 补跑上界 **23h**（不是 24h）：pi-auto 的 `BOOT_INBOX_STALE_MS=24h`，(23h,24h] 补跑只会拉起一个空转会话。
+- systemd 从一对拆成**两对**（`desktop-gate` 冲突所致：`awaitDesktopGate` 过了 grace 仍先 probe 一次，
+  单 timer 加 `OnCalendar` 会让人在电脑前时预约永远不跑）：
+  - `pi-hub-boot.{service,timer}`：`OnBootSec=90s` / `Persistent=false` / `ExecStart=… boot --tick boot --wait-ready 60s --desktop-grace 5m`，
+    只跑无 `at`/`every` 的条目，保留桌面闸门；
+  - `pi-hub-boot-schedule.{service,timer}`（新）：`OnCalendar=*:0/5` / `Persistent=true` /
+    `ExecStart=… boot --tick schedule --wait-ready 60s`（**不带** `--desktop-grace`：预约优先），只跑预约条目，精度 ≤ 5 分钟。
+- CLI：`pi-hub boot --tick <boot|schedule|all>`（缺省 `all`）。`install` 写 4 个 unit、enable 两个 timer；
+  `uninstall` 同步删两个新 unit。
+- 测试：新增 `test/boot-schedule.mjs`（12 类边界 + cron/at 解析器 + state 读坏/写失败 + tick 分流），
+  `test/boot.mjs` 补「已 live 的条目预约到点 ⇒ reason=live 且一次 HTTP 都不发」，`test/install.mjs` 改两对 unit 断言。
+
+### 客户端：运行中发送默认「插队」（B-2）
+
+- 网页输入栏新增 `#btn-send-mode`（`⇥ 插队` / `⏳ 排队`），默认插队：会话 `status=running` 时发送走
+  `prompt` + `streamingBehavior:"steer"`（服务端本来就有，客户端此前硬编码 `followUp`）；
+  选「排队」才发 `followUp`。持久化在 `localStorage["pi-hub.streamingSendMode"]`。
+- 安卓同款（`Settings.streamingSendMode`，缺省 `steer`；`Api.kt` 的 send 路径与 `Ui.kt` 输入栏切换控件）。
+- 测试：新增 `test/web-steer.mjs`（6 条静态断言）；真机取证（MDX5T20730009849，0.17.9 debug）：
+  插队 ⇒ SSE `user_message` 落在本轮内（assistant 仍在生成）；排队 ⇒ 落到本轮 `turn_end` 之后。
+
 ## v0.25.7 — 2026-12-10
 
 **HTTPS 接线（`pi-hub install --tls-init`）+ 三处真实 bug**

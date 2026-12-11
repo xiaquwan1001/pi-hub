@@ -1,0 +1,20 @@
+[Unit]
+Description=pi-hub 预约会话（每 5 分钟：按 boot-sessions.json 的 at/every 判定后拉起）
+# 与 pi-hub-boot.service 同一套要求：hub 起不来时拉会话没有对象（每条都会 skip）。
+Requires=pi-hub.service
+After=pi-hub.service
+
+[Service]
+Type=oneshot
+# __NODE__ / __ENTRY__ 由 `pi-hub install` 渲染成本机绝对路径（同 pi-hub.service）。
+# --tick schedule：只判 at/every 条目（无时间字段的归 pi-hub-boot.timer）。
+# **没有 --desktop-grace**：预约优先 —— 人坐在电脑前也要在预约点拉起
+# （开机那一批才需要避让人，见 src/desktop-gate.mjs）。
+# --wait-ready 60s：After= 只保证顺序，不保证 /v1/health 能应答。
+ExecStart=__NODE__ __ENTRY__ boot --tick schedule --wait-ready 60s
+WorkingDirectory=__HOME__
+# oneshot 失败不重启：判定是幂等的，下一拍（5 min 后）会重放；反复重启只会把 journal 刷满。
+# 预算 = 等 hub 60 s + 一次 HTTP openSession，3 min 已经宽松。
+TimeoutStartSec=180
+
+# 没有 [Install]：本单元只由 pi-hub-boot-schedule.timer 触发，`pi-hub install` enable 的是 timer。

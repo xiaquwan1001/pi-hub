@@ -136,7 +136,11 @@
             <input id="doc-input" type="file" hidden />
             <span>📎</span>
           </label>
-          <!-- 发送键永远在（F9）：执行中也照样发，服务端自己排队 follow-up；停止键只在执行中出现 -->
+          <!-- 执行中发送方式（r11 契约 B）：默认「⇥ 插队」= steer（立即生效），点一下切「⏳ 排队」= followUp -->
+          <button id="btn-send-mode" class="btn sendmode" type="button"
+                  aria-label="运行中发送方式：插队"
+                  title="运行中发送方式：插队（点一下改成排队）">⇥ 插队</button>
+          <!-- 发送键永远在（F9）：执行中也照样发，服务端按上面的模式插队/排队；停止键只在执行中出现 -->
           <button id="btn-send" class="btn primary send" type="button">发送</button>
           <button id="btn-stop" class="btn danger send" type="button" hidden>停止</button>
         </div>

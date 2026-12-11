@@ -118,6 +118,8 @@ const STORE_KEYS = {
   readAt: "pihub.readAt",
   /** 已「收起全部过程」的会话（id → 1，JSON）：顶栏 ⋯ 那一条的开关状态（见 model.js#parseProcessFolded）。 */
   processFolded: "pihub.processFolded",
+  /** 执行中发送方式（r11-boot-steer 契约 B 指定的键名，不是 `pihub.*`）：`steer` 插队 / `followUp` 排队。 */
+  streamingSendMode: "pi-hub.streamingSendMode",
 };
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
 const AUTHED_KEY = "pihub.authed";
@@ -191,6 +193,8 @@ const state = {
   levels: [],
   level: null,
   streaming: false,
+  /** 执行中发送方式（r11 契约 B）：`steer` = 立即插队（默认），`followUp` = 等这轮说完（显式切换）。 */
+  streamingSendMode: "steer",
   images: [],
   docs: [],
   stats: null,
@@ -2829,6 +2833,31 @@ function renderUiRequest(ev) {
 
 // ---------- 发送 / 附件 ----------
 
+/**
+ * 执行中发送方式（r11-boot-steer 契约 B）：`steer` = 立即插队（默认，pi TUI 原生语义），
+ * `followUp` = 等这一轮说完再发（旧行为，留作显式切换）。
+ * 服务端 `readStreamingBehavior` 只认这两个值；坏值/缺省一律按 steer。
+ */
+function normalizeStreamingSendMode(value) {
+  return value === "followUp" ? "followUp" : "steer";
+}
+
+/** 把当前发送方式画到发送键左边的切换键上（文案与 aria-label 一起改，读屏可读）。 */
+function renderSendMode() {
+  const steer = state.streamingSendMode !== "followUp";
+  const label = `运行中发送方式：${steer ? "插队" : "排队"}`;
+  const btn = $("btn-send-mode");
+  btn.textContent = steer ? "⇥ 插队" : "⏳ 排队";
+  btn.setAttribute("aria-label", label);
+  btn.title = `${label}（点一下改成${steer ? "排队" : "插队"}）`;
+}
+
+function toggleSendMode() {
+  state.streamingSendMode = state.streamingSendMode === "followUp" ? "steer" : "followUp";
+  store(STORE_KEYS.streamingSendMode, state.streamingSendMode);
+  renderSendMode();
+}
+
 function autosize() {
   const el = $("prompt");
   el.style.height = "auto";
@@ -2969,11 +2998,14 @@ async function send() {
     input.focus();
     const body = { text: finalText };
     if (images.length) body.images = images;
-    // F9：执行中发送必须显式声明排队语义（服务端 readStreamingBehavior 只认 steer/followUp），
-    // 不传就会被 pi 以 409 prompt_rejected 拒掉（W-VERIFY 实测）。
-    if (state.streaming) body.streamingBehavior = "followUp";
+    // F9 + r11 契约 B：执行中发送必须显式声明语义（服务端 readStreamingBehavior 只认 steer/followUp，
+    // 不传就会被 pi 以 409 prompt_rejected 拒掉，W-VERIFY 实测）。默认插队，只显式「排队」时才用 followUp。
+    if (state.streaming) {
+      if (state.streamingSendMode === "followUp") body.streamingBehavior = "followUp";
+      else body.streamingBehavior = "steer";
+    }
     const data = await api(`/v1/sessions/${id}/prompt`, { method: "POST", body });
-    // 执行中发送（F9）：服务端自行排队 follow-up，UI 只提示一句，不改 streaming 也不清流
+    // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
     if (data?.disposition === "queued") toast("已排队（正在生成）");
     setStreamingUi(true);
   } catch (err) {
@@ -4587,6 +4619,8 @@ function wire() {
   });
   $("btn-send").addEventListener("click", send);
   $("btn-stop").addEventListener("click", stop);
+  $("btn-send-mode").addEventListener("click", toggleSendMode);
+  renderSendMode();
   $("image-input").addEventListener("change", async (event) => {
     await addImages([...event.target.files]);
     event.target.value = "";
@@ -4901,6 +4935,8 @@ async function boot() {
   state.readAt = loadReadAt();
   // 「收起全部过程」开关也回放：坏数据由 parseProcessFolded 吃掉
   state.processFolded = parseProcessFolded(store(STORE_KEYS.processFolded));
+  // 执行中发送方式（r11 契约 B）：默认插队，用户切换过就跨刷新保持（坏值归一成 steer）
+  state.streamingSendMode = normalizeStreamingSendMode(store(STORE_KEYS.streamingSendMode));
   // 切回前台算「看到了」：后台期间攒下的更新在回来那一刻清掉未读
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") noteCurrentRead();
