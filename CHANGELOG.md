@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.27.1 — 2026-12-11（CLI：老 hub 场景的版本错配读数）
+
+**「npm 升级了但服务没重启」不再被误报成「磁盘版本读不到」**
+
+- `pi-hub status` / `update --check`：运行中的 hub 若是 < 0.27.0（`/v1/health` 没有 `installedVersion`），
+  旧实现会打出「磁盘版本读不到」—— 而 CLI 自己就装在磁盘上、完全能读本份 `package.json`。
+  现在用本地读到的版本兜底，实测（进程 v0.26.2 / 磁盘 v0.27.0）打出
+  `版本  进程 v0.26.2 / 磁盘 v0.27.0  ⚠ 版本不一致：重启后生效（pi-hub restart）`。
+- `status` 的「本版更新」段改以**本地 CHANGELOG** 为准：运行中进程的 `currentNotes` 会比磁盘旧，
+  以前会打出「本版更新 v0.26.2 / 有新版 v0.26.2 → v0.27.0」的自相矛盾读数。
+- 测试：`test/cli-restart-guard.mjs` 补两条（老 hub + 本地版本不一致/一致），证明兜底真的生效。
+
 ## v0.27.0 — 2026-12-11（服务端↔web 解耦 + 客户端协议独立 + 稳定性运维协议）
 
 **web 变成可替换的构建产物；协议有了单一真源与机检门；重启/停服前先看清会打断谁**
