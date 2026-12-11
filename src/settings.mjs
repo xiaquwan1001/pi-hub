@@ -89,6 +89,7 @@ export function readSettings(configDir = defaultConfigDir()) {
     extraSessionDirs: [],
     updateCommand: null,
     allowSelfUpdate: null,
+    resumeAfterRestart: null,
     warnings: [],
     error: null,
     corrupt: false,
@@ -135,6 +136,10 @@ export function readSettings(configDir = defaultConfigDir()) {
   if (parsed.allowSelfUpdate !== undefined) {
     if (typeof parsed.allowSelfUpdate === "boolean") out.allowSelfUpdate = parsed.allowSelfUpdate;
     else out.warnings.push(`${file} 的 allowSelfUpdate 必须是布尔值，已忽略：${JSON.stringify(parsed.allowSelfUpdate)}`);
+  }
+  if (parsed.resumeAfterRestart !== undefined) {
+    if (typeof parsed.resumeAfterRestart === "boolean") out.resumeAfterRestart = parsed.resumeAfterRestart;
+    else out.warnings.push(`${file} 的 resumeAfterRestart 必须是布尔值，已忽略：${JSON.stringify(parsed.resumeAfterRestart)}`);
   }
   return out;
 }
@@ -194,6 +199,20 @@ export function resolveAllowSelfUpdate({ env = process.env, configDir = defaultC
 }
 
 /**
+ * 重启后是否恢复中断会话的开关，三源优先级：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART`(1/0) > legacy。
+ * `value:null` = 这一层没给值（调用方回落到 legacy admin.json 或默认 false）。
+ * @returns {{value:boolean|null, source:"settings"|"env"|"default", file:string}}
+ */
+export function resolveResumeAfterRestart({ env = process.env, configDir = defaultConfigDir() } = {}) {
+  const settings = readSettings(configDir);
+  if (settings.resumeAfterRestart !== null) return { value: settings.resumeAfterRestart, source: "settings", file: settings.file };
+  const fromEnv = String(env.PI_HUB_RESUME_AFTER_RESTART ?? "").trim();
+  if (fromEnv === "1") return { value: true, source: "env", file: settings.file };
+  if (fromEnv === "0") return { value: false, source: "env", file: settings.file };
+  return { value: null, source: "default", file: settings.file };
+}
+
+/**
  * `pi-hub status` / `pi-hub install` 的「部署配置来源」表（只报 r9 的三项；maxLive 另有一行）。
  * 目的是让「少数据」一眼可见：实例没有 unit env 时，这几行会写 `默认` 而不是默默什么都不扫。
  * @returns {Array<{key:string, value:any, source:string, file:string}>}
@@ -233,7 +252,7 @@ export function resolveMaxLive({ env = process.env, configDir = defaultConfigDir
 
 /**
  * 写设置（浅合并：保留未知键，避免把未来版本的字段冲掉）。
- * @param {{maxLive?:number|string|null, extraSessionDirs?:string[]|null, updateCommand?:string|null, allowSelfUpdate?:boolean|null}} patch
+ * @param {{maxLive?:number|string|null, extraSessionDirs?:string[]|null, updateCommand?:string|null, allowSelfUpdate?:boolean|null, resumeAfterRestart?:boolean|null}} patch
  *   传 `null` = 删掉这一项（回落到 env/默认）
  * @returns {{file:string, raw:object, maxLive:number|null, warnings:string[], effective:{value:number,source:string}}}
  */
@@ -278,6 +297,11 @@ export function saveSettings(patch = {}, configDir = defaultConfigDir()) {
     if (patch.allowSelfUpdate === null) delete raw.allowSelfUpdate;
     else if (typeof patch.allowSelfUpdate === "boolean") raw.allowSelfUpdate = patch.allowSelfUpdate;
     else throw new Error(`allowSelfUpdate 必须是布尔值（收到 ${JSON.stringify(patch.allowSelfUpdate)}）`);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "resumeAfterRestart")) {
+    if (patch.resumeAfterRestart === null) delete raw.resumeAfterRestart;
+    else if (typeof patch.resumeAfterRestart === "boolean") raw.resumeAfterRestart = patch.resumeAfterRestart;
+    else throw new Error(`resumeAfterRestart 必须是布尔值（收到 ${JSON.stringify(patch.resumeAfterRestart)}）`);
   }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}`;

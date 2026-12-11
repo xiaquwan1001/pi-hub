@@ -19,7 +19,7 @@ import { HttpError } from "./registry.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
 // 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
-import { defaultConfigDir, resolveAllowSelfUpdate, resolveUpdateCommand } from "./settings.mjs";
+import { defaultConfigDir, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -125,6 +125,88 @@ export function readLogTail(file, maxChars = LOG_TAIL_CHARS) {
   }
 }
 
+/** 重启意图文件：CLI 在发信号前写，hub 在 SIGTERM 时读；新进程消费后删。 */
+export const RESTART_INTENT_FILE = "restart-intent.json";
+/** 意图/快照的有效期：超过 10 min 的重启不再自动拉会话（避免隔夜 start 复活旧会话）。 */
+export const RESTART_RESUME_MAX_AGE_MS = 10 * 60 * 1000;
+
+/** 读重启意图；坏文件/不存在一律 null（不阻止重启）。 */
+export function readRestartIntent(configDir) {
+  const file = path.join(configDir, RESTART_INTENT_FILE);
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!data || typeof data !== "object") return null;
+    if (data.version !== 1) return null;
+    if (!Number.isFinite(Date.parse(data.at ?? ""))) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** 写重启意图（CLI 与 admin 走同一格式，字段冻结）：`{version:1, at, pid, source, resume?}`。 */
+export function writeRestartIntent(configDir, { source = "cli", resume = null, now = Date.now() } = {}) {
+  const file = path.join(configDir, RESTART_INTENT_FILE);
+  const payload = { version: 1, at: new Date(now).toISOString(), pid: process.pid, source };
+  if (typeof resume === "boolean") payload.resume = resume;
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+  return payload;
+}
+
+/** 删重启意图（消费完成 / 重启失败回滚）；不存在也算成功。 */
+export function clearRestartIntent(configDir) {
+  try {
+    fs.unlinkSync(path.join(configDir, RESTART_INTENT_FILE));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 意图是否仍然新鲜（≤10 min）。 */
+export function restartIntentFresh(intent, { now = Date.now() } = {}) {
+  if (!intent) return false;
+  const at = Date.parse(intent.at ?? "");
+  return Number.isFinite(at) && now - at <= RESTART_RESUME_MAX_AGE_MS && now >= at - 60_000;
+}
+
+/** 读运行中进程自己的安装版本（package.json.version）；读不到 null。 */
+export function readPackageVersion(pkgJsonPath) {
+  try {
+    const data = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+    return typeof data.version === "string" && data.version ? data.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读 web 构建产物的版本：root 可能是 `web/dist`（pickWebRoot 命中）也可能是 `web/`（dev）。
+ * 无 dist / 坏 .build.json → null。
+ */
+export function readWebAssetsVersion(root) {
+  if (!root) return null;
+  const candidates = [path.join(root, ".build.json"), path.join(root, "dist", ".build.json")];
+  for (const file of candidates) {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (typeof data.version === "string" && data.version) return data.version;
+    } catch {
+      // 下一个候选
+    }
+  }
+  return null;
+}
+
+/** K1 的纯度判定（纯函数，测试直接断言）：任一无值 → false（不制造假警）。 */
+export function versionSkewInfo({ version = null, installedVersion = null, assetsAtBoot = null, assetsNow = null } = {}) {
+  return {
+    versionSkew: Boolean(version && installedVersion && version !== installedVersion),
+    webAssetsSkew: Boolean(assetsAtBoot && assetsNow && assetsAtBoot !== assetsNow),
+  };
+}
+
 /** `admin.json`：目前只有 `resumeAfterRestart` 一项。 */
 export function readAdminSettings(configDir) {
   const raw = readState(configDir, STATE_FILES.admin) ?? {};
@@ -217,15 +299,14 @@ export function snapshotLiveSessions(registry, { at = new Date().toISOString() }
 }
 
 /**
- * 重启后要不要恢复：显式 env（`PI_HUB_RESUME_AFTER_RESTART`，测试/容器用）>
- * 本次重启请求里的 `resume`（用户在确认框里选的）> `admin.json.resumeAfterRestart`。
- * 默认 false：宁可只在 UI 报「中断了 N 个会话」，也不擅自起子进程。
+ * 重启后要不要恢复：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json`，
+ * 另外显式请求里的 `resume`（`pendingRestart.resume`）最优先。默认 false：宁可只在 UI 报
+ * 「中断了 N 个会话」，也不擅自起子进程。
  */
-export function resumeEnabled({ settings = {}, env = process.env, pendingRestart = null } = {}) {
-  const fromEnv = env.PI_HUB_RESUME_AFTER_RESTART;
-  if (fromEnv === "1") return true;
-  if (fromEnv === "0") return false;
+export function resumeEnabled({ settings = {}, env = process.env, pendingRestart = null, configDir = null } = {}) {
   if (pendingRestart && typeof pendingRestart.resume === "boolean") return pendingRestart.resume;
+  const resolved = resolveResumeAfterRestart({ env, configDir: configDir ?? defaultConfigDir() });
+  if (resolved.value !== null) return resolved.value;
   return settings.resumeAfterRestart === true;
 }
 
@@ -426,7 +507,7 @@ export class AdminControl {
       updateMethod: this.updateCommand.label,
       updateMethodSource: this.updateCommandSource,
       updateHint: canUpdate ? null : selfUpdateHint(this.env, this.configDir),
-      resumeAfterRestart: settings.resumeAfterRestart,
+      resumeAfterRestart: resolveResumeAfterRestart({ env: this.env, configDir: this.configDir }).value ?? settings.resumeAfterRestart,
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
       interrupted: this.interruptedRows(),
@@ -442,20 +523,31 @@ export class AdminControl {
    * 把当前 live 会话写进 `interrupted.json`（重启请求与 SIGTERM 都走这里）。
    * 恢复开关关着时快照**照样要写**：客户端靠它说「上次重启中断了 N 个会话」。
    */
+  /**
+   * 把当前 live 会话写进 `interrupted.json`（重启意图与 SIGTERM 都走这里）。
+   * `intent` 区分「重启」与「普通停止」：只有重启意图 + ≤10 min 的快照才会被新进程恢复。
+   * 开关关着时快照**照样要写**：UI 靠它说「上次中断了 N 个会话」。
+   */
   captureInterrupted({ reason = "restart" } = {}) {
     const at = new Date(this.now()).toISOString();
+    const intent = readRestartIntent(this.configDir);
+    const fresh = restartIntentFresh(intent, { now: this.now() });
     const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({ ...row, resumed: false, reason: null }));
-    this.write(STATE_FILES.interrupted, { at, reason, sessions });
+    const payload = { at, reason, intent: fresh ? "restart" : "stop", sessions };
+    if (fresh && typeof intent.resume === "boolean") payload.resume = intent.resume;
+    this.write(STATE_FILES.interrupted, payload);
     return sessions;
   }
 
-  /** `POST /v1/admin/settings`：持久化「重启后恢复」开关。 */
+  /** `POST /v1/admin/settings`：持久化「重启后恢复」开关（settings.json 为准，admin.json 兼容写）。 */
   saveSettings({ resumeAfterRestart } = {}) {
     if (typeof resumeAfterRestart !== "boolean") {
       throw new HttpError(400, "resumeAfterRestart must be a boolean", "invalid_setting");
     }
-    const settings = writeAdminSettings(this.configDir, { resumeAfterRestart });
-    return { ok: true, resumeAfterRestart: settings.resumeAfterRestart };
+    // 先写 settings.json（新真源；写失败直接报错），再镜像写 legacy admin.json。
+    saveSettingsFile({ resumeAfterRestart }, this.configDir);
+    writeAdminSettings(this.configDir, { resumeAfterRestart });
+    return { ok: true, resumeAfterRestart };
   }
 
   /** `POST /v1/admin/restart`：快照 → 落盘 → spawn → 安排退出，返回 202 的正文。 */
@@ -468,8 +560,11 @@ export class AdminControl {
     // 归属探测在快照之前：探测失败也只是回退 reexec，不该白写一张中断快照。
     const mode = await this.restartMode();
     const at = new Date(this.now()).toISOString();
-    // 请求里没给 resume 就按持久化开关走（别把「没说」当成「不要」把设置压掉）。
-    const resumeFlag = typeof resume === "boolean" ? resume : this.settings.resumeAfterRestart;
+    // 请求里没给 resume 就按持久化开关走（三源：settings.json > env > legacy）。
+    const resolvedResume = resolveResumeAfterRestart({ env: this.env, configDir: this.configDir });
+    const resumeFlag = typeof resume === "boolean" ? resume : (resolvedResume.value ?? this.settings.resumeAfterRestart);
+    // 意图必须先落盘：captureInterrupted 靠它把快照标成 restart（普通 stop 不恢复）。
+    writeRestartIntent(this.configDir, { source: "admin", resume: resumeFlag, now: this.now() });
     // 先快照：spawn 之后 live 会话会开始退，那时候再取就只剩空表。
     const live = this.captureInterrupted({ reason: "restart" });
     const record = {
@@ -488,6 +583,7 @@ export class AdminControl {
       this.#spawnRestart({ id, mode });
     } catch (err) {
       this.restartInProgress = false;
+      clearRestartIntent(this.configDir);
       this.write(STATE_FILES.restart, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
       throw new HttpError(500, `cannot spawn restart: ${err?.message ?? err}`, "spawn_failed");
     }
@@ -558,9 +654,26 @@ export class AdminControl {
     const envId = this.env.PI_HUB_RESTART_ID ?? null;
     const recent = record ? this.now() - Date.parse(record.at ?? 0) <= PENDING_RESTART_MAX_AGE_MS : false;
     const matched = Boolean(record) && (envId ? record.id === envId : PENDING_STATES.has(record.state) && recent);
-    const enabled = resumeEnabled({ settings: this.settings, env: this.env, pendingRestart: matched ? record : null });
     const snapshot = this.read(STATE_FILES.interrupted);
     const rows = Array.isArray(snapshot) ? snapshot : (snapshot?.sessions ?? []);
+    const intent = readRestartIntent(this.configDir);
+    // 恢复前提：快照是**重启**留下的（intent:"restart"，或 admin 重启记录 matched），且 ≤10 min。
+    const snapshotAt = Date.parse(snapshot?.at ?? "");
+    const snapshotAgeOk = Number.isFinite(snapshotAt) && this.now() - snapshotAt <= RESTART_RESUME_MAX_AGE_MS && this.now() >= snapshotAt - 60_000;
+    const isRestart = snapshot?.intent === "restart" || (matched && (!snapshot?.intent || snapshot.intent === "restart"));
+    const requested = typeof snapshot?.resume === "boolean" ? snapshot.resume : null;
+    let enabled = false;
+    let skipReason = "not_a_restart";
+    if (!isRestart) skipReason = "not_a_restart";
+    else if (!snapshotAgeOk) skipReason = "expired";
+    else if (requested === false) skipReason = "resume_disabled";
+    else if (requested === true) enabled = true;
+    else {
+      enabled = resumeEnabled({ settings: this.settings, env: this.env, configDir: this.configDir });
+      skipReason = enabled ? "not_attempted" : "resume_disabled";
+    }
+    // 意图一旦被消费（无论恢复与否）就清掉，避免下一次 stop/start 误判。
+    if (isRestart || intent) clearRestartIntent(this.configDir);
     const plan = planResume({ interrupted: rows, enabled });
     const applied = plan.enabled
       ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log })
@@ -572,11 +685,12 @@ export class AdminControl {
       this.write(STATE_FILES.interrupted, {
         at: snapshot?.at ?? startedAt,
         reason: snapshot?.reason ?? "restart",
+        intent: snapshot?.intent ?? (matched ? "restart" : "stop"),
         resume: enabled,
         sessions: rows.map((row) => ({
           ...row,
           resumed: resumedIds.has(row.sessionId),
-          reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? (enabled ? "not_attempted" : "resume_disabled")),
+          reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
         })),
       });
     }

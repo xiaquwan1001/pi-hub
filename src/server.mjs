@@ -3,6 +3,7 @@ import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById } from "./session-owner.mjs";
@@ -13,7 +14,7 @@ import { subagentSummary, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagen
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
-import { mimeForFile, serveStatic, webEnabled } from "./static.mjs";
+import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
 import { createWebSurface } from "./web-surface.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
@@ -22,7 +23,7 @@ import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsCoverLoopback, allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
-import { AdminControl, RESTART_EXIT_DELAY_MS } from "./admin.mjs";
+import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsVersion, versionSkewInfo } from "./admin.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { readTlsConfig } from "./tls.mjs";
@@ -1196,6 +1197,20 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
 
   /** 进程启动时间（`/v1/health.startedAt`；客户端靠它算「重启成功了没」/运行时长）。 */
   const startedAt = new Date().toISOString();
+  // K1 版本错配可见性：本进程安装前缀里的 package.json（磁盘版本）与启动时的 web 资产版本。
+  // 磁盘被 `npm i -g` 换过而进程没重启时，这两个字段就会亮；不读会话内容、不写盘。
+  const SELF_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+  const installedVersionAtBoot = readPackageVersion(SELF_PKG);
+  const assetsAtBoot = readWebAssetsVersion(webRoot());
+  // 当前 dist 版本最多缓存 5 s：health 是高频轮询，每次读文件会拖慢。
+  let assetsNowCache = { at: 0, value: assetsAtBoot };
+  const currentAssetsVersion = () => {
+    const now = Date.now();
+    if (now - assetsNowCache.at < 5000) return assetsNowCache.value;
+    const value = readWebAssetsVersion(webRoot());
+    assetsNowCache = { at: now, value };
+    return value;
+  };
 
   let exitingForRestart = false;
   /**
@@ -1486,9 +1501,22 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
         const piVersion = piVersionSnapshot();
+        const installedVersion = readPackageVersion(SELF_PKG);
+        const webAssetsVersion = currentAssetsVersion();
+        const skew = versionSkewInfo({
+          version: HUB_VERSION,
+          installedVersion,
+          assetsAtBoot,
+          assetsNow: webAssetsVersion,
+        });
         return json(res, 200, {
           ok: true,
           version: HUB_VERSION,
+          // K1（只增）：旧进程 + 新磁盘包 / 新 dist 的错配可见性。任一无值 → false，不造假警。
+          installedVersion,
+          versionSkew: skew.versionSkew,
+          webAssetsVersion,
+          webAssetsSkew: skew.webAssetsSkew,
           liveSessions: registry.list().length,
           // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
           liveLimit: resolveMaxLive(),
