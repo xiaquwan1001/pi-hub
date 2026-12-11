@@ -185,7 +185,10 @@ try {
   {
     check("resolveStaticPath 拒绝 ..", resolveStaticPath("/icons/../app.js") === null && resolveStaticPath("/../package.json") === null);
     check("resolveStaticPath 拒绝 root 外文件/未登记名", resolveStaticPath("/package.json") === null && resolveStaticPath("/src/server.mjs") === null);
-    check("resolveStaticPath 只放行 root 内白名单文件", resolveStaticPath("/app.js")?.endsWith("/web/app.js") === true);
+    check(
+      "resolveStaticPath 只放行 root 内白名单文件",
+      resolveStaticPath("/app.js") === fs.realpathSync(path.join(webRoot(), "app.js")),
+    );
     check("resolveStaticPath 拒绝非白名单扩展名", resolveStaticPath("/package.sh") === null && resolveStaticPath("/icons/icon.pdf") === null);
 
     for (const p of [
