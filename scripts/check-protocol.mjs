@@ -23,7 +23,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -374,9 +374,25 @@ export function extractDocCodes(md) {
 const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 /**
+ * 「契约声称消费、客户端还没落地」的**带过期时间的**例外（只给跨 lane 合并窗口用）。
+ *
+ * 为什么需要：`gap` 帧的客户端实现分属另外两条 lane（K = `web/app.js`、A = `Api.kt`），而本仓
+ * 合并顺序是 C→K→A。C 单独落地时客户端必然还没 `gap` 分支，若按四向对照硬 FAIL，C 永远
+ * 无法单独绿（它的 gate 就是本脚本 rc=0）。
+ *
+ * 棘轮：条目只能活到「客户端真的可测到消费」那一刻 —— 那时本条 FAIL（`PENDING_CLIENT_EVENTS 过期`），
+ * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
+ * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
+ */
+const PENDING_CLIENT_EVENTS = new Map([
+  ["gap", "LANE K(web)/A(android) 尚未合入；跨端断言由 suite 级 check-conn.mjs K5/K6 负责"],
+]);
+
+/**
  * 四向：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费。
  * FAIL 口径与端点门一致：源码有、契约没有 = FAIL；契约 stable 有、源码没有 = FAIL（legacy = WARN）；
- * 客户端用了契约未声明的 = FAIL；契约 `clients` 标注与实测不一致 = FAIL；文档表与契约不一致 = FAIL。
+ * 客户端用了契约未声明的 = FAIL；契约 `clients` 标注与实测不一致 = FAIL（`PENDING_CLIENT_EVENTS`
+ * 命中时降为 WARN，但一旦已可测到消费就 FAIL = 过期）；文档表与契约不一致 = FAIL。
  */
 export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, androidEvents, webCodes, androidCodes, docEvents, docCodes }) {
   const fails = [];
@@ -392,6 +408,21 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
     else fails.push(`契约有事件、源码没有：${e.type}（${e.id}）`);
   }
   // 事件：客户端
+  // 棘轮：PENDING 条目只允许活到客户端落地那一刻（已能测到消费 ⇒ 过期，必须删行）。
+  for (const [type, why] of PENDING_CLIENT_EVENTS) {
+    const e = events.find((x) => x.type === type);
+    if (!e) {
+      fails.push(`PENDING_CLIENT_EVENTS 过期：契约已无 ${type} 事件，删掉例外（${why}）`);
+      continue;
+    }
+    const landed = [
+      ["web", webEvents],
+      ["android", androidEvents],
+    ]
+      .filter(([label, consumed]) => consumed && consumed.has(type) && (e.clients ?? []).includes(label))
+      .map(([label]) => label);
+    if (landed.length) fails.push(`PENDING_CLIENT_EVENTS 过期：${type} 已可测到 ${landed.join("/")} 消费，删掉例外（${why}）`);
+  }
   for (const [label, consumed] of [
     ["web", webEvents],
     ["android", androidEvents],
@@ -401,7 +432,10 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
     for (const e of events) {
       const declared = (e.clients ?? []).includes(label);
       const measured = consumed.has(e.type);
-      if (declared && !measured) fails.push(`clients 标注 ${label} 但实测未消费：${e.type}`);
+      if (declared && !measured) {
+        if (PENDING_CLIENT_EVENTS.has(e.type)) warns.push(`${label} 尚未消费 ${e.type}（PENDING_CLIENT_EVENTS：${PENDING_CLIENT_EVENTS.get(e.type)}）`);
+        else fails.push(`clients 标注 ${label} 但实测未消费：${e.type}`);
+      }
       if (!declared && measured) fails.push(`实测 ${label} 消费但 clients 未标：${e.type}`);
     }
   }
@@ -599,6 +633,47 @@ function selftest() {
     fs.writeFileSync(docCopy, docOrig);
 
     ok("恢复后 rc=0（二次）", run() === 0);
+
+    // --- decouple-r2 C-CONN：连接层契约的坏样本必红 ---
+    const conn = base.connection;
+    write({ ...base, connection: { ...conn, stream: { ...conn.stream, replay: { ...conn.stream.replay, ringMax: 5000 } } } });
+    ok("契约 replay.ringMax 改成 5000（≠ CONNECTION.ringMax）→ exit 1", run() === 1);
+
+    write({ ...base, events: base.events.filter((e) => e.type !== "gap") });
+    ok("删 gap 事件 → exit 1", run() === 1);
+
+    write(base);
+    const webDirCopy = path.join(hubTmp, "web");
+    const silenceFile = fs
+      .readdirSync(webDirCopy)
+      .filter((f) => f.endsWith(".js"))
+      .map((f) => path.join(webDirCopy, f))
+      .find((f) => /FRAME_SILENCE_MS\s*=\s*[\d_]+/.test(fs.readFileSync(f, "utf8")));
+    if (!silenceFile) {
+      ok("web 静默阈值坏样本（web/*.js 找不到 FRAME_SILENCE_MS，门已无牙）", false);
+    } else {
+      const silenceOrig = fs.readFileSync(silenceFile, "utf8");
+      fs.writeFileSync(silenceFile, silenceOrig.replace(/FRAME_SILENCE_MS\s*=\s*[\d_]+/, "FRAME_SILENCE_MS = 30_000"));
+      ok("web FRAME_SILENCE_MS 改成 30_000 → exit 1", run() === 1);
+      fs.writeFileSync(silenceFile, silenceOrig);
+    }
+    ok("恢复后 rc=0（三次）", run() === 0);
+
+    // --- decouple-r2 C-CONN：PENDING_CLIENT_EVENTS 的过期棘轮（例外只能活到 K/A 合入）---
+    // 注意上面「事件 clients 抹掉 web」用的是非 pending 的 `text_delta`：真正的回归仍然硬红。
+    const scriptSrc = fs.readFileSync(scriptCopy, "utf8");
+    const pendingLines = scriptSrc.split("\n").filter((l) => /^\s*\["gap",/.test(l));
+    if (pendingLines.length === 0) {
+      ok("PENDING_CLIENT_EVENTS 已无 gap 例外（K/A 已合入，过期棘轮不适用）", true);
+    } else {
+      fs.writeFileSync(scriptCopy, scriptSrc.split("\n").filter((l) => !/^\s*\["gap",/.test(l)).join("\n"));
+      ok("PENDING_CLIENT_EVENTS 删掉 gap 条目（口径退回硬 FAIL）→ exit 1", run() === 1);
+      fs.writeFileSync(scriptCopy, scriptSrc);
+      fs.writeFileSync(webFile, webOrig + '\nswitch (1) {\n  case "gap":\n    break;\n}\n');
+      ok("web 已能测到 gap 消费（例外过期）→ exit 1", run() === 1);
+      fs.writeFileSync(webFile, webOrig);
+      ok("删除例外后恢复 rc=0（四次）", run() === 0);
+    }
     console.log(`SELFTEST ${bad === 0 ? "OK" : "FAIL"}`);
     process.exit(bad === 0 ? 0 : 1);
   } finally {
@@ -665,6 +740,81 @@ const wire = analyzeWire({
 fails.push(...wire.fails);
 warns.push(...wire.warns);
 
+/** 源码里的数字字面量：`NAME = <digits>` 或 `NAME = Number(<env> || <digits>)`。 */
+function literalOf(text, name) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m =
+    text.match(new RegExp(`\\b${esc}\\b\\s*=\\s*Number\\([^)]*?\\|\\|\\s*(\\d[\\d_]*)\\b`)) ??
+    text.match(new RegExp(`\\b${esc}\\b\\s*=\\s*(\\d[\\d_]*)\\b`));
+  return m ? Number(m[1].replace(/_/g, "")) : null;
+}
+
+/** `NAME = CONNECTION.xxx`：从契约常量派生也合法（`CONNECTION` 本身由 runtime 对照钉死）。 */
+function derivedFromConnection(text, name, ref) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${esc}\\b\\s*=\\s*[^;\\n]*CONNECTION\\.${ref}\\b`).test(text);
+}
+
+/**
+ * 连接层契约（`decouple-r2` C-CONN）：契约 `connection.stream` ↔ 服务端副本常量。
+ *
+ * 只核本仓能看见的面：运行时 `CONNECTION`、《config.mjs》心跳默认值、两个 session 的`RING_MAX`、
+ * web **已存在**的静默阈值、`gap` 事件、`docs/PROTOCOL.md` 的「## 连接」节。web/android 三端常量对照
+ * 统一在 suite 级 `.pi/plans/decouple-r2/check-conn.mjs`（单仓门看不到另一仓的落盘节奏，在这里核会误红）。
+ */
+function checkConnection({ connection, serverConn, configText, sessionFiles, webTexts: webFileTexts, docMd, events }) {
+  if (!connection || typeof connection !== "object") {
+    return ["契约缺顶层 connection 段（C-CONN：SSE 连接语义的唯一真源）"];
+  }
+  const stream = connection.stream ?? {};
+  const heartbeat = stream.heartbeat ?? {};
+  const replay = stream.replay ?? {};
+  if (!stream.heartbeat || !stream.replay || !stream.reconnect) {
+    return ["契约 connection.stream 缺 heartbeat/replay/reconnect（C-CONN）"];
+  }
+  const fails = [];
+  if (!serverConn) {
+    fails.push("src/protocol.mjs 没有导出 CONNECTION（服务端连接常量失去单一真源）");
+  } else {
+    for (const [key, want] of [
+      ["heartbeatMs", heartbeat.intervalMs],
+      ["silenceMs", heartbeat.silenceMs],
+      ["ringMax", replay.ringMax],
+    ]) {
+      if (serverConn[key] !== want) {
+        fails.push(`src/protocol.mjs CONNECTION.${key} = ${JSON.stringify(serverConn[key])}，契约 ${JSON.stringify(want)}`);
+      }
+    }
+    if (JSON.stringify(serverConn.reconnect) !== JSON.stringify(stream.reconnect)) {
+      fails.push(`src/protocol.mjs CONNECTION.reconnect = ${JSON.stringify(serverConn.reconnect)}，契约 ${JSON.stringify(stream.reconnect)}`);
+    }
+  }
+  const hb = literalOf(configText ?? "", "HEARTBEAT_MS");
+  if (!(hb === heartbeat.intervalMs || (hb === null && derivedFromConnection(configText ?? "", "HEARTBEAT_MS", "heartbeatMs")))) {
+    fails.push(`src/config.mjs HEARTBEAT_MS 默认值 = ${hb}，契约 heartbeat.intervalMs = ${heartbeat.intervalMs}`);
+  }
+  for (const [file, text] of sessionFiles) {
+    if (text === null) {
+      fails.push(`缺 ${file}（无法核对 RING_MAX）`);
+      continue;
+    }
+    const v = literalOf(text, "RING_MAX");
+    if (!(v === replay.ringMax || (v === null && derivedFromConnection(text, "RING_MAX", "ringMax")))) {
+      fails.push(`${file} RING_MAX = ${v}，契约 replay.ringMax = ${replay.ringMax}（或引用 CONNECTION.ringMax）`);
+    }
+  }
+  const silence = literalOf((webFileTexts ?? []).join("\n"), "FRAME_SILENCE_MS");
+  if (silence !== null && silence !== heartbeat.silenceMs) {
+    fails.push(`web FRAME_SILENCE_MS = ${silence}，契约 heartbeat.silenceMs = ${heartbeat.silenceMs}`);
+  }
+  if (!(events ?? []).some((e) => e?.type === replay.gapFrame)) {
+    fails.push(`契约 events[] 缺 ${JSON.stringify(replay.gapFrame)} 事件（connection.stream.replay.gapFrame）`);
+  }
+  if (!docMd) fails.push("缺 docs/PROTOCOL.md（连接语义必须有散文入口）");
+  else if (!/^##\s+连接/m.test(docMd)) fails.push("docs/PROTOCOL.md 缺「## 连接」一节（C-CONN 语义的散文入口）");
+  return fails;
+}
+
 // 协议版本：契约顶层 `protocolVersion` 必须与服务端回给客户端的常量一致（protocol-r2）。
 const protocolSrc = path.join(HUB, "src/protocol.mjs");
 const declaredVersion = Number(
@@ -674,6 +824,25 @@ if (!Number.isInteger(declaredVersion)) fails.push("src/protocol.mjs 缺 PROTOCO
 else if (contractDoc.protocolVersion !== declaredVersion) {
   fails.push(`protocolVersion 不一致：契约 ${contractDoc.protocolVersion} / src/protocol.mjs ${declaredVersion}`);
 }
+
+// 连接层契约（decouple-r2 C-CONN）：运行时 import，不解析文本（导出形状本身也要对）。
+const serverConn = await import(pathToFileURL(protocolSrc).href)
+  .then((m) => m.CONNECTION ?? null)
+  .catch(() => null);
+fails.push(
+  ...checkConnection({
+    connection: contractDoc.connection,
+    serverConn,
+    configText: fs.existsSync(path.join(HUB, "src/config.mjs")) ? fs.readFileSync(path.join(HUB, "src/config.mjs"), "utf8") : null,
+    sessionFiles: ["pi-session.mjs", "attached-session.mjs"].map((f) => {
+      const p = path.join(HUB, "src", f);
+      return [`src/${f}`, fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null];
+    }),
+    webTexts,
+    docMd,
+    events,
+  }),
+);
 const both = contract.filter(
   (e) => (e.clients ?? []).includes("web") && (e.clients ?? []).includes("android"),
 ).length;

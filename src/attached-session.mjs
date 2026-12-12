@@ -26,8 +26,10 @@ import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readHistory } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
+import { CONNECTION } from "./protocol.mjs";
 
-const RING_MAX = 2000;
+/** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
+const RING_MAX = CONNECTION.ringMax;
 /** tail 轮询间隔：桌面写一行 → 手机最迟 500 ms 后看到（无 token 流，够用且不烧 CPU）。 */
 export const ATTACH_TAIL_MS = 500;
 /**
@@ -646,6 +648,19 @@ export class AttachedSession {
     for (const ev of this.ring) if (ev.seq > since) fn(ev);
     this.subscribers.add(fn);
     return () => this.subscribers.delete(fn);
+  }
+
+  /**
+   * 回放窗口（与 `LiveSession` 同口径，契约 `connection.stream.replay`）：
+   * `oldestSeq` = 环形缓冲首帧（空缓冲 = `latestSeq + 1`），`latestSeq` = 最后发出的 seq。
+   * @returns {{oldestSeq:number, latestSeq:number, epoch:string}}
+   */
+  replayWindow() {
+    return {
+      oldestSeq: this.ring.length ? this.ring[0].seq : this.seq + 1,
+      latestSeq: this.seq,
+      epoch: this.epoch,
+    };
   }
 
   /** attach 下没有「同一子进程改挂新会话」这回事（fork 是写命令，早被 409 挡下）。 */

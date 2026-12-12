@@ -6,8 +6,10 @@ import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { readOwner } from "./session-owner.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
+import { CONNECTION } from "./protocol.mjs";
 
-const RING_MAX = 2000;
+/** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
+const RING_MAX = CONNECTION.ringMax;
 /** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
 const UI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 /** 扩展没给 timeout 时，pending 表保留多久（超时后回答判 409）。 */
@@ -519,6 +521,20 @@ export class LiveSession {
     for (const ev of this.ring) if (ev.seq > since) fn(ev);
     this.subscribers.add(fn);
     return () => this.subscribers.delete(fn);
+  }
+
+  /**
+   * 回放窗口（`/events` 的 gap 判定口径，契约 `connection.stream.replay`）：
+   * `oldestSeq` = 环形缓冲里还能回放的第一帧，缓冲空时 = `latestSeq + 1`；
+   * `latestSeq` = 最后发出的 seq。客户端游标早于 `oldestSeq` 或超前 `latestSeq` ⇒ 中间那段已经不可回放。
+   * @returns {{oldestSeq:number, latestSeq:number, epoch:string}}
+   */
+  replayWindow() {
+    return {
+      oldestSeq: this.ring.length ? this.ring[0].seq : this.seq + 1,
+      latestSeq: this.seq,
+      epoch: this.epoch,
+    };
   }
 
   /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */

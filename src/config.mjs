@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveListen } from "./listen.mjs";
+import { CONNECTION } from "./protocol.mjs";
 
 export const HOME = os.homedir();
 export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".config", "pi-hub");
@@ -49,8 +50,8 @@ export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
  * 老调用方（`pi-hub boot` 计划、测试、banner）保留，**不要再拿它当唯一真源**。
  */
 export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
-/** SSE 心跳间隔（注释帧 + data 帧各一条）。 */
-export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || 15000);
+/** SSE 心跳间隔（注释帧 + data 帧各一条）：默认值 = 契约 `connection.stream.heartbeat.intervalMs`。 */
+export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || CONNECTION.heartbeatMs);
 export const EVICT_IDLE_MS = Number(process.env.PI_HUB_EVICT_IDLE_MS || 30000);
 export const AUTH_DISABLED = process.env.PI_HUB_NO_AUTH === "1";
 

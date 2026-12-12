@@ -95,6 +95,35 @@ for (const e of events) {
 }
 check("全部事件字段合法", badEv === 0, `${badEv} 条有问题`);
 
+// ---- 连接层契约（decouple-r2 C-CONN）：必填键 + gap 事件 ----
+const conn = doc?.connection;
+const connStream = conn?.stream ?? {};
+for (const [at, okv] of [
+  ["connection.transport", conn?.transport === "http+sse"],
+  ["connection.stream.endpointId", connStream.endpointId === "session-events"],
+  ["connection.stream.contentType", connStream.contentType === "text/event-stream; charset=utf-8"],
+  ["connection.stream.resume",
+    connStream.resume?.param === "since" && connStream.resume?.dedupe === "seq" &&
+    connStream.resume?.namespace === "epoch" && connStream.resume?.boundaryFrame === "live"],
+  ["connection.stream.heartbeat",
+    Number.isInteger(connStream.heartbeat?.intervalMs) && Number.isInteger(connStream.heartbeat?.silenceMs) &&
+    Array.isArray(connStream.heartbeat?.frames) && connStream.heartbeat.frames.includes("heartbeat")],
+  ["connection.stream.replay", Number.isInteger(connStream.replay?.ringMax) && connStream.replay?.gapFrame === "gap"],
+  ["connection.stream.reconnect",
+    Number.isInteger(connStream.reconnect?.baseMs) && Number.isInteger(connStream.reconnect?.factor) &&
+    Number.isInteger(connStream.reconnect?.maxMs) &&
+    JSON.stringify(connStream.reconnect?.giveUpOn) === JSON.stringify([401, 403, 404])],
+  ["connection.negotiation",
+    conn?.negotiation?.healthEndpointId === "health" && conn?.negotiation?.field === "protocolVersion" &&
+    JSON.stringify(conn?.negotiation?.compatible) === JSON.stringify([1])],
+]) {
+  check(`连接契约必填键 ${at}`, Boolean(okv));
+}
+check(
+  "events[] 含 gap（回放缺口帧）且 clients 覆盖 web/android",
+  events.some((e) => e?.type === "gap" && ["web", "android"].every((c) => (e.clients ?? []).includes(c))),
+);
+
 // ---- 错误码（protocol-r2）：契约副本的静态合法性 ----
 const errors = Array.isArray(doc?.errors) ? doc.errors : [];
 check("errors 是非空数组", errors.length > 0, `${errors.length} 条`);
