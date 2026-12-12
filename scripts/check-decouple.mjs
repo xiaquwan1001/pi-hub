@@ -11,10 +11,14 @@
  *      只允许在 `src/static.mjs` / `src/web-surface.mjs`；命中打印 `文件:行 名字`。
  *      边界：刻意不列 `tutorial.html` —— `pi-hub web --tutorial`（src/cli/web.mjs）与 reach.mjs 的
  *      排障提示合法地称呼这一页（CLI 开本地文件，不是服务端静态面）。注释行也扫（注释同样在教人耦合）。
- *   D2 服务端不得自己拼 web 目录路径读盘：**同一行**里既出现「web 目录引用」又有 `fs.*(` 读盘调用
- *      即算命中；例外只有 `src/static.mjs`。这是**刻意窄**的口径（不做数据流分析）：
+ *   D1/D2 的扫描面都是 `normalizeForScan(src)` 的产物（纯函数，见该函数注释）：先把同一表达式里的
+ *      静态字符串拼接 concat 成字面量（`"index" + ".html"` → `"index.html"`、模板串 `${X}` 的静态段），
+ *      再把跨行方法链 multiline 并回一行（`fs\n  .readFileSync(` → `fs.readFileSync(`）。
+ *      没有这层归一，上面两种写法就能绕过逐行正则（r13-fixups R13-3）。
+ *   D2 服务端不得自己拼 web 目录路径读盘：**同一行**（归一后）里既出现「web 目录引用」又有 `fs.*(`
+ *      读盘调用即算命中；例外只有 `src/static.mjs`。这是**刻意窄**的口径（不做数据流分析）：
  *      只认 `fs.readFileSync|readFile|createReadStream|statSync|lstatSync|readdirSync|realpathSync|
- *      existsSync|openSync(` 与 web 目录字面量（`"web"` / `"../web/…"` / PI_HUB_WEB_ROOT /
+ *      existsSync|openSync(` 与 web 目录字面量（`"web"` / `"web/…"` / `"../web/…"` / PI_HUB_WEB_ROOT /
  *      BUNDLED_WEB_ROOT / DIST_ROOT / `webRoot(`）；`/v1/web/*` 这种 API 路径不算。
  *      因此「版本戳经 admin.mjs 的 readWebAssetsVersion(webRoot())」与 `pi-hub web` 开教程页都不红；
  *      而 `fs.readFileSync(path.join(webRoot(), …))` 会红。
@@ -28,7 +32,8 @@
  *   D5 `package.json` 的 `files` 覆盖 protocol/web/docs/bin/src/systemd，且这些路径真实存在
  *      （发布包不残缺：契约、静态面、文档、CLI、服务端、unit 缺一个都装不起来）。
  *   `--selftest`：把**整份脚本**复制进夹具仓（`.tmp-tests/` 下 —— 父目录同源，第三方依赖按同样的
- *      目录链解析），6 类坏样本必须让检查器变红，恢复后必须再次变绿。判定逻辑只有一份。
+ *      目录链解析），11 类坏样本（6 条原有 + 5 条拼接/跨行绕过）必须让检查器变红，恢复后必须再次
+ *      变绿；另外直接断言 `normalizeForScan` 的归一结果（纯函数，不靠夹具）。判定逻辑只有一份。
  *
  * 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：未 `npm i`、缺 android 源码、
  *          缺 slots 等）。77 永远是灰，不是绿（规则 30）。
@@ -52,7 +57,7 @@ const WEB_ASSET_NAMES = ["index.html", "app.js", "style.css", "manifest.webmanif
 const D1_EXEMPT = new Set(["src/static.mjs", "src/web-surface.mjs"]);
 /** D2：只有静态托管模块可以拼 web 目录路径读盘。 */
 const D2_EXEMPT = new Set(["src/static.mjs"]);
-/** D2 的「web 目录引用」信号：相对路径进 web/、裸 "web" 段、root 常量、webRoot()。 */
+/** D2 的「web 目录引用」信号：相对路径进 web/、裸 "web" 段（含归一后带尾斜杠的 "web/…"）、root 常量、webRoot()。 */
 const WEB_DIR_REFS = [
   /\bPI_HUB_WEB_ROOT\b/,
   /\bBUNDLED_WEB_ROOT\b/,
@@ -60,6 +65,8 @@ const WEB_DIR_REFS = [
   /\bwebRoot\s*\(/,
   /["'`](?:\.\.?\/)+web\/[^"'`]*["'`]/,
   /["'`]web["'`]/,
+  // `"web" + "/x"` 归一成 `"web/x"`：原两条都不认这种写法，必须单独收（PLAN §1.3 点名的绕过口）。
+  /["'`]web\/[^"'`]*["'`]/,
 ];
 const FS_READ = /\bfs\.(?:readFileSync|readFile|createReadStream|statSync|lstatSync|readdirSync|realpathSync|existsSync|openSync)\s*\(/;
 /** D5：npm 包必须带上的顶层路径。 */
@@ -78,17 +85,217 @@ function mjsFiles(dir) {
   return out.sort();
 }
 
-/** 逐行扫描：`callback(line, lineNo, rel)` 返回非空即记为命中。 */
-function scanLines(files, callback) {
+// ---------- 扫描前归一（纯函数，D1/D2 共用） ----------
+/**
+ * D1/D2 的判据只认「源码写成了什么」，不认「写法绕了几道弯」。逐行正则于是有两个绕过口：
+ *   ① 同一表达式里把字符串拼起来：`"index" + ".html"`、`"web" + "/"`、模板串 `${X}` 的静态段；
+ *   ② 跨行写调用：`fs\n  .readFileSync(`。
+ * 所以先归一、再匹配（口径仍与原来一样窄，只是空白/换行不再能改变结果）：
+ *   - concat：连续静态字符串字面量按源码顺序接成一个字面量（模板串里可静态求值的 `${}` 也归进去）；
+ *   - multiline：以 `.` 开头的续行（跨行方法链）并回上一行。
+ * 纯函数：只读入参 src，不碰 fs；返回 [{ lineNo, text }]，lineNo 是归并**前**的物理行号（命中能直接 grep 到）。
+ * 边界（刻意不扩）：注释内容原样保留（注释行照旧逐行扫，但不会把注释里的 `"a" + "b"` 拼成命中）；
+ *   含动态 `${}` 的模板串与未知转义求不出静态值，保持原样；字符串/注释夹在 `+` 两侧时不归并。
+ */
+export function normalizeForScan(src) {
+  return joinContinuationLines(joinConcatLiterals(String(src)));
+}
+
+const ESCAPE_CHARS = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", 0: "\0", "'": "'", '"': '"', "`": "`", "\\": "\\" };
+const hasEscape = (ch) => Object.prototype.hasOwnProperty.call(ESCAPE_CHARS, ch);
+const isSpace = (ch) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+const countNewlines = (text) => (text.match(/\n/g) ?? []).length;
+
+function skipSpace(src, i) {
+  let j = i;
+  while (j < src.length && isSpace(src[j])) j++;
+  return j;
+}
+
+/** 二元 `+`（不是 `++` / `+=`）。 */
+const isBinaryPlus = (src, i) => src[i] === "+" && src[i + 1] !== "+" && src[i + 1] !== "=";
+
+/** 注释结束位置（`//` 到行尾、`/*` 到 `*\/` 之后）。 */
+function commentEnd(src, i) {
+  if (src[i + 1] === "/") {
+    const nl = src.indexOf("\n", i);
+    return nl === -1 ? src.length : nl;
+  }
+  const close = src.indexOf("*/", i + 2);
+  return close === -1 ? src.length : close + 2;
+}
+
+/**
+ * 读一个字面量：返回 { end, value }；value=null 表示静态求不出（含插值/未知转义），end 仍指向字面量之后。
+ * 非字面量起点返回 null（调用方按普通字符处理）。
+ */
+function readLiteral(src, i) {
+  const lead = src[i];
+  if (lead === "'" || lead === '"') return readQuoted(src, i);
+  if (lead === "`") return readTemplate(src, i);
+  return null;
+}
+
+function readQuoted(src, i) {
+  const quote = src[i];
+  let value = "";
+  let resolvable = true;
+  let j = i + 1;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === "\\") {
+      const esc = src[j + 1];
+      if (hasEscape(esc)) value += ESCAPE_CHARS[esc];
+      else resolvable = false;
+      j += 2;
+      continue;
+    }
+    if (ch === quote) return { end: j + 1, value: resolvable ? value : null };
+    if (ch === "\n") return { end: j, value: null };
+    value += ch;
+    j++;
+  }
+  return { end: src.length, value: null };
+}
+
+function readTemplate(src, i) {
+  let value = "";
+  let resolvable = true;
+  let j = i + 1;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === "\\") {
+      const esc = src[j + 1];
+      if (hasEscape(esc)) value += ESCAPE_CHARS[esc];
+      else resolvable = false;
+      j += 2;
+      continue;
+    }
+    if (ch === "`") return { end: j + 1, value: resolvable ? value : null };
+    if (ch === "$" && src[j + 1] === "{") {
+      const close = matchBrace(src, j + 1);
+      if (close === -1) return { end: src.length, value: null };
+      const sub = resolveStaticExpr(src.slice(j + 2, close - 1));
+      if (sub === null) resolvable = false;
+      else value += sub;
+      j = close;
+      continue;
+    }
+    value += ch;
+    j++;
+  }
+  return { end: src.length, value: null };
+}
+
+/** `${...}` 的结束位置（`}` 之后）；不配对返回 -1。嵌套字面量要跳过，否则 `}` 会数错。 */
+function matchBrace(src, open) {
+  let depth = 0;
+  let j = open;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === "/" && (src[j + 1] === "/" || src[j + 1] === "*")) {
+      j = commentEnd(src, j);
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const lit = readLiteral(src, j);
+      j = lit ? lit.end : j + 1;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return j + 1;
+    }
+    j++;
+  }
+  return -1;
+}
+
+/** `${expr}` 里只有静态字符串（或它们的 `+` 拼接）时返回其值；否则 null。 */
+function resolveStaticExpr(expr) {
+  const lit = readLiteral(expr, skipSpace(expr, 0));
+  if (!lit) return null;
+  const merged = mergeConcatLiterals(expr, lit);
+  if (merged.value === null) return null;
+  return skipSpace(expr, merged.end) >= expr.length ? merged.value : null;
+}
+
+/** 从已读到的第一个字面量出发，把同一表达式里连续拼的静态字符串接成一个。 */
+function mergeConcatLiterals(src, first) {
+  let value = first.value;
+  let end = first.end;
+  while (value !== null) {
+    const plus = skipSpace(src, end);
+    if (!isBinaryPlus(src, plus)) break;
+    const next = readLiteral(src, skipSpace(src, plus + 1));
+    if (!next || next.value === null) break;
+    value += next.value;
+    end = next.end;
+  }
+  return { value, end };
+}
+
+/** concat 归一：静态字符串拼接接成一个字面量（其余源码逐字节保留）。 */
+function joinConcatLiterals(src) {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && (src[i + 1] === "/" || src[i + 1] === "*")) {
+      const stop = commentEnd(src, i);
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const lit = readLiteral(src, i);
+    if (lit) {
+      const merged = mergeConcatLiterals(src, lit);
+      const span = src.slice(i, merged.end);
+      // 重写两种情形：真拼过（`"a" + "b"`）；或模板串里有可静态求值的 `${}`（`${X}` 的静态段）。
+      const rewrite = merged.value !== null && (merged.end !== lit.end || span.includes("${"));
+      // 把吃掉的新行补回去：虚拟行号必须等于物理行号（命中要能直接 grep 到原行）。
+      out += rewrite ? JSON.stringify(merged.value) + "\n".repeat(countNewlines(span)) : src.slice(i, lit.end);
+      i = merged.end;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** 续行尾部：停在标识符/括号/引号上才算「表达式没说完」（`;` `,` `{` 与中文注释不会中）。 */
+const CONTINUABLE_TAIL = /[A-Za-z0-9_$)\]}"'`]$/;
+
+/** multiline 归一：以 `.` 开头的续行并回上一行（`fs\n  .readFileSync(` → `fs.readFileSync(`）。 */
+function joinContinuationLines(text) {
+  const lines = [];
+  let open = null; // 当前敞开着、还能被续行并回去的那一行；被吃掉的行走空行占位
+  for (const [index, raw] of text.split("\n").entries()) {
+    const trimmed = raw.trim();
+    if (open && trimmed.startsWith(".") && !trimmed.startsWith("...") && CONTINUABLE_TAIL.test(open.text.trimEnd())) {
+      open.text = `${open.text.trimEnd()}${trimmed}`;
+      lines.push({ lineNo: index + 1, text: "" });
+      continue;
+    }
+    // 行注释不打开续行（否则会把真代码归并进注释里，静默少扫）。
+    const entry = { lineNo: index + 1, text: raw };
+    lines.push(entry);
+    open = !trimmed.startsWith("//") && CONTINUABLE_TAIL.test(raw.trimEnd()) ? entry : null;
+  }
+  return lines;
+}
+
+/** 逐行扫描（归一后）：`callback(text, lineNo, rel)` 返回非空即记为命中。 */
+function scanNormalizedLines(files, callback) {
   const hits = [];
   for (const file of files) {
     const rel = relOf(file);
-    fs.readFileSync(file, "utf8")
-      .split("\n")
-      .forEach((line, i) => {
-        const hit = callback(line, i + 1, rel);
-        if (hit) hits.push(hit);
-      });
+    for (const { lineNo, text } of normalizeForScan(fs.readFileSync(file, "utf8"))) {
+      const hit = callback(text, lineNo, rel);
+      if (hit) hits.push(hit);
+    }
   }
   return hits;
 }
@@ -96,7 +303,7 @@ function scanLines(files, callback) {
 // ---------- D1：服务端不认 web 资产名 ----------
 function checkD1(files) {
   const scanned = files.filter((file) => !D1_EXEMPT.has(relOf(file)));
-  const hits = scanLines(scanned, (line, lineNo, rel) => {
+  const hits = scanNormalizedLines(scanned, (line, lineNo, rel) => {
     const name = WEB_ASSET_NAMES.find((n) => line.includes(n));
     return name ? `${rel}:${lineNo} ${name}` : null;
   });
@@ -108,7 +315,7 @@ function checkD1(files) {
 // ---------- D2：服务端不自己拼 web 目录路径读盘 ----------
 function checkD2(files) {
   const scanned = files.filter((file) => !D2_EXEMPT.has(relOf(file)));
-  const hits = scanLines(scanned, (line, lineNo, rel) => {
+  const hits = scanNormalizedLines(scanned, (line, lineNo, rel) => {
     if (!FS_READ.test(line)) return null;
     const ref = WEB_DIR_REFS.find((re) => re.test(line));
     return ref ? `${rel}:${lineNo}` : null;
@@ -322,6 +529,21 @@ function selftest() {
     ok("基线夹具 rc=0", run() === 0);
     if (bad) console.log(lastOutput.split("\n").slice(-6).join("\n"));
 
+    // 归一函数是纯函数：这里直接断言（下面的夹具样本再证明它确实接进了 D1/D2）。
+    const concatLines = normalizeForScan('const asset = "index" + ".html";\n');
+    ok(
+      'normalizeForScan concat（拼接）：`"index" + ".html"` → `"index.html"`，行号仍是 1',
+      concatLines.length === 2 && concatLines[0].lineNo === 1 && concatLines[0].text.includes('"index.html"'),
+    );
+    const multilineLines = normalizeForScan('const b = fs\n  .readFileSync(path.join("web", "tutorial.html"));\n');
+    ok(
+      "normalizeForScan multiline（跨行）：`fs\\n  .readFileSync(` 并成一行，行号仍是首行",
+      multilineLines.length === 3 &&
+        multilineLines[0].lineNo === 1 &&
+        multilineLines[2].lineNo === 3 &&
+        /\bfs\.readFileSync\s*\(/.test(multilineLines[0].text),
+    );
+
     expectRed(
       "D1 源码塞 app.js → exit 1",
       mutate("src/pi-version.mjs", (text) => `${text}\n// 坏样本：服务端认识 web 资产名\nexport const asset = "app.js";\n`),
@@ -329,6 +551,27 @@ function selftest() {
     expectRed(
       "D2 服务端自己读 web/ → exit 1",
       mutate("src/pi-version.mjs", (text) => `${text}\nexport const probe = () => fs.readFileSync(new URL("../web/tutorial.html", import.meta.url));\n`),
+    );
+    expectRed(
+      'D1 拼接资产名 `"index" + ".html"` → exit 1',
+      mutate("src/pi-version.mjs", (text) => `${text}\n// 坏样本：字符串拼接绕过 D1 concat 归一\nexport const assetName = "index" + ".html";\n`),
+    );
+    expectRed(
+      'D2 拼接 web 目录 `".." + "/web/…"` + fs.readFileSync → exit 1',
+      mutate("src/pi-version.mjs", (text) => `${text}\nexport const probe = () => fs.readFileSync(".." + "/web/tutorial.html");\n`),
+    );
+    expectRed(
+      'D2 拼接 web 目录 `"web" + "/…"` + fs.readFileSync → exit 1',
+      mutate("src/pi-version.mjs", (text) => `${text}\nexport const probe = () => fs.readFileSync("web" + "/tutorial.html");\n`),
+    );
+    expectRed(
+      'D2 跨行 `fs\\n  .readFileSync(path.join("web", …))` → exit 1',
+      mutate("src/pi-version.mjs", (text) => `${text}\nexport const probe = () => fs\n  .readFileSync(path.join("web", "tutorial.html"));\n`),
+    );
+    expectRed(
+      "D2 模板串静态段 `${…}` 归一到 webRoot( → exit 1",
+      // 字面量里的 `${` 与反引号都要转义：样本源码要真的写出模板串，不能在检查器里就被求值。
+      mutate("src/pi-version.mjs", (text) => `${text}\nexport const probe = () => fs.readFileSync(\`\${"webRoot"}()/x.js\`);\n`),
     );
     expectRed(
       "D3 off 模式放行 / → exit 1",

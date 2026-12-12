@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-web",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "type": "module",
   "description": "Browser UI for pi-hub: native ES module SPA, published as a standalone dist-only artifact",
   "license": "MIT",

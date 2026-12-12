@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.31.1 — 2026-12-12（门禁收紧 + smoke 判据跟上 gap 契约）
+
+**解耦门的「刻意窄」补上拼接/跨行绕过；decouple-r2 漏跑的 smoke 回归补齐**
+
+- **解耦门 D1/D2 先归一再判**（`scripts/check-decouple.mjs`）：新增纯函数 `normalizeForScan`，把同一表达式里
+  连续静态字符串字面量接成一个（`"index" + ".html"`）、把 `.` 开头的续行并回上一行（`fs\n  .readFileSync(`），
+  虚拟行号 == 物理行号（命中仍可按 `文件:行` grep）。`WEB_DIR_REFS` 增一条 `"web/…"` 形态（`"web" + "/"` 归一后）。
+  `--selftest` 坏样本 6 → 11 条（拼接资产名、拼接 web 目录×2、跨行 readFileSync、模板串静态段）+ 2 条归一纯函数直断。
+- **smoke 重连判据 gap 感知**（`test/smoke.mjs`）：游标超前（`since` 远大于最新 seq）必须**先收到 `gap`**
+  （带 `oldestSeq`/`latestSeq`、无 `id:`、在 `live` 之前），`live` 与 `status` 各恰好一帧，回放段不得带 `seq`。
+  旧判据写死「头帧必须是 `live`」，gap 契约落地后**只要发 gap 就必红**——这是 decouple-r2 只跑 `--fast`
+  漏掉 `--all`（含 smoke）留下的回归，本版补齐。
+- 运行时零改动（`src/` 未动）；`bash scripts/gate.sh --all` 13 步全 PASS。
+
 ## v0.31.0 — 2026-12-12（连接协议规范化：契约 connection / gap 帧 / web 连接层）
 
 **SSE 连接语义从「三处散文 + 三份常量」变成一份契约；环形缓冲滚掉事件时客户端不再静默丢消息**

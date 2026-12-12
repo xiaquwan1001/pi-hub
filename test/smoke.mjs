@@ -252,7 +252,8 @@ try {
   );
   check("reply non-empty", Boolean(text), `reply=${JSON.stringify(text.slice(0, 40))}`);
 
-  // 重连语义：since 很大时回放必须为空，只回一个边界帧 + 心跳。
+  // 重连语义：游标超前（since 远大于最新 seq）时回放必须为空，且必先发 `gap` 帧
+  // （契约 `connection.stream.replay.gapFrame`：中间那段已不可回放，客户端游标作废、全量重拉）。
   // 网页端就是靠「since=lastSeq ⇒ 回放里只剩断线期间的新事件」来避免重复渲染。
   {
     const ctl = new AbortController();
@@ -280,18 +281,45 @@ try {
       }
     }
     ctl.abort();
-    // 边界帧（`live`）+ 之后紧跟的**当前状态补帧**（`status`、无 id、不占 seq）都是设计内契约：
-    // 长工具执行期间没有新事件，新订阅的客户端只能靠这帧知道「还在跑」（2026-12-10 用户报）。
-    // 所以这里断言「回放里不含任何带 seq 的会话事件」，而不是「只有一帧」。
+    const types = got.map((g) => g.ev.type);
+    const gapFrame = got.find((g) => g.ev.type === "gap");
+    const liveFrames = got.filter((g) => g.ev.type === "live");
+    const statusFrames = got.filter((g) => g.ev.type === "status");
+    // 头帧只允许 `gap`（游标超前/滚掉）或 `live`（正常从游标回放）；之后紧跟的当前状态补帧
+    // （`status`、无 id、不占 seq）是设计内契约：长工具执行期间没有新事件，新订阅的客户端只能靠
+    // 这帧知道「还在跑」（2026-12-10 用户报）。所以判据是「回放里不含任何带 seq 的会话事件」
+    // + 「边界帧、补帧各恰好一帧」，而不是「只有一帧」。
     const replayed = got.filter((g) => g.hasId || g.ev.seq !== undefined);
+    const head = got[0]?.ev?.type;
     check(
-      "重连回放为空（只有边界帧 + 状态补帧）",
-      got.length >= 1 && got[0].ev.type === "live" && got.filter((g) => g.ev.type === "status").length === 1 && replayed.length === 0,
-      `frames=${got.map((g) => g.ev.type).join(",")}`,
+      "重连回放为空（头帧 gap/live + 状态补帧各一，无带 seq 帧）",
+      Boolean(head) && (head === "gap" || head === "live") && liveFrames.length === 1 && statusFrames.length === 1 && replayed.length === 0,
+      `frames=${types.join(",")} live=${liveFrames.length} status=${statusFrames.length} replayed=${replayed.length}`,
     );
-    check("边界帧不带 id（不污染 seq）", got[0] ? !got[0].hasId : false);
-    check("状态补帧也不带 id（不污染 seq）", got.filter((g) => g.ev.type === "status").every((g) => !g.hasId));
-    check("边界帧回显 since", got[0]?.ev?.since === 999999, `since=${got[0]?.ev?.since}`);
+    // 游标超前必发 gap：客户端只能靠它知道「你缺的那段不可回放」，并据 oldestSeq/latestSeq 报缺多少。
+    // gap 无 `id:`（不占 seq）+ 必须在 live 前面（网页/安卓都把 live 之前的帧当回放段丢弃）。
+    check(
+      "游标超前发出 gap 帧（带 oldestSeq/latestSeq、无 id、在 live 之前）",
+      Boolean(gapFrame) &&
+        gapFrame.ev.since === 999999 &&
+        Number.isFinite(gapFrame.ev.oldestSeq) &&
+        Number.isFinite(gapFrame.ev.latestSeq) &&
+        gapFrame.ev.latestSeq < 999999 &&
+        !gapFrame.hasId &&
+        got.findIndex((g) => g.ev.type === "gap") < got.findIndex((g) => g.ev.type === "live"),
+      gapFrame
+        ? `oldestSeq=${gapFrame.ev.oldestSeq} latestSeq=${gapFrame.ev.latestSeq} since=${gapFrame.ev.since} hasId=${gapFrame.hasId} frames=${types.join(",")}`
+        : `(无 gap) frames=${types.join(",") || "(空)"}`,
+    );
+    check("边界帧不带 id（不污染 seq）", liveFrames.length === 1 ? !liveFrames[0].hasId : false);
+    check("状态补帧也不带 id（不污染 seq）", statusFrames.every((g) => !g.hasId));
+    // 发过 gap 时 live 的 since 就是「游标作废点」（= 当时的 latestSeq），否则原样回显请求的 since。
+    const expectedSince = gapFrame ? gapFrame.ev.latestSeq : 999999;
+    check(
+      "边界帧回显 since",
+      liveFrames[0]?.ev?.since === expectedSince,
+      `since=${liveFrames[0]?.ev?.since} expect=${expectedSince} gap=${Boolean(gapFrame)}`,
+    );
   }
 
   const state = await api("GET", `/v1/sessions/${id}/state`);
