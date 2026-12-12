@@ -5,6 +5,25 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.30.0 — 2026-12-12（web 独立交付 + 交互确认修复）
+
+**web 变成独立可发布制品；`pi-hub stop/restart` 的 TTY 确认不再崩**
+
+- **`pi-hub-web` 独立包**：`web/package.json`（`files:["dist/"]`、零依赖、`build`/`pack:check`）；
+  `scripts/pack-web.mjs` 构建 → `npm pack`（临时目录，不出网）→ 解 tar 断言「只含 `package/dist/**` +
+  元数据、含 `index.html`/`app.js`/`.build.json`、清单 sha256 与内容一致」；`test/web-package.mjs` 13 条 +
+  3 类坏样本必红。服务端静态 root 解析新增外置位：`PI_HUB_WEB_ROOT` > 包内 `node_modules/pi-hub-web/dist` >
+  兄弟 hoisted > `web/dist` > `web`。`docs/WEB-SURFACE.md` 增「外置部署（同源反代）」：Nginx 静态 +
+  `/v1` 反代 + `PI_HUB_WEB=off`（含 SSE 的 `proxy_buffering off`）。
+- **修复 `pi-hub stop` 在 TTY 下的 `ReferenceError: readline is not defined`**：`src/cli/shared.mjs` 的
+  `askLine` 改用 `node:readline/promises`；EOF 时 `question()` 的 promise 不会 settle，改为 close/question
+  竞速（按取消处理），不再挂死或 exit 13。`confirmLiveGuard` 读不到确认输入时打印会话清单并给
+  `--yes` / `--dry-run` / `pi-hub status` 出路（code=4，不执行破坏性动作）。
+- **错误兜底不再只甩栈**：`bin/pi-hub.mjs` 默认一行结论 + 下一步（`PI_HUB_DEBUG=1` 才展开栈）；
+  `stop`/`restart` 额外提示 `--yes` / `--dry-run`。
+- 新增 `test/cli-ask-guard.mjs`（14 条：真 `askLine` 子进程喂 y/n/EOF、ask 抛错、`--yes` 端到端），
+  接入 `scripts/gate.sh --all`、CI 与 `hub-gaps --lane server` 名单。
+
 ## v0.29.0 — 2026-12-12（r13：协议独立成零依赖包 + 仓内单入口门）
 
 **协议从「仓内 JSON + 脚本」变成第三方可 `import` 的包；解耦与协议检查终于能在产品仓里一条命令复跑**
