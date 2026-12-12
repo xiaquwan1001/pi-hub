@@ -29,6 +29,7 @@ import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsV
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { readTlsConfig } from "./tls.mjs";
+import { QueueOpError, applyQueueRemove, applyQueueUpdate, normalizeQueue, queueResubmitPlan } from "./queue-ops.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
@@ -896,6 +897,59 @@ async function requireLive(registry, sessionId) {
   if (live) return live;
   const { entry } = await resolveTarget(registry, sessionId);
   return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file, });
+}
+
+/**
+ * 把一份队列按原顺序/原行为投回去（steering → `steer`，followUp → `follow_up`）。
+ * 队列单项操作（remove/update）的实现底座，见 `src/queue-ops.mjs` 与 docs/PROTOCOL.md 的竞态说明。
+ */
+async function resubmitQueue(session, queue) {
+  for (const step of queueResubmitPlan(queue)) {
+    await session.command(step.command, { message: step.message });
+  }
+}
+
+/** 尽力回滚：先再清一次（丢掉半投进去的项），再把原队列投回。失败不掩盖原始错误。 */
+async function restoreQueue(session, original) {
+  await session.command("clear_queue").catch(() => {});
+  await resubmitQueue(session, original).catch(() => {});
+}
+
+/** 排队单项操作的错误码（HTTP 状态随码走；字面量同时是 scripts/check-protocol.mjs 的源码真源）。 */
+const QUEUE_OP_ERRORS = {
+  invalid_queue_kind: { status: 400, code: "invalid_queue_kind" },
+  invalid_queue_index: { status: 400, code: "invalid_queue_index" },
+  invalid_queue_text: { status: 400, code: "invalid_queue_text" },
+  queue_rewrite_failed: { status: 500, code: "queue_rewrite_failed" },
+};
+
+/**
+ * 「清空 → 改一项 → 重投保留项」的事务外壳（queue/remove 与 queue/update 共用）：
+ * 参数非法时先把刚清掉的队列投回去再报 400；重投失败时先清半成品、再把原队列投回，报 500。
+ */
+async function rewriteQueueOrThrow(session, mutate) {
+  const cleared = normalizeQueue(await session.command("clear_queue"));
+  let next;
+  try {
+    next = mutate(cleared);
+  } catch (err) {
+    // 参数非法（越界/坏 kind/空文本）：先把刚才清掉的队列投回去，再按 400 报错
+    await restoreQueue(session, cleared);
+    if (err instanceof QueueOpError) {
+      const mapped = QUEUE_OP_ERRORS[err.code] ?? QUEUE_OP_ERRORS.invalid_queue_kind;
+      throw new HttpError(mapped.status, err.message, mapped.code);
+    }
+    throw err;
+  }
+  try {
+    await resubmitQueue(session, next);
+  } catch (err) {
+    // 重投中途失败：先清掉半成品，再把原队列投回（尽力回滚；回滚也失败只能如实报错）
+    await restoreQueue(session, cleared);
+    const mapped = QUEUE_OP_ERRORS.queue_rewrite_failed;
+    throw new HttpError(mapped.status, `queue rewrite failed: ${err.message}`, mapped.code);
+  }
+  return next;
 }
 
 /**
@@ -1924,6 +1978,30 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const session = await requireLive(registry, sessionId);
           const data = await session.command("clear_queue");
           return json(res, 200, { steering: data?.steering ?? [], followUp: data?.followUp ?? [] });
+        }
+
+        // POST /v1/sessions/:id/queue/remove  {kind, index}  → 撤回一条，返回新队列
+        // pi RPC 只有 `clear_queue`（一次拿全量并清空），没有单项删除/修改 ⇒ hub 用
+        // 「clear_queue 拿全量 → 内存里改一项 → 按原顺序/原行为重投保留项」实现（src/queue-ops.mjs）。
+        // 已知竞态（与 docs/PROTOCOL.md 同一份口径）：clear 与重投之间如果有**别的客户端**投递或本轮的
+        // 消费者动作，那段时间窗口里的投递会排在我们重投之后（相对顺序可能变）。
+        if (method === "POST" && leaf === "queue" && parts[4] === "remove") {
+          const body = await readJsonBody(req);
+          const session = await requireLive(registry, sessionId);
+          const next = await rewriteQueueOrThrow(session, (queue) =>
+            applyQueueRemove(queue, body.kind, body.index),
+          );
+          return json(res, 200, { steering: next.steering, followUp: next.followUp });
+        }
+
+        // POST /v1/sessions/:id/queue/update  {kind, index, text} → 编辑一条，返回新队列（同上：clear + 重投）
+        if (method === "POST" && leaf === "queue" && parts[4] === "update") {
+          const body = await readJsonBody(req);
+          const session = await requireLive(registry, sessionId);
+          const next = await rewriteQueueOrThrow(session, (queue) =>
+            applyQueueUpdate(queue, body.kind, body.index, body.text),
+          );
+          return json(res, 200, { steering: next.steering, followUp: next.followUp });
         }
 
         // POST /v1/sessions/:id/retry/abort

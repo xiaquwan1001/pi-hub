@@ -1,5 +1,5 @@
 // 由 pi-hub/scripts/gen-protocol.mjs 生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 a061d690a6a8af6e4e7ac2522da5fc323395ed9619e806992e4477353c1e3017）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 42853b9d66f8989b9631dc17ecfa27a172a306e4257d876ecfd410b32eed7ba9）· protocolVersion 1
 // 重新生成：cd pi-hub && node scripts/gen-protocol.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -97,6 +97,9 @@ export const ERROR_CODES = Object.freeze([
   "invalid_pair_id",
   "invalid_platform",
   "invalid_public_key",
+  "invalid_queue_index",
+  "invalid_queue_kind",
+  "invalid_queue_text",
   "invalid_root",
   "invalid_session",
   "invalid_session_id",
@@ -122,6 +125,7 @@ export const ERROR_CODES = Object.freeze([
   "pi_stdin_closed",
   "primary_token_required",
   "prompt_rejected",
+  "queue_rewrite_failed",
   "rate_limited",
   "replay",
   "same_session",
@@ -221,6 +225,8 @@ export const ENDPOINTS = Object.freeze({
   "session-follow-up-mode": Object.freeze({ method: "POST", path: "/v1/sessions/:id/follow-up-mode", auth: "device" }),
   "session-ui-answer": Object.freeze({ method: "POST", path: "/v1/sessions/:id/ui/:uiId", auth: "device" }),
   "session-queue-clear": Object.freeze({ method: "POST", path: "/v1/sessions/:id/queue/clear", auth: "device" }),
+  "session-queue-remove": Object.freeze({ method: "POST", path: "/v1/sessions/:id/queue/remove", auth: "device" }),
+  "session-queue-update": Object.freeze({ method: "POST", path: "/v1/sessions/:id/queue/update", auth: "device" }),
   "session-retry-abort": Object.freeze({ method: "POST", path: "/v1/sessions/:id/retry/abort", auth: "device" }),
   "session-export": Object.freeze({ method: "POST", path: "/v1/sessions/:id/export", auth: "device" }),
   "session-fork": Object.freeze({ method: "POST", path: "/v1/sessions/:id/fork", auth: "device" }),

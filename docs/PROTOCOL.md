@@ -85,6 +85,8 @@
 | `invalid_mode` / `invalid_setting` / `invalid_settings` / `invalid_confirm` | 400 | 设置类入参不合法 |
 | `invalid_session` / `invalid_session_id` / `invalid_session_ttl` | 400 | 会话入参/会话有效期不合法 |
 | `invalid_streaming_behavior` | 400 | `streamingBehavior` 只接受 `steer`/`followUp` |
+| `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` | 400 | 排队消息单项操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空） |
+| `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；见上面 queue/remove 的竞态说明） |
 | `invalid_command_text` / `unknown_native_command` / `unsupported_native_command` / `invalid_command_args` | 400 | 内置斜杠命令校验失败（`unsupported_*` 带 `hint`） |
 | `empty_message` | 400 | 消息正文为空 |
 | `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界 |
@@ -157,6 +159,14 @@
 | GET | `/v1/extensions` | device | android | stable | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`） |
 | GET | `/v1/plugins` | device | android | stable | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
 | POST | `/v1/sessions/:id/queue/clear` | device | android | stable | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
+| POST | `/v1/sessions/:id/queue/remove` | device | android | stable | `{kind:"steering"\|"followUp", index}` → `{steering,followUp}`（撤回一条，返回重投后的新队列）；`kind` 非法 → `400 invalid_queue_kind`，下标越界/非整数 → `400 invalid_queue_index` |
+| POST | `/v1/sessions/:id/queue/update` | device | android | stable | `{kind,index,text}` → `{steering,followUp}`（编辑一条）；空/纯空白 `text` → `400 invalid_queue_text` |
+
+**排队消息单项操作的实现与竞态（诚实口径）**：pi RPC 只有 `clear_queue`（一次拿全量并清空），没有删一条/改一条。
+hub 因此用「`clear_queue` 拿全量 → 内存里改一项（`src/queue-ops.mjs`）→ 按原顺序、原行为（steering→`steer`、
+followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重投之间若有**别的客户端**投递，或本轮消费者正好动队列，
+那段时间窗口里的消息会排在我们重投的项之后（相对顺序可能变）——这是本实现的固有窗口，客户端不应把它当原子事务；
+参数非法时会先清掉、再把原队列原样投回（尽力回滚），重投失败同理，但回滚本身失败只能 500 `queue_rewrite_failed`。
 | POST | `/v1/sessions/:id/retry/abort` | device | admin | stable | 中止正在等待的自动重试 → `{ok:true}` |
 | POST | `/v1/sessions/:id/export` | device | web,android | stable | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
 | GET | `/v1/sessions/:id/thinking` | device | web,android | stable | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
@@ -333,7 +343,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
-| `queue` | `steering, followUp` | 排队消息 |
+| `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |
 | `tool_progress` | `id,name,args,preview` | 工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容 |
 | `usage` | `usage` | 流式期间累计用量，**500 ms 节流**；`text_end`/`assistant_message` 时强制补发最后一次 |
 | `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |
