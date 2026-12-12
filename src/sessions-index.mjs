@@ -93,7 +93,10 @@ function parseHead(text) {
               .filter((b) => b?.type === "text")
               .map((b) => b.text)
               .join("\n");
-      if (text) meta.preview = text.slice(0, PREVIEW_MAX);
+      // 标题只用**首条**非空用户消息（用户 2026-12-12 报障：未命名会话的标题变成了每轮最新那句话的开头，
+      // 列表标题每轮都在变）。头部窗口里后续 user 消息一律不覆盖已记下的首条；纯空白不算一句。
+      const trimmed = text.trim();
+      if (trimmed && !meta.preview) meta.preview = trimmed.slice(0, PREVIEW_MAX);
       if (meta.name && meta.id) break;
     }
   }
@@ -175,8 +178,8 @@ function readFileMeta(file, stat) {
   let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
-    // preview 是客户端「未命名会话」的标题：小窗口没见到用户消息时读一次大窗口。
-    // 只在缺 preview 时付出额外 I/O，结果仍按 mtime+size 缓存。
+    // preview 是客户端「未命名会话」的标题（**首条**用户消息，见 parseHead）：小窗口没见到用户消息时
+    // 读一次大窗口。只在缺 preview 时付出额外 I/O，结果仍按 mtime+size 缓存。
     if (!meta.preview) {
       const big = parseHead(readHead(file, HEAD_RETRY_BYTES));
       if (big.preview) meta.preview = big.preview;

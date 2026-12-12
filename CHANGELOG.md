@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.34.1 — 2026-12-12（未命名会话标题固定为首条用户消息）
+
+**用户 2026-12-12 报障**：客户端会话列表里未命名会话的标题本来该是「用户发的第一句话」，
+实际却变成每轮最新那句用户消息的开头 ⇒ 列表标题每轮都在变。
+
+- 根因：`src/sessions-index.mjs#parseHead` 扫头部窗口时，每遇到一条 user 消息就覆盖 `preview`
+  （头部 64KB 里最后一条用户消息成了标题；文件超过头部窗口后才会「稳定」但仍是错的）。
+- 修法：`preview` 只记**首条非空**用户消息（`if (trimmed && !meta.preview)`），后续轮次一律不覆盖；
+  纯空白消息不算一句。`readFilePreview`（续会话语义）与客户端回退链（name → preview → 新会话）不变。
+- 测试：新增 `test/session-title.mjs`（索引层首条口径 / 追加第 4 轮后标题不变 / 命名会话 / 空首句 /
+  路由层透传 + 坏样本自证），并接进 `pi-hub/.pi/plans/hub-gaps/gate.sh` 的 webui 与 all 两条 lane。
+
 ## v0.34.0 — 2026-12-12（工作区排序三档：最近活跃 / 客户端交互 / 工作区体积）
 
 **用户 2026-12-12（ui-r18）**：抽屉工作区列表要能按「最近活跃时间」「客户端最近交互」「工作区体积」
