@@ -23,7 +23,7 @@ const DEFAULT_OUT = path.join(REPO, "web", "dist");
 /** URL 版本串长度：与 src/static.mjs 的 ETag（16）分工不同，10 位足够区分本仓几十个文件。 */
 export const VERSION_LEN = 10;
 /** 叶子模块：app.js 依赖它们，先算哈希再做 import 注入。 */
-export const LEAF_MODULES = ["model.js", "compose.js", "markdown.js"];
+export const LEAF_MODULES = ["stream.js", "model.js", "compose.js", "markdown.js"];
 /** 必须存在的源文件（index.html 单独最后处理，其余原样拷贝，app.js 单独注入）。 */
 const REQUIRED_FILES = [
   "index.html",
@@ -31,6 +31,7 @@ const REQUIRED_FILES = [
   "model.js",
   "compose.js",
   "markdown.js",
+  "stream.js",
   "style.css",
   "sw.js",
   "manifest.webmanifest",
