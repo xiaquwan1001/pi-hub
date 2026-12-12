@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "更新任务不存在",
+    "code": "unknown_update_id"
+  }
+}

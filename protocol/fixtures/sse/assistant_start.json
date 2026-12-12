@@ -1,0 +1,11 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "assistant_start",
+    "ts": "2026-12-12T10:00:00.000Z",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": null
+  }
+}

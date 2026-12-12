@@ -1,0 +1,15 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "entry_appended",
+    "entry": {
+      "type": "custom",
+      "id": "entry_0201",
+      "customType": "pi-note",
+      "data": {
+        "text": "扩展记的一条"
+      }
+    }
+  }
+}

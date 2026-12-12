@@ -1,0 +1,11 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "retry",
+    "attempt": 1,
+    "maxAttempts": 3,
+    "delayMs": 2000,
+    "error": "429 rate limited"
+  }
+}

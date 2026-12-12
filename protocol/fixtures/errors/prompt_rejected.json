@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "prompt 被拒（会话已关闭或正忙）",
+    "code": "prompt_rejected"
+  }
+}

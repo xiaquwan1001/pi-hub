@@ -1,0 +1,12 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "thinking_delta",
+    "index": 1,
+    "delta": "先确认",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 1
+  }
+}

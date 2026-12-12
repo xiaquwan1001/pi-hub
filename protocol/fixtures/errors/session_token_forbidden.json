@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "会话令牌越权",
+    "code": "session_token_forbidden"
+  }
+}

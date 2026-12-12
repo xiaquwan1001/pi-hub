@@ -1,0 +1,7 @@
+{
+  "http": 503,
+  "body": {
+    "error": "配对码池已耗尽",
+    "code": "pair_code_exhausted"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "缺少会话 id",
+    "code": "session_required"
+  }
+}

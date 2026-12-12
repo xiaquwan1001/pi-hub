@@ -1,0 +1,14 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "summarization_retry",
+    "phase": "scheduled",
+    "attempt": 1,
+    "maxAttempts": 2,
+    "delayMs": 4000,
+    "error": "overloaded",
+    "source": "compaction",
+    "reason": "auto"
+  }
+}

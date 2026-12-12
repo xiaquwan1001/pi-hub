@@ -1,0 +1,7 @@
+{
+  "http": 401,
+  "body": {
+    "error": "动态码缺失或错误",
+    "code": "bad_totp"
+  }
+}

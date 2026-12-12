@@ -6,7 +6,9 @@
  *   1) 文件可解析、`protocolVersion` 是正整数、`generatedFrom` 非空；
  *   2) 每条端点字段齐全、值域合法（method/auth/clients/status）；
  *   3) `id` 与 `(method, path)` 无重复；`path` 一律 `/v1/` 开头、参数占位是 `:name`；
- *   4) `scripts/check-protocol.mjs` 在本仓 rc=0（服务端路由 ↔ 契约 ↔ web/android 消费一致）。
+ *   4) `scripts/check-protocol.mjs` 在本仓 rc=0（服务端路由 ↔ 契约 ↔ web/android 消费一致）；
+ *   5) 版本兼容矩阵 `docs/PROTOCOL-COMPAT.md`（decouple-r3 G7）：表内当前 `protocolVersion` 那一行的
+ *      服务端/网页/安卓版本号 = 三仓的**真实读数**（安卓 `versionName` 读不到时该列 SKIP 并打印，不算通过）。
  *
  * 不联网、不 spawn hub、不读真实 `~/.config`。
  */
@@ -173,6 +175,64 @@ const gate = spawnSync(process.execPath, [path.join(HUB, "scripts/check-protocol
   encoding: "utf8",
 });
 check("scripts/check-protocol.mjs 在本仓 rc=0", gate.status === 0, (gate.stderr || gate.stdout || "").trim().split("\n").slice(-3).join(" / "));
+
+// ---- 版本兼容矩阵（decouple-r3 G7）：文档数字必须是真实读数，不是人抄的愿望 ----
+const COMPAT = path.join(HUB, "docs/PROTOCOL-COMPAT.md");
+check("docs/PROTOCOL-COMPAT.md 存在（版本兼容矩阵的散文入口）", fs.existsSync(COMPAT), COMPAT);
+const compat = fs.existsSync(COMPAT) ? fs.readFileSync(COMPAT, "utf8") : "";
+check("兼容矩阵说明了「只增字段不算破坏」", /只增字段不算破坏/.test(compat));
+
+/** 解析 `| protocolVersion | 服务端 pi-hub | 网页 pi-hub-web | 安卓 versionName |` 那张表。 */
+function parseCompatTable(md) {
+  const lines = md.split(/\r?\n/);
+  const head = lines.findIndex((l) => /^\|\s*protocolVersion\s*\|/.test(l));
+  if (head < 0) return null;
+  const rows = [];
+  for (let i = head + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/^\|/.test(line)) break;
+    if (/^\|[\s:|-]+\|$/.test(line)) continue; // 分隔行
+    const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+    if (cells.length < 4) continue;
+    rows.push({ version: Number(cells[0]), server: cells[1], web: cells[2], android: cells[3] });
+  }
+  return rows.length ? rows : null;
+}
+
+const rows = parseCompatTable(compat);
+check("兼容矩阵表可解析且非空", rows !== null && rows.length > 0, rows ? `${rows.length} 行` : "表头/行缺失");
+const row = rows?.find((r) => r.version === doc?.protocolVersion);
+check(
+  `兼容矩阵含当前 protocolVersion=${doc?.protocolVersion} 那一行`,
+  Boolean(row),
+  rows ? `表内版本：${rows.map((r) => r.version).join(", ")}` : "",
+);
+
+const serverVersion = pkg.version;
+check(
+  "兼容矩阵「服务端 pi-hub」= pi-hub/package.json 的 version",
+  row?.server === serverVersion,
+  `表=${row?.server} 包=${serverVersion}`,
+);
+
+const webPkgFile = path.join(HUB, "web/package.json");
+const webPkg = fs.existsSync(webPkgFile) ? JSON.parse(fs.readFileSync(webPkgFile, "utf8")) : null;
+check(
+  "兼容矩阵「网页 pi-hub-web」= web/package.json 的 version",
+  webPkg !== null && row?.web === webPkg.version,
+  `表=${row?.web} 包=${webPkg?.version ?? "(缺 web/package.json)"}`,
+);
+
+const gradleFile = path.join(HUB, "..", "pi-hub-android/app/build.gradle.kts");
+const versionName = fs.existsSync(gradleFile)
+  ? fs.readFileSync(gradleFile, "utf8").match(/versionName\s*=\s*"([^"]+)"/)?.[1]
+  : undefined;
+if (!versionName) {
+  // 只拿 pi-hub 仓（npm tarball 解包 / 没 clone 安卓仓）时这一列无从核对：SKIP 并打印，不当 PASS。
+  console.log(`[SKIP] 兼容矩阵「安卓 versionName」列：读不到 ${gradleFile} 的 versionName（表内写的是 ${row?.android ?? "(缺)"}）`);
+} else {
+  check("兼容矩阵「安卓 versionName」= app/build.gradle.kts 的 versionName", row?.android === versionName, `表=${row?.android} gradle=${versionName}`);
+}
 
 console.log(failures === 0 ? "ALL PASS" : `FAILURES ${failures}`);
 process.exit(failures === 0 ? 0 : 1);

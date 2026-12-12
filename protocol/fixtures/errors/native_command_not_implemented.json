@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "原生命令尚未实现",
+    "code": "native_command_not_implemented"
+  }
+}

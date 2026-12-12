@@ -1,0 +1,7 @@
+{
+  "http": 401,
+  "body": {
+    "error": "设备签名校验失败",
+    "code": "bad_signature"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "limit 不在允许范围",
+    "code": "invalid_limit"
+  }
+}

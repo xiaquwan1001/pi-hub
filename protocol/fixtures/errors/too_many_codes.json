@@ -1,0 +1,7 @@
+{
+  "http": 429,
+  "body": {
+    "error": "一次性码申请次数过多",
+    "code": "too_many_codes"
+  }
+}

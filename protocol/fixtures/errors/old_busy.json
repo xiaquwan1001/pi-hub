@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "会话已关闭",
+    "code": "old_busy"
+  }
+}

@@ -157,6 +157,28 @@ function sourceRoutes(dir) {
   return [...seen.values()];
 }
 
+/**
+ * 生成物不是「客户端手写消费」：`web/protocol.generated.js` 是契约的逐字镜像（`scripts/gen-protocol.mjs
+ * --check` 钉死字节），若参与下面的「clients 标注 ↔ 实测」对照，契约里每条端点都会被算成 web 消费 ⇒ 天生误红。
+ * 排除它的同时要求它带生成头：谁把产物手改掉（或把别的代码塞进这个文件）即刻红。
+ */
+const GENERATED_CLIENT_FILES = new Map([
+  ["protocol.generated.js", "由 pi-hub/scripts/gen-protocol.mjs 生成，勿手改"],
+]);
+
+function checkGeneratedWebText(webDir, names) {
+  const fails = [];
+  for (const [name, marker] of GENERATED_CLIENT_FILES) {
+    if (!names.includes(name)) continue; // 缺文件由 `gen-protocol --check` 判漂移，这里不重复报
+    const text = fs.readFileSync(path.join(webDir, name), "utf8");
+    if (!text.includes(marker)) fails.push(`web/${name} 缺「${marker}」头（生成物被手改？重新跑 gen-protocol --write）`);
+    if (/\bcase\s+"[a-z][a-z0-9_]*"\s*:|\btype\s*===?\s*"[a-z][a-z0-9_]*"/.test(text)) {
+      fails.push(`web/${name} 里出现了手写的事件分支（生成物只放常量，逻辑属于消费方模块）`);
+    }
+  }
+  return fails;
+}
+
 // ---------- 2) 客户端消费抽取（api-parity.mjs 同口径） ----------
 export function extractConsumerPaths(text) {
   const flat = text.replace(/\$\{[^}]*\}/g, "*");
@@ -247,7 +269,16 @@ export function extractWebEvents(text) {
  * 另收 `type == "x"`（`session_added` 在 when 之前单独判）。
  * 刻意不认 `when (b.optString("type"))`：那是历史条目块类型，不是 SSE 帧。
  */
-export function extractAndroidEvents(text) {
+/**
+ * 生成常量 → 帧类型（decouple-r3 A2）：安卓的边界帧/缺口帧判别改用 `ProtocolGenerated.BOUNDARY_FRAME` /
+ * `GAP_FRAME`（值来自契约），此时 `"gap" ->` 字面量不再出现在 Api.kt 里。映射表必须由**契约**喂进来
+ * （调用点从 `connection.stream.resume.boundaryFrame` / `replay.gapFrame` 取），不是这里手写死值 ——
+ * 契约改名仍会通过映射变化体现，客户端与契约不会静默失配。
+ */
+export function extractAndroidEvents(text, frames = {}) {
+  const generated = new Map();
+  if (frames.boundary) generated.set("BOUNDARY_FRAME", frames.boundary);
+  if (frames.gap) generated.set("GAP_FRAME", frames.gap);
   const out = new Set();
   const lines = text.split("\n");
   let depth = -1;
@@ -267,6 +298,9 @@ export function extractAndroidEvents(text) {
       if (before === 1) {
         const m = line.match(/^\s*((?:"[a-z][a-z0-9_]*"\s*,\s*)*"[a-z][a-z0-9_]*")\s*->/);
         if (m) for (const q of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) out.add(q[1]);
+        // 生成常量分支：`ProtocolGenerated.GAP_FRAME -> …`（值由契约喂进来，见上）
+        const g = line.match(/^\s*(?:\(\s*)?ProtocolGenerated\.([A-Z_][A-Z0-9_]*)\s*(?:\)\s*)?->/);
+        if (g && generated.has(g[1])) out.add(generated.get(g[1]));
       }
     }
     if (depth === 0) depth = -1;
@@ -638,6 +672,20 @@ function selftest() {
 
     ok("恢复后 rc=0（二次）", run() === 0);
 
+    // --- decouple-r3 P：生成物（protocol.generated.js）的坏样本必红 ---
+    const genWeb = path.join(hubTmp, "web/protocol.generated.js");
+    if (!fs.existsSync(genWeb)) {
+      ok("生成物坏样本（副本里没有 web/protocol.generated.js，门的生成物检查已无牙）", false);
+    } else {
+      const genWebOrig = fs.readFileSync(genWeb, "utf8");
+      fs.writeFileSync(genWeb, genWebOrig.replace(/^\/\/ .*勿手改.*\n/m, ""));
+      ok("生成物丢掉「勿手改」头（被手改）→ exit 1", run() === 1);
+      fs.writeFileSync(genWeb, `${genWebOrig}\nswitch (x) {\n  case "text_delta":\n    break;\n}\n`);
+      ok("往生成物里塞手写事件分支 → exit 1", run() === 1);
+      fs.writeFileSync(genWeb, genWebOrig);
+      ok("生成物恢复后 rc=0（生成物不算 web 手写消费）", run() === 0);
+    }
+
     // --- decouple-r2 C-CONN：连接层契约的坏样本必红 ---
     const conn = base.connection;
     write({ ...base, connection: { ...conn, stream: { ...conn.stream, replay: { ...conn.stream.replay, ringMax: 5000 } } } });
@@ -652,13 +700,17 @@ function selftest() {
       .readdirSync(webDirCopy)
       .filter((f) => f.endsWith(".js"))
       .map((f) => path.join(webDirCopy, f))
-      .find((f) => /FRAME_SILENCE_MS\s*=\s*[\d_]+/.test(fs.readFileSync(f, "utf8")));
+      .find((f) => /FRAME_SILENCE_MS\s*=\s*(?:[\d_]+|CONNECTION\.\w+)/.test(fs.readFileSync(f, "utf8")));
     if (!silenceFile) {
       ok("web 静默阈值坏样本（web/*.js 找不到 FRAME_SILENCE_MS，门已无牙）", false);
     } else {
       const silenceOrig = fs.readFileSync(silenceFile, "utf8");
-      fs.writeFileSync(silenceFile, silenceOrig.replace(/FRAME_SILENCE_MS\s*=\s*[\d_]+/, "FRAME_SILENCE_MS = 30_000"));
-      ok("web FRAME_SILENCE_MS 改成 30_000 → exit 1", run() === 1);
+      // decouple-r3 起 web 常量派生自生成契约：坏样本要覆盖两种写法（字面量 / 派生引用）
+      const flipped = silenceOrig
+        .replace(/FRAME_SILENCE_MS\s*=\s*[\d_]+/, "FRAME_SILENCE_MS = 30_000")
+        .replace(/FRAME_SILENCE_MS\s*=\s*CONNECTION\.silenceMs/, "FRAME_SILENCE_MS = CONNECTION.heartbeatMs");
+      fs.writeFileSync(silenceFile, flipped);
+      ok("web FRAME_SILENCE_MS 改错（字面量或派生字段）→ exit 1", run() === 1);
       fs.writeFileSync(silenceFile, silenceOrig);
     }
     ok("恢复后 rc=0（三次）", run() === 0);
@@ -698,9 +750,11 @@ const contract = contractDoc.endpoints ?? [];
 const events = contractDoc.events ?? [];
 const errors = contractDoc.errors ?? [];
 const webDir = path.join(HUB, "web");
-const webJs = fs.existsSync(webDir)
+const webJsAll = fs.existsSync(webDir)
   ? fs.readdirSync(webDir).filter((f) => f.endsWith(".js") && f !== "sw.js")
   : [];
+const generatedWebProblems = checkGeneratedWebText(webDir, webJsAll);
+const webJs = webJsAll.filter((f) => !GENERATED_CLIENT_FILES.has(f));
 const webTexts = webJs.map((f) => fs.readFileSync(path.join(webDir, f), "utf8"));
 const webPaths = fs.existsSync(webDir) ? [...new Set(webTexts.flatMap((t) => extractConsumerPaths(t)))] : null;
 const androidPaths = fs.existsSync(ANDROID_API) ? extractConsumerPaths(fs.readFileSync(ANDROID_API, "utf8")) : null;
@@ -708,6 +762,7 @@ if (!fs.existsSync(ANDROID_API)) console.error(`[protocol] SKIP android 侧（�
 
 const source = sourceRoutes(path.join(HUB, "src"));
 const { fails, warns } = analyze({ contract, source, webPaths, androidPaths });
+fails.push(...generatedWebProblems);
 
 // 事件 / 错误码（protocol-r2）：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费
 const srcDir = path.join(HUB, "src");
@@ -726,7 +781,16 @@ const strictSkip = flag("--strict") && androidMissing;
 const srcEvents = new Set(srcTexts.flatMap((t) => [...extractSourceEventTypes(t)]));
 const srcCodes = new Set(srcTexts.flatMap((t) => [...extractSourceCodes(t)]));
 const webEvents = new Set(webTexts.flatMap((t) => [...extractWebEvents(t)]));
-const androidEvents = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidEvents(t)])) : null;
+const androidEvents = ktTexts.length
+  ? new Set(
+      ktTexts.flatMap((t) => [
+        ...extractAndroidEvents(t, {
+          boundary: contractDoc?.connection?.stream?.resume?.boundaryFrame,
+          gap: contractDoc?.connection?.stream?.replay?.gapFrame,
+        }),
+      ]),
+    )
+  : null;
 const webConsumedCodes = new Set(webTexts.flatMap((t) => [...extractWebCodes(t)]));
 const androidConsumedCodes = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidCodes(t)])) : null;
 const wire = analyzeWire({
@@ -807,8 +871,14 @@ function checkConnection({ connection, serverConn, configText, sessionFiles, web
       fails.push(`${file} RING_MAX = ${v}，契约 replay.ringMax = ${replay.ringMax}（或引用 CONNECTION.ringMax）`);
     }
   }
-  const silence = literalOf((webFileTexts ?? []).join("\n"), "FRAME_SILENCE_MS");
-  if (silence !== null && silence !== heartbeat.silenceMs) {
+  const webSilenceText = (webFileTexts ?? []).join("\n");
+  const silence = literalOf(webSilenceText, "FRAME_SILENCE_MS");
+  if (silence === null) {
+    // 派生写法也必须真的指向契约字段（decouple-r3 A2/W2：客户端从生成物取常量）
+    if (!derivedFromConnection(webSilenceText, "FRAME_SILENCE_MS", "silenceMs")) {
+      fails.push("web FRAME_SILENCE_MS 既不是契约字面量，也没有派生自 CONNECTION.silenceMs");
+    }
+  } else if (silence !== heartbeat.silenceMs) {
     fails.push(`web FRAME_SILENCE_MS = ${silence}，契约 heartbeat.silenceMs = ${heartbeat.silenceMs}`);
   }
   if (!(events ?? []).some((e) => e?.type === replay.gapFrame)) {

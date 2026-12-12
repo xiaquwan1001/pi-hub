@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "设备令牌匹配到多台设备，请先解绑",
+    "code": "ambiguous_device"
+  }
+}

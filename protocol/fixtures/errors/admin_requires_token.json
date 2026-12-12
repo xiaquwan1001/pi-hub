@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "admin 面只收主令牌或设备令牌",
+    "code": "admin_requires_token"
+  }
+}

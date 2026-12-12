@@ -1,0 +1,7 @@
+{
+  "http": 503,
+  "body": {
+    "error": "一次性登录码已用完，稍后再签",
+    "code": "code_exhausted"
+  }
+}

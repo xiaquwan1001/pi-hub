@@ -1,0 +1,9 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "user_message",
+    "text": "把协议抽成契约",
+    "ts": "2026-12-12T10:00:00.000Z"
+  }
+}

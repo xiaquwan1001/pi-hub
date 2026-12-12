@@ -1,0 +1,13 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "queue",
+    "steering": [
+      "先别改测试"
+    ],
+    "followUp": [
+      "跑一遍门"
+    ]
+  }
+}

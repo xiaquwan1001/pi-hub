@@ -7,11 +7,13 @@
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
-    "./contract.json": "./endpoints.json"
+    "./contract.json": "./endpoints.json",
+    "./fixtures/*": "./fixtures/*"
   },
   "files": [
     "index.mjs",
     "endpoints.json",
-    "README.md"
+    "README.md",
+    "fixtures"
   ]
 }

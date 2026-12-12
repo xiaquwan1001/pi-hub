@@ -1,0 +1,12 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "text_delta",
+    "index": 0,
+    "delta": "契约",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "网页端已关闭",
+    "code": "web_disabled"
+  }
+}

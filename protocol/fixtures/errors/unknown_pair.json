@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "配对请求不存在",
+    "code": "unknown_pair"
+  }
+}

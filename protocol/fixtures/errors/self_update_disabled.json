@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "本机未开启自更新",
+    "code": "self_update_disabled"
+  }
+}

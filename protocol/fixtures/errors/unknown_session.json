@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "会话不存在",
+    "code": "unknown_session"
+  }
+}

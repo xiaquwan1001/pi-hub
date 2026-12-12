@@ -6,11 +6,14 @@
  *   a) 真契约 `validate()` 必绿，且 id/type/code 唯一、枚举合法；
  *   b) `endpointPath()` 正常路径 / 缺占位参数 / 多余参数 / 未知 id；
  *   c) 5 类坏样本（重复 id / 非法 auth / 未声明 client / 缺占位参数 / protocolVersion 非整数）
- *      ——都对 `structuredClone(contract)` 改一处再跑 `validate()`，必须红。
+ *      ——都对 `structuredClone(contract)` 改一处再跑 `validate()`，必须红；
+ *   d) `protocol/fixtures.test.mjs` 的退出码（夹具对契约覆盖 100% + 帧归属 + 错误码样本）。
  *
  * `--selftest` 只是别名（PLAN 的 R 门会这么调），本脚本本来就含坏样本，无额外分支。
  * 用法：node protocol/test.mjs [--selftest]
  */
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { contract, endpoints, endpointsByClient, endpoint, endpointPath, events, eventTypes, errors, errorCodes, validate, ENDPOINTS_BY_ID, PROTOCOL_VERSION } from "./index.mjs";
 
 let bad = 0;
@@ -146,6 +149,19 @@ mustFail(
 
 // 真契约没被坏样本污染
 ok("坏样本跑完真契约仍绿", validate().ok);
+
+// ---------- d) 夹具（decouple-r3 P）：覆盖 100% + 帧归属 + 错误码样本 ----------
+const fixturesTest = fileURLToPath(new URL("./fixtures.test.mjs", import.meta.url));
+const fx = spawnSync(process.execPath, [fixturesTest], { encoding: "utf8" });
+const fxLines = `${fx.stdout ?? ""}${fx.stderr ?? ""}`.trim().split("\n");
+const fxFails = fxLines.filter((l) => l.startsWith("FAIL"));
+ok(
+  "protocol/fixtures.test.mjs rc=0（夹具覆盖 + 帧归属 + 错误码样本）",
+  fx.status === 0,
+  (fxFails.length ? fxFails.slice(0, 5).join(" / ") : `rc=${fx.status} ${fx.stderr ?? ""}`).trim(),
+);
+const fxSummary = fxLines.find((l) => l.startsWith("fixtures.test.mjs："));
+if (fxSummary) console.log(`     ${fxSummary}`);
 
 console.log(`\nprotocol/test.mjs：${bad === 0 ? "OK" : `FAIL（${bad} 条）`}`);
 process.exit(bad === 0 ? 0 : 1);

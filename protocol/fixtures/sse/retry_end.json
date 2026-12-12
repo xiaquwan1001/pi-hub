@@ -1,0 +1,9 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "retry_end",
+    "success": true,
+    "error": null
+  }
+}

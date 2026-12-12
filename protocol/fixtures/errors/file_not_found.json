@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "文件不存在",
+    "code": "file_not_found"
+  }
+}

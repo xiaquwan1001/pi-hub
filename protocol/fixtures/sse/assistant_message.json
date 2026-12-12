@@ -1,0 +1,28 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "assistant_message",
+    "text": "契约已经抽出来了。",
+    "thinking": "先确认 events[] 有没有漏",
+    "ts": "2026-12-12T10:00:00.000Z",
+    "stopReason": "stop",
+    "usage": {
+      "input": 1200,
+      "output": 340,
+      "cacheRead": 800,
+      "cacheWrite": 0,
+      "reasoning": 0,
+      "totalTokens": 2340,
+      "cost": {
+        "total": 0.0021
+      }
+    },
+    "model": "deepseek-chat",
+    "provider": "deepseek",
+    "durationMs": 3120,
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": null
+  }
+}

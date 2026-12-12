@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "会话 TTL 不在允许范围",
+    "code": "invalid_session_ttl"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "compaction_end",
+    "aborted": false,
+    "tokensBefore": 180000,
+    "estimatedTokensAfter": 42000,
+    "firstKeptEntryId": "entry_0100",
+    "willRetry": false,
+    "errorMessage": null
+  }
+}

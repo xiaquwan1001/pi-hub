@@ -1,0 +1,9 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "settled",
+    "aborted": false,
+    "status": "idle"
+  }
+}

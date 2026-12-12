@@ -1,0 +1,7 @@
+{
+  "http": null,
+  "body": {
+    "error": "开机预约配置不可解析",
+    "code": "boot_config_invalid"
+  }
+}

@@ -411,3 +411,20 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
   必须与源码一起改）。`legacy` 配对入口（`/v1/pair/{request,status,pending,approve,deny}`）当前即按此口径保留。
 - 改端点/加端点时**同一轮**必须改：`src/` 路由、`protocol/endpoints.json`、`docs/PROTOCOL.md`
   （`scripts/check-protocol.mjs` 会同时断言 `clients` 与源码路由）。
+- 逐代兼容矩阵（哪一代协议 ↔ 服务端/网页/安卓哪几个版本号互为兼容）在
+  [`docs/PROTOCOL-COMPAT.md`](PROTOCOL-COMPAT.md)，数字由 `node test/protocol.mjs` 对照三仓真实读数。
+
+## 夹具与生成物（decouple-r3）
+
+契约只管「叫什么」，不管「长什么样」。帧/错误体的**真实形状样本**与客户端常量都从契约派生：
+
+- **夹具** `protocol/fixtures/`：`sse/<event-type>.json`（事件帧，`data` 带该事件的真实字段）、
+  `errors/<code>.json`（`http` + `{error, code}`）、`connection/{live,gap,comment-ping}.json`（边界帧 /
+  缺口帧 / `: ping` 注释帧）。覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条），
+  缺一条或多一条都由 `node protocol/fixtures.test.mjs` 判红。
+- **生成物**（`node scripts/gen-protocol.mjs --write`，`--check` 逐字节比对；**勿手改**）：
+  - `web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` / `ENDPOINTS`（纯 ESM）；
+  - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set）；
+  - `pi-hub-android/app/src/test/resources/protocol-fixtures.json`：本目录夹具的合并快照（安卓单测读它）。
+  - 三件都带「由 scripts/gen-protocol.mjs 生成，勿手改」头 + 契约 sha256；`--check` 退出码
+    0=同步 / 1=漂移（含缺文件）/ 77=安卓仓缺席（诚实 SKIP，不是通过）。

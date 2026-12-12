@@ -1,0 +1,6 @@
+{
+  "frame": "comment",
+  "event": "",
+  "data": null,
+  "why": "每 15 s 一帧的 `: ping` 注释帧：浏览器 EventSource 不交付注释，安卓按行自解；data 帧心跳（type=heartbeat）与它并存"
+}

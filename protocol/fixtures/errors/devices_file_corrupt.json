@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "设备表损坏，无法读取",
+    "code": "devices_file_corrupt"
+  }
+}

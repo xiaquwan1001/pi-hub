@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "该平台不支持这条原生命令",
+    "code": "unsupported_native_command"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 401,
+  "body": {
+    "error": "设备已被吊销",
+    "code": "device_revoked"
+  }
+}

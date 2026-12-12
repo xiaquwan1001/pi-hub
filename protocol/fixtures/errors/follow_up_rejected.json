@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "跟进消息被拒（会话已关闭或正忙）",
+    "code": "follow_up_rejected"
+  }
+}
