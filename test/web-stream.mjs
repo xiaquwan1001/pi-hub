@@ -348,6 +348,9 @@ async function selftest(source, realResults) {
     return 1;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-stream-"));
+  // stream.js 的连接常量派生自生成契约（decouple-r3 W2）：坏样本要和它的依赖住在同一目录。
+  const generated = path.join(path.dirname(SRC), "protocol.generated.js");
+  if (fs.existsSync(generated)) fs.copyFileSync(generated, path.join(tmp, "protocol.generated.js"));
   let bad = 0;
   try {
     for (const [i, [name, find, replace]] of MUTANTS.entries()) {

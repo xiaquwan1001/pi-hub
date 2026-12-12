@@ -18,7 +18,8 @@ import test from "node:test";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-const app = read("web/app.js");
+/** 拆模块后「应用源码」= 入口 + 域模块拼接（decouple-r3 §2.3；判据不变）。 */
+const app = ["app.js", "composer.js", "state.js", "net.js"].map((name) => read(`web/${name}`)).join("\n");
 const html = read("web/index.html");
 const css = read("web/style.css");
 
@@ -66,7 +67,8 @@ test("持久键用契约指定的 localStorage 键名", () => {
   assert.match(modeHelpers, /store\(STORE_KEYS\.streamingSendMode, state\.streamingSendMode\)/, "切换后没落盘");
   assert.match(
     app,
-    /state\.streamingSendMode = normalizeStreamingSendMode\(store\(STORE_KEYS\.streamingSendMode\)\)/,
+    // 拆模块后归一函数住在 composer.js：启动回放走命名空间调用（判据不变：必须回放 + 落盘键来自 state.js）
+    /state\.streamingSendMode = composer\.normalizeStreamingSendMode\(store\(STORE_KEYS\.streamingSendMode\)\)/,
     "启动时没回放发送模式",
   );
 });

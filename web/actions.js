@@ -1,0 +1,385 @@
+// 会话动作：新建 / 分叉 / 导出 / 分享 / 改名 / 删除 / 压缩，以及由此产生的视图复位。
+
+import { $, isWideScreen, state, store, STORE_KEYS } from "./state.js";
+import { api, showError, stopLease, stopStream, toast } from "./net.js";
+import { loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
+import { autosize, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
+import { refreshLiveSettings } from "./panels.js";
+import { draftKeyOf } from "./compose.js";
+import { sessionTitle } from "./model.js";
+
+// 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
+// 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
+let closeAnchoredMenu, rewindLastTurn, sessionMenuTarget, setSidebarCollapsed, showDrawer;
+
+/** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
+export function link(deps) {
+  ({
+  closeAnchoredMenu,
+  rewindLastTurn,
+  sessionMenuTarget,
+  setSidebarCollapsed,
+  showDrawer,
+} = deps);
+}
+
+// ---------- 分叉 / 导出 ----------
+
+/** 这条 assistant 消息之前最后一个 user 消息的序号（0 基，即 fork 的 userIndex）。 */
+function userIndexFor(item) {
+  let index = -1;
+  for (const it of state.items) {
+    if (it === item) return index;
+    if (it.role === "user") index += 1;
+  }
+  return index;
+}
+
+/**
+ * 分叉会话。
+ * @param {{id?:string, item?:any|null, clone?:boolean}} [opts]
+ *   `id` 缺省 = 当前会话（顶栏 ⋯ 行为不变）；`item` 只能是当前会话里的消息
+ *   （`userIndex` 只对本会话有意义）；`clone=false` 且没给 `item` 时无法定位分叉点。
+ * 服务端 `POST /v1/sessions/:id/fork` 走 `requireLive()`：对非当前/非 live 会话会 spawn pi 子进程。
+ */
+export async function forkSession({ id = state.sessionId, item = null, clone = false } = {}) {
+  if (!id) return;
+  const userIndex = item ? userIndexFor(item) : -1;
+  if (!clone && userIndex < 0) {
+    toast("这条回答之前没有用户消息，无法分叉");
+    return;
+  }
+  try {
+    const body = clone ? { clone: true } : { userIndex };
+    const data = await api(`/v1/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", body });
+    if (data?.cancelled) {
+      toast("已取消分叉");
+      return;
+    }
+    // 服务端快照的主键是 `id`（会话行/`/v1/sessions` 同一口径）；`sessionId` 只作老版本的兼容回退。
+    const nextId = data?.session?.id ?? data?.session?.sessionId ?? null;
+    if (!nextId) {
+      toast("分叉失败：服务端没返回新会话");
+      return;
+    }
+    await loadSessions().catch(() => {});
+    if (state.sessionId !== nextId) await openSession(nextId);
+    // 非 clone 时服务端回传被分叉的那条 user 文本：回填输入框方便改完重问
+    if (!clone && data.text) {
+      $("prompt").value = data.text;
+      saveDraft(state.draftKey, data.text);
+      autosize();
+      $("prompt").focus();
+    }
+    toast("已分叉到新会话");
+  } catch (err) {
+    showError(`分叉失败：${err.message}`);
+  }
+}
+
+/** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。`id` 缺省 = 当前会话。 */
+async function fetchExport(id = state.sessionId) {
+  if (!id) throw new Error("没有会话");
+  const data = await api(`/v1/sessions/${encodeURIComponent(id)}/export`, { method: "POST", body: {} });
+  const res = await fetch(`/v1/files?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`下载失败 ${res.status}`);
+  const blob = await res.blob();
+  const name = data.path.split("/").pop() || "session.html";
+  return { blob, name };
+}
+
+export function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+/** 导出指定会话（缺省 = 当前会话）。服务端 `/export` 走 `requireLive()`：非 live 会话会 spawn pi 子进程。 */
+export async function exportSession(id = state.sessionId) {
+  if (!id) return;
+  try {
+    const { blob, name } = await fetchExport(id);
+    downloadBlob(blob, name);
+    toast(`已导出 ${name}`);
+  } catch (err) {
+    showError(`导出失败：${err.message}`);
+  }
+}
+
+/**
+ * 分享指定会话（缺省 = 当前会话）：对齐安卓 H2（导出 HTML → 系统分享；不支持 Web Share 就下载）。
+ * 标题从会话列表里按 id 取（非当前会话没有 `state.session`）。
+ */
+export async function shareSession(id = state.sessionId) {
+  if (!id) return;
+  try {
+    const { blob, name } = await fetchExport(id);
+    const row = state.sessions.find((s) => s.id === id);
+    const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
+    const file = new File([blob], name, { type: blob.type || "text/html" });
+    if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+      await navigator.share({ files: [file], title: `分享会话：${title}` });
+      return;
+    }
+    downloadBlob(blob, name);
+    toast("当前浏览器不支持系统分享，已下载 HTML");
+  } catch (err) {
+    // 用户取消系统分享不算错误
+    if (err?.name === "AbortError") return;
+    showError(`分享失败：${err.message}`);
+  }
+}
+
+/**
+ * 抽屉底部「新建会话」表单默认收起（常驻展开会把历史列表挤掉一大截）。
+ * @param {boolean} open
+ * @param {string} [cwd] 预填的工作区（顶栏 ＋ 用当前会话 cwd，仓库分组 ＋ 用该组 cwd）
+ */
+export function setNewSessionOpen(open, cwd) {
+  const form = $("new-session");
+  const toggle = $("btn-new-session-toggle");
+  form.hidden = !open;
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (!open) return;
+  if (cwd) $("new-cwd").value = cwd;
+  else if (!$("new-cwd").value) $("new-cwd").value = store(STORE_KEYS.cwd) ?? state.session?.cwd ?? "";
+  $("new-cwd").focus();
+}
+
+/**
+ * 只把「指定工作区」表单露出来（窄屏先拉抽屉，宽屏折叠态先展开侧栏），不动草稿。
+ * 失败回退走这里：当前会话还在眼前，输入框必须继续是这条会话的草稿。
+ */
+function showNewSessionForm(cwd) {
+  if (isWideScreen()) {
+    if (state.sidebarCollapsed) setSidebarCollapsed(false);
+  } else showDrawer();
+  loadSessions().catch(() => {});
+  setNewSessionOpen(true, cwd);
+}
+
+/** 新会话表单（开一个新窗口）：露出表单 + 把草稿切到 `n:<cwd>` 这份副本。 */
+function openNewSession(cwd) {
+  showNewSessionForm(cwd);
+  // 新会话窗口有自己的草稿副本（F7）：按表单里实际生效的 cwd 取键（`n:<cwd>`，空 cwd 也有一份）
+  switchDraft(draftKeyOf(null, $("new-cwd").value.trim()));
+}
+
+/** 新建会话请求在飞（防连点建出两个会话）：表单提交与 ＋ 直达共用这一个开关。 */
+let creatingSession = false;
+
+/**
+ * 新建会话的唯一实现（顶部/分组 ＋ 直达 与 抽屉表单提交 共用一份）。
+ * 先校验目录再 POST，避免把「不存在/不是目录」的路径送进 registry。
+ * 守卫放这里而不是各入口：组头＋ 在飞时表单里回车也不能再发一次 POST。
+ */
+export async function createSessionIn(cwd, model = "") {
+  if (creatingSession) throw new Error("上一个新建请求还在进行，请稍候");
+  creatingSession = true;
+  try {
+    const check = await api(`/v1/workspace?path=${encodeURIComponent(cwd)}`);
+    if (!check.exists || !check.isDir) throw new Error(`${cwd} 不是目录`);
+    const body = { cwd: check.path };
+    if (model) body.model = model;
+    const data = await api("/v1/sessions", { method: "POST", body });
+    store(STORE_KEYS.cwd, check.path);
+    return data.session;
+  } finally {
+    creatingSession = false;
+  }
+}
+
+/**
+ * 顶部 / 分组 ＋ 的入口（用户反馈的本轮主线）：目标工作区**已知**就直接建会话，
+ * 不再弹抽屉底部那张「再选一次工作区路径」的表单（早期遗留）。
+ * 只有不知道 cwd（还没开会话的空白页）或建会话失败时，才退回表单让人改路径 / 看错误。
+ */
+export async function newSessionIn(cwd) {
+  const target = typeof cwd === "string" ? cwd.trim() : "";
+  if (!target) {
+    openNewSession(null);
+    return;
+  }
+  if (creatingSession) return;
+  $("new-error").hidden = true;
+  try {
+    const session = await createSessionIn(target);
+    setNewSessionOpen(false);
+    await openSession(session.id);
+  } catch (err) {
+    // 失败回退不切草稿（showNewSessionForm）：用户还在原会话里，打了一半的字不能换键
+    showNewSessionForm(target);
+    const error = $("new-error");
+    error.textContent = `新建失败：${err.message}`;
+    error.hidden = false;
+  }
+}
+
+/**
+ * 删除当前会话（H2：网页补齐安卓已有的删除能力）。`?delete=1` 连会话文件一起删；
+ * 被其它活进程持锁时服务端回 409 session_locked —— 这时不删文件，提示用户先关掉那个进程。
+ * 删除后回到空态；列表里还有会话就打开最新一条，避免停在一个已不存在的会话上。
+ */
+/**
+ * 删除会话（H2）：`?delete=1` 连会话文件一起删；被其它活进程持锁时服务端回 409 session_locked ——
+ * 这时不删文件，提示用户先关掉那个进程（这条路径对非当前会话同样透出）。
+ * @param {string} [target] 目标会话 id，缺省 = 当前会话（顶栏 ⋯ 行为不变）。
+ * 删非当前会话：只刷新列表，当前会话视图（消息/流/统计）完全不动。
+ * 删当前会话：回到空态，列表里还有会话就打开最新一条。
+ */
+export async function deleteSession(target = state.sessionId) {
+  if (!target) return;
+  const id = target;
+  const label = state.sessions.find((s) => s.id === id)?.name || (id === state.sessionId ? state.session?.name : null) || id.slice(0, 8);
+  if (!window.confirm(`删除会话「${label}」？会话文件会一并删除，不可恢复。`)) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
+    toast("会话已删除");
+  } catch (err) {
+    if (err.code === "session_locked") showError("会话被其它进程占用，先关闭它再删除");
+    else showError(`删除失败：${err.message}`);
+    return;
+  }
+  if (id !== state.sessionId) {
+    // 删的不是当前会话：只重拉列表（顺带刷新 /v1/workspaces 计数），不动当前视图
+    await loadSessions().catch(() => {});
+    renderDrawer();
+    return;
+  }
+  await resetSessionView();
+}
+
+/** 当前会话已不存在（被删）时的视图复位：关流、清消息区，回到最新一条会话或空态。 */
+export async function resetSessionView() {
+  stopStream();
+  stopLease();
+  state.sessionId = null;
+  state.session = null;
+  state.items = [];
+  state.byKey.clear();
+  state.cardByCallId.clear();
+  state.streaming = false;
+  state.stats = null;
+  state.usage = null;
+  store(STORE_KEYS.session, "");
+  $("messages").textContent = "";
+  $("session-title").textContent = "pi hub";
+  $("session-title").title = "";
+  setSubText("");
+  renderSessionCrumbs();
+  setStreamingUi(false);
+  await loadSessions().catch(() => {});
+  const next = state.sessions[0];
+  if (next) await openSession(next.id).catch(() => {});
+  else renderDrawer();
+}
+
+/**
+ * 重命名指定会话（缺省 = 当前会话）。非当前会话只刷新抽屉，不动顶栏标题。
+ * 服务端 `POST /v1/sessions/:id/name` 走 `requireLive()`：非 live 会话会 spawn 一个 pi 子进程（秒级 + 占锁）。
+ */
+export async function renameSession(id = state.sessionId) {
+  if (!id) return;
+  const row = state.sessions.find((s) => s.id === id) ?? (id === state.sessionId ? state.session : null);
+  const name = window.prompt("会话名称", row?.name ?? "");
+  if (!name) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/name`, { method: "POST", body: { name } });
+    if (id === state.sessionId) {
+      $("session-title").textContent = name;
+      if (state.session) state.session.name = name;
+    }
+    await loadSessions().catch(() => {});
+  } catch (err) {
+    showError(`重命名失败：${err.message}`);
+  }
+}
+
+/**
+ * 压缩指定会话上下文（缺省 = 当前会话）。服务端 `POST /v1/sessions/:id/compact` 走 `requireLive()`：
+ * 对非当前会话操作会 spawn 一个 pi 子进程（秒级 + 占锁）。
+ */
+export async function compactSession(id = state.sessionId) {
+  if (!id) return;
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/compact`, { method: "POST", body: {} });
+    toast("已请求压缩");
+  } catch (err) {
+    showError(`压缩失败：${err.message}`);
+  }
+}
+
+/** 会话动作：新建表单提交、顶栏直达条、会话行 ⋮ 菜单项、删除会话（由 app.js#wire 调用）。 */
+export function bindSessionActions() {
+  $("new-session").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const cwd = $("new-cwd").value.trim();
+    const model = $("new-model").value;
+    const error = $("new-error");
+    error.hidden = true;
+    try {
+      const session = await createSessionIn(cwd, model);
+      setNewSessionOpen(false);
+      await openSession(session.id);
+    } catch (err) {
+      error.textContent = `新建失败：${err.message}`;
+      error.hidden = false;
+    }
+  });
+  // 会话行 ⋮ 菜单（W3）：每一项都作用于**该行**会话；顶栏 ⋯ 仍作用于当前会话
+  $("btn-session-rename").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await renameSession(id);
+  });
+  $("btn-session-fork").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await forkSession({ id, clone: true });
+  });
+  $("btn-session-export").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await exportSession(id);
+  });
+  $("btn-session-share").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await shareSession(id);
+  });
+  $("btn-session-delete").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await deleteSession(id);
+  });
+  $("btn-session-compact").addEventListener("click", async () => {
+    const id = sessionMenuTarget();
+    closeAnchoredMenu();
+    await compactSession(id);
+  });
+  // 会话操作直达条（顶栏下方）：高频会话动作的**唯一入口**（⋯ 菜单不再重复这 6 项）
+  $("act-fork").addEventListener("click", async () => {
+    if (!state.sessionId) return;
+    await forkSession({ clone: true });
+  });
+  $("act-rewind").addEventListener("click", rewindLastTurn);
+  $("act-compact").addEventListener("click", async () => {
+    await compactSession();
+    refreshLiveSettings({ force: true });
+  });
+  $("act-export").addEventListener("click", async () => {
+    await exportSession();
+  });
+  $("act-share").addEventListener("click", async () => {
+    await shareSession();
+  });
+  $("btn-delete-session").addEventListener("click", async () => {
+    closeAnchoredMenu();
+    await deleteSession();
+  });
+}

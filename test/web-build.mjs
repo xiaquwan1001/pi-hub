@@ -16,8 +16,12 @@ const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(REPO, "scripts", "build-web.mjs");
 const WEB = path.join(REPO, "web");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-build-test-"));
-/** app.js 静态 import 的模块集合（连接层把 stream.js 也算进来；条数从源文件推导，不写死）。 */
-const EXPECTED_MODULES = ["compose.js", "markdown.js", "model.js", "stream.js"];
+/**
+ * 入口静态 import 集合（模块清单不再手写：拆模块后从源文件推导，decouple-r3 §1 G3）。
+ * `app.js` 是唯一入口；它引用的全部模块都必须进 dist、打 `?v=` 并出现在 modulepreload 里。
+ */
+const SRC_APP = fs.readFileSync(path.join(WEB, "app.js"), "utf8");
+const ENTRY_IMPORTS = [...new Set([...SRC_APP.matchAll(/\bfrom\s*"\.\/([A-Za-z0-9._-]+\.js)"/g)].map((m) => m[1]))].sort();
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -96,20 +100,19 @@ try {
   check("index.html 的 /style.css 与 /app.js 都打了 ?v=", /\/(?:style\.css|app\.js)\?v=/.test(indexHtml) && indexHtml.includes("/style.css?v=") && indexHtml.includes("/app.js?v="));
   const htmlModuleNames = [...new Set(htmlRefs.map(([, urlPath]) => urlPath.slice(1)).filter((name) => name.endsWith(".js")))].sort();
   check(
-    "index.html 带 ?v= 的模块集合 = app.js + 预期模块",
-    JSON.stringify(htmlModuleNames) === JSON.stringify(["app.js", ...EXPECTED_MODULES].sort()),
+    "index.html 带 ?v= 的模块集合 = app.js + 入口静态 import 集合",
+    JSON.stringify(htmlModuleNames) === JSON.stringify(["app.js", ...ENTRY_IMPORTS].sort()),
     htmlModuleNames.join(","),
   );
 
   const appCode = read(path.join(distA, "app.js"));
   const appRefs = [...appCode.matchAll(/\.\/([A-Za-z0-9._-]+\.js)\?v=([0-9a-f]{10})/g)];
-  const appRefNames = appRefs.map(([, name]) => name).sort();
+  const appRefNames = [...new Set(appRefs.map(([, name]) => name))].sort();
   check(
-    "dist/app.js 的 ?v= 模块集合 = 预期模块（model/compose/markdown/stream）",
-    JSON.stringify(appRefNames) === JSON.stringify(EXPECTED_MODULES),
+    "dist/app.js 的 ?v= 模块集合 = 入口静态 import 集合",
+    JSON.stringify(appRefNames) === JSON.stringify(ENTRY_IMPORTS),
     appRefNames.join(","),
   );
-  check("dist/app.js 里 stream.js 的 import 也带 ?v=", /\.\/stream\.js\?v=[0-9a-f]{10}/.test(appCode));
   let appRefsOk = true;
   for (const [, name, version] of appRefs) {
     const target = path.join(distA, name);
@@ -119,17 +122,21 @@ try {
     }
   }
   check("app.js 的 ?v= 都是目标文件 sha256[:10]", appRefsOk);
-  check("app.js 里已无未打版本串的相对 import", !/from\s*"\.\/[A-Za-z0-9._-]+\.js"/.test(appCode));
+  // 拆模块后每个模块自己也有相对 import（如 stream.js → protocol.generated.js）：
+  // 版本串必须覆盖全部模块边，否则浏览器会拿缓存的旧依赖（decouple-r3 W2 口径预演）。
+  const distModules = listTree(distA).filter((rel) => rel.endsWith(".js"));
+  const unversioned = distModules.filter((rel) => /from\s*"\.\/[A-Za-z0-9._-]+\.js"/.test(read(path.join(distA, rel))));
+  check("dist 里所有模块的相对 import 都打了 ?v=", unversioned.length === 0, unversioned.join(","));
 
-  // ---------- c) modulepreload 数 = 静态 import 数 ----------
-  const srcApp = read(path.join(WEB, "app.js"));
-  const staticImports = [...srcApp.matchAll(/\bfrom\s*"\.\/([A-Za-z0-9._-]+\.js)"/g)].map((m) => m[1]);
+  // ---------- c) modulepreload 数 = 入口静态 import 数 ----------
+  const srcApp = SRC_APP;
+  const staticImports = ENTRY_IMPORTS;
   const preloads = [...indexHtml.matchAll(/<link rel="modulepreload" href="\/([^"?]+)\?v=[0-9a-f]{10}" \/>/g)].map(
     (m) => m[1],
   );
   check(
-    "源 app.js 的静态 import 集合 = 预期模块（条数从源文件推导）",
-    JSON.stringify([...staticImports].sort()) === JSON.stringify(EXPECTED_MODULES),
+    "源 app.js 的静态 import 都能在 web/ 找到（模块清单从源文件推导）",
+    staticImports.length >= 5 && staticImports.every((name) => fs.existsSync(path.join(WEB, name))),
     staticImports.join(","),
   );
   check("modulepreload 数 = 静态 import 数", preloads.length === staticImports.length, `${preloads.length} vs ${staticImports.length}`);

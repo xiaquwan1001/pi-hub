@@ -28,11 +28,14 @@ root 优先级：`PI_HUB_WEB_ROOT` > `<repo>/web/dist`（存在时）> `<repo>/w
 ## 3 dist / 源目录回落
 
 - 开发：不跑构建，root 反正落到 `web/` 源目录，`/index.html /app.js /style.css /tutorial.html` 直接可用。
-- 发布：`scripts/build-web.mjs` 产出 `web/dist/`（不入库，`prepublishOnly` 构建），存在即优先。
+- 发布：`web/scripts/build.mjs` 产出 `web/dist/`（不入库，`prepublishOnly` 构建），存在即优先；
+  仓根 `scripts/build-web.mjs` 只是同一实现的薄壳（web 自包含，decouple-r3）。
   `web/dist` 里 `index.html` 引用写成 `/style.css?v=<sha10>`、`/app.js?v=<sha10>`，`sw.js` 与
   `manifest.webmanifest` 必须在 dist 根（PWA scope / CSP 无内联脚本）。
 - 想换 Vue/Vite：把工具链输出对齐 C-DIST（`dist/index.html` + 根作用域 `sw.js`/`manifest` + 子路径资产），
   服务端零改动。
+- 模块结构由 `test/web-modules.mjs` 机检（入口 ≤400 行、模块 ≤800 行且存量按冻结基线只许缩、import 图无环、
+  无孤儿、`web/**` 不 import `../src`）：拆模块不是为了好看，是为了让这条门能钉住「耦合长回来」。
 
 ## 4 纯 API 部署示例
 

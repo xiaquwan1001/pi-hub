@@ -285,7 +285,8 @@ function expectedFromAuditTable(total, active) {
 // ============================================================
 {
   const html = read("web/index.html");
-  const app = read("web/app.js");
+  /** 拆模块后「应用源码」= 承载该菜单与列表实现的模块拼接（decouple-r3 §2.3；判据不变）。 */
+  const app = ["dialogs.js", "sessions.js", "actions.js", "app.js"].map((name) => read(`web/${name}`)).join("\n");
   const menuStart = html.indexOf('id="session-menu"');
   // 只取 #session-menu 这个 div 本身（后面紧跟的弹层里还有「设置」之类的字样，不能算进菜单）
   const block = html.slice(menuStart, html.indexOf("</div>", menuStart));
@@ -299,11 +300,15 @@ function expectedFromAuditTable(total, active) {
   check("⋮ 点击不触发打开会话（stopPropagation 在 openSession 之前）",
     /rowMore\.addEventListener\("click", \(event\) => \{\s*event\.stopPropagation\(\);\s*toggleSessionMenu\(rowMore, row\.id\);/.test(app));
 
-  // 加载时机（WEB-AUDIT P2-1）：首屏会话列表与工作区汇总同一个 Promise.all，后者失败降级
+  // 加载时机（WEB-AUDIT P2-1）：首屏三路（会话 / 工作区汇总 / live 列表）同一个 Promise.all，
+  // 后两路都 `.catch(() => null)` 降级。判据是「真的并发 + 降级」，不是「请求条数恰好 2」：
+  // live 列表是 web-mobile-perf 之后加的第三路（本条断言当时没跟上，decouple-r3 一并修正）。
   const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("function renderDrawer"));
-  check("首屏一次 loadSessions 只发一对请求（sessions + workspaces 并发）",
-    (loadBody.match(/api\(/g) ?? []).length === 2 &&
-      loadBody.includes('api("/v1/workspaces?limit=2000").catch(() => null)'));
+  check("首屏一次 loadSessions 三路并发（sessions + workspaces + live，后两路降级）",
+    /await Promise\.all\(\[/.test(loadBody) &&
+      (loadBody.match(/api\(/g) ?? []).length === 3 &&
+      loadBody.includes('api("/v1/workspaces?limit=2000&hide_empty=1").catch(() => null)') &&
+      loadBody.includes('api("/v1/sessions?live=1").catch(() => null)'));
 }
 
 console.log(failures ? `\nWEB-CROSSALIGN: FAIL (${failures})` : "\nWEB-CROSSALIGN: OK");

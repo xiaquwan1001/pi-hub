@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-web",
-  "version": "0.31.2",
+  "version": "0.32.0",
   "type": "module",
   "description": "Browser UI for pi-hub: native ES module SPA, published as a standalone dist-only artifact",
   "license": "MIT",
@@ -16,7 +16,11 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "build": "node ../scripts/build-web.mjs",
-    "pack:check": "node ../scripts/pack-web.mjs --check"
+    "build": "node scripts/build.mjs",
+    "pack:check": "node scripts/pack-check.mjs --check"
+  },
+  "piHub": {
+    "protocolVersion": 1,
+    "serverMin": "0.32.0"
   }
 }

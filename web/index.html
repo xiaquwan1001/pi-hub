@@ -11,7 +11,7 @@
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icons/icon.svg" />
     <link rel="stylesheet" href="/style.css" />
-    <!-- 构建时（scripts/build-web.mjs）把 app.js 的三个静态 import 展开成 modulepreload，
+    <!-- 构建时（web/scripts/build.mjs）把入口 app.js 的静态 import 展开成 modulepreload，
          并给 /style.css、/app.js 打 ?v=<内容哈希前 10 位>；直出源目录时不注入，服务端走 no-cache。 -->
     <!--__PRELOADS__-->
   </head>

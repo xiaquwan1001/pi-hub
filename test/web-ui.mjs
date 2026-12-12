@@ -9,7 +9,23 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const css = read("web/style.css");
 const html = read("web/index.html");
-const app = read("web/app.js");
+/**
+ * 拆模块后「应用源码」= 入口 + 域模块的拼接：断言对象从单文件变成承载实现的那组文件，
+ * 语句与行为判据不变（decouple-r3 §2.3 只搬文件，不改行为）。顺序保证跨文件 slice 区间有效。
+ */
+const WEB_MODULES = [
+  "state.js",
+  "net.js",
+  "actions.js",
+  "app.js",
+  "composer.js",
+  "sessions.js",
+  "timeline.js",
+  "messages.js",
+  "panels.js",
+  "dialogs.js",
+];
+const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
 const stream = read("web/stream.js");
 const { resolveStaticPath, webRoot } = await import("../src/static.mjs");
@@ -498,9 +514,10 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // 「app.js 接线没丢」另立一条，避免抽取时静默丢掉视图态。
   check(
     "X2 心跳判死 75s / 探活 15s / 续租 30s 常量",
-    /export const FRAME_SILENCE_MS = 75_000;/.test(stream) &&
+    // decouple-r3：静默阈值改为从生成契约派生（CONNECTION.silenceMs），探活/续租仍是本地常量
+    /export const FRAME_SILENCE_MS = (75_000|CONNECTION\.silenceMs);/.test(stream) &&
       /export const FRAME_CHECK_MS = 15_000;/.test(stream) &&
-      /const LEASE_INTERVAL_MS = 30_000;/.test(app),
+      /export const LEASE_INTERVAL_MS = 30_000;/.test(read("web/state.js")),
   );
   check("X2 每帧刷新 lastFrameAt（含 heartbeat data 帧）", /lastFrameAt = Date\.now\(\);/.test(stream));
   check(

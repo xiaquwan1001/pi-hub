@@ -1,0 +1,200 @@
+// pi hub 网页端的底座：跨模块共享的常量 / 可变状态 / localStorage 封装。
+// 这一层不 import 任何兄弟模块（其他模块都 import 它，反过来会成环）。
+
+
+export const $ = (id) => document.getElementById(id);
+
+/**
+ * 桌面断点：必须与 style.css 里 `.drawer` 常驻侧栏的 `@media (min-width: 900px)` 一致。
+ * 宽屏时抽屉是布局的一部分（CSS 里没有折叠态时强制显示），Esc 不把它关掉；
+ * 折叠/展开只由顶栏 ☰ 与侧栏内按钮切换（折叠态记在 localStorage）。
+ */
+const WIDE_QUERY = "(min-width: 900px)";
+
+export const isWideScreen = () => window.matchMedia(WIDE_QUERY).matches;
+
+/**
+ * 桌面折叠态=图标栏宽度（对齐 DSH 的 `SIDEBAR_COLLAPSED=56`）。
+ * 必须与 style.css 里的 `--sidebar-rail` 一致；主区靠 `left: var(--sidebar)` 自动跟着重排。
+ */
+const SIDEBAR_RAIL = 56;
+
+export const STORE_KEYS = {
+  session: "pihub.session",
+  cwd: "pihub.cwd",
+  commands: "pihub.commands",
+  /** 桌面侧栏是否收起："1" 收起，其他/缺省展开（窄屏不看这个键，抽屉语义不变）。 */
+  sidebarCollapsed: "pihub.sidebarCollapsed",
+  /** 抽屉里已折叠的工作区分组（JSON 数组，按 cwd 记）。 */
+  collapsedGroups: "pihub.collapsedGroups",
+  /** 上次自动检查更新的时间戳（24 h 一次，别每次刷新都去问 GitHub）。 */
+  updateCheckedAt: "pihub.updateCheckedAt",
+  /** 首次运行向导关掉过就不再自动弹（用户已经知道怎么连了）。 */
+  firstRunSeen: "pihub.firstRunSeen",
+  /** 设置面（X4）：字号档位与主题，跨刷新保持。 */
+  fontScale: "pihub.fontScale",
+  theme: "pihub.theme",
+  /** 会话已读时间戳（id → epoch ms，JSON）：抽屉「完成未读」蓝点用（对齐安卓 readAt）。 */
+  readAt: "pihub.readAt",
+  /** 已「收起全部过程」的会话（id → 1，JSON）：顶栏 ⋯ 那一条的开关状态（见 model.js#parseProcessFolded）。 */
+  processFolded: "pihub.processFolded",
+  /** 执行中发送方式（r11-boot-steer 契约 B 指定的键名，不是 `pihub.*`）：`steer` 插队 / `followUp` 排队。 */
+  streamingSendMode: "pi-hub.streamingSendMode",
+};
+
+/** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
+export const AUTHED_KEY = "pihub.authed";
+
+export const COMMAND_TTL_MS = 5 * 60 * 1000;
+
+export const IMAGE_MAX_EDGE = 1568;
+
+export const IMAGE_QUALITY = 0.82;
+
+// 跨端统一值（单一真源 .pi/plans/cross-platform/INTERACTION-SPEC.md X2/X3；与安卓同值）：
+//   断线续租 30s、流式增量渲染节流 80ms。SSE 判死 75s / 探活 15s 与重连退避在
+//   `web/stream.js`（连接层单测钉住），这里不再抄一份。
+export const LEASE_INTERVAL_MS = 30_000;
+
+export const DELTA_FLUSH_MS = 80;
+
+// X1 长按阈值（与安卓 Compose `combinedClickable` 默认 400ms 同值；INTERACTION-SPEC X1）。
+export const LONG_PRESS_MS = 400;
+
+// 历史分页（X5）：首屏/每页的原始消息条数、本地缓存上限与保留期。
+export const HISTORY_PAGE_SIZE = 60;
+
+/**
+ * 上翻自动加载阈值（px）：`#messages.scrollTop` 掉进这一屏就从上面 prepend 一页
+ * （PLAN r5 §0.2-S2：网页原来只有常驻按钮、翻到头也不自动拉）。到底后 `historyHasMore=false` 自己停。
+ */
+export const OLDER_SCROLL_THRESHOLD_PX = 600;
+
+export const HISTORY_CACHE_MAX = 300;
+
+export const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const state = {
+  csrf: null,
+  /** 会话已读时间戳（id → ms）。只存本机 localStorage：跨设备不一致可接受（服务端没有已读口径）。 */
+  readAt: {},
+  /** 已「收起全部过程」的会话（id → 1）：思考块 / 工具卡一律收起，流式新块也不重开。 */
+  processFolded: {},
+  sessions: [],
+  /** 服务端全量会话数（`/v1/sessions.total`）；`sessionTruncated` 见下。 */
+  sessionTotal: 0,
+  /** 已载入窗口之外还有会话 ⇒ 抽屉底部显示「加载更早」。 */
+  sessionTruncated: false,
+  /** 正在翻页（防连点）。 */
+  sessionsLoadingOlder: false,
+  /** 当前会话已载入的原始历史消息（升序）：缓存/分页都以它为准，渲染时再转 items。 */
+  historyRaw: [],
+  /** 服务端全量历史条数（`/history.total`）：判断还有没有更早的一页。 */
+  historyTotal: 0,
+  /** 下一次「加载更早」的 before 游标（最旧一条的 entryId）；null = 老消息没 id，退回全量。 */
+  historyNextBefore: null,
+  /** 是否还有更早历史未载入。 */
+  historyHasMore: false,
+  /** 正在加载更早一页（防连点）。 */
+  historyLoadingOlder: false,
+  /**
+   * 会话**全局**检查点（`GET /v1/sessions/:id/marks`）：右侧进度条刻度的唯一真源。
+   * 与「已加载多少页」无关；拉不到就留空并隐藏整条刻度，**绝不**退回用 `state.items` 自算。
+   */
+  marks: [],
+  /** `/marks` 的 `truncated`：会话超扫描窗口 ⇒ 旧刻度缺失（界面要标注）。 */
+  marksTruncated: false,
+  marksLoading: false,
+  marksPending: false,
+  sessionId: null,
+  session: null,
+  items: [],
+  /**
+   * live 条目的身份索引：`L<turnIndex>:<messageIndex>` → item。
+   * 身份是一条 **message**（服务端三元组），不是「最后一条还在 streaming 的 assistant」；
+   * `L` 前缀把 live 键与历史项隔开（byKey 只装 live 项，不会和历史项撞键误合并）。
+   */
+  byKey: new Map(),
+  /** 会话级工具卡：`tool_use.id` ↔ `tool_result.toolCallId`（tool_call/tool_start/tool_end 落到同一张卡）。 */
+  cardByCallId: new Map(),
+  models: [],
+  levels: [],
+  level: null,
+  streaming: false,
+  /** 执行中发送方式（r11 契约 B）：`steer` = 立即插队（默认），`followUp` = 等这轮说完（显式切换）。 */
+  streamingSendMode: "steer",
+  images: [],
+  docs: [],
+  stats: null,
+  usage: null,
+  /** `/v1/workspaces` 的服务端汇总（组头数字与组序的单一来源；拉不到时为空数组）。 */
+  workspaces: [],
+  /**
+   * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
+   * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
+   */
+  liveSessions: [],
+  /**
+   * 当前会话在抽屉里还没有行（刚建的空会话被 `hide_empty=1` 藏了）：
+   * 发出第一条消息后重拉一次列表，让这一行出现（否则新会话永远不在抽屉里）。
+   */
+  sessionRowMissing: false,
+  /**
+   * `session_added` 进来的「刚出现」行（id → 徽标过期时间戳 ms）：抽屉里挂 `new` 徽标 30s
+   * （`NEW_BADGE_MS`）。只是内存态，刷新即消失。
+   */
+  newRows: new Map(),
+  /** 抽屉里展开了子会话清单的行（id → 1）。点「⇄ 交棒给 N」就地展开，不跳页。 */
+  expandedLineage: new Set(),
+  search: "",
+  pinned: true,
+  /**
+   * 本次浏览已「显示全部」的工作区（W1）。**只是内存态**：刷新/重开页面回到截断态，
+   * 因为安卓那边「查看全部」是导航二级页，网页没有这条路由，就地展开是等价物（WEB-AUDIT P1-2）。
+   */
+  expandedGroups: new Set(),
+  /** 上一次 scroll 事件的 scrollTop：用来区分「用户主动上滑」和「内容变长」。 */
+  lastScrollTop: 0,
+  /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
+  draftKey: "",
+  /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
+  sidebarCollapsed: false,
+  /** 抽屉里已折叠的工作区 cwd 列表（跨刷新保持）。 */
+  collapsedGroups: [],
+  /** 当前会话的 SSE 控制器（`web/stream.js`；游标/边界/判死/退避都在它里面）。 */
+  stream: null,
+  /** 链路是否活着（`onState("open")` 为真）：断线期间才打 `/lease` 续租。 */
+  streamUp: false,
+  /** 断线期间的 /lease 续租定时器与目标会话。 */
+  leaseTimer: null,
+  leaseSessionId: null,
+  commands: null,
+  slash: { open: false, items: [], active: 0, from: -1, to: -1 },
+  /**
+   * 正在朗读的那条消息（`speechSynthesis` 同一时刻只该有一条）：
+   * 上下文菜单（dialogs）写它，本轮操作行的「朗读/停止」文案（messages）读它 —— 跨模块共享，所以放在这里。
+   */
+  speakingItem: null,
+};
+
+export function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch {
+    // 隐私模式下 localStorage 可能不可写：会话记忆丢失不算错误
+  }
+  return null;
+}
+
+export function unstore(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // 同上：删不掉就当没存过
+  }
+}
+
+// ---------- 输入框草稿（F7：按会话/窗口隔离） ----------
+// 键由 compose.draftKeyOf 决定：会话=会话 id，还没建会话的新窗口=`n:<cwd>`。
+// 隐私模式（localStorage 抛异常）下 store/unstore 静默失败 ⇒ 退化成「刷新即丢」，不是错误。

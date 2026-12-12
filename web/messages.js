@@ -1,0 +1,735 @@
+// 消息渲染：历史条 → DOM、流式增量 patch、工具卡 / 思考块 / 本轮操作行、滚动跟随。
+
+import { $, DELTA_FLUSH_MS, state } from "./state.js";
+import { toast } from "./net.js";
+import { renderMarkdown } from "./markdown.js";
+import {
+  foldOpenFor,
+  notifyTagOf,
+  orderBlocks,
+  shouldRelocate,
+  toolInputText,
+  toolStateText,
+  turnModelLabel,
+  turnTails,
+  turnUsageText,
+} from "./model.js";
+
+// 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
+// 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
+let drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction;
+
+/** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
+export function link(deps) {
+  ({
+  drawProgress,
+  progress,
+  progressInvalidate,
+  scheduleProgress,
+  processFoldedNow,
+  runMsgAction,
+} = deps);
+}
+
+// ---------- 消息渲染 ----------
+
+export function lastAssistant() {
+  for (let i = state.items.length - 1; i >= 0; i -= 1) {
+    if (state.items[i].role === "assistant") return state.items[i];
+  }
+  return null;
+}
+
+/** live 条目的身份 = 一条 message：`turnIndex:messageIndex`（服务端给的三元组）；缺三元组返回 null。 */
+function liveKey(ev) {
+  const turnIndex = Number(ev?.turnIndex);
+  const messageIndex = Number(ev?.messageIndex);
+  return Number.isFinite(turnIndex) && Number.isFinite(messageIndex) ? `L${turnIndex}:${messageIndex}` : null;
+}
+
+/**
+ * 取这条事件所属的 assistant 条目：按 message 身份查 `state.byKey`，没有就新建一条。
+ * **不再**复用「最后一条 streaming 的 assistant」：那样工具事件之后到达的 thinking
+ * 会被并进上一条消息（R3 的根因之一），两条连续 assistant message 也会被合成一条。
+ */
+export function ensureAssistant(ev) {
+  const key = liveKey(ev);
+  if (key) {
+    const hit = state.byKey.get(key);
+    if (hit) return hit;
+  } else {
+    // 老服务端不带三元组：只能挂到最后一条 assistant 上（新服务端不会走这条路）
+    const last = lastAssistant();
+    if (last) return last;
+  }
+  const item = {
+    role: "assistant",
+    key,
+    blocks: [],
+    text: "",
+    thinking: "",
+    streaming: true,
+    usage: null,
+    model: null,
+    // live 项由 SSE 追加，不在 historyRaw 里；历史 prepend 重画时必须原样保留。
+    live: true,
+    ts: Date.now(),
+    el: null,
+    refs: null,
+  };
+  if (key) state.byKey.set(key, item);
+  state.items.push(item);
+  appendItemEl(item);
+  return item;
+}
+
+/**
+ * 在 item.blocks 里 upsert 一个文本块（思考/正文）：同一 `kind:index` 只有一块。
+ * `index` = 服务端给的 `blockIndex`；缺了就追加到该 kind 已有的块数之后（不编位置，只保到达序）。
+ */
+function upsertTextBlock(item, kind, blockIndex, text, { append = false } = {}) {
+  const index = Number.isFinite(blockIndex) ? blockIndex : item.blocks.filter((b) => b.kind === kind).length;
+  const key = `${kind}:${index}`;
+  let block = item.blocks.find((b) => b.key === key);
+  if (!block) {
+    block = { kind, index, seq: item.blocks.length, key, text: "" };
+    item.blocks.push(block);
+  }
+  block.text = append ? block.text + text : text;
+  return block;
+}
+
+/**
+ * 思考/正文类事件 → 这条 message 的条目 + 对应块的一次写入。
+ * `append=true` 是流式增量，否则是收尾的整段文本；返回 item 供调用方节流/立即渲染。
+ */
+export function textEvent(ev, kind, value, append = false) {
+  const item = ensureAssistant(ev);
+  upsertTextBlock(item, kind, ev.blockIndex, value ?? "", { append });
+  return item;
+}
+
+/**
+ * 定稿整段文本写回对应块。**只在同类最多一块时**写：一条 message 有多块同类型内容时
+ * 定稿文本是它们的聚合串，塞进最后一块会渲染出重复正文，增量已经是对的，就不覆盖。
+ */
+function syncFinalText(item, kind, text) {
+  if (text === undefined) return;
+  if (item.blocks.filter((b) => b.kind === kind).length > 1) return;
+  setKindText(item, kind, text);
+}
+
+/** 定稿后的整条 message：正文/思考写回各自块，收尾标记由调用方置。 */
+export function finalizeMessage(item, ev) {
+  syncFinalText(item, "text", ev.text);
+  syncFinalText(item, "thinking", ev.thinking);
+  return item;
+}
+
+/** 定稿帧的整段文本写回该 kind 的最后一块；没有块（回放/attach 只给定稿）才新建。 */
+function setKindText(item, kind, text) {
+  const value = String(text ?? "");
+  const same = item.blocks.filter((b) => b.kind === kind);
+  if (same.length) {
+    same[same.length - 1].text = value;
+    return;
+  }
+  if (!value) return; // 没有内容就不建空块
+  upsertTextBlock(item, kind, kind === "thinking" ? 0 : 1, value);
+}
+
+/**
+ * 程序化改 `details.open` 也会派发 toggle 事件（且是异步的）——不隔离的话
+ * 「流式中自动展开」会被当成用户手动展开，之后永远收不起来。
+ * 用 dataset.auto 标记一次，由 messages 上的 toggle 捕获监听器消掉。
+ */
+function setDetailsOpen(el, open) {
+  if (el.open === open) return;
+  el.dataset.auto = "1";
+  el.open = open;
+}
+
+/**
+ * live 工具块的身份键：有 `tool_use.id` 就按 id（并行工具各一张卡）；
+ * 缺 id 时**不合成**（旧实现用 `${name}-${序号}`，并行时会造出重复卡），
+ * 按 `blockIndex` 归位并标 `unpaired`，让它在块序里有个确定位置。
+ */
+function liveToolKey(ev, item) {
+  if (ev.id) return `tool:${ev.id}`;
+  return Number.isFinite(ev.blockIndex) ? `unpaired:${ev.blockIndex}` : `unpaired:${item.blocks.length}`;
+}
+
+/**
+ * 工具事件（tool_call / tool_start / tool_progress / tool_end）一律 upsert **同一张卡**：
+ * 身份 = `tool_use.id`（wire 上 tool_call.id / tool_start.id / tool_end.id 同源），
+ * 卡片挂在声明它的 assistant message 的块位置（不是「当前 item」），并按 id 记进会话级
+ * `state.cardByCallId` —— 历史里已有的卡片也能被后到的 `tool_end` 收口。
+ */
+export function upsertToolBlock(ev) {
+  let card = ev.id ? state.cardByCallId.get(ev.id) : null;
+  // 块是这一帧新建的？只有「新工具卡」算新增块；后续 running/progress/end 都是同一张卡变长
+  let created = false;
+  if (!card) {
+    const item = ensureAssistant(ev);
+    const key = liveToolKey(ev, item);
+    let block = item.blocks.find((b) => b.key === key);
+    if (!block) {
+      created = true;
+      block = {
+        kind: "toolCall",
+        index: Number.isFinite(ev.blockIndex) ? ev.blockIndex : item.blocks.length,
+        seq: item.blocks.length,
+        key,
+        // 没有 id 的调用无法与结果配对：标出来，不假装它是完整的一张卡
+        unpaired: !ev.id,
+        tool: {
+          id: ev.id ?? null,
+          name: ev.name ?? "tool",
+          args: ev.args ?? null,
+          state: "queued",
+          preview: null,
+          isError: false,
+          durationMs: null,
+          startedAt: null,
+        },
+      };
+      item.blocks.push(block);
+    }
+    card = { item, block, tool: block.tool };
+    if (ev.id) state.cardByCallId.set(ev.id, card);
+  }
+  const tool = card.tool;
+  if (ev.name) tool.name = ev.name;
+  if (ev.args !== undefined) tool.args = ev.args;
+  if (ev.type === "tool_start") {
+    tool.state = "running";
+    tool.startedAt = Date.now();
+  } else if (ev.type === "tool_progress") {
+    tool.state = "running";
+    tool.preview = ev.preview ?? tool.preview;
+  } else if (ev.type === "tool_end") {
+    tool.state = "done";
+    tool.isError = ev.isError === true;
+    tool.durationMs = ev.durationMs ?? null;
+    tool.preview = ev.preview ?? tool.preview;
+  }
+  patchItem(card.item);
+  // 新工具卡 = 新增块（贴底才跟到卡的开头）；同一张卡的 running/progress/end 只是变长，不重定位
+  relocateFor(created ? "block" : "growth", { grewByBlock: created });
+  return card;
+}
+
+/** 工具卡元素（块序里的一个位置；内容由 `patchBlock` 填）。 */
+function createToolCard() {
+  const card = document.createElement("details");
+  card.className = "tool-card";
+  const summary = document.createElement("summary");
+  const name = document.createElement("span");
+  name.className = "tool-name";
+  const status = document.createElement("span");
+  status.className = "tool-state";
+  summary.append(name, status);
+  const body = document.createElement("div");
+  body.className = "tool-body";
+  card.append(summary, body);
+  return { el: card, refs: { card, name, status, body } };
+}
+
+/** 卡片正文分「参数 / 输出」两段；空段不画。 */
+function toolSections(tool) {
+  const sections = [];
+  const input = toolInputText(tool);
+  if (input) sections.push({ title: "参数", text: input, isError: false });
+  if (tool.preview) sections.push({ title: tool.isError ? "错误输出" : "输出", text: tool.preview, isError: Boolean(tool.isError) });
+  return sections;
+}
+
+function renderToolBody(body, tool) {
+  const sections = toolSections(tool);
+  // 只在内容真变了才重建：流式 tool_progress 每帧都来，重建会丢滚动位置
+  const signature = `${tool.isError ? "E" : "O"}|${sections.map((s) => `${s.title}\u0000${s.text}`).join("\u0001")}`;
+  if (body.dataset.sig === signature) return;
+  body.dataset.sig = signature;
+  body.textContent = "";
+  if (!sections.length) {
+    const empty = document.createElement("div");
+    empty.className = "tool-empty";
+    empty.textContent = tool.state === "done" ? "（这次调用没有文本输出）" : "等待输出…";
+    body.append(empty);
+    return;
+  }
+  for (const section of sections) {
+    const wrap = document.createElement("div");
+    wrap.className = "tool-section";
+    const title = document.createElement("h4");
+    title.textContent = section.title;
+    const pre = document.createElement("pre");
+    if (section.isError) pre.classList.add("is-error");
+    pre.textContent = section.text;
+    wrap.append(title, pre);
+    body.append(wrap);
+  }
+}
+
+function thinkingHint(item) {
+  if (item.streaming) return "思考中…";
+  const chars = [...(item.thinking ?? "")].length;
+  return chars ? `${chars} 字` : "";
+}
+
+/** 思考块元素（块序里的一个位置）：折叠头 + 正文，内容由 `patchBlock` 填。 */
+function createThinkingEl() {
+  const thinking = document.createElement("details");
+  thinking.className = "thinking-block";
+  const summary = document.createElement("summary");
+  const summaryLabel = document.createElement("span");
+  summaryLabel.textContent = "思考过程";
+  const hint = document.createElement("span");
+  hint.className = "thinking-hint";
+  summary.append(summaryLabel, hint);
+  const body = document.createElement("div");
+  body.className = "thinking-body";
+  thinking.append(summary, body);
+  return { el: thinking, refs: { thinking, thinkingBody: body, thinkingHint: hint } };
+}
+
+/** 按块类型造元素（每个块位置一个元素，存在 `block.refs` 上复用）。 */
+function createBlockEl(block) {
+  if (block.kind === "thinking") return createThinkingEl();
+  if (block.kind === "text") {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble md";
+    return { el: bubble, refs: { bubble } };
+  }
+  return createToolCard();
+}
+
+/**
+ * 用户气泡旁的两个常显图钉（用户反馈：提问侧原来没有图标可复制、也没法回到一处编辑，
+ * 只能右键/长按才发现）：复制原文 + 回到此处编辑（回滚到这条提问，把原文回填输入框）。
+ * 用图标按钮而不是文字条，是为了不占行高；大小按触控下限（44px 高用 padding 撑）。
+ * @param {any} item 渲染项
+ * @returns {HTMLElement}
+ */
+function createUserTools(item) {
+  const row = document.createElement("div");
+  row.className = "msg-tools";
+  const defs = [
+    { act: "copy", glyph: "⧉", label: "复制这条提问" },
+    { act: "rewind", glyph: "✎", label: "回到此处编辑（回滚到这条提问并回填输入框）" },
+  ];
+  for (const def of defs) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.act = def.act;
+    btn.textContent = def.glyph;
+    btn.title = def.label;
+    btn.setAttribute("aria-label", def.label);
+    btn.addEventListener("click", () => runMsgAction(def.act, item));
+    row.append(btn);
+  }
+  return row;
+}
+
+function buildItemEl(item) {
+  const wrap = document.createElement("div");
+  wrap.className = `msg ${item.role}`;
+
+  if (item.role === "user") {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble md";
+    const tools = createUserTools(item);
+    wrap.append(bubble, tools);
+    item.refs = { bubble, tools };
+    item.el = wrap;
+    return wrap;
+  }
+
+  const blocks = document.createElement("div");
+  blocks.className = "msg-blocks";
+  // 竖排 + 6px 间距（与 .msg 的 gap 同值）：块顺序完全由数据决定，不再有固定槽位
+  blocks.style.display = "flex";
+  blocks.style.flexDirection = "column";
+  blocks.style.gap = "6px";
+  blocks.style.minWidth = "0";
+  const meta = document.createElement("div");
+  meta.className = "meta";
+
+  // 不再有常显操作行（`.msg-actions`）：复制/分叉/用量走气泡上的右键 / 长按上下文菜单
+  wrap.append(blocks, meta);
+  item.refs = { blocks, meta };
+  // 整屏重画后旧块元素已脱离文档：清掉元素引用，让 patchItem 重新造（块数据留在 item.blocks 上）
+  for (const block of item.blocks ?? []) {
+    block.el = null;
+    block.refs = null;
+  }
+  item.el = wrap;
+  return wrap;
+}
+
+export function appendItemEl(item) {
+  const box = $("messages");
+  const empty = box.querySelector(".empty");
+  if (empty) empty.remove();
+  const el = buildItemEl(item);
+  box.append(el);
+  patchItem(item);
+  scheduleProgress();
+  // 新消息只在贴底时跟随（F8）；用户上滑后在读上文，位置必须原地不动
+  relocateFor("block", { grewByBlock: true });
+}
+
+/**
+ * 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：text_delta/thinking_delta 可能每帧都到，
+ * 80ms 内只重渲一次；text_end/assistant_message 等终止事件必须 flushPatch 立即落屏。
+ */
+export function schedulePatch(item) {
+  if (!item || item.flushTimer) return;
+  item.flushTimer = setTimeout(() => {
+    item.flushTimer = null;
+    // 流式增量只是「同一个气泡变长」：**不**动 scrollTop（R4 抖动根因）；
+    // 用户的焦点就停在原位，新内容在下方追加，不会被每帧顶上去。
+    patchItem(item);
+  }, DELTA_FLUSH_MS);
+}
+
+export function flushPatch(item) {
+  if (!item) return;
+  if (item.flushTimer) {
+    clearTimeout(item.flushTimer);
+    item.flushTimer = null;
+  }
+  patchItem(item);
+  // 只有终止事件（text_end / assistant_message / settled / turn_end）会走 flushPatch：
+  // 在这里同步「每轮操作行」的挂载/摘除，流式增量（schedulePatch）不做整表扫描。
+  syncTurnActions();
+}
+
+/**
+ * 每轮回答末尾的直达按键（对齐安卓 TurnActions / PLAN mobile-r12 F1）：
+ * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条定稿的 assistant（见 `turnTails`）；
+ * 本轮没有正文（被 abort 的空回答 / 只跑了工具）时只留「回滚（撤回本轮）」与分叉。
+ */
+const TURN_ACTION_DEFS = [
+  { act: "copy", label: "复制", title: "复制这条回答全文" },
+  { act: "speak", label: "朗读", title: "朗读 / 停止（浏览器 TTS）" },
+  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },
+  { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },
+  { act: "usage", label: "用量", title: "这一轮的用量" },
+];
+
+export function syncTurnActions() {
+  const tails = turnTails(state.items, { streaming: state.streaming });
+  const byReply = new Map(tails.map((tail) => [tail.reply, tail]));
+  for (const item of state.items) {
+    const refs = item.refs;
+    if (item.role !== "assistant" || !refs) continue;
+    const tail = byReply.get(item);
+    if (!tail) {
+      if (refs.actions) {
+        refs.actions.remove();
+        refs.actions = null;
+      }
+      continue;
+    }
+    if (!refs.actions) {
+      const row = document.createElement("div");
+      row.className = "turn-actions";
+      row.setAttribute("role", "group");
+      row.setAttribute("aria-label", "这一轮的操作");
+      for (const def of TURN_ACTION_DEFS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.act = def.act;
+        btn.textContent = def.label;
+        btn.title = def.title;
+        btn.addEventListener("click", () => runMsgAction(def.act, item));
+        row.append(btn);
+      }
+      refs.actions = row;
+      item.el.append(row);
+    }
+    // 正文为空（abort 空回答 / 只跑了工具）时复制与朗读没有意义，回滚改叫「撤回本轮」：
+    // 用户报的就是这个——中断后的空轮没任何按键，撤不回去。
+    const hasText = Boolean(String(item.text ?? "").trim());
+    for (const act of ["copy", "speak"]) {
+      const btn = refs.actions.querySelector(`[data-act="${act}"]`);
+      if (btn) btn.hidden = !hasText;
+    }
+    const speak = refs.actions.querySelector('[data-act="speak"]');
+    if (speak) speak.textContent = state.speakingItem === item ? "停止" : "朗读";
+    const usage = refs.actions.querySelector('[data-act="usage"]');
+    if (usage) usage.hidden = !item.usage;
+    const rewind = refs.actions.querySelector('[data-act="rewind"]');
+    if (rewind) {
+      rewind.hidden = !tail.user;
+      rewind.textContent = hasText ? "回滚" : "撤回本轮";
+      rewind.title = hasText
+        ? "回滚到这一轮之前：分叉新分支并把用户原文回填输入框"
+        : "撤回这一轮（被中断/没有回答）：分叉到这条提问之前，并把提问原文回填输入框";
+    }
+  }
+}
+
+/** 渲染一个块（思考 / 正文 / 工具卡）。只填空，不决定位置 —— 位置由 `patchItem` 按块序摆。 */
+function patchBlock(item, block) {
+  if (block.kind === "thinking") {
+    // 没有思考正文就整块不画（以前会留一个空的虚线框，看着像空行）
+    const thinking = block.text ?? "";
+    block.refs.thinking.hidden = !thinking;
+    if (!thinking) return;
+    block.refs.thinkingBody.textContent = thinking;
+    block.refs.thinkingHint.textContent = thinkingHint(item);
+    // 折叠口径的唯一判据在 model.js#foldOpenFor：
+    // 「收起全部过程」下即使流式新块也不重开；用户手动开关过的不再自动覆盖；否则流式中展开、结束后收起
+    const thinkOpen = foldOpenFor({
+      foldedAll: processFoldedNow(),
+      touched: block.refs.thinking.dataset.touched === "1",
+      auto: Boolean(item.streaming),
+    });
+    if (thinkOpen !== null) setDetailsOpen(block.refs.thinking, thinkOpen);
+    return;
+  }
+  if (block.kind === "text") {
+    // 正文为空时不画气泡（否则「思考过程」与工具卡之间多出一个空框）
+    const html = renderMarkdown(block.text ?? "");
+    const visible = Boolean(block.text);
+    block.refs.bubble.hidden = !visible;
+    block.refs.bubble.innerHTML = visible ? html + (item.streaming ? '<span class="typing"></span>' : "") : "";
+    return;
+  }
+  const tool = block.tool;
+  block.refs.name.textContent = tool.name || "tool";
+  block.refs.status.textContent = toolStateText(tool);
+  block.refs.status.classList.toggle("err", Boolean(tool.isError));
+  renderToolBody(block.refs.body, tool);
+  // 与思考块同一套口径（foldOpenFor）：默认「跑着的卡展开、跑完收起」
+  const cardOpen = foldOpenFor({
+    foldedAll: processFoldedNow(),
+    touched: block.refs.card.dataset.touched === "1",
+    auto: tool.state === "running",
+  });
+  if (cardOpen !== null) setDetailsOpen(block.refs.card, cardOpen);
+}
+
+/**
+ * 插件注入消息（pi-plugins `notifyTag`，语法冻结）的可折叠系统条：
+ * 标签在 `summary` 里当徽标，`【pi:handoff:kickoff】` 后面的正文（kickoff 的 `# <goal>`）放折叠体。
+ * 只在第一次命中标签时造一次，之后复用同一个 `<details>`（保留用户的展开状态）。
+ */
+function ensureSysTag(item) {
+  if (item.refs.sysTag) return item.refs.sysTag;
+  const bar = document.createElement("details");
+  bar.className = "sys-tag";
+  const summary = document.createElement("summary");
+  const glyph = document.createElement("span");
+  glyph.className = "sys-tag-glyph";
+  glyph.textContent = "▸";
+  const head = document.createElement("span");
+  head.className = "sys-tag-head";
+  head.textContent = "系统消息";
+  const label = document.createElement("span");
+  label.className = "sys-tag-tag";
+  summary.append(glyph, head, label);
+  const body = document.createElement("div");
+  body.className = "sys-tag-body md";
+  bar.append(summary, body);
+  item.el.insertBefore(bar, item.el.firstChild);
+  item.refs.sysTag = bar;
+  item.refs.sysTagLabel = label;
+  item.refs.sysTagBody = body;
+  return bar;
+}
+
+/**
+ * 用户侧渲染项的两种形态（r6-compat C-W 第 4 件）：
+ * - 无标签（用户手敲的普通提问）⇒ 照旧一个 md 气泡 + 复制/回填图钉；
+ * - 有 `【pi:<source>[:<kind>]】` 标签（插件注入的 handoff kickoff 等）⇒ 换成可折叠系统徽标条，
+ *   **不按普通用户气泡排**（气泡与图钉都隐藏，正文放折叠体里）。
+ */
+function patchUserItem(item) {
+  const refs = item.refs;
+  const wrap = item.el;
+  const tag = notifyTagOf(item.text);
+  if (!tag) {
+    wrap?.classList.remove("tagged");
+    if (refs.sysTag) refs.sysTag.hidden = true;
+    refs.bubble.hidden = false;
+    refs.tools.hidden = false;
+    refs.bubble.innerHTML = renderMarkdown(item.text);
+    return;
+  }
+  const bar = ensureSysTag(item);
+  bar.hidden = false;
+  bar.title = item.text ?? "";
+  wrap?.classList.add("tagged");
+  refs.bubble.hidden = true;
+  refs.bubble.innerHTML = "";
+  refs.tools.hidden = true;
+  refs.sysTagLabel.textContent = tag.tag;
+  refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+}
+
+export function patchItem(item) {
+  const refs = item.refs;
+  if (!refs) return;
+  // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）
+  progressInvalidate();
+  if (item.role === "user") {
+    patchUserItem(item);
+    return;
+  }
+  // 块顺序 = 数据顺序（index 升序、同 index 按到达序 seq）。文本聚合也从块算，只有一处真源。
+  const ordered = orderBlocks(item.blocks);
+  item.text = ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n");
+  item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
+  // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）
+  let anchor = null;
+  for (const block of ordered) {
+    if (!block.el) {
+      const made = createBlockEl(block);
+      block.el = made.el;
+      block.refs = made.refs;
+    }
+    const want = anchor ? anchor.nextSibling : refs.blocks.firstChild;
+    if (want !== block.el) refs.blocks.insertBefore(block.el, want);
+    patchBlock(item, block);
+    anchor = block.el;
+  }
+  // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
+  // stopReason 一律不上屏（`toolUse` 那种值只是个流式阶段的内部标记，用户看到的却是「本轮状态」）。
+  // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
+  const usageText = turnUsageText(item.usage, {
+    durationMs: item.durationMs,
+    contextWindow: state.stats?.contextUsage?.contextWindow ?? null,
+  });
+  const metaLine = [turnModelLabel(item.model, previousTurnModel(item)), usageText].filter(Boolean).join(" · ");
+  refs.meta.textContent = metaLine;
+  // `turn-usage` 标记：这一行带本轮用量（CSS 用它上 `tabular-nums`，流式时数字不会左右抽动）
+  refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
+}
+
+/**
+ * 上一条已渲染轮次的模型（模型名只在变时出现，见 model.js#turnModelLabel）：
+ * 先找它前面最近一条带模型的渲染项，本轮是第一条时用会话默认模型做基准。
+ */
+function previousTurnModel(item) {
+  const items = state.items ?? [];
+  const idx = items.indexOf(item);
+  for (let i = (idx === -1 ? items.length : idx) - 1; i >= 0; i -= 1) {
+    if (items[i]?.model) return items[i].model;
+  }
+  const sessionModel = state.session?.model;
+  return typeof sessionModel === "string" ? sessionModel : (sessionModel?.id ?? "");
+}
+
+export function renderMessages({ keepScroll = false } = {}) {
+  const box = $("messages");
+  box.textContent = "";
+  // 渲染即重建会话级索引：byKey 只装 live 项（身份 = 一条 message），
+  // cardByCallId 覆盖历史 + 实时两个来源（历史卡片也能被后到的 tool_end 收口）。
+  state.byKey.clear();
+  state.cardByCallId.clear();
+  progress.entryIndex = new Map();
+  state.items.forEach((item, index) => {
+    if (item.key) state.byKey.set(item.key, item);
+    // 刻度/跳转按 entryId 认条目：拿不到就说明这条检查点还没加载（跳转会走 around 拉页）
+    if (item.entryId) progress.entryIndex.set(item.entryId, index);
+    for (const block of item.blocks ?? []) {
+      if (block.kind === "toolCall" && block.tool?.id) state.cardByCallId.set(block.tool.id, { item, block, tool: block.tool });
+    }
+  });
+  if (!state.items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = state.sessionId ? "还没有消息，直接发第一条吧。" : "从左上角选一个会话，或新建一个。";
+    box.append(empty);
+    progressInvalidate();
+    drawProgress();
+    return;
+  }
+  // 先离屏拼好再一次性插入：逐条 append 会让每条消息各触发一次布局，
+  // 60 条历史在低端机/公网上就是肉眼可见的卡顿。
+  const frag = document.createDocumentFragment();
+  for (const item of state.items) {
+    const el = buildItemEl(item);
+    frag.append(el);
+    patchItem(item);
+  }
+  box.append(frag);
+  syncTurnActions();
+  // 渲染项整批换了（item 对象全新建）：刻度与窗口块失效，按新的 scrollHeight 重画
+  progressInvalidate();
+  drawProgress();
+  // 整屏重画只在开会话/载入历史时发生（F8 的「主动进入」），默认强制贴底；
+  // 「加载更早」是 prepend，必须由调用方先 captureScrollAnchor 再 restore，绝不贴底。
+  if (!keepScroll) scrollToBottom();
+}
+
+export function scrollToBottom() {
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
+  // 程序化滚底后 scroll 事件会异步回来复核一次，这里先把状态置上，避免在回包前被当成“已上滑”
+  state.pinned = true;
+  state.lastScrollTop = box.scrollTop;
+  $("btn-jump").hidden = true;
+}
+
+/**
+ * 「要不要改 scrollTop」的唯一闸门（判据 = model.js#shouldRelocate，可 node 单测）。
+ * **贴底（pinned）不等于「跟随生成中的尾部增长」**（R4）：尾部同一个气泡/工具卡变长时不碰
+ * `scrollTop`，只有 ①用户主动 ②新增块 ③轮次结束 三种情况重定位一次。
+ * @param {"user"|"block"|"turnEnd"|"growth"} reason
+ * @returns {boolean} 真的重定位了没有
+ */
+export function relocateFor(reason, { grewByBlock = false } = {}) {
+  if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;
+  scrollToBottom();
+  return true;
+}
+
+// ---------- 会话右侧进度条（r5：全局刻度 + 按次数均分） ----------
+//
+// 口径 = PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1，纯函数全在 `model.js`，这里只做测量 + 接线：
+// - 刻度集合来自**服务端** `GET /v1/sessions/:id/marks`（`state.marks`），与已加载多少页无关；
+// - 位置 `markRatio(k, n) = (k + 0.5) / n`：按次数均分，像素长度完全不参与；
+// - 拖动/点按只决定序号（`markSeekIndex`），落点 = 该检查点条目上边缘贴视口顶；未加载则先 `around` 拉页；
+// - 窗口块由「视口首/末可见刻度序号」算（`markWindow`），不用像素比例；
+// - 只有右缘 18px 内起手才接管（容器本身就是那 18px 宽的透明命中区），其它区域照常滚动/选字；
+// - 纯视觉辅助（容器 aria-hidden），内容可读性不押在它身上。
+
+/** #messages 的「最新」跳转键 + 代码块「复制」+ 思考卡/工具卡的手动折叠记录（由 app.js#wire 调用）。 */
+export function bindMessages() {
+  $("btn-jump").addEventListener("click", scrollToBottom);
+  $("messages").addEventListener("click", async (event) => {
+    const copy = event.target.closest("[data-copy]");
+    if (!copy) return;
+    const code = copy.closest(".code-card")?.querySelector("code");
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent ?? "");
+      copy.textContent = "已复制";
+      setTimeout(() => {
+        copy.textContent = "复制";
+      }, 1500);
+    } catch {
+      toast("复制失败（浏览器不允许）");
+    }
+  });
+  // toggle 不冒泡，但捕获阶段仍会经过祖先：记下用户手动开关过思考块 / 工具卡。
+  // `dataset.auto` 是 setDetailsOpen() 打的标记（程序化改动不算用户意图）。
+  $("messages").addEventListener(
+    "toggle",
+    (event) => {
+      const block = event.target;
+      const isFold = block?.classList?.contains("thinking-block") || block?.classList?.contains("tool-card");
+      if (!isFold) return;
+      if (block.dataset.auto === "1") {
+        delete block.dataset.auto;
+        return;
+      }
+      block.dataset.touched = "1";
+    },
+    true,
+  );
+}

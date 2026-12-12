@@ -11,14 +11,18 @@
 //     `live.since` 并回调一次 `onReload()`（历史全量重拉由调用方负责）。
 "use strict";
 
+// 连接常量不手写：从契约生成物取（契约唯一真源 `protocol/endpoints.json`，
+// `scripts/gen-protocol.mjs` 把它落成 `protocol.generated.js`，三端同一份数字）。
+import { CONNECTION } from "./protocol.generated.js";
+
 /** 连续这么久没有任何帧 → 判链路半开，主动断开重连（与安卓同值）。 */
-export const FRAME_SILENCE_MS = 75_000;
-/** 判死检查间隔。 */
+export const FRAME_SILENCE_MS = CONNECTION.silenceMs;
+/** 判死检查间隔。契约 `connection.stream` 没有对应字段（它是客户端探活策略，不是协议语义），保留字面量。 */
 export const FRAME_CHECK_MS = 15_000;
 /** 退避基数：第 n 次失败等 base × 2^(n-1)。 */
-export const RECONNECT_BASE_MS = 2_000;
+export const RECONNECT_BASE_MS = CONNECTION.reconnect.baseMs;
 /** 退避上限（base × 2^n 封顶）。 */
-export const RECONNECT_MAX_MS = 10_000;
+export const RECONNECT_MAX_MS = CONNECTION.reconnect.maxMs;
 
 /**
  * 创建一个 SSE 连接控制器。
