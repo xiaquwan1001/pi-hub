@@ -219,7 +219,7 @@ checkEq("常量：默认 window=10 / 范围 1-120 / 补跑上界 23h", [DEFAULT_
 
 // ---------- 8. 去重状态文件（boot-state.json） ----------
 {
-  check("state 正文格式 {version:1,runs:{<realCwd>:ISO8601}}", (() => {
+  check("state 正文格式 {version:<当前>,runs:{<key>:ISO8601}}（v1 也能读）", (() => {
     const runs = new Map([
       ["/b", 1000],
       ["/a", 2000],

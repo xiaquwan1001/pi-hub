@@ -333,12 +333,44 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
 
 - **精度 ±5 分钟**：`pi-hub-boot-schedule.timer` 是 `OnCalendar=*:0/5`，`at` 的落点误差 ≤ 5 min（不是秒级守护，
   本仓只做判定不做守护）。
-- **去重**：`~/.config/pi-hub/boot-state.json`（`{"version":1,"runs":{"<realpath(项目根)>":"<ISO8601>"}}`），
-  只在真拉起成功后写；`at` 与 `every` 共用这张表，所以同一窗口内不会重复 `openSession`。
+- **去重**：`~/.config/pi-hub/boot-state.json`（v2：`{"version":2,"runs":{"<realpath(项目根)>|<tick>":"<ISO8601>"},"days":{"<YYYY-MM-DD>":{"<realpath>":{"kickoffs":N}}}}`），
+  只在真拉起成功后写；`at` 与 `every` 共用 `runs` 这张表，所以同一窗口内不会重复 `openSession`。
+  v1（只有 `runs`）仍可读 —— 升级不丢去重时间。`days` 只留最近 7 天。
 - **只拉起新会话**：已在跑的会话一律 `skip reason=live`，预约到点也**不会**向它发消息（续轮归 pi-auto 的
   `auto_switch`/handoff-watch）。
 - `at` 与 `every` 同时写、`windowMinutes` 越界、`at`/cron 格式坏 ⇒ 配置错误，`pi-hub boot` 退出 2。
 - 手工验证：`pi-hub boot --dry-run --json --tick schedule`（不写状态、不 spawn）。
+
+### 统计与配额：`limits` / `quota`（今日累计 kickoff 与今日成本）
+
+`boot-state.json` 的 `days` 就是「今天这个项目被拉了第几次」。两个维度可以各自设上限，**都不配 = 不限（老行为）**：
+
+| 字段 | 位置 | 语义 |
+|---|---|---|
+| `kickoffsPerDay` | 根 `limits`（全局默认）/ 条目 `quota`（按项目覆盖） | 该 cwd **今日累计 `BOOT ok` 次数**上限（≥1 的整数）。到了就 `skip reason=quota_kickoffs` |
+| `costPerDayUsd` | 同上 | 该 cwd **今日会话累计成本**上限（USD，正数）。到线 `skip reason=quota_cost` |
+
+```json
+{
+  "version": 1,
+  "limits": { "kickoffsPerDay": 5 },
+  "sessions": [
+    { "cwd": "/home/me/proj-a" },
+    { "cwd": "/home/me/proj-b", "quota": { "kickoffsPerDay": 2, "costPerDayUsd": 1.5 } }
+  ]
+}
+```
+
+- 判定顺序：`at/every` → `disabled` → `missing_dir` → **`live`** → `expired` → **配额** → `too_many_live`。
+  已经 live 的会话报 `live`（它本来就在跑，配额不该改写这个事实）；本项目自己的硬上限比全局排队先报。
+- **成本是实测、不是自己记账**：每次判定时扫「今天动过的、本项目会话文件」的 `message.usage.cost.total`
+  （`src/boot-cost.mjs`），跨天按**本地零点**切。只对配了 `costPerDayUsd` 的条目扫盘。
+- **量不到不拦**：某个项目今天没有可读的成本读数时按「未知」处理（不拦），journal 里有
+  `BOOT warn cost_read_failed`。`--dry-run` 不写日计数、不 spawn。
+- 对账：journal 每次配额拒绝都打一行 `BOOT quota cwd=… reason=… kickoffs=3/5 cost=$1.230/$1.50`；
+  `--json` 里 `quota.{date,kickoffsToday,costTodayUsd,scanned}` 是同一份读数。
+- 想立刻解封（比如今天就是要多拉）：把该条 `enabled:false` 改回来之前，先删掉 `boot-state.json` 里
+  `days` 下今天那一行，或临时调大上限 —— 判定只看状态文件与配置，不认「人工放行」参数。
 
 模板在 `systemd/*.in`（含 `__NODE__ __ENTRY__ __HOME__` 占位，由 `install` 渲染）；`systemd/pi-hub.service`
 保留为「人肉复制版」：不想用 `install` 就

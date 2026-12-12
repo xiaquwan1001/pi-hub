@@ -22,8 +22,10 @@
 //   - 判定抽成纯函数 `scheduleDecision(item, nowMs, lastRunMs)`，落点是 `planBootSessions` 判定链的
 //     **第一层**（在任何 openSession/promptSession 之前）：hub 只负责「拉起新会话」，已 live 的会话
 //     一律 `live` 跳过、绝不因此发消息（续轮归 pi-auto 的 auto_switch，见 PLAN §3.2 分工契约）。
-//   - 去重状态 `~/.config/pi-hub/boot-state.json`：`{version:1, runs:{<realCwd>:ISO8601}}`，
+//   - 去重状态 `~/.config/pi-hub/boot-state.json`：`{version:2, runs:{<realCwd>|<tick>:ISO8601}, days:{<YYYY-MM-DD>:{<realCwd>:{kickoffs:N}}}}`，
 //     幂等键 = **realpath(项目根)**，`at` 与 `every` 共用这张表；只在 `BOOT ok` 后写。
+//     每天的分项目拉起计数（`days`）就是「今日累计 kickoff」统计，配额判据（`quotaDecision()`）读它；
+//     v1（只有 runs）仍然能读 —— 升级不丢去重时间。
 //   - tick 分工（PLAN §3.4）：`boot` tick 只跑无 at/every 的条目、`schedule` tick 只跑有 at/every 的，
 //     两条 tick 共用同一份状态。
 import fs from "node:fs";
@@ -39,7 +41,11 @@ export const BOOT_EXIT_CONFIG = 2;
 
 /** 去重状态文件（`at`/`every` 共用，键 = realpath(项目根)）。 */
 export const BOOT_STATE_FILE = "boot-state.json";
-export const BOOT_STATE_VERSION = 1;
+/** v2 = runs + days（按天分项目的 kickoff 计数）；v1（只有 runs）仍能读。 */
+export const BOOT_STATE_VERSION = 2;
+export const BOOT_STATE_LEGACY_VERSIONS = [1];
+/** 日计数保留天数（超过就 prune）：只用来判「今天」，留一周够查账，不让状态文件长成日志。 */
+export const BOOT_DAY_KEEP = 7;
 
 /** 精度窗口：默认 10 min（= `OnCalendar=*:0/5` 的两倍，够吸收一次漏拍）。 */
 export const DEFAULT_WINDOW_MINUTES = 10;
@@ -208,6 +214,64 @@ export function normalizeSchedule(item, label = "session") {
   };
 }
 
+/**
+ * 配额（日上限）。两个维度都可以单独缺省：`undefined/null` = **不限**（opt-in，默认行为不变）。
+ *
+ * - `kickoffsPerDay`：该 ciwd 今日累计被 `BOOT ok` 拉起的次数上限（正整数）。
+ * - `costPerDayUsd`：该 cwd 今日会话累计成本（USD，取会话文件里 `usage.cost.total`）上限（正数）。
+ *
+ * `limits`（配置根）是全局默认，条目里的 `quota` 按字段覆盖它（不能字段写成两层真源）。
+ *
+ * @param {unknown} source
+ * @param {string} label
+ * @returns {{kickoffsPerDay:number|null, costPerDayUsd:number|null}}
+ */
+export function normalizeLimits(source, label = "limits") {
+  if (source === undefined || source === null) return { kickoffsPerDay: null, costPerDayUsd: null };
+  if (typeof source !== "object" || Array.isArray(source)) throw new BootConfigError(`${label} 必须是对象`);
+  const kickoffs = source.kickoffsPerDay ?? null;
+  if (kickoffs !== null && (!Number.isInteger(kickoffs) || kickoffs < 1)) {
+    throw new BootConfigError(`${label}.kickoffsPerDay 必须是 ≥1 的整数（读到 ${JSON.stringify(source.kickoffsPerDay)}）`);
+  }
+  const cost = source.costPerDayUsd ?? null;
+  if (cost !== null && (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0)) {
+    throw new BootConfigError(`${label}.costPerDayUsd 必须是正数（USD，读到 ${JSON.stringify(source.costPerDayUsd)}）`);
+  }
+  return { kickoffsPerDay: kickoffs, costPerDayUsd: cost };
+}
+
+/** 条目配额 = 全局默认 ← 条目 `quota` 逐字段覆盖。 */
+export function effectiveLimits(globals = {}, itemQuota = {}, label = "quota") {
+  const base = normalizeLimits(globals, "limits");
+  const own = normalizeLimits(itemQuota, label);
+  return {
+    kickoffsPerDay: own.kickoffsPerDay ?? base.kickoffsPerDay,
+    costPerDayUsd: own.costPerDayUsd ?? base.costPerDayUsd,
+  };
+}
+
+/**
+ * 纯判定：这一条今天还能不能拉。不碰磁盘/网络，读数全部注入。
+ *
+ * 口径：先判 kickoff 次数（本地账，必得），再判成本（会话文件实测，`null` = 没有读数 ⇒ **不拦**，
+ * 因为「量不到」与「超了」不是一回事；量不到会在调用方落一行 warn）。
+ *
+ * @param {{limits?: {kickoffsPerDay?: number|null, costPerDayUsd?: number|null}, kickoffsToday?: number, costTodayUsd?: number|null}} opts
+ * @returns {{allowed:boolean, reason:"ok"|"quota_kickoffs"|"quota_cost", kickoffsToday:number, costTodayUsd:number|null, limit:{kickoffsPerDay:number|null, costPerDayUsd:number|null}}}
+ */
+export function quotaDecision({ limits = {}, kickoffsToday: used = 0, costTodayUsd = null } = {}) {
+  const norm = normalizeLimits(limits, "quota");
+  const count = Number.isFinite(used) ? used : 0;
+  const base = { kickoffsToday: count, costTodayUsd, limit: norm };
+  if (norm.kickoffsPerDay !== null && count >= norm.kickoffsPerDay) {
+    return { ...base, allowed: false, reason: "quota_kickoffs" };
+  }
+  if (norm.costPerDayUsd !== null && typeof costTodayUsd === "number" && Number.isFinite(costTodayUsd)) {
+    if (costTodayUsd >= norm.costPerDayUsd) return { ...base, allowed: false, reason: "quota_cost" };
+  }
+  return { ...base, allowed: true, reason: "ok" };
+}
+
 /** 这条属于哪条 tick（有 at/every ⇒ schedule timer；没有 ⇒ 开机那条）。 */
 export function bootTickOf(item = {}) {
   const hasAt = item.at !== undefined && item.at !== null && item.at !== "";
@@ -259,54 +323,141 @@ export function scheduleDecision(item, nowMs = Date.now(), lastRunMs = null) {
   return { run: true, reason: "ok" };
 }
 
-// ---------- 去重状态（boot-state.json） ----------
+// ---------- 去重状态 + 日计数（boot-state.json v2） ----------
+//
+// v2 = `{version:2, runs:{…}, days:{<YYYY-MM-DD>:{<realCwd>:{kickoffs:N}}}}`。
+// `runs` 是 at/every 的去重（语义没变），`days` 是**今日累计 kickoff 的计数账**（配额判据读它）。
+// 两者必须同文件原子写（同一个 writeFileSync）：分两个文件就会出现「计数写了、去重没写」的中间态。
 
 export function bootStatePath(configDir) {
   return path.join(configDir, BOOT_STATE_FILE);
 }
 
+/** 本地日期键 `YYYY-MM-DD`（配额按**本机时区**跨天，与 `at`/cron 同口径）。 */
+export function localDateKey(at = new Date()) {
+  const date = at instanceof Date ? at : new Date(at);
+  if (!Number.isFinite(date.getTime())) throw new BootConfigError("localDateKey 需要一个合法 Date");
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 本地零点（ms）：日配额与「今天已花」的成本都从这里切。 */
+export function localDayStartMs(at = new Date()) {
+  const date = at instanceof Date ? at : new Date(at);
+  if (!Number.isFinite(date.getTime())) throw new BootConfigError("localDayStartMs 需要一个合法 Date");
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0).getTime();
+}
+
 /**
- * 读去重状态。不存在 / 读不了 / JSON 坏 / 版本不对 ⇒ 空表（去重是优化，读坏不能挡住开机拉起）。
- * @returns {Map<string, number>} key = realpath(项目根)，value = 上次成功毫秒
+ * 读状态（v2 或 v1）。不存在 / 读不了 / JSON 坏 / 版本不认识 ⇒ 空账（去重与配额都是优化，
+ * 读坏不能把开机拉起彻底挡住）；但**调用方应看到这一点**，所以 reason 也回给出去。
+ *
+ * @returns {{runs: Map<string, number>, days: Record<string, Record<string, {kickoffs:number}>>, version:number|null, ok:boolean, missing:boolean}}
  */
-export function readBootState(file, { readFile = fs.readFileSync } = {}) {
-  const runs = new Map();
+export function readBootLedger(file, { readFile = fs.readFileSync } = {}) {
+  const empty = { runs: new Map(), days: {}, version: null, ok: false, missing: false };
   let raw;
   try {
     raw = readFile(file, "utf8");
-  } catch {
-    return runs;
+  } catch (err) {
+    // 文件还没生成（首次开机/刚换 state 路径）与「读坏了」必须分开：前者不该刷 warn。
+    return { ...empty, missing: err?.code === "ENOENT" };
   }
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
-    return runs;
+    return empty;
   }
-  if (!data || typeof data !== "object" || data.version !== BOOT_STATE_VERSION) return runs;
-  const table = data.runs;
-  if (!table || typeof table !== "object" || Array.isArray(table)) return runs;
-  for (const [key, value] of Object.entries(table)) {
-    const ms = typeof value === "number" ? value : Date.parse(value);
-    if (key && Number.isFinite(ms)) runs.set(key, ms);
+  if (!data || typeof data !== "object" || Array.isArray(data)) return empty;
+  const accepted = data.version === BOOT_STATE_VERSION || BOOT_STATE_LEGACY_VERSIONS.includes(data.version);
+  if (!accepted) return empty;
+  const runs = new Map();
+  const runsTable = data.runs;
+  if (runsTable && typeof runsTable === "object" && !Array.isArray(runsTable)) {
+    for (const [key, value] of Object.entries(runsTable)) {
+      const ms = typeof value === "number" ? value : Date.parse(value);
+      if (key && Number.isFinite(ms)) runs.set(key, ms);
+    }
   }
-  return runs;
+  const days = {};
+  const daysTable = data.days;
+  if (daysTable && typeof daysTable === "object" && !Array.isArray(daysTable)) {
+    for (const [date, byCwd] of Object.entries(daysTable)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (!byCwd || typeof byCwd !== "object" || Array.isArray(byCwd)) continue;
+      const row = {};
+      for (const [cwd, entry] of Object.entries(byCwd)) {
+        const n = Number(entry?.kickoffs);
+        if (!cwd || !Number.isFinite(n) || n < 0) continue;
+        row[cwd] = { kickoffs: Math.floor(n) };
+      }
+      days[date] = row;
+    }
+  }
+  return { runs, days, version: data.version, ok: true, missing: false };
 }
 
-/** 状态文件正文（键排序，输出可复现）。 */
-export function bootStateContent(runs = new Map()) {
+/**
+ * 只读去重时间（兼容旧调用点）。
+ * @returns {Map<string, number>} key = realpath(项目根)|tick，value = 上次成功毫秒
+ */
+export function readBootState(file, opts = {}) {
+  return readBootLedger(file, opts).runs;
+}
+
+/** 状态文件正文（键排序，输出可复现）。`days` 缺省为空对象。 */
+export function bootStateContent(runs = new Map(), days = {}) {
   const table = {};
   for (const key of [...runs.keys()].sort()) {
     const ms = runs.get(key);
     if (Number.isFinite(ms)) table[key] = new Date(ms).toISOString();
   }
-  return `${JSON.stringify({ version: BOOT_STATE_VERSION, runs: table }, null, 2)}\n`;
+  const dayTable = {};
+  for (const date of Object.keys(days).sort()) {
+    const byCwd = days[date] ?? {};
+    const row = {};
+    for (const cwd of Object.keys(byCwd).sort()) {
+      const n = Number(byCwd[cwd]?.kickoffs);
+      if (Number.isFinite(n) && n > 0) row[cwd] = { kickoffs: Math.floor(n) };
+    }
+    if (Object.keys(row).length) dayTable[date] = row;
+  }
+  return `${JSON.stringify({ version: BOOT_STATE_VERSION, runs: table, days: dayTable }, null, 2)}\n`;
+}
+
+/** 只留最近 `BOOT_DAY_KEEP` 天的日计数（跨年也按字符串排序：同一格式下字典序 = 时间序）。 */
+export function pruneDays(days = {}, keep = BOOT_DAY_KEEP) {
+  const dates = Object.keys(days).sort();
+  const drop = Math.max(0, dates.length - Math.max(1, keep));
+  const kept = {};
+  for (const date of dates.slice(drop)) kept[date] = days[date];
+  return kept;
+}
+
+/** 当天某个项目的累计 kickoff 数（没有就 0）。 */
+export function kickoffsToday(ledger, realCwd, at = new Date()) {
+  const row = ledger?.days?.[localDateKey(at)] ?? {};
+  return Number(row?.[realCwd]?.kickoffs) || 0;
+}
+
+/** 把一次成功的 `BOOT ok` 记进日计数（不改入参，返回新对象）。 */
+export function recordKickoff(days = {}, realCwd, at = new Date()) {
+  const date = localDateKey(at);
+  const byCwd = { ...(days[date] ?? {}) };
+  const prev = Number(byCwd[realCwd]?.kickoffs) || 0;
+  byCwd[realCwd] = { kickoffs: prev + 1 };
+  return pruneDays({ ...days, [date]: byCwd });
 }
 
 /** 写状态（0600；目录不存在就建）。失败抛出去 —— 调用方只记一行 warn，不改退出码。 */
-export function writeBootState(file, runs = new Map(), { writeFile = fs.writeFileSync, mkdirSync = fs.mkdirSync } = {}) {
+export function writeBootState(
+  file,
+  runs = new Map(),
+  { writeFile = fs.writeFileSync, mkdirSync = fs.mkdirSync, days = {} } = {},
+) {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFile(file, bootStateContent(runs), { mode: 0o600 });
+  writeFile(file, bootStateContent(runs, days), { mode: 0o600 });
 }
 
 /**
@@ -330,6 +481,8 @@ export function parseBootConfig(raw) {
   }
   const list = data.sessions ?? [];
   if (!Array.isArray(list)) throw new BootConfigError("sessions 必须是数组");
+  // 配额：根 `limits` 是全局默认，条目 `quota` 逐字段覆盖（见 effectiveLimits）。
+  const globalLimits = normalizeLimits(data.limits, "limits");
   const sessions = list.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new BootConfigError(`sessions[${index}] 必须是对象`);
@@ -356,9 +509,10 @@ export function parseBootConfig(raw) {
       at: schedule.atMs === null ? null : String(item.at).trim(),
       every: schedule.every === null ? null : schedule.every.spec,
       windowMinutes: schedule.windowMinutes,
+      limits: effectiveLimits(globalLimits, item.quota, `sessions[${index}].quota`),
     };
   });
-  return { version, sessions };
+  return { version, sessions, limits: globalLimits };
 }
 
 /**
@@ -412,8 +566,14 @@ export function latestActivityByCwd(rows = [], { realpath = realpathSafe } = {})
  *   nowMs     判定「过期」的当前时间
  *   latestActivity  每个 cwd 的最近活动（`latestActivityByCwd()`）
  *   tick      只判哪一类条目：`boot`=无 at/every、`schedule`=有 at/every、`all`=全部（缺省）
- *   lastRun   去重状态（`readBootState()`）：key = realpath(项目根)
+ *   lastRun   去重状态（`readBootState()`）：key = realpath(项目根)|tick
+ *   kickoffs  今日已拉起次数：`Map<string, number>`（key = realpath；`readBootLedger()` 的 days 算出来）
+ *   costByCwd 今日已花成本 USD：`Map<string, number>`（key = realpath；没读数就不放这个 key）
+ *   quotaDate 配额所属日期（只用于落在 decision 里方便查账；缺省取 nowMs 的本地日期）
  *   existsDir / realpath  注入点（测试不碰真实磁盘）
+ *
+ * 配额在判定链里的位置：`expired` 之后、`too_many_live` 之前 —— 已经在跑的会话报 `live` 更准确，
+ * 而全局上限只是排队问题，日配额是本项目自己的硬上限（先报硬上限）。
  */
 export function planBootSessions({
   sessions = [],
@@ -425,6 +585,8 @@ export function planBootSessions({
   realpath = realpathSafe,
   tick = "all",
   lastRun = new Map(),
+  kickoffs = new Map(),
+  costByCwd = new Map(),
 } = {}) {
   const liveKeys = new Set();
   for (const row of live) {
@@ -476,6 +638,26 @@ export function planBootSessions({
     const last = latestActivity.get(realCwd);
     if (Number.isFinite(last) && nowMs - last > item.maxAgeHours * 3_600_000) {
       skip("expired");
+      continue;
+    }
+    // 日配额：kickoff 次数是先判的硬上限（本地账必得），成本是实测读数（没读数就不拦）。
+    const quota = quotaDecision({
+      limits: item.limits ?? {},
+      kickoffsToday: kickoffs.get(realCwd) ?? 0,
+      costTodayUsd: costByCwd.has(realCwd) ? costByCwd.get(realCwd) : null,
+    });
+    if (!quota.allowed) {
+      counts.skip += 1;
+      decisions.push({
+        ...base,
+        action: "skip",
+        reason: quota.reason,
+        quota: {
+          kickoffsToday: quota.kickoffsToday,
+          costTodayUsd: quota.costTodayUsd,
+          limit: quota.limit,
+        },
+      });
       continue;
     }
     if (liveCount >= maxLive) {

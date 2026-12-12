@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## 未发布 — 开机拉起的统计与配额（今日 kickoff 次数 / 今日成本）
+
+**`pi-hub boot` 有了「今天最多拉几次」与「今天最多花多少」两个闸门（都不配 = 老行为）**
+
+- `boot-state.json` 升 v2：`runs`（原有去重）+ `days`（`{<YYYY-MM-DD>:{<realpath>:{kickoffs:N}}}`，按本地日期记
+  每个项目今天成功拉起几次，只留最近 7 天）。**v1 仍可读**，升级不丢去重时间。
+- 配置新增根 `limits` 与条目 `quota`（按字段覆盖）：`kickoffsPerDay`（≥1 整数）、`costPerDayUsd`（正数）。
+  到线分别 `skip reason=quota_kickoffs` / `quota_cost`，并在 journal 打一行 `BOOT quota … kickoffs=3/5 cost=$1.230/$1.50`。
+- 新增 `src/boot-cost.mjs`：「今天这个项目已花多少」**从会话文件实测**（`timestamp >= 本地零点` 的 assistant
+  消息 `usage.cost.total` 求和），不自己记账；只对配了 `costPerDayUsd` 的条目扫盘，读不到的项目按「未知」不拦。
+- 判定链位置：`expired` 之后、`too_many_live` 之前（已 live 的仍报 `live`）。
+- 用例 `test/boot-quota.mjs`（41 条：配额归一化/判定/日账 v1↔v2/挂点/成本实测，含三条阴性控制）。
+- 兼容性：不写 `limits`/`quota` 时行为与 v0.32.2 完全一致（`planBootSessions()` 新参数都有缺省值）。
+
 ## v0.32.2 — 2026-12-12（attach 回声 user_message）
 
 **attach 模式补发 `user_message`（桌面 TUI / 插件队列的话不用 F5 也能看见）**

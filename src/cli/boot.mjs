@@ -14,6 +14,7 @@ import path from "node:path";
 import { CONFIG_DIR, readToken } from "../config.mjs";
 import { probeHealth } from "../cli-control.mjs";
 import { listSessions } from "../sessions-index.mjs";
+import { costTodayByCwd } from "../boot-cost.mjs";
 import { resolveMaxLive } from "../settings.mjs";
 
 import { awaitDesktopGate, bootTimeMs, isDesktopActive } from "../desktop-gate.mjs";
@@ -152,7 +153,36 @@ export async function run(ctx) {
   const stateFile = cfgFlag
     ? path.join(path.dirname(path.resolve(cfgFlag)), boot.BOOT_STATE_FILE)
     : boot.bootStatePath(CONFIG_DIR);
-  const lastRun = boot.readBootState(stateFile);
+  const ledger = boot.readBootLedger(stateFile);
+  const lastRun = ledger.runs;
+  if (!ledger.ok && !ledger.missing && Boolean(config.sessions.length)) {
+    // 状态读坏/版本不认识：配额账归零（今天可能多拉几次），先让人看见这件事。
+    warn(`BOOT warn state_unreadable file=${stateFile} version=${ledger.version ?? "none"}（今日 kickoff 计数按 0 起算）`);
+  }
+  // 「今日累计 kickoff」= 状态文件里的日计数账（本进程自己写）；按 realpath 归一，与判定键同一口径。
+  const tally = new Map();
+  for (const [cwd, entry] of Object.entries(ledger.days[boot.localDateKey()] ?? {})) {
+    tally.set(cwd, Number(entry?.kickoffs) || 0);
+  }
+  // 成本只在有条目配了 costPerDayUsd 时才扫会话库（扫盘要钱的是 I/O，不能给无配额的项目白扫）。
+  const needsCost = config.sessions.some((item) => item.limits?.costPerDayUsd != null);
+  let costByCwd = new Map();
+  let costInfo = null;
+  if (needsCost) {
+    const only = new Set();
+    for (const item of config.sessions) {
+      if (item.limits?.costPerDayUsd != null) only.add(boot.realpathSafe(item.cwd));
+    }
+    const measured = costTodayByCwd({
+      sinceMs: boot.localDayStartMs(),
+      rows: listSessions({ limit: Number.MAX_SAFE_INTEGER }),
+      realpath: boot.realpathSafe,
+      only,
+      log: (line) => emit(`BOOT warn cost_read_failed file=${line.file} err=${line.error}`),
+    });
+    costByCwd = measured.byCwd;
+    costInfo = { costUsd: measured.costUsd, sessions: measured.sessions, unreadable: measured.unreadable };
+  }
   // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 3），与 registry.open 同一口径。
   const plan = boot.planBootSessions({
     sessions: config.sessions,
@@ -161,6 +191,8 @@ export async function run(ctx) {
     latestActivity,
     tick,
     lastRun,
+    kickoffs: tally,
+    costByCwd,
   });
 
   let opened = [];
@@ -209,16 +241,31 @@ export async function run(ctx) {
     skipped = result.skipped;
   }
 
+  // 配额判定的读数单独一行（journal 里要能一眼对账：今天拉了几次 / 花了多少 / 上限是多少）。
+  for (const entry of skipped) {
+    if (entry.reason !== "quota_kickoffs" && entry.reason !== "quota_cost") continue;
+    const q = entry.quota ?? {};
+    const limit = q.limit ?? {};
+    const cost = q.costTodayUsd == null ? "-" : `$${q.costTodayUsd.toFixed(3)}`;
+    const costLimit = limit.costPerDayUsd == null ? "-" : `$${limit.costPerDayUsd.toFixed(2)}`;
+    emit(
+      `BOOT quota cwd=${entry.realCwd} reason=${entry.reason} kickoffs=${q.kickoffsToday ?? 0}/${limit.kickoffsPerDay ?? "-"} cost=${cost}/${costLimit}`,
+    );
+  }
+
   // 去重状态：只在真的 `BOOT ok` 后写（SKIP 不写）；--dry-run 不写；写失败只一行 warn，不改退出码。
   if (!dryRun && opened.length) {
     const runs = new Map(lastRun);
     const stamp = Date.now();
+    let days = ledger.days;
     for (const entry of opened) {
       // 与 planBootSessions 同一键（realCwd|tick），否则 at 条目会被无字段条目的 lastRun 抑制。
       runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
+      // 日计数：每成功拉起一次 +1（`--dry-run` 不记；SKIP 不记）。
+      days = boot.recordKickoff(days, entry.realCwd, new Date(stamp));
     }
     try {
-      boot.writeBootState(stateFile, runs);
+      boot.writeBootState(stateFile, runs, { days });
     } catch (err) {
       warn(`BOOT warn state_write_failed file=${stateFile} err=${err?.code ?? err?.message ?? err}`);
     }
@@ -235,6 +282,12 @@ export async function run(ctx) {
           liveBefore: plan.liveBefore,
           willOpen: plan.willOpen,
           liveAfter: plan.liveAfter,
+          quota: {
+            date: boot.localDateKey(),
+            kickoffsToday: Object.fromEntries([...tally.entries()].sort()),
+            costTodayUsd: costInfo ? Object.fromEntries([...costByCwd.entries()].sort()) : null,
+            scanned: costInfo,
+          },
           opened,
           skipped,
         },
