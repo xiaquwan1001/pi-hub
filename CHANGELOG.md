@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.31.0 — 2026-12-12（连接协议规范化：契约 connection / gap 帧 / web 连接层）
+
+**SSE 连接语义从「三处散文 + 三份常量」变成一份契约；环形缓冲滚掉事件时客户端不再静默丢消息**
+
+- **契约 `connection`**（`protocol/endpoints.json` 顶层）：游标 `since`/去重 `seq`/命名空间 `epoch`/
+  权威边界 data `live`、心跳 15 s + 静默判死 75 s、环形窗口 2000、重连 `2 s ×2 封顶 10 s`、
+  `401/403/404` 停；`src/protocol.mjs` 导出 `CONNECTION`，`HEARTBEAT_MS`/两个 `RING_MAX` 改为从它取，
+  `check-protocol` 增加连接常量对照（含 3 类坏样本自测）。
+- **`gap` 帧**：`since` 落在环形缓冲已滚掉区间或超前已发 seq 时，服务端先发
+  `{"type":"gap",epoch,since,oldestSeq,latestSeq}`（无 `id:`、不回放），再发 `live`（`since=latestSeq`）；
+  客户端把游标置为 `latestSeq` 并全量重拉该会话历史。老客户端按未知类型忽略（向后兼容）。
+  `test/stream-gap.mjs` 23 条（6 种边界，真实字节流）。
+- **web 连接层抽成 `web/stream.js`**：`createStream()`（不碰 DOM、可注入 EventSource/timer）承载首连回放丢弃、
+  seq 去重、epoch 归零、gap 重拉、75 s 判死、指数退避；`app.js` 只留视图接线。`test/web-stream.mjs` 51 条 +
+  4 类坏实现自测必红。
+- **`pi-hub-web` 独立交付**：`web/package.json`（只发 `dist/`）+ `scripts/pack-web.mjs` 解 tar 断言
+  （布局/必需文件/清单 sha256）；静态 root 解析新增 `node_modules/pi-hub-web/dist` 与 hoisted 兄弟包；
+  `docs/WEB-SURFACE.md` 增外置部署（同源反代，含 SSE 的 `proxy_buffering off`）。
+- **`live` 事件 `clients` 补 android**：data `live` 已是两端权威边界（注释帧仅 legacy 兼容）。
+- docs：`docs/PROTOCOL.md` 新增「连接（游标 / 边界 / gap / 心跳 / 重连）」一节。
+
 ## v0.30.0 — 2026-12-12（web 独立交付 + 交互确认修复）
 
 **web 变成独立可发布制品；`pi-hub stop/restart` 的 TTY 确认不再崩**
