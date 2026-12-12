@@ -25,6 +25,9 @@ const { layoutProblems, manifestProblems, packAndCheck } = await import("../scri
 const { pickWebRoot } = await import("../src/static.mjs");
 const { buildWeb } = await import("../scripts/build-web.mjs");
 
+/** 本仓根（不依赖调用方 cwd：suite 门的 cwd 不是 pi-hub/）。 */
+const REPO = path.resolve(import.meta.dirname, "..");
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-webpkg-"));
 try {
   // ---------- 1. 真 npm pack 断言 ----------
@@ -34,7 +37,7 @@ try {
 
   // ---------- 2. 篡改 dist 文件 → 检查器必红 ----------
   const tamperRoot = path.join(tmp, "dist-tampered");
-  buildWeb(path.resolve("web"), tamperRoot);
+  buildWeb(path.join(REPO, "web"), tamperRoot);
   fs.writeFileSync(path.join(tamperRoot, "style.css"), "/* tampered */\nbody{color:red}\n");
   const tampered = manifestProblems(tamperRoot);
   check("篡改 dist 文件后 .build.json 断言必红", tampered.length > 0, tampered[0] ?? "");
