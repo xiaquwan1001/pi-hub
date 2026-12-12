@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.32.1 — 2026-12-12（web 首屏回归修复 + 配对交付 TLS 指纹）
+
+**web 打开只剩纯背景（v0.32.0 拆模块注入的 `ReferenceError: data is not defined`）**
+- `web/panels.js` 的 `bindPanels()` 开头被粘进一段属于 `checkUpdate()` 的
+  `if (data?.error) { toast(…); return; }`（`data` 不在作用域）⇒ `app.js#wire` 抛 ReferenceError，
+  首屏骨架停转、登录页/主界面都不画。**v0.32.0 的所有静态门（语法/模块图/构建/路由）都是绿的**——
+  静态门看不出「运行时抛异常」。已删掉这段注入碎片并重建 `web/dist`。
+- 新增 `test/web-render.mjs`：起真 server（127.0.0.1:0、`PI_HUB_NO_AUTH=1`），用本机无头 Firefox
+  走 WebDriver BiDi 打开页面，断言 ①`window.__errs` 为空（error + unhandledrejection）②`#boot` 骨架被摘
+  ③主界面可见且有正文；`--selftest` 把同一段注入 bug 塞回临时 web root，必须判红（已验证）。
+  缺 Firefox ⇒ 打印 SKIP 并退 **77**，不当 PASS。已接进 `scripts/gate.sh --all` 与 `--selftest`。
+
+**配对响应交付 TLS 指纹（App 侧 pinning 的服务端一半）**
+- `POST /v1/pair/claim` 成功响应在 TLS 开启时多一个 `tlsFingerprint`（`AB:CD:…`，与
+  `/v1/health.tls.fingerprint256`、`/v1/pair/status.tlsFingerprint` 同一枚 SHA-256），App 落盘后对该主机做
+  `CertificatePinner`；TLS 关闭时该键**不出现**，响应形状与今天逐字一致。
+- `test/tls-server.mjs` 新增 6 条断言（claim 拿到 200 / 有该键 / 与证书逐字一致 / 形态
+  `^[0-9A-F]{2}(:[0-9A-F]{2}){31}$` / 仍不回显 token）；`test/pair-simple.mjs` 加**阴性控制**「明文 hub 的
+  claim 响应无 `tlsFingerprint` 键」（把服务端改成恒带该键 ⇒ 该条必红，已实测）。
+- `docs/PROTOCOL.md` 的 `/v1/pair/claim` 契约行补上这条响应字段。
+
 ## v0.32.0 — 2026-12-12（web 自包含 + 协议夹具/生成器）
 
 **`web/` 不带服务端也能构建；协议从「散文 + 四向对照」长到「夹具 + 生成常量」**
