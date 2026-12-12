@@ -529,10 +529,6 @@ export function dismissFirstRun() {
 
 /** 设置面 / 存活上限 / 子代理面板 / 更新横幅 / 首次运行 / 用量弹层关闭（由 app.js#wire 调用）。 */
 export function bindPanels() {
-    if (data?.error) {
-      toast(`检查失败：${data.error}`);
-      return;
-    }
   $("btn-update").addEventListener("click", async () => {
     closeAnchoredMenu();
     store(STORE_KEYS.updateCheckedAt, String(Date.now()));

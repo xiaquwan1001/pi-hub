@@ -84,7 +84,7 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 
 ## 5 解耦回归
 
-改服务端/静态面前跑 `bash scripts/gate.sh --fast`（`--all` 追加 web-routes/web-surface/web-build/web-auth + 冒烟）；
+改服务端/静态面前跑 `bash scripts/gate.sh --fast`（`--all` 追加 web-routes/web-surface/web-build/web-auth/web-render + 冒烟；`web-render` 用本机无头 Firefox 真开一次页面，抓运行时报错，缺 Firefox ⇒ 77）；
 `node scripts/check-decouple.mjs --selftest` 是门的坏样本自证（源码塞 `app.js`、off 放行 `/`、白名单放行 `.sh`、files 少一层、D3 跑不起来 —— 全必红）。
 
 - D1 服务端源码不认 web 资产名（例外只 `src/static.mjs` / `src/web-surface.mjs`）；D2 除 `static.mjs` 外不自己拼 `web/` 读盘。

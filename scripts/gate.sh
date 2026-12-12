@@ -9,7 +9,8 @@
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/build-web.mjs --check → test/protocol.mjs
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
-#   test/web-build.mjs + test/web-auth.mjs + 冒烟（`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
+#   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+ 冒烟
+#   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
 # --selftest：只跑两个门自己的坏样本自证（check-protocol --selftest / check-decouple --selftest）。
 #
 # 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：缺 android 源码、缺 slots、
@@ -123,6 +124,7 @@ case "$MODE" in
   selftest)
     run_step "protocol:selftest" 900 node "$HUB/scripts/check-protocol.mjs" --selftest
     run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
+    run_step "web-render:selftest" 300 node "$HUB/test/web-render.mjs" --selftest
     ;;
   fast | all)
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
@@ -139,6 +141,8 @@ if [ "$MODE" = "all" ]; then
   run_step "web-surface" 300 node "$HUB/test/web-surface.mjs"
   run_step "web-build-test" 180 node "$HUB/test/web-build.mjs"
   run_step "web-auth" 300 node "$HUB/test/web-auth.mjs"
+  # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
+  run_step "web-render" 300 node "$HUB/test/web-render.mjs"
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   step_smoke
 fi
