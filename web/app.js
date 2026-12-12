@@ -11,6 +11,7 @@ import * as panels from "./panels.js";
 import * as actions from "./actions.js";
 import * as dialogs from "./dialogs.js";
 import { draftKeyOf } from "./compose.js";
+import { planUserEcho } from "./echo.js";
 import { insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
 
 export function handleEvent(ev) {
@@ -24,8 +25,19 @@ export function handleEvent(ev) {
     }
     case "user_message": {
       sessions.noteCurrentRead();
-      state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
-      messages.appendItemEl(state.items[state.items.length - 1]);
+      // attach 模式下服务端也会回显用户消息（`source:"attach"`，桌面 TUI / 插件队列写进文件的那句）：
+      // 命中本机刚发的乐观气泡 ⇒ 只把它标成已确认（DOM 不动，否则同一句话两个气泡）；否则才新增。
+      // 判据是纯函数（web/echo.js + test/web-echo.mjs）；`source` 缺省的 spawn 回显走同一条通路。
+      const echo = planUserEcho(state.items, ev, { nowMs: Date.now() });
+      if (echo.action === "confirm") {
+        const item = state.items[echo.index];
+        item.pending = false;
+        // 服务端 ts 才是这条消息的真时间（乐观气泡用的是本地时钟，只用于时间窗）
+        item.ts = ev.ts;
+      } else {
+        state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
+        messages.appendItemEl(state.items[state.items.length - 1]);
+      }
       // 刚建的空会话被抽屉隐了（服务端 `hide_empty=1`）：第一条消息落地就重拉一次列表，
       // 让它在工作区里出现（只重拉一次，不跟着每条消息刷）。
       if (state.sessionRowMissing) {

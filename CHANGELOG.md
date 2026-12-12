@@ -5,6 +5,26 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.32.2 — 2026-12-12（attach 回声 user_message）
+
+**attach 模式补发 `user_message`（桌面 TUI / 插件队列的话不用 F5 也能看见）**
+- `src/attached-session.mjs#emitRecord()` 以前**故意不发** `user_message`（怕与本机乐观气泡重复），
+  后果是 attach（桌面 TUI 是写者、hub 只读跟随）下任何在桌面侧落盘的用户消息 —— TUI 手敲、
+  pi-auto 的 `【pi:auto:idle】`/`【pi:auto:bg-done】` 轻推、信箱投递、handoff kickoff —— 都不进 SSE，
+  网页/App 只有 F5 重拉历史才看得到（`GET /v1/sessions/:id/history` 里明明有）。现在落盘即回显：
+  `{type:"user_message", text, ts, source:"attach"}`（`text` 与 `assistant_message` 同一 `textOf` 投影，
+  `ts` 取文件那条记录）；spawn 路径（`src/pi-session.mjs`）一字未动，`source` 缺省即 spawn。
+- 去重移到客户端（它才知道哪个气泡是自己发的）：网页端新增纯函数 `web/echo.js#planUserEcho()` ——
+  只看 `pending` 的本机乐观气泡，按「`trim()` 文本 + 120 s 窗 + 最近 200 条」认领：命中 ⇒ 清 `pending`、
+  用服务端 `ts` 覆盖、**不新增 DOM**；未命中 ⇒ append。发送路径（`web/composer.js#send()`）现在自己造乐观气泡
+  （`optimisticUserItem()`，`pending:true`；发送失败用 `web/messages.js#removeItem()` 撤掉），
+  所以 spawn 模式也不再依赖服务端回显的往返延迟。
+- 单测：新增 `test/web-echo.mjs`（22 条：窗内/超窗/异文/历史项/空表/两种 `source`/扫描截断 + 三条阴性对照）；
+  `test/owner-attach.mjs` 新增「attach 下 user 记录 ⇒ 恰好一条 `user_message`、`text` 逐字、`source=attach`、
+  `ts` 来自文件，且不污染 assistant/turn_end 投影」，原来的「attach 不许发 user_message」断言已改写。
+- `docs/PROTOCOL.md` 的 `user_message` 行补 `source?`（缺省 = spawn，`"attach"` = 只读跟随的文件投影；
+  attach 的到达延迟 ≤500 ms，因为它是 tail 轮询）。
+
 ## v0.32.1 — 2026-12-12（web 首屏回归修复 + 配对交付 TLS 指纹）
 
 **web 打开只剩纯背景（v0.32.0 拆模块注入的 `ReferenceError: data is not defined`）**

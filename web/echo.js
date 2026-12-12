@@ -1,0 +1,58 @@
+// 用户消息回显的去重纯逻辑（无 DOM / 无状态 / 无 localStorage）：node 直接单测，见 test/web-echo.mjs。
+//
+// 为什么需要（attach-echo-r1）：attach 模式（桌面 TUI 是写者、hub 只读跟随）下服务端现在也会发
+// `user_message`（带 `source:"attach"`），这样桌面自己敲的话、插件队列的 `【pi:auto:idle】` 不刷新就能看见。
+// 代价是「本机刚发的那句」会被服务端回显一次 —— 客户端必须把回显**收**进已有的乐观气泡，绝不能出两个气泡。
+// 判据（`pi-hub-suite/.pi/plans/attach-echo-r1/PLAN.md` §3，安卓端同一套）：
+//   1. 只认**本机发送**的乐观气泡（`pending === true`）：历史/刷新进来的用户消息一律 `pending` 缺省，
+//      所以它们永远不会被回显「认领」，也不会互相吞掉；
+//   2. 文本按 `trim()` 比较（服务端回显同一段正文）；
+//   3. 只看 `USER_ECHO_WINDOW_MS`（120 s）内的最近 `USER_ECHO_SCAN_MAX` 条：很久以前说过同一句话不能被误确认。
+// 不按 ts 对齐：乐观气泡的 ts 是本地时钟，桌面可能另一台机器（跨设备时区/时钟不可赌）。
+"use strict";
+
+/** 回显匹配的时间窗：本机发出后 120 s 内到达的回显才认领乐观气泡。 */
+export const USER_ECHO_WINDOW_MS = 120_000;
+/** 回显匹配的反向扫描上限（条）：只看最近这么多条，避免长会话里整表回溯。 */
+export const USER_ECHO_SCAN_MAX = 200;
+
+/** 时间戳归一成毫秒（服务端 ts 是 ISO 串，乐观气泡也写 ISO；数字照收）。解析不了 → NaN。 */
+function tsMs(ts) {
+  if (typeof ts === "number") return Number.isFinite(ts) ? ts : NaN;
+  if (typeof ts === "string" && ts) return Date.parse(ts);
+  return NaN;
+}
+
+const normText = (value) => String(value ?? "").trim();
+
+/**
+ * 乐观用户气泡（本机发送时立刻上屏的那条）。`pending` 是**唯一**区分「我发的」与「别人/回显来的」标记。
+ * @param {string} text 与 POST body 同一份正文（含 `[附件] <路径>` 行）
+ * @param {string} [ts] 本地时钟的 ISO 串（只用于时间窗，不参与对齐）
+ */
+export function optimisticUserItem(text, ts = new Date().toISOString()) {
+  return { role: "user", text: text ?? "", ts, el: null, refs: null, live: true, pending: true };
+}
+
+/**
+ * 一条服务端 `user_message` 该落到哪：认领乐观气泡（confirm）还是新增一条（append）。
+ * @param {Array<{role?: string, text?: string, ts?: string|number, pending?: boolean}>} items 渲染项（`state.items`）
+ * @param {{text?: string, ts?: string|number}} ev 服务端事件
+ * @param {{nowMs?: number, windowMs?: number, scanMax?: number}} [opts]
+ * @returns {{action: "confirm", index: number} | {action: "append"}}
+ */
+export function planUserEcho(items, ev, { nowMs = Date.now(), windowMs = USER_ECHO_WINDOW_MS, scanMax = USER_ECHO_SCAN_MAX } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const text = normText(ev?.text);
+  const start = Math.max(0, list.length - scanMax);
+  for (let index = list.length - 1; index >= start; index -= 1) {
+    const item = list[index];
+    if (item?.role !== "user" || item.pending !== true) continue;
+    if (normText(item.text) !== text) continue;
+    const at = tsMs(item.ts);
+    // 时间戳不可解析的乐观气泡不认领（宁可多一条气泡，也不把早先那句吞掉）。
+    if (!Number.isFinite(at) || Math.abs(nowMs - at) > windowMs) continue;
+    return { action: "confirm", index };
+  }
+  return { action: "append" };
+}

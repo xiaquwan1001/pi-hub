@@ -560,7 +560,7 @@ await awaitTest("无文本且图片全不可用 → 400 empty_message（不放�
 });
 
 // ---------------------------------------------------------------- 6) tail：整条消息粒度
-await awaitTest("tail：追加一条 assistant 行 → assistant_message/turn_end/tool_*（不发 user_message）", async () => {
+await awaitTest("tail：追加一条 assistant 行 → assistant_message/turn_end/tool_*", async () => {
   const file = sessionFileFixture([{ type: "session", id: "s-tail", cwd: TMP, timestamp: nowIso() }]);
   writePointer(file);
   const session = new AttachedSession({ id: "s-tail", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
@@ -601,11 +601,48 @@ await awaitTest("tail：追加一条 assistant 行 → assistant_message/turn_en
   assert.equal(message.durationMs, 88);
   assert.equal(message.stopReason ?? null, null);
   assert.ok(types.includes("assistant_start"));
+  assert.equal(types.filter((t) => t === "assistant_start").length, 1, "user 那条记录不许也被当成 assistant 发");
   assert.ok(types.includes("turn_end"));
   assert.ok(types.includes("tool_start") && events.find((ev) => ev.type === "tool_start").id === "tc1");
   assert.ok(types.includes("tool_end") && events.find((ev) => ev.type === "tool_end").preview === "/tmp");
-  assert.equal(types.filter((t) => t === "user_message").length, 0, "attach 不许发 user_message（会双气泡）");
+  // 同一次 tail 里那条 user 记录也发了回显（attach-echo-r1）：恰好一条，且是文件里那句
+  const echoes = events.filter((ev) => ev.type === "user_message");
+  assert.equal(echoes.length, 1, `user 记录应恰好回显一条 user_message（拿到 ${echoes.length}）`);
+  assert.equal(echoes[0].text, "桌面敲的");
+  assert.equal(echoes[0].source, "attach");
   assert.ok(types.includes("status"), "文件增长应发 status");
+});
+
+await awaitTest("tail：user 记录 → 恰好一条 user_message（text 逐字 / source=attach / ts 来自文件）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-admin", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-admin", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0; // start 的 ready 不算
+
+  // 插件队列注入的那句（网页端以前不刷新就看不见；PLAN §0）
+  const text = "【pi:auto:idle】继续：把 attach 的 user_message 补上";
+  const recTs = nowIso();
+  const rec = { type: "message", id: "u-echo", timestamp: recTs, message: { role: "user", content: [{ type: "text", text }] } };
+  fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+
+  const waiting = Date.now() + 2_000; // tail 间隔 500 ms
+  while (Date.now() < waiting && !events.some((ev) => ev.type === "user_message")) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  session.stop("test-done");
+
+  const echoes = events.filter((ev) => ev.type === "user_message");
+  assert.equal(echoes.length, 1, `user 记录应恰好回显一条（拿到 ${echoes.map((e) => e.type).join(",") || "空"}）`);
+  assert.equal(echoes[0].text, text, "正文必须逐字（插件标签不能被截断/改写）");
+  assert.equal(echoes[0].source, "attach", "attach 的文件投影必须带 source=attach（客户端才知道这是回显）");
+  assert.equal(echoes[0].ts, new Date(recTs).toISOString(), "ts 取文件里那条记录的时间");
+  // 阴性对照的另一面：user 记录不许污染 assistant 投影
+  assert.equal(events.filter((ev) => ev.type === "assistant_start").length, 0, "user 记录不许当 assistant_start 发");
+  assert.equal(events.filter((ev) => ev.type === "assistant_message").length, 0, "user 记录不许当 assistant_message 发");
+  assert.equal(events.filter((ev) => ev.type === "turn_end").length, 0, "user 记录不许发 turn_end");
 });
 
 // ---------------------------------------------------------------- 6b) 慢上游：收口看尾部语义，不看静默时长

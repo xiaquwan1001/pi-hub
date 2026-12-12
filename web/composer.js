@@ -11,10 +11,11 @@ import {
   unstore,
 } from "./state.js";
 import { api, refreshStats, toast } from "./net.js";
-import { scrollToBottom } from "./messages.js";
+import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { loadSessions, openSession, setSubText } from "./sessions.js";
 import { draftKeyOf, draftStorageKey } from "./compose.js";
+import { optimisticUserItem } from "./echo.js";
 import {
   matchModelValue,
   nativeHelpText,
@@ -287,6 +288,7 @@ export async function send() {
     finalText += `${finalText ? "\n\n" : ""}[附件] ${doc.path}`;
   }
   const images = state.images.slice();
+  let echoItem = null;
   try {
     const id = await ensureSession();
     input.value = "";
@@ -303,6 +305,11 @@ export async function send() {
     input.focus();
     const body = { text: finalText };
     if (images.length) body.images = images;
+    // 乐观气泡（attach-echo-r1）：本机这句话立刻上屏，不等服务端回显；`pending` 让后来的
+    // `user_message` 认领它（attach 的 tail ≤500 ms、spawn 的即时回显走同一条去重通路，见 web/echo.js）。
+    echoItem = optimisticUserItem(finalText);
+    state.items.push(echoItem);
+    appendItemEl(echoItem);
     // F9 + r11 契约 B：执行中发送必须显式声明语义（服务端 readStreamingBehavior 只认 steer/followUp，
     // 不传就会被 pi 以 409 prompt_rejected 拒掉，W-VERIFY 实测）。默认插队，只显式「排队」时才用 followUp。
     if (state.streaming) {
@@ -314,6 +321,8 @@ export async function send() {
     if (data?.disposition === "queued") toast("已排队（正在生成）");
     setStreamingUi(true);
   } catch (err) {
+    // 发送失败：乐观气泡必须删掉（服务端没收到这条，留着就是假消息）
+    if (echoItem) removeItem(echoItem);
     input.value = text;
     saveDraft(state.draftKey, text);
     toast(`发送失败：${err.message}`);

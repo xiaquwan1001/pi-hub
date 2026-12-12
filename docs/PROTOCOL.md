@@ -317,7 +317,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `type` | 关键字段 | 说明 |
 |---|---|---|
 | `ready` | `session` | 子进程就绪（`get_state` 已返回） |
-| `user_message` | `text, ts` | 用户输入回显 |
+| `user_message` | `text, ts, source?` | 用户输入回显。`source` 缺省 = spawn 模式（子进程 `message_start(role=user)` 的即时回显）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`pi-hub-suite/.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
 | `assistant_start` | `ts` | 助手消息开始 |
 | `text_delta` | `index, delta` | **流式正文增量**（追加） |
 | `thinking_delta` | `index, delta` | 思考增量 |

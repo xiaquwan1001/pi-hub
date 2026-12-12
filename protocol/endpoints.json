@@ -184,7 +184,8 @@
       "path": "/v1/pair/status",
       "auth": "none",
       "clients": [
-        "cli"
+        "cli",
+        "android"
       ],
       "status": "legacy",
       "summary": "轮询配对结果（token 只交付一次）"

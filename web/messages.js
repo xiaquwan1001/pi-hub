@@ -380,6 +380,17 @@ export function appendItemEl(item) {
 }
 
 /**
+ * 删掉一条渲染项（发送失败的乐观气泡）：数据与 DOM 一起删，
+ * 否则屏上会留下一条服务端根本不认的假消息（刷新后又没了）。
+ */
+export function removeItem(item) {
+  const index = state.items.indexOf(item);
+  if (index >= 0) state.items.splice(index, 1);
+  item?.el?.remove();
+  scheduleProgress();
+}
+
+/**
  * 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：text_delta/thinking_delta 可能每帧都到，
  * 80ms 内只重渲一次；text_end/assistant_message 等终止事件必须 flushPatch 立即落屏。
  */

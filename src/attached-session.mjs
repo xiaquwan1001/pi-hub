@@ -10,8 +10,10 @@
  *
  * 明确的边界（客户端/README 同一口径）：
  *   1. **没有 token 流**：attach 只到「完整消息」粒度，`assistant_message` 是落盘后的整条消息；
- *   2. **不发 `user_message`**：手机自己发的消息客户端已有乐观气泡，桌面自己敲的消息靠刷新历史，
- *      否则同一句话会出现两个气泡；
+ *   2. **`user_message` 带 `source:"attach"`**：桌面 TUI / 插件队列（`【pi:auto:*】`）/ 信箱落盘的用户消息
+ *      也走 SSE 回显（以前不发，网页端只能 F5 刷新历史才看见）。事件带来源标记，与「本机发送的乐观气泡」
+ *      去重由**客户端**按「文本 + 120 s 窗口 + pending」做（见 `.pi/plans/attach-echo-r1/PLAN.md` §3），
+ *      不在服务端猜哪句是它自己发过的；
  *   3. 工具调用细节从 `.jsonl` 的 toolCall/toolResult 投影（没有 `tool_progress` 增量）；
  *   4. owner 掉线（指针消失/过期/心跳停）⇒ 自查到就 `stop("owner_gone")`，下一次写请求自然接管；
  *   5. **图片/文件只传地址**：信箱是纯文本协议，所以 base64 先落到 `UPLOAD_DIR`（`/v1/upload` 同一约定），
@@ -392,7 +394,10 @@ export class AttachedSession {
 
   /**
    * 一条落盘记录 → hub 事件。
-   * **不发 `user_message`**（客户端发送时已有乐观气泡；桌面自己敲的消息靠刷新历史，避免双气泡）。
+   * `user` 记录**要**发 `user_message`（attach = 桌面写者、hub 只读跟随，任何在桌面侧落盘的用户消息
+   * ——TUI 手敲 / pi-auto 轻推 / 信箱投递 / handoff kickoff——都必须进 SSE，否则不刷新就看不见）。
+   * 带 `source:"attach"`：与「本机发送的乐观气泡」去重由客户端做（它才知道哪个气泡是自己的），
+   * 算法见 `.pi/plans/attach-echo-r1/PLAN.md` §3。
    */
   #emitRecord(rec) {
     if (!rec || rec.type !== "message" || !rec.message) return;
@@ -400,6 +405,14 @@ export class AttachedSession {
     // 每落一条 message 就刷新「这一轮还在不在跑」：收口/等待都由内容决定，不看静默时长。
     this.#applyMessageState(m, { live: true });
     const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
+    if (m.role === "user") {
+      this.turnIndex += 1;
+      this.state.messageCount += 1;
+      // 正文与 `assistant_message` 同一口径（`textOf`：字符串 content 或 text 块拼接）；
+      // 图片/附件只有路径文本，没有二进制通道。
+      this.emit({ type: "user_message", text: textOf(m), ts, source: "attach" });
+      return;
+    }
     if (m.role === "assistant") {
       this.state.messageCount += 1;
       this.messageIndex += 1;
@@ -460,10 +473,6 @@ export class AttachedSession {
         blockIndex: where?.blockIndex ?? null,
       });
       return;
-    }
-    if (m.role === "user") {
-      this.turnIndex += 1;
-      this.state.messageCount += 1;
     }
   }
 
