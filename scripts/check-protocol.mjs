@@ -387,9 +387,9 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
  * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
-const PENDING_CLIENT_EVENTS = new Map([
-  ["gap", { pending: ["web"], why: "LANE K(web) 尚未合入；跨端断言由 suite 级 check-conn.mjs K5/K6 负责" }],
-]);
+const PENDING_CLIENT_EVENTS = new Map();
+// 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
+// 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 
 /**
  * 四向：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费。
