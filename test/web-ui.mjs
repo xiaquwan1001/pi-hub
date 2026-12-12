@@ -10,6 +10,8 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const css = read("web/style.css");
 const html = read("web/index.html");
 const app = read("web/app.js");
+/** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
+const stream = read("web/stream.js");
 const { resolveStaticPath, webRoot } = await import("../src/static.mjs");
 /** 静态 root 可能是 web/ 也可能走 web/dist：断言与当前 root 对齐，不写死目录名。 */
 const servedFromRoot = (name) => {
@@ -491,13 +493,30 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 22) 跨端硬条款 X2（心跳判死/lease）与 X3（80ms 渲染节流） ----------
 {
-  const streamBody = app.slice(app.indexOf("function connectStream"), app.indexOf("function handleEvent"));
-  // X2：75s 无帧判死 / 15s 探活 / 断线 30s 续租，与安卓同值
-  check("X2 心跳判死 75s / 探活 15s / 续租 30s 常量", /const FRAME_SILENCE_MS = 75_000;/.test(app) && /const FRAME_CHECK_MS = 15_000;/.test(app) && /const LEASE_INTERVAL_MS = 30_000;/.test(app));
-  check("X2 每帧刷新 lastFrameAt（含 heartbeat data 帧）", /state\.lastFrameAt = Date\.now\(\);/.test(streamBody));
-  check("X2 静默超时主动关流并走统一重连", /Date\.now\(\) - state\.lastFrameAt > FRAME_SILENCE_MS/.test(streamBody) && /onStreamDown\(id\)/.test(streamBody));
+  // X2：75s 无帧判死 / 15s 探活 / 断线 30s 续租，与安卓同值。
+  // 连接层已抽到 web/stream.js（decouple-r2 lane K）：常量与判死/退避看 stream.js，
+  // 「app.js 接线没丢」另立一条，避免抽取时静默丢掉视图态。
+  check(
+    "X2 心跳判死 75s / 探活 15s / 续租 30s 常量",
+    /export const FRAME_SILENCE_MS = 75_000;/.test(stream) &&
+      /export const FRAME_CHECK_MS = 15_000;/.test(stream) &&
+      /const LEASE_INTERVAL_MS = 30_000;/.test(app),
+  );
+  check("X2 每帧刷新 lastFrameAt（含 heartbeat data 帧）", /lastFrameAt = Date\.now\(\);/.test(stream));
+  check(
+    "X2 静默超时主动关流并走统一重连",
+    /Date\.now\(\) - lastFrameAt > FRAME_SILENCE_MS/.test(stream) &&
+      /Math\.min\(RECONNECT_BASE_MS \* 2 \*\* \(fails - 1\), RECONNECT_MAX_MS\)/.test(stream),
+  );
   check("X2 断线期间 /lease 续租、live:false 停打", app.includes("startLease(id)") && app.includes("/v1/sessions/${id}/lease") && app.includes("res.live === false"));
-  check("X2 重连成功停续租", /stopLease\(\);/.test(streamBody));
+  check("X2 重连成功停续租", app.includes('phase === "open"') && /stopLease\(\);/.test(app.slice(app.indexOf('phase === "open"'), app.indexOf('phase === "down"'))));
+  check(
+    "X2 连接层搬走后 app.js 仍在接 onState/onEvent",
+    app.includes('import { createStream } from "./stream.js"') &&
+      /createStream\(\{/.test(app) &&
+      /onState: \(phase\) =>/.test(app) &&
+      /onEvent: \(payload\) => handleEvent\(payload\)/.test(app),
+  );
   // X3：80ms 节流 + 终止事件立即 flush（与安卓 deltaFlushMs=80 同值）
   check("X3 增量节流常量 80ms", /const DELTA_FLUSH_MS = 80;/.test(app));
   check("X3 text_delta/thinking_delta 走节流", /case "text_delta":[\s\S]{0,120}schedulePatch\(/.test(app) && /case "thinking_delta":[\s\S]{0,120}schedulePatch\(/.test(app));
@@ -907,7 +926,12 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("行标题剥掉 kickoff 的插件标签（抽屉名/toast 不显示【pi:handoff:kickoff】当名字）",
     app.slice(app.indexOf("function rowTitle("), app.indexOf("function groupSessions(")).includes("notifyTagOf(raw)")
       && app.includes("name.textContent = rowTitle(row)"));
-  check("SSE 全局帧（无 id:）能进 handleEvent（session_added 走这条）", app.includes("if (hasSeq) {") && app.includes("handleEvent(payload);"));
+  check(
+    "SSE 全局帧（无 id:）能进 handleEvent（session_added 走这条）",
+    /if \(hasSeq\) \{/.test(stream) &&
+      /onEvent\(payload, hasSeq \? seq : null\)/.test(stream) &&
+      /onEvent: \(payload\) => handleEvent\(payload\)/.test(app),
+  );
 
   // 4) 插件通知标签：正则/分类在 model.js 纯函数，app.js 渲染成折叠系统条
   check("标签正则只在 model.js（notifyTagOf 纯函数）", model.includes("export function notifyTagOf(") && model.includes("NOTIFY_TAG_RE") && app.includes("notifyTagOf(item.text)"));

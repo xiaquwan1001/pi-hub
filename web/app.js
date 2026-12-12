@@ -3,6 +3,7 @@
 "use strict";
 
 import { renderMarkdown } from "./markdown.js";
+import { createStream } from "./stream.js";
 import { draftKeyOf, draftStorageKey, isPinned } from "./compose.js";
 import {
   FIRST_PAGE_LIMIT,
@@ -128,9 +129,8 @@ const IMAGE_MAX_EDGE = 1568;
 const IMAGE_QUALITY = 0.82;
 
 // 跨端统一值（单一真源 .pi/plans/cross-platform/INTERACTION-SPEC.md X2/X3；与安卓同值）：
-//   SSE 心跳判死 75s、探活 15s、断线续租 30s、流式增量渲染节流 80ms。
-const FRAME_SILENCE_MS = 75_000;
-const FRAME_CHECK_MS = 15_000;
+//   断线续租 30s、流式增量渲染节流 80ms。SSE 判死 75s / 探活 15s 与重连退避在
+//   `web/stream.js`（连接层单测钉住），这里不再抄一份。
 const LEASE_INTERVAL_MS = 30_000;
 const DELTA_FLUSH_MS = 80;
 // X1 长按阈值（与安卓 Compose `combinedClickable` 默认 400ms 同值；INTERACTION-SPEC X1）。
@@ -188,7 +188,6 @@ const state = {
   byKey: new Map(),
   /** 会话级工具卡：`tool_use.id` ↔ `tool_result.toolCallId`（tool_call/tool_start/tool_end 落到同一张卡）。 */
   cardByCallId: new Map(),
-  stream: null,
   models: [],
   levels: [],
   level: null,
@@ -233,16 +232,10 @@ const state = {
   sidebarCollapsed: false,
   /** 抽屉里已折叠的工作区 cwd 列表（跨刷新保持）。 */
   collapsedGroups: [],
-  // SSE 游标：已应用的最大 seq。首连(since=0)时回放都是历史，discard 到 `live` 边界为止。
-  lastSeq: 0,
-  /** 服务端的 seq 命名空间（`live` 帧的 `epoch` = 进程 + 会话对象）：变了就把游标归零。 */
-  epoch: null,
-  awaitLive: true,
-  reconnectTimer: null,
-  /** 最近一帧（含 heartbeat/注释以外的 data 帧）到达时间：心跳判死用。 */
-  lastFrameAt: 0,
-  /** 心跳探活定时器（每 FRAME_CHECK_MS 检查一次）。 */
-  frameWatchdog: null,
+  /** 当前会话的 SSE 控制器（`web/stream.js`；游标/边界/判死/退避都在它里面）。 */
+  stream: null,
+  /** 链路是否活着（`onState("open")` 为真）：断线期间才打 `/lease` 续租。 */
+  streamUp: false,
   /** 断线期间的 /lease 续租定时器与目标会话。 */
   leaseTimer: null,
   leaseSessionId: null,
@@ -2476,9 +2469,11 @@ function setConn(cls, title) {
   dot.title = title;
 }
 
-function stopFrameWatchdog() {
-  clearInterval(state.frameWatchdog);
-  state.frameWatchdog = null;
+/** 关掉当前会话的 SSE 控制器（退避/判死定时器都在控制器里，close() 一起清）。 */
+function stopStream() {
+  state.stream?.close();
+  state.stream = null;
+  state.streamUp = false;
 }
 
 function stopLease() {
@@ -2494,7 +2489,7 @@ function startLease(id) {
   state.leaseSessionId = id;
   state.leaseTimer = setInterval(() => {
     // 已重连或已切会话就不再续租
-    if (state.sessionId !== id || state.stream) return;
+    if (state.sessionId !== id || state.streamUp) return;
     api(`/v1/sessions/${id}/lease`, { method: "POST", body: {} })
       .then((res) => {
         if (res && res.live === false) stopLease();
@@ -2503,101 +2498,68 @@ function startLease(id) {
   }, LEASE_INTERVAL_MS);
 }
 
-/** SSE 断开后的统一收尾：关探活、起续租、按 2s 退避重连（同会话才重连）。 */
-function onStreamDown(id) {
-  stopFrameWatchdog();
-  startLease(id);
-  if (state.sessionId !== id || state.stream) return;
-  setConn("off", "连接断开，正在重连…");
-  clearTimeout(state.reconnectTimer);
-  state.reconnectTimer = setTimeout(() => {
-    if (state.sessionId === id && !state.stream) connectStream();
-  }, 2000);
-}
-
+/**
+ * 开当前会话的 SSE 流。连接语义全在 `web/stream.js` 的控制器里：
+ * 首连(since=0)丢掉 `live` 之前的回放（历史已由 /history 渲染）、seq 单调去重、
+ * epoch 变归零、gap ⇒ 重拉历史、75s 静默判死、2s 起指数退避封顶 10s。
+ * 这里只把回调接到视图态（连接点/续租）与历史重拉上；重连由控制器自己负责。
+ */
 function connectStream() {
-  if (state.stream) {
-    state.stream.close();
-    state.stream = null;
-  }
-  stopFrameWatchdog();
-  clearTimeout(state.reconnectTimer);
-  state.reconnectTimer = null;
-  if (!state.sessionId) return;
-  setConn("busy", "连接中");
-  // 不用 EventSource 的内置重连：它把 URL 里的 `since` 原样重发，而服务端
-  // `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次断线都从头回放（历史重复渲染）。
-  // 所以游标自己管：首连 since=0 丢掉 `live` 之前的回放（历史已由 /history 渲染），
-  // 断开后按 since=lastSeq 重连，回放里出现的就只是断线期间的新事件。
+  stopStream();
   const id = state.sessionId;
-  const es = new EventSource(`/v1/sessions/${id}/events?since=${state.lastSeq}`);
-  state.stream = es;
-  state.lastFrameAt = Date.now();
-  es.onopen = () => {
-    state.lastFrameAt = Date.now();
-    stopLease();
-    setConn("", "已连接");
-  };
-  // 心跳判死（X2）：服务端每 15s 发 `heartbeat` data 帧；75s 没有任何帧 = 链路半开
-  // （Wi-Fi 掉/运营商 NAT 超时），主动关掉走 onStreamDown，而不是等 EventSource 自己发现。
-  state.frameWatchdog = setInterval(() => {
-    if (state.stream !== es) return;
-    if (Date.now() - state.lastFrameAt > FRAME_SILENCE_MS) {
-      try { es.close(); } catch { /* ignore */ }
-      if (state.stream === es) state.stream = null;
-      onStreamDown(id);
-    }
-  }, FRAME_CHECK_MS);
-  es.onerror = () => {
-    // 内置重连会重复回放，这里一律关掉自己重开（同会话才重连）。
-    try { es.close(); } catch { /* ignore */ }
-    if (state.stream === es) state.stream = null;
-    onStreamDown(id);
-  };
-  es.onmessage = (event) => {
-    state.lastFrameAt = Date.now();
-    let payload = null;
-    try {
-      payload = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-    const seq = Number(event.lastEventId);
-    const hasSeq = Number.isFinite(seq) && seq > 0;
-    if (state.awaitLive) {
-      // 回放段：只推进游标，不渲染（它对应的是 /history 已经画过的东西）
-      if (hasSeq && seq > state.lastSeq) state.lastSeq = seq;
-      if (payload.type === "live") {
-        applyLiveEpoch(payload);
-        state.awaitLive = false;
-      }
-      return;
-    }
-    // 重连竞态下同一帧可能到两次：按 seq 单调去重
-    if (hasSeq) {
-      if (seq <= state.lastSeq) return;
-      state.lastSeq = seq;
-    }
-    handleEvent(payload);
-  };
+  if (!id) return;
+  state.stream = createStream({
+    url: `/v1/sessions/${id}/events`,
+    since: 0,
+    epoch: null,
+    EventSourceImpl: EventSource,
+    handlers: {
+      onEvent: (payload) => handleEvent(payload),
+      onGap: () => toast("连接断档，正在重新加载历史"),
+      onReload: () => { reloadAfterGap(id); },
+      onState: (phase) => {
+        if (phase === "open") {
+          state.streamUp = true;
+          stopLease();
+          setConn("", "已连接");
+        } else if (phase === "down") {
+          state.streamUp = false;
+          setConn("off", "连接断开，正在重连…");
+          startLease(id);
+        } else {
+          setConn("busy", "连接中");
+        }
+      },
+    },
+  });
+  state.stream.start();
 }
 
 /**
- * `live` 边界帧的 epoch 与本地不同 ⇒ 服务端换过 seq 命名空间（hub 重启 / 会话对象重建），
- * 把游标归零，否则后面 seq 更小的新事件会被去重丢掉（重启后网页里用户消息不出现）。
+ * `gap` 帧之后的收尾：服务端环形缓冲已经滚掉客户端要的那一段（否则会静默丢消息）。
+ * 控制器已把游标置为 `live.since`；这里按 openSession 的口径重拉最新一页并重画，
+ * 只碰历史数据，不动会话切换与流本身（否则会把正在重连的控制器关掉）。
  */
-function applyLiveEpoch(ev) {
-  const next = ev?.epoch ?? null;
-  if (next === state.epoch) return;
-  state.epoch = next;
-  state.lastSeq = 0;
+async function reloadAfterGap(id) {
+  if (state.sessionId !== id) return;
+  try {
+    const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
+    if (state.sessionId !== id) return;
+    state.historyRaw = hist?.messages ?? [];
+    state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : state.historyRaw.length;
+    state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(state.historyRaw);
+    state.historyHasMore = state.historyRaw.length < state.historyTotal;
+    renderHistoryPreservingLive();
+    saveHistoryCache(id, state.historyRaw);
+  } catch (err) {
+    showError(`历史重载失败：${err.message}`);
+  }
 }
 
 function handleEvent(ev) {
   switch (ev.type) {
     case "live":
-      // 重连时也会收到边界帧：epoch 变了就归零游标。
-      applyLiveEpoch(ev);
+      // 边界帧的游标/epoch 已由 stream.js 控制器处理（这里不再碰游标）。
       break;
     case "ready": {
       if (ev.session) applySession(ev.session);
@@ -3255,9 +3217,6 @@ async function openSession(id) {
   state.streaming = false;
   state.stats = null;
   state.usage = null;
-  state.lastSeq = 0;
-  state.epoch = null;
-  state.awaitLive = true;
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   hideSlash();
   setStreamingUi(false);
@@ -4427,17 +4386,13 @@ async function deleteSession(target = state.sessionId) {
 
 /** 当前会话已不存在（被删）时的视图复位：关流、清消息区，回到最新一条会话或空态。 */
 async function resetSessionView() {
-  state.stream?.close();
-  state.stream = null;
-  stopFrameWatchdog();
+  stopStream();
   stopLease();
   state.sessionId = null;
   state.session = null;
   state.items = [];
   state.byKey.clear();
   state.cardByCallId.clear();
-  state.lastSeq = 0;
-  state.awaitLive = true;
   state.streaming = false;
   state.stats = null;
   state.usage = null;
@@ -4495,8 +4450,7 @@ async function logout() {
   } catch {
     // 即使 csrf 过期也要清本地状态
   }
-  state.stream?.close();
-  state.stream = null;
+  stopStream();
   state.sessionId = null;
   state.csrf = null;
   store(STORE_KEYS.session, "");

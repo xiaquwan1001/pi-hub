@@ -16,6 +16,8 @@ const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(REPO, "scripts", "build-web.mjs");
 const WEB = path.join(REPO, "web");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-build-test-"));
+/** app.js 静态 import 的模块集合（连接层把 stream.js 也算进来；条数从源文件推导，不写死）。 */
+const EXPECTED_MODULES = ["compose.js", "markdown.js", "model.js", "stream.js"];
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -92,10 +94,22 @@ try {
   }
   check("index.html 的 ?v= 都是目标文件 sha256[:10]", htmlRefsOk);
   check("index.html 的 /style.css 与 /app.js 都打了 ?v=", /\/(?:style\.css|app\.js)\?v=/.test(indexHtml) && indexHtml.includes("/style.css?v=") && indexHtml.includes("/app.js?v="));
+  const htmlModuleNames = [...new Set(htmlRefs.map(([, urlPath]) => urlPath.slice(1)).filter((name) => name.endsWith(".js")))].sort();
+  check(
+    "index.html 带 ?v= 的模块集合 = app.js + 预期模块",
+    JSON.stringify(htmlModuleNames) === JSON.stringify(["app.js", ...EXPECTED_MODULES].sort()),
+    htmlModuleNames.join(","),
+  );
 
   const appCode = read(path.join(distA, "app.js"));
   const appRefs = [...appCode.matchAll(/\.\/([A-Za-z0-9._-]+\.js)\?v=([0-9a-f]{10})/g)];
-  check("app.js 引用了三个带版本串的模块", appRefs.length === 3, `${appRefs.length} 个`);
+  const appRefNames = appRefs.map(([, name]) => name).sort();
+  check(
+    "dist/app.js 的 ?v= 模块集合 = 预期模块（model/compose/markdown/stream）",
+    JSON.stringify(appRefNames) === JSON.stringify(EXPECTED_MODULES),
+    appRefNames.join(","),
+  );
+  check("dist/app.js 里 stream.js 的 import 也带 ?v=", /\.\/stream\.js\?v=[0-9a-f]{10}/.test(appCode));
   let appRefsOk = true;
   for (const [, name, version] of appRefs) {
     const target = path.join(distA, name);
@@ -113,7 +127,11 @@ try {
   const preloads = [...indexHtml.matchAll(/<link rel="modulepreload" href="\/([^"?]+)\?v=[0-9a-f]{10}" \/>/g)].map(
     (m) => m[1],
   );
-  check("源 app.js 的静态 import 数是 3", staticImports.length === 3, staticImports.join(","));
+  check(
+    "源 app.js 的静态 import 集合 = 预期模块（条数从源文件推导）",
+    JSON.stringify([...staticImports].sort()) === JSON.stringify(EXPECTED_MODULES),
+    staticImports.join(","),
+  );
   check("modulepreload 数 = 静态 import 数", preloads.length === staticImports.length, `${preloads.length} vs ${staticImports.length}`);
   check(
     "每个静态 import 都有 modulepreload",
