@@ -3,6 +3,8 @@
 // 分界：bin/pi-hub.mjs 只做「argv 归一 + 命令表查表 + 错误兜底」；
 // 凡是不止一个命令会用到的逻辑都落在这里（避免每条命令各抄一份，
 // 也避免收敛命令面时又长回第二条大 if 链）。单命令专属的流程留在 src/cli/<name>.mjs。
+import { createInterface } from "node:readline/promises";
+
 import { readToken, tokenFile } from "../config.mjs";
 import { probeHealth } from "../cli-control.mjs";
 import { clearRestartIntent, readRestartIntent, writeRestartIntent } from "../admin.mjs";
@@ -70,10 +72,29 @@ export async function probeLiveSessions({ port, token = readToken(), timeout = 1
   return { reachable: true, ok: true, count: health.liveSessions ?? rows.length, rows };
 }
 
-async function askLine(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+/**
+ * 交互确认只此一处（`update.mjs` 自己的 askLine 是历史遗留，行为同口径）。
+ * `node:readline` 的 `question` 是回调式（返回 undefined），这里必须用 `node:readline/promises`，
+ * 否则 `await` 拿到 undefined ⇒ 任何确认都会被当成「取消」（2026-12-12 现场：`pi-hub stop`
+ * 在 TTY 下直接 ReferenceError，因为 `readline` 连 import 都没有）。
+ * 读不到输入（Ctrl-D / stdin 关闭 / 非 TTY）一律当「取消」，不抛栈。
+ */
+export async function askLine(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    return await rl.question(question);
+    // EOF（Ctrl-D / stdin 关闭）时 `question()` 的 promise **永远不会 settle**（Node 只在
+    // close 事件里收尾）——直接 await 会让命令挂死或触发 unsettled top-level await（exit 13）。
+    // 所以 close 与 question 谁先到用谁，close 一律按「取消」处理。
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      rl.once("close", () => done(""));
+      rl.question(question).then(done, () => done(""));
+    });
   } finally {
     rl.close();
   }
@@ -112,7 +133,15 @@ export async function confirmLiveGuard(ctx, { action = "重启", port, token = r
   out.log(`${action}会打断 ${live.count} 个活跃会话：`);
   for (const line of liveSessionLines(live.rows)) out.log(line);
   if (resumeText) out.log(resumeText);
-  const answer = await ask("继续？[y/N] ");
+  let answer = "";
+  try {
+    answer = await ask("继续？[y/N] ");
+  } catch (error) {
+    // 终端不可用/读入失败：不能把栈甩给用户，也不能默认执行破坏性动作。
+    out.error(`读不到确认输入${error?.message ? `（${error.message}）` : ""}：没有执行${action}。`);
+    out.error("  确认要执行请加 --yes（脚本里同理）；只看会打断谁用 --dry-run；先看状态用 pi-hub status。");
+    return { proceed: false, code: 4, live };
+  }
   if (!/^(y|yes)$/i.test(String(answer ?? "").trim())) {
     out.log("已取消（没有改动任何东西）");
     return { proceed: false, code: 1, live };

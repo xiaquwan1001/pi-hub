@@ -139,6 +139,7 @@ if [ "$MODE" = "all" ]; then
   run_step "web-surface" 300 node "$HUB/test/web-surface.mjs"
   run_step "web-build-test" 180 node "$HUB/test/web-build.mjs"
   run_step "web-auth" 300 node "$HUB/test/web-auth.mjs"
+  run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   step_smoke
 fi
 

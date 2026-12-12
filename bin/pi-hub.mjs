@@ -188,7 +188,19 @@ try {
   const code = await mod.run(ctx);
   if (typeof code === "number") process.exit(code);
 } catch (err) {
-  console.error(`pi-hub ${name} 失败：${err?.stack ?? err}`);
+  // 用户可见的只有一行结论 + 下一步；栈默认不刷屏（`PI_HUB_DEBUG=1` 才展开）。
+  // 2026-12-12 现场：`pi-hub stop` 的交互确认抛 ReferenceError，用户看到的是整段栈，
+  // 既不知道「怎么关」也不知道「这是 bug」——错误兜底必须给可执行的出路。
+  const message = err?.message ?? String(err);
+  console.error(`pi-hub ${name} 失败：${message}`);
+  if (process.env.PI_HUB_DEBUG === "1") {
+    console.error(err?.stack ?? err);
+  } else {
+    console.error(`  排查：PI_HUB_DEBUG=1 pi-hub ${name} 重跑可看完整栈；pi-hub status 看服务是否在跑；pi-hub doctor 做自检。`);
+    if (name === "stop" || name === "restart") {
+      console.error(`  确认要${name === "stop" ? "停止" : "重启"}（会打断活跃会话）可加 --yes；只看会打断谁用 --dry-run。`);
+    }
+  }
   process.exit(1);
 }
 
