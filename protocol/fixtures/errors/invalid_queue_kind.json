@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "queue kind 只接受 steering / followUp",
+    "code": "invalid_queue_kind"
+  }
+}

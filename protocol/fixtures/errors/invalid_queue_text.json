@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "编辑后的文本不能为空",
+    "code": "invalid_queue_text"
+  }
+}
