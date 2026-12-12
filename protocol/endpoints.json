@@ -309,7 +309,7 @@
         "cli"
       ],
       "status": "stable",
-      "summary": "建/续会话（boot:true 只加 PI_HUB_BOOT=1；新会话广播 session_added）"
+      "summary": "建/续会话 {cwd,id?,name?,model?,boot?}（model=provider/id 只在新会话生效；boot:true 只加 PI_HUB_BOOT=1；新会话广播 session_added）"
     },
     {
       "id": "workspaces",

@@ -18,8 +18,8 @@
  *   - WARN：契约里 `legacy` 端点源码已无；契约声明但无任何客户端消费（`admin`/`cli` 面正常）。
  *   - 例外（写死在下面并注明理由）：客户端用 `"/v1/admin"` 当拼接前缀，不是独立端点。
  *
- * 退出码：0=无 FAIL / 1=有 FAIL / 2=用法错误。
- * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest]
+ * 退出码：0=无 FAIL / 1=有 FAIL / 2=用法错误 / 77=`--strict` 且 android 源码缺席（不是 PASS）。
+ * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -638,6 +638,12 @@ const docFile = path.join(HUB, "docs/PROTOCOL.md");
 const docMd = fs.existsSync(docFile) ? fs.readFileSync(docFile, "utf8") : null;
 if (!docMd) console.error(`[protocol] SKIP 文档对照（未找到 ${docFile}）`);
 if (!ktTexts.length) console.error(`[protocol] SKIP android 事件/错误码侧（${ANDROID_DIR} 无 .kt）`);
+/**
+ * android 源码不在（npm tarball 解包、只拿 pi-hub 仓的场景）时两维都跳过。
+ * `--strict` 把这种「跳过」变成立即返回 77，而不是当成 PASS（规则 30：缺席不是绿）。
+ */
+const androidMissing = !fs.existsSync(ANDROID_API) || ktTexts.length === 0;
+const strictSkip = flag("--strict") && androidMissing;
 const srcEvents = new Set(srcTexts.flatMap((t) => [...extractSourceEventTypes(t)]));
 const srcCodes = new Set(srcTexts.flatMap((t) => [...extractSourceCodes(t)]));
 const webEvents = new Set(webTexts.flatMap((t) => [...extractWebEvents(t)]));
@@ -677,6 +683,7 @@ if (flag("--json")) {
     JSON.stringify(
       {
         ok: fails.length === 0,
+        androidMissing,
         counts: {
           contract: contract.length,
           source: source.length,
@@ -709,6 +716,9 @@ if (flag("--json")) {
   );
   for (const w of warns) console.log(`[protocol] WARN ${w}`);
   for (const f of fails) console.log(`[protocol] FAIL ${f}`);
+  if (strictSkip) {
+    console.log(`[protocol] FAIL(--strict) android 侧缺席：${ANDROID_API} / ${ANDROID_DIR} 无 .kt ⇒ 退出码 77`);
+  }
   console.log(`[protocol] ${fails.length ? "FAIL" : "PASS"}（FAIL=${fails.length} WARN=${warns.length}）`);
 }
-process.exit(fails.length ? 1 : 0);
+process.exit(fails.length ? 1 : strictSkip ? 77 : 0);

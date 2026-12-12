@@ -52,3 +52,13 @@ PI_HUB_WEB_ROOT=/srv/pi-hub-web pi-hub     # 该目录下任何白名单扩展�
 ```
 
 `PI_HUB_WEB=off` 时 `PI_HUB_WEB_ROOT` 无意义（静态面整体 404）。
+
+## 5 解耦回归
+
+改服务端/静态面前跑 `bash scripts/gate.sh --fast`（`--all` 追加 web-routes/web-surface/web-build/web-auth + 冒烟）；
+`node scripts/check-decouple.mjs --selftest` 是门的坏样本自证（源码塞 `app.js`、off 放行 `/`、白名单放行 `.sh`、files 少一层、D3 跑不起来 —— 全必红）。
+
+- D1 服务端源码不认 web 资产名（例外只 `src/static.mjs` / `src/web-surface.mjs`）；D2 除 `static.mjs` 外不自己拼 `web/` 读盘。
+- D3 `PI_HUB_WEB=off` 下 `/`、`/index.html`、`/app.js`、`/style.css`、`/v1/web/session` 全 404，而 `/v1/health` 200。
+- D4 白名单外扩展名 / `..` 穿越 / symlink 逃逸 / root 优先级（全量回归仍由 `test/web-routes.mjs` 覆盖）；D5 发布包 `files` 覆盖 protocol/web/docs/bin/src/systemd。
+- 退出码 0/1/77：77 = 环境前提缺失（缺 android 源码、缺 slots、未 `npm i`），是灰不是绿（规则 30）。

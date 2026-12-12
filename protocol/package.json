@@ -1,0 +1,17 @@
+{
+  "name": "pi-hub-protocol",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "pi-hub 的端点 / SSE 事件 / 错误码契约，零依赖 Node 消费入口",
+  "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./contract.json": "./endpoints.json"
+  },
+  "files": [
+    "index.mjs",
+    "endpoints.json",
+    "README.md"
+  ]
+}

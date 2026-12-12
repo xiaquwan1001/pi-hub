@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.29.0 — 2026-12-12（r13：协议独立成零依赖包 + 仓内单入口门）
+
+**协议从「仓内 JSON + 脚本」变成第三方可 `import` 的包；解耦与协议检查终于能在产品仓里一条命令复跑**
+
+- **`pi-hub-protocol` 包**：`protocol/` 自带 `package.json`（零依赖、`main`/`exports` 指向 `index.mjs`）与
+  `index.mjs`：导出 `PROTOCOL_VERSION` / `contract`（深冻结）/ `endpoints()` / `endpointsByClient()` /
+  `endpoint()` / `endpointPath()` / `events()` / `eventTypes()` / `errors()` / `errorCodes()` / `validate()` /
+  `ENDPOINTS_BY_ID`（只读 Map 视图：`set`/`delete`/`clear` 必抛 `TypeError`）。**不做快照**：加载时从同目录 `endpoints.json` 读，契约改一处包自动跟。
+  `endpointPath(id, params)` 缺占位参数/多余参数/未知 id 都是 `RangeError`（消息带名字）。`protocol/test.mjs`
+  33 断言 + 5 类坏样本（重复 id / 非法 auth / 未声明 client / 缺占位参数 / `protocolVersion` 非整数）必红。
+- **解耦判据进仓** `scripts/check-decouple.mjs`：D1 服务端源码出现 web 资产名只许在 `static.mjs`/`web-surface.mjs`；
+  D2 服务端对 `web/` 读盘只许在 `static.mjs`；D3 `PI_HUB_WEB=off` 下 `/`、`/index.html`、`/app.js`、`/style.css`、
+  `/v1/web/session` 全 404 且 `/v1/health` 200（临时 HOME + 随机端口）；D4 静态白名单/穿越/symlink 逃逸/root 优先级；
+  D5 `package.json files` 覆盖 `protocol/`/`web/`/`docs/`/`bin/`/`src/`/`systemd/`。`--selftest` 6 类坏样本必红；未 `npm i` 时 gate 整体退 77。
+- **仓内单入口门** `bash scripts/gate.sh [--fast|--all|--selftest]`：退出码 **0/1/77**；`--fast` = syntax →
+  check-protocol（含 android 侧）→ check-decouple → build-web `--check` → protocol 测试；`--all` 追加 web 四件套 +
+  smoke（`slots run`）；**缺 android 源码 ⇒ 77（SKIP 不再当 PASS，规则 30）**。CHANGELOG 里只活在 suite 根的
+  `decouple-r1/gate.sh`、`protocol-r2/gate.sh` 不再不可复跑。
+- `scripts/check-protocol.mjs` 增 `--strict`：缺 android 源码时退 77 而非 0。
+- 门禁：`bash scripts/gate.sh --fast` = 0、`--selftest` = 0、`--all`（smoke 走 slots）= 0；无 android 兄弟目录的副本 `--all` = 77。
+
 ## v0.28.0 — 2026-12-11（协议层抽象第二轮：SSE 事件与错误码进契约）
 
 **协议的三块（端点 / 事件 / 错误码）现在都由同一份契约 + 同一道门禁钉住**
