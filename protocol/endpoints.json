@@ -6,12 +6,42 @@
     "stream": {
       "endpointId": "session-events",
       "contentType": "text/event-stream; charset=utf-8",
-      "resume": { "param": "since", "dedupe": "seq", "namespace": "epoch", "boundaryFrame": "live" },
-      "heartbeat": { "intervalMs": 15000, "silenceMs": 75000, "frames": ["comment-ping", "heartbeat"] },
-      "replay": { "ringMax": 2000, "gapFrame": "gap" },
-      "reconnect": { "baseMs": 2000, "factor": 2, "maxMs": 10000, "giveUpOn": [401, 403, 404] }
+      "resume": {
+        "param": "since",
+        "dedupe": "seq",
+        "namespace": "epoch",
+        "boundaryFrame": "live"
+      },
+      "heartbeat": {
+        "intervalMs": 15000,
+        "silenceMs": 75000,
+        "frames": [
+          "comment-ping",
+          "heartbeat"
+        ]
+      },
+      "replay": {
+        "ringMax": 2000,
+        "gapFrame": "gap"
+      },
+      "reconnect": {
+        "baseMs": 2000,
+        "factor": 2,
+        "maxMs": 10000,
+        "giveUpOn": [
+          401,
+          403,
+          404
+        ]
+      }
     },
-    "negotiation": { "healthEndpointId": "health", "field": "protocolVersion", "compatible": [1] }
+    "negotiation": {
+      "healthEndpointId": "health",
+      "field": "protocolVersion",
+      "compatible": [
+        1
+      ]
+    }
   },
   "endpoints": [
     {
@@ -964,10 +994,11 @@
       "id": "live",
       "type": "live",
       "clients": [
-        "web"
+        "web",
+        "android"
       ],
       "status": "stable",
-      "summary": "连接建立/重连后的边界帧：无 `id:` 行、不占 seq；`epoch` 变化表示服务端换了 seq 命名空间（重启/会话重建），客户端须把游标归零"
+      "summary": "连接建立/重连后的边界帧：无 `id:` 行、不占 seq；**data `live` 是权威边界**（`: live` 注释仅 legacy 兼容）；`epoch` 变化表示服务端换了 seq 命名空间（重启/会话重建），客户端须把游标归零"
     },
     {
       "id": "queue",

@@ -241,7 +241,8 @@ export function extractWebEvents(text) {
 }
 
 /**
- * android 消费：SSE 帧类型是 `when (type)` / `when (e.type)` / `when (ev.type)` 的主体。
+ * android 消费：SSE 帧类型是 `when (type)` / `when (e.type)` / `when (ev.type)` 的主体，
+ * 或 SSE 帧类型判别函数 `when (sseFrameType(raw))`（decouple-r2：gap/live 在解析器里先于业务事件分帧）。
  * 只取**该 when 块第一层**的 `"x" ->`（嵌套 when 是状态机/枚举，不是帧类型）。
  * 另收 `type == "x"`（`session_added` 在 when 之前单独判）。
  * 刻意不认 `when (b.optString("type"))`：那是历史条目块类型，不是 SSE 帧。
@@ -251,7 +252,9 @@ export function extractAndroidEvents(text) {
   const lines = text.split("\n");
   let depth = -1;
   for (const line of lines) {
-    const opened = depth < 0 && /when\s*\(\s*(?:[A-Za-z_$][\w$]*\.)*type\s*\)\s*\{/.test(line);
+    const opened = depth < 0 &&
+      (/when\s*\(\s*(?:[A-Za-z_$][\w$]*\.)*type\s*\)\s*\{/.test(line) ||
+        /when\s*\(\s*sseFrameType\s*\([^)]*\)\s*\)\s*\{/.test(line));
     if (opened) {
       depth = 0;
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
@@ -385,7 +388,7 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
 const PENDING_CLIENT_EVENTS = new Map([
-  ["gap", "LANE K(web)/A(android) 尚未合入；跨端断言由 suite 级 check-conn.mjs K5/K6 负责"],
+  ["gap", { pending: ["web"], why: "LANE K(web) 尚未合入；跨端断言由 suite 级 check-conn.mjs K5/K6 负责" }],
 ]);
 
 /**
@@ -408,20 +411,20 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
     else fails.push(`契约有事件、源码没有：${e.type}（${e.id}）`);
   }
   // 事件：客户端
-  // 棘轮：PENDING 条目只允许活到客户端落地那一刻（已能测到消费 ⇒ 过期，必须删行）。
-  for (const [type, why] of PENDING_CLIENT_EVENTS) {
+  // 棘轮：PENDING 条目按**客户端维**登记；每个列出的维都能测到消费时，例外整体过期，必须删行。
+  for (const [type, entry] of PENDING_CLIENT_EVENTS) {
     const e = events.find((x) => x.type === type);
     if (!e) {
-      fails.push(`PENDING_CLIENT_EVENTS 过期：契约已无 ${type} 事件，删掉例外（${why}）`);
+      fails.push(`PENDING_CLIENT_EVENTS 过期：契约已无 ${type} 事件，删掉例外（${entry.why}）`);
       continue;
     }
-    const landed = [
-      ["web", webEvents],
-      ["android", androidEvents],
-    ]
-      .filter(([label, consumed]) => consumed && consumed.has(type) && (e.clients ?? []).includes(label))
-      .map(([label]) => label);
-    if (landed.length) fails.push(`PENDING_CLIENT_EVENTS 过期：${type} 已可测到 ${landed.join("/")} 消费，删掉例外（${why}）`);
+    const landed = entry.pending.filter((label) => {
+      const consumed = label === "web" ? webEvents : label === "android" ? androidEvents : null;
+      return consumed && consumed.has(type) && (e.clients ?? []).includes(label);
+    });
+    if (landed.length === entry.pending.length) {
+      fails.push(`PENDING_CLIENT_EVENTS 过期：${type} 已可测到 ${landed.join("/")} 消费，删掉例外（${entry.why}）`);
+    }
   }
   for (const [label, consumed] of [
     ["web", webEvents],
@@ -433,7 +436,8 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
       const declared = (e.clients ?? []).includes(label);
       const measured = consumed.has(e.type);
       if (declared && !measured) {
-        if (PENDING_CLIENT_EVENTS.has(e.type)) warns.push(`${label} 尚未消费 ${e.type}（PENDING_CLIENT_EVENTS：${PENDING_CLIENT_EVENTS.get(e.type)}）`);
+        const pending = PENDING_CLIENT_EVENTS.get(e.type);
+        if (pending?.pending.includes(label)) warns.push(`${label} 尚未消费 ${e.type}（PENDING_CLIENT_EVENTS：${pending.why}）`);
         else fails.push(`clients 标注 ${label} 但实测未消费：${e.type}`);
       }
       if (!declared && measured) fails.push(`实测 ${label} 消费但 clients 未标：${e.type}`);
