@@ -1,6 +1,18 @@
 {
   "protocolVersion": 1,
   "generatedFrom": "pi-hub/src + docs/PROTOCOL.md（protocol-r2 起，事件与错误码由 scripts/check-protocol.mjs 四向对照）",
+  "connection": {
+    "transport": "http+sse",
+    "stream": {
+      "endpointId": "session-events",
+      "contentType": "text/event-stream; charset=utf-8",
+      "resume": { "param": "since", "dedupe": "seq", "namespace": "epoch", "boundaryFrame": "live" },
+      "heartbeat": { "intervalMs": 15000, "silenceMs": 75000, "frames": ["comment-ping", "heartbeat"] },
+      "replay": { "ringMax": 2000, "gapFrame": "gap" },
+      "reconnect": { "baseMs": 2000, "factor": 2, "maxMs": 10000, "giveUpOn": [401, 403, 404] }
+    },
+    "negotiation": { "healthEndpointId": "health", "field": "protocolVersion", "compatible": [1] }
+  },
   "endpoints": [
     {
       "id": "health",
@@ -928,6 +940,16 @@
       ],
       "status": "legacy",
       "summary": "旧版 fork 广播（`session`）；新代码用 `session_added`，保留给老客户端"
+    },
+    {
+      "id": "gap",
+      "type": "gap",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "**无 `id:` 行**的回放缺口帧（`epoch/since/oldestSeq/latestSeq`）：客户端游标落在环形缓冲已滚掉的区间或超前已发 seq 时先收到它，再收到 `live`；此时**不回放** ring，客户端须把游标置为 `latestSeq` 并全量重拉该会话历史"
     },
     {
       "id": "heartbeat",

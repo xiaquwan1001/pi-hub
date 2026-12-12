@@ -341,6 +341,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `extension_error` | `extensionPath,event,error` | 扩展抛错（不阻断对话） |
 | `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放 |
 | `ui_notify` | `uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,text?` | 扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答 |
+| `gap` | `epoch, since, oldestSeq, latestSeq, ts` | **无 `id:` 行**的回放缺口帧：请求的 `since` 落在环形缓冲已滚掉的区间或超前已发 seq 时，先发它再发 `live`；此时**不回放**缓冲（`decouple-r2`） |
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
 | `error` | `message` | 会话级错误 |
 | `closed` | `reason` | 子进程退出（客户端应重连/重建） |
@@ -370,6 +371,29 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 - `depth` = 往上数祖先层数（父=1），沿父链最多 20 层防环；没有父会话时 `depth:0`、`relation`/`source` 为 `null`。
 - 不用全文件扫描：`parentSession` 只从既有的头部窗口（64 KB，必要时 1 MB）读；血缘聚合是纯函数（`sessionLineage`）。
 - `POST /v1/handoff` 的 kickoff 首行是冻结前缀 `【pi:handoff:kickoff】 # <goal>`（插件侧 `【pi:<source>[:<kind>]】` 语法），客户端一条正则即可分类，其后仍是 `[交接] 来自会话 …` 人读头。
+
+## 连接（游标 / 边界 / gap / 心跳 / 重连）
+
+> 本节的机检口径是契约顶层 `connection`（`protocol/endpoints.json`）；常量由
+> `scripts/check-protocol.mjs`（服务端 ↔ 契约）与 suite 级 `check-conn.mjs`（三端 ↔ 契约）钉死。
+
+- **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。
+- **游标**：`since` = 客户端**最后应用**的 `seq`（不是收到的最后一个）；`seq` 每会话单调、环形缓冲 2000 条。
+- **命名空间**：`live.epoch` 变了（hub 重启 / 会话对象重建）⇒ 游标归零，客户端不得再按旧 seq 去重。
+- **握手顺序**：（可选 `gap`）→ 注释 `: live` → data `live` → 回放帧（仅无 gap 时）→ 实时帧。
+  边界**之前**的帧客户端一律丢弃（网页 `awaitLive`、安卓 `boundarySeen`）。
+- **边界**：data `live`（`{type:"live",since,epoch,ts}`，无 `id:`）是权威边界；`: live` 注释帧只是 legacy，
+  浏览器 `EventSource` 根本不交付注释 ⇒ **不得**只认注释帧。
+- **gap 帧**：`data: {type:"gap",epoch,since,oldestSeq,latestSeq,ts}`，无 `id:`、不进环形缓冲。触发条件（服务端唯一口径）：
+  `since > 0 && (since < oldestSeq - 1 || since > latestSeq)`，`oldestSeq = ring.length ? ring[0].seq : latestSeq + 1`。
+  触发时**不回放** ring：先 `gap`，再 `live`（其 `since` = `latestSeq`）；客户端必须把游标置为 `latestSeq`
+  **并全量重拉该会话历史**（复用 `GET /v1/sessions/:id/messages`），再应用边界之后的新帧。`since=0` 永不 gap。
+  老客户端按未知类型忽略 `gap`（本来就丢的那段仍然丢）⇒ 向后兼容。
+- **心跳**：每 15 s 一帧 `: ping` 注释 + 一帧 `{"type":"heartbeat"}` data（注释对 `EventSource` 不可见，
+  所以两端都靠 data 帧判死：静默 > 75 s 视为断线）。`PI_HUB_HEARTBEAT_MS` 可覆盖运行时间隔。
+- **重连**：`since = lastSeq`；指数退避 `baseMs × factor^n`（2 s/4 s/8 s…）封顶 `maxMs` = 10 s；
+  `401/403/404` 停止重连并报错；收到新的 `live` 后退避计数归零。网页与安卓同一公式，常数各自持有（不放契约里下发给客户端：
+  断网时客户端要能独立判断）。
 
 ## 版本与弃用策略
 

@@ -1000,6 +1000,18 @@ async function forkSession(registry, session, body = {}, onForked = null) {
   return { cancelled: false, text: data?.text ?? null, session: session.snapshot() };
 }
 
+/**
+ * gap 判定（契约 `connection.stream.replay.gapFrame` 的唯一触发口径）：
+ * 客户端游标落在「环形缓冲已滚掉的区间」或超前本进程已发的 seq 时，中间那段已经不可回放。
+ * `since=0` 是首次订阅（客户端还没有游标），永不算 gap。
+ * @param {number} since 客户端游标（它最后应用的 seq）
+ * @param {{oldestSeq:number, latestSeq:number}} win `session.replayWindow()`
+ */
+function gapFrom(since, win) {
+  if (!(since > 0)) return false;
+  return since < win.oldestSeq - 1 || since > win.latestSeq;
+}
+
 function sse(req, res, session, since, newSessionClients) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
@@ -1008,7 +1020,17 @@ function sse(req, res, session, since, newSessionClients) {
     "x-accel-buffering": "no",
   });
   const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
-  const unsubscribe = session.subscribe(write, since);
+  // 回放窗口只有会话对象才知道（ring + seq）；没有它的会话（测试假对象）按老行为纯回放，不发 gap。
+  const win = typeof session.replayWindow === "function" ? session.replayWindow() : null;
+  const gap = win ? gapFrom(since, win) : false;
+  if (gap) {
+    // `gap` 帧先于边界帧，无 `id:`、不进环形缓冲：告诉客户端「你要的那段已经滚掉了，游标作废」。
+    // **不回放** ring 是有意的：回放会给出不连续的 seq，客户端会把缺失区间当成「什么都没发生」。
+    res.write(`data: ${JSON.stringify({ type: "gap", epoch: win.epoch, since, oldestSeq: win.oldestSeq, latestSeq: win.latestSeq, ts: Date.now() })}\n\n`);
+  }
+  // 有 gap 时从 latestSeq 订阅（ring 里没有比它更大的 seq ⇒ 自然不回放），否则照旧从请求游标回放。
+  const cursor = gap ? win.latestSeq : since;
+  const unsubscribe = session.subscribe(write, cursor);
   // 全局帧（`session_added`）不带 `id:`，不占会话的 seq 环形缓冲：新会话不属于当前订阅的会话。
   const writeGlobal = newSessionClients ? (frame) => res.write(frame) : null;
   if (writeGlobal) newSessionClients.add(writeGlobal);
@@ -1019,7 +1041,8 @@ function sse(req, res, session, since, newSessionClients) {
   // `epoch` = seq 的命名空间（本进程 + 本会话对象）。hub 重启后 seq 从 1 重数，而客户端按
   // `since=lastSeq` 重连并按 seq 去重 ⇒ 游标比新 seq 大，新事件会被整段丢掉（重启后网页里
   // 用户消息不出现，必须刷新）。客户端看到 epoch 变了就把游标归零。
-  res.write(`data: ${JSON.stringify({ type: "live", since, ts: Date.now(), epoch: session.epoch ?? null })}\n\n`);
+  // 发过 gap 时 `since` = 当时的 latestSeq：客户端的游标作废点就是这里（它随后全量重拉历史）。
+  res.write(`data: ${JSON.stringify({ type: "live", since: cursor, ts: Date.now(), epoch: session.epoch ?? null })}\n\n`);
   // 边界**之后**立刻补「当前状态 + 仍在跑的工具」：长工具执行期间没有任何新事件，新订阅的
   // 客户端只能靠这两帧知道「还在跑」，否则会显示空闲、没有停止键（脚本没返回时 web 以为 idle）。
   // 别写回边界之前：网页在 `live` 之前的帧一律丢弃（回放段），安卓同样要求 `boundarySeen`。
