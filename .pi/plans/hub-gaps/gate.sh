@@ -43,6 +43,9 @@ allow_for() {
     webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
     upgrade)  echo "src/hub-front.mjs scripts/hotupdate/lib.sh scripts/hotupdate/switch.sh scripts/hotupdate/watchdog.sh systemd/pi-hub-front.service.in systemd/pi-hub@.service.in systemd/pi-hub-watchdog.timer.in systemd/pi-hub-watchdog.service.in test/hub-front.mjs test/hotupdate.mjs systemd/pi-hub.service.in test/install.mjs" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
+    # decouple-r3（2026-12-12）：web 自包含/拆模块 + 协议夹具与生成器。
+    # 目录条目以 `/` 结尾 = 前缀匹配（夹具 130+ 个小文件，逐条列会让白名单本身变成噪声）。
+    decouple3) echo "protocol/fixtures/ web/scripts/ protocol/fixtures.test.mjs web/protocol.generated.js scripts/gen-protocol.mjs test/web-modules.mjs test/web-fixtures.mjs docs/PROTOCOL-COMPAT.md web/state.js web/net.js web/sessions.js web/messages.js web/timeline.js web/composer.js web/panels.js web/dialogs.js web/actions.js web/stream.js web/app.js web/index.html web/package.json web/README.md scripts/build-web.mjs scripts/pack-web.mjs test/web-build.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/web-steer.mjs test/web-stream.mjs docs/WEB-SURFACE.md docs/PROTOCOL.md protocol/README.md protocol/package.json protocol/test.mjs test/protocol.mjs scripts/check-protocol.mjs README.md" ;;
     *) echo "" ;;
   esac
 }
@@ -95,7 +98,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web webui upgrade researcher; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui upgrade researcher decouple3; do allow_for "$l"; done)
   # 本批退役的文件：删除本身是合法改动（不再出现在任何 lane 的白名单里，避免「已删文件还能改」）。
   local retired="src/session-lock.mjs src/lock-protocol.mjs"
   local changed out="" owner list=""
@@ -106,9 +109,11 @@ check_boundary() {
     case "$f" in .pi/plans/*|.pi/|.pi|.pi/*) continue ;; esac
     case " $retired " in *" $f "*) ok=1; owner=retired; list="$list\n    $f <- $owner(删除)"; continue ;; esac
     ok=0; owner="?"
-    for a in $union; do [ "$f" = "$a" ] && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web webui upgrade researcher; do
-      for a in $(allow_for "$l"); do [ "$f" = "$a" ] && owner=$l; done
+    # 白名单条目：普通路径 = 精确匹配；以 `/` 结尾 = 目录前缀匹配（decouple3 的夹具目录）
+    matches() { case "$1" in */) case "$2" in "$1"*) return 0 ;; esac ;; *) [ "$2" = "$1" ] && return 0 ;; esac; return 1; }
+    for a in $union; do matches "$a" "$f" && { ok=1; break; }; done
+    for l in session registry server ui net pubproxy web webui upgrade researcher decouple3; do
+      for a in $(allow_for "$l"); do matches "$a" "$f" && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
     list="$list\n    $f <- $owner"

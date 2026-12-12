@@ -5,6 +5,26 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.32.0 — 2026-12-12（web 自包含 + 协议夹具/生成器）
+
+**`web/` 不带服务端也能构建；协议从「散文 + 四向对照」长到「夹具 + 生成常量」**
+
+- **web 自包含 + 拆模块**：`web/app.js` 4938 行 → **381 行入口薄壳** + 九个域模块
+  （`state/net/sessions/messages/timeline/composer/panels/dialogs/actions`）。构建/打包工具搬进 `web/scripts/`
+  （仓根 `scripts/build-web.mjs`、`scripts/pack-web.mjs` 各 14 行薄壳）；**模块清单不再手写**，从入口 import 图自动发现，
+  所有模块边（含子目录）都注入 `?v=`。新增 `test/web-modules.mjs`：入口 ≤400 行、模块 ≤800 行（`model.js` 按冻结基线只许缩）、
+  import 图无环、无孤儿、`web/**` 不许 import `../src`。
+- **协议夹具**：`protocol/fixtures/` 34 个事件样本 + 94 个错误码样本 + 3 个连接样本（`live` / `gap` / `: ping` 注释帧），
+  `protocol/fixtures.test.mjs` 钉覆盖与归属（缺/多都红）。
+- **协议生成器**：`scripts/gen-protocol.mjs` 从契约生成 `web/protocol.generated.js`、安卓 `ProtocolGenerated.kt`
+  与安卓夹具快照；`--check` 逐字节比（漂移/缺文件红，安卓仓缺席 77）。web `stream.js` 的连接常量与安卓帧名/协议版本
+  改为消费生成物；`docs/PROTOCOL-COMPAT.md` 兼容矩阵由 `test/protocol.mjs` 机检。
+- **网页兼容元数据**：`web/package.json` 的 `piHub:{protocolVersion,serverMin}` 与契约/服务端版本对齐（门禁断言）。
+- 顺带修的上游门过期判据：`check-protocol` 认生成常量（映射由契约喂入）并给 web 静默阈值补「字面量或派生」判据；
+  `cross-platform` 规范断言路径跟随拆模块；`hub-gaps` A3 白名单支持目录前缀（新增夹具不再逐条列）。
+- 门：`bash .pi/plans/decouple-r3/gate.sh --lane all` = 0（FAIL=0 SKIP=0），`--selftest` 7 类坏样本必红；
+  `bash scripts/gate.sh --all` = 0（13 步含 smoke）；npm 包内含 `protocol/fixtures/`。
+
 ## v0.31.2 — 2026-12-12（依赖预检口径落地 + 文案与实测对齐）
 
 - `scripts/gate.sh` 的依赖预检改为**集合探测**并实测三态：`pi-mailbox` / `pi-session-integrity`
