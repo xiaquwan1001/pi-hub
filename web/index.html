@@ -163,6 +163,10 @@
              这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。 -->
         <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
                 aria-label="刷新会话列表" title="刷新会话列表">⟳</button>
+        <!-- 工作区排序三档（ui-r18 T3，X7）：最近活跃 → 客户端交互 → 工作区体积。
+             当前档在 aria-label/title 里（单一文案真源 model.js#workspaceSortLabel），跨刷新保持。 -->
+        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button"
+                aria-label="排序：客户端交互" title="排序：客户端交互（点一下切换：最近活跃 / 客户端交互 / 工作区体积）">⇅</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。

@@ -46,6 +46,14 @@ import {
   releaseView,
   normalizeWorkspacePath,
   sortWorkspaceGroups,
+  WORKSPACE_SORT_MODES,
+  DEFAULT_WORKSPACE_SORT,
+  workspaceSortModeOf,
+  nextWorkspaceSortMode,
+  workspaceSortLabel,
+  workspaceSortShortLabel,
+  touchRecentWorkspace,
+  compareWorkspaceGroupsBy,
   statsUsageRows,
   thinkingLevelLabel,
   toggleCollapsedGroup,
@@ -457,9 +465,49 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     workspacePreviewLimit(4, false) === 3 && workspacePreviewLimit(6, true) === 5 &&
       workspacePreviewLimit(11, false) === 5 && workspacePreviewLimit(21, true) === 7 && workspacePreviewLimit(36, false) === 7);
   check("normalizeWorkspacePath 与服务端同口径", normalizeWorkspacePath("/w/./a/../b") === "/w/b" && normalizeWorkspacePath(null) === "");
-  check("sortWorkspaceGroups：sessions 降序、未分类最后",
-    JSON.stringify(sortWorkspaceGroups([{ path: "", sessions: 9 }, { path: "/a", sessions: 1 }, { path: "/b", sessions: 4 }]).map((g) => g.path)) ===
+  check("sortWorkspaceGroups：sessions 降序、未分类最后（size 档）",
+    JSON.stringify(sortWorkspaceGroups([{ path: "", sessions: 9 }, { path: "/a", sessions: 1 }, { path: "/b", sessions: 4 }], "size").map((g) => g.path)) ===
       JSON.stringify(["/b", "/a", ""]));
+
+  // ---------- ui-r18 T3 / X7：工作区排序三档 ----------
+  const order = (groups, mode, ctx) => sortWorkspaceGroups(groups, mode, ctx).map((g) => g.path);
+  const g = (p, sessions, lastUsedAt = null) => ({ path: p, sessions, lastUsedAt });
+  check("X7 模式表固定（recent → interaction → size）+ 默认 interaction",
+    JSON.stringify(WORKSPACE_SORT_MODES.map((m) => m.id)) === JSON.stringify(["recent", "interaction", "size"]) &&
+      DEFAULT_WORKSPACE_SORT === "interaction");
+  check("X7 循环顺序与安卓一致",
+    nextWorkspaceSortMode("recent") === "interaction" &&
+      nextWorkspaceSortMode("interaction") === "size" &&
+      nextWorkspaceSortMode("size") === "recent");
+  check("X7 坏值/缺失回落 interaction",
+    workspaceSortModeOf(null) === "interaction" && workspaceSortModeOf("") === "interaction" &&
+      workspaceSortModeOf("bogus") === "interaction" && workspaceSortModeOf(" SIZE ") === "size");
+  check("X7 按钮文案单一真源（排序：<label>）",
+    workspaceSortLabel("recent") === "排序：最近活跃" && workspaceSortLabel("size") === "排序：工作区体积" &&
+      workspaceSortLabel("bogus") === "排序：客户端交互" && workspaceSortShortLabel("size") === "工作区体积");
+  check("X7 touchRecentWorkspace：提到最前、去重、限长、空值不写入",
+    JSON.stringify(touchRecentWorkspace(["/a", "/b"], "/b")) === JSON.stringify(["/b", "/a"]) &&
+      JSON.stringify(touchRecentWorkspace(["/a", "/b"], "/c", 2)) === JSON.stringify(["/c", "/a"]) &&
+      JSON.stringify(touchRecentWorkspace(["/a"], "")) === JSON.stringify(["/a"]));
+  check("X7 recent 档：lastUsedAt 降序 → 上一版相对位置",
+    JSON.stringify(order([g("/a", 1, "2026-01-01T00:00:00.000Z"), g("/b", 1, "2026-12-01T00:00:00.000Z")], "recent")) ===
+      JSON.stringify(["/b", "/a"]) &&
+      JSON.stringify(order([g("/a", 1, null), g("/b", 1, null)], "recent", { previousOrder: ["/b", "/a"] })) ===
+        JSON.stringify(["/b", "/a"]));
+  check("X7 interaction 档：activePath → recentWorkspaces → 上一版 → path",
+    JSON.stringify(order([g("/idle", 9), g("/second", 1), g("/active", 1)], "interaction", { activePath: "/active", recentWorkspaces: ["/second"], previousOrder: ["/idle", "/second", "/active"] })) ===
+      JSON.stringify(["/active", "/second", "/idle"]));
+  check("X7 size 档：会话数降序 → lastUsedAt 降序 → path",
+    JSON.stringify(order([g("/small", 2, "2026-12-01T00:00:00.000Z"), g("/big", 40, null), g("/mid", 9, null)], "size")) ===
+      JSON.stringify(["/big", "/mid", "/small"]));
+  check("X7 未分类三档都固定最后",
+    ["recent", "interaction", "size"].every((mode) => JSON.stringify(order([g("", 99, "2026-12-01T00:00:00.000Z"), g("/x", 1)], mode)) === JSON.stringify(["/x", ""])));
+  check("X7 确定性：输入顺序不影响结果",
+    ["recent", "interaction", "size"].every((mode) => {
+      const rows = [g("/a", 3, null), g("/b", 3, null), g("/c", 3, null)];
+      return JSON.stringify(order(rows, mode)) === JSON.stringify(order([...rows].reverse(), mode));
+    }));
+  check("X7 compareWorkspaceGroupsBy 同组返回 0", compareWorkspaceGroupsBy("size", g("/a", 1), g("/a", 1), {}) === 0);
   // R4 新口径（PLAN §3 W1）：`[模型] · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`；
   // 没有 stopReason 段，上下文写「tokens/窗口档位」而不是百分比
   check("turnUsageText 取真实字段且按 R4 字段序（耗时·缓存命中·上下文·速率·费用）",

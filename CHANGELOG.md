@@ -5,6 +5,24 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.34.0 — 2026-12-12（工作区排序三档：最近活跃 / 客户端交互 / 工作区体积）
+
+**用户 2026-12-12（ui-r18）**：抽屉工作区列表要能按「最近活跃时间」「客户端最近交互」「工作区体积」
+切换排序；判据抽成两端共用的纯函数，网页同样享受。
+
+- `web/model.js` 新增 `WORKSPACE_SORT_MODES`（`recent` / `interaction` / `size`，循环顺序固定）、
+  `DEFAULT_WORKSPACE_SORT = "interaction"`、`workspaceSortModeOf()`（坏值回落）、`nextWorkspaceSortMode()`、
+  `workspaceSortLabel()` / `workspaceSortShortLabel()`、`touchRecentWorkspace()`（客户端交互 LRU）、
+  `compareWorkspaceGroupsBy()` / `sortWorkspaceGroups(groups, mode, ctx)`。
+  口径与安卓 `WorkspaceSort.kt` 逐字一致（跨端规范 **X7**）：未分类固定最后，三档都用「上一版相对位置 → path」
+  兜底（新组不插队）。`compareWorkspaceGroups(a,b)` 保留为 size 档的兼容别名。
+- 网页抽屉头新增排序键 `#btn-sort-workspaces`（与刷新键同族 30×30）：点一下循环三档，
+  `aria-label` = `排序：<当前档>`，持久化在 localStorage `pihub.workspaceSort`；
+  切会话 / 点工作区组头记一次客户端交互（`state.recentWorkspaces`），每次重画记 `state.workspaceOrder`。
+- `web/state.js` 新增 `STORE_KEYS.workspaceSort` 与 `workspaceSortMode` / `recentWorkspaces` / `workspaceOrder` 三个状态位。
+- 测试：`test/web-model.mjs` 新增 X7 段 11 条（循环/坏值/三档/未分类最后/确定性/LRU）；`test/web-ui.mjs`
+  钉住按钮/持久化/上下文；`.pi/plans/ui-r18/check-web-sort.mjs` 在真 Firefox 里点完三档（W1–W5）。
+
 ## v0.33.0 — 2026-12-12（开机拉起配额 + 排队消息撤回/编辑）
 
 **开机拉起的统计与配额（今日 kickoff 次数 / 今日成本）**

@@ -611,7 +611,35 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W2 组键用 normalizeWorkspacePath", /const path = normalizeWorkspacePath\(s\.cwd\)/.test(app));
   check("W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）", /Promise\.all\(\[\s*api\(query\),\s*(\/\/[^\n]*\n\s*)?older \? null : api\("\/v1\/workspaces\?limit=2000&hide_empty=1"\)\.catch\(\(\) => null\)/.test(app));
   check("W2 组头数字来自服务端 sessions（不求和）", app.includes("group.sessions ?? group.rows.length") && !/\.sessions\s*\+\s*[a-zA-Z]*\.live/.test(app));
-  check("W2 排序纯函数 sortWorkspaceGroups 在 model.js", /export function sortWorkspaceGroups\(groups\)/.test(modelSrc));
+  check("W2 排序纯函数 sortWorkspaceGroups 在 model.js", /export function sortWorkspaceGroups\(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = \{\}\)/.test(modelSrc));
+  // ui-r18 T3（X7）：工作区排序三档 —— 纯函数抽离 + 抽屉入口 + 持久化。
+  check(
+    "X7 排序三档纯函数（模式表/循环/坏值回落/最近交互 LRU）在 model.js",
+    /export const WORKSPACE_SORT_MODES = \[/.test(modelSrc) &&
+      /export const DEFAULT_WORKSPACE_SORT = "interaction"/.test(modelSrc) &&
+      /export function nextWorkspaceSortMode\(mode\)/.test(modelSrc) &&
+      /export function workspaceSortModeOf\(raw\)/.test(modelSrc) &&
+      /export function workspaceSortLabel\(mode\)/.test(modelSrc) &&
+      /export function touchRecentWorkspace\(list, path, cap = 12\)/.test(modelSrc),
+  );
+  check(
+    "X7 抽屉头有排序键且三档循环（aria-label/title/持久化键/show 当前档）",
+    /id="btn-sort-workspaces"/.test(html) &&
+      /aria-label="排序：客户端交互"/.test(html) &&
+      /\$\("btn-sort-workspaces"\)\.addEventListener\("click", \(\) => cycleWorkspaceSortMode\(\)\)/.test(app) &&
+      /function cycleWorkspaceSortMode\(\)/.test(app) &&
+      /store\(STORE_KEYS\.workspaceSort, next\)/.test(app) &&
+      /workspaceSort: "pihub\.workspaceSort"/.test(app),
+  );
+  check(
+    "X7 分组走三档上下文（activePath / recentWorkspaces / 上一版组序）",
+    /groupSessions\(filtered, state\.workspaces, sortCtx\)/.test(app) &&
+      /recentWorkspaces: state\.recentWorkspaces/.test(app) &&
+      /previousOrder: state\.workspaceOrder/.test(app) &&
+      /state\.workspaceOrder = visiblePaths/.test(app) &&
+      /state\.recentWorkspaces = touchRecentWorkspace\(/.test(app),
+  );
+  check("X7 排序键样式与刷新键同族（.drawer-sort 30×30）", /\.drawer-head \.drawer-sort\s*\{[^}]*width:\s*30px/.test(css));
   // W3：会话行 ⋮ + 菜单顺序
   check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /event\.stopPropagation\(\);\s*\n\s*toggleSessionMenu\(rowMore, row\.id\)/.test(app));
   check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));

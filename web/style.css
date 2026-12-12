@@ -1584,6 +1584,26 @@ select:focus {
   cursor: progress;
 }
 
+/* 工作区排序三档（ui-r18 T3）：与刷新键同尺寸同风格，只在文案上区分当前档 */
+.drawer-head .drawer-sort {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--fg-dim);
+  background: var(--bg-raise);
+  border: 1px solid var(--line);
+}
+
+.drawer-head .drawer-sort:hover,
+.drawer-head .drawer-sort:focus-visible {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
 @keyframes drawer-refresh-spin {
   from {
     transform: rotate(0deg);

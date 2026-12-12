@@ -40,6 +40,12 @@ import {
   setProcessFolded,
   shortSessionId,
   sortWorkspaceGroups,
+  touchRecentWorkspace,
+  workspaceSortLabel,
+  workspaceSortModeOf,
+  workspaceSortShortLabel,
+  nextWorkspaceSortMode,
+  DEFAULT_WORKSPACE_SORT,
   toggleCollapsedGroup,
   workspaceHeader,
   workspacePreviewLimit,
@@ -103,14 +109,16 @@ function rowLabel(id, row = null) {
 }
 
 /**
- * 会话 → 工作区分组（W2）：分组键是**归一化 cwd**（与 `src/workspaces.mjs:20-36` 同一套 POSIX 折叠），
- * 组序交给 model.js 的 `sortWorkspaceGroups`：`sessions` 降序 → `live` 降序 → `lastUsedAt` 降序 → `path` 升序。
+ * 会话 → 工作区分组（W2）：分组键是**归一化 cwd**（与服务端 `normalizeWorkspacePath` 同一套 POSIX 折叠），
+ * 组序交给 model.js 的 `sortWorkspaceGroups(groups, mode, ctx)`（ui-r18 T3 / 跨端 X7）：
+ * 最近活跃 / 客户端交互 / 工作区体积三档，未分类固定最后。
  * 组头数字只用服务端 `/v1/workspaces.sessions`（磁盘行数口径）；接口不可达时 `sessions: null`，
  * 渲染端退回本地行数，**绝不**把 `sessions + live` 相加（同一 live 会话在两个计数器里各算一次，WEB-AUDIT P1-1）。
  * @param {Array<any>} sessions `/v1/sessions` 的行
  * @param {Array<any>} [workspaces] `/v1/workspaces.workspaces`（不可达时为空数组）
+ * @param {{activePath?:string, recentWorkspaces?:string[], previousOrder?:string[]}} [ctx]
  */
-function groupSessions(sessions, workspaces = []) {
+function groupSessions(sessions, workspaces = [], ctx = {}) {
   const byPath = new Map();
   for (const s of sessions) {
     // 「未分类」组用空串当键：没有 cwd 的会话不知道属于哪个工作区（与服务端 `normalizeWorkspacePath` 的丢弃口径同源）
@@ -132,7 +140,36 @@ function groupSessions(sessions, workspaces = []) {
       lastUsedAt: stat?.lastUsedAt ?? (newest ? new Date(newest).toISOString() : null),
     };
   });
-  return sortWorkspaceGroups(groups);
+  return sortWorkspaceGroups(groups, ctx.mode ?? DEFAULT_WORKSPACE_SORT, ctx);
+}
+
+/**
+ * 工作区排序三档的当前态（ui-r18 T3，X7）：从 localStorage 读一次，坏值回落 interaction。
+ * 持久化键是 [STORE_KEYS.workspaceSort]（与安卓 prefs `drawerSortMode` 语义同）。
+ */
+export function loadWorkspaceSortMode() {
+  state.workspaceSortMode = workspaceSortModeOf(store(STORE_KEYS.workspaceSort));
+  return state.workspaceSortMode;
+}
+
+/** 切换下一档 + 写盘 + 重画抽屉（保搜索词与滚动位置，机制同 refreshSessionList）。 */
+export function cycleWorkspaceSortMode() {
+  const next = nextWorkspaceSortMode(state.workspaceSortMode);
+  state.workspaceSortMode = next;
+  store(STORE_KEYS.workspaceSort, next);
+  applyWorkspaceSortButton();
+  renderDrawer();
+  return next;
+}
+
+/** 排序键文案：无障碍名 = `排序：<label>`，tooltip 写清三档与当前档。 */
+export function applyWorkspaceSortButton() {
+  const btn = $("btn-sort-workspaces");
+  if (!btn) return;
+  const mode = workspaceSortModeOf(state.workspaceSortMode);
+  btn.setAttribute("aria-label", workspaceSortLabel(mode));
+  btn.title = `${workspaceSortLabel(mode)}（点一下切换：最近活跃 / 客户端交互 / 工作区体积）`;
+  btn.dataset.mode = mode;
 }
 
 /** 当前会话所在工作区（归一化后）；没有会话/没有 cwd 返回 ""（「未分类」组永远不是 active）。 */
@@ -417,7 +454,17 @@ export function renderDrawer() {
   // `state.expandedGroups` 是内存态，刷新页面回到截断态（与安卓导航式二级页的差异见 WEB-AUDIT P1-2）。
   const searching = Boolean(needle);
   const activePath = activeWorkspacePath();
-  for (const group of groupSessions(filtered, state.workspaces)) {
+  // ui-r18 T3（X7）：三档排序都走纯函数；上一版组序作为平手兜底（新组不插队）。
+  const sortCtx = {
+    mode: state.workspaceSortMode,
+    activePath,
+    recentWorkspaces: state.recentWorkspaces,
+    previousOrder: state.workspaceOrder,
+  };
+  applyWorkspaceSortButton();
+  const visiblePaths = [];
+  for (const group of groupSessions(filtered, state.workspaces, sortCtx)) {
+    visiblePaths.push(group.path);
     // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
     // （它的 cwd 是空串，`workspaceHeader("")` 给「(未知工作区)」占位文案）。
     const rowsId = `group-rows-${(groupIndex += 1)}`;
@@ -489,6 +536,8 @@ export function renderDrawer() {
     };
     applyCollapsed(state.collapsedGroups.includes(group.cwd));
     toggle.addEventListener("click", () => {
+      // ui-r18 T3（X7）：点组头 = 一次客户端交互（interaction 档会把它提到前面）。
+      if (group.cwd) state.recentWorkspaces = touchRecentWorkspace(state.recentWorkspaces, group.cwd);
       state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, group.cwd);
       store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
       applyCollapsed(state.collapsedGroups.includes(group.cwd));
@@ -571,6 +620,8 @@ export function renderDrawer() {
       rows.append(all);
     }
   }
+  // ui-r18 T3：记下本次组序，下次渲染作为三档的「上一版相对位置」（新组不插队）。
+  state.workspaceOrder = visiblePaths;
 
   const datalist = $("cwd-options");
   datalist.textContent = "";
@@ -670,6 +721,9 @@ export function applySession(session) {
 
 export async function openSession(id) {
   state.sessionId = id;
+  // ui-r18 T3（X7）：切会话 = 一次客户端交互 ⇒ 把该会话的工作区提到交互顺序最前。
+  const row = state.sessions.find((r) => r.id === id);
+  if (row?.cwd) state.recentWorkspaces = touchRecentWorkspace(state.recentWorkspaces, normalizeWorkspacePath(row.cwd));
   // 抽屉里没有这一行（刚建的空会话被隐藏 / 还没落盘）：消息落地后重拉一次列表（见 user_message）
   state.sessionRowMissing = !state.sessions.some((row) => row.id === id);
   // 草稿换成这条会话的副本（F7）：先把上一个键的输入落盘，再载入这里（新建的会话是空草稿）
@@ -761,6 +815,10 @@ export function bindSessions() {
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   $("btn-refresh").addEventListener("click", () => refreshSessionList());
+  // ui-r18 T3（X7）：工作区排序三档（最近活跃 / 客户端交互 / 工作区体积）循环切换。
+  loadWorkspaceSortMode();
+  applyWorkspaceSortButton();
+  $("btn-sort-workspaces").addEventListener("click", () => cycleWorkspaceSortMode());
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
   // 会话列表「加载更早」：before=已载入最后一行 updatedAt
   $("btn-load-older").addEventListener("click", () => loadSessions({ older: true }).catch((err) => toast(`加载失败：${err.message}`)));

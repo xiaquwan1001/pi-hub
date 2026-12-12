@@ -945,33 +945,124 @@ function groupSessionCount(group) {
 }
 
 /**
- * 工作区分组排序键（W2）：`sessions` 降序 → `live` 降序 → `lastUsedAt` 降序（null 最后）→ `path` 升序。
- * **禁止 `sessions + live` 求和**：`/v1/workspaces` 的两个计数器互相独立——已落盘的 live 会话
- * 在 `sessions`（磁盘行数）与 `live`（registry 活进程）里各算一次（WEB-AUDIT P1-1 实测
- * `Σ workspaces.sessions=1182 > /v1/sessions total=1173`）。求和会把每个在跑的会话多算一次。
- * 「未分类」组（`path === ""`，没有 cwd 的会话）固定排最后，不参与分档比较。
- * @param {{path:string, rows?:Array<any>, sessions?:number|null, live?:number|null, lastUsedAt?:string|null}} a
- * @param {typeof a} b
+ * 工作区排序三档（PLAN ui-r18 §1，跨端规范 X7）：与安卓 `WorkspaceSort.kt` 逐字同口径。
+ * 循环顺序固定：最近活跃 → 客户端交互 → 工作区体积；默认 = 客户端交互（保持 R4「组序不自己跳」）。
  */
-export function compareWorkspaceGroups(a, b) {
-  const aUncategorized = !a?.path;
-  const bUncategorized = !b?.path;
+export const WORKSPACE_SORT_MODES = [
+  { id: "recent", label: "最近活跃" },
+  { id: "interaction", label: "客户端交互" },
+  { id: "size", label: "工作区体积" },
+];
+
+export const DEFAULT_WORKSPACE_SORT = "interaction";
+
+/** 坏值 / 缺失 / 老版本没存过 ⇒ 回落默认（解析口径只在这一点，不在各处重复）。 */
+export function workspaceSortModeOf(raw) {
+  const id = String(raw ?? "").trim().toLowerCase();
+  return WORKSPACE_SORT_MODES.some((m) => m.id === id) ? id : DEFAULT_WORKSPACE_SORT;
+}
+
+/** 下一档（循环）。 */
+export function nextWorkspaceSortMode(mode) {
+  const id = workspaceSortModeOf(mode);
+  const index = WORKSPACE_SORT_MODES.findIndex((m) => m.id === id);
+  return WORKSPACE_SORT_MODES[(index + 1) % WORKSPACE_SORT_MODES.length].id;
+}
+
+/** 排序键的无障碍文案（单一来源；网页 / 安卓同形状：`排序：<label>`）。 */
+export function workspaceSortLabel(mode) {
+  const id = workspaceSortModeOf(mode);
+  const found = WORKSPACE_SORT_MODES.find((m) => m.id === id) ?? WORKSPACE_SORT_MODES[1];
+  return `排序：${found.label}`;
+}
+
+/** 当前档位短标签（按钮旁边的小字）。 */
+export function workspaceSortShortLabel(mode) {
+  const id = workspaceSortModeOf(mode);
+  return (WORKSPACE_SORT_MODES.find((m) => m.id === id) ?? WORKSPACE_SORT_MODES[1]).label;
+}
+
+/**
+ * 客户端最近交互顺序（LRU）：把 [path] 提到最前，去重，上限 [cap]。
+ * 「按客户端最近交互排序」的唯一输入（与服务端时间戳无关）。纯函数（不改入参）。
+ */
+export function touchRecentWorkspace(list, path, cap = 12) {
+  const current = Array.isArray(list) ? list : [];
+  const p = String(path ?? "").trim();
+  if (!p) return current.slice();
+  const limit = Math.max(1, Math.trunc(Number(cap) || 12));
+  return [p, ...current.filter((x) => x !== p)].slice(0, limit);
+}
+
+/** 客户端交互顺序 = activePath → recentWorkspaces（都被归一化、去重）。 */
+function interactionOrderOf(ctx) {
+  const out = [];
+  const push = (raw) => {
+    const p = normalizeWorkspacePath(raw);
+    if (p && !out.includes(p)) out.push(p);
+  };
+  push(ctx?.activePath);
+  for (const p of ctx?.recentWorkspaces ?? []) push(p);
+  return out;
+}
+
+function indexOfOrder(list, path) {
+  const i = list.indexOf(path);
+  return i < 0 ? Number.POSITIVE_INFINITY : i;
+}
+
+/**
+ * 按模式比较两个工作区分组（PLAN ui-r18 §1）。
+ * - `recent`：`lastUsedAt` 降序；
+ * - `interaction`：交互顺序（activePath → recentWorkspaces）升序；
+ * - `size`：组会话数降序 → `lastUsedAt` 降序；
+ * 平手一律「上一版相对位置 → path 升序」（确定性，新组不插队）。未分类固定最后。
+ */
+export function compareWorkspaceGroupsBy(mode, a, b, ctx = {}) {
+  const id = workspaceSortModeOf(mode);
+  const ap = normalizeWorkspacePath(a?.path);
+  const bp = normalizeWorkspacePath(b?.path);
+  const aUncategorized = !ap;
+  const bUncategorized = !bp;
   if (aUncategorized !== bUncategorized) return aUncategorized ? 1 : -1;
-  const sessions = groupSessionCount(b) - groupSessionCount(a);
-  if (sessions !== 0) return sessions;
-  const live = (b?.live ?? 0) - (a?.live ?? 0);
-  if (live !== 0) return live;
-  const used = groupLastUsedMs(b) - groupLastUsedMs(a);
-  if (used !== 0) return used;
-  const ap = String(a?.path ?? "");
-  const bp = String(b?.path ?? "");
+  if (id === "recent") {
+    const used = groupLastUsedMs(b) - groupLastUsedMs(a);
+    if (used !== 0) return used;
+  } else if (id === "interaction") {
+    const order = interactionOrderOf(ctx);
+    const ai = indexOfOrder(order, ap);
+    const bi = indexOfOrder(order, bp);
+    if (ai !== bi) return ai < bi ? -1 : 1;
+  } else {
+    const sessions = groupSessionCount(b) - groupSessionCount(a);
+    if (sessions !== 0) return sessions;
+    const used = groupLastUsedMs(b) - groupLastUsedMs(a);
+    if (used !== 0) return used;
+  }
+  const prev = Array.isArray(ctx?.previousOrder) ? ctx.previousOrder : [];
+  const ai = indexOfOrder(prev, ap);
+  const bi = indexOfOrder(prev, bp);
+  if (ai !== bi) return ai < bi ? -1 : 1;
   if (ap === bp) return 0;
   return ap < bp ? -1 : 1;
 }
 
-/** 排好序的分组（不改入参；「未分类」组固定最后，见 compareWorkspaceGroups）。 */
-export function sortWorkspaceGroups(groups) {
-  return [...(groups ?? [])].sort(compareWorkspaceGroups);
+/**
+ * 兼容旧单参调用：`compareWorkspaceGroups(a,b)` = 「工作区体积」档（W2 的历史口径）。
+ * 新代码用 `compareWorkspaceGroupsBy(mode, a, b, ctx)`。
+ */
+export function compareWorkspaceGroups(a, b) {
+  return compareWorkspaceGroupsBy("size", a, b, {});
+}
+
+/**
+ * 排好序的分组（不改入参；「未分类」组固定最后）。
+ * @param {Array<any>} groups
+ * @param {"recent"|"interaction"|"size"} [mode] 缺省 = [DEFAULT_WORKSPACE_SORT]
+ * @param {{activePath?:string, recentWorkspaces?:string[], previousOrder?:string[]}} [ctx]
+ */
+export function sortWorkspaceGroups(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = {}) {
+  return [...(groups ?? [])].sort((a, b) => compareWorkspaceGroupsBy(mode, a, b, ctx));
 }
 
 /**

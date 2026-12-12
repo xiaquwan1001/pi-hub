@@ -40,6 +40,8 @@ export const STORE_KEYS = {
   processFolded: "pihub.processFolded",
   /** 执行中发送方式（r11-boot-steer 契约 B 指定的键名，不是 `pihub.*`）：`steer` 插队 / `followUp` 排队。 */
   streamingSendMode: "pi-hub.streamingSendMode",
+  /** 抽屉工作区排序档（ui-r18 T3，X7）：`recent` / `interaction` / `size`，坏值回落 interaction。 */
+  workspaceSort: "pihub.workspaceSort",
 };
 
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */
@@ -129,6 +131,18 @@ export const state = {
   usage: null,
   /** `/v1/workspaces` 的服务端汇总（组头数字与组序的单一来源；拉不到时为空数组）。 */
   workspaces: [],
+  /**
+   * 抽屉工作区排序档（ui-r18 T3，X7）：`recent` 最近活跃 / `interaction` 客户端交互 / `size` 工作区体积。
+   * 持久化在 localStorage（[STORE_KEYS.workspaceSort]）；坏值回落 `interaction`。
+   */
+  workspaceSortMode: "interaction",
+  /**
+   * 客户端最近交互的工作区（LRU，最近在前）：`interaction` 档的第一输入（与服务端时间戳无关）。
+   * 切会话 / 在组内新建 / 点组头时 touch（`touchRecentWorkspace`）。
+   */
+  recentWorkspaces: [],
+  /** 上一次抽屉渲染的组序（path 列表）：作为三档的「上一版相对位置」平手兜底（新组不插队）。 */
+  workspaceOrder: [],
   /**
    * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
    * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
