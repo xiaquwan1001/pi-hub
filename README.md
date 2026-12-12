@@ -988,7 +988,7 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
 | `get_state` / `get_messages` / `get_session_stats` / `get_entries` / `get_available_thinking_levels` | 从会话 `.jsonl` 投影（`get_entries` 诚实返回 `{entries:[],leafId:null}`：attach 没有树节点） |
 | `POST /prompt` | **`202`** `{mode:"attached", owner:<桌面 pid>, forwarded:true, disposition:"attached"}`：文本投进主人的信箱（`inbox/<ownerPid>/*.json`，`deliverAs:"steer"` = 本轮插话，不等收尾）。`images` 也收：base64 落到 `PI_HUB_UPLOAD_DIR`（与 `/v1/upload` 同目录/0600/命名），正文追加 `[附件] <绝对路径>`（空行隔开），见下面「图片/文件」条 |
 | `POST /follow-up` / `POST /steer` | `202` / `200` + `{ok:true, mode:"attached", forwarded:true}`：分别以 `deliverAs:"followUp"` / `"steer"` 投递 |
-| 其余写接口（`/model`、`/thinking`、`/name`、`/abort`、`/compact`、`/fork`、`/export`、`queue/clear`…） | **`409 {code:"attached_read_only"}`**：只读跟随不假装能改别人的会话；要在桌面上做，或先关掉桌面那个会话 |
+| 其余写接口（`/model`、`/thinking`、`/name`、`/abort`、`/compact`、`/fork`、`/export`、`queue/clear`、`queue/remove`、`queue/update`…） | **`409 {code:"attached_read_only"}`**：只读跟随不假装能改别人的会话；要在桌面上做，或先关掉桌面那个会话 |
 
 边界（客户端要照它做 UI，别指望更多）：
 

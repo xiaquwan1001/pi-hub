@@ -5,7 +5,9 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
-## 未发布 — 开机拉起的统计与配额（今日 kickoff 次数 / 今日成本）
+## v0.33.0 — 2026-12-12（开机拉起配额 + 排队消息撤回/编辑）
+
+**开机拉起的统计与配额（今日 kickoff 次数 / 今日成本）**
 
 **`pi-hub boot` 有了「今天最多拉几次」与「今天最多花多少」两个闸门（都不配 = 老行为）**
 
@@ -18,6 +20,19 @@
 - 判定链位置：`expired` 之后、`too_many_live` 之前（已 live 的仍报 `live`）。
 - 用例 `test/boot-quota.mjs`（41 条：配额归一化/判定/日账 v1↔v2/挂点/成本实测，含三条阴性控制）。
 - 兼容性：不写 `limits`/`quota` 时行为与 v0.32.2 完全一致（`planBootSessions()` 新参数都有缺省值）。
+
+**排队消息的单项撤回 / 编辑（ui-r17 T4，服务端侧）**
+- 新增 `POST /v1/sessions/:id/queue/remove`（`{kind,index}`）与 `POST /v1/sessions/:id/queue/update`
+  （`{kind,index,text}`），都回 `{steering,followUp}` = 操作后的真实队列。
+- pi RPC 只有全局 `clear_queue`（拿全量并清空），没有删一条/改一条 ⇒ hub 用「clear → 内存里改一项
+  （`src/queue-ops.mjs`）→ 按原顺序/原行为重投保留项（steering→`steer`、followUp→`follow_up`）」实现；
+  **已知竞态**（clear 与重投之间别的投递会排到后面）与回滚口径写进 `docs/PROTOCOL.md`，客户端不得当原子事务。
+- 参数非法（坏 kind / 下标越界或非整数 / 空文本）⇒ 先清、再把原队列原样投回，报 400
+  `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text`；重投中途失败 ⇒ 清半成品 + 投回原队列，
+  回滚本身也失败只能报 500 `queue_rewrite_failed`。
+- 用例 `test/queue-ops.mjs`（18 条：归一化/撤回/编辑/重投计划保序/空队列）；契约同步（端点、三个 400 码、
+  `queue` 事件的 `clients` 加 android），`web/protocol.generated.js` 由生成器重建。
+- 本批**未实现 web 侧 UI**（契约 `clients` 保持 `android`）：网页仍只显示排队，撤回/编辑留给安卓客户端。
 
 ## v0.32.2 — 2026-12-12（attach 回声 user_message）
 
