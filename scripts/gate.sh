@@ -13,7 +13,7 @@
 # --selftest：只跑两个门自己的坏样本自证（check-protocol --selftest / check-decouple --selftest）。
 #
 # 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：缺 android 源码、缺 slots、
-#   未 npm ci 等）。SKIP 永远不是 PASS —— 规则 30。
+#   未 `npm i`（`pi-mailbox` / `pi-session-integrity` 任一解析不到）等）。SKIP 永远不是 PASS —— 规则 30。
 # suite 根：默认取本仓的父目录（`pi-hub/` 与 `pi-hub-android/` 并排）。可用 PI_HUB_SUITE_ROOT 覆盖
 #   （例如门禁在只解包了本仓的目录里跑时，指向真正的 suite）。
 set -uo pipefail

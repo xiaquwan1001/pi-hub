@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.31.2 — 2026-12-12（依赖预检口径落地 + 文案与实测对齐）
+
+- `scripts/gate.sh` 的依赖预检改为**集合探测**并实测三态：`pi-mailbox` / `pi-session-integrity`
+  **任一**解析不到 ⇒ 开跑前 `SKIP` + 退出 **77**（原「只探 pi-mailbox」的口径会让只缺另一个包时漏成后续步骤失败）。
+  实测：仓内 `--all`=0（12 步含 smoke）、只藏 `pi-session-integrity`=77、只藏 `pi-mailbox`=77（临时改名 + trap 恢复，两包复原已核）。
+- 三处「未 `npm i` ⇒ 77」文案（`scripts/gate.sh`、`docs/WEB-SURFACE.md`、`scripts/check-decouple.mjs` 头注释）与实测一致。
+- 运行时零改动（`src/` 未动）。
+
 ## v0.31.1 — 2026-12-12（门禁收紧 + smoke 判据跟上 gap 契约）
 
 **解耦门的「刻意窄」补上拼接/跨行绕过；decouple-r2 漏跑的 smoke 回归补齐**

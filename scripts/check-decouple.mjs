@@ -36,7 +36,8 @@
  *      变绿；另外直接断言 `normalizeForScan` 的归一结果（纯函数，不靠夹具）。判定逻辑只有一份。
  *
  * 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：未 `npm i`、缺 android 源码、
- *          缺 slots 等）。77 永远是灰，不是绿（规则 30）。
+ *          缺 slots 等；`gate.sh` 开跑前对 `pi-mailbox` / `pi-session-integrity` 逐个解析，
+ *          任一缺失同样 77）。77 永远是灰，不是绿（规则 30）。
  * 用法：node scripts/check-decouple.mjs [--selftest]
  */
 import fs from "node:fs";

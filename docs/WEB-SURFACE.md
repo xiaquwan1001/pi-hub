@@ -88,3 +88,4 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 - D3 `PI_HUB_WEB=off` 下 `/`、`/index.html`、`/app.js`、`/style.css`、`/v1/web/session` 全 404，而 `/v1/health` 200。
 - D4 白名单外扩展名 / `..` 穿越 / symlink 逃逸 / root 优先级（全量回归仍由 `test/web-routes.mjs` 覆盖）；D5 发布包 `files` 覆盖 protocol/web/docs/bin/src/systemd。
 - 退出码 0/1/77：77 = 环境前提缺失（缺 android 源码、缺 slots、未 `npm i`），是灰不是绿（规则 30）。
+  依赖预检是集合探测：`pi-mailbox` / `pi-session-integrity` **任一**解析不到 ⇒ 开跑前就 77（2026-12-12 实测，r14 H-6）。
