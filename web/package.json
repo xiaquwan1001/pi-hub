@@ -1,0 +1,22 @@
+{
+  "name": "pi-hub-web",
+  "version": "0.29.0",
+  "type": "module",
+  "description": "Browser UI for pi-hub: native ES module SPA, published as a standalone dist-only artifact",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-hub.git",
+    "directory": "web"
+  },
+  "files": [
+    "dist/"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "build": "node ../scripts/build-web.mjs",
+    "pack:check": "node ../scripts/pack-web.mjs --check"
+  }
+}

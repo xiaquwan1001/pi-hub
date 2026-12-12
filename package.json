@@ -49,6 +49,7 @@
     "doctor": "node bin/pi-hub.mjs doctor",
     "smoke": "node test/smoke.mjs",
     "build:web": "node scripts/build-web.mjs",
+    "pack:web": "node scripts/pack-web.mjs --check",
     "prepublishOnly": "node test/check-syntax.mjs && node scripts/build-web.mjs",
     "check": "node test/check-syntax.mjs"
   }
