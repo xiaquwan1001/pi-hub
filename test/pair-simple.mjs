@@ -17,6 +17,9 @@ delete process.env.PI_HUB_NO_AUTH;
 delete process.env.PI_HUB_REQUIRE_SIGNATURE;
 delete process.env.PI_HUB_HOST;
 delete process.env.PI_HUB_PORT;
+// 阴性控制的前提：本文件跑的是明文 HTTP hub，TLS 必须真的关掉（继承来的证书路径会把它打开）。
+delete process.env.PI_HUB_TLS_CERT;
+delete process.env.PI_HUB_TLS_KEY;
 
 const { PairingStore, PAIR_TTL_MS, requireSignature } = await import("../src/pairing.mjs");
 const { createHubServer } = await import("../src/server.mjs");
@@ -197,6 +200,11 @@ try {
       JSON.stringify(claimed),
     );
     check("claim 响应正文不含 token", !JSON.stringify(claimed).includes(token));
+    check(
+      "TLS 关时 claim 响应无 tlsFingerprint 键（阴性控制）",
+      !Object.prototype.hasOwnProperty.call(claimed, "tlsFingerprint"),
+      JSON.stringify(claimed),
+    );
 
     const replayRes = await post(base, "/v1/pair/claim", { name: "测试机2", platform: "android", token: newToken(), code: created.code });
     const replay = await replayRes.json();

@@ -37,29 +37,45 @@ const { createHubServer } = await import("../src/server.mjs");
 const { randomBytes, generateKeyPairSync } = await import("node:crypto");
 
 /** 自签证书 + 只绑回环：探活用 rejectUnauthorized:false（这里测的是接线，不是 PKI）。 */
-function getJson(url, headers = {}) {
+function request({ path: reqPath, method = "GET", headers = {}, body = null, port }) {
   return new Promise((resolve, reject) => {
-    const u = new URL(url);
     const req = https.request(
-      { hostname: u.hostname, port: u.port, path: `${u.pathname}${u.search}`, headers, rejectUnauthorized: false, timeout: 4000 },
+      { hostname: "127.0.0.1", port, path: reqPath, method, headers, rejectUnauthorized: false, timeout: 4000 },
       (res) => {
-        let body = "";
+        let text = "";
         res.setEncoding("utf8");
-        res.on("data", (c) => (body += c));
+        res.on("data", (c) => (text += c));
         res.on("end", () => {
           let json = null;
           try {
-            json = JSON.parse(body);
+            json = JSON.parse(text);
           } catch {
             /* 非 JSON 就留 null */
           }
-          resolve({ status: res.statusCode, json, body });
+          resolve({ status: res.statusCode, json, body: text });
         });
       },
     );
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
-    req.end();
+    req.end(body ?? undefined);
+  });
+}
+
+function getJson(url, headers = {}) {
+  const u = new URL(url);
+  return request({ path: `${u.pathname}${u.search}`, headers, port: u.port });
+}
+
+function postJson(url, payload, headers = {}) {
+  const u = new URL(url);
+  const body = JSON.stringify(payload);
+  return request({
+    path: `${u.pathname}${u.search}`,
+    method: "POST",
+    headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...headers },
+    body,
+    port: u.port,
   });
 }
 
@@ -115,6 +131,22 @@ try {
   check("POST /v1/pair/request 拿到 pairId", typeof pairId === "string" && pairId.length > 0, JSON.stringify(createdPost.json));
   const status = await getJson(`${base}/v1/pair/status?pairId=${encodeURIComponent(pairId ?? "")}`);
   check("/v1/pair/status 交付 tlsFingerprint", status.json?.tlsFingerprint === cert.fingerprint256, JSON.stringify(status.json?.tlsFingerprint));
+
+  // 5) /v1/pair/claim 成功响应同样交付指纹（App 的 pinning 信任锚就落在这里）
+  const pairCode = await postJson(`${base}/v1/pair/code`, {}, { authorization: `Bearer ${token}` });
+  check("POST /v1/pair/code 拿到 6 位码", /^\d{6}$/.test(pairCode.json?.code ?? ""), `status=${pairCode.status} code=${pairCode.json?.code}`);
+  const claimToken = randomBytes(32).toString("base64url");
+  const claim = await postJson(`${base}/v1/pair/claim`, { code: pairCode.json?.code, name: "tls-claim", platform: "android", token: claimToken });
+  const claimed = claim.json ?? {};
+  check("POST /v1/pair/claim → 200", claim.status === 200 && claimed.ok === true, `status=${claim.status}`);
+  check("claim 响应含 tlsFingerprint 键", Object.prototype.hasOwnProperty.call(claimed, "tlsFingerprint"));
+  check("claim.tlsFingerprint 与证书逐字一致", claimed.tlsFingerprint === cert.fingerprint256, `${claimed.tlsFingerprint}`);
+  check(
+    "claim.tlsFingerprint 形态 = 32 组大写 hex 冒号分隔（SHA-256）",
+    typeof claimed.tlsFingerprint === "string" && /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/.test(claimed.tlsFingerprint),
+    `${claimed.tlsFingerprint}`,
+  );
+  check("claim 响应正文仍不回显 token", !claim.body.includes(claimToken));
 } finally {
   await hub.close().catch(() => {});
   fs.rmSync(tmp, { recursive: true, force: true });

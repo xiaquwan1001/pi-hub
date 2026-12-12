@@ -1408,7 +1408,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           token: body.token,
         });
         log("pair claim", claimed.deviceId, body.name);
-        return json(res, 200, claimed);
+        // 配对通道交付信任锚：App 落盘 tlsFingerprint 后对该主机做 pinning，
+        // 否则第一次连自签 HTTPS 时分不清「就是这台电脑」和「中间人」。TLS 关时这个键不出现。
+        return json(res, 200, tlsConfig.enabled ? { ...claimed, tlsFingerprint: tlsConfig.fingerprint256 } : claimed);
       }
 
       const auth = proxyIdentity.ok
