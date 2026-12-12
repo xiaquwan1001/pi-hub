@@ -29,6 +29,23 @@ node test/web-build.mjs               # 构建契约测试（可重复性 / ?v= 
 `--check` 用于发布前和 CI：`package.json` 的 `prepublishOnly` 会先构建，所以 `files` 里发布的
 `web` 一定带新鲜 `web/dist`。
 
+## 独立发布（pi-hub-web 包，decouple-r2 C-WEBPKG）
+
+`web/package.json` 把本目录声明成独立 npm 包 `pi-hub-web`：`files:["dist/"]`、零依赖、`type:"module"`，
+**只发构建产物**（`web/` 源文件与工具链不进包）。服务端解析顺序（`src/static.mjs` 的 `pickWebRoot`）：
+
+```
+PI_HUB_WEB_ROOT（显式） > <pkg>/node_modules/pi-hub-web/dist > <pkg>/../pi-hub-web/dist（hoisted）
+                        > <repo>/web/dist > <repo>/web
+```
+
+```bash
+node scripts/pack-web.mjs --check   # 构建 → npm pack（临时目录，不出网）→ 解 tar 断言：
+                                    # 只含 package/dist/** + 元数据、三件必需文件在、.build.json sha256 一致
+```
+
+外置部署（同源反代）见 `docs/WEB-SURFACE.md`。篡改包内任何 dist 文件都会被 `--check` 的哈希断言拒绝。
+
 ## 换工具链（Vite + Vue 3）的接缝
 
 接缝就是上面的 dist 契约，**不是**本目录的文件结构：

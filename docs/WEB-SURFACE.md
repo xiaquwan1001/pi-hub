@@ -53,6 +53,32 @@ PI_HUB_WEB_ROOT=/srv/pi-hub-web pi-hub     # 该目录下任何白名单扩展�
 
 `PI_HUB_WEB=off` 时 `PI_HUB_WEB_ROOT` 无意义（静态面整体 404）。
 
+## 4b 外置部署（同源反代，decouple-r2 C-WEBPKG）
+
+web 可以单独发版：`pi-hub-web` 包只含 `dist/`，装到任意位置后把 hub 的静态面整体关掉，静态与 API 同域拼装：
+
+```nginx
+server {
+  listen 443 ssl;
+  root /srv/pi-hub-web/dist;              # npm install pi-hub-web 的 dist，或 PI_HUB_WEB_ROOT 指的目录
+  location / { try_files $uri =404; }     # 静态面：与 hub 同源（cookie/CSRF/CSP/PWA scope 都不变）
+  location /v1/ {
+    proxy_pass http://127.0.0.1:6768;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;                   # 必须：SSE 逐帧下发，缓冲会把事件攒到断线才一起吐
+    proxy_read_timeout 300s;
+  }
+}
+```
+
+```bash
+PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API，静态面整体 404
+```
+
+升级顺序：先 `npm install pi-hub-web@<ver>`（或换 root 目录软链）→ Nginx `reload` 前 `curl` 抽查新
+`/index.html` → 再动 hub（web 与 server 版本解耦，可单独回滚 web）。
+
 ## 5 解耦回归
 
 改服务端/静态面前跑 `bash scripts/gate.sh --fast`（`--all` 追加 web-routes/web-surface/web-build/web-auth + 冒烟）；
