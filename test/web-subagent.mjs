@@ -17,11 +17,19 @@
  *      旧 `setTimeout` 已清（在跑定时器仍只有 1 个）、世代号 +1（晚到的 a 响应不许画进 b 的正文）、
  *      层不关不重进（`hidden` 没被写成 true）、正文回顶、`state.sessionId` 不动、退出清全部轮询；
  *   C. 静态不变量：两栏同屏（`#subagent-view-list` 在 `#subagent-view-body` 之前）、窄屏列表横滑、
- *      切换路径里没有 `closeChildSession()`/`openChildSession()`、steer 入口可见但禁用且没有请求接线。
+ *      切换路径里没有 `closeChildSession()`/`openChildSession()`、steer 的写请求只有一条。
  *
- * `--selftest`（阴性控制，规则 30）：把四条关键实现分别改回旧形状（①就地换正文改回
- * `closeChildSession()+openChildSession()` ②不清旧轮询 ③去掉世代号守卫 ④steer 不看能力位），
- * 同一套断言必须判红。改源码副本在临时目录，不碰仓库文件。
+ * dispatch-r6 W2（web 端启用 steer）：`caps` 含 `subagent-steer` 才可用——
+ *   D. 纯函数：`steerUiState`（caps 缺/空/含位 + 选中行 + 文本）、`steerResultText`（202+
+ *      `409 not_alive` / `409 server_no_steer` / `400 invalid_text` / `404 unknown_run` + 表外）；
+ *   E. 行为：caps 含位 ⇒ 输入框可用、打字后可点、连点两下只发**一次**
+ *      `POST /v1/subagents/<runId>/steer`（body = `{session, text}`）；202 ⇒ 提示 + 清空；
+ *      四个失败码各自落行内文案；caps 缺 ⇒ 保持 disabled 且点了也不发请求（旧服务端外观不动）。
+ *
+ * `--selftest`（阴性控制，规则 30）：把关键实现改回旧形状（①就地换正文改回
+ * `closeChildSession()+openChildSession()` ②不清旧轮询 ③去掉世代号守卫 ④删 caps 门（`hasSteerCapability`
+ * 恒真）⑤``steerUiState`` 永远 disabled ⑥状态码文案表删一条 ⑦去掉 busy 门），同一套断言必须判红。
+ * 改源码副本在临时目录，不碰仓库文件。
  *
  * 与服务端的关系：`agents[]` 的 `childSessionId`/`alive` 由 lane S 的 `GET /v1/subagents` 给（hub v0.35.1）。
  * 用法：node test/web-subagent.mjs [--selftest]（无外部依赖，node 纯逻辑）
@@ -194,6 +202,9 @@ function createEl(id = "") {
     title: "",
     tabIndex: -1,
     className: "",
+    value: "",
+    disabled: undefined,
+    placeholder: "",
     scrollTop: 0,
     scrollHeight: 0,
     clientHeight: 0,
@@ -250,8 +261,15 @@ Object.defineProperty(viewNode, "hidden", {
 });
 
 const calls = [];
+/** 每次 `fetch` 的完整请求（`calls` 只有 URL；这里要判方法/body）。 */
+const requests = [];
 const pendingFetches = new Map();
 let fetchMode = "auto";
+/**
+ * 响应用 (`respond(url, opts) → {status, body}`)：默认 200 `{messages:[]}`（子会话历史），
+ * steer 场景自己改成 202 / 四个失败码。注意 `net.js#request` 只认 `ok/status/text()`。
+ */
+let respond = () => ({ status: 200, body: { messages: [] } });
 const timers = new Set();
 globalThis.document = {
   // 模块只按 id 取这几块固定节点：任何 id 都给一个桩，免得改一处 DOM 就 NPE
@@ -261,13 +279,15 @@ globalThis.document = {
   removeEventListener() {},
 };
 globalThis.window = { matchMedia: () => ({ matches: false }) };
-globalThis.fetch = (urlPath) => {
+globalThis.fetch = (urlPath, opts = {}) => {
   const url = String(urlPath);
   calls.push(url);
+  requests.push({ url, method: opts.method ?? "GET", body: opts.body ?? null });
   if (fetchMode === "manual") {
     return new Promise((resolve, reject) => pendingFetches.set(url, { resolve, reject }));
   }
-  return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ messages: [] }) });
+  const { status, body } = respond(url, opts);
+  return Promise.resolve({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body ?? null) });
 };
 // 定时器换成可计数的桩：不真跑（只关心「在跑的有几个 / 旧的是否已清」）
 globalThis.setTimeout = (fn, ms) => {
@@ -284,10 +304,14 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 /** 每个场景/每个 mutant 之间把桩位清干净（模块自己是新实例）。 */
 function resetHarness() {
   calls.length = 0;
+  requests.length = 0;
   pendingFetches.clear();
   timers.clear();
   viewHiddenWrites = [];
-  // 节点表原地清空（断言里拿着的 body/list 引用在下一个场景还得是同一块）
+  respond = () => ({ status: 200, body: { messages: [] } });
+  // 节点表原地清空（断言里拿着的 body/list 引用在下一个场景还得是同一块）。
+  // listeners 也要清：mutant 是新模块实例，但节点对象是共享的——不清理会把上一个实例的
+  // steer 点击处理器留着（一下点击发两次请求，断言就永远不可信）。
   for (const el of nodes.values()) {
     el._hidden = false;
     el._text = "";
@@ -296,12 +320,23 @@ function resetHarness() {
     el.title = "";
     el.dataset = {};
     el.attrs = {};
+    el.listeners = {};
+    el.value = "";
+    el.disabled = undefined;
+    el.placeholder = "";
     el.scrollTop = 0;
     el.scrollHeight = 0;
     el.clientHeight = 0;
   }
   fetchMode = "auto";
 }
+
+/** 触发一个桩元素的监听（真 DOM 里 disabled 不会再派发，但这里要证「客户端门也挡住了」）。 */
+function fire(el, type, event = {}) {
+  for (const fn of el.listeners[type] ?? []) fn({ preventDefault() {}, ...event });
+}
+
+const steerRequests = () => requests.filter((req) => req.url.includes("/steer"));
 
 const callsFor = (childId) => calls.filter((url) => url.includes(`/v1/sessions/${childId}/history`)).length;
 
@@ -319,17 +354,76 @@ function pureAssertions(sub) {
   check("steerPlan ①：能力位缺失 ⇒ server_no_steer", steerMissing.ok === false && steerMissing.reason === "server_no_steer", JSON.stringify(steerMissing));
   const steerEmpty = sub.steerPlan({ capabilities: [], runId: "run-a", text: "继续" });
   check("steerPlan ②：能力位为空 ⇒ server_no_steer", steerEmpty.ok === false && steerEmpty.reason === "server_no_steer", JSON.stringify(steerEmpty));
-  const steerOn = sub.steerPlan({ capabilities: ["subagent-resume", "subagent-steer"], runId: "run-a", text: " 继续 " });
+  const steerOn = sub.steerPlan({ capabilities: ["subagent-resume", "subagent-steer"], runId: "run-a", session: "parent-1", text: " 继续 " });
   check(
     "steerPlan ③：能力位含 subagent-steer ⇒ 带 path 的计划（POST + text 去空白）",
     steerOn.ok === true && steerOn.method === "POST" && steerOn.path === "/v1/subagents/run-a/steer" && steerOn.body?.text === "继续",
     JSON.stringify(steerOn),
   );
-  const steerJunk = sub.steerPlan({ capabilities: ["x", 42, null, { name: "subagent-steer" }], runId: "run-a", text: "继续" });
+  check(
+    "steerPlan ③-second：body = PLAN §2.1 的线格式 {session, text}（父会话 id 不能漏）",
+    steerOn.ok === true && steerOn.body?.session === "parent-1" && Object.keys(steerOn.body ?? {}).join(",") === "session,text",
+    JSON.stringify(steerOn.body),
+  );
+  const steerJunk = sub.steerPlan({ capabilities: ["x", 42, null, { name: "subagent-steer" }], runId: "run-a", session: "parent-1", text: "继续" });
   check("steerPlan ④：能力位夹坏值/对象冒充 ⇒ 不认，仍 server_no_steer", steerJunk.ok === false && steerJunk.reason === "server_no_steer", JSON.stringify(steerJunk));
-  check("steerPlan：无 runId ⇒ unknown_run", sub.steerPlan({ capabilities: ["subagent-steer"], runId: "  ", text: "x" }).reason === "unknown_run");
-  check("steerPlan：文本为空 ⇒ empty_text", sub.steerPlan({ capabilities: ["subagent-steer"], runId: "r", text: "   " }).reason === "empty_text");
+  check("steerPlan：无 runId ⇒ unknown_run", sub.steerPlan({ capabilities: ["subagent-steer"], session: "p", runId: "  ", text: "x" }).reason === "unknown_run");
+  check("steerPlan：会话缺失 ⇒ invalid_session（与服务端 400 invalid_session 同口径）", sub.steerPlan({ capabilities: ["subagent-steer"], runId: "r", text: "x" }).reason === "invalid_session");
+  check("steerPlan：文本为空 ⇒ empty_text", sub.steerPlan({ capabilities: ["subagent-steer"], session: "p", runId: "r", text: "   " }).reason === "empty_text");
   check("steerPlan：坏入参不抛（null/undefined/字符串）", sub.steerPlan(null).ok === false && sub.steerPlan(undefined).ok === false && sub.steerPlan("nope").reason === "server_no_steer");
+
+  // ---- steerUiState：caps 三种形状（无字段 / 空数组 / 含位） ----
+  const uiMissing = sub.steerUiState({ runId: "run-a", text: "继续" });
+  check(
+    "steerUiState ①：caps 缺失（旧服务端）⇒ 保持 disabled + 「服务端未接线」",
+    uiMissing.enabled === false && uiMissing.canSend === false && uiMissing.sendLabel.includes("服务端未接线") && uiMissing.placeholder === "服务端未接线",
+    JSON.stringify(uiMissing),
+  );
+  const uiEmpty = sub.steerUiState({ caps: [], runId: "run-a", text: "继续" });
+  check("steerUiState ②：caps 为空数组 ⇒ 同样 disabled", uiEmpty.enabled === false && uiEmpty.canSend === false);
+  const uiOn = sub.steerUiState({ caps: ["subagent-steer"], runId: "run-a", text: " 继续 " });
+  check(
+    "steerUiState ③：caps 含位 ⇒ 可用，占位/按钮文案 == PLAN §2.3 冻结值",
+    uiOn.enabled === true && uiOn.canSend === true && uiOn.placeholder === "给这个子代理补一句（本轮插话）" && uiOn.sendLabel === "发送",
+    JSON.stringify(uiOn),
+  );
+  check(
+    "steerUiState：可用但文本空白 ⇒ canSend=false（不允许发空请求）",
+    sub.steerUiState({ caps: ["subagent-steer"], runId: "run-a", text: "  " }).canSend === false,
+  );
+  check(
+    "steerUiState：可用但没选中行 ⇒ canSend=false（不往空 runId 发）",
+    sub.steerUiState({ caps: ["subagent-steer"], runId: "", text: "x" }).canSend === false,
+  );
+  check(
+    "steerUiState：能力位夹坏值 ⇒ disabled（对象冒充不算声明）",
+    sub.steerUiState({ caps: [42, { name: "subagent-steer" }, "subagent-resume"], runId: "r", text: "x" }).enabled === false,
+  );
+  check("steerUiState：坏入参不抛（null/undefined/字符串）", sub.steerUiState(null).enabled === false && sub.steerUiState("nope").canSend === false);
+
+  // ---- steerResultText：五个码 + 表外 ----
+  const r202 = sub.steerResultText(202, { accepted: true, runId: "run-a", channel: "prompt" });
+  check("steerResultText 202 ⇒ 「已发送（服务端已接受）」且要求清空输入框", r202.ok === true && r202.clear === true && r202.disable === false && r202.text === "已发送（服务端已接受）", JSON.stringify(r202));
+  const rNotAlive = sub.steerResultText(409, { error: { code: "not_alive" } });
+  check("steerResultText 409 not_alive ⇒ 「这个子代理已经结束了（不能插话）」", rNotAlive.ok === false && rNotAlive.clear === false && rNotAlive.text === "这个子代理已经结束了（不能插话）", JSON.stringify(rNotAlive));
+  const rNoSteer = sub.steerResultText(409, { error: { code: "server_no_steer" } });
+  check("steerResultText 409 server_no_steer ⇒ 「服务端未接线」且要求退回 disabled", rNoSteer.ok === false && rNoSteer.disable === true && rNoSteer.text === "服务端未接线", JSON.stringify(rNoSteer));
+  const rInvalid = sub.steerResultText(400, { error: { code: "invalid_text" } });
+  check("steerResultText 400 invalid_text ⇒ 「内容不能为空」", rInvalid.ok === false && rInvalid.text === "内容不能为空", JSON.stringify(rInvalid));
+  const rUnknown = sub.steerResultText(404, { error: { code: "unknown_run" } });
+  check("steerResultText 404 unknown_run ⇒ 「找不到这个子代理 run」", rUnknown.ok === false && rUnknown.text === "找不到这个子代理 run", JSON.stringify(rUnknown));
+  check(
+    "steerResultText：表外的码（409 steer_rejected / 500 / 网络）⇒ 带状态码的通用失败、不装成功",
+    sub.steerResultText(409, { error: { code: "steer_rejected" } }).text === "发送失败（HTTP 409）" &&
+      sub.steerResultText(500, null).text === "发送失败（HTTP 500）" &&
+      sub.steerResultText(0, null).text === "发送失败（网络错误）" &&
+      sub.steerResultText(502, null).ok === false &&
+      sub.steerResultText(502, null).clear === false,
+  );
+  check(
+    "steerResultText：坏入参不抛（undefined / 非对象 body）",
+    typeof sub.steerResultText(undefined, undefined).text === "string" && sub.steerResultText(409, "nope").ok === false,
+  );
 
   // ---- 列表行 ----
   const rows = sub.subagentSwitchRows(SESSION_AGENTS);
@@ -387,13 +481,38 @@ function sourceAssertions(src) {
   );
   check("返回父会话键仍在（`#subagent-view-back`）", view.includes('id="subagent-view-back"'));
   check(
-    "steer 入口可见但禁用（文案写明服务端未接线）",
-    /<button id="subagent-steer"[^>]*disabled/.test(view) && view.includes("服务端未接线"),
+    "静态默认：steer 输入框与按钮都是 disabled + 「服务端未接线」（旧服务端永远这条外观）",
+    /<input id="subagent-steer-input"[^>]*disabled/.test(view) && /<button id="subagent-steer"[^>]*disabled/.test(view) && view.includes("服务端未接线"),
     "缺 disabled 或文案",
   );
   check(
-    "steer 没有请求接线（不发假请求：subagent.js/panels.js 里没有按 steer 调的 api()）",
-    !/api\([^)]*steer/i.test(js) && !/api\([^)]*steer/i.test(panels),
+    "输入框是单行（type=\"text\"，不是 textarea：端点只接受单行语义）",
+    /<input id="subagent-steer-input"[^>]*type="text"/.test(view),
+  );
+  check("行内结果行在层里（成功/失败不 toast）", /<p id="subagent-steer-result"/.test(view));
+  check(
+    "能力位判定只有一处（hasSteerCapability）：steerPlan / steerUiState 不各写一套",
+    /function hasSteerCapability\(caps\) \{\s*\n\s*return Array\.isArray\(caps\) && caps\.some\(\(cap\) => cap === SUBAGENT_STEER_CAPABILITY\);\s*\n\}/.test(js) &&
+      (js.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length === 2,
+    `出现 ${(js.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length} 次`,
+  );
+  check(
+    "写请求只有一条：POST 走 steerPlan.path（可执行路径模板只拼一次，发送不另拼路径）",
+    (js.match(/path: `\/v1\/subagents\/\$\{encodeURIComponent\(id\)\}\/steer`/g) ?? []).length === 1 &&
+      js.includes("api(plan.path, { method: plan.method, body: plan.body })") &&
+      (js.match(/await api\(/g) ?? []).length === 2,
+  );
+  check(
+    "只发一次：busy 门挡住重复点击",
+    js.includes('if (view.steer.busy) return { ok: false, reason: "busy" };') && js.includes("view.steer.busy = true;"),
+  );
+  check(
+    "caps 由面板那条 `/v1/subagents` 响应透传进层（不另发一次探活）",
+    /openChildSession\(raw, rawAgents, caps\)/.test(panels) && /const caps = Array\.isArray\(data\?\.caps\) \? data\.caps : \[\];/.test(panels),
+  );
+  check(
+    "CSS：steer 输入框与结果行有样式（禁用态按 :disabled 画，不靠 JS 加类）",
+    /\.subagent-steer-input\s*\{/.test(css) && /\.subagent-steer-input:disabled\s*\{/.test(css) && /\.subagent-steer-result\s*\{/.test(css),
   );
 
   check("CSS：两栏容器用 flex", /\.subagent-split\s*\{[^}]*display:\s*flex/.test(css));
@@ -414,7 +533,7 @@ function sourceAssertions(src) {
   check("JS：不写父会话 state.sessionId（父会话流与草稿不受影响）", !/state\.sessionId\s*=/.test(js));
   check("JS：只读红线没动（子会话只发 GET /history，不开 SSE）", js.includes("/history?limit=") && !js.includes("/events"));
   check("JS：关层清列表与正文（退出视图不留旧行）", /export function closeChildSession\(/.test(js) && js.includes('const list = $("subagent-view-list")'));
-  check("JS：面板把本会话完整 agents[] 递进层里", /openChildSession\(raw, rawAgents\)/.test(panels));
+  check("JS：面板把本会话完整 agents[] 与 caps 递进层里", /openChildSession\(raw, rawAgents, caps\)/.test(panels));
 
   return results;
 }
@@ -485,6 +604,124 @@ async function behaviorAssertions(sub, state) {
   check("关层：层隐藏、列表与正文清空", viewNode.hidden === true && listNode.children.length === 0 && body.textContent === "");
   check("关层：父会话 id 仍不动", state.sessionId === "parent-1", state.sessionId);
 
+  // ---- 场景 4（dispatch-r6 W2）：caps 含位 ⇒ 可输入、点一次只发一次 POST；202 ⇒ 提示 + 清空 ----
+  const steerInput = node("subagent-steer-input");
+  const steerButton = node("subagent-steer");
+  const steerResult = node("subagent-steer-result");
+  resetHarness();
+  state.sessionId = "parent-1";
+  respond = () => ({ status: 202, body: { accepted: true, runId: "run-a", channel: "prompt" } });
+  sub.openChildSession(agentA, SESSION_AGENTS, ["subagent-steer"]);
+  await flush();
+  check("caps 含位：输入框可用（不再是 disabled）", steerInput.disabled === false);
+  check(
+    "caps 含位：占位 = 「给这个子代理补一句（本轮插话）」、按钮文案 = 「发送」",
+    steerInput.placeholder === "给这个子代理补一句（本轮插话）" && steerButton.textContent === "发送",
+    `${steerInput.placeholder} / ${steerButton.textContent}`,
+  );
+  check("空文本时发送键不可点（不造 400 invalid_text 的废请求）", steerButton.disabled === true);
+  steerInput.value = "  先跑一遍测试  ";
+  fire(steerInput, "input");
+  check("打字后发送键可点", steerButton.disabled === false);
+  requests.length = 0;
+  calls.length = 0;
+  fire(steerButton, "click");
+  fire(steerButton, "click"); // 连点两下：只许发一次（busy 门）
+  await flush();
+  const sent = steerRequests();
+  check("点发送：只发一次 POST /v1/subagents/run-a/steer", sent.length === 1 && sent[0].method === "POST" && sent[0].url === "/v1/subagents/run-a/steer", JSON.stringify(sent));
+  check(
+    "发送 body = {session, text}（父会话 id + 去空白的单行文本）",
+    sent[0]?.body === JSON.stringify({ session: "parent-1", text: "先跑一遍测试" }),
+    String(sent[0]?.body),
+  );
+  check(
+    "202 ⇒ 行内「已发送（服务端已接受）」且清空输入框",
+    steerResult.textContent === "已发送（服务端已接受）" && steerResult.hidden === false && steerInput.value === "",
+    `${steerResult.hidden} / ${steerResult.textContent}`,
+  );
+  check("202 ⇒ 父会话不动（state.sessionId 仍 parent-1，不切会话）", state.sessionId === "parent-1", state.sessionId);
+  check(
+    "写请求总数 = 1（子会话历史仍是只读 GET，没有第二条写）",
+    requests.filter((req) => req.method !== "GET").length === 1,
+    JSON.stringify(requests.map((req) => `${req.method} ${req.url}`)),
+  );
+  check("202 ⇒ 读数里 steerSent +1、steerEnabled 仍真", sub.subagentViewStats().steerSent === 1 && sub.subagentViewStats().steerEnabled === true);
+
+  // ---- 场景 5：caps 缺失（旧服务端）⇒ 保持 disabled，点了也**不发请求** ----
+  resetHarness();
+  state.sessionId = "parent-1";
+  sub.openChildSession(agentA, SESSION_AGENTS, null);
+  await flush();
+  check("caps 缺失：输入框与按钮保持 disabled", steerInput.disabled === true && steerButton.disabled === true);
+  check("caps 缺失：按钮仍写「服务端未接线」", steerButton.textContent.includes("服务端未接线"), steerButton.textContent);
+  requests.length = 0;
+  steerInput.value = "强行发一句";
+  fire(steerInput, "input");
+  fire(steerButton, "click");
+  await flush();
+  check("caps 缺失：点了也不发 steer 请求（客户端门挡住，不只是 disabled 属性）", steerRequests().length === 0, JSON.stringify(steerRequests()));
+  check("caps 缺失：不会谎报已发送", steerResult.textContent !== "已发送（服务端已接受）", steerResult.textContent);
+
+  // ---- 场景 6：409 server_no_steer ⇒ 退回 disabled + 「服务端未接线」 ----
+  resetHarness();
+  sub.openChildSession(agentA, SESSION_AGENTS, ["subagent-steer"]);
+  await flush();
+  respond = () => ({ status: 409, body: { error: { code: "server_no_steer" } } });
+  steerInput.value = "再说一句";
+  fire(steerInput, "input");
+  fire(steerButton, "click");
+  await flush();
+  check(
+    "409 server_no_steer ⇒ 行内「服务端未接线」且入口退回 disabled",
+    steerResult.textContent === "服务端未接线" && steerInput.disabled === true && steerButton.disabled === true,
+    `${steerResult.textContent} / ${steerInput.disabled}`,
+  );
+  check("409 server_no_steer ⇒ 输入框不清空（人还能把文本抄走）", steerInput.value === "再说一句", steerInput.value);
+
+  // ---- 场景 7：其余失败码各自落行内文案（表外的一律带状态码） ----
+  const ERROR_CASES = [
+    { status: 409, code: "not_alive", text: "这个子代理已经结束了（不能插话）" },
+    { status: 400, code: "invalid_text", text: "内容不能为空" },
+    { status: 404, code: "unknown_run", text: "找不到这个子代理 run" },
+    { status: 409, code: "steer_rejected", text: "发送失败（HTTP 409）" },
+  ];
+  for (const errorCase of ERROR_CASES) {
+    resetHarness();
+    respond = () => ({ status: errorCase.status, body: { error: { code: errorCase.code } } });
+    sub.openChildSession(agentA, SESSION_AGENTS, ["subagent-steer"]);
+    await flush();
+    steerInput.value = "补一句";
+    fire(steerInput, "input");
+    fire(steerButton, "click");
+    await flush();
+    check(`${errorCase.status} ${errorCase.code} ⇒ 「${errorCase.text}」`, steerResult.textContent === errorCase.text, steerResult.textContent);
+  }
+
+  // ---- 场景 8：回包在路上时换行/关层 ⇒ 结果不落到别人的行上（守卫不打穿） ----
+  resetHarness();
+  state.sessionId = "parent-1";
+  sub.openChildSession(agentA, SESSION_AGENTS, ["subagent-steer"]);
+  await flush();
+  fetchMode = "manual";
+  steerInput.value = "插一句";
+  fire(steerInput, "input");
+  fire(steerButton, "click");
+  await flush();
+  const steerPending = pendingFetches.get("/v1/subagents/run-a/steer");
+  check("在飞：steer 请求还没回（构造出真晚到）", Boolean(steerPending));
+  sub.switchChildSession("run-b");
+  await flush();
+  steerPending?.resolve({ ok: false, status: 409, text: async () => JSON.stringify({ error: { code: "not_alive" } }) });
+  await flush();
+  check(
+    "晚到：换行后旧 steer 的结果不落到 b 的行内提示里",
+    steerResult.textContent === "" && steerResult.hidden === true && sub.subagentViewStats().steerResult === "",
+    `${steerResult.hidden} / ${steerResult.textContent}`,
+  );
+  check("晚到：换行后 b 的 steer 区可用（busy 已复位，不是被旧请求卡住）", sub.subagentViewStats().steerBusy === false);
+  fetchMode = "auto";
+
   return results;
 }
 
@@ -539,10 +776,34 @@ const MUTANTS = [
     replace: "const stillCurrent = (token) => Boolean(view);",
   },
   {
-    name: "steer 不看能力位（没有端点也给出请求计划）",
+    name: "删 caps 门（hasSteerCapability 恒真：新旧服务端一视同仁）",
     file: "subagent.js",
-    find: '  if (!caps.includes(SUBAGENT_STEER_CAPABILITY)) return { ok: false, reason: "server_no_steer" };',
-    replace: "  // 坏实现：不看服务端能力位",
+    find: "  return Array.isArray(caps) && caps.some((cap) => cap === SUBAGENT_STEER_CAPABILITY);",
+    replace: "  return true; // 坏实现：不看服务端能力位",
+  },
+  {
+    name: "改回永远 disabled（入口不看 caps，恒禁用）",
+    file: "subagent.js",
+    find: "  const enabled = hasSteerCapability(caps);",
+    replace: "  const enabled = false; // 坏实现：入口永远 disabled",
+  },
+  {
+    name: "状态码文案表删一条（409 not_alive 退化成通用失败）",
+    file: "subagent.js",
+    find: '  "409 not_alive": "这个子代理已经结束了（不能插话）",\n',
+    replace: "",
+  },
+  {
+    name: "去掉 busy 门（连点两下发两次）",
+    file: "subagent.js",
+    find: '  if (view.steer.busy) return { ok: false, reason: "busy" };',
+    replace: "  // 坏实现：不挡重复点击",
+  },
+  {
+    name: "去掉回包守卫（换行后旧 steer 结果落到新行）",
+    file: "subagent.js",
+    find: "  if (!view || view.selectedRunId !== runId) return result;",
+    replace: "  // 坏实现：不看回包属于哪一行",
   },
 ];
 

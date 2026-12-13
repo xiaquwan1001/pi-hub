@@ -1319,14 +1319,16 @@ function subagentChecks(src) {
   const { panels: panelsSrc, sub: subSrc, html: htmlSrc, css: cssSrc, messages: messagesSrc } = src;
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）
-  const subApiCalls = subSrc.match(/\bapi\(\s*(?:`[^`]*`|"[^"]*"|'[^']*')[^;]*?\)/g) ?? [];
+  // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）。
+  // dispatch-r6 W2 起首参也可能是标识符（steer 发送是 `api(plan.path, …)`）：旧正则只认字面量，
+  // 会把那条写请求整条漏掉 ⇒ 只读判据变成无牙 —— 所以把标识符也收进来（见下面「唯一的写请求」）。
+  const subApiCalls = subSrc.match(/\bawait api\(\s*(?:`[^`]*`|"[^"]*"|'[^']*'|[A-Za-z_$][\w$.]*)[^;]*?\)/gs) ?? [];
   const closeBody = subSrc.slice(subSrc.indexOf("export function closeChildSession("));
 
   // 1) 行可点：只有解析到子会话文件（childSessionId）的行才可点，null 保持不可点并给 title
   check(
     "面板行有 childSessionId 才可点，且点开时把本会话 agents[] 一起带进层（列表栏要在同层切换）",
-    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw, rawAgents)"),
+    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw, rawAgents, caps)"),
   );
   check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes("子会话文件还没落盘，暂时点不开") && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
   check("键盘 Enter/Space 与点击走同一条路", panelsSrc.includes("toggleAgentPanel") && /key !== "Enter" && event\.key !== " "/.test(panelsSrc));
@@ -1370,13 +1372,17 @@ function subagentChecks(src) {
       /renderItemsInto\(box, state\.items\);/.test(messagesSrc) &&
       !/export function renderItemsInto\(box, items, opts = \{\}\)/.test(messagesSrc),
   );
-  // 只读不变量：子代理页不许发出任何写请求（reviewer 的阴性控制暴露过这条没人守）。
-  // W3 起源码里出现 `steerPlan` 的 `method: "POST"`（那只是**计划**，UI 入口 visible-but-disabled、不发送），
-  // 所以判据从「源码里不出现 POST」收窄成「没有一条 api() 调用带 method」——「写请求 = 0」这条不变。
+  // 只读不变量：子会话历史永远只读（GET、不带 method），唯一的写请求是 dispatch-r6 的 steer，
+  // 且它必须走 `steerPlan` 给的 `plan.path`（不在发送处另拼路径）。W3 期这条是「写请求 = 0」，
+  // dispatch-r6 W2 收窄成「写请求恰好一条 = steer」，两侧都配阴性控制（`--selftest`）。
+  const subWriteCalls = subApiCalls.filter((call) => /method\s*:/.test(call) || /POST/.test(call));
   check(
-    "只读：不发任何 POST 请求（api() 调用里没有 method）",
-    subApiCalls.length > 0 && subApiCalls.every((call) => !/method\s*:/.test(call) && !/POST/.test(call)),
-    `${subApiCalls.length} 个 api() 调用：${subApiCalls.map((call) => call.slice(0, 48)).join(" | ")}`,
+    "只读：子会话历史仍是 GET，唯一的写请求是 steer（POST 走 steerPlan.path，不另拼路径）",
+    subApiCalls.length > 0 &&
+      subWriteCalls.length === 1 &&
+      subWriteCalls[0].includes("plan.path") &&
+      !/history|\/v1\/sessions/.test(subWriteCalls[0]),
+    `${subApiCalls.length} 个 api() 调用：${subApiCalls.map((call) => call.slice(0, 40).replace(/\s+/g, " ")).join(" | ")}`,
   );
   check(
     "子代理页传自己的口径（窗口 null + 模型空串），不套父会话",
@@ -1394,7 +1400,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "panels",
       needle: "面板行有 childSessionId 才可点",
-      mutate: (text) => text.replace("openChildSession(raw, rawAgents)", "openChildSession(raw)"),
+      mutate: (text) => text.replace("openChildSession(raw, rawAgents, caps)", "openChildSession(raw)"),
     },
     {
       field: "sub",
@@ -1415,7 +1421,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "sub",
-      needle: "不发任何 POST 请求",
+      needle: "唯一的写请求是 steer",
       mutate: (text) =>
         text.replace(
           "?limit=${CHILD_HISTORY_LIMIT}`,\n",

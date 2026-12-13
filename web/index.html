@@ -162,8 +162,10 @@
          `#subagent-view-body`，不是 `#messages`：父会话的流不能被这套渲染打断）。
          W3 起是「列表栏 + 正文栏」两级同屏：列表 = 本会话的 `agents[]`（行形状照侧边栏会话列表），
          点另一行**就地换正文**（不关层、不重进、不动父会话）。
-         只读靠结构落地：这里没有输入区/模型选择/发送键，子会话在服务端也是 `readOnly`。
-         steer 只留缝：按钮可见但 `disabled`（服务端还没有 `POST /v1/subagents/:runId/steer`），不发假请求。
+         只读靠结构落地：这里没有 composer/模型选择，子会话在服务端也是 `readOnly`。
+         dispatch-r6 W2：页头 steer 区是唯一的写入口，且受服务端能力位控制——`GET /v1/subagents`
+         回来的 `caps[]` 含 `subagent-steer` 才可用（单行输入框 + 「发送」），不含就是下面这个
+         `disabled` 的静态默认（旧服务端没有该字段 ⇒ 永远这条外观）。
          必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
     <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
       <header class="subagent-head">
@@ -171,10 +173,14 @@
           <span id="subagent-view-title" class="title">子代理</span>
           <span id="subagent-view-sub" class="sub"></span>
         </div>
+        <input id="subagent-steer-input" class="subagent-steer-input" type="text" disabled
+               placeholder="服务端未接线" autocomplete="off" spellcheck="false"
+               aria-label="给这个子代理补一句（本轮插话）" />
         <button id="subagent-steer" class="btn subagent-steer" type="button" disabled
-                title="steer 子代理：服务端未接线（POST /v1/subagents/:runId/steer 还没有），本轮只留客户端缝">steer · 服务端未接线</button>
+                title="steer 子代理：服务端未接线（没有 caps:[subagent-steer] 就是这条外观）">steer · 服务端未接线</button>
         <button id="subagent-view-back" class="btn subagent-back" type="button" title="返回父会话（Esc）">← 返回父会话</button>
       </header>
+      <p id="subagent-steer-result" class="subagent-steer-result hint small" hidden></p>
       <p id="subagent-view-note" class="subagent-note hint small">只读（续跑请在主机上用 subagent_resume）</p>
       <div id="subagent-view-failure" class="agent-row-failure subagent-failure" hidden></div>
       <!-- 两级同屏（W3）：宽屏左列表右正文；窄屏列表是页头下面一行（可横滑），不遮挡标题/状态。 -->

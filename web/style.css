@@ -698,6 +698,7 @@ body.creating-session .group-new {
   flex: none;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: calc(8px + var(--safe-top)) 10px 8px;
   background: var(--bg-soft);
@@ -722,13 +723,48 @@ body.creating-session .group-new {
   border-bottom: 1px solid var(--line);
 }
 
-/* steer 入口只留缝（dispatch-r4 §3）：按钮是 `disabled`，所以样式也按「不可点」画（不装成可用）。 */
+/* steer 入口（dispatch-r6 W2）：能力位未置位时就是 `disabled` + 「服务端未接线」的旧外观；
+   置位后才可输入、才可点。样式两态按 `:disabled` 分，不靠 JS 加类。 */
 .subagent-steer {
   flex: none;
-  padding: 6px 8px;
-  font-size: 12px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.subagent-steer:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* 单行输入（占满页头剩下的宽度，但小屏别把按钮挤出去：页头 `flex-wrap: wrap`） */
+.subagent-steer-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 420px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.subagent-steer-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 行内结果（成功/失败都落这一行，不 toast） */
+.subagent-steer-result {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subagent-steer-result.ok {
+  color: var(--ok);
 }
 
 .subagent-failure {

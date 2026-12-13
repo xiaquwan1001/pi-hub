@@ -354,12 +354,15 @@ function renderAgentPanelEmpty(text) {
  * 把 `/v1/subagents?agents=1` 画进 #agent-panel（行文案全部来自 model.js#subagentPanelView）。
  * r1：行可点——有 `childSessionId`（服务端解析到了子会话文件）才可点，点开只读子代理会话页；
  * `null` 保持不可点，用 title 说清「文件还没落盘」。
+ * dispatch-r6 W2：同一条响应的 `caps[]` 一并递进层里（子代理页的 steer 入口按它开关；
+ * 旧服务端没这个字段 ⇒ 空 ⇒ 入口保持 disabled）。
  */
 function renderAgentPanel(data) {
   const view = subagentPanelView(data);
   // `agents[]` 的原始项带 `childSessionId`/`alive`（服务端只增字段，老服务端没有）：
   // 与 `view.rows` 严格一一对应（subagentPanelView 只做逐条映射，不筛不排），所以按下标取。
   const rawAgents = Array.isArray(data?.agents) ? data.agents : [];
+  const caps = Array.isArray(data?.caps) ? data.caps : [];
   $("agent-panel-count").textContent =
     view.unavailable || view.empty ? "" : `（${view.rows.length}${view.truncated ? "+" : ""}）`;
   if (view.unavailable) {
@@ -384,9 +387,10 @@ function renderAgentPanel(data) {
       // 面板是锚定菜单：先关菜单再开层，键盘 Enter/Space 与点击走同一条路。
       // dispatch-r4 W3：把本会话完整的 `agents[]` 一起递进去——层内列表栏要在同一层里
       // 直接切到别的子代理（不用先回父再点）。原始项只透传，不在这里另算一套。
+      // dispatch-r6 W2：`caps` 也是同一条响应的字段，透传给层里的 steer 入口。
       const open = () => {
         closeAnchoredMenu();
-        openChildSession(raw, rawAgents);
+        openChildSession(raw, rawAgents, caps);
       };
       item.tabIndex = 0;
       item.setAttribute("role", "button");
