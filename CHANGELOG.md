@@ -5,6 +5,21 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.43.1 — 2026-12-13（dispatch-r6 复核 P2 收尾：两端表外码文案统一 + 测试谓词补盲）
+
+只动 web 一句兜底文案与测试谓词/措辞，**协议无变化**（`protocolVersion` 不升、端点与错误码表不动）。
+
+- **两端「表外码」兜底文案统一**（复核 P2-3）：`web/subagent.js#steerResultText` 的有状态码兜底从
+  `发送失败（HTTP 409）` 改成 `发送失败（HTTP 409 steer_rejected）`（有 `error.code` 就一并带），网络失败仍是
+  `发送失败（网络错误）`——与安卓 `SubagentRuns.kt#subagentSteerReply` 的两条兜底逐字相同（此前同一场景两端两种呈现）。
+- **只读判据补盲**（复核 P2-2）：`test/web-ui.mjs` 里抽取子代理页 `api()` 调用的正则把 `await` 前缀改成**可选**，
+  非 `await` 写法的写请求（`void api(...)` / `.then` 链）不再静默漏过；`--selftest` 新增一条阴性控制
+  （往源尾塞一条非 `await` 的 POST ⇒ 断言必红），且已实测「把正则退回只认 `await` ⇒ 该控制翻红」，证明放宽有效。
+- **措辞**（复核 P2-1 余项）：`test/subagent-steer.mjs` 头注释与 `dispatch-r6/PLAN.md` 的「五个失败码」改「六个失败码」
+  （实现与 `docs/PROTOCOL.md`/`protocol/endpoints.json` 在 v0.43.0 已是六个）。
+- 判据：`test/web-subagent.mjs` **129 PASS**（含新增 502 带码 / 网络失败带码两条样本）、`web-ui` 全 PASS
+  + `--selftest` 全红项齐；`node web/scripts/build.mjs` 重生成 dist 后 `bash scripts/gate.sh --fast` **PASS FAIL=0 SKIP=0**。
+
 ## v0.43.0 — 2026-12-13（子代理 steer 端点落地 + `caps` 能力位）
 
 用户 2026-12-13 18:5x：「为后续 subagent 的 steer 接口接线」——dispatch-r4 只留了客户端缝，

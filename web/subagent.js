@@ -137,7 +137,9 @@ export function steerResultText(status, body) {
       clear: false,
       disable: false,
       code,
-      text: status ? `发送失败（HTTP ${status}）` : `发送失败（${code || "网络错误"}）`,
+      // 表外码的通用文案：带状态码，且有条件码就一并带上（与安卓 `SUBAGENT_STEER_NETWORK_TEXT` /
+      // `"发送失败（HTTP $status $code）"` 两条同拼写；dispatch-r6 复核 P2-3）。
+      text: status ? `发送失败（HTTP ${status}${code ? ` ${code}` : ""}）` : "发送失败（网络错误）",
     };
   }
   return { ok: key === "202", clear: key === "202", disable: key === "409 server_no_steer", code, text: hit };

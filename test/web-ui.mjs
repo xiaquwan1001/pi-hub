@@ -1322,7 +1322,10 @@ function subagentChecks(src) {
   // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）。
   // dispatch-r6 W2 起首参也可能是标识符（steer 发送是 `api(plan.path, …)`）：旧正则只认字面量，
   // 会把那条写请求整条漏掉 ⇒ 只读判据变成无牙 —— 所以把标识符也收进来（见下面「唯一的写请求」）。
-  const subApiCalls = subSrc.match(/\bawait api\(\s*(?:`[^`]*`|"[^"]*"|'[^']*'|[A-Za-z_$][\w$.]*)[^;]*?\)/gs) ?? [];
+  // 复核 P2-2：`await` 前缀**可选**，否则 `void api(…)` / `.then` 链的写请求同样会被静默漏过
+  // （下面的 selftest 用一条非 await 的写请求做阴性控制）。
+  const subApiCalls =
+    subSrc.match(/(?:\bawait\s+)?\bapi\(\s*(?:`[^`]*`|"[^"]*"|'[^']*'|[A-Za-z_$][\w$.]*)[^;]*?\)/gs) ?? [];
   const closeBody = subSrc.slice(subSrc.indexOf("export function closeChildSession("));
 
   // 1) 行可点：只有解析到子会话文件（childSessionId）的行才可点，null 保持不可点并给 title
@@ -1428,6 +1431,15 @@ if (process.argv.includes("--selftest")) {
           "?limit=${CHILD_HISTORY_LIMIT}`, { method: \"POST\", body: {} },\n",
         ),
     },
+    {
+      // 复核 P2-2：正则把 `await` 当前缀时，非 await 写法的旁路写请求会静默漏过（"""谓词无牙"""）。
+      // 往文件尾巴塞一条 `void api(...{method:"POST"}...)`：正则放宽后才数到 2 条写请求 ⇒ 必红；
+      // 旧正则只会数到 1 条 ⇒ 这条控制就是「放宽有效」的证明（替换未命中不计绿）。
+      field: "sub",
+      needle: "唯一的写请求是 steer",
+      label: "唯一的写请求是 steer（非 await 写法也抓得住）",
+      mutate: (text) => `${text}\nvoid api("/v1/sessions/zzz/steer", { method: "POST", body: {} });\n`,
+    },
   ];
   for (const control of controls) {
     const mutated = control.mutate(SUBAGENT_BASE[control.field]);
@@ -1438,7 +1450,7 @@ if (process.argv.includes("--selftest")) {
     const ok = applied && red;
     if (!ok) failures++;
     console.log(
-      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W3 子代理页 ${control.needle}`
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W3 子代理页 ${control.label ?? control.needle}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

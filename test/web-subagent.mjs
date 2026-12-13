@@ -401,7 +401,7 @@ function pureAssertions(sub) {
   );
   check("steerUiState：坏入参不抛（null/undefined/字符串）", sub.steerUiState(null).enabled === false && sub.steerUiState("nope").canSend === false);
 
-  // ---- steerResultText：五个码 + 表外 ----
+  // ---- steerResultText：六个码（5 个有专属文案，steer_rejected 走兜底）+ 表外 ----
   const r202 = sub.steerResultText(202, { accepted: true, runId: "run-a", channel: "prompt" });
   check("steerResultText 202 ⇒ 「已发送（服务端已接受）」且要求清空输入框", r202.ok === true && r202.clear === true && r202.disable === false && r202.text === "已发送（服务端已接受）", JSON.stringify(r202));
   const rNotAlive = sub.steerResultText(409, { error: { code: "not_alive" } });
@@ -413,10 +413,12 @@ function pureAssertions(sub) {
   const rUnknown = sub.steerResultText(404, { error: { code: "unknown_run" } });
   check("steerResultText 404 unknown_run ⇒ 「找不到这个子代理 run」", rUnknown.ok === false && rUnknown.text === "找不到这个子代理 run", JSON.stringify(rUnknown));
   check(
-    "steerResultText：表外的码（409 steer_rejected / 500 / 网络）⇒ 带状态码的通用失败、不装成功",
-    sub.steerResultText(409, { error: { code: "steer_rejected" } }).text === "发送失败（HTTP 409）" &&
+    "steerResultText：表外的码（409 steer_rejected / 500 / 502 带码 / 网络）⇒ 带状态码的通用失败（有码就一并带，与安卓同拼写）、不装成功",
+    sub.steerResultText(409, { error: { code: "steer_rejected" } }).text === "发送失败（HTTP 409 steer_rejected）" &&
       sub.steerResultText(500, null).text === "发送失败（HTTP 500）" &&
+      sub.steerResultText(502, { error: { code: "upstream_error" } }).text === "发送失败（HTTP 502 upstream_error）" &&
       sub.steerResultText(0, null).text === "发送失败（网络错误）" &&
+      sub.steerResultText(0, { error: { code: "boom" } }).text === "发送失败（网络错误）" &&
       sub.steerResultText(502, null).ok === false &&
       sub.steerResultText(502, null).clear === false,
   );
@@ -684,7 +686,7 @@ async function behaviorAssertions(sub, state) {
     { status: 409, code: "not_alive", text: "这个子代理已经结束了（不能插话）" },
     { status: 400, code: "invalid_text", text: "内容不能为空" },
     { status: 404, code: "unknown_run", text: "找不到这个子代理 run" },
-    { status: 409, code: "steer_rejected", text: "发送失败（HTTP 409）" },
+    { status: 409, code: "steer_rejected", text: "发送失败（HTTP 409 steer_rejected）" },
   ];
   for (const errorCase of ERROR_CASES) {
     resetHarness();

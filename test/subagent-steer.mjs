@@ -15,7 +15,7 @@
  *
  * 判据（全在真 HTTP 端点上打）：
  *   - 202 `{accepted:true, runId, channel:"prompt"}`；报文逐字节等于拼接结果（含 `--child`、含连续空格）；
- *   - 五个失败码各一条：404 `unknown_run`（别人的 run / 非 UUID）/ 400 `invalid_session` /
+ *   - 六个失败码各一条：404 `unknown_run`（别人的 run / 非 UUID）/ 400 `invalid_session` /
  *     400 `invalid_text`（空 / 纯空白 / 超 128 KiB）/ 409 `not_alive`（state 终态、alive=false 两种）/
  *     409 `server_no_steer`（父会话非 live）+ 409 `steer_rejected`（`disposition !== "handled"`）；
  *   - `caps:["subagent-steer"]` 只在命令表里有 `subagents-steer` 时出现（`--scenario no-steer` 子进程反证）；
