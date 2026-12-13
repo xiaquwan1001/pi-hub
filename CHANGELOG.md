@@ -5,6 +5,53 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.40.0 — 2026-12-13（顶栏瘦身 + 全局设置搬侧边栏 + 草稿文字丢 + 新建会话按两次）
+
+四件用户 2026-12-13 当天报项（dispatch-r3 WT/WG/WD/WN2），安卓并行发 v0.30.0。
+
+### ① 顶栏瘦身（WT）
+
+用户：「把顶栏重复的按钮移除，比如分叉回滚——他们应该只在每一个调用的末尾出现……导出/分享语义功能重复，
+建议收起到三个点的拓展功能」。
+
+- 顶栏 `#session-actions` 只剩 压缩 / 用量 / 活跃会话徒标（已再搬，见 ②）/ 子代理徒标；
+- 每轮末尾操作条（`TURN_ACTION_DEFS`）按安卓 `ReplyQuickActions` 同表：复制 / 朗读 / 用量 / 分叉 / 回滚
+  （本轮无 user 消息 ⇒ 分叉与回滚隐藏）；
+- ⋮ 里只剩一条「导出 / 分享 HTML」（= `shareSession()`：导出 HTML → Web Share → 降级下载）。
+
+### ② 全局信息搬侧边栏全局区（WG）
+
+用户：「顶栏的活跃会话数/会话上限应该是全局的……同理右上角三个点展开里面的『检查更新』也是全局的，
+应该放到侧边栏的独立全局设置里面」。
+
+- 新建抽屉全局区 `#global-settings`：`#live-slot`（活跃 N/上限 M，点开清单可改上限）+ `#btn-update` + `#btn-settings`；
+- 顶栏与 ⋮ 不再有全局项；**id 保留** ⇒ 数据源（`/v1/settings` / `/v1/update`）与接线零变化；
+- 折叠态 56px 图标栏补一颗 ⚙ `#btn-rail-settings`（绑定在 `panels.bindPanels`，入口 `app.js` 不超 400 行）。
+
+### ③ 切会话文字草稿丢（WD）
+
+用户：「切换会话的文件附件在缓冲区输入保留了，文字依然丢」。
+
+根因（真 Firefox 复现）：附件住在 `state.attachmentsByKey`（内存，按 `draftKey`），文字只写
+`localStorage["pihub.draft.<key>"]`，而 `state.js#store` 的 `catch {}` 把 `setItem` 失败静默吞掉 ⇒ 存储被拒时
+文字零拷贝、切回来 `loadDraft` 读 `null`。修法：新增 `state.draftsByKey`（与附件同键）为真源，
+`saveDraft` 写内存 + 尽力镜像 localStorage，`loadDraft` 先读内存并回填镜像；丢弃缓冲时连文字一起丢。
+判据 `test/web-drafts.mjs` 16 → **30 条**（真 Firefox 驱动真 `openSession` 接缝），`--selftest` 两条阴性控制
+（文字不分键 ⇒ 14 条红；切键不清附件 ⇒ 8 条红）。
+
+### ④ 新建会话「按一次没反应，必须按两次」（WN 取证 + WN2 修）
+
+用户：「web端的新建会话按钮有时候按一次没反应，必须按两次」。三条独立成因（均有机器读数）：
+
+| 成因 | 读数（修前） | 修法 |
+|---|---|---|
+| H1 在飞期**零反馈**，第二次点击被 `if (creatingSession) return` 静默吞 | 首击→界面切换 ≈720ms；第 2 击前后 10 个 UI 字段逐一同值 | `setCreateBusy(on)`：`#btn-new`/`#btn-rail-new` `disabled` + `aria-busy` + `body.creating-session`（分组 ＋ 变灰）；守卫保留 ⇒ 不会多建 |
+| H2 抽屉行监听**每渲染重建**（流式时 ~410ms 就重建一次），pointerdown→up 之间换节点 ⇒ click 根本不派发 | 换节点时 click=0（连 `document` 也 0）；真抽屉按住时一次 `renderDrawer()` ⇒ posts=0 | 行元素只留 `data-cwd`/`data-id`，改 `#session-list` **委托**一次；并在按住期间**顺延** `renderDrawer()`（`pointerup` 后 `setTimeout` 冲） |
+| H3 窄屏 ＋ 被盖住 | 393px（用户那台）命中 `#btn-sort-workspaces`；430px 命中 `#scrim` ⇒ 第 1 击只关抽屉 | `--topbar-h` 共享；`.scrim` 从顶栏下沿开始；`.drawer` 宽 `min(calc(100vw - 92px), 360px)` ⇒ 393/430px 都命中 ＋ 自己 |
+
+判据 `test/web-new-session.mjs`：静态 + 真浏览器（`--expect-fixed` 全绿；`--selftest` 三组各自翻红）。已接进 `gate.sh --all`
+（缺 Firefox ⇒ 77 诚实 SKIP）。同一批 `web-ui` +15 不变量（WG）+ WN2 新增断言，均配阴性控制。
+
 ## v0.39.0 — 2026-12-13（搜索服务端化 + 抽屉有界补拉 + 跳转按钮重做）
 
 三条 lane（dispatch-r2 收尾 + dispatch-r3 第 1 波）合一批，全为用户 2026-12-13 的报项。

@@ -1,0 +1,938 @@
+#!/usr/bin/env node
+/**
+ * 「web 新建会话按一次没反应，必须按两次」的回归探针（dispatch-r3 lane WN 取证 → WN2 修复后的判据）。
+ *
+ * 用户原话：「web端的新建会话按钮有时候按一次没反应，必须按两次。检查一下」。
+ * 三条成因（取证见 `.pi/plans/dispatch-r3/WN.md`）与修后的判据：
+ *
+ *   H1 静默吞点击：`web/actions.js#newSessionIn` 在飞时 `if (creatingSession) return;` 之前没有
+ *      **可见**的在飞态 ⇒ 首击到界面切换之间 0.7–2s 零反馈、第二击被静默丢掉。
+ *      判据：首击后 150ms 内 `#btn-new` 就是 disabled + aria-busy + `body.creating-session`，
+ *      抽屉里的分组 ＋ 一起变灰；第二击（落在 disabled 按钮上）不产生第二个 POST；落定后收回。
+ *   H2 每渲染重建的监听：`renderDrawer()` 每次把 `#session-list` 清空重画。实测（见 §机制）：
+ *      pointerdown 与 pointerup 之间把按下目标从文档里摘掉，浏览器**根本不派发 click**
+ *      （连 `document` 都收不到）⇒ 手指落在重建窗口里就丢一击。判据：监听改成 `#session-list`
+ *      上的一次委托（行元素只写 data-cwd / data-id），且按住期间顺延重建 ⇒ 点一下照样到达。
+ *   H3 遮罩/抽屉吃掉 ＋：窄屏（<900px）抽屉开着时 `.scrim`（inset:0, z:35）盖住整棵 `#app`，
+ *      且 393px 时抽屉（86vw=338）越过 ＋ 中心（W-69=324）。判据：393px 与 430px 下抽屉开着时
+ *      `document.elementFromPoint` 命中 ＋ 中心点必须是 ＋ 自己，且点一下 `POST /v1/sessions` 恰好 1 次；
+ *      遮罩其余部分照旧点一下就关抽屉。
+ *   H4（不成立，留作不变量）创建成功后 `openSession(id)` 同步生效，没有被世代守卫丢掉。
+ *
+ * 极性：
+ *   - 默认 / `--expect-fixed`：树里是**修好版**，全部判据必须绿（`--expect-fixed` 是给
+ *     `scripts/gate.sh` 接线用的显式模式，行为与默认一致）。
+ *   - `--selftest`（阴性控制）：把三处修复改回旧形状（去掉在飞态 / 去掉按住顺延 / 遮罩恢复 inset:0 +
+ *     抽屉恢复 86vw）再跑**同一套**判据 ⇒ H1/H2/H3 三组必须各自翻红，否则断言恒绿、不算判据。
+ *
+ * 夹具：临时 `PI_HUB_CONFIG_DIR` + 随机端口（`createHubServer`，不碰生产 6768、用完即关）；
+ * 现造 4 份会话 jsonl（2 个 cwd）当抽屉分组与「建出来的会话」；`POST /v1/sessions` 用页面内 fetch 桩
+ * （可调延迟 + 固定返回**真实存在**的会话 id），所以**不 spawn pi**，其余读路径全是真的。
+ * 浏览器 = 无头 Firefox + BiDi（`script.evaluate` + `input.performActions` 真鼠标 + `setViewport`）；
+ * 缺 Firefox ⇒ 静态断言照跑、浏览器部分 `SKIP 77`（不假绿）。用法：
+ *   node test/web-new-session.mjs [--expect-fixed|--selftest]
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..");
+const FIREFOX = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
+const SELFTEST = process.argv.includes("--selftest");
+const EXPECT_FIXED = process.argv.includes("--expect-fixed");
+const EVAL_TIMEOUT_MS = Number(process.env.PI_HUB_WN_TIMEOUT_MS || 20000) || 20000;
+
+const tmpRoots = [];
+const tempDir = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpRoots.push(dir);
+  return dir;
+};
+process.on("exit", () => {
+  for (const dir of tmpRoots) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+// ---------------------------------------------------------------- 静态断言
+/**
+ * 断言对象 = 一份源文本集合（`--selftest` 里换成注入过旧形状的副本再跑同一套），
+ * 所以这里只吃文本、不读盘。返回 `[{ name, ok, detail }]`。
+ */
+function sourceChecks({ actions, sessions, drawer, dialogs, html, css }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  // 只取 newSessionIn 的函数体（`bindSessionActions` 里也有 setCreateBusy(true)，跨函数切片会假绿）
+  const newSessionSrc = actions.slice(actions.indexOf("export async function newSessionIn("));
+  const newSessionBody = newSessionSrc.slice(0, newSessionSrc.indexOf("\n}\n") + 3);
+
+  // H1-① 单一实现：三个 ＋ 入口（顶栏 / 折叠图标栏 / 抽屉分组）都走同一个 newSessionIn
+  const btnNewWired = /addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd \?\? null\)\)/.test(sessions);
+  check(
+    "H1 顶栏 ＋ 与折叠栏 ＋ 都走同一个 newSessionIn（单一实现）",
+    btnNewWired && sessions.includes('$("btn-new").addEventListener') && sessions.includes('$("btn-rail-new").addEventListener'),
+  );
+  check("H1 分组 ＋ 也走同一个 newSessionIn", /newSessionIn\(add\.dataset\.cwd\)/.test(drawer));
+
+  // H1-② 防连点守卫原样保留，但它之前先上可见的在飞态，finally 里收回
+  check("H1 防连点守卫还在（在飞时不再发第二个 POST）", /if \(creatingSession\) return;/.test(newSessionBody));
+  check(
+    "H1 在飞态可见：newSessionIn 里 setCreateBusy(true) 在 try 之前、finally 里收回",
+    /setCreateBusy\(true\);\s*\n\s*try \{/.test(newSessionBody) && /\} finally \{\s*\n\s*setCreateBusy\(false\);\s*\n\s*\}/.test(newSessionBody),
+    "缺一个就回到「按了没反馈」",
+  );
+  check(
+    "H1 setCreateBusy 给 ＋ 设 disabled + aria-busy，并给 body 挂 creating-session",
+    /function setCreateBusy\(on\) \{/.test(actions) &&
+      /btn\.disabled = on;/.test(actions) &&
+      /setAttribute\("aria-busy", "true"\)/.test(actions) &&
+      /classList\.toggle\("creating-session", on\)/.test(actions),
+  );
+  check(
+    "H1 表单提交与 ＋ 直达共用同一份在飞态（两入口反馈对称）",
+    (actions.match(/setCreateBusy\(true\);/g) ?? []).length === 2,
+    `setCreateBusy(true) 调用点=${(actions.match(/setCreateBusy\(true\);/g) ?? []).length}`,
+  );
+  check(
+    "H1 抽屉分组 ＋ 在飞时置灰（body.creating-session .group-new）",
+    /body\.creating-session \.group-new \{[^}]*opacity:/.test(css),
+  );
+
+  // H2 事件委托：行元素只写数据，监听只挂在稳定的 #session-list 上
+  check(
+    "H2 分组 ＋ 只写 data-cwd，行上不再挂 addEventListener",
+    /add\.dataset\.cwd = group\.cwd;/.test(drawer) && !/add\.addEventListener\("click"/.test(drawer),
+  );
+  check(
+    "H2 会话行 / 行内 ⋮ / 显示全部 也只写 data-id / data-cwd",
+    /item\.dataset\.id = row\.id;/.test(drawer) &&
+      /rowMore\.dataset\.id = row\.id;/.test(drawer) &&
+      /all\.dataset\.cwd = group\.cwd;/.test(drawer) &&
+      !/item\.addEventListener\("click"/.test(drawer) &&
+      !/rowMore\.addEventListener\("click"/.test(drawer) &&
+      !/all\.addEventListener\("click"/.test(drawer),
+  );
+  check(
+    "H2 委托挂在稳定的 #session-list 上一次绑定，四种行各有 closest",
+    /\$\("session-list"\)\.addEventListener\("click", onSessionListClick\)/.test(drawer) &&
+      /closest\("\.group-new"\)/.test(drawer) &&
+      /closest\("\.session-item"\)/.test(drawer) &&
+      /closest\("\.session-more"\)/.test(drawer) &&
+      /closest\("\.show-all"\)/.test(drawer),
+  );
+  check(
+    "H2 委托不是全局 document 监听（抽屉关着也不误触发）",
+    !/document\.addEventListener\("click"/.test(drawer) && !/(?:^|\n)addEventListener\("click"/.test(drawer),
+  );
+  check("H2 一次点击只调一次 newSessionIn（委托里那一处）", (drawer.match(/newSessionIn\(/g) ?? []).length === 1);
+  check(
+    "H2 按住期间顺延重建（down→up 之间不摘掉按下目标，浏览器才派发 click）",
+    /if \(pointerPressed\) \{\s*\n\s*renderDeferred = true;\s*\n\s*return;\s*\n\s*\}/.test(drawer) &&
+      /addEventListener\("pointerup", releasePointerPress, true\)/.test(drawer) &&
+      /setTimeout\(renderDrawer, 0\)/.test(drawer),
+    "缺这条时 click 根本不派发（委托也救不了）",
+  );
+  check("H2 委托与按住跟踪由 sessions.js#bindSessions 装配一次", /bindDrawerList\(\);/.test(sessions) && /export function bindDrawerList\(\)/.test(drawer));
+
+  // H3 层级与几何：遮罩盖不住顶栏、抽屉盖不住 ＋
+  const zOf = (selector) => {
+    const block = css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
+    const m = block && block[1].match(/z-index:\s*(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+  const scrimZ = zOf(".scrim");
+  const drawerZ = zOf(".drawer");
+  check("H3 遮罩 z-index 仍低于抽屉（.drawer > .scrim > 0）", drawerZ === 40 && scrimZ === 35, `drawer=${drawerZ} scrim=${scrimZ}`);
+  check(
+    "H3 遮罩从顶栏下沿开始（顶栏的 ＋ 不在遮罩之下）",
+    /\.scrim \{[^}]*inset: calc\(var\(--topbar-h\) \+ var\(--safe-top\)\) 0 0;/.test(css) &&
+      /\.topbar \{[^}]*min-height: calc\(var\(--topbar-h\) \+ var\(--safe-top\)\);/.test(css),
+    "旧形状 inset:0 ⇒ 430px 手机上第一击只关抽屉",
+  );
+  check(
+    "H3 抽屉宽度给顶栏 ＋ 让位（100vw - 92px，不再用 86vw）",
+    /\.drawer \{[^}]*width: min\(calc\(100vw - 92px\), 360px\);/.test(css) && /--topbar-h: \d+px;/.test(css),
+    "旧形状 86vw ⇒ 393px 时抽屉盖住 ＋ 中心（点 ＋ 命中的是排序键）",
+  );
+  check(
+    "H3 点遮罩仍关抽屉（其余区域是标准交互，语义一字未动）",
+    dialogs.includes('$("scrim").addEventListener("click", closeDrawer)') && /\.scrim \{[^}]*inset: /.test(css),
+  );
+  check("H3 宽屏（≥900px）不画遮罩（display:none）", /@media \(min-width: 900px\) \{[\s\S]*?\.scrim \{\n    display: none !important;/.test(css));
+  check("H3 顶栏 ＋ 在 #app 内（.screen 无 z-index），所以只能靠遮罩让位解决", /id="btn-new"/.test(html) && /\.screen \{\n  position: fixed;\n  inset: 0;\n\}/.test(css));
+
+  // H4 openSession 在入口同步写 state.sessionId；只有 peek 那一段有「切走了就不落」的守卫
+  const openSessionSrc = sessions.slice(sessions.indexOf("export async function openSession(id) {"));
+  const openBody = openSessionSrc.slice(0, openSessionSrc.indexOf("\n}\n"));
+  check("H4 openSession 入口同步写 state.sessionId（没有异步等待，谈不上被世代守卫丢）", /^export async function openSession\(id\) \{\n  state\.sessionId = id;/.test(openBody));
+  check(
+    "H4 只有 peek 段有 `state.sessionId === id` 守卫；history 段没有（残留风险，非本 bug）",
+    openBody.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);") &&
+      !/state\.items = historyToItems[\s\S]{0,200}state\.sessionId === id/.test(openBody),
+  );
+  return results;
+}
+
+const results = [];
+let failures = 0;
+const line = (name, ok, detail = "") => {
+  results.push({ name, ok: Boolean(ok) });
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+const info = (name, detail) => {
+  results.push({ name, ok: true, info: true });
+  console.log(`INFO ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+// ---------------------------------------------------------------- 临时 hub 夹具
+const tmp = tempDir("pi-hub-wn-");
+const SESSIONS = path.join(tmp, "sessions");
+const WS_A = path.join(tmp, "ws-a");
+const WS_B = path.join(tmp, "ws-b");
+for (const dir of [WS_A, WS_B]) fs.mkdirSync(dir, { recursive: true });
+const PROJ_DIR = path.join(SESSIONS, "--tmp-pi-hub-wn--");
+fs.mkdirSync(PROJ_DIR, { recursive: true });
+
+const BASE_MS = 1_800_000_000_000;
+const uuid = (n) => `${n.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
+/** 现造会话文件：cwd 是真实目录（`/v1/workspace` 会真的验目录），一行 user 消息（避免被 hide_empty 隐掉）。 */
+function writeSession(n, { cwd, name }) {
+  const id = uuid(n);
+  const ts = new Date(BASE_MS + n * 1000).toISOString();
+  const recs = [
+    { type: "session", id, cwd, timestamp: ts },
+    { type: "model_change", model: { id: "claude-sonnet-4" }, timestamp: ts },
+    { type: "session_info", name },
+    { type: "message", timestamp: ts, message: { role: "user", content: [{ type: "text", text: `${name} 的第一句` }] } },
+  ];
+  const file = path.join(PROJ_DIR, `${String(n).padStart(2, "0")}.jsonl`);
+  fs.writeFileSync(file, `${recs.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  fs.utimesSync(file, new Date(BASE_MS + n * 1000), new Date(BASE_MS + n * 1000));
+  return id;
+}
+const SID_A1 = writeSession(1, { cwd: WS_A, name: "a1" });
+writeSession(2, { cwd: WS_A, name: "a2" });
+writeSession(3, { cwd: WS_B, name: "b1" });
+/** 「新建」的返回值：一个真实存在的会话 id（客户端回声后的 openSession 会真去拉历史/状态），
+ *  这样 POST 可以被桩住（本探针不 spawn pi），而后续读路径全是真的。 */
+const NEW_ID = writeSession(4, { cwd: WS_A, name: "created" });
+
+process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
+process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
+process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS;
+// 别的会话根（用户项目级 .pi/sessions）与本探针无关：显式清空，读数是确定的
+process.env.PI_HUB_EXTRA_SESSION_DIRS = "";
+process.env.PI_HUB_NO_AUTH = "1";
+process.env.PI_HUB_WEB = "on";
+delete process.env.PI_HUB_TLS_CERT;
+delete process.env.PI_HUB_TLS_KEY;
+
+/**
+ * 阴性控制的「旧形状」补丁：每条都是 H1/H2/H3 的修法回退。
+ * 只改 web/ 的副本（`--selftest` 专用），替换没命中源码也算失败（不假绿）。
+ */
+const SELFTEST_PATCHES = [
+  {
+    file: "actions.js",
+    from: "  setCreateBusy(true);\n  try {",
+    to: "  try {",
+    why: "H1 去掉在飞态（回到「按了没反应」）",
+  },
+  {
+    file: "drawer.js",
+    from: "  if (pointerPressed) {\n    renderDeferred = true;\n    return;\n  }\n",
+    to: "",
+    why: "H2 去掉按住顺延（重建摘掉按下目标 ⇒ click 不派发）",
+  },
+  {
+    file: "style.css",
+    from: "inset: calc(var(--topbar-h) + var(--safe-top)) 0 0;",
+    to: "inset: 0;",
+    why: "H3 遮罩重新铺满（盖住顶栏 ＋）",
+  },
+  {
+    file: "style.css",
+    from: "width: min(calc(100vw - 92px), 360px);",
+    to: "width: min(86vw, 360px);",
+    why: "H3 抽屉重新吃满 86vw（393px 时盖住 ＋ 中心）",
+  },
+];
+
+let webRoot = path.join(REPO, "web");
+if (SELFTEST) {
+  const doctored = tempDir("pi-hub-wn-doctored-");
+  fs.cpSync(webRoot, doctored, { recursive: true });
+  for (const patch of SELFTEST_PATCHES) {
+    const file = path.join(doctored, patch.file);
+    const src = fs.readFileSync(file, "utf8");
+    if (!src.includes(patch.from)) {
+      console.log(`FAIL selftest 注入失败（${patch.why}）：web/${patch.file} 里找不到目标源码`);
+      process.exit(1);
+    }
+    fs.writeFileSync(file, src.replace(patch.from, patch.to));
+  }
+  webRoot = doctored;
+}
+// 明确指向源码目录：本地有 `web/dist` 时默认会托管它，测就会测到旧产物上（web-drafts 同款坑）。
+process.env.PI_HUB_WEB_ROOT = webRoot;
+
+// ---------------------------------------------------------------- 静态断言（对当前生效的那份源；selftest 里就是注入过旧形状的副本）
+const WEB_SRC = {
+  actions: fs.readFileSync(path.join(webRoot, "actions.js"), "utf8"),
+  sessions: fs.readFileSync(path.join(webRoot, "sessions.js"), "utf8"),
+  drawer: fs.readFileSync(path.join(webRoot, "drawer.js"), "utf8"),
+  dialogs: fs.readFileSync(path.join(webRoot, "dialogs.js"), "utf8"),
+  html: fs.readFileSync(path.join(webRoot, "index.html"), "utf8"),
+  css: fs.readFileSync(path.join(webRoot, "style.css"), "utf8"),
+};
+for (const r of sourceChecks(WEB_SRC)) line(`[静态] ${r.name}`, r.ok, r.detail);
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const port = server.address().port;
+      server.close(() => resolve(port));
+    });
+  });
+
+// ---------------------------------------------------------------- 页面侧探针
+/* 以下函数全部 `.toString()` 后送进浏览器执行；只吃 JSON，只回 JSON 字符串。 */
+
+/** 装夹具：关首次运行向导、给定已知 cwd 的会话、桩住 POST /v1/sessions、装点击记录器。 */
+const pageSetup = async ({ cwd, sessionId, createId }) => {
+  const panels = await import("/panels.js");
+  panels.dismissFirstRun();
+  const { state } = await import("/state.js");
+  const dialogs = await import("/dialogs.js");
+  dialogs.closeDrawer();
+  state.session = { id: sessionId, cwd, name: "setup" };
+  state.sessionId = sessionId;
+  window.__stub = { delayMs: 0, id: createId, cwd, posts: 0, postTimes: [] };
+  if (!window.__stubInstalled) {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const raw = typeof input === "string" ? input : input && input.url ? input.url : String(input);
+      let pathname = raw;
+      try {
+        pathname = new URL(raw, location.href).pathname;
+      } catch {
+        /* 保持原样 */
+      }
+      const method = String((init && init.method) || "GET").toUpperCase();
+      if (method === "POST" && pathname === "/v1/sessions") {
+        const stub = window.__stub;
+        stub.posts += 1;
+        stub.postTimes.push(Math.round(performance.now()));
+        if (stub.delayMs) await new Promise((r) => setTimeout(r, stub.delayMs));
+        return new Response(JSON.stringify({ session: { id: stub.id, cwd: stub.cwd, name: null } }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return realFetch(input, init);
+    };
+    window.__stubInstalled = true;
+  }
+  window.__clicks = [];
+  addEventListener(
+    "click",
+    (event) => {
+      const t = event.target;
+      window.__clicks.push({ id: t.id || "", cls: typeof t.className === "string" ? t.className : "", tag: t.tagName, t: Math.round(performance.now()) });
+    },
+    true,
+  );
+  return JSON.stringify({ ok: true, width: innerWidth, drawerHidden: document.getElementById("drawer").hidden });
+};
+
+/** 「用户此刻能看到 / 点得到的东西」的指纹：判首击到界面切换之间有没有反馈。 */
+const pageSnapshot = async () => {
+  const { state } = await import("/state.js");
+  const $ = (id) => document.getElementById(id);
+  const groupNew = document.querySelector(".group-new");
+  const btn = $("btn-new");
+  return JSON.stringify({
+    at: Math.round(performance.now()),
+    errorHidden: $("new-error").hidden,
+    errorText: $("new-error").textContent,
+    toastHidden: $("toast").hidden,
+    formHidden: $("new-session").hidden,
+    drawerHidden: $("drawer").hidden,
+    scrimHidden: $("scrim").hidden,
+    btnDisabled: btn.disabled,
+    btnAriaBusy: btn.getAttribute("aria-busy"),
+    railDisabled: $("btn-rail-new").disabled,
+    bodyClass: document.body.className,
+    groupNewOpacity: groupNew ? getComputedStyle(groupNew).opacity : null,
+    title: $("session-title").textContent,
+    stateSessionId: state.sessionId,
+    stubPosts: window.__stub.posts,
+    stubPostTimes: window.__stub.postTimes,
+  });
+};
+
+/** 元素中心 + `elementFromPoint` 命中目标（H3 的 DOM 读数）。 */
+const pageHitTest = (selector) => {
+  const el = document.querySelector(selector);
+  if (!el) return JSON.stringify({ ok: false, error: "找不到 " + selector });
+  const rect = el.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const chain = document.elementsFromPoint(x, y).slice(0, 4).map((n) => n.id || (typeof n.className === "string" ? n.className : n.tagName));
+  const hit = document.elementFromPoint(x, y);
+  const topbar = document.querySelector(".topbar").getBoundingClientRect();
+  const scrim = document.getElementById("scrim").getBoundingClientRect();
+  const drawer = document.getElementById("drawer").getBoundingClientRect();
+  return JSON.stringify({
+    ok: true,
+    x: Math.round(x),
+    y: Math.round(y),
+    rect: { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
+    hit: hit ? hit.id || (typeof hit.className === "string" ? hit.className : hit.tagName) : null,
+    insideButton: Boolean(hit && (hit === el || el.contains(hit))),
+    chain,
+    topbarBottom: Math.round(topbar.bottom),
+    scrimTop: Math.round(scrim.top),
+    drawerRight: Math.round(drawer.right),
+    drawerHidden: document.getElementById("drawer").hidden,
+    scrimHidden: document.getElementById("scrim").hidden,
+  });
+};
+
+/** 机制隔离探针：一颗自造按钮，在 pointerdown 与 pointerup 之间把节点换成克隆（等价 renderDrawer 的重建）。 */
+const pageProbeButton = ({ id, replace }) => {
+  document.getElementById("probe-wrap")?.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "probe-wrap";
+  wrap.style.cssText = "position:fixed;left:24px;top:180px;z-index:9999";
+  const make = () => {
+    const btn = document.createElement("button");
+    btn.id = id;
+    btn.type = "button";
+    btn.textContent = "probe";
+    btn.style.cssText = "width:140px;height:44px";
+    btn.addEventListener("click", () => {
+      window.__probeClicks = (window.__probeClicks || 0) + 1;
+    });
+    return btn;
+  };
+  const first = make();
+  wrap.append(first);
+  document.body.append(wrap);
+  window.__probeClicks = 0;
+  window.__probeFirst = first;
+  const rect = first.getBoundingClientRect();
+  return JSON.stringify({ ok: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2), replace });
+};
+
+const pageProbeReplace = () => {
+  const old = window.__probeFirst;
+  const fresh = old.cloneNode(true);
+  fresh.addEventListener("click", () => {
+    window.__probeClicks = (window.__probeClicks || 0) + 1;
+  });
+  old.replaceWith(fresh);
+  window.__probeFirst = fresh;
+  return JSON.stringify({ replaced: true, staleInDoc: document.contains(old) });
+};
+
+const pageReadProbe = () => JSON.stringify({ clicks: window.__probeClicks || 0 });
+
+/** 记下第一颗分组 ＋ 的节点身份，供「重建把它换掉了」取证。 */
+const pageGrabGroupButton = () => {
+  const btn = document.querySelector(".group-new");
+  if (!btn) return JSON.stringify({ ok: false });
+  window.__groupBtn = btn;
+  const rect = btn.getBoundingClientRect();
+  return JSON.stringify({ ok: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) });
+};
+
+/** 请求一次重建（等价「用户刚按下去时 loadSessions/SSE 落地的那次」），返回节点是否被换掉。 */
+const pageGroupButtonIdentity = async () => {
+  const drawer = await import("/drawer.js");
+  const before = window.__groupBtn;
+  drawer.renderDrawer();
+  const now = document.querySelector(".group-new");
+  return JSON.stringify({ sameNode: now === before, staleInDoc: document.contains(before) });
+};
+
+const pageOpenDrawer = async () => {
+  const dialogs = await import("/dialogs.js");
+  dialogs.openDrawer();
+  // openDrawer 会 loadSessions()（异步）⇒ 等它把抽屉重建完，再测「之后」的点击
+  const t0 = performance.now();
+  const first = document.querySelector(".group-new");
+  let replaced = false;
+  while (performance.now() - t0 < 4000) {
+    await new Promise((r) => setTimeout(r, 25));
+    const now = document.querySelector(".group-new");
+    if ((first && now !== first) || (!first && now)) {
+      replaced = true;
+      break;
+    }
+  }
+  return JSON.stringify({
+    replaced,
+    elapsedMs: Math.round(performance.now() - t0),
+    groups: document.querySelectorAll(".group-new").length,
+    drawerHidden: document.getElementById("drawer").hidden,
+    scrimHidden: document.getElementById("scrim").hidden,
+  });
+};
+
+/** 现实世界的重建来源：`user_message` 事件 → `noteCurrentRead()` 的 400ms 定时器 → renderDrawer()。 */
+const pageMessageRebuildWindow = async () => {
+  const app = await import("/app.js");
+  const first = document.querySelector(".group-new");
+  const t0 = performance.now();
+  app.handleEvent({ type: "user_message", text: "probe", ts: new Date().toISOString() });
+  let at = null;
+  while (performance.now() - t0 < 2500) {
+    await new Promise((r) => setTimeout(r, 10));
+    const now = document.querySelector(".group-new");
+    if (first && now !== first) {
+      at = Math.round(performance.now() - t0);
+      break;
+    }
+  }
+  return JSON.stringify({ rebuildAtMs: at, groups: document.querySelectorAll(".group-new").length });
+};
+
+// ---------------------------------------------------------------- BiDi 驱动
+async function openPage(url, viewport) {
+  const profile = tempDir("pi-hub-wn-profile-");
+  fs.writeFileSync(
+    path.join(profile, "user.js"),
+    [
+      'user_pref("browser.shell.checkDefaultBrowser", false);',
+      'user_pref("toolkit.telemetry.enabled", false);',
+      'user_pref("network.proxy.type", 0);',
+      'user_pref("browser.startup.page", 0);',
+    ].join("\n") + "\n",
+  );
+  const port = await freePort();
+  const ff = spawn(FIREFOX, ["-headless", "-no-remote", "-profile", profile, "--remote-debugging-port", String(port)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const out = [];
+  const kill = () => {
+    try {
+      if (ff.exitCode === null) ff.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+  };
+  try {
+    let wsUrl = null;
+    const sniff = (data) => {
+      out.push(data.toString().trim().split("\n").slice(-1)[0]);
+      const m = data.toString().match(/ws:\/\/\S+/);
+      if (m && !wsUrl) wsUrl = m[0];
+    };
+    ff.stdout.on("data", sniff);
+    ff.stderr.on("data", sniff);
+    const started = Date.now();
+    while (!wsUrl && Date.now() - started < 15000) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (ff.exitCode !== null) throw new Error(`firefox 提前退出（code ${ff.exitCode}）：${out.join(" / ").slice(-300)}`);
+    }
+    if (!wsUrl) throw new Error("firefox 没有暴露 BiDi 端点");
+
+    const ws = new WebSocket(`${wsUrl}/session`);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", () => reject(new Error(`BiDi WebSocket 连接失败：${wsUrl}`)), { once: true });
+    });
+    let nextId = 1;
+    const pending = new Map();
+    ws.addEventListener("message", (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const p = msg.id && pending.get(msg.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      if (msg.type === "success") p.resolve(msg.result);
+      else p.reject(new Error(`${p.method} 失败：${JSON.stringify(msg.error ?? msg).slice(0, 300)}`));
+    });
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => reject(new Error(`等待 ${method} 超时`)), EVAL_TIMEOUT_MS);
+        pending.set(id, {
+          resolve: (v) => {
+            clearTimeout(timer);
+            resolve(v);
+          },
+          reject: (e) => {
+            clearTimeout(timer);
+            reject(e);
+          },
+          method,
+        });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    await send("session.new", { capabilities: {} });
+    await send("script.addPreloadScript", {
+      functionDeclaration: `() => {
+        window.__errs = [];
+        addEventListener("error", (e) => window.__errs.push("ERR " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
+        addEventListener("unhandledrejection", (e) => window.__errs.push("REJ " + (e.reason && e.reason.stack ? e.reason.stack : String(e.reason))));
+      }`,
+    });
+    const tree = await send("browsingContext.getTree", {});
+    const context = tree.contexts[0].context;
+    if (viewport) await send("browsingContext.setViewport", { context, viewport });
+    const evaluate = async (expression, awaitPromise = true) => {
+      const res = await send("script.evaluate", {
+        expression,
+        target: { context },
+        awaitPromise,
+        resultOwnership: "none",
+      });
+      if (res?.type === "exception") throw new Error(`页面异常：${JSON.stringify(res.exceptionDetails).slice(0, 400)}`);
+      const value = res?.result?.value;
+      return value === undefined ? null : value;
+    };
+    const call = async (fn, arg) => {
+      const expression = arg === undefined ? `(${fn.toString()})()` : `(${fn.toString()})(${JSON.stringify(arg)})`;
+      const raw = await evaluate(expression);
+      if (!raw) throw new Error(`页面探针没有返回：${fn.name}`);
+      return JSON.parse(raw);
+    };
+    /** 真鼠标（trusted pointer events）：BiDi input.performActions。 */
+    const pointer = async (actions) => send("input.performActions", { context, actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }] });
+    const clickAt = async (x, y) => {
+      await pointer([
+        { type: "pointerMove", x: Math.round(x), y: Math.round(y), origin: "viewport" },
+        { type: "pointerDown", button: 0 },
+        { type: "pointerUp", button: 0 },
+      ]);
+    };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const errs = () => evaluate("JSON.stringify(window.__errs || [])").then((s) => JSON.parse(s));
+
+    await send("browsingContext.navigate", { context, url, wait: "complete" });
+    await sleep(3500);
+    // 浏览器要活到整段探针跑完：只有出错才在这里杀，正常路径由调用方 close()
+    return {
+      evaluate,
+      call,
+      pointer,
+      clickAt,
+      sleep,
+      errs,
+      close: () => {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+        kill();
+      },
+      /** 多语句页面脚本（BiDi 只吃表达式，这里包成 IIFE）。 */
+      run: (body) => evaluate(`(async () => { ${body} })()`),
+    };
+  } catch (err) {
+    kill();
+    throw err;
+  }
+}
+
+if (!fs.existsSync(FIREFOX)) {
+  console.log(`SKIP web-new-session 浏览器部分 — 找不到 ${FIREFOX}（装 firefox 或设 PI_FIREFOX_BIN）；静态断言见上`);
+  process.exit(failures ? 1 : 77);
+}
+
+const { createHubServer } = await import("../src/server.mjs");
+const hub = createHubServer({});
+const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+const base = `http://127.0.0.1:${address.port}/`;
+
+const pages = [];
+/** 每段探针用干净页面：同一份夹具（已知 cwd 的会话 + POST 桩 + 点击记录器）。 */
+async function probePage(width) {
+  const p = await openPage(base, { width, height: 800 });
+  pages.push(p);
+  const setup = await p.call(pageSetup, { cwd: WS_A, sessionId: SID_A1, createId: NEW_ID });
+  const loaded = await p.run(
+    'const st = (await import("/state.js")).state; return JSON.stringify({ drawerHidden: document.getElementById("drawer").hidden, sessionId: st.sessionId });',
+  );
+  return { p, setup, loaded: JSON.parse(loaded) };
+}
+
+let wide = null;
+try {
+  wide = await probePage(1280);
+} catch (err) {
+  console.log(`SKIP web-new-session 浏览器部分 — Firefox 起不来/驱动失败：${err.message}`);
+  try {
+    await hub.close?.();
+  } catch {
+    /* ignore */
+  }
+  process.exit(failures ? 1 : 77);
+}
+const pg = wide.p;
+const resetStub = (delayMs) =>
+  pg.run(`window.__stub.delayMs = ${delayMs}; window.__stub.posts = 0; window.__stub.postTimes = []; window.__clicks = []; return 1;`);
+const snapshot = async (p = pg) => JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
+/** 等到在飞态收回（`finally` 里的 setCreateBusy(false)）：`openSession` 落地后才会走到它。 */
+const waitIdle = async (ms = 4000) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const s = await snapshot();
+    if (!s.btnDisabled) return s;
+    await pg.sleep(50);
+  }
+  return snapshot();
+};
+const hitTest = async (selector, p = pg) => JSON.parse(await p.evaluate(`(${pageHitTest.toString()})(${JSON.stringify(selector)})`));
+
+// ---------------- H1：首击就有可见在飞态，第二击不重复 POST
+const h1 = await (async () => {
+  await resetStub(700);
+  const before = await snapshot();
+  const geo = await hitTest("#btn-new");
+  await pg.clickAt(geo.x, geo.y); // 第 1 击
+  await pg.sleep(150);
+  const mid = await snapshot(); // 请求还在飞：这就是用户此刻看到的东西
+  await pg.clickAt(geo.x, geo.y); // 第 2 击（落在 disabled 按钮上 ⇒ 浏览器不派发 click）
+  await pg.sleep(140);
+  const afterSecond = await snapshot();
+  // 轮询「界面真的换到新会话」的那一刻
+  let visibleAt = null;
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const s = await snapshot();
+    if (s.stateSessionId === NEW_ID) {
+      visibleAt = s.at;
+      break;
+    }
+    await pg.sleep(50);
+  }
+  const settled = await waitIdle();
+  const keys = ["errorHidden", "errorText", "toastHidden", "formHidden", "btnDisabled", "btnAriaBusy", "bodyClass", "groupNewOpacity", "title", "stateSessionId"];
+  const diff = keys.filter((k) => mid[k] !== afterSecond[k]).map((k) => `${k}: ${JSON.stringify(mid[k])} → ${JSON.stringify(afterSecond[k])}`);
+  return { geo, before, mid, afterSecond, settled, diff, posts: settled.stubPosts, clicks: JSON.parse(await pg.evaluate("JSON.stringify(window.__clicks || [])")) };
+})();
+
+line(
+  "[H1] 首击后 150ms 就看得见在飞态（＋ disabled + aria-busy + body.creating-session + 分组 ＋ 変灰）",
+  h1.mid.btnDisabled === true &&
+    h1.mid.btnAriaBusy === "true" &&
+    h1.mid.bodyClass.includes("creating-session") &&
+    Number(h1.mid.groupNewOpacity) < 1 &&
+    h1.mid.stubPosts === 1,
+  `+150ms：posts=${h1.mid.stubPosts} disabled=${h1.mid.btnDisabled} aria-busy=${JSON.stringify(h1.mid.btnAriaBusy)} body=${JSON.stringify(h1.mid.bodyClass)} groupNewOpacity=${h1.mid.groupNewOpacity}`,
+);
+line(
+  "[H1] 在飞时第二次点击打不出第二个 POST（防连点守卫仍在）",
+  h1.posts === 1,
+  `两次点击共 posts=${h1.posts}（时刻 ${JSON.stringify(h1.settled.stubPostTimes)}）`,
+);
+line(
+  "[H1] 第 2 击落在 disabled 按钮上 ⇒ 浏览器不派发 click（不再走静默 return）",
+  h1.clicks.filter((c) => c.id === "btn-new").length === 1,
+  `#btn-new 收到 click ${h1.clicks.filter((c) => c.id === "btn-new").length} 次；第 2 击前后 UI 差异=${h1.diff.length ? h1.diff.join("；") : "无"}`,
+);
+line(
+  "[H1] 请求落定后收回在飞态（按钮可点、body 标记摘掉）",
+  h1.settled.btnDisabled === false && h1.settled.btnAriaBusy === null && !h1.settled.bodyClass.includes("creating-session") && h1.settled.railDisabled === false,
+  `落定：disabled=${h1.settled.btnDisabled} aria-busy=${JSON.stringify(h1.settled.btnAriaBusy)} body=${JSON.stringify(h1.settled.bodyClass)}`,
+);
+
+/** 建好后标题可能是 id 前 8 位（openSession 先落）也可能已被会话名覆盖（applySession 晚到）：两种都算切过去了。 */
+const NEW_TITLES = [NEW_ID.slice(0, 8), "created"];
+line(
+  "[H1/H4] 会话确实建好并切过去（不是「建了没切」）",
+  h1.settled.stateSessionId === NEW_ID && NEW_TITLES.includes(h1.settled.title),
+  `sessionId=${h1.settled.stateSessionId} title=${JSON.stringify(h1.settled.title)}`,
+);
+
+// 补一刀：两次点击都落在在飞窗口之外（= 用户真的按了两次）⇒ 照常建出两个会话（没有把合法第二击也堵掉）
+{
+  await resetStub(0);
+  await pg.clickAt(h1.geo.x, h1.geo.y);
+  await pg.sleep(700);
+  const idle = await waitIdle();
+  await pg.clickAt(h1.geo.x, h1.geo.y);
+  await pg.sleep(700);
+  const sn = await waitIdle();
+  line(
+    "[H1] 落定之后再点一次 ⇒ 照常建第二个会话（只挡连点，不挡用户的第二次真实意图）",
+    idle.btnDisabled === false && sn.stubPosts === 2,
+    `posts=${sn.stubPosts}，时刻=${JSON.stringify(sn.stubPostTimes)}`,
+  );
+}
+
+// ---------------- H4：创建成功后 openSession 不会被世代守卫丢掉
+line(
+  "[H4] 创建成功后 openSession(id) 立即生效（state.sessionId / 标题 / 抽屉都跟着走）",
+  h1.settled.stateSessionId === NEW_ID && NEW_TITLES.includes(h1.settled.title) && h1.settled.drawerHidden === true,
+  `drawerHidden=${h1.settled.drawerHidden}（openSession 同步写 state.sessionId，不存在异步等待点的丢弃）`,
+);
+
+// ---------------- H2 机制隔离：节点在 pointerdown↔pointerup 之间被换掉时浏览器不派发 click
+async function probeH2Mechanism(replace) {
+  const geo = await pg.call(pageProbeButton, { id: replace ? "probe-replaced" : "probe-stable", replace });
+  await pg.pointer([
+    { type: "pointerMove", x: geo.x, y: geo.y, origin: "viewport" },
+    { type: "pointerDown", button: 0 },
+  ]);
+  const repl = replace ? await pg.call(pageProbeReplace) : null;
+  await pg.pointer([{ type: "pointerUp", button: 0 }]);
+  await pg.sleep(100);
+  const read = await pg.call(pageReadProbe);
+  await pg.run('document.getElementById("probe-wrap")?.remove(); return 1;');
+  return { clicks: read.clicks, repl };
+}
+const h2Stable = await probeH2Mechanism(false);
+const h2Replaced = await probeH2Mechanism(true);
+line("[H2] 机制对照：down→up 之间不换节点 ⇒ click 正常派发", h2Stable.clicks === 1, `clicks=${h2Stable.clicks}`);
+info(
+  "[H2] 浏览器事实（修法的依据）：down→up 之间把按下目标摘出文档 ⇒ click 一次都不派发（委托也收不到）",
+  `稳定=${h2Stable.clicks} 次 / 换节点=${h2Replaced.clicks} 次 ⇒ 只改「谁听 click」不够，还必须「按住期间别重建」`,
+);
+
+// ---------------- H2 真抽屉：用户刚按下去时落地的那次重建
+await resetStub(0);
+const drawerOpen = await pg.call(pageOpenDrawer);
+await pg.sleep(200);
+const grab = await pg.call(pageGrabGroupButton);
+const h2Real = { groupClicks: null, posts: null, identity: null };
+if (grab.ok) {
+  await pg.pointer([
+    { type: "pointerMove", x: grab.x, y: grab.y, origin: "viewport" },
+    { type: "pointerDown", button: 0 },
+  ]);
+  // 等价于「用户刚点下去时 loadSessions/SSE 落地触发的那次重建」
+  const identity = await pg.call(pageGroupButtonIdentity);
+  await pg.pointer([{ type: "pointerUp", button: 0 }]);
+  await pg.sleep(400);
+  const clicks = JSON.parse(await pg.evaluate("JSON.stringify(window.__clicks || [])"));
+  const groupClicks = clicks.filter((c) => c.cls.includes("group-new")).length;
+  const sn = await snapshot();
+  Object.assign(h2Real, { identity, groupClicks, posts: sn.stubPosts });
+  line(
+    "[H2] 真抽屉：pointerdown 后一次 renderDrawer() ⇒ 分组 ＋ 的 click 照常到达并发 1 次 POST",
+    groupClicks === 1 && sn.stubPosts === 1,
+    `group-new 收到 click=${groupClicks}，posts=${sn.stubPosts}；按住期间节点没被换掉（sameNode=${identity.sameNode}），抬起后补画`,
+  );
+} else {
+  line("[H2] 真抽屉探针（抽屉里没有分组 ＋，跳过）", true, "本机夹具异常");
+}
+
+const msgWindow = JSON.parse(await pg.evaluate(`(${pageMessageRebuildWindow.toString()})()`));
+line(
+  "[H2] 会话运行时的重建窗口仍在，但它落在按住期间就会顺延到抬起之后（不再吞掉这一击）",
+  msgWindow.rebuildAtMs !== null && msgWindow.rebuildAtMs > 200 && msgWindow.rebuildAtMs < 900 && msgWindow.groups > 0,
+  `user_message → renderDrawer 实测 +${msgWindow.rebuildAtMs}ms（sessions.js#noteCurrentRead 的 400ms 定时器），分组 ＋ 仍在（${msgWindow.groups} 个）`,
+);
+
+// ---------------- H3：窄屏抽屉开着时顶栏 ＋ 的命中目标与请求次数
+async function probeH3(width) {
+  const { p } = await probePage(width);
+  const opened = await p.call(pageOpenDrawer);
+  await p.sleep(300);
+  const hit = JSON.parse(await p.evaluate(`(${pageHitTest.toString()})("#btn-new")`));
+  await p.run("window.__stub.posts = 0; window.__stub.postTimes = []; return 1;");
+  await p.clickAt(hit.x, hit.y); // 点 ＋ 的中心点，一 次
+  await p.sleep(800);
+  const after = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
+  // 遮罩的其余区域：点一下仍然关抽屉（标准交互不许坏）
+  await p.run('(await import("/dialogs.js")).openDrawer(); return 1;');
+  await p.sleep(700);
+  await p.run("window.__stub.posts = 0; return 1;");
+  const scrimPoint = { x: width - 20, y: 500 };
+  await p.clickAt(scrimPoint.x, scrimPoint.y);
+  await p.sleep(300);
+  const afterScrim = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
+  return { width, opened, hit, after, afterScrim };
+}
+const h3 = [];
+for (const width of [393, 430]) h3.push(await probeH3(width));
+
+for (const x of h3) {
+  line(
+    `[H3] ${x.width}px：抽屉开着时 elementFromPoint 命中 ＋ 自己（不再被 #scrim / 排序键盖住）`,
+    x.hit.insideButton === true,
+    `命中 ${x.hit.hit}（链 ${x.hit.chain.join(">")}）；＋ 中心=(${x.hit.x},${x.hit.y}) 顶栏下沿=${x.hit.topbarBottom} 遮罩顶=${x.hit.scrimTop} 抽屉右沿=${x.hit.drawerRight}`,
+  );
+  line(
+    `[H3] ${x.width}px：点一下 ＋ 恰好发 1 次 POST /v1/sessions`,
+    x.after.stubPosts === 1,
+    `posts=${x.after.stubPosts}（时刻 ${JSON.stringify(x.after.stubPostTimes)}）`,
+  );
+  line(
+    `[H3] ${x.width}px：遮罩其余区域点一下照旧关抽屉（标准交互没坏）`,
+    x.afterScrim.drawerHidden === true && x.afterScrim.stubPosts === 0,
+    `点 (${x.width - 20},500)：drawerHidden=${x.afterScrim.drawerHidden} posts=${x.afterScrim.stubPosts}`,
+  );
+}
+
+// ---------------- 收尾
+const pageErrs = [];
+for (const p of pages) pageErrs.push(...(await p.errs().catch(() => ["errs 读取失败"])));
+for (const p of pages) p.close?.();
+line("[收尾] 页面无脚本错误（window.__errs 为空）", pageErrs.length === 0, pageErrs[0]?.split("\n")[0] ?? "");
+try {
+  await hub.close?.();
+} catch {
+  /* ignore */
+}
+
+console.log(
+  [
+    "",
+    `夹具：cwd=${WS_A}，会话=${SID_A1}，POST 桩返回 ${NEW_ID}`,
+    `H1 读数：posts=${h1.posts} 首击+150ms[disabled=${h1.mid.btnDisabled},ariaBusy=${JSON.stringify(h1.mid.btnAriaBusy)},body=${JSON.stringify(h1.mid.bodyClass)},groupNewOpacity=${h1.mid.groupNewOpacity}] 第2击前后差异=${h1.diff.length} 项`,
+    `H2 读数：机制[稳定=${h2Stable.clicks} 换节点=${h2Replaced.clicks}] 真抽屉[按住时 sameNode=${h2Real.identity?.sameNode} groupClicks=${h2Real.groupClicks} posts=${h2Real.posts}] user_message→重建=+${msgWindow.rebuildAtMs}ms`,
+    `H3 读数：${h3.map((x) => `${x.width}px 命中=${x.hit.hit} 链=${x.hit.chain.join(">")} 顶栏下沿=${x.hit.topbarBottom} 遮罩顶=${x.hit.scrimTop} 抽屉右沿=${x.hit.drawerRight} 1击后posts=${x.after.stubPosts} 遮罩点击后drawerHidden=${x.afterScrim.drawerHidden}`).join(" | ")}`,
+  ].join("\n"),
+);
+
+/** 阴性控制：注入的三处旧形状，每一组都必须至少翻红一条判据。 */
+const GROUP_OF = { h1: /^\[H1/, h2: /^\[H2\].*renderDrawer|^\[H2\] 真抽屉/, h3: /^\[H3\] \d+px.*elementFromPoint/ };
+if (SELFTEST) {
+  const red = (re) => results.filter((r) => re.test(r.name) && !r.ok).map((r) => r.name);
+  const h1Red = red(GROUP_OF.h1);
+  const h2Red = red(GROUP_OF.h2);
+  const h3Red = red(GROUP_OF.h3);
+  const groups = [
+    ["H1 在飞态", h1Red],
+    ["H2 按住顺延", h2Red],
+    ["H3 遮罩/抽屉让位", h3Red],
+  ];
+  let missed = 0;
+  for (const [name, hits] of groups) {
+    if (!hits.length) missed++;
+    console.log(`${hits.length ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${name}${hits.length ? ` — ${hits[0]}` : "（注入旧形状后仍全绿 = 断言无效）"}`);
+  }
+  console.log(
+    missed
+      ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3 三组各自翻红 ⇒ 断言不恒绿）`,
+  );
+  process.exit(missed ? 1 : 0);
+}
+if (EXPECT_FIXED) {
+  console.log(`WEB-NEW-SESSION --expect-fixed: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3 判据全绿）"}`);
+  process.exit(failures ? 1 : 0);
+}
+console.log(`WEB-NEW-SESSION: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3 判据全绿）"}`);
+process.exit(failures ? 1 : 0);

@@ -37,6 +37,7 @@ import {
 } from "./model.js";
 import {
   applyWorkspaceSortButton,
+  bindDrawerList,
   initialSearchBackfill,
   nextSearchBackfill,
   recordSearchBackfillPage,
@@ -484,6 +485,9 @@ async function runSearchBackfill(chain) {
 
 /** 会话列表入口：新建、刷新、加载更早、搜索（由 app.js#wire 调用）。 */
 export function bindSessions() {
+  // 抽屉列表的点击一律走 `#session-list` 上的一次委托（行元素只写 data-cwd/data-id）：
+  // renderDrawer 每次整棵重画，行级监听会跟着节点一起没掉（dispatch-r3 WN2 H2）。
+  bindDrawerList();
   $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));

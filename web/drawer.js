@@ -306,7 +306,82 @@ function buildLineageLine(row) {
   return wrap;
 }
 
+/**
+ * 抽屉列表的事件委托 + 「按住」跟踪：由 sessions.js#bindSessions 调一次（只绑一次，wire 层装配）。
+ *
+ * 为什么是委托：`renderDrawer()` 每次都 `#session-list.textContent = ""` 整棵重画，挂在行上的监听
+ * 会跟着节点一起消失。稳定的是容器本身（index.html 里的 `#session-list` 不换），所以监听只绑它一个，
+ * 行元素只写 `data-cwd` / `data-id`。在抽屉外（关着、没渲染）不可能误触发：委托挂在容器上，
+ * 不是 `document`。
+ */
+export function bindDrawerList() {
+  // 按住期间的重建顺延（见 renderDrawer 首段）：捕获阶段记「有指针按着」。
+  addEventListener("pointerdown", () => {
+    pointerPressed = true;
+  }, true);
+  addEventListener("pointerup", releasePointerPress, true);
+  addEventListener("pointercancel", releasePointerPress, true);
+  $("session-list").addEventListener("click", onSessionListClick);
+}
+
+/** 抽屉列表里的点击：从 `event.target` 往上找最近的那一种行元素（行内 ⋮ 优先于整行）。 */
+function onSessionListClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  const add = target.closest(".group-new");
+  if (add) {
+    event.stopPropagation();
+    newSessionIn(add.dataset.cwd);
+    return;
+  }
+  const groupMore = target.closest(".group-more");
+  if (groupMore) {
+    event.stopPropagation();
+    toggleGroupMenu(groupMore);
+    return;
+  }
+  const more = target.closest(".session-more");
+  if (more) {
+    event.stopPropagation();
+    toggleSessionMenu(more, more.dataset.id);
+    return;
+  }
+  const all = target.closest(".show-all");
+  if (all) {
+    state.expandedGroups.add(all.dataset.cwd ?? "");
+    renderDrawer();
+    return;
+  }
+  const item = target.closest(".session-item");
+  if (item) openSession(item.dataset.id);
+}
+
+/**
+ * 按住跟踪的真因：一次点击的 pointerdown→pointerup 之间把按下目标从文档里摘掉，浏览器就**根本不派发**
+ * click（Firefox/Blink 一致；实测见 `test/web-new-session.mjs` 的 H2 对照：换节点后 click 0 次，连
+ * `document` 都收不到）。现实里这样的窗口每个都会点击丢：`openDrawer()` → `loadSessions()` 的首次画，
+ * 以及会话在跑时每条 `user_message` 触发的 400ms 重建（sessions.js#noteCurrentRead）。
+ * 所以按住期间只记一笔，抬起来再补画 —— 委托保证监听不丢，这条保证事件不丢，两者缺一不可。
+ */
+let pointerPressed = false;
+let renderDeferred = false;
+
+/** 抬起/取消：补画一次被顺延的渲染。`setTimeout` 不能省：这次 pointerup 之后浏览器还要在同一个任务里
+ *  派发 click，同步重建会把刚救回来的 click 再摘掉一次。 */
+function releasePointerPress() {
+  if (!pointerPressed) return;
+  pointerPressed = false;
+  if (!renderDeferred) return;
+  renderDeferred = false;
+  setTimeout(renderDrawer, 0);
+}
+
 export function renderDrawer() {
+  if (pointerPressed) {
+    renderDeferred = true;
+    return;
+  }
+  renderDeferred = false;
   const list = $("session-list");
   list.textContent = "";
   const needle = state.search.trim().toLowerCase();
@@ -386,18 +461,17 @@ export function renderDrawer() {
     activeDot.title = "该工作区有活跃会话";
     activeDot.setAttribute("aria-label", "该工作区有活跃会话");
     toggle.append(cwd, path, count, activeDot);
-    // 同一仓库直接开新会话：不再弹「再选一次工作区」的表单（目标 cwd 已知）
+    // 同一仓库直接开新会话：不再弹「再选一次工作区」的表单（目标 cwd 已知）。
+    // 行上只写 `data-cwd`，监听挂在稳定的 `#session-list`（见 bindDrawerList）：renderDrawer 每次都把
+    // 整棵列表清空重画，行级监听会跟着节点一起没掉（dispatch-r3 WN2 H2）。
     const add = document.createElement("button");
     add.type = "button";
     add.className = "group-new";
+    add.dataset.cwd = group.cwd;
     add.textContent = "＋";
     add.title = `在 ${groupLabel} 新建会话`;
     add.setAttribute("aria-label", `在 ${groupLabel} 新建会话`);
-    add.addEventListener("click", (event) => {
-      event.stopPropagation();
-      newSessionIn(group.cwd);
-    });
-    // 工作区组头 ⋮（对齐安卓工作区长按菜单）：复用 openMenuAt(anchor) 定点定位
+    // 工作区组头 ⋮（对齐安卓工作区长按菜单）：复用 openMenuAt(anchor) 定点定位；同一个容器同一个重建窗口
     const more = document.createElement("button");
     more.type = "button";
     more.className = "group-more";
@@ -405,10 +479,6 @@ export function renderDrawer() {
     more.dataset.cwd = group.cwd;
     more.title = `${groupName} 更多操作`;
     more.setAttribute("aria-label", `${groupName} 更多操作`);
-    more.addEventListener("click", (event) => {
-      event.stopPropagation();
-      toggleGroupMenu(more);
-    });
     head.append(toggle, add, more);
     list.append(head);
 
@@ -477,19 +547,16 @@ export function renderDrawer() {
       body.append(name, line);
       const lineageLine = buildLineageLine(row);
       if (lineageLine) body.append(lineageLine);
-      // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话
+      // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话（同样交给 bindDrawerList 的委托）
       const rowMore = document.createElement("button");
       rowMore.type = "button";
       rowMore.className = "session-more";
       rowMore.textContent = "⋮";
+      rowMore.dataset.id = row.id;
       rowMore.title = `${name.textContent} 更多操作`;
       rowMore.setAttribute("aria-label", rowMore.title);
-      rowMore.addEventListener("click", (event) => {
-        event.stopPropagation();
-        toggleSessionMenu(rowMore, row.id);
-      });
+      item.dataset.id = row.id;
       item.append(mark, body, rowMore);
-      item.addEventListener("click", () => openSession(row.id));
       rows.append(item);
     }
 
@@ -498,11 +565,8 @@ export function renderDrawer() {
       const all = document.createElement("button");
       all.type = "button";
       all.className = "show-all";
+      all.dataset.cwd = group.cwd;
       all.textContent = `显示全部 ${group.rows.length} 个会话`;
-      all.addEventListener("click", () => {
-        state.expandedGroups.add(group.cwd);
-        renderDrawer();
-      });
       rows.append(all);
     }
   }

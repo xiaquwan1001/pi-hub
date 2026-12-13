@@ -173,6 +173,26 @@ function openNewSession(cwd) {
 let creatingSession = false;
 
 /**
+ * 在飞态的可见面：＋ 进 pending（`disabled` + `aria-busy`），`<body>` 挂 `creating-session`
+ * 让抽屉里每个分组 ＋ 一起变灰（它们是 renderDrawer 每次重画的，挂不了 disabled）。
+ *
+ * 为什么要它：`creatingSession` 守卫在请求期间会**静默**丢掉第二次点击 —— 首击到界面切换之间有
+ * 0.7–2s 的零反馈空窗（用户报的「按一次没反应，必须按两次」）。加上可见的 pending 态后，
+ * 第二击落在 disabled 按钮上时浏览器本就不派发 click，观感从「按了没动」变成「按钮灰着，正在建」。
+ * 守卫一字未动：同一个开关、同一处拦截，仍然不会因为连点建出两个会话。
+ */
+function setCreateBusy(on) {
+  for (const id of ["btn-new", "btn-rail-new"]) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.disabled = on;
+    if (on) btn.setAttribute("aria-busy", "true");
+    else btn.removeAttribute("aria-busy");
+  }
+  document.body.classList.toggle("creating-session", on);
+}
+
+/**
  * 新建会话的唯一实现（顶部/分组 ＋ 直达 与 抽屉表单提交 共用一份）。
  * 先校验目录再 POST，避免把「不存在/不是目录」的路径送进 registry。
  * 守卫放这里而不是各入口：组头＋ 在飞时表单里回车也不能再发一次 POST。
@@ -206,6 +226,7 @@ export async function newSessionIn(cwd) {
   }
   if (creatingSession) return;
   $("new-error").hidden = true;
+  setCreateBusy(true);
   try {
     const session = await createSessionIn(target);
     setNewSessionOpen(false);
@@ -216,6 +237,8 @@ export async function newSessionIn(cwd) {
     const error = $("new-error");
     error.textContent = `新建失败：${err.message}`;
     error.hidden = false;
+  } finally {
+    setCreateBusy(false);
   }
 }
 
@@ -346,6 +369,8 @@ export function bindSessionActions() {
     const model = $("new-model").value;
     const error = $("new-error");
     error.hidden = true;
+    // 与 ＋ 直达同一份在飞态：表单提交时 ＋ 也灰着，两个入口的观感不再一边有反馈一边静默
+    setCreateBusy(true);
     try {
       const session = await createSessionIn(cwd, model);
       setNewSessionOpen(false);
@@ -353,6 +378,8 @@ export function bindSessionActions() {
     } catch (err) {
       error.textContent = `新建失败：${err.message}`;
       error.hidden = false;
+    } finally {
+      setCreateBusy(false);
     }
   });
   // 会话行 ⋮ 菜单（W3）：每一项都作用于**该行**会话；顶栏 ⋯ 仍作用于当前会话

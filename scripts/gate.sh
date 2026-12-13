@@ -190,6 +190,9 @@ if [ "$MODE" = "all" ]; then
   # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
   run_step "web-drafts" 300 node "$HUB/test/web-drafts.mjs"
   run_step "web-drafts:selftest" 300 node "$HUB/test/web-drafts.mjs" --selftest
+  # 新建会话「按一次没反应/必须按两次」（dispatch-r3 WN2）：真 Firefox + 真抽屉，缺 Firefox ⇒ 77
+  run_step "web-new-session" 420 node "$HUB/test/web-new-session.mjs"
+  run_step "web-new-session:selftest" 420 node "$HUB/test/web-new-session.mjs" --selftest
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   step_smoke
 fi

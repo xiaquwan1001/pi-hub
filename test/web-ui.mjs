@@ -126,7 +126,7 @@ check("抽屉底部是收起态切换按钮", html.includes('id="btn-new-session
 check("新建表单默认收起", /<form id="new-session"[^>]*hidden/.test(html));
 check("表单收起时 display:none", /\.new-session\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 check("分组标题有 + 按钮样式", /\.group-title\s+\.group-new\s*\{/.test(css));
-check("分组 + 直达建会话（不再弹选工作区表单）", /newSessionIn\(group\.cwd\)/.test(app) && !/openNewSession\(group\.cwd\)/.test(app));
+check("分组 + 直达建会话（不再弹选工作区表单）", /newSessionIn\(add\.dataset\.cwd\)/.test(app) && !/openNewSession\(group\.cwd\)/.test(app));
 check("顶栏 + 用当前会话 cwd（直达）", /btn-new"\)\.addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd/.test(app));
 
 // ---------- 6) 静态路由放行新模块 ----------
@@ -705,8 +705,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       /state\.recentWorkspaces = touchRecentWorkspace\(/.test(app),
   );
   check("X7 排序键样式与刷新键同族（.drawer-sort 30×30）", /\.drawer-head \.drawer-sort\s*\{[^}]*width:\s*30px/.test(css));
-  // W3：会话行 ⋮ + 菜单顺序
-  check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /event\.stopPropagation\(\);\s*\n\s*toggleSessionMenu\(rowMore, row\.id\)/.test(app));
+  // W3：会话行 ⋮ + 菜单顺序（dispatch-r3 WN2：行上不再挂监听，改成 data-id + #session-list 上的委托）
+  check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /rowMore\.dataset\.id = row\.id;/.test(app) && /toggleSessionMenu\(more, more\.dataset\.id\)/.test(app));
   check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
   check("W3 删非当前会话只刷新列表", /if \(id !== state\.sessionId\) \{[\s\S]{0,160}renderDrawer\(\);\s*\n\s*return;/.test(app));
   check("W3 删除二次确认带会话名", /window\.confirm\(`删除会话「\$\{label\}」/.test(app));
@@ -1788,6 +1788,156 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WG ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// WN2：新建会话「按一次没反应、必须按两次」的三条修法（dispatch-r3 WN 取证 → WN2 修复）。
+// 为什么静态：行为面（真点击、elementFromPoint、POST 次数）在 `test/web-new-session.mjs`（真 Firefox）；
+// 这里只钉「三条修法的形状」，防止后续重构悄悄退回旧形状（行级监听 / 无在飞态 / 遮罩铺满）。
+const WN2_BASE = {
+  css,
+  actions: read("web/actions.js"),
+  sessions: read("web/sessions.js"),
+  drawer: read("web/drawer.js"),
+  dialogs: read("web/dialogs.js"),
+};
+
+function wn2Checks({ css, actions, sessions, drawer, dialogs }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  // 只取 newSessionIn 的函数体（`bindSessionActions` 里也有 setCreateBusy(true)，跨函数切片会假绿）
+  const newSessionSrc = actions.slice(actions.indexOf("export async function newSessionIn("));
+  const newSessionBody = newSessionSrc.slice(0, newSessionSrc.indexOf("\n}\n") + 3);
+
+  // H1：静默吞点击 → 可见的在飞态（守卫本身一字未动）
+  check("WN2 H1 防连点守卫仍在（在飞时不发第二个 POST）", /if \(creatingSession\) return;/.test(newSessionBody));
+  check(
+    "WN2 H1 在飞态可见：setCreateBusy(true) 在 try 之前、finally 里收回",
+    /setCreateBusy\(true\);\s*\n\s*try \{/.test(newSessionBody) && /\} finally \{\s*\n\s*setCreateBusy\(false\);\s*\n\s*\}/.test(newSessionBody),
+  );
+  check(
+    "WN2 H1 setCreateBusy = disabled + aria-busy + body.creating-session",
+    /function setCreateBusy\(on\) \{/.test(actions) &&
+      /btn\.disabled = on;/.test(actions) &&
+      /setAttribute\("aria-busy", "true"\)/.test(actions) &&
+      /classList\.toggle\("creating-session", on\)/.test(actions),
+  );
+  check("WN2 H1 表单提交与 ＋ 直达共用同一份在飞态", (actions.match(/setCreateBusy\(true\);/g) ?? []).length === 2);
+  check("WN2 H1 抽屉分组 ＋ 在飞时置灰（body.creating-session .group-new）", /body\.creating-session \.group-new \{[^}]*opacity:/.test(css));
+
+  // H2：每渲染重建的行级监听 → 稳定容器上的一次委托 + 按住期间顺延重建
+  check(
+    "WN2 H2 分组 ＋ 只写 data-cwd，不再每行 addEventListener",
+    /add\.dataset\.cwd = group\.cwd;/.test(drawer) && !/add\.addEventListener\("click"/.test(drawer),
+  );
+  check(
+    "WN2 H2 会话行 / 行内 ⋮ / 显示全部 也只写 data-id / data-cwd",
+    /item\.dataset\.id = row\.id;/.test(drawer) &&
+      /rowMore\.dataset\.id = row\.id;/.test(drawer) &&
+      /all\.dataset\.cwd = group\.cwd;/.test(drawer) &&
+      !/item\.addEventListener\("click"/.test(drawer) &&
+      !/rowMore\.addEventListener\("click"/.test(drawer) &&
+      !/all\.addEventListener\("click"/.test(drawer),
+  );
+  check(
+    "WN2 H2 委托挂在稳定的 #session-list 上（四种行各有 closest）",
+    /\$\("session-list"\)\.addEventListener\("click", onSessionListClick\)/.test(drawer) &&
+      [".group-new", ".session-item", ".session-more", ".show-all"].every((sel) => drawer.includes(`closest("${sel}")`)),
+  );
+  check(
+    "WN2 H2 委托不是全局 document 监听（抽屉关着不误触发）",
+    !/document\.addEventListener\("click"/.test(drawer) && !/(?:^|\n)addEventListener\("click"/.test(drawer),
+  );
+  check(
+    "WN2 H2 按住期间顺延重建（down→up 之间不摘掉按下目标，浏览器才派发 click）",
+    /if \(pointerPressed\) \{\s*\n\s*renderDeferred = true;\s*\n\s*return;\s*\n\s*\}/.test(drawer) &&
+      /addEventListener\("pointerup", releasePointerPress, true\)/.test(drawer) &&
+      /setTimeout\(renderDrawer, 0\)/.test(drawer),
+  );
+  check("WN2 H2 委托由 sessions.js#bindSessions 装配一次", /bindDrawerList\(\);/.test(sessions) && /export function bindDrawerList\(\) \{/.test(drawer));
+
+  // H3：遮罩盖不住顶栏、抽屉盖不住 ＋（393 / 430 CSS px）
+  check(
+    "WN2 H3 遮罩从顶栏下沿开始（与 .topbar 的 min-height 共用 --topbar-h）",
+    /\.scrim \{[^}]*inset: calc\(var\(--topbar-h\) \+ var\(--safe-top\)\) 0 0;/.test(css) &&
+      /\.topbar \{[^}]*min-height: calc\(var\(--topbar-h\) \+ var\(--safe-top\)\);/.test(css),
+  );
+  check(
+    "WN2 H3 抽屉宽度给顶栏 ＋ 让位（100vw - 92px，不再用 86vw）",
+    /\.drawer \{[^}]*width: min\(calc\(100vw - 92px\), 360px\);/.test(css),
+  );
+  check("WN2 H3 点遮罩仍关抽屉（其余区域是标准交互）", dialogs.includes('$("scrim").addEventListener("click", closeDrawer)'));
+  return results;
+}
+
+for (const result of wn2Checks(WN2_BASE)) check(result.name, result.ok, result.detail);
+
+// WN2 阴性控制：每条断言把对应修法改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "actions",
+      needle: "在飞态可见",
+      mutate: (text) => text.replace("  setCreateBusy(true);\n  try {", "  try {"),
+    },
+    {
+      field: "actions",
+      needle: "setCreateBusy = disabled + aria-busy",
+      mutate: (text) => text.replace("    btn.disabled = on;", "    btn.dataset.busy = String(on);"),
+    },
+    {
+      field: "css",
+      needle: "抽屉分组 ＋ 在飞时置灰",
+      mutate: (text) => text.replace("body.creating-session .group-new {", "body.creating-session .group-new-legacy {"),
+    },
+    {
+      field: "drawer",
+      needle: "分组 ＋ 只写 data-cwd",
+      mutate: (text) =>
+        text.replace(
+          "    add.dataset.cwd = group.cwd;",
+          "    add.addEventListener(\"click\", () => newSessionIn(group.cwd));",
+        ),
+    },
+    {
+      field: "drawer",
+      needle: "会话行 / 行内 ⋮ / 显示全部",
+      mutate: (text) => text.replace("      item.dataset.id = row.id;", "      item.addEventListener(\"click\", () => openSession(row.id));"),
+    },
+    {
+      field: "drawer",
+      needle: "委托挂在稳定的 #session-list 上",
+      mutate: (text) => text.replace('$("session-list").addEventListener("click", onSessionListClick);', 'document.addEventListener("click", onSessionListClick);'),
+    },
+    {
+      field: "drawer",
+      needle: "按住期间顺延重建",
+      mutate: (text) => text.replace("  if (pointerPressed) {\n    renderDeferred = true;\n    return;\n  }\n", ""),
+    },
+    {
+      field: "css",
+      needle: "遮罩从顶栏下沿开始",
+      mutate: (text) => text.replace("inset: calc(var(--topbar-h) + var(--safe-top)) 0 0;", "inset: 0;"),
+    },
+    {
+      field: "css",
+      needle: "抽屉宽度给顶栏 ＋ 让位",
+      mutate: (text) => text.replace("width: min(calc(100vw - 92px), 360px);", "width: min(86vw, 360px);"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WN2_BASE[control.field]);
+    const applied = mutated !== WN2_BASE[control.field];
+    const results = wn2Checks({ ...WN2_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WN2 ${control.needle}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

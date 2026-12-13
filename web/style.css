@@ -21,6 +21,9 @@
   /* 窄屏没有常驻侧栏（抽屉是浮层）⇒ 0px：☰ 的 `left: calc(var(--sidebar) + 10px)` 落到 10px，
      与窄屏顶栏的 48px 左侧让位对齐。宽屏由 @media (min-width:900px) 改成 300px。 */
   --sidebar: 0px;
+  /* 顶栏高度（不含安全区）：与 `.topbar` 的 `min-height` 共用同一个数，遮罩才能恰好从它下沿开始。
+     实测 47px（8+8 padding + 30 内容），取 48 留 1px 容差。 */
+  --topbar-h: 48px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -233,6 +236,9 @@ select:focus {
   gap: 8px;
   /* 左侧 48px = 让出 fixed 的 #btn-drawer（窄屏顶栏与它在同一行） */
   padding: calc(8px + var(--safe-top)) 10px 8px 48px;
+  /* 高度与 `--topbar-h` 锁定：窄屏遮罩从 `--topbar-h` 下沿开始铺（见 `.scrim`），
+     两边同一个数才能「刚好不盖住顶栏」（dispatch-r3 WN2 H3）。 */
+  min-height: calc(var(--topbar-h) + var(--safe-top));
   background: var(--bg-soft);
   border-bottom: 1px solid var(--line);
 }
@@ -251,6 +257,20 @@ select:focus {
 
 .icon-btn:active {
   background: var(--bg-raise);
+}
+
+/* 新建会话在飞（dispatch-r3 WN2 H1）：＋ 置灰 + 转圈指针。没有这一条时，首击到界面切换之间有
+   0.7–2s 全无反馈（用户报的「按一次没反应」）；第二击又撞上 `creatingSession` 静默 return。 */
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: progress;
+}
+
+/* 抽屉里的分组 ＋ 是 renderDrawer 每次重画的，挂不了 disabled ⇒ 由 `<body>` 上的标记统一置灰，
+   并让点击穿透（落到组头上、不触发任何动作）。 */
+body.creating-session .group-new {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 /* 唯一的侧栏开关：fixed 在窗口左上角（窄屏）/ 内容区顶栏行（宽屏，left 跟 --sidebar 走）
@@ -1572,7 +1592,10 @@ select:focus {
   top: 0;
   left: 0;
   bottom: 0;
-  width: min(86vw, 360px);
+  /* 右端让出 92px = 顶栏右侧那颗 ＋ / ⋯ 的一格（＋ 中心在 W-69px，按钮 34 宽 ⇒ 左沿 W-44px）+ 48px 呼吸。
+     用 `100vw - 92px` 而不是 86vw：手机宽度下 86vw 会盖住顶栏 ＋（393px 时 338 > 324），
+     点 ＋ 命中的是抽屉里的排序键（dispatch-r3 WN2 H3）。宽屏由 @media(min-width:900px) 改成 var(--sidebar)。 */
+  width: min(calc(100vw - 92px), 360px);
   background: var(--bg-soft);
   border-right: 1px solid var(--line);
   z-index: 40;
@@ -2185,7 +2208,10 @@ select:focus {
 
 .scrim {
   position: fixed;
-  inset: 0;
+  /* 从**顶栏下沿**开始，不盖顶栏：窄屏抽屉开着时顶栏的 ＋ / ⋯ 必须可点（dispatch-r3 WN2 H3）。
+     以前 inset:0 ⇒ 430px 手机上点 ＋ 命中的是遮罩，第一击只关抽屉 = 「按一次没反应」。
+     其余区域照旧铺满：点遮罩关抽屉（`#scrim` 的 click → closeDrawer，dialogs.js）一字未动。 */
+  inset: calc(var(--topbar-h) + var(--safe-top)) 0 0;
   background: rgba(0, 0, 0, 0.5);
   z-index: 35;
 }
