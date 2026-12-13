@@ -387,7 +387,6 @@ function linkModules() {
   });
   actions.link({
     closeAnchoredMenu: dialogs.closeAnchoredMenu,
-    rewindLastTurn: dialogs.rewindLastTurn,
     sessionMenuTarget: dialogs.sessionMenuTarget,
     setSidebarCollapsed: dialogs.setSidebarCollapsed,
     showDrawer: dialogs.showDrawer,

@@ -65,25 +65,23 @@
         <button id="btn-menu" class="icon-btn" type="button" aria-label="更多">⋯</button>
       </header>
 
-      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：以前分叉/回滚/压缩/导出/分享/用量
-           全压在 ⋯ 里，网页上要两步才点得到；这里把最常用的直接摊在会话栏下方，
-           任何一屏都不需要展开菜单。窄屏横向可滚（不换行挤掉标题）。 -->
+      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：**只放本会话级**的键（压缩 / 用量 + 右侧两个徽标）。
+           分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
+           导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。窄屏横向可滚（不换行挤掉标题）。 -->
       <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
-        <button id="act-fork" class="act" type="button" title="复制当前分支为新会话（原会话保留）">⑂ 分叉</button>
-        <button id="act-rewind" class="act" type="button" title="回滚到上一条用户消息：分叉新分支并把原文回填输入框">↺ 回滚</button>
         <button id="act-compact" class="act" type="button" title="压缩上下文（保留最近的对话）">◱ 压缩</button>
-        <button id="act-export" class="act" type="button" title="导出会话为 HTML 文件">↧ 导出</button>
-        <button id="act-share" class="act" type="button" title="分享会话（复制链接 / 下载）">⇪ 分享</button>
         <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
         <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
         <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
         <span id="agent-slot" class="agent-slot" hidden title="本会话的子代理（点开看清单）"></span>
       </div>
 
-      <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：分叉/回滚/压缩/导出/分享/用量已经在
-           顶栏下方的直达条里（同一动作全屏只留一个入口），菜单里不再重复一份。 -->
+      <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：压缩/用量已经在顶栏下方的直达条里，
+           分叉/回滚在每轮回答末尾，菜单里不再重复一份（同一动作全屏只留一个入口）。
+           导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。 -->
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button">重命名会话</button>
+        <button id="btn-export" type="button">导出 / 分享 HTML</button>
         <!-- 「收起全部过程」：思考块 + 工具卡一次性收成一行行标题，再次点是「展开全部过程」。
              文案由 processFoldLabel(folded) 给，状态落 localStorage（pihub.processFolded，按会话记）。 -->
         <button id="btn-process-fold" type="button">收起全部过程</button>

@@ -417,16 +417,19 @@ export function flushPatch(item) {
 }
 
 /**
- * 每轮回答末尾的直达按键（对齐安卓 TurnActions / PLAN mobile-r12 F1）：
+ * 每轮回答末尾的直达按键（对齐安卓 `TurnActions.kt#ReplyQuickActions`）：
  * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条定稿的 assistant（见 `turnTails`）；
  * 本轮没有正文（被 abort 的空回答 / 只跑了工具）时只留「回滚（撤回本轮）」与分叉。
+ *
+ * **分叉 / 回滚只在这里出现**（2026-12-13 用户：「他们应该只在每一个调用的末尾出现」）：
+ * 顶栏会话操作条不再常驻这两颗键。键序与安卓同表：复制 / 朗读 / 用量 / 分叉 / 回滚。
  */
 const TURN_ACTION_DEFS = [
   { act: "copy", label: "复制", title: "复制这条回答全文" },
   { act: "speak", label: "朗读", title: "朗读 / 停止（浏览器 TTS）" },
+  { act: "usage", label: "用量", title: "这一轮的用量" },
   { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },
   { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },
-  { act: "usage", label: "用量", title: "这一轮的用量" },
 ];
 
 export function syncTurnActions() {
@@ -471,6 +474,10 @@ export function syncTurnActions() {
     if (speak) speak.textContent = state.speakingItem === item ? "停止" : "朗读";
     const usage = refs.actions.querySelector('[data-act="usage"]');
     if (usage) usage.hidden = !item.usage;
+    // 分叉/回滚都要落到「这一轮的 user 消息」上（服务端按 entryId / userIndex 分叉）：
+    // 会话首条 assistant（前面没有 user）就没地方可分 —— 与安卓 `canFork` / `rollbackEntryId` 同口径。
+    const fork = refs.actions.querySelector('[data-act="fork"]');
+    if (fork) fork.hidden = !tail.user;
     const rewind = refs.actions.querySelector('[data-act="rewind"]');
     if (rewind) {
       rewind.hidden = !tail.user;

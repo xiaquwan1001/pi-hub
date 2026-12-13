@@ -10,13 +10,12 @@ import { sessionTitle } from "./model.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let closeAnchoredMenu, rewindLastTurn, sessionMenuTarget, setSidebarCollapsed, showDrawer;
+let closeAnchoredMenu, sessionMenuTarget, setSidebarCollapsed, showDrawer;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({
   closeAnchoredMenu,
-  rewindLastTurn,
   sessionMenuTarget,
   setSidebarCollapsed,
   showDrawer,
@@ -387,20 +386,16 @@ export function bindSessionActions() {
     closeAnchoredMenu();
     await compactSession(id);
   });
-  // 会话操作直达条（顶栏下方）：高频会话动作的**唯一入口**（⋯ 菜单不再重复这 6 项）
-  $("act-fork").addEventListener("click", async () => {
-    if (!state.sessionId) return;
-    await forkSession({ clone: true });
-  });
-  $("act-rewind").addEventListener("click", rewindLastTurn);
+  // 会话操作直达条（顶栏下方）：**只留本会话级**的键 —— 分叉/回滚是「某一轮」的动作，
+  // 在每轮回答末尾（messages.js#TURN_ACTION_DEFS）；导出/分享收在 ⋯ 里（btn-export）。
   $("act-compact").addEventListener("click", async () => {
     await compactSession();
     refreshLiveSettings({ force: true });
   });
-  $("act-export").addEventListener("click", async () => {
-    await exportSession();
-  });
-  $("act-share").addEventListener("click", async () => {
+  // ⋯ 菜单的「导出 / 分享 HTML」：一条入口承担两个语义（导出 HTML → 支持系统分享就分享、
+  // 否则下载），与安卓 H2 同口径；顶栏不再另有「导出」或「分享」两颗重复按钮。
+  $("btn-export").addEventListener("click", async () => {
+    closeAnchoredMenu();
     await shareSession();
   });
   $("btn-delete-session").addEventListener("click", async () => {

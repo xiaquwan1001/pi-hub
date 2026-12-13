@@ -647,7 +647,6 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("朗读用 SpeechSynthesis + 纯文本清洗", app.includes("new SpeechSynthesisUtterance") && app.includes("speechText(item.text)"));
   check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
   check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
-  check("分享入口在直达条（act-share），⋯ 菜单不再重复", /id="act-share"/.test(html) && !html.includes('id="btn-share"'));
 }
 
 // ---------- 27) 跨端对齐 R1（crossalign-r1）：W1/W2/W3/W5/W6 静态锚点 ----------
@@ -711,9 +710,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // 用户的原始诉求：网页按钮藏得太深（分叉/回滚要开 ⋯ 或右键），且抽屉看不到进行中/未读。
 {
   const modelSrc = readModelLayer();
-  // 会话操作直达条：6 个入口 + 槽位徽标，全部在顶栏下方（不在 ⋯ 里）
-  check("会话操作条 6 个直达键都在 HTML 里", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
-  check("直达键全部接线到 app.js 的同一个动作函数", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
+  // 会话操作直达条：只剩**本会话级**的 2 个键 + 槽位徽标（WT 起分叉/回滚在每轮末尾，导出/分享在 ⋯）
+  check("会话操作条只留本会话级的两个键（压缩 / 用量）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)));
+  check("两个会话级键都接线到动作函数", ["act-compact", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
   check("操作条默认 hidden、开会话后显示", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && /\$\("session-actions"\)\.hidden = false/.test(app));
   // 每轮末尾操作行
   check("每轮操作行落点用 model.js 的 turnTails（与安卓同口径）", app.includes("turnTails(state.items") && /export function turnTails\(/.test(modelSrc));
@@ -763,14 +762,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("组头有 .group-live 绿点（纯判据 groupHasActive，且 hidden 由判据驱动）", app.includes("function groupHasActive(group)") && app.includes('activeDot.className = "group-live"') && app.includes("activeDot.hidden = !groupHasActive(group)") && /[^.]\.group-title \.group-live\s*\{/.test(css));
   check("活跃判据覆盖 live / running / 当前会话 streaming", /row\.live === true : Boolean\(row\.live\) \|\| row\.lastStatus === "running"/.test(app) && app.includes("state.streaming || row.live === true"));
   check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
-  // ④ 菜单去重：6 个高频动作只在直达条
-  check("⋯ 菜单不再重复分叉/导出/分享/压缩/用量", !["btn-fork-clone", "btn-export", "btn-share", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/收起全部过程/检查更新/设置/删除/退出）", ["btn-rename", "btn-process-fold", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
+  check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
+  check("⋯ 菜单保留低频入口（重命名/导出分享/收起全部过程/检查更新/设置/删除/退出）", ["btn-rename", "btn-export", "btn-process-fold", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这 6 个 id 不复现」）：#menu 切片里必须正好 6 个 button，多/少都红
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 7 个 button，多/少都红
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 6 个按钮（多一个重复入口就红）", menuButtons === 6, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 7 个按钮（多一个重复入口就红）", menuButtons === 7, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -781,7 +780,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
   check("部分失败提示写明「工作区未移除」", app.includes("可能被其它进程持锁；工作区未移除"));
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
-  check("直达条 6 项仍是高频动作的唯一入口", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
+  check("直达条只留会话级两项（分叉/回滚只在每轮末尾、导出分享只在 ⋯）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)) && !/id="act-(fork|rewind|export|share)"/.test(html));
   check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
 }
 
@@ -1224,6 +1223,87 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("openSession 不重建 #messages 渲染链路（无 renderItemsInto/新渲染入口）", !openFn.includes("renderItemsInto") && openFn.includes("renderMessages();"));
 }
 
+// ---------- WT 顶栏瘦身（2026-12-13 用户报项） ----------
+// 用户原话：「把顶栏重复的按钮移除，比如分叉回滚——他们应该只在每一个调用的末尾出现，更加直观
+// 且客户端统一。并且顶栏的导出/分享语义功能重复，建议收起到三个点的拓展功能。」
+// 判据：顶栏会话条只剩本会话级的键；分叉/回滚只在每轮回答末尾那行（与安卓 TurnActions 同口径）；
+// 导出/分享只留 ⋮ 里一条入口。同 WJ：下面这组能接受任意一份源文本，--selftest 换成旧形状再跑（必红）。
+function wtChecks({ html, css, actions, messages }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const slice = (text, open, close = "</div>") => {
+    const from = text.indexOf(open);
+    const to = from >= 0 ? text.indexOf(close, from) : -1;
+    return from >= 0 && to > from ? text.slice(from, to) : "";
+  };
+  const barHtml = slice(html, '<div id="session-actions"');
+  const menuHtml = slice(html, '<div id="menu"');
+  const barIds = [...barHtml.matchAll(/<button id="([^"]+)"/g)].map((m) => m[1]);
+  const menuIds = [...menuHtml.matchAll(/<button id="([^"]+)"/g)].map((m) => m[1]);
+  const defsFrom = messages.indexOf("const TURN_ACTION_DEFS = [");
+  const defsTo = defsFrom >= 0 ? messages.indexOf("];", defsFrom) : -1;
+  const defsBody = defsFrom >= 0 && defsTo > defsFrom ? messages.slice(defsFrom, defsTo) : "";
+  const defActs = [...defsBody.matchAll(/\{ act: "([a-z]+)"/g)].map((m) => m[1]);
+
+  // ① 顶栏会话条：只剩本会话级两键；分叉/回滚/导出/分享都不再常驻
+  check(
+    "顶栏会话条只剩本会话级两键（压缩 / 用量）",
+    barIds.length === 2 && barIds.every((id) => id === "act-compact" || id === "act-usage"),
+    `bar=[${barIds.join(",")}]`,
+  );
+  check(
+    "顶栏会话条不再常驻分叉/回滚（它们只在每轮末尾）",
+    !/id="act-(fork|rewind)"/.test(barHtml) && !/\$\("act-(fork|rewind)"\)/.test(actions),
+  );
+  check("顶栏会话条不再有导出/分享键", !/id="act-(export|share)"/.test(barHtml) && !/\$\("act-(export|share)"\)/.test(actions));
+
+  // ② 导出/分享：⋮ 里正好一条入口，且确实接在「导出 HTML → 系统分享 → 下载」那条链上
+  const exportEntries = menuIds.filter((id) => /export|share/.test(id));
+  check(
+    "导出/分享收敛为 ⋮ 里一条入口（不重复两颗）",
+    exportEntries.length === 1 && exportEntries[0] === "btn-export" && />导出 \/ 分享 HTML</.test(menuHtml),
+    `menu export entries=[${exportEntries.join(",")}]`,
+  );
+  check(
+    "这条入口接在 shareSession（HTML → Web Share → 降级下载）",
+    /\$\("btn-export"\)\.addEventListener/.test(actions) && actions.includes("await shareSession();"),
+  );
+
+  // ③ 每轮回答末尾的操作条：五键齐全，键序与安卓 ReplyQuickActions 同表
+  check(
+    "每轮回答末尾有操作条（复制/朗读/用量/分叉/回滚 五键）",
+    ["copy", "speak", "usage", "fork", "rewind"].every((act) => defActs.includes(act)) && defActs.length === 5,
+    `defs=[${defActs.join(",")}]`,
+  );
+  check(
+    "键序与安卓同表（复制 / 朗读 / 用量 / 分叉 / 回滚）",
+    defActs.join(",") === "copy,speak,usage,fork,rewind",
+    `defs=[${defActs.join(",")}]`,
+  );
+  check(
+    "操作行挂在回答元素尾部（turn-actions，宿主由 turnTails 算）",
+    messages.includes('row.className = "turn-actions"') && messages.includes("item.el.append(row);") && messages.includes("turnTails(state.items, { streaming: state.streaming })"),
+  );
+  check("分叉/回滚只在这一轮有 user 消息时出现（安卓 canFork/rollbackEntryId 同口径）", messages.includes("fork.hidden = !tail.user;") && messages.includes("rewind.hidden = !tail.user;"));
+  check("CSS 保留每轮操作条样式（.turn-actions）", /(?:^|\n)\.turn-actions\s*\{/.test(css) && /\.turn-actions button\s*\{/.test(css));
+
+  // ④ 能力没丢：抽屉会话行 ⋮ 仍有分叉/导出/分享，活菜单仍有分叉/回滚
+  check(
+    "抽屉会话行 ⋮ 仍保留分叉/导出/分享（只是不在顶栏）",
+    ["btn-session-fork", "btn-session-export", "btn-session-share"].every((id) => html.includes(`id="${id}"`)) &&
+      ["btn-session-fork", "btn-session-export", "btn-session-share"].every((id) => actions.includes(`$("${id}").addEventListener`)),
+  );
+  return results;
+}
+
+const WT_BASE = {
+  html,
+  css,
+  actions: read("web/actions.js"),
+  messages: read("web/messages.js"),
+};
+for (const result of wtChecks(WT_BASE)) check(result.name, result.ok, result.detail);
+
 // ---------- 21) 跳转行 / 原生滚动条 / 「↑ 最早」显隐（WJ） ----------
 // 用户 2026-12-13 三条报项：①「↑ 最早」点一次就消失，必须切会话才回来；②两颗按钮固定在位，
 // 正文一长就遮挡输入区；③最右侧除自绘进度轨外还有一条原生细滚动条。
@@ -1369,6 +1449,104 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// WT 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+// 旧形状 = 用户截图那一版：顶栏常驻分叉/回滚/导出/分享，⋮ 里没有导出/分享。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "html",
+      needle: "顶栏会话条只剩本会话级两键",
+      mutate: (text) =>
+        text.replace(
+          '<button id="act-compact" class="act"',
+          '<button id="act-fork" class="act" type="button" title="复制当前分支为新会话">⑂ 分叉</button>\n        <button id="act-compact" class="act"',
+        ),
+    },
+    {
+      field: "html",
+      needle: "不再常驻分叉/回滚",
+      mutate: (text) =>
+        text.replace(
+          '<button id="act-compact" class="act"',
+          '<button id="act-rewind" class="act" type="button" title="回滚上一条提问">↺ 回滚</button>\n        <button id="act-compact" class="act"',
+        ),
+    },
+    {
+      field: "actions",
+      needle: "不再常驻分叉/回滚",
+      mutate: (text) =>
+        text.replace('  $("act-compact").addEventListener', '  $("act-fork").addEventListener("click", async () => {});\n  $("act-compact").addEventListener'),
+    },
+    {
+      field: "html",
+      needle: "顶栏会话条不再有导出/分享键",
+      mutate: (text) =>
+        text.replace(
+          '<button id="act-usage" class="act"',
+          '<button id="act-share" class="act" type="button" title="分享会话">⇪ 分享</button>\n        <button id="act-usage" class="act"',
+        ),
+    },
+    {
+      field: "html",
+      needle: "导出/分享收敛为 ⋮ 里一条入口",
+      mutate: (text) => text.replace('        <button id="btn-export" type="button">导出 / 分享 HTML</button>\n', ""),
+    },
+    {
+      field: "actions",
+      needle: "这条入口接在 shareSession",
+      mutate: (text) => text.replace('$("btn-export").addEventListener', '$("btn-export-legacy").addEventListener'),
+    },
+    {
+      field: "messages",
+      needle: "五键",
+      mutate: (text) => text.replace('  { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },\n', ""),
+    },
+    {
+      field: "messages",
+      needle: "键序与安卓同表",
+      mutate: (text) =>
+        text.replace(
+          '  { act: "usage", label: "用量", title: "这一轮的用量" },\n  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },',
+          '  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },\n  { act: "usage", label: "用量", title: "这一轮的用量" },',
+        ),
+    },
+    {
+      field: "messages",
+      needle: "操作行挂在回答元素尾部",
+      mutate: (text) => text.replace("turnTails(state.items, { streaming: state.streaming })", "turnTails(state.items, { streaming: false })"),
+    },
+    {
+      field: "messages",
+      needle: "分叉/回滚只在这一轮有 user 消息时出现",
+      mutate: (text) => text.replace("fork.hidden = !tail.user;", "fork.hidden = false;"),
+    },
+    {
+      field: "css",
+      needle: "CSS 保留每轮操作条样式",
+      mutate: (text) => text.replace(".turn-actions {", ".turn-actions-legacy {"),
+    },
+    {
+      field: "html",
+      needle: "抽屉会话行 ⋮ 仍保留分叉/导出/分享",
+      mutate: (text) => text.replace('      <button id="btn-session-fork" type="button">复制为新分支</button>\n', ""),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WT_BASE[control.field]);
+    const applied = mutated !== WT_BASE[control.field];
+    const results = wtChecks({ ...WT_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WT ${control.needle}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );
