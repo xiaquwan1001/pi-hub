@@ -5,6 +5,31 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.36.0 — 2026-12-13（web 子代理只读会话页：点得开、看得见）
+
+**用户 2026-12-13**：「配合 pi-auto 那边协调插件的展示，尤其是怎么看子代理页面——现在子代理状态对客户端完全不可感知」。
+服务端契约在 v0.35.1 已先行（`agents[]` 只增 `childSessionId`/`stepCount`、子会话 `readOnly` + 409 `read_only_session`），
+本版把 web 侧接上（安卓下一版）。
+
+**web：子代理面板行可点 → 只读子代理会话页**
+
+- `web/panels.js`：`#agent-panel` 的行按 `childSessionId` 分两态 —— 有 = `button.agent-row.clickable`（点开子代理页），
+  没有 = `.unopenable`（title 说明原因）。入口 `openChildSession(row)`，`Esc`/「返回父会话」都能关，
+  `syncChildSession(state.sessionId)` 保证切会话即收层。
+- `web/subagent.js`（新，169 行）：拉 `GET /v1/sessions/<childSessionId>/history?limit=100` 画进独立的
+  `#subagent-view` 覆盖层；页头「子代理 · <agent> · <state>」+「只读（续跑请在主机上用 `subagent_resume`）」；
+  `alive` 为真每 2 s 重拉（关层/切会话即停），**不为子会话开 SSE**，404 在层内出文案。
+- **只读是结构性的**：覆盖层里没有输入区/发送键，模块只发 GET，且不 import `sessions.js`/`stream.js`/`composer.js`
+  ⇒ 不切 `state.sessionId`、不碰 `#messages`、父会话的流不被打断。
+- 渲染复用主聊天的同一套渲染项：`web/messages.js` 抽出 `renderItemsInto(box, items, opts)`（`renderMessages`
+  改调它，逐字等价），并加「本轮口径覆盖」`renderOverride` —— 子代理页用自己的 items/窗口/默认模型，
+  **不会套用父会话的模型名与上下文分母**；旁路渲染也不再触发父会话刻度轨道重建。
+- 纯函数在 `web/model.js#subagentRunHeader` + `web/model-blocks.js#subagentChildItems`（node 可测）。
+
+**门**：`test/web-subagent.mjs` 27 条（含 2 条阴性控制）；`test/web-ui.mjs` 429 条（新增 19 条：只读/不切会话/轮询生命周期/旁路口径）；
+`web-modules/web-model/web-build/web-render/web-package` 全 OK；`web-drafts` 真 Firefox 16/16（`--selftest` 7 红）；
+`scripts/gate.sh --fast` PASS；`subagent-visibility-r1/gate.sh --lane web` FAIL=0 SKIP=0。
+
 ## v0.35.1 — 2026-12-13（web 模块体量拆分 + 子代理会话只读契约〔服务端先行〕）
 
 **用户 2026-12-13**：①拆 `web/model.js`（1635 行）与 `web/sessions.js`（829 行）这两处体量债务，
