@@ -26,6 +26,18 @@ const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
 const html = read("web/index.html");
 /**
+ * HTML 区域切片：`open` 到其后第一个 `close` 之间的内层标记。
+ * 「某入口在不在某块里」一律在切片上判，不用跨全文的贪婪 `[\s\S]*`（那只要两个标记在文件里
+ * 先后出现过就绿，位置搬回去也不红）。
+ */
+const regionOf = (text, open, close) => {
+  const from = text.indexOf(open);
+  const to = from >= 0 ? text.indexOf(close, from) : -1;
+  return from >= 0 && to > from ? text.slice(from, to) : "";
+};
+/** 抽屉里的全局区（WG）；下一行 `#session-list` 是它的收尾边界（内部还有嵌套 div，不能用 </div>）。 */
+const globalSettingsHtml = regionOf(html, '<div id="global-settings"', '<div id="session-list"');
+/**
  * 拆模块后「应用源码」= 入口 + 域模块的拼接：断言对象从单文件变成承载实现的那组文件，
  * 语句与行为判据不变（decouple-r3 §2.3 只搬文件，不改行为）。顺序保证跨文件 slice 区间有效。
  */
@@ -625,7 +637,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 25) 设置面最小集（X4：字号 / 主题 / 缓存 / 地址） ----------
 {
-  check("菜单有设置入口", /id="btn-settings"[^>]*>设置</.test(html));
+  check("设置入口在侧边栏全局区（WG 从 ⋯ 菜单搬来）", /id="btn-settings"[^>]*>设置</.test(globalSettingsHtml) && !regionOf(html, '<div id="menu"', "</div>").includes('id="btn-settings"'));
   check("设置弹层含四组入口", /id="settings"/.test(html) && /id="font-scale-chips"/.test(html) && /id="theme-chips"/.test(html) && /id="btn-clear-cache"/.test(html) && /id="settings-origin-form"/.test(html));
   check("字号/主题档位对齐安卓常量", app.includes("FONT_SCALE_CHOICES") && app.includes("THEME_CHOICES") && model.includes('["xxlarge", "特大+"]'));
   check("主题/字号落 documentElement 并持久化", app.includes("document.documentElement.dataset.theme") && app.includes("document.documentElement.dataset.font") && app.includes("STORE_KEYS.theme") && app.includes("STORE_KEYS.fontScale"));
@@ -703,7 +715,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
   // W6：折叠态 rail 按钮顶部连续（不再 last-child margin-top:auto）；2026-12-10 去重后只剩 ＋/⋯
   check("W6 .rail-btn:last-child 不再 margin-top:auto", !/\.rail-btn:last-child\s*\{[^}]*margin-top:\s*auto/.test(css));
-  check("W6 折叠态 2 个 rail 按钮都在 DOM 里（›/🔍 已删）", ["btn-rail-new", "btn-rail-more"].every((id) => html.includes(`id="${id}"`)) && !html.includes("btn-rail-expand") && !html.includes("btn-rail-search"));
+  check("W6 折叠态 rail 按钮都在 DOM 里（＋/⋯/⚙ 全局设置；›/🔍 已删）", ["btn-rail-new", "btn-rail-more", "btn-rail-settings"].every((id) => html.includes(`id="${id}"`)) && !html.includes("btn-rail-expand") && !html.includes("btn-rail-search"));
 }
 
 // ---------- 28) 网页端「直达操作」与幕僚态（web-action-r1） ----------
@@ -764,12 +776,13 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/导出分享/收起全部过程/检查更新/设置/删除/退出）", ["btn-rename", "btn-export", "btn-process-fold", "btn-update", "btn-settings", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("⋯ 菜单保留低频入口（重命名/导出分享/收起全部过程/删除/退出）", ["btn-rename", "btn-export", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 7 个 button，多/少都红
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 5 个 button，多/少都红
+    // （WG 把全局项「检查更新 / 设置」搬去侧边栏 `#global-settings` 后从 7 减到 5）。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 7 个按钮（多一个重复入口就红）", menuButtons === 7, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 5 个按钮（多一个重复入口就红）", menuButtons === 5, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -1059,7 +1072,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   const logoutFn = app.slice(app.indexOf("async function logout("), app.indexOf("async function checkUpdate("));
 
   // 1) 徽标位置与元素
-  check("index.html：#agent-slot 在 #session-actions 内、#live-slot 右边", actions.includes('id="agent-slot"') && actions.indexOf('id="live-slot"') < actions.indexOf('id="agent-slot"'));
+  check("index.html：#agent-slot 在 #session-actions 内（#live-slot 已搬去侧栏全局区）", actions.includes('id="agent-slot"') && !actions.includes('id="live-slot"') && globalSettingsHtml.includes('id="live-slot"'));
   check("index.html：#agent-panel 是 .menu（复用 openMenuAt 定位，并在 .app 外）", /<div id="agent-panel" class="menu agent-panel" hidden>/.test(html) && html.indexOf('id="agent-panel"') > html.indexOf('id="live-menu"'));
   check("index.html：面板清单用 live-menu-list（小屏内部滚动）", html.includes('id="agent-panel-list" class="live-menu-list agent-panel-list"'));
 
@@ -1547,6 +1560,234 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WT ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- WG 全局设置搬侧边栏（2026-12-13 用户报项） ----------
+// 用户原话：「顶栏的活跃会话数/会话上限应该是全局的，现在放的位置不对，同理右上角三个点展开里面的
+// 『检查更新』也是全局的，应该放到侧边栏的独立全局设置里面。」
+// 判据：三件全局件（#live-slot / #btn-update / #btn-settings）只住在抽屉 `#global-settings`；
+// 会话条与 ⋯ 菜单一件都不许剩；折叠态另有 ⚙（#btn-rail-settings）走同一个 openSettings()。
+// 换的是位置不是能力 ⇒ 数据源、点击行为必须与搬动前一致（panels.js 零改动）。
+// 同 WJ/WT：这组断言能接受任意一份源文本，--selftest 换成旧形状再跑同一份（必红）。
+const WG_GLOBAL_IDS = ["live-slot", "btn-update", "btn-settings"];
+
+function wgChecks({ html, css, app }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const region = regionOf;
+  const barHtml = region(html, '<div id="session-actions"', "</div>");
+  const menuHtml = region(html, '<div id="menu"', "</div>");
+  const globalHtml = region(html, '<div id="global-settings"', '<div id="session-list"');
+  const idCount = (id) => (html.match(new RegExp(`id="${id}"`, "g")) ?? []).length;
+  /** 某个绑定的处理器体（到第一个 `});` 为止）：判「这颗键还接在原函数上」。 */
+  const handlerOf = (open) => region(app, open, "});");
+
+  // ① 位置：会话条与 ⋯ 菜单里一件全局件都不许剩（用户报项的原始症状就是这个）
+  const barLeft = WG_GLOBAL_IDS.filter((id) => barHtml.includes(`id="${id}"`));
+  check(
+    "会话操作条里不再有全局件（活跃数/上限 / 检查更新 / 设置）",
+    barHtml.length > 0 && barLeft.length === 0,
+    `#session-actions 残留=[${barLeft.join(",")}]`,
+  );
+  const menuLeft = WG_GLOBAL_IDS.filter((id) => menuHtml.includes(`id="${id}"`));
+  check(
+    "⋯ 菜单里不再有全局件（检查更新 / 设置已搬走）",
+    menuHtml.length > 0 && menuLeft.length === 0,
+    `#menu 残留=[${menuLeft.join(",")}]`,
+  );
+  const globalMissing = WG_GLOBAL_IDS.filter((id) => !globalHtml.includes(`id="${id}"`));
+  check(
+    "三件全局件都在抽屉 #global-settings 里（活跃数/上限 + 检查更新 + 设置）",
+    globalHtml.length > 0 && globalMissing.length === 0 && /role="group" aria-label="全局设置"/.test(globalHtml),
+    `缺=[${globalMissing.join(",")}]`,
+  );
+
+  // ② 不重复入口：三个 id 全文件各只出现一次（搬位置不许留拷贝）
+  const dupIds = WG_GLOBAL_IDS.filter((id) => idCount(id) !== 1);
+  check(
+    "三个全局 id 全文件各只出现一次（不留第二份入口）",
+    dupIds.length === 0,
+    dupIds.map((id) => `${id}=${idCount(id)}`).join(",") || "each=1",
+  );
+
+  // ③ 文案面：「检查更新」「设置」只在全局区（⋮ 里不再有同名键）
+  check(
+    "「检查更新」「设置」文案只在全局区（⋮ 里不再有同名键）",
+    />检查更新</.test(globalHtml) && />设置</.test(globalHtml) && !/>检查更新</.test(menuHtml) && !/>设置</.test(menuHtml),
+  );
+
+  // ④ 折叠态入口：56px 图标栏一颗 ⚙，与展开态「设置」走同一个 openSettings()
+  check(
+    "折叠态有独立入口 #btn-rail-settings（rail 里的 ⚙，带 aria-label）",
+    /<button id="btn-rail-settings" class="rail-btn" type="button" aria-label="全局设置"/.test(html),
+  );
+  check(
+    "⚙ 与展开态「设置」走同一个 openSettings()",
+    // 2026-12-13（父会话收口）：绑定从 app.js 搬到了 panels.js（入口模块 400 行上限，401 行越界），
+    // 在 panels.js 里直接调本模块的 openSettings()，不再经 panels. 前缀；仍必须是同一个函数。
+    /\$\("btn-rail-settings"\)\.addEventListener\("click",\s*\(\)\s*=>\s*(?:panels\.)?openSettings\(\)\)/.test(app),
+  );
+  const railBinds = (app.match(/\$\("btn-rail-settings"\)\.addEventListener/g) ?? []).length;
+  const settingsBinds = (app.match(/\$\("btn-settings"\)\.addEventListener/g) ?? []).length;
+  const openSettingsDefs = (app.match(/export function openSettings\(/g) ?? []).length;
+  check(
+    "两态各绑一次、不重复绑定（openSettings 只有一个定义）",
+    railBinds === 1 && settingsBinds === 1 && openSettingsDefs === 1,
+    `rail=${railBinds} settings=${settingsBinds} def=${openSettingsDefs}`,
+  );
+
+  // ⑤ 接线没断：只换位置，行为与数据源零变化
+  check(
+    "live-slot 仍点开活跃会话清单（toggleLiveMenu）",
+    app.includes('$("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")))'),
+  );
+  check(
+    "live-slot 数字仍来自 /v1/settings（applyLiveLimit 落 count/cap）",
+    app.includes('const view = await api("/v1/settings");') && /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app),
+  );
+  check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
+  check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
+
+  // ⑥ 样式：抽屉里的独立全局区 + 折叠态收起文字区（入口只剩 rail ⚙）
+  check(
+    "CSS 有 .global-settings / .global-settings-btn 规则",
+    /(?:^|\n)\.global-settings\s*\{/.test(css) && /(?:^|\n)\.global-settings-btn\s*\{/.test(css),
+  );
+  check(
+    "折叠态隐藏 .global-settings（入口只剩 rail ⚙，不重复出现两块）",
+    /body\.sidebar-collapsed \.global-settings,[\s\S]{0,300}?display:\s*none/.test(css),
+  );
+  const liveRule = css.match(/(?:^|\n)\.live-slot\s*\{[^}]*\}/)?.[0] ?? "";
+  check(
+    "搬走后 .live-slot 无残留定位（不再 sticky 贴会话条右端）",
+    liveRule.length > 0 && !/position\s*:\s*sticky/.test(liveRule) && !/margin-left\s*:\s*auto/.test(liveRule),
+  );
+  return results;
+}
+
+const WG_BASE = { html, css, app };
+for (const result of wgChecks(WG_BASE)) check(result.name, result.ok, result.detail);
+
+// WG 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+// 旧形状 = 用户报项那版：活跃数/上限在会话操作条、检查更新/设置在 ⋯ 菜单。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "html",
+      needle: "会话操作条里不再有全局件",
+      mutate: (text) =>
+        text.replace(
+          '<div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>',
+          '<div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>\n        <span id="live-slot" class="live-slot" hidden></span>',
+        ),
+    },
+    {
+      field: "html",
+      needle: "⋯ 菜单里不再有全局件",
+      mutate: (text) =>
+        text.replace(
+          '        <button id="btn-process-fold" type="button">收起全部过程</button>',
+          '        <button id="btn-process-fold" type="button">收起全部过程</button>\n        <button id="btn-update" type="button">检查更新</button>',
+        ),
+    },
+    {
+      field: "html",
+      needle: "三件全局件都在抽屉",
+      mutate: (text) =>
+        text.replace('          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n', ""),
+    },
+    {
+      field: "html",
+      needle: "全文件各只出现一次",
+      mutate: (text) =>
+        text.replace(
+          '        <button id="btn-process-fold" type="button">收起全部过程</button>',
+          '        <button id="btn-process-fold" type="button">收起全部过程</button>\n        <button id="btn-settings" type="button">设置</button>',
+        ),
+    },
+    {
+      field: "html",
+      needle: "文案只在全局区",
+      mutate: (text) =>
+        text.replace(
+          '        <button id="btn-logout" type="button" class="danger">退出登录</button>',
+          '        <button id="btn-update-legacy" type="button">检查更新</button>\n        <button id="btn-logout" type="button" class="danger">退出登录</button>',
+        ),
+    },
+    {
+      field: "html",
+      needle: "折叠态有独立入口",
+      mutate: (text) => text.replace('aria-label="全局设置" title="全局设置">⚙', 'aria-label="设置" title="设置">⚙'),
+    },
+    {
+      field: "app",
+      needle: "走同一个 openSettings()",
+      mutate: (text) =>
+        text.replace('$("btn-rail-settings").addEventListener("click", () => openSettings())', '$("btn-rail-settings").addEventListener("click", () => {})'),
+    },
+    {
+      field: "app",
+      needle: "不重复绑定",
+      mutate: (text) =>
+        text.replace(
+          '  $("btn-settings").addEventListener("click", () => {',
+          '  $("btn-settings").addEventListener("click", () => {});\n  $("btn-settings").addEventListener("click", () => {',
+        ),
+    },
+    {
+      field: "app",
+      needle: "live-slot 仍点开活跃会话清单",
+      mutate: (text) => text.replace('$("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")))', '$("live-slot").addEventListener("click", openSettings)'),
+    },
+    {
+      field: "app",
+      needle: "数字仍来自 /v1/settings",
+      mutate: (text) => text.replace('const view = await api("/v1/settings");', 'const view = await api("/v1/settings-old");'),
+    },
+    {
+      field: "app",
+      needle: "btn-update 仍调原 checkUpdate()",
+      mutate: (text) => text.replace('    store(STORE_KEYS.updateCheckedAt, String(Date.now()));\n    await checkUpdate();\n', '    store(STORE_KEYS.updateCheckedAt, String(Date.now()));\n'),
+    },
+    {
+      field: "app",
+      needle: "btn-settings 仍开原设置弹层",
+      mutate: (text) =>
+        text.replace(
+          '  $("btn-settings").addEventListener("click", () => {\n    closeAnchoredMenu();\n    openSettings();\n  });',
+          '  $("btn-settings").addEventListener("click", () => {\n    closeAnchoredMenu();\n  });',
+        ),
+    },
+    {
+      field: "css",
+      needle: "CSS 有 .global-settings",
+      mutate: (text) => text.replace("\n.global-settings {\n  flex: none;", "\n.global-settings-legacy {\n  flex: none;"),
+    },
+    {
+      field: "css",
+      needle: "折叠态隐藏 .global-settings",
+      mutate: (text) => text.replace("  body.sidebar-collapsed .global-settings,\n", "  body.sidebar-collapsed .global-settings-x,\n"),
+    },
+    {
+      field: "css",
+      needle: "无残留定位",
+      mutate: (text) => text.replace(".live-slot {\n  flex: none;", ".live-slot {\n  flex: none;\n  margin-left: auto;\n  position: sticky;\n  right: 0;"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WG_BASE[control.field]);
+    const applied = mutated !== WG_BASE[control.field];
+    const results = wgChecks({ ...WG_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WG ${control.needle}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

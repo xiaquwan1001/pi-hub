@@ -406,12 +406,7 @@ select:focus {
 
 .live-slot {
   flex: none;
-  margin-left: auto;
-  /* 窄屏时操作条横向滚动，槽位徽标要一直贴在右端可见（否则「5/5」被滚到屏外） */
-  position: sticky;
-  right: 0;
-  background: var(--bg-soft);
-  box-shadow: -10px 0 10px var(--bg-soft);
+  /* 2026-12-13 WG：从会话操作条搬进侧边栏全局区 ⇒ 不再需要 sticky 贴右端 / 遮住滚动内容的底色。 */
   font-size: 11px;
   color: var(--fg-dim);
   border: 1px dashed var(--line);
@@ -419,6 +414,7 @@ select:focus {
   padding: 4px 9px;
   cursor: pointer;
   white-space: nowrap;
+  touch-action: manipulation;
 }
 
 .live-slot.full {
@@ -1638,8 +1634,9 @@ select:focus {
   background: var(--bg-raise);
 }
 
-/* 折叠态两个 rail 按钮（＋ / ⋯）从顶部连续排（W6）：展开/收起侧栏只有内容区顶栏行的
- * 唯一 ☰（fixed，见 .drawer-toggle），rail 里不放自己的 › / 🔍 入口（搜索已归展开列表）。 */
+/* 折叠态三个 rail 按钮（＋ / ⋯ / ⚙）从顶部连续排（W6）：展开/收起侧栏只有内容区顶栏行的
+ * 唯一 ☰（fixed，见 .drawer-toggle），rail 里不放自己的 › / 🔍 入口（搜索已归展开列表）。
+ * ⚙ = 全局设置（WG）：展开态在抽屉 `#global-settings` 里，折叠态只有这一颗。 */
 
 .drawer-head {
   display: flex;
@@ -1728,6 +1725,48 @@ select:focus {
   .drawer-head .drawer-refresh.spinning {
     animation: none;
   }
+}
+
+/* 侧边栏全局区（WG）：活跃数/上限 + 检查更新 + 设置。与抽屉头同一个左边距刻度；
+   不随当前会话变，切会话不消失（数据仍由 panels.js 落到同名 id 上）。 */
+.global-settings {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.global-settings-title {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.global-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.global-settings-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.global-settings-btn:hover,
+.global-settings-btn:focus-visible {
+  background: var(--bg-raise);
 }
 
 .session-list {
@@ -2249,6 +2288,7 @@ select:focus {
   }
 
   body.sidebar-collapsed .drawer-head,
+  body.sidebar-collapsed .global-settings,
   body.sidebar-collapsed .session-list,
   body.sidebar-collapsed .drawer-foot {
     display: none;

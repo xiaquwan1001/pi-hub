@@ -65,28 +65,28 @@
         <button id="btn-menu" class="icon-btn" type="button" aria-label="更多">⋯</button>
       </header>
 
-      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：**只放本会话级**的键（压缩 / 用量 + 右侧两个徽标）。
+      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：**只放本会话级**的键（压缩 / 用量 + 子代理徽标）。
            分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
-           导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。窄屏横向可滚（不换行挤掉标题）。 -->
+           导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。窄屏横向可滚（不换行挤掉标题）。
+           活跃会话数/上限与检查更新是**全局**的 ⇒ 在侧边栏全局区（`#global-settings`，见下方抽屉），不在这里。 -->
       <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
         <button id="act-compact" class="act" type="button" title="压缩上下文（保留最近的对话）">◱ 压缩</button>
         <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
-        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
         <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
         <span id="agent-slot" class="agent-slot" hidden title="本会话的子代理（点开看清单）"></span>
       </div>
 
-      <!-- 顶栏 ⋯ 只放低频 / 非当前会话会用的入口：压缩/用量已经在顶栏下方的直达条里，
+      <!-- 顶栏 ⋯ 只放**本会话级**的低频入口：压缩/用量已经在顶栏下方的直达条里，
            分叉/回滚在每轮回答末尾，菜单里不再重复一份（同一动作全屏只留一个入口）。
-           导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。 -->
+           导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。
+           「检查更新」「设置」是全局的 ⇒ 已搬到侧边栏 `#global-settings`（WG，2026-12-13 用户报项），
+           ⋮ 里不再有全局项。 -->
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button">重命名会话</button>
         <button id="btn-export" type="button">导出 / 分享 HTML</button>
         <!-- 「收起全部过程」：思考块 + 工具卡一次性收成一行行标题，再次点是「展开全部过程」。
              文案由 processFoldLabel(folded) 给，状态落 localStorage（pihub.processFolded，按会话记）。 -->
         <button id="btn-process-fold" type="button">收起全部过程</button>
-        <button id="btn-update" type="button">检查更新</button>
-        <button id="btn-settings" type="button">设置</button>
         <button id="btn-delete-session" type="button" class="danger">删除会话</button>
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
@@ -183,6 +183,9 @@
         <span class="rail-logo" aria-label="pi hub" title="pi hub">π</span>
         <button id="btn-rail-new" class="rail-btn" type="button" aria-label="新建会话" title="新建会话">＋</button>
         <button id="btn-rail-more" class="rail-btn" type="button" aria-label="更多" title="更多">⋯</button>
+        <!-- 折叠态下的全局设置入口（WG）：展开态走 #global-settings 里的「设置」，折叠态 56px
+             放不下文字，就留这一颗 ⚙（否则 ⋯ 菜单瘦身后折叠态没有设置入口了）。 -->
+        <button id="btn-rail-settings" class="rail-btn" type="button" aria-label="全局设置" title="全局设置">⚙</button>
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
@@ -194,6 +197,18 @@
              当前档在 aria-label/title 里（单一文案真源 model.js#workspaceSortLabel），跨刷新保持。 -->
         <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button"
                 aria-label="排序：客户端交互" title="排序：客户端交互（点一下切换：最近活跃 / 客户端交互 / 工作区体积）">⇅</button>
+      </div>
+      <!-- 全局设置（WG）：活跃会话数/上限 与 检查更新 是**全局**的（不随当前会话变、切会话不消失），
+           2026-12-13 用户报项从会话顶栏 / ⋯ 菜单搬到这里（对齐安卓「全局设置页」：服务器运维/更新都在设置里）。
+           三个 id（#live-slot / #btn-update / #btn-settings）保持原样 ⇒ panels.js 的接线与数据源
+           （/v1/settings、/v1/update）零变化，只换位置。 -->
+      <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">
+        <div class="global-settings-title">全局</div>
+        <div class="global-settings-row">
+          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
+          <button id="btn-update" class="global-settings-btn" type="button" title="检查服务端 / 安卓是否有新版本">检查更新</button>
+          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>
+        </div>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
@@ -256,7 +271,7 @@
       <button id="btn-group-delete" type="button" class="danger">删除工作区</button>
     </div>
 
-    <!-- 活跃会话清单（顶栏直达条右侧的 N/M 徽标）：点开看「哪几个活着」，不只是数字。
+    <!-- 活跃会话清单（侧边栏全局区的 N/M 徽标，2026-12-13 WG 从顶栏搬来）：点开看「哪几个活着」，不只是数字。
          内容每次点开时从 /v1/sessions?live=1 现取（registry 快照），行可点直接跳过去。 -->
     <div id="live-menu" class="menu live-menu" hidden>
       <div class="live-menu-head">活跃会话<span id="live-menu-count"></span></div>

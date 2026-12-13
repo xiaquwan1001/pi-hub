@@ -583,6 +583,9 @@ export function bindPanels() {
   $("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")));
   // 子代理只读页的「返回父会话」与 Esc 都收层（Esc 的监听由 subagent.js 开关时自己登记）
   $("subagent-view-back").addEventListener("click", closeChildSession);
+  // WG（2026-12-13 用户报项）：折叠态（56px 图标栏）的全局设置入口。展开态的入口在抽屉 `#global-settings` 里，
+  // 两颗走同一个 openSettings()，所以 ⋯ 菜单瘦身后折叠态也不丢「设置」。
+  $("btn-rail-settings").addEventListener("click", () => openSettings());
   $("btn-live-settings").addEventListener("click", () => {
     closeAnchoredMenu();
     openSettings();
