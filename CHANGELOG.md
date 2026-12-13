@@ -5,6 +5,51 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.37.0 — 2026-12-13（进度滑块有上限 / 一键到最早 / 会话解析缓存）
+
+**用户 2026-12-13**：「web端进度滑块在会话轮次少的时候很长，看起来很笨重，应该设置一个最大长度。
+另外客户端没有很方便的回到最早会话开头的方式——用户只能不停地点击『加载更早』。进度滑块往上拖
+也会撞到『加载最早』。……活跃的会话应该提前加载本轮，web直接复用磁盘文件，安卓则拉取会话文件到本地，
+以便不需要频繁的加载，还需要提供一键回到顶部的服务」。调研读数与取舍见
+`pi-hub/.pi/plans/history-reach-r1/DRAFT.md`（新目录，含全部实测）。
+
+**进度滑块块高上限（web，纯视觉）**
+
+- 1–3 条刻度的会话，滑块原本恒为轨道 50–55%（桌面 288–317px / 手机 311–343px，本机 `marks≤3` 占 33%）。
+  现在 `windowBoxPx` 把块高夹到 `PROGRESS_WINDOW_MAX_PX=96`（`n≤12` 才启用，≥13 条退回纯比例），
+  顶部同时夹进 `[0, rail-h]` 到底不溢出。**`markWindow` 的 0.06/0.55 与 `markSeekIndex` 拖拽映射
+  一个字没动**（reviewer 用归一化逐函数比对确认字节级相同）⇒ 拖拽精度/18px 命中区/预览零影响。
+- 读数：桌面 1 刻度 317.35→**96px**、手机 342.65→**96px**；40 轮会话 43.87px 不变。
+
+**一键到最早（web）**
+
+- 新增 `#btn-jump-oldest`（常驻「↑ 最早」）与 `#history-more` 行内「⤒ 最早」：一次 `?limit=0` 全量
+  （本机 p50 0.91MB / p90 1.92MB，92% ≤2MB）+ 体积门 `total ≤ 1200`（超门退回分页并说明），
+  落地走 `renderHistoryPreservingLive` —— **流式项不会被覆盖**。
+- **拖滑块到轨顶不再是孤岛**：刻度 0 直接走「到最早」，`1..n-1` 仍走 `around`。
+  修前实测：400 条夹具拖到顶只剩 60 条、中间 340 条丢失且「加载更早」被隐藏（`hasOlder=false`），
+  web 也没有向前分页 ⇒ 找不回来；修后 200 轮夹具拖到顶 **60 → 400 条、首条=第 0 问**。
+- 顺手修两处：`#history-more` 的可见性与文案同步（不再「隐藏但写 60/400」）；`jumpToOldest`
+  加「不缩水守卫」（服务端回空页/少条数时保留现视图 + 告警，不把已载入内容替成 0 条）。
+
+**服务端：会话解析缓存（web「复用磁盘文件」的真身）**
+
+- `readHistory` 原本每次请求都 `readFileSync` + 全量 `JSON.parse`（同一 URL 连续两次都 81–83ms）。
+  现在按 `(file, mtimeMs, size)` 缓存解析结果（LRU 上限 32，文件消失优雅回落 `[]`），
+  返回**浅拷贝**（数组级隔离，消息对象共享 —— 已核 9 个调用点全只读）。
+- 读数（最大会话 28.26MiB，`/history?limit=60`）：miss **325.7ms** → hit **4.0ms / 2.5ms**（`http-cost` 复跑 130.6→3.5ms）。
+- 协议**未动**（`limit/before/around/limit=0` 都已存在；契约不建模查询参数），`protocolVersion` 仍 1。
+
+**安卓 v0.27.3（同口径，versionCode 53）**：`SCROLL_BAR_WINDOW_MAX_PX=96` 块高像素闸（`windowHeightFor`/0.55 未动）、
+消息区「↑ 最早」一次到第 0 问（`limit=0` + 体积门 + 复用 `applyAroundPage` 合并语义，不丢中间段）、
+全量缓存上限（`FULL_CACHE_MAX_BYTES=4MiB`/`FULL_MAX_ENTRIES=1200` + LRU 预算）。单测 **676/676**。
+
+**门**：`web-model` 304（新增 11 条：块高 96/到底不溢出/比例优先/守卫/体积门）、`web-ui`/`web-modules`/`web-build`/
+`web-render`/`web-package`/`web-subagent` OK；`web-drafts` 真 Firefox 16/16（selftest 7 红）；
+`history-pages` 36（新增 5 条：命中/失效/消失/上限）、`session-paging`/`history-tools`/`marks`/`live-history-entryid` OK；
+`scripts/gate.sh --fast` PASS；`history-reach-r1/gate.sh --lane web|server` FAIL=0。
+reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `around` ⇒ 丢中间段复现；缓存键去掉 `mtime/size` ⇒ 读到旧内容）。
+
 ## v0.36.0 — 2026-12-13（web 子代理只读会话页：点得开、看得见）
 
 **用户 2026-12-13**：「配合 pi-auto 那边协调插件的展示，尤其是怎么看子代理页面——现在子代理状态对客户端完全不可感知」。
