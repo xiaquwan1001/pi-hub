@@ -5,10 +5,12 @@
  * `pi-session-integrity/core`（本文件**不复制**任何一条，见 REPORT §2.1）：
  *   `<agentDir>/session-integrity/owners/<sha256(realpath(session))[:32]>.owner.json`
  *
- * 本文件只留三件 hub 自己的事：
+ * 本文件只留四件 hub 自己的事：
  *   1) 把 core 的「活/死」翻译成 hub 的诊断 reason（attach 日志、`peek` 告警要可读）；
- *   2) 按会话 id 定位 jsonl（`findSessionFileById`）；
- *   3) 往主人 pid 的信箱投递（`sendMailboxMessage`）—— 实现委托给 `pi-mailbox/contract`（同 D4 的做法）。
+ *   2) 把指针的 `mode`（`owner` / `viewer`）翻译成 hub 的动作（`ownerMode` / `livePlan`）——
+ *      `owner` 活 ⇒ attach，`viewer` 活 ⇒ 有人只是打开着（只读路径不 spawn）；
+ *   3) 按会话 id 定位 jsonl（`findSessionFileById`）；
+ *   4) 往主人 pid 的信箱投递（`sendMailboxMessage`）—— 实现委托给 `pi-mailbox/contract`（同 D4 的做法）。
  *
  * 信箱（根解析 / 投递件字段表 / 原子写）的真源是 `pi-mailbox/contract`（`package.json` 的 dependencies
  * 声明同一个包），本文件**不复制**任何一条：以前这里自己拼 `inbox/<pid>/<ms>-<rand>.json`，于是漏了
@@ -34,8 +36,18 @@ export { mailboxRoot };
 
 /** 协议真源（`pi-hub/package.json` 的 dependencies 里声明同一个包）。 */
 const CORE_SPEC = "pi-session-integrity/core";
-/** 本文件认识的 core 契约版本；插件侧改了语义就 fail-open，而不是按旧字段判活。 */
-const REQUIRED_CORE_API = 3;
+/**
+ * 本文件认识的 core 契约版本；插件侧改了语义就 fail-open，而不是按旧字段判活。
+ * 导出给 `test/plugin-core-api.mjs` 断言「装上的 core 就是这一版」（`CORE_API_VERSION === 3`，
+ * 与插件侧 0.6.0 的 peek-mode 契约同版）。
+ */
+export const REQUIRED_CORE_API = 3;
+/**
+ * 指针 `mode` 的两个合法字面值（peek-mode-r1 契约，**只增字段**）：
+ *   `owner`  —— 这个 pid 在写这份会话（0.5.x 指针没有这个字段，按它处理）；
+ *   `viewer` —— 只是打开着（`session_start` 先写它，首次真写才原子升级成 `owner`）。
+ */
+const OWNER_MODES = new Set(["owner", "viewer"]);
 
 const requireCore = createRequire(import.meta.url);
 
@@ -95,6 +107,115 @@ export function ownerPath(file, agentDir = AGENT_DIR) {
 }
 
 /**
+ * 指针临界区锁是否被持有（`pi-session-integrity@0.6.0` 新增：`owners/<key>.lock/` 目录锁）。
+ *
+ * 为什么要看它：0.6.0 把「首次认领 / 接管 / 刷新指针」的 read→判定→write 放进这个 `mkdir`
+ * 原子锁里。**锁被持有的那几毫秒里，读侧看到的是「暂时没有指针」**；hub 若据此 spawn，就会和
+ * 正在认领的那个进程抢同一份 jsonl（双写）。所以「锁在」只说明「这一拍还没结论」，不能当「没有会话」。
+ * 锁路径与 `ownerPath` 同目录、同 key，只是后缀换成 `.lock`（不自己重算 key，免得和 core 漂移）。
+ * @param {string} file 会话 `.jsonl`
+ * @returns {boolean}
+ */
+export function ownerLockHeld(file, { agentDir = AGENT_DIR } = {}) {
+  if (!core) return false;
+  const lock = ownerPath(file, agentDir).replace(/\.owner\.json$/, ".lock");
+  try {
+    return fs.statSync(lock).isDirectory() && !ownerLockStale(lock);
+  } catch {
+    return false;
+  }
+}
+
+/** 与插件侧 `OWNER_LOCK_STALE_MS` 同值：临界区只有几次 fs 调用，5 s 只可能是残骸。 */
+const OWNER_LOCK_STALE_MS = 5000;
+
+function lockHolderOf(lock) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(lock, "holder.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 锁目录是不是**残骸**（`kill -9` 打进临界区留下的那把）——口径照 `pi-session-integrity` 的 `staleLock`：
+ *   - 锁龄 > 5 s ⇒ 残骸（临界区远短于 5 s）；
+ *   - `holder.json` 的 pid 已不在（pid + `/proc` starttime 都核不上）⇒ 残骸，立刻当无锁。
+ *
+ * 为什么必须判：hub 不 spawn ⇒ **没有进程会去回收那把锁**，不判残骸的话每次 `requireLive` 都等满 2 s
+ * 再回 `409 session_locked`，会话被永久判死（`PLAN.md` §4.5 要避免的形态，也是插件自愈口径的差异）。
+ * 只读判定，不改锁本身：抢锁/强夺仍然是插件的事。
+ * @param {string} lock 锁目录（`owners/<key>.lock`）
+ * @returns {boolean}
+ */
+export function ownerLockStale(lock) {
+  let ageMs;
+  try {
+    ageMs = Date.now() - fs.statSync(lock).mtimeMs;
+  } catch {
+    return true; // 已经不在了（别人释放/强夺）：当无锁
+  }
+  if (ageMs > OWNER_LOCK_STALE_MS) return true;
+  const holder = lockHolderOf(lock);
+  if (holder && typeof holder.pid === "number" && core && typeof core.pidAlive === "function") {
+    return !core.pidAlive(holder.pid, holder.startTime ?? null);
+  }
+  return false;
+}
+
+/**
+ * 限时等指针锁释放（`livePlan` 之后、真正 spawn 之前调）。
+ * 上限跟插件侧同一个量级（`OWNER_LOCK_TIMEOUT_MS = 2000`）：等不到就回可重试的 409，
+ * **绝不**在锁还在的时候 spawn。
+ * @returns {Promise<boolean>} true = 锁已释放（可以继续判定）
+ */
+export async function waitOwnerLockFree(file, { timeoutMs = 2000, stepMs = 25, agentDir = AGENT_DIR } = {}) {
+  const started = Date.now();
+  while (ownerLockHeld(file, { agentDir })) {
+    if (Date.now() - started >= timeoutMs) return false;
+    await new Promise((resolve) => setTimeout(resolve, stepMs));
+  }
+  return true;
+}
+
+/**
+ * 指针 `mode` 的**唯一**翻译口：小写字面值 `owner` / `viewer` 之外的一切（字段缺失、`null`、
+ * `"VIEWER"`、`true`…）都按 `owner` 处理 —— 未知值绝不许把会话静默变成「只是打开着」。
+ * @param {object|null} owner 指针记录（`readOwner().owner`）
+ * @returns {"owner"|"viewer"}
+ */
+export function ownerMode(owner) {
+  const raw = owner?.mode;
+  return OWNER_MODES.has(raw) ? raw : "owner";
+}
+
+/** `mode` 是否是不认识的字面值（是则返回它的字符串形式，否则 null）：`readOwner` 把它标进 `reason`。 */
+function unknownModeLiteral(owner) {
+  const raw = owner?.mode;
+  if (raw === undefined || raw === null || OWNER_MODES.has(raw)) return null;
+  return String(raw);
+}
+
+/**
+ * 把一份 `readOwner()` 结论翻译成 hub 的动作（`registry.open` 与 `ownerConflict` 共用这一个口）。
+ * @param {{owner:object|null, alive:boolean, reason:string}|null} info
+ * @param {{selfPid?:number, childPid?:number|null}} [opts]
+ * @returns {{kind:"spawn"|"attach"|"viewer", owner:object|null, mode:string|"owner"|"viewer"|null, reason:string}}
+ *   `spawn`  = 照旧起 pi（无指针 / 死指针 / 指针就是本进程 / 本会话的子进程；也是 viewer 的写路径接管）；
+ *   `attach` = 活主人且 `mode=owner` ⇒ 只读跟随，不 spawn；
+ *   `viewer` = 活主人且 `mode=viewer` ⇒ 有人只是打开着：只读路径不 spawn（`404 not_live`），
+ *              写路径照旧 spawn 抢指针（= auto-upgrade）。
+ */
+export function livePlan(info, { selfPid = process.pid, childPid = null } = {}) {
+  const owner = info?.alive && info.owner ? info.owner : null;
+  const reason = info?.reason ?? "no-pointer";
+  if (!owner) return { kind: "spawn", owner: null, mode: info?.mode ?? null, reason };
+  const mode = ownerMode(owner);
+  if (owner.pid === selfPid || (childPid && owner.pid === childPid)) return { kind: "spawn", owner, mode, reason };
+  return { kind: mode === "viewer" ? "viewer" : "attach", owner, mode, reason };
+}
+
+/**
  * 兜底：本机 PATH 上有 `pi-session-integrity`、但模块解析不到时，用它的 CLI 拿同一份判定。
  * 退出码 3 = 「有死指针」也是正常返回（JSON 照旧可用），所以只看 stdout。
  * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, reason:string}|null} 不可用返回 null
@@ -123,9 +244,14 @@ function readOwnerViaCli(file, agentDir) {
 
 /**
  * 读一份会话的 owner 指针并判活。
+ * 返回值里的 `mode`（peek-mode-r1）：`owner` / `viewer`，由 `ownerMode()` 这一个口翻译 ——
+ * 指针没有 `mode` 字段（0.5.x）或写成了别的字面值时一律 `owner`，并把后者标进 `reason`
+ * （`…+bad-mode(<原值>)`），既不猜协议也不静默降级成「只是打开着」。**只有 `alive:true` 时
+ * `mode` 才有含义**；没有指针时它是 `owner`，别拿它当判据（判据永远是 `alive`）。
+ *
  * @param {string} file 会话 `.jsonl`
  * @param {{selfPid?:number, agentDir?:string}} [opts]
- * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, reason:string}}
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string}}
  *   `reason`：`no-pointer` / `bad-json` / `bad-pointer` / `self` / `pid-gone` /
  *   `starttime-mismatch` / `stale-heartbeat` / `alive`（core 判活）；`cli` / `cli-stale`（CLI 兜底）；
  *   `no-core(<原因>)`（两条退化路径都走不通 ⇒ fail-open 到 spawn）。
@@ -135,13 +261,13 @@ export function readOwner(file, opts = {}) {
   const agentDir = opts.agentDir ?? AGENT_DIR;
   const selfPid = opts.selfPid ?? process.pid;
   if (!core) {
-    return (
+    return verdict(
       readOwnerViaCli(file, agentDir) ?? {
         owner: null,
         alive: false,
         stalePointer: false,
         reason: `no-core(${CORE_STATUS})`,
-      }
+      },
     );
   }
   const pointer = core.ownerPath(file, { agentDir });
@@ -149,33 +275,48 @@ export function readOwner(file, opts = {}) {
   try {
     raw = fs.readFileSync(pointer, "utf8");
   } catch {
-    return { owner: null, alive: false, stalePointer: false, reason: "no-pointer" };
+    return verdict({ owner: null, alive: false, stalePointer: false, reason: "no-pointer" });
   }
   let owner;
   try {
     owner = JSON.parse(raw);
   } catch {
-    return { owner: null, alive: false, stalePointer: true, reason: "bad-json" };
+    return verdict({ owner: null, alive: false, stalePointer: true, reason: "bad-json" });
   }
   if (!owner || typeof owner !== "object" || !Number.isInteger(owner.pid) || owner.pid <= 0) {
-    return { owner: null, alive: false, stalePointer: true, reason: "bad-pointer" };
+    return verdict({ owner: null, alive: false, stalePointer: true, reason: "bad-pointer" });
   }
   if (owner.pid === selfPid) {
-    return { owner, alive: true, stalePointer: false, reason: "self" };
+    return verdict({ owner, alive: true, stalePointer: false, reason: "self" });
   }
   // 判活只有一处：`core.ownerAlive`（pid + starttime + 心跳 TTL 全在插件里）。这里只把
   // 「为什么死」翻译成 hub 的 reason —— 少了它，attach 日志与 peek 告警就只剩「不活」两个字。
   const startTime = core.procStartTime(owner.pid);
   if (startTime === null) {
-    return { owner, alive: false, stalePointer: true, reason: "pid-gone" };
+    return verdict({ owner, alive: false, stalePointer: true, reason: "pid-gone" });
   }
   if (!owner.startTime || String(owner.startTime) !== startTime) {
-    return { owner, alive: false, stalePointer: true, reason: "starttime-mismatch" };
+    return verdict({ owner, alive: false, stalePointer: true, reason: "starttime-mismatch" });
   }
   if (!core.ownerAlive(owner, { agentDir, selfPid })) {
-    return { owner, alive: false, stalePointer: true, reason: "stale-heartbeat" };
+    return verdict({ owner, alive: false, stalePointer: true, reason: "stale-heartbeat" });
   }
-  return { owner, alive: true, stalePointer: false, reason: "alive" };
+  return verdict({ owner, alive: true, stalePointer: false, reason: "alive" });
+}
+
+/**
+ * 给一份判定补上 `mode`（单点：所有 `readOwner` 出口都过这里，别在别处再算一遍 mode）。
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string}}
+ */
+function verdict({ owner, alive, stalePointer, reason }) {
+  const bad = unknownModeLiteral(owner);
+  return {
+    owner,
+    alive,
+    stalePointer,
+    mode: ownerMode(owner),
+    reason: bad === null ? reason : `${reason}+bad-mode(${bad})`,
+  };
 }
 
 /**

@@ -15,6 +15,12 @@
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
 # --selftest：只跑两个门自己的坏样本自证（check-protocol --selftest / check-decouple --selftest）。
 #
+# 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
+#   - test/plugin-core-api.mjs：精确 pin 的 pi-session-integrity/core（CORE_API_VERSION=3）与
+#     pi-mailbox/contract（mailboxRoot 的 `~` 展开）导出面 —— 单仓 checkout 也能跑；
+#   - pi-mailbox 的 contract-check.mjs：**只在本机有 `~/pi-plugins` 时**跑（它要读插件仓的
+#     兄弟仓与快照）。没有就 77 诚实 SKIP —— SKIP 不算绿（规则 30），CI 里也不跑它。
+#
 # 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：缺 android 源码、缺 slots、
 #   未 `npm i`（`pi-mailbox` / `pi-session-integrity` 任一解析不到）等）。SKIP 永远不是 PASS —— 规则 30。
 # suite 根：默认取本仓的父目录（`pi-hub/` 与 `pi-hub-android/` 并排）。可用 PI_HUB_SUITE_ROOT 覆盖
@@ -90,6 +96,17 @@ step_protocol() {
   esac
 }
 
+# 插件侧的对侧自检（pi-mailbox 的 contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
+# 本机有 `~/pi-plugins` 才跑；没有就 SKIP（77 = 灰，不算绿）。
+step_contract_check() {
+  local script="$HOME/pi-plugins/pi-mailbox/bin/contract-check.mjs"
+  if [ ! -f "$script" ]; then
+    skip "plugin-contract-check（本机没有 ~/pi-plugins：对侧判据不可复跑，SKIP 不算绿）"
+    return
+  fi
+  run_step "plugin-contract-check" 300 node "$script"
+}
+
 # 冒烟要 spawn 真 pi + 真实模型：只在资源闸门里跑。缺 slots / 资源被占都是 SKIP（77）。
 step_smoke() {
   if ! command -v slots >/dev/null 2>&1; then
@@ -112,8 +129,11 @@ echo "[gate] mode=$MODE hub=$HUB suite=$ROOT"
 # 依赖未装（如 npm tarball 解包后还没 `npm i`）：后续判据的 `import` 全解析不了。
 # 这是环境前提缺失 ⇒ 77（灰），不是 FAIL/PASS；与 docs/WEB-SURFACE.md 的口径一致。
 # 逐个探 `package.json dependencies` —— 只探一个包会让「装了 A 缺 B」漏成 FAIL。
+# 探的是 **hub 实际 import 的子路径**（`pi-mailbox/contract`、`pi-session-integrity/core`）：
+# `pi-mailbox` 的 `exports["."]` 指向 `index.ts`（node ESM 不能直接 import），探根会把「装了」误判成「没装」；
+# `pi-session-integrity` 的包根可解析（`./core.mjs`），但 hub 只用 `core` 子路径，探同一条路才和运行期一致。
 missing_deps=""
-for dep in pi-mailbox pi-session-integrity; do
+for dep in pi-mailbox/contract pi-session-integrity/core; do
   # 必须在仓根解析：调用方 cwd 可能是 suite 根（那里没有 node_modules）
   ( cd "$HUB" && node --input-type=module -e "await import('$dep')" >/dev/null 2>&1 ) || missing_deps="$missing_deps $dep"
 done
@@ -139,6 +159,14 @@ case "$MODE" in
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
     run_step "protocol-diff-test" 120 node "$HUB/protocol/diff.test.mjs"
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
+    # 插件契约：装上的 core / mailbox 就是 pin 的那两版（单仓 checkout 也能跑）
+    run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
+    # 指针读侧纯函数 + 锁残骸口径（peek-mode-r1）：不启服务、不 spawn，任何环境都该跑
+    run_step "session-owner" 180 node "$HUB/test/session-owner.mjs"
+    # peek-mode-r1 的唯一行为面判据（viewer 不 spawn / 锁守卫与锁残骸 / 接管现读 / 409 ⇔ attach 同源）：
+    # 自带 `_isolate.mjs` + 假 pi，不需要真 pi 二进制，所以进 fast 门。
+    run_step "peek-mode" 300 node "$HUB/test/peek-mode.mjs"
+    step_contract_check
     ;;
 esac
 

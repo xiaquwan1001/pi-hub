@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/**
+ * 插件契约的「装上的到底是哪一版」门（peek-mode-r1）：`pi-session-integrity/core` 与
+ * `pi-mailbox/contract` 都要能被 hub 按**精确 pin** 解析到，且导出面的语义没漂。
+ *
+ * 为什么要有这一条：hub 的 owner 判活 / 指针读取 / 信箱投递全部**委托**给这两个包
+ * （`src/session-owner.mjs` 里没有第二份实现）。版本一漂，「活/死」与「投到哪」就悄悄换了口径，
+ * 而单仓 checkout 里没人会去读 node_modules。
+ *
+ * 口径：
+ *   - `package.json` 用精确版本（不带 `^`），且装上的版本与声明逐字相同；
+ *   - `pi-session-integrity/core` 的 `CORE_API_VERSION` === `src/session-owner.mjs` 的 `REQUIRED_CORE_API`
+ *     （= 3；插件 0.6.0 的 peek-mode 契约同版）；
+ *   - `pi-mailbox/contract` 导出 `mailboxRoot` / `writeMessage`，且 `PI_MAILBOX_DIR=~/x` 的 `~` 展开
+ *     与 `$HOME` 同义（曾漏展开 ⇒ hub 写 `<cwd>/~/x`、插件读 `$HOME/x` = 静默丢信）；
+ *   - 只用**子路径**导入：`pi-mailbox` 的根导出是 `index.ts`（ESM 直接 import 根会失败）。
+ *
+ * 不联网、不 spawn pi；`PI_MAILBOX_DIR` 指到一次性临时目录并在收尾删掉。
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-plugin-core-"));
+/** `~` 展开的落点必须真的是 `$HOME` 下面：用一个独一无二的名字，收尾删掉。 */
+const HOME_SUBDIR = `pi-hub-plugin-core-${process.pid}`;
+const HOME_MAILBOX = path.join(os.homedir(), HOME_SUBDIR);
+
+process.env.PI_HUB_CONFIG_DIR = path.join(TMP, "config");
+process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TMP, "sessions");
+process.env.PI_HUB_AGENT_DIR = path.join(TMP, "agent");
+process.env.PI_MAILBOX_DIR = `~/${HOME_SUBDIR}`;
+delete process.env.PI_AUTO_MAILBOX_DIR;
+
+await import("./_isolate.mjs");
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+try {
+  // ---------- 1) 精确 pin（声明 = 装上）----------
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const readInstalled = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules", name, "package.json"), "utf8")).version;
+  for (const [name, want] of [
+    ["pi-mailbox", "0.10.2"],
+    ["pi-session-integrity", "0.6.0"],
+  ]) {
+    const spec = pkg.dependencies?.[name];
+    check(`${name}：package.json 是精确 pin（无 ^ ~ 通配）`, spec === want, String(spec));
+    check(`${name}：装上的版本 = 声明版本`, readInstalled(name) === want, `installed=${readInstalled(name)}`);
+  }
+
+  // ---------- 2) pi-session-integrity/core 契约版本 ----------
+  const core = await import("pi-session-integrity/core");
+  const { REQUIRED_CORE_API, CORE_STATUS, OWNER_TTL_MS } = await import("../src/session-owner.mjs");
+  check("core：hub 认识的契约版本就是 3", REQUIRED_CORE_API === 3, String(REQUIRED_CORE_API));
+  check("core：CORE_API_VERSION === REQUIRED_CORE_API（同一版才按它的字段判活）", core.CORE_API_VERSION === REQUIRED_CORE_API, String(core.CORE_API_VERSION));
+  check("core：hub 侧解析成功（不是退化到 CLI 兜底）", CORE_STATUS === "ok", CORE_STATUS);
+  check("core：DEFAULT_TTL_MS 就是 hub 的 OWNER_TTL_MS（只增不改的口径）", OWNER_TTL_MS === core.DEFAULT_TTL_MS, `${OWNER_TTL_MS}/${core.DEFAULT_TTL_MS}`);
+  for (const fn of ["ownerPath", "ownersDir", "sessionKey", "canonicalSessionPath", "procStartTime", "ownerAlive"]) {
+    check(`core：导出 ${fn}()` , typeof core[fn] === "function");
+  }
+
+  // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
+  const contract = await import("pi-mailbox/contract");
+  check("mailbox contract：mailboxRoot / writeMessage 都在", typeof contract.mailboxRoot === "function" && typeof contract.writeMessage === "function");
+  check(
+    "mailbox contract：PI_MAILBOX_DIR=~/x ⇒ $HOME/x（不是 <cwd>/~/x）",
+    contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x"),
+    contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }),
+  );
+  check(
+    "mailbox contract：PI_AUTO_MAILBOX_DIR 同一口径 + 缺省 ~/.pi/agent/mailbox",
+    contract.mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x") &&
+      contract.mailboxRoot({}) === path.join(os.homedir(), ".pi", "agent", "mailbox"),
+    contract.mailboxRoot({}),
+  );
+
+  // ---------- 4) hub 的投递真的落在契约解析出来的根下 ----------
+  const { mailboxRoot, sendMailboxMessage } = await import("../src/session-owner.mjs");
+  check("hub 侧 mailboxRoot 就是 contract 的那一个（不是副本）", mailboxRoot === contract.mailboxRoot);
+  check("hub 侧按环境解析 ⇒ $HOME/<子目录>（PI_MAILBOX_DIR 生效）", mailboxRoot() === HOME_MAILBOX, mailboxRoot());
+  const pid = 424242;
+  const written = sendMailboxMessage({ pid, text: "契约探针", deliverAs: "steer", root: mailboxRoot() });
+  check("sendMailboxMessage：落盘在 <root>/inbox/<pid>/ 下", written.startsWith(path.join(HOME_MAILBOX, "inbox", String(pid))), written);
+  const payload = JSON.parse(fs.readFileSync(written, "utf8"));
+  check(
+    "投递件字段表与契约一致（text / from / deliverAs / ts / expiresAt）",
+    payload.text === "契约探针" && payload.from === "pi-hub" && payload.deliverAs === "steer" &&
+      Number.isFinite(Date.parse(payload.ts)) && Date.parse(payload.expiresAt) > Date.parse(payload.ts),
+    JSON.stringify(payload),
+  );
+} finally {
+  try {
+    fs.rmSync(TMP, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(HOME_MAILBOX, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+}
+
+console.log(failures === 0 ? "PLUGIN-CORE-API: OK" : `PLUGIN-CORE-API: ${failures} FAILURE(S)`);
+assert.equal(failures, 0);

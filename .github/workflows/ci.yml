@@ -68,6 +68,11 @@ jobs:
           node test/help-surface.mjs
           node test/update-cli.mjs
           node test/desktop-gate.mjs
+          # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
+          node test/plugin-core-api.mjs
+          node test/session-owner.mjs
+          # peek-mode-r1 行为面：viewer 活不 spawn / 指针锁与锁残骸 / 接管后现读（真服务端 + 假 pi）
+          node test/peek-mode.mjs
           node test/install.mjs
           node test/systemd-smoke.mjs
 

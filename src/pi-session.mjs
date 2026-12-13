@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
-import { readOwner } from "./session-owner.mjs";
+import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
@@ -33,19 +33,21 @@ export const USAGE_THROTTLE_MS = 500;
 
 /**
  * 写保护冲突判定（唯一真源 = `pi-session-integrity/core` 的 owner 指针）：
- * 有活主人、且不是本进程、也不是本会话的 pi 子进程 ⇒ 返回它。
- * 无指针 / 死指针（可接管）/ 指针就是自己 ⇒ null（fail-open 到 spawn 或直接写）。
+ * 有活主人、且不是本进程、也不是本会话的 pi 子进程、且它的 `mode` 是 `owner` ⇒ 返回它。
+ * 无指针 / 死指针（可接管）/ 指针就是自己 / 活 `mode:viewer`（只是打开着）⇒ null
+ * （fail-open 到 spawn 或直接写；viewer 的写就是 auto-upgrade = spawn + 抢指针）。
+ *
+ * mode 语义只有一份：`livePlan()`（与 `registry.open` 的 attach/viewer 判定同一个口）——
+ * 两处各写一套是本文件与 `registry.mjs` 之间的漂移点，改动必须落在 `session-owner.mjs`。
  * @param {string|null} sessionFile
  * @param {{childPid?:number|null}} [opts]
  * @returns {{owner:object, reason:string}|null}
  */
 export function ownerConflict(sessionFile, { childPid = null } = {}) {
   if (!sessionFile) return null;
-  const state = readOwner(sessionFile);
-  if (!state.alive || !state.owner) return null;
-  if (state.owner.pid === process.pid) return null;
-  if (childPid && state.owner.pid === childPid) return null;
-  return { owner: state.owner, reason: state.reason };
+  const plan = livePlan(readOwner(sessionFile), { childPid });
+  if (plan.kind !== "attach") return null;
+  return { owner: plan.owner, reason: plan.reason };
 }
 /** entry_appended 的 entry 序列化上限，超过则降级为 {type,id,truncated:true}。 */
 export const ENTRY_APPENDED_MAX_BYTES = 8192;
@@ -175,8 +177,10 @@ export class LiveSession {
   }
 
   /**
-   * 写保护检查（唯一真源 = `pi-session-integrity` 的 owner 指针）：活主人不是本进程、
+   * 写保护检查（唯一真源 = `pi-session-integrity` 的 owner 指针）：活主人（`mode:"owner"`）不是本进程、
    * 也不是本会话的 pi 子进程 ⇒ `409 session_locked`。hub **不持锁、不抢锁、不释放**。
+   * `mode:"viewer"`（只是打开着）不冲突：写就是 auto-upgrade（spawn 后子进程自己抢指针）。
+   * 判据只有一份：`ownerConflict` → `livePlan()`，与 `registry.open` 的 attach/viewer 判定同源。
    */
   #assertOwnerFree() {
     const conflict = ownerConflict(this.sessionFile, { childPid: this.child?.pid ?? null });

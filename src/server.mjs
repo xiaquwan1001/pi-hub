@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
-import { findSessionFileById } from "./session-owner.mjs";
+import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
@@ -946,14 +946,41 @@ async function resolveTarget(registry, sessionId) {
   return { live: null, entry };
 }
 
-async function requireLive(registry, sessionId) {
+/**
+ * 详情页的「谁打开着」投影（peek-mode-r1，`GET /v1/sessions/:id` 的只增字段 `viewer`）。
+ * 与 attach/viewer 判定同一个口（`readOwner` → `livePlan`）：
+ *   - 没指针 / 死指针 / 就是本 hub 自己的子进程 ⇒ null（不给这个字段）；
+ *   - 活着的外部持有者 ⇒ `{pid, alive:true, mode}`，`mode` 告诉客户端它是真在写（owner）还是只打开着（viewer）。
+ * 这里是**纯信息**，不随 `PI_HUB_ATTACH` 回退开关变（那个开关只影响 `registry.open` 的 spawn/attach 决策）。
+ * @param {object|null} live registry 里的会话（LiveSession 或 AttachedSession）
+ * @param {{file?:string}|null} entry 会话库索引行
+ * @returns {{pid:number, alive:boolean, mode:"owner"|"viewer"}|null}
+ */
+function peekHolder(live, entry) {
+  const file = live?.sessionFile ?? entry?.file ?? null;
+  if (!file) return null;
+  // 本 hub 自己的写者不算「外部持有者」：只排除 LiveSession 的 pi 子进程 pid。
+  // AttachedSession 的 `owner` 是**别人**（桌面那个写者），必须照实报出去。
+  const childPid = live?.child?.pid ?? null;
+  const plan = livePlan(readOwner(file), { childPid });
+  if (plan.kind === "spawn") return null;
+  return { pid: plan.owner.pid, alive: true, mode: plan.mode };
+}
+
+async function requireLive(registry, sessionId, { readOnly = false } = {}) {
   // 写路径的统一闸门：子会话一律只读（见 `childSessions`）。必须在校验之前：
   // 否则 `resolveTarget` 会尝试 attach 一个不属于 hub 的会话文件。
   assertWritableSession(sessionId);
   const live = registry.get(sessionId);
   if (live) return live;
   const { entry } = await resolveTarget(registry, sessionId);
-  return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file, });
+  // 指针临界区（pi-session-integrity@0.6.0 的 `owners/<key>.lock/`）：认领期间读侧会短暂看到「没有指针」。
+  // 这时 spawn 就是和正在认领的进程抢同一份 jsonl（双写）⇒ 限时等锁释放；等不到回可重试的 409。
+  if (entry.file && ownerLockHeld(entry.file) && !(await waitOwnerLockFree(entry.file))) {
+    throw new HttpError(409, `session ${sessionId} 的 owner 指针锁正忙（另一进程正在认领），请重试`, "session_locked");
+  }
+  // `readOnly` = 只是读（GET）：活 `mode:viewer` 指针 ⇒ `registry.open` 抛既有 404 not_live，不 spawn。
+  return registry.open({ id: entry.id, cwd: entry.cwd, name: entry.name, model: null, sessionFile: entry.file, readOnly });
 }
 
 /**
@@ -1931,9 +1958,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             });
           }
           const { live, entry } = await resolveTarget(registry, sessionId);
+          // peek-mode-r1（只增字段）：有人活生生地拿着这份会话（`mode` = owner 或 viewer）时
+          // 告诉客户端它打开了 —— 没有指针 / 不活 / 就是本 hub 的子进程 ⇒ 不给这个字段。
+          const holder = peekHolder(live, entry);
           // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
           // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
@@ -2097,7 +2127,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (method === "GET" && leaf === "events") {
           const sinceParam = Number(url.searchParams.get("since") ?? req.headers["last-event-id"] ?? 0);
           const since = Number.isFinite(sinceParam) ? sinceParam : 0;
-          const session = await requireLive(registry, sessionId);
+          // readOnly：viewer 指针活着时回 404 not_live（只读跟随不等于开一条写会话）
+          const session = await requireLive(registry, sessionId, { readOnly: true });
           return sse(req, res, session, since, newSessionClients);
         }
 
@@ -2122,6 +2153,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
               owner: forwarded?.owner ?? session.owner?.pid ?? null,
               forwarded: true,
               disposition: "attached",
+              // 只增字段（peek-mode-r1）：这条写已被 hub 接住（attach 分支 = 已投进桌面写者的信箱）。
+              claimed: true,
             });
           }
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
@@ -2133,7 +2166,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           });
           // 列表标题：未命名会话显示首条用户消息（只在还没有首条时写入）。
           session.noteUserText(text);
-          return json(res, 200, { disposition: data?.disposition ?? null });
+          // 只增字段（peek-mode-r1）：走到这里说明写权在本 hub（可能刚 auto-upgrade 掉一个
+          // 活 viewer 指针）—— attach 分支也给，客户端据此把「只读」提示换成「已接管」。
+          return json(res, 200, { disposition: data?.disposition ?? null, claimed: true });
         }
 
         // POST /v1/sessions/:id/follow-up  {text, images?} → 转发 pi `follow_up`（agent 说完再说）
@@ -2220,7 +2255,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
 
         // GET /v1/sessions/:id/thinking  (当前档位 + 该模型支持的档位)
         if (method === "GET" && leaf === "thinking") {
-          const session = await requireLive(registry, sessionId);
+          const session = await requireLive(registry, sessionId, { readOnly: true });
           const [state, levels] = await Promise.all([
             session.command("get_state"),
             session.command("get_available_thinking_levels").catch(() => null),

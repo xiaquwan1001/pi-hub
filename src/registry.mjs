@@ -2,7 +2,7 @@ import { EVICT_IDLE_MS } from "./config.mjs";
 import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { AttachedSession } from "./attached-session.mjs";
-import { readOwner } from "./session-owner.mjs";
+import { readOwner, livePlan } from "./session-owner.mjs";
 
 export class HttpError extends Error {
   constructor(status, message, code = undefined) {
@@ -95,7 +95,11 @@ export class Registry {
 
   /**
    * 打开（或复用）一个会话子进程。「一写」由 registry（进程内）+ owner 指针（跨进程）共同保证。
-   * @param {{id:string, cwd:string, name?:string|null, model?:string|null}} opts
+   *
+   * `readOnly`（peek-mode-r1）：GET 路径（`/events`、`/thinking`…）传 true。活着的指针是
+   * `mode:"viewer"`（有人只是打开着）时**不 spawn**，抛既有 `404 not_live` —— 不新错误码。
+   * 写路径（prompt/steer/…）不传，照旧 spawn 抢指针（= auto-upgrade），抢不到仍是 409 session_locked。
+   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile?:string|null, readOnly?:boolean}} opts
    */
   async open(opts) {
     const existing = this.get(opts.id);
@@ -130,16 +134,28 @@ export class Registry {
   }
 
   /**
-   * attach 判定（PLAN §1.2）：**有活 owner 且不是本进程** ⇒ 只读跟随，不 spawn。
-   * 无指针 / 死指针 / 指针就是自己 ⇒ 走原来的 LiveSession（子进程会自己抢指针成为 owner）。
+   * attach / viewer 判定（PLAN §1.2 + peek-mode-r1）：两者都走同一份 `readOwner` + `livePlan`
+   * （与 `pi-session.mjs#ownerConflict` 同一个翻译口，不许两处各写一套 mode 语义）。
+   *   - 活 `mode:owner` 且不是本进程 ⇒ 只读跟随（`AttachedSession`）；
+   *   - 活 `mode:viewer` ⇒ 只读路径 `404 not_live`（不 spawn），写路径照旧 spawn；
+   *   - 无指针 / 死指针 / 指针就是自己 ⇒ 走原来的 `LiveSession`（子进程会自己抢指针成为 owner）。
    * 判不出（坏 JSON、坏心跳）一律 spawn：宁可多起一个 pi，也不静默把会话变成只读。
+   * `PI_HUB_ATTACH=off`（`attachEnabled()`）把两种判定**一起**关掉：那是运维显式退回
+   * 「两个写者」的老行为，viewer 也不例外。
    */
   #create(opts) {
-    const ownerState = opts.sessionFile && attachEnabled() ? readOwner(opts.sessionFile) : null;
-    const owner = ownerState?.alive && ownerState.owner.pid !== process.pid ? ownerState.owner : null;
-    if (owner) {
-      this.log("attach", opts.id, `owned by live pi pid ${owner.pid} (${ownerState.reason})`);
-      return new AttachedSession({ ...opts, owner, log: this.log });
+    const plan =
+      opts.sessionFile && attachEnabled()
+        ? livePlan(readOwner(opts.sessionFile))
+        : { kind: "spawn", owner: null, mode: null, reason: "attach-off" };
+    if (plan.kind === "viewer") {
+      if (opts.readOnly) throw new HttpError(404, `session ${opts.id} is not live`, "not_live");
+      this.log("viewer", opts.id, `held open by live pi pid ${plan.owner.pid} (${plan.reason}) → spawn for write`);
+      return this.createSession({ ...opts, log: this.log });
+    }
+    if (plan.kind === "attach") {
+      this.log("attach", opts.id, `owned by live pi pid ${plan.owner.pid} (${plan.reason})`);
+      return new AttachedSession({ ...opts, owner: plan.owner, log: this.log });
     }
     return this.createSession({ ...opts, log: this.log });
   }
