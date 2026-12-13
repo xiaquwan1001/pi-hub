@@ -63,7 +63,7 @@ for (let i = 0; i < TURNS; i++) {
 }
 fs.writeFileSync(file, `${lines.join("\n")}\n`);
 
-const { readHistory, sliceHistoryPage } = await import("../src/sessions-index.mjs");
+const { historyCacheStats, readHistory, resetHistoryCache, sliceHistoryPage } = await import("../src/sessions-index.mjs");
 
 try {
   // ---------- 1) 纯函数：页边界对齐 user 消息 ----------
@@ -145,6 +145,61 @@ try {
     "turnIndex 按 user 消息推进、messageIndex 按 assistant 推进",
     read[0].turnIndex === 1 && assistant?.messageIndex === 1 && read.at(-1)?.messageIndex === TURNS,
   );
+
+  // ---------- 3b) 解析缓存（history-reach-r1 §3.2：同一文件不该每请求重读重解析） ----------
+  // 单独目录 + 独立文件名：缓存键是绝对路径，不能与上面的夹具共享。
+  const cacheDir = path.join(tmp, "cache-sessions");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cacheFile = path.join(cacheDir, "2026-12-07T00-00-00-000Z_11111111-2222-3333-4444-555555555555.jsonl");
+  // 同字节长度的两份正文：让 ② 只靠 mtime 触发失效（size 不变）。
+  const cacheBody = (tag) =>
+    [
+      rec({ type: "session", id: "11111111-2222-3333-4444-555555555555", cwd: "/home/me/cache", timestamp: "2026-12-07T00:00:00.000Z" }),
+      rec({ type: "message", id: "c1", timestamp: "2026-12-07T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: `标题 ${tag}` }] } }),
+    ].join("\n");
+  fs.writeFileSync(cacheFile, `${cacheBody("old")}\n`);
+
+  resetHistoryCache();
+  const h1 = readHistory(cacheFile);
+  const afterFirst = historyCacheStats();
+  const h2 = readHistory(cacheFile);
+  const afterSecond = historyCacheStats();
+  check("缓存：同一文件两次 messages 深相等", JSON.stringify(h1) === JSON.stringify(h2));
+  check(
+    "缓存：第二次命中（hits +1、misses 不增）",
+    afterSecond.hits === afterFirst.hits + 1 && afterSecond.misses === afterFirst.misses,
+    JSON.stringify({ afterFirst, afterSecond }),
+  );
+  const mutated = readHistory(cacheFile);
+  mutated.push({ role: "fake" });
+  check("缓存：push 了副本不影响下一次读", readHistory(cacheFile).length === h1.length);
+
+  const custom = new Date(Date.now() + 5000);
+  fs.writeFileSync(cacheFile, `${cacheBody("new")}\n`);
+  fs.utimesSync(cacheFile, custom, custom);
+  const beforeMtime = historyCacheStats();
+  const h3 = readHistory(cacheFile);
+  const afterMtime = historyCacheStats();
+  check("缓存：mtime 变即重读（misses +1）", afterMtime.misses === beforeMtime.misses + 1, JSON.stringify({ beforeMtime, afterMtime }));
+  check("缓存：mtime 变后内容是新内容", h3.some((m) => m.text === "标题 new") && !h3.some((m) => m.text === "标题 old"), JSON.stringify(h3.map((m) => m.text)));
+
+  fs.rmSync(cacheFile, { force: true });
+  let gone = null;
+  let goneThrew = false;
+  try {
+    gone = readHistory(cacheFile);
+  } catch {
+    goneThrew = true;
+  }
+  check("缓存：文件删除后返回 [] 且不抛", !goneThrew && Array.isArray(gone) && gone.length === 0, JSON.stringify(gone));
+
+  resetHistoryCache();
+  for (let i = 0; i < 40; i++) {
+    const f = path.join(cacheDir, `2026-12-07T00-00-${String(i).padStart(2, "0")}-000Z_${String(i).padStart(8, "0")}-2222-3333-4444-555555555555.jsonl`);
+    fs.writeFileSync(f, `${cacheBody(`f${i}`)}\n`);
+    readHistory(f);
+  }
+  check("缓存：40 份文件后 entries <= 32（有界）", historyCacheStats().entries <= 32, JSON.stringify(historyCacheStats()));
 
   // ---------- 4) HTTP 路由（非 live，走会话文件） ----------
   const { createHubServer } = await import("../src/server.mjs");

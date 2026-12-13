@@ -45,6 +45,16 @@ export function parentSessionIdOf(value) {
 let cache = { at: 0, entries: [] };
 /** file -> {mtimeMs, size, meta} */
 const fileCache = new Map();
+/**
+ * 解析缓存（`readHistory`）：file -> {mtimeMs, size, messages}，键口径与 `fileCache` 相同。
+ * 会话文件一页几十 ms 全花在 `readFileSync` + 全量 `JSON.parse` 上（最大会话 81–83ms/次），
+ * 而同一 URL 连发两次的读数是同价（history-reach-r1 §3.2）——解析结果按 mtime+size 复用。
+ */
+const historyCache = new Map();
+/** 上限 32 份（LRU）：会话文件最大 28MB、解析后堆放大 2.3×，无界会吃内存；
+ *  用 LRU 而不是「超了清空」，避免把当前打开的会话也一起踢掉（清空会让下一次请求又慢一次）。 */
+const HISTORY_CACHE_MAX = 32;
+const historyCacheCounters = { hits: 0, misses: 0 };
 
 function readHead(file, maxBytes = HEAD_BYTES) {
   const fd = fs.openSync(file, "r");
@@ -486,19 +496,62 @@ export function projectMessageBlocks(message, { turnIndex = 0, messageIndex = 0 
 
 /**
  * 从会话文件读取历史消息（只读；按完整 JSONL 行解析，半行丢弃）。
+ *
+ * 解析结果按 `(file, mtimeMs, size)` 缓存在 `historyCache`（同 `readFileMeta` 的 `fileCache` 口径）：
+ * 文件改动（mtime/size 变）即失效；文件消失 → 返回 `[]` 不抛（并丢掉旧条目）。
+ * 返回的是缓存数组的**浅拷贝**：调用方可以对数组做 `sort/reverse/push` 而不污染缓存；
+ * 消息对象本身是共享的，但 `src/` 里的调用方只读（`server.mjs` 走 `sliceHistoryPage/Around`
+ * 均是 `slice`，`[...history].reverse()` 也先复制），所以不做深拷贝（591 条深拷贝的成本与重解析同级）。
  * @param {string} file
  * @param {{limit?:number}} [opts]
  */
 export function readHistory(file, opts = {}) {
   const limit = opts.limit ?? 0; // 0 = 全部
-  let text;
+  let stat;
   try {
-    text = fs.readFileSync(file, "utf8");
+    stat = fs.statSync(file);
   } catch {
+    // 文件不见了：清掉可能残留的条目（否则 entries 里永远挂着死路径），空结果是唯一安全的答案。
+    historyCache.delete(file);
+    historyCacheCounters.misses++;
     return [];
   }
-  const out = parseHistoryText(text);
-  return limit > 0 ? out.slice(-limit) : out;
+  const cached = historyCache.get(file);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    historyCacheCounters.hits++;
+    // 命中即刷新 LRU 位置（Map 保序，删了再插回到队尾）。
+    historyCache.delete(file);
+    historyCache.set(file, cached);
+    const messages = cached.messages;
+    return limit > 0 ? messages.slice(-limit) : messages.slice();
+  }
+  let out;
+  try {
+    out = parseHistoryText(fs.readFileSync(file, "utf8"));
+  } catch {
+    // 与老行为一致：读不到就是没有历史（含 stat 到 read 之间被删掉的竞态）。
+    historyCache.delete(file);
+    historyCacheCounters.misses++;
+    return [];
+  }
+  historyCacheCounters.misses++;
+  historyCache.delete(file);
+  historyCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, messages: out });
+  // LRU 淘汰：超上限踢最久未用的那份（`Map.keys()` 首项）。
+  while (historyCache.size > HISTORY_CACHE_MAX) historyCache.delete(historyCache.keys().next().value);
+  return limit > 0 ? out.slice(-limit) : out.slice();
+}
+
+/** `readHistory` 解析缓存的可观测计数（测试/诊断用；`entries` = 当前缓存份数）。 */
+export function historyCacheStats() {
+  return { hits: historyCacheCounters.hits, misses: historyCacheCounters.misses, entries: historyCache.size };
+}
+
+/** 清空 `readHistory` 解析缓存与计数（测试用；生产不调用）。 */
+export function resetHistoryCache() {
+  historyCache.clear();
+  historyCacheCounters.hits = 0;
+  historyCacheCounters.misses = 0;
 }
 
 /**
