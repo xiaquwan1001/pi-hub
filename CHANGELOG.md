@@ -5,6 +5,64 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.38.0 — 2026-12-13（看一眼不再抢会话：owner 指针 `mode:viewer` / 发送即接管）
+
+**用户 2026-12-13 报**：在 hub Web 里只点进一个会话看一眼，该会话就被标记为活跃并进入写保护
+（手机端写命令 `409 attached_read_only`）；pi 原生 TUI 里 resume 进去看一眼，另一端也跟随成只读。
+与 pi-plugins 协商定稿的 A 契约见 `.pi/plans/peek-mode-r1/PLAN.md`（对方落点
+`pi-plugins/.pi/plans/peek-semantics-20261213/`）。
+
+**为什么以前会这样**：`GET /v1/sessions/:id/events` 走 `requireLive()` ⇒ `registry.open()` ⇒ spawn pi
+并抢 owner 指针；而 web `openSession()` 无条件 `connectStream()`，所以「只看一眼」必然 live、必然占写权。
+
+**owner 指针只增 `mode:"owner"|"viewer"`（插件侧 0.6.0）**，hub 侧三条行为：
+
+- `mode:"owner"` 且活 ⇒ **attach**（只读跟随，保持原状）；
+- `mode:"viewer"` 且活 ⇒ **不 spawn**、不占 `MAX_LIVE`：`/events`、`/thinking` 等 live-only 路由回既有
+  `404 not_live`，`/history`、`/marks`、`/entries`、`/state` 与详情继续走文件口径；
+- `GET /v1/sessions/:id` **只增** `viewer:{pid,alive,mode}`；`POST …/prompt` 成功响应**只增** `claimed:true`。
+- 判据**同源**：`#assertOwnerFree`（409 `session_locked` 的来源）与 `registry` 的 attach/viewer 判定
+  只调同一份 `livePlan(readOwner(...))`；写前判定**现读**（接管后指针 pid 会变，不缓存）。
+- 向后兼容：指针没有 `mode`（0.5.x）一律按 `owner`，行为与上一版完全一致；只有显式 `viewer` 才走新分支。
+- 活 `mode:"owner"` 仍不可接管 ⇒ 保持 `409 session_locked`；viewer 活时首写可接管（插件侧原子升级）。
+
+**web：按需连 SSE + 说清只读**
+
+- `openSession` 先取 `GET /v1/sessions/:id` 的 `live` + `viewer`，**能免代价实时才 `connectStream()`**；
+  没有活指针就走 `/history`（本来就不 spawn）。真浏览器实测：非 live 打开 `/events` 请求 **0**，live 打开 **1**。
+- `peekState(detail)` 纯函数（`web/model.js`）给出 `follow`（连不连流）与文案：
+  - `live:true`（hub 自己在跑）⇒ 连；
+  - `viewer{alive:true, mode:"owner"}`（桌面正在写）⇒ **也连**（服务端走 attach 分支，零 spawn）——
+    这是既有能力：丢了 web 就看不到桌面在写的会话实时内容。文案「桌面正在写 · 实时跟随（只读）」；
+  - `viewer{alive:true, mode:"viewer"}`（另一处只是打开着）⇒ 不连（`/events` 回 `404 not_live`），
+    文案「只读（另一处打开）· 发送即接管」；
+  - 其余（指针过期 / 缺失 / 老服务端）⇒ 不连，文案「未运行 · 发送即启动」。坏入参稳定降级，不抛。
+- 输入区上方常驻提示行；发送成功拿到 `claimed:true` ⇒ 切回 live（`becomeLive()` 幂等，已 live 不重开第二条
+  SSE）。「已接管」toast 只在本端**本来就是只读打开中**（`state.peeking`）时弹一次：服务端对每条成功 prompt
+  都回 `claimed:true`，无守卫会让正常实时会话每发一条都弹假提示。
+- 切会话的短暂窗口里（`peek` 结论要等 detail/历史回来才落）先记 `state.claimedFor`：这期间已经「发送即接管」
+  的会话，晚到的 peek 快照不许再把刚接上的流停掉（与安卓 `claimedLive` 同口径）。
+
+**依赖与门**
+
+- 精确 pin：`pi-mailbox@0.10.2`、`pi-session-integrity@0.6.0`（对方已于本轮发布，`npm view` = 0.6.0）；
+- **指针临界区锁**（0.6.0 新增 `owners/<key>.lock/` 目录锁）：`requireLive` 在 spawn 前查锁，锁在就限时等
+  （≈2 s），等不到回**可重试** `409 session_locked`，绝不在锁里 spawn —— 关住「认领窗口里读到没指针 ⇒
+  又 spawn 一个写者」的双写窗口。**残骸锁按插件口径当无锁**（`holder.json` 的 pid 已死，或锁龄 > 5 s）：
+  hub 自己不 spawn ⇒ 没有进程会回收那把锁，不判残骸就会让会话永久 409（自愈路径被自己堵死）。
+  `test/peek-mode.mjs` 3f/3g 段 7 条断言锁住（锁在零 spawn / 2 s 后 409 / 等待有上限 / 锁释放真的 spawn /
+  死持有者的残骸锁 ⇒ 200 spawn 且不空等 2 s）；
+  `scripts/gate.sh` 的依赖探针改成探 **hub 实际 import 的子路径**（`pi-mailbox/contract`、
+  `pi-session-integrity/core`）—— 0.10.2 的包根导出是 `index.ts`，探根会把「装了」误判成「没装」。
+- CI 增 `test/plugin-core-api.mjs`（`CORE_API_VERSION===3` + mailbox contract 导出面）与 `test/session-owner.mjs`；
+  跨仓 `contract-check.mjs` 在单仓 checkout 是 77 诚实 SKIP，只在**本机有 `~/pi-plugins`** 时由 `gate.sh` 真跑。
+
+**门**：`peek-mode` 43（真服务端 + 假 pi：viewer 活零 spawn、接管后 pid 现读、无 mode 向后兼容、409 ⇔ attach 同源、
+锁段 MAX_LIVE 抬高后判别力不被 429 掩蔽）、`session-owner` 31（含锁残骸三条）、`plugin-core-api` 21、
+`owner-attach` 47、`registry-evict`/`lock-*` OK；`web-model` 325（`peekState` 21 条，含桌面 attach 与 viewer 两档）、
+`web-ui` 457；`web-modules`/`web-build`/`web-render`/`web-drafts` OK；`scripts/gate.sh --fast` PASS（`peek-mode` 与
+`session-owner` 已接进门）、`node protocol/bin/gen.mjs --check` 同步、`protocolVersion` 仍 1。
+
 ## v0.37.0 — 2026-12-13（进度滑块有上限 / 一键到最早 / 会话解析缓存）
 
 **用户 2026-12-13**：「web端进度滑块在会话轮次少的时候很长，看起来很笨重，应该设置一个最大长度。
