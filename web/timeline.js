@@ -15,6 +15,7 @@ import { patchItem, renderMessages } from "./messages.js";
 import { isPinned } from "./compose.js";
 import {
   HISTORY_CACHE_PREFIX,
+  fullFetchAllowed,
   historyAroundQuery,
   historyCacheExpired,
   historyCacheKey,
@@ -25,9 +26,12 @@ import {
   markWindow,
   mergeOlderPage,
   oldestEntryId,
+  oldestJumpPlan,
   progressHitTest,
   progressTickMarks,
+  progressWindowMaxPx,
   statsUsageRows,
+  windowBoxPx,
 } from "./model.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
@@ -149,8 +153,16 @@ export function drawProgress() {
   // translateY 用布局 px；轨道高度取 positionProgressRail 缓存的 railHeight（= 轨道 rect 高）。
   // **不要**在这里读 track.clientHeight：滚动帧里「先写 style.height 再读布局」会强制一次同步布局，
   // 长会话 60fps 下拉低帧率（复核 #1）。缓存失效由 ResizeObserver → positionProgressRail 负责。
-  block.style.height = `${win.height * 100}%`;
-  block.style.transform = `translateY(${(win.top * progress.railHeight).toFixed(2)}px)`;
+  // 块高写 px（不是 %）：轮次少的会话比例窗口能到轨道的 50–55%，靠 `windowBoxPx` 削到 96px 上限；
+  // 刻度多时 `progressWindowMaxPx` 退回纯比例，块仍等于可见范围。
+  const px = windowBoxPx({
+    top: win.top,
+    height: win.height,
+    railHeightPx: progress.railHeight,
+    maxPx: progressWindowMaxPx(marksCount, progress.railHeight),
+  });
+  block.style.height = `${px.height}px`;
+  block.style.transform = `translateY(${px.top}px)`;
 }
 
 /** 合帧：滚动事件可能每帧来好几个，画窗口块并到下一帧一次。 */
@@ -310,8 +322,11 @@ function seekMark(index) {
 /**
  * 跳到第 k 条检查点（PLAN r5 §0.1 / P2）：
  * ① `entryId` 已在已加载条目里 ⇒ 上边缘贴视口顶；
- * ② 没加载过 ⇒ 先 `history?around=<entryId>` 取回该条邻域，重建列表（保留 live 尾部）后再滚过去 ——
+ * ② 刻度 0（= 会话最开头）且未加载 ⇒ 走一次 `jumpToOldest()`（全量，一次到最早）；
+ * ③ 中间刻度未加载 ⇒ `history?around=<entryId>` 取回该条邻域，重建列表（保留 live 尾部）后再滚过去 ——
  *    「拖到没加载的检查点」必须能触发懒加载，不许点了没反应。
+ * 刻度 0 **不能**用 `around`：那页只是邻域，整段替换 `historyRaw` 会丢掉中间段、
+ * 而且回包 `hasOlder=false` 把「加载更早」一起隐藏（孤岛，DRAFT history-reach-r1 §2.2 实测）。
  * **必须**关掉 `state.pinned`：否则紧跟的 block/turnEnd 事件会把视图拽回底部。
  */
 async function jumpToMark(index) {
@@ -326,6 +341,13 @@ async function jumpToMark(index) {
   }
   markJump.busy = true;
   try {
+    // 刻度 0 = `markSeekIndex(p, n) === 0` 那一档 = 会话最开头：一次「到最早」，**不**走 around
+    // （那一页只是目标邻域，整段替换 `historyRaw` 会丢掉中间段，回包 `hasOlder=false` 还把
+    //  「加载更早」一起隐藏 —— DRAFT history-reach-r1 §2.2 的孤岛实测）。
+    if (index === 0) {
+      await jumpToOldest();
+      return;
+    }
     const ok = await loadMarkNeighborhood(mark.entryId);
     if (!ok) return;
     const landed = state.items[progress.entryIndex.get(mark.entryId)] ?? null;
@@ -365,6 +387,63 @@ async function loadMarkNeighborhood(entryId) {
     }
     showError(`跳转失败：${err.message}`);
     return false;
+  }
+}
+
+/**
+ * 一键到最早：一次 `?limit=0` 拉全会话（老服务端已支持、协议零改动），保留流式 live 项后落到顶部。
+ *
+ * 体积门：`oldestJumpPlan(state.historyTotal)` 先判（`FULL_MAX_ENTRIES = 1200` 条），超门就**不拉**、
+ * 提示改用「加载更早」分页；回包里若 `total` 超门也不落地（不赌浏览器内存，DRAFT §3.3）。
+ * **绝不**写 `state.items = historyToItems(...)`：那会覆盖掉正在流式生成的尾部项（DRAFT §5 末条）。
+ * 落地后 `historyHasMore=false`（全量已在手），滚到 `scrollTop=0` 让第 0 问贴顶。
+ *
+ * @returns {Promise<boolean>} 是否真的落到了最早（超门/失败/切会话 ⇒ false）
+ */
+async function jumpToOldest() {
+  const id = state.sessionId;
+  if (!id || state.historyLoadingOlder) return false;
+  const plan = oldestJumpPlan(state.historyTotal);
+  if (plan.mode !== "full") {
+    toast(`会话太长（${plan.total} 条），用「加载更早」分页翻到最早`);
+    return false;
+  }
+  state.historyLoadingOlder = true;
+  renderHistoryMore();
+  try {
+    const hist = await api(historyPageQuery(id, null, 0));
+    if (state.sessionId !== id) return false; // 期间切了会话：晚到的全量丢掉
+    const all = Array.isArray(hist?.messages) ? hist.messages : [];
+    const total = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : all.length;
+    // 不缩水守卫（reviewer P2）：服务端回空页/少了消息时（夹具误配、会话被压缩或分叉），
+    // 不能用它把已经在手的内容整段替掉 —— 宁可维持现视图 + 告警。
+    if (all.length < (state.historyRaw?.length ?? 0)) {
+      toast(`服务端返回的条数少于已载入（${all.length} < ${state.historyRaw.length}），保留当前视图`);
+      return false;
+    }
+    if (!fullFetchAllowed(total)) {
+      toast(`会话太长（${total} 条），保留分页加载`);
+      return false;
+    }
+    state.pinned = false;
+    state.historyRaw = all;
+    state.historyTotal = Math.max(total, all.length);
+    state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(all);
+    state.historyHasMore = false; // 全量已在手：不再显示「加载更早」
+    renderHistoryPreservingLive({ keepScroll: true });
+    const box = $("messages");
+    if (box) {
+      box.scrollTop = 0;
+      state.lastScrollTop = box.scrollTop;
+    }
+    $("btn-jump").hidden = false;
+    return true;
+  } catch (err) {
+    showError(`跳到最早失败：${err.message}`);
+    return false;
+  } finally {
+    state.historyLoadingOlder = false;
+    renderHistoryMore();
   }
 }
 
@@ -599,17 +678,34 @@ export function renderHistoryPreservingLive({ keepScroll = false } = {}) {
   renderMessages({ keepScroll });
 }
 
+/**
+ * 「加载更早」行与「⤒ 最早」入口的可见性 + 文案，全部由 `historyRaw/historyTotal/historyHasMore` 决定。
+ * 两个按钮各自的判据不同（DRAFT §2.2 第 4 条：隐藏状态与文案曾经不同步）：
+ * - 「加载更早」只在 `historyHasMore` 时出现（没有更早可拉了就不给按钮，文案也不会再写「（60/400）」）；
+ * - 「⤒ 最早」只要 `historyTotal > 已加载条数` 就出现（哪怕 `hasOlder` 是 false 的孤岛态也能一次到最早）。
+ */
 export function renderHistoryMore() {
   const wrap = $("history-more");
   if (!wrap) return;
-  const more = Boolean(state.sessionId) && state.historyHasMore && state.historyRaw.length > 0;
-  wrap.hidden = !more;
+  const loaded = state.historyRaw.length;
+  const more = Boolean(state.sessionId) && state.historyHasMore && loaded > 0;
+  const oldest = Boolean(state.sessionId) && state.historyTotal > loaded;
+  wrap.hidden = !more && !oldest;
   const btn = $("btn-load-history");
-  if (!btn) return;
-  btn.disabled = state.historyLoadingOlder;
-  btn.textContent = state.historyLoadingOlder
-    ? "加载中…"
-    : `加载更早（${state.historyRaw.length}/${state.historyTotal}）`;
+  if (btn) {
+    btn.hidden = !more;
+    btn.disabled = state.historyLoadingOlder;
+    btn.textContent = state.historyLoadingOlder ? "加载中…" : `加载更早（${loaded}/${state.historyTotal}）`;
+  }
+  const oldestBtn = $("btn-history-oldest");
+  if (oldestBtn) {
+    oldestBtn.hidden = !oldest;
+    oldestBtn.disabled = state.historyLoadingOlder;
+  }
+  // 常驻「↑ 最早」用同一个 `oldest` 判据（reviewer P2：全量已在手时不该还挂着可点的按钮、
+  // 点一下白拉一次全量）。
+  const jumpOldestBtn = $("btn-jump-oldest");
+  if (jumpOldestBtn) jumpOldestBtn.hidden = !oldest;
 }
 
 /**
@@ -684,4 +780,7 @@ export function bindTimeline() {
   });
   // 「加载更早」按钮与上翻触底是同一入口（都走 loadOlderHistory；分页状态由 historyHasMore 判）
   $("btn-load-history").addEventListener("click", () => loadOlderHistory());
+  // 「⤒ 最早」（历史行里那颗）与「↑ 最早」（常驻那颗）同一个动作：一次全量到会话开头
+  $("btn-history-oldest").addEventListener("click", () => jumpToOldest());
+  $("btn-jump-oldest").addEventListener("click", () => jumpToOldest());
 }

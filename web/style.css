@@ -1233,6 +1233,13 @@ select:focus {
   cursor: pointer;
 }
 
+/* 「↓ 最新」的对侧常驻件：「↑ 最早」一次全量到会话开头（history-reach-r1 lane W2）。
+   位置左右对称、同样让开右缘 18px 的进度条命中区。 */
+.jump-oldest {
+  right: auto;
+  left: 16px;
+}
+
 /* ---------- 会话右侧进度条（chat-scroll-r2 lane W） ---------- */
 /*
  * 常驻 3px 半透明轨道 + 可见范围窗口块；按下/拖动变 6px，轮首刻度只在 hover/拖动时显示。
@@ -2481,6 +2488,7 @@ select:focus {
 .history-more {
   display: flex;
   justify-content: center;
+  gap: 8px;
   padding: 6px 12px 0;
 }
 .history-more[hidden] {

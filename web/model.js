@@ -155,6 +155,18 @@ export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) 
 export const PROGRESS_WINDOW_MIN_RATIO = 0.06;
 export const PROGRESS_WINDOW_MAX_RATIO = 0.55;
 
+/**
+ * 窗口块的像素长度上限（px）：轮次少的会话里比例窗口会撑到轨道的 50–55%
+ * （手机 311–343px / 桌面 288–317px，DRAFT history-reach-r1 §1.2 的实测读数），看着笨重。
+ * 只在刻度数 ≤ `PROGRESS_WINDOW_MAX_PX_TICKS` 时启用；刻度多时按比例走（块 = 可见范围）。
+ * 96px = 手机 623px 轨道的 15%、桌面 577px 的 17%。
+ */
+export const PROGRESS_WINDOW_MAX_PX = 96;
+/** 窗口块的像素下限（与 `PROGRESS_WINDOW_MIN_RATIO` 同义的兜底，保证细窄时仍可点）。 */
+export const PROGRESS_WINDOW_MIN_PX = 6;
+/** 超过这么多刻度就退回纯比例（0.55 × 577 = 317px 本来就比 96px 长，硬削会破坏「块 = 可见范围」）。 */
+export const PROGRESS_WINDOW_MAX_PX_TICKS = 12;
+
 /** 拖动预览最多字符数（超了加省略号），与安卓 `SCROLL_BAR_PREVIEW_MAX_CHARS` 同值。 */
 export const PROGRESS_PREVIEW_MAX_CHARS = 40;
 
@@ -268,6 +280,48 @@ export function markWindow(marks, firstVisibleMarkIndex, lastVisibleMarkIndex) {
   return { top: Math.min(top, 1 - height), height };
 }
 
+/** 像素取两位小数（写进 `style.height/transform` 的精度；0.5px 以下无意义）。 */
+const roundPx = (value) => Math.round(value * 100) / 100;
+
+/**
+ * 该给窗口块多长的像素上限：刻度不多时用 `PROGRESS_WINDOW_MAX_PX`，刻度多时退回纯比例（= 轨道高）。
+ * 切成独立纯函数是为了让「n > 12 退回比例」这条规则可单测，而 `windowBoxPx` 只做几何换算。
+ *
+ * @param {number} ticks 刻度总数（= 服务端 marks 条数）
+ * @param {number} railHeightPx 轨道实测高度（px）
+ * @returns {number} 块高上限（px）
+ */
+export function progressWindowMaxPx(ticks, railHeightPx = 0) {
+  const rail = Math.max(0, Number(railHeightPx) || 0);
+  const n = Math.floor(Number(ticks) || 0);
+  if (n > PROGRESS_WINDOW_MAX_PX_TICKS) return rail; // 纯比例：不设上限
+  return Math.min(rail, PROGRESS_WINDOW_MAX_PX);
+}
+
+/**
+ * 比例窗口（`markWindow` 的输出，0..1）→ 轨道上的像素盒子。
+ *
+ * 高度先夹到 `[minPx, maxPx]`（`maxPx` 由调用方按刻度数给，见 `progressWindowMaxPx`），
+ * 块顶再夹到 `[0, rail - 块高]`：拖到底时块不溢出轨道，拖到顶时贴轨顶。
+ * **只换算像素，不改比例语义**：`markWindow` 的 0.06/0.55 与 `markSeekIndex` 的落点映射一个字不动
+ * （DRAFT history-reach-r1 §1.4 候选 B「轨道高度 clamp」已否决：那会改拖拽几何）。
+ *
+ * @param {{top?:number, height?:number, railHeightPx?:number, maxPx?:number, minPx?:number}} box
+ *   `top`/`height` 是 0..1 的比例（0 = 轨道顶/最旧）
+ * @returns {{top:number, height:number}} 轨道内的像素偏移与像素高度；轨道没测得 ⇒ `{top:0, height:0}`
+ */
+export function windowBoxPx({ top = 0, height = 0, railHeightPx = 0, maxPx = PROGRESS_WINDOW_MAX_PX, minPx = PROGRESS_WINDOW_MIN_PX } = {}) {
+  const rail = Math.max(0, Number(railHeightPx) || 0);
+  if (!(rail > 0)) return { top: 0, height: 0 };
+  const ratio = Number.isFinite(Number(height)) ? Number(height) : 0;
+  const upper = Math.min(rail, Math.max(0, Number.isFinite(Number(maxPx)) ? Number(maxPx) : PROGRESS_WINDOW_MAX_PX));
+  const lower = Math.min(upper, Math.max(0, Number.isFinite(Number(minPx)) ? Number(minPx) : PROGRESS_WINDOW_MIN_PX));
+  // 保留两位小数：写进 style 之前就定死，避免 0.06 × 623 = 37.379999… 这类浮点尾巴
+  const px = roundPx(Math.min(upper, Math.max(lower, ratio * rail)));
+  const topRatio = Number.isFinite(Number(top)) ? Number(top) : 0;
+  return { top: roundPx(Math.min(rail - px, Math.max(0, topRatio * rail))), height: px };
+}
+
 /**
  * 服务端 `/marks` → 刻度渲染列表（纯搬运 + 预览再截一次）。
  *
@@ -323,6 +377,31 @@ export function historyAroundQuery(sessionId, entryId, limit = 60) {
   const base = `/v1/sessions/${encodeURIComponent(sessionId ?? "")}/history`;
   const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 60;
   return `${base}?limit=${cap}&around=${encodeURIComponent(entryId ?? "")}`;
+}
+
+/**
+ * 「一键到最早」一次拉全量（`?limit=0`）的条数上限：本机全量 JSON p90 = 1.92MB（DRAFT §3.1），
+ * 1200 条覆盖约 99% 的会话；超门就老实退回分页，不赌内存。
+ */
+export const FULL_MAX_ENTRIES = 1200;
+
+/** 全量拉取是否在体积门内（`total` = 服务端 `/history.total`；未知/NaN 一律不放行）。 */
+export function fullFetchAllowed(total, max = FULL_MAX_ENTRIES) {
+  const n = Number(total);
+  return Number.isFinite(n) && n >= 0 && n <= max;
+}
+
+/**
+ * 「到最早」的取数方案：门内 `{mode:"full"}`（一次 `limit=0`），超门 `{mode:"paged"}`（保持分页 + 提示）。
+ * 纯函数，UI 与请求都照它走，别在 DOM 层另判一次。
+ *
+ * @param {number} total 服务端 `/history.total`
+ * @returns {{mode:"full"|"paged", total:number}}
+ */
+export function oldestJumpPlan(total) {
+  const n = Number(total);
+  const known = Number.isFinite(n) && n >= 0 ? n : 0;
+  return { mode: fullFetchAllowed(known) ? "full" : "paged", total: known };
 }
 
 /**

@@ -61,7 +61,15 @@ import {
   orderBlocks,
   pairTools,
   sessionIndicator,
+  FULL_MAX_ENTRIES,
+  PROGRESS_WINDOW_MAX_PX,
+  PROGRESS_WINDOW_MAX_PX_TICKS,
+  PROGRESS_WINDOW_MIN_PX,
+  fullFetchAllowed,
   historyAroundQuery,
+  oldestJumpPlan,
+  progressWindowMaxPx,
+  windowBoxPx,
   markRatio,
   markSeekIndex,
   markWindow,
@@ -771,6 +779,63 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("progressPreviewText：超 40 字截断加省略号", progressPreviewText("字".repeat(60)).length === 41 && progressPreviewText("字".repeat(60)).endsWith("…"));
   check("progressPreviewText：只有附件给占位", progressPreviewText("") === "（附件）" && progressPreviewText(null) === "（附件）");
   check("progressHitTest：右缘 18px 内命中、外面不接管", progressHitTest(990, 1_000) && progressHitTest(983, 1_000) && !progressHitTest(981, 1_000) && !progressHitTest(1_001, 1_000));
+
+  // ---- 窗口块像素长度上限（history-reach-r1 §1）：只换像素，比例语义不变 ----
+  const RAIL_PHONE = 623; // 手机 390×844 实测轨道高（DRAFT §1.2）
+  check(
+    "windowBoxPx：1 轮 55% 被削到 PROGRESS_WINDOW_MAX_PX（96px，改前 = 342.65）",
+    windowBoxPx({ top: 0, height: 0.55, railHeightPx: RAIL_PHONE }).height === PROGRESS_WINDOW_MAX_PX &&
+      PROGRESS_WINDOW_MAX_PX === 96,
+  );
+  check("windowBoxPx：1 轮的 50% 退化档同样被削到 96px", windowBoxPx({ top: 0, height: 0.5, railHeightPx: RAIL_PHONE }).height === 96);
+  check(
+    "windowBoxPx：拖到底块不溢出轨道（top + height <= rail）",
+    (() => {
+      const box = windowBoxPx({ top: 0.9, height: 0.55, railHeightPx: RAIL_PHONE });
+      return Math.abs(box.top - (RAIL_PHONE - box.height)) < 1e-12 && box.top + box.height <= RAIL_PHONE;
+    })(),
+  );
+  check(
+    "windowBoxPx：比例优先（0.06 × 623 = 37.38，不被 96 反压）",
+    windowBoxPx({ top: 0, height: 0.06, railHeightPx: RAIL_PHONE }).height === 37.38,
+    String(windowBoxPx({ top: 0, height: 0.06, railHeightPx: RAIL_PHONE }).height),
+  );
+  check("windowBoxPx：像素下限 PROGRESS_WINDOW_MIN_PX = 6", windowBoxPx({ top: 0, height: 0.001, railHeightPx: RAIL_PHONE }).height === 6 && PROGRESS_WINDOW_MIN_PX === 6);
+  check(
+    "windowBoxPx：轨道未测得（rail=0）不抛，给 {top:0,height:0}",
+    JSON.stringify(windowBoxPx({ top: 0.4, height: 0.55, railHeightPx: 0 })) === JSON.stringify({ top: 0, height: 0 }) &&
+      JSON.stringify(windowBoxPx({})) === JSON.stringify({ top: 0, height: 0 }),
+  );
+  const cappedHeights = [0.1, 0.2, 0.4, 0.55].map((h) => windowBoxPx({ top: 0, height: h, railHeightPx: RAIL_PHONE }).height);
+  check(
+    "windowBoxPx：单调不减且短窗口保持原比例（0.1×623=62.3，其余封 96）",
+    cappedHeights.every((h, i) => i === 0 || h >= cappedHeights[i - 1]) && cappedHeights[0] === 62.3 && cappedHeights.slice(1).every((h) => h === 96),
+    JSON.stringify(cappedHeights),
+  );
+  check(
+    "progressWindowMaxPx：刻度 <= 12 才启用 96px 上限，更多退回纯比例",
+    progressWindowMaxPx(1, RAIL_PHONE) === 96 &&
+      progressWindowMaxPx(PROGRESS_WINDOW_MAX_PX_TICKS, RAIL_PHONE) === 96 &&
+      progressWindowMaxPx(PROGRESS_WINDOW_MAX_PX_TICKS + 1, RAIL_PHONE) === RAIL_PHONE &&
+      PROGRESS_WINDOW_MAX_PX_TICKS === 12,
+  );
+  check(
+    "长会话（> 12 刻度）块高不变（0.55 × 623 = 342.65，仍 = 可见范围）",
+    windowBoxPx({ top: 0, height: 0.55, railHeightPx: RAIL_PHONE, maxPx: progressWindowMaxPx(40, RAIL_PHONE) }).height === 342.65,
+  );
+
+  // ---- 「一键到最早」的体积门（history-reach-r1 §2.4(a)/§3.3）：纯函数守卫，不发请求 ----
+  check("fullFetchAllowed：1200 条内放行、1201 起拒绝", fullFetchAllowed(1200) === true && fullFetchAllowed(1201) === false && FULL_MAX_ENTRIES === 1200);
+  check("fullFetchAllowed：未知/非法总数一律不放行", fullFetchAllowed(Number.NaN) === false && fullFetchAllowed(undefined) === false && fullFetchAllowed(-1) === false);
+  check(
+    "oldestJumpPlan：门内 full、超门 paged（jumpToOldest 的守卫）",
+    oldestJumpPlan(400).mode === "full" && oldestJumpPlan(1201).mode === "paged" && oldestJumpPlan(1201).total === 1201,
+  );
+  check(
+    "historyPageQuery(limit=0) 省略 limit 参数（= 全量，字符串形状）",
+    historyPageQuery("x", null, 0) === "/v1/sessions/x/history",
+    historyPageQuery("x", null, 0),
+  );
 
   // ---- 双刻度来自**服务端** marks（PLAN r5 §0.1）：纯搬运，不再用已加载 items 自算 ----
   const serverMarks = [
