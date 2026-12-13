@@ -1661,6 +1661,12 @@
       "summary": "限速/上限"
     },
     {
+      "code": "read_only_session",
+      "http": 409,
+      "status": "stable",
+      "summary": "子代理会话只读：写/续跑/删除一律由 pi-subagents 的 subagent_resume 处理"
+    },
+    {
       "code": "replay",
       "http": 401,
       "status": "stable",

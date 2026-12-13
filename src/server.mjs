@@ -10,7 +10,7 @@ import { findSessionFileById } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
-import { subagentSummary, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
+import { childSessionOf, subagentSummary, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -799,6 +799,60 @@ const LINEAGE_CTX = {
 const lineageFor = (id) => sessionLineage(id, LINEAGE_CTX);
 
 /**
+ * 子会话索引（**进程内**，不塞 registry）：`childId -> {file, parentId, runId, mtimeMs}`。
+ *
+ * 为什么不进全局会话扫描面：`sessions-index` 只列一级会话文件（数千文件的目录扫描是热点），
+ * 子会话 `<父会话>.jsonl/<childRunId>/run-0/session.jsonl` 不该被扫进来。子会话身份只能从
+ * 真源（`status.json.steps[].sessionFile`）按需解析，登记在这里，`/v1/sessions/:id/{detail,history,marks}`
+ * 在这一处 fallback。
+ * 维护规则：`GET /v1/subagents?...&agents=1` 响应时把本次解析到的登记进来（文件 mtime 变了就更新），
+ * 文件消失/越界（解析返回 null）或 run 不再出现就删除。`runId` 不对外，只用于同一次登记里
+ * 把「本次没解析到」的旧条目清掉（否则越界后旧文件还在时会在索引里留幽灵）。
+ * @type {Map<string,{file:string, parentId:string|null, runId:string, mtimeMs:number}>}
+ */
+const childSessions = new Map();
+
+/** 子会话一律只读：任何写路径按 409 `read_only_session` 拒绝（不 spawn、不 attach、不落盘）。 */
+function assertWritableSession(sessionId) {
+  if (childSessions.has(String(sessionId))) {
+    throw new HttpError(409, `session ${sessionId} is a read-only subagent session`, "read_only_session");
+  }
+}
+
+function fileMtimeMs(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把一次 `agents[]` 解析结果登记进 `childSessions`：只登记**本次解析到**的（`childSessionId` 非空）；
+ * 解析不到（status.json 没 sessionFile / 越界 / 文件没了）的子会话 id 从索引里删掉，不留幽灵。
+ */
+function syncChildSessions(parentFile, parentId, agents) {
+  /** 本次解析到的 runId：同一父会话里没出现在这里的旧登记一律删。 */
+  const resolvedRuns = new Set();
+  for (const entry of Array.isArray(agents) ? agents : []) {
+    const childId = entry?.childSessionId;
+    if (!childId) continue;
+    const resolved = childSessionOf(parentFile, entry.runId);
+    const mtimeMs = resolved ? fileMtimeMs(resolved.file) : null;
+    if (!resolved || mtimeMs === null) {
+      childSessions.delete(childId);
+      continue;
+    }
+    childSessions.set(childId, { file: resolved.file, parentId, runId: entry.runId, mtimeMs });
+    resolvedRuns.add(entry.runId);
+  }
+  // 文件消失/越界/run 被清掉：旧条目不能留在索引里（否则客户端会点开一个不存在的只读会话）。
+  for (const [childId, info] of childSessions) {
+    if (info.parentId === parentId && !resolvedRuns.has(info.runId)) childSessions.delete(childId);
+  }
+}
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
@@ -893,6 +947,9 @@ async function resolveTarget(registry, sessionId) {
 }
 
 async function requireLive(registry, sessionId) {
+  // 写路径的统一闸门：子会话一律只读（见 `childSessions`）。必须在校验之前：
+  // 否则 `resolveTarget` 会尝试 attach 一个不属于 hub 的会话文件。
+  assertWritableSession(sessionId);
   const live = registry.get(sessionId);
   if (live) return live;
   const { entry } = await resolveTarget(registry, sessionId);
@@ -1799,7 +1856,10 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           }
           limit = parsed;
         }
-        return json(res, 200, subagentSummary(file, wantAgents ? { agents: true, limit } : undefined));
+        const summary = subagentSummary(file, wantAgents ? { agents: true, limit } : undefined);
+        // 子会话登记与响应同一拍：本次解析到的进索引（文件 mtime 变了就更新），解析不到的就删。
+        if (wantAgents) syncChildSessions(file, summary.session ?? sessionId, summary.agents);
+        return json(res, 200, summary);
       }
 
       // POST /v1/sessions
@@ -1809,6 +1869,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         if (!cwd) throw new HttpError(400, "cwd is required");
         if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`);
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
+        // 续跑（resume）也是写：子会话只能由 pi-subagents 的 `subagent_resume` 处理。
+        if (resumeId) assertWritableSession(resumeId);
         let entry = resumeId ? findSession(resumeId) : null;
         if (resumeId && !entry) {
           // 同 resolveTarget：0 消息桌面会话还没有可被 findSession 扫到的 jsonl，按 id 找文件后再判 owner。
@@ -1856,6 +1918,18 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
 
         // GET /v1/sessions/:id
         if (method === "GET" && !leaf) {
+          // 子会话：只能从进程内索引认（不做目录扫描），一律回只读（只增字段 `readOnly`）。
+          const child = !registry.get(sessionId) && !findSession(sessionId) ? childSessions.get(sessionId) ?? null : null;
+          if (child) {
+            return json(res, 200, {
+              session: null,
+              index: { id: sessionId, name: null, cwd: null, file: undefined },
+              live: false,
+              readOnly: true,
+              ...lineageFields(sessionId),
+              lineage: lineageFor(sessionId),
+            });
+          }
           const { live, entry } = await resolveTarget(registry, sessionId);
           // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
           // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
@@ -1887,7 +1961,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
               all = normalizeMessages(data?.messages ?? []);
             }
           } else {
-            const entry = findSession(sessionId);
+            // 非 live：一级会话找不到时回退到子会话索引（只查索引，不做目录扫描，见 `childSessions`）。
+            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             source = "file";
             all = readHistory(entry.file);
@@ -1925,7 +2000,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const live = registry.get(sessionId);
           let file = live?.sessionFile ?? null;
           if (!file) {
-            const entry = findSession(sessionId);
+            // 同 history：子会话回退到进程内索引（只查索引）
+            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             file = entry.file;
           }
@@ -2168,6 +2244,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
 
         // DELETE /v1/sessions/:id[?delete=1]
         if (method === "DELETE" && !leaf) {
+          // 子会话的 jsonl 属 pi-subagents（父会话目录下）：停/删都算写，一律 409。
+          assertWritableSession(sessionId);
           const live = registry.get(sessionId);
           if (live) live.stop("deleted");
           if (url.searchParams.get("delete") === "1") {

@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "session 01a26a7b-4bbf-756e-9a59-8a0bd372b2c8 is a read-only subagent session",
+    "code": "read_only_session"
+  }
+}

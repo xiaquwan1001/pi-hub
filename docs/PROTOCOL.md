@@ -73,6 +73,7 @@
 | `from_not_found` | 404 | 交接的 `from` 会话不在 live registry 也不在索引里 |
 | `not_live` | 404 | 需要 live 会话但会话不在内存（`ui` 回答） |
 | `session_locked` | 409 | owner 指针被其它活进程持有（写/删除前） |
+| `read_only_session` | 409 | 子代理会话只读：写/续跑/删除一律由 pi-subagents 的 `subagent_resume` 处理 |
 | `stale_history_cursor` | 409 | `/history` 的 `before` 游标失效（压缩/分叉后） |
 | `stale_cursor` | 409 | `/entries` 的 `since` 不匹配任何 entry |
 | `prompt_rejected` / `follow_up_rejected` | 409 | pi 拒收该 prompt/follow-up |

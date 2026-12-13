@@ -262,12 +262,110 @@ export function subagentSummary(sessionFile, opts = {}) {
     // V2：展开列表（`&agents=1&limit=`）。agent 条目从同一份快照派生，**不额外碰磁盘**；
     // `limit` 只切返回数组，缓存里始终是完整列表（同 session 1 s 内多端不同 limit 复用同一快照）。
     const limit = normalizeAgentLimit(opts.limit);
-    out.agents = hit.agents.slice(0, limit).map((entry) => ({ ...entry }));
+    // 子会话身份**只在这条分支**解析（V1 计数路径一律不碰磁盘读头行）：解析不到就是 null，不猜。
+    out.agents = hit.agents.slice(0, limit).map((entry) => ({
+      ...entry,
+      childSessionId: childSessionOf(sessionFile, entry.runId, { root })?.childSessionId ?? null,
+    }));
     out.truncated = hit.agents.length > limit;
     out.source = "index";
     out.scannedAt = new Date().toISOString();
   }
   return out;
+}
+
+/**
+ * 子会话文件（`<父会话 sessionRoot>/<childRunId>/run-0/session.jsonl`）的**按需**解析。
+ *
+ * 真源只有一个：`<runDir>/status.json` 的 `steps[].sessionFile`（插件落的绝对路径）。口径：
+ *   - 必须 `path.resolve` 后落在**父会话 sessionRoot** 之内，否则视同没有：
+ *     不猜、也不去读父会话目录之外的文件（那是越界读）。sessionRoot 的实测口径是
+ *     **父会话文件名去掉 `.jsonl`** 后的兄弟目录（`status.json.sessionRoot` 与真机样本都如此：
+ *     `…_<id>.jsonl` 与 `…_<id>/<childRunId>/run-0/session.jsonl` 同级共存）。
+ *   - 一个 run 可能有多个 step：逐个试，取第一个**能解析出子会话**的。
+ *   - 子会话 id 只读该文件**头行**的 `id`（正文一律不读；`cwd`/`name` 同理只取头行）。
+ *   - 文件不存在/头行坏/没有 `id` ⇒ null（调用方按「没有子会话」处理，不给客户端猜的机会）。
+ *
+ * 结果按 `file` 的 mtime+size 缓存：同一 runId 在 1 s 快照窗口内反复调用只 stat 一次，不重复读头行。
+ * @param {string} parentFile 父会话 `.jsonl` 绝对路径
+ * @param {string} runId 子代理 runId（`status.json` 所在目录名）
+ * @param {{root?:string}} [opts]
+ * @returns {{childSessionId:string, file:string, cwd:string|null, name:string|null}|null}
+ */
+export function childSessionOf(parentFile, runId, opts = {}) {
+  if (typeof parentFile !== "string" || !path.isAbsolute(parentFile)) return null;
+  // runId 是路径段：只认 UUID 形状，别的一律不拼路径（`../` 之类的越界尝试直接不成立）。
+  if (typeof runId !== "string" || !UUID_NAME.test(runId)) return null;
+  const root = opts.root ?? runsRoot();
+  const statusFile = path.join(root, runId, STATUS_FILE);
+  const status = readStatus(statusFile);
+  const steps = Array.isArray(status?.steps) ? status.steps : [];
+  const sessionRoot = `${sessionRootOf(parentFile)}${path.sep}`;
+  // 相对 `sessionFile`（真机样本里没出现过）按 status.json 的 cwd 拼；拼不出就按 status.json 所在目录。
+  const base = typeof status?.cwd === "string" && path.isAbsolute(status.cwd) ? status.cwd : path.dirname(statusFile);
+  for (const step of steps) {
+    const raw = step?.sessionFile;
+    if (typeof raw !== "string" || !raw) continue;
+    const file = path.resolve(base, raw);
+    if (!file.startsWith(sessionRoot)) continue; // 越出父会话 sessionRoot：视同没有子会话
+    const child = readChildHead(file);
+    if (child) return child;
+  }
+  return null;
+}
+
+/** 父会话 `.jsonl` → 它的 sessionRoot（子会话目录的容器）：去掉 `.jsonl` 后的同名兄弟目录。 */
+function sessionRootOf(parentFile) {
+  const resolved = path.resolve(parentFile);
+  return resolved.endsWith(".jsonl") ? resolved.slice(0, -".jsonl".length) : resolved;
+}
+
+/** 头行读取上限：`id`/`cwd`/`name` 都在第一行，4 KB 绰绰有余（正文不读）。 */
+const CHILD_HEAD_BYTES = 4096;
+/** pi 会话 jsonl 的头行记录类型（`id`/`cwd`/`parentSession` 都在这一行）。 */
+const SESSION_HEAD_TYPE = "session";
+/** `file -> {mtimeMs, size, value}`：头行解析结果的 mtime 缓存。 */
+const childHeadCache = new Map();
+
+function readChildHead(file) {
+  const stat = statOrNull(file);
+  if (!stat?.isFile()) {
+    childHeadCache.delete(file);
+    return null;
+  }
+  const hit = childHeadCache.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.value;
+  let value = null;
+  let fd = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.allocUnsafe(Math.min(CHILD_HEAD_BYTES, stat.size));
+    const read = fs.readSync(fd, buf, 0, buf.length, 0);
+    const head = JSON.parse(buf.subarray(0, read).toString("utf8").split("\n", 1)[0]);
+    const id = typeof head?.id === "string" && head.id ? head.id : null;
+    // 头行的记录类型必须是 SESSION_HEAD_TYPE（pi 的会话头行）且带 id：
+    // 别把一份 artifact/别的 jsonl 冒充成会话。
+    if (head?.type === SESSION_HEAD_TYPE && id) {
+      value = {
+        childSessionId: id,
+        file,
+        cwd: typeof head.cwd === "string" && head.cwd ? head.cwd : null,
+        name: oneLine(head.name),
+      };
+    }
+  } catch {
+    value = null; // 头行缺失/被并发重写/不是 JSON：当作没有子会话
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* 关不掉 fd 不影响结论 */
+      }
+    }
+  }
+  childHeadCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+  return value;
 }
 
 /** `limit` 缺省 20、上限 100（路由层对非法值回 400；这里只做防御性夹取，不抛）。 */
@@ -416,6 +514,8 @@ function agentEntry(runId, status, state, alive) {
   const durationMs = startedAt !== null && lastAt !== null ? Math.max(0, lastAt - startedAt) : null;
   return {
     runId,
+    // 只增字段：`steps.length`（一个 run 可能多 step：执行体 + 复核体），缺 status.json ⇒ 0
+    stepCount: Array.isArray(status?.steps) ? status.steps.length : 0,
     label: oneLine(step?.label ?? status?.label ?? status?.title ?? null),
     agent: oneLine(step?.agent ?? status?.agent ?? null),
     state,
@@ -443,5 +543,6 @@ export function clearSubagentCaches() {
   statusCache.clear();
   sessionCache.clear();
   snapshotCache.clear();
+  childHeadCache.clear();
   bootCache = { at: 0, id: null, hasProc: false };
 }
