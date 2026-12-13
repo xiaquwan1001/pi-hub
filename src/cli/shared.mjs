@@ -229,8 +229,15 @@ export function apiPort(ctx) {
   return Number(ctx.flag("--port", ctx.PORT));
 }
 
-/** 配对/设备/网页会话命令打本机 hub：这些状态只活在 hub 进程里，CLI 是另一进程必须走 HTTP。 */
-export async function hubApi(ctx, method, apiPath, body) {
+/** 配对/设备/网页会话命令打本机 hub：这些状态只活在 hub 进程里，CLI 是另一进程必须走 HTTP。
+ *
+ * `timeoutMs` 缺省 5 s（只读/瞬时命令的合理上界）。**建会话必须放宽**：`POST /v1/sessions`
+ * 会 await `registry.open` 真 spawn 一个 `pi --mode rpc` 并等 ready，实测 5–6 s（2026-12-13
+ * 事故：5 s 超时把所有开机条目都判成 open_failed，服务端却已经把会话建起来了）。
+ *
+ * @param {{timeoutMs?: number}} [opts]
+ */
+export async function hubApi(ctx, method, apiPath, body, { timeoutMs = 5000 } = {}) {
   const token = readToken();
   if (!token) throw new Error("token 不存在：先运行一次 pi-hub start 生成 token 文件");
   const port = apiPort(ctx);
@@ -241,7 +248,7 @@ export async function hubApi(ctx, method, apiPath, body) {
       ...(body ? { "content-type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
   let data = null;

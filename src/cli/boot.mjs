@@ -20,6 +20,14 @@ import { resolveMaxLive } from "../settings.mjs";
 import { awaitDesktopGate, bootTimeMs, isDesktopActive } from "../desktop-gate.mjs";
 import { describeDuration, hubApi, parseDurationMs } from "./shared.mjs";
 
+/**
+ * 建会话请求的超时。`POST /v1/sessions` 是同步的：hub 要真 spawn `pi --mode rpc` 并等它 ready
+ * 才回 `{session}`，实测 5–6 s（内存紧时更久）。2026-12-13 事故：这里用的缺省 5 s 让开机
+ * 5 条全部 `BOOT skip reason=open_failed`，而服务端会话已建起来 ⇒ `boot-state.json` 不记账
+ * （去重与 kickoff 配额全失效）。给足 60 s（pi 冷启动上限，不是交互级等待）。
+ */
+const BOOT_OPEN_TIMEOUT_MS = 60_000;
+
 export async function run(ctx) {
   const boot = await import("../boot.mjs");
   const jsonOut = ctx.has("--json");
@@ -215,13 +223,21 @@ export async function run(ctx) {
       dryRun,
       log: emit,
       openSession: async ({ cwd, name, model }) => {
-        const res = await hubApi(ctx, "POST", "/v1/sessions", {
-          cwd,
-          ...(name ? { name } : {}),
-          ...(model ? { model } : {}),
-          // 开机拉起：让 hub 给子进程加 `PI_HUB_BOOT=1`（会话内 boot-brief 插件据此注入首轮简报）。
-          boot: true,
-        });
+        const res = await hubApi(
+          ctx,
+          "POST",
+          "/v1/sessions",
+          {
+            cwd,
+            ...(name ? { name } : {}),
+            ...(model ? { model } : {}),
+            // 开机拉起：让 hub 给子进程加 `PI_HUB_BOOT=1`（会话内 boot-brief 插件据此注入首轮简报）。
+            boot: true,
+          },
+          // 服务端要真 spawn pi 并等 ready 才应答（实测 5–6 s，内存紧时更久）。缺省的 5 s 会让
+          // 每次都判成 open_failed，而会话其实已经建起来了：boot-state 不记账（去重/配额失效）。
+          { timeoutMs: BOOT_OPEN_TIMEOUT_MS },
+        );
         if (!res.ok) throw apiError(res.data, res.status);
         // 回显缺失 = 老 hub 把未知字段静默丢弃（不 skip，否则升级期每次开机全跳过）；
         // 回显 false = 该会话被别的 pi 持有，hub 走 attached 不 spawn，boot 位物理不可达。
