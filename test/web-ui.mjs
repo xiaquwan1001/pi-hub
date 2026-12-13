@@ -21,6 +21,9 @@ const MODEL_LAYER_FILES = [
   "web/model-view.js",
   "web/model-update.js",
   "web/workspaces.js",
+  // 双端对齐 A1：抽屉行状态语义（sessionIndicator / newestUnreadIdsByWorkspace）从 model.js
+  // 拆成叶子模块（model.js 撞 800 行门）。追加在末尾：不搬动前面的 indexOf 区间。
+  "web/model-status.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
@@ -737,8 +740,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("右键菜单也给了回滚入口", /act: "rewind"/.test(app));
   // 抽屉三态：进行中脉冲 / 未读蓝点，纯函数可单测
   check("抽屉状态纯函数 sessionIndicator 在 model.js", /export function sessionIndicator\(/.test(modelSrc));
-  check("会话行首有 .session-mark，未读行加 .unread", /mark\.className = "session-mark"/.test(app) && /marks\.unread \? " unread" : ""/.test(app));
-  check("CSS 有进行中脉冲与未读加粗", /\.session-mark\.streaming\s*\{[^}]*animation:/.test(css) && /\.session-item\.unread \.name\s*\{[^}]*font-weight:/.test(css));
+  check("会话行首有 .session-mark，未读行加 .unread", /mark\.className = "session-mark"/.test(app) && /marks\.unread \? " unread" : ""|unread \? " unread" : ""/.test(app));
+  check("CSS 有进行中转圈与未读加粗", /\.session-mark\.streaming\s*\{[^}]*animation:/.test(css) && /\.session-item\.unread \.name\s*\{[^}]*font-weight:/.test(css));
   check("已读时间戳落 localStorage（pihub.readAt）", /readAt: "pihub.readAt"/.test(app) && /function markRead\(id\)/.test(app));
   // 服务端上限设置（settings.json）在设置面板里可改
   check("设置面板有存活上限输入 + 保存", html.includes('id="settings-maxlive-input"') && app.includes('$("settings-maxlive-form").addEventListener'));
@@ -746,6 +749,133 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
   check("活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转", app.includes('api("/v1/sessions?live=1")') && app.includes("openSession(row.id)"));
   check("清单底部保留低频「调整存活上限」入口", /id="btn-live-settings"[^>]*>调整存活上限…</.test(html) && /\$\("btn-live-settings"\)\.addEventListener/.test(app));
+}
+
+// ---------- 28b) 状态语义对齐安卓（双端对齐 A1） ----------
+// 真源 = 安卓 `Ui.kt#statusBadge()`：进行中 = 蓝色（顶栏蓝点 / 会举行蓝色细环），未读 = 绿点且**只**给
+// 「每工作区最新一条已完成未读」。样式断言一律先取 CSS **块**（选择器 → 下一个 `}`）再判：
+// 全文 grep 会把同文件 `.dot { background: var(--ok) }` / `.group-live` 等其它块的色值算进这条规则。
+const cssBlock = (text, selector) => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const start = text.search(new RegExp(`(?:^|\\n)${escaped}\\s*\\{`));
+  if (start < 0) return "";
+  const open = text.indexOf("{", start);
+  const close = text.indexOf("}", open);
+  return open >= 0 && close > open ? text.slice(open + 1, close) : "";
+};
+/** 把某个选择器的块体换成 `body`（阴性控制专用：只改块内声明）。 */
+const replaceCssBlock = (text, selector, body) => {
+  const block = cssBlock(text, selector);
+  if (!block) return text;
+  const at = text.indexOf(block);
+  return text.slice(0, at) + body + text.slice(at + block.length);
+};
+/** 色值断言共用：块内只允许 `--accent`，不得出现 `--warn` / `--ok`（第二套色语义）。 */
+const accentOnly = (block) => /background:\s*var\(--accent\)/.test(block) && !/--warn|--ok/.test(block);
+function statusSemanticChecks({ css: sheet, drawer: drawerSource, panels: panelsSource, modelLayer, app: appSource }, sink) {
+  const dotBusy = cssBlock(sheet, ".dot.busy");
+  const liveBusy = cssBlock(sheet, ".live-menu-item .live-dot.busy");
+  const mark = cssBlock(sheet, ".session-mark");
+  const streaming = cssBlock(sheet, ".session-mark.streaming");
+  sink("顶栏进行中 = 蓝点（.dot.busy 块内只允许 --accent）", accentOnly(dotBusy), dotBusy.trim());
+  sink("活跃清单行点与顶栏同一份蓝（.live-dot.busy 也是 --accent）", accentOnly(liveBusy), liveBusy.trim());
+  sink(
+    "清单行点仍由 busy 类驱动（不另写一份色）",
+    /dot\.className = "live-dot" \+ \(liveRowState\(row\) === "生成中" \? " busy" : ""\)/.test(panelsSource),
+  );
+  sink(
+    "会话行进行中 = 蓝色细环（border 1.5px --accent + 右边透明 + 转圈）",
+    /border:\s*1\.5px solid var\(--accent\)/.test(streaming) &&
+      /border-right-color:\s*transparent/.test(streaming) &&
+      /animation:\s*mark-spin/.test(streaming),
+    streaming.trim(),
+  );
+  sink(
+    "会话行进行中不是实心点/脉冲（无 --ok/--warn、background 透明、无 mark-pulse）",
+    !/--ok|--warn/.test(streaming) && /background:\s*transparent/.test(streaming) && !/mark-pulse/.test(streaming),
+    streaming.trim(),
+  );
+  sink("转圈关键帧存在（@keyframes mark-spin ⇒ rotate(360deg)）", /@keyframes mark-spin\s*\{[\s\S]{0,120}rotate\(360deg\)/.test(sheet));
+  sink(
+    "未读 = 绿色实心小点（.session-mark 基底 = --ok、6–8px、不得是 --accent）",
+    /background:\s*var\(--ok\)/.test(mark) &&
+      /width:\s*[6-8]px/.test(mark) &&
+      /height:\s*[6-8]px/.test(mark) &&
+      !/--accent|--warn/.test(mark),
+    mark.trim(),
+  );
+  sink(
+    "抽屉未读只按「每工作区最新一条」（newestUnreadIdsByWorkspace，不用 marks.unread 上色）",
+    /export function newestUnreadIdsByWorkspace\(/.test(modelLayer) &&
+      /const unreadIds = newestUnreadIdsByWorkspace\(\[group\], \{/.test(drawerSource) &&
+      /const unread = unreadIds\.has\(row\.id\)/.test(drawerSource) &&
+      /\(unread \? " unread" : ""\)/.test(drawerSource) &&
+      !/marks\.unread/.test(drawerSource),
+  );
+  // 安卓 `statusBadge()` 规则 1 的一比一对应（复核 P2-1）：`lastStatus == "running"` 不看 live/status 也算进行中。
+  sink(
+    "statusBadge 规则 1：lastStatus==running 也算进行中（安卓同口径）",
+    /last === "running"/.test(modelLayer) && /lastStatus/.test(modelLayer),
+    (/const streaming =[^;]*;/.exec(modelLayer) ?? [""])[0].trim(),
+  );
+  // 复核 P2-2：顶栏进行中的 busy 集合与安卓/`LIVE_RUNNING_STATES` 同表（含 `starting`）。
+  sink(
+    "顶栏 status 事件的 busy 集合含 starting（与安卓同表）",
+    /const busy = [^;]*ev\.status === "starting"[^;]*;/.test(appSource),
+    (/const busy = [^;]*;/.exec(appSource) ?? [""])[0].trim(),
+  );
+}
+const STATUS_BASE = { css, drawer: read("web/drawer.js"), panels: read("web/panels.js"), modelLayer: readModelLayer(), app: read("web/app.js") };
+statusSemanticChecks(STATUS_BASE, check);
+
+// 阴性控制：只把对应块/语句改回旧形状 ⇒ 上面同一份断言必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "css",
+      needle: "顶栏进行中 = 蓝点",
+      note: ".dot.busy 改回 --warn",
+      mutate: (text) => replaceCssBlock(text, ".dot.busy", "\n  background: var(--warn);\n"),
+    },
+    {
+      field: "css",
+      needle: "会话行进行中 = 蓝色细环",
+      note: ".session-mark.streaming 改回绿色实心脉冲点",
+      mutate: (text) =>
+        replaceCssBlock(text, ".session-mark.streaming", "\n  background: var(--ok);\n  animation: mark-pulse 1.2s ease-in-out infinite;\n"),
+    },
+    {
+      field: "drawer",
+      needle: "抽屉未读只按",
+      note: "抽屉未读改回「所有未读」（marks.unread）",
+      mutate: (text) => text.replace("const unread = unreadIds.has(row.id);", "const unread = marks.unread;"),
+    },
+    {
+      field: "modelLayer",
+      needle: "statusBadge 规则 1",
+      note: "model-status 漏掉 lastStatus==running 规则",
+      mutate: (text) => text.replace('|| last === "running"', ""),
+    },
+    {
+      field: "app",
+      needle: "busy 集合含 starting",
+      note: "app.js status busy 集合删 starting",
+      mutate: (text) => text.replace('ev.status === "starting" || ', ""),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(STATUS_BASE[control.field]);
+    const applied = mutated !== STATUS_BASE[control.field];
+    const results = [];
+    statusSemanticChecks({ ...STATUS_BASE, [control.field]: mutated }, (name, ok) => results.push({ name, ok }));
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：A1 ${control.note}${applied ? "" : "（替换未命中源码）"}${red ? "" : "（断言仍绿）"}`,
+    );
+  }
 }
 
 // ---------- 29) 入口去重 + 活跃标识（web-dedup-r1） ----------

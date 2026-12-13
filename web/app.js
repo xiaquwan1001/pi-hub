@@ -118,7 +118,7 @@ export function handleEvent(ev) {
       break;
     }
     case "status": {
-      const busy = ev.status === "running" || ev.status === "thinking" || ev.status === "compacting";
+      const busy = ev.status === "starting" || ev.status === "running" || ev.status === "thinking" || ev.status === "compacting";
       net.setConn(busy ? "busy" : "", busy ? `状态：${ev.status}` : "空闲");
       composer.setStreamingUi(busy);
       break;

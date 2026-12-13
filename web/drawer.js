@@ -15,6 +15,7 @@ import {
   lineageCrumbs,
   newRowBadge,
   normalizeWorkspacePath,
+  newestUnreadIdsByWorkspace,
   notifyTagOf,
   sessionIndicator,
   shortSessionId,
@@ -508,21 +509,28 @@ export function renderDrawer() {
       : workspacePreviewLimit(group.rows.length, active);
     const truncated = !searching && group.rows.length > limit;
     const shown = truncated ? group.rows.slice(0, limit) : group.rows;
+    // 绿点口径 = 每工作区最新一条已完成未读（安卓 `newestIdsByWorkspace`）；按**整组**算，
+    // 折叠预览截断后不会把「最新那条」换成更旧的未读行。
+    const unreadIds = newestUnreadIdsByWorkspace([group], {
+      readAtMs: state.readAt,
+      currentId: state.sessionId,
+    });
 
     for (const row of shown) {
       const marks = sessionIndicator(row, {
         readAtMs: state.readAt[row.id] ?? 0,
         isCurrent: row.id === state.sessionId,
       });
+      const unread = unreadIds.has(row.id);
       const item = document.createElement("div");
       item.className =
         "session-item" +
         (row.id === state.sessionId ? " active" : "") +
-        (marks.unread ? " unread" : "");
-      // 状态点（对齐安卓抽屉三态）：进行中=绿脉冲、完成未读=蓝点；都没有就不占位
+        (unread ? " unread" : "");
+      // 状态点（对齐安卓抽屉三态）：进行中=蓝色细环转圈、完成未读=绿点；都没有就不占位
       const mark = document.createElement("span");
       mark.className = "session-mark" + (marks.streaming ? " streaming" : "");
-      mark.hidden = !marks.streaming && !marks.unread;
+      mark.hidden = !marks.streaming && !unread;
       mark.title = marks.streaming ? "正在生成" : "有未读更新";
       mark.setAttribute("aria-label", mark.title);
       const body = document.createElement("div");

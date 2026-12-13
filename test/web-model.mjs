@@ -65,6 +65,7 @@ import {
   blocksToItems,
   orderBlocks,
   pairTools,
+  newestUnreadIdsByWorkspace,
   sessionIndicator,
   FULL_MAX_ENTRIES,
   PROGRESS_WINDOW_MAX_PX,
@@ -697,20 +698,123 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("turnTails：空输入不炸", turnTails(null).length === 0 && turnTails([]).length === 0);
 }
 
-// ---------- 抽屉会话行三态标记 ----------
-{
+// ---------- 抽屉会话行三态标记（双端对齐 A1） ----------
+// 真源 = 安卓 `Ui.kt#statusBadge()`：
+//   starting/running/thinking/compacting ⇒ SPINNER（蓝环）；error/aborted ⇒ 红点；
+//   **每工作区最新一条已完成未读** ⇒ 绿点；否则无标记。
+// 这里用同一份断言跑真实现与 `--selftest` 的旧实现（只把实现改回旧形状）。
+function indicatorChecks(impl, sink) {
   const now = Date.now();
   const iso = (msAgo) => new Date(now - msAgo).toISOString();
-  check("sessionIndicator：live+thinking ⇒ streaming", sessionIndicator({ live: true, status: "thinking", updatedAt: iso(1000) }, { readAtMs: now }).streaming === true);
-  check("sessionIndicator：非当前会话且更新晚于已读 ⇒ unread", sessionIndicator({ live: false, status: null, updatedAt: iso(60_000) }, { readAtMs: now - 120_000 }).unread === true);
-  check("sessionIndicator：更新早于已读 ⇒ 不标未读", sessionIndicator({ updatedAt: iso(180_000) }, { readAtMs: now }).unread === false);
-  check("sessionIndicator：当前会话永远不标未读", sessionIndicator({ updatedAt: iso(1) }, { readAtMs: 0, isCurrent: true }).unread === false);
-  check("sessionIndicator：streaming 优先于 unread（不双标）", (() => {
-    const r = sessionIndicator({ live: true, status: "running", updatedAt: iso(1) }, { readAtMs: 0 });
-    return r.streaming && !r.unread;
-  })());
-  check("sessionIndicator：坏 updatedAt 不误判", sessionIndicator({ updatedAt: "nope" }, { readAtMs: 0 }).unread === false);
+  const { sessionIndicator: ind, newestUnreadIdsByWorkspace: newest } = impl;
+  // 五态表：进行中四个状态一条不许少（start 是两轮之间的瞬态，漏了行首会空一下）
+  for (const status of ["starting", "running", "thinking", "compacting"]) {
+    sink(
+      `sessionIndicator：live+${status} ⇒ streaming`,
+      ind({ live: true, status, updatedAt: iso(1000) }, { readAtMs: now }).streaming === true,
+    );
+  }
+  sink(
+    "sessionIndicator：进行中四态整表（starting/running/thinking/compacting）一条不少",
+    ["starting", "running", "thinking", "compacting"].every(
+      (status) => ind({ live: true, status, updatedAt: iso(1000) }, { readAtMs: now }).streaming === true,
+    ),
+  );
+  sink(
+    "sessionIndicator：error / aborted ⇒ 不转圈（红点/无标记留给后续）",
+    ind({ live: true, status: "error", updatedAt: iso(1000) }, { readAtMs: now }).streaming === false &&
+      ind({ live: false, status: "aborted", updatedAt: iso(1000) }, { readAtMs: now }).streaming === false,
+  );
+  sink(
+    "sessionIndicator：非 live 的 running 不算进行中（服务端回收后不永远转圈）",
+    ind({ live: false, status: "running", updatedAt: iso(1000) }, { readAtMs: now }).streaming === false,
+  );
+  // 安卓 `statusBadge()` 规则 1：`lastStatus == "running"` 不看 live/status 也算进行中。
+  // 服务端 `rowLastStatus()` 在 `isStreaming/isCompacting` 为真、`status` 还是 `idle` 时就是这样写的 —— 漏了会出现
+  // 「安卓在转圈、web 整行无标记」且**同时**被 `isCompletedRow()` 排除在绿点之外（有读数：复核 P2-1）。
+  sink(
+    "sessionIndicator：lastStatus==running 但 status 还是 idle ⇒ 仍算进行中（安卓 statusBadge 规则 1）",
+    ind({ live: false, status: "idle", lastStatus: "running", updatedAt: iso(1000) }, { readAtMs: now }).streaming === true,
+  );
+  sink(
+    "sessionIndicator：lastStatus==running 的行不得同时被标为未读（不双标）",
+    ind({ status: "idle", lastStatus: "running", updatedAt: iso(60_000) }, { readAtMs: now - 120_000 }).unread === false,
+  );
+  sink(
+    "sessionIndicator：完成未读 ⇒ unread（单行事实，过早于已读则不标）",
+    ind({ live: false, status: null, lastStatus: "done", updatedAt: iso(60_000) }, { readAtMs: now - 120_000 }).unread === true &&
+      ind({ updatedAt: iso(180_000) }, { readAtMs: now }).unread === false,
+  );
+  sink(
+    "sessionIndicator：当前会话永远不标未读；streaming 优先于 unread（不双标）",
+    ind({ updatedAt: iso(1) }, { readAtMs: 0, isCurrent: true }).unread === false &&
+      (() => {
+        const r = ind({ live: true, status: "running", updatedAt: iso(1) }, { readAtMs: 0 });
+        return r.streaming && !r.unread;
+      })(),
+  );
+  sink("sessionIndicator：坏 updatedAt 不误判", ind({ updatedAt: "nope" }, { readAtMs: 0 }).unread === false);
+
+  // newestUnreadIdsByWorkspace：绿点只给「每工作区最新一条已完成未读」（安卓 newestIdsByWorkspace 同口径）
+  const wsA = {
+    path: "/repo/a",
+    rows: [
+      { id: "a-new", lastStatus: "done", updatedAt: iso(1_000) },
+      { id: "a-old", lastStatus: "done", updatedAt: iso(60_000) },
+    ],
+  };
+  const wsRunning = {
+    path: "/repo/b",
+    rows: [
+      { id: "b-run", live: true, status: "running", lastStatus: "running", updatedAt: iso(500) },
+      { id: "b-done", lastStatus: "done", updatedAt: iso(90_000) },
+    ],
+  };
+  const ids = (set) => [...set].sort().join(",");
+  sink(
+    "newestUnread：同工作区两条未读只留最新一条（不追溯）",
+    ids(newest([wsA], { readAtMs: { "a-new": 0, "a-old": 0 }, currentId: null })) === "a-new",
+    ids(newest([wsA], { readAtMs: { "a-new": 0, "a-old": 0 }, currentId: null })),
+  );
+  sink(
+    "newestUnread：最新一条已读 ⇒ 该工作区不亮（更旧的未读也不补）",
+    newest([wsA], { readAtMs: { "a-new": now, "a-old": 0 } }).size === 0,
+  );
+  sink(
+    "newestUnread：最新一条是当前会话 ⇒ 该工作区不亮",
+    newest([wsA], { readAtMs: { "a-new": 0, "a-old": 0 }, currentId: "a-new" }).size === 0,
+  );
+  sink(
+    "newestUnread：最新一条进行中 ⇒ 该工作区不亮（更旧已完成未读也不追溯）",
+    newest([wsRunning], { readAtMs: { "b-run": 0, "b-done": 0 } }).size === 0,
+  );
+  sink(
+    "newestUnread：lastStatus 非完成态（error/aborted/running）不给绿",
+    newest([{ rows: [{ id: "e1", lastStatus: "error", updatedAt: iso(1) }] }], { readAtMs: {} }).size === 0 &&
+      newest([{ rows: [{ id: "e2", lastStatus: "aborted", updatedAt: iso(1) }] }], { readAtMs: {} }).size === 0,
+  );
+  sink(
+    "newestUnread：老服务端缺 lastStatus ⇒ 按完成算（不因缺字段全灭）",
+    ids(newest([{ rows: [{ id: "n1", updatedAt: iso(1) }] }], { readAtMs: {} })) === "n1",
+  );
+  sink(
+    "newestUnread：readAtMs 支持 Map / 函数两种形态（抽屉传的是 localStorage 映射）",
+    newest([wsA], { readAtMs: new Map([["a-new", now]]), currentId: null }).size === 0 &&
+      newest([wsA], { readAtMs: () => now, currentId: null }).size === 0,
+  );
+  sink(
+    "newestUnread：组内乱序也取时间最大者；跨组各留一条",
+    ids(newest([{ rows: [wsA.rows[1], wsA.rows[0]] }, { rows: [{ id: "c1", lastStatus: "done", updatedAt: iso(2) }] }], { readAtMs: {} })) === "a-new,c1",
+  );
+  sink(
+    "newestUnread：坏入参不抛（无参 / null / rows 不是数组 / updatedAt 非法）",
+    newest().size === 0 &&
+      newest(null).size === 0 &&
+      newest([{ rows: null }]).size === 0 &&
+      newest([{ rows: [{ id: "x", updatedAt: "nope" }] }]).size === 0,
+  );
 }
+indicatorChecks({ sessionIndicator, newestUnreadIdsByWorkspace }, check);
 
 // ---------- 会话右侧进度条：线性映射 / 与段集合无关 / 端部钳位（chat-scroll-r2 lane W） ----------
 {
@@ -1204,6 +1308,67 @@ if (SELFTEST) {
   const ok = redLegacy && historicalWouldBreak;
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：命名改回「只看有无正文」⇒ 历史轮变「撤回本轮」`);
+}
+
+// ---------- 阴性控制（`--selftest`）：状态语义改回旧形状 ⇒ 上面同一份断言必红 ----------
+if (SELFTEST) {
+  // 旧实现①：streaming 集合没 `starting`（行首在两轮之间会空一下）
+  const legacyIndicatorNoStarting = (row, { readAtMs = 0, isCurrent = false } = {}) => {
+    const status = String(row?.status ?? "");
+    const streaming = Boolean(row?.live) && ["running", "thinking", "compacting"].includes(status);
+    const updated = Date.parse(row?.updatedAt ?? "");
+    const unread = !streaming && !isCurrent && Number.isFinite(updated) && updated > (Number(readAtMs) || 0);
+    return { streaming, unread };
+  };
+  // 旧实现③：漏掉安卓 `statusBadge()` 规则 1（`lastStatus == "running"` 不看 live/status 也算进行中）
+  const legacyIndicatorNoLastRunning = (row, { readAtMs = 0, isCurrent = false } = {}) => {
+    const status = String(row?.status ?? "");
+    const streaming = Boolean(row?.live) && ["starting", "running", "thinking", "compacting"].includes(status);
+    const updated = Date.parse(row?.updatedAt ?? "");
+    const unread = !streaming && !isCurrent && Number.isFinite(updated) && updated > (Number(readAtMs) || 0);
+    return { streaming, unread };
+  };
+  // 旧实现②：未读 = 「所有未读」（不分工作区、不取最新），绿点会被历史未读长期点亮
+  const legacyAllUnread = (groups) => {
+    const out = new Set();
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const row of Array.isArray(group?.rows) ? group.rows : []) {
+        if (!row?.id) continue;
+        const at = Date.parse(row?.updatedAt ?? "");
+        if (Number.isFinite(at)) out.add(row.id);
+      }
+    }
+    return out;
+  };
+  const controls = [
+    {
+      needle: "live+starting",
+      impl: { sessionIndicator: legacyIndicatorNoStarting, newestUnreadIdsByWorkspace },
+      note: "streaming 集合删 starting",
+    },
+    {
+      needle: "lastStatus==running",
+      impl: { sessionIndicator: legacyIndicatorNoLastRunning, newestUnreadIdsByWorkspace },
+      note: "漏掉安卓 statusBadge 规则 1（lastStatus==running）",
+    },
+    {
+      needle: "同工作区两条未读只留最新一条",
+      impl: { sessionIndicator, newestUnreadIdsByWorkspace: legacyAllUnread },
+      note: "未读改回「所有未读」",
+    },
+  ];
+  for (const control of controls) {
+    const red = [];
+    indicatorChecks(control.impl, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const coreRed = red.some((name) => name.includes(control.needle));
+    const ok = coreRed && red.length >= 2;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.note}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+  }
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

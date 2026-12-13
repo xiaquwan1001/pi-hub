@@ -373,7 +373,7 @@ body.creating-session .group-new {
 }
 
 .dot.busy {
-  background: var(--warn);
+  background: var(--accent);
 }
 
 /* 会话操作直达条（align 安卓会话页顶部动作）：贴在顶栏下方，一行横向可滚。
@@ -570,6 +570,7 @@ body.creating-session .group-new {
 }
 
 .live-menu-item .live-dot.busy {
+  background: var(--accent);
   animation: mark-pulse 1.2s ease-in-out infinite;
 }
 
@@ -2221,20 +2222,35 @@ body.creating-session .group-new {
   font-size: 10px;
 }
 
-/* 会话行状态标记（对齐安卓抽屉三态）：进行中 = 绿色脉冲点，完成未读 = 蓝点。
-   只占 8px，名前一颗点，不抢 ⇢ ⋮ 的点击区。 */
+/* 会话行状态标记（对齐安卓抽屉 statusBadge）：进行中 = 蓝色细环转圈，完成未读 = 绿点。
+   基底（无 .streaming）= 绿点，对应安卓 UNREAD 的 6dp success 实心点；8px 是 web 的可点最小可见尺度。
+   只占一行首格，不抢 ⇢ ⋮ 的点击区。 */
 .session-mark {
   flex: none;
   width: 8px;
   height: 8px;
   margin-top: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
 }
 
+/* 进行中 = 环不是点：安卓是 CircularProgressIndicator(12dp, 1.5dp, color = primary)，
+   这里同样用 --accent 描边 + 右边透明转圈（12px 半径对齐：margin-top 4 + 12/2 = 10 = 8/2 + 6，行首不跳）。 */
 .session-mark.streaming {
-  background: var(--ok);
-  animation: mark-pulse 1.2s ease-in-out infinite;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin-top: 4px;
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  border-right-color: transparent;
+  animation: mark-spin 0.9s linear infinite;
+}
+
+@keyframes mark-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes mark-pulse {

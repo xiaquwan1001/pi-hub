@@ -123,24 +123,6 @@ export function turnTails(items, { streaming = false } = {}) {
   return out;
 }
 
-/**
- * 抽屉会话行的状态标记（网页版的「进行中 / 完成未读」）：
- * - `streaming`：live 且状态是 running/thinking/compacting ⇒ 转圈/脉冲点
- * - `unread`：不是当前会话，且 `updatedAt` 晚于本机已读时间戳 ⇒ 未读点
- *
- * 已读时间戳只存 localStorage（`pihub.readAt`）：跨设备不一致是可接受的，
- * 服务端没有「谁读过」的口径，也不该为这个加接口。
- */
-export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) {
-  const status = String(row?.status ?? "");
-  const live = Boolean(row?.live);
-  const streaming = live && ["running", "thinking", "compacting"].includes(status);
-  const updated = Date.parse(row?.updatedAt ?? "");
-  const seen = Number(readAtMs) || 0;
-  const unread = !streaming && !isCurrent && Number.isFinite(updated) && updated > seen;
-  return { streaming, unread };
-}
-
 // ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
 //
 // 刻度口径 = PLAN `.pi/plans/r5-paging-focus/PLAN.md` §0.1（r5 起，与安卓同一套）：
@@ -783,6 +765,7 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
+export { sessionIndicator, newestUnreadIdsByWorkspace } from "./model-status.js";
 export {
   workspacePreviewLimit,
   normalizeWorkspacePath,
