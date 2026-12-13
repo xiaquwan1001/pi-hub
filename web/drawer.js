@@ -25,6 +25,7 @@ import {
   workspaceSortLabel,
   workspaceSortModeOf,
 } from "./model.js";
+import { workspaceHitGroups } from "./workspaces.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层（会话生命周期 / 动作 / 弹层）的模块里，
 // 静态 import 会成环，改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -214,10 +215,10 @@ export function renderDrawer() {
       )
     : state.sessions;
 
-  if (!filtered.length) {
+  if (!filtered.length && !needle) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = needle ? "没有匹配的会话" : "还没有会话，下面新建一个";
+    empty.textContent = "还没有会话，下面新建一个";
     list.append(empty);
   }
 
@@ -237,7 +238,20 @@ export function renderDrawer() {
   };
   applyWorkspaceSortButton();
   const visiblePaths = [];
-  for (const group of groupSessions(filtered, state.workspaces, sortCtx)) {
+  const sessionGroups = groupSessions(filtered, state.workspaces, sortCtx);
+  // 搜索态：已载入会话里没有、但工作区名/路径命中的工作区也要出现（只带组头，数字取服务端口径）。
+  // 2026-12-13 用户报「搜 netease 没有匹配的会话」就是这个缺口：命中工作区的会话排在第 71 名开外，
+  // 而首屏只载入 40 条；`state.workspaces`（63 条，一次拉全）此前完全不参与匹配。
+  const workspaceHits = searching
+    ? workspaceHitGroups(state.workspaces, needle, sessionGroups.map((g) => g.path))
+    : [];
+  if (!filtered.length && !workspaceHits.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = needle ? "没有匹配的会话" : "还没有会话，下面新建一个";
+    list.append(empty);
+  }
+  for (const group of [...sessionGroups, ...workspaceHits]) {
     visiblePaths.push(group.path);
     // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
     // （它的 cwd 是空串，`workspaceHeader("")` 给「(未知工作区)」占位文案）。
@@ -395,7 +409,8 @@ export function renderDrawer() {
     }
   }
   // ui-r18 T3：记下本次组序，下次渲染作为三档的「上一版相对位置」（新组不插队）。
-  state.workspaceOrder = visiblePaths;
+  // 搜索态不记：否则搜索一次就把「上一版组序」压成命中子集，清空搜索后组序会抖。
+  if (!searching) state.workspaceOrder = visiblePaths;
 
   const datalist = $("cwd-options");
   datalist.textContent = "";

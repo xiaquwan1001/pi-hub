@@ -41,6 +41,43 @@ export function normalizeWorkspacePath(raw) {
   return absolute ? `/${joined}` : joined;
 }
 
+/**
+ * 搜索态的**工作区命中组**（纯函数）：名字/路径含 needle、但抽屉里一条会话都没载入的工作区，
+ * 也要给一个只带组头的空组。
+ *
+ * 为什么需要（2026-12-13 用户报「搜 netease 没有匹配的会话」）：抽屉搜索只过滤**已载入的会话页**
+ * （首屏 `FIRST_PAGE_LIMIT=40`），而 `state.workspaces` 是首屏一次拉全的（`limit=2000`）却没参与匹配
+ * ⇒ netease 三个工作区（94/1/1 个会话）一条都命中不了，只剩空态文案。组头数字取服务端口径，
+ * 所以「94 个会话」是真的；那 94 条会话本身可以点开组头进二级页看（`＋` 也能直接在该工作区开会话）。
+ *
+ * @param {Array<{path?:string,name?:string,sessions?:number,live?:number,lastUsedAt?:string|null}>} workspaces `/v1/workspaces` 的 `workspaces`
+ * @param {string} needle 搜索词（大小写不敏感、首尾空白忽略）
+ * @param {string[]} existingPaths 已经有会话行的组路径（去重，避免同一工作区画两遍）
+ * @returns {Array<{path:string,cwd:string,rows:any[],sessions:number|null,live:number|null,lastUsedAt:string|null}>}
+ */
+export function workspaceHitGroups(workspaces, needle, existingPaths = []) {
+  const n = String(needle ?? "").trim().toLowerCase();
+  if (!n) return [];
+  const seen = new Set((Array.isArray(existingPaths) ? existingPaths : []).map((p) => normalizeWorkspacePath(p)));
+  const out = [];
+  for (const w of Array.isArray(workspaces) ? workspaces : []) {
+    const path = normalizeWorkspacePath(w?.path);
+    if (!path || seen.has(path)) continue;
+    const name = String(w?.name ?? "").toLowerCase();
+    if (!path.toLowerCase().includes(n) && !name.includes(n)) continue;
+    seen.add(path);
+    out.push({
+      path,
+      cwd: path,
+      rows: [],
+      sessions: Number.isFinite(Number(w?.sessions)) ? Number(w.sessions) : null,
+      live: Number.isFinite(Number(w?.live)) ? Number(w.live) : null,
+      lastUsedAt: typeof w?.lastUsedAt === "string" ? w.lastUsedAt : null,
+    });
+  }
+  return out;
+}
+
 /** 组内时间 → 毫秒；`lastUsedAt` 是 ISO 串或 null，坏值当 0（排序放在最后）。 */
 function groupLastUsedMs(group) {
   const ms = Date.parse(group?.lastUsedAt ?? "");

@@ -33,6 +33,23 @@
 **阴性控制**：把 DELETE 的两处 `invalidateSessionScan()` 删掉 ⇒ 5 条红（`listed=true`、工作区 `sessions=1`、
 假删 `file:false`）。已接进 `gate.sh --fast` 与 CI。
 
+**同轮第二个用户报**（2026-12-13）：抽屉搜索 `netease` 显示「没有匹配的会话」。查实：搜索只过滤
+**首屏已载入的 40 条会话**（`FIRST_PAGE_LIMIT`），而 netease 的会话在服务端排序里最靠前的是第 **71** 名；
+同时首屏一次拉全的 63 条工作区汇总（`state.workspaces`，含 3 个 netease 工作区 94/1/1 个会话）**从不参与匹配**
+⇒ 会话与工作区双双零命中，只剩空态文案（不是 `hide_empty`，不是大小写）。
+
+- `web/workspaces.js#workspaceHitGroups(workspaces, needle, existingPaths)`（纯函数）：名字/路径命中但
+  没载入会话的工作区，给一个**只带组头**的空组（数字取服务端口径，所以「94」是真的；组头 `＋`/`⋮` 照常可用）。
+- `web/drawer.js`：搜索分支把命中组拼进同一套组头渲染；空态条件改成「会话与工作区**都**没命中」；
+  搜索态不再写 `state.workspaceOrder`（否则搜索一次就把上一版组序压成子集，清空后组序抖）。
+- 断言：`web-model` 新增 6 条 `workspaceHitGroups`（尾斜杠归一/大小写/去重/空 needle/坏入参/名字命中）、
+  `web-ui` 新增 3 条静态断言（纳入工作区命中、空态双空、搜索态不记组序）。阴性控制：函数改成恒返回 `[]`
+  + 空态条件回退 ⇒ `web-model`/`web-ui` 双红。
+- 不想只看到组头而想看到该工作区的会话行，属**下一轮**（搜索态有界补拉或服务端 `q=`），本轮不做。
+
+**顺手修**：`test/web-delete.mjs` 的源码不变量路径用 `new URL(...).pathname`，Windows 上会拼成
+`D:\D:\a\...`（v0.38.2 首跑 windows runner 红的就是这一条）⇒ 改 `fileURLToPath`。
+
 ## v0.38.1 — 2026-12-13（修：交接/新建的 live 会话网页打开空白）
 
 **用户 2026-12-13 报**：y700 那个 `T133` 会话交接以后，**原会话在 web 里打不开**（点进去内容区一片空白，

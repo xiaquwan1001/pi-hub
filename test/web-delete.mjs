@@ -17,7 +17,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-delete-"));
 const CWD = path.join(tmp, "proj");
 const SESSIONS = path.join(tmp, "sessions");
@@ -130,10 +132,10 @@ async function playDeleteRound({ invalidate = true } = {}) {
     `typeof=${typeof realInvalidate}`,
   );
   // 结构性自证：`scanSessions` 的早退分支必须真的读 `cache.at`（不是恒真/恒假的死代码）。
-  const source = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src", "sessions-index.mjs"), "utf8");
+  const source = fs.readFileSync(path.join(ROOT, "src", "sessions-index.mjs"), "utf8");
   check("源码不变量：scanSessions 仍在 3 s TTL 上早退（缓存机制存在，失效才有意义）", /now - cache\.at < CACHE_TTL_MS && !force/.test(source));
   check("源码不变量：DELETE 分支前后都调 invalidateSessionScan（删前=防假删，删后=防旧列表）", (() => {
-    const srv = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src", "server.mjs"), "utf8");
+    const srv = fs.readFileSync(path.join(ROOT, "src", "server.mjs"), "utf8");
     const start = srv.indexOf('url.searchParams.get("delete") === "1"');
     const end = srv.indexOf("return json(res, 200, { deleted: true", start);
     const body = start < 0 ? "" : srv.slice(start, end);

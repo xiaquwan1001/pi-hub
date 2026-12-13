@@ -104,6 +104,7 @@ import {
   workspaceHeader,
   workspacePreviewLimit,
 } from "../web/model.js";
+import { workspaceHitGroups } from "../web/workspaces.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -1037,6 +1038,24 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     check(`peekState：坏入参 ${JSON.stringify(bad) ?? String(bad)} ⇒ live=false / readOnly=true / 不连流`, s.live === false && s.readOnly === true && s.follow === false);
   }
   check("peekState：数组/非对象 viewer 当没有（不把字符串解构出脏字段）", peekState({ live: false, viewer: "live" }).viewer === null);
+}
+
+// ---------- 抽屉搜索：工作区命中组（2026-12-13 用户报「搜 netease 没有匹配的会话」） ----------
+{
+  const ws = [
+    { path: "/home/u/netease-mini-player/", name: "netease-mini-player", sessions: 94, live: 0, lastUsedAt: "2026-12-12T06:49:15.417Z" },
+    { path: "/home/u/netease-cloud-music-api", name: "netease-cloud-music-api", sessions: 1, live: 0, lastUsedAt: "2026-11-07T01:55:00.664Z" },
+    { path: "/home/u/pi-hub-suite", name: "pi-hub-suite", sessions: 40, live: 1, lastUsedAt: null },
+  ];
+  const hits = workspaceHitGroups(ws, "Netease", ["/home/u/pi-hub-suite"]);
+  check("workspaceHitGroups：netease 搜索给出工作区命中组（尾斜杠归一 + 大小写不敏感）", hits.length === 2, String(hits.length));
+  check("workspaceHitGroups：命中组只带组头（rows=[]，sessions 取服务端口径 94/1）",
+    hits.length === 2 && hits.every((g) => g.rows.length === 0) && hits[0].sessions === 94 && hits[1].sessions === 1, JSON.stringify(hits.map((g) => g.sessions)));
+  check("workspaceHitGroups：已载入的组不重复补（existingPaths 去重）", workspaceHitGroups(ws, "pi-hub", ["/home/u/pi-hub-suite"]).length === 0);
+  check("workspaceHitGroups：空 needle 不产生命中", workspaceHitGroups(ws, "   ", []).length === 0 && workspaceHitGroups(ws, null, []).length === 0);
+  check("workspaceHitGroups：坏入参不抛（workspaces 非数组 / 条目缺 path）",
+    workspaceHitGroups(null, "x", []).length === 0 && workspaceHitGroups([{}, { path: null }], "x", []).length === 0);
+  check("workspaceHitGroups：名字命中（路径不带 needle）也算", workspaceHitGroups([{ path: "/w/abc", name: "netease" }], "netease", []).length === 1);
 }
 
 // ---------- r7-subagent-panel V1 徽标 / V2 面板（纯函数：文案与降级判定） ----------
