@@ -56,8 +56,8 @@ function renderBody(box, items) {
     box.append(empty);
     return;
   }
-  // 本轮口径用自己的（子代理的窗口/默认模型不归父会话管）：不知道窗口就只报 tokens，
-  // 模型默认给空串 ⇒ 第一条不显示模型名，而不是把父会话的模型名套上去。
+  // 本轮口径用自己的（子代理的窗口/默认模型不归父会话管）：不知道窗口就只报 tokens（不报 %）。
+  // 兜底模型给空串 ⇒ 不会把**父会话**的模型名套上去；子代理自己的每轮 model 该显示还显示。
   renderItemsInto(box, items, { contextWindow: null, sessionModel: "" });
   box.scrollTop = atBottom ? box.scrollHeight : keep;
 }

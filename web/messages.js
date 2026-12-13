@@ -652,7 +652,8 @@ function previousTurnModel(item) {
  * @param {HTMLElement} box 目标容器（调用方负责先清空）
  * @param {Array<any>} items `blocksToItems` / `historyToItems` 的产物
  * @param {{contextWindow?:number|null, sessionModel?:any}} [opts]
- *   本轮口径覆盖：子代理页传自己的（不知道窗口就传 `null`，模型默认传空串）。
+ *   本轮口径覆盖：子代理页传自己的（不知道窗口就传 `null`，兜底模型传空串 —— 只是不拿父会话
+ *   的模型名当基准，子代理自己每轮的 `item.model` 照常显示）。
  *   **不传（undefined）= 父会话口径**（`state.stats` / `state.session`），主聊天行为一字不变；
  *   传 `{}` 才是「自带口径但不给值」（子代理页就是这么用的：窗口未知 + 模型空串）。
  */
