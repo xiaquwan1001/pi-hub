@@ -669,13 +669,26 @@ const statsOnce = async () => {
   const body = await res.json();
   return { status: res.status, body, ms: Number(process.hrtime.bigint() - t) / 1e6 };
 };
+// 缓存暖机（分派 r6 §4.1）：`/stats` 的 live 分支走 `readHistory()`，它按 `(file,mtime,size)` 缓存。
+// 不暖机时 A 次与 B 次谁 MISS 完全是「谁先读」的时序彩票（旧断言就因此变成既有红：`1 vs 0`）。
+// 先打一次把缓存填上 ⇒ A/B 两次都在 HIT 态，断言才真的在测「中间那次 `/v1/subagents` 有没有把 stats 弄脏」。
+await statsOnce();
 track();
 resetCounters();
 const statsA = await statsOnce();
 const statsReadsA = counters.reads.length;
 const statsRunHits = [...counters.reads, ...counters.stats, ...counters.listdirs].filter((p) => p.startsWith(RUNS));
 untrack();
+// 阳性对照（防真空：这一窗口必须真的在计量）——`/v1/subagents` 自己得读点东西（会话文件/run 目录）。
+track();
+resetCounters();
 await getSubagents(`?session=${ID_S1}`);
+const subagentWindow = {
+  reads: counters.reads.length,
+  stats: counters.stats.length,
+  listdirs: counters.listdirs.length,
+};
+untrack();
 track();
 resetCounters();
 const statsB = await statsOnce();
@@ -687,8 +700,13 @@ check(
 );
 check(
   "stats 的读文件数不因 /v1/subagents 存在而变（两条路完全解耦）",
-  statsReadsA === counters.reads.length,
-  `${statsReadsA} vs ${counters.reads.length}`,
+  statsReadsA === counters.reads.length && statsReadsA === 0,
+  `${statsReadsA} vs ${counters.reads.length}（暖机后两边都应为 0；不为 0 就是 subagents 把 stats 缓存弄脏了）`,
+);
+check(
+  "阳性对照：/v1/subagents 那一窗口确实在计量（否则上面 0 vs 0 是真空）",
+  subagentWindow.reads + subagentWindow.stats + subagentWindow.listdirs > 0,
+  JSON.stringify(subagentWindow),
 );
 check(
   "stats 路径一次都没碰 subagent run 目录（0 条命中）",

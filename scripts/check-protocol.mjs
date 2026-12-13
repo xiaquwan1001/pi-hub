@@ -58,15 +58,11 @@ const CLIENT_PREFIXES = new Set(["/v1/admin"]);
  * （留下即技术债，父会话发版时核）。
  */
 const PLANNED_MAX = 2;
-const PLANNED_CLIENT_PATHS = new Map([
-  [
-    "/v1/subagents/*/steer",
-    {
-      reason: "dispatch-r4 PLAN §3 建议契约 POST /v1/subagents/:runId/steer {text}：两端只留客户端缝、不发请求",
-      owner: "dispatch-r4 steer 服务端 lane（端点落地即删本条）",
-    },
-  ],
-]);
+// dispatch-r6：`POST /v1/subagents/:runId/steer` 已落地（`protocol/endpoints.json` 有声明、两端真发请求），
+// 所以 `/v1/subagents/*/steer` 那条计划条目已删 — 计划表当前为**空**。
+// 再加条目的规矩不变：写清 reason + owner（哪一轮删），并在 `--selftest` 的「当前计划表为空」
+// 断言那里改数字（这是有意的摩擦：让「加宽口」必须显式过一道路）。
+const PLANNED_CLIENT_PATHS = new Map();
 
 // ---------- 1) 服务端路由抽取 ----------
 function findBlocks(text) {
@@ -668,14 +664,9 @@ function selftest() {
 
     const baselineRun = run(true);
     ok("基线副本 rc=0", baselineRun.status === 0);
-    // dispatch-r4：planned 路径（端点未落地）只出 WARN，且文案不能静默
-    ok(
-      "planned 路径只出 WARN，文案含「已规划、服务端未接线」+ path + owner",
-      baselineRun.out.includes("已规划、服务端未接线") &&
-        baselineRun.out.includes("/v1/subagents/*/steer") &&
-        baselineRun.out.includes("dispatch-r4"),
-    );
     ok(`计划表条数上限 = ${PLANNED_MAX}（表里现 ${PLANNED_CLIENT_PATHS.size} 条）`, PLANNED_CLIENT_PATHS.size <= PLANNED_MAX);
+    // dispatch-r6：端点落地 ⇒ 计划表必须清空（留下即技术债）。将来再加 planned 条目时同步改这里的数字。
+    ok("计划表已清空（端点落地的条目必须删掉）", PLANNED_CLIENT_PATHS.size === 0);
 
     const base = read();
     write({ ...base, protocolVersion: (base.protocolVersion ?? 1) + 1 });
@@ -794,26 +785,47 @@ function selftest() {
       fs.writeFileSync(webFile, webOrig);
       ok("删除例外后恢复 rc=0（四次）", run() === 0);
     }
-    // --- dispatch-r4：PLANNED_CLIENT_PATHS 是窄口，不是逃生门 ---
+    // --- dispatch-r4/r6：PLANNED_CLIENT_PATHS 是窄口，不是逃生门 ---
     // ① 非 planned 的未声明路径（web 真发起调用）⇒ 仍然硬 FAIL
     fs.writeFileSync(webFile, webOrig + '\nconst plannedBadSample = "/v1/not-a-real-route/zzz";\n');
     ok("非 planned 的未声明路径（web 真调用）→ 仍 exit 1", run() === 1);
     fs.writeFileSync(webFile, webOrig);
     ok("恢复后 rc=0（五次）", run() === 0);
-    // ② 把 planned 条目从表里删掉 ⇒ 同一路径立刻变 FAIL（证明它仍受门约束）
+    // ② 真实计划表已在 dispatch-r6 端点落地后清空 ⇒ 用**合成条目**证明窄口本身仍有牙：
+    //    合成一个 planned 路径 + web 调用它 ⇒ 只 WARN；再把合成条目删掉 ⇒ 同一路径立刻 FAIL。
     const plannedSrc = fs.readFileSync(scriptCopy, "utf8");
-    const stripped = plannedSrc.replace(
+    const plannedAnchor = /const PLANNED_CLIENT_PATHS = new Map\((?:\[[\s\S]*?\n\]|\)?);/;
+    const withSynthetic = plannedSrc.replace(
+      plannedAnchor,
+      'const PLANNED_CLIENT_PATHS = new Map([\n  [\n    "/v1/synthetic-planned/x",\n    { reason: "selftest 合成 planned 条目", owner: "check-protocol --selftest" },\n  ],\n]);',
+    );
+    ok("计划表锚点命中（形状变了就没法造合成 planned 样本）", withSynthetic !== plannedSrc);
+    const plannedWeb = path.join(hubTmp, "web/app.js");
+    const plannedWebOrig = fs.readFileSync(plannedWeb, "utf8");
+    fs.writeFileSync(scriptCopy, withSynthetic);
+    fs.writeFileSync(plannedWeb, `${plannedWebOrig}\nconst syntheticPlannedCall = "/v1/synthetic-planned/x";\n`);
+    const plannedWarn = run(true);
+    ok(
+      "合成的 planned 路径只出 WARN，文案含「已规划、服务端未接线」+ path + owner",
+      plannedWarn.status === 0 &&
+        plannedWarn.out.includes("已规划、服务端未接线") &&
+        plannedWarn.out.includes("/v1/synthetic-planned/x") &&
+        plannedWarn.out.includes("check-protocol --selftest"),
+    );
+    // ③ 把合成条目从表里删掉（从「带合成条目」那份出发删成空表）⇒ 同一路径立刻变 FAIL
+    const stripped = withSynthetic.replace(
       /const PLANNED_CLIENT_PATHS = new Map\(\[[\s\S]*?\n\]\);/,
       "const PLANNED_CLIENT_PATHS = new Map();",
     );
-    if (stripped === plannedSrc) {
-      ok("删 planned 条目坏样本（表声明形状变了，锚点不命中）：门已无牙", false);
+    if (stripped === withSynthetic) {
+      ok("删 planned 条目坏样本（合成表声明形状变了，锚点不命中）：门已无牙", false);
     } else {
       fs.writeFileSync(scriptCopy, stripped);
       ok("planned 条目从表里删掉 ⇒ 同一路径立刻变 FAIL（exit 1）", run() === 1);
-      fs.writeFileSync(scriptCopy, plannedSrc);
-      ok("恢复计划表后 rc=0（六次）", run() === 0);
     }
+    fs.writeFileSync(plannedWeb, plannedWebOrig);
+    fs.writeFileSync(scriptCopy, plannedSrc);
+    ok("恢复计划表后 rc=0（六次）", run() === 0);
 
     // --- decouple-r4：包优先于目录（装了 pi-hub-protocol 后读数来源换成包） ---
     const pkgDir = path.join(hubTmp, "node_modules/pi-hub-protocol");
