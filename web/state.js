@@ -172,6 +172,13 @@ export const state = {
   /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
   draftKey: "",
   /**
+   * 每个草稿键的输入缓冲**文字**（`Map<key, string>`；空文本 = 无条目），与 `attachmentsByKey` 同一把键。
+   * 它是切会话时文字的唯一真源；`localStorage`（`pihub.draft.<key>`）只是它的跨刷新镜像 ——
+   * 隐私模式 / 站点数据被禁 / 配额满时 `store()` 静默失败，只靠 localStorage 就会「切回来文字整段没了，
+   * 而附件（内存表）还在」。
+   */
+  draftsByKey: new Map(),
+  /**
    * 每个草稿键的输入缓冲区附件（图片 + 文件；ui-r19 R1，与安卓 `attachmentsByKey` 同口径）：
    * `Map<key, {images, docs}>`。`state.images` / `state.docs` 只是「当前键」的视图，切键时换副本。
    */
@@ -223,4 +230,5 @@ export function unstore(key) {
 
 // ---------- 输入框草稿（F7：按会话/窗口隔离） ----------
 // 键由 compose.draftKeyOf 决定：会话=会话 id，还没建会话的新窗口=`n:<cwd>`。
-// 隐私模式（localStorage 抛异常）下 store/unstore 静默失败 ⇒ 退化成「刷新即丢」，不是错误。
+// 隐私模式（localStorage 抛异常）下 store/unstore 静默失败 ⇒ 退化成「刷新即丢」，不是错误；
+// 但**切会话不丢**由 `state.draftsByKey`（内存表）保证，见 composer.js#saveDraft/switchDraft。

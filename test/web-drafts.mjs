@@ -11,12 +11,18 @@
  *   2. A 挂图片 + 文件 → 切到 B 看不到（`#attachments` 隐藏、视图为空）→ 切回 A 还在且 chip 真画出来；
  *   3. A 删掉附件不影响 B 那一份（互不覆盖）；
  *   4. 文字落 localStorage（`pihub.draft.<key>`，刷新级保留）；
- *   5. 删会话（dropDraftAttachments）只清那一条，别的会话原样；
- *   6. 新会话窗口的「搬家」（`n:` → `n:<cwd>`）文字与附件都跟着走；
- *   7. 页面无脚本错误（window.__errs 为空）。
+ *   5. 删会话（dropDraftAttachments）只清那一条（附件 + 文字），别的会话原样、也不复活；
+ *   6. 新会话窗口的「搬家」（`n:` → `n:<cwd>`）文字与附件都跟着走，旧键不留副本；
+ *   7. **真·切会话入口**（`sessions.js#openSession`，页内 fetch 桩答掉三个假会话的只读请求）：
+ *      两个会话的文字草稿互不覆盖、切回来文字还在、没草稿的会话保持空（新建不继承上一会话）、
+ *      清一条只清一条、空 cwd 的新窗口键 `n:` 不受影响；
+ *   8. **存储不可用**（`dom.storage.enabled=false`，`localStorage` 是 null）那一页：文字必须和附件一样
+ *      靠内存表活下来 —— 这正是用户报障的形状（附件留、文字丢）；
+ *   9. 两页都无脚本错误（window.__errs 为空）。
  *
- * `--selftest`（阴性控制）：把「切键时还原附件」那一行换成清空视图（= ui-r19 之前的实现），
- * 同一套判据必须判红；红不了说明这组断言恒绿、不算判据（规则 30）。
+ * `--selftest`（阴性控制，规则 30）：两条各自单独跑一个场景，都必须判红：
+ *   text        = 把文字草稿改回「不按会话键存」（都塞进同一把 "draft" 键）；
+ *   attachments = 切键时不还原附件、直接清空视图（ui-r19 之前的实现）。
  *
  * 依赖本机无头 Firefox（`PI_FIREFOX_BIN` 可覆盖）；缺 Firefox / 起不来 ⇒ SKIP 77（不是 PASS）。
  * 用法：node test/web-drafts.mjs [--selftest]
@@ -60,13 +66,38 @@ const freePort = () =>
   });
 
 /**
- * 页面里的判据（在浏览器上下文跑）：只用公开入口（`switchDraft` / `saveAttachments` /
- * `dropDraftAttachments`）与真实 DOM，不碰 localStorage 的写口。
- * 返回 `{ results: [[name, ok], ...] }`。
+ * 页内 fetch 桩：把 `/v1/sessions/s:A|s:B|s:C` 的**只读**请求就地答掉。
+ *
+ * 为什么需要：本组判据要断言「用户点抽屉切会话」那一手（`sessions.js#openSession`），而不是只调
+ * `switchDraft`。真会话文件要现造（还会 spawn pi、占会话锁），在门里是不可接受的副作用；桩掉三个
+ * 假会话的 detail/history/state/stats/marks 之后，`openSession` 的其余部分（换草稿、换标题、清视图）
+ * 全是本地逻辑，断言的仍是同一条代码路径。
+ * 只拦这三个 id，其它请求一律透传真服务端（命令表、子代理列表等）。
+ */
+const FETCH_STUB = `
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = typeof input === "string" ? input : String(input && input.url);
+    const hit = /\\/v1\\/sessions\\/s(?:%3A|:)([ABC])\\b/.exec(url);
+    if (!hit) return realFetch(input, init);
+    const id = "s:" + hit[1];
+    const json = (body) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
+    if (url.includes("/history")) return json({ messages: [], total: 0, nextBefore: null });
+    if (url.includes("/state")) return json({});
+    if (url.includes("/stats")) return json({ stats: null });
+    if (url.includes("/marks")) return json({ marks: [], truncated: false });
+    return json({ session: { id, cwd: "/tmp/proj" }, live: false, viewer: null });
+  };
+`;
+
+/**
+ * 页面里的判据（在浏览器上下文跑）：用公开入口（`openSession` / `switchDraft` / `saveAttachments` /
+ * `dropDraftAttachments`）与真实 DOM。返回 `{ results: [[name, ok], ...] }`。
  */
 const PAGE_CHECK = `(async () => {
   const { state } = await import("/state.js");
   const composer = await import("/composer.js");
+  const sess = await import("/sessions.js");
   const results = [];
   const check = (name, ok) => results.push([name, !!ok]);
   const input = document.getElementById("prompt");
@@ -136,11 +167,14 @@ const PAGE_CHECK = `(async () => {
 
   // 4) 删会话只清那一条
   composer.dropDraftAttachments("s:A");
-  check("删 A 的缓冲区：当前视图立刻空", state.images.length === 0 && state.docs.length === 0);
+  check("删 A 的缓冲区：当前视图立刻空", state.images.length === 0 && state.docs.length === 0 && input.value === "");
   composer.switchDraft("s:B");
-  check("删 A 不影响 B", state.docs.length === 1 && state.docs[0]?.path === "/tmp/up/b.pdf");
+  check("删 A 不影响 B", state.docs.length === 1 && state.docs[0]?.path === "/tmp/up/b.pdf" && input.value === "乙会话的草稿");
   composer.switchDraft("s:A");
-  check("切回 A 不会把删掉的那份捞回来", state.images.length === 0 && state.docs.length === 0);
+  check(
+    "切回 A 不会把删掉的那份捞回来（附件与文字都不复活）",
+    state.images.length === 0 && state.docs.length === 0 && input.value === "",
+  );
 
   // 5) 新会话窗口：选好 cwd 后文字 + 附件一起搬家（会话 ↔ 窗口之间从不搬）
   composer.switchDraft("n:");
@@ -150,20 +184,110 @@ const PAGE_CHECK = `(async () => {
   composer.switchDraft("n:/tmp/proj");
   check("n: → n:<cwd>：文字跟着走", input.value === "还没选工作区的字");
   check("n: → n:<cwd>：附件跟着走", state.docs.length === 1 && state.docs[0]?.path === "/tmp/up/n.pdf");
+  check(
+    "n: → n:<cwd>：旧键不留副本（下次开空窗口不会捞出搬走的那段字）",
+    localStorage.getItem("pihub.draft.n:") === null,
+  );
   composer.switchDraft("s:B");
   check("窗口 → 会话：不搬（B 还是 B 的）", input.value === "乙会话的草稿" && state.docs[0]?.path === "/tmp/up/b.pdf");
   composer.switchDraft("n:/tmp/proj");
   check("切回新窗口：那份字与文件还在", input.value === "还没选工作区的字" && state.docs.length === 1);
 
-  // 6) 收尾：把视图停在干净状态，别给后面的判据留垃圾
+  // 6) 真·切会话入口（openSession）：文字与附件走同一把键
+  //    §2 的报障是「切会话文字丢、附件留」，所以必须由 openSession 来切，不能只调 switchDraft。
+  ${FETCH_STUB}
+  // 从「两把键都干净」的状态开始：上面几节给 s:A / s:B 留了草稿
+  composer.dropDraftAttachments("s:B");
   composer.switchDraft("n:");
+  await sess.openSession("s:A");
+  type("甲：从头切换入口打的字");
+  await sess.openSession("s:B");
+  check("openSession 切到 B：输入框是 B 自己的（空）", input.value === "");
+  type("乙：B 自己的字");
+  await sess.openSession("s:A");
+  check("openSession 切回 A：文字原样还在", input.value === "甲：从头切换入口打的字");
+  await sess.openSession("s:B");
+  check("两个会话各自文字草稿互不覆盖（A 的没盖掉 B 的）", input.value === "乙：B 自己的字");
+  await sess.openSession("s:C");
+  check("没草稿的会话（新建 C）保持空，不继承上一会话的草稿", input.value === "");
+  await sess.openSession("s:A");
+  check("开过 C 再回 A：A 的字还在", input.value === "甲：从头切换入口打的字");
+  // 发送成功后清的正是「写字时那个键」：先清输入框再 saveDraft(key,"")（composer.js#send 同序），
+  // 只清那一条，别的会话原样
+  input.value = "";
+  composer.saveDraft("s:A", "");
+  await sess.openSession("s:B");
+  check("清掉 A 的草稿不动 B（发消息只清该会话）", input.value === "乙：B 自己的字");
+  await sess.openSession("s:A");
+  check("A 的草稿确实清干净了（切回来是空的）", input.value === "");
+  // 空 cwd 的新会话窗口（n:）与任何会话都互不影响
+  composer.switchDraft("n:");
+  type("空 cwd 窗口的字");
+  await sess.openSession("s:B");
+  check("空 cwd 的新窗口草稿键 n: 不搬进会话", input.value === "乙：B 自己的字");
+  composer.switchDraft("n:");
+  check("切回空 cwd 的新窗口：那段字还在", input.value === "空 cwd 窗口的字");
+
+  // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
+  composer.switchDraft("n:");
+  type("");
   state.images = [];
   state.docs = [];
   composer.saveAttachments();
   return JSON.stringify({ results, errors: window.__errs || [] });
 })()`;
 
-async function openPage(url) {
+/**
+ * 存储不可用那一页的判据（`dom.storage.enabled=false`：`localStorage` 直接是 null）。
+ *
+ * 这正是用户报障的形状：附件（`state.attachmentsByKey`，内存）切走再切回还在，文字却没了 ——
+ * 因为旧实现里文字**只**落 localStorage，`store()` 在存储不可用时静默失败（state.js 的 catch），
+ * `loadDraft()` 因此永远读到 ""。判据：文字必须和附件一样按会话键恢复。
+ */
+const PAGE_CHECK_NO_STORAGE = `(async () => {
+  const { state } = await import("/state.js");
+  const composer = await import("/composer.js");
+  const sess = await import("/sessions.js");
+  const results = [];
+  const check = (name, ok) => results.push([name, !!ok]);
+  const input = document.getElementById("prompt");
+  const type = (value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input"));
+  };
+  let blocked = false;
+  try {
+    localStorage.setItem("pihub.probe", "1");
+  } catch {
+    blocked = true;
+  }
+  check("存储不可用（localStorage 抛异常）—— 本组断言的前提", blocked);
+  ${FETCH_STUB}
+  await sess.openSession("s:A");
+  type("甲：存储坏掉时打的字");
+  state.images = [{ type: "image", mimeType: "image/jpeg", data: "AAAA" }];
+  state.docs = [];
+  composer.saveAttachments();
+  await sess.openSession("s:B");
+  check("存储不可用：切到 B 输入框是 B 自己的（空）", input.value === "");
+  type("乙：存储坏掉时 B 的字");
+  await sess.openSession("s:A");
+  check(
+    "存储不可用：切回 A 文字还在（内存表兜底，与附件同口径）",
+    input.value === "甲：存储坏掉时打的字" && state.images.length === 1,
+  );
+  await sess.openSession("s:B");
+  check("存储不可用：两个会话的文字互不覆盖", input.value === "乙：存储坏掉时 B 的字");
+  return JSON.stringify({ results, errors: window.__errs || [] });
+})()`;
+
+/**
+ * 起一个无头 Firefox、打开 `url`、跑 `expression`（页内判据），返回页面 JSON。
+ * @param {string} url
+ * @param {{expression?: string, prefs?: string[], label?: string}} [options]
+ *   `prefs` 追加到 profile 的 user.js（`dom.storage.enabled=false` 用来复现「存储不可用」那一档）。
+ */
+async function openPage(url, { expression = PAGE_CHECK, prefs = [], label = "" } = {}) {
   const profile = tempDir("pi-hub-drafts-profile-");
   fs.writeFileSync(
     path.join(profile, "user.js"),
@@ -172,6 +296,7 @@ async function openPage(url) {
       'user_pref("toolkit.telemetry.enabled", false);',
       'user_pref("network.proxy.type", 0);',
       'user_pref("browser.startup.page", 0);',
+      ...prefs,
     ].join("\n") + "\n",
   );
   const port = await freePort();
@@ -245,13 +370,13 @@ async function openPage(url) {
     await new Promise((r) => setTimeout(r, 4000));
 
     const res = await send("script.evaluate", {
-      expression: PAGE_CHECK,
+      expression,
       target: { context },
       awaitPromise: true,
       resultOwnership: "none",
     });
     ws.close();
-    if (res?.type === "exception") throw new Error(`页面求值异常：${res.exceptionDetails?.text ?? "?"}`);
+    if (res?.type === "exception") throw new Error(`${label}页面求值异常：${res.exceptionDetails?.text ?? "?"}`);
     if (!res?.result?.value) {
       throw new Error(`页面求值没有返回值：${JSON.stringify(res).slice(0, 400)}`);
     }
@@ -265,31 +390,12 @@ async function openPage(url) {
   }
 }
 
-// ------------------------------------------------------------- 起真 server
-const cfg = tempDir("pi-hub-drafts-cfg-");
-process.env.PI_HUB_CONFIG_DIR = cfg;
+// ------------------------------------------------------------- 起真 server / 场景
+process.env.PI_HUB_CONFIG_DIR = tempDir("pi-hub-drafts-cfg-");
 process.env.PI_HUB_NO_AUTH = "1";
 process.env.PI_HUB_WEB = "on";
 delete process.env.PI_HUB_TLS_CERT;
 delete process.env.PI_HUB_TLS_KEY;
-
-/** 阴性控制：拷一份 web 源码，把「切键还原附件」改成清空视图（ui-r19 之前的行为）。 */
-let webRoot = path.join(REPO, "web");
-if (SELFTEST) {
-  const doctored = tempDir("pi-hub-drafts-doctored-");
-  fs.cpSync(webRoot, doctored, { recursive: true });
-  const composerPath = path.join(doctored, "composer.js");
-  const src = fs.readFileSync(composerPath, "utf8");
-  const bad = src.replace("    restoreAttachments(nextKey);", "    state.images = [];\n    state.docs = [];");
-  if (bad === src) {
-    console.log("FAIL selftest 注入失败：composer.js 里找不到 `restoreAttachments(nextKey);`");
-    process.exit(1);
-  }
-  fs.writeFileSync(composerPath, bad);
-  webRoot = doctored;
-}
-// 明确指向源码目录：本地有 `web/dist` 时默认会托管它，测试就测到旧产物上了。
-process.env.PI_HUB_WEB_ROOT = webRoot;
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -303,35 +409,133 @@ const skip = (name, detail = "") => {
 
 if (!fs.existsSync(FIREFOX)) skip("web-drafts（缺 Firefox）", `找不到 ${FIREFOX}；装 firefox 或设 PI_FIREFOX_BIN`);
 
-const { createHubServer } = await import("../src/server.mjs");
-const hub = createHubServer({});
-const address = await hub.listen({ port: 0, host: "127.0.0.1" });
-const base = `http://127.0.0.1:${address.port}/`;
+/**
+ * 阴性控制（规则 30）：每一条都必须是「把实现改回旧形状」的最小替换，且逐条生效（找不到就 FAIL，
+ * 不许静默跳过 —— 那样 selftest 会变成恒绿）。
+ *   text        = 文字草稿不按会话键存（存进同一把 "draft" 键）⇒ 切会话文字必丢；
+ *   attachments = 切键时不还原附件、直接清空视图（ui-r19 之前的形状）⇒ 附件必串/必丢。
+ */
+const SABOTAGE = {
+  text: {
+    label: "文字草稿改回不按会话键存（都塞进同一把 key）",
+    edits: [
+      ['  state.draftsByKey = withDraftText(state.draftsByKey, key, text);',
+       '  state.draftsByKey = withDraftText(state.draftsByKey, "draft", text);'],
+      ['  if (text) store(draftStorageKey(key), text);',
+       '  if (text) store(draftStorageKey("draft"), text);'],
+    ],
+  },
+  attachments: {
+    label: "切键不还原附件（直接清空视图，ui-r19 之前的行为）",
+    edits: [['    restoreAttachments(nextKey);', '    state.images = [];\n    state.docs = [];']],
+  },
+};
 
-let obs = null;
-let error = "";
-try {
-  obs = await openPage(base);
-} catch (err) {
-  error = err.message;
-}
-try {
-  await hub.close?.();
-} catch {
-  /* ignore */
+/** 拷一份 web 源码并按 sabotage 改名/改写；返回临时 web 根目录。 */
+function doctoredWebRoot(sabotage) {
+  const root = tempDir("pi-hub-drafts-doctored-");
+  fs.cpSync(path.join(REPO, "web"), root, { recursive: true });
+  const composerPath = path.join(root, "composer.js");
+  let src = fs.readFileSync(composerPath, "utf8");
+  for (const [from, to] of sabotage.edits) {
+    const bad = src.replace(from, to);
+    if (bad === src) {
+      console.log(`FAIL selftest 注入失败（${sabotage.label}）：composer.js 里找不到\n       ${from}`);
+      process.exit(1);
+    }
+    src = bad;
+  }
+  fs.writeFileSync(composerPath, src);
+  return root;
 }
 
-if (!obs) skip("web-drafts（Firefox 起不来/驱动失败）", error);
-const failed = obs.results.filter(([, ok]) => !ok);
-const pageErrs = obs.errors ?? [];
+/**
+ * 跑一个场景：定 web 根目录 → 起本地 hub（随机端口，临时配置目录）→ 两页判据：
+ *   ①正常 profile（切会话 / 附件 / 搬家 / 删会话 / openSession）；
+ *   ②`dom.storage.enabled=false`（存储不可用那一档：文字必须靠内存表活下来）。
+ * @param {{sabotage?: object|null}} options
+ */
+async function runScenario({ sabotage = null } = {}) {
+  process.env.PI_HUB_WEB_ROOT = sabotage ? doctoredWebRoot(sabotage) : path.join(REPO, "web");
+  const { createHubServer } = await import("../src/server.mjs");
+  const hub = createHubServer({});
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}/`;
+  // 页级失败（Firefox 没起来/页面求值异常）**不能变成 SKIP**：那会把真回归藏成「环境问题」。
+  // 每个 entry 要么有 `obs`（判据结果），要么有 `error`（调用方按 FAIL 报）。
+  const pages = [];
+  const specs = [
+    { label: "", options: {} },
+    {
+      label: "存储不可用：",
+      options: {
+        expression: PAGE_CHECK_NO_STORAGE,
+        prefs: ['user_pref("dom.storage.enabled", false);'],
+        label: "存储不可用：",
+      },
+    },
+  ];
+  try {
+    for (const { label, options } of specs) {
+      try {
+        pages.push({ label, obs: await openPage(base, options) });
+      } catch (err) {
+        pages.push({ label, error: err.message });
+      }
+    }
+    return pages;
+  } finally {
+    try {
+      await hub.close?.();
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 if (SELFTEST) {
-  check(`selftest：把「切键还原附件」改成清空视图 ⇒ 必须判红（${failed.length} 条红）`, failed.length > 0);
-  if (failed.length === 0) console.log(`       页面没报错，但所有判据都绿：${obs.results.map(([n]) => n).join(" / ")}`);
+  // 每条阴性控制单独一个场景：注入的坏实现必须让判据变红（红不了 = 断言恒绿，不算判据）。
+  for (const [key, sabotage] of Object.entries(SABOTAGE)) {
+    let pages = [];
+    let error = "";
+    try {
+      pages = await runScenario({ sabotage });
+    } catch (err) {
+      error = err.message;
+    }
+    if (!pages.length) skip(`web-drafts:selftest(${key})（Firefox 起不来/驱动失败）`, error);
+    const broken = pages.filter((page) => page.error);
+    for (const page of broken) check(`selftest[${key}]：${page.label}页面跑完了`, false, page.error);
+    const ran = pages.filter((page) => page.obs);
+    const failed = ran.flatMap(({ obs }) => obs.results.filter(([, ok]) => !ok));
+    const total = ran.reduce((n, { obs }) => n + obs.results.length, 0);
+    check(`selftest[${key}]：${sabotage.label} ⇒ 必须判红（${failed.length}/${total} 条红）`, failed.length > 0);
+    if (failed.length === 0) {
+      console.log(`       两个页面都没红：${ran.flatMap(({ obs }) => obs.results.map(([n]) => n)).join(" / ")}`);
+    }
+  }
 } else {
-  for (const [name, ok] of obs.results) check(name, ok);
-  check("页面无脚本错误（window.__errs 为空）", pageErrs.length === 0, pageErrs[0]?.split("\n")[0] ?? "");
+  let pages = [];
+  let error = "";
+  try {
+    pages = await runScenario();
+  } catch (err) {
+    error = err.message;
+  }
+  if (!pages.length) skip("web-drafts（Firefox 起不来/驱动失败）", error);
+  let total = 0;
+  for (const { label, obs, error: pageError } of pages) {
+    if (!obs) {
+      // 页级失败（Firefox 起不来 / 页面求值异常）算 FAIL：不能拿 SKIP 把真回归藏掉
+      check(`${label}页面跑完了`, false, pageError);
+      continue;
+    }
+    for (const [name, ok] of obs.results) check(name, ok);
+    const pageErrs = obs.errors ?? [];
+    check(`${label}页面无脚本错误（window.__errs 为空）`, pageErrs.length === 0, pageErrs[0]?.split("\n")[0] ?? "");
+    total += obs.results.length;
+  }
+  console.log(failures ? `\nWEB-DRAFTS: FAIL (${failures})` : `\nWEB-DRAFTS: OK（${total} 条判据）`);
 }
 
-console.log(failures ? `\nWEB-DRAFTS: FAIL (${failures})` : `\nWEB-DRAFTS: OK（${obs.results.length} 条判据）`);
 process.exit(failures ? 1 : 0);

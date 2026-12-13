@@ -42,14 +42,34 @@ export function link(deps) {
   ({ loadThinking, downloadBlob, openDrawer } = deps);
 }
 
+/** 写一份文字草稿：空文本 = 删键（与附件表同口径），不改入参（返回新 Map）。 */
+function withDraftText(map, key, text) {
+  const out = new Map(map);
+  if (key && text) out.set(key, text);
+  else out.delete(key);
+  return out;
+}
+
+/**
+ * 存一个草稿键的文字：**内存表是唯一真源**（切会话只读它），localStorage 只是跨刷新镜像。
+ * 两份必须一起写：只写 localStorage 的话，存储不可用（隐私模式 / 站点数据被禁 / 配额满）时
+ * 它在 `store()` 里静默失败，切走再切回来文字就整段没了 —— 而附件（`attachmentsByKey`，内存）还在。
+ */
 export function saveDraft(key, text) {
   if (!key) return;
+  state.draftsByKey = withDraftText(state.draftsByKey, key, text);
   if (text) store(draftStorageKey(key), text);
   else unstore(draftStorageKey(key));
 }
 
+/** 读一个草稿键的文字：先内存表，再（首次进页/刷新后）用 localStorage 的镜像把它填回来。 */
 function loadDraft(key) {
-  return (key && store(draftStorageKey(key))) || "";
+  if (!key) return "";
+  const buffered = state.draftsByKey.get(key);
+  if (buffered) return buffered;
+  const persisted = store(draftStorageKey(key)) || "";
+  if (persisted) state.draftsByKey = withDraftText(state.draftsByKey, key, persisted);
+  return persisted;
 }
 
 /**
@@ -71,18 +91,25 @@ function restoreAttachments(key) {
   state.docs = [...entry.docs];
 }
 
-/** 删一个键的输入缓冲区附件（删会话时用；草稿文字同口径由调用方一并清）。 */
+/**
+ * 删一个草稿键的整份输入缓冲区：附件 + 文字（内存表与 localStorage 两份都清）。
+ * 删会话时用；函数名沿用早先只管附件时的叫法（调用方 `actions.js#deleteSession` 也直接 unstore 草稿键）。
+ */
 export function dropDraftAttachments(key) {
   state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, key);
+  saveDraft(key, "");
   if (key === state.draftKey) {
     state.images = [];
     state.docs = [];
+    // 当前键就是被删的会话：输入框也得跟着空，否则下一次切会话会把还在框里的旧字又存回去（复活）
+    $("prompt").value = "";
+    autosize();
     renderAttachments();
   }
 }
 
 /**
- * 换草稿副本：先把当前键的**文字 + 附件**落盘，再从 localStorage/附件表载入新键。
+ * 换草稿副本：先把当前键的**文字 + 附件**落盘，再从内存表（首次进页时用 localStorage 镜像）/附件表载入新键。
  * 切会话 / 开新会话窗口都走这里，所以旧会话的字与文件都不会串到新会话里（与安卓 F7/R6 同口径）。
  */
 export function switchDraft(nextKey) {
@@ -101,6 +128,9 @@ export function switchDraft(nextKey) {
   if (moved) {
     next = text;
     saveDraft(nextKey, text);
+    // 搬家后旧键不再留副本：否则下次开「还没选工作区」的窗口会把搬走的那段字又捞出来（与附件同口径，
+    // 下面 attachmentsByKey 也 drop 了 previous）。previous===nextKey（`n:` 切 `n:`）时当然不能删。
+    if (previous !== nextKey) saveDraft(previous, "");
   }
   if (input.value !== next) input.value = next;
   if (previous !== nextKey) {
