@@ -5,6 +5,19 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.42.0 — 2026-12-13（双端对齐：进行中 = 蓝点/蓝环，绿点只给每工作区最新一条未读）
+
+用户 2026-12-13 17:07（截图）：「agent 正在思考/处理任务顶栏用蓝色的点，而不是黄色；会话列表则用蓝色转圈加载，而不是绿色点」。
+真源 = 安卓 `Ui.kt#statusBadge()`（`DUAL-CLIENT-ALIGN.md#A1`），本轮只动 web。
+
+- **顶栏「进行中」= 蓝点**：`.dot.busy` 与 `.live-menu-item .live-dot.busy` 从 `--warn`（黄）改 `--accent`（蓝），活跃清单行点与顶栏同一份色。
+- **会话行「进行中」= 蓝色细环转圈**：`.session-mark.streaming` 从「绿色脉冲实心点」改成 12px 圆环（`border: 1.5px solid var(--accent)`、右边透明、`@keyframes mark-spin`），与安卓 `CircularProgressIndicator`（12dp / 1.5dp）同义。
+- **绿点只给「每工作区最新一条已完成未读」**：新纯函数 `newestUnreadIdsByWorkspace()`（`web/model-status.js`，与安卓 `newestIdsByWorkspace()` + `statusBadge()` 同口径，不追溯）；`sessionIndicator()` 的进行中集合补 `starting`，并补上安卓 `statusBadge()` 规则 1（`lastStatus == "running"` 不看 `live`/`status` 也算进行中 —— 服务端 `rowLastStatus()` 在 `isStreaming` 为真而 `status` 还是 `idle` 时就是这样写的，漏了会出现「安卓在转圈、web 整行无标记」）。
+- 顶栏 `status` 事件的 busy 集合补 `starting`（与 `LIVE_RUNNING_STATES` / 安卓同表）。
+- 判据：`test/web-model.mjs` 361 → **365**（五态表 + `newestUnread` 正负样本 + `lastStatus==running` 规则），`--selftest` 368（**3 组**阴性控制：删 `starting`、漏 `lastStatus==running`、未读改回「所有未读」，各自必红）；`test/web-ui.mjs` 520 → **522**（§28b 样式**块体**取样：蓝点/蓝环/绿基底/关键帧/抽屉接线 + 两条规则断言），`--selftest` 578（**5 组**阴性控制，含新增两条）。
+- 体量：`web/model.js` 799 → 782 行（状态语义搬进新叶子模块 `web/model-status.js` 82 行），全模块回到 800 行门内，`web-modules` 无孤儿/无环。
+- 复核：独立 reviewer 用同一 gate 重跑 + 自造 5 组变异（`.dot.busy`→`--warn`、streaming→绿实心、抽屉改回 `marks.unread`、`isCompletedRow` 恒真、主机段塞回弹层面板）全部必红，verdict PASS（`.pi/plans/dispatch-r5/REVIEW.md`）。
+
 ## v0.41.1 — 2026-12-13（回滚不再「跳太多」：命名与确认）
 
 用户 2026-12-13：「撤回本轮的逻辑需要优化，现在会跳太多」（截图里连着两个轮尾都写着「撤回本轮」）。
