@@ -5,6 +5,47 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.35.0 — 2026-12-13（输入缓冲区按会话隔离 + 协议独立包 + web 独立发布 + 契约 diff 门）
+
+**用户 2026-12-13**：①网页版没做到安卓那种「每个会话各留一份输入缓冲区（文字 + 文件）」，切会话会丢输入；
+②继续做协议独立抽象 + web/服务端解耦（草案 `pi-hub/.pi/plans/decouple-r4/EVAL.md`）。
+
+**输入缓冲区按会话隔离（web，对上安卓 ui-r16 R6）**
+
+- 附件（图片 + 文件）以前是**全局一份**：切会话不但不保留自己那份，还会把上一条会话的图/文件带过去。
+  现在与草稿文字同键（会话 id / `n:<cwd>`），`attachmentsByKey` 一份表（`web/compose.js` 的
+  `attachmentsFor/withAttachments/dropAttachmentsKey`），`switchDraft` 切键时先存旧键、再还原新键；
+  新会话窗口选好 cwd 时文字与附件一起搬家（`n:` → `n:<cwd>`），会话 ↔ 窗口之间从不搬。
+- 发送成功才清附件（写字时的键 + 当前键都清）；发送失败把快照原样还回去。
+  删会话连带删它那份草稿与附件（`unstore` + `dropDraftAttachments`），不留垃圾。
+- 新门：`test/web-drafts.mjs` 用真 Firefox 跑 16 条判据（文字/图片/文件各会话独立、互不覆盖、n:→n:<cwd> 搬家、
+  删会话只清一条、页面无脚本错误），`--selftest` 把「还原附件」改成清空视图必须判红（阴性控制）；
+  `test/web-compose.mjs` 补 10 条纯逻辑断言。纯逻辑进 `scripts/gate.sh --fast`，真浏览器门进 `--all`。
+
+**协议独立成包（`pi-hub-protocol@1.0.0`，decouple-r4 §3）**
+
+- 生成器主体搬进契约包 `protocol/bin/gen.mjs`（`exports ./gen`，bin `pi-hub-protocol-gen`），
+  hub 的 `scripts/gen-protocol.mjs` 只剩 ≤15 行转发壳（逻辑只有一份）。装了包就能自己生成，
+  不再依赖 hub 仓路径；单独安装时用 `--web-out` / `--android <dir>` 指定落点，缺席侧 SKIP(77) 不是假绿。
+- 客户端 vendoring 记录：`web/protocol.lock.json` + `pi-hub-android/protocol.lock.json`
+  （包版本 / 协议代 / 契约 sha256），`--write` 与产物一起写、`--check` 逐字节核对。
+- `scripts/check-protocol.mjs` 契约取数改成**包优先、目录回落**并打印 `source=package|dir`；
+  `--selftest` 新增「包里的契约少一个端点 ⇒ 必红」（证明包真被读到，不会被目录那份掩盖）。
+- 契约 diff 门：`protocol/bin/diff.mjs`（additive 0 / breaking 1 / unknown 2，含「有破坏但
+  `protocolVersion` 没 +1」）+ `scripts/check-protocol-diff.mjs`（old = 上一 `v*` tag 的契约，
+  `git show <tag>:...`；无 tag ⇒ 77）。CI test job 每次跑，PR 级拦「改契约忘升版本」；
+  `protocol/diff.test.mjs` 十条判别力样本（好样本绿 / 坏样本红 / 坏 JSON 2）。
+
+**web 独立发布（decouple-r4 §2）**
+
+- CI `pack` job：先构 `web/dist`，再 `npm pack` 根包、`npm pack ./web`、`npm pack ./protocol`，
+  三个 tarball 都挂 Release（npm 正式发布仍人工 `npm-pub`，token 不进 CI）。
+- `test/web-build.mjs` 新增产物级判据：`dist` 无 `node:` import、相对引用不逃出产物目录、
+  `.build.json` 文件清单 = 实际文件集合且哈希逐件一致；`web/package.json#piHub.protocolVersion`
+  = 生成物 `PROTOCOL_VERSION`，`serverMin` ≤ 根包 version。
+- `test/protocol.mjs` 新增：协议包元数据/入口、两份 lock 与当前契约一致、CI 三个 pack 步骤在场、
+  web 包声明的兼容代 = 矩阵当前行。
+
 ## v0.34.1 — 2026-12-12（未命名会话标题固定为首条用户消息）
 
 **用户 2026-12-12 报障**：客户端会话列表里未命名会话的标题本来该是「用户发的第一句话」，

@@ -171,6 +171,11 @@ export const state = {
   lastScrollTop: 0,
   /** 输入框当前对应的草稿键（会话 id / `n:<cwd>`）：切会话时换副本，发送成功后清掉。 */
   draftKey: "",
+  /**
+   * 每个草稿键的输入缓冲区附件（图片 + 文件；ui-r19 R1，与安卓 `attachmentsByKey` 同口径）：
+   * `Map<key, {images, docs}>`。`state.images` / `state.docs` 只是「当前键」的视图，切键时换副本。
+   */
+  attachmentsByKey: new Map(),
   /** 桌面侧栏折叠态（跨刷新保持）；窄屏忽略。 */
   sidebarCollapsed: false,
   /** 抽屉里已折叠的工作区 cwd 列表（跨刷新保持）。 */

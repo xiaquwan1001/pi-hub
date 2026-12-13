@@ -19,7 +19,10 @@
  *   - 例外（写死在下面并注明理由）：客户端用 `"/v1/admin"` 当拼接前缀，不是独立端点。
  *
  * 退出码：0=无 FAIL / 1=有 FAIL / 2=用法错误 / 77=`--strict` 且 android 源码缺席（不是 PASS）。
- * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict]
+ * 契约取数：`node_modules/pi-hub-protocol/endpoints.json`（包）优先，缺则回落 `./protocol/endpoints.json`（目录）；
+ * 实际来源会打印成 `source=package|dir`，`--contract <json>` 可显式指定。
+ *
+ * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -163,7 +166,7 @@ function sourceRoutes(dir) {
  * 排除它的同时要求它带生成头：谁把产物手改掉（或把别的代码塞进这个文件）即刻红。
  */
 const GENERATED_CLIENT_FILES = new Map([
-  ["protocol.generated.js", "由 pi-hub/scripts/gen-protocol.mjs 生成，勿手改"],
+  ["protocol.generated.js", "由 pi-hub-protocol 生成器（protocol/bin/gen.mjs）生成，勿手改"],
 ]);
 
 function checkGeneratedWebText(webDir, names) {
@@ -730,6 +733,19 @@ function selftest() {
       fs.writeFileSync(webFile, webOrig);
       ok("删除例外后恢复 rc=0（四次）", run() === 0);
     }
+    // --- decouple-r4：包优先于目录（装了 pi-hub-protocol 后读数来源换成包） ---
+    const pkgDir = path.join(hubTmp, "node_modules/pi-hub-protocol");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const pkgContract = JSON.parse(fs.readFileSync(contractFile, "utf8"));
+    fs.writeFileSync(path.join(pkgDir, "endpoints.json"), JSON.stringify(base, null, 2) + "\n");
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "pi-hub-protocol", version: "1.0.0" }));
+    ok("装包后基线 rc=0（包里的契约与目录一致）", run() === 0);
+    fs.writeFileSync(
+      path.join(pkgDir, "endpoints.json"),
+      JSON.stringify({ ...pkgContract, endpoints: pkgContract.endpoints.filter((e) => e.id !== "health") }, null, 2) + "\n",
+    );
+    ok("包里的契约少一个端点 ⇒ exit 1（包优先，不会被目录那份掩盖）", run() === 1);
+
     console.log(`SELFTEST ${bad === 0 ? "OK" : "FAIL"}`);
     process.exit(bad === 0 ? 0 : 1);
   } finally {
@@ -740,7 +756,24 @@ function selftest() {
 if (flag("--selftest")) selftest();
 
 // ---------- 5) 主流程 ----------
-const contractFile = path.join(HUB, "protocol/endpoints.json");
+/**
+ * 契约取数来源（decouple-r4 §3.2-2）：**包优先、目录回落**。
+ * 装了 `pi-hub-protocol` 的仓（web 仓 / 安卓仓 / 只解包本包）应当读包里的契约，而不是依赖
+ * 「协议目录恰好在 hub 仓里」。本仓尚未声明该依赖时自动回落到 `./protocol/`，并打印实际来源，
+ * 免得「以为在验包，其实在验目录」。
+ */
+function resolveContractFile() {
+  const explicit = opt("--contract", null);
+  if (explicit) return { file: path.resolve(explicit), source: "flag" };
+  const fromPackage = [
+    path.join(HUB, "node_modules/pi-hub-protocol/endpoints.json"),
+    path.join(ROOT, "node_modules/pi-hub-protocol/endpoints.json"),
+  ].find((file) => fs.existsSync(file));
+  if (fromPackage) return { file: fromPackage, source: "package" };
+  return { file: path.join(HUB, "protocol/endpoints.json"), source: "dir" };
+}
+const { file: contractFile, source: contractSource } = resolveContractFile();
+console.log(`[protocol] 契约来源 source=${contractSource} ${contractFile}`);
 if (!fs.existsSync(contractFile)) {
   console.error(`[protocol] FAIL 缺契约文件：${contractFile}`);
   process.exit(2);

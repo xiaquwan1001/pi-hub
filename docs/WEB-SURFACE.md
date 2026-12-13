@@ -82,6 +82,21 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 升级顺序：先 `npm install pi-hub-web@<ver>`（或换 root 目录软链）→ Nginx `reload` 前 `curl` 抽查新
 `/index.html` → 再动 hub（web 与 server 版本解耦，可单独回滚 web）。
 
+### 4c 独立发布契约（decouple-r4）
+
+- **载体**：`pi-hub-web@<ver>` 只含 `dist/`；`tag v*` 的 CI `pack` job 会 `node web/scripts/build.mjs`
+  后 `npm pack ./web`，把 `pi-hub-web-<ver>.tgz` 与根包、协议包一起挂到 GitHub Release
+  （npm 正式发布仍走人工 `npm-pub`，token 不进 CI）。
+- **版本**：web 包版本 = `web/package.json#version`，与根包 `version` **不必相同**；同版本只是本仓发版习惯。
+  服务端升级不得要求 web 同版本，只要求两边的 `protocolVersion` 兼容。
+- **兼容声明可机检**：`web/package.json#piHub` 的 `protocolVersion` 必须等于生成物
+  `web/protocol.generated.js#PROTOCOL_VERSION`（`test/web-build.mjs`），`serverMin` ≤ 根包 `version`
+  —— 后者是「旧 hub 缺端点」的兜底声明，不是同发约束。
+- **vendoring 记录**：`web/protocol.lock.json` 写明 `packageVersion` / `protocolVersion` /
+  `contractSha256`；升级 = 改 lock（由生成器写）+ 重生成，一次 diff 可审。
+- **产物自包含**：`dist/` 内不得出现 `node:` import、不得引用逃出产物目录的相对路径，
+  `.build.json` 的文件清单必须等于实际文件集合（`test/web-build.mjs` 的 W2 段）。
+
 ## 5 解耦回归
 
 改服务端/静态面前跑 `bash scripts/gate.sh --fast`（`--all` 追加 web-routes/web-surface/web-build/web-auth/web-render + 冒烟；`web-render` 用本机无头 Firefox 真开一次页面，抓运行时报错，缺 Firefox ⇒ 77）；

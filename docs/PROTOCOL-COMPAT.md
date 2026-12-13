@@ -10,7 +10,7 @@
 
 | protocolVersion | 服务端 pi-hub | 网页 pi-hub-web | 安卓 versionName |
 |---|---|---|---|
-| 1 | 0.34.1 | 0.34.1 | 0.27.1 |
+| 1 | 0.35.0 | 0.35.0 | 0.27.1 |
 
 - 一列一仓一产品版本号；同一行 = 同一代协议下「这三份实现互为兼容」的发布组合。
 - `protocolVersion` 只描述**线缆形状**（端点/事件/错误码的字段集合），与产品版本号是两件事。
@@ -36,8 +36,8 @@
 |---|---|---|
 | 契约 | `protocol/endpoints.json` 的 `protocolVersion` | `scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
 | 服务端 | `GET /v1/health` 回 `protocolVersion`（源码常量 `src/protocol.mjs`） | `scripts/check-protocol.mjs`、`test/protocol.mjs` |
-| 网页 | `web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物） | `scripts/gen-protocol.mjs --check` |
-| 安卓 | `app/src/main/java/dev/pi/hub/ProtocolGenerated.kt` 的 `VERSION`（生成物） | `scripts/gen-protocol.mjs --check` |
+| 网页 | `web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `web/package.json#piHub.protocolVersion` | `node protocol/bin/gen.mjs --check`、`test/web-build.mjs` |
+| 安卓 | `app/src/main/java/dev/pi/hub/ProtocolGenerated.kt` 的 `VERSION`（生成物）+ `pi-hub-android/protocol.lock.json` | `node protocol/bin/gen.mjs --check` |
 
 客户端拿 `/v1/health.protocolVersion` 判断「对面这支 hub 认不认我这批字段/事件」，**不要**用产品版本号判断。
 
@@ -47,5 +47,21 @@
 - 夹具：`protocol/fixtures/**` 里每条事件/错误码都有真实形状样本，三端单测直接喂它（覆盖与归属由
   `node protocol/fixtures.test.mjs` 机检；安卓侧快照 `app/src/test/resources/protocol-fixtures.json` 由
   `scripts/gen-protocol.mjs` 生成）。
-- 生成物：`web/protocol.generated.js`、`ProtocolGenerated.kt` 由契约派生，`gen-protocol.mjs --check`
-  三件逐字节比对（0=同步 / 1=漂移 / 77=安卓仓缺席，不是通过）。
+- 生成物：`web/protocol.generated.js`、`ProtocolGenerated.kt` 由契约派生，`node protocol/bin/gen.mjs --check`
+  三件产物 + 两份 `protocol.lock.json` 逐字节比对（0=同步 / 1=漂移 / 77=安卓仓缺席，不是通过）。
+  生成器住在契约包里（`pi-hub-protocol/gen`），hub 的 `scripts/gen-protocol.mjs` 只剩转发壳。
+
+## 独立版本化包与破坏性变更机检（decouple-r4）
+
+- **契约包**：`protocol/` 是独立包 `pi-hub-protocol@1.x`（`endpoints.json` + `index.mjs` + `fixtures/**`
+  + 生成器/`diff` 两个 bin）。`tag v*` 的 CI 会 `npm pack ./protocol` 并附 Release；npm 发布人工 `npm-pub`。
+  服务端运行时**不读**它（`src/protocol.mjs` 是常量副本，靠本文件前面的门对齐），所以「包独立」不改运行形态。
+- **取数来源**：`scripts/check-protocol.mjs` 的契约解析是**包优先、目录回落**，并打印
+  `source=package|dir`——装了包却还在验目录，属于口径事故，必须一眼看出来。
+- **客户端 vendoring**：两客户端各有一份 `protocol.lock.json`（`packageVersion` / `protocolVersion` /
+  `contractSha256`）。升级 = 重跑 `node protocol/bin/gen.mjs --write`，lock 与产物一起进 diff。
+- **破坏性变更门**：`node protocol/bin/diff.mjs <old.json> <new.json>` 按本文件口径判
+  `additive`（0）/ `breaking`（1，含「有破坏但 `protocolVersion` 没 +1」）/ `unknown`（2）；
+  `node scripts/check-protocol-diff.mjs` 把 old 取成上一 `v*` tag 里的契约（`git show <tag>:...`），
+  CI 的 test job 每次跑（没有 tag ⇒ 77，不是通过）。
+  所以「改了契约忘了升版本 / 加矩阵行」在 PR 就红；矩阵行本身仍由 `test/protocol.mjs` 钉住。

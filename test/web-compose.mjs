@@ -4,9 +4,13 @@
 import {
   DRAFT_STORAGE_PREFIX,
   PIN_BOTTOM_THRESHOLD,
+  attachmentsFor,
   draftKeyOf,
   draftStorageKey,
+  dropAttachmentsKey,
+  hasAttachments,
   isPinned,
+  withAttachments,
 } from "../web/compose.js";
 
 let failures = 0;
@@ -73,6 +77,38 @@ check(
   DRAFT_STORAGE_PREFIX === "pihub.draft." && draftStorageKey(a) === `pihub.draft.${a}`,
 );
 check("新窗口的存储键不与旧格式/别名冲突", draftStorageKey(newP) !== draftStorageKey(a));
+
+// ---------- ui-r19 R1：附件按草稿键隔离（与安卓 Attachments.kt 同口径） ----------
+const img = (n) => ({ type: "image", mimeType: "image/jpeg", data: `d${n}` });
+const doc = (n) => ({ name: `f${n}.pdf`, path: `/tmp/up/f${n}.pdf` });
+
+check("空表读任何键都是空视图（不是 undefined，调用方不用判空）", hasAttachments(attachmentsFor(new Map(), a)) === false);
+let buf = withAttachments(new Map(), a, { images: [img(1), img(2)], docs: [doc(1)] });
+buf = withAttachments(buf, b, { images: [], docs: [doc(9)] });
+check("A 的附件不出现在 B 的键上", attachmentsFor(buf, a).images.length === 2 && attachmentsFor(buf, a).docs.length === 1);
+check("B 只有自己那一份", attachmentsFor(buf, b).images.length === 0 && attachmentsFor(buf, b).docs[0].path === "/tmp/up/f9.pdf");
+check("没写过的键读空", hasAttachments(attachmentsFor(buf, "s:没有这个会话")) === false);
+
+const sameKeyAgain = withAttachments(buf, b, attachmentsFor(buf, b).docs.length ? { images: [], docs: [] } : { images: [], docs: [] });
+check("写空视图 = 删键，不留空条目", !sameKeyAgain.has(b) && sameKeyAgain.has(a));
+check("写空视图不动别的键（切走再切回 A 还在）", attachmentsFor(sameKeyAgain, a).images.length === 2);
+
+check("删 A 只清 A 那条，B 原样", !dropAttachmentsKey(buf, a).has(a) && dropAttachmentsKey(buf, a).has(b));
+check("入参不被改（表按不可变处理）", buf.has(a) && buf.has(b) && attachmentsFor(buf, a).images.length === 2);
+
+// 坏样本 5：所有会话共用一张全局附件表（ui-r19 之前的实现）——切会话就把 A 的文件带到 B。
+const globalAttachments = { images: [img(1)], docs: [doc(1)] };
+check(
+  "坏样本：全局一份附件表时 B 也能看到 A 的图（新版必须隔离）",
+  hasAttachments(globalAttachments) === true && hasAttachments(attachmentsFor(withAttachments(new Map(), b, { images: [], docs: [] }), b)) === false,
+);
+
+// 坏样本 6：键不看会话（按 cwd 分）——同项目的两个会话会串文件。
+const byCwdKey = () => "/home/me/p";
+check(
+  "坏样本：按 cwd 分附件时 A/B 同键（会串），新版必须按会话",
+  byCwdKey(a) === byCwdKey(b) && a !== b && draftKeyOf(null, "/home/me/p") !== a,
+);
 
 console.log(failures ? `\nWEB-COMPOSE: FAIL (${failures})` : "\nWEB-COMPOSE: OK");
 process.exit(failures ? 1 : 0);

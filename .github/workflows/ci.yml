@@ -34,6 +34,9 @@ jobs:
       # 各 action 用 node24 的 major（v7/v6），CC 里那两条 "targets Node.js 20" 的
       # deprecation 警告就是旧 major 引起的。
       - uses: actions/checkout@v7
+        with:
+          # 契约 diff 要读上一发布 tag 里的 protocol/endpoints.json（git show <tag>:...）
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
@@ -45,6 +48,9 @@ jobs:
 
       - name: Syntax check (node --check, cross-platform)
         run: npm run check
+
+      - name: 契约 vs 上一发布 tag（破坏性变更必须升 protocolVersion，decouple-r4）
+        run: node scripts/check-protocol-diff.mjs
 
       - name: Unit tests (no pi binary required)
         run: |
@@ -77,10 +83,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: npm pack
+      - name: npm pack（根包 + web 静态面 + 协议包，三件都随 Release 发）
         run: |
           set -euo pipefail
+          # web 包只发 dist/：先构建（产物自包含、可重复，见 web/scripts/build.mjs）
+          node web/scripts/build.mjs
           npm pack
+          npm pack ./web
+          npm pack ./protocol
           ls -l ./*.tgz
 
       - uses: actions/upload-artifact@v7

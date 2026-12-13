@@ -40,12 +40,14 @@ allow_for() {
     net)      echo "src/net-allow.mjs test/net-allow.mjs" ;;
     pubproxy) echo "src/proxy-auth.mjs src/pairing.mjs src/server.mjs test/public-proxy.mjs docs/AUTH.md" ;;
     web)      echo "web/app.js web/index.html web/style.css web/sw.js web/manifest.webmanifest web/tutorial.html src/static.mjs src/protocol.mjs test/web-routes.mjs test/web-steer.mjs protocol/endpoints.json docs/PROTOCOL.md scripts/check-protocol.mjs test/protocol.mjs README.md" ;;
-    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs test/session-title.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
+    webui)    echo "web/app.js web/index.html web/style.css web/tutorial.html web/markdown.js web/model.js web/compose.js web/state.js web/composer.js test/web-compose.mjs test/web-drafts.mjs scripts/gate.sh src/static.mjs src/sessions-index.mjs src/server.mjs test/markdown.mjs test/web-model.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/history-tools.mjs test/history-pages.mjs test/workspace-list.mjs test/session-empty.mjs test/session-title.mjs README.md CHANGELOG.md package.json .pi/plans/web-r9/REPORT.md .pi/plans/crossalign-r1/REPORT.md .pi/plans/web-msg-r1/REPORT.md" ;;
     upgrade)  echo "src/hub-front.mjs scripts/hotupdate/lib.sh scripts/hotupdate/switch.sh scripts/hotupdate/watchdog.sh systemd/pi-hub-front.service.in systemd/pi-hub@.service.in systemd/pi-hub-watchdog.timer.in systemd/pi-hub-watchdog.service.in test/hub-front.mjs test/hotupdate.mjs systemd/pi-hub.service.in test/install.mjs" ;;
     researcher) echo ".pi/plans/hub-gaps/REUSE.md" ;;
     # decouple-r3（2026-12-12）：web 自包含/拆模块 + 协议夹具与生成器。
     # 目录条目以 `/` 结尾 = 前缀匹配（夹具 130+ 个小文件，逐条列会让白名单本身变成噪声）。
     decouple3) echo "protocol/fixtures/ web/scripts/ protocol/fixtures.test.mjs web/protocol.generated.js scripts/gen-protocol.mjs test/web-modules.mjs test/web-fixtures.mjs docs/PROTOCOL-COMPAT.md web/state.js web/net.js web/sessions.js web/messages.js web/timeline.js web/composer.js web/panels.js web/dialogs.js web/actions.js web/stream.js web/app.js web/index.html web/package.json web/README.md scripts/build-web.mjs scripts/pack-web.mjs test/web-build.mjs test/web-ui.mjs test/web-crossalign.mjs test/web-slash.mjs test/web-steer.mjs test/web-stream.mjs docs/WEB-SURFACE.md docs/PROTOCOL.md protocol/README.md protocol/package.json protocol/test.mjs test/protocol.mjs scripts/check-protocol.mjs README.md" ;;
+    # decouple-r4（2026-12-13）：web 独立发布 + 协议独立包 + 契约 diff + 输入缓冲区按会话隔离。
+    decouple4) echo "protocol/bin/ protocol/diff.test.mjs protocol/package.json protocol/README.md protocol/lock-README.md web/protocol.lock.json web/protocol.generated.js web/package.json scripts/gen-protocol.mjs scripts/check-protocol.mjs scripts/check-protocol-diff.mjs scripts/gate.sh test/protocol.mjs test/web-build.mjs test/web-compose.mjs test/web-drafts.mjs test/web-ui.mjs test/web-modules.mjs web/compose.js web/state.js web/composer.js web/actions.js docs/PROTOCOL-COMPAT.md docs/WEB-SURFACE.md .github/workflows/ci.yml README.md CHANGELOG.md package.json .pi/plans/hub-gaps/gate.sh" ;;
     *) echo "" ;;
   esac
 }
@@ -98,7 +100,7 @@ check_boundary() {
   git rev-parse --git-dir >/dev/null 2>&1 || { skip "A3 非 git 仓库，跳过越界检查（$ROOT）"; return; }
   # 三 lane 同批并行时，工作区里必然同时存在别人的合法改动；所以 A3 判「超出所有 lane 白名单并集」
   # （真正的越界），并逐文件打印归属，跨 lane 混改由 reviewer 用 git diff 人工核。
-  local union; union=$(for l in session registry server ui net pubproxy web webui upgrade researcher decouple3; do allow_for "$l"; done)
+  local union; union=$(for l in session registry server ui net pubproxy web webui upgrade researcher decouple3 decouple4; do allow_for "$l"; done)
   # 本批退役的文件：删除本身是合法改动（不再出现在任何 lane 的白名单里，避免「已删文件还能改」）。
   local retired="src/session-lock.mjs src/lock-protocol.mjs"
   local changed out="" owner list=""
@@ -112,7 +114,7 @@ check_boundary() {
     # 白名单条目：普通路径 = 精确匹配；以 `/` 结尾 = 目录前缀匹配（decouple3 的夹具目录）
     matches() { case "$1" in */) case "$2" in "$1"*) return 0 ;; esac ;; *) [ "$2" = "$1" ] && return 0 ;; esac; return 1; }
     for a in $union; do matches "$a" "$f" && { ok=1; break; }; done
-    for l in session registry server ui net pubproxy web webui upgrade researcher decouple3; do
+    for l in session registry server ui net pubproxy web webui upgrade researcher decouple3 decouple4; do
       for a in $(allow_for "$l"); do matches "$a" "$f" && owner=$l; done
     done
     [ $ok -eq 0 ] && out="$out $f"
@@ -247,12 +249,22 @@ check_lane_selftest() {
     webui)    run_node_test webui    test/markdown.mjs
               run_node_test webui    test/web-model.mjs
               run_node_test webui    test/web-ui.mjs
+              run_node_test webui    test/web-compose.mjs
               run_node_test webui    test/history-tools.mjs
               run_node_test webui    test/history-pages.mjs
               run_node_test webui    test/workspace-list.mjs
               run_node_test webui    test/session-empty.mjs
               run_node_test webui    test/session-title.mjs
               run_node_test webui    test/web-slash.mjs ;;
+    decouple4) run_node_test decouple4 test/protocol.mjs
+              run_node_test decouple4 protocol/test.mjs
+              run_node_test decouple4 protocol/fixtures.test.mjs
+              run_node_test decouple4 protocol/diff.test.mjs
+              run_node_test decouple4 test/web-compose.mjs
+              run_node_test decouple4 test/web-build.mjs
+              run_node_test decouple4 test/web-drafts.mjs
+              run_node_test decouple4 test/web-modules.mjs
+              run_node_test decouple4 scripts/check-protocol-diff.mjs ;;
     researcher) [ -s ".pi/plans/hub-gaps/REUSE.md" ] && pass "S[researcher] REUSE.md" || fail "S[researcher] 缺 .pi/plans/hub-gaps/REUSE.md" ;;
     all)
       run_node_test session  test/events-passthrough.mjs
@@ -279,6 +291,7 @@ check_lane_selftest() {
       run_node_test ui       test/ui-bridge.mjs
       run_node_test net      test/net-allow.mjs
       run_node_test pubproxy test/public-proxy.mjs
+      check_lane_selftest decouple4
       run_node_test web      test/web-routes.mjs
       run_node_test webui    test/markdown.mjs
       run_node_test webui    test/web-model.mjs
@@ -289,6 +302,7 @@ check_lane_selftest() {
       run_node_test webui    test/session-empty.mjs
       run_node_test webui    test/session-title.mjs
       run_node_test webui    test/web-slash.mjs
+      run_node_test webui    test/web-drafts.mjs
       ;;
     *) fail "S 未知 lane '$1'" ;;
   esac

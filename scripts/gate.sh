@@ -7,9 +7,11 @@
 #
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
-#   → scripts/build-web.mjs --check → test/protocol.mjs
+#   → scripts/build-web.mjs --check → test/protocol.mjs → test/web-compose.mjs
+#   → protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 上一发布 tag；无 tag ⇒ 77）
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
-#   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+ 冒烟
+#   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
+#   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+ 冒烟
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
 # --selftest：只跑两个门自己的坏样本自证（check-protocol --selftest / check-decouple --selftest）。
 #
@@ -132,6 +134,11 @@ case "$MODE" in
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
+    # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
+    run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
+    # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
+    run_step "protocol-diff-test" 120 node "$HUB/protocol/diff.test.mjs"
+    run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
     ;;
 esac
 
@@ -143,6 +150,9 @@ if [ "$MODE" = "all" ]; then
   run_step "web-auth" 300 node "$HUB/test/web-auth.mjs"
   # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
   run_step "web-render" 300 node "$HUB/test/web-render.mjs"
+  # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
+  run_step "web-drafts" 300 node "$HUB/test/web-drafts.mjs"
+  run_step "web-drafts:selftest" 300 node "$HUB/test/web-drafts.mjs" --selftest
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   step_smoke
 fi

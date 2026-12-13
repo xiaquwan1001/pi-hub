@@ -84,6 +84,55 @@ try {
     manifest.files["index.html"] === sha256(fs.readFileSync(path.join(distA, "index.html"))),
   );
 
+  // ---------- a2) decouple-r4 W2：产物自包含（不靠源目录、不靠 node 运行时） ----------
+  const actualDistFiles = filesA.filter((rel) => rel !== ".build.json").sort();
+  const manifestFiles = Object.keys(manifest.files).sort();
+  check(
+    "清单 files 集合 = dist 实际文件集合（多/少一个都算不自包含）",
+    JSON.stringify(manifestFiles) === JSON.stringify(actualDistFiles),
+    `manifest=${manifestFiles.length} dist=${actualDistFiles.length}`,
+  );
+  const hashMismatch = actualDistFiles.filter(
+    (rel) => manifest.files[rel] !== sha256(fs.readFileSync(path.join(distA, rel))),
+  );
+  check("清单里每个文件的 sha256 与产物一致", hashMismatch.length === 0, hashMismatch.join(","));
+  const distTexts = actualDistFiles
+    .filter((rel) => rel.endsWith(".js") || rel.endsWith(".html") || rel.endsWith(".css"))
+    .map((rel) => [rel, read(path.join(distA, rel))]);
+  const nodeImports = distTexts.filter(([, text]) => /\bfrom\s*["']node:|\bimport\s*\(\s*["']node:/.test(text)).map(([rel]) => rel);
+  check("dist 里没有 `node:` import（浏览器直接吃）", nodeImports.length === 0, nodeImports.join(","));
+  const escapingRefs = [];
+  for (const [rel, text] of distTexts) {
+    for (const m of text.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1].split("?")[0]));
+      if (resolved.startsWith("../")) escapingRefs.push(`${rel} → ${m[1]}`);
+    }
+  }
+  check("dist 里的相对引用不逃出产物目录（不依赖 ../src 之类的源文件）", escapingRefs.length === 0, escapingRefs.join(" | "));
+
+  // ---------- a3) decouple-r4 W4：web 包的兼容声明可机检 ----------
+  const webPkg = JSON.parse(read(path.join(WEB, "package.json")));
+  const rootPkg = JSON.parse(read(path.join(REPO, "package.json")));
+  const generated = read(path.join(WEB, "protocol.generated.js"));
+  const generatedVersion = Number(generated.match(/PROTOCOL_VERSION = (\d+);/)?.[1]);
+  check(
+    "web/package.json#piHub.protocolVersion = 生成物的 PROTOCOL_VERSION",
+    webPkg.piHub?.protocolVersion === generatedVersion,
+    `pkg=${webPkg.piHub?.protocolVersion} 生成物=${generatedVersion}`,
+  );
+  /** semver（只比较 major.minor.patch；prerelease 不参与）。 */
+  const semver = (v) => String(v).split("-")[0].split(".").map((n) => Number(n));
+  const cmp = (a, b) => {
+    const [x, y] = [semver(a), semver(b)];
+    for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+    return 0;
+  };
+  check(
+    "web/package.json#piHub.serverMin ≤ 根包 version（旧 hub 缺端点的兜底声明）",
+    typeof webPkg.piHub?.serverMin === "string" && cmp(webPkg.piHub.serverMin, rootPkg.version) <= 0,
+    `serverMin=${webPkg.piHub?.serverMin} 根包=${rootPkg.version}`,
+  );
+
   // ---------- b) 每个 ?v= = 目标文件 sha256 前 10 位 ----------
   const indexHtml = read(path.join(distA, "index.html"));
   const htmlRefs = [...indexHtml.matchAll(/\b(?:href|src)="(\/[^"?]+)\?v=([0-9a-f]{10})"/g)];

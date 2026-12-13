@@ -10,7 +10,19 @@ node web/scripts/build.mjs            # web/ → web/dist/
 node web/scripts/build.mjs --check    # 临时目录重建并与 web/dist 逐字节比对（漂移/缺失 exit 1）
 node test/web-build.mjs               # 构建契约测试（可重复性 / ?v= / modulepreload / --check）
 node test/web-modules.mjs             # 模块结构门（入口 ≤400 行 / 模块 ≤800 / 无环 / 无孤儿 / 不 import ../src）
+node test/web-compose.mjs             # 输入缓冲区纯逻辑（草稿键 / 附件按会话隔离）
+node test/web-drafts.mjs              # 真 Firefox：切会话后文字 + 附件按会话保留（--selftest 阴性控制）
 ```
+
+## 本目录就是一个独立包（decouple-r4）
+
+- `package.json` 的 `name` = `pi-hub-web`，`files` 只有 `dist/`；`tag v*` 的 CI 构建后 `npm pack ./web`
+  并附 Release（`pi-hub-web-<ver>.tgz`），npm 正式发布人工 `npm-pub`。
+- 版本可独立于根包（`serverMin` ≤ 根包 version 即可）；`piHub.protocolVersion` 必须等于
+  `protocol.generated.js` 的 `PROTOCOL_VERSION`（`test/web-build.mjs` 机检）。
+- `protocol.lock.json` 记录这份产物是从哪一版契约（包版本 / 协议代 / 契约 sha256）生成的，
+  `--write` 与生成物一起写、`--check` 逐字节核对。
+- `dist/` 必须自包含：无 `node:` import、无逃出产物目录的相对引用、`.build.json` 清单 = 实际文件集合。
 
 模块清单**不手写**：构建器从入口 `app.js` 的 `import "./x.js"` 图递归发现，产物逐个补齐并打 `?v=`。
 

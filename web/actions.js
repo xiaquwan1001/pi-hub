@@ -1,11 +1,11 @@
 // 会话动作：新建 / 分叉 / 导出 / 分享 / 改名 / 删除 / 压缩，以及由此产生的视图复位。
 
-import { $, isWideScreen, state, store, STORE_KEYS } from "./state.js";
+import { $, isWideScreen, state, store, STORE_KEYS, unstore } from "./state.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
 import { loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
-import { autosize, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
+import { autosize, dropDraftAttachments, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
 import { refreshLiveSettings } from "./panels.js";
-import { draftKeyOf } from "./compose.js";
+import { draftKeyOf, draftStorageKey } from "./compose.js";
 import { sessionTitle } from "./model.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
@@ -245,6 +245,10 @@ export async function deleteSession(target = state.sessionId) {
     else showError(`删除失败：${err.message}`);
     return;
   }
+  // 会话被删 ⇒ 它那份输入缓冲区（草稿文字 + 附件）也删（与安卓 R6 同口径）：
+  // 留着只会在 localStorage / 内存里积垃圾，重启 App 也没有那个会话可切回去。
+  unstore(draftStorageKey(id));
+  dropDraftAttachments(id);
   if (id !== state.sessionId) {
     // 删的不是当前会话：只重拉列表（顺带刷新 /v1/workspaces 计数），不动当前视图
     await loadSessions().catch(() => {});

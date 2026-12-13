@@ -33,10 +33,11 @@ const { ok, fail } = validate();                   // 契约自检，不抛
 
 本包是 **Node 侧**（用 `node:fs` 读盘），不能直接进浏览器。浏览器/打包器改用生成物：
 
-- `web/protocol.generated.js`（由 `scripts/gen-protocol.mjs` 从契约生成，纯 ESM、无 `node:` import）：
+- `web/protocol.generated.js`（由本包的生成器 `bin/gen.mjs` 从契约生成，纯 ESM、无 `node:` import）：
   `PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` / `ENDPOINTS`。**勿手改**。
 - 安卓：`ProtocolGenerated.kt`（`object ProtocolGenerated`）+ 测试夹具快照 `app/src/test/resources/protocol-fixtures.json`。
-- 两者与契约的一致性由 `node scripts/gen-protocol.mjs --check` 逐字节核对（0=同步 / 1=漂移 / 77=安卓仓缺席）。
+- 两者与契约的一致性由 `node protocol/bin/gen.mjs --check`（包内 bin 名 `pi-hub-protocol-gen`）逐字节核对
+  （0=同步 / 1=漂移 / 77=安卓仓缺席）。hub 仓的 `scripts/gen-protocol.mjs` 只是转发壳。
 
 ## 夹具（`fixtures/`）
 
@@ -57,4 +58,16 @@ fixtures/connection/<name>.json   {"frame":"live"|"gap"|"comment","data":{...},"
 端点/事件的 `status` 取 `stable` / `legacy` / `internal`（错误码无 `internal`），`legacy` = 保留但新客户端不要用。
 完整口径见 `docs/PROTOCOL.md`「版本与弃用策略」，逐代矩阵见 `docs/PROTOCOL-COMPAT.md`；
 门禁：`node protocol/test.mjs`（含夹具）、`node protocol/fixtures.test.mjs`、`node scripts/check-protocol.mjs --root ..`、
-`node scripts/gen-protocol.mjs --check`。
+`node protocol/bin/gen.mjs --check`、`node protocol/diff.test.mjs`、`node scripts/check-protocol-diff.mjs`。
+
+## 独立包形态（decouple-r4）
+
+本目录是独立发布包 `pi-hub-protocol@1.x`（`tag v*` 的 CI 里 `npm pack ./protocol` 并附 Release）：
+
+- `exports`：`.`（Node 消费入口）、`./gen`（生成器，`--write`/`--check`）、`./diff`（契约差异判定）、
+  `./contract.json`、`./fixtures/*`。
+- `bin`：`pi-hub-protocol-gen`、`pi-hub-protocol-diff`（装了本包就能直接跑，不必拿到 hub 仓）。
+- 生成器默认落点按「包在哪」推：在 hub 仓里 = `web/` + 同级 `pi-hub-android/`；单独安装时用
+  `--web-out` / `--android <dir>` 显式指定，缺席的侧报 SKIP（77），不是假绿。
+- 客户端 vendoring：`protocol.lock.json`（`packageVersion` / `protocolVersion` / `contractSha256`），
+  与生成物一起由 `--write` 写出、`--check` 逐字节核对。

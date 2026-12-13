@@ -7,13 +7,21 @@
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
+    "./gen": "./bin/gen.mjs",
+    "./gen.js": "./bin/gen.mjs",
+    "./diff": "./bin/diff.mjs",
     "./contract.json": "./endpoints.json",
     "./fixtures/*": "./fixtures/*"
   },
   "files": [
     "index.mjs",
+    "bin",
     "endpoints.json",
     "README.md",
     "fixtures"
-  ]
+  ],
+  "bin": {
+    "pi-hub-protocol-gen": "./bin/gen.mjs",
+    "pi-hub-protocol-diff": "./bin/diff.mjs"
+  }
 }

@@ -418,10 +418,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       /export const DRAFT_STORAGE_PREFIX = "pihub\.draft\."/.test(compose) &&
       app.includes("draftStorageKey("),
   );
-  check("开/切会话时换草稿副本（旧键先落盘）", /switchDraft\(draftKeyOf\(id, null\)\);/.test(openBody) && /if \(previous && previous !== nextKey\) saveDraft\(previous, text\);/.test(app));
+  check(
+    "开/切会话时换草稿副本（旧键先落盘：文字 + 附件）",
+    /switchDraft\(draftKeyOf\(id, null\)\);/.test(openBody) &&
+      /if \(previous && previous !== nextKey\) \{\n    saveDraft\(previous, text\);\n    saveAttachments\(previous\);/.test(app),
+  );
   check(
     "空窗口先打的字跟着 cwd 搬进 n:<cwd>（不丢、也不串到会话）",
-    /if \(!next && text && previous === draftKeyOf\(null, ""\) && nextKey\.startsWith\("n:"\)\)/.test(app),
+    /const moved = !next && text && previous === draftKeyOf\(null, ""\) && nextKey\.startsWith\("n:"\)/.test(app),
   );
   check(
     "新会话窗口（含空 cwd）领取自己的草稿",
@@ -441,6 +445,31 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check("分叉回填的文本也进草稿（不丢）", /saveDraft\(state\.draftKey, data\.text\);/.test(app));
   check("草稿纯逻辑有独立单测", fs.existsSync(path.join(ROOT, "test/web-compose.mjs")));
+
+  // ---- ui-r19 R1：附件（图片 + 文件）与草稿同键隔离 ----
+  check(
+    "附件表按草稿键隔离（纯函数在 compose.js，与安卓 attachmentsByKey 同口径）",
+    /export function attachmentsFor\(map, key\)/.test(compose) && /export function withAttachments\(map, key, entry\)/.test(compose) && /export function dropAttachmentsKey\(map, key\)/.test(compose),
+  );
+  check(
+    "切键时先存旧键的附件、再还原新键（不串、不丢）",
+    /saveAttachments\(previous\);/.test(app) && /if \(previous !== nextKey\) \{?\s*\n?\s*restoreAttachments\(nextKey\);/.test(app) || /restoreAttachments\(nextKey\);/.test(app),
+  );
+  check(
+    "每次重画附件先回写表（空视图 = 删键）",
+    /function renderAttachments\(\) \{\n  \/\/ .*\n  saveAttachments\(\);/.test(app),
+  );
+  check(
+    "发送成功后清「写字时那个键 + 当前键」的附件（失败路径还回去）",
+    sendBody.includes("dropAttachmentsKey(state.attachmentsByKey, sentDraftKey)") &&
+      sendBody.includes("dropAttachmentsKey(state.attachmentsByKey, state.draftKey)") &&
+      /state\.images = images;\n    state\.docs = docs;\n    renderAttachments\(\);/.test(sendBody),
+  );
+  check(
+    "删会话连带删它的附件与草稿（不留垃圾）",
+    /dropDraftAttachments\(id\)/.test(app) && /unstore\(draftStorageKey\(id\)\)/.test(app),
+  );
+  check("附件真浏览器回归门存在", fs.existsSync(path.join(ROOT, "test/web-drafts.mjs")));
 
   // ---- F9：执行中发送键仍在 ----
   check(

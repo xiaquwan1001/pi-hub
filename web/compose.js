@@ -37,3 +37,42 @@ export function draftKeyOf(sessionId, cwd) {
 export function draftStorageKey(key) {
   return `${DRAFT_STORAGE_PREFIX}${key}`;
 }
+
+/**
+ * 输入缓冲区里的附件（ui-r19 R1）：与安卓 `Attachments.kt#attachmentsByKey` 同口径，
+ * 键 = 草稿键（[draftKeyOf]）⇒ 每个会话/新窗口各自一份「图片 + 文件」，切走再切回还在。
+ *
+ * 只存内存（安卓也一样：附件不落盘），刷新页面即丢——附件是上传后的路径/压缩后的位图，
+ * 不是需要长期保留的用户资产。
+ *
+ * 表用 `Map`：空视图不占键（与草稿 `setDraft("")` 删键同口径）。
+ * @typedef {{images: Array<object>, docs: Array<object>}} DraftAttachments
+ */
+export const EMPTY_ATTACHMENTS = Object.freeze({ images: Object.freeze([]), docs: Object.freeze([]) });
+
+/** 这份缓冲区是否有内容（没有就到不了「要保留」的地步，表里不留空键）。 */
+export function hasAttachments(entry) {
+  return Boolean(entry && ((entry.images?.length ?? 0) || (entry.docs?.length ?? 0)));
+}
+
+/** 读一个键的附件视图：没有就是空的（返回共享的不可变空表，调用方要改必须自己 copy）。 */
+export function attachmentsFor(map, key) {
+  const found = map instanceof Map ? map.get(key) : map?.[key];
+  return found ?? EMPTY_ATTACHMENTS;
+}
+
+/** 写一个键的附件视图：空视图 = 删键；不改入参（返回新 Map）。 */
+export function withAttachments(map, key, entry) {
+  const out = new Map(map instanceof Map ? map : []);
+  if (!key) return out;
+  if (hasAttachments(entry)) out.set(key, { images: [...(entry.images ?? [])], docs: [...(entry.docs ?? [])] });
+  else out.delete(key);
+  return out;
+}
+
+/** 删一个键的附件（删会话 / 清空该会话输入区）；别的键原样保留。 */
+export function dropAttachmentsKey(map, key) {
+  const out = new Map(map instanceof Map ? map : []);
+  out.delete(key);
+  return out;
+}

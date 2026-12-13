@@ -14,7 +14,14 @@ import { api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { loadSessions, openSession, setSubText } from "./sessions.js";
-import { draftKeyOf, draftStorageKey } from "./compose.js";
+import {
+  attachmentsFor,
+  draftKeyOf,
+  draftStorageKey,
+  dropAttachmentsKey,
+  EMPTY_ATTACHMENTS,
+  withAttachments,
+} from "./compose.js";
 import { optimisticUserItem } from "./echo.js";
 import {
   matchModelValue,
@@ -46,23 +53,69 @@ function loadDraft(key) {
 }
 
 /**
- * 换草稿副本：先把当前键的输入落盘，再从 localStorage 载入新键。
- * 切会话 / 开新会话窗口都走这里，所以旧会话的字不会串到新会话里。
+ * 当前键的附件视图（`state.images` / `state.docs`）回写到表里。
+ * 所有改附件的地方最后都会 `renderAttachments()`，那里统一调一次，不散落。
+ */
+export function saveAttachments(key = state.draftKey) {
+  if (!key) return;
+  state.attachmentsByKey = withAttachments(state.attachmentsByKey, key, {
+    images: state.images,
+    docs: state.docs,
+  });
+}
+
+/** 把表里某个键的附件换成当前视图（切键时调用）：拿到的是副本，改视图不会穿透到表）。 */
+function restoreAttachments(key) {
+  const entry = attachmentsFor(state.attachmentsByKey, key);
+  state.images = [...entry.images];
+  state.docs = [...entry.docs];
+}
+
+/** 删一个键的输入缓冲区附件（删会话时用；草稿文字同口径由调用方一并清）。 */
+export function dropDraftAttachments(key) {
+  state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, key);
+  if (key === state.draftKey) {
+    state.images = [];
+    state.docs = [];
+    renderAttachments();
+  }
+}
+
+/**
+ * 换草稿副本：先把当前键的**文字 + 附件**落盘，再从 localStorage/附件表载入新键。
+ * 切会话 / 开新会话窗口都走这里，所以旧会话的字与文件都不会串到新会话里（与安卓 F7/R6 同口径）。
  */
 export function switchDraft(nextKey) {
   const input = $("prompt");
   const previous = state.draftKey;
   const text = input.value;
-  if (previous && previous !== nextKey) saveDraft(previous, text);
+  if (previous && previous !== nextKey) {
+    saveDraft(previous, text);
+    saveAttachments(previous);
+  }
   state.draftKey = nextKey;
   let next = loadDraft(nextKey);
-  // 同一份新会话缓冲的“搬家”：还没选工作区（`n:`）时先打的字，选好 cwd 后要跟着进 `n:<cwd>`，
-  // 否则用户「先打字、再点仓库组的 ＋」时会整段字看着没了。会话 ↔ 窗口之间从不搬。
-  if (!next && text && previous === draftKeyOf(null, "") && nextKey.startsWith("n:")) {
+  // 同一份新会话缓冲的“搬家”：还没选工作区（`n:`）时先打的字/挂的附件，选好 cwd 后要跟着进
+  // `n:<cwd>`，否则用户「先打字、再点仓库组的 ＋」时会整段字看着没了。会话 ↔ 窗口之间从不搬。
+  const moved = !next && text && previous === draftKeyOf(null, "") && nextKey.startsWith("n:");
+  if (moved) {
     next = text;
     saveDraft(nextKey, text);
   }
   if (input.value !== next) input.value = next;
+  if (previous !== nextKey) {
+    restoreAttachments(nextKey);
+    if (moved && !state.images.length && !state.docs.length) {
+      const from = attachmentsFor(state.attachmentsByKey, previous);
+      if (from.images.length || from.docs.length) {
+        state.images = [...from.images];
+        state.docs = [...from.docs];
+        saveAttachments(nextKey);
+        state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, previous);
+      }
+    }
+    renderAttachments();
+  }
   hideSlash();
   autosize();
 }
@@ -171,6 +224,8 @@ export function autosize() {
 }
 
 function renderAttachments() {
+  // 视图是当前键的唯一真源：每次重画前先回写表（空视图 = 删键），切键/发送/删除后都靠这一手。
+  saveAttachments();
   const box = $("attachments");
   box.textContent = "";
   for (const [index, img] of state.images.entries()) {
@@ -283,11 +338,14 @@ export async function send() {
   // 发送成功后要清的草稿键：ensureSession 新建会话时 state.draftKey 会换成新会话 id，
   // 所以这里先把「写字时那个键」记下来，两边都清。
   const sentDraftKey = state.draftKey;
+  // 附件先抓一份快照：`ensureSession()` 新建会话时会 `switchDraft`（视图换成新键那份），
+  // 之后 body 与失败回滚都要用「写字/挂文件时那份」，不能读已经被换掉的视图。
+  const images = state.images.slice();
+  const docs = state.docs.slice();
   let finalText = text;
-  for (const doc of state.docs) {
+  for (const doc of docs) {
     finalText += `${finalText ? "\n\n" : ""}[附件] ${doc.path}`;
   }
-  const images = state.images.slice();
   let echoItem = null;
   try {
     const id = await ensureSession();
@@ -296,9 +354,6 @@ export async function send() {
     saveDraft(state.draftKey, "");
     hideSlash();
     autosize();
-    state.images = [];
-    state.docs = [];
-    renderAttachments();
     // 用户自己发言 = 唯一无条件跟随的时机（F8）：强制贴底并滚到底，焦点回输入框（F7）
     state.pinned = true;
     scrollToBottom();
@@ -317,6 +372,13 @@ export async function send() {
       else body.streamingBehavior = "steer";
     }
     const data = await api(`/v1/sessions/${id}/prompt`, { method: "POST", body });
+    // 真的发出去才清附件（失败路径要原样还回去）：写字时那个键 + 现在这个键都清，
+    // 因为 ensureSession 新建会话时键会从 `n:<cwd>` 换成新会话 id（两边都不能残留）。
+    state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, sentDraftKey);
+    state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, state.draftKey);
+    state.images = [];
+    state.docs = [];
+    renderAttachments();
     // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
     if (data?.disposition === "queued") toast("已排队（正在生成）");
     setStreamingUi(true);
@@ -325,6 +387,10 @@ export async function send() {
     if (echoItem) removeItem(echoItem);
     input.value = text;
     saveDraft(state.draftKey, text);
+    // 附件也还回去：`ensureSession()` 可能已经把键换成新会话 id，视图曾被清空过
+    state.images = images;
+    state.docs = docs;
+    renderAttachments();
     toast(`发送失败：${err.message}`);
   }
 }
