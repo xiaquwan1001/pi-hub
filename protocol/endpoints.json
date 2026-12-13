@@ -339,7 +339,7 @@
         "cli"
       ],
       "status": "stable",
-      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）"
+      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）；q=会话名/首条用户消息摘要/工作区路径的大小写不敏感子串匹配，只返回命中行（total 只数命中行、truncated=还有命中未返回），与 limit/before/hide_empty 叠加（在 hide_empty 之后、before 游标之前过滤）；q 空或纯空白等价于不带 q，live=1 分支不认 q"
     },
     {
       "id": "sessions-create",
@@ -372,7 +372,8 @@
       "path": "/v1/subagents",
       "auth": "device",
       "clients": [
-        "web"
+        "web",
+        "android"
       ],
       "status": "stable",
       "summary": "本会话子代理计数与状态直方图（V2 面板 &agents=1）"

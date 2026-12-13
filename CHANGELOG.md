@@ -5,6 +5,48 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.39.0 — 2026-12-13（搜索服务端化 + 抽屉有界补拉 + 跳转按钮重做）
+
+三条 lane（dispatch-r2 收尾 + dispatch-r3 第 1 波）合一批，全为用户 2026-12-13 的报项。
+
+### ① 服务端 `GET /v1/sessions?q=`（只增参数）
+
+- 匹配口径：会话名 + 首条用户消息摘要（`preview`）+ 工作区路径（`cwd`）的**大小写不敏感子串**；
+  `q` 为空/纯空白/非字符串 ⇒ 与不带 `q` **逐字段相同**（旧客户端零影响）。
+- 与 `limit`/`before`/`hide_empty=1` 叠加；`total`/`truncated` 与列表同口径（只数命中行）。
+- 命中走现有 3 s 扫描缓存（`listSessions` 快照），不重扫目录：1205 会话夹具，缓存命中 `q=refactor` p50 **1.04 ms** /
+  未命中 p50 0.97 ms（冷扫描 6.41 ms）。
+- 不搜正文：`preview` 已按 `PREVIEW_MAX` 截断，不为搜索去读会话正文（否则缓存失效变每请求全库重扫）。
+- 判据 `test/sessions-query.mjs` **39 条**（临时 config/session 目录 + 临时 hub），阴性控制：只按名字匹配 ⇒
+  工作区/摘要用例红；`normalizeSessionQuery` 恒 `null` ⇒ 「非空 q 真在过滤」变绿（反证）。
+
+### ② 抽屉搜索「命中工作区的会话行」有界补拉
+
+- 旧行为：搜索只过滤首屏 40 条会话（netease 那类工作区 rank=71 ⇒ 命中了工作区却没有会话行）。
+- 新行为：debounce 251 ms 逐页补拉；连续两页对本次 query **零新增命中**即停；上限 5 页 / 400 条先到即停；
+  停止后不再自动补拉；带起链游标时第一页就从窗口尾部之后拉；搜索态不写回组序。
+- 判据 `test/web-search-backfill.mjs` **40 条** + `--selftest`（去掉「零新增即停」⇒ 5 条红；去掉两个上限 ⇒ 4 条红）。
+
+### ③ 「↑ 最早」不再只能点一次 / 跳转按钮不再遮挡 / 去掉原生细滚动条
+
+用户：「点击回到最早会话的按钮只能用一次，然后就消失；必须切换会话才重新出现」「这两个按钮都是固定在位置，
+导致对话框内容一长，就遮挡」「最右侧……还有一个贴近屏幕边缘的细小滑块进度，可能是以前的遗留」。
+
+- 判据抽成纯函数 `model-view.js#jumpOldestVisibility({sessionId, loaded, total, scrollTop}, tolerancePx=24)`：
+  全量已在手但 `scrollTop > 24` **仍显示**（核心修复；旧判据 `total > loaded` 在全量到手后永久隐藏）；
+  `#messages` scroll 经 `scheduleJumpRow()` 合帧重算，`renderHistoryMore` 渲染路径也同步一次。
+- 两颗按钮从 `position:absolute`（硬编码 `bottom: 96px`，输入区一变高就盖住文字）改为**流内一行**
+  `<div id="jump-row">`（`#messages` 与 `footer.composer` 之间）；两颗都 hidden 时该行自己也 hidden。
+- `#messages` 隐藏原生滚动条（`scrollbar-width:none` + `::-webkit-scrollbar{display:none}`），自绘带轮次标记的进度轨原样保留。
+- 判据：`test/web-model.mjs` +6（四态 + 坏入参）、`test/web-ui.mjs` +9 静态不变量，**每条都有 --selftest 阴性控制**（改回旧形状必红）。
+
+### 协议 / 门
+
+- `protocol/endpoints.json`：`sessions-list` 的 summary 补 `q` 口径；`GET /v1/subagents` 的 `clients` 补 `android`
+  （安卓 0.29.0 新增消费）⇒ 5 件派生物重生，`gen --check` 干净、`test/protocol.mjs` 全绿（契约 75 / 源码 75 / web 35 / android 45 / 共用 32）。
+- `scripts/gate.sh --fast` 接入 `sessions-query`、`web-search-backfill`（含 selftest）三步；`web-ui` 的
+  「hide_empty 过滤在 total 之前」谓词改为跟 `matched` 走（口径不变：`matched` 从 `visible` 派生）。
+
 ## v0.38.2 — 2026-12-13（修：删了会话列表还有它 / 空工作区还能操作，只有 F5 才对）
 
 **用户 2026-12-13 报**：web 删一个会话后抽屉里还有它，甚至能对已经空掉（其实已删）的工作区继续操作，

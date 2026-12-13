@@ -5,7 +5,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, invalidateSessionScan, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -858,10 +858,12 @@ function syncChildSessions(parentFile, parentId, agents) {
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
  * `hideEmpty` 时丢掉「空会话」（没有 message 记录、也没命名过；见 `sessions-index.isEmptyMeta`）：
  * 网页每次新建工作区会话都会先落一个空文件，用户没真发过话就不该在抽屉里占一行。
+ * `query` 是 `normalizeSessionQuery(q)` 的 needle（`null` = 不过滤）：只保留命中的行，
+ * 匹配口径见 `sessions-index.matchesSessionQuery`（名 + 首条用户消息摘要 + cwd）。
  * 结果全局按 `updatedAt` 降序（同 timestamp 用 id 兜底，见 `sortSessionRows`）：
  * 主机侧新建/刚活动的会话必须能把位置顶到前面，不能靠「live 行前插」这种偶然顺序。
  */
-function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
+function mergedSessions(registry, { limit, before, hideEmpty = false, query = null } = {}) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
@@ -921,15 +923,19 @@ function mergedSessions(registry, { limit, before, hideEmpty = false } = {}) {
   // 空会话过滤在去重之后、`total` 之前：`total`/`truncated` 必须与真正的列表同一口径，
   // 否则抽屉会显示「加载更早（40/1200）」却永远翻到已隐藏的空行。
   const visible = hideEmpty ? unique.filter((r) => !r.empty) : unique;
+  // `q` 过滤在空会话过滤之后、游标之前：`total`/`truncated` 与列表同一口径（都只数命中的行）。
+  // 行数据全在 3 s 扫描缓存里（`listSessions` 的快照），命中不重扫目录。
+  const matched = query ? visible.filter((r) => matchesSessionQuery(r, query)) : visible;
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
-  const kept = cutoff === null ? visible : visible.filter((r) => Date.parse(r.updatedAt) < cutoff);
+  const kept = cutoff === null ? matched : matched.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
   const sessions = kept.slice(0, cap);
   // 契约（只增字段，向后兼容）：
-  //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响；`hide_empty=1` 时不含空会话）
+  //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响；`hide_empty=1` 时不含空会话；
+  //               带 `q` 时只数命中行）
   //   truncated = 已加载窗口之外还有会话（total > 本次返回条数）
   // 客户端据此显示「列表被截断」，并用返回最后一行的 updatedAt 当 `before` 游标继续翻。
-  return { sessions, total: visible.length, truncated: visible.length > sessions.length };
+  return { sessions, total: matched.length, truncated: matched.length > sessions.length };
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -1821,10 +1827,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }
 
-      // GET /v1/sessions?limit=&before=
+      // GET /v1/sessions?limit=&before=[&hide_empty=1][&q=]
       // GET | /v1/sessions?limit=&before=&hide_empty=1
       // `hide_empty=1`（网页用）：不列「没真的聊过」的空会话（无 message 记录、未命名），
       // `total`/`truncated` 与列表同口径；不带这个参数时行为与以前一字不变（老客户端不受影响）。
+      // `q`（只增参数）：会话名 + 首条用户消息摘要 + 工作区路径的大小写不敏感子串搜索，与
+      // `limit`/`before`/`hide_empty` 叠加；空/纯空白与不带 `q` 等价（响应逐字段相同）。
       if (method === "GET" && url.pathname === "/v1/sessions") {
         const limitParam = url.searchParams.get("limit");
         const limit = limitParam === null ? undefined : Number(limitParam);
@@ -1832,7 +1840,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
         }
         const hideEmpty = isTruthyParam(url.searchParams.get("hide_empty"));
-        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty });
+        const query = normalizeSessionQuery(url.searchParams.get("q"));
+        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty, query });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
 

@@ -35,7 +35,17 @@ import {
   workspaceSortModeOf,
   nextWorkspaceSortMode,
 } from "./model.js";
-import { applyWorkspaceSortButton, renderDrawer, renderSessionCrumbs, setSubText } from "./drawer.js";
+import {
+  applyWorkspaceSortButton,
+  initialSearchBackfill,
+  nextSearchBackfill,
+  recordSearchBackfillPage,
+  renderDrawer,
+  renderSessionCrumbs,
+  SEARCH_BACKFILL_DEBOUNCE_MS,
+  SEARCH_BACKFILL_PAGE_SIZE,
+  setSubText,
+} from "./drawer.js";
 
 // actions.js / dialogs.js / composer.js 仍按老路径从本模块取这三个（跨域不改 import）；
 // 真正的实现在 drawer.js，这里只做转出，别在本文件里再写一份。
@@ -408,6 +418,70 @@ export async function openSession(id) {
   // 会话列表不在这里重拉：start() 已经拉过，改名/新建走 session_renamed 事件与对应入口。
 }
 
+// ---------- 抽屉搜索的有界补拉（dispatch-r2 lane W1） ----------
+// 判据全在 drawer.js 的纯函数里（`nextSearchBackfill` / `recordSearchBackfillPage`），
+// 这里只负责「debounce 起链 → 一页一请求 → 命中不再增长就停」的副作用。
+
+/** 本次搜索的补拉进度（链状态；每步都换成新对象）。 */
+let searchBackfill = initialSearchBackfill("");
+let searchBackfillTimer = null;
+/** 链号：新输入 / 清空搜索时自增，在飞的响应落地时会发现自己过期而直接丢掉。 */
+let searchBackfillChain = 0;
+
+/** 起一条新链（旧链的定时器与在飞请求一起作废）；返回新链号。
+ *  游标从「已载入窗口的最后一行」结：换更长的搜索词只往后接，不从 rank 1 重扫。 */
+function resetSearchBackfill(query = state.search) {
+  clearTimeout(searchBackfillTimer);
+  searchBackfillTimer = null;
+  searchBackfill = initialSearchBackfill(query, lastSessionCursor(state.sessions));
+  return ++searchBackfillChain;
+}
+
+/**
+ * 输入框每次变化：调用方已同步 `state.search` 并重画（已载入的行立即过滤），
+ * 这里只安排「停手 `SEARCH_BACKFILL_DEBOUNCE_MS` 后再补拉」。空搜索词不起链（回到未筛选单手算）。
+ */
+export function scheduleSearchBackfill() {
+  const chain = resetSearchBackfill(state.search);
+  if (!nextSearchBackfill(searchBackfill).proceed) return;
+  searchBackfillTimer = setTimeout(() => {
+    searchBackfillTimer = null;
+    runSearchBackfill(chain).catch((err) => toast(`搜索更多失败：${err.message}`));
+  }, SEARCH_BACKFILL_DEBOUNCE_MS);
+}
+
+/**
+ * 补拉链主体：每次拉一页（`before` = 自己游标链上的最后一行），把整页并进 `state.sessions`
+ * （**整页**，不只命中行：跳过未命中的行会让 `before` 游标不连续，之后点「加载更早」会跳页），
+ * 再把裁决交给 `recordSearchBackfillPage`；纯函数说不补了就不补。
+ * 搜索态不写组序由 `renderDrawer` 的 `if (!searching)` 负责，这里不碰 `state.workspaceOrder`。
+ */
+async function runSearchBackfill(chain) {
+  while (chain === searchBackfillChain) {
+    if (!nextSearchBackfill(searchBackfill).proceed) return;
+    const data = await api(
+      olderSessionsQuery(searchBackfill.cursor, SEARCH_BACKFILL_PAGE_SIZE, { hideEmpty: true }),
+    ).catch(() => null);
+    if (chain !== searchBackfillChain) return;
+    if (!data) {
+      searchBackfill = { ...searchBackfill, stopped: true, reason: "error" };
+      return;
+    }
+    const incoming = Array.isArray(data?.sessions) ? data.sessions : [];
+    const { progress } = recordSearchBackfillPage(
+      searchBackfill,
+      incoming,
+      state.sessions.map((row) => row.id),
+    );
+    searchBackfill = progress;
+    if (incoming.length) {
+      state.sessions = mergeSessionPages(state.sessions, incoming);
+      if (Number.isFinite(Number(data?.total))) state.sessionTotal = Number(data.total);
+      renderDrawer();
+    }
+  }
+}
+
 /** 会话列表入口：新建、刷新、加载更早、搜索（由 app.js#wire 调用）。 */
 export function bindSessions() {
   $("btn-new").addEventListener("click", () => newSessionIn(state.session?.cwd ?? null));
@@ -424,6 +498,8 @@ export function bindSessions() {
   $("session-search").addEventListener("input", (event) => {
     state.search = event.target.value;
     renderDrawer();
+    // 已载入的行立刻过滤；「排在首屏之外」的命中行由补拉补进来（W1）
+    scheduleSearchBackfill();
   });
 }
 

@@ -413,6 +413,41 @@ export function countSessions(opts = {}) {
 }
 
 /**
+ * `GET /v1/sessions?q=` 的匹配字段：**会话名 + 首条用户消息摘要 + 工作区路径**。
+ * `preview` 已经是首条用户消息（截到 `PREVIEW_MAX`），所以超出 160 字的正文搜不到——这是有意的：
+ * 搜索只吃列表行里已有的字段，不为搜索再去读会话正文（那会把 3 s 缓存变成每请求全库重扫）。
+ * @param {any} row 会话列表行（`mergedSessions` 的输出形状）
+ * @returns {any[]}
+ */
+export function sessionQueryFields(row) {
+  return [row?.name, row?.preview, row?.cwd];
+}
+
+/**
+ * `q` 归一：去首尾空白 + 转小写；空串/纯空白/非字符串 ⇒ `null`（= 不过滤）。
+ * `null` 是「响应必须与不带 `q` 逐字段相同」的判据：调用方只在非 `null` 时才过滤。
+ * @param {unknown} q
+ * @returns {string|null}
+ */
+export function normalizeSessionQuery(q) {
+  if (typeof q !== "string") return null;
+  const needle = q.trim().toLowerCase();
+  return needle ? needle : null;
+}
+
+/**
+ * 大小写不敏感子串匹配（`needle` 必须是 `normalizeSessionQuery` 的结果；`null` ⇒ 恒真）。
+ * 空值字段不参与匹配（`name`/`cwd` 可能是 `null`），所以 `cwd` 缺失的会话只按名/摘要搜。
+ * @param {any} row
+ * @param {string|null} needle
+ * @returns {boolean}
+ */
+export function matchesSessionQuery(row, needle) {
+  if (!needle) return true;
+  return sessionQueryFields(row).some((value) => typeof value === "string" && value.toLowerCase().includes(needle));
+}
+
+/**
  * 会话头派生关系索引：`id -> 父 id` / `id -> 子 id 列表`。
  * 与 `scanSessions` 共用同一次目录扫描（按扫描结果数组的引用判新旧），不额外读盘。
  * @type {{entries: any[]|null, parentOf: Map<string,string>, childIds: Map<string,string[]>}}

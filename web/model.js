@@ -751,6 +751,7 @@ export {
   olderSessionsQuery,
   mergeSessionPages,
   hasOlderSessions,
+  jumpOldestVisibility,
   rawEntryId,
   oldestEntryId,
   mergeNewestPage,

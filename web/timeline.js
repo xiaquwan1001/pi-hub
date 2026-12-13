@@ -13,6 +13,8 @@ import {
 import { api, showError, toast } from "./net.js";
 import { patchItem, renderMessages } from "./messages.js";
 import { isPinned } from "./compose.js";
+// 「↑ 最早 / ↓ 最新」行的显隐（jump-reach-r2）：判据纯函数在模型层，DOM 副作用与合帧在 jump-row.js。
+import { refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
 import {
   HISTORY_CACHE_PREFIX,
   fullFetchAllowed,
@@ -334,6 +336,7 @@ async function jumpToMark(index) {
   if (!mark) return;
   state.pinned = false;
   $("btn-jump").hidden = isPinned($("messages"));
+  refreshJumpRow();
   const loaded = state.items[progress.entryIndex.get(mark.entryId)] ?? null;
   if (loaded) {
     scrollItemTop(loaded);
@@ -682,7 +685,8 @@ export function renderHistoryPreservingLive({ keepScroll = false } = {}) {
  * 「加载更早」行与「⤒ 最早」入口的可见性 + 文案，全部由 `historyRaw/historyTotal/historyHasMore` 决定。
  * 两个按钮各自的判据不同（DRAFT §2.2 第 4 条：隐藏状态与文案曾经不同步）：
  * - 「加载更早」只在 `historyHasMore` 时出现（没有更早可拉了就不给按钮，文案也不会再写「（60/400）」）；
- * - 「⤒ 最早」只要 `historyTotal > 已加载条数` 就出现（哪怕 `hasOlder` 是 false 的孤岛态也能一次到最早）。
+ * - 「加载更早」只在 `historyHasMore` 时出现（没有更早可拉了就不给按钮，文案也不会再写「（60/400）」）；
+ * - 「↑ 最早」不再由这一行判：显隐走 `jumpOldestVisibility`（全量在手但还滚在正文里也要显示）。
  */
 export function renderHistoryMore() {
   const wrap = $("history-more");
@@ -697,13 +701,10 @@ export function renderHistoryMore() {
     btn.disabled = state.historyLoadingOlder;
     btn.textContent = state.historyLoadingOlder ? "加载中…" : `加载更早（${loaded}/${state.historyTotal}）`;
   }
-  // 「到最早」只有一个入口：底部常驻「↑ 最早」，用 `oldest` 判据显隐（reviewer P2：全量已在手时
-  // 不该还挂着可点的按钮、点一下白拉一次全量）。历史行里不再放第二颗（用户 2026-12-13 报「两个按钮」）。
-  const jumpOldestBtn = $("btn-jump-oldest");
-  if (jumpOldestBtn) {
-    jumpOldestBtn.hidden = !oldest;
-    jumpOldestBtn.disabled = state.historyLoadingOlder;
-  }
+  // 「↑ 最早」只有一个入口：底部「↑ 最早」，显隐判据是 `jumpOldestVisibility`（纯函数，见模型层）：
+  // 还有更早 ⇒ 显示；全量已在手但还滚在正文里 ⇒ **仍显示**；贴顶才隐藏（2026-12-13 用户报「点一次就消失」）。
+  // 「加载更早」行与它各自判据，不互相同步。
+  refreshJumpRow();
 }
 
 /**
@@ -762,6 +763,8 @@ export function bindTimeline() {
     else if (top < prev - 2) state.pinned = false;
     state.lastScrollTop = top;
     $("btn-jump").hidden = state.pinned;
+    // 「↑ 最早」的显隐跟着滚动位置重算（合帧，不每帧写 DOM）：全量在手后滚下去也要回来
+    scheduleJumpRow();
     // 窗口块只跟着 scroll 更新（合帧，不重建 DOM）
     scheduleProgress();
     // 上翻到阈值内就自动 prepend 一页更早历史（按钮仍保留；到底后 historyHasMore=false 自己停）

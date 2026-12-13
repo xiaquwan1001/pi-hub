@@ -170,6 +170,11 @@ case "$MODE" in
     # peek-mode-r1 的唯一行为面判据（viewer 不 spawn / 锁守卫与锁残骸 / 接管现读 / 409 ⇔ attach 同源）：
     # 自带 `_isolate.mjs` + 假 pi，不需要真 pi 二进制，所以进 fast 门。
     run_step "peek-mode" 300 node "$HUB/test/peek-mode.mjs"
+    # `GET /v1/sessions?q=`（dispatch-r3 S1）：临时 config/session 目录 + 临时 hub，不碰生产，自带阴性控制
+    run_step "sessions-query" 420 node "$HUB/test/sessions-query.mjs"
+    # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
+    run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
+    run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
     step_contract_check
     ;;
 esac

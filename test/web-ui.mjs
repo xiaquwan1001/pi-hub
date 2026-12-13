@@ -46,6 +46,9 @@ const WEB_MODULES = [
   // subagent-visibility-r1：子代理只读会话页（面板行点开的哪一层）。追加在末尾：
   // 前面所有声明都按 indexOf 切片，插在中间会把别人的区间带走。
   "subagent.js",
+  // jump-reach-r2：timeline.js 加完跳转按钮显隐后 826 行撞 800 上限，副作用+合帧拆到 jump-row.js。
+  // 仍然追加在末尾（同上：插中间会带走别人的 indexOf 区间）。
+  "jump-row.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -854,7 +857,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   const serverSrc = read("src/server.mjs");
   check("索引层有 empty 判定（无 message 记录 + 未命名）", /function isEmptyMeta\(meta\)/.test(indexSrc) && indexSrc.includes("empty: isEmptyMeta(meta)"));
   check("服务端两条路由都认 hide_empty=1", /isTruthyParam\(url\.searchParams\.get\("hide_empty"\)\)/.test(serverSrc) && (serverSrc.match(/hide_empty/g) ?? []).length >= 4);
-  check("hide_empty 过滤在 total 之前（total 与列表同口径）", /const visible = hideEmpty \? unique\.filter\(\(r\) => !r\.empty\) : unique;/.test(serverSrc) && serverSrc.includes("total: visible.length"));
+  // 2026-12-13（S1F + q）：`total`/`truncated` 现在跟 `matched` 走（`q` 过滤在空会话过滤之后、游标之前），
+  // 口径不变——只要 `matched` 是从 `visible` 派生出来的，total 就仍与列表同口径（不带 q 时 matched === visible）。
+  check(
+    "hide_empty 过滤在 total 之前（total 与列表同口径）",
+    /const visible = hideEmpty \? unique\.filter\(\(r\) => !r\.empty\) : unique;/.test(serverSrc) &&
+      /const matched = query \? visible\.filter\(\(r\) => matchesSessionQuery\(r, query\)\) : visible;/.test(serverSrc) &&
+      serverSrc.includes("total: matched.length"),
+  );
 }
 
 // ---------- 23) R4 网页四项收尾（PLAN r4-web-update §3 W2–W4）/ §6 双刻度 ----------
@@ -1212,6 +1222,157 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
   // 5) 不碰渲染链路（本条车道不重写 #messages）
   check("openSession 不重建 #messages 渲染链路（无 renderItemsInto/新渲染入口）", !openFn.includes("renderItemsInto") && openFn.includes("renderMessages();"));
+}
+
+// ---------- 21) 跳转行 / 原生滚动条 / 「↑ 最早」显隐（WJ） ----------
+// 用户 2026-12-13 三条报项：①「↑ 最早」点一次就消失，必须切会话才回来；②两颗按钮固定在位，
+// 正文一长就遮挡输入区；③最右侧除自绘进度轨外还有一条原生细滚动条。
+// 下面这组断言能接受「任意一份源文本」，--selftest 里换成旧形状的源再跑同一份（必红）。
+function wjChecks({ css, html, app, modelView, modelJs }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+
+  // ② 两颗按钮不再是绝对定位：所有 `.jump*` 规则都不许 position:absolute
+  const jumpRules = css.match(/(?:^|\n)\.jump[\w-]*(?:\s*:[^{]+)?\s*\{[^}]*\}/g) ?? [];
+  check(
+    "跳转按钮不再是绝对定位（.jump* 规则无 position:absolute）",
+    jumpRules.length >= 2 && jumpRules.every((rule) => !/position\s*:\s*absolute/.test(rule)),
+    `${jumpRules.length} 条 .jump* 规则`,
+  );
+
+  // ② 流内容器：div#jump-row 在两颗按钮外层，且位置在 #messages 与 composer 之间
+  const rowAt = html.indexOf('id="jump-row"');
+  const rowClose = rowAt >= 0 ? html.indexOf("</div>", rowAt) : -1;
+  const rowHtml = rowAt >= 0 && rowClose > rowAt ? html.slice(rowAt, rowClose) : "";
+  check(
+    "#jump-row 是流内容器，两颗跳转按钮都在其中",
+    /<div id="jump-row" class="jump-row" hidden>/.test(html)
+      && rowHtml.includes('id="btn-jump"')
+      && rowHtml.includes('id="btn-jump-oldest"')
+      && html.indexOf("<main id=\"messages\"") < rowAt
+      && rowAt < html.indexOf('<footer class="composer">'),
+  );
+
+  // ③ 原生滚动条隐掉，自绘进度轨保留
+  const messagesIdRule = css.match(/#messages\s*\{[^}]*\}/)?.[0] ?? "";
+  check(
+    "#messages 隐藏原生滚动条（scrollbar-width:none + ::-webkit-scrollbar）",
+    /scrollbar-width:\s*none/.test(messagesIdRule) && /#messages::-webkit-scrollbar\s*\{[^}]*display:\s*none/.test(css),
+  );
+  check("自绘进度轨仍在（.scroll-progress-track 基础规则）", /(?:^|\n)\.scroll-progress-track\s*\{/.test(css));
+
+  // ① 显隐走纯函数，并在滚动监听里合帧重算
+  const listener = app.slice(
+    app.indexOf('$("messages").addEventListener("scroll"'),
+    app.indexOf('$("act-usage").addEventListener'),
+  );
+  check(
+    "滚动监听合帧调 scheduleJumpRow（不在事件里直接写「↑ 最早」）",
+    listener.includes("scheduleJumpRow();") && !listener.includes('$("btn-jump-oldest")'),
+  );
+  const scheduleBody = app.slice(
+    app.indexOf("export function scheduleJumpRow("),
+    app.indexOf("export function refreshJumpRow("),
+  );
+  check(
+    "scheduleJumpRow 用 requestAnimationFrame 合帧（不每帧写 DOM）",
+    scheduleBody.includes("requestAnimationFrame(") && scheduleBody.includes("refreshJumpRow()"),
+  );
+  const refreshBody = app.slice(
+    app.indexOf("export function refreshJumpRow("),
+    app.indexOf("export function refreshJumpRow(") + 1400,
+  );
+  check(
+    "refreshJumpRow 走纯函数 jumpOldestVisibility，两颗都 hidden 时 #jump-row 自己也 hidden",
+    refreshBody.includes("jumpOldestVisibility({")
+      && refreshBody.includes("oldest.hidden && latest.hidden")
+      && refreshBody.includes("row.hidden = blank"),
+  );
+  const renderMoreBody = app.slice(
+    app.indexOf("export function renderHistoryMore("),
+    app.indexOf("export function captureScrollAnchor("),
+  );
+  check("renderHistoryMore 也刷一次 #jump-row（渲染路径即时同步）", renderMoreBody.includes("refreshJumpRow();"));
+
+  // ① 纯函数本身住在 model 层，并可从 model.js 取到（timeline 从这里 import）
+  check(
+    "纯函数 jumpOldestVisibility 定义在 model-view.js 并由 model.js 再导出",
+    /export function jumpOldestVisibility\(/.test(modelView) && modelJs.includes("jumpOldestVisibility"),
+  );
+  return results;
+}
+
+const WJ_BASE = { css, html, app, modelView: read("web/model-view.js"), modelJs: read("web/model.js") };
+for (const result of wjChecks(WJ_BASE)) check(result.name, result.ok, result.detail);
+
+// 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红。
+// 变换只改一个源文件；若替换文本已不存在（源码形状变了），直接判 SELFTEST FAIL 而不假绿。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "css",
+      needle: "跳转按钮不再是绝对定位",
+      mutate: (text) => text.replace(".jump {", ".jump {\n  position: absolute;"),
+    },
+    {
+      field: "html",
+      needle: "#jump-row 是流内容器",
+      mutate: (text) => text.replace('<div id="jump-row" class="jump-row" hidden>', '<div class="jump-row" hidden>'),
+    },
+    {
+      field: "css",
+      needle: "#messages 隐藏原生滚动条",
+      mutate: (text) => text.replace("#messages::-webkit-scrollbar {", "#messages-legacy::-webkit-scrollbar {"),
+    },
+    {
+      field: "css",
+      needle: "自绘进度轨仍在",
+      mutate: (text) => text.replace(".scroll-progress-track {", ".scroll-progress-track-legacy {"),
+    },
+    {
+      field: "app",
+      needle: "滚动监听合帧调 scheduleJumpRow",
+      mutate: (text) => text.replace("scheduleJumpRow();", '$("btn-jump-oldest").hidden = true;'),
+    },
+    {
+      field: "app",
+      needle: "scheduleJumpRow 用 requestAnimationFrame 合帧",
+      mutate: (text) => text.replace("frame = requestAnimationFrame(() => {", "frame = (() => {"),
+    },
+    {
+      field: "app",
+      needle: "refreshJumpRow 走纯函数 jumpOldestVisibility",
+      mutate: (text) => text.replace("jumpOldestVisibility({", "Boolean({"),
+    },
+    {
+      field: "app",
+      needle: "renderHistoryMore 也刷一次 #jump-row",
+      mutate: (text) =>
+        text.replace(
+          "  refreshJumpRow();\n}\n\n/**\n * 记「视口顶部第一条消息」",
+          "}\n\n/**\n * 记「视口顶部第一条消息」",
+        ),
+    },
+    {
+      field: "modelJs",
+      needle: "定义在 model-view.js 并由 model.js 再导出",
+      mutate: (text) => text.replace("  jumpOldestVisibility,\n  rawEntryId,", "  rawEntryId,"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WJ_BASE[control.field]);
+    const applied = mutated !== WJ_BASE[control.field];
+    const results = wjChecks({ ...WJ_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

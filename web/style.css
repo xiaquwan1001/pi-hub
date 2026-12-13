@@ -221,6 +221,7 @@ select:focus {
 
 .topbar,
 .session-actions,
+.jump-row,
 .history-more,
 .composer {
   flex: none;
@@ -731,6 +732,17 @@ select:focus {
   scrollbar-width: thin;
 }
 
+/* 隐藏浏览器原生滚动条（WJ，用户 2026-12-13：「最右侧还有一个贴近屏幕边缘的细小滑块」）：
+   右侧进度只留自绘的 `.scroll-progress`（带轮次刻度点），原生细条在这层显隐掉；
+   滚动交互、键盘 PageUp/Down、触屏滑动均不受影响。 */
+#messages {
+  scrollbar-width: none;
+}
+
+#messages::-webkit-scrollbar {
+  display: none;
+}
+
 .msg {
   display: flex;
   flex-direction: column;
@@ -1218,26 +1230,33 @@ select:focus {
   }
 }
 
+/* 跳转行（WJ）：两颗胶囊是流内元素，随内容区一起排布，不再 absolute 盖住正文/输入区。
+   左右 padding 与 `.messages` 的 12px 对齐；「↑ 最早」单独出现时停左侧、「↓ 最新」停右侧。 */
+.jump-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 12px 6px;
+}
+
+.jump-row[hidden] {
+  display: none;
+}
+
 .jump {
-  position: absolute;
-  /* 让开右侧 18px 的进度条命中区（chat-scroll-r2）：否则「↓ 最新」会盖住轨道下半截 */
-  right: 22px;
-  bottom: calc(96px + var(--safe-bottom));
-  z-index: 20;
   border: 1px solid var(--line);
   background: var(--bg-raise);
   color: var(--fg);
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 4px 12px;
   font-size: 12px;
   cursor: pointer;
 }
 
-/* 「↓ 最新」的对侧常驻件：「↑ 最早」一次全量到会话开头（history-reach-r1 lane W2）。
-   位置左右对称、同样让开右缘 18px 的进度条命中区。 */
+/* 「↑ 最早」在本行里停左侧（与旧版左对齐观感一致）；只剩它自己时也不往右挤。 */
 .jump-oldest {
-  right: auto;
-  left: 16px;
+  margin-right: auto;
 }
 
 /* ---------- 会话右侧进度条（chat-scroll-r2 lane W） ---------- */

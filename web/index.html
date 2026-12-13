@@ -94,8 +94,8 @@
       </div>
 
       <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置。
-           「到最早」不放这一排 —— 入口只有底部常驻按钮「↑ 最早」（`#btn-jump-oldest`，与「↓ 最新」对称）：
-           这一排会随会话切换出现/消失，和常驻按钮同时挂着就是两个同一个动作的按钮（2026-12-13 用户报）。 -->
+           「到最早」不放这一排 —— 入口只有底部「↑ 最早」（`#btn-jump-oldest`，与「↓ 最新」同一行）：
+           这一排会随会话切换出现/消失，和跳转按钮同时挂着就是两个同一个动作的按钮（2026-12-13 用户报）。 -->
       <div id="history-more" class="history-more" hidden>
         <button id="btn-load-history" type="button">加载更早</button>
       </div>
@@ -115,8 +115,13 @@
         <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
       </div>
 
-      <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
-      <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早">↑ 最早</button>
+      <!-- 跳转行（WJ）：两颗按钮是**流内容器**里的普通胶囊，不再绝对定位盖住正文/输入区
+           （用户 2026-12-13：「固定在位置，对话框内容一长就遮挡」）。
+           两颗都 hidden 时 #jump-row 自己也 hidden（JS 同步，否则空行白占一条）。 -->
+      <div id="jump-row" class="jump-row" hidden>
+        <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
+        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>
+      </div>
 
       <footer class="composer">
         <div id="attachments" class="attachments" hidden></div>

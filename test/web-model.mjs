@@ -8,6 +8,7 @@ import {
   displayPathLabel,
   firstRunGuide,
   hasOlderSessions,
+  jumpOldestVisibility,
   foldOpenFor,
   formatContextWindow,
   formatDuration,
@@ -105,6 +106,13 @@ import {
   workspacePreviewLimit,
 } from "../web/model.js";
 import { workspaceHitGroups } from "../web/workspaces.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SELFTEST = process.argv.includes("--selftest");
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -112,7 +120,30 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 };
 
-// ---------- 时长格式 ----------
+// ---------- 「↑ 最早」显隐（WJ） ----------
+/** 同一份断言跑真实现与 `--selftest` 的坏实现（只把实现改回旧形状）。 */
+function runJumpOldestChecks(fn, sink) {
+  sink("全量在手但滚在正文深处 ⇒ 仍显示（核心修复：点一次就消失）",
+    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 400 }) === true);
+  sink("全量在手且已贴顶 ⇒ 隐藏",
+    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 0 }) === false
+    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 12 }) === false);
+  sink("还有更早未载入 ⇒ 显示（哪怕贴顶）",
+    fn({ sessionId: "s1", loaded: 40, total: 400, scrollTop: 0 }) === true);
+  sink("无会话 / 零条 ⇒ 隐藏",
+    fn({ sessionId: null, loaded: 10, total: 10, scrollTop: 400 }) === false
+    && fn({ sessionId: "s1", loaded: 0, total: 0, scrollTop: 400 }) === false);
+  sink("tolerance 边界（默认 24：正好 24 算贴顶，25 算滚下去了；可覆盖）",
+    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 24 }) === false
+    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 25 }) === true
+    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 100 }, 120) === false);
+  sink("坏入参不抛（无参 / null / NaN 字段）",
+    fn() === false && fn(null) === false
+    && fn({ sessionId: "s1", loaded: "x", total: NaN, scrollTop: "y" }) === false);
+}
+
+runJumpOldestChecks(jumpOldestVisibility, check);
+
 check("formatDuration 毫秒档", formatDuration(320) === "320ms");
 check("formatDuration 秒档", formatDuration(2400) === "2.4s");
 check("formatDuration 分钟档", formatDuration(65_000) === "1m05s");
@@ -1099,6 +1130,40 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     return r.state === "unknown" && r.toolsText === "" && r.turnsText === "" && r.durationText === "";
   })());
   check("subagentRow：坏入参不抛", subagentRow(null).state === "unknown" && subagentRow(undefined).label === "");
+}
+
+// ---------- 阴性控制（`--selftest`）：把实现改回旧形状 ⇒ 核心断言必红 ----------
+// 旧形状（用户报的就是它）：`Boolean(sessionId) && total > loaded` —— 全量一到手就把「↑ 最早」藏死，
+// 只能切会话才回来。拷一份 `web/model-view.js` 换成旧实现再跑**同一份**断言。
+if (SELFTEST) {
+  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const OLD_IMPL = [
+    "export function jumpOldestVisibility(input = {}) {",
+    "  const { sessionId, loaded, total } = input ?? {};",
+    "  return Boolean(sessionId) && Number(total) > (Number(loaded) || 0);",
+    "}",
+    "",
+  ].join("\n");
+  const mutated = src.replace(/export function jumpOldestVisibility\([\s\S]*?\n\}\n/, OLD_IMPL);
+  if (mutated === src) {
+    console.error("SELFTEST: 未能替换 jumpOldestVisibility（源码形状变了？）");
+    failures++;
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wj-model-"));
+    const file = path.join(dir, "model-view.old.mjs");
+    fs.writeFileSync(file, mutated);
+    const mod = await import(pathToFileURL(file).href);
+    const red = [];
+    runJumpOldestChecks(mod.jumpOldestVisibility, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    // 核心那条 + 至少一条附带断言必须红（否则阴性控制没捕获到回退）
+    const coreRed = red.some((n) => n.includes("全量在手但滚在正文深处"));
+    const ok = red.length >= 2 && coreRed;
+    if (!ok) failures++;
+    console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

@@ -204,6 +204,34 @@ export function hasOlderSessions(total, loaded) {
   return Number.isFinite(Number(total)) && Number(total) > (Number(loaded) || 0);
 }
 
+/**
+ * 「↑ 最早」的显隐判据（WJ，用户 2026-12-13：「点一次就消失，必须切换会话才回来」）。
+ *
+ * 旧判据只看 `total > loaded`：一旦全量拉到手里，「↑ 最早」就被永久隐藏 —— 可此时用户滚到正文
+ * 深处，仍然需要一键回开头，于是按钮只能靠重开会话才回来。现在的口径把滚动位置也算进去：
+ *   - 还有更早未载入（`total > loaded`）⇒ 显示（不管贴不贴顶）；
+ *   - 全量已在手 ⇒ `scrollTop > tolerancePx`（还滚在正文里）**仍显示**，只有贴顶才隐藏；
+ *   - 无会话 / 零条 ⇒ 隐藏（列表空着时没有「最早」可回）。
+ * 纯函数：调用方（`timeline.js#refreshJumpRow`）只喂状态、只写 DOM。
+ *
+ * @param {{sessionId?:string|null, loaded?:number, total?:number, scrollTop?:number}} [input]
+ * @param {number} [tolerancePx] 贴顶判定阈值（与滚动容器的布局 px 同单位）
+ * @returns {boolean} 是否显示
+ */
+export function jumpOldestVisibility(input = {}, tolerancePx = 24) {
+  const { sessionId, loaded, total, scrollTop } = input ?? {};
+  if (!sessionId) return false;
+  const totalN = Number(total);
+  if (!Number.isFinite(totalN) || totalN <= 0) return false;
+  const loadedN = Number(loaded);
+  const inHand = Number.isFinite(loadedN) ? Math.max(0, loadedN) : 0;
+  if (totalN > inHand) return true; // 还有更早没载入
+  const top = Number(scrollTop);
+  if (!Number.isFinite(top)) return false;
+  const tol = Number.isFinite(Number(tolerancePx)) ? Number(tolerancePx) : 0;
+  return top > tol;
+}
+
 // ---------- 会话历史分页 / 本地缓存（X5，对齐安卓 HistoryPaging.kt） ----------
 
 /** 一条原始历史消息的 `entryId`；缺失/空串算没有（老会话的 live 消息可能没 id）。 */
