@@ -5,6 +5,50 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.35.1 — 2026-12-13（web 模块体量拆分 + 子代理会话只读契约〔服务端先行〕）
+
+**用户 2026-12-13**：①拆 `web/model.js`（1635 行）与 `web/sessions.js`（829 行）这两处体量债务，
+回到统一 800 行上限；②「配合 pi-auto 那边协调插件的展示，尤其是怎么看子代理页面——现在子代理状态对客户端完全不可感知」。
+
+**web 模块体量拆分（decouple-r5，纯搬移、行为零变化）**
+
+- `web/model.js` 1635 → **654** 行：纯函数按域搬进 `model-format.js`（时长/工具态/用量文案）、
+  `model-select.js`（模型值匹配与选型）、`model-blocks.js`（block/tool 配对与历史→渲染项）、
+  `model-view.js`（路径/组折叠/分页与历史缓存/字号主题）、`model-update.js`（版本、更新文案、
+  原生 slash）、`workspaces.js`（工作区三档排序与最近活跃）。`model.js` 保留进度条/血缘/通知与
+  子代理面板，并**显式列名转出**搬走的 112 个导出名 ⇒ 9 个 web 模块与 `test/web-model.mjs` 一行未改。
+- `web/sessions.js` 829 → **382** 行 + 新建 `web/drawer.js`（471 行）：抽屉渲染（分组/组头/行/⋮/血缘徽标/
+  面包屑）与生命周期（loadSessions/openSession/markRead/applySession）分开。回调用 `drawer.link()`
+  由 `app.js#linkModules()` 注入（`openSession`/`newSessionIn`/`toggleGroupMenu`/`toggleSessionMenu`），
+  **禁止 `drawer.js` import `sessions.js`**（反向即环）；`sessions.js` 保 `renderDrawer/setSubText/
+  renderSessionCrumbs` 转出，`actions.js`/`dialogs.js` 未改。
+- 结构门 `test/web-modules.mjs` 的 `LEGACY_MAX_LINES` 里 `model.js 1635` / `sessions.js 829` 两条**删除**，
+  全部模块回到统一 800 上限（棘轮「只许缩」）。
+- 顺手修掉 `test/web-crossalign.mjs` 的三条既有红（fe13e68 起）：工作区排序默认档已改 `interaction`
+  （与安卓 `ViewModel.kt#workspaceSortMode` 对齐），那三条断言的是 **size 档**语义，现改为显式传 `mode="size"`，
+  产品默认档不动。测试锚点随 `renderDrawer` 搬家同步（`refreshSessionList` / `drawer.js` 单文件切片）。
+
+**子代理会话只读契约（subagent-visibility-r1 lane S：服务端先行，客户端下一版接）**
+
+- `GET /v1/subagents?session=&agents=1` 的 `agents[]` **只增**两个字段：`childSessionId`（子会话自己的
+  hub 会话 id，解析不到为 `null`）与 `stepCount`（`steps.length`）。只在 `agents=1` 分支解析，V1 计数路径 0 次读盘。
+- 子会话身份从真源 `status.json.steps[].sessionFile` 取，且**校验落在父会话 sessionRoot 内**才认；
+  服务端进程内索引 `childSessions`（不进全局会话扫描面、不做目录扫描）供
+  `/v1/sessions/:id/{detail,history,marks}` fallback。detail 对子会话回 `readOnly: true`。
+- 写路径一律 `409 read_only_session`（prompt/follow-up/steer/abort/compact/command/queue/fork/lease/model/
+  thinking/name/auto-*/ui/export、`DELETE`、`POST /v1/sessions` 的 resume）；`GET events` 也不再为子会话
+  开 SSE。子代理续跑归 pi-subagents 的 `subagent_resume`，客户端不越权。
+- 协议**只增**错误码 `read_only_session`（409，`protocol/endpoints.json` + 夹具 + `docs/PROTOCOL.md` 错误码表），
+  `protocolVersion` 仍为 1（只增枚举值不算破坏）；两端生成物与 `protocol.lock.json` 已按新契约重生成。
+
+**安卓 v0.27.2（同日回归修复，与本版同一发布组合）**：切主机后抽屉仍挂着上一台会话列表
+（`selectHost()` 清了当前会话但漏了列表状态）—— 详见 `pi-hub-android/CHANGELOG.md` v0.27.2；
+兼容矩阵安卓列同步为 0.27.2。
+
+**门**：`test/web-modules/web-ui/web-model/web-crossalign/web-compose/web-slash/web-build/web-render` 全 OK；
+`test/web-drafts.mjs` 真 Firefox **16/16**（`--selftest` **7 条红**）；`test/subagents-child.mjs` **35/35**、
+`test/subagents.mjs` **50/50**；`scripts/gate.sh --fast` PASS；`node protocol/bin/gen.mjs --check` 同步。
+
 ## v0.35.0 — 2026-12-13（输入缓冲区按会话隔离 + 协议独立包 + web 独立发布 + 契约 diff 门）
 
 **用户 2026-12-13**：①网页版没做到安卓那种「每个会话各留一份输入缓冲区（文字 + 文件）」，切会话会丢输入；
