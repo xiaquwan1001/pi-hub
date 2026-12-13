@@ -381,10 +381,12 @@ function renderAgentPanel(data) {
       ? `${row.label}：点开只读子会话 ${childSessionId.slice(0, 8)}`
       : `${row.runId || row.label}：子会话文件还没落盘，暂时点不开`;
     if (childSessionId) {
-      // 面板是锚定菜单：先关菜单再开层，键盘 Enter/Space 与点击走同一条路
+      // 面板是锚定菜单：先关菜单再开层，键盘 Enter/Space 与点击走同一条路。
+      // dispatch-r4 W3：把本会话完整的 `agents[]` 一起递进去——层内列表栏要在同一层里
+      // 直接切到别的子代理（不用先回父再点）。原始项只透传，不在这里另算一套。
       const open = () => {
         closeAnchoredMenu();
-        openChildSession(raw);
+        openChildSession(raw, rawAgents);
       };
       item.tabIndex = 0;
       item.setAttribute("role", "button");

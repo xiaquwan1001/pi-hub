@@ -1110,39 +1110,64 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 }
 
 // ---------- subagent-visibility-r1：子代理面板行点开只读子代理页（静态接线；行为面在 test/web-model.mjs / test/web-subagent.mjs） ----------
-{
-  const panelsSrc = read("web/panels.js");
-  const subSrc = read("web/subagent.js");
+// dispatch-r4 W3：子代理页加了「列表栏 + 就地换正文」与 steer 缝，本节四条谓词随之收口到新形状
+// （意图不变：①面板行点开时把本会话 agents[] 带进层 ②晚到响应按世代号丢弃
+//   ③只有一枚轮询定时器、换行与关层都清 ④只读：不发任何 POST 请求）。四条各配旧形状阴性控制（`--selftest`）。
+const SUBAGENT_BASE = {
+  panels: read("web/panels.js"),
+  sub: read("web/subagent.js"),
+  html,
+  css,
+  messages: read("web/messages.js"),
+};
+
+/**
+ * 本节断言对「传入的那份源文本」成立（`--selftest` 里换成旧形状的副本再跑同一套）。
+ * @param {{panels:string, sub:string, html:string, css:string, messages:string}} src
+ * @returns {Array<{name:string, ok:boolean, detail?:string}>}
+ */
+function subagentChecks(src) {
+  const { panels: panelsSrc, sub: subSrc, html: htmlSrc, css: cssSrc, messages: messagesSrc } = src;
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）
+  const subApiCalls = subSrc.match(/\bapi\(\s*(?:`[^`]*`|"[^"]*"|'[^']*')[^;]*?\)/g) ?? [];
+  const closeBody = subSrc.slice(subSrc.indexOf("export function closeChildSession("));
 
   // 1) 行可点：只有解析到子会话文件（childSessionId）的行才可点，null 保持不可点并给 title
   check(
-    "面板行有 childSessionId 才可点（null 保持不可点）",
-    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw)"),
+    "面板行有 childSessionId 才可点，且点开时把本会话 agents[] 一起带进层（列表栏要在同层切换）",
+    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw, rawAgents)"),
   );
   check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes("子会话文件还没落盘，暂时点不开") && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
   check("键盘 Enter/Space 与点击走同一条路", panelsSrc.includes("toggleAgentPanel") && /key !== "Enter" && event\.key !== " "/.test(panelsSrc));
 
   // 2) 只读：页头文案 + 覆盖层结构里没有输入区 + 正文用独立容器
   check("页头写「子代理 · <agent> · <state>」（文案在 subagent.js）", /子代理 · \$\{header\.agent/.test(subSrc));
-  check("页头写明只读与续跑途径", html.includes("只读（续跑请在主机上用 subagent_resume）"));
-  check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(html) && subSrc.includes('$("subagent-view-body")'));
-  check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(html.slice(html.indexOf('id="subagent-view"'), html.indexOf("<!-- 会话抽屉"))));
+  check("页头写明只读与续跑途径", htmlSrc.includes("只读（续跑请在主机上用 subagent_resume）"));
+  check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(htmlSrc) && subSrc.includes('$("subagent-view-body")'));
+  check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"))));
 
   // 3) 边界：不 import sessions.js / stream.js（不切会话、不为子会话开 SSE），入口名固定
   check("subagent.js 不 import sessions.js（只读旁路，不切会话）", !/from\s+["']\.\/sessions\.js["']/.test(subSrc));
   check("subagent.js 不 import stream.js（只为子会话轮询 history）", !/from\s+["']\.\/stream\.js["']/.test(subSrc));
   check("入口函数名是 openChildSession（gate.sh --lane web 按名判存在）", /export function openChildSession\(/.test(subSrc));
-  check("alive 才轮询、间隔 2 s", /CHILD_POLL_MS = 2000/.test(subSrc) && subSrc.includes("if (!token.alive || opened !== token) return;"));
-  check("关闭即停 / 回包身份比对", subSrc.includes("clearTimeout(token.timer)") && subSrc.includes("if (opened !== token) return;"));
+  check("alive 才轮询、间隔 2 s，晚到响应按世代号丢弃", /CHILD_POLL_MS = 2000/.test(subSrc) && subSrc.includes("if (!token.alive || !stillCurrent(token)) return;"));
+  check(
+    "关闭即停 / 只有一枚轮询定时器（换行与关层都走 clearPoll）",
+    subSrc.includes("let pollTimer = 0;") &&
+      subSrc.includes("clearTimeout(pollTimer)") &&
+      subSrc.includes("if (plan.cancelPoll) clearPoll();") &&
+      closeBody.includes("clearPoll();"),
+  );
   check("Esc 与「返回父会话」都能关层", subSrc.includes('event.key !== "Escape"') && panelsSrc.includes('$("subagent-view-back").addEventListener("click", closeChildSession)'));
   check("切会话就收掉子代理页（父会话 id 变了）", subSrc.includes("syncChildSession") && panelsSrc.includes("syncChildSession(state.sessionId)"));
 
   // 4) 样式：覆盖层满屏、可点行/不可点行两态
-  check("css 有 .subagent-view 覆盖层", /\.subagent-view\s*\{[^}]*position:\s*fixed/.test(css));
-  check("css 有可点行 hover 与不可点行禁用态", /\.agent-row\.clickable\s*\{[^}]*cursor:\s*pointer/.test(css) && /\.agent-row\.unopenable\s*\{/.test(css));
+  check("css 有 .subagent-view 覆盖层", /\.subagent-view\s*\{[^}]*position:\s*fixed/.test(cssSrc));
+  check("css 有可点行 hover 与不可点行禁用态", /\.agent-row\.clickable\s*\{[^}]*cursor:\s*pointer/.test(cssSrc) && /\.agent-row\.unopenable\s*\{/.test(cssSrc));
 
   // 5) 旁路口径不串台：子代理的每轮 meta 不能拿父会话的模型/窗口
-  const messagesSrc = read("web/messages.js");
   check(
     "renderItemsInto 支持本轮口径覆盖（旁路渲染不认 state.session/state.stats）",
     messagesSrc.includes("let renderOverride = null") &&
@@ -1156,13 +1181,73 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       /renderItemsInto\(box, state\.items\);/.test(messagesSrc) &&
       !/export function renderItemsInto\(box, items, opts = \{\}\)/.test(messagesSrc),
   );
-  // 只读不变量：子代理页不许出现任何写请求（reviewer 的阴性控制暴露过这条没人守）。
-  check("子代理页没有任何写请求（源码里不出现 POST）", !/\bPOST\b/.test(subSrc));
+  // 只读不变量：子代理页不许发出任何写请求（reviewer 的阴性控制暴露过这条没人守）。
+  // W3 起源码里出现 `steerPlan` 的 `method: "POST"`（那只是**计划**，UI 入口 visible-but-disabled、不发送），
+  // 所以判据从「源码里不出现 POST」收窄成「没有一条 api() 调用带 method」——「写请求 = 0」这条不变。
+  check(
+    "只读：不发任何 POST 请求（api() 调用里没有 method）",
+    subApiCalls.length > 0 && subApiCalls.every((call) => !/method\s*:/.test(call) && !/POST/.test(call)),
+    `${subApiCalls.length} 个 api() 调用：${subApiCalls.map((call) => call.slice(0, 48)).join(" | ")}`,
+  );
   check(
     "子代理页传自己的口径（窗口 null + 模型空串），不套父会话",
     subSrc.includes('renderItemsInto(box, items, { contextWindow: null, sessionModel: "" })'),
   );
   check("旁路渲染不重建父会话刻度轨道", messagesSrc.includes("if (!renderOverride) progressInvalidate();"));
+  return results;
+}
+
+for (const result of subagentChecks(SUBAGENT_BASE)) check(result.name, result.ok, result.detail);
+
+// W3 阴性控制：四条谓词各自把实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "panels",
+      needle: "面板行有 childSessionId 才可点",
+      mutate: (text) => text.replace("openChildSession(raw, rawAgents)", "openChildSession(raw)"),
+    },
+    {
+      field: "sub",
+      needle: "晚到响应按世代号丢弃",
+      mutate: (text) =>
+        text.replace(
+          "if (!token.alive || !stillCurrent(token)) return;",
+          "if (!token.alive || opened !== token) return;",
+        ),
+    },
+    {
+      field: "sub",
+      needle: "只有一枚轮询定时器",
+      mutate: (text) =>
+        text
+          .replace("  if (plan.cancelPoll) clearPoll();", "  // 旧形状：换行不清旧轮询")
+          .replace("export function closeChildSession() {\n  clearPoll();", "export function closeChildSession() {"),
+    },
+    {
+      field: "sub",
+      needle: "不发任何 POST 请求",
+      mutate: (text) =>
+        text.replace(
+          "?limit=${CHILD_HISTORY_LIMIT}`,\n",
+          "?limit=${CHILD_HISTORY_LIMIT}`, { method: \"POST\", body: {} },\n",
+        ),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(SUBAGENT_BASE[control.field]);
+    const applied = mutated !== SUBAGENT_BASE[control.field];
+    const results = subagentChecks({ ...SUBAGENT_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W3 子代理页 ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
 }
 
 // ---------- peek-mode-r1：非 live 不连 SSE / 只读提示行 / 发送即接管（静态接线；行为面在 test/web-model.mjs） ----------

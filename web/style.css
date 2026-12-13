@@ -721,14 +721,143 @@ body.creating-session .group-new {
   border-bottom: 1px solid var(--line);
 }
 
+/* steer 入口只留缝（dispatch-r4 §3）：按钮是 `disabled`，所以样式也按「不可点」画（不装成可用）。 */
+.subagent-steer {
+  flex: none;
+  padding: 6px 8px;
+  font-size: 12px;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .subagent-failure {
   flex: none;
   padding: 6px 12px;
 }
 
-.subagent-body {
+/* 两级同屏（W3）：列表栏 + 正文栏。宽屏左右两栏；窄屏列表改到页头下面一行（可横滑），
+   两者都在正常流里（`position` 不飞出），所以标题/状态永远不被遮住。 */
+.subagent-split {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: row;
+}
+
+.subagent-list {
+  flex: none;
+  width: 264px;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid var(--line);
+  background: var(--bg-soft);
+  scrollbar-width: thin;
+}
+
+.subagent-list-empty {
+  padding: 8px 4px;
+}
+
+/* 行形状照侧边栏会话列表（`.session-item`）：上行 label + 状态，下行「状态 · agent · N 轮」。 */
+.subagent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.subagent-item:hover,
+.subagent-item:focus-visible {
+  background: var(--bg-raise);
+  outline: none;
+}
+
+.subagent-item.active {
+  background: #1c2a44;
+}
+
+.subagent-item.unopenable {
+  cursor: default;
+  opacity: 0.68;
+}
+
+.subagent-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-item-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subagent-item-state {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+/* 在跑标记：与徽标同一套绿点语义（`alive` ⇒ 正在 2 s 轮询子会话历史）。 */
+.subagent-item-live {
+  flex: none;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--ok);
+}
+
+.subagent-item-detail {
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subagent-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 窄屏（与抽屉的 899px 断点同一档）：列表变成正文之上的一行，横向滑，不遮标题。 */
+@media (max-width: 899px) {
+  .subagent-split {
+    flex-direction: column;
+  }
+
+  .subagent-list {
+    width: auto;
+    flex: none;
+    max-height: 76px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-direction: row;
+    align-items: stretch;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .subagent-item {
+    flex: none;
+    width: 208px;
+    justify-content: center;
+  }
 }
 
 .subagent-error {

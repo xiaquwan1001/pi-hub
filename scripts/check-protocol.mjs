@@ -44,6 +44,30 @@ const ANDROID_DIR = path.dirname(ANDROID_API);
 /** 客户端把它当拼接前缀用，服务端并不存在这条路由（Api.kt 的 admin base）。 */
 const CLIENT_PREFIXES = new Set(["/v1/admin"]);
 
+/**
+ * 「已规划、服务端未接线」的客户端路径：命中只出 WARN（不是 FAIL），但每条必须带 reason + owner。
+ * 为什么需要：dispatch-r4 §3 要求两端先留**客户端缝**（web `subagent.js#steerPlan` / android
+ * `SubagentRuns.kt#subagentSteerPlan` 返回 `POST /v1/subagents/:runId/steer` 的计划），
+ * 而端点本轮**不**落进契约（只增端点、`protocolVersion` 不升，归后续 lane）。
+ * 客户端缝不发任何请求（UI 入口 visible-but-disabled），但扫描器只看 `/v1/...` 字面量 ⇒ 会当成
+ * 「调用了契约未声明的路径」。这张表是**窄口**，不是逃生门：
+ *   - 条数上限 2（本轮只有 steer 一条；web 与 android 复用同一张表，别各写一份，超限直接 FAIL）；
+ *   - 命中只 WARN，文案必须带「已规划、服务端未接线」+ path + owner；
+ *   - 真正的**调用**（非 planned 的未声明路径）仍然硬 FAIL（`--selftest` 两组坏样本各钉一头）。
+ * 加条目必须同步说明哪一轮会删；**端点一旦在 `protocol/endpoints.json` 落地，必须把该条删掉**
+ * （留下即技术债，父会话发版时核）。
+ */
+const PLANNED_MAX = 2;
+const PLANNED_CLIENT_PATHS = new Map([
+  [
+    "/v1/subagents/*/steer",
+    {
+      reason: "dispatch-r4 PLAN §3 建议契约 POST /v1/subagents/:runId/steer {text}：两端只留客户端缝、不发请求",
+      owner: "dispatch-r4 steer 服务端 lane（端点落地即删本条）",
+    },
+  ],
+]);
+
 // ---------- 1) 服务端路由抽取 ----------
 function findBlocks(text) {
   const out = [];
@@ -217,6 +241,20 @@ function matchesDeclared(declared, consumed) {
     if (A[i] !== "*" && B[i] !== "*" && A[i] !== B[i]) return false;
   }
   return (A.length > B.length ? A.slice(n) : B.slice(n)).every((x) => x === "*");
+}
+
+/**
+ * 命不命中「已规划、服务端未接线」表（同一形状，参数段 `*` 对 `*`）。
+ * 只对**未声明**的路径调用：声明了的就按契约走，计划表不参与。
+ * @param {string} p 客户端消费的归一化路径
+ * @returns {{path:string, reason:string, owner:string}|null}
+ */
+function plannedClientPath(p) {
+  const shape = norm(p);
+  for (const [key, meta] of PLANNED_CLIENT_PATHS) {
+    if (sameShape(norm(key), shape)) return { path: norm(key), ...meta };
+  }
+  return null;
 }
 
 // ---------- 2b) SSE 事件与错误码抽取（protocol-r2） ----------
@@ -544,9 +582,16 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
         warns.push(`${label} 用 ${p} 作拼接前缀（非端点，按前缀白名单跳过）`);
         continue;
       }
-      if (!contract.some((e) => matchesDeclared(norm(e.path), p))) {
-        fails.push(`${label} 调用了契约未声明的路径：${p}`);
+      if (contract.some((e) => matchesDeclared(norm(e.path), p))) continue;
+      const planned = plannedClientPath(p);
+      if (planned) {
+        // 已规划、服务端未接线：只 WARN（plan 不发请求，端点落地后这条要从表里删）
+        warns.push(
+          `${label} 已规划、服务端未接线：${planned.path}（owner：${planned.owner}；${planned.reason}）`,
+        );
+        continue;
       }
+      fails.push(`${label} 调用了契约未声明的路径：${p}`);
     }
   }
 
@@ -564,6 +609,12 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
         `clients 标注与实测不一致：${key(e)}（契约 [${(e.clients ?? []).join(",")}]，实测 [${measured.join(",")}]）`,
       );
     }
+  }
+
+  if (PLANNED_CLIENT_PATHS.size > PLANNED_MAX) {
+    fails.push(
+      `PLANNED_CLIENT_PATHS 超上限（${PLANNED_CLIENT_PATHS.size} > ${PLANNED_MAX}）：计划表不是逃生门，加条目前先问协议 lane`,
+    );
   }
 
   return { fails, warns, contract, source, webPaths, androidPaths };
@@ -596,12 +647,13 @@ function selftest() {
     const docCopy = path.join(hubTmp, "docs/PROTOCOL.md");
     if (fs.existsSync(docSrc)) fs.copyFileSync(docSrc, docCopy);
 
-    const run = () => {
+    const run = (capture = false) => {
       try {
-        execFileSync(process.execPath, [scriptCopy, "--root", tmp], { stdio: "pipe", encoding: "utf8" });
-        return 0;
+        const out = execFileSync(process.execPath, [scriptCopy, "--root", tmp], { stdio: "pipe", encoding: "utf8" });
+        return capture ? { status: 0, out } : 0;
       } catch (err) {
-        return err.status ?? 1;
+        const out = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+        return capture ? { status: err.status ?? 1, out } : err.status ?? 1;
       }
     };
     const contractFile = path.join(hubTmp, "protocol/endpoints.json");
@@ -614,7 +666,16 @@ function selftest() {
       if (!cond) bad++;
     };
 
-    ok("基线副本 rc=0", run() === 0);
+    const baselineRun = run(true);
+    ok("基线副本 rc=0", baselineRun.status === 0);
+    // dispatch-r4：planned 路径（端点未落地）只出 WARN，且文案不能静默
+    ok(
+      "planned 路径只出 WARN，文案含「已规划、服务端未接线」+ path + owner",
+      baselineRun.out.includes("已规划、服务端未接线") &&
+        baselineRun.out.includes("/v1/subagents/*/steer") &&
+        baselineRun.out.includes("dispatch-r4"),
+    );
+    ok(`计划表条数上限 = ${PLANNED_MAX}（表里现 ${PLANNED_CLIENT_PATHS.size} 条）`, PLANNED_CLIENT_PATHS.size <= PLANNED_MAX);
 
     const base = read();
     write({ ...base, protocolVersion: (base.protocolVersion ?? 1) + 1 });
@@ -733,6 +794,27 @@ function selftest() {
       fs.writeFileSync(webFile, webOrig);
       ok("删除例外后恢复 rc=0（四次）", run() === 0);
     }
+    // --- dispatch-r4：PLANNED_CLIENT_PATHS 是窄口，不是逃生门 ---
+    // ① 非 planned 的未声明路径（web 真发起调用）⇒ 仍然硬 FAIL
+    fs.writeFileSync(webFile, webOrig + '\nconst plannedBadSample = "/v1/not-a-real-route/zzz";\n');
+    ok("非 planned 的未声明路径（web 真调用）→ 仍 exit 1", run() === 1);
+    fs.writeFileSync(webFile, webOrig);
+    ok("恢复后 rc=0（五次）", run() === 0);
+    // ② 把 planned 条目从表里删掉 ⇒ 同一路径立刻变 FAIL（证明它仍受门约束）
+    const plannedSrc = fs.readFileSync(scriptCopy, "utf8");
+    const stripped = plannedSrc.replace(
+      /const PLANNED_CLIENT_PATHS = new Map\(\[[\s\S]*?\n\]\);/,
+      "const PLANNED_CLIENT_PATHS = new Map();",
+    );
+    if (stripped === plannedSrc) {
+      ok("删 planned 条目坏样本（表声明形状变了，锚点不命中）：门已无牙", false);
+    } else {
+      fs.writeFileSync(scriptCopy, stripped);
+      ok("planned 条目从表里删掉 ⇒ 同一路径立刻变 FAIL（exit 1）", run() === 1);
+      fs.writeFileSync(scriptCopy, plannedSrc);
+      ok("恢复计划表后 rc=0（六次）", run() === 0);
+    }
+
     // --- decouple-r4：包优先于目录（装了 pi-hub-protocol 后读数来源换成包） ---
     const pkgDir = path.join(hubTmp, "node_modules/pi-hub-protocol");
     fs.mkdirSync(pkgDir, { recursive: true });

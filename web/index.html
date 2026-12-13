@@ -157,10 +157,13 @@
       </footer>
     </section>
 
-    <!-- 子代理只读会话页（subagent-visibility-r1 lane W）：点子代理面板的一行从子会话
-         `GET /v1/sessions/<childId>/history` 现拉，画在这层覆盖面上（正文容器是独立的
+    <!-- 子代理只读会话页（subagent-visibility-r1 lane W；dispatch-r4 W3 加同级切换）：点子代理面板的一行
+         从子会话 `GET /v1/sessions/<childId>/history` 现拉，画在这层覆盖面上（正文容器是独立的
          `#subagent-view-body`，不是 `#messages`：父会话的流不能被这套渲染打断）。
+         W3 起是「列表栏 + 正文栏」两级同屏：列表 = 本会话的 `agents[]`（行形状照侧边栏会话列表），
+         点另一行**就地换正文**（不关层、不重进、不动父会话）。
          只读靠结构落地：这里没有输入区/模型选择/发送键，子会话在服务端也是 `readOnly`。
+         steer 只留缝：按钮可见但 `disabled`（服务端还没有 `POST /v1/subagents/:runId/steer`），不发假请求。
          必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
     <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
       <header class="subagent-head">
@@ -168,11 +171,17 @@
           <span id="subagent-view-title" class="title">子代理</span>
           <span id="subagent-view-sub" class="sub"></span>
         </div>
+        <button id="subagent-steer" class="btn subagent-steer" type="button" disabled
+                title="steer 子代理：服务端未接线（POST /v1/subagents/:runId/steer 还没有），本轮只留客户端缝">steer · 服务端未接线</button>
         <button id="subagent-view-back" class="btn subagent-back" type="button" title="返回父会话（Esc）">← 返回父会话</button>
       </header>
       <p id="subagent-view-note" class="subagent-note hint small">只读（续跑请在主机上用 subagent_resume）</p>
       <div id="subagent-view-failure" class="agent-row-failure subagent-failure" hidden></div>
-      <main id="subagent-view-body" class="messages subagent-body" tabindex="0"></main>
+      <!-- 两级同屏（W3）：宽屏左列表右正文；窄屏列表是页头下面一行（可横滑），不遮挡标题/状态。 -->
+      <div class="subagent-split">
+        <nav id="subagent-view-list" class="subagent-list" role="listbox" aria-label="本会话的子代理"></nav>
+        <main id="subagent-view-body" class="messages subagent-body" tabindex="0"></main>
+      </div>
     </section>
 
     <!-- 会话抽屉：搜索 / 分组 / 新建 -->

@@ -5,6 +5,23 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.41.0 — 2026-12-13（web 子代理视图内就地切换 + steer 客户端缝）
+
+用户：「从 subagent a 到 b，必须先返回父，然后进入 b。考虑利用侧边栏会话列表那样的布局，让子代理能列表能选择和切换。
+并为后续 subagent 的 steer 接口接线。」（安卓同批 v0.31.0）
+
+- `#subagent-view` 改成**两级同屏**：`#subagent-view-list`（`role=listbox`，行形状照侧边栏会话列表）+ 原只读正文；
+  宽屏左右两栏、窄屏页头下一行可横滑；仍在 `.app` 外的覆盖层里，但不遮挡标题/AI 状态。
+- 点另一行 = **就地换正文**（不关层、不重进）：`clearPoll()` 先清旧定时器 → `generation` 递增（晚到旧响应丢弃）→
+  正文滚顶；父会话 `state.sessionId`/流/草稿一律不动。
+- 定时器收敛为单枚 `pollTimer` + `clearPoll()`（关层/Esc/换行三路都清），只读红线未动（不开 SSE、无写入口）。
+- steer 只留缝：`subagent.js#steerPlan()` 无能力位 ⇒ `server_no_steer`；UI 是 **disabled** 的「steer · 服务端未接线」，
+  **不发任何请求**；建议契约写在 `.pi/plans/dispatch-r4/W3.md` §4。
+- 判据：`test/web-subagent.mjs` 27 → **63 条**，`--selftest` 4 类坏实现全红（不清旧轮询/去世代守卫/steer 不看能力位等）；
+  `test/web-ui.mjs` 4 条旧形状谓词按新形状收口（意图不变，各配阴性控制）。
+- 协议门新增 `scripts/check-protocol.mjs#PLANNED_CLIENT_PATHS`（每條 `{path,reason,owner}`，总数上限 2，只出 WARN；
+  `--selftest` 证明非 planned 的未声明路径仍 FAIL、删掉 planned 条目后同路径立刻 FAIL）。**端点落地必须删除该条。**
+
 ## v0.40.0 — 2026-12-13（顶栏瘦身 + 全局设置搬侧边栏 + 草稿文字丢 + 新建会话按两次）
 
 四件用户 2026-12-13 当天报项（dispatch-r3 WT/WG/WD/WN2），安卓并行发 v0.30.0。
