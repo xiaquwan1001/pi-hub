@@ -43,6 +43,9 @@ const WEB_MODULES = [
   "messages.js",
   "panels.js",
   "dialogs.js",
+  // subagent-visibility-r1：子代理只读会话页（面板行点开的哪一层）。追加在末尾：
+  // 前面所有声明都按 indexOf 切片，插在中间会把别人的区间带走。
+  "subagent.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -1082,6 +1085,62 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("css 有 .agent-slot 规则", /\.agent-slot\s*\{/.test(css));
   check("css 面板 max-width 用 100vw（小屏不溢出）", /\.agent-panel\s*\{[^}]*max-width:\s*min\([^}]*100vw/.test(css));
   check("css 有 .agent-row-failure 一行规则", /\.agent-row-failure\s*\{[^}]*white-space:\s*nowrap/.test(css));
+}
+
+// ---------- subagent-visibility-r1：子代理面板行点开只读子代理页（静态接线；行为面在 test/web-model.mjs / test/web-subagent.mjs） ----------
+{
+  const panelsSrc = read("web/panels.js");
+  const subSrc = read("web/subagent.js");
+
+  // 1) 行可点：只有解析到子会话文件（childSessionId）的行才可点，null 保持不可点并给 title
+  check(
+    "面板行有 childSessionId 才可点（null 保持不可点）",
+    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw)"),
+  );
+  check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes("子会话文件还没落盘，暂时点不开") && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
+  check("键盘 Enter/Space 与点击走同一条路", panelsSrc.includes("toggleAgentPanel") && /key !== "Enter" && event\.key !== " "/.test(panelsSrc));
+
+  // 2) 只读：页头文案 + 覆盖层结构里没有输入区 + 正文用独立容器
+  check("页头写「子代理 · <agent> · <state>」（文案在 subagent.js）", /子代理 · \$\{header\.agent/.test(subSrc));
+  check("页头写明只读与续跑途径", html.includes("只读（续跑请在主机上用 subagent_resume）"));
+  check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(html) && subSrc.includes('$("subagent-view-body")'));
+  check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(html.slice(html.indexOf('id="subagent-view"'), html.indexOf("<!-- 会话抽屉"))));
+
+  // 3) 边界：不 import sessions.js / stream.js（不切会话、不为子会话开 SSE），入口名固定
+  check("subagent.js 不 import sessions.js（只读旁路，不切会话）", !/from\s+["']\.\/sessions\.js["']/.test(subSrc));
+  check("subagent.js 不 import stream.js（只为子会话轮询 history）", !/from\s+["']\.\/stream\.js["']/.test(subSrc));
+  check("入口函数名是 openChildSession（gate.sh --lane web 按名判存在）", /export function openChildSession\(/.test(subSrc));
+  check("alive 才轮询、间隔 2 s", /CHILD_POLL_MS = 2000/.test(subSrc) && subSrc.includes("if (!token.alive || opened !== token) return;"));
+  check("关闭即停 / 回包身份比对", subSrc.includes("clearTimeout(token.timer)") && subSrc.includes("if (opened !== token) return;"));
+  check("Esc 与「返回父会话」都能关层", subSrc.includes('event.key !== "Escape"') && panelsSrc.includes('$("subagent-view-back").addEventListener("click", closeChildSession)'));
+  check("切会话就收掉子代理页（父会话 id 变了）", subSrc.includes("syncChildSession") && panelsSrc.includes("syncChildSession(state.sessionId)"));
+
+  // 4) 样式：覆盖层满屏、可点行/不可点行两态
+  check("css 有 .subagent-view 覆盖层", /\.subagent-view\s*\{[^}]*position:\s*fixed/.test(css));
+  check("css 有可点行 hover 与不可点行禁用态", /\.agent-row\.clickable\s*\{[^}]*cursor:\s*pointer/.test(css) && /\.agent-row\.unopenable\s*\{/.test(css));
+
+  // 5) 旁路口径不串台：子代理的每轮 meta 不能拿父会话的模型/窗口
+  const messagesSrc = read("web/messages.js");
+  check(
+    "renderItemsInto 支持本轮口径覆盖（旁路渲染不认 state.session/state.stats）",
+    messagesSrc.includes("let renderOverride = null") &&
+      /export function renderItemsInto\(box, items, opts\)/.test(messagesSrc) &&
+      messagesSrc.includes("renderOverride ? renderOverride.contextWindow"),
+  );
+  // 默认路径必须是父会话口径（reviewer 实测过：写成 opts = {} 会让主聊天丢窗口分母 + 首轮多出模型名）。
+  check(
+    "不传 opts = 父会话口径（主聊天零变化：renderMessages 透传 undefined）",
+    /renderOverride = opts\s*\n?\s*\?\s*\{/.test(messagesSrc) &&
+      /renderItemsInto\(box, state\.items\);/.test(messagesSrc) &&
+      !/export function renderItemsInto\(box, items, opts = \{\}\)/.test(messagesSrc),
+  );
+  // 只读不变量：子代理页不许出现任何写请求（reviewer 的阴性控制暴露过这条没人守）。
+  check("子代理页没有任何写请求（源码里不出现 POST）", !/\bPOST\b/.test(subSrc));
+  check(
+    "子代理页传自己的口径（窗口 null + 模型空串），不套父会话",
+    subSrc.includes('renderItemsInto(box, items, { contextWindow: null, sessionModel: "" })'),
+  );
+  check("旁路渲染不重建父会话刻度轨道", messagesSrc.includes("if (!renderOverride) progressInvalidate();"));
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

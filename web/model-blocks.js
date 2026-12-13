@@ -154,3 +154,15 @@ export function blocksToItems(messages) {
 export function historyToItems(messages) {
   return blocksToItems(messages);
 }
+
+/**
+ * 子代理只读会话页的渲染项：**就是**主聊天那一套（子代理 jsonl = 标准 pi 会话，见
+ * subagent-visibility-r1 PLAN §2.1）。这层薄包装只做两件事：给只读页一个明确的入口名，
+ * 并把「子会话和普通会话用同一条渲染链路」这条契约写在 import 图上（调用方不必自己知道
+ * `/history` 的原始消息怎么变成 items）。块序/工具配对的判据全在 `blocksToItems`，不在这里。
+ * @param {Array<any>} historyMessages `/v1/sessions/<childId>/history` 的 `messages`
+ * @returns {Array<any>}
+ */
+export function subagentChildItems(historyMessages) {
+  return historyToItems(Array.isArray(historyMessages) ? historyMessages : []);
+}

@@ -584,8 +584,9 @@ function patchUserItem(item) {
 export function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
-  // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）
-  progressInvalidate();
+  // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）。
+  // 旁路渲染（`renderItemsInto` 画子代理页）不碰父会话的刻度轨道：那批 item 不属于 `progress.entryIndex`。
+  if (!renderOverride) progressInvalidate();
   if (item.role === "user") {
     patchUserItem(item);
     return;
@@ -612,7 +613,8 @@ export function patchItem(item) {
   // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
   const usageText = turnUsageText(item.usage, {
     durationMs: item.durationMs,
-    contextWindow: state.stats?.contextUsage?.contextWindow ?? null,
+    // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
+    contextWindow: renderOverride ? renderOverride.contextWindow : (state.stats?.contextUsage?.contextWindow ?? null),
   });
   const metaLine = [turnModelLabel(item.model, previousTurnModel(item)), usageText].filter(Boolean).join(" · ");
   refs.meta.textContent = metaLine;
@@ -621,17 +623,54 @@ export function patchItem(item) {
 }
 
 /**
- * 上一条已渲染轮次的模型（模型名只在变时出现，见 model.js#turnModelLabel）：
+ * 只读旁路（子代理页）渲染时的「本轮口径覆盖」：只在 `renderItemsInto` 期间有效。
+ *
+ * 为什么需要：每轮 meta 行的上下文窗口原来只认 `state.stats.contextUsage`（父会话），
+ * 模型兜底也只认 `state.session.model`。把别处的 items 画进另一个容器时会串台：
+ * 子代理页会显示**父会话**的模型名与窗口分母。这里给这批渲染显式带上自己的口径。
+ * @type {{items:Array<any>, contextWindow:number|null, sessionModel:any}|null}
+ */
+let renderOverride = null;
+
+/** 上一条已渲染轮次的模型（模型名只在变时出现，见 model.js#turnModelLabel）：
  * 先找它前面最近一条带模型的渲染项，本轮是第一条时用会话默认模型做基准。
  */
 function previousTurnModel(item) {
-  const items = state.items ?? [];
+  const items = renderOverride?.items ?? state.items ?? [];
   const idx = items.indexOf(item);
   for (let i = (idx === -1 ? items.length : idx) - 1; i >= 0; i -= 1) {
     if (items[i]?.model) return items[i].model;
   }
-  const sessionModel = state.session?.model;
+  const sessionModel = renderOverride ? renderOverride.sessionModel : state.session?.model;
   return typeof sessionModel === "string" ? sessionModel : (sessionModel?.id ?? "");
+}
+
+/**
+ * 把一批渲染项画进**任意**容器（离线拼好再一次性插入，理由同 `renderMessages`）。
+ * 只建 DOM，不认 `state.items`：子代理只读页（`web/subagent.js`）用它在自己的容器里复用
+ * 同一套背景/气泡/工具卡样式，父会话的 `#messages` 与渲染顺序一点不动。
+ * @param {HTMLElement} box 目标容器（调用方负责先清空）
+ * @param {Array<any>} items `blocksToItems` / `historyToItems` 的产物
+ * @param {{contextWindow?:number|null, sessionModel?:any}} [opts]
+ *   本轮口径覆盖：子代理页传自己的（不知道窗口就传 `null`，模型默认传空串）。
+ *   **不传（undefined）= 父会话口径**（`state.stats` / `state.session`），主聊天行为一字不变；
+ *   传 `{}` 才是「自带口径但不给值」（子代理页就是这么用的：窗口未知 + 模型空串）。
+ */
+export function renderItemsInto(box, items, opts) {
+  const outer = renderOverride;
+  renderOverride = opts
+    ? { items, contextWindow: opts.contextWindow ?? null, sessionModel: opts.sessionModel ?? "" }
+    : null;
+  try {
+    const frag = document.createDocumentFragment();
+    for (const item of items ?? []) {
+      frag.append(buildItemEl(item));
+      patchItem(item);
+    }
+    box.append(frag);
+  } finally {
+    renderOverride = outer;
+  }
 }
 
 export function renderMessages({ keepScroll = false } = {}) {
@@ -661,13 +700,7 @@ export function renderMessages({ keepScroll = false } = {}) {
   }
   // 先离屏拼好再一次性插入：逐条 append 会让每条消息各触发一次布局，
   // 60 条历史在低端机/公网上就是肉眼可见的卡顿。
-  const frag = document.createDocumentFragment();
-  for (const item of state.items) {
-    const el = buildItemEl(item);
-    frag.append(el);
-    patchItem(item);
-  }
-  box.append(frag);
+  renderItemsInto(box, state.items);
   syncTurnActions();
   // 渲染项整批换了（item 对象全新建）：刻度与窗口块失效，按新的 scrollHeight 重画
   progressInvalidate();

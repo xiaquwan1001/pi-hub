@@ -566,6 +566,30 @@ export function subagentRow(raw) {
 }
 
 /**
+ * 子代理只读会话页的页头（`web/subagent.js` 的唯一文案来源）。行文案全部走 [subagentRow]
+ * （与面板行同一口径），这里只多两件面板不需要的事：①「这一行能不能点开」（`childSessionId`）
+ * ②「还活着吗」（`alive`，决定只读页要不要 2 s 轮询 history）。
+ * `childSessionId` 只认非空字符串（服务端解析不到就是 `null`，客户端不猜）。
+ * @param {Record<string, unknown>} agent 服务端 `agents[]` 的一项
+ * @returns {{title:string, agent:string, meta:string, state:string, failed:boolean,
+ *            failure:string, childSessionId:string|null, alive:boolean}}
+ */
+export function subagentRunHeader(agent) {
+  const row = subagentRow(agent ?? {});
+  return {
+    title: row.label,
+    agent: row.agent,
+    // 与面板行的 meta 行同源同序：agent · 时长 · 工具 · 轮次
+    meta: [row.agent, row.durationText, row.toolsText, row.turnsText].filter(Boolean).join(" · "),
+    state: row.state,
+    failed: row.state === SUBAGENT_FAILURE_STATE,
+    failure: row.failure,
+    childSessionId: typeof agent?.childSessionId === "string" && agent.childSessionId ? agent.childSessionId : null,
+    alive: agent?.alive === true,
+  };
+}
+
+/**
  * 面板视图：区分「旧服务端没有 agents 字段（无法枚举）」「空会话（暂无子代理）」「有清单」。
  * 旧服务端只回 V1 字段 ⇒ `agents` 缺失，`unavailable` 为 true，**不抛错、不把面板画空**。
  */
@@ -589,7 +613,7 @@ export {
   toolInputText,
 } from "./model-format.js";
 export { modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel } from "./model-select.js";
-export { orderBlocks, pairTools, blocksToItems, historyToItems } from "./model-blocks.js";
+export { orderBlocks, pairTools, blocksToItems, historyToItems, subagentChildItems } from "./model-blocks.js";
 export {
   menuPlacement,
   guessHome,

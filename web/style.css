@@ -643,6 +643,80 @@ select:focus {
   white-space: nowrap;
 }
 
+/* 行可点 / 不可点（subagent-visibility-r1 lane W）：只有服务端解析到子会话文件的行能打开只读页。 */
+.agent-row.clickable {
+  cursor: pointer;
+}
+
+.agent-row.clickable:hover,
+.agent-row.clickable:focus-visible {
+  background: var(--bg-soft);
+  outline: none;
+}
+
+.agent-row.unopenable {
+  cursor: default;
+  opacity: 0.68;
+}
+
+/* ---------- 子代理只读会话页（lane W） ----------
+   结构照 `.app`（顶栏 + 正文）但不含输入区：只读靠「结构里没有 composer」落地，
+   而不是靠 JS 去 disable 一堆控件。`z-index` 与 `.modal` 同级：要在抽屉(40)/菜单(45)之上。 */
+.subagent-view {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  z-index: 60;
+}
+
+.subagent-view[hidden] {
+  display: none;
+}
+
+.subagent-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(8px + var(--safe-top)) 10px 8px;
+  background: var(--bg-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+/* 失败状态只上色不到字：标题就是「子代理 · <agent> · <state>」，state 已经是 failed */
+.subagent-view .title.failed {
+  color: var(--danger);
+}
+
+.subagent-back {
+  flex: none;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.subagent-note {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subagent-failure {
+  flex: none;
+  padding: 6px 12px;
+}
+
+.subagent-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.subagent-error {
+  color: var(--danger);
+}
+
 /* ---------- 消息 ---------- */
 .messages {
   flex: 1 1 auto;

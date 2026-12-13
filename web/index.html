@@ -148,6 +148,24 @@
       </footer>
     </section>
 
+    <!-- 子代理只读会话页（subagent-visibility-r1 lane W）：点子代理面板的一行从子会话
+         `GET /v1/sessions/<childId>/history` 现拉，画在这层覆盖面上（正文容器是独立的
+         `#subagent-view-body`，不是 `#messages`：父会话的流不能被这套渲染打断）。
+         只读靠结构落地：这里没有输入区/模型选择/发送键，子会话在服务端也是 `readOnly`。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
+    <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
+      <header class="subagent-head">
+        <div class="title-block">
+          <span id="subagent-view-title" class="title">子代理</span>
+          <span id="subagent-view-sub" class="sub"></span>
+        </div>
+        <button id="subagent-view-back" class="btn subagent-back" type="button" title="返回父会话（Esc）">← 返回父会话</button>
+      </header>
+      <p id="subagent-view-note" class="subagent-note hint small">只读（续跑请在主机上用 subagent_resume）</p>
+      <div id="subagent-view-failure" class="agent-row-failure subagent-failure" hidden></div>
+      <main id="subagent-view-body" class="messages subagent-body" tabindex="0"></main>
+    </section>
+
     <!-- 会话抽屉：搜索 / 分组 / 新建 -->
     <aside id="drawer" class="drawer" hidden>
       <!-- 桌面折叠态（W1-c）：56px 图标栏，展开态的抽屉内容整体收起。

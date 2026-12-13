@@ -4,6 +4,9 @@ import { $, state, store, STORE_KEYS } from "./state.js";
 import { api, toast } from "./net.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { applySession, openSession } from "./sessions.js";
+// 子代理只读会话页（lane W）：panels 只负责「这一行能不能点」，打开/轮询/关闭都是 subagent.js 的事。
+// 方向只能是 panels → subagent（单向）：反过来就是环。
+import { closeChildSession, openChildSession, syncChildSession } from "./subagent.js";
 import {
   firstRunGuide,
   FONT_SCALE_CHOICES,
@@ -305,6 +308,9 @@ function applyAgentBadge(view) {
 
 /** 切会话 / 退出登录时清徽标：旧会话的计数不能留在新会话头上。 */
 export function clearAgentBadge() {
+  // 徽标是「当前会话」的：会话一换人，上一个会话的子代理只读页也必须收掉
+  // （同会话的刷新失败也会走到这里，`syncChildSession` 按父会话 id 比，不会误关）。
+  syncChildSession(state.sessionId);
   const slot = $("agent-slot");
   if (!slot) return;
   slot.hidden = true;
@@ -344,9 +350,16 @@ function renderAgentPanelEmpty(text) {
   list.append(empty);
 }
 
-/** 把 `/v1/subagents?agents=1` 画进 #agent-panel（行文案全部来自 model.js#subagentPanelView）。 */
+/**
+ * 把 `/v1/subagents?agents=1` 画进 #agent-panel（行文案全部来自 model.js#subagentPanelView）。
+ * r1：行可点——有 `childSessionId`（服务端解析到了子会话文件）才可点，点开只读子代理会话页；
+ * `null` 保持不可点，用 title 说清「文件还没落盘」。
+ */
 function renderAgentPanel(data) {
   const view = subagentPanelView(data);
+  // `agents[]` 的原始项带 `childSessionId`/`alive`（服务端只增字段，老服务端没有）：
+  // 与 `view.rows` 严格一一对应（subagentPanelView 只做逐条映射，不筛不排），所以按下标取。
+  const rawAgents = Array.isArray(data?.agents) ? data.agents : [];
   $("agent-panel-count").textContent =
     view.unavailable || view.empty ? "" : `（${view.rows.length}${view.truncated ? "+" : ""}）`;
   if (view.unavailable) {
@@ -359,10 +372,31 @@ function renderAgentPanel(data) {
   }
   const list = $("agent-panel-list");
   list.textContent = "";
-  for (const row of view.rows) {
+  view.rows.forEach((row, index) => {
+    const raw = rawAgents[index] ?? null;
+    const childSessionId = typeof raw?.childSessionId === "string" && raw.childSessionId ? raw.childSessionId : null;
     const item = document.createElement("div");
-    item.className = "agent-row";
-    item.title = row.runId || row.label;
+    item.className = "agent-row" + (childSessionId ? " clickable" : " unopenable");
+    item.title = childSessionId
+      ? `${row.label}：点开只读子会话 ${childSessionId.slice(0, 8)}`
+      : `${row.runId || row.label}：子会话文件还没落盘，暂时点不开`;
+    if (childSessionId) {
+      // 面板是锚定菜单：先关菜单再开层，键盘 Enter/Space 与点击走同一条路
+      const open = () => {
+        closeAnchoredMenu();
+        openChildSession(raw);
+      };
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      item.addEventListener("click", open);
+      item.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open();
+      });
+    } else {
+      item.setAttribute("aria-disabled", "true");
+    }
     const top = document.createElement("div");
     top.className = "agent-row-top";
     const label = document.createElement("span");
@@ -385,7 +419,7 @@ function renderAgentPanel(data) {
       item.append(failure);
     }
     list.append(item);
-  }
+  });
 }
 
 /** 点徽标 = 展开/收起面板；每次打开现取（复用 openMenuAt(anchor) 定位，小屏自动 clamp 在视口内）。 */
@@ -547,6 +581,8 @@ export function bindPanels() {
   $("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")));
   // 子代理徽标 = 本会话子代理面板（V2）：点开现取，不做后台轮询
   $("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")));
+  // 子代理只读页的「返回父会话」与 Esc 都收层（Esc 的监听由 subagent.js 开关时自己登记）
+  $("subagent-view-back").addEventListener("click", closeChildSession);
   $("btn-live-settings").addEventListener("click", () => {
     closeAnchoredMenu();
     openSettings();
