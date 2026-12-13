@@ -837,6 +837,16 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 
 已知风险（用户明确接受）：loop/wechat 类扩展在手机触发的会话里同样可被触发。
 
+### 微信通道的归属（2026-12-13 定）
+
+微信网关（`pi-wechat-gateway`，长轮询 + outbox/inbox 队列 + 凭据 + systemd 单元）**归 `~/pi-plugins` 仓**，
+是机器级基础设施；hub 侧只是**消费者**：要播报就调
+`pi-wechat-gateway send <slug> <text> --priority=digest|now|urgent`（或往 `~/.pi/wechat/outbox/` 落 JSON），
+**不要在本仓 import 它的 `src/`、也不要复制它的 vendor 适配或队列代码**。理由：一条通道只能有一个长轮询、
+一份凭据，修 `ret=-2`/免打扰这类问题时只应改一处、发一次版。
+
+判据：本仓 / hub 不需要微信的代码就能独立跑；网关停掉时 hub 只表现「发不出去」，不会启动失败。
+
 ## API
 
 协议的唯一真源是 [`protocol/endpoints.json`](protocol/endpoints.json)；对外说明（传输、两种鉴权模型、
