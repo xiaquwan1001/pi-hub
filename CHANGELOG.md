@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.43.0 — 2026-12-13（子代理 steer 端点落地 + `caps` 能力位）
+
+用户 2026-12-13 18:5x：「为后续 subagent 的 steer 接口接线」——dispatch-r4 只留了客户端缝，
+dispatch-r5 的可行性报告（`.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）实测出「通道 A」可用，本版落地。
+
+- **新端点** `POST /v1/subagents/:runId/steer {session, text, childId?}` → `202 {accepted:true, runId, channel:"prompt"}`。
+  实现 = 通道 A：把 `/subagents-steer <runId>[ --child <id>] <text>` 当作 prompt 投给该 run 的父 live 会话，
+  由 pi-subagents 注册的斜杠命令消费（**不**写 run 目录的 `control/steer-requests/`）。
+- **失败码六个**（均进契约与文档；其中 5 个有专属文案，`steer_rejected` 走两端兜底）：`404 unknown_run`（非 UUID / 不在该会话 `agents[]` 的 limit=100 内）、
+  `400 invalid_session`、`400 invalid_text`（空/超 128 KiB）、`409 not_alive`（`state ∉ {running,queued}` 或 `alive:false`）、
+  `409 server_no_steer`（父会话 attached / 非 live / 命令表里没 `subagents-steer`）、`409 steer_rejected`（命令未被 pi 接住）。
+- **能力位只增**：`GET /v1/subagents` 响应加 `caps:["subagent-steer"]`（置位条件与 409 同一判据，沿用 `listCommands()` 的 5 min 缓存，不给 5 s 轮询加 spawn）。
+  旧服务端无该字段 ⇒ 客户端当空 ⇒ steer 入口保持 disabled。
+- **已声明局限**（写进 `docs/PROTOCOL.md`，不假装）：① 斜杠命令会把多行压成一行 ⇒ 端点只承诺单行语义；② 只承诺 `202 accepted`，不承诺 `delivered`。
+- **协议闸收口**：`PLANNED_CLIENT_PATHS` 的 `/v1/subagents/*/steer` 计划条目**已删**（表清空），
+  `check-protocol --selftest` 改成「合成 planned 条目」验窄口仍受约束（仍能证明：planned 只 WARN / 删条目立刻 FAIL）；
+  另修 `test/subagents.mjs` 一条**既有基线红**（`/stats` 读文件数断言是 `readHistory` 缓存命中时序彩票）——
+  改为暖机后 A/B 两边都在 HIT 态断言 `0 vs 0`，并加阳性对照（该窗口确实在计量）。
+- 判据：`test/subagent-steer.mjs` **19 PASS** + `--selftest` **3/3 坏样本必红**（删作用域校验 / caps 恒真 / 命令名写成 `subagents_steer`）；
+  `web-subagent` 129 PASS（`--selftest` 8 类坏实现）；`test/subagents.mjs` 连跑 3 次 ALL PASS（确定性）；`test/protocol.mjs`、`gen --check`、`check-protocol --selftest` 全 0；已接进 `scripts/gate.sh --fast`（`env -u PI_SUBAGENT_CHILD` 跑）。
+
 ## v0.42.0 — 2026-12-13（双端对齐：进行中 = 蓝点/蓝环，绿点只给每工作区最新一条未读）
 
 用户 2026-12-13 17:07（截图）：「agent 正在思考/处理任务顶栏用蓝色的点，而不是黄色；会话列表则用蓝色转圈加载，而不是绿色点」。
