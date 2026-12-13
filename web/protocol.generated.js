@@ -1,5 +1,5 @@
 // 由 pi-hub-protocol 生成器（protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 d487467c820abfcd4ec911b3611791fa9e3195003162c8452e76f57db57a394d）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 2a71a547779dd77071f3348edfd115a00d3c20fecf6905bff36511dd7814ad6f）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -107,6 +107,7 @@ export const ERROR_CODES = Object.freeze([
   "invalid_setting",
   "invalid_settings",
   "invalid_streaming_behavior",
+  "invalid_text",
   "invalid_token",
   "ip_not_allowed",
   "local_only",
@@ -114,6 +115,7 @@ export const ERROR_CODES = Object.freeze([
   "no_route",
   "not_a_dir",
   "not_a_file",
+  "not_alive",
   "not_live",
   "nothing_to_export",
   "old_busy",
@@ -131,6 +133,7 @@ export const ERROR_CODES = Object.freeze([
   "replay",
   "same_session",
   "self_update_disabled",
+  "server_no_steer",
   "session_closed",
   "session_files_disabled",
   "session_files_require_token",
@@ -142,6 +145,7 @@ export const ERROR_CODES = Object.freeze([
   "stale_cursor",
   "stale_history_cursor",
   "stale_timestamp",
+  "steer_rejected",
   "too_many_attempts",
   "too_many_codes",
   "too_many_live",
@@ -153,6 +157,7 @@ export const ERROR_CODES = Object.freeze([
   "unknown_pair",
   "unknown_pair_code",
   "unknown_restart_id",
+  "unknown_run",
   "unknown_session",
   "unknown_ui_request",
   "unknown_update_id",
@@ -191,6 +196,7 @@ export const ENDPOINTS = Object.freeze({
   "sessions-create": Object.freeze({ method: "POST", path: "/v1/sessions", auth: "device" }),
   "workspaces": Object.freeze({ method: "GET", path: "/v1/workspaces", auth: "device" }),
   "subagents": Object.freeze({ method: "GET", path: "/v1/subagents", auth: "device" }),
+  "subagent-steer": Object.freeze({ method: "POST", path: "/v1/subagents/:runId/steer", auth: "device" }),
   "handoff-capability": Object.freeze({ method: "GET", path: "/v1/handoff", auth: "device" }),
   "handoff": Object.freeze({ method: "POST", path: "/v1/handoff", auth: "device" }),
   "commands": Object.freeze({ method: "GET", path: "/v1/commands", auth: "device" }),

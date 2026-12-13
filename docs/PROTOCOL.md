@@ -72,6 +72,10 @@
 | `session_not_found` | 404 | 未知网页会话 id（吊销） |
 | `from_not_found` | 404 | 交接的 `from` 会话不在 live registry 也不在索引里 |
 | `not_live` | 404 | 需要 live 会话但会话不在内存（`ui` 回答） |
+| `not_alive` | 409 | 子代理 run 已终态（`alive:false` 或 `state` ∉ `running`/`queued`）；已结束的 run 请用 `subagent_resume` |
+| `unknown_run` | 404 | 子代理 `runId` 不在该会话的 `agents[]` 里（含非 UUID 形状、别的会话的 run、超出 `limit=100` 上限的那批） |
+| `server_no_steer` | 409 | 服务端没有子代理插话通道：`/v1/commands` 里没有 `subagents-steer`（`PI_HUB_EXTENSIONS=off` 等），或父会话是 attach（桌面持有写权）/非 live |
+| `steer_rejected` | 409 | 插话命令被 pi 接住但 `disposition !== "handled"`（未派发给扩展） |
 | `session_locked` | 409 | owner 指针被其它活进程持有（写/删除前）；**或** 0.6.0 的指针临界区锁 `owners/<key>.lock/` 正忙（`GET /v1/sessions/:id/events`、`GET …/thinking` 的 spawn 前守卫也会回它）——**可重试**，hub 最多等约 2 s 后拒绝，绝不在锁里 spawn |
 | `read_only_session` | 409 | 子代理会话只读：写/续跑/删除一律由 pi-subagents 的 `subagent_resume` 处理 |
 | `stale_history_cursor` | 409 | `/history` 的 `before` 游标失效（压缩/分叉后） |
@@ -86,6 +90,7 @@
 | `invalid_mode` / `invalid_setting` / `invalid_settings` / `invalid_confirm` | 400 | 设置类入参不合法 |
 | `invalid_session` / `invalid_session_id` / `invalid_session_ttl` | 400 | 会话入参/会话有效期不合法 |
 | `invalid_streaming_behavior` | 400 | `streamingBehavior` 只接受 `steer`/`followUp` |
+| `invalid_text` | 400 | 子代理插话的 `text` 为空/纯空白/超 128 KiB（`POST /v1/subagents/:runId/steer`） |
 | `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` | 400 | 排队消息单项操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空） |
 | `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；见上面 queue/remove 的竞态说明） |
 | `invalid_command_text` / `unknown_native_command` / `unsupported_native_command` / `invalid_command_args` | 400 | 内置斜杠命令校验失败（`unsupported_*` 带 `hint`） |
@@ -153,7 +158,8 @@
 | GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载**两个允许根**内的文件：`PI_HUB_UPLOAD_DIR` 子树（export 分享走这条），或 `session=<id>` 对应会话的 cwd 子树（相对 `path` 按 cwd 解析）。**安全边界**：cwd 根**只对主令牌/设备令牌**开放（与 `/v1/admin` 同口径），cookie（网页会话）带 `session=<id>` 一律 `403 session_files_require_token`，而不带 `session` 的 `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用（网页导出/分享不回归）；且无论哪种身份，`CONFIG_DIR`（`token`/`devices.json`…）与 `AGENT_DIR`（`auth.json` 等 provider key）子树**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/符号链接逃逸/命中 CONFIG_DIR\|AGENT_DIR `403 path_not_allowed`、cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
 | GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需主令牌/设备令牌（cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | device | web | stable | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
-| GET | `/v1/subagents?session=<id>` | device | web,android | stable | **本会话的子代理计数**（客户端徽标「N 个（活跃 M）」的唯一真源）：`{session, total, active, states:{running,complete,failed,…,unknown}, degraded:{unversioned}}`。`total` = 本会话直接子代理的 run 数（父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，按 `status.json.sessionId` 复核归属——相对路径按 `status.json.cwd` 拼绝对；孙代理不算）；`active` = 其中 marker 还在且未被判死的；`states` = 状态直方图，v3 形状的非终态只有 `pid`+`bootId`+`/proc` 核得上活才报 `running`，否则降级 `unknown`（stale marker / `status.json` 缺失或损坏，一律不 500）。`lifecycleArtifactVersion` **缺失/非数字/其它值**的 run：不解析任何版本相关字段（`pid`/`bootId` 不看，既不判活也不判死），只信跨版本稳定的 `state` 值域 `running|complete|failed|partial|paused|stopped|rejected`；值域外的 `state` 报 `unknown`，这批 run 的条数记在 `degraded.unversioned`（只增字段，客户端可忽略）。**只读、不 spawn、不 listdir run 根、不读 `events.jsonl`**，与 `/v1/sessions/:id/stats` 完全解耦（不塞进 stats、不进 SSE emit 路径）；同 session 1 s 内复用同一快照。缺 `session` → `400 invalid_session`，未知会话 → `404 unknown_session`。**V2 面板**：加 `&agents=1&limit=<n>`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）额外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive}]`（排序：活着的在前，同组按最近活动降序；缺字段一律 `null`、不填 0；`failureReason` 只在失败态给一行）与 `truncated`/`source`/`scannedAt`；仍与 V1 同一次快照派生、不额外读盘 |
+| GET | `/v1/subagents?session=<id>` | device | web,android | stable | **本会话的子代理计数**（客户端徽标「N 个（活跃 M）」的唯一真源）：`{session, total, active, states:{running,complete,failed,…,unknown}, degraded:{unversioned}}`。`total` = 本会话直接子代理的 run 数（父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，按 `status.json.sessionId` 复核归属——相对路径按 `status.json.cwd` 拼绝对；孙代理不算）；`active` = 其中 marker 还在且未被判死的；`states` = 状态直方图，v3 形状的非终态只有 `pid`+`bootId`+`/proc` 核得上活才报 `running`，否则降级 `unknown`（stale marker / `status.json` 缺失或损坏，一律不 500）。`lifecycleArtifactVersion` **缺失/非数字/其它值**的 run：不解析任何版本相关字段（`pid`/`bootId` 不看，既不判活也不判死），只信跨版本稳定的 `state` 值域 `running|complete|failed|partial|paused|stopped|rejected`；值域外的 `state` 报 `unknown`，这批 run 的条数记在 `degraded.unversioned`（只增字段，客户端可忽略）。**只读、不 listdir run 根、不读 `events.jsonl`**，与 `/v1/sessions/:id/stats` 完全解耦（不塞进 stats、不进 SSE emit 路径）；同 session 1 s 内复用同一快照。缺 `session` → `400 invalid_session`，未知会话 → `404 unknown_session`。**V2 面板**：加 `&agents=1&limit=<n>`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）额外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive}]`（排序：活着的在前，同组按最近活动降序；缺字段一律 `null`、不填 0；`failureReason` 只在失败态给一行）与 `truncated`/`source`/`scannedAt`；仍与 V1 同一次快照派生、不额外读盘。**只增字段 `caps`**（dispatch-r6）：`["subagent-steer"]` = 该会话的 pi 命令表里有 `subagents-steer`（判据与 `POST /v1/subagents/:runId/steer` 的 `409 server_no_steer` 同一份，缓存沿用 `listCommands()` 的 5 min（冷缓存时最多每 5 min 一次 `get_commands` spawn；5 s 轮询本身不新增 spawn））；不置位时是**空数组**（旧服务端缺字段），客户端缺字段/空数组都当不可用 |
+| POST | `/v1/subagents/:runId/steer` | device | web,android | stable | **子代理插话**（dispatch-r6，通道 A）：`{session:"<父会话 id>", text:"<单行文本>", childId?}` → `202 {accepted:true, runId, channel:"prompt"}`。实现 = 在该 run 的**父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）；**不**写 run 目录的 `control/steer-requests/`（插件私有格式）。`runId` 的作用域 = 该 `session` 的 `agents[]`（`limit=100`，超出即 `404 unknown_run`），`runId` 只有 UUID 形状才可能在表里 ⇒ 非 UUID 一律 `404 unknown_run`。`childId` 只认 workflow child key / child run id / `step:<i>`（透传 `--child`，由插件调 `resolveAsyncStatusChild` 解析；不合法时由插件回 `steer_rejected`）。失败码共六个（其中 5 个有专属文案，`steer_rejected` 走两端兜底）：`404 unknown_run`（run 不在该会话 `agents[]`）、`400 invalid_session`（`session` 缺失/空）、`400 invalid_text`（`text` 空/纯空白/超 128 KiB）、`409 not_alive`（`alive:false` 或 `state` ∉ `running`/`queued`）、`409 server_no_steer`（无 `subagents-steer` 命令 / 父会话 attach / 父会话非 live）、`409 steer_rejected`（`disposition !== "handled"`）。**两条已声明局限（见下方「子代理插话的局限」）** |
 | GET | `/v1/sessions/:id/stats` | device | web,android | stable | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage,tokensPerSecond,cacheHitRate}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）**。`tokensPerSecond` = `tokens.output / 生成耗时秒`（无 assistant `durationMs` → `null`；live 的耗时同样取自会话文件里 assistant 的 `durationMs`），`cacheHitRate` = `cacheRead/(input+cacheRead)` 的 0..1 数字（分母 0 → `null`），两个字段只增不改 |
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | device | admin | stable | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
 | GET | `/v1/commands` | device | web,android | stable | `{commands:[{name,aliases,usage,description,source:"builtin",supported,hint}] + 扩展项}]`：**pi 内置斜杠命令在前**（`source:"builtin"`，`supported:false` 时带中文 `hint`；见 `src/native-commands.mjs` 的 `BUILTIN_COMMANDS`），后面跟原来 `get_commands` 的扩展命令 / prompt 模板 / skill（字段不变；缓存 5 min） |
@@ -200,6 +206,30 @@ followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重�
 `listen` 是**真的在监听**的地址（`server.address()`），不是配置里写的那个：systemd unit 的
 `Environment=PI_HUB_HOST` 会覆盖 `listen.json`，`pi-hub status` 以这个字段为准纠正展示
 （否则会打出一个没人监听的地址，手机照着填必然连不上）。
+
+### 子代理插话（`/v1/subagents/:runId/steer`，dispatch-r6）
+
+通道只有一条（可行性依据见 `.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）：hub 在自己 spawn 的
+**父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，由 pi-subagents 注册的斜杠命令经
+pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮，也不往会话里塞用户消息）。
+**不**写 run 目录的 `control/steer-requests/*.json`：那是插件内部格式（`requestAsyncSteer` 未导出），
+升级可无声改形状，hub 不承担写坏 run 目录的责任。同理，attach（桌面 TUI 持有写权）的父会话走不到命令派发
+（hub 的 prompt 在那里只进主人信箱，即用户消息），所以那种情况下端点回 `409 server_no_steer`。
+
+**已声明的两条局限（不假装）**：
+
+1. **多行会被压成一行**：`/subagents-steer` 用 `args.trim().split(/\s+/).join(" ")` 解析参数，换行会被折成空格。
+   所以端点只承诺单行语义：`text` 里的换行不保真，客户端应按「一句话插话」用（单行输入框）。
+   （工具/文件通道保留换行，但那条路不是 HTTP 入口。）
+2. **只承诺 `202 accepted`，不承诺 `delivered`**：`202` 只表示命令被 pi 消费（`disposition:"handled"`），
+   `requestId` 由插件内部生成、拿不到；真正的「子代理收到」只能靠插件自己的
+   `status.json.steering.recent[]` / `events.jsonl` 里的 `subagent.steer.delivered`，hub 本批不代它承诺。
+
+作用域与上限：`runId` 必须在该 `session` 的 `agents[]` 里（`GET /v1/subagents?agents=1&limit=100` 同一批，
+`limit=100` 是上限）；超出这一批或不是 UUID 形状一律 `404 unknown_run`。能力位在 `GET /v1/subagents` 的
+`caps:["subagent-steer"]`（= 命令表里有 `subagents-steer`），与 `409 server_no_steer` 同一判据；
+不置位时 `caps` 是空数组，客户端缺字段/空数组都当不可用。验收：`test/subagent-steer.mjs`
+（202 形状 / 六个失败码 / caps 置位与不置位 / 跨会话作用域 / 单行逐字节保真 + 三条阴性控制）。
 
 ### 交接服务（`/v1/handoff`，hub-handoff-r1）
 

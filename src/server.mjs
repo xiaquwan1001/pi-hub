@@ -10,7 +10,7 @@ import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockF
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces } from "./workspaces.mjs";
-import { childSessionOf, subagentSummary, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
+import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -271,6 +271,30 @@ async function listCommands() {
   }));
   commandsCache = { at: Date.now(), value: commands };
   return commands;
+}
+
+/**
+ * pi-subagents 注册的斜杠命令名（子代理 steer 的唯一通道：通道 A）。
+ * 报文 = `/subagents-steer <runId>[ --child <childId>] <text>`；`--child` 只认 workflow key /
+ * child run id / `step:<i>`（插件侧 `resolveAsyncStatusChild` 解析）。
+ */
+const SUBAGENTS_STEER_COMMAND = "subagents-steer";
+/** `GET /v1/subagents` 的能力位（与两端 `SUBAGENT_STEER_CAPABILITY` 同字，客户端按它开关 steer 输入框）。 */
+const SUBAGENT_STEER_CAPABILITY = "subagent-steer";
+/** steer 文本上限：与插件的 steer 请求校验同值（128 KiB）。 */
+const MAX_STEER_TEXT_BYTES = 128 * 1024;
+
+/**
+ * 子代理 steer 的通道前提（判据只有一份，`caps` 位与 `409 server_no_steer` 共用）：
+ * `listCommands()` 的命令表里有 `subagents-steer`。缓存沿用 `listCommands()` 的 5 min，
+ * 所以 5 s 轮询路径不会因此新增 spawn；取不到命令表（pi 缺席 / `PI_HUB_EXTENSIONS=off`）一律当「没有」。
+ * @returns {Promise<boolean>}
+ */
+async function hasSubagentSteerCommand() {
+  const commands = await listCommands().catch(() => null);
+  if (!Array.isArray(commands)) return false;
+  // pi 的命令名既可能带前导 `/` 也可能不带：只比名字本身，别让两种写法变成两个概念。
+  return commands.some((c) => String(c?.name ?? "").replace(/^\/+/, "") === SUBAGENTS_STEER_COMMAND);
 }
 
 let thinkingCache = { at: 0, value: null };
@@ -1895,7 +1919,62 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         const summary = subagentSummary(file, wantAgents ? { agents: true, limit } : undefined);
         // 子会话登记与响应同一拍：本次解析到的进索引（文件 mtime 变了就更新），解析不到的就删。
         if (wantAgents) syncChildSessions(file, summary.session ?? sessionId, summary.agents);
+        // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有 `/subagents-steer` 命令
+        // ⇒ `POST /v1/subagents/:runId/steer` 可用；不可用时给空数组（客户端缺字段/空数组都当不可用）。
+        // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerCommand()`），走 listCommands 的 5 min 缓存。
+        summary.caps = (await hasSubagentSteerCommand()) ? [SUBAGENT_STEER_CAPABILITY] : [];
         return json(res, 200, summary);
+      }
+
+      // 子代理族：`/v1/subagents/:runId/...`（GET `/v1/subagents` 是另一条独立路由）
+      if (parts[0] === "v1" && parts[1] === "subagents" && parts[2]) {
+        const runId = parts[2];
+        const leaf = parts[3];
+
+        // POST /v1/subagents/:runId/steer  {session, text, childId?} → 202 {accepted, runId, channel:"prompt"}
+        // 实现 = 通道 A：在**父会话**（hub 自己 spawn 的 live 会话）上投一条 `/subagents-steer …`，
+        // 由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）。
+        // **不**写 run 目录的 `control/steer-requests/`（那是插件私有格式，本批不用）⇒ 也不需要有写权限。
+        // 已声明局限（docs/PROTOCOL.md 同文）：① 斜杠命令把多行压成一行；② 只承诺 202 accepted，不承诺 delivered。
+        if (method === "POST" && leaf === "steer") {
+          const body = await readJsonBody(req);
+          const sessionId = typeof body.session === "string" ? body.session.trim() : "";
+          if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text || Buffer.byteLength(text, "utf8") > MAX_STEER_TEXT_BYTES) {
+            throw new HttpError(400, `text must be non-empty and at most ${MAX_STEER_TEXT_BYTES} bytes`, "invalid_text");
+          }
+          const childId = typeof body.childId === "string" ? body.childId.trim() : "";
+          // 作用域校验（run 归属的唯一判据）：runId 必须在**这个会话**的 `agents[]` 里。
+          // 取 limit=MAX_AGENT_LIMIT（100）：超出该上限的 run 一律 404（见 PROTOCOL.md 端点说明）。
+          const file = registry.get(sessionId)?.sessionFile ?? findSession(sessionId)?.file ?? null;
+          const agents = file ? subagentSummary(file, { agents: true, limit: MAX_AGENT_LIMIT }).agents : [];
+          const agent = agents.find((entry) => entry.runId === runId) ?? null;
+          if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
+          // 插件侧门限：只有 running/queued 能 steer，终态要 `subagent_resume`。
+          if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
+            throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
+          }
+          // 通道前提两项，同一错误码：命令表里没有 `subagents-steer`，或父会话不是本 hub 的写者
+          // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
+          if (!(await hasSubagentSteerCommand())) {
+            throw new HttpError(409, "hub cannot steer subagents (subagents-steer command is unavailable)", "server_no_steer");
+          }
+          const session = registry.get(sessionId) ?? null;
+          if (!session || session.mode === "attached") {
+            throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
+          }
+          const message = `/subagents-steer ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
+          // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
+          const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+            throw new HttpError(409, err.message, "steer_rejected");
+          });
+          // 只认 `handled`：其它 disposition 意味着命令没被派发（例如被当成普通消息排队）。
+          if (data?.disposition !== "handled") {
+            throw new HttpError(409, `pi did not handle the steer command (disposition: ${data?.disposition ?? "none"})`, "steer_rejected");
+          }
+          return json(res, 202, { accepted: true, runId, channel: "prompt" });
+        }
       }
 
       // POST /v1/sessions

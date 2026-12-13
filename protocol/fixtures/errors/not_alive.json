@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "subagent run 00000201-0000-4000-8000-000000000001 is complete and cannot be steered; steering requires state running or queued",
+    "code": "not_alive"
+  }
+}

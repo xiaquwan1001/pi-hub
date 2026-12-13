@@ -379,6 +379,18 @@
       "summary": "本会话子代理计数与状态直方图（V2 面板 &agents=1）"
     },
     {
+      "id": "subagent-steer",
+      "method": "POST",
+      "path": "/v1/subagents/:runId/steer",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android"
+      ],
+      "status": "stable",
+      "summary": "子代理插话（通道 A：父 live 会话投 `/subagents-steer <runId>[ --child <id>] <text>`）→ 202 {accepted,runId,channel:\"prompt\"}；六个失败码：404 unknown_run / 400 invalid_session / 400 invalid_text / 409 not_alive / 409 server_no_steer / 409 steer_rejected；只承诺 accepted、不承诺 delivered"
+    },
+    {
       "id": "handoff-capability",
       "method": "GET",
       "path": "/v1/handoff",
@@ -1542,6 +1554,12 @@
       "summary": "`streamingBehavior` 只接受 `steer`/`followUp`"
     },
     {
+      "code": "invalid_text",
+      "http": 400,
+      "status": "stable",
+      "summary": "`text` 为空/纯空白/超 128 KiB（`POST /v1/subagents/:runId/steer`）"
+    },
+    {
       "code": "invalid_token",
       "http": 401,
       "status": "stable",
@@ -1582,6 +1600,12 @@
       "http": 404,
       "status": "stable",
       "summary": "文件下载/浏览目标不存在或类型不对"
+    },
+    {
+      "code": "not_alive",
+      "http": 409,
+      "status": "stable",
+      "summary": "子代理 run 已终态（`alive:false` 或 state ∉ running/queued），插话请用 `subagent_resume`"
     },
     {
       "code": "not_live",
@@ -1686,6 +1710,12 @@
       "summary": "`PI_HUB_ALLOW_SELF_UPDATE=0` 时禁止自更新"
     },
     {
+      "code": "server_no_steer",
+      "http": 409,
+      "status": "stable",
+      "summary": "服务端没有插话通道：`/v1/commands` 无 `subagents-steer`（`PI_HUB_EXTENSIONS=off` 等）或父会话是 attach/非 live"
+    },
+    {
       "code": "session_closed",
       "http": 409,
       "status": "stable",
@@ -1752,6 +1782,12 @@
       "summary": "强制签名模式下的设备签名失败"
     },
     {
+      "code": "steer_rejected",
+      "http": 409,
+      "status": "stable",
+      "summary": "命令被 pi 接住但 `disposition !== \"handled\"`（插话未派发）"
+    },
+    {
       "code": "too_many_attempts",
       "http": 429,
       "status": "stable",
@@ -1816,6 +1852,12 @@
       "http": 404,
       "status": "stable",
       "summary": "运维卡的轮询 id 不认识"
+    },
+    {
+      "code": "unknown_run",
+      "http": 404,
+      "status": "stable",
+      "summary": "runId 不在该会话的 `agents[]`（`limit=100` 内；含非 UUID 形状与别的会话的 run）"
     },
     {
       "code": "unknown_session",

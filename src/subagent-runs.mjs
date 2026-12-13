@@ -37,6 +37,12 @@ const TERMINAL_STATES = new Set(["complete", "completed", "done", "failed", "err
 const KNOWN_STATES = new Set(["running", "complete", "failed", "partial", "paused", "stopped", "rejected"]);
 /** 认识的 `status.json` 形状版本（`lifecycleArtifactVersion`）。 */
 const LIFECYCLE_VERSION = 3;
+/**
+ * 还能 steer 的 run 状态：插件侧门限是「只有 running/queued 能 steer，终态请走 `subagent_resume`」
+ * （pi-subagents `async-steering-action.ts` 与 `docs/tool-reference.md`）。
+ * `POST /v1/subagents/:runId/steer` 用它判 `409 not_alive`，与 `alive` 一起构成同一道门。
+ */
+export const STEERABLE_RUN_STATES = new Set(["running", "queued"]);
 const UUID_BODY = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const UUID_ANY = new RegExp(UUID_BODY, "gi");
 const UUID_NAME = new RegExp(`^${UUID_BODY}$`, "i");

@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "this hub cannot steer a running subagent: /v1/commands has no subagents-steer (extensions off), or the parent session is attached or not live",
+    "code": "server_no_steer"
+  }
+}
