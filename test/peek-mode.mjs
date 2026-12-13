@@ -180,6 +180,14 @@ const statusOnly = async (method, pathname) => {
 };
 
 try {
+  // 全局前置：MAX_LIVE 抬到 8。默认 3 会被 3a–3e 的会话用完，之后任何「应当 spawn」的判据都会变成
+  // `429 too_many_live`（本机偶然没满、CI 上直接红）：抬到 8 后这些断言才真的在测 spawn 语义。
+  {
+    const raised = await req("POST", "/v1/settings", { maxLive: 8 });
+    if (raised.status !== 200 || raised.body?.effective?.value !== 8) {
+      check("前置：MAX_LIVE 抬到 8", false, `${raised.status} ${JSON.stringify(raised.body?.effective)}`);
+    }
+  }
   // ---- 3a) 活 viewer：读路径全绿、一条都不 spawn ----
   const viewerFile = writeSessionFixture("peek-viewer-live", TMP, "桌面只是打开着这份会话");
   writePointer(viewerFile, { mode: "viewer" });
@@ -301,8 +309,7 @@ try {
   {
     // 前置：把 MAX_LIVE 抬到 8。前面几段已经占满默认上限（3），留着的话「锁被持有 ⇒ 不 spawn」这条
     // 会被 `429 too_many_live` 兜住 ⇒ 把锁守卫删掉也照样 PASS（复核 P2-5：判据假绿）。
-    const raised = await req("POST", "/v1/settings", { maxLive: 8 });
-    check("锁段前置：MAX_LIVE 抬到 8（否则 429 会掩蔽「不 spawn」的判别力）", raised.status === 200 && raised.body?.effective?.value === 8, `${raised.status} ${JSON.stringify(raised.body?.effective)}`);
+    check("锁段：MAX_LIVE 仍是 8（否则 429 会掩蔽「不 spawn」的判别力）", (await req("GET", "/v1/settings")).body?.effective?.value === 8);
     const file = writeSessionFixture("peek-lock-busy", TMP, "锁在的会话");
     const lockDir = ownerPath(file).replace(/\.owner\.json$/, ".lock");
     fs.mkdirSync(lockDir, { recursive: true });

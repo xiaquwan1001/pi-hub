@@ -70,9 +70,13 @@ jobs:
           node test/desktop-gate.mjs
           # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
           node test/plugin-core-api.mjs
-          node test/session-owner.mjs
-          # peek-mode-r1 行为面：viewer 活不 spawn / 指针锁与锁残骸 / 接管后现读（真服务端 + 假 pi）
-          node test/peek-mode.mjs
+          # session-owner / peek-mode 的「活指针」判据走 /proc（core 判活就是这套）：
+          # Windows 上没有 /proc ⇒ 所有指针都是 pid-gone，测的不是逻辑。只在 Linux runner 跑。
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node test/session-owner.mjs
+            # peek-mode-r1 行为面：viewer 活不 spawn / 指针锁与锁残骸 / 接管后现读（真服务端 + 假 pi）
+            node test/peek-mode.mjs
+          fi
           node test/install.mjs
           node test/systemd-smoke.mjs
 
