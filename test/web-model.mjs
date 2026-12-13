@@ -105,6 +105,7 @@ import {
   workspaceHeader,
   workspacePreviewLimit,
 } from "../web/model.js";
+import { rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
 import { workspaceHitGroups } from "../web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1164,6 +1165,45 @@ if (SELFTEST) {
     console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+
+// ---------- 回滚命名 / 回滚量（2026-12-13 用户：「撤回本轮会跳太多」）----------
+{
+  const check = (name, ok, detail = "") => {
+    if (!ok) failures++;
+    console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+  };
+  // 只有「最后一轮 + 本轮无正文」才叫撤回本轮；历史轮一律回滚（旧实现按有无正文命名，满屏同名键）
+  check("最后一轮 + 无正文 ⇒ 「撤回本轮」", turnActionRewindLabel({ isLast: true, hasText: false }) === "撤回本轮");
+  check("最后一轮 + 有正文 ⇒ 「回滚」", turnActionRewindLabel({ isLast: true, hasText: true }) === "回滚");
+  check("历史轮 + 无正文 ⇒ 「回滚」（不再冒充撤回本轮）", turnActionRewindLabel({ isLast: false, hasText: false }) === "回滚");
+  check("历史轮 + 有正文 ⇒ 「回滚」", turnActionRewindLabel({ isLast: false, hasText: true }) === "回滚");
+  check("坏入参不抛（缺字段/undefined 当历史轮）", turnActionRewindLabel() === "回滚" && turnActionRewindLabel({}) === "回滚");
+
+  const items = [
+    { role: "user", text: "u1" },
+    { role: "assistant", text: "a1" },
+    { role: "user", text: "u2" },
+    { role: "assistant", text: "a2" },
+    { role: "user", text: "u3" },
+    { role: "assistant", text: "a3" },
+  ];
+  const first = rewindTurnInfo(items, items[0]);
+  check("历史轮回滚：切掉后面 5 条且 isLast=false（要确认）", first.ok && first.cut === 5 && first.isLast === false, JSON.stringify(first));
+  const last = rewindTurnInfo(items, items[4]);
+  check("最后一轮回滚：切掉后面 1 条且 isLast=true（不需确认）", last.ok && last.cut === 1 && last.isLast === true, JSON.stringify(last));
+  check("目标不在列表里 ⇒ ok=false（不弹确认也不动手）", rewindTurnInfo(items, { role: "user" }).ok === false);
+  check("坏入参（items 不是数组 / undefined）⇒ ok=false 不抛", rewindTurnInfo(null, items[0]).ok === false && rewindTurnInfo(undefined, undefined).ok === false);
+  check("空列表 ⇒ ok=false", rewindTurnInfo([], items[0]).ok === false);
+
+  // 阴性控制：把命名规则改回「只看有没有正文」的旧实现 ⇒ 历史轮那两条必红
+  const legacyLabel = ({ hasText = false } = {}) => (hasText ? "回滚" : "撤回本轮");
+  const redLegacy = items.length > 0 && legacyLabel({ hasText: false }) === "撤回本轮";
+  const historicalWouldBreak = legacyLabel({ hasText: false }) !== turnActionRewindLabel({ isLast: false, hasText: false });
+  const ok = redLegacy && historicalWouldBreak;
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：命名改回「只看有无正文」⇒ 历史轮变「撤回本轮」`);
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

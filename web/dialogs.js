@@ -11,6 +11,8 @@ import {
   syncProcessFoldLabel,
 } from "./sessions.js";
 import { forkSession, renameSession, resetSessionView } from "./actions.js";
+// 回滚到「历史某一轮」要先问一句（会丢掉后面 N 条）：纯函数住在 model-view.js。
+import { rewindTurnInfo } from "./model-view.js";
 import {
   menuPlacement,
   mergeSessionPages,
@@ -90,6 +92,16 @@ async function rewindTo(item) {
   if (!userItem) {
     toast("这条回答之前没有用户消息，无法回滚");
     return;
+  }
+  // 2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」：回滚到**历史**某一轮会一口气丢掉
+  // 后面全部内容（旧行为只字不提），而每轮末尾那颗键看上去都长得一样。非最后一轮先确认，写清丢多少条。
+  const info = rewindTurnInfo(state.items, userItem);
+  if (info.ok && !info.isLast) {
+    const turns = state.items.slice(state.items.indexOf(userItem) + 1).filter((m) => m?.role === "user").length;
+    const ok = window.confirm(
+      `回滚到这一轮之前？\n\n这会新建一个分支，后面 ${info.cut} 条（含 ${turns} 轮提问）不在新分支里；原会话不动。`,
+    );
+    if (!ok) return;
   }
   await forkSession({ item: userItem });
 }

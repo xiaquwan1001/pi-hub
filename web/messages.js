@@ -14,6 +14,8 @@ import {
   turnTails,
   turnUsageText,
 } from "./model.js";
+// 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
+import { turnActionRewindLabel } from "./model-view.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -481,10 +483,14 @@ export function syncTurnActions() {
     const rewind = refs.actions.querySelector('[data-act="rewind"]');
     if (rewind) {
       rewind.hidden = !tail.user;
-      rewind.textContent = hasText ? "回滚" : "撤回本轮";
-      rewind.title = hasText
-        ? "回滚到这一轮之前：分叉新分支并把用户原文回填输入框"
-        : "撤回这一轮（被中断/没有回答）：分叉到这条提问之前，并把提问原文回填输入框";
+      // 2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」——旧实现按「有没有正文」命名，
+      // 历史每个空回答轮都写成「撤回本轮」，满屏同名按钮，点错就一下子回滚好几轮。
+      // 现在只有**最后一轮 + 本轮无正文**才叫「撤回本轮」，其余一律「回滚」（纯函数在 model-view.js）。
+      const isLastTurn = tail === tails[tails.length - 1];
+      rewind.textContent = turnActionRewindLabel({ isLast: isLastTurn, hasText });
+      rewind.title = isLastTurn && !hasText
+        ? "撤回这一轮（被中断/没有回答）：分叉到这条提问之前，并把提问原文回填输入框"
+        : `回滚到这一轮之前（会丢弃后面 ${Math.max(0, state.items.length - 1 - state.items.indexOf(tail.user))} 条，新建一个分支）`;
     }
   }
 }

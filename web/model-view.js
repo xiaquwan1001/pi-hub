@@ -374,3 +374,37 @@ export function speechText(markdown) {
     .replace(/^\s*>\s?/gm, "")
     .trim();
 }
+
+// ---------- 每轮末尾「回滚 / 撤回本轮」（2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」）----------
+
+/**
+ * 每轮末尾那颗键的文案：只有**最后一轮**且本轮**没有正文**（被中断的空回答 / 只跑了工具）才叫「撤回本轮」；
+ * 其余一律「回滚」——旧实现按「有没有正文」命名，于是历史每个空回答轮都写成「撤回本轮」，
+ * 用户看到好几颗同名按钮，点错了就一下子回滚好几轮（用户报的「跳太多」）。
+ * @param {{isLast?: boolean, hasText?: boolean}} input
+ * @returns {string}
+ */
+export function turnActionRewindLabel({ isLast = false, hasText = false } = {}) {
+  return isLast && !hasText ? "撤回本轮" : "回滚";
+}
+
+/**
+ * 回滚到某条 user 提问之前要丢多少条：被丢弃的条数 + 是否**最后一轮**（最后一轮不需确认，回退量看得见）。
+ * `userItem` 不在 `items` 里（已被替换/属于别的会话）⇒ `{ok:false}`，调用方不弹确认也不动手。
+ * @param {any[]} items
+ * @param {any} userItem
+ * @returns {{ok: boolean, cut: number, isLast: boolean}}
+ */
+export function rewindTurnInfo(items, userItem) {
+  const list = Array.isArray(items) ? items : [];
+  const index = list.indexOf(userItem);
+  if (index < 0) return { ok: false, cut: 0, isLast: false };
+  let lastUserIndex = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role === "user") {
+      lastUserIndex = i;
+      break;
+    }
+  }
+  return { ok: true, cut: list.length - 1 - index, isLast: index === lastUserIndex };
+}

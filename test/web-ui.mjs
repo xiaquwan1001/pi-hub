@@ -850,10 +850,69 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "turnTails 空轮退回最后一条定稿 assistant（有正文优先，否则退回）",
     /if \(!reply\) reply = fallback;/.test(modelSrc2) && /m\.role !== "assistant" \|\| m\.streaming\) continue;/.test(modelSrc2),
   );
+  for (const result of rewindChecks({ app, modelSrc: modelSrc2 })) check(result.name, result.ok, result.detail);
+
+// ---------- 回滚命名/回滚量（2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」） ----------
+// 旧实现按「本轮有没有正文」命名 ⇒ 历史每个空回答轮都写成「撤回本轮」，满屏同名按钮，
+// 点错就一口气回滚好几轮。新口径：只有最后一轮且无正文才叫「撤回本轮」；回滚到历史轮先确认丢多少条。
+// 同 WJ/WT/WG：这组断言接受任意一份源文本，--selftest 换成旧形状再跑同一份（必红）。
+function rewindChecks({ app, modelSrc }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   check(
-    "空轮把回滚改叫「撤回本轮」并隐藏复制/朗读（没正文时没意义）",
-    /rewind\.textContent = hasText \? "回滚" : "撤回本轮"/.test(app) && /if \(btn\) btn\.hidden = !hasText;/.test(app),
+    "「撤回本轮」只给最后一轮的空回答；历史轮一律「回滚」",
+    /rewind\.textContent = turnActionRewindLabel\(\{ isLast: isLastTurn, hasText \}\)/.test(app) &&
+      /export function turnActionRewindLabel\(\{ isLast = false, hasText = false \} = \{\}\)/.test(modelSrc) &&
+      /if \(btn\) btn\.hidden = !hasText;/.test(app),
   );
+  check(
+    "回滚到历史某一轮先确认（写清丢多少条/几轮）",
+    /const info = rewindTurnInfo\(state\.items, userItem\)/.test(app) &&
+      /if \(info\.ok && !info\.isLast\)/.test(app) &&
+      /window\.confirm\(/.test(app) &&
+      /export function rewindTurnInfo\(items, userItem\)/.test(modelSrc),
+  );
+  return results;
+}
+const RW_BASE = { app, modelSrc: modelSrc2 };
+
+// 阴性控制：把命名/确认改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "app",
+      needle: "「撤回本轮」只给最后一轮的空回答",
+      mutate: (text) => text.replace("rewind.textContent = turnActionRewindLabel({ isLast: isLastTurn, hasText });", 'rewind.textContent = hasText ? "回滚" : "撤回本轮";'),
+    },
+    {
+      field: "modelSrc",
+      needle: "「撤回本轮」只给最后一轮的空回答",
+      mutate: (text) => text.replace("export function turnActionRewindLabel({", "export function turnActionRewindLabelLegacy({"),
+    },
+    {
+      field: "app",
+      needle: "回滚到历史某一轮先确认",
+      mutate: (text) => text.replace("if (info.ok && !info.isLast) {", "if (false) {"),
+    },
+    {
+      field: "modelSrc",
+      needle: "回滚到历史某一轮先确认",
+      mutate: (text) => text.replace("export function rewindTurnInfo(items, userItem) {", "export function rewindTurnInfoLegacy(items, userItem) {"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(RW_BASE[control.field]);
+    const applied = mutated !== RW_BASE[control.field];
+    const results = rewindChecks({ ...RW_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：RW ${control.needle}${applied ? "" : "（替换未命中源码）"}${red ? "" : "（断言仍绿）"}`,
+    );
+  }
+}
   check(
     "分叉/命令结果读 session.id（带 sessionId 兼容回退；以前只读 sessionId ⇒ 永远「服务端没返回新会话」）",
     /data\?\.session\?\.id \?\? data\?\.session\?\.sessionId/.test(app) && /result\.session\.id \?\? result\.session\.sessionId/.test(app),
