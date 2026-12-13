@@ -1143,5 +1143,65 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("旁路渲染不重建父会话刻度轨道", messagesSrc.includes("if (!renderOverride) progressInvalidate();"));
 }
 
+// ---------- peek-mode-r1：非 live 不连 SSE / 只读提示行 / 发送即接管（静态接线；行为面在 test/web-model.mjs） ----------
+{
+  const sessionsSrc = read("web/sessions.js");
+  const composerSrc = read("web/composer.js");
+  const modelSrc = read("web/model.js");
+  const openFn = sessionsSrc.slice(sessionsSrc.indexOf("export async function openSession("), sessionsSrc.indexOf("export function bindSessions("));
+  const peekFn = sessionsSrc.slice(sessionsSrc.indexOf("export function applyPeek("), sessionsSrc.indexOf("export function becomeLive("));
+
+  // 1) 纯函数在 model.js，应用层不另写一套判定
+  check("peekState 在 model.js（可 node 单测）", /export function peekState\(detail\)/.test(modelSrc) && sessionsSrc.includes('peekState'));
+
+  // 2) openSession：先拿 detail 再决定连不连，不许无脑 connectStream
+  check("openSession 先取 GET /v1/sessions/:id（detail）", openFn.includes("api(`/v1/sessions/${id}`)"));
+  check("openSession 里没有裸 connectStream()（只能经 applyPeek 判 follow）", !/^\s*connectStream\(\);/m.test(openFn) && openFn.includes("applyPeek(peek)"));
+  check("peek 与历史并行（detailPromise 在历史 await 之前起）", openFn.indexOf("const peekPromise = api(") < openFn.indexOf("const hist = await api("));
+  check("detail 取不到不连也不报错（catch ⇒ null ⇒ 不连）", /const peekPromise = api\(`\/v1\/sessions\/\$\{id\}`\)[\s\S]{0,120}=> null,\s*\n\s*\);/.test(openFn));
+  check("切会话后不落过期回包（state.sessionId === id）", openFn.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);"));
+  // 复核 Finding-1：窗口内「发送即接管」过的会话不能被晚到的 peek 快照回滚（stopStream + 误弹「已接管」）
+  check("已接管（claimedFor）就跳过晚到的 peek 结论", openFn.includes("state.claimedFor !== id"));
+  check("becomeLive 记 claimedFor（与安卓 claimedLive 同口径）", /state\.claimedFor = state\.sessionId;/.test(sessionsSrc));
+  check("切会话清 claimedFor（同一 id 切回来也要重新判）", openFn.includes("state.claimedFor = null;"));
+  check("applyPeek：follow 才 connectStream，否则 stopStream", peekFn.includes("if (peek?.follow) {") && peekFn.includes("if (!state.stream) connectStream();") && peekFn.includes("stopStream();"));
+  // P1（复核）：桌面活写者（mode:owner）必须 follow（attach 零 spawn），只有 mode:viewer 才不连
+  check("peekState：follow = live 或 活桌面写者（mode:owner）；mode:viewer 不 follow",
+    /const desktopAttach = viewer\?\.alive === true && viewer\.mode === "owner";/.test(modelSrc)
+    && /const follow = live \|\| desktopAttach;/.test(modelSrc));
+  check("applyPeek 记 state.peeking（不是 follow 才算「只读打开中」）", peekFn.includes("state.peeking = !peek?.follow;"));
+  check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
+  check("切会话先清旧流与旧提示", /setStreamingUi\(false\);\s*\n\s*\/\/[^\n]*\n\s*state\.claimedFor = null;\s*\n\s*applyPeek\(null\);/.test(sessionsSrc));
+
+  // 3) 提示行：index.html 里在输入框上方，文案空就 hidden
+  check("index.html：#peek-note 紧贴 textarea#prompt 上方", /<p id="peek-note" class="peek-note" hidden><\/p>\s*<textarea id="prompt"/.test(html));  check("提示行在 footer.composer 内（输入区上方）", (() => {
+    const from = html.indexOf('<footer class="composer">');
+    const to = html.indexOf("</footer>");
+    const at = html.indexOf('id="peek-note"');
+    return from > 0 && at > from && at < to;
+  })());
+  check("applyPeek 落文案：空串就 hidden", peekFn.includes("note.textContent = peek?.note") && peekFn.includes("note.hidden = !peek?.note"));
+  check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
+
+  // 4) 发送即接管：claimed:true ⇒ toast + 切回 live；409 session_locked 不自吞
+  check("composer：响应 claimed:true ⇒ toast「已接管」+ becomeLive()", /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast\("已接管"\);\s*\n\s*becomeLive\(\);/.test(composerSrc));
+  // 复核 P2：服务端每一条成功 prompt 都回 claimed:true ⇒ toast 必须只在本端「只读打开中」时弹一次
+  check("composer：claimed 的 toast 有 state.peeking 守卫（不然每条消息都弹假「已接管」）",
+    /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast/.test(composerSrc));
+  check("claimed 分支只在成功响应上（在 await api(prompt) 之后、catch 之前）", (() => {
+    const post = composerSrc.indexOf("/prompt`");
+    const branch = composerSrc.indexOf("data?.claimed === true");
+    const catchAt = composerSrc.indexOf("toast(`发送失败：${err.message}`)");
+    return post > 0 && branch > post && catchAt > branch;
+  })());
+  check("composer 从 sessions.js 引入 becomeLive", /import \{[^}]*becomeLive[^}]*\} from "\.\/sessions\.js"/.test(composerSrc));
+  check("发送路径只有一处 prompt POST（再开第二条就红）", (composerSrc.match(/\/v1\/sessions\/\$\{[^}]+\}\/prompt/g) ?? []).length === 1);
+  check("becomeLive 重新接流（接流走 applyPeek 同一条路）", sessionsSrc.includes("export function becomeLive()") && sessionsSrc.slice(sessionsSrc.indexOf("export function becomeLive(")).includes('follow: true'));
+  check("409 session_locked 不被吞（发送错误仍是 toast 发送失败）", composerSrc.includes("toast(`发送失败：${err.message}`)"));
+
+  // 5) 不碰渲染链路（本条车道不重写 #messages）
+  check("openSession 不重建 #messages 渲染链路（无 renderItemsInto/新渲染入口）", !openFn.includes("renderItemsInto") && openFn.includes("renderMessages();"));
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

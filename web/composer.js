@@ -13,7 +13,7 @@ import {
 import { api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
-import { loadSessions, openSession, setSubText } from "./sessions.js";
+import { becomeLive, loadSessions, openSession, setSubText } from "./sessions.js";
 import {
   attachmentsFor,
   draftKeyOf,
@@ -381,6 +381,15 @@ export async function send() {
     renderAttachments();
     // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
     if (data?.disposition === "queued") toast("已排队（正在生成）");
+    // 只读会话里发送 = 自己接管（peek-mode-r1）：服务端把 owner 指针升级成 owner 并回 claimed，
+    // 本端从此是实时方（becomeLive 已有流时只收提示行，不重连）。
+    // 真冲突是 409 session_locked，走 catch。服务端对每条成功 prompt 都回 `claimed:true`，
+    // 所以「已接管」只在**本来就只读**（state.peeking，这次没连流）时弹一次；
+    // 否则正常实时会话、或桌面 attach 的会话都会每发一条都弹一次假提示。
+    if (data?.claimed === true) {
+      if (state.peeking) toast("已接管");
+      becomeLive();
+    }
     setStreamingUi(true);
   } catch (err) {
     // 发送失败：乐观气泡必须删掉（服务端没收到这条，留着就是假消息）

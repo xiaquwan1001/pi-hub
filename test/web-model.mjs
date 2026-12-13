@@ -34,6 +34,10 @@ import {
   modelValueCandidates,
   parseCollapsedGroups,
   parseProcessFolded,
+  PEEK_NOTE_DESKTOP,
+  PEEK_NOTE_IDLE,
+  PEEK_NOTE_VIEWER,
+  peekState,
   pickSessionModel,
   processFoldLabel,
   sessionTitle,
@@ -996,6 +1000,43 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     && notifyTagOf("[pi:handoff] 半角括号") === null
     && notifyTagOf("【pi:handoff:kickoff:extra】多一个冒号") === null);
   check("notifyTagOf：标签不在开头 ⇒ null（正文里提到不算）", notifyTagOf("前言【pi:handoff】后置") === null);
+}
+
+// ---------- peek-mode-r1：只看一眼不该拉起 pi（`GET /v1/sessions/:id` → 连不连流） ----------
+{
+  // live：自己就是 owner，输入区不挂提示行，行为与改动前一致
+  const live = peekState({ live: true, session: { id: "s1" }, viewer: { pid: 4242, alive: true, mode: "owner" } });
+  check("peekState：live ⇒ live/非只读/无提示", live.live === true && live.readOnly === false && live.note === "");
+  check("peekState：live 时 viewer 原样转出（mode 缺省按 owner）", live.viewer?.pid === 4242 && live.viewer?.alive === true && live.viewer?.mode === "owner");
+
+  // 另一处打开（mode:"viewer"）：只读 + 「发送即接管」。这是本轮的核心文案口径
+  const peeked = peekState({ live: false, viewer: { pid: 777, alive: true, mode: "viewer" } });
+  check("peekState：非 live + viewer ⇒ readOnly + 只读文案（且不连流）", peeked.readOnly === true && peeked.note === PEEK_NOTE_VIEWER && peeked.follow === false);
+  check("peekState：只读文案说清「另一处打开」与「发送即接管」", peeked.note.includes("另一处打开") && peeked.note.includes("发送即接管"));
+  check("peekState：viewer 模式透出（不是被当 owner 吞掉）", peeked.viewer?.mode === "viewer" && peeked.viewer?.pid === 777);
+
+  // 非 live 且没有 viewer（进程没跑 / 老服务端没有 viewer 字段）：退化成「未运行」，不谎称另一处打开
+  const idle = peekState({ live: false });
+  check("peekState：非 live 无 viewer ⇒ 未运行文案（老服务端降级）", idle.readOnly === true && idle.viewer === null && idle.note === PEEK_NOTE_IDLE);
+  check("peekState：未运行文案不冒充接管", !idle.note.includes("接管") && idle.note.includes("未运行"));
+
+  // viewer 存在但字段缺失/坏值：结构稳定（不抛、不造假 pid）
+  const thin = peekState({ live: false, viewer: {} });
+  check("peekState：viewer 字段缺失 ⇒ pid=null / alive=false / mode=owner", thin.viewer?.pid === null && thin.viewer?.alive === false && thin.viewer?.mode === "owner");
+  check("peekState：viewer 坏值不编 pid", peekState({ live: false, viewer: { pid: "x", mode: "viewer" } }).viewer?.pid === null);
+  // 桌面在写（活 mode:owner）⇒ **要连**（attach 零 spawn，既有能力），文案也不是「发送即接管」
+  const desktop = peekState({ live: false, viewer: { pid: 9, alive: true, mode: "owner" } });
+  check("peekState：桌面在写 ⇒ follow=true（attach 零 spawn，必须实时跟随）", desktop.follow === true && desktop.live === false && desktop.readOnly === true);
+  check("peekState：桌面在写的文案是「实时跟随（只读）」而不是「发送即接管」", desktop.note === PEEK_NOTE_DESKTOP && desktop.note.includes("实时跟随") && !desktop.note.includes("接管"));
+  check("peekState：mode:viewer 不 follow（/events 会 404 not_live）", peeked.follow === false);
+  check("peekState：指针过期（alive:false）退化成未运行（不冒充接管）", peekState({ live: false, viewer: { pid: 9, alive: false, mode: "viewer" } }).note === PEEK_NOTE_IDLE);
+
+  // 坏入参：null / undefined / 非对象 / 字符串 live ⇒ 一律按「不能连」降级（宁可不实时，不拉起 pi）
+  for (const bad of [null, undefined, {}, { live: "true" }, { live: 1 }, "nope", 7]) {
+    const s = peekState(bad);
+    check(`peekState：坏入参 ${JSON.stringify(bad) ?? String(bad)} ⇒ live=false / readOnly=true / 不连流`, s.live === false && s.readOnly === true && s.follow === false);
+  }
+  check("peekState：数组/非对象 viewer 当没有（不把字符串解构出脏字段）", peekState({ live: false, viewer: "live" }).viewer === null);
 }
 
 // ---------- r7-subagent-panel V1 徽标 / V2 面板（纯函数：文案与降级判定） ----------

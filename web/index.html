@@ -122,6 +122,9 @@
         <div id="attachments" class="attachments" hidden></div>
         <div id="ui-requests" class="ui-requests" hidden></div>
         <div id="slash" class="slash" hidden role="listbox" aria-label="命令补全"></div>
+        <!-- 只读提示（peek-mode-r1）：会话不 live 时常驻一行，说清「为什么没有实时 / 发送会怎样」。
+             文案由 model.js#peekState 给（sessions.js#applyPeek 落地），空串就整行 hidden。 -->
+        <p id="peek-note" class="peek-note" hidden></p>
         <textarea id="prompt" rows="1" placeholder="发消息…（Shift+Enter 换行；/ 调命令）" spellcheck="false"></textarea>
         <div class="composer-row">
           <label class="select" title="模型">

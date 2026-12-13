@@ -575,6 +575,47 @@ export function insertSessionRow(sessions, row) {
   return [row, ...list.filter((r) => r?.id !== row.id)];
 }
 
+// ---------- peek：这会话能不能实时（peek-mode-r1） ----------
+
+/** 另一处打开（owner 指针 `mode:"viewer"`）时的输入区提示：只读，发送即接管。 */
+export const PEEK_NOTE_VIEWER = "只读（另一处打开）· 发送即接管";
+/** 桌面正在写（活 `mode:"owner"` 指针、hub 还没 attach）：**能实时跟随**（attach 零 spawn），但本端不是写者。 */
+export const PEEK_NOTE_DESKTOP = "桌面正在写 · 实时跟随（只读）";
+/** 进程没运行时的提示：这条消息发出去会把 pi 拉起来（不是接管别人的）。 */
+export const PEEK_NOTE_IDLE = "未运行 · 发送即启动";
+
+/**
+ * `GET /v1/sessions/:id` 详情 → 「能不能连 `/events`」的结论（peek-mode-r1 纯函数）。
+ *
+ * `/events` 在服务端是 live-only 路由（`requireLive()`）：**没有活指针**时连上去会 spawn pi 并抢
+ * owner，用户只想「看一眼」时不该付这个代价。但两种情况连上去零 spawn、而且必须连：
+ * `live:true`（hub 在跑）与 `viewer{alive:true, mode:"owner"}`（桌面在写 ⇒ attach 只读跟随，
+ * 丢了就是「桌面在写的会话网页不再实时」）。只有显式 `mode:"viewer"` 才不连（回 `404 not_live`）。
+ * `viewer` 是服务端**只增**字段，老服务端没有 ⇒ `viewer:null` 降级成「未运行」；`mode` 缺省按
+ * `"owner"`（0.5.x 指针只有 pid）；缺字段/坏入参一律稳定降级，不抛。
+ *
+ * @param {any} detail
+ * @returns {{live:boolean, follow:boolean, viewer:{pid:number|null, alive:boolean, mode:"owner"|"viewer"}|null, readOnly:boolean, note:string}}
+ */
+export function peekState(detail) {
+  const live = detail?.live === true;
+  const raw = detail?.viewer && typeof detail.viewer === "object" ? detail.viewer : null;
+  const viewer = raw
+    ? {
+        pid: Number.isFinite(Number(raw.pid)) ? Number(raw.pid) : null,
+        alive: raw.alive === true,
+        mode: raw.mode === "viewer" ? "viewer" : "owner",
+      }
+    : null;
+  // 能连 `/events` 的充分条件（两条都不会 spawn）：hub 自己有会话，或活着的桌面写者（attach）。
+  const desktopAttach = viewer?.alive === true && viewer.mode === "owner";
+  const follow = live || desktopAttach;
+  const readOnly = !live;
+  // live 时不挂提示行（自己就是 owner，发送不是接管）；活指针分两档文案；否则「未运行」。
+  const note = live ? "" : viewer?.alive ? (desktopAttach ? PEEK_NOTE_DESKTOP : PEEK_NOTE_VIEWER) : PEEK_NOTE_IDLE;
+  return { live, follow, viewer, readOnly, note };
+}
+
 // ---------- 插件注入消息的标签（pi-plugins `notifyTag`，语法已冻结） ----------
 //
 // PLAN §6.5：插件注入的消息一律以 `【pi:<source>[:<kind>]】` 开头（如 `【pi:handoff:kickoff】`），

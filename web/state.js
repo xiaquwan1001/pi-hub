@@ -184,6 +184,13 @@ export const state = {
   stream: null,
   /** 链路是否活着（`onState("open")` 为真）：断线期间才打 `/lease` 续租。 */
   streamUp: false,
+  /**
+   * 当前会话是否「只读打开中」（peek-mode-r1：`detail` 说不能连 /events）。
+   * 发送成功（服务端 `claimed:true`）时据此决定要不要弹「已接管」—— 已经实时/桌面 attach 时不弹。
+   */
+  peeking: false,
+  /** 已经「发送即接管」过的会话 id：晚到的 peek 快照不许再把刚接上的流停掉（与安卓 claimedLive 同口径）。 */
+  claimedFor: null,
   /** 断线期间的 /lease 续租定时器与目标会话。 */
   leaseTimer: null,
   leaseSessionId: null,

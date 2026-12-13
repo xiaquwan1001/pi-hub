@@ -1436,6 +1436,15 @@ select:focus {
   text-overflow: ellipsis;
 }
 
+/* 只读提示行（peek-mode-r1）：输入区上方一行，解释「没有实时 / 发送会怎样」，不靠静默 */
+.peek-note {
+  margin: 0;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-dim);
+}
+
 .composer textarea {
   resize: none;
   max-height: 40dvh;

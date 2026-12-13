@@ -2,7 +2,7 @@
 // 抽屉/面包屑怎么画在 web/drawer.js（这里只做转出，见下方 export）。
 
 import { $, HISTORY_PAGE_SIZE, state, store, STORE_KEYS } from "./state.js";
-import { api, connectStream, refreshStats, toast } from "./net.js";
+import { api, connectStream, refreshStats, stopStream, toast } from "./net.js";
 import { patchItem, renderMessages } from "./messages.js";
 import {
   loadHistoryCache,
@@ -26,6 +26,7 @@ import {
   normalizeWorkspacePath,
   olderSessionsQuery,
   oldestEntryId,
+  peekState,
   pickSessionModel,
   processFoldLabel,
   sessionTitle,
@@ -271,6 +272,39 @@ export function applySession(session) {
   setModelPlaceholder($("model-select"), "默认");
 }
 
+/**
+ * 把 `peekState` 的结论落到界面与链路（peek-mode-r1）：提示行 + SSE 一起定。
+ *
+ * `follow` 才 `connectStream()`：没活指针时会话连 `/events` 会被服务端 `requireLive()`
+ * **spawn 出 pi 并抢 owner**；而 `live`（hub 在跑）与桌面活写者（attach 分支）都是零 spawn。
+ * 不 `follow` 就只走 `/history`（本来就不 spawn），顺手停掉上一个会话留下的流。
+ * `peek` 为 null（detail 拿不到）也按不连处理：宁可不实时，也不为一个只看一眼的会话拉起 pi。
+ */
+export function applyPeek(peek) {
+  const note = $("peek-note");
+  if (note) {
+    note.textContent = peek?.note ?? "";
+    note.hidden = !peek?.note;
+  }
+  // 「只读打开中」= 这次没连流：发送时的「已接管」提示只在这个状态下弹一次。
+  state.peeking = !peek?.follow;
+  if (peek?.follow) {
+    // 已经有流就不再起第二条：becomeLive 在已实时时只收提示行（两路 SSE 会让 seq 去重看到双源）
+    if (!state.stream) connectStream();
+    return;
+  }
+  stopStream();
+}
+
+/** 发送时被服务端认领（响应 `claimed:true`）：本端从现在起能收实时，接上流并收掉只读提示。
+ *  幂等：已经实时（已有 SSE 控制器）时不会重连，只把提示行收掉。 */
+export function becomeLive() {
+  if (!state.sessionId) return;
+  // 本端已接管：晚到的 peek 快照（切会话时先落 null、等历史回来才落真结论）不许再回滚成只读。
+  state.claimedFor = state.sessionId;
+  applyPeek({ live: true, follow: true, viewer: null, readOnly: false, note: "" });
+}
+
 export async function openSession(id) {
   state.sessionId = id;
   // ui-r18 T3（X7）：切会话 = 一次客户端交互 ⇒ 把该会话的工作区提到交互顺序最前。
@@ -301,6 +335,9 @@ export async function openSession(id) {
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   hideSlash();
   setStreamingUi(false);
+  // 上一个会话的流与只读提示立刻清掉：peek 结论要等 detail 回来（会话切走就不落）
+  state.claimedFor = null;
+  applyPeek(null);
   $("session-title").textContent = id.slice(0, 8);
   $("session-title").title = id;
   setSubText("");
@@ -329,6 +366,13 @@ export async function openSession(id) {
     renderMessages();
   }
 
+  // 「能不能实时」与历史并行拿（peek-mode-r1）：`/v1/sessions/:id` 给 `live` + 只增字段
+  // `viewer`，判定必须先于 `connectStream()`（见 applyPeek）。取不到就当「不连」，不报错。
+  const peekPromise = api(`/v1/sessions/${id}`).then(
+    (detail) => peekState(detail),
+    () => null,
+  );
+
   try {
     const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
     const fresh = hist?.messages ?? [];
@@ -353,7 +397,10 @@ export async function openSession(id) {
     // 有缓存就继续用缓存，只是提示拿不到最新（不让整屏变空）。
     toast(`历史加载失败：${err.message}`);
   }
-  connectStream();
+  // 历史回来后再落 peek 结论：切走了就不落（state.sessionId 已是别人的）；
+  // 期间已经「发送即接管」过（state.claimedFor === id）也不落：peek 只是打开那一刻的快照。
+  const peek = await peekPromise;
+  if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);
   refreshStats();
   loadThinking(id).catch(() => {});
   // 全局检查点（刻度）：与历史分页并行拉，晚到也不影响首屏
