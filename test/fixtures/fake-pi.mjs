@@ -21,7 +21,9 @@ if (spawnLog) fs.appendFileSync(spawnLog, `${process.pid}\n`);
 
 /** 各命令的假响应：形状与 pi 的最小可用子集一致（`LiveSession.start()` 只读这几个字段）。 */
 function respond(type) {
-  if (type === "get_state") return { sessionFile: null, sessionName: null, model: null, messageCount: 0, isStreaming: false };
+  // `get_state().sessionFile` 的真实形状：**相对 pi 自己的 cwd**（`cwd/.pi/sessions/x.jsonl`）。
+  // 需要覆盖「hub 把它当绝对路径用」的回归时用 `FAKE_PI_SESSION_FILE` 注入一个相对路径。
+  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model: null, messageCount: 0, isStreaming: false };
   if (type === "prompt" || type === "follow_up") return { disposition: "steer" };
   return {};
 }

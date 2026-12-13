@@ -5,6 +5,30 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.38.1 — 2026-12-13（修：交接/新建的 live 会话网页打开空白）
+
+**用户 2026-12-13 报**：y700 那个 `T133` 会话交接以后，**原会话在 web 里打不开**（点进去内容区一片空白，
+其它会话正常）。本机复现：`GET /v1/sessions/<id>/history` 卡满 10 s 后 500
+（`error ... Error: timeout waiting for get_messages`），会话文件 9.9 MB / 885 行、全部完整行。
+
+**根因**：pi 的 `get_state().sessionFile` 是**相对它自己 cwd** 的路径（`.pi/sessions/<ts>_<id>.jsonl`），
+hub 进程的 cwd 是另一个目录。hub 原样存下它之后：
+
+- `GET /history` 用这个相对路径 `readHistory` ⇒ 在 **hub 的 cwd** 下 ENOENT ⇒ 空读被当成「文件还没落盘」⇒
+  退回 RPC `get_messages`（大数据量下 10 s 超时 ⇒ 500 ⇒ 网页空白）；
+- 同一条相对路径让 `/marks` 读到 0 个刻度、`readFilePreview` 拿不到列表标题、`readOwner` 找错指针位置
+  （判活静默失效，属潜在双写风险面）。
+
+**修法**：`pi-session.mjs#resolveSessionFile(cwd, file)` —— 相对路径按**会话 cwd** 解析成绝对路径
+（已是绝对的保持原样），在 `LiveSession` 构造、`get_state` 落状态、`rekey`（fork/clone）三处统一归一；
+`snapshot()`/`/v1/sessions/:id` 从此只发绝对路径。
+
+**门**：新增 `test/session-file-path.mjs` 7 条（纯函数 4 + 真起 LiveSession/假 pi 回相对路径 3；把
+`resolveSessionFile` 换回原样 ⇒ 5 条红，是阴性控制），已接进 `gate.sh --fast` 与 CI（Linux runner）。
+
+**生效条件**：这是服务端修复，本机正在跑的 hub 仍是旧进程 ⇒ 重启 `pi-hub` 后才对**已存在**的 live 会话生效
+（新会话立刻生效；网页端无改动）。
+
 ## v0.38.0 — 2026-12-13（看一眼不再抢会话：owner 指针 `mode:viewer` / 发送即接管）
 
 **用户 2026-12-13 报**：在 hub Web 里只点进一个会话看一眼，该会话就被标记为活跃并进入写保护

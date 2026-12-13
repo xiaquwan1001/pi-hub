@@ -76,6 +76,8 @@ jobs:
             node test/session-owner.mjs
             # peek-mode-r1 行为面：viewer 活不 spawn / 指针锁与锁残骸 / 接管后现读（真服务端 + 假 pi）
             node test/peek-mode.mjs
+            # 相对 sessionFile 归一（交接后原会话网页空白）
+            node test/session-file-path.mjs
           fi
           node test/install.mjs
           node test/systemd-smoke.mjs

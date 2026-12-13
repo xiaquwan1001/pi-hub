@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
@@ -7,6 +8,23 @@ import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
+
+/**
+ * pi 的 `get_state()` / `fork` 回给 hub 的 `sessionFile` 是**相对 pi 自己的 cwd** 的
+ * （`cwd=/home/u/proj` ⇒ `.pi/sessions/<ts>_<id>.jsonl`）。hub 进程的 cwd 是**另一个目录**，
+ * 直接拿它去 `readHistory` / `readOwner` / 读预览都会 ENOENT，而这个空读会被当成「文件还没落盘」：
+ * 表现是 live 会话 `GET /history` 退化成 RPC `get_messages`（大数据量下 10 s 超时 ⇒ 网页打开
+ * 原会话一片空白），以及 owner 指针判活/预览静默失效。所以进 LiveSession 之前一律按会话
+ * `cwd` 解析成绝对路径（已经是绝对的保持原样）。
+ * @param {string|null|undefined} cwd 会话工作目录（pi 子进程的 cwd）
+ * @param {string|null|undefined} file pi 报告的会话文件
+ * @returns {string|null}
+ */
+export function resolveSessionFile(cwd, file) {
+  if (!file) return null;
+  if (path.isAbsolute(file)) return file;
+  return path.resolve(cwd || process.cwd(), file);
+}
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -128,7 +146,8 @@ export class LiveSession {
      * 没落盘 / 刚落盘还没写用户消息的 live 行拿不到文件里的 `preview`，只能靠这里。
      */
     this.firstUserText = null;
-    this.sessionFile = opts.sessionFile ?? null;
+    // 见 `resolveSessionFile`：相对路径按会话 cwd 归一，否则 hub 在自己的 cwd 下读不到文件。
+    this.sessionFile = resolveSessionFile(this.cwd, opts.sessionFile ?? null);
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
@@ -243,13 +262,13 @@ export class LiveSession {
       failure.statusCode = 400;
       throw failure;
     }
-    this.sessionFile = state.sessionFile ?? this.sessionFile;
+    this.sessionFile = resolveSessionFile(this.cwd, state.sessionFile ?? this.sessionFile);
     // 续会话：pi 不会重放首条用户消息，从会话文件头部补一份（列表标题用，只读不写）。
     this.adoptFirstUserText();
     this.state = {
       ...this.state,
       status: "idle",
-      sessionFile: state.sessionFile ?? null,
+      sessionFile: resolveSessionFile(this.cwd, state.sessionFile ?? null),
       sessionName: state.sessionName ?? this.name,
       model: state.model ?? null,
       messageCount: state.messageCount ?? 0,
@@ -545,7 +564,8 @@ export class LiveSession {
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
     this.id = id;
-    this.sessionFile = sessionFile ?? this.sessionFile;
+    // fork/clone 之后 pi 报的**还是它自己 cwd 下的相对路径**：同样按（新的）cwd 归一。
+    this.sessionFile = resolveSessionFile(cwd ?? this.cwd, sessionFile) ?? this.sessionFile;
     this.name = name ?? this.name;
     this.cwd = cwd ?? this.cwd;
     this.state.sessionFile = this.sessionFile;
