@@ -94,10 +94,10 @@
       </div>
 
       <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置。
-           同一排还有「⤒ 最早」：进度滑块拖到轨顶撞的就是这里（DRAFT history-reach-r1 §2）。 -->
+           「到最早」不放这一排 —— 入口只有底部常驻按钮「↑ 最早」（`#btn-jump-oldest`，与「↓ 最新」对称）：
+           这一排会随会话切换出现/消失，和常驻按钮同时挂着就是两个同一个动作的按钮（2026-12-13 用户报）。 -->
       <div id="history-more" class="history-more" hidden>
         <button id="btn-load-history" type="button">加载更早</button>
-        <button id="btn-history-oldest" type="button" title="一次加载到会话最早">⤒ 最早</button>
       </div>
 
       <main id="messages" class="messages" tabindex="0"></main>

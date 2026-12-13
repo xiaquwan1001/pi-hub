@@ -697,15 +697,13 @@ export function renderHistoryMore() {
     btn.disabled = state.historyLoadingOlder;
     btn.textContent = state.historyLoadingOlder ? "加载中…" : `加载更早（${loaded}/${state.historyTotal}）`;
   }
-  const oldestBtn = $("btn-history-oldest");
-  if (oldestBtn) {
-    oldestBtn.hidden = !oldest;
-    oldestBtn.disabled = state.historyLoadingOlder;
-  }
-  // 常驻「↑ 最早」用同一个 `oldest` 判据（reviewer P2：全量已在手时不该还挂着可点的按钮、
-  // 点一下白拉一次全量）。
+  // 「到最早」只有一个入口：底部常驻「↑ 最早」，用 `oldest` 判据显隐（reviewer P2：全量已在手时
+  // 不该还挂着可点的按钮、点一下白拉一次全量）。历史行里不再放第二颗（用户 2026-12-13 报「两个按钮」）。
   const jumpOldestBtn = $("btn-jump-oldest");
-  if (jumpOldestBtn) jumpOldestBtn.hidden = !oldest;
+  if (jumpOldestBtn) {
+    jumpOldestBtn.hidden = !oldest;
+    jumpOldestBtn.disabled = state.historyLoadingOlder;
+  }
 }
 
 /**
@@ -780,7 +778,6 @@ export function bindTimeline() {
   });
   // 「加载更早」按钮与上翻触底是同一入口（都走 loadOlderHistory；分页状态由 historyHasMore 判）
   $("btn-load-history").addEventListener("click", () => loadOlderHistory());
-  // 「⤒ 最早」（历史行里那颗）与「↑ 最早」（常驻那颗）同一个动作：一次全量到会话开头
-  $("btn-history-oldest").addEventListener("click", () => jumpToOldest());
+  // 「↑ 最早」（底部常驻，唯一入口）：一次全量到会话开头
   $("btn-jump-oldest").addEventListener("click", () => jumpToOldest());
 }
