@@ -5,7 +5,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, invalidateSessionScan, listSessions, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -1920,6 +1920,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // 回显的是「真生效了吗」：老客户端不发/不看不受影响，新 CLI 靠它区分
         // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
         // 新会话广播（resume 已知会话不重复发「新增」）：其它客户端的抽屉靠它即时看到新行。
+        // 新会话还没有落盘（首轮未写）或刚落盘不到 3 s：让扫描下次真读盘，别的客户端刷新才看得见。
+        if (!entry) invalidateSessionScan();
         if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
         return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
       }
@@ -2284,6 +2286,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const live = registry.get(sessionId);
           if (live) live.stop("deleted");
           if (url.searchParams.get("delete") === "1") {
+            // 先失效：刚建不到 3 s 的会话还不在扫描快照里，`findSession` 命中旧缓存就会「假删」
+            //（回 `file:false` 但文件还在，3 s 后复活）。
+            invalidateSessionScan();
             const entry = findSession(sessionId);
             if (entry) {
               // 只读判活：其它活进程（桌面 TUI / 别的 hub）正写这个会话时，删文件 = 不可恢复的数据丢失。
@@ -2297,6 +2302,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
               }
               fs.rmSync(entry.file, { force: true });
             }
+            // 删完再失效：紧接着的 GET /v1/sessions、/v1/workspaces（客户端删后必刷）必须读到真相，
+            // 不许回放删除前的 3 s 快照（否则网页抽屉把死行原样画回来，只能等缓存过期 + F5）。
+            invalidateSessionScan();
             return json(res, 200, { deleted: true, file: Boolean(entry) });
           }
           return json(res, 200, { stopped: Boolean(live) });

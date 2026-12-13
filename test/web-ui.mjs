@@ -1199,6 +1199,11 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("becomeLive 重新接流（接流走 applyPeek 同一条路）", sessionsSrc.includes("export function becomeLive()") && sessionsSrc.slice(sessionsSrc.indexOf("export function becomeLive(")).includes('follow: true'));
   check("409 session_locked 不被吞（发送错误仍是 toast 发送失败）", composerSrc.includes("toast(`发送失败：${err.message}`)"));
 
+  // 6) 删除会话（2026-12-13 用户报「删了列表还有它」）：本地先摘行 + 检查 file 字段
+  check("deleteSession 本地摘除该行（state.sessions 过滤，不等下一次 refetch）", /state\.sessions = state\.sessions\.filter\(\(row\) => row\?\.id !== id\)/.test(read("web/actions.js")));
+  check("deleteSession 检查 DELETE 响应的 file 字段（file:false 不许报「已删除」）", /fileDeleted = res\?\.file !== false/.test(read("web/actions.js")));
+  check("pruneSessionRow 同减 sessionTotal（否则「加载更早（40/1200）」长期偏 1）", /state\.sessionTotal = Math\.max\(0, \(state\.sessionTotal \?\? before\) - 1\)/.test(read("web/actions.js")));
+
   // 5) 不碰渲染链路（本条车道不重写 #messages）
   check("openSession 不重建 #messages 渲染链路（无 renderItemsInto/新渲染入口）", !openFn.includes("renderItemsInto") && openFn.includes("renderMessages();"));
 }

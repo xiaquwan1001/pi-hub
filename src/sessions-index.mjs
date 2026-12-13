@@ -43,6 +43,21 @@ export function parentSessionIdOf(value) {
 
 /** @type {{at:number, entries:any[]}} */
 let cache = { at: 0, entries: [] };
+
+/**
+ * 让下一次目录扫描真的读盘（本进程刚新建 / 删除 / fork 过会话文件时调）。
+ *
+ * 为什么要它：`scanSessions()` 有 3 s TTL（`CACHE_TTL_MS`），而 `findSession` / `listSessions` /
+ * `countSessions` / `/v1/workspaces` 全走这一份快照。删除只改磁盘、不动缓存的话：
+ *   - 客户端删除后**立刻** `GET /v1/sessions` 会拿到删除前的旧行（web 端 getAll 刷一次就又把死行画回来，
+ *     只能等缓存过期+F5 —— 用户 2026-12-13 报的「删了列表还有 / 还能对空工作区操作」）；
+ *   - 更险的是 `findSession` 也吃缓存：刚建不到 3 s 的会话还不在快照里 ⇒ `?delete=1` 会
+ *     `{deleted:true, file:false}` **静默不删文件**，3 s 后它又「复活」。
+ * 只清目录快照（`fileCache`/解析缓存按 file+mtime 键，删掉的文件不会被误用）。
+ */
+export function invalidateSessionScan() {
+  cache = { at: 0, entries: [] };
+}
 /** file -> {mtimeMs, size, meta} */
 const fileCache = new Map();
 /**

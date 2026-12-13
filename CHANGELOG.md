@@ -5,6 +5,34 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.38.2 — 2026-12-13（修：删了会话列表还有它 / 空工作区还能操作，只有 F5 才对）
+
+**用户 2026-12-13 报**：web 删一个会话后抽屉里还有它，甚至能对已经空掉（其实已删）的工作区继续操作，
+只有 F5 才正确。子代理实测（临时 hub + 临时会话库）：
+
+- `DELETE …?delete=1` 写盘是对的（`200 {deleted:true,file:true}`，文件确实没了）；
+- 但 `scanSessions()` 有 **3 s TTL**（`src/sessions-index.mjs`），`findSession`/`listSessions`/`countSessions`/
+  `/v1/workspaces` 全吃这一份快照，而删除**不失效缓存** ⇒ 客户端删后那一发 `GET /v1/sessions`
+  （`web/actions.js` 里紧跟着的一次 `loadSessions()`）拿回删除前的旧行，抽屉把死行/死组原样画回去，
+  之后没有任何轮询兜底 ⇒ 只能等缓存过期后 F5。实测：删后 +2 ms 读仍含 victim，+3206 ms 才不含。
+- 同根因的第二个坑（更险）：`findSession` 也吃缓存 ⇒ **刚建不到 3 s 的会话**调 `?delete=1` 会回
+  `{deleted:true, file:false}` **静默不删文件**，3 s 后这条会话「复活」。
+
+**修法**
+
+- 服务端：新增 `sessions-index.mjs#invalidateSessionScan()`（清目录快照，`fileCache`/解析缓存按 file+mtime
+  键不受影响）；`DELETE …?delete=1` **删前**（防假删）与**删后**（防旧列表）各调一次；`POST /v1/sessions`
+  新建成功后也调一次（别的客户端刷新才看得见刚建的会话）。
+- 前端：`deleteSession()` 拿到响应后**本地先摘除**该行/该组（`state.sessions` 过滤 + `sessionTotal` 同减 +
+  `renderDrawer()`），并检查响应的 `file` 字段——`file:false` 时提示「会话已停止，但没找到会话文件」，
+  不再骗用户「已删除」。
+- 扫描成本实测：1200 个会话文件强制重扫 **5.2 ms**（缓存命中 0.002 ms），每删一条多一次可忽略。
+
+**门**：新增 `test/web-delete.mjs` 8 条（真 hub + 临时会话库，不 spawn pi）：删后立刻 `GET /v1/sessions`
+与 `/v1/workspaces` 都不含它、两个文件真没了、缓存之后才建的新会话也不许假删（`file:true`）+ 两条源码不变量。
+**阴性控制**：把 DELETE 的两处 `invalidateSessionScan()` 删掉 ⇒ 5 条红（`listed=true`、工作区 `sessions=1`、
+假删 `file:false`）。已接进 `gate.sh --fast` 与 CI。
+
 ## v0.38.1 — 2026-12-13（修：交接/新建的 live 会话网页打开空白）
 
 **用户 2026-12-13 报**：y700 那个 `T133` 会话交接以后，**原会话在 web 里打不开**（点进去内容区一片空白，

@@ -237,9 +237,13 @@ export async function deleteSession(target = state.sessionId) {
   const id = target;
   const label = state.sessions.find((s) => s.id === id)?.name || (id === state.sessionId ? state.session?.name : null) || id.slice(0, 8);
   if (!window.confirm(`删除会话「${label}」？会话文件会一并删除，不可恢复。`)) return;
+  let fileDeleted = true;
   try {
-    await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
-    toast("会话已删除");
+    const res = await api(`/v1/sessions/${encodeURIComponent(id)}?delete=1`, { method: "DELETE", body: {} });
+    // `file:false` = 服务端没找到会话文件（只停了 live 会话）：不能说「已删除」，否则用户以为没事，
+    // 刷新后它又出现（旧版 3 s 扫描缓存还会让「刚建的会话」走这条假删路径）。
+    fileDeleted = res?.file !== false;
+    toast(fileDeleted ? "会话已删除" : "会话已停止，但没找到会话文件（列表已刷新，若还在请再删一次）");
   } catch (err) {
     if (err.code === "session_locked") showError("会话被其它进程占用，先关闭它再删除");
     else showError(`删除失败：${err.message}`);
@@ -249,6 +253,9 @@ export async function deleteSession(target = state.sessionId) {
   // 留着只会在 localStorage / 内存里积垃圾，重启 App 也没有那个会话可切回去。
   unstore(draftStorageKey(id));
   dropDraftAttachments(id);
+  // 本地先摘掉这一行/这一组（乐观更新）：服务端删除与随后的 `loadSessions()` 之间不再有
+  // 「点了删除但行还挂着」的空窗；`sessionTotal` 同减（`加载更早（40/1200）` 不会长期偏 1）。
+  pruneSessionRow(id);
   if (id !== state.sessionId) {
     // 删的不是当前会话：只重拉列表（顺带刷新 /v1/workspaces 计数），不动当前视图
     await loadSessions().catch(() => {});
@@ -256,6 +263,20 @@ export async function deleteSession(target = state.sessionId) {
     return;
   }
   await resetSessionView();
+}
+
+/**
+ * 从抽屉的本地状态里摘掉一条会话（删除后的乐观更新）：`state.sessions` / 计数 / 工作区组头数字。
+ *
+ * 为什么需要：服务端删文件 → 客户端 `loadSessions()` 之间隔着一次网络往返，旧口径下这段时间
+ * 已删的行（和它所在的工作区组）还在 DOM 里，用户能对「空工作区」继续操作；服务端 3 s 扫描缓存
+ * 命中时这一步甚至会把死行原样画回来（现在是服务端失效缓存 + 这里的本地摘除双保险）。
+ */
+function pruneSessionRow(id) {
+  const before = state.sessions.length;
+  state.sessions = state.sessions.filter((row) => row?.id !== id);
+  if (state.sessions.length !== before) state.sessionTotal = Math.max(0, (state.sessionTotal ?? before) - 1);
+  renderDrawer();
 }
 
 /** 当前会话已不存在（被删）时的视图复位：关流、清消息区，回到最新一条会话或空态。 */
