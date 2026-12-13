@@ -1,0 +1,348 @@
+// 视图几何与本地偏好（菜单落点 / 路径标签 / 折叠态 / 会话与历史分页游标 / 历史缓存键 / 字号主题 / 朗读文本）。
+// 拆自 web/model.js：都是「读得懂 localStorage 与几何、但不碰 DOM」的纯函数，自成一组；orphan 回归性由 model.js 的兼容转出保证可达。
+"use strict";
+
+/**
+ * 锚定菜单的落点（F1）：菜单必须从**被点的那一个按钮**旁长出，且永不出窗口。
+ * 顺序：左窄栏（图标栏）里右缘对齐会溢出左边 ⇒ 从按钮右侧长出；否则优先下方，
+ * 下方放不下就上翻，仍放不下就夹在视口内（clamp）。
+ * 纯函数，交给 `test/web-model.mjs` 用假矩形验算；实际测量在 app.js 的 openMenuAt()。
+ * @param {{left:number,right:number,top:number,bottom:number}} anchorRect
+ * @param {{width:number,height:number}} menuSize
+ * @param {{width:number,height:number}} viewport
+ * @param {number} [gap] 菜单与按钮之间的缝（px）
+ * @returns {{left:number,top:number,placement:"right"|"below"|"above"|"clamped"}}
+ */
+export function menuPlacement(anchorRect, menuSize, viewport, gap = 10) {
+  const EDGE = 4;
+  const { right: ar, top: at, bottom: ab } = anchorRect;
+  const mw = menuSize.width;
+  const mh = menuSize.height;
+  const vw = viewport.width;
+  const vh = viewport.height;
+  const clamp = (v, max) => Math.max(EDGE, Math.min(Math.round(v), Math.round(max)));
+  const alignRight = ar - mw;
+  // 56px 图标栏：按钮右缘对齐会把菜单推到窗口左边界外，改从按钮右侧长出来
+  if (alignRight < EDGE && vw - ar >= mw + gap + EDGE) {
+    return { left: ar + gap, top: clamp(at, vh - mh - EDGE), placement: "right" };
+  }
+  const left = clamp(alignRight, vw - mw - EDGE);
+  if (ab + gap + mh <= vh - EDGE) return { left, top: ab + gap, placement: "below" };
+  if (at - gap - mh >= EDGE) return { left, top: at - gap - mh, placement: "above" };
+  return { left, top: clamp(ab + gap, vh - mh - EDGE), placement: "clamped" };
+}
+
+/**
+ * 主机 home 的最佳猜测（对齐安卓 `guessHome`）：只认 `/home/<user>`、`/Users/<user>`、`/root`。
+ * 猜不到返回 null，路径展示退化为原样 —— 网页拿不到服务端 home，只能从 cwd 里认。
+ */
+export function guessHome(paths) {
+  const re = /^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(\/|$)/;
+  for (const path of paths ?? []) {
+    const hit = re.exec(String(path ?? "").trim());
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
+/** 路径的 `~` 缩写（`/home/me/x` + home=/home/me → `~/x`）。 */
+function shortenHome(path, home) {
+  const p = String(path ?? "").trim().replace(/[/\\]+$/, "");
+  const h = String(home ?? "").trim().replace(/[/\\]+$/, "");
+  if (!p) return "";
+  if (!h) return p;
+  if (p === h) return "~";
+  if (p.startsWith(`${h}/`)) return `~${p.slice(h.length)}`;
+  return p;
+}
+
+/**
+ * 窄屏路径标签（对齐安卓 `pathDisplayLabel`）：`~` 缩写后只留末两段（`~/…/foo/bar`）。
+ * 末两段以内原样返回，保证「看得出是哪一层」。
+ */
+export function displayPathLabel(path, home) {
+  const raw = String(path ?? "").trim();
+  if (!raw) return "";
+  if (raw === "/") return "/";
+  const shortened = shortenHome(raw, home) || "/";
+  if (shortened === "~" || shortened === "/") return shortened;
+  const homeBased = shortened.startsWith("~/");
+  const body = shortened.replace(/^~\//, "").replace(/^\//, "");
+  const segs = body.split("/").filter(Boolean);
+  if (segs.length <= 2) return shortened;
+  const prefix = homeBased ? "~/" : shortened.startsWith("/") ? "/" : "";
+  return `${prefix}…/${segs.slice(-2).join("/")}`;
+}
+
+/**
+ * 会话组头的两段文案（对齐安卓「名称 + ~ 缩写路径」）：
+ * 名称 = cwd 末段，路径 = displayPathLabel；路径与名称相同时不重复画。
+ */
+export function workspaceHeader(cwd, home) {
+  const raw = String(cwd ?? "").trim();
+  if (!raw) return { name: "(未知工作区)", path: "" };
+  const trimmed = raw.replace(/[/\\]+$/, "");
+  const name = trimmed.split(/[/\\]/).pop()?.trim() || raw;
+  const path = displayPathLabel(raw, home);
+  return { name, path: path === name ? "" : path };
+}
+
+/** 工作区分组折叠态存成 JSON 数组（按 cwd 记，含「未分类」组用的那句占位 cwd）。 */
+export function parseCollapsedGroups(raw) {
+  try {
+    const parsed = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string") : [];
+  } catch {
+    // 坏数据当作没折叠过，不能因为一条 localStorage 就让抽屉渲染不出来
+    return [];
+  }
+}
+
+/** 翻转某个 cwd 的折叠态，返回新数组（不改入参）。 */
+export function toggleCollapsedGroup(list, cwd) {
+  const current = [...(list ?? [])];
+  return current.includes(cwd) ? current.filter((value) => value !== cwd) : [...current, cwd];
+}
+
+/**
+ * 「全部过程已收起」的会话集合：`{sessionId: 1}`（口径同 readAt：一个 JSON 对象，按会话记）。
+ * 坏数据当作没收起过，不能因为一条 localStorage 就让消息区渲染不出来。
+ */
+export function parseProcessFolded(raw) {
+  try {
+    const parsed = JSON.parse(raw ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [id, value] of Object.entries(parsed)) if (value) out[id] = 1;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 写入/清除某个会话的「全部过程已收起」，返回新对象（不改入参）。 */
+export function setProcessFolded(map, sessionId, folded) {
+  const next = { ...(map ?? {}) };
+  const id = String(sessionId ?? "");
+  if (!id) return next;
+  if (folded) next[id] = 1;
+  else delete next[id];
+  return next;
+}
+
+/** 顶栏 ⋯ 那一条「一下收起/展开所有过程」的文案（按当前是否全折叠取反）。 */
+export function processFoldLabel(folded) {
+  return folded ? "展开全部过程" : "收起全部过程";
+}
+
+/**
+ * 「过程」组（思考块 / 工具卡）该不该自动展开。
+ * - `foldedAll`：用户点了「收起全部过程」⇒ 一律关，**连流式新块也不重开**（R4 的核心诉求）
+ * - `touched`：用户手动开关过这一组 ⇒ 不再自动覆盖（返回 null = 保持现状）
+ * - `auto`：默认口径（思考块看 `item.streaming`、工具卡看 `state === "running"`）
+ * @returns {boolean|null} true/false = 强制开/关；null = 保持原样
+ */
+export function foldOpenFor({ foldedAll = false, touched = false, auto = false } = {}) {
+  if (foldedAll) return false;
+  if (touched) return null;
+  return Boolean(auto);
+}
+
+/** 折叠态分组头右侧的会话数（展开态不显示：列表本身就是答案）。 */
+export function groupCollapsedText(count) {
+  return `${Number(count) || 0} 个会话`;
+}
+
+/**
+ * 首屏会话行数：手机慢网下 `/v1/sessions?limit=200` 单响应 90 KB（R1-DIAGNOSIS M6），
+ * 首屏只要够填满抽屉的一屏即可，更多由「加载更早」（默认 200）继续翻。
+ */
+export const FIRST_PAGE_LIMIT = 40;
+
+/**
+ * 会话列表分页（服务端契约 `{sessions,total,truncated}`，见 README `/v1/sessions`）。
+ * 这里只放纯逻辑，`app.js` 负责请求与渲染：
+ *   - 游标取「已载入列表最后一行」的 `updatedAt`（服务端语义：严格小于）；
+ *   - 合并按 id 去重，保留先到的行（同 id 不重复渲染）；
+ *   - `hasOlderSessions` 用 total 判断是否还有更早的（不靠返回值长度猜）。
+ */
+export function lastSessionCursor(sessions) {
+  const last = Array.isArray(sessions) && sessions.length ? sessions[sessions.length - 1] : null;
+  if (!last?.updatedAt) return null;
+  return Number.isFinite(Date.parse(last.updatedAt)) ? last.updatedAt : null;
+}
+
+/**
+ * 「加载更早」的请求路径；没有游标时退化为第一页。
+ * `opts.hideEmpty` 追加 `hide_empty=1`：网页抽屉不列「没真的聊过」的空会话
+ * （服务端同一开关，`total`/`truncated` 都不含这些行，翻页计数才与看到的一致）。
+ * @param {string|null} before `updatedAt` 游标
+ * @param {number} [limit]
+ * @param {{hideEmpty?:boolean}} [opts]
+ */
+export function olderSessionsQuery(before, limit = 200, { hideEmpty = false } = {}) {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 200;
+  const hide = hideEmpty ? "&hide_empty=1" : "";
+  if (!before) return `/v1/sessions?limit=${cap}${hide}`;
+  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}${hide}`;
+}
+
+/** 分页合并：按 id 去重，先到的行保留（旧页在前，新页追加）。 */
+export function mergeSessionPages(existing, incoming) {
+  const seen = new Set();
+  const out = [];
+  for (const row of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!row || !row.id || seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
+/** 是否还有更早的会话没载入（total 来自服务端全量计数）。 */
+export function hasOlderSessions(total, loaded) {
+  return Number.isFinite(Number(total)) && Number(total) > (Number(loaded) || 0);
+}
+
+// ---------- 会话历史分页 / 本地缓存（X5，对齐安卓 HistoryPaging.kt） ----------
+
+/** 一条原始历史消息的 `entryId`；缺失/空串算没有（老会话的 live 消息可能没 id）。 */
+export function rawEntryId(msg) {
+  const id = msg?.entryId;
+  return typeof id === "string" && id ? id : null;
+}
+
+/** 已载入历史里最旧一条的 entryId = 下一次 `before` 游标；没有 id 时返回 null。 */
+export function oldestEntryId(messages) {
+  if (!Array.isArray(messages) || !messages.length) return null;
+  return rawEntryId(messages[0]);
+}
+
+/**
+ * 打开会话时把「首屏最新一页」并到本地缓存上（对齐安卓 `mergeNewestPage`）：
+ * - 新页第一条能在缓存里找到（下标 k）⇒ `缓存[0,k) + 新页`，更早的缓存前缀保留；
+ * - 找不到（会话被压缩/分叉，或缓存已是另一段历史）⇒ 换成新页，诚实丢掉过期前缀。
+ * 不带 id 的消息一律保守处理：找不到就换成新页。
+ */
+export function mergeNewestPage(cached, fresh) {
+  const old = Array.isArray(cached) ? cached : [];
+  const next = Array.isArray(fresh) ? fresh : [];
+  if (!old.length) return next;
+  if (!next.length) return old;
+  const head = rawEntryId(next[0]);
+  if (!head) return next;
+  const k = old.findIndex((m) => rawEntryId(m) === head);
+  if (k < 0) return next;
+  return [...old.slice(0, k), ...next];
+}
+
+/**
+ * 更早一页拼到现有历史前面：按 entryId 去重（已有条目为准，避免同一页被点两次时重复插入）。
+ * 缺 id 的条目无法去重，保留在页内（服务端分页已按轮对齐，重复概率低）。
+ */
+export function mergeOlderPage(older, existing) {
+  const seen = new Set();
+  for (const m of existing ?? []) {
+    const id = rawEntryId(m);
+    if (id) seen.add(id);
+  }
+  const out = [];
+  for (const m of older ?? []) {
+    const id = rawEntryId(m);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    out.push(m);
+  }
+  return [...out, ...(Array.isArray(existing) ? existing : [])];
+}
+
+/** 历史请求路径；`limit<=0` = 全量（老服务端向后兼容），`before` 为空 = 最新一页。 */
+export function historyPageQuery(sessionId, before, limit = 60) {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  const base = `/v1/sessions/${encodeURIComponent(sessionId ?? "")}/history`;
+  const query = cap ? `?limit=${cap}` : "";
+  if (!before) return base + query;
+  return `${base}${query ? `${query}&` : "?"}before=${encodeURIComponent(before)}`;
+}
+
+/** 历史缓存在 localStorage 里的键（按会话隔离；设置页按前缀统一清理）。 */
+export const HISTORY_CACHE_PREFIX = "pihub.history.";
+export function historyCacheKey(sessionId) {
+  return `${HISTORY_CACHE_PREFIX}${sessionId ?? ""}`;
+}
+
+/** 缓存是否过期（按最后写入时刻；`ttlMs <= 0` = 不自动清理）。 */
+export function historyCacheExpired(at, now, ttlMs) {
+  if (!(ttlMs > 0)) return false;
+  const ts = Number(at);
+  if (!Number.isFinite(ts) || ts <= 0) return true;
+  return now - ts > ttlMs;
+}
+
+// ---------- 设置面（X4） ----------
+
+/** 字号档位（对齐安卓 Api.kt fontScale：small/normal/large/xlarge/xxlarge）。 */
+export const FONT_SCALE_CHOICES = [
+  ["small", "小"],
+  ["normal", "标准"],
+  ["large", "大"],
+  ["xlarge", "特大"],
+  ["xxlarge", "特大+"],
+];
+
+/** 网页的缩放只作用于阅读区（`.messages`），不缩放固定层/侧栏。 */
+const FONT_SCALE_ZOOM = { small: 0.9, normal: 1, large: 1.12, xlarge: 1.25, xxlarge: 1.4 };
+export function normalizeFontScale(mode) {
+  return Object.prototype.hasOwnProperty.call(FONT_SCALE_ZOOM, mode) ? mode : "normal";
+}
+export function fontScaleZoom(mode) {
+  return FONT_SCALE_ZOOM[normalizeFontScale(mode)];
+}
+
+/** 主题：auto（跟随系统）/ light / dark；未知值退回 auto。 */
+export const THEME_CHOICES = [
+  ["auto", "跟随系统"],
+  ["light", "浅色"],
+  ["dark", "深色"],
+];
+export function normalizeTheme(mode) {
+  return mode === "light" || mode === "dark" ? mode : "auto";
+}
+
+/**
+ * 服务端地址重配：接受 `host:port` / `http(s)://host[:port][/path]`，返回同源根地址；
+ * 非法（非 http(s)、空、带凭证）返回 null。网页本身由服务端托管，换地址 = 跳到新源重新登录。
+ */
+export function normalizeOrigin(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const withScheme = /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  if (!url.hostname) return null;
+  return `${url.protocol}//${url.host}`;
+}
+
+/**
+ * 朗读用的纯文本：去掉代码围栏/行内代码反引号、标题井号、强调符号与链接语法，保留可读正文。
+ * 与安卓 `Tts.kt` 同口径（保留代码内容，只去标记），避免语音把 `**` `[]()` 念出来。
+ */
+export function speechText(markdown) {
+  return String(markdown ?? "")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/(\*|_)(.*?)\1/g, "$2")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .trim();
+}

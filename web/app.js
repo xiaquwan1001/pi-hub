@@ -6,6 +6,7 @@ import * as net from "./net.js";
 import * as messages from "./messages.js";
 import * as timeline from "./timeline.js";
 import * as sessions from "./sessions.js";
+import * as drawer from "./drawer.js";
 import * as composer from "./composer.js";
 import * as panels from "./panels.js";
 import * as actions from "./actions.js";
@@ -366,6 +367,11 @@ function linkModules() {
     newSessionIn: actions.newSessionIn,
     setNewSessionOpen: actions.setNewSessionOpen,
     closeDrawer: dialogs.closeDrawer,
+  });
+  // drawer.js 的回调：切会话来自 sessions，组头/行 ⋮ 菜单来自 dialogs（它不能 import sessions.js：反向就是环）。
+  drawer.link({
+    openSession: sessions.openSession,
+    newSessionIn: actions.newSessionIn,
     toggleGroupMenu: dialogs.toggleGroupMenu,
     toggleSessionMenu: dialogs.toggleSessionMenu,
   });

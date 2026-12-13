@@ -7,6 +7,22 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+/**
+ * model 层源码 = `web/model.js` + 拆出去的域模块（model-format/select/blocks/view/update、workspaces）拼接。
+ * decouple-r5 把纯函数按域搬进叶子模块后，断言对象从单文件变成「承载实现的那组文件」，
+ * 语句与判据不变（只搬定义，行为零变化）。
+ */
+const MODEL_LAYER_FILES = [
+  "web/model.js",
+  "web/model-format.js",
+  "web/model-select.js",
+  "web/model-blocks.js",
+  "web/model-view.js",
+  "web/model-update.js",
+  "web/workspaces.js",
+];
+const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
 const html = read("web/index.html");
 /**
@@ -20,6 +36,9 @@ const WEB_MODULES = [
   "app.js",
   "composer.js",
   "sessions.js",
+  // decouple-r5：抽屉渲染（分组/排序/行与组头/breadcrumb）从 sessions.js 搬到 drawer.js，
+  // 断言对象仍是「承载该实现的那组文件」，语句与判据不变。
+  "drawer.js",
   "timeline.js",
   "messages.js",
   "panels.js",
@@ -79,7 +98,7 @@ check("空正文时隐藏气泡（JS）", /refs\.bubble\.hidden = !visible/.test
 // ---------- 4) 工具卡可展开 + 有耗时 ----------
 check("工具卡正文分段", /\.tool-section\s*\{/.test(css) && app.includes('className = "tool-section"'));
 check("工具卡用 model.js 的状态文案", /from "\.\/model\.js"/.test(app) && app.includes("toolStateText(tool)"));
-check("历史 toolResult 并回卡片", /role === "toolResult"/.test(read("web/model.js")));
+check("历史 toolResult 并回卡片", /role === "toolResult"/.test(readModelLayer()));
 check("不再有旧的单 pre 工具正文函数", !app.includes("function toolBodyText("));
 
 // ---------- 5) 新建会话入口 ----------
@@ -192,7 +211,7 @@ check("宽屏顶栏给内容区的 ☰ 让 56px", /@media \(min-width: 900px\)[\
 check("桌面折叠态 ＋/⋯ hidden（不是 CSS 遮盖）", /for \(const id of \["btn-new", "btn-menu"\]\)/.test(app) && /el\.hidden = railOnly/.test(app));
 
 // ---------- 8) 打开历史会话就显示会话模型（R5 缺陷 2） ----------
-check("模型选择用 id 部分匹配", /matchModelValue/ .test(app) && /export function matchModelValue/.test(read("web/model.js")));
+check("模型选择用 id 部分匹配", /matchModelValue/ .test(app) && /export function matchModelValue/.test(readModelLayer()));
 check("匹配不上时画「不在列表」项，不留占位", app.includes("（不在列表）") && app.includes('option[data-current="1"]'));
 check("打开会话用 /state 补模型（非 live 没有 ready 帧）", /applySession\(info\.state\)/.test(app));
 
@@ -253,7 +272,7 @@ check("工具卡字段来自 pi（toolName + 参数 + 输出 + 错误态）", ap
 check("统一锚定定位器 openMenuAt(anchor)", /function openMenuAt\(menu, anchor\)/.test(app));
 check(
   "定位走 model.js 的 menuPlacement（fixed + clamp + 上翻可单测）",
-  app.includes("menuPlacement(anchor.getBoundingClientRect()") && /export function menuPlacement/.test(read("web/model.js")),
+  app.includes("menuPlacement(anchor.getBoundingClientRect()") && /export function menuPlacement/.test(readModelLayer()),
 );
 check("定位前先量尺寸再摆位", app.includes('menu.style.left = "-9999px"') && app.includes("const size = menu.getBoundingClientRect()"));
 check("终端 CSS 是 position:fixed（不再 absolute+top:48px）", /\.menu\s*\{[^}]*position:\s*fixed/.test(css) && !/\.menu\s*\{[^}]*top:\s*calc\(48px/.test(css));
@@ -304,7 +323,7 @@ check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(
 check("首帧未开会话仍保留「模型…」占位", html.includes("<option value=\"\">模型…</option>"));
 
 // ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
-const model = read("web/model.js");
+const model = readModelLayer();
 check("速率一位小数（不再 Math.round）", model.includes("速率 ${rate.toFixed(1)} tok/s") && !model.includes("Math.round(rate)"));
 check("命中率一位小数且字段名 = 缓存命中", model.includes("缓存命中 ${(hit * 100).toFixed(1)}%") && !model.includes("Math.round(hit * 100)"));
 check("M 两位（对齐安卓 1.00M）", /\.toFixed\(2\)\}M/.test(model));
@@ -629,7 +648,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // 行为面（分档参考表 / 归一化夹具 / 组序 tie / 每轮用量格式化）由 test/web-crossalign.mjs 跑纯函数；
 // 这里只钉「app.js/CSS/HTML 真的接上了那条链路」，防后续改动悄悄删掉。
 {
-  const modelSrc = read("web/model.js");
+  const modelSrc = readModelLayer();
   // W1：抽屉截断 + 「显示全部」 + 内存展开态
   check("W1 引入 workspacePreviewLimit 并在每组算 limit", app.includes("workspacePreviewLimit(group.rows.length, active)"));
   check("W1 截断只在非搜索态生效", /!searching && group\.rows\.length > limit/.test(app));
@@ -685,7 +704,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // ---------- 28) 网页端「直达操作」与幕僚态（web-action-r1） ----------
 // 用户的原始诉求：网页按钮藏得太深（分叉/回滚要开 ⋯ 或右键），且抽屉看不到进行中/未读。
 {
-  const modelSrc = read("web/model.js");
+  const modelSrc = readModelLayer();
   // 会话操作直达条：6 个入口 + 槽位徽标，全部在顶栏下方（不在 ⋯ 里）
   check("会话操作条 6 个直达键都在 HTML 里", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => html.includes(`id="${id}"`)));
   check("直达键全部接线到 app.js 的同一个动作函数", ["act-fork", "act-rewind", "act-compact", "act-export", "act-share", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
@@ -764,7 +783,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // 用户原始诉求：工具之后的思考被画在工具卡上方。根因是「三槽位固定顺序」+「条目身份取最后一条 streaming」。
 // 判据：块顺序由数据（index）决定、条目身份是一条 message、工具卡按 id 会话级配对。
 {
-  const modelSrc = read("web/model.js");
+  const modelSrc = readModelLayer();
   check(
     "model.js 的 blocksToItems 是唯一入口（historyToItems 只是薄包装）",
     /export function blocksToItems\(/.test(modelSrc) && /export function historyToItems\(messages\) \{\s*\n\s*return blocksToItems\(messages\);\s*\n\}/.test(modelSrc),
@@ -808,7 +827,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /btn\.addEventListener\("click", \(\) => runMsgAction\(def\.act, item\)\)/.test(app) && /\{ act: "copy", glyph:/.test(app) && /\{ act: "rewind", glyph:/.test(app),
   );
   check("CSS 有 .msg-tools（不占行高、默认半透明）", /\.msg-tools\s*\{[^}]*display:\s*flex/.test(css) && /\.msg-tools button\s*\{[^}]*opacity:/.test(css));
-  const modelSrc2 = read("web/model.js");
+  const modelSrc2 = readModelLayer();
   check(
     "turnTails 空轮退回最后一条定稿 assistant（有正文优先，否则退回）",
     /if \(!reply\) reply = fallback;/.test(modelSrc2) && /m\.role !== "assistant" \|\| m\.streaming\) continue;/.test(modelSrc2),
@@ -970,7 +989,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- r6-compat C-W：血缘展示（抽屉徽标 / 顶栏面包屑 / session_added / 标签系统条） ----------
 {
-  const model = read("web/model.js");
+  const model = readModelLayer();
   const drawer = app.slice(app.indexOf("function buildLineageLine("), app.indexOf("function renderDrawer("));
   const evCase = app.slice(app.indexOf('case "session_added":'), app.indexOf('case "forked":'));
 
@@ -986,7 +1005,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // 2) 顶栏面包屑：`#session-crumbs` 在 #session-sub 里，段可点、当前段纯文本
   check("index.html 的 #session-sub 内含 #session-crumbs", /id="session-sub"[^>]*>\s*<span id="session-crumbs"/.test(html) && html.includes('id="session-sub-text"'));
   check("面包屑文案走 model.js#lineageCrumbs（最多 3 段 + …）", app.includes("lineageCrumbs(state.sessionId") && model.includes("LINEAGE_CRUMB_MAX = 3"));
-  const crumbsBody = app.slice(app.indexOf("function renderSessionCrumbs("), app.indexOf("function applySession("));
+  // decouple-r5：面包屑与抽屉同在 web/drawer.js（renderSessionCrumbs 是该文件最后一个函数），
+  // 所以区间直接切这个文件，不再用跨文件锚点。
+  const crumbsBody = read("web/drawer.js").slice(read("web/drawer.js").indexOf("function renderSessionCrumbs("));
   check("面包屑非当前段可点跳转、当前段 aria-current", crumbsBody.includes('btn.dataset.crumbId = seg.id') && crumbsBody.includes("openSession(seg.id)") && crumbsBody.includes('setAttribute("aria-current", "page")'));
   check("状态文字写 #session-sub-text（不再整行 textContent 掉面包屑）", app.includes('$("session-sub-text")') && !app.includes('$("session-sub").textContent'));
   check("面包屑有样式（.crumbs .crumb）", /\.crumbs \.crumb\s*\{/.test(css));
@@ -1016,7 +1037,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- r7-subagent-panel：V1 徽标 + V2 面板（静态接线；行为面在 test/web-model.mjs） ----------
 {
-  const model = read("web/model.js");
+  const model = readModelLayer();
   const actions = html.slice(html.indexOf('id="session-actions"'), html.indexOf('id="menu"'));
   const badge = app.slice(app.indexOf("function applyAgentBadge("), app.indexOf("function clearAgentBadge("));
   const refresh = app.slice(app.indexOf("async function refreshSubagents("), app.indexOf("function renderAgentPanelEmpty("));

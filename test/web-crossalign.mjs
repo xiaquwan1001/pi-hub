@@ -164,6 +164,9 @@ function expectedFromAuditTable(total, active) {
 // ============================================================
 {
   const order = (groups) => sortWorkspaceGroups(groups).map((g) => g.path);
+  // 「工作区体积」档（size）：默认档自 ui-r18 起是 interaction（客户端交互序），
+  // 会话数 / lastUsedAt 的降序判据只在 size 档成立，所以这几条显式钉 mode（不改产品默认档）。
+  const orderBySize = (groups) => sortWorkspaceGroups(groups, "size").map((g) => g.path);
   const g = (p, sessions, live, lastUsedAt = null) => ({ path: p, sessions, live, lastUsedAt });
 
   // (a) sessions 降序压过 live
@@ -173,8 +176,8 @@ function expectedFromAuditTable(total, active) {
   check("排序 B：sessions 相同按 live 降序",
     JSON.stringify(order([g("/b", 4, 0), g("/a", 4, 2)])) === JSON.stringify(["/a", "/b"]));
   // (c) sessions+live 相同 → lastUsedAt 降序（null 最后）
-  check("排序 C：再相同按 lastUsedAt 降序（null 最后）",
-    JSON.stringify(order([
+  check("排序 C（size 档）：再相同按 lastUsedAt 降序（null 最后）",
+    JSON.stringify(orderBySize([
       g("/none", 4, 1, null),
       g("/old", 4, 1, "2026-01-01T00:00:00.000Z"),
       g("/new", 4, 1, "2026-12-01T00:00:00.000Z"),
@@ -190,11 +193,11 @@ function expectedFromAuditTable(total, active) {
   const sumOrder = (groups) =>
     [...groups].sort((a, b) => (b.sessions + b.live) - (a.sessions + a.live)).map((x) => x.path);
   const pair = [g("/few-but-live", 2, 3), g("/many", 4, 0)];
-  check("排序：双计反例里正确序是 sessions 大的在前", JSON.stringify(order(pair)) === JSON.stringify(["/many", "/few-but-live"]));
+  check("排序（size 档）：双计反例里正确序是 sessions 大的在前", JSON.stringify(orderBySize(pair)) === JSON.stringify(["/many", "/few-but-live"]));
   checkWithBadSample(
-    "排序：sessions+live 求和的实现把这对排反（证明我们没在求和）",
+    "排序（size 档）：sessions+live 求和的实现把这对排反（证明我们没在求和）",
     (impl) => JSON.stringify(impl(pair)) === JSON.stringify(["/many", "/few-but-live"]),
-    order,
+    orderBySize,
     sumOrder,
   );
 
@@ -286,7 +289,7 @@ function expectedFromAuditTable(total, active) {
 {
   const html = read("web/index.html");
   /** 拆模块后「应用源码」= 承载该菜单与列表实现的模块拼接（decouple-r3 §2.3；判据不变）。 */
-  const app = ["dialogs.js", "sessions.js", "actions.js", "app.js"].map((name) => read(`web/${name}`)).join("\n");
+  const app = ["dialogs.js", "sessions.js", "drawer.js", "actions.js", "app.js"].map((name) => read(`web/${name}`)).join("\n");
   const menuStart = html.indexOf('id="session-menu"');
   // 只取 #session-menu 这个 div 本身（后面紧跟的弹层里还有「设置」之类的字样，不能算进菜单）
   const block = html.slice(menuStart, html.indexOf("</div>", menuStart));
@@ -303,7 +306,9 @@ function expectedFromAuditTable(total, active) {
   // 加载时机（WEB-AUDIT P2-1）：首屏三路（会话 / 工作区汇总 / live 列表）同一个 Promise.all，
   // 后两路都 `.catch(() => null)` 降级。判据是「真的并发 + 降级」，不是「请求条数恰好 2」：
   // live 列表是 web-mobile-perf 之后加的第三路（本条断言当时没跟上，decouple-r3 一并修正）。
-  const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("function renderDrawer"));
+  // 右锚点用 `refreshSessionList`（loadSessions 之后的第一个函数）：decouple-r5 把 renderDrawer
+  // 搬去 drawer.js 后，原来的右锚点 `function renderDrawer` 已不在 sessions.js 里。
+  const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("export async function refreshSessionList"));
   check("首屏一次 loadSessions 三路并发（sessions + workspaces + live，后两路降级）",
     /await Promise\.all\(\[/.test(loadBody) &&
       (loadBody.match(/api\(/g) ?? []).length === 3 &&

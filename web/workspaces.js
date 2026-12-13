@@ -1,0 +1,174 @@
+// 工作区抽屉的纯逻辑（每组显示上限、cwd 归一化、排序三档与最近交互顺序）。
+// 拆自 web/model.js：跨端对齐（安卓 Ui.kt / WorkspaceSort.kt）的一组独立口径，单独成模块后两端对照只读这一份文件。
+"use strict";
+
+// ---------- 跨端对齐 R1（crossalign-r1 §3）：工作区截断 / 排序 / 每轮用量 ----------
+
+/**
+ * 工作区抽屉里每组最多显示几个会话（逐字复刻安卓 `Ui.kt:3939` `workspacePreviewLimit`）：
+ * `total <= 3` 全显；否则 base 按 3/4/5/6/7 分档；当前会话所在工作区 +1；结果夹在 3..7。
+ * `total` 由调用方给「本组实际能显示的行数」（本地 rows.length，不是服务端磁盘行数）。
+ */
+export function workspacePreviewLimit(total, active) {
+  const n = Math.max(0, Math.trunc(Number(total) || 0));
+  if (n <= 3) return n;
+  const base = n <= 5 ? 3 : n <= 10 ? 4 : n <= 20 ? 5 : n <= 35 ? 6 : 7;
+  const bumped = active ? base + 1 : base;
+  return Math.min(n, Math.min(7, Math.max(3, bumped)));
+}
+
+/**
+ * POSIX 归一化 cwd（与 `src/workspaces.mjs:20-36` 逐字等价，纯字符串、不做 realpath）：
+ * 合并重复 `/`、去掉 `.` 段、消解 `..` 段、去尾 `/`；空串/非字符串 → `""`（调用方丢弃 → 进「未分类」）。
+ * 绝对路径的 `..` 越过根停在 `/`；相对路径的 `..` 保留（不猜基准目录）。
+ * 为什么前端也要有一份：抽屉分组键必须与服务端 `/v1/workspaces` 的 `path` 对齐，
+ * 否则同一目录的 `/w/` 与 `/w` 会拆成两组、组头数字也挂不上（W2）。
+ */
+export function normalizeWorkspacePath(raw) {
+  if (typeof raw !== "string" || raw === "") return "";
+  const absolute = raw.startsWith("/");
+  const segments = [];
+  for (const seg of raw.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (segments.length > 0 && segments[segments.length - 1] !== "..") segments.pop();
+      else if (!absolute) segments.push("..");
+      continue;
+    }
+    segments.push(seg);
+  }
+  const joined = segments.join("/");
+  return absolute ? `/${joined}` : joined;
+}
+
+/** 组内时间 → 毫秒；`lastUsedAt` 是 ISO 串或 null，坏值当 0（排序放在最后）。 */
+function groupLastUsedMs(group) {
+  const ms = Date.parse(group?.lastUsedAt ?? "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** 组会话数：优先服务端 `sessions`，接口不可达时退回本地行数（绝不用 `sessions + live` 求和）。 */
+function groupSessionCount(group) {
+  return Number.isFinite(group?.sessions) ? group.sessions : (group?.rows?.length ?? 0);
+}
+
+/**
+ * 工作区排序三档（PLAN ui-r18 §1，跨端规范 X7）：与安卓 `WorkspaceSort.kt` 逐字同口径。
+ * 循环顺序固定：最近活跃 → 客户端交互 → 工作区体积；默认 = 客户端交互（保持 R4「组序不自己跳」）。
+ */
+export const WORKSPACE_SORT_MODES = [
+  { id: "recent", label: "最近活跃" },
+  { id: "interaction", label: "客户端交互" },
+  { id: "size", label: "工作区体积" },
+];
+
+export const DEFAULT_WORKSPACE_SORT = "interaction";
+
+/** 坏值 / 缺失 / 老版本没存过 ⇒ 回落默认（解析口径只在这一点，不在各处重复）。 */
+export function workspaceSortModeOf(raw) {
+  const id = String(raw ?? "").trim().toLowerCase();
+  return WORKSPACE_SORT_MODES.some((m) => m.id === id) ? id : DEFAULT_WORKSPACE_SORT;
+}
+
+/** 下一档（循环）。 */
+export function nextWorkspaceSortMode(mode) {
+  const id = workspaceSortModeOf(mode);
+  const index = WORKSPACE_SORT_MODES.findIndex((m) => m.id === id);
+  return WORKSPACE_SORT_MODES[(index + 1) % WORKSPACE_SORT_MODES.length].id;
+}
+
+/** 排序键的无障碍文案（单一来源；网页 / 安卓同形状：`排序：<label>`）。 */
+export function workspaceSortLabel(mode) {
+  const id = workspaceSortModeOf(mode);
+  const found = WORKSPACE_SORT_MODES.find((m) => m.id === id) ?? WORKSPACE_SORT_MODES[1];
+  return `排序：${found.label}`;
+}
+
+/** 当前档位短标签（按钮旁边的小字）。 */
+export function workspaceSortShortLabel(mode) {
+  const id = workspaceSortModeOf(mode);
+  return (WORKSPACE_SORT_MODES.find((m) => m.id === id) ?? WORKSPACE_SORT_MODES[1]).label;
+}
+
+/**
+ * 客户端最近交互顺序（LRU）：把 [path] 提到最前，去重，上限 [cap]。
+ * 「按客户端最近交互排序」的唯一输入（与服务端时间戳无关）。纯函数（不改入参）。
+ */
+export function touchRecentWorkspace(list, path, cap = 12) {
+  const current = Array.isArray(list) ? list : [];
+  const p = String(path ?? "").trim();
+  if (!p) return current.slice();
+  const limit = Math.max(1, Math.trunc(Number(cap) || 12));
+  return [p, ...current.filter((x) => x !== p)].slice(0, limit);
+}
+
+/** 客户端交互顺序 = activePath → recentWorkspaces（都被归一化、去重）。 */
+function interactionOrderOf(ctx) {
+  const out = [];
+  const push = (raw) => {
+    const p = normalizeWorkspacePath(raw);
+    if (p && !out.includes(p)) out.push(p);
+  };
+  push(ctx?.activePath);
+  for (const p of ctx?.recentWorkspaces ?? []) push(p);
+  return out;
+}
+
+function indexOfOrder(list, path) {
+  const i = list.indexOf(path);
+  return i < 0 ? Number.POSITIVE_INFINITY : i;
+}
+
+/**
+ * 按模式比较两个工作区分组（PLAN ui-r18 §1）。
+ * - `recent`：`lastUsedAt` 降序；
+ * - `interaction`：交互顺序（activePath → recentWorkspaces）升序；
+ * - `size`：组会话数降序 → `lastUsedAt` 降序；
+ * 平手一律「上一版相对位置 → path 升序」（确定性，新组不插队）。未分类固定最后。
+ */
+export function compareWorkspaceGroupsBy(mode, a, b, ctx = {}) {
+  const id = workspaceSortModeOf(mode);
+  const ap = normalizeWorkspacePath(a?.path);
+  const bp = normalizeWorkspacePath(b?.path);
+  const aUncategorized = !ap;
+  const bUncategorized = !bp;
+  if (aUncategorized !== bUncategorized) return aUncategorized ? 1 : -1;
+  if (id === "recent") {
+    const used = groupLastUsedMs(b) - groupLastUsedMs(a);
+    if (used !== 0) return used;
+  } else if (id === "interaction") {
+    const order = interactionOrderOf(ctx);
+    const ai = indexOfOrder(order, ap);
+    const bi = indexOfOrder(order, bp);
+    if (ai !== bi) return ai < bi ? -1 : 1;
+  } else {
+    const sessions = groupSessionCount(b) - groupSessionCount(a);
+    if (sessions !== 0) return sessions;
+    const used = groupLastUsedMs(b) - groupLastUsedMs(a);
+    if (used !== 0) return used;
+  }
+  const prev = Array.isArray(ctx?.previousOrder) ? ctx.previousOrder : [];
+  const ai = indexOfOrder(prev, ap);
+  const bi = indexOfOrder(prev, bp);
+  if (ai !== bi) return ai < bi ? -1 : 1;
+  if (ap === bp) return 0;
+  return ap < bp ? -1 : 1;
+}
+
+/**
+ * 兼容旧单参调用：`compareWorkspaceGroups(a,b)` = 「工作区体积」档（W2 的历史口径）。
+ * 新代码用 `compareWorkspaceGroupsBy(mode, a, b, ctx)`。
+ */
+export function compareWorkspaceGroups(a, b) {
+  return compareWorkspaceGroupsBy("size", a, b, {});
+}
+
+/**
+ * 排好序的分组（不改入参；「未分类」组固定最后）。
+ * @param {Array<any>} groups
+ * @param {"recent"|"interaction"|"size"} [mode] 缺省 = [DEFAULT_WORKSPACE_SORT]
+ * @param {{activePath?:string, recentWorkspaces?:string[], previousOrder?:string[]}} [ctx]
+ */
+export function sortWorkspaceGroups(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = {}) {
+  return [...(groups ?? [])].sort((a, b) => compareWorkspaceGroupsBy(mode, a, b, ctx));
+}
