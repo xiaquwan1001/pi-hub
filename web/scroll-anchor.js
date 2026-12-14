@@ -133,6 +133,15 @@ export let lastAnchorReport = null;
 /** R4 互斥的三个来源（显式跳转/prepend 恢复、进度轨手势、整批重画）—— 只有这一处拼写。 */
 const mutexOn = () => anchorGate.jumping > 0 || anchorGate.dragging || anchorGate.batch > 0;
 const gated = () => mutexOn() || anchorGate.compensating;
+/** 折叠批次的兜底时限（ms）：toggle 事件被摘节点吞掉时，`compensating` 不能长期卡住 R1（复核 L-SA P2-3）。 */
+export const FOLD_BATCH_TIMEOUT_MS = 1000;
+let foldTimer = null;
+function clearFoldTimer() {
+  if (foldTimer) {
+    clearTimeout(foldTimer);
+    foldTimer = null;
+  }
+}
 
 /** 丢掉阅读锚（整批重画 / 显式跳转之后旧锚属于另一份 DOM）。 */
 export function forgetReadAnchor() {
@@ -319,6 +328,7 @@ function foldBodyOf(el) {
 }
 
 function forgetFoldBatch() {
+  clearFoldTimer();
   foldBatch = null;
   anchorGate.compensating = false;
 }
@@ -341,6 +351,18 @@ export function noteFoldBefore(el) {
   );
   foldBatch.pending += 1;
   anchorGate.compensating = true; // R4：补偿期间 R1 不许抢
+  // 兜底（复核 L-SA P2-3）：details 的 toggle 是异步任务，若节点在派发前被摘掉，compensateFold 永远等不到
+  // ⇒ `compensating` 会一直为 true、R1 静默失效。超过时限就放弃这一批并告警，保证 R1 能恢复工作。
+  if (!foldTimer) {
+    foldTimer = setTimeout(() => {
+      foldTimer = null;
+      if (!foldBatch) return;
+      try {
+        console.warn(`[scroll-anchor] fold batch timeout (>${FOLD_BATCH_TIMEOUT_MS}ms)，放弃补偿并恢复阅读锚`);
+      } catch {}
+      forgetFoldBatch();
+    }, FOLD_BATCH_TIMEOUT_MS);
+  }
 }
 
 /**
