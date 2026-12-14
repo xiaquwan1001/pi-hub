@@ -2959,3 +2959,174 @@ body.creating-session .group-new {
   padding: 8px 10px;
   font-size: 13px;
 }
+
+/* ---------- 用户消息的附件卡片 / 预览面板 / 图片查看器（PLAN web-attachments-r1） ----------
+   用户口径（截图 `mxn0gdpz…`）：正文里那条 `[附件] /home/…png` 不该原样显示，要像安卓客户端
+   与 DeepSeek 网页版那样变成**可点击的卡片**；图片卡直接显示缩略图，点开是侧栏预览 / 全屏原图。
+   卡片位于气泡**之上**（结构由 messages.js 的 insertBefore 保证，这里只管样子）。 */
+.attach-cards {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 88%;
+}
+
+.attachment-card {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.attachment-card:hover,
+.attachment-card:focus-visible {
+  border-color: var(--accent-dim);
+  background: var(--bg-raise);
+}
+
+/* 图片卡固定宽：缩略图才有面积；高度上限 160px（用户口径「直接展示缩略图」），cover 不裁出白边。 */
+.attachment-card.is-image {
+  width: 220px;
+}
+
+.attachment-thumb {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+  object-fit: cover;
+  background: var(--bg);
+}
+
+.attachment-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.attachment-icon {
+  flex: none;
+}
+
+.attachment-name {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+/* `类型 · 大小`：数字等宽（大小是异步补上的，等宽才不左右抽动） */
+.attachment-meta {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右侧预览面板：浮层侧栏（`aria-modal="false"`），不遮正文、不挡顶栏操作条。
+   z-index 56 = 在抽屉(40)/菜单(45)/toast(50) 之上，仍低于弹层(60)与右键菜单(70)。 */
+.attach-preview {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 42vw);
+  background: var(--bg-raise);
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
+  z-index: 56;
+}
+
+.attach-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.attach-preview-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.attach-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  font-size: 13px;
+}
+
+.attach-preview-note {
+  margin: 0 0 8px;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.attach-preview-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.attach-preview-download {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--accent);
+}
+
+/* 纯文本预览：等宽 + 保留换行，内容一律 textContent 写入（**不渲染 HTML**）。 */
+.attach-preview-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* 全屏图片查看器：压在右键菜单(70)之上——此时它才是唯一可交互层。 */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 8, 12, 0.92);
+  z-index: 75;
+}
+
+.image-viewer-img {
+  max-width: 94vw;
+  max-height: 90vh;
+  object-fit: contain;
+}
+
+.image-viewer-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  font-size: 22px;
+  background: rgba(0, 0, 0, 0.4);
+}

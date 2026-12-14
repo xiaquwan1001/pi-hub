@@ -68,6 +68,10 @@ const WEB_MODULES = [
   // dispatch-r10 W1：一轮的过程（思考 + 工具卡）收成一个可折叠组（一轮一行），组元素工厂与
   // 块摆位从 messages.js 拆到叶子模块 process-group.js（messages.js 净增必须 ≈0）。
   "process-group.js",
+  // web-attachments-r1：用户消息尾注 `[附件] <path>` → 附件卡片 + 预览面板，实现全在新的叶子
+  // 模块 attachments.js（messages.js 只在 patchUserItem 里换成剥过尾注的正文）。追加在末尾：
+  // 前面所有声明都按 indexOf 切片，插在中间会带走别人的区间。
+  "attachments.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -1316,7 +1320,8 @@ if (process.argv.includes("--selftest")) {
   check("标签正则只在 model.js（notifyTagOf 纯函数）", model.includes("export function notifyTagOf(") && model.includes("NOTIFY_TAG_RE") && app.includes("notifyTagOf(item.text)"));
   check("标签消息渲染成可折叠系统条（details.sys-tag）", app.includes('bar.className = "sys-tag"') && app.includes("ensureSysTag(item)") && /\.sys-tag\s*\{/.test(css));
   check("标签消息隐藏普通用户气泡与图钉", app.includes("refs.bubble.hidden = true") && app.includes("refs.tools.hidden = true"));
-  check("无标签消息照旧走 md 气泡", app.includes("refs.bubble.innerHTML = renderMarkdown(item.text)"));
+  // web-attachments-r1：正文先剥掉附件尾注（`[附件] <path>` 行）再走 md —— 断言同样钉住新形状。
+  check("无标签消息照旧走 md 气泡（正文先剥附件尾注）", app.includes("refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item))"));
 }
 
 // ---------- r7-subagent-panel：V1 徽标 + V2 面板（静态接线；行为面在 test/web-model.mjs） ----------
@@ -2810,6 +2815,227 @@ if (process.argv.includes("--selftest")) {
         + (red ? "" : "（断言仍绿）"),
     );
   }
+}
+
+
+// ---------- web-attachments-r1：用户消息附件卡片化 + 点击预览（A1 纯函数矩阵 + A2/A3 结构接线） ----------
+//
+// 用户口径（截图 `mxn0gdpz…`）：web 上用户消息里的附件是一行 `[附件] /home/…png` 纯文本，
+// 要像安卓客户端与 DeepSeek 网页版那样变成可点击的卡片、图片直显缩略图、点开侧栏预览。
+// 这里钉两件事：① `splitAttachments` 是纯函数且**只剥尾部**（矩阵见 [attachmentMatrixCases]）；
+// ② 接线（卡片在正文之上、`<img>` 缩略图、`#attach-preview` / `#image-viewer` 面板）真的存在。
+// 行为面（真 DOM 点击 + 真加载的图片 + 面板里的文件内容）在 test/web-render.mjs 场景 F。
+const attachMod = await import("../web/attachments.js");
+const attachmentSource = read("web/attachments.js");
+
+/** A1 矩阵：输入 → 期望的正文与附件（只剥尾部；正文中间的同样文案不动）。 */
+const attachmentMatrixCases = [
+  {
+    name: "尾部 1 条 [附件] → 剥掉并出 1 张卡（文件名取路径末段）",
+    input: "看这张图\n\n[附件] /home/u/.cache/pi-hub/uploads/1a-abc-shot.png",
+    text: "看这张图",
+    attachments: [{ name: "1a-abc-shot.png", path: "/home/u/.cache/pi-hub/uploads/1a-abc-shot.png" }],
+  },
+  {
+    name: "尾部连续 2 条 [附件] → 两条都剥、顺序保持原行序",
+    input: "两个文件\n\n[附件] /tmp/a.png\n[附件] /tmp/b.txt",
+    text: "两个文件",
+    attachments: [
+      { name: "a.png", path: "/tmp/a.png" },
+      { name: "b.txt", path: "/tmp/b.txt" },
+    ],
+  },
+  {
+    name: "正文中间的 [附件] 行原样保留（只剥尾部，防误吃）",
+    input: "引用一行\n[附件] /tmp/mid.txt\n后面还有正文",
+    text: "引用一行\n[附件] /tmp/mid.txt\n后面还有正文",
+    attachments: [],
+  },
+  {
+    name: "尾部 `📎 name` 行也剥（老客户端乐观气泡的格式），path 为 null",
+    input: "看这个\n\n📎 photo.jpg",
+    text: "看这个",
+    attachments: [{ name: "photo.jpg", path: null }],
+  },
+  {
+    name: "只有附件没有正文 → 正文空串、附件照出",
+    input: "[附件] /tmp/only.txt",
+    text: "",
+    attachments: [{ name: "only.txt", path: "/tmp/only.txt" }],
+  },
+  {
+    name: "没有尾注的纯文本原样返回",
+    input: "普通的一行正文",
+    text: "普通的一行正文",
+    attachments: [],
+  },
+  {
+    name: "空文本 / null 不炸",
+    input: "",
+    text: "",
+    attachments: [],
+  },
+];
+
+const attachmentKindCases = [
+  ["缩略图类：png/jpg/jpeg/webp/gif 都算 image", ["/a/b.PNG", "/a/b.jpg", "/a/b.jpeg", "/a/b.webp", "/a/b.gif"], "image"],
+  ["文本类：txt/md/json/csv 都算 text", ["/a/b.txt", "/a/b.md", "/a/b.JSON", "/a/b.csv"], "text"],
+  ["代码类：js/mjs/ts/py/sh 都算 code", ["/a/b.js", "/a/b.mjs", "/a/b.ts", "/a/b.py", "/a/b.sh"], "code"],
+  ["其它：pdf/zip/无扩展名/null 都算 other", ["/a/b.pdf", "/a/b.zip", "/a/Makefile", null], "other"],
+];
+
+const attachmentSizeCases = [
+  [12, "12 B"],
+  [2048, "2.0 KB"],
+  [1536 * 1024, "1.5 MB"],
+  [null, ""],
+];
+
+/**
+ * A1 纯函数矩阵。接受任意 `splitAttachments` 实现：`--selftest` 里换成「全文替换」的旧形状
+ * 再跑同一份矩阵（正文中间那条必须红）。
+ * @param {(text: string) => {text: string, attachments: Array<any>}} split
+ * @param {{kind: Function, size: Function, type: Function, base: Function}} rest
+ */
+function attachmentMatrixChecks(split, rest) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  for (const c of attachmentMatrixCases) {
+    const got = split(c.input);
+    add(
+      `A1 ${c.name}`,
+      JSON.stringify(got) === JSON.stringify({ text: c.text, attachments: c.attachments }),
+      `得到 ${JSON.stringify(got)}`,
+    );
+  }
+  for (const [name, paths, expected] of attachmentKindCases) {
+    const got = paths.map((p) => rest.kind(p));
+    add(`A1 attachmentKind ${name}`, got.every((v) => v === expected), `得到 ${got.join("/")}`);
+  }
+  for (const [bytes, expected] of attachmentSizeCases) {
+    add(`A1 formatFileSize(${String(bytes)}) = 「${expected}」`, rest.size(bytes) === expected, `得到「${rest.size(bytes)}」`);
+  }
+  add("A1 attachmentTypeLabel：扩展名大写、无扩展名退「文件」", rest.type("/a/b.PnG") === "PNG" && rest.type("/a/Makefile") === "文件", `${rest.type("/a/b.PnG")} / ${rest.type("/a/Makefile")}`);
+  add("A1 basenameOf：取路径末段（Windows 分隔符也认）", rest.base("/a/b/c.txt") === "c.txt" && rest.base("C:\\tmp\\d.png") === "d.png", `${rest.base("/a/b/c.txt")} / ${rest.base("C:\\tmp\\d.png")}`);
+  return results;
+}
+
+for (const result of attachmentMatrixChecks(attachMod.splitAttachments, {
+  kind: attachMod.attachmentKind,
+  size: attachMod.formatFileSize,
+  type: attachMod.attachmentTypeLabel,
+  base: attachMod.basenameOf,
+})) {
+  check(result.name, result.ok, result.detail);
+}
+
+/**
+ * A2/A3 结构接线：接受任意源文本（`--selftest` 换成旧形状再跑，必红）。
+ * @param {{attach: string, messages: string, html: string, css: string}} src
+ */
+function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  add("A2 用户气泡正文用剥过尾注的那份渲染（renderMarkdown(syncUserAttachments(item))）", m.includes("refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item))"));
+  add(
+    "A2 卡片容器插在正文气泡**之前**（用户口径：卡片在气泡之上）",
+    a.includes("item.el.insertBefore(host, item.refs.bubble)"),
+  );
+  add("A2 每条附件一张 .attachment-card（卡片是 button，可点/可聚焦）", a.includes('card.className = `attachment-card is-${kind}`') && a.includes('card.type = "button"'));
+  add("A2 卡片文件名用 basename、title 给完整路径", a.includes("name.textContent = att.name") && a.includes("card.title = att.path ?? att.name"));
+  add("A2 卡片右侧 `类型 · 大小`（HEAD 拿 content-length，取不到只显类型）", a.includes("attachmentTypeLabel(path)") && a.includes('method: "HEAD"'));
+  add(
+    "A3 图片附件卡片内直接放 <img>（loading=lazy + /v1/files?path=）",
+    a.includes('document.createElement("img")') && a.includes('img.loading = "lazy"') && a.includes("/v1/files?path="),
+  );
+  add(
+    "A3 缩略图规格：最大高 160px + 圆角卡片 + object-fit: cover",
+    /\.attachment-thumb\s*\{[^}]*max-height:\s*160px/.test(c) && /\.attachment-thumb\s*\{[^}]*object-fit:\s*cover/.test(c) && /\.attachment-card\s*\{[^}]*border-radius:/.test(c),
+  );
+  add(
+    "A4 右侧预览面板 #attach-preview（role=dialog、aria-modal=false、按用户口径的宽度）",
+    h.includes('id="attach-preview"') && /id="attach-preview"[^>]*role="dialog"[^>]*aria-modal="false"/.test(h) &&
+      /\.attach-preview\s*\{[^}]*width:\s*min\(520px,\s*42vw\)/.test(c),
+  );
+  add(
+    "A4 全屏图片查看器 #image-viewer（点图片卡才出现）",
+    h.includes('id="image-viewer"') && h.includes('id="image-viewer-img"') && a.includes("openImageViewer(att)"),
+  );
+  add("A4 Esc / 右上 × 都能关（Esc 先关查看器，再关面板）", a.includes('event.key !== "Escape"') && a.includes("closeAttachmentPreview") && a.includes("closeImageViewer"));
+  add(
+    "A4 文本预览是纯文本（textContent 写入、等宽 pre），**不**渲染 HTML",
+    a.includes("pre.textContent = text") && !a.includes("innerHTML = text") && /\.attach-preview-text\s*\{[^}]*white-space:\s*pre-wrap/.test(c),
+  );
+  add("A4 超限 / 二进制 ⇒「无法预览」+ 下载链接（?download=1）", a.includes("无法预览（二进制文件）") && a.includes("无法预览（文件 ") && a.includes("&download=1"));
+  add("A4 文本预览上限 512KB（`PREVIEW_TEXT_MAX_BYTES = 512 * 1024`）", a.includes("PREVIEW_TEXT_MAX_BYTES = 512 * 1024"));
+  add("A5 403 降级文案：这类路径需要设备令牌，无法在网页预览", a.includes("这类路径需要设备令牌，无法在网页预览"));
+  add(
+    "A6 零新依赖：attachments.js 只 import 同目录 state.js（无外部 URL/CDN/新字体）",
+    /^import \{[^}]*\} from "\.\/state\.js";$/m.test(a) && !/https?:\/\//.test(a.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")),
+  );
+  return results;
+}
+
+{
+  const sources = { attach: attachmentSource, messages: read("web/messages.js"), html, css };
+  for (const result of attachmentWiringChecks(sources)) check(result.name, result.ok, result.detail);
+}
+
+// 阴性控制：把卡片放到正文**之下**、把缩略图换成文字、把剥离换成全文替换 —— 各改一次必红。
+if (process.argv.includes("--selftest")) {
+  const wiringSources = { attach: attachmentSource, messages: read("web/messages.js"), html, css };
+  const wiringControls = [
+    {
+      label: "卡片放到正文之下（insertBefore → append）",
+      needle: "卡片容器插在正文",
+      mutate: (src) => ({ ...src, attach: src.attach.replace("item.el.insertBefore(host, item.refs.bubble)", "item.el.append(host)") }),
+    },
+    {
+      label: "去掉缩略图 <img>（改成纯文字卡）",
+      needle: "图片附件卡片内直接放 <img>",
+      mutate: (src) => ({ ...src, attach: src.attach.replace('document.createElement("img")', 'document.createElement("span")') }),
+    },
+    {
+      label: "缩略图规格改成不限高",
+      needle: "缩略图规格",
+      mutate: (src) => ({ ...src, css: src.css.replace("  max-height: 160px;\n  object-fit: cover;", "  object-fit: cover;") }),
+    },
+  ];
+  for (const control of wiringControls) {
+    const mutated = control.mutate(wiringSources);
+    const applied = mutated.attach !== wiringSources.attach || mutated.css !== wiringSources.css;
+    const target = attachmentWiringChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+  // A1：把「只剥尾部」换成「全文逐行删除」⇒ 正文中间那条用例必红。
+  const wholeFileStrip = (text) => {
+    const kept = [];
+    const attachments = [];
+    for (const line of String(text ?? "").split("\n")) {
+      const att = /^\[附件\]\s*(.+)$/.exec(line.trim()) ?? /^📎\s*(.+)$/.exec(line.trim());
+      if (att) attachments.push({ name: att[1].split("/").pop(), path: line.trim().startsWith("[附件]") ? att[1] : null });
+      else kept.push(line);
+    }
+    return { text: kept.join("\n"), attachments };
+  };
+  const red = attachmentMatrixChecks(wholeFileStrip, {
+    kind: attachMod.attachmentKind,
+    size: attachMod.formatFileSize,
+    type: attachMod.attachmentTypeLabel,
+    base: attachMod.basenameOf,
+  }).filter((result) => !result.ok).map((result) => result.name);
+  const ok = red.some((name) => name.includes("正文中间的 [附件] 行原样保留"));
+  if (!ok) failures++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：A1 剥离改成全文逐行删除 ⇒ 正文中间的 [附件] 用例必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+  );
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

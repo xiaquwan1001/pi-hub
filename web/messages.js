@@ -19,6 +19,9 @@ import { turnActionRewindLabel } from "./model-view.js";
 // 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
 // 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
 import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
+// 2026-12-14（PLAN web-attachments-r1）：用户正文尾部的 `[附件] <path>` 尾注 → 气泡**之上**的附件卡片。
+// 剥尾注的纯函数与卡片/预览面板都住在叶子模块 attachments.js，这里只把正文换成剥后的那份。
+import { syncUserAttachments } from "./attachments.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -310,11 +313,9 @@ function createBlockEl(block) {
 }
 
 /**
- * 用户气泡旁的两个常显图钉（用户反馈：提问侧原来没有图标可复制、也没法回到一处编辑，
- * 只能右键/长按才发现）：复制原文 + 回到此处编辑（回滚到这条提问，把原文回填输入框）。
- * 用图标按钮而不是文字条，是为了不占行高；大小按触控下限（44px 高用 padding 撑）。
+ * 用户气泡旁的两个常显图钉（用户反馈：提问侧原来没有图标可复制、也没法回到一处编辑，只能右键/长按才发现）：
+ * 复制原文 + 回到此处编辑。用图标按钮而不是文字条，是为了不占行高；大小按触控下限用 padding 撑。
  * @param {any} item 渲染项
- * @returns {HTMLElement}
  */
 function createUserTools(item) {
   const row = document.createElement("div");
@@ -395,10 +396,7 @@ export function removeItem(item) {
   scheduleProgress();
 }
 
-/**
- * 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：text_delta/thinking_delta 可能每帧都到，
- * 80ms 内只重渲一次；text_end/assistant_message 等终止事件必须 flushPatch 立即落屏。
- */
+/** 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：80ms 内只重渲一次；终止事件走 flushPatch 立即落屏。 */
 export function schedulePatch(item) {
   if (!item || item.flushTimer) return;
   item.flushTimer = setTimeout(() => {
@@ -583,7 +581,8 @@ function patchUserItem(item) {
     if (refs.sysTag) refs.sysTag.hidden = true;
     refs.bubble.hidden = false;
     refs.tools.hidden = false;
-    refs.bubble.innerHTML = renderMarkdown(item.text);
+    // 附件卡片在气泡之上（用户口径，对齐安卓与 DeepSeek 网页版）：sync 顺带把尾注从正文里剥掉
+    refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item));
     return;
   }
   const bar = ensureSysTag(item);
@@ -739,10 +738,9 @@ export function scrollToBottom() {
 
 /**
  * 「要不要改 scrollTop」的唯一闸门（判据 = model.js#shouldRelocate，可 node 单测）。
- * **贴底（pinned）不等于「跟随生成中的尾部增长」**（R4）：尾部同一个气泡/工具卡变长时不碰
- * `scrollTop`，只有 ①用户主动 ②新增块 ③轮次结束 三种情况重定位一次。
+ * **贴底（pinned）不等于「跟随生成中的尾部增长」**（R4）：尾部同一个气泡/工具卡变长时不碰 `scrollTop`，
+ * 只有 ①用户主动 ②新增块 ③轮次结束 三种情况重定位一次。返回真的重定位了没有。
  * @param {"user"|"block"|"turnEnd"|"growth"} reason
- * @returns {boolean} 真的重定位了没有
  */
 export function relocateFor(reason, { grewByBlock = false } = {}) {
   if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;

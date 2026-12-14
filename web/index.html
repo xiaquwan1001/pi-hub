@@ -429,6 +429,23 @@
       </div>
     </section>
 
+    <!-- 附件预览面板（PLAN web-attachments-r1 §1-4）：点非图片的附件卡片后在右侧展开。
+         `aria-modal="false"`：它是可并存的侧栏，不是挡住正文的模态层（`Esc` / 右上 × 关）。
+         宽度由 CSS 定 `min(520px, 42vw)`；文本类内容一律 `textContent` 写入，不渲染 HTML。 -->
+    <aside id="attach-preview" class="attach-preview" role="dialog" aria-modal="false" aria-labelledby="attach-preview-title" hidden>
+      <header class="attach-preview-head">
+        <span id="attach-preview-title" class="attach-preview-title"></span>
+        <button id="attach-preview-close" class="icon-btn" type="button" aria-label="关闭预览" title="关闭预览（Esc）">×</button>
+      </header>
+      <div id="attach-preview-body" class="attach-preview-body"></div>
+    </aside>
+
+    <!-- 全屏图片查看器（同一判据 §1-3）：点图片附件的缩略图后看原图；`Esc` / × / 点背景关闭。 -->
+    <div id="image-viewer" class="image-viewer" role="dialog" aria-modal="true" aria-label="图片查看" hidden>
+      <button id="image-viewer-close" class="icon-btn image-viewer-close" type="button" aria-label="关闭图片" title="关闭（Esc）">×</button>
+      <img id="image-viewer-img" class="image-viewer-img" alt="" />
+    </div>
+
     <div id="toast" class="toast" hidden></div>
     <script type="module" src="/app.js"></script>
   </body>

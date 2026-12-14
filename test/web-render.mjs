@@ -16,6 +16,10 @@
  *      默认闭合、真点组头后展开且 2 张工具卡可见、**重贴一帧（`patchItem`）不重建组/块节点且不丢
  *      `touched` 与用户展开态**、`applyProcessFolded(true)` 后重闭合。
  *   5. 运行态场景 B（r9 R1 欠债）：`#load-older-row` 置可见 → 真点 `#btn-load-older-close` ⇒ 整行 hidden。
+ *   6. 运行态场景 F（web-attachments-r1 A2/A3/A4/A5）：带 2 个附件（1 图 + 1 txt）的 user 消息经生产链路
+ *      落地后正文不含 `[附件]`、`.attachment-card` = 2、图片卡里 `<img>` 真加载（`naturalWidth > 0`）、
+ *      点 txt 卡 ⇒ 右侧面板出现且**真读到**夹具内容、点图片卡 ⇒ 全屏查看器、`Esc` 后消失、
+ *      路径在 UPLOAD_DIR 外（cookie 403）⇒ 面板写「需要设备令牌」，全程 `window.__errs` 为空。
  *
  * 依赖：本机 Firefox（`PI_FIREFOX_BIN` 可覆盖）。缺 Firefox / 起不来 ⇒ 打印 SKIP 并 **exit 77**
  * （SKIP 不是 PASS，规则 30）。
@@ -62,6 +66,28 @@ function cleanup() {
   }
 }
 process.on("exit", cleanup);
+
+/**
+ * 场景 F 的附件夹具：`PI_HUB_UPLOAD_DIR` 指向临时目录（`/v1/files` 对 cookie 只开这个子树），
+ * 里面放一张 1x1 PNG（缩略图判据需要**真能解码**的图，否则 `naturalWidth` 恒为 0）和一个纯文本
+ * （正文有 `hello-attachment` 标记，用来证明面板里显示的是**文件内容**而不是文件名）。
+ * 另有一个在本目录**之外**的文本：cookie 读它必 403（A5 的降级文案）。
+ * 必须在 `import("../src/server.mjs")` 之前设好 —— `src/config.mjs` 在模块加载时读 env。
+ */
+const uploadDir = tempDir("pi-hub-render-uploads-");
+process.env.PI_HUB_UPLOAD_DIR = uploadDir;
+const onePixelPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const fixtureImage = path.join(uploadDir, "r1-attach-thumb.png");
+const fixtureText = path.join(uploadDir, "r1-attach-note.txt");
+fs.writeFileSync(fixtureImage, onePixelPng);
+fs.writeFileSync(fixtureText, "第一行\nhello-attachment\n最后一行\n");
+/** 同一次运行里另一个临时目录 = UPLOAD_DIR 之外（cookie 读它 403 `path_not_allowed`）。 */
+const outsideDir = tempDir("pi-hub-render-outside-");
+const fixtureOutside = path.join(outsideDir, "r1-attach-outside.txt");
+fs.writeFileSync(fixtureOutside, "outside-hello\n");
 
 /** 一个空闲端口（BiDi 调试口）。 */
 function freePort() {
@@ -560,6 +586,125 @@ const SCENARIO_E_TWO_TURNS = `(async () => {
   return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? "") };
 })()`;
 
+/**
+ * 场景 F（web-attachments-r1 A2/A3/A4/A5）：用户消息尾部的 `[附件] <path>` 行 → 气泡之上的附件卡片。
+ * 为什么必须真 DOM：A2 的「卡片在正文之上」是**结构与像素**两件事（结构对、CSS 也能排错）；
+ * A3 的「缩略图真的加载」只有 `naturalWidth > 0` 才算数（静态断言只能证明有 `<img>` 标签）；
+ * A4 的「面板里有文件内容」必须真 fetch 一次 `/v1/files` 并读到夹具里的 `hello-attachment`。
+ */
+const FIXTURE = JSON.stringify({
+  image: fixtureImage,
+  text: fixtureText,
+  outside: fixtureOutside,
+  marker: "hello-attachment",
+  imageName: "r1-attach-thumb.png",
+  textName: "r1-attach-note.txt",
+});
+
+const SCENARIO_F_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const fx = ${FIXTURE};
+  state.items.length = 0;
+  const [item] = mb.historyToItems([
+    { role: "user", text: "看这两个附件\\n\\n[附件] " + fx.image + "\\n[附件] " + fx.text, ts: 1 },
+  ]);
+  state.items.push(item);
+  messages.appendItemEl(item);
+  const wrap = item.el;
+  const img = wrap.querySelector(".attachment-card.is-image img");
+  // 缩略图是 loading=lazy：消息刚落地时在视口底部，最多等 4s（慢机也够）
+  for (let i = 0; i < 80 && img && img.naturalWidth === 0; i += 1) await new Promise((r) => setTimeout(r, 50));
+  const host = wrap.querySelector(".attach-cards");
+  const bubble = wrap.querySelector(".bubble");
+  const cards = [...wrap.querySelectorAll(".attachment-card")];
+  // 卡片上的「大小」是 HEAD /v1/files 异步补的：等文本卡拿到「类型 · 大小」
+  const textMeta = cards.find((c) => c.classList.contains("is-text"))?.querySelector(".attachment-meta") ?? null;
+  for (let i = 0; i < 60 && textMeta && !textMeta.textContent.includes("·"); i += 1) await new Promise((r) => setTimeout(r, 50));
+  return {
+    bubbleText: bubble ? bubble.textContent : "",
+    cardCount: cards.length,
+    // 结构：卡片容器在气泡之前（DOCUMENT_POSITION_FOLLOWING = 4，气泡排在卡片容器之后）
+    aboveBubble: Boolean(host && bubble) && (host.compareDocumentPosition(bubble) & 4) !== 0,
+    // 像素：卡片整体在气泡上边之上
+    geoAbove: Boolean(host && bubble) && host.getBoundingClientRect().bottom <= bubble.getBoundingClientRect().top + 0.5,
+    names: cards.map((c) => c.querySelector(".attachment-name")?.textContent ?? ""),
+    metas: cards.map((c) => c.querySelector(".attachment-meta")?.textContent ?? ""),
+    imgSrc: img ? img.getAttribute("src") : "",
+    naturalWidth: img ? img.naturalWidth : 0,
+    thumbHeight: img ? Math.round(img.getBoundingClientRect().height) : 0,
+  };
+})()`;
+
+/** 场景 F-2：真点 txt 卡 ⇒ 右侧面板可见、面板里是**文件正文**（`hello-attachment`）。 */
+const SCENARIO_F_CLICK_TEXT = `(async () => {
+  const fx = ${FIXTURE};
+  const card = [...document.querySelectorAll("#messages .attachment-card")].find((c) => c.classList.contains("is-text"));
+  if (!card) return { clicked: false };
+  card.click();
+  const panel = document.getElementById("attach-preview");
+  const body = document.getElementById("attach-preview-body");
+  for (let i = 0; i < 100 && !body.textContent.includes(fx.marker); i += 1) await new Promise((r) => setTimeout(r, 50));
+  const pre = body.querySelector(".attach-preview-text");
+  return {
+    clicked: true,
+    panelVisible: !panel.hidden && panel.checkVisibility(),
+    title: document.getElementById("attach-preview-title").textContent,
+    hasMarker: body.textContent.includes(fx.marker),
+    // 纯文本：标记在 pre 的 textContent 里且没有子元素（不渲染 HTML）
+    plainText: Boolean(pre) && pre.textContent.includes(fx.marker) && pre.children.length === 0,
+    width: Math.round(panel.getBoundingClientRect().width),
+  };
+})()`;
+
+/** 场景 F-3：真点图片卡 ⇒ 全屏查看器可见（原图同样走 `/v1/files?path=`）。 */
+const SCENARIO_F_CLICK_IMAGE = `(() => {
+  const card = [...document.querySelectorAll("#messages .attachment-card")].find((c) => c.classList.contains("is-image"));
+  if (!card) return { clicked: false };
+  card.click();
+  const viewer = document.getElementById("image-viewer");
+  const img = document.getElementById("image-viewer-img");
+  return { clicked: true, viewerVisible: !viewer.hidden && viewer.checkVisibility(), src: img.getAttribute("src") ?? "" };
+})()`;
+
+/** 场景 F-4：`Esc` 先关查看器、再按一次关面板（两个层不互相抢）。 */
+const SCENARIO_F_ESCAPE = `(() => {
+  const viewer = document.getElementById("image-viewer");
+  const panel = document.getElementById("attach-preview");
+  const press = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  const viewerVisibleBefore = !viewer.hidden;
+  press();
+  const viewerHidden = viewer.hidden;
+  press();
+  return { viewerVisibleBefore, viewerHidden, panelHidden: panel.hidden };
+})()`;
+
+/** 场景 F-5（A5 降级）：路径在 `PI_HUB_UPLOAD_DIR` 之外 ⇒ cookie 读不到（403），面板要明确写清楚。 */
+const SCENARIO_F_DEGRADE = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const fx = ${FIXTURE};
+  const [item] = mb.historyToItems([{ role: "user", text: "看这个路径\\n\\n[附件] " + fx.outside, ts: 2 }]);
+  state.items.push(item);
+  messages.appendItemEl(item);
+  const card = item.el.querySelector(".attachment-card");
+  if (!card) return { cardCount: 0 };
+  card.click();
+  const body = document.getElementById("attach-preview-body");
+  for (let i = 0; i < 100 && !body.textContent.includes("设备令牌"); i += 1) await new Promise((r) => setTimeout(r, 50));
+  return {
+    cardCount: item.el.querySelectorAll(".attachment-card").length,
+    panelVisible: !document.getElementById("attach-preview").hidden,
+    needsToken: body.textContent.includes("设备令牌"),
+    text: body.textContent,
+    errs: (window.__errs || []).length,
+  };
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -573,6 +718,11 @@ const RUNTIME_STEPS = [
   SCENARIO_E_SETUP,
   SCENARIO_E_REPATCH,
   SCENARIO_E_TWO_TURNS,
+  SCENARIO_F_SETUP,
+  SCENARIO_F_CLICK_TEXT,
+  SCENARIO_F_CLICK_IMAGE,
+  SCENARIO_F_ESCAPE,
+  SCENARIO_F_DEGRADE,
 ];
 
 /**
@@ -583,7 +733,8 @@ const RUNTIME_STEPS = [
 function scenarioChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom, eSetup, eRepatch, eTwoTurns] = obs.steps ?? [];
+  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom, eSetup, eRepatch, eTwoTurns,
+    fSetup, fClickText, fClickImage, fEscape, fDegrade] = obs.steps ?? [];
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
     "场景 A：一段 thinking + 2 个工具 + 正文只出 1 个过程组（一轮一行）",
@@ -695,6 +846,50 @@ function scenarioChecks(obs) {
     typeof eSetup?.blankTall === "number" && eSetup.blankTall <= 8,
     err(eSetup) || `空块高度合计=${eSetup?.blankTall}px（阈值 8px）`,
   );
+  // ---- 场景 F（web-attachments-r1）----
+  add(
+    "场景 F（A2）：user 正文里不再出现 `[附件]` 尾注（卡片替掉了纯文本路径）",
+    typeof fSetup?.bubbleText === "string" && !fSetup.bubbleText.includes("[附件]") && fSetup.bubbleText.includes("看这两个附件"),
+    err(fSetup) || `正文=「${fSetup?.bubbleText}」`,
+  );
+  add(
+    "场景 F（A2）：2 个附件 = 2 张 .attachment-card，文件名与「类型 · 大小」都在场",
+    fSetup?.cardCount === 2 &&
+      Array.isArray(fSetup.names) && fSetup.names.includes("r1-attach-thumb.png") && fSetup.names.includes("r1-attach-note.txt") &&
+      Array.isArray(fSetup.metas) && fSetup.metas.some((m) => m.startsWith("PNG")) && fSetup.metas.some((m) => /^TXT · /.test(m)),
+    err(fSetup) || `卡片=${fSetup?.cardCount} 名字=[${fSetup?.names}] 类型=[${fSetup?.metas}]`,
+  );
+  add(
+    "场景 F（A2）：卡片在正文气泡**之上**（DOM 顺序 + 真像素两个判据）",
+    fSetup?.aboveBubble === true && fSetup?.geoAbove === true,
+    err(fSetup) || `aboveBubble=${fSetup?.aboveBubble} geoAbove=${fSetup?.geoAbove}`,
+  );
+  add(
+    "场景 F（A3）：图片卡里的 <img> 真加载（naturalWidth > 0、走 /v1/files?path=、高度 ≤ 160px）",
+    fSetup?.naturalWidth > 0 && typeof fSetup.imgSrc === "string" && fSetup.imgSrc.includes("/v1/files?path=") &&
+      fSetup.thumbHeight > 0 && fSetup.thumbHeight <= 160,
+    err(fSetup) || `naturalWidth=${fSetup?.naturalWidth} height=${fSetup?.thumbHeight} src=${String(fSetup?.imgSrc).slice(0, 60)}`,
+  );
+  add(
+    "场景 F（A4）：点 txt 卡 ⇒ 右侧面板可见，且面板里是文件正文（真读到 hello-attachment、纯文本不渲染 HTML）",
+    fClickText?.clicked === true && fClickText.panelVisible === true && fClickText.hasMarker === true && fClickText.plainText === true,
+    err(fClickText) || `panel=${fClickText?.panelVisible} marker=${fClickText?.hasMarker} plain=${fClickText?.plainText} title=「${fClickText?.title}」`,
+  );
+  add(
+    "场景 F（A4）：点图片卡 ⇒ 全屏查看器可见（原图走 /v1/files?path=）",
+    fClickImage?.clicked === true && fClickImage.viewerVisible === true && String(fClickImage.src).includes("/v1/files?path="),
+    err(fClickImage) || `viewer=${fClickImage?.viewerVisible} src=${String(fClickImage?.src).slice(0, 60)}`,
+  );
+  add(
+    "场景 F（A4）：Esc 先关查看器、再按一次关面板",
+    fEscape?.viewerVisibleBefore === true && fEscape.viewerHidden === true && fEscape.panelHidden === true,
+    err(fEscape) || JSON.stringify(fEscape ?? {}),
+  );
+  add(
+    "场景 F（A5）：UPLOAD_DIR 之外的路径 ⇒ 面板写「需要设备令牌」，且不产生未捕获错误",
+    fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.needsToken === true && fDegrade.errs === 0,
+    err(fDegrade) || `card=${fDegrade?.cardCount} panel=${fDegrade?.panelVisible} 文案=${String(fDegrade?.text).slice(0, 40)} errs=${fDegrade?.errs}`,
+  );
   return results;
 }
 
@@ -782,6 +977,28 @@ const PER_MSG_META_BUG_ROOT = SELFTEST
     "export function isTurnMetaItem(items, item) {\n  const turn = turnOf(items ?? [item], item);",
     "export function isTurnMetaItem(items, item) {\n  return true;\n  const turn = turnOf(items ?? [item], item);",
   )
+  : null;
+
+// 阴性控制（web-attachments-r1 A2/A3/A4）：场景 F 的每条判据都要真判红。
+// a) 正文不剥离（卡片照出，但正文里的 `[附件] <path>` 原样露出）⇒「正文不含 [附件]」红；
+// b) 图片卡不放 <img>（改成文字卡）⇒ 缩略图判据红；
+// c) 点卡片不写内容（面板里只剩标题）⇒ 面板正文判据红；
+// d) 卡片放到正文之下（insertBefore → append）⇒「卡片在气泡之上」红。
+const ATTACH_NO_STRIP_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "attachments.js",
+    '  return { text: lines.slice(0, end).join("\\n"), attachments };',
+    '  return { text: String(text ?? ""), attachments };',
+  )
+  : null;
+const ATTACH_NO_IMG_ROOT = SELFTEST
+  ? doctoredWebRoot("attachments.js", '  if (kind === "image") {', "  if (false) {")
+  : null;
+const ATTACH_EMPTY_PANEL_ROOT = SELFTEST
+  ? doctoredWebRoot("attachments.js", "    pre.textContent = text;", '    pre.textContent = "";')
+  : null;
+const ATTACH_CARDS_BELOW_ROOT = SELFTEST
+  ? doctoredWebRoot("attachments.js", "  item.el.insertBefore(host, item.refs.bubble);", "  item.el.append(host);")
   : null;
 
 const { createHubServer } = await import("../src/server.mjs");
@@ -892,6 +1109,39 @@ if (!fs.existsSync(FIREFOX)) {
     const red = eRed(run.obs);
     check(
       `selftest：${c.label} ⇒ 场景 E 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制 ⑨~⑫（web-attachments-r1）：场景 F 的每条判据都要真红 ----
+  const F_ONLY = [SCENARIO_F_SETUP, SCENARIO_F_CLICK_TEXT, SCENARIO_F_CLICK_IMAGE, SCENARIO_F_ESCAPE, SCENARIO_F_DEGRADE];
+  const fFirstIndex = RUNTIME_STEPS.indexOf(SCENARIO_F_SETUP);
+  const fRed = (obs) => {
+    const padded = { ...obs, steps: [...Array(fFirstIndex).fill(undefined), ...(obs.steps ?? [])] };
+    return scenarioChecks(padded).filter((r) => !r.ok && r.name.includes("场景 F")).map((r) => r.name);
+  };
+  const fControls = [
+    { root: ATTACH_NO_STRIP_ROOT, label: "正文不剥离（尾注留在正文里）", hit: "不再出现 `[附件]` 尾注" },
+    { root: ATTACH_NO_IMG_ROOT, label: "图片卡不放 <img>（改文字卡）", hit: "<img> 真加载" },
+    { root: ATTACH_EMPTY_PANEL_ROOT, label: "点卡片不写内容（面板空）", hit: "面板里是文件正文" },
+    { root: ATTACH_CARDS_BELOW_ROOT, label: "卡片放到正文之下（insertBefore → append）", hit: "在正文气泡**之上**" },
+  ];
+  for (const c of fControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: F_ONLY });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = fRed(run.obs);
+    check(
+      `selftest：${c.label} ⇒ 场景 F 必红（命中「${c.hit}」）`,
       red.some((name) => name.includes(c.hit)),
       `红 ${red.length} 条：${red.join(" / ") || "无"}`,
     );
