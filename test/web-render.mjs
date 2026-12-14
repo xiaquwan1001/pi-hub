@@ -646,6 +646,18 @@ const SCENARIO_F_SETUP = `(async () => {
     geoAbove: Boolean(host && bubble) && host.getBoundingClientRect().bottom <= bubble.getBoundingClientRect().top + 0.5,
     names: cards.map((c) => c.querySelector(".attachment-name")?.textContent ?? ""),
     metas: cards.map((c) => c.querySelector(".attachment-meta")?.textContent ?? ""),
+    // L-CSS 复核 P2-3：两张卡横排（竖向范围重叠 + 横向并排；column 排法是上下两行、竖向上不重叠）
+    cardsSameRow: (() => {
+      if (cards.length < 2) return false;
+      const a = cards[0].getBoundingClientRect();
+      const b = cards[1].getBoundingClientRect();
+      const verticalOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4;
+      const sideBySide = a.right <= b.left + 1 || b.right <= a.left + 1;
+      return verticalOverlap && sideBySide;
+    })(),
+    cardsLeftDelta: cards.length >= 2
+      ? Math.round((cards[1].getBoundingClientRect().left - cards[0].getBoundingClientRect().left) * 10) / 10
+      : null,
     imgSrc: img ? img.getAttribute("src") : "",
     naturalWidth: img ? img.naturalWidth : 0,
     thumbHeight: img ? Math.round(img.getBoundingClientRect().height) : 0,
@@ -715,6 +727,65 @@ const SCENARIO_F_DEGRADE = `(async () => {
     panelVisible: !document.getElementById("attach-preview").hidden,
     needsToken: body.textContent.includes("设备令牌"),
     text: body.textContent,
+    errs: (window.__errs || []).length,
+  };
+})()`;
+
+/**
+ * 场景 CSS-GEOM（L-CSS 复核 P2-3）：把四条**像素**读数搬进仓内门（此前只有静态规则 + 仓外临时探针）。
+ *   ① 30 条空壳 `.msg` 不得各吃一个 12px gap（两条可见气泡间距 = `.messages` gap 12px，不是 360px）；
+ *   ② 模型/强度档标签有可读宽度（强度 ≥56px、模型 ≥90px，否则只剩 `∨`）；
+ *   ③ 侧栏 264px + 搜索框仍 ≥240px，刷新键与排序键同排且刷新键在 `#workspace-sort-row` 内；
+ *   ④ 附件两张卡横排 Δtop ≈0（在场景 F 里量，见 cardTopDelta）。
+ * 视口 1000×800（L-CSS 探针的复现档；桌面 ≥900 侧栏可见、composer 一行）。
+ */
+const SCENARIO_CSS_GEOM = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const msgs = [{ role: "user", entryId: "cg-u0", text: "上一条", ts: 1 }];
+  for (let i = 0; i < 30; i += 1) msgs.push({ role: "assistant", entryId: "cg-e" + i, model: "m", ts: 2, blocks: [] });
+  msgs.push({ role: "user", entryId: "cg-u1", text: "下一条", ts: 3 });
+  const items = mb.historyToItems(msgs);
+  state.items.length = 0;
+  for (const it of items) state.items.push(it);
+  messages.renderMessages({ keepScroll: false });
+  const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await raf();
+  const box = document.getElementById("messages");
+  const visibleMsgs = [...box.querySelectorAll(".msg.user")].filter((el) => getComputedStyle(el).display !== "none")
+    .map((el) => el.getBoundingClientRect());
+  const gap = visibleMsgs.length >= 2 ? Math.round((visibleMsgs[1].top - visibleMsgs[0].bottom) * 10) / 10 : null;
+  const shells = [...box.querySelectorAll(".msg.assistant")];
+  const shellHidden = shells.filter((el) => getComputedStyle(el).display === "none").length;
+  const thinkLabel = document.getElementById("thinking-select")?.closest("label");
+  const modelLabel = document.getElementById("model-select")?.closest("label");
+  const drawer = document.getElementById("drawer");
+  const wasHidden = drawer?.hidden ?? true;
+  if (drawer) drawer.hidden = false;
+  await raf();
+  const drawerWidth = drawer ? Math.round(drawer.getBoundingClientRect().width) : null;
+  const sortRow = document.getElementById("workspace-sort-row");
+  const refresh = document.getElementById("btn-refresh");
+  const sortBtn = document.getElementById("btn-sort-workspaces");
+  const sameLine = Boolean(refresh && sortBtn)
+    && Math.abs(refresh.getBoundingClientRect().top - sortBtn.getBoundingClientRect().top) <= 2;
+  const refreshInSortRow = Boolean(refresh && sortRow && sortRow.contains(refresh));
+  const search = document.getElementById("session-search");
+  const searchWidth = search ? Math.round(search.getBoundingClientRect().width) : null;
+  if (drawer) drawer.hidden = wasHidden;
+  return {
+    __css: "cssGeom",
+    gap,
+    shellTotal: shells.length,
+    shellHidden,
+    thinkWidth: thinkLabel ? Math.round(thinkLabel.getBoundingClientRect().width) : null,
+    modelWidth: modelLabel ? Math.round(modelLabel.getBoundingClientRect().width) : null,
+    drawerWidth,
+    sameLine,
+    refreshInSortRow,
+    searchWidth,
     errs: (window.__errs || []).length,
   };
 })()`;
@@ -842,6 +913,14 @@ const SCENARIO_G_MEASURE = `(async () => {
     clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
   }
 
+  // P7-c 顶可达性（复核 P1-1）：scrollTop=0 时首条可见正文必须在「↑ 最早」胶囊底之下（不被永久压住）。
+  box.scrollTop = 0;
+  await raf();
+  const firstContent = [...box.children].find((el) => visible(el)) ?? null;
+  const firstContentTop = firstContent ? round(firstContent.getBoundingClientRect().top) : null;
+  const oldestPillBottom = round(o.bottom);
+  const topReachGap = firstContentTop === null ? null : round(firstContentTop - oldestPillBottom);
+
   // P7-c 可达性：滚到最底后，最后一条正文的 bottom 必须 ≤ 胶囊名义位置 top - 4
   // （胶囊底部 = 行容器底部：零高行 align-items:flex-end，胶囊在容器上方溢出）。
   const rowLatestRect = rectOf(rowLatest);
@@ -891,6 +970,9 @@ const SCENARIO_G_MEASURE = `(async () => {
     reachGap,
     lastBubbleBottom,
     nominalPillTop,
+    topReachGap,
+    firstContentTop,
+    oldestPillBottom,
     scrollable,
     atBottomHidden,
     clickable,
@@ -1368,6 +1450,54 @@ const SCENARIO_H_LIVE_DOWN = `(async () => {
   } catch (e) { return { __h: "liveDown", thrown: String((e && e.stack) || e) }; }
 })()`;
 
+/**
+ * D（复核 L-SA-REVIEW P2-2 的 DOM 版）：用户从贴底上滑 20px ⇒ 已失跟（pinned=false），但仍落在 32px
+ * `isPinned` 容差内。此时一次**被动 scroll**（scrollTop 没变：浏览器钳位/亚像素/自动折叠都会派发）不许把
+ * 跟随闸重新打开（旧写法 `if (isPinned(box)) pinned = true` 正是在这里开闸）；随后的流式工具卡也不许把人拽底。
+ */
+const SCENARIO_H_LIVE_NEAR = `(async () => {
+  try {
+  const { app, state, box } = window.__hl;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.__hlReset();
+  await wait(120);
+  box.scrollTop -= 20; // 用户上滑 20px：>2px 失跟，但距底 20px 仍在 32px 容差内
+  await wait(150);
+  const gapAfterUp = Math.round(box.scrollHeight - box.scrollTop - box.clientHeight);
+  const pinnedAfterUp = state.pinned;
+  box.dispatchEvent(new Event("scroll")); // 被动 scroll：top 没变
+  await wait(80);
+  const pinnedAfterPassive = state.pinned;
+  const top0 = Math.round(box.scrollTop);
+  const tops = [top0];
+  const pins = [state.pinned];
+  const ev = (type, extra) => ({ type, turnIndex: 9, messageIndex: 0, ...extra });
+  const feed = async (event) => {
+    app.handleEvent(event);
+    await wait(150);
+    tops.push(Math.round(box.scrollTop));
+    pins.push(state.pinned);
+  };
+  await feed(ev("assistant_start"));
+  for (let i = 0; i < 2; i += 1) await feed(ev("thinking_delta", { blockIndex: 0, delta: "近底思考 " + i + "。" + "过程内容够长才能把组撑高。".repeat(26) }));
+  for (let i = 0; i < 2; i += 1) {
+    await feed(ev("tool_start", { id: "hl-near-" + i, name: "bash", args: { cmd: "ls " + i }, blockIndex: i + 1 }));
+    await feed(ev("tool_end", { id: "hl-near-" + i, name: "bash", durationMs: 12, preview: "ok " + i }));
+  }
+  await feed(ev("settled"));
+  return {
+    __h: "liveNear",
+    gapAfterUp,
+    pinnedAfterUp,
+    pinnedAfterPassive,
+    tops,
+    pins,
+    grew: Math.max(...tops) - top0,
+    bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+  };
+  } catch (e) { return { __h: "liveNear", thrown: String((e && e.stack) || e) }; }
+})()`;
+
 /** 场景 H 的步骤序列（默认 run 与 `--selftest` 的阴性控制共用）：先把视口从场景 G 的窄屏切回宽屏。 */
 const H_STEPS = [
   { viewport: { width: 1280, height: 800 } },
@@ -1381,6 +1511,7 @@ const H_STEPS = [
   SCENARIO_H_LIVE_SETUP,
   SCENARIO_H_LIVE_UP,
   SCENARIO_H_LIVE_DOWN,
+  SCENARIO_H_LIVE_NEAR,
   // S5 的 scrollTop 写入 spy 会把元素实例上的 accessor 换掉（合成 pointer capture 之后
   // 驱动对后续 evaluate 会报 unknown error）⇒ 放在最后一步。
   SCENARIO_H_MUTEX,
@@ -1471,6 +1602,18 @@ function anchorChecks(obs) {
     "场景 H-LIVE（C，上翻后点「↓ 最新」）：恢复跟随（pinned=true 且回到底部）",
     liveUp?.afterJump?.pinned === true && liveUp?.afterJump?.bottomGap <= 40,
     err(liveUp) || `pinned=${liveUp?.afterJump?.pinned} 距底=${liveUp?.afterJump?.bottomGap}px`,
+  );
+  // D（复核 L-SA-REVIEW P2-2 DOM 版）：距底 20px（32px 容差内）已失跟 + 被动 scroll ⇒ 不许开闸、不许被拽底
+  const liveNear = by("liveNear");
+  add(
+    "场景 H-LIVE（D，距底 20px + 被动 scroll）：不重开跟随闸，流式不被拽到底部",
+    liveNear?.pinnedAfterUp === false
+      && liveNear?.gapAfterUp > 2 && liveNear?.gapAfterUp <= 32
+      && liveNear?.pinnedAfterPassive === false
+      && Array.isArray(liveNear?.tops) && liveNear.tops.every((top) => top <= liveNear.tops[0])
+      && Array.isArray(liveNear?.pins) && liveNear.pins.every((pinned) => pinned === false)
+      && liveNear?.bottomGap > 32,
+    err(liveNear) || `thrown=${liveNear?.thrown ?? ""} gap=${liveNear?.gapAfterUp}px pinned=${liveNear?.pinnedAfterUp}->${liveNear?.pinnedAfterPassive} scrollTop=[${liveNear?.tops}] pins=[${liveNear?.pins}] 距底=${liveNear?.bottomGap}px`,
   );
   add(
     "场景 H（S6）：既有 prepend 锚定不回归（按 entryId 恢复，漂移 ≤ 2px）",
@@ -1687,6 +1830,9 @@ const RUNTIME_STEPS = [
   SCENARIO_F_CLICK_IMAGE,
   SCENARIO_F_ESCAPE,
   SCENARIO_F_DEGRADE,
+  // L-CSS 几何门（复核 P2-3）：1000×800 下空壳 gap / 强度档 / 侧栏与刷新键同排
+  { viewport: { width: 1000, height: 800 } },
+  SCENARIO_CSS_GEOM,
   // P7 棘轮基线（RESEARCH §7.0 的 1400×900，正文比现 0.791 → 真悬浮后 ≥0.85）
   { viewport: { width: 1400, height: 900 } },
   SCENARIO_G_MEASURE,
@@ -1846,6 +1992,11 @@ function scenarioChecks(obs) {
     err(fSetup) || `aboveBubble=${fSetup?.aboveBubble} geoAbove=${fSetup?.geoAbove}`,
   );
   add(
+    "场景 F（L-CSS 几何）：两张附件卡真横排（竖向范围重叠 + 横向并排，改前 column 是上下两行）",
+    fSetup?.cardsSameRow === true,
+    err(fSetup) || `同排=${fSetup?.cardsSameRow} 左差=${fSetup?.cardsLeftDelta}px cards=${fSetup?.cardCount}`,
+  );
+  add(
     "场景 F（A3）：图片卡里的 <img> 真加载（naturalWidth > 0、走 /v1/files?path=、高度 ≤ 160px）",
     fSetup?.naturalWidth > 0 && typeof fSetup.imgSrc === "string" && fSetup.imgSrc.includes("/v1/files?path=") &&
       fSetup.thumbHeight > 0 && fSetup.thumbHeight <= 160,
@@ -1870,6 +2021,26 @@ function scenarioChecks(obs) {
     "场景 F（A5）：UPLOAD_DIR 之外的路径 ⇒ 面板写「需要设备令牌」，且不产生未捕获错误",
     fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.needsToken === true && fDegrade.errs === 0,
     err(fDegrade) || `card=${fDegrade?.cardCount} panel=${fDegrade?.panelVisible} 文案=${String(fDegrade?.text).slice(0, 40)} errs=${fDegrade?.errs}`,
+  );
+  // ---- 场景 CSS-GEOM（L-CSS 复核 P2-3：四条像素读数进仓内门）----
+  const cssGeom = (obs.steps ?? []).find((step) => step && step.__css === "cssGeom") ?? null;
+  add(
+    "场景 CSS-GEOM（空白）：30 条空壳 .msg 全隐藏，两条可见气泡间距 = 12px（不是 30×12=360px）",
+    cssGeom?.shellTotal === 30 && cssGeom?.shellHidden === 30
+      && typeof cssGeom?.gap === "number" && cssGeom.gap >= 6 && cssGeom.gap <= 14,
+    err(cssGeom) || `空壳=${cssGeom?.shellHidden}/${cssGeom?.shellTotal} 气泡间距=${cssGeom?.gap}px`,
+  );
+  add(
+    "场景 CSS-GEOM（强度档/模型档）：强度标签 ≥56px、模型标签 ≥90px（不再被压成只剩 ∨）",
+    typeof cssGeom?.thinkWidth === "number" && cssGeom.thinkWidth >= 56
+      && typeof cssGeom?.modelWidth === "number" && cssGeom.modelWidth >= 90,
+    err(cssGeom) || `强度=${cssGeom?.thinkWidth}px 模型=${cssGeom?.modelWidth}px`,
+  );
+  add(
+    "场景 CSS-GEOM（侧栏）：宽 264px、搜索框 ≥240px、刷新键在排序行内且与排序键同排（top 差 ≤2px）",
+    cssGeom?.drawerWidth === 264 && typeof cssGeom?.searchWidth === "number" && cssGeom.searchWidth >= 240
+      && cssGeom?.refreshInSortRow === true && cssGeom?.sameLine === true,
+    err(cssGeom) || `抽屉=${cssGeom?.drawerWidth}px 搜索=${cssGeom?.searchWidth}px 同排=${cssGeom?.sameLine} 在排序行=${cssGeom?.refreshInSortRow}`,
   );
   return results;
 }
@@ -1919,7 +2090,8 @@ function layoutChecks(obs) {
     g
       ? `行高=[${(g.rowHeights ?? []).join(",")}] flowΔ=${g.flexFlowDelta}px pos=[${(g.rowPosition ?? []).join(",")}] `
         + `ptr=[${(g.rowPointer ?? []).join(",")}] 胶囊ptr=[${(g.pillPointer ?? []).join(",")}] `
-        + `paddingBottom=${g.paddingBottom}px 胶囊高=${g.pillHeight}px 可达余量=${g.reachGap}px`
+        + `paddingBottom=${g.paddingBottom}px 胶囊高=${g.pillHeight}px 可达余量=${g.reachGap}px `
+        + `顶可达=${g.topReachGap}px`
       : "（没有读数）";
   const reachOk = (g) => typeof g?.reachGap === "number" && g.reachGap >= 4 && g.scrollable === true;
   const structureOk = (g) =>
@@ -1929,9 +2101,10 @@ function layoutChecks(obs) {
   const pointerOk = (g) =>
     Array.isArray(g?.rowPointer) && g.rowPointer.length === 2 && g.rowPointer.every((p) => p === "none")
     && Array.isArray(g.pillPointer) && g.pillPointer.length >= 2 && g.pillPointer.every((p) => p === "auto");
+  const topReachOk = (g) => typeof g?.topReachGap === "number" && g.topReachGap >= 4;
   const paddingOk = (g) =>
-    typeof g?.paddingBottom === "number" && typeof g.pillHeight === "number"
-    && g.paddingBottom >= g.pillHeight + 8 && reachOk(g);
+    typeof g?.paddingBottom === "number" && typeof g?.pillHeight === "number"
+    && g.paddingBottom >= g.pillHeight + 8 && reachOk(g) && topReachOk(g);
   const D5_IDS = ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
   const d5 = (g) => D5_IDS.filter((id) => g?.clickable?.[id] !== true);
 
@@ -1982,11 +2155,11 @@ function layoutChecks(obs) {
     err(wide) || err(narrow) || `宽屏 ${floatBrief(wide)} ｜ 窄屏 ${floatBrief(narrow)}`,
   );
   add(
-    "场景 G（D3′③）：#messages padding-bottom ≥ 胶囊高+8 且滚到 scrollHeight 时最后一条正文 bottom ≤ 胶囊 top-4",
+    "场景 G（D3′③）：#messages 上下都可达 —— padding-top 让首条正文在「↑ 最早」胶囊底之下（≥4px）、padding-bottom ≥ 胶囊高+8 且末行 bottom ≤ 胶囊 top-4",
     paddingOk(wide) && paddingOk(narrow),
     err(wide) || err(narrow)
-      || `宽屏 ${floatBrief(wide)} 末行底=${wide?.lastBubbleBottom} 胶囊顶=${wide?.nominalPillTop} `
-      + `｜ 窄屏 ${floatBrief(narrow)} 末行底=${narrow?.lastBubbleBottom} 胶囊顶=${narrow?.nominalPillTop}`,
+      || `宽屏 ${floatBrief(wide)} 首条顶=${wide?.firstContentTop} 上胶囊底=${wide?.oldestPillBottom} 末行底=${wide?.lastBubbleBottom} 胶囊顶=${wide?.nominalPillTop} `
+      + `｜ 窄屏 ${floatBrief(narrow)} 首条顶=${narrow?.firstContentTop} 上胶囊底=${narrow?.oldestPillBottom} 末行底=${narrow?.lastBubbleBottom} 胶囊顶=${narrow?.nominalPillTop}`,
   );
   add(
     "场景 G（D3′④）：贴底时 #btn-jump 不可见（hidden/opacity 0）；上滚 400px 后可见且 opacity=1；点击回底并再次隐藏",
@@ -2255,7 +2428,15 @@ const PTR_EVENTS_BUG_ROOT = SELFTEST
   : null;
 // 去掉 #messages 的 padding-bottom ⇒ D3′③ 必红（末行被胶囊永久压住）。
 const NO_PADDING_BUG_ROOT = SELFTEST
-  ? doctoredWebRoot("style.css", "  padding: 12px 12px 48px;", "  padding: 12px 12px 0;")
+  ? doctoredWebRoot("style.css", "  padding: 44px 12px 48px;", "  padding: 44px 12px 0;")
+  : null;
+// 去掉顶部 padding（上沿胶囊压住首条正文）⇒ D3′③ 顶可达性必红（宽屏规则 padding-top 20→12）。
+const NO_TOP_PADDING_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    "    padding: 44px max(20px, calc((100% - 860px) / 2)) 48px;",
+    "    padding: 12px max(20px, calc((100% - 860px) / 2)) 48px;",
+  )
   : null;
 // 去掉 pinned 判据（胶囊永不隐藏）⇒ D3′④ 必红。
 const ALWAYS_VISIBLE_BUG_ROOT = SELFTEST
@@ -2316,6 +2497,34 @@ const TOOLCARD_SNAPS_ROOT = SELFTEST
     '  relocateFor(created ? "block" : "growth", { grewByBlock: created });',
     "  if (created) scrollToBottom();",
   )
+  : null;
+// f) 旧跟随闸写法（`if (isPinned(box)) pinned = true`）⇒ 距底 20px 时被动 scroll 重开闸 ⇒ H-LIVE D 必红。
+const LEGACY_FOLLOW_GATE_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "timeline.js",
+    "    state.pinned = followGateTransition({ top, prev, atBottom: isPinned(box), pinned: state.pinned });",
+    "    if (isPinned(box)) state.pinned = true;\n    else if (top < prev - 2) state.pinned = false;",
+  )
+  : null;
+// g) 去掉空壳隐藏规则 ⇒ 30 条空壳各吃 12px gap ⇒ CSS-GEOM（空白）必红。
+const CSS_NO_HIDE_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden]))) {\n  display: none;\n}",
+    "",
+  )
+  : null;
+// h) 强度档下限清零（旧形状）⇒ CSS-GEOM（强度档/模型档）必红。
+const CSS_SELECT_MIN_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".select {\n  flex: 0 0 auto;\n  min-width: 56px;",
+    ".select {\n  flex: 0 1 auto;\n  min-width: 0;", // 旧形状：可收缩 + 无下限
+  )
+  : null;
+// i) 侧栏回到 300px ⇒ CSS-GEOM（侧栏）必红。
+const CSS_SIDEBAR_WIDE_ROOT = SELFTEST
+  ? doctoredWebRoot("style.css", "--sidebar: 264px;", "--sidebar: 300px;")
   : null;
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
@@ -2479,6 +2688,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: INFLOW_ROWS_BUG_ROOT, label: "两条搬回流内（占位横条回来）", hit: "G1）" },
     { root: PTR_EVENTS_BUG_ROOT, label: "行容器 pointer-events:auto", hit: "D3′②" },
     { root: NO_PADDING_BUG_ROOT, label: "去掉 #messages padding-bottom", hit: "D3′③" },
+    { root: NO_TOP_PADDING_BUG_ROOT, label: "去掉 #messages 顶部 padding（上胶囊压首条正文）", hit: "D3′③" },
     { root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
     { root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
   ];
@@ -2501,6 +2711,33 @@ if (!fs.existsSync(FIREFOX)) {
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
+  // ---- 阴性控制（L-CSS 复核 P2-3）：CSS-GEOM 三条几何判据各自必红 ----
+  const CSS_GEOM_ONLY = [{ viewport: { width: 1000, height: 800 } }, SCENARIO_CSS_GEOM];
+  const cssControls = [
+    { root: CSS_NO_HIDE_ROOT, label: "去掉空壳隐藏规则", hit: "CSS-GEOM（空白）" },
+    { root: CSS_SELECT_MIN_ROOT, label: "强度档下限清零", hit: "CSS-GEOM（强度档/模型档）" },
+    { root: CSS_SIDEBAR_WIDE_ROOT, label: "侧栏回到 300px", hit: "CSS-GEOM（侧栏）" },
+  ];
+  for (const c of cssControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: CSS_GEOM_ONLY });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = scenarioChecks(run.obs).filter((r) => !r.ok && r.name.includes("CSS-GEOM")).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ CSS-GEOM 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
   // ---- 阴性控制 ⑰~㉑（web-scroll-anchor-r1）：三条新通道 + R2 跟随闸 ----
   const anchorRed = (obs) => {
     const padded = { ...obs, steps: [...Array(RUNTIME_STEPS.length - H_STEPS.length).fill(undefined), ...(obs.steps ?? [])] };
@@ -2512,6 +2749,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: NO_MUTEX_ROOT, label: "注掉 R4 的互斥（readAnchorAction 不看 jumping）", hit: "场景 H（S5）" },
     { root: NO_FOLLOW_GATE_ROOT, label: "去掉 R2 的跟随闸（tool/turnEnd 一律贴底）", hit: "场景 H-LIVE（A" },
     { root: TOOLCARD_SNAPS_ROOT, label: "新工具卡分支强制 scrollToBottom()", hit: "场景 H-LIVE（A" },
+    { root: LEGACY_FOLLOW_GATE_ROOT, label: "旧跟随闸写法（isPinned ⇒ pinned=true）", hit: "场景 H-LIVE（D" },
   ];
   for (const c of anchorControls) {
     let run = { obs: null, error: "" };

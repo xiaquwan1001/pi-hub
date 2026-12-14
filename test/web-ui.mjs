@@ -1595,6 +1595,10 @@ if (process.argv.includes("--selftest")) {
   // 2) openSession：先拿 detail 再决定连不连，不许无脑 connectStream
   check("openSession 先取 GET /v1/sessions/:id（detail）", openFn.includes("api(`/v1/sessions/${id}`)"));
   check("openSession 里没有裸 connectStream()（只能经 applyPeek 判 follow）", !/^\s*connectStream\(\);/m.test(openFn) && openFn.includes("applyPeek(peek)"));
+  check(
+    "openSession 清折叠态内存表（web-fix-r2 P7b；复核 P2-5：切会话不把旧展开态带过去）",
+    openFn.includes("clearFoldMemory();") && /import \{[^}]*clearFoldMemory[^}]*\} from "\.\/fold-memory\.js"/.test(sessionsSrc),
+  );
   check("peek 与历史并行（detailPromise 在历史 await 之前起）", openFn.indexOf("const peekPromise = api(") < openFn.indexOf("const hist = await api("));
   check("detail 取不到不连也不报错（catch ⇒ null ⇒ 不连）", /const peekPromise = api\(`\/v1\/sessions\/\$\{id\}`\)[\s\S]{0,120}=> null,\s*\n\s*\);/.test(openFn));
   check("切会话后不落过期回包（state.sessionId === id）", openFn.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);"));

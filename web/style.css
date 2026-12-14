@@ -902,7 +902,7 @@ body.creating-session .group-new {
   overflow-y: auto;
   overscroll-behavior: contain;
   /* web-fix-r2 P7：底部留出浮起胶囊（28px）+ 间距，末行永远能滚到胶囊上方（可达性判据 P7-c） */
-  padding: 12px 12px 48px;
+  padding: 44px 12px 48px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1508,7 +1508,7 @@ body.creating-session .group-new {
   padding: 0 12px;
   overflow: visible;
   pointer-events: none;
-  z-index: 11;
+  z-index: 13;
 }
 
 .jump-row[hidden] {
@@ -2686,7 +2686,7 @@ body.creating-session .group-new {
 
 @media (min-width: 760px) {
   .messages {
-    padding: 16px max(16px, calc((100% - 900px) / 2)) 48px;
+    padding: 44px max(16px, calc((100% - 900px) / 2)) 48px;
   }
   .msg.user .bubble {
     max-width: 70%;
@@ -2764,7 +2764,7 @@ body.creating-session .group-new {
   }
 
   .messages {
-    padding: 20px max(20px, calc((100% - 860px) / 2)) 48px;
+    padding: 44px max(20px, calc((100% - 860px) / 2)) 48px;
   }
 
   .composer {
