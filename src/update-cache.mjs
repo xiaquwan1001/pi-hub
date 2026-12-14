@@ -268,9 +268,9 @@ export async function serveUpdateNotice({
   const lines = [];
   if (info.npm && compareVersions(info.npm, info.local) > 0) {
     lines.push(`有新版 v${info.local} → v${info.npm}；${UPGRADE_HINT}`);
-    const noteLines = formatChangelogLines(info.notes, { maxItems: 3, maxChars: 110 });
-    lines.push(...noteLines);
-    if (noteLines.length) lines.push("  完整清单：pi-hub update --notes");
+    // 「改了什么」只留在 serve 启动公告里（最多 3 条）；完整清单改用 `pi-hub update` 时给
+    // （2026-12-14 用户要求：changelog 提示在 update 触发时，不在常驻公告里再指一次 --notes）。
+    lines.push(...formatChangelogLines(info.notes, { maxItems: 3, maxChars: 110 }));
   }
   if (info.publishChainBroken) {
     lines.push(`⚠ 发布链告警：GitHub 有 v${info.github}，npm 只有 v${info.npm} —— 先在主机补发 npm 版本（npm-pub publish）`);

@@ -924,6 +924,9 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
       createdAt: entry.createdAt,
       live: Boolean(session),
       status: session?.status ?? null,
+      // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
+      // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
+      ...(session ? { pid: session.pid ?? null } : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）
       ...lineageFields(entry.id),
@@ -937,7 +940,7 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);

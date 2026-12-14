@@ -156,20 +156,23 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 
   "update": `pi-hub update — 检查 / 升级到最新版（可安装版本以 npm registry 为准）
 
-用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart] [--resume|--no-resume]
+用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart] [--resume|--no-resume] [--verbose]
 
   --check        只打印判据：退出码 0=已最新 / 1=有可安装新版 / 2=检查失败（网络）
   --json         机器可读 {local,npm,github,notes,updateCommand,publishChainBroken,checkedAt}
   --notes        打印「改了什么」（内容来自安装目录里的 CHANGELOG.md）；--since <ver> 只要该版本之后
   --yes          非交互环境也真的执行升级（没有 TTY 且没 --yes ⇒ 只打印命令并退出 1）
   --no-restart   升级完不重启 hub（默认装完直接重启；不重启时进程仍是旧版，pi-hub restart 生效）
-  --resume / --no-resume  重启后是否重建中断的会话（同 pi-hub restart；不给按开关走）
+  --resume / --no-resume  重启后是否重建中断的会话（同 pi-hub restart；不给就问一句 y/N）
   --force        忽略「已是最新」的判据再执行一次
+  --verbose      打印完整的安装前缀细节（默认首次确认后只留一行；PI_HUB_UPDATE_VERBOSE=1 同效）
 
 判据分两路：可安装版本 = npm registry 的 latest（能不能真升上去），
 发布版本 = GitHub releases latest（只决定 notes 与「发布链告警」）。
-升级后还会核对 PATH 上生效的那份 pi-hub 的版本，不一致就显式点名（本机可能有两套 node 前缀）。
-成功装完默认重启 hub 让新版生效（--no-restart 跳过），重启后打出新版改了什么。`,
+确认前先打目标版本「改了什么」（最多 5 条），装完再用新安装目录的 CHANGELOG 复核一次。
+升级会重启 hub：先列出被打断的会话（名字 + pid），再问「重启后是否重建」（y/N）、最后问「继续？」。
+安装前缀只在首次（或换前缀）时讲全，之后只留一行 —— 已确认过的记在 ~/.config/pi-hub/update-prefix-ack.json。
+成功装完默认重启 hub 让新版生效（--no-restart 跳过）。`,
 
   "install": `pi-hub install — 安装/更新开机服务与部署配置（systemd 用户单元 + hub.env）
 

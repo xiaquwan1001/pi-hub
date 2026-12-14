@@ -8,10 +8,23 @@
  *   · 文件缓存落在 mktemp 目录；
  *   · 后台刷新注入 spawnImpl（只记录，不真的起 node）。
  * `PI_HUB_CONFIG_DIR` 在 import 业务模块之前就指向临时目录，避免 config.mjs 读真实配置。
+ *
+ * `--selftest`（形状照 `test/session-cwd-page.mjs`）：把 `src/` 复制到 tmp 后打 5 组坏补丁
+ * （去掉 ack 读取 / 吞掉空 rows 兜底行 / prompt 顺序颠倒 / changelog 挪回重启后 / 取消时提前写 ack），
+ * 每组的判据断言必须变红；真实实现则必须全绿 —— 否则这些断言只是「恒真」。
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
+import assert from "node:assert/strict";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const SELFTEST = process.argv.includes("--selftest");
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(TEST_DIR, "..", "src");
+const PKG = path.resolve(TEST_DIR, "..", "package.json");
+const HUB_ROOT = path.resolve(TEST_DIR, "..");
 
 const ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-update-test-")));
 process.env.PI_HUB_CONFIG_DIR = path.join(ROOT, "config");
@@ -30,6 +43,7 @@ const {
   writeCache,
 } = await import("../src/update-cache.mjs");
 const { criteriaLines, checkExitCode, updateCheckJson } = await import("../src/cli/update.mjs");
+const { probeLiveSessions } = await import("../src/cli/shared.mjs");
 const { installedVersionAt, installPrefixOf, linkedInstallOf, npmAtPrefix, npmEnvFor, npmPrefixOfEntry, pathShadowing, runUpdateCommand, whichPiHub } =
   await import("../src/update-install.mjs");
 
@@ -441,6 +455,492 @@ const cacheRow = (over) => ({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.0.1",
   check("linkedInstallOf：空路径不抛 = 未链接", linkedInstallOf(null).linked === false);
 }
 
+// ==========================================================================
+// cli-update-r1（U-1）：P1 前缀只确认一次 / P2 明细带 pid / P3 先重建后继续 / P4 changelog 在 update 时
+// 断言与坏样本共用一份：`runUAssertions(impl)` 只吃掉 impl 上的模块与源码文本。
+// ==========================================================================
+
+/** 读一份 `src/`（真实或坏样本副本）的模块与源码：纯函数断言吃模块，接线断言吃源码文本。 */
+async function implFrom(srcDir) {
+  const load = (rel) => import(pathToFileURL(path.join(srcDir, rel)).href);
+  return {
+    update: await load("cli/update.mjs"),
+    shared: await load("cli/shared.mjs"),
+    updateSrc: fs.readFileSync(path.join(srcDir, "cli", "update.mjs"), "utf8"),
+    sharedSrc: fs.readFileSync(path.join(srcDir, "cli", "shared.mjs"), "utf8"),
+    cacheSrc: fs.readFileSync(path.join(srcDir, "update-cache.mjs"), "utf8"),
+    helpSrc: fs.readFileSync(path.join(srcDir, "help-text.mjs"), "utf8"),
+  };
+}
+
+const collect = () => {
+  const logs = [];
+  return { logs, log: (line) => logs.push(String(line)), error: (line) => logs.push(String(line)) };
+};
+
+/** 双前缀现场（纯函数直测用；与真机两次 node 前缀的店一个形状）。 */
+const PREFIX_BASE = {
+  installPrefix: "/opt/node/lib/node_modules/pi-hub-server",
+  currentVersion: "0.48.0",
+  installNpmPrefix: "/opt/node",
+  pathNpm: "/usr/bin/npm",
+  pathNpmPrefix: "/usr",
+  pathNpmVersion: "10.5.0",
+  installNpmVersion: "10.9.0",
+  prefixNpm: "/opt/node/bin/npm",
+  prefixBin: "/opt/node/bin",
+  commandLabel: "/opt/node/bin/npm i -g pi-hub-server@latest",
+  prependsPath: true,
+};
+
+/** 假 hub：`/v1/health` 报 live 数，`/v1/sessions` 按跟数决定回什么形状。 */
+function startFakeHub({ live = 6, sessions }) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const send = (status, body) => {
+      const text = JSON.stringify(body);
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+      res.end(text);
+    };
+    if (url.pathname === "/v1/health") return send(200, { ok: true, version: "0.48.0", liveSessions: live, listen: { host: "127.0.0.1", port: server.address().port } });
+    if (url.pathname === "/v1/sessions") return sessions(send);
+    return send(404, { error: { message: "no route", code: "no_route" } });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port })));
+}
+
+async function runUAssertions(impl) {
+  const { update, shared } = impl;
+  const results = [];
+  const add = async (name, fn) => {
+    try {
+      const value = await fn();
+      results.push({ name, ok: value === true, detail: value === true ? "" : String(value) });
+    } catch (err) {
+      results.push({ name, ok: false, detail: err?.message ?? String(err) });
+    }
+  };
+
+  // ---------- U1：首次确认 + 以后默认不提醒 ----------
+  await add("U1 首次（无 ack）打完整前缀块（含双前缀告警 + PATH 前置原因）", () => {
+    const notice = update.prefixNoticeLines({ ...PREFIX_BASE, ack: null });
+    const text = notice.lines.join("\n");
+    assert.equal(notice.full, true);
+    assert.equal(notice.lines.length, 4, text);
+    assert.match(text, /⚠ PATH 上的 npm：\/usr\/bin\/npm/);
+    assert.match(text, /npm 的全局前缀跟跑它的 node 走/);
+    assert.match(notice.lines[3], /^安装前缀 \/opt\/node\/lib\/node_modules\/pi-hub-server（当前 v0\.48\.0）$/);
+    return true;
+  });
+  await add("U1 第二次（ack 命中同一前缀）只留 1 行，不再讲前缀细节", () => {
+    const single = { ...PREFIX_BASE, pathNpm: "/opt/node/bin/npm", pathNpmPrefix: PREFIX_BASE.installNpmPrefix };
+    const notice = update.prefixNoticeLines({ ...single, ack: { prefix: single.installPrefix, npmPath: "/opt/node/bin/npm", at: "2026-12-14T00:00:00.000Z" } });
+    assert.equal(notice.full, false);
+    assert.equal(notice.lines.length, 1, notice.lines.join(" | "));
+    assert.match(notice.lines[0], /^安装前缀 .+（当前 v0\.48\.0）$/);
+    assert.doesNotMatch(notice.lines.join("\n"), /npm 的全局前缀跟跑它的 node 走/);
+    return true;
+  });
+  await add("U1 换了前缀（ack.prefix 不同）⇒ 重新讲全", () => {
+    const notice = update.prefixNoticeLines({ ...PREFIX_BASE, ack: { prefix: "/opt/other/lib/node_modules/pi-hub-server" } });
+    assert.equal(notice.full, true);
+    assert.equal(notice.lines.length, 4);
+    return true;
+  });
+  await add("U1 --verbose / PI_HUB_UPDATE_VERBOSE=1 时 ack 命中仍给完整块", () => {
+    const base = { ...PREFIX_BASE, ack: { prefix: PREFIX_BASE.installPrefix } };
+    const verbose = update.prefixNoticeLines({ ...base, verbose: true });
+    assert.equal(verbose.full, true);
+    assert.equal(verbose.lines.length, 4);
+    return true;
+  });
+  await add("U1 ack 文件 roundtrip（0600）、坏 JSON/缺 prefix 当没确认过", () => {
+    const dir = tempDir("ack-roundtrip");
+    assert.equal(update.readPrefixAck(dir), null);
+    assert.equal(update.writePrefixAck(dir, { prefix: "/opt/node", npmPath: "/usr/bin/npm", at: "2026-12-14T00:00:00.000Z" }), true);
+    const back = update.readPrefixAck(dir);
+    assert.equal(back.prefix, "/opt/node");
+    assert.equal(back.npmPath, "/usr/bin/npm");
+    if (process.platform !== "win32") assert.equal(fs.statSync(update.prefixAckPath(dir)).mode & 0o777, 0o600);
+    fs.writeFileSync(update.prefixAckPath(dir), "{ not json");
+    assert.equal(update.readPrefixAck(dir), null);
+    fs.writeFileSync(update.prefixAckPath(dir), JSON.stringify({ at: "x" }));
+    assert.equal(update.readPrefixAck(dir), null);
+    return true;
+  });
+  await add("U1 WIRING：upgrade 真的读 ack（否则第二次仍打全量）", () => {
+    assert.ok(impl.updateSrc.includes("ack: readPrefixAck(ctx.CONFIG_DIR)"), "upgrade 没有读 update-prefix-ack.json");
+    assert.ok(impl.updateSrc.includes('process.env.PI_HUB_UPDATE_VERBOSE === "1"'), "没有 PI_HUB_UPDATE_VERBOSE 逃逸口");
+    return true;
+  });
+
+  // ---------- U2：ack 命中但 PATH 上的 npm 是另一套 ⇒ 仍要一行告警 ----------
+  await add("U2 ack 命中 + 双前缀 ⇒ 单行告警不藏", () => {
+    const notice = update.prefixNoticeLines({ ...PREFIX_BASE, ack: { prefix: PREFIX_BASE.installPrefix } });
+    assert.equal(notice.full, false);
+    assert.equal(notice.lines.length, 2, notice.lines.join(" | "));
+    assert.match(notice.lines[1], /⚠ PATH 上的 npm 属于另一套前缀 \/usr/);
+    return true;
+  });
+  await add("U2 ack 命中且前缀一致 ⇒ 不掺告警（只有一行）", () => {
+    const notice = update.prefixNoticeLines({ ...PREFIX_BASE, pathNpmPrefix: PREFIX_BASE.installNpmPrefix, ack: { prefix: PREFIX_BASE.installPrefix } });
+    assert.equal(notice.lines.length, 1, notice.lines.join(" | "));
+    return true;
+  });
+
+  // ---------- U3：取消不写 ack ----------
+  await add("U3 答 n ⇒ proceed=false + code=1，且没有任何 ack 落盘", async () => {
+    const dir = tempDir("ack-cancel");
+    const out = collect();
+    const gate = await update.confirmUpgrade({ liveCount: 2, resumeDefault: { kind: "none", value: null, source: null }, yes: false, isTTY: true, ask: async () => "n", out });
+    assert.equal(gate.proceed, false);
+    assert.equal(gate.code, 1);
+    assert.equal(update.readPrefixAck(dir), null);
+    assert.ok(out.logs.some((line) => line.includes("已取消")), out.logs.join(" | "));
+    return true;
+  });
+  await add("U3 WIRING：写 ack 在确认闸门之后（提前写 = 取消也会记下）", () => {
+    const gateIdx = impl.updateSrc.indexOf("const gate = await confirmUpgrade");
+    const ackIdx = impl.updateSrc.indexOf("writePrefixAck(ctx.CONFIG_DIR");
+    assert.ok(gateIdx > 0 && ackIdx > gateIdx, `gate=${gateIdx} ackWrite=${ackIdx}`);
+    return true;
+  });
+
+  // ---------- U4：明细带 pid ----------
+  await add("U4 三条 live 会话 ⇒ 3 行，各带 pid 且 id/title 一一对应", () => {
+    const rows = [
+      { id: "11111111-aaaa", title: "重构登录", streaming: true, pid: 4242 },
+      { id: "22222222-bbbb", title: "修 CI", streaming: false, pid: 4343 },
+      { id: "33333333-cccc", title: null, streaming: false, pid: 4444 },
+    ];
+    const lines = shared.liveSessionLines(rows, { count: 3 });
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], "  · 11111111  重构登录（正在生成）  pid 4242");
+    assert.equal(lines[1], "  · 22222222  修 CI  pid 4343");
+    assert.equal(lines[2], "  · 33333333  （未命名）  pid 4444");
+    return true;
+  });
+  await add("U4 没有 pid 就整段省略（绝不印 pid null）", () => {
+    const lines = shared.liveSessionLines([{ id: "x1", title: "t", pid: null }, { id: "x2", title: "u" }]);
+    assert.equal(lines[0], "  · x1  t");
+    assert.equal(lines[1], "  · x2  u");
+    assert.ok(lines.every((line) => !/pid/.test(line)));
+    return true;
+  });
+
+  // ---------- U5：rows 空而 count>0 ⇒ 一行兜底（用户踩到的就是这里）----------
+  await add("U5 rows 空 + count>0 ⇒ 一行兜底（带原因），不静默留白", () => {
+    const lines = shared.liveSessionLines([], { count: 6, reason: "HTTP 401" });
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0], "  · （取不到会话明细：HTTP 401）");
+    assert.equal(shared.liveSessionLines([], { count: 0 }).length, 0);
+    assert.equal(shared.liveSessionLines([], { count: 6 }).length, 1);
+    return true;
+  });
+  await add("U5 probeLiveSessions 遇 401 ⇒ rows 空 + reason 说清 HTTP 401", async () => {
+    const hub = await startFakeHub({ live: 6, sessions: (send) => send(401, { error: { code: "unauthorized", message: "bad token" } }) });
+    try {
+      const live = await probeLiveSessions({ port: hub.port, token: "wrong" });
+      assert.equal(live.count, 6);
+      assert.equal(live.rows.length, 0);
+      assert.match(live.reason ?? "", /HTTP 401/);
+      assert.equal(shared.liveSessionLines(live.rows, { count: live.count, reason: live.reason })[0], "  · （取不到会话明细：HTTP 401）");
+    } finally {
+      hub.server.close();
+    }
+    return true;
+  });
+  await add("U5/P2 真 hub 形状：`?live=1` 的行没有 live 字段也要被收下（这就是用户看到空明细的根因）", async () => {
+    const rows = [
+      { id: "aaaaaaaa-1", name: "甲会话", status: "idle", pid: 5151 },
+      { id: "bbbbbbbb-2", name: null, status: "running", pid: 5252 },
+    ];
+    const hub = await startFakeHub({ live: 2, sessions: (send) => send(200, { sessions: rows, total: rows.length, truncated: false, live: true }) });
+    try {
+      const live = await probeLiveSessions({ port: hub.port, token: "t" });
+      assert.equal(live.rows.length, 2, JSON.stringify(live));
+      assert.deepEqual(live.rows.map((r) => r.pid), [5151, 5252]);
+      const lines = shared.liveSessionLines(live.rows, { count: live.count, reason: live.reason });
+      assert.match(lines[1], /^ {2}· bbbbbbbb {2}（未命名）（正在生成） {2}pid 5252$/);
+    } finally {
+      hub.server.close();
+    }
+    return true;
+  });
+
+  // ---------- U6：先问重建，再问继续 ----------
+  await add("U6 无显式默认 + live>0 ⇒ 第一个问题是重建、第二个是继续；答 n ⇒ resume=false", async () => {
+    const out = collect();
+    const asked = [];
+    const gate = await update.confirmUpgrade({
+      liveCount: 2,
+      resumeDefault: { kind: "none", value: null, source: null },
+      yes: false,
+      isTTY: true,
+      ask: async (question) => {
+        asked.push(question);
+        return asked.length === 1 ? "n" : "y";
+      },
+      out,
+    });
+    assert.equal(update.RESUME_PROMPT, "重启后是否重建这些会话？[y/N] ");
+    assert.equal(update.CONTINUE_PROMPT, "继续？[y/N] ");
+    assert.deepEqual(asked, [update.RESUME_PROMPT, update.CONTINUE_PROMPT], asked.join(" | "));
+    assert.equal(gate.proceed, true);
+    assert.equal(gate.resume, false);
+    assert.ok(out.logs.some((line) => line.includes("重启后不会重建这些会话")), out.logs.join(" | "));
+    return true;
+  });
+  await add("U6 第一个问题答 y ⇒ resume=true", async () => {
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 1, yes: false, isTTY: true, ask: async (q) => (asked.push(q), "y"), out: collect() });
+    assert.deepEqual(asked, [update.RESUME_PROMPT, update.CONTINUE_PROMPT]);
+    assert.equal(gate.resume, true);
+    return true;
+  });
+  await add("U6 继续答 n ⇒ proceed=false（升不进去）", async () => {
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 1, yes: false, isTTY: true, ask: async (q) => (asked.push(q), "n"), out: collect() });
+    assert.deepEqual(asked, [update.RESUME_PROMPT, update.CONTINUE_PROMPT]);
+    assert.equal(gate.proceed, false);
+    assert.equal(gate.code, 1);
+    return true;
+  });
+  await add("U6 WIRING：闸门的答案直接进 writeRestartIntent", () => {
+    assert.match(impl.updateSrc, /restartAfterUpgrade\(ctx, .*resume: gate\.resume \}\)/);
+    assert.match(impl.updateSrc, /writeRestartIntent\(ctx\.CONFIG_DIR, \{ source: "cli", resume \}\)/);
+    return true;
+  });
+
+  // ---------- U7：有显式默认不问；非 TTY / --yes 不问 ----------
+  await add("U7 --resume ⇒ 不问重建，只回显来源", async () => {
+    const out = collect();
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 2, resumeDefault: { kind: "explicit", value: true, source: "--resume" }, yes: false, isTTY: true, ask: async (q) => (asked.push(q), "y"), out });
+    assert.deepEqual(asked, [update.CONTINUE_PROMPT], asked.join(" | "));
+    assert.ok(out.logs.some((line) => line.includes("将重建这些会话（来源 --resume）")), out.logs.join(" | "));
+    assert.equal(gate.resume, true);
+    return true;
+  });
+  await add("U7 --no-resume ⇒ 不问重建，回显不重建 + 来源", async () => {
+    const out = collect();
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 2, resumeDefault: { kind: "explicit", value: false, source: "--no-resume" }, yes: false, isTTY: true, ask: async (q) => (asked.push(q), "y"), out });
+    assert.deepEqual(asked, [update.CONTINUE_PROMPT]);
+    assert.ok(out.logs.some((line) => line.includes("不重建这些会话（来源 --no-resume）")));
+    assert.equal(gate.resume, false);
+    return true;
+  });
+  await add("U7 --yes ⇒ 两条都不问，取显式默认", async () => {
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 2, resumeDefault: { kind: "explicit", value: true, source: "settings.json" }, yes: true, isTTY: false, ask: async (q) => (asked.push(q), ""), out: collect() });
+    assert.deepEqual(asked, []);
+    assert.equal(gate.proceed, true);
+    assert.equal(gate.resume, true);
+    return true;
+  });
+  await add("U10 --no-restart ⇒ 不问重建（只是不重启，开关不生效），仍问继续", async () => {
+    const out = collect();
+    const asked = [];
+    const gate = await update.confirmUpgrade({
+      liveCount: 2,
+      resumeDefault: { kind: "none", value: null, source: null },
+      yes: false,
+      isTTY: true,
+      noRestart: true,
+      ask: async (q) => (asked.push(q), "y"),
+      out,
+    });
+    assert.deepEqual(asked, [update.CONTINUE_PROMPT], asked.join(" | "));
+    assert.ok(out.logs.some((line) => line.includes("--no-restart：本次不重启 hub")), out.logs.join(" | "));
+    assert.equal(gate.proceed, true);
+    assert.equal(gate.resume, null, "--no-restart 下不该有重建意图");
+    return true;
+  });
+  await add("U10 --no-restart + --yes ⇒ 一条不问、不写重建意图", async () => {
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 3, yes: true, isTTY: false, noRestart: true, ask: async (q) => (asked.push(q), ""), out: collect() });
+    assert.deepEqual(asked, []);
+    assert.equal(gate.proceed, true);
+    assert.equal(gate.resume, null);
+    return true;
+  });
+  await add("U7 非 TTY 无 --yes ⇒ 一条都不问且 proceed=false/code=1（旧行为不变）", async () => {
+    const asked = [];
+    const gate = await update.confirmUpgrade({ liveCount: 3, yes: false, isTTY: false, ask: async (q) => (asked.push(q), "y"), out: collect() });
+    assert.deepEqual(asked, []);
+    assert.equal(gate.proceed, false);
+    assert.equal(gate.code, 1);
+    return true;
+  });
+  await add("U7 resolveResumeDefault：flag > env > settings（并给出 source）", () => {
+    const ctxOf = (args) => ({ has: (name) => args.includes(name), CONFIG_DIR: tempDir(`resume-${args.join("") || "none"}`) });
+    assert.deepEqual(update.resolveResumeDefault(ctxOf(["--resume"]), {}), { kind: "explicit", value: true, source: "--resume" });
+    assert.deepEqual(update.resolveResumeDefault(ctxOf(["--no-resume"]), {}), { kind: "explicit", value: false, source: "--no-resume" });
+    const envCtx = ctxOf([]);
+    assert.deepEqual(update.resolveResumeDefault(envCtx, { PI_HUB_RESUME_AFTER_RESTART: "1" }), { kind: "explicit", value: true, source: "PI_HUB_RESUME_AFTER_RESTART" });
+    const settingsCtx = ctxOf([]);
+    fs.writeFileSync(path.join(settingsCtx.CONFIG_DIR, "settings.json"), JSON.stringify({ resumeAfterRestart: false }));
+    assert.deepEqual(update.resolveResumeDefault(settingsCtx, {}), { kind: "explicit", value: false, source: "settings.json" });
+    assert.deepEqual(update.resolveResumeDefault(ctxOf([]), {}), { kind: "none", value: null, source: null });
+    assert.deepEqual(update.resolveResumeDefault(ctxOf(["--resume", "--no-resume"]), {}), { error: "--resume 与 --no-resume 不能同时给" });
+    return true;
+  });
+
+  // ---------- U8：changelog 在 update 时给 ----------
+  await add("U8 安装前打目标版本「改了什么」（最多 5 条）", () => {
+    const items = ["a", "b", "c", "d", "e", "f", "g"];
+    const planned = update.targetNotes({ local: "0.48.0", npm: "0.49.1", notes: { version: "0.49.1", items } });
+    assert.equal(update.TARGET_NOTES_MAX, 5);
+    assert.equal(planned.maxItems, 5);
+    assert.equal(planned.heading, "\n目标版本改了什么（v0.49.1）");
+    assert.equal(planned.notes.items.length, items.length);
+    assert.equal(update.targetNotes({ notes: { version: "0.49.1", items: [] } }), null);
+    assert.equal(update.targetNotes({}), null);
+    return true;
+  });
+  await add("U8 WIRING：打印在确认之前，且 --no-restart/前门路径同样有复核", () => {
+    const notesIdx = impl.updateSrc.indexOf("const plannedNotes = targetNotes(info)");
+    const printIdx = impl.updateSrc.indexOf("printNotes(plannedNotes.heading");
+    const gateIdx = impl.updateSrc.indexOf("const gate = await confirmUpgrade");
+    assert.ok(notesIdx > 0 && printIdx > notesIdx && gateIdx > printIdx, `notes=${notesIdx} print=${printIdx} gate=${gateIdx}`);
+    const recheckIdx = impl.updateSrc.indexOf("notesChanged(plannedNotes?.notes ?? null, installed)");
+    const noRestartIdx = impl.updateSrc.indexOf('if (ctx.has("--no-restart")) {');
+    assert.ok(recheckIdx > 0 && noRestartIdx > recheckIdx, `recheck=${recheckIdx} noRestart=${noRestartIdx}`);
+    assert.doesNotMatch(impl.updateSrc, /新版本更新（v\$\{notes\.version/, "重启后的那份改了什么还在（会打两次）");
+    return true;
+  });
+  await add("U8 装完用新安装目录 CHANGELOG 复核：只在有差异时补打", () => {
+    assert.equal(update.notesChanged({ version: "1", items: ["a"] }, { version: "1", items: ["a"] }), false);
+    assert.equal(update.notesChanged({ version: "1", items: ["a"] }, { version: "1", items: ["a", "b"] }), true);
+    assert.equal(update.notesChanged({ version: "1", items: ["a"] }, { version: "2", items: ["a"] }), true);
+    assert.equal(update.notesChanged(null, { version: "1", items: ["a"] }), true);
+    assert.equal(update.notesChanged({ version: "1", items: ["a"] }, null), false);
+    return true;
+  });
+  await add("U8 常驻提示撤掉「完整改动/完整清单：pi-hub update --notes」这半句", () => {
+    assert.doesNotMatch(impl.sharedSrc, /完整改动：pi-hub update --notes/);
+    assert.match(impl.sharedSrc, /升级：pi-hub update/);
+    assert.doesNotMatch(impl.cacheSrc, /完整清单：pi-hub update --notes/);
+    assert.match(impl.helpSrc, /--verbose {2,}打印完整的安装前缀细节/);
+    return true;
+  });
+
+  return results;
+}
+
+// ---------- 坏样本（每个只打一处「看起来对」的退化）----------
+const MUTANTS = [
+  {
+    name: "去掉 ack 读取（每次都讲全量前缀）",
+    edits: [["cli/update.mjs", "    ack: readPrefixAck(ctx.CONFIG_DIR),", "    ack: null,"]],
+  },
+  {
+    name: "吞掉「取不到会话明细」兜底行（退回静默留白）",
+    edits: [
+      [
+        "cli/shared.mjs",
+        '  if (!list.length) {\n    if (Number(count) > 0) return [`  · （取不到会话明细：${reason || "hub 没有返回会话行"}）`];\n    return [];\n  }',
+        "  if (!list.length) return [];",
+      ],
+    ],
+  },
+  {
+    name: "prompt 顺序颠倒（先问继续、再问重建）",
+    edits: [
+      [
+        "cli/update.mjs",
+        "  let resume = resumeDefault.value ?? null;\n  if (liveCount > 0 && !explicit) {",
+        "  let resume = resumeDefault.value ?? null;\n  await ask(CONTINUE_PROMPT);\n  if (liveCount > 0 && !explicit) {",
+      ],
+    ],
+  },
+  {
+    name: "changelog 挪回只在重启后打印",
+    edits: [
+      [
+        "cli/update.mjs",
+        "  const plannedNotes = targetNotes(info);\n  if (plannedNotes) printNotes(plannedNotes.heading, plannedNotes.notes, { maxItems: plannedNotes.maxItems, maxChars: 0 });",
+        "  const plannedNotes = targetNotes(info);",
+      ],
+      [
+        "cli/update.mjs",
+        '  console.log("重启 hub 让新版本生效…");',
+        '  console.log("重启 hub 让新版本生效…");\n  {\n    const late = installedNotes(installPrefixOf(ctx.SELF_ENTRY), newVersion);\n    if (late?.items?.length) printNotes(`\\n新版本更新（v${late.version}）`, late, { maxItems: 3 });\n  }',
+      ],
+    ],
+  },
+  {
+    name: "取消时提前写 ack（下次就把坑藏起来）",
+    edits: [
+      ["cli/update.mjs", "  if (!notice.ackHit) writePrefixAck(ctx.CONFIG_DIR, { prefix: runningFrom, npmPath: pathNpm });\n", ""],
+      [
+        "cli/update.mjs",
+        "  for (const line of notice.lines) console.log(line);",
+        "  for (const line of notice.lines) console.log(line);\n  if (!notice.ackHit) writePrefixAck(ctx.CONFIG_DIR, { prefix: runningFrom, npmPath: pathNpm });",
+      ],
+    ],
+  },
+];
+
+/** 把 `src/` 复制到 tmp 并打上补丁，返回可 import 的副本（与 `test/session-cwd-page.mjs` 同法）。 */
+async function loadMutant(mutant, index) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-hub-update-mut-${index}-`));
+  fs.cpSync(SRC, path.join(dir, "src"), { recursive: true });
+  fs.cpSync(PKG, path.join(dir, "package.json"));
+  const modules = path.join(HUB_ROOT, "node_modules");
+  if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+  for (const [file, find, replace] of mutant.edits) {
+    const target = path.join(dir, "src", file);
+    const source = fs.readFileSync(target, "utf8");
+    if (source.split(find).length !== 2) throw new Error(`坏样本锚点不唯一/不存在：${mutant.name} ← ${file}`);
+    fs.writeFileSync(target, source.replace(find, replace));
+  }
+  return { impl: await implFrom(path.join(dir, "src")), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+async function selftest() {
+  let bad = 0;
+  const real = await runUAssertions(await implFrom(SRC));
+  const redNow = real.filter((r) => !r.ok);
+  if (redNow.length) {
+    console.error("[selftest] FAIL 真实实现已经是红的（坏样本自测没有意义）");
+    for (const r of redNow) console.error(`  - ${r.name} — ${r.detail}`);
+    bad++;
+  } else {
+    console.log(`[selftest] 真实实现 ${real.length} 条断言全绿`);
+  }
+  for (const [i, mutant] of MUTANTS.entries()) {
+    let loaded = null;
+    try {
+      loaded = await loadMutant(mutant, i);
+      const failed = (await runUAssertions(loaded.impl)).filter((r) => !r.ok);
+      if (failed.length) console.log(`[selftest] OK ${mutant.name} → 红（${failed.length} 条：${failed.map((r) => r.name).slice(0, 2).join(" / ")}）`);
+      else {
+        console.error(`[selftest] FAIL ${mutant.name} → 仍绿（坏实现没被断言抓住）`);
+        bad++;
+      }
+    } catch (err) {
+      console.error(`[selftest] FAIL ${mutant.name} → ${err?.message ?? err}`);
+      bad++;
+    } finally {
+      loaded?.cleanup();
+    }
+  }
+  return bad;
+}
+
+// ---------- 主流程：U1–U8 逐条打读数 ----------
+const uResults = await runUAssertions(await implFrom(SRC));
+for (const r of uResults) check(r.name, r.ok, r.detail);
+
+if (SELFTEST) {
+  const bad = await selftest();
+  fs.rmSync(ROOT, { recursive: true, force: true });
+  console.log(bad === 0 ? "\n[selftest] OK（5 组坏样本都变红）" : `\n[selftest] ${bad} FAILURE(S)`);
+  process.exit(bad === 0 && failures === 0 ? 0 : 1);
+}
+
 fs.rmSync(ROOT, { recursive: true, force: true });
-console.log(failures === 0 ? "\nall update-cli tests passed" : `\n${failures} FAILED`);
+console.log(failures === 0 ? `\nall update-cli tests passed（U1–U8 ${uResults.length} 条）` : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

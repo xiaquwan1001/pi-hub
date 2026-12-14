@@ -11,7 +11,6 @@
 //   `--refresh-cache`（内部，不进帮助）：0 = 已刷新；1 = 取数失败（调用方 stdio ignore，静默）
 import fs from "node:fs";
 import path from "node:path";
-import readline from "node:readline/promises";
 
 import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 import { notesForVersion, parseChangelog } from "../changelog.mjs";
@@ -32,8 +31,10 @@ import {
 } from "../update-install.mjs";
 import { restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
+import { resolveResumeAfterRestart } from "../settings.mjs";
 
 import {
+  askLine,
   clearRestartIntent,
   liveSessionLines,
   localNotesFor,
@@ -90,6 +91,158 @@ export async function run(ctx) {
   if (ctx.has("--notes")) return printUpdateNotes(ctx);
   if (ctx.has("--check")) return checkOnly(ctx);
   return upgrade(ctx);
+}
+
+// ---------- P1：安装前缀只确认一次（`<config>/update-prefix-ack.json`） ----------
+
+/** ack 文件名（hats：`ctx.CONFIG_DIR` 下，与 update-cache / restart-intent 同目录）。*/
+export const PREFIX_ACK_FILE = "update-prefix-ack.json";
+
+export function prefixAckPath(configDir) {
+  return path.join(configDir, PREFIX_ACK_FILE);
+}
+
+/** 读 ack：没有 / 坏 JSON / 字段不对都当「没确认过」（宁可再讲一遍，不可静默丢坑）。*/
+export function readPrefixAck(configDir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(prefixAckPath(configDir), "utf8"));
+    if (typeof raw?.prefix !== "string" || !raw.prefix) return null;
+    return { prefix: raw.prefix, npmPath: typeof raw.npmPath === "string" ? raw.npmPath : null, at: typeof raw.at === "string" ? raw.at : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 写 ack（目录 0700 / 文件 0600，与 update-cache 同口径）。
+ * **只在用户真的确认执行之后调**（取消 / 非交互拒绝都不写），否则下次会把坑藏起来。
+ */
+export function writePrefixAck(configDir, { prefix, npmPath = null, at = new Date().toISOString() } = {}) {
+  if (!configDir || !prefix) return false;
+  try {
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(prefixAckPath(configDir), `${JSON.stringify({ prefix, npmPath, at }, null, 2)}\n`, { mode: 0o600 });
+    fs.chmodSync(prefixAckPath(configDir), 0o600);
+    return true;
+  } catch {
+    return false; // 写不了 ack 只是「下次再讲一遍」，不阻断升级
+  }
+}
+
+/**
+ * 前缀提示块（纯函数，测试直接断言）：
+ * - 没有 ack / ack 里的前缀与本次不同（换机器、换 node 前缀）⇒ 完整块（含双前缀告警）；
+ * - ack 命中 ⇒ 只留一行；但 `pathNpmPrefix !== installNpmPrefix` 这个真坑仍要一行告警；
+ * - `--verbose` / `PI_HUB_UPDATE_VERBOSE=1` ⇒ 永远完整块。
+ *
+ * `pathNpmVersion` / `installNpmVersion` 可传函数：`npm -v` 要 spawn，只在真要打那两行时才算。
+ */
+export function prefixNoticeLines({
+  ack = null,
+  installPrefix,
+  currentVersion = "?",
+  installNpmPrefix = null,
+  pathNpm = null,
+  pathNpmPrefix = null,
+  pathNpmVersion = null,
+  installNpmVersion = null,
+  prefixNpm = null,
+  prefixBin = null,
+  commandLabel = "",
+  prependsPath = false,
+  verbose = false,
+} = {}) {
+  const ackHit = Boolean(ack && installPrefix && ack.prefix === installPrefix);
+  const otherPrefix = Boolean(pathNpmPrefix && installNpmPrefix && pathNpmPrefix !== installNpmPrefix);
+  if (verbose || !ackHit) {
+    const ver = (value) => (typeof value === "function" ? value() : value) ?? "?";
+    const lines = [];
+    if (otherPrefix) {
+      lines.push(`⚠ PATH 上的 npm：${pathNpm}（npm v${ver(pathNpmVersion)}，前缀 ${pathNpmPrefix}）`);
+      lines.push(`  本次安装前缀：${installNpmPrefix}（npm v${ver(installNpmVersion)}，${prefixNpm ? `用 ${prefixNpm}` : "前缀内没有 npm，退回 PATH 上的 npm"}）`);
+    }
+    lines.push(`将执行 ${commandLabel}${prependsPath ? `（PATH 前置 ${prefixBin}：npm 的全局前缀跟跑它的 node 走）` : ""}`);
+    lines.push(`安装前缀 ${installPrefix}（当前 v${currentVersion}）`);
+    return { lines, ackHit, full: true };
+  }
+  // 已确认过：一行就够；但「PATH 上的 npm 是另一套前缀」不能因为确认过就藏起来。
+  const lines = [`安装前缀 ${installPrefix}（当前 v${currentVersion}）`];
+  if (otherPrefix) lines.push(`⚠ PATH 上的 npm 属于另一套前缀 ${pathNpmPrefix}（本次仍装进 ${installPrefix}；完整细节：pi-hub update --verbose）`);
+  return { lines, ackHit, full: false };
+}
+
+// ---------- P3：先问「重启后是否重建」，再问「继续」 ----------
+
+/**
+ * 「重启后是否重建」的显式默认：`--resume`/`--no-resume` > `PI_HUB_RESUME_AFTER_RESTART` > settings.json。
+ * 三源都没有 ⇒ `{kind:"none"}` = 要当场问一句（旧行为是只陈述规则、用户没机会回答）。
+ */
+export function resolveResumeDefault(ctx, env = process.env) {
+  const flag = resolveResumeFlag(ctx);
+  if (flag.error) return { error: flag.error };
+  if (flag.value !== undefined) return { kind: "explicit", value: flag.value, source: flag.value ? "--resume" : "--no-resume" };
+  const settings = resolveResumeAfterRestart({ env, configDir: ctx.CONFIG_DIR });
+  if (settings.value !== null) return { kind: "explicit", value: settings.value, source: settings.source === "env" ? "PI_HUB_RESUME_AFTER_RESTART" : "settings.json" };
+  return { kind: "none", value: null, source: null };
+}
+
+/** 回显当前取值一行（已有显式默认 / `--yes` 时用；那时不再提问）。*/
+export function resumeEchoLine(resumeDefault) {
+  if (resumeDefault?.value === true) return `  重启后将重建这些会话（来源 ${resumeDefault.source}）。`;
+  if (resumeDefault?.value === false) return `  重启后不重建这些会话（来源 ${resumeDefault.source}）。`;
+  return "  重启后是否重建：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 开关。";
+}
+
+export const RESUME_PROMPT = "重启后是否重建这些会话？[y/N] ";
+export const CONTINUE_PROMPT = "继续？[y/N] ";
+
+/**
+ * 升级确认闸门（P3 的顺序：先重建，再继续；确认语义与 `shared.confirmLiveGuard` 同口径）。
+ * - `--yes`：一条都不问，取显式默认 / 规则默认（live>0 时回显一行当前取值）；
+ * - 非 TTY 且没 `--yes`：一条都不问，`proceed:false` + `code:1`（调用方报错退出，行为与以前一致）；
+ * - 有显式默认：不问重建，只回显来源；
+ * - `--no-restart`：本次不重启 hub，重建开关不生效 ⇒ 不问重建（只回显一行）；
+ * - 无显式默认且 live>0：第一个问题就是重建，答案直接决定 `writeRestartIntent` 的 `resume`。
+ * @returns {Promise<{proceed:boolean, resume:boolean|null, code?:number}>}
+ */
+export async function confirmUpgrade({ liveCount = 0, resumeDefault = { kind: "none", value: null, source: null }, yes = false, isTTY = false, noRestart = false, ask = askLine, out = console } = {}) {
+  const explicit = resumeDefault.kind === "explicit";
+  if (noRestart && liveCount > 0) out.log("  --no-restart：本次不重启 hub，所以不涉及重建（开关与 --resume/--no-resume 不生效）。");
+  else if (liveCount > 0 && (yes || explicit)) out.log(resumeEchoLine(resumeDefault));
+  if (yes) return { proceed: true, resume: noRestart ? null : (resumeDefault.value ?? null) };
+  if (!isTTY) return { proceed: false, code: 1, resume: null };
+  let resume = noRestart ? null : (resumeDefault.value ?? null);
+  if (liveCount > 0 && !explicit && !noRestart) {
+    const answer = await ask(RESUME_PROMPT);
+    resume = /^(y|yes)$/i.test(String(answer ?? "").trim());
+    out.log(resume ? "  重启后会重建这些会话（只 open，不重发消息）。" : "  重启后不会重建这些会话。");
+  }
+  const answer = await ask(CONTINUE_PROMPT);
+  if (!/^(y|yes)$/i.test(String(answer ?? "").trim())) {
+    out.log("已取消（没有改动任何文件）");
+    return { proceed: false, code: 1, resume };
+  }
+  return { proceed: true, resume };
+}
+
+// ---------- P4：目标版本「改了什么」在 update 时就给 ----------
+
+/** 安装前最多打几条（用户要的是「一眼扫过」，不是 changelog 全文）。*/
+export const TARGET_NOTES_MAX = 5;
+
+/** 安装前「目标版本改了什么」（纯函数）：`info.notes` = `loadVersions` 已取到的 notes。*/
+export function targetNotes(info, { maxItems = TARGET_NOTES_MAX } = {}) {
+  const notes = info?.notes;
+  if (!notes || !Array.isArray(notes.items) || !notes.items.length) return null;
+  return { heading: `\n目标版本改了什么（v${notes.version}${notes.date ? ` — ${notes.date}` : ""}）`, notes, maxItems };
+}
+
+/** 装完用**新安装目录**的 CHANGELOG 复核：与安装前那份不同才补打（同一份就不重复刷屏）。*/
+export function notesChanged(before, after) {
+  if (!after?.items?.length) return false;
+  if (!before?.items?.length) return true;
+  if (before.version !== after.version) return true;
+  return JSON.stringify(before.items) !== JSON.stringify(after.items);
 }
 
 /** 取数失败统一出口：说清「这是网络问题」并给下一步，exit 2。 */
@@ -171,17 +324,18 @@ async function upgrade(ctx) {
     return 0;
   }
 
+  // P4：确认之前先把「目标版本改了什么」给出来（用户 2026-12-14 报：changelog 提示只在
+  // 重启后才出现，`--no-restart`/前门模式路径完全看不到）。来源 = `loadVersions` 的 `info.notes`。
+  const plannedNotes = targetNotes(info);
+  if (plannedNotes) printNotes(plannedNotes.heading, plannedNotes.notes, { maxItems: plannedNotes.maxItems, maxChars: 0 });
+
   // 本机双前缀坑：先讲清「我更新的是哪个前缀」（PLAN §1 第二条 P0 后果）。
+  // P1：只在首次 / 换前缀时讲全，之后一行；`--verbose`（或 PI_HUB_UPDATE_VERBOSE=1）随时看全量。
   const runningFrom = installPrefixOf(ctx.SELF_ENTRY);
   const installNpmPrefix = npmPrefixOfEntry(ctx.SELF_ENTRY);
   const pathNpm = whichNpm();
   const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
   const prefixNpm = npmAtPrefix(installNpmPrefix);
-  if (pathNpmPrefix && installNpmPrefix && pathNpmPrefix !== installNpmPrefix) {
-    // 多前缀（F5）：PATH 的 npm 与本次安装前缀不是同一套，说说清楚，并优先用前缀内的 npm。
-    console.log(`⚠ PATH 上的 npm：${pathNpm}（npm v${npmVersionAt(pathNpmPrefix) ?? "?"}，前缀 ${pathNpmPrefix}）`);
-    console.log(`  本次安装前缀：${installNpmPrefix}（npm v${npmVersionAt(installNpmPrefix) ?? "?"}，${prefixNpm ? `用 ${prefixNpm}` : "前缀内没有 npm，退回 PATH 上的 npm"}）`);
-  }
   const { updateCommandOf } = await import("../admin.mjs");
   let command = updateCommandOf(process.env);
   let installEnv = process.env;
@@ -192,45 +346,56 @@ async function upgrade(ctx) {
     installEnv = npmEnvFor(installNpmPrefix, process.env);
   }
   const commandLabel = command.kind === "custom" ? command.label : `${command.command} ${command.args.join(" ")}`;
-  console.log(`将执行 ${commandLabel}${installEnv !== process.env ? `（PATH 前置 ${path.join(installNpmPrefix, "bin")}：npm 的全局前缀跟跑它的 node 走）` : ""}`);
-  console.log(`安装前缀 ${runningFrom}（当前 v${installedVersionAt(ctx.SELF_ENTRY) ?? "?"}）`);
+  const notice = prefixNoticeLines({
+    ack: readPrefixAck(ctx.CONFIG_DIR),
+    installPrefix: runningFrom,
+    currentVersion: installedVersionAt(ctx.SELF_ENTRY) ?? "?",
+    installNpmPrefix,
+    pathNpm,
+    pathNpmPrefix,
+    // `npm -v` 要 spawn：只在真要打双前缀那两行时才算（ack 命中时一行都不算）。
+    pathNpmVersion: () => (pathNpmPrefix ? npmVersionAt(pathNpmPrefix) : null),
+    installNpmVersion: () => (installNpmPrefix ? npmVersionAt(installNpmPrefix) : null),
+    prefixNpm,
+    prefixBin: installNpmPrefix ? path.join(installNpmPrefix, "bin") : null,
+    commandLabel,
+    prependsPath: installEnv !== process.env,
+    verbose: ctx.has("--verbose") || process.env.PI_HUB_UPDATE_VERBOSE === "1",
+  });
+  for (const line of notice.lines) console.log(line);
 
-  // K2：升级会重启 hub，先把「会打断谁」摆出来（确认框在同一屏里，不用再翻日志）。
-  const resume = resolveResumeFlag(ctx);
-  if (resume.error) {
-    console.error(resume.error);
+  // K2：升级会重启 hub，先把「会打断谁」摆出来（名字 + pid；rows 空时留一行兜底，不静默留白）。
+  const resumeDefault = resolveResumeDefault(ctx);
+  if (resumeDefault.error) {
+    console.error(resumeDefault.error);
     return 1;
   }
+  let live = { count: 0, rows: [], reason: null };
   try {
-    const live = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
+    live = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
     if (live.count > 0) {
       console.log(`升级后会重启 hub，打断 ${live.count} 个活跃会话：`);
-      for (const line of liveSessionLines(live.rows)) console.log(line);
-      console.log(
-        resume.value === true
-          ? "  重启后会重建这些会话（--resume；只 open，不重发消息）。"
-          : resume.value === false
-            ? "  重启后不会重建这些会话（--no-resume）。"
-            : "  重启后是否重建：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 开关。",
-      );
+      for (const line of liveSessionLines(live.rows, { count: live.count, reason: live.reason })) console.log(line);
     }
   } catch {
     // 探活失败不当成错误：升级本身不需要 hub 在线
   }
 
   const yes = ctx.has("--yes");
-  if (!yes) {
-    // 非交互环境**绝不静默改机器**（CI/脚本里少一个 --yes 就该什么都不发生）。
-    if (process.stdin?.isTTY !== true) {
-      console.error("非交互环境：没有 --yes，所以没有执行。加 --yes 再跑，或手动执行上面那条命令。");
-      return 1;
+  const isTTY = process.stdin?.isTTY === true;
+  // P3：第一个问题（无显式默认且 live>0）是「重启后是否重建」，第二个才是「继续」。
+  // `--no-restart` 不重启 hub ⇒ 重建开关不生效，**不再问**（只回显一行）。
+  const gate = await confirmUpgrade({ liveCount: live.count, resumeDefault, yes, isTTY, noRestart: ctx.has("--no-restart"), ask: askLine });
+  if (!gate.proceed) {
+    if (!yes && !isTTY) {
+      // 非交互环境**绝不静默改机器**（CI/脚本里少一个 --yes 就该什么都不发生）。
+      console.error("非交互环境：没有 --yes，所以没有执行。加 --yes 再跑，或手动执行：");
+      console.error(`  ${commandLabel}`);
     }
-    const answer = await askLine("继续？[y/N] ");
-    if (!/^(y|yes)$/i.test(answer.trim())) {
-      console.log("已取消（没有改动任何文件）");
-      return 1;
-    }
+    return gate.code ?? 1;
   }
+  // 用户真的确认执行了 ⇒ 记下「这个前缀已经讲过」（取消 / 非交互拒绝都不写）。
+  if (!notice.ackHit) writePrefixAck(ctx.CONFIG_DIR, { prefix: runningFrom, npmPath: pathNpm });
 
   console.log(`执行中（硬超时 ${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟）…`);
   const result = await runUpdateCommand({ env: installEnv, command });
@@ -267,6 +432,15 @@ async function upgrade(ctx) {
     return 3;
   }
 
+  // P4 复核：新安装目录里的 CHANGELOG 才是「这一版到底改了什么」的真源（进程内那份是升级前的）；
+  // 与安装前那 5 条一致就不重复刷屏；`--no-restart` / 前门路径也走到这里。
+  {
+    const installed = installedNotes(installPrefixOf(ctx.SELF_ENTRY), shadow.entryVersion ?? info.npm);
+    if (notesChanged(plannedNotes?.notes ?? null, installed)) {
+      printNotes(`\n新安装目录里的这一版（v${installed.version}${installed.date ? ` — ${installed.date}` : ""}）`, installed, { maxItems: TARGET_NOTES_MAX });
+    }
+  }
+
   if (ctx.has("--no-restart")) {
     console.log(`（--no-restart：新版本已装到磁盘，运行中的进程仍是旧版；下次 pi-hub restart 生效）`);
     console.log("  现在重启：pi-hub restart（会先提示会打断哪些活跃会话）");
@@ -283,17 +457,18 @@ async function upgrade(ctx) {
     console.log("  scripts/hotupdate/switch.sh --status     # 现在哪个色、版本、在途连接数");
     return 0;
   }
-  return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm);
+  return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume });
 }
 
 /** 升级后重启（走 src/cli-control.mjs 的 restartHub，**不调用 `pi-hub restart` CLI**）。 */
-async function restartAfterUpgrade(ctx, newVersion) {
+async function restartAfterUpgrade(ctx, newVersion, { resume = null } = {}) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
   console.log("重启 hub 让新版本生效…");
   // K3：与 `pi-hub restart` 写同一份意图，新进程才知道这是「重启」而不是普通停止。
-  const resume = resolveResumeFlag(ctx);
-  writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume: resume.value ?? null });
+  // `resume` = 确认闸门的答案（P3 先问的那一条）：答 y/n 就是 true/false；没问过（显式默认全无）
+  // 则是它取到的默认值 / null（null = 新进程按 settings.json / env 开关走）。
+  writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume });
   const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token: readToken() });
   if (!res.ok) {
     clearRestartIntent(ctx.CONFIG_DIR);
@@ -301,12 +476,6 @@ async function restartAfterUpgrade(ctx, newVersion) {
     return 1;
   }
   console.log(`✓ 已重启：v${res.health.version ?? newVersion}，${res.health.liveSessions ?? "?"} live`);
-  // 「新版改了什么」读**升级后**安装目录里的 CHANGELOG（进程内缓存那份还是升级前的）。
-  const notes = installedNotes(installPrefixOf(ctx.SELF_ENTRY), res.health.version ?? newVersion);
-  if (notes?.items?.length) {
-    printNotes(`\n新版本更新（v${notes.version}${notes.date ? ` — ${notes.date}` : ""}）`, notes, { maxItems: 3 });
-    console.log("  完整清单：pi-hub update --notes");
-  }
   return 0;
 }
 
@@ -315,14 +484,5 @@ function installedNotes(prefix, version) {
     return notesForVersion(parseChangelog(fs.readFileSync(path.join(prefix, "CHANGELOG.md"), "utf8")), version);
   } catch {
     return null;
-  }
-}
-
-async function askLine(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await rl.question(question);
-  } finally {
-    rl.close();
   }
 }

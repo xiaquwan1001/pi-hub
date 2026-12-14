@@ -29,13 +29,25 @@ export function liveSessionLabel(row) {
   return { id: shortId, title: first ? (first.length > 40 ? `${first.slice(0, 40)}…` : first) : "（未命名）", streaming: row?.streaming === true || row?.status === "running" };
 }
 
-/** 至多 N 行清单（TTY 里不刷屏；非 TTY 的 stderr 也够定位）。 */
-export function liveSessionLines(rows, { limit = 6 } = {}) {
-  const lines = (rows ?? []).slice(0, limit).map((row) => {
+/**
+ * 至多 N 行清单（TTY 里不刷屏；非 TTY 的 stderr 也够定位）。
+ *
+ * `pid`：live 行带上会话子进程 pid（`/v1/sessions?live=1` 的会话快照里就有），没有就整段省略
+ * ——绝不印 `pid null`。`count`/`reason` 只在「有 live 会话但一行明细都拿不到」时用：
+ * 那时必须留一行兜底（2026-12-14 用户实测：「打断 6 个活跃会话：」下面一行明细都没有）。
+ */
+export function liveSessionLines(rows, { limit = 6, count = null, reason = null } = {}) {
+  const list = rows ?? [];
+  if (!list.length) {
+    if (Number(count) > 0) return [`  · （取不到会话明细：${reason || "hub 没有返回会话行"}）`];
+    return [];
+  }
+  const lines = list.slice(0, limit).map((row) => {
     const v = liveSessionLabel(row);
-    return `  · ${v.id}  ${v.title}${v.streaming ? "（正在生成）" : ""}`;
+    const pid = Number.isInteger(row?.pid) && row.pid > 0 ? `  pid ${row.pid}` : "";
+    return `  · ${v.id}  ${v.title}${v.streaming ? "（正在生成）" : ""}${pid}`;
   });
-  if ((rows ?? []).length > limit) lines.push(`  … 还有 ${rows.length - limit} 个`);
+  if (list.length > limit) lines.push(`  … 还有 ${list.length - limit} 个`);
   return lines;
 }
 
@@ -52,11 +64,17 @@ export function planLiveGuard({ liveCount = 0, isTTY = false, yes = false, dryRu
   return isTTY ? "ask" : "refuse";
 }
 
-/** 读本机 hub 的 live 会话（health 计数 + /v1/sessions?live=1 标题；不可达时只报 0/unknown）。 */
+/** 读本机 hub 的 live 会话（health 计数 + `/v1/sessions?live=1` 的名称/pid；不可达时只报 0/unknown）。
+ *
+ * `rows` 为空而 `count > 0` 时 `reason` 说明原因（探活失败 / HTTP 401 / 超时 …），
+ * 由 `liveSessionLines` 落成一行兜底 —— 用户看到的那次 update 就是「只有数量、没有明细」。
+ */
 export async function probeLiveSessions({ port, token = readToken(), timeout = 1500 } = {}) {
   const health = await probeHealth({ port, host: "127.0.0.1", token, timeout });
-  if (!health.ok) return { reachable: health.up === true, ok: false, count: 0, rows: [] };
+  if (!health.ok) return { reachable: health.up === true, ok: false, count: 0, rows: [], reason: "hub 没应答（可能没在跑）" };
+  const count = health.liveSessions ?? 0;
   let rows = [];
+  let reason = null;
   try {
     const res = await fetch(`http://127.0.0.1:${port}/v1/sessions?live=1`, {
       headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -64,12 +82,21 @@ export async function probeLiveSessions({ port, token = readToken(), timeout = 1
     });
     if (res.ok) {
       const data = await res.json();
-      rows = (data?.sessions ?? []).filter((row) => row?.live === true).map((row) => ({ id: row.id, title: row.name ?? row.preview ?? null, streaming: row.status === "running" }));
+      // `?live=1` 分支返回的就是「活会话快照」全量（端点只回 live），行里**没有** `live` 字段
+      // —— 以前这里 `row.live === true` 过滤，在真 hub 上恒为假 ⇒ rows 恒空 ⇒「打断 N 个」
+      // 下面一行明细都没有（2026-12-14 用户实测）。不要再按一个不存在的字段筛。
+      rows = (data?.sessions ?? [])
+        .filter((row) => typeof row?.id === "string" && row.id)
+        .map((row) => ({ id: row.id, title: row.name ?? row.preview ?? null, streaming: row.status === "running", pid: row.pid ?? null }));
+      if (!rows.length && count > 0) reason = "服务端没有返回 live 行";
+    } else {
+      reason = `HTTP ${res.status}`;
     }
-  } catch {
-    // 标题拿不到不影响计数：退回 health.liveSessions
+  } catch (err) {
+    // 名称拿不到不影响计数：退回 health.liveSessions，但要说清楚为什么没有明细。
+    reason = err?.name === "TimeoutError" || err?.name === "AbortError" ? "请求超时（3s）" : (err?.message ?? String(err));
   }
-  return { reachable: true, ok: true, count: health.liveSessions ?? rows.length, rows };
+  return { reachable: true, ok: true, count: count || rows.length, rows, reason };
 }
 
 /**
@@ -118,20 +145,20 @@ export async function confirmLiveGuard(ctx, { action = "重启", port, token = r
   if (decision === "proceed") {
     if (dryRun && live.count > 0) {
       out.log(`${action}会打断 ${live.count} 个活跃会话：`);
-      for (const line of liveSessionLines(live.rows)) out.log(line);
+      for (const line of liveSessionLines(live.rows, { count: live.count, reason: live.reason })) out.log(line);
       if (resumeText) out.log(resumeText);
     }
     return { proceed: true, live };
   }
   if (decision === "refuse") {
     out.error(`检测到 ${live.count} 个活跃会话（${action}会打断它们）：`);
-    for (const line of liveSessionLines(live.rows)) out.error(line);
+    for (const line of liveSessionLines(live.rows, { count: live.count, reason: live.reason })) out.error(line);
     if (resumeText) out.error(resumeText);
     out.error(`当前不是交互终端：确认后加 --yes 再跑；--dry-run 只打印计划。`);
     return { proceed: false, code: 4, live };
   }
   out.log(`${action}会打断 ${live.count} 个活跃会话：`);
-  for (const line of liveSessionLines(live.rows)) out.log(line);
+  for (const line of liveSessionLines(live.rows, { count: live.count, reason: live.reason })) out.log(line);
   if (resumeText) out.log(resumeText);
   let answer = "";
   try {
@@ -425,7 +452,7 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
     console.log(`有新版 v${currentVersion} → v${latest}`);
     const newerNotes = updateInfo?.newer?.[0] ?? null;
     printNotes(`  新版本改了什么（v${newerNotes?.version ?? latest}）`, newerNotes ?? currentNotes, { maxItems: 3 });
-    console.log("  完整改动：pi-hub update --notes    升级：pi-hub update");
+    console.log("  升级：pi-hub update");
   }
   console.log(running ? `\n启停  pi-hub restart / pi-hub stop；手机配对码：pi-hub token --pair` : `\n启动  pi-hub start（或 pi-hub web 直接开浏览器）`);
   return running;
