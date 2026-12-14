@@ -65,6 +65,9 @@ const WEB_MODULES = [
   // jump-reach-r2：timeline.js 加完跳转按钮显隐后 826 行撞 800 上限，副作用+合帧拆到 jump-row.js。
   // 仍然追加在末尾（同上：插中间会带走别人的 indexOf 区间）。
   "jump-row.js",
+  // dispatch-r10 W1：一轮的过程（思考 + 工具卡）收成一个可折叠组（一轮一行），组元素工厂与
+  // 块摆位从 messages.js 拆到叶子模块 process-group.js（messages.js 净增必须 ≈0）。
+  "process-group.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -1126,6 +1129,59 @@ if (process.argv.includes("--selftest")) {
     "更新弹层 z-index 高于抽屉与 scrim（否则被侧栏挡住）",
     bannerZ > Math.max(zIndexOf("\\.drawer"), zIndexOf("#drawer")) && bannerZ > Math.max(zIndexOf("\\.scrim"), zIndexOf("#scrim")),
     `banner=${bannerZ} drawer=${Math.max(zIndexOf("\\.drawer"), zIndexOf("#drawer"))} scrim=${Math.max(zIndexOf("\\.scrim"), zIndexOf("#scrim"))}`,
+  );
+}
+
+// W1（dispatch-r10）：一轮的过程收成**一行**（用户 2026-12-14 截图：旧口径「收起全部过程」只把每个块
+// 各自关掉，一屏仍是 N 行「思考过程 / bash / bash」）。纯函数判据在 test/web-model.mjs，真 DOM 交互在
+// test/web-render.mjs（场景 A）；这节只钉接线与形状，防止后面改动悄悄拆回逐块堆叠。
+{
+  const pg = read("web/process-group.js");
+  const blocksSrc = read("web/model-blocks.js");
+  const messagesSrc = read("web/messages.js");
+  const modelSrc = read("web/model.js");
+  check(
+    "过程组：<details class=\"process-group\"> + summary 内的 .process-group-label + .process-group-body",
+    pg.includes('group.className = "process-group"')
+      && pg.includes('label.className = "process-group-label"')
+      && pg.includes('body.className = "process-group-body"')
+      && pg.includes("summary.append(label)"),
+  );
+  check(
+    "过程组：分组/组头文案是纯函数（model-blocks.js 定义、model.js 按名转出给单测）",
+    /export function groupProcessBlocks\(/.test(blocksSrc)
+      && /export function processGroupLabel\(/.test(blocksSrc)
+      && /export function processGroupHeaderLabel\(/.test(blocksSrc)
+      && /export \{[^}]*groupProcessBlocks[^}]*processGroupHeaderLabel[^}]*\} from "\.\/model-blocks\.js"/.test(modelSrc),
+  );
+  check(
+    "过程组：组内块元素原样搬进组体（复用 block.el / block.refs，不重建）",
+    pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl(block))"),
+  );
+  check(
+    "过程组：开合口径与思考块同源（foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
+    /foldOpenFor\(\{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(item\.streaming\),/.test(pg)
+      && messagesSrc.includes("foldedAll: processFoldedNow()"),
+  );
+  check(
+    "过程组：程序化改 open 不算用户操作（沿用 setDetailsOpen 的 dataset.auto 隔离）",
+    pg.includes("state.setDetailsOpen(refs.group, open)") && messagesSrc.includes('el.dataset.auto = "1"'),
+  );
+  check(
+    "过程组：用户点组头才置 touched，并在 toggle 捕获监听器里重算组头文案",
+    /classList\?\.contains\("process-group"\)/.test(messagesSrc)
+      && messagesSrc.includes("refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() })")
+      && /export function refreshProcessGroupHeader\(el/.test(pg),
+  );
+  check(
+    "过程组：块摆位交给 placeProcessEntries（不再逐块自排一次）",
+    /placeProcessEntries\(item, refs\.blocks, ordered, \{/.test(messagesSrc) && !/let anchor = null;/.test(messagesSrc),
+  );
+  check(
+    "过程组 CSS：一行组头（窄屏不换行）+ 组体竖排间距",
+    /\.process-group\s*\{[^}]*border-radius/.test(css)
+      && /\.process-group > summary\s*\{[^}]*white-space:\s*nowrap/.test(css)
+      && /\.process-group-body\s*\{[^}]*flex-direction:\s*column/.test(css),
   );
 }
 

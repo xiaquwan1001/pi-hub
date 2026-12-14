@@ -5,6 +5,28 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.46.0 — 2026-12-14（web「过程」收成一行，对齐安卓一键省略工作过程）
+
+用户 2026-12-14 11:30（截图）：「web版缺少安卓那种一键省略工作过程，只展示汇报结果的折叠功能，需要添加」。
+
+- **一轮一条「过程」行**：`web/model-blocks.js` 新增纯函数 `groupProcessBlocks`（连续 `thinking`/`toolCall` 收成
+  `{kind:"process",key,blocks}`，正文 `text` 永远留在组外）、`processGroupLabel`（`过程 · 思考 + N 个工具`，
+  缺项省略）、`processGroupHeaderLabel`（手动折叠固定 `过程 · 已折叠`、运行中 `过程 · 运行 bash…` /
+  `过程 · 思考中…`，与安卓 `processLabel`/`processHeaderLabel`/`processRunningLabel` 逐字对齐）。
+- **新叶子模块 `web/process-group.js`（151 行）**：`<details class="process-group">` + `summary > span.process-group-label`
+  + `div.process-group-body`；组内块元素**原样搬进**（复用 `block.el`/`block.refs`，思考块/工具卡的展开态、
+  `dataset.touched`、事件绑定全保留，不重建）。`web/messages.js` 793 → **787**（净 −6，摆位循环移交给新模块）。
+- **开合口径不变**：沿用 `foldOpenFor({foldedAll: processFoldedNow(), touched, auto: item.streaming})`；顶栏 ⋯ 的
+  `#btn-process-fold`（`收起全部过程`/`展开全部过程`）id/文案/纯函数**一字未改**——新能力是「收起后一轮只剩一行」。
+- **判据**：`web-model` +7 条纯函数用例（分组/文案/稳定形态）、`web-ui` +8 条接线/形状、`web-render`（真 Firefox +
+  WebDriver BiDi）9 → **13** 条运行态判据：只出一个过程组、正文在组外、默认闭合、真点组头展开且 2 张工具卡可见、
+  **重贴一帧不重建组/块节点且不丢 `touched` 与用户展开态**、`applyProcessFolded(true)` 重闭合、运行中默认展开 +
+  组头 `过程 · 思考中…`/`过程 · 运行 bash…`、以及 R1 欠债「`#btn-load-older-close` 真点击后整行 hidden」。
+- 复核：独立 reviewer **PASS**（P1=0）；3 组自造变异（分组禁掉 / 去掉 `foldedAll` / 重建块元素）各自必红，
+  其中「重建块元素」原先只有源码断言能捕，已按复核 P2-1 补成真 DOM 判据（见 `web-render` 重贴一帧两条）。
+- 文档：`docs/PROTOCOL.md` 的 `closed` 段补一条裁决注脚（`/state` 复核**保留不删**，因为 ≤0.44.x 服务端连普通
+  `stop` 也发 `reason:"deleted"`；协议最低支持版本抬到 0.45.0 之后才可省）。
+
 ## v0.45.0 — 2026-12-14（web 侧边栏对齐安卓 + stop 的 closed reason + handoff toast 修复）
 
 用户 2026-12-14 09:35（截图）：「web 需要调整侧边栏会话以便和安卓交互一致：1. 底部的『加载更早』横幅提供关闭

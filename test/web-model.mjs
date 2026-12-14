@@ -15,6 +15,7 @@ import {
   formatTokens,
   formatTurnSeconds,
   groupCollapsedText,
+  groupProcessBlocks,
   guessHome,
   historyCacheExpired,
   historyCacheKey,
@@ -43,6 +44,8 @@ import {
   peekState,
   pickSessionModel,
   processFoldLabel,
+  processGroupHeaderLabel,
+  processGroupLabel,
   sessionTitle,
   setProcessFolded,
   shouldAutoCheckUpdate,
@@ -1091,6 +1094,97 @@ indicatorChecks({ sessionIndicator, newestUnreadIdsByWorkspace }, check);
   check("shouldRelocate：user 无条件", shouldRelocate({ pinned: false, reason: "user" }) === true);
   check("shouldRelocate：block / turnEnd 贴底才跟", shouldRelocate({ pinned: true, reason: "block" }) && !shouldRelocate({ pinned: false, reason: "block" }) && shouldRelocate({ pinned: true, reason: "turnEnd" }) && !shouldRelocate({ pinned: false, reason: "turnEnd" }));
   check("shouldRelocate：流式尾部增长即使贴底也不动 scrollTop", shouldRelocate({ pinned: true, reason: "growth" }) === false && shouldRelocate({ pinned: true, reason: "growth", grewByBlock: true }) === true);
+}
+
+// ---------- 过程组（dispatch-r10 W1：一轮的过程收成一行，对齐安卓） ----------
+// 用户 2026-12-14 截图：旧口径「收起全部过程」把 N 个思考块/工具卡**各自**关掉，一屏仍是 N 行。
+// 下面这组能接受任意一份实现（`--selftest` 里换成旧形状再跑同一套，必红）。
+const P_BLOCK = (key, kind, extra = {}) => ({ key, kind, index: 0, seq: 0, ...extra });
+const P_TOOL = (id, state = "done", name = "bash") => P_BLOCK(`tool:${id}`, "toolCall", { tool: { id, name, state } });
+const P_THINK = (i = 0) => P_BLOCK(`thinking:${i}`, "thinking", { text: "想" });
+const P_TEXT = (i = 0) => P_BLOCK(`text:${i}`, "text", { text: "汇报" });
+
+/** 分组/组头文案断言（同一份跑真实现与旧实现）。 */
+function processGroupChecks(impl, sink) {
+  const shape = (entries) => entries.map((e) => (e.kind === "process" ? `P(${e.blocks.length})` : `B(${e.block.key})`)).join("|");
+
+  // ① 思考 + 2 个工具 + 正文 ⇒ 一个组 + 正文在组外（用户看到的「一轮一行」）
+  const one = impl.group([P_THINK(0), P_TOOL("a"), P_TOOL("b"), P_TEXT(3)]);
+  sink(
+    "groupProcessBlocks：思考 + 2 个工具收成 1 组，正文留在组外",
+    shape(one) === "P(3)|B(text:3)" && one[0].blocks.length === 3,
+    shape(one),
+  );
+
+  // ② 中间夹正文 ⇒ 按段落再开一组（不把相隔两段的内容合成一周）
+  const two = impl.group([P_THINK(0), P_TOOL("a"), P_TEXT(2), P_TOOL("b")]);
+  sink("groupProcessBlocks：中间夹正文时按段落再开一组", shape(two) === "P(2)|B(text:2)|P(1)", shape(two));
+
+  // ③ 同组新增工具进来时组 key 不变（DOM 才会复用，展开态不丢）
+  const grew = impl.group([P_THINK(0), P_TOOL("a"), P_TOOL("b")]);
+  sink(
+    "groupProcessBlocks：同组新增工具时组 key 不变（DOM 复用、展开态不丢）",
+    one[0].kind === "process" && grew[0].kind === "process" && grew[0].key === one[0].key,
+    `${grew[0]?.key} vs ${one[0]?.key}`,
+  );
+
+  // ④ 静态标题与安卓逐字对齐：缺项省略，都没有 ⇒ 只留「过程」
+  sink(
+    "processGroupLabel：`过程 · 思考 + 2 个工具` / 缺项省略 / 都没有⇒`过程`",
+    impl.label(one[0]) === "过程 · 思考 + 2 个工具"
+      && impl.label(impl.group([P_THINK(0)])[0]) === "过程 · 思考"
+      && impl.label(impl.group([P_TOOL("a")])[0]) === "过程 · 1 个工具"
+      && impl.label({ blocks: [] }) === "过程",
+    impl.label(one[0]),
+  );
+
+  // ⑤ 手动折叠态固定「过程 · 已折叠」：不随工具数/运行状态变（行宽不跳）
+  sink(
+    "processGroupHeaderLabel：手动折叠固定 `过程 · 已折叠`（不随 N/运行状态变）",
+    impl.header(one[0], { userCollapsed: true }) === "过程 · 已折叠"
+      && impl.header(one[0], { userCollapsed: true, active: true, runningToolName: "bash" }) === "过程 · 已折叠"
+      && impl.header(two[2], { userCollapsed: true }) === "过程 · 已折叠",
+    impl.header(one[0], { userCollapsed: true }),
+  );
+
+  // ⑥ 运行中：有工具在跑「运行 bash…」，否则「思考中…」
+  sink(
+    "processGroupHeaderLabel：运行中 `过程 · 运行 bash…` / `过程 · 思考中…`",
+    impl.header(one[0], { active: true, runningToolName: "bash" }) === "过程 · 运行 bash…"
+      && impl.header(one[0], { active: true, runningToolName: null }) === "过程 · 思考中…"
+      && impl.header(one[0], {}) === "过程 · 思考 + 2 个工具",
+    impl.header(one[0], { active: true, runningToolName: "bash" }),
+  );
+
+  // ⑦ 坏入参不抛（空数组 / undefined / null）
+  sink("groupProcessBlocks：空/坏入参返回空表且不抛", impl.group([]).length === 0 && impl.group(undefined).length === 0 && impl.group(null).length === 0);
+}
+
+processGroupChecks({ group: groupProcessBlocks, label: processGroupLabel, header: processGroupHeaderLabel }, check);
+
+// 阴性控制：旧形状①分组恒返回逐块（= 今天的 N 行）；②折叠态文案随 N 变。
+// 两条旧形状都要让**核心断言**变红（否则阴性控制没牙）。
+if (SELFTEST) {
+  const oldGrouping = (ordered) => (ordered ?? []).map((block) => ({ kind: "block", block }));
+  const redGroup = [];
+  processGroupChecks({ group: oldGrouping, label: processGroupLabel, header: processGroupHeaderLabel }, (name, ok) => {
+    if (!ok) redGroup.push(name);
+  });
+  const redGroupCore = redGroup.some((n) => n.includes("收成 1 组")) && redGroup.some((n) => n.includes("组 key 不变"));
+  const okGroup = redGroupCore && redGroup.length >= 2;
+  if (!okGroup) failures++;
+  console.log(`${okGroup ? "PASS" : "FAIL"} SELFTEST 旧形状必红：groupProcessBlocks 恒返回逐块（红 ${redGroup.length} 条：${redGroup.join(" / ") || "无"}）`);
+
+  // 旧形状：折叠态文案也随工具数变（r14 #2 之前的形状）
+  const oldHeader = (group, { userCollapsed = false, active = false, runningToolName = null } = {}) =>
+    active && !userCollapsed ? `过程 · 运行 ${runningToolName ?? ""}…` : processGroupLabel(group);
+  const redHeader = [];
+  processGroupChecks({ group: groupProcessBlocks, label: processGroupLabel, header: oldHeader }, (name, ok) => {
+    if (!ok) redHeader.push(name);
+  });
+  const okHeader = redHeader.some((n) => n.includes("手动折叠固定"));
+  if (!okHeader) failures++;
+  console.log(`${okHeader ? "PASS" : "FAIL"} SELFTEST 旧形状必红：折叠态文案随 N 变（红 ${redHeader.length} 条：${redHeader.join(" / ") || "无"}）`);
 }
 
 // ---------- r6-compat C-W：血缘徽标 / 面包屑 / session_added 插入 / 插件通知标签 ----------

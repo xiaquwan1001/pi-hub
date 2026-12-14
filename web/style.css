@@ -1256,6 +1256,74 @@ body.creating-session .group-new {
   cursor: pointer;
 }
 
+/* 过程组（用户 2026-12-14：一轮只占一行）：连续的思考块 + 工具卡收进一个可折叠 <details>。
+ * 视觉沿用上面的思考块（同款虚线框/字号/▸ 指示器）；组头单行不换行，不抢正文汇报的视觉权重。 */
+.process-group {
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: #12161f;
+  font-size: 13px;
+  color: var(--fg-dim);
+}
+
+.process-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--fg-dim);
+  /* 窄屏一律单行：`过程 · 思考 + 3 个工具` / `过程 · 运行 bash…` 换行会把一轮又撑成两行 */
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.process-group > summary::before {
+  content: "▸";
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--fg-dim);
+  transition: transform 0.12s ease;
+}
+
+.process-group[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.process-group > summary:hover {
+  color: var(--fg);
+}
+
+.process-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.process-group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 组体：块按原顺序竖排（间距与 .msg-blocks 同值 6px），块本身样式一字不动 */
+.process-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+/* 组内的思考块/工具卡不再自带外框：双层框会让人以为组头是另一张卡（组头已经是这张卡的头） */
+.process-group-body > .thinking-block,
+.process-group-body > .tool-card {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+
 /* 思考 / 工具 */
 .thinking-block {
   border: 1px dashed var(--line);

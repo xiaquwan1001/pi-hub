@@ -715,7 +715,7 @@ export {
   toolInputText,
 } from "./model-format.js";
 export { modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel } from "./model-select.js";
-export { orderBlocks, pairTools, blocksToItems, historyToItems, subagentChildItems } from "./model-blocks.js";
+export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems } from "./model-blocks.js";
 export {
   menuPlacement,
   guessHome,

@@ -11,13 +11,19 @@
  *   1. 页面加载后 `window.__errs` 为空（error / unhandledrejection 都算）；
  *   2. `#boot` 首帧骨架被 JS 摘掉（`#boot` 节点消失或 hidden）；
  *   3. 登录页在免鉴权模式下不可见，主界面（`#session-list` / 输入栏）可见。
+ *   4. 运行态场景 A（dispatch-r10 W1）：一段含 thinking + 2 个 toolCall + 正文的助手历史，
+ *      经生产 `historyToItems` → `appendItemEl` 落地后**只出一个 `.process-group`**、
+ *      默认闭合、真点组头后展开且 2 张工具卡可见、**重贴一帧（`patchItem`）不重建组/块节点且不丢
+ *      `touched` 与用户展开态**、`applyProcessFolded(true)` 后重闭合。
+ *   5. 运行态场景 B（r9 R1 欠债）：`#load-older-row` 置可见 → 真点 `#btn-load-older-close` ⇒ 整行 hidden。
  *
  * 依赖：本机 Firefox（`PI_FIREFOX_BIN` 可覆盖）。缺 Firefox / 起不来 ⇒ 打印 SKIP 并 **exit 77**
  * （SKIP 不是 PASS，规则 30）。
  *
  * 用法：
- *   node test/web-render.mjs            # 正常判据
- *   node test/web-render.mjs --selftest # 阴性控制：把同一段注入 bug 塞回临时 web root，必须判红
+ *   node test/web-render.mjs            # 正常判据（首屏 + 运行态场景 A/B）
+ *   node test/web-render.mjs --selftest # 阴性控制：① 把组包装禁掉 ⇒ 场景 A 必红；
+ *                                       # ② 把 v0.32.0 的注入 bug 塞回临时 web root ⇒ 首屏必红
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -70,10 +76,12 @@ function freePort() {
 
 /**
  * 打开 url，返回页面观测结果：
- * `{ ok, errors: string[], boot: "absent"|"hidden"|"visible", login: "...", main: "..." }`
- * 出错抛异常，由调用方折成 FAIL。
+ * `{ ok, errors, boot, login, main, steps }`
+ * `steps` = 首屏就绪后按序执行的页面表达式（每条一个 `script.evaluate`，值按序收集）：
+ * 运行态场景（过程组展开/收起、关闭按钮）需要在同一个真页面上「现点击再断言」，
+ * 静态断言与页面内造假 DOM 都不算数。单条抛异常 ⇒ 记 `{__error}`，由调用方折成 FAIL。
  */
-async function render(url, { waitMs = 6000 } = {}) {
+async function render(url, { waitMs = 6000, steps = [] } = {}) {
   const profile = tempDir("pi-hub-render-profile-");
   fs.writeFileSync(
     path.join(profile, "user.js"),
@@ -185,6 +193,17 @@ async function render(url, { waitMs = 6000 } = {}) {
         `(() => { const el = document.getElementById(${JSON.stringify(id)}); return el ? (el.hidden || !el.isConnected ? "hidden" : "visible") : "absent"; })()`,
       );
 
+    const stepValues = [];
+    for (const expression of steps) {
+      // BiDi 的返回值是 RemoteValue（对象是键值对数组），所以页面里先 JSON.stringify，宿主侧再 parse
+      try {
+        const raw = await evaluate(`(async () => JSON.stringify(await (${expression})))()`);
+        stepValues.push(typeof raw === "string" ? JSON.parse(raw) : null);
+      } catch (err) {
+        stepValues.push({ __error: err.message });
+      }
+    }
+
     const errors = JSON.parse((await evaluate("JSON.stringify(window.__errs || [])")) || "[]");
     const result = {
       errors: [...errors, ...logs],
@@ -195,6 +214,7 @@ async function render(url, { waitMs = 6000 } = {}) {
       title: await evaluate("document.title"),
       hasLoginForm: await evaluate("!!document.getElementById('login-form')"),
       bodyLen: await evaluate("document.body ? document.body.innerText.length : 0"),
+      steps: stepValues,
     };
     ws.close();
     return result;
@@ -216,6 +236,278 @@ function judge(obs) {
   return problems;
 }
 
+// ------------------------------------------------- 运行态场景（dispatch-r10 W1 + r9 R1 欠债）
+//
+// 为什么必须是真 DOM：过程组的全部判据都是「展开/收起之后屏幕上是什么」，静态断言只能钉接线。
+// 而且**不许在测试里自己画 DOM 断言自己**：下面每一步调的都是生产函数
+// （`historyToItems` 造 item、`appendItemEl` 落地、`applyProcessFolded` 改折叠态，
+// `#btn-load-older-close` 的监听器由 `sessions.js#bindSessions` 在 boot 时接上）。
+/**
+ * 页面内取「应用真正加载过的模块 URL」。模块实例必须与页面用的是同一份：`?v=` 不同就是另一个
+ * 模块实例，其中 `messages.js` 的 `link()` 注入没执行过，`appendItemEl` 会直接抛。
+ */
+const MODULE_URL_HELPER = `
+  const urls = performance.getEntriesByType("resource").map((e) => e.name);
+  const modUrl = (name) => urls.find((u) => u.includes("/" + name + "?")) || urls.find((u) => u.endsWith("/" + name)) || "/" + name;
+`;
+
+/**
+ * 页面内「这个元素真的看得见吗」。不能用 `getClientRects().length > 0`：Firefox 用
+ * `content-visibility: hidden` 实现 `<details>` 的折叠体，盒子还在（有 rect）但**不绘制** ——
+ * 那样「组闭合」的判据会永远为真。`checkVisibility` 认的正是这条（含 opacity/visibility）。
+ */
+const VISIBLE_HELPER = `
+  const visible = (el) => Boolean(el) && el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true });
+`;
+
+/** 场景 A-1：一段含 thinking + 2 个 toolCall + 正文的助手历史 ⇒ 落地后应当**只有一行过程组**。 */
+const SCENARIO_A_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  ${VISIBLE_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const items = mb.historyToItems([
+    { role: "user", text: "看看仓库", ts: 1 },
+    {
+      role: "assistant", model: "test-model", ts: 2,
+      blocks: [
+        { type: "thinking", index: 0, text: "先想一下" },
+        { type: "toolCall", index: 1, id: "tool-a", name: "bash", args: { cmd: "ls" } },
+        { type: "toolCall", index: 2, id: "tool-b", name: "read", args: { path: "README.md" } },
+        { type: "text", index: 3, text: "汇报：两个工具都跑完了。" },
+      ],
+    },
+    { role: "toolResult", toolCallId: "tool-a", toolName: "bash", text: "a.txt b.txt", ts: 3 },
+    { role: "toolResult", toolCallId: "tool-b", toolName: "read", text: "# pi-hub", ts: 4 },
+  ]);
+  const item = items[1];
+  window.__w1 = { mb, messages, items, item, modUrl };
+  // 与真链路同序：先进 state.items，再落地 DOM（applyProcessFolded 只遍历 state.items）
+  state.items.push(item);
+  messages.appendItemEl(item);
+  const groups = [...document.querySelectorAll("#messages .process-group")];
+  const group = groups[0] ?? null;
+  const body = group ? group.querySelector(".process-group-body") : null;
+  return {
+    modUrls: [modUrl("model-blocks.js"), modUrl("messages.js")],
+    groupCount: groups.length,
+    open: group ? group.open : null,
+    label: group ? (group.querySelector(".process-group-label")?.textContent ?? "") : "",
+    bodyVisible: visible(body),
+    toolCards: group ? group.querySelectorAll(".tool-card").length : 0,
+    toolsVisible: body ? [...body.querySelectorAll(".tool-card")].filter(visible).length : 0,
+    textOutside: [...document.querySelectorAll("#messages .msg-blocks > .bubble")].filter(visible).length === 1,
+    blocksTotal: document.querySelectorAll("#messages .thinking-block, #messages .tool-card").length,
+  };
+})()`;
+
+/** 场景 A-2：真点组头（`summary.click()`）⇒ 组展开、内部 2 张工具卡可见。 */
+const SCENARIO_A_CLICK = `(() => {
+  ${VISIBLE_HELPER}
+  const group = document.querySelector("#messages .process-group");
+  if (!group) return { clicked: false };
+  group.querySelector("summary").click();
+  const body = group.querySelector(".process-group-body");
+  return { clicked: true, open: group.open, bodyVisible: visible(body), toolsVisible: [...body.querySelectorAll(".tool-card")].filter(visible).length };
+})()`;
+
+/** 场景 A-3：用户点击后 toggle 记账（下次 patch 不得把用户展开/收起又盖回自动口径）。 */
+const SCENARIO_A_AFTER_CLICK = `(() => {
+  const group = document.querySelector("#messages .process-group");
+  return {
+    touched: group?.dataset.touched === "1",
+    open: group?.open ?? null,
+    label: group?.querySelector(".process-group-label")?.textContent ?? "",
+  };
+})()`;
+
+/** 场景 A-3b（复核 P2-1）：用户点过之后再走一次 `patchItem`（= 下一个流式帧）—— 组节点与组内块元素
+ *  必须是**同一批节点**（不重建），`touched` 不能丢，用户展开态不能被自动口径按回去。
+ *  为什么必须放在真 DOM 层：块重建只会丢展开态/touched，屏幕上的「组数/文案/开合」看上去全对，
+ *  静态源码断言（web-ui 的「原样搬进组体」）能红，但运行态此前 11/11 全绿（reviewer 变异 c1 实测）。 */
+const SCENARIO_A_REPATCH = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const item = window.__w1.item;
+  const group = document.querySelector("#messages .process-group");
+  const card = group?.querySelector(".tool-card") ?? null;
+  const think = group?.querySelector(".thinking-block") ?? null;
+  const groupOpenBefore = group?.open ?? null;
+  const thinkOpenBefore = think?.open ?? null;
+  messages.patchItem(item);
+  const after = document.querySelector("#messages .process-group");
+  const cardAfter = after?.querySelector(".tool-card") ?? null;
+  const thinkAfter = after?.querySelector(".thinking-block") ?? null;
+  return {
+    sameGroup: after === group,
+    sameCard: cardAfter === card,
+    sameThink: thinkAfter === think,
+    touched: after?.dataset.touched === "1",
+    groupOpenBefore,
+    groupOpenAfter: after?.open ?? null,
+    thinkOpenBefore,
+    thinkOpenAfter: thinkAfter?.open ?? null,
+    cardCount: after?.querySelectorAll(".tool-card").length ?? 0,
+  };
+})()`;
+
+/** 场景 A-4：调生产 `applyProcessFolded(true)`（= 顶栏「收起全部过程」）⇒ 组重闭合、行首变稳定形态。 */
+const SCENARIO_A_FOLD_ALL = `(async () => {
+  ${MODULE_URL_HELPER}
+  ${VISIBLE_HELPER}
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  state.sessionId = "w1-render-session";
+  sessions.applyProcessFolded(true);
+  const group = document.querySelector("#messages .process-group");
+  return {
+    folded: sessions.processFoldedNow(),
+    open: group?.open ?? null,
+    bodyVisible: visible(group?.querySelector(".process-group-body")),
+    label: group?.querySelector(".process-group-label")?.textContent ?? "",
+  };
+})()`;
+
+/** 场景 B（R1 欠债）：`#load-older-row` 置可见后真点 `#btn-load-older-close` ⇒ 整行 hidden。 */
+const SCENARIO_B_CLOSE_OLDER = `(() => {
+  const row = document.getElementById("load-older-row");
+  const close = document.getElementById("btn-load-older-close");
+  if (!row || !close) return { present: false };
+  row.hidden = false;
+  const beforeVisible = !row.hidden;
+  close.click();
+  const stillOlderButton = document.getElementById("btn-load-older");
+  return { present: true, beforeVisible, hidden: row.hidden === true, buttonSurvives: Boolean(stillOlderButton) };
+})()`;
+
+/** 场景 A-5：运行中（`item.streaming`）⇒ 新组默认展开、组头 `过程 · 思考中…`（还没轮到工具）。 */
+const SCENARIO_A_LIVE = `(async () => {
+  ${MODULE_URL_HELPER}
+  ${VISIBLE_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  sessions.applyProcessFolded(false); // 回到「自动口径」，否则上一步的全收起会真把它关着
+  const [item] = mb.historyToItems([
+    {
+      role: "assistant", ts: 9, blocks: [
+        { type: "thinking", index: 0, text: "流式中…" },
+        { type: "toolCall", index: 1, id: "live-a", name: "bash", args: {} },
+        { type: "toolCall", index: 2, id: "live-b", name: "bash", args: {} },
+      ],
+    },
+  ]);
+  item.streaming = true;
+  state.items.push(item);
+  messages.appendItemEl(item);
+  window.__w1.live = item;
+  const group = item.el.querySelector(".process-group");
+  return {
+    open: group?.open ?? null,
+    bodyVisible: visible(group?.querySelector(".process-group-body")),
+    label: group?.querySelector(".process-group-label")?.textContent ?? "",
+    tools: group?.querySelectorAll(".tool-card").length ?? 0,
+  };
+})()`;
+
+/** 场景 A-6：有工具真的在跑 ⇒ 组头变 `过程 · 运行 bash…`。 */
+const SCENARIO_A_LIVE_TOOL = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const item = window.__w1.live;
+  for (const block of item.blocks) if (block.kind === "toolCall") block.tool.state = "running";
+  messages.patchItem(item);
+  const group = item.el.querySelector(".process-group");
+  return { label: group?.querySelector(".process-group-label")?.textContent ?? "", open: group?.open ?? null };
+})()`;
+
+const RUNTIME_STEPS = [
+  SCENARIO_A_SETUP,
+  SCENARIO_A_CLICK,
+  SCENARIO_A_AFTER_CLICK,
+  SCENARIO_A_REPATCH,
+  SCENARIO_A_FOLD_ALL,
+  SCENARIO_B_CLOSE_OLDER,
+  SCENARIO_A_LIVE,
+  SCENARIO_A_LIVE_TOOL,
+];
+
+/**
+ * 场景 A 的判据（同一份也用于 `--selftest` 的坏 web root：把组包装禁掉必须判红）。
+ * @param {any} obs `render()` 的观测结果
+ * @returns {Array<{name:string, ok:boolean, detail:string}>}
+ */
+function scenarioChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool] = obs.steps ?? [];
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 A：一段 thinking + 2 个工具 + 正文只出 1 个过程组（一轮一行）",
+    setup?.groupCount === 1,
+    err(setup) || `.process-group=${setup?.groupCount} 块总数=${setup?.blocksTotal}`,
+  );
+  add(
+    "场景 A：正文留在组外（.msg-blocks 顶层气泡可见）",
+    setup?.textOutside === true,
+    err(setup) || `textOutside=${setup?.textOutside}`,
+  );
+  add(
+    "场景 A：定稿轮默认闭合（组体不可见、2 张工具卡都在组内）",
+    setup?.open === false && setup?.bodyVisible === false && setup?.toolCards === 2 && setup?.toolsVisible === 0,
+    err(setup) || `open=${setup?.open} bodyVisible=${setup?.bodyVisible} tools=${setup?.toolCards}/${setup?.toolsVisible}`,
+  );
+  add(
+    "场景 A：组头文案对齐安卓（折叠态 `过程 · 思考 + 2 个工具`）",
+    typeof setup?.label === "string" && setup.label.includes("过程 · 思考 + 2 个工具"),
+    err(setup) || `label=「${setup?.label}」`,
+  );
+  add(
+    "场景 A：真点组头后组展开且 2 张工具卡可见",
+    click?.clicked === true && click?.open === true && click?.toolsVisible === 2,
+    err(click) || `open=${click?.open} toolsVisible=${click?.toolsVisible}`,
+  );
+  add(
+    "场景 A：用户点过就记 touched（不再被自动口径盖回）",
+    afterClick?.touched === true && afterClick?.open === true,
+    err(afterClick) || `touched=${afterClick?.touched} open=${afterClick?.open} label=「${afterClick?.label}」`,
+  );
+  add(
+    "场景 A：重贴一帧（patchItem）不重建组/块节点（展开态与 refs 不丢）",
+    repatch?.sameGroup === true && repatch?.sameCard === true && repatch?.sameThink === true && repatch?.cardCount === 2,
+    err(repatch) || `sameGroup=${repatch?.sameGroup} sameCard=${repatch?.sameCard} sameThink=${repatch?.sameThink} cards=${repatch?.cardCount}`,
+  );
+  add(
+    "场景 A：重贴一帧不丢 touched、不起回用户已展开的组/思考块",
+    repatch?.touched === true && repatch?.groupOpenBefore === true && repatch?.groupOpenAfter === true &&
+      repatch?.thinkOpenBefore === repatch?.thinkOpenAfter,
+    err(repatch) || `touched=${repatch?.touched} group=${repatch?.groupOpenBefore}->${repatch?.groupOpenAfter} think=${repatch?.thinkOpenBefore}->${repatch?.thinkOpenAfter}`,
+  );
+  add(
+    "场景 A：applyProcessFolded(true) 后组重闭合 + 组头变 `过程 · 已折叠`",
+    foldAll?.folded === true && foldAll?.open === false && foldAll?.bodyVisible === false && foldAll?.label === "过程 · 已折叠",
+    err(foldAll) || `folded=${foldAll?.folded} open=${foldAll?.open} label=「${foldAll?.label}」`,
+  );
+  add(
+    "场景 B：#btn-load-older-close 真点击后整行 hidden（R1 欠债）",
+    closeOlder?.present === true && closeOlder?.beforeVisible === true && closeOlder?.hidden === true && closeOlder?.buttonSurvives === true,
+    err(closeOlder) || JSON.stringify(closeOlder ?? {}),
+  );
+  add(
+    "场景 A：运行中组默认展开 + 组头 `过程 · 思考中…`（流式新组也不落在收起态）",
+    live?.open === true && live?.bodyVisible === true && live?.label === "过程 · 思考中…" && live?.tools === 2,
+    err(live) || `open=${live?.open} label=「${live?.label}」tools=${live?.tools}`,
+  );
+  add(
+    "场景 A：有工具在跑 ⇒ 组头 `过程 · 运行 bash…`",
+    liveTool?.label === "过程 · 运行 bash…" && liveTool?.open === true,
+    err(liveTool) || `label=「${liveTool?.label}」`,
+  );
+  return results;
+}
+
 // --------------------------------------------------------------- 起真 server
 const cfg = tempDir("pi-hub-render-cfg-");
 process.env.PI_HUB_CONFIG_DIR = cfg;
@@ -223,44 +515,104 @@ process.env.PI_HUB_NO_AUTH = "1";
 delete process.env.PI_HUB_TLS_CERT;
 delete process.env.PI_HUB_TLS_KEY;
 
-// 阴性控制：把 v0.32.0 的那段注入 bug 塞进临时 web root，检查必须判红。
-let webRootForRun = null;
-if (SELFTEST) {
-  const { DIST_ROOT } = await import("../src/static.mjs");
-  const doctored = tempDir("pi-hub-render-doctored-");
-  fs.cpSync(DIST_ROOT, doctored, { recursive: true });
-  const panels = path.join(doctored, "panels.js");
-  const src = fs.readFileSync(panels, "utf8");
-  fs.writeFileSync(panels, src.replace("export function bindPanels() {", "export function bindPanels() {\n    if (data?.error) {\n      toast('检查失败');\n      return;\n    }"));
-  webRootForRun = doctored;
-  process.env.PI_HUB_WEB_ROOT = doctored;
+const { DIST_ROOT } = await import("../src/static.mjs");
+
+/** 拷一份 dist 到临时目录再做一处注入。返回注入后的 root（`内联替换` 敢不命中就报错）。 */
+function doctoredWebRoot(file, needle, replacement) {
+  const dir = tempDir("pi-hub-render-doctored-");
+  fs.cpSync(DIST_ROOT, dir, { recursive: true });
+  const target = path.join(dir, file);
+  const src = fs.readFileSync(target, "utf8");
+  const mutated = src.replace(needle, replacement);
+  if (mutated === src) throw new Error(`注入未命中 ${file}：${needle}`);
+  fs.writeFileSync(target, mutated);
+  return dir;
 }
+
+// 阴性控制（默认 run 不注入）：① 把「组包装」禁掉 ⇒ 场景 A 必红；
+// ② 把 v0.32.0 的那段注入 bug 塞回去 ⇒ 首屏判据必红。两次跑各自用一份临时 web root。
+// `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
+const GROUPING_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-blocks.js",
+    "export function groupProcessBlocks(ordered) {",
+    "export function groupProcessBlocks(ordered) {\n  return (ordered ?? []).map((block) => ({ kind: \"block\", block }));",
+  )
+  : null;
+const PANELS_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("panels.js", "export function bindPanels() {", "export function bindPanels() {\n    if (data?.error) {\n      toast('检查失败');\n      return;\n    }")
+  : null;
 
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}/`;
 
+/** 带注入 web root 跑一次页面（拿到观测结果或错误文本）。 */
+async function renderWith(root, options) {
+  const saved = process.env.PI_HUB_WEB_ROOT;
+  if (root) process.env.PI_HUB_WEB_ROOT = root;
+  try {
+    return { obs: await render(base, options), error: "" };
+  } catch (err) {
+    return { obs: null, error: err.message };
+  } finally {
+    if (root) process.env.PI_HUB_WEB_ROOT = saved ?? "";
+    if (!saved && root) delete process.env.PI_HUB_WEB_ROOT;
+  }
+}
+
 if (!fs.existsSync(FIREFOX)) {
   skip("web-render（缺 Firefox）", `找不到 ${FIREFOX}；装 firefox 或设 PI_FIREFOX_BIN`);
-} else {
-  let obs = null;
-  let error = "";
+} else if (SELFTEST) {
+  // ---- 阴性控制 ①：组包装禁掉（groupProcessBlocks 恒返回逐块 = 今天的 N 行形状）----
+  let groupRun = { obs: null, error: "" };
   try {
-    obs = await render(base, { waitMs: SELFTEST ? 5000 : 6000 });
+    groupRun = await renderWith(GROUPING_BUG_ROOT, { waitMs: 5000, steps: RUNTIME_STEPS });
   } catch (err) {
-    error = err.message;
+    groupRun.error = err.message;
   }
-  if (!obs) {
-    skip("web-render（Firefox 起不来/驱动失败）", error);
-  } else if (SELFTEST) {
-    const problems = judge(obs);
+  if (!groupRun.obs) {
+    skip("web-render selftest（Firefox 起不来/驱动失败）", groupRun.error);
+  } else {
+    const red = scenarioChecks(groupRun.obs).filter((r) => !r.ok).map((r) => r.name);
+    const coreRed = red.some((name) => name.includes("只出 1 个过程组"));
+    check(
+      "selftest：把 groupProcessBlocks 改成恒返回逐块 ⇒ 场景 A 必红",
+      coreRed && red.length >= 2,
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check("selftest：禁掉组包装后页面仍能跑（不是驱动坏了才判红）", groupRun.obs.title === "pi hub" && groupRun.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制 ②：v0.32.0 的 `data` 未定义 ⇒ 首屏判据必红 ----
+  let panelsRun = { obs: null, error: "" };
+  try {
+    panelsRun = await renderWith(PANELS_BUG_ROOT, { waitMs: 5000 });
+  } catch (err) {
+    panelsRun.error = err.message;
+  }
+  if (!panelsRun.obs) {
+    skip("web-render selftest（Firefox 起不来/驱动失败）", panelsRun.error);
+  } else {
+    const problems = judge(panelsRun.obs);
     check(
       "selftest：注入 `data` 未定义 ⇒ 必须判红",
       problems.length > 0,
-      problems.length ? problems[0] : `观测：${JSON.stringify({ errors: obs.errors, boot: obs.boot, bodyLen: obs.bodyLen })}`,
+      problems.length ? problems[0] : `观测：${JSON.stringify({ errors: panelsRun.obs.errors, boot: panelsRun.obs.boot, bodyLen: panelsRun.obs.bodyLen })}`,
     );
-    check("selftest：注入后仍能拿到页面（不是驱动坏了才判红）", obs.title === "pi hub" && obs.bodyLen >= 0);
+    check("selftest：注入后仍能拿到页面（不是驱动坏了才判红）", panelsRun.obs.title === "pi hub" && panelsRun.obs.bodyLen >= 0);
+  }
+} else {
+  let run = { obs: null, error: "" };
+  try {
+    run = await renderWith(null, { waitMs: 6000, steps: RUNTIME_STEPS });
+  } catch (err) {
+    run.error = err.message;
+  }
+  const obs = run.obs;
+  if (!obs) {
+    skip("web-render（Firefox 起不来/驱动失败）", run.error);
   } else {
     const problems = judge(obs);
     for (const p of problems) check(`web 首屏：${p}`, false);
@@ -269,6 +621,7 @@ if (!fs.existsSync(FIREFOX)) {
       problems.length === 0,
       problems.length ? "" : `title=${obs.title} boot=${obs.boot} login=${obs.login} sessions=${obs.sessions} 正文 ${obs.bodyLen} 字`,
     );
+    for (const result of scenarioChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

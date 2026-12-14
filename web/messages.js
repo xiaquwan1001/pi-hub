@@ -16,6 +16,9 @@ import {
 } from "./model.js";
 // 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
+// 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（一轮一行）；块工厂/填充/开合标记仍住本模块，
+// 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
+import { placeProcessEntries, refreshProcessGroupHeader } from "./process-group.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -608,19 +611,9 @@ export function patchItem(item) {
   const ordered = orderBlocks(item.blocks);
   item.text = ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n");
   item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
-  // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）
-  let anchor = null;
-  for (const block of ordered) {
-    if (!block.el) {
-      const made = createBlockEl(block);
-      block.el = made.el;
-      block.refs = made.refs;
-    }
-    const want = anchor ? anchor.nextSibling : refs.blocks.firstChild;
-    if (want !== block.el) refs.blocks.insertBefore(block.el, want);
-    patchBlock(item, block);
-    anchor = block.el;
-  }
+  // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）。
+  // 连续的思考/工具块进一个 `.process-group`（一轮一行），正文留在组外；块元素原样搬进组体。
+  placeProcessEntries(item, refs.blocks, ordered, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: processFoldedNow() });
   // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
   // stopReason 一律不上屏（`toolUse` 那种值只是个流式阶段的内部标记，用户看到的却是「本轮状态」）。
   // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
@@ -780,13 +773,14 @@ export function bindMessages() {
     "toggle",
     (event) => {
       const block = event.target;
-      const isFold = block?.classList?.contains("thinking-block") || block?.classList?.contains("tool-card");
+      const isFold = block?.classList?.contains("thinking-block") || block?.classList?.contains("tool-card") || block?.classList?.contains("process-group");
       if (!isFold) return;
       if (block.dataset.auto === "1") {
         delete block.dataset.auto;
         return;
       }
       block.dataset.touched = "1";
+      refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() });
     },
     true,
   );

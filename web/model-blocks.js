@@ -16,6 +16,73 @@ export function orderBlocks(blocks) {
 }
 
 /**
+ * 过程分组（对齐安卓 `ProcessGroup`）：把**连续**的 `thinking` / `toolCall` 块收成一个可折叠的
+ * `{ kind: "process", key, blocks }`，其余块原样 `{ kind: "block", block }`。
+ *
+ * 为什么「一轮一行」是刚需（用户 2026-12-14 截图）：旧口径「收起全部过程」只是把 N 个思考块/工具卡
+ * 各自关掉，一屏仍是 N 行「思考过程 / bash / bash」。两条冻结口径：
+ * - 正文（`text`）**永远在组外**：汇报结果留在外面，与安卓「正文留在标签外面」一致；
+ * - 组 key 只由「首个块的 key + 段序」决定：同组新增工具进来时 key **不变**，DOM 才复用、展开态不丢。
+ * 一轮里可以有多个组：中间夹了正文就按段落再开一组。
+ * 入参 = `orderBlocks(blocks)` 的输出（块序由数据决定，这里不再排一次）。
+ * @param {Array<any>} ordered
+ * @returns {Array<{kind:"process", key:string, blocks:Array<any>}|{kind:"block", block:any}>}
+ */
+export function groupProcessBlocks(ordered) {
+  const out = [];
+  let open = null;
+  let segment = 0;
+  for (const block of ordered ?? []) {
+    if (block && (block.kind === "thinking" || block.kind === "toolCall")) {
+      if (!open) {
+        open = { kind: "process", key: `process:${block.key}:${segment}`, blocks: [] };
+        segment += 1;
+        out.push(open);
+      }
+      open.blocks.push(block);
+      continue;
+    }
+    open = null;
+    out.push({ kind: "block", block });
+  }
+  return out;
+}
+
+/**
+ * 过程组的静态标题（对齐安卓 `processLabel`）：`过程 · 思考 + 3 个工具`。
+ * 缺项自动省略；思考与工具都没有（理论上不会出现）⇒ 只留 `过程`。
+ * @param {{blocks?:Array<any>}} group
+ */
+export function processGroupLabel(group) {
+  const blocks = group?.blocks ?? [];
+  const thinking = blocks.filter((b) => b.kind === "thinking").length;
+  const tools = blocks.filter((b) => b.kind === "toolCall").length;
+  const parts = [];
+  if (thinking) parts.push("思考");
+  if (tools) parts.push(`${tools} 个工具`);
+  return parts.length ? `过程 · ${parts.join(" + ")}` : "过程";
+}
+
+/**
+ * 组头文案（对齐安卓 `processHeaderLabel` / `processRunningLabel`）：
+ * - 用户手动收起（或「收起全部过程」）= **稳定形态** `过程 · 已折叠`：不随工具数/运行状态变，
+ *   否则每来一次工具调用文案就变，行宽行高跟着跳；
+ * - 运行中 `过程 · 运行 bash…`（有工具在跑）/ `过程 · 思考中…`（还没轮到工具）；
+ * - 否则静态标题 `processGroupLabel`。
+ * @param {{blocks?:Array<any>}} group
+ * @param {{userCollapsed?:boolean, active?:boolean, runningToolName?:string|null}} [state]
+ *   `runningToolName` = **最后**一个还在跑的工具名；没有工具在跑传 `null`（不是空串）。
+ */
+export function processGroupHeaderLabel(group, { userCollapsed = false, active = false, runningToolName = null } = {}) {
+  if (userCollapsed) return "过程 · 已折叠";
+  if (active) {
+    if (runningToolName === null || runningToolName === undefined) return "过程 · 思考中…";
+    return `过程 · 运行 ${String(runningToolName).trim() || "tool"}…`;
+  }
+  return processGroupLabel(group);
+}
+
+/**
  * 工具卡配对（批量口径）：`tool_use.id` ↔ `tool_result.toolCallId`。
  * 每条调用**恰好一张卡**，顺序 = 声明序（`tool_result` 乱序到达也不改卡片顺序，只填状态与输出）；
  * `Map` 的插入序就是声明序，客户端不再用 `${name}-${序号}` 合成 id。

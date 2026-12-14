@@ -393,6 +393,10 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `thinking_level` | `level` | pi 思考等级变化（扩展 `set_thinking_level`）；只增事件，网页端按未知类型忽略 |
 | `forked` | `session` | **legacy**：旧版 fork 广播，新代码用 `session_added`（保留给老客户端） |
 
+**`closed` 后的 `/state` 复核（dispatch-r10 裁决：保留，不删）**：客户端收到 `closed.reason:"deleted"` 时仍打一次
+`GET /v1/sessions/:id/state`（404 = 真删，200 = 只是被停）—— 因为 ≤0.44.x 的服务端连普通 `stop` 也发
+`reason:"deleted"`（dispatch-r8 才修成 `"stopped"`）。只有协议最低支持版本抬到 0.45.0 之后才可省掉这一次复核。
+
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
