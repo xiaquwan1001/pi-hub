@@ -2309,5 +2309,90 @@ if (process.argv.includes("--selftest")) {
   );
 }
 
+// ---------- dispatch-r8 W2：handoff toast 的行标题不许裸调未定义符号 ----------
+// 曾经：app.js 的 `reason === "handoff"` 分支调 `rowLabel(...)`，而 app.js 既没 import 也没定义它
+// （`rowLabel` 只在 drawer.js 内部、且未导出）⇒ 收到 handoff 帧抛 ReferenceError，toast 不弹。
+// 判据四条：①handoff toast 走 `drawer.rowLabel(`；②drawer.js 真的 export 了它；
+// ③app.js 里没有裸调 `rowLabel(`；④app.js 全文的调用标识符都落在「import ∪ 本文件定义 ∪ 内建」内。
+/** 注释剥掉后的代码面（注释里提一句 `rowLabel(` 不该算调用）。 */
+const codeOnly = (text) => text.replace(/^[ \t]*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+/** 标识符声明面：import 绑定 + 本文件 function/const/let/var/class 定义 + 形参（含箭头/catch/for-of）。 */
+const declaredNames = (src) => {
+  const code = codeOnly(src);
+  const names = new Set();
+  const addSimple = (raw) => {
+    const name = raw.trim().split("=")[0].trim();
+    if (/^[\w$]+$/.test(name)) names.add(name);
+  };
+  for (const m of code.matchAll(/import\s+(?:([\w$]+)\s*,\s*)?(?:\*\s+as\s+([\w$]+)|\{([\s\S]*?)\}|([\w$]+))\s+from/g)) {
+    if (m[1]) names.add(m[1]);
+    if (m[2]) names.add(m[2]);
+    if (m[4]) names.add(m[4]);
+    if (m[3]) for (const part of m[3].split(",")) if (part.trim()) names.add(part.trim().split(/\s+as\s+/).pop().trim());
+  }
+  for (const m of code.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+([\w$]+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/(?:^|\n)\s*(?:export\s+)?class\s+([\w$]+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/function\s*[\w$]*\s*\(([^)]*)\)/g)) for (const p of m[1].split(",")) addSimple(p);
+  for (const m of code.matchAll(/\(([^)]*)\)\s*=>/g)) for (const p of m[1].split(",")) addSimple(p);
+  for (const m of code.matchAll(/\bcatch\s*\(\s*([\w$]+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/\bfor\s*\(\s*(?:const|let|var)\s+([\w$]+)/g)) names.add(m[1]);
+  return names;
+};
+const CALL_KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "function", "return", "typeof", "new", "await", "super", "do", "else", "in", "of", "delete", "void", "yield", "with", "instanceof", "async"]);
+/** 语言/宿主内建：不是本仓符号，不该要求 import。 */
+const CALL_GLOBALS = new Set(["Array", "Object", "String", "Number", "Boolean", "Math", "JSON", "Date", "Map", "Set", "WeakMap", "Promise", "Error", "RegExp", "Symbol", "URLSearchParams", "URL", "parseInt", "parseFloat", "isNaN", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "fetch", "requestAnimationFrame", "queueMicrotask", "structuredClone", "encodeURIComponent", "decodeURIComponent"]);
+/** `foo(` 形态的调用点里，所有解析不到声明的标识符（成员调用 `a.foo(` 不算：归属由被导入的命名空间决定）。 */
+const unresolvedCalls = (src) => {
+  const code = codeOnly(src);
+  const declared = declaredNames(src);
+  const bad = new Set();
+  for (const m of code.matchAll(/(^|[^.\w$])([\w$]+)\s*\(/g)) {
+    const name = m[2];
+    if (CALL_KEYWORDS.has(name) || CALL_GLOBALS.has(name) || declared.has(name)) continue;
+    bad.add(name);
+  }
+  return [...bad].sort();
+};
+
+const handoffLabelChecks = ({ appSrc, drawerSrc }) => {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok, detail });
+  const code = codeOnly(appSrc);
+  const from = code.indexOf('if (ev.reason === "handoff")');
+  const body = from < 0 ? "" : code.slice(from, from + 400);
+  add("handoff 分支存在（reason === \"handoff\" 的 toast 接线）", from >= 0);
+  add("handoff toast 用 drawer.rowLabel（命名空间导入，不依赖未导出符号）", body.includes("drawer.rowLabel("));
+  add("web/drawer.js 导出 rowLabel（app.js 引用的符号真的有出口）", /export\s+function\s+rowLabel\s*\(/.test(codeOnly(drawerSrc)));
+  add("app.js 不裸调 rowLabel(（未导入/未定义的旧形状）", !/(^|[^.\w$])rowLabel\s*\(/.test(code));
+  const bad = unresolvedCalls(appSrc);
+  add("app.js 的调用标识符都在 import ∪ 本文件定义 ∪ 内建内", bad.length === 0, bad.length ? `未解析：${bad.join(", ")}` : "");
+  return results;
+};
+
+{
+  const sources = { appSrc: read("web/app.js"), drawerSrc: read("web/drawer.js") };
+  for (const result of handoffLabelChecks(sources)) check(result.name, result.ok, result.detail);
+}
+
+if (process.argv.includes("--selftest")) {
+  // 阴性控制：把 `drawer.rowLabel(` 还原成裸调 `rowLabel(`（= dispatch-r8 之前的形状）⇒ 上面这组必红
+  const appSrc = read("web/app.js");
+  const mutated = appSrc.replace(/drawer\.rowLabel\(/g, "rowLabel(");
+  const applied = mutated !== appSrc;
+  const red = handoffLabelChecks({ appSrc: mutated, drawerSrc: read("web/drawer.js") })
+    .filter((result) => !result.ok)
+    .map((result) => result.name);
+  const coreRed = red.some((name) => name.includes("用 drawer.rowLabel"))
+    && red.some((name) => name.includes("不裸调 rowLabel"))
+    && red.some((name) => name.includes("调用标识符都在"));
+  const ok = applied && coreRed;
+  if (!ok) failures++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"} SELFTEST 把 drawer.rowLabel( 还原成裸调 rowLabel( ⇒ handoff 行标题断言必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`
+      + (applied ? "" : "（替换未命中源码）"),
+  );
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

@@ -2392,8 +2392,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           // 子会话的 jsonl 属 pi-subagents（父会话目录下）：停/删都算写，一律 409。
           assertWritableSession(sessionId);
           const live = registry.get(sessionId);
-          if (live) live.stop("deleted");
-          if (url.searchParams.get("delete") === "1") {
+          const isDelete = url.searchParams.get("delete") === "1";
+          // `closed` 的 reason 必须分清两条路径：真删除发 `deleted`（会话没了），只 stop 发 `stopped`
+          //（会话还能续）。以前两条都发 `deleted`，客户端得多打一次 /state 才敢显示。
+          if (live) live.stop(isDelete ? "deleted" : "stopped");
+          if (isDelete) {
             // 先失效：刚建不到 3 s 的会话还不在扫描快照里，`findSession` 命中旧缓存就会「假删」
             //（回 `file:false` 但文件还在，3 s 后复活）。
             invalidateSessionScan();

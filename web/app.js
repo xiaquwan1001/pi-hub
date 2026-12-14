@@ -170,7 +170,7 @@ export function handleEvent(ev) {
       sessions.renderDrawer();
       if (ev.reason === "handoff") {
         const parentId = ev.parentSessionId ?? lineage?.parentId ?? null;
-        net.toast(`交棒已建立：${rowLabel(parentId)} → ${rowLabel(evRow.id, evRow)}`);
+        net.toast(`交棒已建立：${drawer.rowLabel(parentId)} → ${drawer.rowLabel(evRow.id, evRow)}`);
       }
       break;
     }

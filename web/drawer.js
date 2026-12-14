@@ -161,8 +161,9 @@ function rowTitle(row) {
   return ((tag ? tag.body : raw).split("\n")[0] || raw).trim();
 }
 
-/** 会话行的短标签（血缘徽标 / 交棒 toast 共用）：`rowTitle` 截到 20 字。 */
-function rowLabel(id, row = null) {
+/** 会话行的短标签（血缘徽标 / 交棒 toast 共用）：`rowTitle` 截到 20 字。
+ * dispatch-r8：导出给 app.js 的 handoff toast 用（同一份行标题口径），不要各自再写一份。 */
+export function rowLabel(id, row = null) {
   const found = row ?? state.sessions.find((r) => r.id === id) ?? null;
   return rowTitle(found ?? { id }).slice(0, 20);
 }

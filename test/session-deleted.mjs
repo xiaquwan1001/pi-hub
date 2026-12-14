@@ -13,9 +13,13 @@
  *   ① 两条 SSE 订阅，A 端 `DELETE?delete=1` ⇒ 两个订阅端各**恰好** 1 帧 `session_deleted`，且没有 `session_added`；
  *   ② `DELETE`（不带 `delete=1`）⇒ 0 帧；
  *   ③ 帧形状逐字段：`type/id/reason` 三键、值逐字、raw 帧无 `id:` 行。
+ *   ④ `file:true`（磁盘上真有这条）也发，且与订阅挂在哪个会话无关。
+ *   ⑤ `closed` 的 reason 分两条路：真删除发 `"deleted"`，只 stop 发 `"stopped"`（客户端按它决定
+ *     「会话没了」还是「只是停了、还能续」，不用回打 /state 复核）。
  *
- * `--selftest`（阴性控制，规则 30）：把两份坏实现分别写进 `src/` 副本，同一套断言必须判红 ——
- *   ① 删掉广播调用；② 把广播挪到 `delete=1` 判断之外（`stop` 也发）。
+ * `--selftest`（阴性控制，规则 30）：把坏实现分别写进 `src/` 副本，同一套断言必须判红 ——
+ *   ① 删掉广播调用；② 把广播挪到 `delete=1` 判断之外（`stop` 也发）；
+ *   ③ stop 路径的 `closed.reason` 改回 `"deleted"`（旧形状）。
  *
  * 用法：`env -u PI_SUBAGENT_CHILD node test/session-deleted.mjs [--selftest]`
  * 内部参数：`PI_HUB_SESSION_DELETED_SRC=<dir>`（selftest 的 src 副本）。
@@ -69,19 +73,41 @@ class FakeSession {
     this.lastActivity = Date.now();
     this.firstUserText = null;
     this.state = { status: "idle", isStreaming: false, isCompacting: false, model: null, sessionFile: null };
+    // 真会话的 `pi-session.mjs#shutdown` 会 `emit({type:"closed", reason})`；假会话照抄这一面，
+    // 才能经真 SSE 通道验证 reason（用例 ⑤）。
+    this.ring = [];
+    this.seq = 0;
+    this.subscribers = new Set();
+    this.stopReason = null;
   }
   async start() {
     this.started = true;
   }
-  async stop() {
+  stop(reason = "stop") {
     this.closed = true;
+    this.stopReason = reason;
+    this.emit({ type: "closed", reason });
     this.onClose?.();
   }
   touch() {
     this.lastActivity = Date.now();
   }
-  subscribe() {
-    return () => {};
+  emit(event) {
+    const ev = { seq: ++this.seq, ...event };
+    this.ring.push(ev);
+    for (const sub of this.subscribers) {
+      try {
+        sub(ev);
+      } catch {
+        /* 死连接由 sse 的 cleanup 移除 */
+      }
+    }
+    return ev;
+  }
+  subscribe(fn, since = 0) {
+    for (const ev of this.ring) if (ev.seq > since) fn(ev);
+    this.subscribers.add(fn);
+    return () => this.subscribers.delete(fn);
   }
   activeToolEvents() {
     return [];
@@ -197,6 +223,8 @@ async function openSse(sessionId) {
 
 /** 一帧会话被真删除。 */
 const deletedFrame = (e) => e.type === "session_deleted";
+/** 子进程关闭帧（reason 区分真删除 / 只是 stop）。 */
+const closedFrame = (e) => e.type === "closed";
 
 /** 写一个最小可扫到的会话文件（`type=session` + 一条 user 消息，`hide_empty` 不会隐藏它）。 */
 function writeSessionFile(n) {
@@ -232,6 +260,9 @@ try {
   const extraA = await one.a.drain((e) => deletedFrame(e) || addedFrame(e), 100);
   check("①B 端没有第 2 帧 session_deleted、也没有 session_added", extraB.length === 0, JSON.stringify(extraB.map((x) => x.event)));
   check("①A 端同样没有多余帧", extraA.length === 0, JSON.stringify(extraA.map((x) => x.event)));
+  // 真删除的 `closed` 仍报 `deleted`（客户端据此摘行，与 stop 区分）。
+  const closedDeleted = await one.b.next(closedFrame);
+  check("①DELETE?delete=1 ⇒ closed 帧 reason === \"deleted\"（真删除这条不变）", closedDeleted?.event?.reason === "deleted", JSON.stringify(closedDeleted?.event ?? null));
 
   // ============================================================
   // ② DELETE（不带 delete=1）= stop ⇒ 0 帧
@@ -245,6 +276,17 @@ try {
   );
   const stopSeq = await two.b.drain((e) => deletedFrame(e) || addedFrame(e), 600);
   check("②DELETE 不带 delete=1（stop）⇒ 0 帧 session_deleted", stopSeq.length === 0, JSON.stringify(stopSeq.map((x) => x.event)));
+
+  // ============================================================
+  // ⑤ stop 路径的 closed.reason 必须是 "stopped"（不是 "deleted"）
+  //    旧形状（stop 也发 "deleted"）会让客户端以为会话没了，得回打一次 /state 复核。
+  // ============================================================
+  const closedStop = await two.b.next(closedFrame);
+  check(
+    "⑤DELETE 不带 delete=1（stop）⇒ SSE 收到 closed 帧，且 reason === \"stopped\"（不是 deleted）",
+    closedStop?.event?.type === "closed" && closedStop?.event?.reason === "stopped",
+    JSON.stringify(closedStop?.event ?? null),
+  );
 
   // ============================================================
   // ③ 帧形状逐字段：type/id/reason 三键、值逐字、raw 帧无 `id:` 行
@@ -294,6 +336,7 @@ function replaceOnce(src, find, replace, label) {
 }
 
 const CALL = "            broadcastSessionDeleted(sessionId);\n";
+const STOP = '          if (live) live.stop(isDelete ? "deleted" : "stopped");\n';
 const MUTANTS = [
   {
     name: "删掉广播（删完不告诉任何人）",
@@ -309,11 +352,18 @@ const MUTANTS = [
       let out = replaceOnce(src, CALL, "", "广播调用");
       out = replaceOnce(
         out,
-        '          const live = registry.get(sessionId);\n          if (live) live.stop("deleted");\n',
-        '          const live = registry.get(sessionId);\n          if (live) live.stop("deleted");\n          broadcastSessionDeleted(sessionId);\n',
+        STOP,
+        `${STOP}          broadcastSessionDeleted(sessionId);\n`,
         "stop 分支",
       );
       return out;
+    },
+  },
+  {
+    name: "stop 路径的 closed.reason 改回 \"deleted\"（旧形状）",
+    expect: 'reason === "stopped"',
+    apply(src) {
+      return replaceOnce(src, 'live.stop(isDelete ? "deleted" : "stopped")', 'live.stop("deleted")', "stop reason");
     },
   },
 ];
