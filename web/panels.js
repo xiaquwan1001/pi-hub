@@ -485,7 +485,8 @@ const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 自动检查更新（24 h 一次）：有新版才显示横幅，取数失败/旧服务端没这路由一律静默。
- * 手动入口还在菜单里（检查更新 → toast），两条路读同一个 `/v1/update`（服务端 1 h 缓存）。
+ * 手动入口在设置弹层里（`#settings` 的「检查更新」→ toast，dispatch-r9 R3），
+ * 两条路读同一个 `/v1/update`（服务端 1 h 缓存）。
  */
 /** 一组纯文本条目填进 <ul>（服务端/`CHANGELOG.md` 的内容一律走 textContent，不拼 HTML）。 */
 function fillNotes(list, items) {

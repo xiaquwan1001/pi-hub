@@ -68,7 +68,8 @@
       <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：**只放本会话级**的键（压缩 / 用量 + 子代理徽标）。
            分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
            导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。窄屏横向可滚（不换行挤掉标题）。
-           活跃会话数/上限与检查更新是**全局**的 ⇒ 在侧边栏全局区（`#global-settings`，见下方抽屉），不在这里。 -->
+           活跃会话数/上限与设置是**全局**的 ⇒ 在侧边栏全局区（`#global-settings`，见下方抽屉）；
+           检查更新再低一层（dispatch-r9 R3）⇒ 在 `#settings` 弹层里。都不在这里。 -->
       <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
         <button id="act-compact" class="act" type="button" title="压缩上下文（保留最近的对话）">◱ 压缩</button>
         <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
@@ -79,8 +80,8 @@
       <!-- 顶栏 ⋯ 只放**本会话级**的低频入口：压缩/用量已经在顶栏下方的直达条里，
            分叉/回滚在每轮回答末尾，菜单里不再重复一份（同一动作全屏只留一个入口）。
            导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。
-           「检查更新」「设置」是全局的 ⇒ 已搬到侧边栏 `#global-settings`（WG，2026-12-13 用户报项），
-           ⋮ 里不再有全局项。 -->
+           「设置」是全局的 ⇒ 在侧边栏 `#global-settings`（WG，2026-12-13 用户报项）；
+           「检查更新」在 `#settings` 弹层（dispatch-r9 R3）——⋮ 里不再有全局项。 -->
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button">重命名会话</button>
         <button id="btn-export" type="button">导出 / 分享 HTML</button>
@@ -208,29 +209,41 @@
              这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。 -->
         <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
                 aria-label="刷新会话列表" title="刷新会话列表">⟳</button>
-        <!-- 工作区排序三档（ui-r18 T3，X7）：最近活跃 → 客户端交互 → 工作区体积。
-             当前档在 aria-label/title 里（单一文案真源 model.js#workspaceSortLabel），跨刷新保持。 -->
-        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button"
-                aria-label="排序：客户端交互" title="排序：客户端交互（点一下切换：最近活跃 / 客户端交互 / 工作区体积）">⇅</button>
       </div>
-      <!-- 全局设置（WG）：活跃会话数/上限 与 检查更新 是**全局**的（不随当前会话变、切会话不消失），
-           2026-12-13 用户报项从会话顶栏 / ⋯ 菜单搬到这里（对齐安卓「全局设置页」：服务器运维/更新都在设置里）。
-           三个 id（#live-slot / #btn-update / #btn-settings）保持原样 ⇒ panels.js 的接线与数据源
-           （/v1/settings、/v1/update）零变化，只换位置。 -->
+      <!-- 全局设置（WG）：活跃会话数/上限 与 设置 是**全局**的（不随当前会话变、切会话不消失），
+           2026-12-13 用户报项从会话顶栏 / ⋯ 菜单搬到这里（对齐安卓「全局设置页」）。
+           dispatch-r9 R3：`#btn-update`（检查更新）已再往下一层搬进 `#settings` 弹层；
+           dispatch-r9 R2：不再画「全局」二字标题 —— 只要 `role=group` + `aria-label="全局设置"`
+           让代码/读屏知道这一块是全局信息（用户 2026-12-14：「这个字去掉」）。
+           两个 id（#live-slot / #btn-settings）保持原样 ⇒ panels.js 的接线与数据源零变化。 -->
       <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">
-        <div class="global-settings-title">全局</div>
         <div class="global-settings-row">
           <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>
-          <button id="btn-update" class="global-settings-btn" type="button" title="检查服务端 / 安卓是否有新版本">检查更新</button>
           <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>
         </div>
+      </div>
+      <!-- 工作区排序三档（ui-r18 T3，X7 / dispatch-r9 R4）：挪到工作区列表开始处，并在 icon 旁常驻
+           当前档文案（用户 2026-12-14：「切换的 icon 旁边带文字解释，现在只有悬浮才有」）。
+           文案单一真源仍是 model.js#workspaceSortLabel，由 drawer.js#applyWorkspaceSortButton
+           写进 #sort-label（这里只是首帧/无脚本回退值，渲染后必与纯函数输出一致）。 -->
+      <div id="workspace-sort-row" class="workspace-sort-row">
+        <button id="btn-sort-workspaces" class="sort-btn" type="button"
+                aria-label="排序：客户端交互" title="排序：客户端交互（点一下切换：最近活跃 / 客户端交互 / 工作区体积）">
+          <span class="sort-icon" aria-hidden="true">⇅</span><span id="sort-label">排序：客户端交互</span>
+        </button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
            顶栏 ＋ 与每个仓库分组右侧的 ＋ 都会展开它并预填 cwd。 -->
       <div class="drawer-foot">
-        <!-- 列表被截断时的入口：服务端 total > 已载入条数才显示（见 app.js loadSessions） -->
-        <button id="btn-load-older" class="load-older" type="button" hidden>加载更早</button>
+        <!-- 列表被截断时的入口：服务端 total > 已载入条数才显示（见 sessions.js loadSessions）。
+             dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行
+             （`#btn-load-older` 的 id/文案/disabled 语义不变，数据与后续翻页都不受影响）。 -->
+        <div id="load-older-row" class="load-older-row" hidden>
+          <button id="btn-load-older" class="load-older" type="button">加载更早</button>
+          <button id="btn-load-older-close" class="load-older-close" type="button"
+                  aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>
+        </div>
         <!-- 展开/收起线索（R8-F2）：▸ 收起 ↔ ▾ 展开，两态由 aria-expanded 驱动（CSS 只认这一个开关） -->
         <button id="btn-new-session-toggle" class="new-session-toggle" type="button" aria-expanded="false" aria-controls="new-session">
           <span class="caret" aria-hidden="true"></span><span>新建会话（指定工作区）</span>
@@ -368,6 +381,13 @@
           <div class="settings-label">本地缓存</div>
           <p id="settings-cache" class="hint small"></p>
           <button id="btn-clear-cache" class="btn" type="button">清理本地缓存</button>
+        </div>
+        <!-- 更新（dispatch-r9 R3）：用户 2026-12-14「检查更新按钮放进设置里面」——从抽屉
+             全局区搬进本弹层，id 与 panels.js 的接线（checkUpdate()）零变化。 -->
+        <div class="settings-group">
+          <div class="settings-label">更新</div>
+          <p class="hint small">手动拉一次 /v1/update：只读展示服务端 / 安卓有没有新版本，不自动安装。</p>
+          <button id="btn-update" class="btn" type="button" title="检查服务端 / 安卓是否有新版本">检查更新</button>
         </div>
         <!-- 关于 / 服务端运维（只读）：字段全部来自 /v1/update 与 /v1/health，网页不提供写操作 -->
         <div class="settings-group">

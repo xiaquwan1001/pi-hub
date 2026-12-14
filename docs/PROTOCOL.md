@@ -388,7 +388,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `gap` | `epoch, since, oldestSeq, latestSeq, ts` | **无 `id:` 行**的回放缺口帧：请求的 `since` 落在环形缓冲已滚掉的区间或超前已发 seq 时，先发它再发 `live`；此时**不回放**缓冲（`decouple-r2`） |
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
 | `error` | `message` | 会话级错误 |
-| `closed` | `reason` | 子进程退出（客户端应重连/重建） |
+| `closed` | `reason` | 子进程退出（客户端应重连/重建）。`reason:"deleted"` 仅由真删除（`DELETE /v1/sessions/:id?delete=1`）发出；`DELETE` 不带 `delete=1`（只 stop，会话可续）发 `reason:"stopped"`；其余原因（`stop`/`idle`/`evicted`/`shutdown`/`owner_gone`）按普通收尾处理，未知 reason 一律当「已结束」 |
 | `live` | `since, ts, epoch` | **无 `id:` 行**的边界帧（连接建立/重连时发出）：其之前都是回放；`epoch` 变了表示服务端换了 seq 命名空间（重启/会话重建），客户端必须把游标归零 |
 | `thinking_level` | `level` | pi 思考等级变化（扩展 `set_thinking_level`）；只增事件，网页端按未知类型忽略 |
 | `forked` | `session` | **legacy**：旧版 fork 广播，新代码用 `session_added`（保留给老客户端） |
@@ -405,6 +405,8 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 发送时点紧接着 `invalidateSessionScan()`，因此客户端收到帧后立刻发的 `GET /v1/sessions` 已读到真相。
 客户端行为（两端一致）：`state.sessions` 摘掉该行 + 刷新抽屉；若正好打开着它 ⇒ 提示「这个会话已被删除」
 并回到空会话视图（不弹重试/错误横幅、不自动重连）。不认识这个类型的老客户端按未知框架丢弃即可。
+`session_deleted` 的消费方：web（`web/session-delete.js`）与安卓（`ViewModel.kt` 的 `when(type)` 分支，dispatch-r8 A2）；
+契约 `clients` 已标 `["web","android"]`。
 
 ### 会话血缘（`lineage`）
 

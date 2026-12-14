@@ -89,6 +89,12 @@ export const state = {
   sessionTruncated: false,
   /** 正在翻页（防连点）。 */
   sessionsLoadingOlder: false,
+  /**
+   * 本次页面已点 × 关闭「加载更早」提示行（dispatch-r9 R1）：只是内存态，不取消数据、
+   * 也不阻止后续翻页。显隐由 `model-view.js#olderBannerVisible` 算；清回 false 的时机只有
+   * 手动刷新（`#btn-refresh`）、重新载入会话列表（`loadSessions` 非翻页分支）、搜索词变化。
+   */
+  olderBannerDismissed: false,
   /** 当前会话已载入的原始历史消息（升序）：缓存/分页都以它为准，渲染时再转 items。 */
   historyRaw: [],
   /** 服务端全量历史条数（`/history.total`）：判断还有没有更早的一页。 */

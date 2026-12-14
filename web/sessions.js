@@ -107,6 +107,9 @@ export function cycleWorkspaceSortMode() {
  */
 export async function loadSessions({ older = false } = {}) {
   if (older && state.sessionsLoadingOlder) return;
+  // dispatch-r9 R1：重新载入列表（不包含「加载更早」翻页）= 用户重新要一份列表 ⇒ 清掉
+  // 「加载更早」行的关闭标志（手动刷新 `#btn-refresh` 走 `refreshSessionList()` → 这里，同一口径）。
+  if (!older) state.olderBannerDismissed = false;
   if (older) state.sessionsLoadingOlder = true;
   try {
     const query = older
@@ -499,8 +502,16 @@ export function bindSessions() {
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
   // 会话列表「加载更早」：before=已载入最后一行 updatedAt
   $("btn-load-older").addEventListener("click", () => loadSessions({ older: true }).catch((err) => toast(`加载失败：${err.message}`)));
+  // dispatch-r9 R1：× = 关掉本次页面的提示行（不取消数据、不阻止翻页）；
+  // 三个重置时机：手动刷新 / 重新载入列表（loadSessions 非翻页分支）/ 搜索词变化（见下）。
+  $("btn-load-older-close").addEventListener("click", () => {
+    state.olderBannerDismissed = true;
+    renderDrawer();
+  });
   $("session-search").addEventListener("input", (event) => {
     state.search = event.target.value;
+    // 搜索词一变（含用空词退回未筛选单）⇒ 提示行按新状态重算，不继承上一次的关闭
+    state.olderBannerDismissed = false;
     renderDrawer();
     // 已载入的行立刻过滤；「排在首屏之外」的命中行由补拉补进来（W1）
     scheduleSearchBackfill();

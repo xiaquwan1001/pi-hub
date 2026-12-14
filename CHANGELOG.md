@@ -5,6 +5,37 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.45.0 — 2026-12-14（web 侧边栏对齐安卓 + stop 的 closed reason + handoff toast 修复）
+
+用户 2026-12-14 09:35（截图）：「web 需要调整侧边栏会话以便和安卓交互一致：1. 底部的『加载更早』横幅提供关闭
+按钮；2. 顶部的全局信息的：『全局』这个字去掉（只需要代码逻辑知道这一块是全局信息就行，不需要前端展示）；
+3. 检查更新按钮放进设置里面；4. 工作区排序逻辑应该移动到工作区列表开始处，并且切换的 icon 旁边带文字解释
+（现在只有光标悬浮按钮上才有一句话解释）」。
+
+- **R1 「加载更早」可关闭**：`#btn-load-older` 包进 `#load-older-row`，右侧新增 ×（`#btn-load-older-close`，
+  aria-label「关闭加载更早提示」）；显隐统一由纯函数 `olderBannerVisible({hasMore,loading,dismissed,searching})`
+  判定（`web/model-view.js`），点 × 只隐藏本次页面的提示行（不动数据/翻页），三处重置：手动刷新、重新载入列表、
+  搜索词变化。
+- **R2 去掉「全局」字**：删 `.global-settings-title` 元素与 CSS；`#global-settings[role="group"][aria-label="全局设置"]`
+  保留（代码与无障碍仍能认出该块语义）。
+- **R3 「检查更新」搬进设置**：`#btn-update` 从抽屉全局区移到 `#settings` 弹层的「更新」组（id 与
+  `panels.js#checkUpdate` 接线零变化）；全局区只剩 `#live-slot`（活跃数/上限）+ `#btn-settings`。
+- **R4 排序键移到工作区列表开头并带文字**：`#btn-sort-workspaces` 从 `.drawer-head` 移到 `#session-list` 前的
+  `#workspace-sort-row`，按钮内 `⇅` + `#sort-label`；文案仍由 `applyWorkspaceSortButton()` 用
+  `workspaceSortLabel(mode)` 单一真源写入（HTML 只有首帧兜底值）。
+- **服务端 `stop` 不再谎称删除**（dispatch-r8 S2）：`DELETE` 带 `delete=1` ⇒ `closed.reason="deleted"`，不带（只停、
+  会话可续）⇒ `"stopped"`；`docs/PROTOCOL.md` 的 `closed` 行写清 reason 口径（客户端可不再被迫回打 `/state`）。
+- **handoff 帧不再抛 ReferenceError**（dispatch-r8 W2）：`web/drawer.js` 导出 `rowLabel`，`web/app.js` 的 handoff toast
+  改走 `drawer.rowLabel(...)`（既有缺陷：此前调的是未导入的裸名）。
+- **协议**：`session_deleted.clients` 与 `session-entries.clients` 补 `android`（安卓已消费）；三件产物 + 两份 lock
+  重生（`gen --check` PASS）；`protocolVersion` 不升。
+- 判据：`web-ui` **551**（selftest 619）、`web-model` **378**（selftest 385）、`web-modules` OK
+  （`app.js` 398 / `drawer.js` 673 / `model-view.js` 433 / `model.js` 784）、`web-render` PASS（真 Firefox）；
+  `session-deleted` 19 PASS + selftest 三类坏样本；`scripts/gate.sh --fast` **PASS FAIL=0 SKIP=0**。
+- 复核：独立 reviewer 同门重跑 + 自造 7 组变异（删安卓 `session_deleted` 分支 / `STALE_CURSOR_MAX_RELOADS=2` /
+  删长按菜单入口 / 排序键挪回 `.drawer-head` / 塞回「全局」标题 / `#btn-update` 搬回全局区 / `dismissed` 恒 false）
+  全部必红；旧断言未放宽（`web-ui` 删的 14 行均为改后更强的同义改写）。
+
 ## v0.44.0 — 2026-12-14（会话删除广播 `session_deleted`）
 
 用户 2026-12-14：「把本项目加入早上开机自启的名单，然后规划任务派发」——本版是随之派出的 dispatch-r7 lane S1/W1 收口。

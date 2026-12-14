@@ -205,6 +205,29 @@ export function hasOlderSessions(total, loaded) {
 }
 
 /**
+ * 「加载更早」提示行（`#load-older-row`）的显隐判据（dispatch-r9 R1；用户 2026-12-14：
+ * 「底部的『加载更早』横幅提供关闭按钮」）。
+ *
+ * 旧形状只有按钮自己 `hidden = !(还有更早)`：被截断的列表永远占着抽屉底部一行，关不掉。
+ * 现在的口径是四态合成，兑现在一个纯函数里（`drawer.js#renderDrawer` 只喂状态、只写 DOM）：
+ * - `searching`：搜索态不显示（命中的是子集，提示「还有更早」会误导）；
+ * - `dismissed`：用户点 × 关闭了本次页面的提示 ⇒ **所有**后续状态都不复活，包括 `loading`；
+ * - `hasMore` / `loading`：还有更早一页，或正在拉这一页（按钮文案变「加载中…」）。
+ *
+ * `dismissed` 是页面级内存态，不是持久偏好：仅剩重置时机由调用方负责（手动刷新 `#btn-refresh` /
+ * 重新载入会话列表 / 搜索词变化），三处都是「用户重新表达了要看列表」。
+ *
+ * @param {{hasMore?:boolean, loading?:boolean, dismissed?:boolean, searching?:boolean}} [input]
+ * @returns {boolean} 是否显示整行
+ */
+export function olderBannerVisible(input = {}) {
+  const { hasMore = false, loading = false, dismissed = false, searching = false } = input ?? {};
+  if (searching) return false;
+  if (dismissed) return false;
+  return Boolean(hasMore) || Boolean(loading);
+}
+
+/**
  * 「↑ 最早」的显隐判据（WJ，用户 2026-12-13：「点一次就消失，必须切换会话才回来」）。
  *
  * 旧判据只看 `total > loaded`：一旦全量拉到手里，「↑ 最早」就被永久隐藏 —— 可此时用户滚到正文

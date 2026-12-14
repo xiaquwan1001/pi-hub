@@ -572,7 +572,8 @@
       "path": "/v1/sessions/:id/entries",
       "auth": "device",
       "clients": [
-        "admin"
+        "admin",
+        "android"
       ],
       "status": "stable",
       "summary": "live 原始条目增量；非 live 诚实返回空集"
@@ -1099,7 +1100,8 @@
       "id": "session_deleted",
       "type": "session_deleted",
       "clients": [
-        "web"
+        "web",
+        "android"
       ],
       "status": "stable",
       "summary": "会话被真删除（`DELETE ?delete=1` 成功后广播；`stop` 不广播）"

@@ -28,6 +28,9 @@ import {
   workspaceSortModeOf,
 } from "./model.js";
 import { workspaceHitGroups } from "./workspaces.js";
+// dispatch-r9 R1：`olderBannerVisible` 是分页提示行的显隐判据（纯函数）。
+// 直连叶子模块而不是经 model.js 转出 —— model.js 已顶 800 行模块门（见 web-modules S2）。
+import { olderBannerVisible } from "./model-view.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层（会话生命周期 / 动作 / 弹层）的模块里，
 // 静态 import 会成环，改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -203,14 +206,19 @@ function groupSessions(sessions, workspaces = [], ctx = {}) {
   return sortWorkspaceGroups(groups, ctx.mode ?? DEFAULT_WORKSPACE_SORT, ctx);
 }
 
-/** 排序键文案：无障碍名 = `排序：<label>`，tooltip 写清三档与当前档。 */
+/** 排序键文案：无障碍名 = `排序：<label>`，tooltip 写清三档与当前档。
+ * dispatch-r9 R4：icon 旁常驻的 `#sort-label` 与 aria-label/title 写的是**同一个** `workspaceSortLabel(mode)`
+ * 输出（单一文案真源），HTML 里的初始值只是无脚本兜底。 */
 export function applyWorkspaceSortButton() {
   const btn = $("btn-sort-workspaces");
   if (!btn) return;
   const mode = workspaceSortModeOf(state.workspaceSortMode);
-  btn.setAttribute("aria-label", workspaceSortLabel(mode));
-  btn.title = `${workspaceSortLabel(mode)}（点一下切换：最近活跃 / 客户端交互 / 工作区体积）`;
+  const label = workspaceSortLabel(mode);
+  btn.setAttribute("aria-label", label);
+  btn.title = `${label}（点一下切换：最近活跃 / 客户端交互 / 工作区体积）`;
   btn.dataset.mode = mode;
+  const text = $("sort-label");
+  if (text) text.textContent = label;
 }
 
 /** 当前会话所在工作区（归一化后）；没有会话/没有 cwd 返回 ""（「未分类」组永远不是 active）。 */
@@ -594,8 +602,16 @@ export function renderDrawer() {
   // 列表被截断时的可见提示 + 「加载更早」入口（不依赖搜索结果，搜索时隐藏避免误导）
   const older = $("btn-load-older");
   if (older) {
-    const more = !needle && hasOlderSessions(state.sessionTotal, state.sessions.length);
-    older.hidden = !more;
+    // dispatch-r9 R1：隐藏单位是整行 `#load-older-row`（右侧多一颗 ×）：关一次只隐藏本次页面的提示行，
+    // 数据、`disabled` 与后续翻页一律照旧。`dismissed` 由 sessions.js 在三个时机清（刷新 / 重载列表 / 搜索词变）。
+    const row = $("load-older-row");
+    const visible = olderBannerVisible({
+      hasMore: hasOlderSessions(state.sessionTotal, state.sessions.length),
+      loading: state.sessionsLoadingOlder,
+      dismissed: state.olderBannerDismissed,
+      searching,
+    });
+    if (row) row.hidden = !visible;
     older.disabled = state.sessionsLoadingOlder;
     older.textContent = state.sessionsLoadingOlder
       ? "加载中…"

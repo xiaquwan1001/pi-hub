@@ -1880,24 +1880,49 @@ body.creating-session .group-new {
   cursor: progress;
 }
 
-/* 工作区排序三档（ui-r18 T3）：与刷新键同尺寸同风格，只在文案上区分当前档 */
-.drawer-head .drawer-sort {
+/* 工作区排序三档（ui-r18 T3 / dispatch-r9 R4）：从抽屉头搬到工作区列表开始处，
+   icon 旁常驻当前档文案（以前只有悬浮 tooltip 才看得到是哪一档）。 */
+.workspace-sort-row {
   flex: none;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 8px;
-  font-size: 15px;
-  line-height: 1;
-  color: var(--fg-dim);
-  background: var(--bg-raise);
-  border: 1px solid var(--line);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
 }
 
-.drawer-head .drawer-sort:hover,
-.drawer-head .drawer-sort:focus-visible {
+.workspace-sort-row .sort-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raise);
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.workspace-sort-row .sort-btn:hover,
+.workspace-sort-row .sort-btn:focus-visible {
   color: var(--fg);
   border-color: var(--accent);
+}
+
+/* 图标不抢宽度，文案单行省略（窄屏抽屉里三档文案都放得下） */
+.workspace-sort-row .sort-icon {
+  flex: none;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.workspace-sort-row #sort-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @keyframes drawer-refresh-spin {
@@ -1916,8 +1941,9 @@ body.creating-session .group-new {
   }
 }
 
-/* 侧边栏全局区（WG）：活跃数/上限 + 检查更新 + 设置。与抽屉头同一个左边距刻度；
-   不随当前会话变，切会话不消失（数据仍由 panels.js 落到同名 id 上）。 */
+/* 侧边栏全局区（WG）：活跃数/上限 + 设置。与抽屉头同一个左边距刻度；
+   不随当前会话变，切会话不消失（数据仍由 panels.js 落到同名 id 上）。
+   dispatch-r9 R2：“全局”二字标题已删——只留 role=group + aria-label 让代码/读屏知道这是全局块。 */
 .global-settings {
   flex: none;
   display: flex;
@@ -1925,11 +1951,6 @@ body.creating-session .group-new {
   gap: 6px;
   padding: 8px 10px 10px;
   border-bottom: 1px solid var(--line);
-}
-
-.global-settings-title {
-  font-size: 11px;
-  color: var(--fg-dim);
 }
 
 .global-settings-row {
@@ -2310,12 +2331,23 @@ body.creating-session .group-new {
   flex: none;
 }
 
-/* 会话列表分页：被截断时抽屉底部的「加载更早」 */
-.load-older {
-  display: block;
-  width: 100%;
-  border: none;
+/* 会话列表分页：被截断时抽屉底部的「加载更早」行（dispatch-r9 R1：整行可关，
+   隐藏单位是 `#load-older-row` 而不是按钮本身） */
+.load-older-row {
+  display: flex;
+  align-items: stretch;
   border-bottom: 1px solid var(--line);
+}
+
+.load-older-row[hidden] {
+  display: none;
+}
+
+.load-older {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  border: none;
   background: transparent;
   color: var(--fg-dim);
   padding: 10px 14px;
@@ -2336,6 +2368,26 @@ body.creating-session .group-new {
 
 .load-older[hidden] {
   display: none;
+}
+
+/* 关闭按钮 ×：只隐藏本次页面的提示行（不取消数据、不阻挡后续翻页） */
+.load-older-close {
+  flex: none;
+  width: 34px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.load-older-close:hover,
+.load-older-close:focus-visible {
+  background: var(--bg-soft);
+  color: var(--fg);
 }
 
 .new-session-toggle {
@@ -2496,6 +2548,7 @@ body.creating-session .group-new {
 
   body.sidebar-collapsed .drawer-head,
   body.sidebar-collapsed .global-settings,
+  body.sidebar-collapsed .workspace-sort-row,
   body.sidebar-collapsed .session-list,
   body.sidebar-collapsed .drawer-foot {
     display: none;

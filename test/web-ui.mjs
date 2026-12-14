@@ -38,8 +38,9 @@ const regionOf = (text, open, close) => {
   const to = from >= 0 ? text.indexOf(close, from) : -1;
   return from >= 0 && to > from ? text.slice(from, to) : "";
 };
-/** 抽屉里的全局区（WG）；下一行 `#session-list` 是它的收尾边界（内部还有嵌套 div，不能用 </div>）。 */
-const globalSettingsHtml = regionOf(html, '<div id="global-settings"', '<div id="session-list"');
+/** 抽屉里的全局区（WG）；下一行 `#workspace-sort-row`（dispatch-r9 R4 插在全局区与列表之间）
+ * 是它的收尾边界（内部还有嵌套 div，不能用 </div>）。 */
+const globalSettingsHtml = regionOf(html, '<div id="global-settings"', '<div id="workspace-sort-row"');
 /**
  * 拆模块后「应用源码」= 入口 + 域模块的拼接：断言对象从单文件变成承载实现的那组文件，
  * 语句与行为判据不变（decouple-r3 §2.3 只搬文件，不改行为）。顺序保证跨文件 slice 区间有效。
@@ -707,7 +708,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       /state\.workspaceOrder = visiblePaths/.test(app) &&
       /state\.recentWorkspaces = touchRecentWorkspace\(/.test(app),
   );
-  check("X7 排序键样式与刷新键同族（.drawer-sort 30×30）", /\.drawer-head \.drawer-sort\s*\{[^}]*width:\s*30px/.test(css));
+  check("X7 排序键样式（.workspace-sort-row .sort-btn：边框 + 圆角 + 悬停高亮）",
+    /\.workspace-sort-row \.sort-btn\s*\{[^}]*border-radius:\s*8px/.test(css) && /\.workspace-sort-row \.sort-btn:hover/.test(css));
   // W3：会话行 ⋮ + 菜单顺序（dispatch-r3 WN2：行上不再挂监听，改成 data-id + #session-list 上的委托）
   check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /rowMore\.dataset\.id = row\.id;/.test(app) && /toggleSessionMenu\(more, more\.dataset\.id\)/.test(app));
   check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
@@ -1873,7 +1875,7 @@ function wgChecks({ html, css, app }) {
   const region = regionOf;
   const barHtml = region(html, '<div id="session-actions"', "</div>");
   const menuHtml = region(html, '<div id="menu"', "</div>");
-  const globalHtml = region(html, '<div id="global-settings"', '<div id="session-list"');
+  const globalHtml = region(html, '<div id="global-settings"', '<div id="workspace-sort-row"');
   const idCount = (id) => (html.match(new RegExp(`id="${id}"`, "g")) ?? []).length;
   /** 某个绑定的处理器体（到第一个 `});` 为止）：判「这颗键还接在原函数上」。 */
   const handlerOf = (open) => region(app, open, "});");
@@ -1891,10 +1893,13 @@ function wgChecks({ html, css, app }) {
     menuHtml.length > 0 && menuLeft.length === 0,
     `#menu 残留=[${menuLeft.join(",")}]`,
   );
-  const globalMissing = WG_GLOBAL_IDS.filter((id) => !globalHtml.includes(`id="${id}"`));
+  const globalMissing = ["live-slot", "btn-settings"].filter((id) => !globalHtml.includes(`id="${id}"`));
+  // dispatch-r9 R3（用户 2026-12-14「检查更新按钮放进设置里面」）：「检查更新」已再往下一层搬进
+  // `#settings` 弹层 ⇒ 全局区只剩 活跃数/上限 + 设置；搬回去必红（见下方阴性控制）。
   check(
-    "三件全局件都在抽屉 #global-settings 里（活跃数/上限 + 检查更新 + 设置）",
-    globalHtml.length > 0 && globalMissing.length === 0 && /role="group" aria-label="全局设置"/.test(globalHtml),
+    "全局区 #global-settings 只剩活跃数/上限 + 设置（检查更新已搬进 #settings 弹层）",
+    globalHtml.length > 0 && globalMissing.length === 0 && !globalHtml.includes('id="btn-update"') &&
+      /role="group" aria-label="全局设置"/.test(globalHtml),
     `缺=[${globalMissing.join(",")}]`,
   );
 
@@ -1906,10 +1911,11 @@ function wgChecks({ html, css, app }) {
     dupIds.map((id) => `${id}=${idCount(id)}`).join(",") || "each=1",
   );
 
-  // ③ 文案面：「检查更新」「设置」只在全局区（⋮ 里不再有同名键）
+  // ③ 文案面：「设置」在全局区；「检查更新」在 #settings 弹层（⋮ 与全局区都不再有这颗）
+  const settingsHtml = region(html, '<section id="settings"', "</section>");
   check(
-    "「检查更新」「设置」文案只在全局区（⋮ 里不再有同名键）",
-    />检查更新</.test(globalHtml) && />设置</.test(globalHtml) && !/>检查更新</.test(menuHtml) && !/>设置</.test(menuHtml),
+    "「设置」在全局区、「检查更新」在 #settings 弹层（⋮ 里不再有同名键）",
+    />设置</.test(globalHtml) && !/>检查更新</.test(globalHtml) && />检查更新</.test(settingsHtml) && !/>检查更新</.test(menuHtml),
   );
 
   // ④ 折叠态入口：56px 图标栏一颗 ⚙，与展开态「设置」走同一个 openSettings()
@@ -1988,7 +1994,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "三件全局件都在抽屉",
+      needle: "全局区 #global-settings 只剩",
       mutate: (text) =>
         text.replace('          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n', ""),
     },
@@ -2003,11 +2009,12 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "文案只在全局区",
+      needle: "「设置」在全局区",
+      // 阴性控制 = dispatch-r9 R3 的「搬回去」：把「检查更新」塞回 `#global-settings` 行内 ⇒ 必红
       mutate: (text) =>
         text.replace(
-          '        <button id="btn-logout" type="button" class="danger">退出登录</button>',
-          '        <button id="btn-update-legacy" type="button">检查更新</button>\n        <button id="btn-logout" type="button" class="danger">退出登录</button>',
+          '          <button id="btn-settings" class="global-settings-btn"',
+          '          <button id="btn-update-legacy" type="button">检查更新</button>\n          <button id="btn-settings" class="global-settings-btn"',
         ),
     },
     {
@@ -2080,6 +2087,181 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：WG ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- dispatch-r9 W1：侧边栏对齐安卓（4 条用户报项，2026-12-14 09:35 截图） ----------
+// 用户原话：「1. 底部的『加载更早』横幅提供关闭按钮；2. 顶部的全局信息的：『全局』这个字去掉（只需要
+// 代码逻辑知道这一块是全局信息就行，不需要前端展示）；3. 检查更新按钮放进设置里面；4. 工作区排序逻辑
+// 应该移动到工作区列表开始处，并且切换的 icon 旁边带文字解释（现在只有光标悬浮按钮上才有一句话解释）」。
+// 这里的断言钉「形状 + 接线」；判据的纯函数面在 `test/web-model.mjs`（`olderBannerVisible` /
+// `workspaceSortLabel`），运行时无脚本错误在 `test/web-render.mjs`。与 WG/WJ/WN2 同法：能接受任意
+// 一份源文本，`--selftest` 把对应实现换回旧形状再跑同一份（必红）。
+function r9Checks({ html, css, drawer, sessions }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const region = regionOf;
+  const drawerHtml = region(html, '<aside id="drawer"', "</aside>");
+  const headHtml = region(html, '<div class="drawer-head">', "</div>");
+  const globalHtml = region(html, '<div id="global-settings"', '<div id="workspace-sort-row"');
+  const sortRowHtml = region(html, '<div id="workspace-sort-row"', '<div id="session-list"');
+  const settingsHtml = region(html, '<section id="settings"', "</section>");
+  const olderRowHtml = region(html, '<div id="load-older-row"', 'id="btn-new-session-toggle"');
+  /** 抽屉/行内的**可见**文本：去掉注释与标签（`aria-label="全局设置"` 这类属性不算「显示出来」）。 */
+  const visibleText = (text) => text.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]*>/g, "");
+  // 「加载更早」那段渲染（只取 renderDrawer 里处理 older 的那一块，跨函数切片会假绿）
+  const olderRender = region(drawer, 'const older = $("btn-load-older");', "renderSessionCrumbs();");
+  // loadSessions 函数体（到 refreshSessionList 为止）+ 刷新函数体 + 搜索处理器 + 排序键文案函数体
+  const loadBody = region(sessions, "export async function loadSessions(", "export async function refreshSessionList(");
+  const refreshBody = region(sessions, "export async function refreshSessionList(", "export function loadReadAt(");
+  const searchHandler = region(sessions, '$("session-search").addEventListener("input"', "});");
+  const closeHandler = region(sessions, '$("btn-load-older-close").addEventListener("click"', "});");
+  const sortBody = region(drawer, "export function applyWorkspaceSortButton(", "\n}\n");
+
+  // R1：横幅加关闭按钮，隐藏单位从按钮变成整行
+  check(
+    "R1 #btn-load-older 包进 #load-older-row，右侧有 × #btn-load-older-close（aria-label「关闭加载更早提示」）",
+    /id="btn-load-older"/.test(olderRowHtml) &&
+      /id="btn-load-older-close"[^>]*aria-label="关闭加载更早提示"/.test(olderRowHtml),
+  );
+  check(
+    "R1 隐藏单位是整行：#load-older-row 的 hidden 由 olderBannerVisible 算（按钮自己不再写 hidden）",
+    olderRender.includes('$("load-older-row")') &&
+      /const visible = olderBannerVisible\(\{/.test(olderRender) &&
+      /if \(row\) row\.hidden = !visible;/.test(olderRender) &&
+      !/older\.hidden\s*=/.test(olderRender),
+  );
+  check(
+    "R1 × 只隐藏本次页面的提示行（置 state.olderBannerDismissed 后重画，不碰数据/翻页）",
+    /state\.olderBannerDismissed = true;/.test(closeHandler) &&
+      closeHandler.includes("renderDrawer();") &&
+      !/loadSessions\(/.test(closeHandler) &&
+      !/state\.sessions\s*=/.test(closeHandler),
+  );
+  check(
+    "R1 手动刷新 / 重新载入列表清 dismissed（refreshSessionList → loadSessions 非翻页分支）",
+    /if \(!older\) state\.olderBannerDismissed = false;/.test(loadBody) && refreshBody.includes("await loadSessions();"),
+  );
+  check("R1 搜索词变化清 dismissed（退出搜索后按新状态重算）", /state\.olderBannerDismissed = false;/.test(searchHandler));
+  check(
+    "R1 样式：.load-older-row[hidden] display:none + × 的 .load-older-close 规则",
+    /\.load-older-row\[hidden\]\s*\{[^}]*display:\s*none/.test(css) && /(?:^|\n)\.load-older-close\s*\{/.test(css),
+  );
+
+  // R2：删掉「全局」二字标题（代码语义留在 role/aria-label 上）
+  check(
+    "R2 「全局」文字标题元素与它的 CSS 一起删掉",
+    !html.includes("global-settings-title") && !/\.global-settings-title\s*\{/.test(css),
+  );
+  check(
+    "R2 抽屉可见区没有「全局」二字（属性里的 aria-label 不算展示）",
+    drawerHtml.length > 0 && !visibleText(drawerHtml).includes("全局"),
+  );
+  check(
+    "R2 #global-settings 仍是 role=\"group\" + aria-label=\"全局设置\"（代码/读屏知道这块是全局信息）",
+    /<div id="global-settings" class="global-settings" role="group" aria-label="全局设置">/.test(html),
+  );
+
+  // R3：「检查更新」搬进设置弹层（id 与 panels.js 接线零变化）
+  check("R3 #btn-update 在 #settings 段内", /id="btn-update"/.test(settingsHtml));
+  check("R3 #btn-update 已不在 #global-settings 内", globalHtml.length > 0 && !globalHtml.includes('id="btn-update"'));
+  check(
+    "R3 全局区只剩 #live-slot + #btn-settings 两颗",
+    /id="live-slot"/.test(globalHtml) && /id="btn-settings"/.test(globalHtml),
+  );
+
+  // R4：排序键搬到工作区列表开始处，icon 旁常驻文案
+  check("R4 排序键不再住在 .drawer-head 里", headHtml.length > 0 && !headHtml.includes('id="btn-sort-workspaces"'));
+  check(
+    "R4 排序键在 #workspace-sort-row 里，且该行在 #session-list 之前",
+    /id="btn-sort-workspaces"/.test(sortRowHtml) && html.indexOf('id="workspace-sort-row"') < html.indexOf('id="session-list"'),
+  );
+  check(
+    "R4 icon 旁有可见文案（⇅ + #sort-label，不是只靠 tooltip）",
+    /class="sort-icon"[^>]*>⇅</.test(sortRowHtml) && /id="sort-label">[^<\s][^<]*</.test(sortRowHtml),
+  );
+  check(
+    "R4 drawer.js 的 applyWorkspaceSortButton 用 workspaceSortLabel(mode) 写 #sort-label",
+    /const label = workspaceSortLabel\(mode\);/.test(sortBody) &&
+      /\$\("sort-label"\)/.test(sortBody) &&
+      /\.textContent = label;/.test(sortBody),
+  );
+  return results;
+}
+
+const R9_BASE = { html, css, drawer: read("web/drawer.js"), sessions: read("web/sessions.js") };
+for (const result of r9Checks(R9_BASE)) check(result.name, result.ok, result.detail);
+
+// R9 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+// 旧形状 = 2026-12-14 09:35 截图那一版：横幅没有 ×、抽屉里写着「全局」、检查更新在全局区、
+// 排序键在抽屉头且只有 tooltip。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "html",
+      needle: "R1 #btn-load-older 包进 #load-older-row",
+      mutate: (text) =>
+        text.replace(
+          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>\n',
+          "",
+        ),
+    },
+    {
+      field: "drawer",
+      needle: "R1 隐藏单位是整行",
+      mutate: (text) => text.replace("if (row) row.hidden = !visible;", "older.hidden = !visible;"),
+    },
+    {
+      field: "sessions",
+      needle: "R1 手动刷新 / 重新载入列表清 dismissed",
+      mutate: (text) => text.replace("  if (!older) state.olderBannerDismissed = false;\n", ""),
+    },
+    {
+      field: "html",
+      needle: "R2 「全局」文字标题元素",
+      mutate: (text) =>
+        text.replace(
+          '      <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">\n',
+          '      <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">\n        <div class="global-settings-title">全局</div>\n',
+        ),
+    },
+    {
+      field: "html",
+      needle: "R3 #btn-update 已不在 #global-settings 内",
+      mutate: (text) =>
+        text.replace(
+          '          <button id="btn-settings" class="global-settings-btn"',
+          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <button id="btn-settings" class="global-settings-btn"',
+        ),
+    },
+    {
+      field: "html",
+      needle: "R4 排序键不再住在 .drawer-head 里",
+      mutate: (text) =>
+        text.replace(
+          '                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>',
+          '                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
+        ),
+    },
+    {
+      field: "drawer",
+      needle: "R4 drawer.js 的 applyWorkspaceSortButton",
+      mutate: (text) => text.replace("  if (text) text.textContent = label;\n", ""),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(R9_BASE[control.field]);
+    const applied = mutated !== R9_BASE[control.field];
+    const results = r9Checks({ ...R9_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R9 ${control.needle}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

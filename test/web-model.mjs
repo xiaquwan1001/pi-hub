@@ -108,7 +108,7 @@ import {
   workspaceHeader,
   workspacePreviewLimit,
 } from "../web/model.js";
-import { rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
+import { olderBannerVisible, rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
 import { workspaceHitGroups } from "../web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1451,6 +1451,54 @@ if (SELFTEST) {
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：removeSessionRow ${control.note}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
   }
+}
+
+// ---------- dispatch-r9 W1：R1「加载更早」提示行 / R4 排序键文案 ----------
+// R1（用户 2026-12-14：「底部的『加载更早』横幅提供关闭按钮」）：显隐是四态合成，纯函数在
+// `model-view.js#olderBannerVisible`；这里把四种输入（hasMore / loading / dismissed / searching）
+// 全跑一遍，同一份断言也在 --selftest 里跑「dismissed 恒 false」的旧实现（见文件末尾）。
+function olderBannerChecks(impl, report) {
+  const check = (name, ok, detail = "") => report(name, ok, detail);
+  check("R1 还有更早未载入 ⇒ 显示整行", impl({ hasMore: true }) === true);
+  check("R1 没有更早且不在加载 ⇒ 隐藏整行", impl({ hasMore: false }) === false);
+  check("R1 正在加载更早 ⇒ 也显示（按钮文案变「加载中…」）", impl({ hasMore: false, loading: true }) === true);
+  check(
+    "R1 搜索态一律隐藏（命中的是子集，提示「还有更早」会误导）",
+    impl({ hasMore: true, searching: true }) === false && impl({ hasMore: true, loading: true, searching: true }) === false,
+  );
+  check("R1 已点 × 关闭（dismissed） ⇒ 隐藏整行", impl({ hasMore: true, dismissed: true }) === false);
+  check(
+    "R1 dismissed 后 loading 也不复活（关一次就一直是关的）",
+    impl({ hasMore: true, loading: true, dismissed: true }) === false && impl({ loading: true, dismissed: true }) === false,
+  );
+  check("R1 坏入参不抛且不显示（undefined / null）", impl() === false && impl(null) === false);
+}
+olderBannerChecks(olderBannerVisible, check);
+
+// R4（用户 2026-12-14：「切换的 icon 旁边带文字解释」）：icon 旁常驻的就是这三条文案，
+// 由 drawer.js#applyWorkspaceSortButton 写进 `#sort-label`（web-ui 钉住这处接线，这里钉文案本身）。
+check(
+  "R4 workspaceSortLabel 三档一一对应（recent / interaction / size）",
+  WORKSPACE_SORT_MODES.map((mode) => workspaceSortLabel(mode.id)).join("|") ===
+    "排序：最近活跃|排序：客户端交互|排序：工作区体积",
+);
+
+// R1 阴性控制：把 dismissed 丢掉的旧实现（只有 hasMore/loading）⇒ 上面的 dismissed 用例必红。
+if (SELFTEST) {
+  const legacyOlderDismissIgnored = (input = {}) => {
+    const { hasMore = false, loading = false, searching = false } = input ?? {};
+    return !searching && (Boolean(hasMore) || Boolean(loading));
+  };
+  const red = [];
+  olderBannerChecks(legacyOlderDismissIgnored, (name, ok) => {
+    if (!ok) red.push(name);
+  });
+  const coreRed = red.some((name) => name.includes("dismissed 后 loading 也不复活"));
+  const ok = coreRed && red.length >= 2;
+  if (!ok) failures++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：olderBannerVisible dismissed 恒 false（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+  );
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
