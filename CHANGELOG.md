@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.49.1 — 2026-12-14（协议包 1.2.0 重发：契约 sha 已变，旧包对不上）
+
+v0.49.0 把 fork 的错误码 `fork_anchor_unresolved` 写进契约后，`protocol/endpoints.json` 的 sha 从
+`8c53722c…` 变成 `7e57272c…`，而 registry 上的 `pi-hub-protocol@1.1.0` 仍带旧契约 ⇒ 安卓 CI 的
+`Protocol self-sufficiency` 步（`^1.1.0` + `--require-contract`）正确报红。本版把协议包提到 **1.2.0** 重发、
+两份 `protocol.lock.json` 的 `packageVersion` 跟着重生（契约字节未再变），
+`docs/PROTOCOL-SYNC.md` 与安卓 CI 的版本范围同步到 `^1.2.0`。
+
 ## v0.49.0 — 2026-12-14（web：过程改轮级 + 附件卡片/预览 + 会话页固定框瘦身 + fork 锚点修复）
 
 用户 2026-12-14 14:2x–16:3x 四报项（计划：`.pi/plans/{web-process-turn-r1,web-attachments-r1,web-layout-r1,fork-anchor-r1}/PLAN.md`）。
