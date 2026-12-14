@@ -5,6 +5,17 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.50.0 — 2026-12-15（web：跳转条真悬浮 + 折叠态记忆 + 阅读焦点锚定 + 六报项修复 + update 瘦身）
+
+用户 2026-12-14 报项（计划：`.pi/plans/{web-fix-r2,web-scroll-anchor-r1,cli-update-r1}/PLAN.md`）。
+
+- **跳转条真悬浮**（web-fix-r2 P7）：`↑ 最早` / `↓ 最新` 两条占位横条改 absolute 零高浮层（`pointer-events:none`，胶囊 `auto`，`#messages` 上下预留 44/48px 可达）；正文可视高度比 0.791 → **0.852**，常驻占位条 80px → **16.8px**；只读提示搬回 composer 流内行。
+- **折叠态记忆**（web-fix-r2 P7b）：新叶子 `web/fold-memory.js`（`rememberFold/recallFold/clearFoldMemory`，未命中 `null`），点「↑ 最早」/「加载更早」整屏重画后过程组与思考/工具子块展开态逐一回放，切会话清表。
+- **阅读焦点锚定**（web-scroll-anchor-r1）：新叶子 `web/scroll-anchor.js`（阅读锚 R1 + 跟随闸 R2 + 折叠补偿 R3 + 互斥 R4 + 纯函数 R5）；真实 SSE 流式 8 次高度增长期间上翻视口 `scrollTop` 恒定、不再被反复拽到底部；折叠补偿兜底定时器防 `compensating` 卡死。
+- **六报项修复**：空壳 `.msg` 不再吃 gap（360→12px）、模型/强度档下限 56/90px、markdown 表格行内代码 `|` 不再切列、侧栏 264px 且刷新键并入排序行、回滚「写时生效」（发送才 fork，生成中拒绝）、附件图片横排换行。
+- **`pi-hub update` 交互瘦身**（cli-update-r1）：安装前缀只首次确认、被打断会话列名字+pid（live 行只增 `pid`）、先问重建 y/N 再问继续、changelog 在 update 时给出；修 `probeLiveSessions` 按不存在的 `row.live` 筛选导致明细恒空。
+- **测试/门**：`install.mjs` 夹具剔除宿主 `PI_HUB_UPLOAD_DIR`、v0.49.1 changelog 补条目、`install`/`update-check` 接进 `gate --fast`；`web-render` 新增场景 H-LIVE D 与 CSS-GEOM 几何门（各带阴性控制）。
+
 ## v0.49.1 — 2026-12-14（协议包 1.2.0 重发：契约 sha 已变，旧包对不上）
 
 - v0.49.0 把 fork 错误码 `fork_anchor_unresolved` 写进契约后，`protocol/endpoints.json` 的 sha 从 `8c53722c…` 变成 `7e57272c…`，而 registry 上的 `pi-hub-protocol@1.1.0` 仍带旧契约。
