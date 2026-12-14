@@ -222,6 +222,15 @@ async function render(url, { waitMs = 6000, steps = [] } = {}) {
     const stepValues = [];
     for (const expression of steps) {
       // BiDi 的返回值是 RemoteValue（对象是键值对数组），所以页面里先 JSON.stringify，宿主侧再 parse
+      // 步骤也可以是 `{ viewport }`：改视口后等两帧再继续（窄屏判据要在同一页上重跑同一组量）。
+      if (expression && typeof expression === "object" && expression.viewport) {
+        await send("browsingContext.setViewport", { context, viewport: expression.viewport });
+        await evaluate(
+          "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))",
+        );
+        stepValues.push({ viewport: expression.viewport });
+        continue;
+      }
       try {
         const raw = await evaluate(`(async () => JSON.stringify(await (${expression})))()`);
         stepValues.push(typeof raw === "string" ? JSON.parse(raw) : null);
@@ -705,6 +714,135 @@ const SCENARIO_F_DEGRADE = `(async () => {
   };
 })()`;
 
+/**
+ * 场景 G（web-layout-r1 §1 G1–G5 + §3 D1–D5）：会话页**纵向瘦身**的真几何。
+ * 用户 2026-12-14 14:2x：「web 版会话的正文被太多固定标识挤压了」⇒ 本批把固定条合并（§2 A/B/D）
+ * 并把「正文可视高度」做成可机检的棘轮。为什么必须真 DOM：这些判据全是**像素**（合并后两件是否同排、
+ * 行是否还白占高度、窄屏是否横溢），结构断言只能证明「HTML 里谁在谁前面」。
+ *
+ * 量的是什么：
+ *   - `ratio` = `#messages.clientHeight / window.innerHeight`（G1）；
+ *   - `chrome` = **除 `.topbar` 外**的常驻占位条（`#history-more` / `#jump-oldest-row` / `#jump-row` /
+ *     `#session-actions`，已并进某条的不重复计）高度之和（G2）；
+ *   - `overlapIds` = A/B/D 里与 `#messages` 矩形相交的元素（G3 零重叠）；
+ *   - `scrollWidth/clientWidth`（G4 窄屏不许横溢）。
+ * 同一份表达式在 1280×800 与 420×800 各跑一次（`LAYOUT_VIEWPORTS`）。
+ */
+const SCENARIO_G_MEASURE = `(async () => {
+  // 四个条件一次性摆出来：有会话（动作条）/ 还有更早（加载更早 + ↑ 最早）/ 不在底部（↓ 最新）/ 只读（peek 文案）。
+  // 固定条的**存在性**不在本场景里判（D5 判 DOM+可点）；这里量的是它们都在场时的纵向占位。
+  const show = (id, text) => {
+    const el = document.getElementById(id);
+    if (!el) return false;
+    if (typeof text === "string") el.textContent = text;
+    el.hidden = false;
+    return true;
+  };
+  show("session-actions");
+  show("agent-slot", "2/0");
+  show("history-more");
+  show("btn-load-history", "加载更早（40/1200）");
+  show("jump-oldest-row");
+  show("btn-jump-oldest");
+  show("jump-row");
+  show("btn-jump");
+  show("peek-note", "未运行 · 发送即启动（这条会话没有活写者，发送会接管）");
+  const prompt = document.getElementById("prompt");
+  if (prompt) prompt.value = "量版面";
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  const box = document.getElementById("messages");
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return {
+      top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height,
+      cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2,
+    };
+  };
+  const visible = (el) => Boolean(el) && !el.hidden && el.getClientRects().length > 0 && el.getBoundingClientRect().height > 0;
+  const m = rectOf(box);
+  const topbar = document.querySelector(".topbar");
+
+  // 常驻占位条：A（会话动作）/ B（更早条）/ D（底部条）。
+  // 并进顶栏的（A）高度记在 topbar 里 ⇒ 不另算一条；只数**最外层**（已并进某条的子孙不重复计：
+  // #history-more 在 #jump-oldest-row 里、#peek-note 在 #jump-row 里）。
+  const CHROME_IDS = ["session-actions", "history-more", "jump-oldest-row", "jump-row", "peek-note"];
+  const candidates = CHROME_IDS
+    .map((id) => document.getElementById(id))
+    .filter((el) => visible(el) && !el.closest(".topbar"));
+  const chrome = candidates
+    .filter((el) => !candidates.some((other) => other !== el && other.contains(el)))
+    .map((el) => ({ id: el.id, height: Math.round(el.getBoundingClientRect().height * 100) / 100 }));
+  const chromeSum = Math.round(chrome.reduce((sum, row) => sum + row.height, 0) * 100) / 100;
+
+  const oldest = document.getElementById("btn-jump-oldest");
+  const load = document.getElementById("btn-load-history");
+  const latest = document.getElementById("btn-jump");
+  const peek = document.getElementById("peek-note");
+  const o = rectOf(oldest);
+  const l = rectOf(load);
+  const la = rectOf(latest);
+  const p = rectOf(peek);
+
+  // D3：A/B/D 任一元素的矩形与 #messages 的可视区**不相交**（层级分离 R3）。
+  // 同时记「浮动定位」：position: fixed/absolute 的条即使这一帧没盖住正文，也已经脱离流内容器
+  // （INTENT.md §2 R3：view 级不得浮到内容上）——它是下一次滚动/换视口就压住正文的同一病根，
+  // 也是本批阴性控制 c（某条改 position:fixed; bottom:0）要判红的那条。
+  const CHROME_EL_IDS = ["session-actions", "jump-oldest-row", "jump-row", "btn-jump-oldest", "btn-load-history", "btn-jump", "peek-note"];
+  const intersects = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+  const overlapIds = CHROME_EL_IDS.filter((id) => {
+    const el = document.getElementById(id);
+    return visible(el) && intersects(rectOf(el), m);
+  });
+  const floatingIds = CHROME_EL_IDS.filter((id) => {
+    const el = document.getElementById(id);
+    if (!visible(el)) return false;
+    const pos = getComputedStyle(el).position;
+    return pos === "fixed" || pos === "absolute";
+  });
+
+  // D5：本批涉及的每个入口都还在 DOM 里且可点（可见 + 未禁用）。
+  const clickable = {};
+  for (const id of ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
+    const el = document.getElementById(id);
+    clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
+  }
+
+  // 窄屏能不能真用：输入框有没有宽度、发送键有没有被挤出视口（body{overflow:hidden} + .app{fixed}
+  // ⇒ 内容横溢**不会**让 document.scrollingElement.scrollWidth 变大，光靠那条判据会假绿）。
+  const sendBtn = document.getElementById("btn-send");
+  const row = document.querySelector(".composer-row");
+  const rowKids = row ? [...row.children].filter((el) => !el.hidden) : [];
+  const composerOverflowIds = rowKids
+    .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
+    .map((el) => el.id || el.className);
+  const scrolling = document.scrollingElement;
+  return {
+    __g: true,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    messagesHeight: Math.round(m.height),
+    messagesTop: Math.round(m.top),
+    messagesBottom: Math.round(m.bottom),
+    ratio: Math.round((m.height / window.innerHeight) * 1000) / 1000,
+    topbarHeight: topbar ? Math.round(topbar.getBoundingClientRect().height) : null,
+    chrome,
+    chromeSum,
+    bTopGap: Math.round(Math.abs(o.top - l.top) * 100) / 100,
+    bBottoms: [Math.round(o.bottom), Math.round(l.bottom)],
+    bAboveMessages: o.bottom <= m.top + 0.5 && l.bottom <= m.top + 0.5,
+    dCenterGap: Math.round(Math.abs(la.cy - p.cy) * 100) / 100,
+    dSameLine: Math.abs(la.cy - p.cy) <= 4,
+    overlapIds,
+    floatingIds,
+    clickable,
+    sendRight: sendBtn ? Math.round(sendBtn.getBoundingClientRect().right) : null,
+    promptWidth: prompt ? Math.round(prompt.getBoundingClientRect().width) : null,
+    composerOverflowIds,
+    scrollWidth: scrolling ? scrolling.scrollWidth : 0,
+    clientWidth: scrolling ? scrolling.clientWidth : 0,
+  };
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -723,6 +861,10 @@ const RUNTIME_STEPS = [
   SCENARIO_F_CLICK_IMAGE,
   SCENARIO_F_ESCAPE,
   SCENARIO_F_DEGRADE,
+  { viewport: { width: 1280, height: 800 } },
+  SCENARIO_G_MEASURE,
+  { viewport: { width: 420, height: 800 } },
+  SCENARIO_G_MEASURE,
 ];
 
 /**
@@ -893,6 +1035,126 @@ function scenarioChecks(obs) {
   return results;
 }
 
+/**
+ * web-layout-r1 §1/§3 的棘轮值与判据。
+ *
+ * 基线（**本批改前**的真 DOM 读数）量在 1280×800 / 420×800 两个视口上，量完就钉在这里：
+ * 改后不许往差的方向变（正文变矮 / 固定条变高 / 窄屏横溢）。数字来源见
+ * `.pi/plans/web-layout-r1/L-Y.md` 的「改前/改后读数表」。
+ */
+const LAYOUT_RATCHET = {
+  /** G1：`#messages.clientHeight / innerHeight` 下限（1280×800）。
+   *  PLAN §1 G1 的底线是 0.62；这里钉的 0.75 是**本批改后实测值**（0.765）的棘轮（改前基线 0.583）。 */
+  messagesRatio: 0.75,
+  /** G4：同上口径的下限（420×800 窄屏；实测 0.766）。 */
+  messagesRatioNarrow: 0.75,
+  /** G2：除 `.topbar` 外的常驻占位条总高上限（CSS px，两个视口同口径）。
+   *  改前 169.8px（A/B/D 各占一条 + 只读提示单独一行）⇒ 改后 80px（B 40 + D 40）。 */
+  chromeSum: 96,
+  /** D1b：顶栏必须仍是**一行**（A 并进去后不许把它撑成两行）。改前/改后都是 49px。 */
+  topbarHeight: 49,
+  /** D4：窄屏下输入框至少留这么宽（420px 视口里控件的固定宽度不能把输入挤没）。 */
+  promptMinWidth: 60,
+  /** PLAN §2 的余量口径：条件条（`#attachments`/`#ui-requests`）出现时最多再吃掉这么多纵向空间，
+   *  扣掉后正文比仍须 ≥ PLAN G1 的 0.62。取两行 chip/卡片的高度（96px）当上限。 */
+  conditionalRowsPx: 96,
+};
+
+/**
+ * web-layout-r1 的判据（场景 G 的两份读数：宽屏 / 窄屏）。
+ * @param {any} obs `render()` 的观测结果
+ * @returns {Array<{name:string, ok:boolean, detail:string}>}
+ */
+function layoutChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const gs = (obs.steps ?? []).filter((step) => step && step.__g);
+  const [wide, narrow] = gs;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const brief = (g) =>
+    g
+      ? `viewport=${g.viewport?.width}×${g.viewport?.height} 正文=${g.messagesHeight}px ratio=${g.ratio} `
+        + `固定条=[${(g.chrome ?? []).map((row) => `${row.id}:${row.height}`).join(" ")}] 合计=${g.chromeSum}px topbar=${g.topbarHeight}px`
+      : "（没有读数）";
+  const D5_IDS = ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
+  const d5 = (g) => D5_IDS.filter((id) => g?.clickable?.[id] !== true);
+
+  add(
+    `场景 G（G1）：正文可视高度 ≥ ${Math.round(LAYOUT_RATCHET.messagesRatio * 100)}% 视口高（棘轮，宽屏）`,
+    typeof wide?.ratio === "number" && wide.ratio >= LAYOUT_RATCHET.messagesRatio,
+    err(wide) || brief(wide),
+  );
+  add(
+    "场景 G（D1b）：顶栏仍是一行（A 并进三颗图标没把它撑成两行）",
+    typeof wide?.topbarHeight === "number" && wide.topbarHeight <= LAYOUT_RATCHET.topbarHeight,
+    err(wide) || `topbar=${wide?.topbarHeight}px ≤ ${LAYOUT_RATCHET.topbarHeight}px；${brief(wide)}`,
+  );
+  add(
+    "场景 G（G5b）：条件条（附件缩略/UI 请求）再出现 96px 也挤不破 G1 底线（余量判据）",
+    typeof wide?.messagesHeight === "number" && typeof wide?.viewport?.height === "number"
+      && (wide.messagesHeight - LAYOUT_RATCHET.conditionalRowsPx) / wide.viewport.height >= 0.62,
+    err(wide) || `正文 ${wide?.messagesHeight}px − 条件条 ${LAYOUT_RATCHET.conditionalRowsPx}px `
+      + `⇒ ${((wide?.messagesHeight - LAYOUT_RATCHET.conditionalRowsPx) / (wide?.viewport?.height || 1)).toFixed(3)} ≥ 0.62`,
+  );
+  add(
+    `场景 G（G2）：除顶栏外的常驻占位条总高 ≤ ${LAYOUT_RATCHET.chromeSum}px（棘轮，宽屏）`,
+    typeof wide?.chromeSum === "number" && wide.chromeSum <= LAYOUT_RATCHET.chromeSum,
+    err(wide) || brief(wide),
+  );
+  add(
+    "场景 G（D2a）：B 条里「↑ 最早」与「加载更早」同排（top 差 ≤ 2px）且都在 #messages 之上",
+    typeof wide?.bTopGap === "number" && wide.bTopGap <= 2 && wide.bAboveMessages === true,
+    err(wide) || `top 差=${wide?.bTopGap}px 都在正文之上=${wide?.bAboveMessages} 下沿=[${wide?.bBottoms}] 正文顶=${wide?.messagesTop}`,
+  );
+  add(
+    "场景 G（D2b）：D 条里「↓ 最新」与只读提示同排（中线差 ≤ 4px）",
+    typeof wide?.dCenterGap === "number" && wide.dSameLine === true,
+    err(wide) || `中线差=${wide?.dCenterGap}px`,
+  );
+  add(
+    "场景 G（D3）：A/B/D 任一元素与 #messages 不相交（零重叠）且都不浮动定位",
+    Array.isArray(wide?.overlapIds) && wide.overlapIds.length === 0
+      && Array.isArray(wide?.floatingIds) && wide.floatingIds.length === 0,
+    err(wide) || `相交元素=[${(wide?.overlapIds ?? []).join(",")}] 浮动定位=[${(wide?.floatingIds ?? []).join(",")}]`,
+  );
+  add(
+    `场景 G（D4）：窄屏 420×800 正文比 ≥ ${LAYOUT_RATCHET.messagesRatioNarrow} 且固定条 ≤ ${LAYOUT_RATCHET.chromeSum}px`,
+    typeof narrow?.ratio === "number" && narrow.ratio >= LAYOUT_RATCHET.messagesRatioNarrow
+      && typeof narrow.chromeSum === "number" && narrow.chromeSum <= LAYOUT_RATCHET.chromeSum,
+    err(narrow) || brief(narrow),
+  );
+  add(
+    "场景 G（D4）：窄屏下 B/D 仍各自同排且零重叠、顶栏仍一行",
+    narrow?.bTopGap <= 2 && narrow?.bAboveMessages === true && narrow?.dSameLine === true
+      && Array.isArray(narrow?.overlapIds) && narrow.overlapIds.length === 0
+      && Array.isArray(narrow?.floatingIds) && narrow.floatingIds.length === 0
+      && typeof narrow?.topbarHeight === "number" && narrow.topbarHeight <= LAYOUT_RATCHET.topbarHeight,
+    err(narrow) || `top 差=${narrow?.bTopGap} D 中线差=${narrow?.dCenterGap} 相交=[${(narrow?.overlapIds ?? []).join(",")}] topbar=${narrow?.topbarHeight}px`,
+  );
+  add(
+    "场景 G（D4）：窄屏无横向溢出（scrollWidth ≤ clientWidth + 1、发送键与输入框仍在视口内）",
+    typeof narrow?.scrollWidth === "number" && typeof narrow?.clientWidth === "number"
+      && narrow.scrollWidth <= narrow.clientWidth + 1
+      && typeof narrow?.sendRight === "number" && narrow.sendRight <= narrow.viewport.width + 1
+      && typeof narrow?.promptWidth === "number" && narrow.promptWidth >= LAYOUT_RATCHET.promptMinWidth
+      && Array.isArray(narrow?.composerOverflowIds) && narrow.composerOverflowIds.length === 0,
+    err(narrow) || `scrollWidth=${narrow?.scrollWidth} clientWidth=${narrow?.clientWidth} `
+      + `发送键右沿=${narrow?.sendRight} 视口宽=${narrow?.viewport?.width} 输入框宽=${narrow?.promptWidth} `
+      + `横溢控件=[${(narrow?.composerOverflowIds ?? []).join(",")}]`,
+  );
+  add(
+    "场景 G（D5）：压缩/用量/子代理徽标/加载更早/↑ 最早/↓ 最新/只读提示 全在 DOM 且可点（宽屏）",
+    d5(wide).length === 0,
+    err(wide) || `不可点/缺失=[${d5(wide).join(",")}]`,
+  );
+  add(
+    "场景 G（D5）：窄屏同样七件全在且可点（功能不减）",
+    d5(narrow).length === 0,
+    err(narrow) || `不可点/缺失=[${d5(narrow).join(",")}]`,
+  );
+  return results;
+}
+
 // --------------------------------------------------------------- 起真 server
 const cfg = tempDir("pi-hub-render-cfg-");
 process.env.PI_HUB_CONFIG_DIR = cfg;
@@ -910,6 +1172,21 @@ function doctoredWebRoot(file, needle, replacement) {
   const src = fs.readFileSync(target, "utf8");
   const mutated = src.replace(needle, replacement);
   if (mutated === src) throw new Error(`注入未命中 ${file}：${needle}`);
+  fs.writeFileSync(target, mutated);
+  return dir;
+}
+
+/**
+ * 同上，但注入用 `mutate(src) => src'` 函数（场景 G 的阴性控制要跨两处改：先搜出一段 HTML
+ * 搬到顶栏外/行外，再插回去）。返回后必须与原文不同 —— 否则报错，不许假绿。
+ */
+function doctoredWebRootMutate(file, mutate, label) {
+  const dir = tempDir("pi-hub-render-doctored-");
+  fs.cpSync(DIST_ROOT, dir, { recursive: true });
+  const target = path.join(dir, file);
+  const src = fs.readFileSync(target, "utf8");
+  const mutated = mutate(src);
+  if (mutated === src) throw new Error(`注入未命中 ${file}：${label}`);
   fs.writeFileSync(target, mutated);
   return dir;
 }
@@ -999,6 +1276,46 @@ const ATTACH_EMPTY_PANEL_ROOT = SELFTEST
   : null;
 const ATTACH_CARDS_BELOW_ROOT = SELFTEST
   ? doctoredWebRoot("attachments.js", "  item.el.insertBefore(host, item.refs.bubble);", "  item.el.append(host);")
+  : null;
+
+// 阴性控制（web-layout-r1 §3 D1–D4）：每条棘轮/结构判据都要真判红。
+// a) `#session-actions` 改回独立一行（从 `.topbar` 里搬出去）⇒ G2 红（固定条总高回涨过 96px 阀值）；
+// b) `↑ 最早` 搬回独立一行 ⇒ D2a 红（两件不同排）；
+// c) 某条改 `position:fixed; bottom:0` ⇒ D3 红（与正文矩形相交）；
+// d) 给输入区加 `min-width: 1200px` ⇒ D4 横溢红。
+const SESSION_ACTIONS_ROW_BUG_ROOT = SELFTEST
+  ? doctoredWebRootMutate("index.html", (src) => {
+    const from = src.indexOf('<div id="session-actions"');
+    const to = from < 0 ? -1 : src.indexOf("</div>", from);
+    if (from < 0 || to < from) return src;
+    const block = src.slice(from, to + "</div>".length);
+    const without = src.replace(block, "");
+    if (without === src || !without.includes("</header>")) return src;
+    return without.replace("</header>", `</header>\n${block}`);
+  }, "#session-actions 搬回独立一行")
+  : null;
+const OLDEST_OWN_ROW_BUG_ROOT = SELFTEST
+  ? doctoredWebRootMutate("index.html", (src) => {
+    const line = src.match(/[ \t]*<button id="btn-jump-oldest"[^\n]*\n/)?.[0];
+    if (!line || !src.includes('<main id="messages"')) return src;
+    const without = src.replace(line, "");
+    return without.replace(
+      '<main id="messages"',
+      `<div class="jump-row jump-oldest-row">\n${line.trim()}\n      </div>\n\n      <main id="messages"`,
+    );
+  }, "↑ 最早 搬回独立一行")
+  : null;
+const JUMP_ROW_FIXED_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("style.css", ".jump-row {\n  display: flex;", ".jump-row {\n  position: fixed;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  display: flex;")
+  : null;
+// d) 输入区横溢：把 `.composer-row` 的 `min-width: 0`（窄屏不横溢的守卫）改成 1200px。
+// 必须改在同一规则块里**最后**那条 min-width 上 —— 写在块首会被后面的 `min-width: 0` 盖掉（本控制第一版就假绿过）。
+const COMPOSER_WIDE_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".composer-row {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 0;\n}",
+    ".composer-row {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 1200px;\n}",
+  )
   : null;
 
 const { createHubServer } = await import("../src/server.mjs");
@@ -1147,6 +1464,39 @@ if (!fs.existsSync(FIREFOX)) {
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
+
+  // ---- 阴性控制 ⑬~⑯（web-layout-r1）：场景 G 的棘轮/结构判据都要真红 ----
+  const G_ONLY = [
+    { viewport: { width: 1280, height: 800 } },
+    SCENARIO_G_MEASURE,
+    { viewport: { width: 420, height: 800 } },
+    SCENARIO_G_MEASURE,
+  ];
+  const gControls = [
+    { root: SESSION_ACTIONS_ROW_BUG_ROOT, label: "#session-actions 改回独立一行", hit: "G2）" },
+    { root: OLDEST_OWN_ROW_BUG_ROOT, label: "「↑ 最早」搬回独立一行", hit: "D2a）" },
+    { root: JUMP_ROW_FIXED_BUG_ROOT, label: "某条改 position:fixed 贴底", hit: "D3）" },
+    { root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
+  ];
+  for (const c of gControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: G_ONLY });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = layoutChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 G 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -1166,6 +1516,7 @@ if (!fs.existsSync(FIREFOX)) {
       problems.length ? "" : `title=${obs.title} boot=${obs.boot} login=${obs.login} sessions=${obs.sessions} 正文 ${obs.bodyLen} 字`,
     );
     for (const result of scenarioChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of layoutChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

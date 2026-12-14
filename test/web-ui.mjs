@@ -1562,12 +1562,18 @@ if (process.argv.includes("--selftest")) {
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
   check("切会话先清旧流与旧提示", /setStreamingUi\(false\);\s*\n\s*\/\/[^\n]*\n\s*state\.claimedFor = null;\s*\n\s*applyPeek\(null\);/.test(sessionsSrc));
 
-  // 3) 提示行：index.html 里在输入框上方，文案空就 hidden
-  check("index.html：#peek-note 紧贴 textarea#prompt 上方", /<p id="peek-note" class="peek-note" hidden><\/p>\s*<textarea id="prompt"/.test(html));  check("提示行在 footer.composer 内（输入区上方）", (() => {
+  // 3) 提示行：web-layout-r1 §2 D 起在底部条 `#jump-row` 内（与 ↓ 最新同排），文案空就 hidden
+  // web-layout-r1 §2 D：只读提示不再在输入区上方单占一行，与「↓ 最新」同住底部条 `#jump-row`
+  // （左文案省略号截断、右胶囊）。判据从「紧贴 textarea 上方」改成「在 D 条内且与 ↓ 最新同排」。
+  check(
+    "index.html：#peek-note 在 #jump-row（D 条）内、与 ↓ 最新同一行",
+    /<div id="jump-row" class="jump-row">(?:[\s\S]*?)<p id="peek-note" class="peek-note" hidden><\/p>\s*(?:<!--[\s\S]*?-->\s*)*<button id="btn-jump"/.test(html),
+  );
+  check("提示行不在 footer.composer 内（已并进底部条，不再占输入区一行）", (() => {
     const from = html.indexOf('<footer class="composer">');
     const to = html.indexOf("</footer>");
     const at = html.indexOf('id="peek-note"');
-    return from > 0 && at > from && at < to;
+    return from > 0 && at > 0 && (at < from || at > to);
   })());
   check("applyPeek 落文案：空串就 hidden", peekFn.includes("note.textContent = peek?.note") && peekFn.includes("note.hidden = !peek?.note"));
   check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
@@ -1709,19 +1715,30 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   const oldestRowHtml = oldestRowAt >= 0 && oldestRowClose > oldestRowAt ? html.slice(oldestRowAt, oldestRowClose) : "";
   const messagesAt = html.indexOf('<main id="messages"');
   check(
-    "#jump-row 是流内容器，只装 ↓ 最新，位置在 #messages 与 composer 之间",
-    /<div id="jump-row" class="jump-row" hidden>/.test(html)
+    "#jump-row 是流内容器（D 条两件：只读提示 + ↓ 最新），位置在 #messages 与 composer 之间",
+    /<div id="jump-row" class="jump-row">/.test(html)
       && rowHtml.includes('id="btn-jump"')
+      && rowHtml.includes('id="peek-note"')
       && !rowHtml.includes('id="btn-jump-oldest"')
       && messagesAt >= 0 && messagesAt < rowAt
       && rowAt < html.indexOf('<footer class="composer">'),
   );
   check(
-    "I-1 「↑ 最早」的宿主整条 #jump-oldest-row 在 #messages **之前**（top × 整条占位）",
-    /<div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>/.test(html)
+    "I-1 「↑ 最早」的宿主整条 #jump-oldest-row 在 #messages **之前**（top × 整条占位）且与「加载更早」同条",
+    /<div id="jump-oldest-row" class="jump-row jump-oldest-row">/.test(html)
       && oldestRowHtml.includes('id="btn-jump-oldest"')
+      && oldestRowHtml.includes('id="btn-load-history"')
       && !oldestRowHtml.includes('id="btn-jump"')
       && oldestRowAt >= 0 && messagesAt >= 0 && oldestRowAt < messagesAt,
+  );
+  // web-layout-r1 §2 B/D：两条都是「两件一条」，行容器自己不 hidden —— 两件都 hidden 时行高才是 0
+  // （行容器一旦留 hidden 开关，就会与子元素各自判据两套开关互相同步，`#peek-note` 还会被行盖掉）。
+  check(
+    "合并后的 B/D 两条都没有 hidden 开关（行不折叠自己，纵向占位由子元素决定）",
+    /<div id="jump-row" class="jump-row">/.test(html)
+      && /<div id="jump-oldest-row" class="jump-row jump-oldest-row">/.test(html)
+      && !app.includes('$("jump-row").hidden')
+      && !app.includes('$("jump-oldest-row").hidden'),
   );
   const oldestRowRule = css.match(/(?:^|\n)\.jump-oldest-row\s*\{[^}]*\}/)?.[0] ?? "";
   check(
@@ -1777,12 +1794,11 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
     app.indexOf("export function refreshJumpRow(") + 1400,
   );
   check(
-    "refreshJumpRow 走纯函数 jumpOldestVisibility，两个容器各按自己的按钮显隐（#jump-row 只看 ↓ 最新）",
+    "refreshJumpRow 走纯函数 jumpOldestVisibility，只写两颗按钮的 hidden（行容器不折叠自己）",
     refreshBody.includes("jumpOldestVisibility({")
-      && refreshBody.includes('$("jump-oldest-row")')
-      && refreshBody.includes("const blank = latest.hidden;")
-      && refreshBody.includes("row.hidden = blank")
-      && refreshBody.includes("oldestRow.hidden = blankOldest"),
+      && refreshBody.includes('$("btn-jump-oldest")')
+      && !refreshBody.includes('$("jump-oldest-row").hidden')
+      && !refreshBody.includes('$("jump-row").hidden'),
   );
   const renderMoreBody = app.slice(
     app.indexOf("export function renderHistoryMore("),
@@ -1813,7 +1829,8 @@ if (process.argv.includes("--selftest")) {
     {
       field: "html",
       needle: "#jump-row 是流内容器",
-      mutate: (text) => text.replace('<div id="jump-row" class="jump-row" hidden>', '<div class="jump-row" hidden>'),
+      // 旧形状：底部条没有 id（`#jump-row` 这个槽位不存在）
+      mutate: (text) => text.replace('<div id="jump-row" class="jump-row">', '<div class="jump-row">'),
     },
     {
       field: "html",
@@ -1821,14 +1838,14 @@ if (process.argv.includes("--selftest")) {
       // 阴性控制（client-intent-r1 §4 a）：`↑ 最早` 搬回 `#jump-row` = 顶部整条没了（上意图贴底）
       mutate: (text) =>
         text.replace(
-          '      <div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>\n        <!-- intent:I-1 -->\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n      </div>\n\n',
+          '      <div id="jump-oldest-row" class="jump-row jump-oldest-row">\n        <!-- intent:I-1 -->\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n        <div id="history-more" class="history-more" hidden>\n          <button id="btn-load-history" class="jump" type="button">加载更早</button>\n        </div>\n      </div>\n\n',
           "",
         ),
     },
     {
       field: "html",
-      needle: "只装 ↓ 最新",
-      // 旧形状：两颗按钮又共用一个底部整条
+      needle: "D 条两件：只读提示 + ↓ 最新",
+      // 旧形状：两颗按钮又共用一个底部整条（上意图贴底）
       mutate: (text) =>
         text.replace(
           '<button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>\n',
@@ -1878,9 +1895,13 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "app",
-      needle: "两个容器各按自己的按钮显隐",
-      // 旧形状：`#jump-row` 又按「两颗都 hidden」判（两条容器又耦合）
-      mutate: (text) => text.replace("    const blank = latest.hidden;", "    const blank = Boolean(oldest?.hidden && latest.hidden);"),
+      needle: "只写两颗按钮的 hidden",
+      // 旧形状：行容器自己也有 hidden 开关，并与子元素判据同步（web-layout-r1 §2 B/D 合并前的样子）
+      mutate: (text) =>
+        text.replace(
+          "    if (oldest.disabled !== disabled) oldest.disabled = disabled;",
+          '    if (oldest.disabled !== disabled) oldest.disabled = disabled;\n    $("jump-oldest-row").hidden = oldest.hidden;\n    $("jump-row").hidden = $("btn-jump").hidden;',
+        ),
     },
     {
       field: "app",

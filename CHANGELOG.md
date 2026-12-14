@@ -5,6 +5,28 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.49.0 — 2026-12-14（web：过程改轮级 + 附件卡片/预览 + 会话页固定框瘦身 + fork 锚点修复）
+
+用户 2026-12-14 14:2x–16:3x 四报项（计划：`.pi/plans/{web-process-turn-r1,web-attachments-r1,web-layout-r1,fork-anchor-r1}/PLAN.md`）。
+
+- **「过程」组改轮级（对齐安卓）**：组边界改成 `user`（换轮）与「正文非空的 assistant」（收组）两处；
+  组内容 = 本轮所有 thinking + 工具卡，组 key 冻结 `grp:<turnKey>:<ordinal>`（重贴复用同一节点）；
+  组头 N = 本轮工具合计。**B-1**：正文为空的中间消息不再挂 meta/usage 行、不留空块高度
+  （用户 16:26 截图的一大片空白；实测空块高度 0px）。
+- **附件卡片化**：`web/attachments.js#splitAttachments` 只剥尾部 `[附件] <path>` / `📎 <name>` 行（与安卓同口径）；
+  气泡之上渲染卡片（图标 + 文件名 + 类型·大小），图片直显缩略图（≤160px）；点非图片 ⇒ `#attach-preview`
+  侧栏预览（≤512KB 纯文本，不渲染 HTML），点图片 ⇒ `#image-viewer`（`Esc` 逐层关）；UPLOAD_DIR 之外的路径
+  明确降级文案。
+- **会话页固定框瘦身**：`#session-actions` 并进顶栏图标区；「加载更早」并入「↑ 最早」同一条；
+  「未运行·发送即启动」并入「↓ 最新」同一条；输入区收成一行（紧凑下拉）。真 DOM 棘轮：
+  正文可视高度 **466px/0.583 → 612px/0.765**，除顶栏外固定条 **169.8px/5 条 → 80px/2 条**，顶栏仍 49px；
+  420px 窄屏 0.766 且无横溢。
+- **fork 锚点**（配合安卓 v0.39.0）：web 优先发 `entryId`，`userIndex` 只在历史完整时发出（否则明确拒绝）；
+  服务端不再静默把不可解析的锚点改成「最后一条 user 消息」，改回 `400 fork_anchor_unresolved`，
+  响应新增 `anchor` 字段。错误码只增，`protocolVersion` 仍 1。
+- 读数：`web-ui` OK（含 21 条附件纯函数矩阵）、`web-render` PASS（场景 A–G + 四轮阴对全红）、`web-modules` OK、
+  `build-web --check` OK、`fork-anchor` 26 断言 + selftest、`check-protocol --strict` PASS、`gate --fast` FAIL=0 SKIP=0。
+
 ## v0.48.0 — 2026-12-14（意图抽象单一真源 + web `↑ 最早` 上提到顶边 + 协议包 1.1.0 重发）
 
 用户 2026-12-14 12:5x / 13:5x：`↑ 最早` 贴在左下与「收起过程」叠在一起；客户端需要「协议独立 + 意图抽象」。

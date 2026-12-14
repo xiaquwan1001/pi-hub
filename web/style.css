@@ -376,34 +376,27 @@ body.creating-session .group-new {
   background: var(--accent);
 }
 
-/* 会话操作直达条（align 安卓会话页顶部动作）：贴在顶栏下方，一行横向可滚。
-   只放**本会话级**的键（压缩 / 用量）；分叉、回滚在每轮回答末尾，导出/分享在 ⋯ 里。
-   不做 hover 隐藏——这几个键就是「少点一步」的目的，藏起来等于没加。 */
+/* 会话操作（align 安卓会话页顶部动作）：web-layout-r1 §2 A 起并进 `.topbar` 右侧图标区
+   （原来自己一条夹在顶栏与「更早」条之间 ⇒ 正文白少吃一行）。只放**本会话级**的键
+   （压缩 / 用量 / 子代理徽标）；分叉、回滚在每轮回答末尾，导出/分享在 ⋯ 里。
+   窄屏只留图标（文案在 `title` / `aria-label`），三颗按钮的 id 与点击行为不变。 */
 .session-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: var(--bg-soft);
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.session-actions::-webkit-scrollbar {
-  display: none;
+  gap: 2px;
+  flex: none;
 }
 
 .session-actions .act {
   flex: none;
-  border: 1px solid var(--line);
-  background: var(--bg-raise);
-  color: var(--fg);
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
   font: inherit;
-  font-size: 12px;
+  font-size: 17px;
   line-height: 1;
-  padding: 7px 10px;
-  border-radius: 999px;
+  padding: 5px 6px;
+  border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
   touch-action: manipulation;
@@ -411,8 +404,8 @@ body.creating-session .group-new {
 
 .session-actions .act:hover,
 .session-actions .act:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
+  color: var(--fg);
+  background: var(--bg-raise);
 }
 
 .session-actions .act:active {
@@ -1484,13 +1477,16 @@ body.creating-session .group-new {
 /* 跳转条（WJ / client-intent-r1）：两颗胶囊是流内元素，随内容区一起排布，不再 absolute 盖住正文/输入区。
    两条**分开**的整条：`#jump-oldest-row` 在消息区之上（I-1，意图向上）、`#jump-row` 在消息区之下（I-2，
    意图向下）—— R1 方向一致，上意图不许贴底（2026-12-14 用户报「↑ 最早 贴在左下」）。
-   左右 padding 与 `.messages` 的 12px 对齐。 */
+   左右 padding 与 `.messages` 的 12px 对齐。
+   web-layout-r1 §2 B/D 起每条**两件并排**（B：↑ 最早 + 加载更早；D：只读提示 + ↓ 最新）：
+   纵向留白放在子元素（`.jump` / `.peek-note`）的 margin 上，**不放行容器的 padding** ——
+   两件都 hidden 时整条高度必须是 0，不能再白占一行（本批的棘轮判据之一）。 */
 .jump-row {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 0 12px 6px;
+  padding: 0 12px;
 }
 
 .jump-row[hidden] {
@@ -1501,15 +1497,16 @@ body.creating-session .group-new {
    不许出现 position:absolute/fixed（那会浮到正文上，R3）。 */
 .jump-oldest-row {
   justify-content: flex-start;
-  padding: 6px 12px 6px;
 }
 
 .jump {
+  flex: none;
   border: 1px solid var(--line);
   background: var(--bg-raise);
   color: var(--fg);
   border-radius: 999px;
   padding: 4px 12px;
+  margin: 6px 0;
   font-size: 12px;
   cursor: pointer;
 }
@@ -1715,13 +1712,19 @@ body.creating-session .group-new {
   text-overflow: ellipsis;
 }
 
-/* 只读提示行（peek-mode-r1）：输入区上方一行，解释「没有实时 / 发送会怎样」，不靠静默 */
+/* 只读提示（peek-mode-r1）：web-layout-r1 §2 D 起与「↓ 最新」同一条（`#jump-row`：左文案、右胶囊），
+   不再在输入区上方单占一行。长文案省略号截断（不换行 ⇒ 条高永远一行）。 */
 .peek-note {
-  margin: 0;
-  padding: 0 2px;
+  flex: 1 1 auto;
+  margin: 6px 0;
+  min-width: 0;
+  text-align: left;
   font-size: 12px;
   line-height: 1.4;
   color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer textarea {
@@ -1731,18 +1734,29 @@ body.creating-session .group-new {
   line-height: 1.45;
 }
 
+/* web-layout-r1 §2 E：输入框与控件**同一行**（原来控件自己一行 ⇒ 输入区白吃两行高度）。
+   `min-width: 0` 是窄屏不横溢的关键：输入框吃掉剩余宽度，不给行一个内容固有宽度。 */
 .composer-row {
   display: flex;
   gap: 6px;
   align-items: center;
-}
-
-.select {
-  flex: 1;
   min-width: 0;
 }
 
+.composer-row textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 紧凑下拉：宽度封顶 + 省略号（模型名/强度文案再长也不把输入框挤没） */
+.select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+}
+
 .select select {
+  width: 100%;
   padding: 7px 8px;
   font-size: 12px;
   border-radius: 8px;
@@ -1751,6 +1765,7 @@ body.creating-session .group-new {
 
 .icon-btn.file {
   cursor: pointer;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1758,6 +1773,7 @@ body.creating-session .group-new {
 }
 
 .send {
+  flex: none;
   padding: 8px 16px;
   font-size: 14px;
   white-space: nowrap;
@@ -1765,11 +1781,33 @@ body.creating-session .group-new {
 
 /* 执行中发送方式切换（r11 契约 B）：小号幽灵键，贴在发送键左边；两种模式共用同一尺寸，切换不跳宽。 */
 .sendmode {
+  flex: none;
   padding: 8px 10px;
   font-size: 13px;
   white-space: nowrap;
   color: var(--fg-dim);
   border-style: dashed;
+}
+
+/* 窄屏（≤600px）：输入区仍是**一行**（web-layout-r1 G4：不许新增占位行、不许横溢）——
+   只把固定宽度的控件收窄（下拉封顶 + 省略号，图标/发送键 padding 缩小），输入框吃剩余宽度。 */
+@media (max-width: 600px) {
+  .select {
+    max-width: 84px;
+  }
+
+  .send {
+    padding: 8px 12px;
+  }
+
+  .sendmode {
+    padding: 8px 7px;
+    font-size: 12px;
+  }
+
+  .session-actions .act {
+    padding: 5px 4px;
+  }
 }
 
 .attachments {
@@ -2891,24 +2929,26 @@ body.creating-session .group-new {
   zoom: var(--message-zoom, 1);
 }
 
+/* 「加载更早（N/M）」：web-layout-r1 §2 B 起住在 `#jump-oldest-row` 里靠右（左端是「↑ 最早」）。
+   纵向留白放在包装器上（子按钮 margin 归 0）⇒ 两件的 margin box 等高、中线对齐（不用靠 2px 容差蒙）；
+   包装器 hidden 时这一条只剩左端那颗或整条 0 高。 */
 .history-more {
   display: flex;
-  justify-content: center;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 6px 12px 0;
+  margin: 6px 0 6px auto;
+  min-width: 0;
+}
+
+.history-more .jump {
+  margin: 0;
 }
 .history-more[hidden] {
   display: none;
 }
-.history-more button {
-  border: 1px solid var(--line);
-  background: var(--bg-soft);
-  color: var(--fg-dim);
-  border-radius: 999px;
-  padding: 6px 14px;
-  font-size: 12px;
-  cursor: pointer;
-}
+/* 尺寸/配色全走 `.jump`（B 条里与「↑ 最早」同一颗胶囊规格，两件顶边才对得齐）；
+   这里只留「加载中」的禁用态。 */
 .history-more button:disabled {
   opacity: 0.6;
   cursor: default;

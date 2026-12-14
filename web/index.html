@@ -60,24 +60,25 @@
                （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
           <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span></span>
         </div>
+        <!-- 会话操作（压缩 / 用量 + 子代理徽标）：**只放本会话级**的键。
+             分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
+             导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。
+             活跃会话数/上限与设置是**全局**的 ⇒ 在侧边栏全局区（`#global-settings`，见下方抽屉）；
+             检查更新再低一层（dispatch-r9 R3）⇒ 在 `#settings` 弹层里。都不在这里。
+             web-layout-r1 §2 A（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：从独立一行并进顶栏
+             右侧图标区 ⇒ 不再单占一条纵向空间；三颗按钮 id 不变，窄屏只留图标（文案在 title/aria-label）。 -->
+        <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
+          <button id="act-compact" class="act" type="button" aria-label="压缩上下文" title="压缩上下文（保留最近的对话）">◱</button>
+          <button id="act-usage" class="act" type="button" aria-label="本会话累计用量" title="本会话累计用量">◔</button>
+          <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
+          <span id="agent-slot" class="agent-slot" hidden title="本会话的子代理（点开看清单）"></span>
+        </div>
         <span id="conn-dot" class="dot off" title="未连接"></span>
         <button id="btn-new" class="icon-btn" type="button" aria-label="新建会话" title="新建会话">＋</button>
         <button id="btn-menu" class="icon-btn" type="button" aria-label="更多">⋯</button>
       </header>
 
-      <!-- 会话操作直达条（对齐安卓「会话页顶部动作」）：**只放本会话级**的键（压缩 / 用量 + 子代理徽标）。
-           分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
-           导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。窄屏横向可滚（不换行挤掉标题）。
-           活跃会话数/上限与设置是**全局**的 ⇒ 在侧边栏全局区（`#global-settings`，见下方抽屉）；
-           检查更新再低一层（dispatch-r9 R3）⇒ 在 `#settings` 弹层里。都不在这里。 -->
-      <div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>
-        <button id="act-compact" class="act" type="button" title="压缩上下文（保留最近的对话）">◱ 压缩</button>
-        <button id="act-usage" class="act" type="button" title="本会话累计用量">◔ 用量</button>
-        <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
-        <span id="agent-slot" class="agent-slot" hidden title="本会话的子代理（点开看清单）"></span>
-      </div>
-
-      <!-- 顶栏 ⋯ 只放**本会话级**的低频入口：压缩/用量已经在顶栏下方的直达条里，
+      <!-- 顶栏 ⋯ 只放**本会话级**的低频入口：压缩/用量已经在顶栏右侧图标区（`#session-actions`），
            分叉/回滚在每轮回答末尾，菜单里不再重复一份（同一动作全屏只留一个入口）。
            导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。
            「设置」是全局的 ⇒ 在侧边栏 `#global-settings`（WG，2026-12-13 用户报项）；
@@ -93,20 +94,19 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
-      <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置。
-           「到最早」不放这一排 —— 入口只有 `#btn-jump-oldest`（消息区之上的整条，I-1）：
-           这一排会随会话切换出现/消失，和跳转按钮同时挂着就是两个同一个动作的按钮（2026-12-13 用户报）。 -->
-      <div id="history-more" class="history-more" hidden>
-        <button id="btn-load-history" type="button">加载更早</button>
-      </div>
-
-      <!-- 「↑ 最早」的宿主整条（client-intent-r1 I-1，槽位 top × 整条占位）：意图向上 ⇒ 锚在消息区
-           **之上**，不浮动（不用 position:absolute/fixed，不盖正文）。2026-12-14 12:5x 用户报
-           「↑ 最早 贴在左下」= 它和「↓ 最新」挤在底部同一条里（上意图贴底，违反 R1）⇒ 拆成上下两条。
-           显隐判据仍是 model-view.js#jumpOldestVisibility（一字未改）；空时这条自己 hidden。 -->
-      <div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>
+      <!-- 「更早」条（client-intent-r1 I-1 的宿主整条，槽位 top × 整条占位）：意图向上 ⇒ 锚在消息区
+           **之上**，不浮动（不用 position:absolute/fixed，不盖正文）。
+           web-layout-r1 §2 B（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：原来「↑ 最早」与
+           「加载更早（N/M）」各占一条，现在**同一条两件** —— 左「↑ 最早」（回会话最早）、右「加载更早」
+           （历史分页 X5，prepend 后锚定当前阅读位置）。
+           两件各自按自己的判据 hidden（`jumpOldestVisibility` 与 `historyHasMore`，判据一字未改）；
+           都 hidden 时整条高度为 0，不再白占一行（所以这一条自己没有 hidden 开关）。 -->
+      <div id="jump-oldest-row" class="jump-row jump-oldest-row">
         <!-- intent:I-1 -->
         <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>
+        <div id="history-more" class="history-more" hidden>
+          <button id="btn-load-history" class="jump" type="button">加载更早</button>
+        </div>
       </div>
 
       <main id="messages" class="messages" tabindex="0"></main>
@@ -124,13 +124,18 @@
         <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
       </div>
 
-      <!-- 底部跳转条（WJ / client-intent-r1 I-2，槽位 bottom × 整条）：只装「↓ 最新」一颗胶囊，
-           是**流内容器**里的普通胶囊，不再绝对定位盖住正文/输入区
+      <!-- 底部条（WJ / client-intent-r1 I-2，槽位 bottom × 整条）：一条两件 —— 左「只读提示」、右「↓ 最新」。
+           是**流内容器**里的普通行，不再绝对定位盖住正文/输入区
            （用户 2026-12-13：「固定在位置，对话框内容一长就遮挡」）。
-           它 hidden 时 #jump-row 自己也 hidden（JS 同步，否则空行白占一条）。
+           web-layout-r1 §2 D（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：原来只读提示在输入区
+           上方、`↓ 最新` 自己一条，现在合成同一条（左文案可省略号截断、右胶囊）。两件各自 hidden；
+           都 hidden 时整条高度为 0（所以这一条自己没有 hidden 开关）。
            「↑ 最早」在消息区之上那条（`#jump-oldest-row`，I-1），不在这里。 -->
-      <div id="jump-row" class="jump-row" hidden>
+      <div id="jump-row" class="jump-row">
         <!-- intent:I-2 -->
+        <!-- 只读提示（peek-mode-r1）：会话不 live 时出现，说清「为什么没有实时 / 发送会怎样」。
+             文案由 model.js#peekState 给（sessions.js#applyPeek 落地），空串就 hidden。 -->
+        <p id="peek-note" class="peek-note" hidden></p>
         <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
       </div>
 
@@ -138,11 +143,10 @@
         <div id="attachments" class="attachments" hidden></div>
         <div id="ui-requests" class="ui-requests" hidden></div>
         <div id="slash" class="slash" hidden role="listbox" aria-label="命令补全"></div>
-        <!-- 只读提示（peek-mode-r1）：会话不 live 时常驻一行，说清「为什么没有实时 / 发送会怎样」。
-             文案由 model.js#peekState 给（sessions.js#applyPeek 落地），空串就整行 hidden。 -->
-        <p id="peek-note" class="peek-note" hidden></p>
-        <textarea id="prompt" rows="1" placeholder="发消息…（Shift+Enter 换行；/ 调命令）" spellcheck="false"></textarea>
+        <!-- web-layout-r1 §2 E：输入区单行化 —— 输入框与模型/思考档/图片/文档/插队/发送**同一行**
+             （原来控件自己一行 ⇒ 输入区白吃两行高度）。只读提示已并进底部条（§2 D）。 -->
         <div class="composer-row">
+          <textarea id="prompt" rows="1" placeholder="发消息…（Shift+Enter 换行；/ 调命令）" spellcheck="false"></textarea>
           <label class="select" title="模型">
             <span class="sr">模型</span>
             <select id="model-select"><option value="">模型…</option></select>
