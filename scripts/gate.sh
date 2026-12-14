@@ -169,6 +169,10 @@ case "$MODE" in
     run_step "session-owner" 180 node "$HUB/test/session-owner.mjs"
     # 相对 sessionFile 归一（2026-12-13 用户报：交接后原会话网页空白 = /history 退 RPC 超时）
     run_step "session-file-path" 120 node "$HUB/test/session-file-path.mjs"
+    # install/uninstall 安装面（2026-12-14：此前不在门里，`PI_HUB_UPLOAD_DIR` 夹具泄漏红很久没人看见）
+    run_step "install" 600 node "$HUB/test/install.mjs"
+    # update-check 纯单测（当前版 notes 取自本机 CHANGELOG 段；v0.49.1 段落曾无 bullet 条目）
+    run_step "update-check" 180 node "$HUB/test/update-check.mjs"
     # 删除会话后「立刻读」必须读到真相（3 s 扫描缓存失效）：2026-12-13 用户报「删了列表还有它」
     run_step "web-delete" 180 node "$HUB/test/web-delete.mjs"
     # peek-mode-r1 的唯一行为面判据（viewer 不 spawn / 锁守卫与锁残骸 / 接管现读 / 409 ⇔ attach 同源）：

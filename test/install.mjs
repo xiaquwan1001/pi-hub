@@ -97,6 +97,8 @@ function makeEnv(label) {
   delete env.PI_HUB_EXTRA_SESSION_DIRS;
   delete env.PI_HUB_UPDATE_CMD;
   delete env.PI_HUB_ALLOW_SELF_UPDATE;
+  // 宿主 hub 会话常把 PI_HUB_UPLOAD_DIR 带进环境（= 真上传根）：不删会把「默认落盘根」断言带偏。
+  delete env.PI_HUB_UPLOAD_DIR;
   const box = {
     root,
     env,
