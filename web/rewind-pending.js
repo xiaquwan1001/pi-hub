@@ -74,14 +74,17 @@ export function planRewind(input = {}) {
  * 发送前要不要先 fork（纯函数）。
  * - 没有 pending ⇒ `sendOnly`（普通发送，一条都不多）；
  * - pending 属于**别的**会话（用户中途切了会话）⇒ `sendOnly` + `dropped:true`：绝不能跨会话 fork；
+ * - pending 属于当前会话**且正在生成** ⇒ `blocked`（与点击侧的守卫同口径：fork 会抢同一会话；
+ *   arm 之后别端/本端又开了流式也算，复核 P2-1：原来只挡点击侧，发送侧没落点）；
  * - pending 属于当前会话 ⇒ `forkThenSend`，锚点用它自己记的 `entryId`（不是 `userIndex`，也不重算）。
- * @param {{pending?: object|null, sessionId?: string|null}} input
- * @returns {{action: "sendOnly"|"forkThenSend", entryId: string|null, dropped: boolean}}
+ * @param {{pending?: object|null, sessionId?: string|null, streaming?: boolean}} input
+ * @returns {{action: "sendOnly"|"forkThenSend"|"blocked", entryId: string|null, dropped: boolean}}
  */
 export function planRewindSend(input = {}) {
-  const { pending = null, sessionId = null } = input ?? {};
+  const { pending = null, sessionId = null, streaming = false } = input ?? {};
   if (!pending?.entryId) return { action: "sendOnly", entryId: null, dropped: false };
   if (!sessionId || pending.sessionId !== sessionId) return { action: "sendOnly", entryId: null, dropped: true };
+  if (streaming) return { action: "blocked", entryId: pending.entryId, dropped: false };
   return { action: "forkThenSend", entryId: pending.entryId, dropped: false };
 }
 
@@ -217,12 +220,16 @@ export function linkRewindFork(fork) {
 export async function applyRewindBeforeSend({
   pending = pendingRewind(),
   sessionId = state.sessionId,
+  streaming = state.streaming === true,
   fork = rewindFork,
 } = {}) {
-  const plan = planRewindSend({ pending, sessionId });
+  const plan = planRewindSend({ pending, sessionId, streaming });
   if (plan.action === "sendOnly") {
     if (plan.dropped) clearPendingRewind(pending.sessionId);
     return { ok: true, action: "sendOnly", sessionId, dropped: plan.dropped };
+  }
+  if (plan.action === "blocked") {
+    return { ok: false, action: "blocked", sessionId, pending, error: new Error(REWIND_BUSY_HINT) };
   }
   if (typeof fork !== "function") {
     return { ok: false, action: "failed", sessionId, pending, error: new Error("回滚落地未接线") };

@@ -387,7 +387,9 @@ export async function send() {
     // fork 失败/被拒 ⇒ 文本与 pending 都保留、这条不发（对齐安卓 editResendPlan 的失败回填）。
     const rewind = await applyRewindBeforeSend();
     if (!rewind.ok) {
-      showError(`回滚失败：${rewind.error?.message ?? "分叉失败"}（输入框里的文字还在，pending 也还在）`);
+      // `blocked` = 生成中不许 fork（复核 P2-1：arm 之后别端又开了流式也算），文案与点击侧同源。
+      const hint = rewind.action === "blocked" ? rewind.error.message : `回滚失败：${rewind.error?.message ?? "分叉失败"}`;
+      showError(`${hint}（输入框里的文字还在，pending 也还在）`);
       return;
     }
     const id = await ensureSession();

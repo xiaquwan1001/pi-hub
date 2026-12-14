@@ -520,6 +520,16 @@ function pureChecks(h) {
   check("pure：planRewindSend 本会话 pending ⇒ forkThenSend（锚 = entryId）", JSON.stringify(r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1" })) === '{"action":"forkThenSend","entryId":"e1","dropped":false}');
   check("pure：planRewindSend 别的会话的 pending ⇒ sendOnly + dropped", r.planRewindSend({ pending: { sessionId: "s0", entryId: "e1" }, sessionId: "s1" }).dropped === true);
   check("pure：planRewindSend 没有 pending ⇒ sendOnly", r.planRewindSend({ pending: null, sessionId: "s1" }).action === "sendOnly");
+  // 复核 P2-1：只拦点击侧不够——arm 之后生成中再点发送也要拦（否则会在流式中 fork + 切会话）
+  check(
+    "pure：planRewindSend 生成中 ⇒ blocked（与点击侧同口径）",
+    r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", streaming: true }).action === "blocked",
+    JSON.stringify(r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", streaming: true })),
+  );
+  check(
+    "pure：planRewindSend 其余原样（生成中 + 别的会话的 pending ⇒ 仍 sendOnly/dropped）",
+    r.planRewindSend({ pending: { sessionId: "s0", entryId: "e1" }, sessionId: "s1", streaming: true }).action === "sendOnly",
+  );
   check("pure：rewindChipLabel 丢弃条数为 0 时省略那一段", r.rewindChipLabel({}, 0) === "将从这里开新分支 · 取消");
   check("pure：rewindChipLabel 带丢弃条数 + 轮数", r.rewindChipLabel({}, 5, 2) === "将从这里开新分支 · 之后 5 条（含 2 轮提问）不进新分支 · 取消", r.rewindChipLabel({}, 5, 2));
   check("pure：rewindChipLabel 只给条数时也不漏条数", r.rewindChipLabel({}, 5).includes("之后 5 条") && !r.rewindChipLabel({}, 5).includes("轮提问"));
@@ -654,6 +664,19 @@ async function selftest() {
     const ok = red.length > 0;
     if (!ok) failures++;
     console.log(`${ok ? "PASS" : "FAIL"} [阴对②] 去掉会话一致性校验 ⇒ W4 判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
+  }
+
+  // ③ 生成中发送不拦（复核 P2-1）：把 `streaming` 分支去掉 ⇒ 纯函数两条必红
+  {
+    const web = copyWeb();
+    patch(web, "rewind-pending.js", '  if (streaming) return { action: "blocked", entryId: pending.entryId, dropped: false };\n', "");
+    const h = await makeHarness(web);
+    current = [];
+    pureChecks(h);
+    const red = failuresOf(current);
+    const ok = red.length > 0;
+    if (!ok) failures++;
+    console.log(`${ok ? "PASS" : "FAIL"} [阴对③] 生成中发送不拦（P2-1 回归）⇒ 纯函数判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
   }
 }
 
