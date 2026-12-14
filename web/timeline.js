@@ -14,6 +14,7 @@ import { api, showError, toast } from "./net.js";
 import { patchItem, renderMessages } from "./messages.js";
 import { isPinned } from "./compose.js";
 // R4 互斥（PLAN web-scroll-anchor-r1）：跳转 / prepend 恢复 / 进度轨手势期间，Restore 与折叠补偿都跳过（同安卓 barActive）。
+import { followGateTransition } from "./scroll-anchor.js";
 import { anchorGate, forgetReadAnchor, withoutAnchor } from "./scroll-anchor.js";
 // 「↑ 最早 / ↓ 最新」行的显隐（jump-reach-r2）：判据纯函数在模型层，DOM 副作用与合帧在 jump-row.js。
 import { refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
@@ -773,8 +774,13 @@ export function bindTimeline() {
     // 此刻 gap>32 不等于「用户上滑」——只有 scrollTop 真的变小才失跟，否则保持原状态。
     const top = box.scrollTop;
     const prev = state.lastScrollTop;
-    if (isPinned(box)) state.pinned = true;
-    else if (top < prev - 2) state.pinned = false;
+    // 复核 P2-2（安卓 `FollowGate` 口径）：「贴底」本身不是意图。旧写法 `if (isPinned(box)) pinned = true`
+    // 会在**任何** scroll 事件（包括内容增长引起的被动 scroll、重画后的纠正）上、用 32px 容差重新开闸
+    // ⇒ 用户距底 20px 时正因为生成而被动滚一下，就被判成「想跟最新」；这也正是「生成过程反复被拽到底部」
+    // 的另一半根因。现在只有 **scrollTop 真的变大（用户主动往下滚）且贴底** 才开闸。
+    // 迁移规则见 `scroll-anchor.js#followGateTransition`（纯函数，矩阵在 test/web-model.mjs）：
+    // 只有「用户主动往下滚 + 真贴底」才开闸；往上滚无条件失跟；被动 scroll（top 没动）不改状态。
+    state.pinned = followGateTransition({ top, prev, atBottom: isPinned(box), pinned: state.pinned });
     state.lastScrollTop = top;
     $("btn-jump").hidden = state.pinned;
     // 「↑ 最早」的显隐跟着滚动位置重算（合帧，不每帧写 DOM）：全量在手后滚下去也要回来

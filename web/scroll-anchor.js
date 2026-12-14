@@ -25,6 +25,29 @@ export const FOLD_GROWTH_MIN_PX = 1;
 export const FOLD_CONVERGE_PX = 2;
 
 /**
+ * 跟随闸的**状态迁移**（复核 L-SA-REVIEW P2-2；纯函数，单测 `test/web-model.mjs`）。
+ *
+ * 安卓 `FollowGate` 的口径是「**只有用户意图**能改 following」：`isPinned` 只是「现在离底多近」，
+ * 不是意图。旧写法 `if (isPinned(box)) pinned = true` 会在任何 scroll 事件（内容增长的被动 scroll、
+ * 重画后的纠正、亚像素抖动）上、用 32px 容差重新开闸 ⇒ 用户停在距底 20px 看东西，下一张工具卡就把人
+ * 拽到底部（用户 2026-12-14：「ai生成工作过程的时候会话焦点不断被拉到底部」）。
+ *
+ * - 用户主动**往下滚**且真贴底 ⇒ 开闸（`true`）；
+ * - 用户主动**往上滚**（越过 2px）⇒ 关闸（`false`）；
+ * - 其余（scrollTop 几乎没动 = 被动 scroll）⇒ **原样不动**（`pinned` 不变）。
+ * @param {{top:number, prev:number, atBottom:boolean, pinned:boolean, thresholdPx?:number}} input
+ * @returns {boolean} 迁移后的 `pinned`
+ */
+export function followGateTransition({ top = 0, prev = 0, atBottom = false, pinned = false, thresholdPx = 2 } = {}) {
+  const t = Number(top) || 0;
+  const p = Number(prev) || 0;
+  const eps = Math.max(0, Number(thresholdPx) || 0);
+  if (t > p + eps) return atBottom ? true : pinned; // 用户往下滚：贴底才开闸，否则保持
+  if (t < p - eps) return false; // 用户往上滚：无条件失跟
+  return pinned; // 被动 scroll：不动
+}
+
+/**
  * 内容变化之后要不要把阅读焦点纠回去（R1/R2/R4 的唯一裁决，纯函数，单测 `test/web-model.mjs`）。
  *
  * - `anchor`：内容变化**前**记下的阅读锚（`{entryId|itemKey, offsetPx}`；没有就不锚）；

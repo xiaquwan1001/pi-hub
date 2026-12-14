@@ -734,12 +734,11 @@ export function scrollToBottom() {
  */
 export function relocateFor(reason, { grewByBlock = false } = {}) {
   if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;
-  // R2 / 安卓 FollowGate：**程序化滚动不许重新武装跟随闸**。`scrollToBottom` 会置 `pinned = true`，
-  // 旧实现于是把「一次自动贴底」变成「用户想看最新」—— 生成过程中每来一张新工具卡都再贴一次，
-  // 用户上翻的意图被抹掉（2026-12-14 用户：「ai生成工作过程的时候会话焦点不断被拉到底部」）。
-  const wasPinned = state.pinned;
+  // R2 / 安卓 FollowGate：**程序化滚动不许重新武装跟随闸**。
+  // 这里**不需要**再存/还原 `state.pinned`：`shouldRelocate` 对 block/turnEnd 已经要求 pinned 本来就为真，
+  // 所以 `scrollToBottom()` 把它置 true 是个恒等操作（复核 P2-1：旧写的 `const wasPinned = …; …; state.pinned = wasPinned`
+  // 是 no-op，删掉仍全绿；而且将来若给 `"user"` 加上调用者，那行会把“用户主动跟最新”静默还原成 false）。
   scrollToBottom();
-  state.pinned = wasPinned;
   return true;
 }
 

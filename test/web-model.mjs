@@ -112,7 +112,7 @@ import {
   workspacePreviewLimit,
 } from "../web/model.js";
 import { olderBannerVisible, rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
-import { compensationFor, foldGrowthTrusted, readAnchorAction } from "../web/scroll-anchor.js";
+import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../web/scroll-anchor.js";
 import { workspaceHitGroups } from "../web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1644,8 +1644,29 @@ function compensationChecks(fn, sink) {
     fn(600, 900).rollback === true && fn(NaN, null).px === 0 && fn(600, "x").px === 0);
 }
 
+/** `followGateTransition` 的矩阵（复核 L-SA-REVIEW P2-2：跟随闸的状态迁移）。 */
+function followGateChecks(fn, sink) {
+  const T = (input) => fn(input);
+  sink("followGate：被动 scroll（scrollTop 没动）+ 贴底 ⇒ 不改变 pinned（旧写法会在这里开到 true）",
+    T({ top: 1200, prev: 1200, atBottom: true, pinned: false }) === false);
+  sink("followGate：被动 scroll + 离底 ⇒ 不改变 pinned（已是 true 也不许关）",
+    T({ top: 1200, prev: 1200, atBottom: false, pinned: true }) === true);
+  sink("followGate：用户往下滚 + 真贴底 ⇒ 开闸（唯一开闸形态）",
+    T({ top: 1300, prev: 1200, atBottom: true, pinned: false }) === true);
+  sink("followGate：用户往下滚但没贴底 ⇒ 保持原状态（不许靠 32px 容差开闸）",
+    T({ top: 1300, prev: 1200, atBottom: false, pinned: false }) === false
+      && T({ top: 1300, prev: 1200, atBottom: false, pinned: true }) === true);
+  sink("followGate：用户往上滚（越过 2px）⇒ 无条件失跟",
+    T({ top: 1100, prev: 1200, atBottom: true, pinned: true }) === false);
+  sink("followGate：亚像素抖动（±2px 内）⇒ 不动；坏入参不抛",
+    T({ top: 1201, prev: 1200, atBottom: true, pinned: false }) === false
+      && T({ top: 1199, prev: 1200, atBottom: true, pinned: true }) === true
+      && T() === false);
+}
+
 readAnchorChecks(readAnchorAction, check);
 compensationChecks(compensationFor, check);
+followGateChecks(followGateTransition, check);
 
 /** `foldGrowthTrusted`：实测位移与组体高度变化的合法性（安卓 expandGrowthMatchesMeasured 的 web 对应物）。 */
 check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；坏入参不抛",
@@ -1665,7 +1686,17 @@ if (SELFTEST) {
     if (!Number.isFinite(residual) || Math.abs(residual) <= 2) return { px: 0, second: false, rollback: false };
     return { px: growth, second: false, rollback: false }; // 旧形状：第二笔又按期望值补一遍
   };
+  const legacyFollowGate = ({ atBottom = false, pinned = false } = {}) => (atBottom ? true : pinned);
   const controls = [
+    {
+      label: "followGate 旧写法「只要 isPinned 就开闸」（P2-2 回归）",
+      run: () => {
+        const red = [];
+        followGateChecks(legacyFollowGate, (name, ok) => { if (!ok) red.push(name); });
+        return red;
+      },
+      core: "被动 scroll（scrollTop 没动）+ 贴底 ⇒ 不改变 pinned",
+    },
     {
       label: "readAnchorAction 只认「有没有锚点」（不看贴底/用户上滑/互斥）",
       run: () => {

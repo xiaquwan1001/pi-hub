@@ -1868,7 +1868,6 @@ const TOOLCARD_SNAPS_ROOT = SELFTEST
     "  if (created) scrollToBottom();",
   )
   : null;
-
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
