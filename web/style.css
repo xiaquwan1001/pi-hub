@@ -901,7 +901,8 @@ body.creating-session .group-new {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px 12px 4px;
+  /* web-fix-r2 P7：底部留出浮起胶囊（28px）+ 间距，末行永远能滚到胶囊上方（可达性判据 P7-c） */
+  padding: 12px 12px 48px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1489,41 +1490,53 @@ body.creating-session .group-new {
   }
 }
 
-/* 跳转条（WJ / client-intent-r1）：两颗胶囊是流内元素，随内容区一起排布，不再 absolute 盖住正文/输入区。
-   两条**分开**的整条：`#jump-oldest-row` 在消息区之上（I-1，意图向上）、`#jump-row` 在消息区之下（I-2，
-   意图向下）—— R1 方向一致，上意图不许贴底（2026-12-14 用户报「↑ 最早 贴在左下」）。
-   左右 padding 与 `.messages` 的 12px 对齐。
-   web-layout-r1 §2 B/D 起每条**两件并排**（B：↑ 最早 + 加载更早；D：只读提示 + ↓ 最新）：
-   纵向留白放在子元素（`.jump` / `.peek-note`）的 margin 上，**不放行容器的 padding** ——
-   两件都 hidden 时整条高度必须是 0，不能再白占一行（本批的棘轮判据之一）。 */
+/* 跳转条（client-intent-r1 I-1/I-2；web-fix-r2 P7 真悬浮）：行容器 position:absolute（相对 .app 内容列，
+   **禁 fixed**）+ height:0 + pointer-events:none —— 不占纵向空间、不偷滚动手势/选字；胶囊 `.jump` 自身
+   pointer-events:auto。行容器 top/bottom 由 jump-row.js#positionJumpRow 按实测几何写入行内样式
+   （上意图贴消息区上沿、下意图贴 composer 上方，R1 方向一致）。
+   宿主槽位不变：`#jump-oldest-row` 仍在 `#messages` 之前（I-1）、`#jump-row` 仍在 `#messages` 与 composer
+   之间（I-2）。非激活态不可见（胶囊 hidden 即不渲染）；`.messages` 的 padding-bottom 让末行能滚出胶囊之外。 */
 .jump-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-end;
   gap: 8px;
   padding: 0 12px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 11;
 }
 
 .jump-row[hidden] {
   display: none;
 }
 
-/* 「↑ 最早」的宿主整条（I-1）：顶边整条**占位**，不浮动、不 fixed —— 只调对齐与上下留白，
-   不许出现 position:absolute/fixed（那会浮到正文上，R3）。 */
+/* 「↑ 最早」宿主行（I-1）：只调对齐（top 由 JS 实测写入）；上意图永远锚在消息区上沿。 */
 .jump-oldest-row {
   justify-content: flex-start;
 }
 
+/* 「↓ 最新」宿主行（I-2）：bottom 由 JS 实测写入；胶囊靠右底对齐（零高容器里向上溢出）。 */
+.jump-row:not(.jump-oldest-row) {
+  align-items: flex-end;
+}
+
 .jump {
   flex: none;
+  pointer-events: auto;
   border: 1px solid var(--line);
   background: var(--bg-raise);
   color: var(--fg);
   border-radius: 999px;
   padding: 4px 12px;
-  margin: 6px 0;
+  margin: 0;
   font-size: 12px;
   cursor: pointer;
+  transition: opacity 0.16s ease;
 }
 
 /* 「↑ 最早」在本行里停左侧（与旧版左对齐观感一致）；只剩它自己时也不往右挤。 */
@@ -1727,11 +1740,11 @@ body.creating-session .group-new {
   text-overflow: ellipsis;
 }
 
-/* 只读提示（peek-mode-r1）：web-layout-r1 §2 D 起与「↓ 最新」同一条（`#jump-row`：左文案、右胶囊），
-   不再在输入区上方单占一行。长文案省略号截断（不换行 ⇒ 条高永远一行）。 */
+/* 只读提示（peek-mode-r1；web-fix-r2 P7 搬出 `#jump-row`）：长文案不能跟着浮 ⇒ footer.composer 内一条
+   流内行（空串 hidden ⇒ 高度 0）。长文案省略号截断（不换行 ⇒ 条高永远一行）。 */
 .peek-note {
-  flex: 1 1 auto;
-  margin: 6px 0;
+  flex: none;
+  margin: 0;
   min-width: 0;
   text-align: left;
   font-size: 12px;
@@ -2673,7 +2686,7 @@ body.creating-session .group-new {
 
 @media (min-width: 760px) {
   .messages {
-    padding: 16px max(16px, calc((100% - 900px) / 2));
+    padding: 16px max(16px, calc((100% - 900px) / 2)) 48px;
   }
   .msg.user .bubble {
     max-width: 70%;
@@ -2751,7 +2764,7 @@ body.creating-session .group-new {
   }
 
   .messages {
-    padding: 20px max(20px, calc((100% - 860px) / 2));
+    padding: 20px max(20px, calc((100% - 860px) / 2)) 48px;
   }
 
   .composer {
@@ -2985,7 +2998,7 @@ body.creating-session .group-new {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin: 6px 0 6px auto;
+  margin: 0 0 0 auto;
   min-width: 0;
 }
 

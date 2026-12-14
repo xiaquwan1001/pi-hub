@@ -134,15 +134,31 @@ check("D 表格容器不再越界（`.md .table-wrap` 有 max-width:100%，横�
 check("D 本 lane 没有改生成侧（markdown.js 的 splitRow 保护归 L-MD）",
   typeof read("web/markdown.js") === "string");
 
-// ---------- 6) 本 lane 的边界：jump 面板（`#jump-oldest-row`/`#jump-row`/`#peek-note`）一字未动 ----------
+// ---------- 6) L-FLOAT（web-fix-r2 P7）接管后的新形态：jump 面板真悬浮、`#peek-note` 搬出 `#jump-row` ----------
 const jumpOldestRow = regionOf(html, '<div id="jump-oldest-row"', "</div>");
 const jumpRow = regionOf(html, '<div id="jump-row"', '<footer class="composer">');
-check("B 边界：`#jump-oldest-row` 仍是两条胶囊的单一整行（留 L-FLOAT）",
+const composerHtml = regionOf(html, '<footer class="composer">', "</footer>");
+check("B 边界：`#jump-oldest-row` 仍是两条胶囊的单一整行（I-1 槽位不动）",
   jumpOldestRow.includes('id="btn-jump-oldest"') && jumpOldestRow.includes('id="history-more"'));
-check("B 边界：`#peek-note` 仍在 `#jump-row` 内（留 L-FLOAT）",
-  jumpRow.includes('id="peek-note"') && jumpRow.includes('id="btn-jump"'));
-check("B 边界：两条跳转条仍是流内整条（`.jump-row` 没有 position:absolute/fixed）",
-  !/\.jump-row\s*\{[^}]*position:\s*(absolute|fixed)/.test(css));
+check("P7：`#jump-row` 只剩「↓ 最新」，`#peek-note` 已搬出（不得与胶囊同容器）",
+  jumpRow.includes('id="btn-jump"') && !jumpRow.includes('id="peek-note"'));
+check("P7：`#peek-note` 住 `footer.composer` 内的流内行（长文案不跟着浮）",
+  composerHtml.includes('id="peek-note"') && composerHtml.includes('class="peek-note"'));
+check("P7：`.jump-row` 真悬浮（position:absolute + height:0 + pointer-events:none，禁 fixed）",
+  (() => {
+    const body = ruleBody(".jump-row");
+    return /position:\s*absolute/.test(body)
+      && !/position:\s*fixed/.test(body)
+      && /height:\s*0/.test(body)
+      && /pointer-events:\s*none/.test(body);
+  })(), ruleBody(".jump-row").trim());
+check("P7：胶囊自身 pointer-events:auto（容器不吃事件、胶囊可点）",
+  /pointer-events:\s*auto/.test(ruleBody(".jump")));
+check("P7：`.messages` 预留 padding-bottom 使末行能滚出胶囊（≥ 36px）", (() => {
+  const base = ruleBody(".messages");
+  const m = base.match(/padding:\s*[^;]*?\b(\d+)px\s*;/);
+  return Boolean(m) && Number(m[1]) >= 36;
+})(), ruleBody(".messages").trim());
 
 console.log(failures ? `\nWEB-CSS-FIX: FAIL (${failures})` : "\nWEB-CSS-FIX: OK");
 process.exit(failures ? 1 : 0);

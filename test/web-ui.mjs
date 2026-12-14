@@ -563,8 +563,14 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("执行中发送显式声明 streamingBehavior=followUp", /if \(state\.streaming\) body\.streamingBehavior = "followUp";/.test(sendBody) || sendBody.includes('streamingBehavior = "followUp"'));
   // 滚动监听不能因为内容变长（scrollTop 没变小）就失跟
   const listener = app.slice(app.indexOf('$("messages").addEventListener("scroll"'), app.indexOf('$("btn-jump").addEventListener'));
-  check("滚动监听按方向判定失跟（top < prev - 2）", /top < prev - 2/.test(listener));
-  check("滚动监听不再无条件 state.pinned = isPinned(...)", !/state\.pinned = pinned;/.test(listener));
+  check(
+    "滚动监听走跟随闸纯函数 followGateTransition（只有主动下滚且贴底才开闸，见 web-model 矩阵）",
+    /followGateTransition\(\{\s*top,\s*prev,\s*atBottom:\s*isPinned\(box\),\s*pinned:\s*state\.pinned\s*\}\)/.test(listener),
+  );
+  check(
+    "滚动监听不再用 32px 容差直接开闸（旧 if (isPinned(box)) state.pinned = true）",
+    !/if \(isPinned\(box\)\) state\.pinned = true;/.test(listener) && !/state\.pinned = pinned;/.test(listener),
+  );
   check("scrollToBottom 同步 lastScrollTop", /state\.lastScrollTop = box\.scrollTop;/.test(app));
 }
 
@@ -1208,9 +1214,10 @@ if (process.argv.includes("--selftest")) {
     pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl("),
   );
   check(
-    "过程组：开合口径与思考块同源（foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
-    /foldOpenFor\(\{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(streaming\),/.test(pg)
-      && messagesSrc.includes("foldedAll: processFoldedNow()"),
+    "过程组：开合口径与思考块同源（resolveFoldOpen → foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
+    /resolveFoldOpen\(refs\.group\.dataset\.key, \{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(streaming\),/.test(pg)
+      && messagesSrc.includes("foldedAll: processFoldedNow()")
+      && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })"),
   );
   check(
     "过程组：程序化改 open 不算用户操作（沿用 setDetailsOpen 的 dataset.auto 隔离）",
@@ -1242,6 +1249,7 @@ if (process.argv.includes("--selftest")) {
 
 // W3「收起全部过程」：菜单项真存在、文案由纯函数取反、流式新块不重开
 {
+  const messagesSrc = read("web/messages.js");
   check("⋯ 菜单有「收起全部过程」入口", /id="btn-process-fold"[^>]*>收起全部过程</.test(html));
   check(
     "menu 文案走 processFoldLabel（收起全部过程 ↔ 展开全部过程）",
@@ -1252,8 +1260,10 @@ if (process.argv.includes("--selftest")) {
     /processFolded: "pihub\.processFolded"/.test(app) && app.includes("parseProcessFolded(store(STORE_KEYS.processFolded))") && app.includes("setProcessFolded(state.processFolded, state.sessionId, folded)"),
   );
   check(
-    "patchBlock 的思考块/工具卡展开都过 foldOpenFor 闸门（流式新块不重开）",
-    (app.match(/foldOpenFor\(\{/g) ?? []).length >= 2 && !app.includes('dataset.touched !== "1") setDetailsOpen'),
+    "patchBlock 的思考块/工具卡展开都过折叠闸门（resolveFoldOpen → foldOpenFor，流式新块不重开）",
+    (messagesSrc.match(/resolveFoldOpen\(/g) ?? []).length >= 2
+      && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })")
+      && !messagesSrc.includes('dataset.touched !== "1") setDetailsOpen'),
   );
 }
 
@@ -1601,19 +1611,12 @@ if (process.argv.includes("--selftest")) {
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
   check("切会话先清旧流与旧提示", /setStreamingUi\(false\);\s*\n\s*\/\/[^\n]*\n\s*state\.claimedFor = null;\s*\n\s*applyPeek\(null\);/.test(sessionsSrc));
 
-  // 3) 提示行：web-layout-r1 §2 D 起在底部条 `#jump-row` 内（与 ↓ 最新同排），文案空就 hidden
-  // web-layout-r1 §2 D：只读提示不再在输入区上方单占一行，与「↓ 最新」同住底部条 `#jump-row`
-  // （左文案省略号截断、右胶囊）。判据从「紧贴 textarea 上方」改成「在 D 条内且与 ↓ 最新同排」。
+  // 3) 提示行（web-fix-r2 P7）：长文案不能跟着浮 ⇒ 搬出 `#jump-row`，住 footer.composer 内一条流内行；
+  // 与 ↓ 最新**不得同容器**（判据从「在 D 条内同排」改成「在 composer 内且不在 D 条内」，空串 hidden）。
   check(
-    "index.html：#peek-note 在 #jump-row（D 条）内、与 ↓ 最新同一行",
-    /<div id="jump-row" class="jump-row">(?:[\s\S]*?)<p id="peek-note" class="peek-note" hidden><\/p>\s*(?:<!--[\s\S]*?-->\s*)*<button id="btn-jump"/.test(html),
+    "index.html：#peek-note 在 footer.composer 内（流内行，空串 hidden）",
+    /<footer class="composer">(?:[\s\S]*?)<p id="peek-note" class="peek-note" hidden><\/p>(?:[\s\S]*?)<\/footer>/.test(html),
   );
-  check("提示行不在 footer.composer 内（已并进底部条，不再占输入区一行）", (() => {
-    const from = html.indexOf('<footer class="composer">');
-    const to = html.indexOf("</footer>");
-    const at = html.indexOf('id="peek-note"');
-    return from > 0 && at > 0 && (at < from || at > to);
-  })());
   check("applyPeek 落文案：空串就 hidden", peekFn.includes("note.textContent = peek?.note") && peekFn.includes("note.hidden = !peek?.note"));
   check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
 
@@ -1737,11 +1740,14 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
 
-  // ② 两颗按钮不再是绝对定位：所有 `.jump*` 规则都不许 position:absolute
+  // ② 真悬浮（web-fix-r2 P7）：`.jump-row` 允许 position:absolute（零高浮层），所有 `.jump*` 禁 position:fixed
   const jumpRules = css.match(/(?:^|\n)\.jump[\w-]*(?:\s*:[^{]+)?\s*\{[^}]*\}/g) ?? [];
   check(
-    "跳转按钮不再是绝对定位（.jump* 规则无 position:absolute）",
-    jumpRules.length >= 2 && jumpRules.every((rule) => !/position\s*:\s*absolute/.test(rule)),
+    "跳转行容器禁 position:fixed（.jump* 规则无 fixed）；`.jump-row` 为 absolute 零高浮层",
+    jumpRules.length >= 2
+      && jumpRules.every((rule) => !/position\s*:\s*fixed/.test(rule))
+      && /\.jump-row\s*\{[^}]*position:\s*absolute/.test(css)
+      && /\.jump-row\s*\{[^}]*height:\s*0/.test(css),
     `${jumpRules.length} 条 .jump* 规则`,
   );
 
@@ -1754,16 +1760,27 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   const oldestRowHtml = oldestRowAt >= 0 && oldestRowClose > oldestRowAt ? html.slice(oldestRowAt, oldestRowClose) : "";
   const messagesAt = html.indexOf('<main id="messages"');
   check(
-    "#jump-row 是流内容器（D 条两件：只读提示 + ↓ 最新），位置在 #messages 与 composer 之间",
+    "#jump-row 是 I-2 宿主槽位（D 条只剩 ↓ 最新），位置仍在 #messages 与 composer 之间",
     /<div id="jump-row" class="jump-row">/.test(html)
       && rowHtml.includes('id="btn-jump"')
-      && rowHtml.includes('id="peek-note"')
+      && !rowHtml.includes('id="peek-note"')
       && !rowHtml.includes('id="btn-jump-oldest"')
       && messagesAt >= 0 && messagesAt < rowAt
       && rowAt < html.indexOf('<footer class="composer">'),
   );
   check(
-    "I-1 「↑ 最早」的宿主整条 #jump-oldest-row 在 #messages **之前**（top × 整条占位）且与「加载更早」同条",
+    "提示行已搬出 #jump-row（不得与 ↓ 最新胶囊同容器，长文案不跟着浮）",
+    (() => {
+      const rowEnd = rowAt >= 0 ? html.indexOf("</div>", rowAt) : -1;
+      const at = html.indexOf('id="peek-note"');
+      const inRow = rowAt >= 0 && rowEnd > rowAt && at > rowAt && at < rowEnd;
+      const from = html.indexOf('<footer class="composer">');
+      const to = html.indexOf("</footer>");
+      return at > 0 && !inRow && from > 0 && at > from && at < to;
+    })(),
+  );
+  check(
+    "I-1 「↑ 最早」的宿主整条 #jump-oldest-row 在 #messages **之前**（槽位不动、真悬浮）且与「加载更早」同条",
     /<div id="jump-oldest-row" class="jump-row jump-oldest-row">/.test(html)
       && oldestRowHtml.includes('id="btn-jump-oldest"')
       && oldestRowHtml.includes('id="btn-load-history"')
@@ -1781,8 +1798,17 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   );
   const oldestRowRule = css.match(/(?:^|\n)\.jump-oldest-row\s*\{[^}]*\}/)?.[0] ?? "";
   check(
-    "I-1 宿主整条不浮动（.jump-oldest-row 无 position:absolute/fixed，不盖正文）",
-    oldestRowRule.length > 0 && !/position\s*:\s*(?:absolute|fixed)/.test(oldestRowRule),
+    "I-1 槽位钉新形态：行容器零高真悬浮（.jump-row absolute + height:0；.jump-oldest-row 不 fixed/static）",
+    oldestRowRule.length > 0
+      && !/position\s*:\s*(?:fixed|static)/.test(oldestRowRule)
+      && /\.jump-row\s*\{[^}]*position:\s*absolute/.test(css)
+      && /\.jump-row\s*\{[^}]*height:\s*0/.test(css),
+  );
+  check(
+    "两条行容器都不许 position:static（新形态是 absolute 零高浮层，不是流内整条）",
+    /\.jump-row\s*\{[^}]*position:\s*absolute/.test(css)
+      && !/\.jump-row\s*\{[^}]*position:\s*static/.test(css)
+      && !/\.jump-oldest-row\s*\{[^}]*position:\s*static/.test(css),
   );
   /** 元素块内部首行（去掉开标签后第一个非空行）：标记必须落在这个位置（INTENT.md §4）。 */
   const innerFirstLine = (slice) => {
@@ -1862,12 +1888,12 @@ if (process.argv.includes("--selftest")) {
   const controls = [
     {
       field: "css",
-      needle: "跳转按钮不再是绝对定位",
-      mutate: (text) => text.replace(".jump {", ".jump {\n  position: absolute;"),
+      needle: "跳转行容器禁 position:fixed",
+      mutate: (text) => text.replace(".jump {", ".jump {\n  position: fixed;"),
     },
     {
       field: "html",
-      needle: "#jump-row 是流内容器",
+      needle: "#jump-row 是 I-2 宿主槽位",
       // 旧形状：底部条没有 id（`#jump-row` 这个槽位不存在）
       mutate: (text) => text.replace('<div id="jump-row" class="jump-row">', '<div class="jump-row">'),
     },
@@ -1883,7 +1909,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "D 条两件：只读提示 + ↓ 最新",
+      needle: "#jump-row 是 I-2 宿主槽位",
       // 旧形状：两颗按钮又共用一个底部整条（上意图贴底）
       mutate: (text) =>
         text.replace(
@@ -1892,9 +1918,22 @@ if (process.argv.includes("--selftest")) {
         ),
     },
     {
+      field: "html",
+      needle: "提示行已搬出 #jump-row",
+      // 旧形状（web-layout-r1 §2 D）：只读提示塞回 `#jump-row`，与 ↓ 最新胶囊同容器
+      mutate: (text) =>
+        text
+          .replace('        <p id="peek-note" class="peek-note" hidden></p>\n', "")
+          .replace(
+            '<div id="jump-row" class="jump-row">\n        <!-- intent:I-2 -->\n        <button id="btn-jump"',
+            '<div id="jump-row" class="jump-row">\n        <!-- intent:I-2 -->\n        <p id="peek-note" class="peek-note" hidden></p>\n        <button id="btn-jump"',
+          ),
+    },
+    {
       field: "css",
-      needle: "I-1 宿主整条不浮动",
-      mutate: (text) => text.replace(".jump-oldest-row {\n  justify-content: flex-start;", ".jump-oldest-row {\n  position: fixed;\n  justify-content: flex-start;"),
+      needle: "I-1 槽位钉新形态",
+      // 旧形状：行容器改回 position:static（占位横条回来了）
+      mutate: (text) => text.replace(".jump-row {\n  position: absolute;", ".jump-row {\n  position: static;"),
     },
     {
       field: "html",

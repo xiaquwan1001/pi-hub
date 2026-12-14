@@ -94,13 +94,11 @@
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
-      <!-- 「更早」条（client-intent-r1 I-1 的宿主整条，槽位 top × 整条占位）：意图向上 ⇒ 锚在消息区
-           **之上**，不浮动（不用 position:absolute/fixed，不盖正文）。
-           web-layout-r1 §2 B（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：原来「↑ 最早」与
-           「加载更早（N/M）」各占一条，现在**同一条两件** —— 左「↑ 最早」（回会话最早）、右「加载更早」
-           （历史分页 X5，prepend 后锚定当前阅读位置）。
-           两件各自按自己的判据 hidden（`jumpOldestVisibility` 与 `historyHasMore`，判据一字未改）；
-           都 hidden 时整条高度为 0，不再白占一行（所以这一条自己没有 hidden 开关）。 -->
+      <!-- 「更早」条（client-intent-r1 I-1 的宿主槽位，top × 整条；web-fix-r2 P7 真悬浮）：宿主位置仍在
+           `#messages` 之前（槽位不动），行容器零高、pointer-events:none、position:absolute 相对内容列
+           （**不是 fixed**），胶囊自身 pointer-events:auto 并浮在消息区上沿；非激活态不可见。
+           web-layout-r1 §2 B：「↑ 最早」与「加载更早（N/M）」同一行两件。
+           两件各自按自己的判据 hidden（`jumpOldestVisibility` 与 `historyHasMore`，判据一字未改）。 -->
       <div id="jump-oldest-row" class="jump-row jump-oldest-row">
         <!-- intent:I-1 -->
         <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>
@@ -124,18 +122,13 @@
         <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
       </div>
 
-      <!-- 底部条（WJ / client-intent-r1 I-2，槽位 bottom × 整条）：一条两件 —— 左「只读提示」、右「↓ 最新」。
-           是**流内容器**里的普通行，不再绝对定位盖住正文/输入区
-           （用户 2026-12-13：「固定在位置，对话框内容一长就遮挡」）。
-           web-layout-r1 §2 D（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：原来只读提示在输入区
-           上方、`↓ 最新` 自己一条，现在合成同一条（左文案可省略号截断、右胶囊）。两件各自 hidden；
-           都 hidden 时整条高度为 0（所以这一条自己没有 hidden 开关）。
-           「↑ 最早」在消息区之上那条（`#jump-oldest-row`，I-1），不在这里。 -->
+      <!-- 底部条（client-intent-r1 I-2 的宿主槽位，bottom × 整条；web-fix-r2 P7 真悬浮）：宿主位置仍在
+           `#messages` 与 composer 之间（槽位不动），行容器零高、pointer-events:none、position:absolute
+           相对内容列（**不是 fixed**），胶囊自身 pointer-events:auto 并浮在消息区下沿（composer 之上）；
+           贴底时「↓ 最新」不可见（`pinned` 判据一字未改）。
+           web-layout-r1 §2 D 的只读提示已搬出本行（长文案不能跟着浮，见 footer.composer 内的 `#peek-note`）。 -->
       <div id="jump-row" class="jump-row">
         <!-- intent:I-2 -->
-        <!-- 只读提示（peek-mode-r1）：会话不 live 时出现，说清「为什么没有实时 / 发送会怎样」。
-             文案由 model.js#peekState 给（sessions.js#applyPeek 落地），空串就 hidden。 -->
-        <p id="peek-note" class="peek-note" hidden></p>
         <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
       </div>
 
@@ -143,8 +136,11 @@
         <div id="attachments" class="attachments" hidden></div>
         <div id="ui-requests" class="ui-requests" hidden></div>
         <div id="slash" class="slash" hidden role="listbox" aria-label="命令补全"></div>
-        <!-- web-layout-r1 §2 E：输入区单行化 —— 输入框与模型/思考档/图片/文档/插队/发送**同一行**
-             （原来控件自己一行 ⇒ 输入区白吃两行高度）。只读提示已并进底部条（§2 D）。 -->
+        <!-- 只读提示（peek-mode-r1）：会话不 live 时出现，说清「为什么没有实时 / 发送会怎样」。
+             web-fix-r2 P7：长文案不能跟着浮 ⇒ 从 `#jump-row` 搬回本区一条流内行（空串 hidden、高度 0）。
+             文案由 model.js#peekState 给（sessions.js#applyPeek 落地）。 -->
+        <p id="peek-note" class="peek-note" hidden></p>
+        <!-- web-layout-r1 §2 E：输入区单行化 —— 输入框与模型/思考档/图片/文档/插队/发送**同一行**。 -->
         <div class="composer-row">
           <textarea id="prompt" rows="1" placeholder="发消息…（Shift+Enter 换行；/ 调命令）" spellcheck="false"></textarea>
           <label class="select" title="模型">

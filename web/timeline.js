@@ -14,10 +14,9 @@ import { api, showError, toast } from "./net.js";
 import { patchItem, renderMessages } from "./messages.js";
 import { isPinned } from "./compose.js";
 // R4 互斥（PLAN web-scroll-anchor-r1）：跳转 / prepend 恢复 / 进度轨手势期间，Restore 与折叠补偿都跳过（同安卓 barActive）。
-import { followGateTransition } from "./scroll-anchor.js";
-import { anchorGate, forgetReadAnchor, withoutAnchor } from "./scroll-anchor.js";
-// 「↑ 最早 / ↓ 最新」行的显隐（jump-reach-r2）：判据纯函数在模型层，DOM 副作用与合帧在 jump-row.js。
-import { refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
+import { anchorGate, followGateTransition, forgetReadAnchor, withoutAnchor } from "./scroll-anchor.js";
+// 「↑ 最早 / ↓ 最新」行（jump-reach-r2 / web-fix-r2 P7）：判据在模型层，DOM 副作用、合帧与悬浮几何在 jump-row.js。
+import { bindJumpRow, refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
 import {
   HISTORY_CACHE_PREFIX,
   fullFetchAllowed,
@@ -39,8 +38,7 @@ import {
   windowBoxPx,
 } from "./model.js";
 
-// 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
-// 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
+// 上行回调（打破 import 环）：上层函数由 app.js 在 boot() 前用 link() 注入，调用写法不变。
 let openSession;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
@@ -397,13 +395,10 @@ async function loadMarkNeighborhood(entryId) {
 }
 
 /**
- * 一键到最早：一次 `?limit=0` 拉全会话（老服务端已支持、协议零改动），保留流式 live 项后落到顶部。
- *
- * 体积门：`oldestJumpPlan(state.historyTotal)` 先判（`FULL_MAX_ENTRIES = 1200` 条），超门就**不拉**、
- * 提示改用「加载更早」分页；回包里若 `total` 超门也不落地（不赌浏览器内存，DRAFT §3.3）。
- * **绝不**写 `state.items = historyToItems(...)`：那会覆盖掉正在流式生成的尾部项（DRAFT §5 末条）。
- * 落地后 `historyHasMore=false`（全量已在手），滚到 `scrollTop=0` 让第 0 问贴顶。
- *
+ * 一键到最早：一次 `?limit=0` 拉全会话（协议零改动），保留流式 live 项后落到顶部。
+ * 体积门：`oldestJumpPlan`（`FULL_MAX_ENTRIES=1200`）超门就不拉；回包 `total` 超门也不落地。
+ * **绝不**写 `state.items = historyToItems(...)`（会覆盖正在流式生成的尾部项）。
+ * 落地后 `historyHasMore=false`，滚到 `scrollTop=0` 让第 0 问贴顶。
  * @returns {Promise<boolean>} 是否真的落到了最早（超门/失败/切会话 ⇒ false）
  */
 async function jumpToOldest() {
@@ -696,11 +691,10 @@ export function renderHistoryPreservingLive({ keepScroll = false } = {}) {
 }
 
 /**
- * 「加载更早」行与「⤒ 最早」入口的可见性 + 文案，全部由 `historyRaw/historyTotal/historyHasMore` 决定。
- * 两个按钮各自的判据不同（DRAFT §2.2 第 4 条：隐藏状态与文案曾经不同步）：
- * - 「加载更早」只在 `historyHasMore` 时出现（没有更早可拉了就不给按钮，文案也不会再写「（60/400）」）；
- * - 「加载更早」只在 `historyHasMore` 时出现（没有更早可拉了就不给按钮，文案也不会再写「（60/400）」）；
- * - 「↑ 最早」不再由这一行判：显隐走 `jumpOldestVisibility`（全量在手但还滚在正文里也要显示）。
+ * 「加载更早」行与「↑ 最早」入口的可见性与文案：由 `historyRaw/historyTotal/historyHasMore` 决定
+ * （DRAFT §2.2 第 4 条：两键判据不同，隐藏状态与文案曾经不同步）。
+ * - 「加载更早」只在 `historyHasMore` 时出现（文案带 loaded/total）；
+ * - 「↑ 最早」不由本行判：显隐走 `jumpOldestVisibility`（全量在手但还滚在正文里也要显示）。
  */
 export function renderHistoryMore() {
   const wrap = $("history-more");
@@ -715,9 +709,8 @@ export function renderHistoryMore() {
     btn.disabled = state.historyLoadingOlder;
     btn.textContent = state.historyLoadingOlder ? "加载中…" : `加载更早（${loaded}/${state.historyTotal}）`;
   }
-  // 「↑ 最早」只有一个入口：底部「↑ 最早」，显隐判据是 `jumpOldestVisibility`（纯函数，见模型层）：
-  // 还有更早 ⇒ 显示；全量已在手但还滚在正文里 ⇒ **仍显示**；贴顶才隐藏（2026-12-13 用户报「点一次就消失」）。
-  // 「加载更早」行与它各自判据，不互相同步。
+  // 「↑ 最早」只有一个入口，显隐判据是 `jumpOldestVisibility`（纯函数，见模型层）：
+  // 还有更早 / 全量在手但还滚在正文里都显示，贴顶才隐藏（2026-12-13 用户报「点一次就消失」）。
   refreshJumpRow();
 }
 
@@ -793,6 +786,7 @@ export function bindTimeline() {
     }
   });
   bindScrollProgress();
+  bindJumpRow();
   $("act-usage").addEventListener("click", openUsageStats);
   // 用量弹层（◔）的两个关法：右上角叉 / 点背板（Escape 由全局 keydown 统一处理）
   $("usage-stats-close").addEventListener("click", closeUsageStats);

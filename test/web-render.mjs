@@ -480,16 +480,21 @@ const SCENARIO_C_JUMP_GEOMETRY = `(async () => {
   const o = oldest.getBoundingClientRect();
   const m = box.getBoundingClientRect();
   const l = latest.getBoundingClientRect();
-  const groups = [...document.querySelectorAll("#messages .process-group summary")].map((s) => s.getBoundingClientRect());
-  const intersects = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+  const rowOldest = oldestRow.getBoundingClientRect();
+  const rowLatest = row.getBoundingClientRect();
   return {
     present: true,
+    oldestTop: o.top,
     oldestBottom: o.bottom,
     messagesTop: m.top,
     latestTop: l.top,
+    latestBottom: l.bottom,
     messagesBottom: m.bottom,
-    overlapsGroups: groups.some((g) => intersects(o, g)),
-    groupCount: groups.length,
+    oldestTopGap: o.top - m.top,
+    latestBottomGap: m.bottom - l.bottom,
+    rowHeights: [rowOldest.height, rowLatest.height],
+    rowPointer: [getComputedStyle(oldestRow).pointerEvents, getComputedStyle(row).pointerEvents],
+    groupCount: document.querySelectorAll("#messages .process-group summary").length,
   };
 })()`;
 
@@ -715,22 +720,51 @@ const SCENARIO_F_DEGRADE = `(async () => {
 })()`;
 
 /**
- * 场景 G（web-layout-r1 §1 G1–G5 + §3 D1–D5）：会话页**纵向瘦身**的真几何。
- * 用户 2026-12-14 14:2x：「web 版会话的正文被太多固定标识挤压了」⇒ 本批把固定条合并（§2 A/B/D）
- * 并把「正文可视高度」做成可机检的棘轮。为什么必须真 DOM：这些判据全是**像素**（合并后两件是否同排、
- * 行是否还白占高度、窄屏是否横溢），结构断言只能证明「HTML 里谁在谁前面」。
+ * 场景 G（web-layout-r1 G1–G5 + D1–D5；web-fix-r2 P7 真悬浮）：会话页**纵向瘦身**的真几何。
+ * 用户 2026-12-14 19:23 追加：「↑ 最早 / ↓ 最新」两条占位横条（各 40px）挤掉正文 ⇒ 改真悬浮
+ * （行容器 absolute 零高 + pointer-events:none，胶囊 auto；`#messages` 预留 padding-bottom 让末行可滚出胶囊；
+ * 非激活不可见；`#peek-note` 搬出 `#jump-row` 住 composer 流内行）。
+ * 为什么必须真 DOM：这些判据全是**像素**（行容器是否零高、末行能否滚出胶囊、窄屏是否横溢），静态断言只钉结构。
  *
  * 量的是什么：
  *   - `ratio` = `#messages.clientHeight / window.innerHeight`（G1）；
  *   - `chrome` = **除 `.topbar` 外**的常驻占位条（`#history-more` / `#jump-oldest-row` / `#jump-row` /
- *     `#session-actions`，已并进某条的不重复计）高度之和（G2）；
- *   - `overlapIds` = A/B/D 里与 `#messages` 矩形相交的元素（G3 零重叠）；
+ *     `#session-actions`，已并进某条的子孙不重复计）高度之和（G2，浮起的行容器高度 0 不计）；
+ *   - `rowHeights` / `rowPosition` / `rowPointer` / `pillPointer` / `paddingBottom` / `reachGap`（D3′①②③）；
  *   - `scrollWidth/clientWidth`（G4 窄屏不许横溢）。
- * 同一份表达式在 1280×800 与 420×800 各跑一次（`LAYOUT_VIEWPORTS`）。
+ * 同一份表达式在 1400×900 与 420×800 各跑一次（`LAYOUT_VIEWPORTS`）；P7-d 的贴底/上滚点击在 `SCENARIO_G_ROLL`。
  */
 const SCENARIO_G_MEASURE = `(async () => {
-  // 四个条件一次性摆出来：有会话（动作条）/ 还有更早（加载更早 + ↑ 最早）/ 不在底部（↓ 最新）/ 只读（peek 文案）。
-  // 固定条的**存在性**不在本场景里判（D5 判 DOM+可点）；这里量的是它们都在场时的纵向占位。
+  ${MODULE_URL_HELPER}
+  // 夹具：渲染够长的正文，让「滚到 scrollHeight 后末行仍能滚出胶囊」（P7-c 可达性）可测。
+  if (!window.__gReady) {
+    const mb = await import(modUrl("model-blocks.js"));
+    const messages = await import(modUrl("messages.js"));
+    const { state } = await import(modUrl("state.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    sessions.applyProcessFolded(false);
+    const long = Array.from({ length: 16 }, (_, i) =>
+      "G 段 " + (i + 1) + "：" + "内容足够长，让正文产生可滚动高度。".repeat(10)).join("\\n\\n");
+    const items = mb.historyToItems([
+      { role: "user", entryId: "g-u0", text: "G 起点", ts: 1 },
+      { role: "assistant", entryId: "g-a0", model: "g-model", ts: 2, blocks: [{ type: "text", index: 0, text: long }] },
+      { role: "assistant", entryId: "g-a1", model: "g-model", ts: 3, blocks: [{ type: "text", index: 0, text: "G 末尾正文" }] },
+    ]);
+    state.sessionId = "g-render-session";
+    state.historyRaw = [];
+    state.historyTotal = 0;
+    state.historyHasMore = false;
+    state.items = items;
+    messages.renderMessages({ keepScroll: true });
+    window.__gReady = true;
+  }
+  const box = document.getElementById("messages");
+  const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // 每次量之前回到顶部：上一趟滚到底会触发 pinned ⇒ 隐藏 ↓ 最新 + 排一帧 refreshJumpRow。
+  if (box.scrollTop > 0) {
+    box.scrollTop = 0;
+    await raf();
+  }
   const show = (id, text) => {
     const el = document.getElementById(id);
     if (!el) return false;
@@ -738,6 +772,8 @@ const SCENARIO_G_MEASURE = `(async () => {
     el.hidden = false;
     return true;
   };
+  // 四个条件一次性摆出来：有会话（动作条）/ 还有更早（加载更早 + ↑ 最早）/ 不在底部（↓ 最新）/ 只读（peek 文案）。
+  // 固定条的**存在性**不在本场景里判（D5 判 DOM+可点）；这里量的是它们都在场时的纵向占位。
   show("session-actions");
   show("agent-slot", "2/0");
   show("history-more");
@@ -749,9 +785,8 @@ const SCENARIO_G_MEASURE = `(async () => {
   show("peek-note", "未运行 · 发送即启动（这条会话没有活写者，发送会接管）");
   const prompt = document.getElementById("prompt");
   if (prompt) prompt.value = "量版面";
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await raf();
 
-  const box = document.getElementById("messages");
   const rectOf = (el) => {
     const r = el.getBoundingClientRect();
     return {
@@ -760,53 +795,65 @@ const SCENARIO_G_MEASURE = `(async () => {
     };
   };
   const visible = (el) => Boolean(el) && !el.hidden && el.getClientRects().length > 0 && el.getBoundingClientRect().height > 0;
+  const round = (n) => Math.round(n * 100) / 100;
   const m = rectOf(box);
   const topbar = document.querySelector(".topbar");
-
-  // 常驻占位条：A（会话动作）/ B（更早条）/ D（底部条）。
-  // 并进顶栏的（A）高度记在 topbar 里 ⇒ 不另算一条；只数**最外层**（已并进某条的子孙不重复计：
-  // #history-more 在 #jump-oldest-row 里、#peek-note 在 #jump-row 里）。
-  const CHROME_IDS = ["session-actions", "history-more", "jump-oldest-row", "jump-row", "peek-note"];
-  const candidates = CHROME_IDS
-    .map((id) => document.getElementById(id))
-    .filter((el) => visible(el) && !el.closest(".topbar"));
-  const chrome = candidates
-    .filter((el) => !candidates.some((other) => other !== el && other.contains(el)))
-    .map((el) => ({ id: el.id, height: Math.round(el.getBoundingClientRect().height * 100) / 100 }));
-  const chromeSum = Math.round(chrome.reduce((sum, row) => sum + row.height, 0) * 100) / 100;
-
+  const footerRect = rectOf(document.querySelector(".composer"));
+  const rowOldest = document.getElementById("jump-oldest-row");
+  const rowLatest = document.getElementById("jump-row");
   const oldest = document.getElementById("btn-jump-oldest");
   const load = document.getElementById("btn-load-history");
   const latest = document.getElementById("btn-jump");
   const peek = document.getElementById("peek-note");
+
+  // P7-a：行容器零高 + 不占 flex flow（与「两条都 display:none」比 #messages 高度差 ≤ 2px）。
+  const messagesHeight = Math.round(m.height);
+  const heightWithRows = box.clientHeight;
+  rowOldest.style.display = "none";
+  rowLatest.style.display = "none";
+  const heightWithoutRows = box.clientHeight;
+  rowOldest.style.display = "";
+  rowLatest.style.display = "";
+  const rowHeights = [round(rowOldest.getBoundingClientRect().height), round(rowLatest.getBoundingClientRect().height)];
+
+  // 常驻占位条：A（会话动作）/ B（更早条）/ D（底部条）。浮起的行容器高度 0 ⇒ 不进 chrome；
+  // 只数**最外层**（已并进某条的子孙不重复计）。P7 起只剩 #peek-note（composer 流内行）在 chrome 里。
+  const CHROME_IDS = ["session-actions", "history-more", "jump-oldest-row", "jump-row", "peek-note"];
+  // 浮起的行容器（absolute 零高）及其子件不占纵向空间：不计入 chrome（只数流内的 peek-note / 条件条）。
+  const candidates = CHROME_IDS
+    .map((id) => document.getElementById(id))
+    .filter((el) => visible(el) && !el.closest(".topbar") && !el.closest(".jump-row"));
+  const chrome = candidates
+    .filter((el) => !candidates.some((other) => other !== el && other.contains(el)))
+    .map((el) => ({ id: el.id, height: round(el.getBoundingClientRect().height) }));
+  const chromeSum = round(chrome.reduce((sum, row) => sum + row.height, 0));
+
   const o = rectOf(oldest);
   const l = rectOf(load);
   const la = rectOf(latest);
   const p = rectOf(peek);
+  const paddingBottom = parseFloat(getComputedStyle(box).paddingBottom) || 0;
+  const pillHeight = round(la.height);
 
-  // D3：A/B/D 任一元素的矩形与 #messages 的可视区**不相交**（层级分离 R3）。
-  // 同时记「浮动定位」：position: fixed/absolute 的条即使这一帧没盖住正文，也已经脱离流内容器
-  // （INTENT.md §2 R3：view 级不得浮到内容上）——它是下一次滚动/换视口就压住正文的同一病根，
-  // 也是本批阴性控制 c（某条改 position:fixed; bottom:0）要判红的那条。
-  const CHROME_EL_IDS = ["session-actions", "jump-oldest-row", "jump-row", "btn-jump-oldest", "btn-load-history", "btn-jump", "peek-note"];
-  const intersects = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
-  const overlapIds = CHROME_EL_IDS.filter((id) => {
-    const el = document.getElementById(id);
-    return visible(el) && intersects(rectOf(el), m);
-  });
-  const floatingIds = CHROME_EL_IDS.filter((id) => {
-    const el = document.getElementById(id);
-    if (!visible(el)) return false;
-    const pos = getComputedStyle(el).position;
-    return pos === "fixed" || pos === "absolute";
-  });
-
-  // D5：本批涉及的每个入口都还在 DOM 里且可点（可见 + 未禁用）。
+  // D5：本批涉及的每个入口都还在 DOM 里且可点（可见 + 未禁用）。在滚动可达性之前量（滚到底会先隐藏胶囊）。
   const clickable = {};
   for (const id of ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
     const el = document.getElementById(id);
     clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
   }
+
+  // P7-c 可达性：滚到最底后，最后一条正文的 bottom 必须 ≤ 胶囊名义位置 top - 4
+  // （胶囊底部 = 行容器底部：零高行 align-items:flex-end，胶囊在容器上方溢出）。
+  const rowLatestRect = rectOf(rowLatest);
+  const nominalPillTop = round(rowLatestRect.bottom - pillHeight);
+  box.scrollTop = box.scrollHeight;
+  await raf();
+  const bubbles = [...box.querySelectorAll(".msg .bubble")].filter((el) => el.getBoundingClientRect().height > 0);
+  const lastBubble = bubbles[bubbles.length - 1] ?? null;
+  const lastBubbleBottom = lastBubble ? round(lastBubble.getBoundingClientRect().bottom) : null;
+  const reachGap = lastBubbleBottom === null ? null : round(nominalPillTop - lastBubbleBottom);
+  const scrollable = box.scrollHeight > box.clientHeight + 100;
+  const atBottomHidden = latest.hidden;
 
   // 窄屏能不能真用：输入框有没有宽度、发送键有没有被挤出视口（body{overflow:hidden} + .app{fixed}
   // ⇒ 内容横溢**不会**让 document.scrollingElement.scrollWidth 变大，光靠那条判据会假绿）。
@@ -820,26 +867,101 @@ const SCENARIO_G_MEASURE = `(async () => {
   return {
     __g: true,
     viewport: { width: window.innerWidth, height: window.innerHeight },
-    messagesHeight: Math.round(m.height),
+    messagesHeight,
     messagesTop: Math.round(m.top),
     messagesBottom: Math.round(m.bottom),
     ratio: Math.round((m.height / window.innerHeight) * 1000) / 1000,
     topbarHeight: topbar ? Math.round(topbar.getBoundingClientRect().height) : null,
     chrome,
     chromeSum,
-    bTopGap: Math.round(Math.abs(o.top - l.top) * 100) / 100,
+    rowHeights,
+    rowPosition: [getComputedStyle(rowOldest).position, getComputedStyle(rowLatest).position],
+    rowPointer: [getComputedStyle(rowOldest).pointerEvents, getComputedStyle(rowLatest).pointerEvents],
+    pillPointer: [getComputedStyle(oldest).pointerEvents, getComputedStyle(load).pointerEvents, getComputedStyle(latest).pointerEvents],
+    flexFlowDelta: Math.abs(heightWithRows - heightWithoutRows),
+    paddingBottom,
+    pillHeight,
+    oldestTopGap: round(o.top - m.top),
+    bTopGap: round(Math.abs(o.top - l.top)),
     bBottoms: [Math.round(o.bottom), Math.round(l.bottom)],
-    bAboveMessages: o.bottom <= m.top + 0.5 && l.bottom <= m.top + 0.5,
-    dCenterGap: Math.round(Math.abs(la.cy - p.cy) * 100) / 100,
-    dSameLine: Math.abs(la.cy - p.cy) <= 4,
-    overlapIds,
-    floatingIds,
+    latestRightGap: round(m.right - la.right),
+    latestBottomGap: round(footerRect.top - la.bottom),
+    peekInComposer: Boolean(peek.closest(".composer")),
+    peekInJumpRow: Boolean(peek.closest("#jump-row")),
+    reachGap,
+    lastBubbleBottom,
+    nominalPillTop,
+    scrollable,
+    atBottomHidden,
     clickable,
     sendRight: sendBtn ? Math.round(sendBtn.getBoundingClientRect().right) : null,
     promptWidth: prompt ? Math.round(prompt.getBoundingClientRect().width) : null,
     composerOverflowIds,
     scrollWidth: scrolling ? scrolling.scrollWidth : 0,
     clientWidth: scrolling ? scrolling.clientWidth : 0,
+  };
+})()`;
+
+/**
+ * 场景 G-ROLL（P7-d / D3′④）：浮起胶囊的**非激活不可见 + 点击仍生效**。
+ * 真滚：贴底 ⇒ `#btn-jump` 不可见（hidden / opacity 0）；上滚 400px ⇒ 可见（opacity 1）且 `↑ 最早` 按三档判据出现；
+ * 真 `.click()` ⇒ 回到底部、pinned=true、胶囊再次不可见。同一份夹具（SCENARIO_G_MEASURE 已渲染的长正文）。
+ */
+const SCENARIO_G_ROLL = `(async () => {
+  ${MODULE_URL_HELPER}
+  const { state } = await import(modUrl("state.js"));
+  const box = document.getElementById("messages");
+  const latest = document.getElementById("btn-jump");
+  const oldest = document.getElementById("btn-jump-oldest");
+  const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const snap = (el) => ({
+    hidden: el.hidden,
+    opacity: getComputedStyle(el).opacity,
+    visible: !el.hidden && el.getClientRects().length > 0
+      && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+  });
+  // 先上滚再滚到底：确保真触发一次 scroll 事件（pinned 判据与胶囊显隐由它落）
+  box.scrollTop = Math.max(0, box.scrollTop - 600);
+  await wait(140);
+  await raf();
+  box.scrollTop = box.scrollHeight;
+  await wait(180);
+  await raf();
+  const atBottom = {
+    scrollTop: Math.round(box.scrollTop),
+    scrollHeight: Math.round(box.scrollHeight),
+    clientHeight: Math.round(box.clientHeight),
+    pinned: state.pinned,
+    latest: snap(latest),
+  };
+  // 上滚 400px
+  box.scrollTop = Math.max(0, box.scrollTop - 400);
+  await wait(180);
+  await raf();
+  const up = {
+    scrollTop: Math.round(box.scrollTop),
+    pinned: state.pinned,
+    latest: snap(latest),
+    oldest: snap(oldest),
+  };
+  // 真点「↓ 最新」⇒ 回到底部、pinned=true、胶囊再次不可见（点击仍生效）
+  latest.click();
+  await wait(180);
+  await raf();
+  const clicked = {
+    scrollTop: Math.round(box.scrollTop),
+    scrollHeight: Math.round(box.scrollHeight),
+    clientHeight: Math.round(box.clientHeight),
+    pinned: state.pinned,
+    latest: snap(latest),
+  };
+  return {
+    __gRoll: true,
+    atBottom,
+    up,
+    clicked,
+    moved: atBottom.scrollTop - up.scrollTop,
   };
 })()`;
 
@@ -1358,6 +1480,195 @@ function anchorChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 场景 I（web-fix-r2 P7b 折叠态记忆）
+//
+// 用户 2026-12-14 19:23：「点 ↑ 最早 / 加载更早 后过程组/思考卡的展开态被重置」。
+// 真因：jumpToOldest / loadOlderHistory 走 renderHistoryPreservingLive ⇒ renderMessages 整屏重建
+// （historyToItems 每次新造 item/block、DOM 全新），折叠态只在 DOM 上 ⇒ 回到定稿轮默认折叠。
+// 修法：web/fold-memory.js 内存表（键 = 组 dataset.key / 条目身份+块下标 / tool callId），toggle 记表、
+// 重建后 resolveFoldOpen 回放（记忆优先于 auto，foldedAll 仍最高），切会话 openSession 清表。
+// 本场景走**真实** jumpToOldest 路径（点生产 `#btn-jump-oldest`，只把 `/history` 回包换成同夹具 JSON）。
+const I_HISTORY = [
+  { role: "user", entryId: "i-u0", text: "I 场景提问", ts: 1 },
+  {
+    role: "assistant", entryId: "i-a1", model: "i-model", ts: 2, blocks: [
+      { type: "thinking", index: 0, text: "想 1" },
+      { type: "toolCall", index: 1, id: "i-tool-1", name: "bash", args: { n: 1 } },
+    ],
+  },
+  {
+    role: "assistant", entryId: "i-a2", model: "i-model", ts: 3, blocks: [
+      { type: "thinking", index: 0, text: "想 2" },
+      { type: "toolCall", index: 1, id: "i-tool-2", name: "bash", args: { n: 2 } },
+    ],
+  },
+  {
+    role: "assistant", entryId: "i-a3", model: "i-model", ts: 4, blocks: [
+      { type: "thinking", index: 0, text: "想 3" },
+      { type: "toolCall", index: 1, id: "i-tool-3", name: "bash", args: { n: 3 } },
+    ],
+  },
+  { role: "assistant", entryId: "i-a4", model: "i-model", ts: 5, blocks: [{ type: "text", index: 0, text: "I 场景汇报" }] },
+  { role: "toolResult", toolCallId: "i-tool-1", toolName: "bash", text: "ok 1", ts: 6 },
+  { role: "toolResult", toolCallId: "i-tool-2", toolName: "bash", text: "ok 2", ts: 7 },
+  { role: "toolResult", toolCallId: "i-tool-3", toolName: "bash", text: "ok 3", ts: 8 },
+];
+
+const SCENARIO_I_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const mb = await import(modUrl("model-blocks.js"));
+  const fold = await import(modUrl("fold-memory.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  const history = ${JSON.stringify(I_HISTORY)};
+  window.__i = { history, messages, fold, state };
+  if (!window.__iFetch) {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (url, opts) => {
+      if (String(url).includes("/v1/sessions/i-render-session/history")) {
+        return new Response(JSON.stringify({
+          messages: window.__i.history,
+          total: window.__i.history.length,
+          hasOlder: false,
+          nextBefore: null,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return realFetch(url, opts);
+    };
+    window.__iFetch = true;
+  }
+  sessions.applyProcessFolded(false);
+  fold.clearFoldMemory();
+  state.sessionId = "i-render-session";
+  state.marks = [];
+  state.historyRaw = history;
+  state.historyTotal = history.length;
+  state.historyNextBefore = null;
+  state.historyHasMore = false;
+  state.historyLoadingOlder = false;
+  state.items = mb.historyToItems(history);
+  messages.renderMessages({ keepScroll: true });
+  window.__i.snapshot = () => {
+    const group = document.querySelector("#messages .process-group");
+    const blocks = [...document.querySelectorAll("#messages .thinking-block, #messages .tool-card")];
+    return {
+      groupKey: group?.dataset.key ?? "",
+      open: group?.open ?? null,
+      label: group?.querySelector(".process-group-label")?.textContent ?? "",
+      toolCards: group ? group.querySelectorAll(".tool-card").length : 0,
+      thinking: group ? group.querySelectorAll(".thinking-block").length : 0,
+      opens: Object.fromEntries(blocks.map((el) => [el.dataset.foldKey ?? "?", el.open])),
+      openCount: blocks.filter((el) => el.open).length,
+    };
+  };
+  return {
+    __i: "setup",
+    ...window.__i.snapshot(),
+    groupCount: document.querySelectorAll("#messages .process-group").length,
+  };
+})()`;
+
+/** I1：真点组头展开 + 真点第一个思考块/工具卡展开（用户手动开合 = 记表处）。 */
+const SCENARIO_I_OPEN = `(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const group = document.querySelector("#messages .process-group");
+  if (!group) return { __i: "open", clicked: false };
+  group.querySelector("summary").click();
+  await wait(50);
+  const think = group.querySelector(".thinking-block");
+  if (think) {
+    think.querySelector("summary").click();
+    await wait(50);
+  }
+  const card = group.querySelector(".tool-card");
+  if (card) {
+    card.querySelector("summary").click();
+    await wait(50);
+  }
+  return {
+    __i: "open",
+    clicked: true,
+    ...window.__i.snapshot(),
+    touched: group.dataset.touched === "1",
+    thinkKey: think?.dataset.foldKey ?? "",
+    cardKey: card?.dataset.foldKey ?? "",
+    thinkOpen: think?.open ?? null,
+    cardOpen: card?.open ?? null,
+  };
+})()`;
+
+/** I2/I3：点生产 `#btn-jump-oldest` ⇒ jumpToOldest() ⇒ renderHistoryPreservingLive 整屏重建后回放。 */
+const SCENARIO_I_REBUILD = `(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const oldGroup = document.querySelector("#messages .process-group");
+  const before = window.__i.snapshot();
+  const btn = document.getElementById("btn-jump-oldest");
+  btn.hidden = false;
+  btn.click();
+  for (let i = 0; i < 80; i += 1) {
+    await wait(50);
+    const now = document.querySelector("#messages .process-group");
+    if (now && now !== oldGroup && window.__i.state.historyLoadingOlder === false) break;
+  }
+  await wait(60);
+  return {
+    __i: "rebuild",
+    rebuilt: document.querySelector("#messages .process-group") !== oldGroup,
+    before,
+    after: window.__i.snapshot(),
+    loading: window.__i.state.historyLoadingOlder,
+    errs: (window.__errs || []).length,
+  };
+})()`;
+
+/** I4：用户再点一次组头收起 ⇒ 追加同轮流式 live 项（auto=open）后再走真实 jumpToOldest 重画，
+ *  记忆（false）必须压过 auto 保持收起（阴对 c：auto 优先时组会被自动撑开 ⇒ 红）。 */
+const SCENARIO_I_COLLAPSE = `(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const group = document.querySelector("#messages .process-group");
+  if (!group) return { __i: "collapse", clicked: false };
+  const key = group.dataset.key ?? "";
+  group.querySelector("summary").click();
+  await wait(50);
+  const collapsed = { open: group.open, key };
+  const { state } = window.__i;
+  state.items.push({
+    role: "assistant", key: "L9:9", blocks: [
+      { kind: "thinking", index: 0, seq: 0, key: "thinking:0", text: "流式思考" },
+    ],
+    text: "", thinking: "流式思考", tools: new Map(), toolOrder: [], streaming: true, live: true,
+    ts: Date.now(), el: null, refs: null,
+  });
+  const oldGroup = document.querySelector("#messages .process-group");
+  const btn = document.getElementById("btn-jump-oldest");
+  btn.hidden = false;
+  btn.click();
+  for (let i = 0; i < 80; i += 1) {
+    await wait(50);
+    const now = document.querySelector("#messages .process-group");
+    if (now && now !== oldGroup && state.historyLoadingOlder === false) break;
+  }
+  await wait(60);
+  const groups = [...document.querySelectorAll("#messages .process-group")];
+  const afterGroup = groups.find((g) => g.dataset.key === key) ?? null;
+  const liveGroup = groups.find((g) => g.dataset.key !== key) ?? null;
+  return {
+    __i: "collapse",
+    clicked: true,
+    collapsed,
+    rebuilt: Boolean(afterGroup) && afterGroup !== group,
+    afterKey: afterGroup?.dataset.key ?? "",
+    afterOpen: afterGroup?.open ?? null,
+    groupCount: groups.length,
+    liveGroupKey: liveGroup?.dataset.key ?? "",
+    liveGroupOpen: liveGroup?.open ?? null,
+    errs: (window.__errs || []).length,
+  };
+})()`;
+
+const I_STEPS = [SCENARIO_I_SETUP, SCENARIO_I_OPEN, SCENARIO_I_REBUILD, SCENARIO_I_COLLAPSE];
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -1376,12 +1687,16 @@ const RUNTIME_STEPS = [
   SCENARIO_F_CLICK_IMAGE,
   SCENARIO_F_ESCAPE,
   SCENARIO_F_DEGRADE,
-  { viewport: { width: 1280, height: 800 } },
+  // P7 棘轮基线（RESEARCH §7.0 的 1400×900，正文比现 0.791 → 真悬浮后 ≥0.85）
+  { viewport: { width: 1400, height: 900 } },
   SCENARIO_G_MEASURE,
   { viewport: { width: 420, height: 800 } },
   SCENARIO_G_MEASURE,
+  SCENARIO_G_ROLL,
   // 场景 H（web-scroll-anchor-r1 S1–S6）：阅读锚 / 跟随闸 / 折叠补偿 / 互斥
   ...H_STEPS,
+  // 场景 I（web-fix-r2 P7b）：折叠态记忆（真实 jumpToOldest 整屏重画后回放）
+  ...I_STEPS,
 ];
 
 /**
@@ -1457,16 +1772,23 @@ function scenarioChecks(obs) {
     err(liveTool) || `label=「${liveTool?.label}」`,
   );
   add(
-    "场景 C：I-1 `↑ 最早` 真渲染在消息区**之上**、I-2 `↓ 最新` 在下（R1 方向一致）",
-    jumpGeom?.present === true && jumpGeom.oldestBottom <= jumpGeom.messagesTop && jumpGeom.latestTop >= jumpGeom.messagesBottom,
+    "场景 C：I-1 `↑ 最早` 浮在消息区上沿、I-2 `↓ 最新` 浮在消息区下沿（R1 方向一致；R3′ 允许真悬浮）",
+    jumpGeom?.present === true
+      && typeof jumpGeom.oldestTopGap === "number" && jumpGeom.oldestTopGap >= -1 && jumpGeom.oldestTopGap <= 24
+      && typeof jumpGeom.latestBottomGap === "number" && jumpGeom.latestBottomGap >= -1 && jumpGeom.latestBottomGap <= 24
+      && jumpGeom.oldestTop < jumpGeom.messagesTop + 80
+      && jumpGeom.latestBottom > jumpGeom.messagesBottom - 80,
     err(jumpGeom) ||
-      `oldestBottom=${Math.round(jumpGeom?.oldestBottom ?? NaN)} messagesTop=${Math.round(jumpGeom?.messagesTop ?? NaN)} ` +
-        `latestTop=${Math.round(jumpGeom?.latestTop ?? NaN)} messagesBottom=${Math.round(jumpGeom?.messagesBottom ?? NaN)}`,
+      `oldestTopGap=${Math.round(jumpGeom?.oldestTopGap ?? NaN)} latestBottomGap=${Math.round(jumpGeom?.latestBottomGap ?? NaN)} ` +
+        `oldestBottom=${Math.round(jumpGeom?.oldestBottom ?? NaN)} latestTop=${Math.round(jumpGeom?.latestTop ?? NaN)} ` +
+        `messages=[${Math.round(jumpGeom?.messagesTop ?? NaN)},${Math.round(jumpGeom?.messagesBottom ?? NaN)}]`,
   );
   add(
-    "场景 C：I-1 与任何过程组组头矩形不相交（R3 层级分离）",
-    jumpGeom?.present === true && jumpGeom.overlapsGroups === false,
-    err(jumpGeom) || `overlapsGroups=${jumpGeom?.overlapsGroups} 组头数=${jumpGeom?.groupCount}`,
+    "场景 C：R3′ 前置条件——两条宿主行容器零高且不吃事件（四条守卫的完整判据在场景 G D3′）",
+    jumpGeom?.present === true
+      && Array.isArray(jumpGeom.rowHeights) && jumpGeom.rowHeights.every((h) => h <= 1)
+      && Array.isArray(jumpGeom.rowPointer) && jumpGeom.rowPointer.every((p) => p === "none"),
+    err(jumpGeom) || `行高=[${jumpGeom?.rowHeights}] pointer=[${jumpGeom?.rowPointer}] 组头数=${jumpGeom?.groupCount}`,
   );
   add(
     "场景 E：一轮 3 条 (thinking+tool) + 1 条正文 assistant ⇒ 恰好 1 个过程组（轮级，不是每条各一个）",
@@ -1553,21 +1875,20 @@ function scenarioChecks(obs) {
 }
 
 /**
- * web-layout-r1 §1/§3 的棘轮值与判据。
+ * web-layout-r1 / web-fix-r2 P7 的棘轮值与判据。
  *
- * 基线（**本批改前**的真 DOM 读数）量在 1280×800 / 420×800 两个视口上，量完就钉在这里：
- * 改后不许往差的方向变（正文变矮 / 固定条变高 / 窄屏横溢）。数字来源见
- * `.pi/plans/web-layout-r1/L-Y.md` 的「改前/改后读数表」。
+ * 基线（**P7 改前**的真 DOM 读数，RESEARCH §7.0）：1400×900 正文 712/900 = 0.791，两条占位横条
+ * 各 40px（合计 80px）；420×800 窄屏比 0.766。P7 真悬浮后：宽屏 0.85+（实测见运行日志）、
+ * chromeSum 只剩 `#peek-note` 流内行（≤24px）。棘轮只许收紧。
  */
 const LAYOUT_RATCHET = {
-  /** G1：`#messages.clientHeight / innerHeight` 下限（1280×800）。
-   *  PLAN §1 G1 的底线是 0.62；这里钉的 0.75 是**本批改后实测值**（0.765）的棘轮（改前基线 0.583）。 */
-  messagesRatio: 0.75,
-  /** G4：同上口径的下限（420×800 窄屏；实测 0.766）。 */
-  messagesRatioNarrow: 0.75,
+  /** G1：`#messages.clientHeight / innerHeight` 下限（1400×900；改前 0.791，PLAN P7 冻结 ≥0.85）。 */
+  messagesRatio: 0.85,
+  /** G4：同上口径的下限（420×800 窄屏；P7 改前 0.766，真悬浮后 0.83+）。 */
+  messagesRatioNarrow: 0.8,
   /** G2：除 `.topbar` 外的常驻占位条总高上限（CSS px，两个视口同口径）。
-   *  改前 169.8px（A/B/D 各占一条 + 只读提示单独一行）⇒ 改后 80px（B 40 + D 40）。 */
-  chromeSum: 96,
+   *  改前 80px（两条占位横条）⇒ P7 真悬浮后 0；只剩 `#peek-note` 流内行（≈17px）。 */
+  chromeSum: 24,
   /** D1b：顶栏必须仍是**一行**（A 并进去后不许把它撑成两行）。改前/改后都是 49px。 */
   topbarHeight: 49,
   /** D4：窄屏下输入框至少留这么宽（420px 视口里控件的固定宽度不能把输入挤没）。 */
@@ -1578,7 +1899,7 @@ const LAYOUT_RATCHET = {
 };
 
 /**
- * web-layout-r1 的判据（场景 G 的两份读数：宽屏 / 窄屏）。
+ * 场景 G / G-ROLL 的判据（真 DOM 读数：宽屏 / 窄屏 / 贴底-上滚-点击；D3′ 四条替代旧 D3 零重叠）。
  * @param {any} obs `render()` 的观测结果
  * @returns {Array<{name:string, ok:boolean, detail:string}>}
  */
@@ -1587,12 +1908,30 @@ function layoutChecks(obs) {
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const gs = (obs.steps ?? []).filter((step) => step && step.__g);
   const [wide, narrow] = gs;
+  const roll = (obs.steps ?? []).find((step) => step && step.__gRoll);
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   const brief = (g) =>
     g
       ? `viewport=${g.viewport?.width}×${g.viewport?.height} 正文=${g.messagesHeight}px ratio=${g.ratio} `
         + `固定条=[${(g.chrome ?? []).map((row) => `${row.id}:${row.height}`).join(" ")}] 合计=${g.chromeSum}px topbar=${g.topbarHeight}px`
       : "（没有读数）";
+  const floatBrief = (g) =>
+    g
+      ? `行高=[${(g.rowHeights ?? []).join(",")}] flowΔ=${g.flexFlowDelta}px pos=[${(g.rowPosition ?? []).join(",")}] `
+        + `ptr=[${(g.rowPointer ?? []).join(",")}] 胶囊ptr=[${(g.pillPointer ?? []).join(",")}] `
+        + `paddingBottom=${g.paddingBottom}px 胶囊高=${g.pillHeight}px 可达余量=${g.reachGap}px`
+      : "（没有读数）";
+  const reachOk = (g) => typeof g?.reachGap === "number" && g.reachGap >= 4 && g.scrollable === true;
+  const structureOk = (g) =>
+    Array.isArray(g?.rowHeights) && g.rowHeights.length === 2 && g.rowHeights.every((h) => h <= 1)
+    && typeof g.flexFlowDelta === "number" && g.flexFlowDelta <= 2
+    && Array.isArray(g.rowPosition) && g.rowPosition.length === 2 && g.rowPosition.every((p) => p === "absolute");
+  const pointerOk = (g) =>
+    Array.isArray(g?.rowPointer) && g.rowPointer.length === 2 && g.rowPointer.every((p) => p === "none")
+    && Array.isArray(g.pillPointer) && g.pillPointer.length >= 2 && g.pillPointer.every((p) => p === "auto");
+  const paddingOk = (g) =>
+    typeof g?.paddingBottom === "number" && typeof g.pillHeight === "number"
+    && g.paddingBottom >= g.pillHeight + 8 && reachOk(g);
   const D5_IDS = ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
   const d5 = (g) => D5_IDS.filter((id) => g?.clickable?.[id] !== true);
 
@@ -1614,25 +1953,52 @@ function layoutChecks(obs) {
       + `⇒ ${((wide?.messagesHeight - LAYOUT_RATCHET.conditionalRowsPx) / (wide?.viewport?.height || 1)).toFixed(3)} ≥ 0.62`,
   );
   add(
-    `场景 G（G2）：除顶栏外的常驻占位条总高 ≤ ${LAYOUT_RATCHET.chromeSum}px（棘轮，宽屏）`,
+    `场景 G（G2）：除顶栏外的常驻占位条总高 ≤ ${LAYOUT_RATCHET.chromeSum}px（棘轮，宽屏；只剩 peek-note 流内行）`,
     typeof wide?.chromeSum === "number" && wide.chromeSum <= LAYOUT_RATCHET.chromeSum,
     err(wide) || brief(wide),
   );
   add(
-    "场景 G（D2a）：B 条里「↑ 最早」与「加载更早」同排（top 差 ≤ 2px）且都在 #messages 之上",
-    typeof wide?.bTopGap === "number" && wide.bTopGap <= 2 && wide.bAboveMessages === true,
-    err(wide) || `top 差=${wide?.bTopGap}px 都在正文之上=${wide?.bAboveMessages} 下沿=[${wide?.bBottoms}] 正文顶=${wide?.messagesTop}`,
+    "场景 G（D2a）：B 条里「↑ 最早」与「加载更早」对胶囊量同排（top 差 ≤ 2px）且贴消息区上沿（top×full）",
+    typeof wide?.bTopGap === "number" && wide.bTopGap <= 2
+      && typeof wide.oldestTopGap === "number" && wide.oldestTopGap >= -1 && wide.oldestTopGap <= 24,
+    err(wide) || `top 差=${wide?.bTopGap}px 距消息区顶=${wide?.oldestTopGap}px 下沿=[${wide?.bBottoms}] 正文顶=${wide?.messagesTop}`,
   );
   add(
-    "场景 G（D2b）：D 条里「↓ 最新」与只读提示同排（中线差 ≤ 4px）",
-    typeof wide?.dCenterGap === "number" && wide.dSameLine === true,
-    err(wide) || `中线差=${wide?.dCenterGap}px`,
+    "场景 G（D2b）：D 条里「↓ 最新」右对齐贴 composer 上方（bottom×full）；只读提示已搬出（在 composer 内）",
+    typeof wide?.latestRightGap === "number" && wide.latestRightGap >= 0 && wide.latestRightGap <= 24
+      && typeof wide.latestBottomGap === "number" && wide.latestBottomGap >= 0 && wide.latestBottomGap <= 24
+      && wide.peekInComposer === true && wide.peekInJumpRow === false,
+    err(wide) || `右沿距=${wide?.latestRightGap}px 下沿距 composer=${wide?.latestBottomGap}px `
+      + `peek 在 composer=${wide?.peekInComposer} 在 jump-row=${wide?.peekInJumpRow}`,
   );
   add(
-    "场景 G（D3）：A/B/D 任一元素与 #messages 不相交（零重叠）且都不浮动定位",
-    Array.isArray(wide?.overlapIds) && wide.overlapIds.length === 0
-      && Array.isArray(wide?.floatingIds) && wide.floatingIds.length === 0,
-    err(wide) || `相交元素=[${(wide?.overlapIds ?? []).join(",")}] 浮动定位=[${(wide?.floatingIds ?? []).join(",")}]`,
+    "场景 G（D3′①）：两条行容器零高 + 不占 flex flow（与 display:none 差 ≤2px）+ position:absolute（禁 fixed）",
+    structureOk(wide) && structureOk(narrow),
+    err(wide) || err(narrow) || `宽屏 ${floatBrief(wide)} ｜ 窄屏 ${floatBrief(narrow)}`,
+  );
+  add(
+    "场景 G（D3′②）：行容器 pointer-events:none，胶囊 pointer-events:auto（不偷滚动手势/选字）",
+    pointerOk(wide) && pointerOk(narrow),
+    err(wide) || err(narrow) || `宽屏 ${floatBrief(wide)} ｜ 窄屏 ${floatBrief(narrow)}`,
+  );
+  add(
+    "场景 G（D3′③）：#messages padding-bottom ≥ 胶囊高+8 且滚到 scrollHeight 时最后一条正文 bottom ≤ 胶囊 top-4",
+    paddingOk(wide) && paddingOk(narrow),
+    err(wide) || err(narrow)
+      || `宽屏 ${floatBrief(wide)} 末行底=${wide?.lastBubbleBottom} 胶囊顶=${wide?.nominalPillTop} `
+      + `｜ 窄屏 ${floatBrief(narrow)} 末行底=${narrow?.lastBubbleBottom} 胶囊顶=${narrow?.nominalPillTop}`,
+  );
+  add(
+    "场景 G（D3′④）：贴底时 #btn-jump 不可见（hidden/opacity 0）；上滚 400px 后可见且 opacity=1；点击回底并再次隐藏",
+    roll?.atBottom?.pinned === true && roll?.atBottom?.latest?.visible === false
+      && roll?.up?.pinned === false && roll?.up?.latest?.visible === true && roll?.up?.latest?.opacity === "1"
+      && roll?.moved >= 380
+      && roll?.clicked?.pinned === true
+      && roll?.clicked?.latest?.visible === false
+      && roll.clicked.scrollHeight - roll.clicked.scrollTop - roll.clicked.clientHeight <= 2,
+    err(roll) || `贴底[visible=${roll?.atBottom?.latest?.visible} hidden=${roll?.atBottom?.latest?.hidden} opacity=${roll?.atBottom?.latest?.opacity} pinned=${roll?.atBottom?.pinned}] `
+      + `上滚 400[visible=${roll?.up?.latest?.visible} opacity=${roll?.up?.latest?.opacity} pinned=${roll?.up?.pinned} moved=${roll?.moved}] `
+      + `点击[visible=${roll?.clicked?.latest?.visible} pinned=${roll?.clicked?.pinned} 距底=${(roll?.clicked?.scrollHeight ?? 0) - (roll?.clicked?.scrollTop ?? 0) - (roll?.clicked?.clientHeight ?? 0)}]`,
   );
   add(
     `场景 G（D4）：窄屏 420×800 正文比 ≥ ${LAYOUT_RATCHET.messagesRatioNarrow} 且固定条 ≤ ${LAYOUT_RATCHET.chromeSum}px`,
@@ -1641,12 +2007,16 @@ function layoutChecks(obs) {
     err(narrow) || brief(narrow),
   );
   add(
-    "场景 G（D4）：窄屏下 B/D 仍各自同排且零重叠、顶栏仍一行",
-    narrow?.bTopGap <= 2 && narrow?.bAboveMessages === true && narrow?.dSameLine === true
-      && Array.isArray(narrow?.overlapIds) && narrow.overlapIds.length === 0
-      && Array.isArray(narrow?.floatingIds) && narrow.floatingIds.length === 0
+    "场景 G（D4）：窄屏下 B/D 仍各自对胶囊同排/贴边、零溢出、顶栏仍一行",
+    narrow?.bTopGap <= 2
+      && typeof narrow?.oldestTopGap === "number" && narrow.oldestTopGap >= -1 && narrow.oldestTopGap <= 24
+      && typeof narrow?.latestRightGap === "number" && narrow.latestRightGap >= 0 && narrow.latestRightGap <= 24
+      && typeof narrow?.latestBottomGap === "number" && narrow.latestBottomGap >= 0 && narrow.latestBottomGap <= 24
+      && narrow?.peekInComposer === true && narrow?.peekInJumpRow === false
+      && structureOk(narrow) && pointerOk(narrow) && paddingOk(narrow)
       && typeof narrow?.topbarHeight === "number" && narrow.topbarHeight <= LAYOUT_RATCHET.topbarHeight,
-    err(narrow) || `top 差=${narrow?.bTopGap} D 中线差=${narrow?.dCenterGap} 相交=[${(narrow?.overlapIds ?? []).join(",")}] topbar=${narrow?.topbarHeight}px`,
+    err(narrow) || `top 差=${narrow?.bTopGap} 距顶=${narrow?.oldestTopGap} 右沿距=${narrow?.latestRightGap} 下沿距=${narrow?.latestBottomGap} `
+      + `topbar=${narrow?.topbarHeight}px ｜ ${floatBrief(narrow)}`,
   );
   add(
     "场景 G（D4）：窄屏无横向溢出（scrollWidth ≤ clientWidth + 1、发送键与输入框仍在视口内）",
@@ -1668,6 +2038,51 @@ function layoutChecks(obs) {
     "场景 G（D5）：窄屏同样七件全在且可点（功能不减）",
     d5(narrow).length === 0,
     err(narrow) || `不可点/缺失=[${d5(narrow).join(",")}]`,
+  );
+  return results;
+}
+
+/** 场景 I（web-fix-r2 P7b）判据：折叠态记忆在真实 jumpToOldest 整屏重画后回放。 */
+function foldChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const iSteps = (obs.steps ?? []).filter((step) => step && step.__i);
+  const setup = iSteps.find((s) => s.__i === "setup");
+  const opened = iSteps.find((s) => s.__i === "open");
+  const rebuilt = iSteps.find((s) => s.__i === "rebuild");
+  const collapsed = iSteps.find((s) => s.__i === "collapse");
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 I（I1）：一轮 3 条中间消息+汇报默认闭合（过程 · 思考 + 3 个工具），真点组头+思考块+工具卡后展开并记 touched",
+    setup?.groupCount === 1 && setup?.open === false && setup?.toolCards === 3 && setup?.thinking === 3
+      && typeof setup?.label === "string" && setup.label.includes("过程 · 思考 + 3 个工具")
+      && opened?.touched === true && opened?.open === true && opened?.thinkOpen === true && opened?.cardOpen === true
+      && Boolean(opened?.thinkKey) && Boolean(opened?.cardKey),
+    err(setup) || err(opened)
+      || `组数=${setup?.groupCount} 初态 open=${setup?.open} label=「${setup?.label}」 点后 touched=${opened?.touched} `
+        + `open=${opened?.open} think=${opened?.thinkOpen}/${opened?.thinkKey} card=${opened?.cardOpen}/${opened?.cardKey}`,
+  );
+  const beforeOpens = JSON.stringify(opened?.opens ?? null);
+  const afterOpens = JSON.stringify(rebuilt?.after?.opens ?? null);
+  add(
+    "场景 I（I2/I3）：真实 jumpToOldest 整屏重画后，组仍展开 + 组头文案回放 + 思考/工具子块展开态逐一回放",
+    rebuilt?.rebuilt === true && rebuilt?.after?.groupKey === rebuilt?.before?.groupKey
+      && rebuilt?.after?.open === true && rebuilt?.after?.label !== "过程 · 已折叠"
+      && typeof rebuilt?.after?.label === "string" && rebuilt.after.label.includes("过程 · 思考 + 3 个工具")
+      && (rebuilt?.after?.openCount ?? 0) >= 2
+      && beforeOpens === afterOpens
+      && rebuilt?.errs === 0,
+    err(rebuilt) || `rebuilt=${rebuilt?.rebuilt} key=${rebuilt?.before?.groupKey}->${rebuilt?.after?.groupKey} `
+      + `open=${rebuilt?.after?.open} label=「${rebuilt?.after?.label}」 opens=${beforeOpens} -> ${afterOpens} errs=${rebuilt?.errs}`,
+  );
+  add(
+    "场景 I（I4）：用户再收起组 + 同轮流式 live 项(auto=open)重画后仍收起（记忆覆盖 auto）",
+    collapsed?.collapsed?.open === false && collapsed?.rebuilt === true
+      && collapsed?.afterKey === collapsed?.collapsed?.key && collapsed?.afterOpen === false
+      && collapsed?.groupCount >= 2 && collapsed?.liveGroupOpen === true
+      && collapsed?.errs === 0,
+    err(collapsed) || `收起=${collapsed?.collapsed?.open} rebuilt=${collapsed?.rebuilt} key=${collapsed?.afterKey} `
+      + `open=${collapsed?.afterOpen} 组数=${collapsed?.groupCount} live组=${collapsed?.liveGroupKey}/open=${collapsed?.liveGroupOpen} errs=${collapsed?.errs}`,
   );
   return results;
 }
@@ -1721,13 +2136,13 @@ const GROUPING_BUG_ROOT = SELFTEST
 const PANELS_BUG_ROOT = SELFTEST
   ? doctoredWebRoot("panels.js", "export function bindPanels() {", "export function bindPanels() {\n    if (data?.error) {\n      toast('检查失败');\n      return;\n    }")
   : null;
-// 阴性控制（client-intent-r1 §4 b）：把 I-1 的宿主整条改成浮到左下（旧形状：上意图贴底、盖正文）
-// ⇒ 场景 C 的两条几何判据必红。只改 CSS，不改结构：证明「结构对、像素错」也逃不掉。
+// 阴性控制（client-intent-r1 §4 b / web-fix-r2 P7）：把 I-1（↑ 最早）浮到视口底部（旧形状：上意图贴底）
+// ⇒ 场景 C 的 R1 方向几何判据必红。只改几何来源（jump-row.js 的 top 写入），不改结构：证明「结构对、像素错」也逃不掉。
 const JUMP_FIXED_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
-    "style.css",
-    ".jump-oldest-row {\n  justify-content: flex-start;",
-    ".jump-oldest-row {\n  position: fixed;\n  left: 8px;\n  bottom: 8px;\n  justify-content: flex-start;",
+    "jump-row.js",
+    '    oldestRow.style.top = `${Math.round(box.getBoundingClientRect().top - appRect.top + 8)}px`;',
+    '    oldestRow.style.top = `${Math.round(appRect.bottom - 40)}px`;',
   )
   : null;
 
@@ -1822,8 +2237,42 @@ const OLDEST_OWN_ROW_BUG_ROOT = SELFTEST
     );
   }, "↑ 最早 搬回独立一行")
   : null;
+// P7 阴性控制（web-fix-r2）：禁 position:fixed ⇒ 改成 fixed 后 D3′① 必红（行容器必须 absolute）。
 const JUMP_ROW_FIXED_BUG_ROOT = SELFTEST
-  ? doctoredWebRoot("style.css", ".jump-row {\n  display: flex;", ".jump-row {\n  position: fixed;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  display: flex;")
+  ? doctoredWebRoot("style.css", ".jump-row {\n  position: absolute;", ".jump-row {\n  position: fixed;")
+  : null;
+// 把两条行容器搬回流内（static + carry height）⇒ G1/G2/D3′① 必红（占位横条回来）。
+const INFLOW_ROWS_BUG_ROOT = SELFTEST
+  ? doctoredWebRootMutate("style.css", (src) =>
+    src
+      .replace(".jump-row {\n  position: absolute;", ".jump-row {\n  position: static;")
+      .replace("  height: 0;\n  display: flex;\n  align-items: flex-start;", "  height: auto;\n  display: flex;\n  align-items: flex-start;"),
+  "两条行容器搬回流内（static + height:auto）")
+  : null;
+// 容器 pointer-events:auto ⇒ D3′② 必红（容器偷走滚动手势/选字）。
+const PTR_EVENTS_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("style.css", "  overflow: visible;\n  pointer-events: none;", "  overflow: visible;\n  pointer-events: auto;")
+  : null;
+// 去掉 #messages 的 padding-bottom ⇒ D3′③ 必红（末行被胶囊永久压住）。
+const NO_PADDING_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("style.css", "  padding: 12px 12px 48px;", "  padding: 12px 12px 0;")
+  : null;
+// 去掉 pinned 判据（胶囊永不隐藏）⇒ D3′④ 必红。
+const ALWAYS_VISIBLE_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("timeline.js", '$("btn-jump").hidden = state.pinned;', '$("btn-jump").hidden = false;')
+  : null;
+// P7b 阴性控制（web-fix-r2）：折叠态记忆的三条必红。
+// a) recallFold 恒返回 null（清空持久表）⇒ I3 必红；
+// b) toggle 路径不记表（删掉 rememberFold 调用）⇒ I3 必红；
+// c) recall 优先级低于 auto ⇒ 流式轮重画时组被 auto 自动撑开 ⇒ I4 必红。
+const I_RECALL_NULL_ROOT = SELFTEST
+  ? doctoredWebRoot("fold-memory.js", "  return memory.has(k) ? memory.get(k) : null;", "  return null;")
+  : null;
+const I_NO_REMEMBER_ROOT = SELFTEST
+  ? doctoredWebRoot("messages.js", '      rememberFold(block.dataset.foldKey || block.dataset.key || "", block.open);\n', "")
+  : null;
+const I_AUTO_FIRST_ROOT = SELFTEST
+  ? doctoredWebRoot("fold-memory.js", "  if (remembered !== null && !foldedAll) return remembered;", "  if (remembered !== null && !foldedAll && !auto) return remembered;")
   : null;
 // d) 输入区横溢：把 `.composer-row` 的 `min-width: 0`（窄屏不横溢的守卫）改成 1200px。
 // 必须改在同一规则块里**最后**那条 min-width 上 —— 写在块首会被后面的 `min-width: 0` 盖掉（本控制第一版就假绿过）。
@@ -1942,7 +2391,7 @@ if (!fs.existsSync(FIREFOX)) {
     const red = scenarioChecks(jumpRun.obs).filter((r) => !r.ok).map((r) => r.name);
     const geometryRed = red.filter((name) => name.includes("场景 C"));
     check(
-      "selftest：把 I-1 宿主条改成 position:fixed 贴左下 ⇒ 场景 C 几何判据必红（≥1 条）",
+      "selftest：把 I-1（↑ 最早）浮到视口底部（上意图贴底）⇒ 场景 C 几何判据必红（≥1 条）",
       geometryRed.length >= 1,
       `红 ${red.length} 条：${red.join(" / ") || "无"}`,
     );
@@ -2017,15 +2466,20 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制 ⑬~⑯（web-layout-r1）：场景 G 的棘轮/结构判据都要真红 ----
   const G_ONLY = [
-    { viewport: { width: 1280, height: 800 } },
+    { viewport: { width: 1400, height: 900 } },
     SCENARIO_G_MEASURE,
     { viewport: { width: 420, height: 800 } },
     SCENARIO_G_MEASURE,
+    SCENARIO_G_ROLL,
   ];
   const gControls = [
     { root: SESSION_ACTIONS_ROW_BUG_ROOT, label: "#session-actions 改回独立一行", hit: "G2）" },
     { root: OLDEST_OWN_ROW_BUG_ROOT, label: "「↑ 最早」搬回独立一行", hit: "D2a）" },
-    { root: JUMP_ROW_FIXED_BUG_ROOT, label: "某条改 position:fixed 贴底", hit: "D3）" },
+    { root: JUMP_ROW_FIXED_BUG_ROOT, label: "行容器改 position:fixed", hit: "D3′①" },
+    { root: INFLOW_ROWS_BUG_ROOT, label: "两条搬回流内（占位横条回来）", hit: "G1）" },
+    { root: PTR_EVENTS_BUG_ROOT, label: "行容器 pointer-events:auto", hit: "D3′②" },
+    { root: NO_PADDING_BUG_ROOT, label: "去掉 #messages padding-bottom", hit: "D3′③" },
+    { root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
     { root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
   ];
   for (const c of gControls) {
@@ -2078,6 +2532,31 @@ if (!fs.existsSync(FIREFOX)) {
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
+  // ---- 阴性控制（web-fix-r2 P7b）：场景 I 的三条必红 ----
+  const iControls = [
+    { root: I_RECALL_NULL_ROOT, label: "recallFold 恒返回 null（清空持久表）⇒ I3 必红", hit: "场景 I（I2/I3）" },
+    { root: I_NO_REMEMBER_ROOT, label: "toggle 路径不记表 ⇒ I3 必红", hit: "场景 I（I2/I3）" },
+    { root: I_AUTO_FIRST_ROOT, label: "recall 优先级低于 auto ⇒ I4 必红", hit: "场景 I（I4）" },
+  ];
+  for (const c of iControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: I_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = foldChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label}`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
 
 } else {
   let run = { obs: null, error: "" };
@@ -2100,6 +2579,7 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of scenarioChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of layoutChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of anchorChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of foldChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

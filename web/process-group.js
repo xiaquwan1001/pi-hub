@@ -8,7 +8,9 @@
 // `refs`、`dataset.touched` 与事件绑定都要保住，重建会丢折叠态与滚动位置）。
 "use strict";
 
-import { foldOpenFor, groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
+import { groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
+// web-fix-r2 P7b：折叠态记忆优先于 auto（显式「收起全部过程」仍最高），键 = group.dataset.key。
+import { resolveFoldOpen } from "./fold-memory.js";
 // R3 展开/折叠补偿（PLAN web-scroll-anchor-r1）：before 快照与「收起全部过程」的标记都在叶子模块里。
 import { noteFoldBefore } from "./scroll-anchor.js";
 
@@ -49,7 +51,7 @@ function runningToolNameOf(entry) {
  * 否则与 R1 抢同一个位移）。 */
 function paintGroupOpen(state) {
   const { streaming, foldedAll, refs } = state;
-  const open = foldOpenFor({
+  const open = resolveFoldOpen(refs.group.dataset.key, {
     foldedAll,
     touched: refs.group.dataset.touched === "1",
     auto: Boolean(streaming),

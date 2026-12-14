@@ -4,7 +4,6 @@ import { $, DELTA_FLUSH_MS, state } from "./state.js";
 import { toast } from "./net.js";
 import { renderMarkdown } from "./markdown.js";
 import {
-  foldOpenFor,
   notifyTagOf,
   orderBlocks,
   shouldRelocate,
@@ -16,6 +15,8 @@ import {
 } from "./model.js";
 // 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
+// web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
+import { blockFoldKey, rememberFold, resolveFoldOpen } from "./fold-memory.js";
 // 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
 // 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
 import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
@@ -492,9 +493,10 @@ function patchBlock(item, block) {
     if (!thinking) return;
     block.refs.thinkingBody.textContent = thinking;
     block.refs.thinkingHint.textContent = thinkingHint(item);
-    // 折叠口径的唯一判据在 model.js#foldOpenFor：
-    // 「收起全部过程」下即使流式新块也不重开；用户手动开关过的不再自动覆盖；否则流式中展开、结束后收起
-    const thinkOpen = foldOpenFor({
+    // 折叠口径 = fold-memory#resolveFoldOpen（记忆优先）→ model-view#foldOpenFor（全收起/auto/用户点过）
+    const thinkKey = blockFoldKey(item, block);
+    block.refs.thinking.dataset.foldKey = thinkKey;
+    const thinkOpen = resolveFoldOpen(thinkKey, {
       foldedAll: processFoldedNow(),
       touched: block.refs.thinking.dataset.touched === "1",
       auto: Boolean(item.streaming),
@@ -516,7 +518,9 @@ function patchBlock(item, block) {
   block.refs.status.classList.toggle("err", Boolean(tool.isError));
   renderToolBody(block.refs.body, tool);
   // 与思考块同一套口径（foldOpenFor）：默认「跑着的卡展开、跑完收起」
-  const cardOpen = foldOpenFor({
+  const cardKey = blockFoldKey(item, block);
+  block.refs.card.dataset.foldKey = cardKey;
+  const cardOpen = resolveFoldOpen(cardKey, {
     foldedAll: processFoldedNow(),
     touched: block.refs.card.dataset.touched === "1",
     auto: tool.state === "running",
@@ -785,6 +789,7 @@ export function bindMessages() {
         return;
       }
       block.dataset.touched = "1";
+      rememberFold(block.dataset.foldKey || block.dataset.key || "", block.open);
       compensateFold(block); // R3：过程组开合按高度变化补一笔（其它折叠元素不量 before，自然是 0）
       refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() });
     },

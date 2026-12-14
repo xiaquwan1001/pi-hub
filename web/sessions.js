@@ -13,6 +13,8 @@ import {
   saveHistoryCache,
 } from "./timeline.js";
 import { draftKeyOf } from "./compose.js";
+// web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
+import { clearFoldMemory } from "./fold-memory.js";
 import {
   FIRST_PAGE_LIMIT,
   historyPageQuery,
@@ -339,6 +341,7 @@ export async function openSession(id) {
   switchDraft(draftKeyOf(id, null));
   // 切换会话前清掉旧消息上的增量节流定时器（否则会把已经丢弃的 item 再 patch 一次）
   for (const it of state.items) if (it.flushTimer) clearTimeout(it.flushTimer);
+  clearFoldMemory();
   state.items = [];
   state.byKey.clear();
   state.cardByCallId.clear();
