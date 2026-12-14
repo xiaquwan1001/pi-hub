@@ -206,10 +206,25 @@ check(
     app.includes("const scrollTop = list ? list.scrollTop : 0") &&
     app.includes("list.scrollTop = scrollTop") &&
     app.includes("state.search = searchValue") &&
-    /\.drawer-head \.drawer-refresh\.spinning\s*\{/.test(css) &&
+    /\.workspace-sort-row \.drawer-refresh\.spinning\s*\{/.test(css) &&
     /prefers-reduced-motion: reduce\)[\s\S]{0,200}drawer-refresh\.spinning[\s\S]{0,80}animation:\s*none/.test(css),
 );
-check("刷新按钮有样式（不是裸文本按钮）", /\.drawer-head \.drawer-refresh\s*\{/.test(css) && /\.drawer-refresh:hover/.test(css));
+// 用户 2026-12-14（web-fix-r2 项 4）：刷新键从抽屉头搬进「工作区排序」那一行（腾宽搜索框 + 侧栏削窄）。
+check(
+  "刷新按钮有样式（不是裸文本按钮），且已搬进工作区排序行",
+  /\.workspace-sort-row \.drawer-refresh\s*\{/.test(css) &&
+    /\.drawer-refresh:hover/.test(css) &&
+    !/\.drawer-head \.drawer-refresh\s*\{/.test(css) &&
+    (() => {
+      const from = html.indexOf('<div id="workspace-sort-row"');
+      const to = html.indexOf('id="session-list"', from);
+      const region = from >= 0 && to > from ? html.slice(from, to) : "";
+      const headFrom = html.indexOf('<div class="drawer-head"');
+      const headTo = html.indexOf('<div id="global-settings"', headFrom);
+      const head = headFrom >= 0 && headTo > headFrom ? html.slice(headFrom, headTo) : "";
+      return region.includes('id="btn-refresh"') && !head.includes('id="btn-refresh"');
+    })(),
+);
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
@@ -745,7 +760,15 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("操作行按键含 复制/朗读/分叉/回滚/用量", ["copy", "speak", "fork", "rewind", "usage"].every((a) => new RegExp(`act: "${a}"`).test(app)));
   // 回滚逻辑：从该轮 user 消息分叉并回填输入框（forkSession 已有回填）
   check("回滚定位到该轮 user 消息（turnUserFor）", /function turnUserFor\(item\)/.test(app) && /await forkSession\(\{ item: userItem \}\)/.test(app));
-  check("回滚在生成中拒绝（不抢同一会话）", /正在生成，先停止或等这一轮结束再回滚/.test(app));
+  // 回滚：写时生效（web-fix-r2 §5.2 方案 A，2026-12-15 用户「点回滚不该立刻回滚」）——
+  // 点击只 arm pending（statement 在 rewind-pending.js），流式守卫文案也在那里。
+  const rewindSrc = read("web/rewind-pending.js");
+  check(
+    "回滚在生成中拒绝（不抢同一会话）——守卫文案与 planRewind 在 rewind-pending.js",
+    /export const REWIND_BUSY_HINT = "正在生成，先停止或等这一轮结束再回滚"/.test(rewindSrc) &&
+      /plan\.reason === "streaming"/.test(app) &&
+      /toast\(REWIND_BUSY_HINT\)/.test(app),
+  );
   check("右键菜单也给了回滚入口", /act: "rewind"/.test(app));
   // 抽屉三态：进行中脉冲 / 未读蓝点，纯函数可单测
   check("抽屉状态纯函数 sessionIndicator 在 model.js", /export function sessionIndicator\(/.test(modelSrc));
@@ -989,13 +1012,13 @@ if (process.argv.includes("--selftest")) {
     "turnTails 空轮退回最后一条定稿 assistant（有正文优先，否则退回）",
     /if \(!reply\) reply = fallback;/.test(modelSrc2) && /m\.role !== "assistant" \|\| m\.streaming\) continue;/.test(modelSrc2),
   );
-  for (const result of rewindChecks({ app, modelSrc: modelSrc2 })) check(result.name, result.ok, result.detail);
+  for (const result of rewindChecks({ app, modelSrc: modelSrc2, rewind: read("web/rewind-pending.js") })) check(result.name, result.ok, result.detail);
 
 // ---------- 回滚命名/回滚量（2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」） ----------
 // 旧实现按「本轮有没有正文」命名 ⇒ 历史每个空回答轮都写成「撤回本轮」，满屏同名按钮，
 // 点错就一口气回滚好几轮。新口径：只有最后一轮且无正文才叫「撤回本轮」；回滚到历史轮先确认丢多少条。
 // 同 WJ/WT/WG：这组断言接受任意一份源文本，--selftest 换成旧形状再跑同一份（必红）。
-function rewindChecks({ app, modelSrc }) {
+function rewindChecks({ app, modelSrc, rewind }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   check(
@@ -1005,15 +1028,27 @@ function rewindChecks({ app, modelSrc }) {
       /if \(btn\) btn\.hidden = !hasText;/.test(app),
   );
   check(
-    "回滚到历史某一轮先确认（写清丢多少条/几轮）",
+    "回滚写时生效：点击只 arm（无确认框、不立即 fork），丢多少条/几轮由 chip 文案说清",
+    // 点击路径：算清丢多少条 → 只 arm pending → 回填输入框（不发请求、不切会话）
     /const info = rewindTurnInfo\(state\.items, userItem\)/.test(app) &&
-      /if \(info\.ok && !info\.isLast\)/.test(app) &&
-      /window\.confirm\(/.test(app) &&
+      /planRewind\(\{/.test(app) &&
+      /armPendingRewind\(\{/.test(app) &&
+      // 旧形态两个特征必须消失（只在本函数体内判，不误伤别的模块的 confirm）
+      (() => {
+        const from = app.indexOf("async function rewindTo(item)");
+        const to = app.indexOf("/** 这条提问之后还有几轮提问", from);
+        const body = from >= 0 && to > from ? app.slice(from, to) : "";
+        return body.length > 0 && !body.includes("window.confirm(") && !body.includes("forkSession(");
+      })() &&
+      // chip 文案必须把「之后 N 条（含 M 轮提问）不进新分支」说清
+      /export function rewindChipLabel\(pending/.test(rewind) &&
+      /之后 \$\{dropped\} 条/.test(rewind) &&
+      /不进新分支/.test(rewind) &&
       /export function rewindTurnInfo\(items, userItem\)/.test(modelSrc),
   );
   return results;
 }
-const RW_BASE = { app, modelSrc: modelSrc2 };
+const RW_BASE = { app, modelSrc: modelSrc2, rewind: read("web/rewind-pending.js") };
 
 // 阴性控制：把命名/确认改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
 if (process.argv.includes("--selftest")) {
@@ -1030,13 +1065,17 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "app",
-      needle: "回滚到历史某一轮先确认",
-      mutate: (text) => text.replace("if (info.ok && !info.isLast) {", "if (false) {"),
+      needle: "回滚写时生效",
+      mutate: (text) => text.replace("  armPendingRewind({", '  window.confirm("旧确认框");\n  armPendingRewind({'),
     },
     {
-      field: "modelSrc",
-      needle: "回滚到历史某一轮先确认",
-      mutate: (text) => text.replace("export function rewindTurnInfo(items, userItem) {", "export function rewindTurnInfoLegacy(items, userItem) {"),
+      field: "rewind",
+      needle: "回滚写时生效",
+      mutate: (text) =>
+        text.replace(
+          '  const scope = dropped > 0 ? ` · 之后 ${dropped} 条${turns > 0 ? `（含 ${turns} 轮提问）` : ""}不进新分支` : "";',
+          '  const scope = "";',
+        ),
     },
   ];
   for (const control of controls) {
@@ -2414,8 +2453,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R4 排序键不再住在 .drawer-head 里",
       mutate: (text) =>
         text.replace(
-          '                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>',
-          '                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
+          '<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />',
+          '<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
         ),
     },
     {

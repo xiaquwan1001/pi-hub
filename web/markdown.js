@@ -31,13 +31,52 @@ export function isTableSeparator(line) {
   return /^\s*\|?[\s:-]*-[\s|:-]*$/.test(line) && line.includes("-");
 }
 
-/** 拆一行表格：去掉首尾竖线后按 `|` 切（`\|` 是转义竖线，留在同一格内）。 */
+/**
+ * 按「是否在行内代码内」切一行表格的单元格（GFM 同款）：反引号奇偶跟踪代码 span，
+ * 代码里的 `|` 不切分（`` `--lane lsa|all` `` 必须留在同一格里）；代码外的 `\|` 是转义竖线。
+ */
+function splitRowCells(body) {
+  const cells = [];
+  let cell = "";
+  let inCode = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === "`") {
+      inCode = !inCode;
+      cell += ch;
+      continue;
+    }
+    if (ch === "\\" && body[i + 1] === "|") {
+      cell += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(cell);
+      cell = "";
+      continue;
+    }
+    cell += ch;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+/** 拆一行表格：去掉首尾竖线后按单元格切（`\|` 是转义竖线，留在同一格内）。 */
 function splitRow(row) {
-  return row
-    .replace(/^\s*\|/, "")
-    .replace(/\|\s*$/, "")
-    .split(/(?<!\\)\|/)
-    .map((c) => c.trim().replace(/\\\|/g, "|"));
+  const body = row.replace(/^\s*\|/, "").replace(/\|\s*$/, "");
+  return splitRowCells(body).map((c) => c.trim());
+}
+
+/**
+ * 列数归一：表格的行只认表头列数（否则多出来的单元格会被浏览器摊成「无表头的第三列」）。
+ * 多于表头 ⇒ 把溢出部分并回最后一格（保留原文本）；少于表头 ⇒ 补空格。
+ */
+function normalizeCells(cells, columns) {
+  const out = cells.slice(0, columns);
+  if (cells.length > columns) out[columns - 1] = cells.slice(columns - 1).join(" | ");
+  while (out.length < columns) out.push("");
+  return out;
 }
 
 // 左对齐是 CSS 默认，不写 class（HTML 更好读、少一半噪音）
@@ -163,7 +202,8 @@ export function renderMarkdown(source) {
       i += 2;
       const rows = [];
       while (i < lines.length && lines[i].includes("|") && !/^\s*$/.test(lines[i])) {
-        rows.push(`<tr>${splitRow(lines[i]).map((c, n) => cell("td", c, n)).join("")}</tr>`);
+        const cells = normalizeCells(splitRow(lines[i]), head.length);
+        rows.push(`<tr>${cells.map((c, n) => cell("td", c, n)).join("")}</tr>`);
         i += 1;
       }
       // 宽表格（多列/长内容）靠外层 .table-wrap 横向滚动，不撑破消息气泡

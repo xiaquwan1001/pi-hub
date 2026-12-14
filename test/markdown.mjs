@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // web/markdown.js 的单测：表格必须真出 <table>/<th>（网页端此前表格没线是 CSS 问题，
 // 但渲染器本身也要证明结构对：表头/单元格/对齐/转义/竖线转义/代码块优先）。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { renderMarkdown, isTableSeparator, escapeHtml } from "../web/markdown.js";
 
 let failures = 0;
@@ -47,6 +51,130 @@ check("表格后正文成段", mixed.includes("</table></div>") && mixed.include
 
 // 8) escapeHtml 自身
 check("escapeHtml 转义四类字符", escapeHtml('<a href="x">&') === "&lt;a href=&quot;x&quot;&gt;&amp;");
+
+// 9) L1（生成侧列数一致）：任何表格源渲染后，每个 <tr> 的 <td> 数 === <thead> 的 <th> 数。
+//    真因见 .pi/plans/web-fix-r2/RESEARCH.md §3：`--lane lsa|all` 的竖线在行内代码里，
+//    旧 splitRow 照样切 ⇒ 该行 3 个 <td> 对 2 个 <th> ⇒ 浏览器摊出「无表头的第三列」。
+const columnCounts = (html) => {
+  const head = /<thead>([\s\S]*?)<\/thead>/.exec(html);
+  const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(html);
+  return {
+    th: head ? (head[1].match(/<th\b/g) ?? []).length : 0,
+    rows: body ? (body[1].match(/<tr>[\s\S]*?<\/tr>/g) ?? []).map((r) => (r.match(/<td\b/g) ?? []).length) : [],
+  };
+};
+
+const L1_CASES = [
+  {
+    name: "L1 行内代码里的 | 不切分（2 列表头 ⇒ 每行 2 格）",
+    source: ["| 前置件 | 内容 |", "|---|---|", "| `gate.sh` | `--lane lsa|all`，三态退出码 |"].join("\n"),
+    expect: (html, counts) => counts.th === 2 && html.includes("<code>--lane lsa|all</code>"),
+  },
+  {
+    name: "L1 表头格子里的 `x|y` 仍是 2 列、第二格是 <code>x|y</code>",
+    source: ["| a | `x|y` |", "| --- | --- |", "| 1 | 2 |"].join("\n"),
+    expect: (html, counts) => counts.th === 2 && html.includes("<th><code>x|y</code></th>"),
+  },
+  {
+    name: "L1 行内代码里的 \\| 也是 2 列、代码里是 x|y",
+    source: ["| a | `x\\|y` |", "| --- | --- |", "| 1 | 2 |"].join("\n"),
+    expect: (html, counts) => counts.th === 2 && html.includes("<code>x|y</code>"),
+  },
+  {
+    name: "L1 多余单元格并回最后一格（保留原文本、不多出无表头列）",
+    source: ["| a | b |", "| --- | --- |", "| 1 | 2 | 3 |"].join("\n"),
+    expect: (html, counts) => counts.th === 2 && counts.rows.join() === "2" && html.includes("<td>2 | 3</td>"),
+  },
+  {
+    name: "L1 少于表头补空 <td>",
+    source: ["| a | b | c |", "| --- | --- | --- |", "| 1 |"].join("\n"),
+    expect: (html, counts) => counts.th === 3 && counts.rows.join() === "3" && html.includes("<td>1</td><td></td><td></td>"),
+  },
+  {
+    name: "L1 RESEARCH §3.1 那条真表格：4 行全 2 格",
+    source: [
+      "| 前置件 | 内容 |",
+      "|---|---|",
+      "| `PLAN.md` | §1 冻结口径 R1–R5 |",
+      "| `LANE.md` | L-SA 6 张子单 + 文件边界 |",
+      "| `gate.sh` | `--lane lsa|all`，三态退出码；lsa = web-model±selftest |",
+    ].join("\n"),
+    expect: (html, counts) => counts.th === 2 && counts.rows.join() === "2,2,2",
+  },
+];
+
+/** L1 判据本体：所有行 td 数 === th 数，且该用例自己的期望成立。 */
+function l1Verdict(md, testCase) {
+  const html = md.renderMarkdown(testCase.source);
+  const counts = columnCounts(html);
+  const ok = counts.th > 0 && counts.rows.length > 0 && counts.rows.every((n) => n === counts.th) && testCase.expect(html, counts);
+  return { ok, detail: `th=${counts.th} td=[${counts.rows.join(",")}]` };
+}
+
+for (const testCase of L1_CASES) {
+  const verdict = l1Verdict({ renderMarkdown }, testCase);
+  check(testCase.name, verdict.ok, verdict.ok ? "" : verdict.detail);
+}
+
+// 10) L2 的生成侧前提：表格必须仍包在 .table-wrap 里（横向滚动的 overflow 守卫在 web/style.css），
+//     且渲染器不自己写宽度/max-width —— 换了人把布局硬编进 HTML，这里先红。
+//     （真 DOM 版 L2“table 不出气泡”由父会话整合时补，纯函数层只能守结构。）
+const wideTable = renderMarkdown(["| h1 | h2 | h3 |", "| --- | --- | --- |", `| ${"x".repeat(120)} | y | z |`].join("\n"));
+check(
+  "L2 宽表格仍包在 .table-wrap 里（CSS overflow 守卫的前提）",
+  (wideTable.match(/<div class="table-wrap"><table>/g) ?? []).length === 1 && wideTable.includes("</table></div>"),
+);
+check("L2 表格不写内联宽度/max-width（列宽归 CSS）", !/\sstyle=/.test(wideTable) && !/max-width/.test(wideTable));
+
+// --selftest：两组阴对，把 web/markdown.js 拷到临时目录打坏，L1 必须各自变红。
+if (process.argv.includes("--selftest")) {
+  const HUB = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const MD_FILE = path.join(HUB, "web", "markdown.js");
+  const MUTANTS = [
+    {
+      name: "阴对① 删掉行内代码保护（回到 split(/(?<!\\\\)\\|/)）",
+      from: "return splitRowCells(body).map((c) => c.trim());",
+      to: String.raw`return body.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));`,
+      mustFail: ["L1 行内代码里的 | 不切分（2 列表头 ⇒ 每行 2 格）", "L1 表头格子里的 `x|y` 仍是 2 列、第二格是 <code>x|y</code>"],
+    },
+    {
+      name: "阴对② 停用列数归一",
+      from: "const cells = normalizeCells(splitRow(lines[i]), head.length);",
+      to: "const cells = splitRow(lines[i]);",
+      mustFail: ["L1 多余单元格并回最后一格（保留原文本、不多出无表头列）", "L1 少于表头补空 <td>"],
+    },
+  ];
+
+  const realRed = L1_CASES.filter((c) => !l1Verdict({ renderMarkdown }, c).ok).map((c) => c.name);
+  if (realRed.length) {
+    failures += 1;
+    console.log(`[selftest] FAIL 真实实现已经是红的（阴对没意义）：${realRed.join(" / ")}`);
+  } else {
+    console.log(`[selftest] 真实实现 ${L1_CASES.length} 条 L1 全绿（阴对才有意义）`);
+  }
+
+  const sourceText = fs.readFileSync(MD_FILE, "utf8");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-markdown-selftest-"));
+  for (const [index, mutant] of MUTANTS.entries()) {
+    if (!sourceText.includes(mutant.from)) {
+      failures += 1;
+      console.log(`[selftest] FAIL ${mutant.name} → 坏样本锚点没找到（markdown.js 改过了，阴对失效）`);
+      continue;
+    }
+    const file = path.join(tmp, `markdown-mutant-${index}.mjs`);
+    fs.writeFileSync(file, sourceText.replace(mutant.from, mutant.to));
+    const loaded = await import(pathToFileURL(file).href);
+    const red = L1_CASES.filter((c) => !l1Verdict(loaded, c).ok).map((c) => c.name);
+    const missed = mutant.mustFail.filter((name) => !red.includes(name));
+    if (missed.length) {
+      failures += 1;
+      console.log(`[selftest] FAIL ${mutant.name} → 仍绿（断言没抓住：${missed.join(" / ")}）`);
+    } else {
+      console.log(`[selftest] OK ${mutant.name} → 红 ${red.length} 条（${red.slice(0, 2).join(" / ")}）`);
+    }
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
 
 console.log(failures ? `\nMARKDOWN: FAIL (${failures})` : "\nMARKDOWN: OK");
 process.exit(failures ? 1 : 0);

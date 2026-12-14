@@ -13,6 +13,8 @@ import {
 import { api, showError, toast } from "./net.js";
 import { patchItem, renderMessages } from "./messages.js";
 import { isPinned } from "./compose.js";
+// R4 互斥（PLAN web-scroll-anchor-r1）：跳转 / prepend 恢复 / 进度轨手势期间，Restore 与折叠补偿都跳过（同安卓 barActive）。
+import { anchorGate, forgetReadAnchor, withoutAnchor } from "./scroll-anchor.js";
 // 「↑ 最早 / ↓ 最新」行的显隐（jump-reach-r2）：判据纯函数在模型层，DOM 副作用与合帧在 jump-row.js。
 import { refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
 import {
@@ -436,8 +438,11 @@ async function jumpToOldest() {
     renderHistoryPreservingLive({ keepScroll: true });
     const box = $("messages");
     if (box) {
-      box.scrollTop = 0;
-      state.lastScrollTop = box.scrollTop;
+      withoutAnchor(() => {
+        box.scrollTop = 0;
+        state.lastScrollTop = box.scrollTop;
+        forgetReadAnchor();
+      });
     }
     $("btn-jump").hidden = false;
     return true;
@@ -460,8 +465,11 @@ function scrollItemTop(item) {
   const boxRect = box.getBoundingClientRect();
   const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
   const delta = (item.el.getBoundingClientRect().top - boxRect.top) / scale;
-  if (Math.abs(delta) > 0.5) box.scrollTop += delta;
-  state.lastScrollTop = box.scrollTop;
+  withoutAnchor(() => { // R4：显式跳转期间 R1 的 Restore 不许抢跑（同安卓 jumping）
+    if (Math.abs(delta) > 0.5) box.scrollTop += delta;
+    state.lastScrollTop = box.scrollTop;
+    forgetReadAnchor();
+  });
 }
 
 /** 渲染项变了 / 尺寸变了：刻度失效，位置重贴一次。 */
@@ -488,6 +496,7 @@ export function bindScrollProgress() {
     event.preventDefault();
     progress.pointerId = event.pointerId;
     progress.dragging = true;
+    anchorGate.dragging = true; // R4：拖动进度轨期间不写滚动（S5）
     progress.pendingY = event.clientY;
     // 捕获指针：手指/鼠标滑出 18px 后仍由这条轨道接管（拿不到捕获也不影响拖动本身）
     try {
@@ -511,6 +520,7 @@ export function bindScrollProgress() {
   const endDrag = (event) => {
     if (!mine(event)) return;
     progress.dragging = false;
+    anchorGate.dragging = false;
     progress.pointerId = -1;
     try {
       if (bar.hasPointerCapture?.(event.pointerId)) bar.releasePointerCapture(event.pointerId);
@@ -654,8 +664,11 @@ export async function loadOlderHistory() {
     state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : state.historyRaw.length;
     state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(state.historyRaw);
     state.historyHasMore = state.historyRaw.length < state.historyTotal;
-    renderHistoryPreservingLive({ keepScroll: true });
-    restoreScrollAnchor(anchor);
+    // R4：prepend 的落点由 restoreScrollAnchor 独家负责，期间 R1/R3 都跳过（别再补第二次）
+    withoutAnchor(() => {
+      renderHistoryPreservingLive({ keepScroll: true });
+      restoreScrollAnchor(anchor);
+    });
     saveHistoryCache(id, state.historyRaw);
   } catch (err) {
     if (err.code === "stale_history_cursor") {
@@ -748,6 +761,7 @@ export function restoreScrollAnchor(anchor) {
   const scale = box.clientHeight > 0 && boxRect.height > 0 ? boxRect.height / box.clientHeight : 1;
   const drift = (item.el.getBoundingClientRect().top - boxRect.top) / scale - anchor.offsetPx;
   if (Math.abs(drift) > 0.5) box.scrollTop += drift;
+  state.lastScrollTop = box.scrollTop; // 同步：否则紧随的 scroll 事件会把这次纠正读成「用户上滑」
 }
 
 /** #messages 滚动（贴底判定 / 自动翻页 / 进度轨合帧）+ 进度轨手势 + 用量弹层入口（由 app.js#wire 调用）。 */

@@ -86,22 +86,24 @@ function forkAnchorFor(item) {
  *   （`userIndex` 只对本会话有意义）；`clone=false` 且没给 `item` 时无法定位分叉点。
  *   非 clone 的锚点由 `forkAnchorFor` 决定：优先 `entryId`，`userIndex` 只在历史完整加载时才发。
  * 服务端 `POST /v1/sessions/:id/fork` 走 `requireLive()`：对非当前/非 live 会话会 spawn pi 子进程。
+ * @returns {Promise<string|null>} 新会话 id（成功）；`null` = 取消/失败（失败已 `showError`）。
+ *   「回滚到此处编辑」的发送时落地要靠这个返回值（rewind-pending.js#applyRewindBeforeSend）。
  */
 export async function forkSession({ id = state.sessionId, item = null, clone = false } = {}) {
-  if (!id) return;
+  if (!id) return null;
   const body = clone ? { clone: true } : forkAnchorFor(item);
-  if (!body) return; // `forkAnchorFor` 已经把拒绝理由 toast 出去
+  if (!body) return null; // `forkAnchorFor` 已经把拒绝理由 toast 出去
   try {
     const data = await api(`/v1/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", body });
     if (data?.cancelled) {
       toast("已取消分叉");
-      return;
+      return null;
     }
     // 服务端快照的主键是 `id`（会话行/`/v1/sessions` 同一口径）；`sessionId` 只作老版本的兼容回退。
     const nextId = data?.session?.id ?? data?.session?.sessionId ?? null;
     if (!nextId) {
       toast("分叉失败：服务端没返回新会话");
-      return;
+      return null;
     }
     await loadSessions().catch(() => {});
     if (state.sessionId !== nextId) await openSession(nextId);
@@ -113,8 +115,10 @@ export async function forkSession({ id = state.sessionId, item = null, clone = f
       $("prompt").focus();
     }
     toast("已分叉到新会话");
+    return nextId;
   } catch (err) {
     showError(`分叉失败：${err.message}`);
+    return null;
   }
 }
 

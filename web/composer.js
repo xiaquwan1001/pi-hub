@@ -10,7 +10,7 @@ import {
   STORE_KEYS,
   unstore,
 } from "./state.js";
-import { api, refreshStats, toast } from "./net.js";
+import { api, refreshStats, showError, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { becomeLive, loadSessions, openSession, setSubText } from "./sessions.js";
@@ -23,6 +23,7 @@ import {
   withAttachments,
 } from "./compose.js";
 import { optimisticUserItem } from "./echo.js";
+import { applyRewindBeforeSend, syncPendingRewind } from "./rewind-pending.js";
 import {
   matchModelValue,
   nativeHelpText,
@@ -148,6 +149,9 @@ export function switchDraft(nextKey) {
   }
   hideSlash();
   autosize();
+  // 回滚 pending 跟着会话/草稿键走（rewind-pending.js）：切走就丢内存那份（chip 消失，不跨会话 fork），
+  // 切回该会话或刷新后按 `pihub.pendingRewind.<id>` 读回。
+  syncPendingRewind(nextKey);
 }
 
 /**
@@ -378,6 +382,14 @@ export async function send() {
   }
   let echoItem = null;
   try {
+    // 写时生效（web-fix-r2 §5.2 方案 A）：点「回滚到此处编辑」只置 pending，真正 fork 推迟到这一刻——
+    // 用户改完点发送才建分支，然后照常在（已切过去的）新会话上发**编辑后的**文本。
+    // fork 失败/被拒 ⇒ 文本与 pending 都保留、这条不发（对齐安卓 editResendPlan 的失败回填）。
+    const rewind = await applyRewindBeforeSend();
+    if (!rewind.ok) {
+      showError(`回滚失败：${rewind.error?.message ?? "分叉失败"}（输入框里的文字还在，pending 也还在）`);
+      return;
+    }
     const id = await ensureSession();
     input.value = "";
     saveDraft(sentDraftKey, "");

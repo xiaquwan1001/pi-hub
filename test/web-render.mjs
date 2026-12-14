@@ -843,6 +843,521 @@ const SCENARIO_G_MEASURE = `(async () => {
   };
 })()`;
 
+/**
+ * 场景 H（web-scroll-anchor-r1 S1–S6）：AI 工作过程（思考/工具）重排**不许把视口顶走**。
+ *
+ * 用户 2026-12-14 18:3x：「AI 工作过程的思考和工具调用引发的排版重排会让用户会话页面焦点跳变」——
+ * 安卓已解决（`ReadAnchor.kt` / `FollowGate.kt` / `ExpandAnchor.kt` / `ChatScrollBar.kt`），本批把语义搬到 web。
+ *
+ * 为什么必须真 DOM：判据全是**像素**（锚点那条的 `getBoundingClientRect().top` 漂移 / `scrollTop` 写入次数），
+ * 而且成因在浏览器布局里（`<details>` 折叠、块重贴改高度），静态断言看不出跳变。
+ *
+ * 夹具（同一页里一路滚下来）：`H 起点` → A0（~1400px 长正文，S1 让它流式变长）→ 过程组（思考 18 段 + 工具卡，
+ * 本轮在跑 ⇒ 自动展开，S2 往里加工具卡、S3 折叠/展开它）→ **`H 锚点提问`（阅读锚）** → A2（下方留量）。
+ */
+const SCENARIO_H_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const timeline = await import(modUrl("timeline.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  const paras = (label, n) => Array.from({ length: n }, (_, i) =>
+    label + " 第 " + (i + 1) + " 段：" + "这一段足够长，保证在 1280px 宽的会话页里换到两行以上。".repeat(3)).join("\\n\\n");
+  window.__hParas = paras;
+  state.sessionId = "h-render-session";
+  sessions.applyProcessFolded(false);
+  state.marks = [];
+  state.items.length = 0;
+  const items = mb.historyToItems([
+    { role: "user", entryId: "h-u0", text: "H 起点", ts: 1 },
+    { role: "assistant", entryId: "h-a0", model: "h-model", ts: 2, blocks: [{ type: "text", index: 0, text: paras("A0", 24) }] },
+    { role: "assistant", entryId: "h-a1", model: "h-model", ts: 3, blocks: [
+      { type: "thinking", index: 0, text: paras("思考", 18) },
+      { type: "toolCall", index: 1, id: "h-tool-1", name: "bash", args: { cmd: "ls" } },
+    ] },
+    { role: "user", entryId: "h-u1", text: "H 锚点提问", ts: 4 },
+    { role: "assistant", entryId: "h-a2", model: "h-model", ts: 5, blocks: [{ type: "text", index: 0, text: paras("A2", 40) }] },
+  ]);
+  items[2].streaming = true; // 这一轮还在跑 ⇒ 过程组自动展开：组体高度是真实的（S2/S3 才有东西可动）
+  for (const it of items) state.items.push(it);
+  messages.renderMessages({ keepScroll: false });
+  await new Promise((r) => requestAnimationFrame(r));
+  const box = document.getElementById("messages");
+  const anchorEl = state.items.find((it) => it.entryId === "h-u1").el;
+  // 用户正读到「H 锚点提问」：把它滚到视口顶，上方内容一变就会被顶走
+  box.scrollTop += anchorEl.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  await new Promise((r) => setTimeout(r, 120)); // 等 scroll 事件结算 pinned / lastScrollTop
+  window.__h = { items, messages, timeline, state, box, anchorEl };
+  const group = document.querySelector("#messages .process-group");
+  return {
+    __h: "setup",
+    itemCount: state.items.length,
+    groupOpen: group ? group.open : null,
+    groupBody: group ? group.querySelector(".process-group-body").offsetHeight : 0,
+    scrollTop: Math.round(box.scrollTop),
+    scrollHeight: Math.round(box.scrollHeight),
+    clientHeight: Math.round(box.clientHeight),
+    anchorOffset: Math.round(anchorEl.getBoundingClientRect().top - box.getBoundingClientRect().top),
+    pinned: state.pinned,
+  };
+})()`;
+
+/** 场景 H-S1：上方正文流式追加 5 次（每次 +300 字）⇒ 阅读锚那条的视口 top 漂移 ≤ 2px。 */
+const SCENARIO_H_STREAM = `(async () => {
+  const { messages, state, box, anchorEl } = window.__h;
+  const grow = state.items.find((it) => it.entryId === "h-a0");
+  const base = anchorEl.getBoundingClientRect().top;
+  const drift = [];
+  const heights = [];
+  for (let i = 0; i < 5; i += 1) {
+    grow.blocks[0].text += "\\n\\n" + "流式追加：" + "又长出来一段正文/思考，".repeat(30);
+    messages.schedulePatch(grow); // 生产链路：80ms 节流 → patchItem
+    await new Promise((r) => setTimeout(r, 170));
+    drift.push(Math.round((anchorEl.getBoundingClientRect().top - base) * 10) / 10);
+    heights.push(Math.round(grow.el.getBoundingClientRect().height));
+  }
+  return { __h: "s1", drift, maxDrift: Math.max(...drift.map(Math.abs)), heights, pinned: state.pinned, scrollTop: Math.round(box.scrollTop) };
+})()`;
+
+/** 场景 H-S2：过程组里新增 2 张工具卡（组体长高）⇒ 阅读锚漂移 ≤ 2px。 */
+const SCENARIO_H_TOOLCARD = `(async () => {
+  const { messages, state, anchorEl } = window.__h;
+  const item = state.items.find((it) => it.entryId === "h-a1");
+  const groupOf = () => item.el.querySelector(".process-group");
+  const bodyH = () => (groupOf()?.querySelector(".process-group-body")?.offsetHeight ?? 0);
+  const bodyBefore = bodyH();
+  const base = anchorEl.getBoundingClientRect().top;
+  const drift = [];
+  let n = 1;
+  for (const id of ["h-tool-2", "h-tool-3"]) {
+    n += 1;
+    item.blocks.push({
+      kind: "toolCall", index: 8 + n, seq: item.blocks.length + n, key: "tool:" + id,
+      tool: { id, name: "bash", args: { cmd: "echo " + n }, state: "done", preview: "ok " + n, isError: false, durationMs: 12 },
+    });
+    messages.patchItem(item); // 新工具卡 = 新块（组体长高）
+    await new Promise((r) => setTimeout(r, 90));
+    drift.push(Math.round((anchorEl.getBoundingClientRect().top - base) * 10) / 10);
+  }
+  const group = groupOf();
+  return {
+    __h: "s2",
+    drift,
+    maxDrift: Math.max(...drift.map(Math.abs)),
+    cards: group ? group.querySelectorAll(".tool-card").length : 0,
+    bodyGrew: bodyH() - bodyBefore,
+    open: group ? group.open : null,
+  };
+})()`;
+
+/**
+ * 场景 H-S3：大组折叠/展开。
+ * (a) 阅读锚在组**下方** ⇒ 折叠把它抽走的高度必须被补回来（漂移 ≤ 2px，第二笔残差 < 2px）；
+ * (b) 用户点的就是自己正在读的那个组的**组头** ⇒ 组头不许被「无脑补偿」甩走（漂移 ≤ 2px、第一笔为 0）。
+ */
+const SCENARIO_H_FOLD = `(async () => {
+  ${MODULE_URL_HELPER}
+  const { state, box, anchorEl } = window.__h;
+  const sa = await import(modUrl("scroll-anchor.js"));
+  const raf = () => new Promise((r) => setTimeout(r, 90)); // toggle 是异步任务
+  const item = state.items.find((it) => it.entryId === "h-a1");
+  const group = item.el.querySelector(".process-group");
+  const summary = group.querySelector("summary");
+  const topIn = (el) => el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  const settle = { deltaPx: Math.round(topIn(anchorEl)) }; // 视口顶就是锚点那条
+  // (a) 锚点在组下方：折叠 ⇒ 组体被抽走
+  const bodyOpen = group.querySelector(".process-group-body").offsetHeight;
+  const seen = [];
+  group.addEventListener("toggle", () => seen.push(group.open), true);
+  summary.click();
+  await raf();
+  const collapsed = {
+    drift: Math.round((topIn(anchorEl) - settle.deltaPx) * 10) / 10,
+    open: group.open,
+    bodyOpen,
+    bodyAfter: group.querySelector(".process-group-body").offsetHeight,
+    seen: [...seen],
+    gated: JSON.parse(JSON.stringify(sa.anchorGate)),
+    report: JSON.parse(JSON.stringify(sa.lastFoldReport ?? {})),
+  };
+  // 再展开一次（同一条通道）：锚点也不许动
+  const settle2 = Math.round(topIn(anchorEl));
+  summary.click();
+  await raf();
+  const expanded = {
+    bodyGrew: group.querySelector(".process-group-body").offsetHeight - bodyOpen,
+    drift: Math.round((topIn(anchorEl) - settle2) * 10) / 10,
+    open: group.open,
+    report: JSON.parse(JSON.stringify(sa.lastFoldReport ?? {})),
+  };
+  // (b) 组头为参照：把组头滚到视口顶（用户点的就是自己正在读的组头）
+  let headerBefore = topIn(summary);
+  let seeks = 0;
+  for (; seeks < 4 && (headerBefore < -1 || headerBefore > 10); seeks += 1) {
+    box.scrollTop += headerBefore;
+    await raf();
+    headerBefore = topIn(summary);
+  }
+  summary.click(); // 折叠
+  await raf();
+  const headerCase = {
+    seeks,
+    headerAt: Math.round(headerBefore * 10) / 10,
+    headerDrift: Math.round((topIn(summary) - headerBefore) * 10) / 10,
+    open: group.open,
+    report: JSON.parse(JSON.stringify(sa.lastFoldReport ?? {})),
+  };
+  window.__h.foldA = { collapsed, expanded, headerCase };
+  return { __h: "s3", ...window.__h.foldA };
+})()`;
+
+/** 场景 H-S4（R2 跟随闸）：上滑 200px ⇒ 失跟；再流式 5 次：阅读焦点不动、也**不被拽回底部**。 */
+const SCENARIO_H_FOLLOW = `(async () => {
+  const { messages, state, box, anchorEl } = window.__h;
+  box.scrollTop -= 200; // 用户上滑 200px
+  await new Promise((r) => setTimeout(r, 140));
+  const pinnedAfterScrollUp = state.pinned;
+  const grow = state.items.find((it) => it.entryId === "h-a0");
+  const base = anchorEl.getBoundingClientRect().top;
+  const drift = [];
+  for (let i = 0; i < 5; i += 1) {
+    grow.blocks[0].text += "\\n\\n" + "再追加一段：" + "内容继续变长，".repeat(40);
+    messages.schedulePatch(grow);
+    await new Promise((r) => setTimeout(r, 170));
+    drift.push(Math.round((anchorEl.getBoundingClientRect().top - base) * 10) / 10);
+  }
+  return {
+    __h: "s4",
+    pinnedAfterScrollUp,
+    pinned: state.pinned,
+    drift,
+    maxDrift: Math.max(...drift.map(Math.abs)),
+    bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+  };
+})()`;
+
+/** 场景 H-S5（R4 互斥）：拖动进度轨期间追加内容 ⇒ `scrollTop` 写入次数 = 0。 */
+const SCENARIO_H_MUTEX = `(async () => {
+  ${MODULE_URL_HELPER}
+  const { messages, state, box, timeline } = window.__h;
+  state.marks = [{ entryId: "h-u1", index: 0, preview: "H 锚点提问", kind: "user" }];
+  timeline.progressInvalidate();
+  timeline.drawProgress();
+  const bar = document.getElementById("scroll-progress");
+  const rect = bar.getBoundingClientRect();
+  const track = document.getElementById("scroll-progress-track").getBoundingClientRect();
+  const pointer = (type) => new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 9, isPrimary: true, button: 0,
+    clientX: rect.right - 6, clientY: track.top + track.height / 2,
+  });
+  bar.dispatchEvent(pointer("pointerdown"));
+  await new Promise((r) => setTimeout(r, 80));
+  const dragging = timeline.progress.dragging;
+  // spy：把 scrollTop 的写入计数包起来（读写都透传给原 accessor）
+  const proto = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+  let writes = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get() { return proto.get.call(box); },
+    set(v) { writes += 1; proto.set.call(box, v); },
+  });
+  const grow = state.items.find((it) => (it.blocks ?? []).some((block) => block.kind === "text"));
+  for (let i = 0; i < 5; i += 1) {
+    grow.blocks.find((block) => block.kind === "text").text += "\\n\\n" + "拖轨期间追加：" + "内容仍在流式变长，".repeat(30);
+    messages.schedulePatch(grow);
+    await new Promise((r) => setTimeout(r, 140));
+  }
+  delete box.scrollTop; // 还原 accessor
+  bar.dispatchEvent(pointer("pointerup"));
+  return { __h: "s5", dragging, writes, scrollTop: Math.round(box.scrollTop) };
+})()`;
+
+/** 场景 H-S6（S6 prepend 不回归）：既有「加载更早」的 entryId 锚定照旧成立。 */
+const SCENARIO_H_PREPEND = `(async () => {
+  const { messages, state, timeline, box, anchorEl } = window.__h;
+  try {
+    const mb = await import("/model-blocks.js");
+    const anchor = timeline.captureScrollAnchor();
+    // 参照 = 锚点记下的那一条（captureScrollAnchor 取的是视口顶那条，不一定是 h-u1）。
+    // 重画会把整棵子树换掉：before 用旧元素量，after 按 entryId 重新取新元素。
+    const beforeEl = state.items.find((it) => anchor?.entryId && it.entryId === anchor.entryId)?.el ?? anchorEl;
+    const base = beforeEl.getBoundingClientRect().top;
+    const scrollBefore = Math.round(box.scrollTop);
+    const older = mb.historyToItems([
+      { role: "user", entryId: "h-old-u0", text: "更早的一问", ts: -2 },
+      { role: "assistant", entryId: "h-old-a0", model: "h-model", ts: -1, blocks: [{ type: "text", index: 0, text: window.__hParas("旧", 20) }] },
+    ]);
+    state.items.unshift(...older);
+    messages.renderMessages({ keepScroll: true });
+    timeline.restoreScrollAnchor(anchor);
+    await new Promise((r) => setTimeout(r, 90));
+    const afterEl = state.items.find((it) => anchor?.entryId && it.entryId === anchor.entryId)?.el
+      ?? state.items[anchor?.index ?? 0]?.el ?? beforeEl;
+    return {
+      __h: "s6",
+      thrown: "",
+      entryId: anchor?.entryId ?? null,
+      added: older.length,
+      scrollMoved: Math.round(box.scrollTop) - scrollBefore,
+      drift: Math.round((afterEl.getBoundingClientRect().top - base) * 10) / 10,
+    };
+  } catch (err) {
+    return { __h: "s6", thrown: String((err && err.message) || err), entryId: null, added: 0, scrollMoved: 0, drift: 999 };
+  }
+})()`;
+
+/**
+ * 场景 H-LIVE（用户 2026-12-14 19:5x 新报：「ai生成工作过程的时候会话焦点不断被拉到底部」）：
+ * 走**真实 SSE 事件序列**（`app.js#handleEvent` 的 assistant_start / thinking_delta / tool_start+tool_end ×3 /
+ * text_delta / assistant_message / settled，每次工具卡都是新的 `.tool-card`、过程组随 streaming 自动展开，
+ * 共 8 次高度增长），而不是静态夹具。
+ *
+ * A（用户上翻）：`scrollTop` 一次也不许增加（每个事件后都记一次；+1px 即红），`state.pinned` 全程 false；
+ * B（用户贴底）：允许跟随到底，但相邻两次 `scrollTop` 单调不减（不许因重画抖位）；
+ * C（上翻后点「↓ 最新」）：恢复跟随。
+ */
+const SCENARIO_H_LIVE_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const mb = await import(modUrl("model-blocks.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  const app = await import(modUrl("app.js"));
+  const sa = await import(modUrl("scroll-anchor.js"));
+  const paras = (label, n) => Array.from({ length: n }, (_, i) =>
+    label + " 第 " + (i + 1) + " 段：" + "这一段足够长，保证在 1280px 宽的会话页里换到两行以上。".repeat(3)).join("\\n\\n");
+  window.__hl = { app, messages, state, sessions, sa, paras, mb, box: document.getElementById("messages") };
+  window.__hlReset = () => {
+    state.sessionId = "h-live-session";
+    sessions.applyProcessFolded(false);
+    state.marks = [];
+    state.items.length = 0;
+    state.pinned = true;
+    const items = mb.historyToItems([
+      { role: "user", entryId: "hl-u0", text: "R 起点", ts: 1 },
+      { role: "assistant", entryId: "hl-a0", model: "h-model", ts: 2, blocks: [{ type: "text", index: 0, text: paras("R0", 22) }] },
+      { role: "user", entryId: "hl-u1", text: "R 上一问", ts: 3 },
+      { role: "assistant", entryId: "hl-a1", model: "h-model", ts: 4, blocks: [{ type: "text", index: 0, text: paras("R1", 16) }] },
+    ]);
+    for (const it of items) state.items.push(it);
+    messages.renderMessages({ keepScroll: false });
+    return items;
+  };
+  window.__hlReset();
+  await new Promise((r) => setTimeout(r, 120));
+  const box = window.__hl.box;
+  return { __h: "liveSetup", items: state.items.length, scrollTop: Math.round(box.scrollTop), bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight), pinned: state.pinned };
+})()`;
+/**
+ * A + C：用户上翻 200px 后喂整段流式（8 次高度增长）⇒ scrollTop 一次也不许增加；再点「↓ 最新」恢复跟随。
+ * 顺带记录阅读锚（视口顶那条）的位移：上翻后 AI 在**视口下方**生成，锚点也不该动。
+ */
+const SCENARIO_H_LIVE_UP = `(async () => {
+  try {
+  const { app, messages, state, box } = window.__hl;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  box.scrollTop -= 200; // 用户上翻 200px
+  await wait(150);
+  const pinnedAfterScrollUp = state.pinned;
+  const top0 = Math.round(box.scrollTop);
+  const boxTop = () => box.getBoundingClientRect().top;
+  const anchorItem = state.items.find((it) => it.el && it.el.getBoundingClientRect().bottom > boxTop() + 1) ?? state.items[state.items.length - 1];
+  const base = anchorItem.el.getBoundingClientRect().top;
+  const tops = [top0];
+  const pins = [state.pinned];
+  const drift = [];
+  const ev = (type, extra) => ({ type, turnIndex: 9, messageIndex: 0, ...extra });
+  const feed = async (event) => {
+    app.handleEvent(event);
+    await wait(150);
+    tops.push(Math.round(box.scrollTop));
+    pins.push(state.pinned);
+    drift.push(Math.round((anchorItem.el.getBoundingClientRect().top - base) * 10) / 10);
+  };
+  await feed(ev("assistant_start"));
+  for (let i = 0; i < 3; i += 1) await feed(ev("thinking_delta", { blockIndex: 0, delta: "思考增量 " + i + "。" + "过程内容要够长才能把组撑高。".repeat(26) }));
+  for (let i = 0; i < 3; i += 1) {
+    await feed(ev("tool_start", { id: "hl-tool-" + i, name: "bash", args: { cmd: "ls " + i }, blockIndex: i + 1 }));
+    await feed(ev("tool_end", { id: "hl-tool-" + i, name: "bash", durationMs: 12, preview: "ok " + i }));
+  }
+  await feed(ev("text_delta", { blockIndex: 6, delta: "收尾正文。" + "这一段也要够长。".repeat(30) }));
+  await feed(ev("assistant_message", { text: "收尾正文。" }));
+  await feed(ev("settled"));
+  const upCase = {
+    pinnedAfterScrollUp,
+    tops,
+    pins,
+    maxDrift: Math.max(...drift.map(Math.abs)),
+    grew: Math.round(state.items.length),
+    bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+  };
+  // C：用户点「↓ 最新」= 显式意图 ⇒ 恢复跟随
+  document.getElementById("btn-jump").click();
+  await wait(150);
+  const afterJump = { pinned: state.pinned, bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight) };
+  window.__hlUp = upCase;
+  return { __h: "liveUp", ...upCase, afterJump };
+  } catch (e) { return { __h: "liveUp", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** B：贴底时喂同一段流式 ⇒ 允许跟随到底，但相邻两次 scrollTop 单调不减（不许因重画抖位）。 */
+const SCENARIO_H_LIVE_DOWN = `(async () => {
+  try {
+  const { app, state, box } = window.__hl;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.__hlReset();
+  await wait(120);
+  const tops = [Math.round(box.scrollTop)];
+  const heights = [Math.round(box.scrollHeight)];
+  const pins = [state.pinned];
+  const ev = (type, extra) => ({ type, turnIndex: 9, messageIndex: 0, ...extra });
+  const feed = async (event) => {
+    app.handleEvent(event);
+    await wait(150);
+    tops.push(Math.round(box.scrollTop));
+    heights.push(Math.round(box.scrollHeight));
+    pins.push(state.pinned);
+  };
+  await feed(ev("assistant_start"));
+  for (let i = 0; i < 3; i += 1) await feed(ev("thinking_delta", { blockIndex: 0, delta: "思考增量 " + i + "。" + "过程内容要够长才能把组撑高。".repeat(26) }));
+  for (let i = 0; i < 3; i += 1) {
+    await feed(ev("tool_start", { id: "hl-tool-" + i, name: "bash", args: { cmd: "ls " + i }, blockIndex: i + 1 }));
+    await feed(ev("tool_end", { id: "hl-tool-" + i, name: "bash", durationMs: 12, preview: "ok " + i }));
+  }
+  await feed(ev("text_delta", { blockIndex: 6, delta: "收尾正文。" + "这一段也要够长。".repeat(30) }));
+  await feed(ev("assistant_message", { text: "收尾正文。" }));
+  await feed(ev("settled"));
+  // 「抖位」= scrollTop 掉得比内容缩小的还多（内容变矮时被浏览器钳下来是正常跟随，不算抖）
+  let jitter = 0;
+  for (let i = 1; i < tops.length; i += 1) {
+    const allowed = tops[i - 1] - Math.max(0, heights[i - 1] - heights[i]) - 2;
+    if (tops[i] < allowed) jitter += allowed - tops[i];
+  }
+  return {
+    __h: "liveDown",
+    tops,
+    heights,
+    pins,
+    monotonic: jitter === 0,
+    jitter,
+    bottomGap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+  };
+  } catch (e) { return { __h: "liveDown", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 H 的步骤序列（默认 run 与 `--selftest` 的阴性控制共用）：先把视口从场景 G 的窄屏切回宽屏。 */
+const H_STEPS = [
+  { viewport: { width: 1280, height: 800 } },
+  SCENARIO_H_SETUP,
+  SCENARIO_H_STREAM,
+  SCENARIO_H_TOOLCARD,
+  SCENARIO_H_FOLD,
+  SCENARIO_H_FOLLOW,
+  SCENARIO_H_PREPEND,
+  // 用户 19:5x 新报「生成工作过程时焦点不断被拉到底部」：真实 SSE 序列下的跟随闸（A/B/C）
+  SCENARIO_H_LIVE_SETUP,
+  SCENARIO_H_LIVE_UP,
+  SCENARIO_H_LIVE_DOWN,
+  // S5 的 scrollTop 写入 spy 会把元素实例上的 accessor 换掉（合成 pointer capture 之后
+  // 驱动对后续 evaluate 会报 unknown error）⇒ 放在最后一步。
+  SCENARIO_H_MUTEX,
+];
+
+/**
+ * 场景 H 的判据（S1–S6）。
+ * @param {any} obs `render()` 的观测结果
+ * @returns {Array<{name:string, ok:boolean, detail:string}>}
+ */
+function anchorChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const hs = (obs.steps ?? []).filter((step) => step && step.__h);
+  const by = (id) => hs.find((step) => step.__h === id) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const [setup, s1, s2, s3, s4, s5, s6] = ["setup", "s1", "s2", "s3", "s4", "s5", "s6"].map(by);
+  add(
+    "场景 H（夹具）：一轮过程组自动展开（组体高度真实）+ 阅读锚滚到视口顶",
+    setup?.groupOpen === true && setup?.groupBody > 200 && Math.abs(setup?.anchorOffset ?? 999) <= 2 && setup?.scrollHeight - setup?.clientHeight > 1000,
+    err(setup) || `组开=${setup?.groupOpen} 组体=${setup?.groupBody}px 锚点偏移=${setup?.anchorOffset}px 可滚=${setup?.scrollHeight}-${setup?.clientHeight}`,
+  );
+  add(
+    "场景 H（S1）：上方正文流式追加 5 次（每次 +300 字）⇒ 阅读锚视口 top 漂移 ≤ 2px",
+    s1?.maxDrift <= 2 && Array.isArray(s1?.heights) && s1.heights[4] > s1.heights[0],
+    err(s1) || `漂移=[${s1?.drift}] 最大=${s1?.maxDrift}px 高度=${s1?.heights?.[0]}→${s1?.heights?.[4]}`,
+  );
+  add(
+    "场景 H（S2）：过程组新增 2 张工具卡（组体长高）⇒ 阅读锚漂移 ≤ 2px",
+    s2?.maxDrift <= 2 && s2?.cards === 3 && s2?.bodyGrew > 20,
+    err(s2) || `漂移=[${s2?.drift}] 最大=${s2?.maxDrift}px 工具卡=${s2?.cards} 组体+${s2?.bodyGrew}px`,
+  );
+  add(
+    "场景 H（S3a）：大组折叠/展开 ⇒ 锚点在组下方时漂移 ≤ 2px（组体高度被补回来）",
+    Math.abs(s3?.collapsed?.drift ?? 999) <= 2 && Math.abs(s3?.expanded?.drift ?? 999) <= 2,
+    err(s3) || `折叠漂移=${s3?.collapsed?.drift}px 展开漂移=${s3?.expanded?.drift}px 展开长出=${s3?.expanded?.bodyGrew}px 折叠前后=${s3?.collapsed?.bodyOpen}/` + `${s3?.collapsed?.bodyAfter}px open=${s3?.collapsed?.open} toggles=[${s3?.collapsed?.seen}] gate=${JSON.stringify(s3?.collapsed?.gated)}`,
+  );
+  add(
+    "场景 H（S3a）：补偿「不多补」——第二笔后残差 < 2px",
+    Math.abs(s3?.collapsed?.report?.residual ?? 999) < 2 && Math.abs(s3?.expanded?.report?.residual ?? 999) < 2
+      && s3?.collapsed?.report?.growth < -200 && s3?.expanded?.report?.growth > 200,
+    err(s3) || `折叠 report=${JSON.stringify(s3?.collapsed?.report)} 展开 report=${JSON.stringify(s3?.expanded?.report)}`,
+  );
+  add(
+    "场景 H（S3a）：补偿通道真的发了（第一笔 = 组体高度变化，不是 0 / 不是无脑贴底）",
+    Math.abs(s3?.collapsed?.report?.first ?? 0) > 100 && Math.abs(s3?.expanded?.report?.first ?? 0) > 100
+      && Math.sign(s3?.collapsed?.report?.first ?? 0) === Math.sign(s3?.collapsed?.report?.growth ?? 0),
+    err(s3) || `折叠 first=${s3?.collapsed?.report?.first} 期望=${s3?.collapsed?.report?.growth} 展开 first=${s3?.expanded?.report?.first} 期望=${s3?.expanded?.report?.growth}`,
+  );
+  add(
+    "场景 H（S3b）：用户点的就是自己正在读的组头 ⇒ 组头漂移 ≤ 2px（不做「无脑补偿」）",
+    Math.abs(s3?.headerCase?.headerDrift ?? 999) <= 2 && s3?.headerCase?.report?.first === 0,
+    err(s3) || `组头漂移=${s3?.headerCase?.headerDrift}px 第一笔=${s3?.headerCase?.report?.first} 期望=${s3?.headerCase?.report?.growth}px 定位=${s3?.headerCase?.headerAt}px(${s3?.headerCase?.seeks} 次)`,
+  );
+  add(
+    "场景 H（S4）：上滑 200px ⇒ pinned=false，流式 5 次阅读焦点不动且不被拽回底部",
+    s4?.pinnedAfterScrollUp === false && s4?.pinned === false && s4?.maxDrift <= 2 && s4?.bottomGap > 200,
+    err(s4) || `pinned=${s4?.pinnedAfterScrollUp}->${s4?.pinned} 漂移最大=${s4?.maxDrift}px 距底=${s4?.bottomGap}px`,
+  );
+  add(
+    "场景 H（S5）：拖动进度轨期间追加内容 ⇒ scrollTop 写入次数 = 0（R4 互斥）",
+    s5?.dragging === true && s5?.writes === 0,
+    err(s5) || `dragging=${s5?.dragging} 写入次数=${s5?.writes}`,
+  );
+  // ---- H-LIVE（用户 19:5x 新报：生成工作过程时焦点不断被拉到底部；真实 SSE 事件序列）----
+  const liveSetup = by("liveSetup");
+  const liveUp = by("liveUp");
+  const liveDown = by("liveDown");
+  add(
+    "场景 H-LIVE（夹具）：真实 SSE 链路的两轮历史，页面先贴底（= 刚进会话）",
+    liveSetup?.items === 4 && liveSetup?.pinned === true && liveSetup?.bottomGap <= 40,
+    err(liveSetup) || `items=${liveSetup?.items} pinned=${liveSetup?.pinned} 距底=${liveSetup?.bottomGap}px`,
+  );
+  add(
+    "场景 H-LIVE（A，用户上翻）：整段流式（8 次高度增长）期间 scrollTop 一次也不增加、pinned 全程 false",
+    liveUp?.pinnedAfterScrollUp === false
+      && Array.isArray(liveUp?.tops) && liveUp.tops.every((top) => top <= liveUp.tops[0])
+      && Array.isArray(liveUp?.pins) && liveUp.pins.every((pinned) => pinned === false)
+      && liveUp?.maxDrift <= 2,
+    err(liveUp) || `thrown=${liveUp?.thrown ?? ""} pinned=${liveUp?.pinnedAfterScrollUp} scrollTop=[${liveUp?.tops}] pins=[${liveUp?.pins}] 锚点漂移最大=${liveUp?.maxDrift}px`,
+  );
+  add(
+    "场景 H-LIVE（B，用户贴底）：允许跟随到底，且相邻两次 scrollTop 单调不减（无重画抖位）",
+    liveDown?.monotonic === true && liveDown?.bottomGap <= 40,
+    err(liveDown) || `thrown=${liveDown?.thrown ?? ""} 单调=${liveDown?.monotonic} 抖位=${liveDown?.jitter}px 距底=${liveDown?.bottomGap}px scrollTop=[${liveDown?.tops}] 高度=[${liveDown?.heights}]`,
+  );
+  add(
+    "场景 H-LIVE（C，上翻后点「↓ 最新」）：恢复跟随（pinned=true 且回到底部）",
+    liveUp?.afterJump?.pinned === true && liveUp?.afterJump?.bottomGap <= 40,
+    err(liveUp) || `pinned=${liveUp?.afterJump?.pinned} 距底=${liveUp?.afterJump?.bottomGap}px`,
+  );
+  add(
+    "场景 H（S6）：既有 prepend 锚定不回归（按 entryId 恢复，漂移 ≤ 2px）",
+    Boolean(s6?.entryId) && Math.abs(s6?.drift ?? 999) <= 2 && s6?.scrollMoved > 100,
+    `${s6?.thrown ?? ""}` + (err(s6) || `entryId=${s6?.entryId} 漂移=${s6?.drift}px scrollTop 移动=${s6?.scrollMoved}px`),
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -865,6 +1380,8 @@ const RUNTIME_STEPS = [
   SCENARIO_G_MEASURE,
   { viewport: { width: 420, height: 800 } },
   SCENARIO_G_MEASURE,
+  // 场景 H（web-scroll-anchor-r1 S1–S6）：阅读锚 / 跟随闸 / 折叠补偿 / 互斥
+  ...H_STEPS,
 ];
 
 /**
@@ -1318,6 +1835,40 @@ const COMPOSER_WIDE_BUG_ROOT = SELFTEST
   )
   : null;
 
+// 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。
+// a) 注掉 R1 的 Restore（`box.scrollTop += drift`）⇒ 流式/工具卡/上翻三处必红；
+// b) 注掉 R3 的补偿（`box.scrollTop += first.px`）⇒ 折叠/展开必红；
+// c) 注掉 R4 的互斥（readAnchorAction 不看 jumping）⇒ 拖轨期间产生写入 ⇒ S5 必红；
+// d) 去掉 R2 的跟随闸（tool/turnEnd 一律贴底）⇒ 用户上翻时被拽到底部 ⇒ H-LIVE A 必红；
+// e) 新工具卡分支强制 `scrollToBottom()` ⇒ 同上（用户 19:5x 报的原症状）。
+const NO_RESTORE_ROOT = SELFTEST
+  ? doctoredWebRoot("scroll-anchor.js", "  box.scrollTop += drift;", "  /* 阴性控制 a：去掉 R1 的 Restore */")
+  : null;
+const NO_COMPENSATION_ROOT = SELFTEST
+  ? doctoredWebRoot("scroll-anchor.js", "    wrote = scrollBy(box, first.px);", "    /* 阴性控制 b：去掉 R3 的补偿 */")
+  : null;
+const NO_MUTEX_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "scroll-anchor.js",
+    "const mutexOn = () => anchorGate.jumping > 0 || anchorGate.dragging || anchorGate.batch > 0;",
+    "const mutexOn = () => false;",
+  )
+  : null;
+const NO_FOLLOW_GATE_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "messages.js",
+    "  if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;",
+    "  if (!shouldRelocate({ pinned: true, reason, grewByBlock })) return false;",
+  )
+  : null;
+const TOOLCARD_SNAPS_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "messages.js",
+    '  relocateFor(created ? "block" : "growth", { grewByBlock: created });',
+    "  if (created) scrollToBottom();",
+  )
+  : null;
+
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
@@ -1497,6 +2048,38 @@ if (!fs.existsSync(FIREFOX)) {
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
+  // ---- 阴性控制 ⑰~㉑（web-scroll-anchor-r1）：三条新通道 + R2 跟随闸 ----
+  const anchorRed = (obs) => {
+    const padded = { ...obs, steps: [...Array(RUNTIME_STEPS.length - H_STEPS.length).fill(undefined), ...(obs.steps ?? [])] };
+    return anchorChecks(padded).filter((r) => !r.ok).map((r) => r.name);
+  };
+  const anchorControls = [
+    { root: NO_RESTORE_ROOT, label: "注掉 R1 的 Restore", hit: "场景 H（S1）" },
+    { root: NO_COMPENSATION_ROOT, label: "注掉 R3 的折叠补偿", hit: "场景 H（S3a）：补偿通道真的发了" },
+    { root: NO_MUTEX_ROOT, label: "注掉 R4 的互斥（readAnchorAction 不看 jumping）", hit: "场景 H（S5）" },
+    { root: NO_FOLLOW_GATE_ROOT, label: "去掉 R2 的跟随闸（tool/turnEnd 一律贴底）", hit: "场景 H-LIVE（A" },
+    { root: TOOLCARD_SNAPS_ROOT, label: "新工具卡分支强制 scrollToBottom()", hit: "场景 H-LIVE（A" },
+  ];
+  for (const c of anchorControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: H_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = anchorRed(run.obs);
+    check(
+      `selftest：${c.label} ⇒ 场景 H 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -1517,6 +2100,7 @@ if (!fs.existsSync(FIREFOX)) {
     );
     for (const result of scenarioChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of layoutChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of anchorChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

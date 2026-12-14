@@ -9,6 +9,8 @@
 "use strict";
 
 import { foldOpenFor, groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
+// R3 展开/折叠补偿（PLAN web-scroll-anchor-r1）：before 快照与「收起全部过程」的标记都在叶子模块里。
+import { noteFoldBefore } from "./scroll-anchor.js";
 
 /** 组元素 → 这一组的 { entry, streaming, foldedAll, setDetailsOpen, refs }：用户点组头后要就地重算文案。 */
 const groupState = new WeakMap();
@@ -40,7 +42,11 @@ function runningToolNameOf(entry) {
 }
 
 /** 开合态：口径与既有 `foldOpenFor` 同源（全收起 ⇒ 关，用户点过 ⇒ 不自动覆盖）。
- * `streaming` = **本轮**还有 assistant 在写（一条轮级组横跨多条消息，取轮内任一条的流式态）。 */
+ * `streaming` = **本轮**还有 assistant 在写（一条轮级组横跨多条消息，取轮内任一条的流式态）。
+ *
+ * 「收起全部过程」（`foldedAll`）是**用户意图**，走 R3 的补偿通道：先量 before（组体高度），
+ * 程序化收组后把 `dataset.auto` 从 `1` 改认成 `fold` —— 程序化的流式自动开合仍是 `1`，不补偿（R3：
+ * 否则与 R1 抢同一个位移）。 */
 function paintGroupOpen(state) {
   const { streaming, foldedAll, refs } = state;
   const open = foldOpenFor({
@@ -48,7 +54,10 @@ function paintGroupOpen(state) {
     touched: refs.group.dataset.touched === "1",
     auto: Boolean(streaming),
   });
-  if (open !== null) state.setDetailsOpen(refs.group, open);
+  if (open === null || refs.group.open === open) return;
+  if (foldedAll) noteFoldBefore(refs.group);
+  state.setDetailsOpen(refs.group, open);
+  if (foldedAll) refs.group.dataset.auto = "fold";
 }
 
 /** 组头文案。手动收起（或点了「收起全部过程」）才用稳定形态「过程 · 已折叠」：

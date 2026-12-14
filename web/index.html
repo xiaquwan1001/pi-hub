@@ -221,10 +221,6 @@
       </div>
       <div class="drawer-head">
         <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
-        <!-- 会话/工作区刷新：网页没有列表轮询，TUI 里新建的会话要等下一次拉取才出现（见 PLAN F6/F7）。
-             这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。 -->
-        <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
-                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>
       </div>
       <!-- 全局设置（WG）：活跃会话数/上限 与 设置 是**全局**的（不随当前会话变、切会话不消失），
            2026-12-13 用户报项从会话顶栏 / ⋯ 菜单搬到这里（对齐安卓「全局设置页」）。
@@ -247,6 +243,12 @@
                 aria-label="排序：客户端交互" title="排序：客户端交互（点一下切换：最近活跃 / 客户端交互 / 工作区体积）">
           <span class="sort-icon" aria-hidden="true">⇅</span><span id="sort-label">排序：客户端交互</span>
         </button>
+        <!-- 会话/工作区刷新：网页没有列表轮询，TUI 里新建的会话要等下一次拉取才出现（见 PLAN F6/F7）。
+             这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。
+             2026-12-14 用户报项「侧边栏变窄」：从 `.drawer-head` 右端搬到这里（排序键右侧天然空位），
+             搜索框因此吃满整条抽屉宽度；id/aria-label/title 一字未改 ⇒ app.js 接线零改动。 -->
+        <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
+                aria-label="刷新会话列表" title="刷新会话列表">⟳</button>
       </div>
       <div id="session-list" class="session-list"></div>
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。

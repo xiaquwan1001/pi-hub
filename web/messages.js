@@ -22,6 +22,9 @@ import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./p
 // 2026-12-14（PLAN web-attachments-r1）：用户正文尾部的 `[附件] <path>` 尾注 → 气泡**之上**的附件卡片。
 // 剥尾注的纯函数与卡片/预览面板都住在叶子模块 attachments.js，这里只把正文换成剥后的那份。
 import { syncUserAttachments } from "./attachments.js";
+// 2026-12-14（PLAN web-scroll-anchor-r1）：阅读锚 / 折叠补偿的决策与测量住叶子模块 scroll-anchor.js，
+// 这里只在「内容真的变了」的两个入口包一层：patchItem 前的记锚、toggle 的开合（bindFoldToggles）。
+import { beginAnchorBatch, beginAnchorWrite, bindReadAnchor, compensateFold, endAnchorBatch } from "./scroll-anchor.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -57,8 +60,7 @@ function liveKey(ev) {
 
 /**
  * 取这条事件所属的 assistant 条目：按 message 身份查 `state.byKey`，没有就新建一条。
- * **不再**复用「最后一条 streaming 的 assistant」：那样工具事件之后到达的 thinking
- * 会被并进上一条消息（R3 的根因之一），两条连续 assistant message 也会被合成一条。
+ * **不再**复用「最后一条 streaming 的 assistant」：那会把工具事件之后到达的 thinking 并进上一条消息。
  */
 export function ensureAssistant(ev) {
   const key = liveKey(ev);
@@ -91,10 +93,7 @@ export function ensureAssistant(ev) {
   return item;
 }
 
-/**
- * 在 item.blocks 里 upsert 一个文本块（思考/正文）：同一 `kind:index` 只有一块。
- * `index` = 服务端给的 `blockIndex`；缺了就追加到该 kind 已有的块数之后（不编位置，只保到达序）。
- */
+/** 在 item.blocks 里 upsert 一个文本块（思考/正文）：同一 `kind:index` 只有一块；缺 index 就按到达序追加。 */
 function upsertTextBlock(item, kind, blockIndex, text, { append = false } = {}) {
   const index = Number.isFinite(blockIndex) ? blockIndex : item.blocks.filter((b) => b.kind === kind).length;
   const key = `${kind}:${index}`;
@@ -117,10 +116,7 @@ export function textEvent(ev, kind, value, append = false) {
   return item;
 }
 
-/**
- * 定稿整段文本写回对应块。**只在同类最多一块时**写：一条 message 有多块同类型内容时
- * 定稿文本是它们的聚合串，塞进最后一块会渲染出重复正文，增量已经是对的，就不覆盖。
- */
+/** 定稿整段文本写回对应块。**只在同类最多一块时**写：多块同类时定稿文本是聚合串，塞进去会渲染出重复正文。 */
 function syncFinalText(item, kind, text) {
   if (text === undefined) return;
   if (item.blocks.filter((b) => b.kind === kind).length > 1) return;
@@ -158,9 +154,8 @@ function setDetailsOpen(el, open) {
 }
 
 /**
- * live 工具块的身份键：有 `tool_use.id` 就按 id（并行工具各一张卡）；
- * 缺 id 时**不合成**（旧实现用 `${name}-${序号}`，并行时会造出重复卡），
- * 按 `blockIndex` 归位并标 `unpaired`，让它在块序里有个确定位置。
+ * live 工具块的身份键：有 `tool_use.id` 就按 id（并行工具各一张卡）；缺 id 时**不合成**
+ * （旧实现用 `${name}-${序号}`，并行时会造出重复卡），按 `blockIndex` 归位并标 `unpaired`。
  */
 function liveToolKey(ev, item) {
   if (ev.id) return `tool:${ev.id}`;
@@ -168,9 +163,8 @@ function liveToolKey(ev, item) {
 }
 
 /**
- * 工具事件（tool_call / tool_start / tool_progress / tool_end）一律 upsert **同一张卡**：
- * 身份 = `tool_use.id`（wire 上 tool_call.id / tool_start.id / tool_end.id 同源），
- * 卡片挂在声明它的 assistant message 的块位置（不是「当前 item」），并按 id 记进会话级
+ * 工具事件（tool_call / tool_start / tool_progress / tool_end）一律 upsert **同一张卡**：身份 =
+ * `tool_use.id`，卡片挂在声明它的 assistant message 的块位置（不是「当前 item」）并记进
  * `state.cardByCallId` —— 历史里已有的卡片也能被后到的 `tool_end` 收口。
  */
 export function upsertToolBlock(ev) {
@@ -313,8 +307,8 @@ function createBlockEl(block) {
 }
 
 /**
- * 用户气泡旁的两个常显图钉（用户反馈：提问侧原来没有图标可复制、也没法回到一处编辑，只能右键/长按才发现）：
- * 复制原文 + 回到此处编辑。用图标按钮而不是文字条，是为了不占行高；大小按触控下限用 padding 撑。
+ * 用户气泡旁的两个常显图钉：复制原文 + 回到此处编辑（用户反馈：提问侧原先只能靠右键/长按才发现）。
+ * 图标而非文字条是为了不占行高；大小按触控下限用 padding 撑。
  * @param {any} item 渲染项
  */
 function createUserTools(item) {
@@ -385,10 +379,7 @@ export function appendItemEl(item) {
   relocateFor("block", { grewByBlock: true });
 }
 
-/**
- * 删掉一条渲染项（发送失败的乐观气泡）：数据与 DOM 一起删，
- * 否则屏上会留下一条服务端根本不认的假消息（刷新后又没了）。
- */
+/** 删掉一条渲染项（发送失败的乐观气泡）：数据与 DOM 一起删，否则屏上留下一条服务端不认的假消息。 */
 export function removeItem(item) {
   const index = state.items.indexOf(item);
   if (index >= 0) state.items.splice(index, 1);
@@ -420,12 +411,9 @@ export function flushPatch(item) {
 }
 
 /**
- * 每轮回答末尾的直达按键（对齐安卓 `TurnActions.kt#ReplyQuickActions`）：
- * 落盘后常显，不用右键或长按才发现。宿主 = 一轮最后一条定稿的 assistant（见 `turnTails`）；
- * 本轮没有正文（被 abort 的空回答 / 只跑了工具）时只留「回滚（撤回本轮）」与分叉。
- *
- * **分叉 / 回滚只在这里出现**（2026-12-13 用户：「他们应该只在每一个调用的末尾出现」）：
- * 顶栏会话操作条不再常驻这两颗键。键序与安卓同表：复制 / 朗读 / 用量 / 分叉 / 回滚。
+ * 每轮回答末尾的直达按键（对齐安卓 `TurnActions.kt#ReplyQuickActions`）：宿主 = 一轮最后一条定稿的
+ * assistant（`turnTails`），本轮无正文时只留回滚与分叉。**分叉 / 回滚只在这里出现**（2026-12-13 用户：
+ * 「他们应该只在每一个调用的末尾出现」），顶栏操作条不再常驻这两颗键。键序同安卓：复制/朗读/用量/分叉/回滚。
  */
 const TURN_ACTION_DEFS = [
   { act: "copy", label: "复制", title: "复制这条回答全文" },
@@ -484,9 +472,8 @@ export function syncTurnActions() {
     const rewind = refs.actions.querySelector('[data-act="rewind"]');
     if (rewind) {
       rewind.hidden = !tail.user;
-      // 2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」——旧实现按「有没有正文」命名，
-      // 历史每个空回答轮都写成「撤回本轮」，满屏同名按钮，点错就一下子回滚好几轮。
-      // 现在只有**最后一轮 + 本轮无正文**才叫「撤回本轮」，其余一律「回滚」（纯函数在 model-view.js）。
+      // 2026-12-13 用户：「撤回本轮会跳太多」——旧实现按「有没有正文」命名，历史每个空回答轮都写成
+      // 「撤回本轮」，满屏同名按钮。现在只有**最后一轮 + 无正文**才叫「撤回本轮」（纯函数在 model-view.js）。
       const isLastTurn = tail === tails[tails.length - 1];
       rewind.textContent = turnActionRewindLabel({ isLast: isLastTurn, hasText });
       rewind.title = isLastTurn && !hasText
@@ -538,9 +525,8 @@ function patchBlock(item, block) {
 }
 
 /**
- * 插件注入消息（pi-plugins `notifyTag`，语法冻结）的可折叠系统条：
- * 标签在 `summary` 里当徽标，`【pi:handoff:kickoff】` 后面的正文（kickoff 的 `# <goal>`）放折叠体。
- * 只在第一次命中标签时造一次，之后复用同一个 `<details>`（保留用户的展开状态）。
+ * 插件注入消息（pi-plugins `notifyTag`，语法冻结）的可折叠系统条：标签当 `summary` 徽标，
+ * `【pi:handoff:kickoff】` 后面的正文放折叠体。只造一次，之后复用同一个 `<details>`（保留展开态）。
  */
 function ensureSysTag(item) {
   if (item.refs.sysTag) return item.refs.sysTag;
@@ -567,10 +553,8 @@ function ensureSysTag(item) {
 }
 
 /**
- * 用户侧渲染项的两种形态（r6-compat C-W 第 4 件）：
- * - 无标签（用户手敲的普通提问）⇒ 照旧一个 md 气泡 + 复制/回填图钉；
- * - 有 `【pi:<source>[:<kind>]】` 标签（插件注入的 handoff kickoff 等）⇒ 换成可折叠系统徽标条，
- *   **不按普通用户气泡排**（气泡与图钉都隐藏，正文放折叠体里）。
+ * 用户侧渲染项的两种形态：无标签（手敲提问）⇒ md 气泡 + 复制/回填图钉；有 `【pi:<source>[:<kind>]】`
+ * 标签（插件注入的 handoff kickoff 等）⇒ 可折叠系统徽标条（气泡与图钉都隐藏，正文放折叠体里）。
  */
 function patchUserItem(item) {
   const refs = item.refs;
@@ -599,6 +583,8 @@ function patchUserItem(item) {
 export function patchItem(item) {
   const refs = item.refs;
   if (!refs) return;
+  // R1：块重贴可能改高度（流式正文/思考变长、工具卡新增）⇒ 先记锚，纠正合帧到本任务末尾。
+  beginAnchorWrite();
   // 内容变了：窗口块按「可见刻度范围」重画（刻度位置与像素无关，不用重量高度）。
   // 旁路渲染（`renderItemsInto` 画子代理页）不碰父会话的刻度轨道：那批 item 不属于 `progress.entryIndex`。
   if (!renderOverride) progressInvalidate();
@@ -678,6 +664,9 @@ export function renderItemsInto(box, items, opts) {
   renderOverride = opts
     ? { items, contextWindow: opts.contextWindow ?? null, sessionModel: opts.sessionModel ?? "" }
     : null;
+  // R1/R4：整批重画（首屏 / 换会话 / prepend / 子代理页）期间的每一帧都不许自己改滚动 ——
+  // prepend 的落点由 timeline.js#restoreScrollAnchor 负责，别的路径一律不碰。
+  beginAnchorBatch();
   try {
     const frag = document.createDocumentFragment();
     for (const item of items ?? []) {
@@ -686,6 +675,7 @@ export function renderItemsInto(box, items, opts) {
     }
     box.append(frag);
   } finally {
+    endAnchorBatch();
     renderOverride = outer;
   }
 }
@@ -744,7 +734,12 @@ export function scrollToBottom() {
  */
 export function relocateFor(reason, { grewByBlock = false } = {}) {
   if (!shouldRelocate({ pinned: state.pinned, reason, grewByBlock })) return false;
+  // R2 / 安卓 FollowGate：**程序化滚动不许重新武装跟随闸**。`scrollToBottom` 会置 `pinned = true`，
+  // 旧实现于是把「一次自动贴底」变成「用户想看最新」—— 生成过程中每来一张新工具卡都再贴一次，
+  // 用户上翻的意图被抹掉（2026-12-14 用户：「ai生成工作过程的时候会话焦点不断被拉到底部」）。
+  const wasPinned = state.pinned;
   scrollToBottom();
+  state.pinned = wasPinned;
   return true;
 }
 
@@ -777,20 +772,25 @@ export function bindMessages() {
     }
   });
   // toggle 不冒泡，但捕获阶段仍会经过祖先：记下用户手动开关过思考块 / 工具卡。
-  // `dataset.auto` 是 setDetailsOpen() 打的标记（程序化改动不算用户意图）。
+  // `dataset.auto` 是 setDetailsOpen() 打的标记（程序化改动不算用户意图；`fold` = 「收起全部过程」）。
   $("messages").addEventListener(
     "toggle",
     (event) => {
       const block = event.target;
       const isFold = block?.classList?.contains("thinking-block") || block?.classList?.contains("tool-card") || block?.classList?.contains("process-group");
       if (!isFold) return;
-      if (block.dataset.auto === "1") {
+      const auto = block.dataset.auto ?? "";
+      if (auto) {
         delete block.dataset.auto;
+        if (auto === "fold") compensateFold(block); // R3：收起全部过程与手动开合同一条补偿通道
         return;
       }
       block.dataset.touched = "1";
+      compensateFold(block); // R3：过程组开合按高度变化补一笔（其它折叠元素不量 before，自然是 0）
       refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() });
     },
     true,
   );
+  // R1/R3 的启动接线：关掉浏览器自带的 scroll anchoring + 在 click 捕获阶段量折叠前的高度
+  bindReadAnchor($("messages"));
 }

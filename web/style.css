@@ -930,6 +930,17 @@ body.creating-session .group-new {
   align-items: flex-end;
 }
 
+/* 空壳不参与排布（用户 2026-12-14 报项「折叠过程组与 AI 汇报之间一大段空白」）：
+   中间 assistant 项的过程块被搬进 `.process-group` 后，它自己的 `.msg` 壳恒留在 DOM 里且高度为 0
+   （`messages.js#buildItemEl` 恒建壳，`.meta` 被置 hidden + display:none）；而 flex `gap` 与子项尺寸无关
+   ⇒ 每个 0 高空壳照样吃掉一个 `.messages{gap:12px}`（30 条 = 360px 纯空白）。
+   `display:none` 的 flex 子项不产生 gap。三个 `:not()` 是「永不隐藏」的守卫：
+   有正文/思考/工具块（`.msg-blocks` 有子元素）、有用户气泡（`.bubble` 直接在 `.msg` 下）、
+   或有可见 usage 行（`.meta` 未 hidden）。流式时块到位后规则自动失效，不需要 JS 钩子。 */
+.messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden]))) {
+  display: none;
+}
+
 .bubble {
   padding: 10px 12px;
   border-radius: var(--radius);
@@ -1116,6 +1127,7 @@ body.creating-session .group-new {
 .md .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  max-width: 100%;
 }
 
 .md table {
@@ -1134,6 +1146,9 @@ body.creating-session .group-new {
   padding: 6px 10px;
   vertical-align: top;
   text-align: left;
+  /* CSS 守卫（表格生成侧的真修在 markdown.js，这里只防「不可断长串把某列撑到满宽」） */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .md thead th {
@@ -1745,14 +1760,39 @@ body.creating-session .group-new {
 
 .composer-row textarea {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 84px;
 }
 
-/* 紧凑下拉：宽度封顶 + 省略号（模型名/强度文案再长也不把输入框挤没） */
+/* 紧凑下拉：宽度封顶 + 下限（用户 2026-12-14 报项「模型/思考强度文字被遮挡」）。
+   改前是 `flex: 0 1 auto; min-width: 0`：没有下限，空间紧时按基准宽等比收缩，
+   基准最小的强度档先死（1000px 视口实测 29px、420px 视口 13px —— 只剩一个 `∨`）。
+   下限 + `flex: 0 0 auto` ⇒ 只让输入框让位；`.select select` 上的 ellipsis 在原生 select 上无效，
+   所以窄档能不能读全靠这个下限。 */
 .select {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
+  min-width: 56px;
   max-width: 132px;
+}
+
+/* 模型档更宽：模型名（`<vendor>/<model>-preview` 一类）要容得下，强度档只要「1 · 中」+ 箭头。 */
+.select:has(#model-select) {
+  min-width: 90px;
+}
+
+/* 手机竖屏（≤520px）没有空间给下限：两档 + 输入框 84 + 五颗固定控件在这一档远超行宽（实测行 458 > 400
+   ⇒ 发送键被挤出视口）。这一档退回改前的「可收缩」，把下限留给桌面/平板窄窗（web-render 的 D4 窄屏棘轮
+   就量在 420×800 上：输入框 ≥60px、不许横溢、发送键在视口内；两排布局会把 composer 高 +44px 而压 G1，
+   本批明确不做）。 */
+@media (max-width: 520px) {
+  .select,
+  .select:has(#model-select) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .composer-row textarea {
+    min-width: 0;
+  }
 }
 
 .select select {
@@ -1964,8 +2004,10 @@ body.creating-session .group-new {
   }
 }
 
-/* 会话/工作区刷新（抽屉头右端，30×30）：网页没有列表轮询，只能手动拉一次列表 */
-.drawer-head .drawer-refresh {
+/* 会话/工作区刷新（#workspace-sort-row 右端，30×30）：网页没有列表轮询，只能手动拉一次列表。
+   2026-12-14 用户报项：原在 `.drawer-head` 右端与搜索框抢宽（吃掉 30+8px），现并入工作区排序行右端
+   —— 排序键那一行本来是整行按钮，右侧天然有空位；id/aria-label 不变 ⇒ app.js 接线零改动。 */
+.workspace-sort-row .drawer-refresh {
   flex: none;
   width: 30px;
   height: 30px;
@@ -1978,20 +2020,20 @@ body.creating-session .group-new {
   border: 1px solid var(--line);
 }
 
-.drawer-head .drawer-refresh:hover,
-.drawer-head .drawer-refresh:focus-visible {
+.workspace-sort-row .drawer-refresh:hover,
+.workspace-sort-row .drawer-refresh:focus-visible {
   color: var(--fg);
   border-color: var(--accent);
 }
 
 /* 刷新中：禁用 + 转圈（1s 一圈，别太吵） */
-.drawer-head .drawer-refresh.spinning {
+.workspace-sort-row .drawer-refresh.spinning {
   animation: drawer-refresh-spin 1s linear infinite;
   opacity: 0.7;
   cursor: progress;
 }
 
-.drawer-head .drawer-refresh:disabled {
+.workspace-sort-row .drawer-refresh:disabled {
   cursor: progress;
 }
 
@@ -1999,6 +2041,9 @@ body.creating-session .group-new {
    icon 旁常驻当前档文案（以前只有悬浮 tooltip 才看得到是哪一档）。 */
 .workspace-sort-row {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
 }
@@ -2007,7 +2052,8 @@ body.creating-session .group-new {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -2051,7 +2097,7 @@ body.creating-session .group-new {
 
 /* 减少动效：只保留「变淡 + 禁用」，不转 */
 @media (prefers-reduced-motion: reduce) {
-  .drawer-head .drawer-refresh.spinning {
+  .workspace-sort-row .drawer-refresh.spinning {
     animation: none;
   }
 }
@@ -2645,7 +2691,9 @@ body.creating-session .group-new {
  */
 @media (min-width: 900px) {
   :root {
-    --sidebar: 300px;
+    /* 2026-12-14 用户报项「侧边栏太宽」：300 → 264。⟳ 已搬出抽屉头（省 30+8），
+       搜索框从此 = 264-20 = 244 ≥ 改前的 241（搜索体验不回归），正文列多 36px。 */
+    --sidebar: 264px;
   }
 
   .drawer,
@@ -3004,11 +3052,17 @@ body.creating-session .group-new {
    用户口径（截图 `mxn0gdpz…`）：正文里那条 `[附件] /home/…png` 不该原样显示，要像安卓客户端
    与 DeepSeek 网页版那样变成**可点击的卡片**；图片卡直接显示缩略图，点开是侧栏预览 / 全屏原图。
    卡片位于气泡**之上**（结构由 messages.js 的 insertBefore 保证，这里只管样子）。 */
+/* 2026-12-14 用户报项「附件图片改成横向排」：一列一张卡在消息区里太吃高度。
+   横排 + 换行：`width: 100%` 是关键（否则容器被内容收缩到一张卡宽，永远不会换行）；
+   卡自身定宽 220（见 `.attachment-card.is-image`）⇒ 单图不被撑满气泡，3 张超宽才换行。 */
 .attach-cards {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: flex-end;
   gap: 6px;
+  width: 100%;
   max-width: 88%;
 }
 
@@ -3034,14 +3088,19 @@ body.creating-session .group-new {
   background: var(--bg-raise);
 }
 
-/* 图片卡固定宽：缩略图才有面积；高度上限 160px（用户口径「直接展示缩略图」），cover 不裁出白边。 */
+/* 图片卡固定宽：缩略图才有面积；高度上限 160px（用户口径「直接展示缩略图」），cover 不裁出白边。
+   横排后必须 `flex: none`：否则同一行里被 flex 收缩，卡片宽高就跟着张数变。 */
 .attachment-card.is-image {
   width: 220px;
+  flex: none;
 }
 
+/* 高度按 4:3 定（`aspect-ratio`）：横排时同一行卡片等高，图片没加载完也不塌成 0 高。 */
 .attachment-thumb {
   display: block;
   width: 100%;
+  aspect-ratio: 4 / 3;
+  height: auto;
   max-height: 160px;
   object-fit: cover;
   background: var(--bg);

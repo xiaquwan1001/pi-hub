@@ -11,8 +11,19 @@ import {
   syncProcessFoldLabel,
 } from "./sessions.js";
 import { forkSession, renameSession, resetSessionView } from "./actions.js";
-// 回滚到「历史某一轮」要先问一句（会丢掉后面 N 条）：纯函数住在 model-view.js。
+import { autosize, saveDraft } from "./composer.js";
+// 回滚「丢多少条」的纯函数住在 model-view.js；「点击只记意图、发送才 fork」的 pending 态住在
+// rewind-pending.js（叶子：只 import state.js）。
 import { rewindTurnInfo } from "./model-view.js";
+import {
+  REWIND_BUSY_HINT,
+  armPendingRewind,
+  cancelPendingRewindIfAny,
+  linkRewindFork,
+  pendingRewind,
+  planRewind,
+  resolveRewindItem,
+} from "./rewind-pending.js";
 import {
   menuPlacement,
   mergeSessionPages,
@@ -79,31 +90,75 @@ function turnUserFor(item) {
 }
 
 /**
- * 回滚（对齐安卓「分叉 / 编辑并发送」）：从该轮 user 消息处分叉出新分支（**不动原会话**），
- * 服务端返回那条提问的原文，`forkSession` 已经把它回填到输入框，改完直接重发。
+ * 回滚（对齐安卓「分叉 / 编辑并发送」）——**写时生效**（web-fix-r2 §5.2 方案 A，2026-12-15 用户：
+ * 「点回滚不该立刻回滚」）：
+ *
+ * 点这一下**只记意图**（`state.pendingRewind` = 从哪条提问开新分支）+ 把原文回填输入框 + 出一条可取消的
+ * chip（`#rewind-chip`）；不发任何请求、不切会话。真正 `POST /fork` 推迟到 `composer.send()`：
+ * 用户改完点发送时才建分支，并在**新分支**上发编辑后的文本（见 rewind-pending.js#applyRewindBeforeSend）。
+ *
+ * 旧行为（点击即 fork + 立刻切走会话 + 再带一个 `window.confirm`）的确认框由 chip 上的
+ * 「之后 N 条不进新分支」替掉：动作本身现在是可取消的，不必再用模态框挡一次。
  */
 async function rewindTo(item) {
   if (!state.sessionId) return;
-  if (state.streaming) {
-    toast("正在生成，先停止或等这一轮结束再回滚");
-    return;
-  }
   const userItem = turnUserFor(item);
   if (!userItem) {
     toast("这条回答之前没有用户消息，无法回滚");
     return;
   }
-  // 2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」：回滚到**历史**某一轮会一口气丢掉
-  // 后面全部内容（旧行为只字不提），而每轮末尾那颗键看上去都长得一样。非最后一轮先确认，写清丢多少条。
   const info = rewindTurnInfo(state.items, userItem);
-  if (info.ok && !info.isLast) {
-    const turns = state.items.slice(state.items.indexOf(userItem) + 1).filter((m) => m?.role === "user").length;
-    const ok = window.confirm(
-      `回滚到这一轮之前？\n\n这会新建一个分支，后面 ${info.cut} 条（含 ${turns} 轮提问）不在新分支里；原会话不动。`,
-    );
-    if (!ok) return;
+  const plan = planRewind({
+    pending: pendingRewind(),
+    sessionId: state.sessionId,
+    entryId: userItem.entryId,
+    text: userItem.text ?? "",
+    streaming: state.streaming,
+  });
+  if (plan.kind === "drop") {
+    if (plan.reason === "streaming") toast(REWIND_BUSY_HINT);
+    else if (plan.reason === "no_entry") toast("这条提问没有 entryId，无法定位分叉点（请先刷新会话）");
+    return;
   }
-  await forkSession({ item: userItem });
+  // 同锚点再点一次 = 取消（toggle）；取消只清 pending，输入框里的文字原样留着
+  if (plan.kind === "cancel") {
+    cancelPendingRewindIfAny();
+    return;
+  }
+  armPendingRewind({
+    ...plan.pending,
+    droppedCount: info.ok ? info.cut : 0,
+    droppedTurns: turnsAfter(state.items, userItem),
+  });
+  const input = $("prompt");
+  input.value = plan.pending.text;
+  saveDraft(state.draftKey, plan.pending.text);
+  autosize();
+  input.focus();
+}
+
+/** 这条提问之后还有几轮提问（chip 上要说清「丢几条 + 含几轮」，与旧确认框同口径）。 */
+function turnsAfter(items, userItem) {
+  const list = Array.isArray(items) ? items : [];
+  const start = list.indexOf(userItem);
+  if (start < 0) return 0;
+  return list.slice(start + 1).filter((m) => m?.role === "user").length;
+}
+
+/**
+ * 发送时落地 pending 回滚：按 pending 里的 `entryId` 在当前渲染项里找回那条 user 提问，再走**既有的**
+ * `forkSession`（锚点规则不变：`forkAnchorFor` 优先 `entryId`）。由 `rewind-pending.js` 在上层注入
+ * ——composer.js 不能静态 import actions.js（`actions → composer` 已成链，反向会成环）。
+ * @param {string} entryId
+ * @returns {Promise<string|null>} 新会话 id（`forkSession` 失败/被拒时为 null）
+ */
+async function forkRewindAt(entryId) {
+  const userItem = resolveRewindItem(state.items, entryId);
+  if (!userItem) {
+    showError("回滚失败：当前视图里找不到那条提问（请刷新会话后重试）");
+    return null;
+  }
+  return await forkSession({ item: userItem });
 }
 
 /** 顶栏「回滚」：回滚最后一轮提问（最新一条 user 消息）。 */
@@ -551,9 +606,14 @@ export function bindDialogs() {
   $("btn-group-toggle").addEventListener("click", toggleGroupCollapsed);
   $("btn-group-delete").addEventListener("click", () => deleteWorkspace());
   $("scrim").addEventListener("click", closeDrawer);
+  // 回滚 pending 的 fork 落在发送时（写时生效）：composer.js 通过这层转调 actions.js#forkSession，
+  // 避免 composer ↔ actions 静态 import 成环（与 app.js 里其它 link() 同一手法）。
+  linkRewindFork(forkRewindAt);
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      // 回滚 chip 先吃 Esc（只清 pending，不清输入框文字）：它是最新一次用户动作
+      if (cancelPendingRewindIfAny()) return;
       if (closeAnchoredMenu()) return;
       // 宽屏下抽屉是常驻侧栏，不接受 Esc 关闭
       if (!isWideScreen() && !$("drawer").hidden) closeDrawer();

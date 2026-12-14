@@ -112,6 +112,7 @@ import {
   workspacePreviewLimit,
 } from "../web/model.js";
 import { olderBannerVisible, rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
+import { compensationFor, foldGrowthTrusted, readAnchorAction } from "../web/scroll-anchor.js";
 import { workspaceHitGroups } from "../web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1593,6 +1594,105 @@ if (SELFTEST) {
   console.log(
     `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：olderBannerVisible dismissed 恒 false（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
   );
+}
+
+
+// ---------- web-scroll-anchor-r1（S7）：阅读锚 / 跟随闸 / 折叠补偿的纯函数矩阵 ----------
+// 语义对照安卓 `ReadAnchor.kt#anchorAction` / `ExpandAnchor.kt#expandCompensation|convergeCompensation`。
+// 同一份断言既跑真实现，也在 `--selftest` 里跑两种旧形状（必红）。
+/**
+ * `readAnchorAction` 的矩阵（R1/R2/R4 的唯一裁决）。
+ * @param {(input:object)=>string} fn
+ * @param {(name:string, ok:boolean, detail?:string)=>void} sink
+ */
+function readAnchorChecks(fn, sink) {
+  const anchor = { entryId: "e-1", itemKey: null, offsetPx: -120 };
+  sink("readAnchorAction：不在贴底、用户没动、没有互斥 ⇒ restore（把锚点放回原偏移）",
+    fn({ anchor, atBottom: false, userScrolledUp: false, compensating: false, jumping: false }) === "restore");
+  sink("readAnchorAction：贴底（pinned 且真在底部）⇒ rebase（交给跟随通道，不硬纠）",
+    fn({ anchor, atBottom: true }) === "rebase");
+  sink("readAnchorAction：这一帧用户真的上滑了 ⇒ rebase（认用户落点）",
+    fn({ anchor, userScrolledUp: true }) === "rebase" && fn({ anchor, atBottom: true, userScrolledUp: true }) === "rebase");
+  sink("readAnchorAction：折叠补偿进行中 ⇒ skip（R3 有自己的通道，不许抢）",
+    fn({ anchor, compensating: true }) === "skip");
+  sink("readAnchorAction：进度轨手势 / 显式跳转 / prepend 恢复 ⇒ skip（R4 互斥）",
+    fn({ anchor, jumping: true }) === "skip" && fn({ anchor, jumping: true, atBottom: true }) === "skip");
+  sink("readAnchorAction：没有锚点 ⇒ rebase；坏入参不抛",
+    fn({ anchor: null }) === "rebase" && fn() === "rebase" && fn(undefined) === "rebase");
+}
+
+/** `compensationFor` 的三档（小 / 大 / 超视口）+ 第二笔只补残差。 */
+function compensationChecks(fn, sink) {
+  const small = fn(8, null);
+  sink("compensationFor（小）：组体长高 8px ⇒ 第一笔补 8px、允许第二笔",
+    small.px === 8 && small.second === true && small.rollback === false, JSON.stringify(small));
+  sink("compensationFor（小）：高度变化在容差内（≤1px）⇒ 不补",
+    (() => { const r = fn(0.6, null); return r.px === 0 && r.second === false; })());
+  const big = fn(600, null);
+  sink("compensationFor（大）：展开 600px ⇒ 第一笔 600px；折叠 −600px ⇒ 第一笔 −600px（同号）",
+    big.px === 600 && big.second === true && fn(-600, null).px === -600, JSON.stringify(big));
+  sink("compensationFor（大，第二笔）：残差 30px ⇒ 第二笔只补 30px（不乘增益）、不再有第三笔",
+    (() => { const r = fn(600, 30); return r.px === 30 && r.second === false && r.rollback === false; })());
+  sink("compensationFor（大，收敛）：残差 1.5px ⇒ 收工；补过头（残差 −4）也收工、不回滚",
+    fn(600, 1.5).px === 0 && fn(600, 1.5).second === false && fn(600, -4).px === 0 && fn(600, -4).rollback === false);
+  const huge = fn(20000, null);
+  sink("compensationFor（超视口）：组体长高 20000px ⇒ 第一笔照期望值补满（钳位交给浏览器），可补第二笔",
+    huge.px === 20000 && huge.second === true && fn(-20000, null).px === -20000, JSON.stringify(huge));
+  sink("compensationFor（超视口，第二笔）：被钳住后残差 15000px ⇒ 只补残差 15000（不是 20000 再来一遍）",
+    (() => { const r = fn(20000, 15000); return r.px === 15000 && r.second === false; })());
+  sink("compensationFor：残差比第一笔还大 ⇒ 测量不可信，回滚；坏入参不抛",
+    fn(600, 900).rollback === true && fn(NaN, null).px === 0 && fn(600, "x").px === 0);
+}
+
+readAnchorChecks(readAnchorAction, check);
+compensationChecks(compensationFor, check);
+
+/** `foldGrowthTrusted`：实测位移与组体高度变化的合法性（安卓 expandGrowthMatchesMeasured 的 web 对应物）。 */
+check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；坏入参不抛",
+  foldGrowthTrusted(600, 590) === true && foldGrowthTrusted(600, 200) === false
+  && foldGrowthTrusted(0, 3) === true && foldGrowthTrusted(0, 9) === false && foldGrowthTrusted(undefined, undefined) === true);
+
+// 阴性控制（`--selftest`）：把两种旧形状换回实现，跑**同一份**矩阵，必须红。
+// ① 只认「有没有锚点」（不看贴底/互斥）——旧实现的 Restore 会在拖轨与补偿期间抢跑；
+// ② 补偿乘增益 / 第二笔再补一遍期望值（旧折叠补偿的坏形状：越补越偏）。
+if (SELFTEST) {
+  const legacyAction = ({ anchor = null } = {}) => (anchor ? "restore" : "rebase");
+  const legacyCompensation = (growthPx, residualPx = null) => {
+    const growth = Number(growthPx);
+    if (!Number.isFinite(growth)) return { px: 0, second: false, rollback: false };
+    if (residualPx === null || residualPx === undefined) return { px: growth, second: true, rollback: false };
+    const residual = Number(residualPx);
+    if (!Number.isFinite(residual) || Math.abs(residual) <= 2) return { px: 0, second: false, rollback: false };
+    return { px: growth, second: false, rollback: false }; // 旧形状：第二笔又按期望值补一遍
+  };
+  const controls = [
+    {
+      label: "readAnchorAction 只认「有没有锚点」（不看贴底/用户上滑/互斥）",
+      run: () => {
+        const red = [];
+        readAnchorChecks(legacyAction, (name, ok) => { if (!ok) red.push(name); });
+        return red;
+      },
+      core: "折叠补偿进行中 ⇒ skip",
+    },
+    {
+      label: "compensationFor 第二笔又按期望值补一遍（不补残差）",
+      run: () => {
+        const red = [];
+        compensationChecks(legacyCompensation, (name, ok) => { if (!ok) red.push(name); });
+        return red;
+      },
+      core: "残差 30px ⇒ 第二笔只补 30px",
+    },
+  ];
+  for (const control of controls) {
+    const red = control.run();
+    const ok = red.some((name) => name.includes(control.core)) && red.length >= 2;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+  }
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");
