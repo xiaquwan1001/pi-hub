@@ -1270,6 +1270,26 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     }
     log("session_added", id, reason);
   };
+
+  /**
+   * 广播一条会话被真删除（`{type:"session_deleted", id, reason:"delete"}`）。
+   * 只由 `DELETE /v1/sessions/:id?delete=1` 的成功路径调用：**stop 不算删除**（不带 `delete=1`
+   * 只是停子进程，会话还能续），所以 stop 分支不广播。帧形状与 `session_added` 同层：
+   * 走 `newSessionClients` 全局集合，`data:` 帧不带 `id:` 行、不占会话 seq。
+   * @param {string} id
+   */
+  const broadcastSessionDeleted = (id) => {
+    if (!id) return;
+    const frame = `data: ${JSON.stringify({ type: "session_deleted", id, reason: "delete" })}\n\n`;
+    for (const write of newSessionClients) {
+      try {
+        write(frame);
+      } catch {
+        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
+      }
+    }
+    log("session_deleted", id);
+  };
   // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
   // 目录不存在或为空时是一次 readdir 的 no-op。
   if (pruneUploads) {
@@ -2393,6 +2413,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             // 删完再失效：紧接着的 GET /v1/sessions、/v1/workspaces（客户端删后必刷）必须读到真相，
             // 不许回放删除前的 3 s 快照（否则网页抽屉把死行原样画回来，只能等缓存过期 + F5）。
             invalidateSessionScan();
+            // 广播放在 return 之前、失效之后：其它客户端的抽屉据此摘行（file:false 也发 ——
+            // 磁盘上本来就没有这条，客户端一样该把死行去掉）。
+            broadcastSessionDeleted(sessionId);
             return json(res, 200, { deleted: true, file: Boolean(entry) });
           }
           return json(res, 200, { stopped: Boolean(live) });

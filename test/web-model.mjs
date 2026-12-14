@@ -32,6 +32,8 @@ import {
   oldestEntryId,
   olderSessionsQuery,
   rawEntryId,
+  removeSessionRow,
+  SESSION_DELETED_NOTE,
   modelValueCandidates,
   parseCollapsedGroups,
   parseProcessFolded,
@@ -121,6 +123,54 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 };
+
+/**
+ * `removeSessionRow` 的三态断言（dispatch-r7 W1：`session_deleted` 帧的摘行口径）。
+ * 同一份断言既跑真实现，也在 `--selftest` 里跑旧形状（见文件末尾的阴性控制）。
+ * @param {(sessions:any, id:any, sessionTotal?:any)=>{sessions:any[],sessionTotal:number,removed:boolean}} remove
+ * @param {(name:string, ok:boolean, detail?:string)=>void} sink
+ */
+function removeRowChecks(remove, sink) {
+  const rows = [
+    { id: "s-del-a", updatedAt: "2026-12-14T10:00:00.000Z" },
+    { id: "s-del-mid", updatedAt: "2026-12-14T09:00:00.000Z" },
+    { id: "s-del-b", updatedAt: "2026-12-14T08:00:00.000Z" },
+  ];
+  const hit = remove(rows, "s-del-mid", 3);
+  sink(
+    "removeSessionRow：命中 ⇒ 新数组摘掉那一行，其余行顺序/对象引用都不动",
+    hit.removed === true
+      && hit.sessions.length === 2
+      && hit.sessions[0] === rows[0]
+      && hit.sessions[1] === rows[2]
+      && rows.length === 3,
+    `length=${hit.sessions?.length}`,
+  );
+  sink("removeSessionRow：命中 ⇒ sessionTotal 同步减 1（「加载更早（n/total）」不偏）", hit.sessionTotal === 2, `total=${hit.sessionTotal}`);
+  const miss = remove(rows, "s-del-none", 3);
+  sink(
+    "removeSessionRow：不命中 ⇒ 逐字返回入参同一实例（重复广播不许越减）",
+    miss.removed === false && miss.sessions === rows && miss.sessionTotal === 3,
+    `same=${miss.sessions === rows} total=${miss.sessionTotal}`,
+  );
+  const replay = remove(hit.sessions, "s-del-mid", hit.sessionTotal);
+  sink("removeSessionRow：命中后重放同一帧 ⇒ 列表/计数都不再动", replay.removed === false && replay.sessions === hit.sessions && replay.sessionTotal === 2);
+  sink(
+    "removeSessionRow：坏入参不抛（null 列表 / 空 id / 缺计数按已载入行数兜底）",
+    (() => {
+      const nul = remove(null, "x", 0);
+      const emptyId = remove(rows, "", 3);
+      const noTotal = remove(rows, "s-del-a");
+      return nul.sessions?.length === 0
+        && nul.removed === false
+        && emptyId.sessions === rows
+        && emptyId.removed === false
+        && noTotal.removed === true
+        && noTotal.sessionTotal === rows.length - 1;
+    })(),
+  );
+  sink("removeSessionRow：计数下限 0（total 已是 0 时不会变负）", remove(rows, "s-del-a", 0).sessionTotal === 0);
+}
 
 // ---------- 「↑ 最早」显隐（WJ） ----------
 /** 同一份断言跑真实现与 `--selftest` 的坏实现（只把实现改回旧形状）。 */
@@ -1117,6 +1167,10 @@ indicatorChecks({ sessionIndicator, newestUnreadIdsByWorkspace }, check);
   check("insertSessionRow：同 id 重放不重复（替换成最新快照）", replay.length === 3 && replay[0].updatedAt === "2026-12-10T12:30:00.000Z" && replay.filter((r) => r.id === CHILD).length === 1);
   check("insertSessionRow：坏入参不抛", insertSessionRow(null, { id: CHILD }).length === 1 && insertSessionRow(existing, null) === existing && insertSessionRow(existing, {}) === existing);
 
+  // session_deleted（dispatch-r7 W1）：摘行三态 + 计数同步（同一份断言也跑旧形状，见 --selftest）
+  removeRowChecks(removeSessionRow, check);
+  check("SESSION_DELETED_NOTE：提示文案 = 「这个会话已被删除」（契约口径，不是错误文案）", SESSION_DELETED_NOTE === "这个会话已被删除", SESSION_DELETED_NOTE);
+
   // new 徽标 30s
   check("newRowBadge：30s 内亮，过期不亮", newRowBadge(1_000 + 30_000, 1_000) === true && newRowBadge(1_000 + 30_000, 1_031_000) === false);
   check("newRowBadge：缺 expiresAt 不亮", newRowBadge(undefined, 1_000) === false && newRowBadge("oops", 1_000) === false);
@@ -1367,6 +1421,34 @@ if (SELFTEST) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.note}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+  }
+}
+
+// ---------- 阴性控制（`--selftest`）：摘行改回旧形状 ⇒ 上面的断言必红 ----------
+if (SELFTEST) {
+  // 旧形状①：只剩一句 `sessions.filter(...)`（返回裸数组：没有 removed/计数同步，也不保「不命中同一实例」）
+  const legacyFilterOnly = (sessions, id) => (Array.isArray(sessions) ? sessions : []).filter((row) => row?.id !== id);
+  // 旧形状②：摘行对，但 `sessionTotal` 原样转出（「加载更早（n/total）」会长期偏 1）
+  const legacyNoTotal = (sessions, id, sessionTotal) => {
+    const list = Array.isArray(sessions) ? sessions : [];
+    const hit = list.some((row) => row?.id === id);
+    return { sessions: hit ? list.filter((row) => row.id !== id) : list, sessionTotal, removed: hit };
+  };
+  const controls = [
+    { needle: "命中 ⇒ 新数组摘掉那一行", impl: legacyFilterOnly, note: "摘行改回一句 filter（无计数/无同一实例）" },
+    { needle: "sessionTotal 同步减 1", impl: legacyNoTotal, note: "计数不同步（sessionTotal 原样转出）" },
+  ];
+  for (const control of controls) {
+    const red = [];
+    removeRowChecks(control.impl, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const coreRed = red.some((name) => name.includes(control.needle));
+    const ok = coreRed && red.length >= 2;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：removeSessionRow ${control.note}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
   }
 }

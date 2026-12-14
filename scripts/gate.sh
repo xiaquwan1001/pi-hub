@@ -175,6 +175,10 @@ case "$MODE" in
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
+    # 会话删除广播（dispatch-r7 S1）：`DELETE ?delete=1` 成功后全局广播、`stop` 不广播；
+    # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
+    run_step "session-deleted" 300 node "$HUB/test/session-deleted.mjs"
+    run_step "session-deleted:selftest" 420 node "$HUB/test/session-deleted.mjs" --selftest
     # 子代理 steer 端点（dispatch-r6 S1）：临时 hub + 夹具 run 根，自带 --selftest 三组坏样本；
     # 跑法必须 `env -u PI_SUBAGENT_CHILD`（否则 pi-subagents 自禁用，命令表里没 `subagents-steer`）。
     run_step "subagent-steer" 420 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs"

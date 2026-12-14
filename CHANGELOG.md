@@ -5,6 +5,28 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.44.0 — 2026-12-14（会话删除广播 `session_deleted`）
+
+用户 2026-12-14：「把本项目加入早上开机自启的名单，然后规划任务派发」——本版是随之派出的 dispatch-r7 lane S1/W1 收口。
+
+- **新 SSE 事件 `session_deleted`**：`DELETE /v1/sessions/:id?delete=1` 成功（`{deleted:true,file:<bool>}`）之后，
+  向所有全局 SSE 订阅者广播 `data: {"type":"session_deleted","id":"<id>","reason":"delete"}`；
+  **不带 `id:` 行、不占会话 `seq`**，与 `session_added` 同层（同一 `newSessionClients` 集合）。
+- **`stop` 不广播**（产品裁决）：不带 `delete=1` 的 `DELETE` 只是停子进程（`{stopped:true}`），会话还能续，
+  语义上没被删除。`file:false`（磁盘上本来就没有这条）也发——客户端照样该把死行摘掉。
+- **广播时点**在 `invalidateSessionScan()` 之后、`return` 之前：客户端收到帧后立刻发的 `GET /v1/sessions` 已读到真相。
+- **web 消费**：抽屉摘行（纯函数 `removeSessionRow`，`web/model-delete.js`）；正打开着被删的会话 ⇒
+  提示「这个会话已被删除」并回空会话视图，**不**弹重试/错误横幅、不自动重连（`web/session-delete.js`）。
+- **协议**：`protocol/endpoints.json` 新增事件（`clients:["web"]`，安卓消费放下波）+ 帧夹具
+  `protocol/fixtures/sse/session_deleted.json`；`closed` / `session-state` 的 clients 补 `android`（安卓已消费）；
+  `protocolVersion` **不升**（纯增事件）。三件产物 + 两份 lock 已重生（`gen --check` PASS）。
+- 判据：`test/session-deleted.mjs` **16 PASS** + `--selftest` 两类坏样本必红（删广播 / 广播挪到 `delete=1` 判断外）；
+  `test/web-delete.mjs` 8 → **17**；`web-model` **370**（selftest 376）、`web-ui` **530**（selftest 590）；
+  `web-modules` OK（`app.js` 398 行、新叶子模块 31/65 行）；`scripts/gate.sh --fast` **PASS FAIL=0 SKIP=0**
+  （`session-deleted` + `:selftest` 已接线）。
+- 复核：独立 reviewer 用同一门重跑 + 自造 5 组变异（删广播 / 广播挪位 / 删 web 分支 / 删安卓 `closed` 分支 /
+  去掉 `/state` 复核）全部必红；旧断言一条未改（`web-delete +97/-0`、`web-ui +73/-0`、`server.mjs +23/-0`）。
+
 ## v0.43.1 — 2026-12-13（dispatch-r6 复核 P2 收尾：两端表外码文案统一 + 测试谓词补盲）
 
 只动 web 一句兜底文案与测试谓词/措辞，**协议无变化**（`protocolVersion` 不升、端点与错误码表不动）。

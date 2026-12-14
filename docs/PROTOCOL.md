@@ -375,6 +375,7 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 | `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
+| `session_deleted` | `id, reason:"delete"` | **会话被真删除**的全局广播（不带 `id:` 行）：只在 `DELETE /v1/sessions/:id?delete=1` 成功后发；`stop`（不带 `delete=1`）不发。客户端摘行；正打开着它则提示并回空会话视图（不重连）。详见下表后说明 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
 | `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |
 | `tool_progress` | `id,name,args,preview` | 工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容 |
@@ -395,6 +396,15 @@ entryId。`source` 仍只表示会话是 `live` 还是纯文件会话；live 会
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
+
+**`session_deleted`（dispatch-r7，只增事件，`protocolVersion` 不升）**：`DELETE /v1/sessions/:id?delete=1`
+成功（回 `{deleted:true, file:<bool>}`）之后，向所有已连接的 SSE 全局订阅者（`newSessionClients`）广播一帧
+`data: {"type":"session_deleted","id":"<会话 id>","reason":"delete"}`：**不带 `id:` 行、不占会话 `seq`**，
+与 `session_added` 同层。`file:false`（磁盘上本来就没有这条）也发——客户端照样该把抽屉里的死行摘掉。
+**`stop` 不广播**：`DELETE`（不带 `delete=1`）只是停子进程（回 `{stopped:true}`），会话还能续，语义上没被删除。
+发送时点紧接着 `invalidateSessionScan()`，因此客户端收到帧后立刻发的 `GET /v1/sessions` 已读到真相。
+客户端行为（两端一致）：`state.sessions` 摘掉该行 + 刷新抽屉；若正好打开着它 ⇒ 提示「这个会话已被删除」
+并回到空会话视图（不弹重试/错误横幅、不自动重连）。不认识这个类型的老客户端按未知框架丢弃即可。
 
 ### 会话血缘（`lineage`）
 

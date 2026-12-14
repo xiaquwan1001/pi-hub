@@ -14,6 +14,7 @@ import * as dialogs from "./dialogs.js";
 import { draftKeyOf } from "./compose.js";
 import { planUserEcho } from "./echo.js";
 import { insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
+import { applySessionDeleted } from "./session-delete.js";
 
 export function handleEvent(ev) {
   switch (ev.type) {
@@ -173,6 +174,9 @@ export function handleEvent(ev) {
       }
       break;
     }
+    case "session_deleted": // 会话被删（抽屉摘行；正打开着就回空视图，不重连/不报错）：落地见 session-delete.js
+      applySessionDeleted(ev);
+      break;
     case "forked": {
       // 会话被分叉（本端或其他端发起）：服务端 rekey 了同一个对象并广播新 id，跟着切过去。
       // `forkSession()` 自己也调 openSession，两个入口用 state.sessionId 去重，不会双开。
@@ -238,11 +242,8 @@ export async function start() {
 }
 
 async function logout() {
-  try {
-    await net.api("/v1/web/logout", { method: "POST", body: {} });
-  } catch {
-    // 即使 csrf 过期也要清本地状态
-  }
+  // 即使 csrf 过期也要清本地状态
+  await net.api("/v1/web/logout", { method: "POST", body: {} }).catch(() => {});
   net.stopStream();
   state.sessionId = null;
   state.csrf = null;
@@ -276,9 +277,8 @@ async function boot() {
   panels.applyFontScale();
   // 抽屉分组折叠态跨刷新保持（F3）：坏数据由 parseCollapsedGroups 吃掉
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
-  // 已读时间戳（未读蓝点）也从 localStorage 回放：坏值当空表
+  // 已读时间戳（未读蓝点）与「收起全部过程」开关也从 localStorage 回放：坏值由 loadReadAt / parseProcessFolded 吃掉
   state.readAt = sessions.loadReadAt();
-  // 「收起全部过程」开关也回放：坏数据由 parseProcessFolded 吃掉
   state.processFolded = parseProcessFolded(store(STORE_KEYS.processFolded));
   // 执行中发送方式（r11 契约 B）：默认插队，用户切换过就跨刷新保持（坏值归一成 steer）
   state.streamingSendMode = composer.normalizeStreamingSendMode(store(STORE_KEYS.streamingSendMode));

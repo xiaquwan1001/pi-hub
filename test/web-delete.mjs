@@ -143,6 +143,103 @@ async function playDeleteRound({ invalidate = true } = {}) {
   })());
 }
 
+// ---------- 3) SSE `session_deleted` 帧 ⇒ 抽屉行消失（dispatch-r7 W1，契约 PLAN §2.1） ----------
+//
+// 服务端在 `DELETE /v1/sessions/:id?delete=1` 成功（`{deleted:true}`）后广播
+// `{"type":"session_deleted","id":...,"reason":"delete"}`；网页端 app.js 的 `case "session_deleted"`
+// 交给 `web/session-delete.js#applySessionDeleted` 落地，纯数据部分 = `removeSessionRow`。
+// 这里两件事分开证：
+//   ① 真 HTTP + 真会话行：帧落地后那一行**从抽屉数据里消失**，其余行与计数都不动；
+//   ② 接线：app.js 的分发分支真的在（阴性控制把整段删掉 ⇒ 必红）。
+/**
+ * 「`session_deleted` 帧被消费」的接线断言：接受任意一份 app.js / session-delete.js 源文本
+ * （下面的阴性控制把 case 整段删掉再跑**同一份**）。
+ * @returns {Array<{name:string, ok:boolean}>}
+ */
+function deletedFrameChecks(appSrc, implSrc) {
+  const out = [];
+  const add = (name, ok) => out.push({ name, ok });
+  const from = appSrc.indexOf('case "session_deleted"');
+  const to = from < 0 ? -1 : appSrc.indexOf('case "forked"', from);
+  const body = from < 0 ? "" : appSrc.slice(from, to > from ? to : from + 300);
+  add("收到帧后抽屉行消失：handleEvent 有 case \"session_deleted\"（全局帧，与 session_added 同层）", from >= 0);
+  add("收到帧后抽屉行消失：该分支调 applySessionDeleted(ev)（帧不许静默丢弃）", body.includes("applySessionDeleted(ev)"));
+  add(
+    "收到帧后抽屉行消失：摘行走 removeSessionRow(state.sessions, id, state.sessionTotal) + renderDrawer()",
+    implSrc.includes("removeSessionRow(state.sessions, id, state.sessionTotal)") && implSrc.includes("renderDrawer()"),
+  );
+  return out;
+}
+
+{
+  const { removeSessionRow } = await import("../web/model.js");
+  const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const auth = { authorization: `Bearer ${hub.token}` };
+  try {
+    writeSession(3);
+    const doomed = writeSession(4);
+    writeSession(5);
+    const list = await fetch(`${base}/v1/sessions?limit=40&hide_empty=1`, { headers: auth }).then((r) => r.json());
+    const rows = list.sessions ?? [];
+    const total = Number(list.total);
+    check("前置：三条会话都在（total=3）", rows.length === 3 && total === 3, `rows=${rows.length} total=${total}`);
+
+    const delRes = await fetch(`${base}/v1/sessions/${doomed.id}?delete=1`, { method: "DELETE", headers: auth });
+    const delBody = await delRes.json();
+    check(
+      "前置：DELETE ?delete=1 回 {deleted:true,file:true}（= 服务端广播 session_deleted 的那条路径）",
+      delBody?.deleted === true && delBody?.file === true,
+      JSON.stringify(delBody),
+    );
+
+    // 帧落地：app.js#handleEvent 的 `case "session_deleted"` 最终就调这一句
+    const plan = removeSessionRow(rows, doomed.id, total);
+    check(
+      "收到帧后抽屉行消失：被删会话不在列表里，其余两条原样保留（对象/顺序都没动）",
+      plan.removed === true
+        && plan.sessions.length === 2
+        && !plan.sessions.some((row) => row.id === doomed.id)
+        && plan.sessions.every((row, i) => row === rows.filter((r) => r.id !== doomed.id)[i]),
+      `length=${plan.sessions.length}`,
+    );
+    check("收到帧后抽屉行消失：sessionTotal 同步减 1（「加载更早（n/total）」不偏）", plan.sessionTotal === total - 1, `total=${plan.sessionTotal}`);
+
+    // 服务端可能重复广播：第二帧不许再摘一遍/再减一次
+    const replay = removeSessionRow(plan.sessions, doomed.id, plan.sessionTotal);
+    check(
+      "重复广播同一帧：列表与计数都不再动（逐字返回上一版）",
+      replay.removed === false && replay.sessions === plan.sessions && replay.sessionTotal === total - 1,
+    );
+  } finally {
+    try {
+      await hub.close?.();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+{
+  const APP_SRC = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  const IMPL_SRC = fs.readFileSync(path.join(ROOT, "web", "session-delete.js"), "utf8");
+  for (const r of deletedFrameChecks(APP_SRC, IMPL_SRC)) check(r.name, r.ok);
+
+  // 阴性控制（恒开，不靠 --selftest）：去掉 `case "session_deleted"` = 帧被静默丢弃的旧形状
+  const from = APP_SRC.indexOf('case "session_deleted"');
+  const to = from < 0 ? -1 : APP_SRC.indexOf('case "forked"', from);
+  const mutated = from >= 0 && to > from ? APP_SRC.slice(0, from) + APP_SRC.slice(to) : APP_SRC;
+  const applied = mutated !== APP_SRC;
+  const red = deletedFrameChecks(mutated, IMPL_SRC).filter((r) => !r.ok).map((r) => r.name);
+  const coreRed = red.some((n) => n.includes('case "session_deleted"')) && red.some((n) => n.includes("applySessionDeleted(ev)"));
+  check(
+    `阴性控制：去掉 case "session_deleted" ⇒ 抽屉行消失断言必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    applied && coreRed,
+    applied ? "" : "替换未命中源码",
+  );
+}
+
 try {
   fs.rmSync(tmp, { recursive: true, force: true });
 } catch {

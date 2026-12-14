@@ -2236,5 +2236,78 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
+// ---------- 24) 会话被删（dispatch-r7 W1：SSE `session_deleted` 帧） ----------
+// 契约（PLAN §2.1）：服务端真删成功后广播 `{"type":"session_deleted","id":...,"reason":"delete"}`；
+// 网页端摘掉抽屉行；正打开着被删的会话 ⇒ 回空会话视图 + 提示行「这个会话已被删除」，
+// **不**弹错误横幅、**不**自动重连、**不**自动跳到别的会话。
+// 同 WJ/WN2：这组断言接受任意一份源文本，`--selftest` 里把 `case "session_deleted"` 整段删掉再跑（必红）。
+const deletedFrameChecks = ({ appSrc, implSrc, noteSrc }) => {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok, detail });
+  // 阴性判据只看**代码行**：注释里提到 `#error-banner` / `resetSessionView 会 loadSessions()` 不算调用
+  const codeOf = (text) => text.replace(/^[ \t]*\/\/.*$/gm, "");
+  const code = codeOf(implSrc);
+  const from = appSrc.indexOf('case "session_deleted"');
+  const to = from < 0 ? -1 : appSrc.indexOf('case "forked"', from);
+  const body = from < 0 ? "" : appSrc.slice(from, to > from ? to : from + 300);
+  add("handleEvent 有 session_deleted 分支（全局帧，与 session_added 同层）", from >= 0);
+  add("该分支调 applySessionDeleted(ev)（帧不被静默丢弃）", body.includes("applySessionDeleted(ev)"));
+  add(
+    "收到帧后抽屉行消失：摘行走 removeSessionRow(state.sessions, id, state.sessionTotal) + renderDrawer()",
+    implSrc.includes("removeSessionRow(state.sessions, id, state.sessionTotal)") && implSrc.includes("renderDrawer()"),
+  );
+  // 「打开中的会话被删 ⇒ 提示行出现」：提示行走 #session-sub-text（顶栏标题下那行），文案单一真源
+  add(
+    "打开中的会话被删 ⇒ 提示行出现（只有当前会话才复位：id === state.sessionId + setSubText）",
+    implSrc.includes("id === state.sessionId") && implSrc.includes("setSubText(SESSION_DELETED_NOTE)"),
+  );
+  add("提示行文案 = 「这个会话已被删除」（契约口径，不是错误文案）", noteSrc.includes('SESSION_DELETED_NOTE = "这个会话已被删除"'));
+  add(
+    "回到空会话视图：清 state.sessionId/items 并重画空态（renderMessages）",
+    code.includes("state.sessionId = null;") && code.includes("state.items = [];") && code.includes("renderMessages()"),
+  );
+  const codeBody = codeOf(body);
+  // 「不是错误横幅」：错误横幅是 #error-banner（net.js#showError），删除不是连接故障
+  add(
+    "提示不是错误横幅：不调 showError( / 不碰 #error-banner",
+    !code.includes("showError(") && !code.includes("error-banner") && !codeBody.includes("showError("),
+  );
+  // 「不自动重连」：会话已不存在，连上去只会 404；也不自动开下一条会话
+  add(
+    "不自动重连：只 stopStream()，不 connectStream/openSession/loadSessions",
+    code.includes("stopStream()") && !/connectStream\(|openSession\(|loadSessions\(/.test(code),
+  );
+  return results;
+};
+
+{
+  const sources = {
+    appSrc: read("web/app.js"),
+    implSrc: read("web/session-delete.js"),
+    noteSrc: read("web/model-delete.js"),
+  };
+  for (const result of deletedFrameChecks(sources)) check(result.name, result.ok, result.detail);
+}
+
+if (process.argv.includes("--selftest")) {
+  // 阴性控制：去掉 `case "session_deleted"`（= 帧被静默丢弃的旧形状）⇒ 上面这一组必红
+  const appSrc = read("web/app.js");
+  const from = appSrc.indexOf('case "session_deleted"');
+  const to = from < 0 ? -1 : appSrc.indexOf('case "forked"', from);
+  const mutated = from >= 0 && to > from ? appSrc.slice(0, from) + appSrc.slice(to) : appSrc;
+  const applied = mutated !== appSrc;
+  const red = deletedFrameChecks({ appSrc: mutated, implSrc: read("web/session-delete.js"), noteSrc: read("web/model-delete.js") })
+    .filter((result) => !result.ok)
+    .map((result) => result.name);
+  const coreRed = red.some((name) => name.includes("handleEvent 有 session_deleted 分支"))
+    && red.some((name) => name.includes("applySessionDeleted(ev)"));
+  const ok = applied && coreRed;
+  if (!ok) failures++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"} SELFTEST 去掉 case "session_deleted" ⇒ 提示行/摘行接线断言必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`
+      + (applied ? "" : "（替换未命中源码）"),
+  );
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

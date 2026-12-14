@@ -1,5 +1,5 @@
 // 由 pi-hub-protocol 生成器（protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 2a71a547779dd77071f3348edfd115a00d3c20fecf6905bff36511dd7814ad6f）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 b332c791d99247f8e9aa11cc9205820ab835975cfa59062cfc07ca80002cf93a）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -38,6 +38,7 @@ export const EVENT_TYPES = Object.freeze([
   "retry_end",
   "session_added",
   "session_renamed",
+  "session_deleted",
   "settled",
   "status",
   "summarization_retry",
