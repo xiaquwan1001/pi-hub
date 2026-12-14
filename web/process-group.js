@@ -1,15 +1,16 @@
-// 「过程」组（一轮一行）：把连续的思考块 + 工具卡包进一个可折叠的 <details class="process-group">。
+// 「过程」组（一轮一行）：把**一轮**里所有 assistant 项的思考块 + 工具卡包进一个可折叠的
+// <details class="process-group">，组外只留该轮的正文与每条的 usage 行。
 //
-// 用户 2026-12-14 截图：旧口径「收起全部过程」只是把每个思考块/工具卡**各自**关掉，收起后一屏仍是
-// N 行「思考过程 / bash / bash」；安卓早就是一轮一行的组头（`过程 · 思考 + 3 个工具` /
-// `过程 · 已折叠` / `过程 · 运行 bash…`）。纯函数（分组、组头文案）住 `model-blocks.js`，
-// 本模块只做 DOM：组元素工厂、组头渲染、以及**原样搬运**块元素进组体（不重建：块自己的 `refs`、
-// `dataset.touched` 与事件绑定都要保住，重建会丢折叠态与滚动位置）。
+// 用户 2026-12-14 截图：「web 是一趟一趟的思考+工具组合（而且没有地方说明为什么这样组合），
+// 安卓是整个过程收起，只留汇报 —— 我们选后者来对齐」。组边界因此是**轮级**的（`user` 换轮 /
+// 正文非空收组），不再是一条 assistant 消息一个组：纯函数（分组、组头文案）住 `model-blocks.js`，
+// 本模块只做 DOM：轮切片、组元素工厂、组头渲染、以及**原样搬运**块元素进组体（不重建：块自己的
+// `refs`、`dataset.touched` 与事件绑定都要保住，重建会丢折叠态与滚动位置）。
 "use strict";
 
-import { foldOpenFor, groupProcessBlocks, processGroupHeaderLabel } from "./model.js";
+import { foldOpenFor, groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
 
-/** 组元素 → 这一组当前的 { item, entry, foldedAll, refs }：用户点组头后要就地重算文案。 */
+/** 组元素 → 这一组的 { entry, streaming, foldedAll, setDetailsOpen, refs }：用户点组头后要就地重算文案。 */
 const groupState = new WeakMap();
 
 function createProcessGroup() {
@@ -38,13 +39,14 @@ function runningToolNameOf(entry) {
   return null;
 }
 
-/** 开合态：口径与既有 `foldOpenFor` 同源（全收起 ⇒ 关，用户点过 ⇒ 不自动覆盖）。 */
+/** 开合态：口径与既有 `foldOpenFor` 同源（全收起 ⇒ 关，用户点过 ⇒ 不自动覆盖）。
+ * `streaming` = **本轮**还有 assistant 在写（一条轮级组横跨多条消息，取轮内任一条的流式态）。 */
 function paintGroupOpen(state) {
-  const { item, foldedAll, refs } = state;
+  const { streaming, foldedAll, refs } = state;
   const open = foldOpenFor({
     foldedAll,
     touched: refs.group.dataset.touched === "1",
-    auto: Boolean(item.streaming),
+    auto: Boolean(streaming),
   });
   if (open !== null) state.setDetailsOpen(refs.group, open);
 }
@@ -52,14 +54,14 @@ function paintGroupOpen(state) {
 /** 组头文案。手动收起（或点了「收起全部过程」）才用稳定形态「过程 · 已折叠」：
  * 定稿轮默认是**折叠但没被用户收起**，仍显示「过程 · 思考 + N 个工具」（与安卓一致）。 */
 function paintGroupLabel(state) {
-  const { item, entry, foldedAll, refs } = state;
+  const { entry, streaming, foldedAll, refs } = state;
   const userCollapsed = !refs.group.open && (Boolean(foldedAll) || refs.group.dataset.touched === "1");
   refs.label.textContent = processGroupHeaderLabel(entry, {
     userCollapsed,
-    active: Boolean(item.streaming),
+    active: Boolean(streaming),
     runningToolName: runningToolNameOf(entry),
   });
-  refs.group.classList.toggle("running", Boolean(item.streaming));
+  refs.group.classList.toggle("running", Boolean(streaming));
 }
 
 /**
@@ -78,22 +80,81 @@ export function refreshProcessGroupHeader(el, { foldedAll = false } = {}) {
 }
 
 /**
- * 按分组结果把块摆进 `.msg-blocks`（**只挪位置、不整段重画**）：
- * 过程组各自一个 `<details>`，组内块原样搬进 `.process-group-body`；正文等其余块留在容器顶层。
- *
- * 复用口径：组按纯函数给的 key 记在 `item.refs.processGroups` 上（同组新增工具进来时 key 不变，
- * 组元素与它的展开态就留在原地）；块元素仍挂在 `block.el` / `block.refs` 上。摆完之后把
- * 「不再属于本容器 / 本组」的旧元素摘掉（块搬去别的组、或段落重组导致组消失）。
- * @param {any} item 渲染项（读 `streaming`，写 `refs.processGroups`）
- * @param {HTMLElement} container `.msg-blocks`
- * @param {Array<any>} ordered `orderBlocks(item.blocks)` 的输出
- * @param {{createBlockEl:Function, patchBlock:Function, setDetailsOpen:Function, foldedAll?:boolean}} hooks
- *   三个 DOM 钩子住在 `messages.js`（块工厂 / 块填充 / 程序化开合标记），这里注入而不反向 import。
+ * 渲染项数组里某一条所属的一**轮**（口径 = 安卓 `buildDisplayItems` 的 `turnKey`）：
+ * 往前回到最近的 `user` 条目、往后到下一个 `user` 之前；轮 key = 轮首 user 的身份
+ * （历史项有 `entryId`，live user 项没有身份 ⇒ 退回它在 `items` 里的下标；两者在一轮内都稳定）。
+ * 组 key 只认「哪一轮 + 轮内序号」，所以正文/工具再怎么增减都不会换 key。
+ * @param {Array<any>} items
+ * @param {any} item
+ * @returns {{items:Array<any>, key:string}}
  */
-export function placeProcessEntries(item, container, ordered, hooks) {
-  const { createBlockEl, patchBlock, setDetailsOpen, foldedAll = false } = hooks ?? {};
-  const groups = item.refs.processGroups ?? (item.refs.processGroups = new Map());
-  const seen = new Set();
+function turnOf(items, item) {
+  const list = Array.isArray(items) ? items : [];
+  const index = list.indexOf(item);
+  if (index < 0) return { items: [item], key: "" };
+  let start = index;
+  while (start > 0 && list[start]?.role !== "user") start -= 1;
+  let end = start + 1;
+  while (end < list.length && list[end]?.role !== "user") end += 1;
+  const head = list[start]?.role === "user" ? list[start] : null;
+  return { items: list.slice(start, end), key: String(head?.key ?? head?.entryId ?? `idx:${start}`) };
+}
+
+/**
+ * B-1（用户 2026-12-14 15:51 截图）：每轮 meta/usage 行只挂一处 —— **该轮最后一条「正文非空」
+ * 且已落定（不是 streaming）的 assistant**。中间消息（思考+工具那一批，正文为空）不挂：否则一个
+ * 「过程 · 思考 + N 个工具」组下面会跟一串没有任何正文的孤立 usage 行。
+ * 口径 = 安卓 `buildDisplayItems` 的 `turnTails`（只有该轮末条汇报带 usage）。
+ * 子代理只读旁路同理：`items` 由调用方传（父会话传 `state.items`，旁路传自带的 items）。
+ * @param {Array<any>} items
+ * @param {any} item
+ * @returns {boolean} 这一条是不是「本轮该挂 meta 行」的那条
+ */
+export function isTurnMetaItem(items, item) {
+  const turn = turnOf(items ?? [item], item);
+  let last = null;
+  for (const it of turn.items) {
+    if (it?.role !== "assistant") continue;
+    const hasText = (it.blocks ?? []).some((b) => b.kind === "text" && String(b.text ?? "").trim());
+    if (hasText) last = it;
+  }
+  // 末条汇报还在 streaming ⇒ 先不挂（落定后再挂）；不是末条汇报 ⇒ 永不挂
+  return Boolean(last) && last === item && !last.streaming;
+}
+
+/**
+ * 摆一整轮的过程组（**判据全在纯函数里，这里只管 DOM 落点与复用**）：
+ *
+ * - 组落点 = 本轮该组**第一个过程块**所在 item 的 `.msg-blocks`（不在轮首、也不在末尾）：
+ *   跨消息的块被原样搬进这个组体，所以「组在正文之上、正文在组外」是结构保证；
+ * - 组 key = `grp:<turnKey>:<轮内序号>`：同轮新增/更早的块进来时复用同一个 `<details>`（含 `touched`、
+ *   展开态），只有组真的消失（内容重组）才摘掉；
+ * - 正文（`.bubble`）与 usage（`refs.meta`）永远留在各条自己的容器/条目里，不进组；
+ * - `fillItem` = 这次 `patchItem` 的那一条：只重填它的块内容（其余条的块只摆位置，内容由它们自己的
+ *   那一帧负责 —— 与改前「只重画本 item 的块」同成本）。
+ *
+ * @param {any} item 被 patch 的渲染项
+ * @param {{createBlockEl:Function, patchBlock:Function, setDetailsOpen:Function,
+ *          foldedAll?:boolean, items?:Array<any>}} hooks
+ *   三个 DOM 钩子住在 `messages.js`（块工厂 / 块填充 / 程序化开合标记），这里注入而不反向 import；
+ *   `items` = 渲染项数组（父会话传 `state.items`，子代理只读页传自己那批）。
+ */
+export function placeTurnProcess(item, hooks) {
+  const { createBlockEl, patchBlock, setDetailsOpen, foldedAll = false, items = null } = hooks ?? {};
+  const turn = turnOf(items ?? [item], item);
+  const placed = turn.items.filter((it) => it?.refs?.blocks);
+  const ownerOf = new Map();
+  const flat = [];
+  for (const it of placed) {
+    for (const block of orderBlocks(it.blocks)) {
+      ownerOf.set(block, it);
+      flat.push(block);
+    }
+  }
+  // 组元素仍按 key 记在宿主 item 的 `refs.processGroups` 上（同轮可能换宿主 ⇒ 先按轮合并再回写）
+  const groups = new Map();
+  for (const it of placed) for (const [key, group] of it.refs.processGroups ?? []) if (!groups.has(key)) groups.set(key, group);
+
   const kept = new Map(); // host → 本趟摆进去的元素
   const cursor = new Map(); // host → 最后摆好的元素（下一个插在它后面）
   const keep = (host, el) => {
@@ -116,37 +177,53 @@ export function placeProcessEntries(item, container, ordered, hooks) {
     return block.el;
   };
 
-  for (const entry of groupProcessBlocks(ordered)) {
+  const streaming = turn.items.some((it) => it.streaming);
+  const hosts = new Map(); // 组 key → 本轮宿主 item
+  const seen = new Set();
+  for (const entry of groupProcessBlocks(flat, { turnKey: turn.key, ownerOf: (block) => ownerOf.get(block) ?? null })) {
     if (entry.kind !== "process") {
-      place(container, blockEl(entry.block));
-      patchBlock(item, entry.block);
+      place(entry.item.refs.blocks, blockEl(entry.block));
+      if (entry.item === item) patchBlock(item, entry.block);
       continue;
     }
     seen.add(entry.key);
+    const host = entry.items[0];
+    hosts.set(entry.key, host);
     let group = groups.get(entry.key);
     if (!group) {
       group = createProcessGroup();
       groups.set(entry.key, group);
     }
-    place(container, group.el);
-    for (const block of entry.blocks) {
-      place(group.refs.body, blockEl(block));
-      patchBlock(item, block);
+    group.el.dataset.key = entry.key;
+    place(host.refs.blocks, group.el);
+    for (let i = 0; i < entry.blocks.length; i += 1) {
+      place(group.refs.body, blockEl(entry.blocks[i]));
+      if (entry.items[i] === item) patchBlock(item, entry.blocks[i]);
     }
-    const state = { item, entry, foldedAll, setDetailsOpen, refs: group.refs };
+    const state = { entry, streaming, foldedAll, setDetailsOpen, refs: group.refs };
     groupState.set(group.el, state);
     paintGroupOpen(state);
     paintGroupLabel(state);
   }
 
-  // 摘掉本趟没摆到的旧元素：容器顶层的（组消失 / 块搬进组）与各组体内的（块搬去别的组）
-  for (const el of [...container.children]) if (!kept.get(container)?.has(el)) el.remove();
-  for (const [key, group] of groups) {
-    if (!seen.has(key)) {
-      groups.delete(key);
-      group.el.remove();
-      continue;
+  // 组登记回**本轮宿主**（宿主可能换了一条 item）；本趟没见到的组连元素一起摘掉
+  for (const it of placed) {
+    const map = it.refs.processGroups ?? (it.refs.processGroups = new Map());
+    for (const [key, group] of [...map]) {
+      if (hosts.get(key) === it) continue;
+      map.delete(key);
+      if (!seen.has(key)) group.el.remove();
     }
-    for (const el of [...group.refs.body.children]) if (!kept.get(group.refs.body)?.has(el)) el.remove();
+  }
+  for (const key of seen) hosts.get(key).refs.processGroups.set(key, groups.get(key));
+
+  // 摘掉本趟没摆到的旧元素：容器顶层的（组搬走了 / 块进了组）与各组体内的（块搬去别的组）
+  for (const it of placed) {
+    const container = it.refs.blocks;
+    for (const el of [...container.children]) if (!kept.get(container)?.has(el)) el.remove();
+  }
+  for (const key of seen) {
+    const body = groups.get(key).refs.body;
+    for (const el of [...body.children]) if (!kept.get(body)?.has(el)) el.remove();
   }
 }

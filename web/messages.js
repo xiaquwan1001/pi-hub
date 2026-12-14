@@ -16,9 +16,9 @@ import {
 } from "./model.js";
 // 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
-// 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（一轮一行）；块工厂/填充/开合标记仍住本模块，
+// 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
 // 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
-import { placeProcessEntries, refreshProcessGroupHeader } from "./process-group.js";
+import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -612,8 +612,8 @@ export function patchItem(item) {
   item.text = ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n");
   item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
   // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）。
-  // 连续的思考/工具块进一个 `.process-group`（一轮一行），正文留在组外；块元素原样搬进组体。
-  placeProcessEntries(item, refs.blocks, ordered, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: processFoldedNow() });
+  // 分组是**轮级**的（process-group.js#placeTurnProcess）：一轮所有思考/工具块进同一个组，正文与 usage 行在组外。
+  placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: processFoldedNow(), items: renderOverride?.items ?? state.items });
   // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
   // stopReason 一律不上屏（`toolUse` 那种值只是个流式阶段的内部标记，用户看到的却是「本轮状态」）。
   // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
@@ -623,9 +623,20 @@ export function patchItem(item) {
     contextWindow: renderOverride ? renderOverride.contextWindow : (state.stats?.contextUsage?.contextWindow ?? null),
   });
   const metaLine = [turnModelLabel(item.model, previousTurnModel(item)), usageText].filter(Boolean).join(" · ");
-  refs.meta.textContent = metaLine;
-  // `turn-usage` 标记：这一行带本轮用量（CSS 用它上 `tabular-nums`，流式时数字不会左右抽动）
-  refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
+  // B-1：每轮只让「最后一条有正文且已落定」的 assistant 挂 meta/usage 行；中间消息（正文空的
+  // 思考+工具那一批）不挂，否则组下面会跟一串孤立 usage 行。注：`.meta{display:flex}` 的权重高于
+  // UA 的 `[hidden]{display:none}`，所以既置 hidden 也显式 display:none，别留空行高度。
+  const showMeta = isTurnMetaItem(renderOverride?.items ?? state.items, item);
+  refs.meta.hidden = !showMeta;
+  refs.meta.style.display = showMeta ? "" : "none";
+  if (showMeta) {
+    refs.meta.textContent = metaLine;
+    // `turn-usage` 标记：这一行带本轮用量（CSS 用它上 `tabular-nums`，流式时数字不会左右抽动）
+    refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
+  } else {
+    refs.meta.textContent = "";
+    refs.meta.classList.remove("turn-usage");
+  }
 }
 
 /**

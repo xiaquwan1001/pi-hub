@@ -16,34 +16,43 @@ export function orderBlocks(blocks) {
 }
 
 /**
- * 过程分组（对齐安卓 `ProcessGroup`）：把**连续**的 `thinking` / `toolCall` 块收成一个可折叠的
- * `{ kind: "process", key, blocks }`，其余块原样 `{ kind: "block", block }`。
+ * 过程分组（对齐安卓 `buildDisplayItems`）：把**一轮**里的 `thinking` / `toolCall` 块收成一个可折叠的
+ * `{ kind: "process", key, blocks, items }`，其余块原样 `{ kind: "block", block, item }`。
  *
- * 为什么「一轮一行」是刚需（用户 2026-12-14 截图）：旧口径「收起全部过程」只是把 N 个思考块/工具卡
- * 各自关掉，一屏仍是 N 行「思考过程 / bash / bash」。两条冻结口径：
- * - 正文（`text`）**永远在组外**：汇报结果留在外面，与安卓「正文留在标签外面」一致；
- * - 组 key 只由「首个块的 key + 段序」决定：同组新增工具进来时 key **不变**，DOM 才复用、展开态不丢。
- * 一轮里可以有多个组：中间夹了正文就按段落再开一组。
- * 入参 = `orderBlocks(blocks)` 的输出（块序由数据决定，这里不再排一次）。
- * @param {Array<any>} ordered
- * @returns {Array<{kind:"process", key:string, blocks:Array<any>}|{kind:"block", block:any}>}
+ * 为什么是**轮级**（用户 2026-12-14：「web 是一趟一趟的思考+工具组合，安卓是整个过程收起，选后者」）：
+ * 旧口径把每一帧 assistant 消息各自分组 ⇒ 一轮 3 次工具往返就是 3 行同款组头，没有地方解释为什么这样分组。
+ * 三条冻结口径（与安卓逐条对齐）：
+ * - 组边界两条：`user` 收组换轮（调用方按轮切片传进来）、**正文非空**的块收组（正文自己留在组外）；
+ * - 正文（`text`）**永不进组**：汇报结果留在外面，与安卓「正文留在标签外面」一致；空正文不收组
+ *   （流式里正文块可能先空着出现，收组会让后面的思考/工具另起一行）；
+ * - 组 key 只由「哪一轮 + 轮内第几段」决定（安卓 `processGroupKey` 的 JS 字符串版）：
+ *   组内新增/更早的块进来时 key **不变**，DOM 才复用、展开态与用户点击态不丢。
+ * 一轮里可以有多个组：中间夹了正文就按段落再开一组（与安卓一致，不做视觉合并）。
+ * 入参 = 本轮所有 assistant 项的 `orderBlocks(blocks)` 拼接（块序由数据决定，这里不再排一次）；
+ * `ownerOf` 把块映射回它属于哪个渲染项（DOM 落点要用，纯分组逻辑不关心）。
+ * @param {Array<any>} ordered 本轮按时间序的块
+ * @param {{turnKey?:string, ownerOf?:(block:any)=>any}} [opts]
+ * @returns {Array<{kind:"process", key:string, blocks:Array<any>, items:Array<any>}|{kind:"block", block:any, item:any}>}
  */
-export function groupProcessBlocks(ordered) {
+export function groupProcessBlocks(ordered, { turnKey = "", ownerOf = null } = {}) {
   const out = [];
   let open = null;
-  let segment = 0;
+  let ordinal = 0;
   for (const block of ordered ?? []) {
+    const item = ownerOf ? (ownerOf(block) ?? null) : null;
     if (block && (block.kind === "thinking" || block.kind === "toolCall")) {
       if (!open) {
-        open = { kind: "process", key: `process:${block.key}:${segment}`, blocks: [] };
-        segment += 1;
+        open = { kind: "process", key: `grp:${turnKey}:${ordinal}`, blocks: [], items: [] };
+        ordinal += 1;
         out.push(open);
       }
       open.blocks.push(block);
+      open.items.push(item);
       continue;
     }
-    open = null;
-    out.push({ kind: "block", block });
+    out.push({ kind: "block", block, item });
+    // 正文非空 ⇒ 收组（正文自己成条，在组外）；空正文块不收组（否则流式里先到的空正文会把过程切碎）
+    if (block?.kind !== "text" || String(block.text ?? "").trim()) open = null;
   }
   return out;
 }

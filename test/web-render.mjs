@@ -458,6 +458,108 @@ const SCENARIO_C_JUMP_GEOMETRY = `(async () => {
   };
 })()`;
 
+/**
+ * 场景 E（web-process-turn-r1 P1/P2/P5 + B-1）：「1 user + 3 条 (thinking+toolCall) assistant + 1 条
+ * 带正文 assistant（每条都带 usage）」经**生产链路**（`historyToItems` → `renderMessages`）落地 ⇒
+ *   - `.process-group` 恰好 **1** 个（轮级一个组，不是每条 assistant 各一个）；
+ *   - 该组在本轮正文气泡**之上**、组内 `.bubble` 数 = 0（正文永不进组）；
+ *   - 组内 3 张工具卡 + 3 个思考块；组头 `过程 · 思考 + 3 个工具`（N = 本轮合计）；
+ *   - B-1：中间消息（正文空）不挂 usage，只有末条汇报挂 ⇒ 可见 `.turn-usage` 恰好 1 行。
+ */
+const SCENARIO_E_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  ${VISIBLE_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  sessions.applyProcessFolded(false);
+  const usage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } };
+  const items = mb.historyToItems([
+    { role: "user", text: "跑一轮", ts: 1 },
+    { role: "assistant", model: "test-model", ts: 2, usage, blocks: [
+      { type: "thinking", index: 0, text: "先想 1" }, { type: "toolCall", index: 1, id: "e1", name: "bash", args: { n: 1 } } ] },
+    { role: "assistant", model: "test-model", ts: 3, usage, blocks: [
+      { type: "thinking", index: 0, text: "再想 2" }, { type: "toolCall", index: 1, id: "e2", name: "bash", args: { n: 2 } } ] },
+    { role: "assistant", model: "test-model", ts: 4, usage, blocks: [
+      { type: "thinking", index: 0, text: "还想 3" }, { type: "toolCall", index: 1, id: "e3", name: "bash", args: { n: 3 } } ] },
+    { role: "assistant", model: "test-model", ts: 5, usage, blocks: [
+      { type: "text", index: 0, text: "汇报：三个工具都跑完了。" } ] },
+  ]);
+  state.items.length = 0;
+  for (const it of items) state.items.push(it);
+  messages.renderMessages({ keepScroll: true });
+  window.__we = { items, messages };
+  const groups = [...document.querySelectorAll("#messages .process-group")];
+  const group = groups[0] ?? null;
+  const box = document.getElementById("messages");
+  const ordered = [...box.querySelectorAll(".process-group, .msg.assistant .bubble")];
+  const gi = group ? ordered.indexOf(group) : -1;
+  const bi = ordered.findIndex((el) => el.classList.contains("bubble") && el.textContent.trim());
+  return {
+    groupCount: groups.length,
+    label: group?.querySelector(".process-group-label")?.textContent ?? "",
+    toolCards: group ? group.querySelectorAll(".tool-card").length : 0,
+    thinkingCards: group ? group.querySelectorAll(".thinking-block").length : 0,
+    bubblesInGroup: group ? group.querySelectorAll(".bubble").length : 0,
+    groupAboveText: gi >= 0 && bi >= 0 && gi < bi,
+    usageVisible: [...document.querySelectorAll("#messages .turn-usage")].filter(visible).length,
+    // 用户 2026-12-14 16:26 截图的「一大片空白」：正文为空的中间消息不得留下成片的空块高度。
+    // 口径：消息列表的直接子块里，高度 > 4px 且既无文字也无可见控件（进程组/正文/图片/按钮）的高度总和。
+    blankTall: Math.round([...box.children].reduce((sum, el) => {
+      const h = el.getBoundingClientRect().height;
+      if (h <= 4) return sum;
+      const hasText = (el.innerText ?? "").trim().length > 0;
+      const hasStuff = [...el.querySelectorAll(".process-group, .bubble, img, button, .attachment-card")].some(visible);
+      return hasText || hasStuff ? sum : sum + h;
+    }, 0)),
+  };
+})()`;
+
+/** 场景 E-2（P3）：流式重贴一帧（给本轮首条 assistant 补一块更早的思考块 ⇒ 组的「首条块」变了）
+ *  后组节点必须是**同一个**且 `data-key` 不变（key = 轮 + 轮内序号，不拿首条块当 key）。 */
+const SCENARIO_E_REPATCH = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const { items } = window.__we;
+  const group = document.querySelector("#messages .process-group");
+  const keyBefore = group?.dataset.key ?? null;
+  const card = group?.querySelector(".tool-card") ?? null;
+  items[1].blocks.push({ kind: "thinking", index: -1, seq: -1, key: "thinking:-1", text: "更早的思考" });
+  messages.patchItem(items[1]);
+  const after = document.querySelector("#messages .process-group");
+  return {
+    sameGroup: after === group,
+    keyBefore,
+    keyAfter: after?.dataset.key ?? null,
+    sameCard: after?.querySelector(".tool-card") === card,
+  };
+})()`;
+
+/** 场景 E-3（P4）：两条 user 轮（各一条 thinking+toolCall，轮内无正文 ⇒ 若换轮不 flush 就会并成一组）
+ *  ⇒ 恰好 2 个组，且各自只装本轮的工具（不串轮）。 */
+const SCENARIO_E_TWO_TURNS = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const usage = { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } };
+  const items = mb.historyToItems([
+    { role: "user", text: "第一问", ts: 1 },
+    { role: "assistant", model: "test-model", ts: 2, usage, blocks: [
+      { type: "thinking", index: 0, text: "想 A" }, { type: "toolCall", index: 1, id: "t1", name: "bash", args: {} } ] },
+    { role: "user", text: "第二问", ts: 3 },
+    { role: "assistant", model: "test-model", ts: 4, usage, blocks: [
+      { type: "thinking", index: 0, text: "想 B" }, { type: "toolCall", index: 1, id: "t2", name: "read", args: {} } ] },
+  ]);
+  state.items.length = 0;
+  for (const it of items) state.items.push(it);
+  messages.renderMessages({ keepScroll: true });
+  const groups = [...document.querySelectorAll("#messages .process-group")];
+  const names = groups.map((g) => [...g.querySelectorAll(".tool-card .tool-name")].map((n) => n.textContent.trim()));
+  return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? "") };
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -468,6 +570,9 @@ const RUNTIME_STEPS = [
   SCENARIO_A_LIVE,
   SCENARIO_A_LIVE_TOOL,
   SCENARIO_C_JUMP_GEOMETRY,
+  SCENARIO_E_SETUP,
+  SCENARIO_E_REPATCH,
+  SCENARIO_E_TWO_TURNS,
 ];
 
 /**
@@ -478,7 +583,7 @@ const RUNTIME_STEPS = [
 function scenarioChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom] = obs.steps ?? [];
+  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom, eSetup, eRepatch, eTwoTurns] = obs.steps ?? [];
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
     "场景 A：一段 thinking + 2 个工具 + 正文只出 1 个过程组（一轮一行）",
@@ -553,6 +658,43 @@ function scenarioChecks(obs) {
     jumpGeom?.present === true && jumpGeom.overlapsGroups === false,
     err(jumpGeom) || `overlapsGroups=${jumpGeom?.overlapsGroups} 组头数=${jumpGeom?.groupCount}`,
   );
+  add(
+    "场景 E：一轮 3 条 (thinking+tool) + 1 条正文 assistant ⇒ 恰好 1 个过程组（轮级，不是每条各一个）",
+    eSetup?.groupCount === 1,
+    err(eSetup) || `.process-group=${eSetup?.groupCount} tools=${eSetup?.toolCards} thinking=${eSetup?.thinkingCards}`,
+  );
+  add(
+    "场景 E：组在本轮正文之上、组内无正文气泡（正文永在组外）",
+    eSetup?.groupAboveText === true && eSetup?.bubblesInGroup === 0,
+    err(eSetup) || `groupAboveText=${eSetup?.groupAboveText} bubblesInGroup=${eSetup?.bubblesInGroup}`,
+  );
+  add(
+    "场景 E：组头文案 = 本轮合计 `过程 · 思考 + 3 个工具`",
+    typeof eSetup?.label === "string" && eSetup.label.includes("过程 · 思考 + 3 个工具"),
+    err(eSetup) || `label=「${eSetup?.label}」`,
+  );
+  add(
+    "场景 E：流式重贴一帧复用同一个组节点、data-key 不变（key = 轮 + 轮内序号）",
+    eRepatch?.sameGroup === true && Boolean(eRepatch?.keyBefore) && eRepatch.keyBefore === eRepatch.keyAfter,
+    err(eRepatch) || `sameGroup=${eRepatch?.sameGroup} key=${eRepatch?.keyBefore}->${eRepatch?.keyAfter} sameCard=${eRepatch?.sameCard}`,
+  );
+  add(
+    "场景 E：两条 user 轮 ⇒ 2 个组，各自只装本轮工具（不串轮）",
+    eTwoTurns?.groupCount === 2 &&
+      Array.isArray(eTwoTurns.turn1) && eTwoTurns.turn1.join(",").includes("bash") && !eTwoTurns.turn1.join(",").includes("read") &&
+      Array.isArray(eTwoTurns.turn2) && eTwoTurns.turn2.join(",").includes("read") && !eTwoTurns.turn2.join(",").includes("bash"),
+    err(eTwoTurns) || `组数=${eTwoTurns?.groupCount} turn1=[${eTwoTurns?.turn1}] turn2=[${eTwoTurns?.turn2}]`,
+  );
+  add(
+    "场景 E（B-1）：每轮 usage 行只挂一处（可见 .turn-usage 恰好 1 行，中间消息不挂）",
+    eSetup?.usageVisible === 1,
+    err(eSetup) || `可见 .turn-usage=${eSetup?.usageVisible}`,
+  );
+  add(
+    "场景 E（B-1b）：正文为空的中间消息不留空块高度（用户 16:26 截图的一大片空白）",
+    typeof eSetup?.blankTall === "number" && eSetup.blankTall <= 8,
+    err(eSetup) || `空块高度合计=${eSetup?.blankTall}px（阈值 8px）`,
+  );
   return results;
 }
 
@@ -583,7 +725,7 @@ function doctoredWebRoot(file, needle, replacement) {
 const GROUPING_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "model-blocks.js",
-    "export function groupProcessBlocks(ordered) {",
+    "export function groupProcessBlocks(ordered, { turnKey = \"\", ownerOf = null } = {}) {",
     "export function groupProcessBlocks(ordered) {\n  return (ordered ?? []).map((block) => ({ kind: \"block\", block }));",
   )
   : null;
@@ -597,6 +739,48 @@ const JUMP_FIXED_BUG_ROOT = SELFTEST
     "style.css",
     ".jump-oldest-row {\n  justify-content: flex-start;",
     ".jump-oldest-row {\n  position: fixed;\n  left: 8px;\n  bottom: 8px;\n  justify-content: flex-start;",
+  )
+  : null;
+
+// 阴性控制（web-process-turn-r1 判据 P1/P3/P4/P5 + B-1）：每条都要把场景 E 对应断言真判红。
+// a) 分组改回逐消息（owner 一变就收组）⇒ 一轮 3 条 assistant = 3 个组；
+// b) 组 key 改回首条块 key ⇒ 重贴一帧（首条块变了）后组重建；
+// c) 换轮不 flush（整段会话当一个轮）⇒ 两轮并成 1 组；
+// d) N 取单条消息（本 fixture 每消息 1 个工具）⇒ 组头文案少算；
+// e) B-1 改回每条 assistant 都挂 usage ⇒ 可见 .turn-usage = 4。
+const PER_MESSAGE_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-blocks.js",
+    "  let ordinal = 0;\n  for (const block of ordered ?? []) {\n    const item = ownerOf ? (ownerOf(block) ?? null) : null;",
+    "  let ordinal = 0;\n  let __lastOwner = null;\n  for (const block of ordered ?? []) {\n    const item = ownerOf ? (ownerOf(block) ?? null) : null;\n    if (item !== __lastOwner) { open = null; __lastOwner = item; }",
+  )
+  : null;
+const FIRSTBLOCK_KEY_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-blocks.js",
+    "open = { kind: \"process\", key: `grp:${turnKey}:${ordinal}`, blocks: [], items: [] };",
+    "open = { kind: \"process\", key: `grp:${turnKey}:${block.key}`, blocks: [], items: [] };",
+  )
+  : null;
+const NO_FLUSH_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "process-group.js",
+    "  let start = index;\n  while (start > 0 && list[start]?.role !== \"user\") start -= 1;\n  let end = start + 1;\n  while (end < list.length && list[end]?.role !== \"user\") end += 1;",
+    "  let start = 0;\n  let end = list.length;",
+  )
+  : null;
+const SINGLE_MSG_N_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-blocks.js",
+    "  const tools = blocks.filter((b) => b.kind === \"toolCall\").length;",
+    "  const tools = Math.min(1, blocks.filter((b) => b.kind === \"toolCall\").length);",
+  )
+  : null;
+const PER_MSG_META_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "process-group.js",
+    "export function isTurnMetaItem(items, item) {\n  const turn = turnOf(items ?? [item], item);",
+    "export function isTurnMetaItem(items, item) {\n  return true;\n  const turn = turnOf(items ?? [item], item);",
   )
   : null;
 
@@ -679,6 +863,39 @@ if (!fs.existsSync(FIREFOX)) {
       `红 ${red.length} 条：${red.join(" / ") || "无"}`,
     );
     check("selftest：注入后页面仍能跑（不是驱动坏了才判红）", jumpRun.obs.title === "pi hub" && jumpRun.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制 ④~⑧（web-process-turn-r1 + B-1）：场景 E 的每条判据都要真红 ----
+  const E_ONLY = [SCENARIO_E_SETUP, SCENARIO_E_REPATCH, SCENARIO_E_TWO_TURNS];
+  const eRed = (obs) => {
+    const padded = { ...obs, steps: [...Array(9).fill(undefined), ...(obs.steps ?? [])] };
+    return scenarioChecks(padded).filter((r) => !r.ok && r.name.includes("场景 E")).map((r) => r.name);
+  };
+  const eControls = [
+    { root: PER_MESSAGE_BUG_ROOT, label: "把分组改回逐消息（每 item 各自成组）", hit: "恰好 1 个过程组" },
+    { root: FIRSTBLOCK_KEY_BUG_ROOT, label: "组 key 改回首条块 key", hit: "data-key 不变" },
+    { root: NO_FLUSH_BUG_ROOT, label: "换轮时不做 flush（整段会话当一个轮）", hit: "2 个组" },
+    { root: SINGLE_MSG_N_BUG_ROOT, label: "N 取单条消息而非本轮合计", hit: "本轮合计" },
+    { root: PER_MSG_META_BUG_ROOT, label: "usage 行改回每条 assistant 都挂", hit: "usage 行只挂一处" },
+  ];
+  for (const c of eControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: E_ONLY });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = eRed(run.obs);
+    check(
+      `selftest：${c.label} ⇒ 场景 E 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 } else {
   let run = { obs: null, error: "" };

@@ -1162,11 +1162,11 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "过程组：组内块元素原样搬进组体（复用 block.el / block.refs，不重建）",
-    pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl(block))"),
+    pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl("),
   );
   check(
     "过程组：开合口径与思考块同源（foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
-    /foldOpenFor\(\{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(item\.streaming\),/.test(pg)
+    /foldOpenFor\(\{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(streaming\),/.test(pg)
       && messagesSrc.includes("foldedAll: processFoldedNow()"),
   );
   check(
@@ -1180,8 +1180,14 @@ if (process.argv.includes("--selftest")) {
       && /export function refreshProcessGroupHeader\(el/.test(pg),
   );
   check(
-    "过程组：块摆位交给 placeProcessEntries（不再逐块自排一次）",
-    /placeProcessEntries\(item, refs\.blocks, ordered, \{/.test(messagesSrc) && !/let anchor = null;/.test(messagesSrc),
+    "过程组：块摆位交给 placeTurnProcess（按轮摆，不再逐块自排一次）",
+    /placeTurnProcess\(item, \{/.test(messagesSrc) && !/let anchor = null;/.test(messagesSrc),
+  );
+  check(
+    "过程组：组 key = 轮 + 轮内序号（grp:<turnKey>:<ordinal>，不再拿「首条块」当 key）",
+    /key: `grp:\$\{turnKey\}:\$\{ordinal\}`/.test(blocksSrc)
+      && !/`process:\$\{block\.key\}/.test(blocksSrc)
+      && pg.includes("turnKey: turn.key"),
   );
   check(
     "过程组 CSS：一行组头（窄屏不换行）+ 组体竖排间距",
