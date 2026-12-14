@@ -423,6 +423,41 @@ const SCENARIO_A_LIVE_TOOL = `(async () => {
   return { label: group?.querySelector(".process-group-label")?.textContent ?? "", open: group?.open ?? null };
 })()`;
 
+/**
+ * 场景 C（client-intent-r1 L-W / INTENT.md §2 R1+R3）：两条跳转条的**真几何**。
+ * 为什么要真 DOM：结构断言只能证明「HTML 里谁在谁前面」，证明不了「渲染后到底在屏幕的哪边」——
+ * `position:fixed` / 负 margin / `order` 都能让结构对、像素错。这里量矩形：
+ *   - I-1（`↑ 最早`，意图向上）整条必须在 `#messages` 的**上边之上**；
+ *   - I-2（`↓ 最新`，意图向下）必须在 `#messages` 的**下边之下**；
+ *   - I-1 与任一过程组组头（`.process-group summary`）矩形**不相交**（R3：view 级不压 content 级）。
+ */
+const SCENARIO_C_JUMP_GEOMETRY = `(async () => {
+  const oldest = document.getElementById("btn-jump-oldest");
+  const oldestRow = document.getElementById("jump-oldest-row");
+  const row = document.getElementById("jump-row");
+  const latest = document.getElementById("btn-jump");
+  const box = document.getElementById("messages");
+  if (!oldest || !oldestRow || !row || !latest || !box) return { present: false };
+  // 两颗都强制可见（显隐判据不在本场景内；这里只量落点）
+  oldestRow.hidden = false; oldest.hidden = false;
+  row.hidden = false; latest.hidden = false;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const o = oldest.getBoundingClientRect();
+  const m = box.getBoundingClientRect();
+  const l = latest.getBoundingClientRect();
+  const groups = [...document.querySelectorAll("#messages .process-group summary")].map((s) => s.getBoundingClientRect());
+  const intersects = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+  return {
+    present: true,
+    oldestBottom: o.bottom,
+    messagesTop: m.top,
+    latestTop: l.top,
+    messagesBottom: m.bottom,
+    overlapsGroups: groups.some((g) => intersects(o, g)),
+    groupCount: groups.length,
+  };
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -432,6 +467,7 @@ const RUNTIME_STEPS = [
   SCENARIO_B_CLOSE_OLDER,
   SCENARIO_A_LIVE,
   SCENARIO_A_LIVE_TOOL,
+  SCENARIO_C_JUMP_GEOMETRY,
 ];
 
 /**
@@ -442,7 +478,7 @@ const RUNTIME_STEPS = [
 function scenarioChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool] = obs.steps ?? [];
+  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom] = obs.steps ?? [];
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
     "场景 A：一段 thinking + 2 个工具 + 正文只出 1 个过程组（一轮一行）",
@@ -505,6 +541,18 @@ function scenarioChecks(obs) {
     liveTool?.label === "过程 · 运行 bash…" && liveTool?.open === true,
     err(liveTool) || `label=「${liveTool?.label}」`,
   );
+  add(
+    "场景 C：I-1 `↑ 最早` 真渲染在消息区**之上**、I-2 `↓ 最新` 在下（R1 方向一致）",
+    jumpGeom?.present === true && jumpGeom.oldestBottom <= jumpGeom.messagesTop && jumpGeom.latestTop >= jumpGeom.messagesBottom,
+    err(jumpGeom) ||
+      `oldestBottom=${Math.round(jumpGeom?.oldestBottom ?? NaN)} messagesTop=${Math.round(jumpGeom?.messagesTop ?? NaN)} ` +
+        `latestTop=${Math.round(jumpGeom?.latestTop ?? NaN)} messagesBottom=${Math.round(jumpGeom?.messagesBottom ?? NaN)}`,
+  );
+  add(
+    "场景 C：I-1 与任何过程组组头矩形不相交（R3 层级分离）",
+    jumpGeom?.present === true && jumpGeom.overlapsGroups === false,
+    err(jumpGeom) || `overlapsGroups=${jumpGeom?.overlapsGroups} 组头数=${jumpGeom?.groupCount}`,
+  );
   return results;
 }
 
@@ -541,6 +589,15 @@ const GROUPING_BUG_ROOT = SELFTEST
   : null;
 const PANELS_BUG_ROOT = SELFTEST
   ? doctoredWebRoot("panels.js", "export function bindPanels() {", "export function bindPanels() {\n    if (data?.error) {\n      toast('检查失败');\n      return;\n    }")
+  : null;
+// 阴性控制（client-intent-r1 §4 b）：把 I-1 的宿主整条改成浮到左下（旧形状：上意图贴底、盖正文）
+// ⇒ 场景 C 的两条几何判据必红。只改 CSS，不改结构：证明「结构对、像素错」也逃不掉。
+const JUMP_FIXED_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".jump-oldest-row {\n  justify-content: flex-start;",
+    ".jump-oldest-row {\n  position: fixed;\n  left: 8px;\n  bottom: 8px;\n  justify-content: flex-start;",
+  )
   : null;
 
 const { createHubServer } = await import("../src/server.mjs");
@@ -602,6 +659,26 @@ if (!fs.existsSync(FIREFOX)) {
       problems.length ? problems[0] : `观测：${JSON.stringify({ errors: panelsRun.obs.errors, boot: panelsRun.obs.boot, bodyLen: panelsRun.obs.bodyLen })}`,
     );
     check("selftest：注入后仍能拿到页面（不是驱动坏了才判红）", panelsRun.obs.title === "pi hub" && panelsRun.obs.bodyLen >= 0);
+  }
+
+  // ---- 阴性控制 ③：I-1 宿主条改成 position:fixed 贴左下 ⇒ 场景 C 几何判据必红 ----
+  let jumpRun = { obs: null, error: "" };
+  try {
+    jumpRun = await renderWith(JUMP_FIXED_BUG_ROOT, { waitMs: 6000, steps: RUNTIME_STEPS });
+  } catch (err) {
+    jumpRun.error = err.message;
+  }
+  if (!jumpRun.obs) {
+    skip("web-render selftest（Firefox 起不来/驱动失败）", jumpRun.error);
+  } else {
+    const red = scenarioChecks(jumpRun.obs).filter((r) => !r.ok).map((r) => r.name);
+    const geometryRed = red.filter((name) => name.includes("场景 C"));
+    check(
+      "selftest：把 I-1 宿主条改成 position:fixed 贴左下 ⇒ 场景 C 几何判据必红（≥1 条）",
+      geometryRed.length >= 1,
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check("selftest：注入后页面仍能跑（不是驱动坏了才判红）", jumpRun.obs.title === "pi hub" && jumpRun.obs.bodyLen > 0);
   }
 } else {
   let run = { obs: null, error: "" };

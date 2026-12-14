@@ -1481,8 +1481,10 @@ body.creating-session .group-new {
   }
 }
 
-/* 跳转行（WJ）：两颗胶囊是流内元素，随内容区一起排布，不再 absolute 盖住正文/输入区。
-   左右 padding 与 `.messages` 的 12px 对齐；「↑ 最早」单独出现时停左侧、「↓ 最新」停右侧。 */
+/* 跳转条（WJ / client-intent-r1）：两颗胶囊是流内元素，随内容区一起排布，不再 absolute 盖住正文/输入区。
+   两条**分开**的整条：`#jump-oldest-row` 在消息区之上（I-1，意图向上）、`#jump-row` 在消息区之下（I-2，
+   意图向下）—— R1 方向一致，上意图不许贴底（2026-12-14 用户报「↑ 最早 贴在左下」）。
+   左右 padding 与 `.messages` 的 12px 对齐。 */
 .jump-row {
   display: flex;
   align-items: center;
@@ -1493,6 +1495,13 @@ body.creating-session .group-new {
 
 .jump-row[hidden] {
   display: none;
+}
+
+/* 「↑ 最早」的宿主整条（I-1）：顶边整条**占位**，不浮动、不 fixed —— 只调对齐与上下留白，
+   不许出现 position:absolute/fixed（那会浮到正文上，R3）。 */
+.jump-oldest-row {
+  justify-content: flex-start;
+  padding: 6px 12px 6px;
 }
 
 .jump {

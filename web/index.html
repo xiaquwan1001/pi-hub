@@ -87,16 +87,26 @@
         <button id="btn-export" type="button">导出 / 分享 HTML</button>
         <!-- 「收起全部过程」：思考块 + 工具卡一次性收成一行行标题，再次点是「展开全部过程」。
              文案由 processFoldLabel(folded) 给，状态落 localStorage（pihub.processFolded，按会话记）。 -->
+        <!-- intent:I-4 -->
         <button id="btn-process-fold" type="button">收起全部过程</button>
         <button id="btn-delete-session" type="button" class="danger">删除会话</button>
         <button id="btn-logout" type="button" class="danger">退出登录</button>
       </div>
 
       <!-- 历史分页（X5）：还有更早一页时出现；prepend 后锚定当前阅读位置。
-           「到最早」不放这一排 —— 入口只有底部「↑ 最早」（`#btn-jump-oldest`，与「↓ 最新」同一行）：
+           「到最早」不放这一排 —— 入口只有 `#btn-jump-oldest`（消息区之上的整条，I-1）：
            这一排会随会话切换出现/消失，和跳转按钮同时挂着就是两个同一个动作的按钮（2026-12-13 用户报）。 -->
       <div id="history-more" class="history-more" hidden>
         <button id="btn-load-history" type="button">加载更早</button>
+      </div>
+
+      <!-- 「↑ 最早」的宿主整条（client-intent-r1 I-1，槽位 top × 整条占位）：意图向上 ⇒ 锚在消息区
+           **之上**，不浮动（不用 position:absolute/fixed，不盖正文）。2026-12-14 12:5x 用户报
+           「↑ 最早 贴在左下」= 它和「↓ 最新」挤在底部同一条里（上意图贴底，违反 R1）⇒ 拆成上下两条。
+           显隐判据仍是 model-view.js#jumpOldestVisibility（一字未改）；空时这条自己 hidden。 -->
+      <div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>
+        <!-- intent:I-1 -->
+        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>
       </div>
 
       <main id="messages" class="messages" tabindex="0"></main>
@@ -114,12 +124,14 @@
         <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
       </div>
 
-      <!-- 跳转行（WJ）：两颗按钮是**流内容器**里的普通胶囊，不再绝对定位盖住正文/输入区
+      <!-- 底部跳转条（WJ / client-intent-r1 I-2，槽位 bottom × 整条）：只装「↓ 最新」一颗胶囊，
+           是**流内容器**里的普通胶囊，不再绝对定位盖住正文/输入区
            （用户 2026-12-13：「固定在位置，对话框内容一长就遮挡」）。
-           两颗都 hidden 时 #jump-row 自己也 hidden（JS 同步，否则空行白占一条）。 -->
+           它 hidden 时 #jump-row 自己也 hidden（JS 同步，否则空行白占一条）。
+           「↑ 最早」在消息区之上那条（`#jump-oldest-row`，I-1），不在这里。 -->
       <div id="jump-row" class="jump-row" hidden>
+        <!-- intent:I-2 -->
         <button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>
-        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>
       </div>
 
       <footer class="composer">
@@ -239,6 +251,7 @@
         <!-- 列表被截断时的入口：服务端 total > 已载入条数才显示（见 sessions.js loadSessions）。
              dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行
              （`#btn-load-older` 的 id/文案/disabled 语义不变，数据与后续翻页都不受影响）。 -->
+        <!-- intent:I-6 -->
         <div id="load-older-row" class="load-older-row" hidden>
           <button id="btn-load-older" class="load-older" type="button">加载更早</button>
           <button id="btn-load-older-close" class="load-older-close" type="button"

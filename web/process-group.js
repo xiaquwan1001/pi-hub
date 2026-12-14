@@ -15,6 +15,7 @@ const groupState = new WeakMap();
 function createProcessGroup() {
   const group = document.createElement("details");
   group.className = "process-group";
+  /* intent:I-3 */
   const summary = document.createElement("summary");
   const label = document.createElement("span");
   label.className = "process-group-label";

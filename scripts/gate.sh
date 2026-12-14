@@ -7,6 +7,7 @@
 #
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
+#   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → test/web-compose.mjs
 #   → protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 上一发布 tag；无 tag ⇒ 77）
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
@@ -152,6 +153,9 @@ case "$MODE" in
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
     step_protocol
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
+    # 意图抽象（client-intent-r1 L2）：真源 .pi/plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
+    # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
+    run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑

@@ -1689,17 +1689,51 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
     `${jumpRules.length} 条 .jump* 规则`,
   );
 
-  // ② 流内容器：div#jump-row 在两颗按钮外层，且位置在 #messages 与 composer 之间
+  // ② 两条整条各占一个槽位（client-intent-r1 §2 R1）：上意图在消息区**之上**、下意图在消息区之下
   const rowAt = html.indexOf('id="jump-row"');
   const rowClose = rowAt >= 0 ? html.indexOf("</div>", rowAt) : -1;
   const rowHtml = rowAt >= 0 && rowClose > rowAt ? html.slice(rowAt, rowClose) : "";
+  const oldestRowAt = html.indexOf('id="jump-oldest-row"');
+  const oldestRowClose = oldestRowAt >= 0 ? html.indexOf("</div>", oldestRowAt) : -1;
+  const oldestRowHtml = oldestRowAt >= 0 && oldestRowClose > oldestRowAt ? html.slice(oldestRowAt, oldestRowClose) : "";
+  const messagesAt = html.indexOf('<main id="messages"');
   check(
-    "#jump-row 是流内容器，两颗跳转按钮都在其中",
+    "#jump-row 是流内容器，只装 ↓ 最新，位置在 #messages 与 composer 之间",
     /<div id="jump-row" class="jump-row" hidden>/.test(html)
       && rowHtml.includes('id="btn-jump"')
-      && rowHtml.includes('id="btn-jump-oldest"')
-      && html.indexOf("<main id=\"messages\"") < rowAt
+      && !rowHtml.includes('id="btn-jump-oldest"')
+      && messagesAt >= 0 && messagesAt < rowAt
       && rowAt < html.indexOf('<footer class="composer">'),
+  );
+  check(
+    "I-1 「↑ 最早」的宿主整条 #jump-oldest-row 在 #messages **之前**（top × 整条占位）",
+    /<div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>/.test(html)
+      && oldestRowHtml.includes('id="btn-jump-oldest"')
+      && !oldestRowHtml.includes('id="btn-jump"')
+      && oldestRowAt >= 0 && messagesAt >= 0 && oldestRowAt < messagesAt,
+  );
+  const oldestRowRule = css.match(/(?:^|\n)\.jump-oldest-row\s*\{[^}]*\}/)?.[0] ?? "";
+  check(
+    "I-1 宿主整条不浮动（.jump-oldest-row 无 position:absolute/fixed，不盖正文）",
+    oldestRowRule.length > 0 && !/position\s*:\s*(?:absolute|fixed)/.test(oldestRowRule),
+  );
+  /** 元素块内部首行（去掉开标签后第一个非空行）：标记必须落在这个位置（INTENT.md §4）。 */
+  const innerFirstLine = (slice) => {
+    const afterOpen = slice.indexOf(">") >= 0 ? slice.slice(slice.indexOf(">") + 1) : "";
+    return afterOpen.split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? "";
+  };
+  check("I-1 标记 `<!-- intent:I-1 -->` 在 #jump-oldest-row 内部首行", innerFirstLine(oldestRowHtml) === "<!-- intent:I-1 -->");
+  check("I-2 标记 `<!-- intent:I-2 -->` 在 #jump-row 内部首行", innerFirstLine(rowHtml) === "<!-- intent:I-2 -->");
+  // 判据一字不改（INTENT.md §2.5 / PLAN §2.5）：落点改到顶边，可见性三档口径原样在场
+  const criterionFrom = modelView.indexOf("export function jumpOldestVisibility(");
+  const criterionTo = criterionFrom < 0 ? -1 : modelView.indexOf("\n}\n", criterionFrom);
+  const criterionBody = criterionFrom < 0 || criterionTo < 0 ? "" : modelView.slice(criterionFrom, criterionTo);
+  check(
+    "旧判据条件仍在场：jumpOldestVisibility 三档口径一字未改（无会话 / 未载完 / 贴顶容差）",
+    /jumpOldestVisibility\(input = \{\}, tolerancePx = 24\)/.test(criterionBody)
+      && /if \(!sessionId\) return false;/.test(criterionBody)
+      && /if \(totalN > inHand\) return true;/.test(criterionBody)
+      && /return top > tol;/.test(criterionBody),
   );
 
   // ③ 原生滚动条隐掉，自绘进度轨保留
@@ -1732,10 +1766,12 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
     app.indexOf("export function refreshJumpRow(") + 1400,
   );
   check(
-    "refreshJumpRow 走纯函数 jumpOldestVisibility，两颗都 hidden 时 #jump-row 自己也 hidden",
+    "refreshJumpRow 走纯函数 jumpOldestVisibility，两个容器各按自己的按钮显隐（#jump-row 只看 ↓ 最新）",
     refreshBody.includes("jumpOldestVisibility({")
-      && refreshBody.includes("oldest.hidden && latest.hidden")
-      && refreshBody.includes("row.hidden = blank"),
+      && refreshBody.includes('$("jump-oldest-row")')
+      && refreshBody.includes("const blank = latest.hidden;")
+      && refreshBody.includes("row.hidden = blank")
+      && refreshBody.includes("oldestRow.hidden = blankOldest"),
   );
   const renderMoreBody = app.slice(
     app.indexOf("export function renderHistoryMore("),
@@ -1769,6 +1805,42 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) => text.replace('<div id="jump-row" class="jump-row" hidden>', '<div class="jump-row" hidden>'),
     },
     {
+      field: "html",
+      needle: "I-1 「↑ 最早」的宿主整条",
+      // 阴性控制（client-intent-r1 §4 a）：`↑ 最早` 搬回 `#jump-row` = 顶部整条没了（上意图贴底）
+      mutate: (text) =>
+        text.replace(
+          '      <div id="jump-oldest-row" class="jump-row jump-oldest-row" hidden>\n        <!-- intent:I-1 -->\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n      </div>\n\n',
+          "",
+        ),
+    },
+    {
+      field: "html",
+      needle: "只装 ↓ 最新",
+      // 旧形状：两颗按钮又共用一个底部整条
+      mutate: (text) =>
+        text.replace(
+          '<button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>\n',
+          '<button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n',
+        ),
+    },
+    {
+      field: "css",
+      needle: "I-1 宿主整条不浮动",
+      mutate: (text) => text.replace(".jump-oldest-row {\n  justify-content: flex-start;", ".jump-oldest-row {\n  position: fixed;\n  justify-content: flex-start;"),
+    },
+    {
+      field: "html",
+      needle: "I-1 标记",
+      mutate: (text) => text.replace("        <!-- intent:I-1 -->\n", ""),
+    },
+    {
+      field: "modelView",
+      needle: "旧判据条件仍在场",
+      // 阴性控制（§4 c）：顺手给判据加一个恒真条件
+      mutate: (text) => text.replace("  return top > tol;", "  return true;"),
+    },
+    {
       field: "css",
       needle: "#messages 隐藏原生滚动条",
       mutate: (text) => text.replace("#messages::-webkit-scrollbar {", "#messages-legacy::-webkit-scrollbar {"),
@@ -1792,6 +1864,12 @@ if (process.argv.includes("--selftest")) {
       field: "app",
       needle: "refreshJumpRow 走纯函数 jumpOldestVisibility",
       mutate: (text) => text.replace("jumpOldestVisibility({", "Boolean({"),
+    },
+    {
+      field: "app",
+      needle: "两个容器各按自己的按钮显隐",
+      // 旧形状：`#jump-row` 又按「两颗都 hidden」判（两条容器又耦合）
+      mutate: (text) => text.replace("    const blank = latest.hidden;", "    const blank = Boolean(oldest?.hidden && latest.hidden);"),
     },
     {
       field: "app",

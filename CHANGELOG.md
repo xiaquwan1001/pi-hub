@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.48.0 — 2026-12-14（意图抽象单一真源 + web `↑ 最早` 上提到顶边 + 协议包 1.1.0 重发）
+
+用户 2026-12-14 12:5x / 13:5x：`↑ 最早` 贴在左下与「收起过程」叠在一起；客户端需要「协议独立 + 意图抽象」。
+计划与真源：套件根 `.pi/plans/client-intent-r1/{INTENT.md,PLAN.md,gate.sh}`。
+
+- **意图抽象（新增机检）**：`docs/UI-INTENTS.md`（人读转写）+ `scripts/check-ui-intents.mjs`（零依赖，T1 表解析 /
+  T2 表↔两端代码标记双向核对 / T3 R1 方向一致 / T4 R2 槽位独占 / T4b 冻结槽位锁 / T5 R4 折叠必须回锚）。
+  真源仍是 `.pi/plans/client-intent-r1/INTENT.md`；新增 `I-5`「收起本轮」词条与 R4 规则（整块折叠必须自带落点判据）。
+  接入 `scripts/gate.sh --fast` 的 `ui-intents` 步（android 源码缺席 ⇒ 77 灰，不是绿）。
+- **web `I-1` 落点**：`↑ 最早` 从 `#jump-row`（消息区**之下**）上提到 `#messages` **之前**的整条 `#jump-oldest-row`
+  （`top × 整条占位`，不浮动、不盖正文）；`#jump-row` 只留 `↓ 最新`（`I-2`）。
+  **显隐判据 `jumpOldestVisibility` 一字未改**；`web/jump-row.js` 改成两条容器各按自己的按钮显隐。
+  验收：`web-ui` 新增结构断言（宿主位置/不浮动/标记/旧判据仍在场 + 5 条阴对），`web-render` 新增**场景 C**
+  真 DOM 几何（`oldest.bottom 83 ≤ messages.top 89`、与 8 个过程组组头矩形不相交）+ 阴对（改成 `position:fixed` 贴左下 ⇒ 红）。
+- **协议包重发（`pi-hub-protocol@1.1.0`）**：registry 上的 `1.0.0` 与当前契约不同步（`cwd=` 是其后才加的），
+  提 `protocol/package.json` 版本并重发；`gen --write` 重写两份 `protocol.lock.json` 的 `packageVersion`
+  （契约字节与 `protocolVersion` 仍 1，未变）。不重发的话安卓仓的 `--require-contract` 会永远是假红。
+- 读数：`web-ui` OK（`--selftest` 旧形状全红）、`web-render` PASS（场景 A/B/C + 3 条阴对）、`web-modules` OK、
+  `build-web --check` OK、`check-ui-intents` 表行 6 / FAIL 0（`--selftest` 8/8 落预期码）、
+  `scripts/gate.sh --fast` 22 步 `FAIL=0 SKIP=0`。独立 reviewer **OK with notes**（`REVIEW.md`，P1=2/P2=4 同轮修完，见 PLAN §5b）。
+
 ## v0.47.0 — 2026-12-14（`/v1/sessions?cwd=` 组内分页 + web「加载更早」不再卡在加载中）
 
 用户 11:30 截图（dispatch-r11 波 1，计划 `.pi/plans/dispatch-r11/PLAN.md`）。
