@@ -94,6 +94,7 @@
 | `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` | 400 | 排队消息单项操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空） |
 | `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；见上面 queue/remove 的竞态说明） |
 | `invalid_command_text` / `unknown_native_command` / `unsupported_native_command` / `invalid_command_args` | 400 | 内置斜杠命令校验失败（`unsupported_*` 带 `hint`） |
+| `fork_anchor_unresolved` | 400 | `/fork` 明确给了 `entryId`/`userIndex` 但解析不出（**不再静默改锚**成最后一条 user 消息） |
 | `empty_message` | 400 | 消息正文为空 |
 | `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界 |
 | `rate_limited` / `too_many_attempts` / `too_many_codes` / `code_locked` / `too_many_live` | 429 | 限速/上限 |
@@ -178,7 +179,7 @@ followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重�
 | POST | `/v1/sessions/:id/export` | device | web,android | stable | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
 | GET | `/v1/sessions/:id/thinking` | device | web,android | stable | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
 | GET | `/v1/thinking` | device | web,android | stable | 默认档位/可选档位（未开会话时；缓存 5 min） |
-| POST | `/v1/sessions/:id/fork` | device | web,android | stable | `{userIndex?\|entryId?}` 分叉或 `{clone:true}` 复制分支；返回新 `session`，同一子进程改挂新 id。hub 自己记一条 fork 血缘（`relation:"fork", source:"hub"`，与 pi 会话头 `parentSession` 去重），并向所有 SSE 客户端广播 `session_added`（`reason:"fork"`） |
+| POST | `/v1/sessions/:id/fork` | device | web,android | stable | `{entryId?\|userIndex?}` 分叉或 `{clone:true}` 复制分支；**锚点优先 `entryId`**，`userIndex` 仅在客户端已完整加载历史时可信（服务端经 `get_fork_messages` 按序号解析）。两者都给了锚却解析不出 → `400 fork_anchor_unresolved`（**不再静默改锚**成「最后一条 user 消息」）；两个都没给才回退到「最后一条 user 消息」。响应 `{cancelled, anchor, text, session}`：`anchor` = `"entryId"\|"userIndex"\|"lastUser"`（`clone:true` 时是 `"clone"`）告诉客户端实际用了哪种锚点。返回新 `session`，同一子进程改挂新 id。hub 自己记一条 fork 血缘（`relation:"fork", source:"hub"`，与 pi 会话头 `parentSession` 去重），并向所有 SSE 客户端广播 `session_added`（`reason:"fork"`） |
 | GET | `/v1/workspace?path=/abs/dir` | device | web,android | stable | `{path, exists, isDir}`；加 `&list=1` 额外返回 `{home, entries:[{name,isDir}]}`（只列一级、目录优先、上限 500，移动端路径联想用） |
 | DELETE | `/v1/sessions/:id[?delete=1]` | device | web,android | stable | 停进程；`delete=1` 连会话文件一起删。删除前先读 owner 指针：被其它活进程持有 → `409 session_locked` 且文件保留 |
 | POST | `/v1/doctor` | device | admin | internal | 诊断：能否起 pi、模型表能否读到 |
@@ -318,7 +319,7 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 `/history` 的每条 assistant 消息带 `usage`（input/output/cacheRead/cacheWrite/totalTokens/cost）、
 `model`、`provider`、`durationMs`、`entryId`；live 会话的 `assistant_message` 事件同样带这些字段，
 客户端可直接算缓存命中率与平均生成速率。`entryId` 在 live 的 `get_messages` 里可能为 null，
-分叉请用 `userIndex`（服务端经 `get_fork_messages` 解析）。
+分叉**优先用 `entryId`**（历史里的 `entryId` 就是文件 `rec.id`，见下节）；`userIndex` 只在客户端**已完整加载历史**时可信（分页窗口里数出来的下标会偏小 ⇒ 从会话开头分叉），服务端经 `get_fork_messages` 解析，解析不出就 `400 fork_anchor_unresolved`，**不再静默改锚**。
 
 ### 历史来源两种形状
 

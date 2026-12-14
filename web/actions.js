@@ -24,7 +24,11 @@ export function link(deps) {
 
 // ---------- 分叉 / 导出 ----------
 
-/** 这条 assistant 消息之前最后一个 user 消息的序号（0 基，即 fork 的 userIndex）。 */
+/**
+ * 这条消息之前最后一个 user 消息的序号（0 基，即 fork 的 `userIndex`）。
+ * **窗口内下标**：`state.items` 只是分页已载入的那一段（`historyRaw`/`historyTotal`），
+ * 历史没翻全时会比会话内全局下标小 —— 所以只有 `forkAnchorFor` 在「历史完整」守卫之后才敢调它。
+ */
 function userIndexFor(item) {
   let index = -1;
   for (const it of state.items) {
@@ -35,21 +39,59 @@ function userIndexFor(item) {
 }
 
 /**
+ * 分叉锚点的 `item`：user 消息自带；assistant 项往前找最近一条 user（「从这一轮之后分叉」的语义不变）。
+ * @param {any|null} item
+ * @returns {any|null}
+ */
+function forkAnchorItemFor(item) {
+  if (!item) return null;
+  if (item.role === "user") return item;
+  const start = state.items.indexOf(item);
+  for (let i = start; i >= 0; i -= 1) {
+    if (state.items[i]?.role === "user") return state.items[i];
+  }
+  return null;
+}
+
+/**
+ * 分叉请求体：优先 `{entryId}`（会话内精确锚点）；没有 `entryId` 时**只在历史完整加载时**才发
+ * `{userIndex}`，否则拒绝并说明——绝不发一个窗口内的假下标（服务端因此会落到错误的 user 消息上）。
+ * @param {any|null} item
+ * @returns {{entryId:string}|{userIndex:number}|null} null = 已 toast 拒绝，调用方直接 return
+ */
+function forkAnchorFor(item) {
+  const anchored = forkAnchorItemFor(item);
+  if (anchored?.entryId) return { entryId: anchored.entryId };
+  if (!anchored) {
+    toast("这条回答之前没有用户消息，无法分叉");
+    return null;
+  }
+  // `userIndex` 是窗口内计数：历史没翻全就等于一个偏小的假下标
+  if (state.historyRaw.length < state.historyTotal) {
+    toast("历史未完整加载，无法定位分叉点（请先向上翻到对话开头）");
+    return null;
+  }
+  const userIndex = userIndexFor(anchored);
+  if (userIndex < 0) {
+    toast("这条回答之前没有用户消息，无法分叉");
+    return null;
+  }
+  return { userIndex };
+}
+
+/**
  * 分叉会话。
  * @param {{id?:string, item?:any|null, clone?:boolean}} [opts]
  *   `id` 缺省 = 当前会话（顶栏 ⋯ 行为不变）；`item` 只能是当前会话里的消息
  *   （`userIndex` 只对本会话有意义）；`clone=false` 且没给 `item` 时无法定位分叉点。
+ *   非 clone 的锚点由 `forkAnchorFor` 决定：优先 `entryId`，`userIndex` 只在历史完整加载时才发。
  * 服务端 `POST /v1/sessions/:id/fork` 走 `requireLive()`：对非当前/非 live 会话会 spawn pi 子进程。
  */
 export async function forkSession({ id = state.sessionId, item = null, clone = false } = {}) {
   if (!id) return;
-  const userIndex = item ? userIndexFor(item) : -1;
-  if (!clone && userIndex < 0) {
-    toast("这条回答之前没有用户消息，无法分叉");
-    return;
-  }
+  const body = clone ? { clone: true } : forkAnchorFor(item);
+  if (!body) return; // `forkAnchorFor` 已经把拒绝理由 toast 出去
   try {
-    const body = clone ? { clone: true } : { userIndex };
     const data = await api(`/v1/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", body });
     if (data?.cancelled) {
       toast("已取消分叉");

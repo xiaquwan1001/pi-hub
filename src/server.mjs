@@ -1134,6 +1134,11 @@ async function exportSessionFile(session, sessionId) {
 /**
  * 分叉 / 克隆（`POST /v1/sessions/:id/fork` 与 `/fork`、`/clone` 命令共用一份逻辑）。
  * fork：从某条 user 消息处分叉（新会话不含该消息，返回其文本供编辑）；clone：复制当前分支到末尾。
+ *
+ * 锚点优先级（docs/PROTOCOL.md「fork」）：`entryId` > `userIndex` > 无锚（旧调用/`/fork` 命令）。
+ * 给了锚就必须解析成功：旧实现解析不出会**静默**退回「最后一条 user 消息」，客户端于是拿到一次
+ * 成功但落点错误的 fork（用户实测「从第一次对话开头直接分叉」，PLAN fork-anchor-r1 §0）——比 400 更坏。
+ * 响应带 `anchor` 告诉客户端实际用了哪一种（`"entryId" | "userIndex" | "lastUser"`，clone 为 `"clone"`）。
  */
 async function forkSession(registry, session, body = {}, onForked = null) {
   const snap = session.snapshot();
@@ -1141,20 +1146,36 @@ async function forkSession(registry, session, body = {}, onForked = null) {
   const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
   const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
   let entryId = null;
+  let anchor;
   let data;
   if (clone) {
     data = await session.command("clone", {});
+    anchor = "clone";
   } else {
-    entryId = typeof body.entryId === "string" && body.entryId ? body.entryId : null;
-    // live 会话的 get_messages 不带 entryId，用 pi 的 get_fork_messages 按序号解析
-    if (!entryId && Number.isInteger(body.userIndex)) {
-      const forkable = await session.command("get_fork_messages").catch(() => null);
+    const hasEntryId = body.entryId !== undefined && body.entryId !== null;
+    const hasUserIndex = body.userIndex !== undefined && body.userIndex !== null;
+    if (hasEntryId) {
+      if (typeof body.entryId !== "string" || !body.entryId) {
+        throw new HttpError(400, `entryId 不是可用的字符串：${JSON.stringify(body.entryId)}`, "fork_anchor_unresolved");
+      }
+      entryId = body.entryId;
+      anchor = "entryId";
+    } else if (hasUserIndex) {
+      // live 会话的 get_messages 不带 entryId，用 pi 的 get_fork_messages 按序号解析
+      const forkable = Number.isInteger(body.userIndex)
+        ? await session.command("get_fork_messages").catch(() => null)
+        : null;
       entryId = forkable?.messages?.[body.userIndex]?.entryId ?? null;
-    }
-    if (!entryId) {
+      if (!entryId) {
+        throw new HttpError(400, `userIndex=${JSON.stringify(body.userIndex)} 在 get_fork_messages 里解析不出 entryId`, "fork_anchor_unresolved");
+      }
+      anchor = "userIndex";
+    } else {
+      // 两个锚都没给 = 旧调用：唯一的兜底，且必须在响应里说清用的是 lastUser。
       entryId = [...history].reverse().find((m) => m.role === "user")?.entryId ?? null;
+      if (!entryId) throw new HttpError(400, "no user message to fork from");
+      anchor = "lastUser";
     }
-    if (!entryId) throw new HttpError(400, "no user message to fork from");
     data = await session.command("fork", { entryId });
   }
   if (data?.cancelled) return { cancelled: true };
@@ -1185,7 +1206,7 @@ async function forkSession(registry, session, body = {}, onForked = null) {
   // 其它客户端的抽屉靠全局 `session_added` 才能知道多了一条 fork 出来的会话
   onForked?.(newId);
   log("fork", oldId, "->", newId);
-  return { cancelled: false, text: data?.text ?? null, session: session.snapshot() };
+  return { cancelled: false, anchor, text: data?.text ?? null, session: session.snapshot() };
 }
 
 /**

@@ -855,7 +855,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "分叉/克隆分支，返回新 session 并广播 session_added"
+      "summary": "分叉/克隆分支（锚点优先 entryId；给了锚却解析不出 → 400 fork_anchor_unresolved，不再静默改锚），返回新 session 并广播 session_added"
     },
     {
       "id": "admin-status",
@@ -1412,6 +1412,12 @@
       "http": 409,
       "status": "stable",
       "summary": "pi 拒收该 prompt/follow-up"
+    },
+    {
+      "code": "fork_anchor_unresolved",
+      "http": 400,
+      "status": "stable",
+      "summary": "`/fork` 明确给了 `entryId`/`userIndex` 但解析不出（服务端不再静默改锚成最后一条 user 消息）"
     },
     {
       "code": "from_not_found",
