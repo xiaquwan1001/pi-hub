@@ -162,6 +162,28 @@ const read = (file) => fs.readFileSync(file, "utf8");
     ),
   );
   check("模板不再硬编码 PI_HUB_PORT=6768", !/^Environment=PI_HUB_PORT=/m.test(template));
+  // PATH 必须与真人 shell 同源（2026-12-14 报项：agent 会话里 adb 退回 34.0.5、dev-lease/host-load 全丢）。
+  // 缺任何一个目录就是一类工具集体失明 ⇒ 逐个点名，删一个就必红（这就是本组断言的牙）。
+  const unitPath = (template.match(/^Environment=PATH=(.*)$/m) ?? [])[1] ?? "";
+  const pathDirs = unitPath.split(":");
+  for (const dir of [
+    "%h/.pi/agent/bin", // spawn pi / slots
+    "%h/.local/opt/adb-guard/bin", // adb 包装器（拒 kill-server、自动补 -s）
+    "%h/.local/opt/platform-tools", // 真 adb 37.x
+    "%h/.local/bin", // dev-lease 等 CLI 真源
+    "%h/bin",
+    "%h/.cargo/bin",
+    "%h/go/bin",
+    "%h/.local/share/fnm",
+    "/usr/bin",
+  ]) {
+    check(`unit PATH 含 ${dir}（与真人 shell 同源）`, pathDirs.includes(dir), unitPath);
+  }
+  check(
+    "unit PATH 不再是把 ~/.pi/agent/bin 直接接系统目录的精简写法",
+    !unitPath.startsWith("%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin"),
+    unitPath,
+  );
 
   const rendered = renderUnit(template, { node: "/opt/node/bin/node", entry: "/opt/hub/bin/pi-hub.mjs", home: "/home/u" });
   check("渲染结果带绝对 node 与入口", rendered.includes("ExecStart=/opt/node/bin/node /opt/hub/bin/pi-hub.mjs serve"));

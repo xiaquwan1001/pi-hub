@@ -21,8 +21,13 @@ Restart=always
 RestartSec=3
 # 停止上限：hub 收到 SIGTERM 会自己断连接并退（3 s 硬闸）；卡住就是真有问题，别让 systemd 干等 90 s
 TimeoutStopSec=15
-# systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上
-Environment=PATH=%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# PATH 必须与**真人 shell**（`systemctl --user show-environment`）同源：hub spawn 的 agent 会话
+# 继承本 unit 的 PATH，少一个目录就是一类工具集体失明。已知踩过的坑（2026-12-14 报项）：
+#   · 没有 %h/.local/bin ⇒ `dev-lease`/`host-load` 直接 No such file or directory；
+#   · 没有 %h/.local/opt/platform-tools ⇒ `adb` 退回 /usr/bin/adb 34.0.5（真机取证读数全错）；
+#   · 没有 %h/.local/opt/adb-guard/bin ⇒ adb-guard（拒 kill-server / 自动补 -s）在 agent 侧失效。
+# systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上。
+Environment=PATH=%h/.pi/agent/bin:%h/.local/opt/adb-guard/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP）写在 hub.env 里，unit 只留注释示例。
 # `-` = 文件不存在也不报错（没跑过 pi-hub install 的机器照样能起）。
 # 写这个文件：`pi-hub install --host … --port …`（0600；改完 systemctl --user restart pi-hub）。
