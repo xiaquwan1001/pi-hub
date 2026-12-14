@@ -1065,11 +1065,17 @@ if (process.argv.includes("--selftest")) {
   check("服务端两条路由都认 hide_empty=1", /isTruthyParam\(url\.searchParams\.get\("hide_empty"\)\)/.test(serverSrc) && (serverSrc.match(/hide_empty/g) ?? []).length >= 4);
   // 2026-12-13（S1F + q）：`total`/`truncated` 现在跟 `matched` 走（`q` 过滤在空会话过滤之后、游标之前），
   // 口径不变——只要 `matched` 是从 `visible` 派生出来的，total 就仍与列表同口径（不带 q 时 matched === visible）。
+  // 2026-12-14（dispatch-r11 S1）：`q` 与游标之间又插了 `cwd` 过滤（`matched` → `scoped`），`total` 改取
+  // 最后一个过滤阶段的长度；两种形状都认（S1 未合入时是 `matched`），判据仍是「过滤全在游标之前、
+  // 每层都从 `visible` 派生」⇒ total 与列表同口径（不带 q/cwd 时 `scoped === visible`）。
+  const totalFrom = serverSrc.match(/return \{ sessions, total: (\w+)\.length, truncated:/);
   check(
     "hide_empty 过滤在 total 之前（total 与列表同口径）",
     /const visible = hideEmpty \? unique\.filter\(\(r\) => !r\.empty\) : unique;/.test(serverSrc) &&
       /const matched = query \? visible\.filter\(\(r\) => matchesSessionQuery\(r, query\)\) : visible;/.test(serverSrc) &&
-      serverSrc.includes("total: matched.length"),
+      Boolean(totalFrom) &&
+      ["matched", "scoped"].includes(totalFrom[1]) &&
+      (totalFrom[1] !== "scoped" || /const scoped = cwd \? matched\.filter\(/.test(serverSrc)),
   );
 }
 
@@ -2630,6 +2636,96 @@ if (process.argv.includes("--selftest")) {
     `${ok ? "PASS" : "FAIL"} SELFTEST 把 drawer.rowLabel( 还原成裸调 rowLabel( ⇒ handoff 行标题断言必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`
       + (applied ? "" : "（替换未命中源码）"),
   );
+}
+
+// ---------- dispatch-r11 W1：点「加载更早」后 DOM 永久停在「加载中…」 ----------
+// 根因（RESEARCH §B，单点非推断）：`loadSessions` 在 `state.sessionsLoadingOlder` **仍为 true** 时
+// 调 `renderDrawer()` —— drawer.js 按该标志写下按钮的 `disabled=true` 与「加载中…」（drawer.js:615-618）；
+// 复位在 finally 尾部且之后不再重画 ⇒ 成功路径的 DOM 永久停在「加载中…」，除非别的路径恰好重画。
+// 判据按 `loadSessions` **函数体**逐步检查（下文按 try / finally 切块，不做全文件 grep）：
+// ①复位必须出现在重画之前；②复位与重画同在 finally 块内 ⇒ 成功之外，失败路径（`api()` 抛错）
+// 也会把按钮文案与 disabled 复位；③try 内不许有无守卫的 `renderDrawer()`（那帧画下的就是「加载中…」）。
+const functionBodyOf = (src, signature) => {
+  const from = src.indexOf(signature);
+  if (from < 0) return "";
+  const to = src.indexOf("\n}\n", from);
+  return to < 0 ? src.slice(from) : src.slice(from, to);
+};
+
+const loadOlderResetChecks = ({ sessionsSrc }) => {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const body = functionBodyOf(sessionsSrc, "export async function loadSessions(");
+  const tryFrom = body.indexOf("  try {");
+  const finallyFrom = body.indexOf("  } finally {");
+  const tryBlock = tryFrom >= 0 && finallyFrom > tryFrom ? body.slice(tryFrom, finallyFrom) : "";
+  const finallyBlock = finallyFrom >= 0 ? body.slice(finallyFrom) : "";
+  add("R11-W1 loadSessions 函数体 + try/finally 块可定位", body.length > 0 && tryBlock.length > 0 && finallyBlock.length > 0);
+  const resetAt = finallyBlock.indexOf("state.sessionsLoadingOlder = false;");
+  const renderAfter = resetAt < 0 ? -1 : finallyBlock.indexOf("renderDrawer();", resetAt);
+  add(
+    "R11-W1 复位与重画同在 finally（成功与失败两条路径都执行）：sessionsLoadingOlder = false 之后有 renderDrawer()",
+    resetAt >= 0 && renderAfter > resetAt,
+    resetAt < 0 ? "finally 里没有复位" : renderAfter < 0 ? "复位之后没有 renderDrawer()" : "",
+  );
+  const tryRenders = tryBlock.match(/^[ \t]*\S.*renderDrawer\(\);$/gm) ?? [];
+  add(
+    "R11-W1 try 内没有无守卫的 renderDrawer()（标志为 true 时画下的就是「加载中…」；非翻页重画带 if (!older) 守卫）",
+    tryRenders.length > 0 && tryRenders.every((line) => line.includes("if (!older) renderDrawer();")),
+    tryRenders.length ? `try 内：${tryRenders.map((line) => line.trim()).join(" | ")}` : "try 内没有任何 renderDrawer()",
+  );
+  add(
+    "R11-W1 游标卡住（mergeSessionPages 后行数未变）保持既有 sessionTruncated = false 行为",
+    body.includes("if (state.sessions.length === before) state.sessionTruncated = false;"),
+  );
+  return results;
+};
+
+for (const result of loadOlderResetChecks({ sessionsSrc: read("web/sessions.js") })) {
+  check(result.name, result.ok, result.detail);
+}
+
+// W1 阴性控制：三条旧形状各改一次 ⇒ 上面这组必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const sessionsSrc = read("web/sessions.js");
+  const resetBlock = "      state.sessionsLoadingOlder = false;\n      renderDrawer();\n";
+  const guarded = "    if (older) {\n" + resetBlock + "    }\n";
+  const controls = [
+    {
+      label: "复位搬回 finally 尾部（= bug 原形状：try 内无守卫 renderDrawer）",
+      mutate: (text) =>
+        text
+          .replace("    if (!older) renderDrawer();", "    renderDrawer();")
+          .replace(guarded, "    if (older) state.sessionsLoadingOlder = false;\n"),
+      needle: "R11-W1 复位与重画同在 finally",
+    },
+    {
+      label: "成功路径删掉 finally 里的 renderDrawer()（只复位不重画）",
+      mutate: (text) =>
+        text.replace(guarded, "    if (older) {\n      state.sessionsLoadingOlder = false;\n    }\n"),
+      needle: "R11-W1 复位与重画同在 finally",
+    },
+    {
+      label: "finally 里把 renderDrawer() 挪到复位之前",
+      mutate: (text) =>
+        text.replace(resetBlock, "      renderDrawer();\n      state.sessionsLoadingOlder = false;\n"),
+      needle: "R11-W1 复位与重画同在 finally",
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(sessionsSrc);
+    const applied = mutated !== sessionsSrc;
+    const results = loadOlderResetChecks({ sessionsSrc: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R11-W1 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

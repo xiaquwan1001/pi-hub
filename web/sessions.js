@@ -135,9 +135,18 @@ export async function loadSessions({ older = false } = {}) {
     if (Array.isArray(liveData?.sessions)) state.liveSessions = liveData.sessions;
     state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
     if (typeof data?.truncated === "boolean") state.sessionTruncated = data.truncated;
-    renderDrawer();
+    // 非翻页（首屏/刷新）在这里重画；翻页的重画与复位在 finally 里同批做，见下。
+    if (!older) renderDrawer();
   } finally {
-    if (older) state.sessionsLoadingOlder = false;
+    // dispatch-r11 W1（用户报的「一直加载中」）：
+    // drawer.js 按 `sessionsLoadingOlder` 写「加载更早」按钮的 `disabled` 与文案（drawer.js:615-618），
+    // 所以复位必须**先于**重画 —— 否则成功后这帧画下的是「加载中…」+ 灰按钮，而复位后再无回流，
+    // DOM 永久停在「加载中…」。放 finally 里 = 成功/失败两条路径都复位并重画：`api()` 抛错时
+    // 连上面那行 `if (!older) renderDrawer()` 都走不到，只能在这里把按钮文案与 disabled 拉回来。
+    if (older) {
+      state.sessionsLoadingOlder = false;
+      renderDrawer();
+    }
   }
 }
 

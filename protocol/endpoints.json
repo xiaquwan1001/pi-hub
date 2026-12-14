@@ -339,7 +339,7 @@
         "cli"
       ],
       "status": "stable",
-      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）；q=会话名/首条用户消息摘要/工作区路径的大小写不敏感子串匹配，只返回命中行（total 只数命中行、truncated=还有命中未返回），与 limit/before/hide_empty 叠加（在 hide_empty 之后、before 游标之前过滤）；q 空或纯空白等价于不带 q，live=1 分支不认 q"
+      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）；q=会话名/首条用户消息摘要/工作区路径的大小写不敏感子串匹配，只返回命中行（total 只数命中行、truncated=还有命中未返回），与 limit/before/hide_empty 叠加（在 hide_empty 之后、before 游标之前过滤）；q 空或纯空白等价于不带 q，live=1 分支不认 q。cwd=按 POSIX 归一化后的工作区路径**精确相等**筛选（与 /v1/workspaces 的分组键同口径，`/w/` 与 `/w` 同组；q 是子串、不能代替它），在 q 之后、before 游标之前过滤⇒ total/truncated 变成该 cwd 口径（客户端据此在每个工作区组内翻页）；cwd 空或纯空白等价于不带 cwd（不抛 400），live=1 分支不认 cwd"
     },
     {
       "id": "sessions-create",

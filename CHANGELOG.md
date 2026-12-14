@@ -5,6 +5,24 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.47.0 — 2026-12-14（`/v1/sessions?cwd=` 组内分页 + web「加载更早」不再卡在加载中）
+
+用户 11:30 截图（dispatch-r11 波 1，计划 `.pi/plans/dispatch-r11/PLAN.md`）。
+
+- **`GET /v1/sessions?cwd=<path>`（只增参数，`protocolVersion` 仍 1）**：先在服务端 trim（空/纯空白 ≡ 不带、不抛 400），
+  再用 `/v1/workspaces` 的同一把尺子做 POSIX 归一化（去尾 `/`、合并 `//`、消 `.`/`..`）后**精确相等**筛选；
+  过滤顺序 `dedupe → hide_empty → q → cwd → before → slice`，`total`/`truncated` 变成**该 cwd 口径**
+  ⇒ 客户端能在每个工作区组内独立翻页。`q` 是子串，**不能**代替 `cwd`（`q=/w` 会连带 `/w2`、`/w/sub`）。
+  验收 `test/session-cwd-page.mjs`（34 条断言 + 三组阴性控制：退化成子串 / 挪到 `before` 之后 / 不归一化尾斜杠，各自实测 19/17/16 条变红）。
+- **web「点加载更早后一直显示加载中」**：`web/sessions.js#loadSessions` 的 `finally` 里复位
+  `sessionsLoadingOlder = false` **之后再** `renderDrawer()`（成功/失败两条路径都回流）。旧形状只在 `try` 成功路径重画，
+  失败/早退时 dom 与 state 分叉 ⇒ 按钮永久 `disabled` + 文案卡在「加载中…」。验收 `web-ui` 新增 4 条断言 + 3 条阴性控制。
+- **文档**：`docs/PROTOCOL.md` sessions 行补 `cwd=` 的归一化/过滤位次口径与已知限制（`cwd` 先 trim，
+  因此真实路径以空格开头/结尾的工作区无法用 `cwd=` 精确命中）；契约 `sessions-list.summary` 同步。
+- 读数：`session-cwd-page` 34 PASS；`web-ui` 563 PASS（`--selftest` 3 条旧形状必红）；`web-render` PASS；
+  `scripts/gate.sh --fast` `FAIL=0 SKIP=0`；`check-protocol --strict` `FAIL=0 WARN=1`（契约 76 / web 36 / android 48）。
+  独立 reviewer **PASS**（P0/P1=0，P2 见 `.pi/plans/dispatch-r11/S1W1-REVIEW.md`）。
+
 ## v0.46.0 — 2026-12-14（web「过程」收成一行，对齐安卓一键省略工作过程）
 
 用户 2026-12-14 11:30（截图）：「web版缺少安卓那种一键省略工作过程，只展示汇报结果的折叠功能，需要添加」。

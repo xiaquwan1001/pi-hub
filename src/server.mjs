@@ -9,7 +9,7 @@ import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, invalidateS
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
-import { aggregateWorkspaces } from "./workspaces.mjs";
+import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -877,6 +877,19 @@ function syncChildSessions(parentFile, parentId, agents) {
 }
 
 /**
+ * `GET /v1/sessions?cwd=` 的过滤值：先 trim（空/纯空白 ⇒ 空串 ⇒ 等价于不带，与 `q` 先例一致，不抛 400），
+ * 再用 `/v1/workspaces` 的同一把尺子做 POSIX 归一化（去尾 `/`、合并 `//`、消 `.`/`..`），
+ * 否则 `/w/` 与 `/w` 会分家、客户端组内翻页会翻到另一组。
+ * @param {unknown} raw URLSearchParams 原始串（没有该参数时是 `null`）
+ * @returns {string} 归一化后的路径；`""` = 不过滤
+ */
+function normalizeSessionCwd(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  return trimmed ? normalizeWorkspacePath(trimmed) : "";
+}
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
@@ -884,10 +897,13 @@ function syncChildSessions(parentFile, parentId, agents) {
  * 网页每次新建工作区会话都会先落一个空文件，用户没真发过话就不该在抽屉里占一行。
  * `query` 是 `normalizeSessionQuery(q)` 的 needle（`null` = 不过滤）：只保留命中的行，
  * 匹配口径见 `sessions-index.matchesSessionQuery`（名 + 首条用户消息摘要 + cwd）。
+ * `cwd` 是 `normalizeSessionCwd` 的结果（`""` = 不过滤）：按 POSIX 归一化后的路径**精确相等**筛选，
+ * 不能退化成上面的子串搜索（`q=/w` 会连带 `/w2`、`/w/sub`），这是客户端「每个工作区组内翻页」的判据。
+ * 过滤顺序固定：dedupe → hideEmpty → query → cwd → before → slice；`total` 与列表同一口径。
  * 结果全局按 `updatedAt` 降序（同 timestamp 用 id 兜底，见 `sortSessionRows`）：
  * 主机侧新建/刚活动的会话必须能把位置顶到前面，不能靠「live 行前插」这种偶然顺序。
  */
-function mergedSessions(registry, { limit, before, hideEmpty = false, query = null } = {}) {
+function mergedSessions(registry, { limit, before, hideEmpty = false, query = null, cwd = "" } = {}) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
@@ -950,16 +966,20 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
   // `q` 过滤在空会话过滤之后、游标之前：`total`/`truncated` 与列表同一口径（都只数命中的行）。
   // 行数据全在 3 s 扫描缓存里（`listSessions` 的快照），命中不重扫目录。
   const matched = query ? visible.filter((r) => matchesSessionQuery(r, query)) : visible;
+  // `cwd` 过滤在 `q` 之后、游标之前：`total`/`truncated` 变成「该工作区口径」，客户端据此在组内翻页。
+  // 两侧都过 POSIX 归一化再比，`/w/`、`/w//.` 与 `/w` 才算同一组（与 /v1/workspaces 的分组键同口径）。
+  // 没有 cwd 的会话（归一化后空串）不会命中任何非空 `cwd`。
+  const scoped = cwd ? matched.filter((r) => normalizeWorkspacePath(r.cwd) === cwd) : matched;
   // 游标对所有行生效（包括未落盘的 live 行），保证「严格小于 updatedAt」
-  const kept = cutoff === null ? matched : matched.filter((r) => Date.parse(r.updatedAt) < cutoff);
+  const kept = cutoff === null ? scoped : scoped.filter((r) => Date.parse(r.updatedAt) < cutoff);
   // 无论是否带 before，都按 cap 截断：否则 `?before=...` 会绕过默认 200（实测曾回 1001 行）
   const sessions = kept.slice(0, cap);
   // 契约（只增字段，向后兼容）：
   //   total     = 去重后的全局会话数（含未落盘的 live 行，不受 limit/before 影响；`hide_empty=1` 时不含空会话；
-  //               带 `q` 时只数命中行）
+  //               带 `q` 时只数命中行；带 `cwd` 时只数该工作区的行）
   //   truncated = 已加载窗口之外还有会话（total > 本次返回条数）
   // 客户端据此显示「列表被截断」，并用返回最后一行的 updatedAt 当 `before` 游标继续翻。
-  return { sessions, total: matched.length, truncated: matched.length > sessions.length };
+  return { sessions, total: scoped.length, truncated: scoped.length > sessions.length };
 }
 
 async function resolveTarget(registry, sessionId) {
@@ -1871,12 +1891,15 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }
 
-      // GET /v1/sessions?limit=&before=[&hide_empty=1][&q=]
+      // GET /v1/sessions?limit=&before=[&hide_empty=1][&q=][&cwd=]
       // GET | /v1/sessions?limit=&before=&hide_empty=1
       // `hide_empty=1`（网页用）：不列「没真的聊过」的空会话（无 message 记录、未命名），
       // `total`/`truncated` 与列表同口径；不带这个参数时行为与以前一字不变（老客户端不受影响）。
       // `q`（只增参数）：会话名 + 首条用户消息摘要 + 工作区路径的大小写不敏感子串搜索，与
       // `limit`/`before`/`hide_empty` 叠加；空/纯空白与不带 `q` 等价（响应逐字段相同）。
+      // `cwd`（只增参数）：POSIX 归一化后**精确相等**的工作区筛选（不能用 `q` 代替，它是子串），
+      // 在 `q` 之后、`before` 游标之前过滤 ⇒ `total`/`truncated` 变成该工作区口径，
+      // 客户端据此做「每个工作区组内加载更早会话」；空/纯空白与不带 `cwd` 等价（不抛 400）。
       if (method === "GET" && url.pathname === "/v1/sessions") {
         const limitParam = url.searchParams.get("limit");
         const limit = limitParam === null ? undefined : Number(limitParam);
@@ -1885,7 +1908,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         }
         const hideEmpty = isTruthyParam(url.searchParams.get("hide_empty"));
         const query = normalizeSessionQuery(url.searchParams.get("q"));
-        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty, query });
+        const cwd = normalizeSessionCwd(url.searchParams.get("cwd"));
+        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty, query, cwd });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
 
