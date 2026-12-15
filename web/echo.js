@@ -30,8 +30,21 @@ const normText = (value) => String(value ?? "").trim();
  * @param {string} text 与 POST body 同一份正文（含 `[附件] <路径>` 行）
  * @param {string} [ts] 本地时钟的 ISO 串（只用于时间窗，不参与对齐）
  */
+let liveUserSeq = 0;
+
+/**
+ * live user 项的**稳定身份**（轮 key 用，`process-group.js#turnKeyOf`）：历史项有 `entryId`，
+ * 而 live 项没有 —— 以前退回「它在 items 里的下标（`idx:<start>`）」，一旦 prepend 更早历史，
+ * 下标整体平移 ⇒ 正在流式那一轮的组 key 变了 ⇒ 用户收起的组被 auto 重新展开、折叠记忆也失配
+ * （复核 P2-3 登记债）。给一个创建时就定死、重画/平移都不变的 key。
+ */
+export function nextLiveUserKey() {
+  liveUserSeq += 1;
+  return `u:live:${liveUserSeq}:${Date.now()}`;
+}
+
 export function optimisticUserItem(text, ts = new Date().toISOString()) {
-  return { role: "user", text: text ?? "", ts, el: null, refs: null, live: true, pending: true };
+  return { role: "user", key: nextLiveUserKey(), text: text ?? "", ts, el: null, refs: null, live: true, pending: true };
 }
 
 /**

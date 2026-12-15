@@ -1597,6 +1597,37 @@ if (SELFTEST) {
 }
 
 
+// ---------- 复核 P2-3（登记债）：live 轮的身份键不随 prepend 平移 ----------
+{
+  const { turnKeyOf } = await import("../web/process-group.js");
+  const liveUser = { role: "user", key: "u:live:7:1734000000000", text: "在流式那一轮的提问", live: true };
+  const liveAssistant = { role: "assistant", key: "m:1", blocks: [], streaming: true, live: true };
+  const older = [
+    { role: "user", entryId: "h-u0", text: "更早一问" },
+    { role: "assistant", entryId: "h-a0", blocks: [] },
+  ];
+  const before = [liveUser, liveAssistant];
+  const after = older.concat([liveUser, liveAssistant]);
+  check("turnKeyOf：live user 带 key ⇒ 轮 key 就是它（不是 idx:0）",
+    turnKeyOf(before, liveAssistant) === liveUser.key && !turnKeyOf(before, liveAssistant).startsWith("idx:"),
+    turnKeyOf(before, liveAssistant));
+  check("turnKeyOf：prepend 更早历史后（下标平移 2）轮 key 不变",
+    turnKeyOf(after, liveAssistant) === turnKeyOf(before, liveAssistant),
+    `${turnKeyOf(before, liveAssistant)} -> ${turnKeyOf(after, liveAssistant)}`);
+  {
+    const hUser = { role: "user", entryId: "h-u0" };
+    const hAssistant = { role: "assistant", blocks: [] };
+    const nUser = { role: "user" };
+    const nAssistant = { role: "assistant" };
+    check("turnKeyOf：历史项仍用 entryId；无 key 无 entryId 才退回 idx（老数据兜底）",
+      turnKeyOf([hUser, hAssistant], hAssistant) === "h-u0" && turnKeyOf([nUser, nAssistant], nAssistant) === "idx:0");
+  }
+  const echo = await import("../web/echo.js");
+  const a = echo.optimisticUserItem("一"), b = echo.optimisticUserItem("二");
+  check("optimisticUserItem 带稳定 key（两次发送不同）", Boolean(a.key) && Boolean(b.key) && a.key !== b.key, `${a.key} vs ${b.key}`);
+  check("live user key 不依赖下标（key 里不出现 idx:）", !String(a.key).includes("idx:"));
+}
+
 // ---------- web-scroll-anchor-r1（S7）：阅读锚 / 跟随闸 / 折叠补偿的纯函数矩阵 ----------
 // 语义对照安卓 `ReadAnchor.kt#anchorAction` / `ExpandAnchor.kt#expandCompensation|convergeCompensation`。
 // 同一份断言既跑真实现，也在 `--selftest` 里跑两种旧形状（必红）。

@@ -1677,10 +1677,12 @@ body.creating-session .group-new {
   position: relative;
   border-top: 1px solid var(--line);
   background: var(--bg-soft);
-  padding: 8px 10px calc(8px + var(--safe-bottom));
+  /* 纵向内边距 8→5px（-6px 全给正文区）：G1 棘轮 0.85 的实测余量只有 0.002（0.852），
+     一点给真悬浮腾出的余量由 composer 上下各让 3px 补回来。 */
+  padding: 5px 10px calc(5px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* 命令补全浮层：悬在输入区上方（不撑动布局） */

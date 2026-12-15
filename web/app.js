@@ -12,7 +12,7 @@ import * as panels from "./panels.js";
 import * as actions from "./actions.js";
 import * as dialogs from "./dialogs.js";
 import { draftKeyOf } from "./compose.js";
-import { planUserEcho } from "./echo.js";
+import { nextLiveUserKey, planUserEcho } from "./echo.js";
 import { insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
 import { applySessionDeleted } from "./session-delete.js";
 
@@ -37,7 +37,7 @@ export function handleEvent(ev) {
         // 服务端 ts 才是这条消息的真时间（乐观气泡用的是本地时钟，只用于时间窗）
         item.ts = ev.ts;
       } else {
-        state.items.push({ role: "user", text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
+        state.items.push({ role: "user", key: nextLiveUserKey(), text: ev.text ?? "", ts: ev.ts, el: null, refs: null, live: true });
         messages.appendItemEl(state.items[state.items.length - 1]);
       }
       // 刚建的空会话被抽屉隐了（服务端 `hide_empty=1`）：第一条消息落地就重拉一次列表，

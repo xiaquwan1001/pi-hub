@@ -93,12 +93,24 @@ export function refreshProcessGroupHeader(el, { foldedAll = false } = {}) {
 /**
  * 渲染项数组里某一条所属的一**轮**（口径 = 安卓 `buildDisplayItems` 的 `turnKey`）：
  * 往前回到最近的 `user` 条目、往后到下一个 `user` 之前；轮 key = 轮首 user 的身份
- * （历史项有 `entryId`，live user 项没有身份 ⇒ 退回它在 `items` 里的下标；两者在一轮内都稳定）。
+ * （历史项有 `entryId`；live user 项现在带创建时定死的 `key`（`echo.js#nextLiveUserKey`），
+ * 不再退回「下标」—— prepend 更早历史会让下标整体平移、组 key 跟着变（复核 P2-3 登记债））。
  * 组 key 只认「哪一轮 + 轮内序号」，所以正文/工具再怎么增减都不会换 key。
  * @param {Array<any>} items
  * @param {any} item
  * @returns {{items:Array<any>, key:string}}
  */
+/** 只算「这一轮的身份 key」（纯函数，供 `test/web-model.mjs` 断言；越界/坏入参不抛）。 */
+export function turnKeyOf(items, item) {
+  const list = Array.isArray(items) ? items : [];
+  const index = list.indexOf(item);
+  if (index < 0) return "";
+  let start = index;
+  while (start > 0 && list[start]?.role !== "user") start -= 1;
+  const head = list[start]?.role === "user" ? list[start] : null;
+  return String(head?.key ?? head?.entryId ?? `idx:${start}`);
+}
+
 function turnOf(items, item) {
   const list = Array.isArray(items) ? items : [];
   const index = list.indexOf(item);
@@ -107,8 +119,7 @@ function turnOf(items, item) {
   while (start > 0 && list[start]?.role !== "user") start -= 1;
   let end = start + 1;
   while (end < list.length && list[end]?.role !== "user") end += 1;
-  const head = list[start]?.role === "user" ? list[start] : null;
-  return { items: list.slice(start, end), key: String(head?.key ?? head?.entryId ?? `idx:${start}`) };
+  return { items: list.slice(start, end), key: turnKeyOf(list, item) };
 }
 
 /**
