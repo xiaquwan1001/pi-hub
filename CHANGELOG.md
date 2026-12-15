@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.54.0 — 2026-12-15（attach 去重 + 过程组不反复折叠 + 回滚改原地换叶 + 搜索一键清空）
+
+> 计划：`.pi/plans/suite-followup-r1/PLAN.md`、`.pi/plans/process-group-fold-r1/PLAN.md`、`.pi/plans/hub-rewind-tree-r1/PLAN.md`、`.pi/plans/search-clear-r1/PLAN.md`（零协议变更，协议包仍 1.4.1）。
+
+- **attach 记录去重（R2）**：`src/attached-session.mjs#emitRecord` 按 `rec.id` 做有界 FIFO 记账（`ATTACH_EMITTED_MAX=4096`），重同步/重读不再重发同一 message（不 emit、不推进 turnIndex/messageIndex/messageCount/state）；无 `rec.id` 旧记录保持旧行为；`test/owner-attach.mjs` 新增 5 用例（52 passed）。
+- **web 过程组流式不再反复折叠/展开**：组级 auto 改 `turnGroupAuto({hasStreamingItem,isTailTurn,sessionStreaming})`（`web/model-view.js`）+ `hooks.turnRunning`，末轮跨 message/工具段保持展开、仅在 `settled` 收敛一次；块级思考/工具卡加 `latchAutoShown` 自动展开闩锁（跑完/定稿不再自动收）；`settled` 先 `setStreamingUi(false)` 再 `patchItem`；用户折叠/收起本轮/收起全部优先级不变。`test/web-render.mjs` 新场景 N + selftest 旧形状必红。
+- **回滚/回滚并编辑改回「同会话原地换叶」**：新增 hub 扩展 `extensions/hub-tree.js`（`/hub-rewind <entryId>` → `ctx.navigateTree(entryId,{summarize:false})`），builtin `/tree <entryId>` 落地（不换 session id/文件、不写 lineage、不广播 session_added；显式分叉仍走 `/fork`）；`/history` 对 live 会话按 `get_entries` 活动路径回溯（`activeHistoryMessages`，根回滚 leaf==null 返回空历史，attach 回 409 `attached_read_only`）；web 回滚刷新丢 `live:true` 旧项（`renderHistoryPreservingLive({keepLive:false})`）；`EditResend` 失败回填语义保留。
+- **fork 子代理血缘**：`src/subagent-runs.mjs` 归属接受当前会话及祖先链（`parentSession` + `hubParentOf`），`childSessionOf` 允许祖先 sessionRoot（越界仍拒）；`forkSession` 有活跃子代理时先返 409 `busy` + hint（避免 pi-subagents `session_before_fork` 确认框 30s 超时）；新增 `test/rewind-tree.mjs`/`test/history-tree.mjs`/`test/subagents-fork-lineage.mjs`。
+- **搜索一键清空（web）**：`#session-search` 旁增 `#btn-search-clear`（`aria-label/title="清空搜索"`，仅非空可见），点击清值 + `state.search=""` + `olderBannerDismissed=false` + `renderDrawer()` + `scheduleSearchBackfill()` + 回焦；隐藏 webkit 原生 cancel；`searchClearVisible` 纯函数 + 场景 SC。
+- **P2 清理**：删死状态 `searchTotal`；`sessionTruncated` D4 注释留痕；组尾计数未知显示「加载更早会话」；`workspaceOlderLabel(0)` 显示「加载更早工作区」；`package.json#files` 增 `extensions`；`.pi/plans/hub-gaps/gate.sh` A2 允许根依赖 `pi-hub-protocol`。
+- **门**：hub `gate --fast`、`hub-gaps --all`、`rewind-tree --selftest`、`web-rewind --selftest`、各 lane 门与独立 reviewer 复核均 PASS（P0/P1=0）。
+
 ## v0.53.0 — 2026-12-15（web 抽屉分页下沉 + 缓存口径修复 + 排队撤回）
 
 > 计划：`.pi/plans/dispatch-r11/PLAN.md`（波 2 W2 + 波 3 W4）。
