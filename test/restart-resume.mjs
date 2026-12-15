@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// K3 重启续接（ops-stability-r1 lane V）：意图 / TTL / 开关三源 / 只 registry.open（0 次 prompt）。
+// K3 重启续接（ops-stability-r1 lane V）：意图 / TTL / 开关三源 / open + 重建后投一条继续系统提示。
 // 纯函数 + 注入 registry 的 AdminControl；不 spawn 真进程、不碰真配置目录。
 import fs from "node:fs";
 import os from "node:os";
@@ -49,10 +49,12 @@ function makeControl({ configDir, now = () => fixedNow, env = {} } = {}) {
     list: () => LIVE.map((s) => ({ ...s })),
     open: async (item) => {
       opened.push(item.id);
-      return { id: item.id };
-    },
-    prompt: async (...args) => {
-      prompts.push(args);
+      return {
+        id: item.id,
+        command: async (type, payload) => {
+          prompts.push({ id: item.id, type, payload });
+        },
+      };
     },
   };
   const control = new AdminControl({
@@ -127,7 +129,11 @@ function writeSnapshot(configDir, snapshot) {
   check("有意图时快照 intent=restart", snap.intent === "restart", snap.intent);
   const ready = await control.markReady({ startedAt: new Date(fixedNow).toISOString(), host: "127.0.0.1", port: 6768 });
   check("开关开 → 恢复 2 个会话", ready.resume === true && ready.resumed === 2 && opened.length === 2, `resumed=${ready.resumed} opened=${opened.length}`);
-  check("恢复只 open，绝不 prompt（0 次）", prompts.length === 0, String(prompts.length));
+  check(
+    "每个 resumed 会话收到 1 条继续系统提示（【pi:restart:resume】+「继续」）",
+    prompts.length === 2 && prompts.every((p) => p.type === "prompt" && p.payload.message.includes("【pi:restart:resume】") && p.payload.message.includes("继续")),
+    JSON.stringify(prompts.map((p) => [p.id, p.type])),
+  );
   check("意图文件消费后删除", readRestartIntent(dir) === null);
 }
 

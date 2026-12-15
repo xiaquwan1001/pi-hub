@@ -12,25 +12,18 @@ import {
   turnModelLabel,
   turnTails,
   turnUsageText,
+  planReplayText,
 } from "./model.js";
-// 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
 // web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
 import { blockFoldKey, latchAutoShown, rememberFold, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
-// 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
-// 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
+// 一轮过程组（process-group.js）/ 附件卡片（attachments.js）/ 滚动锚（scroll-anchor.js）/ 收起本轮（run-fold.js）。
 import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
-// 2026-12-14（PLAN web-attachments-r1）：用户正文尾部的 `[附件] <path>` 尾注 → 气泡**之上**的附件卡片。
-// 剥尾注的纯函数与卡片/预览面板都住在叶子模块 attachments.js，这里只把正文换成剥后的那份。
 import { syncUserAttachments } from "./attachments.js";
-// 2026-12-14（PLAN web-scroll-anchor-r1）：阅读锚 / 折叠补偿的决策与测量住叶子模块 scroll-anchor.js，
-// 这里只在「内容真的变了」的两个入口包一层：patchItem 前的记锚、toggle 的开合（bindFoldToggles）。
 import { beginAnchorBatch, beginAnchorWrite, bindReadAnchor, compensateFold, endAnchorBatch } from "./scroll-anchor.js";
-// mobile-ux-r1 F2：I-5「收起本轮」侧边 pill 的显隐/折叠动作住叶子模块 run-fold.js（messages.js 只按渲染帧刷新）。
 import { bindRunFold, refreshRunFoldRow } from "./run-fold.js";
 
-// 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
-// 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
+// 上行回调（打破 import 环）：由 app.js 在 boot() 之前用 link() 注入。
 let drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
@@ -68,10 +61,13 @@ function liveKey(ev) {
 export function ensureAssistant(ev) {
   const key = liveKey(ev);
   if (key) {
-    const hit = state.byKey.get(key);
-    if (hit) return hit;
+    // 历史项（blocksToItems）也带同一把身份键：刷新/重进流式会话后，live 增量续接同一条消息，不另起一条。
+    const hit = state.byKey.get(key) ?? state.items.find((it) => it.key === key) ?? null;
+    if (hit) {
+      state.byKey.set(key, hit);
+      return hit;
+    }
   } else {
-    // 老服务端不带三元组：只能挂到最后一条 assistant 上（新服务端不会走这条路）
     const last = lastAssistant();
     if (last) return last;
   }
@@ -98,7 +94,8 @@ export function ensureAssistant(ev) {
 
 /** 在 item.blocks 里 upsert 一个文本块（思考/正文）：同一 `kind:index` 只有一块；缺 index 就按到达序追加。 */
 function upsertTextBlock(item, kind, blockIndex, text, { append = false } = {}) {
-  const index = Number.isFinite(blockIndex) ? blockIndex : item.blocks.filter((b) => b.kind === kind).length;
+  const same = item.blocks.filter((b) => b.kind === kind);
+  const index = Number.isFinite(blockIndex) ? blockIndex : (same.length ? same[same.length - 1].index : 0);
   const key = `${kind}:${index}`;
   let block = item.blocks.find((b) => b.key === key);
   if (!block) {
@@ -109,14 +106,26 @@ function upsertTextBlock(item, kind, blockIndex, text, { append = false } = {}) 
   return block;
 }
 
-/**
- * 思考/正文类事件 → 这条 message 的条目 + 对应块的一次写入。
- * `append=true` 是流式增量，否则是收尾的整段文本；返回 item 供调用方节流/立即渲染。
- */
+/** 思考/正文类事件 → 条目 + 块的一次写入；`append=true` 是流式增量，否则整段覆盖。 */
 export function textEvent(ev, kind, value, append = false) {
   const item = ensureAssistant(ev);
   upsertTextBlock(item, kind, ev.blockIndex, value ?? "", { append });
   return item;
+}
+
+/** SSE 首连回放帧 → 已有历史项：把重放文本按 `mergeStreamText` 合并进历史块（前缀不丢不重），有变化才重渲。 */
+export function applyReplayText(item, events) {
+  const edits = planReplayText(item.blocks, events);
+  for (const edit of edits) {
+    let block = item.blocks.find((b) => b.key === edit.key);
+    if (!block) {
+      block = { kind: edit.kind, index: edit.index, seq: item.blocks.length, key: edit.key, text: "" };
+      item.blocks.push(block);
+    }
+    block.text = edit.text;
+  }
+  if (edits.length) patchItem(item);
+  return edits.length;
 }
 
 /** 定稿整段文本写回对应块。**只在同类最多一块时**写：多块同类时定稿文本是聚合串，塞进去会渲染出重复正文。 */
@@ -339,7 +348,7 @@ function buildItemEl(item) {
 
   const blocks = document.createElement("div");
   blocks.className = "msg-blocks";
-  // 竖排 + 6px 间距（与 .msg 的 gap 同值）：块顺序完全由数据决定，不再有固定槽位
+  // 竖排 + 6px 间距：块顺序完全由数据决定，不再有固定槽位
   blocks.style.display = "flex";
   blocks.style.flexDirection = "column";
   blocks.style.gap = "6px";
@@ -347,10 +356,8 @@ function buildItemEl(item) {
   const meta = document.createElement("div");
   meta.className = "meta";
 
-  // 不再有常显操作行（`.msg-actions`）：复制/分叉/用量走气泡上的右键 / 长按上下文菜单
   wrap.append(blocks, meta);
   item.refs = { blocks, meta };
-  // 整屏重画后旧块元素已脱离文档：清掉元素引用，让 patchItem 重新造（块数据留在 item.blocks 上）
   for (const block of item.blocks ?? []) {
     block.el = null;
     block.refs = null;
@@ -385,8 +392,7 @@ export function schedulePatch(item) {
   if (!item || item.flushTimer) return;
   item.flushTimer = setTimeout(() => {
     item.flushTimer = null;
-    // 流式增量只是「同一个气泡变长」：**不**动 scrollTop（R4 抖动根因）；
-    // 用户的焦点就停在原位，新内容在下方追加，不会被每帧顶上去。
+    // 流式增量只是同一个气泡变长：不动 scrollTop（R4 抖动根因），焦点停在原位。
     patchItem(item);
   }, DELTA_FLUSH_MS);
 }
@@ -398,16 +404,11 @@ export function flushPatch(item) {
     item.flushTimer = null;
   }
   patchItem(item);
-  // 只有终止事件（text_end / assistant_message / settled / turn_end）会走 flushPatch：
-  // 在这里同步「每轮操作行」的挂载/摘除，流式增量（schedulePatch）不做整表扫描。
+  // 只有终止事件会走 flushPatch：在这里同步每轮操作行的挂载/摘除。
   syncTurnActions();
 }
 
-/**
- * 每轮回答末尾的直达按键（对齐安卓 `TurnActions.kt#ReplyQuickActions`）：宿主 = 一轮最后一条定稿的
- * assistant（`turnTails`），本轮无正文时只留回滚与分叉。**分叉 / 回滚只在这里出现**（2026-12-13 用户：
- * 「他们应该只在每一个调用的末尾出现」），顶栏操作条不再常驻这两颗键。键序同安卓：复制/朗读/用量/分叉/回滚。
- */
+/** 每轮回答末尾的直达按键（对齐安卓 ReplyQuickActions）：分叉/回滚只在这里出现；键序同安卓。 */
 const TURN_ACTION_DEFS = [
   { act: "copy", label: "复制", title: "复制这条回答全文" },
   { act: "speak", label: "朗读", title: "朗读 / 停止（浏览器 TTS）" },
@@ -447,8 +448,7 @@ export function syncTurnActions() {
       refs.actions = row;
       item.el.append(row);
     }
-    // 正文为空（abort 空回答 / 只跑了工具）时复制与朗读没有意义，回滚改叫「撤回本轮」：
-    // 用户报的就是这个——中断后的空轮没任何按键，撤不回去。
+    // 正文为空（abort 空回答 / 只跑了工具）时复制与朗读没有意义，回滚改叫「撤回本轮」。
     const hasText = Boolean(String(item.text ?? "").trim());
     for (const act of ["copy", "speak"]) {
       const btn = refs.actions.querySelector(`[data-act="${act}"]`);

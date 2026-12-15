@@ -69,3 +69,22 @@ export function planUserEcho(items, ev, { nowMs = Date.now(), windowMs = USER_EC
   }
   return { action: "append" };
 }
+
+
+/**
+ * 撤回排队消息时找要摘掉的乐观气泡：`role==="user" && pending===true && queued===true && text 匹配`，
+ * 从后往前找最近一条（同文本多条排队按后进先出摘一条；非 queued / 已确认气泡绝不动）。
+ * @param {Array<any>} items
+ * @param {string} text
+ * @returns {number} 下标，找不到 = -1
+ */
+export function queuedEchoIndex(items, text) {
+  const list = Array.isArray(items) ? items : [];
+  const target = normText(text);
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    if (item?.role !== "user" || item.pending !== true || item.queued !== true) continue;
+    if (normText(item.text) === target) return index;
+  }
+  return -1;
+}

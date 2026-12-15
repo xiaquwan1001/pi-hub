@@ -123,13 +123,23 @@ export function firstRunGuide(reach) {
   };
 }
 
-// ---------- pi 内置斜杠命令（native-slash-r1）----------
-// 这些命令由服务端 `/v1/sessions/:id/command` 执行，**不是**发给模型的普通消息；
-// 判定条件见 PLAN §1.3：去空白后以 `/` 开头、首 token 命中 `source === "builtin"` 的 name/alias。
+// ---------- 斜杠命令路由 + 子命令补全（native-slash-r1 / slash-subcommand-r1）----------
+// 内置命令（source:"builtin"）与插件命令（source:"extension"）都由服务端
+// `/v1/sessions/:id/command` 执行，**不是**发给模型的普通消息；prompt 模板 / skill / 未知 `/xxx`
+// 仍返回 null（照旧走 `/prompt`，不误拦）。
+
+function slashCommandName(cmd) {
+  return String(cmd?.name ?? "").replace(/^\/+/, "").toLowerCase();
+}
+
+function slashNameMatches(cmd, name) {
+  if (slashCommandName(cmd) === name) return true;
+  return Array.isArray(cmd?.aliases) && cmd.aliases.some((a) => String(a).toLowerCase() === name);
+}
 
 /**
  * `text` → `null` 或 `{name, args, cmd}`。
- * `commands` 是 `GET /v1/commands` 的合并表：没有 builtin 行（老服务端 / 拉取失败）时一律 null，
+ * `commands` 是 `GET /v1/commands` 的合并表：老服务端（没有对应行）/ 拉取失败时一律 null，
  * 客户端于是照旧走 `/prompt`，不会把 `/xxx` 文本误拦成命令。
  */
 export function parseNativeSlash(text, commands = []) {
@@ -138,14 +148,12 @@ export function parseNativeSlash(text, commands = []) {
   const tokens = trimmed.split(/\s+/);
   const name = tokens[0].slice(1).toLowerCase();
   if (!name) return null;
-  const cmd = (commands ?? []).find(
-    (c) =>
-      c?.source === "builtin" &&
-      (String(c.name ?? "").toLowerCase() === name ||
-        (Array.isArray(c.aliases) ? c.aliases : []).some((a) => String(a).toLowerCase() === name)),
-  );
+  const rows = Array.isArray(commands) ? commands : [];
+  const find = (predicate) =>
+    rows.find((c) => c && typeof c === "object" && predicate(c) && slashNameMatches(c, name));
+  const cmd = find((c) => c.source === "builtin") || find((c) => c.source === "extension");
   if (!cmd) return null;
-  return { name: cmd.name, args: tokens.slice(1).join(" "), cmd };
+  return { name: slashCommandName(cmd), args: tokens.slice(1).join(" "), cmd };
 }
 
 /** 路由决策：null = 走原 `/prompt`；否则 `{kind:"command"|"unsupported", parsed}`。 */
@@ -162,6 +170,71 @@ export function slashCandidates(commands = [], needle = "", limit = 8) {
     .filter((c) => c && c.supported !== false)
     .filter((c) => String(c.name ?? "").replace(/^\//, "").toLowerCase().includes(q))
     .slice(0, limit);
+}
+
+/**
+ * 参数候选（子命令）：`cmd.subcommands` 由服务端 `/v1/commands` 只增字段透出。
+ * 前缀匹配；0 条 / 缺字段 / 非数组 / 坏条目（空串、含空白、非字符串 value）一律跳过并返回 [],
+ * 不抛错。返回项带 `kind:"argument"`，供补全浮层与 applySlash 区分「补命令名」还是「补子命令」。
+ */
+export function slashArgumentCandidates(cmd, prefix = "", limit = 8) {
+  const q = String(prefix ?? "").toLowerCase();
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 8;
+  const raw = Array.isArray(cmd?.subcommands) ? cmd.subcommands : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const value =
+      typeof item === "string" ? item : item && typeof item === "object" && typeof item.value === "string" ? item.value : "";
+    const clean = value.trim();
+    if (!clean || /\s/.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    if (q && !key.startsWith(q)) continue;
+    seen.add(key);
+    const description =
+      item && typeof item === "object" && typeof item.description === "string" ? item.description : "";
+    out.push({
+      kind: "argument",
+      command: slashCommandName(cmd),
+      value: clean,
+      description,
+      source: cmd?.source ?? null,
+    });
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+/**
+ * 光标前的补全上下文：`null` / `{kind:"command", needle, from, to}` /
+ * `{kind:"argument", command, cmd, prefix, from, to}`。
+ * 命令名只认行首或空白后的 `/`；参数上下文只认「命令名 + 空白 + 第一个参数前缀」，
+ * 已进入后续参数（`/auto on more`）不再弹子命令候选。命令必须在命令表里（builtin/extension）。
+ */
+export function slashCompletionAt(text, caret, commands = []) {
+  const value = String(text ?? "");
+  const pos = Number.isFinite(caret) ? Math.max(0, Math.min(Math.trunc(caret), value.length)) : value.length;
+  const head = value.slice(0, pos);
+  const cmdMatch = /(^|\s)\/([A-Za-z0-9_:.-]*)$/.exec(head);
+  if (cmdMatch) {
+    const needle = cmdMatch[2];
+    return { kind: "command", needle, from: pos - needle.length - 1, to: pos };
+  }
+  const argMatch = /(^|\s)\/([A-Za-z0-9_:.-]+)[ \t]+([^\s]*)$/.exec(head);
+  if (!argMatch) return null;
+  const name = argMatch[2].toLowerCase();
+  const rows = Array.isArray(commands) ? commands : [];
+  const cmd = rows.find(
+    (c) =>
+      c &&
+      typeof c === "object" &&
+      (c.source === "builtin" || c.source === "extension") &&
+      slashNameMatches(c, name),
+  );
+  if (!cmd) return null;
+  const prefix = argMatch[3] ?? "";
+  return { kind: "argument", command: slashCommandName(cmd), cmd, prefix, from: pos - prefix.length, to: pos };
 }
 
 /** 候选右侧的来源文案（builtin 是「内置」，其余沿用服务端 source）。 */

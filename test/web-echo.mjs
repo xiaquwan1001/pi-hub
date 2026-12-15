@@ -12,6 +12,7 @@ import {
   USER_ECHO_WINDOW_MS,
   optimisticUserItem,
   planUserEcho,
+  queuedEchoIndex,
 } from "../web/echo.js";
 
 let failures = 0;
@@ -107,6 +108,23 @@ const ev = (text, source) => ({ type: "user_message", text, ts: at(0), ...(sourc
   for (let i = 0; i < USER_ECHO_SCAN_MAX + 5; i += 1) items.push({ role: "assistant", blocks: [], text: `r${i}` });
   items[0] = optimisticUserItem("很久以前的同一句", at(1_000));
   check("早于最近 200 条的乐观气泡不再认领（扫描截断）", planUserEcho(items, ev("很久以前的同一句"), { nowMs: NOW }).action === "append");
+}
+
+// ---------- 8) 撤回排队：只摘 queued 乐观气泡（同文本后进先出，一次一条） ----------
+{
+  const q = (text) => ({ role: "user", text, pending: true, queued: true, el: null, refs: null });
+  const plain = { role: "user", text: "x", pending: true, el: null, refs: null };
+  const items1 = [q("x"), plain, q("x")];
+  const i1 = queuedEchoIndex(items1, "x");
+  check("queuedEchoIndex：同文本多条取最近一条 queued", i1 === 2);
+  items1.splice(i1, 1);
+  check("queuedEchoIndex：摘一条后仍能找到另一条 queued（非 queued 不动）", queuedEchoIndex(items1, "x") === 0 && queuedEchoIndex(items1, "y") === -1);
+  items1.splice(0, 1);
+  check("queuedEchoIndex：剩下非 queued 乐观气泡不再被摘", queuedEchoIndex(items1, "x") === -1);
+  check("queuedEchoIndex：坏入参不抛", queuedEchoIndex(null, "x") === -1 && queuedEchoIndex([], "x") === -1);
+  // 阴性对照：不检查 queued 标记会误摘普通乐观气泡
+  const noFlag = (list, text) => { for (let i=list.length-1;i>=0;i-=1) if (list[i]?.pending===true && String(list[i].text).trim()===String(text).trim()) return i; return -1; };
+  check("阴性对照：不检查 queued 会误摘非排队乐观气泡", noFlag([plain], "x") === 0 && queuedEchoIndex([plain], "x") === -1);
 }
 
 console.log(failures === 0 ? "\nWEB-ECHO: OK" : `\nWEB-ECHO: ${failures} FAIL`);

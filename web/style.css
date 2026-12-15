@@ -1333,6 +1333,13 @@ body.creating-session .group-new {
   border-radius: 0;
 }
 
+/* 过程组内展开态：思考正文与工具正文统一上下虚线分隔（process-stats-dividers-r1） */
+.process-group-body > .thinking-block > .thinking-body,
+.process-group-body > .tool-card > .tool-body {
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
+}
+
 /* 思考 / 工具 */
 .thinking-block {
   border: 1px dashed var(--line);

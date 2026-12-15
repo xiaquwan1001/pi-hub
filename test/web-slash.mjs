@@ -50,8 +50,8 @@ check("扩展命令（skill/prompt）→ null", parseNativeSlash("/skill:review 
 check("普通文本 / 单独斜杠 → null", parseNativeSlash("hello /model", COMMANDS) === null && parseNativeSlash("/", COMMANDS) === null);
 check("非字符串 → null", parseNativeSlash(null, COMMANDS) === null && parseNativeSlash(undefined, COMMANDS) === null);
 check(
-  "坏样本：把 builtin 行改成 source=extension 后解析必须为 null",
-  parseNativeSlash("/compact", [{ ...COMMANDS[1], source: "extension" }]) === null,
+  "坏样本：把 builtin 行改成 source=prompt 后解析必须为 null（扩展命令现走斜杠命令路由，见 web-model）",
+  parseNativeSlash("/compact", [{ ...COMMANDS[1], source: "prompt" }]) === null,
 );
 
 // ---------- 路由决策 ----------

@@ -9,8 +9,8 @@
  *   · 后台刷新注入 spawnImpl（只记录，不真的起 node）。
  * `PI_HUB_CONFIG_DIR` 在 import 业务模块之前就指向临时目录，避免 config.mjs 读真实配置。
  *
- * `--selftest`（形状照 `test/session-cwd-page.mjs`）：把 `src/` 复制到 tmp 后打 5 组坏补丁
- * （去掉 ack 读取 / 吞掉空 rows 兜底行 / prompt 顺序颠倒 / changelog 挪回重启后 / 取消时提前写 ack），
+ * `--selftest`（形状照 `test/session-cwd-page.mjs`）：把 `src/` 复制到 tmp 后打 7 组坏补丁
+ * （U1–U8 的 5 组 + 非交互 env 去掉 BatchMode / 超时不升级 SIGKILL），
  * 每组的判据断言必须变红；真实实现则必须全绿 —— 否则这些断言只是「恒真」。
  */
 import fs from "node:fs";
@@ -330,7 +330,7 @@ const cacheRow = (over) => ({ checkedAt: T0, local: LOCAL_VERSION, npm: "0.0.1",
     stdio: "ignore",
   });
   check("超时返回 {ok:false, timedOut:true}", timeoutRun.ok === false && timeoutRun.timedOut === true);
-  check("超时真的 kill（SIGKILL）", killed[0]?.killed === "SIGKILL", String(killed[0]?.killed));
+  check("超时先发 SIGTERM（closeOnKill 子进程收到即退，不再升级 SIGKILL）", killed[0]?.killed === "SIGTERM", String(killed[0]?.killed));
   const spawnError = await runUpdateCommand({
     spawnImpl: () => {
       throw new Error("ENOENT npm");
@@ -470,6 +470,8 @@ async function implFrom(srcDir) {
     sharedSrc: fs.readFileSync(path.join(srcDir, "cli", "shared.mjs"), "utf8"),
     cacheSrc: fs.readFileSync(path.join(srcDir, "update-cache.mjs"), "utf8"),
     helpSrc: fs.readFileSync(path.join(srcDir, "help-text.mjs"), "utf8"),
+    install: await load("update-install.mjs"),
+    control: await load("cli-control.mjs"),
   };
 }
 
@@ -826,6 +828,129 @@ async function runUAssertions(impl) {
     return true;
   });
 
+  await add("U9 升级命令非交互 env（GIT_TERMINAL_PROMPT=0 / ssh BatchMode=yes）+ detached 进程组", async () => {
+    const seen = [];
+    const child = {
+      on(ev, fn) {
+        this._l = fn;
+        if (ev === "close") setTimeout(() => fn(0, null), 0);
+        return this;
+      },
+      kill() {},
+    };
+    const res = await impl.install.runUpdateCommand({
+      spawnImpl: (cmd, args, opts) => {
+        seen.push({ cmd, args, opts });
+        return child;
+      },
+      env: { PATH: "/usr/bin" },
+      command: { kind: "custom", command: "/bin/sh", args: ["-c", "true"], label: "true" },
+      timeoutMs: 500,
+      stdio: "ignore",
+    });
+    assert.equal(res.ok, true);
+    assert.equal(seen[0]?.opts?.env?.GIT_TERMINAL_PROMPT, "0");
+    assert.match(seen[0]?.opts?.env?.GIT_SSH_COMMAND ?? "", /BatchMode=yes/);
+    assert.equal(seen[0]?.opts?.detached, true);
+    return true;
+  });
+  await add("U9 超时先 SIGTERM 再 SIGKILL 且不死锁（子进程不报 close 也返回）", async () => {
+    const signals = [];
+    const child = {
+      on() {
+        return this;
+      },
+      kill(sig) {
+        signals.push(sig);
+      },
+    };
+    const t0 = Date.now();
+    const res = await impl.install.runUpdateCommand({
+      spawnImpl: () => child,
+      env: {},
+      command: { kind: "custom", command: "/bin/sh", args: ["-c", "sleep 9"], label: "sleep 9" },
+      timeoutMs: 15,
+      killGraceMs: 20,
+      forceKillWaitMs: 20,
+      stdio: "ignore",
+    });
+    assert.equal(res.timedOut, true);
+    assert.deepEqual(signals.slice(0, 2), ["SIGTERM", "SIGKILL"]);
+    assert.ok(Date.now() - t0 < 1000, `elapsed=${Date.now() - t0}`);
+    return true;
+  });
+  await add("U9 PI_HUB_UPDATE_TIMEOUT_MS 覆盖默认硬超时（非法值回落）+ 默认值已从 10min 调短", () => {
+    assert.ok(impl.install.UPDATE_INSTALL_TIMEOUT_MS > 0 && impl.install.UPDATE_INSTALL_TIMEOUT_MS <= 3 * 60 * 1000, `默认超时仍太长：${impl.install.UPDATE_INSTALL_TIMEOUT_MS}`);
+    assert.equal(impl.install.updateTimeoutMs({ PI_HUB_UPDATE_TIMEOUT_MS: "1234" }), 1234);
+    assert.equal(impl.install.updateTimeoutMs({}), impl.install.UPDATE_INSTALL_TIMEOUT_MS);
+    assert.equal(impl.install.updateTimeoutMs({ PI_HUB_UPDATE_TIMEOUT_MS: "0" }), impl.install.UPDATE_INSTALL_TIMEOUT_MS);
+    return true;
+  });
+  await add("U9 子进程输出实时转发并保留尾日志（失败诊断用）", async () => {
+    const { EventEmitter } = await import("node:events");
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const out = [];
+    const err = [];
+    const pending = impl.install.runUpdateCommand({
+      spawnImpl: () => child,
+      env: {},
+      command: { kind: "custom", command: "/bin/sh", args: ["-c", "x"], label: "x" },
+      timeoutMs: 500,
+      writeOut: (chunk) => out.push(String(chunk)),
+      writeErr: (chunk) => err.push(String(chunk)),
+    });
+    child.stdout.emit("data", "line-out\n");
+    child.stderr.emit("data", "line-err\n");
+    child.emit("close", 7, null);
+    const res = await pending;
+    assert.equal(res.ok, false);
+    assert.equal(res.exitCode, 7);
+    assert.match(out.join(""), /line-out/);
+    assert.match(err.join(""), /line-err/);
+    assert.match(res.outputTail, /line-out/);
+    assert.match(res.outputTail, /line-err/);
+    return true;
+  });
+  await add("U9 waitHealthy 阶段进度回调 + 超时明确 timedOut", async () => {
+    const progress = [];
+    let calls = 0;
+    const res = await impl.control.waitHealthy({
+      port: 1,
+      token: "t",
+      timeoutMs: 40,
+      intervalMs: 5,
+      progressMs: 0,
+      probe: async () => {
+        calls += 1;
+        return { up: false, ok: false, error: "timeout" };
+      },
+      onProgress: (p) => progress.push(p),
+    });
+    assert.equal(res.timedOut, true);
+    assert.equal(res.ok, false);
+    assert.ok(calls >= 1, `probe calls=${calls}`);
+    assert.ok(progress.length >= 1 && progress[0].timeoutMs === 40, JSON.stringify(progress));
+    const okProgress = [];
+    let n = 0;
+    const good = await impl.control.waitHealthy({
+      port: 1,
+      token: "t",
+      timeoutMs: 500,
+      intervalMs: 1,
+      probe: async () => {
+        n += 1;
+        return n < 2 ? { up: false, ok: false, error: "refused" } : { up: true, ok: true, version: "1.2.3" };
+      },
+      onProgress: (p) => okProgress.push(p),
+    });
+    assert.equal(good.ok, true);
+    assert.equal(good.version, "1.2.3");
+    assert.ok(okProgress.length >= 1, JSON.stringify(okProgress));
+    return true;
+  });
+
   return results;
 }
 
@@ -850,8 +975,8 @@ const MUTANTS = [
     edits: [
       [
         "cli/update.mjs",
-        "  let resume = resumeDefault.value ?? null;\n  if (liveCount > 0 && !explicit) {",
-        "  let resume = resumeDefault.value ?? null;\n  await ask(CONTINUE_PROMPT);\n  if (liveCount > 0 && !explicit) {",
+        "  let resume = noRestart ? null : (resumeDefault.value ?? null);\n  if (liveCount > 0 && !explicit && !noRestart) {",
+        "  let resume = noRestart ? null : (resumeDefault.value ?? null);\n  await ask(CONTINUE_PROMPT);\n  if (liveCount > 0 && !explicit && !noRestart) {",
       ],
     ],
   },
@@ -865,8 +990,8 @@ const MUTANTS = [
       ],
       [
         "cli/update.mjs",
-        '  console.log("重启 hub 让新版本生效…");',
-        '  console.log("重启 hub 让新版本生效…");\n  {\n    const late = installedNotes(installPrefixOf(ctx.SELF_ENTRY), newVersion);\n    if (late?.items?.length) printNotes(`\\n新版本更新（v${late.version}）`, late, { maxItems: 3 });\n  }',
+        '  console.log(`重启 hub 让新版本生效…（端口 ${port}，健康等待上限 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s）`);',
+        '  console.log(`重启 hub 让新版本生效…（端口 ${port}，健康等待上限 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s）`);\n  {\n    const late = installedNotes(installPrefixOf(ctx.SELF_ENTRY), newVersion);\n    if (late?.items?.length) printNotes(`\\n新版本更新（v${late.version}）`, late, { maxItems: 3 });\n  }',
       ],
     ],
   },
@@ -880,6 +1005,14 @@ const MUTANTS = [
         "  for (const line of notice.lines) console.log(line);\n  if (!notice.ackHit) writePrefixAck(ctx.CONFIG_DIR, { prefix: runningFrom, npmPath: pathNpm });",
       ],
     ],
+  },
+  {
+    name: "去掉非交互 ssh BatchMode（SSH 又会卡密码/确认）",
+    edits: [["admin.mjs", '    GIT_SSH_COMMAND: env.GIT_SSH_COMMAND || "ssh -oBatchMode=yes",\n', ""]],
+  },
+  {
+    name: "超时只 SIGTERM 不升级 SIGKILL（子进程赖着不退就拖死）",
+    edits: [["update-install.mjs", '        killProcessGroup(child, "SIGKILL");\n', ""]],
   },
 ];
 
@@ -937,7 +1070,7 @@ for (const r of uResults) check(r.name, r.ok, r.detail);
 if (SELFTEST) {
   const bad = await selftest();
   fs.rmSync(ROOT, { recursive: true, force: true });
-  console.log(bad === 0 ? "\n[selftest] OK（5 组坏样本都变红）" : `\n[selftest] ${bad} FAILURE(S)`);
+  console.log(bad === 0 ? `\n[selftest] OK（${MUTANTS.length} 组坏样本都变红）` : `\n[selftest] ${bad} FAILURE(S)`);
   process.exit(bad === 0 && failures === 0 ? 0 : 1);
 }
 

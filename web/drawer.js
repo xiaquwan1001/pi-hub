@@ -35,7 +35,7 @@ import {
   workspaceIsInactive,
   workspaceOlderLabel,
   workspaceOnlyGroups,
-  workspacePageSlice,
+  workspaceHotZone,
 } from "./workspaces.js";
 // dispatch-r9 R1 / dispatch-r11 W2：`olderBannerVisible` 是一级提示行的显隐判据（纯函数）；
 // 组内三态判据 `groupPageOf/groupHasOlderSessions` 同属分页纯函数面。
@@ -466,18 +466,21 @@ export function renderDrawer() {
     inactiveGroups.splice(0, inactiveGroups.length, ...sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx));
   }
   const inactiveTotal = inactiveGroups.length;
-  // dispatch-r11 W2/D2：工作区一级分页（lastUsedAt 降序 + workspaceTier 记「不活跃 N 个」）——
-  // 只画前 N 个（state.workspaceLimit），其余收在一级「加载更早工作区」横幅后面；当前会话所在组永不隐藏。
-  const workspacePage = workspacePageSlice(state.workspaces, state.workspaceLimit);
-  const hiddenWorkspacePaths = new Set(workspacePage.hidden.map((w) => normalizeWorkspacePath(w.path)));
+  // subagent-hotzone-fix-r1：一级热区与当前排序同源（不再用独立 lastUsedAt 切片删当前排序在前的工作区）——
+  // 可见 = 当前排序 activeGroups 前 limit 条 ∪ 当日活跃（live>0 / lastUsedAt 同日）∪ activePath；
+  // 其余收进一级「加载更早工作区」横幅后面。搜索态不截断。
+  const workspaceHot = searching
+    ? { visible: activeGroups, hidden: [], dormantHidden: [] }
+    : workspaceHotZone(activeGroups, state.workspaceLimit, { nowMs: Date.now(), activePath });
+  const hiddenWorkspacePaths = new Set(workspaceHot.hidden.map((group) => normalizeWorkspacePath(group.path)));
   if (!searching && hiddenWorkspacePaths.size) {
-    activeGroups = activeGroups.filter((group) => !hiddenWorkspacePaths.has(group.path) || group.path === activePath);
+    activeGroups = activeGroups.filter((group) => !hiddenWorkspacePaths.has(group.path));
   }
-  const dormantHiddenCount = workspacePage.dormantHidden.length;
+  const dormantHiddenCount = workspaceHot.dormantHidden.length;
   const hasMoreWorkspaces =
     !searching &&
-    (workspacePage.hidden.length > 0 ||
-      hasOlderWorkspaces(state.workspaceTotal, workspacePage.visible.length + inactiveTotal, state.workspaceTruncated));
+    (workspaceHot.hidden.length > 0 ||
+      hasOlderWorkspaces(state.workspaceTotal, workspaceHot.visible.length + inactiveTotal, state.workspaceTruncated));
   // dispatch-r11 D4：读 `state.sessionTruncated` 接入 hasMore 判据（组内没有服务端计数时的回落）。
   const sessionHasOlder = hasOlderSessions(state.sessionTotal, state.sessions.length, state.sessionTruncated);
   if (!filtered.length && !activeGroups.length && !inactiveTotal) {

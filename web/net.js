@@ -1,12 +1,12 @@
 // 网络与连接层：fetch 封装（认证头 / CSRF 重试 / 错误兜底）、SSE 控制器接线、登录与会话票据。
 
 import { $, AUTHED_KEY, HISTORY_PAGE_SIZE, LEASE_INTERVAL_MS, state } from "./state.js";
-import { historyPageQuery, oldestEntryId } from "./model.js";
+import { historyPageQuery, liveMessageKey, oldestEntryId } from "./model.js";
 import { createStream } from "./stream.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let applyStats, renderHistoryPreservingLive, saveHistoryCache, handleEvent, showLogin, start;
+let applyStats, renderHistoryPreservingLive, saveHistoryCache, handleEvent, applyReplay, showLogin, start;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
@@ -15,6 +15,7 @@ export function link(deps) {
   renderHistoryPreservingLive,
   saveHistoryCache,
   handleEvent,
+  applyReplay,
   showLogin,
   start,
 } = deps);
@@ -124,14 +125,122 @@ function startLease(id) {
   }, LEASE_INTERVAL_MS);
 }
 
+/** 首连回放段里与消息内容有关的帧：命中历史项时做前缀合并，未命中时按 live 帧正常落地。 */
+const REPLAY_CONTENT_TYPES = new Set([
+  "assistant_start",
+  "thinking_delta",
+  "thinking_end",
+  "text_delta",
+  "text_end",
+  "tool_call",
+  "tool_start",
+  "tool_progress",
+  "tool_end",
+  "assistant_message",
+]);
+
+/** 首连回放缓冲（`live` 边界到达时一次性消费；切换会话/重建控制器时清空）。 */
+let replayFrames = [];
+
 /**
- * 开当前会话的 SSE 流。连接语义全在 `web/stream.js` 的控制器里：
- * 首连(since=0)丢掉 `live` 之前的回放（历史已由 /history 渲染）、seq 单调去重、
- * epoch 变归零、gap ⇒ 重拉历史、75s 静默判死、2s 起指数退避封顶 10s。
- * 这里只把回调接到视图态（连接点/续租）与历史重拉上；重连由控制器自己负责。
+ * 消费一段首连回放帧（`/events` 在 live 边界前发来的历史回放；web/stream.js#onReplay）。
+ *
+ * 为什么不能像以前那样整段丢弃：正在流式的那条 assistant 还没落盘（pi 只在 message_end 写 jsonl），
+ * 恢复只靠回放里的 `thinking_delta`/`text_delta` 续接；丢弃会让刷新后的思考前缀丢到 `*_end` 全文为止。
+ * 去重口径：
+ * - `user_message`：历史里已有同文本项（按出现次数）就跳过，否则照常落地（历史拉取与连流之间的新消息）；
+ * - 命中历史项的 assistant 内容帧：只按 `mergeStreamText` 把重放文本并进历史块（前缀不丢不重）；
+ * - 未命中历史项的内容帧 / `queue`：按原顺序走 `handleEvent`（在飞的那条消息就此重建）；
+ * - 其它帧（status/settled/turn_end/ready…）：丢弃，live 边界后服务端会补状态快照。
+ * @param {Array<any>} frames 回放帧
+ */
+export function consumeReplayFrames(frames) {
+  const list = Array.isArray(frames) ? frames : [];
+  if (!list.length) return;
+  const historyByKey = new Map();
+  for (const item of state.items) if (item.key) historyByKey.set(item.key, item);
+  // 已落盘汇报的文本计数：重连回放里若带着**已完成**的 assistant_message（进程重启后 live 计数重置，
+  // key 与历史里的 L<turn>:<msg> 不再对得上），按文本认领并跳过，绝不能把历史最后一条汇报再画一遍。
+  const historyAssistantTexts = new Map();
+  for (const item of state.items) {
+    if (item?.role !== "assistant") continue;
+    const text = String(item.text ?? "").trim();
+    if (text) historyAssistantTexts.set(text, (historyAssistantTexts.get(text) ?? 0) + 1);
+  }
+  const replayFullText = (events) => {
+    for (const ev of events ?? []) {
+      if (ev?.type === "assistant_message" && typeof ev.text === "string" && ev.text.trim()) return ev.text.trim();
+      if (ev?.type === "text_end" && typeof ev.text === "string" && ev.text.trim()) return ev.text.trim();
+    }
+    return "";
+  };
+  const userCounts = new Map();
+  for (const item of state.items) {
+    if (item?.role !== "user") continue;
+    const text = String(item.text ?? "").trim();
+    userCounts.set(text, (userCounts.get(text) ?? 0) + 1);
+  }
+  const grouped = new Map();
+  const unmatched = new Map();
+  const passthrough = [];
+  for (const ev of list) {
+    if (!ev || typeof ev !== "object") continue;
+    if (ev.type === "user_message") {
+      const text = String(ev.text ?? "").trim();
+      const left = userCounts.get(text) ?? 0;
+      if (left > 0) {
+        userCounts.set(text, left - 1);
+        continue;
+      }
+      passthrough.push(ev);
+      continue;
+    }
+    if (ev.type === "queue") {
+      passthrough.push(ev);
+      continue;
+    }
+    if (!REPLAY_CONTENT_TYPES.has(ev.type)) continue;
+    const key = liveMessageKey(ev.turnIndex, ev.messageIndex);
+    const historyItem = key ? historyByKey.get(key) : null;
+    if (historyItem) {
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(ev);
+      continue;
+    }
+    // key 对不上历史项：先按消息 key 攒起来，整条消息判完再决定是否透传（避免半条先落地成重复气泡）。
+    if (key) {
+      if (!unmatched.has(key)) unmatched.set(key, []);
+      unmatched.get(key).push(ev);
+    } else {
+      passthrough.push(ev);
+    }
+  }
+  for (const [key, events] of unmatched) {
+    const full = replayFullText(events);
+    const left = full ? (historyAssistantTexts.get(full) ?? 0) : 0;
+    if (left > 0) {
+      historyAssistantTexts.set(full, left - 1);
+      continue; // 历史里已有这条已完成汇报 ⇒ 回放是重复帧，丢弃
+    }
+    for (const ev of events) passthrough.push(ev);
+  }
+  for (const ev of passthrough) handleEvent(ev);
+  for (const [key, events] of grouped) {
+    const item = historyByKey.get(key);
+    const head = events[0];
+    const pending = events.some((e) => e.type === "assistant_start" || e.type === "thinking_delta" || e.type === "text_delta") && !events.some((e) => e.type === "assistant_message");
+    if (pending) handleEvent({ type: "assistant_start", turnIndex: head.turnIndex, messageIndex: head.messageIndex });
+    applyReplay?.(item, events);
+  }
+}
+
+/**
+ * 开当前会话的 SSE 流。连接语义在 `web/stream.js`：首连 `live` 前的回放交给 `onReplay`
+ * （由 `consumeReplayFrames` 去重续接），seq 单调去重、epoch 归零、gap 重拉、判死与退避。
  */
 export function connectStream() {
   stopStream();
+  replayFrames = [];
   const id = state.sessionId;
   if (!id) return;
   state.stream = createStream({
@@ -141,6 +250,13 @@ export function connectStream() {
     EventSourceImpl: EventSource,
     handlers: {
       onEvent: (payload) => handleEvent(payload),
+      onReplay: (payload) => { replayFrames.push(payload); },
+      onLive: () => {
+        if (!replayFrames.length) return;
+        const frames = replayFrames;
+        replayFrames = [];
+        consumeReplayFrames(frames);
+      },
       onGap: () => toast("连接断档，正在重新加载历史"),
       onReload: () => { reloadAfterGap(id); },
       onState: (phase) => {

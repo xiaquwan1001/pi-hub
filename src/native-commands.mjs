@@ -192,11 +192,66 @@ export function builtinCommandRows() {
 }
 
 /**
+ * 已知插件命令的子命令表（只增字段 `subcommands`，给网页端参数补全用）。
+ *
+ * 为什么放 hub：pi RPC `get_commands` 对扩展命令只回 `{name, description, source, sourceInfo}`，
+ * 不带 `getArgumentCompletions`（pi-auto 的 `/auto` 本身也没注册），子命令只写在 description 文案里。
+ * 键是命令名（不带 `/`，小写）；值是客户端直接消费的 `{value, description?}` 列表。
+ * 若 pi 将来在 `get_commands` 行里直接给出合法 `subcommands`，`mergeCommands` 原样保留，不覆盖。
+ */
+export const EXTENSION_SUBCOMMANDS = Object.freeze({
+  auto: Object.freeze([
+    { value: "on", description: "开启本会话自动续轮（keepAlive=true）" },
+    { value: "off", description: "收工：关闭自动续轮并清场" },
+    { value: "status", description: "查看 pi-auto 当前状态（默认动作）" },
+  ]),
+  timer: Object.freeze([
+    { value: "list", description: "列出本会话计时器" },
+    { value: "cancel", description: "取消计时器：cancel <id|all>" },
+  ]),
+});
+
+/** 命令名归一：去前导 `/`、小写。 */
+function commandNameKey(name) {
+  return String(name ?? "").replace(/^\/+/, "").toLowerCase();
+}
+
+/** 某条插件命令的静态子命令（无表项 ⇒ null）。返回副本，防调用方改到共享表。 */
+export function extensionSubcommands(name) {
+  const rows = EXTENSION_SUBCOMMANDS[commandNameKey(name)];
+  return Array.isArray(rows) ? rows.map((row) => ({ ...row })) : null;
+}
+
+/**
  * 合并 builtin 与 `get_commands` 结果（`GET /v1/commands` 唯一入口）。
  * builtin 在前：客户端候选列表按服务端顺序展示，内置命令应当优先出现。
+ * 扩展项字段原样保留；已知插件命令额外附加只增字段 `subcommands`（未知名单不加字段、不改形状）。
  */
 export function mergeCommands(extensionCommands = []) {
-  return [...builtinCommandRows(), ...(Array.isArray(extensionCommands) ? extensionCommands : [])];
+  const extensions = (Array.isArray(extensionCommands) ? extensionCommands : []).map((row) => {
+    if (!row || typeof row !== "object" || row.source !== "extension") return row;
+    if (Array.isArray(row.subcommands)) return row;
+    const subcommands = extensionSubcommands(row.name);
+    return subcommands ? { ...row, subcommands } : row;
+  });
+  return [...builtinCommandRows(), ...extensions];
+}
+
+/**
+ * 文本 → `{name, args, cmd}`；只认 `get_commands` 里 `source === "extension"` 的插件命令。
+ * builtin / prompt 模板 / skill / 未知 `/xxx` 一律 null（它们不走插件命令转发通道）。
+ */
+export function parseExtensionCommand(text, commands = []) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed.startsWith("/")) return null;
+  const tokens = trimmed.split(/\s+/);
+  const name = commandNameKey(tokens[0]);
+  if (!name) return null;
+  const cmd = (Array.isArray(commands) ? commands : []).find(
+    (c) => c && typeof c === "object" && c.source === "extension" && commandNameKey(c.name) === name,
+  );
+  if (!cmd) return null;
+  return { name: commandNameKey(cmd.name), args: tokens.slice(1).join(" "), cmd };
 }
 
 /** 文本 → `{name, args, cmd}`；不是 `/builtin` 就 null（扩展命令/普通文本一律返回 null）。 */

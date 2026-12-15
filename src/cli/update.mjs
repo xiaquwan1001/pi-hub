@@ -16,7 +16,7 @@ import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 import { notesForVersion, parseChangelog } from "../changelog.mjs";
 import { checkVersions, updateCachePath } from "../update-cache.mjs";
 import {
-  UPDATE_INSTALL_TIMEOUT_MS,
+  updateTimeoutMs,
   installedVersionAt,
   installPrefixOf,
   linkedInstallOf,
@@ -29,7 +29,7 @@ import {
   whichNpm,
   whichPiHub,
 } from "../update-install.mjs";
-import { restartHub } from "../cli-control.mjs";
+import { HEALTH_TIMEOUT_MS, restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 import { resolveResumeAfterRestart } from "../settings.mjs";
 
@@ -397,14 +397,38 @@ async function upgrade(ctx) {
   // 用户真的确认执行了 ⇒ 记下「这个前缀已经讲过」（取消 / 非交互拒绝都不写）。
   if (!notice.ackHit) writePrefixAck(ctx.CONFIG_DIR, { prefix: runningFrom, npmPath: pathNpm });
 
-  console.log(`执行中（硬超时 ${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟）…`);
-  const result = await runUpdateCommand({ env: installEnv, command });
+  const timeoutMs = updateTimeoutMs(installEnv);
+  const timeoutLabel = timeoutMs >= 60000 ? `${Math.round((timeoutMs / 60000) * 10) / 10} 分钟` : `${Math.max(1, Math.round(timeoutMs / 1000))} 秒`;
+  console.log(`执行中（硬超时 ${timeoutLabel}）：${commandLabel} —— 输出实时显示；卡住会在超时后自动终止`);
+  const startedAt = Date.now();
+  const heartbeatMs = Math.max(1000, Number(process.env.PI_HUB_UPDATE_HEARTBEAT_MS) || 10_000);
+  const heartbeat = setInterval(() => {
+    console.error(`… 仍在执行（已 ${Math.round((Date.now() - startedAt) / 1000)}s）：${commandLabel}`);
+  }, heartbeatMs);
+  heartbeat.unref?.();
+  const result = await runUpdateCommand({ env: installEnv, command, timeoutMs });
+  clearInterval(heartbeat);
+  const elapsedSec = Math.round((result.durationMs ?? Date.now() - startedAt) / 1000);
   if (!result.ok) {
-    if (result.timedOut) console.error(`升级超时（${Math.round(UPDATE_INSTALL_TIMEOUT_MS / 60000)} 分钟），已杀死命令`);
-    else console.error(`升级命令失败：${result.error ?? `exit ${result.exitCode ?? "?"}`}`);
+    if (result.timedOut) {
+      console.error(`升级超时（${timeoutLabel}，已等 ${elapsedSec}s）：命令已终止（SIGTERM→SIGKILL 进程组）`);
+      console.error(`  命令：${commandLabel}`);
+    } else {
+      console.error(`升级命令失败（${elapsedSec}s）：${result.error ?? `exit ${result.exitCode ?? "?"}`}`);
+      console.error(`  命令：${commandLabel}`);
+    }
+    const tail = String(result.outputTail ?? "").trim();
+    if (tail) {
+      console.error(`  尾日志（最后 ${tail.length} 字符）：`);
+      for (const line of tail.split("\n").slice(-12)) console.error(`    ${line}`);
+    } else {
+      console.error("  尾日志：（命令没有任何输出）");
+    }
+    if (result.timedOut) console.error("  排查：常见是 SSH/host-key/密码提示或网络挂起；已强制非交互 env，可用 PI_HUB_UPDATE_TIMEOUT_MS 调大超时");
     // 失败原样退出命令自己的退出码（拿不到就 1）。
     return Number.isInteger(result.exitCode) && result.exitCode !== 0 ? result.exitCode : 1;
   }
+  console.log(`升级命令完成（${elapsedSec}s）`);
 
   // 事后核对：这份安装前缀里现在是什么版本？PATH 上生效的又是哪一份？
   const shadow = pathShadowing({ entry: ctx.SELF_ENTRY, commandPath: whichPiHub() });
@@ -464,18 +488,30 @@ async function upgrade(ctx) {
 async function restartAfterUpgrade(ctx, newVersion, { resume = null } = {}) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
-  console.log("重启 hub 让新版本生效…");
+  console.log(`重启 hub 让新版本生效…（端口 ${port}，健康等待上限 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s）`);
   // K3：与 `pi-hub restart` 写同一份意图，新进程才知道这是「重启」而不是普通停止。
   // `resume` = 确认闸门的答案（P3 先问的那一条）：答 y/n 就是 true/false；没问过（显式默认全无）
   // 则是它取到的默认值 / null（null = 新进程按 settings.json / env 开关走）。
   writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume });
-  const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token: readToken() });
+  const startedAt = Date.now();
+  const heartbeat = setInterval(() => {
+    console.error(`… 仍在重启（已 ${Math.round((Date.now() - startedAt) / 1000)}s）`);
+  }, 5000);
+  heartbeat.unref?.();
+  const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token: readToken(), log: (line) => console.log(line) });
+  clearInterval(heartbeat);
+  for (const step of res.steps ?? []) {
+    const ms = Math.round((step.ms ?? 0) / 100) / 10;
+    console.log(`  · ${step.name}: ${step.ok ? "ok" : "FAIL"}（${ms}s）${step.detail ? ` — ${step.detail}` : ""}`);
+  }
   if (!res.ok) {
     clearRestartIntent(ctx.CONFIG_DIR);
-    console.error(`重启失败（${res.mode}）：看 journalctl --user -u pi-hub -n 40 --no-pager；手动重试 pi-hub restart`);
+    const totalMs = Math.round((res.totalMs ?? Date.now() - startedAt) / 100) / 10;
+    console.error(`重启失败（${res.mode}，耗时 ${totalMs}s）${res.health?.timedOut ? `：等 /v1/health 超过 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s` : ""}`);
+    console.error("看 journalctl --user -u pi-hub -n 40 --no-pager；手动重试 pi-hub restart");
     return 1;
   }
-  console.log(`✓ 已重启：v${res.health.version ?? newVersion}，${res.health.liveSessions ?? "?"} live`);
+  console.log(`✓ 已重启：v${res.health.version ?? newVersion}，${res.health.liveSessions ?? "?"} live（${Math.round((res.totalMs ?? Date.now() - startedAt) / 100) / 10}s）`);
   return 0;
 }
 

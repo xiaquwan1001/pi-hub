@@ -3,7 +3,8 @@
 // 三条硬约束（PLAN §1 / §3.2）：
 //   · 执行的命令口径**只有一份**：`src/admin.mjs` 的 `updateCommandOf`（npm 全局装 / `PI_HUB_UPDATE_CMD`），
 //     这里 import 它，不另造第二份「npm i -g …」的拼写；
-//   · 所有子进程都带硬超时（10 min，超时 SIGKILL 并返回 `{ok:false,timedOut:true}`）；
+//   · 所有子进程都带硬超时（默认 2 min，`PI_HUB_UPDATE_TIMEOUT_MS` 可覆盖；超时先 SIGTERM 再
+//     SIGKILL 整个进程组并返回 `{ok:false,timedOut:true}`），且一律非交互 env（git/ssh 不会卡等输入）；
 //   · **不调用 `pi-hub restart` CLI**（同 admin.mjs 的理由：会再套一层 systemctl/stop）——
 //     重启由调用方走 `src/cli-control.mjs` 的 `restartHub`。
 //
@@ -13,49 +14,107 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
-import { updateCommandOf } from "./admin.mjs";
+import { nonInteractiveUpdateEnv, updateCommandOf, UPDATE_TIMEOUT_MS, updateTimeoutMs } from "./admin.mjs";
 
-/** 装包最长跑多久（npm 卡住不能把 CLI 也无期限地挂着）。 */
-export const UPDATE_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+/** 装包默认硬超时（与 admin 共用一份默认值：2 min；npm 卡住不能把 CLI 也无期限地挂着）。 */
+export const UPDATE_INSTALL_TIMEOUT_MS = UPDATE_TIMEOUT_MS;
+/** 超时后先 SIGTERM，等这么久还没退再 SIGKILL 进程组。 */
+export const UPDATE_INSTALL_KILL_GRACE_MS = 1000;
+export { updateTimeoutMs };
+
+/** 杀升级子进程：POSIX 上 detached 子进程是进程组长，先杀整组，再兜底 child.kill。 */
+function killProcessGroup(child, signal) {
+  let group = false;
+  if (Number.isInteger(child?.pid) && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+      group = true;
+    } catch {
+      // 进程组已不存在：兜底 child.kill
+    }
+  }
+  try {
+    child?.kill?.(signal);
+  } catch {
+    // 已经退了
+  }
+  return group;
+}
+
+/** 失败诊断保留的输出尾巴长度。 */
+export const UPDATE_OUTPUT_TAIL_CHARS = 2000;
 
 /**
- * 跑升级命令（`stdio: "inherit"`：npm 的输出直接给用户看，日志也由终端自己留）。
- * 返回 `{ok, exitCode, timedOut, signal, error}`：正常结束看 exitCode，超时固定 `timedOut:true`。
- * 依赖可注入（`spawnImpl` / `command`）只给测试用。
+ * 跑升级命令：stdin 恒为 ignore，stdout/stderr 默认 pipe 后**实时转发**给终端并保留尾日志
+ * （`outputTail` 用于失败诊断）；非交互 env 关闭 git/ssh/npm 的一切输入提示。
+ * 返回 `{ok, exitCode, timedOut, signal, error, durationMs, outputTail}`：正常结束看 exitCode，
+ * 超时固定 `timedOut:true`。超时先 SIGTERM 整个进程组，grace 后还在再 SIGKILL；就算子进程不报
+ * close 也会在 forceKillWaitMs 后返回，绝不死锁调用方。依赖可注入（`spawnImpl`/`command`/输出
+ * 回调/计时）只给测试用。
  */
 export function runUpdateCommand({
   spawnImpl = spawn,
-  timeoutMs = UPDATE_INSTALL_TIMEOUT_MS,
-  stdio = "inherit",
+  stdio = ["ignore", "pipe", "pipe"],
   env = process.env,
+  timeoutMs = updateTimeoutMs(env),
+  killGraceMs = UPDATE_INSTALL_KILL_GRACE_MS,
+  forceKillWaitMs = 300,
   command = updateCommandOf(env),
+  writeOut = (chunk) => process.stdout.write(chunk),
+  writeErr = (chunk) => process.stderr.write(chunk),
+  outputTailChars = UPDATE_OUTPUT_TAIL_CHARS,
 } = {}) {
+  const runEnv = nonInteractiveUpdateEnv(env);
+  const startedAt = Date.now();
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(command.command, command.args, { stdio, env });
+      child = spawnImpl(command.command, command.args, { stdio, env: runEnv, detached: process.platform !== "win32" });
     } catch (err) {
-      resolve({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err) });
+      resolve({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err), durationMs: Date.now() - startedAt, outputTail: "" });
       return;
     }
     let settled = false;
     let timedOut = false;
     let timer = null;
+    let graceTimer = null;
+    let killTimer = null;
+    let outputTail = "";
+    const appendOutput = (chunk) => {
+      const text = typeof chunk === "string" ? chunk : String(chunk);
+      outputTail = (outputTail + text).slice(-outputTailChars);
+    };
+    const pipeOutput = (stream, write) => {
+      stream?.on?.("data", (chunk) => {
+        appendOutput(chunk);
+        try {
+          write(chunk);
+        } catch {
+          // 终端已关/管道断了：不因为打印失败拖垮升级命令
+        }
+      });
+    };
+    pipeOutput(child?.stdout, writeOut);
+    pipeOutput(child?.stderr, writeErr);
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(result);
+      clearTimeout(graceTimer);
+      clearTimeout(killTimer);
+      resolve({ durationMs: Date.now() - startedAt, outputTail, ...result });
     };
     timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // 已经退了
-      }
-      // 真 spawn 的 SIGKILL 之后一定会来 close；但这里立刻给出结果，不让子进程卡住调用方。
-      finish({ ok: false, exitCode: null, timedOut: true, signal: null, error: `timeout after ${timeoutMs} ms` });
+      killProcessGroup(child, "SIGTERM");
+      graceTimer = setTimeout(() => {
+        if (settled) return;
+        killProcessGroup(child, "SIGKILL");
+        killTimer = setTimeout(
+          () => finish({ ok: false, exitCode: null, timedOut: true, signal: "SIGKILL", error: `timeout after ${timeoutMs} ms (killed)` }),
+          forceKillWaitMs,
+        );
+      }, killGraceMs);
     }, timeoutMs);
     child?.on?.("error", (err) => finish({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err) }));
     child?.on?.("close", (code, signal) => {

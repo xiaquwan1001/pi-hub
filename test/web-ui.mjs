@@ -1227,6 +1227,17 @@ if (process.argv.includes("--selftest")) {
       && /export \{[^}]*groupProcessBlocks[^}]*processGroupHeaderLabel[^}]*\} from "\.\/model-blocks\.js"/.test(modelSrc),
   );
   check(
+    "过程组：标题永远计数（无已折叠/思考中…/运行 bash…旧文案）+ 流式 patch 重算组头",
+    /思考 \$\{thinking\} 轮、调用工具 \$\{tools\} 次/.test(blocksSrc)
+      && blocksSrc.includes("export function processGroupHeaderLabel(group, _state = {})")
+      && !/已折叠|思考中…|运行 \$\{/.test(blocksSrc.slice(blocksSrc.indexOf("export function processGroupLabel"), blocksSrc.indexOf("export function groupProcessBlocks") + 20000))
+      && pg.includes("refs.label.textContent = processGroupHeaderLabel(entry"),
+  );
+  check(
+    "过程组外观：展开的 thinking-body 与 tool-body 均上下虚线分隔",
+    /\.process-group-body > \.thinking-block > \.thinking-body,\s*\.process-group-body > \.tool-card > \.tool-body\s*\{[^}]*border-top:\s*1px dashed var\(--line\);[^}]*border-bottom:\s*1px dashed var\(--line\);/s.test(css),
+  );
+  check(
     "过程组：组内块元素原样搬进组体（复用 block.el / block.refs，不重建）",
     pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl("),
   );
@@ -3126,8 +3137,9 @@ function w2Checks(src) {
       sessions.includes("loadSessions({ older: true, cwd })"),
   );
   check(
-    "W2 一级横幅改语义：workspaceOlderLabel(dormantHiddenCount) + workspacePageSlice（不删、仍是 #load-older-row）",
-    drawer.includes("workspacePageSlice(state.workspaces, state.workspaceLimit)") &&
+    "W2 一级横幅改语义：workspaceOlderLabel(dormantHiddenCount) + workspaceHotZone（不删、仍是 #load-older-row）",
+    drawer.includes("workspaceHotZone(activeGroups, state.workspaceLimit") &&
+      !drawer.includes("workspacePageSlice(state.workspaces, state.workspaceLimit)") &&
       drawer.includes("workspaceOlderLabel(dormantHiddenCount)") &&
       /id="btn-load-older"/.test(h) &&
       /id="btn-load-older-close"/.test(h) &&
@@ -3804,7 +3816,7 @@ function w4Checks(src) {
     "W4 草稿前置拼接（不覆盖）：空行连接 [queued, draft] + dequeueAll 写 plan.text",
     stateSrc.includes('const queued = rows.map((row) => row.text).join("\\n\\n");') &&
       stateSrc.includes('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");') &&
-      dequeueBody.includes('dequeuePlan(data, input?.value ?? "")') &&
+      dequeueBody.includes('dequeuePlan(data, input?.value ?? ""') &&
       dequeueBody.includes("input.value = plan.text") &&
       !/input\.value\s*=\s*[^;]*(?:queued|rows)/.test(dequeueBody),
   );
@@ -3980,6 +3992,104 @@ if (process.argv.includes("--selftest")) {
     if (!applied || !red) failures++;
     console.log(
       `${applied && red ? "PASS" : "FAIL"} SELFTEST 旧形状必红：SC ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- SLASH-SUBCOMMAND（slash-subcommand-r1）：网页端扩展命令路由 + 子命令补全接线锚点 ----------
+/** 判据集：同一份断言既跑真源码，也跑 `--selftest` 的坏副本（改回旧形状必红）。 */
+function slashSubcommandUiChecks({ modelUpdate, composer, modelLayer }, sink) {
+  const updateBody = composer.slice(
+    composer.indexOf("export function updateSlash()"),
+    composer.indexOf("function renderSlash("),
+  );
+  const applyBody = composer.slice(
+    composer.indexOf("export function applySlash("),
+    composer.indexOf("/** 输入区：草稿边打边存"),
+  );
+  sink(
+    "SL1 model-update 定义 slashArgumentCandidates / slashCompletionAt 并经 model.js 导出",
+    /export function slashArgumentCandidates\(/.test(modelUpdate) &&
+      /export function slashCompletionAt\(/.test(modelUpdate) &&
+      /export \{[\s\S]*slashArgumentCandidates[\s\S]*\} from "\.\/model-update\.js"/.test(modelLayer) &&
+      /export \{[\s\S]*slashCompletionAt[\s\S]*\} from "\.\/model-update\.js"/.test(modelLayer),
+  );
+  sink(
+    "SL2 parseNativeSlash 同时认 builtin 与 extension（prompt/skill/未知仍不命中）",
+    /find\(\(c\) => c\.source === "builtin"\) \|\| find\(\(c\) => c\.source === "extension"\)/.test(modelUpdate) &&
+      /c\.source === "builtin" \|\| c\.source === "extension"/.test(modelUpdate),
+  );
+  sink(
+    "SL3 composer 引入并调用 slashCompletionAt + slashArgumentCandidates（命令/参数两路候选）",
+    /import \{[\s\S]*slashArgumentCandidates[\s\S]*slashCompletionAt[\s\S]*\} from "\.\/model\.js"/.test(composer) &&
+      updateBody.includes("slashCompletionAt(ta.value, pos, all)") &&
+      updateBody.includes("slashArgumentCandidates(ctx.cmd, ctx.prefix)") &&
+      updateBody.includes("slashCandidates(all, ctx.needle)"),
+  );
+  sink(
+    "SL4 renderSlash/applySlash 认识 kind=argument（显示 /命令 子命令，选中插入 `子命令 ` 尾随空格）",
+    composer.includes('cmd?.kind === "argument" ? `/${cmd.command} ${cmd.value}`') &&
+      composer.includes('cmd.kind === "argument" ? `${cmd.value} `'),
+  );
+  sink(
+    "SL5 runNativeSlash 的本地 /help 只给 builtin（扩展命令仍走 POST /command）",
+    composer.includes('parsed.cmd.source === "builtin" && name === "help"') &&
+      composer.includes('api(`/v1/sessions/${state.sessionId}/command`'),
+  );
+}
+
+const SLASH_UI_BASE = {
+  modelUpdate: read("web/model-update.js"),
+  composer: read("web/composer.js"),
+  modelLayer: readModelLayer(),
+};
+function slashSubcommandUiResults(source) {
+  const results = [];
+  slashSubcommandUiChecks(source, (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") }));
+  return results;
+}
+for (const result of slashSubcommandUiResults(SLASH_UI_BASE)) check(result.name, result.ok, result.detail);
+
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "modelUpdate",
+      needle: "SL2 parseNativeSlash",
+      label: "e) parseNativeSlash 改回只认 builtin（扩展命令不再路由）",
+      mutate: (text) => text.replace('const cmd = find((c) => c.source === "builtin") || find((c) => c.source === "extension");', "const cmd = find((c) => c.source === \"builtin\");"),
+    },
+    {
+      field: "composer",
+      needle: "SL3 composer",
+      label: "f) updateSlash 丢掉子命令候选（只做命令名补全）",
+      mutate: (text) =>
+        text.replace(
+          '  const items = ctx.kind === "argument" ? slashArgumentCandidates(ctx.cmd, ctx.prefix) : slashCandidates(all, ctx.needle);',
+          "  const items = slashCandidates(all, ctx.needle);",
+        ),
+    },
+    {
+      field: "composer",
+      needle: "SL4 renderSlash/applySlash",
+      label: "g) applySlash 不补子命令（只插 `/${cmd.name} `）",
+      mutate: (text) =>
+        text.replace(
+          '  const inserted = cmd.kind === "argument" ? `${cmd.value} ` : `/${String(cmd.name ?? "").replace(/^\\//, "")} `;',
+          '  const inserted = `/${String(cmd.name ?? "").replace(/^\\//, "")} `;',
+        ),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(SLASH_UI_BASE[control.field]);
+    const applied = mutated !== SLASH_UI_BASE[control.field];
+    const results = slashSubcommandUiResults({ ...SLASH_UI_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    if (!applied || !red) failures++;
+    console.log(
+      `${applied && red ? "PASS" : "FAIL"} SELFTEST 旧形状必红：SL ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

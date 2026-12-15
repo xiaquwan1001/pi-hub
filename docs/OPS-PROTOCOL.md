@@ -11,8 +11,9 @@
 网关**不做语义判断**——这是本层最重要的一条边界：
 
 - **不识别内容是否被打断**：不读会话正文，无法判断最后一轮是正常结束还是被打断。
-- **不重发 prompt**：恢复只重建会话对象，绝不替用户再发一次请求。
-- **不跑工具**：恢复过程不产生任何工具调用，也不写消息事件。
+- **不重发用户请求**：恢复只重建会话对象；重建成功后只投**一条**「继续」系统提示
+  （`【pi:restart:resume】…继续…`），绝不替用户再发一次原始请求。
+- **不跑工具**：恢复过程不发起工具调用（系统提示由会话后续自己决定如何续做）。
 - **不做断电内容级恢复**：断电或 SIGKILL 后进程没机会落快照，会话文件的一致性由 pi 自己保证，
   本层不补齐、不修补、不推断「断电前应该在哪」。
 
@@ -124,8 +125,11 @@ hub 收到 SIGTERM 时写 `interrupted.json`（含 `at`、`reason`、`sessions[]
 - 单条失败再细分：`no_cwd` / `no_session_file` / `invalid_snapshot` / `lock_conflict` / `file_missing` /
   `permission_denied` / `too_many_live` / `open_failed`。
 
-恢复动作**只有** `registry.open({id, cwd, name, sessionFile})`（重建 idle 会话，与手动打开同一路径），
-**不发 prompt、不判断内容、不跑工具、不读会话正文**。失败只记 skipped，不影响启动。
+恢复动作 = `registry.open({id, cwd, name, sessionFile})`（重建 idle 会话，与手动打开同一路径）；
+成功重建后（且仅 resumed、同一 sessionId 一次）投一条系统提示 `【pi:restart:resume】…继续…`
+（`session.command("prompt", {message})`，单条 5s 超时；失败/超时记 `continueSkipped` 不影响 resumed
+计数与其它会话，并在 `interrupted.json` 行标 `continueNotified`）。skipped/`resume:false` 不投。
+失败只记 skipped，不影响启动。
 
 **纯 `pi-hub stop` → `start` 不恢复**：快照照样写（供 UI 显示「上次中断了 N 个」），但没有重启意图，
 所以 `reason:"not_a_restart"`。TTL 上限（10 min）可用 `RESTART_RESUME_MAX_AGE_MS` 调整；

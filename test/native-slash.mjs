@@ -8,11 +8,13 @@ import path from "node:path";
 
 import {
   BUILTIN_COMMANDS,
+  EXTENSION_SUBCOMMANDS,
   NativeCommandError,
   builtinCommandRows,
   checkNativeCommand,
   mapCompactFailure,
   mergeCommands,
+  parseExtensionCommand,
   parseNativeSlash,
   runNativeCommand,
 } from "../src/native-commands.mjs";
@@ -474,6 +476,233 @@ check(
   }
   const again = await run("/clone");
   check("反向样本复原：clone 恢复后 /clone 又能执行", again.ok === true && again.command === "clone");
+}
+
+// ---------- ⑧ slash-subcommand-r1：扩展命令解析 / subcommands 只增字段 / 路由透传 ----------
+{
+  const ext = [
+    { name: "auto", description: "pi-auto 开关：/auto on|off|status", source: "extension", sourceInfo: { path: "/p" } },
+    { name: "foo", description: "foo cmd", source: "extension", sourceInfo: null },
+    { name: "skill:review", description: "审代码", source: "skill", sourceInfo: null },
+    { name: "my-template", description: null, source: "prompt", sourceInfo: null },
+  ];
+  check("parseExtensionCommand 无参 /auto", parseExtensionCommand("/auto", ext)?.name === "auto" && parseExtensionCommand("/auto", ext)?.args === "");
+  check("parseExtensionCommand /auto on 保留参数", parseExtensionCommand("/auto on", ext)?.args === "on");
+  check("parseExtensionCommand /foo bar baz 多 token 原样保留", parseExtensionCommand("/foo bar baz", ext)?.args === "bar baz");
+  check("parseExtensionCommand 大小写/空白归一", parseExtensionCommand("  /AUTO off ", ext)?.name === "auto" && parseExtensionCommand("  /AUTO off ", ext)?.args === "off");
+  check(
+    "parseExtensionCommand 只认 source=extension（builtin/prompt/skill/未知/非斜杠 → null）",
+    parseExtensionCommand("/model gpt/x", ext) === null &&
+      parseExtensionCommand("/skill:review x", ext) === null &&
+      parseExtensionCommand("/my-template", ext) === null &&
+      parseExtensionCommand("/nope x", ext) === null &&
+      parseExtensionCommand("hello /auto on", ext) === null,
+  );
+  checkWithBadSample(
+    "坏样本：把扩展行 source 改成 skill 后必须不命中",
+    (list) => parseExtensionCommand("/auto on", list)?.args === "on",
+    ext,
+    ext.map((c) => (c.name === "auto" ? { ...c, source: "skill" } : c)),
+  );
+
+  const merged = mergeCommands(ext);
+  const autoRow = merged.find((c) => c.name === "auto" && c.source === "extension");
+  const fooRow = merged.find((c) => c.name === "foo" && c.source === "extension");
+  const skillRow = merged.find((c) => c.name === "skill:review");
+  check(
+    "mergeCommands：/auto 只增 subcommands（on/off/status），原字段不动",
+    Array.isArray(autoRow?.subcommands) &&
+      autoRow.subcommands.map((x) => x.value).join(",") === "on,off,status" &&
+      autoRow.description === "pi-auto 开关：/auto on|off|status" &&
+      autoRow.source === "extension" &&
+      JSON.stringify(autoRow.sourceInfo) === JSON.stringify(ext[0].sourceInfo),
+    JSON.stringify(autoRow),
+  );
+  check(
+    "mergeCommands：未登记扩展项 / skill / prompt 不加 subcommands、形状原样",
+    fooRow && fooRow.subcommands === undefined && skillRow && JSON.stringify(skillRow) === JSON.stringify(ext[2]),
+  );
+  check(
+    "mergeCommands：扩展行自带合法 subcommands 时原样保留（未来 pi 透出不覆盖）",
+    JSON.stringify(
+      mergeCommands([{ name: "auto", source: "extension", subcommands: [{ value: "custom" }] }]).slice(-1)[0].subcommands,
+    ) === JSON.stringify([{ value: "custom" }]),
+  );
+  check("EXTENSION_SUBCOMMANDS 静态表含 auto on/off/status 与 timer list/cancel", EXTENSION_SUBCOMMANDS.auto.map((x) => x.value).join(",") === "on,off,status" && EXTENSION_SUBCOMMANDS.timer.map((x) => x.value).join(",") === "list,cancel");
+  const serverSrcNow = fs.readFileSync(path.resolve(import.meta.dirname, "../src/server.mjs"), "utf8");
+  check(
+    "server 路由接线：/command 走 parseExtensionCommand 且把完整文本作为 prompt.message 透传",
+    /parseExtensionCommand\(/.test(serverSrcNow) &&
+      /session\.command\("prompt", \{ message: trimmed \}/.test(serverSrcNow) &&
+      /source: "extension"/.test(serverSrcNow),
+  );
+  checkWithBadSample(
+    "坏样本：server 去掉 parseExtensionCommand 调用必须不满足接线断言",
+    (src) => /parseExtensionCommand\(/.test(src),
+    serverSrcNow,
+    serverSrcNow.replace("parseExtensionCommand(trimmed, commands)", "null"),
+  );
+}
+
+// ---------- ⑨ 真 HTTP 路由夹具：/auto on → 扩展命令转发（不 spawn 真 pi；rpcOnce 用假 pi get_commands） ----------
+{
+  const os = await import("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-native-slash-"));
+  const fakePi = path.join(tmp, "fake-pi.mjs");
+  fs.writeFileSync(
+    fakePi,
+    `#!/usr/bin/env node
+import readline from "node:readline";
+if (process.argv.includes("--version")) { process.stdout.write("9.9.9\\n"); process.exit(0); }
+const COMMANDS = [
+  { name: "auto", description: "pi-auto 开关：/auto on|off|status", source: "extension", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
+  { name: "foo", description: "foo cmd", source: "extension", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
+  { name: "skill:review", description: "审代码", source: "skill", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
+];
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let rec;
+  try { rec = JSON.parse(line); } catch { return; }
+  let data = {};
+  if (rec.type === "get_commands") data = { commands: COMMANDS };
+  if (rec.type === "get_state") data = { sessionFile: null, sessionName: null, model: null, messageCount: 0, isStreaming: false };
+  process.stdout.write(JSON.stringify({ type: "response", id: rec.id, command: rec.type, success: true, data }) + "\\n");
+});
+rl.on("close", () => process.exit(0));
+`,
+    { mode: 0o755 },
+  );
+  process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
+  process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
+  process.env.PI_CODING_AGENT_SESSION_DIR = path.join(tmp, "sessions");
+  process.env.PI_HUB_PI_BIN = fakePi;
+  process.env.PI_HUB_WEB = "off";
+  delete process.env.PI_HUB_EXTRA_SESSION_DIRS;
+  for (const k of ["PI_HUB_CONFIG_DIR", "PI_HUB_UPLOAD_DIR", "PI_CODING_AGENT_SESSION_DIR"]) fs.mkdirSync(process.env[k], { recursive: true });
+  const { createHubServer } = await import("../src/server.mjs");
+  class FakeSession {
+    constructor(opts) {
+      this.id = opts.id;
+      this.cwd = opts.cwd;
+      this.name = opts.name ?? null;
+      this.mode = "spawn";
+      this.ready = true;
+      this.closed = false;
+      this.lastActivity = Date.now();
+      this.firstUserText = null;
+      this.state = { status: "idle", isStreaming: false, isCompacting: false, model: null, sessionFile: null };
+      this.ring = [];
+      this.seq = 0;
+      this.subscribers = new Set();
+      this.calls = [];
+    }
+    async start() {}
+    stop() { this.closed = true; this.onClose?.(); }
+    touch() { this.lastActivity = Date.now(); }
+    emit(event) { const ev = { seq: ++this.seq, ...event }; this.ring.push(ev); for (const sub of this.subscribers) sub(ev); return ev; }
+    subscribe() { return () => {}; }
+    activeToolEvents() { return []; }
+    noteUserText(text) { const t = String(text ?? "").trim(); if (!t || this.firstUserText) return false; this.firstUserText = t; return true; }
+    snapshot() {
+      return {
+        id: this.id, cwd: this.cwd, name: this.name, firstUserText: this.firstUserText, model: null,
+        status: this.state.status, ready: true, isStreaming: false, isCompacting: false,
+        sessionFile: null, pid: null, startedAt: new Date().toISOString(), lastActivity: new Date().toISOString(),
+      };
+    }
+    async command(type, payload = {}) {
+      this.calls.push({ type, payload });
+      if (type === "prompt") return { disposition: "handled" };
+      if (type === "get_state") return { model: null, thinkingLevel: null, sessionName: null };
+      return {};
+    }
+  }
+  const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+  hub.registry.createSession = (opts) => new FakeSession(opts);
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const auth = { authorization: `Bearer ${hub.token}` };
+  const api = async (method, p, body) => {
+    const res = await fetch(base + p, {
+      method,
+      headers: { ...auth, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  try {
+    const created = await api("POST", "/v1/sessions", { cwd: tmp });
+    check("⑨ 夹具准备：POST /v1/sessions 建出假 live 会话", created.status === 201 && Boolean(created.body?.session?.id), JSON.stringify(created.body));
+    const sid = created.body.session.id;
+    const session = hub.registry.get(sid);
+    const prompts = () => session.calls.filter((c) => c.type === "prompt").map((c) => c.payload.message);
+
+    const autoOn = await api("POST", `/v1/sessions/${sid}/command`, { text: "/auto on" });
+    check(
+      "⑨ /auto on → 走 /command 且透传整段文本给 pi prompt（source=extension / handled）",
+      autoOn.status === 200 &&
+        autoOn.body?.ok === true &&
+        autoOn.body.command === "auto" &&
+        autoOn.body.source === "extension" &&
+        autoOn.body.disposition === "handled" &&
+        prompts().join("|") === "/auto on",
+      JSON.stringify({ status: autoOn.status, body: autoOn.body, prompts: prompts() }),
+    );
+    check("⑨ 插件命令不当普通用户消息记账（noteUserText 未写）", session.firstUserText === null, String(session.firstUserText));
+
+    const fooArgs = await api("POST", `/v1/sessions/${sid}/command`, { text: "/foo bar baz" });
+    check(
+      "⑨ /foo bar baz → 参数原样保留（多 token 不丢不改）",
+      fooArgs.status === 200 && fooArgs.body?.command === "foo" && prompts().join("|") === "/auto on|/foo bar baz",
+      JSON.stringify({ body: fooArgs.body, prompts: prompts() }),
+    );
+    const autoBare = await api("POST", `/v1/sessions/${sid}/command`, { text: "/auto" });
+    check(
+      "⑨ /auto 无参同样透传",
+      autoBare.status === 200 && autoBare.body?.command === "auto" && prompts().join("|") === "/auto on|/foo bar baz|/auto",
+      JSON.stringify({ body: autoBare.body, prompts: prompts() }),
+    );
+
+    const unknown = await api("POST", `/v1/sessions/${sid}/command`, { text: "/nope x" });
+    check("⑨ 未知 /nope x → 400 unknown_native_command（不误转发）", unknown.status === 400 && unknown.body?.error?.code === "unknown_native_command", JSON.stringify(unknown.body));
+    const skill = await api("POST", `/v1/sessions/${sid}/command`, { text: "/skill:review x" });
+    check("⑨ skill 行不是扩展命令 → 400 unknown_native_command", skill.status === 400 && skill.body?.error?.code === "unknown_native_command", JSON.stringify(skill.body));
+    const notSlash = await api("POST", `/v1/sessions/${sid}/command`, { text: "hello /auto on" });
+    check("⑨ 不以 / 开头 → 400 invalid_command_text", notSlash.status === 400 && notSlash.body?.error?.code === "invalid_command_text", JSON.stringify(notSlash.body));
+    const unsupported = await api("POST", `/v1/sessions/${sid}/command`, { text: "/share" });
+    check("⑨ builtin unsupported 不回归 → 400 unsupported_native_command", unsupported.status === 400 && unsupported.body?.error?.code === "unsupported_native_command", JSON.stringify(unsupported.body));
+    const before = prompts().length;
+    const builtinName = await api("POST", `/v1/sessions/${sid}/command`, { text: "/name 新标题" });
+    check(
+      "⑨ builtin /name 仍走内置命令路径（不转发 pi prompt）",
+      builtinName.status === 200 &&
+        builtinName.body?.command === "name" &&
+        builtinName.body?.name === "新标题" &&
+        prompts().length === before &&
+        session.calls.some((c) => c.type === "set_session_name" && c.payload.name === "新标题"),
+      JSON.stringify(builtinName.body),
+    );
+    const help = await api("POST", `/v1/sessions/missing/command`, { text: "/help" });
+    check("⑨ builtin /help 不需要 live 会话（不回归）", help.status === 200 && help.body?.command === "help" && Array.isArray(help.body?.list), JSON.stringify(help.body));
+
+    const cmds = await api("GET", "/v1/commands");
+    const autoRow = cmds.body?.commands?.find((c) => c.name === "auto");
+    check(
+      "⑨ GET /v1/commands → /auto 扩展行只增 subcommands（on/off/status）",
+      cmds.status === 200 &&
+        cmds.body.commands[0]?.source === "builtin" &&
+        Array.isArray(autoRow?.subcommands) &&
+        autoRow.subcommands.map((x) => x.value).join(",") === "on,off,status",
+      JSON.stringify(autoRow),
+    );
+    const fooRow = cmds.body?.commands?.find((c) => c.name === "foo");
+    check("⑨ GET /v1/commands → 未登记扩展命令不加 subcommands", Boolean(fooRow) && fooRow.subcommands === undefined, JSON.stringify(fooRow));
+  } finally {
+    await hub.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"} native-slash: ${failures} failure(s)`);

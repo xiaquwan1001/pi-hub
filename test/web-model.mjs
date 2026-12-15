@@ -116,6 +116,15 @@ import {
   usageLines,
   workspaceHeader,
   workspacePreviewLimit,
+  liveMessageKey,
+  mergeStreamText,
+  planReplayText,
+  parseNativeSlash,
+  nativeSlashRoute,
+  slashCandidates,
+  slashArgumentCandidates,
+  slashCompletionAt,
+  slashSourceLabel,
 } from "../web/model.js";
 import {
   groupHasOlderSessions,
@@ -129,7 +138,17 @@ import {
   turnGroupAuto,
 } from "../web/model-view.js";
 import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../web/scroll-anchor.js";
-import { dequeuePlan, normalizeQueueFrame, queueCount, queueRows } from "../web/state.js";
+import {
+  dequeuePlan,
+  normalizeQueueFrame,
+  queueCount,
+  queueRows,
+  stripQueuedAttachments,
+  recordQueuedAttachments,
+  queuedAttachmentSnapshot,
+  dropQueuedAttachments,
+  state as stateMod,
+} from "../web/state.js";
 import {
   WORKSPACE_PAGE_SIZE,
   WORKSPACE_TIER_DORMANT_30D,
@@ -141,6 +160,7 @@ import {
   workspaceOlderLabel,
   workspaceOnlyGroups,
   workspacePageSlice,
+  workspaceHotZone,
   workspaceTier,
 } from "../web/workspaces.js";
 import fs from "node:fs";
@@ -1158,31 +1178,33 @@ function processGroupChecks(impl, sink) {
     `${grew[0]?.key} vs ${one[0]?.key}`,
   );
 
-  // ④ 静态标题与安卓逐字对齐：缺项省略，都没有 ⇒ 只留「过程」
+  // ④ 标题永远计数：`过程 · 思考 N 轮、调用工具 M 次`（0 也显示，缺项不省略）
   sink(
-    "processGroupLabel：`过程 · 思考 + 2 个工具` / 缺项省略 / 都没有⇒`过程`",
-    impl.label(one[0]) === "过程 · 思考 + 2 个工具"
-      && impl.label(impl.group([P_THINK(0)])[0]) === "过程 · 思考"
-      && impl.label(impl.group([P_TOOL("a")])[0]) === "过程 · 1 个工具"
-      && impl.label({ blocks: [] }) === "过程",
+    "processGroupLabel：`过程 · 思考 N 轮、调用工具 M 次`（0 也显式显示）",
+    impl.label(one[0]) === "过程 · 思考 1 轮、调用工具 2 次"
+      && impl.label(impl.group([P_THINK(0)])[0]) === "过程 · 思考 1 轮、调用工具 0 次"
+      && impl.label(impl.group([P_TOOL("a")])[0]) === "过程 · 思考 0 轮、调用工具 1 次"
+      && impl.label({ blocks: [] }) === "过程 · 思考 0 轮、调用工具 0 次",
     impl.label(one[0]),
   );
 
-  // ⑤ 手动折叠态固定「过程 · 已折叠」：不随工具数/运行状态变（行宽不跳）
+  // ⑤ 手动折叠态同文案（不再「已折叠」）
   sink(
-    "processGroupHeaderLabel：手动折叠固定 `过程 · 已折叠`（不随 N/运行状态变）",
-    impl.header(one[0], { userCollapsed: true }) === "过程 · 已折叠"
-      && impl.header(one[0], { userCollapsed: true, active: true, runningToolName: "bash" }) === "过程 · 已折叠"
-      && impl.header(two[2], { userCollapsed: true }) === "过程 · 已折叠",
+    "processGroupHeaderLabel：手动折叠同计数文案（不随折叠变）",
+    impl.header(one[0], { userCollapsed: true }) === "过程 · 思考 1 轮、调用工具 2 次"
+      && impl.header(one[0], { userCollapsed: true, active: true, runningToolName: "bash" }) === "过程 · 思考 1 轮、调用工具 2 次"
+      && impl.header(two[2], { userCollapsed: true }) === impl.label(two[2]),
     impl.header(one[0], { userCollapsed: true }),
   );
 
-  // ⑥ 运行中：有工具在跑「运行 bash…」，否则「思考中…」
+  // ⑥ 运行中同计数文案（不再「运行 bash… / 思考中…」），并随块实时递增
+  const grew2 = impl.group([P_THINK(0), P_TOOL("a"), P_THINK(1), P_TOOL("b")]);
   sink(
-    "processGroupHeaderLabel：运行中 `过程 · 运行 bash…` / `过程 · 思考中…`",
-    impl.header(one[0], { active: true, runningToolName: "bash" }) === "过程 · 运行 bash…"
-      && impl.header(one[0], { active: true, runningToolName: null }) === "过程 · 思考中…"
-      && impl.header(one[0], {}) === "过程 · 思考 + 2 个工具",
+    "processGroupHeaderLabel：运行中同计数文案 + 实时递增",
+    impl.header(one[0], { active: true, runningToolName: "bash" }) === impl.label(one[0])
+      && impl.header(one[0], { active: true, runningToolName: null }) === impl.label(one[0])
+      && impl.header(one[0], {}) === impl.label(one[0])
+      && impl.label(grew2[0]) === "过程 · 思考 2 轮、调用工具 2 次",
     impl.header(one[0], { active: true, runningToolName: "bash" }),
   );
 
@@ -1205,14 +1227,14 @@ if (SELFTEST) {
   if (!okGroup) failures++;
   console.log(`${okGroup ? "PASS" : "FAIL"} SELFTEST 旧形状必红：groupProcessBlocks 恒返回逐块（红 ${redGroup.length} 条：${redGroup.join(" / ") || "无"}）`);
 
-  // 旧形状：折叠态文案也随工具数变（r14 #2 之前的形状）
+  // 旧形状：折叠/运行态用「已折叠 / 思考中… / 运行 bash…」而不显示计数
   const oldHeader = (group, { userCollapsed = false, active = false, runningToolName = null } = {}) =>
-    active && !userCollapsed ? `过程 · 运行 ${runningToolName ?? ""}…` : processGroupLabel(group);
+    userCollapsed ? "过程 · 已折叠" : active ? (runningToolName ? `过程 · 运行 ${runningToolName}…` : "过程 · 思考中…") : processGroupLabel(group);
   const redHeader = [];
   processGroupChecks({ group: groupProcessBlocks, label: processGroupLabel, header: oldHeader }, (name, ok) => {
     if (!ok) redHeader.push(name);
   });
-  const okHeader = redHeader.some((n) => n.includes("手动折叠固定"));
+  const okHeader = redHeader.some((n) => n.includes("手动折叠同计数文案"));
   if (!okHeader) failures++;
   console.log(`${okHeader ? "PASS" : "FAIL"} SELFTEST 旧形状必红：折叠态文案随 N 变（红 ${redHeader.length} 条：${redHeader.join(" / ") || "无"}）`);
 }
@@ -1599,6 +1621,11 @@ function uxRunFoldChecks(impl, sink) {
     return r.state === "unknown" && r.toolsText === "" && r.turnsText === "" && r.durationText === "";
   })());
   check("subagentRow：坏入参不抛", subagentRow(null).state === "unknown" && subagentRow(undefined).label === "");
+  check("subagentRow：null turnCount/toolCount 不冒充 0（显示空串）", (() => {
+    const r = subagentRow({ label: "x", turnCount: null, toolCount: null, state: "running" });
+    const z = subagentRow({ label: "x", turnCount: 0, toolCount: 0, state: "running" });
+    return r.turnsText === "" && r.toolsText === "" && z.turnsText === "0 轮" && z.toolsText === "工具 0 次";
+  })());
 }
 
 // ---------- 阴性控制（`--selftest`）：把实现改回旧形状 ⇒ 核心断言必红 ----------
@@ -2027,6 +2054,28 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
   check("W2 workspacePageSlice：hidden 里的不活跃计数 N = 2（old7 + old30）",
     slice.hidden.length === 2 && slice.dormantHidden.length === 2 && workspaceOlderLabel(slice.dormantHidden.length) === "加载更早工作区（不活跃 2 个）");
   check("W2 workspacePageSlice：limit 0/缺省按一页（WORKSPACE_PAGE_SIZE）", WORKSPACE_PAGE_SIZE >= 1 && workspacePageSlice(workspaces.slice(1), 0, NOW).visible.length === Math.min(3, WORKSPACE_PAGE_SIZE));
+  // subagent-hotzone-fix-r1：热区 = 当前排序前 N ∪ 当日活跃 ∪ activePath（不再独立按 lastUsedAt 切片）
+  const hotGroups = [0,1,2,3,4,5,6,7,8].map((i) => ({
+    path: "/w/h" + i, sessions: i + 1, live: i === 7 ? 1 : 0,
+    lastUsedAt: i === 8 ? new Date(NOW).toISOString() : iso(20 + i),
+  }));
+  hotGroups[0] = { ...hotGroups[0], lastUsedAt: iso(0.01) };
+  const hz = workspaceHotZone(hotGroups, 6, { nowMs: NOW, activePath: "/w/h5" });
+  check("HZ workspaceHotZone：当前排序前 N 可见（与 lastUsedAt 切片不同源也可保）",
+    hz.visible.slice(0, 6).map((g) => g.path).join(",") === [0,1,2,3,4,5].map((i) => "/w/h" + i).join(","));
+  check("HZ workspaceHotZone：live>0 与当日 lastUsedAt 工作区即使排在 limit 后也并入热区",
+    hz.visible.some((g) => g.path === "/w/h7") && hz.visible.some((g) => g.path === "/w/h8") && !hz.hidden.some((g) => g.path === "/w/h7" || g.path === "/w/h8"));
+  check("HZ workspaceHotZone：非活跃旧工作区仍收 hidden，dormantHidden 只数 hidden 的",
+    hz.hidden.map((g) => g.path).join(",") === "/w/h6" && hz.dormantHidden.length === 1);
+  check("HZ workspaceHotZone：activePath 在 limit 外也永不隐藏，且保持原排序顺序",
+    (() => {
+      const z = workspaceHotZone(hotGroups, 2, { nowMs: NOW, activePath: "/w/h4" });
+      return z.visible.some((g) => g.path === "/w/h4") && z.hidden.every((g) => g.path !== "/w/h4")
+        && z.visible[0].path === "/w/h0" && z.visible[1].path === "/w/h1";
+    })());
+  check("HZ workspaceHotZone：limit 0/缺省按一页；空/坏入参不抛",
+    workspaceHotZone(hotGroups, 0, { nowMs: NOW }).visible.length >= WORKSPACE_PAGE_SIZE &&
+      workspaceHotZone(null).visible.length === 0);
   check("P2-4 workspaceOlderLabel：0 不带「不活跃 0 个」后缀（坏值按 0）",
     workspaceOlderLabel(0) === "加载更早工作区" &&
       workspaceOlderLabel(undefined) === "加载更早工作区" &&
@@ -2189,6 +2238,421 @@ if (SELFTEST) {
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：searchClearVisible 裸 value !== ""（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- web-stream-queue-edit-r1 Lane T：刷新后流式思考前缀续接（块身份 + 前缀合并纯函数） ----------
+function tReloadChecks({ key, merge, plan, items }, sink) {
+  const check = (name, ok, detail = "") => sink(name, ok, detail);
+  check("T liveMessageKey：L<turn>:<message>；坏入参 null", key(9, 2) === "L9:2" && key(undefined, 2) === null && key("x", null) === null);
+  check("T mergeStreamText：重放覆盖历史前缀 ⇒ 取重放（不重复前缀）", merge("前缀", "前缀+增量") === "前缀+增量");
+  check("T mergeStreamText：重放落后于历史 ⇒ 保留历史（不截断）", merge("前缀完整", "前缀") === "前缀完整");
+  check("T mergeStreamText：重叠后缀/前缀只接一次（环滚掉也能续）", merge("ABCD", "CDEF") === "ABCDEF" && merge("前缀A", "A续") === "前缀A续");
+  check("T mergeStreamText：无重叠就拼接 + 空入参", merge("前缀", "后段") === "前缀后段" && merge("", "x") === "x" && merge("x", "") === "x");
+  const history = items([
+    {
+      role: "assistant",
+      turnIndex: 2,
+      messageIndex: 3,
+      blocks: [{ type: "thinking", index: 0, turnIndex: 2, messageIndex: 3, text: "已落盘前缀" }],
+    },
+  ]);
+  check(
+    "T blocksToItems：历史 assistant 项带 live 同款身份键（L2:3），块键仍是 thinking:0",
+    history[0]?.key === "L2:3" && history[0]?.blocks?.[0]?.key === "thinking:0",
+  );
+  const legacy = items([{ role: "assistant", text: "答", thinking: "想", blocks: [{ type: "thinking", index: 0, text: "旧块" }] }]);
+  check("T blocksToItems：缺三元组不编造身份键", legacy[0]?.key === null);
+  const edits = plan(history[0].blocks, [
+    { type: "thinking_delta", blockIndex: 0, delta: "已落盘前缀" },
+    { type: "thinking_delta", blockIndex: 0, delta: "+新增量" },
+  ]);
+  check(
+    "T planReplayText：重放增量与历史前缀合并去重（不丢前缀、不重复）",
+    edits.length === 1 && edits[0].key === "thinking:0" && edits[0].text === "已落盘前缀+新增量" && edits[0].create === false,
+    JSON.stringify(edits),
+  );
+  const ended = plan(history[0].blocks, [
+    { type: "thinking_delta", blockIndex: 0, delta: "已落盘前缀" },
+    { type: "thinking_end", blockIndex: 0, text: "已落盘前缀+新增量+收尾" },
+  ]);
+  check(
+    "T planReplayText：thinking_end 全文权威（覆盖为完整文本）",
+    ended.length === 1 && ended[0].text === "已落盘前缀+新增量+收尾",
+    JSON.stringify(ended),
+  );
+  const created = plan([], [{ type: "thinking_delta", blockIndex: 0, delta: "新" }, { type: "thinking_delta", blockIndex: 0, delta: "增" }]);
+  check(
+    "T planReplayText：历史没有该块 ⇒ 新建块（create=true）且累加完整",
+    created.length === 1 && created[0].create === true && created[0].key === "thinking:0" && created[0].text === "新增",
+    JSON.stringify(created),
+  );
+}
+tReloadChecks({ key: liveMessageKey, merge: mergeStreamText, plan: planReplayText, items: blocksToItems }, check);
+
+// ---------- web-stream-queue-edit-r1 Lane Q2：撤回/编辑排队消息的附件恢复纯函数 ----------
+function qRestoreChecks({ strip, plan, record, snapshot, drop, state }, sink) {
+  const report = (name, ok, detail = "") => sink(name, ok, detail);
+  const tail = strip("帮我看看\n\n[附件] /tmp/a.txt");
+  report(
+    "Q2 stripQueuedAttachments：尾部 [附件] 剥掉并还原文档（name 取路径末段）",
+    tail.text === "帮我看看" && tail.docs.length === 1 && tail.docs[0].path === "/tmp/a.txt" && tail.docs[0].name === "a.txt",
+    JSON.stringify(tail),
+  );
+  const two = strip("[附件] /tmp/a.txt\n[附件] /tmp/b.pdf");
+  report(
+    "Q2 stripQueuedAttachments：多条尾注按原顺序还原 + 只有附件时正文空串",
+    two.text === "" && two.docs.map((d) => d.path).join(",") === "/tmp/a.txt,/tmp/b.pdf",
+    JSON.stringify(two),
+  );
+  const mid = strip("引用\n[附件] /tmp/mid.txt\n后面还有正文");
+  report("Q2 stripQueuedAttachments：正文中间的 [附件] 行不动（只剥尾部）", mid.text === "引用\n[附件] /tmp/mid.txt\n后面还有正文" && mid.docs.length === 0);
+  report("Q2 stripQueuedAttachments：空/坏入参不抛", strip("").text === "" && strip(null).text === "" && strip(undefined).docs.length === 0);
+  const imgA = { type: "image", mimeType: "image/jpeg", data: "AAA" };
+  const imgB = { type: "image", mimeType: "image/jpeg", data: "BBB" };
+  const queue = {
+    steering: ["带附件的问题\n\n[附件] /tmp/a.txt", "纯文本"],
+    followUp: ["排队二\n\n[附件] /tmp/b.pdf"],
+  };
+  const records = [
+    { text: "带附件的问题\n\n[附件] /tmp/a.txt", images: [imgA], docs: [{ name: "a.txt", path: "/tmp/a.txt" }] },
+    { text: "排队二\n\n[附件] /tmp/b.pdf", images: [imgB], docs: [{ name: "b.pdf", path: "/tmp/b.pdf" }] },
+  ];
+  const planned = plan(queue, "已有草稿", records);
+  report(
+    "Q2 dequeuePlan：文本回输入框且剥掉 [附件] 尾注（按 steering→followUp 空行连接，排在草稿前）",
+    planned.count === 3 && planned.text === "带附件的问题\n\n纯文本\n\n排队二\n\n已有草稿",
+    JSON.stringify(planned.text),
+  );
+  report(
+    "Q2 dequeuePlan：附件按队列项还原（图片 + 文档各自不串台）",
+    planned.images.length === 2 && planned.images[0]?.data === "AAA" && planned.images[1]?.data === "BBB"
+      && planned.docs.map((d) => d.path).join(",") === "/tmp/a.txt,/tmp/b.pdf",
+    JSON.stringify({ images: planned.images.map((i) => i.data), docs: planned.docs }),
+  );
+  const noRecord = plan({ steering: [], followUp: ["只有尾注\n\n[附件] /tmp/c.txt"] }, "", null);
+  report(
+    "Q2 dequeuePlan：无登记记录时从尾注还原文档（刷新后/他端排队的降级路径）",
+    noRecord.text === "只有尾注" && noRecord.docs.length === 1 && noRecord.docs[0].path === "/tmp/c.txt",
+  );
+  const dup = plan({ steering: ["同文\n\n[附件] /tmp/a.txt", "同文\n\n[附件] /tmp/a.txt"], followUp: [] }, "", [
+    { text: "同文\n\n[附件] /tmp/a.txt", images: [imgA], docs: [] },
+    { text: "同文\n\n[附件] /tmp/a.txt", images: [imgB], docs: [] },
+  ]);
+  report(
+    "Q2 dequeuePlan：同文本多条按 FIFO 取附件（多队列不串台）",
+    dup.images.length === 2 && dup.images[0].data === "AAA" && dup.images[1].data === "BBB",
+    JSON.stringify(dup.images),
+  );
+  state.queuedAttachments.clear();
+  record("sess-a", { text: "A1", images: [imgA], docs: [] });
+  record("sess-b", { text: "B1", images: [imgB], docs: [] });
+  record("sess-a", { text: "空附件", images: [], docs: [] });
+  const snapA = snapshot("sess-a");
+  snapA[0].images.push({ data: "MUT" });
+  report(
+    "Q2 登记表：按会话隔离 + 空附件不占位 + 快照是副本（改动不回写）",
+    snapshot("sess-a").length === 1 && snapshot("sess-a")[0].images.length === 1 && snapshot("sess-b").length === 1
+      && snapshot("sess-b")[0].text === "B1",
+  );
+  drop("sess-a", ["A1"]);
+  report(
+    "Q2 登记表：纯撤回按同文本消费后不残留（别的会话/别的文本不动）",
+    snapshot("sess-a").length === 0 && snapshot("sess-b").length === 1,
+  );
+  drop("sess-a", ["不存在"]);
+  drop(null, ["x"]);
+  report("Q2 登记表：坏入参/不存在文本不抛", snapshot("sess-a").length === 0);
+  state.queuedAttachments.clear();
+}
+qRestoreChecks({
+  strip: stripQueuedAttachments,
+  plan: dequeuePlan,
+  record: recordQueuedAttachments,
+  snapshot: queuedAttachmentSnapshot,
+  drop: dropQueuedAttachments,
+  state: stateMod,
+}, check);
+
+// 阴性控制（`--selftest`）：改回旧形状（重放覆盖前缀 / 队列文本不剥尾注）⇒ 必红。
+if (SELFTEST) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-t-"));
+  try {
+    fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "web", "model-view.js")));
+    const src = fs.readFileSync(path.join(HERE, "..", "web", "model-blocks.js"), "utf8");
+    const mutated = src.replace(/export function mergeStreamText\(historyText, replayText\) \{[\s\S]*?\n\}\n/, 'export function mergeStreamText(historyText, replayText) {\n  return String(replayText ?? "");\n}\n');
+    if (mutated === src) {
+      failures++;
+      console.log("FAIL SELFTEST 未能替换 mergeStreamText（源码形状变了？）");
+    } else {
+      fs.writeFileSync(path.join(dir, "model-blocks.js"), mutated);
+      const mod = await import(`${pathToFileURL(path.join(dir, "model-blocks.js")).href}?t=${Date.now()}`);
+      const red = [];
+      tReloadChecks({ key: mod.liveMessageKey, merge: mod.mergeStreamText, plan: mod.planReplayText, items: mod.blocksToItems }, (name, ok) => {
+        if (!ok) red.push(name);
+      });
+      const ok = red.some((name) => name.includes("重放落后于历史"));
+      if (!ok) failures++;
+      console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：Lane T 重放/续接覆盖历史前缀（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const stateSrc = fs.readFileSync(path.join(HERE, "..", "web", "state.js"), "utf8");
+  const mutState = stateSrc.replace("const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };");
+  if (mutState === stateSrc) {
+    failures++;
+    console.log("FAIL SELFTEST 未能替换 dequeuePlan 的附件剥离（源码形状变了？）");
+  } else {
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-q-"));
+    try {
+      const file = path.join(dir2, "state.bad.mjs");
+      fs.writeFileSync(file, mutState);
+      const mod = await import(pathToFileURL(file).href);
+      const red = [];
+      qRestoreChecks({
+        strip: mod.stripQueuedAttachments,
+        plan: mod.dequeuePlan,
+        record: mod.recordQueuedAttachments,
+        snapshot: mod.queuedAttachmentSnapshot,
+        drop: mod.dropQueuedAttachments,
+        state: mod.state,
+      }, (name, ok) => { if (!ok) red.push(name); });
+      const ok = red.some((name) => name.includes("文本回输入框且剥掉"));
+      if (!ok) failures++;
+      console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：Lane Q2 队列文本不剥 [附件] 尾注（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  }
+}
+
+// ---------- slash-subcommand-r1：扩展命令路由 + 子命令候选 + 补全上下文 ----------
+// 同一份矩阵既跑真实现，也在 `--selftest` 里跑「改回只认 builtin / 丢掉 subcommands / 前缀不过滤」
+// 的坏副本（必须真判红，否则阴性控制无牙）。
+function slashSubcommandChecks(impl, sink) {
+  const CMD_TABLE = [
+    { name: "model", aliases: ["m"], usage: "/model [provider/model]", description: "切换模型", source: "builtin", supported: true, hint: null },
+    { name: "share", aliases: [], usage: "/share", description: "分享", source: "builtin", supported: false, hint: "用导出/分享" },
+    {
+      name: "auto",
+      description: "pi-auto 开关：/auto on|off|status",
+      source: "extension",
+      sourceInfo: { path: "/p", source: "test", scope: "user", origin: "top-level" },
+      subcommands: [
+        { value: "on", description: "开启" },
+        { value: "off", description: "关闭" },
+        { value: "status", description: "查看状态" },
+      ],
+    },
+    { name: "foo", description: "foo cmd", source: "extension", sourceInfo: null },
+    { name: "skill:review", description: "审代码", source: "skill", sourceInfo: null },
+    { name: "my-template", description: null, source: "prompt", sourceInfo: null },
+  ];
+  const names = (items) => (items ?? []).map((x) => x.name ?? x.value).join(",");
+  const argValues = (items) => (items ?? []).map((x) => x.value).join(",");
+
+  const parsedAuto = impl.parse("/auto on", CMD_TABLE);
+  sink(
+    "扩展命令 /auto on 路由为 command（参数保留 on）",
+    parsedAuto?.name === "auto" && parsedAuto?.args === "on" && impl.route("/auto on", CMD_TABLE)?.kind === "command",
+    JSON.stringify(parsedAuto),
+  );
+  sink(
+    "扩展命令 /auto off、/auto、/foo bar baz 全部路由为 command 且参数原样",
+    impl.route("/auto off", CMD_TABLE)?.kind === "command" &&
+      impl.parse("/auto", CMD_TABLE)?.args === "" &&
+      impl.route("/auto", CMD_TABLE)?.kind === "command" &&
+      impl.parse("/foo bar baz", CMD_TABLE)?.args === "bar baz" &&
+      impl.route("/foo bar baz", CMD_TABLE)?.kind === "command",
+  );
+  sink(
+    "内置命令不回归（alias /m gpt/x → model；/share → unsupported；/compact 等仍 command）",
+    impl.parse("/m gpt/x", CMD_TABLE)?.name === "model" &&
+      impl.parse("/m gpt/x", CMD_TABLE)?.args === "gpt/x" &&
+      impl.route("/m gpt/x", CMD_TABLE)?.kind === "command" &&
+      impl.route("/share", CMD_TABLE)?.kind === "unsupported",
+  );
+  sink(
+    "未知 /nope x、skill、prompt 模板、普通文本一律 null（不误拦）",
+    impl.route("/nope x", CMD_TABLE) === null &&
+      impl.route("/skill:review x", CMD_TABLE) === null &&
+      impl.route("/my-template", CMD_TABLE) === null &&
+      impl.route("hello /auto on", CMD_TABLE) === null &&
+      impl.parse("/", CMD_TABLE) === null &&
+      impl.parse(null, CMD_TABLE) === null,
+  );
+  sink(
+    "老服务端降级：空命令表 / 只有扩展项缺 auto 行 ⇒ 一律 null（照旧走 /prompt）",
+    impl.route("/auto on", []) === null && impl.route("/auto on", [CMD_TABLE[4], CMD_TABLE[5]]) === null,
+  );
+  sink(
+    "坏元数据不抛：命令表含 null/数字/缺 aliases 的条目时 /auto on 仍可路由",
+    (() => {
+      try {
+        const dirty = [null, 42, { name: "x", source: "extension", aliases: "oops" }, ...CMD_TABLE];
+        return impl.route("/auto on", dirty)?.kind === "command" && impl.route("/nope", dirty) === null;
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  sink(
+    "坏样本：把 /auto 行 source 改成 skill 后路由必须为 null",
+    impl.route("/auto on", CMD_TABLE.map((c) => (c.name === "auto" ? { ...c, source: "skill" } : c))) === null,
+  );
+
+  // ---- 子命令候选 ----
+  const autoCmd = CMD_TABLE.find((c) => c.name === "auto");
+  const allSubs = impl.argCandidates(autoCmd, "");
+  sink(
+    "子命令候选：/auto 空前缀 → on/off/status；/auto o → on/off；/auto st → status；无匹配 → 空",
+    argValues(allSubs) === "on,off,status" &&
+      argValues(impl.argCandidates(autoCmd, "o")) === "on,off" &&
+      argValues(impl.argCandidates(autoCmd, "st")) === "status" &&
+      argValues(impl.argCandidates(autoCmd, "zz")) === "",
+    argValues(allSubs),
+  );
+  sink(
+    "子命令候选：大小写不敏感前缀 + limit 生效 + 每项带 kind=argument/command/value/description",
+    argValues(impl.argCandidates(autoCmd, "O")) === "on,off" &&
+      impl.argCandidates(autoCmd, "", 1).length === 1 &&
+      allSubs[0]?.kind === "argument" &&
+      allSubs[0]?.command === "auto" &&
+      allSubs[0]?.value === "on" &&
+      allSubs[0]?.description === "开启" &&
+      allSubs[0]?.source === "extension",
+    JSON.stringify(allSubs[0]),
+  );
+  sink(
+    "子命令候选：0 子命令（/foo、/model）、缺字段/非数组/脏条目 → [] 或只留合法项，不抛",
+    (() => {
+      try {
+        const foo = CMD_TABLE.find((c) => c.name === "foo");
+        const model = CMD_TABLE.find((c) => c.name === "model");
+        const bad = impl.argCandidates(
+          {
+            name: "auto",
+            source: "extension",
+            subcommands: [null, 42, {}, { value: "" }, { value: "   " }, { value: 123 }, "on", " off ", "ON", { value: "status", description: 7 }],
+          },
+          "",
+        );
+        const nonArray = impl.argCandidates({ name: "auto", source: "extension", subcommands: "on|off" }, "");
+        return (
+          impl.argCandidates(foo, "").length === 0 &&
+          impl.argCandidates(model, "").length === 0 &&
+          nonArray.length === 0 &&
+          argValues(bad) === "on,off,status" &&
+          bad[1]?.description === "" &&
+          bad[2]?.description === ""
+        );
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  sink(
+    "子命令候选：坏入参（null 命令 / 非数组命令表）不抛返回 []",
+    impl.argCandidates(null, "")?.length === 0 && impl.argCandidates({ name: "x", subcommands: null }, "")?.length === 0,
+  );
+
+  // ---- 补全上下文 ----
+  sink(
+    "补全上下文：/au → command；/auto 空格 → argument 空前缀；/auto o → argument 前缀 o 且 from/to 可替换",
+    (() => {
+      const c1 = impl.completionAt("/au", 3, CMD_TABLE);
+      const c2 = impl.completionAt("/auto ", 6, CMD_TABLE);
+      const c3 = impl.completionAt("/auto o", 7, CMD_TABLE);
+      return (
+        c1?.kind === "command" && c1.needle === "au" && c1.from === 0 && c1.to === 3 &&
+        c2?.kind === "argument" && c2.command === "auto" && c2.prefix === "" && c2.from === 6 && c2.to === 6 &&
+        c3?.kind === "argument" && c3.command === "auto" && c3.prefix === "o" && c3.from === 6 && c3.to === 7
+      );
+    })(),
+  );
+  sink(
+    "补全上下文：已有后续参数 / 未知命令 / URL 内斜杠 / 普通文本 → null",
+    impl.completionAt("/auto on more", 13, CMD_TABLE) === null &&
+      impl.completionAt("/nope ", 6, CMD_TABLE) === null &&
+      impl.completionAt("https://x/auto ", 14, CMD_TABLE) === null &&
+      impl.completionAt("正常一句话", 5, CMD_TABLE) === null,
+  );
+  sink(
+    "补全候选仍只列可执行命令（slashCandidates 不选 unsupported，保持服务端顺序）",
+    names(impl.candidates(CMD_TABLE, "")) === "model,auto,foo,skill:review,my-template" &&
+      impl.candidates(CMD_TABLE, "sh").length === 0 &&
+      impl.candidates(CMD_TABLE, "au").map((c) => c.name).join(",") === "auto",
+    names(impl.candidates(CMD_TABLE, "")),
+  );
+}
+
+slashSubcommandChecks(
+  {
+    parse: parseNativeSlash,
+    route: nativeSlashRoute,
+    argCandidates: slashArgumentCandidates,
+    completionAt: slashCompletionAt,
+    candidates: slashCandidates,
+  },
+  check,
+);
+
+// 阴性控制（`--selftest`）：三条旧形状各写进 model-update.js 临时副本 ⇒ 同一套矩阵必须判红。
+if (SELFTEST) {
+  const source = fs.readFileSync(path.join(HERE, "..", "web", "model-update.js"), "utf8");
+  const controls = [
+    {
+      label: "parseNativeSlash 改回只认 builtin（扩展命令 → null）",
+      find: 'find((c) => c.source === "extension")',
+      replace: "find(() => false)",
+      hit: "扩展命令 /auto on 路由为 command",
+    },
+    {
+      label: "slashArgumentCandidates 丢掉 subcommands（恒空）",
+      find: "const raw = Array.isArray(cmd?.subcommands) ? cmd.subcommands : [];",
+      replace: "const raw = [];",
+      hit: "子命令候选：/auto 空前缀",
+    },
+    {
+      label: "slashArgumentCandidates 前缀不过滤（恒返回全部）",
+      find: "if (q && !key.startsWith(q)) continue;",
+      replace: "if (q && q === \"__never__\") continue;",
+      hit: "子命令候选：/auto 空前缀",
+    },
+  ];
+  for (const control of controls) {
+    if (!source.includes(control.find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 ${control.label}（源码形状变了？）`);
+      continue;
+    }
+    const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), "slash-subcmd-"));
+    try {
+      const file = path.join(dir3, "model-update.bad.mjs");
+      fs.writeFileSync(file, source.replace(control.find, control.replace));
+      const mod = await import(pathToFileURL(file).href);
+      const red = [];
+      slashSubcommandChecks(
+        {
+          parse: mod.parseNativeSlash,
+          route: mod.nativeSlashRoute,
+          argCandidates: mod.slashArgumentCandidates,
+          completionAt: mod.slashCompletionAt,
+          candidates: mod.slashCandidates,
+        },
+        (name, ok) => {
+          if (!ok) red.push(name);
+        },
+      );
+      const ok = red.some((name) => name.includes(control.hit));
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+      );
+    } finally {
+      fs.rmSync(dir3, { recursive: true, force: true });
+    }
   }
 }
 

@@ -230,7 +230,7 @@ function sourceAssertions() {
 
   check(
     "接线：输入框每次变化都重画 + 安排补拉（scheduleSearchBackfill）",
-    /addEventListener\("input",[\s\S]{0,260}scheduleSearchBackfill\(\)/.test(sessionsSource),
+    /addEventListener\("input",[\s\S]{0,600}scheduleSearchBackfill\(\)/.test(sessionsSource),
   );
   check(
     "接线：debounce 用的是 SEARCH_BACKFILL_DEBOUNCE_MS（不是裸数字，也不是 0）",

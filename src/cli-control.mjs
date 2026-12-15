@@ -400,13 +400,39 @@ async function probeHealthOnce({ port, host, token, timeout, scheme }) {
   }
 }
 
-/** 轮询直到 health 通（或超时）。返回最后一次探测结果 + 从调用起的耗时。 */
-export async function waitHealthy({ port, token = null, timeoutMs = HEALTH_TIMEOUT_MS, intervalMs = 120 } = {}) {
+/**
+ * 轮询直到 health 通（或超时）。返回最后一次探测结果 + 从调用起的耗时。
+ * `onProgress` 在开始及每隔 `progressMs`（默认 1s）报一次阶段/耗时，`probe` 供测试注入；
+ * 超时返回 `{timedOut:true, waitedMs, error/status}`，调用方据此给明确失败诊断而不是静默等。
+ */
+export async function waitHealthy({
+  port,
+  token = null,
+  timeoutMs = HEALTH_TIMEOUT_MS,
+  intervalMs = 120,
+  progressMs = 1000,
+  probe = probeHealth,
+  onProgress = null,
+} = {}) {
   const started = Date.now();
   let last = { up: false, ok: false, error: "not_started" };
+  let nextReportAt = 0;
+  const report = (force = false) => {
+    if (typeof onProgress !== "function") return;
+    const elapsedMs = Date.now() - started;
+    if (!force && elapsedMs < nextReportAt) return;
+    nextReportAt = elapsedMs + progressMs;
+    try {
+      onProgress({ elapsedMs, timeoutMs, last });
+    } catch {
+      // 进度回调失败不影响探活
+    }
+  };
+  report(true);
   while (Date.now() - started < timeoutMs) {
-    last = await probeHealth({ port, token, timeout: Math.min(1500, timeoutMs) });
+    last = await probe({ port, token, timeout: Math.min(1500, timeoutMs) });
     if (last.ok) return { ...last, waitedMs: Date.now() - started };
+    report();
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   return { ...last, waitedMs: Date.now() - started, timedOut: true };
@@ -455,7 +481,18 @@ export async function terminatePid(pid, { timeoutMs = 5000 } = {}) {
  * `forceDetach`：显式 --port/--host 的临时实例——即使装了 systemd 单元也一律 detach，连探测都不打。
  * 返回 `{ok, mode, pid, health, waitedMs, logFile, error}`。
  */
-export async function startHub({ entry, port, host, configDir, token, env = process.env, unit = unitNameOf(env), forceDetach = false }) {
+export async function startHub({
+  entry,
+  port,
+  host,
+  configDir,
+  token,
+  env = process.env,
+  unit = unitNameOf(env),
+  forceDetach = false,
+  healthTimeoutMs = HEALTH_TIMEOUT_MS,
+  onHealthProgress = null,
+}) {
   const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
   const mode = svc.usable ? "systemd" : "detached";
   let pid = null;
@@ -468,7 +505,7 @@ export async function startHub({ entry, port, host, configDir, token, env = proc
     pid = spawned.pid;
     logFile = spawned.logFile;
   }
-  const health = await waitHealthy({ port, token });
+  const health = await waitHealthy({ port, token, timeoutMs: healthTimeoutMs, onProgress: onHealthProgress });
   if (!health.ok) {
     // 端口上确实是 hub、只是不认本机令牌（换了 PI_HUB_CONFIG_DIR / 令牌文件不一致）：
     // 进程起来了就得如实说「起来了但有令牌问题」，别报成「启动失败」让人重复拉起。
@@ -583,37 +620,73 @@ async function waitHealthDown({ port, token, timeoutMs = 5000 }) {
  * `restart` = stop + start，但**每一步都单独报**（哪一步慢了用户得看得见）。
  * 返回 `{ok, mode, steps:[{name, ok, ms, detail}], health, totalMs}`。
  */
-export async function restartHub({ entry, port, host, configDir, token, env = process.env, unit = unitNameOf(env), forceDetach = false }) {
+export async function restartHub({
+  entry,
+  port,
+  host,
+  configDir,
+  token,
+  env = process.env,
+  unit = unitNameOf(env),
+  forceDetach = false,
+  healthTimeoutMs = HEALTH_TIMEOUT_MS,
+  log = null,
+}) {
   const started = Date.now();
   const steps = [];
+  const emit = (line) => {
+    if (typeof log !== "function") return;
+    try {
+      log(line);
+    } catch {
+      // 打印失败不阻断重启
+    }
+  };
+  const progress = (p) => {
+    const last = p.last ?? {};
+    const status = last.ok ? `v${last.version}` : last.error ?? (last.status ? `HTTP ${last.status}` : "未应答");
+    emit(`  … 等待 /v1/health（已 ${Math.round(p.elapsedMs / 1000)}s / 上限 ${Math.round(p.timeoutMs / 1000)}s）：${status}`);
+  };
   const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
   if (svc.usable) {
+    emit(`systemctl --user restart ${unit}（上限 ${Math.round(SYSTEMCTL_TIMEOUT_MS / 1000)}s）…`);
     const res = await run("systemctl", ["--user", "restart", unit], { timeout: SYSTEMCTL_TIMEOUT_MS, env });
+    const systemctlMs = Date.now() - started;
     steps.push({
       name: "systemctl restart",
       ok: res.ok,
-      ms: Date.now() - started,
+      ms: systemctlMs,
       detail: res.ok ? null : (res.stderr || res.stdout).trim() || `exit ${res.code}`,
     });
+    emit(`  systemctl restart ${res.ok ? "ok" : "FAIL"}（${systemctlMs}ms）${res.ok ? "" : `：${(res.stderr || res.stdout).trim() || `exit ${res.code}`}`}`);
     if (!res.ok) return { ok: false, mode: "systemd", steps, totalMs: Date.now() - started };
-    const health = await waitHealthy({ port, token });
+    emit(`等待 /v1/health（端口 ${port}，上限 ${Math.round(healthTimeoutMs / 1000)}s）…`);
+    const health = await waitHealthy({ port, token, timeoutMs: healthTimeoutMs, onProgress: progress });
     steps.push({ name: "health", ok: health.ok, ms: health.waitedMs, detail: health.ok ? `v${health.version}` : health.error ?? `HTTP ${health.status}` });
+    emit(`  health ${health.ok ? `ok v${health.version}` : `FAIL ${health.error ?? `HTTP ${health.status}`}`}（${health.waitedMs}ms）`);
     return { ok: health.ok, mode: "systemd", steps, health, totalMs: Date.now() - started };
   }
 
+  emit(`停止旧实例（端口 ${port}）…`);
+  const stopStarted = Date.now();
   const stopped = await stopHub({ port, configDir, token, env, unit, pidfileOnly: forceDetach });
+  const stopMs = Date.now() - stopStarted;
   // 「本来就没在跑」（没有 pidfile）与「pidfile 已过期」（pid 被复用、过期凭据已被清）都不是失败：
   // 这两步本来就没有活实例要停，接着起新实例是安全的。
   const nothingToStop = Boolean(stopped.noInstance) || Boolean(stopped.stalePidfile);
+  const stopDetail = stopped.error ?? (stopped.noInstance ? "没有临时实例（直接起）" : stopped.stalePidfile ? "pidfile 已过期（已清，直接起）" : stopped.wasRunning ? stopped.how : "本来就没跑");
   steps.push({
     name: "stop",
     ok: stopped.ok || nothingToStop,
-    ms: 0,
-    detail: stopped.error ?? (stopped.noInstance ? "没有临时实例（直接起）" : stopped.stalePidfile ? "pidfile 已过期（已清，直接起）" : stopped.wasRunning ? stopped.how : "本来就没跑"),
+    ms: stopMs,
+    detail: stopDetail,
   });
+  emit(`  stop ${stopped.ok || nothingToStop ? "ok" : "FAIL"}（${stopMs}ms）：${stopDetail}`);
   if (!stopped.ok && !nothingToStop) return { ok: false, mode: "detached", steps, error: stopped.error, totalMs: Date.now() - started };
-  const startedHub = await startHub({ entry, port, host, configDir, token, env, unit, forceDetach });
+  emit(`启动新实例并等待 /v1/health（端口 ${port}，上限 ${Math.round(healthTimeoutMs / 1000)}s）…`);
+  const startedHub = await startHub({ entry, port, host, configDir, token, env, unit, forceDetach, healthTimeoutMs, onHealthProgress: progress });
   steps.push({ name: "start", ok: startedHub.ok, ms: startedHub.waitedMs ?? 0, detail: startedHub.ok ? `pid ${startedHub.pid ?? "?"}` : startedHub.error });
+  emit(`  start ${startedHub.ok ? "ok" : "FAIL"}（${startedHub.waitedMs ?? 0}ms）${startedHub.ok ? `：pid ${startedHub.pid ?? "?"}` : `：${startedHub.error ?? "?"}`}`);
   return { ok: startedHub.ok, mode: "detached", steps, health: startedHub.health, pid: startedHub.pid, logFile: startedHub.logFile, totalMs: Date.now() - started };
 }
 

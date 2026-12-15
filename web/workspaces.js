@@ -158,6 +158,46 @@ export function workspacePageSlice(workspaces, limit = WORKSPACE_PAGE_SIZE, nowM
   return { visible, hidden, dormantHidden };
 }
 
+/** 两个时间戳是否落在本机同一自然日（「当日活跃工作区不挤出热区」口径）。 */
+function sameLocalDay(ms, nowMs) {
+  const a = new Date(ms);
+  const b = new Date(nowMs);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/**
+ * 工作区抽屉一级「热区」（subagent-hotzone-fix-r1）：可见 = 按当前排序档排好序的 [groups] 前 [limit] 条
+ * ∪ 当日活跃（`live > 0` / `lastUsedAt` 与 `nowMs` 同日）∪ `activePath`；其余收进 hidden。
+ * 不再用 [workspacePageSlice] 独立按 `lastUsedAt` 切片：排序档有 recent/interaction/size 三档，
+ * 两套顺序不同源时，当前排序在前的工作区会被 lastUsedAt 切片误判成 hidden 而消失（Bug 2）。
+ * 并入热区的当日活跃组保持传入 [groups] 的排序顺序（不重排）；hidden 顺序不变。
+ * `dormantHidden` 只数真正 hidden 且 [workspaceIsDormant] 的组（横幅「不活跃 N 个」口径）。
+ * @param {Array<any>} groups 已按当前排序档排好序的工作区分组（非 inactive）
+ * @param {number} limit `state.workspaceLimit`（0/缺省 = 一页）
+ * @param {{nowMs?:number, activePath?:string}} [ctx]
+ */
+export function workspaceHotZone(groups, limit = WORKSPACE_PAGE_SIZE, ctx = {}) {
+  const pageSize = Math.max(1, Math.trunc(Number(limit) || WORKSPACE_PAGE_SIZE));
+  const nowMs = Number.isFinite(Number(ctx?.nowMs)) ? Number(ctx.nowMs) : Date.now();
+  const activePath = normalizeWorkspacePath(ctx?.activePath);
+  const isHot = (group) => {
+    const path = normalizeWorkspacePath(group?.path);
+    if (activePath && path === activePath) return true;
+    if (Number(group?.live) > 0) return true;
+    const used = workspaceLastUsedMs(group);
+    return used > 0 && sameLocalDay(used, nowMs);
+  };
+  const visible = [];
+  const hidden = [];
+  const list = Array.isArray(groups) ? groups : [];
+  list.forEach((group, index) => {
+    if (index < pageSize || isHot(group)) visible.push(group);
+    else hidden.push(group);
+  });
+  const dormantHidden = hidden.filter((group) => workspaceIsDormant(group, nowMs));
+  return { visible, hidden, dormantHidden };
+}
+
 /**
  * 一级横幅文案：`n > 0` 逐字 `加载更早工作区（不活跃 N 个）`；
  * 0（或坏值按 0）不带「不活跃 0 个」后缀，只显示 `加载更早工作区`。

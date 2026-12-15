@@ -240,6 +240,155 @@ const FILE_V2 = writeSession(ID_V2, [
   `Async run '${RUN_V2_DONE}' is complete.\nAsync run '${RUN_V2_UNK}' is running`,
 ]);
 
+// ---------- V3 夹具：workflow 容器去重（wrapper 是批处理壳，只计真实子 run） ----------
+// 形状照真机样本（只读参考，绝不读真实目录）：wrapper = `mode:"workflow"` + 无
+// lifecycleArtifactVersion/turnCount + pid 父进程；child = `mode:"single"` + v3 形状 + turnCount。
+const ID_WF1 = uuid(201);
+const ID_WF2 = uuid(202);
+const ID_WF3 = uuid(203);
+const ID_WF4 = uuid(204);
+const RUN_WF1_WRAP = uuid(211);
+const RUN_WF1_CHILD = uuid(212);
+const RUN_WF2_WRAP = uuid(221);
+const RUN_WF2_CHILD_A = uuid(222);
+const RUN_WF2_CHILD_B = uuid(223);
+const RUN_WF2_WRAP_B = uuid(224);
+const RUN_WF3_WRAP = uuid(231);
+const RUN_WF3_MISSING_CHILD = uuid(232);
+const RUN_WF4_PLAIN = uuid(241);
+const RUNS_WF = path.join(tmp, "runs-wf");
+
+/** workflow 容器 status（无 version 字段、无 turnCount，与真机 wrapper 同形状）。 */
+const workflowStatus = (runId, sessionId, over = {}) => ({
+  runId,
+  sessionId: sessionFile(sessionId),
+  mode: "workflow",
+  state: "complete",
+  pid: 1,
+  bootId: BOOT_ID ?? "unknown-boot",
+  cwd: "/tmp/proj",
+  startedAt: NOW - 300_000,
+  lastUpdate: NOW - 10_000,
+  steps: [],
+  workflowChildren: { children: [] },
+  ...over,
+});
+
+// 用例 1：wrapper + child 同会话（同 running 状态，两边都有 marker）
+writeRun(
+  RUNS_WF,
+  RUN_WF1_WRAP,
+  workflowStatus(RUN_WF1_WRAP, ID_WF1, {
+    state: "running",
+    pid: process.pid,
+    steps: [
+      {
+        agent: "researcher",
+        label: "wf-child-1",
+        workflowKey: "task-1",
+        parentWorkflowRunId: RUN_WF1_WRAP,
+        status: "running",
+        runId: RUN_WF1_CHILD,
+      },
+    ],
+    workflowChildren: { children: [{ childId: "task-1", state: "running", runId: RUN_WF1_CHILD, agent: "researcher" }] },
+  }),
+);
+writeRun(
+  RUNS_WF,
+  RUN_WF1_CHILD,
+  status(RUN_WF1_CHILD, {
+    sessionId: sessionFile(ID_WF1),
+    state: "running",
+    startedAt: NOW - 120_000,
+    lastUpdate: NOW - 1_000,
+    turnCount: 5,
+    toolCount: 9,
+    steps: [{ agent: "worker", label: "wf-child-1", status: "running", toolCount: 9 }],
+  }),
+);
+marker(RUNS_WF, RUN_WF1_WRAP);
+marker(RUNS_WF, RUN_WF1_CHILD);
+const FILE_WF1 = writeSession(ID_WF1, [
+  `Async workflow [${RUN_WF1_WRAP}]`,
+  `Status target: active runs\n- ${RUN_WF1_CHILD}\n running`,
+]);
+
+// 用例 2：一 wrapper 两 child（jsonl 只提 wrapper）+ 第二个容器重复引用第一子 run
+writeRun(
+  RUNS_WF,
+  RUN_WF2_WRAP,
+  workflowStatus(RUN_WF2_WRAP, ID_WF2, {
+    steps: [
+      { agent: "worker", label: "wf2-a", runId: RUN_WF2_CHILD_A },
+      { agent: "worker", label: "wf2-b", runId: RUN_WF2_CHILD_B },
+    ],
+    workflowChildren: { children: [{ runId: RUN_WF2_CHILD_A }, { runId: RUN_WF2_CHILD_B }] },
+  }),
+);
+writeRun(
+  RUNS_WF,
+  RUN_WF2_WRAP_B,
+  workflowStatus(RUN_WF2_WRAP_B, ID_WF2, {
+    steps: [{ agent: "worker", label: "wf2-a", runId: RUN_WF2_CHILD_A }],
+    workflowChildren: { children: [{ runId: RUN_WF2_CHILD_A }] },
+  }),
+);
+writeRun(
+  RUNS_WF,
+  RUN_WF2_CHILD_A,
+  status(RUN_WF2_CHILD_A, {
+    sessionId: sessionFile(ID_WF2),
+    state: "complete",
+    startedAt: NOW - 200_000,
+    lastUpdate: NOW - 50_000,
+    turnCount: 11,
+    toolCount: 4,
+    steps: [{ agent: "worker", label: "wf2-a", status: "complete" }],
+  }),
+);
+writeRun(
+  RUNS_WF,
+  RUN_WF2_CHILD_B,
+  status(RUN_WF2_CHILD_B, {
+    sessionId: sessionFile(ID_WF2),
+    state: "complete",
+    startedAt: NOW - 190_000,
+    lastUpdate: NOW - 40_000,
+    turnCount: 22,
+    toolCount: 6,
+    steps: [{ agent: "worker", label: "wf2-b", status: "complete" }],
+  }),
+);
+const FILE_WF2 = writeSession(ID_WF2, [`Async workflow [${RUN_WF2_WRAP}]\nAsync workflow [${RUN_WF2_WRAP_B}]`]);
+
+// 用例 3：wrapper-only（子 run 无 status.json 也无 run 目录）⇒ 保留容器 1 条降级条目
+writeRun(
+  RUNS_WF,
+  RUN_WF3_WRAP,
+  workflowStatus(RUN_WF3_WRAP, ID_WF3, {
+    steps: [{ agent: "worker", label: "wf3-child", runId: RUN_WF3_MISSING_CHILD }],
+    workflowChildren: { children: [{ runId: RUN_WF3_MISSING_CHILD }] },
+  }),
+);
+const FILE_WF3 = writeSession(ID_WF3, [`Async workflow [${RUN_WF3_WRAP}]`]);
+
+// 用例 4：普通单 run（无 wrapper）行为不变
+writeRun(
+  RUNS_WF,
+  RUN_WF4_PLAIN,
+  status(RUN_WF4_PLAIN, {
+    sessionId: sessionFile(ID_WF4),
+    state: "complete",
+    startedAt: NOW - 80_000,
+    lastUpdate: NOW - 20_000,
+    turnCount: 3,
+    toolCount: 2,
+    steps: [{ agent: "worker", label: "plain-run", status: "complete" }],
+  }),
+);
+const FILE_WF4 = writeSession(ID_WF4, [`Async workflow [${RUN_WF4_PLAIN}]`]);
+
 // 「没有 .active-runs 目录」版本（插件没起活跃索引 / 没有活跃 run 时）：active=0 且不报错
 fs.mkdirSync(RUNS_NO_MARKERS, { recursive: true });
 for (const runId of [RUN_HEALTHY, RUN_CORRUPT, RUN_NOPID, RUN_DONE1, RUN_DONE2]) {
@@ -581,6 +730,75 @@ check(
   "同一快照派生不同 limit：不再重建（缓存里是完整列表）",
   subagentSummary(FILE_V2, { root: RUNS_V2, agents: true, limit: 4 }).agents.length === 4,
   "紧随 force 后的 1 s 内调用",
+);
+
+// ---------- 6d. V3：workflow 容器去重（wrapper 不计，真实子 run 只算一次） ----------
+const wf1 = subagentSummary(FILE_WF1, { root: RUNS_WF, force: true, agents: true });
+check(
+  "V3 用例1 wrapper+child 同会话：只计 child 一条（total=1 active=1 agents=1），label/turnCount/toolCount 取 child，不双计 active",
+  wf1.total === 1 &&
+    wf1.active === 1 &&
+    wf1.agents.length === 1 &&
+    wf1.agents[0].runId === RUN_WF1_CHILD &&
+    wf1.agents[0].label === "wf-child-1" &&
+    wf1.agents[0].turnCount === 5 &&
+    wf1.agents[0].toolCount === 9 &&
+    wf1.states.running === 1 &&
+    wf1.degraded.unversioned === 0,
+  JSON.stringify(wf1),
+);
+checkWithBadSample(
+  "V3 用例1 断言不是恒真：把容器也计成 agent（total=2/active=2）就红",
+  (v) => v.total === 1 && v.active === 1 && v.agents.length === 1 && v.agents[0].runId === RUN_WF1_CHILD,
+  wf1,
+  {
+    ...wf1,
+    total: 2,
+    active: 2,
+    agents: [...wf1.agents, { ...wf1.agents[0], runId: RUN_WF1_WRAP, turnCount: null }],
+  },
+);
+
+const wf2 = subagentSummary(FILE_WF2, { root: RUNS_WF, force: true, agents: true });
+const wf2Ids = wf2.agents.map((entry) => entry.runId).sort();
+const wf2ByRun = Object.fromEntries(wf2.agents.map((entry) => [entry.runId, entry]));
+check(
+  "V3 用例2 一 wrapper 两 child：两条各计 1，容器不计；同一子 run 被两容器引用也只算一次",
+  wf2.total === 2 &&
+    wf2.active === 0 &&
+    wf2.agents.length === 2 &&
+    JSON.stringify(wf2Ids) === JSON.stringify([RUN_WF2_CHILD_A, RUN_WF2_CHILD_B].sort()) &&
+    wf2.states.complete === 2 &&
+    wf2.degraded.unversioned === 0 &&
+    wf2ByRun[RUN_WF2_CHILD_A].label === "wf2-a" &&
+    wf2ByRun[RUN_WF2_CHILD_A].turnCount === 11 &&
+    wf2ByRun[RUN_WF2_CHILD_B].label === "wf2-b" &&
+    wf2ByRun[RUN_WF2_CHILD_B].turnCount === 22,
+  JSON.stringify(wf2),
+);
+
+const wf3 = subagentSummary(FILE_WF3, { root: RUNS_WF, force: true, agents: true });
+check(
+  "V3 用例3 wrapper-only（子 run 无 status.json 也无 run 目录）：保留容器 1 条降级条目，不猜",
+  wf3.total === 1 &&
+    wf3.agents.length === 1 &&
+    wf3.agents[0].runId === RUN_WF3_WRAP &&
+    wf3.states.complete === 1 &&
+    wf3.degraded.unversioned === 1,
+  JSON.stringify(wf3),
+);
+
+const wf4 = subagentSummary(FILE_WF4, { root: RUNS_WF, force: true, agents: true });
+check(
+  "V3 用例4 普通单 run（无 wrapper）行为不变：1 条、turnCount/label 原样",
+  wf4.total === 1 &&
+    wf4.active === 0 &&
+    wf4.agents.length === 1 &&
+    wf4.agents[0].runId === RUN_WF4_PLAIN &&
+    wf4.agents[0].label === "plain-run" &&
+    wf4.agents[0].turnCount === 3 &&
+    wf4.degraded.unversioned === 0,
+  JSON.stringify(wf4),
 );
 
 // ---------- 8. HTTP 路由 ----------

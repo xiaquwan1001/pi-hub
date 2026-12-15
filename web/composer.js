@@ -7,6 +7,7 @@ import {
   IMAGE_QUALITY,
   clearQueue,
   dequeueAll,
+  recordQueuedAttachments,
   state,
   store,
   STORE_KEYS,
@@ -31,7 +32,9 @@ import {
   nativeHelpText,
   nativeModelListText,
   nativeSlashRoute,
+  slashArgumentCandidates,
   slashCandidates,
+  slashCompletionAt,
   slashSourceLabel,
   statsUsageRows,
 } from "./model.js";
@@ -261,7 +264,7 @@ export function autosize() {
   el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`;
 }
 
-function renderAttachments() {
+export function renderAttachments() {
   // 视图是当前键的唯一真源：每次重画前先回写表（空视图 = 删键），切键/发送/删除后都靠这一手。
   saveAttachments();
   const box = $("attachments");
@@ -364,7 +367,7 @@ export async function send() {
   const input = $("prompt");
   const text = input.value.trim();
   if (!text && !state.images.length && !state.docs.length) return;
-  // pi 内置斜杠命令（native-slash-r1 §1.3）：在「建会话 / 加乐观气泡」**之前**分流，
+  // 斜杠命令（内置 + 插件，slash-subcommand-r1）：在「建会话 / 加乐观气泡」**之前**分流，
   // 因为命令不是发给模型的用户消息。带图/附件时不当命令（/model 之类没法携带附件）。
   if (text && !state.images.length && !state.docs.length) {
     const route = nativeSlashRoute(text, await loadCommands());
@@ -428,7 +431,13 @@ export async function send() {
     state.docs = [];
     renderAttachments();
     // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
-    if (data?.disposition === "queued") toast("已排队（正在生成）");
+    if (data?.disposition === "queued") {
+      // queued：这句话还在服务端队列里（pi 直到真正执行才发 user_message），撤回排队时按这个标记摘气泡；
+      // 队列帧只带文本 ⇒ 附件在这里按会话登记，撤回并编辑时原样放回输入区。
+      if (echoItem) echoItem.queued = true;
+      recordQueuedAttachments(id, { text: finalText, images, docs });
+      toast("已排队（正在生成）");
+    }
     // 只读会话里发送 = 自己接管（peek-mode-r1）：服务端把 owner 指针升级成 owner 并回 claimed，
     // 本端从此是实时方（becomeLive 已有流时只收提示行，不重连）。
     // 真冲突是 409 session_locked，走 catch。服务端对每条成功 prompt 都回 `claimed:true`，
@@ -465,7 +474,7 @@ async function runNativeSlash(route, input) {
     toast(parsed.cmd.hint || `/${name} 不能在网页上执行`);
     return;
   }
-  if (name === "help") {
+  if (parsed.cmd.source === "builtin" && name === "help") {
     // 本地渲染缓存的命令表，不必为了一个目录去拉起 pi
     toast(nativeHelpText(state.commands ?? []));
     return;
@@ -648,20 +657,18 @@ export function hideSlash() {
   }
 }
 
-/** 光标前的 `/token` → 候选列表；只在行首或空白后的 `/` 触发，避免 URL/路径误弹。 */
+/** 光标前的 `/token`（命令名）或 `/命令 参数前缀`（子命令）→ 候选列表；行首/空白后 `/` 才触发。 */
 export function updateSlash() {
   const ta = $("prompt");
   const pos = ta.selectionStart ?? ta.value.length;
-  const head = ta.value.slice(0, pos);
-  const match = /(^|\s)\/([A-Za-z0-9_:.-]*)$/.exec(head);
-  if (!match) return hideSlash();
   const all = state.commands ?? [];
   if (!all.length) return hideSlash();
-  // 只列可执行的命令（unsupported 的 builtin 不占候选位），与安卓 NativeSlash.slashCandidates 同口径
-  const items = slashCandidates(all, match[2]);
+  const ctx = slashCompletionAt(ta.value, pos, all);
+  if (!ctx) return hideSlash();
+  // 命令候选 / 子命令候选：只列可执行项（unsupported 的 builtin 不占候选位）
+  const items = ctx.kind === "argument" ? slashArgumentCandidates(ctx.cmd, ctx.prefix) : slashCandidates(all, ctx.needle);
   if (!items.length) return hideSlash();
-  const from = pos - match[2].length - 1;
-  renderSlash(items, from, pos);
+  renderSlash(items, ctx.from, ctx.to);
 }
 
 function renderSlash(items, from, to) {
@@ -675,7 +682,7 @@ function renderSlash(items, from, to) {
     row.dataset.index = String(index);
     const name = document.createElement("span");
     name.className = "slash-name";
-    name.textContent = `/${String(cmd?.name ?? "").replace(/^\//, "")}`;
+    name.textContent = cmd?.kind === "argument" ? `/${cmd.command} ${cmd.value}` : `/${String(cmd?.name ?? "").replace(/^\//, "")}`;
     const src = document.createElement("span");
     src.className = "slash-src";
     src.textContent = slashSourceLabel(cmd?.source);
@@ -706,7 +713,7 @@ export function applySlash(index) {
   const cmd = s.items[index ?? s.active];
   if (!cmd) return;
   const ta = $("prompt");
-  const inserted = `/${String(cmd.name ?? "").replace(/^\//, "")} `;
+  const inserted = cmd.kind === "argument" ? `${cmd.value} ` : `/${String(cmd.name ?? "").replace(/^\//, "")} `;
   ta.value = ta.value.slice(0, s.from) + inserted + ta.value.slice(s.to);
   const caret = s.from + inserted.length;
   ta.setSelectionRange(caret, caret);

@@ -230,6 +230,12 @@ export const state = {
    */
   queue: { steering: [], followUp: [] },
   /**
+   * 排队消息的附件登记（会话 id → `[{text, images, docs}]`）：`queue` 帧/`queue/clear` 只回文本，
+   * 客户端按发送顺序记着每条排队消息的附件，撤回并编辑/单条编辑时才能原样放回输入区；
+   * 纯撤回 / 执行落地 / SSE 队列帧消失时按同文本 FIFO 消费掉。
+   */
+  queuedAttachments: new Map(),
+  /**
    * 正在朗读的那条消息（`speechSynthesis` 同一时刻只该有一条）：
    * 上下文菜单（dialogs）写它，本轮操作行的「朗读/停止」文案（messages）读它 —— 跨模块共享，所以放在这里。
    */
@@ -263,9 +269,9 @@ export function unstore(key) {
 // 排队条数据/交互放这一层的原因：base 层自带 `$` 与 `state`、不能静态 import 兄弟模块
 // （net.js 反过来 import 本模块，会成环），所以 `{api, toast, setSubText}` 由 app.js 装配注入
 // （同 composer.link 的破环手法）；composer.js 已 779/800 行门，只留 Alt+Up 键位接线。
-let queueDeps = { api: null, toast: null, setSubText: null };
+let queueDeps = { api: null, toast: null, setSubText: null, removeItem: null, renderAttachments: null };
 
-/** 由 app.js 装配：注入 `{api, toast, setSubText}`（不静态 import net/sessions，避免成环）。 */
+/** 由 app.js 装配：注入 `{api, toast, setSubText, removeItem, renderAttachments}`（不静态 import 兄弟模块，避免成环）。 */
 export function linkQueue(deps) {
   queueDeps = { ...queueDeps, ...deps };
 }
@@ -291,18 +297,121 @@ export function queueRows(queue) {
   ];
 }
 
+/** 排队消息附件尾注前缀（与 composer.send 拼进文本、attachments.splitAttachments 剥的是同一个）。 */
+const QUEUE_ATTACH_PREFIX = "[附件]";
+
+/**
+ * 队列项文本 → `{text, docs}`：剥掉尾部连续的 `[附件] <path>` 行（连同其前空行）并把路径还原成文档附件。
+ * 只剥尾部（与 messages 附件卡片同一口径），正文中间的同样文案不动。
+ */
+export function stripQueuedAttachments(text) {
+  const lines = String(text ?? "").split("\n");
+  const docs = [];
+  let end = lines.length;
+  let stripped = false;
+  while (end > 0) {
+    const line = lines[end - 1].trim();
+    if (line === QUEUE_ATTACH_PREFIX || line.startsWith(`${QUEUE_ATTACH_PREFIX} `)) {
+      const path = line.slice(QUEUE_ATTACH_PREFIX.length).trim();
+      if (path) docs.unshift({ name: path.split(/[\\/]/).filter(Boolean).pop() || path, path });
+      end -= 1;
+      stripped = true;
+      continue;
+    }
+    if (stripped && line === "") {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return { text: lines.slice(0, end).join("\n"), docs };
+}
+
+/** 登记一条排队消息的附件（composer.send 收到 `disposition:"queued"` 时调用；没有附件不占位）。 */
+export function recordQueuedAttachments(sessionId, entry = {}) {
+  if (!sessionId) return null;
+  const record = {
+    text: String(entry.text ?? ""),
+    images: Array.isArray(entry.images) ? entry.images.slice() : [],
+    docs: Array.isArray(entry.docs) ? entry.docs.slice() : [],
+  };
+  if (!record.images.length && !record.docs.length) return null;
+  const list = state.queuedAttachments.get(sessionId) ?? [];
+  list.push(record);
+  state.queuedAttachments.set(sessionId, list);
+  return record;
+}
+
+/** 编辑前拍一份登记副本（避免 await 期间 SSE queue 帧/回包把记录消费掉）。 */
+export function queuedAttachmentSnapshot(sessionId) {
+  const list = state.queuedAttachments.get(sessionId) ?? [];
+  return list.map((record) => ({ text: String(record?.text ?? ""), images: [...(record?.images ?? [])], docs: [...(record?.docs ?? [])] }));
+}
+
+/** 按同文本 FIFO 消费掉若干条登记（纯撤回 / 编辑成功 / SSE 队列帧消失时调用；多出/不足不抛）。 */
+export function dropQueuedAttachments(sessionId, texts) {
+  const list = state.queuedAttachments.get(sessionId);
+  if (!list || !Array.isArray(texts)) return;
+  for (const text of texts) {
+    const index = list.findIndex((record) => String(record?.text ?? "") === String(text ?? ""));
+    if (index >= 0) list.splice(index, 1);
+  }
+  if (!list.length) state.queuedAttachments.delete(sessionId);
+}
+
+/** 从登记副本里按文本 FIFO 取一条（返回并移除；没有返回 null）。 */
+function takeQueueRecord(pool, text) {
+  if (!Array.isArray(pool)) return null;
+  const want = String(text ?? "");
+  const index = pool.findIndex((record) => String(record?.text ?? "") === want);
+  return index >= 0 ? pool.splice(index, 1)[0] : null;
+}
+
 /**
  * 「撤回并编辑」的回填计划（逐字照 TUI `restoreQueuedMessagesToEditor`，PLAN r11 D6 冻结口径）：
  * `[steering..., followUp...]` 以空行（`\n\n`）连接，**排在当前草稿之前**；0 条时草稿原样不动。
  * 空/纯空白草稿不产生尾随空行（与 TUI 的 `filter(t => t.trim())` 同义）。
+ * 同时把每条队列项尾部的 `[附件] <path>` 尾注剥掉并按顺序收进 `docs`（原附件登记里的图片/文档一并带上，
+ * 文本回输入框、附件回附件区，不再让 `[附件]` 文本残留在输入框/跑到附件卡片里）。
+ * @param {{steering?:string[], followUp?:string[]}} queue
+ * @param {string} [currentText] 当前草稿
+ * @param {Array<{text:string, images?:any[], docs?:any[]}>|null} [records] 附件登记副本（缺省无附件）
  */
-export function dequeuePlan(queue, currentText = "") {
-  const rows = queueRows(queue);
+export function dequeuePlan(queue, currentText = "", records = null) {
+  const rawRows = queueRows(queue);
   const draft = typeof currentText === "string" ? currentText : "";
-  if (!rows.length) return { count: 0, text: draft };
+  if (!rawRows.length) return { count: 0, text: draft, images: [], docs: [], rows: [] };
+  const pool = Array.isArray(records) ? records.map((record) => ({ ...record, images: [...(record?.images ?? [])], docs: [...(record?.docs ?? [])] })) : [];
+  const images = [];
+  const docs = [];
+  const rows = rawRows.map((row) => {
+    const record = takeQueueRecord(pool, row.text);
+    const parsed = stripQueuedAttachments(row.text);
+    for (const img of record?.images ?? []) images.push(img);
+    const seen = new Set();
+    for (const doc of [...(record?.docs ?? []), ...parsed.docs]) {
+      if (!doc?.path || seen.has(doc.path)) continue;
+      seen.add(doc.path);
+      docs.push(doc);
+    }
+    return { ...row, text: parsed.text };
+  });
   const queued = rows.map((row) => row.text).join("\n\n");
   const text = [queued, draft].filter((part) => part.trim()).join("\n\n");
-  return { count: rows.length, text };
+  return { count: rawRows.length, text, images, docs, rows };
+}
+
+/** 把撤回来的附件放回输入区（排在当前已挂附件之前；文档按 path 去重，不覆盖当前草稿的附件）。 */
+function restoreRestoredAttachments(plan) {
+  const images = Array.isArray(plan?.images) ? plan.images : [];
+  const docs = Array.isArray(plan?.docs) ? plan.docs : [];
+  if (!images.length && !docs.length) return false;
+  state.images = [...images, ...state.images];
+  const seen = new Set(state.docs.map((doc) => doc?.path));
+  const extra = docs.filter((doc) => doc?.path && !seen.has(doc.path));
+  state.docs = [...extra, ...state.docs];
+  queueDeps.renderAttachments?.();
+  return true;
 }
 
 function syncQueueSubText() {
@@ -311,8 +420,58 @@ function syncQueueSubText() {
 }
 
 /** SSE `queue` 帧落地：更新 state.queue、重画排队条与会话副标题；返回排队条数（测试夹具也走这里）。 */
+/** 同文本、本机且 queued 的乐观气泡下标（从后往前；非 queued/已确认不动）。 */
+function queuedEchoIndex(items, text) {
+  const list = Array.isArray(items) ? items : [];
+  const target = String(text ?? "").trim();
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    if (item?.role !== "user" || item.pending !== true || item.queued !== true) continue;
+    if (String(item.text ?? "").trim() === target) return index;
+  }
+  return -1;
+}
+
+/** 从 items 里摘掉一条 queued 乐观气泡（DOM 同帧删；注入 removeItem 时走它，否则就地清理）。 */
+function dropQueuedEchoItem(item) {
+  if (!item) return;
+  if (typeof queueDeps.removeItem === "function") {
+    queueDeps.removeItem(item);
+    return;
+  }
+  const index = state.items.indexOf(item);
+  if (index >= 0) state.items.splice(index, 1);
+  item.el?.remove?.();
+}
+
+/** 摘掉 items 里对应「已撤回」文本的 queued 乐观气泡（每条只摘一条；不碰非 queued 气泡）。 */
+function dropQueuedEchoesForText(text) {
+  const value = String(text ?? "");
+  if (!value) return;
+  const index = queuedEchoIndex(state.items, value);
+  if (index >= 0) dropQueuedEchoItem(state.items[index]);
+}
+
+/** 旧队列 → 新队列里被撤掉的那些文本（按出现次数，重复文本一次撤几条就吐几次）。 */
+function removedQueueTexts(prevQueue, nextQueue) {
+  const oldCounts = new Map();
+  for (const row of queueRows(prevQueue)) oldCounts.set(row.text, (oldCounts.get(row.text) ?? 0) + 1);
+  const newCounts = new Map();
+  for (const row of queueRows(nextQueue)) newCounts.set(row.text, (newCounts.get(row.text) ?? 0) + 1);
+  const out = [];
+  for (const [text, oldN] of oldCounts) {
+    const removed = oldN - (newCounts.get(text) ?? 0);
+    for (let i = 0; i < removed; i += 1) out.push(text);
+  }
+  return out;
+}
+
 export function applyQueueFrame(ev) {
+  const prev = state.queue;
   state.queue = normalizeQueueFrame(ev);
+  const removed = removedQueueTexts(prev, state.queue);
+  for (const text of removed) dropQueuedEchoesForText(text);
+  dropQueuedAttachments(state.sessionId, removed);
   renderQueueBar();
   syncQueueSubText();
   return queueCount(state.queue);
@@ -320,7 +479,9 @@ export function applyQueueFrame(ev) {
 
 /** 切会话/换草稿键时清空排队条（旧会话的队列不得带进新会话）。 */
 export function clearQueue() {
+  const prev = state.queue;
   state.queue = { steering: [], followUp: [] };
+  for (const text of removedQueueTexts(prev, state.queue)) dropQueuedEchoesForText(text);
   renderQueueBar();
   syncQueueSubText();
 }
@@ -342,6 +503,14 @@ export function renderQueueBar() {
     const text = document.createElement("span");
     text.className = "queue-text";
     text.textContent = row.text;
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "queue-edit-one";
+    edit.textContent = "✎";
+    edit.title = "撤回这条并放回输入框编辑";
+    edit.setAttribute("aria-label", `编辑这条排队消息：${row.text}`);
+    edit.style.cssText = "flex:none;padding:0 4px;background:none;border:none;color:var(--fg-dim);cursor:pointer;font-size:12px;line-height:1.2";
+    edit.addEventListener("click", () => editQueuedItem(row.kind, row.index));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "queue-remove";
@@ -349,7 +518,7 @@ export function renderQueueBar() {
     remove.title = "撤回这条排队消息";
     remove.setAttribute("aria-label", `撤回这条排队消息：${row.text}`);
     remove.addEventListener("click", () => removeQueuedItem(row.kind, row.index));
-    item.append(tag, text, remove);
+    item.append(tag, text, edit, remove);
     box.append(item);
   }
   if (rows.length) {
@@ -373,9 +542,61 @@ export async function removeQueuedItem(kind, index) {
       method: "POST",
       body: { kind, index },
     });
+    const prev = state.queue;
+    const removed = queueRows(prev).find((row) => row.kind === kind && row.index === index);
     state.queue = normalizeQueueFrame(data);
+    if (removed) {
+      dropQueuedEchoesForText(removed.text);
+      dropQueuedAttachments(state.sessionId, [removed.text]);
+    } else {
+      const gone = removedQueueTexts(prev, state.queue);
+      for (const text of gone) dropQueuedEchoesForText(text);
+      dropQueuedAttachments(state.sessionId, gone);
+    }
     renderQueueBar();
     syncQueueSubText();
+  } catch (err) {
+    queueDeps.toast?.(`撤回排队消息失败：${err.message}`);
+  }
+}
+
+/**
+ * 单条编辑：`POST /queue/remove {kind,index}` 撤回这一条 → 原文（剥掉 `[附件]` 尾注）排在草稿前回填输入框，
+ * 该条原附件（登记里的图片/文档 + 尾注路径）放回输入区附件列表；失败不动队列/输入区。
+ */
+export async function editQueuedItem(kind, index) {
+  if (!state.sessionId) return;
+  const input = $("prompt");
+  const sessionId = state.sessionId;
+  const row = queueRows(state.queue).find((r) => r.kind === kind && r.index === index);
+  const records = queuedAttachmentSnapshot(sessionId).filter((record) => !row || record.text === row.text);
+  try {
+    const data = await queueDeps.api(`/v1/sessions/${state.sessionId}/queue/remove`, {
+      method: "POST",
+      body: { kind, index },
+    });
+    const prev = state.queue;
+    const removed = queueRows(prev).find((r) => r.kind === kind && r.index === index);
+    state.queue = normalizeQueueFrame(data);
+    if (removed) {
+      dropQueuedEchoesForText(removed.text);
+      dropQueuedAttachments(sessionId, [removed.text]);
+    } else {
+      const gone = removedQueueTexts(prev, state.queue);
+      for (const text of gone) dropQueuedEchoesForText(text);
+      dropQueuedAttachments(sessionId, gone);
+    }
+    renderQueueBar();
+    syncQueueSubText();
+    if (!removed) return;
+    const plan = dequeuePlan({ steering: [removed.text], followUp: [] }, input?.value ?? "", records);
+    if (input) {
+      input.value = plan.text;
+      restoreRestoredAttachments(plan);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus?.();
+    }
+    queueDeps.toast?.("已取回 1 条排队消息");
   } catch (err) {
     queueDeps.toast?.(`撤回排队消息失败：${err.message}`);
   }
@@ -391,18 +612,24 @@ export async function dequeueAll() {
     return;
   }
   const input = $("prompt");
+  const sessionId = state.sessionId;
+  const records = queuedAttachmentSnapshot(sessionId);
   try {
     const data = await queueDeps.api(`/v1/sessions/${state.sessionId}/queue/clear`, { method: "POST", body: {} });
+    const prev = state.queue;
     state.queue = { steering: [], followUp: [] };
+    for (const text of removedQueueTexts(prev, state.queue)) dropQueuedEchoesForText(text);
     renderQueueBar();
     syncQueueSubText();
-    const plan = dequeuePlan(data, input?.value ?? "");
+    const plan = dequeuePlan(data, input?.value ?? "", records);
     if (plan.count === 0) {
       queueDeps.toast?.("没有可撤回的排队消息");
       return;
     }
+    dropQueuedAttachments(sessionId, records.map((record) => record.text));
     if (input) {
       input.value = plan.text;
+      restoreRestoredAttachments(plan);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus?.();
     }

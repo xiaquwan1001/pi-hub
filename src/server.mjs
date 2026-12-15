@@ -33,7 +33,14 @@ import { readTlsConfig } from "./tls.mjs";
 import { QueueOpError, applyQueueRemove, applyQueueUpdate, normalizeQueue, queueResubmitPlan } from "./queue-ops.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
-import { checkNativeCommand, mapCompactFailure, mergeCommands, runNativeCommand } from "./native-commands.mjs";
+import {
+  checkNativeCommand,
+  mapCompactFailure,
+  mergeCommands,
+  parseExtensionCommand,
+  parseNativeSlash,
+  runNativeCommand,
+} from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
 import { hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
@@ -2640,11 +2647,34 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           return json(res, 200, { ok: true });
         }
 
-        // POST /v1/sessions/:id/command  {text}  pi 内置斜杠命令（native-slash-r1）
+        // POST /v1/sessions/:id/command  {text}  斜杠命令：pi 内置命令（native-slash-r1）或
+        // `get_commands` 里的扩展命令（slash-subcommand-r1）。
         // 先校验文本再 requireLive：`/help` 不需要会话，错误码（未知/不支持/参数错）也不需要拉起 pi。
         if (method === "POST" && leaf === "command") {
           const body = await readJsonBody(req);
           const text = typeof body.text === "string" ? body.text : "";
+          const trimmed = text.trim();
+          if (!trimmed.startsWith("/")) checkNativeCommand(text);
+          const builtin = parseNativeSlash(trimmed);
+          if (!builtin) {
+            // 扩展命令（插件注册的 `/auto on` 等）：命令名必须在 get_commands 里；参数原样透传给 pi
+            // `prompt`（pi 在模型/流式校验之前 `_tryExecuteExtensionCommand`，执行后回 handled）。
+            const commands = await listCommands().catch(() => []);
+            const ext = parseExtensionCommand(trimmed, commands);
+            if (!ext) checkNativeCommand(text);
+            const session = await requireLive(registry, sessionId);
+            const forwarded = await session.command("prompt", { message: trimmed }, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+              if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
+              throw new HttpError(409, err.message, "prompt_rejected");
+            });
+            return json(res, 200, {
+              ok: true,
+              command: ext.name,
+              source: "extension",
+              disposition: forwarded?.disposition ?? null,
+              message: `已执行 /${ext.name}`,
+            });
+          }
           const parsed = checkNativeCommand(text);
           if (parsed.cmd.action === "help") {
             return json(res, 200, await runNativeCommand({ text }));

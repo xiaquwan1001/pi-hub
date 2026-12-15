@@ -1992,6 +1992,7 @@ const SCENARIO_L_W2_DRAWER = `(async () => {
   const iso = (days) => new Date(Date.now() - days * DAY).toISOString();
   state.search = "";
   state.sessionId = null;
+  state.workspaceSortMode = "recent";
   state.workspaceLimit = 2;
   state.workspaceTotal = 12;
   state.workspaceTruncated = false;
@@ -2065,6 +2066,19 @@ const SCENARIO_M_W4_QUEUE = `(async () => {
   });
   const prevSession = stateMod.state.sessionId;
   stateMod.state.sessionId = "sess-w4";
+  const echoMod = await import(modUrl("echo.js"));
+  const messagesMod = await import(modUrl("messages.js"));
+  const addQueuedEcho = (text) => {
+    const it = echoMod.optimisticUserItem(text);
+    it.queued = true;
+    stateMod.state.items.push(it);
+    messagesMod.appendItemEl(it);
+    return it;
+  };
+  const bubbleCount = () => stateMod.state.items.filter((it) => it.role === "user").length;
+  const bubbleBase = bubbleCount();
+  const qS2 = addQueuedEcho("S2");
+  const qF1 = addQueuedEcho("F1");
   const prompt = document.getElementById("prompt");
   prompt.value = "已有草稿";
   const bar = document.getElementById("queue-bar");
@@ -2075,15 +2089,21 @@ const SCENARIO_M_W4_QUEUE = `(async () => {
   const barHidden1 = bar.hidden;
   const sub1 = window.__w4Sub;
   const targetRow = [...bar.querySelectorAll(".queue-item")].find((el) => el.dataset.kind === "steering" && el.dataset.index === "1");
+  const bubblesBeforeRemove = bubbleCount() - bubbleBase;
   targetRow.querySelector(".queue-remove").click();
   await new Promise((r) => setTimeout(r, 30));
   const rows2 = rowsOf();
+  const bubblesAfterRemove = bubbleCount() - bubbleBase;
+  const s2Gone = !stateMod.state.items.includes(qS2) && !qS2.el?.isConnected;
+  const f1Still = stateMod.state.items.includes(qF1) && Boolean(qF1.el?.isConnected);
   const removeCall = calls.find((c) => c.url.endsWith("/queue/remove"));
   prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 30));
   const draftAfter = prompt.value;
   const rows3 = bar.querySelectorAll(".queue-item").length;
   const barHidden3 = bar.hidden;
+  const bubblesAfterClear = bubbleCount() - bubbleBase;
+  const f1Gone = !stateMod.state.items.includes(qF1) && !qF1.el?.isConnected;
   const clearCall = calls.find((c) => c.url.endsWith("/queue/clear"));
   const toast1 = toasts[toasts.length - 1];
   prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
@@ -2091,7 +2111,7 @@ const SCENARIO_M_W4_QUEUE = `(async () => {
   const draftZero = prompt.value;
   const toastZero = toasts[toasts.length - 1];
   stateMod.state.sessionId = prevSession;
-  return { __m: "w4", stateAfterFrame, rows1, barHidden1, sub1, rows2, removeUrl: removeCall?.url, removeBody: removeCall?.body, draftAfter, rows3, barHidden3, clearUrl: clearCall?.url, toast1, draftZero, toastZero, toastCount: toasts.length };
+  return { __m: "w4", stateAfterFrame, rows1, barHidden1, sub1, rows2, removeUrl: removeCall?.url, removeBody: removeCall?.body, draftAfter, rows3, barHidden3, clearUrl: clearCall?.url, toast1, draftZero, toastZero, toastCount: toasts.length, bubblesBeforeRemove, bubblesAfterRemove, s2Gone, f1Still, bubblesAfterClear, f1Gone };
 })()`;
 
 const M_STEPS = [SCENARIO_M_W4_QUEUE];
@@ -2306,10 +2326,10 @@ function pgFoldRenderChecks(obs) {
     err(n) || `msg1 思考=${main.find((s) => s.i === 3)?.thinkOpen} tool_end 卡=${JSON.stringify(main.find((s) => s.i === 4)?.cardOpens)} 末帧 思考=${last?.thinkOpen} 卡=${JSON.stringify(last?.cardOpens)}`,
   );
   add(
-    "场景 N（PG fold 4）：组头文案：段间保持运行态（运行 bash…），settled 后静态 `过程 · 思考 + 2 个工具`；自动翻转不误写 touched",
-    String(main.find((s) => s.i === 2)?.label ?? "").includes("运行 bash")
-      && String(main.find((s) => s.i === 6)?.label ?? "").includes("运行 bash")
-      && last?.label === "过程 · 思考 + 2 个工具"
+    "场景 N（PG fold 4）：组头文案全程计数 `过程 · 思考 N 轮、调用工具 M 次`（段间/结算同文案）；自动翻转不误写 touched",
+    main.find((s) => s.i === 2)?.label === "过程 · 思考 1 轮、调用工具 1 次"
+      && main.find((s) => s.i === 6)?.label === "过程 · 思考 1 轮、调用工具 2 次"
+      && last?.label === "过程 · 思考 1 轮、调用工具 2 次"
       && main.every((s) => s.touched !== "1"),
     err(n) || `step2=「${main.find((s) => s.i === 2)?.label}」 step6=「${main.find((s) => s.i === 6)?.label}」 settled=「${last?.label}」 touched=[${main.map((s) => s.touched).join(",")}]`,
   );
@@ -2317,7 +2337,7 @@ function pgFoldRenderChecks(obs) {
   const before = clickIdx > 0 ? variant.slice(0, clickIdx).filter((s) => s.count > 0) : [];
   const after = clickIdx > 0 ? variant.slice(clickIdx) : [];
   add(
-    "场景 N（PG fold 5）：用户中途真点组头收起 ⇒ 之后全程 false + touched=1 + `过程 · 已折叠`、组不重建",
+    "场景 N（PG fold 5）：用户中途真点组头收起 ⇒ 之后全程 false + touched=1 + 同计数文案、组不重建",
     clickIdx > 0
       && before.length > 0 && before.every((s) => s.open === true && s.touched !== "1")
       && after.length >= 10
@@ -2325,7 +2345,7 @@ function pgFoldRenderChecks(obs) {
         (s) => s.count === 1
           && s.open === false
           && s.touched === "1"
-          && s.label === "过程 · 已折叠"
+          && /^过程 · 思考 1 轮、调用工具 \d+ 次$/.test(s.label)
           && s.key === "grp:n-user-b:0"
           && s.sameEl === true,
       ),
@@ -2382,6 +2402,13 @@ function w4RenderChecks(obs) {
       && m?.removeBody?.kind === "steering" && m?.removeBody?.index === 1
       && Array.isArray(m?.rows2) && m.rows2.join("|") === "steering:0:S1|followUp:0:F1",
     err(m) || `url=${m?.removeUrl} body=${JSON.stringify(m?.removeBody)} rows2=[${m?.rows2}]`,
+  );
+  add(
+    "场景 M（queue-retract）：点单条 × 同帧摘掉对应 queued 乐观气泡（其它排队气泡保留），撤回并编辑清掉剩余气泡",
+    m?.bubblesBeforeRemove === 2
+      && m?.bubblesAfterRemove === 1 && m?.s2Gone === true && m?.f1Still === true
+      && m?.bubblesAfterClear === 0 && m?.f1Gone === true,
+    err(m) || `bubbles=${m?.bubblesBeforeRemove}->${m?.bubblesAfterRemove}->${m?.bubblesAfterClear} s2Gone=${m?.s2Gone} f1Still=${m?.f1Still} f1Gone=${m?.f1Gone}`,
   );
   add(
     "场景 M（W4 Alt+Up）：走 POST /queue/clear，草稿按 steering+followUp 空行连接排在原草稿之前 + toast「已取回 2 条排队消息」",
@@ -2473,6 +2500,472 @@ function uxRenderChecks(obs) {
 }
 
 
+// ------------------------------------------------- 场景 T（web-stream-queue-edit-r1 Lane T：刷新后流式思考续接）
+// T1：history 含半截 thinking（刷新瞬间）→ live assistant_start/delta/thinking_end 全走生产 handleEvent：
+//     已落盘前缀立刻完整显示，后续增量续接同一 item（不新增消息、不丢不重），end 全文一致。
+// T2：首连回放（net.consumeReplayFrames）：历史没有在飞消息时靠回放重建刷新前前缀，后续 live delta 续接；
+//     历史已有半截 thinking + 回放含同前缀时合并去重不重复。
+const SCENARIO_T_RELOAD = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const mb = await import(modUrl("model-blocks.js"));
+    const messages = await import(modUrl("messages.js"));
+    const { state } = await import(modUrl("state.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    const app = await import(modUrl("app.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    sessions.applyProcessFolded(false);
+    state.sessionId = "t-reload";
+    state.marks = [];
+    state.items.length = 0;
+    const items = mb.historyToItems([
+      { role: "user", entryId: "t-u1", text: "问题", ts: 1 },
+      { role: "assistant", entryId: "t-a1", turnIndex: 7, messageIndex: 2, model: "t-model", ts: 2,
+        blocks: [{ type: "thinking", index: 0, turnIndex: 7, messageIndex: 2, text: "已落盘前缀" }], thinking: "已落盘前缀" },
+    ]);
+    for (const it of items) state.items.push(it);
+    messages.renderMessages({ keepScroll: false });
+    const target = items[1];
+    const domThinking = () => [...document.querySelectorAll("#messages .msg.assistant .thinking-body")].map((el) => el.textContent).join("|");
+    const snapshot = () => ({
+      thinking: target.blocks.filter((b) => b.kind === "thinking").map((b) => b.text).join("\\n"),
+      dom: domThinking(),
+      items: state.items.length,
+      assistants: state.items.filter((i) => i.role === "assistant").length,
+      sameItem: state.items[1] === target,
+    });
+    const before = snapshot();
+    const ev = (type, extra) => ({ type, turnIndex: 7, messageIndex: 2, ...extra });
+    app.handleEvent(ev("assistant_start"));
+    app.handleEvent(ev("thinking_delta", { blockIndex: 0, delta: "+增量一" }));
+    await wait(140);
+    const after1 = snapshot();
+    app.handleEvent(ev("thinking_delta", { blockIndex: 0, delta: "+增量二" }));
+    await wait(140);
+    const after2 = snapshot();
+    app.handleEvent(ev("thinking_end", { blockIndex: 0, text: "已落盘前缀+增量一+增量二+收尾" }));
+    await wait(140);
+    const afterEnd = snapshot();
+    const thinkingLine = target.thinking;
+    state.items.length = 0;
+    return { __t: "reload", before, after1, after2, afterEnd, thinkingLine };
+  } catch (e) { return { __t: "reload", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_T_REPLAY = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const mb = await import(modUrl("model-blocks.js"));
+    const messages = await import(modUrl("messages.js"));
+    const net = await import(modUrl("net.js"));
+    const { state } = await import(modUrl("state.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    const app = await import(modUrl("app.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    sessions.applyProcessFolded(false);
+    const reset = (raw) => {
+      state.sessionId = "t-replay";
+      state.marks = [];
+      state.items.length = 0;
+      const items = mb.historyToItems(raw);
+      for (const it of items) state.items.push(it);
+      messages.renderMessages({ keepScroll: false });
+      return items;
+    };
+    const domThinking = () => [...document.querySelectorAll("#messages .msg.assistant .thinking-body")].map((el) => el.textContent).join("|");
+    reset([
+      { role: "user", entryId: "t-r-u0", text: "旧问题", ts: 1 },
+      { role: "assistant", entryId: "t-r-a0", turnIndex: 6, messageIndex: 1, model: "r-model", ts: 2, blocks: [{ type: "text", index: 0, turnIndex: 6, messageIndex: 1, text: "上一轮回答" }] },
+    ]);
+    net.consumeReplayFrames([
+      { type: "user_message", text: "旧问题", ts: 1 },
+      { type: "assistant_start", turnIndex: 7, messageIndex: 2 },
+      { type: "thinking_delta", turnIndex: 7, messageIndex: 2, blockIndex: 0, delta: "刷新前前缀" },
+      { type: "thinking_delta", turnIndex: 7, messageIndex: 2, blockIndex: 0, delta: "+刷新前续" },
+      { type: "settled" },
+    ]);
+    await wait(140);
+    const replay = { thinking: domThinking(), users: state.items.filter((i) => i.role === "user").length, assistants: state.items.filter((i) => i.role === "assistant").length };
+    app.handleEvent({ type: "thinking_delta", turnIndex: 7, messageIndex: 2, blockIndex: 0, delta: "+刷新后" });
+    await wait(140);
+    const live = { thinking: domThinking() };
+    app.handleEvent({ type: "thinking_end", turnIndex: 7, messageIndex: 2, blockIndex: 0, text: "刷新前前缀+刷新前续+刷新后+收尾" });
+    await wait(140);
+    const ended = { thinking: domThinking() };
+    reset([
+      { role: "assistant", entryId: "t-r-a1", turnIndex: 8, messageIndex: 1, model: "r-model", ts: 3,
+        blocks: [{ type: "thinking", index: 0, turnIndex: 8, messageIndex: 1, text: "历史前缀" }], thinking: "历史前缀" },
+    ]);
+    net.consumeReplayFrames([
+      { type: "assistant_start", turnIndex: 8, messageIndex: 1 },
+      { type: "thinking_delta", turnIndex: 8, messageIndex: 1, blockIndex: 0, delta: "历史前缀" },
+      { type: "thinking_delta", turnIndex: 8, messageIndex: 1, blockIndex: 0, delta: "+重放增量" },
+    ]);
+    await wait(140);
+    const merged = { thinking: domThinking(), assistants: state.items.filter((i) => i.role === "assistant").length };
+    // 已完成汇报的重复回放（进程重启后 live key 重置 L1:1 ≠ 历史 key L2:1）：按文本认领丢弃，不渲染第二遍
+    reset([
+      { role: "user", entryId: "dup-u", text: "问题", ts: 1 },
+      { role: "assistant", entryId: "dup-a", turnIndex: 2, messageIndex: 1, model: "r-model", ts: 2,
+        blocks: [{ type: "text", index: 0, turnIndex: 2, messageIndex: 1, text: "最终汇报全文" }], text: "最终汇报全文" },
+    ]);
+    net.consumeReplayFrames([
+      { type: "assistant_start", turnIndex: 1, messageIndex: 1 },
+      { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, delta: "最终汇报全文" },
+      { type: "assistant_message", turnIndex: 1, messageIndex: 1, blockIndex: 0, text: "最终汇报全文" },
+    ]);
+    await wait(140);
+    const dedupDone = { assistants: state.items.filter((i) => i.role === "assistant").length, dom: document.querySelectorAll("#messages .msg.assistant").length,
+      texts: [...document.querySelectorAll("#messages .msg.assistant .bubble")].map((el) => el.textContent).join("|") };
+    state.items.length = 0;
+    return { __t: "replay", replay, live, ended, merged, dedupDone };
+  } catch (e) { return { __t: "replay", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+// ------------------------------------------------- 场景 Q（web-stream-queue-edit-r1 Lane Q2：撤回/编辑排队消息的附件与落点）
+// 走生产 state.js#recordQueuedAttachments/applyQueueFrame/editQueuedItem/removeQueuedItem + composer.renderAttachments：
+// 单条编辑 / 撤回并编辑：文字回输入框（无 [附件] 尾注）、附件原样回附件区 chips、多队列不串台；纯撤回不残留。
+const SCENARIO_Q_QUEUE_EDIT = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const app = await import(modUrl("app.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const messagesMod = await import(modUrl("messages.js"));
+    const composerMod = await import(modUrl("composer.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    let queue = { steering: [], followUp: ["带附件的排队问题\\n\\n[附件] /tmp/q-a.txt", "第二条排队\\n\\n[附件] /tmp/q-b.pdf"] };
+    const calls = [];
+    const toasts = [];
+    stateMod.linkQueue({
+      api: async (url, opts = {}) => {
+        calls.push({ url, body: opts.body });
+        if (url.endsWith("/queue/remove")) {
+          const next = { steering: [...queue.steering], followUp: [...queue.followUp] };
+          next[opts.body.kind].splice(opts.body.index, 1);
+          queue = next;
+          return { steering: [...queue.steering], followUp: [...queue.followUp] };
+        }
+        if (url.endsWith("/queue/clear")) {
+          const cleared = { steering: [...queue.steering], followUp: [...queue.followUp] };
+          queue = { steering: [], followUp: [] };
+          return cleared;
+        }
+        throw new Error("unexpected " + url);
+      },
+      toast: (msg) => toasts.push(msg),
+      setSubText: () => {},
+      removeItem: messagesMod.removeItem,
+      renderAttachments: composerMod.renderAttachments,
+    });
+    stateMod.state.sessionId = "sess-q";
+    stateMod.state.draftKey = "sess-q";
+    stateMod.state.items.length = 0;
+    stateMod.state.queuedAttachments.clear();
+    const prompt = document.getElementById("prompt");
+    prompt.value = "";
+    stateMod.state.images = [];
+    stateMod.state.docs = [];
+    composerMod.renderAttachments();
+    stateMod.recordQueuedAttachments("sess-q", {
+      text: queue.followUp[0],
+      images: [{ type: "image", mimeType: "image/jpeg", data: "QAAA" }],
+      docs: [{ name: "q-a.txt", path: "/tmp/q-a.txt" }],
+    });
+    stateMod.recordQueuedAttachments("sess-q", {
+      text: queue.followUp[1],
+      images: [],
+      docs: [{ name: "q-b.pdf", path: "/tmp/q-b.pdf" }],
+    });
+    app.handleEvent({ type: "queue", steering: [], followUp: [...queue.followUp] });
+    const bar = document.getElementById("queue-bar");
+    const rows = [...bar.querySelectorAll(".queue-item")];
+    const editBtns = rows.map((row) => row.querySelector(".queue-edit-one"));
+    editBtns[1].click();
+    await wait(60);
+    const chipsNow = () => [...document.querySelectorAll("#attachments .chip")].map((el) => el.textContent);
+    const afterEdit = {
+      text: prompt.value,
+      docs: stateMod.state.docs.map((d) => d.path),
+      images: stateMod.state.images.map((i) => i.data),
+      chips: chipsNow(),
+      rows: bar.querySelectorAll(".queue-item").length,
+      hasFootnote: prompt.value.includes("[附件]"),
+    };
+    bar.querySelector("#btn-queue-edit").click();
+    await wait(60);
+    const afterAll = {
+      text: prompt.value,
+      docs: stateMod.state.docs.map((d) => d.path),
+      images: stateMod.state.images.map((i) => i.data),
+      chips: chipsNow(),
+      rows: bar.querySelectorAll(".queue-item").length,
+      barHidden: bar.hidden,
+      hasFootnote: prompt.value.includes("[附件]"),
+    };
+    prompt.value = "";
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    stateMod.state.images = [];
+    stateMod.state.docs = [];
+    composerMod.renderAttachments();
+    queue = { steering: [], followUp: ["纯撤回这条\\n\\n[附件] /tmp/q-c.txt"] };
+    stateMod.recordQueuedAttachments("sess-q", {
+      text: queue.followUp[0],
+      images: [{ type: "image", mimeType: "image/jpeg", data: "QCCC" }],
+      docs: [{ name: "q-c.txt", path: "/tmp/q-c.txt" }],
+    });
+    app.handleEvent({ type: "queue", steering: [], followUp: [...queue.followUp] });
+    bar.querySelector(".queue-item .queue-remove").click();
+    await wait(60);
+    const afterRemove = {
+      text: prompt.value,
+      docs: stateMod.state.docs.map((d) => d.path),
+      images: stateMod.state.images.map((i) => i.data),
+      chips: document.querySelectorAll("#attachments .chip").length,
+      rows: bar.querySelectorAll(".queue-item").length,
+      barHidden: bar.hidden,
+      registry: stateMod.queuedAttachmentSnapshot("sess-q").length,
+    };
+    stateMod.state.queuedAttachments.clear();
+    return { __q: "edit", editButtons: editBtns.filter(Boolean).length, afterEdit, afterAll, afterRemove, calls, toasts };
+  } catch (e) { return { __q: "edit", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 T 判据（web-stream-queue-edit-r1 Lane T）。 */
+function tRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const steps = obs.steps ?? [];
+  const reload = steps.find((step) => step && step.__t === "reload") ?? null;
+  const replay = steps.find((step) => step && step.__t === "replay") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : "");
+  add(
+    "T1 刷新后流式思考：历史半截前缀立刻完整显示（不新增消息、身份不串）",
+    reload?.before?.thinking === "已落盘前缀" && reload?.before?.dom === "已落盘前缀"
+      && reload?.after1?.thinking === "已落盘前缀+增量一" && reload?.after1?.dom === "已落盘前缀+增量一"
+      && reload?.after1?.sameItem === true && reload?.after1?.assistants === 1 && reload?.after1?.items === 2,
+    err(reload) || JSON.stringify({ before: reload?.before, after1: reload?.after1 }),
+  );
+  add(
+    "T1 后续 delta 继续追加不丢不重（逐步增长）",
+    reload?.after2?.thinking === "已落盘前缀+增量一+增量二" && reload?.after2?.dom === "已落盘前缀+增量一+增量二",
+    err(reload) || JSON.stringify(reload?.after2),
+  );
+  add(
+    "T1 thinking_end 全文与完成态一致",
+    reload?.afterEnd?.thinking === "已落盘前缀+增量一+增量二+收尾"
+      && reload?.afterEnd?.dom === "已落盘前缀+增量一+增量二+收尾"
+      && reload?.thinkingLine === "已落盘前缀+增量一+增量二+收尾",
+    err(reload) || JSON.stringify({ afterEnd: reload?.afterEnd, line: reload?.thinkingLine }),
+  );
+  add(
+    "T2 首连回放：在飞消息的思考前缀重建（历史无该条、user_message 不重复）",
+    replay?.replay?.thinking === "刷新前前缀+刷新前续"
+      && replay?.replay?.users === 1 && replay?.replay?.assistants === 2,
+    err(replay) || JSON.stringify(replay?.replay),
+  );
+  add(
+    "T2 回放后续接 live delta 与 thinking_end 全文一致",
+    replay?.live?.thinking === "刷新前前缀+刷新前续+刷新后"
+      && replay?.ended?.thinking === "刷新前前缀+刷新前续+刷新后+收尾",
+    err(replay) || JSON.stringify({ live: replay?.live, ended: replay?.ended }),
+  );
+  add(
+    "T2 历史已有半截 thinking + 回放同前缀：合并去重不重复、不另起消息",
+    replay?.merged?.thinking === "历史前缀+重放增量" && replay?.merged?.assistants === 1,
+    err(replay) || JSON.stringify(replay?.merged),
+  );
+  add(
+    "T2 已完成汇报重复回放（key 失配）：按文本去重，不把最后一轮汇报渲染两遍",
+    replay?.dedupDone?.assistants === 1 && replay?.dedupDone?.dom === 1 && replay?.dedupDone?.texts === "最终汇报全文",
+    err(replay) || JSON.stringify(replay?.dedupDone),
+  );
+  return results;
+}
+
+/** 场景 Q 判据（web-stream-queue-edit-r1 Lane Q2）。 */
+function qRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const q = (obs.steps ?? []).find((step) => step && step.__q === "edit") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : "");
+  add(
+    "Q2 场景：排队条每行有单条编辑按钮（.queue-edit-one ×2）",
+    q?.editButtons === 2,
+    err(q) || `editButtons=${q?.editButtons}`,
+  );
+  add(
+    "Q2 场景：单条编辑 —— 文字回输入框且无 [附件] 尾注，附件回附件区（文档 chip）",
+    q?.afterEdit?.text === "第二条排队" && q?.afterEdit?.hasFootnote === false
+      && q?.afterEdit?.docs?.join(",") === "/tmp/q-b.pdf"
+      && q?.afterEdit?.chips?.length === 1 && String(q?.afterEdit?.chips?.[0] ?? "").includes("q-b.pdf")
+      && q?.afterEdit?.rows === 1
+      && (q?.calls ?? []).some((c) => c.url.endsWith("/v1/sessions/sess-q/queue/remove") && c.body?.kind === "followUp" && c.body?.index === 1),
+    err(q) || JSON.stringify(q?.afterEdit),
+  );
+  add(
+    "Q2 场景：撤回并编辑 —— 剩余文本按序回输入框（排在原草稿前）+ 图片/文档全部回附件区",
+    q?.afterAll?.text === "带附件的排队问题\n\n第二条排队"
+      && q?.afterAll?.hasFootnote === false
+      && q?.afterAll?.docs?.join(",") === "/tmp/q-a.txt,/tmp/q-b.pdf"
+      && q?.afterAll?.images?.join(",") === "QAAA"
+      && q?.afterAll?.chips?.length === 3
+      && (q?.afterAll?.chips ?? []).some((c) => c.includes("q-a.txt"))
+      && (q?.afterAll?.chips ?? []).some((c) => c.includes("q-b.pdf"))
+      && q?.afterAll?.rows === 0 && q?.afterAll?.barHidden === true,
+    err(q) || JSON.stringify(q?.afterAll),
+  );
+  add(
+    "Q2 场景：纯撤回 —— 文字与附件都不残留、队列清空（登记表也消费掉）",
+    q?.afterRemove?.text === "" && q?.afterRemove?.docs?.length === 0 && q?.afterRemove?.images?.length === 0
+      && q?.afterRemove?.chips === 0 && q?.afterRemove?.rows === 0 && q?.afterRemove?.barHidden === true
+      && q?.afterRemove?.registry === 0,
+    err(q) || JSON.stringify(q?.afterRemove),
+  );
+  return results;
+}
+
+// ------------------------------------------------- 场景 SLASH（slash-subcommand-r1）
+// 真 DOM / 真输入事件 / 真按钮点击：`/auto ` 出子命令候选 → mousedown 选中补全 → 发送走 /command。
+// window.fetch 换成受控夹具，记录请求 URL/body，并断言没有乐观用户气泡、没有误置流式态。
+const SCENARIO_SLASH_SUBCOMMAND = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    await import(modUrl("app.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const messagesMod = await import(modUrl("messages.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const prev = {
+      sessionId: stateMod.state.sessionId,
+      draftKey: stateMod.state.draftKey,
+      commands: stateMod.state.commands,
+      items: stateMod.state.items.slice(),
+      images: stateMod.state.images.slice(),
+      docs: stateMod.state.docs.slice(),
+      streaming: stateMod.state.streaming,
+      pendingRewind: stateMod.state.pendingRewind,
+      fetch: window.fetch,
+      promptValue: document.getElementById("prompt").value,
+    };
+    const calls = [];
+    const commands = [
+      { name: "model", aliases: ["m"], usage: "/model [provider/model]", description: "切换模型", source: "builtin", supported: true, hint: null },
+      { name: "share", aliases: [], usage: "/share", description: "分享", source: "builtin", supported: false, hint: "用导出/分享" },
+      {
+        name: "auto",
+        description: "pi-auto 开关：/auto on|off|status",
+        source: "extension",
+        sourceInfo: {},
+        subcommands: [
+          { value: "on", description: "开启" },
+          { value: "off", description: "关闭" },
+          { value: "status", description: "查看状态" },
+        ],
+      },
+    ];
+    stateMod.state.sessionId = "sess-slash";
+    stateMod.state.draftKey = "sess-slash";
+    stateMod.state.commands = commands;
+    stateMod.state.items.length = 0;
+    stateMod.state.images = [];
+    stateMod.state.docs = [];
+    stateMod.state.streaming = false;
+    stateMod.state.pendingRewind = null;
+    messagesMod.renderMessages({ keepScroll: false });
+    const jsonResponse = (status, payload) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) });
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const rec = { url: u, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null };
+      calls.push(rec);
+      if (u.indexOf("/v1/sessions/sess-slash/command") >= 0) {
+        return jsonResponse(200, { ok: true, command: "auto", source: "extension", disposition: "handled", message: "已执行 /auto" });
+      }
+      if (u.indexOf("/prompt") >= 0) {
+        return jsonResponse(200, { disposition: "started", claimed: true });
+      }
+      return jsonResponse(200, {});
+    };
+    const prompt = document.getElementById("prompt");
+    const slash = document.getElementById("slash");
+    const rowNames = () => [...slash.querySelectorAll(".slash-item .slash-name")].map((el) => el.textContent);
+    const type = (value) => {
+      prompt.value = value;
+      prompt.setSelectionRange(value.length, value.length);
+      prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type("/au");
+    const cmdCandidates = slash.hidden ? [] : rowNames();
+    type("/auto ");
+    const subCandidates = slash.hidden ? [] : rowNames();
+    type("/auto o");
+    const oCandidates = slash.hidden ? [] : rowNames();
+    type("/auto ");
+    const firstRow = slash.querySelector(".slash-item");
+    if (firstRow) firstRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    const completed = prompt.value;
+    const slashHiddenAfterPick = slash.hidden === true;
+    calls.length = 0;
+    document.getElementById("btn-send").click();
+    await wait(120);
+    const commandCall = calls.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/sess-slash/command") >= 0);
+    const promptCalled = calls.some((c) => c.method === "POST" && c.url.indexOf("/prompt") >= 0);
+    const result = {
+      __s: "slash",
+      cmdCandidates,
+      subCandidates,
+      oCandidates,
+      completed,
+      slashHiddenAfterPick,
+      commandUrl: commandCall ? commandCall.url : null,
+      commandBody: commandCall ? commandCall.body : null,
+      promptCalled,
+      userBubbles: stateMod.state.items.filter((it) => it.role === "user").length,
+      domUserBubbles: document.querySelectorAll("#messages .msg.user").length,
+      streaming: stateMod.state.streaming,
+      inputAfter: prompt.value,
+      toast: document.getElementById("toast") ? document.getElementById("toast").textContent : "",
+    };
+    window.fetch = prev.fetch;
+    stateMod.state.sessionId = prev.sessionId;
+    stateMod.state.draftKey = prev.draftKey;
+    stateMod.state.commands = prev.commands;
+    stateMod.state.images = prev.images;
+    stateMod.state.docs = prev.docs;
+    stateMod.state.streaming = prev.streaming;
+    stateMod.state.pendingRewind = prev.pendingRewind;
+    stateMod.state.items.length = 0;
+    stateMod.state.items.push(...prev.items);
+    prompt.value = prev.promptValue;
+    messagesMod.renderMessages({ keepScroll: true });
+    return result;
+  } catch (e) { return { __s: "slash", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 SLASH 判据（slash-subcommand-r1）：候选 → 选中补全 → 发送走 /command 非 /prompt。 */
+function slashRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const s = (obs.steps ?? []).find((step) => step && step.__s === "slash") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 SLASH（slash-subcommand-r1）：/au 出 /auto；/auto 空 → on/off/status；/auto o → on/off；选中补全 `/auto on ` 且浮层收起",
+    Array.isArray(s?.cmdCandidates) && s.cmdCandidates.join(",") === "/auto"
+      && Array.isArray(s?.subCandidates) && s.subCandidates.join(",") === "/auto on,/auto off,/auto status"
+      && Array.isArray(s?.oCandidates) && s.oCandidates.join(",") === "/auto on,/auto off"
+      && s?.completed === "/auto on " && s?.slashHiddenAfterPick === true,
+    err(s) || JSON.stringify({ cmd: s?.cmdCandidates, sub: s?.subCandidates, o: s?.oCandidates, completed: s?.completed, hidden: s?.slashHiddenAfterPick }),
+  );
+  add(
+    '场景 SLASH（slash-subcommand-r1）：发送走 POST /v1/sessions/sess-slash/command {text:"/auto on"} 非 /prompt，无乐观气泡/不进流式',
+    s?.commandUrl === "/v1/sessions/sess-slash/command"
+      && s?.commandBody?.text === "/auto on"
+      && s?.promptCalled === false
+      && s?.userBubbles === 0 && s?.domUserBubbles === 0
+      && s?.streaming === false && s?.inputAfter === "" && s?.toast === "已执行 /auto",
+    err(s) || JSON.stringify({ url: s?.commandUrl, body: s?.commandBody, prompt: s?.promptCalled, bubbles: s?.userBubbles, dom: s?.domUserBubbles, streaming: s?.streaming, input: s?.inputAfter, toast: s?.toast }),
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -2516,6 +3009,13 @@ const RUNTIME_STEPS = [
   ...N_STEPS,
   // 场景 SC（search-clear-r1）：抽屉搜索框一键清空（输入 → 按钮可见 → 真 click → 值空/列表复原/按钮隐藏）
   ...SC_STEPS,
+  // 场景 T（web-stream-queue-edit-r1 Lane T）：刷新后流式思考前缀续接（历史半截 + 首连回放）
+  SCENARIO_T_RELOAD,
+  SCENARIO_T_REPLAY,
+  // 场景 Q（web-stream-queue-edit-r1 Lane Q2）：撤回/编辑排队消息的附件与落点
+  SCENARIO_Q_QUEUE_EDIT,
+  // 场景 SLASH（slash-subcommand-r1）：子命令候选 → 选中补全 → 发送走 /command 非正文
+  SCENARIO_SLASH_SUBCOMMAND,
 ];
 
 /**
@@ -2545,8 +3045,8 @@ function scenarioChecks(obs) {
     err(setup) || `open=${setup?.open} bodyVisible=${setup?.bodyVisible} tools=${setup?.toolCards}/${setup?.toolsVisible}`,
   );
   add(
-    "场景 A：组头文案对齐安卓（折叠态 `过程 · 思考 + 2 个工具`）",
-    typeof setup?.label === "string" && setup.label.includes("过程 · 思考 + 2 个工具"),
+    "场景 A：组头文案对齐安卓（折叠态 `过程 · 思考 1 轮、调用工具 2 次`）",
+    typeof setup?.label === "string" && setup.label.includes("过程 · 思考 1 轮、调用工具 2 次"),
     err(setup) || `label=「${setup?.label}」`,
   );
   add(
@@ -2571,8 +3071,8 @@ function scenarioChecks(obs) {
     err(repatch) || `touched=${repatch?.touched} group=${repatch?.groupOpenBefore}->${repatch?.groupOpenAfter} think=${repatch?.thinkOpenBefore}->${repatch?.thinkOpenAfter}`,
   );
   add(
-    "场景 A：applyProcessFolded(true) 后组重闭合 + 组头变 `过程 · 已折叠`",
-    foldAll?.folded === true && foldAll?.open === false && foldAll?.bodyVisible === false && foldAll?.label === "过程 · 已折叠",
+    "场景 A：applyProcessFolded(true) 后组重闭合 + 组头保持计数文案",
+    foldAll?.folded === true && foldAll?.open === false && foldAll?.bodyVisible === false && foldAll?.label === "过程 · 思考 1 轮、调用工具 2 次",
     err(foldAll) || `folded=${foldAll?.folded} open=${foldAll?.open} label=「${foldAll?.label}」`,
   );
   add(
@@ -2581,13 +3081,13 @@ function scenarioChecks(obs) {
     err(closeOlder) || JSON.stringify(closeOlder ?? {}),
   );
   add(
-    "场景 A：运行中组默认展开 + 组头 `过程 · 思考中…`（流式新组也不落在收起态）",
-    live?.open === true && live?.bodyVisible === true && live?.label === "过程 · 思考中…" && live?.tools === 2,
+    "场景 A：运行中组默认展开 + 组头计数文案（流式新组也不落在收起态）",
+    live?.open === true && live?.bodyVisible === true && live?.label === "过程 · 思考 1 轮、调用工具 2 次" && live?.tools === 2,
     err(live) || `open=${live?.open} label=「${live?.label}」tools=${live?.tools}`,
   );
   add(
-    "场景 A：有工具在跑 ⇒ 组头 `过程 · 运行 bash…`",
-    liveTool?.label === "过程 · 运行 bash…" && liveTool?.open === true,
+    "场景 A：有工具在跑 ⇒ 组头仍计数文案",
+    liveTool?.label === "过程 · 思考 1 轮、调用工具 2 次" && liveTool?.open === true,
     err(liveTool) || `label=「${liveTool?.label}」`,
   );
   add(
@@ -2620,8 +3120,8 @@ function scenarioChecks(obs) {
     err(eSetup) || `groupAboveText=${eSetup?.groupAboveText} bubblesInGroup=${eSetup?.bubblesInGroup}`,
   );
   add(
-    "场景 E：组头文案 = 本轮合计 `过程 · 思考 + 3 个工具`",
-    typeof eSetup?.label === "string" && eSetup.label.includes("过程 · 思考 + 3 个工具"),
+    "场景 E：组头文案 = 本轮合计 `过程 · 思考 3 轮、调用工具 3 次`",
+    typeof eSetup?.label === "string" && eSetup.label.includes("过程 · 思考 3 轮、调用工具 3 次"),
     err(eSetup) || `label=「${eSetup?.label}」`,
   );
   add(
@@ -2899,9 +3399,9 @@ function foldChecks(obs) {
   const collapsed = iSteps.find((s) => s.__i === "collapse");
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
-    "场景 I（I1）：一轮 3 条中间消息+汇报默认闭合（过程 · 思考 + 3 个工具），真点组头+思考块+工具卡后展开并记 touched",
+    "场景 I（I1）：一轮 3 条中间消息+汇报默认闭合（过程 · 思考 3 轮、调用工具 3 次），真点组头+思考块+工具卡后展开并记 touched",
     setup?.groupCount === 1 && setup?.open === false && setup?.toolCards === 3 && setup?.thinking === 3
-      && typeof setup?.label === "string" && setup.label.includes("过程 · 思考 + 3 个工具")
+      && typeof setup?.label === "string" && setup.label.includes("过程 · 思考 3 轮、调用工具 3 次")
       && opened?.touched === true && opened?.open === true && opened?.thinkOpen === true && opened?.cardOpen === true
       && Boolean(opened?.thinkKey) && Boolean(opened?.cardKey),
     err(setup) || err(opened)
@@ -2913,8 +3413,8 @@ function foldChecks(obs) {
   add(
     "场景 I（I2/I3）：真实 jumpToOldest 整屏重画后，组仍展开 + 组头文案回放 + 思考/工具子块展开态逐一回放",
     rebuilt?.rebuilt === true && rebuilt?.after?.groupKey === rebuilt?.before?.groupKey
-      && rebuilt?.after?.open === true && rebuilt?.after?.label !== "过程 · 已折叠"
-      && typeof rebuilt?.after?.label === "string" && rebuilt.after.label.includes("过程 · 思考 + 3 个工具")
+      && rebuilt?.after?.open === true && rebuilt?.after?.label === "过程 · 思考 3 轮、调用工具 3 次"
+      && typeof rebuilt?.after?.label === "string" && rebuilt.after.label.includes("过程 · 思考 3 轮、调用工具 3 次")
       && (rebuilt?.after?.openCount ?? 0) >= 2
       && beforeOpens === afterOpens
       && rebuilt?.errs === 0,
@@ -3022,8 +3522,8 @@ const NO_FLUSH_BUG_ROOT = SELFTEST
 const SINGLE_MSG_N_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "model-blocks.js",
-    "  const tools = blocks.filter((b) => b.kind === \"toolCall\").length;",
-    "  const tools = Math.min(1, blocks.filter((b) => b.kind === \"toolCall\").length);",
+    "    else if (b?.kind === \"toolCall\") tools += 1;",
+    "    else if (b?.kind === \"toolCall\") tools = Math.min(1, tools + 1);",
   )
   : null;
 const PER_MSG_META_BUG_ROOT = SELFTEST
@@ -3167,6 +3667,22 @@ const COMPOSER_WIDE_BUG_ROOT = SELFTEST
   )
   : null;
 
+// 阴性控制（web-stream-queue-edit-r1 Lane T / Lane Q2）：
+// T a) 历史项不带身份键 ⇒ live delta 另起一条（前缀被丢）；b) 首连回放丢弃 ⇒ 刷新前思考前缀丢失；
+// Q2 c) 编辑不回填附件 ⇒ 附件区空；d) 队列文本不剥 [附件] 尾注 ⇒ 输入框残留尾注/文档不还原。
+const T_NO_KEY_ROOT = SELFTEST
+  ? doctoredWebRoot("model-blocks.js", "      key: historyMessageKey(m),", "      key: null,")
+  : null;
+const T_NO_REPLAY_ROOT = SELFTEST
+  ? doctoredWebRoot("net.js", "    if (!historyItem) {\n      passthrough.push(ev);\n      continue;\n    }", "    if (!historyItem) continue;")
+  : null;
+const Q_NO_RESTORE_ROOT = SELFTEST
+  ? doctoredWebRootMutate("state.js", (src) => src.replaceAll("restoreRestoredAttachments(plan);", "/* 阴性控制：不回填附件 */"), "去掉附件回填")
+  : null;
+const Q_NO_STRIP_ROOT = SELFTEST
+  ? doctoredWebRoot("state.js", "const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };")
+  : null;
+
 // 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。
 // a) 注掉 R1 的 Restore（`box.scrollTop += drift`）⇒ 流式/工具卡/上翻三处必红；
 // b) 注掉 R3 的补偿（`box.scrollTop += first.px`）⇒ 折叠/展开必红；
@@ -3227,6 +3743,23 @@ const CSS_SELECT_MIN_ROOT = SELFTEST
 // i) 侧栏回到 300px ⇒ CSS-GEOM（侧栏）必红。
 const CSS_SIDEBAR_WIDE_ROOT = SELFTEST
   ? doctoredWebRoot("style.css", "--sidebar: 264px;", "--sidebar: 300px;")
+  : null;
+// 场景 SLASH 阴性控制（slash-subcommand-r1）：
+// a) parseNativeSlash 改回只认 builtin ⇒ /auto on 走 /prompt + 乐观气泡（红线：场景 SLASH 第 2 条）；
+// b) slashArgumentCandidates 丢掉 subcommands ⇒ 输入 /auto 空不再出子命令候选（红线：场景 SLASH 第 1 条）。
+const SLASH_ROUTE_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-update.js",
+    'const cmd = find((c) => c.source === "builtin") || find((c) => c.source === "extension");',
+    'const cmd = find((c) => c.source === "builtin");',
+  )
+  : null;
+const SLASH_NO_SUB_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "model-update.js",
+    "const raw = Array.isArray(cmd?.subcommands) ? cmd.subcommands : [];",
+    "const raw = [];",
+  )
   : null;
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
@@ -3524,6 +4057,61 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（web-stream-queue-edit-r1 Lane T / Lane Q2）：T 两条 + Q2 两条必红 ----
+  const TQ_STEPS = [SCENARIO_T_RELOAD, SCENARIO_T_REPLAY, SCENARIO_Q_QUEUE_EDIT];
+  const tqControls = [
+    { root: T_NO_KEY_ROOT, label: "Lane T 历史项不带身份键（live delta 另起一条）", checks: tRenderChecks, hit: "T1 刷新后流式思考" },
+    { root: T_NO_REPLAY_ROOT, label: "Lane T 首连回放帧丢弃（刷新前前缀丢）", checks: tRenderChecks, hit: "T2 首连回放" },
+    { root: Q_NO_RESTORE_ROOT, label: "Lane Q2 编辑不回填附件", checks: qRenderChecks, hit: "Q2 场景" },
+    { root: Q_NO_STRIP_ROOT, label: "Lane Q2 队列文本不剥 [附件] 尾注", checks: qRenderChecks, hit: "Q2 场景" },
+  ];
+  for (const c of tqControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: TQ_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = c.checks(run.obs)
+      .filter((r) => !r.ok)
+      .map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制（slash-subcommand-r1）：路由改回 builtin-only / 丢掉 subcommands ⇒ 场景 SLASH 必红 ----
+  const slashControls = [
+    { root: SLASH_ROUTE_BUG_ROOT, label: "parseNativeSlash 改回只认 builtin（/auto on 误走 /prompt）", hit: "场景 SLASH（slash-subcommand-r1）：发送走" },
+    { root: SLASH_NO_SUB_BUG_ROOT, label: "slashArgumentCandidates 丢掉 subcommands（/auto 空无候选）", hit: "场景 SLASH（slash-subcommand-r1）：/au 出" },
+  ];
+  for (const c of slashControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_SLASH_SUBCOMMAND] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = slashRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 SLASH 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -3552,6 +4140,9 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of w4RenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of pgFoldRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of searchClearRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of tRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of qRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of slashRenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

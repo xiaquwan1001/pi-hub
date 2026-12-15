@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-admin-"));
 process.env.PI_HUB_CONFIG_DIR = tmp;
@@ -148,7 +149,7 @@ check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled(
   check("缺 sessionFile / cwd 的记 skipped", on.skipped.map((s) => `${s.sessionId}:${s.reason}`).join(",") === "b:no_session_file,c:no_cwd,null:invalid_snapshot");
 }
 
-// ---------- 4) 恢复落地：只 open，不发 prompt ----------
+// ---------- 4) 恢复落地：open + 重建后投一条「继续」系统提示 ----------
 {
   const registry = fakeRegistry();
   const out = await applyResume({
@@ -157,8 +158,76 @@ check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled(
     log: () => {},
   });
   checkEq("恢复调用 registry.open 的参数", registry.opens, [{ id: "a", cwd: "/tmp", name: "A", sessionFile: "/tmp/a.jsonl" }]);
-  check("恢复成功计入 resumed", out.resumed.join(",") === "a" && out.skipped.length === 0);
-  check("恢复只碰 open（假 registry 没有 prompt/steer 可调用 = 结构上不可能重发消息）", !Object.hasOwn(registry, "prompt") && !Object.hasOwn(registry, "steer"));
+  check("恢复成功计入 resumed（假会话无 command ⇒ continueSkipped=no_command，不影响 resumed）", out.resumed.join(",") === "a" && out.skipped.length === 0 && out.continueSkipped[0]?.reason === "no_command", JSON.stringify(out));
+}
+{
+  const mkRegistry = ({ commandImpl = null, failWith = null } = {}) => {
+    const prompts = [];
+    const opens = [];
+    return {
+      prompts,
+      opens,
+      list: () => [],
+      async open(opts) {
+        opens.push(opts);
+        if (failWith) throw failWith;
+        return {
+          id: opts.id,
+          command: async (type, payload, options) => {
+            prompts.push({ id: opts.id, type, payload, options });
+            if (commandImpl) return commandImpl(opts.id, type, payload, options);
+          },
+        };
+      },
+    };
+  };
+  const registry = mkRegistry();
+  const out = await applyResume({
+    candidates: [
+      { id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" },
+      { id: "b", cwd: "/tmp", sessionFile: "/tmp/b.jsonl" },
+      { id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" },
+    ],
+    registry,
+    log: () => {},
+    continueTimeoutMs: 100,
+  });
+  check("resumed 会话各收到且仅收到 1 条系统提示（重复候选去重）", registry.prompts.length === 2 && out.resumed.length === 2 && out.continued.join(",") === "a,b", JSON.stringify(registry.prompts.map((p) => p.id)));
+  check(
+    "系统提示文案含 【pi:restart:resume】与「继续」且走 prompt/短超时",
+    registry.prompts.every((p) => p.type === "prompt" && p.payload.message.includes("【pi:restart:resume】") && p.payload.message.includes("继续") && p.options.timeoutMs === 100),
+    JSON.stringify(registry.prompts[0]),
+  );
+  const lockedReg = mkRegistry({ failWith: new HttpError(409, "session is locked by another pi process", "session_locked") });
+  const lockedOut = await applyResume({ candidates: [{ id: "s", cwd: "/tmp", sessionFile: "/tmp/s.jsonl" }], registry: lockedReg });
+  check("open 失败的 skipped 会话不投继续提示", lockedReg.prompts.length === 0 && lockedOut.resumed.length === 0 && lockedOut.skipped[0]?.reason === "lock_conflict");
+  const idemReg = mkRegistry();
+  const idemOut = await applyResume({ candidates: [{ id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" }], registry: idemReg, alreadyNotified: new Set(["a"]) });
+  check("已通知过的 sessionId 不重投（幂等）", idemReg.prompts.length === 0 && idemOut.resumed.join(",") === "a" && idemOut.continueSkipped[0]?.reason === "already_notified");
+  const mixedReg = mkRegistry({
+    commandImpl: (id) => {
+      if (id === "bad") throw new Error("prompt rejected");
+      if (id === "slow") return new Promise(() => {});
+    },
+  });
+  const t0 = Date.now();
+  const mixedOut = await applyResume({
+    candidates: [
+      { id: "bad", cwd: "/tmp", sessionFile: "/tmp/bad.jsonl" },
+      { id: "slow", cwd: "/tmp", sessionFile: "/tmp/slow.jsonl" },
+      { id: "ok", cwd: "/tmp", sessionFile: "/tmp/ok.jsonl" },
+    ],
+    registry: mixedReg,
+    log: () => {},
+    continueTimeoutMs: 20,
+  });
+  const reasons = Object.fromEntries(mixedOut.continueSkipped.map((s) => [s.sessionId, s.reason]));
+  check(
+    "prompt 失败/超时：resumed 仍全部计数，其余会话照投，原因入 continueSkipped",
+    mixedOut.resumed.length === 3 && mixedOut.continued.join(",") === "ok" && reasons.bad === "prompt_failed" && reasons.slow === "prompt_timeout",
+    JSON.stringify({ continued: mixedOut.continued, reasons, elapsed: Date.now() - t0 }),
+  );
+  check("超时不隔太久（<1s）", Date.now() - t0 < 1000, `elapsed=${Date.now() - t0}`);
 }
 {
   const locked = new HttpError(409, "session is locked by another pi process", "session_locked");
@@ -392,6 +461,11 @@ function makeAdmin({
   const result = control.scheduleUpdate({ confirm: "update", restart: true, resume: true });
   check("202 正文：updateId/restart/logFile", Boolean(result.updateId) && result.restart === true && result.logFile.endsWith("update.log"), JSON.stringify(result));
   check("后台 npm i -g pi-hub-server@latest（detached，日志进 update.log）", spawned[0]?.[0] === "npm" && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(["i", "-g", "pi-hub-server@latest"]) && spawned[0]?.[2]?.detached === true, JSON.stringify(spawned[0]?.slice(0, 2)));
+  check(
+    "更新子进程注入非交互 env（GIT_TERMINAL_PROMPT=0 / ssh BatchMode=yes）",
+    spawned[0]?.[2]?.env?.GIT_TERMINAL_PROMPT === "0" && /BatchMode=yes/.test(spawned[0]?.[2]?.env?.GIT_SSH_COMMAND ?? ""),
+    JSON.stringify({ GIT_TERMINAL_PROMPT: spawned[0]?.[2]?.env?.GIT_TERMINAL_PROMPT, GIT_SSH_COMMAND: spawned[0]?.[2]?.env?.GIT_SSH_COMMAND }),
+  );
   check("update.json：running", readState(configDir, STATE_FILES.update)?.state === "running");
   check("status 里 update.inProgress = true", (await control.status()).update.inProgress === true);
   let busy = null;
@@ -485,6 +559,47 @@ function makeAdmin({
   await control.scheduleRestart({ confirm: "restart" });
   const ready = await control.markReady({});
   check("锁冲突 ⇒ skipped + reason=lock_conflict，resumed=0", ready.resumed === 0 && control.interruptedRows()[0].reason === "lock_conflict", JSON.stringify(ready));
+}
+{
+  // 重建成功 ⇒ 投 1 条继续提示；interrupted.json 标 continueNotified；重复 markReady 不重投
+  const prompts = [];
+  const registry = {
+    opens: [],
+    list: () => LIVE,
+    async open(opts) {
+      this.opens.push(opts);
+      return { id: opts.id, command: async (type, payload, options) => { prompts.push({ id: opts.id, type, payload, options }); } };
+    },
+  };
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  await control.scheduleRestart({ confirm: "restart", resume: true });
+  const ready = await control.markReady({});
+  check("markReady 重建 1 个会话并投 1 条继续提示", ready.resumed === 1 && ready.continued === 1 && prompts.length === 1 && prompts[0].id === "s-live-1", JSON.stringify({ ready, prompts: prompts.map((p) => p.id) }));
+  check(
+    "继续提示文案冻结（【pi:restart:resume】+ 继续）",
+    prompts[0].type === "prompt" && prompts[0].payload.message.includes("【pi:restart:resume】") && prompts[0].payload.message.includes("继续"),
+    JSON.stringify(prompts[0]),
+  );
+  const rows = control.interruptedRows();
+  check("interrupted.json 标 continueNotified（resumed=true / skipped=false）", rows[0].continueNotified === true && rows[1].continueNotified === false, JSON.stringify(rows));
+  await control.markReady({});
+  check("同一快照重复 markReady 不重投继续提示（幂等）", prompts.length === 1, String(prompts.length));
+}
+{
+  // resume:false（或开关关）：只记 skipped，绝不 open、绝不投继续提示
+  const prompts = [];
+  const registry = {
+    opens: [],
+    list: () => LIVE,
+    async open(opts) {
+      this.opens.push(opts);
+      return { id: opts.id, command: async (...args) => prompts.push(args) };
+    },
+  };
+  const { control } = makeAdmin({ registry, env: {} });
+  await control.scheduleRestart({ confirm: "restart", resume: false });
+  const ready = await control.markReady({});
+  check("resume:false ⇒ 不 open 也不投继续提示", ready.resume === false && registry.opens.length === 0 && prompts.length === 0, JSON.stringify({ ready, opens: registry.opens.length, prompts: prompts.length }));
 }
 {
   // 不是重启起来的新进程（无 env、无 pending 记录）→ 什么都不做
@@ -585,11 +700,50 @@ async function liveServerTests() {
   }
 }
 
+/**
+ * 阴控：把 src 复制到 tmp 后删掉「open 成功后投继续提示」那次调用，正向断言必须变红。
+ * 锚点不唯一/不存在（有人改了实现）也直接判失败，避免阴控静默失效。
+ */
+async function resumeContinueNegativeControl() {
+  const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const HUB_ROOT = path.resolve(SRC, "..");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-admin-mut-"));
+  try {
+    fs.cpSync(SRC, path.join(dir, "src"), { recursive: true });
+    fs.cpSync(path.join(HUB_ROOT, "package.json"), path.join(dir, "package.json"));
+    const modules = path.join(HUB_ROOT, "node_modules");
+    if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+    const target = path.join(dir, "src", "admin.mjs");
+    const source = fs.readFileSync(target, "utf8");
+    const anchor =
+      '      await withTimeout(\n        Promise.resolve(session.command("prompt", { message: RESTART_RESUME_PROMPT }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
+    if (source.split(anchor).length !== 2) throw new Error("阴控锚点不唯一/不存在（admin.mjs 的 continue prompt 调用被改了）");
+    fs.writeFileSync(target, source.replace(anchor, '      throw new Error("negative-control: prompt call removed");'));
+    const mutant = await import(pathToFileURL(target).href);
+    const prompts = [];
+    const registry = {
+      list: () => [],
+      async open(opts) {
+        return { id: opts.id, command: async (type, payload) => prompts.push({ type, payload }) };
+      },
+    };
+    const out = await mutant.applyResume({ candidates: [{ id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" }], registry });
+    check(
+      "阴控：去掉 continue prompt 注入调用 ⇒ 正向断言必红（prompts=0 / continued=0）",
+      prompts.length === 0 && out.continued.length === 0 && out.continueSkipped[0]?.reason === "prompt_failed",
+      JSON.stringify({ prompts: prompts.length, continued: out.continued, skipped: out.continueSkipped }),
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 try {
   await liveServerTests();
+  await resumeContinueNegativeControl();
 } catch (err) {
   failures += 1;
-  console.log(`FAIL 端到端异常 — ${err?.stack ?? err}`);
+  console.log(`FAIL 端到端/阴控异常 — ${err?.stack ?? err}`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -646,14 +646,21 @@ function subagentRowLabel(raw) {
   return shortSessionId(String(raw.runId ?? ""));
 }
 
+/** 轮次/工具数只认有限数字或纯数字字符串；null/缺失/坏值 ⇒ null（不冒充 0）。 */
+function subagentCount(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
 /**
  * 面板一行（展示文案全部在这里定，app.js 只负责画 DOM）。
  * @param {Record<string, unknown>} raw 服务端 `agents[]` 的一项
  */
 export function subagentRow(raw) {
   const state = typeof raw?.state === "string" && raw.state ? raw.state : "unknown";
-  const tools = Number(raw?.toolCount);
-  const turns = Number(raw?.turnCount);
+  const tools = subagentCount(raw?.toolCount);
+  const turns = subagentCount(raw?.turnCount);
   const reason = typeof raw?.failureReason === "string" ? raw.failureReason.trim() : "";
   return {
     runId: typeof raw?.runId === "string" ? raw.runId : "",
@@ -715,7 +722,7 @@ export {
   toolInputText,
 } from "./model-format.js";
 export { modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel } from "./model-select.js";
-export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems } from "./model-blocks.js";
+export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems, liveMessageKey, mergeStreamText, planReplayText } from "./model-blocks.js";
 export {
   menuPlacement,
   guessHome,
@@ -763,6 +770,8 @@ export {
   parseNativeSlash,
   nativeSlashRoute,
   slashCandidates,
+  slashArgumentCandidates,
+  slashCompletionAt,
   slashSourceLabel,
   nativeHelpText,
   nativeModelListText,

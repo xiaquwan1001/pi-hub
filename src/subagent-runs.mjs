@@ -22,6 +22,12 @@ import { MAX_LINEAGE_DEPTH, hubParentOf } from "./handoff-lineage.mjs";
  *     这类 run 在 `degraded.unversioned` 里计数（不猜旧/新 schema）。
  *   - 归属：`status.json.sessionId` 可能是**相对路径**（实测 541/2710 条是 `.pi/sessions/...`），
  *     先按同一份 `status.json.cwd` 拼成绝对，再用 `sessions-index.mjs` 的同一口径取会话 id。
+ *   - workflow 容器去重：一次 workflow 调用会落成「容器 run（`mode:"workflow"`，无
+ *     `lifecycleArtifactVersion`/`turnCount`，pid 是父 pi 进程）+ 每个 child 一个真实 run」两份
+ *     `status.json`。容器只是批处理壳，**不作为独立 agent 计数/展示**：把它引用的真实子 runId
+ *     （`workflowChildren.children[].runId`、`steps[].runId`）并入候选集，再按同一套归属/判活/状态
+ *     规则逐子 run 处理。容器引用的子 run 在磁盘上全无落点（无 status.json 也无 run 目录）时，
+ *     保留容器本身 1 条降级条目（不丢数据、不猜）。
  *
  * 本模块纯读：不 spawn、不写文件、不发网络请求；所有路径都可用 `PI_SUBAGENT_RUNS_DIR` 覆盖
  * （测试必须靠它指到夹具，绝不读真实目录）。
@@ -237,6 +243,40 @@ function sessionIdFromStatus(status) {
 function runDirExists(root, runId) {
   const stat = statOrNull(path.join(root, runId));
   return Boolean(stat?.isDirectory());
+}
+
+/**
+ * workflow 容器 run（pi-subagents 的批处理壳）判据：`status.mode === "workflow"`。
+ * 以真机样本形状为准（2026-12-15：`a0348929`/`2dcd09e9` 两份容器都是 `mode:"workflow"`、无
+ * `lifecycleArtifactVersion`、无 `turnCount`、pid 是父 pi 进程；child 则是 `mode:"single"` + v3 形状）。
+ * 不用 `workflowChildren`/`steps[].parentWorkflowRunId` 作为主判据：前者在 running 早期可能尚未
+ * 落盘（真机 complete 样本只有 `workflow.value.children` 而没有 `workflowChildren`），后者只在
+ * child 侧出现。也不加「pid 与某 child 相同」之类的推测判据，避免把普通并发 run 误当容器。
+ */
+function isWorkflowContainer(status) {
+  return status?.mode === "workflow";
+}
+
+/**
+ * 容器引用的真实子 runId（去重、只留 UUID 形状、排除容器自身）。
+ * 两处来源互补：running 期 `workflowChildren.children[].runId` 已落盘，complete 后 `steps[].runId` 仍在。
+ * @param {any} status
+ * @param {string} containerRunId
+ * @returns {string[]}
+ */
+function workflowChildRunIds(status, containerRunId) {
+  const ids = new Set();
+  const collect = (value) => {
+    if (typeof value !== "string") return;
+    const id = value.toLowerCase();
+    if (id === containerRunId || !UUID_NAME.test(id)) return;
+    ids.add(id);
+  };
+  const children = status?.workflowChildren?.children;
+  if (Array.isArray(children)) for (const child of children) collect(child?.runId);
+  const steps = Array.isArray(status?.steps) ? status.steps : [];
+  for (const step of steps) collect(step?.runId);
+  return [...ids];
 }
 
 /** 缓存键：同一份会话 + 同一个 run 根。 */
@@ -474,16 +514,64 @@ function buildSummary(sessionFile, root) {
   const ancestry = sessionAncestry(sessionFile);
   const owns = (owner) => owner === null || ancestry.ids.has(owner);
   const boot = currentBoot();
+  const markerIds = activeMarkerRunIds(root);
   /** runId -> {status:object|null, marker:boolean}；只装本会话的 run。 */
   const runs = new Map();
 
-  for (const runId of sessionRunIds(sessionFile)) {
+  // 候选集 = jsonl 提到的 ∪ workflow 容器引用的真实子 run（BFS，允许容器套容器）。
+  // 容器本身不进 runs：只是「批处理壳」，计数/展示都以引用的真实子 run 为准。
+  const claimed = new Set();
+  const queue = [];
+  const claim = (runId) => {
+    if (claimed.has(runId)) return;
+    claimed.add(runId);
+    queue.push(runId);
+  };
+  for (const runId of sessionRunIds(sessionFile)) claim(runId);
+  /** 容器 runId -> 它引用的真实子 runId 列表。 */
+  const containerChildren = new Map();
+  const expandContainers = () => {
+    while (queue.length > 0) {
+      const runId = queue.shift();
+      const status = readStatus(path.join(root, runId, STATUS_FILE));
+      if (!status || !isWorkflowContainer(status)) continue;
+      // 归属不成立的容器（别的会话跑的 workflow）不认领它的子 run。
+      if (!owns(sessionIdFromStatus(status))) continue;
+      const childIds = workflowChildRunIds(status, runId);
+      containerChildren.set(runId, childIds);
+      for (const id of childIds) claim(id);
+    }
+  };
+  expandContainers();
+  // marker 里也可能出现本会话的容器（running 期）：同样展开它的子 run，但不把容器当条目。
+  // `sessionId` 拼不出归属的 marker 只接受 jsonl 已认领的（那条路径已由上面的 BFS 覆盖）。
+  for (const runId of markerIds) {
+    if (containerChildren.has(runId)) continue;
+    const status = readStatus(path.join(root, runId, STATUS_FILE));
+    if (!status || !isWorkflowContainer(status)) continue;
+    const owner = sessionIdFromStatus(status);
+    if (owner === null || !owns(owner)) continue;
+    const childIds = workflowChildRunIds(status, runId);
+    containerChildren.set(runId, childIds);
+    for (const id of childIds) claim(id);
+  }
+  expandContainers();
+  // 容器在磁盘上一个落点子 run 都没有（无 status.json 也无 run 目录）⇒ 保留容器本身 1 条降级条目。
+  const degradedContainers = new Set();
+  for (const [runId, childIds] of containerChildren) {
+    if (!childIds.some((childId) => runDirExists(root, childId))) degradedContainers.add(runId);
+  }
+  const skipsContainer = (runId, status) =>
+    isWorkflowContainer(status) && containerChildren.has(runId) && !degradedContainers.has(runId);
+
+  for (const runId of claimed) {
     const status = readStatus(path.join(root, runId, STATUS_FILE));
     if (status) {
       // 归属真源：status.json.sessionId 的 basename 去 <ISO>_ 前缀 = hub 会话 id（相对路径按 cwd 拼绝对）。
       // jsonl 里只是「被引用」的别的会话 run（状态清单、steer 回执）在这一步滤掉。
       const owner = sessionIdFromStatus(status);
       if (!owns(owner)) continue;
+      if (skipsContainer(runId, status)) continue;
       runs.set(runId, { status, marker: false });
       continue;
     }
@@ -492,7 +580,7 @@ function buildSummary(sessionFile, root) {
     if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false });
   }
 
-  for (const runId of activeMarkerRunIds(root)) {
+  for (const runId of markerIds) {
     const status = readStatus(path.join(root, runId, STATUS_FILE));
     if (status) {
       const owner = sessionIdFromStatus(status);
@@ -504,6 +592,7 @@ function buildSummary(sessionFile, root) {
         continue;
       }
       if (!owns(owner)) continue;
+      if (skipsContainer(runId, status)) continue;
       runs.set(runId, { status, marker: true });
       continue;
     }

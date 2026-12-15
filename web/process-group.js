@@ -33,18 +33,6 @@ function createProcessGroup() {
   return { el: group, refs: { group, label, body } };
 }
 
-/** 这一组里**最后**一个还在跑的工具名（对齐安卓 `processRunningLabel`）；没有就 null。 */
-function runningToolNameOf(entry) {
-  const blocks = entry?.blocks ?? [];
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const block = blocks[i];
-    if (block?.kind !== "toolCall") continue;
-    if (block.tool?.state === "running") return block.tool.name ?? "";
-    return null; // 最后一个工具块已跑完 ⇒ 后面不会再冒出运行中的工具
-  }
-  return null;
-}
-
 /** 开合态：口径与既有 `foldOpenFor` 同源（全收起 ⇒ 关，用户点过 ⇒ 不自动覆盖）。
  * `streaming` = **本轮**还在跑（一条轮级组横跨多条消息：段间工具执行/下一条消息到来前保持
  * 展开，只在轮收口折一次；判据见 `model-view.js#turnGroupAuto`）。
@@ -66,16 +54,12 @@ function paintGroupOpen(state) {
   if (foldedAll) refs.group.dataset.auto = "fold";
 }
 
-/** 组头文案。手动收起（或点了「收起全部过程」）才用稳定形态「过程 · 已折叠」：
- * 定稿轮默认是**折叠但没被用户收起**，仍显示「过程 · 思考 + N 个工具」（与安卓一致）。 */
+/** 组头文案：永远显示计数（折叠/展开/运行中/定稿同文案，见 model-blocks#processGroupLabel）。
+ * 每次 patch 都会调用这里（placeTurnProcess）⇒ 流式新增思考/工具块时计数实时更新。 */
 function paintGroupLabel(state) {
   const { entry, streaming, foldedAll, refs } = state;
   const userCollapsed = !refs.group.open && (Boolean(foldedAll) || refs.group.dataset.touched === "1");
-  refs.label.textContent = processGroupHeaderLabel(entry, {
-    userCollapsed,
-    active: Boolean(streaming),
-    runningToolName: runningToolNameOf(entry),
-  });
+  refs.label.textContent = processGroupHeaderLabel(entry, { userCollapsed, active: Boolean(streaming) });
   refs.group.classList.toggle("running", Boolean(streaming));
 }
 

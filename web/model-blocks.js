@@ -57,37 +57,35 @@ export function groupProcessBlocks(ordered, { turnKey = "", ownerOf = null } = {
   return out;
 }
 
-/**
- * 过程组的静态标题（对齐安卓 `processLabel`）：`过程 · 思考 + 3 个工具`。
- * 缺项自动省略；思考与工具都没有（理论上不会出现）⇒ 只留 `过程`。
- * @param {{blocks?:Array<any>}} group
- */
-export function processGroupLabel(group) {
-  const blocks = group?.blocks ?? [];
-  const thinking = blocks.filter((b) => b.kind === "thinking").length;
-  const tools = blocks.filter((b) => b.kind === "toolCall").length;
-  const parts = [];
-  if (thinking) parts.push("思考");
-  if (tools) parts.push(`${tools} 个工具`);
-  return parts.length ? `过程 · ${parts.join(" + ")}` : "过程";
+/** 过程组计数：思考轮次（thinking 块数）与工具调用次数（toolCall 块数），坏入参按 0。 */
+export function processGroupCounts(group) {
+  const blocks = Array.isArray(group?.blocks) ? group.blocks : [];
+  let thinking = 0;
+  let tools = 0;
+  for (const b of blocks) {
+    if (b?.kind === "thinking") thinking += 1;
+    else if (b?.kind === "toolCall") tools += 1;
+  }
+  return { thinking, tools };
 }
 
 /**
- * 组头文案（对齐安卓 `processHeaderLabel` / `processRunningLabel`）：
- * - 用户手动收起（或「收起全部过程」）= **稳定形态** `过程 · 已折叠`：不随工具数/运行状态变，
- *   否则每来一次工具调用文案就变，行宽行高跟着跳；
- * - 运行中 `过程 · 运行 bash…`（有工具在跑）/ `过程 · 思考中…`（还没轮到工具）；
- * - 否则静态标题 `processGroupLabel`。
+ * 过程组标题（process-stats-dividers-r1，跨端 X7 与安卓 `processLabel` 逐字同口径）：
+ * 永远显示计数 `过程 · 思考 N 轮、调用工具 M 次`（0 也显式显示）；
+ * 运行中/定稿/手动折叠/展开同一文案，不再出现「已折叠 / 思考中… / 运行 bash…」。
  * @param {{blocks?:Array<any>}} group
- * @param {{userCollapsed?:boolean, active?:boolean, runningToolName?:string|null}} [state]
- *   `runningToolName` = **最后**一个还在跑的工具名；没有工具在跑传 `null`（不是空串）。
  */
-export function processGroupHeaderLabel(group, { userCollapsed = false, active = false, runningToolName = null } = {}) {
-  if (userCollapsed) return "过程 · 已折叠";
-  if (active) {
-    if (runningToolName === null || runningToolName === undefined) return "过程 · 思考中…";
-    return `过程 · 运行 ${String(runningToolName).trim() || "tool"}…`;
-  }
+export function processGroupLabel(group) {
+  const { thinking, tools } = processGroupCounts(group);
+  return `过程 · 思考 ${thinking} 轮、调用工具 ${tools} 次`;
+}
+
+/**
+ * 组头文案：与 `processGroupLabel` 同源（参数保留签名兼容，不再因折叠/运行态改文案）。
+ * @param {{blocks?:Array<any>}} group
+ * @param {{userCollapsed?:boolean, active?:boolean, runningToolName?:string|null}} [_state]
+ */
+export function processGroupHeaderLabel(group, _state = {}) {
   return processGroupLabel(group);
 }
 
@@ -121,6 +119,92 @@ export function pairTools(events) {
     if (ev.preview) card.preview = ev.preview;
   }
   return cards;
+}
+
+/**
+ * live 消息身份键：`L<turnIndex>:<messageIndex>`（与 `web/messages.js#liveKey` 同一把钥匙）。
+ * 缺三元组（老服务端/夹具）返回 null —— 不编造键，避免把两条消息误并成一条。
+ */
+export function liveMessageKey(turnIndex, messageIndex) {
+  const turn = Number(turnIndex);
+  const msg = Number(messageIndex);
+  return Number.isFinite(turn) && Number.isFinite(msg) ? `L${turn}:${msg}` : null;
+}
+
+/** 历史消息 → 与 live 事件同一把身份键（消息级三元组优先，缺了看保序块）。 */
+function historyMessageKey(m) {
+  const direct = liveMessageKey(m?.turnIndex, m?.messageIndex);
+  if (direct) return direct;
+  const block = (Array.isArray(m?.blocks) ? m.blocks : []).find((b) => b && Number.isFinite(Number(b.turnIndex)) && Number.isFinite(Number(b.messageIndex)));
+  return block ? liveMessageKey(block.turnIndex, block.messageIndex) : null;
+}
+
+/**
+ * 历史前缀 + 重放/续接文本的合并（流式思考/正文的前缀续接唯一口径）：
+ * - 重放文本以历史前缀开头 ⇒ 取重放文本（重放覆盖了历史快照之后的部分）；
+ * - 重放落后于历史 ⇒ 保留历史（历史是权威前缀）；
+ * - 环被滚掉/起点缺失 ⇒ 找最大「历史后缀 = 重放前缀」重叠再接上（不重复）。
+ * 只在「重放/续接」这一层用；普通 live 增量是纯追加（不做字符级去重，避免重复标点被误吞）。
+ */
+export function mergeStreamText(historyText, replayText) {
+  const base = String(historyText ?? "");
+  const incoming = String(replayText ?? "");
+  if (!incoming) return base;
+  if (!base) return incoming;
+  if (incoming.startsWith(base)) return incoming;
+  if (base.startsWith(incoming)) return base;
+  const max = Math.min(base.length, incoming.length);
+  for (let k = max; k > 0; k -= 1) {
+    if (base.endsWith(incoming.slice(0, k))) return base + incoming.slice(k);
+  }
+  return base + incoming;
+}
+
+/** 缺 `blockIndex` 的老事件归位到最后一块同类块（与 messages.js#upsertTextBlock 同口径）。 */
+function lastKindIndex(blocks, kind) {
+  let index = 0;
+  for (const block of blocks ?? []) {
+    if (block?.kind === kind && Number.isFinite(Number(block.index))) index = Number(block.index);
+  }
+  return index;
+}
+
+/**
+ * 一条消息的重放帧（thinking_delta/thinking_end/text_delta/text_end）→ 要写进历史块的文本编辑清单。
+ * 只做纯计算（不碰 DOM/状态）：`replayText` 按块累加重放增量（相对于消息起点），再与历史块现有文本
+ * 按 `mergeStreamText` 合并；`*_end` 是整段权威文本，优先于增量累加。
+ * @param {Array<any>} blocks 历史项的 `blocks`
+ * @param {Array<any>} events 该消息身份键下的重放帧
+ * @returns {Array<{key:string, kind:"thinking"|"text", index:number, text:string, create:boolean}>}
+ */
+export function planReplayText(blocks, events) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  const acc = new Map();
+  const full = new Map();
+  for (const ev of events ?? []) {
+    const kind = ev?.type === "thinking_delta" || ev?.type === "thinking_end" ? "thinking" : ev?.type === "text_delta" || ev?.type === "text_end" ? "text" : null;
+    if (!kind) continue;
+    const index = Number.isFinite(Number(ev.blockIndex)) ? Number(ev.blockIndex) : lastKindIndex(list, kind);
+    const key = `${kind}:${index}`;
+    if (ev.type.endsWith("_end")) {
+      if (!full.has(key)) full.set(key, { kind, index, text: String(ev.text ?? "") });
+      continue;
+    }
+    if (full.has(key)) continue;
+    const prev = acc.get(key);
+    acc.set(key, { kind, index, text: (prev?.text ?? "") + String(ev.delta ?? "") });
+  }
+  const out = [];
+  const keys = new Set([...acc.keys(), ...full.keys()]);
+  for (const key of keys) {
+    const entry = full.get(key) ?? acc.get(key);
+    const existing = list.find((b) => b?.key === key) ?? null;
+    const before = existing?.text ?? "";
+    const text = mergeStreamText(before, entry.text);
+    if (!existing && text) out.push({ key, kind: entry.kind, index: entry.index, text, create: true });
+    else if (existing && text !== before) out.push({ key, kind: entry.kind, index: entry.index, text, create: false });
+  }
+  return out;
 }
 
 /**
@@ -207,6 +291,7 @@ export function blocksToItems(messages) {
     items.push({
       role: "assistant",
       entryId: rawEntryId(m),
+      key: historyMessageKey(m),
       blocks: ordered,
       // 兼容视图（turnTails / 复制 / 朗读 / 历史测试都读它们）：文本由块聚合而来，不在渲染时另算一份
       text: ordered.filter((b) => b.kind === "text").map((b) => b.text).join("\n"),

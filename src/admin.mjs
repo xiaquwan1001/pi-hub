@@ -5,7 +5,8 @@
 // （真 spawn 会重启进程，单元测试绝不能碰真的）。
 //
 // 硬约束（PLAN update-settings-r1 §1 / §2.3 / §2.4）：
-//   · 绝不自动重发被中断的那一轮 prompt：resume 只 `registry.open()` 重建 **idle** 会话；
+//   · 绝不自动重发被中断的那一轮用户请求：resume 只 `registry.open()` 重建 **idle** 会话，
+//     重建成功后再投一条「继续」系统提示（见 applyResume）；
 //   · update 默认关闭（`settings.allowSelfUpdate !== true` 且 `PI_HUB_ALLOW_SELF_UPDATE !== "1"`
 //     → 403 `self_update_disabled` + hint）；
 //   · restart / update 互斥（409 `busy`），两者都要 `confirm` 字面量；
@@ -25,8 +26,8 @@ import { defaultConfigDir, resolveAllowSelfUpdate, resolveResumeAfterRestart, re
 export const RESTART_EXIT_DELAY_MS = 300;
 /** 客户端等的「多久能重新连上」（纯文案，实际由新进程监听决定）。 */
 export const RESTART_ETA_MS = 1500;
-/** 自更新最长跑多久（npm 卡住不能把 hub 永远占在 busy 里）。 */
-export const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
+/** 自更新默认硬超时（2 min；卡住不能让人干等 10 分钟，`PI_HUB_UPDATE_TIMEOUT_MS` 可覆盖）。 */
+export const UPDATE_TIMEOUT_MS = 2 * 60 * 1000;
 /** 状态文件里保留的日志尾巴长度。 */
 export const LOG_TAIL_CHARS = 2000;
 /** 探测 unit 归属的上限：systemctl 卡住也不许把重启拖成「点了没反应」。 */
@@ -38,6 +39,46 @@ export const SELF_UPDATE_HINT = "在主机上执行：npm i -g pi-hub-server@lat
 export const UPDATE_COMMAND = ["i", "-g", "pi-hub-server@latest"];
 /** 自定义更新命令的执行体（要支持 `git -C … pull` / `a && b` 这类组合）。 */
 const UPDATE_SHELL = "/bin/sh";
+
+/**
+ * 更新子进程一律非交互：git/ssh/npm 等认证或确认提示在无人值守环境里只会卡到超时。
+ * 调用方已有的 GIT_SSH_COMMAND 保留；其余强制关掉终端/askpass 提示。
+ */
+export function nonInteractiveUpdateEnv(env = process.env) {
+  return {
+    ...env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_SSH_COMMAND: env.GIT_SSH_COMMAND || "ssh -oBatchMode=yes",
+    GIT_ASKPASS: env.GIT_ASKPASS || "true",
+    SSH_ASKPASS_REQUIRE: env.SSH_ASKPASS_REQUIRE || "never",
+    npm_config_yes: env.npm_config_yes || "true",
+  };
+}
+
+/** 自更新硬超时（`PI_HUB_UPDATE_TIMEOUT_MS` 可覆盖，非法值忽略）。 */
+export function updateTimeoutMs(env = process.env) {
+  const raw = Number(env.PI_HUB_UPDATE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : UPDATE_TIMEOUT_MS;
+}
+
+/** 杀更新子进程：POSIX 上先杀整个进程组（detached 子进程是组长），再兜底 child.kill。 */
+function killUpdateChild(child, signal) {
+  let group = false;
+  if (Number.isInteger(child?.pid) && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+      group = true;
+    } catch {
+      // 进程组不存在/已退：兜底 child.kill
+    }
+  }
+  try {
+    child?.kill?.(signal);
+  } catch {
+    // 已经退了
+  }
+  return group;
+}
 
 /**
  * 自更新实际要跑什么（settings.json 的 `updateCommand` 优先，其次 env，最后 npm 默认）。
@@ -348,26 +389,82 @@ export function resumeSkipReason(err) {
   return "open_failed";
 }
 
+/** 重启重建后投给会话的「继续」系统提示（文案冻结，带 notifyTag 供 web/android 收成系统条）。 */
+export const RESTART_RESUME_PROMPT =
+  "【pi:restart:resume】hub 重启打断了上一轮执行；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作（若已收口则简述结论后 auto_switch off）。";
+/** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
+export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
+
+function withTimeout(promise, ms) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`prompt timeout after ${ms} ms`);
+      err.isPromptTimeout = true;
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
- * 落地恢复计划：**只 `registry.open()`（重建 idle 会话），绝不发 prompt、不产生任何消息**。
+ * 落地恢复计划：`registry.open()` 重建 idle 会话；成功的会话再投**一条**「继续」系统提示。
  * 走的就是交互式打开会话那条路径，所以与手动打开行为一致（同一份 `registry.open`、
- * 同一份 owner 指针判定）。失败只记 `skipped + reason`，不影响启动。
+ * 同一份 owner 指针判定）。open 失败只记 `skipped + reason`；prompt 失败/超时只记
+ * `continueSkipped`，不影响 resumed 计数，也不拖垮其它会话。同一个快照里已通知过的
+ * sessionId 第二次不重投（幂等）。
  */
-export async function applyResume({ candidates = [], registry, log = () => {} }) {
+export async function applyResume({
+  candidates = [],
+  registry,
+  log = () => {},
+  alreadyNotified = new Set(),
+  continueTimeoutMs = CONTINUE_PROMPT_TIMEOUT_MS,
+}) {
   const resumed = [];
   const skipped = [];
+  const continued = [];
+  const continueSkipped = [];
+  const seen = new Set();
   for (const item of candidates) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    let session;
     try {
-      await registry.open(item);
+      session = await registry.open(item);
       resumed.push(item.id);
       log("resume session", item.id);
     } catch (err) {
       const reason = resumeSkipReason(err);
       skipped.push({ sessionId: item.id, reason, message: String(err?.message ?? err).slice(0, 200) });
       log("resume skipped", item.id, reason);
+      continue;
+    }
+    if (alreadyNotified.has(item.id)) {
+      continueSkipped.push({ sessionId: item.id, reason: "already_notified" });
+      log("resume continue skipped", item.id, "already_notified");
+      continue;
+    }
+    if (typeof session?.command !== "function") {
+      continueSkipped.push({ sessionId: item.id, reason: "no_command" });
+      log("resume continue skipped", item.id, "no_command");
+      continue;
+    }
+    try {
+      await withTimeout(
+        Promise.resolve(session.command("prompt", { message: RESTART_RESUME_PROMPT }, { timeoutMs: continueTimeoutMs })),
+        continueTimeoutMs,
+      );
+      continued.push(item.id);
+      log("resume continue sent", item.id);
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      const reason = err?.isPromptTimeout === true || /timeout after \d+ ms|timeout waiting/i.test(msg) ? "prompt_timeout" : "prompt_failed";
+      continueSkipped.push({ sessionId: item.id, reason, message: msg.slice(0, 200) });
+      log("resume continue skipped", item.id, reason, msg.slice(0, 120));
     }
   }
-  return { resumed, skipped };
+  return { resumed, skipped, continued, continueSkipped };
 }
 
 /** `{inProgress, last}` 的 last 只留客户端真正用的三个字段。 */
@@ -462,6 +559,7 @@ export class AdminControl {
       wasStreaming: row?.wasStreaming === true,
       at: row?.at ?? null,
       resumed: row?.resumed === true,
+      continueNotified: row?.continueNotified === true,
       reason: row?.reason ?? null,
     }));
   }
@@ -635,7 +733,7 @@ export class AdminControl {
       this.write(STATE_FILES.update, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
       throw new HttpError(500, `cannot spawn update command: ${err?.message ?? err}`, "spawn_failed");
     }
-    return { ok: true, updateId: id, etaMs: UPDATE_TIMEOUT_MS, restart: restartAfter, logFile: record.logFile };
+    return { ok: true, updateId: id, etaMs: updateTimeoutMs(this.env), restart: restartAfter, logFile: record.logFile };
   }
 
   updateState(id) {
@@ -675,13 +773,15 @@ export class AdminControl {
     // 意图一旦被消费（无论恢复与否）就清掉，避免下一次 stop/start 误判。
     if (isRestart || intent) clearRestartIntent(this.configDir);
     const plan = planResume({ interrupted: rows, enabled });
+    const alreadyNotified = new Set(rows.filter((row) => row?.continueNotified === true && row?.sessionId).map((row) => row.sessionId));
     const applied = plan.enabled
-      ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log })
-      : { resumed: [], skipped: [] };
+      ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log, alreadyNotified })
+      : { resumed: [], skipped: [], continued: [], continueSkipped: [] };
     const skipped = [...plan.skipped, ...applied.skipped];
     if (rows.length) {
       const reasonById = new Map(skipped.map((row) => [row.sessionId, row.reason]));
       const resumedIds = new Set(applied.resumed);
+      const continuedIds = new Set(applied.continued);
       this.write(STATE_FILES.interrupted, {
         at: snapshot?.at ?? startedAt,
         reason: snapshot?.reason ?? "restart",
@@ -690,6 +790,7 @@ export class AdminControl {
         sessions: rows.map((row) => ({
           ...row,
           resumed: resumedIds.has(row.sessionId),
+          continueNotified: continuedIds.has(row.sessionId) || row?.continueNotified === true,
           reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
         })),
       });
@@ -705,7 +806,14 @@ export class AdminControl {
         listen: host && port ? { host, port } : null,
       });
     }
-    return { restartId: matched ? record.id : null, resume: enabled, resumed: applied.resumed.length, skipped: skipped.length };
+    return {
+      restartId: matched ? record.id : null,
+      resume: enabled,
+      resumed: applied.resumed.length,
+      skipped: skipped.length,
+      continued: applied.continued.length,
+      continueSkipped: applied.continueSkipped.length,
+    };
   }
 
   #assertIdle(action) {
@@ -748,44 +856,58 @@ export class AdminControl {
     return child;
   }
 
-  /** 后台跑自更新命令（默认 `npm i -g pi-hub-server@latest`，可被 `PI_HUB_UPDATE_CMD` 覆盖）：日志进 `CONFIG_DIR/update.log`，10 min 超时就杀。 */
+  /**
+   * 后台跑自更新命令（默认 `npm i -g pi-hub-server@latest`，可被 `PI_HUB_UPDATE_CMD` 覆盖）：
+   * 非交互 env、日志进 `CONFIG_DIR/update.log`、硬超时（默认 2 min，`PI_HUB_UPDATE_TIMEOUT_MS`
+   * 可覆盖）先 SIGTERM 再 SIGKILL 整个进程组。
+   */
   #spawnUpdate({ id, restartAfter, resumeFlag }) {
     fs.mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
     const logFile = statePath(this.configDir, STATE_FILES.updateLog);
     const out = fs.openSync(logFile, "a", 0o600);
+    const timeoutMs = updateTimeoutMs(this.env);
+    const { command, args } = this.updateCommand;
     let child;
     try {
-      const { command, args } = this.updateCommand;
-      child = this.spawnImpl(command, args, { detached: true, stdio: ["ignore", out, out], env: this.env });
+      child = this.spawnImpl(command, args, { detached: true, stdio: ["ignore", out, out], env: nonInteractiveUpdateEnv(this.env) });
+      fs.appendFileSync(logFile, `[pi-hub] $ ${this.updateCommand.label}\n`);
     } finally {
       fs.closeSync(out);
     }
     this.updateChild = child;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      this.log("update timeout, killing update command", id);
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // 已经退了
-      }
-    }, UPDATE_TIMEOUT_MS);
-    timer.unref?.();
+    let graceTimer = null;
+    let killTimer = null;
     // 'error' 与 'close' 都可能来（ENOENT 会两个都发）：只认第一次，别把失败原因覆盖成 "exit ?"。
     let settled = false;
     const settle = (fields) => {
       if (settled) return Promise.resolve(null);
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
+      clearTimeout(killTimer);
       return this.#finishUpdate({ id, restartAfter, resumeFlag, ...fields }).catch((err) => {
         this.log("update finish failed", err?.message ?? err);
         return null;
       });
     };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      this.log("update timeout, killing update command", id, `${timeoutMs}ms`);
+      killUpdateChild(child, "SIGTERM");
+      graceTimer = setTimeout(() => {
+        if (settled) return;
+        this.log("update still alive after SIGTERM, sending SIGKILL", id);
+        killUpdateChild(child, "SIGKILL");
+        killTimer = setTimeout(() => settle({ state: "failed", error: `timeout after ${timeoutMs} ms (killed)` }), 500);
+        killTimer.unref?.();
+      }, 2000);
+      graceTimer.unref?.();
+    }, timeoutMs);
+    timer.unref?.();
     child?.on?.("error", (err) => settle({ state: "failed", error: `spawn: ${err.message}` }));
     child?.on?.("close", (code, signal) => {
-      if (timedOut) return settle({ state: "failed", error: `timeout after ${UPDATE_TIMEOUT_MS} ms` });
+      if (timedOut) return settle({ state: "failed", error: `timeout after ${timeoutMs} ms` });
       if (signal) return settle({ state: "failed", signal, error: `killed by ${signal}` });
       if (code === 0) return settle({ state: "ok", exitCode: 0 });
       return settle({ state: "failed", exitCode: code ?? null, error: `update command exit ${code ?? "?"}` });

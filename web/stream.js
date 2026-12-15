@@ -36,6 +36,7 @@ export const RECONNECT_MAX_MS = CONNECTION.reconnect.maxMs;
  * @param {Function} [options.clearTimeoutImpl]
  * @param {object} [options.handlers]
  * @param {(payload: object, seq: number|null) => void} [options.handlers.onEvent] 实时段交付
+ * @param {(payload: object, seq: number|null) => void} [options.handlers.onReplay] 首连回放段交付（`live` 之前）
  * @param {(info: {since: number, epoch: string|null}) => void} [options.handlers.onLive] 边界帧
  * @param {(gap: {oldestSeq: number|null, latestSeq: number|null, since: number|null}) => void} [options.handlers.onGap]
  * @param {() => void} [options.handlers.onReload] gap 之后：调用方全量重拉历史
@@ -55,6 +56,7 @@ export function createStream({
   if (typeof EventSourceImpl !== "function") throw new Error("createStream 需要 EventSourceImpl");
   const {
     onEvent = () => {},
+    onReplay = () => {},
     onLive = () => {},
     onGap = () => {},
     onReload = () => {},
@@ -144,11 +146,13 @@ export function createStream({
     }
 
     if (awaitLive) {
-      // 回放段：只推进游标，不渲染（它对应的是 /history 已经画过的东西）。
+      // 回放段：推进游标并通过 onReplay 交付（调用方按历史项去重续接：在飞消息的思考/正文前缀靠它恢复）。
       if (hasSeq && seq > cursor) cursor = seq;
       if (payload.type === "live") {
         enterLive(payload);
         awaitLive = false;
+      } else {
+        onReplay(payload, hasSeq ? seq : null);
       }
       return;
     }

@@ -238,8 +238,8 @@ export async function refreshSessionList() {
 
 /**
  * 一级「加载更早工作区（不活跃 N 个）」：再放下 `WORKSPACE_PAGE_SIZE` 个工作区（dispatch-r11 W2）。
- * `/v1/workspaces?limit=2000` 已一次拉全并按 `lastUsedAt` 降序，分页是客户端尾切片（不新增服务端参数）；
- * `state.workspaceLimit` 只增不减，显式刷新也保持用户已放下的页。
+ * `/v1/workspaces?limit=2000` 已一次拉全；热区由 `workspaceHotZone` 按当前排序档前 N ∪ 当日活跃算出
+ * （subagent-hotzone-fix-r1），`state.workspaceLimit` 只增不减，显式刷新也保持用户已放下的页。
  */
 export function loadMoreWorkspaces() {
   const base = Number(state.workspaceLimit) > 0 ? Number(state.workspaceLimit) : WORKSPACE_PAGE_SIZE;
