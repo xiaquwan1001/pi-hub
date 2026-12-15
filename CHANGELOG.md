@@ -5,6 +5,19 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.55.0 — 2026-12-15（子代理热区/过程组标题/排队撤回回显/流式与排队编辑/斜杠子命令/更新重启续接）
+
+> 计划：`.pi/plans/{subagent-hotzone-fix-r1,process-stats-dividers-r1,queue-retract-echo-r1,web-stream-queue-edit-r1,slash-subcommand-r1,restart-update-resume-r1}/`（零协议破坏，协议包仍 1.4.1 / protocolVersion 1）。
+
+- **子代理热区与计数**：workflow 容器 run（`mode:"workflow"`）不再与子 run 双计/重复展示；web `turnCount/toolCount=null` 不显示 0；`workspaceHotZone` = 当前排序前 N ∪ live>0 ∪ 当日 lastUsedAt ∪ activePath。
+- **web 过程组标题/分隔线**：过程组标题统一 `过程 · 思考 N 轮、调用工具 M 次`（流式草稿实时计数）；`.thinking-body`/`.tool-body` 上下 `1px dashed` 分隔。
+- **排队撤回回显**：排队乐观气泡标 `queued`；撤销/清空/队列帧同帧摘对应气泡（`queuedEchoIndex`）；`web-render` 场景 M 回归。
+- **流式与排队编辑**：刷新后流式思考前缀不丢（`applyReplayText` / `consumeReplayFrames`），key 失配回放按文本认领并丢弃已落盘汇报重复气泡；排队附件登记/剥离尾注/单条编辑（✎）恢复附件与文字落点，4 条阴控。
+- **斜杠子命令**：扩展命令 `/auto on` 等走 `/command` 透传；`/v1/commands` 只增 `subcommands` 字段；web 子命令候选与补全；文档 `docs/slash-commands.md`。
+- **更新/重启不再卡 10 分钟**：默认硬超时从 10min 调低到 **2min**（`PI_HUB_UPDATE_TIMEOUT_MS` 可覆盖）；更新命令注入非交互 env（`GIT_TERMINAL_PROMPT=0`、`ssh -oBatchMode=yes`、`npm_config_yes=true`），detached 进程组超时先 SIGTERM 再 SIGKILL，stdout/stderr 实时转发并保留尾日志用于失败诊断，CLI/后台跑都带心跳、阶段与耗时；重启步骤（stop/start/systemd/health）逐条打印耗时，`/v1/health` 等待逐秒报进度、超时明确报错。
+- **重启重建会话投「继续」提示**：`applyResume` 对成功 `resumed` 的会话各投一条 `【pi:restart:resume】…继续…` 系统提示（5s 超时、单 sessionId 一次/幂等，失败/超时记 `continueSkipped` 不拖垮其它会话，`interrupted.json` 标 `continueNotified`）；skipped/`resume:false` 不投。
+- **测试**：`test/update-cli.mjs --selftest` 7 组坏样本全红（含去 BatchMode / 超时不 SIGKILL 两组新阴控）；`test/admin.mjs`/`test/restart-resume.mjs` 新断言；`web-search-backfill` 正则上限放宽。
+
 ## v0.54.0 — 2026-12-15（attach 去重 + 过程组不反复折叠 + 回滚改原地换叶 + 搜索一键清空）
 
 > 计划：`.pi/plans/suite-followup-r1/PLAN.md`、`.pi/plans/process-group-fold-r1/PLAN.md`、`.pi/plans/hub-rewind-tree-r1/PLAN.md`、`.pi/plans/search-clear-r1/PLAN.md`（零协议变更，协议包仍 1.4.1）。
