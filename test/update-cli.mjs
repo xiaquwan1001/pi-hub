@@ -851,7 +851,7 @@ async function runUAssertions(impl) {
     assert.equal(res.ok, true);
     assert.equal(seen[0]?.opts?.env?.GIT_TERMINAL_PROMPT, "0");
     assert.match(seen[0]?.opts?.env?.GIT_SSH_COMMAND ?? "", /BatchMode=yes/);
-    assert.equal(seen[0]?.opts?.detached, true);
+    assert.equal(seen[0]?.opts?.detached, process.platform !== "win32");
     return true;
   });
   await add("U9 超时先 SIGTERM 再 SIGKILL 且不死锁（子进程不报 close 也返回）", async () => {
