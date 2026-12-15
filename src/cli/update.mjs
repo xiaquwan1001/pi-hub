@@ -410,6 +410,19 @@ async function upgrade(ctx) {
   clearInterval(heartbeat);
   const elapsedSec = Math.round((result.durationMs ?? Date.now() - startedAt) / 1000);
   if (!result.ok) {
+    if (result.interrupted) {
+      const code = result.interrupted === "SIGINT" ? 130 : 143;
+      console.error(
+        `升级被中断（${result.interrupted}，已等 ${elapsedSec}s）：已向升级进程组转发 SIGTERM${result.signal === "SIGKILL" ? "→SIGKILL" : ""}`,
+      );
+      console.error(`  命令：${commandLabel}`);
+      const tail = String(result.outputTail ?? "").trim();
+      if (tail) {
+        console.error(`  尾日志（最后 ${tail.length} 字符）：`);
+        for (const line of tail.split("\n").slice(-12)) console.error(`    ${line}`);
+      }
+      return code;
+    }
     if (result.timedOut) {
       console.error(`升级超时（${timeoutLabel}，已等 ${elapsedSec}s）：命令已终止（SIGTERM→SIGKILL 进程组）`);
       console.error(`  命令：${commandLabel}`);

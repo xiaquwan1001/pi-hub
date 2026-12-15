@@ -879,6 +879,65 @@ async function runUAssertions(impl) {
     assert.ok(Date.now() - t0 < 1000, `elapsed=${Date.now() - t0}`);
     return true;
   });
+  await add("U9 SIGINT/SIGTERM 转发到升级子进程组 + 返回 interrupted + 监听不泄漏", async () => {
+    const { EventEmitter } = await import("node:events");
+    const signals = [];
+    const child = new EventEmitter();
+    child.kill = (sig) => signals.push(sig);
+    const target = new EventEmitter();
+    const pending = impl.install.runUpdateCommand({
+      spawnImpl: () => child,
+      env: {},
+      command: { kind: "custom", command: "/bin/sh", args: ["-c", "sleep 9"], label: "sleep 9" },
+      timeoutMs: 5000,
+      killGraceMs: 50,
+      forceKillWaitMs: 20,
+      stdio: "ignore",
+      signalTarget: target,
+    });
+    target.emit("SIGINT", "SIGINT");
+    assert.deepEqual(signals, ["SIGTERM"]);
+    child.emit("close", null, "SIGTERM");
+    const res = await pending;
+    assert.equal(res.ok, false);
+    assert.equal(res.interrupted, "SIGINT");
+    assert.match(res.error, /interrupted by SIGINT/);
+    assert.equal(target.listenerCount("SIGINT"), 0);
+    assert.equal(target.listenerCount("SIGTERM"), 0);
+    return true;
+  });
+  await add("U9 中断后子进程赖着不退 ⇒ grace 后升级 SIGKILL 且仍返回 interrupted", async () => {
+    const { EventEmitter } = await import("node:events");
+    const signals = [];
+    const child = new EventEmitter();
+    child.kill = (sig) => signals.push(sig);
+    const target = new EventEmitter();
+    const pending = impl.install.runUpdateCommand({
+      spawnImpl: () => child,
+      env: {},
+      command: { kind: "custom", command: "/bin/sh", args: ["-c", "sleep 9"], label: "sleep 9" },
+      timeoutMs: 5000,
+      killGraceMs: 15,
+      forceKillWaitMs: 15,
+      stdio: "ignore",
+      signalTarget: target,
+    });
+    target.emit("SIGTERM", "SIGTERM");
+    const res = await pending;
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    assert.equal(res.ok, false);
+    assert.equal(res.interrupted, "SIGTERM");
+    assert.equal(res.timedOut, false);
+    assert.equal(res.signal, "SIGKILL");
+    assert.equal(target.listenerCount("SIGINT"), 0);
+    assert.equal(target.listenerCount("SIGTERM"), 0);
+    return true;
+  });
+  await add("U9 升级中断 ⇒ CLI 打「升级被中断」并返回 130/143", () => {
+    assert.match(impl.updateSrc, /升级被中断（\$\{result\.interrupted\}/);
+    assert.match(impl.updateSrc, /result\.interrupted === "SIGINT" \? 130 : 143/);
+    return true;
+  });
   await add("U9 PI_HUB_UPDATE_TIMEOUT_MS 覆盖默认硬超时（非法值回落）+ 默认值已从 10min 调短", () => {
     assert.ok(impl.install.UPDATE_INSTALL_TIMEOUT_MS > 0 && impl.install.UPDATE_INSTALL_TIMEOUT_MS <= 3 * 60 * 1000, `默认超时仍太长：${impl.install.UPDATE_INSTALL_TIMEOUT_MS}`);
     assert.equal(impl.install.updateTimeoutMs({ PI_HUB_UPDATE_TIMEOUT_MS: "1234" }), 1234);
@@ -1012,7 +1071,17 @@ const MUTANTS = [
   },
   {
     name: "超时只 SIGTERM 不升级 SIGKILL（子进程赖着不退就拖死）",
-    edits: [["update-install.mjs", '        killProcessGroup(child, "SIGKILL");\n', ""]],
+    edits: [["update-install.mjs", '        killProcessGroup(child, "SIGKILL");\n        killTimer = setTimeout(\n          () => finish({ ok: false, exitCode: null, timedOut: true, signal: "SIGKILL"', '        killTimer = setTimeout(\n          () => finish({ ok: false, exitCode: null, timedOut: true, signal: "SIGKILL"']],
+  },
+  {
+    name: "去掉 SIGINT/SIGTERM 监听注册（^C 不再转发进程组）",
+    edits: [
+      [
+        "update-install.mjs",
+        '    if (signalTarget && typeof signalTarget.on === "function") {\n      signalTarget.on("SIGINT", onSignal);\n      signalTarget.on("SIGTERM", onSignal);\n    }',
+        "    // 坏实现：不接管 CLI 信号",
+      ],
+    ],
   },
 ];
 

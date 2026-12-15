@@ -88,7 +88,9 @@ export function steerPlan(input) {
  * 不含（或缺字段/坏值）⇒ 保持原来的 disabled 外观与「服务端未接线」。
  * `canSend` 另要求「有选中的 run」+「文本非空白」：发送按钮按下之前就得挡住空文本（服务端会 400）。
  * @param {{caps?: unknown, runId?: unknown, text?: unknown}} [input]
- * @returns {{enabled:boolean, canSend:boolean, placeholder:string, sendLabel:string, disabledText:string}}
+ * `showReadOnlyNote`：页头「只读（续跑请在主机上用 subagent_resume）」文案只在 steer 不可用时显示——
+ * 与安卓 `SubagentPanel.kt:177`/`SubagentUi.kt:245` 同口径（caps 含 `subagent-steer` ⇒ 不挂只读提示）。
+ * @returns {{enabled:boolean, canSend:boolean, showReadOnlyNote:boolean, placeholder:string, sendLabel:string, disabledText:string}}
  */
 export function steerUiState(input) {
   const { caps, runId, text } = input && typeof input === "object" ? input : {};
@@ -98,6 +100,7 @@ export function steerUiState(input) {
   return {
     enabled,
     canSend: enabled && run && typed,
+    showReadOnlyNote: !enabled,
     placeholder: enabled ? SUBAGENT_STEER_PLACEHOLDER : SUBAGENT_STEER_DISABLED_TEXT,
     sendLabel: enabled ? "发送" : `steer · ${SUBAGENT_STEER_DISABLED_TEXT}`,
     disabledText: SUBAGENT_STEER_DISABLED_TEXT,
@@ -387,6 +390,8 @@ function renderSteerUi() {
     input.disabled = !ui.enabled;
     input.placeholder = ui.placeholder;
   }
+  const note = $("subagent-view-note");
+  if (note) note.hidden = !ui.showReadOnlyNote;
   if (button) {
     button.disabled = !ui.canSend || Boolean(view?.steer.busy);
     button.textContent = ui.sendLabel;

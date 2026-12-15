@@ -63,6 +63,7 @@ export function runUpdateCommand({
   writeOut = (chunk) => process.stdout.write(chunk),
   writeErr = (chunk) => process.stderr.write(chunk),
   outputTailChars = UPDATE_OUTPUT_TAIL_CHARS,
+  signalTarget = process,
 } = {}) {
   const runEnv = nonInteractiveUpdateEnv(env);
   const startedAt = Date.now();
@@ -76,6 +77,7 @@ export function runUpdateCommand({
     }
     let settled = false;
     let timedOut = false;
+    let interrupted = null;
     let timer = null;
     let graceTimer = null;
     let killTimer = null;
@@ -102,8 +104,40 @@ export function runUpdateCommand({
       clearTimeout(timer);
       clearTimeout(graceTimer);
       clearTimeout(killTimer);
+      detachSignals();
       resolve({ durationMs: Date.now() - startedAt, outputTail, ...result });
     };
+    // P2-2：detached 子进程在新进程组，CLI 被 ^C / SIGTERM 时不再连带结束它；
+    // 这里接管信号，先向子进程组转发 SIGTERM（grace 后 SIGKILL），子进程退出后返回 interrupted
+    // 结果交给 CLI 收尾（不 abrupt 退出，尾日志还能打出来）。finish 必摘监听，绝不泄漏。
+    function onSignal(sig) {
+      if (settled || interrupted) return;
+      interrupted = sig;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      killProcessGroup(child, "SIGTERM");
+      graceTimer = setTimeout(() => {
+        if (settled) return;
+        killProcessGroup(child, "SIGKILL");
+        killTimer = setTimeout(
+          () => finish({ ok: false, exitCode: null, timedOut: false, interrupted, signal: "SIGKILL", error: `interrupted by ${interrupted} (killed)` }),
+          forceKillWaitMs,
+        );
+      }, killGraceMs);
+    }
+    function detachSignals() {
+      if (!signalTarget || typeof signalTarget.off !== "function") return;
+      try {
+        signalTarget.off("SIGINT", onSignal);
+        signalTarget.off("SIGTERM", onSignal);
+      } catch {
+        // 注射的假 target 没有 off 时忽略
+      }
+    }
+    if (signalTarget && typeof signalTarget.on === "function") {
+      signalTarget.on("SIGINT", onSignal);
+      signalTarget.on("SIGTERM", onSignal);
+    }
     timer = setTimeout(() => {
       timedOut = true;
       killProcessGroup(child, "SIGTERM");
@@ -118,6 +152,7 @@ export function runUpdateCommand({
     }, timeoutMs);
     child?.on?.("error", (err) => finish({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err) }));
     child?.on?.("close", (code, signal) => {
+      if (interrupted) return finish({ ok: false, exitCode: null, timedOut: false, interrupted, signal: signal ?? null, error: `interrupted by ${interrupted}` });
       if (timedOut) return finish({ ok: false, exitCode: null, timedOut: true, signal, error: `timeout after ${timeoutMs} ms` });
       return finish({ ok: code === 0, exitCode: code, timedOut: false, signal: signal ?? null, error: code === 0 ? null : `exit ${code ?? "?"}` });
     });

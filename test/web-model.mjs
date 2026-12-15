@@ -1268,6 +1268,10 @@ function turnGroupAutoChecks(impl, sink) {
     "turnGroupAuto：缺省/空入参当作全 false（不抛）",
     impl() === false && impl({}) === false,
   );
+  sink(
+    "turnGroupAuto：null 入参也当作全 false（不抛 TypeError）",
+    impl(null) === false,
+  );
 }
 
 turnGroupAutoChecks(turnGroupAuto, check);
@@ -1295,6 +1299,33 @@ if (SELFTEST) {
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：turnGroupAuto = hasStreamingItem（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 阴性控制 2（`--selftest`）：解构改回 `= {}`（null 入参抛 TypeError）⇒ null 样本必红。
+if (SELFTEST) {
+  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const needle = "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input ?? {};";
+  const throwSrc = src.replace(needle, "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input;");
+  if (throwSrc === src) {
+    failures++;
+    console.log("FAIL SELFTEST2 未能替换 turnGroupAuto 的解构（源码形状变了？）");
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pgturn-null-"));
+    const file = path.join(dir, "model-view.null.mjs");
+    fs.writeFileSync(file, throwSrc);
+    const mod = await import(pathToFileURL(file).href);
+    let nullRed = false;
+    try {
+      turnGroupAutoChecks(mod.turnGroupAuto, (name, ok) => {
+        if (!ok && name.includes("null")) nullRed = true;
+      });
+    } catch (err) {
+      nullRed = String(err?.message ?? err).includes("hasStreamingItem");
+    }
+    if (!nullRed) failures++;
+    console.log(`${nullRed ? "PASS" : "FAIL"} SELFTEST2 null 入参必红（解构无兜底）`);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

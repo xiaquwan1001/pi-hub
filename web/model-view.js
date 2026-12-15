@@ -158,7 +158,8 @@ export function foldOpenFor({ foldedAll = false, touched = false, auto = false }
  * @param {{hasStreamingItem?:boolean, isTailTurn?:boolean, sessionStreaming?:boolean}} [opts]
  * @returns {boolean}
  */
-export function turnGroupAuto({ hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = {}) {
+export function turnGroupAuto(input) {
+  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input ?? {};
   return Boolean(hasStreamingItem) || (Boolean(isTailTurn) && Boolean(sessionStreaming));
 }
 

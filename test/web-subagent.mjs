@@ -84,7 +84,7 @@ const complete = subagentRunHeader({
 });
 check("complete：failed=false 且原因不显示（哪怕字段还在）", complete.failed === false && complete.failure === "", complete.failure);
 check("complete：alive=false（不轮询）", complete.alive === false);
-check("complete：meta 与 subagentRow 完全同口径（不在这里另算一套）", complete.meta === "reviewer · 1.5s · 工具 0 次 · 4 轮", complete.meta);
+check("complete：meta 与 subagentRow 完全同口径（toolCount=null 不冒充 0、不显示工具段）", complete.meta === "reviewer · 1.5s · 4 轮", complete.meta);
 
 const failed = subagentRunHeader({
   runId: "cccc5555-6666",
@@ -400,6 +400,12 @@ function pureAssertions(sub) {
     sub.steerUiState({ caps: [42, { name: "subagent-steer" }, "subagent-resume"], runId: "r", text: "x" }).enabled === false,
   );
   check("steerUiState：坏入参不抛（null/undefined/字符串）", sub.steerUiState(null).enabled === false && sub.steerUiState("nope").canSend === false);
+  check(
+    "steerUiState：showReadOnlyNote — steer 可用时隐藏只读提示，旧服务端/坏 caps 显示（对齐安卓）",
+    uiMissing.showReadOnlyNote === true && uiEmpty.showReadOnlyNote === true && uiOn.showReadOnlyNote === false &&
+      sub.steerUiState({ caps: [42], text: "x" }).showReadOnlyNote === true,
+    JSON.stringify({ missing: uiMissing.showReadOnlyNote, empty: uiEmpty.showReadOnlyNote, on: uiOn.showReadOnlyNote }),
+  );
 
   // ---- steerResultText：六个码（5 个有专属文案，steer_rejected 走兜底）+ 表外 ----
   const r202 = sub.steerResultText(202, { accepted: true, runId: "run-a", channel: "prompt" });
@@ -536,6 +542,14 @@ function sourceAssertions(src) {
   check("JS：只读红线没动（子会话只发 GET /history，不开 SSE）", js.includes("/history?limit=") && !js.includes("/events"));
   check("JS：关层清列表与正文（退出视图不留旧行）", /export function closeChildSession\(/.test(js) && js.includes('const list = $("subagent-view-list")'));
   check("JS：面板把本会话完整 agents[] 与 caps 递进层里", /openChildSession\(raw, rawAgents, caps\)/.test(panels));
+  check(
+    "静态默认：#subagent-view-note 在 HTML 里可见（无 hidden）且带旧服务端只读文案",
+    /<p id="subagent-view-note"[^>]*>只读（续跑请在主机上用 subagent_resume）<\/p>/.test(view),
+  );
+  check(
+    "JS：renderSteerUi 按 showReadOnlyNote 隐藏 #subagent-view-note（旧服务端仍显示静态默认）",
+    /const note = \$\("subagent-view-note"\);\s*\n\s*if \(note\) note\.hidden = !ui\.showReadOnlyNote;/.test(js),
+  );
 
   return results;
 }
@@ -806,6 +820,12 @@ const MUTANTS = [
     file: "subagent.js",
     find: "  if (!view || view.selectedRunId !== runId) return result;",
     replace: "  // 坏实现：不看回包属于哪一行",
+  },
+  {
+    name: "只读提示恒显示（steer 可用仍挂「只读」旧文案）",
+    file: "subagent.js",
+    find: "    showReadOnlyNote: !enabled,",
+    replace: "    showReadOnlyNote: true, // 坏实现：不看能力位",
   },
 ];
 

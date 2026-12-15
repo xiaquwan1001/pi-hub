@@ -701,7 +701,7 @@ async function liveServerTests() {
 }
 
 /**
- * 阴控：把 src 复制到 tmp 后删掉「open 成功后投继续提示」那次调用，正向断言必须变红。
+ * 阴控：把 src 复制到 tmp 后把「open 成功后投继续提示」那次调用换成必抛，continue 路径应走 prompt_failed 跳过。
  * 锚点不唯一/不存在（有人改了实现）也直接判失败，避免阴控静默失效。
  */
 async function resumeContinueNegativeControl() {
@@ -729,7 +729,7 @@ async function resumeContinueNegativeControl() {
     };
     const out = await mutant.applyResume({ candidates: [{ id: "a", cwd: "/tmp", sessionFile: "/tmp/a.jsonl" }], registry });
     check(
-      "阴控：去掉 continue prompt 注入调用 ⇒ 正向断言必红（prompts=0 / continued=0）",
+      "阴控：把 continue prompt 调用改成必抛 ⇒ applyResume 走 prompt_failed 跳过（prompts=0 / continued=0）",
       prompts.length === 0 && out.continued.length === 0 && out.continueSkipped[0]?.reason === "prompt_failed",
       JSON.stringify({ prompts: prompts.length, continued: out.continued, skipped: out.continueSkipped }),
     );

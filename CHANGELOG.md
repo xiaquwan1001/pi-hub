@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.55.1 — 2026-12-16（子代理只读提示对齐 / turnGroupAuto null 安全 / 升级中断信号转发 / 测试漂移）
+
+> 计划与复核：`.pi/plans/r14-fixups-r1/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）。
+
+- **web 子代理只读提示对齐安卓**：`steerUiState` 增 `showReadOnlyNote = !enabled`，`renderSteerUi` 按它隐藏 `#subagent-view-note`——caps 含 `subagent-steer` 时不再显示「只读（续跑请在主机上用 subagent_resume）」旧文案（与安卓 `SubagentPanel.kt:177`/`SubagentUi.kt:245` 同口径）；旧服务端（caps 缺失）仍保留静态默认可见。`test/web-subagent.mjs` 补三态断言 + DOM 接线/静态默认断言 + 阴控，并修 `complete.meta` 漂移断言（toolCount null 不显示工具段）。
+- **`turnGroupAuto(null)` 不抛**：`web/model-view.js` 解构改 `input ?? {}`；`test/web-model.mjs` 加 null 样本与第二阴控（无兜底解构必红）。
+- **升级命令收到 SIGINT/SIGTERM 转发进程组**：`runUpdateCommand` 接管 `SIGINT`/`SIGTERM`（可注入 `signalTarget`），先向 detached 子进程组发 `SIGTERM`、grace 后 `SIGKILL`，resolve `{ok:false, interrupted, error:"interrupted by …"}` 并摘除监听；CLI `upgrade()` 打印「升级被中断」+ 尾日志，返回 130（SIGINT）/143（SIGTERM）。`test/update-cli.mjs` U9 补转发/中断/SIGKILL 升级/监听清零断言与阴控。
+- **测试收口**：`test/admin.mjs` 阴控措辞与实际行为对齐（P2-3）。
+- **门**：`r14-fixups-r1/gate.sh --lane all` 11 步 PASS（含 `scripts/gate.sh --fast`），独立 reviewer PASS（P0/P1=0）。
+
 ## v0.55.0 — 2026-12-15（子代理热区/过程组标题/排队撤回回显/流式与排队编辑/斜杠子命令/更新重启续接）
 
 > 计划：`.pi/plans/{subagent-hotzone-fix-r1,process-stats-dividers-r1,queue-retract-echo-r1,web-stream-queue-edit-r1,slash-subcommand-r1,restart-update-resume-r1}/`（零协议破坏，协议包仍 1.4.1 / protocolVersion 1）。
