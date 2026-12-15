@@ -69,8 +69,11 @@ jobs:
           node test/update-cli.mjs
           node test/desktop-gate.mjs
           # 协议生成物漂移（G6）：web/安卓常量与夹具快照、两份 lock 必须与契约同步
-          # 单仓 CI 没有 android 目录时生成器诚实返回 77（SKIP），这里把 77 当通过（安卓仓自己的 CI 再跑全量）
-          rc=0; node scripts/gen-protocol.mjs --check || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || exit "$rc"
+          # 只在 Linux runner 跑：Windows checkout 会把文本转成 CRLF，逐字节比对会误报；
+          # 单仓没有 android 目录时生成器诚实返回 77（SKIP），把它当通过（安卓仓自己的 CI 再跑全量）
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            rc=0; node scripts/gen-protocol.mjs --check || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || exit "$rc"
+          fi
           # 协议夹具（G5）：契约 errors[].code 一条一夹具 + 覆盖/归属机检；缺/坏一条必红
           node protocol/fixtures.test.mjs
           # 协议包形状自证（validate/endpointPath 坏样本）；内部也 spawn 一次 fixtures.test.mjs
