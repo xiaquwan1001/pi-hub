@@ -27,7 +27,7 @@ TimeoutStopSec=15
 #   · 没有 %h/.local/opt/platform-tools ⇒ `adb` 退回 /usr/bin/adb 34.0.5（真机取证读数全错）；
 #   · 没有 %h/.local/opt/adb-guard/bin ⇒ adb-guard（拒 kill-server / 自动补 -s）在 agent 侧失效。
 # systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上。
-Environment=PATH=%h/.pi/agent/bin:%h/.local/opt/adb-guard/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=%h/.local/opt/adb-guard/bin:%h/.pi/agent/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP）写在 hub.env 里，unit 只留注释示例。
 # `-` = 文件不存在也不报错（没跑过 pi-hub install 的机器照样能起）。
 # 写这个文件：`pi-hub install --host … --port …`（0600；改完 systemctl --user restart pi-hub）。

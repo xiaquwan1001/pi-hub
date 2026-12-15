@@ -186,6 +186,13 @@ const read = (file) => fs.readFileSync(file, "utf8");
     !unitPath.startsWith("%h/.pi/agent/bin:%h/.local/bin:/usr/local/sbin"),
     unitPath,
   );
+  // 顺序也有牙：`~/.pi/agent/bin/adb` 曾是指到 platform-tools 的软链 ⇒ 如果 .pi/agent/bin 排在前面，
+  // adb 会绕过 adb-guard（实测 kill-server 直接 rc=0）。adb-guard 必须排在它前面。
+  check(
+    "unit PATH 里 adb-guard 排在 %h/.pi/agent/bin 之前（否则 agent 侧绕过 guard）",
+    pathDirs.indexOf("%h/.local/opt/adb-guard/bin") < pathDirs.indexOf("%h/.pi/agent/bin"),
+    unitPath,
+  );
 
   const rendered = renderUnit(template, { node: "/opt/node/bin/node", entry: "/opt/hub/bin/pi-hub.mjs", home: "/home/u" });
   check("渲染结果带绝对 node 与入口", rendered.includes("ExecStart=/opt/node/bin/node /opt/hub/bin/pi-hub.mjs serve"));
