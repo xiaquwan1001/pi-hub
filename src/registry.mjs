@@ -41,7 +41,8 @@ export class Registry {
 
   /**
    * 唯一一份阈值逻辑：按 lastActivity 升序返回超过 thresholdMs 未活动的会话。
-   * onlyIdle=true 时只算空闲会话（evictIdle）；false 时全部超时项（reap）。
+   * onlyIdle=true 时只算「可回收空闲」会话（reap 与 evictIdle 同一口径）；
+   * false 时全部超时项（当前无调用方，保留给「按时间清场」的显式场景）。
    */
   #expired(thresholdMs, now = Date.now(), { onlyIdle = false } = {}) {
     const out = [];
@@ -166,11 +167,16 @@ export class Registry {
     this.live.set(newId, session);
   }
 
-  /** 空闲回收：长时间无活动的会话子进程退出，历史留在会话文件里。返回淘汰数量。 */
+  /**
+   * 空闲回收：长时间无活动的**可回收空闲**会话子进程退出，历史留在会话文件里。返回淘汰数量。
+   * 与 evictIdle 同一口径（`#isEvictableIdle`）：流式中 / 压缩中即使 lastActivity 陈旧也不停，
+   * 否则后台等待件（如 pi-auto bg job）依附的会话会在干活时被误杀。等待件持有者用
+   * `POST /v1/sessions/:id/lease`（`touch()`）续活。
+   */
   reap(idleMs) {
     let reaped = 0;
     for (;;) {
-      const [candidate] = this.#expired(idleMs, Date.now(), { onlyIdle: false });
+      const [candidate] = this.#expired(idleMs, Date.now(), { onlyIdle: true });
       if (!candidate) break;
       const idleSec = Math.round((Date.now() - candidate.session.lastActivity) / 1000);
       this.log("reap", candidate.id, `idle ${idleSec}s`);

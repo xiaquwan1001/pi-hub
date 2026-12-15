@@ -277,6 +277,12 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 `PI_HUB_TOKEN` 时退回 `~/.config/pi-hub/token`（主令牌）。**这不是安全边界**（同一 uid 读得到主令牌），
 用于把会话内插件的误用/泄漏面收窄。
 
+**空闲回收与 lease 口径**：hub 只回收「可回收空闲」会话（`status==="idle"` 且不在流式/压缩中）——
+流式中 / 压缩中的会话即使 `lastActivity` 陈旧也不会被 `reap` 停掉；`lastActivity` 超 `PI_HUB_IDLE_MS`
+（默认 10 min）或撞 `MAX_LIVE` 时按 `EVICT_IDLE_MS`（30s）淘汰的判据同此。**等待件持有者**（如 pi-auto
+的后台 job / timer——进程被停则唤醒丢失）应周期性 `POST /v1/sessions/:id/lease` 为本会话续活
+（间隔远小于 30s，建议 ≤10s；会话内窄令牌 `PI_HUB_TOKEN` 已放行该端点；非 live 会话回 200 `{ok:true,live:false}` 不 spawn）。
+
 ### 文件下载与浏览的边界（`/v1/files`）
 
 服务端**只**暴露两个根（`src/files.mjs`，判定只有一处）：`PI_HUB_UPLOAD_DIR` 子树与会话 cwd 子树

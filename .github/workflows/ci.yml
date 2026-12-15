@@ -68,6 +68,14 @@ jobs:
           node test/help-surface.mjs
           node test/update-cli.mjs
           node test/desktop-gate.mjs
+          # 协议生成物漂移（G6）：web/安卓常量与夹具快照、两份 lock 必须与契约同步
+          node scripts/gen-protocol.mjs --check
+          # 协议夹具（G5）：契约 errors[].code 一条一夹具 + 覆盖/归属机检；缺/坏一条必红
+          node protocol/fixtures.test.mjs
+          # 协议包形状自证（validate/endpointPath 坏样本）；内部也 spawn 一次 fixtures.test.mjs
+          node protocol/test.mjs
+          # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
+          node test/web-fixtures.mjs
           # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
           node test/plugin-core-api.mjs
           # 删除会话后立刻 GET 必须读到真相（3 s 扫描缓存失效；真 hub + tmp 会话库，不 spawn pi）

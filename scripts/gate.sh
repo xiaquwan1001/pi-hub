@@ -8,7 +8,8 @@
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
-#   → scripts/build-web.mjs --check → test/protocol.mjs → test/web-compose.mjs
+#   → scripts/build-web.mjs --check → test/protocol.mjs → protocol/fixtures.test.mjs
+#   → protocol/test.mjs → test/web-fixtures.mjs → test/web-compose.mjs
 #   → protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 上一发布 tag；无 tag ⇒ 77）
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
@@ -158,6 +159,18 @@ case "$MODE" in
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
+    # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。
+    # 之前只靠手工跑 `gen-protocol --check`，加夹具后安卓快照漂移无人发现（suite-triage-r1）。
+    run_step "protocol-gen" 120 node "$HUB/scripts/gen-protocol.mjs" --check
+    # 夹具覆盖与归属（decouple-r3 P / G5）：契约每条 errors[].code 必须有 errors/<code>.json 且
+    # body.code/http 对得上；缺一条或改坏一条 ⇒ 这一行红。test/protocol.mjs 不跑它，所以单列。
+    run_step "protocol-fixtures" 120 node "$HUB/protocol/fixtures.test.mjs"
+    # 协议包形状自证（`pi-hub-protocol` 的 validate()/endpointPath() 坏样本）。它内部再 spawn 一次
+    # protocol/fixtures.test.mjs —— 这里仍单列上面那行，是为了「夹具坏了」在门里有自己的红灯行。
+    run_step "protocol-package-test" 120 node "$HUB/protocol/test.mjs"
+    # web 侧消费夹具（decouple-r3 W2）：生成物常量 = 契约、事件/错误样本 ∈ EVENT_TYPES/ERROR_CODES、
+    # 连接样本过真控制器（live/gap/comment-ping）。纯 Node，无浏览器。
+    run_step "web-fixtures" 180 node "$HUB/test/web-fixtures.mjs"
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）

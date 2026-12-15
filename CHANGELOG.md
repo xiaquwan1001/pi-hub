@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.52.0 — 2026-12-15（hub 空闲回收不杀活跃会话 + 等待件 lease 续活 + 协议夹具补齐与门接线）
+
+> 审计与修复：`.pi/plans/suite-triage-r1/PLAN.md`、`.pi/plans/decouple-g5-r1/PLAN.md`。
+
+- **空闲回收只回收可回收空闲会话**（`src/registry.mjs#reap`）：改用 `onlyIdle: true`（复用 `#isEvictableIdle`，真实形状走 `state ?? session`），流式中/压缩中会话即使 `lastActivity` 陈旧也不再被 `stop("idle")`；`evictIdle` 口径不变。`docs/PROTOCOL.md` 补充「等待件持有者应周期性 `POST /v1/sessions/:id/lease` 续活」。新增 `test/registry-evict.mjs` 用例（陈旧 streaming/compacting reap=0、陈旧 idle 仍回收、`touch()` 后续活）含阴性控制。
+- **协议夹具补齐（G5）**：新增 `protocol/fixtures/errors/{fork_anchor_unresolved,invalid_inactive,invalid_path}.json`（errors 104/107 → 107/107）；`protocol/fixtures.test.mjs`、`protocol/test.mjs`、`test/web-fixtures.mjs`、`scripts/gen-protocol.mjs --check` 接入 `scripts/gate.sh --fast` 与 CI（此前未接门，漏补夹具无人发现）。
+- **根包依赖与发布元数据**：根 `package.json` dependencies 补 `pi-hub-protocol ^1.4.0`（`check-protocol` 取数改走 `source=package`）；`pi-hub-protocol` 1.4.0（随包 fixtures 补齐）、`pi-hub-web` 0.52.0（`piHub.serverMin` 上调到 0.51.0，实际已依赖 `/v1/workspaces/inactive`）；`docs/PROTOCOL-COMPAT.md` 矩阵同步。
+- **安卓生成物**：夹具快照与 `protocol.lock.json` 随协议包 1.4.0 重生（安卓 app 版本不变）。
+
 ## v0.51.0 — 2026-12-15（工作区不活跃标记 + boot 定时竞态修复 + 协议包 1.3.0）
 
 > 用户 2026-12-15 09:1x 口述（计划：`.pi/plans/mobile-ux-r1/PLAN.md`、`.pi/plans/median-boot-forensics-r1/PLAN.md`）。

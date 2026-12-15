@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "path 不是非空绝对路径",
+    "code": "invalid_path"
+  }
+}

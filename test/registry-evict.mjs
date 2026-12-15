@@ -28,6 +28,9 @@ function makeStub(opts) {
       return { id: this.id, cwd: this.cwd, name: this.name, status: this.state.status };
     },
     async start() {},
+    touch() {
+      this.lastActivity = Date.now();
+    },
     stop(reason) {
       this.stops.push(reason);
       this.closed = true;
@@ -184,6 +187,78 @@ async function caseVictimStopped() {
 }
 
 /**
+ * suite-triage-r1 C lane：reap 只淘汰「可回收空闲」会话（与 evictIdle 同一口径）。
+ * 旧实现（onlyIdle:false）对陈旧但 streaming/compacting 的会话会 stop —— 本用例旧实现必红。
+ */
+function caseReapSkipsBusyAndStillReapsIdle() {
+  // 陈旧但流式中 / 压缩中：reap(threshold) 返回 0，且不得调用 stop、不得移出 live
+  for (const [label, shape] of [
+    ["streaming", (s) => { s.state.status = "running"; s.state.isStreaming = true; }],
+    ["compacting", (s) => { s.state.status = "running"; s.state.isCompacting = true; }],
+    // 真实 LiveSession 形状（status/标志在 state 里，没有扁平属性）
+    ["real-state", (s) => { s.state.status = "running"; s.state.isStreaming = true; }],
+  ]) {
+    let created;
+    if (label === "real-state") {
+      const real = new LiveSession({ id: "real-busy", cwd: "/tmp/real" });
+      real.lastActivity = Date.now() - STALE;
+      shape(real);
+      const registry = new Registry({ log }); // 不注入工厂，避免任何 spawn
+      registry.live.set(real.id, real);
+      assert.equal(registry.reap(EVICT_IDLE_MS), 0, `陈旧 ${label} 会话 reap 必须返回 0`);
+      assert.equal(real.closed, false, `陈旧 ${label} 会话不得被 stop`);
+      assert.equal(registry.live.has("real-busy"), true, `陈旧 ${label} 会话必须留在 live`);
+      continue;
+    }
+    const { registry } = makeRegistry();
+    created = seed(registry, 2, (s) => {
+      s.lastActivity = Date.now() - STALE;
+      shape(s);
+    });
+    assert.equal(registry.reap(EVICT_IDLE_MS), 0, `陈旧 ${label} 会话 reap 必须返回 0`);
+    for (const session of created) {
+      assert.deepEqual(session.stops, [], `陈旧 ${label} 会话不得被 stop`);
+      assert.equal(registry.live.has(session.id), true, `陈旧 ${label} 会话必须留在 live`);
+    }
+  }
+
+  // 防「全豁免」假绿：陈旧 idle 仍会被 reap 回收，且只回收 idle 不连坐忙会话
+  {
+    const { registry } = makeRegistry();
+    const [busy, idle] = seed(registry, 2, (s) => {
+      s.lastActivity = Date.now() - STALE;
+    });
+    busy.state.status = "running";
+    busy.state.isStreaming = true;
+    busy.lastActivity = Date.now() - STALE * 3; // 更陈旧也不许被 reap
+    const count = registry.reap(EVICT_IDLE_MS);
+    assert.equal(count, 1, "只有陈旧 idle 被回收");
+    assert.deepEqual(idle.stops, ["idle"], "陈旧 idle 必须被 stop(\"idle\")");
+    assert.deepEqual(busy.stops, [], "忙会话不得连坐");
+    assert.equal(registry.live.has(idle.id), false);
+    assert.equal(registry.live.has(busy.id), true);
+  }
+
+  // touch()（lease）语义：陈旧会话续活后 reap 不再选中；evictIdle 对刚 touch 的返回 null
+  {
+    const { registry } = makeRegistry();
+    const [session] = seed(registry, 1, (s) => {
+      s.lastActivity = Date.now() - STALE;
+    });
+    session.touch();
+    assert.equal(registry.reap(EVICT_IDLE_MS), 0, "touch() 后的会话 reap 不得回收");
+    assert.deepEqual(session.stops, []);
+    assert.equal(registry.evictIdle(EVICT_IDLE_MS), null, "touch() 后的会话 evictIdle 必须返回 null");
+    assert.deepEqual(session.stops, []);
+    // 阴性对照：不 touch 时同一会话仍可被回收（证明 touch 之外的路径没被豁免）
+    session.lastActivity = Date.now() - STALE;
+    assert.equal(registry.evictIdle(EVICT_IDLE_MS), session.id, "陈旧 idle 仍应可被 evictIdle 选中");
+    assert.deepEqual(session.stops, ["evicted"]);
+  }
+  console.log("  ok 陈旧 streaming/compacting 不被 reap 停掉；陈旧 idle 仍回收；touch() 续活（reap/evictIdle）");
+}
+
+/**
  * 回归用例（reviewer 逮到的生产 bug）：真实 LiveSession 的 status/isStreaming/isCompacting
  * 在 `this.state` 里，registry 若读扁平属性，evict 在生产路径恒为空操作而测试仍全绿。
  * 这里用真类构造（不 start，故不 spawn），只走 dryRun 判定。
@@ -216,6 +291,7 @@ await caseFullAllActive();
 await caseReapMany();
 await caseVictimStopped();
 caseRealLiveSessionShape();
+caseReapSkipsBusyAndStillReapsIdle();
 
 console.log("REGISTRY-EVICT: OK");
 process.exit(0);
