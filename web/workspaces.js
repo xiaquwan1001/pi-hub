@@ -90,6 +90,113 @@ function groupSessionCount(group) {
 }
 
 /**
+ * 工作区「不活跃」档位（dispatch-r11 W2，逐字复刻安卓 `WorkspaceTier.kt:10` 的 `workspaceTier`）：
+ * <7 天 = recent；7–30 天 = dormant7d；≥30 天 = dormant30d。`lastUsedMs <= 0`（时间未知）
+ * 或 `lastUsedMs > nowMs`（时钟回拨/未来）一律按 recent —— 刚建的空工作区/只有 prefs 的保存项
+ * 没有时间戳，不能按天折叠把它们藏起来。
+ */
+export const WORKSPACE_TIER_RECENT = "recent";
+export const WORKSPACE_TIER_DORMANT_7D = "dormant7d";
+export const WORKSPACE_TIER_DORMANT_30D = "dormant30d";
+export const TIER_WARM_DAYS = 7;
+export const TIER_COLD_DAYS = 30;
+const TIER_DAY_MS = 86_400_000;
+
+export function workspaceTier(lastUsedMs, nowMs, warmDays = TIER_WARM_DAYS, coldDays = TIER_COLD_DAYS) {
+  const last = Number(lastUsedMs);
+  if (!Number.isFinite(last) || last <= 0) return WORKSPACE_TIER_RECENT;
+  const idle = Number(nowMs) - last;
+  if (!Number.isFinite(idle) || idle < 0) return WORKSPACE_TIER_RECENT;
+  if (idle >= coldDays * TIER_DAY_MS) return WORKSPACE_TIER_DORMANT_30D;
+  if (idle >= warmDays * TIER_DAY_MS) return WORKSPACE_TIER_DORMANT_7D;
+  return WORKSPACE_TIER_RECENT;
+}
+
+/** 工作区 `lastUsedAt` → 毫秒；缺失/坏值当 0（= 时间未知 ⇒ recent）。 */
+export function workspaceLastUsedMs(workspace) {
+  const ms = Date.parse(workspace?.lastUsedAt ?? "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** 该工作区是否属于 DORMANT_7D/30D 档（「加载更早工作区（不活跃 N 个）」的 N 口径）。 */
+export function workspaceIsDormant(workspace, nowMs = Date.now()) {
+  return workspaceTier(workspaceLastUsedMs(workspace), nowMs) !== WORKSPACE_TIER_RECENT;
+}
+
+/** 工作区一级分页每页条数（首屏可见行数；客户端尾切片，见 workspacePageSlice）。 */
+export const WORKSPACE_PAGE_SIZE = 6;
+
+/** `/v1/workspaces` 的 lastUsedAt 降序（平手 path 升序，确定性）；不改入参。 */
+export function sortWorkspacesByLastUsed(workspaces) {
+  const list = (Array.isArray(workspaces) ? workspaces : []).filter((w) => w && typeof w.path === "string");
+  return [...list].sort((a, b) => {
+    const used = workspaceLastUsedMs(b) - workspaceLastUsedMs(a);
+    if (used !== 0) return used;
+    const ap = normalizeWorkspacePath(a.path);
+    const bp = normalizeWorkspacePath(b.path);
+    if (ap === bp) return 0;
+    return ap < bp ? -1 : 1;
+  });
+}
+
+/**
+ * 工作区一级分页（dispatch-r11 W2）：`/v1/workspaces` 一次拉全（limit=2000）后按 `lastUsedAt`
+ * 降序客户端切片；「已标记不活跃」的工作区由抽屉折叠段单独处理，不占分页名额。
+ * 返回 `{visible, hidden, dormantHidden}`：hidden 里属于 DORMANT_7D/30D 档的计数即横幅里的 N。
+ * @param {Array<any>} workspaces
+ * @param {number} limit `state.workspaceLimit`（0/缺省 = 一页）
+ * @param {number} [nowMs]
+ */
+export function workspacePageSlice(workspaces, limit = WORKSPACE_PAGE_SIZE, nowMs = Date.now()) {
+  const pageSize = Math.max(1, Math.trunc(Number(limit) || WORKSPACE_PAGE_SIZE));
+  const list = sortWorkspacesByLastUsed(
+    (Array.isArray(workspaces) ? workspaces : []).filter((w) => w?.inactive !== true),
+  );
+  const visible = list.slice(0, pageSize);
+  const hidden = list.slice(pageSize);
+  const dormantHidden = hidden.filter((w) => workspaceIsDormant(w, nowMs));
+  return { visible, hidden, dormantHidden };
+}
+
+/** 一级横幅文案（逐字：`加载更早工作区（不活跃 N 个）`；坏值按 0）。 */
+export function workspaceOlderLabel(dormantCount) {
+  const n = Number.isFinite(Number(dormantCount)) ? Math.max(0, Math.trunc(Number(dormantCount))) : 0;
+  return `加载更早工作区（不活跃 ${n} 个）`;
+}
+
+/** 工作区是否还有更早（`/v1/workspaces` 的 total/truncated 与已放下的条数对比）。 */
+export function hasOlderWorkspaces(total, rendered, truncated = false) {
+  if (truncated) return true;
+  return Number.isFinite(Number(total)) && Number(total) > (Number(rendered) || 0);
+}
+
+/**
+ * 非搜索态：首屏没载入会话的工作区也要有组头（形状与 `inactiveWorkspaceGroups` 一致，`rows: []`）。
+ * 跳过 `inactive === true` 的工作区（折叠段另有 `inactiveWorkspaceGroups`）与已有会话行的组。
+ * @param {Array<any>} workspaces `state.workspaces`
+ * @param {string[]} [existingPaths] 已经有会话行的组路径
+ */
+export function workspaceOnlyGroups(workspaces, existingPaths = []) {
+  const seen = new Set((Array.isArray(existingPaths) ? existingPaths : []).map((p) => normalizeWorkspacePath(p)));
+  const out = [];
+  for (const w of sortWorkspacesByLastUsed(workspaces)) {
+    if (w?.inactive === true) continue;
+    const path = normalizeWorkspacePath(w?.path);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    out.push({
+      path,
+      cwd: path,
+      rows: [],
+      sessions: Number.isFinite(Number(w?.sessions)) ? Number(w.sessions) : null,
+      live: Number.isFinite(Number(w?.live)) ? Number(w.live) : null,
+      lastUsedAt: typeof w?.lastUsedAt === "string" ? w.lastUsedAt : null,
+    });
+  }
+  return out;
+}
+
+/**
  * 工作区排序三档（PLAN ui-r18 §1，跨端规范 X7）：与安卓 `WorkspaceSort.kt` 逐字同口径。
  * 循环顺序固定：最近活跃 → 客户端交互 → 工作区体积；默认 = 客户端交互（保持 R4「组序不自己跳」）。
  */

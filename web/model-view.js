@@ -176,22 +176,47 @@ export function lastSessionCursor(sessions) {
  * 「加载更早」的请求路径；没有游标时退化为第一页。
  * `opts.hideEmpty` 追加 `hide_empty=1`：网页抽屉不列「没真的聊过」的空会话
  * （服务端同一开关，`total`/`truncated` 都不含这些行，翻页计数才与看到的一致）。
+ * `opts.cwd` 追加 `cwd=`（dispatch-r11 W2 组内分页）：服务端按 POSIX 归一化后精确相等过滤，
+ * `total`/`truncated` 变成该工作区口径；空/纯空白 cwd 等价不带（不拼参数）。
  * @param {string|null} before `updatedAt` 游标
  * @param {number} [limit]
- * @param {{hideEmpty?:boolean}} [opts]
+ * @param {{hideEmpty?:boolean, cwd?:string}} [opts]
  */
-export function olderSessionsQuery(before, limit = 200, { hideEmpty = false } = {}) {
+export function olderSessionsQuery(before, limit = 200, { hideEmpty = false, cwd = "" } = {}) {
   const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 200;
   const hide = hideEmpty ? "&hide_empty=1" : "";
-  if (!before) return `/v1/sessions?limit=${cap}${hide}`;
-  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}${hide}`;
+  const cwdValue = typeof cwd === "string" ? cwd.trim() : "";
+  const cwdPart = cwdValue ? `&cwd=${encodeURIComponent(cwdValue)}` : "";
+  if (!before) return `/v1/sessions?limit=${cap}${hide}${cwdPart}`;
+  return `/v1/sessions?limit=${cap}&before=${encodeURIComponent(before)}${hide}${cwdPart}`;
 }
 
-/** 分页合并：按 id 去重，先到的行保留（旧页在前，新页追加）。 */
-export function mergeSessionPages(existing, incoming) {
+/**
+ * 分页/刷新合并：按 id 去重。
+ * - 默认（翻页追加）：先到的行保留，旧页在前、新页在后；
+ * - `preferIncoming`（dispatch-r11 W2 非翻页刷新）：upsert —— 新页行取新值并排在前面
+ *   （新会话在最前、同 id 覆盖旧值），已载入的更早窗口里不在新页的行原样保留在尾部，
+ *   所以长度不缩水、刷新不会把用户翻出来的几百行打回首屏 40 行。
+ * @param {Array<any>} existing
+ * @param {Array<any>} incoming
+ * @param {{preferIncoming?:boolean}} [opts]
+ */
+export function mergeSessionPages(existing, incoming, { preferIncoming = false } = {}) {
+  const old = Array.isArray(existing) ? existing : [];
+  const inc = Array.isArray(incoming) ? incoming : [];
+  if (preferIncoming) {
+    const seen = new Set();
+    const out = [];
+    for (const row of [...inc, ...old]) {
+      if (!row || !row.id || seen.has(row.id)) continue;
+      seen.add(row.id);
+      out.push(row);
+    }
+    return out;
+  }
   const seen = new Set();
   const out = [];
-  for (const row of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+  for (const row of [...old, ...inc]) {
     if (!row || !row.id || seen.has(row.id)) continue;
     seen.add(row.id);
     out.push(row);
@@ -199,9 +224,69 @@ export function mergeSessionPages(existing, incoming) {
   return out;
 }
 
-/** 是否还有更早的会话没载入（total 来自服务端全量计数）。 */
-export function hasOlderSessions(total, loaded) {
+/**
+ * 是否还有更早的会话没载入。
+ * `truncated`（dispatch-r11 D4，`/v1/sessions.truncated` / `state.sessionTruncated`）为真时
+ * 即使 `total` 缺失或不可信也算「还有更早」；否则退回 `total > loaded`。
+ */
+export function hasOlderSessions(total, loaded, truncated = false) {
+  if (truncated) return true;
   return Number.isFinite(Number(total)) && Number(total) > (Number(loaded) || 0);
+}
+
+/**
+ * 组内会话分页三态（dispatch-r11 W2）：`state.groupPages` 里按归一化 cwd 存
+ * `{cursor, total, truncated, loading}`。纯函数只读：缺省/坏值一律退回安全默认（不崩）。
+ * @param {Record<string, any>} pages
+ * @param {string} cwd 归一化工作区路径
+ * @returns {{cursor:string|null,total:number|null,truncated:boolean,loading:boolean}}
+ */
+export function groupPageOf(pages, cwd) {
+  const raw = pages && typeof pages === "object" && typeof cwd === "string" && cwd ? pages[cwd] : null;
+  const totalRaw = raw?.total;
+  const total =
+    totalRaw === null || totalRaw === undefined || !Number.isFinite(Number(totalRaw)) ? null : Number(totalRaw);
+  return {
+    cursor: typeof raw?.cursor === "string" && raw.cursor ? raw.cursor : null,
+    total,
+    truncated: raw?.truncated === true,
+    loading: raw?.loading === true,
+  };
+}
+
+/** 写某一组的分页三态（不可变：返回新对象，不改入参；空 cwd 原样返回）。 */
+export function setGroupPage(pages, cwd, patch = {}) {
+  const base = pages && typeof pages === "object" ? pages : {};
+  if (typeof cwd !== "string" || !cwd) return base;
+  return { ...base, [cwd]: { ...groupPageOf(base, cwd), ...patch } };
+}
+
+/**
+ * 组尾「加载更早会话」是否该出现（三态表的唯一判据，dispatch-r11 W2）。
+ * - 未分类组（cwd 为空）不能用服务端 `?cwd=` 过滤 ⇒ 永远 false（保留纯客户端预览展开）；
+ * - 正在加载 ⇒ 显示（按钮变「加载中…」）；
+ * - 服务端口径：优先该组 `page.total`（cwd 分页响应），其次 `/v1/workspaces` 的 `group.sessions`，
+ *   都没有时回落全局 `globalHasOlder`（= `hasOlderSessions(sessionTotal, loaded, sessionTruncated)`，
+ *   D4 读 `sessionTruncated`）；
+ * - `truncated` / `total > loaded` 任一成立即有更早一页。
+ * @param {{cwd?:string, sessions?:number|null, rows?:any[]}} group
+ * @param {{total?:number|null, truncated?:boolean, loading?:boolean}} [page]
+ * @param {{globalHasOlder?:boolean}} [opts]
+ */
+export function groupHasOlderSessions(group, page = {}, { globalHasOlder = false } = {}) {
+  if (!group?.cwd) return false;
+  const state = page ?? {};
+  if (state.loading === true) return true;
+  const loaded = Array.isArray(group.rows) ? group.rows.length : 0;
+  let total;
+  if (state.total !== null && state.total !== undefined && Number.isFinite(Number(state.total))) {
+    total = Number(state.total);
+  } else if (group.sessions !== null && group.sessions !== undefined && Number.isFinite(Number(group.sessions))) {
+    total = Number(group.sessions);
+  } else {
+    total = globalHasOlder ? loaded + 1 : loaded;
+  }
+  return hasOlderSessions(total, loaded, state.truncated === true);
 }
 
 /**

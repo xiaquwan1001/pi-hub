@@ -117,9 +117,29 @@ import {
   workspaceHeader,
   workspacePreviewLimit,
 } from "../web/model.js";
-import { olderBannerVisible, rewindTurnInfo, turnActionRewindLabel } from "../web/model-view.js";
+import {
+  groupHasOlderSessions,
+  groupPageOf,
+  olderBannerVisible,
+  rewindTurnInfo,
+  setGroupPage,
+  turnActionRewindLabel,
+} from "../web/model-view.js";
 import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../web/scroll-anchor.js";
-import { workspaceHitGroups } from "../web/workspaces.js";
+import { dequeuePlan, normalizeQueueFrame, queueCount, queueRows } from "../web/state.js";
+import {
+  WORKSPACE_PAGE_SIZE,
+  WORKSPACE_TIER_DORMANT_30D,
+  WORKSPACE_TIER_DORMANT_7D,
+  WORKSPACE_TIER_RECENT,
+  hasOlderWorkspaces,
+  workspaceHitGroups,
+  workspaceIsDormant,
+  workspaceOlderLabel,
+  workspaceOnlyGroups,
+  workspacePageSlice,
+  workspaceTier,
+} from "../web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1836,6 +1856,112 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
   foldGrowthTrusted(600, 590) === true && foldGrowthTrusted(600, 200) === false
   && foldGrowthTrusted(0, 3) === true && foldGrowthTrusted(0, 9) === false && foldGrowthTrusted(undefined, undefined) === true);
 
+// ---------- dispatch-r11 W2：缓存口径（merge upsert / hasOlder truncated）+ 组内分页三态 + 工作区 tier 分页 ----------
+{
+  // ① 非翻页刷新：preferIncoming upsert —— 长度不缩、同 id 取新值、新行排前、旧窗口保留
+  const existing = [
+    { id: "a", name: "a-old", cwd: "/w/a", updatedAt: "2026-12-14T03:00:00Z" },
+    { id: "b", name: "b-keep", cwd: "/w/a", updatedAt: "2026-12-14T02:00:00Z" },
+    { id: "c", name: "c-old", cwd: "/w/b", updatedAt: "2026-12-14T01:00:00Z" },
+  ];
+  const incoming = [
+    { id: "d", name: "d-new", cwd: "/w/a", updatedAt: "2026-12-14T05:00:00Z" },
+    { id: "a", name: "a-new", cwd: "/w/a", updatedAt: "2026-12-14T04:00:00Z" },
+  ];
+  const merged = mergeSessionPages(existing, incoming, { preferIncoming: true });
+  check(
+    "W2 mergeSessionPages(preferIncoming)：长度不缩（旧窗口 3 行 + 新行 1 行 = 4）",
+    merged.length === 4 && existing.every((row) => merged.some((m) => m.id === row.id)),
+    merged.map((r) => r.id).join(","),
+  );
+  check(
+    "W2 mergeSessionPages(preferIncoming)：同 id 取新值（a 的 name 被 incoming 覆盖），新行排在前",
+    merged.find((r) => r.id === "a")?.name === "a-new" && merged.find((r) => r.id === "c")?.name === "c-old" && merged[0].id === "d",
+    JSON.stringify(merged.map((r) => [r.id, r.name])),
+  );
+  check(
+    "W2 mergeSessionPages 默认（翻页）仍先到先得（旧行为不变）",
+    mergeSessionPages(existing, incoming).find((r) => r.id === "a")?.name === "a-old",
+  );
+
+  // ② D4：hasOlderSessions 与 truncated 联动
+  check("W2 hasOlderSessions：truncated=true 时 total 缺失/已满也算还有更早", hasOlderSessions(5, 5, true) === true && hasOlderSessions(null, 5, true) === true);
+  check("W2 hasOlderSessions：truncated=false 退回 total>loaded", hasOlderSessions(5, 5, false) === false && hasOlderSessions(6, 5, false) === true);
+
+  // ③ olderSessionsQuery 带 cwd（服务端精确过滤）且空 cwd 不拼参数
+  check(
+    "W2 olderSessionsQuery 带 cwd（与 before/hide_empty 叠加，路径编码）",
+    olderSessionsQuery("2026-12-14T00:00:00.000Z", 200, { hideEmpty: true, cwd: "/w/a" }) ===
+      `/v1/sessions?limit=200&before=${encodeURIComponent("2026-12-14T00:00:00.000Z")}&hide_empty=1&cwd=${encodeURIComponent("/w/a")}` &&
+      olderSessionsQuery(null, 40, { hideEmpty: true, cwd: "/w/a" }) === `/v1/sessions?limit=40&hide_empty=1&cwd=${encodeURIComponent("/w/a")}`,
+  );
+  check(
+    "W2 olderSessionsQuery 空/空白 cwd ≡ 不带（不抛错、参数形状不变）",
+    olderSessionsQuery(null, 40, { hideEmpty: true, cwd: "   " }) === "/v1/sessions?limit=40&hide_empty=1",
+  );
+
+  // ④ 组内三态表（cursor / total / loading）与组尾判据
+  const empty = groupPageOf({}, "/w/a");
+  check("W2 groupPageOf 缺省：cursor=null total=null truncated=false loading=false",
+    empty.cursor === null && empty.total === null && empty.truncated === false && empty.loading === false);
+  const loadedPage = setGroupPage({}, "/w/a", { loading: true });
+  check("W2 setGroupPage 只改 loading 不清其它字段（不可变）", groupPageOf(loadedPage, "/w/a").loading === true && empty.loading === false);
+  const paged = setGroupPage(setGroupPage(loadedPage, "/w/a", { cursor: "2026-12-14T00:00:00Z", total: 21, truncated: true, loading: false }), "/w/a", {});
+  check("W2 groupPageOf 读回三态 cursor/total/truncated/loading",
+    groupPageOf(paged, "/w/a").cursor === "2026-12-14T00:00:00Z" && groupPageOf(paged, "/w/a").total === 21 && groupPageOf(paged, "/w/a").truncated === true);
+  const g = { cwd: "/w/a", sessions: 21, rows: [{ id: "1" }, { id: "2" }, { id: "3" }] };
+  check("W2 groupHasOlderSessions：组头 21 / 已载入 3 ⇒ true", groupHasOlderSessions(g, {}) === true);
+  check("W2 groupHasOlderSessions：page.total=3 且 3 行已全载入 ⇒ false", groupHasOlderSessions(g, { total: 3, truncated: false }) === false);
+  check("W2 groupHasOlderSessions：page.total=21 已载入 21 但 truncated=true ⇒ true", groupHasOlderSessions({ ...g, sessions: 21, rows: Array.from({ length: 21 }, (_, i) => ({ id: `r${i}` })) }, { total: 21, truncated: true }) === true);
+  check("W2 groupHasOlderSessions：loading=true 仍显示（按钮「加载中…」）", groupHasOlderSessions(g, { loading: true }) === true);
+  check("W2 groupHasOlderSessions：未分类组（cwd 空）永远 false", groupHasOlderSessions({ cwd: "", sessions: 5, rows: [] }, {}) === false);
+  check("W2 groupHasOlderSessions：无服务端计数时回落 globalHasOlder（D4 读 sessionTruncated）",
+    groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: true }) === true &&
+      groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: false }) === false);
+
+  // ⑤ workspaceTier 逐字对齐安卓 WorkspaceTier.kt:10（<7 天 recent / 7-30 dormant7d / ≥30 dormant30d）
+  const NOW = Date.parse("2026-12-15T00:00:00.000Z");
+  const DAY = 86_400_000;
+  check("W2 workspaceTier：未知/0/负/未来 ⇒ recent（刚建/无时间戳不折叠）",
+    workspaceTier(0, NOW) === WORKSPACE_TIER_RECENT &&
+      workspaceTier(-1, NOW) === WORKSPACE_TIER_RECENT &&
+      workspaceTier(NaN, NOW) === WORKSPACE_TIER_RECENT &&
+      workspaceTier(NOW + DAY, NOW) === WORKSPACE_TIER_RECENT);
+  check("W2 workspaceTier：6.99 天 recent / 7 天 dormant7d / 29 天 dormant7d / 30 天 dormant30d",
+    workspaceTier(NOW - 7 * DAY + 1, NOW) === WORKSPACE_TIER_RECENT &&
+      workspaceTier(NOW - 7 * DAY, NOW) === WORKSPACE_TIER_DORMANT_7D &&
+      workspaceTier(NOW - 29 * DAY, NOW) === WORKSPACE_TIER_DORMANT_7D &&
+      workspaceTier(NOW - 30 * DAY, NOW) === WORKSPACE_TIER_DORMANT_30D);
+  check("W2 workspaceIsDormant：按 lastUsedAt 解析（坏值/缺失按 recent）",
+    workspaceIsDormant({ lastUsedAt: new Date(NOW - 8 * DAY).toISOString() }, NOW) === true &&
+      workspaceIsDormant({ lastUsedAt: new Date(NOW - 1 * DAY).toISOString() }, NOW) === false &&
+      workspaceIsDormant({ lastUsedAt: "not-a-date" }, NOW) === false &&
+      workspaceIsDormant({}, NOW) === false);
+
+  // ⑥ 工作区一级分页（lastUsedAt 降序 + total/truncated + 不活跃 N）
+  const iso = (daysAgo) => new Date(NOW - daysAgo * DAY).toISOString();
+  const workspaces = [
+    { path: "/w/old30", lastUsedAt: iso(40), sessions: 1, inactive: false },
+    { path: "/w/recent1", lastUsedAt: iso(1), sessions: 5, inactive: false },
+    { path: "/w/old7", lastUsedAt: iso(10), sessions: 2, inactive: false },
+    { path: "/w/recent2", lastUsedAt: iso(2), sessions: 3, inactive: false },
+    { path: "/w/sleep/inactive", lastUsedAt: iso(50), sessions: 1, inactive: true },
+  ];
+  const slice = workspacePageSlice(workspaces, 2, NOW);
+  check("W2 workspacePageSlice：按 lastUsedAt 降序切片（前 2 = recent2, recent1），inactive 不占分页名额",
+    slice.visible.map((w) => w.path).join(",") === "/w/recent1,/w/recent2" && slice.hidden.every((w) => w.path !== "/w/sleep/inactive"),
+    slice.visible.map((w) => w.path).join(","),
+  );
+  check("W2 workspacePageSlice：hidden 里的不活跃计数 N = 2（old7 + old30）",
+    slice.hidden.length === 2 && slice.dormantHidden.length === 2 && workspaceOlderLabel(slice.dormantHidden.length) === "加载更早工作区（不活跃 2 个）");
+  check("W2 workspacePageSlice：limit 0/缺省按一页（WORKSPACE_PAGE_SIZE）", WORKSPACE_PAGE_SIZE >= 1 && workspacePageSlice(workspaces.slice(1), 0, NOW).visible.length === Math.min(3, WORKSPACE_PAGE_SIZE));
+  check("W2 workspaceOlderLabel 坏值按 0", workspaceOlderLabel(undefined) === "加载更早工作区（不活跃 0 个）");
+  check("W2 hasOlderWorkspaces 与 total/truncated 联动", hasOlderWorkspaces(10, 6, false) === true && hasOlderWorkspaces(6, 6, false) === false && hasOlderWorkspaces(6, 6, true) === true);
+  const only = workspaceOnlyGroups(workspaces, ["/w/recent1"]);
+  check("W2 workspaceOnlyGroups：只补没有会话行的非 inactive 工作区（不重复、跳过 inactive）",
+    only.some((g) => g.path === "/w/recent2") && !only.some((g) => g.path === "/w/recent1") && !only.some((g) => g.path === "/w/sleep/inactive"));
+}
+
 // 阴性控制（`--selftest`）：把两种旧形状换回实现，跑**同一份**矩阵，必须红。
 // ① 只认「有没有锚点」（不看贴底/互斥）——旧实现的 Restore 会在拖轨与补偿期间抢跑；
 // ② 补偿乘增益 / 第二笔再补一遍期望值（旧折叠补偿的坏形状：越补越偏）。
@@ -1886,6 +2012,67 @@ if (SELFTEST) {
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
+  }
+}
+
+// ---------- dispatch-r11 W4：web 排队撤回（D6 逐字照 TUI alt+up 取回语义）----------
+// 判决面：顺序（steering 在前 / followUp 在后）、空行（\n\n）连接、空数组、空/纯空白草稿、坏入参。
+function w4DequeueChecks(impl, normalize, rows, count, report) {
+  const check = (name, ok, detail = "") => report(name, ok, detail);
+  const q = { steering: ["S1", "S2"], followUp: ["F1"] };
+  const p = impl(q, "已有草稿");
+  check(
+    "W4 dequeuePlan：steering 在前 followUp 在后，空行连接，排在现有草稿之前",
+    p.count === 3 && p.text === "S1\n\nS2\n\nF1\n\n已有草稿",
+    JSON.stringify(p),
+  );
+  check("W4 dequeuePlan：空草稿 ⇒ 只有队列文本、无尾随空行", impl(q, "").text === "S1\n\nS2\n\nF1");
+  check("W4 dequeuePlan：纯空白草稿按空处理（与 TUI filter(trim) 同义）", impl(q, "  \n ").text === "S1\n\nS2\n\nF1");
+  const zero = impl({ steering: [], followUp: [] }, "草稿");
+  check("W4 dequeuePlan：空队列 count=0 且草稿原样不动", zero.count === 0 && zero.text === "草稿", JSON.stringify(zero));
+  check(
+    "W4 dequeuePlan：只有 followUp 时也按 followUp 顺序排在草稿前",
+    impl({ steering: [], followUp: ["F1", "F2"] }, "d").text === "F1\n\nF2\n\nd",
+  );
+  check(
+    "W4 dequeuePlan：坏入参不抛（undefined / null）",
+    impl(undefined, undefined).count === 0 && impl(null, null).text === "",
+  );
+  check(
+    "W4 normalizeQueueFrame：非字符串/非数组归一成空串或空表",
+    JSON.stringify(normalize({ steering: ["a", 3, null], followUp: "x" })) === JSON.stringify({ steering: ["a", "", ""], followUp: [] }),
+  );
+  check(
+    "W4 queueRows：kind/index 各自列表从 0 编号（steering 在前）",
+    rows(q).map((r) => `${r.kind}:${r.index}`).join(",") === "steering:0,steering:1,followUp:0",
+  );
+  check("W4 queueCount：总数与坏入参", count(q) === 3 && count(null) === 0);
+}
+w4DequeueChecks(dequeuePlan, normalizeQueueFrame, queueRows, queueCount, check);
+
+// 阴性控制（`--selftest`）：把 `dequeuePlan` 改回「草稿被覆盖」的旧形状（拷一份 web/state.js 改完再跑同一份断言）⇒ 必红。
+if (SELFTEST) {
+  const src = fs.readFileSync(path.join(HERE, "..", "web", "state.js"), "utf8");
+  const needle = 'const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");';
+  const mutated = src.replace(needle, "const text = draft || queued;");
+  if (mutated === src) {
+    failures++;
+    console.log("FAIL SELFTEST 未能替换 dequeuePlan 的拼接表达式（源码形状变了？）");
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "w4-dequeue-"));
+    const file = path.join(dir, "state.bad.mjs");
+    fs.writeFileSync(file, mutated);
+    const mod = await import(pathToFileURL(file).href);
+    const red = [];
+    w4DequeueChecks(mod.dequeuePlan, mod.normalizeQueueFrame, mod.queueRows, mod.queueCount, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const ok = red.some((name) => name.includes("排在现有草稿之前")) && red.length >= 2;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：草稿被覆盖而非前置拼接（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

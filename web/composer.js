@@ -5,6 +5,8 @@ import {
   COMMAND_TTL_MS,
   IMAGE_MAX_EDGE,
   IMAGE_QUALITY,
+  clearQueue,
+  dequeueAll,
   state,
   store,
   STORE_KEYS,
@@ -122,6 +124,8 @@ export function switchDraft(nextKey) {
     saveAttachments(previous);
   }
   state.draftKey = nextKey;
+  // 切会话/换草稿键：旧会话的排队条不得带进新会话（dispatch-r11 W4）。
+  if (previous !== nextKey) clearQueue();
   let next = loadDraft(nextKey);
   // 同一份新会话缓冲的“搬家”：还没选工作区（`n:`）时先打的字/挂的附件，选好 cwd 后要跟着进
   // `n:<cwd>`，否则用户「先打字、再点仓库组的 ＋」时会整段字看着没了。会话 ↔ 窗口之间从不搬。
@@ -721,6 +725,12 @@ export function bindComposer() {
   });
   $("prompt").addEventListener("blur", hideSlash);
   $("prompt").addEventListener("keydown", (event) => {
+    // Alt+↑（TUI `alt+up`）：取回全部排队消息并拼在草稿之前（dispatch-r11 W4）。
+    if (event.altKey && event.key === "ArrowUp") {
+      event.preventDefault();
+      dequeueAll();
+      return;
+    }
     // 命令补全浮层打开时优先吞掉导航键（不能把 Enter 当发送）
     if (state.slash.open) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {

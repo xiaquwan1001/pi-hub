@@ -142,6 +142,9 @@
       </div>
 
       <footer class="composer">
+        <!-- 排队消息条（dispatch-r11 W4）：输入框上方一行，每条 × 撤该条（POST /queue/remove），
+             「撤回并编辑」/ Alt+↑ 取回全部（POST /queue/clear，按 steering+followUp 空行连接排在草稿前）。 -->
+        <div id="queue-bar" class="queue-bar" hidden></div>
         <div id="attachments" class="attachments" hidden></div>
         <div id="ui-requests" class="ui-requests" hidden></div>
         <div id="slash" class="slash" hidden role="listbox" aria-label="命令补全"></div>
@@ -259,12 +262,12 @@
       <!-- 新建会话默认收起：常驻展开的表单会把历史列表挤掉一大截（窄屏尤其明显）。
            顶栏 ＋ 与每个仓库分组右侧的 ＋ 都会展开它并预填 cwd。 -->
       <div class="drawer-foot">
-        <!-- 列表被截断时的入口：服务端 total > 已载入条数才显示（见 sessions.js loadSessions）。
-             dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行
-             （`#btn-load-older` 的 id/文案/disabled 语义不变，数据与后续翻页都不受影响）。 -->
+        <!-- 一级工作区分页入口（dispatch-r11 D2/W2）：文案由 drawer.js 写 `加载更早工作区（不活跃 N 个）`，
+             会话翻页已下沉到每个工作区组内（组尾「加载更早会话（x/y）」）。
+             dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行。 -->
         <!-- intent:I-6 -->
         <div id="load-older-row" class="load-older-row" hidden>
-          <button id="btn-load-older" class="load-older" type="button">加载更早</button>
+          <button id="btn-load-older" class="load-older" type="button">加载更早工作区</button>
           <button id="btn-load-older-close" class="load-older-close" type="button"
                   aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>
         </div>

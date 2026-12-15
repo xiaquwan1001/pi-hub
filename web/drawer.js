@@ -28,14 +28,19 @@ import {
   workspaceSortModeOf,
 } from "./model.js";
 import {
+  hasOlderWorkspaces,
   inactiveSectionTitle,
   inactiveWorkspaceGroups,
   workspaceHitGroups,
   workspaceIsInactive,
+  workspaceOlderLabel,
+  workspaceOnlyGroups,
+  workspacePageSlice,
 } from "./workspaces.js";
-// dispatch-r9 R1：`olderBannerVisible` 是分页提示行的显隐判据（纯函数）。
+// dispatch-r9 R1 / dispatch-r11 W2：`olderBannerVisible` 是一级提示行的显隐判据（纯函数）；
+// 组内三态判据 `groupPageOf/groupHasOlderSessions` 同属分页纯函数面。
 // 直连叶子模块而不是经 model.js 转出 —— model.js 已顶 800 行模块门（见 web-modules S2）。
-import { olderBannerVisible } from "./model-view.js";
+import { groupHasOlderSessions, groupPageOf, olderBannerVisible } from "./model-view.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层（会话生命周期 / 动作 / 弹层）的模块里，
 // 静态 import 会成环，改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -363,6 +368,8 @@ function onSessionListClick(event) {
   }
   const all = target.closest(".show-all");
   if (all) {
+    // dispatch-r11 W2：组内「加载更早会话」由 sessions.js#bindSessions 的组内委托发 cwd 分页请求
+    if (all.classList.contains("group-older")) return;
     state.expandedGroups.add(all.dataset.cwd ?? "");
     renderDrawer();
     return;
@@ -429,6 +436,9 @@ export function renderDrawer() {
   const workspaceHits = searching
     ? workspaceHitGroups(state.workspaces, needle, sessionGroups.map((g) => g.path))
     : [];
+  // dispatch-r11 W2：首屏只载入 FIRST_PAGE_LIMIT 条会话，其余工作区从 `/v1/workspaces` 补组头
+  // （inactive 工作区仍归折叠段，由 inactiveWorkspaceGroups 收口）。
+  const workspaceOnly = searching ? [] : workspaceOnlyGroups(state.workspaces, sessionGroups.map((g) => g.path));
   // 契约 A（mobile-ux-r1）：服务端 `inactive==true` 的工作区收进折叠段，普通分组里不再出现；
   // 数据源只信服务端字段（旧服务端缺该字段 ⇒ 全按 false，不崩、不隐藏）。
   const splitByInactive = (groups) => {
@@ -442,7 +452,11 @@ export function renderDrawer() {
   };
   const splitSessions = splitByInactive(sessionGroups);
   const splitHits = splitByInactive(workspaceHits);
-  const activeGroups = [...splitSessions.active, ...splitHits.active];
+  const splitWorkspaceOnly = splitByInactive(workspaceOnly);
+  let activeGroups = [...splitSessions.active, ...splitHits.active, ...splitWorkspaceOnly.active];
+  // 非搜索态把「/v1/workspaces 补出来的组头」并进同一套排序（三档 + 上一版组序兜底）；
+  // 搜索态维持既有顺序（会话命中在前、工作区命中在后）。
+  if (!searching) activeGroups = sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx);
   const inactiveGroups = [...splitSessions.inactive, ...splitHits.inactive];
   // 非搜索态：首屏还没载入会话的 inactive 工作区也要在折叠段露面（组头数字取服务端 /v1/workspaces 口径）。
   if (!searching) {
@@ -452,6 +466,20 @@ export function renderDrawer() {
     inactiveGroups.splice(0, inactiveGroups.length, ...sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx));
   }
   const inactiveTotal = inactiveGroups.length;
+  // dispatch-r11 W2/D2：工作区一级分页（lastUsedAt 降序 + workspaceTier 记「不活跃 N 个」）——
+  // 只画前 N 个（state.workspaceLimit），其余收在一级「加载更早工作区」横幅后面；当前会话所在组永不隐藏。
+  const workspacePage = workspacePageSlice(state.workspaces, state.workspaceLimit);
+  const hiddenWorkspacePaths = new Set(workspacePage.hidden.map((w) => normalizeWorkspacePath(w.path)));
+  if (!searching && hiddenWorkspacePaths.size) {
+    activeGroups = activeGroups.filter((group) => !hiddenWorkspacePaths.has(group.path) || group.path === activePath);
+  }
+  const dormantHiddenCount = workspacePage.dormantHidden.length;
+  const hasMoreWorkspaces =
+    !searching &&
+    (workspacePage.hidden.length > 0 ||
+      hasOlderWorkspaces(state.workspaceTotal, workspacePage.visible.length + inactiveTotal, state.workspaceTruncated));
+  // dispatch-r11 D4：读 `state.sessionTruncated` 接入 hasMore 判据（组内没有服务端计数时的回落）。
+  const sessionHasOlder = hasOlderSessions(state.sessionTotal, state.sessions.length, state.sessionTruncated);
   if (!filtered.length && !activeGroups.length && !inactiveTotal) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -464,9 +492,10 @@ export function renderDrawer() {
     // （它的 cwd 是空串，`workspaceHeader("")` 给「(未知工作区)」占位文案）。
     const rowsId = `group-rows-${(groupIndex += 1)}`;
     const groupLabel = group.cwd || "未分类";
-    // 组头数字口径 = 服务端 `sessions`（磁盘行数）；接口不可达才退回本地行数。
+    // 组头数字口径 = 服务端 `sessions`（磁盘行数）或该组 cwd 分页返回的 total；接口不可达才退回本地行数。
     // 两者不混用、不相加（`sessions + live` 会双计在跑的已落盘会话）。
-    const groupTotal = group.sessions ?? group.rows.length;
+    const page = groupPageOf(state.groupPages, group.cwd);
+    const groupTotal = page.total !== null ? page.total : group.sessions ?? group.rows.length;
     const { name: groupName, path: groupPath } = workspaceHeader(group.cwd, home);
     const head = document.createElement("div");
     head.className = "group-title";
@@ -541,6 +570,9 @@ export function renderDrawer() {
       ? Infinity
       : workspacePreviewLimit(group.rows.length, active);
     const truncated = !searching && group.rows.length > limit;
+    // dispatch-r11 W2：有服务端更早一页时，组尾入口走 `loadSessions({ older: true, cwd })`（组内分页）；
+    // 只剩本地预览截断（服务端已全载入）才退回纯客户端展开。
+    const groupOlder = !searching && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder });
     const shown = truncated ? group.rows.slice(0, limit) : group.rows;
     // 绿点口径 = 每工作区最新一条已完成未读（安卓 `newestIdsByWorkspace`）；按**整组**算，
     // 折叠预览截断后不会把「最新那条」换成更旧的未读行。
@@ -601,13 +633,19 @@ export function renderDrawer() {
       rows.append(item);
     }
 
-    if (truncated) {
-      // 被截断的组尾部一个入口：点开就地展开**本组**（内存态），其它组仍然截断
+    if (groupOlder || truncated) {
+      // 组尾入口：有更早一页 = 「加载更早会话（x/y）」（服务端 cwd 分页，加载中置灰）；
+      // 否则被预览截断 = 「显示全部 N 个会话」（纯客户端展开本组，内存态）。
       const all = document.createElement("button");
       all.type = "button";
-      all.className = "show-all";
+      all.className = groupOlder ? "show-all group-older" : "show-all";
       all.dataset.cwd = group.cwd;
-      all.textContent = `显示全部 ${group.rows.length} 个会话`;
+      all.disabled = groupOlder && page.loading;
+      all.textContent = groupOlder
+        ? page.loading
+          ? "加载中…"
+          : `加载更早会话（${group.rows.length}/${groupTotal}）`
+        : `显示全部 ${group.rows.length} 个会话`;
       rows.append(all);
     }
   };
@@ -645,23 +683,20 @@ export function renderDrawer() {
     datalist.append(option);
   }
 
-  // 列表被截断时的可见提示 + 「加载更早」入口（不依赖搜索结果，搜索时隐藏避免误导）
+  // 一级横幅：dispatch-r11 D2/W2 —— 改语义为「加载更早工作区（不活跃 N 个）」（会话翻页已下沉到组内）。
+  // 隐藏单位仍是整行 `#load-older-row`（右侧 ×）；`dismissed` 只在显式刷新与搜索词变化时清（D3）。
   const older = $("btn-load-older");
   if (older) {
-    // dispatch-r9 R1：隐藏单位是整行 `#load-older-row`（右侧多一颗 ×）：关一次只隐藏本次页面的提示行，
-    // 数据、`disabled` 与后续翻页一律照旧。`dismissed` 由 sessions.js 在三个时机清（刷新 / 重载列表 / 搜索词变）。
     const row = $("load-older-row");
     const visible = olderBannerVisible({
-      hasMore: hasOlderSessions(state.sessionTotal, state.sessions.length),
-      loading: state.sessionsLoadingOlder,
+      hasMore: hasMoreWorkspaces,
+      loading: false,
       dismissed: state.olderBannerDismissed,
       searching,
     });
     if (row) row.hidden = !visible;
-    older.disabled = state.sessionsLoadingOlder;
-    older.textContent = state.sessionsLoadingOlder
-      ? "加载中…"
-      : `加载更早（${state.sessions.length}/${state.sessionTotal}）`;
+    older.disabled = false;
+    older.textContent = workspaceOlderLabel(dormantHiddenCount);
   }
   // 行集变了 ⇒ 面包屑可能补齐了更上层祖先（父会话行刚载入）
   renderSessionCrumbs();

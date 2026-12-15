@@ -17,6 +17,7 @@ import { draftKeyOf } from "./compose.js";
 import { clearFoldMemory } from "./fold-memory.js";
 import {
   FIRST_PAGE_LIMIT,
+  hasOlderSessions,
   historyPageQuery,
   historyToItems,
   lastSessionCursor,
@@ -37,7 +38,8 @@ import {
   workspaceSortModeOf,
   nextWorkspaceSortMode,
 } from "./model.js";
-import { workspaceIsInactive } from "./workspaces.js";
+import { groupPageOf, setGroupPage } from "./model-view.js";
+import { WORKSPACE_PAGE_SIZE, workspaceIsInactive } from "./workspaces.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import {
   applyWorkspaceSortButton,
@@ -109,16 +111,31 @@ export function cycleWorkspaceSortMode() {
  * 工作区汇总（W2）与首屏会话**同一个 Promise.all**：两请求共享服务端 3s 扫描缓存，
  * 增量 < 2 ms（WEB-AUDIT 5-W6）；拉不到就 `.catch(() => null)` 降级，不挡聊天。
  */
-export async function loadSessions({ older = false } = {}) {
-  if (older && state.sessionsLoadingOlder) return;
-  // dispatch-r9 R1：重新载入列表（不包含「加载更早」翻页）= 用户重新要一份列表 ⇒ 清掉
-  // 「加载更早」行的关闭标志（手动刷新 `#btn-refresh` 走 `refreshSessionList()` → 这里，同一口径）。
-  if (!older) state.olderBannerDismissed = false;
-  if (older) state.sessionsLoadingOlder = true;
+export async function loadSessions({ older = false, cwd = "" } = {}) {
+  const cwdKey = normalizeWorkspacePath(cwd);
+  const page = cwdKey ? groupPageOf(state.groupPages, cwdKey) : null;
+  if (older && cwdKey && page.loading) return;
+  if (older && !cwdKey && state.sessionsLoadingOlder) return;
+  // dispatch-r9 R1 → dispatch-r11 D3：**不**在这里清 `olderBannerDismissed`。
+  // 14 个自动刷新调用点（改名/删除/新会话第一条消息/SSE…）会把用户刚点的 × 撤销；
+  // 现在只在显式刷新 `refreshSessionList()` 与搜索词变化（`bindSessions`）时清。
+  if (older && !cwdKey) state.sessionsLoadingOlder = true;
+  if (older && cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: true });
+  // 翻页一开始先画一帧「加载中…」（复位与最终重画同在 finally）
+  if (older) renderDrawer();
   try {
-    const query = older
-      ? olderSessionsQuery(lastSessionCursor(state.sessions), 200, { hideEmpty: true })
-      : olderSessionsQuery(null, FIRST_PAGE_LIMIT, { hideEmpty: true });
+    let query;
+    if (older && cwdKey) {
+      // 组内翻页（dispatch-r11 W2）：游标 = 该组已载入最后一行的 updatedAt（三态 cursor 优先），
+      // 服务端 `?cwd=` POSIX 归一化精确过滤，`total`/`truncated` 都是该工作区口径。
+      const groupRows = state.sessions.filter((row) => normalizeWorkspacePath(row.cwd) === cwdKey);
+      const cursor = page.cursor ?? lastSessionCursor(groupRows);
+      query = olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey });
+    } else if (older) {
+      query = olderSessionsQuery(lastSessionCursor(state.sessions), 200, { hideEmpty: true });
+    } else {
+      query = olderSessionsQuery(null, FIRST_PAGE_LIMIT, { hideEmpty: true });
+    }
     const [data, workspaceData, liveData] = await Promise.all([
       api(query),
       // 组头会话数必须与列表同一口径（都不含空会话），否则会出现「有 N 个会话」却列不出一行的组
@@ -128,27 +145,42 @@ export async function loadSessions({ older = false } = {}) {
     const incoming = data?.sessions ?? [];
     seedReadAt(incoming);
     if (!older) {
-      state.sessions = incoming;
+      // dispatch-r11 W2：非翻页刷新用 upsert 合并 —— 已载入的更早窗口整块保留，同 id 取新值。
+      state.sessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
       state.workspaces = Array.isArray(workspaceData?.workspaces) ? workspaceData.workspaces : [];
+      if (Number.isFinite(Number(workspaceData?.total))) state.workspaceTotal = Number(workspaceData.total);
+      if (typeof workspaceData?.truncated === "boolean") state.workspaceTruncated = workspaceData.truncated;
+      state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
+      // dispatch-r11 D4：合并后窗口可能已覆盖 total ⇒ 只有确实还有更早时才保留 truncated
+      state.sessionTruncated = hasOlderSessions(state.sessionTotal, state.sessions.length) && data?.truncated === true;
+    } else if (cwdKey) {
+      const before = state.sessions.length;
+      state.sessions = mergeSessionPages(state.sessions, incoming);
+      const grew = state.sessions.length > before;
+      state.groupPages = setGroupPage(state.groupPages, cwdKey, {
+        cursor: lastSessionCursor(incoming) ?? page.cursor,
+        total: Number.isFinite(Number(data?.total)) ? Number(data.total) : page.total,
+        truncated: grew && data?.truncated === true,
+      });
     } else {
       const before = state.sessions.length;
       state.sessions = mergeSessionPages(state.sessions, incoming);
       // 游标卡住（返回的行都已载入）时停掉翻页，避免连点打同一页
       if (state.sessions.length === before) state.sessionTruncated = false;
+      const grew = state.sessions.length > before;
+      if (grew && typeof data?.truncated === "boolean") state.sessionTruncated = data.truncated;
+      if (Number.isFinite(Number(data?.total))) state.sessionTotal = Number(data.total);
     }
     if (Array.isArray(liveData?.sessions)) state.liveSessions = liveData.sessions;
-    state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
-    if (typeof data?.truncated === "boolean") state.sessionTruncated = data.truncated;
     // 非翻页（首屏/刷新）在这里重画；翻页的重画与复位在 finally 里同批做，见下。
     if (!older) renderDrawer();
   } finally {
     // dispatch-r11 W1（用户报的「一直加载中」）：
-    // drawer.js 按 `sessionsLoadingOlder` 写「加载更早」按钮的 `disabled` 与文案（drawer.js:615-618），
-    // 所以复位必须**先于**重画 —— 否则成功后这帧画下的是「加载中…」+ 灰按钮，而复位后再无回流，
-    // DOM 永久停在「加载中…」。放 finally 里 = 成功/失败两条路径都复位并重画：`api()` 抛错时
-    // 连上面那行 `if (!older) renderDrawer()` 都走不到，只能在这里把按钮文案与 disabled 拉回来。
+    // drawer.js 按 loading 状态写组尾/横幅按钮的 `disabled` 与文案，所以复位必须**先于**重画 ——
+    // 放 finally 里 = 成功/失败两条路径都复位并重画（`api()` 抛错时 try 内的重画走不到）。
     if (older) {
-      state.sessionsLoadingOlder = false;
+      if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });
+      else state.sessionsLoadingOlder = false;
       renderDrawer();
     }
   }
@@ -186,6 +218,8 @@ export async function refreshSessionList() {
   // （R-REVIEW P2-3）。正常 input 事件下两者已同步，这一步是幂等的。
   if (search) search.value = searchValue;
   state.search = searchValue;
+  // dispatch-r11 D3：只有**用户显式刷新**与搜索词变化才清一级横幅的关闭标志
+  state.olderBannerDismissed = false;
   btn.disabled = true;
   btn.classList.add("spinning");
   try {
@@ -198,6 +232,17 @@ export async function refreshSessionList() {
     btn.disabled = false;
     btn.classList.remove("spinning");
   }
+}
+
+/**
+ * 一级「加载更早工作区（不活跃 N 个）」：再放下 `WORKSPACE_PAGE_SIZE` 个工作区（dispatch-r11 W2）。
+ * `/v1/workspaces?limit=2000` 已一次拉全并按 `lastUsedAt` 降序，分页是客户端尾切片（不新增服务端参数）；
+ * `state.workspaceLimit` 只增不减，显式刷新也保持用户已放下的页。
+ */
+export function loadMoreWorkspaces() {
+  const base = Number(state.workspaceLimit) > 0 ? Number(state.workspaceLimit) : WORKSPACE_PAGE_SIZE;
+  state.workspaceLimit = base + WORKSPACE_PAGE_SIZE;
+  renderDrawer();
 }
 
 /** 已读时间戳表：localStorage JSON；坏值/隐私模式一律当空表（不影响聊天）。 */
@@ -512,7 +557,8 @@ async function runSearchBackfill(chain) {
     searchBackfill = progress;
     if (incoming.length) {
       state.sessions = mergeSessionPages(state.sessions, incoming);
-      if (Number.isFinite(Number(data?.total))) state.sessionTotal = Number(data.total);
+      // dispatch-r11 W2：带 `q` 的 `total` 是命中数 ⇒ 写 `searchTotal`，绝不覆盖全局 `sessionTotal`。
+      if (Number.isFinite(Number(data?.total))) state.searchTotal = Number(data.total);
       renderDrawer();
     }
   }
@@ -532,10 +578,20 @@ export function bindSessions() {
   applyWorkspaceSortButton();
   $("btn-sort-workspaces").addEventListener("click", () => cycleWorkspaceSortMode());
   $("btn-new-session-toggle").addEventListener("click", () => setNewSessionOpen($("new-session").hidden));
-  // 会话列表「加载更早」：before=已载入最后一行 updatedAt
-  $("btn-load-older").addEventListener("click", () => loadSessions({ older: true }).catch((err) => toast(`加载失败：${err.message}`)));
-  // dispatch-r9 R1：× = 关掉本次页面的提示行（不取消数据、不阻止翻页）；
-  // 三个重置时机：手动刷新 / 重新载入列表（loadSessions 非翻页分支）/ 搜索词变化（见下）。
+  // dispatch-r11 W2：一级横幅改语义 = 加载更早工作区（不活跃 N 个）；会话翻页全部下沉到组内。
+  $("btn-load-older").addEventListener("click", () => loadMoreWorkspaces());
+  // dispatch-r11 W2：组内「加载更早会话（x/y）」委托（按钮只写 data-cwd，见 drawer.js）。
+  $("session-list").addEventListener("click", (event) => {
+    const btn = event.target instanceof Element ? event.target.closest(".group-older") : null;
+    if (!btn || btn.disabled) return;
+    const cwd = btn.dataset.cwd ?? "";
+    if (!cwd) return;
+    // 首次翻页同时放开本地预览截断，否则拉回来的行仍被 workspacePreviewLimit 挡着看不见
+    state.expandedGroups.add(cwd);
+    loadSessions({ older: true, cwd }).catch((err) => toast(`加载失败：${err.message}`));
+  });
+  // dispatch-r9 R1：× = 关掉本次页面的一级横幅（不取消数据、不阻止后续加载）；
+  // dispatch-r11 D3：重置时机收窄为显式刷新（refreshSessionList）与搜索词变化（见下）。
   $("btn-load-older-close").addEventListener("click", () => {
     state.olderBannerDismissed = true;
     renderDrawer();
@@ -544,6 +600,7 @@ export function bindSessions() {
     state.search = event.target.value;
     // 搜索词一变（含用空词退回未筛选单）⇒ 提示行按新状态重算，不继承上一次的关闭
     state.olderBannerDismissed = false;
+    state.searchTotal = 0;
     renderDrawer();
     // 已载入的行立刻过滤；「排在首屏之外」的命中行由补拉补进来（W1）
     scheduleSearchBackfill();

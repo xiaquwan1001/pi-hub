@@ -1,7 +1,7 @@
 // pi hub 网页端入口（薄壳）：启动、SSE 事件分发、DOM 事件绑定、跨模块 link 装配。
 // 具体实现都在同级模块里；这里只做装配与全局事件路由（域模块用命名空间导入，一眼看出归属）。
 
-import { $, STORE_KEYS, state, store } from "./state.js";
+import { $, applyQueueFrame, linkQueue, STORE_KEYS, state, store } from "./state.js";
 import * as net from "./net.js";
 import * as messages from "./messages.js";
 import * as timeline from "./timeline.js";
@@ -133,8 +133,7 @@ export function handleEvent(ev) {
       break;
     }
     case "queue": {
-      const n = (ev.steering?.length ?? 0) + (ev.followUp?.length ?? 0);
-      sessions.setSubText(n ? `排队 ${n} 条` : "");
+      applyQueueFrame(ev);
       break;
     }
     case "compaction_end": {
@@ -337,6 +336,7 @@ export function bindLoginForm() {
 
 /** 上行回调装配：把上层模块的函数注入下层模块（打破 import 环的唯一缝）。 */
 function linkModules() {
+  linkQueue({ api: net.api, toast: net.toast, setSubText: sessions.setSubText });
   net.link({
     applyStats: timeline.applyStats,
     renderHistoryPreservingLive: timeline.renderHistoryPreservingLive,

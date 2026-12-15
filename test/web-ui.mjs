@@ -585,7 +585,12 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "app 从 model.js 引入分页纯函数",
     /hasOlderSessions/.test(app) && /lastSessionCursor/.test(app) && /mergeSessionPages/.test(app) && /olderSessionsQuery/.test(app),
   );
-  check("loadSessions 支持 older 参数并用 before 游标", /async function loadSessions\(\{ older = false \} = \{\}\)/.test(app) && loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions)"));
+  check(
+    "loadSessions 支持 older/cwd 参数并用 before 游标（组内分页带 cwd）",
+    /async function loadSessions\(\{ older = false, cwd = "" \} = \{\}\)/.test(app) &&
+      loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions)") &&
+      loadBody.includes("olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey })"),
+  );
   // 空会话隐藏（用户诉求）：抽屉列表与工作区组头数字同一开关，首屏/翻页都带 hide_empty=1
   check(
     "抽屉请求带 hide_empty=1（首屏 + 翻页 + 工作区汇总同一口径）",
@@ -599,12 +604,17 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("FIRST_PAGE_LIMIT 从 model.js 引入", /\bFIRST_PAGE_LIMIT,/.test(app));
   check("loadSessions 消费服务端 total/truncated", loadBody.includes("data?.total") && loadBody.includes("data?.truncated"));
   check("更早页按 id 合并去重", loadBody.includes("mergeSessionPages(state.sessions, incoming)"));
-  check("抽屉渲染用 total 判断是否还有更早", /hasOlderSessions\(state\.sessionTotal, state\.sessions\.length\)/.test(app));
   check(
-    "按钮点击走 loadSessions({ older: true })",
-    app.includes('$("btn-load-older").addEventListener') && app.includes("loadSessions({ older: true })"),
+    "抽屉渲染用 total/truncated 判断是否还有更早（D4 读 sessionTruncated）",
+    /hasOlderSessions\(state\.sessionTotal, state\.sessions\.length, state\.sessionTruncated\)/.test(app),
   );
-  check("翻页有防连点状态", /sessionsLoadingOlder/.test(app));
+  check(
+    "一级按钮走 loadMoreWorkspaces；组内按钮走 loadSessions({ older: true, cwd })",
+    app.includes('$("btn-load-older").addEventListener') &&
+      app.includes("loadMoreWorkspaces()") &&
+      app.includes("loadSessions({ older: true, cwd })"),
+  );
+  check("翻页有防连点状态（全局 sessionsLoadingOlder + 组内 groupPages.loading）", /sessionsLoadingOlder/.test(app) && /groupPages/.test(app));
 }
 
 // ---------- 22) 跨端硬条款 X2（心跳判死/lease）与 X3（80ms 渲染节流） ----------
@@ -2398,8 +2408,10 @@ function r9Checks({ html, css, drawer, sessions }) {
       !/state\.sessions\s*=/.test(closeHandler),
   );
   check(
-    "R1 手动刷新 / 重新载入列表清 dismissed（refreshSessionList → loadSessions 非翻页分支）",
-    /if \(!older\) state\.olderBannerDismissed = false;/.test(loadBody) && refreshBody.includes("await loadSessions();"),
+    "R11-W2 dismissed 只在显式刷新与搜索词变时清：loadSessions 不清，refreshSessionList 清",
+    !/state\.olderBannerDismissed\s*=/.test(loadBody) &&
+      /state\.olderBannerDismissed = false;/.test(refreshBody) &&
+      refreshBody.includes("await loadSessions();"),
   );
   check("R1 搜索词变化清 dismissed（退出搜索后按新状态重算）", /state\.olderBannerDismissed = false;/.test(searchHandler));
   check(
@@ -2472,8 +2484,12 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "sessions",
-      needle: "R1 手动刷新 / 重新载入列表清 dismissed",
-      mutate: (text) => text.replace("  if (!older) state.olderBannerDismissed = false;\n", ""),
+      needle: "R11-W2 dismissed 只在显式刷新与搜索词变时清",
+      mutate: (text) =>
+        text.replace(
+          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n",
+          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n    state.olderBannerDismissed = false;\n",
+        ),
     },
     {
       field: "html",
@@ -2872,6 +2888,12 @@ const loadOlderResetChecks = ({ sessionsSrc }) => {
     "R11-W1 游标卡住（mergeSessionPages 后行数未变）保持既有 sessionTruncated = false 行为",
     body.includes("if (state.sessions.length === before) state.sessionTruncated = false;"),
   );
+  const groupResetAt = finallyBlock.indexOf("state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false })");
+  add(
+    "R11-W2 组内 loading 复位与重画同在 finally（cwdKey 分支，复位先于 renderDrawer）",
+    groupResetAt >= 0 && finallyBlock.indexOf("renderDrawer();", groupResetAt) > groupResetAt,
+    groupResetAt < 0 ? "finally 里没有组内复位" : "",
+  );
   return results;
 };
 
@@ -2882,7 +2904,10 @@ for (const result of loadOlderResetChecks({ sessionsSrc: read("web/sessions.js")
 // W1 阴性控制：三条旧形状各改一次 ⇒ 上面这组必红（替换未命中源码也计 FAIL，不假绿）。
 if (process.argv.includes("--selftest")) {
   const sessionsSrc = read("web/sessions.js");
-  const resetBlock = "      state.sessionsLoadingOlder = false;\n      renderDrawer();\n";
+  const resetBlock =
+    "      if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });\n" +
+    "      else state.sessionsLoadingOlder = false;\n" +
+    "      renderDrawer();\n";
   const guarded = "    if (older) {\n" + resetBlock + "    }\n";
   const controls = [
     {
@@ -2890,19 +2915,25 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) =>
         text
           .replace("    if (!older) renderDrawer();", "    renderDrawer();")
-          .replace(guarded, "    if (older) state.sessionsLoadingOlder = false;\n"),
+          .replace(guarded, "    if (older) {\n      if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });\n      else state.sessionsLoadingOlder = false;\n    }\n"),
       needle: "R11-W1 复位与重画同在 finally",
     },
     {
       label: "成功路径删掉 finally 里的 renderDrawer()（只复位不重画）",
       mutate: (text) =>
-        text.replace(guarded, "    if (older) {\n      state.sessionsLoadingOlder = false;\n    }\n"),
+        text.replace(
+          guarded,
+          "    if (older) {\n      if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });\n      else state.sessionsLoadingOlder = false;\n    }\n",
+        ),
       needle: "R11-W1 复位与重画同在 finally",
     },
     {
       label: "finally 里把 renderDrawer() 挪到复位之前",
       mutate: (text) =>
-        text.replace(resetBlock, "      renderDrawer();\n      state.sessionsLoadingOlder = false;\n"),
+        text.replace(
+          resetBlock,
+          "      renderDrawer();\n      if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });\n      else state.sessionsLoadingOlder = false;\n",
+        ),
       needle: "R11-W1 复位与重画同在 finally",
     },
   ];
@@ -2916,6 +2947,157 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R11-W1 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+
+// ---------- dispatch-r11 W2：缓存口径 + 组内会话分页 + 一级「加载更早工作区」（源码断言 + 3 条阴性控制） ----------
+// 判据契约（PLAN §3 W2）：① 非翻页 loadSessions 用 upsert 合并（不再 state.sessions = incoming）；
+// ② olderBannerDismissed 只在显式刷新/搜索词变清；③ runSearchBackfill 写 searchTotal 不碰 sessionTotal；
+// ④ 读 state.sessionTruncated 进 hasMore 判据；⑤ 组内翻页 loadSessions({older:true,cwd}) + 三态 groupPages；
+// ⑥ 一级横幅 = 「加载更早工作区（不活跃 N 个）」（workspaceTier / workspacePageSlice / workspaceOlderLabel）。
+// 每条断言接受任意一份源文本；`--selftest` 把三种旧形状换回来各跑一遍（必红）。
+function w2Checks(src) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const { sessions, drawer, modelView, workspaces, html: h } = src;
+  const bodyOf = (text, signature) => {
+    const from = text.indexOf(signature);
+    if (from < 0) return "";
+    const to = text.indexOf("\n}\n", from);
+    return to < 0 ? text.slice(from) : text.slice(from, to);
+  };
+  const loadBody = bodyOf(sessions, "export async function loadSessions(");
+  const refreshBody = bodyOf(sessions, "export async function refreshSessionList(");
+  const backfillBody = bodyOf(sessions, "async function runSearchBackfill(");
+  const searchHandler = (() => {
+    const from = sessions.indexOf('$("session-search").addEventListener("input"');
+    const to = from < 0 ? -1 : sessions.indexOf("});", from);
+    return from >= 0 && to > from ? sessions.slice(from, to) : "";
+  })();
+
+  check(
+    "W2 非翻页分支 upsert 合并：没有 state.sessions = incoming，改用 mergeSessionPages(..., { preferIncoming: true })",
+    loadBody.length > 0 &&
+      !/state\.sessions\s*=\s*incoming/.test(loadBody) &&
+      loadBody.includes("mergeSessionPages(state.sessions, incoming, { preferIncoming: true })"),
+  );
+  check(
+    "W2 dismissed 只在显式刷新/搜索词变清：loadSessions 不清、refreshSessionList 与搜索 input 清",
+    loadBody.length > 0 &&
+      !/state\.olderBannerDismissed\s*=/.test(loadBody) &&
+      refreshBody.includes("state.olderBannerDismissed = false;") &&
+      searchHandler.includes("state.olderBannerDismissed = false;"),
+  );
+  check(
+    "W2 searchTotal 与 sessionTotal 分离：runSearchBackfill 写 searchTotal，不写 sessionTotal",
+    backfillBody.length > 0 &&
+      backfillBody.includes("state.searchTotal = Number(data.total)") &&
+      !/state\.sessionTotal\s*=/.test(backfillBody),
+  );
+  check(
+    "W2 D4 读 state.sessionTruncated 接入 hasMore：drawer 走 hasOlderSessions(total, loaded, state.sessionTruncated)",
+    drawer.includes("hasOlderSessions(state.sessionTotal, state.sessions.length, state.sessionTruncated)"),
+  );
+  check(
+    "W2 组内会话分页：drawer 组尾走 groupHasOlderSessions + 「加载更早会话（x/y）」按钮（.group-older）",
+    drawer.includes("groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder })") &&
+      drawer.includes('all.className = groupOlder ? "show-all group-older" : "show-all"') &&
+      drawer.includes("加载更早会话（${group.rows.length}/${groupTotal}）"),
+  );
+  check(
+    "W2 组内分页接线：loadSessions({older:true,cwd}) → olderSessionsQuery 带 cwd；groupPages 三态落盘/复位",
+    loadBody.includes("olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey })") &&
+      loadBody.includes("setGroupPage(state.groupPages, cwdKey, { loading: true })") &&
+      loadBody.includes("setGroupPage(state.groupPages, cwdKey, { loading: false })") &&
+      sessions.includes('closest(".group-older")') &&
+      sessions.includes("loadSessions({ older: true, cwd })"),
+  );
+  check(
+    "W2 一级横幅改语义：workspaceOlderLabel(dormantHiddenCount) + workspacePageSlice（不删、仍是 #load-older-row）",
+    drawer.includes("workspacePageSlice(state.workspaces, state.workspaceLimit)") &&
+      drawer.includes("workspaceOlderLabel(dormantHiddenCount)") &&
+      /id="btn-load-older"/.test(h) &&
+      /id="btn-load-older-close"/.test(h) &&
+      sessions.includes('$("btn-load-older").addEventListener("click", () => loadMoreWorkspaces())'),
+  );
+  check(
+    "W2 workspaceTier 照 Android WorkspaceTier.kt:10 口径（7/30 天阈值，未知/未来按 recent）",
+    workspaces.includes("export const TIER_WARM_DAYS = 7;") &&
+      workspaces.includes("export const TIER_COLD_DAYS = 30;") &&
+      workspaces.includes("export function workspaceTier(lastUsedMs, nowMs") &&
+      workspaces.includes("export function workspaceIsDormant("),
+  );
+  check(
+    "W2 组内三态纯函数在 model-view.js（groupPageOf/setGroupPage/groupHasOlderSessions）",
+    modelView.includes("export function groupPageOf(pages, cwd)") &&
+      modelView.includes("export function setGroupPage(pages, cwd, patch = {})") &&
+      modelView.includes("export function groupHasOlderSessions(group, page = {}"),
+  );
+  check(
+    "W2 组内 loading 复位先于 renderDrawer（finally 里）",
+    (() => {
+      const from = loadBody.indexOf("  } finally {");
+      const fb = from >= 0 ? loadBody.slice(from) : "";
+      const at = fb.indexOf("state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false })");
+      return at >= 0 && fb.indexOf("renderDrawer();", at) > at;
+    })(),
+  );
+  return results;
+}
+
+const W2_BASE = {
+  sessions: read("web/sessions.js"),
+  drawer: read("web/drawer.js"),
+  modelView: read("web/model-view.js"),
+  workspaces: read("web/workspaces.js"),
+  html,
+};
+for (const result of w2Checks(W2_BASE)) check(result.name, result.ok, result.detail);
+
+// W2 阴性控制（PLAN §3 W2 a/b/c）：三种旧形状各改一次 ⇒ 对应断言必红（替换未命中源码也计 FAIL）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "sessions",
+      needle: "W2 非翻页分支 upsert 合并",
+      label: "a) 非翻页换回整块覆盖 state.sessions = incoming",
+      mutate: (text) => text.replace("mergeSessionPages(state.sessions, incoming, { preferIncoming: true })", "incoming"),
+    },
+    {
+      field: "sessions",
+      needle: "W2 dismissed 只在显式刷新/搜索词变清",
+      label: "b) dismissed 在通用分支清",
+      mutate: (text) =>
+        text.replace(
+          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n",
+          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n  state.olderBannerDismissed = false;\n",
+        ),
+    },
+    {
+      field: "drawer",
+      needle: "W2 组内会话分页",
+      label: "c) 组内按钮退回纯客户端切片（groupOlder=false）",
+      mutate: (text) =>
+        text.replace(
+          "const groupOlder = !searching && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder });",
+          "const groupOlder = false;",
+        ),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(W2_BASE[control.field]);
+    const applied = mutated !== W2_BASE[control.field];
+    const results = w2Checks({ ...W2_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R11-W2 ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );
@@ -3413,6 +3595,127 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：mobile-ux-r1 ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- dispatch-r11 W4：web 排队撤回（排队条 + 单条 × + 撤回并编辑 / Alt+Up）----------
+// 判据面：源文本接受任一实现（`--selftest` 把三种旧形状换回来各跑一遍，必红）。
+const W4_BASE = {
+  state: read("web/state.js"),
+  composer: read("web/composer.js"),
+  app: read("web/app.js"),
+  html,
+  css,
+};
+/** 源文本切片：`open` 起点到其后第一个 `close` 之前（找不到返回空串）。 */
+const w4Between = (text, open, close) => {
+  const from = text.indexOf(open);
+  const to = from >= 0 && close ? text.indexOf(close, from + open.length) : -1;
+  return from >= 0 && to > from ? text.slice(from, to) : "";
+};
+/**
+ * W4 断言面（接受任意一份源文本）。
+ * @param {{state:string, composer:string, app:string, html:string, css:string}} src
+ * @returns {Array<{name:string, ok:boolean, detail:string}>}
+ */
+function w4Checks(src) {
+  const { state: stateSrc, composer: composerSrc, app: appSrc, html: htmlSrc, css: cssSrc } = src;
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const dequeueBody = w4Between(stateSrc, "export async function dequeueAll()", "\n}\n");
+  const removeBody = w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n");
+  const renderBody = w4Between(stateSrc, "export function renderQueueBar()", "\n}\n");
+  const keydown = w4Between(composerSrc, '$("prompt").addEventListener("keydown"', "  });");
+  const appQueue = w4Between(appSrc, 'case "queue": {', "break;");
+  check(
+    "W4 queue 帧：app.js 走 state.js#applyQueueFrame（独立夹具入口），state.queue 落 steering/followUp",
+    appQueue.includes("applyQueueFrame(ev)") &&
+      /import\s*\{[^}]*applyQueueFrame[^}]*\}\s*from\s*"\.\/state\.js"/.test(appSrc) &&
+      /queue:\s*\{\s*steering:\s*\[\],\s*followUp:\s*\[\]\s*\}/.test(stateSrc),
+  );
+  check(
+    "W4 排队条在输入框上方（#queue-bar 在 footer.composer 内、composer-row 之前）+ 样式",
+    /<div id="queue-bar" class="queue-bar" hidden><\/div>/.test(htmlSrc) &&
+      htmlSrc.indexOf('id="queue-bar"') > htmlSrc.indexOf('<footer class="composer">') &&
+      htmlSrc.indexOf('id="queue-bar"') < htmlSrc.indexOf('<div class="composer-row">') &&
+      /\.queue-bar\s*\{[^}]*display:\s*flex/.test(cssSrc) &&
+      /\.queue-item\s*\{/.test(cssSrc),
+  );
+  check(
+    "W4 每条 ×：走 POST /queue/remove {kind,index}，回包重画排队条",
+    removeBody.includes("/v1/sessions/${state.sessionId}/queue/remove") &&
+      removeBody.includes("body: { kind, index }") &&
+      removeBody.includes("state.queue = normalizeQueueFrame(data)") &&
+      renderBody.includes('remove.addEventListener("click", () => removeQueuedItem(row.kind, row.index))'),
+  );
+  check(
+    "W4 撤回并编辑 / Alt+Up：走 POST /queue/clear（不是 remove 单条），且「撤回并编辑」按钮接线",
+    dequeueBody.includes("/v1/sessions/${state.sessionId}/queue/clear") &&
+      !dequeueBody.includes("/queue/remove") &&
+      renderBody.includes('edit.addEventListener("click", dequeueAll)') &&
+      renderBody.includes("撤回并编辑"),
+  );
+  check(
+    "W4 Alt+Up 键位接线：prompt keydown 认 event.altKey + ArrowUp 并调 dequeueAll()",
+    /event\.altKey\s*&&\s*event\.key\s*===\s*"ArrowUp"/.test(keydown) &&
+      keydown.indexOf("event.altKey") < keydown.indexOf("dequeueAll()") &&
+      keydown.includes("event.preventDefault()"),
+  );
+  check(
+    "W4 草稿前置拼接（不覆盖）：空行连接 [queued, draft] + dequeueAll 写 plan.text",
+    stateSrc.includes('const queued = rows.map((row) => row.text).join("\\n\\n");') &&
+      stateSrc.includes('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");') &&
+      dequeueBody.includes('dequeuePlan(data, input?.value ?? "")') &&
+      dequeueBody.includes("input.value = plan.text") &&
+      !/input\.value\s*=\s*[^;]*(?:queued|rows)/.test(dequeueBody),
+  );
+  check(
+    "W4 0 条分支：提示「没有可撤回的排队消息」（不得弹「已取回 0 条」），成功才弹「已取回 N 条排队消息」",
+    /if \(plan\.count === 0\)\s*\{\s*\n\s*queueDeps\.toast\?\.\("没有可撤回的排队消息"\);\s*\n\s*return;\s*\n\s*\}/.test(dequeueBody) &&
+      dequeueBody.includes('queueDeps.toast?.(`已取回 ${plan.count} 条排队消息`)') &&
+      !dequeueBody.includes("已取回 0 条") &&
+      dequeueBody.indexOf("没有可撤回的排队消息") < dequeueBody.indexOf("已取回 ${plan.count} 条排队消息"),
+  );
+  check(
+    "W4 切会话清排队条（旧会话的队列不带进新会话）",
+    composerSrc.includes("if (previous !== nextKey) clearQueue();") &&
+      stateSrc.includes("export function clearQueue()"),
+  );
+  return results;
+}
+for (const result of w4Checks(W4_BASE)) check(result.name, result.ok, result.detail);
+
+// W4 阴性控制（`--selftest`）：a) clear 换 remove 单条；b) 草稿被覆盖；c) 0 条也弹「已取回 0 条」——各自必红。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "a) clear 换成 remove 单条",
+      needle: "撤回并编辑 / Alt+Up",
+      mutate: (text) => text.replace("/v1/sessions/${state.sessionId}/queue/clear", "/v1/sessions/${state.sessionId}/queue/remove"),
+    },
+    {
+      label: "b) 草稿被覆盖而不是前置拼接",
+      needle: "草稿前置拼接",
+      mutate: (text) => text.replace('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");', "const text = draft;"),
+    },
+    {
+      label: "c) 0 条也弹「已取回 0 条」",
+      needle: "0 条分支",
+      mutate: (text) => text.replaceAll('toast?.("没有可撤回的排队消息")', 'toast?.("已取回 0 条排队消息")'),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(W4_BASE.state);
+    const applied = mutated !== W4_BASE.state;
+    const results = w4Checks({ ...W4_BASE, state: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    if (!applied || !red) failures++;
+    console.log(
+      `${applied && red ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W4 ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

@@ -1983,6 +1983,119 @@ const SCENARIO_K_DRAWER = `(async () => {
 
 const K_STEPS = [SCENARIO_K_DRAWER];
 
+// ------------------------------------------------- 场景 L（dispatch-r11 W2：组内分页 + 一级工作区横幅）
+const SCENARIO_L_W2_DRAWER = `(async () => {
+  ${MODULE_URL_HELPER}
+  const drawer = await import(modUrl("drawer.js"));
+  const { state } = await import(modUrl("state.js"));
+  const DAY = 86400000;
+  const iso = (days) => new Date(Date.now() - days * DAY).toISOString();
+  state.search = "";
+  state.sessionId = null;
+  state.workspaceLimit = 2;
+  state.workspaceTotal = 12;
+  state.workspaceTruncated = false;
+  state.olderBannerDismissed = false;
+  state.groupPages = {};
+  state.expandedGroups = new Set();
+  state.workspaces = [
+    { path: "/w/r1", name: "r1", sessions: 21, live: 0, lastUsedAt: iso(0.04), inactive: false },
+    { path: "/w/r2", name: "r2", sessions: 1, live: 0, lastUsedAt: iso(2), inactive: false },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      path: "/w/old" + i, name: "old" + i, sessions: 1, live: 0, lastUsedAt: iso(10 + i * 3), inactive: false,
+    })),
+  ];
+  state.sessions = [
+    { id: "l-1", cwd: "/w/r1", name: "s1", preview: "p1", updatedAt: "2026-12-15T03:00:00Z" },
+    { id: "l-2", cwd: "/w/r1", name: "s2", preview: "p2", updatedAt: "2026-12-15T02:00:00Z" },
+    { id: "l-3", cwd: "/w/r1", name: "s3", preview: "p3", updatedAt: "2026-12-15T01:00:00Z" },
+  ];
+  drawer.renderDrawer();
+  const list1 = document.getElementById("session-list");
+  const row1 = document.getElementById("load-older-row");
+  const btn1 = document.getElementById("btn-load-older");
+  const visibleGroups1 = [...list1.querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd);
+  const label1 = btn1.textContent;
+  const bannerVisible1 = row1.hidden === false;
+  const groupBtn = [...list1.querySelectorAll(".group-older")].map((b) => b.textContent);
+  state.groupPages = { "/w/r1": { total: 21, cursor: null, truncated: false, loading: true } };
+  drawer.renderDrawer();
+  const loadingBtn = list1.querySelector(".group-older");
+  const loadingText = loadingBtn?.textContent ?? "";
+  const loadingDisabled = loadingBtn?.disabled === true;
+  state.groupPages = {};
+  btn1.click();
+  const visibleGroups2 = [...document.getElementById("session-list").querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd);
+  const label2 = document.getElementById("btn-load-older").textContent;
+  document.getElementById("btn-load-older").click();
+  const row3Hidden = document.getElementById("load-older-row").hidden === true;
+  return { __l: "w2", bannerVisible1, label1, visibleGroups1, groupBtn, loadingText, loadingDisabled, visibleGroups2, label2, row3Hidden };
+})()`;
+
+const L_STEPS = [SCENARIO_L_W2_DRAWER];
+
+// ------------------------------------------------- 场景 M（dispatch-r11 W4：排队条 + 单条 × + Alt+Up）
+// 走生产链路：`app.js#handleEvent({type:"queue"})` 落 state → `state.js#renderQueueBar` 画真 DOM；
+// 点 × / Alt+Up 通过 `linkQueue` 注入的假 api 验证 URL/body 与回包重画（不经过真网络）。
+const SCENARIO_M_W4_QUEUE = `(async () => {
+  ${MODULE_URL_HELPER}
+  const app = await import(modUrl("app.js"));
+  const stateMod = await import(modUrl("state.js"));
+  const calls = [];
+  const toasts = [];
+  let queue = { steering: ["S1", "S2"], followUp: ["F1"] };
+  stateMod.linkQueue({
+    api: async (url, opts = {}) => {
+      calls.push({ url, method: opts.method, body: opts.body });
+      if (url.endsWith("/queue/remove")) {
+        const next = { steering: [...queue.steering], followUp: [...queue.followUp] };
+        next[opts.body.kind].splice(opts.body.index, 1);
+        queue = next;
+        return { steering: [...queue.steering], followUp: [...queue.followUp] };
+      }
+      if (url.endsWith("/queue/clear")) {
+        const cleared = { steering: [...queue.steering], followUp: [...queue.followUp] };
+        queue = { steering: [], followUp: [] };
+        return cleared;
+      }
+      throw new Error("unexpected " + url);
+    },
+    toast: (msg) => toasts.push(msg),
+    setSubText: (msg) => { window.__w4Sub = msg; },
+  });
+  const prevSession = stateMod.state.sessionId;
+  stateMod.state.sessionId = "sess-w4";
+  const prompt = document.getElementById("prompt");
+  prompt.value = "已有草稿";
+  const bar = document.getElementById("queue-bar");
+  const rowsOf = () => [...bar.querySelectorAll(".queue-item")].map((el) => el.dataset.kind + ":" + el.dataset.index + ":" + el.querySelector(".queue-text").textContent);
+  app.handleEvent({ type: "queue", steering: ["S1", "S2"], followUp: ["F1"] });
+  const stateAfterFrame = { steering: [...stateMod.state.queue.steering], followUp: [...stateMod.state.queue.followUp] };
+  const rows1 = rowsOf();
+  const barHidden1 = bar.hidden;
+  const sub1 = window.__w4Sub;
+  const targetRow = [...bar.querySelectorAll(".queue-item")].find((el) => el.dataset.kind === "steering" && el.dataset.index === "1");
+  targetRow.querySelector(".queue-remove").click();
+  await new Promise((r) => setTimeout(r, 30));
+  const rows2 = rowsOf();
+  const removeCall = calls.find((c) => c.url.endsWith("/queue/remove"));
+  prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  const draftAfter = prompt.value;
+  const rows3 = bar.querySelectorAll(".queue-item").length;
+  const barHidden3 = bar.hidden;
+  const clearCall = calls.find((c) => c.url.endsWith("/queue/clear"));
+  const toast1 = toasts[toasts.length - 1];
+  prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 30));
+  const draftZero = prompt.value;
+  const toastZero = toasts[toasts.length - 1];
+  stateMod.state.sessionId = prevSession;
+  return { __m: "w4", stateAfterFrame, rows1, barHidden1, sub1, rows2, removeUrl: removeCall?.url, removeBody: removeCall?.body, draftAfter, rows3, barHidden3, clearUrl: clearCall?.url, toast1, draftZero, toastZero, toastCount: toasts.length };
+})()`;
+
+const M_STEPS = [SCENARIO_M_W4_QUEUE];
+
 /** 场景 K 判据（mobile-ux-r1 契约 A：inactive 折叠段标题/默认收起/普通分组剔除/搜索展开可搜）。 */
 function inactiveRenderChecks(obs) {
   const results = [];
@@ -2009,6 +2122,74 @@ function inactiveRenderChecks(obs) {
   return results;
 }
 
+
+/** 场景 M 判据（dispatch-r11 W4：queue 帧 → 排队条；点 × → 行消失；Alt+Up → 草稿前置拼接 + toast）。 */
+function w4RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const m = (obs.steps ?? []).find((step) => step && step.__m === "w4") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 M（W4 夹具）：queue 帧落 state.queue + 输入框上方排队条 3 行（steering 在前）+ 副标题 排队 3 条",
+    m?.stateAfterFrame?.steering?.join(",") === "S1,S2"
+      && m?.stateAfterFrame?.followUp?.join(",") === "F1"
+      && Array.isArray(m?.rows1) && m.rows1.join("|") === "steering:0:S1|steering:1:S2|followUp:0:F1"
+      && m?.barHidden1 === false
+      && m?.sub1 === "排队 3 条",
+    err(m) || `state=${JSON.stringify(m?.stateAfterFrame)} rows=[${m?.rows1}] hidden=${m?.barHidden1} sub=「${m?.sub1}」`,
+  );
+  add(
+    "场景 M（W4 单条 ×）：真点 × 走 POST /queue/remove {kind,index}，回包重画后该行消失",
+    m?.removeUrl === "/v1/sessions/sess-w4/queue/remove"
+      && m?.removeBody?.kind === "steering" && m?.removeBody?.index === 1
+      && Array.isArray(m?.rows2) && m.rows2.join("|") === "steering:0:S1|followUp:0:F1",
+    err(m) || `url=${m?.removeUrl} body=${JSON.stringify(m?.removeBody)} rows2=[${m?.rows2}]`,
+  );
+  add(
+    "场景 M（W4 Alt+Up）：走 POST /queue/clear，草稿按 steering+followUp 空行连接排在原草稿之前 + toast「已取回 2 条排队消息」",
+    m?.clearUrl === "/v1/sessions/sess-w4/queue/clear"
+      && m?.draftAfter === "S1\n\nF1\n\n已有草稿"
+      && m?.rows3 === 0 && m?.barHidden3 === true
+      && m?.toast1 === "已取回 2 条排队消息",
+    err(m) || `url=${m?.clearUrl} draft=${JSON.stringify(m?.draftAfter)} rows3=${m?.rows3} hidden=${m?.barHidden3} toast=「${m?.toast1}」`,
+  );
+  add(
+    "场景 M（W4 0 条）：再按 Alt+Up 只提示「没有可撤回的排队消息」，草稿原样不动",
+    m?.toastZero === "没有可撤回的排队消息" && m?.draftZero === "S1\n\nF1\n\n已有草稿",
+    err(m) || `toast=「${m?.toastZero}」 draftZero=${JSON.stringify(m?.draftZero)} toasts=${m?.toastCount}`,
+  );
+  return results;
+}
+
+/** 场景 L 判据（dispatch-r11 W2：一级工作区横幅文案/分页 + 组内「加载更早会话」三态）。 */
+function w2RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const l = (obs.steps ?? []).find((step) => step && step.__l === "w2") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 L（W2 一级横幅）：文案逐字「加载更早工作区（不活跃 10 个）」+ 只画前 2 个工作区（hidden 的不渲染）",
+    l?.bannerVisible1 === true
+      && l?.label1 === "加载更早工作区（不活跃 10 个）"
+      && Array.isArray(l?.visibleGroups1) && l.visibleGroups1.join(",") === "/w/r1,/w/r2",
+    err(l) || `label=「${l?.label1}」 groups=[${l?.visibleGroups1}]`,
+  );
+  add(
+    "场景 L（W2 组内三态）：组头 21 / 已载入 3 ⇒ 组尾「加载更早会话（3/21）」；loading ⇒ 「加载中…」+ disabled",
+    Array.isArray(l?.groupBtn) && l.groupBtn.includes("加载更早会话（3/21）")
+      && l?.loadingText === "加载中…" && l?.loadingDisabled === true,
+    err(l) || `groupBtn=[${l?.groupBtn}] loading=「${l?.loadingText}」 disabled=${l?.loadingDisabled}`,
+  );
+  add(
+    "场景 L（W2 一级分页）：点一次再放下 6 个（剩不活跃 4 个）；放下全部后整行 hidden",
+    Array.isArray(l?.visibleGroups2) && l.visibleGroups2.length === 8
+      && l.visibleGroups2.includes("/w/old5") && !l.visibleGroups2.includes("/w/old6")
+      && l?.label2 === "加载更早工作区（不活跃 4 个）"
+      && l?.row3Hidden === true,
+    err(l) || `groups2=[${l?.visibleGroups2}] label2=「${l?.label2}」 hidden=${l?.row3Hidden}`,
+  );
+  return results;
+}
 
 /**
  * 场景 J 判据（mobile-ux-r1 F2：侧边 pill 位置 + 折叠本轮不改上一轮 + 无展开组隐藏 + 新块不重开）。
@@ -2089,6 +2270,10 @@ const RUNTIME_STEPS = [
   ...J_STEPS,
   // 场景 K（mobile-ux-r1 契约 A）：抽屉不活跃折叠段（标题/默认收起/普通分组剔除/搜索展开）
   ...K_STEPS,
+  // 场景 L（dispatch-r11 W2）：组内「加载更早会话」+ 一级「加载更早工作区（不活跃 N 个）」
+  ...L_STEPS,
+  // 场景 M（dispatch-r11 W4）：排队条 + 单条 × + Alt+Up 取回
+  ...M_STEPS,
 ];
 
 /**
@@ -3066,6 +3251,8 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of foldChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of uxRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of inactiveRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of w2RenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of w4RenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.53.0 — 2026-12-15（web 抽屉分页下沉 + 缓存口径修复 + 排队撤回）
+
+> 计划：`.pi/plans/dispatch-r11/PLAN.md`（波 2 W2 + 波 3 W4）。
+
+- **抽屉缓存口径**：非翻页 `loadSessions` 改 upsert 合并（不再整块覆盖已翻窗口）；`olderBannerDismissed` 只在显式刷新/搜索词变化时清；`searchTotal` 与 `sessionTotal` 分离；读 `state.sessionTruncated` 接入横幅判据。
+- **会话翻页下沉到工作区组内**：组内「加载更早会话」走 `GET /v1/sessions?cwd=…&before=…&hide_empty=1`（三态 cursor/total/loading，幂等合并）；抽屉一级横幅改语义为「加载更早工作区（不活跃 N 个）」（不活跃口径同 Android `WorkspaceTier` DORMANT 档）。
+- **web 排队撤回（D6 / TUI alt+up 语义）**：处理 SSE `queue` 帧入 `state.queue`；输入框上方排队条（每条 `×` → `POST /queue/remove`、「撤回并编辑」→ `POST /queue/clear`）；`Alt+Up` 走 `/queue/clear`，文本按 steering 在前、followUp 在后以空行连接接在现有草稿**之前**回填；toast「已取回 N 条排队消息」/0 条「没有可撤回的排队消息」。
+- **协议包 1.4.1**：`/v1/sessions/:id/queue/{clear,remove}` 的 `clients` 增 `web`（只增元数据，protocolVersion 仍 1）；生成物与两份 lock 重生。
+- **测试/门**：`web-model`/`web-ui`/`web-render` 新增场景 L/M 与阴性控制（缓存整块覆盖、dismissed 误清、组内退回客户端切片、clear 换 remove、草稿覆盖而非前置、0 条弹错文案）均实测红后复原。
+
 ## v0.52.0 — 2026-12-15（hub 空闲回收不杀活跃会话 + 等待件 lease 续活 + 协议夹具补齐与门接线）
 
 > 审计与修复：`.pi/plans/suite-triage-r1/PLAN.md`、`.pi/plans/decouple-g5-r1/PLAN.md`。

@@ -1892,6 +1892,66 @@ body.creating-session .group-new {
   }
 }
 
+/* 排队消息条（dispatch-r11 W4）：输入框上方一行，空队列时整块 hidden（不占 composer 高度）。 */
+.queue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 8px;
+  background: var(--bg-raise);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.queue-kind {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--fg-dim);
+  font-size: 10px;
+}
+
+.queue-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.queue-remove {
+  flex: none;
+  padding: 0 4px;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.queue-remove:hover {
+  color: var(--fg);
+}
+
+.queue-edit {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border-style: dashed;
+}
+
 .attachments {
   display: flex;
   gap: 8px;
@@ -2403,6 +2463,12 @@ body.creating-session .group-new {
 .show-all:focus-visible {
   color: var(--fg);
   background: var(--bg-raise);
+}
+
+/* dispatch-r11 W2：组内「加载更早会话（x/y）」加载中置灰（与 .show-all 同一位置样式） */
+.group-older:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 .session-item.active {
