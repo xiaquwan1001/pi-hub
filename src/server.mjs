@@ -10,6 +10,7 @@ import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockF
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
+import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
 import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -1346,6 +1347,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
   }
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
   const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
+  // 工作区「不活跃」标记（mobile-ux-r1 契约 A）：与 boot-sessions.json 同目录（configDir）。
+  const inactiveStateFile = path.join(CONFIG_DIR, INACTIVE_FILE);
   // 签名口径在进程启动时读一次 env：默认只验设备 token 的 sha256；=1 才强制 ECDSA。
   const needSignature = requireSignature(process.env);
   // Web 会话只在内存：hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）
@@ -1955,7 +1958,52 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           diskRows = diskRows.filter((row) => !row.empty);
           liveRows = liveRows.filter((row) => row.firstUserText || row.name);
         }
-        return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit }));
+        // 行只增 `inactive` 布尔（缺省 false）；inactive 的行仍留在列表里（客户端负责折叠）。
+        const inactive = new Set(readInactiveState(inactiveStateFile).inactive.keys());
+        return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit, inactive }));
+      }
+
+      // POST /v1/workspaces/inactive  {path, inactive} —— 工作区「不活跃」标记（mobile-ux-r1 契约 A）
+      // inactive:true ⇒ 归一化后写标记（markedAt=now，重复标记幂等更新），并停掉该工作区**全部 live 会话**
+      //（与 DELETE /v1/sessions/:id 不带 delete=1 同一路径：只 stop 不删文件、不广播 session_deleted）；
+      // inactive:false ⇒ 删除标记（幂等）。单条 stop 失败不让整单 500，计入 `failed`。
+      if (method === "POST" && url.pathname === "/v1/workspaces/inactive") {
+        const rawBody = await readJsonBody(req);
+        const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
+        const rawPath = body.path;
+        const normalizedPath = typeof rawPath === "string" ? normalizeWorkspacePath(rawPath) : "";
+        if (typeof rawPath !== "string" || rawPath.trim() === "" || !rawPath.startsWith("/") || !normalizedPath) {
+          throw new HttpError(400, "path must be a non-empty absolute path", "invalid_path");
+        }
+        if (typeof body.inactive !== "boolean") {
+          throw new HttpError(400, "inactive must be a boolean", "invalid_inactive");
+        }
+        const nextState = setInactive(readInactiveState(inactiveStateFile), normalizedPath, body.inactive, Date.now());
+        writeInactiveState(inactiveStateFile, nextState);
+        let stopped = 0;
+        let failed = 0;
+        if (body.inactive) {
+          for (const row of registry.list()) {
+            if (normalizeWorkspacePath(row?.cwd) !== normalizedPath) continue;
+            try {
+              const live = registry.get(row.id);
+              if (!live) continue;
+              live.stop("stopped");
+              stopped += 1;
+            } catch (err) {
+              failed += 1;
+              log("workspace inactive stop error", row?.id ?? "?", err?.message ?? String(err));
+            }
+          }
+        }
+        log("workspace", body.inactive ? "inactive" : "active", normalizedPath, `stopped=${stopped} failed=${failed}`);
+        return json(res, 200, {
+          ok: true,
+          path: normalizedPath,
+          inactive: body.inactive,
+          stopped,
+          failed,
+        });
       }
 
       // GET /v1/subagents?session=<id> —— 本会话的子代理计数（客户端徽标「N 个（活跃 M）」）。

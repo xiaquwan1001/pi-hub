@@ -1811,6 +1811,248 @@ const SCENARIO_I_COLLAPSE = `(async () => {
 })()`;
 
 const I_STEPS = [SCENARIO_I_SETUP, SCENARIO_I_OPEN, SCENARIO_I_REBUILD, SCENARIO_I_COLLAPSE];
+// ------------------------------------------------- 场景 J（mobile-ux-r1 契约 B：I-5 侧边「收起本轮」）
+//
+// 两轮历史（每轮一个过程组）：先把两轮组都点开（上一轮 + 最后一轮）⇒ pill 显示；点 pill 只折叠
+// **最后一轮**全部过程组（上一轮保持展开），pill 隐藏；随后同一轮追一条流式 thinking（新组）
+// 不得自动重开（本轮已整轮收起），pill 仍隐藏。位置判据：左缘贴消息区、垂直居中、行容器零高不吃事件。
+const J_HISTORY = [
+  { role: "user", entryId: "j-u0", text: "上一轮提问", ts: 1 },
+  {
+    role: "assistant", entryId: "j-a0", model: "j-model", ts: 2, blocks: [
+      { type: "thinking", index: 0, text: "上一轮想法" },
+      { type: "toolCall", index: 1, id: "j-tool-0", name: "bash", args: { n: 0 } },
+    ],
+  },
+  { role: "assistant", entryId: "j-a1", model: "j-model", ts: 3, blocks: [{ type: "text", index: 0, text: "上一轮汇报" }] },
+  { role: "user", entryId: "j-u1", text: "这一轮提问", ts: 4 },
+  {
+    role: "assistant", entryId: "j-a2", model: "j-model", ts: 5, blocks: [
+      { type: "thinking", index: 0, text: "这一轮想法" },
+      { type: "toolCall", index: 1, id: "j-tool-1", name: "bash", args: { n: 1 } },
+    ],
+  },
+  { role: "assistant", entryId: "j-a3", model: "j-model", ts: 6, blocks: [{ type: "text", index: 0, text: "这一轮汇报" }] },
+];
+
+const SCENARIO_J_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const messages = await import(modUrl("messages.js"));
+  const mb = await import(modUrl("model-blocks.js"));
+  const fold = await import(modUrl("fold-memory.js"));
+  const { state } = await import(modUrl("state.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const history = ${JSON.stringify(J_HISTORY)};
+  sessions.applyProcessFolded(false);
+  fold.clearFoldMemory();
+  state.sessionId = "j-render-session";
+  state.marks = [];
+  state.historyRaw = history;
+  state.historyTotal = history.length;
+  state.historyNextBefore = null;
+  state.historyHasMore = false;
+  state.historyLoadingOlder = false;
+  state.items = mb.historyToItems(history);
+  messages.renderMessages({ keepScroll: true });
+  const groups = [...document.querySelectorAll("#messages .process-group")];
+  for (const group of groups) group.querySelector("summary").click();
+  await wait(80);
+  const btn = document.getElementById("btn-fold-run");
+  const row = document.getElementById("run-fold-row");
+  const box = document.getElementById("messages").getBoundingClientRect();
+  const r = btn.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  const progress = document.getElementById("scroll-progress").getBoundingClientRect();
+  window.__j = { messages, state };
+  return {
+    __j: "setup",
+    groupCount: groups.length,
+    opens: groups.map((g) => g.open),
+    pillHidden: btn.hidden,
+    pillCenterY: (r.top + r.bottom) / 2,
+    boxCenterY: (box.top + box.bottom) / 2,
+    pillLeftGap: r.left - box.left,
+    pillRight: r.right,
+    boxRight: box.right,
+    progressLeft: progress.left,
+    rowHeight: rr.height,
+    rowPointer: getComputedStyle(row).pointerEvents,
+    pillPointer: getComputedStyle(btn).pointerEvents,
+    label: btn.textContent,
+    aria: btn.getAttribute("aria-label"),
+    title: btn.title,
+  };
+})()`;
+
+const SCENARIO_J_FOLD = `(async () => {
+  ${MODULE_URL_HELPER}
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const btn = document.getElementById("btn-fold-run");
+  const { messages, state } = window.__j;
+  const fold = await import(modUrl("fold-memory.js"));
+  const groupsBefore = [...document.querySelectorAll("#messages .process-group")];
+  const before = groupsBefore.map((g) => g.open);
+  btn.click();
+  await wait(80);
+  const after = groupsBefore.map((g) => g.open);
+  const touched = groupsBefore.map((g) => g.dataset.touched ?? "");
+  const rememberedAfter = groupsBefore.map((g) => fold.recallFold(g.dataset.key));
+  const pillHiddenAfterFold = btn.hidden;
+  const item = {
+    role: "assistant", key: "L9:1", model: "j-model", streaming: true, live: true, ts: Date.now(),
+    blocks: [{ kind: "thinking", index: 0, seq: 0, key: "thinking:0", text: "新一轮流式思考" }],
+    text: "", thinking: "", usage: null, el: null, refs: null,
+  };
+  state.items.push(item);
+  messages.appendItemEl(item);
+  await wait(80);
+  const groupsAfter = [...document.querySelectorAll("#messages .process-group")];
+  const newGroup = groupsAfter[groupsAfter.length - 1];
+  return {
+    __j: "fold",
+    before,
+    after,
+    touched,
+    rememberedAfter,
+    prevOpen: after[0],
+    lastClosed: after[after.length - 1] === false,
+    pillHiddenAfterFold,
+    groupCountAfter: groupsAfter.length,
+    newGroupOpen: newGroup ? newGroup.open : null,
+    newGroupKey: newGroup?.dataset.key ?? "",
+    pillHiddenAfterLive: btn.hidden,
+  };
+})()`;
+
+const J_STEPS = [SCENARIO_J_SETUP, SCENARIO_J_FOLD];
+
+// ------------------------------------------------- 场景 K（mobile-ux-r1 契约 A：抽屉不活跃折叠段）
+const SCENARIO_K_DRAWER = `(async () => {
+  ${MODULE_URL_HELPER}
+  const drawer = await import(modUrl("drawer.js"));
+  const { state } = await import(modUrl("state.js"));
+  state.workspaces = [
+    { path: "/w/active", name: "active", sessions: 2, live: 0, lastUsedAt: null, inactive: false },
+    { path: "/w/sleep/", name: "sleep", sessions: 1, live: 0, lastUsedAt: null, inactive: true },
+    { path: "/w/sleep-empty", name: "sleep-empty", sessions: 1, live: 0, lastUsedAt: null, inactive: true },
+  ];
+  state.sessions = [
+    { id: "k-s1", cwd: "/w/active", name: "活跃会话", preview: "hi", updatedAt: "2026-12-15T00:00:00Z" },
+    { id: "k-s2", cwd: "/w/sleep", name: "不活跃会话", preview: "sleep", updatedAt: "2026-12-14T00:00:00Z" },
+  ];
+  state.sessionId = null;
+  state.search = "";
+  drawer.renderDrawer();
+  const list = document.getElementById("session-list");
+  const toggle = list.querySelector(".inactive-toggle");
+  const body = list.querySelector(".inactive-groups");
+  const normalCwds = [...list.children]
+    .filter((el) => el.classList?.contains("group-title"))
+    .map((el) => el.querySelector(".group-toggle")?.dataset.cwd ?? "");
+  const inactiveCwds = body ? [...body.querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd) : [];
+  const collapsed = body?.hidden === true;
+  const toggleText = toggle?.textContent ?? "";
+  toggle?.click();
+  const expandedAfterClick = document.querySelector("#session-list .inactive-groups")?.hidden === false;
+  // 再点一次回到默认收起态（避免用户本屏态影响后面的搜索展开判据）
+  document.querySelector("#session-list .inactive-toggle")?.click();
+  const collapsedAgain = document.querySelector("#session-list .inactive-groups")?.hidden === true;
+  state.search = "sleep";
+  drawer.renderDrawer();
+  const list2 = document.getElementById("session-list");
+  const body2 = list2.querySelector(".inactive-groups");
+  const searchExpanded = body2?.hidden === false;
+  const searchInactiveCwds = body2 ? [...body2.querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd) : [];
+  state.search = "";
+  drawer.renderDrawer();
+  const finalBody = document.querySelector("#session-list .inactive-groups");
+  return {
+    __k: "drawer",
+    toggleText,
+    collapsed,
+    expandedAfterClick,
+    collapsedAgain,
+    normalCwds,
+    inactiveCwds,
+    searchExpanded,
+    searchInactiveCwds,
+    finalHidden: finalBody?.hidden === true,
+  };
+})()`;
+
+const K_STEPS = [SCENARIO_K_DRAWER];
+
+/** 场景 K 判据（mobile-ux-r1 契约 A：inactive 折叠段标题/默认收起/普通分组剔除/搜索展开可搜）。 */
+function inactiveRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const k = (obs.steps ?? []).find((step) => step && step.__k === "drawer") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 K（契约 A 折叠段）：标题逐字「已标记不活跃（2）」、默认收起、点击可展；普通分组只剩活跃工作区",
+    k?.toggleText === "已标记不活跃（2）"
+      && k?.collapsed === true
+      && k?.expandedAfterClick === true
+      && k?.collapsedAgain === true
+      && Array.isArray(k?.normalCwds) && k.normalCwds.length === 1 && k.normalCwds[0] === "/w/active"
+      && Array.isArray(k?.inactiveCwds) && k.inactiveCwds.includes("/w/sleep") && k.inactiveCwds.includes("/w/sleep-empty"),
+    err(k) || `标题=「${k?.toggleText}」 collapsed=${k?.collapsed} 点后展开=${k?.expandedAfterClick} 普通=[${k?.normalCwds}] 折叠段=[${k?.inactiveCwds}]`,
+  );
+  add(
+    "场景 K（契约 A 搜索）：搜索词非空时折叠段展开且命中不活跃工作区（sleep ⇒ 两个都搜到）；清空后回到收起",
+    k?.searchExpanded === true
+      && Array.isArray(k?.searchInactiveCwds) && k.searchInactiveCwds.includes("/w/sleep") && k.searchInactiveCwds.includes("/w/sleep-empty")
+      && k?.finalHidden === true,
+    err(k) || `搜索展开=${k?.searchExpanded} 命中=[${k?.searchInactiveCwds}] 清空后收起=${k?.finalHidden}`,
+  );
+  return results;
+}
+
+
+/**
+ * 场景 J 判据（mobile-ux-r1 F2：侧边 pill 位置 + 折叠本轮不改上一轮 + 无展开组隐藏 + 新块不重开）。
+ */
+function uxRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const js = (obs.steps ?? []).filter((step) => step && step.__j);
+  const setup = js.find((step) => step.__j === "setup") ?? null;
+  const fold = js.find((step) => step.__j === "fold") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 J（I-5 位置）：左缘垂直居中浮动 pill（贴消息区左缘 ≤20px、中线差 ≤2px、零高行/容器不吃事件/pill 吃事件、不压右侧进度条）",
+    setup?.pillHidden === false
+      && Math.abs((setup?.pillCenterY ?? -999) - (setup?.boxCenterY ?? 0)) <= 2
+      && setup?.pillLeftGap >= 0 && setup?.pillLeftGap <= 20
+      && setup?.rowHeight <= 1
+      && setup?.rowPointer === "none"
+      && setup?.pillPointer === "auto"
+      && setup?.pillRight < setup?.boxRight - 100,
+    err(setup) || `hidden=${setup?.pillHidden} 中线差=${Math.round((setup?.pillCenterY ?? 0) - (setup?.boxCenterY ?? 0))}px 左距=${Math.round(setup?.pillLeftGap ?? NaN)}px 行高=${setup?.rowHeight} ptr=${setup?.rowPointer}/${setup?.pillPointer} 右沿=${Math.round(setup?.pillRight ?? NaN)} 进度左=${Math.round(setup?.progressLeft ?? NaN)}`,
+  );
+  add(
+    "场景 J（I-5 文案）：按钮文字「收起本轮」+ aria-label/title「收起本轮过程」",
+    setup?.label === "收起本轮" && setup?.aria === "收起本轮过程" && setup?.title === "收起本轮过程",
+    err(setup) || `label=「${setup?.label}」 aria=「${setup?.aria}」 title=「${setup?.title}」`,
+  );
+  add(
+    "场景 J（I-5 动作）：点 pill 只折叠最后一轮全部过程组（上一轮保持展开且记忆仍 true），并无展开组后隐藏",
+    Array.isArray(fold?.before) && fold.before.length === 2 && fold.before.every(Boolean)
+      && Array.isArray(fold?.after) && fold.after[0] === true && fold.after[1] === false
+      && Array.isArray(fold?.rememberedAfter)
+      && fold.rememberedAfter[0] === true && fold.rememberedAfter[1] === false
+      && fold?.pillHiddenAfterFold === true,
+    err(fold) || `before=[${fold?.before}] after=[${fold?.after}] 记忆=[${fold?.rememberedAfter}] 隐藏=${fold?.pillHiddenAfterFold}`,
+  );
+  add(
+    "场景 J（I-5 本轮后续新流式块不重开）：同轮新 thinking 组默认闭合（runCollapsed），pill 仍隐藏",
+    fold?.groupCountAfter === 3 && fold?.newGroupOpen === false && fold?.pillHiddenAfterLive === true,
+    err(fold) || `组数=${fold?.groupCountAfter} 新组open=${fold?.newGroupOpen} key=${fold?.newGroupKey} pill隐藏=${fold?.pillHiddenAfterLive}`,
+  );
+  return results;
+}
+
 
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
@@ -1843,6 +2085,10 @@ const RUNTIME_STEPS = [
   ...H_STEPS,
   // 场景 I（web-fix-r2 P7b）：折叠态记忆（真实 jumpToOldest 整屏重画后回放）
   ...I_STEPS,
+  // 场景 J（mobile-ux-r1 F2）：I-5 侧边「收起本轮」位置/折叠本轮/不改上一轮/新块不重开
+  ...J_STEPS,
+  // 场景 K（mobile-ux-r1 契约 A）：抽屉不活跃折叠段（标题/默认收起/普通分组剔除/搜索展开）
+  ...K_STEPS,
 ];
 
 /**
@@ -2818,6 +3064,8 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of layoutChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of anchorChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of foldChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of uxRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of inactiveRenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

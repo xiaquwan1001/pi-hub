@@ -72,6 +72,8 @@ const WEB_MODULES = [
   // 模块 attachments.js（messages.js 只在 patchUserItem 里换成剥过尾注的正文）。追加在末尾：
   // 前面所有声明都按 indexOf 切片，插在中间会带走别人的区间。
   "attachments.js",
+  // mobile-ux-r1 F2：I-5「收起本轮」侧边 pill 的显隐/折叠动作拆成叶子模块 run-fold.js。
+  "run-fold.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -1220,8 +1222,8 @@ if (process.argv.includes("--selftest")) {
       && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })"),
   );
   check(
-    "过程组：程序化改 open 不算用户操作（沿用 setDetailsOpen 的 dataset.auto 隔离）",
-    pg.includes("state.setDetailsOpen(refs.group, open)") && messagesSrc.includes('el.dataset.auto = "1"'),
+    "过程组：程序化改 open 不算用户操作（setDetailsOpen 的 dataset.auto 隔离，住 fold-memory.js）",
+    pg.includes("state.setDetailsOpen(refs.group, open)") && read("web/fold-memory.js").includes('el.dataset.auto = "1"'),
   );
   check(
     "过程组：用户点组头才置 touched，并在 toggle 捕获监听器里重算组头文案",
@@ -1643,7 +1645,7 @@ if (process.argv.includes("--selftest")) {
   // 7) 抽屉搜索纳入工作区（2026-12-13 用户报「搜 netease 没有匹配的会话」）：工作区名/路径也参与，
   //    且只有「会话命中 + 工作区命中」都空才出空态；搜索态不得污染组序。
   check("抽屉搜索分支纳入工作区命中（workspaceHitGroups(state.workspaces, …)）", /workspaceHitGroups\(state\.workspaces, needle,/.test(read("web/drawer.js")));
-  check("空态条件 = 会话与工作区都没命中（!filtered.length && !workspaceHits.length）", /!filtered\.length && !workspaceHits\.length/.test(read("web/drawer.js")));
+  check("空态条件 = 会话与工作区（普通/不活跃段）都没命中（!filtered.length && !activeGroups.length && !inactiveTotal）", /!filtered\.length && !activeGroups\.length && !inactiveTotal/.test(read("web/drawer.js")));
   check("搜索态不记 workspaceOrder（否则清空搜索后组序会抖）", /if \(!searching\) state\.workspaceOrder = visiblePaths/.test(read("web/drawer.js")));
 
   // 6) 删除会话（2026-12-13 用户报「删了列表还有它」）：本地先摘行 + 检查 file 字段
@@ -1997,7 +1999,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "modelJs",
       needle: "定义在 model-view.js 并由 model.js 再导出",
-      mutate: (text) => text.replace("  jumpOldestVisibility,\n  rawEntryId,", "  rawEntryId,"),
+      mutate: (text) => text.replace("  jumpOldestVisibility,\n  collapseRunVisibility,\n  lastTurnItems,\n  rawEntryId,", "  rawEntryId,"),
     },
   ];
   for (const control of controls) {
@@ -3139,6 +3141,282 @@ if (process.argv.includes("--selftest")) {
   console.log(
     `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：A1 剥离改成全文逐行删除 ⇒ 正文中间的 [附件] 用例必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
   );
+}
+
+// ---------- mobile-ux-r1：工作区「不活跃」+ 侧边「收起本轮」（契约 A/B 结构 + 阴性控制） ----------
+function uxR1Checks(src) {
+  const results = [];
+  const sink = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const { html: h, css: c, runFold, drawer, dialogs, sessions, messages, foldMemory, processGroup, workspaces, modelView, sessionDelete, checkIntents, app: appSrc } = src;
+  const slice = (text, open, close) => {
+    const from = text.indexOf(open);
+    const to = from < 0 ? -1 : text.indexOf(close, from);
+    return from >= 0 && to > from ? text.slice(from, to) : "";
+  };
+  const innerFirstLine = (openTagHtml) => {
+    const at = openTagHtml.indexOf(">");
+    return at < 0 ? "" : openTagHtml.slice(at + 1).trimStart().split("\n")[0].trim();
+  };
+  const groupMenu = slice(h, '<div id="group-menu"', "</div>");
+  const foldRowHtml = slice(h, '<div id="run-fold-row"', "</div>");
+  const drawerRender = slice(drawer, "function renderDrawer()", "function setSubText(");
+  const toggleInactiveBody = slice(dialogs, "export async function toggleWorkspaceInactive()", "export function toggleGroupCollapsed()");
+  const groupMenuBody = slice(dialogs, "export function toggleGroupMenu(", "export function toggleSessionMenu(");
+  const postInactiveBody = slice(sessions, "export async function postWorkspaceInactive(", "export async function refreshSessionList(");
+  const openSessionBody = slice(sessions, "export async function openSession(", "// ---------- 抽屉搜索");
+  const foldRunBody = slice(runFold, "export function foldCurrentRun()", "export function bindRunFold()");
+  const refreshBody = slice(runFold, "export function refreshRunFoldRow()", "export function positionRunFoldRow()");
+  const groupsBody = slice(runFold, "export function lastTurnGroupsOf(", "export function refreshRunFoldRow()");
+  const posBody = slice(runFold, "export function positionRunFoldRow()", "export function foldCurrentRun()");
+
+  // ---- 契约 A：工作区「不活跃」标记 ----
+  sink(
+    "A1 组头 ⋮ 菜单新增一项 #btn-group-inactive（默认文案「标记为不活跃」，在 #group-menu 内）",
+    /id="btn-group-inactive"[^>]*>标记为不活跃</.test(groupMenu),
+  );
+  sink(
+    "A2 抽屉 inactive 折叠段标题逐字「已标记不活跃（N）」（纯函数 inactiveSectionTitle，drawer 用它）",
+    workspaces.includes('export const INACTIVE_SECTION_LABEL = "已标记不活跃";')
+      && workspaces.includes("return `${INACTIVE_SECTION_LABEL}（${n}）`;")
+      && drawerRender.includes("inactiveSectionTitle(inactiveTotal)"),
+  );
+  sink(
+    "A3 折叠段默认收起（本屏态、不写长期 prefs）；搜索非空时展开且可被搜到",
+    drawer.includes("let inactiveSectionExpanded = false;")
+      && drawerRender.includes("const expanded = searching || inactiveSectionExpanded;")
+      && drawerRender.includes("sectionBody.hidden = !expanded;")
+      && !slice(drawerRender, "const inactiveTotal = inactiveGroups.length;", "const renderGroup =").includes("store("),
+  );
+  sink(
+    "A4 普通分组里不再出现 inactive 工作区（按 workspaceIsInactive 拆分），折叠段内仍画完整组头/会话行",
+    drawerRender.includes("workspaceIsInactive(state.workspaces, group.path)")
+      && drawerRender.includes("inactiveGroups.push(group)")
+      && /for \(const group of activeGroups\) renderGroup\(group, list\);/.test(drawerRender)
+      && drawerRender.includes("for (const group of inactiveGroups) renderGroup(group, sectionBody);"),
+  );
+  sink(
+    "A5 非搜索态：首屏没载入会话的 inactive 工作区也从 /v1/workspaces 收进折叠段（搜索态经 workspaceHitGroups 可搜到）",
+    drawerRender.includes("inactiveWorkspaceGroups(state.workspaces, sessionGroups.map((g) => g.path))")
+      && drawerRender.includes("if (!searching)")
+      && drawerRender.includes("const splitHits = splitByInactive(workspaceHits);"),
+  );
+  sink(
+    "A6 组头菜单文案两态（未标记「标记为不活跃」/ 已标记「取消不活跃标记」），未分类组隐藏该项",
+    groupMenuBody.includes("workspaceIsInactive(state.workspaces, groupMenuCwd)")
+      && groupMenuBody.includes("inactiveBtn.textContent = inactiveMenuLabel(inactive);")
+      && groupMenuBody.includes("inactiveBtn.hidden = !groupMenuCwd;")
+      && workspaces.includes('return inactive ? "取消不活跃标记" : "标记为不活跃";'),
+  );
+  sink(
+    "A7 ⋮ 菜单项已接到 toggleWorkspaceInactive（bindDialogs）",
+    dialogs.includes('$("btn-group-inactive").addEventListener("click", () => toggleWorkspaceInactive());'),
+  );
+  sink(
+    "A8 标记动作：POST → 当前会话属于该工作区则回空新会话视图（复用 resetToEmptyView，不 DELETE）→ 刷新列表",
+    toggleInactiveBody.includes("const inactive = !workspaceIsInactive(state.workspaces, cwd);")
+      && toggleInactiveBody.includes("await postWorkspaceInactive(cwd, inactive);")
+      && toggleInactiveBody.includes("if (inactive && state.sessionId && currentPath === normalizeWorkspacePath(cwd)) {")
+      && toggleInactiveBody.includes("resetToEmptyView();")
+      && toggleInactiveBody.includes("await loadSessions().catch(() => {});")
+      && !toggleInactiveBody.includes("/v1/sessions")
+      && !toggleInactiveBody.includes("delete=1")
+      && toggleInactiveBody.indexOf("postWorkspaceInactive(cwd") < toggleInactiveBody.indexOf("resetToEmptyView()")
+      && toggleInactiveBody.indexOf("resetToEmptyView()") < toggleInactiveBody.indexOf("await loadSessions()"),
+  );
+  sink(
+    "A9 空会话视图复用既有关闭当前会话视图路径（session-delete.js#resetToEmptyView 导出，不新增删除）",
+    sessionDelete.includes("export function resetToEmptyView() {") && dialogs.includes('import { resetToEmptyView } from "./session-delete.js";'),
+  );
+  sink(
+    "A10 POST /v1/workspaces/inactive {path, inactive}（path 先归一化，inactive 布尔）",
+    postInactiveBody.includes("normalizeWorkspacePath(path)")
+      && postInactiveBody.includes('api("/v1/workspaces/inactive", { method: "POST", body: { path: normalized, inactive: Boolean(inactive) } })'),
+  );
+  sink(
+    "A11 切回自动复活：openSession 发现该工作区 inactive ⇒ 先 POST inactive:false（失败不阻断）再按原路径打开",
+    openSessionBody.includes("workspaceIsInactive(state.workspaces, revivePath)")
+      && openSessionBody.includes("await postWorkspaceInactive(revivePath, false).catch(() => {});")
+      && openSessionBody.includes("loadSessions().catch(() => {});")
+      && openSessionBody.indexOf("postWorkspaceInactive(revivePath, false)") > 0
+      && openSessionBody.indexOf("postWorkspaceInactive(revivePath, false)") < openSessionBody.indexOf("api(historyPageQuery("),
+  );
+  sink(
+    "A12 折叠段 CSS：.inactive-toggle 可折叠 + .inactive-groups[hidden] display:none",
+    /(?:^|\n)\.inactive-toggle\s*\{/.test(c) && /\.inactive-toggle\[aria-expanded="true"\]::before\s*\{[^}]*transform:\s*rotate\(90deg\)/.test(c)
+      && /\.inactive-groups\[hidden\]\s*\{[^}]*display:\s*none/.test(c),
+  );
+
+  // ---- 契约 B：侧边「收起本轮」 ----
+  sink(
+    "B1 HTML：I-5 侧边 pill 宿主 #run-fold-row 在 #messages 之后、#scroll-progress 之前；标记在首行",
+    h.indexOf('id="run-fold-row"') > h.indexOf('<main id="messages"')
+      && h.indexOf('id="run-fold-row"') < h.indexOf('id="scroll-progress"')
+      && innerFirstLine(foldRowHtml) === "<!-- intent:I-5 -->",
+  );
+  sink(
+    "B2 文案与默认隐藏：按钮「收起本轮」，aria-label/title「收起本轮过程」，初始 hidden",
+    /id="btn-fold-run"[^>]*aria-label="收起本轮过程"[^>]*title="收起本轮过程"[^>]*hidden[^>]*>收起本轮</.test(foldRowHtml),
+  );
+  sink(
+    "B3 槽位 left × center：行容器零高绝对定位（不 fixed/不占空间/无 right），pointer-events:none、pill 自身 auto",
+    /(?:^|\n)\.run-fold-row\s*\{[^}]*position:\s*absolute/.test(c)
+      && /(?:^|\n)\.run-fold-row\s*\{[^}]*left:\s*0/.test(c)
+      && /(?:^|\n)\.run-fold-row\s*\{[^}]*height:\s*0/.test(c)
+      && /(?:^|\n)\.run-fold-row\s*\{[^}]*pointer-events:\s*none/.test(c)
+      && !/(?:^|\n)\.run-fold-row\s*\{[^}]*position:\s*fixed/.test(c)
+      && !/(?:^|\n)\.run-fold-row\s*\{[^}]*right:/.test(c)
+      && /class="jump run-fold"/.test(foldRowHtml)
+      && /\.jump\s*\{[^}]*pointer-events:\s*auto/.test(c),
+  );
+  sink(
+    "B4 几何贴左缘 + 消息区垂直中线（JS 按 #messages 实测中线写 top，不占纵向空间）",
+    runFold.includes("boxRect.top - appRect.top + boxRect.height / 2")
+      && runFold.includes("row.style.top = `${Math.round("),
+  );
+  sink(
+    "B5 可见性 = 最后一轮存在 ≥1 个展开态过程组（复用纯函数 collapseRunVisibility）；无展开组即 hidden",
+    refreshBody.includes("collapseRunVisibility(lastTurnGroupsOf(state.items))")
+      && refreshBody.includes("btn.hidden = !visible;")
+      && modelView.includes("export function collapseRunVisibility(groups)"),
+  );
+  sink(
+    "B6 只认最后一轮（lastTurnItems 从最后一条 user 切片；lastTurnGroupsOf 只遍历本轮 item.refs.processGroups）",
+    groupsBody.includes("lastTurnItems(items)") && groupsBody.includes("item?.refs?.processGroups")
+      && modelView.includes("for (let i = list.length - 1; i >= 0; i -= 1)")
+      && modelView.includes('if (list[i]?.role === "user")')
+      && modelView.includes("return list.slice(start);"),
+  );
+  sink(
+    "B7 点击原子折叠当前轮全部过程组：标记本轮 + touched + rememberFold + setDetailsOpen(false) + 补偿通道 + 刷新",
+    foldRunBody.includes("markRunCollapsed(turnKeyOf(items, turn[0]))")
+      && foldRunBody.includes("for (const el of lastTurnGroupsOf(items))")
+      && foldRunBody.includes('el.dataset.touched = "1";')
+      && foldRunBody.includes("rememberFold(el.dataset.key, false);")
+      && foldRunBody.includes("noteFoldBefore(el);")
+      && foldRunBody.includes("setDetailsOpen(el, false)")
+      && foldRunBody.includes('el.dataset.auto = "fold";')
+      && foldRunBody.includes("refreshRunFoldRow();")
+      && !foldRunBody.includes('querySelectorAll(".process-group")'),
+  );
+  sink(
+    "B8 本轮后续新流式块不得自动重开：resolveFoldOpen 吃 runCollapsed，process-group 把本轮 runCollapsed 传进去",
+    foldMemory.includes("if (runCollapsed && !touched) return false;")
+      && processGroup.includes("runCollapsed: Boolean(state.runCollapsed)")
+      && processGroup.includes("const runCollapsed = isRunCollapsed(turn.key)"),
+  );
+  sink(
+    "B9 渲染帧刷新接线：patchItem/toggle/renderMessages 都刷 pill；bindMessages 装 bindRunFold",
+    (messages.match(/refreshRunFoldRow\(\)/g) ?? []).length >= 5
+      && messages.includes("bindRunFold();")
+      && slice(messages, "export function bindMessages()", "bindRunFold();").includes("refreshRunFoldRow();"),
+  );
+  sink(
+    "B10 I-3/I-4 语义不变（过程组单组折叠 + 顶栏 ⋯ 收起全部过程原样保留）",
+    html.includes('id="btn-process-fold"') && html.includes("收起全部过程")
+      && processGroup.includes("/* intent:I-3 */")
+      && messages.includes("foldedAll: processFoldedNow()")
+      && appSrc.includes("applyProcessFolded(!processFoldedNow())"),
+  );
+  sink(
+    "B11 真源门：check-ui-intents FROZEN_SLOTS I-5 = left×center，且 selftest 保留槽位漂移必红样本",
+    checkIntents.includes('"I-5": "left×center"') && checkIntents.includes('expectCode: "slot-lock"'),
+  );
+  return results;
+}
+
+const UX_R1_BASE = {
+  html,
+  css,
+  runFold: read("web/run-fold.js"),
+  drawer: read("web/drawer.js"),
+  dialogs: read("web/dialogs.js"),
+  sessions: read("web/sessions.js"),
+  messages: read("web/messages.js"),
+  foldMemory: read("web/fold-memory.js"),
+  processGroup: read("web/process-group.js"),
+  workspaces: read("web/workspaces.js"),
+  modelView: read("web/model-view.js"),
+  sessionDelete: read("web/session-delete.js"),
+  checkIntents: read("scripts/check-ui-intents.mjs"),
+  app,
+};
+for (const result of uxR1Checks(UX_R1_BASE)) {
+  check(result.name, result.ok, result.detail);
+}
+
+// mobile-ux-r1 阴性控制：每条断言注入旧形状/坏实现 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "workspaces",
+      needle: "inactive 折叠段标题逐字",
+      mutate: (text) => text.replace('export const INACTIVE_SECTION_LABEL = "已标记不活跃";', 'export const INACTIVE_SECTION_LABEL = "不活跃工作区";'),
+    },
+    {
+      field: "drawer",
+      needle: "折叠段默认收起",
+      mutate: (text) => text.replace("const expanded = searching || inactiveSectionExpanded;", "const expanded = true;"),
+    },
+    {
+      field: "drawer",
+      needle: "普通分组里不再出现 inactive 工作区",
+      mutate: (text) => text.replace("if (workspaceIsInactive(state.workspaces, group.path)) inactive.push(group);\n      else active.push(group);", "active.push(group);"),
+    },
+    {
+      field: "dialogs",
+      needle: "组头菜单文案两态",
+      mutate: (text) => text.replace("inactiveBtn.textContent = inactiveMenuLabel(inactive);", 'inactiveBtn.textContent = "标记为不活跃";'),
+    },
+    {
+      field: "dialogs",
+      needle: "标记动作：POST",
+      mutate: (text) => text.replace("    resetToEmptyView();\n", ""),
+    },
+    {
+      field: "sessions",
+      needle: "切回自动复活",
+      mutate: (text) => text.replace("await postWorkspaceInactive(revivePath, false).catch(() => {});", ""),
+    },
+    {
+      field: "runFold",
+      needle: "几何贴左缘",
+      mutate: (text) => text.replace("row.style.top = `${Math.round(boxRect.top - appRect.top + boxRect.height / 2)}px`;", "row.style.top = `${Math.round(boxRect.top - appRect.top)}px`;"),
+    },
+    {
+      field: "runFold",
+      needle: "可见性 = 最后一轮存在",
+      mutate: (text) => text.replace("if (btn.hidden !== !visible) btn.hidden = !visible;", "btn.hidden = false;"),
+    },
+    {
+      field: "runFold",
+      needle: "点击原子折叠当前轮全部过程组",
+      mutate: (text) => text.replace("    rememberFold(el.dataset.key, false);\n", ""),
+    },
+    {
+      field: "foldMemory",
+      needle: "本轮后续新流式块不得自动重开",
+      mutate: (text) => text.replace("  if (runCollapsed && !touched) return false;\n", ""),
+    },
+    {
+      field: "checkIntents",
+      needle: "真源门",
+      mutate: (text) => text.replace('"I-5": "left×center"', '"I-5": "bottom×start"'),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(UX_R1_BASE[control.field]);
+    const applied = mutated !== UX_R1_BASE[control.field];
+    const results = uxR1Checks({ ...UX_R1_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：mobile-ux-r1 ${control.needle}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
 }
 
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");

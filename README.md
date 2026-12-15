@@ -340,6 +340,7 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
   `auto_switch`/handoff-watch）。
 - `at` 与 `every` 同时写、`windowMinutes` 越界、`at`/cron 格式坏 ⇒ 配置错误，`pi-hub boot` 退出 2。
 - 手工验证：`pi-hub boot --dry-run --json --tick schedule`（不写状态、不 spawn）。
+- **不活跃工作区**：`POST /v1/workspaces/inactive {path,inactive}` 可把工作区标记为不活跃（持久化在 `~/.config/pi-hub/workspaces-inactive.json`，`GET /v1/workspaces` 每行多一个 `inactive` 布尔）；标为不活跃时会停掉该工作区 live 会话（只 stop 不删文件），`pi-hub boot` 对其 `skip reason=inactive`。
 
 ### 统计与配额：`limits` / `quota`（今日累计 kickoff 与今日成本）
 

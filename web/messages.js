@@ -16,7 +16,7 @@ import {
 // 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
 // web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
-import { blockFoldKey, rememberFold, resolveFoldOpen } from "./fold-memory.js";
+import { blockFoldKey, rememberFold, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
 // 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
 // 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
 import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
@@ -26,6 +26,8 @@ import { syncUserAttachments } from "./attachments.js";
 // 2026-12-14（PLAN web-scroll-anchor-r1）：阅读锚 / 折叠补偿的决策与测量住叶子模块 scroll-anchor.js，
 // 这里只在「内容真的变了」的两个入口包一层：patchItem 前的记锚、toggle 的开合（bindFoldToggles）。
 import { beginAnchorBatch, beginAnchorWrite, bindReadAnchor, compensateFold, endAnchorBatch } from "./scroll-anchor.js";
+// mobile-ux-r1 F2：I-5「收起本轮」侧边 pill 的显隐/折叠动作住叶子模块 run-fold.js（messages.js 只按渲染帧刷新）。
+import { bindRunFold, refreshRunFoldRow } from "./run-fold.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -141,17 +143,6 @@ function setKindText(item, kind, text) {
   }
   if (!value) return; // 没有内容就不建空块
   upsertTextBlock(item, kind, kind === "thinking" ? 0 : 1, value);
-}
-
-/**
- * 程序化改 `details.open` 也会派发 toggle 事件（且是异步的）——不隔离的话
- * 「流式中自动展开」会被当成用户手动展开，之后永远收不起来。
- * 用 dataset.auto 标记一次，由 messages 上的 toggle 捕获监听器消掉。
- */
-function setDetailsOpen(el, open) {
-  if (el.open === open) return;
-  el.dataset.auto = "1";
-  el.open = open;
 }
 
 /**
@@ -386,6 +377,7 @@ export function removeItem(item) {
   if (index >= 0) state.items.splice(index, 1);
   item?.el?.remove();
   scheduleProgress();
+  refreshRunFoldRow();
 }
 
 /** 流式增量节流（X3，与安卓 deltaFlushMs=80 同值）：80ms 内只重渲一次；终止事件走 flushPatch 立即落屏。 */
@@ -594,6 +586,7 @@ export function patchItem(item) {
   if (!renderOverride) progressInvalidate();
   if (item.role === "user") {
     patchUserItem(item);
+    refreshRunFoldRow();
     return;
   }
   // 块顺序 = 数据顺序（index 升序、同 index 按到达序 seq）。文本聚合也从块算，只有一处真源。
@@ -626,6 +619,7 @@ export function patchItem(item) {
     refs.meta.textContent = "";
     refs.meta.classList.remove("turn-usage");
   }
+  refreshRunFoldRow();
 }
 
 /**
@@ -707,12 +701,14 @@ export function renderMessages({ keepScroll = false } = {}) {
     box.append(empty);
     progressInvalidate();
     drawProgress();
+    refreshRunFoldRow();
     return;
   }
   // 先离屏拼好再一次性插入：逐条 append 会让每条消息各触发一次布局，
   // 60 条历史在低端机/公网上就是肉眼可见的卡顿。
   renderItemsInto(box, state.items);
   syncTurnActions();
+  refreshRunFoldRow();
   // 渲染项整批换了（item 对象全新建）：刻度与窗口块失效，按新的 scrollHeight 重画
   progressInvalidate();
   drawProgress();
@@ -792,9 +788,12 @@ export function bindMessages() {
       rememberFold(block.dataset.foldKey || block.dataset.key || "", block.open);
       compensateFold(block); // R3：过程组开合按高度变化补一笔（其它折叠元素不量 before，自然是 0）
       refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() });
+      refreshRunFoldRow();
     },
     true,
   );
   // R1/R3 的启动接线：关掉浏览器自带的 scroll anchoring + 在 click 捕获阶段量折叠前的高度
   bindReadAnchor($("messages"));
+  /* intent:I-5 */
+  bindRunFold();
 }

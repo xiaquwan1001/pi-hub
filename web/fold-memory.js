@@ -5,6 +5,8 @@
 import { foldOpenFor } from "./model-view.js";
 
 const memory = new Map();
+/** 本轮被「收起本轮」整轮折叠过的 turnKey（后续新流式块不得自动重开，直到用户手动展开/切会话）。 */
+const collapsedRuns = new Set();
 
 export function rememberFold(key, open) {
   if (!key) return;
@@ -20,6 +22,29 @@ export function recallFold(key) {
 
 export function clearFoldMemory() {
   memory.clear();
+  collapsedRuns.clear();
+}
+
+/** 记住「这一轮已被整轮收起」：本轮后续新建的过程组默认折叠（除非用户手动点开）。 */
+export function markRunCollapsed(turnKey) {
+  if (turnKey) collapsedRuns.add(String(turnKey));
+}
+
+/** 这一轮是否被整轮收起过（paintGroupOpen 读它决定新组默认关）。 */
+export function isRunCollapsed(turnKey) {
+  return Boolean(turnKey) && collapsedRuns.has(String(turnKey));
+}
+
+/**
+ * 程序化改 `details.open` 的唯一入口：先打 `dataset.auto` 标记再改 open。
+ * 程序化改动也会异步派发 toggle 事件，不隔离会被当成用户手动开合。
+ * 返回这次是否真的改了 open（已经相等时不动，也不打标记）。
+ */
+export function setDetailsOpen(el, open) {
+  if (!el || el.open === open) return false;
+  el.dataset.auto = "1";
+  el.open = open;
+  return true;
 }
 
 /** 渲染项 + 块 → 稳定折叠键（tool callId 优先；其余 = 条目身份 + 块下标）。 */
@@ -34,10 +59,12 @@ export function blockFoldKey(item, block) {
 
 /**
  * 开合态解析：记忆优先于 auto（用户意图永久有效），未命中走原口径 `foldOpenFor`；
- * 显式「收起全部过程」`foldedAll` 仍是最高优先级（否则收起全部会被旧记忆顶开）。
+ * 显式「收起全部过程」`foldedAll` 仍是最高优先级（否则收起全部会被旧记忆顶开）；
+ * `runCollapsed`（本轮被「收起本轮」整轮折叠过）⇒ 新组默认关、流式也不重开（用户手动点过除外）。
  */
-export function resolveFoldOpen(key, { foldedAll = false, touched = false, auto = false } = {}) {
+export function resolveFoldOpen(key, { foldedAll = false, touched = false, auto = false, runCollapsed = false } = {}) {
   const remembered = recallFold(key);
   if (remembered !== null && !foldedAll) return remembered;
+  if (runCollapsed && !touched) return false;
   return foldOpenFor({ foldedAll, touched, auto });
 }

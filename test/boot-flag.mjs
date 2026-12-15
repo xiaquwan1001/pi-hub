@@ -136,11 +136,26 @@ await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，boot/admin/registr
   }
 });
 
-await check("boot CLI 发 boot:true，对「无回显」与「attached」各留 warn，且两者都不产生 skip", () => {
+await check("boot CLI 只在无 prompt 时发 boot:true，对「无回显」与「attached」各留 warn，且两者都不产生 skip", () => {
   // 2026-12-09 修：boot 的 CLI 主体早已从 bin/pi-hub.mjs 挪到 src/cli/boot.mjs（命令面收敛），
   // 旧写法按 `if (command === "boot")` 切片 → 切出空串（恒 FAIL）。按现在的落点读文件。
+  //
+  // median-boot-forensics-r1 §2-1：有 prompt 的条目**不带** boot 位（否则 boot-brief 先起轮 ⇒
+  // 随后 POST prompt 撞 409 prompt_rejected）。静态断言 + 阴性控制：把条件去掉改回无条件 boot:true 必红。
   const body = read("src/cli/boot.mjs");
-  assert.match(body, /\n\s+boot: true,/);
+  const hasConditionalBootFlag = (src) => /\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/.test(src);
+  const hasStrayBootFlag = (src) => /\bboot:\s*true\b/.test(
+    src
+      .replace(/\/\/[^\n]*/g, "")
+      .replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/g, ""),
+  );
+  assert.equal(hasConditionalBootFlag(body), true, "缺 `...(prompt ? {} : { boot: true })`：有 prompt 时仍会发 boot:true");
+  assert.equal(hasStrayBootFlag(body), false, "除条件式外不得出现无条件 boot: true（追加一行也会必红）");
+  assert.equal(
+    hasConditionalBootFlag(body.replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/, "boot: true,")),
+    false,
+    "阴性控制：无条件 boot:true 必须判红",
+  );
   assert.match(body, /boot_env=unsupported/);
   assert.match(body, /boot_env=attached/);
   // 两条 warn 分支只 emit，不 push skipped / 不设 skipAllReason
@@ -151,10 +166,10 @@ await check("boot CLI 发 boot:true，对「无回显」与「attached」各留 
   }
 });
 
-await check("配置里带 prompt 时会 warn 双投（用户口径：不拒绝）", () => {
+await check("旧的 prompt_and_boot_flag 双投 warn 已按新口径删除（有 prompt 不再发 boot 位，不再双投）", () => {
   const body = read("src/cli/boot.mjs");
-  assert.match(body, /prompt_and_boot_flag/);
-  assert.match(body, /const withPrompt = config\.sessions\.filter\(\(s\) => s\.enabled && s\.prompt\)/);
+  assert.equal(body.includes("prompt_and_boot_flag"), false, "旧双投 warn 应已删除（新口径：有 prompt 不带 boot:true）");
+  assert.equal(/const withPrompt = config\.sessions\.filter\(\(s\) => s\.enabled && s\.prompt\)/.test(body), false);
 });
 
 console.log(failures === 0 ? "BOOT-FLAG: OK" : `BOOT-FLAG: ${failures} failure(s)`);

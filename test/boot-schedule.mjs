@@ -342,6 +342,35 @@ checkEq("常量：默认 window=10 / 范围 1-120 / 补跑上界 23h", [DEFAULT_
     }).decisions.map((d) => d.action),
     ["open"],
   );
+
+  // median-boot-forensics-r1：one-shot at 条目 open 成功但 prompt 被拒 ⇒ 调用方把去重时间写进 runs；
+  // 下一 tick（+5 分钟）必须 ran_recently（不再 spawn 第二个同名会话）。
+  checkEq(
+    "at 条目 prompt_rejected 已落 runs ⇒ 下一 5 分钟 tick 判 ran_recently（阴性控制：不写 runs 会判 open）",
+    [
+      planBootSessions({ ...base, tick: "schedule", nowMs: atMs + 5 * 60_000, lastRun: new Map([["/sched|schedule", atMs + 2 * 60_000]]) }).decisions.map((d) => d.reason),
+      planBootSessions({ ...base, tick: "schedule", nowMs: atMs + 5 * 60_000, lastRun: new Map() }).decisions.map((d) => d.action),
+    ],
+    [["ran_recently"], ["open"]],
+  );
+  // every 条目 prompt 被拒不写 runs ⇒ 下一次 cron 命中仍可再试
+  checkEq(
+    "every 条目 prompt 被拒后下次命中仍可再试（lastRun 空 ⇒ open）",
+    planBootSessions({
+      ...base,
+      tick: "schedule",
+      nowMs: atMs,
+      sessions: [{ ...sessions[1], at: null, every: "0 9 * * *" }],
+      lastRun: new Map(),
+    }).decisions.map((d) => d.action),
+    ["open"],
+  );
+  // 不活跃工作区：schedule 条目同样 skip reason=inactive
+  checkEq(
+    "inactive 工作区的 schedule 条目（at 到点）⇒ skip reason=inactive",
+    planBootSessions({ ...base, tick: "schedule", nowMs: atMs, inactive: new Set(["/sched/"]) }).decisions.map((d) => [d.action, d.reason]),
+    [["skip", "inactive"]],
+  );
 }
 
 console.log(failures === 0 ? "BOOT-SCHEDULE: OK" : `BOOT-SCHEDULE: ${failures} failure(s)`);

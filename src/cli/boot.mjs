@@ -191,6 +191,12 @@ export async function run(ctx) {
     costByCwd = measured.byCwd;
     costInfo = { costUsd: measured.costUsd, sessions: measured.sessions, unreadable: measured.unreadable };
   }
+  // 工作区「不活跃」标记（mobile-ux-r1 契约 A）：与 boot-sessions.json 同目录；读坏/缺文件按空集合，
+  // 不阻断 boot。
+  const inactiveFile = cfgFlag
+    ? path.join(path.dirname(path.resolve(cfgFlag)), boot.INACTIVE_FILE)
+    : boot.inactiveStatePath(CONFIG_DIR);
+  const inactive = boot.readInactiveWorkspaces(inactiveFile);
   // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 3），与 registry.open 同一口径。
   const plan = boot.planBootSessions({
     sessions: config.sessions,
@@ -201,6 +207,7 @@ export async function run(ctx) {
     lastRun,
     kickoffs: tally,
     costByCwd,
+    inactive,
   });
 
   let opened = [];
@@ -212,17 +219,11 @@ export async function run(ctx) {
       emit(`BOOT skip cwd=${entry.realCwd} reason=${skipAllReason}`);
     }
   } else {
-    // 配置里还留着 prompt ⇒ hub 会额外发一条 prompt，与插件首轮简报形成**双投**（插件无法检测）。
-    // 用户口径（2026-12-08）：prompt 维持全空、临时写了只 warn，所以这里不拒绝、只提醒。
-    const withPrompt = config.sessions.filter((s) => s.enabled && s.prompt);
-    if (withPrompt.length) {
-      emit(`BOOT warn prompt_and_boot_flag 条目=${withPrompt.length}（prompt 会与 boot-brief 简报双投；建议保持 prompt 为空）`);
-    }
     const result = await boot.executeBoot({
       decisions: plan.decisions,
       dryRun,
       log: emit,
-      openSession: async ({ cwd, name, model }) => {
+      openSession: async ({ cwd, name, model, prompt }) => {
         const res = await hubApi(
           ctx,
           "POST",
@@ -231,8 +232,10 @@ export async function run(ctx) {
             cwd,
             ...(name ? { name } : {}),
             ...(model ? { model } : {}),
-            // 开机拉起：让 hub 给子进程加 `PI_HUB_BOOT=1`（会话内 boot-brief 插件据此注入首轮简报）。
-            boot: true,
+            // 只在无 prompt（!decision.prompt）时带 boot:true：让 hub 给子进程加 `PI_HUB_BOOT=1`，
+            // 会话内 boot-brief 插件据此注入首轮简报；有 prompt 的条目还带 boot 位会与简报双投
+            // （brief 先起轮 ⇒ 随后 POST /prompt 撞 409 prompt_rejected，median-boot-forensics-r1 根因①）。
+            ...(prompt ? {} : { boot: true }),
           },
           // 服务端要真 spawn pi 并等 ready 才应答（实测 5–6 s，内存紧时更久）。缺省的 5 s 会让
           // 每次都判成 open_failed，而会话其实已经建起来了：boot-state 不记账（去重/配额失效）。
@@ -250,6 +253,11 @@ export async function run(ctx) {
       },
       promptSession: async (id, text) => {
         const res = await hubApi(ctx, "POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text });
+        if (!res.ok) throw apiError(res.data, res.status);
+      },
+      stopSession: async (id) => {
+        // 与 DELETE /v1/sessions/:id（不带 delete=1）同一路径：只停子进程，不删会话文件。
+        const res = await hubApi(ctx, "DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
         if (!res.ok) throw apiError(res.data, res.status);
       },
     });
@@ -270,7 +278,15 @@ export async function run(ctx) {
   }
 
   // 去重状态：只在真的 `BOOT ok` 后写（SKIP 不写）；--dry-run 不写；写失败只一行 warn，不改退出码。
-  if (!dryRun && opened.length) {
+  // 例外（median-boot-forensics-r1）：one-shot `at` 条目 open 成功但 prompt 最终被拒 ⇒ 该 at 已触发，
+  // 写 runs 去重避免下一个 5 分钟 tick 反复 spawn；**不**计入 days kickoff 成功数（不是成功拉起）。
+  // `every` 条目下次命中仍可再试（不写 runs）。
+  const promptFailedAtEntries = skipped.filter((entry) => {
+    if (!entry.promptFailed || !entry.openedId) return false;
+    const item = config.sessions[entry.index] ?? {};
+    return Boolean(item.at);
+  });
+  if (!dryRun && (opened.length || promptFailedAtEntries.length)) {
     const runs = new Map(lastRun);
     const stamp = Date.now();
     let days = ledger.days;
@@ -279,6 +295,9 @@ export async function run(ctx) {
       runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
       // 日计数：每成功拉起一次 +1（`--dry-run` 不记；SKIP 不记）。
       days = boot.recordKickoff(days, entry.realCwd, new Date(stamp));
+    }
+    for (const entry of promptFailedAtEntries) {
+      runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
     }
     try {
       boot.writeBootState(stateFile, runs, { days });

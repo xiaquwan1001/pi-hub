@@ -10,7 +10,7 @@
 
 import { groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
 // web-fix-r2 P7b：折叠态记忆优先于 auto（显式「收起全部过程」仍最高），键 = group.dataset.key。
-import { resolveFoldOpen } from "./fold-memory.js";
+import { isRunCollapsed, resolveFoldOpen } from "./fold-memory.js";
 // R3 展开/折叠补偿（PLAN web-scroll-anchor-r1）：before 快照与「收起全部过程」的标记都在叶子模块里。
 import { noteFoldBefore } from "./scroll-anchor.js";
 
@@ -55,6 +55,7 @@ function paintGroupOpen(state) {
     foldedAll,
     touched: refs.group.dataset.touched === "1",
     auto: Boolean(streaming),
+    runCollapsed: Boolean(state.runCollapsed),
   });
   if (open === null || refs.group.open === open) return;
   if (foldedAll) noteFoldBefore(refs.group);
@@ -200,6 +201,7 @@ export function placeTurnProcess(item, hooks) {
   };
 
   const streaming = turn.items.some((it) => it.streaming);
+  const runCollapsed = isRunCollapsed(turn.key);
   const hosts = new Map(); // 组 key → 本轮宿主 item
   const seen = new Set();
   for (const entry of groupProcessBlocks(flat, { turnKey: turn.key, ownerOf: (block) => ownerOf.get(block) ?? null })) {
@@ -222,7 +224,7 @@ export function placeTurnProcess(item, hooks) {
       place(group.refs.body, blockEl(entry.blocks[i]));
       if (entry.items[i] === item) patchBlock(item, entry.blocks[i]);
     }
-    const state = { entry, streaming, foldedAll, setDetailsOpen, refs: group.refs };
+    const state = { entry, streaming, foldedAll, runCollapsed, setDetailsOpen, refs: group.refs };
     groupState.set(group.el, state);
     paintGroupOpen(state);
     paintGroupLabel(state);

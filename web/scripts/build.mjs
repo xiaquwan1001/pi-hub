@@ -263,15 +263,17 @@ const USAGE = `用法: node web/scripts/build.mjs [选项]
 
   --src <dir>   源目录（默认 web/ 自己）
   --out <dir>   产物目录（默认 web/dist）
+  --write       显式写盘（默认行为；与 --check 同给时 --check 优先）
   --check       临时目录重建并与 --out 逐字节比对；漂移或缺失退出 1
   --quiet       成功时不打印摘要
   -h, --help    打印本帮助`;
 
 function parseArgs(argv) {
-  const opts = { src: DEFAULT_SRC, out: DEFAULT_OUT, check: false, quiet: false };
+  const opts = { src: DEFAULT_SRC, out: DEFAULT_OUT, check: false, write: false, quiet: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--check") opts.check = true;
+    else if (arg === "--write") opts.write = true;
     else if (arg === "--quiet") opts.quiet = true;
     else if (arg === "-h" || arg === "--help") {
       console.log(USAGE);

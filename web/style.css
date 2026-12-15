@@ -1544,6 +1544,33 @@ body.creating-session .group-new {
   margin-right: auto;
 }
 
+/* 「收起本轮」侧边浮动 pill（client-intent-r1 I-5；mobile-ux-r1 F2 槽位 left × center）：
+   行容器零高 + pointer-events:none + position:absolute（相对 .app 内容列，**禁 fixed**），
+   `.run-fold` 胶囊自身 pointer-events:auto。left:0 贴消息区左缘，top 由 run-fold.js#positionRunFoldRow
+   按消息区实测中线写入（垂直居中）；不占纵向空间、避开右侧进度条与顶部 I-1 / 底部 I-2 槽。
+   非激活态（当前轮无展开过程组）胶囊 hidden 即不渲染。 */
+.run-fold-row {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 13;
+}
+
+.run-fold-row[hidden] {
+  display: none;
+}
+
+.run-fold {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
 /* ---------- 会话右侧进度条（chat-scroll-r2 lane W） ---------- */
 /*
  * 常驻 3px 半透明轨道 + 可见范围窗口块；按下/拖动变 6px，轮首刻度只在 hover/拖动时显示。
@@ -2245,6 +2272,40 @@ body.creating-session .group-new {
 
 /* 折叠＝整块不占高度（不是 visibility/高度动画），列表无缝缩短 */
 .session-group[hidden] {
+  display: none;
+}
+
+/* 工作区「已标记不活跃」折叠段（mobile-ux-r1 契约 A）：段头逐字「已标记不活跃（N）」，
+   默认收起（本屏态，不写 localStorage）；搜索非空时由 drawer.js 强制展开。 */
+.inactive-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  padding: 10px 6px 4px;
+  cursor: pointer;
+}
+
+.inactive-toggle::before {
+  content: "▸";
+  display: inline-block;
+  flex: none;
+  font-size: 9px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.inactive-toggle[aria-expanded="true"]::before {
+  transform: rotate(90deg);
+}
+
+.inactive-groups[hidden] {
   display: none;
 }
 

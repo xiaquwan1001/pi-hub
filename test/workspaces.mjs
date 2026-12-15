@@ -159,6 +159,17 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
     JSON.stringify(byPath));
 }
 
+// ---- inactive 标记：只增字段，inactive 行仍留在列表里 ----
+{
+  const rows = [row("/w", iso(1)), row("/x", iso(2))];
+  const out = aggregateWorkspaces(rows, [], { inactive: new Set(["/w/"]) });
+  const byPath = Object.fromEntries(out.workspaces.map((w) => [w.path, w]));
+  check("inactive 入参同样归一化：/w/ 命中 /w（仍是两行、total 不变）",
+    out.workspaces.length === 2 && byPath["/w"].inactive === true && byPath["/x"].inactive === false, JSON.stringify(out.workspaces));
+  const none = aggregateWorkspaces(rows, []);
+  check("不传 inactive 时所有行 inactive=false", none.workspaces.every((w) => w.inactive === false), JSON.stringify(none.workspaces));
+}
+
 // ============================================================
 // 3. HTTP 层（真 server，127.0.0.1:0）
 // ============================================================
@@ -205,9 +216,11 @@ try {
     check("GET /v1/workspaces → 200", res.status === 200, JSON.stringify(body).slice(0, 160));
     check("响应形状 {workspaces,total,truncated}", Array.isArray(body.workspaces) && typeof body.total === "number" && body.truncated === false,
       JSON.stringify(Object.keys(body)));
-    check("行字段恰好 {path,name,sessions,live,lastUsedAt}（不多不少）",
-      body.workspaces.every((w) => Object.keys(w).sort().join(",") === "lastUsedAt,live,name,path,sessions"),
+    check("行字段恰好 {path,name,sessions,live,lastUsedAt,inactive}（不多不少）",
+      body.workspaces.every((w) => Object.keys(w).sort().join(",") === "inactive,lastUsedAt,live,name,path,sessions"),
       JSON.stringify(body.workspaces[0]));
+    check("未标记时每行 inactive=false（缺省布尔，不是 undefined）",
+      body.workspaces.every((w) => w.inactive === false), JSON.stringify(body.workspaces.map((w) => w.inactive)));
     check("HTTP 层也把 `/tmp/ws-a/` 与 `/tmp/ws-a` 合成一组（sessions=2）",
       body.workspaces.filter((w) => w.path === "/tmp/ws-a").length === 1
         && body.workspaces.find((w) => w.path === "/tmp/ws-a")?.sessions === 2,

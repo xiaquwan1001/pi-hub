@@ -9,6 +9,12 @@ import {
   firstRunGuide,
   hasOlderSessions,
   jumpOldestVisibility,
+  collapseRunVisibility,
+  lastTurnItems,
+  workspaceIsInactive,
+  inactiveSectionTitle,
+  inactiveMenuLabel,
+  inactiveWorkspaceGroups,
   foldOpenFor,
   formatContextWindow,
   formatDuration,
@@ -1341,6 +1347,132 @@ if (SELFTEST) {
   check("workspaceHitGroups：坏入参不抛（workspaces 非数组 / 条目缺 path）",
     workspaceHitGroups(null, "x", []).length === 0 && workspaceHitGroups([{}, { path: null }], "x", []).length === 0);
   check("workspaceHitGroups：名字命中（路径不带 needle）也算", workspaceHitGroups([{ path: "/w/abc", name: "netease" }], "netease", []).length === 1);
+}
+
+// ---------- mobile-ux-r1：工作区「不活跃」纯函数（契约 A）+ 「收起本轮」（契约 B） ----------
+/**
+ * 工作区不活跃 + 收起本轮可见性/最后一轮的纯函数矩阵（接受任意实现，`--selftest` 换旧形状必红）。
+ */
+function uxPureChecks(impl, sink) {
+  const { workspaceIsInactive: isInactive, inactiveSectionTitle: sectionTitle, inactiveMenuLabel: menuLabel, inactiveWorkspaceGroups: extraGroups, lastTurnItems: lastTurn, collapseRunVisibility: visibility } = impl;
+  const ws = [
+    { path: "/w/a/", sessions: 3, live: 0, lastUsedAt: "2026-12-14T00:00:00Z", inactive: true },
+    { path: "/w/b", sessions: 2, live: 1, lastUsedAt: null, inactive: false },
+    { path: "/w/c", sessions: 1, live: 0, lastUsedAt: null },
+  ];
+  sink(
+    "workspaceIsInactive：inactive:true 命中且路径归一（/w/a/ == /w/a）",
+    isInactive(ws, "/w/a") === true && isInactive(ws, "/w/a/") === true,
+  );
+  sink(
+    "workspaceIsInactive：inactive:false / 缺字段（旧服务端）一律 false（不隐藏）",
+    isInactive(ws, "/w/b") === false && isInactive(ws, "/w/c") === false && isInactive(ws, "/w/missing") === false,
+  );
+  sink(
+    "workspaceIsInactive：空路径/坏入参不抛",
+    isInactive(null, "/w/a") === false && isInactive(ws, "") === false && isInactive(ws, null) === false,
+  );
+  sink(
+    "inactiveSectionTitle：逐字「已标记不活跃（N）」",
+    sectionTitle(3) === "已标记不活跃（3）" && sectionTitle(0) === "已标记不活跃（0）" && sectionTitle("x") === "已标记不活跃（0）",
+  );
+  sink(
+    "inactiveMenuLabel：未标记 / 已标记两态文案",
+    menuLabel(false) === "标记为不活跃" && menuLabel(true) === "取消不活跃标记",
+  );
+  const extra = extraGroups(ws, ["/w/b"]);
+  sink(
+    "inactiveWorkspaceGroups：只收 inactive:true 且跳过已有路径；只带组头（rows=[]）",
+    extra.length === 1 && extra[0].path === "/w/a" && extra[0].rows.length === 0 && extra[0].sessions === 3,
+  );
+  sink(
+    "inactiveWorkspaceGroups：坏入参不抛",
+    extraGroups(null, []).length === 0 && extraGroups([{}, { path: null, inactive: true }], []).length === 0,
+  );
+  const u0 = { role: "user", key: "u0" };
+  const a0 = { role: "assistant", key: "a0" };
+  const u1 = { role: "user", key: "u1" };
+  const a1 = { role: "assistant", key: "a1" };
+  const last = lastTurn([u0, a0, u1, a1]);
+  sink("lastTurnItems：从最后一个 user 起到末尾（上一轮不进）", last.length === 2 && last[0] === u1 && last[1] === a1);
+  sink(
+    "lastTurnItems：无 user / 空会话 / 坏入参",
+    lastTurn([]).length === 0 && lastTurn(null).length === 0 && lastTurn([a0]).length === 1 && lastTurn([a0])[0] === a0,
+  );
+  sink(
+    "collapseRunVisibility：任一展开组 ⇒ 显示（含流式自动展开）；全关/无组/空 ⇒ 隐藏",
+    visibility([{ open: false }, { open: true }]) === true
+      && visibility([{ open: false }]) === false
+      && visibility([]) === false
+      && visibility(null) === false,
+  );
+}
+uxPureChecks(
+  { workspaceIsInactive, inactiveSectionTitle, inactiveMenuLabel, inactiveWorkspaceGroups, lastTurnItems, collapseRunVisibility },
+  check,
+);
+
+/** 折叠态 runCollapsed 矩阵（接受任意实现，`--selftest` 换旧形状必红）。 */
+function uxRunFoldChecks(impl, sink) {
+  const { resolve, mark, is, clear, remember } = impl;
+  clear();
+  remember("grp:t1:0", true);
+  sink("resolveFoldOpen：本轮已被收起时，用户点开过的组仍保持用户记忆（open=true）", resolve("grp:t1:0", { runCollapsed: true, auto: true }) === true);
+  sink("resolveFoldOpen：本轮已被收起时，新流式组（无记忆/touched）不得自动重开（false）", resolve("grp:t1:1", { runCollapsed: true, auto: true }) === false);
+  sink("resolveFoldOpen：runCollapsed 不覆盖用户手动 touched 的组", resolve("grp:t1:2", { runCollapsed: true, touched: true, auto: true }) === null);
+  sink("resolveFoldOpen：未标记 runCollapsed 时维持原口径（流式 auto 展开）", resolve("grp:t2:0", { auto: true }) === true);
+  mark("u1");
+  const marked = is("u1") === true;
+  clear();
+  sink("markRunCollapsed / isRunCollapsed：记本轮 key，clearFoldMemory 清空", marked && is("u1") === false);
+}
+{
+  const fold = await import("../web/fold-memory.js");
+  uxRunFoldChecks(
+    { resolve: fold.resolveFoldOpen, mark: fold.markRunCollapsed, is: fold.isRunCollapsed, clear: fold.clearFoldMemory, remember: fold.rememberFold },
+    check,
+  );
+
+  if (SELFTEST) {
+    const legacy = {
+      workspaceIsInactive: (workspaces, rawPath) =>
+        (Array.isArray(workspaces) ? workspaces : []).some((w) => normalizeWorkspacePath(w?.path) === normalizeWorkspacePath(rawPath)),
+      inactiveSectionTitle,
+      inactiveMenuLabel,
+      inactiveWorkspaceGroups,
+      lastTurnItems: (items) => (Array.isArray(items) ? items.slice() : []),
+      collapseRunVisibility: () => true,
+    };
+    const red = [];
+    uxPureChecks(legacy, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const okPure =
+      red.some((name) => name.includes("缺字段（旧服务端）一律 false"))
+      && red.some((name) => name.includes("从最后一个 user 起到末尾"))
+      && red.some((name) => name.includes("任一展开组"));
+    if (!okPure) failures++;
+    console.log(
+      `${okPure ? "PASS" : "FAIL"} SELFTEST 旧形状必红：ux 纯函数（inactive 忽略字段 / lastTurnItems 不切片 / visibility 恒 true；红 ${red.length} 条）`,
+    );
+    const legacyResolve = (key, { foldedAll = false, touched = false, auto = false } = {}) => {
+      const remembered = fold.recallFold(key);
+      if (remembered !== null && !foldedAll) return remembered;
+      return foldOpenFor({ foldedAll, touched, auto });
+    };
+    const redRun = [];
+    uxRunFoldChecks(
+      { resolve: legacyResolve, mark: fold.markRunCollapsed, is: fold.isRunCollapsed, clear: fold.clearFoldMemory, remember: fold.rememberFold },
+      (name, ok) => {
+        if (!ok) redRun.push(name);
+      },
+    );
+    const okRun = redRun.some((name) => name.includes("新流式组（无记忆/touched）不得自动重开"));
+    if (!okRun) failures++;
+    console.log(
+      `${okRun ? "PASS" : "FAIL"} SELFTEST 旧形状必红：resolveFoldOpen 忽略 runCollapsed（新流式组自动重开；红 ${redRun.length} 条）`,
+    );
+  }
 }
 
 // ---------- r7-subagent-panel V1 徽标 / V2 面板（纯函数：文案与降级判定） ----------

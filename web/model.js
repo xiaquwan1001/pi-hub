@@ -734,6 +734,8 @@ export {
   mergeSessionPages,
   hasOlderSessions,
   jumpOldestVisibility,
+  collapseRunVisibility,
+  lastTurnItems,
   rawEntryId,
   oldestEntryId,
   mergeNewestPage,
@@ -781,4 +783,8 @@ export {
   compareWorkspaceGroupsBy,
   compareWorkspaceGroups,
   sortWorkspaceGroups,
+  workspaceIsInactive,
+  inactiveSectionTitle,
+  inactiveMenuLabel,
+  inactiveWorkspaceGroups,
 } from "./workspaces.js";

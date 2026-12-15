@@ -6,10 +6,12 @@ import { captureScrollAnchor, restoreScrollAnchor } from "./timeline.js";
 import {
   applyProcessFolded,
   loadSessions,
+  postWorkspaceInactive,
   processFoldedNow,
   renderDrawer,
   syncProcessFoldLabel,
 } from "./sessions.js";
+import { resetToEmptyView } from "./session-delete.js";
 import { forkSession, renameSession, resetSessionView } from "./actions.js";
 import { autosize, saveDraft } from "./composer.js";
 // 回滚「丢多少条」的纯函数住在 model-view.js；「点击只记意图、发送才 fork」的 pending 态住在
@@ -25,6 +27,7 @@ import {
   resolveRewindItem,
 } from "./rewind-pending.js";
 import {
+  inactiveMenuLabel,
   menuPlacement,
   mergeSessionPages,
   normalizeWorkspacePath,
@@ -32,6 +35,7 @@ import {
   speechText,
   toggleCollapsedGroup,
   turnUsageText,
+  workspaceIsInactive,
 } from "./model.js";
 
 // ---------- 气泡上下文菜单 ----------
@@ -397,6 +401,11 @@ export function toggleGroupMenu(anchor) {
   $("btn-group-toggle").textContent = collapsed ? "展开该组" : "折叠该组";
   // 「未分类」（cwd 空串）不是一个真实工作区：没有可删的 cwd，删除项直接不出
   $("btn-group-delete").hidden = !groupMenuCwd;
+  // 契约 A：未标记时「标记为不活跃」，已标记时「取消不活跃标记」（服务端 inactive 字段为准）
+  const inactive = workspaceIsInactive(state.workspaces, groupMenuCwd);
+  const inactiveBtn = $("btn-group-inactive");
+  inactiveBtn.hidden = !groupMenuCwd;
+  inactiveBtn.textContent = inactiveMenuLabel(inactive);
   openMenuAt(menu, anchor);
 }
 
@@ -494,6 +503,35 @@ export async function deleteWorkspace() {
       ? `已删除 ${done} 个会话，${failed} 个失败（可能被其它进程持锁；工作区未移除）`
       : `已删除 ${done} 个会话（磁盘目录/文件未动）`,
   );
+}
+
+/**
+ * 工作区组头 ⋮ 的「标记为不活跃 / 取消不活跃标记」（mobile-ux-r1 契约 A）：
+ * 1) POST /v1/workspaces/inactive {path, inactive}；
+ * 2) inactive:true 且当前打开的会话属于该工作区 ⇒ 回到空的新会话视图（复用关闭当前会话视图路径，
+ *    不发 DELETE）；
+ * 3) 刷新 /v1/workspaces + /v1/sessions（loadSessions 一次拉两份列表）。
+ */
+export async function toggleWorkspaceInactive() {
+  const cwd = groupMenuCwd;
+  closeAnchoredMenu();
+  if (!cwd) return;
+  const inactive = !workspaceIsInactive(state.workspaces, cwd);
+  try {
+    await postWorkspaceInactive(cwd, inactive);
+  } catch (err) {
+    showError(`标记工作区失败：${err.message}`);
+    return;
+  }
+  const currentPath = normalizeWorkspacePath(
+    state.session?.cwd ?? state.sessions.find((row) => row.id === state.sessionId)?.cwd ?? "",
+  );
+  if (inactive && state.sessionId && currentPath === normalizeWorkspacePath(cwd)) {
+    resetToEmptyView();
+  }
+  await loadSessions().catch(() => {});
+  renderDrawer();
+  toast(inactive ? `已将「${cwd}」标记为不活跃` : `已取消「${cwd}」的不活跃标记`);
 }
 
 export function toggleGroupCollapsed() {
@@ -604,6 +642,7 @@ export function bindDialogs() {
   bindAnchoredMenu();
   // 组头 ⋮ 菜单（与顶栏 ⋯ 同一个 openMenuAt 定位器）
   $("btn-group-toggle").addEventListener("click", toggleGroupCollapsed);
+  $("btn-group-inactive").addEventListener("click", () => toggleWorkspaceInactive());
   $("btn-group-delete").addEventListener("click", () => deleteWorkspace());
   $("scrim").addEventListener("click", closeDrawer);
   // 回滚 pending 的 fork 落在发送时（写时生效）：composer.js 通过这层转调 actions.js#forkSession，

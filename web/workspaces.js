@@ -209,3 +209,62 @@ export function compareWorkspaceGroups(a, b) {
 export function sortWorkspaceGroups(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = {}) {
   return [...(groups ?? [])].sort((a, b) => compareWorkspaceGroupsBy(mode, a, b, ctx));
 }
+
+// ---------- 工作区「不活跃」标记（mobile-ux-r1 契约 A，服务端 `/v1/workspaces.inactive`） ----------
+
+/** 不活跃折叠段的标题前缀（逐字冻结：`已标记不活跃（N）`）。 */
+export const INACTIVE_SECTION_LABEL = "已标记不活跃";
+
+/** 折叠段标题：逐字 `已标记不活跃（N）`，N = 段内工作区数（坏值按 0）。 */
+export function inactiveSectionTitle(count) {
+  const n = Number.isFinite(Number(count)) ? Math.max(0, Math.trunc(Number(count))) : 0;
+  return `${INACTIVE_SECTION_LABEL}（${n}）`;
+}
+
+/** 工作区组头 ⋮ 菜单项文案：未标记时「标记为不活跃」，已标记时「取消不活跃标记」。 */
+export function inactiveMenuLabel(inactive) {
+  return inactive ? "取消不活跃标记" : "标记为不活跃";
+}
+
+/**
+ * 某个工作区（按归一化路径）在 `/v1/workspaces` 里是否被标记为不活跃。
+ * 数据源只信服务端 `inactive` 字段：旧服务端缺该字段 / 非布尔 true ⇒ 一律 false（不崩、不隐藏）。
+ * @param {Array<{path?:string,inactive?:boolean}>} workspaces
+ * @param {string} rawPath
+ */
+export function workspaceIsInactive(workspaces, rawPath) {
+  const path = normalizeWorkspacePath(rawPath);
+  if (!path) return false;
+  for (const w of Array.isArray(workspaces) ? workspaces : []) {
+    if (w?.inactive !== true) continue;
+    if (normalizeWorkspacePath(w?.path) === path) return true;
+  }
+  return false;
+}
+
+/**
+ * 不活跃折叠段里缺会话行的组：`/v1/workspaces` 标了 `inactive:true`、但首屏 `FIRST_PAGE_LIMIT`
+ * 还没载入它任何一条会话的工作区，也要在折叠段里露面（只带组头，数字取服务端口径）。
+ * 形状与 `workspaceHitGroups` 一致（`rows: []`）。
+ * @param {Array<any>} workspaces `/v1/workspaces` 的 `workspaces`
+ * @param {string[]} [existingPaths] 已经有会话行的组路径（去重，避免同一工作区画两遍）
+ */
+export function inactiveWorkspaceGroups(workspaces, existingPaths = []) {
+  const seen = new Set((Array.isArray(existingPaths) ? existingPaths : []).map((p) => normalizeWorkspacePath(p)));
+  const out = [];
+  for (const w of Array.isArray(workspaces) ? workspaces : []) {
+    if (w?.inactive !== true) continue;
+    const path = normalizeWorkspacePath(w?.path);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    out.push({
+      path,
+      cwd: path,
+      rows: [],
+      sessions: Number.isFinite(Number(w?.sessions)) ? Number(w.sessions) : null,
+      live: Number.isFinite(Number(w?.live)) ? Number(w.live) : null,
+      lastUsedAt: typeof w?.lastUsedAt === "string" ? w.lastUsedAt : null,
+    });
+  }
+  return out;
+}

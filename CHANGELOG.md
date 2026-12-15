@@ -5,6 +5,11 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## 未发布（Unreleased）
+
+- **工作区「不活跃」标记**（mobile-ux-r1 契约 A）：新模块 `src/workspace-inactive.mjs`（`~/.config/pi-hub/workspaces-inactive.json`，0600 原子写，读坏降级空表）；`GET /v1/workspaces` 每行只增 `inactive` 布尔；新路由 `POST /v1/workspaces/inactive {path,inactive}`（400 `invalid_path`/`invalid_inactive`，`true` 时停掉该工作区全部 live 会话——只 stop 不删文件、不发 `session_deleted`，回 `{ok,path,inactive,stopped,failed}`）；`pi-hub boot` 判定链在 `disabled` 后、`existsDir` 前 `skip reason=inactive`。
+- **boot prompt 失败不再反复拉起**（median-boot-forensics-r1 §2）：有 `prompt` 的条目建会话不再带 `boot:true`（避免 boot-brief 与 prompt 双投 ⇒ 409 `prompt_rejected`）；`executeBoot` 对同一会话重试 prompt 至多 3 次（退避 500/1000/2000ms），仍失败则停掉本次刚开的会话并返回 `skip reason=prompt_rejected`（带 `openedId`）；one-shot `at` 条目 open 成功但 prompt 被拒也写 `boot-state.json` 的 `runs` 去重（不计当天 kickoff 成功数），避免 5 分钟 tick 重复 spawn。
+
 ## v0.50.0 — 2026-12-15（web：跳转条真悬浮 + 折叠态记忆 + 阅读焦点锚定 + 六报项修复 + update 瘦身）
 
 用户 2026-12-14 报项（计划：`.pi/plans/{web-fix-r2,web-scroll-anchor-r1,cli-update-r1}/PLAN.md`）。

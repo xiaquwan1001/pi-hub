@@ -109,6 +109,15 @@
 
       <main id="messages" class="messages" tabindex="0"></main>
 
+      <!-- 「收起本轮」（client-intent-r1 I-5；mobile-ux-r1 F2 落点搬到侧边）：消息区**左缘垂直居中**的
+           浮动 pill（槽位 left × center，独占）。宿主在 #messages 之后；行容器零高 + pointer-events:none
+           + position:absolute（相对 .app 内容列，不 fixed），pill 自身 pointer-events:auto；不占纵向空间，
+           避开右侧进度条与顶部 I-1 / 底部 I-2 槽。非激活态（当前轮无展开过程组）hidden。 -->
+      <div id="run-fold-row" class="run-fold-row">
+        <!-- intent:I-5 -->
+        <button id="btn-fold-run" class="jump run-fold" type="button" aria-label="收起本轮过程" title="收起本轮过程" hidden>收起本轮</button>
+      </div>
+
       <!--
         会话右侧进度条（chat-scroll-r2 lane W）：纯视觉辅助（aria-hidden），可读性不依赖它。
         容器本身就是右缘 18px 宽的透明命中区，只有在这条竖条内起手才接管手势；
@@ -309,6 +318,9 @@
          必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面会被抽屉（z-index:40）盖住。 -->
     <div id="group-menu" class="menu" hidden>
       <button id="btn-group-toggle" type="button">折叠该组</button>
+      <!-- 工作区「不活跃」标记（mobile-ux-r1 契约 A）：文案由 dialogs.js#toggleGroupMenu 按服务端
+           `/v1/workspaces.inactive` 写成「标记为不活跃 / 取消不活跃标记」；未分类组没有真实 cwd ⇒ hidden。 -->
+      <button id="btn-group-inactive" type="button">标记为不活跃</button>
       <!-- 删除工作区 = 删该 cwd 下全部会话 + 移出入口，不删磁盘目录/文件（对齐安卓 mobile-r14 #4）；
            红字 + 二次确认（数量与「目录未动」写进确认文案）。 -->
       <button id="btn-group-delete" type="button" class="danger">删除工作区</button>

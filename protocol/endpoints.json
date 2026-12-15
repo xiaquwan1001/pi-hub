@@ -364,7 +364,20 @@
         "android"
       ],
       "status": "stable",
-      "summary": "按 POSIX 归一化 cwd 分组的工作区汇总"
+      "summary": "按 POSIX 归一化 cwd 分组的工作区汇总（行只增 inactive 布尔）"
+    },
+    {
+      "id": "workspaces-inactive",
+      "method": "POST",
+      "path": "/v1/workspaces/inactive",
+      "auth": "device",
+      "clients": [
+        "web",
+        "android",
+        "cli"
+      ],
+      "status": "stable",
+      "summary": "工作区不活跃标记 {path,inactive}：写入/删除持久化标记；inactive:true 时停掉该工作区全部 live 会话（只 stop 不删文件）；回 {ok,path,inactive,stopped,failed}"
     },
     {
       "id": "subagents",
@@ -1475,6 +1488,18 @@
       "http": 400,
       "status": "stable",
       "summary": "分页/文件浏览参数不合法"
+    },
+    {
+      "code": "invalid_inactive",
+      "http": 400,
+      "status": "stable",
+      "summary": "工作区不活跃标记的 inactive 不是布尔（POST /v1/workspaces/inactive）"
+    },
+    {
+      "code": "invalid_path",
+      "http": 400,
+      "status": "stable",
+      "summary": "工作区路径不是非空绝对路径（POST /v1/workspaces/inactive）"
     },
     {
       "code": "invalid_max_live",

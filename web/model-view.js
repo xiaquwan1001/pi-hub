@@ -255,6 +255,35 @@ export function jumpOldestVisibility(input = {}, tolerancePx = 24) {
   return top > tol;
 }
 
+/**
+ * 当前会话**最后一轮**的渲染项：最后一个 `user` 项起到末尾（没有 user 时整段算最后一轮；
+ * 空会话 = 空数组）。「收起本轮」只动这一轮（上一轮不能被误折叠）。
+ * @param {Array<any>} items
+ */
+export function lastTurnItems(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  let start = 0;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role === "user") {
+      start = i;
+      break;
+    }
+  }
+  return list.slice(start);
+}
+
+/**
+ * 「收起本轮」的可见性（client-intent-r1 §3.1；mobile-ux-r1 F2 侧边落点）：
+ * 当前会话**最后一轮**只要存在至少一个展开态过程组（流式自动展开也算）就显示 pill，
+ * 全部折叠 / 没有过程组 / 空会话则隐藏。不看流式状态、不写 prefs、不跨会话记忆。
+ * @param {Array<{open?:boolean}>} [groups] 最后一轮的过程组（`<details>` 元素或等价对象）
+ * @returns {boolean}
+ */
+export function collapseRunVisibility(groups) {
+  return (Array.isArray(groups) ? groups : []).some((group) => Boolean(group?.open));
+}
+
 // ---------- 会话历史分页 / 本地缓存（X5，对齐安卓 HistoryPaging.kt） ----------
 
 /** 一条原始历史消息的 `entryId`；缺失/空串算没有（老会话的 live 消息可能没 id）。 */

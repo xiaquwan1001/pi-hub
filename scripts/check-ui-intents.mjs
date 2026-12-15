@@ -28,8 +28,8 @@
  *   源码缺席 —— 本仓单 checkout 或 CI 里没有兄弟仓）。**SKIP 不是 PASS**（规则 30），gate 必须记灰。
  *   `2` = 用法错。
  *
- * `--selftest`：在 `mktemp -d` 的合成树（假 INTENT.md + 假源码）上跑 7 组样本 —— 6 组坏样本必红
- *   （表有码无 / 码有表无 / R1 反向 / R2 同槽两行 / 坏 id 格式 ×2 / I-5 缺落点判据）+ 1 组好样本必绿。
+ * `--selftest`：在 `mktemp -d` 的合成树（假 INTENT.md + 假源码）上跑 8 组坏样本 + 1 组好样本 —— 坏样本必红
+ *   （表有码无 / 码有表无 / R1 反向 / R2 同槽两行 / 坏 id 格式 ×2 / I-5 缺落点判据 / I-5 槽位漂移）+ 1 组好样本必绿。
  *   每组断言**退出码**（同一个 `exitCodeOf`，不是复制的判断），坏样本还断言红在预期判据上，
  *   避免「红是红在别的地方」的假绿。
  *
@@ -67,7 +67,8 @@ const ID_FORMAT = /^I-\d+$/;
 const FROZEN_SLOTS = {
   "I-1": "top×full",
   "I-2": "bottom×full",
-  "I-5": "bottom×start",
+  // mobile-ux-r1 F2：I-5 从 bottom×start 改到左缘垂直居中浮动 pill（槽位漂移仍必红）。
+  "I-5": "left×center",
 };
 /** 必须自带落点判据的折叠意图（T5）。 */
 const R4_IDS = ["I-3", "I-5"];
@@ -341,7 +342,7 @@ export function runCheck(root) {
     if (got !== want) {
       addFail(
         "slot-lock",
-        `${id} 槽位「${row.slot}」规范化后是 ${got}，但 PLAN §2.4 冻结为 ${want}（表漂移 = 两边一起骗，必须红）`,
+        `${id} 槽位「${row.slot}」规范化后是 ${got}，但冻结槽位为 ${want}（表漂移 = 两边一起骗，必须红）`,
       );
     }
   }
@@ -476,7 +477,7 @@ function fixtureMd({ rows, landingLines }) {
 const BASE_ROWS = [
   ["I-1", "`↑ 最早`", "「我要读更早的内容」", "上行", "view（跳转）", "`top` × 整条（非浮动、占位）", "`Ui.kt#MessageList`", "`index.html#jump-oldest-row`"],
   ["I-3", "组头 / 组尾收起", "「这段过程收起来」", "无（消息级）", "content", "组内（组头 + 组尾，不浮动）", "`Ui.kt#ProcessItem`", "`web/process-group.js`"],
-  ["I-5", "「收起本轮」", "「收起这一轮」", "无", "view（跳转+折叠）", "`bottom` × `start`（浮动 pill，独占）", "`Ui.kt#MessageList`", "无（暂不做）"],
+  ["I-5", "「收起本轮」", "「收起这一轮」", "无", "view（跳转+折叠）", "`left` × `center`（浮动 pill，独占）", "`Ui.kt#MessageList`", "无（暂不做）"],
 ];
 
 const BASE_ANDROID = {
@@ -504,7 +505,7 @@ function writeFixture(root, { md, android, web }) {
   }
 }
 
-/** 7 组样本：6 组坏样本必红（各自红在预期判据上）+ 1 组好样本必绿。 */
+/** 8 组样本：7 组坏样本必红（各自红在预期判据上）+ 1 组好样本必绿。 */
 export function selftestCases() {
   const androidNoI5 = { ...BASE_ANDROID, "Ui.kt": BASE_ANDROID["Ui.kt"].replace("// intent:I-5\n", "") };
   return [
@@ -548,9 +549,9 @@ export function selftestCases() {
     },
     {
       name: "R2-two-floating-same-slot",
-      why: "I-5 与新增 I-6 都是 bottom × start 浮动 ⇒ R2 必红",
+      why: "I-5 与新增 I-6 都是 left × center 浮动 ⇒ R2 必红",
       md: fixtureMd({
-        rows: withRow(["I-6", "抽屉列表尾", "「继续往下看」", "无", "view", "`bottom` × `start`（浮动 pill）", "无（登记为不做）", "无（登记为不做）"]),
+        rows: withRow(["I-6", "抽屉列表尾", "「继续往下看」", "无", "view", "`left` × `center`（浮动 pill）", "无（登记为不做）", "无（登记为不做）"]),
       }),
       android: BASE_ANDROID,
       web: BASE_WEB,
@@ -574,6 +575,17 @@ export function selftestCases() {
       web: BASE_WEB,
       expectRc: 1,
       expectCode: "id-format",
+    },
+    {
+      name: "slot-lock-drift",
+      why: "I-5 槽位漂回旧值 bottom × start ⇒ 冻结槽位锁必红（mobile-ux-r1 F2）",
+      md: fixtureMd({
+        rows: BASE_ROWS.map((cells) => (cells[0] === "I-5" ? [...cells.slice(0, 5), "`bottom` × `start`（浮动 pill，独占）", ...cells.slice(6)] : cells)),
+      }),
+      android: BASE_ANDROID,
+      web: BASE_WEB,
+      expectRc: 1,
+      expectCode: "slot-lock",
     },
     {
       name: "R4-missing-landing",
@@ -622,8 +634,10 @@ export function selftest() {
     console.log(`[selftest] FAIL（${bad} 组样本没落在预期退出码）`);
     return false;
   }
+  const cases = selftestCases();
+  const badCount = cases.filter((testCase) => testCase.expectRc !== 0).length;
   console.log(
-    `[selftest] PASS（${selftestCases().length} 组样本全部落在预期退出码：7 组坏样本红（覆盖 PLAN §1 L2 的 6 类）、1 组好样本绿）`,
+    `[selftest] PASS（${cases.length} 组样本全部落在预期退出码：${badCount} 组坏样本红、${cases.length - badCount} 组好样本绿）`,
   );
   return true;
 }

@@ -71,11 +71,18 @@ function clampLimit(limit) {
  *
  * @param {Array<{cwd?:string|null, updatedAt?:string|null, updatedAtMs?:number|null}>} rows 全量会话行
  * @param {Array<{cwd?:string|null, lastActivity?:string|null, lastActivityMs?:number|null}>} liveRows `registry.list()` 快照
- * @param {{limit?:number}} [opts]
- * @returns {{workspaces:Array<{path:string,name:string,sessions:number,live:number,lastUsedAt:string|null}>, total:number, truncated:boolean}}
+ * @param {{limit?:number, inactive?:Set<string>}} [opts]
+ *   `inactive` = 被标记不活跃的归一化路径（缺省空表）；命中的行 `inactive:true`，**仍留在列表里**
+ *   （客户端负责收进折叠段，服务端不隐藏）。
+ * @returns {{workspaces:Array<{path:string,name:string,sessions:number,live:number,lastUsedAt:string|null,inactive:boolean}>, total:number, truncated:boolean}}
  */
-export function aggregateWorkspaces(rows, liveRows, { limit = 500 } = {}) {
+export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = new Set() } = {}) {
   const cap = clampLimit(limit);
+  const inactiveKeys = new Set();
+  for (const raw of inactive instanceof Set ? inactive : Array.isArray(inactive) ? inactive : []) {
+    const normalized = normalizeWorkspacePath(raw);
+    if (normalized) inactiveKeys.add(normalized);
+  }
   /** @type {Map<string, {path:string,name:string,sessions:number,live:number,lastUsedMs:number}>} */
   const groups = new Map();
   const groupFor = (workspacePath) => {
@@ -116,6 +123,7 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500 } = {}) {
     sessions: g.sessions,
     live: g.live,
     lastUsedAt: g.lastUsedMs > 0 ? new Date(g.lastUsedMs).toISOString() : null,
+    inactive: inactiveKeys.has(g.path),
   }));
   return { workspaces, total, truncated: total > workspaces.length };
 }

@@ -27,7 +27,12 @@ import {
   workspaceSortLabel,
   workspaceSortModeOf,
 } from "./model.js";
-import { workspaceHitGroups } from "./workspaces.js";
+import {
+  inactiveSectionTitle,
+  inactiveWorkspaceGroups,
+  workspaceHitGroups,
+  workspaceIsInactive,
+} from "./workspaces.js";
 // dispatch-r9 R1：`olderBannerVisible` 是分页提示行的显隐判据（纯函数）。
 // 直连叶子模块而不是经 model.js 转出 —— model.js 已顶 800 行模块门（见 web-modules S2）。
 import { olderBannerVisible } from "./model-view.js";
@@ -386,6 +391,9 @@ function releasePointerPress() {
   setTimeout(renderDrawer, 0);
 }
 
+/** 抽屉「已标记不活跃」折叠段的本屏展开态：默认收起，不写长期 prefs；搜索非空时强制展开。 */
+let inactiveSectionExpanded = false;
+
 export function renderDrawer() {
   if (pointerPressed) {
     renderDeferred = true;
@@ -397,13 +405,6 @@ export function renderDrawer() {
   const needle = state.search.trim().toLowerCase();
   // 命中判据只有一份（`searchRowMatches`）：补拉页的「新增命中」计数必须与这里同口径。
   const filtered = needle ? state.sessions.filter((s) => searchRowMatches(s, needle)) : state.sessions;
-
-  if (!filtered.length && !needle) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "还没有会话，下面新建一个";
-    list.append(empty);
-  }
 
   let groupIndex = 0;
   // home 从 cwd 里认（对齐安卓 guessHome）：网页拿不到服务端 home，认不出来就按原路径画
@@ -428,13 +429,36 @@ export function renderDrawer() {
   const workspaceHits = searching
     ? workspaceHitGroups(state.workspaces, needle, sessionGroups.map((g) => g.path))
     : [];
-  if (!filtered.length && !workspaceHits.length) {
+  // 契约 A（mobile-ux-r1）：服务端 `inactive==true` 的工作区收进折叠段，普通分组里不再出现；
+  // 数据源只信服务端字段（旧服务端缺该字段 ⇒ 全按 false，不崩、不隐藏）。
+  const splitByInactive = (groups) => {
+    const active = [];
+    const inactive = [];
+    for (const group of groups) {
+      if (workspaceIsInactive(state.workspaces, group.path)) inactive.push(group);
+      else active.push(group);
+    }
+    return { active, inactive };
+  };
+  const splitSessions = splitByInactive(sessionGroups);
+  const splitHits = splitByInactive(workspaceHits);
+  const activeGroups = [...splitSessions.active, ...splitHits.active];
+  const inactiveGroups = [...splitSessions.inactive, ...splitHits.inactive];
+  // 非搜索态：首屏还没载入会话的 inactive 工作区也要在折叠段露面（组头数字取服务端 /v1/workspaces 口径）。
+  if (!searching) {
+    for (const group of inactiveWorkspaceGroups(state.workspaces, sessionGroups.map((g) => g.path))) {
+      inactiveGroups.push(group);
+    }
+    inactiveGroups.splice(0, inactiveGroups.length, ...sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx));
+  }
+  const inactiveTotal = inactiveGroups.length;
+  if (!filtered.length && !activeGroups.length && !inactiveTotal) {
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = needle ? "没有匹配的会话" : "还没有会话，下面新建一个";
     list.append(empty);
   }
-  for (const group of [...sessionGroups, ...workspaceHits]) {
+  const renderGroup = (group, host) => {
     visiblePaths.push(group.path);
     // 分组头可折叠（R8-F3）：状态按 cwd 存 localStorage，刷新后保持；「未分类」组同权
     // （它的 cwd 是空串，`workspaceHeader("")` 给「(未知工作区)」占位文案）。
@@ -490,7 +514,7 @@ export function renderDrawer() {
     more.title = `${groupName} 更多操作`;
     more.setAttribute("aria-label", `${groupName} 更多操作`);
     head.append(toggle, add, more);
-    list.append(head);
+    host.append(head);
 
     const rows = document.createElement("div");
     rows.className = "session-group";
@@ -508,7 +532,7 @@ export function renderDrawer() {
       store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
       applyCollapsed(state.collapsedGroups.includes(group.cwd));
     });
-    list.append(rows);
+    host.append(rows);
 
     // 预览分档（W1）：`total` 用本地 rows.length（本组实际能显示的行），与服务端的组头总数不是一个口径；
     // active = 当前会话就在这一组（「未分类」组永远不是 active，对齐安卓 `isNotBlank()` 短路）。
@@ -586,6 +610,28 @@ export function renderDrawer() {
       all.textContent = `显示全部 ${group.rows.length} 个会话`;
       rows.append(all);
     }
+  };
+  for (const group of activeGroups) renderGroup(group, list);
+  if (inactiveTotal) {
+    // 默认收起（本屏态，不写 localStorage）；搜索非空时强制展开且可被搜到（契约 A）。
+    const expanded = searching || inactiveSectionExpanded;
+    const sectionHead = document.createElement("button");
+    sectionHead.type = "button";
+    sectionHead.className = "inactive-toggle";
+    sectionHead.dataset.role = "inactive-toggle";
+    sectionHead.setAttribute("aria-expanded", expanded ? "true" : "false");
+    sectionHead.textContent = inactiveSectionTitle(inactiveTotal);
+    sectionHead.addEventListener("click", () => {
+      // 搜索态强制展开（与安卓 Ui.kt 搜索守卫同口径）：点段头不改显示，不做无效重画。
+      if (!searching) inactiveSectionExpanded = !inactiveSectionExpanded;
+      renderDrawer();
+    });
+    list.append(sectionHead);
+    const sectionBody = document.createElement("div");
+    sectionBody.className = "inactive-groups";
+    sectionBody.hidden = !expanded;
+    list.append(sectionBody);
+    for (const group of inactiveGroups) renderGroup(group, sectionBody);
   }
   // ui-r18 T3：记下本次组序，下次渲染作为三档的「上一版相对位置」（新组不插队）。
   // 搜索态不记：否则搜索一次就把「上一版组序」压成命中子集，清空搜索后组序会抖。

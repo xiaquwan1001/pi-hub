@@ -37,6 +37,8 @@ import {
   workspaceSortModeOf,
   nextWorkspaceSortMode,
 } from "./model.js";
+import { workspaceIsInactive } from "./workspaces.js";
+import { refreshRunFoldRow } from "./run-fold.js";
 import {
   applyWorkspaceSortButton,
   bindDrawerList,
@@ -150,6 +152,16 @@ export async function loadSessions({ older = false } = {}) {
       renderDrawer();
     }
   }
+}
+
+/**
+ * POST /v1/workspaces/inactive {path, inactive}（mobile-ux-r1 契约 A）：
+ * 标记不活跃（服务端停掉该工作区 live 会话、不删文件）或取消标记；path 先归一化。
+ */
+export async function postWorkspaceInactive(path, inactive) {
+  const normalized = normalizeWorkspacePath(path);
+  if (!normalized) throw new Error("缺少工作区路径");
+  return api("/v1/workspaces/inactive", { method: "POST", body: { path: normalized, inactive: Boolean(inactive) } });
 }
 
 /**
@@ -335,6 +347,13 @@ export async function openSession(id) {
   // ui-r18 T3（X7）：切会话 = 一次客户端交互 ⇒ 把该会话的工作区提到交互顺序最前。
   const row = state.sessions.find((r) => r.id === id);
   if (row?.cwd) state.recentWorkspaces = touchRecentWorkspace(state.recentWorkspaces, normalizeWorkspacePath(row.cwd));
+  // 契约 A：打开/切换到被标记不活跃的工作区会话 = 原生「切换会话 = 重新活跃」：
+  // 先 POST inactive:false 再按原路径打开（失败不阻断打开；刷新列表随后台回来把该组放回普通分组）。
+  const revivePath = normalizeWorkspacePath(row?.cwd ?? "");
+  if (revivePath && workspaceIsInactive(state.workspaces, revivePath)) {
+    await postWorkspaceInactive(revivePath, false).catch(() => {});
+    loadSessions().catch(() => {});
+  }
   // 抽屉里没有这一行（刚建的空会话被隐藏 / 还没落盘）：消息落地后重拉一次列表（见 user_message）
   state.sessionRowMissing = !state.sessions.some((row) => row.id === id);
   // 草稿换成这条会话的副本（F7）：先把上一个键的输入落盘，再载入这里（新建的会话是空草稿）
@@ -378,6 +397,7 @@ export async function openSession(id) {
   refreshSubagents({ force: true });
   $("messages").textContent = "";
   renderHistoryMore();
+  refreshRunFoldRow();
   closeDrawer();
   store(STORE_KEYS.session, id);
   // 打开即已读（对齐安卓）：抽屉里这条的蓝点立刻消失

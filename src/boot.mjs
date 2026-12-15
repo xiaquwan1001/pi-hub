@@ -32,6 +32,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { resumeSkipReason } from "./admin.mjs";
+import { normalizeWorkspacePath } from "./workspaces.mjs";
+import { INACTIVE_FILE, readInactiveState } from "./workspace-inactive.mjs";
+
+export { INACTIVE_FILE };
 
 export const BOOT_CONFIG_VERSION = 1;
 export const BOOT_CONFIG_FILE = "boot-sessions.json";
@@ -73,6 +77,19 @@ export class BootConfigError extends Error {
 
 export function bootConfigPath(configDir) {
   return path.join(configDir, BOOT_CONFIG_FILE);
+}
+
+/** 工作区不活跃标记文件（与 `boot-sessions.json` 同目录）。 */
+export function inactiveStatePath(configDir) {
+  return path.join(configDir, INACTIVE_FILE);
+}
+
+/**
+ * 读不活跃标记，返回归一化路径集合（`planBootSessions` 的 `inactive` 入参）。
+ * 文件不存在 / 读坏 / JSON 坏 → 空集合（不阻断 boot）。
+ */
+export function readInactiveWorkspaces(file) {
+  return new Set(readInactiveState(file).inactive.keys());
 }
 
 /** realpath 失败（目录不在、权限）就退回 path.resolve：判定用的是「同一条路径」而不是磁盘事实。 */
@@ -571,6 +588,7 @@ export function latestActivityByCwd(rows = [], { realpath = realpathSafe } = {})
  *   costByCwd 今日已花成本 USD：`Map<string, number>`（key = realpath；没读数就不放这个 key）
  *   quotaDate 配额所属日期（只用于落在 decision 里方便查账；缺省取 nowMs 的本地日期）
  *   existsDir / realpath  注入点（测试不碰真实磁盘）
+ *   inactive  被标记不活跃的工作区归一化路径（Set<string>）；判定链在 `disabled` 之后、`existsDir` 之前命中即 skip("inactive")
  *
  * 配额在判定链里的位置：`expired` 之后、`too_many_live` 之前 —— 已经在跑的会话报 `live` 更准确，
  * 而全局上限只是排队问题，日配额是本项目自己的硬上限（先报硬上限）。
@@ -587,7 +605,13 @@ export function planBootSessions({
   lastRun = new Map(),
   kickoffs = new Map(),
   costByCwd = new Map(),
+  inactive = new Set(),
 } = {}) {
+  const inactiveKeys = new Set();
+  for (const raw of inactive instanceof Set ? inactive : Array.isArray(inactive) ? inactive : []) {
+    const normalized = normalizeWorkspacePath(raw);
+    if (normalized) inactiveKeys.add(normalized);
+  }
   const liveKeys = new Set();
   for (const row of live) {
     if (typeof row?.cwd === "string" && row.cwd) liveKeys.add(realpath(row.cwd));
@@ -625,6 +649,12 @@ export function planBootSessions({
     }
     if (!item.enabled) {
       skip("disabled");
+      continue;
+    }
+    // 用户主动标记不活跃的工作区：开机/预约都不拉起（mobile-ux-r1 契约 A）。
+    // 放在 enabled 之后、existsDir 之前：禁用项仍报 disabled；不活跃项不再花 IO 去 existsSync。
+    if (inactiveKeys.has(normalizeWorkspacePath(item.cwd))) {
+      skip("inactive");
       continue;
     }
     if (!existsDir(item.cwd)) {
@@ -686,17 +716,35 @@ function promptFailureReason(err) {
   return openFailureReason(err);
 }
 
+/** prompt 失败时的重试退避（最多重试 3 次，总等待 3.5 s < 4 s）；sleep 可注入以便单测不真等。 */
+export const PROMPT_RETRY_DELAYS = [500, 1000, 2000];
+
 /**
  * 执行判定结果。`openSession` / `promptSession` 注入（CLI 传 HTTP 调用，测试传假实现）。
  *
+ * median-boot-forensics-r1：prompt 失败不再直接 continue —— 同一会话重试至多 3 次
+ * （`PROMPT_RETRY_DELAYS`），仍失败则调 `stopSession(id)` 停掉本次刚开的会话并返回
+ * `skip reason=prompt_rejected`（带 `openedId` / `promptFailed:true`，调用方据此为 one-shot
+ * `at` 条目落 runs 去重，避免下一个 5 分钟 tick 反复 spawn）。
+ *
  * @param {object} opts
  *   decisions        `planBootSessions().decisions`
- *   openSession      `async ({cwd,name,model}) => ({id})`
+ *   openSession      `async ({cwd,name,model,prompt}) => ({id})`
  *   promptSession    `async (id, text) => void`
+ *   stopSession      `async (id) => void`：停掉本次刚开的会话（不删文件；CLI 传 `DELETE /v1/sessions/:id`）
+ *   sleep            `async (ms) => void`：重试退避（默认真 setTimeout；测试注入假实现）
  *   log              `(line:string) => void`：一行一条，单位是 journal 的原始行
  *   dryRun           true = 一条都不真开，只按判定打日志
  */
-export async function executeBoot({ decisions = [], openSession, promptSession, log = () => {}, dryRun = false } = {}) {
+export async function executeBoot({
+  decisions = [],
+  openSession,
+  promptSession,
+  stopSession = async () => {},
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log = () => {},
+  dryRun = false,
+} = {}) {
   const opened = [];
   const skipped = [];
   for (const decision of decisions) {
@@ -714,7 +762,7 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
     }
     let session;
     try {
-      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model });
+      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model, prompt: decision.prompt });
     } catch (err) {
       const reason = openFailureReason(err);
       skipped.push({ ...decision, action: "skip", reason });
@@ -730,12 +778,26 @@ export async function executeBoot({ decisions = [], openSession, promptSession, 
         log(`BOOT skip cwd=${decision.realCwd} reason=open_failed`);
         continue;
       }
-      try {
-        await promptSession(id, decision.prompt);
-        promptSent = true;
-      } catch (err) {
-        const reason = promptFailureReason(err);
-        skipped.push({ ...decision, action: "skip", reason, id });
+      let lastErr = null;
+      for (let attempt = 0; attempt <= PROMPT_RETRY_DELAYS.length; attempt++) {
+        try {
+          await promptSession(id, decision.prompt);
+          promptSent = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < PROMPT_RETRY_DELAYS.length) await sleep(PROMPT_RETRY_DELAYS[attempt]);
+        }
+      }
+      if (!promptSent) {
+        const reason = promptFailureReason(lastErr);
+        // 停掉本次刚开的会话：否则它占着 live 位（且按旧指针空转），直到 idle 被 reap。
+        try {
+          await stopSession(id);
+        } catch (err) {
+          log(`BOOT warn stop_failed id=${id} err=${err?.message ?? err}`);
+        }
+        skipped.push({ ...decision, action: "skip", reason, id, openedId: id, promptFailed: true });
         log(`BOOT skip cwd=${decision.realCwd} reason=${reason}`);
         continue;
       }
