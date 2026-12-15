@@ -158,10 +158,13 @@ export function workspacePageSlice(workspaces, limit = WORKSPACE_PAGE_SIZE, nowM
   return { visible, hidden, dormantHidden };
 }
 
-/** 一级横幅文案（逐字：`加载更早工作区（不活跃 N 个）`；坏值按 0）。 */
+/**
+ * 一级横幅文案：`n > 0` 逐字 `加载更早工作区（不活跃 N 个）`；
+ * 0（或坏值按 0）不带「不活跃 0 个」后缀，只显示 `加载更早工作区`。
+ */
 export function workspaceOlderLabel(dormantCount) {
   const n = Number.isFinite(Number(dormantCount)) ? Math.max(0, Math.trunc(Number(dormantCount))) : 0;
-  return `加载更早工作区（不活跃 ${n} 个）`;
+  return n > 0 ? `加载更早工作区（不活跃 ${n} 个）` : "加载更早工作区";
 }
 
 /** 工作区是否还有更早（`/v1/workspaces` 的 total/truncated 与已放下的条数对比）。 */

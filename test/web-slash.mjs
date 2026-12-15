@@ -30,7 +30,7 @@ const COMMANDS = [
   { name: "compact", aliases: [], usage: "/compact [instructions]", description: "压缩上下文", source: "builtin", supported: true, hint: null },
   { name: "export", aliases: [], usage: "/export", description: "导出会话", source: "builtin", supported: true, hint: null },
   { name: "help", aliases: [], usage: "/help", description: "列出内置命令", source: "builtin", supported: true, hint: null },
-  { name: "tree", aliases: [], usage: "/tree", description: "会话树", source: "builtin", supported: false, hint: "网页/手机暂无树视图" },
+  { name: "tree", aliases: [], usage: "/tree <entryId>", description: "回到指定用户消息之前（同会话原地换叶）", source: "builtin", supported: true, hint: null },
   { name: "share", aliases: [], usage: "/share", description: "分享", source: "builtin", supported: false, hint: "用导出/分享" },
   { name: "skill:review", description: "审代码", source: "skill", sourceInfo: { path: "/x" } },
   { name: "my-template", description: null, source: "prompt", sourceInfo: null },
@@ -57,8 +57,9 @@ check(
 // ---------- 路由决策 ----------
 const routeOf = (text, cmds = COMMANDS) => nativeSlashRoute(text, cmds);
 check("supported → kind=command", routeOf("/compact 只保留结论")?.kind === "command");
-check("unsupported → kind=unsupported", routeOf("/tree")?.kind === "unsupported");
-check("老服务端（命令表为空）→ null，行为不回归", routeOf("/compact", []) === null && routeOf("/tree", []) === null);
+check("tree（原地换叶）→ kind=command", routeOf("/tree u2")?.kind === "command");
+check("unsupported → kind=unsupported", routeOf("/share")?.kind === "unsupported");
+check("老服务端（命令表为空）→ null，行为不回归", routeOf("/compact", []) === null && routeOf("/tree u2", []) === null);
 check("只有扩展项的表（老 hub 形状）→ null", routeOf("/skill:review", [COMMANDS[6]]) === null);
 check("普通文本 → null", routeOf("正常的一句话") === null);
 checkWithBadSample(
@@ -72,7 +73,7 @@ checkWithBadSample(
 const names = (list) => list.map((c) => c.name).join(",");
 check(
   "候选不含 unsupported（扩展命令仍在候选里）",
-  names(slashCandidates(COMMANDS, "")) === "model,compact,export,help,skill:review,my-template",
+  names(slashCandidates(COMMANDS, "")) === "model,compact,export,help,tree,skill:review,my-template",
   names(slashCandidates(COMMANDS, "")),
 );
 check("候选按前缀/子串过滤", names(slashCandidates(COMMANDS, "co")) === "compact");
@@ -92,7 +93,7 @@ check("来源文案：其它 source 原样", slashSourceLabel("skill") === "skil
   const text = nativeHelpText(COMMANDS);
   check(
     "/help 只列 supported 并带 usage",
-    text.includes("/model [provider/model]") && text.includes("/help") && !text.includes("/tree"),
+    text.includes("/model [provider/model]") && text.includes("/help") && text.includes("/tree <entryId>") && !text.includes("/share"),
     text.split("\n").slice(0, 2).join(" | "),
   );
   check("老服务端 /空表 → 可读兜底", nativeHelpText([]).includes("升级"));

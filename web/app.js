@@ -105,12 +105,13 @@ export function handleEvent(ev) {
     }
     case "settled": {
       sessions.noteCurrentRead();
+      // P0：会话级流式态先落地，本轮过程组才能在 settled 这一帧收敛（不在下一帧补折）。
+      composer.setStreamingUi(false);
       const item = messages.lastAssistant();
       if (item) {
         item.streaming = false;
         messages.patchItem(item);
       }
-      composer.setStreamingUi(false);
       // 空轮收口（abort/没有 assistant_message）只到这里：必须在这里同步一次操作行，
       // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
       messages.syncTurnActions();

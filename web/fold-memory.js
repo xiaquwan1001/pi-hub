@@ -7,6 +7,8 @@ import { foldOpenFor } from "./model-view.js";
 const memory = new Map();
 /** 本轮被「收起本轮」整轮折叠过的 turnKey（后续新流式块不得自动重开，直到用户手动展开/切会话）。 */
 const collapsedRuns = new Set();
+/** 已自动展开过一次的思考块/工具卡 key（P1 闩锁，对齐安卓 autoExpandedOnce）：跑完/定稿不再自动收起。 */
+const autoShown = new Set();
 
 export function rememberFold(key, open) {
   if (!key) return;
@@ -23,6 +25,23 @@ export function recallFold(key) {
 export function clearFoldMemory() {
   memory.clear();
   collapsedRuns.clear();
+  autoShown.clear();
+}
+
+/** 记下「这块已经因自动口径（流式/运行中）展开过」：之后完成事件到来也不再自动收。 */
+export function markAutoShown(key) {
+  if (key) autoShown.add(String(key));
+}
+
+/** 这块是否已经自动展开过一次（跑完/定稿时保持展开闩锁）。 */
+export function wasAutoShown(key) {
+  return Boolean(key) && autoShown.has(String(key));
+}
+
+/** 闩锁一步到位：`active` 为真时记下并返回 true；之后即使 `active` 变假也返回 true（不再自动收）。 */
+export function latchAutoShown(key, active) {
+  if (active) markAutoShown(key);
+  return Boolean(active) || wasAutoShown(key);
 }
 
 /** 记住「这一轮已被整轮收起」：本轮后续新建的过程组默认折叠（除非用户手动点开）。 */

@@ -40,7 +40,7 @@ import {
 // dispatch-r9 R1 / dispatch-r11 W2：`olderBannerVisible` 是一级提示行的显隐判据（纯函数）；
 // 组内三态判据 `groupPageOf/groupHasOlderSessions` 同属分页纯函数面。
 // 直连叶子模块而不是经 model.js 转出 —— model.js 已顶 800 行模块门（见 web-modules S2）。
-import { groupHasOlderSessions, groupPageOf, olderBannerVisible } from "./model-view.js";
+import { groupHasOlderSessions, groupOlderLabel, groupPageOf, olderBannerVisible } from "./model-view.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层（会话生命周期 / 动作 / 弹层）的模块里，
 // 静态 import 会成环，改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -495,7 +495,17 @@ export function renderDrawer() {
     // 组头数字口径 = 服务端 `sessions`（磁盘行数）或该组 cwd 分页返回的 total；接口不可达才退回本地行数。
     // 两者不混用、不相加（`sessions + live` 会双计在跑的已落盘会话）。
     const page = groupPageOf(state.groupPages, group.cwd);
-    const groupTotal = page.total !== null ? page.total : group.sessions ?? group.rows.length;
+    // `groupServiceTotal` 保留「服务端计数未知」（= null），给组尾文案区分假计数；
+    // `groupTotal` 仅给组头数字用，未知时退回本地行数（旧口径）。
+    const groupServiceTotal =
+      page.total !== null
+        ? page.total
+        : group.sessions === null || group.sessions === undefined
+          ? null
+          : Number.isFinite(Number(group.sessions))
+            ? Number(group.sessions)
+            : null;
+    const groupTotal = groupServiceTotal !== null ? groupServiceTotal : group.sessions ?? group.rows.length;
     const { name: groupName, path: groupPath } = workspaceHeader(group.cwd, home);
     const head = document.createElement("div");
     head.className = "group-title";
@@ -644,7 +654,7 @@ export function renderDrawer() {
       all.textContent = groupOlder
         ? page.loading
           ? "加载中…"
-          : `加载更早会话（${group.rows.length}/${groupTotal}）`
+          : groupOlderLabel(group.rows.length, groupServiceTotal)
         : `显示全部 ${group.rows.length} 个会话`;
       rows.append(all);
     }

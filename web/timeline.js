@@ -683,10 +683,9 @@ export async function loadOlderHistory() {
   }
 }
 
-/** 重画历史但保留流式/live 追加项（用户上翻时可能在生成），并可用 keepScroll 保住阅读位置。 */
-export function renderHistoryPreservingLive({ keepScroll = false } = {}) {
-  const live = state.items.filter((it) => it.live);
-  state.items = historyToItems(state.historyRaw).concat(live);
+/** 重画历史但保留流式/live 追加项（用户上翻时可能在生成），并可用 keepScroll 保住阅读位置；`keepLive=false`：回滚刷新时连 live 旧项一并丢弃。 */
+export function renderHistoryPreservingLive({ keepScroll = false, keepLive = true } = {}) {
+  state.items = historyToItems(state.historyRaw).concat(keepLive ? state.items.filter((it) => it.live) : []);
   renderMessages({ keepScroll });
 }
 

@@ -246,7 +246,10 @@ function isEmptyMeta(meta) {
  */
 export function readFilePreview(file) {
   try {
-    return parseHead(readHead(file)).preview ?? null;
+    // 与 readHistory 同源解析（按树活动路径取首条 user 消息）：老线性文件结果与 parseHead 一致，
+    // 树文件不会把旁支上的 user 消息当成标题（与列表 preview 的 parseHead 口径相比，这里更严格）。
+    const first = readHistory(file).find((m) => m.role === "user" && typeof m.text === "string" && m.text.trim());
+    return first ? first.text.trim().slice(0, PREVIEW_MAX) : null;
   } catch {
     return null;
   }
@@ -605,26 +608,83 @@ export function resetHistoryCache() {
 }
 
 /**
- * 会话文件正文（整段或头/尾窗口）→ 规整历史（`readHistory` 与 `readHistoryWindowed` 共用）。
- * 半行/坏行一律丢弃：窗口从行中间切进来时首尾行必然不完整。
- * @param {string} text
+ * 树活动路径：从 `leafId` 沿 `parentId` 回溯到根（root-first）。
+ * 环/缺父安全：遇到已访问 id 或父节点缺失即停（不抛、不死循环）。
+ * 同时服务两处：S2 文件历史读取（leaf = 最后一条非 session 条目）与 `/tree` 锚点校验（leafId 来自 pi）。
+ * @param {any[]} entries 条目列表（get_entries 或文件记录，append 顺序）
+ * @param {string|null|undefined} leafId
  * @returns {any[]}
  */
-function parseHistoryText(text) {
+export function activeEntryPath(entries, leafId) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (leafId === null || leafId === undefined) return [];
+  const byId = new Map();
+  for (const entry of list) {
+    if (typeof entry?.id === "string" && entry.id) byId.set(entry.id, entry);
+  }
+  const path = [];
+  const seen = new Set();
+  let cur = byId.get(String(leafId)) ?? null;
+  while (cur && typeof cur.id === "string" && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    path.push(cur);
+    const parentId = cur.parentId;
+    if (typeof parentId !== "string" || !parentId) break;
+    cur = byId.get(parentId) ?? null;
+  }
+  return path.reverse();
+}
+
+/** 文本 → JSON 记录数组（半行/坏行一律丢弃：窗口从行中间切进来时首尾行必然不完整）。 */
+function parseRecords(text) {
+  const records = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // 半行丢弃
+    }
+  }
+  return records;
+}
+
+/**
+ * 活动路径上的记录（S2 树语义）：
+ * - 文件里**有** `parentId` 字段（pi v2/v3 树；session 头行除外）⇒ leaf = 最后一条非 session 记录，
+ *   沿 `parentId` 回溯到根，只保留这条活动路径（旁支/被放弃分支不进历史）；
+ *   环/缺父/leaf 缺 id 一律安全退化（回溯到断点即停；完全无可用 leaf 时退回原顺序）。
+ * - **完全没有** `parentId` 的旧文件/夹具保持线性旧行为（向后兼容）。
+ * @param {any[]} records
+ * @returns {any[]}
+ */
+function activeHistoryRecords(records) {
+  const hasTree = records.some(
+    (rec) => rec && typeof rec === "object" && rec.type !== "session" && Object.prototype.hasOwnProperty.call(rec, "parentId"),
+  );
+  if (!hasTree) return records;
+  let leaf = null;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    if (rec && typeof rec === "object" && rec.type !== "session") {
+      leaf = rec;
+      break;
+    }
+  }
+  if (!leaf || typeof leaf.id !== "string" || !leaf.id) return records;
+  const path = activeEntryPath(records, leaf.id);
+  return path.length ? path : records;
+}
+
+/** 活动记录 → 规整历史（`turnIndex/messageIndex` 按传入路径顺序重算，与 live 口径一致）。 */
+function messagesFromRecords(records) {
   const out = [];
   // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant。
   // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
   let turnIndex = 0;
   let messageIndex = 0;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue; // 半行丢弃
-    }
-    if (rec.type !== "message") continue;
+  for (const rec of records) {
+    if (rec?.type !== "message") continue;
     const m = rec.message;
     if (!m) continue;
     if (m.role === "user") turnIndex += 1;
@@ -670,6 +730,30 @@ function parseHistoryText(text) {
   }
   return out;
 }
+
+/**
+ * live 条目列表 + leafId → 活动路径上的规整历史（与 `parseHistoryText` 同口径，只是 leaf 由调用方给出）。
+ * 用于 `GET /v1/sessions/:id/history`：`/tree` 换叶只改 pi 内存 leaf、不追加条目，文件口径读到的仍是旧分支；
+ * `get_entries` 的 entries+leafId 才是换叶后的活动树。leafId 缺失或路径为空 ⇒ `[]`（调用方据此回落文件口径）。
+ * @param {any[]} entries
+ * @param {string|null|undefined} leafId
+ * @returns {any[]}
+ */
+export function activeHistoryMessages(entries, leafId) {
+  const path = activeEntryPath(entries, leafId);
+  return path.length ? messagesFromRecords(path) : [];
+}
+
+/**
+ * 会话文件正文（整段或头/尾窗口）→ 规整历史（`readHistory` 与 `readHistoryWindowed` 共用）。
+ * 树文件按活动路径输出（见 `activeHistoryRecords`）；无 `parentId` 的旧文件线性不变。
+ * @param {string} text
+ * @returns {any[]}
+ */
+function parseHistoryText(text) {
+  return messagesFromRecords(activeHistoryRecords(parseRecords(text)));
+}
+
 /**
  * 会话文件 → 历史消息 + 「是否只读到窗口」。
  *
@@ -677,6 +761,9 @@ function parseHistoryText(text) {
  * 沿用 `readFileMeta` 已经用过的那对常量（`HEAD_RETRY_BYTES` + `TAIL_RETRY_BYTES`，各 1 MB）
  * 当扫描上限——文件在头+尾窗口内就整份解析（与 `readHistory` 一致），超了只解析头尾两窗并置
  * `truncated:true`，由客户端标注「旧刻度缺失」。不另造魔数，也不静默把中段刻度说成全量。
+ *
+ * 树文件窗口口径：头尾两窗的记录合并后仍按 `activeHistoryRecords` 取活动路径（旁支不冒充活动路径）；
+ * 路径跨过被省略的中段时只能给出窗口内可验证的那段（不猜），并如实 `truncated:true`。
  * @param {string} file
  * @returns {{messages:any[], truncated:boolean}}
  */
@@ -690,9 +777,10 @@ export function readHistoryWindowed(file) {
   if (stat.size <= HEAD_RETRY_BYTES + TAIL_RETRY_BYTES) {
     return { messages: readHistory(file), truncated: false };
   }
-  const head = parseHistoryText(readHead(file, HEAD_RETRY_BYTES));
-  const tail = parseHistoryText(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
-  return { messages: [...head, ...tail], truncated: true };
+  const head = parseRecords(readHead(file, HEAD_RETRY_BYTES));
+  const tail = parseRecords(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
+  const messages = messagesFromRecords(activeHistoryRecords([...head, ...tail]));
+  return { messages, truncated: true };
 }
 
 /** 刻度 `preview` 的截断长度：正文首个非空行，40 字够认出是哪一句。 */

@@ -776,8 +776,13 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   const flushBody = app.slice(app.indexOf("function flushPatch"), app.indexOf("/**\n * 每轮回答末尾的直达按键"));
   check("操作行在终止事件后同步（flushPatch 内部调 syncTurnActions）", flushBody.includes("syncTurnActions();"));
   check("操作行按键含 复制/朗读/分叉/回滚/用量", ["copy", "speak", "fork", "rewind", "usage"].every((a) => new RegExp(`act: "${a}"`).test(app)));
-  // 回滚逻辑：从该轮 user 消息分叉并回填输入框（forkSession 已有回填）
-  check("回滚定位到该轮 user 消息（turnUserFor）", /function turnUserFor\(item\)/.test(app) && /await forkSession\(\{ item: userItem \}\)/.test(app));
+  // 回滚逻辑（hub-rewind-tree-r1）：定位到该轮 user 消息，发送时同会话 /tree 换叶（不再 fork 新会话）
+  check(
+    "回滚定位到该轮 user 消息（turnUserFor）并走同会话 rewindSessionAt",
+    /function turnUserFor\(item\)/.test(app) &&
+      /const userItem = resolveRewindItem\(state\.items, entryId\)/.test(app) &&
+      /return await rewindSessionAt\(\{ entryId \}\)/.test(app),
+  );
   // 回滚：写时生效（web-fix-r2 §5.2 方案 A，2026-12-15 用户「点回滚不该立刻回滚」）——
   // 点击只 arm pending（statement 在 rewind-pending.js），流式守卫文案也在那里。
   const rewindSrc = read("web/rewind-pending.js");
@@ -1058,10 +1063,10 @@ function rewindChecks({ app, modelSrc, rewind }) {
         const body = from >= 0 && to > from ? app.slice(from, to) : "";
         return body.length > 0 && !body.includes("window.confirm(") && !body.includes("forkSession(");
       })() &&
-      // chip 文案必须把「之后 N 条（含 M 轮提问）不进新分支」说清
+      // chip 文案必须把「之后 N 条（含 M 轮提问）保留在旧分支（不发送）」说清（同会话回滚语义）
       /export function rewindChipLabel\(pending/.test(rewind) &&
       /之后 \$\{dropped\} 条/.test(rewind) &&
-      /不进新分支/.test(rewind) &&
+      /保留在旧分支（不发送）/.test(rewind) &&
       /export function rewindTurnInfo\(items, userItem\)/.test(modelSrc),
   );
   return results;
@@ -1091,7 +1096,7 @@ if (process.argv.includes("--selftest")) {
       needle: "回滚写时生效",
       mutate: (text) =>
         text.replace(
-          '  const scope = dropped > 0 ? ` · 之后 ${dropped} 条${turns > 0 ? `（含 ${turns} 轮提问）` : ""}不进新分支` : "";',
+          '  const scope = dropped > 0 ? ` · 之后 ${dropped} 条${turns > 0 ? `（含 ${turns} 轮提问）` : ""}保留在旧分支（不发送）` : "";',
           '  const scope = "";',
         ),
     },
@@ -1277,6 +1282,103 @@ if (process.argv.includes("--selftest")) {
       && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })")
       && !messagesSrc.includes('dataset.touched !== "1") setDetailsOpen'),
   );
+
+  // ---------- process-group-fold-r1（P0 组级 + P1 块级闩锁）：源码接线断言 + 阴性控制 ----------
+  // 接受任意一份源文本；`--selftest` 把旧形状换回来（组级直传 / 闩锁拆掉 / settled 顺序倒回）必红。
+  const pgFoldChecks = (src) => {
+    const { pg, modelView, messages, fold, app: appSrc } = src;
+    const results = [];
+    const ok = (name, pass, detail = "") => results.push({ name, pass: Boolean(pass), detail });
+    const settledStart = appSrc.indexOf('case "settled": {');
+    const settledBody = settledStart >= 0 ? appSrc.slice(settledStart, appSrc.indexOf('case "status":', settledStart)) : "";
+    ok(
+      "PG fold P0：组自动开合改走 turnGroupAuto（本轮还在跑，不再直传逐 item streaming）",
+      modelView.includes("export function turnGroupAuto(")
+        && pg.includes('from "./model-view.js"') && pg.includes("turnGroupAuto({")
+        && pg.includes("sessionStreaming: Boolean(hooks?.turnRunning)")
+        && !pg.includes("const streaming = turn.items.some((it) => it.streaming);"),
+    );
+    ok(
+      "PG fold P0：末轮判定 + messages.js 传 turnRunning（子代理只读页恒 false）",
+      pg.includes("isTailTurn") && pg.includes("turnKeyOf(list, list[i]) === turn.key")
+        && messages.includes("turnRunning: renderOverride ? false : Boolean(state.streaming)"),
+    );
+    ok(
+      "PG fold P0：settled 里 setStreamingUi(false) 先于 patchItem（收敛在 settled 那一帧）",
+      settledBody.length > 0
+        && settledBody.includes("composer.setStreamingUi(false);")
+        && settledBody.includes("messages.patchItem(item);")
+        && settledBody.indexOf("composer.setStreamingUi(false);") < settledBody.indexOf("messages.patchItem(item);"),
+    );
+    ok(
+      "PG fold P1：思考块/工具卡 auto 连同闩锁（latchAutoShown，跑完/定稿不自动收）",
+      fold.includes("export function markAutoShown(") && fold.includes("export function wasAutoShown(")
+        && fold.includes("export function latchAutoShown(") && fold.includes("autoShown.clear();")
+        && messages.includes("latchAutoShown, ")
+        && messages.includes("auto: latchAutoShown(thinkKey, Boolean(item.streaming))")
+        && messages.includes('auto: latchAutoShown(cardKey, tool.state === "running")')
+        && !messages.includes("auto: Boolean(item.streaming),")
+        && !messages.includes('auto: tool.state === "running",'),
+    );
+    return results;
+  };
+  const PG_FOLD_BASE = {
+    pg: read("web/process-group.js"),
+    modelView: read("web/model-view.js"),
+    messages: read("web/messages.js"),
+    fold: read("web/fold-memory.js"),
+    app: read("web/app.js"),
+  };
+  for (const result of pgFoldChecks(PG_FOLD_BASE)) check(result.name, result.pass, result.detail);
+  if (process.argv.includes("--selftest")) {
+    const controls = [
+      {
+        field: "pg",
+        needle: "P0：组自动开合改走 turnGroupAuto",
+        label: "a) process-group.js 改回逐 item streaming 直传",
+        mutate: (text) =>
+          text.replace(
+            "  const streaming = turnGroupAuto({\n    hasStreamingItem: turn.items.some((it) => it.streaming),\n    isTailTurn,\n    sessionStreaming: Boolean(hooks?.turnRunning),\n  });",
+            "  const streaming = turn.items.some((it) => it.streaming);",
+          ),
+      },
+      {
+        field: "messages",
+        needle: "P0：末轮判定 + messages.js 传 turnRunning",
+        label: "b) messages.js 不再传 turnRunning",
+        mutate: (text) =>
+          text.replace("turnRunning: renderOverride ? false : Boolean(state.streaming)", "turnRunning: false"),
+      },
+      {
+        field: "messages",
+        needle: "P1：思考块/工具卡 auto 连同闩锁",
+        label: "c) 思考块 auto 改回 Boolean(item.streaming)（闩锁拆掉）",
+        mutate: (text) =>
+          text.replace("auto: latchAutoShown(thinkKey, Boolean(item.streaming)),", "auto: Boolean(item.streaming),"),
+      },
+      {
+        field: "app",
+        needle: "P0：settled 里 setStreamingUi(false) 先于 patchItem",
+        label: "d) app.js settled 的顺序倒回（patchItem 先于 setStreamingUi）",
+        mutate: (text) =>
+          text.replace(
+            "      composer.setStreamingUi(false);\n      const item = messages.lastAssistant();\n      if (item) {\n        item.streaming = false;\n        messages.patchItem(item);\n      }",
+            "      const item = messages.lastAssistant();\n      if (item) {\n        item.streaming = false;\n        messages.patchItem(item);\n      }\n      composer.setStreamingUi(false);",
+          ),
+      },
+    ];
+    for (const control of controls) {
+      const mutated = control.mutate(PG_FOLD_BASE[control.field]);
+      const applied = mutated !== PG_FOLD_BASE[control.field];
+      const red = applied ? pgFoldChecks({ ...PG_FOLD_BASE, [control.field]: mutated }).filter((r) => !r.pass) : [];
+      const pass = applied && red.some((r) => r.name.includes(control.needle));
+      check(
+        `SELFTEST 旧形状必红：PG fold ${control.label}`,
+        pass,
+        applied ? `红 ${red.length} 条：${red.map((r) => r.name).join(" / ") || "无"}` : "替换未命中源码",
+      );
+    }
+  }
 }
 
 // W6-lite 双刻度：user 轮首 + ai 定稿回答，两类样式必须真不同（r5：刻度来自服务端 marks）
@@ -2078,7 +2180,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "messages",
       needle: "五键",
-      mutate: (text) => text.replace('  { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },\n', ""),
+      mutate: (text) => text.replace('  { act: "rewind", label: "回滚", title: "回滚到这一轮之前（同会话回滚，旧分支保留）并把用户原文回填输入框" },\n', ""),
     },
     {
       field: "messages",
@@ -2954,16 +3056,16 @@ if (process.argv.includes("--selftest")) {
 }
 
 
-// ---------- dispatch-r11 W2：缓存口径 + 组内会话分页 + 一级「加载更早工作区」（源码断言 + 3 条阴性控制） ----------
+// ---------- dispatch-r11 W2：缓存口径 + 组内会话分页 + 一级「加载更早工作区」（源码断言 + 阴性控制） ----------
 // 判据契约（PLAN §3 W2）：① 非翻页 loadSessions 用 upsert 合并（不再 state.sessions = incoming）；
-// ② olderBannerDismissed 只在显式刷新/搜索词变清；③ runSearchBackfill 写 searchTotal 不碰 sessionTotal；
+// ② olderBannerDismissed 只在显式刷新/搜索词变清；③ runSearchBackfill 不碰 sessionTotal（死状态 searchTotal 已删）；
 // ④ 读 state.sessionTruncated 进 hasMore 判据；⑤ 组内翻页 loadSessions({older:true,cwd}) + 三态 groupPages；
 // ⑥ 一级横幅 = 「加载更早工作区（不活跃 N 个）」（workspaceTier / workspacePageSlice / workspaceOlderLabel）。
-// 每条断言接受任意一份源文本；`--selftest` 把三种旧形状换回来各跑一遍（必红）。
+// 每条断言接受任意一份源文本；`--selftest` 把旧形状换回来各跑一遍（必红）。
 function w2Checks(src) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
-  const { sessions, drawer, modelView, workspaces, html: h } = src;
+  const { sessions, drawer, modelView, workspaces, state: stateSrc, html: h } = src;
   const bodyOf = (text, signature) => {
     const from = text.indexOf(signature);
     if (from < 0) return "";
@@ -2993,20 +3095,27 @@ function w2Checks(src) {
       searchHandler.includes("state.olderBannerDismissed = false;"),
   );
   check(
-    "W2 searchTotal 与 sessionTotal 分离：runSearchBackfill 写 searchTotal，不写 sessionTotal",
-    backfillBody.length > 0 &&
-      backfillBody.includes("state.searchTotal = Number(data.total)") &&
-      !/state\.sessionTotal\s*=/.test(backfillBody),
+    "W2 搜索补拉不写 sessionTotal（命中 total 不污染全局会话数）",
+    backfillBody.length > 0 && !/state\.sessionTotal\s*=/.test(backfillBody),
+  );
+  check(
+    "P2-1 死状态 searchTotal 已删除（state.js / sessions.js 无残留）",
+    !sessions.includes("searchTotal") && !stateSrc.includes("searchTotal"),
+  );
+  check(
+    "P2-2 state.sessionTruncated 注释留痕：已与 total 交叉闸门、不等于服务端原始 truncated 字段",
+    stateSrc.includes("已与 total 交叉闸门") && stateSrc.includes("不等于服务端原始 `truncated` 字段"),
   );
   check(
     "W2 D4 读 state.sessionTruncated 接入 hasMore：drawer 走 hasOlderSessions(total, loaded, state.sessionTruncated)",
     drawer.includes("hasOlderSessions(state.sessionTotal, state.sessions.length, state.sessionTruncated)"),
   );
   check(
-    "W2 组内会话分页：drawer 组尾走 groupHasOlderSessions + 「加载更早会话（x/y）」按钮（.group-older）",
+    "W2 组内会话分页：drawer 组尾走 groupHasOlderSessions + groupOlderLabel（.group-older；计数未知不带 x/y）",
     drawer.includes("groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder })") &&
       drawer.includes('all.className = groupOlder ? "show-all group-older" : "show-all"') &&
-      drawer.includes("加载更早会话（${group.rows.length}/${groupTotal}）"),
+      drawer.includes("groupOlderLabel(group.rows.length, groupServiceTotal)") &&
+      modelView.includes("export function groupOlderLabel(loaded, total)"),
   );
   check(
     "W2 组内分页接线：loadSessions({older:true,cwd}) → olderSessionsQuery 带 cwd；groupPages 三态落盘/复位",
@@ -3054,6 +3163,7 @@ const W2_BASE = {
   drawer: read("web/drawer.js"),
   modelView: read("web/model-view.js"),
   workspaces: read("web/workspaces.js"),
+  state: read("web/state.js"),
   html,
 };
 for (const result of w2Checks(W2_BASE)) check(result.name, result.ok, result.detail);
@@ -3085,6 +3195,32 @@ if (process.argv.includes("--selftest")) {
         text.replace(
           "const groupOlder = !searching && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder });",
           "const groupOlder = false;",
+        ),
+    },
+    {
+      field: "sessions",
+      needle: "W2 搜索补拉不写 sessionTotal",
+      label: "d) 搜索补拉重新写 state.sessionTotal",
+      mutate: (text) =>
+        text.replace(
+          "      // dispatch-r11 W2：带 `q` 的 `total` 是命中数，绝不覆盖全局 `sessionTotal`。\n      renderDrawer();",
+          "      if (Number.isFinite(Number(data?.total))) state.sessionTotal = Number(data.total);\n      renderDrawer();",
+        ),
+    },
+    {
+      field: "state",
+      needle: "P2-1 死状态 searchTotal 已删除",
+      label: "e) state.js 残留 searchTotal: 0",
+      mutate: (text) => text.replace("  sessionTotal: 0,", "  sessionTotal: 0,\n  searchTotal: 0,"),
+    },
+    {
+      field: "drawer",
+      needle: "W2 组内会话分页",
+      label: "f) 组尾退回固定 x/y 模板（计数未知也会显示假计数）",
+      mutate: (text) =>
+        text.replace(
+          "groupOlderLabel(group.rows.length, groupServiceTotal)",
+          "`加载更早会话（${group.rows.length}/${groupTotal}）`",
         ),
     },
   ];
@@ -3716,6 +3852,134 @@ if (process.argv.includes("--selftest")) {
     if (!applied || !red) failures++;
     console.log(
       `${applied && red ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W4 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- search-clear-r1：抽屉搜索框「一键清空」×（源码/DOM 断言 + 阴性控制）----------
+// 判据（PLAN §1）：HTML 有按钮 + aria/title；sessions.js 点击清空四动作 + input 同步 hidden；
+// CSS 隐藏原生 cancel + 按钮点击区；纯函数判据在 test/web-model.mjs，真 DOM 行为在 test/web-render.mjs。
+function searchClearUiChecks({ html: h, css: c, sessions: s, modelView }) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const region = regionOf;
+  // `.drawer-head` 内包了一层 `.search-box` div：用下一个区块的头做边界，不能用 `</div>`（会提前截断）
+  const headHtml = region(h, '<div class="drawer-head">', '<div id="global-settings"');
+  const inputHandler = region(s, '$("session-search").addEventListener("input"', "});");
+  const clearHandler = region(s, '$("btn-search-clear").addEventListener("click"', "});");
+  const bindBody = region(s, "export function bindSessions()", "\nexport function syncSearchClear(");
+  const refreshBody = region(s, "export async function refreshSessionList(", "export function loadReadAt(");
+  const initTail = bindBody.slice(bindBody.indexOf("search.focus();"));
+
+  check(
+    "SC1 HTML：.drawer-head 内有 #btn-search-clear（type=button、aria-label/title「清空搜索」、hidden、×）",
+    /<button id="btn-search-clear" class="search-clear" type="button" aria-label="清空搜索" title="清空搜索" hidden>×<\/button>/.test(headHtml) &&
+      (h.match(/id="btn-search-clear"/g) ?? []).length === 1,
+  );
+  check(
+    "SC1 HTML：搜索框与清空按钮同在一个 .search-box 容器里（输入框本体不变，R9 selftest 针子仍命中）",
+    headHtml.includes('<div class="search-box">') &&
+      headHtml.includes('<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />'),
+  );
+  check(
+    "SC2 纯函数：model-view.js 的 searchClearVisible(value) = String(value ?? \"\") !== \"\"",
+    modelView.includes("export function searchClearVisible(value)") &&
+      modelView.includes('return String(value ?? "") !== "";'),
+  );
+  check(
+    "SC2 sessions.js：import searchClearVisible + input 监听同步按钮 hidden + syncSearchClear 用 searchClearVisible",
+    /import \{[^}]*\bsearchClearVisible\b[^}]*\} from "\.\/model-view\.js"/.test(s) &&
+      inputHandler.includes("syncSearchClear();") &&
+      s.includes("if (btn) btn.hidden = !searchClearVisible("),
+  );
+  check(
+    "SC3 #btn-search-clear click 清空四动作：清值 + state.search=\"\" + olderBannerDismissed=false + renderDrawer + scheduleSearchBackfill + 按钮隐藏 + focus",
+    clearHandler.length > 0 &&
+      clearHandler.includes('search.value = "";') &&
+      clearHandler.includes('state.search = "";') &&
+      clearHandler.includes("state.olderBannerDismissed = false;") &&
+      clearHandler.includes("renderDrawer();") &&
+      clearHandler.includes("scheduleSearchBackfill();") &&
+      clearHandler.includes("syncSearchClear();") &&
+      clearHandler.includes("search.focus();"),
+  );
+  check(
+    "SC4 初始化与 refreshSessionList 同步搜索值处也同步按钮显隐",
+    initTail.includes("syncSearchClear();") && refreshBody.includes("syncSearchClear();"),
+  );
+  check(
+    "SC5 CSS：.drawer-head 相对定位 + .search-box 吃满宽 + .search-clear 28×28 小圆按钮 + hover/focus 可见",
+    /\.drawer-head\s*\{[^}]*position:\s*relative/.test(c) &&
+      /\.drawer-head \.search-box\s*\{[^}]*display:\s*flex[^}]*flex:\s*1[^}]*min-width:\s*0/.test(c) &&
+      /\.search-clear\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px/.test(c) &&
+      /\.search-clear:hover,\s*\n\.search-clear:focus-visible\s*\{/.test(c),
+  );
+  check(
+    "SC5 CSS：隐藏浏览器原生 ::-webkit-search-cancel-button（避免双 ×）",
+    /\.drawer-head input\[type="search"\]::-webkit-search-cancel-button\s*\{[^}]*appearance:\s*none[^}]*display:\s*none/.test(c),
+  );
+  return results;
+}
+
+const SC_BASE = {
+  html,
+  css,
+  sessions: read("web/sessions.js"),
+  modelView: read("web/model-view.js"),
+};
+for (const result of searchClearUiChecks(SC_BASE)) check(result.name, result.ok, result.detail);
+
+// SC 阴性控制（`--selftest`）：旧形状（没有按钮 / 点击不清空 / input 不同步 / 不隐藏原生 cancel）各自必红。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "html",
+      needle: "SC1 HTML：.drawer-head 内有 #btn-search-clear",
+      label: "a) 搜索框没有一键清空按钮（改回只有 input）",
+      mutate: (text) =>
+        text
+          .replace('        <div class="search-box">\n', "")
+          .replace('          <button id="btn-search-clear" class="search-clear" type="button" aria-label="清空搜索" title="清空搜索" hidden>×</button>\n', "")
+          .replace('        </div>\n      </div>\n      <!-- 全局设置', "      </div>\n      <!-- 全局设置"),
+    },
+    {
+      field: "sessions",
+      needle: "SC3 #btn-search-clear click 清空四动作",
+      label: "b) 点击不把输入框值置空（旧形状：点了清不干净）",
+      mutate: (text) => text.replace('    if (search) search.value = "";\n', "    if (search) search.value = search.value;\n"),
+    },
+    {
+      field: "sessions",
+      needle: "SC2 sessions.js：import searchClearVisible",
+      label: "c) input 监听不同步按钮 hidden（按钮永远不显）",
+      mutate: (text) =>
+        text.replace(
+          "    // search-clear-r1：搜索词非空才显示「一键清空」×（判据 = model-view.js#searchClearVisible）\n    syncSearchClear();\n",
+          "",
+        ),
+    },
+    {
+      field: "css",
+      needle: "SC5 CSS：隐藏浏览器原生",
+      label: "d) 不隐藏 webkit 原生 cancel（双 ×）",
+      mutate: (text) =>
+        text.replace(
+          "  -webkit-appearance: none;\n  appearance: none;\n  display: none;\n",
+          "  -webkit-appearance: auto;\n",
+        ),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(SC_BASE[control.field]);
+    const applied = mutated !== SC_BASE[control.field];
+    const results = searchClearUiChecks({ ...SC_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    if (!applied || !red) failures++;
+    console.log(
+      `${applied && red ? "PASS" : "FAIL"} SELFTEST 旧形状必红：SC ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

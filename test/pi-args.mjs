@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 /**
  * C3 自测：默认 args 不含 --no-extensions；PI_HUB_EXTENSIONS=off/none 回退旧行为
- * （--no-extensions 且无 -e）；显式路径 = --no-extensions + 每个路径一个 -e。
+ * （--no-extensions 且无 -e）；显式路径 = --no-extensions + 每个路径一个 -e；
+ * all/explicit 模式末尾都追加 hub 自带的会话树扩展（extensions/hub-tree.js），none 不追加。
  * 只读 env，不 spawn pi、不碰磁盘（默认探测路径只做 existsSync）。
  */
+import fs from "node:fs";
+import path from "node:path";
+
 let failures = 0;
 const check = (name, ok, detail = "") => {
   if (!ok) failures += 1;
@@ -17,7 +21,8 @@ const restore = () => {
 };
 
 try {
-  const { extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
+  const { HUB_TREE_EXTENSION, extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
+  const HUB_TREE = HUB_TREE_EXTENSION;
 
   // ---------- 默认：允许插件发现 ----------
   delete process.env.PI_HUB_EXTENSIONS;
@@ -29,6 +34,12 @@ try {
     const paths = extensionPaths();
     const eValues = args.flatMap((a, i) => (a === "-e" ? [args[i + 1]] : []));
     check("默认 -e 列表 ≡ extensionPaths()", JSON.stringify(eValues) === JSON.stringify(paths), `${eValues.join(",")} vs ${paths.join(",")}`);
+    check(
+      "默认（all）追加 hub 会话树扩展路径（extensions/hub-tree.js）",
+      HUB_TREE.endsWith(`${path.sep}extensions${path.sep}hub-tree.js`) && paths.includes(HUB_TREE),
+      JSON.stringify(paths),
+    );
+    check("hub 会话树扩展文件真实存在", fs.existsSync(HUB_TREE), HUB_TREE);
     const withOpts = piArgs({ sessionId: "sid", name: "n", model: "p/m", noSession: true });
     check(
       "选项透传不变（--no-session/--session-id/--name/--model）",
@@ -62,8 +73,8 @@ try {
     const args = piArgs({});
     check("显式路径 mode = explicit", extensionsMode() === "explicit", extensionsMode());
     check(
-      "显式路径 → --no-extensions + 每个一个 -e（顺序不变）",
-      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/tmp/a.ts", "-e", "/tmp/b.ts"]),
+      "显式路径 → --no-extensions + 每个一个 -e（配置顺序不变，末尾追加 hub 会话树扩展）",
+      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/tmp/a.ts", "-e", "/tmp/b.ts", "-e", HUB_TREE]),
       args.join(" "),
     );
     check("显式路径不含默认探测路径", !args.some((a) => a.includes("better-custom-provider")), args.join(" "));
@@ -72,9 +83,16 @@ try {
   {
     const args = piArgs({});
     check(
-      "单路径也保持 --no-extensions + -e",
-      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts"]),
+      "单路径也保持 --no-extensions + -e（仍追加 hub 会话树扩展）",
+      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE]),
       args.join(" "),
+    );
+    // 显式列表里已经写了 hub-tree 时不重复追加（同一条 -e 两次只会让 pi 重复加载）
+    process.env.PI_HUB_EXTENSIONS = `/only/one.ts:${HUB_TREE}`;
+    check(
+      "显式列表已含 hub 会话树扩展 ⇒ 不重复追加",
+      JSON.stringify(piArgs({})) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE]),
+      piArgs({}).join(" "),
     );
   }
 } catch (err) {

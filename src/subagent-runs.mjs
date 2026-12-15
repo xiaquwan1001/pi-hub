@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parentSessionIdOf } from "./sessions-index.mjs";
+import { findSession, parentSessionIdOf, piParentOf } from "./sessions-index.mjs";
+import { MAX_LINEAGE_DEPTH, hubParentOf } from "./handoff-lineage.mjs";
 
 /**
  * 子代理 run 的只读计数（V1 徽标「N 个（活跃 M）」的唯一服务端真源）。
@@ -306,14 +307,16 @@ export function childSessionOf(parentFile, runId, opts = {}) {
   const statusFile = path.join(root, runId, STATUS_FILE);
   const status = readStatus(statusFile);
   const steps = Array.isArray(status?.steps) ? status.steps : [];
-  const sessionRoot = `${sessionRootOf(parentFile)}${path.sep}`;
+  // 允许子会话文件落在当前会话或任一祖先会话的 sessionRoot 内（显式 fork 后仍能打开旧 run 的子会话）；
+  // 仍强制 path.resolve 后的前缀匹配 + UUID runId，越界一律视同没有子会话（不读父目录之外的文件）。
+  const roots = sessionAncestry(parentFile).roots;
   // 相对 `sessionFile`（真机样本里没出现过）按 status.json 的 cwd 拼；拼不出就按 status.json 所在目录。
   const base = typeof status?.cwd === "string" && path.isAbsolute(status.cwd) ? status.cwd : path.dirname(statusFile);
   for (const step of steps) {
     const raw = step?.sessionFile;
     if (typeof raw !== "string" || !raw) continue;
     const file = path.resolve(base, raw);
-    if (!file.startsWith(sessionRoot)) continue; // 越出父会话 sessionRoot：视同没有子会话
+    if (!roots.some((prefix) => file.startsWith(prefix))) continue; // 越出当前/祖先 sessionRoot：视同没有子会话
     const child = readChildHead(file);
     if (child) return child;
   }
@@ -324,6 +327,82 @@ export function childSessionOf(parentFile, runId, opts = {}) {
 function sessionRootOf(parentFile) {
   const resolved = path.resolve(parentFile);
   return resolved.endsWith(".jsonl") ? resolved.slice(0, -".jsonl".length) : resolved;
+}
+
+/** 会话文件头行 `parentSession`（父会话文件绝对路径；pi 的 fork/handoff 写）。按 mtime+size 缓存。 */
+const parentHeadCache = new Map();
+function readParentSessionFile(file) {
+  const stat = statOrNull(file);
+  if (!stat?.isFile()) {
+    parentHeadCache.delete(file);
+    return null;
+  }
+  const hit = parentHeadCache.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.value;
+  let value = null;
+  let fd = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.allocUnsafe(Math.min(CHILD_HEAD_BYTES, stat.size));
+    const read = fs.readSync(fd, buf, 0, buf.length, 0);
+    const head = JSON.parse(buf.subarray(0, read).toString("utf8").split("\n", 1)[0]);
+    if (head?.type === SESSION_HEAD_TYPE && typeof head.parentSession === "string" && head.parentSession) {
+      value = head.parentSession;
+    }
+  } catch {
+    value = null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* 关不掉 fd 不影响结论 */
+      }
+    }
+  }
+  parentHeadCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+  return value;
+}
+
+/**
+ * 当前会话及其祖先链（显式 fork/handoff 的子会话仍归属父会话的 run / 子会话目录）：
+ * - 父边来源：hub `handoffs.json`（`hubParentOf`，fork/handoff 路由写）优先，其次 pi 会话头
+ *   `parentSession`；更深的祖先文件未知时经 pi 派生索引（`piParentOf`）+ `findSession` 找回；
+ * - 深度上限 `MAX_LINEAGE_DEPTH` + `seen` 防环；
+ * - 返回 `{ids:Set<string>, roots:string[]}`：`ids` = 当前 id + 所有祖先 id（run 归属用）；
+ *   `roots` = 当前与祖先 sessionRoot 前缀（以 path.sep 结尾，子会话路径边界用）。
+ * @param {string} sessionFile
+ * @returns {{ids:Set<string>, roots:string[]}}
+ */
+function sessionAncestry(sessionFile) {
+  const ids = new Set();
+  const roots = [];
+  const seen = new Set();
+  let node = {
+    id: parentSessionIdOf(sessionFile),
+    file: typeof sessionFile === "string" && path.isAbsolute(sessionFile) ? sessionFile : null,
+  };
+  for (let depth = 0; depth < MAX_LINEAGE_DEPTH; depth += 1) {
+    if (!node || (!node.id && !node.file)) break;
+    if (node.id) {
+      if (seen.has(node.id)) break;
+      seen.add(node.id);
+      ids.add(node.id);
+    }
+    if (node.file) {
+      const prefix = `${sessionRootOf(node.file)}${path.sep}`;
+      if (!roots.includes(prefix)) roots.push(prefix);
+    }
+    const hubParent = node.id ? (hubParentOf(node.id)?.parentId ?? null) : null;
+    const headerParentFile = node.file ? readParentSessionFile(node.file) : null;
+    const headerParentId = parentSessionIdOf(headerParentFile);
+    const nextId = hubParent ?? headerParentId ?? (node.id && !node.file ? piParentOf(node.id) : null);
+    let nextFile = headerParentFile && parentSessionIdOf(headerParentFile) === nextId ? headerParentFile : null;
+    if (!nextFile && nextId) nextFile = findSession(nextId)?.file ?? null;
+    if (!nextId && !nextFile) break;
+    node = { id: nextId, file: nextFile };
+  }
+  return { ids, roots };
 }
 
 /** 头行读取上限：`id`/`cwd`/`name` 都在第一行，4 KB 绰绰有余（正文不读）。 */
@@ -390,6 +469,10 @@ function cloneSummary(value) {
 
 function buildSummary(sessionFile, root) {
   const session = parentSessionIdOf(sessionFile);
+  // 归属范围 = 当前会话 + 祖先链（显式 fork/handoff 出的新分支仍看得到父会话发起的 run；
+  // pi-subagents 自己的 succession 继承链只在进程内，这里按落盘血缘补上）。
+  const ancestry = sessionAncestry(sessionFile);
+  const owns = (owner) => owner === null || ancestry.ids.has(owner);
   const boot = currentBoot();
   /** runId -> {status:object|null, marker:boolean}；只装本会话的 run。 */
   const runs = new Map();
@@ -400,7 +483,7 @@ function buildSummary(sessionFile, root) {
       // 归属真源：status.json.sessionId 的 basename 去 <ISO>_ 前缀 = hub 会话 id（相对路径按 cwd 拼绝对）。
       // jsonl 里只是「被引用」的别的会话 run（状态清单、steer 回执）在这一步滤掉。
       const owner = sessionIdFromStatus(status);
-      if (owner !== null && owner !== session) continue;
+      if (!owns(owner)) continue;
       runs.set(runId, { status, marker: false });
       continue;
     }
@@ -420,7 +503,7 @@ function buildSummary(sessionFile, root) {
         known.marker = true;
         continue;
       }
-      if (owner !== session) continue;
+      if (!owns(owner)) continue;
       runs.set(runId, { status, marker: true });
       continue;
     }
@@ -550,5 +633,6 @@ export function clearSubagentCaches() {
   sessionCache.clear();
   snapshotCache.clear();
   childHeadCache.clear();
+  parentHeadCache.clear();
   bootCache = { at: 0, id: null, hasProc: false };
 }

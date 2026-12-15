@@ -12,16 +12,16 @@ import {
   syncProcessFoldLabel,
 } from "./sessions.js";
 import { resetToEmptyView } from "./session-delete.js";
-import { forkSession, renameSession, resetSessionView } from "./actions.js";
+import { forkSession, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";
 import { autosize, saveDraft } from "./composer.js";
-// 回滚「丢多少条」的纯函数住在 model-view.js；「点击只记意图、发送才 fork」的 pending 态住在
+// 回滚「丢多少条」的纯函数住在 model-view.js；「点击只记意图、发送才回滚」的 pending 态住在
 // rewind-pending.js（叶子：只 import state.js）。
 import { rewindTurnInfo } from "./model-view.js";
 import {
   REWIND_BUSY_HINT,
   armPendingRewind,
   cancelPendingRewindIfAny,
-  linkRewindFork,
+  linkRewindAction,
   pendingRewind,
   planRewind,
   resolveRewindItem,
@@ -94,15 +94,16 @@ function turnUserFor(item) {
 }
 
 /**
- * 回滚（对齐安卓「分叉 / 编辑并发送」）——**写时生效**（web-fix-r2 §5.2 方案 A，2026-12-15 用户：
- * 「点回滚不该立刻回滚」）：
+ * 回滚（同会话原地换叶，对齐原版 pi 的 `/tree`；显式分叉仍走 `forkSession`）——**写时生效**
+ * （web-fix-r2 §5.2 方案 A，2026-12-15 用户：「点回滚不该立刻回滚」）：
  *
- * 点这一下**只记意图**（`state.pendingRewind` = 从哪条提问开新分支）+ 把原文回填输入框 + 出一条可取消的
- * chip（`#rewind-chip`）；不发任何请求、不切会话。真正 `POST /fork` 推迟到 `composer.send()`：
- * 用户改完点发送时才建分支，并在**新分支**上发编辑后的文本（见 rewind-pending.js#applyRewindBeforeSend）。
+ * 点这一下**只记意图**（`state.pendingRewind` = 回到哪条提问之前重问）+ 把原文回填输入框 +
+ * 出一条可取消的 chip（`#rewind-chip`）；不发任何请求、不切会话。真正 `POST .../command {text:"/tree <entryId>"}`
+ * 推迟到 `composer.send()`：用户改完点发送时才在同会话换叶（旧分支保留），刷新历史后仍在当前会话
+ * 发编辑后的文本（见 rewind-pending.js#applyRewindBeforeSend）。
  *
  * 旧行为（点击即 fork + 立刻切走会话 + 再带一个 `window.confirm`）的确认框由 chip 上的
- * 「之后 N 条不进新分支」替掉：动作本身现在是可取消的，不必再用模态框挡一次。
+ * 「之后 N 条保留在旧分支（不发送）」替掉：动作本身现在是可取消的，不必再用模态框挡一次。
  */
 async function rewindTo(item) {
   if (!state.sessionId) return;
@@ -121,7 +122,7 @@ async function rewindTo(item) {
   });
   if (plan.kind === "drop") {
     if (plan.reason === "streaming") toast(REWIND_BUSY_HINT);
-    else if (plan.reason === "no_entry") toast("这条提问没有 entryId，无法定位分叉点（请先刷新会话）");
+    else if (plan.reason === "no_entry") toast("这条提问没有 entryId，无法定位回滚点（请先刷新会话）");
     return;
   }
   // 同锚点再点一次 = 取消（toggle）；取消只清 pending，输入框里的文字原样留着
@@ -150,19 +151,20 @@ function turnsAfter(items, userItem) {
 }
 
 /**
- * 发送时落地 pending 回滚：按 pending 里的 `entryId` 在当前渲染项里找回那条 user 提问，再走**既有的**
- * `forkSession`（锚点规则不变：`forkAnchorFor` 优先 `entryId`）。由 `rewind-pending.js` 在上层注入
- * ——composer.js 不能静态 import actions.js（`actions → composer` 已成链，反向会成环）。
+ * 发送时落地 pending 回滚：按 pending 里的 `entryId` 在当前渲染项里找回那条 user 提问，再走
+ * `actions.js#rewindSessionAt`（同会话 `/tree <entryId>` 原地换叶；不再 fork、不切会话）。
+ * 由 `rewind-pending.js` 在上层注入——composer.js 不能静态 import actions.js（`actions → composer`
+ * 已成链，反向会成环）。
  * @param {string} entryId
- * @returns {Promise<string|null>} 新会话 id（`forkSession` 失败/被拒时为 null）
+ * @returns {Promise<string|null>} 仍是当前会话 id（失败/被拒时为 null，已 showError）
  */
-async function forkRewindAt(entryId) {
+async function rewindPendingAt(entryId) {
   const userItem = resolveRewindItem(state.items, entryId);
   if (!userItem) {
     showError("回滚失败：当前视图里找不到那条提问（请刷新会话后重试）");
     return null;
   }
-  return await forkSession({ item: userItem });
+  return await rewindSessionAt({ entryId });
 }
 
 /** 顶栏「回滚」：回滚最后一轮提问（最新一条 user 消息）。 */
@@ -645,9 +647,9 @@ export function bindDialogs() {
   $("btn-group-inactive").addEventListener("click", () => toggleWorkspaceInactive());
   $("btn-group-delete").addEventListener("click", () => deleteWorkspace());
   $("scrim").addEventListener("click", closeDrawer);
-  // 回滚 pending 的 fork 落在发送时（写时生效）：composer.js 通过这层转调 actions.js#forkSession，
+  // 回滚 pending 的落地落在发送时（写时生效）：composer.js 通过这层转调 actions.js#rewindSessionAt，
   // 避免 composer ↔ actions 静态 import 成环（与 app.js 里其它 link() 同一手法）。
-  linkRewindFork(forkRewindAt);
+  linkRewindAction(rewindPendingAt);
   // 键盘：Esc 关「更多」菜单 / 窄屏抽屉；Ctrl(⌘)+K 直接跳到会话搜索
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

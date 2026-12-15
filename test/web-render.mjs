@@ -2096,6 +2096,244 @@ const SCENARIO_M_W4_QUEUE = `(async () => {
 
 const M_STEPS = [SCENARIO_M_W4_QUEUE];
 
+// ------------------------------------------------- 场景 N（process-group-fold-r1：过程组流式期间不反复折叠）
+// 驱动生产 `app.js#handleEvent` 的真实多段事件序（一轮 = 3 条 assistant message + 2 次工具往返）：
+// 旧形状（组 auto = 逐 item streaming）在每个 `assistant_message` 边界必折、下一条 `assistant_start` 又展。
+// 判据：全程 1 个组、key 恒定、open 只在 `settled` 那一帧 true→false、块完成事件后不自动折；
+// 变体：中途真点组头收起 ⇒ 之后全程 false + touched=1 + `过程 · 已折叠`。
+const N_USER_KEY_A = "n-user-a";
+const N_USER_KEY_B = "n-user-b";
+const SCENARIO_N_PGFOLD = `(async () => {
+  ${MODULE_URL_HELPER}
+  const app = await import(modUrl("app.js"));
+  const messages = await import(modUrl("messages.js"));
+  const fold = await import(modUrl("fold-memory.js"));
+  const { state } = await import(modUrl("state.js"));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const snap = () => {
+    const groups = [...document.querySelectorAll("#messages .process-group")];
+    const g = groups[0] ?? null;
+    const think = g ? g.querySelector(".thinking-block") : null;
+    const cards = g ? [...g.querySelectorAll(".tool-card")] : [];
+    let sameEl = null;
+    if (g) {
+      if (!window.__nFirstGroup) window.__nFirstGroup = g;
+      sameEl = window.__nFirstGroup === g;
+    }
+    return {
+      count: groups.length,
+      key: g ? g.dataset.key : "",
+      open: g ? g.open : null,
+      touched: g ? (g.dataset.touched || "") : "",
+      label: g ? (g.querySelector(".process-group-label")?.textContent ?? "") : "",
+      thinkOpen: think ? think.open : null,
+      cardOpens: cards.map((c) => c.open),
+      sameEl,
+    };
+  };
+  const reset = (userKey) => {
+    fold.clearFoldMemory();
+    state.sessionId = "n-render-session";
+    state.processFolded = {};
+    state.streaming = false;
+    state.byKey.clear();
+    state.cardByCallId.clear();
+    state.items = [{ role: "user", key: userKey, text: "流式提问", ts: Date.now(), el: null, refs: null, live: true }];
+    messages.renderMessages({ keepScroll: true });
+    window.__nFirstGroup = null;
+  };
+  const events = [
+    { type: "assistant_start", turnIndex: 1, messageIndex: 1 },
+    { type: "thinking_delta", turnIndex: 1, messageIndex: 1, delta: "想" },
+    { type: "tool_start", turnIndex: 1, messageIndex: 1, id: "n-tool-1", name: "bash", args: { cmd: "ls" } },
+    { type: "assistant_message", turnIndex: 1, messageIndex: 1, thinking: "想" },
+    { type: "tool_end", turnIndex: 1, messageIndex: 1, id: "n-tool-1", name: "bash", durationMs: 5 },
+    { type: "assistant_start", turnIndex: 1, messageIndex: 2 },
+    { type: "tool_start", turnIndex: 1, messageIndex: 2, id: "n-tool-2", name: "bash", args: { cmd: "pwd" } },
+    { type: "assistant_message", turnIndex: 1, messageIndex: 2 },
+    { type: "assistant_start", turnIndex: 1, messageIndex: 3 },
+    { type: "text_end", turnIndex: 1, messageIndex: 3, text: "汇报内容", blockIndex: 1 },
+    { type: "assistant_message", turnIndex: 1, messageIndex: 3, text: "汇报内容" },
+    { type: "settled" },
+  ];
+  const run = async ({ clickAt = -1 } = {}) => {
+    const out = [];
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      app.handleEvent(ev);
+      await wait(160);
+      out.push({ i, type: ev.type, ...snap() });
+      if (i === clickAt) {
+        const g = document.querySelector("#messages .process-group");
+        const summary = g ? g.querySelector("summary") : null;
+        if (summary) summary.click();
+        await wait(160);
+        out.push({ i, type: "click", ...snap() });
+      }
+    }
+    return out;
+  };
+  reset(${JSON.stringify(N_USER_KEY_A)});
+  const main = await run();
+  reset(${JSON.stringify(N_USER_KEY_B)});
+  const variant = await run({ clickAt: 1 });
+  return { __n: "pgfold", main, variant };
+})()`;
+
+const N_STEPS = [SCENARIO_N_PGFOLD];
+
+// ------------------------------------------------- 场景 SC（search-clear-r1：抽屉搜索框一键清空）
+// 真输入（设值 + 派发 input 事件，生产监听由 sessions.js#bindSessions 在 boot 时接上）→
+// 按钮显隐同步 → 真 click → 值空 / state.search 清 / 列表回未筛选 / 按钮隐藏 / 焦点回搜索框。
+const SCENARIO_SEARCH_CLEAR = `(async () => {
+  ${MODULE_URL_HELPER}
+  const drawerEl = document.getElementById("drawer");
+  const drawerWasHidden = drawerEl ? drawerEl.hidden : true;
+  if (drawerEl) drawerEl.hidden = false;
+  try {
+    const drawer = await import(modUrl("drawer.js"));
+    const { state } = await import(modUrl("state.js"));
+    const { syncSearchClear } = await import(modUrl("sessions.js"));
+    const searchEl = document.getElementById("session-search");
+    const clearBtn = document.getElementById("btn-search-clear");
+    state.workspaces = [
+      { path: "/w/sc", name: "sc", sessions: 2, live: 0, lastUsedAt: null, inactive: false },
+    ];
+    state.sessions = [
+      { id: "sc-a", cwd: "/w/sc", name: "命中词 alpha", preview: "a", updatedAt: "2026-12-15T00:00:00Z" },
+      { id: "sc-b", cwd: "/w/sc", name: "另一个 beta", preview: "b", updatedAt: "2026-12-14T00:00:00Z" },
+    ];
+    state.sessionId = null;
+    state.search = "";
+    state.collapsedGroups = [];
+    drawer.renderDrawer();
+    syncSearchClear();
+    const rows = () => document.querySelectorAll("#session-list .session-item").length;
+    const beforeHidden = clearBtn.hidden;
+    const beforeRows = rows();
+    searchEl.value = "alpha";
+    searchEl.dispatchEvent(new Event("input", { bubbles: true }));
+    const typedHidden = clearBtn.hidden;
+    const typedDisplay = getComputedStyle(clearBtn).display;
+    const typedRows = rows();
+    clearBtn.click();
+    const afterValue = searchEl.value;
+    const afterStateSearch = state.search;
+    const afterDismissed = state.olderBannerDismissed;
+    const afterHidden = clearBtn.hidden;
+    const afterDisplay = getComputedStyle(clearBtn).display;
+    const afterRows = rows();
+    const focused = document.activeElement === searchEl;
+    return {
+      __sc: "searchClear",
+      beforeHidden,
+      beforeRows,
+      typedHidden,
+      typedDisplay,
+      typedRows,
+      afterValue,
+      afterStateSearch,
+      afterDismissed,
+      afterHidden,
+      afterDisplay,
+      afterRows,
+      focused,
+      aria: clearBtn.getAttribute("aria-label"),
+      title: clearBtn.getAttribute("title"),
+    };
+  } finally {
+    if (drawerEl) drawerEl.hidden = drawerWasHidden;
+  }
+})()`;
+
+const SC_STEPS = [SCENARIO_SEARCH_CLEAR];
+
+/** 场景 SC 判据（search-clear-r1：抽屉搜索框一键清空按钮）。 */
+function searchClearRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const sc = (obs.steps ?? []).find((step) => step && step.__sc === "searchClear") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 SC（search-clear-r1）：空词按钮隐藏；输入词后按钮可见且列表过滤；真 click 后值空/state 清/列表复原/按钮再隐藏/焦点回搜索框",
+    sc?.beforeHidden === true && sc?.beforeRows === 2
+      && sc?.typedHidden === false && sc?.typedDisplay !== "none" && sc?.typedRows === 1
+      && sc?.afterValue === "" && sc?.afterStateSearch === "" && sc?.afterDismissed === false
+      && sc?.afterHidden === true && sc?.afterDisplay === "none" && sc?.afterRows === 2
+      && sc?.focused === true && sc?.aria === "清空搜索" && sc?.title === "清空搜索",
+    err(sc) || JSON.stringify(sc),
+  );
+  return results;
+}
+
+/** 场景 N 判据（process-group-fold-r1：流式期间不反复折叠 / 块完成不自动收 / 用户点过就冻结）。 */
+function pgFoldRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const n = (obs.steps ?? []).find((step) => step && step.__n === "pgfold") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const main = Array.isArray(n?.main) ? n.main : [];
+  const variant = Array.isArray(n?.variant) ? n.variant : [];
+  const withGroup = main.filter((s) => s.count > 0);
+  const opens = withGroup.map((s) => s.open);
+  const last = main[main.length - 1] ?? null;
+  const falseFrames = withGroup.filter((s) => s.open === false);
+  add(
+    "场景 N（PG fold 1）：全程最多 1 个 .process-group、key 恒定 grp:n-user-a:0、组节点不重建",
+    main.length >= 12
+      && main.every((s) => (s.count ?? 0) <= 1)
+      && withGroup.length >= 10
+      && withGroup.every((s) => s.key === "grp:n-user-a:0" && s.sameEl === true),
+    err(n) || `组数=[${main.map((s) => s.count).join(",")}] key=${withGroup[0]?.key} 同节点=${withGroup.every((s) => s.sameEl === true)}`,
+  );
+  add(
+    "场景 N（PG fold 2）：open 全程 true，只在 settled 那一帧 true→false（仅一帧 false）",
+    withGroup.length >= 10
+      && opens.slice(0, -1).every((v) => v === true)
+      && opens[opens.length - 1] === false
+      && falseFrames.length === 1
+      && last?.type === "settled"
+      && falseFrames[0] === last,
+    err(n) || `open=[${opens.join(",")}] false帧=[${falseFrames.map((s) => s.type).join(",")}] 末帧=${last?.type}`,
+  );
+  add(
+    "场景 N（PG fold 3）：思考块定稿 / 工具卡 tool_end 后都不自动折（P1 闩锁）",
+    main.find((s) => s.i === 3 && s.type === "assistant_message")?.thinkOpen === true
+      && main.find((s) => s.i === 4 && s.type === "tool_end")?.cardOpens?.[0] === true
+      && main.find((s) => s.i === 7 && s.type === "assistant_message")?.cardOpens?.[0] === true
+      && last?.thinkOpen === true
+      && last?.cardOpens?.[0] === true,
+    err(n) || `msg1 思考=${main.find((s) => s.i === 3)?.thinkOpen} tool_end 卡=${JSON.stringify(main.find((s) => s.i === 4)?.cardOpens)} 末帧 思考=${last?.thinkOpen} 卡=${JSON.stringify(last?.cardOpens)}`,
+  );
+  add(
+    "场景 N（PG fold 4）：组头文案：段间保持运行态（运行 bash…），settled 后静态 `过程 · 思考 + 2 个工具`；自动翻转不误写 touched",
+    String(main.find((s) => s.i === 2)?.label ?? "").includes("运行 bash")
+      && String(main.find((s) => s.i === 6)?.label ?? "").includes("运行 bash")
+      && last?.label === "过程 · 思考 + 2 个工具"
+      && main.every((s) => s.touched !== "1"),
+    err(n) || `step2=「${main.find((s) => s.i === 2)?.label}」 step6=「${main.find((s) => s.i === 6)?.label}」 settled=「${last?.label}」 touched=[${main.map((s) => s.touched).join(",")}]`,
+  );
+  const clickIdx = variant.findIndex((s) => s.type === "click");
+  const before = clickIdx > 0 ? variant.slice(0, clickIdx).filter((s) => s.count > 0) : [];
+  const after = clickIdx > 0 ? variant.slice(clickIdx) : [];
+  add(
+    "场景 N（PG fold 5）：用户中途真点组头收起 ⇒ 之后全程 false + touched=1 + `过程 · 已折叠`、组不重建",
+    clickIdx > 0
+      && before.length > 0 && before.every((s) => s.open === true && s.touched !== "1")
+      && after.length >= 10
+      && after.every(
+        (s) => s.count === 1
+          && s.open === false
+          && s.touched === "1"
+          && s.label === "过程 · 已折叠"
+          && s.key === "grp:n-user-b:0"
+          && s.sameEl === true,
+      ),
+    err(n) || `clickIdx=${clickIdx} before=${before.map((s) => s.open).join(",")} after=[${after.map((s) => `${s.type}:${s.open}/${s.touched}/「${s.label}」`).join(",")}]`,
+  );
+  return results;
+}
+
 /** 场景 K 判据（mobile-ux-r1 契约 A：inactive 折叠段标题/默认收起/普通分组剔除/搜索展开可搜）。 */
 function inactiveRenderChecks(obs) {
   const results = [];
@@ -2274,6 +2512,10 @@ const RUNTIME_STEPS = [
   ...L_STEPS,
   // 场景 M（dispatch-r11 W4）：排队条 + 单条 × + Alt+Up 取回
   ...M_STEPS,
+  // 场景 N（process-group-fold-r1）：过程组流式期间不反复折叠
+  ...N_STEPS,
+  // 场景 SC（search-clear-r1）：抽屉搜索框一键清空（输入 → 按钮可见 → 真 click → 值空/列表复原/按钮隐藏）
+  ...SC_STEPS,
 ];
 
 /**
@@ -2886,6 +3128,35 @@ const I_NO_REMEMBER_ROOT = SELFTEST
 const I_AUTO_FIRST_ROOT = SELFTEST
   ? doctoredWebRoot("fold-memory.js", "  if (remembered !== null && !foldedAll) return remembered;", "  if (remembered !== null && !foldedAll && !auto) return remembered;")
   : null;
+// process-group-fold-r1 阴性控制（场景 N）：
+// a) 组 auto 改回旧形状（逐 item streaming）⇒ 每个 assistant_message 边界折一次 ⇒ 判据 2 必红；
+// b) 拆掉用户折叠优先（记忆让位 auto + touched 失效）⇒ 点了组头还是被流式帧顶开 ⇒ 判据 5 必红。
+const N_OLD_AUTO_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "process-group.js",
+    (src) => {
+      const needle =
+        "  const streaming = turnGroupAuto({\n    hasStreamingItem: turn.items.some((it) => it.streaming),\n    isTailTurn,\n    sessionStreaming: Boolean(hooks?.turnRunning),\n  });";
+      if (!src.includes(needle)) return src; // 未命中 ⇒ 上层抛「注入未命中」
+      return src.replace(needle, "  const streaming = turn.items.some((it) => it.streaming);");
+    },
+    "过程组 auto 改回逐 item streaming",
+  )
+  : null;
+const N_NO_TOUCHED_PRIORITY_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "fold-memory.js",
+    (src) => {
+      const mem = "  if (remembered !== null && !foldedAll) return remembered;";
+      const fold = "  return foldOpenFor({ foldedAll, touched, auto });";
+      if (!src.includes(mem) || !src.includes(fold)) return src;
+      return src
+        .replace(mem, "  if (remembered !== null && !foldedAll && !auto) return remembered;")
+        .replace(fold, "  return foldOpenFor({ foldedAll, touched: false, auto });");
+    },
+    "拆掉用户折叠优先（记忆让位 auto + touched 失效）",
+  )
+  : null;
 // d) 输入区横溢：把 `.composer-row` 的 `min-width: 0`（窄屏不横溢的守卫）改成 1200px。
 // 必须改在同一规则块里**最后**那条 min-width 上 —— 写在块首会被后面的 `min-width: 0` 盖掉（本控制第一版就假绿过）。
 const COMPOSER_WIDE_BUG_ROOT = SELFTEST
@@ -3226,6 +3497,32 @@ if (!fs.existsSync(FIREFOX)) {
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
+  // ---- 阴性控制（process-group-fold-r1）：场景 N 的两条必红 ----
+  const nControls = [
+    { root: N_OLD_AUTO_ROOT, label: "组 auto 改回逐 item streaming（旧形状）", hit: "PG fold 2" },
+    { root: N_NO_TOUCHED_PRIORITY_ROOT, label: "拆掉用户折叠优先（记忆让位 auto + touched 失效）", hit: "PG fold 5" },
+  ];
+  for (const c of nControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: N_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = pgFoldRenderChecks(run.obs)
+      .filter((r) => !r.ok)
+      .map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 N 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
 
 } else {
   let run = { obs: null, error: "" };
@@ -3253,6 +3550,8 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of inactiveRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of w2RenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of w4RenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of pgFoldRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of searchClearRenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

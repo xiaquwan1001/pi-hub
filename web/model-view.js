@@ -148,6 +148,20 @@ export function foldOpenFor({ foldedAll = false, touched = false, auto = false }
   return Boolean(auto);
 }
 
+/**
+ * 「过程」组的自动开合判据（process-group-fold-r1 P0）：一轮 = 多条 assistant message，
+ * 只在「本轮有 item 在流式」上算会让组在每个 message 边界折一次、下一条开流又展开。
+ * 口径对齐安卓：会话级 `sessionStreaming` 在**末轮**（本轮最后一条 user 对应的 turn）
+ * 期间始终为真 ⇒ 段间（工具执行 / 下一条 message 到来前）保持展开，只在轮收口
+ * （settled / 终止，`sessionStreaming=false` 且无 item 流式）折一次；非末轮的旧组
+ * 永不被会话级 busy 顶开。
+ * @param {{hasStreamingItem?:boolean, isTailTurn?:boolean, sessionStreaming?:boolean}} [opts]
+ * @returns {boolean}
+ */
+export function turnGroupAuto({ hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = {}) {
+  return Boolean(hasStreamingItem) || (Boolean(isTailTurn) && Boolean(sessionStreaming));
+}
+
 /** 折叠态分组头右侧的会话数（展开态不显示：列表本身就是答案）。 */
 export function groupCollapsedText(count) {
   return `${Number(count) || 0} 个会话`;
@@ -287,6 +301,23 @@ export function groupHasOlderSessions(group, page = {}, { globalHasOlder = false
     total = globalHasOlder ? loaded + 1 : loaded;
   }
   return hasOlderSessions(total, loaded, state.truncated === true);
+}
+
+/**
+ * 组尾「加载更早会话」按钮文案：服务端该组计数未知（`page.total == null && group.sessions == null`）
+ * 时不显示 `（x/y）`（避免把本地已载入数当总数的假计数），只显示 `加载更早会话`；
+ * 有计数时保持 `加载更早会话（x/y）`。
+ * @param {number} loaded 本组当前已载入行数
+ * @param {number|null|undefined} total 服务端该组计数；null/坏值 = 未知
+ * @returns {string}
+ */
+export function groupOlderLabel(loaded, total) {
+  const n = Number(loaded);
+  const loadedCount = Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+  if (total === null || total === undefined) return "加载更早会话";
+  const t = Number(total);
+  if (!Number.isFinite(t)) return "加载更早会话";
+  return `加载更早会话（${loadedCount}/${Math.trunc(t)}）`;
 }
 
 /**
@@ -510,6 +541,18 @@ export function speechText(markdown) {
     .replace(/^\s*[-*+]\s+/gm, "")
     .replace(/^\s*>\s?/gm, "")
     .trim();
+}
+
+// ---------- 抽屉搜索框「一键清空」按钮（search-clear-r1）----------
+
+/**
+ * 搜索框「一键清空」按钮是否可见：搜索词非空（`String(value) !== ""`）即显示，空/纯空白按「非空」显示；
+ * `""` / null / undefined 隐藏。与安卓 `Ui.kt` 的 `searchQuery.isNotEmpty()` 同口径（PLAN search-clear-r1 §1）。
+ * @param {any} value 搜索框当前值
+ * @returns {boolean}
+ */
+export function searchClearVisible(value) {
+  return String(value ?? "") !== "";
 }
 
 // ---------- 每轮末尾「回滚 / 撤回本轮」（2026-12-13 用户：「撤回本轮的逻辑需要优化，现在会跳太多」）----------

@@ -2085,6 +2085,7 @@ body.creating-session .group-new {
  * ⚙ = 全局设置（WG）：展开态在抽屉 `#global-settings` 里，折叠态只有这一颗。 */
 
 .drawer-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2096,6 +2097,55 @@ body.creating-session .group-new {
 .drawer-head input {
   flex: 1;
   min-width: 0;
+}
+
+/* search-clear-r1（PLAN §1）：搜索框容器占满抽屉头剩余宽度；右侧「一键清空」× 只在搜索词非空时显示
+   （hidden 由 sessions.js#syncSearchClear 按 model-view.js#searchClearVisible 同步）。 */
+.drawer-head .search-box {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+/* 输入框右侧给 × 留位，文字不压在按钮下 */
+.drawer-head .search-box input {
+  padding-right: 40px;
+}
+
+/* 隐藏浏览器原生 cancel（Chromium 会画原生 × ⇒ 避免双 ×；Firefox/WebView 本来就没有） */
+.drawer-head input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+/* 一键清空 ×：28×28 点击区（≥24px 触控下限），绝对定位在搜索框右端 */
+.search-clear {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear:hover,
+.search-clear:focus-visible {
+  color: var(--fg);
+  background: var(--bg-raise);
+  border-color: var(--line);
+  outline: none;
 }
 
 /* 窄屏（<900px）抽屉是浮层：☰ 就在抽屉头**同一行左侧**（left: 10px），所以要给它 48px 让位。

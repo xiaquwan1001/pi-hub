@@ -38,7 +38,7 @@ import {
   workspaceSortModeOf,
   nextWorkspaceSortMode,
 } from "./model.js";
-import { groupPageOf, setGroupPage } from "./model-view.js";
+import { groupPageOf, searchClearVisible, setGroupPage } from "./model-view.js";
 import { WORKSPACE_PAGE_SIZE, workspaceIsInactive } from "./workspaces.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import {
@@ -218,6 +218,8 @@ export async function refreshSessionList() {
   // （R-REVIEW P2-3）。正常 input 事件下两者已同步，这一步是幂等的。
   if (search) search.value = searchValue;
   state.search = searchValue;
+  // search-clear-r1：程序化/刷新同步搜索值时，清空按钮的显隐一并同步（判据只有 searchClearVisible 一份）。
+  syncSearchClear();
   // dispatch-r11 D3：只有**用户显式刷新**与搜索词变化才清一级横幅的关闭标志
   state.olderBannerDismissed = false;
   btn.disabled = true;
@@ -557,8 +559,7 @@ async function runSearchBackfill(chain) {
     searchBackfill = progress;
     if (incoming.length) {
       state.sessions = mergeSessionPages(state.sessions, incoming);
-      // dispatch-r11 W2：带 `q` 的 `total` 是命中数 ⇒ 写 `searchTotal`，绝不覆盖全局 `sessionTotal`。
-      if (Number.isFinite(Number(data?.total))) state.searchTotal = Number(data.total);
+      // dispatch-r11 W2：带 `q` 的 `total` 是命中数，绝不覆盖全局 `sessionTotal`。
       renderDrawer();
     }
   }
@@ -600,10 +601,36 @@ export function bindSessions() {
     state.search = event.target.value;
     // 搜索词一变（含用空词退回未筛选单）⇒ 提示行按新状态重算，不继承上一次的关闭
     state.olderBannerDismissed = false;
-    state.searchTotal = 0;
+    // search-clear-r1：搜索词非空才显示「一键清空」×（判据 = model-view.js#searchClearVisible）
+    syncSearchClear();
     renderDrawer();
     // 已载入的行立刻过滤；「排在首屏之外」的命中行由补拉补进来（W1）
     scheduleSearchBackfill();
   });
+  // Ctrl+⌘+K 等程序化聚焦（dialogs.js 只 focus/select，不改值）：聚焦时也同步一次按钮显隐。
+  $("session-search").addEventListener("focus", () => syncSearchClear());
+  // search-clear-r1（PLAN §1）：一键清空 = 清空输入框、退出搜索态、恢复未筛选列表（同一次搜索退出的完整语义）
+  $("btn-search-clear").addEventListener("click", () => {
+    const search = $("session-search");
+    if (search) search.value = "";
+    state.search = "";
+    state.olderBannerDismissed = false;
+    renderDrawer();
+    scheduleSearchBackfill();
+    syncSearchClear();
+    if (search) search.focus();
+  });
+  // 初始化：按当前搜索值同步按钮显隐（页面重载/预填后按钮不会残留显示）
+  syncSearchClear();
+}
+
+/**
+ * 抽屉搜索框「一键清空」× 的显隐同步：只看搜索框当前值（判据 = `model-view.js#searchClearVisible`）。
+ * 调用点：`bindSessions` 初始化 / input 事件 / 清空 click / focus，以及 `refreshSessionList` 同步值时。
+ */
+export function syncSearchClear() {
+  const btn = $("btn-search-clear");
+  const search = $("session-search");
+  if (btn) btn.hidden = !searchClearVisible(search ? search.value : "");
 }
 

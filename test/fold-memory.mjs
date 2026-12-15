@@ -4,9 +4,12 @@
 import {
   blockFoldKey,
   clearFoldMemory,
+  latchAutoShown,
+  markAutoShown,
   recallFold,
   rememberFold,
   resolveFoldOpen,
+  wasAutoShown,
 } from "../web/fold-memory.js";
 
 let failures = 0;
@@ -84,6 +87,23 @@ check(
 check(
   "foldedAll（收起全部过程）优先于记忆：记忆 true + foldedAll ⇒ false",
   resolveFoldOpen("k-expanded", { foldedAll: true, auto: false }) === false,
+);
+
+// 6) P1 闩锁（process-group-fold-r1，对齐安卓 autoExpandedOnce）：
+// 流式中自动展开过一次的思考块/工具卡，完成事件到来时不再被自动收起（wasAutoShown 仍 true）。
+check("闩锁：未记过 ⇒ wasAutoShown false", wasAutoShown("L1:1:t:0") === false);
+markAutoShown("L1:1:t:0");
+check("闩锁：markAutoShown 后 wasAutoShown true", wasAutoShown("L1:1:t:0") === true);
+check("闩锁：空/null key 不记也不命中", (markAutoShown(""), markAutoShown(null), wasAutoShown("") === false && wasAutoShown(null) === false));
+check(
+  "闩锁：latchAutoShown(active=true) ⇒ 记下并返回 true；之后 active=false 仍返回 true",
+  latchAutoShown("tool:call-1", true) === true && latchAutoShown("tool:call-1", false) === true,
+);
+check("闩锁：latchAutoShown(active=false) 未记过 ⇒ false 且不记", latchAutoShown("tool:call-2", false) === false && wasAutoShown("tool:call-2") === false);
+clearFoldMemory();
+check(
+  "闩锁：clearFoldMemory 一并清零（markAutoShown 过的全 miss）",
+  wasAutoShown("L1:1:t:0") === false && wasAutoShown("tool:call-1") === false,
 );
 
 console.log(failures ? `\nFOLD-MEMORY: FAIL (${failures})` : "\nFOLD-MEMORY: OK");

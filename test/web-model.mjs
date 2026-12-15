@@ -119,11 +119,14 @@ import {
 } from "../web/model.js";
 import {
   groupHasOlderSessions,
+  groupOlderLabel,
   groupPageOf,
   olderBannerVisible,
   rewindTurnInfo,
+  searchClearVisible,
   setGroupPage,
   turnActionRewindLabel,
+  turnGroupAuto,
 } from "../web/model-view.js";
 import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../web/scroll-anchor.js";
 import { dequeuePlan, normalizeQueueFrame, queueCount, queueRows } from "../web/state.js";
@@ -1214,6 +1217,66 @@ if (SELFTEST) {
   console.log(`${okHeader ? "PASS" : "FAIL"} SELFTEST 旧形状必红：折叠态文案随 N 变（红 ${redHeader.length} 条：${redHeader.join(" / ") || "无"}）`);
 }
 
+// ---------- 过程组自动开合判据（process-group-fold-r1 P0：本轮还在跑，而不是每条 message 的 streaming） ----------
+// 根因（RESEARCH Findings-1）：一轮 = 多条 assistant message，旧判据 `turn.items.some(it => it.streaming)`
+// 在每个 message 边界必然翻一次 ⇒ 未触摸组每个流式片段完成瞬间折一次、下一条开流又展开。
+// 同一份矩阵也跑旧形状（`--selftest` 必红）。
+function turnGroupAutoChecks(impl, sink) {
+  sink(
+    "turnGroupAuto：有 item 在流式 ⇒ 展开（第 1 行）",
+    impl({ hasStreamingItem: true, isTailTurn: true, sessionStreaming: false }) === true,
+  );
+  sink(
+    "turnGroupAuto：段间（工具执行/下一条 message 前）末轮会话仍在跑 ⇒ 保持展开（第 2 行）",
+    impl({ hasStreamingItem: false, isTailTurn: true, sessionStreaming: true }) === true,
+  );
+  sink(
+    "turnGroupAuto：轮收口（settled：无 item 流式且会话不忙）⇒ 折叠（第 3 行）",
+    impl({ hasStreamingItem: false, isTailTurn: true, sessionStreaming: false }) === false,
+  );
+  sink(
+    "turnGroupAuto：非末轮旧组不得被会话级 busy 顶开（第 4 行）",
+    impl({ hasStreamingItem: false, isTailTurn: false, sessionStreaming: true }) === false,
+  );
+  sink(
+    "turnGroupAuto：非末轮且不忙 ⇒ 折叠（第 5 行）",
+    impl({ hasStreamingItem: false, isTailTurn: false, sessionStreaming: false }) === false,
+  );
+  sink(
+    "turnGroupAuto：缺省/空入参当作全 false（不抛）",
+    impl() === false && impl({}) === false,
+  );
+}
+
+turnGroupAutoChecks(turnGroupAuto, check);
+
+// 阴性控制（`--selftest`）：把 `turnGroupAuto` 改回旧形状 `Boolean(hasStreamingItem)` ⇒ 第 2 行必红。
+if (SELFTEST) {
+  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const needle = "  return Boolean(hasStreamingItem) || (Boolean(isTailTurn) && Boolean(sessionStreaming));";
+  const mutated = src.replace(needle, "  return Boolean(hasStreamingItem);");
+  if (mutated === src) {
+    failures++;
+    console.log("FAIL SELFTEST 未能替换 turnGroupAuto 的实现（源码形状变了？）");
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pgturn-"));
+    const file = path.join(dir, "model-view.old.mjs");
+    fs.writeFileSync(file, mutated);
+    const mod = await import(pathToFileURL(file).href);
+    const red = [];
+    turnGroupAutoChecks(mod.turnGroupAuto, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const okRow2 = red.some((n) => n.includes("第 2 行"));
+    const ok = okRow2 && red.length === 1;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：turnGroupAuto = hasStreamingItem（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---------- r6-compat C-W：血缘徽标 / 面包屑 / session_added 插入 / 插件通知标签 ----------
 {
   const PARENT = "11111111-aaaa-bbbb-cccc-000000000001";
@@ -1918,6 +1981,15 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
   check("W2 groupHasOlderSessions：无服务端计数时回落 globalHasOlder（D4 读 sessionTruncated）",
     groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: true }) === true &&
       groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: false }) === false);
+  check("P2-3 groupOlderLabel：计数未知（null/undefined/坏值）不带（x/y）假计数",
+    groupOlderLabel(3, null) === "加载更早会话" &&
+      groupOlderLabel(3, undefined) === "加载更早会话" &&
+      groupOlderLabel(3, NaN) === "加载更早会话" &&
+      groupOlderLabel(0, null) === "加载更早会话");
+  check("P2-3 groupOlderLabel：有计数保持「加载更早会话（x/y）」",
+    groupOlderLabel(3, 21) === "加载更早会话（3/21）" &&
+      groupOlderLabel(3, "21") === "加载更早会话（3/21）" &&
+      groupOlderLabel(21, 21) === "加载更早会话（21/21）");
 
   // ⑤ workspaceTier 逐字对齐安卓 WorkspaceTier.kt:10（<7 天 recent / 7-30 dormant7d / ≥30 dormant30d）
   const NOW = Date.parse("2026-12-15T00:00:00.000Z");
@@ -1955,7 +2027,13 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
   check("W2 workspacePageSlice：hidden 里的不活跃计数 N = 2（old7 + old30）",
     slice.hidden.length === 2 && slice.dormantHidden.length === 2 && workspaceOlderLabel(slice.dormantHidden.length) === "加载更早工作区（不活跃 2 个）");
   check("W2 workspacePageSlice：limit 0/缺省按一页（WORKSPACE_PAGE_SIZE）", WORKSPACE_PAGE_SIZE >= 1 && workspacePageSlice(workspaces.slice(1), 0, NOW).visible.length === Math.min(3, WORKSPACE_PAGE_SIZE));
-  check("W2 workspaceOlderLabel 坏值按 0", workspaceOlderLabel(undefined) === "加载更早工作区（不活跃 0 个）");
+  check("P2-4 workspaceOlderLabel：0 不带「不活跃 0 个」后缀（坏值按 0）",
+    workspaceOlderLabel(0) === "加载更早工作区" &&
+      workspaceOlderLabel(undefined) === "加载更早工作区" &&
+      workspaceOlderLabel(NaN) === "加载更早工作区" &&
+      workspaceOlderLabel(-3) === "加载更早工作区");
+  check("P2-4 workspaceOlderLabel：n>0 保持冻结文案「加载更早工作区（不活跃 N 个）」",
+    workspaceOlderLabel(4) === "加载更早工作区（不活跃 4 个）" && workspaceOlderLabel("10") === "加载更早工作区（不活跃 10 个）");
   check("W2 hasOlderWorkspaces 与 total/truncated 联动", hasOlderWorkspaces(10, 6, false) === true && hasOlderWorkspaces(6, 6, false) === false && hasOlderWorkspaces(6, 6, true) === true);
   const only = workspaceOnlyGroups(workspaces, ["/w/recent1"]);
   check("W2 workspaceOnlyGroups：只补没有会话行的非 inactive 工作区（不重复、跳过 inactive）",
@@ -2071,6 +2149,44 @@ if (SELFTEST) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：草稿被覆盖而非前置拼接（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- search-clear-r1：抽屉搜索框「一键清空」按钮显隐（纯函数矩阵 + 阴性控制）----------
+// 判据（PLAN §1）：搜索词非空字符串（含纯空白）⇒ 可见；""/null/undefined ⇒ 隐藏；与安卓 `searchQuery.isNotEmpty()` 同口径。
+function searchClearVisibleChecks(impl, report) {
+  const check = (name, ok, detail = "") => report(name, ok, detail);
+  check("searchClearVisible：\"\" ⇒ false（空词不显示 ×）", impl("") === false);
+  check("searchClearVisible：\"x\" ⇒ true", impl("x") === true);
+  check("searchClearVisible：纯空白 \" \" 按非空 ⇒ true（契约边界：非空字符串可见）", impl(" ") === true);
+  check("searchClearVisible：null / undefined ⇒ false（不抛）", impl(null) === false && impl(undefined) === false);
+  check("searchClearVisible：返回值恒为布尔", typeof impl("a") === "boolean" && typeof impl("") === "boolean");
+}
+searchClearVisibleChecks(searchClearVisible, check);
+
+// 阴性控制（`--selftest`）：把 `searchClearVisible` 改回裸 `value !== ""`（旧形状：null/undefined 误显）⇒ 必红。
+if (SELFTEST) {
+  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const OLD_IMPL = "export function searchClearVisible(value) {\n  return value !== \"\";\n}\n";
+  const mutated = src.replace(/export function searchClearVisible\(value\) \{[\s\S]*?\n\}\n/, OLD_IMPL);
+  if (mutated === src) {
+    failures++;
+    console.log("FAIL SELFTEST 未能替换 searchClearVisible（源码形状变了？）");
+  } else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "search-clear-model-"));
+    const file = path.join(dir, "model-view.old.mjs");
+    fs.writeFileSync(file, mutated);
+    const mod = await import(pathToFileURL(file).href);
+    const red = [];
+    searchClearVisibleChecks(mod.searchClearVisible, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const ok = red.some((name) => name.includes("null / undefined")) && red.length >= 1;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：searchClearVisible 裸 value !== ""（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
     fs.rmSync(dir, { recursive: true, force: true });
   }

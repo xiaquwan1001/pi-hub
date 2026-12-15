@@ -42,6 +42,8 @@ fs.mkdirSync(SESSIONS, { recursive: true });
 process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
 process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(tmp, "sessions");
+// forkSession 现在会在 fork 前查活跃子代理（409 busy 护栏）：夹具根必须隔离，别读本机真实 run 目录。
+process.env.PI_SUBAGENT_RUNS_DIR = path.join(tmp, "runs");
 delete process.env.PI_HUB_NO_AUTH;
 delete process.env.PI_HUB_EXTRA_SESSION_DIRS;
 

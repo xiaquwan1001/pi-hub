@@ -73,6 +73,13 @@ export const BUILTIN_COMMANDS = [
     action: "fork",
   },
   {
+    name: "tree",
+    usage: "/tree <entryId>",
+    description: "回到指定用户消息之前（同会话原地换叶，不新建会话）",
+    supported: true,
+    action: "tree",
+  },
+  {
     name: "clone",
     usage: "/clone",
     description: "复制当前分支到一个新会话",
@@ -125,7 +132,6 @@ export const BUILTIN_COMMANDS = [
   // ---- 只能在 pi 终端里执行（不许静默当成普通消息）----
   { name: "new", usage: "/new", description: "新建会话", supported: false, hint: "用界面上的「新建会话」" },
   { name: "resume", usage: "/resume", description: "恢复其它会话", supported: false, hint: "在会话列表里打开要恢复的会话" },
-  { name: "tree", usage: "/tree", description: "浏览会话树", supported: false, hint: "网页/手机暂无树视图" },
   { name: "settings", usage: "/settings", description: "打开设置", supported: false, hint: "用网页/手机的设置页" },
   { name: "hotkeys", usage: "/hotkeys", description: "查看快捷键", supported: false, hint: "只在 pi 终端可用（键盘快捷键）" },
   {
@@ -324,6 +330,34 @@ async function runCompact(session, args) {
   return { ok: true, command: "compact", message };
 }
 
+/**
+ * `/tree <entryId>`：同会话原地换叶（回到某条 user 消息之前，不新建会话、不换 id）。
+ *
+ * pi RPC 没有 `navigate_tree`，所以真正的换叶由 hub 自带的扩展命令 `/hub-rewind <entryId>` 完成
+ * （`extensions/hub-tree.js` → `ctx.navigateTree(id,{summarize:false})`）。本函数只做参数校验 +
+ * 把 `hooks.tree({entryId})` 的校验/复核结果规整成对外形状：
+ * - 无参/多参 ⇒ 400 `invalid_command_args`；
+ * - `hooks.tree` 缺失（老调用方/未注入）⇒ 409 `unsupported_native_command` + hint（诚实降级）。
+ */
+async function runTree(_session, args, hooks) {
+  if (!args) throw invalidArgs("/tree 需要 <entryId>；不知道 entryId 时请用界面上的回滚/编辑");
+  if (/\s/.test(args)) throw invalidArgs("/tree 只接受一个 entryId");
+  if (typeof hooks.tree !== "function") {
+    const err = new NativeCommandError(409, "服务端没有加载会话树扩展（/tree 不可用）", "unsupported_native_command");
+    err.hint = "启动 pi 时需加载 hub-tree 扩展（PI_HUB_EXTENSIONS=off 时不加载扩展）；显式新建分支请用 /fork <entryId>";
+    throw err;
+  }
+  const data = await hooks.tree({ entryId: args });
+  return {
+    ok: true,
+    command: "tree",
+    entryId: data?.entryId ?? args,
+    text: data?.text ?? null,
+    leafId: data?.leafId ?? null,
+    message: data?.message ?? "已回到该消息之前（同会话原地换叶）",
+  };
+}
+
 /** `/session` 的摘要行（客户端 toast / 横幅只显示这一行）。 */
 function statsSummary(stats) {
   const parts = [];
@@ -338,8 +372,9 @@ function statsSummary(stats) {
 /**
  * 执行一条 builtin 命令。
  *
- * `hooks` 由 server 注入（`fork` / `export` / `stats`）：fork 要重挂 registry、export 要写
- * `UPLOAD_DIR`、stats 要读会话文件，这些都属于 server，不搬进本模块；单测里换成假实现即可。
+ * `hooks` 由 server 注入（`fork` / `tree` / `export` / `stats`）：fork 要重挂 registry、tree 要经
+ * pi 扩展命令原地换叶并复核 leafId、export 要写 `UPLOAD_DIR`、stats 要读会话文件，这些都属于
+ * server，不搬进本模块；单测里换成假实现即可。
  */
 export async function runNativeCommand({ session, text, hooks = {} }) {
   const { name, args, cmd } = checkNativeCommand(text);
@@ -367,6 +402,9 @@ export async function runNativeCommand({ session, text, hooks = {} }) {
       if (data?.cancelled) return { ok: true, command: "fork", message: "已取消分叉" };
       return { ok: true, command: "fork", session: data?.session ?? null, text: data?.text ?? null, message: "已分叉到新会话" };
     }
+
+    case "tree":
+      return runTree(session, args, hooks);
 
     case "clone": {
       if (args) throw invalidArgs("/clone 不接受参数");

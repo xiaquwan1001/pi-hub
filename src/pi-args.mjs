@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { AGENT_DIR, PI_BIN } from "./config.mjs";
+
+/**
+ * hub 自带的 pi 扩展（`extensions/hub-tree.js`）：注册 `/hub-rewind <entryId>`，
+ * 供服务端 `/tree <entryId>` 通过扩展命令通道做同会话原地换叶（pi RPC 没有 navigate_tree）。
+ * 路径按本模块位置解析（不依赖 cwd / npm 安装形态的 AGENT_DIR）。
+ */
+export const HUB_TREE_EXTENSION = fileURLToPath(new URL("../extensions/hub-tree.js", import.meta.url));
 
 /**
  * hub 启动 pi 时的扩展加载口径（PLAN auth-simple §3 / C3）。
@@ -12,7 +20,8 @@ import { AGENT_DIR, PI_BIN } from "./config.mjs";
  * 三种模式（`extensionsMode()`）：
  * - `all`（默认）：不加 `--no-extensions`；`extensionPaths()` 命中的显式 `-e` 仍作为补充列表
  *   （`better-custom-provider` 注册本机自定义 provider，缺了 `--model custom.*` 会报 Model not found）。
- * - `explicit`（`PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义）。
+ * - `explicit`（`PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义），
+ *   末尾仍追加 hub 自带的会话树扩展（`/tree <entryId>` 的 `/hub-rewind` 通道）。
  * - `none`（`PI_HUB_EXTENSIONS=off` / `none` / 空串）：只传 `--no-extensions`，不加载任何扩展（旧行为一行回退）。
  */
 export const OFF_VALUES = Object.freeze(["off", "none"]);
@@ -29,28 +38,33 @@ export function extensionsMode(env = process.env) {
 /**
  * hub 启动 pi 时要显式加载的扩展路径。
  *
- * 显式配置（`PI_HUB_EXTENSIONS=a.ts:b.ts`）逐字使用；`off`/`none`/空串返回空；
- * 默认探测 `better-custom-provider`（自定义 provider 必需）。
+ * 显式配置（`PI_HUB_EXTENSIONS=a.ts:b.ts`）逐字使用后追加 hub 自带的会话树扩展；
+ * `off`/`none`/空串返回空；默认探测 `better-custom-provider`（自定义 provider 必需）+ 会话树扩展。
  */
 export function extensionPaths(env = process.env) {
   const mode = extensionsMode(env);
   if (mode === "none") return [];
+  const hubTree = existsFile(HUB_TREE_EXTENSION) ? [HUB_TREE_EXTENSION] : [];
   if (mode === "explicit") {
-    return String(env.PI_HUB_EXTENSIONS ?? "")
+    const configured = String(env.PI_HUB_EXTENSIONS ?? "")
       .split(":")
       .map((s) => s.trim())
       .filter(Boolean);
+    return configured.includes(HUB_TREE_EXTENSION) ? configured : [...configured, ...hubTree];
   }
   const candidates = [
     path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
+    HUB_TREE_EXTENSION,
   ];
-  return candidates.filter((p) => {
-    try {
-      return fs.existsSync(p);
-    } catch {
-      return false;
-    }
-  });
+  return candidates.filter(existsFile);
+}
+
+function existsFile(p) {
+  try {
+    return fs.existsSync(p);
+  } catch {
+    return false;
+  }
 }
 
 /**

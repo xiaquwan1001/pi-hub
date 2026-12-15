@@ -68,18 +68,19 @@ check_syntax() {
 # 除这两个之外的任何依赖/ node_modules 内容都判红。
 check_no_deps() {
   local bad extra
-  if ! bad=$(node -e 'const p=require("./package.json");const d=Object.keys(p.dependencies||{});process.stdout.write(d.filter((n)=>!["pi-session-integrity","pi-mailbox"].includes(n)).join(","))' 2>/dev/null); then
+  # 2026-12-15（decouple-g5）：根 dependencies 增 pi-hub-protocol（check-protocol 取数走 source=package），属协议真源。
+  if ! bad=$(node -e 'const p=require("./package.json");const d=Object.keys(p.dependencies||{});process.stdout.write(d.filter((n)=>!["pi-session-integrity","pi-mailbox","pi-hub-protocol"].includes(n)).join(","))' 2>/dev/null); then
     fail "A2 package.json 读不出来"
     return
   fi
-  if [ -n "$bad" ]; then fail "A2 出现 pi-session-integrity/pi-mailbox 之外的依赖: $bad"; return; fi
+  if [ -n "$bad" ]; then fail "A2 出现 pi-session-integrity/pi-mailbox/pi-hub-protocol 之外的依赖: $bad"; return; fi
   if [ -d node_modules ]; then
     # 2026-12-13（peek-mode-r1）：两个协议包 0.6.0 / 0.10.2 共同的**传递依赖** `pi-plugin-kit@0.6.0`
     #   （`npm ls pi-plugin-kit` 只有这一个来源，deduped），属「协议真源自带的 kit」，不是 hub 新增依赖。
-    extra=$(ls -A node_modules 2>/dev/null | grep -vE '^(pi-session-integrity|pi-mailbox|pi-plugin-kit|\.bin|\.package-lock\.json)$' | tr '\n' ' ')
+    extra=$(ls -A node_modules 2>/dev/null | grep -vE '^(pi-session-integrity|pi-mailbox|pi-hub-protocol|pi-plugin-kit|\.bin|\.package-lock\.json)$' | tr '\n' ' ')
     if [ -n "${extra// /}" ]; then fail "A2 node_modules 有允许依赖之外的内容: $extra"; return; fi
   fi
-  pass "A2 依赖只有 pi-session-integrity + pi-mailbox（两个协议真源，含其传递依赖 pi-plugin-kit）"
+  pass "A2 依赖只有 pi-session-integrity + pi-mailbox + pi-hub-protocol（协议真源，含其传递依赖 pi-plugin-kit）"
 }
 
 # 写保护的唯一真源是 owner 指针：hub 不再自带锁实现（会话锁已退役），

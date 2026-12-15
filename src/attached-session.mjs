@@ -40,6 +40,13 @@ export const ATTACH_TAIL_MS = 500;
  */
 export const ATTACH_PENDING_MAX_MS = 30 * 60_000;
 /**
+ * 已发 message 记录记账的上限（`rec.id` FIFO）。
+ * 同一实例里同一条落盘记录只发一次：文件被截断/重写后再次读到旧记录（或客户端重连后重放投影）
+ * 不能再发一遍，否则手机端会看到重复气泡、`turnIndex`/`messageCount` 也跟着涨。
+ * 记账必须有界（不能无限吃内存）：超过上限就按 FIFO 淘汰最老的 id（只留最近 N 条）。
+ */
+export const ATTACH_EMITTED_MAX = 4096;
+/**
  * 终态 stopReason：出现这些才算「这一轮真的说完了」。
  * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
  */
@@ -183,6 +190,25 @@ export class AttachedSession {
     this.resyncPendingLostAt = 0;
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
+    /**
+     * 已发 message 记录的**有界**记账（`rec.id`）：Set 判重 + 数组保 FIFO 淘汰顺序。
+     * 重同步（compaction/fork 重写文件）不清空 —— 同一实例同一会话文件，旧记录不该再发。
+     * 没有 `rec.id` 的旧格式记录不记账（不编造键，保持旧行为）。
+     */
+    this.emittedRecordIds = new Set();
+    /** @type {string[]} */
+    this.emittedRecordOrder = [];
+  }
+
+  /** 记下一条已发的 `rec.id`；已存在返回 false（调用方据此丢弃重复记录），否则入账并按 FIFO 淘汰。 */
+  #rememberRecordId(id) {
+    if (this.emittedRecordIds.has(id)) return false;
+    this.emittedRecordIds.add(id);
+    this.emittedRecordOrder.push(id);
+    while (this.emittedRecordOrder.length > ATTACH_EMITTED_MAX) {
+      this.emittedRecordIds.delete(this.emittedRecordOrder.shift());
+    }
+    return true;
   }
 
   /** 打开：只读投影一次（不 spawn、不抢锁），然后开始 tail。 */
@@ -401,6 +427,10 @@ export class AttachedSession {
    */
   #emitRecord(rec) {
     if (!rec || rec.type !== "message" || !rec.message) return;
+    // 同一条落盘记录只发一次：重复的 rec.id 直接丢弃（不 emit、不动 turnIndex/messageIndex/
+    // messageCount/state）。缺 rec.id 的旧格式保持旧行为 —— 不编造键，否则会把消息静默吞掉。
+    const recId = rec.id == null ? "" : String(rec.id);
+    if (recId && !this.#rememberRecordId(recId)) return;
     const m = rec.message;
     // 每落一条 message 就刷新「这一轮还在不在跑」：收口/等待都由内容决定，不看静默时长。
     this.#applyMessageState(m, { live: true });

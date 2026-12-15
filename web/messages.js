@@ -16,7 +16,7 @@ import {
 // 2026-12-13：回滚命名/丢弃条数的纯函数住在 model-view.js（不经 model.js 转发，否则 model.js 撞 800 行）。
 import { turnActionRewindLabel } from "./model-view.js";
 // web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
-import { blockFoldKey, rememberFold, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
+import { blockFoldKey, latchAutoShown, rememberFold, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
 // 2026-12-14：一轮的过程（思考 + 工具卡）收成一个可折叠组（轮级，对齐安卓）；块工厂/填充/开合标记仍住本模块，
 // 由这里注入，组模块不反向 import messages.js（渲染网不成环）。
 import { isTurnMetaItem, placeTurnProcess, refreshProcessGroupHeader } from "./process-group.js";
@@ -308,7 +308,7 @@ function createUserTools(item) {
   row.className = "msg-tools";
   const defs = [
     { act: "copy", glyph: "⧉", label: "复制这条提问" },
-    { act: "rewind", glyph: "✎", label: "回到此处编辑（回滚到这条提问并回填输入框）" },
+    { act: "rewind", glyph: "✎", label: "回到此处编辑（同会话回滚到这条提问之前并回填输入框）" },
   ];
   for (const def of defs) {
     const btn = document.createElement("button");
@@ -413,7 +413,7 @@ const TURN_ACTION_DEFS = [
   { act: "speak", label: "朗读", title: "朗读 / 停止（浏览器 TTS）" },
   { act: "usage", label: "用量", title: "这一轮的用量" },
   { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },
-  { act: "rewind", label: "回滚", title: "回滚到这一轮之前：分叉新分支并把用户原文回填输入框" },
+  { act: "rewind", label: "回滚", title: "回滚到这一轮之前（同会话回滚，旧分支保留）并把用户原文回填输入框" },
 ];
 
 export function syncTurnActions() {
@@ -470,8 +470,8 @@ export function syncTurnActions() {
       const isLastTurn = tail === tails[tails.length - 1];
       rewind.textContent = turnActionRewindLabel({ isLast: isLastTurn, hasText });
       rewind.title = isLastTurn && !hasText
-        ? "撤回这一轮（被中断/没有回答）：分叉到这条提问之前，并把提问原文回填输入框"
-        : `回滚到这一轮之前（会丢弃后面 ${Math.max(0, state.items.length - 1 - state.items.indexOf(tail.user))} 条，新建一个分支）`;
+        ? "撤回这一轮（被中断/没有回答）：同会话回滚到这条提问之前重问（旧分支保留），并把提问原文回填输入框"
+        : `回滚到这一轮之前（同会话回滚：后面 ${Math.max(0, state.items.length - 1 - state.items.indexOf(tail.user))} 条保留在旧分支）`;
     }
   }
 }
@@ -486,12 +486,13 @@ function patchBlock(item, block) {
     block.refs.thinkingBody.textContent = thinking;
     block.refs.thinkingHint.textContent = thinkingHint(item);
     // 折叠口径 = fold-memory#resolveFoldOpen（记忆优先）→ model-view#foldOpenFor（全收起/auto/用户点过）
+    // P1 闩锁：流式中自动展开过就不再在定稿瞬间自动收（用户手动/收起本轮/收起全部仍可折）。
     const thinkKey = blockFoldKey(item, block);
     block.refs.thinking.dataset.foldKey = thinkKey;
     const thinkOpen = resolveFoldOpen(thinkKey, {
       foldedAll: processFoldedNow(),
       touched: block.refs.thinking.dataset.touched === "1",
-      auto: Boolean(item.streaming),
+      auto: latchAutoShown(thinkKey, Boolean(item.streaming)),
     });
     if (thinkOpen !== null) setDetailsOpen(block.refs.thinking, thinkOpen);
     return;
@@ -509,13 +510,13 @@ function patchBlock(item, block) {
   block.refs.status.textContent = toolStateText(tool);
   block.refs.status.classList.toggle("err", Boolean(tool.isError));
   renderToolBody(block.refs.body, tool);
-  // 与思考块同一套口径（foldOpenFor）：默认「跑着的卡展开、跑完收起」
+  // 与思考块同一套口径（foldOpenFor + P1 闩锁）：默认「跑着的卡展开」，跑完后不再自动收起
   const cardKey = blockFoldKey(item, block);
   block.refs.card.dataset.foldKey = cardKey;
   const cardOpen = resolveFoldOpen(cardKey, {
     foldedAll: processFoldedNow(),
     touched: block.refs.card.dataset.touched === "1",
-    auto: tool.state === "running",
+    auto: latchAutoShown(cardKey, tool.state === "running"),
   });
   if (cardOpen !== null) setDetailsOpen(block.refs.card, cardOpen);
 }
@@ -595,7 +596,7 @@ export function patchItem(item) {
   item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
   // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）。
   // 分组是**轮级**的（process-group.js#placeTurnProcess）：一轮所有思考/工具块进同一个组，正文与 usage 行在组外。
-  placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: processFoldedNow(), items: renderOverride?.items ?? state.items });
+  placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: processFoldedNow(), items: renderOverride?.items ?? state.items, turnRunning: renderOverride ? false : Boolean(state.streaming) });
   // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
   // stopReason 一律不上屏（`toolUse` 那种值只是个流式阶段的内部标记，用户看到的却是「本轮状态」）。
   // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。

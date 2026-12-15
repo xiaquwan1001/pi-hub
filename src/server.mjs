@@ -5,7 +5,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, buildMarks, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -1146,6 +1146,16 @@ async function exportSessionFile(session, sessionId) {
  */
 async function forkSession(registry, session, body = {}, onForked = null) {
   const snap = session.snapshot();
+  // 有活跃子代理时先拒绝：pi-subagents 把 `session_before_fork` 接到「switch sessions?」确认框，
+  // RPC 下没人回答 ⇒ 卡到 hub 的 30 s 命令超时。回滚（`/tree`）是原地换叶、不触发它，所以让用户改走回滚。
+  if (snap.sessionFile) {
+    const active = subagentSummary(snap.sessionFile, { force: true }).active;
+    if (active > 0) {
+      const err = new HttpError(409, `会话还有 ${active} 个子代理在运行，先不要分叉`, "busy");
+      err.hint = "有子代理在运行：等它们结束，或用回滚（同会话原地换叶）";
+      throw err;
+    }
+  }
   const clone = body.clone === true;
   const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
   const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
@@ -1211,6 +1221,83 @@ async function forkSession(registry, session, body = {}, onForked = null) {
   onForked?.(newId);
   log("fork", oldId, "->", newId);
   return { cancelled: false, anchor, text: data?.text ?? null, session: session.snapshot() };
+}
+
+/** 扩展命令名（`extensions/hub-tree.js` 注册）：`/tree <entryId>` 经它调 `ctx.navigateTree`。 */
+const HUB_REWIND_COMMAND = "hub-rewind";
+
+/** 取一条 pi message 的纯文本（`/tree` 回传被回滚那条用户消息的原文）。 */
+function messageTextOf(message) {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  return (Array.isArray(content) ? content : [])
+    .filter((b) => b?.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+/**
+ * `/tree <entryId>`：**同会话原地换叶**（回到某条 user 消息之前；不新建会话、不换 id/文件/目录、
+ * 不写血缘、不广播 `session_added`/`forked`）。
+ *
+ * 为什么走扩展命令：pi RPC 没有 `navigate_tree`，但扩展命令上下文有 `ctx.navigateTree`
+ * （`extensions/hub-tree.js` 注册 `/hub-rewind`），与 `/subagents-steer` 同一条 prompt 通道。
+ * 校验口径（错误码全部复用既有契约，零协议变更）：
+ * - attach 会话（只读跟随，写者在桌面）⇒ 409 `attached_read_only` + hint（不谎报成功、不 fork）；
+ * - 流式/压缩中 ⇒ 409 `busy` + hint；
+ * - 锚点必须是**当前活动分支上的 user message**（get_entries → leaf 沿 parentId 回溯）否则 400 `invalid_command_args` + hint；
+ * - 命令表里没有 `hub-rewind`（扩展未加载，如 `PI_HUB_EXTENSIONS=off`）⇒ 409 `unsupported_native_command` + hint（诚实降级，不偷偷 fork）；
+ * - 执行后用 `get_entries` 复核 `leafId === 目标 user 的 parentId`（根为 null）；不一致/未 handled ⇒ 报错，不谎报成功。
+ * 已知限制（与 `navigateTree` 一致）：不生成分支摘要、不追加条目；若回滚后没有发新消息就重开进程，
+ * leaf 会按 pi 的加载口径回到文件末条（旧分支数据仍在，不丢）。
+ */
+async function navigateSessionTree(session, entryId) {
+  if (session?.mode === "attached") {
+    const err = new HttpError(409, "attach 会话只读跟随，不能在 hub 端回滚", "attached_read_only");
+    err.hint = "attach 只读跟随：回滚请在桌面端做";
+    throw err;
+  }
+  const snap = session.snapshot();
+  if (snap.isStreaming || snap.isCompacting || LIVE_RUNNING_STATES.has(snap.status)) {
+    const err = new HttpError(409, "会话正在生成或压缩中，不能切换历史位置", "busy");
+    err.hint = "等这一轮结束（或先 /abort 停止生成）后再回滚";
+    throw err;
+  }
+  const before = await session.command("get_entries");
+  const entries = Array.isArray(before?.entries) ? before.entries : [];
+  const leafIdBefore = before?.leafId ?? null;
+  const active = activeEntryPath(entries, leafIdBefore);
+  const target = active.find((entry) => entry?.id === entryId) ?? null;
+  const isUserMessage = target?.type === "message" && target?.message?.role === "user";
+  if (!isUserMessage) {
+    const err = new HttpError(400, `entryId=${JSON.stringify(entryId)} 不是当前活动分支上的用户消息`, "invalid_command_args");
+    err.hint = "锚点必须是当前活动分支上的 user 消息条目（可用 /v1/sessions/:id/history 返回的 entryId）";
+    throw err;
+  }
+  const commands = await session.command("get_commands").catch(() => null);
+  const list = Array.isArray(commands?.commands) ? commands.commands : [];
+  const hasRewind = list.some((c) => String(c?.name ?? "").replace(/^\/+/, "") === HUB_REWIND_COMMAND);
+  if (!hasRewind) {
+    const err = new HttpError(409, "服务端没有加载会话树扩展（/tree 暂不可用）", "unsupported_native_command");
+    err.hint = "pi 启动时需加载 hub-tree 扩展（PI_HUB_EXTENSIONS=off 时不加载扩展）；显式新建分支请用 /fork <entryId>";
+    throw err;
+  }
+  const result = await session.command("prompt", { message: `/${HUB_REWIND_COMMAND} ${entryId}` });
+  if (result?.disposition !== "handled") {
+    throw new HttpError(409, "pi 没有把 /hub-rewind 交给扩展执行（树导航未发生）");
+  }
+  const after = await session.command("get_entries");
+  const leafId = after?.leafId ?? null;
+  const expected = target.parentId ?? null;
+  if (leafId !== expected) {
+    throw new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`);
+  }
+  return {
+    entryId,
+    text: messageTextOf(target.message),
+    leafId,
+    message: "已回到该消息之前（同会话原地换叶；发送新内容后落在新分支）",
+  };
 }
 
 /**
@@ -2184,17 +2271,38 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           let fromFile = false;
           let all;
           if (live) {
-            // 优先读会话文件：pi 的 `get_messages` 消息**不带 id**，`normalizeMessages` 只能给
-            // entryId=null ⇒ 客户端「编辑并发送」被 entryId 门控而消失，`nextBefore` 也为 null
-            // 导致分页退化全量重拉（R11 真机 F2/F4）。文件里的 `rec.id` 才是 fork 认的 entryId。
-            all = live.sessionFile ? readHistory(live.sessionFile) : [];
-            if (all.length) {
-              fromFile = true;
+            // hub-rewind-tree-r1（REVIEW-CA P1）：`/tree` 换叶只改 pi 内存 leaf、不追加条目 ⇒ 只读会话文件
+            // 拿到的仍是换叶前的旧分支（回滚后立刻 GET /history 旧尾巴不消失）。live 会话优先用
+            // `get_entries` 的 entries+leafId 按活动路径回溯（复用 sessions-index，与 parseHistoryText 同口径：
+            // 只输出路径上的 message，turnIndex/messageIndex 在路径上重算；`rec.id` 仍是 fork 认的 entryId）。
+            // 根回滚（`/tree u1`）后 leafId=null 但 entries 非空 ⇒ 活动路径为空是权威答案（不回退旧分支文件）。
+            // 只有 get_entries 失败 / 没返回 entries 数组（老 pi / attach 只读）才诚实回落文件口径（旧行为）。
+            let active = [];
+            let treeResolved = false;
+            if (typeof live.command === "function") {
+              const tree = await live.command("get_entries", {}).catch(() => null);
+              const entries = Array.isArray(tree?.entries) ? tree.entries : [];
+              const leafId = tree?.leafId ?? null;
+              if (entries.length) {
+                active = leafId ? activeHistoryMessages(entries, leafId) : [];
+                treeResolved = true;
+              }
+            }
+            if (treeResolved) {
+              all = active;
             } else {
-              // 降级：文件还没落盘（刚 spawn、首轮未写、或读不到）时才退回 RPC。此时 entryId
-              // 仍可能是 null，客户端会退回全量重拉 —— 可接受降级，不当错误。
-              const data = await live.command("get_messages");
-              all = normalizeMessages(data?.messages ?? []);
+              // 回落文件：pi 的 `get_messages` 消息**不带 id**，`normalizeMessages` 只能给
+              // entryId=null ⇒ 客户端「编辑并发送」被 entryId 门控而消失，`nextBefore` 也为 null
+              // 导致分页退化全量重拉（R11 真机 F2/F4）。文件里的 `rec.id` 才是 fork 认的 entryId。
+              all = live.sessionFile ? readHistory(live.sessionFile) : [];
+              if (all.length) {
+                fromFile = true;
+              } else {
+                // 降级：文件还没落盘（刚 spawn、首轮未写、或读不到）时才退回 RPC。此时 entryId
+                // 仍可能是 null，客户端会退回全量重拉 —— 可接受降级，不当错误。
+                const data = await live.command("get_messages");
+                all = normalizeMessages(data?.messages ?? []);
+              }
             }
           } else {
             // 非 live：一级会话找不到时回退到子会话索引（只查索引，不做目录扫描，见 `childSessions`）。
@@ -2547,6 +2655,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             text,
             hooks: {
               fork: (payload) => forkSession(registry, session, payload, (id) => broadcastSessionAdded(id, "fork")),
+              tree: (payload) => navigateSessionTree(session, payload.entryId),
               export: () => exportSessionFile(session, sessionId),
               stats: () => liveSessionStats(session),
             },

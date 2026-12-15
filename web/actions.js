@@ -1,12 +1,13 @@
-// 会话动作：新建 / 分叉 / 导出 / 分享 / 改名 / 删除 / 压缩，以及由此产生的视图复位。
+// 会话动作：新建 / 分叉 / 回滚（同会话原地换叶）/ 导出 / 分享 / 改名 / 删除 / 压缩，以及由此产生的视图复位。
 
-import { $, isWideScreen, state, store, STORE_KEYS, unstore } from "./state.js";
+import { $, HISTORY_PAGE_SIZE, isWideScreen, state, store, STORE_KEYS, unstore } from "./state.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
 import { loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
 import { autosize, dropDraftAttachments, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
 import { refreshLiveSettings } from "./panels.js";
 import { draftKeyOf, draftStorageKey } from "./compose.js";
-import { sessionTitle } from "./model.js";
+import { historyPageQuery, oldestEntryId, sessionTitle } from "./model.js";
+import { renderHistoryMore, renderHistoryPreservingLive, saveHistoryCache } from "./timeline.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -87,7 +88,7 @@ function forkAnchorFor(item) {
  *   非 clone 的锚点由 `forkAnchorFor` 决定：优先 `entryId`，`userIndex` 只在历史完整加载时才发。
  * 服务端 `POST /v1/sessions/:id/fork` 走 `requireLive()`：对非当前/非 live 会话会 spawn pi 子进程。
  * @returns {Promise<string|null>} 新会话 id（成功）；`null` = 取消/失败（失败已 `showError`）。
- *   「回滚到此处编辑」的发送时落地要靠这个返回值（rewind-pending.js#applyRewindBeforeSend）。
+ *   显式分叉/克隆走这里；「回滚并编辑」走同会话的 `rewindSessionAt`（不再 fork）。
  */
 export async function forkSession({ id = state.sessionId, item = null, clone = false } = {}) {
   if (!id) return null;
@@ -120,6 +121,60 @@ export async function forkSession({ id = state.sessionId, item = null, clone = f
     showError(`分叉失败：${err.message}`);
     return null;
   }
+}
+
+/**
+ * 同会话原地回滚到某条 user 提问之前（`POST /v1/sessions/:id/command {text:"/tree <entryId>"}`）。
+ * 与 `forkSession` 的区别：**不新建会话**（session id / 文件 / 目录不变，不写血缘、不切走当前会话）；
+ * 旧分支保留在会话树里，只是活动路叶移到该提问的 `parentId`。成功后刷新当前会话历史，
+ * 让旧分支内容从视图消失；随后发送方（`composer.js#send`）继续在当前会话 `POST /prompt`。
+ * @param {{id?:string, entryId?:string}} [opts]
+ * @returns {Promise<string|null>} 成功 = 当前会话 id（仍是 `id`）；`null` = 失败（已 `showError`）。
+ */
+export async function rewindSessionAt({ id = state.sessionId, entryId = "" } = {}) {
+  if (!id) return null;
+  const anchor = String(entryId ?? "");
+  if (!anchor) {
+    showError("回滚失败：这条提问没有 entryId（请刷新会话后重试）");
+    return null;
+  }
+  try {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/command`, {
+      method: "POST",
+      body: { text: `/tree ${anchor}` },
+    });
+  } catch (err) {
+    showError(`回滚失败：${err.hint || err.message}`);
+    return null;
+  }
+  try {
+    await refreshHistoryAfterRewind(id);
+  } catch (err) {
+    // 换叶已在服务端生效：历史刷新失败只提示，不让用户重试（重试同一锚点会因已不在活动分支而 400）
+    toast(`回滚已生效，但历史刷新失败：${err.message}（可重新打开会话查看）`);
+  }
+  return id;
+}
+
+/**
+ * 回滚后按活动路径重拉当前会话历史并重画（口径同 `openSession` / `net.js#reloadAfterGap`）：
+ * 只换历史数据与视图，不换会话、不碰流。
+ * `keepLive: false`：回滚前有流式守卫（`planRewindSend`），刷新时不可能有在飞流式，
+ * 本页经 SSE 到达的 live 旧分支项也必须丢弃（REVIEW-SW P1-1），否则旧气泡留在屏幕上、新消息还会重复。
+ * @param {string} id
+ */
+async function refreshHistoryAfterRewind(id) {
+  if (state.sessionId !== id) return;
+  const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
+  if (state.sessionId !== id) return;
+  const fresh = hist?.messages ?? [];
+  state.historyRaw = fresh;
+  state.historyTotal = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : fresh.length;
+  state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(fresh);
+  state.historyHasMore = state.historyRaw.length < state.historyTotal;
+  renderHistoryPreservingLive({ keepLive: false });
+  renderHistoryMore();
+  saveHistoryCache(id, state.historyRaw);
 }
 
 /** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。`id` 缺省 = 当前会话。 */

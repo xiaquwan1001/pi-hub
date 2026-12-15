@@ -200,6 +200,16 @@ case "$MODE" in
     # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
     run_step "session-deleted" 300 node "$HUB/test/session-deleted.mjs"
     run_step "session-deleted:selftest" 420 node "$HUB/test/session-deleted.mjs" --selftest
+    # 回滚/树历史/子代理血缘（hub-rewind-tree-r1 server lane）：
+    #   `/tree <entryId>` 同会话原地换叶（假 live session，不 spawn pi；selftest 坏样本「改回 fork」）；
+    #   历史按树活动路径（纯文件；selftest 坏样本「改回线性 / leaf 取错」）；
+    #   fork 子代理祖先归属 + 活跃子代理 fork 409（夹具 run 根；selftest 坏样本「exact-id / 只认当前 root / 删越界检查」）。
+    run_step "rewind-tree" 180 node "$HUB/test/rewind-tree.mjs"
+    run_step "rewind-tree:selftest" 300 node "$HUB/test/rewind-tree.mjs" --selftest
+    run_step "history-tree" 120 node "$HUB/test/history-tree.mjs"
+    run_step "history-tree:selftest" 180 node "$HUB/test/history-tree.mjs" --selftest
+    run_step "subagents-fork-lineage" 180 node "$HUB/test/subagents-fork-lineage.mjs"
+    run_step "subagents-fork-lineage:selftest" 300 node "$HUB/test/subagents-fork-lineage.mjs" --selftest
     # 子代理 steer 端点（dispatch-r6 S1）：临时 hub + 夹具 run 根，自带 --selftest 三组坏样本；
     # 跑法必须 `env -u PI_SUBAGENT_CHILD`（否则 pi-subagents 自禁用，命令表里没 `subagents-steer`）。
     run_step "subagent-steer" 420 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs"

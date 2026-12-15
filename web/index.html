@@ -228,7 +228,12 @@
         <button id="btn-rail-settings" class="rail-btn" type="button" aria-label="全局设置" title="全局设置">⚙</button>
       </div>
       <div class="drawer-head">
-        <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
+        <!-- search-clear-r1（PLAN §1）：搜索框 + 右侧「一键清空」×（只在搜索词非空时显示；
+             显隐由 sessions.js#syncSearchClear 按 model-view.js#searchClearVisible 同步）。 -->
+        <div class="search-box">
+          <input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />
+          <button id="btn-search-clear" class="search-clear" type="button" aria-label="清空搜索" title="清空搜索" hidden>×</button>
+        </div>
       </div>
       <!-- 全局设置（WG）：活跃会话数/上限 与 设置 是**全局**的（不随当前会话变、切会话不消失），
            2026-12-13 用户报项从会话顶栏 / ⋯ 菜单搬到这里（对齐安卓「全局设置页」）。

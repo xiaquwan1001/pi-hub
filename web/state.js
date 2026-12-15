@@ -86,11 +86,9 @@ export const state = {
   /** 服务端全量会话数（`/v1/sessions.total`）；`sessionTruncated` 见下。 */
   sessionTotal: 0,
   /**
-   * 搜索补拉链自己的命中总数（`/v1/sessions?q=...` 的 `total`，dispatch-r11 W2）：
-   * 与全局 `sessionTotal` 分离，补拉不再把 `sessionTotal` 污染成命中数。
+   * 已载入窗口之外还有会话（`/v1/sessions.truncated`；D4：读进 hasMore 判据，见 model-view.js#hasOlderSessions）。
+   * 已与 total 交叉闸门（非翻页刷新只有 `hasOlderSessions(total, loaded)` 成立时才保留），不等于服务端原始 `truncated` 字段。
    */
-  searchTotal: 0,
-  /** 已载入窗口之外还有会话（`/v1/sessions.truncated`；D4：读进 hasMore 判据，见 model-view.js#hasOlderSessions）。 */
   sessionTruncated: false,
   /** 正在翻页（全局旧路径防连点；组内翻页用 `groupPages[cwd].loading`）。 */
   sessionsLoadingOlder: false,

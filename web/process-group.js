@@ -9,6 +9,8 @@
 "use strict";
 
 import { groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
+// process-group-fold-r1 P0：组自动开合判据的纯函数（本轮还在跑，而不是每条 message 的 streaming）。
+import { turnGroupAuto } from "./model-view.js";
 // web-fix-r2 P7b：折叠态记忆优先于 auto（显式「收起全部过程」仍最高），键 = group.dataset.key。
 import { isRunCollapsed, resolveFoldOpen } from "./fold-memory.js";
 // R3 展开/折叠补偿（PLAN web-scroll-anchor-r1）：before 快照与「收起全部过程」的标记都在叶子模块里。
@@ -44,7 +46,8 @@ function runningToolNameOf(entry) {
 }
 
 /** 开合态：口径与既有 `foldOpenFor` 同源（全收起 ⇒ 关，用户点过 ⇒ 不自动覆盖）。
- * `streaming` = **本轮**还有 assistant 在写（一条轮级组横跨多条消息，取轮内任一条的流式态）。
+ * `streaming` = **本轮**还在跑（一条轮级组横跨多条消息：段间工具执行/下一条消息到来前保持
+ * 展开，只在轮收口折一次；判据见 `model-view.js#turnGroupAuto`）。
  *
  * 「收起全部过程」（`foldedAll`）是**用户意图**，走 R3 的补偿通道：先量 before（组体高度），
  * 程序化收组后把 `dataset.auto` 从 `1` 改认成 `fold` —— 程序化的流式自动开合仍是 `1`，不补偿（R3：
@@ -158,9 +161,10 @@ export function isTurnMetaItem(items, item) {
  *
  * @param {any} item 被 patch 的渲染项
  * @param {{createBlockEl:Function, patchBlock:Function, setDetailsOpen:Function,
- *          foldedAll?:boolean, items?:Array<any>}} hooks
+ *          foldedAll?:boolean, items?:Array<any>, turnRunning?:boolean}} hooks
  *   三个 DOM 钩子住在 `messages.js`（块工厂 / 块填充 / 程序化开合标记），这里注入而不反向 import；
- *   `items` = 渲染项数组（父会话传 `state.items`，子代理只读页传自己那批）。
+ *   `items` = 渲染项数组（父会话传 `state.items`，子代理只读页传自己那批）；
+ *   `turnRunning` = 会话级「本轮还在跑」（`state.streaming`；子代理只读页恒 false）。
  */
 export function placeTurnProcess(item, hooks) {
   const { createBlockEl, patchBlock, setDetailsOpen, foldedAll = false, items = null } = hooks ?? {};
@@ -200,7 +204,19 @@ export function placeTurnProcess(item, hooks) {
     return block.el;
   };
 
-  const streaming = turn.items.some((it) => it.streaming);
+  // 末轮 = 本轮最后一条 user 对应的 turn；只有它会吃会话级 `turnRunning`（旧组不得被 busy 顶开）。
+  const list = items ?? [item];
+  let isTailTurn = true;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role !== "user") continue;
+    isTailTurn = turnKeyOf(list, list[i]) === turn.key;
+    break;
+  }
+  const streaming = turnGroupAuto({
+    hasStreamingItem: turn.items.some((it) => it.streaming),
+    isTailTurn,
+    sessionStreaming: Boolean(hooks?.turnRunning),
+  });
   const runCollapsed = isRunCollapsed(turn.key);
   const hosts = new Map(); // 组 key → 本轮宿主 item
   const seen = new Set();

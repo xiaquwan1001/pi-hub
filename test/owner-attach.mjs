@@ -43,7 +43,7 @@ const {
 } = await import("../src/session-owner.mjs");
 // 夹具用**插件自己的写函数**生成指针（目录名/key/字段表都由它决定），所以这里也直接 import 插件。
 const core = await import("pi-session-integrity/core");
-const { AttachedSession, ATTACH_PENDING_MAX_MS, ATTACH_TAIL_MS } = await import("../src/attached-session.mjs");
+const { AttachedSession, ATTACH_PENDING_MAX_MS, ATTACH_TAIL_MS, ATTACH_EMITTED_MAX } = await import("../src/attached-session.mjs");
 const { Registry } = await import("../src/registry.mjs");
 const { ownerConflict } = await import("../src/pi-session.mjs");
 
@@ -844,6 +844,190 @@ await awaitTest("重同步后落新 message ⇒ 恢复 running，终态 assistan
   assert.equal(events.filter((ev) => ev.type === "settled").length, 1, "终态落地应收口恰好一次");
   assert.equal(snap.status, "idle");
   assert.equal(snap.isStreaming, false);
+});
+
+// ---------------------------------------------------------------- 6d) R2：按 rec.id 记账去重（有界）
+// 同一条落盘 message 记录只发一次：文件被截断/重写后再读到旧记录不许重发（手机端会看到重复气泡，
+// turnIndex/messageIndex/messageCount 也跟着涨）。记账在 resync 后不清空；缺 rec.id 的旧格式保持旧行为。
+const waitUntil = async (pred, timeout = 2_500) => {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline && !pred()) await waitMs(30);
+  return pred();
+};
+const dupUserRec = (id, text) => ({ type: "message", id, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text }] } });
+const dupAssistantRec = (id, text) => ({
+  type: "message",
+  id,
+  timestamp: nowIso(),
+  message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() },
+});
+
+await awaitTest("R2 去重：重复 rec.id 的 message 记录（user/assistant/toolResult）只发一次，不同 id 正常发", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-dedup", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-dedup", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+
+  const batch = [
+    dupUserRec("dup-u", "同一句"),
+    dupAssistantRec("dup-a", "同一条回答"),
+    { type: "message", id: "dup-r", timestamp: nowIso(), message: { role: "toolResult", toolCallId: "tc-dup", toolName: "bash", content: [{ type: "text", text: "ok" }] } },
+  ];
+  for (const rec of batch) appendLine(file, rec);
+  assert.ok(
+    await waitUntil(() => events.some((ev) => ev.type === "tool_end")),
+    `第一批记录没发出来（拿到 ${events.map((e) => e.type).join(",")}）`,
+  );
+  const seqAfterFirst = session.seq;
+  assert.equal(events.filter((ev) => ev.type === "user_message").length, 1);
+  assert.equal(events.filter((ev) => ev.type === "assistant_message").length, 1);
+  assert.equal(events.filter((ev) => ev.type === "tool_end").length, 1);
+  const countsAfterFirst = {
+    turnIndex: session.turnIndex,
+    messageIndex: session.messageIndex,
+    messageCount: session.state.messageCount,
+    status: session.state.status,
+    isStreaming: session.state.isStreaming,
+  };
+
+  // 第二批：逐字重复同一批记录（同 rec.id）+ 一条新 id 的 user 记录
+  for (const rec of batch) appendLine(file, rec);
+  appendLine(file, dupUserRec("new-u", "新的一句"));
+  assert.ok(
+    await waitUntil(() => events.filter((ev) => ev.type === "user_message").length >= 2),
+    `新 id 的记录没发出来（拿到 ${events.filter((e) => e.type === "user_message").length} 条 user_message）`,
+  );
+  await waitMs(ATTACH_TAIL_MS + 200); // 再等一个 tick，确认没有迟到的重复帧
+  session.stop("test-done");
+
+  const users = events.filter((ev) => ev.type === "user_message");
+  assert.equal(users.length, 2, `重复 rec.id 不许再发 user_message（拿到 ${users.length} 条）`);
+  assert.equal(users[1].text, "新的一句");
+  assert.equal(events.filter((ev) => ev.type === "assistant_message").length, 1, "重复 rec.id 的 assistant 不许再发");
+  assert.equal(events.filter((ev) => ev.type === "assistant_start").length, 1, "重复 rec.id 的 assistant 不许再发 assistant_start");
+  assert.equal(events.filter((ev) => ev.type === "turn_end").length, 1, "重复 rec.id 不许再发 turn_end");
+  assert.equal(events.filter((ev) => ev.type === "tool_end").length, 1, "重复 rec.id 的 toolResult 不许再发 tool_end");
+  assert.equal(session.messageIndex, countsAfterFirst.messageIndex, "重复 rec.id 不许推进 messageIndex");
+  assert.equal(session.turnIndex, countsAfterFirst.turnIndex + 1, "只有新 id 的 user 记录推进 turnIndex");
+  assert.equal(session.state.messageCount, countsAfterFirst.messageCount + 1, "重复 rec.id 不许涨 messageCount");
+  // 被丢弃的记录一个事件也不发：第一批之后到新记录之前的 seq 不应被重复批占用
+  assert.ok(session.seq > seqAfterFirst, "新记录本身要发事件");
+});
+
+await awaitTest("R2 去重：不动 state —— 只喂重复 rec.id 时 status/isStreaming 一并保持不变", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-dedup-state", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-dedup-state", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  // 先把 st-u 真的发一次（才会入账），再用终态 assistant 把 pending 收口回 idle
+  const stUser = dupUserRec("st-u", "先一句");
+  appendLine(file, stUser);
+  assert.ok(await waitUntil(() => events.filter((ev) => ev.type === "user_message").length === 1), "前置：st-u 应先发一次");
+  appendLine(file, dupAssistantRec("st-a", "答完"));
+  assert.ok(await waitUntil(() => events.some((ev) => ev.type === "settled")), "前置：终态 assistant 应能收口");
+  const before = { seq: session.seq, status: session.state.status, isStreaming: session.state.isStreaming, messageCount: session.state.messageCount };
+  events.length = 0;
+  // 重复喂已发过的 user rec.id（会让 pending 变回 thinking 的那条）：必须被丢弃，state 一字节不动
+  appendLine(file, stUser);
+  await waitMs(ATTACH_TAIL_MS * 2 + 200);
+  const emitted = events.slice(); // stop() 自己的 closed 事件不算（先取走再断言）
+  const after = {
+    seq: session.seq,
+    status: session.state.status,
+    isStreaming: session.state.isStreaming,
+    messageCount: session.state.messageCount,
+  };
+  session.stop("test-done");
+  assert.equal(emitted.length, 0, `重复记录不许发任何事件（拿到 ${emitted.map((e) => e.type).join(",")}）`);
+  assert.deepEqual(after, before, "重复记录不许推进 seq / 改 status / isStreaming / messageCount");
+});
+
+await awaitTest("R2 旧格式：缺 rec.id 的 message 记录仍按旧行为发（不静默吞消息）", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-noid", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-noid", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  // 同一条（无 id）写两遍：旧格式不编造键，两遍都发（宁可重复也不能吞）
+  const legacy = { type: "message", timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "老格式没 id" }] } };
+  appendLine(file, legacy);
+  appendLine(file, legacy);
+  assert.ok(await waitUntil(() => events.filter((ev) => ev.type === "user_message").length >= 2), "无 rec.id 的旧格式记录必须照旧发");
+  session.stop("test-done");
+  assert.equal(events.filter((ev) => ev.type === "user_message").length, 2, "旧格式两条都发");
+  assert.equal(session.emittedRecordIds.size, 0, "缺 rec.id 的记录不记账（不编造键）");
+});
+
+await awaitTest("R2 有界：记账超 ATTACH_EMITTED_MAX 后最老的 id 被淘汰（FIFO），不无限增长", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-bound", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-bound", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  const total = ATTACH_EMITTED_MAX + 2;
+  const lines = [];
+  for (let i = 0; i < total; i++) lines.push(`${JSON.stringify(dupUserRec(`b-${i}`, `第 ${i} 句`))}\n`);
+  fs.appendFileSync(file, lines.join(""));
+  assert.ok(
+    await waitUntil(() => events.filter((ev) => ev.type === "user_message").length >= total, 8_000),
+    `一次 tail 没吃完 ${total} 条（拿到 ${events.filter((e) => e.type === "user_message").length} 条）`,
+  );
+  assert.equal(session.emittedRecordIds.size, ATTACH_EMITTED_MAX, `记账必须被限制在 ${ATTACH_EMITTED_MAX}（拿到 ${session.emittedRecordIds.size}）`);
+  assert.equal(session.emittedRecordOrder.length, ATTACH_EMITTED_MAX, "FIFO 数组与 Set 同长，不无限增长");
+  assert.equal(session.emittedRecordIds.has("b-0"), false, "最老的 b-0 应已被淘汰");
+  assert.equal(session.emittedRecordIds.has("b-1"), false, "次老的 b-1 也应已被淘汰");
+  assert.equal(session.emittedRecordIds.has(`b-${total - 1}`), true, "最新的 id 仍在记账里");
+
+  // 被淘汰的 b-0 再出现 ⇒ 重新发；仍在账上的最新 id 再出现 ⇒ 丢弃
+  const emittedBefore = events.filter((ev) => ev.type === "user_message").length;
+  appendLine(file, dupUserRec("b-0", "被淘汰后又来"));
+  appendLine(file, dupUserRec(`b-${total - 1}`, "仍在账上"));
+  assert.ok(
+    await waitUntil(() => events.filter((ev) => ev.type === "user_message").length >= emittedBefore + 1),
+    "被淘汰的 b-0 再出现应重新发",
+  );
+  await waitMs(ATTACH_TAIL_MS + 200);
+  session.stop("test-done");
+  const users = events.filter((ev) => ev.type === "user_message");
+  assert.equal(users.length, emittedBefore + 1, `只有被淘汰的 b-0 重发（拿到 ${users.length - emittedBefore} 条新增）`);
+  assert.equal(users[users.length - 1].text, "被淘汰后又来");
+  assert.equal(session.emittedRecordIds.size, ATTACH_EMITTED_MAX, "重发后记账仍被限制在上限");
+});
+
+await awaitTest("R2 记账跨 resync 不清空：文件重写（rotated）后再读到旧 rec.id 不重发", async () => {
+  const file = sessionFileFixture([{ type: "session", id: "s-dedup-resync", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-dedup-resync", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  events.length = 0;
+  const keep = dupUserRec("keep-1", "重写前的那句");
+  appendLine(file, keep);
+  assert.ok(await waitUntil(() => events.filter((ev) => ev.type === "user_message").length === 1), "前置：keep-1 应先发一次");
+  // compaction/fork 重写（新 inode）⇒ rotated/resync
+  restartFile(file, [{ type: "session", id: "s-dedup-resync", cwd: TMP, timestamp: nowIso() }, compactionRecord()]);
+  const newIno = fs.statSync(file).ino;
+  assert.ok(await waitUntil(() => session.tail.ino === newIno), "前置：应走完 resync");
+  // 重写后旧 rec.id 再次出现在文件里 ⇒ 记账还在，必须丢弃；新 id 正常发
+  appendLine(file, keep);
+  appendLine(file, dupUserRec("keep-2", "重写后的新一句"));
+  assert.ok(await waitUntil(() => events.some((ev) => ev.type === "user_message" && ev.text === "重写后的新一句")), "新 id 应正常发");
+  await waitMs(ATTACH_TAIL_MS + 200);
+  session.stop("test-done");
+  const users = events.filter((ev) => ev.type === "user_message");
+  assert.equal(users.length, 2, `重写后旧 rec.id 不许重发（拿到 ${users.map((e) => e.text).join("|")}）`);
+  assert.equal(users.filter((e) => e.text === "重写前的那句").length, 1, "旧 rec.id 只发过那一次");
 });
 
 await awaitTest("tail：owner 掉线 ⇒ settled + stop(owner_gone)，registry 里被移除", async () => {

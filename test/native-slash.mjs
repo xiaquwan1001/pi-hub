@@ -73,12 +73,16 @@ function fakeSession(overrides = {}) {
 }
 
 function fakeHooks(overrides = {}) {
-  const calls = { fork: [], export: 0, stats: 0 };
+  const calls = { fork: [], tree: [], export: 0, stats: 0 };
   return {
     calls,
     fork: async (payload) => {
       calls.fork.push(payload);
       return { cancelled: false, text: "被分叉的原问题", session: { sessionId: "sid-new" } };
+    },
+    tree: async (payload) => {
+      calls.tree.push(payload);
+      return { entryId: payload.entryId, text: "要回到的那句", leafId: "u0", message: "已回到该消息之前（同会话原地换叶）" };
     },
     export: async () => {
       calls.export += 1;
@@ -110,6 +114,7 @@ const EXPECTED_SUPPORTED = [
   "name",
   "compact",
   "fork",
+  "tree",
   "clone",
   "export",
   "copy",
@@ -121,7 +126,6 @@ const EXPECTED_SUPPORTED = [
 const EXPECTED_UNSUPPORTED = [
   "new",
   "resume",
-  "tree",
   "settings",
   "hotkeys",
   "reload",
@@ -140,12 +144,12 @@ const EXPECTED_UNSUPPORTED = [
 
 const names = BUILTIN_COMMANDS.map((c) => c.name);
 check(
-  "表覆盖 12 条 supported",
+  "表覆盖 13 条 supported",
   BUILTIN_COMMANDS.filter((c) => c.supported !== false).map((c) => c.name).join(",") === EXPECTED_SUPPORTED.join(","),
   names.join(","),
 );
 check(
-  "表覆盖 17 条 unsupported",
+  "表覆盖 16 条 unsupported",
   BUILTIN_COMMANDS.filter((c) => c.supported === false).map((c) => c.name).join(",") === EXPECTED_UNSUPPORTED.join(","),
 );
 check(
@@ -276,6 +280,34 @@ check(
 }
 {
   const hooks = fakeHooks();
+  const result = await run("/tree entry-2", { hooks });
+  check(
+    "/tree <entryId> → hooks.tree({entryId}) 且回传 entryId/text/leafId/message",
+    hooks.calls.tree.length === 1 &&
+      hooks.calls.tree[0].entryId === "entry-2" &&
+      result.ok === true &&
+      result.command === "tree" &&
+      result.entryId === "entry-2" &&
+      result.text === "要回到的那句" &&
+      result.leafId === "u0" &&
+      typeof result.message === "string",
+    JSON.stringify({ calls: hooks.calls.tree, result }),
+  );
+  check("/tree 不碰 hooks.fork（原地换叶，不新建会话）", hooks.calls.fork.length === 0, JSON.stringify(hooks.calls.fork));
+}
+{
+  // hooks.tree 缺失（未注入）⇒ 409 unsupported_native_command + hint（诚实降级）
+  const hooks = fakeHooks({ tree: undefined });
+  const err = await run("/tree entry-2", { hooks }).catch((e) => e);
+  check(
+    "/tree 缺少 hooks.tree → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && typeof err.hint === "string" && err.hint.length > 0,
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+  check("hooks.tree 缺失时不碰 fork", hooks.calls.fork.length === 0, JSON.stringify(hooks.calls.fork));
+}
+{
+  const hooks = fakeHooks();
   await run("/clone", { hooks });
   check("/clone → hooks.fork({clone:true})", JSON.stringify(hooks.calls.fork[0]) === '{"clone":true}');
 }
@@ -337,7 +369,7 @@ check(
     const err = await expectError(`/${cmd.name}`, "unsupported_native_command");
     if (!err || err.wrongError || err.hint !== cmd.hint) bad.push(`${cmd.name}:${err?.code ?? err?.wrongError?.message}`);
   }
-  check(`17 条 unsupported 全部 400+unsupported_native_command+hint`, bad.length === 0, bad.join(","));
+  check(`16 条 unsupported 全部 400+unsupported_native_command+hint`, bad.length === 0, bad.join(","));
 }
 
 // ---------- ④/⑤ 未知命令与参数校验 ----------
@@ -357,6 +389,8 @@ check(
     ["/thinking 极高", "invalid_command_args"],
     ["/fork", "invalid_command_args"],
     ["/fork a b", "invalid_command_args"],
+    ["/tree", "invalid_command_args"],
+    ["/tree a b", "invalid_command_args"],
     ["/copy x", "invalid_command_args"],
   ];
   const bad = [];

@@ -1015,6 +1015,9 @@ attach 下**同一个 HTTP/RPC 接口**，行为按读写分两半：
   坏条目（缺 `data`/`mimeType`、空数据、写盘失败）**降级跳过**：不 500、不 409，返回体里 `skipped` 计数；
   一条都用不了且没有文本时才 `400 empty_message`。上传目录里的文件按 `/v1/upload` 的老规矩自己轮转清理
   （`PI_HUB_UPLOAD_TTL_MS` / `PI_HUB_UPLOAD_MAX_FILES` / `PI_HUB_UPLOAD_MAX_BYTES`，见 `src/prune-files.mjs`），attach 不额外删。
+- **同一条落盘记录只发一次**（suite-followup-r1 R2）：attach 按 `rec.id` 记账（有界 FIFO，上限 `ATTACH_EMITTED_MAX = 4096`），
+  重复的 `rec.id` 直接丢弃（不 emit、不动 `turnIndex`/`messageIndex`/`messageCount`/`state`），记账在文件重写/重同步后
+  不清空（旧记录再被读到也不重发）；缺 `rec.id` 的旧格式记录不记账、保持旧行为（不静默吞消息）。
 - **本轮结束看“文件尾部消息的语义”，不看静默时长**（2026-12-08 修）：attach 每 500 ms tail，一句话落盘后用
   `user` / `toolResult` / `assistant(toolUse|含 toolCall)` 判“这一轮还在跑”（`status: thinking|running`，绝不早发 `settled`），
   只有尾部是终态 `assistant`（`stopReason` 不是 `toolUse`、也不带 toolCall）才发 `settled`。
