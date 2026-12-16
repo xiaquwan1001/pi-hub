@@ -1323,12 +1323,10 @@ if (process.argv.includes("--selftest")) {
         && settledBody.indexOf("composer.setStreamingUi(false);") < settledBody.indexOf("messages.patchItem(item);"),
     );
     ok(
-      "PG fold P1：思考块/工具卡 auto 连同闩锁（latchAutoShown，跑完/定稿不自动收）",
-      fold.includes("export function markAutoShown(") && fold.includes("export function wasAutoShown(")
-        && fold.includes("export function latchAutoShown(") && fold.includes("autoShown.clear();")
-        && messages.includes("latchAutoShown, ")
-        && messages.includes("auto: latchAutoShown(thinkKey, Boolean(item.streaming))")
-        && messages.includes('auto: latchAutoShown(cardKey, tool.state === "running")')
+      "PG fold P1：过程组内块默认只展开最近一次（processLatest），不再用 latchAutoShown 把所有跑过的块全部展开",
+      pg.includes("block.processLatest = i === entry.blocks.length - 1")
+        && (messages.match(/auto: block\.processLatest === true,/g) ?? []).length >= 2
+        && !messages.includes("latchAutoShown")
         && !messages.includes("auto: Boolean(item.streaming),")
         && !messages.includes('auto: tool.state === "running",'),
     );
@@ -1363,10 +1361,10 @@ if (process.argv.includes("--selftest")) {
       },
       {
         field: "messages",
-        needle: "P1：思考块/工具卡 auto 连同闩锁",
-        label: "c) 思考块 auto 改回 Boolean(item.streaming)（闩锁拆掉）",
+        needle: "P1：过程组内块默认只展开最近一次",
+        label: "c) 思考块 auto 改回 Boolean(item.streaming)（不再只看最新块）",
         mutate: (text) =>
-          text.replace("auto: latchAutoShown(thinkKey, Boolean(item.streaming)),", "auto: Boolean(item.streaming),"),
+          text.replace("auto: block.processLatest === true,", "auto: Boolean(item.streaming),"),
       },
       {
         field: "app",

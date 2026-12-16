@@ -5,6 +5,17 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.55.2 — 2026-12-16（拆仓独立运行 / live turnIndex 对齐 / 回放去重 / 过程组只展开最近块）
+
+> 计划与复核：hi-hub 容器仓 `.pi/plans/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）；三仓各自独立版本（server 0.55.2 / web 0.55.3 / android 0.44.0）。
+
+- **拆仓独立运行**：`pi-hub-protocol` / `pi-hub-web` / `pi-hub-android` 拆成并排独立仓；服务端按兄弟仓路径解析（`PI_HUB_*_REPO` 可覆盖），依赖 `pi-hub-web@0.55.3`，CI 并排 checkout；兼容矩阵同步为 server 0.55.2 / web 0.55.3 / android 0.44.0。
+- **live turnIndex 改按 user 消息推进**：`turn_start` 只表达思考状态，不再推进 `turnIndex`（pi 带工具的一轮会发多次）；`user` 的 `message_start` 才推进，与历史/attach 口径一致，避免 live key 漂移导致回放时旧消息被追加到末尾。`test/events-passthrough.mjs` / `test/web-render.mjs` 补断言。
+- **web 回放去重按内容签名**：`net.js#consumeReplayFrames` 对已完成 `assistant_message` 按「正文+思考+工具 id」签名认领历史已有消息，仅思考/工具的消息也不再重复追加（避免汇报之后凭空多出过程组）。
+- **web 过程组内默认只展开最近一次**：`processLatest` 标记组内最后一块，思考块/工具卡 `auto` 改读此标记；移除 `fold-memory.js` 的 `latchAutoShown` 兜底闩锁与死状态；`test/web-ui.mjs` 断言/阴控同步更新，`test/fold-memory.mjs` 改钉「本轮收起」语义。
+- **web 排队消息不再显示为已发送气泡**（web v0.55.2）：`disposition:"queued"` 时移除乐观气泡并只保留排队条；附件登记不变，撤回并编辑仍能还原。
+- **门**：`node test/web-ui.mjs` / `--selftest`、`test/fold-memory.mjs`、`test/web-render.mjs`、`test/changelog.mjs`、`scripts/gate.sh --fast` 均 PASS。
+
 ## v0.55.1 — 2026-12-16（子代理只读提示对齐 / turnGroupAuto null 安全 / 升级中断信号转发 / 测试漂移）
 
 > 计划与复核：`.pi/plans/r14-fixups-r1/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）。

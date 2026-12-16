@@ -4,12 +4,11 @@
 import {
   blockFoldKey,
   clearFoldMemory,
-  latchAutoShown,
-  markAutoShown,
+  isRunCollapsed,
+  markRunCollapsed,
   recallFold,
   rememberFold,
   resolveFoldOpen,
-  wasAutoShown,
 } from "../../pi-hub-web/fold-memory.js";
 
 let failures = 0;
@@ -89,22 +88,20 @@ check(
   resolveFoldOpen("k-expanded", { foldedAll: true, auto: false }) === false,
 );
 
-// 6) P1 闩锁（process-group-fold-r1，对齐安卓 autoExpandedOnce）：
-// 流式中自动展开过一次的思考块/工具卡，完成事件到来时不再被自动收起（wasAutoShown 仍 true）。
-check("闩锁：未记过 ⇒ wasAutoShown false", wasAutoShown("L1:1:t:0") === false);
-markAutoShown("L1:1:t:0");
-check("闩锁：markAutoShown 后 wasAutoShown true", wasAutoShown("L1:1:t:0") === true);
-check("闩锁：空/null key 不记也不命中", (markAutoShown(""), markAutoShown(null), wasAutoShown("") === false && wasAutoShown(null) === false));
+// 6) 本轮整轮收起（collapseRun）：标记后新组默认关；clearFoldMemory 一并清零
+markRunCollapsed("turn-a");
+check("本轮收起：标记后 isRunCollapsed true", isRunCollapsed("turn-a") === true);
+check("本轮收起：空/null key 不记也不命中", (markRunCollapsed(""), markRunCollapsed(null), isRunCollapsed("") === false && isRunCollapsed(null) === false));
 check(
-  "闩锁：latchAutoShown(active=true) ⇒ 记下并返回 true；之后 active=false 仍返回 true",
-  latchAutoShown("tool:call-1", true) === true && latchAutoShown("tool:call-1", false) === true,
+  "本轮收起：runCollapsed 优先 auto（未手动点过 ⇒ 保持关闭）",
+  resolveFoldOpen("k-miss", { runCollapsed: true, auto: true }) === false,
 );
-check("闩锁：latchAutoShown(active=false) 未记过 ⇒ false 且不记", latchAutoShown("tool:call-2", false) === false && wasAutoShown("tool:call-2") === false);
+check(
+  "本轮收起：用户手动点过（touched）不再强制关（交由 foldOpenFor 保持现状 null）",
+  resolveFoldOpen("k-miss", { runCollapsed: true, touched: true, auto: true }) === null,
+);
 clearFoldMemory();
-check(
-  "闩锁：clearFoldMemory 一并清零（markAutoShown 过的全 miss）",
-  wasAutoShown("L1:1:t:0") === false && wasAutoShown("tool:call-1") === false,
-);
+check("本轮收起：clearFoldMemory 一并清零", isRunCollapsed("turn-a") === false);
 
 console.log(failures ? `\nFOLD-MEMORY: FAIL (${failures})` : "\nFOLD-MEMORY: OK");
 process.exit(failures ? 1 : 0);
