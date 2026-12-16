@@ -170,9 +170,12 @@ function sourceChecks({ actions, sessions, drawer, dialogs, html, css }) {
   check("H3 顶栏 ＋ 在 #app 内（.screen 无 z-index），所以只能靠遮罩让位解决", /id="btn-new"/.test(html) && /\.screen \{\n  position: fixed;\n  inset: 0;\n\}/.test(css));
 
   // H4 openSession 在入口同步写 state.sessionId；只有 peek 那一段有「切走了就不落」的守卫
-  const openSessionSrc = sessions.slice(sessions.indexOf("export async function openSession(id) {"));
+  const openSessionSrc = sessions.slice(sessions.indexOf("export async function openSession("));
   const openBody = openSessionSrc.slice(0, openSessionSrc.indexOf("\n}\n"));
-  check("H4 openSession 入口同步写 state.sessionId（没有异步等待，谈不上被世代守卫丢）", /^export async function openSession\(id\) \{\n  state\.sessionId = id;/.test(openBody));
+  check(
+    "H4 openSession 入口同步写 state.sessionId（没有异步等待，谈不上被世代守卫丢）",
+    /^export async function openSession\(id(?:, draftKey = draftKeyOf\(id, null\))?\) \{\n  state\.sessionId = id;/.test(openBody),
+  );
   check(
     "H4 只有 peek 段有 `state.sessionId === id` 守卫；history 段没有（残留风险，非本 bug）",
     openBody.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);") &&

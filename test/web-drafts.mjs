@@ -76,12 +76,21 @@ const freePort = () =>
  */
 const FETCH_STUB = `
   const realFetch = window.fetch.bind(window);
+  let __stubNewSeq = 0;
   window.fetch = (input, init) => {
     const url = typeof input === "string" ? input : String(input && input.url);
-    const hit = /\\/v1\\/sessions\\/s(?:%3A|:)([ABC])\\b/.exec(url);
+    const method = (init && init.method) || "GET";
+    const json = (body, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+    if (url.includes("/v1/workspace?") && (url.includes("tmp%2Fproj") || url.includes("/tmp/proj"))) {
+      return json({ exists: true, isDir: true, path: "/tmp/proj" });
+    }
+    if (/\\/v1\\/sessions$/.test(url) && method === "POST") {
+      const id = "s:NEW" + (++__stubNewSeq);
+      return json({ session: { id, cwd: "/tmp/proj" } }, 201);
+    }
+    const hit = /\\/v1\\/sessions\\/s(?:%3A|:)([A-Z]+\\d*)\\b/.exec(url);
     if (!hit) return realFetch(input, init);
     const id = "s:" + hit[1];
-    const json = (body) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
     if (url.includes("/history")) return json({ messages: [], total: 0, nextBefore: null });
     if (url.includes("/state")) return json({});
     if (url.includes("/stats")) return json({ stats: null });
@@ -227,6 +236,33 @@ const PAGE_CHECK = `(async () => {
   check("空 cwd 的新窗口草稿键 n: 不搬进会话", input.value === "乙：B 自己的字");
   composer.switchDraft("n:");
   check("切回空 cwd 的新窗口：那段字还在", input.value === "空 cwd 窗口的字");
+
+  // 6b) 工作区「新建会话」（actions.newSessionIn）：新会话窗口有自己独立的缓冲区 n:<cwd>，
+  //     反复点 ＋ 不清空（与安卓 newChat(workspace) 同口径），也不串已有会话的草稿
+  const actions = await import("/actions.js");
+  composer.switchDraft("n:/tmp/proj");
+  type("");
+  state.images = [];
+  state.docs = [];
+  composer.saveAttachments();
+  await actions.newSessionIn("/tmp/proj");
+  check(
+    "工作区新建会话：草稿键落在该工作区的独立缓冲区 n:<cwd>（不是一次性的新会话 id）",
+    state.draftKey === "n:/tmp/proj" && state.sessionId === "s:NEW1",
+  );
+  type("新会话还没发的字");
+  state.docs.push({ name: "new.pdf", path: "/tmp/up/new.pdf" });
+  composer.saveAttachments();
+  await actions.newSessionIn("/tmp/proj");
+  check(
+    "再点一次工作区新建会话：文字还在（不被清空）",
+    input.value === "新会话还没发的字" && state.sessionId === "s:NEW2",
+  );
+  check("再点一次工作区新建会话：附件还在", state.docs.length === 1 && state.docs[0]?.path === "/tmp/up/new.pdf");
+  check(
+    "新会话缓冲区独立于已有会话（B 的草稿原样）",
+    localStorage.getItem("pihub.draft.s:B") === "乙：B 自己的字",
+  );
 
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
   composer.switchDraft("n:");
@@ -429,23 +465,32 @@ const SABOTAGE = {
     label: "切键不还原附件（直接清空视图，ui-r19 之前的行为）",
     edits: [['    restoreAttachments(nextKey);', '    state.images = [];\n    state.docs = [];']],
   },
+  newSession: {
+    file: "actions.js",
+    label: "工作区新建会话回到旧形状（草稿键用一次性新会话 id，再点 ＋ 被清空）",
+    edits: [
+      ['    await openSession(session.id, draftKeyOf(null, session.cwd || target));', '    await openSession(session.id);'],
+      ['      await openSession(session.id, draftKeyOf(null, session.cwd || cwd));', '      await openSession(session.id);'],
+    ],
+  },
 };
 
 /** 拷一份 web 源码并按 sabotage 改名/改写；返回临时 web 根目录。 */
 function doctoredWebRoot(sabotage) {
   const root = tempDir("pi-hub-drafts-doctored-");
   fs.cpSync(fs.realpathSync(path.join(REPO, "..", "pi-hub-web")), root, { recursive: true });
-  const composerPath = path.join(root, "composer.js");
-  let src = fs.readFileSync(composerPath, "utf8");
+  const file = sabotage.file || "composer.js";
+  const targetPath = path.join(root, file);
+  let src = fs.readFileSync(targetPath, "utf8");
   for (const [from, to] of sabotage.edits) {
     const bad = src.replace(from, to);
     if (bad === src) {
-      console.log(`FAIL selftest 注入失败（${sabotage.label}）：composer.js 里找不到\n       ${from}`);
+      console.log(`FAIL selftest 注入失败（${sabotage.label}）：${file} 里找不到\n       ${from}`);
       process.exit(1);
     }
     src = bad;
   }
-  fs.writeFileSync(composerPath, src);
+  fs.writeFileSync(targetPath, src);
   return root;
 }
 

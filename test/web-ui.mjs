@@ -485,8 +485,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       app.includes("draftStorageKey("),
   );
   check(
-    "开/切会话时换草稿副本（旧键先落盘：文字 + 附件）",
-    /switchDraft\(draftKeyOf\(id, null\)\);/.test(openBody) &&
+    "开/切会话时换草稿副本（旧键先落盘：文字 + 附件；默认键为会话 id，工作区新建会话可传 n:<cwd>）",
+    /async function openSession\(id, draftKey = draftKeyOf\(id, null\)\)/.test(openBody) &&
+      /switchDraft\(draftKey\);/.test(openBody) &&
       /if \(previous && previous !== nextKey\) \{\n    saveDraft\(previous, text\);\n    saveAttachments\(previous\);/.test(app),
   );
   check(

@@ -5,6 +5,12 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.56.1 — 2026-12-16（web 工作区「新建会话」独立缓冲区：反复点 ＋ 不清空）
+
+- **web 新建会话缓冲区**：工作区分组 ＋ / 指定工作区表单新建的会话打开时草稿键走 `n:<cwd>`（该工作区的「新会话窗口」缓冲区，含文字 + 附件，与安卓 `newChat(workspace)` 同口径），不再用一次性的新会话 id 做键（空会话在抽屉被 `hide_empty=1` 隐藏 ⇒ 每次点 ＋ 都换新键、缓冲区被清空）。首条消息成功发出后草稿键归到该会话 id（`s:<id>`）并清空 `n:<cwd>`，后续跟聊草稿按会话隔离；`openSession(id, draftKey?)` 支持调用方传草稿键（默认仍 `s:<id>`）。
+- **测试/门**：`test/web-drafts.mjs` 新增 4 条判据（新建会话落在 `n:<cwd>`、再点 ＋ 文字与附件仍在、不串已有会话草稿）+ 阴性控制 `newSession`（改回一次性 id 键必红）；`test/web-ui.mjs` / `test/web-new-session.mjs` 的 `openSession` 静态断言随新签名更新。
+- **兼容/范围**：零协议变更（protocolVersion 仍 1 / protocol 1.5.0）；安卓 `newChat(workspace)` 早就是 `n:<cwd>` 口径，无需改动；`scripts/gate.sh --fast` / `web-render` / `web-model` / `web-build` / `web-drafts --selftest` 全 PASS；发布 pi-hub-web@0.56.1，server 依赖同步锁到 0.56.1。
+
 ## v0.56.0 — 2026-12-16（活跃工作区细粒度增量：additive SSE + web 就地 patch；协议包 1.5.0）
 
 > 计划与复核：容器仓 `.pi/plans/workspace-live-status-r1/`（与 pi-plugins 侧 agent 两轮 mailbox 协调：插件侧无改动面，只守 additive/降级边界）；协议包 1.4.1 → 1.5.0（只增事件，protocolVersion 仍 1）。
