@@ -526,10 +526,38 @@ test("activeToolEvents：空表返回空数组", () => {
 
 // ---------- 八、顺序三元组（mobile-r15 #3）：(turnIndex, messageIndex, blockIndex) ----------
 // 网页靠这三个字段把「思考/正文/工具卡」按数据结构排，而不是按到达顺序塞固定槽位。
-test("turn_start → turnIndex 递增", () => {
+test("turn_start 不推进 turnIndex（pi 每个循环都发，一轮多条的 key 才能与历史同口径）", () => {
   const out = normalizeEvent({ type: "turn_start" }, { turnIndex: 2, messageIndex: 5 });
-  assert.equal(out.turnIndex, 3);
+  assert.equal(out.turnIndex, undefined);
   assert.equal(out.emit.status, "thinking");
+});
+
+test("message_start(user) → 推进 turnIndex（一条 user 一轮，与历史/attach 同口径）", () => {
+  const out = normalizeEvent(
+    { type: "message_start", message: { role: "user", content: [TEXT("hi")], timestamp: TS } },
+    { turnIndex: 2, messageIndex: 5 },
+  );
+  assert.equal(out.turnIndex, 3);
+  assert.deepEqual(out.emit, { type: "user_message", text: "hi", ts: TS_ISO });
+});
+
+test("带工具的一轮：多次 turn_start 不推进 turnIndex，同轮多条 assistant 共享一个 turnIndex（与历史一致）", () => {
+  let turnIndex = 0;
+  let messageIndex = 0;
+  const apply = (ev) => {
+    const out = normalizeEvent(ev, { turnIndex, messageIndex });
+    if (out.turnIndex != null) turnIndex = out.turnIndex;
+    if (out.messageIndex != null) messageIndex = out.messageIndex;
+    return out;
+  };
+  // pi 的顺序：turn_start → user message_start → assistant_start → (工具) → turn_start → assistant_start
+  assert.equal(apply({ type: "turn_start" }).turnIndex, undefined);
+  assert.equal(apply({ type: "message_start", message: { role: "user", content: [TEXT("问题")] } }).turnIndex, 1);
+  const a1 = apply({ type: "message_start", message: { role: "assistant", timestamp: TS } });
+  assert.deepEqual([a1.emit.turnIndex, a1.emit.messageIndex], [1, 1]);
+  assert.equal(apply({ type: "turn_start" }).turnIndex, undefined);
+  const a2 = apply({ type: "message_start", message: { role: "assistant", timestamp: TS } });
+  assert.deepEqual([a2.emit.turnIndex, a2.emit.messageIndex], [1, 2]);
 });
 
 test("message_start(assistant) 带 turnIndex/messageIndex（blockIndex=null：整条 message）", () => {

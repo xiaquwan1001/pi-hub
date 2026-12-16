@@ -180,7 +180,10 @@ export class LiveSession {
     /** 上次发出 usage 的时间戳，null 表示本回复内还没发过（节流状态挂在实例上）。 */
     this.lastUsageAt = null;
     /**
-     * 顺序三元组的会话内计数：`turn_start` 推进 turnIndex，assistant 的 `message_start` 推进 messageIndex。
+     * 顺序三元组的会话内计数：**user** 的 `message_start` 推进 turnIndex（口径 = 历史/attach 的「一条 user 一轮」），
+     * assistant 的 `message_start` 推进 messageIndex。
+     * 不能用 `turn_start` 推进：pi 的 turn_start 每个 assistant 循环都发一次（带工具的一轮会发多次），
+     * 会让 live key（L<turn>:<msg>）与 `/history` 对不上，回放时旧消息被当成新消息追加到末尾。
      * 三元组的唯一用途是让客户端按「块在 message 里的位置」排序，而不是按到达顺序。
      */
     this.turnIndex = 0;
@@ -631,10 +634,11 @@ export function normalizeEvent(ev, ctx = {}) {
     case "agent_start":
       return { emit: { type: "status", status: "running" }, status: "running", streaming: true };
     case "turn_start":
-      return { emit: { type: "status", status: "thinking" }, status: "thinking", turnIndex: turnIndex + 1 };
+      // 只表达「开始思考/回答」的状态；turnIndex 由 user message_start 推进（见上）。
+      return { emit: { type: "status", status: "thinking" }, status: "thinking" };
     case "message_start": {
       const m = ev.message;
-      if (m?.role === "user") return { emit: { type: "user_message", text: extractText(m), ts: tsIso(m) } };
+      if (m?.role === "user") return { emit: { type: "user_message", text: extractText(m), ts: tsIso(m) }, turnIndex: turnIndex + 1 };
       if (m?.role === "assistant") {
         const nextMessage = messageIndex + 1;
         // blockIndex=null：这是整条 message 的起点，不是某一块。

@@ -1531,7 +1531,8 @@ function anchorChecks(obs) {
   const [setup, s1, s2, s3, s4, s5, s6] = ["setup", "s1", "s2", "s3", "s4", "s5", "s6"].map(by);
   add(
     "场景 H（夹具）：一轮过程组自动展开（组体高度真实）+ 阅读锚滚到视口顶",
-    setup?.groupOpen === true && setup?.groupBody > 200 && Math.abs(setup?.anchorOffset ?? 999) <= 2 && setup?.scrollHeight - setup?.clientHeight > 1000,
+    // 最新口径：过程组内默认只展开「最近一次」思考/工具调用，组体高度 = 组头 + 最新块（>100px 即真实高度）
+    setup?.groupOpen === true && setup?.groupBody > 100 && Math.abs(setup?.anchorOffset ?? 999) <= 2 && setup?.scrollHeight - setup?.clientHeight > 1000,
     err(setup) || `组开=${setup?.groupOpen} 组体=${setup?.groupBody}px 锚点偏移=${setup?.anchorOffset}px 可滚=${setup?.scrollHeight}-${setup?.clientHeight}`,
   );
   add(
@@ -2317,13 +2318,16 @@ function pgFoldRenderChecks(obs) {
     err(n) || `open=[${opens.join(",")}] false帧=[${falseFrames.map((s) => s.type).join(",")}] 末帧=${last?.type}`,
   );
   add(
-    "场景 N（PG fold 3）：思考块定稿 / 工具卡 tool_end 后都不自动折（P1 闩锁）",
-    main.find((s) => s.i === 3 && s.type === "assistant_message")?.thinkOpen === true
+    "场景 N（PG fold 3）：过程组内默认只展开最近一次的思考/工具调用；新块到来后旧块折叠、最新块保持展开",
+    main.find((s) => s.i === 3 && s.type === "assistant_message")?.thinkOpen === false
+      && main.find((s) => s.i === 3 && s.type === "assistant_message")?.cardOpens?.[0] === true
       && main.find((s) => s.i === 4 && s.type === "tool_end")?.cardOpens?.[0] === true
-      && main.find((s) => s.i === 7 && s.type === "assistant_message")?.cardOpens?.[0] === true
-      && last?.thinkOpen === true
-      && last?.cardOpens?.[0] === true,
-    err(n) || `msg1 思考=${main.find((s) => s.i === 3)?.thinkOpen} tool_end 卡=${JSON.stringify(main.find((s) => s.i === 4)?.cardOpens)} 末帧 思考=${last?.thinkOpen} 卡=${JSON.stringify(last?.cardOpens)}`,
+      && main.find((s) => s.i === 7 && s.type === "assistant_message")?.cardOpens?.[0] === false
+      && main.find((s) => s.i === 7 && s.type === "assistant_message")?.cardOpens?.[1] === true
+      && last?.thinkOpen === false
+      && last?.cardOpens?.[0] === false
+      && last?.cardOpens?.[1] === true,
+    err(n) || `msg1 思考=${main.find((s) => s.i === 3)?.thinkOpen} 卡=${JSON.stringify(main.find((s) => s.i === 3)?.cardOpens)} tool_end 卡=${JSON.stringify(main.find((s) => s.i === 4)?.cardOpens)} msg2 卡=${JSON.stringify(main.find((s) => s.i === 7)?.cardOpens)} 末帧 思考=${last?.thinkOpen} 卡=${JSON.stringify(last?.cardOpens)}`,
   );
   add(
     "场景 N（PG fold 4）：组头文案全程计数 `过程 · 思考 N 轮、调用工具 M 次`（段间/结算同文案）；自动翻转不误写 touched",
@@ -2617,8 +2621,32 @@ const SCENARIO_T_REPLAY = `(async () => {
     await wait(140);
     const dedupDone = { assistants: state.items.filter((i) => i.role === "assistant").length, dom: document.querySelectorAll("#messages .msg.assistant").length,
       texts: [...document.querySelectorAll("#messages .msg.assistant .bubble")].map((el) => el.textContent).join("|") };
+    // 只有思考+工具（无正文）的已完成消息重复回放（key 失配）：按内容签名去重，
+    // 不能在历史末尾凭空多出一段「过程」组（2026-12-16 截图：汇报之后又出现过程组）。
+    reset([
+      { role: "user", entryId: "dup2-u", text: "问题", ts: 1 },
+      { role: "assistant", entryId: "dup2-a", turnIndex: 2, messageIndex: 1, model: "r-model", ts: 2,
+        blocks: [
+          { type: "thinking", index: 0, turnIndex: 2, messageIndex: 1, text: "想过" },
+          { type: "toolCall", index: 1, turnIndex: 2, messageIndex: 1, id: "t1", name: "bash", args: {} },
+        ], thinking: "想过" },
+      { role: "toolResult", toolCallId: "t1", toolName: "bash", text: "ok", ts: 3 },
+    ]);
+    net.consumeReplayFrames([
+      { type: "assistant_start", turnIndex: 9, messageIndex: 1 },
+      { type: "thinking_end", turnIndex: 9, messageIndex: 1, blockIndex: 0, text: "想过" },
+      { type: "tool_start", turnIndex: 9, messageIndex: 1, blockIndex: 1, id: "t1", name: "bash", args: {} },
+      { type: "assistant_message", turnIndex: 9, messageIndex: 1, blockIndex: null, text: "", thinking: "想过" },
+    ]);
+    await wait(140);
+    const dedupThinking = {
+      assistants: state.items.filter((i) => i.role === "assistant").length,
+      groups: document.querySelectorAll("#messages .process-group").length,
+      label: document.querySelector("#messages .process-group .process-group-label")?.textContent ?? "",
+      thinkingBlocks: document.querySelectorAll("#messages .thinking-block").length,
+    };
     state.items.length = 0;
-    return { __t: "replay", replay, live, ended, merged, dedupDone };
+    return { __t: "replay", replay, live, ended, merged, dedupDone, dedupThinking };
   } catch (e) { return { __t: "replay", thrown: String((e && e.stack) || e) }; }
 })()`;
 
@@ -2778,6 +2806,13 @@ function tRenderChecks(obs) {
     "T2 已完成汇报重复回放（key 失配）：按文本去重，不把最后一轮汇报渲染两遍",
     replay?.dedupDone?.assistants === 1 && replay?.dedupDone?.dom === 1 && replay?.dedupDone?.texts === "最终汇报全文",
     err(replay) || JSON.stringify(replay?.dedupDone),
+  );
+  add(
+    "T2 已完成思考+工具消息重复回放（key 失配）：按内容签名去重，末尾不多出一段过程组",
+    replay?.dedupThinking?.assistants === 1 && replay?.dedupThinking?.groups === 1
+      && replay?.dedupThinking?.label === "过程 · 思考 1 轮、调用工具 1 次"
+      && replay?.dedupThinking?.thinkingBlocks === 1,
+    err(replay) || JSON.stringify(replay?.dedupThinking),
   );
   return results;
 }
@@ -3399,11 +3434,12 @@ function foldChecks(obs) {
   const collapsed = iSteps.find((s) => s.__i === "collapse");
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
-    "场景 I（I1）：一轮 3 条中间消息+汇报默认闭合（过程 · 思考 3 轮、调用工具 3 次），真点组头+思考块+工具卡后展开并记 touched",
+    "场景 I（I1）：一轮 3 条中间消息+汇报默认闭合（过程 · 思考 3 轮、调用工具 3 次），过程组内默认只展开最近一次工具/思考，真点组头+思考块+工具卡后展开并记 touched",
     setup?.groupCount === 1 && setup?.open === false && setup?.toolCards === 3 && setup?.thinking === 3
       && typeof setup?.label === "string" && setup.label.includes("过程 · 思考 3 轮、调用工具 3 次")
       && opened?.touched === true && opened?.open === true && opened?.thinkOpen === true && opened?.cardOpen === true
-      && Boolean(opened?.thinkKey) && Boolean(opened?.cardKey),
+      && Boolean(opened?.thinkKey) && Boolean(opened?.cardKey)
+      && setup?.openCount === 1 && setup?.opens?.["tool:i-tool-3"] === true,
     err(setup) || err(opened)
       || `组数=${setup?.groupCount} 初态 open=${setup?.open} label=「${setup?.label}」 点后 touched=${opened?.touched} `
         + `open=${opened?.open} think=${opened?.thinkOpen}/${opened?.thinkKey} card=${opened?.cardOpen}/${opened?.cardKey}`,
