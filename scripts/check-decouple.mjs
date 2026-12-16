@@ -359,12 +359,13 @@ function checkD4() {
     if (allowed !== fs.realpathSync(path.join(root, "probe.js"))) details.push("root 内白名单文件应放行：/probe.js");
     if (resolveStaticPath("/sub/nested.js", root) === null) details.push("root 子目录内白名单文件应放行：/sub/nested.js");
 
-    if (pickWebRoot({ env: {}, distRoot: dist, sourceRoot }) !== dist) details.push("root 优先级：dist 存在时应优先 dist");
-    if (pickWebRoot({ env: {}, distRoot: path.join(dist, "missing"), sourceRoot }) !== sourceRoot) {
+    const absent = path.join(dist, "missing");
+    if (pickWebRoot({ env: {}, distRoot: dist, sourceRoot, installedDist: absent, hoistedDist: absent }) !== dist) details.push("root 优先级：dist 存在时应优先 dist");
+    if (pickWebRoot({ env: {}, distRoot: absent, sourceRoot, installedDist: absent, hoistedDist: absent }) !== sourceRoot) {
       details.push("root 优先级：无 dist 时应回落源目录 web/");
     }
     const explicit = path.resolve(outside);
-    if (pickWebRoot({ env: { PI_HUB_WEB_ROOT: explicit }, distRoot: dist, sourceRoot }) !== explicit) {
+    if (pickWebRoot({ env: { PI_HUB_WEB_ROOT: explicit }, distRoot: dist, sourceRoot, installedDist: absent, hoistedDist: absent }) !== explicit) {
       details.push("root 优先级：PI_HUB_WEB_ROOT 应最优先");
     }
 

@@ -267,7 +267,7 @@ const SELFTEST_PATCHES = [
   },
 ];
 
-let webRoot = path.join(REPO, "web");
+let webRoot = fs.realpathSync(path.join(REPO, "web"));
 if (SELFTEST) {
   const doctored = tempDir("pi-hub-wn-doctored-");
   fs.cpSync(webRoot, doctored, { recursive: true });

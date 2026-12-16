@@ -838,7 +838,7 @@ async function selftest() {
   for (const [index, mutant] of MUTANTS.entries()) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `pi-hub-subagent-${index}-`));
     try {
-      fs.cpSync(path.join(ROOT, "web"), tmp, {
+      fs.cpSync(fs.realpathSync(path.join(ROOT, "web")), tmp, {
         recursive: true,
         filter: (src) => !src.includes(`${path.sep}dist`),
       });

@@ -434,7 +434,7 @@ const SABOTAGE = {
 /** 拷一份 web 源码并按 sabotage 改名/改写；返回临时 web 根目录。 */
 function doctoredWebRoot(sabotage) {
   const root = tempDir("pi-hub-drafts-doctored-");
-  fs.cpSync(path.join(REPO, "web"), root, { recursive: true });
+  fs.cpSync(fs.realpathSync(path.join(REPO, "web")), root, { recursive: true });
   const composerPath = path.join(root, "composer.js");
   let src = fs.readFileSync(composerPath, "utf8");
   for (const [from, to] of sabotage.edits) {

@@ -121,10 +121,12 @@ try {
     const sourceRoot = BUNDLED_WEB_ROOT;
     const distTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-dist-"));
     fs.writeFileSync(path.join(distTmp, "index.html"), "<!doctype html><title>dist</title>");
-    check("无 dist → root 回落 web/ 源目录", pickWebRoot({ env: {}, distRoot: path.join(distTmp, "missing"), sourceRoot }) === sourceRoot);
-    check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot }) === distTmp);
-    check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: path.join(distTmp, "missing"), sourceRoot }) === distTmp);
-    check("实际 root 与 dist 存在性一致", webRoot() === (fs.existsSync(DIST_ROOT) ? DIST_ROOT : sourceRoot));
+    const absent = path.join(distTmp, "missing");
+    const search = { installedDist: absent, hoistedDist: absent };
+    check("无 dist → root 回落 web/ 源目录", pickWebRoot({ env: {}, distRoot: absent, sourceRoot, ...search }) === sourceRoot);
+    check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot, ...search }) === distTmp);
+    check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: absent, sourceRoot, ...search }) === distTmp);
+    check("实际 root 与 dist 存在性一致", fs.realpathSync(webRoot()) === fs.realpathSync(fs.existsSync(DIST_ROOT) ? DIST_ROOT : sourceRoot));
     fs.rmSync(distTmp, { recursive: true, force: true });
     // dev 形态直接从 web/ 取四个入口文件（不查 ?v=，原样下发）
     for (const p of ["/index.html", "/app.js", "/style.css", "/tutorial.html"]) {
