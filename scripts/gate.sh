@@ -9,7 +9,7 @@
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
-#   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-compose.mjs
+#   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
 # 拆仓后协议/网页/安卓默认取 suite 根下兄弟仓：$ROOT/pi-hub-protocol、$ROOT/pi-hub-web、$ROOT/pi-hub-android。
 # 可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 覆盖。
@@ -174,6 +174,10 @@ case "$MODE" in
     # web 侧消费夹具（decouple-r3 W2）：生成物常量 = 契约、事件/错误样本 ∈ EVENT_TYPES/ERROR_CODES、
     # 连接样本过真控制器（live/gap/comment-ping）。纯 Node，无浏览器。
     run_step "web-fixtures" 180 node "$HUB/test/web-fixtures.mjs"
+    # web 端点路径消费（protocol-ui-unify-r1 C-W1）：web 源码不得残留契约端点路径字面量，
+    # endpointPath 的 id/占位参数必须齐全不多（排除生成物/scripts/dist/协议实现文件与 sw.js）。
+    run_step "web-protocol-paths" 180 node "$HUB/test/web-protocol-paths.mjs"
+    run_step "web-protocol-paths:selftest" 180 node "$HUB/test/web-protocol-paths.mjs" --selftest
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）

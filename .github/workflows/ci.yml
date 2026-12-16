@@ -89,6 +89,9 @@ jobs:
           node ../pi-hub-protocol/test.mjs
           # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
           node test/web-fixtures.mjs
+          # web 端点路径消费（protocol-ui-unify-r1）：无契约端点路径字面量残留 + endpointPath id/占位齐全；--selftest 坏样本必红
+          node test/web-protocol-paths.mjs
+          node test/web-protocol-paths.mjs --selftest
           # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
           node test/plugin-core-api.mjs
           # 删除会话后立刻 GET 必须读到真相（3 s 扫描缓存失效；真 hub + tmp 会话库，不 spawn pi）

@@ -507,7 +507,7 @@ function sourceAssertions(src) {
   );
   check(
     "写请求只有一条：POST 走 steerPlan.path（可执行路径模板只拼一次，发送不另拼路径）",
-    (js.match(/path: `\/v1\/subagents\/\$\{encodeURIComponent\(id\)\}\/steer`/g) ?? []).length === 1 &&
+    (js.match(/path: `\/v1\/subagents\/\$\{encodeURIComponent\(id\)\}\/steer`|path: endpointPath\("subagent-steer", \{ runId: id \}\)/g) ?? []).length === 1 &&
       js.includes("api(plan.path, { method: plan.method, body: plan.body })") &&
       (js.match(/await api\(/g) ?? []).length === 2,
   );
@@ -540,7 +540,11 @@ function sourceAssertions(src) {
   check("JS：晚到的旧响应按世代号丢弃", /const stillCurrent = \(token\) => Boolean\(view\) && token\.gen === generation;/.test(js));
   check("JS：只有一枚轮询定时器（换行/关层都走 clearPoll）", js.includes("let pollTimer = 0;") && js.includes("function clearPoll()"));
   check("JS：不写父会话 state.sessionId（父会话流与草稿不受影响）", !/state\.sessionId\s*=/.test(js));
-  check("JS：只读红线没动（子会话只发 GET /history，不开 SSE）", js.includes("/history?limit=") && !js.includes("/events"));
+  check(
+    "JS：只读红线没动（子会话只发 GET /history，不开 SSE）",
+    (js.includes("/history?limit=") || (js.includes('endpointPath("session-history"') && js.includes("?limit="))) &&
+      !js.includes("/events"),
+  );
   check("JS：关层清列表与正文（退出视图不留旧行）", /export function closeChildSession\(/.test(js) && js.includes('const list = $("subagent-view-list")'));
   check("JS：面板把本会话完整 agents[] 与 caps 递进层里", /openChildSession\(raw, rawAgents, caps\)/.test(panels));
   check(

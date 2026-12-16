@@ -75,6 +75,10 @@ const WEB_MODULES = [
   "attachments.js",
   // mobile-ux-r1 F2：I-5「收起本轮」侧边 pill 的显隐/折叠动作拆成叶子模块 run-fold.js。
   "run-fold.js",
+  // protocol-ui-unify-r1 W-F：messages.js / composer.js 撞 800 行红线，纯文本小件与扩展 UI 作答框
+  // 各拆成叶子模块；追加在末尾，前面的 indexOf 切片区间不变。
+  "message-parts.js",
+  "ui-request.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
@@ -552,7 +556,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check(
     "执行中发送仍走 /prompt + 排队 toast",
-    /\/v1\/sessions\/\$\{id\}\/prompt/.test(sendBody) && sendBody.includes('data?.disposition === "queued"'),
+    (/\/v1\/sessions\/\$\{id\}\/prompt/.test(sendBody) || sendBody.includes('endpointPath("session-prompt", { id })')) &&
+      sendBody.includes('data?.disposition === "queued"'),
   );
   check("发送后焦点回输入框（F7 焦点回底部）", /input\.focus\(\);/.test(sendBody) && /state\.pinned = true;\n    scrollToBottom\(\);\n    input\.focus\(\);/.test(sendBody));
   check(
@@ -598,7 +603,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "抽屉请求带 hide_empty=1（首屏 + 翻页 + 工作区汇总同一口径）",
     /olderSessionsQuery\(null, FIRST_PAGE_LIMIT, \{ hideEmpty: true \}\)/.test(loadBody) &&
       /olderSessionsQuery\(lastSessionCursor\(state.sessions\), 200, \{ hideEmpty: true \}\)/.test(loadBody) &&
-      loadBody.includes('/v1/workspaces?limit=2000&hide_empty=1'),
+      (loadBody.includes('/v1/workspaces?limit=2000&hide_empty=1')
+        || loadBody.includes('`${endpointPath("workspaces")}?limit=2000&hide_empty=1`')),
   );
   check("新会话第一条消息落地后重拉列表（否则空会话行永远不出现）", /if \(state\.sessionRowMissing\) \{/.test(app) && app.includes("state.sessionRowMissing = !state.sessions.some((row) => row.id === id)"));
   // R2：首屏 40 行（慢网小响应），翻页仍默认 200；首屏不再有裸 limit=200 字面量
@@ -637,7 +643,12 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /Date\.now\(\) - lastFrameAt > FRAME_SILENCE_MS/.test(stream) &&
       /Math\.min\(RECONNECT_BASE_MS \* 2 \*\* \(fails - 1\), RECONNECT_MAX_MS\)/.test(stream),
   );
-  check("X2 断线期间 /lease 续租、live:false 停打", app.includes("startLease(id)") && app.includes("/v1/sessions/${id}/lease") && app.includes("res.live === false"));
+  check(
+    "X2 断线期间 /lease 续租、live:false 停打",
+    app.includes("startLease(id)") &&
+      (app.includes("/v1/sessions/${id}/lease") || app.includes('endpointPath("session-lease", { id })')) &&
+      app.includes("res.live === false"),
+  );
   check("X2 重连成功停续租", app.includes('phase === "open"') && /stopLease\(\);/.test(app.slice(app.indexOf('phase === "open"'), app.indexOf('phase === "down"'))));
   check(
     "X2 连接层搬走后 app.js 仍在接 onState/onEvent",
@@ -657,7 +668,11 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // ---------- 23) 会话删除（H2：与安卓对齐） ----------
 {
   check("菜单有删除会话入口", /id="btn-delete-session"[^>]*>删除会话</.test(html));
-  check("删除走 DELETE ?delete=1", app.includes("/v1/sessions/${encodeURIComponent(id)}?delete=1") && app.includes('"DELETE"'));
+  check(
+    "删除走 DELETE ?delete=1",
+    (app.includes("/v1/sessions/${encodeURIComponent(id)}?delete=1") || app.includes('`${endpointPath("session-delete", { id })}?delete=1`')) &&
+      app.includes('"DELETE"'),
+  );
   check("删除前二次确认", /window\.confirm\(`删除会话/.test(app));
   check("409 session_locked 给出可操作提示", /err\.code === "session_locked"/.test(app));
   check("删除后清空当前会话态并回到列表", /state\.sessionId = null;/ .test(app.slice(app.indexOf("async function deleteSession"), app.indexOf("async function logout"))) && /await loadSessions\(\)\.catch/.test(app));
@@ -720,7 +735,10 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W1 分档纯函数在 model.js（与安卓同表）", /export function workspacePreviewLimit\(total, active\)/.test(modelSrc));
   // W2：归一化 + 服务端计数 + 组序
   check("W2 组键用 normalizeWorkspacePath", /const path = normalizeWorkspacePath\(s\.cwd\)/.test(app));
-  check("W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）", /Promise\.all\(\[\s*api\(query\),\s*(\/\/[^\n]*\n\s*)?older \? null : api\("\/v1\/workspaces\?limit=2000&hide_empty=1"\)\.catch\(\(\) => null\)/.test(app));
+  check(
+    "W2 首屏 Promise.all 里拉 /v1/workspaces?limit=2000（失败降级）",
+    /Promise\.all\(\[\s*api\(query\),\s*(\/\/[^\n]*\n\s*)?older \? null : api\((?:`\$\{endpointPath\("workspaces"\)\}\?limit=2000&hide_empty=1`|"\/v1\/workspaces\?limit=2000&hide_empty=1")\)\.catch\(\(\) => null\)/.test(app),
+  );
   check("W2 组头数字来自服务端 sessions（不求和）", app.includes("group.sessions ?? group.rows.length") && !/\.sessions\s*\+\s*[a-zA-Z]*\.live/.test(app));
   check("W2 排序纯函数 sortWorkspaceGroups 在 model.js", /export function sortWorkspaceGroups\(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = \{\}\)/.test(modelSrc));
   // ui-r18 T3（X7）：工作区排序三档 —— 纯函数抽离 + 抽屉入口 + 持久化。
@@ -802,9 +820,16 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("已读时间戳落 localStorage（pihub.readAt）", /readAt: "pihub.readAt"/.test(app) && /function markRead\(id\)/.test(app));
   // 服务端上限设置（settings.json）在设置面板里可改
   check("设置面板有存活上限输入 + 保存", html.includes('id="settings-maxlive-input"') && app.includes('$("settings-maxlive-form").addEventListener'));
-  check("保存走 POST /v1/settings", /api\("\/v1\/settings", \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app));
+  check(
+    "保存走 POST /v1/settings",
+    /api\((?:endpointPath\("settings-set"\)|"\/v1\/settings"), \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app),
+  );
   check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
-  check("活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转", app.includes('api("/v1/sessions?live=1")') && app.includes("openSession(row.id)"));
+  check(
+    "活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转",
+    (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
+      app.includes("openSession(row.id)"),
+  );
   check("清单底部保留低频「调整存活上限」入口", /id="btn-live-settings"[^>]*>调整存活上限…</.test(html) && /\$\("btn-live-settings"\)\.addEventListener/.test(app));
 }
 
@@ -945,7 +970,13 @@ if (process.argv.includes("--selftest")) {
   check("清单行显示会话名 + 状态 + cwd", app.includes("live-menu-name") && app.includes("live-menu-meta") && app.includes("liveRowState(row)"));
   // ② ＋ 直达：目标工作区已知就不再弹表单
   check("createSessionIn 是唯一建会话实现（表单与 ＋ 共用）", /async function createSessionIn\(cwd, model = ""\)/.test(app) && app.includes("await createSessionIn(cwd, model)") && app.includes("await createSessionIn(target)"));
-  check("＋ 直达先校验目录再 POST（与表单同口径）", app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)") && app.includes('api("/v1/sessions", { method: "POST", body })'));
+  check(
+    "＋ 直达先校验目录再 POST（与表单同口径）",
+    (app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)")
+      || app.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(cwd)}`)')) &&
+      (app.includes('api("/v1/sessions", { method: "POST", body })')
+        || app.includes('api(endpointPath("sessions-create"), { method: "POST", body })')),
+  );
   check("＋ 失败才退回表单并显示错误（且不切草稿）", app.includes("showNewSessionForm(target);") && !/catch \(err\) \{\s*openNewSession\(target\)/.test(app) && app.includes('error.textContent = `新建失败：${err.message}`'));
   {
     // 守卫三件套都要在：在飞抛错 + finally 复位 + ＋ 连点静默返回（缺一个就红）
@@ -960,7 +991,11 @@ if (process.argv.includes("--selftest")) {
   // ③ 折叠组活跃标识
   check("组头有 .group-live 绿点（纯判据 groupHasActive，且 hidden 由判据驱动）", app.includes("function groupHasActive(group)") && app.includes('activeDot.className = "group-live"') && app.includes("activeDot.hidden = !groupHasActive(group)") && /[^.]\.group-title \.group-live\s*\{/.test(css));
   check("活跃判据覆盖 live / running / 当前会话 streaming", /row\.live === true : Boolean\(row\.live\) \|\| row\.lastStatus === "running"/.test(app) && app.includes("state.streaming || row.live === true"));
-  check("绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）", app.includes('api("/v1/sessions?live=1")') && app.includes("state.liveSessions.some("));
+  check(
+    "绿点判据还包括首屏窗口外的 live 会话（/v1/sessions?live=1）",
+    (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
+      app.includes("state.liveSessions.some("),
+  );
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   check("⋯ 菜单保留低频入口（重命名/导出分享/收起全部过程/删除/退出）", ["btn-rename", "btn-export", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
@@ -974,7 +1009,12 @@ if (process.argv.includes("--selftest")) {
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
   check("删除工作区二次确认：数量 + 不可恢复 + 不删磁盘目录/文件", app.includes("`删除工作区「${cwd}」下的 ${ids.length} 个会话？") && app.includes("会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。"));
-  check("删除工作区逐个删会话（?delete=1）且失败不中断", /api\(`\/v1\/sessions\/\$\{encodeURIComponent\(id\)\}\?delete=1`, \{ method: "DELETE", body: \{\} \}\)/.test(app) && /failed \+= 1;/.test(app));
+  check(
+    "删除工作区逐个删会话（?delete=1）且失败不中断",
+    (app.includes('`${endpointPath("session-delete", { id })}?delete=1`, { method: "DELETE", body: {} })')
+      || /api\(`\/v1\/sessions\/\$\{encodeURIComponent\(id\)\}\?delete=1`, \{ method: "DELETE", body: \{\} \}\)/.test(app)) &&
+      /failed \+= 1;/.test(app),
+  );
   check("删除后清折叠/展开/上次 cwd 入口并复位被删的当前会话", app.includes("state.collapsedGroups = state.collapsedGroups.filter((path) => path !== cwd)") && app.includes("state.expandedGroups.delete(cwd)") && app.includes("resetSessionView()"));
   check("入口清理只在全部删成功时做（部分失败不藏会话）", /if \(!failed\) \{\s*state\.collapsedGroups = state\.collapsedGroups\.filter/.test(app));
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
@@ -1415,7 +1455,8 @@ if (process.argv.includes("--selftest")) {
 {
   check(
     "刻度来自服务端 /marks（app.js 真有这条请求，不是用 items 自算）",
-    app.includes('api(`/v1/sessions/${encodeURIComponent(id)}/marks`)') && app.includes("state.marks = Array.isArray(data?.marks)"),
+    (app.includes('api(`/v1/sessions/${encodeURIComponent(id)}/marks`)') || app.includes('api(endpointPath("session-marks", { id }))')) &&
+      app.includes("state.marks = Array.isArray(data?.marks)"),
   );
   check("刻度位置走 markRatio(k, n)，不再有像素比例 progressTickRatio", app.includes("markRatio(mark.index, total)") && !app.includes("progressTickRatio"));
   check("窗口块由可见刻度序号算（markWindow），不用 progressWindow 的像素块", app.includes("markWindow(state.marks, range.first, range.last)") && !app.includes("progressWindow("));
@@ -1515,7 +1556,10 @@ if (process.argv.includes("--selftest")) {
   check("index.html：面板清单用 live-menu-list（小屏内部滚动）", html.includes('id="agent-panel-list" class="live-menu-list agent-panel-list"'));
 
   // 2) 数据面：徽标走 V1，面板才带 agents=1&limit=
-  check("refreshSubagents 调 /v1/subagents?session=", refresh.includes("/v1/subagents?session="));
+  check(
+    "refreshSubagents 调 /v1/subagents?session=",
+    refresh.includes("/v1/subagents?session=") || refresh.includes('`${endpointPath("subagents")}?session='),
+  );
   check("徽标请求不带 agents=1（V1 轻量口径）", !refresh.includes("agents=1"));
   check("面板现取 agents=1&limit=", toggle.includes("agents=1&limit=") && app.includes("SUBAGENT_PANEL_LIMIT"));
   check("refreshSubagents 5s 节流（同 refreshLiveSettings 口径）", /SUBAGENT_POLL_MS = 5000/.test(app) && refresh.includes("Date.now() - subagentAt < SUBAGENT_POLL_MS"));
@@ -1718,14 +1762,20 @@ if (process.argv.includes("--selftest")) {
   check("peekState 在 model.js（可 node 单测）", /export function peekState\(detail\)/.test(modelSrc) && sessionsSrc.includes('peekState'));
 
   // 2) openSession：先拿 detail 再决定连不连，不许无脑 connectStream
-  check("openSession 先取 GET /v1/sessions/:id（detail）", openFn.includes("api(`/v1/sessions/${id}`)"));
+  check(
+    "openSession 先取 GET /v1/sessions/:id（detail）",
+    openFn.includes("api(`/v1/sessions/${id}`)") || openFn.includes('api(endpointPath("session-detail", { id }))'),
+  );
   check("openSession 里没有裸 connectStream()（只能经 applyPeek 判 follow）", !/^\s*connectStream\(\);/m.test(openFn) && openFn.includes("applyPeek(peek)"));
   check(
     "openSession 清折叠态内存表（web-fix-r2 P7b；复核 P2-5：切会话不把旧展开态带过去）",
     openFn.includes("clearFoldMemory();") && /import \{[^}]*clearFoldMemory[^}]*\} from "\.\/fold-memory\.js"/.test(sessionsSrc),
   );
   check("peek 与历史并行（detailPromise 在历史 await 之前起）", openFn.indexOf("const peekPromise = api(") < openFn.indexOf("const hist = await api("));
-  check("detail 取不到不连也不报错（catch ⇒ null ⇒ 不连）", /const peekPromise = api\(`\/v1\/sessions\/\$\{id\}`\)[\s\S]{0,120}=> null,\s*\n\s*\);/.test(openFn));
+  check(
+    "detail 取不到不连也不报错（catch ⇒ null ⇒ 不连）",
+    /const peekPromise = api\((?:`\/v1\/sessions\/\$\{id\}`|endpointPath\("session-detail", \{ id \}\))\)[\s\S]{0,120}=> null,\s*\n\s*\);/.test(openFn),
+  );
   check("切会话后不落过期回包（state.sessionId === id）", openFn.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);"));
   // 复核 Finding-1：窗口内「发送即接管」过的会话不能被晚到的 peek 快照回滚（stopStream + 误弹「已接管」）
   check("已接管（claimedFor）就跳过晚到的 peek 结论", openFn.includes("state.claimedFor !== id"));
@@ -1755,13 +1805,16 @@ if (process.argv.includes("--selftest")) {
   check("composer：claimed 的 toast 有 state.peeking 守卫（不然每条消息都弹假「已接管」）",
     /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast/.test(composerSrc));
   check("claimed 分支只在成功响应上（在 await api(prompt) 之后、catch 之前）", (() => {
-    const post = composerSrc.indexOf("/prompt`");
+    const post = Math.max(composerSrc.indexOf("/prompt`"), composerSrc.indexOf('endpointPath("session-prompt"'));
     const branch = composerSrc.indexOf("data?.claimed === true");
     const catchAt = composerSrc.indexOf("toast(`发送失败：${err.message}`)");
     return post > 0 && branch > post && catchAt > branch;
   })());
   check("composer 从 sessions.js 引入 becomeLive", /import \{[^}]*becomeLive[^}]*\} from "\.\/sessions\.js"/.test(composerSrc));
-  check("发送路径只有一处 prompt POST（再开第二条就红）", (composerSrc.match(/\/v1\/sessions\/\$\{[^}]+\}\/prompt/g) ?? []).length === 1);
+  check(
+    "发送路径只有一处 prompt POST（再开第二条就红）",
+    (composerSrc.match(/endpointPath\("session-prompt"|\/v1\/sessions\/\$\{[^}]+\}\/prompt/g) ?? []).length === 1,
+  );
   check("becomeLive 重新接流（接流走 applyPeek 同一条路）", sessionsSrc.includes("export function becomeLive()") && sessionsSrc.slice(sessionsSrc.indexOf("export function becomeLive(")).includes('follow: true'));
   check("409 session_locked 不被吞（发送错误仍是 toast 发送失败）", composerSrc.includes("toast(`发送失败：${err.message}`)"));
 
@@ -2324,7 +2377,8 @@ function wgChecks({ html, css, app }) {
   );
   check(
     "live-slot 数字仍来自 /v1/settings（applyLiveLimit 落 count/cap）",
-    app.includes('const view = await api("/v1/settings");') && /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app),
+    (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
+      /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
   check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
@@ -3381,7 +3435,9 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   add("A2 卡片右侧 `类型 · 大小`（HEAD 拿 content-length，取不到只显类型）", a.includes("attachmentTypeLabel(path)") && a.includes('method: "HEAD"'));
   add(
     "A3 图片附件卡片内直接放 <img>（loading=lazy + /v1/files?path=）",
-    a.includes('document.createElement("img")') && a.includes('img.loading = "lazy"') && a.includes("/v1/files?path="),
+    a.includes('document.createElement("img")') &&
+      a.includes('img.loading = "lazy"') &&
+      (a.includes("/v1/files?path=") || a.includes('`${endpointPath("files")}?path=')),
   );
   add(
     "A3 缩略图规格：最大高 160px + 圆角卡片 + object-fit: cover",
@@ -3560,7 +3616,8 @@ function uxR1Checks(src) {
   sink(
     "A10 POST /v1/workspaces/inactive {path, inactive}（path 先归一化，inactive 布尔）",
     postInactiveBody.includes("normalizeWorkspacePath(path)")
-      && postInactiveBody.includes('api("/v1/workspaces/inactive", { method: "POST", body: { path: normalized, inactive: Boolean(inactive) } })'),
+      && (postInactiveBody.includes('api("/v1/workspaces/inactive", { method: "POST", body: { path: normalized, inactive: Boolean(inactive) } })')
+        || postInactiveBody.includes('api(endpointPath("workspaces-inactive"), { method: "POST", body: { path: normalized, inactive: Boolean(inactive) } })')),
   );
   sink(
     "A11 切回自动复活：openSession 发现该工作区 inactive ⇒ 先 POST inactive:false（失败不阻断）再按原路径打开",
@@ -3794,15 +3851,18 @@ function w4Checks(src) {
   );
   check(
     "W4 每条 ×：走 POST /queue/remove {kind,index}，回包重画排队条",
-    removeBody.includes("/v1/sessions/${state.sessionId}/queue/remove") &&
+    (removeBody.includes("/v1/sessions/${state.sessionId}/queue/remove")
+      || removeBody.includes('endpointPath("session-queue-remove", { id: state.sessionId })')) &&
       removeBody.includes("body: { kind, index }") &&
       removeBody.includes("state.queue = normalizeQueueFrame(data)") &&
       renderBody.includes('remove.addEventListener("click", () => removeQueuedItem(row.kind, row.index))'),
   );
   check(
     "W4 撤回并编辑 / Alt+Up：走 POST /queue/clear（不是 remove 单条），且「撤回并编辑」按钮接线",
-    dequeueBody.includes("/v1/sessions/${state.sessionId}/queue/clear") &&
+    (dequeueBody.includes("/v1/sessions/${state.sessionId}/queue/clear")
+      || dequeueBody.includes('endpointPath("session-queue-clear", { id: state.sessionId })')) &&
       !dequeueBody.includes("/queue/remove") &&
+      !dequeueBody.includes('session-queue-remove') &&
       renderBody.includes('edit.addEventListener("click", dequeueAll)') &&
       renderBody.includes("撤回并编辑"),
   );
@@ -4036,7 +4096,8 @@ function slashSubcommandUiChecks({ modelUpdate, composer, modelLayer }, sink) {
   sink(
     "SL5 runNativeSlash 的本地 /help 只给 builtin（扩展命令仍走 POST /command）",
     composer.includes('parsed.cmd.source === "builtin" && name === "help"') &&
-      composer.includes('api(`/v1/sessions/${state.sessionId}/command`'),
+      (composer.includes('api(`/v1/sessions/${state.sessionId}/command`')
+        || composer.includes('api(endpointPath("session-command", { id: state.sessionId })')),
   );
 }
 

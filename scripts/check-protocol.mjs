@@ -228,6 +228,33 @@ export function extractConsumerPaths(text) {
   return [...out];
 }
 
+/**
+ * 端点 id 形态调用（C-W1/C-A1）：web `endpointPath("id", ...)`、android `ProtocolPaths.path("id", ...)`。
+ * 不计函数定义（`function endpointPath(id, ...)` / `fun path(id: String, ...)` 的 `(` 后没有引号）。
+ * 与字面量抽取并存：调用点未改 / 白名单处仍按 `/v1/...` 字面量计入。
+ */
+export function extractEndpointIds(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/\bendpointPath\(\s*["'`]([A-Za-z0-9][A-Za-z0-9_-]*)["'`]/g)) out.add(m[1]);
+  for (const m of text.matchAll(/\bProtocolPaths\.path\(\s*"([A-Za-z0-9][A-Za-z0-9_-]*)"/g)) out.add(m[1]);
+  return [...out];
+}
+
+/**
+ * 端点 id → 契约路径（与字面量抽取同一归一化）。未知 id 单拿出来（不丢掉）：调用方判 FAIL。
+ * @returns {{paths:string[], unknown:string[]}}
+ */
+export function endpointIdPaths(ids, contract) {
+  const byId = new Map(contract.map((e) => [e.id, norm(e.path)]));
+  const paths = [];
+  const unknown = [];
+  for (const id of ids) {
+    if (byId.has(id)) paths.push(byId.get(id));
+    else unknown.push(id);
+  }
+  return { paths, unknown };
+}
+
 const segs = (p) => p.split("/").filter(Boolean);
 /** 同段数、段对段相等（参数段为 `*`）——用于 clients 标注核对。 */
 const sameShape = (a, b) => {
@@ -852,6 +879,79 @@ function selftest() {
     fs.writeFileSync(scriptCopy, plannedSrc);
     ok("恢复计划表后 rc=0（六次）", run() === 0);
 
+    // --- C-W1/C-A1：端点 id 形态（endpointPath / ProtocolPaths.path）也要计入消费 ---
+    const runJson = () => {
+      try {
+        const out = execFileSync(process.execPath, [scriptCopy, "--root", tmp, "--json"], {
+          stdio: "pipe",
+          encoding: "utf8",
+        });
+        return { status: 0, json: JSON.parse(out.slice(out.indexOf("{"))) };
+      } catch (err) {
+        const out = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+        let json = null;
+        try {
+          json = JSON.parse(out.slice(out.indexOf("{")));
+        } catch {
+          json = null;
+        }
+        return { status: err.status ?? 1, json };
+      }
+    };
+    // ① web 用未知 endpoint id ⇒ 硬 FAIL（拼错 / 契约已删，不能静默算成「没调用」）
+    const webIdProbe = path.join(hubTmp, "web/zz-endpoint-id-probe.js");
+    fs.writeFileSync(webIdProbe, 'export const bad = endpointPath("no-such-endpoint", { id: "x" });\n');
+    const unknownWeb = run(true);
+    ok(
+      "web 用契约未声明的 endpoint id → exit 1",
+      unknownWeb.status === 1 && unknownWeb.out.includes("web 引用了契约未声明的 endpoint id：no-such-endpoint"),
+    );
+    fs.rmSync(webIdProbe);
+    ok("恢复后 rc=0（七次）", run() === 0);
+    // ② android 用未知 endpoint id ⇒ 硬 FAIL
+    const apiCopy = path.join(andDir, "Api.kt");
+    const apiOrig = fs.readFileSync(apiCopy, "utf8");
+    fs.writeFileSync(apiCopy, `${apiOrig}\nval zzProbe = ProtocolPaths.path("no-such-endpoint")\n`);
+    const unknownAndroid = run(true);
+    ok(
+      "android 用契约未声明的 endpoint id → exit 1",
+      unknownAndroid.status === 1 &&
+        unknownAndroid.out.includes("android 引用了契约未声明的 endpoint id：no-such-endpoint"),
+    );
+    fs.writeFileSync(apiCopy, apiOrig);
+    ok("恢复后 rc=0（八次）", run() === 0);
+    // ③ 合法 id 计入消费（计数正确）：挑一条「契约没标 web、且 web 当前也没消费」的端点，
+    //    只用 endpointPath(id) 从 web 调它 ⇒ counts.web +1 且 clients 对照能测到（契约 [android]
+    //    实测 [web] → FAIL）。证明 id → 契约路径真的进了消费集，不是只被认成字符串。
+    const copyEndpoints = read().endpoints;
+    const webTmpDir = path.join(hubTmp, "web");
+    const webTmpTexts = fs
+      .readdirSync(webTmpDir)
+      .filter((f) => f.endsWith(".js") && f !== "sw.js" && !GENERATED_CLIENT_FILES.has(f))
+      .map((f) => fs.readFileSync(path.join(webTmpDir, f), "utf8"));
+    const consumedNow = new Set([
+      ...webTmpTexts.flatMap((t) => extractConsumerPaths(t)),
+      ...endpointIdPaths(webTmpTexts.flatMap((t) => extractEndpointIds(t)), copyEndpoints).paths,
+    ]);
+    const probeEp = copyEndpoints.find(
+      (e) => !(e.clients ?? []).includes("web") && !consumedNow.has(norm(e.path)),
+    );
+    if (!probeEp) {
+      ok("web endpointPath(id) 计数探针（契约里找不到非 web 且未消费的端点，探针不适用）", false);
+    } else {
+      const before = runJson();
+      fs.writeFileSync(webIdProbe, `export const probeCall = endpointPath("${probeEp.id}", {});\n`);
+      const after = runJson();
+      ok(
+        `web endpointPath("${probeEp.id}") 计入消费（counts.web ${before.json?.counts?.web} → ${after.json?.counts?.web}，clients 对照能测到）`,
+        before.json?.counts?.web != null &&
+          after.json?.counts?.web === before.json.counts.web + 1 &&
+          after.status === 1 &&
+          after.json.fails.some((f) => f.includes("clients 标注与实测不一致")),
+      );
+      fs.rmSync(webIdProbe);
+      ok("恢复后 rc=0（九次）", run() === 0);
+    }
     // --- decouple-r4：包优先于目录（装了 pi-hub-protocol 后读数来源换成包） ---
     const pkgDir = path.join(hubTmp, "node_modules/pi-hub-protocol");
     fs.mkdirSync(pkgDir, { recursive: true });
@@ -908,13 +1008,28 @@ const webJsAll = fs.existsSync(webDir)
 const generatedWebProblems = checkGeneratedWebText(webDir, webJsAll);
 const webJs = webJsAll.filter((f) => !GENERATED_CLIENT_FILES.has(f));
 const webTexts = webJs.map((f) => fs.readFileSync(path.join(webDir, f), "utf8"));
-const webPaths = fs.existsSync(webDir) ? [...new Set(webTexts.flatMap((t) => extractConsumerPaths(t)))] : null;
-const androidPaths = fs.existsSync(ANDROID_API) ? extractConsumerPaths(fs.readFileSync(ANDROID_API, "utf8")) : null;
+/** 端点 id 形态（C-W1/C-A1）：`endpointPath("id"` / `ProtocolPaths.path("id"` 按契约 id→path 计入消费。 */
+const webIds = extractEndpointIds(webTexts.join("\n"));
+const webIdPaths = endpointIdPaths(webIds, contract);
+const webPaths = fs.existsSync(webDir)
+  ? [...new Set([...webTexts.flatMap((t) => extractConsumerPaths(t)), ...webIdPaths.paths])]
+  : null;
+const androidApiText = fs.existsSync(ANDROID_API) ? fs.readFileSync(ANDROID_API, "utf8") : null;
+const androidIds = androidApiText === null ? [] : extractEndpointIds(androidApiText);
+const androidIdPaths = endpointIdPaths(androidIds, contract);
+const androidPaths =
+  androidApiText === null
+    ? null
+    : [...new Set([...extractConsumerPaths(androidApiText), ...androidIdPaths.paths])];
 if (!fs.existsSync(ANDROID_API)) console.error(`[protocol] SKIP android 侧（未找到 ${ANDROID_API}）`);
+const unknownEndpointIdFails = [
+  ...webIdPaths.unknown.map((id) => `web 引用了契约未声明的 endpoint id：${id}`),
+  ...androidIdPaths.unknown.map((id) => `android 引用了契约未声明的 endpoint id：${id}`),
+];
 
 const source = sourceRoutes(path.join(HUB, "src"));
 const { fails, warns } = analyze({ contract, source, webPaths, androidPaths });
-fails.push(...generatedWebProblems);
+fails.push(...generatedWebProblems, ...unknownEndpointIdFails);
 
 // 事件 / 错误码（protocol-r2）：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费
 const srcDir = path.join(HUB, "src");

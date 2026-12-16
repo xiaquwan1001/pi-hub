@@ -367,7 +367,10 @@ export function runCheck(root) {
   const hubWeb = path.join(root, "pi-hub-web");
   const legacyHubWeb = path.join(root, "pi-hub", "web");
   const siblingWeb = path.resolve(HUB, "..", "pi-hub-web");
-  sides[1].dir = [hubWeb, legacyHubWeb, siblingWeb].find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? hubWeb;
+  // 兄弟仓回落只对真实 suite 根（HUB 的上一级）启用：临时夹具根（--selftest）不得回落到真仓，
+  // 否则夹具没写 app.js 时会扫到真实 pi-hub-web 的 intent 标记而误报 code-extra。
+  const webCandidates = root === path.resolve(HUB, "..") ? [hubWeb, legacyHubWeb, siblingWeb] : [hubWeb, legacyHubWeb];
+  sides[1].dir = webCandidates.find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? hubWeb;
   if (sides[1].dir !== hubWeb) info.push(`web 扫描面：${sides[1].dir}`);
 
   const marksBySide = new Map();
@@ -503,6 +506,8 @@ function writeFixture(root, { md, android, web }) {
   if (web) {
     const dir = path.join(root, "pi-hub-web");
     fs.mkdirSync(dir, { recursive: true });
+    // 入口占位：runCheck 以 app.js 存在认定扫描面（否则回落到兄弟仓/默认路径）。
+    fs.writeFileSync(path.join(dir, "app.js"), "// selftest fixture entry\n");
     for (const [name, text] of Object.entries(web)) fs.writeFileSync(path.join(dir, name), text);
   }
 }

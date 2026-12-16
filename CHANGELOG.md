@@ -5,6 +5,17 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.57.1 — 2026-12-16（客户端消费生成契约端点表 + android I-4 + 跨端门拆仓修复；协议包 1.6.0）
+
+> 计划与复核：容器仓 `.pi/plans/protocol-ui-unify-r1/`（W-P/W-A/W-U/W-G/W-F 五 lane + R-1 交互差异审计；独立 reviewer PASS，P1 已修）；`protocolVersion` 仍 1（仅生成器增 `ENDPOINT_PATHS`，契约字节未变）。
+
+- **协议包 1.6.0（生成器）**：`pi-hub-protocol/bin/gen.mjs` 给 `ProtocolGenerated.kt` 增生成物 `ENDPOINT_PATHS: Map<String, String>`（契约 77 条 id→path 模板，按契约顺序）；web 生成物与既有常量逐字节不变；两份 `protocol.lock.json` 的 packageVersion 随包版本更新为 1.6.0。
+- **web 端点拼装消费生成表**：新增手写 `protocol-path.js#endpointPath(id, params)`（与契约包同口径：`:name` 占位 `encodeURIComponent`，未知 id/缺参/多参抛 `RangeError`）；13 个模块 56 处调用点从 `/v1/...` 字面量改为契约 endpoint id（查询串与方法不变）；`app.js` 保持 ≤400 行，`composer.js`/`messages.js` 拆出 `ui-request.js`/`message-parts.js` 回落 ≤800 行。新门 `test/web-protocol-paths.mjs`（含 9 类 selftest 坏样本）接入 `scripts/gate.sh --fast` 与 CI。
+- **android 端点拼装**：新增 `ProtocolPaths.kt#path(id, ...)`（`URLEncoder` 编码，未知 id/缺参/多参/重复参抛 `IllegalArgumentException`）；`Api.kt` 54 处调用点改走契约 id；`protocol-check.mjs` 增「Api.kt 无契约端点路径字面量残留」判据与 selftest 坏样本；新增 `ProtocolPathsTest` 7 条。
+- **android I-4「收起全部过程 / 展开全部过程」**：按会话持久化 prefs `processFolded`；`ProcessExpand.kt` 的 `foldedAll` 为最高优先级（压过 auto 展开与单组态，流式新组继承折叠）；顶栏 ⋯ 菜单项 + `// intent:I-4` 标记；切换走既有回锚通道一次 `scrollToItem`；`ProcessFoldTest` 8 条、`check-ui.sh #102`；`.pi/plans/client-intent-r1/INTENT.md` 与 `docs/UI-INTENTS.md` 同步。
+- **跨端门修拆仓路径**：`.pi/plans/cross-platform` 的 `spec-check`/`api-parity`/`INTERACTION-SPEC.md` 迁到四子仓布局（旧路径兜底映射有 selftest）；`api-parity` 修未定义 `WEB` 并改从 `pi-hub-protocol/endpoints.json` 取 id→path；`check-protocol.mjs`/`api-parity` 均识别 `endpointPath("id")`/`ProtocolPaths.path("id")` 消费形态，未知 id 判红。
+- **门/测试**：`web-ui.mjs`/`web-subagent.mjs` 断言升级为同时接受字面量与契约 id 形态；`check-ui-intents.mjs` 修拆仓后 selftest 扫描面回落；`scripts/gate.sh --fast`、跨端 spec/api/selftest、`check-ui.sh`、android 单测 896 tests 全绿。
+
 ## v0.57.0 — 2026-12-16（server `/tree` 错误码与 `/history` 树缓存 + web 折叠竞态/过程组稳定）
 
 > 计划与复核：容器仓 `.pi/plans/backlog-p2-r1/`（三条 lane：S1/W1/A1，reviewer 独立复核均 PASS）；零协议变更（protocol 1.5.0）；版本组合 server 0.57.0 / web 0.57.0 / android 0.45.0。

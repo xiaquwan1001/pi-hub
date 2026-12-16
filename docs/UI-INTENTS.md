@@ -24,7 +24,7 @@
 | `I-1` | `↑ 最早` | 「我要读**更早**的内容」（一次回到会话最早 / 顺带加载更早） | 上行 | view（跳转） | `top` × 整条/真悬浮形态（消息区顶部居中**浮动 pill**，须满足 R3′ 四条） | `Ui.kt#MessageList` 顶部浮动 pill（真悬浮） | `index.html#jump-oldest-row`（在 `#messages` 之前） |
 | `I-2` | `↓ 最新` | 「我要看**最新**的」（回到底部） | 下行 | view（跳转） | `bottom` × 整条/真悬浮形态（消息区底部居中**浮动 pill**，须满足 R3′ 四条） | `Ui.kt#MessageList` 底部浮动 pill（真悬浮） | `#jump-row` 内右端 |
 | `I-3` | 过程组组头 / 组尾「收起过程」 | 「这段过程太吵，收起来」 | 无（消息级） | content | 组内两处（组头 + 组尾），不浮动 | `Ui.kt#ProcessItem` | `web/process-group.js` 的 `summary` + 组尾 |
-| `I-4` | 「收起全部过程 / 展开全部过程」 | 「这个会话的过程都别展开」（会话级偏好） | 无 | session-pref | 顶栏 `⋯` 菜单 | **未实现**（登记，留下一批） | `#btn-process-fold` |
+| `I-4` | 「收起全部过程 / 展开全部过程」 | 「这个会话的过程都别展开」（会话级偏好） | 无 | session-pref | 顶栏 `⋯` 菜单 | `Ui.kt#ChatTopBar` 顶栏 `⋯` 菜单项（`processFoldLabel` 文案 + prefs 键 `processFolded` 按会话记） | `#btn-process-fold` |
 | `I-5` | 「收起本轮」（过程组侧边浮动 pill） | 「AI 这一轮展开的过程太吵，收起；收完**停在**这一轮的顶或底」 | 无（落点受 §3 约束） | view（跳转+折叠） | `left` × `center` **浮动 pill**（独占） | `Ui.kt#MessageList`（改落点） | `web/run-fold.js` / `index.html#run-fold-row`（本轮新增实现） |
 | `I-6` | 抽屉「加载更早会话 / 工作区」 | 「沿列表继续往下/往早看」 | 沿列表方向 | view | 列表尾部**整行**（不浮动） | 抽屉列表尾 | `#load-older-row` |
 
@@ -46,6 +46,8 @@
 4. **R4 折叠必须回锚**：任何会大幅改变本块高度的折叠，必须同时定义「收完之后视口停在哪」= **落点判据**。
    禁止折完让列表 / 浏览器自己决定落点。
    - `I-3`：走既有的 `toggleGroup` growth 补偿通道；
+   - `I-4`：「收起全部过程 / 展开全部过程」切换时先取消在途补偿，再走既有补偿/回锚通道一次性回锚
+     （`foldedAll` 最高优先级，压过自动展开与单组展开态，流式新组继承折叠）；
    - `I-5`：走**边界回锚**（`collapseRunLanding`，见真源 §3.3：取离视口更近的一侧，等距取底部，整轮在视口内取底部，只用 index 口径）；
      web 走既有 `noteFoldBefore`/`compensateFold` 补偿通道（折叠前量 before、折后补偿）。
 
