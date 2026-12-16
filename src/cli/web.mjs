@@ -9,6 +9,7 @@ import { ensureToken, readToken } from "../config.mjs";
 import { formatListenUrl, parsePort } from "../listen.mjs";
 import { openerArgs, openerFor } from "../open-browser.mjs";
 import { logMaxBytesFromEnv, rotateLogFile } from "../log-rotate.mjs";
+import { webRoot } from "../static.mjs";
 
 import { describeDuration, probeHub, readTtlFlag, tokenFile } from "./shared.mjs";
 
@@ -25,7 +26,7 @@ export async function run(ctx) {
  * （静态白名单路由），发给手机看用那条。
  */
 function tutorial(ctx) {
-  const file = fileURLToPath(new URL("../../web/tutorial.html", import.meta.url));
+  const file = path.join(webRoot(), "tutorial.html");
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
   const urlHost = ["0.0.0.0", "::", "[::]"].includes(host) ? "127.0.0.1" : host;

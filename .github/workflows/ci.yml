@@ -41,6 +41,15 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # 2026-12-16 拆仓：协议/web/安卓是并排独立仓库，按 suite 布局 checkout 到父目录。
+      - name: Checkout sibling repos (protocol/web/android)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
+          git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-web.git ../pi-hub-web
+          git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-android.git ../pi-hub-android
+
       # 运行时依赖是两个协议真源（pi-session-integrity/core + pi-mailbox/contract），
       # 以前零依赖所以 CI 不装；现在不装就 ERR_MODULE_NOT_FOUND（v0.17.0 tag run 的失败原因）。
       - name: Install runtime deps (two protocol sources)
@@ -75,9 +84,9 @@ jobs:
             rc=0; node scripts/gen-protocol.mjs --check || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || exit "$rc"
           fi
           # 协议夹具（G5）：契约 errors[].code 一条一夹具 + 覆盖/归属机检；缺/坏一条必红
-          node protocol/fixtures.test.mjs
+          node ../pi-hub-protocol/fixtures.test.mjs
           # 协议包形状自证（validate/endpointPath 坏样本）；内部也 spawn 一次 fixtures.test.mjs
-          node protocol/test.mjs
+          node ../pi-hub-protocol/test.mjs
           # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
           node test/web-fixtures.mjs
           # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
@@ -108,14 +117,21 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Checkout sibling repos (protocol/web)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
+          git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-web.git ../pi-hub-web
+
       - name: npm pack（根包 + web 静态面 + 协议包，三件都随 Release 发）
         run: |
           set -euo pipefail
-          # web 包只发 dist/：先构建（产物自包含、可重复，见 web/scripts/build.mjs）
-          node web/scripts/build.mjs
+          # web 包只发 dist/：先构建（产物自包含、可重复，见 ../pi-hub-web/scripts/build.mjs）
+          node ../pi-hub-web/scripts/build.mjs
           npm pack
-          npm pack ./web
-          npm pack ./protocol
+          npm pack ../pi-hub-web
+          npm pack ../pi-hub-protocol
           ls -l ./*.tgz
 
       - uses: actions/upload-artifact@v7

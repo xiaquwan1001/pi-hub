@@ -19,6 +19,10 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SUITE = path.resolve(HUB, "..");
+const PROTOCOL = process.env.PI_HUB_PROTOCOL_REPO ? path.resolve(process.env.PI_HUB_PROTOCOL_REPO) : path.join(SUITE, "pi-hub-protocol");
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(SUITE, "pi-hub-web");
+const ANDROID = process.env.PI_HUB_ANDROID_REPO ? path.resolve(process.env.PI_HUB_ANDROID_REPO) : path.join(SUITE, "pi-hub-android");
 let failures = 0;
 const check = (name, ok, detail = "") => {
   if (!ok) failures++;
@@ -31,7 +35,7 @@ const CLIENTS = new Set(["web", "android", "cli", "admin"]);
 const STATUS = new Set(["stable", "legacy", "internal"]);
 const EVENT_CLIENTS = new Set(["web", "android"]);
 
-const file = path.join(HUB, "protocol/endpoints.json");
+const file = path.join(PROTOCOL, "endpoints.json");
 check("protocol/endpoints.json 存在", fs.existsSync(file), file);
 let doc = null;
 try {
@@ -153,17 +157,22 @@ for (const e of errors) {
 }
 check("全部错误码字段合法", badErr === 0, `${badErr} 条有问题`);
 
-// ---- 发布面：契约必须随 npm 包发出（README 把 protocol/endpoints.json 当唯一真源引用） ----
+// ---- 发布面：拆仓后契约由独立依赖 pi-hub-protocol 提供（server 不再 files 带 protocol/） ----
 const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
 check(
-  "package.json files 包含 protocol（契约随包发布）",
-  (pkg.files ?? []).includes("protocol"),
-  `files=[${(pkg.files ?? []).join(",")}]`,
+  "package.json dependencies 包含 pi-hub-protocol（契约随依赖安装）",
+  Boolean(pkg.dependencies?.["pi-hub-protocol"]),
+  `dependencies=${JSON.stringify(pkg.dependencies ?? {})}`,
 );
-check("契约文件在 files 覆盖范围内存在", fs.existsSync(path.join(HUB, "protocol/endpoints.json")));
+check(
+  "package.json dependencies 包含 pi-hub-web（前端随依赖安装）",
+  Boolean(pkg.dependencies?.["pi-hub-web"]),
+  `dependencies=${JSON.stringify(pkg.dependencies ?? {})}`,
+);
+check("契约文件存在于协议仓", fs.existsSync(path.join(PROTOCOL, "endpoints.json")));
 
 // ---- 独立版本化包（decouple-r4 §3）：包元数据、生成器入口、客户端 lock ----
-const protoPkgFile = path.join(HUB, "protocol/package.json");
+const protoPkgFile = path.join(PROTOCOL, "package.json");
 const protoPkg = fs.existsSync(protoPkgFile) ? JSON.parse(fs.readFileSync(protoPkgFile, "utf8")) : null;
 check("protocol/package.json 是 pi-hub-protocol", protoPkg?.name === "pi-hub-protocol", String(protoPkg?.name));
 check(
@@ -180,8 +189,8 @@ check("协议包版本是 semver", /^\d+\.\d+\.\d+$/.test(protoPkg?.version ?? "
 const contractSha = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 /** lock 只在这两个客户端侧出现；缺一份就红（客户端说不清自己从哪版契约长出来的）。 */
 const lockFiles = [
-  ["web/protocol.lock.json", path.join(HUB, "web/protocol.lock.json")],
-  ["pi-hub-android/protocol.lock.json", path.join(HUB, "..", "pi-hub-android/protocol.lock.json")],
+  ["pi-hub-web/protocol.lock.json", path.join(WEB, "protocol.lock.json")],
+  ["pi-hub-android/protocol.lock.json", path.join(ANDROID, "protocol.lock.json")],
 ];
 for (const [label, lockFile] of lockFiles) {
   if (!fs.existsSync(lockFile)) {
@@ -207,8 +216,8 @@ for (const [label, lockFile] of lockFiles) {
 // ---- 独立发布载体（decouple-r4 §2.2 W6 / §3.2-1）：CI 得把三个 tarball 都挂上 Release ----
 const ciFile = path.join(HUB, ".github/workflows/ci.yml");
 const ci = fs.existsSync(ciFile) ? fs.readFileSync(ciFile, "utf8") : "";
-check("CI pack job 打包 web 独立产物（npm pack ./web）", /npm pack \.\/web/.test(ci));
-check("CI pack job 打包协议包（npm pack ./protocol）", /npm pack \.\/protocol/.test(ci));
+check("CI pack job 打包 web 独立产物（npm pack ../pi-hub-web）", /npm pack \.\.\/pi-hub-web/.test(ci));
+check("CI pack job 打包协议包（npm pack ../pi-hub-protocol）", /npm pack \.\.\/pi-hub-protocol/.test(ci));
 check("CI 装全历史（契约 diff 要读上一 tag 的契约）", /fetch-depth:\s*0/.test(ci));
 
 // ---- 源码里的协议版本常量与契约顶层对齐（/v1/health 回给客户端的就是它） ----
@@ -265,7 +274,7 @@ check(
   `表=${row?.server} 包=${serverVersion}`,
 );
 
-const webPkgFile = path.join(HUB, "web/package.json");
+const webPkgFile = path.join(WEB, "package.json");
 const webPkg = fs.existsSync(webPkgFile) ? JSON.parse(fs.readFileSync(webPkgFile, "utf8")) : null;
 check(
   "兼容矩阵「网页 pi-hub-web」= web/package.json 的 version",
@@ -279,7 +288,7 @@ check(
   `包=${webPkg?.piHub?.protocolVersion} 契约=${doc?.protocolVersion}`,
 );
 
-const gradleFile = path.join(HUB, "..", "pi-hub-android/app/build.gradle.kts");
+const gradleFile = path.join(ANDROID, "app/build.gradle.kts");
 const versionName = fs.existsSync(gradleFile)
   ? fs.readFileSync(gradleFile, "utf8").match(/versionName\s*=\s*"([^"]+)"/)?.[1]
   : undefined;

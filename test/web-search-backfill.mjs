@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
-const WEB = fs.realpathSync(path.join(REPO, "web"));
+const WEB = fs.realpathSync(path.join(REPO, "..", "pi-hub-web"));
 const DRAWER = path.join(WEB, "drawer.js");
 const SESSIONS = path.join(WEB, "sessions.js");
 const SELFTEST = process.argv.includes("--selftest");

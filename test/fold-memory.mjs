@@ -10,7 +10,7 @@ import {
   rememberFold,
   resolveFoldOpen,
   wasAutoShown,
-} from "../web/fold-memory.js";
+} from "../../pi-hub-web/fold-memory.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

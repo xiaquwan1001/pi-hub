@@ -38,6 +38,14 @@ const opt = (name, dflt) => {
 };
 const HUB = path.resolve(path.dirname(SELF), "..");
 const ROOT = path.resolve(opt("--root", path.resolve(HUB, "..")));
+const SUITE = path.resolve(HUB, "..");
+/** 拆仓后契约/网页/安卓是兄弟仓；保留旧布局（HUB/protocol、HUB/web）与自测夹具兼容。 */
+const PROTOCOL_DIR = [process.env.PI_HUB_PROTOCOL_REPO, path.join(SUITE, "pi-hub-protocol"), path.join(HUB, "protocol")]
+  .filter(Boolean)
+  .find((dir) => fs.existsSync(path.join(dir, "endpoints.json"))) ?? path.join(SUITE, "pi-hub-protocol");
+const WEB_DIR = [process.env.PI_HUB_WEB_REPO, path.join(SUITE, "pi-hub-web"), path.join(HUB, "web")]
+  .filter(Boolean)
+  .find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? path.join(SUITE, "pi-hub-web");
 const ANDROID_API = path.join(ROOT, "pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt");
 const ANDROID_DIR = path.dirname(ANDROID_API);
 
@@ -630,10 +638,10 @@ function selftest() {
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-protocol.mjs"));
     const scriptCopy = path.join(hubTmp, "scripts/check-protocol.mjs");
     copy(path.join(HUB, "src"), path.join(hubTmp, "src"));
-    for (const f of fs.readdirSync(path.join(HUB, "web"))) {
-      if (f.endsWith(".js")) fs.copyFileSync(path.join(HUB, "web", f), path.join(hubTmp, "web", f));
+    for (const f of fs.readdirSync(WEB_DIR)) {
+      if (f.endsWith(".js")) fs.copyFileSync(path.join(WEB_DIR, f), path.join(hubTmp, "web", f));
     }
-    copy(path.join(HUB, "protocol"), path.join(hubTmp, "protocol"));
+    copy(PROTOCOL_DIR, path.join(hubTmp, "protocol"));
     const andDir = path.join(tmp, "pi-hub-android/app/src/main/java/dev/pi/hub");
     fs.mkdirSync(andDir, { recursive: true });
     for (const f of ktFiles(ANDROID_DIR)) fs.copyFileSync(f, path.join(andDir, path.basename(f)));
@@ -864,7 +872,7 @@ function resolveContractFile() {
     path.join(ROOT, "node_modules/pi-hub-protocol/endpoints.json"),
   ].find((file) => fs.existsSync(file));
   if (fromPackage) return { file: fromPackage, source: "package" };
-  return { file: path.join(HUB, "protocol/endpoints.json"), source: "dir" };
+  return { file: path.join(PROTOCOL_DIR, "endpoints.json"), source: "dir" };
 }
 const { file: contractFile, source: contractSource } = resolveContractFile();
 console.log(`[protocol] 契约来源 source=${contractSource} ${contractFile}`);
@@ -876,7 +884,7 @@ const contractDoc = JSON.parse(fs.readFileSync(contractFile, "utf8"));
 const contract = contractDoc.endpoints ?? [];
 const events = contractDoc.events ?? [];
 const errors = contractDoc.errors ?? [];
-const webDir = path.join(HUB, "web");
+const webDir = WEB_DIR;
 const webJsAll = fs.existsSync(webDir)
   ? fs.readdirSync(webDir).filter((f) => f.endsWith(".js") && f !== "sw.js")
   : [];

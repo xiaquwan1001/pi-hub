@@ -6,7 +6,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
 
 /**
  * model 层源码 = `web/model.js` + 拆出去的域模块（model-format/select/blocks/view/update、workspaces）拼接。
@@ -3260,7 +3261,7 @@ if (process.argv.includes("--selftest")) {
 // 这里钉两件事：① `splitAttachments` 是纯函数且**只剥尾部**（矩阵见 [attachmentMatrixCases]）；
 // ② 接线（卡片在正文之上、`<img>` 缩略图、`#attach-preview` / `#image-viewer` 面板）真的存在。
 // 行为面（真 DOM 点击 + 真加载的图片 + 面板里的文件内容）在 test/web-render.mjs 场景 F。
-const attachMod = await import("../web/attachments.js");
+const attachMod = await import("../../pi-hub-web/attachments.js");
 const attachmentSource = read("web/attachments.js");
 
 /** A1 矩阵：输入 → 期望的正文与附件（只剥尾部；正文中间的同样文案不动）。 */

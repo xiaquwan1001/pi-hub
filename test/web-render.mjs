@@ -3674,7 +3674,11 @@ const T_NO_KEY_ROOT = SELFTEST
   ? doctoredWebRoot("model-blocks.js", "      key: historyMessageKey(m),", "      key: null,")
   : null;
 const T_NO_REPLAY_ROOT = SELFTEST
-  ? doctoredWebRoot("net.js", "    if (!historyItem) {\n      passthrough.push(ev);\n      continue;\n    }", "    if (!historyItem) continue;")
+  ? doctoredWebRoot(
+    "net.js",
+    "    // key 对不上历史项：先按消息 key 攒起来，整条消息判完再决定是否透传（避免半条先落地成重复气泡）。",
+    "    if (!historyItem) continue; // 阴性控制：回放帧丢弃\n    // key 对不上历史项：先按消息 key 攒起来，整条消息判完再决定是否透传（避免半条先落地成重复气泡）。",
+  )
   : null;
 const Q_NO_RESTORE_ROOT = SELFTEST
   ? doctoredWebRootMutate("state.js", (src) => src.replaceAll("restoreRestoredAttachments(plan);", "/* 阴性控制：不回填附件 */"), "去掉附件回填")

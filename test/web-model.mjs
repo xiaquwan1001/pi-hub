@@ -125,7 +125,7 @@ import {
   slashArgumentCandidates,
   slashCompletionAt,
   slashSourceLabel,
-} from "../web/model.js";
+} from "../../pi-hub-web/model.js";
 import {
   groupHasOlderSessions,
   groupOlderLabel,
@@ -136,8 +136,8 @@ import {
   setGroupPage,
   turnActionRewindLabel,
   turnGroupAuto,
-} from "../web/model-view.js";
-import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../web/scroll-anchor.js";
+} from "../../pi-hub-web/model-view.js";
+import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../../pi-hub-web/scroll-anchor.js";
 import {
   dequeuePlan,
   normalizeQueueFrame,
@@ -148,7 +148,7 @@ import {
   queuedAttachmentSnapshot,
   dropQueuedAttachments,
   state as stateMod,
-} from "../web/state.js";
+} from "../../pi-hub-web/state.js";
 import {
   WORKSPACE_PAGE_SIZE,
   WORKSPACE_TIER_DORMANT_30D,
@@ -162,7 +162,7 @@ import {
   workspacePageSlice,
   workspaceHotZone,
   workspaceTier,
-} from "../web/workspaces.js";
+} from "../../pi-hub-web/workspaces.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1278,7 +1278,7 @@ turnGroupAutoChecks(turnGroupAuto, check);
 
 // 阴性控制（`--selftest`）：把 `turnGroupAuto` 改回旧形状 `Boolean(hasStreamingItem)` ⇒ 第 2 行必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
   const needle = "  return Boolean(hasStreamingItem) || (Boolean(isTailTurn) && Boolean(sessionStreaming));";
   const mutated = src.replace(needle, "  return Boolean(hasStreamingItem);");
   if (mutated === src) {
@@ -1305,7 +1305,7 @@ if (SELFTEST) {
 
 // 阴性控制 2（`--selftest`）：解构改回 `= {}`（null 入参抛 TypeError）⇒ null 样本必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
   const needle = "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input ?? {};";
   const throwSrc = src.replace(needle, "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input;");
   if (throwSrc === src) {
@@ -1563,7 +1563,7 @@ function uxRunFoldChecks(impl, sink) {
   sink("markRunCollapsed / isRunCollapsed：记本轮 key，clearFoldMemory 清空", marked && is("u1") === false);
 }
 {
-  const fold = await import("../web/fold-memory.js");
+  const fold = await import("../../pi-hub-web/fold-memory.js");
   uxRunFoldChecks(
     { resolve: fold.resolveFoldOpen, mark: fold.markRunCollapsed, is: fold.isRunCollapsed, clear: fold.clearFoldMemory, remember: fold.rememberFold },
     check,
@@ -1663,7 +1663,7 @@ function uxRunFoldChecks(impl, sink) {
 // 旧形状（用户报的就是它）：`Boolean(sessionId) && total > loaded` —— 全量一到手就把「↑ 最早」藏死，
 // 只能切会话才回来。拷一份 `web/model-view.js` 换成旧实现再跑**同一份**断言。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
   const OLD_IMPL = [
     "export function jumpOldestVisibility(input = {}) {",
     "  const { sessionId, loaded, total } = input ?? {};",
@@ -1872,7 +1872,7 @@ if (SELFTEST) {
 
 // ---------- 复核 P2-3（登记债）：live 轮的身份键不随 prepend 平移 ----------
 {
-  const { turnKeyOf } = await import("../web/process-group.js");
+  const { turnKeyOf } = await import("../../pi-hub-web/process-group.js");
   const liveUser = { role: "user", key: "u:live:7:1734000000000", text: "在流式那一轮的提问", live: true };
   const liveAssistant = { role: "assistant", key: "m:1", blocks: [], streaming: true, live: true };
   const older = [
@@ -1895,7 +1895,7 @@ if (SELFTEST) {
     check("turnKeyOf：历史项仍用 entryId；无 key 无 entryId 才退回 idx（老数据兜底）",
       turnKeyOf([hUser, hAssistant], hAssistant) === "h-u0" && turnKeyOf([nUser, nAssistant], nAssistant) === "idx:0");
   }
-  const echo = await import("../web/echo.js");
+  const echo = await import("../../pi-hub-web/echo.js");
   const a = echo.optimisticUserItem("一"), b = echo.optimisticUserItem("二");
   check("optimisticUserItem 带稳定 key（两次发送不同）", Boolean(a.key) && Boolean(b.key) && a.key !== b.key, `${a.key} vs ${b.key}`);
   check("live user key 不依赖下标（key 里不出现 idx:）", !String(a.key).includes("idx:"));
@@ -2210,7 +2210,7 @@ w4DequeueChecks(dequeuePlan, normalizeQueueFrame, queueRows, queueCount, check);
 
 // 阴性控制（`--selftest`）：把 `dequeuePlan` 改回「草稿被覆盖」的旧形状（拷一份 web/state.js 改完再跑同一份断言）⇒ 必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "web", "state.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "state.js"), "utf8");
   const needle = 'const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");';
   const mutated = src.replace(needle, "const text = draft || queued;");
   if (mutated === src) {
@@ -2248,7 +2248,7 @@ searchClearVisibleChecks(searchClearVisible, check);
 
 // 阴性控制（`--selftest`）：把 `searchClearVisible` 改回裸 `value !== ""`（旧形状：null/undefined 误显）⇒ 必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
   const OLD_IMPL = "export function searchClearVisible(value) {\n  return value !== \"\";\n}\n";
   const mutated = src.replace(/export function searchClearVisible\(value\) \{[\s\S]*?\n\}\n/, OLD_IMPL);
   if (mutated === src) {
@@ -2409,8 +2409,8 @@ qRestoreChecks({
 if (SELFTEST) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-t-"));
   try {
-    fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "web", "model-view.js")));
-    const src = fs.readFileSync(path.join(HERE, "..", "web", "model-blocks.js"), "utf8");
+    fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js")));
+    const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-blocks.js"), "utf8");
     const mutated = src.replace(/export function mergeStreamText\(historyText, replayText\) \{[\s\S]*?\n\}\n/, 'export function mergeStreamText(historyText, replayText) {\n  return String(replayText ?? "");\n}\n');
     if (mutated === src) {
       failures++;
@@ -2429,7 +2429,7 @@ if (SELFTEST) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const stateSrc = fs.readFileSync(path.join(HERE, "..", "web", "state.js"), "utf8");
+  const stateSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "state.js"), "utf8");
   const mutState = stateSrc.replace("const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };");
   if (mutState === stateSrc) {
     failures++;
@@ -2631,7 +2631,7 @@ slashSubcommandChecks(
 
 // 阴性控制（`--selftest`）：三条旧形状各写进 model-update.js 临时副本 ⇒ 同一套矩阵必须判红。
 if (SELFTEST) {
-  const source = fs.readFileSync(path.join(HERE, "..", "web", "model-update.js"), "utf8");
+  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-update.js"), "utf8");
   const controls = [
     {
       label: "parseNativeSlash 改回只认 builtin（扩展命令 → null）",

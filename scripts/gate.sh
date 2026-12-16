@@ -8,9 +8,11 @@
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
-#   → scripts/build-web.mjs --check → test/protocol.mjs → protocol/fixtures.test.mjs
-#   → protocol/test.mjs → test/web-fixtures.mjs → test/web-compose.mjs
-#   → protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 上一发布 tag；无 tag ⇒ 77）
+#   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
+#   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-compose.mjs
+#   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
+# 拆仓后协议/网页/安卓默认取 suite 根下兄弟仓：$ROOT/pi-hub-protocol、$ROOT/pi-hub-web、$ROOT/pi-hub-android。
+# 可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 覆盖。
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
 #   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+ 冒烟
@@ -31,6 +33,7 @@ set -uo pipefail
 
 HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${PI_HUB_SUITE_ROOT:-$(cd "$HUB/.." && pwd)}"
+PROTOCOL_DIR="${PI_HUB_PROTOCOL_REPO:-$ROOT/pi-hub-protocol}"
 ANDROID_API="$ROOT/pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt"
 cd "$HUB" || exit 1
 
@@ -164,17 +167,17 @@ case "$MODE" in
     run_step "protocol-gen" 120 node "$HUB/scripts/gen-protocol.mjs" --check
     # 夹具覆盖与归属（decouple-r3 P / G5）：契约每条 errors[].code 必须有 errors/<code>.json 且
     # body.code/http 对得上；缺一条或改坏一条 ⇒ 这一行红。test/protocol.mjs 不跑它，所以单列。
-    run_step "protocol-fixtures" 120 node "$HUB/protocol/fixtures.test.mjs"
+    run_step "protocol-fixtures" 120 node "$PROTOCOL_DIR/fixtures.test.mjs"
     # 协议包形状自证（`pi-hub-protocol` 的 validate()/endpointPath() 坏样本）。它内部再 spawn 一次
     # protocol/fixtures.test.mjs —— 这里仍单列上面那行，是为了「夹具坏了」在门里有自己的红灯行。
-    run_step "protocol-package-test" 120 node "$HUB/protocol/test.mjs"
+    run_step "protocol-package-test" 120 node "$PROTOCOL_DIR/test.mjs"
     # web 侧消费夹具（decouple-r3 W2）：生成物常量 = 契约、事件/错误样本 ∈ EVENT_TYPES/ERROR_CODES、
     # 连接样本过真控制器（live/gap/comment-ping）。纯 Node，无浏览器。
     run_step "web-fixtures" 180 node "$HUB/test/web-fixtures.mjs"
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
-    run_step "protocol-diff-test" 120 node "$HUB/protocol/diff.test.mjs"
+    run_step "protocol-diff-test" 120 node "$PROTOCOL_DIR/diff.test.mjs"
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
     # 插件契约：装上的 core / mailbox 就是 pin 的那两版（单仓 checkout 也能跑）
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"

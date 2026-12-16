@@ -37,7 +37,7 @@ try {
 
   // ---------- 2. 篡改 dist 文件 → 检查器必红 ----------
   const tamperRoot = path.join(tmp, "dist-tampered");
-  buildWeb(path.join(REPO, "web"), tamperRoot);
+  buildWeb(path.resolve(REPO, "..", "pi-hub-web"), tamperRoot);
   fs.writeFileSync(path.join(tamperRoot, "style.css"), "/* tampered */\nbody{color:red}\n");
   const tampered = manifestProblems(tamperRoot);
   check("篡改 dist 文件后 .build.json 断言必红", tampered.length > 0, tampered[0] ?? "");

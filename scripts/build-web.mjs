@@ -7,8 +7,8 @@
  */
 import { fileURLToPath } from "node:url";
 
-import { runCli } from "../web/scripts/build.mjs";
+import { runCli } from "../../pi-hub-web/scripts/build.mjs";
 
-export * from "../web/scripts/build.mjs";
+export * from "../../pi-hub-web/scripts/build.mjs";
 
 if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) runCli();

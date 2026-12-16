@@ -41,9 +41,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WEB = path.join(ROOT, "web");
+const WEB = path.resolve(ROOT, "..", "pi-hub-web");
 const SELFTEST = process.argv.includes("--selftest");
-const read = (rel, base = ROOT) => fs.readFileSync(path.join(base, rel), "utf8");
+const read = (rel, base = ROOT) =>
+  fs.readFileSync(
+    path.join(base === ROOT && rel.startsWith("web/") ? WEB : base, rel.replace(/^web\//, "")),
+    "utf8",
+  );
 
 let failures = 0;
 /** @type {Array<{name: string, ok: boolean, detail?: string}>} */

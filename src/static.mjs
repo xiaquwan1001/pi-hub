@@ -9,12 +9,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
-/** 包内自带的 web 源目录（相对本文件定位，安装到 node_modules 后同样有效）。 */
-export const BUNDLED_WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+/** pi-hub-server 自己的包根，外置 `pi-hub-web` 相对它解析。 */
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** 旧布局（web/ 在 server 仓内）兜底路径。 */
+const LEGACY_WEB_SOURCE = path.join(PACKAGE_ROOT, "web");
+/** 新布局：兄弟仓库 `../pi-hub-web/`（源目录）。 */
+const SIBLING_WEB_SOURCE = path.resolve(PACKAGE_ROOT, "..", "pi-hub-web");
+/** web 源目录：优先兄弟仓源码（拆仓后），旧布局兜底。 */
+export const BUNDLED_WEB_ROOT = fs.existsSync(path.join(LEGACY_WEB_SOURCE, "app.js")) ? LEGACY_WEB_SOURCE : SIBLING_WEB_SOURCE;
 /** 构建产物目录：存在时优先于源目录（发布包只带 dist 的语义，dev 直接跑源目录）。 */
 export const DIST_ROOT = path.join(BUNDLED_WEB_ROOT, "dist");
-/** pi-hub-server 自己的包根（BUNDLED_WEB_ROOT 的上级），外置 `pi-hub-web` 相对它解析。 */
-export const PACKAGE_ROOT = path.dirname(BUNDLED_WEB_ROOT);
 /** 外置安装形态一：`<pkg>/node_modules/pi-hub-web/dist`（pi-hub-web 是 server 的直接依赖）。 */
 export const INSTALLED_WEB_DIST = path.join(PACKAGE_ROOT, "node_modules", "pi-hub-web", "dist");
 /** 外置安装形态二（hoisted）：`<pkg>/../pi-hub-web/dist`（同层 node_modules 摊平后的兄弟包）。 */

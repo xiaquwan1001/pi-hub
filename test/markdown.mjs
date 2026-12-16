@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { renderMarkdown, isTableSeparator, escapeHtml } from "../web/markdown.js";
+import { renderMarkdown, isTableSeparator, escapeHtml } from "../../pi-hub-web/markdown.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -129,7 +129,7 @@ check("L2 表格不写内联宽度/max-width（列宽归 CSS）", !/\sstyle=/.te
 // --selftest：两组阴对，把 web/markdown.js 拷到临时目录打坏，L1 必须各自变红。
 if (process.argv.includes("--selftest")) {
   const HUB = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const MD_FILE = path.join(HUB, "web", "markdown.js");
+  const MD_FILE = path.join(HUB, "..", "pi-hub-web", "markdown.js");
   const MUTANTS = [
     {
       name: "阴对① 删掉行内代码保护（回到 split(/(?<!\\\\)\\|/)）",

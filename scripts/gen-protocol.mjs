@@ -7,9 +7,10 @@
  * （0=同步 · 1=漂移 · 2=用法错误 · 77=安卓仓缺席）。
  */
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { PROTOCOL_ROOT } from "./repo-paths.mjs";
 
-const GEN = fileURLToPath(new URL("../protocol/bin/gen.mjs", import.meta.url));
+const GEN = path.join(PROTOCOL_ROOT, "bin/gen.mjs");
 
 const res = spawnSync(process.execPath, [GEN, ...process.argv.slice(2)], { stdio: "inherit" });
 process.exit(res.status ?? 1);

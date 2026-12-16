@@ -364,9 +364,11 @@ export function runCheck(root) {
     { name: "android", dir: path.join(root, ANDROID_REL), exts: [".kt"] },
     { name: "web", dir: null, exts: [".js", ".html"] },
   ];
-  const hubWeb = path.join(root, "pi-hub", "web");
-  sides[1].dir = fs.existsSync(hubWeb) ? hubWeb : path.join(HUB, "web");
-  if (sides[1].dir !== hubWeb) info.push(`web 扫描面回落到脚本所在仓：${sides[1].dir}`);
+  const hubWeb = path.join(root, "pi-hub-web");
+  const legacyHubWeb = path.join(root, "pi-hub", "web");
+  const siblingWeb = path.resolve(HUB, "..", "pi-hub-web");
+  sides[1].dir = [hubWeb, legacyHubWeb, siblingWeb].find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? hubWeb;
+  if (sides[1].dir !== hubWeb) info.push(`web 扫描面：${sides[1].dir}`);
 
   const marksBySide = new Map();
   for (const side of sides) {
@@ -499,7 +501,7 @@ function writeFixture(root, { md, android, web }) {
     for (const [name, text] of Object.entries(android)) fs.writeFileSync(path.join(dir, name), text);
   }
   if (web) {
-    const dir = path.join(root, "pi-hub", "web");
+    const dir = path.join(root, "pi-hub-web");
     fs.mkdirSync(dir, { recursive: true });
     for (const [name, text] of Object.entries(web)) fs.writeFileSync(path.join(dir, name), text);
   }

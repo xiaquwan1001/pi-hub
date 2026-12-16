@@ -7,8 +7,8 @@
  */
 import { fileURLToPath } from "node:url";
 
-import { runPackCli } from "../web/scripts/pack-check.mjs";
+import { runPackCli } from "../../pi-hub-web/scripts/pack-check.mjs";
 
-export * from "../web/scripts/pack-check.mjs";
+export * from "../../pi-hub-web/scripts/pack-check.mjs";
 
 if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) runPackCli();

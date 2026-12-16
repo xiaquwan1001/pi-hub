@@ -32,7 +32,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.join(HERE, "..");
 const SRC = path.join(HUB, "src");
-const WEB_ACTIONS = path.join(HUB, "web", "actions.js");
+const WEB_ACTIONS = path.join(HUB, "..", "pi-hub-web", "actions.js");
 const PKG = path.join(HUB, "package.json");
 const SELFTEST = process.argv.includes("--selftest");
 

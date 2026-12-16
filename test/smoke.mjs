@@ -111,7 +111,7 @@ try {
   check("health", health.ok === true, `live=${health.liveSessions}`);
   check(
     "health.protocolVersion = 契约顶层 protocolVersion（客户端据此判断契约能力）",
-    health.protocolVersion === JSON.parse(fs.readFileSync(new URL("../protocol/endpoints.json", import.meta.url), "utf8")).protocolVersion,
+    health.protocolVersion === JSON.parse(fs.readFileSync(new URL("../../pi-hub-protocol/endpoints.json", import.meta.url), "utf8")).protocolVersion,
     String(health.protocolVersion),
   );
   check("health.sessionLock = owner（写保护真源是 owner 指针）", health.sessionLock === "owner", String(health.sessionLock));

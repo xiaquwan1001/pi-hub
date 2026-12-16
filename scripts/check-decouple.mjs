@@ -46,10 +46,18 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { pickWebRoot, resolveStaticPath } from "../src/static.mjs";
+import { BUNDLED_WEB_ROOT, pickWebRoot, resolveStaticPath } from "../src/static.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
+const SUITE = path.resolve(HUB, "..");
+/** 拆仓后 web/协议在兄弟仓；保留旧布局与自测夹具兼容。 */
+const WEB_REPO = [process.env.PI_HUB_WEB_REPO, path.join(SUITE, "pi-hub-web"), path.join(HUB, "web")]
+  .filter(Boolean)
+  .find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? path.join(SUITE, "pi-hub-web");
+const PROTOCOL_REPO = [process.env.PI_HUB_PROTOCOL_REPO, path.join(SUITE, "pi-hub-protocol"), path.join(HUB, "protocol")]
+  .filter(Boolean)
+  .find((dir) => fs.existsSync(path.join(dir, "endpoints.json"))) ?? path.join(SUITE, "pi-hub-protocol");
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 
@@ -71,7 +79,7 @@ const WEB_DIR_REFS = [
 ];
 const FS_READ = /\bfs\.(?:readFileSync|readFile|createReadStream|statSync|lstatSync|readdirSync|realpathSync|existsSync|openSync)\s*\(/;
 /** D5：npm 包必须带上的顶层路径。 */
-const D5_REQUIRED = ["protocol", "web", "docs", "bin", "src", "systemd"];
+const D5_REQUIRED = ["docs", "bin", "src", "systemd"];
 
 const relOf = (file) => path.relative(HUB, file).split(path.sep).join("/");
 
@@ -335,7 +343,7 @@ function checkD4() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-static-"));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-outside-"));
   const dist = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-dist-"));
-  const sourceRoot = path.join(HUB, "web");
+  const sourceRoot = BUNDLED_WEB_ROOT;
   const details = [];
   try {
     fs.writeFileSync(path.join(root, "probe.js"), "export const probe = 1;\n");
@@ -497,7 +505,16 @@ function selftest() {
     fs.mkdirSync(path.join(hubTmp, "scripts"), { recursive: true });
     // 副本要跑**副本里的**脚本：HUB 由脚本位置推出，跑原脚本会读回原仓（自测就假绿）。
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-decouple.mjs"));
-    for (const rel of ["src", "web", "protocol", "docs", "bin", "systemd"]) copy(rel);
+    for (const rel of ["src", "docs", "bin", "systemd"]) copy(rel);
+    // 自测夹具保持旧布局形态（hubTmp/web、hubTmp/protocol），从真实兄弟仓拷入（跳过 .git/dist）。
+    fs.cpSync(WEB_REPO, path.join(hubTmp, "web"), {
+      recursive: true,
+      filter: (src) => !src.split(path.sep).includes(".git") && !src.split(path.sep).includes("dist"),
+    });
+    fs.cpSync(PROTOCOL_REPO, path.join(hubTmp, "protocol"), {
+      recursive: true,
+      filter: (src) => !src.split(path.sep).includes(".git"),
+    });
     fs.copyFileSync(path.join(HUB, "package.json"), path.join(hubTmp, "package.json"));
     const script = path.join(hubTmp, "scripts/check-decouple.mjs");
 
@@ -584,10 +601,10 @@ function selftest() {
       mutate("src/static.mjs", (text) => text.replace('  ".md",', '  ".md",\n  ".sh",')),
     );
     expectRed(
-      "D5 files 去 protocol → exit 1",
+      "D5 files 去 docs → exit 1",
       mutate("package.json", (text) => {
         const pkg = JSON.parse(text);
-        pkg.files = pkg.files.filter((f) => f !== "protocol");
+        pkg.files = pkg.files.filter((f) => f !== "docs");
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );

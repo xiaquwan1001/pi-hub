@@ -39,10 +39,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { subagentChildItems, subagentRunHeader } from "../web/model.js";
+import { subagentChildItems, subagentRunHeader } from "../../pi-hub-web/model.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
 const SELFTEST = process.argv.includes("--selftest");
 
 let failures = 0;
@@ -766,7 +767,7 @@ const sourcesOf = () => ({
   panels: read("web/panels.js"),
 });
 
-const baseline = await runAll({ webDir: path.join(ROOT, "web"), sources: sourcesOf() });
+const baseline = await runAll({ webDir: WEB, sources: sourcesOf() });
 report(baseline);
 
 // ---------- 9) `--selftest`：把关键实现改回旧形状 ⇒ 上面的断言必须判红 ----------
@@ -838,7 +839,7 @@ async function selftest() {
   for (const [index, mutant] of MUTANTS.entries()) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `pi-hub-subagent-${index}-`));
     try {
-      fs.cpSync(fs.realpathSync(path.join(ROOT, "web")), tmp, {
+      fs.cpSync(WEB, tmp, {
         recursive: true,
         filter: (src) => !src.includes(`${path.sep}dist`),
       });
