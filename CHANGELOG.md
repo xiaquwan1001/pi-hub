@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.57.0 — 2026-12-16（server `/tree` 错误码与 `/history` 树缓存 + web 折叠竞态/过程组稳定）
+
+> 计划与复核：容器仓 `.pi/plans/backlog-p2-r1/`（三条 lane：S1/W1/A1，reviewer 独立复核均 PASS）；零协议变更（protocol 1.5.0）；版本组合 server 0.57.0 / web 0.57.0 / android 0.45.0。
+
+- **server `/tree` 两条未生效 409 补稳定 code + hint**：`navigateSessionTree` 的「prompt 未被扩展处理」与「leafId 与目标 parentId 不一致」两分支改回契约已声明的 `busy` 并附中文 `hint`（含具体原因），`docs/PROTOCOL.md` 错误码表/`/command` 段同步；`test/rewind-tree.mjs` R7 断言与 `--selftest` 坏样本同步。
+- **server live `/history` 树缓存**：`get_entries`（无 since）1 s TTL 缓存 + 会话状态指纹（id/sessionFile/seq/lastActivity/status/isStreaming/isCompacting/messageCount/closed）失效 + `requireLive` 写入口与 `/tree` 前后显式失效 + generation 防并发旧回填；活动路径/分页/total/响应字段口径不变。新增 R11a–d 缓存断言与 3 个 selftest 坏样本。
+- **web `dataset.auto` 消费竞态加固**：`setDetailsOpen` 记目标开合值（保留 `fold` 补偿语义），toggle 处理器按回声归因（`isAutoToggleEcho`），不再把连续程序化翻转误判为用户手动写入 `touched`/`rememberFold`。
+- **web 过程组 ordinal 平移修复（Finding-9）**：同一 message 内正文块空→非空不再把后续过程块切到新组/换 key（`grp:<turnKey>:<ordinal>` 稳定、既有 DOM 不重建）。
+- **门**：`test/{fold-memory,web-model,web-render}.mjs` 新增断言与阴性控制；`rewind-tree --selftest` / `fold-memory --selftest` / `web-model --selftest` / `web-render --selftest` 全绿，`PI_HUB_WEB_ROOT=pi-hub-web node test/web-render.mjs` 101 PASS。
+
 ## v0.56.1 — 2026-12-16（web 工作区「新建会话」独立缓冲区：反复点 ＋ 不清空）
 
 - **web 新建会话缓冲区**：工作区分组 ＋ / 指定工作区表单新建的会话打开时草稿键走 `n:<cwd>`（该工作区的「新会话窗口」缓冲区，含文字 + 附件，与安卓 `newChat(workspace)` 同口径），不再用一次性的新会话 id 做键（空会话在抽屉被 `hide_empty=1` 隐藏 ⇒ 每次点 ＋ 都换新键、缓冲区被清空）。首条消息成功发出后草稿键归到该会话 id（`s:<id>`）并清空 `n:<cwd>`，后续跟聊草稿按会话隔离；`openSession(id, draftKey?)` 支持调用方传草稿键（默认仍 `s:<id>`）。

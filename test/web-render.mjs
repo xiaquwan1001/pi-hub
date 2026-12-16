@@ -473,6 +473,11 @@ const SCENARIO_C_JUMP_GEOMETRY = `(async () => {
   const latest = document.getElementById("btn-jump");
   const box = document.getElementById("messages");
   if (!oldest || !oldestRow || !row || !latest || !box) return { present: false };
+  // 先把上一个场景（SCENARIO_A_LIVE_TOOL 的 patchItem → scrollToBottom）的**异步回声**落完：
+  // 程序化滚底会异步派发 scroll 事件，处理器重新写 #btn-jump 的 hidden 并预约 scheduleJumpRow() 的 rAF；
+  // 这些回声如果落在下面两次 rAF 之间，会刚强制 hidden=false 的胶囊又隐掉（量到零矩形）。
+  // 先等一下让 scroll/rAF 链稳定，再强制可见，量到的才是真正的悬浮落点（时序 flake 与判据无关）。
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
   // 两颗都强制可见（显隐判据不在本场景内；这里只量落点）
   oldestRow.hidden = false; oldest.hidden = false;
   row.hidden = false; latest.hidden = false;

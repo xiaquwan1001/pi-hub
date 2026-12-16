@@ -1037,7 +1037,12 @@ async function requireLive(registry, sessionId, { readOnly = false } = {}) {
   // 否则 `resolveTarget` 会尝试 attach 一个不属于 hub 的会话文件。
   assertWritableSession(sessionId);
   const live = registry.get(sessionId);
-  if (live) return live;
+  // 写入口（非 readOnly）一进来就让 /history 的 get_entries 树缓存失效（prompt/command/queue/compact 等）；
+  // GET 只读路径（events/thinking）不动缓存，保证连续翻页/刷新能命中短 TTL 缓存。
+  if (live) {
+    if (!readOnly) invalidateHistoryTreeCache(live);
+    return live;
+  }
   const { entry } = await resolveTarget(registry, sessionId);
   // 指针临界区（pi-session-integrity@0.6.0 的 `owners/<key>.lock/`）：认领期间读侧会短暂看到「没有指针」。
   // 这时 spawn 就是和正在认领的进程抢同一份 jsonl（双写）⇒ 限时等锁释放；等不到回可重试的 409。
@@ -1248,17 +1253,72 @@ function messageTextOf(message) {
 }
 
 /**
+ * live `/history` 的 `get_entries` 短 TTL 缓存（REVIEW-DELTA P2-2）：每次请求都全量 RPC
+ * `get_entries({})` 对长会话/向上翻页/刷新是纯浪费，这里按会话对象（WeakMap）缓存最近一次的 tree 结果。
+ * 失效条件（三条缺一不可，见 `test/rewind-tree.mjs` R11 的阴性控制）：
+ *   ① TTL = `HISTORY_TREE_TTL_MS`（短窗口，兜底住任何未及显式失效的变化）；
+ *   ② 会话可观测状态指纹变化：`seq`（任何 emit 递增，含 status/user_message/assistant_message/settled）、
+ *      `state.status/isStreaming/isCompacting/messageCount`、`id`/`sessionFile`/`lastActivity`/`closed`；
+ *   ③ 写入口与 `/tree` 成功后显式失效（`invalidateHistoryTreeCache`）——换叶只改 pi 内存 leaf、不 emit 事件，
+ *      必须显式清；`generation` 计数让「失效前发出的 get_entries 在失效后才返回」也不得回填旧缓存。
+ */
+export const HISTORY_TREE_TTL_MS = 1000;
+/** session -> {at, fingerprint, tree} */
+const historyTreeCache = new WeakMap();
+/** session -> number：显式失效的代数（防并发在途响应回填旧缓存）。 */
+const historyTreeGeneration = new WeakMap();
+
+const historyTreeGenerationOf = (session) => historyTreeGeneration.get(session) ?? 0;
+
+function historyTreeFingerprint(session) {
+  const st = session?.state ?? {};
+  return JSON.stringify([
+    session?.id ?? null,
+    session?.sessionFile ?? null,
+    session?.seq ?? null,
+    session?.lastActivity ?? null,
+    st.status ?? session?.status ?? null,
+    st.isStreaming ?? session?.isStreaming ?? null,
+    st.isCompacting ?? session?.isCompacting ?? null,
+    st.messageCount ?? null,
+    session?.closed === true,
+  ]);
+}
+
+/** 显式失效：`/tree` 成功、任何写入口（`requireLive` 非 readOnly）、fork/rekey 等调用。 */
+export function invalidateHistoryTreeCache(session) {
+  if (!session) return;
+  historyTreeCache.delete(session);
+  historyTreeGeneration.set(session, historyTreeGenerationOf(session) + 1);
+}
+
+function readHistoryTreeCache(session) {
+  const cached = historyTreeCache.get(session);
+  if (!cached) return null;
+  if (Date.now() - cached.at >= HISTORY_TREE_TTL_MS || cached.fingerprint !== historyTreeFingerprint(session)) {
+    historyTreeCache.delete(session);
+    return null;
+  }
+  return cached.tree;
+}
+
+function writeHistoryTreeCache(session, tree) {
+  historyTreeCache.set(session, { at: Date.now(), fingerprint: historyTreeFingerprint(session), tree });
+}
+
+/**
  * `/tree <entryId>`：**同会话原地换叶**（回到某条 user 消息之前；不新建会话、不换 id/文件/目录、
  * 不写血缘、不广播 `session_added`/`forked`）。
  *
  * 为什么走扩展命令：pi RPC 没有 `navigate_tree`，但扩展命令上下文有 `ctx.navigateTree`
  * （`extensions/hub-tree.js` 注册 `/hub-rewind`），与 `/subagents-steer` 同一条 prompt 通道。
- * 校验口径（错误码全部复用既有契约，零协议变更）：
+ * 校验口径（错误码全部复用既有契约，零协议变更；两个「换叶未生效」分支也落在既有 409 `busy` + hint，
+ * hint 写清是 disposition 未 handled 还是 leafId 对不上）：
  * - attach 会话（只读跟随，写者在桌面）⇒ 409 `attached_read_only` + hint（不谎报成功、不 fork）；
  * - 流式/压缩中 ⇒ 409 `busy` + hint；
  * - 锚点必须是**当前活动分支上的 user message**（get_entries → leaf 沿 parentId 回溯）否则 400 `invalid_command_args` + hint；
  * - 命令表里没有 `hub-rewind`（扩展未加载，如 `PI_HUB_EXTENSIONS=off`）⇒ 409 `unsupported_native_command` + hint（诚实降级，不偷偷 fork）；
- * - 执行后用 `get_entries` 复核 `leafId === 目标 user 的 parentId`（根为 null）；不一致/未 handled ⇒ 报错，不谎报成功。
+ * - 执行后用 `get_entries` 复核 `leafId === 目标 user 的 parentId`（根为 null）；不一致/未 handled ⇒ 409 `busy` + hint，不谎报成功。
  * 已知限制（与 `navigateTree` 一致）：不生成分支摘要、不追加条目；若回滚后没有发新消息就重开进程，
  * leaf 会按 pi 的加载口径回到文件末条（旧分支数据仍在，不丢）。
  */
@@ -1294,15 +1354,23 @@ async function navigateSessionTree(session, entryId) {
     throw err;
   }
   const result = await session.command("prompt", { message: `/${HUB_REWIND_COMMAND} ${entryId}` });
+  // 换叶只改 pi 内存 leaf、不 emit 事件：prompt 一返回就显式清 /history 树缓存（两条失败分支也一样，
+  // 因为 prompt 可能已部分生效）；紧随其后的复核/GET /history 必须重新读 pi 的真相。
+  invalidateHistoryTreeCache(session);
   if (result?.disposition !== "handled") {
-    throw new HttpError(409, "pi 没有把 /hub-rewind 交给扩展执行（树导航未发生）");
+    const err = new HttpError(409, "pi 没有把 /hub-rewind 交给扩展执行（树导航未发生）", "busy");
+    err.hint = `prompt 未被扩展处理（disposition=${JSON.stringify(result?.disposition ?? null)} ≠ "handled"）：请重试一次；仍失败请检查 /hub-rewind 扩展是否已加载`;
+    throw err;
   }
   const after = await session.command("get_entries");
   const leafId = after?.leafId ?? null;
   const expected = target.parentId ?? null;
   if (leafId !== expected) {
-    throw new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`);
+    const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`, "busy");
+    err.hint = "换叶未生效（leafId 与目标 user 消息的 parentId 不一致）：请刷新 /history 确认当前活动分支后重试，或改用 /fork <entryId> 显式新建分支";
+    throw err;
   }
+  invalidateHistoryTreeCache(session);
   return {
     entryId,
     text: messageTextOf(target.message),
@@ -2348,10 +2416,17 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             let active = [];
             let treeResolved = false;
             if (typeof live.command === "function") {
-              const tree = await live.command("get_entries", {}).catch(() => null);
+              // 短 TTL 缓存（REVIEW-DELTA P2-2）：命中就不发 `get_entries` RPC；换叶/写入/状态变化会让它失效
+              // （见 HISTORY_TREE_TTL_MS 注释与 test/rewind-tree.mjs R11）。generation 校验挡住「失效前发出的
+              // get_entries 在失效后才返回」的回填竞态。
+              const generationBefore = historyTreeGenerationOf(live);
+              let tree = readHistoryTreeCache(live);
+              const fromCache = Boolean(tree);
+              if (!tree) tree = await live.command("get_entries", {}).catch(() => null);
               const entries = Array.isArray(tree?.entries) ? tree.entries : [];
               const leafId = tree?.leafId ?? null;
               if (entries.length) {
+                if (!fromCache && historyTreeGenerationOf(live) === generationBefore) writeHistoryTreeCache(live, tree);
                 active = leafId ? activeHistoryMessages(entries, leafId) : [];
                 treeResolved = true;
               }

@@ -81,7 +81,7 @@
 | `stale_history_cursor` | 409 | `/history` 的 `before` 游标失效（压缩/分叉后） |
 | `stale_cursor` | 409 | `/entries` 的 `since` 不匹配任何 entry |
 | `prompt_rejected` / `follow_up_rejected` | 409 | pi 拒收该 prompt/follow-up |
-| `session_closed` / `busy` / `same_session` / `old_busy` | 409 | 会话已关闭 / 正忙 / 交接边界 |
+| `session_closed` / `busy` / `same_session` / `old_busy` | 409 | 会话已关闭 / 正忙 / 交接边界（`busy` 还用于 `/tree` 换叶未生效：`disposition !== "handled"` 或复核 `leafId` 与目标 `parentId` 不一致，均带中文 `hint` 说明具体原因） |
 | `code_expired` / `code_used` | 410 | 一次性码过期 / 已用 |
 | `pair_token_expired` | 410 | legacy 配对 token 重取窗口过期 |
 | `invalid_code` | 400/401 | 配对码/一次性码无效（claim 侧是 401） |
@@ -138,7 +138,7 @@
 | GET | `/v1/handoff` | device | admin | stable | **交接能力**（插件据此把 capability 从 `not-tui` 翻转成 `available:true, provider:"hub"`）：`200 {available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`。`available` 恒 true 是服务端事实——路由在就有这个能力；`mode` 是 hub 自己起 pi 的模式（serve 恒 `rpc`，含 attach 会话） |
 | POST | `/v1/handoff` | device | admin | stable | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）abort 旧会话。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。`kind` 接受 `auto|renew|tool`（原样收，`tool` 不压成 `renew`），与 `goal`（≤200 字）一起落进 `handoffs.json` 的 links 记录。kickoff 形状：首行是冻结前缀 `【pi:handoff:kickoff】 # <goal 或「（未指定目标）」>`、次行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时再一行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节。首次 `201` 广播 `session_added`（`reason:"handoff"`）；`200` 幂等重放**不**重复广播 |
 | GET | `/v1/sessions/:id` | device | web,android | stable | `{session, index, live, lineage}`（`lineage` 见下方「会话血缘」，平铺 `parentId`/`handedOffTo` 保留）。**只增** `viewer:{pid,alive:true,mode:"owner"\|"viewer"}`（peek-mode-r1）：有人活生生拿着这份 owner 指针时给出它是谁、是在写（owner）还是只是打开着（viewer）；没指针/死指针/就是本 hub 自己的子进程 ⇒ **不给这个字段**。客户端据此决定连不连 `/events`：`live:true` 或活 `mode:"owner"`（attach，零 spawn）才连；活 `mode:"viewer"` 不连（`/events` 回 `404 not_live`）；都没有 ⇒ 不连（发送才 spawn） |
-| GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | device | web,android | stable | live 会话优先用 `get_entries` 的 entries+leafId 按活动树路径回溯（`/tree` 换叶后立刻读到新活动分支），失败/无 leafId 才回落读 `sessionFile`（只吃完整行，带 `fromFile:true`），文件没有消息时退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
+| GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | device | web,android | stable | live 会话优先用 `get_entries` 的 entries+leafId 按活动树路径回溯（`/tree` 换叶后立刻读到新活动分支；`get_entries` 结果按会话做**短 TTL 缓存**（1 s），`/tree` 成功/写入口（prompt/command/queue/compact 等）/会话状态变化（`seq`、status/isStreaming/messageCount 等）都会让它失效，换叶后立刻读新分支），失败/无 leafId 才回落读 `sessionFile`（只吃完整行，带 `fromFile:true`），文件没有消息时退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/history?around=<entryId>&limit=N` | device | web,android | stable | 同一路由的**分支**（`limit`/`before` 行为一字不变）：以该 `entryId` 为中心取前后各约 `limit/2` 条（在会话首/尾**夹紧**，不留半页空白；页头仍对齐 user 消息，所以可能比 `limit` 多一条），`limit` 缺省/非正数 → `HISTORY_PAGE_DEFAULT = 60`（与两端首屏一页同口径）→ 既有 `{source, messages, hasMore, total, nextBefore}` **全部保留**，只在 `around` 分支**只增** `anchorIndex`（该条在全文里的下标，0 起）、`hasOlder`、`hasNewer`；`around` 不在该会话里 → `404 unknown_entry`（客户端据此提示「该检查点已不存在」），未知会话 → `404 unknown_session`。用途：右侧进度条跳到**没加载过**的检查点时先取回该条邻域再滚过去（`test/session-paging.mjs`） |
 | GET | `/v1/sessions/:id/marks` | device | web,android | stable | **会话全局检查点**（右侧进度条刻度的唯一真源，与服务端/客户端已加载多少页无关）：`{sessionId, total, truncated, marks:[{entryId, kind:"user"\|"ai", preview, turnIndex}]}`，只读、**不 spawn**（live 读 `live.sessionFile`，否则走索引里的会话文件；都没有 → `404 unknown_session`）。口径：一轮 = 一条 user 消息开头，`user` 刻度 = 该轮 user，`ai` 刻度 = 该轮**最后一条有正文**的 assistant（同轮多条取最后一条；空回答不出刻度）；`entryId` 取会话文件里的 `rec.id`（与 `/history.nextBefore` 同源），拿不到 id 的记录**跳过、不伪造**；`turnIndex` 从 0 起、同轮 user/ai 共享；`preview` = 正文首个非空行 ≤40 字 + `…`，无正文（只有附件）→「（附件）」。文件超扫描上限（沿用索引已有的 1 MB 头 + 1 MB 尾窗口策略）→ `truncated:true` 且只给窗口内刻度（客户端标注「旧刻度缺失」）；`total` = 本次实际给出的刻度数（客户端按它均分 N 个刻度，`test/marks.mjs`） |
 | GET | `/v1/sessions/:id/events?since=SEQ` | device | web,android | stable | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
@@ -151,7 +151,7 @@
 | POST | `/v1/sessions/:id/thinking` | device | web,android | stable | `{level}` |
 | POST | `/v1/sessions/:id/name` | device | web,android | stable | `{name}` |
 | POST | `/v1/sessions/:id/compact` | device | web,android | stable | 触发压缩 |
-| POST | `/v1/sessions/:id/command` | device | web,android | stable | `{text}` 执行 pi 内置斜杠命令（`/model`、`/thinking`、`/name`、`/compact`、`/fork <entryId>`、`/tree <entryId>`、`/clone`、`/export`、`/copy`、`/session`、`/clear`、`/abort`、`/help`），**或** `get_commands` 里 `source:"extension"` 的插件命令（`/auto on`、`/foo bar baz` 等，slash-subcommand-r1）→ 内置回 `{ok:true,command,message?,text?,stats?,session?,entryId?,leafId?,path?,size?,removed?,list?}`；插件命令把 trim 后整段文本（参数原样）经 pi `prompt` 透传执行，回 `{ok:true,command,source:"extension",disposition,message}`（不建普通用户消息；插件输出走 `ui_notify` SSE）。错误：不以 `/` 开头 `400 invalid_command_text`、不在 builtin 表且不在插件命令表 `400 unknown_native_command`、只能在 pi 终端用 `400 unsupported_native_command`（带 `hint`）、参数不对 `400 invalid_command_args`；插件命令上游拒绝沿用 `409 prompt_rejected` / `session_locked`。`/help` 不需要 live 会话，其余复用 `requireLive`。**`/tree <entryId>`**（hub-rewind-tree-r1）：同会话原地换叶回滚（不新建会话），锚点必须是当前活动分支上的 user 消息，成功回 `{ok:true,command:"tree",entryId,text,leafId,message}`；attach 只读会话 `409 attached_read_only` + hint（回滚请在桌面端做）、流式/压缩中 `409 busy` + hint、扩展未加载 `409 unsupported_native_command` + hint、锚点不是活动分支 user 消息 `400 invalid_command_args` + hint；语义与局限见「会话树与回滚」。**`POST /prompt` 语义不变**（不拦 slash，路由由客户端负责） |
+| POST | `/v1/sessions/:id/command` | device | web,android | stable | `{text}` 执行 pi 内置斜杠命令（`/model`、`/thinking`、`/name`、`/compact`、`/fork <entryId>`、`/tree <entryId>`、`/clone`、`/export`、`/copy`、`/session`、`/clear`、`/abort`、`/help`），**或** `get_commands` 里 `source:"extension"` 的插件命令（`/auto on`、`/foo bar baz` 等，slash-subcommand-r1）→ 内置回 `{ok:true,command,message?,text?,stats?,session?,entryId?,leafId?,path?,size?,removed?,list?}`；插件命令把 trim 后整段文本（参数原样）经 pi `prompt` 透传执行，回 `{ok:true,command,source:"extension",disposition,message}`（不建普通用户消息；插件输出走 `ui_notify` SSE）。错误：不以 `/` 开头 `400 invalid_command_text`、不在 builtin 表且不在插件命令表 `400 unknown_native_command`、只能在 pi 终端用 `400 unsupported_native_command`（带 `hint`）、参数不对 `400 invalid_command_args`；插件命令上游拒绝沿用 `409 prompt_rejected` / `session_locked`。`/help` 不需要 live 会话，其余复用 `requireLive`。**`/tree <entryId>`**（hub-rewind-tree-r1）：同会话原地换叶回滚（不新建会话），锚点必须是当前活动分支上的 user 消息，成功回 `{ok:true,command:"tree",entryId,text,leafId,message}`；attach 只读会话 `409 attached_read_only` + hint（回滚请在桌面端做）、流式/压缩中 `409 busy` + hint、扩展未加载 `409 unsupported_native_command` + hint、锚点不是活动分支 user 消息 `400 invalid_command_args` + hint、**换叶未生效**（prompt 未被扩展处理 `disposition !== "handled"`，或复核 `leafId` 与目标 user 消息的 `parentId` 不一致）`409 busy` + hint（hint 写明具体原因：未 handled / leafId 不一致）；语义与局限见「会话树与回滚」。**`POST /prompt` 语义不变**（不拦 slash，路由由客户端负责） |
 | POST | `/v1/sessions/:id/lease` | device | web,android | stable | 只续活动时间（重置空闲回收），**绝不 spawn**；回 `{ok,live,status}` |
 | POST | `/v1/sessions/:id/auto-compaction` | device | admin | stable | `{enabled:boolean}` 开关自动压缩 |
 | POST | `/v1/sessions/:id/auto-retry` | device | admin | stable | `{enabled:boolean}` 开关自动重试 |
@@ -337,7 +337,11 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 `GET /v1/sessions/:id/history`：live 会话**优先**用 `get_entries` 的 entries+leafId 按活动树路径回溯
 （`/tree` 换叶只改 pi 内存 leaf、不落盘，文件口径仍是旧分支；同 `parseHistoryText` 口径：从 leafId 沿 parentId
-回溯、只输出路径 message、重算 turnIndex/messageIndex）；`get_entries` 失败/无 leafId/空路径时回落会话文件
+回溯、只输出路径 message、重算 turnIndex/messageIndex）；该 `get_entries` 结果按会话对象做**短 TTL 缓存**
+（1 s，REVIEW-DELTA P2-2），失效条件 = TTL 到期、会话状态指纹变化（`seq`/status/isStreaming/isCompacting/
+messageCount/id/sessionFile/lastActivity/closed）、写入口（prompt/follow-up/steer/command/queue/compact 等）
+与 `/tree` 换叶成功后显式失效——换叶后立刻 `GET /history` 必读新活动分支，不会被旧缓存骗；
+`get_entries` 失败/无 leafId/空路径时回落会话文件
 （live 也读 `sessionFile`，带 `fromFile:true`），文件读不到/还没有消息时才退回 RPC `get_messages`，
 各来源都规整成同一形状 `{entryId, role, text, thinking, toolCallId, toolCalls:[{id,name,args}], ts}`。
 
@@ -366,6 +370,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   锚点 `entryId` 必须是**当前活动分支**（`get_entries` 的 `leafId` 沿 `parentId` 回溯到根）上的 user 消息；
   实现 = 调 pi 扩展命令 `/hub-rewind <entryId>`（`extensions/hub-tree.js` 的 `ctx.navigateTree(id,{summarize:false})`），
   随后用 `get_entries` 复核 `leafId == 目标 user 的 parentId`（根为 `null`）。发送下一条新消息后它落在新分支，旧分支保留在树里。
+  换叶未生效不谎报成功：prompt 未返回 `disposition:"handled"` ⇒ `409 busy` + hint（未 handled），或复核
+  `leafId` 与目标 `parentId` 不一致 ⇒ `409 busy` + hint（leafId 不一致）；两条都复用既有 `busy` 稳定码，不新增错误码。
   扩展随 `extensionPaths()` 在 `all` / `explicit` 模式自动加载；`PI_HUB_EXTENSIONS=off`/`none` 时不加载 ⇒ `409 unsupported_native_command` + hint（不偷偷 fork）。
 - **已知局限（不假装）**：`navigateTree(..., {summarize:false})` 不写分支摘要、不追加条目，所以只换叶不落盘——
   回滚后**若还没发新消息就重开进程/会话**，pi 按文件末条重建 leaf，会回到回滚前的位置（旧分支数据没丢）；

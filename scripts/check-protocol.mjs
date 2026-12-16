@@ -320,12 +320,13 @@ export function extractWebEvents(text) {
  * （调用点从 `connection.stream.resume.boundaryFrame` / `replay.gapFrame` 取），不是这里手写死值 ——
  * 契约改名仍会通过映射变化体现，客户端与契约不会静默失配。
  */
-export function extractAndroidEvents(text, frames = {}) {
-  const generated = new Map();
+export function extractAndroidEvents(text, frames = {}, constants = {}) {
+  const generated = new Map(Object.entries(constants ?? {}));
   if (frames.boundary) generated.set("BOUNDARY_FRAME", frames.boundary);
   if (frames.gap) generated.set("GAP_FRAME", frames.gap);
   const out = new Set();
   const lines = text.split("\n");
+  const CONST_REF = /(?:ProtocolGenerated|ProtocolConst)\.([A-Z_][A-Z0-9_]*)/g;
   let depth = -1;
   for (const line of lines) {
     const opened = depth < 0 &&
@@ -336,16 +337,23 @@ export function extractAndroidEvents(text, frames = {}) {
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
     } else if (depth < 0) {
       for (const m of line.matchAll(/\btype\s*==\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+      for (const m of line.matchAll(/\btype\s*==\s*(?:ProtocolGenerated|ProtocolConst)\.([A-Z_][A-Z0-9_]*)/g)) {
+        if (generated.has(m[1])) out.add(generated.get(m[1]));
+      }
       continue;
     } else {
       const before = depth;
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
       if (before === 1) {
+        const head = line.slice(0, line.indexOf("->") >= 0 ? line.indexOf("->") : -1);
         const m = line.match(/^\s*((?:"[a-z][a-z0-9_]*"\s*,\s*)*"[a-z][a-z0-9_]*")\s*->/);
         if (m) for (const q of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) out.add(q[1]);
-        // 生成常量分支：`ProtocolGenerated.GAP_FRAME -> …`（值由契约喂进来，见上）
-        const g = line.match(/^\s*(?:\(\s*)?ProtocolGenerated\.([A-Z_][A-Z0-9_]*)\s*(?:\)\s*)?->/);
-        if (g && generated.has(g[1])) out.add(generated.get(g[1]));
+        // 常量分支：`ProtocolGenerated.GAP_FRAME -> …` / `ProtocolConst.EVENT_X, ProtocolConst.EVENT_Y -> …`
+        if (head && line.includes("->")) {
+          for (const g of head.matchAll(CONST_REF)) {
+            if (generated.has(g[1])) out.add(generated.get(g[1]));
+          }
+        }
       }
     }
     if (depth === 0) depth = -1;
@@ -395,9 +403,12 @@ export function extractWebCodes(text) {
 }
 
 /** android 消费的错误码：`err.errorCode == "x"` + `when (…errorCode) { "x" -> }`。 */
-export function extractAndroidCodes(text) {
+export function extractAndroidCodes(text, constants = {}) {
   const out = new Set();
   for (const m of text.matchAll(/(?:errorCode|\.code)\s*==\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  for (const m of text.matchAll(/(?:errorCode|\.code)\s*==\s*(?:ProtocolGenerated|ProtocolConst)\.([A-Z_][A-Z0-9_]*)/g)) {
+    if (constants[m[1]]) out.add(constants[m[1]]);
+  }
   const lines = text.split("\n");
   let depth = -1;
   for (const line of lines) {
@@ -412,6 +423,12 @@ export function extractAndroidCodes(text) {
       if (before === 1) {
         const m = line.match(/^\s*((?:"[a-z][a-z0-9_]*"\s*,\s*)*"[a-z][a-z0-9_]*")\s*->/);
         if (m) for (const q of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) out.add(q[1]);
+        if (line.includes("->")) {
+          const head = line.slice(0, line.indexOf("->"));
+          for (const g of head.matchAll(/(?:ProtocolGenerated|ProtocolConst)\.([A-Z_][A-Z0-9_]*)/g)) {
+            if (constants[g[1]]) out.add(constants[g[1]]);
+          }
+        }
       }
     }
     if (depth === 0) depth = -1;
@@ -916,18 +933,24 @@ const strictSkip = flag("--strict") && androidMissing;
 const srcEvents = new Set(srcTexts.flatMap((t) => [...extractSourceEventTypes(t)]));
 const srcCodes = new Set(srcTexts.flatMap((t) => [...extractSourceCodes(t)]));
 const webEvents = new Set(webTexts.flatMap((t) => [...extractWebEvents(t)]));
+// 具名常量镜像（ProtocolConst.EVENT_* / ERROR_*，手写非生成物）：`const val EVENT_X = "x"` → { EVENT_X: "x" }，
+// 让边界常量的消费仍被核对（N4 去字面量后 `ProtocolConst.EVENT_X ->` 要解析回 "x"）。
+const androidConstMap = {};
+for (const t of ktTexts) {
+  for (const m of t.matchAll(/const val ((?:EVENT|ERROR)_[A-Z0-9_]+)\s*=\s*"([a-z_]+)"/g)) androidConstMap[m[1]] = m[2];
+}
 const androidEvents = ktTexts.length
   ? new Set(
       ktTexts.flatMap((t) => [
         ...extractAndroidEvents(t, {
           boundary: contractDoc?.connection?.stream?.resume?.boundaryFrame,
           gap: contractDoc?.connection?.stream?.replay?.gapFrame,
-        }),
+        }, androidConstMap),
       ]),
     )
   : null;
 const webConsumedCodes = new Set(webTexts.flatMap((t) => [...extractWebCodes(t)]));
-const androidConsumedCodes = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidCodes(t)])) : null;
+const androidConsumedCodes = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidCodes(t, androidConstMap)])) : null;
 const wire = analyzeWire({
   events,
   errors,

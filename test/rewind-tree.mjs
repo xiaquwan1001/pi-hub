@@ -9,10 +9,12 @@
  * - 流式/压缩中 ⇒ 409 `busy` + hint；
  * - 锚点不存在 / 非 user / 不在当前活动分支 ⇒ 400 `invalid_command_args` + hint（不编造）；
  * - 扩展缺失（`get_commands` 无 `hub-rewind`）⇒ 409 `unsupported_native_command` + hint（不偷偷 fork）；
- * - 换叶未生效（leafId 对不上）或 prompt 未 handled ⇒ 报错不谎报成功；
+ * - 换叶未生效（leafId 对不上 / prompt 未 handled）⇒ 409 `busy` + 中文 hint（具体原因在 hint），不谎报成功；
  * - 无参/多参 ⇒ 400 `invalid_command_args`；
  * - attach 会话 ⇒ 409 `attached_read_only` + hint（只读跟随，不谎报成功、不 fork）；
- * - 换叶成功后立即 `GET /v1/sessions/:id/history` 只返回目标之前（live 按 get_entries 活动路径，不读旧分支文件）。
+ * - 换叶成功后立即 `GET /v1/sessions/:id/history` 只返回目标之前（live 按 get_entries 活动路径，不读旧分支文件）；
+ * - live `/history` 的 `get_entries` 短 TTL 缓存（REVIEW-DELTA P2-2）：连续请求命中缓存不重复 RPC；
+ *   写入口（prompt）/会话状态变化/`/tree` 换叶后缓存失效，换叶后立刻 `/history` 必读新分支（不得被旧缓存骗）。
  *
  * 不 spawn 真 pi：假 live 会话直接塞进 `hub.registry.live`（同 `test/fork-anchor.mjs` 范式）。
  * `--selftest`：把 `src/`+`extensions/` 复制到临时目录，把 tree hook 「改回 fork」必须变红。
@@ -88,6 +90,7 @@ function makeSession(id, opts = {}) {
     firstUserText: "第一问",
     lastActivity: Date.now(),
     startedAt: Date.now(),
+    seq: 0,
     state: { sessionName: "回滚树测试" },
     closed: false,
     calls,
@@ -134,7 +137,11 @@ function makeSession(id, opts = {}) {
       return old;
     },
     emit(ev) {
+      session.seq += 1;
       emitted.push(ev);
+    },
+    noteUserText() {
+      return false;
     },
     subscribe(write) {
       listeners.push(write);
@@ -328,13 +335,23 @@ async function runAssertions(module) {
       );
     });
 
-    // ---------- R7 换叶未生效/未 handled ⇒ 报错不谎报成功 ----------
-    for (const [label, behavior] of [["leafId 与目标不一致", "mismatch"], ["prompt 未被扩展处理", "not_handled"]]) {
+    // ---------- R7 换叶未生效/未 handled ⇒ 409 busy + 中文 hint（具体原因在 hint），不谎报成功 ----------
+    for (const [label, behavior, hintWord] of [
+      ["leafId 与目标不一致", "mismatch", "leafId"],
+      ["prompt 未被扩展处理", "not_handled", "handled"],
+    ]) {
       await withSession({ promptBehavior: behavior }, async (id, session) => {
         const r = await command(id, "/tree u2");
         ok(
-          `${label} → 报错（不谎报成功、不 rekey）`,
-          r.status >= 400 && r.body?.error && r.body.ok !== true && session.rekeyCalls === 0 && session.emitted.length === 0,
+          `${label} → 409 busy + hint（含「${hintWord}」；不谎报成功、不 rekey）`,
+          r.status === 409 &&
+            r.body?.error?.code === "busy" &&
+            typeof r.body?.error?.hint === "string" &&
+            r.body.error.hint.length > 0 &&
+            r.body.error.hint.includes(hintWord) &&
+            r.body.ok !== true &&
+            session.rekeyCalls === 0 &&
+            session.emitted.length === 0,
           `status=${r.status} body=${JSON.stringify(r.body)}`,
         );
       });
@@ -401,6 +418,82 @@ async function runAssertions(module) {
       );
     });
 
+    // ---------- R11 live /history 的 get_entries 短 TTL 缓存（REVIEW-DELTA P2-2） ----------
+    {
+      const historyOf = async (id) => {
+        const res = await fetch(`${base}/v1/sessions/${encodeURIComponent(id)}/history`, {
+          headers: { authorization: headers.authorization },
+        });
+        return { status: res.status, body: await res.json() };
+      };
+      // R11a：同一会话连续两次 /history：第二次命中缓存（get_entries 调用次数不增），内容一致
+      await withSession({}, async (id, session) => {
+        const h1 = await historyOf(id);
+        const c1 = named(session.calls, "get_entries").length;
+        const h2 = await historyOf(id);
+        const c2 = named(session.calls, "get_entries").length;
+        const texts = (h) => (h.body?.messages ?? []).map((m) => m.text);
+        ok(
+          "缓存：连续两次 GET /history 只发 1 次 get_entries（第二次命中短 TTL 缓存）",
+          h1.status === 200 && h2.status === 200 && JSON.stringify(texts(h1)) === JSON.stringify(texts(h2)) && c1 === 1 && c2 === 1,
+          `status=${h1.status}/${h2.status} calls=${c1}→${c2} texts=${JSON.stringify(texts(h2))}`,
+        );
+      });
+      // R11b：会话状态变化（status/seq 变）⇒ 指纹失效，重新 get_entries
+      await withSession({}, async (id, session) => {
+        await historyOf(id);
+        const c1 = named(session.calls, "get_entries").length;
+        session.state.status = "running";
+        session.seq += 1;
+        const h2 = await historyOf(id);
+        const c2 = named(session.calls, "get_entries").length;
+        ok(
+          "缓存：会话状态变化（state.status/seq）后失效并重新 get_entries",
+          c1 === 1 && c2 === 2 && h2.status === 200,
+          `calls=${c1}→${c2} status=${h2.status}`,
+        );
+      });
+      // R11c：prompt 写入 ⇒ 显式失效（假会话不 emit/不改状态，只能靠写入口失效出来）
+      await withSession({}, async (id, session) => {
+        await historyOf(id);
+        const c1 = named(session.calls, "get_entries").length;
+        const pres = await fetch(`${base}/v1/sessions/${encodeURIComponent(id)}/prompt`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ text: "写入后重读" }),
+        });
+        const pbody = await pres.json();
+        const h2 = await historyOf(id);
+        const c2 = named(session.calls, "get_entries").length;
+        ok(
+          "缓存：prompt 写入后失效并重新 get_entries（不用旧缓存顶替）",
+          pres.status === 200 && pbody?.disposition === "started" && c1 === 1 && c2 === 2 && h2.status === 200,
+          `prompt=${pres.status} calls=${c1}→${c2} body=${JSON.stringify(pbody)}`,
+        );
+      });
+      // R11d：换叶后立刻 /history 必须读新分支（缓存先被旧分支预热，/tree 后不得被旧缓存骗）
+      {
+        const file = path.join(tmp, "sessions", `rewind-tree-cache-branch-${(seq += 1)}.jsonl`);
+        fs.writeFileSync(file, `${ENTRIES.filter((e) => e.id !== "u9").map((e) => JSON.stringify(e)).join("\n")}\n`);
+        await withSession({ sessionFile: file }, async (id, session) => {
+          const h1 = await historyOf(id);
+          const beforeTexts = (h1.body?.messages ?? []).map((m) => m.text);
+          const c1 = named(session.calls, "get_entries").length;
+          const r = await command(id, "/tree u2");
+          const h2 = await historyOf(id);
+          const afterTexts = (h2.body?.messages ?? []).map((m) => m.text);
+          ok(
+            "缓存：/tree 换叶后立刻 GET /history 读新分支（旧分支缓存已失效，不读旧分支）",
+            r.status === 200 &&
+              JSON.stringify(beforeTexts) === JSON.stringify(["第一问", "答一", "第二问", "答二"]) &&
+              JSON.stringify(afterTexts) === JSON.stringify(["第一问", "答一"]) &&
+              h2.status === 200,
+            `tree=${r.status} before=${JSON.stringify(beforeTexts)} after=${JSON.stringify(afterTexts)} calls=${c1}→${named(session.calls, "get_entries").length}`,
+          );
+        });
+      }
+    }
+
     // ---------- R8 扩展文件静态契约（无法 spawn 真 pi，钉住注册名与 navigateTree 调用） ----------
     {
       const extSrc = fs.readFileSync(path.join(EXT, "hub-tree.js"), "utf8");
@@ -461,6 +554,51 @@ const MUTANTS = [
         file: "server.mjs",
         find: "            if (treeResolved) {",
         replace: "            if (false) {",
+      },
+    ],
+  },
+  {
+    name: "改回无稳定 code（/tree 两条未生效 409 分支去掉 busy）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: 'const err = new HttpError(409, "pi 没有把 /hub-rewind 交给扩展执行（树导航未发生）", "busy");',
+        replace: 'const err = new HttpError(409, "pi 没有把 /hub-rewind 交给扩展执行（树导航未发生）");',
+      },
+      {
+        file: "server.mjs",
+        find: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`, "busy");',
+        replace: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`);',
+      },
+    ],
+  },
+  {
+    name: "拆掉 /history 树缓存失效（写入口与 /tree 都不清缓存）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "    if (!readOnly) invalidateHistoryTreeCache(live);",
+        replace: "    if (false) invalidateHistoryTreeCache(live);",
+      },
+      {
+        file: "server.mjs",
+        find: '  invalidateHistoryTreeCache(session);\n  if (result?.disposition !== "handled") {',
+        replace: '  // mutant: no invalidation\n  if (result?.disposition !== "handled") {',
+      },
+      {
+        file: "server.mjs",
+        find: "  invalidateHistoryTreeCache(session);\n  return {\n    entryId,",
+        replace: "  return {\n    entryId,",
+      },
+    ],
+  },
+  {
+    name: "缓存不看状态指纹（状态变化后仍命中旧缓存）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "  if (Date.now() - cached.at >= HISTORY_TREE_TTL_MS || cached.fingerprint !== historyTreeFingerprint(session)) {",
+        replace: "  if (Date.now() - cached.at >= HISTORY_TREE_TTL_MS) {",
       },
     ],
   },

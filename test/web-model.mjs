@@ -1214,6 +1214,62 @@ function processGroupChecks(impl, sink) {
 
 processGroupChecks({ group: groupProcessBlocks, label: processGroupLabel, header: processGroupHeaderLabel }, check);
 
+// ---------- 分组稳定性（backlog-p2-r1 W1 / process-group-fold-r1 Findings-9：同一 message 内正文块空→非空不得把后续过程块切到新组） ----------
+// 修前形状：收组判据只看「这块正文**现在**是否非空」⇒ 同一 message 内正文块从空→非空时，
+// 它后面的过程块落到新组 `grp:<turnKey>:1`（新建 `<details>`、丢展开态/touched、DOM 重建）。
+// 修后：同一 message 内后面还排着过程块的正文块一律不收组——判据只看块结构（kind + 归属消息），
+// 与正文当前是否为空无关，所以空→非空前后分组结果/组 key 完全一致。
+function finding9Checks(implGroup, sink) {
+  const itemA = { key: "L1:1" };
+  const itemB = { key: "L1:2" };
+  const ownerOfMap = new Map();
+  const owned = (item, block) => {
+    ownerOfMap.set(block, item);
+    return block;
+  };
+  const ownerOf = (block) => ownerOfMap.get(block) ?? null;
+  const shape = (entries) => entries
+    .map((e) => (e.kind === "process" ? `P(${e.key}:${e.blocks.map((b) => b.key).join("+")})` : `B(${e.block.key})`))
+    .join("|");
+
+  // ① 同一 message：[thinking, text(空→非空), toolCall] ⇒ 永远 1 组 grp:u1:0，两个过程块都归它
+  const think = owned(itemA, P_THINK(0));
+  const text = owned(itemA, P_BLOCK("text:1", "text", { index: 1, seq: 1, text: "" }));
+  const tool = owned(itemA, P_BLOCK("tool:tool-1", "toolCall", { index: 2, seq: 2, tool: { id: "tool-1", name: "bash", state: "done" } }));
+  const empty = implGroup([think, text, tool], { turnKey: "u1", ownerOf });
+  text.text = "汇报（空→非空）";
+  const filled = implGroup([think, text, tool], { turnKey: "u1", ownerOf });
+  sink(
+    "Finding-9：同一 message 内正文块空→非空不收组（后续过程块不换组、key 恒 grp:u1:0）",
+    shape(empty) === "P(grp:u1:0:thinking:0+tool:tool-1)|B(text:1)" && shape(filled) === shape(empty),
+    `${shape(empty)} → ${shape(filled)}`,
+  );
+
+  // ② 反例（既有语义不变）：跨 message 的非空正文（前一条的汇报）仍收组，后一条过程块另起 grp:u1:1
+  const think2 = owned(itemA, P_THINK(0));
+  const report = owned(itemA, P_BLOCK("text:1", "text", { index: 1, seq: 1, text: "汇报" }));
+  const tool2 = owned(itemB, P_BLOCK("tool:tool-2", "toolCall", { index: 0, seq: 0, tool: { id: "tool-2", name: "read", state: "done" } }));
+  const cross = implGroup([think2, report, tool2], { turnKey: "u1", ownerOf });
+  sink(
+    "Finding-9：跨 message 的非空正文仍收组（后一条过程块另起 grp:u1:1）",
+    shape(cross) === "P(grp:u1:0:thinking:0)|B(text:1)|P(grp:u1:1:tool:tool-2)",
+    shape(cross),
+  );
+
+  // ③ 同一 message 内末尾的正文（常见汇报形态）照旧：在组外、过程块仍 1 组
+  const think3 = owned(itemA, P_THINK(0));
+  const tool3 = owned(itemA, P_BLOCK("tool:tool-3", "toolCall", { index: 1, seq: 1, tool: { id: "tool-3", name: "bash", state: "done" } }));
+  const tail = owned(itemA, P_BLOCK("text:2", "text", { index: 2, seq: 2, text: "汇报" }));
+  const tailed = implGroup([think3, tool3, tail], { turnKey: "u1", ownerOf });
+  sink(
+    "Finding-9：同一 message 内末尾正文照旧在组外（过程块仍 1 组）",
+    shape(tailed) === "P(grp:u1:0:thinking:0+tool:tool-3)|B(text:2)",
+    shape(tailed),
+  );
+}
+
+finding9Checks(groupProcessBlocks, check);
+
 // 阴性控制：旧形状①分组恒返回逐块（= 今天的 N 行）；②折叠态文案随 N 变。
 // 两条旧形状都要让**核心断言**变红（否则阴性控制没牙）。
 if (SELFTEST) {
@@ -1237,6 +1293,36 @@ if (SELFTEST) {
   const okHeader = redHeader.some((n) => n.includes("手动折叠同计数文案"));
   if (!okHeader) failures++;
   console.log(`${okHeader ? "PASS" : "FAIL"} SELFTEST 旧形状必红：折叠态文案随 N 变（红 ${redHeader.length} 条：${redHeader.join(" / ") || "无"}）`);
+
+  // 旧形状（修前）：收组判据只看正文当前是否非空（同一 message 内不豁免）⇒ Finding-9 的 ① 必红
+  const legacyFinding9Group = (ordered, { turnKey = "", ownerOf = null } = {}) => {
+    const out = [];
+    let open = null;
+    let ordinal = 0;
+    for (const block of ordered ?? []) {
+      const item = ownerOf ? (ownerOf(block) ?? null) : null;
+      if (block && (block.kind === "thinking" || block.kind === "toolCall")) {
+        if (!open) {
+          open = { kind: "process", key: `grp:${turnKey}:${ordinal}`, blocks: [], items: [] };
+          ordinal += 1;
+          out.push(open);
+        }
+        open.blocks.push(block);
+        open.items.push(item);
+        continue;
+      }
+      out.push({ kind: "block", block, item });
+      if (block?.kind !== "text" || String(block.text ?? "").trim()) open = null;
+    }
+    return out;
+  };
+  const redFindings = [];
+  finding9Checks(legacyFinding9Group, (name, ok) => {
+    if (!ok) redFindings.push(name);
+  });
+  const okFindings = redFindings.length === 1 && redFindings[0].includes("同一 message 内正文块空→非空不收组");
+  if (!okFindings) failures++;
+  console.log(`${okFindings ? "PASS" : "FAIL"} SELFTEST 旧形状必红：groupProcessBlocks 按正文是否为空收组（红 ${redFindings.length} 条：${redFindings.join(" / ") || "无"}）`);
 }
 
 // ---------- 过程组自动开合判据（process-group-fold-r1 P0：本轮还在跑，而不是每条 message 的 streaming） ----------
