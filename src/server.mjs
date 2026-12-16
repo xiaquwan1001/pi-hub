@@ -1319,7 +1319,7 @@ function gapFrom(since, win) {
   return since < win.oldestSeq - 1 || since > win.latestSeq;
 }
 
-function sse(req, res, session, since, newSessionClients) {
+function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache, no-transform",
@@ -1355,6 +1355,15 @@ function sse(req, res, session, since, newSessionClients) {
   // 别写回边界之前：网页在 `live` 之前的帧一律丢弃（回放段），安卓同样要求 `boundarySeen`。
   const snap = session.snapshot?.() ?? {};
   res.write(`data: ${JSON.stringify({ type: "status", status: snap.status ?? null, isStreaming: snap.isStreaming ?? null, isCompacting: snap.isCompacting ?? null, replay: true })}\n\n`);
+  // additive 全局快照（live_sessions）：每次订阅边界之后补一帧全部 live 会话，供客户端断线对账；
+  // 无 id: 行、不占会话 seq；老客户端按未知类型忽略。
+  if (writeGlobal && typeof liveSnapshot === "function") {
+    try {
+      res.write(`data: ${JSON.stringify({ type: "live_sessions", sessions: liveSnapshot() })}\n\n`);
+    } catch {
+      // 快照构造失败不影响流（下一帧/重连再对账）
+    }
+  }
   for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
   const heartbeat = setInterval(() => {
     // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
@@ -1378,7 +1387,6 @@ function sse(req, res, session, since, newSessionClients) {
  */
 export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {} } = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
-  const registry = new Registry({ log });
   /**
    * 已连接的 SSE 写入口（`/v1/sessions/:id/events`）。
    * `session.emit` 只给该会话自己的订阅者；新会话出现时必须广播给**所有**连着的客户端，
@@ -1386,6 +1394,43 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    * @type {Set<(frame: string) => void>}
    */
   const newSessionClients = new Set();
+  /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。 */
+  const liveRowOfSnapshot = (snap) => ({
+    id: snap.id,
+    cwd: snap.cwd ?? "",
+    live: true,
+    status: snap.status ?? null,
+    lastStatus: rowLastStatus(snap, null),
+    isStreaming: Boolean(snap.isStreaming),
+    isCompacting: Boolean(snap.isCompacting),
+    updatedAt: snap.lastActivity ?? null,
+  });
+  const liveRowsSnapshot = () => registry.list().map(liveRowOfSnapshot);
+  // 存活会话状态变化（additive 全局 SSE：session_live）；registry 在下面构造，回调延迟执行。
+  const onRegistryLiveEvent = (ev) => {
+    const payload = {
+      type: "session_live",
+      id: ev.id,
+      cwd: ev.cwd ?? "",
+      live: ev.live !== false,
+      status: ev.status ?? null,
+      lastStatus: ev.live === false ? "done" : rowLastStatus(ev, null),
+      isStreaming: Boolean(ev.isStreaming),
+      isCompacting: Boolean(ev.isCompacting),
+      updatedAt: ev.updatedAt ?? new Date().toISOString(),
+      ...(ev.live === false ? { reason: ev.reason ?? "stop" } : {}),
+      ts: Date.now(),
+    };
+    const frame = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const write of newSessionClients) {
+      try {
+        write(frame);
+      } catch {
+        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
+      }
+    }
+  };
+  const registry = new Registry({ log, onLiveEvent: onRegistryLiveEvent });
 
   /**
    * 广播一条新会话（`{type:"session_added", session, reason}`）。
@@ -2450,7 +2495,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           const since = Number.isFinite(sinceParam) ? sinceParam : 0;
           // readOnly：viewer 指针活着时回 404 not_live（只读跟随不等于开一条写会话）
           const session = await requireLive(registry, sessionId, { readOnly: true });
-          return sse(req, res, session, since, newSessionClients);
+          return sse(req, res, session, since, newSessionClients, liveRowsSnapshot);
         }
 
         // POST /v1/sessions/:id/prompt

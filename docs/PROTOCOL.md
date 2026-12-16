@@ -418,6 +418,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
+| `live_sessions` | `sessions:[{id,cwd,live:true,status,lastStatus,isStreaming,isCompacting,updatedAt}]` | **全局全量快照**（无 `id:` 行、不占 `seq`，连上 `/events` 的 `live` 边界后发一帧）：客户端全量替换 live 集合；快照里没有的 live 行必须置 `live:false`（断线重连对账）。老客户端忽略 |
+| `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"` 且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
 | `session_deleted` | `id, reason:"delete"` | **会话被真删除**的全局广播（不带 `id:` 行）：只在 `DELETE /v1/sessions/:id?delete=1` 成功后发；`stop`（不带 `delete=1`）不发。客户端摘行；正打开着它则提示并回空会话视图（不重连）。详见下表后说明 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
 | `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |

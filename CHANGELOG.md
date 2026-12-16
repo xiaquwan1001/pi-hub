@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.56.0 — 2026-12-16（活跃工作区细粒度增量：additive SSE + web 就地 patch；协议包 1.5.0）
+
+> 计划与复核：容器仓 `.pi/plans/workspace-live-status-r1/`（与 pi-plugins 侧 agent 两轮 mailbox 协调：插件侧无改动面，只守 additive/降级边界）；协议包 1.4.1 → 1.5.0（只增事件，protocolVersion 仍 1）。
+
+- **服务端两条 additive 全局 SSE 帧**（无 `id:` 行、不占会话 `seq`，与 `session_added` 同层走 `newSessionClients`）：`live_sessions`（连上 `/events` 的 `live` 边界后补一帧全量快照，断线重连对账）、`session_live`（registry 里 live 会话 open / status 变化 / stop / idle reap / evict 时广播；字段 `id,cwd,live,status,lastStatus,isStreaming,isCompacting,updatedAt,reason?,ts`；`live:false` 的 `reason` 为 `stop|reap|evict` 且 `cwd` 仍取自会话）。registry 新增 `onLiveEvent` 观察口（按 status/isStreaming/isCompacting 去重，重复同状态不刷帧）；`/v1/health`、`/v1/workspaces`、既有帧形状零改动。
+- **web 细粒度增量更新**：新增 `web/live-status.js`（纯状态层 + 轻 DOM 层）——收到 `session_live`/`live_sessions` 只 patch 受影响会话行徽标/状态点与该工作区组头 `.group-live` 绿点（组头判据一律按组内行数据 + live 集合 recompute，不做 `±1` 增量计数；同帧重复到达幂等），当前会话自己的 `status`/`settled` 也走同一增量 path，不整表重拉/不整棵重画/不丢滚动与搜索态。`live_sessions` 语义 = 全量替换（快照外的旧 live 行置 `live:false,lastStatus:"done"`）。
+- **降级与收敛**：未知工作区路径 / 组 live 归 0 / 60 s 未整表收敛时触发 1.5 s 节流（未知路径另记 60 s TTL，重拉后仍未知不重复触发）的 `loadSessions()` 兜底；老服务端不发新帧 ⇒ 行为与之前完全一致（纯退化）。增量期间不主动重排工作区顺序（`lastUsedAt desc → path asc` 在兜底 relist 收敛），此取舍写进 `docs/PROTOCOL.md`。
+- **契约/生成物**：`pi-hub-protocol/endpoints.json` `events[]` 增 `live_sessions`/`session_live`（`clients:["web"]`）+ 两条 `fixtures/sse/*.json`；`docs/PROTOCOL.md` 事件表同步；`gen-protocol --write` 同步 web/android 生成物与两份 `protocol.lock.json`（安卓为生成物机械同步，无行为改动）。
+- **门**：新增 `test/session-live.mjs`（真 HTTP+SSE，含 `--selftest` 两条阴控）与 `test/web-live-status.mjs`（纯状态 + 组头判据，含 `--selftest` 两条阴控），接入 `scripts/gate.sh --fast`；`scripts/gate.sh --fast` / `web-render` / `web-model` / `web-ui` 全 PASS。
+
 ## v0.55.2 — 2026-12-16（拆仓独立运行 / live turnIndex 对齐 / 回放去重 / 过程组只展开最近块）
 
 > 计划与复核：hi-hub 容器仓 `.pi/plans/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）；三仓各自独立版本（server 0.55.2 / web 0.55.3 / android 0.44.0）。

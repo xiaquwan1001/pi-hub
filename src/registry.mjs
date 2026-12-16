@@ -21,12 +21,72 @@ function attachEnabled(env = process.env) {
 }
 
 export class Registry {
-  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any}} [deps] */
-  constructor({ log = () => {}, createSession = (opts) => new LiveSession(opts) } = {}) {
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void}} [deps] */
+  constructor({ log = () => {}, createSession = (opts) => new LiveSession(opts), onLiveEvent = null } = {}) {
     this.log = log;
     this.createSession = createSession;
+    /** 存活会话状态变化回调（server 用它广播 additive 全局 SSE 帧）；缺省 = 不通知（单测/CLI）。 */
+    this.onLiveEvent = onLiveEvent;
     /** @type {Map<string, LiveSession>} */
     this.live = new Map();
+  }
+
+  /** 安全派发存活变化：监听方抛错不能拖垮会话生命周期。 */
+  #emitLive(ev) {
+    if (typeof this.onLiveEvent !== "function") return;
+    try {
+      this.onLiveEvent(ev);
+    } catch (err) {
+      this.log("live event error", err?.message ?? String(err));
+    }
+  }
+
+  /** 会话关闭原因 → 稳定的 SSE reason 词表（`stop` / `reap` / `evict`）。 */
+  #closeReason(reason) {
+    if (reason === "idle") return "reap";
+    if (reason === "evicted") return "evict";
+    return "stop";
+  }
+
+  /**
+   * 给一个刚 open 的 lived 会话挂状态观察（不占它的 seq 空间）：
+   * - 一 open 就报 `live:true` 当前快照；
+   * - `status` / `settled` / `ready` 变化时按 (status,isStreaming,isCompacting) 去重后报 delta；
+   * - `closed` 时报 `live:false`（cwd 用会话自己的 cwd，reap/evict 后 registry 已删也还在）。
+   * 没有 subscribe/snapshot 的测试 stub 跳过（旧单测注入的 stubs 不带订阅面）。
+   * @param {any} session
+   */
+  #watchLive(session) {
+    if (typeof session?.subscribe !== "function") return;
+    const fallbackId = session.id;
+    const fallbackCwd = session.cwd ?? "";
+    let lastKey = null;
+    const snapshot = () => (typeof session.snapshot === "function" ? session.snapshot() : {});
+    const push = (live, reason = null) => {
+      const snap = snapshot();
+      const key = `${live}|${snap.status ?? ""}|${Boolean(snap.isStreaming)}|${Boolean(snap.isCompacting)}|${snap.cwd ?? fallbackCwd}`;
+      if (reason === null && key === lastKey) return;
+      lastKey = key;
+      this.#emitLive({
+        id: snap.id ?? fallbackId,
+        cwd: snap.cwd ?? fallbackCwd,
+        live,
+        status: snap.status ?? null,
+        isStreaming: Boolean(snap.isStreaming),
+        isCompacting: Boolean(snap.isCompacting),
+        updatedAt: snap.lastActivity ?? new Date().toISOString(),
+        reason,
+      });
+    };
+    push(true);
+    // since=MAX_SAFE_INTEGER：不回放环形缓冲里的历史事件，只接之后的新事件。
+    session.subscribe((ev) => {
+      if (ev?.type === "closed") {
+        push(false, this.#closeReason(ev.reason));
+        return;
+      }
+      if (ev?.type === "status" || ev?.type === "settled" || ev?.type === "ready") push(true);
+    }, Number.MAX_SAFE_INTEGER);
   }
 
   /**
@@ -131,6 +191,7 @@ export class Registry {
       this.live.delete(opts.id);
       throw err;
     }
+    this.#watchLive(session);
     return session;
   }
 
