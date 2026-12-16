@@ -120,7 +120,7 @@
 
 | 方法 | 路径 | 鉴权 | 客户端 | 状态 | 说明 |
 |---|---|---|---|---|---|
-| GET | `/v1/health` | device | web,android,cli | stable | `{ok, version, liveSessions, idleMs, listen:{host,port}, sessionLock, piVersion}` |
+| GET | `/v1/health` | device | web,android,cli | stable | `{ok, version, liveSessions, parkedLive, autoStatus, idleMs, listen:{host,port}, sessionLock, piVersion}` |
 | POST | `/v1/web/login` | none | web | stable | 主令牌换网页会话 cookie：`{token, totp?}` → `{ok,expiresAt}` + `Set-Cookie: pihub_session=…`（`HttpOnly; SameSite=Strict; Path=/`，https 加 `Secure`）；`AUTH_DISABLED` 时直接放行并回 `{ok,authDisabled:true}`；错令牌 `401 invalid_token`（≥250 ms 失败延迟），设了 `PI_HUB_TOTP_SECRET` 而缺/错 `totp` → `401 bad_totp`，每 IP 10 次/分 → `429 rate_limited` |
 | GET | `/v1/web/session` | none | web | stable | 网页启动自检：`{ok,expiresAt}`（cookie 有效或带主令牌 Bearer 都算 `ok:true`；未登录也回 200，`ok:false`） |
 | GET | `/v1/web/sessions` | web-cookie | cli | stable | 网页会话列表（cookie 会话，或主令牌/可信代理身份）：`{ok,sessions:[{id,createdAt,lastSeenAt,expiresAt,ip,uaHash}],currentId}` |
@@ -418,8 +418,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
-| `live_sessions` | `sessions:[{id,cwd,live:true,status,lastStatus,isStreaming,isCompacting,updatedAt}]` | **全局全量快照**（无 `id:` 行、不占 `seq`，连上 `/events` 的 `live` 边界后发一帧）：客户端全量替换 live 集合；快照里没有的 live 行必须置 `live:false`（断线重连对账）。老客户端忽略 |
-| `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"` 且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
+| `live_sessions` | `sessions:[{id,cwd,live:true,status,lastStatus,isStreaming,isCompacting,parked,updatedAt}]` | **全局全量快照**（无 `id:` 行、不占 `seq`，连上 `/events` 的 `live` 边界后发一帧）：客户端全量替换 live 集合；快照里没有的 live 行必须置 `live:false`（断线重连对账）。老客户端忽略 |
+| `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, parked, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"` 且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
 | `session_deleted` | `id, reason:"delete"` | **会话被真删除**的全局广播（不带 `id:` 行）：只在 `DELETE /v1/sessions/:id?delete=1` 成功后发；`stop`（不带 `delete=1`）不发。客户端摘行；正打开着它则提示并回空会话视图（不重连）。详见下表后说明 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
 | `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |
@@ -445,6 +445,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 `tool_start`/`tool_progress` 还会以**补状态帧**形式发送：客户端 `since>0` 重连时，仍在跑的工具会先收到带 `replay:true,elapsedMs` 的同名事件（同样无 `id:` 行、不进环形缓冲），避免重连后工具卡片消失。
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
+
+**`parked`（pi-auto 判活联动，只增字段）**：live 行（`/v1/sessions`、`/v1/sessions?live=1`、`live_sessions`、`session_live`）只增 `parked:boolean`：pi-auto 状态 `keepAlive=true` / 有本会话 pending timer / 未结单 bg 时为 true（见 `pi-auto-unattended/contract`）；hub 的 `reap`/`evictIdle` 对 `parked` 空闲会话不回收（显式 stop/inactive/delete 照常），`/v1/health` 只增 `parkedLive` 与 `autoStatus`（contract 可用性诊断：`ok`/`resolve-failed(...)`/`api-mismatch(...)`）。contract 不可用/版本不符/身份不符 fail-open 为 `parked:false`。
 
 **`session_deleted`（dispatch-r7，只增事件，`protocolVersion` 不升）**：`DELETE /v1/sessions/:id?delete=1`
 成功（回 `{deleted:true, file:<bool>}`）之后，向所有已连接的 SSE 全局订阅者（`newSessionClients`）广播一帧

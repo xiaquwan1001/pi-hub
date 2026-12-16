@@ -122,6 +122,17 @@ check("本地 thinking：行/组 live 保持 true，lastStatus=running", st.sess
 applyLocalSessionStatus(st, { id: "s1", status: "idle", streaming: false });
 check("本地 settled：live 仍 true、status=idle、lastStatus=done、isStreaming=false", st.sessions[0].live === true && st.sessions[0].status === "idle" && st.sessions[0].lastStatus === "done" && st.sessions[0].isStreaming === false);
 
+// ⑥ parked（pi-auto 联动字段）：透传/保留，组头仍算活跃
+st = mkState();
+applyLiveEvent(st, { type: "session_live", id: "s2", cwd: "/w/b", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, parked: true });
+check("delta 透传 parked:true 到行与 live 集合", st.sessions[1].parked === true && st.liveSessions.find((r) => r.id === "s2")?.parked === true);
+applyLocalSessionStatus(st, { id: "s2", status: "idle", streaming: false });
+check("本地 status 帧保留 parked（不被清零）", st.sessions[1].parked === true);
+check("parked 会话仍算活跃（组头绿点不变）", groupHasActive({ cwd: "/w/b", rows: [st.sessions[1]] }, st) === true);
+applyLiveSnapshot(st, [{ id: "s1", cwd: "/w/a", status: "idle", lastStatus: "done", parked: true }]);
+check("快照透传 parked，并清掉不在快照行的 parked", st.sessions.find((x) => x.id === "s1").parked === true && st.sessions.find((x) => x.id === "s2").parked === false);
+check("web 徽标/文案含「待唤醒」分支（drawer/live-status 两处）", ["drawer.js", "live-status.js"].every((f) => fs.readFileSync(path.join(WEB_DIR, f), "utf8").includes("待唤醒")));
+
 // groupHasActive 空 cwd 永不 active（未分类组）
 check("groupHasActive：空 cwd 恒 false", groupHasActive({ cwd: "", rows: [{ id: "s1", live: true }] }, st) === false);
 

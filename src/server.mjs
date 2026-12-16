@@ -10,6 +10,7 @@ import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockF
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
+import { AUTO_STATUS, autoStatus, isRowParked } from "./auto-status.mjs";
 import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
 import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
@@ -934,7 +935,10 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
       status: session?.status ?? null,
       // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
       // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
-      ...(session ? { pid: session.pid ?? null } : {}),
+      // parked（pi-auto 联动，只增）：keepAlive / pending timer / 未结单 bg ⇒ 不可空闲回收。
+      ...(session
+        ? { pid: session.pid ?? null, parked: isRowParked({ id: entry.id, pid: session.pid, cwd: entry.cwd, live: true }) }
+        : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）
       ...lineageFields(entry.id),
@@ -948,7 +952,7 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: isRowParked({ id, pid: session.pid, cwd: session.cwd, live: true }), lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -1385,8 +1389,10 @@ function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
  *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
  *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
  */
-export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {} } = {}) {
+export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {}, autoStatusImpl = autoStatus } = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
+  /** 本实例统一的 parked 判据（pi-auto 联动；测试可注入假 contract，缺省走真实 autoStatus）。 */
+  const rowParked = (row, now = Date.now()) => isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl);
   /**
    * 已连接的 SSE 写入口（`/v1/sessions/:id/events`）。
    * `session.emit` 只给该会话自己的订阅者；新会话出现时必须广播给**所有**连着的客户端，
@@ -1403,6 +1409,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     lastStatus: rowLastStatus(snap, null),
     isStreaming: Boolean(snap.isStreaming),
     isCompacting: Boolean(snap.isCompacting),
+    parked: rowParked({ id: snap.id, pid: snap.pid, cwd: snap.cwd }),
     updatedAt: snap.lastActivity ?? null,
   });
   const liveRowsSnapshot = () => registry.list().map(liveRowOfSnapshot);
@@ -1417,6 +1424,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       lastStatus: ev.live === false ? "done" : rowLastStatus(ev, null),
       isStreaming: Boolean(ev.isStreaming),
       isCompacting: Boolean(ev.isCompacting),
+      parked: ev.live === false ? false : rowParked({ id: ev.id, pid: ev.pid, cwd: ev.cwd }),
       updatedAt: ev.updatedAt ?? new Date().toISOString(),
       ...(ev.live === false ? { reason: ev.reason ?? "stop" } : {}),
       ts: Date.now(),
@@ -1430,7 +1438,12 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       }
     }
   };
-  const registry = new Registry({ log, onLiveEvent: onRegistryLiveEvent });
+  const registry = new Registry({
+    log,
+    onLiveEvent: onRegistryLiveEvent,
+    // pi-auto 联动（判活）：contract 不可用/身份不符 ⇒ isRowParked 恒 false（fail-open 回到现状）。
+    isParked: (row) => rowParked(row),
+  });
 
   /**
    * 广播一条新会话（`{type:"session_added", session, reason}`）。
@@ -1922,6 +1935,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           webAssetsVersion,
           webAssetsSkew: skew.webAssetsSkew,
           liveSessions: registry.list().length,
+          // 只增（pi-auto 联动诊断）：parked 会话数 + contract 可用性（ok / resolve-failed / api-mismatch）
+          parkedLive: registry.list().filter((row) => rowParked(row)).length,
+          autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
           // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
           liveLimit: resolveMaxLive(),
           idleMs: IDLE_MS,
@@ -2053,7 +2069,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       // 为什么单开一支：合并列表按 updatedAt 降序且只给 200 行窗口，live 但 idle 久的会话
       // 会被挤出窗口，`pi-hub boot` 靠它判「这个 cwd 已经有活会话」就不可靠。
       if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
-        const live = registry.list();
+        const live = registry.list().map((row) => ({ ...row, parked: rowParked(row) }));
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }
 

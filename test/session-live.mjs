@@ -132,13 +132,19 @@ class FakeSession {
       isCompacting: this.state.isCompacting,
       sessionFile: null,
       pid: null,
+      pid: 4242,
       startedAt: new Date().toISOString(),
       lastActivity: new Date(this.lastActivity).toISOString(),
     };
   }
 }
 
-const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+// 假 auto contract：只把 s1 判 parked（独立于真实 pi-auto 状态，测 hub 接线与 fail-open 无关）。
+const fakeAuto = {
+  status: "ok",
+  parked: (input) => input.sessionId === "s1",
+};
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: fakeAuto });
 hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd });
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
@@ -204,7 +210,7 @@ check("连上后收到 live_sessions 快照", Boolean(snap));
 check("快照不是带 id: 帧（全局帧不占 seq）", Boolean(snap) && !/^id:/m.test(snap.raw), snap?.raw?.slice(0, 80) ?? "");
 check(
   "快照含 s1/s2 且字段齐",
-  Boolean(snap) && snap.event.sessions.some((r) => r.id === "s1" && r.cwd === "/w/proj" && r.live === true && r.isStreaming === false && r.isCompacting === false) && snap.event.sessions.some((r) => r.id === "s2"),
+  Boolean(snap) && snap.event.sessions.some((r) => r.id === "s1" && r.cwd === "/w/proj" && r.live === true && r.isStreaming === false && r.isCompacting === false && r.parked === true) && snap.event.sessions.some((r) => r.id === "s2" && r.parked === false),
   JSON.stringify(snap?.event?.sessions ?? null).slice(0, 200),
 );
 
@@ -216,7 +222,7 @@ const delta = await sse.next((e) => e.type === "session_live" && e.id === "s1");
 check("status 变化广播 session_live delta", Boolean(delta));
 check(
   "delta 字段齐（thinking / lastStatus=running / isStreaming=true）",
-  delta?.event?.status === "thinking" && delta?.event?.lastStatus === "running" && delta?.event?.isStreaming === true && delta?.event?.cwd === "/w/proj" && delta?.event?.live === true,
+  delta?.event?.status === "thinking" && delta?.event?.lastStatus === "running" && delta?.event?.isStreaming === true && delta?.event?.cwd === "/w/proj" && delta?.event?.live === true && delta?.event?.parked === true,
   JSON.stringify(delta?.event ?? null),
 );
 check("delta 无 id: 行（不占会话 seq）", Boolean(delta) && !/^id:/m.test(delta.raw));
@@ -267,6 +273,13 @@ s2.lastActivity = Date.now() - 60_000;
 await hub.registry.open({ id: "s5", cwd: "/w/seqtest" });
 await sse.collect((e) => e.type === "session_live", 100);
 check("全局 live 帧不推进当前会话 seq", s1.seq === beforeSeq, `before=${beforeSeq} after=${s1.seq}`);
+
+// parked 字段：/v1/sessions?live=1、/v1/health.parkedLive、live:false 帧归 false
+const liveRes = await (await fetch(`${base}/v1/sessions?live=1`, { headers: auth })).json();
+const s1LiveRow = (liveRes.sessions ?? []).find((r) => r.id === "s1");
+check("/v1/sessions?live=1 live 行带 parked", Boolean(s1LiveRow) && s1LiveRow.parked === true, JSON.stringify(s1LiveRow ?? null).slice(0, 120));
+const health = await (await fetch(`${base}/v1/health`, { headers: auth })).json();
+check("/v1/health 只增 parkedLive 与 autoStatus", health.parkedLive === 1 && health.autoStatus === "ok", `parkedLive=${health.parkedLive} autoStatus=${health.autoStatus}`);
 
 sse.close();
 await hub.close?.();

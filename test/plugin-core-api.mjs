@@ -50,6 +50,7 @@ try {
   for (const [name, want] of [
     ["pi-mailbox", "0.10.2"],
     ["pi-session-integrity", "0.6.0"],
+    ["pi-auto-unattended", "5.1.0"],
   ]) {
     const spec = pkg.dependencies?.[name];
     check(`${name}：package.json 是精确 pin（无 ^ ~ 通配）`, spec === want, String(spec));
@@ -66,6 +67,19 @@ try {
   for (const fn of ["ownerPath", "ownersDir", "sessionKey", "canonicalSessionPath", "procStartTime", "ownerAlive"]) {
     check(`core：导出 ${fn}()` , typeof core[fn] === "function");
   }
+
+  // ---------- 2b) pi-auto-unattended/contract：判活契约（parked） ----------
+  const autoContract = await import("pi-auto-unattended/contract");
+  const { REQUIRED_AUTO_CONTRACT_VERSION, AUTO_STATUS } = await import("../src/auto-status.mjs");
+  check("auto contract：AUTO_API_VERSION === 1 且 hub REQUIRED 同值", autoContract.AUTO_API_VERSION === 1 && REQUIRED_AUTO_CONTRACT_VERSION === 1, String(autoContract.AUTO_API_VERSION));
+  check("auto contract：hub 侧解析成功（不是退化 fail-open）", AUTO_STATUS === "ok", AUTO_STATUS);
+  check(
+    "auto contract：导出 describeSession/sessionParked 且无 pid fail-open",
+    typeof autoContract.describeSession === "function" &&
+      typeof autoContract.sessionParked === "function" &&
+      autoContract.describeSession({ pid: null }).parked === false &&
+      autoContract.describeSession({ pid: 1, sessionId: "x", cwd: "/no/such" }).parked === false,
+  );
 
   // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
   const contract = await import("pi-mailbox/contract");

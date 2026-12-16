@@ -199,11 +199,15 @@ case "$MODE" in
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
+    # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲）：contract fail-open + registry reap/evict + 真契约集成
+    run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
+    run_step "hub-auto-liveness:selftest" 300 node "$HUB/test/hub-auto-liveness.mjs" --selftest
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
     run_step "web-live-status" 180 node "$HUB/test/web-live-status.mjs"
     run_step "web-live-status:selftest" 300 node "$HUB/test/web-live-status.mjs" --selftest
+    run_step "pi-auto-contract" 180 node "$HUB/test/pi-auto-contract.mjs"
     # 会话删除广播（dispatch-r7 S1）：`DELETE ?delete=1` 成功后全局广播、`stop` 不广播；
     # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
     run_step "session-deleted" 300 node "$HUB/test/session-deleted.mjs"

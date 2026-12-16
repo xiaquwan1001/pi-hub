@@ -39,7 +39,8 @@
     "pi-hub-protocol": "^1.5.0",
     "pi-hub-web": "0.56.0",
     "pi-mailbox": "0.10.2",
-    "pi-session-integrity": "0.6.0"
+    "pi-session-integrity": "0.6.0",
+    "pi-auto-unattended": "5.1.0"
   },
   "bin": {
     "pi-hub": "./bin/pi-hub.mjs"

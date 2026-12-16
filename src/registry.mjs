@@ -21,12 +21,14 @@ function attachEnabled(env = process.env) {
 }
 
 export class Registry {
-  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void}} [deps] */
-  constructor({ log = () => {}, createSession = (opts) => new LiveSession(opts), onLiveEvent = null } = {}) {
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, isParked?:(row:any)=>boolean}} [deps] */
+  constructor({ log = () => {}, createSession = (opts) => new LiveSession(opts), onLiveEvent = null, isParked = null } = {}) {
     this.log = log;
     this.createSession = createSession;
     /** 存活会话状态变化回调（server 用它广播 additive 全局 SSE 帧）；缺省 = 不通知（单测/CLI）。 */
     this.onLiveEvent = onLiveEvent;
+    /** pi-auto 联动（判活）：`(row) => boolean`，缺省 null = 不联动（parked 恒 false）。 */
+    this.isParked = isParked;
     /** @type {Map<string, LiveSession>} */
     this.live = new Map();
   }
@@ -74,6 +76,7 @@ export class Registry {
         status: snap.status ?? null,
         isStreaming: Boolean(snap.isStreaming),
         isCompacting: Boolean(snap.isCompacting),
+        pid: snap.pid ?? session.pid ?? null,
         updatedAt: snap.lastActivity ?? new Date().toISOString(),
         reason,
       });
@@ -96,7 +99,27 @@ export class Registry {
    */
   #isEvictableIdle(session) {
     const st = session.state ?? session;
-    return st.status === "idle" && !st.isStreaming && !st.isCompacting;
+    if (!(st.status === "idle" && !st.isStreaming && !st.isCompacting)) return false;
+    // pi-auto 联动（判活）：parked（keepAlive / 有 pending timer / 未结单 bg）不是「可回收空闲」，
+    // 与 evictIdle/reap 同一口径（只影响 onlyIdle 资格，不改 lastActivity 阈值）。
+    return !this.#sessionParked(session);
+  }
+
+  /** 会话是否被 pi-auto 标为 parked（注入回调抛错/缺省一律 false = fail-open）。 */
+  #sessionParked(session) {
+    if (typeof this.isParked !== "function") return false;
+    try {
+      const snap = typeof session.snapshot === "function" ? session.snapshot() : session;
+      return (
+        this.isParked({
+          id: snap?.id ?? session.id,
+          pid: snap?.pid ?? session.pid ?? null,
+          cwd: snap?.cwd ?? session.cwd ?? "",
+        }) === true
+      );
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -174,9 +197,10 @@ export class Registry {
     if (this.live.size >= cap) {
       const evictable = this.#expired(EVICT_IDLE_MS, Date.now(), { onlyIdle: true }).length;
       const idle = [...this.live.values()].filter((s) => this.#isEvictableIdle(s)).length;
+      const parked = [...this.live.values()].filter((s) => this.#sessionParked(s)).length;
       throw new HttpError(
         429,
-        `too many live sessions (max ${cap}); evictable ${evictable}, idle ${idle} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
+        `too many live sessions (max ${cap}); evictable ${evictable}, idle ${idle}, parked ${parked} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
         "too_many_live",
       );
     }
