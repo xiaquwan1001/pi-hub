@@ -1,8 +1,0 @@
-{
-  "frame": "event",
-  "event": "message",
-  "data": {
-    "type": "heartbeat",
-    "ts": 1765533600000
-  }
-}

@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "streamingBehavior 取值不合法",
-    "code": "invalid_streaming_behavior"
-  }
-}

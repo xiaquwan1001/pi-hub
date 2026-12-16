@@ -1,7 +1,0 @@
-{
-  "http": 404,
-  "body": {
-    "error": "设备不存在",
-    "code": "unknown_device"
-  }
-}

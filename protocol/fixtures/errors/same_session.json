@@ -1,7 +1,0 @@
-{
-  "http": 409,
-  "body": {
-    "error": "来源与会话相同",
-    "code": "same_session"
-  }
-}

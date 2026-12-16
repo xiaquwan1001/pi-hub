@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "会话 id 不合法",
-    "code": "invalid_session"
-  }
-}

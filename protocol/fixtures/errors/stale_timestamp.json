@@ -1,7 +1,0 @@
-{
-  "http": 401,
-  "body": {
-    "error": "请求时间戳超出允许窗口",
-    "code": "stale_timestamp"
-  }
-}

@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "queue index 越界或不是整数",
-    "code": "invalid_queue_index"
-  }
-}

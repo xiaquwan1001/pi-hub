@@ -6,3 +6,7 @@ node_modules/
 web/dist/
 # pi-auto 的开机简报工作目录（pointers/INBOX 是本机运行态，不进仓库）
 .pi/boot/
+
+# 独立仓库（本地兼容挂载；历史已用 git subtree split 拆到各自仓库）
+/web
+/protocol

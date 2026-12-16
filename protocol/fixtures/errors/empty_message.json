@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "消息内容为空",
-    "code": "empty_message"
-  }
-}

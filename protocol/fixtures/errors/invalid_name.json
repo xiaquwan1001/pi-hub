@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "名字不合法",
-    "code": "invalid_name"
-  }
-}

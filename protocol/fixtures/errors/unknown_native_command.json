@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "原生命令未知",
-    "code": "unknown_native_command"
-  }
-}

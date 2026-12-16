@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "配对请求 id 不合法",
-    "code": "invalid_pair_id"
-  }
-}

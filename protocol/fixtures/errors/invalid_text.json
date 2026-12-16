@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "text must be non-empty and at most 128 KiB",
-    "code": "invalid_text"
-  }
-}

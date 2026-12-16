@@ -1,7 +1,0 @@
-{
-  "http": 410,
-  "body": {
-    "error": "配对请求已过期",
-    "code": "pair_expired"
-  }
-}

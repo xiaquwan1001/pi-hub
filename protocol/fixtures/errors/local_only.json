@@ -1,7 +1,0 @@
-{
-  "http": 403,
-  "body": {
-    "error": "该接口只接受本机请求",
-    "code": "local_only"
-  }
-}

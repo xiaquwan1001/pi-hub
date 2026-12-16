@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "交接的工作目录不存在或未给",
-    "code": "cwd_missing"
-  }
-}

@@ -1,9 +1,0 @@
-{
-  "frame": "event",
-  "event": "message",
-  "data": {
-    "type": "session_deleted",
-    "id": "sess_01h",
-    "reason": "delete"
-  }
-}

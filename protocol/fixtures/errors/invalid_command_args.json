@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "命令参数不合法",
-    "code": "invalid_command_args"
-  }
-}

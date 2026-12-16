@@ -1,7 +1,0 @@
-{
-  "http": 404,
-  "body": {
-    "error": "条目不存在",
-    "code": "unknown_entry"
-  }
-}

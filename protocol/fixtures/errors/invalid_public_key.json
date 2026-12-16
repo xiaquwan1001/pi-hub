@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "公钥不合法",
-    "code": "invalid_public_key"
-  }
-}

@@ -1,7 +1,0 @@
-{
-  "http": 410,
-  "body": {
-    "error": "配对令牌已过期",
-    "code": "pair_token_expired"
-  }
-}

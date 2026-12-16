@@ -1,7 +1,0 @@
-{
-  "http": 429,
-  "body": {
-    "error": "请求过于频繁",
-    "code": "rate_limited"
-  }
-}

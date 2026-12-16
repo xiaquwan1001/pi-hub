@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "platform 取值不合法",
-    "code": "invalid_platform"
-  }
-}

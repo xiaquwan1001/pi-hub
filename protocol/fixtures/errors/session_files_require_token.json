@@ -1,7 +1,0 @@
-{
-  "http": 403,
-  "body": {
-    "error": "文件能力需要会话令牌",
-    "code": "session_files_require_token"
-  }
-}

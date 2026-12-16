@@ -1,7 +1,0 @@
-{
-  "http": 409,
-  "body": {
-    "error": "UI 请求不存在或已超时",
-    "code": "unknown_ui_request"
-  }
-}

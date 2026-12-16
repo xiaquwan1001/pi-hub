@@ -1,7 +1,0 @@
-{
-  "http": 429,
-  "body": {
-    "error": "配对队列已满",
-    "code": "pair_queue_full"
-  }
-}

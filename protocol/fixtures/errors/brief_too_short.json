@@ -1,7 +1,0 @@
-{
-  "http": 400,
-  "body": {
-    "error": "交接 brief 太短",
-    "code": "brief_too_short"
-  }
-}

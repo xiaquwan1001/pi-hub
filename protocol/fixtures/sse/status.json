@@ -1,8 +1,0 @@
-{
-  "frame": "event",
-  "event": "message",
-  "data": {
-    "type": "status",
-    "status": "running"
-  }
-}
