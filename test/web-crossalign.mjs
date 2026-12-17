@@ -295,26 +295,45 @@ function expectedFromAuditTable(total, active) {
   // 只取 #session-menu 这个 div 本身（后面紧跟的弹层里还有「设置」之类的字样，不能算进菜单）
   const block = html.slice(menuStart, html.indexOf("</div>", menuStart));
   const items = [...block.matchAll(/<button id="btn-session-[a-z-]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
-  check("会话行菜单项顺序 = 重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文",
-    JSON.stringify(items) === JSON.stringify(["重命名", "复制为新分支", "导出（HTML）", "分享", "删除", "压缩上下文"]),
+  // dispatch-r12 U1：「回收槽位（标记不活跃）」追加在会话 ⋮ 菜单末尾（只对 live 会话可见/可用）
+  check("会话行菜单项顺序 = 重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文 / 回收槽位（标记不活跃）",
+    JSON.stringify(items) === JSON.stringify(["重命名", "复制为新分支", "导出（HTML）", "分享", "删除", "压缩上下文", "回收槽位（标记不活跃）"]),
     items.join(" / "));
   check("会话行菜单不含全局项（检查更新/设置/退出登录）",
     !block.includes("检查更新") && !block.includes(">设置<") && !block.includes("退出登录"));
   check("会话行 ⋮ 走统一 openMenuAt 定位器", /function toggleSessionMenu\(anchor, id\)[\s\S]{0,400}openMenuAt\(menu, anchor\)/.test(app));
+  // dispatch-r12 T8：行内 ⋮ 点击已改为 bindDrawerList 的统一委托（onSessionListClick 里 .session-more 分支
+  // 先于 .session-item 分支 stopPropagation + 开菜单，点行不触发 openSession）。判据保持「真委托 + 顺序在前」。
+  const moreBranchIdx = app.indexOf('target.closest(".session-more")');
+  const itemBranchIdx = app.indexOf('const item = target.closest(".session-item")');
   check("⋮ 点击不触发打开会话（stopPropagation 在 openSession 之前）",
-    /rowMore\.addEventListener\("click", \(event\) => \{\s*event\.stopPropagation\(\);\s*toggleSessionMenu\(rowMore, row\.id\);/.test(app));
+    moreBranchIdx >= 0 && itemBranchIdx > moreBranchIdx &&
+      /const more = target\.closest\("\.session-more"\);\s*if \(more\) \{\s*event\.stopPropagation\(\);\s*toggleSessionMenu\(more, more\.dataset\.id\);\s*return;\s*\}/.test(app));
 
   // 加载时机（WEB-AUDIT P2-1）：首屏三路（会话 / 工作区汇总 / live 列表）同一个 Promise.all，
   // 后两路都 `.catch(() => null)` 降级。判据是「真的并发 + 降级」，不是「请求条数恰好 2」：
   // live 列表是 web-mobile-perf 之后加的第三路（本条断言当时没跟上，decouple-r3 一并修正）。
   // 右锚点用 `refreshSessionList`（loadSessions 之后的第一个函数）：decouple-r5 把 renderDrawer
   // 搬去 drawer.js 后，原来的右锚点 `function renderDrawer` 已不在 sessions.js 里。
-  const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("export async function refreshSessionList"));
+  // dispatch-r12 T8：右锚点改为 loadSessions 函数尾（无缩进的 `}` + 下一段注释/导出）；
+  // 中间又新增了 postWorkspaceInactive/postSessionInactive 等函数，不能再用 refreshSessionList 做右锚点。
+  const loadStart = app.indexOf("async function loadSessions");
+  const loadEnd = app.indexOf("\n}\n", loadStart);
+  const loadBody = app.slice(loadStart, loadEnd > loadStart ? loadEnd + 2 : app.indexOf("export async function refreshSessionList"));
+  // dispatch-r12 T8：v0.57.1 endpointPath 重构后两路改走契约 id 拼装（endpointPath("workspaces") / endpointPath("sessions-list")）。
+  // 判据仍是「同一个 Promise.all + 三路 api( + 后两路 .catch(() => null) 降级」，同时接受字面量与契约 id 两种形态。
+  const loadLines = loadBody.split("\n");
+  const wsLine = loadLines.find((l) => l.includes("limit=2000&hide_empty=1"));
+  const liveLine = loadLines.find((l) => l.includes("live=1"));
+  const wsSrcOk = Boolean(wsLine) && (wsLine.includes('endpointPath("workspaces")') || wsLine.includes("/v1/workspaces"));
+  const liveSrcOk = Boolean(liveLine) && (liveLine.includes('endpointPath("sessions-list")') || liveLine.includes("/v1/sessions"));
+  // 仅数非注释代码行的真实调用（loadSessions 内注释里会出现 `api()` 字样，不能计入请求条数）。
+  const loadCode = loadLines.filter((l) => !l.trim().startsWith("//") && !l.trim().startsWith("*")).join("\n");
   check("首屏一次 loadSessions 三路并发（sessions + workspaces + live，后两路降级）",
     /await Promise\.all\(\[/.test(loadBody) &&
-      (loadBody.match(/api\(/g) ?? []).length === 3 &&
-      loadBody.includes('api("/v1/workspaces?limit=2000&hide_empty=1").catch(() => null)') &&
-      loadBody.includes('api("/v1/sessions?live=1").catch(() => null)'));
+      (loadCode.match(/\bapi\(/g) ?? []).length === 3 &&
+      wsSrcOk && wsLine.includes(".catch(() => null)") &&
+      liveSrcOk && liveLine.includes(".catch(() => null)"));
 }
 
 console.log(failures ? `\nWEB-CROSSALIGN: FAIL (${failures})` : "\nWEB-CROSSALIGN: OK");

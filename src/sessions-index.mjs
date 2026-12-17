@@ -676,19 +676,46 @@ function activeHistoryRecords(records) {
   return path.length ? path : records;
 }
 
+/**
+ * 顺序三元组计数的一条消息推进（**口径唯一真源**）：一轮 = 一条 user 消息（`turnIndex`），
+ * `messageIndex` = 第几条 assistant。历史（`messagesFromRecords`）、live 帧（`pi-session.mjs` / `attached-session.mjs`）
+ * 与 `/tree` 换叶后的重算（`server.mjs#navigateSessionTree`）都走这一条尺 —— 各写一套就是 live key
+ * （`L<turn>:<msg>`）与历史 key 撞号/错位（dispatch-r12 U6）。
+ * @param {{turnIndex:number, messageIndex:number}} counters
+ * @param {string|null|undefined} role 消息角色
+ * @returns {{turnIndex:number, messageIndex:number}}
+ */
+export function advanceCounters(counters, role) {
+  if (role === "user") return { turnIndex: counters.turnIndex + 1, messageIndex: counters.messageIndex };
+  if (role === "assistant") return { turnIndex: counters.turnIndex, messageIndex: counters.messageIndex + 1 };
+  return counters;
+}
+
+/**
+ * 一组活动路径上的规整消息 → 顺序三元组计数（`advanceCounters` 累加到底）。
+ * `/tree` 换叶、attach 换叶与 `LiveSession` spawn 种入都按活动路径调它，
+ * 不再让 live 计数从 0 起（否则换叶/重启后帧 key 与 `/history` 的 key 撞号）。
+ * @param {any[]} messages
+ * @returns {{turnIndex:number, messageIndex:number}}
+ */
+export function countersFromMessages(messages) {
+  let counters = { turnIndex: 0, messageIndex: 0 };
+  for (const m of Array.isArray(messages) ? messages : []) counters = advanceCounters(counters, m?.role);
+  return counters;
+}
+
 /** 活动记录 → 规整历史（`turnIndex/messageIndex` 按传入路径顺序重算，与 live 口径一致）。 */
 function messagesFromRecords(records) {
   const out = [];
-  // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant。
+  // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant（口径 = `advanceCounters`）。
   // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
-  let turnIndex = 0;
-  let messageIndex = 0;
+  let counters = { turnIndex: 0, messageIndex: 0 };
   for (const rec of records) {
     if (rec?.type !== "message") continue;
     const m = rec.message;
     if (!m) continue;
-    if (m.role === "user") turnIndex += 1;
-    else if (m.role === "assistant") messageIndex += 1;
+    if (m.role === "user" || m.role === "assistant") counters = advanceCounters(counters, m.role);
+    const { turnIndex, messageIndex } = counters;
     const content = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
     const textParts = [];
     const thinkingParts = [];
@@ -742,6 +769,57 @@ function messagesFromRecords(records) {
 export function activeHistoryMessages(entries, leafId) {
   const path = activeEntryPath(entries, leafId);
   return path.length ? messagesFromRecords(path) : [];
+}
+
+/**
+ * 会话文件 → 原始记录数组（与 `readHistory` 同一次解析口径：半行/坏行丢弃，不投影、不缓存）。
+ * attach tailer 在换叶时用 `activeHistoryMessages(records, leafId)` 回溯活动路径（与 `/history` 同源），
+ * 只在检测到换叶时读一次（`attached-session.mjs#noteTreeRecord`）。
+ * @param {string} file
+ * @returns {any[]}
+ */
+export function readSessionRecords(file) {
+  try {
+    return parseRecords(fs.readFileSync(file, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 会话文件末条树记录的 `id`：attach tailer 判断「下一记录的 `parentId` 是否跳了」的基线
+ * （不读整文件，只读尾窗 `TAIL_RETRY_BYTES`）。读不到 / 空文件 / 没有带 `id` 的非 session 记录 ⇒ null
+ * （调用方以第一个见到的记录自建基线，不猜）。
+ * @param {string} file
+ * @returns {string|null}
+ */
+export function lastTreeLeafId(file) {
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  if (!stat.size) return null;
+  let text;
+  try {
+    text = readTail(file, stat.size, TAIL_RETRY_BYTES).text;
+  } catch {
+    return null;
+  }
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue; // 尾窗从行中间切进来：首行不完整，跳过
+    }
+    if (rec && rec.type !== "session" && typeof rec.id === "string" && rec.id) return rec.id;
+  }
+  return null;
 }
 
 /**

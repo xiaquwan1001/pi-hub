@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-const { tempDir } = await import("./_isolate.mjs");
+const { tempDir, writeSessionFixture } = await import("./_isolate.mjs");
 // 端到端会同时开多个假 live 会话（每次交接一条）：临时抬高上限，避免 429 掩盖交接断语。
 process.env.PI_HUB_MAX_LIVE = "8";
 const { HANDOFF_MAX_BYTES, HANDOFF_MIN_CHARS, handoffCapability, kickoffText, resetHandoffDedupe, submitHandoff } =
@@ -50,6 +50,7 @@ class FakeSession {
     this.firstUserText = null;
     this.prompts = [];
     this.aborts = 0;
+    this.stops = [];
     this.sent = [];
     /** 设了就让 prompt 抛这个 reason（验证 prompt_rejected 会带上 pi 原始原因）。 */
     this.failPrompt = null;
@@ -58,7 +59,8 @@ class FakeSession {
   async start() {
     this.started = true;
   }
-  async stop() {
+  async stop(reason = "stopped") {
+    this.stops.push(reason);
     this.closed = true;
     this.onClose?.();
   }
@@ -121,6 +123,9 @@ function fakeDeps({ live = new Map(), known = new Map(), cwdExists = () => true 
     openSession: async ({ id, cwd, name }) => {
       const session = new FakeSession({ id, cwd, name });
       await session.start();
+      session.onClose = () => {
+        if (live.get(id) === session) live.delete(id);
+      };
       live.set(id, session);
       opened.push(session);
       return session;
@@ -285,6 +290,7 @@ const BRIEF = brief("交接简报");
   });
   check("stopOld:true ⇒ 旧会话被 abort", busy.aborts === 1, `aborts=${busy.aborts}`);
   check("stopOld:true ⇒ stoppedOld=true", out.stoppedOld === true);
+  check("stopOld:true ⇒ 旧会话被真正 stop（reason=stopped，不只 abort）", busy.closed === true && busy.stops.includes("stopped"), JSON.stringify({ closed: busy.closed, stops: busy.stops }));
   check("stopOld:true ⇒ 旧会话不再 running", busy.snapshot().status !== "running" && busy.snapshot().isStreaming === false);
   check("stopOld:true ⇒ 新会话已建 + kickoff 已投", deps.opened.length === 1 && deps.opened[0].prompts.length === 1);
 
@@ -293,7 +299,11 @@ const BRIEF = brief("交接简报");
   const idle = new FakeSession({ id: "old-idle", cwd: "/w/proj" });
   const deps2 = fakeDeps({ live: new Map([["old-idle", idle]]) });
   const out2 = await submitHandoff(deps2, { from: "old-idle", brief: brief("旧会话空闲"), stopOld: true });
-  check("旧会话空闲 + stopOld:true ⇒ abort 一次且 stoppedOld=true", idle.aborts === 1 && out2.stoppedOld === true);
+  check(
+    "旧会话空闲 + stopOld:true ⇒ abort 一次 + stop 一次且 stoppedOld=true",
+    idle.aborts === 1 && idle.closed === true && idle.stops.includes("stopped") && out2.stoppedOld === true,
+    JSON.stringify({ aborts: idle.aborts, closed: idle.closed, stops: idle.stops }),
+  );
 
   // 旧会话根本不 live（只在索引里）⇒ no-op，不 spawn 去 abort，也不报错
   resetHandoffDedupe();
@@ -304,6 +314,9 @@ const BRIEF = brief("交接简报");
 
 // ---------- B. 端到端（隔离 hub + 假 createSession） ----------
 const CWD_A = tempDir("handoff-proj-a");
+// 旧会话在磁盘上有会话文件（真实场景）：stopOld 把它移出 live 后，合并列表仍要有 live:false + handedOffTo 的血缘行。
+const OLD = randomUUID();
+writeSessionFixture(OLD, CWD_A);
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
 hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name ?? null });
@@ -333,7 +346,6 @@ try {
     JSON.stringify(cap.body),
   );
 
-  const OLD = randomUUID();
   const old = await hub.registry.open({ id: OLD, cwd: CWD_A });
 
   const briefA = brief("端到端 201");
@@ -384,6 +396,11 @@ try {
   check("stopOld:true ⇒ 201", stopped.status === 201, String(stopped.status));
   check("stopOld:true ⇒ 响应 stoppedOld=true", stopped.body?.stoppedOld === true);
   check("stopOld:true ⇒ 旧会话 abort 真的发生了", old.aborts === 1 && old.snapshot().status === "idle", `aborts=${old.aborts}`);
+  check(
+    "stopOld:true ⇒ 旧会话真正 stop（closed + reason=stopped）并移出 live",
+    old.closed === true && old.stops.includes("stopped") && hub.registry.get(OLD) === null,
+    JSON.stringify({ closed: old.closed, stops: old.stops, live: Boolean(hub.registry.get(OLD)) }),
+  );
 
   // ---------- 交接血缘（parentId / handedOffTo）----------
   {
@@ -397,6 +414,9 @@ try {
     const parent = rows.body?.sessions?.find((r) => r.id === OLD);
     check("/v1/sessions：新会话行带 parentId", child?.parentId === OLD, JSON.stringify(child?.parentId ?? null));
     check("/v1/sessions：旧会话行带 handedOffTo", parent?.handedOffTo === childId, JSON.stringify(parent?.handedOffTo ?? null));
+    check("stopOld 后旧行保持 live:false + handedOffTo 血缘", parent?.live === false && parent?.handedOffTo === childId, JSON.stringify({ live: parent?.live, handedOffTo: parent?.handedOffTo }));
+    const liveAfter = await api("GET", "/v1/sessions?live=1");
+    check("stopOld 后 /v1/sessions?live=1 不含旧会话", !liveAfter.body?.sessions?.some((r) => r.id === OLD), JSON.stringify(liveAfter.body?.sessions?.map((r) => r.id) ?? null));
     const detail = await api("GET", `/v1/sessions/${OLD}`);
     check("GET /v1/sessions/:id 也回 handedOffTo", detail.body?.handedOffTo === childId, JSON.stringify(detail.body?.handedOffTo ?? null));
 

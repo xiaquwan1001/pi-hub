@@ -5,7 +5,7 @@ import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
-import { PREVIEW_MAX, projectMessageBlocks, readFilePreview } from "./sessions-index.mjs";
+import { PREVIEW_MAX, countersFromMessages, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
 
@@ -268,6 +268,9 @@ export class LiveSession {
     this.sessionFile = resolveSessionFile(this.cwd, state.sessionFile ?? this.sessionFile);
     // 续会话：pi 不会重放首条用户消息，从会话文件头部补一份（列表标题用，只读不写）。
     this.adoptFirstUserText();
+    // 顺序三元组计数按活动路径种入（dispatch-r12 U6）：否则每次 spawn 从 0 起，
+    // 续会话/换叶后的 live key（L<turn>:<msg>）与 `/history` 的 key 撞号或整体错位。
+    this.adoptCounters();
     this.state = {
       ...this.state,
       status: "idle",
@@ -503,6 +506,37 @@ export class LiveSession {
     if (!preview) return false;
     this.firstUserText = preview;
     return true;
+  }
+
+  /**
+   * 按活动路径种入顺序三元组计数（`turnIndex`/`messageIndex`）：spawn/resume 时数会话文件的活动路径
+   * （`readHistory` 已按树活动路径取好；与 `/history` 的 `messagesFromRecords` 同一把尺 `countersFromMessages`）。
+   * 新会话 / 文件还没落盘 / 空文件 ⇒ 计数保持 0。
+   * @param {string|null} [file]
+   * @returns {boolean} 是否真读到了活动路径（false = 计数未动）
+   */
+  adoptCounters(file = this.sessionFile) {
+    if (!file) return false;
+    const messages = readHistory(file);
+    if (!messages.length) return false;
+    const counters = countersFromMessages(messages);
+    this.turnIndex = counters.turnIndex;
+    this.messageIndex = counters.messageIndex;
+    return true;
+  }
+
+  /**
+   * 换叶（`/tree` 回滚）后让环形回放窗口失效（dispatch-r12 U6）：换叶只改 pi 内存 leaf、不 emit 事件，
+   * 换叶前旧分支的事件已堆在 ring 里 —— 页面刷新/重连（`since=0`）整段回放 = 旧分支消息重新出现在底部。
+   * 这里丢掉旧窗口（换叶前的帧永不再回放），并按调用方给的活动路径读数重算顺序三元组计数；
+   * `seq` 不重置（客户端游标/去重语义不变；空窗口下 `since=0` 回放为空，游标落后于空窗口时走既有 gap 帧）。
+   * 不新增 SSE 帧类型：新事件类型需先在 `pi-hub-protocol` 的 events 声明（协议门），不在本次范围内。
+   * @param {{turnIndex?:number, messageIndex?:number}} [counters] 活动路径重算后的计数（缺就不改）
+   */
+  resetRing({ turnIndex, messageIndex } = {}) {
+    this.ring = [];
+    if (Number.isFinite(turnIndex)) this.turnIndex = turnIndex;
+    if (Number.isFinite(messageIndex)) this.messageIndex = messageIndex;
   }
 
   touch() {

@@ -97,9 +97,9 @@ check("P4 刷新键仍在抽屉里且 id/aria-label/title 一字未改（app.js 
 check("P4 全页只有一颗 `#btn-refresh`", (html.match(/id="btn-refresh"/g) ?? []).length === 1);
 check("P4 搜索框仍吃满抽屉头（`.drawer-head input { flex: 1; min-width: 0 }`）",
   /\.drawer-head input\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0/.test(css));
-check("P4 排序行是 flex 行、排序键 `flex: 1 1 auto; min-width: 0`（刷新键贴右不挤）",
+check("P4/§1.2d 排序行是 flex 行、排序键定宽图标（刷新键贴右不挤）",
   /\.workspace-sort-row\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center/.test(css) &&
-    /\.workspace-sort-row \.sort-btn\s*\{[^}]*flex:\s*1 1 auto[^}]*min-width:\s*0/.test(css));
+    /\.workspace-sort-row \.sort-btn\s*\{[^}]*flex:\s*none[^}]*width:\s*30px/.test(css));
 check("P4 刷新键选择器前缀改到排序行（旧前缀清零）",
   /\.workspace-sort-row \.drawer-refresh\s*\{/.test(css) &&
     !/\.drawer-head \.drawer-refresh/.test(css));

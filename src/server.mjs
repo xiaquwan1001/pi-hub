@@ -4,14 +4,38 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { AGENT_DIR, AUTH_DISABLED, CONFIG_DIR, HEARTBEAT_MS, HOME, HOST, IDLE_MS, PI_BIN, PORT, SESSIONS_DIR, UPLOAD_DIR, ensureToken, readToken } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import {
+  AGENT_DIR,
+  AUTH_DISABLED,
+  CONFIG_DIR,
+  HEARTBEAT_MS,
+  HOME,
+  HOST,
+  IDLE_MS,
+  OFF_IDLE_MS,
+  PARKED_GRACE_MS,
+  PI_BIN,
+  PORT,
+  SESSIONS_DIR,
+  STALE_ACTIVE_MS,
+  UPLOAD_DIR,
+  ensureToken,
+  readToken,
+} from "./config.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, countersFromMessages, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
-import { AUTO_STATUS, autoStatus, isRowParked } from "./auto-status.mjs";
+import { AUTO_STATUS, LIVENESS, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
 import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
+import {
+  INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
+  isInactive as isSessionInactive,
+  readInactiveState as readSessionInactiveState,
+  setInactive as setSessionInactiveState,
+  writeInactiveState as writeSessionInactiveState,
+} from "./session-inactive.mjs";
 import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
@@ -44,7 +68,7 @@ import {
 } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
-import { hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
+import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
@@ -912,16 +936,31 @@ function normalizeSessionCwd(raw) {
  * 结果全局按 `updatedAt` 降序（同 timestamp 用 id 兜底，见 `sortSessionRows`）：
  * 主机侧新建/刚活动的会话必须能把位置顶到前面，不能靠「live 行前插」这种偶然顺序。
  */
-function mergedSessions(registry, { limit, before, hideEmpty = false, query = null, cwd = "" } = {}) {
+function mergedSessions(
+  registry,
+  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null } = {},
+) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
+  /** live 行的判活状态：优先用 server 注入的同一口径（含 autoStatusImpl），缺省按本模块口径算。 */
+  const resolveLiveness = (snap, sessionObj = null) =>
+    typeof liveLiveness === "function"
+      ? liveLiveness(snap, sessionObj)
+      : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj), parked: isRowParked({ ...snap, live: true }) });
   // 全量扫描：total/truncated 需要全局计数，且 `before` 游标翻到底时不能被 MAX_SESSIONS_LIMIT 卡住
   // （验收夹具就是 1200 条会话，翻到第 1 条必须能扫过 1000）。limit 只在最后切片时生效。
   const diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
   const rows = diskRows.map((entry) => {
     const session = live.get(entry.id);
+    const liveObj = session ? registry.live?.get?.(entry.id) ?? null : null;
+    const liveness = session
+      ? resolveLiveness(
+          { id: entry.id, pid: session.pid ?? null, cwd: entry.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting },
+          liveObj,
+        )
+      : null;
     return {
       id: entry.id,
       name: session?.name ?? entry.name,
@@ -933,12 +972,12 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
       createdAt: entry.createdAt,
       live: Boolean(session),
       status: session?.status ?? null,
+      // 只增字段：会话级不活跃标记（普通行与 live 行都有；缺省 false）。
+      inactive: inactiveIds instanceof Set ? inactiveIds.has(entry.id) : false,
       // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
       // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
-      // parked（pi-auto 联动，只增）：keepAlive / pending timer / 未结单 bg ⇒ 不可空闲回收。
-      ...(session
-        ? { pid: session.pid ?? null, parked: isRowParked({ id: entry.id, pid: session.pid, cwd: entry.cwd, live: true }) }
-        : {}),
+      // parked（pi-auto 联动，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
+      ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness } : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）
       ...lineageFields(entry.id),
@@ -952,7 +991,12 @@ function mergedSessions(registry, { limit, before, hideEmpty = false, query = nu
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: isRowParked({ id, pid: session.pid, cwd: session.cwd, live: true }), lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    const liveObj = registry.live?.get?.(id) ?? null;
+    const liveness = resolveLiveness(
+      { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting },
+      liveObj,
+    );
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -1370,6 +1414,16 @@ async function navigateSessionTree(session, entryId) {
     err.hint = "换叶未生效（leafId 与目标 user 消息的 parentId 不一致）：请刷新 /history 确认当前活动分支后重试，或改用 /fork <entryId> 显式新建分支";
     throw err;
   }
+  // 换叶后的两件收尾（dispatch-r12 U6 根治）：
+  //   ① 回放窗口失效：换叶只改 pi 内存 leaf、不 emit 事件 ⇒ 旧分支的事件全留在 ring 里，
+  //      页面刷新/重连（`since=0`）整段回放，旧分支消息重新出现在列表底部。`resetRing` 丢掉旧窗口
+  //      （换叶前的帧不再回放；`seq` 仍单调，不新增 SSE 帧类型——新事件需先在协议仓 events 声明）。
+  //   ② 三元组计数按活动路径重算（与 `/history` 同一把尺 `countersFromMessages`）：否则 live key
+  //      （`L<turn>:<msg>`）与历史 key 撞号/错位（下一条新消息的 turnIndex 接着旧分支数）。
+  // 假会话（既有单测的 FakeSession）没有 `resetRing`：按可选调用降级，不编造 ring 行为。
+  if (typeof session.resetRing === "function") {
+    session.resetRing(countersFromMessages(activeHistoryMessages(after?.entries, leafId)));
+  }
   invalidateHistoryTreeCache(session);
   return {
     entryId,
@@ -1457,10 +1511,44 @@ function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
  *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
  *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
  */
-export function createHubServer({ fetchJson, pruneUploads = false, admin: adminOptions = {}, autoStatusImpl = autoStatus } = {}) {
+export function createHubServer({
+  fetchJson,
+  pruneUploads = false,
+  admin: adminOptions = {},
+  autoStatusImpl = autoStatus,
+  livenessScanMs = 2000,
+  idleMs = IDLE_MS,
+  offIdleMs = OFF_IDLE_MS,
+  parkedGraceMs = PARKED_GRACE_MS,
+  staleActiveMs = STALE_ACTIVE_MS,
+  reaperIntervalMs = 60000,
+} = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
+  /** 会话不活跃标记文件（与 workspaces-inactive.json 同目录；dispatch-r12 §1.1）。 */
+  const sessionInactiveStateFile = path.join(CONFIG_DIR, SESSIONS_INACTIVE_FILE);
+  const readSessionInactiveIds = () => new Set(readSessionInactiveState(sessionInactiveStateFile).inactive.keys());
+  /** 设置/清除会话不活跃标记；清除时没标记就不写盘（幂等无副作用）。 */
+  const writeSessionInactive = (id, inactive) => {
+    const state = readSessionInactiveState(sessionInactiveStateFile);
+    if (inactive === false && !isSessionInactive(state, id)) return;
+    writeSessionInactiveState(sessionInactiveStateFile, setSessionInactiveState(state, id, inactive, Date.now()));
+  };
   /** 本实例统一的 parked 判据（pi-auto 联动；测试可注入假 contract，缺省走真实 autoStatus）。 */
   const rowParked = (row, now = Date.now()) => isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl);
+  /** 判活三态（dispatch-r12 §1.2）：active 优先；非 active 才按 contract parked 判 parked，否则 inactive。 */
+  const livenessFor = (snap, sessionObj = null) => {
+    const active = workingStateOf(snap) || workingStateOf(sessionObj);
+    if (active) return LIVENESS.active;
+    const id = snap?.id ?? sessionObj?.id;
+    // dispatch-r12 §1.2c：已交棒出去（handedOffTo 存在）的旧会话非 active ⇒ 强制 inactive（不得显示待唤醒）。
+    if (id && handedOffTo(id)) return LIVENESS.inactive;
+    const parked = rowParked({
+      id,
+      pid: snap?.pid ?? sessionObj?.pid ?? null,
+      cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
+    });
+    return livenessOf({ active: false, parked });
+  };
   /**
    * 已连接的 SSE 写入口（`/v1/sessions/:id/events`）。
    * `session.emit` 只给该会话自己的订阅者；新会话出现时必须广播给**所有**连着的客户端，
@@ -1468,33 +1556,46 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    * @type {Set<(frame: string) => void>}
    */
   const newSessionClients = new Set();
+  /** 取 registry 里的真会话对象（为了读 activeTools / state；快照里没有 activeTools）。 */
+  const sessionObjectFor = (id) => (registry.live instanceof Map ? registry.live.get(id) ?? null : null);
   /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。 */
-  const liveRowOfSnapshot = (snap) => ({
-    id: snap.id,
-    cwd: snap.cwd ?? "",
-    live: true,
-    status: snap.status ?? null,
-    lastStatus: rowLastStatus(snap, null),
-    isStreaming: Boolean(snap.isStreaming),
-    isCompacting: Boolean(snap.isCompacting),
-    parked: rowParked({ id: snap.id, pid: snap.pid, cwd: snap.cwd }),
-    updatedAt: snap.lastActivity ?? null,
-  });
+  const liveRowOfSnapshot = (snap) => {
+    const liveness = livenessFor(snap, sessionObjectFor(snap.id));
+    return {
+      id: snap.id,
+      cwd: snap.cwd ?? "",
+      live: true,
+      status: snap.status ?? null,
+      lastStatus: rowLastStatus(snap, null),
+      isStreaming: Boolean(snap.isStreaming),
+      isCompacting: Boolean(snap.isCompacting),
+      parked: liveness === LIVENESS.parked,
+      liveness,
+      updatedAt: snap.lastActivity ?? null,
+    };
+  };
   const liveRowsSnapshot = () => registry.list().map(liveRowOfSnapshot);
-  // 存活会话状态变化（additive 全局 SSE：session_live）；registry 在下面构造，回调延迟执行。
-  const onRegistryLiveEvent = (ev) => {
+  /** 最近一次已广播的 liveness（对账扫描只看变化，避免每 2 s 刷屏）。 */
+  const lastLiveLiveness = new Map();
+  /** 广播一帧 session_live（status 事件与 liveness 对账扫描共用同一份构造/广播口径）。 */
+  const broadcastSessionLive = (ev) => {
+    const live = ev.live !== false;
+    const liveness = live ? ev.liveness ?? livenessFor(ev, sessionObjectFor(ev.id)) : LIVENESS.inactive;
+    if (live) lastLiveLiveness.set(ev.id, liveness);
+    else lastLiveLiveness.delete(ev.id);
     const payload = {
       type: "session_live",
       id: ev.id,
       cwd: ev.cwd ?? "",
-      live: ev.live !== false,
+      live,
       status: ev.status ?? null,
-      lastStatus: ev.live === false ? "done" : rowLastStatus(ev, null),
+      lastStatus: live ? rowLastStatus(ev, null) : "done",
       isStreaming: Boolean(ev.isStreaming),
       isCompacting: Boolean(ev.isCompacting),
-      parked: ev.live === false ? false : rowParked({ id: ev.id, pid: ev.pid, cwd: ev.cwd }),
+      parked: live && liveness === LIVENESS.parked,
+      liveness,
       updatedAt: ev.updatedAt ?? new Date().toISOString(),
-      ...(ev.live === false ? { reason: ev.reason ?? "stop" } : {}),
+      ...(live ? {} : { reason: ev.reason ?? "stop" }),
       ts: Date.now(),
     };
     const frame = `data: ${JSON.stringify(payload)}\n\n`;
@@ -1506,12 +1607,56 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       }
     }
   };
+  // 存活会话状态变化（additive 全局 SSE：session_live）；registry 在下面构造，回调延迟执行。
+  const onRegistryLiveEvent = (ev) => {
+    broadcastSessionLive(ev);
+  };
   const registry = new Registry({
     log,
     onLiveEvent: onRegistryLiveEvent,
     // pi-auto 联动（判活）：contract 不可用/身份不符 ⇒ isRowParked 恒 false（fail-open 回到现状）。
     isParked: (row) => rowParked(row),
+    // dispatch-r12 §1.2c：回收判据要读 pi-auto 明细（keepAlive / pendingTimers / pendingBg / idleDueAt / nextWakeAt）。
+    autoDetail: (row) => rowAutoDetail(row, Date.now(), autoStatusImpl),
+    offIdleMs,
+    parkedGraceMs,
+    staleActiveMs,
   });
+  /** 判活对账扫描：auto 状态文件（auto_switch off / bg 完成 / timer 增删）变化不一定伴随 pi RPC status 事件。 */
+  const scanLiveness = () => {
+    const changed = [];
+    for (const [id, session] of registry.live) {
+      if (session?.closed) continue;
+      const snap = typeof session?.snapshot === "function" ? session.snapshot() : session;
+      const liveness = livenessFor({ ...snap, id: snap?.id ?? id }, session);
+      if (lastLiveLiveness.get(id) === liveness) continue;
+      broadcastSessionLive({
+        id,
+        cwd: snap?.cwd ?? session?.cwd ?? "",
+        live: true,
+        status: snap?.status ?? null,
+        isStreaming: snap?.isStreaming,
+        isCompacting: snap?.isCompacting,
+        pid: snap?.pid ?? session?.pid ?? null,
+        updatedAt: snap?.lastActivity ?? null,
+        liveness,
+      });
+      changed.push(id);
+    }
+    for (const id of [...lastLiveLiveness.keys()]) if (!registry.live.has(id)) lastLiveLiveness.delete(id);
+    return changed;
+  };
+  const livenessTimer =
+    Number(livenessScanMs) > 0
+      ? setInterval(() => {
+          try {
+            scanLiveness();
+          } catch (err) {
+            log("liveness scan error", err?.message ?? String(err));
+          }
+        }, Number(livenessScanMs))
+      : null;
+  livenessTimer?.unref?.();
 
   /**
    * 广播一条新会话（`{type:"session_added", session, reason}`）。
@@ -1522,7 +1667,9 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
    */
   const broadcastSessionAdded = (id, reason) => {
     if (!id) return;
-    const row = mergedSessions(registry).sessions.find((r) => r.id === id) ?? { id, lineage: lineageFor(id) };
+    const row =
+      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj) }).sessions.find((r) => r.id === id) ??
+      { id, inactive: false, lineage: lineageFor(id) };
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
     const payload = { type: "session_added", session: row, lineage: row.lineage, parentSessionId: piParentOf(id), reason };
     const frame = `data: ${JSON.stringify(payload)}\n\n`;
@@ -1672,7 +1819,15 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
   // pi 版本可见性（PLAN 约束 5）：后台探测一次并每 10 min 刷新，`/v1/health` 读快照。
   // 不 await：pi 挂死时 health 不能跟着挂；拿不到版本就只是字段为 null。
   startPiVersionRefresh(PI_BIN);
-  const reaper = setInterval(() => registry.reap(IDLE_MS), 60000);
+  // 周期回收（dispatch-r12 §1.2c：保留 60s 周期器，并覆盖显式 off / dead-idle / stale parked / 生成中超时）。
+  const reaper = setInterval(() => {
+    try {
+      registry.reap(idleMs);
+      registry.reapStaleActive({ staleActiveMs });
+    } catch (err) {
+      log("reaper error", err?.message ?? String(err));
+    }
+  }, reaperIntervalMs);
   reaper.unref();
 
   /** 进程启动时间（`/v1/health.startedAt`；客户端靠它算「重启成功了没」/运行时长）。 */
@@ -1703,6 +1858,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     setTimeout(() => {
       try {
         clearInterval(reaper);
+        if (livenessTimer) clearInterval(livenessTimer);
         registry.closeAll();
         server.close();
         server.closeAllConnections();
@@ -1991,6 +2147,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           assetsAtBoot,
           assetsNow: webAssetsVersion,
         });
+        const liveByLiveness = { active: 0, parked: 0, inactive: 0 };
+        for (const row of registry.list()) {
+          const lv = livenessFor(row, sessionObjectFor(row.id));
+          if (Object.prototype.hasOwnProperty.call(liveByLiveness, lv)) liveByLiveness[lv] += 1;
+        }
         return json(res, 200, {
           ok: true,
           // 协议契约的版本（`protocol/endpoints.json`）：客户端据此判断能不能用某批字段/事件；
@@ -2004,11 +2165,13 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
           webAssetsSkew: skew.webAssetsSkew,
           liveSessions: registry.list().length,
           // 只增（pi-auto 联动诊断）：parked 会话数 + contract 可用性（ok / resolve-failed / api-mismatch）
-          parkedLive: registry.list().filter((row) => rowParked(row)).length,
+          parkedLive: liveByLiveness.parked,
+          // 只增（dispatch-r12 §1.2）：三态判活计数（active 干活中 / parked 待唤醒 / inactive 可回收）。
+          liveByLiveness,
           autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
           // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
           liveLimit: resolveMaxLive(),
-          idleMs: IDLE_MS,
+          idleMs,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
           // 写保护 = owner 指针（`pi-session-integrity`）；键名与字符串值域保留，老客户端不受影响。
@@ -2137,7 +2300,11 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
       // 为什么单开一支：合并列表按 updatedAt 降序且只给 200 行窗口，live 但 idle 久的会话
       // 会被挤出窗口，`pi-hub boot` 靠它判「这个 cwd 已经有活会话」就不可靠。
       if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
-        const live = registry.list().map((row) => ({ ...row, parked: rowParked(row) }));
+        const inactiveIds = readSessionInactiveIds();
+        const live = registry.list().map((row) => {
+          const liveness = livenessFor(row, sessionObjectFor(row.id));
+          return { ...row, parked: liveness === LIVENESS.parked, liveness, inactive: inactiveIds.has(row.id) };
+        });
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }
 
@@ -2159,7 +2326,15 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         const hideEmpty = isTruthyParam(url.searchParams.get("hide_empty"));
         const query = normalizeSessionQuery(url.searchParams.get("q"));
         const cwd = normalizeSessionCwd(url.searchParams.get("cwd"));
-        const page = mergedSessions(registry, { limit, before: url.searchParams.get("before"), hideEmpty, query, cwd });
+        const page = mergedSessions(registry, {
+          limit,
+          before: url.searchParams.get("before"),
+          hideEmpty,
+          query,
+          cwd,
+          inactiveIds: readSessionInactiveIds(),
+          liveLiveness: (snap, obj) => livenessFor(snap, obj),
+        });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
 
@@ -2350,6 +2525,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
         // 新会话还没有落盘（首轮未写）或刚落盘不到 3 s：让扫描下次真读盘，别的客户端刷新才看得见。
         if (!entry) invalidateSessionScan();
         if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
+        // 显式打开/续会话（带 id）成功 ⇒ 清掉会话不活跃标记（dispatch-r12 §1.1）。
+        if (resumeId) writeSessionInactive(resumeId, false);
         return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
       }
 
@@ -2763,6 +2940,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             // 删完再失效：紧接着的 GET /v1/sessions、/v1/workspaces（客户端删后必刷）必须读到真相，
             // 不许回放删除前的 3 s 快照（否则网页抽屉把死行原样画回来，只能等缓存过期 + F5）。
             invalidateSessionScan();
+            // 真删除成功 ⇒ 清掉会话不活跃标记（会话已不存在，别留幽灵标记）。
+            writeSessionInactive(sessionId, false);
             // 广播放在 return 之前、失效之后：其它客户端的抽屉据此摘行（file:false 也发 ——
             // 磁盘上本来就没有这条，客户端一样该把死行去掉）。
             broadcastSessionDeleted(sessionId);
@@ -2827,6 +3006,35 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
             },
           });
           return json(res, 200, result);
+        }
+
+        // POST /v1/sessions/:id/inactive  {inactive:boolean} —— 会话「不活跃」标记（dispatch-r12 §1.1）
+        // inactive:true 写标记并停该会话 live 进程（与 DELETE 不带 delete=1 同一 stop 路径：只 stop
+        // 不删文件、不发 session_deleted）；inactive:false 删标记（幂等，不 spawn）。
+        if (method === "POST" && leaf === "inactive") {
+          const rawBody = await readJsonBody(req);
+          const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
+          if (typeof body.inactive !== "boolean") {
+            throw new HttpError(400, "inactive must be a boolean", "invalid_inactive");
+          }
+          const live = registry.get(sessionId);
+          // 「已知会话」= live / 磁盘会话库 / 指针兜底；已带标记的会话也算已知（inactive:true 幂等 ——
+          // 只活在内存、被停掉后没有文件的会话再标一次应回 200 stopped=0，而不是 404）。
+          const alreadyMarked = isSessionInactive(readSessionInactiveState(sessionInactiveStateFile), sessionId);
+          const known = Boolean(live || alreadyMarked || findSession(sessionId) || findSessionFileById(sessionId));
+          if (!known) throw new HttpError(404, `unknown session ${sessionId}`, "session_not_found");
+          writeSessionInactive(sessionId, body.inactive);
+          let stopped = 0;
+          if (body.inactive && live) {
+            try {
+              live.stop("stopped");
+              stopped = 1;
+            } catch (err) {
+              log("session inactive stop error", sessionId, err?.message ?? String(err));
+            }
+          }
+          log("session", body.inactive ? "inactive" : "active", sessionId, `stopped=${stopped}`);
+          return json(res, 200, { ok: true, id: sessionId, inactive: body.inactive, stopped });
         }
 
         // POST /v1/sessions/:id/lease  只续活动时间，绝不 spawn（手机前台服务保活用）
@@ -3089,6 +3297,8 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     token,
     /** 管理面（重启 / 自更新 / 恢复）；bin 启动成功后用它 markReady。 */
     admin,
+    /** 判活对账扫描（默认 ~2s；测试可直接调用一次，或传 livenessScanMs:0 关掉定时器）。 */
+    scanLiveness,
     /** 进程启动时间（banner / 测试读它，避免各自 new Date()）。 */
     startedAt,
     /** 实际使用的写保护来源（banner / 测试读它，避免每处各自重新解析）：恒 "owner"。 */
@@ -3117,6 +3327,7 @@ export function createHubServer({ fetchJson, pruneUploads = false, admin: adminO
     },
     close() {
       clearInterval(reaper);
+      if (livenessTimer) clearInterval(livenessTimer);
       registry.closeAll();
       return new Promise((resolve) => {
         server.close(() => resolve());

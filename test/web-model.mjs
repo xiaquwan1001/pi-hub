@@ -170,6 +170,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SELFTEST = process.argv.includes("--selftest");
+/**
+ * selftest 把 model-view.js / state.js 的改坏副本单拷进临时目录 import 时，
+ * 它们现在 import `./protocol-path.js`（端点路径生成契约表，v0.57.1 endpointPath 重构）⇒
+ * 副本目录里必须带上它和它的数据源 `protocol.generated.js`，否则解析失败（ERR_MODULE_NOT_FOUND）。
+ */
+const stageEndpointDeps = (dir) => {
+  for (const dep of ["protocol-path.js", "protocol.generated.js"]) {
+    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
+  }
+};
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -1372,6 +1382,7 @@ if (SELFTEST) {
     console.log("FAIL SELFTEST 未能替换 turnGroupAuto 的实现（源码形状变了？）");
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pgturn-"));
+    stageEndpointDeps(dir);
     const file = path.join(dir, "model-view.old.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
@@ -1399,6 +1410,7 @@ if (SELFTEST) {
     console.log("FAIL SELFTEST2 未能替换 turnGroupAuto 的解构（源码形状变了？）");
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pgturn-null-"));
+    stageEndpointDeps(dir);
     const file = path.join(dir, "model-view.null.mjs");
     fs.writeFileSync(file, throwSrc);
     const mod = await import(pathToFileURL(file).href);
@@ -1763,6 +1775,7 @@ if (SELFTEST) {
     failures++;
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wj-model-"));
+    stageEndpointDeps(dir);
     const file = path.join(dir, "model-view.old.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
@@ -2304,6 +2317,7 @@ if (SELFTEST) {
     console.log("FAIL SELFTEST 未能替换 dequeuePlan 的拼接表达式（源码形状变了？）");
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "w4-dequeue-"));
+    stageEndpointDeps(dir);
     const file = path.join(dir, "state.bad.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
@@ -2342,6 +2356,7 @@ if (SELFTEST) {
     console.log("FAIL SELFTEST 未能替换 searchClearVisible（源码形状变了？）");
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "search-clear-model-"));
+    stageEndpointDeps(dir);
     const file = path.join(dir, "model-view.old.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
@@ -2495,6 +2510,7 @@ qRestoreChecks({
 if (SELFTEST) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-t-"));
   try {
+    stageEndpointDeps(dir);
     fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js")));
     const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-blocks.js"), "utf8");
     const mutated = src.replace(/export function mergeStreamText\(historyText, replayText\) \{[\s\S]*?\n\}\n/, 'export function mergeStreamText(historyText, replayText) {\n  return String(replayText ?? "");\n}\n');
@@ -2523,6 +2539,7 @@ if (SELFTEST) {
   } else {
     const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-q-"));
     try {
+      stageEndpointDeps(dir2);
       const file = path.join(dir2, "state.bad.mjs");
       fs.writeFileSync(file, mutState);
       const mod = await import(pathToFileURL(file).href);

@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, projectMessageBlocks, readHistory } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 
@@ -173,6 +173,8 @@ export class AttachedSession {
       model: this.model,
       messageCount: 0,
     };
+    /** 最后一条树记录（肉眼可见的 leaf）：下一记录的 `parentId` 不等于它就说明桌面端换叶了（见 `#noteTreeRecord`）。 */
+    this.treeLeafId = null;
     /** tail 游标：`consumed` = 已解析到的字节偏移（含 `partial`），`ino` = 上次看到的 inode。 */
     this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
     this.lastGrowthAt = 0;
@@ -225,6 +227,7 @@ export class AttachedSession {
     // 起点对齐到当前文件尾：打开会话不能把整份历史当成「刚发生」重放（客户端会看到一串重复气泡）。
     const stat = fs.statSync(this.sessionFile);
     this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
+    this.treeLeafId = lastTreeLeafId(this.sessionFile);
     this.ready = true;
     this.emit({ type: "ready", session: this.snapshot() });
     this.#scheduleTail();
@@ -319,6 +322,7 @@ export class AttachedSession {
       // 文件被替换/截断（桌面 fork/压缩后重写）：静默重同步，不补发历史（否则同一句话两个气泡）。
       this.log("attach resync", this.id, `ino=${stat.ino} size=${stat.size}`);
       this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
+      this.treeLeafId = lastTreeLeafId(this.sessionFile);
       this.#refreshProjection({ resynced: true });
       return;
     }
@@ -361,6 +365,7 @@ export class AttachedSession {
       } catch {
         continue; // 半行/坏行丢弃（与 readHistory 同口径）
       }
+      this.#noteTreeRecord(rec);
       this.#emitRecord(rec);
     }
     // 这批记录解析完：按尾部语义对齐状态（刚落进终态 assistant ⇒ 立即收口，不再等静默计时）。
@@ -419,6 +424,45 @@ export class AttachedSession {
   }
 
   /**
+   * 树换叶感知（dispatch-r12 U6 attach 侧）：会话文件是 append-only 的树，正常追加的新记录 `parentId`
+   * 必然等于上一条记录的 `id`（`treeLeafId`）；不等 ⇒ 桌面端做完 `/tree` 后在新分支上追加（旧分支的
+   * 事件已经发进 ring，重连 `since=0` 会整段回放 = 旧分支消息重新出现在底部）。此时让 ring 失效并按
+   * 活动路径重算三元组（活动路径 = 这条记录的 `parentId` 沿父链回溯，与 `/history` 同一把尺
+   * `activeHistoryMessages`；不含这条记录本身 —— 它随后的 `#emitRecord` 会自己推进计数）。
+   * 没有 `parentId` 的旧格式 / `session` 头记录不参与（保持线性旧行为，不编造树）。
+   */
+  #noteTreeRecord(rec) {
+    if (!rec || rec.type === "session") return;
+    if (typeof rec.id !== "string" || !rec.id) return;
+    const prev = this.treeLeafId;
+    this.treeLeafId = rec.id;
+    if (!Object.prototype.hasOwnProperty.call(rec, "parentId") || !prev) return;
+    const parentId = typeof rec.parentId === "string" && rec.parentId ? rec.parentId : null;
+    if (parentId === prev) return;
+    const counters = countersFromMessages(activeHistoryMessages(readSessionRecords(this.sessionFile), parentId));
+    this.log("attach tree switched", this.id, `leaf ${prev} → ${rec.id} (parentId=${parentId ?? "null"})`);
+    this.resetRing(counters);
+  }
+
+  /**
+   * 与 `LiveSession.resetRing` 同口径：丢掉换叶前的回放窗口（旧分支帧不再回放，`since=0` 回放为空），
+   * 并按活动路径重算三元组计数；`seq` 仍单调，不新增 SSE 帧类型。
+   * @param {{turnIndex?:number, messageIndex?:number}} [counters]
+   */
+  resetRing({ turnIndex, messageIndex } = {}) {
+    this.ring = [];
+    if (Number.isFinite(turnIndex)) this.turnIndex = turnIndex;
+    if (Number.isFinite(messageIndex)) this.messageIndex = messageIndex;
+  }
+
+  /** 三元组计数按唯一口径推进一条消息（`advanceCounters`）。 */
+  #bumpCounters(role) {
+    const next = advanceCounters(this, role);
+    this.turnIndex = next.turnIndex;
+    this.messageIndex = next.messageIndex;
+  }
+
+  /**
    * 一条落盘记录 → hub 事件。
    * `user` 记录**要**发 `user_message`（attach = 桌面写者、hub 只读跟随，任何在桌面侧落盘的用户消息
    * ——TUI 手敲 / pi-auto 轻推 / 信箱投递 / handoff kickoff——都必须进 SSE，否则不刷新就看不见）。
@@ -436,7 +480,7 @@ export class AttachedSession {
     this.#applyMessageState(m, { live: true });
     const ts = m.timestamp ? new Date(m.timestamp).toISOString() : rec.timestamp ?? new Date().toISOString();
     if (m.role === "user") {
-      this.turnIndex += 1;
+      this.#bumpCounters("user");
       this.state.messageCount += 1;
       // 正文与 `assistant_message` 同一口径（`textOf`：字符串 content 或 text 块拼接）；
       // 图片/附件只有路径文本，没有二进制通道。
@@ -445,7 +489,7 @@ export class AttachedSession {
     }
     if (m.role === "assistant") {
       this.state.messageCount += 1;
-      this.messageIndex += 1;
+      this.#bumpCounters("assistant");
       const messageIndex = this.messageIndex;
       const turnIndex = Math.max(1, this.turnIndex);
       // jsonl 的 `content[]` 下标就是 blockIndex（与 spawn 路径同一个投影函数）。
@@ -713,6 +757,7 @@ export class AttachedSession {
     this.state.sessionFile = this.sessionFile;
     this.state.sessionName = this.name;
     this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
+    this.treeLeafId = null;
     return oldId;
   }
 

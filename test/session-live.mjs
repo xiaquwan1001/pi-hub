@@ -221,8 +221,8 @@ s1.emit({ type: "status", status: "thinking" });
 const delta = await sse.next((e) => e.type === "session_live" && e.id === "s1");
 check("status 变化广播 session_live delta", Boolean(delta));
 check(
-  "delta 字段齐（thinking / lastStatus=running / isStreaming=true）",
-  delta?.event?.status === "thinking" && delta?.event?.lastStatus === "running" && delta?.event?.isStreaming === true && delta?.event?.cwd === "/w/proj" && delta?.event?.live === true && delta?.event?.parked === true,
+  "delta 字段齐（thinking / lastStatus=running / isStreaming=true；active 干活中 parked=false + liveness=active）",
+  delta?.event?.status === "thinking" && delta?.event?.lastStatus === "running" && delta?.event?.isStreaming === true && delta?.event?.cwd === "/w/proj" && delta?.event?.live === true && delta?.event?.parked === false && delta?.event?.liveness === "active",
   JSON.stringify(delta?.event ?? null),
 );
 check("delta 无 id: 行（不占会话 seq）", Boolean(delta) && !/^id:/m.test(delta.raw));

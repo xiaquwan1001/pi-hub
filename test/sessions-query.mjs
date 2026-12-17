@@ -111,7 +111,8 @@ try {
     check("无 q：200", plain.status === 200, `status=${plain.status}`);
     check("无 q：响应顶层只有 sessions/total/truncated（没有新增字段）", JSON.stringify(Object.keys(plain.body)) === JSON.stringify(["sessions", "total", "truncated"]), Object.keys(plain.body).join(","));
     const rowKeys = Object.keys(plain.body.sessions[0] ?? {}).sort();
-    const wantRowKeys = ["createdAt", "cwd", "empty", "id", "lastStatus", "lineage", "live", "model", "name", "preview", "status", "updatedAt"].sort();
+    // dispatch-r12：普通行只增 inactive（会话不活跃标记，缺省 false）——字段面仍无其它新增。
+    const wantRowKeys = ["createdAt", "cwd", "empty", "id", "inactive", "lastStatus", "lineage", "live", "model", "name", "preview", "status", "updatedAt"].sort();
     check("无 q：行字段面与改动前一致", JSON.stringify(rowKeys) === JSON.stringify(wantRowKeys), rowKeys.join(","));
     check(`无 q：total=${TOTAL}（全量，不受 q 影响）`, plain.body.total === TOTAL, `total=${plain.body.total}`);
     check("无 q：默认窗口仍是 200 行 / truncated=true", plain.body.sessions.length === 200 && plain.body.truncated === true, `rows=${plain.body.sessions.length} truncated=${plain.body.truncated}`);

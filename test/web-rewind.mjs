@@ -1,37 +1,37 @@
 #!/usr/bin/env node
 /**
- * 「回滚到此处编辑」写时生效（web-fix-r2 lane L-REWIND，RESEARCH §5.2 方案 A）的回归门。
- * hub-rewind-tree-r1：回滚语义改为**同会话原地换叶**（不再 fork 新会话）。
+ * 「回滚编辑」行内编辑（dispatch-r12 §1.2e）的回归门。
  *
- * 用户诉求（2026-12-15）：点「回滚到此处编辑」**不该立刻回滚** —— 旧实现点一下就已经 `POST /fork`
- * 并切走当前会话（视图跳走 = 体感丢进度）。新口径：
- *   点一下 ⇒ 只置 `state.pendingRewind` + 原文回填 `#prompt` + 出一条可取消 chip（`#rewind-chip`）；
- *   发送时 ⇒ 先 `POST /v1/sessions/:id/command {text:"/tree <entryId>"}`（同会话换叶，不换 session id），
- *              成功后刷新当前会话历史（旧分支内容从视图消失），再在**同一会话**发编辑后的文本。
+ * 用户诉求（2026-12-16 23:00 截图）：用户消息旁 ✎（title「修改」）与回答尾部「回滚」/「撤回本轮」
+ * 统一进入**行内编辑**：
+ *   点一下 ⇒ 原地把该条用户气泡变成编辑框（预填原文本），右侧 📎 附件图标 /「取消」/「发送」；
+ *            **不发任何请求**，不动底部 composer 草稿，不再有 #rewind-chip；
+ *   取消   ⇒ 恢复原气泡（不发请求）；
+ *   发送   ⇒ 同会话 `/tree <entryId>` 回滚（旧分支保留）+ 刷新历史（旧内容从视图消失）+
+ *            仍在**当前会话**发编辑后的文本；
+ *   流式中 ⇒ 拒绝并提示（REWIND_BUSY_HINT），不抢同一会话。
  *
- * 判据（缺一即 FAIL，W1–W7 对应本轮任务书的 7 条）：
- *   W1 点 rewind ⇒ 没有请求、`state.sessionId` 不变、`#prompt` 有原文、chip 可见且带丢弃条数；
- *   W2 发送 ⇒ 恰好 1 次 `/v1/sessions/s1/command`（body text = `/tree e1`）、零次 `/fork`、
- *      `state.sessionId` 仍为 s1；随后刷新历史（旧分支消失）并在 s1 上 `POST /prompt`（编辑后的文本）；
- *   W3 回滚失败（409 busy / 400 invalid）⇒ 文本与 pending 都保留、错误横幅出现、不切会话、不发 prompt；
- *   W4 切会话（真入口 `sessions.openSession`）⇒ pending 被丢弃、chip 消失、在新会话里发送不会回滚；
- *   W5 同锚点两次 ⇒ 取消（toggle）；不同锚点 ⇒ 覆盖（只留一份）；
- *   W6 流式中 ⇒ 拒绝 arm，文案与旧守卫一字不差；
- *   W7 刷新后 `pihub.pendingRewind.<id>` 能读回 pending（假 localStorage）。
+ * 判据（缺一即 FAIL，W1–W7）：
+ *   W1 点 ✎/回滚只进编辑框：零请求、sessionId 不变、底部 prompt 不变、编辑框预填原文、气泡隐藏；
+ *   W2 发送才落地：1 次 /command `/tree e1` → 刷新历史 → 同会话 /prompt（编辑后文本）；
+ *      sessionId 不变、旧分支从视图消失（含 live:true 旧项）；
+ *   W3 回滚失败（409/400）：不发 prompt、编辑框与文本保留、错误横幅、可重试成功；
+ *   W4 会话切换后提交：不跨会话回滚（stale ⇒ 取消编辑、零 /command）；
+ *   W5 同锚点再点 = 收起；换锚点 = 覆盖；取消恢复原气泡；
+ *   W6 流式中拒绝进入/提交并提示；
+ *   W7 普通发送/草稿不被破坏（无 pending 就不 /tree；不写 pendingRewind 存储键；无 #rewind-chip）。
  *
  * 实现取真实模块 + 最小 DOM / 网络 / localStorage 打桩（无浏览器、无服务端）：
- * `web/dialogs.js`（点击入口 `runMsgAction("rewind")`）、`web/composer.js`（真 `send()`）、
- * `web/sessions.js#openSession`（真切会话）、`web/actions.js#rewindSessionAt`（真 /command + 历史刷新）、
- * `web/rewind-pending.js`（新叶子）。`link()` 按 `app.js#linkModules` 的口径注入（上行回调是 let，
- * 不注入就 NPE）；DOM 桩只提供这些模块直接摸到的那一小撮 API。
+ * `web/dialogs.js`（runMsgAction("rewind")）、`web/inline-edit.js`（真行内编辑）、
+ * `web/composer.js`（真 send()）、`web/actions.js#rewindSessionAt`、`web/rewind-pending.js`（纯判据）。
  *
- * `--selftest`（阴性控制，规则 30）：三组各自把**实现**改坏（改在临时目录的源码副本上，不碰仓库）后
- * 重跑同一套断言，都必须判红：
- *   ① click-fork：把「发送时回滚」挪回「点击时 fork」（旧实现）⇒ W1 的「没有请求」必红；
- *   ② no-guard  ：去掉 pending 的会话一致性校验（`planRewindSend` / `syncPendingRewind`）⇒ W4 必红；
- *   ③ no-stream-guard：去掉发送侧流式拦截 ⇒ 纯函数必红；
- *   ④ rewind-to-fork：把回滚落地改回调 `forkSession`（旧 fork 形状）⇒ W2 必红；
- *   ⑤ keep-live：回滚刷历史改回保留 live 项（`keepLive: false` 去掉）⇒ W2 的 live 用例必红。
+ * `--selftest`（阴性控制）：把实现改坏（临时副本）后重跑同一套断言，都必须判红：
+ *   ① click-sends：点一下即发回滚请求（旧「点击即动作」）⇒ W1 红；
+ *   ② backfill-prompt：点击回填底部 prompt（旧 chip 形态）⇒ W1 红；
+ *   ③ no-cancel-restore：取消不恢复气泡 ⇒ W5 红；
+ *   ④ no-stream-guard：提交侧去掉流式拦截 ⇒ W6 红；
+ *   ⑤ no-rewind：提交跳过 /tree ⇒ W2 红；
+ *   ⑥ keep-live：回滚刷历史保留 live 旧项 ⇒ W2 live 用例红。
  *
  * 用法：node test/web-rewind.mjs [--selftest]
  */
@@ -50,15 +50,12 @@ const read = (rel, base = ROOT) =>
   );
 
 let failures = 0;
-/** @type {Array<{name: string, ok: boolean, detail?: string}>} */
 let current = [];
 const check = (name, ok, detail = "") => {
   current.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
 };
 
 // ---------- 最小 DOM / 存储 / 网络桩 ----------
-
-const emptyList = () => ({ length: 0, item: () => null });
 
 function createEl(id = "") {
   const el = {
@@ -83,6 +80,7 @@ function createEl(id = "") {
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     append(...kids) {
       for (const kid of kids) {
+        if (!kid) continue;
         kid.parentElement = el;
         el.children.push(kid);
       }
@@ -105,6 +103,7 @@ function createEl(id = "") {
         if (at >= 0) parent.children.splice(at, 1);
       }
       el.parentElement = null;
+      el.isConnected = false;
     },
     setAttribute(name, value) {
       el.attrs[name] = String(value);
@@ -140,7 +139,6 @@ function createEl(id = "") {
   return el;
 }
 
-/** id → 桩节点（`$()` 拿到的固定块）。每个场景/每个 mutant 之间原地清空。 */
 const nodes = new Map();
 const node = (id) => {
   if (!nodes.has(id)) nodes.set(id, createEl(id));
@@ -155,9 +153,7 @@ const localStorageStub = {
   clear: () => memory.clear(),
 };
 
-/** 请求记录：`{url, method, body}`（`body` 是原样的 JSON 串）。 */
 let requests = [];
-/** 路由：按 URL 决定响应（每个场景自己换）。 */
 let route = () => ({ status: 200, body: {} });
 
 globalThis.localStorage = localStorageStub;
@@ -204,15 +200,7 @@ Object.defineProperty(globalThis, "navigator", {
 const noop = () => {};
 const asyncNoop = async () => {};
 
-// ---------- 打桩后的模块装配（每个 harness 一份独立模块实例） ----------
-
-/**
- * 从某个 web 根目录装配一套模块（真源码，或 selftest 的改坏副本），并像 app.js 那样
- * 把上行的 `link()` 回调注入（这些是模块内的 `let`，不注入就会 NPE）。
- * @param {string} webRoot 绝对路径（真 `pi-hub/web` 或临时副本）
- */
 async function makeHarness(webRoot) {
-  // 桩位清空：节点表原地重置、请求记录、localStorage（场景之间互不影响）
   for (const el of nodes.values()) {
     el._text = "";
     el.children.length = 0;
@@ -229,8 +217,6 @@ async function makeHarness(webRoot) {
   requests = [];
   memory.clear();
   route = () => ({ status: 200, body: {} });
-  // composer 底栏：`#attachments` 的父节点就是 chip 的宿主（真页面里它是 footer.composer 的第 1 个子节点）
-  node("attachments").parentElement = node("composer-footer");
 
   const url = (rel) => path.join(webRoot, rel);
   const state = await import(url("state.js"));
@@ -242,6 +228,7 @@ async function makeHarness(webRoot) {
   const actions = await import(url("actions.js"));
   const dialogs = await import(url("dialogs.js"));
   const rewind = await import(url("rewind-pending.js"));
+  const inlineEdit = await import(url("inline-edit.js"));
 
   net.link({
     applyStats: noop,
@@ -281,16 +268,25 @@ async function makeHarness(webRoot) {
     showDrawer: noop,
   });
   composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
-  // bindDialogs 里 `linkRewindAction(rewindPendingAt)`：发送时回滚的实现由它注入（composer 拿不到 actions.js）
   dialogs.bindDialogs();
 
-  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, node };
+  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, node };
 }
 
-/**
- * 一条会话 + 两条提问的渲染项（与 `historyToItems` 同形状的 user/assistant 交替）。
- * `live = true`：模拟本页经 SSE 到达的项（带 `live: true` + 身份 key），回滚刷新时它们也必须消失。
- */
+/** 给 user 项造最小 DOM 壳（bubble + tools），供行内编辑原地替换。 */
+function attachUserDom(item) {
+  const wrap = createEl();
+  wrap.className = `msg ${item.role}`;
+  const bubble = createEl();
+  bubble.className = "bubble md";
+  const tools = createEl();
+  tools.className = "msg-tools";
+  wrap.append(bubble, tools);
+  item.el = wrap;
+  item.refs = { bubble, tools };
+  return item;
+}
+
 function seed(h, { sessionId = "s1", streaming = false, live = false } = {}) {
   h.state.sessionId = sessionId;
   h.state.session = { id: sessionId, cwd: "/work" };
@@ -302,27 +298,37 @@ function seed(h, { sessionId = "s1", streaming = false, live = false } = {}) {
     { role: "user", entryId: "e2", text: "第二问" },
     { role: "assistant", text: "回答二" },
   ];
-  h.state.items = live
-    ? baseItems.map((it, i) => ({ ...it, live: true, key: it.role === "user" ? `u:live:${i + 1}` : `L${i}:1` }))
-    : baseItems;
+  h.state.items = baseItems.map((it, i) => {
+    const item = live ? { ...it, live: true, key: it.role === "user" ? `u:live:${i + 1}` : `L${i}:1` } : { ...it };
+    if (item.role === "user") attachUserDom(item);
+    return item;
+  });
   h.state.streaming = streaming;
   h.state.images = [];
   h.state.docs = [];
   h.state.csrf = "csrf-1";
-  h.state.pendingRewind = null;
   requests = [];
-  h.node("composer-footer").children.length = 0;
-  h.node("prompt").value = "";
-  h.node("toast").textContent = "";
-  h.node("error-banner").hidden = false;
-  h.node("error-banner-text").textContent = "";
-  h.node("attachments").hidden = true;
-  h.node("messages").textContent = "";
+  for (const id of ["prompt", "toast", "error-banner-text"]) node(id).textContent = "";
+  node("prompt").value = "";
+  node("error-banner").hidden = true;
+  node("toast").hidden = true;
+  node("attachments").hidden = true;
+  node("messages").textContent = "";
 }
 
 const isCommandUrl = (url) => /\/sessions\/[^/]+\/command(\?|$)/.test(url);
+const commandRequests = () => requests.filter((req) => isCommandUrl(req.url));
+const historyRequests = () => requests.filter((req) => req.url.includes("/history"));
+const forkRequests = () => requests.filter((req) => req.url.includes("/fork"));
+const promptRequests = () => requests.filter((req) => req.url.includes("/prompt"));
+const bodyOf = (req) => {
+  try {
+    return JSON.parse(req.body ?? "null");
+  } catch {
+    return null;
+  }
+};
 
-/** 默认路由：`/tree` 成功（同会话换叶）；prompt 成功；列表/历史/详情都是空壳。 */
 function okRoute(url) {
   if (isCommandUrl(url)) {
     return { status: 200, body: { ok: true, command: "tree", entryId: "e1", text: "第一问", leafId: null, message: "已回到该消息之前" } };
@@ -339,75 +345,77 @@ function okRoute(url) {
   return { status: 200, body: {} };
 }
 
-/** 回滚失败路由（409 busy / 400 invalid_command_args，与 `src/server.mjs` 同一错误码口径）。 */
 function failCommandRoute(status, code) {
   return (url) => {
-    if (isCommandUrl(url)) {
-      return { status, body: { error: { code, message: code, hint: "回滚被拒" } } };
-    }
+    if (isCommandUrl(url)) return { status, body: { error: { code, message: code, hint: "回滚被拒" } } };
     return okRoute(url);
   };
 }
 
-const commandRequests = () => requests.filter((req) => isCommandUrl(req.url));
-const historyRequests = () => requests.filter((req) => req.url.includes("/history"));
-const forkRequests = () => requests.filter((req) => req.url.includes("/fork"));
-const promptRequests = () => requests.filter((req) => req.url.includes("/prompt"));
-const chipOf = (h) => h.node("composer-footer").children.find((el) => el.id === "rewind-chip") ?? null;
-const chipLabel = (h) => chipOf(h)?.children?.[0]?.textContent ?? "";
-const bodyOf = (req) => {
-  try {
-    return JSON.parse(req.body ?? "null");
-  } catch {
-    return null;
-  }
+/** 行内编辑 DOM 访问器：editor 是 item.el 里 className=msg-inline-edit 的节点。 */
+const editorOf = (item) => item?.el?.children?.find((el) => el.className === "msg-inline-edit") ?? null;
+const partsOf = (editor) => {
+  if (!editor) return null;
+  const textarea = editor.children.find((el) => el.className === "inline-edit-input") ?? editor.children[0];
+  const row = editor.children.find((el) => el.className === "inline-edit-actions") ?? editor.children[1];
+  const kids = row?.children ?? [];
+  const attach = kids.find((el) => el.className === "inline-edit-attach") ?? null;
+  const cancel = kids.find((el) => el.className === "inline-edit-cancel") ?? null;
+  const send = kids.find((el) => el.className === "inline-edit-send") ?? null;
+  return { textarea, row, attach, cancel, send };
+};
+const fire = (el, type, event = {}) => {
+  for (const fn of el?.listeners?.[type] ?? []) fn({ preventDefault() {}, target: el, ...event });
+};
+const flush = async (rounds = 12) => {
+  for (let i = 0; i < rounds; i += 1) await new Promise((r) => setTimeout(r, 0));
 };
 
-// ---------- W1：点 rewind 只记意图（不 fork、不切会话） ----------
+// ---------- W1：点 ✎/回滚只进编辑框（不请求、不动草稿） ----------
 
 async function w1(h) {
   seed(h);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  check("W1 点 rewind 不发任何 POST /fork", forkRequests().length === 0, `fork=${forkRequests().length}`);
-  check("W1 点 rewind 不切会话（state.sessionId 不变）", h.state.sessionId === "s1", String(h.state.sessionId));
-  check("W1 原文回填输入框", h.node("prompt").value === "第一问", h.node("prompt").value);
-  check("W1 原文进草稿（切走不丢）", memory.get("pihub.draft.s1") === "第一问", String(memory.get("pihub.draft.s1")));
-  const chip = chipOf(h);
-  check("W1 chip 可见（#rewind-chip）", Boolean(chip));
+  h.node("prompt").value = "底部草稿保留";
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", h.state.items[1]); // 回答尾「回滚」→ 落到同一轮 user 提问
+  check("W1 点回滚不发任何请求（零 /command、零 /prompt、零 /fork）", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
+  check("W1 点回滚不切会话（state.sessionId 不变）", h.state.sessionId === "s1", String(h.state.sessionId));
+  check("W1 底部 composer 不回填（草稿原样保留）", h.node("prompt").value === "底部草稿保留", h.node("prompt").value);
+  const editor = editorOf(userItem);
+  const parts = partsOf(editor);
+  check("W1 原地出现行内编辑框（.msg-inline-edit）", Boolean(editor) && Boolean(parts?.textarea));
+  check("W1 编辑框预填原文本", parts?.textarea?.value === "第一问", String(parts?.textarea?.value));
   check(
-    "W1 chip 文案 = 「将回到这里重问 · 之后 N 条（含 M 轮提问）保留在旧分支（不发送） · 取消」（同会话回滚语义）",
-    chipLabel(h) === "将回到这里重问 · 之后 3 条（含 1 轮提问）保留在旧分支（不发送） · 取消",
-    chipLabel(h),
+    "W1 右侧有 📎 附件图标 +「取消」+「发送」按钮",
+    Boolean(parts?.attach) && parts.attach.children.some((el) => el.textContent === "📎") &&
+      parts?.cancel?.textContent === "取消" && parts?.send?.textContent === "发送",
+    JSON.stringify({ cancel: parts?.cancel?.textContent, send: parts?.send?.textContent }),
   );
-  check(
-    "W1 pending = {sessionId:s1, entryId:e1, text:第一问}",
-    h.state.pendingRewind?.sessionId === "s1" && h.state.pendingRewind?.entryId === "e1" && h.state.pendingRewind?.text === "第一问",
-    JSON.stringify(h.state.pendingRewind),
-  );
-  // chip 的取消入口（✕）= 只清 pending，输入框文字保留
-  const close = chip?.children?.[1];
-  for (const fn of close?.listeners?.click ?? []) fn({ preventDefault() {} });
-  check("W1 chip 的 ✕ 取消：pending 清空、chip 消失", h.state.pendingRewind === null && chipOf(h) === null);
-  check("W1 取消不清输入框文本", h.node("prompt").value === "第一问", h.node("prompt").value);
-  check("W1 全程没有任何请求（不 fork、不发 prompt）", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
+  check("W1 原气泡与图标条隐藏（item.editing=true）", userItem.refs.bubble.hidden === true && userItem.refs.tools.hidden === true && userItem.editing === true);
+  check("W1 编辑态记录 entryId=e1 与当前会话", h.inlineEdit.activeInlineEdit()?.entryId === "e1" && h.inlineEdit.activeInlineEdit()?.sessionId === "s1", JSON.stringify(h.inlineEdit.activeInlineEdit()?.entryId));
+  check("W1 没有 #rewind-chip（旧 chip 已删）", !h.node("composer-footer").children.some((el) => el.id === "rewind-chip"));
+  check("W1 只点了某一条（同锚点再点收起见 W5）", h.state.items[2]?.editing !== true);
 }
 
-// ---------- W2：发送时同会话回滚（/tree），刷新历史后在原会话发 prompt ----------
+// ---------- W2：发送才同会话 /tree + prompt ----------
 
 async function w2(h) {
   seed(h);
   route = okRoute;
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", userItem);
+  const parts = partsOf(editorOf(userItem));
   const edited = "第一问（改过的）";
-  h.node("prompt").value = edited;
-  await h.composer.send();
+  parts.textarea.value = edited;
+  fire(parts.send, "click");
+  await flush();
   const commands = commandRequests();
   check("W2 发送时恰好 1 次 POST /command", commands.length === 1, JSON.stringify(commands.map((r) => r.url)));
   check("W2 回滚打在原会话上（/v1/sessions/s1/command）", commands[0]?.url === "/v1/sessions/s1/command", String(commands[0]?.url));
   check('W2 /command body = {text:"/tree e1"}', JSON.stringify(bodyOf(commands[0])) === '{"text":"/tree e1"}', JSON.stringify(bodyOf(commands[0])));
   check("W2 零次 POST /fork（回滚不再建新会话）", forkRequests().length === 0, JSON.stringify(forkRequests().map((r) => r.url)));
   check("W2 回滚后刷新当前会话历史（GET /v1/sessions/s1/history）", historyRequests().some((r) => r.url.startsWith("/v1/sessions/s1/history")), JSON.stringify(historyRequests().map((r) => r.url)));
-  check("W2 旧分支内容从视图消失（刷新后 items 只剩随后乐观回显）", h.state.items.every((it) => it.text !== "第二问" && it.text !== "回答二"), JSON.stringify(h.state.items.map((it) => it.text)));
+  check("W2 旧分支内容从视图消失（items 只剩随后乐观回显）", h.state.items.every((it) => it.text !== "第二问" && it.text !== "回答二" && it.text !== "第一问"), JSON.stringify(h.state.items.map((it) => it.text)));
   const prompts = promptRequests();
   check("W2 POST /prompt 仍打在原会话 s1 上", prompts[0]?.url === "/v1/sessions/s1/prompt", String(prompts[0]?.url));
   check("W2 发的文本是编辑后的那份（不是原文）", bodyOf(prompts[0])?.text === edited, JSON.stringify(bodyOf(prompts[0])));
@@ -419,47 +427,23 @@ async function w2(h) {
     const prompt = urls.findIndex((u) => u.includes("/prompt"));
     return cmd >= 0 && hist > cmd && prompt > hist;
   })(), JSON.stringify(requests.map((r) => r.url)));
-  check("W2 pending 已清（不会再回滚第二次）", h.state.pendingRewind === null, JSON.stringify(h.state.pendingRewind));
-  check("W2 chip 消失", chipOf(h) === null);
-  // 再发一条：没有 pending 就绝不 /tree（证明「只回滚一次」）
+  check("W2 编辑框已清理（item.editing=false、editor 移除）", userItem.editing === false && editorOf(userItem) === null && h.inlineEdit.activeInlineEdit() === null);
+  // 再发一条普通消息：没有编辑态就绝不 /tree（普通发送/草稿不受破坏）
   h.node("prompt").value = "第三条";
   await h.composer.send();
   check("W2 之后的普通发送不再 /command", commandRequests().length === 1 && forkRequests().length === 0, `command=${commandRequests().length} fork=${forkRequests().length}`);
-  // applyRewindBeforeSend 形状：成功保持原 sessionId、失败保留 pending
-  const okRes = await h.rewind.applyRewindBeforeSend({
-    pending: { sessionId: "s1", entryId: "e1" },
-    sessionId: "s1",
-    streaming: false,
-    rewind: async () => "s1",
-  });
-  check(
-    "W2 applyRewindBeforeSend 成功 ⇒ action=rewound 且 sessionId 仍为原值",
-    okRes.ok === true && okRes.action === "rewound" && okRes.sessionId === "s1" && okRes.pending === null,
-    JSON.stringify(okRes),
-  );
-  const failedPending = { sessionId: "s1", entryId: "e1" };
-  const failRes = await h.rewind.applyRewindBeforeSend({
-    pending: failedPending,
-    sessionId: "s1",
-    streaming: false,
-    rewind: async () => null,
-  });
-  check(
-    "W2 applyRewindBeforeSend 失败 ⇒ ok:false/action=failed 且保留 pending 与原 sessionId",
-    failRes.ok === false && failRes.action === "failed" && failRes.sessionId === "s1" && failRes.pending === failedPending,
-    JSON.stringify(failRes),
-  );
 }
-
-// ---------- W2（live 旧项）：本页 SSE 到达的 `live:true` 旧分支项在回滚刷新后也必须消失 ----------
 
 async function w2Live(h) {
   seed(h, { live: true });
   route = okRoute;
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", userItem);
+  const parts = partsOf(editorOf(userItem));
   const edited = "第一问（改过的）";
-  h.node("prompt").value = edited;
-  await h.composer.send();
+  parts.textarea.value = edited;
+  fire(parts.send, "click");
+  await flush();
   const texts = h.state.items.map((it) => it.text);
   check(
     "W2 回滚刷新丢弃 live 旧项（旧分支不再留在视图里）",
@@ -474,32 +458,35 @@ async function w2Live(h) {
   );
 }
 
-// ---------- W3：回滚失败（409 / 400）⇒ 文本与 pending 都保留 + 错误横幅 ----------
+// ---------- W3：回滚失败 ⇒ 编辑框与文本保留 + 错误横幅，可重试 ----------
 
 async function w3Case(h, status, code) {
   seed(h);
   route = failCommandRoute(status, code);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", userItem);
+  const parts = partsOf(editorOf(userItem));
   const edited = `${code} 还是改过的`;
-  h.node("prompt").value = edited;
-  await h.composer.send();
+  parts.textarea.value = edited;
+  fire(parts.send, "click");
+  await flush();
   check(`W3 ${status} ${code}：失败后不发 POST /prompt`, promptRequests().length === 0, JSON.stringify(promptRequests().map((r) => r.url)));
   check(`W3 ${status} ${code}：零次 /fork（失败也不偷偷 fork）`, forkRequests().length === 0, JSON.stringify(forkRequests().map((r) => r.url)));
-  check(`W3 ${status} ${code}：输入框文本保留（编辑后的那份）`, h.node("prompt").value === edited, h.node("prompt").value);
-  check(`W3 ${status} ${code}：pending 保留（还能再试一次）`, h.state.pendingRewind?.entryId === "e1", JSON.stringify(h.state.pendingRewind));
-  check(`W3 ${status} ${code}：chip 还在`, Boolean(chipOf(h)));
+  check(`W3 ${status} ${code}：编辑框保留且文本原样（改后的那份）`, Boolean(editorOf(userItem)) && partsOf(editorOf(userItem))?.textarea?.value === edited && userItem.editing === true, String(partsOf(editorOf(userItem))?.textarea?.value));
+  check(`W3 ${status} ${code}：发送键恢复可用（可重试）`, partsOf(editorOf(userItem))?.send?.disabled === false);
   check(`W3 ${status} ${code}：没有切会话`, h.state.sessionId === "s1", String(h.state.sessionId));
   check(
     `W3 ${status} ${code}：有常驻错误横幅（文案说清是回滚失败）`,
     h.node("error-banner").hidden === false && String(h.node("error-banner-text").textContent).includes("回滚失败"),
     `${h.node("error-banner").hidden} / ${h.node("error-banner-text").textContent}`,
   );
-  // 服务端恢复后重发：这一次必须成功（pending 还在，锚点还是 e1）
+  // 服务端恢复后重发：这一次必须成功（编辑框还在，锚点还是 e1）
   route = okRoute;
-  await h.composer.send();
+  fire(partsOf(editorOf(userItem)).send, "click");
+  await flush();
   check(
     `W3 ${status} ${code}：失败后重试成功（再 1 次 /command + prompt 落到原会话 s1）`,
-    commandRequests().length === 2 && promptRequests()[0]?.url === "/v1/sessions/s1/prompt",
+    commandRequests().length === 2 && promptRequests()[0]?.url === "/v1/sessions/s1/prompt" && bodyOf(promptRequests()[0])?.text === edited,
     JSON.stringify(requests.map((r) => r.url)),
   );
 }
@@ -509,156 +496,155 @@ async function w3(h) {
   await w3Case(h, 400, "invalid_command_args");
 }
 
-// ---------- W4：切会话 ⇒ pending 丢弃、chip 消失 ----------
+// ---------- W4：会话切换后提交 ⇒ 不跨会话回滚（stale 取消） ----------
 
 async function w4(h) {
   seed(h);
   route = okRoute;
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  check("W4 前置：s1 里有 pending 且 chip 可见", Boolean(chipOf(h)) && h.state.pendingRewind?.sessionId === "s1");
-  // 真·切会话入口（sessions.openSession → composer.switchDraft → rewind-pending.syncPendingRewind）
-  await h.sessions.openSession("s2");
-  check("W4 切会话后 pending 被丢弃", h.state.pendingRewind === null, JSON.stringify(h.state.pendingRewind));
-  check("W4 切会话后 chip 消失", chipOf(h) === null);
-  check("W4 存储镜像按会话键留着（切回来/刷新还能读回，见 W7）", String(memory.get("pihub.pendingRewind.s1") ?? "").includes("e1"));
-  // 在新会话里发送：绝不能跨会话回滚
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", userItem);
+  check("W4 前置：s1 里编辑框已出现", Boolean(editorOf(userItem)));
+  h.state.sessionId = "s2";
+  fire(partsOf(editorOf(userItem)).send, "click");
+  await flush();
+  check("W4 会话已切换 ⇒ 不跨会话 /tree /prompt", commandRequests().length === 0 && promptRequests().length === 0 && forkRequests().length === 0, JSON.stringify(requests.map((r) => r.url)));
+  check("W4 编辑态被清掉（stale ⇒ 取消）", h.inlineEdit.activeInlineEdit() === null && editorOf(userItem) === null && userItem.refs.bubble.hidden === false);
+  check("W4 提示已取消编辑", h.node("toast").textContent.includes("会话已切换"), h.node("toast").textContent);
+  // 在 s2 里普通发送仍正常
   h.node("prompt").value = "在 s2 里说的话";
   await h.composer.send();
-  check("W4 在别的会话里发送不会回滚（零 /command、零 /fork）", commandRequests().length === 0 && forkRequests().length === 0, JSON.stringify(requests.map((r) => r.url)));
-  check("W4 普通发送仍然发到当前会话", promptRequests()[0]?.url === "/v1/sessions/s2/prompt", String(promptRequests()[0]?.url));
+  check("W4 普通发送仍发到当前会话 s2", promptRequests()[0]?.url === "/v1/sessions/s2/prompt" && commandRequests().length === 0, String(promptRequests()[0]?.url));
 }
 
-// ---------- W5：同锚点两次 = 取消；不同锚点 = 覆盖 ----------
+// ---------- W5：同锚点收起 / 换锚点覆盖 / 取消恢复原气泡 ----------
 
 async function w5(h) {
   seed(h);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  check("W5 首次点击 ⇒ armed（e1）", h.state.pendingRewind?.entryId === "e1");
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  check("W5 同锚点再点一次 ⇒ 取消（pending 清空、chip 消失）", h.state.pendingRewind === null && chipOf(h) === null);
-  check("W5 取消不清输入框文本", h.node("prompt").value === "第一问", h.node("prompt").value);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  await h.dialogs.runMsgAction("rewind", h.state.items[2]);
-  check("W5 不同锚点 ⇒ 覆盖（只留一份，锚 = e2）", h.state.pendingRewind?.entryId === "e2", JSON.stringify(h.state.pendingRewind));
-  check("W5 覆盖后输入框换成新锚点的原文", h.node("prompt").value === "第二问", h.node("prompt").value);
-  check("W5 全程零请求（toggle/覆盖都不碰网络）", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
+  const first = h.state.items[0];
+  const second = h.state.items[2];
+  await h.dialogs.runMsgAction("rewind", first);
+  const e1 = editorOf(first);
+  check("W5 首次点击 ⇒ 进入编辑（e1）", Boolean(e1) && h.inlineEdit.activeInlineEdit()?.entryId === "e1");
+  await h.dialogs.runMsgAction("rewind", first);
+  check("W5 同锚点再点一次 ⇒ 收起（编辑框移除、气泡恢复）", editorOf(first) === null && first.editing === false && first.refs.bubble.hidden === false && h.inlineEdit.activeInlineEdit() === null);
+  await h.dialogs.runMsgAction("rewind", first);
+  await h.dialogs.runMsgAction("rewind", second);
+  check("W5 换锚点 ⇒ 覆盖（只留一份，锚 = e2）", editorOf(first) === null && first.refs.bubble.hidden === false && Boolean(editorOf(second)) && h.inlineEdit.activeInlineEdit()?.entryId === "e2");
+  check("W5 覆盖后第二条预填自己的原文", partsOf(editorOf(second))?.textarea?.value === "第二问", String(partsOf(editorOf(second))?.textarea?.value));
+  fire(partsOf(editorOf(second)).cancel, "click");
+  check("W5 点「取消」恢复原气泡、移除编辑框", editorOf(second) === null && second.editing === false && second.refs.bubble.hidden === false && second.refs.tools.hidden === false);
+  check("W5 全程零请求（toggle/覆盖/取消都不碰网络）", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
 }
 
-// ---------- W6：流式中拒绝 arm ----------
+// ---------- W6：流式中拒绝进入/提交并提示 ----------
 
 async function w6(h) {
   seed(h, { streaming: true });
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
+  const userItem = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", userItem);
   const hint = "正在生成，先停止或等这一轮结束再回滚";
-  check("W6 流式中不 arm（pending 仍为空、没有 chip）", h.state.pendingRewind === null && chipOf(h) === null);
+  check("W6 流式中不进入编辑（无编辑框、item.editing 未置）", editorOf(userItem) === null && userItem.editing !== true && h.inlineEdit.activeInlineEdit() === null);
   check("W6 提示文案与旧守卫一字不差", h.node("toast").textContent === hint, h.node("toast").textContent);
   check("W6 常量与旧守卫同值", h.rewind.REWIND_BUSY_HINT === hint, h.rewind.REWIND_BUSY_HINT);
-  const plan = h.rewind.planRewind({ pending: null, sessionId: "s1", entryId: "e1", text: "x", streaming: true });
-  check("W6 planRewind 返回 kind=drop/reason=streaming", plan.kind === "drop" && plan.reason === "streaming", JSON.stringify(plan));
+  const plan = h.rewind.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: "s1", streaming: true });
+  check("W6 planInlineEdit 返回 drop/streaming", plan.action === "drop" && plan.reason === "streaming", JSON.stringify(plan));
   check("W6 流式中一个请求都不发", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
-  // 已有的 pending 不被流式中的误点清掉（drop 原样回传）
+  // 进入编辑后流式才开：提交被拒、编辑框保留
   seed(h);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
+  const item2 = h.state.items[0];
+  await h.dialogs.runMsgAction("rewind", item2);
   h.state.streaming = true;
-  await h.dialogs.runMsgAction("rewind", h.state.items[2]);
-  check("W6 流式中的误点不会清掉已 arm 的那份", h.state.pendingRewind?.entryId === "e1", JSON.stringify(h.state.pendingRewind));
+  const parts = partsOf(editorOf(item2));
+  parts.textarea.value = "流式中提交";
+  fire(parts.send, "click");
+  await flush();
+  check("W6 流式中提交被拒：零 /command、零 /prompt、编辑框保留", commandRequests().length === 0 && promptRequests().length === 0 && Boolean(editorOf(item2)) && partsOf(editorOf(item2))?.textarea?.value === "流式中提交", JSON.stringify(requests.map((r) => r.url)));
+  check("W6 提交被拒也给出同一句提示", h.node("toast").textContent === hint, h.node("toast").textContent);
+  const plan2 = h.rewind.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x" });
+  check("W6 planInlineSubmit 返回 blocked", plan2.action === "blocked", JSON.stringify(plan2));
 }
 
-// ---------- W7：刷新后按 pihub.pendingRewind.<id> 读回 ----------
+// ---------- W7：普通发送/草稿不被破坏 ----------
 
 async function w7(h) {
   seed(h);
-  await h.dialogs.runMsgAction("rewind", h.state.items[0]);
-  const raw = memory.get("pihub.pendingRewind.s1");
-  let stored = null;
-  try {
-    stored = JSON.parse(raw ?? "null");
-  } catch {
-    stored = null;
-  }
-  check("W7 键名 = pihub.pendingRewind.<sessionId>", Boolean(raw), String(raw));
-  check(
-    "W7 存的是 {sessionId, entryId, text, droppedCount, droppedTurns}",
-    stored?.sessionId === "s1" && stored?.entryId === "e1" && stored?.text === "第一问" && stored?.droppedCount === 3 && stored?.droppedTurns === 1,
-    JSON.stringify(stored),
-  );
-  // 模拟刷新：内存态全丢（新页面 = 新模块实例 + 同一份 localStorage），再打开这条会话
-  h.state.pendingRewind = null;
-  h.node("composer-footer").children.length = 0;
-  check("W7 前置：内存态已清空、chip 不在", h.state.pendingRewind === null && chipOf(h) === null);
-  check("W7 readPendingRewind 能从存储读回", h.rewind.readPendingRewind("s1")?.entryId === "e1", JSON.stringify(h.rewind.readPendingRewind("s1")));
-  await h.sessions.openSession("s1");
-  check("W7 重新打开会话 ⇒ pending 被读回", h.state.pendingRewind?.entryId === "e1", JSON.stringify(h.state.pendingRewind));
-  check("W7 读回后 chip 重现", Boolean(chipOf(h)));
-  check("W7 坏数据一律当没有（不抛）", h.rewind.readPendingRewind("s2") === null);
-  memory.set("pihub.pendingRewind.s2", "{not json");
-  check("W7 坏 JSON 不抛、返回 null", h.rewind.readPendingRewind("s2") === null);
-  memory.set("pihub.pendingRewind.s2", JSON.stringify({ sessionId: "s1", entryId: "e1" }));
-  check("W7 会话 id 对不上的镜像不算数（防止串会话 fork）", h.rewind.readPendingRewind("s2") === null);
+  route = okRoute;
+  h.node("prompt").value = "普通发送";
+  h.node("prompt").dispatchEvent = () => {};
+  await h.composer.send();
+  check("W7 普通发送仍直接 POST /prompt，不触发 /tree", promptRequests().length === 1 && commandRequests().length === 0 && bodyOf(promptRequests()[0])?.text === "普通发送", JSON.stringify(requests.map((r) => r.url)));
+  check("W7 发送成功后草稿清空", h.node("prompt").value === "" && !memory.get("pihub.draft.s1"), String(h.node("prompt").value));
+  const item = h.state.items[0];
+  h.node("prompt").value = "草稿D";
+  await h.dialogs.runMsgAction("rewind", item);
+  check("W7 进入行内编辑不回填/不清底部草稿", h.node("prompt").value === "草稿D", h.node("prompt").value);
+  check("W7 不写旧 pendingRewind 存储键（无 pihub.pendingRewind.*）", [...memory.keys()].every((k) => !k.startsWith("pihub.pendingRewind.")), [...memory.keys()].join(","));
+  const composerSrc = read("web/composer.js");
+  check("W7 composer 不再依赖 applyRewindBeforeSend / syncPendingRewind / #rewind-chip", !/applyRewindBeforeSend|syncPendingRewind|rewind-chip/.test(composerSrc));
 }
 
-// ---------- 纯函数 + 静态不变量（W2 的「锚点/时机」证据） ----------
+// ---------- 纯函数 + 静态不变量 ----------
 
 function pureChecks(h) {
   const r = h.rewind;
-  check("pure：pendingKey 是按会话的键", r.pendingKey("s1") === "pihub.pendingRewind.s1" && r.PENDING_REWIND_PREFIX === "pihub.pendingRewind.");
-  check("pure：planRewind 无 pending ⇒ arm", r.planRewind({ sessionId: "s1", entryId: "e1", text: "q" }).kind === "arm");
-  check("pure：planRewind 同锚点 ⇒ cancel", r.planRewind({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", entryId: "e1" }).kind === "cancel");
-  check("pure：planRewind 不同锚点 ⇒ arm（覆盖）", r.planRewind({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", entryId: "e2" }).kind === "arm");
-  check("pure：planRewind 没有 entryId ⇒ drop/no_entry（不乱发 userIndex）", r.planRewind({ sessionId: "s1", entryId: "" }).reason === "no_entry");
-  check("pure：planRewind 没有会话 ⇒ drop/no_session", r.planRewind({ sessionId: null, entryId: "e1" }).reason === "no_session");
-  check("pure：planRewind 坏入参不抛", r.planRewind()?.kind === "drop" && r.planRewind(null)?.kind === "drop");
-  check("pure：planRewindSend 本会话 pending ⇒ rewindThenSend（锚 = entryId）", JSON.stringify(r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1" })) === '{"action":"rewindThenSend","entryId":"e1","dropped":false}', JSON.stringify(r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1" })));
-  check("pure：planRewindSend 别的会话的 pending ⇒ sendOnly + dropped", r.planRewindSend({ pending: { sessionId: "s0", entryId: "e1" }, sessionId: "s1" }).dropped === true);
-  check("pure：planRewindSend 没有 pending ⇒ sendOnly", r.planRewindSend({ pending: null, sessionId: "s1" }).action === "sendOnly");
-  // 复核 P2-1：只拦点击侧不够——arm 之后生成中再点发送也要拦（否则会在流式中 fork + 切会话）
-  check(
-    "pure：planRewindSend 生成中 ⇒ blocked（与点击侧同口径）",
-    r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", streaming: true }).action === "blocked",
-    JSON.stringify(r.planRewindSend({ pending: { sessionId: "s1", entryId: "e1" }, sessionId: "s1", streaming: true })),
-  );
-  check(
-    "pure：planRewindSend 其余原样（生成中 + 别的会话的 pending ⇒ 仍 sendOnly/dropped）",
-    r.planRewindSend({ pending: { sessionId: "s0", entryId: "e1" }, sessionId: "s1", streaming: true }).action === "sendOnly",
-  );
-  check("pure：rewindChipLabel 丢弃条数为 0 时省略那一段", r.rewindChipLabel({}, 0) === "将回到这里重问 · 取消", r.rewindChipLabel({}, 0));
-  check("pure：rewindChipLabel 带丢弃条数 + 轮数（同会话回滚：旧分支保留、不发送）", r.rewindChipLabel({}, 5, 2) === "将回到这里重问 · 之后 5 条（含 2 轮提问）保留在旧分支（不发送） · 取消", r.rewindChipLabel({}, 5, 2));
-  check("pure：rewindChipLabel 只给条数时也不漏条数", r.rewindChipLabel({}, 5).includes("之后 5 条") && !r.rewindChipLabel({}, 5).includes("轮提问"));
+  check("pure：planInlineEdit 无编辑态 ⇒ start（带 entryId）", r.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: "s1" }).action === "start");
+  check("pure：planInlineEdit 同锚点 ⇒ cancel", r.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: "s1", editingEntryId: "e1" }).action === "cancel");
+  check("pure：planInlineEdit 没有 entryId ⇒ drop/no_entry", r.planInlineEdit({ item: { role: "user", entryId: "" }, sessionId: "s1" }).reason === "no_entry");
+  check("pure：planInlineEdit 不是 user ⇒ drop/no_entry", r.planInlineEdit({ item: { role: "assistant", entryId: "e1" }, sessionId: "s1" }).reason === "no_entry");
+  check("pure：planInlineEdit 没有会话 ⇒ drop/no_session", r.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: null }).reason === "no_session");
+  check("pure：planInlineEdit 坏入参不抛", r.planInlineEdit()?.action === "drop" && r.planInlineEdit(null)?.action === "drop");
+  check("pure：planInlineSubmit ⇒ rewindThenSend（锚 = entryId）", JSON.stringify(r.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", text: "q" })) === '{"action":"rewindThenSend","entryId":"e1"}', JSON.stringify(r.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", text: "q" })));
+  check("pure：planInlineSubmit 别的会话 ⇒ stale", r.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s2", text: "q" }).action === "stale");
+  check("pure：planInlineSubmit 空文本且无附件 ⇒ empty", r.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", text: "  " }).action === "empty");
+  check("pure：planInlineSubmit 空文本但有附件 ⇒ 允许发送", r.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", text: "  ", hasAttachments: true }).action === "rewindThenSend");
   const items = [{ role: "user", entryId: "e1" }, { role: "assistant" }, { role: "user", entryId: "e2" }];
   check("pure：resolveRewindItem 按 entryId 找回 user 提问（不看 assistant）", r.resolveRewindItem(items, "e2") === items[2] && r.resolveRewindItem(items, "nope") === null);
-  check("pure：applyRewindBeforeSend 的 fork 失败 ⇒ ok:false 且不清 pending", true);
 
   const dialogsSrc = read("web/dialogs.js");
+  const inlineSrc = read("web/inline-edit.js");
   const composerSrc = read("web/composer.js");
+  const messagesSrc = read("web/messages.js");
   const actionsSrc = read("web/actions.js");
+  const rewindSrc = read("web/rewind-pending.js");
   check(
-    "静态：点击路径就是 arm（不再 await forkSession({ item: userItem })）",
-    /armPendingRewind\(\{[\s\S]{0,80}?\.\.\.plan\.pending/.test(dialogsSrc) && !/async function rewindTo[\s\S]{0,1200}?await forkSession/.test(dialogsSrc.slice(dialogsSrc.indexOf("async function rewindTo"), dialogsSrc.indexOf("async function rewindTo") + 1400)),
+    "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
+    /\{ act: "rewind", glyph: "✎", label: "修改" \}/.test(messagesSrc) && !/\{ act: "rewind", glyph: "✎", label: "回到此处编辑/.test(messagesSrc),
   );
   check(
-    "静态：发送时的回滚走 rewindSessionAt({ entryId })，锚由 entryId 找回",
-    /const userItem = resolveRewindItem\(state\.items, entryId\)/.test(dialogsSrc) && /return await rewindSessionAt\(\{ entryId \}\)/.test(dialogsSrc),
+    "静态：点击路径只进行内编辑（startInlineEdit），不 await fork、不写底部 #prompt、不碰网络",
+    (() => {
+      const from = dialogsSrc.indexOf("async function rewindTo(item)");
+      const to = dialogsSrc.indexOf("/** 顶栏「回滚」", from);
+      const body = from >= 0 && to > from ? dialogsSrc.slice(from, to) : "";
+      const startFrom = inlineSrc.indexOf("export function startInlineEdit");
+      const startTo = inlineSrc.indexOf("export async function submitInlineEdit");
+      const startBody = startFrom >= 0 && startTo > startFrom ? inlineSrc.slice(startFrom, startTo) : "";
+      return body.length > 0 && body.includes("startInlineEdit(userItem)") &&
+        !body.includes("await forkSession") && !body.includes('$("prompt")') && !body.includes("api(") &&
+        startBody.length > 0 && !/rewindSessionAt|session-prompt|forkSession/.test(startBody) &&
+        !/armPendingRewind|renderRewindChip/.test(dialogsSrc);
+    })(),
   );
-  check("静态：bindDialogs 注入回滚实现（composer 不能静态 import actions.js）", /linkRewindAction\(rewindPendingAt\)/.test(dialogsSrc));
-  const rewindFnAt = actionsSrc.indexOf("export async function rewindSessionAt");
-  const rewindFnEnd = actionsSrc.indexOf("/** 生成导出文件并取回", rewindFnAt);
-  const rewindBody = rewindFnAt >= 0 && rewindFnEnd > rewindFnAt ? actionsSrc.slice(rewindFnAt, rewindFnEnd) : "";
+  check(
+    "静态：提交路径 = 同会话 rewindSessionAt（/tree entryId）→ 同会话 prompt，保持当前会话",
+    /const done = await rewindSessionAt\(\{ id: edit\.sessionId \?\? state\.sessionId, entryId: plan\.entryId \}\)/.test(inlineSrc) &&
+      /endpointPath\("session-prompt", \{ id \}\)/.test(inlineSrc) &&
+      /if \(!done\)/.test(inlineSrc) &&
+      /const id = state\.sessionId \?\? done;/.test(inlineSrc),
+  );
   check(
     "静态：rewindSessionAt 走 /command {text:`/tree <entryId>`} 且不 openSession、不 /fork",
-    rewindBody.includes("/command") &&
-      rewindBody.includes("`/tree ${anchor}`") &&
-      rewindBody.includes("refreshHistoryAfterRewind") &&
-      !rewindBody.includes("openSession(") &&
-      !rewindBody.includes("/fork"),
-    rewindBody.slice(0, 80),
+    (() => {
+      const at = actionsSrc.indexOf("export async function rewindSessionAt");
+      const end = actionsSrc.indexOf("/** 生成导出文件并取回", at);
+      const body = at >= 0 && end > at ? actionsSrc.slice(at, end) : "";
+      return body.includes("`/tree ${anchor}`") && body.includes("refreshHistoryAfterRewind") && !body.includes("openSession(") && !body.includes("/fork");
+    })(),
   );
-  const sendAt = composerSrc.indexOf("export async function send()");
-  const rewindAt = composerSrc.indexOf("await applyRewindBeforeSend()", sendAt);
-  const ensureAt = composerSrc.indexOf("const id = await ensureSession();", sendAt);
-  const promptAt = composerSrc.indexOf("/prompt`, { method: \"POST\", body }", sendAt);
-  check("静态：send() 里先落地回滚、再 ensureSession、再 POST /prompt", sendAt >= 0 && rewindAt > sendAt && ensureAt > rewindAt && promptAt > ensureAt, `${sendAt}/${rewindAt}/${ensureAt}/${promptAt}`);
-  check("静态：forkAnchorFor 仍优先 entryId（锚点规则没被改）", /if \(anchored\?\.entryId\) return \{ entryId: anchored\.entryId \};/.test(actionsSrc));
-  check("静态：forkSession 仍保留（显式分叉/克隆不变，返回新会话 id）", /return nextId;/.test(actionsSrc) && /export async function forkSession/.test(actionsSrc));
+  check("静态：取消恢复原气泡（bubble/tools hidden 复位 + editor 移除）", /item\.refs\?\.bubble\) item\.refs\.bubble\.hidden = false;|refs\.bubble\.hidden = false/.test(inlineSrc) && /if \(edit\?\.editor\) edit\.editor\.remove\(\);/.test(inlineSrc));
+  check("静态：rewind-pending 是行内编辑纯判据（无旧 pending/chip 实现）", /export function planInlineEdit\(/.test(rewindSrc) && /export function planInlineSubmit\(/.test(rewindSrc) && !/export function renderRewindChip|export const PENDING_REWIND_PREFIX/.test(rewindSrc));
+  check("静态：composer 不再 import rewind-pending / 不再回填草稿", /from "\\.\/rewind-pending\\.js"/.test(composerSrc) === false);
+  check("静态：messages patchUserItem 在 editing 时跳过（不覆盖行内编辑框）", /if \(item\.editing === true\) return;/.test(messagesSrc));
 }
 
 // ---------- 主流程 ----------
@@ -685,12 +671,10 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }
-
-// ---------- --selftest：两条阴性控制（改在源码副本上） ----------
 
 const tmpRoots = [];
 const tempDir = () => {
@@ -708,7 +692,6 @@ process.on("exit", () => {
   }
 });
 
-/** 复制一份 `web/` 到临时目录（只 .js + package.json：模块解析只需要这些）。 */
 function copyWeb() {
   const dir = path.join(tempDir(), "web");
   fs.mkdirSync(dir, { recursive: true });
@@ -719,7 +702,6 @@ function copyWeb() {
   return dir;
 }
 
-/** 把一个替换应用到临时副本上（替换没命中就报错：阴性控制绝不能空跑）。 */
 function patch(webRoot, rel, from, to) {
   const file = path.join(webRoot, rel);
   const src = fs.readFileSync(file, "utf8");
@@ -736,77 +718,87 @@ async function selftest() {
     console.log(`FAIL [selftest] 真实现必须先全绿（否则阴性控制没有意义） — ${realFails.map((r) => r.name).join(" / ")}`);
     return;
   }
-
-  // ① click-fork：把 fork 挪回「点击时」（旧实现）
-  {
-    const web = copyWeb();
-    patch(
-      web,
-      "dialogs.js",
-      "  armPendingRewind({\n    ...plan.pending,\n    droppedCount: info.ok ? info.cut : 0,\n    droppedTurns: turnsAfter(state.items, userItem),\n  });",
-      "  await forkSession({ item: userItem });",
-    );
-    const h = await makeHarness(web);
-    current = [];
-    await w1(h);
-    const red = failuresOf(current);
+  const cases = [
+    {
+      name: "click-sends",
+      note: "点击即发回滚请求（旧「点击即动作」）⇒ W1 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "dialogs.js", "  startInlineEdit(userItem);", "  await rewindSessionAt({ entryId: userItem.entryId });\n  startInlineEdit(userItem);");
+        patch(web, "dialogs.js", 'import { forkSession, renameSession, resetSessionView } from "./actions.js";', 'import { forkSession, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";');
+        const h = await makeHarness(web);
+        current = [];
+        await w1(h);
+        return current;
+      },
+    },
+    {
+      name: "backfill-prompt",
+      note: "点击回填底部 prompt（旧 chip 形态）⇒ W1 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "inline-edit.js", "  const split = splitAttachments(target.text ?? \"\");", "  const split = splitAttachments(target.text ?? \"\");\n  $(\"prompt\").value = split.text;");
+        const h = await makeHarness(web);
+        current = [];
+        await w1(h);
+        return current;
+      },
+    },
+    {
+      name: "no-cancel-restore",
+      note: "取消不恢复气泡 ⇒ W5 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "inline-edit.js", '    if (item.refs?.bubble) item.refs.bubble.hidden = false;', '    if (item.refs?.bubble) item.refs.bubble.hidden = true;');
+        const h = await makeHarness(web);
+        current = [];
+        await w5(h);
+        return current;
+      },
+    },
+    {
+      name: "no-stream-guard",
+      note: "提交侧去掉流式拦截 ⇒ W6 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-pending.js", '  if (streaming) return { action: "blocked", entryId: anchor || null };\n', "");
+        const h = await makeHarness(web);
+        current = [];
+        await w6(h);
+        return current;
+      },
+    },
+    {
+      name: "no-rewind",
+      note: "提交跳过 /tree ⇒ W2 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "inline-edit.js", "  const done = await rewindSessionAt({ id: edit.sessionId ?? state.sessionId, entryId: plan.entryId });", "  const done = state.sessionId;");
+        const h = await makeHarness(web);
+        current = [];
+        await w2(h);
+        return current;
+      },
+    },
+    {
+      name: "keep-live",
+      note: "回滚刷新保留 live 旧项 ⇒ W2 live 用例判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "actions.js", "renderHistoryPreservingLive({ keepLive: false })", "renderHistoryPreservingLive()");
+        const h = await makeHarness(web);
+        current = [];
+        await w2Live(h);
+        return current;
+      },
+    },
+  ];
+  for (const c of cases) {
+    const results = await c.run();
+    const red = failuresOf(results);
     const ok = red.length > 0;
     if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} [阴对①] 点击即 fork（旧实现）⇒ W1 判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
-  }
-
-  // ② no-guard：去掉 pending 的会话一致性校验
-  {
-    const web = copyWeb();
-    // 两处守卫一起去掉：发送前的会话校验 + 切会话时的丢弃
-    patch(web, "rewind-pending.js", "if (!sessionId || pending.sessionId !== sessionId)", "if (!sessionId)");
-    patch(web, "rewind-pending.js", "if (armed && armed.sessionId !== target) state.pendingRewind = null;", "if (false) state.pendingRewind = null;");
-    const h = await makeHarness(web);
-    current = [];
-    await w4(h);
-    const red = failuresOf(current);
-    const ok = red.length > 0;
-    if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} [阴对②] 去掉会话一致性校验 ⇒ W4 判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
-  }
-
-  // ③ 生成中发送不拦（复核 P2-1）：把 `streaming` 分支去掉 ⇒ 纯函数两条必红
-  {
-    const web = copyWeb();
-    patch(web, "rewind-pending.js", '  if (streaming) return { action: "blocked", entryId: pending.entryId, dropped: false };\n', "");
-    const h = await makeHarness(web);
-    current = [];
-    pureChecks(h);
-    const red = failuresOf(current);
-    const ok = red.length > 0;
-    if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} [阴对③] 生成中发送不拦（P2-1 回归）⇒ 纯函数判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
-  }
-
-  // ④ rewind-to-fork：把回滚落地改回调 fork（旧形状）⇒ W2 必红
-  {
-    const web = copyWeb();
-    patch(web, "dialogs.js", "  return await rewindSessionAt({ entryId });", "  return await forkSession({ item: userItem });");
-    const h = await makeHarness(web);
-    current = [];
-    await w2(h);
-    const red = failuresOf(current);
-    const ok = red.length > 0;
-    if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} [阴对④] 回滚改回 fork（旧形状）⇒ W2 判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
-  }
-
-  // ⑤ keep-live：回滚刷历史改回保留 live 项（REVIEW-SW P1-1 回归）⇒ W2 live 用例必红
-  {
-    const web = copyWeb();
-    patch(web, "actions.js", "renderHistoryPreservingLive({ keepLive: false })", "renderHistoryPreservingLive()");
-    const h = await makeHarness(web);
-    current = [];
-    await w2Live(h);
-    const red = failuresOf(current);
-    const ok = red.length > 0;
-    if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} [阴对⑤] 回滚刷新保留 live 旧项 ⇒ W2 live 用例判红（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
+    console.log(`${ok ? "PASS" : "FAIL"} [阴对${c.name}] ${c.note}（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
   }
 }
 

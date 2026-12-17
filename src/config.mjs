@@ -53,6 +53,21 @@ export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
 /** SSE 心跳间隔（注释帧 + data 帧各一条）：默认值 = 契约 `connection.stream.heartbeat.intervalMs`。 */
 export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || CONNECTION.heartbeatMs);
 export const EVICT_IDLE_MS = Number(process.env.PI_HUB_EVICT_IDLE_MS || 30000);
+/**
+ * 显式 off（pi-auto `keepAlive=false && !pendingWork`）的空闲回收阈值（dispatch-r12 §1.2c）：
+ * 比普通过期短（默认 30s），用户主动关掉 auto 后槽位不必等满 `IDLE_MS`。
+ */
+export const OFF_IDLE_MS = Number(process.env.PI_HUB_OFF_IDLE_MS || 30000);
+/**
+ * 待唤醒超时宽限（dispatch-r12 §1.2c）：timer / bg deadline / idleDueAt 已逾期超过它、
+ * 且没有任何未来唤醒时刻 ⇒ 视为 stale parked，可回收（默认 5 min）。
+ */
+export const PARKED_GRACE_MS = Number(process.env.PI_HUB_PARKED_GRACE_MS || 5 * 60 * 1000);
+/**
+ * 生成中超时（dispatch-r12 §1.2c）：runtime 仍 active（running/thinking/compacting/流式/压缩/工具在跑）
+ * 但 `lastActivity` 超过它 ⇒ 强制 stop（reason=`stale`）并移出 live（默认 2 h）。
+ */
+export const STALE_ACTIVE_MS = Number(process.env.PI_HUB_STALE_ACTIVE_MS || 2 * 60 * 60 * 1000);
 export const AUTH_DISABLED = process.env.PI_HUB_NO_AUTH === "1";
 
 export function ensureDirs() {

@@ -21,6 +21,10 @@ import { HttpError } from "./registry.mjs";
 import { run as runCommand } from "./cli-control.mjs";
 // 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
 import { defaultConfigDir, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
+import {
+  INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
+  readInactiveState as readSessionInactiveState,
+} from "./session-inactive.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -354,9 +358,17 @@ export function resumeEnabled({ settings = {}, env = process.env, pendingRestart
 /**
  * 恢复计划（纯函数，不 spawn）：只决定「哪些快照值得试一次」。
  * 没有 `sessionFile` 的快照重建不出会话（没有历史文件就没有会话），直接 skipped。
+ * 已被用户标记不活跃的会话（`sessions-inactive.json`，dispatch-r12 §1.1）跳过 `reason=inactive`
+ *（`inactiveIds` 显式传入优先；否则按 `configDir` 现读状态文件）。
  * 关着恢复时返回空计划 —— 任何情况下都不会有会话被拉起来。
  */
-export function planResume({ interrupted = [], enabled = false } = {}) {
+export function planResume({ interrupted = [], enabled = false, configDir = null, inactiveIds = null } = {}) {
+  const marked =
+    inactiveIds instanceof Set
+      ? inactiveIds
+      : configDir
+        ? new Set(readSessionInactiveState(path.join(configDir, SESSIONS_INACTIVE_FILE)).inactive.keys())
+        : new Set();
   const candidates = [];
   const skipped = [];
   for (const row of interrupted ?? []) {
@@ -370,6 +382,10 @@ export function planResume({ interrupted = [], enabled = false } = {}) {
     }
     if (!row.sessionFile) {
       skipped.push({ sessionId: row.sessionId, reason: "no_session_file" });
+      continue;
+    }
+    if (marked.has(typeof row.sessionId === "string" ? row.sessionId.trim() : row.sessionId)) {
+      skipped.push({ sessionId: row.sessionId, reason: "inactive" });
       continue;
     }
     candidates.push({ id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile });
@@ -772,7 +788,7 @@ export class AdminControl {
     }
     // 意图一旦被消费（无论恢复与否）就清掉，避免下一次 stop/start 误判。
     if (isRestart || intent) clearRestartIntent(this.configDir);
-    const plan = planResume({ interrupted: rows, enabled });
+    const plan = planResume({ interrupted: rows, enabled, configDir: this.configDir });
     const alreadyNotified = new Set(rows.filter((row) => row?.continueNotified === true && row?.sessionId).map((row) => row.sessionId));
     const applied = plan.enabled
       ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log, alreadyNotified })

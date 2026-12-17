@@ -2864,6 +2864,118 @@ function qRenderChecks(obs) {
   return results;
 }
 
+/** 场景 U3 判据（dispatch-r12 用户 21:38 截图：抽屉布局）。 */
+function u3RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const steps = (obs.steps ?? []).filter((step) => step && step.__u3 === "layout");
+  const wide = steps.find((step) => step.width >= 900) ?? null;
+  const narrow = steps.find((step) => step.width < 900) ?? null;
+  const err = (v) => (v?.thrown ? `页面求值异常：${v.thrown}` : "");
+  const brief = (v) =>
+    v
+      ? `w=${v.width} 新建=${v.toggleWidth} 排序=${v.sortWidth} 刷新=${v.refreshWidth} 设置=${v.settingsWidth} `
+        + `同排=${v.sameRow} 顺序=${v.orderOk} live=${JSON.stringify(v.liveBox)} search=${JSON.stringify(v.searchBox)} `
+        + `composer=${JSON.stringify(v.composer)} status=${JSON.stringify(v.status)}`
+      : "（没有读数）";
+  add(
+    "U3 布局（宽屏 1400）：工具栏行 [新建会话▸][排序][刷新][设置] 同排且都在 #global-settings 内（§1.2d 合并一行）",
+    wide?.toggleIn === true && wide?.settingsIn === true && wide?.sameRow === true && wide?.orderOk === true && wide?.errs === 0,
+    err(wide) || brief(wide),
+  );
+  add(
+    "U3 布局：活跃会话数 #live-slot 与搜索框同一行并列（搜索框 flex:1、气泡不换行；宽/窄都成立）",
+    wide?.liveSameRow === true && wide?.liveNoWrap === true && wide?.searchFlex === true
+      && narrow?.liveSameRow === true && narrow?.liveNoWrap === true && narrow?.searchFlex === true,
+    err(wide) || err(narrow) || `宽屏 ${brief(wide)} ｜ 窄屏 ${brief(narrow)}`,
+  );
+  add(
+    "U3 布局：窄屏 420 工具栏四项仍同排、不横溢（按钮有可读宽度）",
+    narrow?.toggleIn === true && narrow?.settingsIn === true && narrow?.sameRow === true && narrow?.orderOk === true
+      && narrow?.toolbarNoOverflow === true
+      && typeof narrow?.toggleWidth === "number" && narrow.toggleWidth >= 50
+      && typeof narrow?.sortWidth === "number" && narrow.sortWidth >= 28
+      && typeof narrow?.refreshWidth === "number" && narrow.refreshWidth >= 28
+      && typeof narrow?.settingsWidth === "number" && narrow.settingsWidth >= 28,
+    err(narrow) || brief(narrow),
+  );
+  add(
+    "U3 布局：点新建会话切换 ⇒ 表单在全局区里、工具栏下方展开（hidden=false/aria-expanded=true），再点收起",
+    wide?.before?.hidden === true && wide?.before?.expanded === "false" && wide?.before?.inGlobal === true
+      && wide?.opened?.hidden === false && wide?.opened?.expanded === "true" && wide?.openedBelow === true
+      && wide?.closed?.hidden === true && wide?.closed?.expanded === "false",
+    err(wide) || JSON.stringify({ before: wide?.before, opened: wide?.opened, below: wide?.openedBelow, closed: wide?.closed }),
+  );
+  add(
+    "U3 布局：composer 右侧上下两行三列同列等宽/左右边对齐，输入框在左侧占余宽（宽/窄都成立）",
+    wide?.composer?.colAlign === true && wide?.composer?.rowsOk === true && wide?.composer?.promptLeft === true
+      && narrow?.composer?.colAlign === true && narrow?.composer?.rowsOk === true && narrow?.composer?.promptLeft === true,
+    err(wide) || err(narrow) || `宽屏 ${JSON.stringify(wide?.composer)} ｜ 窄屏 ${JSON.stringify(narrow?.composer)}`,
+  );
+  add(
+    "U3 布局：窄屏 420×800 composer 不横溢、输入框 ≥60px、发送键在视口内（§1.2d 几何棘轮）",
+    narrow?.composer?.composerNoOverflow === true && narrow?.composer?.sendInView === true
+      && typeof narrow?.composer?.promptWidth === "number" && narrow.composer.promptWidth >= 60
+      && typeof narrow?.composer?.sendRight === "number" && narrow.composer.sendRight <= (narrow?.width ?? 0) + 1,
+    err(narrow) || `窄屏 ${JSON.stringify(narrow?.composer)} 视口=${narrow?.width}`,
+  );
+  add(
+    "U3 布局：会话行无前置状态符号/不再缩进（两行标题起点相同且紧贴行内 10px padding；仅工作区组头用蓝转圈）",
+    Array.isArray(wide?.status?.nameLefts) && wide.status.nameLefts.length === 2
+      && Math.abs(wide.status.nameLefts[0] - wide.status.nameLefts[1]) <= 1
+      && Array.isArray(wide?.status?.markCounts) && wide.status.markCounts.every((n) => n === 0)
+      && Array.isArray(wide?.status?.itemLefts) && wide.status.itemLefts.length === 2
+      && wide.status.nameLefts.every((l, i) => Math.abs(l - (wide.status.itemLefts[i] + 10)) <= 1),
+    err(wide) || JSON.stringify(wide?.status),
+  );
+  add(
+    "U3 布局：组头状态（§1.2c）活跃=蓝色转圈（streaming + mark-spin）、已完成未读=绿点（unread），不再绿点闪烁",
+    String(wide?.status?.groupDotClass ?? "").includes("streaming")
+      && String(wide?.status?.groupDotInfo?.animation ?? "").includes("mark-spin")
+      && !String(wide?.status?.groupDotInfo?.animation ?? "").includes("mark-pulse")
+      && String(wide?.status?.unreadClass ?? "").includes("unread")
+      && String(wide?.status?.unreadInfo?.background ?? "").includes("rgb")
+      && !String(wide?.status?.unreadInfo?.animation ?? "").includes("mark-pulse"),
+    err(wide) || JSON.stringify({ group: wide?.status?.groupDotClass, info: wide?.status?.groupDotInfo, unread: wide?.status?.unreadClass, unreadInfo: wide?.status?.unreadInfo }),
+  );
+  add(
+    "U3 布局：桌面折叠 rail 下 .global-settings / .live-slot / .drawer-head 全收起（display:none），rail 仍显示",
+    wide?.collapsedDisplay?.global === "none" && wide?.collapsedDisplay?.live === "none"
+      && wide?.collapsedDisplay?.head === "none" && wide?.collapsedDisplay?.rail !== "none",
+    err(wide) || JSON.stringify(wide?.collapsedDisplay),
+  );
+  return results;
+}
+
+/** 场景 U6 判据（dispatch-r12：/tree 回滚后首连回放旧分支不得复活）。 */
+function u6RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const u6 = (obs.steps ?? []).find((step) => step && step.__u6 === "rewind") ?? null;
+  const err = (v) => (v?.thrown ? `页面求值异常：${v.thrown}` : "");
+  const has = (snap, needle) => Boolean(snap) && (snap.texts ?? []).some((t) => t.includes(needle));
+  const brief = (snap) => (snap ? `users=${snap.users} assistants=${snap.assistants} texts=${JSON.stringify(snap.texts)}` : "（没有读数）");
+  add(
+    "U6 回滚后首连回放：旧分支（被 /tree 回退掉的消息）不再出现在 items / DOM 底部",
+    u6?.after && !has(u6.after, "尝试走bettbox") && !has(u6.after, "旧分支回答") && !has(u6.after, "旧分支再问一句")
+      && !has(u6.after, "旧分支最后一条") && !String(u6.after.domAll ?? "").includes("尝试走bettbox")
+      && !String(u6.after.domAll ?? "").includes("旧分支回答")
+      && u6.after.users === 2 && u6.after.assistants === 3,
+    err(u6) || brief(u6?.after),
+  );
+  add(
+    "U6 回滚后首连回放：水位之后在飞的新回答照常回放（过滤没有把正常回放一并吞掉）",
+    has(u6?.after, "正在生成的新回答") && u6?.before?.users === 2 && u6?.before?.assistants === 2,
+    err(u6) || brief(u6?.after),
+  );
+  add(
+    "U6 回放水位双源：清掉 state.replayFloorMs 后仍由「活动路径历史 ts 最大值」兜底挡掉旧分支（不依赖单一路）",
+    u6?.noFilter && !has(u6.noFilter, "尝试走bettbox") && !has(u6.noFilter, "旧分支回答") && u6.noFilter.users === 2,
+    err(u6) || brief(u6?.noFilter),
+  );
+  return results;
+}
+
 // ------------------------------------------------- 场景 SLASH（slash-subcommand-r1）
 // 真 DOM / 真输入事件 / 真按钮点击：`/auto ` 出子命令候选 → mousedown 选中补全 → 发送走 /command。
 // window.fetch 换成受控夹具，记录请求 URL/body，并断言没有乐观用户气泡、没有误置流式态。
@@ -3006,6 +3118,246 @@ function slashRenderChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 场景 U3（dispatch-r12）：抽屉布局
+// 用户 21:38 截图：「新建会话（指定工作区）」搬到顶部与「设置」并列；活跃会话数量徽标移到搜索栏后面。
+// 真 DOM 量几何：两颗按钮同一行且在 #global-settings 内；#live-slot 在 .drawer-head 之后、#workspace-sort-row
+// 之前；点切换键 ⇒ 表单在全局区下方展开/收起；宽屏折叠 rail 下这些块都 display:none（rail 仍 flex）。
+// 同一份表达式在 1400×900 与 420×800 各跑一次（窄屏不许挤破：两颗仍同排）。
+const SCENARIO_U3_LAYOUT = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    await import(modUrl("app.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const panelsMod = await import(modUrl("panels.js"));
+    const drawerMod = await import(modUrl("drawer.js"));
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const drawer = document.getElementById("drawer");
+    const wasHidden = drawer ? drawer.hidden : true;
+    const prevSession = stateMod.state.sessionId;
+    const prevSessions = stateMod.state.sessions;
+    const prevReadAt = stateMod.state.readAt;
+    if (drawer) drawer.hidden = false;
+    document.body.classList.remove("sidebar-collapsed");
+    stateMod.state.sessionId = "u3-measure";
+    await panelsMod.refreshLiveSettings({ force: true });
+    await raf();
+    const rectOf = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+    };
+    const byId = (id) => rectOf(document.getElementById(id));
+    const searchBox = rectOf(document.querySelector(".drawer-head .search-box"));
+    const searchInput = byId("session-search");
+    const live = byId("live-slot");
+    const toggle = byId("btn-new-session-toggle");
+    const sort = byId("btn-sort-workspaces");
+    const refresh = byId("btn-refresh");
+    const settings = byId("btn-settings");
+    const sortRow = rectOf(document.getElementById("workspace-sort-row"));
+    const globalBox = document.getElementById("global-settings");
+    const toggleEl = document.getElementById("btn-new-session-toggle");
+    const settingsEl = document.getElementById("btn-settings");
+    const form = document.getElementById("new-session");
+    const sameRow = (list) => list.every((b) => b && Math.abs(b.top - list[0].top) <= 3);
+    const orderOk = [toggle, sort, refresh, settings].every((b, i, arr) => b && (i === 0 || b.left > arr[i - 1].left + 1));
+    const inGlobal = Boolean(globalBox && toggleEl && settingsEl && globalBox.contains(toggleEl) && globalBox.contains(settingsEl));
+    const liveSameRow = Boolean(live && searchBox)
+      && Math.abs((live.top + live.bottom) / 2 - (searchBox.top + searchBox.bottom) / 2) <= 3
+      && live.left >= searchBox.right - 2;
+    const liveNoWrap = Boolean(live) && getComputedStyle(document.getElementById("live-slot")).whiteSpace === "nowrap";
+    const searchFlex = Boolean(searchBox && live) && searchBox.width > live.width && searchBox.width >= 60;
+    const toolbarNoOverflow = Boolean(sortRow) && sortRow.right <= window.innerWidth + 1 && Math.max(toggle?.right ?? 0, settings?.right ?? 0) <= window.innerWidth + 1;
+    const widths = {
+      toggle: Math.round(toggle?.width ?? 0), sort: Math.round(sort?.width ?? 0),
+      refresh: Math.round(refresh?.width ?? 0), settings: Math.round(settings?.width ?? 0),
+    };
+    const before = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded"), inGlobal: Boolean(globalBox && form && globalBox.contains(form)) };
+    toggleEl?.click();
+    await raf();
+    const opened = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded") };
+    const openedBelow = Boolean(form && toggle && form.getBoundingClientRect().height > 0 && form.getBoundingClientRect().top >= toggle.bottom - 1);
+    toggleEl?.click();
+    await raf();
+    const closed = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded") };
+    // §1.2d composer：输入框左侧占余宽；右侧上下两行三列（同列等宽/左右边对齐）
+    const labelOf = (id) => rectOf(document.getElementById(id)?.closest("label") || document.getElementById(id));
+    const prompt = byId("prompt");
+    const model = labelOf("model-select");
+    const doc = labelOf("doc-input");
+    const sendMode = byId("btn-send-mode");
+    const thinking = labelOf("thinking-select");
+    const image = labelOf("image-input");
+    const sendCell = rectOf(document.querySelector(".composer-send-cell"));
+    const send = byId("btn-send");
+    const sameTop = (a, b) => Boolean(a && b) && Math.abs(a.top - b.top) <= 3;
+    const colPairs = [[model, thinking], [doc, image], [sendMode, sendCell]];
+    const colAlign = colPairs.every(([a, b]) => a && b && Math.abs(a.left - b.left) <= 2 && Math.abs(a.width - b.width) <= 2);
+    const rowsOk = sameTop(model, doc) && sameTop(model, sendMode) && sameTop(thinking, image) && sameTop(thinking, sendCell) && model.top < thinking.top - 2;
+    const promptLeft = Boolean(prompt && model) && prompt.left < model.left && prompt.right <= model.left + 2;
+    const controlsRight = Math.max(model?.right ?? 0, doc?.right ?? 0, sendMode?.right ?? 0, thinking?.right ?? 0, image?.right ?? 0, sendCell?.right ?? 0, send?.right ?? 0);
+    const composerNoOverflow = controlsRight <= window.innerWidth + 1;
+    const sendInView = Boolean(send) && send.right <= window.innerWidth + 1 && send.width > 0;
+    const composer = {
+      colAlign, rowsOk, promptLeft, composerNoOverflow, sendInView,
+      promptWidth: prompt ? Math.round(prompt.width) : null,
+      promptBox: prompt ? { left: Math.round(prompt.left), right: Math.round(prompt.right), width: Math.round(prompt.width) } : null,
+      modelBox: model ? { top: Math.round(model.top), left: Math.round(model.left), width: Math.round(model.width) } : null,
+      thinkingBox: thinking ? { top: Math.round(thinking.top), left: Math.round(thinking.left), width: Math.round(thinking.width) } : null,
+      docBox: doc ? { top: Math.round(doc.top), left: Math.round(doc.left), width: Math.round(doc.width) } : null,
+      imageBox: image ? { top: Math.round(image.top), left: Math.round(image.left), width: Math.round(image.width) } : null,
+      sendModeBox: sendMode ? { top: Math.round(sendMode.top), left: Math.round(sendMode.left), width: Math.round(sendMode.width) } : null,
+      sendCellBox: sendCell ? { top: Math.round(sendCell.top), left: Math.round(sendCell.left), width: Math.round(sendCell.width) } : null,
+      sendRight: send ? Math.round(send.right) : null,
+      controlsRight: Math.round(controlsRight),
+    };
+    // §1.2c drawer 状态：组头蓝转圈/绿点未读；会话行无前置状态符号、不缩进（标题紧贴行内 padding）
+    const now = Date.parse("2026-12-16T12:00:00.000Z");
+    stateMod.state.sessions = [
+      { id: "u3-st-busy", cwd: "/w/st", name: "忙碌行", preview: "x", updatedAt: new Date(now).toISOString(), live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active" },
+      { id: "u3-st-idle", cwd: "/w/st", name: "空闲行", preview: "y", updatedAt: new Date(now - 60000).toISOString(), live: false, lastStatus: "done" },
+    ];
+    stateMod.state.readAt = {};
+    stateMod.state.sessionId = "u3-measure";
+    drawerMod.renderDrawer();
+    await raf();
+    const items2 = [...document.querySelectorAll("#session-list .session-item")];
+    const itemLefts = items2.map((el) => Math.round(el.getBoundingClientRect().left * 10) / 10);
+    const nameLefts = items2.map((el) => Math.round(el.querySelector(".name").getBoundingClientRect().left * 10) / 10);
+    const markCounts = items2.map((el) => el.querySelectorAll(".session-mark").length);
+    const groupDot = document.querySelector("#session-list .group-toggle .group-live");
+    const groupDotClass = groupDot?.className ?? "";
+    const groupDotStyle = groupDot ? getComputedStyle(groupDot, "::before") : null;
+    const groupDotInfo = groupDotStyle ? { animation: groupDotStyle.animationName, borderTop: groupDotStyle.borderTopColor, width: groupDotStyle.width } : null;
+    stateMod.state.sessions = [
+      { id: "u3-st-idle", cwd: "/w/st", name: "空闲行", preview: "y", updatedAt: new Date(now).toISOString(), live: false, lastStatus: "done" },
+    ];
+    stateMod.state.readAt = {};
+    drawerMod.renderDrawer();
+    await raf();
+    const unreadDot = document.querySelector("#session-list .group-toggle .group-live");
+    const unreadClass = unreadDot?.className ?? "";
+    const unreadStyle = unreadDot ? getComputedStyle(unreadDot, "::before") : null;
+    const unreadInfo = unreadStyle ? { background: unreadStyle.backgroundColor, animation: unreadStyle.animationName } : null;
+    // collapse rail
+    document.body.classList.add("sidebar-collapsed");
+    await raf();
+    const collapsedDisplay = {
+      global: getComputedStyle(document.getElementById("global-settings")).display,
+      live: getComputedStyle(document.getElementById("live-slot")).display,
+      head: getComputedStyle(document.querySelector(".drawer-head")).display,
+      rail: getComputedStyle(document.querySelector(".rail")).display,
+    };
+    document.body.classList.remove("sidebar-collapsed");
+    stateMod.state.sessions = prevSessions;
+    stateMod.state.readAt = prevReadAt;
+    stateMod.state.sessionId = prevSession;
+    drawerMod.renderDrawer();
+    if (drawer) drawer.hidden = wasHidden;
+    document.getElementById("live-slot").hidden = true;
+    return {
+      __u3: "layout",
+      width: window.innerWidth,
+      toggleIn: inGlobal, settingsIn: inGlobal, sameRow: sameRow([toggle, sort, refresh, settings]), orderOk,
+      toggleWidth: widths.toggle, sortWidth: widths.sort, refreshWidth: widths.refresh, settingsWidth: widths.settings,
+      liveSameRow, liveNoWrap, searchFlex, toolbarNoOverflow,
+      toggleBox: toggle ? { top: Math.round(toggle.top), left: Math.round(toggle.left) } : null,
+      settingsBox: settings ? { top: Math.round(settings.top), left: Math.round(settings.left) } : null,
+      liveBox: live ? { top: Math.round(live.top), bottom: Math.round(live.bottom), left: Math.round(live.left), height: Math.round(live.height), width: Math.round(live.width) } : null,
+      searchBox: searchBox ? { top: Math.round(searchBox.top), left: Math.round(searchBox.left), right: Math.round(searchBox.right), width: Math.round(searchBox.width) } : null,
+      sortTop: sortRow ? Math.round(sortRow.top) : null,
+      before, opened, openedBelow, closed,
+      composer,
+      status: { itemLefts, nameLefts, markCounts, groupDotClass, groupDotInfo, unreadClass, unreadInfo },
+      collapsedDisplay,
+      errs: (window.__errs || []).length,
+    };
+  } catch (e) { return { __u3: "layout", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+// ------------------------------------------------- 场景 U6（dispatch-r12）：回滚后旧分支不得从回放里复活
+// 用户 21:4x：median 会话做过 /tree 式回滚编辑后，被回退掉的旧内容依然显示在底部。
+// 机制：live 进程环形缓冲（ringMax 2000）里仍留着换叶前旧分支的事件；页面刷新/重连（since=0）整段回放，
+// 旧分支消息不在活动路径历史里 ⇒ 去重命不中 ⇒ 被当新消息追加到底部。真因在服务端（ring 不随换叶失效），
+// 客户端按「回放水位」兜底：早于水位（历史 ts 最大值）的未匹配回放帧丢弃；水位之后的在飞消息照常落地。
+const SCENARIO_U6_REWIND_REPLAY = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const mb = await import(modUrl("model-blocks.js"));
+    const mv = await import(modUrl("model-view.js"));
+    const messages = await import(modUrl("messages.js"));
+    const net = await import(modUrl("net.js"));
+    const { state } = await import(modUrl("state.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    const app = await import(modUrl("app.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    sessions.applyProcessFolded(false);
+    // 活动路径（回滚后的新分支）：分支点 10:36 → 13:35:38 的编辑消息 → 13:41:23 的新回答
+    const active = [
+      { role: "user", entryId: "u6-u1", text: "第一问", ts: "2026-12-16T10:36:00.000Z" },
+      { role: "assistant", entryId: "u6-a1", turnIndex: 1, messageIndex: 1, model: "u6-model", ts: "2026-12-16T10:36:05.000Z",
+        blocks: [{ type: "text", index: 0, turnIndex: 1, messageIndex: 1, text: "第一答" }] },
+      { role: "user", entryId: "u6-u2", text: "现在可以了", ts: "2026-12-16T13:35:38.000Z" },
+      { role: "assistant", entryId: "u6-a2", turnIndex: 2, messageIndex: 2, model: "u6-model", ts: "2026-12-16T13:41:23.000Z",
+        blocks: [{ type: "text", index: 0, turnIndex: 2, messageIndex: 2, text: "新分支回答" }] },
+    ];
+    state.sessionId = "u6-s";
+    state.historyRaw = active;
+    state.items.length = 0;
+    for (const it of mb.historyToItems(active)) state.items.push(it);
+    messages.renderMessages({ keepScroll: false });
+    // openSession 会做的那一步：回放水位 = 活动路径历史 ts 最大值
+    state.replayFloorMs = mv.historyTsFloor(active);
+    const snapshot = () => ({
+      texts: state.items.map((it) => String(it.text ?? "")),
+      users: state.items.filter((it) => it.role === "user").length,
+      assistants: state.items.filter((it) => it.role === "assistant").length,
+      domUsers: [...document.querySelectorAll("#messages .msg.user .bubble")].map((el) => el.textContent),
+      domAll: document.getElementById("messages").textContent,
+    });
+    const before = snapshot();
+    // 首连回放（since=0）：旧分支（12:35–13:35，被 /tree 回滚掉）事件在前，新分支在飞消息（13:42，水位之后）在后
+    net.consumeReplayFrames([
+      { type: "user_message", text: "尝试走bettbox的控制端口", ts: "2026-12-16T12:35:19.000Z" },
+      { type: "assistant_start", turnIndex: 9, messageIndex: 9, ts: "2026-12-16T12:36:00.000Z" },
+      { type: "text_delta", turnIndex: 9, messageIndex: 9, blockIndex: 0, delta: "旧分支回答" },
+      { type: "text_end", turnIndex: 9, messageIndex: 9, blockIndex: 0, text: "旧分支回答", ts: "2026-12-16T12:36:30.000Z" },
+      { type: "assistant_message", turnIndex: 9, messageIndex: 9, blockIndex: null, text: "旧分支回答", ts: "2026-12-16T12:36:30.000Z" },
+      { type: "user_message", text: "旧分支再问一句", ts: "2026-12-16T13:09:29.000Z" },
+      { type: "assistant_start", turnIndex: 10, messageIndex: 10, ts: "2026-12-16T13:35:26.000Z" },
+      { type: "text_delta", turnIndex: 10, messageIndex: 10, blockIndex: 0, delta: "旧分支最后一条" },
+      { type: "assistant_message", turnIndex: 10, messageIndex: 10, blockIndex: null, text: "旧分支最后一条", ts: "2026-12-16T13:35:26.000Z" },
+      // 水位之后：回滚编辑后新发出的这一轮还在飞（未落盘）⇒ 必须照常回放（防「一律丢弃」假绿）
+      { type: "assistant_start", turnIndex: 3, messageIndex: 3, ts: "2026-12-16T13:42:00.000Z" },
+      { type: "text_delta", turnIndex: 3, messageIndex: 3, blockIndex: 0, delta: "正在生成的新回答" },
+    ]);
+    await wait(140);
+    const after = snapshot();
+    // 双源验证：只清 state.replayFloorMs（模拟「只有历史 ts 一路水位」）再回放 ⇒ 旧分支仍应被挡掉
+    const resetActive = () => {
+      state.items.length = 0;
+      for (const it of mb.historyToItems(active)) state.items.push(it);
+      messages.renderMessages({ keepScroll: false });
+    };
+    resetActive();
+    const savedFloor = state.replayFloorMs;
+    state.replayFloorMs = 0;
+    net.consumeReplayFrames([
+      { type: "user_message", text: "尝试走bettbox的控制端口", ts: "2026-12-16T12:35:19.000Z" },
+      { type: "assistant_start", turnIndex: 9, messageIndex: 9, ts: "2026-12-16T12:36:00.000Z" },
+      { type: "text_delta", turnIndex: 9, messageIndex: 9, blockIndex: 0, delta: "旧分支回答" },
+      { type: "assistant_message", turnIndex: 9, messageIndex: 9, blockIndex: null, text: "旧分支回答", ts: "2026-12-16T12:36:30.000Z" },
+    ]);
+    await wait(140);
+    const noFilter = snapshot();
+    state.replayFloorMs = savedFloor;
+    state.items.length = 0;
+    state.historyRaw = [];
+    state.replayFloorMs = 0;
+    return { __u6: "rewind", before, after, noFilter };
+  } catch (e) { return { __u6: "rewind", thrown: String((e && e.stack) || e) }; }
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -3056,6 +3408,13 @@ const RUNTIME_STEPS = [
   SCENARIO_Q_QUEUE_EDIT,
   // 场景 SLASH（slash-subcommand-r1）：子命令候选 → 选中补全 → 发送走 /command 非正文
   SCENARIO_SLASH_SUBCOMMAND,
+  // 场景 U3（dispatch-r12）：抽屉布局（新建会话并进全局设置行 + 活跃数搬到搜索栏后），宽/窄两档真几何
+  { viewport: { width: 1400, height: 900 } },
+  SCENARIO_U3_LAYOUT,
+  { viewport: { width: 420, height: 800 } },
+  SCENARIO_U3_LAYOUT,
+  // 场景 U6（dispatch-r12）：/tree 回滚后首连回放不得把旧分支重新贴到底部（含「在飞消息照常回放」反证）
+  SCENARIO_U6_REWIND_REPLAY,
 ];
 
 /**
@@ -3266,8 +3625,9 @@ function scenarioChecks(obs) {
  * chromeSum 只剩 `#peek-note` 流内行（≤24px）。棘轮只许收紧。
  */
 const LAYOUT_RATCHET = {
-  /** G1：`#messages.clientHeight / innerHeight` 下限（1400×900；改前 0.791，PLAN P7 冻结 ≥0.85）。 */
-  messagesRatio: 0.85,
+  /** G1：`#messages.clientHeight / innerHeight` 下限（1400×900；P7 冻结 ≥0.85；dispatch-r12 §1.2d
+   *  composer 右侧改成上下两行三列（用户要求减少固定宽度占用）后实测 0.817 ⇒ 更新为 0.81，诚实反映两行成本）。 */
+  messagesRatio: 0.81,
   /** G4：同上口径的下限（420×800 窄屏；P7 改前 0.766，真悬浮后 0.83+）。 */
   messagesRatioNarrow: 0.8,
   /** G2：除 `.topbar` 外的常驻占位条总高上限（CSS px，两个视口同口径）。
@@ -3777,12 +4137,12 @@ const CSS_NO_HIDE_ROOT = SELFTEST
     "",
   )
   : null;
-// h) 强度档下限清零（旧形状）⇒ CSS-GEOM（强度档/模型档）必红。
+// h) 模型/思考档列宽被压扁（§1.2d 网格列宽收紧到 20px）⇒ CSS-GEOM（强度档/模型档）必红。
 const CSS_SELECT_MIN_ROOT = SELFTEST
   ? doctoredWebRoot(
     "style.css",
-    ".select {\n  flex: 0 0 auto;\n  min-width: 56px;",
-    ".select {\n  flex: 0 1 auto;\n  min-width: 0;", // 旧形状：可收缩 + 无下限
+    "grid-template-columns: minmax(0, 132px) 34px minmax(0, 112px);",
+    "grid-template-columns: minmax(0, 20px) 34px minmax(0, 20px);",
   )
   : null;
 // i) 侧栏回到 300px ⇒ CSS-GEOM（侧栏）必红。
@@ -3804,6 +4164,51 @@ const SLASH_NO_SUB_BUG_ROOT = SELFTEST
     "model-update.js",
     "const raw = Array.isArray(cmd?.subcommands) ? cmd.subcommands : [];",
     "const raw = [];",
+  )
+  : null;
+// 场景 U6 阴性控制（dispatch-r12）：把回放水位注掉（旧形状）⇒ 旧分支旧内容重新贴到底部（U6 断言必红）。
+const U6_NO_FLOOR_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "net.js",
+    "  const floor = Math.max(Number(state.replayFloorMs) || 0, historyTsFloor(state.items));",
+    "  const floor = 0; // 阴性控制：去掉回放水位",
+  )
+  : null;
+// 场景 U3 阴性控制（dispatch-r12）：把活跃数气泡从搜索栏同一行搬回独立一行 ⇒ §1.2d 几何断言必红。
+const U3_OLD_LAYOUT_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "index.html",
+    (src) => {
+      const live = '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n';
+      if (!src.includes(live)) return src;
+      return src
+        .replace(live + "      </div>", "      </div>\n      <span id=\"live-slot\" class=\"live-slot\" hidden title=\"活跃会话 / 上限（点开看清单；清单底部可改上限）\"></span>");
+    },
+    "U3 旧布局：活跃会话数搬回搜索栏下方独立一行",
+  )
+  : null;
+// §1.2d composer 三列对齐阴性控制：.composer-controls 从 grid 改回 flex（两行不再同列对齐）。
+const W2_COMPOSER_COL_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".composer-controls {\n  flex: none;\n  display: grid;\n",
+    ".composer-controls {\n  flex: none;\n  display: flex;\n",
+  )
+  : null;
+// §1.2c 阴性控制（用户 2026-12-17 追加）：会话行复活 leading .session-mark（前置转圈/缩进回归）。
+const W2_GUTTER_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "drawer.js",
+    "item.append(body, rowMore);",
+    "const mark = document.createElement(\"span\"); mark.className = \"session-mark\"; item.append(mark, body, rowMore);",
+  )
+  : null;
+// §1.2c 组头活跃阴性控制：蓝色转圈改回旧绿色闪烁点。
+const W2_GROUP_COLOR_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "style.css",
+    ".group-title .group-live.streaming::before {\n  box-sizing: border-box;\n  width: 12px;\n  height: 12px;\n  background: transparent;\n  border: 1.5px solid var(--accent);\n  border-right-color: transparent;\n  border-radius: 50%;\n  animation: mark-spin 0.9s linear infinite;\n}",
+    ".group-title .group-live.streaming::before {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--ok);\n  animation: mark-pulse 1.6s ease-in-out infinite;\n}",
   )
   : null;
 const { createHubServer } = await import("../src/server.mjs");
@@ -3995,7 +4400,7 @@ if (!fs.existsSync(FIREFOX)) {
   const CSS_GEOM_ONLY = [{ viewport: { width: 1000, height: 800 } }, SCENARIO_CSS_GEOM];
   const cssControls = [
     { root: CSS_NO_HIDE_ROOT, label: "去掉空壳隐藏规则", hit: "CSS-GEOM（空白）" },
-    { root: CSS_SELECT_MIN_ROOT, label: "强度档下限清零", hit: "CSS-GEOM（强度档/模型档）" },
+    { root: CSS_SELECT_MIN_ROOT, label: "模型/思考档列宽压扁到 20px", hit: "CSS-GEOM（强度档/模型档）" },
     { root: CSS_SIDEBAR_WIDE_ROOT, label: "侧栏回到 300px", hit: "CSS-GEOM（侧栏）" },
   ];
   for (const c of cssControls) {
@@ -4157,6 +4562,43 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（dispatch-r12 W1）：U6 回放水位注掉 / U3 旧布局 ⇒ 对应场景必红 ----
+  const u3u6Controls = [
+    { root: U6_NO_FLOOR_ROOT, label: "U6 注掉回放水位（旧形状：旧分支回放照单全收）", checks: u6RenderChecks, hit: "U6 回滚后首连回放：旧分支" },
+    { root: U3_OLD_LAYOUT_ROOT, label: "U3 旧布局（活跃数搬回搜索栏下方独立一行）", checks: u3RenderChecks, hit: "U3 布局：活跃会话数" },
+    { root: W2_COMPOSER_COL_ROOT, label: "composer 控件改回 flex（不再两行三列对齐）", checks: u3RenderChecks, hit: "U3 布局：composer" },
+    { root: W2_GUTTER_BUG_ROOT, label: "会话行复活 leading .session-mark（前置缩进/转圈回归）", checks: u3RenderChecks, hit: "U3 布局：会话行无前置状态符号" },
+    { root: W2_GROUP_COLOR_BUG_ROOT, label: "组头活跃改回旧绿色闪烁点", checks: u3RenderChecks, hit: "U3 布局：组头状态" },
+  ];
+  for (const c of u3u6Controls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, {
+        waitMs: 6000,
+        steps: [
+          { viewport: { width: 1400, height: 900 } },
+          SCENARIO_U3_LAYOUT,
+          { viewport: { width: 420, height: 800 } },
+          SCENARIO_U3_LAYOUT,
+          SCENARIO_U6_REWIND_REPLAY,
+        ],
+      });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = c.checks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -4188,6 +4630,8 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of tRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of qRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of slashRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of u3RenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of u6RenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

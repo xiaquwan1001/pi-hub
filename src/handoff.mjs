@@ -78,14 +78,28 @@ function briefHash(brief) {
   return createHash("sha256").update(brief, "utf8").digest("hex");
 }
 
-/** 旧会话 abort：失败细节不暴露（它不该让整个交接失败），结论只体现在 `stoppedOld`。 */
-async function abortOld(live) {
+/**
+ * 旧会话停机（dispatch-r12 §1.2c）：先 `abort` 礼貌收尾（失败不暴露、不阻塞停机），
+ * 再真正 `stop("stopped")` 让子进程退出、registry 把它移出 live（只 abort 会留着 live 槽位与旧行待唤醒）。
+ * 失败细节不暴露（它不该让整个交接失败），结论只体现在 `stoppedOld`。
+ */
+async function stopOldSession(live) {
+  let aborted = false;
   try {
     await live.command("abort", {});
-    return true;
+    aborted = true;
   } catch {
-    return false;
+    aborted = false;
   }
+  if (typeof live.stop === "function") {
+    try {
+      live.stop("stopped");
+      return true;
+    } catch {
+      return aborted;
+    }
+  }
+  return aborted;
 }
 
 /**
@@ -189,7 +203,7 @@ async function runHandoff(deps, input) {
   session.noteUserText?.(kickoff);
 
   // 停旧会话放在 kickoff 投递之后：新会话没接上就不该动旧会话。
-  const stoppedOld = stopOld && oldLive ? await abortOld(oldLive) : false;
+  const stoppedOld = stopOld && oldLive ? await stopOldSession(oldLive) : false;
 
   dedupe.set(key, { id, cwd, stoppedOld, kind, at: now });
   // 血缘回调（可选）：server 用它把 `old -> new` 落到 handoffs.json，供会话行 `parentId`/`handedOffTo`/`lineage` 读。

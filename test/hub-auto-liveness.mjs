@@ -22,30 +22,79 @@ const SELFTEST = process.argv.includes("--selftest");
 const SRC_DIR = process.env.PI_HUB_AUTO_LIVENESS_SRC ? path.resolve(process.env.PI_HUB_AUTO_LIVENESS_SRC) : path.join(REPO, "src");
 delete process.env.PI_SUBAGENT_CHILD;
 
+function replaceOnce(src, find, replace, label) {
+  if (src.split(find).length !== 2) throw new Error(`坏样本锚点不唯一/不存在：${label} ← ${JSON.stringify(find)}`);
+  return src.replace(find, replace);
+}
+
 if (SELFTEST) {
   const base = fs.mkdtempSync(path.join(REPO, ".tmp-tests-auto-liveness-selftest-"));
-  const copy = path.join(base, "src");
-  fs.mkdirSync(copy, { recursive: true });
-  for (const f of fs.readdirSync(SRC_DIR)) {
-    if (!f.endsWith(".mjs")) continue;
-    let text = fs.readFileSync(path.join(SRC_DIR, f), "utf8");
-    if (f === "registry.mjs") text = text.replace("return !this.#sessionParked(session);", "return true; /* mutated */");
-    fs.writeFileSync(path.join(copy, f), text);
-  }
-  const res = spawnSync(process.execPath, [SELF], { env: { ...process.env, PI_HUB_AUTO_LIVENESS_SRC: copy }, encoding: "utf8" });
-  const red = res.status !== 0;
-  console.log(`${red ? "PASS" : "FAIL"} selftest:parked-ignored-in-evictable（坏实现必须判红） rc=${res.status}`);
-  if (!red) console.log(res.stdout.split("\n").slice(-6).join("\n"));
+  const MUTANTS = [
+    {
+      name: "parked-ignored-in-evictable",
+      expect: "parked 留着",
+      file: "registry.mjs",
+      apply: (t) => replaceOnce(t, "return !this.#sessionParked(session);", "return true; /* mutated */", "registry parked gate"),
+    },
+    {
+      name: "active-still-parked",
+      expect: "active 干活中永不为 parked",
+      file: "server.mjs",
+      apply: (t) => replaceOnce(t, "    if (active) return LIVENESS.active;", "    if (false) return LIVENESS.active;", "server active priority"),
+    },
+    {
+      name: "no-reconcile-scan",
+      expect: "对账扫描：auto 状态变化",
+      file: "server.mjs",
+      apply: (t) => replaceOnce(t, "            scanLiveness();\n", "            /* mutated */\n", "server liveness timer scan"),
+    },
+    {
+      name: "v2-not-accepted",
+      expect: "v2 contract 兼容",
+      file: "auto-status.mjs",
+      apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1]);", "auto contract supported versions"),
+    },
+  ];
+  let bad = 0;
   try {
-    fs.rmSync(base, { recursive: true, force: true });
-  } catch {}
-  process.exit(red ? 0 : 1);
+    for (const [index, mutant] of MUTANTS.entries()) {
+      const runDir = path.join(base, `mutant-${index}`);
+      const copy = path.join(runDir, "src");
+      fs.mkdirSync(copy, { recursive: true });
+      fs.copyFileSync(path.join(REPO, "package.json"), path.join(runDir, "package.json"));
+      for (const f of fs.readdirSync(SRC_DIR)) {
+        if (!f.endsWith(".mjs")) continue;
+        let text = fs.readFileSync(path.join(SRC_DIR, f), "utf8");
+        if (f === mutant.file) text = mutant.apply(text);
+        fs.writeFileSync(path.join(copy, f), text);
+      }
+      const res = spawnSync(process.execPath, [SELF], {
+        env: { ...process.env, PI_HUB_AUTO_LIVENESS_SRC: copy },
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+      const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+      const red = res.status !== 0 && out.includes(mutant.expect);
+      if (!red) bad++;
+      console.log(`${red ? "PASS" : "FAIL"} selftest:${mutant.name}（坏实现必须判红并命中「${mutant.expect}」） rc=${res.status}`);
+      if (!red) console.log(out.split("\n").slice(-10).join("\n"));
+    }
+  } finally {
+    try {
+      fs.rmSync(base, { recursive: true, force: true });
+    } catch {}
+  }
+  process.exit(bad ? 1 : 0);
 }
 
 const tmp = fs.mkdtempSync(path.join(REPO, ".tmp-tests-auto-liveness-"));
+const SESSIONS_DIR = path.join(tmp, "sessions");
 process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
 process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
-for (const d of [process.env.PI_HUB_CONFIG_DIR, process.env.PI_HUB_UPLOAD_DIR]) fs.mkdirSync(d, { recursive: true });
+process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS_DIR;
+process.env.PI_HUB_WEB = "off";
+delete process.env.PI_HUB_EXTRA_SESSION_DIRS;
+for (const d of [process.env.PI_HUB_CONFIG_DIR, process.env.PI_HUB_UPLOAD_DIR, SESSIONS_DIR]) fs.mkdirSync(d, { recursive: true });
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -53,10 +102,17 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 };
 
-const { createAutoStatus, isRowParked, autoInputFromRow, REQUIRED_AUTO_CONTRACT_VERSION } = await import(
-  pathToFileURL(path.join(SRC_DIR, "auto-status.mjs")).href
-);
+const {
+  createAutoStatus,
+  isRowParked,
+  autoInputFromRow,
+  REQUIRED_AUTO_CONTRACT_VERSION,
+  SUPPORTED_AUTO_CONTRACT_VERSIONS,
+  workingStateOf,
+  livenessOf,
+} = await import(pathToFileURL(path.join(SRC_DIR, "auto-status.mjs")).href);
 const { Registry, HttpError } = await import(pathToFileURL(path.join(SRC_DIR, "registry.mjs")).href);
+const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
 
 // ---------- ① contract 适配层 fail-open ----------
 {
@@ -168,6 +224,337 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
   const s = makeStub({ id: "s", pid: 1, idleMsAgo: STALE });
   r3.live.set("s", s);
   check("isParked 回调抛错 fail-open（照常可回收）", r3.reap(60_000) === 1);
+}
+
+
+// ---------- ③ v1/v2 contract 兼容 + 判活纯函数 ----------
+{
+  check(
+    "contract 支持表含 v1 与 v2（旧 REQUIRED 仍是 1 供旧引用核对）",
+    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(1) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(2) && REQUIRED_AUTO_CONTRACT_VERSION === 1,
+    JSON.stringify(SUPPORTED_AUTO_CONTRACT_VERSIONS),
+  );
+  const v2 = createAutoStatus({
+    requireImpl: () => ({
+      AUTO_API_VERSION: 2,
+      describeSession: () => ({
+        found: true,
+        parked: true,
+        keepAlive: false,
+        pendingTimers: 0,
+        pendingBg: 1,
+        pendingWork: true,
+        inactive: false,
+        nextWakeAt: "2026-12-16T00:00:00.000Z",
+      }),
+    }),
+  });
+  const d2 = v2.detail({ pid: 1, sessionId: "s", cwd: "/w" });
+  check(
+    "v2 contract 兼容：AUTO_API_VERSION=2 可用且 pendingWork/inactive/nextWakeAt 透传",
+    v2.status === "ok" && v2.available === true && d2.parked === true && d2.pendingWork === true && d2.inactive === false && d2.nextWakeAt === "2026-12-16T00:00:00.000Z",
+    JSON.stringify({ status: v2.status, d2 }),
+  );
+  const v1 = createAutoStatus({
+    requireImpl: () => ({
+      AUTO_API_VERSION: 1,
+      describeSession: () => ({ found: true, parked: true, keepAlive: false, pendingTimers: 0, pendingBg: 1, idleDueAt: "2026-12-16T00:00:00.000Z" }),
+    }),
+  });
+  const d1 = v1.detail({ pid: 1, sessionId: "s", cwd: "/w" });
+  check(
+    "v1 contract 兼容：缺新字段时按旧字段派生 pendingWork/inactive/nextWakeAt",
+    v1.status === "ok" && d1.parked === true && d1.pendingWork === true && d1.inactive === false && d1.nextWakeAt === "2026-12-16T00:00:00.000Z",
+    JSON.stringify({ status: v1.status, d1 }),
+  );
+  const idleV1 = createAutoStatus({
+    requireImpl: () => ({ AUTO_API_VERSION: 1, describeSession: () => ({ found: true, parked: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 }) }),
+  });
+  const dIdle = idleV1.detail({ pid: 1, sessionId: "s", cwd: "/w" });
+  check("auto off idle ⇒ detail.parked=false / pendingWork=false / inactive=true", dIdle.parked === false && dIdle.pendingWork === false && dIdle.inactive === true, JSON.stringify(dIdle));
+  const v3 = createAutoStatus({ requireImpl: () => ({ AUTO_API_VERSION: 3, describeSession: () => ({ parked: true }) }) });
+  check("v3（不在支持表）⇒ fail-open api-mismatch", v3.available === false && v3.status.startsWith("api-mismatch") && v3.parked({ pid: 1, sessionId: "s" }) === false, v3.status);
+  check(
+    "workingStateOf：running/thinking/compacting/isStreaming/isCompacting/activeTools 非空 ⇒ active",
+    workingStateOf({ status: "running" }) &&
+      workingStateOf({ status: "thinking" }) &&
+      workingStateOf({ status: "compacting" }) &&
+      workingStateOf({ isStreaming: true }) &&
+      workingStateOf({ isCompacting: true }) &&
+      workingStateOf({ status: "idle", activeTools: new Map([["t", {}]]) }) &&
+      workingStateOf({ status: "idle", activeTools: [{ id: "t" }] }) &&
+      !workingStateOf({ status: "idle", isStreaming: false, isCompacting: false }),
+  );
+  check(
+    "livenessOf：active 优先于 parked；否则 parked；否则 inactive",
+    livenessOf({ active: true, parked: true }) === "active" && livenessOf({ active: false, parked: true }) === "parked" && livenessOf({ active: false, parked: false }) === "inactive",
+  );
+}
+
+// ---------- ④ 真 HTTP/SSE：细粒度 liveness + 可回收判定 + 对账广播 ----------
+{
+  class FakeLive {
+    constructor({ id, cwd }) {
+      this.id = id;
+      this.cwd = cwd;
+      this.name = null;
+      this.mode = "spawn";
+      this.ready = true;
+      this.closed = false;
+      this.lastActivity = Date.now();
+      this.firstUserText = null;
+      this.activeTools = new Map();
+      this.state = { status: "idle", isStreaming: false, isCompacting: false, model: null, sessionFile: null };
+      this.ring = [];
+      this.seq = 0;
+      this.subscribers = new Set();
+    }
+    async start() {}
+    stop(reason = "stop") {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit({ type: "closed", reason });
+      this.onClose?.();
+    }
+    touch() {
+      this.lastActivity = Date.now();
+    }
+    emit(event) {
+      const ev = { seq: ++this.seq, ...event };
+      this.ring.push(ev);
+      for (const sub of this.subscribers) {
+        try {
+          sub(ev);
+        } catch {}
+      }
+      return ev;
+    }
+    subscribe(fn, since = 0) {
+      for (const ev of this.ring) if (ev.seq > since) fn(ev);
+      this.subscribers.add(fn);
+      return () => this.subscribers.delete(fn);
+    }
+    replayWindow() {
+      return { oldestSeq: this.ring.length ? this.ring[0].seq : this.seq + 1, latestSeq: this.seq, epoch: "test-epoch" };
+    }
+    activeToolEvents() {
+      return [];
+    }
+    snapshot() {
+      return {
+        id: this.id,
+        cwd: this.cwd,
+        name: this.name,
+        firstUserText: this.firstUserText,
+        model: null,
+        status: this.state.status,
+        ready: this.ready,
+        isStreaming: this.state.isStreaming,
+        isCompacting: this.state.isCompacting,
+        sessionFile: null,
+        pid: 7000,
+        startedAt: new Date().toISOString(),
+        lastActivity: new Date(this.lastActivity).toISOString(),
+      };
+    }
+  }
+
+  const autoBySession = new Map();
+  const autoImpl = {
+    status: "ok",
+    available: true,
+    parked: (input) => autoBySession.get(input.sessionId)?.parked === true,
+    describeSession: (input) => autoBySession.get(input.sessionId) ?? { found: false, parked: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 },
+  };
+  const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: autoImpl, livenessScanMs: 30 });
+  hub.registry.createSession = (opts) => new FakeLive({ id: opts.id, cwd: opts.cwd });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const auth = { authorization: `Bearer ${hub.token}` };
+  const api = async (method, p, body) => {
+    const res = await fetch(base + p, {
+      method,
+      headers: { ...auth, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  const openSse = async (sessionId) => {
+    const ac = new AbortController();
+    const res = await fetch(`${base}/v1/sessions/${sessionId}/events`, { headers: auth, signal: ac.signal });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const queue = [];
+    let buf = "";
+    const pump = (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            const line = block.split("\n").find((l) => l.startsWith("data: "));
+            if (!line) continue;
+            try {
+              queue.push({ raw: block, event: JSON.parse(line.slice(6)) });
+            } catch {}
+          }
+        }
+      } catch {}
+    })();
+    const next = async (pred, timeoutMs = 2000) => {
+      const t0 = Date.now();
+      for (;;) {
+        const idx = queue.findIndex((f) => pred?.(f.event) ?? true);
+        if (idx >= 0) return queue.splice(idx, 1)[0];
+        if (Date.now() - t0 > timeoutMs) return null;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    const collect = async (pred, ms = 120) => {
+      await new Promise((r) => setTimeout(r, ms));
+      const out = queue.filter((f) => pred(f.event));
+      for (const f of out) queue.splice(queue.indexOf(f), 1);
+      return out;
+    };
+    const close = () => {
+      ac.abort();
+      pump.catch(() => {});
+    };
+    return { next, collect, close };
+  };
+
+  try {
+    autoBySession.set("s-active", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 1, pendingBg: 0 });
+    autoBySession.set("s-tools", { parked: false, pendingWork: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 });
+    autoBySession.set("s-parked", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 0, pendingBg: 1 });
+    autoBySession.set("s-inactive", { parked: false, pendingWork: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 });
+    const sActive = await hub.registry.open({ id: "s-active", cwd: "/w/active" });
+    sActive.state.status = "thinking";
+    sActive.state.isStreaming = true;
+    const sTools = await hub.registry.open({ id: "s-tools", cwd: "/w/tools" });
+    sTools.activeTools.set("tool-1", { id: "tool-1" });
+    await hub.registry.open({ id: "s-parked", cwd: "/w/parked" });
+    await hub.registry.open({ id: "s-inactive", cwd: "/w/inactive" });
+
+    const liveRes = await api("GET", "/v1/sessions?live=1");
+    const liveRows = liveRes.body.sessions;
+    const rowOf = (id) => liveRows.find((r) => r.id === id);
+    check(
+      "active 干活中永不为 parked（status thinking/isStreaming + activeTools 非空 ⇒ liveness=active）",
+      rowOf("s-active")?.liveness === "active" && rowOf("s-active")?.parked === false &&
+        rowOf("s-tools")?.liveness === "active" && rowOf("s-tools")?.parked === false,
+      JSON.stringify([rowOf("s-active")?.liveness, rowOf("s-active")?.parked, rowOf("s-tools")?.liveness, rowOf("s-tools")?.parked]),
+    );
+    check("bg/timer idle ⇒ parked（liveness=parked）", rowOf("s-parked")?.liveness === "parked" && rowOf("s-parked")?.parked === true, JSON.stringify(rowOf("s-parked")));
+    check("auto off idle ⇒ inactive（liveness=inactive）", rowOf("s-inactive")?.liveness === "inactive" && rowOf("s-inactive")?.parked === false, JSON.stringify(rowOf("s-inactive")));
+
+    const mergedRes = await api("GET", "/v1/sessions?limit=200");
+    const mergedRows = mergedRes.body.sessions;
+    check(
+      "GET /v1/sessions live 行带 liveness（active/parked/inactive）",
+      mergedRows.find((r) => r.id === "s-active")?.liveness === "active" &&
+        mergedRows.find((r) => r.id === "s-parked")?.liveness === "parked" &&
+        mergedRows.find((r) => r.id === "s-inactive")?.liveness === "inactive",
+      JSON.stringify(mergedRows.map((r) => [r.id, r.liveness])),
+    );
+
+    const health = await api("GET", "/v1/health");
+    check(
+      "/v1/health 增 liveByLiveness:{active,parked,inactive} 且 parkedLive 与 parked 一致",
+      health.status === 200 &&
+        health.body.liveByLiveness?.active === 2 &&
+        health.body.liveByLiveness?.parked === 1 &&
+        health.body.liveByLiveness?.inactive === 1 &&
+        health.body.parkedLive === 1,
+      JSON.stringify({ liveByLiveness: health.body.liveByLiveness, parkedLive: health.body.parkedLive }),
+    );
+
+    // 可回收口径：auto off idle ⇒ 可回收；parked / active（含 activeTools）不回收
+    for (const id of ["s-active", "s-tools", "s-parked", "s-inactive"]) {
+      const s = hub.registry.live.get(id);
+      if (s) s.lastActivity = Date.now() - STALE;
+    }
+    const reaped = hub.registry.reap(60_000);
+    check(
+      "reap：auto off idle（inactive）被回收；parked 与 active（含 activeTools）留着",
+      reaped === 1 && !hub.registry.live.has("s-inactive") && hub.registry.live.has("s-parked") && hub.registry.live.has("s-active") && hub.registry.live.has("s-tools"),
+      `reaped=${reaped} live=[${[...hub.registry.live.keys()]}]`,
+    );
+
+    // SSE live_sessions 快照带 liveness + 对账广播（auto 状态变化无 RPC status 事件）
+    autoBySession.set("s-recon", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 1, pendingBg: 0 });
+    await hub.registry.open({ id: "s-recon", cwd: "/w/recon" });
+    const sse = await openSse("s-recon");
+    await sse.next((e) => e.type === "live");
+    const snap = await sse.next((e) => e.type === "live_sessions");
+    const snapRow = snap?.event?.sessions?.find((r) => r.id === "s-recon");
+    check("live_sessions 快照行带 liveness/parked", snapRow?.liveness === "parked" && snapRow?.parked === true, JSON.stringify(snapRow));
+
+    autoBySession.set("s-recon", { parked: false, pendingWork: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 });
+    const recon = await sse.next((e) => e.type === "session_live" && e.id === "s-recon" && e.liveness === "inactive", 1500);
+    check(
+      "对账扫描：auto 状态变化（无 RPC status 事件）广播 session_live liveness/parked 更新",
+      Boolean(recon) && recon.event.parked === false && recon.event.live === true && recon.event.liveness === "inactive",
+      JSON.stringify(recon?.event ?? null),
+    );
+    autoBySession.set("s-recon", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 1, pendingBg: 0 });
+    const reconBack = await sse.next((e) => e.type === "session_live" && e.id === "s-recon" && e.liveness === "parked", 1500);
+    check("对账扫描：parked 恢复也广播 session_live", Boolean(reconBack) && reconBack.event.parked === true, JSON.stringify(reconBack?.event ?? null));
+    sse.close();
+
+    // 可注入关闭 + 手动对账（livenessScanMs:0 不起定时器）
+    const hub2 = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: autoImpl, livenessScanMs: 0 });
+    hub2.registry.createSession = (opts) => new FakeLive({ id: opts.id, cwd: opts.cwd });
+    const addr2 = await hub2.listen({ port: 0, host: "127.0.0.1" });
+    const base2 = `http://127.0.0.1:${addr2.port}`;
+    const auth2 = { authorization: `Bearer ${hub2.token}` };
+    autoBySession.set("s-off", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 1, pendingBg: 0 });
+    await hub2.registry.open({ id: "s-off", cwd: "/w/off" });
+    const ac2 = new AbortController();
+    const res2 = await fetch(`${base2}/v1/sessions/s-off/events`, { headers: auth2, signal: ac2.signal });
+    const reader2 = res2.body.getReader();
+    const decoder2 = new TextDecoder();
+    let buf2 = "";
+    const frames2 = [];
+    const pump2 = (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader2.read();
+          if (done) return;
+          buf2 += decoder2.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf2.indexOf("\n\n")) >= 0) {
+            const block = buf2.slice(0, idx);
+            buf2 = buf2.slice(idx + 2);
+            const line = block.split("\n").find((l) => l.startsWith("data: "));
+            if (!line) continue;
+            try {
+              frames2.push(JSON.parse(line.slice(6)));
+            } catch {}
+          }
+        }
+      } catch {}
+    })();
+    await new Promise((r) => setTimeout(r, 80));
+    autoBySession.set("s-off", { parked: false, pendingWork: false, keepAlive: false, pendingTimers: 0, pendingBg: 0 });
+    await new Promise((r) => setTimeout(r, 120));
+    const autoFrames = frames2.filter((f) => f.type === "session_live" && f.id === "s-off" && f.liveness === "inactive");
+    check("livenessScanMs:0 关掉定时器：auto 状态变化不自动广播", autoFrames.length === 0, `got=${autoFrames.length}`);
+    const changed = hub2.scanLiveness();
+    await new Promise((r) => setTimeout(r, 80));
+    const manualFrame = frames2.find((f) => f.type === "session_live" && f.id === "s-off" && f.liveness === "inactive");
+    check("scanLiveness() 可手动注入对账并广播", changed.includes("s-off") && Boolean(manualFrame) && manualFrame.parked === false, JSON.stringify(changed));
+    ac2.abort();
+    pump2.catch(() => {});
+    await hub2.close?.();
+  } finally {
+    await hub.close?.();
+  }
 }
 
 try {

@@ -203,9 +203,17 @@ case "$MODE" in
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
-    # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲）：contract fail-open + registry reap/evict + 真契约集成
+    # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲；dispatch-r12 细粒度 liveness + 对账广播）：
+    # contract fail-open + v1/v2 兼容 + registry reap/evict + 真契约集成
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
-    run_step "hub-auto-liveness:selftest" 300 node "$HUB/test/hub-auto-liveness.mjs" --selftest
+    run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
+    # 判活回收细化 × handoff 联动（dispatch-r12 S2 §1.2b/§1.2c）：显式 off / dead-idle / stale parked /
+    # 生成中超时四类阈值 + 周期 reaper 真定时 + handedOffTo 强制 inactive / stopOld 真 stop + 4 类坏样本
+    run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
+    run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
+    # 会话不活跃标记（dispatch-r12 §1.1）：端点/持久化/行字段/清标记/planResume + 4 类坏样本
+    run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
+    run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
@@ -222,6 +230,12 @@ case "$MODE" in
     #   fork 子代理祖先归属 + 活跃子代理 fork 409（夹具 run 根；selftest 坏样本「exact-id / 只认当前 root / 删越界检查」）。
     run_step "rewind-tree" 180 node "$HUB/test/rewind-tree.mjs"
     run_step "rewind-tree:selftest" 300 node "$HUB/test/rewind-tree.mjs" --selftest
+    # `/tree` 换叶后的 live 回放窗口与顺序三元组计数（dispatch-r12 S3 / U6 根治）：
+    #   ring 截断（换叶后旧分支帧不再回放、since=0 重连回放段为空、新帧 seq 接换叶后递增）+ spawn/resume 按
+    #   活动路径种入 turnIndex/messageIndex + attach tailer 换叶感知（parentId 跳了）；selftest 5 类坏样本
+    #   （旧形状/不清 ring/不重算计数/spawn 不种入/attach 不感知）
+    run_step "rewind-live-ring" 240 node "$HUB/test/rewind-live-ring.mjs"
+    run_step "rewind-live-ring:selftest" 480 node "$HUB/test/rewind-live-ring.mjs" --selftest
     run_step "history-tree" 120 node "$HUB/test/history-tree.mjs"
     run_step "history-tree:selftest" 180 node "$HUB/test/history-tree.mjs" --selftest
     run_step "subagents-fork-lineage" 180 node "$HUB/test/subagents-fork-lineage.mjs"
