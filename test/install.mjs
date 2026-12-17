@@ -169,6 +169,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
   const unitPath = (template.match(/^Environment=PATH=(.*)$/m) ?? [])[1] ?? "";
   const pathDirs = unitPath.split(":");
   for (const dir of [
+    "%h/.local/share/pi-node/current/bin", // 与真人 shell 同源的 node/npm/pi-hub 入口
     "%h/.pi/agent/bin", // spawn pi / slots
     "%h/.local/opt/adb-guard/bin", // adb 包装器（拒 kill-server、自动补 -s）
     "%h/.local/opt/platform-tools", // 真 adb 37.x

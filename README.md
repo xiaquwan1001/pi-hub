@@ -654,7 +654,7 @@ pi-hub/scripts/hotupdate/switch.sh --status    # 哪个色、各色端口/版本
 新色也不认识这些会话 id（`unknown session`）。v1 的真实语义是「切换期间在途流不断 + 客户端无感重连 + replay 补帧」，
 不是「会话不断」；要让子会话跨色存活还得把 spawn 改成独立 scope + 让新色 attach 回旧 owner（r8 报告 §3）。
 
-`pi-hub status` / `pi-hub doctor` 会打一行 `front: 6768 → blue(6770)/green(6771)，ACTIVE=…`；
+`pi-hub status` / `pi-hub status --doctor` 会打一行 `front: 6768 → blue(6770)/green(6771)，ACTIVE=…`；
 `pi-hub update` 在前门模式下不再重启 hub，只提示上面的 `switch.sh`。
 
 ## 服务端运维：`/v1/admin/*`（手机 App 的重启 / 自更新卡读它）

@@ -12,7 +12,7 @@
 # test/install.mjs 交叉断言；三处不一致 = 前门把流量拨到没人听的端口。
 [Unit]
 Description=pi-hub front door (blue/green TCP pump)
-Documentation=file://%h/pi-hub-suite/pi-hub/.pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md
+Documentation=https://github.com/xiaquwan1001/pi-hub#readme
 After=network-online.target
 Wants=network-online.target
 # 前门挂了 = 客户端全部 6768 连不上，重启限制放宽到 60s/10 次（它本身极轻，重启只需几百毫秒）。

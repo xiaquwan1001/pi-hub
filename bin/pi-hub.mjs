@@ -196,7 +196,7 @@ try {
   if (process.env.PI_HUB_DEBUG === "1") {
     console.error(err?.stack ?? err);
   } else {
-    console.error(`  排查：PI_HUB_DEBUG=1 pi-hub ${name} 重跑可看完整栈；pi-hub status 看服务是否在跑；pi-hub doctor 做自检。`);
+    console.error(`  排查：PI_HUB_DEBUG=1 pi-hub ${name} 重跑可看完整栈；pi-hub status 看服务是否在跑；pi-hub status --doctor 做自检。`);
     if (name === "stop" || name === "restart") {
       console.error(`  确认要${name === "stop" ? "停止" : "重启"}（会打断活跃会话）可加 --yes；只看会打断谁用 --dry-run。`);
     }

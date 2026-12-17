@@ -14,7 +14,7 @@ Type=simple
 # 这一行由 `pi-hub install` 渲染：node 与入口都换成本机绝对路径。
 # **不要**改回「裸命令名交给 env 去找」那种写法：本机可能有两套 node 前缀，
 # PATH 上的 pi-hub 未必是这份代码（0.17.6 / 0.21.0 事故就是这么来的）。
-ExecStart=/home/xuqianhui/.local/share/fnm/node-versions/v24.22.0/installation/bin/node /home/xuqianhui/pi-hub-suite/pi-hub/bin/pi-hub.mjs serve
+ExecStart=/home/xuqianhui/.local/share/fnm/node-versions/v26.13.1/installation/bin/node /home/xuqianhui/.local/share/fnm/node-versions/v26.13.1/installation/lib/node_modules/pi-hub-server/bin/pi-hub.mjs serve
 WorkingDirectory=/home/xuqianhui
 Restart=on-failure
 RestartSec=3
@@ -23,7 +23,7 @@ TimeoutStopSec=15
 # PATH 必须与真人 shell（`systemctl --user show-environment`）同源：hub spawn 的 agent 会话继承它，
 # 少了 %h/.local/bin 就丢 dev-lease/host-load，少了 platform-tools 就退回 adb 34（2026-12-14 报项）。
 # systemd 默认 PATH 里没有 ~/.pi/agent/bin（重启后 spawn pi ENOENT），显式补上。
-Environment=PATH=%h/.local/opt/adb-guard/bin:%h/.pi/agent/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=%h/.local/share/pi-node/current/bin:%h/.local/opt/adb-guard/bin:%h/.pi/agent/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP）写在 hub.env 里，unit 只留注释示例。
 # `-` = 文件不存在也不报错（没跑过 pi-hub install 的机器照样能起）。
 # 写这个文件：`pi-hub install --host … --port …`（0600；改完 systemctl --user restart pi-hub）。
