@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.58.0 — 2026-12-17（dispatch-r12：会话不活跃/判活三态回收 + U6 服务端根治 + web 细调与行内编辑；协议包 1.7.0）
+
+> 计划与复核：容器仓 `.pi/plans/dispatch-r12/`（S1/S2/S3/W1/W2/A1/A2/A3/C1；`gate.sh --lane all` PASS，复核 `REVIEW.md`）；`protocolVersion` 仍 1（契约只增端点/字段/事件 clients）。
+
+- **协议包 1.7.0**：新增端点 `POST /v1/sessions/:id/inactive`（body `{inactive:boolean}`，非布尔 400 `invalid_inactive`、未知会话 404 `session_not_found`）；`settings-get/set` 与 `live_sessions`/`session_live` clients 补 `android`；sessions 摘要行只增 `inactive`/`liveness`。
+- **会话级不活跃**：`sessions-inactive.json`（0600 原子写/坏文件降级空表）+ `inactive:true` 写标记并 stop live 进程（只 stop 不删文件/不发 `session_deleted`）+ `inactive:false` 幂等删标记不 spawn；显式打开/续会话与 `DELETE ?delete=1` 成功清标记；`planResume` 跳过已标记会话（reason=`inactive`）。
+- **判活三态与回收细化**：`liveness`（active/parked/inactive，active 优先永不当待唤醒/可回收）+ `parked` 仅 idle+parked 为 true；live 行/`session_live`/`live_sessions` 只增 `liveness`，`/v1/health` 只增 `liveByLiveness`；2s 对账扫描变化才广播；`OFF_IDLE_MS`(30s)/`PARKED_GRACE_MS`(5min)/`STALE_ACTIVE_MS`(2h) 可 env 注入，周期 reaper 覆盖显式 off/dead-idle/stale parked/生成中超时（reason=`stale`）；handoff `stopOld:true` 投递成功后真 stop 旧 live 移出，旧行保留 `live:false`+`handedOffTo`，`handedOffTo` 旧会话非 active 强制 inactive；`auto-status` 同时接受 auto contract v1/v2。
+- **U6 服务端根治（/tree 回滚显示错乱）**：`LiveSession.resetRing()` 在 `/tree` 成功后清空 ring 并按活动路径重算 `turnIndex/messageIndex`（spawn/resume 由 `adoptCounters` 从活动路径种入；attach tailer 换叶检测 `parentId` 跳变同样 resetRing+重算）；`rewind-live-ring.mjs` 18 断言 + 5 阴控接入 `gate --fast`。
+- **web 0.58.0 配套**：会话级不活跃回收/复活入口与徽标；`live-slot` 与搜索栏并列、工具栏一行 + 排序短暂气泡、composer 上下两行三列；组头活跃蓝转圈/未读绿点、会话行去前置转圈/缩进、状态文字徽标（生成中/待唤醒/不活跃）；✎/回滚统一行内编辑（取消/发送，发送才同会话 `/tree`+prompt）；U6 客户端回放水位兜底；依赖 pin `pi-auto-unattended 5.2.0`。
+
 ## v0.57.1 — 2026-12-16（客户端消费生成契约端点表 + android I-4 + 跨端门拆仓修复；协议包 1.6.0）
 
 > 计划与复核：容器仓 `.pi/plans/protocol-ui-unify-r1/`（W-P/W-A/W-U/W-G/W-F 五 lane + R-1 交互差异审计；独立 reviewer PASS，P1 已修）；`protocolVersion` 仍 1（仅生成器增 `ENDPOINT_PATHS`，契约字节未变）。
