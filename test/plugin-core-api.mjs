@@ -50,7 +50,7 @@ try {
   for (const [name, want] of [
     ["pi-mailbox", "0.10.2"],
     ["pi-session-integrity", "0.6.0"],
-    ["pi-auto-unattended", "5.1.0"],
+    ["pi-auto-unattended", "5.2.0"],
   ]) {
     const spec = pkg.dependencies?.[name];
     check(`${name}：package.json 是精确 pin（无 ^ ~ 通配）`, spec === want, String(spec));
@@ -70,8 +70,14 @@ try {
 
   // ---------- 2b) pi-auto-unattended/contract：判活契约（parked） ----------
   const autoContract = await import("pi-auto-unattended/contract");
-  const { REQUIRED_AUTO_CONTRACT_VERSION, AUTO_STATUS } = await import("../src/auto-status.mjs");
-  check("auto contract：AUTO_API_VERSION === 1 且 hub REQUIRED 同值", autoContract.AUTO_API_VERSION === 1 && REQUIRED_AUTO_CONTRACT_VERSION === 1, String(autoContract.AUTO_API_VERSION));
+  const { REQUIRED_AUTO_CONTRACT_VERSION, SUPPORTED_AUTO_CONTRACT_VERSIONS, AUTO_STATUS } = await import("../src/auto-status.mjs");
+  check(
+    "auto contract：AUTO_API_VERSION ∈ hub 支持表（v1/v2）且最小 REQUIRED 仍为 1",
+    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(autoContract.AUTO_API_VERSION) &&
+      REQUIRED_AUTO_CONTRACT_VERSION === 1 &&
+      autoContract.AUTO_API_VERSION === 2,
+    String(autoContract.AUTO_API_VERSION),
+  );
   check("auto contract：hub 侧解析成功（不是退化 fail-open）", AUTO_STATUS === "ok", AUTO_STATUS);
   check(
     "auto contract：导出 describeSession/sessionParked 且无 pid fail-open",
