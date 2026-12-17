@@ -5,6 +5,17 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.59.0 — 2026-12-17（dispatch-r13/r14：全局 SSE 实时状态 + 附件交互 + 协议字段 schema + web 多选/固定/压缩前历史；协议包 1.8.0）
+
+> 计划/复核：容器仓 `.pi/plans/dispatch-r13/`、`.pi/plans/dispatch-r14/`（双批总门全绿，独立复核 PASS-WITH-NOTES）；`protocolVersion` 仍 1（只增端点/字段/schema）。
+
+- **协议包 1.8.0**：新增端点 `GET /v1/events` 全局 SSE（`global-events`）；`session-entries.clients` 补 `web`；字段 schema 二期（38 事件 `fields` + `sessions-list`/`workspaces`/`workspaces-inactive`/`session-inactive` 的 `request`/`response.fields`，`bin/schema.mjs` 单一口径，生成器产出 web `EVENT_FIELDS`/`ENDPOINT_FIELDS` 与 Android `ProtoField`/`EndpointFields`/`EVENT_FIELDS`/`ENDPOINT_FIELDS`）。
+- **服务端全局 SSE（U4 根因）**：`/v1/events` 连接即发 `live_sessions` 快照并广播 `session_live/live_sessions/session_added/session_deleted`，无 `id:`/seq 不占会话回放；兼容 per-session SSE；`test/global-events.mjs`（20 断言 + 3 类阴控）接入 `gate.sh --fast`。
+- **协议门**：`check-protocol.mjs` 增 schema 结构与生成物漂移校验（web/android 字段常量逐项相等）+ 阴控；`check-protocol-diff.mjs` 字段 schema 新增=只增、改类型/删字段=破坏 + `--selftest`；`extractAndroidEvents` 收窄为 `when (type/e.type/ev.type/sseFrameType)`，`extractWebEvents` 忽略 `typeof x.type === "string"` 类型守卫。
+- **文档/规范**：`docs/PROTOCOL.md` 增字段 schema 节并同步 `session-entries` 客户端列；`docs/UI-INTENTS.md` I-4 android 退役；跨端 spec X10–X14 两端断言 + D11 改回已统一。
+- **web 配套（0.59.0）**：过程组续段/组级闩锁、附件输入区/行内编辑卡片与已发附件预览下载、登录即连全局流 + 10s 轮询兜底、U6 设置/活跃气泡位置对调、D11 会话/轮次多选与批量分享删除、固定会话/工作区 + 压缩前历史只读视图。
+- **测试/门**：web-ui/web-render/web-live-status/web-model/session-live/session-inactive 等断言与阴性控制；`pi-hub-server/scripts/gate.sh --fast` 50 PASS；`dispatch-r13/gate.sh --lane all` 33 PASS、`dispatch-r14/gate.sh --lane all` 24 PASS。
+
 ## v0.58.0 — 2026-12-17（dispatch-r12：会话不活跃/判活三态回收 + U6 服务端根治 + web 细调与行内编辑；协议包 1.7.0）
 
 > 计划与复核：容器仓 `.pi/plans/dispatch-r12/`（S1/S2/S3/W1/W2/A1/A2/A3/C1；`gate.sh --lane all` PASS，复核 `REVIEW.md`）；`protocolVersion` 仍 1（契约只增端点/字段/事件 clients）。
