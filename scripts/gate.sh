@@ -217,6 +217,9 @@ case "$MODE" in
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
+    # 全局 SSE `/v1/events`（dispatch-r13 S-LIVE）：无当前会话也收 session_live / live_sessions 快照 + per-session 兼容 + selftest
+    run_step "global-events" 300 node "$HUB/test/global-events.mjs"
+    run_step "global-events:selftest" 420 node "$HUB/test/global-events.mjs" --selftest
     run_step "web-live-status" 180 node "$HUB/test/web-live-status.mjs"
     run_step "web-live-status:selftest" 300 node "$HUB/test/web-live-status.mjs" --selftest
     run_step "pi-auto-contract" 180 node "$HUB/test/pi-auto-contract.mjs"

@@ -1506,6 +1506,49 @@ function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
 }
 
 /**
+ * 全局 SSE（`GET /v1/events`，dispatch-r13 U4）：不依附任何会话的全局帧订阅口。
+ * 与 `sse()` 同一套响应头 / 心跳 / 关闭清理口径，但没有 replay/seq：不读 since、
+ * 不写 `id:` 行、不碰任何会话的环形缓冲。连接先写 `live` 边界帧（web/android 现有
+ * parser 都要求边界之后才交付帧）与一帧 `live_sessions` 全量快照，之后由
+ * `broadcastGlobalFrame` 推 `session_live` / `live_sessions` / `session_added` / `session_deleted`。
+ * @param {any} req
+ * @param {any} res
+ * @param {Set<(frame: string) => void>} globalClients 全局订阅写入口集合（`globalEventClients`）
+ * @param {null | (() => any[])} [liveSnapshot]
+ */
+function sseGlobal(req, res, globalClients, liveSnapshot = null) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  const write = (frame) => res.write(frame);
+  res.write(": live\n\n");
+  res.write(`data: ${JSON.stringify({ type: "live", epoch: null, ts: Date.now() })}\n\n`);
+  if (typeof liveSnapshot === "function") {
+    try {
+      const snapFrame = `data: ${JSON.stringify({ type: "live_sessions", sessions: liveSnapshot() })}\n\n`;
+      res.write(snapFrame);
+    } catch {
+      // 快照构造失败不影响流（下一帧/重连再对账）
+    }
+  }
+  globalClients.add(write);
+  const heartbeat = setInterval(() => {
+    // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
+    res.write(": ping\n\n");
+    res.write(`data: ${JSON.stringify({ type: "heartbeat", ts: Date.now() })}\n\n`);
+  }, HEARTBEAT_MS);
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    globalClients.delete(write);
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
+}
+
+/**
  * @param {{fetchJson?:Function, pruneUploads?:boolean, admin?:{exit?:Function, spawnImpl?:Function, now?:Function, env?:object}}} [opts]
  *   `pruneUploads` 只在真正的 serve 入口（bin/pi-hub.mjs）打开：测试经常只隔离
  *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
@@ -1556,10 +1599,31 @@ export function createHubServer({
    * @type {Set<(frame: string) => void>}
    */
   const newSessionClients = new Set();
+  /**
+   * 全局 SSE 写入口（`GET /v1/events`，dispatch-r13 U4）：不依附任何会话，无 replay/seq。
+   * 只收全局帧（live_sessions/session_live/session_added/session_deleted）；心跳/关闭同 `sse()`。
+   * @type {Set<(frame: string) => void>}
+   */
+  const globalEventClients = new Set();
+  /**
+   * 全局帧统一投递口：per-session SSE 的老客户端（`newSessionClients`）与全局流
+   * （`globalEventClients`）都发同一帧，旧客户端兼容与 U4 实时性并行成立。
+   * @param {string} frame
+   */
+  const broadcastGlobalFrame = (frame) => {
+    for (const write of [...newSessionClients, ...globalEventClients]) {
+      try {
+        write(frame);
+      } catch {
+        // 断掉的连接由各自 SSE 的 cleanup 移除，不因为一个死连接拖垮整个广播
+      }
+    }
+  };
   /** 取 registry 里的真会话对象（为了读 activeTools / state；快照里没有 activeTools）。 */
   const sessionObjectFor = (id) => (registry.live instanceof Map ? registry.live.get(id) ?? null : null);
-  /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。 */
-  const liveRowOfSnapshot = (snap) => {
+  /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。
+   * `inactive`（dispatch-r13 §1.4）：会话级不活跃标记，布尔缺省 false；快照与 delta 同口径。 */
+  const liveRowOfSnapshot = (snap, inactiveIds = null) => {
     const liveness = livenessFor(snap, sessionObjectFor(snap.id));
     return {
       id: snap.id,
@@ -1572,9 +1636,13 @@ export function createHubServer({
       parked: liveness === LIVENESS.parked,
       liveness,
       updatedAt: snap.lastActivity ?? null,
+      inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,
     };
   };
-  const liveRowsSnapshot = () => registry.list().map(liveRowOfSnapshot);
+  const liveRowsSnapshot = () => {
+    const inactiveIds = readSessionInactiveIds();
+    return registry.list().map((snap) => liveRowOfSnapshot(snap, inactiveIds));
+  };
   /** 最近一次已广播的 liveness（对账扫描只看变化，避免每 2 s 刷屏）。 */
   const lastLiveLiveness = new Map();
   /** 广播一帧 session_live（status 事件与 liveness 对账扫描共用同一份构造/广播口径）。 */
@@ -1594,18 +1662,14 @@ export function createHubServer({
       isCompacting: Boolean(ev.isCompacting),
       parked: live && liveness === LIVENESS.parked,
       liveness,
+      // 只增字段（dispatch-r13 §1.4）：会话级不活跃标记（live:false 帧也带真实标记，供客户端回收槽位/徽标）。
+      inactive: readSessionInactiveIds().has(ev.id),
       updatedAt: ev.updatedAt ?? new Date().toISOString(),
       ...(live ? {} : { reason: ev.reason ?? "stop" }),
       ts: Date.now(),
     };
     const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const write of newSessionClients) {
-      try {
-        write(frame);
-      } catch {
-        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
-      }
-    }
+    broadcastGlobalFrame(frame);
   };
   // 存活会话状态变化（additive 全局 SSE：session_live）；registry 在下面构造，回调延迟执行。
   const onRegistryLiveEvent = (ev) => {
@@ -1673,13 +1737,7 @@ export function createHubServer({
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
     const payload = { type: "session_added", session: row, lineage: row.lineage, parentSessionId: piParentOf(id), reason };
     const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const write of newSessionClients) {
-      try {
-        write(frame);
-      } catch {
-        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
-      }
-    }
+    broadcastGlobalFrame(frame);
     log("session_added", id, reason);
   };
 
@@ -1687,19 +1745,13 @@ export function createHubServer({
    * 广播一条会话被真删除（`{type:"session_deleted", id, reason:"delete"}`）。
    * 只由 `DELETE /v1/sessions/:id?delete=1` 的成功路径调用：**stop 不算删除**（不带 `delete=1`
    * 只是停子进程，会话还能续），所以 stop 分支不广播。帧形状与 `session_added` 同层：
-   * 走 `newSessionClients` 全局集合，`data:` 帧不带 `id:` 行、不占会话 seq。
+   * 走 `broadcastGlobalFrame`（`newSessionClients` + `globalEventClients`），`data:` 帧不带 `id:` 行、不占会话 seq。
    * @param {string} id
    */
   const broadcastSessionDeleted = (id) => {
     if (!id) return;
     const frame = `data: ${JSON.stringify({ type: "session_deleted", id, reason: "delete" })}\n\n`;
-    for (const write of newSessionClients) {
-      try {
-        write(frame);
-      } catch {
-        // 断掉的连接由 sse 的 cleanup 移除，不因为一个死连接拖垮整个广播
-      }
-    }
+    broadcastGlobalFrame(frame);
     log("session_deleted", id);
   };
   // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
@@ -2294,6 +2346,11 @@ export function createHubServer({
       // GET /v1/plugins  (主机已安装的 pi 资源只读清单 + hub 已加载扩展 + 客户端接入点)
       if (method === "GET" && url.pathname === "/v1/plugins") {
         return json(res, 200, describePlugins());
+      }
+
+      // GET /v1/events  全局 SSE（dispatch-r13 U4）：不依附会话，连接即 live_sessions 快照 + 全局增量
+      if (method === "GET" && url.pathname === "/v1/events") {
+        return sseGlobal(req, res, globalEventClients, liveRowsSnapshot);
       }
 
       // GET /v1/sessions?live=1  只回 registry 快照（≤ MAX_LIVE 行，含 cwd/status）

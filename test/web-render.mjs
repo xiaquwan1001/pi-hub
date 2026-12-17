@@ -737,6 +737,241 @@ const SCENARIO_F_DEGRADE = `(async () => {
 })()`;
 
 /**
+ * 场景 R13-ATT（dispatch-r13 W-ATT / U2）：输入区与行内编辑的附件卡片（可点/可移除）+ 已发送预览下载 + 403/无路径分支。
+ * 为什么必须真 DOM：卡片点击要真触发查看器/预览面板；「新上传不裸拼 [附件] 文本」与「提交尾注 = 剩余卡片」
+ * 只有让 inline-edit.js 走完整链路（上传真打 /v1/upload、提交 mock 掉 /tree 与 /prompt）才能钉住语义。
+ */
+const SCENARIO_R13_ATT = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const fx = ${FIXTURE};
+    const ONE_PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const composer = await import(modUrl("composer.js"));
+    const { state } = await import(modUrl("state.js"));
+    const messagesMod = await import(modUrl("messages.js"));
+    const mb = await import(modUrl("model-blocks.js"));
+    const inlineEdit = await import(modUrl("inline-edit.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, tries = 100, ms = 40) => {
+      for (let i = 0; i < tries; i += 1) { if (fn()) return true; await wait(ms); }
+      return Boolean(fn());
+    };
+    const esc = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const out = { __r13att: true };
+
+    // ---------- ① 输入区：图片（本地 data URL）+ 文档卡片 ----------
+    const prevSessionId = state.sessionId;
+    const prevDraftKey = state.draftKey;
+    state.sessionId = "r13-att";
+    state.draftKey = "r13-att";
+    state.streaming = false;
+    state.images = [{ type: "image", mimeType: "image/png", data: ONE_PIXEL }];
+    state.docs = [{ name: "r1-attach-note.txt", path: fx.text }];
+    composer.renderAttachments();
+    const host = document.getElementById("attachments");
+    const chips = () => [...host.querySelectorAll(".chip")];
+    out.inputChips = chips().length;
+    out.inputHostHidden = host.hidden === true;
+    out.inputOpens = host.querySelectorAll(".chip .chip-open").length;
+    out.inputRemoves = host.querySelectorAll(".chip .chip-remove").length;
+    out.inputThumb = Boolean(host.querySelector(".chip .chip-open img"));
+    out.inputAria = chips().map((c) => c.querySelector(".chip-open")?.getAttribute("aria-label") ?? "");
+
+    // 点图片卡片 ⇒ 全屏查看器 + 下载入口（本地 data URL）
+    chips()[0].querySelector(".chip-open").click();
+    await waitFor(() => document.getElementById("image-viewer-img").naturalWidth > 0, 60);
+    const viewer = document.getElementById("image-viewer");
+    const dl = document.getElementById("image-viewer-download");
+    out.inputViewerOpen = !viewer.hidden && viewer.checkVisibility();
+    out.inputViewerSrc = document.getElementById("image-viewer-img").getAttribute("src") || "";
+    out.inputViewerNatural = document.getElementById("image-viewer-img").naturalWidth;
+    out.inputViewerDownloadVisible = !dl.hidden && dl.checkVisibility();
+    out.inputViewerDownloadHref = dl.getAttribute("href") || "";
+    out.inputViewerDownloadName = dl.getAttribute("download") || "";
+    esc();
+    await wait(60);
+    out.inputViewerClosed = viewer.hidden === true && dl.hidden === true;
+
+    // 点文档卡片 ⇒ 右侧预览面板 + 真读到内容
+    const body = document.getElementById("attach-preview-body");
+    chips()[1].querySelector(".chip-open").click();
+    await waitFor(() => body.textContent.includes(fx.marker), 100);
+    out.inputPreviewOpen = !document.getElementById("attach-preview").hidden;
+    out.inputPreviewRead = body.textContent.includes(fx.marker);
+    esc();
+    await wait(60);
+
+    // 移除文档 ⇒ 视图与 state 同步（images 1 / docs 0）；再移除图片 ⇒ 空则 hidden
+    chips()[1].querySelector(".chip-remove").click();
+    out.afterRemoveDoc = { chips: chips().length, images: state.images.length, docs: state.docs.length, hidden: host.hidden === true };
+    chips()[0].querySelector(".chip-remove").click();
+    out.afterRemoveAll = { chips: chips().length, images: state.images.length, docs: state.docs.length, hidden: host.hidden === true };
+
+    // ---------- ② 403 分支（路径在 UPLOAD_DIR 外） ----------
+    state.images = [];
+    state.docs = [{ name: "r1-attach-outside.txt", path: fx.outside }];
+    composer.renderAttachments();
+    chips()[0].querySelector(".chip-open").click();
+    await waitFor(() => body.textContent.includes("设备令牌"), 100);
+    out.forbidden = { text: body.textContent, downloadLink: Boolean(body.querySelector(".attach-preview-download")) };
+    esc();
+    await wait(60);
+    state.docs = [];
+    composer.renderAttachments();
+
+    // ---------- ③ 行内编辑：卡片 + 点开 + 移除 + 新上传不拼 [附件] + 失败保留 + 提交尾注 ----------
+    state.items.length = 0;
+    messagesMod.renderMessages();
+    const [item] = mb.historyToItems([
+      { role: "user", entryId: "r13-u1", text: "看这两个\\n\\n[附件] " + fx.text + "\\n[附件] " + fx.image, ts: 1 },
+    ]);
+    state.items.push(item);
+    messagesMod.appendItemEl(item);
+    const originalText = item.text;
+    const started = inlineEdit.startInlineEdit(item);
+    const editHost = () => document.querySelector(".msg-inline-edit .inline-edit-attachments");
+    const editChips = () => [...(editHost()?.querySelectorAll(".chip") ?? [])];
+    const editTextarea = () => document.querySelector(".msg-inline-edit .inline-edit-input");
+    const editSend = () => document.querySelector(".msg-inline-edit .inline-edit-send");
+    out.editStarted = started === true;
+    out.editChips = editChips().length;
+    out.editTextarea = editTextarea()?.value ?? "";
+    out.editCardShape = { opens: editHost()?.querySelectorAll(".chip-open").length ?? 0, removes: editHost()?.querySelectorAll(".chip-remove").length ?? 0 };
+
+    // 卡片可点：文档 → 预览正文（用关闭按钮，避免 Esc 被行内编辑先吃）
+    editChips()[0].querySelector(".chip-open").click();
+    await waitFor(() => body.textContent.includes(fx.marker), 100);
+    out.editPreviewRead = body.textContent.includes(fx.marker);
+    document.getElementById("attach-preview-close").click();
+    await wait(40);
+    // 图片 → 查看器 + /v1/files?path=…&download=1 下载入口
+    editChips()[1].querySelector(".chip-open").click();
+    await wait(60);
+    const dl2 = document.getElementById("image-viewer-download");
+    out.editImageViewer = {
+      open: !document.getElementById("image-viewer").hidden,
+      href: dl2.getAttribute("href") || "",
+      name: dl2.getAttribute("download") || "",
+      visible: !dl2.hidden,
+    };
+    document.getElementById("image-viewer-close").click();
+    await wait(40);
+
+    // 移除图片卡片 ⇒ 卡片减一、textarea 不变、原消息文本不变
+    editChips()[1].querySelector(".chip-remove").click();
+    out.afterEditRemoveImage = { chips: editChips().length, textarea: editTextarea()?.value ?? "", original: item.text === originalText };
+
+    // 新上传 ⇒ 卡片出现（不把 [附件] 拼进 textarea）
+    const fileInput = document.querySelector(".msg-inline-edit .inline-edit-attach input[type=file]");
+    const dt = new DataTransfer();
+    dt.items.add(new File(["new attachment body"], "r13-new.txt", { type: "text/plain" }));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => editChips().length === 2, 150);
+    out.afterUpload = {
+      chips: editChips().length,
+      names: editChips().map((c) => c.querySelector(".chip-name")?.textContent ?? ""),
+      textarea: editTextarea()?.value ?? "",
+      hasFootnoteInTextarea: (editTextarea()?.value ?? "").includes("[附件]"),
+      newPath: editChips()[1]?.querySelector(".chip-open")?.title ?? "",
+    };
+    // 新上传卡片也可点开（读到 new attachment body）
+    editChips()[1].querySelector(".chip-open").click();
+    await waitFor(() => body.textContent.includes("new attachment body"), 120);
+    out.uploadedPreviewRead = body.textContent.includes("new attachment body");
+    document.getElementById("attach-preview-close").click();
+    await wait(40);
+
+    // 失败语义：回滚失败 ⇒ 编辑框/文本/卡片保留、不发 prompt、不改原消息
+    const realFetch = window.fetch.bind(window);
+    const calls = [];
+    const fakeRes = (obj, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(obj) });
+    window.fetch = async (input, init = {}) => {
+      const url = String(typeof input === "string" ? input : input?.url ?? "");
+      const method = String(init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: init?.body ? String(init.body) : "" });
+      if (url.includes("/command")) return fakeRes({ error: { code: "boom", message: "mock rewind failed" } }, 500);
+      return realFetch(input, init);
+    };
+    editSend().click();
+    await wait(200);
+    out.afterFailedSend = {
+      editorStillOpen: Boolean(document.querySelector(".msg-inline-edit")),
+      textarea: editTextarea()?.value ?? "",
+      chips: editChips().length,
+      sendDisabled: editSend()?.disabled === true,
+      promptCalls: calls.filter((c) => c.url.includes("/prompt")).length,
+      originalUnchanged: item.text === originalText,
+    };
+
+    // 提交语义：回滚成功 + prompt 收到尾注（剩余附件按 [附件] path 拼在正文尾）
+    window.fetch = async (input, init = {}) => {
+      const url = String(typeof input === "string" ? input : input?.url ?? "");
+      const method = String(init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: init?.body ? String(init.body) : "" });
+      if (url.includes("/command")) return fakeRes({ ok: true });
+      if (url.includes("/history")) return fakeRes({ messages: [], total: 0, nextBefore: null });
+      if (url.includes("/prompt")) return fakeRes({ ok: true, claimed: false });
+      return realFetch(input, init);
+    };
+    editSend().click();
+    await waitFor(() => calls.some((c) => c.url.includes("/prompt")), 120);
+    await wait(150);
+    window.fetch = realFetch;
+    const cmdCall = calls.find((c) => c.url.includes("/command"));
+    const promptCall = calls.find((c) => c.url.includes("/prompt"));
+    out.submit = {
+      commandUrl: cmdCall?.url ?? "",
+      commandBody: cmdCall?.body ?? "",
+      promptUrl: promptCall?.url ?? "",
+      promptBody: promptCall?.body ?? "",
+      editorGone: !document.querySelector(".msg-inline-edit"),
+    };
+
+    // ---------- ④ 取消语义（另一条：老 📎 无路径附件卡片可点/可删，取消后原消息原样） ----------
+    state.streaming = false;
+    state.items.length = 0;
+    messagesMod.renderMessages();
+    const [item2] = mb.historyToItems([
+      { role: "user", entryId: "r13-u2", text: "取消用例\\n\\n📎 old-name.png", ts: 2 },
+    ]);
+    state.items.push(item2);
+    messagesMod.appendItemEl(item2);
+    const item2Text = item2.text;
+    const bubble2 = item2.refs.bubble.textContent;
+    inlineEdit.startInlineEdit(item2);
+    const legacyChips = () => [...document.querySelectorAll(".msg-inline-edit .inline-edit-attachments .chip")];
+    out.legacy = { chips: legacyChips().length, name: legacyChips()[0]?.querySelector(".chip-name")?.textContent ?? "" };
+    legacyChips()[0].querySelector(".chip-open").click();
+    await waitFor(() => body.textContent.includes("只有文件名"), 60);
+    out.legacyPreview = body.textContent;
+    document.getElementById("attach-preview-close").click();
+    await wait(40);
+    legacyChips()[0].querySelector(".chip-remove").click();
+    out.legacyAfterRemove = legacyChips().length;
+    document.querySelector(".msg-inline-edit .inline-edit-cancel").click();
+    await wait(60);
+    out.cancel = {
+      editorGone: !document.querySelector(".msg-inline-edit"),
+      textUnchanged: item2.text === item2Text,
+      bubbleRestored: item2.editing === false && item2.refs.bubble.hidden === false && item2.refs.bubble.textContent === bubble2,
+    };
+
+    // cleanup
+    state.images = [];
+    state.docs = [];
+    composer.setStreamingUi(false);
+    composer.renderAttachments();
+    state.items.length = 0;
+    messagesMod.renderMessages();
+    state.sessionId = prevSessionId;
+    state.draftKey = prevDraftKey;
+    out.errs = (window.__errs || []).length;
+    return out;
+  } catch (e) { return { __r13att: true, thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/**
  * 场景 CSS-GEOM（L-CSS 复核 P2-3）：把四条**像素**读数搬进仓内门（此前只有静态规则 + 仓外临时探针）。
  *   ① 30 条空壳 `.msg` 不得各吃一个 12px gap（两条可见气泡间距 = `.messages` gap 12px，不是 360px）；
  *   ② 模型/强度档标签有可读宽度（强度 ≥56px、模型 ≥90px，否则只剩 `∨`）；
@@ -779,6 +1014,13 @@ const SCENARIO_CSS_GEOM = `(async () => {
   const refreshInSortRow = Boolean(refresh && sortRow && sortRow.contains(refresh));
   const search = document.getElementById("session-search");
   const searchWidth = search ? Math.round(search.getBoundingClientRect().width) : null;
+  const settingsBtn = document.getElementById("btn-settings");
+  const settingsSameRow = (() => {
+    if (!settingsBtn || !search) return false;
+    const sb = settingsBtn.getBoundingClientRect();
+    const si = search.getBoundingClientRect();
+    return Math.abs((sb.top + sb.bottom) / 2 - (si.top + si.bottom) / 2) <= 3 && sb.left >= si.right - 2;
+  })();
   if (drawer) drawer.hidden = wasHidden;
   return {
     __css: "cssGeom",
@@ -791,6 +1033,7 @@ const SCENARIO_CSS_GEOM = `(async () => {
     sameLine,
     refreshInSortRow,
     searchWidth,
+    settingsSameRow,
     errs: (window.__errs || []).length,
   };
 })()`;
@@ -2363,6 +2606,233 @@ function pgFoldRenderChecks(obs) {
   return results;
 }
 
+/** 场景 R13 判据（dispatch-r13 W-BUG：U1 过程汇报后新组 / U3 早期组 open 稳定 / U4 工作区组头实时）。 */
+function r13RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : v?.thrown ? `页面异常：${v.thrown}` : "");
+  const r13 = (obs.steps ?? []).find((step) => step && step.__r13) ?? null;
+  const frames = Array.isArray(r13?.frames) ? r13.frames : [];
+  const at = (name, index = 0) => frames.filter((f) => f.name === name)[index] ?? null;
+  const turn1 = (f) => (f?.groups ?? []).filter((g) => g.key.startsWith("grp:u-r13-turn1:"));
+  const g0 = (f) => turn1(f).find((g) => g.key === "grp:u-r13-turn1:0") ?? null;
+  const g1 = (f) => turn1(f).find((g) => g.key === "grp:u-r13-turn1:1") ?? null;
+  const bubbleOf = (f) => (f?.bubbles ?? []).find((b) => b.text.includes("过程汇报")) ?? null;
+  const fTool = at("tool_start", 0);
+  add(
+    "R13 U1：同一 message 汇报后的 tool 另起新组 grp:u-r13-turn1:1，DOM 排在正文之后",
+    Boolean(fTool) && turn1(fTool).length === 2
+      && g0(fTool)?.blocks === 1 && g0(fTool)?.tools === 0
+      && g1(fTool)?.key === "grp:u-r13-turn1:1" && g1(fTool)?.blocks === 1 && g1(fTool)?.tools === 1
+      && Boolean(bubbleOf(fTool)) && g0(fTool).order < bubbleOf(fTool).order && bubbleOf(fTool).order < g1(fTool).order,
+    err(r13) || JSON.stringify(fTool),
+  );
+  const fMsg2 = at("assistant_message", 1);
+  add(
+    "R13 U1：后续 message 的 thinking/tool 全部归新组（旧组仍只含汇报前思考，正文夹在两组之间）",
+    Boolean(fMsg2) && turn1(fMsg2).length === 2
+      && g0(fMsg2)?.blocks === 1 && g0(fMsg2)?.tools === 0
+      && g1(fMsg2)?.blocks === 3 && g1(fMsg2)?.tools === 2 && g1(fMsg2)?.thinking === 1
+      && Boolean(bubbleOf(fMsg2)) && g0(fMsg2).order < bubbleOf(fMsg2).order && bubbleOf(fMsg2).order < g1(fMsg2).order,
+    err(r13) || JSON.stringify(fMsg2),
+  );
+  const allGroups = frames.flatMap((f) => f.groups ?? []);
+  add(
+    "R13 U3：过程组 key/节点全程稳定复用、程序化帧不写 touched",
+    frames.length === 19 && allGroups.length > 0
+      && allGroups.every((g) => g.sameEl === true && g.touched === ""),
+    err(r13) || `frames=${frames.length} groups=${allGroups.length} touched=${allGroups.filter((g) => g.touched).length} rebuilt=${allGroups.filter((g) => g.sameEl !== true).length}`,
+  );
+  // 早期组 open 稳定：turn1 两组在 settled（frame 11）前恒 true、只在 settled 那一帧收敛 false，之后不再翻回。
+  const preSettle = frames.slice(0, 11);
+  const postSettle = frames.slice(11);
+  const openTrace = (pick, from, to) => frames.slice(from, to).map((f) => {
+    const g = pick(f);
+    return g ? (g.open ? 1 : 0) : -1;
+  });
+  const g0Trace = openTrace(g0, 1, 11);
+  const g1Trace = openTrace(g1, 3, 11);
+  add(
+    "R13 U3：早期过程组 open 全程稳定（settled 前无 true→false 翻转；仅轮收口收敛一次）",
+    Boolean(r13) && !r13.thrown
+      && frames.length === 19
+      && g0Trace.length === 10 && g0Trace.every((v) => v === 1)
+      && g1Trace.length === 8 && g1Trace.every((v) => v === 1)
+      && preSettle.every((f) => { const a = g0(f), b = g1(f); return (!a || a.open === true) && (!b || b.open === true); })
+      && postSettle.every((f) => { const a = g0(f), b = g1(f); return (!a || a.open === false) && (!b || b.open === false); }),
+    err(r13) || `g0=[${openTrace(g0, 0, frames.length).join(",")}] g1=[${openTrace(g1, 0, frames.length).join(",")}]`,
+  );
+  // 第二轮（新轮）流式开始：上一轮旧组不得被 busy 重新顶开；本轮最新组流式 true、settled 收敛 false。
+  const t2Frames = frames.slice(14);
+  const t2GroupsOf = (f) => (f?.groups ?? []).filter((g) => !g.key.startsWith("grp:u-r13-turn1:"));
+  const t2Live = t2Frames.slice(1, 4); // thinking_delta / tool_start / assistant_message
+  add(
+    "R13 U3：新轮工作状态生成时早期（上一轮）组保持关闭不翻转；本轮最新组随收口收敛",
+    frames.length === 19
+      && frames.slice(11, 15).every((f) => turn1(f).every((g) => g.open === false))
+      && t2Live.every((f) => { const gs = t2GroupsOf(f); return gs.length === 1 && gs[0].key.startsWith("grp:u:live:") && gs[0].open === true; })
+      && t2GroupsOf(frames[18]).every((g) => g.open === false)
+      && turn1(frames[18]).every((g) => g.open === false),
+    err(r13) || `t2Live=${t2Live.map((f) => JSON.stringify(t2GroupsOf(f).map((g) => [g.key, g.open]))).join("|")} final=${JSON.stringify(t2GroupsOf(frames[18]).map((g) => [g.key, g.open]))}`,
+  );
+  add(
+    "R13 U3：同 tick 程序化连翻两次不误写 touched/记忆（回声全部消费）；随后真点击仍记用户意图",
+    Boolean(r13) && !r13.thrown
+      && r13.doubleFlip?.open === false && r13.doubleFlip?.touched === "" && r13.doubleFlip?.remembered === null
+      && r13.userClick?.open === true && r13.userClick?.touched === "1" && r13.userClick?.remembered === true,
+    err(r13) || JSON.stringify({ doubleFlip: r13?.doubleFlip, userClick: r13?.userClick }),
+  );
+  // U4：本地 status/settled 与 live_sessions 快照实时驱动组头蓝转圈；初载（liveSessions only）也亮；同帧幂等。
+  const u4 = r13?.u4 ?? {};
+  const has = (c) => String(c || "").includes("streaming");
+  add(
+    "R13 U4：工作区组头实时状态（status/settled/快照/初载 liveSessions-only，无需点击会话/整表重拉；重复帧幂等）",
+    Boolean(r13) && !r13.thrown
+      && !has(u4.initial)
+      && has(u4.afterStatus) && has(u4.afterStatus2)
+      && !has(u4.afterIdle)
+      && has(u4.afterReplayStreaming) && !has(u4.afterSettled)
+      && has(u4.afterLiveSnapshot) && !has(u4.afterLiveClear)
+      && has(u4.initialSnapshotOnly),
+    err(r13) || JSON.stringify(u4),
+  );
+  return results;
+}
+
+/** 场景 R13-GLOBAL 判据（dispatch-r13 W-LIVE：全局事件流 `GET /v1/events`）。 */
+function r13GlobalRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : v?.thrown ? `页面异常：${v.thrown}` : "");
+  const g = (obs.steps ?? []).find((step) => step && step.__r13g) ?? null;
+  const has = (c) => String(c || "").includes("streaming");
+  add(
+    "R13-GLOBAL：启动即保持全局流（无当前会话也有 state.globalStream 且 /v1/events 连上），不依赖点击活跃会话",
+    Boolean(g) && !g.thrown && g.boot?.hasCtrl === true && g.boot?.up === true,
+    err(g) || JSON.stringify(g?.boot),
+  );
+  add(
+    "R13-GLOBAL：全局流连契约 global-events（/v1/events，不拼 ?since），无当前会话仍有控制器",
+    Boolean(g) && !g.thrown && g.url === "/v1/events" && g.noCurrentSessionCtrl === true,
+    err(g) || `url=${g?.url} noCurrent=${g?.noCurrentSessionCtrl}`,
+  );
+  add(
+    "R13-GLOBAL：全局流 live_sessions 快照 / session_live delta 即更新工作区组头蓝转圈（不依赖点击/整表重拉）",
+    Boolean(g) && !g.thrown && has(g.afterSnapshot) && has(g.afterDelta),
+    err(g) || JSON.stringify({ afterSnapshot: g?.afterSnapshot, afterDelta: g?.afterDelta }),
+  );
+  add(
+    "R13-GLOBAL：断线重连后服务端重发 live_sessions 快照收敛（失踪组熄灭、inactive 消费、globalStreamUp 恢复）",
+    Boolean(g) && !g.thrown && g.downUp === true && g.reconnected === true
+      && !has(g.afterReconnect?.a) && !has(g.afterReconnect?.b)
+      && g.afterReconnect?.up === true && g.inactiveConsumed === true,
+    err(g) || JSON.stringify({ downUp: g?.downUp, reconnected: g?.reconnected, afterReconnect: g?.afterReconnect, inactive: g?.inactiveConsumed }),
+  );
+  return results;
+}
+
+
+/**
+ * 场景 R13-ATT 判据（dispatch-r13 W-ATT / U2）：输入区/行内编辑附件卡片（可点/可移除）+
+ * 查看器下载入口 + 403/无路径分支 + 新上传成卡片（不裸拼 [附件]）+ 提交尾注/取消失败语义。
+ */
+function r13AttRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const a = (obs.steps ?? []).find((step) => step && step.__r13att) ?? null;
+  const err = () => (a?.thrown ? `页面异常：${a.thrown}` : "");
+  const ok = (fn) => Boolean(a) && !a.thrown && fn(a);
+  add(
+    "R13-ATT：输入区 2 张卡片（图片 + 文档）= chip-open/chip-remove 各 2 颗 + 缩略图 + aria-label（键盘可达 button）",
+    ok((x) => x.inputChips === 2 && x.inputHostHidden === false && x.inputOpens === 2 && x.inputRemoves === 2 && x.inputThumb === true
+      && Array.isArray(x.inputAria) && x.inputAria[0] === "查看附件 图片 1" && x.inputAria[1] === "查看附件 r1-attach-note.txt"),
+    err() || JSON.stringify({ chips: a?.inputChips, opens: a?.inputOpens, removes: a?.inputRemoves, thumb: a?.inputThumb, aria: a?.inputAria }),
+  );
+  add(
+    "R13-ATT：输入区图片卡片点开全屏查看器（真解码 + 下载入口 href=data URL / download=名称），Esc 收起并隐藏下载",
+    ok((x) => x.inputViewerOpen === true && String(x.inputViewerSrc).startsWith("data:image/png;base64,") && x.inputViewerNatural > 0
+      && x.inputViewerDownloadVisible === true && String(x.inputViewerDownloadHref).startsWith("data:image/png;base64,")
+      && x.inputViewerDownloadName === "图片 1" && x.inputViewerClosed === true),
+    err() || JSON.stringify({ open: a?.inputViewerOpen, natural: a?.inputViewerNatural, dlVisible: a?.inputViewerDownloadVisible, dlHref: String(a?.inputViewerDownloadHref).slice(0, 30), dlName: a?.inputViewerDownloadName, closed: a?.inputViewerClosed }),
+  );
+  add(
+    "R13-ATT：输入区文档卡片点开右侧预览面板读到夹具正文；移除与 state 同步（images/docs）且空时 hidden",
+    ok((x) => x.inputPreviewOpen === true && x.inputPreviewRead === true
+      && x.afterRemoveDoc?.chips === 1 && x.afterRemoveDoc?.images === 1 && x.afterRemoveDoc?.docs === 0 && x.afterRemoveDoc?.hidden === false
+      && x.afterRemoveAll?.chips === 0 && x.afterRemoveAll?.images === 0 && x.afterRemoveAll?.docs === 0 && x.afterRemoveAll?.hidden === true),
+    err() || JSON.stringify({ preview: a?.inputPreviewRead, afterRemoveDoc: a?.afterRemoveDoc, afterRemoveAll: a?.afterRemoveAll }),
+  );
+  add(
+    "R13-ATT：403 分支明确「无法在网页预览或下载」且不给假下载入口",
+    ok((x) => String(x.forbidden?.text ?? "").includes("无法在网页预览或下载") && x.forbidden?.downloadLink === false),
+    err() || JSON.stringify(a?.forbidden),
+  );
+  add(
+    "R13-ATT：行内编辑框 = 与输入区同一套卡片（2 张、chip-open/chip-remove 各 2 颗）；正文预填不含 [附件] 尾注",
+    ok((x) => x.editStarted === true && x.editChips === 2 && x.editCardShape?.opens === 2 && x.editCardShape?.removes === 2
+      && x.editTextarea === "看这两个" && !String(x.editTextarea).includes("[附件]")),
+    err() || JSON.stringify({ chars: a?.editChips, shape: a?.editCardShape, textarea: a?.editTextarea }),
+  );
+  add(
+    "R13-ATT：行内编辑卡片可点开（文档→面板读到正文；图片→查看器带 /v1/files?path=…&download=1 下载入口）",
+    ok((x) => x.editPreviewRead === true && x.editImageViewer?.open === true && x.editImageViewer?.visible === true
+      && String(x.editImageViewer?.href).includes("/v1/files?path=") && String(x.editImageViewer?.href).includes("download=1")
+      && x.editImageViewer?.name === "r1-attach-thumb.png"),
+    err() || JSON.stringify({ preview: a?.editPreviewRead, viewer: a?.editImageViewer }),
+  );
+  add(
+    "R13-ATT：编辑框移除卡片 ⇒ 卡片数同步减、textarea 与原消息文本都不变",
+    ok((x) => x.afterEditRemoveImage?.chips === 1 && x.afterEditRemoveImage?.textarea === "看这两个"
+      && x.afterEditRemoveImage?.original === true),
+    err() || JSON.stringify(a?.afterEditRemoveImage),
+  );
+  add(
+    "R13-ATT：新上传 = 卡片（出现在编辑区且可点开读到内容），不把 `[附件] path` 裸拼进 textarea",
+    ok((x) => x.afterUpload?.chips === 2 && Array.isArray(x.afterUpload?.names) && x.afterUpload.names[1] === "r13-new.txt"
+      && x.afterUpload?.textarea === "看这两个" && x.afterUpload?.hasFootnoteInTextarea === false
+      && x.uploadedPreviewRead === true && String(x.afterUpload?.newPath ?? "").length > 0),
+    err() || JSON.stringify({ chips: a?.afterUpload?.chips, names: a?.afterUpload?.names, textarea: a?.afterUpload?.textarea, fn: a?.afterUpload?.hasFootnoteInTextarea, read: a?.uploadedPreviewRead }),
+  );
+  add(
+    "R13-ATT：提交失败（回滚 500）保留编辑框/文本/卡片、不发 prompt、不改原消息",
+    ok((x) => x.afterFailedSend?.editorStillOpen === true && x.afterFailedSend?.textarea === "看这两个"
+      && x.afterFailedSend?.chips === 2 && x.afterFailedSend?.sendDisabled === false
+      && x.afterFailedSend?.promptCalls === 0 && x.afterFailedSend?.originalUnchanged === true),
+    err() || JSON.stringify(a?.afterFailedSend),
+  );
+  add(
+    "R13-ATT：提交成功 = 同会话 /tree <entryId> 回滚 + prompt 正文尾注「[附件] 剩余附件」（已移除的图片不在尾注）",
+    ok((x) => {
+      const cmd = String(x.submit?.commandUrl ?? "");
+      const prompt = String(x.submit?.promptUrl ?? "");
+      let cmdBody = {};
+      let promptBody = {};
+      try { cmdBody = JSON.parse(x.submit?.commandBody ?? "{}"); } catch { /* ignore */ }
+      try { promptBody = JSON.parse(x.submit?.promptBody ?? "{}"); } catch { /* ignore */ }
+      const want = `看这两个\n\n[附件] ${fixtureText}\n\n[附件] ${x.afterUpload?.newPath ?? ""}`;
+      return cmd.includes("/v1/sessions/r13-att/command") && cmdBody.text === "/tree r13-u1"
+        && prompt.includes("/v1/sessions/r13-att/prompt") && promptBody.text === want
+        && !String(promptBody.text ?? "").includes(fixtureImage)
+        && x.submit?.editorGone === true;
+    }),
+    err() || JSON.stringify({ cmd: a?.submit?.commandUrl, cmdBody: a?.submit?.commandBody, prompt: a?.submit?.promptUrl, promptBody: a?.submit?.promptBody, newPath: a?.afterUpload?.newPath, gone: a?.submit?.editorGone }),
+  );
+  add(
+    "R13-ATT：老 📎 附件（无 path）也出卡片；点开明确只有文件名（不可预览/下载）；移除后取消 ⇒ 原消息原样恢复",
+    ok((x) => x.legacy?.chips === 1 && x.legacy?.name === "old-name.png"
+      && String(x.legacyPreview ?? "").includes("只有文件名，没有可预览或下载的路径")
+      && x.legacyAfterRemove === 0
+      && x.cancel?.editorGone === true && x.cancel?.textUnchanged === true && x.cancel?.bubbleRestored === true),
+    err() || JSON.stringify({ legacy: a?.legacy, preview: a?.legacyPreview, afterRemove: a?.legacyAfterRemove, cancel: a?.cancel }),
+  );
+  add(
+    "R13-ATT：全程无页面异常（window.__errs 为空）",
+    ok((x) => x.errs === 0),
+    err() || `errs=${a?.errs}`,
+  );
+  return results;
+}
+
 /** 场景 K 判据（mobile-ux-r1 契约 A：inactive 折叠段标题/默认收起/普通分组剔除/搜索展开可搜）。 */
 function inactiveRenderChecks(obs) {
   const results = [];
@@ -2879,25 +3349,32 @@ function u3RenderChecks(obs) {
         + `composer=${JSON.stringify(v.composer)} status=${JSON.stringify(v.status)}`
       : "（没有读数）";
   add(
-    "U3 布局（宽屏 1400）：工具栏行 [新建会话▸][排序][刷新][设置] 同排且都在 #global-settings 内（§1.2d 合并一行）",
-    wide?.toggleIn === true && wide?.settingsIn === true && wide?.sameRow === true && wide?.orderOk === true && wide?.errs === 0,
+    "U6 布局（宽屏 1400）：搜索行 = [搜索框][设置]（#btn-settings 在搜索框右侧同排、不在 #global-settings 内）；工具栏 = [新建会话▸][排序][刷新] 同排",
+    wide?.toggleIn === true && wide?.settingsIn === true && wide?.settingsInGlobal === false
+      && wide?.settingsSameRow === true && wide?.sameRow === true && wide?.orderOk === true && wide?.errs === 0,
     err(wide) || brief(wide),
   );
   add(
-    "U3 布局：活跃会话数 #live-slot 与搜索框同一行并列（搜索框 flex:1、气泡不换行；宽/窄都成立）",
-    wide?.liveSameRow === true && wide?.liveNoWrap === true && wide?.searchFlex === true
-      && narrow?.liveSameRow === true && narrow?.liveNoWrap === true && narrow?.searchFlex === true,
+    "U6 布局：活跃会话数 #live-slot 在工具栏行右端（刷新键右侧、不在 .drawer-head；搜索框 flex:1 仍吃余宽；宽/窄都成立）",
+    wide?.liveInToolbar === true && wide?.liveNoWrap === true && wide?.searchFlex === true
+      && narrow?.liveInToolbar === true && narrow?.liveNoWrap === true && narrow?.searchFlex === true,
     err(wide) || err(narrow) || `宽屏 ${brief(wide)} ｜ 窄屏 ${brief(narrow)}`,
   );
   add(
-    "U3 布局：窄屏 420 工具栏四项仍同排、不横溢（按钮有可读宽度）",
-    narrow?.toggleIn === true && narrow?.settingsIn === true && narrow?.sameRow === true && narrow?.orderOk === true
+    "U6 布局：窄屏 420 工具栏四项仍同排、不横溢（按钮有可读宽度；活跃数气泡有宽）",
+    narrow?.toggleIn === true && narrow?.sameRow === true && narrow?.orderOk === true && narrow?.liveInToolbar === true
       && narrow?.toolbarNoOverflow === true
       && typeof narrow?.toggleWidth === "number" && narrow.toggleWidth >= 50
       && typeof narrow?.sortWidth === "number" && narrow.sortWidth >= 28
       && typeof narrow?.refreshWidth === "number" && narrow.refreshWidth >= 28
-      && typeof narrow?.settingsWidth === "number" && narrow.settingsWidth >= 28,
+      && typeof narrow?.liveWidth === "number" && narrow.liveWidth >= 28,
     err(narrow) || brief(narrow),
+  );
+  add(
+    "U6 交互：点搜索行「设置」开 #settings 弹层、关得掉；点工具栏活跃数气泡开 #live-menu（锚=live-slot）",
+    wide?.settingsOpen === true && wide?.settingsClosed === true
+      && wide?.liveMenuOpen === true && wide?.liveMenuAnchor === "live-slot" && wide?.liveMenuClosed === true,
+    err(wide) || JSON.stringify({ settingsOpen: wide?.settingsOpen, settingsClosed: wide?.settingsClosed, liveMenuOpen: wide?.liveMenuOpen, anchor: wide?.liveMenuAnchor, liveMenuClosed: wide?.liveMenuClosed }),
   );
   add(
     "U3 布局：点新建会话切换 ⇒ 表单在全局区里、工具栏下方展开（hidden=false/aria-expanded=true），再点收起",
@@ -3118,11 +3595,14 @@ function slashRenderChecks(obs) {
   return results;
 }
 
-// ------------------------------------------------- 场景 U3（dispatch-r12）：抽屉布局
-// 用户 21:38 截图：「新建会话（指定工作区）」搬到顶部与「设置」并列；活跃会话数量徽标移到搜索栏后面。
-// 真 DOM 量几何：两颗按钮同一行且在 #global-settings 内；#live-slot 在 .drawer-head 之后、#workspace-sort-row
-// 之前；点切换键 ⇒ 表单在全局区下方展开/收起；宽屏折叠 rail 下这些块都 display:none（rail 仍 flex）。
-// 同一份表达式在 1400×900 与 420×800 各跑一次（窄屏不许挤破：两颗仍同排）。
+// ------------------------------------------------- 场景 U3（dispatch-r12 + dispatch-r13 U6）：抽屉布局
+// r12 用户 21:38 截图：「新建会话（指定工作区）」搬到顶部与「设置」并列；活跃会话数量徽标移到搜索栏后面。
+// r13 U6 用户 12:39 截图（本文本针对的当前形状）：「设置」与活跃数气泡**位置对调** ——
+// 搜索行 = [搜索框][设置]，工具栏行 = [新建会话╗][排序][刷新][活跃数气泡]。
+// 真 DOM 量几何：设置键与搜索框同排且在搜索框右侧（不在 #global-settings）；气泡在 #workspace-sort-row
+// 右端且在刷新键右侧（不在 .drawer-head）；点切换键 ⇒ 表单在全局区下方展开/收起；
+// 点「设置」开 #settings 弹层、点气泡开 #live-menu 且锚在气泡上；宽屏折叠 rail 下这些块都 display:none（rail 仍 flex）。
+// 同一份表达式在 1400×900 与 420×800 各跑一次（窄屏不许挤破：四项仍同排）。
 const SCENARIO_U3_LAYOUT = `(async () => {
   try {
     ${MODULE_URL_HELPER}
@@ -3131,6 +3611,7 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     const panelsMod = await import(modUrl("panels.js"));
     const drawerMod = await import(modUrl("drawer.js"));
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const drawer = document.getElementById("drawer");
     const wasHidden = drawer ? drawer.hidden : true;
     const prevSession = stateMod.state.sessionId;
@@ -3158,20 +3639,48 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     const globalBox = document.getElementById("global-settings");
     const toggleEl = document.getElementById("btn-new-session-toggle");
     const settingsEl = document.getElementById("btn-settings");
+    const liveEl = document.getElementById("live-slot");
+    const headEl = document.querySelector(".drawer-head");
     const form = document.getElementById("new-session");
     const sameRow = (list) => list.every((b) => b && Math.abs(b.top - list[0].top) <= 3);
-    const orderOk = [toggle, sort, refresh, settings].every((b, i, arr) => b && (i === 0 || b.left > arr[i - 1].left + 1));
-    const inGlobal = Boolean(globalBox && toggleEl && settingsEl && globalBox.contains(toggleEl) && globalBox.contains(settingsEl));
+    // dispatch-r13 U6（用户 12:39 截图）：设置与活跃数气泡**位置对调** ——
+    // 搜索行 = [搜索框][设置]，工具栏行 = [新建会话▸][排序][刷新][活跃数气泡]。
+    const orderOk = [toggle, sort, refresh, live].every((b, i, arr) => b && (i === 0 || b.left > arr[i - 1].left + 1));
+    const toggleInGlobal = Boolean(globalBox && toggleEl && globalBox.contains(toggleEl));
+    const settingsInHead = Boolean(headEl && settingsEl && headEl.contains(settingsEl)) && !globalBox?.contains(settingsEl);
+    const settingsSameRow = Boolean(settings && searchBox)
+      && Math.abs((settings.top + settings.bottom) / 2 - (searchBox.top + searchBox.bottom) / 2) <= 3
+      && settings.left >= searchBox.right - 2;
     const liveSameRow = Boolean(live && searchBox)
       && Math.abs((live.top + live.bottom) / 2 - (searchBox.top + searchBox.bottom) / 2) <= 3
       && live.left >= searchBox.right - 2;
-    const liveNoWrap = Boolean(live) && getComputedStyle(document.getElementById("live-slot")).whiteSpace === "nowrap";
-    const searchFlex = Boolean(searchBox && live) && searchBox.width > live.width && searchBox.width >= 60;
-    const toolbarNoOverflow = Boolean(sortRow) && sortRow.right <= window.innerWidth + 1 && Math.max(toggle?.right ?? 0, settings?.right ?? 0) <= window.innerWidth + 1;
+    const liveInToolbar = Boolean(sortRow && liveEl && liveEl.closest("#workspace-sort-row"))
+      && Boolean(refresh && live && live.left >= refresh.right - 2)
+      && !liveEl.closest(".drawer-head");
+    const liveNoWrap = Boolean(live) && getComputedStyle(liveEl).whiteSpace === "nowrap";
+    const searchFlex = Boolean(searchBox && settings) && searchBox.width > settings.width && searchBox.width >= 60;
+    const toolbarNoOverflow = Boolean(sortRow) && sortRow.right <= window.innerWidth + 1
+      && Math.max(toggle?.right ?? 0, refresh?.right ?? 0, live?.right ?? 0) <= window.innerWidth + 1;
     const widths = {
       toggle: Math.round(toggle?.width ?? 0), sort: Math.round(sort?.width ?? 0),
-      refresh: Math.round(refresh?.width ?? 0), settings: Math.round(settings?.width ?? 0),
+      refresh: Math.round(refresh?.width ?? 0), settings: Math.round(settings?.width ?? 0), live: Math.round(live?.width ?? 0),
     };
+    // U6 交互：点「设置」开 #settings 弹层；点活跃数气泡开 #live-menu 且弹层锚在气泡本身（panels.js 绑定点不变）。
+    const settingsPanel = document.getElementById("settings");
+    settingsEl?.click();
+    await raf();
+    const settingsOpen = settingsPanel ? !settingsPanel.hidden && settingsPanel.checkVisibility() : false;
+    document.getElementById("settings-close")?.click();
+    await raf();
+    const settingsClosed = settingsPanel ? settingsPanel.hidden === true : false;
+    const liveMenu = document.getElementById("live-menu");
+    liveEl?.click();
+    await wait(120);
+    const liveMenuAnchor = liveMenu ? liveMenu.dataset.anchor ?? "" : "";
+    const liveMenuOpen = Boolean(liveMenu && !liveMenu.hidden && liveMenu.getBoundingClientRect().width > 0);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await raf();
+    const liveMenuClosed = liveMenu ? liveMenu.hidden === true : false;
     const before = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded"), inGlobal: Boolean(globalBox && form && globalBox.contains(form)) };
     toggleEl?.click();
     await raf();
@@ -3258,9 +3767,11 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     return {
       __u3: "layout",
       width: window.innerWidth,
-      toggleIn: inGlobal, settingsIn: inGlobal, sameRow: sameRow([toggle, sort, refresh, settings]), orderOk,
-      toggleWidth: widths.toggle, sortWidth: widths.sort, refreshWidth: widths.refresh, settingsWidth: widths.settings,
-      liveSameRow, liveNoWrap, searchFlex, toolbarNoOverflow,
+      toggleIn: toggleInGlobal, settingsIn: settingsInHead, sameRow: sameRow([toggle, sort, refresh]), orderOk,
+      settingsSameRow, settingsInGlobal: Boolean(globalBox && settingsEl && globalBox.contains(settingsEl)),
+      toggleWidth: widths.toggle, sortWidth: widths.sort, refreshWidth: widths.refresh, settingsWidth: widths.settings, liveWidth: widths.live,
+      liveSameRow, liveInToolbar, liveNoWrap, searchFlex, toolbarNoOverflow,
+      settingsOpen, settingsClosed, liveMenuOpen, liveMenuClosed, liveMenuAnchor,
       toggleBox: toggle ? { top: Math.round(toggle.top), left: Math.round(toggle.left) } : null,
       settingsBox: settings ? { top: Math.round(settings.top), left: Math.round(settings.left) } : null,
       liveBox: live ? { top: Math.round(live.top), bottom: Math.round(live.bottom), left: Math.round(live.left), height: Math.round(live.height), width: Math.round(live.width) } : null,
@@ -3358,6 +3869,242 @@ const SCENARIO_U6_REWIND_REPLAY = `(async () => {
   } catch (e) { return { __u6: "rewind", thrown: String((e && e.stack) || e) }; }
 })()`;
 
+// ------------------------------------------------- 场景 R13（dispatch-r13 W-BUG）：U1 过程汇报后的新组 / U3 早期组 open 稳定 / U4 工作区组头实时
+// 真事件序走生产 `app.js#handleEvent`：同一 assistant message 的 [thinking, text(汇报), tool_start] + 下一条 message
+// 继续工作 + 第二批（新轮）继续工作；随后复位抽屉验证本地 status/settled、live_sessions 快照与初载 liveSessions。
+const SCENARIO_R13 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const app = await import(modUrl("app.js"));
+    const messages = await import(modUrl("messages.js"));
+    const fold = await import(modUrl("fold-memory.js"));
+    const drawer = await import(modUrl("drawer.js"));
+    const { state } = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const saved = { sessionId: state.sessionId, sessions: state.sessions, workspaces: state.workspaces, liveSessions: state.liveSessions, readAt: state.readAt, streaming: state.streaming, processFolded: state.processFolded, items: state.items };
+    const reset = (userKey) => {
+      fold.clearFoldMemory();
+      state.sessionId = "r13-render-session";
+      state.processFolded = {};
+      state.streaming = false;
+      state.byKey.clear();
+      state.cardByCallId.clear();
+      state.items = [{ role: "user", key: userKey, text: "提问", ts: Date.now(), el: null, refs: null, live: true }];
+      messages.renderMessages({ keepScroll: true });
+      window.__r13Els = {};
+    };
+    const snap = () => {
+      const groups = [...document.querySelectorAll("#messages .process-group")];
+      const els = window.__r13Els || (window.__r13Els = {});
+      const ordered = [...document.querySelectorAll("#messages .process-group, #messages .msg.assistant .bubble")];
+      const bubbles = [...document.querySelectorAll("#messages .msg.assistant .bubble")].filter((b) => !b.hidden && String(b.textContent || "").trim());
+      const groupInfo = groups.map((g) => {
+        const key = g.dataset.key || "";
+        const sameEl = els[key] ? els[key] === g : true;
+        els[key] = g;
+        return { key, open: g.open, touched: g.dataset.touched || "", sameEl, blocks: g.querySelectorAll(".thinking-block,.tool-card").length, tools: g.querySelectorAll(".tool-card").length, thinking: g.querySelectorAll(".thinking-block").length, order: ordered.indexOf(g) };
+      });
+      const bubbleInfo = bubbles.map((b) => ({ text: String(b.textContent || "").trim(), order: ordered.indexOf(b) }));
+      return { groups: groupInfo, bubbles: bubbleInfo };
+    };
+    const evs = [
+      ["assistant_start", { type: "assistant_start", turnIndex: 1, messageIndex: 1 }],
+      ["thinking_delta", { type: "thinking_delta", turnIndex: 1, messageIndex: 1, blockIndex: 0, delta: "先看看" }],
+      ["text_delta", { type: "text_delta", turnIndex: 1, messageIndex: 1, blockIndex: 1, delta: "过程汇报" }],
+      ["tool_start", { type: "tool_start", turnIndex: 1, messageIndex: 1, id: "r13-t1", name: "bash", args: { cmd: "ls" }, blockIndex: 2 }],
+      ["assistant_message", { type: "assistant_message", turnIndex: 1, messageIndex: 1, blockIndex: null, thinking: "先看看", text: "过程汇报" }],
+      ["tool_end", { type: "tool_end", turnIndex: 1, messageIndex: 1, id: "r13-t1", name: "bash", preview: "ok", durationMs: 5 }],
+      ["assistant_start", { type: "assistant_start", turnIndex: 1, messageIndex: 2 }],
+      ["thinking_delta", { type: "thinking_delta", turnIndex: 1, messageIndex: 2, blockIndex: 0, delta: "继续修" }],
+      ["tool_start", { type: "tool_start", turnIndex: 1, messageIndex: 2, id: "r13-t2", name: "bash", args: { cmd: "pwd" }, blockIndex: 1 }],
+      ["assistant_message", { type: "assistant_message", turnIndex: 1, messageIndex: 2, blockIndex: null, thinking: "继续修" }],
+      ["tool_end", { type: "tool_end", turnIndex: 1, messageIndex: 2, id: "r13-t2", name: "bash", preview: "ok2", durationMs: 6 }],
+      ["settled", { type: "settled", status: "idle", aborted: false }],
+      ["user_message", { type: "user_message", text: "第二轮", ts: new Date().toISOString() }],
+      ["status", { type: "status", status: "running", isStreaming: true }],
+      ["assistant_start", { type: "assistant_start", turnIndex: 2, messageIndex: 1 }],
+      ["thinking_delta", { type: "thinking_delta", turnIndex: 2, messageIndex: 1, blockIndex: 0, delta: "第三段" }],
+      ["tool_start", { type: "tool_start", turnIndex: 2, messageIndex: 1, id: "r13-t3", name: "bash", args: { cmd: "id" }, blockIndex: 1 }],
+      ["assistant_message", { type: "assistant_message", turnIndex: 2, messageIndex: 1, blockIndex: null, thinking: "第三段" }],
+      ["settled", { type: "settled", status: "idle", aborted: false }],
+    ];
+    reset("u-r13-turn1");
+    const frames = [];
+    for (const pair of evs) {
+      app.handleEvent(pair[1]);
+      await wait(120);
+      frames.push(Object.assign({ name: pair[0] }, snap()));
+    }
+    // ---- U3：同 tick 程序化连翻两次（排队的两个 toggle 回声）不得被误记成用户意图；随后真点击仍生效 ----
+    const flipGroup = document.querySelector("#messages .process-group");
+    let doubleFlip = null;
+    let userClick = null;
+    {
+      // 探针：模拟 setDetailsOpen 同 tick 连翻两次后浏览器排队的两个 toggle 回声（不依赖浏览器是否合并事件）
+      const probe = document.createElement("details");
+      probe.className = "process-group";
+      probe.dataset.key = "grp:probe:0";
+      probe.dataset.auto = "0";
+      probe.dataset.autoPending = "2";
+      document.getElementById("messages").append(probe);
+      probe.dispatchEvent(new Event("toggle"));
+      probe.dispatchEvent(new Event("toggle"));
+      doubleFlip = { key: "grp:probe:0", open: probe.open, touched: probe.dataset.touched || "", remembered: fold.recallFold("grp:probe:0") };
+      probe.remove();
+    }
+    if (flipGroup) {
+      const fkey = flipGroup.dataset.key || "";
+      const summary = flipGroup.querySelector("summary");
+      if (summary) summary.click();
+      await wait(120);
+      userClick = { key: fkey, open: flipGroup.open, touched: flipGroup.dataset.touched || "", remembered: fold.recallFold(fkey) };
+    }
+    // ---- U4：工作区组头实时状态 ----
+    const iso = new Date().toISOString();
+    state.sessionId = "r13-u4";
+    state.streaming = false;
+    state.readAt = {};
+    state.liveSessions = [];
+    state.sessions = [
+      { id: "r13-u4", cwd: "/w/r13a", name: "当前", preview: "p", updatedAt: iso, live: false, status: null, lastStatus: "done" },
+      { id: "r13-u4-c", cwd: "/w/r13c", name: "同组", preview: "q", updatedAt: iso, live: false, status: null, lastStatus: "done" },
+      { id: "r13-u4-d", cwd: "/w/r13d", name: "快照组", preview: "r", updatedAt: iso, live: false, status: null, lastStatus: "done" },
+    ];
+    state.workspaces = [
+      { path: "/w/r13a", name: "r13a", sessions: 2, live: 0, lastUsedAt: iso, inactive: false },
+      { path: "/w/r13c", name: "r13c", sessions: 1, live: 0, lastUsedAt: iso, inactive: false },
+      { path: "/w/r13d", name: "r13d", sessions: 1, live: 0, lastUsedAt: iso, inactive: false },
+    ];
+    drawer.renderDrawer();
+    const cls = (cwd) => {
+      const dot = document.querySelector('#session-list .group-toggle[data-cwd="' + cwd + '"] .group-live');
+      return dot ? dot.className : "";
+    };
+    const u4 = { initial: cls("/w/r13a") };
+    app.handleEvent({ type: "status", status: "running", isStreaming: true });
+    await wait(30);
+    u4.afterStatus = cls("/w/r13a");
+    app.handleEvent({ type: "status", status: "running", isStreaming: true });
+    await wait(30);
+    u4.afterStatus2 = cls("/w/r13a");
+    app.handleEvent({ type: "status", status: "idle", isStreaming: false });
+    await wait(30);
+    u4.afterIdle = cls("/w/r13a");
+    app.handleEvent({ type: "status", status: "idle", isStreaming: true, replay: true });
+    await wait(30);
+    u4.afterReplayStreaming = cls("/w/r13a");
+    app.handleEvent({ type: "settled", status: "idle", aborted: false });
+    await wait(30);
+    u4.afterSettled = cls("/w/r13a");
+    app.handleEvent({ type: "live_sessions", sessions: [{ id: "r13-u4-c", cwd: "/w/r13c", live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active" }] });
+    await wait(30);
+    u4.afterLiveSnapshot = cls("/w/r13c");
+    app.handleEvent({ type: "live_sessions", sessions: [] });
+    await wait(30);
+    u4.afterLiveClear = cls("/w/r13c");
+    state.liveSessions = [{ id: "r13-u4-d", cwd: "/w/r13d", live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active" }];
+    drawer.renderDrawer();
+    u4.initialSnapshotOnly = cls("/w/r13d");
+    state.sessionId = saved.sessionId; state.sessions = saved.sessions; state.workspaces = saved.workspaces;
+    state.liveSessions = saved.liveSessions; state.readAt = saved.readAt; state.streaming = saved.streaming;
+    state.processFolded = saved.processFolded; state.items = saved.items;
+    drawer.renderDrawer();
+    return { __r13: true, frames, doubleFlip, userClick, u4 };
+  } catch (e) { return { __r13: true, thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const R13_STEPS = [SCENARIO_R13];
+
+// ------------------------------------------------- 场景 R13-GLOBAL（dispatch-r13 W-LIVE）：全局事件流 `GET /v1/events`
+// 判据：启动即保持全局流（无当前会话也有）/ URL 契约 global-events 无 since / 快照与 delta 实时驱动组头蓝转圈 /
+// 断线重连后服务端重发 live_sessions 快照收敛。
+const SCENARIO_R13_GLOBAL = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const net = await import(modUrl("net.js"));
+    const drawer = await import(modUrl("drawer.js"));
+    const { state } = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // ① 启动即保持全局流（无当前会话 / 未 openSession 也已连上真实 /v1/events）
+    const boot = { hasCtrl: Boolean(state.globalStream), up: false };
+    for (let i = 0; i < 40 && !state.globalStreamUp; i += 1) await wait(50);
+    boot.up = state.globalStreamUp === true;
+    const saved = { sessionId: state.sessionId, sessions: state.sessions, workspaces: state.workspaces, liveSessions: state.liveSessions, readAt: state.readAt, streaming: state.streaming, session: state.session };
+    // 挡掉 10s 兑底轮询的 /v1/sessions?live=1，避免真 hub 空快照盖掉本场景喂的假全局帧
+    const realFetch = window.fetch.bind(window);
+    window.__r13gBlockPoll = true;
+    window.fetch = (url, opts) => {
+      if (window.__r13gBlockPoll && String(url).includes("live=1")) return new Promise(() => {});
+      return realFetch(url, opts);
+    };
+    const RealES = window.EventSource;
+    class FakeES {
+      constructor(url) { this.url = url; this.closed = false; this.onopen = null; this.onerror = null; this.onmessage = null; FakeES.instances.push(this); }
+      close() { this.closed = true; }
+      open() { this.onopen?.({}); }
+      fail() { this.onerror?.({ type: "error" }); }
+      push(payload) { this.onmessage?.({ data: JSON.stringify(payload), lastEventId: "" }); }
+    }
+    FakeES.instances = [];
+    window.EventSource = FakeES;
+    net.stopGlobalStream();
+    const iso = new Date().toISOString();
+    state.sessionId = null; // 无当前会话
+    state.streaming = false;
+    state.readAt = {};
+    state.liveSessions = [];
+    state.sessions = [
+      { id: "r13g-a", cwd: "/w/r13g-a", name: "a", preview: "p", updatedAt: iso, live: false, status: null, lastStatus: "done" },
+      { id: "r13g-b", cwd: "/w/r13g-b", name: "b", preview: "q", updatedAt: iso, live: false, status: null, lastStatus: "done" },
+    ];
+    state.workspaces = [
+      { path: "/w/r13g-a", name: "a", sessions: 1, live: 0, lastUsedAt: iso, inactive: false },
+      { path: "/w/r13g-b", name: "b", sessions: 1, live: 0, lastUsedAt: iso, inactive: false },
+    ];
+    drawer.renderDrawer();
+    const cls = (cwd) => {
+      const dot = document.querySelector('#session-list .group-toggle[data-cwd="' + cwd + '"] .group-live');
+      return dot ? dot.className : "";
+    };
+    const out = { boot, url: "", noCurrentSessionCtrl: false, downUp: false, reconnected: false, inactiveConsumed: false };
+    net.connectGlobalStream();
+    const g0 = FakeES.instances[0];
+    out.url = g0?.url ?? "";
+    out.noCurrentSessionCtrl = Boolean(state.globalStream) && state.sessionId === null;
+    g0.open();
+    g0.push({ type: "live", epoch: null, ts: Date.now() });
+    g0.push({ type: "live_sessions", sessions: [{ id: "r13g-a", cwd: "/w/r13g-a", live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active", inactive: false, updatedAt: iso }] });
+    await wait(60);
+    out.afterSnapshot = cls("/w/r13g-a");
+    g0.push({ type: "session_live", id: "r13g-b", cwd: "/w/r13g-b", live: true, status: "thinking", lastStatus: "running", isStreaming: true, isCompacting: false, liveness: "active", inactive: false, updatedAt: iso });
+    await wait(60);
+    out.afterDelta = cls("/w/r13g-b");
+    // 断线重连：fail → 退避后新连接；服务端重发 live_sessions 快照（只含 r13g-b 且 inactive:true）⇒ 收敛
+    g0.fail();
+    const downUp = state.globalStreamUp === false;
+    for (let i = 0; i < 80 && FakeES.instances.length < 2; i += 1) await wait(50);
+    const g1 = FakeES.instances[1];
+    out.reconnected = Boolean(g1) && g1 !== g0;
+    out.downUp = downUp && out.reconnected;
+    g1?.open();
+    g1?.push({ type: "live", epoch: null, ts: Date.now() });
+    g1?.push({ type: "live_sessions", sessions: [{ id: "r13g-b", cwd: "/w/r13g-b", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, liveness: "inactive", inactive: true, updatedAt: iso }] });
+    await wait(60);
+    out.afterReconnect = { a: cls("/w/r13g-a"), b: cls("/w/r13g-b"), up: state.globalStreamUp };
+    out.inactiveConsumed = state.sessions.find((x) => x.id === "r13g-b")?.inactive === true;
+    net.stopGlobalStream();
+    window.EventSource = RealES;
+    window.__r13gBlockPoll = false;
+    window.fetch = realFetch;
+    Object.assign(state, saved);
+    drawer.renderDrawer();
+    net.connectGlobalStream();
+    return { __r13g: true, ...out };
+  } catch (e) { return { __r13g: true, thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const GLOBAL_STEPS = [SCENARIO_R13_GLOBAL];
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -3376,6 +4123,8 @@ const RUNTIME_STEPS = [
   SCENARIO_F_CLICK_IMAGE,
   SCENARIO_F_ESCAPE,
   SCENARIO_F_DEGRADE,
+  // 场景 R13-ATT（dispatch-r13 W-ATT）：输入区/行内编辑附件卡片 + 查看器下载 + 403/无路径 + 提交/取消语义
+  SCENARIO_R13_ATT,
   // L-CSS 几何门（复核 P2-3）：1000×800 下空壳 gap / 强度档 / 侧栏与刷新键同排
   { viewport: { width: 1000, height: 800 } },
   SCENARIO_CSS_GEOM,
@@ -3415,6 +4164,10 @@ const RUNTIME_STEPS = [
   SCENARIO_U3_LAYOUT,
   // 场景 U6（dispatch-r12）：/tree 回滚后首连回放不得把旧分支重新贴到底部（含「在飞消息照常回放」反证）
   SCENARIO_U6_REWIND_REPLAY,
+  // 场景 R13（dispatch-r13 W-BUG）：U1 过程汇报后新组 / U3 早期组 open 稳定 / U4 工作区组头实时
+  ...R13_STEPS,
+  // 场景 R13-GLOBAL（dispatch-r13 W-LIVE）：全局事件流 /v1/events（启动即连、快照/delta 实时、重连收敛）
+  ...GLOBAL_STEPS,
 ];
 
 /**
@@ -3608,11 +4361,15 @@ function scenarioChecks(obs) {
       && typeof cssGeom?.modelWidth === "number" && cssGeom.modelWidth >= 90,
     err(cssGeom) || `强度=${cssGeom?.thinkWidth}px 模型=${cssGeom?.modelWidth}px`,
   );
+  // dispatch-r13 U6：搜索行右侧固定一颗「设置」（#btn-settings 46px + 8px gap 从搜索行吃掉）⇒
+  // 1000px 视口下 264px 抽屉里 #session-search 实测 189px（此前 240+）；门槛按新形状收紧到 ≥170px
+  // （仍能保证「搜索框不被压没」，同时 #btn-settings 必须在行内作为负向条件守卫）。
   add(
-    "场景 CSS-GEOM（侧栏）：宽 264px、搜索框 ≥240px、刷新键在排序行内且与排序键同排（top 差 ≤2px）",
-    cssGeom?.drawerWidth === 264 && typeof cssGeom?.searchWidth === "number" && cssGeom.searchWidth >= 240
-      && cssGeom?.refreshInSortRow === true && cssGeom?.sameLine === true,
-    err(cssGeom) || `抽屉=${cssGeom?.drawerWidth}px 搜索=${cssGeom?.searchWidth}px 同排=${cssGeom?.sameLine} 在排序行=${cssGeom?.refreshInSortRow}`,
+    "场景 CSS-GEOM（侧栏）：宽 264px、搜索框 ≥170px 且与右侧「设置」同排（U6 后按实测收紧）、刷新键在排序行内且与排序键同排（top 差 ≤2px）",
+    cssGeom?.drawerWidth === 264 && typeof cssGeom?.searchWidth === "number" && cssGeom.searchWidth >= 170
+      && cssGeom?.refreshInSortRow === true && cssGeom?.sameLine === true
+      && cssGeom?.settingsSameRow === true,
+    err(cssGeom) || `抽屉=${cssGeom?.drawerWidth}px 搜索=${cssGeom?.searchWidth}px 同排=${cssGeom?.sameLine} 在排序行=${cssGeom?.refreshInSortRow} 设置同排=${cssGeom?.settingsSameRow}`,
   );
   return results;
 }
@@ -4174,17 +4931,22 @@ const U6_NO_FLOOR_ROOT = SELFTEST
     "  const floor = 0; // 阴性控制：去掉回放水位",
   )
   : null;
-// 场景 U3 阴性控制（dispatch-r12）：把活跃数气泡从搜索栏同一行搬回独立一行 ⇒ §1.2d 几何断言必红。
+// 场景 U6 阴性控制（dispatch-r13）：把「设置」与活跃数气泡对调回旧形状（r12 版：设置→工具栏右端、
+// 气泡→搜索行右侧）⇒ U6 布局/交互断言必红。
 const U3_OLD_LAYOUT_ROOT = SELFTEST
   ? doctoredWebRootMutate(
     "index.html",
-    (src) => {
-      const live = '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n';
-      if (!src.includes(live)) return src;
-      return src
-        .replace(live + "      </div>", "      </div>\n      <span id=\"live-slot\" class=\"live-slot\" hidden title=\"活跃会话 / 上限（点开看清单；清单底部可改上限）\"></span>");
-    },
-    "U3 旧布局：活跃会话数搬回搜索栏下方独立一行",
+    (src) =>
+      src
+        .replace(
+          '        <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
+          '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+        )
+        .replace(
+          '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
+        ),
+    "U6 旧布局：设置搬回工具栏右端、活跃数气泡搬回搜索行右侧（r12 形状）",
   )
   : null;
 // §1.2d composer 三列对齐阴性控制：.composer-controls 从 grid 改回 flex（两行不再同列对齐）。
@@ -4211,6 +4973,85 @@ const W2_GROUP_COLOR_BUG_ROOT = SELFTEST
     ".group-title .group-live.streaming::before {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--ok);\n  animation: mark-pulse 1.6s ease-in-out infinite;\n}",
   )
   : null;
+// 场景 R13 阴性控制（dispatch-r13 W-BUG）：
+// a) U1 旧形状 keepsGroupOpen（同 message 非空正文不收组）⇒ 汇报后的 tool 被吸回旧组（判据必红）；
+// b) U3 旧形状无组级闩锁（早期组离开最新段即自动折）⇒ 早期组 open 在非收口帧翻转（判据必红）；
+// c) U4 旧形状 renderDrawer 只传 readAt/currentId（丢 liveSessions）⇒ 初载 liveSessions-only 不亮转圈（判据必红）。
+const R13_OLD_U1_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "model-blocks.js",
+    (src) => {
+      const head = 'export function groupProcessBlocks(ordered, { turnKey = "", ownerOf = null } = {}) {\n  const out = [];';
+      const cond = 'if (block?.kind !== "text" || String(block.text ?? "").trim()) open = null;';
+      if (!src.includes(head) || !src.includes(cond)) return src;
+      return src
+        .replace(
+          head,
+          'export function groupProcessBlocks(ordered, { turnKey = "", ownerOf = null } = {}) {\n  const list = ordered ?? [];\n  const keepsGroupOpen = new Set();\n  const itemsWithProcessAfter = new Set();\n  for (let i = list.length - 1; i >= 0; i -= 1) {\n    const block = list[i];\n    const item = ownerOf ? (ownerOf(block) ?? null) : null;\n    if (item === null) continue;\n    if (block?.kind === "text" && itemsWithProcessAfter.has(item)) keepsGroupOpen.add(block);\n    if (block?.kind === "thinking" || block?.kind === "toolCall") itemsWithProcessAfter.add(item);\n  }\n  const out = [];',
+        )
+        .replace(cond, 'if (block?.kind !== "text" || (String(block.text ?? "").trim() && !keepsGroupOpen.has(block))) open = null;');
+    },
+    "U1 旧形状 keepsGroupOpen",
+  )
+  : null;
+function doctoredWebRootMany(mutations, label) {
+  const dir = tempDir("pi-hub-render-doctored-");
+  fs.cpSync(DIST_ROOT, dir, { recursive: true });
+  for (const m of mutations) {
+    const target = path.join(dir, m.file);
+    const src = fs.readFileSync(target, "utf8");
+    const out = m.mutate(src);
+    if (out === src) throw new Error(`注入未命中 ${m.file}：${label}`);
+    fs.writeFileSync(target, out);
+  }
+  return dir;
+}
+// U3/U4 旧形状合并成一份坏 root（省 selftest 渲染次数）：无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx。
+const R13_MULTI_OLD_ROOT = SELFTEST
+  ? doctoredWebRootMany(
+    [
+      {
+        file: "process-group.js",
+        mutate: (t) => t.replace("  const auto = Boolean(streaming) && (latest || wasAutoShown(key));", "  const auto = Boolean(streaming) && latest;"),
+      },
+      {
+        file: "messages.js",
+        mutate: (t) => t.replace("if (!userToggle && (pending > 0 || isAutoToggleEcho(auto, block.open))) {", "if (!userToggle && (auto && isAutoToggleEcho(auto, block.open))) {"),
+      },
+      {
+        file: "drawer.js",
+        mutate: (t) => t.replace("const indicator = groupIndicator(group, state);", "const indicator = groupIndicator(group, { readAtMs: state.readAt, currentId: state.sessionId });"),
+      },
+    ],
+    "U3/U4 旧形状合集",
+  )
+  : null;
+// dispatch-r13 W-LIVE 阴控：只靠会话流/peek.follow 建流（启动时不建全局流）⇒ 场景 R13-GLOBAL 必红
+const R13_GLOBAL_OLD_ROOT = SELFTEST
+  ? doctoredWebRoot("app.js", "net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);")
+  : null;
+// dispatch-r13 W-ATT 阴控（U2 旧形状合集，省渲染次数）：chip 不可点 + 编辑框不挂附件卡片 + 查看器下载退回不带 download=1
+// ⇒ 场景 R13-ATT 的输入区点击/编辑框卡片/下载入口判据必红。
+const R13_ATT_OLD_ROOT = SELFTEST
+  ? doctoredWebRootMany(
+    [
+      {
+        file: "attachments.js",
+        mutate: (t) => t.replace('    open.addEventListener("click", () => openDraftAttachment(att));\n', ""),
+      },
+      {
+        file: "inline-edit.js",
+        mutate: (t) => t.replace("  editor.append(textarea, attachBox, row);", "  editor.append(textarea, row);"),
+      },
+      {
+        file: "attachments.js",
+        mutate: (t) => t.replace("link.href = att.src || fileUrl(att.path, { download: true });", "link.href = att.src || fileUrl(att.path);"),
+      },
+    ],
+    "U2 旧形状合集（chip 不可点 + 编辑框无卡片 + 无下载入口）",
+  )
+  : null;
+
 const { createHubServer } = await import("../src/server.mjs");
 const hub = createHubServer({});
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
@@ -4565,7 +5406,7 @@ if (!fs.existsSync(FIREFOX)) {
   // ---- 阴性控制（dispatch-r12 W1）：U6 回放水位注掉 / U3 旧布局 ⇒ 对应场景必红 ----
   const u3u6Controls = [
     { root: U6_NO_FLOOR_ROOT, label: "U6 注掉回放水位（旧形状：旧分支回放照单全收）", checks: u6RenderChecks, hit: "U6 回滚后首连回放：旧分支" },
-    { root: U3_OLD_LAYOUT_ROOT, label: "U3 旧布局（活跃数搬回搜索栏下方独立一行）", checks: u3RenderChecks, hit: "U3 布局：活跃会话数" },
+    { root: U3_OLD_LAYOUT_ROOT, label: "U6 旧布局（设置搬回工具栏、活跃数气泡搬回搜索行右侧）", checks: u3RenderChecks, hit: "U6 布局：活跃会话数" },
     { root: W2_COMPOSER_COL_ROOT, label: "composer 控件改回 flex（不再两行三列对齐）", checks: u3RenderChecks, hit: "U3 布局：composer" },
     { root: W2_GUTTER_BUG_ROOT, label: "会话行复活 leading .session-mark（前置缩进/转圈回归）", checks: u3RenderChecks, hit: "U3 布局：会话行无前置状态符号" },
     { root: W2_GROUP_COLOR_BUG_ROOT, label: "组头活跃改回旧绿色闪烁点", checks: u3RenderChecks, hit: "U3 布局：组头状态" },
@@ -4597,6 +5438,87 @@ if (!fs.existsSync(FIREFOX)) {
       `红 ${red.length} 条：${red.join(" / ") || "无"}`,
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制（dispatch-r13 W-BUG）：U1/U3/U4 旧形状各一条，场景 R13 对应判据必红 ----
+  const r13Controls = [
+    { root: R13_OLD_U1_ROOT, label: "U1 旧形状 keepsGroupOpen（同 message 非空正文不收组）", hits: ["R13 U1：同一 message 汇报后的 tool 另起新组"] },
+    {
+      root: R13_MULTI_OLD_ROOT,
+      label: "U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx）",
+      hits: ["R13 U3：早期过程组 open 全程稳定", "R13 U3：同 tick 程序化连翻两次不误写", "R13 U4：工作区组头实时状态"],
+    },
+  ];
+  for (const c of r13Controls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: R13_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = r13RenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    for (const hit of c.hits) {
+      check(
+        `selftest：${c.label} ⇒ 场景 R13 必红（命中「${hit}」）`,
+        red.some((name) => name.includes(hit)),
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+    }
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制（dispatch-r13 W-ATT）：U2 旧形状合集 ⇒ 场景 R13-ATT 必红 ----
+  {
+    const c = {
+      root: R13_ATT_OLD_ROOT,
+      label: "W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口）",
+      hits: ["R13-ATT：输入区图片卡片点开全屏查看器", "R13-ATT：行内编辑框 = 与输入区同一套卡片", "R13-ATT：行内编辑卡片可点开"],
+    };
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_R13_ATT] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+    } else {
+      const red = r13AttRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+      for (const hit of c.hits) {
+        check(
+          `selftest：${c.label} ⇒ 场景 R13-ATT 必红（命中「${hit}」）`,
+          red.some((name) => name.includes(hit)),
+          `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+        );
+      }
+      check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+    }
+  }
+
+  // ---- 阴性控制（dispatch-r13 W-LIVE）：启动不建全局流（只靠会话流/peek.follow）⇒ 场景 R13-GLOBAL 必红 ----
+  {
+    const c = { root: R13_GLOBAL_OLD_ROOT, label: "W-LIVE 旧形状（启动不建全局流，仅会话流/peek.follow）", hit: "R13-GLOBAL：启动即保持全局流" };
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 5000, steps: GLOBAL_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+    } else {
+      const red = r13GlobalRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+      check(
+        `selftest：${c.label} ⇒ 场景 R13-GLOBAL 必红（命中「${c.hit}」）`,
+        red.some((name) => name.includes(c.hit)),
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+    }
   }
 
 } else {
@@ -4632,6 +5554,9 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of slashRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of u3RenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of u6RenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of r13RenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of r13GlobalRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
   }
 }
 

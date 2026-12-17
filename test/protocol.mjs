@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SUITE = path.resolve(HUB, "..");
@@ -101,6 +101,32 @@ for (const e of events) {
   check(`事件 ${e?.type ?? "(无 type)"} 字段合法`, problems.length === 0, problems.join("；"));
 }
 check("全部事件字段合法", badEv === 0, `${badEv} 条有问题`);
+
+// ---- 字段 schema（dispatch-r14 P-SCHEMA）：结构合法 + 覆盖口径 ----
+const schemaModuleFile = path.join(PROTOCOL, "bin/schema.mjs");
+let schemaModule = null;
+try {
+  schemaModule = await import(pathToFileURL(schemaModuleFile).href);
+} catch (err) {
+  check("协议包 bin/schema.mjs 可加载", false, `${schemaModuleFile}：${err.message}`);
+}
+if (schemaModule) {
+  const problems = schemaModule.validateContractSchema(doc);
+  check("契约字段 schema 合法（events[].fields / endpoints[].request|response.fields）", problems.length === 0, problems.slice(0, 5).join("；"));
+  check(
+    "全部事件都声明了 fields（含 clients 为空的内部事件）",
+    events.length > 0 && events.every((e) => Array.isArray(e.fields)),
+    `${events.filter((e) => Array.isArray(e.fields)).length}/${events.length}`,
+  );
+  check(
+    "X13 字段面端点都有字段 schema（sessions-list/workspaces/workspaces-inactive/session-inactive）",
+    ["sessions-list", "workspaces", "workspaces-inactive", "session-inactive"].every((id) => {
+      const ep = endpoints.find((e) => e?.id === id);
+      if (id === "sessions-list" || id === "workspaces") return Array.isArray(ep?.response?.fields);
+      return Array.isArray(ep?.request?.fields) && Array.isArray(ep?.response?.fields);
+    }),
+  );
+}
 
 // ---- 连接层契约（decouple-r2 C-CONN）：必填键 + gap 事件 ----
 const conn = doc?.connection;

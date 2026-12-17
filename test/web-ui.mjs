@@ -39,10 +39,13 @@ const regionOf = (text, open, close) => {
   const to = from >= 0 ? text.indexOf(close, from) : -1;
   return from >= 0 && to > from ? text.slice(from, to) : "";
 };
-/** 抽屉里的全局区（WG）：dispatch-r12 §1.2d 起包含工具栏行 `#workspace-sort-row`（[新建会话][排序][刷新][设置]）+ 新建表单。 */
+/** 抽屉里的全局区（WG）：dispatch-r12 §1.2d 起包含工具栏行 `#workspace-sort-row`（[新建会话][排序][刷新]）+ 新建表单；
+ *  dispatch-r13 U6 把活跃会话数气泡 `#live-slot` 从搜索行搬到这里（工具栏行右端，原「设置」位置）。 */
 const globalSettingsHtml = regionOf(html, '<div id="global-settings"', '<div id="session-list"');
-/** 搜索栏 + 活跃会话数徽标（§1.2d：同一行并列，搜索框 flex:1、气泡不换行）。 */
-const liveSlotHtml = regionOf(html, '<div class="drawer-head">', '<div id="global-settings"');
+/** 搜索行（dispatch-r13 U6：`#btn-settings` 搬到搜索框右侧，原活跃数气泡位置；搜索框 flex:1、设置键不换行）。 */
+const drawerHeadHtml = regionOf(html, '<div class="drawer-head">', '<div id="global-settings"');
+/** 工具栏行（[新建会话▸][排序][刷新][活跃数气泡]；dispatch-r13 U6 后气泡在右端）。 */
+const sortRowHtml = regionOf(html, '<div id="workspace-sort-row"', '<form id="new-session"');
 /**
  * 拆模块后「应用源码」= 入口 + 域模块的拼接：断言对象从单文件变成承载实现的那组文件，
  * 语句与行为判据不变（decouple-r3 §2.3 只搬文件，不改行为）。顺序保证跨文件 slice 区间有效。
@@ -659,11 +662,11 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check("X2 重连成功停续租", app.includes('phase === "open"') && /stopLease\(\);/.test(app.slice(app.indexOf('phase === "open"'), app.indexOf('phase === "down"'))));
   check(
-    "X2 连接层搬走后 app.js 仍在接 onState/onEvent",
+    "X2 连接层搬走后 app.js 仍在接 onState/onEvent（全局帧经 dispatchStreamFrame 去重后进 handleEvent）",
     app.includes('import { createStream } from "./stream.js"') &&
       /createStream\(\{/.test(app) &&
       /onState: \(phase\) =>/.test(app) &&
-      /onEvent: \(payload\) => handleEvent\(payload\)/.test(app),
+      /onEvent: \(payload\) => dispatchStreamFrame\(payload\)/.test(app),
   );
   // X3：80ms 节流 + 终止事件立即 flush（与安卓 deltaFlushMs=80 同值）
   check("X3 增量节流常量 80ms", /const DELTA_FLUSH_MS = 80;/.test(app));
@@ -706,7 +709,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 25) 设置面最小集（X4：字号 / 主题 / 缓存 / 地址） ----------
 {
-  check("设置入口在侧边栏全局区（WG 从 ⋯ 菜单搬来）", /id="btn-settings"[^>]*>设置</.test(globalSettingsHtml) && !regionOf(html, '<div id="menu"', "</div>").includes('id="btn-settings"'));
+  check("设置入口在侧边栏搜索行右侧（WG 从 ⋯ 菜单搬来；dispatch-r13 U6 从全局区搬到搜索行）", /id="btn-settings"[^>]*>设置</.test(drawerHeadHtml) && !regionOf(html, '<div id="menu"', "</div>").includes('id="btn-settings"'));
   check("设置弹层含四组入口", /id="settings"/.test(html) && /id="font-scale-chips"/.test(html) && /id="theme-chips"/.test(html) && /id="btn-clear-cache"/.test(html) && /id="settings-origin-form"/.test(html));
   check("字号/主题档位对齐安卓常量", app.includes("FONT_SCALE_CHOICES") && app.includes("THEME_CHOICES") && model.includes('["xxlarge", "特大+"]'));
   check("主题/字号落 documentElement 并持久化", app.includes("document.documentElement.dataset.theme") && app.includes("document.documentElement.dataset.font") && app.includes("STORE_KEYS.theme") && app.includes("STORE_KEYS.fontScale"));
@@ -1288,7 +1291,7 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "过程组：开合口径与思考块同源（resolveFoldOpen → foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
-    /resolveFoldOpen\(refs\.group\.dataset\.key, \{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto: Boolean\(streaming\),/.test(pg)
+    /resolveFoldOpen\(key, \{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto,/.test(pg)
       && messagesSrc.includes("foldedAll: processFoldedNow()")
       && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })"),
   );
@@ -1528,10 +1531,11 @@ if (process.argv.includes("--selftest")) {
     app.slice(app.indexOf("function rowTitle("), app.indexOf("function groupSessions(")).includes("notifyTagOf(raw)")
       && app.includes("name.textContent = rowTitle(row)"));
   check(
-    "SSE 全局帧（无 id:）能进 handleEvent（session_added 走这条）",
+    "SSE 全局帧（无 id:）能进 handleEvent（session_added 走这条，经 dispatchStreamFrame 去重）",
     /if \(hasSeq\) \{/.test(stream) &&
       /onEvent\(payload, hasSeq \? seq : null\)/.test(stream) &&
-      /onEvent: \(payload\) => handleEvent\(payload\)/.test(app),
+      /onEvent: \(payload\) => dispatchStreamFrame\(payload\)/.test(app) &&
+      /handleEvent\(payload\);/.test(app),
   );
 
   // 4) 插件通知标签：正则/分类在 model.js 纯函数，app.js 渲染成折叠系统条
@@ -1555,12 +1559,14 @@ if (process.argv.includes("--selftest")) {
 
   // 1) 徽标位置与元素
   check(
-    "index.html：#agent-slot 在 #session-actions 内；#live-slot 与搜索框同一行并列（§1.2d）",
+    "index.html：#agent-slot 在 #session-actions 内；#btn-settings 与搜索框同一行、#live-slot 在工具栏行右端（dispatch-r13 U6）",
     actions.includes('id="agent-slot"') &&
       !actions.includes('id="live-slot"') &&
-      liveSlotHtml.includes('id="live-slot"') &&
-      liveSlotHtml.includes('class="search-box"') &&
-      liveSlotHtml.indexOf('class="search-box"') < liveSlotHtml.indexOf('id="live-slot"'),
+      drawerHeadHtml.includes('class="search-box"') &&
+      drawerHeadHtml.includes('id="btn-settings"') &&
+      drawerHeadHtml.indexOf('class="search-box"') < drawerHeadHtml.indexOf('id="btn-settings"') &&
+      sortRowHtml.includes('id="live-slot"') &&
+      !drawerHeadHtml.includes('id="live-slot"'),
   );
   check("index.html：#agent-panel 是 .menu（复用 openMenuAt 定位，并在 .app 外）", /<div id="agent-panel" class="menu agent-panel" hidden>/.test(html) && html.indexOf('id="agent-panel"') > html.indexOf('id="live-menu"'));
   check("index.html：面板清单用 live-menu-list（小屏内部滚动）", html.includes('id="agent-panel-list" class="live-menu-list agent-panel-list"'));
@@ -2336,32 +2342,43 @@ function wgChecks({ html, css, app }) {
     menuHtml.length > 0 && menuLeft.length === 0,
     `#menu 残留=[${menuLeft.join(",")}]`,
   );
-  const globalMissing = ["btn-settings", "btn-new-session-toggle"].filter((id) => !globalHtml.includes(`id="${id}"`));
+  const globalMissing = ["btn-new-session-toggle"].filter((id) => !globalHtml.includes(`id="${id}"`));
   // dispatch-r9 R3：「检查更新」已再往下一层搬进 `#settings` 弹层；
-  // dispatch-r12 U3（用户 21:38 截图）：活跃会话数搬到搜索栏后面，新建会话（指定工作区）搬进这一行与「设置」并排。
+  // dispatch-r12 U3（用户 21:38 截图）：新建会话（指定工作区）搬进这一行与「设置」并排；
+  // dispatch-r13 U6（用户 12:39 截图）：设置与活跃数气泡**位置对调**——设置→搜索行右侧、气泡→本工具栏行右端。
   check(
-    "全局区 #global-settings = 新建会话（指定工作区）+ 设置（检查更新在 #settings 弹层、活跃数已搬到搜索栏后）",
+    "全局区 #global-settings = 新建会话（指定工作区）+ 排序/刷新/活跃数气泡（设置已搬到搜索行、检查更新在 #settings 弹层；U6）",
     globalHtml.length > 0 && globalMissing.length === 0 && !globalHtml.includes('id="btn-update"') &&
-      !globalHtml.includes('id="live-slot"') && /role="group" aria-label="全局设置"/.test(globalHtml),
+      !globalHtml.includes('id="btn-settings"') && globalHtml.includes('id="live-slot"') &&
+      /role="group" aria-label="全局设置"/.test(globalHtml),
     `缺=[${globalMissing.join(",")}]`,
   );
   const headBlock = region(html, '<div class="drawer-head">', '<div id="global-settings"');
   check(
-    "活跃会话数 #live-slot 与搜索框同一行并列（搜索框 flex:1、气泡不换行；§1.2d）",
-    headBlock.includes('class="search-box"') && headBlock.includes('id="live-slot"') &&
-      headBlock.indexOf('class="search-box"') < headBlock.indexOf('id="live-slot"') &&
+    "「设置」#btn-settings 在搜索行右侧（原活跃数气泡位置；搜索框 flex:1、设置键不换行；U6）",
+    headBlock.includes('class="search-box"') && headBlock.includes('id="btn-settings"') &&
+      headBlock.indexOf('class="search-box"') < headBlock.indexOf('id="btn-settings"') &&
+      !headBlock.includes('id="live-slot"') &&
       /\.drawer-head \.search-box\s*\{[^}]*flex:\s*1/.test(css) &&
+      /\.global-settings-btn\s*\{[^}]*flex:\s*0 0 auto/.test(css),
+    `btn-settings 位置=${headBlock.indexOf('id="btn-settings"')} search-box=${headBlock.indexOf('class="search-box"')}`,
+  );
+  check(
+    "活跃会话数 #live-slot 在工具栏行右端（#workspace-sort-row 内、刷新键之后；气泡不换行；U6）",
+    toolbarHtml.includes('id="live-slot"') &&
+      toolbarHtml.indexOf('id="btn-refresh"') < toolbarHtml.indexOf('id="live-slot"') &&
+      !toolbarHtml.includes('id="btn-settings"') &&
       /\.live-slot\s*\{[^}]*white-space:\s*nowrap/.test(css) &&
       !/position:\s*sticky|margin-left:\s*auto/.test(css.match(/(?:^|\n)\.live-slot\s*\{[^}]*\}/)?.[0] ?? ""),
-    `live-slot 位置=${headBlock.indexOf('id="live-slot"')} search-box=${headBlock.indexOf('class="search-box"')}`,
+    `live-slot 位置=${toolbarHtml.indexOf('id="live-slot"')} refresh=${toolbarHtml.indexOf('id="btn-refresh"')}`,
   );
-  const order = ["btn-new-session-toggle", "btn-sort-workspaces", "btn-refresh", "btn-settings"];
+  const order = ["btn-new-session-toggle", "btn-sort-workspaces", "btn-refresh", "live-slot"];
   const orderIdx = order.map((id) => toolbarHtml.indexOf(`id="${id}"`));
   check(
-    "工具栏行 [新建会话▸][排序][刷新][设置] 合并为一行，表单展开在其下方（§1.2d）",
+    "工具栏行 [新建会话▸][排序][刷新][活跃数气泡] 合并为一行，表单展开在其下方（§1.2d + U6）",
     toolbarHtml.includes('id="workspace-sort-row"') &&
       orderIdx.every((v, i) => v >= 0 && (i === 0 || v > orderIdx[i - 1])) &&
-      globalHtml.indexOf('<form id="new-session"') > globalHtml.indexOf('id="btn-settings"'),
+      globalHtml.indexOf('<form id="new-session"') > globalHtml.indexOf('id="live-slot"'),
     `工具栏下标=[${orderIdx.join(",")}]`,
   );
 
@@ -2376,8 +2393,9 @@ function wgChecks({ html, css, app }) {
   // ③ 文案面：「设置」在全局区；「检查更新」在 #settings 弹层（⋮ 与全局区都不再有这颗）
   const settingsHtml = region(html, '<section id="settings"', "</section>");
   check(
-    "「设置」在全局区、「检查更新」在 #settings 弹层（⋮ 里不再有同名键）",
-    />设置</.test(globalHtml) && !/>检查更新</.test(globalHtml) && />检查更新</.test(settingsHtml) && !/>检查更新</.test(menuHtml),
+    "「设置」在搜索行、「检查更新」在 #settings 弹层（⋮ 里不再有同名键）",
+    />设置</.test(headBlock) && !/>设置</.test(globalHtml) && !/>检查更新</.test(globalHtml) &&
+      />检查更新</.test(settingsHtml) && !/>检查更新</.test(menuHtml),
   );
 
   // ④ 折叠态入口：56px 图标栏一颗 ⚙，与展开态「设置」走同一个 openSettings()
@@ -2466,18 +2484,22 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "活跃会话数 #live-slot 与搜索框同一行并列",
+      needle: "「设置」#btn-settings 在搜索行右侧",
+      // 阴性控制 = U6 的对调回旧形状：设置搬回工具栏行右端、活跃数气泡搬回搜索行右侧。
       mutate: (text) =>
         text
-          .replace('        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n', "")
           .replace(
-            '          <button id="btn-settings" class="global-settings-btn"',
-            '          <span id="live-slot" class="live-slot" hidden></span>\n          <button id="btn-settings" class="global-settings-btn"',
+            '        <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
+            '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+          )
+          .replace(
+            '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+            '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
           ),
     },
     {
       field: "html",
-      needle: "工具栏行 [新建会话▸][排序][刷新][设置] 合并为一行",
+      needle: "工具栏行 [新建会话▸][排序][刷新][活跃数气泡] 合并为一行",
       mutate: (text) =>
         text.replace(
           '          <button id="btn-sort-workspaces" class="sort-btn" type="button"',
@@ -2495,12 +2517,12 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "「设置」在全局区",
-      // 阴性控制 = dispatch-r9 R3 的「搬回去」：把「检查更新」塞回 `#global-settings` 行内 ⇒ 必红
+      needle: "「设置」在搜索行、「检查更新」在 #settings 弹层",
+      // 阴性控制 = U6 回旧形状：「设置」又出现在 #global-settings 里 ⇒ 必红。
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-settings" class="global-settings-btn"',
-          '          <button id="btn-update-legacy" type="button">检查更新</button>\n          <button id="btn-settings" class="global-settings-btn"',
+          '        <div id="workspace-sort-row" class="workspace-sort-row">',
+          '        <div id="workspace-sort-row" class="workspace-sort-row">\n          <button id="btn-settings-legacy" type="button">设置</button>',
         ),
     },
     {
@@ -2661,8 +2683,9 @@ function r9Checks({ html, css, drawer, sessions }) {
   check("R3 #btn-update 在 #settings 段内", /id="btn-update"/.test(settingsHtml));
   check("R3 #btn-update 已不在 #global-settings 内", globalHtml.length > 0 && !globalHtml.includes('id="btn-update"'));
   check(
-    "R3 全局区 = #btn-settings + U3 搬来的新建会话（#live-slot 已搬到搜索栏后）",
-    /id="btn-settings"/.test(globalHtml) && /id="btn-new-session-toggle"/.test(globalHtml) && !/id="live-slot"/.test(globalHtml),
+    "R3 全局区 = 新建会话（#btn-new-session-toggle）+ 工具栏；设置已搬到搜索行、活跃数气泡在本区工具栏右端",
+    /id="btn-new-session-toggle"/.test(globalHtml) && /id="live-slot"/.test(globalHtml) &&
+      !/id="btn-settings"/.test(globalHtml) && /id="btn-settings"/.test(headHtml),
   );
 
   // R4：排序键搬到工作区列表开始处，icon 旁常驻文案
@@ -2727,8 +2750,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R3 #btn-update 已不在 #global-settings 内",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-settings" class="global-settings-btn"',
-          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <button id="btn-settings" class="global-settings-btn"',
+          '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
         ),
     },
     {
@@ -3490,7 +3513,7 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   add("A2 卡片右侧 `类型 · 大小`（HEAD 拿 content-length，取不到只显类型）", a.includes("attachmentTypeLabel(path)") && a.includes('method: "HEAD"'));
   add(
     "A3 图片附件卡片内直接放 <img>（loading=lazy + /v1/files?path=）",
-    a.includes('document.createElement("img")') &&
+    a.includes('const img = document.createElement("img");\n    img.className = "attachment-thumb";') &&
       a.includes('img.loading = "lazy"') &&
       (a.includes("/v1/files?path=") || a.includes('`${endpointPath("files")}?path=')),
   );
@@ -3539,7 +3562,13 @@ if (process.argv.includes("--selftest")) {
     {
       label: "去掉缩略图 <img>（改成纯文字卡）",
       needle: "图片附件卡片内直接放 <img>",
-      mutate: (src) => ({ ...src, attach: src.attach.replace('document.createElement("img")', 'document.createElement("span")') }),
+      mutate: (src) => ({
+        ...src,
+        attach: src.attach.replace(
+          '  if (kind === "image") {\n    const img = document.createElement("img");',
+          '  if (kind === "image") {\n    const img = document.createElement("span");',
+        ),
+      }),
     },
     {
       label: "缩略图规格改成不限高",
@@ -3582,6 +3611,166 @@ if (process.argv.includes("--selftest")) {
   console.log(
     `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：A1 剥离改成全文逐行删除 ⇒ 正文中间的 [附件] 用例必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
   );
+}
+
+// ---------- dispatch-r13 W-ATT（U2）：输入区/行内编辑附件卡片 + 已发送预览下载（A7 结构接线 + 阴控） ----------
+// 用户口径（PLAN §1.3）：附件在输入区以可点卡片存在（可点预览/查看、可移除），正常发送框与行内编辑共用同一交互；
+// 已发送卡片与查看器可预览/下载；403 / 无路径分支给确定文案。行为面（真点击/真 DOM）在 web-render 场景 R13-ATT。
+const DRAFT_BASE = {
+  attach: attachmentSource,
+  composer: read("web/composer.js"),
+  inlineEdit: read("web/inline-edit.js"),
+  html,
+  css,
+};
+
+/** U2 结构接线：接受任意源文本（`--selftest` 换成旧形状再跑，必红）。 */
+function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, css: c }) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  add(
+    "U2 输入区卡片与行内编辑共用 attachments.js#renderDraftAttachments（composer 按 images/docs 索引移除 + 重画）",
+    /import \{[^}]*renderDraftAttachments[^}]*\} from "\.\/attachments\.js";/.test(co) &&
+      co.includes("renderDraftAttachments($(\"attachments\"), draftAttachmentList(), {") &&
+      co.includes("onRemove: (index) => {") &&
+      co.includes("if (index < state.images.length) state.images.splice(index, 1);") &&
+      co.includes("else state.docs.splice(index - state.images.length, 1);") &&
+      co.includes("src: `data:${img.mimeType};base64,${img.data}`") &&
+      co.includes("...state.docs.map((doc) => ({ name: doc.name, path: doc.path })),"),
+  );
+  add(
+    "U2 共用卡片：每颗 = chip-open（button，aria-label 查看附件）+ chip-remove（button，aria-label 移除附件），空时 host.hidden",
+    a.includes('chip.className = "chip attach-chip"') &&
+      a.includes('open.className = "chip-open"') &&
+      a.includes('open.type = "button"') &&
+      a.includes('open.setAttribute("aria-label", `查看附件 ${name}`)') &&
+      a.includes('remove.className = "chip-remove"') &&
+      a.includes('remove.setAttribute("aria-label", `移除附件 ${name}`)') &&
+      a.includes('open.addEventListener("click", () => openDraftAttachment(att));') &&
+      a.includes("host.hidden = !list.length;"),
+  );
+  add(
+    "U2 chip 点击路由：图片（本地 src 或图片扩展名）→ 全屏查看器；其他 → 右侧预览面板",
+    /export function openDraftAttachment\(att\) \{/.test(a) &&
+      a.includes('if (att?.src || attachmentKind(att?.path) === "image") openImageViewer(att);') &&
+      a.includes("else void openAttachmentPreview(att);"),
+  );
+  add(
+    "U2 图片查看器带下载入口：#image-viewer-download（<a download>）；openImageViewer 写 href/download，close 收起",
+    h.includes('id="image-viewer-download"') && /<a id="image-viewer-download"[^>]*download/.test(h) &&
+      a.includes('const link = $("image-viewer-download");') &&
+      a.includes("link.href = att.src || fileUrl(att.path, { download: true });") &&
+      a.includes('link.setAttribute("download", att.name || basenameOf(att.path));') &&
+      a.includes("link.hidden = false;") &&
+      a.includes('$("image-viewer-download").hidden = true;') &&
+      /\.image-viewer-download\s*\{[^}]*position:\s*absolute/.test(c),
+  );
+  add(
+    "U2 行内编辑框：attachBox 挂在编辑框里、复用同一个 renderDraftAttachments；移除即 splice edit.attachments 并重画",
+    ie.includes('attachBox.className = "attachments inline-edit-attachments";') &&
+      ie.includes("editor.append(textarea, attachBox, row);") &&
+      ie.includes("renderDraftAttachments(edit.attachBox, edit.attachments, {") &&
+      ie.includes("edit.attachments.splice(index, 1);") &&
+      ie.includes("renderEditAttachments();") &&
+      ie.includes("attachments, attachBox };"),
+  );
+  add(
+    "U2 行内编辑新上传 = 卡片（push {name,path} + 重画），不再把 `[附件] path` 裸拼进 textarea",
+    ie.includes("edit.attachments.push({ name: payload?.name ?? file.name, path });") &&
+      !ie.includes("[附件] ${path}"),
+    ie.slice(ie.indexOf("fileInput.addEventListener"), ie.indexOf("if (target.refs.tools")),
+  );
+  add(
+    "U2 行内编辑提交：附件按 path 去重后拼尾注（[附件] path；空 path 回 📎 name）；取消只还原气泡（不改原消息）",
+    ie.includes("const key = att.path ?? `📎 ${att.name}`;") &&
+      ie.includes("allAttachments.map((att) => (att.path ? `[附件] ${att.path}` : `📎 ${att.name}`))") &&
+      ie.includes("restoreAndClear(edit.item);") &&
+      !/item\.text\s*=/.test(ie),
+    ie.slice(ie.indexOf("const bodyText = split.text.trim();"), ie.indexOf("edit.sendBtn.disabled = true;")),
+  );
+  add(
+    "U2 行内编辑失败语义：回滚失败保留编辑框/文本/附件（先 if (!done) return，成功后才 restoreAndClear）",
+    ie.includes("if (!done) {") &&
+      ie.includes("edit.sendBtn.disabled = false;") &&
+      ie.includes("edit.cancelBtn.disabled = false;") &&
+      ie.indexOf("if (!done) {") < ie.indexOf("restoreAndClear(item);"),
+  );
+  add(
+    "U2 403 / 无路径分支文案确定：需要设备令牌时明说不能预览或下载；老 📎 只有文件名也给确定文案",
+    a.includes("这类路径需要设备令牌，无法在网页预览或下载。") &&
+      a.includes("这条附件只有文件名，没有可预览或下载的路径。") &&
+      /if \(status === 403\) \{[\s\S]{0,400}?attach-preview-path/.test(a),
+  );
+  add(
+    "U2 样式：编辑框附件行 flex:none；chip-open 可点主体（focus-visible 可见）",
+    /\.msg-inline-edit \.inline-edit-attachments\s*\{[^}]*flex:\s*none/.test(c) &&
+      /\.chip \.chip-open\s*\{[^}]*display:\s*inline-flex/.test(c) &&
+      /\.chip \.chip-open:focus-visible/.test(c) &&
+      /\.chip \.chip-remove:focus-visible/.test(c),
+  );
+  return results;
+}
+
+for (const result of r13AttWiringChecks(DRAFT_BASE)) check(result.name, result.ok, result.detail);
+
+// U2 阴性控制：每条把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "composer",
+      needle: "U2 输入区卡片与行内编辑共用",
+      label: "输入区 chip 只能看不能移除（onRemove 丢掉）",
+      mutate: (t) => t.replace("onRemove: (index) => {", "onKeep: (index) => {"),
+    },
+    {
+      field: "attach",
+      needle: "U2 共用卡片",
+      label: "chip 不绑定点击（旧形状：输入区附件不可点开）",
+      mutate: (t) => t.replace('open.addEventListener("click", () => openDraftAttachment(att));', "void att;"),
+    },
+    {
+      field: "attach",
+      needle: "U2 图片查看器带下载入口",
+      label: "查看器下载链接退回不带 download=1（无下载入口旧形状）",
+      mutate: (t) => t.replace("link.href = att.src || fileUrl(att.path, { download: true });", "link.href = att.src || fileUrl(att.path);"),
+    },
+    {
+      field: "inlineEdit",
+      needle: "U2 行内编辑框",
+      label: "编辑框不挂附件卡片容器（旧形状：附件只存不显示）",
+      mutate: (t) => t.replace("editor.append(textarea, attachBox, row);", "editor.append(textarea, row);"),
+    },
+    {
+      field: "inlineEdit",
+      needle: "U2 行内编辑新上传",
+      label: "新上传把 `[附件] path` 裸文本拼回 textarea（旧形状）",
+      mutate: (t) =>
+        t.replace(
+          "        renderEditAttachments();\n",
+          '        textarea.value = `${textarea.value}${textarea.value ? "\\n\\n" : ""}[附件] ${path}`;\n',
+        ),
+    },
+    {
+      field: "attach",
+      needle: "U2 403 / 无路径分支文案确定",
+      label: "403 文案退回旧形状（不说也下载不了）",
+      mutate: (t) => t.replace("这类路径需要设备令牌，无法在网页预览或下载。", "这类路径需要设备令牌，无法在网页预览。"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(DRAFT_BASE[control.field]);
+    const applied = mutated !== DRAFT_BASE[control.field];
+    const results = r13AttWiringChecks({ ...DRAFT_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-ATT ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
 }
 
 // ---------- mobile-ux-r1：工作区「不活跃」+ 侧边「收起本轮」（契约 A/B 结构 + 阴性控制） ----------
@@ -4364,26 +4553,28 @@ function r12w2Checks(src) {
   const head = regionOf(h, '<div class="drawer-head">', '<div id="global-settings"');
   const global = regionOf(h, '<div id="global-settings"', '<div id="session-list"');
   const toolbar = regionOf(global, '<div id="workspace-sort-row"', '<form id="new-session"');
-  const order = ["btn-new-session-toggle", "btn-sort-workspaces", "btn-refresh", "btn-settings"];
+  const order = ["btn-new-session-toggle", "btn-sort-workspaces", "btn-refresh", "live-slot"];
   const orderIdx = order.map((id) => toolbar.indexOf(`id="${id}"`));
   const composerHtml = regionOf(h, '<div class="composer-row">', "</footer>");
   const controlsCss = cssBlock(c, ".composer-controls");
   sink(
-    "§1.2d 搜索框与活跃会话气泡同一行：.search-box flex:1、.live-slot flex:none+nowrap（不换行）",
-    head.includes('class="search-box"') && head.includes('id="live-slot"') &&
-      head.indexOf('class="search-box"') < head.indexOf('id="live-slot"') &&
+    "§1.2d 搜索行 = 搜索框 + 右侧「设置」（dispatch-r13 U6 对调：搜索框 flex:1、#btn-settings flex:0 0 auto 不换行、气泡已不在搜索行）",
+    head.includes('class="search-box"') && head.includes('id="btn-settings"') &&
+      head.indexOf('class="search-box"') < head.indexOf('id="btn-settings"') &&
+      !head.includes('id="live-slot"') &&
       /\.drawer-head \.search-box\s*\{[^}]*flex:\s*1/.test(c) &&
       /\.drawer-head \.search-box\s*\{[^}]*min-width:\s*0/.test(c) &&
-      /\.live-slot\s*\{[^}]*flex:\s*none/.test(c) &&
+      /\.global-settings-btn\s*\{[^}]*flex:\s*0 0 auto/.test(c) &&
       /\.live-slot\s*\{[^}]*white-space:\s*nowrap/.test(c),
     head.slice(0, 120),
   );
   sink(
-    "§1.2d 工具栏行 = [新建会话▸][排序][刷新][设置]，#btn-new-session-toggle 与 #btn-settings 同区（#global-settings 内、表单在其下方）",
+    "§1.2d 工具栏行 = [新建会话▸][排序][刷新][活跃数气泡]（U6 对调：气泡在右端、不再有 #btn-settings；表单在工具行下方）",
     toolbar.includes('id="workspace-sort-row"') &&
       orderIdx.every((v, i) => v >= 0 && (i === 0 || v > orderIdx[i - 1])) &&
+      !toolbar.includes('id="btn-settings"') &&
       /role="group" aria-label="全局设置"/.test(global) &&
-      global.indexOf('<form id="new-session"') > global.indexOf('id="btn-settings"'),
+      global.indexOf('<form id="new-session"') > global.indexOf('id="live-slot"'),
     `下标=[${orderIdx.join(",")}]`,
   );
   sink(
@@ -4433,7 +4624,7 @@ function r12w2Checks(src) {
       /return "unread";/.test(drawerSrc) &&
       /liveLivenessOf\(row\) === "active"/.test(drawerSrc) &&
       !/Boolean\(row\.live\) \|\| row\.lastStatus/.test(drawerSrc) &&
-      /groupIndicator\(group, \{ readAtMs: state\.readAt, currentId: state\.sessionId \}\)/.test(drawerSrc) &&
+      /groupIndicator\(group, state\)/.test(drawerSrc) &&
       /applyGroupIndicator\(/.test(liveStatus),
   );
   sink(
@@ -4514,13 +4705,13 @@ if (process.argv.includes("--selftest")) {
   const controls = [
     {
       field: "css",
-      needle: "§1.2d 搜索框与活跃会话气泡同一行",
-      label: "搜索框不再 flex:1（气泡独占一行旧形状）",
+      needle: "§1.2d 搜索行 = 搜索框 + 右侧「设置」",
+      label: "搜索框不再 flex:1（设置键挤破搜索行旧形状）",
       mutate: (text) => replaceCssBlock(text, ".drawer-head .search-box", "\n  position: relative;\n  display: flex;\n  flex: 0;\n  min-width: 0;\n"),
     },
     {
       field: "html",
-      needle: "§1.2d 工具栏行 = [新建会话▸]",
+      needle: "§1.2d 工具栏行 = [新建会话▸][排序][刷新][活跃数气泡]",
       label: "工具栏缺排序键（回到两行旧形状）",
       mutate: (text) => text.replace('<button id="btn-sort-workspaces" class="sort-btn" type="button"', '<button id="btn-sort-legacy" class="sort-btn" type="button"'),
     },
@@ -4589,6 +4780,952 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W2 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 25) dispatch-r13 W-LIVE：全局事件流 `GET /v1/events` 接线（web-ui 静态口径） ----------
+const WLIVE_BASE = { app: read("web/app.js"), net: read("web/net.js"), sessions: read("web/sessions.js") };
+const wliveChecks = ({ app, net, sessions }) => {
+  const results = [];
+  const add = (name, ok) => results.push({ name, ok: Boolean(ok) });
+  const peekFn = sessions.slice(sessions.indexOf("export function applyPeek"), sessions.indexOf("export function becomeLive"));
+  add(
+    "W-LIVE 登录即建全局流（start 调 connectGlobalStream / logout 停）且不依赖 openSession/peek.follow",
+    /net\.connectGlobalStream\(\)/.test(app) && /net\.stopGlobalStream\(\)/.test(app) && !/connectGlobalStream\(\)/.test(peekFn),
+  );
+  add(
+    "W-LIVE 全局流走契约 global-events + sinceQuery:false（无 since/seq）且只消费四类全局帧",
+    /endpointPath\("global-events"\)/.test(net) &&
+      /sinceQuery:\s*false/.test(net) &&
+      /GLOBAL_FRAME_TYPES = new Set\(\["live_sessions", "session_live", "session_added", "session_deleted"\]\)/.test(net) &&
+      /export function connectGlobalStream\(/.test(net) &&
+      /export function stopGlobalStream\(/.test(net),
+  );
+  add(
+    "W-LIVE 只读会话只停会话流（applyPeek 不 stopGlobalStream）；10s 轮询仅在 globalStreamUp=false 时兑底",
+    !/stopGlobalStream\(/.test(peekFn) &&
+      peekFn.includes("stopStream();") &&
+      /if \(state\.globalStreamUp\) return;/.test(sessions) &&
+      !/livePollTimer[\s\S]{0,300}if \(state\.stream\) return;/.test(sessions),
+  );
+  add(
+    "W-LIVE 会话流与全局流共用同一分发（全局帧去重/幂等，非全局帧直通）",
+    /onEvent: \(payload\) => dispatchStreamFrame\(payload\)/.test(net) &&
+      /onEvent: \(payload\) => dispatchStreamFrame\(payload, \{ globalOnly: true \}\)/.test(net) &&
+      /recentGlobalFrames/.test(net),
+  );
+  return results;
+};
+for (const result of wliveChecks(WLIVE_BASE)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "app",
+      label: "启动不建全局流（只靠会话流/peek.follow）",
+      needle: "W-LIVE 登录即建全局流",
+      mutate: (t) => t.replace("net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);"),
+    },
+    {
+      field: "sessions",
+      label: "轮询门控退回 state.stream",
+      needle: "W-LIVE 只读会话只停会话流",
+      mutate: (t) => t.replace("    if (state.globalStreamUp) return;", "    if (state.stream) return;"),
+    },
+    {
+      field: "net",
+      label: "全局流端点改回会话流",
+      needle: "W-LIVE 全局流走契约 global-events",
+      mutate: (t) => t.replace('endpointPath("global-events")', 'endpointPath("session-events", { id: "x" })'),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WLIVE_BASE[control.field]);
+    const applied = mutated !== WLIVE_BASE[control.field];
+    const results = wliveChecks({ ...WLIVE_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-LIVE ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 26) dispatch-r14 W-MULTI：D11 多选（会话多选 + 轮次多选 + 批量分享/删除） ----------
+//
+// 口径（INTERACTION-AUDIT §1.2 #8 / DUAL-CLIENT-ALIGN A4 / INTERACTION-SPEC D11）：web 追平安卓多选。
+// 这里钉两件事：① 分享/轮次/全选纯函数（selection-model.js）与安卓逐字同口径（真导入真跑）；
+// ② 接线真的存在（菜单项 / 工具条 / 多选时单击语义 / 无选中项隐藏 / 按钮有文案非纯图标）。
+// 阴性控制见下（--selftest 把旧形状换回来 ⇒ 同一份断言必红；替换未命中源码也计 FAIL，不假绿）。
+const selModel = await import("../../pi-hub-web/selection-model.js");
+
+function wmultiPureChecks(mod) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  // ① shareLineFor 与安卓 `ViewModel.kt#shareLineFor` 逐字同源
+  add(
+    "W-MULTI 分享行与安卓同口径（**你**: / **pi**: / - 工具: / 空正文跳过 / 其他角色跳过）",
+    mod.shareLineFor({ role: "user", text: "  问一句  " }) === "**你**: 问一句" &&
+      mod.shareLineFor({ role: "assistant", text: "答一句" }) === "**pi**: 答一句" &&
+      mod.shareLineFor({ role: "tool", toolName: "bash" }) === "- 工具: bash" &&
+      mod.shareLineFor({ role: "tool" }) === "- 工具: tool" &&
+      mod.shareLineFor({ role: "user", text: "   " }) === null &&
+      mod.shareLineFor({ role: "assistant", text: "" }) === null &&
+      mod.shareLineFor({ role: "toolResult", text: "x" }) === null,
+    `user=${JSON.stringify(mod.shareLineFor({ role: "user", text: "  问一句  " }))} tool=${JSON.stringify(mod.shareLineFor({ role: "tool", toolName: "bash" }))}`,
+  );
+  // ② 轮次归并：user 起新轮、assistant 归前一轮的 user、会话首条 assistant 自成一 轮
+  const items = [
+    { role: "user", entryId: "u1", text: "Q1" },
+    { role: "assistant", key: "a1", blocks: [{ kind: "text", index: 1, seq: 1, text: "A1" }] },
+    { role: "user", entryId: "u2", text: "Q2" },
+    {
+      role: "assistant",
+      key: "a2",
+      blocks: [
+        { kind: "thinking", index: 0, seq: 0, text: "想一想" },
+        { kind: "text", index: 1, seq: 1, text: "A2" },
+        { kind: "toolCall", index: 2, seq: 2, tool: { id: "t1", name: "bash", state: "done" } },
+        { kind: "text", index: 3, seq: 3, text: "A2 tail" },
+      ],
+    },
+  ];
+  const turns = mod.buildTurns(items);
+  add(
+    "W-MULTI 轮次归并：user 起新轮、assistant 归前一轮；轮 key = 该轮首条消息身份（对齐安卓 buildTurns）",
+    turns.length === 2 &&
+      turns[0].key === "u1" && turns[0].items.length === 2 &&
+      turns[1].key === "u2" && turns[1].items.length === 2 &&
+      mod.turnKeyOfItem(items[1], items) === "u1" &&
+      mod.turnKeyOfItem(items[3], items) === "u2" &&
+      mod.buildTurns([{ role: "assistant", key: "L1:0", blocks: [] }])[0]?.key === "L1:0" &&
+      mod.turnKeyOfItem(null, items) === null,
+    JSON.stringify(turns.map((t) => ({ key: t.key, n: t.items.length }))),
+  );
+  // ③ 轮次分享：只输出选中的轮、按原顺序、正文与工具行与安卓同形
+  const turnMd = mod.buildTurnShareMarkdown("会话甲", items, new Set(["u2"]));
+  const turnWant = "# 会话甲 摘录\n\n**你**: Q2\n\n**pi**: A2\n\n- 工具: bash\n\n**pi**: A2 tail\n\n";
+  add(
+    "W-MULTI 轮次分享 markdown 逐字对齐安卓（# <标题> 摘录 + 按原顺序只出选中轮 + 工具行）",
+    turnMd === turnWant,
+    JSON.stringify(turnMd),
+  );
+  // ④ 会话批量分享：每个选中会话一节；缺 cwd/updatedAt 写（未记录）；单会话失败只记一行
+  const sessionMd = mod.buildSessionShareMarkdown([
+    {
+      id: "s1",
+      title: "标题一",
+      cwd: "/w/a",
+      updatedAt: "2026-12-17T01:02:03Z",
+      messages: [
+        { role: "user", text: "hi" },
+        { role: "assistant", blocks: [{ type: "text", text: "yo" }, { type: "toolCall", name: "bash" }, { type: "text", text: "end" }] },
+      ],
+    },
+    { id: "s2", title: "标题二", cwd: "", updatedAt: "", messages: null, error: "boom" },
+  ]);
+  const sessionWant =
+    "# pi-hub 会话导出\n\n" +
+    "## 标题一\n- 工作区: /w/a\n- 会话ID: s1\n- 最近更新: 2026-12-17T01:02:03Z\n\n" +
+    "**你**: hi\n\n**pi**: yo\n\n- 工具: bash\n\n**pi**: end\n\n" +
+    "## 标题二\n- 工作区: （未记录）\n- 会话ID: s2\n- 最近更新: （未记录）\n\n（读取失败：boom）\n\n";
+  add(
+    "W-MULTI 会话批量分享 markdown 逐字对齐安卓（# pi-hub 会话导出 + 每会话一节 + 读取失败一行）",
+    sessionMd === sessionWant,
+    JSON.stringify(sessionMd),
+  );
+  // ⑤ 老服务端（无 blocks）降级：text 在前、toolCalls 依次成工具行（与安卓 legacyHistoryBlocks 同序）
+  const legacyLines = mod.shareLinesForRawMessage({ role: "assistant", text: "旧答", toolCalls: [{ name: "read" }] });
+  add(
+    "W-MULTI 老历史（无 blocks）分享行降级：正文在前、toolCalls 各成一行工具",
+    legacyLines.join("|") === "**pi**: 旧答|- 工具: read",
+    legacyLines.join("|"),
+  );
+  // ⑥ 全选范围 = 当前组（归一化 cwd 相等；未分类空串自成一 组）；标题回退同安卓
+  const rows = [
+    { id: "a", cwd: "/w/a/" },
+    { id: "b", cwd: "/w/a" },
+    { id: "c", cwd: "/w/b" },
+    { id: "d", cwd: "" },
+  ];
+  add(
+    "W-MULTI 全选范围 = 当前组（归一化 cwd 相等才选；未分类组只选空 cwd 行）",
+    mod.sessionIdsInGroup(rows, "/w/a").join(",") === "a,b" &&
+      mod.sessionIdsInGroup(rows, "").join(",") === "d" &&
+      mod.sessionIdsInGroup(rows, "/w/none").length === 0,
+    `a=${mod.sessionIdsInGroup(rows, "/w/a").join(",")} 未分类=${mod.sessionIdsInGroup(rows, "").join(",")}`,
+  );
+  add(
+    "W-MULTI 分享标题回退：会话名→preview 首行→新会话（40 字省略）；轮次标题空白→「会话」（同安卓）",
+    mod.sessionShareTitle({ name: "  名字  ", preview: "P" }) === "名字" &&
+      mod.sessionShareTitle({ name: "", preview: "第一行\n第二行" }) === "第一行" &&
+      mod.sessionShareTitle({}) === "新会话" &&
+      mod.sessionShareTitle({ name: "x".repeat(50) }) === `${"x".repeat(40)}…` &&
+      mod.turnShareTitle("   ") === "会话" &&
+      mod.turnShareTitle(" 会话甲 ") === "会话甲" &&
+      mod.shareFileMarkdownName(new Date(2026, 11, 17, 9, 5, 7)) === "pi-hub-20261217-090507.md",
+    `title=${mod.sessionShareTitle({})} file=${mod.shareFileMarkdownName(new Date(2026, 11, 17, 9, 5, 7))}`,
+  );
+  return results;
+}
+
+function wmultiWiringChecks(src) {
+  const { html: h, css: c, stateSrc, selectionSrc, drawer, dialogs, actions, app } = src;
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const region = regionOf;
+  const sessionBar = region(h, '<div id="session-selection-bar"', "</div>");
+  const turnBar = region(h, '<div id="turn-selection-bar"', "</div>");
+  const shareModal = region(h, '<section id="share-preview"', "</section>");
+  const sessionMenu = region(h, '<div id="session-menu"', "</div>");
+  const clickHandler = region(selectionSrc, '$("messages")?.addEventListener(', "// 历史整屏重画");
+  // ① 状态字段（D11：进入/退出多选 + 选中集合）
+  add(
+    "W-MULTI state 有会话/轮次多选字段（sessionSelection/selectedSessionIds/turnSelection/selectedTurnKeys）",
+    stateSrc.includes("sessionSelection: false,") &&
+      stateSrc.includes("selectedSessionIds: new Set(),") &&
+      stateSrc.includes("turnSelection: false,") &&
+      stateSrc.includes("selectedTurnKeys: new Set(),"),
+  );
+  // ② 会话多选工具条：默认 hidden + 已选 N / 全选 / 取消 / 生成分享内容 / 删除选中（按钮都有文案）
+  const sessionButtons = [...sessionBar.matchAll(/<button id="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [m[1], m[2]]);
+  add(
+    "W-MULTI 会话多选工具条（D11）：默认 hidden，已选 N + 全选/取消/生成分享内容/删除选中（按钮都有文案非纯图标）",
+    /id="session-selection-bar"[^>]*role="toolbar"[^>]*hidden/.test(h) &&
+      sessionBar.includes("已选 0") &&
+      JSON.stringify(sessionButtons) ===
+        JSON.stringify([
+          ["btn-session-select-all", "全选"],
+          ["btn-session-select-cancel", "取消"],
+          ["btn-session-share-selected", "生成分享内容"],
+          ["btn-session-delete-selected", "删除选中"],
+        ]),
+    sessionButtons.map(([id, text]) => `${id}:${text}`).join(" / "),
+  );
+  // ③ 轮次多选工具条：默认 hidden + 已选 N 轮 / 全选 / 取消 / 生成分享内容
+  const turnButtons = [...turnBar.matchAll(/<button id="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [m[1], m[2]]);
+  add(
+    "W-MULTI 轮次多选工具条（D11）：默认 hidden，已选 N 轮 + 全选/取消/生成分享内容（按钮都有文案非纯图标）",
+    /id="turn-selection-bar"[^>]*role="toolbar"[^>]*hidden/.test(h) &&
+      turnBar.includes("已选 0 轮") &&
+      JSON.stringify(turnButtons) ===
+        JSON.stringify([
+          ["btn-turn-select-all", "全选"],
+          ["btn-turn-select-cancel", "取消"],
+          ["btn-turn-share-selected", "生成分享内容"],
+        ]),
+    turnButtons.map(([id, text]) => `${id}:${text}`).join(" / "),
+  );
+  // ④ 分享预览面板（复制 / 下载 .md / 关闭；正文 textContent 写入）
+  add(
+    "W-MULTI 分享预览面板（对齐安卓 SharePreviewDialog）：#share-preview 默认 hidden + 复制/下载 .md/关闭",
+    /<section id="share-preview"[^>]*role="dialog"[^>]*hidden>/.test(h) &&
+      shareModal.includes('id="share-preview-text"') &&
+      shareModal.includes('id="share-preview-copy"') &&
+      shareModal.includes('id="share-preview-download"') &&
+      shareModal.includes('id="share-preview-close"') &&
+      selectionSrc.includes("pre.textContent = sharePreviewText"),
+  );
+  // ⑤ 入口：会话行 ⋮ 菜单「多选（选择会话）」；消息菜单「选择此轮」
+  add(
+    "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「选择此轮」",
+    sessionMenu.includes('id="btn-select-sessions"') &&
+      sessionMenu.includes("多选（选择会话）") &&
+      dialogs.includes('{ act: "selectTurn", label: "选择此轮" }') &&
+      /\$\("btn-select-sessions"\)\.addEventListener\("click",[\s\S]{0,200}?startSessionSelection\(id\)/.test(actions) &&
+      /if \(act === "selectTurn"\) \{\n    startTurnSelection\(item\);/.test(dialogs),
+  );
+  // ⑥ 多选态下单击只选中：会话行不打开会话；消息单击捕获阶段拦掉折叠/操作行
+  add(
+    "W-MULTI 多选态下单击只选中不打开会话（drawer 委托按 state.sessionSelection 分流）",
+    drawer.includes("if (state.sessionSelection) toggleSessionSelection(item.dataset.id);") &&
+      drawer.includes("else openSession(item.dataset.id);") &&
+      drawer.includes("decorateSessionRow(item, {") &&
+      app.includes("toggleSessionSelection: dialogs.toggleSessionSelection"),
+  );
+  add(
+    "W-MULTI 多选时单击不抢折叠（#messages 捕获阶段 preventDefault+stopPropagation → toggleTurnSelection）",
+    clickHandler.includes('closest(".msg")') &&
+      clickHandler.includes("event.preventDefault();") &&
+      clickHandler.includes("event.stopPropagation();") &&
+      clickHandler.includes("toggleTurnSelection(item);") &&
+      /"click",\n    \(event\) => \{[\s\S]*?\},\n    true,\n  \);/.test(selectionSrc) &&
+      selectionSrc.includes('el.classList.toggle("selected", Boolean(key && keys.has(key)))'),
+  );
+  // ⑦ 无选中项时工具条隐藏 + 已选 N / N 轮文案（D11 可见态/降级）
+  add(
+    "W-MULTI 无选中项时工具条隐藏（两处 hidden = count === 0）+ 已选 N / 已选 N 轮",
+    selectionSrc.includes("sessionBar.hidden = sessionCount === 0;") &&
+      selectionSrc.includes("turnBar.hidden = turnCount === 0;") &&
+      selectionSrc.includes("`已选 ${sessionCount}`") &&
+      selectionSrc.includes("`已选 ${turnCount} 轮`"),
+  );
+  // ⑧ 批量动作：全选=当前组（搜索态带过滤）；删除带确认 + ?delete=1；分享 /history limit=40
+  add(
+    "W-MULTI 全选当前组 + 批量删除（window.confirm 确认 + ?delete=1）+ 批量分享（/history limit=40）",
+    selectionSrc.includes("sessionIdsInGroup(rows, state.sessionSelectionCwd)") &&
+      selectionSrc.includes("searchRowMatches(row, needle)") &&
+      selectionSrc.includes("window.confirm(") &&
+      selectionSrc.includes("?delete=1`") &&
+      selectionSrc.includes("historyPageQuery(row.id, null, 40)") &&
+      selectionSrc.includes("shareSelectedSessions") &&
+      selectionSrc.includes("shareSelectedTurns") &&
+      selectionSrc.includes("downloadShareMarkdown"),
+  );
+  // ⑨ 样式：工具条 / 选中态 / 分享正文
+  add(
+    "W-MULTI 样式齐（.selection-bar / .selection-bar[hidden] / .session-item.selected / .msg.selected / .share-preview-text）",
+    /(?:^|\n)\.selection-bar\s*\{/.test(c) &&
+      /\.selection-bar\[hidden\]\s*\{[^}]*display:\s*none/.test(c) &&
+      /\.session-item\.selected\s*\{/.test(c) &&
+      /\.msg\.selected > \.bubble,\n\.msg\.selected > \.msg-blocks\s*\{[^}]*box-shadow/.test(c) &&
+      /\.share-preview-text\s*\{/.test(c),
+  );
+  return results;
+}
+
+const WMULTI_BASE = {
+  pure: selModel,
+  html: read("web/index.html"),
+  css: read("web/style.css"),
+  stateSrc: read("web/state.js"),
+  selectionSrc: read("web/selection.js"),
+  drawer: read("web/drawer.js"),
+  dialogs: read("web/dialogs.js"),
+  actions: read("web/actions.js"),
+  app: read("web/app.js"),
+};
+const wmultiChecks = (src) => [...wmultiPureChecks(src.pure), ...wmultiWiringChecks(src)];
+for (const result of wmultiChecks(WMULTI_BASE)) check(result.name, result.ok, result.detail);
+
+// W-MULTI 阴性控制：每条把控件的实现改回旧形状（或漏能力）⇒ 上面同一份断言必红。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "分享行角色名不对（**pi** 改成 **assistant**）",
+      needle: "W-MULTI 分享行与安卓同口径",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          shareLineFor: (msg) => {
+            const line = src.pure.shareLineFor(msg);
+            return line ? line.replace("**pi**", "**assistant**") : line;
+          },
+        },
+      }),
+    },
+    {
+      label: "轮次归并退回逐条各成一轮（丢掉 user 起新轮）",
+      needle: "W-MULTI 轮次归并",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          buildTurns: (items) => (Array.isArray(items) ? items : []).map((item, i) => ({ key: `x:${i}`, items: [item] })),
+        },
+      }),
+    },
+    {
+      label: "轮次分享忽略选中集合（全轮输出）",
+      needle: "W-MULTI 轮次分享 markdown",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          buildTurnShareMarkdown: (title, items) =>
+            src.pure.buildTurnShareMarkdown(title, items, new Set(src.pure.buildTurns(items).map((t) => t.key))),
+        },
+      }),
+    },
+    {
+      label: "会话分享缺 cwd 不写（未记录）",
+      needle: "W-MULTI 会话批量分享 markdown",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          buildSessionShareMarkdown: (entries) =>
+            src.pure.buildSessionShareMarkdown((entries ?? []).map((e) => ({ ...e, cwd: e?.cwd || "未知" }))),
+        },
+      }),
+    },
+    {
+      label: "会话多选工具条不再默认 hidden（无选中项也常显）",
+      needle: "W-MULTI 会话多选工具条（D11）",
+      mutate: (src) => ({
+        ...src,
+        html: src.html.replace('class="selection-bar session-selection-bar" role="toolbar" aria-label="会话多选" hidden>', 'class="selection-bar session-selection-bar" role="toolbar" aria-label="会话多选">'),
+      }),
+    },
+    {
+      label: "会话多选按钮退化成纯图标（删除选中 → ✕）",
+      needle: "W-MULTI 会话多选工具条（D11）",
+      mutate: (src) => ({ ...src, html: src.html.replace(">删除选中</button>", ">✕</button>") }),
+    },
+    {
+      label: "无选中项时工具条不隐藏（hidden 恒 false）",
+      needle: "W-MULTI 无选中项时工具条隐藏",
+      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace("if (sessionBar) sessionBar.hidden = sessionCount === 0;", "if (sessionBar) sessionBar.hidden = false;") }),
+    },
+    {
+      label: "多选时单击不拦折叠（去掉 preventDefault/stopPropagation）",
+      needle: "W-MULTI 多选时单击不抢折叠",
+      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace("      event.preventDefault();\n      event.stopPropagation();\n", "") }),
+    },
+    {
+      label: "会话行多选态仍打开会话（缺 state.sessionSelection 分流）",
+      needle: "W-MULTI 多选态下单击只选中不打开会话",
+      mutate: (src) => ({
+        ...src,
+        drawer: src.drawer.replace("if (state.sessionSelection) toggleSessionSelection(item.dataset.id);\n  else openSession(item.dataset.id);", "openSession(item.dataset.id);"),
+      }),
+    },
+    {
+      label: "消息菜单缺「选择此轮」",
+      needle: "W-MULTI 入口：会话行菜单",
+      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('  if (turnKeyOfItem(item, state.items)) items.push({ act: "selectTurn", label: "选择此轮" });\n', "") }),
+    },
+    {
+      label: "会话行菜单缺「多选（选择会话）」接线",
+      needle: "W-MULTI 入口：会话行菜单",
+      mutate: (src) => ({ ...src, actions: src.actions.replace("    startSessionSelection(id);\n", "") }),
+    },
+    {
+      label: "批量删除缺二次确认（window.confirm 去掉）",
+      needle: "W-MULTI 全选当前组 + 批量删除",
+      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace("window.confirm(`删除选中的 ${ids.length} 个会话？\\n\\n会话文件会从电脑上永久删除，不可恢复。`)", "true") }),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WMULTI_BASE);
+    let applied = false;
+    for (const key of ["html", "css", "stateSrc", "selectionSrc", "drawer", "dialogs", "actions", "app"]) {
+      if (mutated[key] !== WMULTI_BASE[key]) applied = true;
+    }
+    // 纯函数控件（pure 对象被替换了实现）：按行为探针确认「真的改到了」
+    if (!applied && mutated.pure !== WMULTI_BASE.pure) {
+      applied =
+        mutated.pure.shareLineFor !== WMULTI_BASE.pure.shareLineFor ||
+        mutated.pure.buildTurns !== WMULTI_BASE.pure.buildTurns ||
+        mutated.pure.buildTurnShareMarkdown !== WMULTI_BASE.pure.buildTurnShareMarkdown ||
+        mutated.pure.buildSessionShareMarkdown !== WMULTI_BASE.pure.buildSessionShareMarkdown;
+    }
+    const results = wmultiChecks(mutated);
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-MULTI ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+
+// ---------- 27) dispatch-r14 W-PIN：固定会话/工作区（pin，本地 prefs）+「压缩前历史」只读视图 ----------
+//
+// 口径（INTERACTION-AUDIT §1.2 #9/#10 / DUAL-CLIENT-ALIGN A7 / INTERACTION-SPEC X7）：
+// ① 固定项有序列表本地存储，语义对齐安卓 `Pins.kt`（新固定追加末尾、幂等 toggle、坏值回空表、
+//    pinnedFirst 稳定置顶、不存在 id 当普通项；REORDER_GESTURE_ENABLED=false 本轮不做拖拽）；
+// ② 「压缩前历史」走契约 `session-entries`（net/endpointPath），只读展示原始条目（含压缩前与被放弃分支），
+//    能区分条目类型/角色/文本摘要，绑定 nextSince 续页与关闭；错误有明确文案。
+// 阴性控制见下（--selftest 把旧形状/缺能力/坏 pins 换回来 ⇒ 同一份断言必红；替换未命中源码也计 FAIL）。
+const pinMod = await import("../../pi-hub-web/pins.js");
+const entriesMod = await import("../../pi-hub-web/session-entries.js");
+
+async function wpinPureChecks(pins, entries) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  // ① pins 常量与菜单文案
+  add(
+    "W-PIN pins 语义常量与菜单文案（REORDER_GESTURE_ENABLED=false；固定会话/取消固定会话、固定工作区/取消固定工作区）",
+    pins.REORDER_GESTURE_ENABLED === false &&
+      pins.pinSessionMenuLabel(true) === "取消固定会话" &&
+      pins.pinSessionMenuLabel(false) === "固定会话" &&
+      pins.pinWorkspaceMenuLabel(true) === "取消固定工作区" &&
+      pins.pinWorkspaceMenuLabel(false) === "固定工作区",
+    `session=${pins.pinSessionMenuLabel(false)}/${pins.pinSessionMenuLabel(true)} workspace=${pins.pinWorkspaceMenuLabel(false)}/${pins.pinWorkspaceMenuLabel(true)}`,
+  );
+  // ② parsePinned：坏值回空表不崩、去重保序；serializePinned 往返
+  const badRaw = [null, undefined, "", "not json", "{}", "[1,2]", '["a",]', '{"a":1}', '"x"'];
+  add(
+    "W-PIN parsePinned 坏值回空表不崩 + 去重保序 + serializePinned 往返",
+    badRaw.every((raw) => Array.isArray(pins.parsePinned(raw)) && pins.parsePinned(raw).length === 0) &&
+      JSON.stringify(pins.parsePinned('["b","a","b","c"]')) === JSON.stringify(["b", "a", "c"]) &&
+      JSON.stringify(pins.parsePinned(pins.serializePinned(['a"b', "x\ny", "a\"b"]))) === JSON.stringify(['a"b', "x\ny"]) &&
+      pins.serializePinned(["a", "a"]) === '["a"]',
+    `bad=${badRaw.map((raw) => JSON.stringify(pins.parsePinned(raw))).join(",")} round=${pins.serializePinned(["a", "b"])}`,
+  );
+  // ③ togglePinned：新固定追加末尾、幂等取消、空 id 不改表
+  const toggled = pins.togglePinned(["a"], "b");
+  add(
+    "W-PIN togglePinned 新固定追加末尾 + 幂等取消 + 空 id 不改表",
+    JSON.stringify(toggled) === JSON.stringify(["a", "b"]) &&
+      JSON.stringify(pins.togglePinned(toggled, "a")) === JSON.stringify(["b"]) &&
+      JSON.stringify(pins.togglePinned(pins.togglePinned(["a"], "b"), "b")) === JSON.stringify(["a"]) &&
+      JSON.stringify(pins.togglePinned(["a"], "")) === JSON.stringify(["a"]) &&
+      JSON.stringify(pins.togglePinned(["a"], "   ")) === JSON.stringify(["a"]),
+    `toggled=${JSON.stringify(toggled)}`,
+  );
+  // ④ pinnedFirst：按 pins 顺序置顶、其余稳定、不存在 id 当普通项、空 pins 原样
+  const rows = [{ id: "x" }, { id: "b" }, { id: "a" }, { id: "c" }];
+  const ordered = pins.pinnedFirst(rows, ["zzz", "c", "a"], (row) => row.id).map((row) => row.id).join(",");
+  add(
+    "W-PIN pinnedFirst 稳定置顶（不存在 id 当普通项 / 空 pins 原样）",
+    ordered === "c,a,x,b" &&
+      pins.pinnedFirst(rows, [], (row) => row.id) === rows &&
+      pins.pinnedFirst(rows, ["missing"], (row) => row.id).map((row) => row.id).join(",") === "x,b,a,c",
+    `ordered=${ordered}`,
+  );
+  // ⑤ movePinned：越界/同位置原样；正常移动
+  const moved = pins.movePinned(["a", "b", "c"], 0, 2);
+  add(
+    "W-PIN movePinned 有序移动（拖拽落定唯一写入口）且越界/同位置原样",
+    JSON.stringify(moved) === JSON.stringify(["b", "c", "a"]) &&
+      pins.movePinned(["a", "b"], -1, 1).join(",") === "a,b" &&
+      pins.movePinned(["a", "b"], 0, 9).join(",") === "a,b" &&
+      pins.movePinned(["a", "b"], 0, 0).join(",") === "a,b",
+    `moved=${JSON.stringify(moved)}`,
+  );
+  // ⑥ 条目类型标签 / 角色 / 文本摘要（对齐安卓 entryTypeLabel / entryTextPreview）
+  const entryText = entries.sessionEntryOf({
+    id: "e1",
+    type: "message",
+    message: { role: "user", content: "  第一行  \n第二行" },
+  });
+  const entryBlocks = entries.sessionEntryOf({
+    id: "e2",
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: " A " }, { type: "image" }, { type: "text", text: "B" }] },
+  });
+  const longLine = "x".repeat(70);
+  const entryLong = entries.sessionEntryOf({ id: "e3", type: "message", message: { role: "user", content: longLine } });
+  const entrySummary = entries.sessionEntryOf({ id: "e4", type: "compaction", summary: "压缩摘要正文" });
+  add(
+    "W-PIN 条目类型标签/角色/摘要（message→消息、compaction→压缩摘要、branch_summary→被放弃分支摘要；未知原样；首行≤60+…）",
+    entries.entryTypeLabel("message") === "消息" &&
+      entries.entryTypeLabel("compaction") === "压缩摘要" &&
+      entries.entryTypeLabel("branch_summary") === "被放弃分支摘要" &&
+      entries.entryTypeLabel("some_new_type") === "some_new_type" &&
+      entries.entryTypeLabel("") === "条目" &&
+      entries.sessionEntryOf({ type: "message" }) === null &&
+      entryText?.id === "e1" && entryText?.role === "user" && entryText?.preview === "第一行" && entryText?.type === "message" &&
+      entryBlocks?.role === "assistant" && entryBlocks?.preview === "A  B" &&
+      entryLong?.preview === `${"x".repeat(60)}…` &&
+      entrySummary?.preview === "压缩摘要正文" &&
+      entrySummary?.role === "" &&
+      entries.entryTextPreview({ message: { content: " 首行 \n次行" } }) === "首行" &&
+      entries.entryTextPreview({ message: { content: longLine } }) === `${"x".repeat(60)}…` &&
+      entries.entryTextPreview({ summary: "压缩摘要正文" }) === "压缩摘要正文",
+    `text=${JSON.stringify(entryText)} long=${JSON.stringify(entryLong?.preview)}`,
+  );
+  // ⑦ mergeEntries：同 id 就地覆盖、空页不丢条目也不乱推游标、幂等、leafId 兜底
+  const page1 = entries.mergeEntries(
+    { entries: [], leafId: null, nextSince: null },
+    entries.normalizeEntriesPage({ entries: [{ id: "a", type: "message" }, { id: "b", type: "message" }], leafId: "b", nextSince: "b" }),
+  );
+  const page2 = entries.mergeEntries(page1, {
+    entries: [{ id: "b", type: "message", preview: "新内容", role: "", raw: "{}" }, { id: "c", type: "compaction", preview: "", role: "", raw: "{}" }],
+    leafId: "c",
+    nextSince: "c",
+  });
+  const twice = entries.mergeEntries(page2, { entries: [{ id: "c", type: "compaction", preview: "", role: "", raw: "{}" }], leafId: "c", nextSince: "c" });
+  const emptyPage = entries.mergeEntries(page2, { entries: [], leafId: null, nextSince: null });
+  const coldEmpty = entries.mergeEntries({ entries: [], leafId: null, nextSince: null }, { entries: [], leafId: null, nextSince: null });
+  add(
+    "W-PIN mergeEntries 同 entryId 就地覆盖/空页不丢条目且不乱推游标/幂等/leafId 兜底",
+    page2.entries.map((e) => e.id).join(",") === "a,b,c" &&
+      page2.entries[1].preview === "新内容" &&
+      page2.leafId === "c" && page2.nextSince === "c" &&
+      twice.entries.length === 3 &&
+      emptyPage.entries.map((e) => e.id).join(",") === "a,b,c" &&
+      emptyPage.leafId === "c" && emptyPage.nextSince === "c" &&
+      coldEmpty.entries.length === 0 && coldEmpty.nextSince === null,
+    `merged=${page2.entries.map((e) => e.id).join(",")} leaf=${page2.leafId} next=${page2.nextSince}`,
+  );
+  // ⑧ 游标失效归零重拉一次（最多两次请求；非游标错误一次都不重拉）
+  const staleErr = { status: 409, code: "stale_cursor", message: "stale" };
+  const lockedErr = { status: 409, code: "session_locked", message: "locked" };
+  const cursors = [];
+  let retried = null;
+  let retryThrown = null;
+  try {
+    retried = await entries.withStaleCursorRetry("b", async (cursor) => {
+      cursors.push(cursor);
+      if (cursor === "b") throw staleErr;
+      return { entries: [], leafId: null, nextSince: cursor };
+    });
+  } catch (err) {
+    retryThrown = err;
+  }
+  const alwaysCursors = [];
+  let staleTwice = null;
+  try {
+    await entries.withStaleCursorRetry("b", async (cursor) => {
+      alwaysCursors.push(cursor);
+      throw staleErr;
+    });
+  } catch (err) {
+    staleTwice = err;
+  }
+  let lockedCalls = 0;
+  let lockedThrown = null;
+  try {
+    await entries.withStaleCursorRetry("b", async () => {
+      lockedCalls += 1;
+      throw lockedErr;
+    });
+  } catch (err) {
+    lockedThrown = err;
+  }
+  add(
+    "W-PIN stale_cursor 只归零重拉一次（发两次就放弃；非游标 409 一次都不重拉）",
+    entries.STALE_CURSOR_MAX_RELOADS === 1 &&
+      JSON.stringify(cursors) === JSON.stringify(["b", null]) &&
+      retried?.nextSince === null && retryThrown === null &&
+      JSON.stringify(alwaysCursors) === JSON.stringify(["b", null]) &&
+      staleTwice === staleErr &&
+      lockedCalls === 1 && lockedThrown === lockedErr &&
+      entries.isStaleCursorError(staleErr) === true &&
+      entries.isStaleCursorError(lockedErr) === false,
+    `cursors=${JSON.stringify(cursors)} always=${JSON.stringify(alwaysCursors)} locked=${lockedCalls}`,
+  );
+  // ⑨ 错误文案 + since 查询串
+  add(
+    "W-PIN 条目错误文案（游标连续失效/404 会话不存在/通用失败）+ since 查询串编码",
+    entries.entriesErrorText(staleErr).includes("这段历史又变了") &&
+      entries.entriesErrorText({ status: 404, message: "x" }).includes("会话已不存在") &&
+      entries.entriesErrorText({ status: 404, code: "unknown_session", message: "x" }).includes("会话已不存在") &&
+      entries.entriesErrorText({ status: 500, message: "boom" }) === "拉取原始条目失败：boom" &&
+      entries.entriesQuerySuffix(null) === "" &&
+      entries.entriesQuerySuffix("  ") === "" &&
+      entries.entriesQuerySuffix("a b") === "?since=a%20b",
+    entries.entriesErrorText({ status: 500, message: "boom" }),
+  );
+  return results;
+}
+
+function wpinWiringChecks(src) {
+  const { html: h, css: c, stateSrc, drawer, sessions, dialogs, actions, entriesView } = src;
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const region = regionOf;
+  const groupMenu = region(h, '<div id="group-menu"', "</div>");
+  const sessionMenu = region(h, '<div id="session-menu"', "</div>");
+  const entriesModal = region(h, '<section id="session-entries"', "</section>");
+  // ① 状态与本地 prefs 键
+  add(
+    "W-PIN 状态与本地 prefs 键（pinnedSessions/pinnedWorkspaces 键 + state 字段 + sessionEntries）",
+    stateSrc.includes('pinnedSessions: "pihub.pinnedSessions"') &&
+      stateSrc.includes('pinnedWorkspaces: "pihub.pinnedWorkspaces"') &&
+      stateSrc.includes("pinnedSessions: [],") &&
+      stateSrc.includes("pinnedWorkspaces: [],") &&
+      stateSrc.includes("sessionEntries: null,"),
+  );
+  add(
+    "W-PIN 固定项本地持久化（启动回放 parsePinned 吃坏值；toggle 写 serializePinned 到 STORE_KEYS）",
+    sessions.includes('import { parsePinned } from "./pins.js";') &&
+      sessions.includes("export function loadPinnedPrefs()") &&
+      sessions.includes("state.pinnedSessions = parsePinned(store(STORE_KEYS.pinnedSessions));") &&
+      sessions.includes("state.pinnedWorkspaces = parsePinned(store(STORE_KEYS.pinnedWorkspaces));") &&
+      /\n  loadPinnedPrefs\(\);/.test(sessions) &&
+      actions.includes("store(STORE_KEYS.pinnedSessions, serializePinned(next));") &&
+      dialogs.includes("store(STORE_KEYS.pinnedWorkspaces, serializePinned(next));"),
+  );
+  // ② 菜单入口（固定会话/工作区 + 压缩前历史）
+  add(
+    "W-PIN 菜单入口：会话行「固定会话」+「压缩前历史」；工作区组头「固定工作区」",
+    groupMenu.includes('id="btn-pin-workspace"') && groupMenu.includes(">固定工作区</button>") &&
+      sessionMenu.includes('id="btn-pin-session"') && sessionMenu.includes(">固定会话</button>") &&
+      sessionMenu.includes('id="btn-open-entries"') && sessionMenu.includes(">压缩前历史</button>") &&
+      dialogs.includes("textContent = pinSessionMenuLabel(") &&
+      dialogs.includes("function syncGroupMenuPin()") &&
+      dialogs.includes("pinWorkspaceMenuLabel(Boolean(path && state.pinnedWorkspaces.includes(path)))") &&
+      actions.includes('$("btn-pin-session").addEventListener("click"') &&
+      actions.includes('$("btn-open-entries").addEventListener("click"') &&
+      dialogs.includes('$("btn-pin-workspace").addEventListener("click", () => toggleWorkspacePin());'),
+  );
+  // ③ 抽屉按 pins 顺序稳定置顶（组内会话 + 工作区；搜索态不破搜索语义/三档排序）
+  add(
+    "W-PIN 抽屉按 pins 置顶（组内会话 pinnedFirst；工作区在 sortWorkspaceGroups 之后 pinnedFirst，且非搜索态不破三档）",
+    drawer.includes('import { pinnedFirst } from "./pins.js";') &&
+      drawer.includes("pinnedFirst(rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.pinnedSessions, (row) => row.id)") &&
+      drawer.includes("if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);") &&
+      drawer.includes("...pinnedFirst(sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path)") &&
+      !/let [^;]*drag|pointerdown[\s\S]{0,80}movePinned/.test(actions + dialogs + drawer),
+  );
+  // ④ 只读视图：接线契约 session-entries + 只读渲染 + 错误/关闭/nextSince 闭合
+  add(
+    "W-PIN 只读视图接线：GET /v1/sessions/:id/entries 走 endpointPath(\"session-entries\") + withStaleCursorRetry",
+    entriesView.includes('import { endpointPath } from "./protocol-path.js";') &&
+      entriesView.includes('endpointPath("session-entries", { id })') &&
+      entriesView.includes("entriesQuerySuffix(cursor)") &&
+      entriesView.includes("withStaleCursorRetry(since,") &&
+      !entriesView.includes("setInterval") &&
+      entriesView.includes("normalizeEntriesPage(payload)") &&
+      entriesView.includes("mergeEntries(view, page)") &&
+      entriesView.includes("entriesErrorText(err)") &&
+      actions.includes("openSessionEntries(id)") &&
+      actions.includes("bindEntriesView();"),
+  );
+  add(
+    "W-PIN 只读视图 UI：弹层默认 hidden + 类型/角色/摘要 textContent 渲染 + 关闭/Esc/背景 + nextSince 耗尽隐藏续页",
+    /<section id="session-entries"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden>/.test(h) &&
+      entriesModal.includes("压缩前历史") &&
+      entriesModal.includes("原始条目 0 条 · 只读（含压缩前与被放弃分支）") &&
+      entriesModal.includes('id="session-entries-close"') && entriesModal.includes(">关闭</button>") &&
+      entriesModal.includes('id="btn-entries-more"') && entriesModal.includes("加载后续条目") &&
+      entriesModal.includes('id="session-entries-error"') &&
+      entriesModal.includes('id="session-entries-empty"') &&
+      entriesView.includes("type.textContent = entryTypeLabel(entry.type)") &&
+      entriesView.includes("role.textContent = entry.role") &&
+      entriesView.includes("text.textContent = entry.preview || entry.id") &&
+      !entriesView.includes("innerHTML") &&
+      entriesView.includes("more.hidden = !view.nextSince || view.loading;") &&
+      entriesView.includes("more.textContent = view.loadingMore ? \"加载中…\" : \"加载后续条目\";") &&
+      entriesView.includes("export function closeSessionEntries()") &&
+      entriesView.includes("state.sessionEntries = null;") &&
+      entriesView.includes("event.key === \"Escape\" && state.sessionEntries") &&
+      entriesView.includes("if (event.target === modal) closeSessionEntries();"),
+  );
+  // ⑤ 样式齐
+  add(
+    "W-PIN 样式齐（.entries-card / .entries-list / .entry-item / .entry-type / .entry-role / .entry-preview）",
+    /(?:^|\n)\.entries-card\s*\{/.test(c) &&
+      /(?:^|\n)\.entries-list\s*\{/.test(c) &&
+      /(?:^|\n)\.entry-item\s*\{/.test(c) &&
+      /(?:^|\n)\.entry-type\s*\{/.test(c) &&
+      /(?:^|\n)\.entry-role\s*\{/.test(c) &&
+      /(?:^|\n)\.entry-preview\s*\{/.test(c),
+  );
+  return results;
+}
+
+const WPIN_BASE = {
+  pins: { ...pinMod },
+  entries: { ...entriesMod },
+  html: read("web/index.html"),
+  css: read("web/style.css"),
+  stateSrc: read("web/state.js"),
+  drawer: read("web/drawer.js"),
+  sessions: read("web/sessions.js"),
+  dialogs: read("web/dialogs.js"),
+  actions: read("web/actions.js"),
+  entriesView: read("web/entries-view.js"),
+};
+const wpinChecks = async (src) => [...(await wpinPureChecks(src.pins, src.entries)), ...wpinWiringChecks(src)];
+for (const result of await wpinChecks(WPIN_BASE)) check(result.name, result.ok, result.detail);
+
+// W-PIN 阴性控制：旧形状 / 缺能力 / 坏 pins ⇒ 上面同一份断言必红（替换未命中源码也计 FAIL）。
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "坏 pins：togglePinned 新固定插到最前（不追加末尾）",
+      needle: "W-PIN togglePinned 新固定追加末尾",
+      mutate: (src) => ({
+        ...src,
+        pins: {
+          ...src.pins,
+          togglePinned: (list, id) => {
+            const source = Array.isArray(list) ? list : [];
+            if (!id || !String(id).trim()) return source;
+            return source.includes(id) ? source.filter((item) => item !== id) : [...new Set(source), id].reverse();
+          },
+        },
+      }),
+    },
+    {
+      label: "坏 pins：parsePinned 坏值不回落空表（JSON.parse 失败把原文当 id）",
+      needle: "W-PIN parsePinned 坏值回空表不崩",
+      mutate: (src) => ({
+        ...src,
+        pins: {
+          ...src.pins,
+          parsePinned: (raw) => {
+            try {
+              const parsed = JSON.parse(String(raw ?? "[]").trim());
+              return Array.isArray(parsed) ? [...new Set(parsed)] : [];
+            } catch {
+              return [String(raw)];
+            }
+          },
+        },
+      }),
+    },
+    {
+      label: "pinnedFirst 退化为不置顶（原样返回）",
+      needle: "W-PIN pinnedFirst 稳定置顶",
+      mutate: (src) => ({ ...src, pins: { ...src.pins, pinnedFirst: (items) => items } }),
+    },
+    {
+      label: "movePinned 退化为空操作",
+      needle: "W-PIN movePinned",
+      mutate: (src) => ({ ...src, pins: { ...src.pins, movePinned: (list) => list } }),
+    },
+    {
+      label: "菜单文案退化成安卓短文案（取消固定）",
+      needle: "W-PIN pins 语义常量与菜单文案",
+      mutate: (src) => ({
+        ...src,
+        pins: { ...src.pins, pinSessionMenuLabel: (pinned) => (pinned ? "取消固定" : "固定会话") },
+      }),
+    },
+    {
+      label: "条目摘要不退化成首行/不截断（全量拼接）",
+      needle: "W-PIN 条目类型标签/角色/摘要",
+      mutate: (src) => ({
+        ...src,
+        entries: {
+          ...src.entries,
+          entryTextPreview: (obj) => String(obj?.message?.content ?? obj?.summary ?? ""),
+        },
+      }),
+    },
+    {
+      label: "mergeEntries 同 entryId 重复追加（不就地覆盖）",
+      needle: "W-PIN mergeEntries",
+      mutate: (src) => ({
+        ...src,
+        entries: {
+          ...src.entries,
+          mergeEntries: (prev, page) => ({
+            entries: [...(prev?.entries ?? []), ...(page?.entries ?? [])],
+            leafId: page?.leafId ?? prev?.leafId ?? null,
+            nextSince: page?.nextSince ?? prev?.nextSince ?? null,
+          }),
+        },
+      }),
+    },
+    {
+      label: "游标失效不归零重拉（withStaleCursorRetry 直接抛）",
+      needle: "W-PIN stale_cursor 只归零重拉一次",
+      mutate: (src) => ({
+        ...src,
+        entries: { ...src.entries, withStaleCursorRetry: async (since, fetchPage) => fetchPage(since) },
+      }),
+    },
+    {
+      label: "条目错误文案丢掉 stale_cursor 专属提示",
+      needle: "W-PIN 条目错误文案",
+      mutate: (src) => ({
+        ...src,
+        entries: {
+          ...src.entries,
+          entriesErrorText: (err) => `拉取原始条目失败：${err?.message || "未知错误"}`,
+        },
+      }),
+    },
+    {
+      label: "抽屉组内会话不按 pinsSessions 置顶",
+      needle: "W-PIN 抽屉按 pins 置顶",
+      mutate: (src) => ({
+        ...src,
+        drawer: src.drawer.replace(
+          "state.pinnedSessions, (row) => row.id)",
+          "[], (row) => row.id)",
+        ),
+      }),
+    },
+    {
+      label: "抽屉工作区不按 pinnedWorkspaces 置顶",
+      needle: "W-PIN 抽屉按 pins 置顶",
+      mutate: (src) => ({
+        ...src,
+        drawer: src.drawer.replace(
+          "if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);",
+          "if (!searching) activeGroups = sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx);",
+        ),
+      }),
+    },
+    {
+      label: "启动不回放固定项（loadPinnedPrefs 未调用）",
+      needle: "W-PIN 固定项本地持久化",
+      mutate: (src) => ({ ...src, sessions: src.sessions.replace("\n  loadPinnedPrefs();\n", "\n") }),
+    },
+    {
+      label: "缺能力：会话菜单缺「固定会话」",
+      needle: "W-PIN 菜单入口",
+      mutate: (src) => ({
+        ...src,
+        html: src.html.replace('<button id="btn-pin-session" type="button">固定会话</button>', ""),
+      }),
+    },
+    {
+      label: "缺能力：会话菜单缺「压缩前历史」",
+      needle: "W-PIN 菜单入口",
+      mutate: (src) => ({
+        ...src,
+        html: src.html.replace('<button id="btn-open-entries" type="button">压缩前历史</button>', ""),
+      }),
+    },
+    {
+      label: "旧形状：压缩前历史不走契约 endpointPath(session-entries)（手写 /v1 路径）",
+      needle: 'W-PIN 只读视图接线',
+      mutate: (src) => ({
+        ...src,
+        entriesView: src.entriesView.replace(
+          'endpointPath("session-entries", { id })',
+          "`/v1/sessions/${id}/entries`",
+        ),
+      }),
+    },
+    {
+      label: "缺能力：entries 不归零重拉游标（去掉 withStaleCursorRetry）",
+      needle: 'W-PIN 只读视图接线',
+      mutate: (src) => ({
+        ...src,
+        entriesView: src.entriesView.replace(
+          "withStaleCursorRetry(since, async (cursor) => {",
+          "(async (cursor) => {",
+        ),
+      }),
+    },
+    {
+      label: "缺能力：nextSince 耗尽仍显示续页按钮（more.hidden 恒 false）",
+      needle: "W-PIN 只读视图 UI",
+      mutate: (src) => ({
+        ...src,
+        entriesView: src.entriesView.replace(
+          "more.hidden = !view.nextSince || view.loading;",
+          "more.hidden = false;",
+        ),
+      }),
+    },
+    {
+      label: "旧形状：只读列表退化成 innerHTML 写入（不 textContent）",
+      needle: "W-PIN 只读视图 UI",
+      mutate: (src) => ({
+        ...src,
+        entriesView: src.entriesView.replace(
+          "text.textContent = entry.preview || entry.id;",
+          "text.innerHTML = entry.preview || entry.id;",
+        ),
+      }),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(WPIN_BASE);
+    let applied = false;
+    for (const key of ["html", "css", "stateSrc", "drawer", "sessions", "dialogs", "actions", "entriesView"]) {
+      if (mutated[key] !== WPIN_BASE[key]) applied = true;
+    }
+    if (mutated.pins !== WPIN_BASE.pins || mutated.entries !== WPIN_BASE.entries) applied = true;
+    const results = await wpinChecks(mutated);
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-PIN ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

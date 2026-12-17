@@ -99,6 +99,71 @@ if (SELFTEST) {
       ),
     "drawer.js",
   );
+  // ⑨ dispatch-r13 U4 阴控 ①：状态快照行缺 live 字段时不补齐 / lastStatus 不看 isStreaming
+  bad += run(
+    "snapshot-row-laststatus-ignores-streaming",
+    (t) =>
+      t.replace(
+        '      : isStreaming || isCompacting || isBusy(status) ? "running" : "done")',
+        '      : isBusy(status) ? "running" : "done")',
+      ),
+    "live-status.js",
+  );
+  // ⑨ U4 阴控 ②：live 快照每次都宣称 changed（不再幂等）⇒ 相同快照 changed=false 断言必红
+  bad += run(
+    "snapshot-not-idempotent",
+    (t) => t.replace("  result.changed = prevSigs !== nextSigs;", "  result.changed = true;"),
+    "live-status.js",
+  );
+  // ⑨ U4 阴控 ③：本地 status 忙时不再补进 live 集合 ⇒ 行不在列表的当前会话组头无法转圈
+  bad += run(
+    "local-status-skips-live-set",
+    (t) => t.replace("  if (trackedLive) {", "  if (false) {"),
+    "live-status.js",
+  );
+  // ⑨ U4 阴控 ④：整表渲染传回残缺 ctx（丢 liveSessions/streaming）⇒ 首屏组头只看行数据的断言必红
+  bad += run(
+    "drawer-render-drops-live-ctx",
+    (t) => t.replace("const indicator = groupIndicator(group, state);", "const indicator = groupIndicator(group, { readAtMs: state.readAt, currentId: state.sessionId });"),
+    "drawer.js",
+  );
+  // ⑨ U4 阴控 ⑤：status 事件 busy 不看 isStreaming/isCompacting（边界重放帧误判空闲）⇒ 源码断言必红
+  bad += run(
+    "status-busy-ignores-isstreaming",
+    (t) => t.replace(' || ev.isStreaming === true || ev.isCompacting === true;', ";"), 
+    "app.js",
+  );
+  // ⑩ dispatch-r13 W-LIVE 阴控：全局流必须登录即建（只靠会话流/peek.follow 建流必红）
+  bad += run(
+    "global-stream-not-started-at-login",
+    (t) => t.replace("net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);"),
+    "app.js",
+  );
+  bad += run(
+    "global-stream-stopped-on-readonly-peek",
+    (t) => t.replace("  stopStream();\n  // 只读/无流打开", "  stopStream(); stopGlobalStream();\n  // 只读/无流打开"),
+    "sessions.js",
+  );
+  bad += run(
+    "polling-gated-by-session-stream",
+    (t) => t.replace("    if (state.globalStreamUp) return;", "    if (state.stream) return;"),
+    "sessions.js",
+  );
+  bad += run(
+    "global-stream-wrong-endpoint",
+    (t) => t.replace('endpointPath("global-events")', 'endpointPath("session-events", { id: "x" })'),
+    "net.js",
+  );
+  bad += run(
+    "global-stream-crosses-session-frames",
+    (t) => t.replace("dispatchStreamFrame(payload, { globalOnly: true })", "dispatchStreamFrame(payload, { globalOnly: false })"),
+    "net.js",
+  );
+  bad += run(
+    "global-frame-dedupe-removed",
+    (t) => t.replace("  if (seen !== undefined && now - seen < GLOBAL_FRAME_DEDUP_MS) return;", "  if (false) return;"),
+    "net.js",
+  );
   try {
     fs.rmSync(base, { recursive: true, force: true });
   } catch {}
@@ -320,7 +385,7 @@ check(
   );
   check(
     "§1.2c 组头/行内渲染与 SSE patch 同一份判据（groupIndicator 由 drawer 导出、live-status 消费）",
-    /groupIndicator\(group, \{ readAtMs: state\.readAt, currentId: state\.sessionId \}\)/.test(drawerSrc) &&
+    /groupIndicator\(group, state\)/.test(drawerSrc) &&
       /applyGroupIndicator\(/.test(liveSrc) &&
       /activeDot\.className =/.test(drawerSrc) && /"group-live"/.test(drawerSrc),
   );
@@ -333,8 +398,208 @@ check(
   );
 }
 
+// ⑨ dispatch-r13 U4：工作区组头实时状态（本地 status/settled、快照行规整、幂等 recompute、无点击即亮）
+{
+  const sessionsSrc = fs.readFileSync(path.join(WEB_DIR, "sessions.js"), "utf8");
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, "app.js"), "utf8");
+  const composerSrc = fs.readFileSync(path.join(WEB_DIR, "composer.js"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(WEB_DIR, "drawer.js"), "utf8");
+
+  // ① `?live=1` 快照行（无 live 字段、有 isStreaming/name/inactive/lastActivity）规整后可直接驱动组头
+  const snapRow = normalizeLiveRow({
+    id: "u4-live",
+    cwd: "/w/u4",
+    name: "活跃会话",
+    status: "idle",
+    isStreaming: true,
+    isCompacting: false,
+    inactive: true,
+    lastActivity: "2026-12-17T02:00:00.000Z",
+  });
+  check(
+    "U4 快照行规整：缺 live 补 true、isStreaming 优先判 running/active、保留 name/inactive/lastActivity",
+    snapRow.live === true && snapRow.lastStatus === "running" && snapRow.liveness === "active"
+      && snapRow.isStreaming === true && snapRow.name === "活跃会话" && snapRow.inactive === true
+      && snapRow.updatedAt === "2026-12-17T02:00:00.000Z",
+    JSON.stringify(snapRow),
+  );
+  check(
+    "U4 快照行：idle+inactive 保留 inactive 位（不误当活跃）",
+    groupIndicator({ cwd: "/w/u4", rows: [] }, { liveSessions: [normalizeLiveRow({ id: "u4-idle", cwd: "/w/u4", status: "idle", lastStatus: "done", inactive: true })], sessionId: null, streaming: false, readAt: {} }) === "none",
+  );
+
+  // ② 当前会话 status（本地 SSE）实时驱动所属工作区组头：行不在 state.sessions（新会话/隐藏行）也能亮
+  st = mkState();
+  st.sessions = [];
+  st.liveSessions = [];
+  st.sessionId = "u4-new";
+  st.session = { cwd: "/w/new" };
+  const busyRes = applyLocalSessionStatus(st, { id: "u4-new", status: "running", streaming: true });
+  check(
+    "U4 本地 status=running（当前会话行不在列表）：补进 liveSessions + 组头 recompute 为 streaming",
+    busyRes.changed && busyRes.paths.has("/w/new") && st.liveSessions.some((r) => r.id === "u4-new" && r.liveness === "active")
+      && groupIndicator({ cwd: "/w/new", rows: [] }, st) === "streaming",
+  );
+  const idleRes = applyLocalSessionStatus(st, { id: "u4-new", status: "idle", streaming: false });
+  check(
+    "U4 本地 settled=idle：组头收敛回 none（行/live 集合不再宣称 active）",
+    idleRes.changed && st.liveSessions.find((r) => r.id === "u4-new")?.liveness === "inactive"
+      && groupIndicator({ cwd: "/w/new", rows: [] }, st) === "none",
+  );
+
+  // ③ live_sessions 全量快照：同快照第二次 changed=false（幂等，不反复刷 DOM）；行未在列表时组头照样亮
+  st = mkState();
+  st.sessions = [{ id: "u4-idle-row", cwd: "/w/u4", live: false, status: null, lastStatus: "done", updatedAt: "2026-12-16T00:00:00.000Z" }];
+  st.workspaces = [{ path: "/w/u4", name: "u4", sessions: 1, live: 0, lastUsedAt: null, inactive: false }];
+  st.liveSessions = [];
+  const liveFrame = [{ id: "u4-other", cwd: "/w/u4", live: true, status: "running", lastStatus: "running", isStreaming: true, isCompacting: false, liveness: "active", inactive: false, updatedAt: "2026-12-17T01:00:00.000Z" }];
+  const snap1 = applyLiveSnapshot(st, liveFrame);
+  const snap2 = applyLiveSnapshot(st, liveFrame);
+  check(
+    "U4 live_sessions 快照：活跃行在快照但不在会话列表 ⇒ 组头蓝转圈（liveSessions 参与 recompute）",
+    snap1.changed && groupIndicator({ cwd: "/w/u4", rows: st.sessions }, st) === "streaming" && st.workspaces.find((w) => w.path === "/w/u4").live === 1,
+  );
+  check("U4 live_sessions 快照幂等：相同快照第二次 changed=false（不重复 patch DOM）", snap2.changed === false);
+
+  // ④ 整表渲染入口（drawer.js）必须把完整 state 传给 groupIndicator（不能只传 readAt/currentId）
+  check(
+    "U4 接线：renderDrawer 用完整 state 算组头指示器；applyLocalLiveStatus 走 patchDrawerLive（不整表重拉）",
+    /groupIndicator\(group, state\)/.test(drawerSrc)
+      && /if \(res\.changed\) patchDrawerLive\(res\)/.test(sessionsSrc)
+      && /export async function refreshLiveSnapshot\(/.test(sessionsSrc)
+      && /applyLiveSnapshot\(state, liveData\.sessions\)/.test(sessionsSrc)
+      && /startLivePolling\(\)/.test(sessionsSrc)
+      && /kickLiveSnapshot\(\)/.test(sessionsSrc),
+  );
+  check(
+    "U4 接线：status busy 认 isStreaming/isCompacting；assistant_start/send/status 都驱动 applyLocalLiveStatus",
+    /ev\.isStreaming === true \|\| ev\.isCompacting === true/.test(appSrc)
+      && appSrc.includes("sessions.applyLocalLiveStatus({ id: state.sessionId, status: \"thinking\", streaming: true, compacting: false })")
+      && composerSrc.includes("applyLocalLiveStatus({ id: state.sessionId, status: \"running\", streaming: true, compacting: false })"),
+  );
+  check(
+    "U4 接线：初载 /v1/sessions?live=1 走 applyLiveSnapshot（不再裸赋值缺 live 字段）",
+    !/state\.liveSessions = liveData\.sessions/.test(sessionsSrc) && /applyLiveSnapshot\(state, liveData\.sessions\)/.test(sessionsSrc),
+  );
+}
+
 // groupHasActive 空 cwd 永不 active（未分类组）
 check("groupHasActive：空 cwd 恒 false", groupHasActive({ cwd: "", rows: [{ id: "s1", live: true }] }, st) === false);
+
+// ⑩ dispatch-r13 W-LIVE：全局事件流（GET /v1/events）消费 + 与会话流去重 + 兑底轮询门控
+{
+  const net = await import(pathToFileURL(path.join(WEB_DIR, "net.js")).href);
+  const { state: liveState } = await import(pathToFileURL(path.join(WEB_DIR, "state.js")).href);
+  class FakeEventSource {
+    static instances = [];
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.onopen = null;
+      this.onerror = null;
+      this.onmessage = null;
+      FakeEventSource.instances.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+    open() {
+      this.onopen?.({});
+    }
+    fail() {
+      this.onerror?.({ type: "error" });
+    }
+    push(payload) {
+      this.onmessage?.({ data: JSON.stringify(payload), lastEventId: "" });
+    }
+  }
+  const delivered = [];
+  const savedES = globalThis.EventSource;
+  const savedDoc = globalThis.document;
+  const savedGlobal = {
+    sessionId: liveState.sessionId,
+    globalStream: liveState.globalStream,
+    globalStreamUp: liveState.globalStreamUp,
+    stream: liveState.stream,
+    streamUp: liveState.streamUp,
+  };
+  globalThis.EventSource = FakeEventSource;
+  // connectStream 的 onState 会更新 #conn-dot（setConn）：node 里给一个最小 document 桩。
+  globalThis.document = { getElementById: () => ({ className: "", title: "" }), visibilityState: "visible" };
+  net.link({ handleEvent: (ev) => delivered.push(ev) });
+  liveState.sessionId = "s-global";
+  net.stopGlobalStream();
+  FakeEventSource.instances.length = 0;
+  const ctrl = net.connectGlobalStream();
+  const g = FakeEventSource.instances.at(-1);
+  check(
+    "W-LIVE 全局流：URL = 契约 global-events（/v1/events）且不拼 ?since（无 seq/回放）",
+    Boolean(ctrl) && g?.url === "/v1/events" && !g.url.includes("since="),
+    g?.url,
+  );
+  g.open();
+  check("W-LIVE 全局流：onopen 置 state.globalStreamUp=true（轮询兑底让位）", liveState.globalStreamUp === true);
+  g.push({ type: "live", epoch: null, ts: 1 });
+  const snapPayload = {
+    type: "live_sessions",
+    sessions: [{ id: "s-global", cwd: "/w/global", live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active" }],
+  };
+  g.push(snapPayload);
+  g.push({ type: "heartbeat", ts: 2 });
+  g.push({ type: "text_delta", delta: "global-stream-should-ignore" });
+  check(
+    "W-LIVE 全局流：无 id 帧照常交付，只消费全局帧（live_sessions；heartbeat/会话内容帧忽略）",
+    delivered.length === 1 && delivered[0].type === "live_sessions" && delivered[0].sessions?.length === 1,
+    JSON.stringify(delivered.map((x) => x.type)),
+  );
+  net.connectStream();
+  const ses = FakeEventSource.instances.at(-1);
+  check(
+    "W-LIVE 会话流仍连 /v1/sessions/:id/events?since=0（与全局流分开）",
+    ses?.url === "/v1/sessions/s-global/events?since=0",
+    ses?.url,
+  );
+  ses.open();
+  ses.push({ type: "live", since: 0, epoch: "e1" });
+  ses.push(snapPayload); // 同一帧从会话流再来一次（双连接重复）
+  check("W-LIVE 同名全局帧从会话流+全局流重复到达只交付一次（去重）", delivered.length === 1, `${delivered.length}`);
+  ses.push({ type: "text_delta", delta: "session-only-frame" });
+  check(
+    "W-LIVE 会话流非全局帧照常直通 handleEvent",
+    delivered.length === 2 && delivered[1].type === "text_delta",
+    JSON.stringify(delivered.map((x) => x.type)),
+  );
+  g.fail();
+  check("W-LIVE 全局流断开：globalStreamUp=false（恢复 10s 快照兑底）", liveState.globalStreamUp === false);
+  net.stopGlobalStream();
+  net.stopStream();
+  globalThis.EventSource = savedES;
+  if (savedDoc === undefined) delete globalThis.document;
+  else globalThis.document = savedDoc;
+  Object.assign(liveState, savedGlobal);
+  const netSrc = fs.readFileSync(path.join(WEB_DIR, "net.js"), "utf8");
+  const sessionsSrc = fs.readFileSync(path.join(WEB_DIR, "sessions.js"), "utf8");
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, "app.js"), "utf8");
+  const peekFn = sessionsSrc.slice(sessionsSrc.indexOf("export function applyPeek"), sessionsSrc.indexOf("export function becomeLive"));
+  check(
+    "W-LIVE 接线：登录即建全局流（start 调 connectGlobalStream，logout 停），无当前会话/只读会话也保持",
+    /net\.connectGlobalStream\(\)/.test(appSrc) &&
+      /net\.stopGlobalStream\(\)/.test(appSrc) &&
+      /endpointPath\("global-events"\)/.test(netSrc) &&
+      /sinceQuery:\s*false/.test(netSrc) &&
+      /export function connectGlobalStream\(/.test(netSrc) &&
+      /export function stopGlobalStream\(/.test(netSrc) &&
+      !/stopGlobalStream\(/.test(peekFn) &&
+      peekFn.includes("stopStream();") &&
+      peekFn.includes("kickLiveSnapshot();"),
+  );
+  check(
+    "W-LIVE 接线：10s 轮询仅在全局流不可用时兑底（globalStreamUp=false）；focus/visibility 对账保留",
+    /if \(state\.globalStreamUp\) return;/.test(sessionsSrc) &&
+      !/livePollTimer[\s\S]{0,300}if \(state\.stream\) return;/.test(sessionsSrc) &&
+      /window\.addEventListener\("focus", \(\) => kickLiveSnapshot\(\)\)/.test(sessionsSrc),
+  );
+}
 
 if (failures) {
   console.log(`\nWEB-LIVE-STATUS: FAIL (${failures})`);

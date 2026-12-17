@@ -10,7 +10,7 @@
 
 - 普通请求/响应：HTTP/1.1，JSON 体（`content-type: application/json`；错误也是 JSON）。
 - 上传：`POST /v1/upload` 收原始二进制（≤32 MB），文件名走 `?name=`。
-- 实时：`GET /v1/sessions/:id/events` 是 SSE（`text/event-stream`），帧格式与事件表见下方「SSE 事件」。
+- 实时：`GET /v1/sessions/:id/events` 是会话级 SSE（`text/event-stream`，带 since 回放）；`GET /v1/events` 是**全局 SSE**（无 replay/seq，只推全局帧）——两者帧格式与事件表见下方「SSE 事件」。
 - 下载：`GET|HEAD /v1/files` 支持 `Range`（`206`/`416`）、`etag`、`last-modified`。
 - 反向代理只在显式开启（`PI_HUB_TRUST_PROXY=1`）时被信任；未开启时头一律忽略。
 
@@ -117,6 +117,9 @@
 
 下表与 `protocol/endpoints.json` 一一对应（`auth`/`clients`/`status` 由契约给出，
 `clients` 的 `web`/`android` 两维由机检门对照实测消费；`cli`/`admin` 是人工标注）。
+**字段 schema**（dispatch-r14 P-SCHEMA）：字段面端点（`sessions-list` / `workspaces` /
+`workspaces-inactive` / `session-inactive`）在契约里另带 `request.fields` / `response.fields`
+（字段名/类型/必填/可空，见下方「字段 schema」）；本表的「说明」列仍是散文摘要。
 
 | 方法 | 路径 | 鉴权 | 客户端 | 状态 | 说明 |
 |---|---|---|---|---|---|
@@ -131,7 +134,7 @@
 | GET | `/v1/web/csrf` | web-cookie | web | stable | 下发与 cookie 绑定的 CSRF token `{csrf,expiresAt}`；cookie 鉴权下非 GET/HEAD 必须带 `x-pi-csrf`，缺失/不匹配 → `403 {code:"csrf"}` |
 | GET | `/v1/update?android=<ver>` | device | web,android,cli | stable | 最新版本（见「更新检查」）：`{checkedAt,source,error,server:{current,latest,url},android:{current,latest,url}}`，缓存 1 h |
 | GET | `/v1/models` | device | web,android | stable | `{models:[{provider,id,name,contextWindow,reasoning,input,cost,maxTokens}]}`（缓存 5 min） |
-| GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1][&q=][&cwd=]` | device | web,android,cli | stable | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty,lineage}], total, truncated}`；**只增** `pid`（见本行末尾）；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs`。**只增** `pid`：仅 live 行才有这个键，值是触发该会话的 `pi --mode rpc` 子进程 pid（attach 会话不 spawn ⇒ `null`），`pi-hub update` 列举被打断的会话靠 `id + name + pid`（`test/sessions-live-pid.mjs`）。**只增** `cwd=`（dispatch-r11）：按 **POSIX 归一化后的 `cwd` 精确相等**筛选（与 `/v1/workspaces` 的分组键同口径，所以 `/w/`、`/w//.` 与 `/w` 是同一组；`q` 只是子串，**不能**代替 `cwd`——`q=/w` 会连带 `/w2`、`/w/sub`），在 `q` 之后、`before` 游标之前过滤 ⇒ `total`/`truncated` 变成**该 cwd 口径**（`total` = 该工作区过滤后、游标前的条数），客户端据此在每个工作区组内翻页（`test/session-cwd-page.mjs`）；`cwd` 空或纯空白等价于不带（不抛 400）。**已知限制**：`cwd` 会先 trim 前后空白（与 `q` 先例一致），因此真实路径以空格开头/结尾的工作区无法用 `cwd=` 精确命中（组头数会与该组返回条数不一致；此类路径极少见，暂不支持）。**只增** `lineage`（见下方「会话血缘」）：平铺 `parentId`/`handedOffTo` 保留。**只增** `inactive`（布尔，普通行与 live 行都有，缺省 `false`）：会话被 `POST /v1/sessions/:id/inactive` 标记为不活跃（持久化 `sessions-inactive.json`）；**只增** live 行的 `liveness`（`active\|parked\|inactive`，细粒度判活状态，见下方 `parked` 说明） |
+| GET | `/v1/sessions?limit=N&before=ISO[&hide_empty=1][&q=][&cwd=]` | device | web,android,cli | stable | 会话库 + 存活状态合并：`{sessions:[{id,name,preview,cwd,model,updatedAt,createdAt,live,status,lastStatus,empty,lineage}], total, truncated}`；**只增** `pid`（见本行末尾）；`hide_empty=1`（网页用）不列空会话——`empty` = 文件里没有任何 `type=message` 记录且没命名过（刚建还没聊），此时 `total`/`truncated` 与列表同口径；不带该参数行为一字不变；`limit` 默认 200、上限 1000，`before` 为 `updatedAt` 游标（严格小于）。`total` = 去重后的全局会话数（含未落盘 live 行，不受 limit/before 影响），`truncated` = `total` 大于本次返回条数——客户端据此显示「列表被截断」，并用最后一行 `updatedAt` 当 `before` 继续翻（1200 条夹具可一路翻到最旧一条，`test/session-paging.mjs`）；`empty`/`hide_empty` 的验收在 `test/session-empty.mjs`。**只增** `pid`：仅 live 行才有这个键，值是触发该会话的 `pi --mode rpc` 子进程 pid（attach 会话不 spawn ⇒ `null`），`pi-hub update` 列举被打断的会话靠 `id + name + pid`（`test/sessions-live-pid.mjs`）。**只增** `cwd=`（dispatch-r11）：按 **POSIX 归一化后的 `cwd` 精确相等**筛选（与 `/v1/workspaces` 的分组键同口径，所以 `/w/`、`/w//.` 与 `/w` 是同一组；`q` 只是子串，**不能**代替 `cwd`——`q=/w` 会连带 `/w2`、`/w/sub`），在 `q` 之后、`before` 游标之前过滤 ⇒ `total`/`truncated` 变成**该 cwd 口径**（`total` = 该工作区过滤后、游标前的条数），客户端据此在每个工作区组内翻页（`test/session-cwd-page.mjs`）；`cwd` 空或纯空白等价于不带（不抛 400）。**已知限制**：`cwd` 会先 trim 前后空白（与 `q` 先例一致），因此真实路径以空格开头/结尾的工作区无法用 `cwd=` 精确命中（组头数会与该组返回条数不一致；此类路径极少见，暂不支持）。**只增** `lineage`（见下方「会话血缘」）：平铺 `parentId`/`handedOffTo` 保留。**只增** `inactive`（布尔，普通行与 live 行都有，缺省 `false`）：会话被 `POST /v1/sessions/:id/inactive` 标记为不活跃（持久化 `sessions-inactive.json`）；**只增** live 行的 `liveness`（`active\|parked\|inactive`，细粒度判活状态，见下方 `parked` 说明）；`live=1` 分支的行含 `name`（string 或 null，可为空：registry 快照的会话名，客户端活跃清单用；dispatch-r13 §1.4 锁定文档口径，服务端已在快照里返回） |
 | GET | `/v1/workspaces?limit=500[&hide_empty=1]` | device | web,android | stable | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`；`hide_empty=1` 时与 `/v1/sessions` 同口径（`sessions` 不含空会话，只有空会话的工作区整组不出现）。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*`。**只增**每行 `inactive`（布尔，缺省 `false`）：该工作区被用户标记为不活跃（`POST /v1/workspaces/inactive`）；inactive 行仍出现在列表里，`limit`/排序/`truncated` 语义不变（客户端负责折叠，`test/workspace-inactive.mjs`） |
 | POST | `/v1/workspaces/inactive` | device | web,android | stable | **工作区不活跃标记**（mobile-ux-r1 契约 A）：请求 `{path, inactive:true|false}`。`path` 必须是非空绝对路径字符串（否则 `400 invalid_path`）；`inactive` 必须是布尔（否则 `400 invalid_inactive`）。`inactive:true`：POSIX 归一化 path 后写入标记（markedAt=now；重复标记幂等更新），并停掉该工作区**全部 live 会话**——与 `DELETE /v1/sessions/:id`（不带 `delete=1`，只 stop 不删文件、不发 `session_deleted`）同一路径（按归一化 cwd 匹配；单条 stop 失败不让整单 500，计入 `failed`）；`inactive:false`：删除标记（幂等，不停会话）。200 回 `{ok:true, path:"<normalized>", inactive:<bool>, stopped:<number>, failed:<number>}`。持久化文件 `~/.config/pi-hub/workspaces-inactive.json`（0600 原子写；读坏按空表）；`pi-hub boot` 对命中不活跃的工作区 `skip reason=inactive` |
 | POST | `/v1/sessions` | device | web,android,cli | stable | 建/续会话 `{cwd, id?, name?, model?, boot?}` → `201 {session, boot}`；续会话时 `id` 必填（带 `id` 打开/续会话成功后清掉该会话的不活跃标记）。`model` 形如 `provider/id`，**只在新会话创建时生效**（续会话不改模型，换模型用 `POST /v1/sessions/:id/model`）—— 安卓「无会话时先选模型」就是靠它落地。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（`pi-hub boot` 对此只打 `BOOT warn boot_env=unsupported`，不 skip）。新会话（非续接已存在的 `id`）会向所有已连接的 SSE 客户端广播 `session_added`（`reason:"create"`） |
@@ -143,6 +146,7 @@
 | GET | `/v1/sessions/:id/history?around=<entryId>&limit=N` | device | web,android | stable | 同一路由的**分支**（`limit`/`before` 行为一字不变）：以该 `entryId` 为中心取前后各约 `limit/2` 条（在会话首/尾**夹紧**，不留半页空白；页头仍对齐 user 消息，所以可能比 `limit` 多一条），`limit` 缺省/非正数 → `HISTORY_PAGE_DEFAULT = 60`（与两端首屏一页同口径）→ 既有 `{source, messages, hasMore, total, nextBefore}` **全部保留**，只在 `around` 分支**只增** `anchorIndex`（该条在全文里的下标，0 起）、`hasOlder`、`hasNewer`；`around` 不在该会话里 → `404 unknown_entry`（客户端据此提示「该检查点已不存在」），未知会话 → `404 unknown_session`。用途：右侧进度条跳到**没加载过**的检查点时先取回该条邻域再滚过去（`test/session-paging.mjs`） |
 | GET | `/v1/sessions/:id/marks` | device | web,android | stable | **会话全局检查点**（右侧进度条刻度的唯一真源，与服务端/客户端已加载多少页无关）：`{sessionId, total, truncated, marks:[{entryId, kind:"user"\|"ai", preview, turnIndex}]}`，只读、**不 spawn**（live 读 `live.sessionFile`，否则走索引里的会话文件；都没有 → `404 unknown_session`）。口径：一轮 = 一条 user 消息开头，`user` 刻度 = 该轮 user，`ai` 刻度 = 该轮**最后一条有正文**的 assistant（同轮多条取最后一条；空回答不出刻度）；`entryId` 取会话文件里的 `rec.id`（与 `/history.nextBefore` 同源），拿不到 id 的记录**跳过、不伪造**；`turnIndex` 从 0 起、同轮 user/ai 共享；`preview` = 正文首个非空行 ≤40 字 + `…`，无正文（只有附件）→「（附件）」。文件超扫描上限（沿用索引已有的 1 MB 头 + 1 MB 尾窗口策略）→ `truncated:true` 且只给窗口内刻度（客户端标注「旧刻度缺失」）；`total` = 本次实际给出的刻度数（客户端按它均分 N 个刻度，`test/marks.mjs`） |
 | GET | `/v1/sessions/:id/events?since=SEQ` | device | web,android | stable | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
+| GET | `/v1/events` | device | web,android,cli | stable | **全局 SSE**（dispatch-r13 U4，只增端点）：不依附任何会话、不 spawn；鉴权 / 心跳（`: ping` + `heartbeat`）/ 关闭清理与 `/v1/sessions/:id/events` 同口径。连接先发 `live` 边界帧（无 `since`、`epoch:null`）与一帧 `live_sessions` 全量快照，之后只推全局帧 `session_live`/`live_sessions`/`session_added`/`session_deleted`；与 per-session SSE 的旧客户端兼容并行广播；**无 replay、无 seq、无 `id:` 行**（不占任何会话的 seq 环形缓冲） |
 | POST | `/v1/sessions/:id/prompt` | device | web,android,cli | stable | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled", claimed:true}`（`claimed` 只增：这条写已被 hub 接住，可能刚把活 `mode:"viewer"` 指针原子升级成 owner ⇒ 客户端把「只读」提示收掉并接上流；每条成功 prompt 都会带它，客户端不要每发一条都提示「已接管」）；**attach 模式（桌面持有会话）→ `202 {mode:"attached",owner,forwarded:true,disposition:"attached",claimed:true}`**（转信箱，见下文 attach 章节）；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
 | POST | `/v1/sessions/:id/follow-up` | device | admin | stable | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；**attach → `202 {ok:true,mode:"attached",forwarded:true}`**；非法 `streamingBehavior` → 400 |
 | POST | `/v1/upload?name=foo.pdf` | device | web,android | stable | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
@@ -165,7 +169,7 @@
 | GET | `/v1/subagents?session=<id>` | device | web,android | stable | **本会话的子代理计数**（客户端徽标「N 个（活跃 M）」的唯一真源）：`{session, total, active, states:{running,complete,failed,…,unknown}, degraded:{unversioned}}`。`total` = 本会话直接子代理的 run 数（父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，按 `status.json.sessionId` 复核归属——相对路径按 `status.json.cwd` 拼绝对；归属接受**当前会话及其祖先链**（pi 会话头 `parentSession` + hub `handoffs.json` 的 fork/handoff 记录，深度上限 20 防环），所以显式 fork 出的子会话仍看得到父会话的 run；孙代理不算）；`active` = 其中 marker 还在且未被判死的；`states` = 状态直方图，v3 形状的非终态只有 `pid`+`bootId`+`/proc` 核得上活才报 `running`，否则降级 `unknown`（stale marker / `status.json` 缺失或损坏，一律不 500）。`lifecycleArtifactVersion` **缺失/非数字/其它值**的 run：不解析任何版本相关字段（`pid`/`bootId` 不看，既不判活也不判死），只信跨版本稳定的 `state` 值域 `running|complete|failed|partial|paused|stopped|rejected`；值域外的 `state` 报 `unknown`，这批 run 的条数记在 `degraded.unversioned`（只增字段，客户端可忽略）。**只读、不 listdir run 根、不读 `events.jsonl`**，与 `/v1/sessions/:id/stats` 完全解耦（不塞进 stats、不进 SSE emit 路径）；同 session 1 s 内复用同一快照。缺 `session` → `400 invalid_session`，未知会话 → `404 unknown_session`。**V2 面板**：加 `&agents=1&limit=<n>`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）额外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive}]`（排序：活着的在前，同组按最近活动降序；缺字段一律 `null`、不填 0；`failureReason` 只在失败态给一行）与 `truncated`/`source`/`scannedAt`；仍与 V1 同一次快照派生、不额外读盘。**只增字段 `caps`**（dispatch-r6）：`["subagent-steer"]` = 该会话的 pi 命令表里有 `subagents-steer`（判据与 `POST /v1/subagents/:runId/steer` 的 `409 server_no_steer` 同一份，缓存沿用 `listCommands()` 的 5 min（冷缓存时最多每 5 min 一次 `get_commands` spawn；5 s 轮询本身不新增 spawn））；不置位时是**空数组**（旧服务端缺字段），客户端缺字段/空数组都当不可用 |
 | POST | `/v1/subagents/:runId/steer` | device | web,android | stable | **子代理插话**（dispatch-r6，通道 A）：`{session:"<父会话 id>", text:"<单行文本>", childId?}` → `202 {accepted:true, runId, channel:"prompt"}`。实现 = 在该 run 的**父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）；**不**写 run 目录的 `control/steer-requests/`（插件私有格式）。`runId` 的作用域 = 该 `session` 的 `agents[]`（`limit=100`，超出即 `404 unknown_run`），`runId` 只有 UUID 形状才可能在表里 ⇒ 非 UUID 一律 `404 unknown_run`。`childId` 只认 workflow child key / child run id / `step:<i>`（透传 `--child`，由插件调 `resolveAsyncStatusChild` 解析；不合法时由插件回 `steer_rejected`）。失败码共六个（其中 5 个有专属文案，`steer_rejected` 走两端兜底）：`404 unknown_run`（run 不在该会话 `agents[]`）、`400 invalid_session`（`session` 缺失/空）、`400 invalid_text`（`text` 空/纯空白/超 128 KiB）、`409 not_alive`（`alive:false` 或 `state` ∉ `running`/`queued`）、`409 server_no_steer`（无 `subagents-steer` 命令 / 父会话 attach / 父会话非 live）、`409 steer_rejected`（`disposition !== "handled"`）。**两条已声明局限（见下方「子代理插话的局限」）** |
 | GET | `/v1/sessions/:id/stats` | device | web,android | stable | `{stats:{userMessages,assistantMessages,toolCalls,toolResults,totalMessages,tokens,cost,contextUsage,tokensPerSecond,cacheHitRate}}`：live → `get_session_stats`；**非 live 由会话文件消息聚合，`contextUsage:null`（不 spawn）**。`tokensPerSecond` = `tokens.output / 生成耗时秒`（无 assistant `durationMs` → `null`；live 的耗时同样取自会话文件里 assistant 的 `durationMs`），`cacheHitRate` = `cacheRead/(input+cacheRead)` 的 0..1 数字（分母 0 → `null`），两个字段只增不改 |
-| GET | `/v1/sessions/:id/entries?since=&limit=N` | device | admin | stable | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
+| GET | `/v1/sessions/:id/entries?since=&limit=N` | device | admin,web,android | stable | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**非 live → `{entries:[],leafId:null,nextSince:since}`（不 spawn、不 500）** |
 | GET | `/v1/commands` | device | web,android | stable | `{commands:[{name,aliases,usage,description,source:"builtin",supported,hint}] + 扩展项}]`：**pi 内置斜杠命令在前**（`source:"builtin"`，`supported:false` 时带中文 `hint`；见 `src/native-commands.mjs` 的 `BUILTIN_COMMANDS`），后面跟原来 `get_commands` 的扩展命令 / prompt 模板 / skill（字段不变；缓存 5 min）。**只增字段 `subcommands`**（slash-subcommand-r1）：已知插件命令（`source:"extension"`，如 `/auto` → `on/off/status`、`/timer` → `list/cancel`）带 `subcommands:[{value,description?}]`（`pi get_commands` 不带结构化子命令元数据，由 `src/native-commands.mjs` 的 `EXTENSION_SUBCOMMANDS` 静态表附加；若扩展行自带合法 `subcommands` 则原样保留）；老客户端忽略即可 |
 | GET | `/v1/extensions` | device | android | stable | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`） |
 | GET | `/v1/plugins` | device | android | stable | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
@@ -415,6 +419,9 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 > `node scripts/check-protocol.mjs` 四向对照（服务端 `type: "x"` 字面 ↔ 契约 ↔ 本表 ↔ web `case` / android `when (type)`）。
 > 改名/新增/删除事件必须三处同批改；服务端有、本表没有同样红。
 > `forked` 是保留给老客户端的 legacy 事件；`live`/`heartbeat` 不占 `seq`。
+> **字段 schema**（dispatch-r14 P-SCHEMA）：每条事件在契约里有 `fields`（`data` 负载字段表：
+> 字段名/类型/必填/可空，含 `sessions[].inactive` 这类嵌套路径），本表「关键字段」列是散文摘要；
+> 共享夹具逐字段对照 `fields`（`fixtures.test.mjs`），生成物产出 `EVENT_FIELDS`（见下方「字段 schema」）。
 
 每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
 连接建立后、回放完缓冲时写两帧边界：注释 `: live` **和** 无 `id:` 的 `data: {"type":"live","since":N}`。
@@ -444,8 +451,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `retry` / `retry_end` | `attempt…` / `success,error` | 自动重试 |
 | `compaction_end` | `aborted, tokensBefore` | 压缩结束 |
 | `session_renamed` | `name` | 重命名 |
-| `live_sessions` | `sessions:[{id,cwd,live:true,status,lastStatus,isStreaming,isCompacting,parked,liveness,updatedAt}]` | **全局全量快照**（无 `id:` 行、不占 `seq`，连上 `/events` 的 `live` 边界后发一帧）：客户端全量替换 live 集合；快照里没有的 live 行必须置 `live:false`（断线重连对账）。老客户端忽略 |
-| `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, parked, liveness, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"\|"stale"`（只增；`stale` = 生成中超时强制停止）且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
+| `live_sessions` | `sessions:[{id,cwd,live:true,status,lastStatus,isStreaming,isCompacting,parked,liveness,updatedAt,inactive}]` | **全局全量快照**（无 `id:` 行、不占 `seq`，连上 `/v1/sessions/:id/events` 或全局 `/v1/events` 的 `live` 边界后发一帧）：客户端全量替换 live 集合；快照里没有的 live 行必须置 `live:false`（断线重连对账）。老客户端忽略 |
+| `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, parked, liveness, inactive, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"\|"stale"`（只增；`stale` = 生成中超时强制停止）且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
 | `session_deleted` | `id, reason:"delete"` | **会话被真删除**的全局广播（不带 `id:` 行）：只在 `DELETE /v1/sessions/:id?delete=1` 成功后发；`stop`（不带 `delete=1`）不发。客户端摘行；正打开着它则提示并回空会话视图（不重连）。详见下表后说明 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
 | `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |
@@ -472,14 +479,14 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
 
-**`parked` / `liveness`（pi-auto 判活联动，只增字段）**：live 行（`/v1/sessions`、`/v1/sessions?live=1`、`live_sessions`、`session_live`）只增 `parked:boolean` 与 `liveness:"active"\|"parked"\|"inactive"`（dispatch-r12 §1.2）：
+**`parked` / `liveness`（pi-auto 判活联动，只增字段）**：live 行（`/v1/sessions`、`/v1/sessions?live=1`、`live_sessions`、`session_live`）只增 `parked:boolean` 与 `liveness:"active"\|"parked"\|"inactive"`（dispatch-r12 §1.2）；dispatch-r13 §1.4 起 `live_sessions` / `session_live` 行同时只增 `inactive:boolean`（会话级不活跃标记，缺省 `false`；`live:false` 帧也带真实标记）：
 - `active`：hub 运行时判定正在干活（`status ∈ {running,thinking,compacting}` 或 `isStreaming` 或 `isCompacting` 或 `activeTools` 非空）⇒ **永不判 `parked`/可回收**（`parked=false`）；
 - `parked`：非 active，且 pi-auto 说 `keepAlive===true` / 有本会话 pending timer / 未结单 bg（`pi-auto-unattended/contract` v1 旧字段；v2 起 additively 增 `pendingWork/inactive/nextWakeAt`，hub 同时接受 `AUTO_API_VERSION` 1 与 2，缺新字段按旧字段派生）⇒「待唤醒」，免 `reap`/`evictIdle`；
 - `inactive`：非 active，且 pi-auto 说 `keepAlive===false && pendingTimers===0 && pendingBg===0`（或 contract 不可用 fail-open）⇒「不活跃」，可回收（仍需过 idle 阈值才对 reap/evictIdle 生效）。
 `parked` 布尔 = `liveness === "parked"`（活跃干活中不再为 true）。**handoff 联动**：`handedOffTo(id)` 存在的旧会话非 active 时强制 `liveness:"inactive"`（不得显示待唤醒），`POST /v1/handoff stopOld:true` 在 kickoff 投递成功后真正 stop 旧 live 并移出 live（旧行 `live:false` + `handedOffTo` 血缘保留）。hub 的 `reap`/`evictIdle` 对真 parked 空闲会话不回收（显式 stop/inactive/delete 照常；回收豁免/超时判据见「空闲回收与 lease 口径」），`/v1/health` 只增 `parkedLive`、`liveByLiveness:{active,parked,inactive}` 与 `autoStatus`（contract 可用性诊断：`ok`/`resolve-failed(...)`/`api-mismatch(...)`）。contract 不可用/版本不符/身份不符 fail-open 为 `parked:false`（`liveness` 落到 `active` 或 `inactive`）。auto 状态文件变化（auto_switch off / bg 完成 / timer 增删）不一定伴随 pi RPC status 事件 ⇒ server 默认 ~2 s 对账扫描 live 会话，`liveness` 变化时广播 `session_live`（默认 `2000` ms；注入面 `createHubServer({livenessScanMs})`，`0` 关闭；测试可直接调 `scanLiveness()`）。
 
 **`session_deleted`（dispatch-r7，只增事件，`protocolVersion` 不升）**：`DELETE /v1/sessions/:id?delete=1`
-成功（回 `{deleted:true, file:<bool>}`）之后，向所有已连接的 SSE 全局订阅者（`newSessionClients`）广播一帧
+成功（回 `{deleted:true, file:<bool>}`）之后，向所有已连接的全局 SSE 订阅者（`GET /v1/events` 的 `globalEventClients` 与 per-session SSE 的 `newSessionClients` 并行同帧）广播一帧
 `data: {"type":"session_deleted","id":"<会话 id>","reason":"delete"}`：**不带 `id:` 行、不占会话 `seq`**，
 与 `session_added` 同层。`file:false`（磁盘上本来就没有这条）也发——客户端照样该把抽屉里的死行摘掉。
 **`stop` 不广播**：`DELETE`（不带 `delete=1`）只是停子进程（回 `{stopped:true}`），会话还能续，语义上没被删除。
@@ -514,6 +521,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 > `scripts/check-protocol.mjs`（服务端 ↔ 契约）与 suite 级 `check-conn.mjs`（三端 ↔ 契约）钉死。
 
 - **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。
+- **全局事件流**：`GET /v1/events`（dispatch-r13 U4）只推全局帧（`live_sessions`/`session_live`/`session_added`/`session_deleted`）：连接先 `: live` + data `live`（`epoch:null`、无 `since`）+ 一帧 `live_sessions` 快照，之后只发增量；**无 `since`、无回放、无 `id:` 行、不占任何会话 seq**；心跳（`: ping` + `heartbeat`）与关闭清理同会话 SSE。
 - **游标**：`since` = 客户端**最后应用**的 `seq`（不是收到的最后一个）；`seq` 每会话单调、环形缓冲 2000 条。
 - **命名空间**：`live.epoch` 变了（hub 重启 / 会话对象重建）⇒ 游标归零，客户端不得再按旧 seq 去重。
 - **握手顺序**：（可选 `gap`）→ 注释 `: live` → data `live` → 回放帧（仅无 gap 时）→ 实时帧。
@@ -530,6 +538,50 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 - **重连**：`since = lastSeq`；指数退避 `baseMs × factor^n`（2 s/4 s/8 s…）封顶 `maxMs` = 10 s；
   `401/403/404` 停止重连并报错；收到新的 `live` 后退避计数归零。网页与安卓同一公式，常数各自持有（不放契约里下发给客户端：
   断网时客户端要能独立判断）。
+
+## 字段 schema（dispatch-r14 P-SCHEMA）
+
+契约不只有「叫什么」，还声明「长什么样」：`protocol/endpoints.json` 的 `events[].fields` 与
+`endpoints[].request|response.fields` 是字段 schema 的唯一真源（机检门与生成器共用
+`pi-hub-protocol/bin/schema.mjs` 一份判定，不各写一套）。
+
+**形状**（字段描述项；`required` 缺省 `true`、`nullable` 缺省 `false`，缺省值在契约里可省略）：
+
+```json
+{ "name": "sessions", "type": "array",
+  "items": { "type": "object", "fields": [
+    { "name": "inactive", "type": "boolean" },
+    { "name": "status", "type": "string", "nullable": true }
+  ] } }
+```
+
+- `type` ∈ `string | number | integer | boolean | object | array | any`；
+  `object` 可带嵌套 `fields`（**不带 = 开放对象**，键不核）；`array` 可带 `items`（数组项描述
+  `{type,nullable?,items?,fields?}`；不带 = 不核元素）。
+- `events[].fields` 是 `data` 的字段表（38 条事件全部声明，且必须含 `type:string`）；
+  内部事件（`clients` 为空，如 `agent_end`）也声明。
+- `endpoints[].request` / `endpoints[].response` = `{ fields: [...] }`，当前覆盖 X13 只增字段面：
+  `sessions-list`（`response`：含 `sessions[].inactive/liveness/parked/pid/name/lineage`）、
+  `workspaces`（`response`：`workspaces[].inactive`）、`workspaces-inactive`（`request` + `response`）、
+  `session-inactive`（`request` + `response`）。其余端点字段面尚未建模（仍以本表「说明」列为准）。
+
+**校验**（`node pi-hub-protocol/fixtures.test.mjs` / `node scripts/check-protocol.mjs --strict`）：
+
+- 契约结构：字段名合法且同层不重复、`type` 词表内、`required`/`nullable` 为布尔、`items` 只属 `array`、
+  `fields` 只属 `object`；clients 非空的事件缺 `fields` = FAIL；X13 字段面端点缺 `request`/`response.fields` = FAIL。
+- 夹具：`fixtures/sse/<type>.json` 的 `data` 逐字段对照契约 `fields` —— 必填缺席 / 类型不符 /
+  `null` 违反 `nullable` / 样本出现契约未声明的键 = FAIL（`required:false` 可缺席；开放对象与无 `items` 数组不核）。
+- 生成物：`protocol.generated.js` 的 `EVENT_FIELDS` / `ENDPOINT_FIELDS` 与契约归一化条目逐项相等；
+  `ProtocolGenerated.kt` 的 `EVENT_FIELDS` / `ENDPOINT_FIELDS` 事件键、端点键与 `ProtoField` 元组顺序逐项相等。
+- 差异门（`bin/diff.mjs`）：字段路径新增 = 只增；同一路径的 `type`/`required`/`nullable` 改了、
+  字段被删、整段 schema 被删 = 破坏（`protocolVersion` 必须 +1 并进兼容矩阵）。
+
+**生成物**（`node protocol/bin/gen.mjs --write`，勿手改）：
+
+- `pi-hub-web/protocol.generated.js`：`EVENT_FIELDS`（事件 type → 冻结字段数组）、
+  `ENDPOINT_FIELDS`（端点 id → `{request, response}` 冻结字段数组）。
+- `pi-hub-android/.../ProtocolGenerated.kt`：`data class ProtoField` / `EndpointFields` +
+  `EVENT_FIELDS: Map<String, List<ProtoField>>` / `ENDPOINT_FIELDS: Map<String, EndpointFields>`。
 
 ## 版本与弃用策略
 
@@ -559,8 +611,10 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   缺口帧 / `: ping` 注释帧）。覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条），
   缺一条或多一条都由 `node protocol/fixtures.test.mjs` 判红。
 - **生成物**（`node scripts/gen-protocol.mjs --write`，`--check` 逐字节比对；**勿手改**）：
-  - `web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` / `ENDPOINTS`（纯 ESM）；
-  - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set）；
+  - `web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /
+    `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINTS`（纯 ESM）；
+  - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set + 字段 schema
+    `ProtoField` / `EVENT_FIELDS` / `ENDPOINT_FIELDS`）；
   - `pi-hub-android/app/src/test/resources/protocol-fixtures.json`：本目录夹具的合并快照（安卓单测读它）。
   - 三件都带「由 scripts/gen-protocol.mjs 生成，勿手改」头 + 契约 sha256；`--check` 退出码
     0=同步 / 1=漂移（含缺文件）/ 77=安卓仓缺席（诚实 SKIP，不是通过）。

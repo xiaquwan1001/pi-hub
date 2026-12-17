@@ -24,7 +24,7 @@
 | `I-1` | `↑ 最早` | 「我要读**更早**的内容」（一次回到会话最早 / 顺带加载更早） | 上行 | view（跳转） | `top` × 整条/真悬浮形态（消息区顶部居中**浮动 pill**，须满足 R3′ 四条） | `Ui.kt#MessageList` 顶部浮动 pill（真悬浮） | `index.html#jump-oldest-row`（在 `#messages` 之前） |
 | `I-2` | `↓ 最新` | 「我要看**最新**的」（回到底部） | 下行 | view（跳转） | `bottom` × 整条/真悬浮形态（消息区底部居中**浮动 pill**，须满足 R3′ 四条） | `Ui.kt#MessageList` 底部浮动 pill（真悬浮） | `#jump-row` 内右端 |
 | `I-3` | 过程组组头 / 组尾「收起过程」 | 「这段过程太吵，收起来」 | 无（消息级） | content | 组内两处（组头 + 组尾），不浮动 | `Ui.kt#ProcessItem` | `web/process-group.js` 的 `summary` + 组尾 |
-| `I-4` | 「收起全部过程 / 展开全部过程」 | 「这个会话的过程都别展开」（会话级偏好） | 无 | session-pref | 顶栏 `⋯` 菜单 | `Ui.kt#ChatTopBar` 顶栏 `⋯` 菜单项（`processFoldLabel` 文案 + prefs 键 `processFolded` 按会话记） | `#btn-process-fold` |
+| `I-4` | 「收起全部过程 / 展开全部过程」 | 「这个会话的过程都别展开」（会话级偏好） | 无 | session-pref | 顶栏 `⋯` 菜单 | 无（2026-12-17 用户要求移除顶栏 `⋯` 固定入口；本轮收起统一走 `I-5` 浮动 pill） | `#btn-process-fold` |
 | `I-5` | 「收起本轮」（过程组侧边浮动 pill） | 「AI 这一轮展开的过程太吵，收起；收完**停在**这一轮的顶或底」 | 无（落点受 §3 约束） | view（跳转+折叠） | `left` × `center` **浮动 pill**（独占） | `Ui.kt#MessageList`（改落点） | `web/run-fold.js` / `index.html#run-fold-row`（本轮新增实现） |
 | `I-6` | 抽屉「加载更早会话 / 工作区」 | 「沿列表继续往下/往早看」 | 沿列表方向 | view | 列表尾部**整行**（不浮动） | 抽屉列表尾 | `#load-older-row` |
 

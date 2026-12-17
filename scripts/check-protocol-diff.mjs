@@ -37,6 +37,62 @@ if (!fs.existsSync(path.join(PROTOCOL_DIR, "endpoints.json"))) {
   console.log(`[protocol-diff] SKIP 契约仓缺席：${PROTOCOL_DIR}（77 不是 PASS）`);
   process.exit(77);
 }
+if (argv.includes("--selftest")) {
+  // 阴性控制（dispatch-r13 §1.4）：摘要/只增变更必须 additive(0)，破坏性改路径必须 rc=1。
+  const contractFile = path.join(PROTOCOL_DIR, "endpoints.json");
+  const diffBin = path.join(PROTOCOL_DIR, "bin/diff.mjs");
+  const baseDoc = JSON.parse(fs.readFileSync(contractFile, "utf8"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-protocol-diff-selftest-"));
+  let bad = 0;
+  const check = (name, ok, detail = "") => {
+    if (!ok) bad++;
+    console.log(`${ok ? "PASS" : "FAIL"} selftest:${name}${detail ? ` — ${detail}` : ""}`);
+  };
+  const runDiff = (newDoc) => {
+    const oldFile = path.join(tmp, "old.json");
+    const newFile = path.join(tmp, "new.json");
+    fs.writeFileSync(oldFile, JSON.stringify(baseDoc, null, 2) + "\n");
+    fs.writeFileSync(newFile, JSON.stringify(newDoc, null, 2) + "\n");
+    const res = spawnSync(process.execPath, [diffBin, oldFile, newFile], { encoding: "utf8" });
+    return { status: res.status, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+  };
+  try {
+    const clone = () => JSON.parse(JSON.stringify(baseDoc));
+    const additive = clone();
+    additive.endpoints[0].summary = `${additive.endpoints[0].summary}（selftest 摘要只增）`;
+    const a = runDiff(additive);
+    check("只增字段/摘要变更 rc=0（additive）", a.status === 0, a.out.trim().split("\n").slice(-1)[0]);
+    const breaking = clone();
+    breaking.endpoints[0].path = "/v1/helth-selftest";
+    const b = runDiff(breaking);
+    check("破坏性改端点路径 rc=1（breaking）", b.status === 1, b.out.trim().split("\n").slice(-1)[0]);
+    // 字段 schema（dispatch-r14 P-SCHEMA）：新增字段只增 / 改类型与删字段 = 破坏
+    const schemaAdditive = clone();
+    schemaAdditive.events.find((e) => e.type === "agent_end").fields.push({ name: "zzAdded", type: "string", required: false });
+    const c = runDiff(schemaAdditive);
+    check("事件新增字段 schema 路径 rc=0（additive）", c.status === 0, c.out.trim().split("\n").slice(-1)[0]);
+    const schemaBreaking = clone();
+    schemaBreaking.events.find((e) => e.type === "agent_end").fields[1].type = "string";
+    const d = runDiff(schemaBreaking);
+    check(
+      "事件字段 schema 改类型 rc=1（breaking）",
+      d.status === 1 && d.out.includes("BREAKING event-schema"),
+      d.out.trim().split("\n").slice(-1)[0],
+    );
+    const schemaRemoved = clone();
+    schemaRemoved.endpoints.find((e) => e.id === "session-inactive").response = undefined;
+    const e2 = runDiff(schemaRemoved);
+    check(
+      "端点删掉 response 字段 schema rc=1（breaking）",
+      e2.status === 1 && e2.out.includes("BREAKING endpoint-schema"),
+      e2.out.trim().split("\n").slice(-1)[0],
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  process.exit(bad ? 1 : 0);
+}
+
 if (!git(["rev-parse", "--git-dir"]).ok) {
   console.log(`[protocol-diff] SKIP 契约仓不是 git 仓：${PROTOCOL_DIR}（77 不是 PASS）`);
   process.exit(77);

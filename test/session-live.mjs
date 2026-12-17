@@ -46,6 +46,9 @@ if (SELFTEST) {
   let bad = 0;
   bad += run("no-delta-broadcast", (t) => t.replace("const onRegistryLiveEvent = (ev) => {", "const onRegistryLiveEvent = (ev) => { if (ev) return;"));
   bad += run("no-snapshot", (t) => t.replace('{ type: "live_sessions", sessions: liveSnapshot() }', '{ type: "__mutated__" }'));
+  // dispatch-r13 §1.4：live_sessions / session_live 的只增字段 inactive 缺任一 ⇒ 必红
+  bad += run("no-snapshot-inactive", (t) => t.replace("inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,", ""));
+  bad += run("no-delta-inactive", (t) => t.replace("inactive: readSessionInactiveIds().has(ev.id),", ""));
   try {
     fs.rmSync(base, { recursive: true, force: true });
   } catch {}
@@ -72,10 +75,10 @@ const check = (name, ok, detail = "") => {
 const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
 
 class FakeSession {
-  constructor({ id, cwd }) {
+  constructor({ id, cwd, name }) {
     this.id = id;
     this.cwd = cwd;
-    this.name = null;
+    this.name = name ?? null;
     this.mode = "spawn";
     this.ready = true;
     this.closed = false;
@@ -145,7 +148,7 @@ const fakeAuto = {
   parked: (input) => input.sessionId === "s1",
 };
 const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: fakeAuto });
-hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd });
+hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name });
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
 const auth = { authorization: `Bearer ${hub.token}` };
@@ -280,6 +283,42 @@ const s1LiveRow = (liveRes.sessions ?? []).find((r) => r.id === "s1");
 check("/v1/sessions?live=1 live 行带 parked", Boolean(s1LiveRow) && s1LiveRow.parked === true, JSON.stringify(s1LiveRow ?? null).slice(0, 120));
 const health = await (await fetch(`${base}/v1/health`, { headers: auth })).json();
 check("/v1/health 只增 parkedLive 与 autoStatus", health.parkedLive === 1 && health.autoStatus === "ok", `parkedLive=${health.parkedLive} autoStatus=${health.autoStatus}`);
+
+// dispatch-r13 §1.4：只增字段 —— `live=1` 行带 name（string|null），live_sessions/session_live 行带 inactive（缺省 false）
+const s6 = await hub.registry.open({ id: "s6", cwd: "/w/named", name: "Debug 会话" });
+const liveRes2 = await (await fetch(`${base}/v1/sessions?live=1`, { headers: auth })).json();
+const s6LiveRow = (liveRes2.sessions ?? []).find((r) => r.id === "s6");
+check("/v1/sessions?live=1 live 行带 name（可为空）", Boolean(s6LiveRow) && s6LiveRow.name === "Debug 会话", JSON.stringify(s6LiveRow ?? null).slice(0, 160));
+const s1LiveRow2 = (liveRes2.sessions ?? []).find((r) => r.id === "s1");
+check("/v1/sessions?live=1 live 行 inactive 布尔（缺省 false）", Boolean(s1LiveRow2) && s1LiveRow2.inactive === false, JSON.stringify(s1LiveRow2 ?? null).slice(0, 160));
+
+const sse2 = await openSse("s6");
+await sse2.next((e) => e.type === "live");
+const snap2 = await sse2.next((e) => e.type === "live_sessions");
+const snapRows = snap2?.event?.sessions ?? [];
+check(
+  "live_sessions 快照每行带 inactive 布尔且 s6=false",
+  snapRows.length > 0 && snapRows.every((r) => typeof r.inactive === "boolean") && snapRows.some((r) => r.id === "s6" && r.inactive === false),
+  JSON.stringify(snapRows).slice(0, 240),
+);
+
+// 标记会话不活跃：先写标记再 stop ⇒ live:false delta 必须带真实 inactive=true
+const inactiveRes = await fetch(`${base}/v1/sessions/s6/inactive`, {
+  method: "POST",
+  headers: { ...auth, "content-type": "application/json" },
+  body: JSON.stringify({ inactive: true }),
+});
+check("POST /v1/sessions/s6/inactive {inactive:true} → 200", inactiveRes.status === 200, `status=${inactiveRes.status}`);
+const inactiveFrame = await sse.next((e) => e.type === "session_live" && e.id === "s6" && e.live === false);
+check(
+  "session_live live:false 帧带 inactive=true 且 reason=stop",
+  Boolean(inactiveFrame) && inactiveFrame.event.inactive === true && inactiveFrame.event.reason === "stop",
+  JSON.stringify(inactiveFrame?.event ?? null),
+);
+const liveAfterInactive = await (await fetch(`${base}/v1/sessions?live=1`, { headers: auth })).json();
+check("回收槽位后 /v1/sessions?live=1 不再含 s6", !(liveAfterInactive.sessions ?? []).some((r) => r.id === "s6"));
+check("s6 已停（registry 不再 live）", !hub.registry.get("s6") && s6.closed === true);
+sse2.close();
 
 sse.close();
 await hub.close?.();

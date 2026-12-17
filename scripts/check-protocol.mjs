@@ -325,17 +325,22 @@ export function extractSourceEventTypes(text) {
   return out;
 }
 
-/** web 消费：`case "x":` 事件分发 + `X.type === "x"` / `X.type == "x"`。 */
+/** web 消费：`case "x":` 事件分发 + `X.type === "x"` / `X.type == "x"`（`typeof X.type === "string"` 是类型守卫，不是事件消费）。 */
 export function extractWebEvents(text) {
   const out = new Set();
   for (const m of text.matchAll(/\bcase\s+"([a-z][a-z0-9_]*)"\s*:/g)) out.add(m[1]);
-  for (const m of text.matchAll(/\.type\s*===?\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  for (const m of text.matchAll(/\.type\s*===?\s*"([a-z][a-z0-9_]*)"/g)) {
+    const prefix = text.slice(Math.max(0, m.index - 40), m.index);
+    if (/\btypeof\s+[\w$?.\[\]]+\s*$/.test(prefix)) continue;
+    out.add(m[1]);
+  }
   for (const v of NON_EVENT_LITERALS.keys()) out.delete(v);
   return out;
 }
 
 /**
- * android 消费：SSE 帧类型是 `when (type)` / `when (e.type)` / `when (ev.type)` 的主体，
+ * android 消费：SSE 帧类型是 `when (type)` / `when (e.type)` / `when (ev.type)` 的主体（只认这三个接收者：
+ * 历史上的 `when (b.type)` / `when (f.type)` 是历史条目块/本地包装类型，不是 SSE 帧类型，不能被当事件词表），
  * 或 SSE 帧类型判别函数 `when (sseFrameType(raw))`（decouple-r2：gap/live 在解析器里先于业务事件分帧）。
  * 只取**该 when 块第一层**的 `"x" ->`（嵌套 when 是状态机/枚举，不是帧类型）。
  * 另收 `type == "x"`（`session_added` 在 when 之前单独判）。
@@ -357,7 +362,7 @@ export function extractAndroidEvents(text, frames = {}, constants = {}) {
   let depth = -1;
   for (const line of lines) {
     const opened = depth < 0 &&
-      (/when\s*\(\s*(?:[A-Za-z_$][\w$]*\.)*type\s*\)\s*\{/.test(line) ||
+      (/when\s*\(\s*(?:(?:e|ev)\.)?type\s*\)\s*\{/.test(line) ||
         /when\s*\(\s*sseFrameType\s*\([^)]*\)\s*\)\s*\{/.test(line));
     if (opened) {
       depth = 0;
@@ -511,6 +516,18 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
 const PENDING_CLIENT_EVENTS = new Map();
+
+/**
+ * 「契约声称 web/android 消费、客户端尚未落地」的**带过期时间的**端点例外（跨 lane 合并窗口用）。
+ * 为什么需要：dispatch-r13 U4 的全局 SSE 端点 `GET /v1/events` 由 S-LIVE 先落契约 + 服务端，
+ * web / android 的接入分属后续 lane（W-LIVE / A-LIVE）。若按「clients 标注 ↔ 实测」硬 FAIL，
+ * S-LIVE 单独落地时协议门必红；但契约标注本身是对的（正是两端要消费）。
+ * 棘轮与 `PENDING_CLIENT_EVENTS` 同口径：列出的端各端都能测到消费时本例外**过期** → FAIL，
+ * 逼人删行，不会变成永久后门；`--selftest` 用合成条目钉「未消费只 WARN」「两端消费后过期 FAIL」。
+ */
+// 2026-12-17 dispatch-r13：`GET /v1/events` 的合并窗口例外已删（W-LIVE/A-LIVE 两端均已实测消费）。
+// 机制保留给下一次跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
+const PENDING_CLIENT_ENDPOINTS = new Map();
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 
@@ -644,6 +661,12 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
   }
 
   // clients 标注 ↔ 实测（只核对 web/android 两维；cli/admin 是人工标注）
+  const allContractKeys = new Set(contract.map(key));
+  for (const [k, entry] of PENDING_CLIENT_ENDPOINTS) {
+    if (!allContractKeys.has(k)) {
+      fails.push(`PENDING_CLIENT_ENDPOINTS 过期：契约已无 ${k} 端点，删掉例外（${entry.why}）`);
+    }
+  }
   for (const e of contract) {
     const measured = [];
     if (webPaths?.some((p) => sameShape(norm(e.path), p))) measured.push("web");
@@ -652,9 +675,20 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
     const declared = checked.filter((c) => (e.clients ?? []).includes(c));
     const missing = measured.filter((c) => !declared.includes(c));
     const extra = declared.filter((c) => !measured.includes(c));
-    if (missing.length || extra.length) {
+    const pending = PENDING_CLIENT_ENDPOINTS.get(key(e));
+    const stillPending = extra.filter((c) => pending?.pending?.includes(c));
+    const hardExtra = extra.filter((c) => !stillPending.includes(c));
+    if (missing.length || hardExtra.length) {
       fails.push(
         `clients 标注与实测不一致：${key(e)}（契约 [${(e.clients ?? []).join(",")}]，实测 [${measured.join(",")}]）`,
+      );
+    }
+    if (stillPending.length) {
+      for (const c of stillPending) warns.push(`${c} 尚未消费 ${key(e)}（PENDING_CLIENT_ENDPOINTS：${pending.why}）`);
+    }
+    if (pending && pending.pending.every((c) => measured.includes(c))) {
+      fails.push(
+        `PENDING_CLIENT_ENDPOINTS 过期：${key(e)} 已可测到 ${pending.pending.join("/")} 消费，删掉例外（${pending.why}）`,
       );
     }
   }
@@ -763,6 +797,8 @@ function selftest() {
     const webOrig = fs.readFileSync(webFile, "utf8");
     fs.writeFileSync(webFile, webOrig + '\nswitch (1) {\n  case "not_an_event":\n    break;\n}\n');
     ok("客户端用未声明事件 → exit 1", run() === 1);
+    fs.writeFileSync(webFile, webOrig + '\nif (typeof x.type === "string") {}\n');
+    ok("typeof x.type 类型守卫不算事件消费 → exit 0", run() === 0);
     fs.writeFileSync(webFile, webOrig);
 
     write({ ...base, errors: base.errors.filter((e) => e.code !== "csrf") });
@@ -879,6 +915,60 @@ function selftest() {
     fs.writeFileSync(scriptCopy, plannedSrc);
     ok("恢复计划表后 rc=0（六次）", run() === 0);
 
+    // --- dispatch-r13 U4/S-LIVE+W-LIVE/A-LIVE：PENDING_CLIENT_ENDPOINTS 的合成例外 + 过期棘轮 ---
+    // 真实例外已删（两端都已消费 GET /v1/events）：像 PLANNED_CLIENT_PATHS 那样用合成条目证明窄口仍有牙。
+    const pendingEpSrc = fs.readFileSync(scriptCopy, "utf8");
+    const pendingAnchor = "const PENDING_CLIENT_ENDPOINTS = new Map();";
+    const withSyntheticPending = pendingEpSrc.replace(
+      pendingAnchor,
+      'const PENDING_CLIENT_ENDPOINTS = new Map([\n  [\n    "GET /v1/events",\n    { pending: ["web", "android"], why: "selftest 合成条目（合并窗口）", owner: "check-protocol --selftest" },\n  ],\n]);',
+    );
+    ok("PENDING_CLIENT_ENDPOINTS 锚点命中（空表形状变了就没法造合成样本）", withSyntheticPending !== pendingEpSrc);
+    const netCopy = path.join(hubTmp, "web/net.js");
+    const netOrig = fs.existsSync(netCopy) ? fs.readFileSync(netCopy, "utf8") : null;
+    const andApiFile = path.join(andDir, "Api.kt");
+    const andApiOrig = fs.existsSync(andApiFile) ? fs.readFileSync(andApiFile, "utf8") : null;
+    const hideWebGlobal = (t) => t.replace('endpointPath("global-events")', 'endpointPath("health")');
+    const hideAndroidGlobal = (t) =>
+      t.replace('ProtocolPaths.path("global-events")', 'ProtocolPaths.path("health")').replaceAll("/v1/events", "v1/events-disabled");
+    const webHidden = netOrig !== null ? hideWebGlobal(netOrig) : null;
+    const andHidden = andApiOrig !== null ? hideAndroidGlobal(andApiOrig) : null;
+    ok(
+      "合成样本锚点命中（web net.js / android Api.kt 都能隐藏 /v1/events 消费）",
+      webHidden !== null && webHidden !== netOrig && andHidden !== null && andHidden !== andApiOrig,
+    );
+    fs.writeFileSync(scriptCopy, withSyntheticPending);
+    if (webHidden !== null) fs.writeFileSync(netCopy, webHidden);
+    if (andHidden !== null) fs.writeFileSync(andApiFile, andHidden);
+    const pendingWarnRun = run(true);
+    ok(
+      "合成例外覆盖：两端暂未消费 /v1/events 时只出 WARN（尚未消费）→ rc=0",
+      pendingWarnRun.status === 0 && pendingWarnRun.out.includes("尚未消费 GET /v1/events"),
+    );
+    // 只恢复 web 端 ⇒ 仍有一端未消费，例外未过期（仍 rc=0）；两端都恢复 ⇒ 例外过期 FAIL
+    if (netOrig !== null) fs.writeFileSync(netCopy, netOrig);
+    ok("合成例外：仅 web 消费、android 未消费仍 rc=0（例外未过期）", run() === 0);
+    if (andApiOrig !== null) fs.writeFileSync(andApiFile, andApiOrig);
+    const expiredRun = run(true);
+    ok(
+      "合成例外：两端都可测到消费 ⇒ PENDING_CLIENT_ENDPOINTS 过期 → exit 1",
+      expiredRun.status === 1 && expiredRun.out.includes("PENDING_CLIENT_ENDPOINTS 过期"),
+    );
+    fs.writeFileSync(scriptCopy, pendingEpSrc);
+    ok("删掉合成例外（两端已消费）→ 基线 rc=0", run() === 0);
+    // 契约删掉该端点但合成例外仍在 ⇒ 孤儿例外也 FAIL（防永久后门）
+    const pendingContractBase = read();
+    write({ ...pendingContractBase, endpoints: pendingContractBase.endpoints.filter((e) => e.id !== "global-events") });
+    fs.writeFileSync(scriptCopy, withSyntheticPending);
+    const orphanRun = run(true);
+    ok(
+      "合成例外对应的端点从契约删掉（例外变孤儿）⇒ PENDING_CLIENT_ENDPOINTS 过期 → exit 1",
+      orphanRun.status === 1 && orphanRun.out.includes("PENDING_CLIENT_ENDPOINTS 过期：契约已无 GET /v1/events"),
+    );
+    write(pendingContractBase);
+    fs.writeFileSync(scriptCopy, pendingEpSrc);
+    ok("恢复 PENDING_CLIENT_ENDPOINTS（空表）后 rc=0（七次）", run() === 0);
+
     // --- C-W1/C-A1：端点 id 形态（endpointPath / ProtocolPaths.path）也要计入消费 ---
     const runJson = () => {
       try {
@@ -920,6 +1010,144 @@ function selftest() {
     );
     fs.writeFileSync(apiCopy, apiOrig);
     ok("恢复后 rc=0（八次）", run() === 0);
+    // --- dispatch-r13 §1.4：契约生成物消费面（手写镜像/生成物漂移必红） ---
+    const constCopy = path.join(andDir, "ProtocolConst.kt");
+    const constOrig = fs.readFileSync(constCopy, "utf8");
+    fs.writeFileSync(constCopy, `${constOrig}\nconst val EVENT_ZZ_BROKEN = "zz_not_in_contract"\n`);
+    const constBad = run(true);
+    ok(
+      "android ProtocolConst 手写镜像漂出契约 → exit 1",
+      constBad.status === 1 && constBad.out.includes("android ProtocolConst.EVENT_ZZ_BROKEN"),
+    );
+    fs.writeFileSync(constCopy, constOrig);
+    ok("恢复 ProtocolConst 后 rc=0", run() === 0);
+
+    const genWebCopy = path.join(hubTmp, "web/protocol.generated.js");
+    if (!fs.existsSync(genWebCopy)) {
+      ok("web 生成物消费面坏样本（副本里没有 web/protocol.generated.js，门已无牙）", false);
+    } else {
+      const genWebOrig2 = fs.readFileSync(genWebCopy, "utf8");
+      const brokenWeb = genWebOrig2.replace('path: "/v1/health"', 'path: "/v1/helth"');
+      if (brokenWeb === genWebOrig2) {
+        ok("web 生成物消费面坏样本（ENDPOINTS 形状变了，锚点不命中）", false);
+      } else {
+        fs.writeFileSync(genWebCopy, brokenWeb);
+        const webBad = run(true);
+        ok("web 生成物 ENDPOINTS 路径漂出契约 → exit 1", webBad.status === 1 && webBad.out.includes("web 生成物 ENDPOINTS 缺/错端点 health"));
+        fs.writeFileSync(genWebCopy, genWebOrig2);
+        ok("恢复 web 生成物后 rc=0", run() === 0);
+      }
+    }
+
+    const ktGenCopy = path.join(andDir, "ProtocolGenerated.kt");
+    if (!fs.existsSync(ktGenCopy)) {
+      ok("android 生成物消费面坏样本（副本里没有 ProtocolGenerated.kt，门已无牙）", false);
+    } else {
+      const ktGenOrig = fs.readFileSync(ktGenCopy, "utf8");
+      const brokenKt = ktGenOrig.replace('"health" to "/v1/health"', '"health" to "/v1/helth"');
+      if (brokenKt === ktGenOrig) {
+        ok("android 生成物消费面坏样本（ENDPOINT_PATHS 形状变了，锚点不命中）", false);
+      } else {
+        fs.writeFileSync(ktGenCopy, brokenKt);
+        const ktBad = run(true);
+        ok(
+          "android 生成物 ENDPOINT_PATHS 路径漂出契约 → exit 1",
+          ktBad.status === 1 && ktBad.out.includes("android 生成物 ENDPOINT_PATHS 缺/错端点 health"),
+        );
+        fs.writeFileSync(ktGenCopy, ktGenOrig);
+        ok("恢复 android 生成物后 rc=0", run() === 0);
+      }
+    }
+    // --- dispatch-r14 P-SCHEMA：字段 schema 的结构校验 + 生成物漂移，坏样本必红 ---
+    const baseSchema = read();
+    const textDelta = (doc) => doc.events.find((e) => e.type === "text_delta");
+    const schemaCase = (name, mutate, needle) => {
+      const doc = JSON.parse(JSON.stringify(baseSchema));
+      mutate(doc);
+      write(doc);
+      const res = run(true);
+      ok(`${name} → exit 1`, res.status === 1 && res.out.includes(needle));
+    };
+    schemaCase(
+      "事件删掉 fields（clients 非空仍未声明字段 schema）",
+      (doc) => {
+        delete textDelta(doc).fields;
+      },
+      "事件 text_delta 缺 fields",
+    );
+    schemaCase(
+      "事件字段 type 非法（strng）",
+      (doc) => {
+        textDelta(doc).fields[0].type = "strng";
+      },
+      "type 非法",
+    );
+    schemaCase(
+      "事件字段名重复",
+      (doc) => {
+        textDelta(doc).fields.push({ ...textDelta(doc).fields[1] });
+      },
+      "字段名重复",
+    );
+    schemaCase(
+      "X13 字段面端点删掉 response.fields",
+      (doc) => {
+        delete doc.endpoints.find((e) => e.id === "session-inactive").response;
+      },
+      "端点 session-inactive 缺 response.fields",
+    );
+    write(baseSchema);
+    ok("恢复字段 schema 后 rc=0（十次）", run() === 0);
+
+    // 生成物漂移：web EVENT_FIELDS / ENDPOINT_FIELDS 与 android ProtoField 文本
+    const genWebCopy2 = path.join(hubTmp, "web/protocol.generated.js");
+    const genWebBefore = fs.readFileSync(genWebCopy2, "utf8");
+    const driftedWeb = genWebBefore.replace('name: "inactive", type: "boolean"', 'name: "inactive", type: "number"');
+    if (driftedWeb === genWebBefore) {
+      ok("web EVENT_FIELDS 坏样本锚点命中（生成物字段形状变了）", false);
+    } else {
+      fs.writeFileSync(genWebCopy2, driftedWeb);
+      const driftWebRun = run(true);
+      ok(
+        "web 生成物 EVENT_FIELDS 字段类型漂出契约 → exit 1",
+        driftWebRun.status === 1 && driftWebRun.out.includes("web 生成物 EVENT_FIELDS 缺/错事件 live_sessions 的字段 schema"),
+      );
+      fs.writeFileSync(genWebCopy2, genWebBefore);
+      ok("恢复 web EVENT_FIELDS 后 rc=0", run() === 0);
+    }
+    const driftedEndpointWeb = genWebBefore.replace('name: "stopped", type: "integer"', 'name: "stopped", type: "number"');
+    if (driftedEndpointWeb === genWebBefore) {
+      ok("web ENDPOINT_FIELDS 坏样本锚点命中（生成物字段形状变了）", false);
+    } else {
+      fs.writeFileSync(genWebCopy2, driftedEndpointWeb);
+      const driftEndpointRun = run(true);
+      ok(
+        "web 生成物 ENDPOINT_FIELDS 字段类型漂出契约 → exit 1",
+        driftEndpointRun.status === 1 &&
+          driftEndpointRun.out.includes("web 生成物 ENDPOINT_FIELDS 缺/错端点 workspaces-inactive 的字段 schema"),
+      );
+      fs.writeFileSync(genWebCopy2, genWebBefore);
+      ok("恢复 web ENDPOINT_FIELDS 后 rc=0", run() === 0);
+    }
+    const ktGenFile2 = path.join(andDir, "ProtocolGenerated.kt");
+    const ktGenBefore = fs.readFileSync(ktGenFile2, "utf8");
+    const driftedKt = ktGenBefore.replace(
+      'ProtoField(name = "inactive", type = "boolean"',
+      'ProtoField(name = "inactive", type = "number"',
+    );
+    if (driftedKt === ktGenBefore) {
+      ok("android EVENT_FIELDS 坏样本锚点命中（生成物字段形状变了）", false);
+    } else {
+      fs.writeFileSync(ktGenFile2, driftedKt);
+      const driftKtRun = run(true);
+      ok(
+        "android 生成物 EVENT_FIELDS 字段类型漂出契约 → exit 1",
+        driftKtRun.status === 1 && driftKtRun.out.includes("android 生成物 EVENT_FIELDS 字段 schema 与契约不一致"),
+      );
+      fs.writeFileSync(ktGenFile2, ktGenBefore);
+      ok("恢复 android EVENT_FIELDS 后 rc=0", run() === 0);
+    }
+
     // ③ 合法 id 计入消费（计数正确）：挑一条「契约没标 web、且 web 当前也没消费」的端点，
     //    只用 endpointPath(id) 从 web 调它 ⇒ counts.web +1 且 clients 对照能测到（契约 [android]
     //    实测 [web] → FAIL）。证明 id → 契约路径真的进了消费集，不是只被认成字符串。
@@ -974,6 +1202,64 @@ function selftest() {
 
 if (flag("--selftest")) selftest();
 
+// ---------- 2e) 字段 schema 生成物核对（dispatch-r14 P-SCHEMA） ----------
+const PROTO_FIELD_RE = /ProtoField\(name = "([^"]*)", type = "([^"]*)", required = (true|false), nullable = (true|false)/g;
+const parseKtFieldTuples = (text) =>
+  [...text.matchAll(PROTO_FIELD_RE)].map((m) => [m[1], m[2], m[3] === "true", m[4] === "true"]);
+
+/**
+ * android 生成物 `ProtocolGenerated.kt` 的字段 schema 与契约对照。
+ * 生成器把每个字段渲染成一行 `ProtoField(name = …, type = …, required = …, nullable = …)`，
+ * 前序顺序固定（先自身，再 items，再 fields）⇒ 抽出的元组表必须与契约归一化后的展开表逐项相等；
+ * map 键（事件 type / 端点 id）也必须不多不少。漂移（手改产物 / 改了契约没重生成）即红。
+ */
+function androidFieldSchemaFails(ktGen, schemaLib, entries) {
+  const fails = [];
+  const evAt = ktGen.indexOf("val EVENT_FIELDS");
+  const epAt = ktGen.indexOf("val ENDPOINT_FIELDS");
+  if (evAt < 0) {
+    fails.push("android 生成物缺 EVENT_FIELDS（字段 schema 常量）");
+    return fails;
+  }
+  if (epAt < 0) fails.push("android 生成物缺 ENDPOINT_FIELDS（字段 schema 常量）");
+  const evText = ktGen.slice(evAt, epAt >= 0 ? epAt : undefined);
+  const epText = epAt >= 0 ? ktGen.slice(epAt) : "";
+  const wantEventKeys = entries.events.map(([type]) => type);
+  const gotEventKeys = [...evText.matchAll(/"([a-z][a-z0-9_]*)" to listOf\(/g)].map((m) => m[1]);
+  if (JSON.stringify(gotEventKeys) !== JSON.stringify(wantEventKeys)) {
+    fails.push(
+      `android 生成物 EVENT_FIELDS 事件键集合/顺序与契约不一致（生成物 ${gotEventKeys.length} 条，契约 ${wantEventKeys.length} 条）`,
+    );
+  }
+  const wantEventTuples = entries.events.flatMap(([, fields]) => schemaLib.flattenFields(fields));
+  const gotEventTuples = parseKtFieldTuples(evText);
+  if (JSON.stringify(gotEventTuples) !== JSON.stringify(wantEventTuples)) {
+    const at = gotEventTuples.findIndex((t, i) => JSON.stringify(t) !== JSON.stringify(wantEventTuples[i]));
+    fails.push(
+      `android 生成物 EVENT_FIELDS 字段 schema 与契约不一致（首个不同：生成物 ${JSON.stringify(gotEventTuples[at] ?? null)}，契约 ${JSON.stringify(wantEventTuples[at] ?? null)}）`,
+    );
+  }
+  const wantEndpointKeys = entries.endpoints.map(([id]) => id);
+  const gotEndpointKeys = [...epText.matchAll(/"([a-z0-9-]+)" to EndpointFields\(/g)].map((m) => m[1]);
+  if (epAt >= 0 && JSON.stringify(gotEndpointKeys) !== JSON.stringify(wantEndpointKeys)) {
+    fails.push(
+      `android 生成物 ENDPOINT_FIELDS 端点键集合/顺序与契约不一致（生成物 ${gotEndpointKeys.length} 条，契约 ${wantEndpointKeys.length} 条）`,
+    );
+  }
+  const wantEndpointTuples = entries.endpoints.flatMap(([, { request, response }]) => [
+    ...schemaLib.flattenFields(request),
+    ...schemaLib.flattenFields(response),
+  ]);
+  const gotEndpointTuples = parseKtFieldTuples(epText);
+  if (JSON.stringify(gotEndpointTuples) !== JSON.stringify(wantEndpointTuples)) {
+    const at = gotEndpointTuples.findIndex((t, i) => JSON.stringify(t) !== JSON.stringify(wantEndpointTuples[i]));
+    fails.push(
+      `android 生成物 ENDPOINT_FIELDS 字段 schema 与契约不一致（首个不同：生成物 ${JSON.stringify(gotEndpointTuples[at] ?? null)}，契约 ${JSON.stringify(wantEndpointTuples[at] ?? null)}）`,
+    );
+  }
+  return fails;
+}
+
 // ---------- 5) 主流程 ----------
 /**
  * 契约取数来源（decouple-r4 §3.2-2）：**包优先、目录回落**。
@@ -999,6 +1285,16 @@ if (!fs.existsSync(contractFile)) {
 }
 const contractDoc = JSON.parse(fs.readFileSync(contractFile, "utf8"));
 const contract = contractDoc.endpoints ?? [];
+// 字段 schema（dispatch-r14 P-SCHEMA）：判定实现在协议包 `bin/schema.mjs`（与生成器/夹具校验同源）。
+const SCHEMA_MODULE = path.join(PROTOCOL_DIR, "bin/schema.mjs");
+let schemaLib = null;
+if (fs.existsSync(SCHEMA_MODULE)) {
+  try {
+    schemaLib = await import(pathToFileURL(SCHEMA_MODULE).href);
+  } catch (err) {
+    console.error(`[protocol] FAIL 加载 ${SCHEMA_MODULE} 失败：${err.message}`);
+  }
+}
 const events = contractDoc.events ?? [];
 const errors = contractDoc.errors ?? [];
 const webDir = WEB_DIR;
@@ -1064,6 +1360,121 @@ const androidEvents = ktTexts.length
       ]),
     )
   : null;
+// ---------- 2d) 契约生成物消费面（dispatch-r13 §1.4 协议独立抽象） ----------
+// 三端不各自手抄契约：web/android 的端点/事件/错误码必须从生成物来；android 手写的
+// ProtocolConst 只是具名常量镜像，值必须逐条落在契约集合里（坏值/漏生成物即红）。
+const generatedFails = [];
+const declaredEventTypes = new Set(events.map((e) => e.type));
+const declaredErrorCodes = new Set(errors.map((e) => e.code));
+for (const [constName, value] of Object.entries(androidConstMap)) {
+  if (constName.startsWith("EVENT_") && !declaredEventTypes.has(value)) {
+    generatedFails.push(`android ProtocolConst.${constName} = ${JSON.stringify(value)} 不是契约 events[].type（手写镜像漂了）`);
+  }
+  if (constName.startsWith("ERROR_") && !declaredErrorCodes.has(value)) {
+    generatedFails.push(`android ProtocolConst.${constName} = ${JSON.stringify(value)} 不是契约 errors[].code（手写镜像漂了）`);
+  }
+}
+if (fs.existsSync(webDir)) {
+  const webGenFile = path.join(webDir, "protocol.generated.js");
+  if (!fs.existsSync(webGenFile)) {
+    generatedFails.push(`web 缺生成物 ${webGenFile}（端点/事件/错误码必须消费契约生成物）`);
+  } else {
+    try {
+      const gen = await import(pathToFileURL(webGenFile).href);
+      if (gen.PROTOCOL_VERSION !== contractDoc.protocolVersion) {
+        generatedFails.push(`web 生成物 PROTOCOL_VERSION = ${gen.PROTOCOL_VERSION}，契约 ${contractDoc.protocolVersion}`);
+      }
+      const genEndpoints = gen.ENDPOINTS ?? {};
+      for (const e of contract) {
+        const got = genEndpoints[e.id];
+        if (!got || got.method !== e.method || got.path !== e.path || got.auth !== e.auth) {
+          generatedFails.push(
+            `web 生成物 ENDPOINTS 缺/错端点 ${e.id}（契约 ${e.method} ${e.path}；生成物 ${JSON.stringify(got ?? null)}）`,
+          );
+        }
+      }
+      for (const id of Object.keys(genEndpoints)) {
+        if (!contract.some((e) => e.id === id)) generatedFails.push(`web 生成物 ENDPOINTS 多出契约没有的端点 ${id}`);
+      }
+      const genEvents = new Set(gen.EVENT_TYPES ?? []);
+      for (const t of setMinus(declaredEventTypes, genEvents)) generatedFails.push(`web 生成物 EVENT_TYPES 缺事件 ${t}`);
+      for (const t of setMinus(genEvents, declaredEventTypes)) generatedFails.push(`web 生成物 EVENT_TYPES 多出事件 ${t}`);
+      const genCodes = new Set(gen.ERROR_CODES ?? []);
+      for (const c of setMinus(declaredErrorCodes, genCodes)) generatedFails.push(`web 生成物 ERROR_CODES 缺错误码 ${c}`);
+      for (const c of setMinus(genCodes, declaredErrorCodes)) generatedFails.push(`web 生成物 ERROR_CODES 多出错误码 ${c}`);
+      if (schemaLib) {
+        const entries = schemaLib.schemaEntries(contractDoc);
+        const genEventFields = gen.EVENT_FIELDS;
+        if (genEventFields === null || typeof genEventFields !== "object" || Array.isArray(genEventFields)) {
+          generatedFails.push("web 生成物缺 EVENT_FIELDS（字段 schema 常量）");
+        } else {
+          for (const [type, fields] of entries.events) {
+            if (JSON.stringify(genEventFields[type]) !== JSON.stringify(fields)) {
+              generatedFails.push(`web 生成物 EVENT_FIELDS 缺/错事件 ${type} 的字段 schema`);
+            }
+          }
+          for (const type of Object.keys(genEventFields)) {
+            if (!entries.events.some(([t]) => t === type)) {
+              generatedFails.push(`web 生成物 EVENT_FIELDS 多出契约没有的事件 ${type}`);
+            }
+          }
+        }
+        const genEndpointFields = gen.ENDPOINT_FIELDS;
+        if (genEndpointFields === null || typeof genEndpointFields !== "object" || Array.isArray(genEndpointFields)) {
+          generatedFails.push("web 生成物缺 ENDPOINT_FIELDS（字段 schema 常量）");
+        } else {
+          for (const [id, want] of entries.endpoints) {
+            if (JSON.stringify(genEndpointFields[id]) !== JSON.stringify(want)) {
+              generatedFails.push(`web 生成物 ENDPOINT_FIELDS 缺/错端点 ${id} 的字段 schema`);
+            }
+          }
+          for (const id of Object.keys(genEndpointFields)) {
+            if (!entries.endpoints.some(([eid]) => eid === id)) {
+              generatedFails.push(`web 生成物 ENDPOINT_FIELDS 多出契约没有的端点 ${id}`);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      generatedFails.push(`web 生成物 ${webGenFile} 无法 import：${err.message}`);
+    }
+  }
+}
+if (!androidMissing) {
+  const ktGenFile = path.join(ANDROID_DIR, "ProtocolGenerated.kt");
+  if (!fs.existsSync(ktGenFile)) {
+    generatedFails.push(`android 缺生成物 ${ktGenFile}（端点/事件/错误码必须消费契约生成物）`);
+  } else {
+    const ktGen = fs.readFileSync(ktGenFile, "utf8");
+    const version = Number(ktGen.match(/const val VERSION = (\d+)/)?.[1]);
+    if (version !== contractDoc.protocolVersion) {
+      generatedFails.push(`android 生成物 VERSION = ${version}，契约 ${contractDoc.protocolVersion}`);
+    }
+    const mapAt = ktGen.indexOf("val ENDPOINT_PATHS");
+    const mapText = mapAt >= 0 ? ktGen.slice(mapAt) : "";
+    const genPaths = new Map([...mapText.matchAll(/"([a-z0-9-]+)" to "([^"]+)"/g)].map((m) => [m[1], m[2]]));
+    for (const e of contract) {
+      if (genPaths.get(e.id) !== e.path) {
+        generatedFails.push(
+          `android 生成物 ENDPOINT_PATHS 缺/错端点 ${e.id}（契约 ${e.path}；生成物 ${JSON.stringify(genPaths.get(e.id) ?? null)}）`,
+        );
+      }
+    }
+    for (const id of genPaths.keys()) {
+      if (!contract.some((e) => e.id === id)) generatedFails.push(`android 生成物 ENDPOINT_PATHS 多出契约没有的端点 ${id}`);
+    }
+    if (schemaLib) generatedFails.push(...androidFieldSchemaFails(ktGen, schemaLib, schemaLib.schemaEntries(contractDoc)));
+  }
+}
+if (!schemaLib) {
+  const hasSchema =
+    events.some((e) => e?.fields !== undefined) || contract.some((e) => e?.request !== undefined || e?.response !== undefined);
+  if (hasSchema) generatedFails.push(`契约带字段 schema 但缺 ${SCHEMA_MODULE}（字段 schema 校验无从执行）`);
+} else {
+  generatedFails.push(...schemaLib.validateContractSchema(contractDoc));
+}
+fails.push(...generatedFails);
+
 const webConsumedCodes = new Set(webTexts.flatMap((t) => [...extractWebCodes(t)]));
 const androidConsumedCodes = ktTexts.length ? new Set(ktTexts.flatMap((t) => [...extractAndroidCodes(t, androidConstMap)])) : null;
 const wire = analyzeWire({

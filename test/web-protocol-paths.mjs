@@ -16,7 +16,7 @@
  *     未列白名单的 `/v1` 字面量）必红，好样本（含注释里的 `/v1/...`、白名单前缀）必绿；同时真源仍须绿。
  *   D 运行时行为：`protocol-path.js#endpointPath` 的无占位/编码/缺参/多参/未知 id（RangeError 消息点名）。
  *
- * 真源：`pi-hub-protocol/endpoints.json`（78 条，路径模板；dispatch-r12 新增 `session-inactive`）+ 生成物 `pi-hub-web/protocol.generated.js`
+ * 真源：`pi-hub-protocol/endpoints.json`（79 条，路径模板；dispatch-r12 新增 `session-inactive`，dispatch-r13 新增 `global-events`）+ 生成物 `pi-hub-web/protocol.generated.js`
  * （`ENDPOINTS` —— 两者 id 集合必须一致）。零依赖 node，不联网、不启服务。
  * 退出码：0=全过 / 1=有 FAIL。用法：node test/web-protocol-paths.mjs [--selftest]
  */
@@ -514,9 +514,38 @@ check(
   JSON.stringify(genIds) === JSON.stringify(contractIds),
   `generated=${genIds.length} contract=${contractIds.length}`,
 );
-check("A0 契约端点条数 = 78", CONTRACT.size === 78, `${CONTRACT.size}`);
+check("A0 契约端点条数 = 79", CONTRACT.size === 79, `${CONTRACT.size}`);
 const pathMismatch = contractIds.filter((id) => ENDPOINTS[id]?.path !== CONTRACT.get(id));
 check("A0 生成物 path = 契约 path（逐条）", pathMismatch.length === 0, pathMismatch.join(", "));
+
+// ---------- A2 字段 schema 生成物（dispatch-r14 P-SCHEMA） ----------
+const contractFieldEvents = contract.events.filter((e) => Array.isArray(e.fields)).map((e) => e.type).sort();
+const genEventFieldKeys = Object.keys(generated.EVENT_FIELDS ?? {}).sort();
+check(
+  "A2 生成物 EVENT_FIELDS 键集 = 契约声明 fields 的事件 type",
+  JSON.stringify(genEventFieldKeys) === JSON.stringify(contractFieldEvents) && contractFieldEvents.length === contract.events.length,
+  `generated=${genEventFieldKeys.length} contract=${contractFieldEvents.length}`,
+);
+check(
+  "A2 契约全部事件声明了 fields（含 type:string 字段）",
+  contract.events.every((e) => Array.isArray(e.fields) && e.fields.some((f) => f.name === "type" && f.type === "string")),
+  `${contractFieldEvents.length}/${contract.events.length}`,
+);
+const contractFieldEndpoints = contract.endpoints
+  .filter((e) => e.request !== undefined || e.response !== undefined)
+  .map((e) => e.id)
+  .sort();
+const genEndpointFieldKeys = Object.keys(generated.ENDPOINT_FIELDS ?? {}).sort();
+check(
+  "A2 生成物 ENDPOINT_FIELDS 键集 = 契约声明 request/response 的端点 id",
+  JSON.stringify(genEndpointFieldKeys) === JSON.stringify(contractFieldEndpoints),
+  `generated=${genEndpointFieldKeys.length} contract=${contractFieldEndpoints.length}`,
+);
+check(
+  "A2 生成物 ENDPOINT_FIELDS 含 session-inactive 的 request/response 字段（inactive 布尔）",
+  generated.ENDPOINT_FIELDS?.["session-inactive"]?.request?.some((f) => f.name === "inactive" && f.type === "boolean") === true &&
+    generated.ENDPOINT_FIELDS?.["session-inactive"]?.response?.some((f) => f.name === "inactive" && f.type === "boolean") === true,
+);
 
 const sources = collectWebSources(WEB);
 const world = { contract: CONTRACT, endpoints: ENDPOINTS, whitelist: WHITELIST, byCanonical: CONTRACT_BY_CANONICAL };
