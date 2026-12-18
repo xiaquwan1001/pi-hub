@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * 跨端行为夹具 web 侧 runner（A8）：读真源 `.pi/plans/cross-platform/fixtures/intents/*.json`，
- * 逐条喂给 `pi-hub-web` 的真实纯函数（model-view.js / fold-memory.js / workspaces.js / drawer.js /
- * state.js / model-attachments.js / selection-model.js）并比对 `expected`。
+ * 逐条喂给 `pi-hub-web` 的真实纯函数（model-view.js / fold-memory.js / workspaces.js /
+ * model-indicator.js / model-queue.js / model-attachments.js / selection-model.js）并比对 `expected`。
  *
  * 口径：
  *   - 按文件名（去掉 .json）= 域，映射见下方 DISPATCH；条目字段 `{id, input, expected}`，
@@ -25,8 +25,8 @@ import {
 } from "../../pi-hub-web/model-view.js";
 import { resolveFoldOpen } from "../../pi-hub-web/fold-memory.js";
 import { sortWorkspaceGroups } from "../../pi-hub-web/workspaces.js";
-import { groupIndicator } from "../../pi-hub-web/drawer.js";
-import { dequeuePlan } from "../../pi-hub-web/state.js";
+import { groupIndicator } from "../../pi-hub-web/model-indicator.js";
+import { dequeuePlan } from "../../pi-hub-web/model-queue.js";
 import { attachmentTapAction } from "../../pi-hub-web/model-attachments.js";
 import { sessionIdsInGroup } from "../../pi-hub-web/selection-model.js";
 
@@ -114,8 +114,16 @@ const DISPATCH = {
   // B-5：fixture 输入字段 `uri`/`hubPath` 对应 web 侧 `src`/`path`。
   "attachment-tap": (input) =>
     attachmentTapAction({ isImage: input.isImage === true, src: input.uri, path: input.hubPath }),
-  // B-6：web 侧只有 `sessionIdsInGroup` 一个纯函数（单端夹具 `sides:["web"]`）。
-  "selection": (input) => sessionIdsInGroup(input.rows, input.cwd),
+  // B-6：跨端条目 `op=select-all-targets`（全部行属当前组，web 侧按组过滤走 `sessionIdsInGroup`，
+  // 与安卓 `selectAllTargets` 的共同交集；cwd 归一化/空 id/去重差异仍走单端夹具）；
+  // 单端 web 条目 `op=session-ids-in-group`。
+  "selection": (input) => {
+    const op = input.op ?? "session-ids-in-group";
+    if (op !== "session-ids-in-group" && op !== "select-all-targets") {
+      throw new Error(`web selection 无 op ${op}`);
+    }
+    return sessionIdsInGroup(input.rows, input.cwd);
+  },
   // B-7：单端夹具（几何口径与安卓 touchMenuPlacement 不同源，见 INTENT-B B-7 备注）。
   "menu-placement": (input) => menuPlacement(input.anchorRect, input.menuSize, input.viewport, input.gap ?? 10),
 };

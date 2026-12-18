@@ -77,7 +77,7 @@ if (SELFTEST) {
         "function rowActive(row) {\n  return rowIsBusy(row) || liveLivenessOf(row) === \"active\";\n}",
         "function rowActive(row) {\n  return Boolean(row?.live) || rowIsBusy(row);\n}",
       ),
-    "drawer.js",
+    "model-indicator.js",
   );
   // ⑧ §1.2c 阴控 ②：绿点优先级压过活跃（旧「绿点表示活跃」形状）⇒ 组头指示器断言必红
   bad += run(
@@ -87,7 +87,7 @@ if (SELFTEST) {
         '  if (groupHasActive(group, ctx)) return "streaming";\n  if (groupHasUnread(group, ctx)) return "unread";',
         '  if (groupHasUnread(group, ctx)) return "unread";\n  if (groupHasActive(group, ctx)) return "streaming";',
       ),
-    "drawer.js",
+    "model-indicator.js",
   );
   // ⑧ 阴控 ③（用户 2026-12-17 追加）：会话行复活 leading .session-mark（前置转圈/缩进回归）⇒ 断言必红
   bad += run(

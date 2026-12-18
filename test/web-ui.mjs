@@ -29,6 +29,10 @@ const MODEL_LAYER_FILES = [
   // 落模型层叶子，渲染层（attachments.js / dialogs.js）只调用。同样追加在末尾。
   "web/model-attachments.js",
   "web/model-hotkeys.js",
+  // platform-intent-r1 PLAN-IMPL4 A14 存量抽离：组头指示器（groupIndicator/groupHas*）与队列取回
+  // （dequeuePlan/队列帧/附件尾注）落模型层叶子，渲染层（drawer.js/state.js）只调用。同样追加在末尾。
+  "web/model-indicator.js",
+  "web/model-queue.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
@@ -1022,18 +1026,18 @@ if (process.argv.includes("--selftest")) {
   // ③ 折叠组活跃标识
   check(
     "组头 .group-live 状态槽位（纯判据 groupIndicator：活性→蓝转圈 / 未读→绿点 / 空槽）",
-    app.includes("function groupHasActive(group") &&
-      app.includes("function groupIndicator(group") &&
+    read("web/model-indicator.js").includes("function groupHasActive(group") &&
+      read("web/model-indicator.js").includes("function groupIndicator(group") &&
       app.includes('activeDot.className =') &&
       app.includes('indicator === "streaming" ? " streaming"') &&
       app.includes('indicator === "unread" ? " unread" : ""') &&
       /[^.]\.group-title \.group-live\s*\{/.test(css),
   );
-  check("活跃判据覆盖 streaming/active（待唤醒 parked 不算活跃，安卓 A3 同口径）", /rowIsBusy\(row\) \|\| liveLivenessOf\(row\) === "active"/.test(app) && app.includes("(row?.id === sessionId && streaming) || rowActive(row)"));
+  check("活跃判据覆盖 streaming/active（待唤醒 parked 不算活跃，安卓 A3 同口径）", /rowIsBusy\(row\) \|\| liveLivenessOf\(row\) === "active"/.test(read("web/model-indicator.js")) && read("web/model-indicator.js").includes("(row?.id === sessionId && streaming) || rowActive(row)"));
   check(
     "组头活跃判据还包括首屏窗口外的 live 活跃会话（state.liveSessions.some + /v1/sessions?live=1 清单）",
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
-      app.includes("liveSessions.some("),
+      read("web/model-indicator.js").includes("liveSessions.some("),
   );
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
@@ -4299,6 +4303,7 @@ if (process.argv.includes("--selftest")) {
 // 判据面：源文本接受任一实现（`--selftest` 把三种旧形状换回来各跑一遍，必红）。
 const W4_BASE = {
   state: read("web/state.js"),
+  modelQueue: read("web/model-queue.js"),
   composer: read("web/composer.js"),
   app: read("web/app.js"),
   html,
@@ -4312,11 +4317,11 @@ const w4Between = (text, open, close) => {
 };
 /**
  * W4 断言面（接受任意一份源文本）。
- * @param {{state:string, composer:string, app:string, html:string, css:string}} src
+ * @param {{state:string, modelQueue:string, composer:string, app:string, html:string, css:string}} src
  * @returns {Array<{name:string, ok:boolean, detail:string}>}
  */
 function w4Checks(src) {
-  const { state: stateSrc, composer: composerSrc, app: appSrc, html: htmlSrc, css: cssSrc } = src;
+  const { state: stateSrc, modelQueue: modelQueueSrc, composer: composerSrc, app: appSrc, html: htmlSrc, css: cssSrc } = src;
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const dequeueBody = w4Between(stateSrc, "export async function dequeueAll()", "\n}\n");
@@ -4364,8 +4369,8 @@ function w4Checks(src) {
   );
   check(
     "W4 草稿前置拼接（不覆盖）：空行连接 [queued, draft] + dequeueAll 写 plan.text",
-    stateSrc.includes('const queued = rows.map((row) => row.text).join("\\n\\n");') &&
-      stateSrc.includes('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");') &&
+    modelQueueSrc.includes('const queued = rows.map((row) => row.text).join("\\n\\n");') &&
+      modelQueueSrc.includes('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");') &&
       dequeueBody.includes('dequeuePlan(data, input?.value ?? ""') &&
       dequeueBody.includes("input.value = plan.text") &&
       !/input\.value\s*=\s*[^;]*(?:queued|rows)/.test(dequeueBody),
@@ -4398,6 +4403,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       label: "b) 草稿被覆盖而不是前置拼接",
+      field: "modelQueue",
       needle: "草稿前置拼接",
       mutate: (text) => text.replace('const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");', "const text = draft;"),
     },
@@ -4408,9 +4414,10 @@ if (process.argv.includes("--selftest")) {
     },
   ];
   for (const control of controls) {
-    const mutated = control.mutate(W4_BASE.state);
-    const applied = mutated !== W4_BASE.state;
-    const results = w4Checks({ ...W4_BASE, state: mutated });
+    const field = control.field ?? "state";
+    const mutated = control.mutate(W4_BASE[field]);
+    const applied = mutated !== W4_BASE[field];
+    const results = w4Checks({ ...W4_BASE, [field]: mutated });
     const target = results.find((result) => result.name.includes(control.needle));
     const red = Boolean(target && !target.ok);
     if (!applied || !red) failures++;
@@ -4795,7 +4802,7 @@ if (process.argv.includes("--selftest")) {
 
 // ---------- W2（dispatch-r12 §1.2c/§1.2d/§1.2e）：web 细调 + 状态展示统一 + 行内编辑 ----------
 function r12w2Checks(src) {
-  const { html: h, css: c, drawer: drawerSrc, liveStatus, modelStatus: statusSrc, dialogs: dialogsSrc, inlineEdit, rewind, composer: composerSrc, messages: messagesSrc, sessions: sessionsSrc } = src;
+  const { html: h, css: c, drawer: drawerSrc, modelIndicator: indicatorSrc, liveStatus, modelStatus: statusSrc, dialogs: dialogsSrc, inlineEdit, rewind, composer: composerSrc, messages: messagesSrc, sessions: sessionsSrc } = src;
   const results = [];
   const sink = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const head = regionOf(h, '<div class="drawer-head">', '<div id="global-settings"');
@@ -4866,12 +4873,12 @@ function r12w2Checks(src) {
   );
   sink(
     "§1.2c 组头指示器优先级：active 压过 unread；parked/inactive 不算活跃（drawer.groupIndicator + 安卓同口径）",
-    /export function groupIndicator\(/.test(drawerSrc) &&
-      /if \(groupHasActive\(group, ctx\)\) return "streaming";/.test(drawerSrc) &&
-      /groupHasUnread\(group, \{ readAtMs, currentId \}\)/.test(drawerSrc) &&
-      /return "unread";/.test(drawerSrc) &&
-      /liveLivenessOf\(row\) === "active"/.test(drawerSrc) &&
-      !/Boolean\(row\.live\) \|\| row\.lastStatus/.test(drawerSrc) &&
+    /export function groupIndicator\(/.test(indicatorSrc) &&
+      /if \(groupHasActive\(group, ctx\)\) return "streaming";/.test(indicatorSrc) &&
+      /groupHasUnread\(group, \{ readAtMs, currentId \}\)/.test(indicatorSrc) &&
+      /return "unread";/.test(indicatorSrc) &&
+      /liveLivenessOf\(row\) === "active"/.test(indicatorSrc) &&
+      !/Boolean\(row\.live\) \|\| row\.lastStatus/.test(indicatorSrc) &&
       /groupIndicator\(group, state\)/.test(drawerSrc) &&
       /applyGroupIndicator\(/.test(liveStatus),
   );
@@ -4938,6 +4945,7 @@ const R12W2_BASE = {
   css,
   net: read("web/net.js"),
   drawer: read("web/drawer.js"),
+  modelIndicator: read("web/model-indicator.js"),
   liveStatus: read("web/live-status.js"),
   modelStatus: read("web/model-status.js"),
   dialogs: read("web/dialogs.js"),

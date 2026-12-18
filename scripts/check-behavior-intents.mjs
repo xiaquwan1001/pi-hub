@@ -8,20 +8,25 @@
  * `scripts/lib/intent-table.mjs`，不与 A 共用同一张表），把防吹牛守则 G1/G2/G4/G5 落成可机检判据。
  *
  * 判据（对应 DRAFT-ACCEPTANCE A11/A12/A14/A15）：
- *   A11 **标记/落点窗口接线**：B 行每端落点 `path:行号` 的 ±25 行窗口内必须出现该行声明的
+ *   A11 **标记/落点窗口接线 + 定义侧硬化**：B 行每端落点 `path:行号` 的 ±25 行窗口内必须出现该行声明的
  *       纯函数/动作调用，且**按 (落点, 侧, 函数名) 逐函数断言**：一行声明多个函数时，每个函数都必须
  *       在该侧某个落点窗口内出现调用（同窗保留别的声明函数但删掉本个调用 ⇒ 必红，P2-2/N13）；
  *       源码里出现 `intent:B-<n>` 标记时同样断言其窗口出现该端声明调用（防只插标记不接线）。
- *       声明函数按「定义所在侧」归类（android `.kt` 的 `fun` / web `.js` 的 `function`），纯函数列里
- *       非函数定义的反引号词（如 B-8 的输出枚举值 `search`/`null`）不当作函数声明。
+ *       **声明以 INTENT-B 纯函数格为真源**：格内反引号函数名后紧跟的括号注解（`（web …）`/`（android …）`）
+ *       给出该函数所属端，每个声明函数都必须在该端源码里找到真实定义（剥注释后 `.kt` 的 `fun <name>(` /
+ *       `.js` 的 `function <name>(`），定义被删或只留在注释里 ⇒ `A11-no-definition` 必红（不再像旧版从
+ *       源码反扫定义集，删了定义就静默从声明集消失）；无括号注解的旧行按「哪端有定义归哪端」，两端都
+ *       找不到同样 `A11-no-definition` 必红。括号注解内的反引号词（如 B-8 的输出枚举值 `search`/`null`）
+ *       不是函数声明。
  *   A12 **交互入口白名单基线（warn-only）**：输出 A/B 表 id 数与两端交互入口锚点计数报告，不阻断。
  *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
  *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
  *       2026-12-18 实测存量 6 条（drawer.js#groupIndicator、state.js#dequeuePlan、Attachments.kt#
  *       attachmentTapAction/pendingAttachmentTap/messageAttachmentTap、Ui.kt#workspaceHeaderIndicator）
- *       登记在 A14_LEGACY_BASELINE（只减不增）；新增同名定义即红。PLAN-IMPL2 ABS lane 抽离的 4 个
- *       纯函数都落在非渲染层（web `model-attachments.js`/`model-hotkeys.js`、android `Selection.kt`/
- *       `MenuPlacement.kt`），未动这 6 条存量 ⇒ 基线仍 6 条不减不增。
+ *       已由 PLAN-IMPL4 EXTRACT lane 全部抽到 L1 纯模块（web `model-indicator.js`/`model-queue.js`、
+ *       android `AttachmentIntent.kt`/`WorkspaceHeader.kt`），`A14_LEGACY_BASELINE` 清空为 0 条；
+ *       PLAN-IMPL2 ABS lane 抽离的 4 个纯函数（`model-attachments.js`/`model-hotkeys.js`、
+ *       `Selection.kt`/`MenuPlacement.kt`）也一直落在非渲染层。新增同名定义即红（只减不增）。
  *   A15 **「不做」格**：A/B 表的「不做」格必须带原因 + `YYYY-MM-DD` 日期，且该端源码扫到 `intent:<id>`
  *       标记即红。A 级旧表只读不改（冻结），只校验不做格与「表内不得出现 B- 行」。
  *
@@ -33,9 +38,10 @@
  * 退出码：0 = 全跑且 PASS ／ 1 = 有 FAIL ／ 77 = 环境前提缺失（android/web 源码/表缺席 → SKIP 不是 PASS）／
  *   2 = 用法错。
  *
- * `--selftest`：`mktemp -d` 合成树上跑 6 组坏样本（A11 少调用 / A11 同窗留另一声明函数但删本个调用 /
- *   A14 渲染层同名定义 / A15 不做格缺原因日期 / A15 不做端出现标记 / 未抽象标记）+ 3 组好样本
- *   （干净样本 + 同窗多个声明函数均接线 + 注释里的伪 fun/function 定义不误判）。
+ * `--selftest`：`mktemp -d` 合成树上跑坏样本（A11 少调用 / A11 同窗留另一声明函数但删本个调用 /
+ *   A11 声明函数定义被删 / 定义被改成注释 / A14 渲染层同名定义 / A15 不做格缺原因日期 / A15 不做端出现标记 /
+ *   未抽象标记）+ 好样本（干净样本 + 同窗多个声明函数均接线 + 注释里的伪 fun/function 定义不误判 +
+ *   带端注解的声明两侧定义齐全）。
  *
  * 用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--selftest]
  */
@@ -65,15 +71,12 @@ const B_REL = path.join(".pi", "plans", "platform-intent-r1", "INTENT-B.md");
 const ANDROID_REL = path.join("pi-hub-android", "app", "src", "main", "java", "dev", "pi", "hub");
 const WEB_REL = "pi-hub-web";
 
-/** A14 存量基线（2026-12-18 实测；只减不增，新增同名定义即红）。 */
-export const A14_LEGACY_BASELINE = [
-  { file: "pi-hub-web/drawer.js", name: "groupIndicator", date: "2026-12-18", reason: "存量渲染层同名定义（B-3 组头状态），待抽 L1" },
-  { file: "pi-hub-web/state.js", name: "dequeuePlan", date: "2026-12-18", reason: "存量 DOM 底座文件同名定义（B-4 排队取回），待抽 L1" },
-  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "attachmentTapAction", date: "2026-12-18", reason: "存量 Compose 文件同名定义（B-5 附件点击），待抽 L1" },
-  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "pendingAttachmentTap", date: "2026-12-18", reason: "B-5 附件点击包装纯函数，存量在 Compose 文件" },
-  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "messageAttachmentTap", date: "2026-12-18", reason: "B-5 附件点击包装纯函数，存量在 Compose 文件" },
-  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt", name: "workspaceHeaderIndicator", date: "2026-12-18", reason: "存量 Compose 文件同名定义（B-3 组头状态），待抽 L1" },
-];
+/**
+ * A14 存量基线（2026-12-18 实测；只减不增，新增同名定义即红）。
+ * PLAN-IMPL4 EXTRACT lane（2026-12-18）把原 6 条全部抽到 L1 纯模块后清空：再出现任何渲染层同名定义
+ * 都由 A14-render-defines-pure 直接判红，没有存量豁免。
+ */
+export const A14_LEGACY_BASELINE = [];
 
 const escapeRe = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const relOf = (root, file) => path.relative(root, file).split(path.sep).join("/");
@@ -129,6 +132,74 @@ function stripComments(text) {
 }
 /** 取单元格原始 Markdown（保留反引号；plain 版会把反引号剥掉导致函数名提取为空）。 */
 const rawCell = (row, role) => row.raw?.[role] ?? row[role];
+
+/** 取紧跟在（已闭合）反引号后面的括号注解原文；没有括号注解返回 null。 */
+function annotationAfter(rest) {
+  const openMatch = /^\s*([（(])/.exec(rest);
+  if (!openMatch) return null;
+  const open = openMatch[1];
+  const close = open === "（" ? "）" : ")";
+  let depth = 0;
+  let i = openMatch[0].length - 1;
+  const start = i + 1;
+  while (i < rest.length) {
+    const ch = rest[i];
+    if (ch === "`") {
+      const end = rest.indexOf("`", i + 1);
+      if (end < 0) return null;
+      i = end + 1;
+      continue;
+    }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return rest.slice(start, i);
+    }
+    i += 1;
+  }
+  return null;
+}
+
+/**
+ * 解析纯函数格里的函数声明（真源 = INTENT-B 表）。
+ * 只认括号深度 0 的反引号纯标识符：紧跟的括号注解里出现 web / android 即归该端（可多端，如 B-4/B-5 的同一函数两端同源）；
+ * 括号注解内部的词（如 B-8 的输出枚举值 `search`/`null`）不算函数声明；无括号注解的旧行 sides 为空，由定义反扫归类。
+ */
+export function parseDeclaredFunctions(pureCell) {
+  const cell = String(pureCell ?? "");
+  const raw = [];
+  let depth = 0;
+  let i = 0;
+  while (i < cell.length) {
+    const ch = cell[i];
+    if (ch === "`") {
+      const end = cell.indexOf("`", i + 1);
+      if (end < 0) break;
+      const token = cell.slice(i + 1, end).trim();
+      if (depth === 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) {
+        const annotation = annotationAfter(cell.slice(end + 1));
+        const sides = [];
+        if (annotation) {
+          if (/\bandroid\b/i.test(annotation)) sides.push("android");
+          if (/\bweb\b/i.test(annotation)) sides.push("web");
+        }
+        raw.push({ name: token, sides });
+      }
+      i = end + 1;
+      continue;
+    }
+    if (ch === "（" || ch === "(") depth += 1;
+    else if (ch === "）" || ch === ")") depth = Math.max(0, depth - 1);
+    i += 1;
+  }
+  const byName = new Map();
+  for (const item of raw) {
+    const prev = byName.get(item.name);
+    if (!prev) byName.set(item.name, { name: item.name, sides: [...item.sides] });
+    else for (const side of item.sides) if (!prev.sides.includes(side)) prev.sides.push(side);
+  }
+  return [...byName.values()];
+}
 
 function listFiles(dir, exts) {
   if (!fs.existsSync(dir)) return [];
@@ -264,12 +335,38 @@ export function runCheck(root) {
     }
   }
   const declaredBySideOf = (pureCell) => {
-    const all = backtickedIdentifiers(pureCell);
-    return {
-      all,
-      android: all.filter((name) => definedBySide.android.has(name)),
-      web: all.filter((name) => definedBySide.web.has(name)),
-    };
+    const specs = parseDeclaredFunctions(pureCell);
+    const bySide = { android: [], web: [] };
+    for (const spec of specs) {
+      const sides = spec.sides.length
+        ? spec.sides
+        : ["android", "web"].filter((side) => definedBySide[side].has(spec.name));
+      for (const side of sides) if (!bySide[side].includes(spec.name)) bySide[side].push(spec.name);
+    }
+    return { all: specs.map((spec) => spec.name), specs, android: bySide.android, web: bySide.web };
+  };
+  // A11 定义侧硬化：表的声明是真源，每个声明函数必须在所属端源码里找得到真实定义（剥注释后）。
+  const checkDeclaredDefinitions = (row, declaredBySide) => {
+    for (const spec of declaredBySide.specs) {
+      if (spec.sides.length) {
+        for (const side of spec.sides) {
+          if (!sideExists[side]) continue;
+          if (!definedBySide[side].has(spec.name)) {
+            addFail(
+              "A11-no-definition",
+              `${row.id} ${side} 声明函数 ${spec.name} 在 ${side} 源码里找不到真实定义（定义被删或只留在注释里；声明以 INTENT-B 为真源）`,
+            );
+          }
+        }
+      } else if (sideExists.android && sideExists.web) {
+        if (!definedBySide.android.has(spec.name) && !definedBySide.web.has(spec.name)) {
+          addFail(
+            "A11-no-definition",
+            `${row.id} 声明函数 ${spec.name} 在 android/web 源码里都找不到真实定义（定义被删或只留在注释里；声明以 INTENT-B 为真源）`,
+          );
+        }
+      }
+    }
   };
 
   // ---- A15：不做格（A 表 + B 表） ----
@@ -283,6 +380,7 @@ export function runCheck(root) {
   // ---- A11：落点窗口 + B 标记窗口须出现声明纯函数/动作调用（按 (落点, 侧, 函数名) 逐函数断言） ----
   for (const row of bTable.rows) {
     const declaredBySide = declaredBySideOf(rawCell(row, "pure"));
+    checkDeclaredDefinitions(row, declaredBySide);
     for (const side of ["android", "web"]) {
       const cell = rawCell(row, side);
       if (!declaresImpl(cell)) continue; // 不做格（A15 已判）
@@ -489,7 +587,7 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
 const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
 const patchCell = (rows, id, sideIndex, value) => rows.map((cells) => (cells[0] === `\`${id}\`` ? cells.map((cell, index) => (index === sideIndex ? value : cell)) : cells));
 
-/** 6 组坏样本必红 + 3 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关 + P2-N4 注释不误判）。 */
+/** 8 组坏样本必红 + 4 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关 + P2-N4 注释不误判 + A11 定义侧硬化）。 */
 export function selftestCases() {
   const uiNoCall = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = true\n}\n";
   // P2-2：同窗两个声明函数（均定义在 android 侧），用于「删单个调用必红」阴控。
@@ -508,6 +606,21 @@ export function selftestCases() {
   const multiDeclDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n" } };
   const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
   const multiDeclBadUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = false\n}\n";
+  // A11 定义侧硬化：带端注解的声明行（真源 = B 表），android 侧两个声明函数。
+  const hintedDeclRow = [
+    "`B-4`",
+    "定义侧硬化样本",
+    "点击",
+    "`resolveFoldOpen`（web `pi-hub-web/fold-memory.js:1`）；`resolveGroupExpanded`（android `pi-hub-android/app/src/main/java/dev/pi/hub/ProcessExpand.kt:1`）、`resolveFoldState`（android 同文件 `:2`）",
+    "动作",
+    "结果",
+    "待建",
+    "`pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt:4`",
+    "`pi-hub-web/process-group.js:2`",
+    "夹具定义侧硬化行",
+  ];
+  const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
+  const hintedDeclBothDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n", "Ui.kt": hintedDeclUi } };
   return [
     {
       name: "good",
@@ -550,12 +663,46 @@ export function selftestCases() {
       expectCode: "A11-missing-call",
     },
     {
+      name: "good-declared-definitions-present",
+      why: "带端注解的声明函数在各自端都有真实定义且落点窗内有调用 ⇒ 定义侧硬化绿",
+      bRows: withRow(hintedDeclRow),
+      files: hintedDeclBothDefs,
+      expectRc: 0,
+      expectCode: null,
+    },
+    {
       name: "bad-A11-missing-one-of-declared",
       why: "同窗仍留 resolveGroupExpanded 但删掉 resolveFoldState 调用 ⇒ 逐函数断言必红（P2-2/N13）",
       bRows: withRow(multiDeclRow),
       files: { android: { ...multiDeclDefs.android, "Ui.kt": multiDeclBadUi } },
       expectRc: 1,
       expectCode: "A11-missing-call",
+    },
+    {
+      name: "bad-A11-definition-deleted",
+      why: "同侧保留 resolveFoldState 定义与两个调用，但删掉 resolveGroupExpanded 的 fun 定义 ⇒ A11 定义侧硬化必红（不再静默从声明集剔除）",
+      bRows: withRow(hintedDeclRow),
+      files: {
+        android: {
+          "ProcessExpand.kt": "internal fun resolveFoldState() = false\n",
+          "Ui.kt": hintedDeclUi,
+        },
+      },
+      expectRc: 1,
+      expectCode: "A11-no-definition",
+    },
+    {
+      name: "bad-A11-definition-commented-out",
+      why: "resolveGroupExpanded 的 fun 定义被改成行注释（只剩注释文字）⇒ 剥注释后找不到真实定义 ⇒ A11-no-definition 必红",
+      bRows: withRow(hintedDeclRow),
+      files: {
+        android: {
+          "ProcessExpand.kt": "// internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n",
+          "Ui.kt": hintedDeclUi,
+        },
+      },
+      expectRc: 1,
+      expectCode: "A11-no-definition",
     },
     {
       name: "bad-A14-render-defines-pure",

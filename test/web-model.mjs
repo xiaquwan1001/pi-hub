@@ -2497,9 +2497,9 @@ function w4DequeueChecks(impl, normalize, rows, count, report) {
 }
 w4DequeueChecks(dequeuePlan, normalizeQueueFrame, queueRows, queueCount, check);
 
-// 阴性控制（`--selftest`）：把 `dequeuePlan` 改回「草稿被覆盖」的旧形状（拷一份 web/state.js 改完再跑同一份断言）⇒ 必红。
+// 阴性控制（`--selftest`）：把 `dequeuePlan` 改回「草稿被覆盖」的旧形状（拷一份 web/model-queue.js 改完再跑同一份断言）⇒ 必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "state.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
   const needle = 'const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");';
   const mutated = src.replace(needle, "const text = draft || queued;");
   if (mutated === src) {
@@ -2508,7 +2508,7 @@ if (SELFTEST) {
   } else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "w4-dequeue-"));
     stageEndpointDeps(dir);
-    const file = path.join(dir, "state.bad.mjs");
+    const file = path.join(dir, "model-queue.bad.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
     const red = [];
@@ -2721,26 +2721,26 @@ if (SELFTEST) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const stateSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "state.js"), "utf8");
-  const mutState = stateSrc.replace("const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };");
-  if (mutState === stateSrc) {
+  const queueSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
+  const mutQueue = queueSrc.replace("const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };");
+  if (mutQueue === queueSrc) {
     failures++;
     console.log("FAIL SELFTEST 未能替换 dequeuePlan 的附件剥离（源码形状变了？）");
   } else {
     const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-q-"));
     try {
       stageEndpointDeps(dir2);
-      const file = path.join(dir2, "state.bad.mjs");
-      fs.writeFileSync(file, mutState);
+      const file = path.join(dir2, "model-queue.bad.mjs");
+      fs.writeFileSync(file, mutQueue);
       const mod = await import(pathToFileURL(file).href);
       const red = [];
       qRestoreChecks({
         strip: mod.stripQueuedAttachments,
         plan: mod.dequeuePlan,
-        record: mod.recordQueuedAttachments,
-        snapshot: mod.queuedAttachmentSnapshot,
-        drop: mod.dropQueuedAttachments,
-        state: mod.state,
+        record: recordQueuedAttachments,
+        snapshot: queuedAttachmentSnapshot,
+        drop: dropQueuedAttachments,
+        state: stateMod,
       }, (name, ok) => { if (!ok) red.push(name); });
       const ok = red.some((name) => name.includes("文本回输入框且剥掉"));
       if (!ok) failures++;

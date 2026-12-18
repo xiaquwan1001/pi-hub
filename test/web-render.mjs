@@ -4972,7 +4972,7 @@ const Q_NO_RESTORE_ROOT = SELFTEST
   ? doctoredWebRootMutate("state.js", (src) => src.replaceAll("restoreRestoredAttachments(plan);", "/* 阴性控制：不回填附件 */"), "去掉附件回填")
   : null;
 const Q_NO_STRIP_ROOT = SELFTEST
-  ? doctoredWebRoot("state.js", "const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };")
+  ? doctoredWebRoot("model-queue.js", "const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };")
   : null;
 
 // 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。

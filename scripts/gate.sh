@@ -10,7 +10,7 @@
 #   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明）
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
-#   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 17 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
+#   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
 #   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server --root <suite>（A7 server 侧：child_process spawn/execFile + process.platform 白名单；+ --selftest）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
@@ -178,7 +178,7 @@ case "$MODE" in
     # 意图抽象（client-intent-r1 L2）：真源 .pi/plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
-    # A6（platform-intent-r1）：web 模型层 17 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
+    # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线（warn-only）+ A14 渲染层禁同名
