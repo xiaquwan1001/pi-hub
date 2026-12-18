@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.60.1 — 2026-12-18（仅测试修正：`status` 上限断言兼容默认 0=不限）
+
+> dispatch-r15 把 `DEFAULT_MAX_LIVE` 改成 0（不限）后，`src/cli/shared.mjs` 的 `status` 在无配置时打印
+> `上限  不限（来源 default）`，但 `test/cli-serve.mjs` 的断言仍只认 `\d+ live` ⇒ GitHub CI（无 `PI_HUB_MAX_LIVE` /
+> 无本机 `settings.json`）在 r15 与其后发布的 v0.60.0 上红在 `cli-serve`，`npm pack + release` job 被 skip。
+> 本版**只改 `test/cli-serve.mjs` 一处断言**（兼容 `不限` 与 `N live` 两种输出），**零产品逻辑/零运行时行为变更**；
+> npm 包 `files` 不含 `test/`，v0.60.0 已发布内容不受影响。v0.60.0 的 tag 与其红 run 保留为历史（tag 不移动）。
+
 ## v0.60.0 — 2026-12-18（dispatch-r15 + dispatch-r16：协议门/错误码补齐 + 上限口径不限 + 客户端 i18n/子代理视图配套；协议包 1.9.0）
 
 > 计划/复核：容器仓 `.pi/plans/dispatch-r15/`（四子仓总门 50 PASS / 0 FAIL / rc=0，独立复核 PASS-WITH-NOTES）与
