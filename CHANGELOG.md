@@ -28,6 +28,18 @@
 - **协议（pi-hub-protocol）**：`boot_config_invalid` 改 `status: "legacy"`（不删，避免 diff 门判 breaking），
   `node bin/gen.mjs --write` 同步 web/android 生成物与两份 lock。
 
+## v0.63.0 — 2026-12-18（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`；保留 `POST /v1/sessions {boot:true}`）
+
+> 计划：`.pi/plans/boot-slim-b4/PLAN.md`；复核：独立 reviewer **PASS-WITH-NOTES**（0 P0 / 1 P1 / 3 P2；P1+P2 已修）。
+> 依赖 pin：`pi-hub-protocol ^1.10.1` / `pi-hub-web 0.61.2`；矩阵行 `0.63.0 / 0.61.2 / 0.52.1`。
+
+- **删除**：`src/boot.mjs`、`src/cli/boot.mjs`、`src/desktop-gate.mjs`、`src/boot-cost.mjs`（`costFromSessionFile`/`costTodayByCwd` 并入 `src/usage.mjs`，行为逐行一致）、
+  4 个 `systemd/pi-hub-boot*.{service,timer}.in` 模板、`install --boot` 与 boot timer 安装/enable/替换逻辑、`boot` 内部 CLI 子命令、
+  `test/{boot,boot-flag(旧),boot-schedule,boot-quota,desktop-gate}.mjs`；README/docs 改为「历史变迁」说明。
+- **保留**（pi-taskboard 启动器依赖）：`POST /v1/sessions` 的 `boot:true` 与子进程 `PI_HUB_BOOT=1` 透传（`test/boot-flag.mjs` 裁剪版重新覆盖 registry 透传 / 只认布尔 true / 静态接线，并接入 `scripts/gate.sh --fast`）；`uninstall` 仍保留 `boot-sessions.json`（`test/install.mjs` 补断言）。
+- **协议**：`boot_config_invalid` 标 `legacy`（`pi-hub-protocol@1.10.1`，不删错误码、不判 breaking）。
+- **复核 P2**：README 部署表被 blockquote 切断已修（移到表后）；`workspace-inactive.mjs` 注释残句修顺。
+
 ## v0.62.0 — 2026-12-18（automation-boundaries-r1 + boot 注入单通道收敛；协议包 1.10.0）
 
 > 计划与复核：套件根 `.pi/plans/automation-boundaries-r1/`（HUB-REPORT）与 `.pi/plans/boot-inbox-converge/`（REVIEW）。
