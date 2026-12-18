@@ -1768,6 +1768,56 @@ const SCENARIO_H_LIVE_NEAR = `(async () => {
   } catch (e) { return { __h: "liveNear", thrown: String((e && e.stack) || e) }; }
 })()`;
 
+
+/**
+ * 场景 H-S8（web-scroll-up-snapback-r1，用户 2026-12-18 23:5x 报）：
+ * 过程组展开 + 正在产出新行时，用户分步上翻（每步 30px < 下一帧新行增长），每步后紧跟一次 `thinking_delta`。
+ * 旧行为：阅读锚 `held` 不记 scrollTop，用户上翻量 Δ 被下一次写入当成内容漂移 `scrollTop += Δ` 拉回；
+ * 判据：`scrollTop` 每次写入后不得比用户落点更大（pullBack ≤ 1px），`pinned` 全程 false、过程组展开。
+ */
+const SCENARIO_H_UP_STEPS = `(async () => {
+  try {
+  const { app, state, box } = window.__hl;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const ev = (type, extra) => ({ type, turnIndex: 9, messageIndex: 0, ...extra });
+  window.__hlReset();
+  await wait(120);
+  box.scrollTop -= 300; // 用户上翻失跟
+  await wait(150);
+  const pinnedAfterUp = state.pinned;
+  app.handleEvent(ev("assistant_start"));
+  await wait(150);
+  for (let i = 0; i < 2; i += 1) {
+    app.handleEvent(ev("thinking_delta", { blockIndex: 0, delta: "前置过程内容。" + "过程内容要够长才能把组撑高。".repeat(20) }));
+    await wait(170);
+  }
+  const group = document.querySelector("#messages .process-group");
+  const steps = [];
+  for (let k = 0; k < 5; k += 1) {
+    box.scrollTop -= 30; // 用户分步上翻 30px（小于下一帧新行增长）
+    await wait(120);
+    const afterUser = Math.round(box.scrollTop);
+    app.handleEvent(ev("thinking_delta", { blockIndex: 0, delta: "增量内容。" + "过程内容要够长才能把组撑高。".repeat(12) }));
+    await wait(170);
+    const afterWrite = Math.round(box.scrollTop);
+    steps.push({ afterUser, afterWrite, pullBack: afterWrite - afterUser });
+  }
+  const groupOpenDuring = group ? group.open : null;
+  const pinnedDuring = state.pinned;
+  // 收口本轮（否则 state.streaming 残留会影响后续场景 I/J 的自动开合口径）
+  app.handleEvent(ev("settled"));
+  await wait(160);
+  return {
+    __h: "u3",
+    pinnedAfterUp,
+    pinned: pinnedDuring,
+    groupOpen: groupOpenDuring,
+    steps,
+    maxPullBack: Math.max(...steps.map((s) => s.pullBack)),
+  };
+  } catch (e) { return { __h: "u3", thrown: String((e && e.stack) || e) }; }
+})()`;
+
 /** 场景 H 的步骤序列（默认 run 与 `--selftest` 的阴性控制共用）：先把视口从场景 G 的窄屏切回宽屏。 */
 const H_STEPS = [
   { viewport: { width: 1280, height: 800 } },
@@ -1782,6 +1832,8 @@ const H_STEPS = [
   SCENARIO_H_LIVE_UP,
   SCENARIO_H_LIVE_DOWN,
   SCENARIO_H_LIVE_NEAR,
+  // web-scroll-up-snapback-r1 S8：过程组展开 + 分步上翻 30px 与流式写入交替（旧行为会被逐次拉回 30px）
+  SCENARIO_H_UP_STEPS,
   // S5 的 scrollTop 写入 spy 会把元素实例上的 accessor 换掉（合成 pointer capture 之后
   // 驱动对后续 evaluate 会报 unknown error）⇒ 放在最后一步。
   SCENARIO_H_MUTEX,
@@ -1885,6 +1937,15 @@ function anchorChecks(obs) {
       && Array.isArray(liveNear?.pins) && liveNear.pins.every((pinned) => pinned === false)
       && liveNear?.bottomGap > 32,
     err(liveNear) || `thrown=${liveNear?.thrown ?? ""} gap=${liveNear?.gapAfterUp}px pinned=${liveNear?.pinnedAfterUp}->${liveNear?.pinnedAfterPassive} scrollTop=[${liveNear?.tops}] pins=[${liveNear?.pins}] 距底=${liveNear?.bottomGap}px`,
+  );
+  const u3 = by("u3");
+  add(
+    "场景 H（S8，上翻不被流式写入逐次拉回）：过程组展开 + 5 步上翻 30px 与写入交替 ⇒ pullBack ≤ 1px、pinned 全程 false",
+    u3?.pinnedAfterUp === false && u3?.pinned === false && u3?.groupOpen === true
+      && Array.isArray(u3?.steps) && u3.steps.length === 5
+      && u3.steps.every((st) => st.pullBack <= 1)
+      && u3?.maxPullBack <= 1,
+    err(u3) || `thrown=${u3?.thrown ?? ""} groupOpen=${u3?.groupOpen} pinned=${u3?.pinnedAfterUp}->${u3?.pinned} maxPullBack=${u3?.maxPullBack} steps=${JSON.stringify(u3?.steps ?? [])}`,
   );
   add(
     "场景 H（S6）：既有 prepend 锚定不回归（按 entryId 恢复，漂移 ≤ 2px）",
@@ -5071,6 +5132,10 @@ const Q_NO_STRIP_ROOT = SELFTEST
 const NO_RESTORE_ROOT = SELFTEST
   ? doctoredWebRoot("scroll-anchor.js", "  box.scrollTop += drift;", "  /* 阴性控制 a：去掉 R1 的 Restore */")
   : null;
+// web-scroll-up-snapback-r1 S8 阴性控制：去掉「用户滚动 ⇒ rebase」⇒ 上翻量被下一次写入当漂移拉回 ⇒ S8 必红。
+const U3_NO_REBASE_ROOT = SELFTEST
+  ? doctoredWebRoot("scroll-anchor.js", "const SCROLL_REBASE_PX = 2;", "const SCROLL_REBASE_PX = 1e9; // 阴性控制：用户滚动不 rebase")
+  : null;
 const NO_COMPENSATION_ROOT = SELFTEST
   ? doctoredWebRoot("scroll-anchor.js", "    wrote = scrollBy(box, first.px);", "    /* 阴性控制 b：去掉 R3 的补偿 */")
   : null;
@@ -5502,6 +5567,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: NO_FOLLOW_GATE_ROOT, label: "去掉 R2 的跟随闸（tool/turnEnd 一律贴底）", hit: "场景 H-LIVE（A" },
     { root: TOOLCARD_SNAPS_ROOT, label: "新工具卡分支强制 scrollToBottom()", hit: "场景 H-LIVE（A" },
     { root: LEGACY_FOLLOW_GATE_ROOT, label: "旧跟随闸写法（isPinned ⇒ pinned=true）", hit: "场景 H-LIVE（D" },
+    { root: U3_NO_REBASE_ROOT, label: "去掉用户滚动 Rebase（SCROLL_REBASE_PX 放大）", hit: "场景 H（S8" },
   ];
   for (const c of anchorControls) {
     let run = { obs: null, error: "" };
