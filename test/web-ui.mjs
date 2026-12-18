@@ -970,21 +970,32 @@ if (process.argv.includes("--selftest")) {
   check("徽标点开是清单（不是直接跳设置）", app.includes("async function toggleLiveMenu(anchor)") && app.includes("live-menu-item") && !app.includes('$("live-slot").addEventListener("click", openSettings)'));
   check("清单内容落地后重新量一次落点（避免长清单溢出视口）", /renderLiveMenu\(data\?\.sessions \?\? \[\]\);\s*\n\s*\/\/[^\n]*\n\s*openMenuAt\(menu, anchor\)/.test(app));
   check("清单行显示会话名 + 状态 + cwd", app.includes("live-menu-name") && app.includes("live-menu-meta") && app.includes("liveRowState(row)"));
-  // ② ＋ 直达：目标工作区已知就不再弹表单
-  check("createSessionIn 是唯一建会话实现（表单与 ＋ 共用）", /async function createSessionIn\(cwd, model = ""\)/.test(app) && app.includes("await createSessionIn(cwd, model)") && app.includes("await createSessionIn(target)"));
+  // ② ＋ 直达：目标工作区已知就不再弹表单；新建会话 = 本地草稿态（不 GET/POST 建会话）
   check(
-    "＋ 直达先校验目录再 POST（与表单同口径）",
+    "prepareNewSession 是唯一新建入口（表单与 ＋ 共用，只校验目录）",
+    /async function prepareNewSession\(cwd, model = ""\)/.test(app) &&
+      app.includes("await prepareNewSession(cwd, model)") &&
+      app.includes("await prepareNewSession(target)"),
+  );
+  check(
+    "＋ 直达先校验目录，但不再 POST /v1/sessions（首次发送才建会话）",
     (app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)")
       || app.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(cwd)}`)')) &&
-      (app.includes('api("/v1/sessions", { method: "POST", body })')
-        || app.includes('api(endpointPath("sessions-create"), { method: "POST", body })')),
+      !app.slice(app.indexOf("async function prepareNewSession"), app.indexOf("export async function newSessionIn")).includes("sessions-create"),
+  );
+  check(
+    "＋ 直达切到本地草稿窗口（resetNewDraft）+ 首次发送带 pendingModel（body.model 成功后清空）",
+    /resetNewDraft\(path\)/.test(app) &&
+      /export function resetNewDraft\(cwd\)/.test(app) &&
+      /if \(pending\) body\.model = pending;/.test(app) &&
+      /state\.pendingModel = "";/.test(app),
   );
   check("＋ 失败才退回表单并显示错误（且不切草稿）", app.includes("showNewSessionForm(target);") && !/catch \(err\) \{\s*openNewSession\(target\)/.test(app) && app.includes('error.textContent = `新建失败：${err.message}`'));
   {
     // 守卫三件套都要在：在飞抛错 + finally 复位 + ＋ 连点静默返回（缺一个就红）
-    const createBody = app.slice(app.indexOf("async function createSessionIn"), app.indexOf("async function newSessionIn"));
+    const createBody = app.slice(app.indexOf("async function prepareNewSession"), app.indexOf("export async function newSessionIn"));
     check(
-      "防连点守卫下沉进 createSessionIn（在飞抛错 + finally 复位）",
+      "防连点守卫下沉进 prepareNewSession（在飞抛错 + finally 复位）",
       /if \(creatingSession\) throw new Error/.test(createBody) && /\} finally \{\s*creatingSession = false;\s*\}/.test(createBody),
     );
     check("＋ 连点静默返回（不弹第二个错误）", /if \(creatingSession\) return;/.test(app));

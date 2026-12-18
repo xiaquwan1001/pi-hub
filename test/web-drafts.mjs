@@ -86,7 +86,14 @@ const FETCH_STUB = `
     }
     if (/\\/v1\\/sessions$/.test(url) && method === "POST") {
       const id = "s:NEW" + (++__stubNewSeq);
+      window.__newSessionPosts = (window.__newSessionPosts || 0) + 1;
+      window.__newSessionBodies = (window.__newSessionBodies || []).concat([JSON.parse((init && init.body) || "{}")]);
       return json({ session: { id, cwd: "/tmp/proj" } }, 201);
+    }
+    if (/\\/v1\\/sessions\\/s(?:%3A|:)NEW\\d*\\/prompt/.test(url) && method === "POST") {
+      window.__promptPosts = (window.__promptPosts || 0) + 1;
+      window.__promptBodies = (window.__promptBodies || []).concat([JSON.parse((init && init.body) || "{}")]);
+      return json({ claimed: false });
     }
     const hit = /\\/v1\\/sessions\\/s(?:%3A|:)([A-Z]+\\d*)\\b/.exec(url);
     if (!hit) return realFetch(input, init);
@@ -237,31 +244,60 @@ const PAGE_CHECK = `(async () => {
   composer.switchDraft("n:");
   check("切回空 cwd 的新窗口：那段字还在", input.value === "空 cwd 窗口的字");
 
-  // 6b) 工作区「新建会话」（actions.newSessionIn）：新会话窗口有自己独立的缓冲区 n:<cwd>，
-  //     反复点 ＋ 不清空（与安卓 newChat(workspace) 同口径），也不串已有会话的草稿
+  // 6b) 工作区「新建会话」（actions.newSessionIn）：本地草稿态（不 POST /v1/sessions），
+  //     新会话窗口有自己独立的缓冲区 n:<cwd>，反复点 ＋ 不清空、不新增会话，也不串已有会话的草稿
   const actions = await import("/actions.js");
   composer.switchDraft("n:/tmp/proj");
   type("");
   state.images = [];
   state.docs = [];
   composer.saveAttachments();
+  window.__newSessionPosts = 0;
+  window.__newSessionBodies = [];
+  window.__promptPosts = 0;
   await actions.newSessionIn("/tmp/proj");
   check(
-    "工作区新建会话：草稿键落在该工作区的独立缓冲区 n:<cwd>（不是一次性的新会话 id）",
-    state.draftKey === "n:/tmp/proj" && state.sessionId === "s:NEW1",
+    "工作区新建会话：本地草稿态（sessionId=null / 草稿键 n:<cwd>），0 次 POST /v1/sessions",
+    state.draftKey === "n:/tmp/proj" && state.sessionId === null && (window.__newSessionPosts || 0) === 0,
   );
   type("新会话还没发的字");
   state.docs.push({ name: "new.pdf", path: "/tmp/up/new.pdf" });
   composer.saveAttachments();
   await actions.newSessionIn("/tmp/proj");
   check(
-    "再点一次工作区新建会话：文字还在（不被清空）",
-    input.value === "新会话还没发的字" && state.sessionId === "s:NEW2",
+    "再点一次工作区新建会话：文字还在（不被清空），仍 0 次 POST /v1/sessions",
+    input.value === "新会话还没发的字" && state.sessionId === null && state.draftKey === "n:/tmp/proj" && (window.__newSessionPosts || 0) === 0,
   );
   check("再点一次工作区新建会话：附件还在", state.docs.length === 1 && state.docs[0]?.path === "/tmp/up/new.pdf");
   check(
     "新会话缓冲区独立于已有会话（B 的草稿原样）",
     localStorage.getItem("pihub.draft.s:B") === "乙：B 自己的字",
+  );
+  // 首次发送才建服务端会话：恰好 1 次 POST /v1/sessions（带草稿 cwd + 无会话时选的模型）+ 1 次 prompt
+  const modelSelect = document.getElementById("model-select");
+  modelSelect.append(new Option("prov/m1", "prov/m1"));
+  modelSelect.value = "prov/m1";
+  modelSelect.dispatchEvent(new Event("change"));
+  window.__newSessionPosts = 0;
+  window.__newSessionBodies = [];
+  window.__promptPosts = 0;
+  window.__promptBodies = [];
+  input.value = "新会话第一条";
+  input.dispatchEvent(new Event("input"));
+  await composer.send();
+  check(
+    "草稿里发第一条：恰好 1 次 POST /v1/sessions（带 cwd + pendingModel）",
+    (window.__newSessionPosts || 0) === 1 &&
+      window.__newSessionBodies?.[0]?.cwd === "/tmp/proj" &&
+      window.__newSessionBodies?.[0]?.model === "prov/m1",
+  );
+  check(
+    "草稿里发第一条：1 次 prompt 且会话 id 落地、pendingModel 清空",
+    (window.__promptPosts || 0) === 1 &&
+      String(window.__promptBodies?.[0]?.text ?? "").startsWith("新会话第一条") &&
+      state.sessionId === "s:NEW1" &&
+      state.draftKey === "s:NEW1" &&
+      state.pendingModel === "",
   );
 
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
@@ -467,10 +503,10 @@ const SABOTAGE = {
   },
   newSession: {
     file: "actions.js",
-    label: "工作区新建会话回到旧形状（草稿键用一次性新会话 id，再点 ＋ 被清空）",
+    label: "工作区新建会话回到旧形状（点 ＋ 就 POST /v1/sessions，立即多出空会话）",
     edits: [
-      ['    await openSession(session.id, draftKeyOf(null, session.cwd || target));', '    await openSession(session.id);'],
-      ['      await openSession(session.id, draftKeyOf(null, session.cwd || cwd));', '      await openSession(session.id);'],
+      ['    const path = await prepareNewSession(target);\n    resetNewDraft(path);',
+       '    const path = await prepareNewSession(target);\n    await api(endpointPath("sessions-create"), { method: "POST", body: { cwd: path } });\n    resetNewDraft(path);'],
     ],
   },
 };

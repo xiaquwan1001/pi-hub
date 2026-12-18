@@ -19,15 +19,23 @@
  *      遮罩其余部分照旧点一下就关抽屉。
  *   H4（不成立，留作不变量）创建成功后 `openSession(id)` 同步生效，没有被世代守卫丢掉。
  *
+ * L（惰性新建，用户报告的回归）：点 ＋ / 分组 ＋ / 提交表单**不再** POST /v1/sessions，只校验目录
+ *   （GET /v1/workspace?path=）后切到该工作区的本地草稿窗口（`state.sessionId=null`、草稿键 `n:<cwd>`、
+ *   清空当前会话视图、标题回默认、`#session-actions` hidden）；重复点多次仍 0 次 POST、不新增侧栏行。
+ *   在该草稿里发送第一条消息：恰好 1 次 POST /v1/sessions（带草稿 cwd 与 `#model-select` 选的
+ *   pendingModel）+ 1 次 prompt，之后正常（ensureSession 首次建会话）。判据前缀 `[LAZY]` / `L1`/`L2`。
+ *
  * 极性：
  *   - 默认 / `--expect-fixed`：树里是**修好版**，全部判据必须绿（`--expect-fixed` 是给
  *     `scripts/gate.sh` 接线用的显式模式，行为与默认一致）。
- *   - `--selftest`（阴性控制）：把三处修复改回旧形状（去掉在飞态 / 去掉按住顺延 / 遮罩恢复 inset:0 +
- *     抽屉恢复 86vw）再跑**同一套**判据 ⇒ H1/H2/H3 三组必须各自翻红，否则断言恒绿、不算判据。
+ *   - `--selftest`（阴性控制）：把四处修复改回旧形状（去掉在飞态 / 去掉按住顺延 / 遮罩恢复 inset:0 +
+ *     抽屉恢复 86vw / newSessionIn 改回「点 ＋ 就 POST /v1/sessions」）再跑**同一套**判据 ⇒
+ *     H1/H2/H3/L 四组必须各自翻红，否则断言恒绿、不算判据。
  *
  * 夹具：临时 `PI_HUB_CONFIG_DIR` + 随机端口（`createHubServer`，不碰生产 6768、用完即关）；
- * 现造 4 份会话 jsonl（2 个 cwd）当抽屉分组与「建出来的会话」；`POST /v1/sessions` 用页面内 fetch 桩
- * （可调延迟 + 固定返回**真实存在**的会话 id），所以**不 spawn pi**，其余读路径全是真的。
+ * 现造 4 份会话 jsonl（2 个 cwd）当抽屉分组与「建出来的会话」；`GET /v1/workspace`、`POST /v1/sessions`
+ * 与 `POST /v1/sessions/:id/prompt` 用页面内 fetch 桩（可调延迟 + 固定返回**真实存在**的会话 id），
+ * 所以**不 spawn pi**，其余读路径全是真的。
  * 浏览器 = 无头 Firefox + BiDi（`script.evaluate` + `input.performActions` 真鼠标 + `setViewport`）；
  * 缺 Firefox ⇒ 静态断言照跑、浏览器部分 `SKIP 77`（不假绿）。用法：
  *   node test/web-new-session.mjs [--expect-fixed|--selftest]
@@ -67,7 +75,7 @@ process.on("exit", () => {
  * 断言对象 = 一份源文本集合（`--selftest` 里换成注入过旧形状的副本再跑同一套），
  * 所以这里只吃文本、不读盘。返回 `[{ name, ok, detail }]`。
  */
-function sourceChecks({ actions, sessions, drawer, dialogs, html, css }) {
+function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   // 只取 newSessionIn 的函数体（`bindSessionActions` 里也有 setCreateBusy(true)，跨函数切片会假绿）
@@ -75,7 +83,7 @@ function sourceChecks({ actions, sessions, drawer, dialogs, html, css }) {
   const newSessionBody = newSessionSrc.slice(0, newSessionSrc.indexOf("\n}\n") + 3);
 
   // H1-① 单一实现：三个 ＋ 入口（顶栏 / 折叠图标栏 / 抽屉分组）都走同一个 newSessionIn
-  const btnNewWired = /addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd \?\? null\)\)/.test(sessions);
+  const btnNewWired = /addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd \?\? store\(STORE_KEYS\.cwd\) \?\? null\)\)/.test(sessions);
   check(
     "H1 顶栏 ＋ 与折叠栏 ＋ 都走同一个 newSessionIn（单一实现）",
     btnNewWired && sessions.includes('$("btn-new").addEventListener') && sessions.includes('$("btn-rail-new").addEventListener'),
@@ -104,6 +112,51 @@ function sourceChecks({ actions, sessions, drawer, dialogs, html, css }) {
   check(
     "H1 抽屉分组 ＋ 在飞时置灰（body.creating-session .group-new）",
     /body\.creating-session \.group-new \{[^}]*opacity:/.test(css),
+  );
+
+  // L（惰性新建）：点 ＋ / 表单只校验目录不 POST；resetNewDraft 本地草稿态；ensureSession 首次建会话带 pendingModel
+  const prepareSrc = actions.slice(actions.indexOf("export async function prepareNewSession("));
+  const prepareBody = prepareSrc.slice(0, prepareSrc.indexOf("\n}\n") + 3);
+  const draftSrc = actions.slice(actions.indexOf("export function resetNewDraft("));
+  const draftBody = draftSrc.slice(0, draftSrc.indexOf("\n}\n") + 3);
+  const formSrc = actions.slice(actions.indexOf("bindSessionActions()"));
+  const ensureSrc = composer.slice(composer.indexOf("async function ensureSession("));
+  const ensureBody = ensureSrc.slice(0, ensureSrc.indexOf("\n}\n") + 3);
+  check(
+    "L1 newSessionIn 不 POST /v1/sessions（只 prepareNewSession 校验目录 + resetNewDraft 切草稿）",
+    newSessionBody.includes("await prepareNewSession(target)") &&
+      newSessionBody.includes("resetNewDraft(path)") &&
+      !/sessions-create|method:\s*"POST"/.test(newSessionBody),
+  );
+  check(
+    "L1 表单提交同样不 POST /v1/sessions（走 prepareNewSession + resetNewDraft）",
+    formSrc.includes("await prepareNewSession(cwd, model)") &&
+      formSrc.includes("resetNewDraft(path)") &&
+      !formSrc.includes("createSessionIn") &&
+      !/sessions-create|method:\s*"POST"/.test(prepareBody) &&
+      /api\(`\$\{endpointPath\("workspace"\)\}\?path=\$\{encodeURIComponent\(cwd\)\}`\)/.test(prepareBody),
+  );
+  check(
+    "L1 resetNewDraft = 本地草稿态（sessionId=null / store cwd / switchDraft n:<cwd> / 清视图 / session-actions hidden / 关表单抽屉+聚焦）",
+    /state\.sessionId = null;/.test(draftBody) &&
+      /store\(STORE_KEYS\.cwd, cwd\);/.test(draftBody) &&
+      /switchDraft\(draftKeyOf\(null, cwd\)\);/.test(draftBody) &&
+      /\$\("session-actions"\)\.hidden = true;/.test(draftBody) &&
+      /setNewSessionOpen\(false\);/.test(draftBody) &&
+      /closeDrawer\(\);/.test(draftBody) &&
+      /\$\("prompt"\)\.focus\(\);/.test(draftBody) &&
+      /renderDrawer\(\);/.test(draftBody) &&
+      !/sessions-create|method:\s*"POST"/.test(draftBody),
+  );
+  check(
+    "L2 ensureSession 用草稿工作区（STORE_KEYS.cwd）建会话并把 pendingModel 放进 body.model，成功后清空",
+    /const cwd = store\(STORE_KEYS\.cwd\)/.test(ensureBody) &&
+      /if \(pending\) body\.model = pending;/.test(ensureBody) &&
+      /state\.pendingModel = "";/.test(ensureBody),
+  );
+  check(
+    "L2 无会话时 #model-select change 记 pendingModel（不再直接 return 丢掉选择）",
+    /if \(!state\.sessionId\) \{\s*\n\s*state\.pendingModel = `\$\{provider\}\/\$\{modelId\}`;\s*\n\s*return;\s*\n\s*\}/.test(composer),
   );
 
   // H2 事件委托：行元素只写数据，监听只挂在稳定的 #session-list 上
@@ -268,6 +321,12 @@ const SELFTEST_PATCHES = [
     to: "width: min(86vw, 360px);",
     why: "H3 抽屉重新吃满 86vw（393px 时盖住 ＋ 中心）",
   },
+  {
+    file: "actions.js",
+    from: '    const path = await prepareNewSession(target);\n    resetNewDraft(path);',
+    to: '    const path = await prepareNewSession(target);\n    await api(endpointPath("sessions-create"), { method: "POST", body: { cwd: path } });\n    resetNewDraft(path);',
+    why: "L 新建会话回到旧形状（点 ＋ 就 POST /v1/sessions）",
+  },
 ];
 
 let webRoot = fs.realpathSync(path.join(REPO, "..", "pi-hub-web"));
@@ -292,6 +351,7 @@ process.env.PI_HUB_WEB_ROOT = webRoot;
 const WEB_SRC = {
   actions: fs.readFileSync(path.join(webRoot, "actions.js"), "utf8"),
   sessions: fs.readFileSync(path.join(webRoot, "sessions.js"), "utf8"),
+  composer: fs.readFileSync(path.join(webRoot, "composer.js"), "utf8"),
   drawer: fs.readFileSync(path.join(webRoot, "drawer.js"), "utf8"),
   dialogs: fs.readFileSync(path.join(webRoot, "dialogs.js"), "utf8"),
   html: fs.readFileSync(path.join(webRoot, "index.html"), "utf8"),
@@ -320,7 +380,17 @@ const pageSetup = async ({ cwd, sessionId, createId }) => {
   dialogs.closeDrawer();
   state.session = { id: sessionId, cwd, name: "setup" };
   state.sessionId = sessionId;
-  window.__stub = { delayMs: 0, id: createId, cwd, posts: 0, postTimes: [] };
+  window.__stub = {
+    delayMs: 0,
+    id: createId,
+    cwd,
+    posts: 0,
+    postTimes: [],
+    postBodies: [],
+    prompts: 0,
+    promptBodies: [],
+    workspaceGets: 0,
+  };
   if (!window.__stubInstalled) {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
@@ -332,13 +402,40 @@ const pageSetup = async ({ cwd, sessionId, createId }) => {
         /* 保持原样 */
       }
       const method = String((init && init.method) || "GET").toUpperCase();
+      const parseBody = () => {
+        try {
+          return init && typeof init.body === "string" ? JSON.parse(init.body) : null;
+        } catch {
+          return null;
+        }
+      };
+      // 目录校验（GET /v1/workspace?path=）：可调延迟，用来观测 H1 的在飞态
+      if (method === "GET" && pathname === "/v1/workspace") {
+        const stub = window.__stub;
+        stub.workspaceGets += 1;
+        if (stub.delayMs) await new Promise((r) => setTimeout(r, stub.delayMs));
+        return realFetch(input, init);
+      }
+      // 建服务端会话（惰性：只有首次发送才会走到这里）
       if (method === "POST" && pathname === "/v1/sessions") {
         const stub = window.__stub;
         stub.posts += 1;
         stub.postTimes.push(Math.round(performance.now()));
+        const body = parseBody();
+        stub.postBodies.push(body);
         if (stub.delayMs) await new Promise((r) => setTimeout(r, stub.delayMs));
-        return new Response(JSON.stringify({ session: { id: stub.id, cwd: stub.cwd, name: null } }), {
+        return new Response(JSON.stringify({ session: { id: stub.id, cwd: (body && body.cwd) || stub.cwd, name: null } }), {
           status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      // 发消息（首次发送的 prompt）：记录次数与 body，不落到真服务端（不 spawn pi）
+      if (method === "POST" && /^\/v1\/sessions\/[^/]+\/prompt$/.test(pathname)) {
+        const stub = window.__stub;
+        stub.prompts += 1;
+        stub.promptBodies.push(parseBody());
+        return new Response(JSON.stringify({ claimed: false }), {
+          status: 200,
           headers: { "content-type": "application/json" },
         });
       }
@@ -379,8 +476,13 @@ const pageSnapshot = async () => {
     groupNewOpacity: groupNew ? getComputedStyle(groupNew).opacity : null,
     title: $("session-title").textContent,
     stateSessionId: state.sessionId,
+    draftKey: state.draftKey,
+    pendingModel: state.pendingModel,
+    sessionActionsHidden: $("session-actions").hidden,
+    sessionRows: document.querySelectorAll("#session-list .session-item").length,
     stubPosts: window.__stub.posts,
     stubPostTimes: window.__stub.postTimes,
+    stubWorkspaceGets: window.__stub.workspaceGets,
   });
 };
 
@@ -457,7 +559,7 @@ const pageGrabGroupButton = () => {
   if (!btn) return JSON.stringify({ ok: false });
   window.__groupBtn = btn;
   const rect = btn.getBoundingClientRect();
-  return JSON.stringify({ ok: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) });
+  return JSON.stringify({ ok: true, cwd: btn.dataset.cwd || "", x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) });
 };
 
 /** 请求一次重建（等价「用户刚按下去时 loadSessions/SSE 落地的那次」），返回节点是否被换掉。 */
@@ -494,8 +596,14 @@ const pageOpenDrawer = async () => {
 };
 
 /** 现实世界的重建来源：`user_message` 事件 → `noteCurrentRead()` 的 400ms 定时器 → renderDrawer()。 */
-const pageMessageRebuildWindow = async () => {
+const pageMessageRebuildWindow = async ({ sessionId, cwd }) => {
   const app = await import("/app.js");
+  const { state } = await import("/state.js");
+  // 新会话草稿没有 sessionId（noteCurrentRead 会早退）；本探针测「会话运行时的重建窗口」，先摆回一条会话
+  if (!state.sessionId) {
+    state.sessionId = sessionId;
+    state.session = { id: sessionId, cwd };
+  }
   const first = document.querySelector(".group-new");
   const t0 = performance.now();
   app.handleEvent({ type: "user_message", text: "probe", ts: new Date().toISOString() });
@@ -692,9 +800,11 @@ try {
 }
 const pg = wide.p;
 const resetStub = (delayMs) =>
-  pg.run(`window.__stub.delayMs = ${delayMs}; window.__stub.posts = 0; window.__stub.postTimes = []; window.__clicks = []; return 1;`);
+  pg.run(
+    `window.__stub.delayMs = ${delayMs}; window.__stub.posts = 0; window.__stub.postTimes = []; window.__stub.postBodies = []; window.__stub.prompts = 0; window.__stub.promptBodies = []; window.__stub.workspaceGets = 0; window.__clicks = []; return 1;`,
+  );
 const snapshot = async (p = pg) => JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
-/** 等到在飞态收回（`finally` 里的 setCreateBusy(false)）：`openSession` 落地后才会走到它。 */
+/** 等在飞态收回（`finally` 里的 setCreateBusy(false)）：目录校验返回并切到草稿后才会走到它。 */
 const waitIdle = async (ms = 4000) => {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -705,53 +815,58 @@ const waitIdle = async (ms = 4000) => {
   return snapshot();
 };
 const hitTest = async (selector, p = pg) => JSON.parse(await p.evaluate(`(${pageHitTest.toString()})(${JSON.stringify(selector)})`));
+const clickEventsOn = async (id, p = pg) => {
+  const clicks = JSON.parse(await p.evaluate("JSON.stringify(window.__clicks || [])"));
+  return clicks.filter((c) => c.id === id).length;
+};
 
-// ---------------- H1：首击就有可见在飞态，第二击不重复 POST
+// ---------------- H1：首击就有可见在飞态（在飞 = 目录校验），第二击不重复，且点 ＋ 不建服务端会话
 const h1 = await (async () => {
   await resetStub(700);
   const before = await snapshot();
   const geo = await hitTest("#btn-new");
   await pg.clickAt(geo.x, geo.y); // 第 1 击
   await pg.sleep(150);
-  const mid = await snapshot(); // 请求还在飞：这就是用户此刻看到的东西
+  const mid = await snapshot(); // 目录校验还在飞：这就是用户此刻看到的东西
   await pg.clickAt(geo.x, geo.y); // 第 2 击（落在 disabled 按钮上 ⇒ 浏览器不派发 click）
   await pg.sleep(140);
   const afterSecond = await snapshot();
-  // 轮询「界面真的换到新会话」的那一刻
+  // 轮询「界面真的切到该工作区草稿」的那一刻
   let visibleAt = null;
   const deadline = Date.now() + 4000;
   while (Date.now() < deadline) {
     const s = await snapshot();
-    if (s.stateSessionId === NEW_ID) {
+    if (s.stateSessionId === null && s.draftKey === `n:${WS_A}`) {
       visibleAt = s.at;
       break;
     }
     await pg.sleep(50);
   }
   const settled = await waitIdle();
-  const keys = ["errorHidden", "errorText", "toastHidden", "formHidden", "btnDisabled", "btnAriaBusy", "bodyClass", "groupNewOpacity", "title", "stateSessionId"];
+  const keys = ["errorHidden", "errorText", "toastHidden", "formHidden", "btnDisabled", "btnAriaBusy", "bodyClass", "groupNewOpacity", "title", "stateSessionId", "draftKey"];
   const diff = keys.filter((k) => mid[k] !== afterSecond[k]).map((k) => `${k}: ${JSON.stringify(mid[k])} → ${JSON.stringify(afterSecond[k])}`);
-  return { geo, before, mid, afterSecond, settled, diff, posts: settled.stubPosts, clicks: JSON.parse(await pg.evaluate("JSON.stringify(window.__clicks || [])")) };
+  return { geo, before, mid, afterSecond, settled, diff, visibleAt, posts: settled.stubPosts, clicks: await clickEventsOn("btn-new") };
 })();
 
 line(
-  "[H1] 首击后 150ms 就看得见在飞态（＋ disabled + aria-busy + body.creating-session + 分组 ＋ 変灰）",
+  "[H1] 首击后 150ms 就看得见在飞态（＋ disabled + aria-busy + body.creating-session + 分组 ＋ 变灰）且不 POST 建会话",
   h1.mid.btnDisabled === true &&
     h1.mid.btnAriaBusy === "true" &&
     h1.mid.bodyClass.includes("creating-session") &&
     Number(h1.mid.groupNewOpacity) < 1 &&
-    h1.mid.stubPosts === 1,
-  `+150ms：posts=${h1.mid.stubPosts} disabled=${h1.mid.btnDisabled} aria-busy=${JSON.stringify(h1.mid.btnAriaBusy)} body=${JSON.stringify(h1.mid.bodyClass)} groupNewOpacity=${h1.mid.groupNewOpacity}`,
+    h1.mid.stubWorkspaceGets === 1 &&
+    h1.mid.stubPosts === 0,
+  `+150ms：workspaceGets=${h1.mid.stubWorkspaceGets} posts=${h1.mid.stubPosts} disabled=${h1.mid.btnDisabled} aria-busy=${JSON.stringify(h1.mid.btnAriaBusy)} body=${JSON.stringify(h1.mid.bodyClass)} groupNewOpacity=${h1.mid.groupNewOpacity}`,
 );
 line(
-  "[H1] 在飞时第二次点击打不出第二个 POST（防连点守卫仍在）",
-  h1.posts === 1,
-  `两次点击共 posts=${h1.posts}（时刻 ${JSON.stringify(h1.settled.stubPostTimes)}）`,
+  "[H1] 在飞时第二次点击打不出第二个请求（防连点守卫仍在）",
+  h1.posts === 0 && h1.settled.stubWorkspaceGets === 1,
+  `两次点击共 workspaceGets=${h1.settled.stubWorkspaceGets} posts=${h1.posts}（POST 时刻 ${JSON.stringify(h1.settled.stubPostTimes)}）`,
 );
 line(
   "[H1] 第 2 击落在 disabled 按钮上 ⇒ 浏览器不派发 click（不再走静默 return）",
-  h1.clicks.filter((c) => c.id === "btn-new").length === 1,
-  `#btn-new 收到 click ${h1.clicks.filter((c) => c.id === "btn-new").length} 次；第 2 击前后 UI 差异=${h1.diff.length ? h1.diff.join("；") : "无"}`,
+  h1.clicks === 1,
+  `#btn-new 收到 click ${h1.clicks} 次；第 2 击前后 UI 差异=${h1.diff.length ? h1.diff.join("；") : "无"}`,
 );
 line(
   "[H1] 请求落定后收回在飞态（按钮可点、body 标记摘掉）",
@@ -759,36 +874,41 @@ line(
   `落定：disabled=${h1.settled.btnDisabled} aria-busy=${JSON.stringify(h1.settled.btnAriaBusy)} body=${JSON.stringify(h1.settled.bodyClass)}`,
 );
 
-/** 建好后标题可能是 id 前 8 位（openSession 先落）也可能已被会话名覆盖（applySession 晚到）：两种都算切过去了。 */
-const NEW_TITLES = [NEW_ID.slice(0, 8), "created"];
 line(
-  "[H1/H4] 会话确实建好并切过去（不是「建了没切」）",
-  h1.settled.stateSessionId === NEW_ID && NEW_TITLES.includes(h1.settled.title),
-  `sessionId=${h1.settled.stateSessionId} title=${JSON.stringify(h1.settled.title)}`,
+  "[LAZY] 点 ＋ 后是本地草稿窗口：sessionId=null / 草稿键 n:<cwd> / 标题回默认 / #session-actions hidden",
+  h1.settled.stateSessionId === null &&
+    h1.settled.draftKey === `n:${WS_A}` &&
+    h1.settled.title === "pi hub" &&
+    h1.settled.sessionActionsHidden === true,
+  `sessionId=${h1.settled.stateSessionId} draftKey=${JSON.stringify(h1.settled.draftKey)} title=${JSON.stringify(h1.settled.title)} sessionActionsHidden=${h1.settled.sessionActionsHidden}`,
+);
+line(
+  "[LAZY] 点 ＋ 不 POST /v1/sessions、不新增侧栏会话行（0 次 POST / 侧栏行数不变）",
+  h1.settled.stubPosts === 0 && h1.settled.sessionRows === h1.before.sessionRows && h1.visibleAt !== null,
+  `posts=${h1.settled.stubPosts} 侧栏行 ${h1.before.sessionRows} → ${h1.settled.sessionRows} 切到草稿耗时=${h1.visibleAt ? h1.visibleAt - h1.before.at : "?"}ms`,
 );
 
-// 补一刀：两次点击都落在在飞窗口之外（= 用户真的按了两次）⇒ 照常建出两个会话（没有把合法第二击也堵掉）
+// 补一刀：落定之后再点两次（= 用户真的按了两次 ＋）⇒ 仍然 0 次 POST、不新增侧栏行、草稿键仍是 n:<cwd>
 {
   await resetStub(0);
+  const beforeRows = h1.settled.sessionRows;
   await pg.clickAt(h1.geo.x, h1.geo.y);
-  await pg.sleep(700);
+  await pg.sleep(250);
   const idle = await waitIdle();
   await pg.clickAt(h1.geo.x, h1.geo.y);
-  await pg.sleep(700);
+  await pg.sleep(250);
   const sn = await waitIdle();
   line(
-    "[H1] 落定之后再点一次 ⇒ 照常建第二个会话（只挡连点，不挡用户的第二次真实意图）",
-    idle.btnDisabled === false && sn.stubPosts === 2,
-    `posts=${sn.stubPosts}，时刻=${JSON.stringify(sn.stubPostTimes)}`,
+    "[LAZY] 重复点 ＋ 多次：仍 0 次 POST /v1/sessions、不新增侧栏行、草稿键保持 n:<cwd>",
+    idle.btnDisabled === false &&
+      sn.stubPosts === 0 &&
+      sn.stubWorkspaceGets === 2 &&
+      sn.sessionRows === beforeRows &&
+      sn.draftKey === `n:${WS_A}` &&
+      sn.stateSessionId === null,
+    `两次点击：workspaceGets=${sn.stubWorkspaceGets} posts=${sn.stubPosts} 侧栏行=${sn.sessionRows} draftKey=${JSON.stringify(sn.draftKey)}`,
   );
 }
-
-// ---------------- H4：创建成功后 openSession 不会被世代守卫丢掉
-line(
-  "[H4] 创建成功后 openSession(id) 立即生效（state.sessionId / 标题 / 抽屉都跟着走）",
-  h1.settled.stateSessionId === NEW_ID && NEW_TITLES.includes(h1.settled.title) && h1.settled.drawerHidden === true,
-  `drawerHidden=${h1.settled.drawerHidden}（openSession 同步写 state.sessionId，不存在异步等待点的丢弃）`,
-);
 
 // ---------------- H2 机制隔离：节点在 pointerdown↔pointerup 之间被换掉时浏览器不派发 click
 async function probeH2Mechanism(replace) {
@@ -826,21 +946,199 @@ if (grab.ok) {
   // 等价于「用户刚点下去时 loadSessions/SSE 落地触发的那次重建」
   const identity = await pg.call(pageGroupButtonIdentity);
   await pg.pointer([{ type: "pointerUp", button: 0 }]);
-  await pg.sleep(400);
-  const clicks = JSON.parse(await pg.evaluate("JSON.stringify(window.__clicks || [])"));
-  const groupClicks = clicks.filter((c) => c.cls.includes("group-new")).length;
-  const sn = await snapshot();
-  Object.assign(h2Real, { identity, groupClicks, posts: sn.stubPosts });
+  await pg.sleep(500);
+  const sn = await waitIdle();
+  Object.assign(h2Real, { identity, groupClicks: await (async () => {
+    const clicks = JSON.parse(await pg.evaluate("JSON.stringify(window.__clicks || [])"));
+    return clicks.filter((c) => c.cls.includes("group-new")).length;
+  })(), posts: sn.stubPosts });
   line(
-    "[H2] 真抽屉：pointerdown 后一次 renderDrawer() ⇒ 分组 ＋ 的 click 照常到达并发 1 次 POST",
-    groupClicks === 1 && sn.stubPosts === 1,
-    `group-new 收到 click=${groupClicks}，posts=${sn.stubPosts}；按住期间节点没被换掉（sameNode=${identity.sameNode}），抬起后补画`,
+    "[H2] 真抽屉：pointerdown 后一次 renderDrawer() ⇒ 分组 ＋ 的 click 照常到达并切到该组草稿（0 次 POST）",
+    h2Real.groupClicks === 1 && sn.stubPosts === 0 && sn.stubWorkspaceGets === 1 && sn.draftKey === `n:${grab.cwd}` && sn.stateSessionId === null,
+    `group-new 收到 click=${h2Real.groupClicks}，posts=${sn.stubPosts} workspaceGets=${sn.stubWorkspaceGets} draftKey=${JSON.stringify(sn.draftKey)}（期望 n:${grab.cwd}）；按住期间节点没被换掉（sameNode=${identity.sameNode}），抬起后补画`,
   );
 } else {
   line("[H2] 真抽屉探针（抽屉里没有分组 ＋，跳过）", true, "本机夹具异常");
 }
 
-const msgWindow = JSON.parse(await pg.evaluate(`(${pageMessageRebuildWindow.toString()})()`));
+// ---------------- L1：抽屉底部「新建会话」表单提交：校验目录 → 本地草稿（0 次 POST），目录不存在照旧报错
+const badDir = path.join(tmp, "no-such-workspace");
+const formOk = JSON.parse(
+  await pg.run(`
+    const actions = await import("/actions.js");
+    const { state } = await import("/state.js");
+    actions.setNewSessionOpen(true, ${JSON.stringify(WS_B)});
+    const form = document.getElementById("new-session");
+    document.getElementById("new-cwd").value = ${JSON.stringify(WS_B)};
+    const sel = document.getElementById("new-model");
+    sel.append(new Option("prov/form-model", "prov/form-model"));
+    sel.value = "prov/form-model";
+    window.__stub.posts = 0; window.__stub.workspaceGets = 0; window.__stub.postBodies = [];
+    const beforeRows = document.querySelectorAll("#session-list .session-item").length;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const t0 = performance.now();
+    while (performance.now() - t0 < 4000) {
+      if (state.draftKey === "n:" + ${JSON.stringify(WS_B)} && state.sessionId === null && form.hidden) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return JSON.stringify({
+      draftKey: state.draftKey,
+      sessionId: state.sessionId,
+      pendingModel: state.pendingModel,
+      posts: window.__stub.posts,
+      workspaceGets: window.__stub.workspaceGets,
+      formHidden: form.hidden,
+      beforeRows,
+      afterRows: document.querySelectorAll("#session-list .session-item").length,
+      errorHidden: document.getElementById("new-error").hidden,
+      sessionActionsHidden: document.getElementById("session-actions").hidden,
+      title: document.getElementById("session-title").textContent,
+    });
+  `),
+);
+line(
+  "[LAZY] 表单提交（指定工作区）：只校验目录 → 本地草稿 n:<cwd>，0 次 POST /v1/sessions、不新增侧栏行",
+  formOk.posts === 0 &&
+    formOk.workspaceGets === 1 &&
+    formOk.draftKey === `n:${WS_B}` &&
+    formOk.sessionId === null &&
+    formOk.formHidden === true &&
+    formOk.afterRows === formOk.beforeRows &&
+    formOk.errorHidden === true &&
+    formOk.sessionActionsHidden === true &&
+    formOk.title === "pi hub",
+  JSON.stringify(formOk),
+);
+line(
+  "[LAZY] 表单里选的模型不丢：记入 pendingModel 等首次建会话带上",
+  formOk.pendingModel === "prov/form-model",
+  `pendingModel=${JSON.stringify(formOk.pendingModel)}`,
+);
+
+const formBad = JSON.parse(
+  await pg.run(`
+    const actions = await import("/actions.js");
+    const { state } = await import("/state.js");
+    actions.setNewSessionOpen(true, ${JSON.stringify(badDir)});
+    const form = document.getElementById("new-session");
+    document.getElementById("new-cwd").value = ${JSON.stringify(badDir)};
+    const sel = document.getElementById("new-model");
+    sel.value = "prov/bad-model";
+    window.__stub.posts = 0; window.__stub.workspaceGets = 0;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const t0 = performance.now();
+    while (performance.now() - t0 < 4000) {
+      if (!document.getElementById("new-error").hidden) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return JSON.stringify({
+      draftKey: state.draftKey,
+      sessionId: state.sessionId,
+      pendingModel: state.pendingModel,
+      posts: window.__stub.posts,
+      errorHidden: document.getElementById("new-error").hidden,
+      errorText: document.getElementById("new-error").textContent,
+    });
+  `),
+);
+line(
+  "[LAZY] 目录不存在/非目录照旧报错：不切草稿、不 POST、不改 pendingModel",
+  formBad.errorHidden === false &&
+    /不是目录/.test(formBad.errorText) &&
+    formBad.posts === 0 &&
+    formBad.draftKey === `n:${WS_B}` &&
+    formBad.sessionId === null &&
+    formBad.pendingModel === "prov/form-model",
+  JSON.stringify(formBad),
+);
+// 关闭表单，别影响后面的发送测试
+await pg.run('(await import("/actions.js")).setNewSessionOpen(false); return 1;');
+
+// ---------------- L2：草稿里发第一条消息 → 恰好 1 次 POST /v1/sessions（带草稿 cwd + pendingModel）+ 1 次 prompt
+const modelPicked = JSON.parse(
+  await pg.run(`
+    const { state } = await import("/state.js");
+    const select = document.getElementById("model-select");
+    select.append(new Option("prov/model-x", "prov/model-x"));
+    select.value = "prov/model-x";
+    select.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 50));
+    return JSON.stringify({ pendingModel: state.pendingModel, sessionId: state.sessionId });
+  `),
+);
+line(
+  "[LAZY] 无会话时 #model-select change 记 pendingModel（不丢选择）",
+  modelPicked.sessionId === null && modelPicked.pendingModel === "prov/model-x",
+  `pendingModel=${JSON.stringify(modelPicked.pendingModel)} sessionId=${modelPicked.sessionId}`,
+);
+
+const firstSend = JSON.parse(
+  await pg.run(`
+    const composer = await import("/composer.js");
+    const { state } = await import("/state.js");
+    const input = document.getElementById("prompt");
+    input.value = "草稿里的第一句";
+    input.dispatchEvent(new Event("input"));
+    window.__stub.posts = 0; window.__stub.postBodies = []; window.__stub.postTimes = [];
+    window.__stub.prompts = 0; window.__stub.promptBodies = [];
+    await composer.send();
+    await new Promise((r) => setTimeout(r, 300));
+    return JSON.stringify({
+      posts: window.__stub.posts,
+      postBodies: window.__stub.postBodies,
+      prompts: window.__stub.prompts,
+      promptBodies: window.__stub.promptBodies,
+      sessionId: state.sessionId,
+      draftKey: state.draftKey,
+      pendingModel: state.pendingModel,
+      inputValue: input.value,
+    });
+  `),
+);
+line(
+  "[LAZY] 草稿里发第一条：恰好 1 次 POST /v1/sessions（带草稿 cwd 与 pendingModel）+ 1 次 prompt",
+  firstSend.posts === 1 &&
+    firstSend.postBodies?.[0]?.cwd === WS_B &&
+    firstSend.postBodies?.[0]?.model === "prov/model-x" &&
+    firstSend.prompts === 1 &&
+    firstSend.promptBodies?.[0]?.text === "草稿里的第一句" &&
+    firstSend.pendingModel === "",
+  `posts=${firstSend.posts} body=${JSON.stringify(firstSend.postBodies?.[0])} prompts=${firstSend.prompts} pendingModel=${JSON.stringify(firstSend.pendingModel)}`,
+);
+line(
+  "[H4/L2] 首次发送建出会话后 openSession 立即生效（state.sessionId / 草稿键归到会话 id / 输入框清空）",
+  firstSend.sessionId === NEW_ID && firstSend.draftKey === NEW_ID && firstSend.inputValue === "",
+  `sessionId=${firstSend.sessionId} draftKey=${JSON.stringify(firstSend.draftKey)} inputValue=${JSON.stringify(firstSend.inputValue)}`,
+);
+
+const secondSend = JSON.parse(
+  await pg.run(`
+    const composer = await import("/composer.js");
+    const { state } = await import("/state.js");
+    const input = document.getElementById("prompt");
+    input.value = "第二条消息";
+    input.dispatchEvent(new Event("input"));
+    window.__stub.posts = 0; window.__stub.prompts = 0; window.__stub.promptBodies = [];
+    await composer.send();
+    await new Promise((r) => setTimeout(r, 200));
+    return JSON.stringify({
+      posts: window.__stub.posts,
+      prompts: window.__stub.prompts,
+      promptBodies: window.__stub.promptBodies,
+      sessionId: state.sessionId,
+    });
+  `),
+);
+line(
+  "[LAZY] 已建会话后继续发送：不再 POST /v1/sessions，照常 1 次 prompt（之后正常）",
+  secondSend.posts === 0 && secondSend.prompts === 1 && secondSend.promptBodies?.[0]?.text === "第二条消息" && secondSend.sessionId === NEW_ID,
+  `posts=${secondSend.posts} prompts=${secondSend.prompts} sessionId=${secondSend.sessionId}`,
+);
+
+// ---------------- H2 机制：会话运行时的重建窗口（message → 400ms 定时器 → renderDrawer）
+const msgWindow = JSON.parse(
+  await pg.evaluate(`(${pageMessageRebuildWindow.toString()})(${JSON.stringify({ sessionId: SID_A1, cwd: WS_A })})`),
+);
 line(
   "[H2] 会话运行时的重建窗口仍在，但它落在按住期间就会顺延到抬起之后（不再吞掉这一击）",
   msgWindow.rebuildAtMs !== null && msgWindow.rebuildAtMs > 200 && msgWindow.rebuildAtMs < 900 && msgWindow.groups > 0,
@@ -852,8 +1150,9 @@ async function probeH3(width) {
   const { p } = await probePage(width);
   const opened = await p.call(pageOpenDrawer);
   await p.sleep(300);
+  const before = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
   const hit = JSON.parse(await p.evaluate(`(${pageHitTest.toString()})("#btn-new")`));
-  await p.run("window.__stub.posts = 0; window.__stub.postTimes = []; return 1;");
+  await p.run("window.__stub.posts = 0; window.__stub.postTimes = []; window.__stub.workspaceGets = 0; return 1;");
   await p.clickAt(hit.x, hit.y); // 点 ＋ 的中心点，一 次
   await p.sleep(800);
   const after = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
@@ -865,7 +1164,7 @@ async function probeH3(width) {
   await p.clickAt(scrimPoint.x, scrimPoint.y);
   await p.sleep(300);
   const afterScrim = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
-  return { width, opened, hit, after, afterScrim };
+  return { width, opened, hit, before, after, afterScrim };
 }
 const h3 = [];
 for (const width of [393, 430]) h3.push(await probeH3(width));
@@ -877,9 +1176,9 @@ for (const x of h3) {
     `命中 ${x.hit.hit}（链 ${x.hit.chain.join(">")}）；＋ 中心=(${x.hit.x},${x.hit.y}) 顶栏下沿=${x.hit.topbarBottom} 遮罩顶=${x.hit.scrimTop} 抽屉右沿=${x.hit.drawerRight}`,
   );
   line(
-    `[H3] ${x.width}px：点一下 ＋ 恰好发 1 次 POST /v1/sessions`,
-    x.after.stubPosts === 1,
-    `posts=${x.after.stubPosts}（时刻 ${JSON.stringify(x.after.stubPostTimes)}）`,
+    `[H3] ${x.width}px：点一下 ＋ 切到该工作区草稿（0 次 POST /v1/sessions、不新增侧栏行）`,
+    x.after.stubPosts === 0 && x.after.draftKey === `n:${WS_A}` && x.after.stateSessionId === null && x.after.sessionRows === x.before.sessionRows,
+    `posts=${x.after.stubPosts} draftKey=${JSON.stringify(x.after.draftKey)} 侧栏行 ${x.before.sessionRows} → ${x.after.sessionRows}（时刻 ${JSON.stringify(x.after.stubPostTimes)}）`,
   );
   line(
     `[H3] ${x.width}px：遮罩其余区域点一下照旧关抽屉（标准交互没坏）`,
@@ -902,24 +1201,32 @@ try {
 console.log(
   [
     "",
-    `夹具：cwd=${WS_A}，会话=${SID_A1}，POST 桩返回 ${NEW_ID}`,
-    `H1 读数：posts=${h1.posts} 首击+150ms[disabled=${h1.mid.btnDisabled},ariaBusy=${JSON.stringify(h1.mid.btnAriaBusy)},body=${JSON.stringify(h1.mid.bodyClass)},groupNewOpacity=${h1.mid.groupNewOpacity}] 第2击前后差异=${h1.diff.length} 项`,
+    `夹具：cwd=${WS_A}/${WS_B}，会话=${SID_A1}，POST 桩返回 ${NEW_ID}`,
+    `H1 读数：posts=${h1.posts} 首击+150ms[workspaceGets=${h1.mid.stubWorkspaceGets},posts=${h1.mid.stubPosts},disabled=${h1.mid.btnDisabled},ariaBusy=${JSON.stringify(h1.mid.btnAriaBusy)},body=${JSON.stringify(h1.mid.bodyClass)},groupNewOpacity=${h1.mid.groupNewOpacity}] 第2击前后差异=${h1.diff.length} 项`,
+    `LAZY 读数：点＋后[sessionId=${h1.settled.stateSessionId},draftKey=${JSON.stringify(h1.settled.draftKey)},title=${JSON.stringify(h1.settled.title)},posts=${h1.settled.stubPosts}] 表单提交[posts=${formOk.posts},draftKey=${JSON.stringify(formOk.draftKey)},pendingModel=${JSON.stringify(formOk.pendingModel)}] 首条发送[posts=${firstSend.posts},body=${JSON.stringify(firstSend.postBodies?.[0])},prompts=${firstSend.prompts}] 第二条[posts=${secondSend.posts},prompts=${secondSend.prompts}]`,
     `H2 读数：机制[稳定=${h2Stable.clicks} 换节点=${h2Replaced.clicks}] 真抽屉[按住时 sameNode=${h2Real.identity?.sameNode} groupClicks=${h2Real.groupClicks} posts=${h2Real.posts}] user_message→重建=+${msgWindow.rebuildAtMs}ms`,
-    `H3 读数：${h3.map((x) => `${x.width}px 命中=${x.hit.hit} 链=${x.hit.chain.join(">")} 顶栏下沿=${x.hit.topbarBottom} 遮罩顶=${x.hit.scrimTop} 抽屉右沿=${x.hit.drawerRight} 1击后posts=${x.after.stubPosts} 遮罩点击后drawerHidden=${x.afterScrim.drawerHidden}`).join(" | ")}`,
+    `H3 读数：${h3.map((x) => `${x.width}px 命中=${x.hit.hit} 链=${x.hit.chain.join(">")} 顶栏下沿=${x.hit.topbarBottom} 遮罩顶=${x.hit.scrimTop} 抽屉右沿=${x.hit.drawerRight} 1击后posts=${x.after.stubPosts} draftKey=${JSON.stringify(x.after.draftKey)} 遮罩点击后drawerHidden=${x.afterScrim.drawerHidden}`).join(" | ")}`,
   ].join("\n"),
 );
 
-/** 阴性控制：注入的三处旧形状，每一组都必须至少翻红一条判据。 */
-const GROUP_OF = { h1: /^\[H1/, h2: /^\[H2\].*renderDrawer|^\[H2\] 真抽屉/, h3: /^\[H3\] \d+px.*elementFromPoint/ };
+/** 阴性控制：注入的四组旧形状，每一组都必须至少翻红一条判据。 */
+const GROUP_OF = {
+  h1: /^\[H1/,
+  h2: /^\[H2\].*renderDrawer|^\[H2\] 真抽屉/,
+  h3: /^\[H3\] \d+px.*elementFromPoint/,
+  lazy: /^(?:\[静态\] )?L[12]|^\[LAZY\]/,
+};
 if (SELFTEST) {
   const red = (re) => results.filter((r) => re.test(r.name) && !r.ok).map((r) => r.name);
   const h1Red = red(GROUP_OF.h1);
   const h2Red = red(GROUP_OF.h2);
   const h3Red = red(GROUP_OF.h3);
+  const lazyRed = red(GROUP_OF.lazy);
   const groups = [
     ["H1 在飞态", h1Red],
     ["H2 按住顺延", h2Red],
     ["H3 遮罩/抽屉让位", h3Red],
+    ["L 惰性新建（点 ＋ 不 POST）", lazyRed],
   ];
   let missed = 0;
   for (const [name, hits] of groups) {
@@ -929,13 +1236,13 @@ if (SELFTEST) {
   console.log(
     missed
       ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
-      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3 三组各自翻红 ⇒ 断言不恒绿）`,
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L 四组各自翻红 ⇒ 断言不恒绿）`,
   );
   process.exit(missed ? 1 : 0);
 }
 if (EXPECT_FIXED) {
-  console.log(`WEB-NEW-SESSION --expect-fixed: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3 判据全绿）"}`);
+  console.log(`WEB-NEW-SESSION --expect-fixed: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L 判据全绿）"}`);
   process.exit(failures ? 1 : 0);
 }
-console.log(`WEB-NEW-SESSION: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3 判据全绿）"}`);
+console.log(`WEB-NEW-SESSION: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L 判据全绿）"}`);
 process.exit(failures ? 1 : 0);
