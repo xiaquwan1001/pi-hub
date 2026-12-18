@@ -5,6 +5,20 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.62.0 — 2026-12-18（automation-boundaries-r1 + boot 注入单通道收敛；协议包 1.10.0）
+
+> 计划与复核：套件根 `.pi/plans/automation-boundaries-r1/`（HUB-REPORT）与 `.pi/plans/boot-inbox-converge/`（REVIEW）。
+> 依赖 pin：`pi-hub-protocol ^1.10.0` / `pi-hub-web 0.61.0`；`docs/PROTOCOL-COMPAT.md` 矩阵行同步为 0.62.0 / 0.61.0 / 0.51.0。
+> 本版**未改** `systemd/**`、未重启生产 hub、未切 boot timer。
+
+- **新增 `GET /v1/usage` 只读用量读数**（`src/usage.mjs` + 路由 + `docs/PROTOCOL.md`；`test/usage.mjs` 13 断言 + 阴控，已接入 `scripts/gate.sh --fast`）。
+- **boot 注入单通道收敛**（`src/boot.mjs` / `src/cli/boot.mjs` / `README.md`）：
+  - `prompt` 字段 **deprecated**：`parseBootConfig()` 只收集 `warnings`（`prompt_deprecated`），条目保留并归一 `prompt:null`；
+  - `executeBoot` 不再发 prompt（移除 `promptSession` / `PROMPT_RETRY_DELAYS` / `stopSession` / `wouldPrompt`），一律 `POST /v1/sessions` 带 `boot:true`，由 pi-auto boot-brief 注入；
+  - `src/cli/boot.mjs`：`--json` stdout 纯 JSON，warnings 走 stderr；
+  - 测试同步：`test/{boot,boot-flag,boot-schedule,boot-quota,workspace-inactive}.mjs`。
+- **协议门白名单**：`scripts/check-protocol.mjs` 把本地告警码 `prompt_deprecated` 归入 `NON_WIRE_CODES`（带理由 + selftest 条数上限），不再当作未声明 HTTP 错误码。
+
 ## v0.61.0 — 2026-12-18（dispatch-r17：重启/更新续接与远程自更新默认开 + 子代理重派提示；协议包 1.9.1）
 
 > 计划与复核：套件根 `.pi/plans/dispatch-r17/`（s-cont 实现，独立复核 REVIEW-server-web：源码层 OK、0 P0 / 0 P1）；
