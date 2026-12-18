@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.67.0 — 2026-12-18（孤儿进程回收 + keepAlive 永久豁免 + A12 棘轮/web-steer 接入 --fast）
+
+> 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.65.0`；plugin 契约 pin 不变（`pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` / `pi-auto-unattended 6.1.1`）；矩阵行 `| 1 | 0.67.0 | 0.65.0 | 0.55.0 |`。
+
+- **会话子进程孤儿回收（P1）**：`src/pi-spawn.mjs` 新增 `processGroupSpawnOptions()`（POSIX `detached` 独立进程组，Windows 保持 `taskkill /T`），`killChildTree` 先按进程组 `process.kill(-pid)` 再兜底 `child.kill`；`src/pi-session.mjs`/`src/registry.mjs`/`src/server.mjs` 的会话关闭与 hub 退出走 `closeAll({force:true})` 整组 SIGKILL，不再把 pi 派生的工具子进程留在 service cgroup；新增 `test/orphan-reap.mjs`（含 `--selftest` 阴控）接入 `scripts/gate.sh --fast` 与 CI。
+- **keepAlive 即永久豁免（P4 #6）**：`src/auto-status.mjs#parkedExemptOf` 改为 `pendingTimers>0 || pendingBg>0 || keepAlive`，不再要求 `idleDueAt != null`（pi-auto 6.0.0 起 idle 轻推默认关）；显式 off 仍不豁免，stale parked 是唯一例外；`docs/PROTOCOL.md` 同步，`test/liveness-reclaim.mjs` 覆盖新口径与坏样本。
+- **A12 入口基线收紧为棘轮**：`scripts/check-behavior-intents.mjs` 冻结基线 `A12_ENTRY_BASELINE`（android=234 / web=232 / 表内 id=14），任一指标超基线即 `A12-ratchet` 必红（只减不增）；selftest 由 8 坏/4 好扩到 10 坏/5 好（+ A12 棘轮阴控）。
+- **web-steer 修现路径并接门**：`test/web-steer.mjs` 改只读并排兄弟仓 `../pi-hub-web`（拆仓后旧 `web/` 目录已删），接入 `scripts/gate.sh --fast` 与 CI；`docs/OPS-PROTOCOL.md` 补会话子进程进程组回收口径。
+- **web 消费升级**：pin `pi-hub-web` 0.64.0 → **0.65.0**（渲染层隐藏 acceptance-report 报告块），`test/markdown.mjs` 同步；`package-lock.json`/README/`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 矩阵同步。
+
 ## v0.66.0 — 2026-12-18（平台可移植性门/跨端夹具 + plugin 桥接对接 + UI confirm 超时兜底）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.64.0`；plugin 契约 pin `pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` / `pi-auto-unattended 6.1.1`；矩阵行 `| 1 | 0.66.0 | 0.64.0 | 0.54.0 |`。
