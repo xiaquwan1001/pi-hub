@@ -212,6 +212,8 @@ case "$MODE" in
     run_step "peek-mode" 300 node "$HUB/test/peek-mode.mjs"
     # `GET /v1/sessions?q=`（dispatch-r3 S1）：临时 config/session 目录 + 临时 hub，不碰生产，自带阴性控制
     run_step "sessions-query" 420 node "$HUB/test/sessions-query.mjs"
+    # `GET /v1/usage` 薄用量读数（automation-boundaries-r1）：纯函数 + 临时 hub + 夹具，成本配额给插件调度器消费
+    run_step "usage" 180 node "$HUB/test/usage.mjs"
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest

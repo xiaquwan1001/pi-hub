@@ -70,6 +70,7 @@ import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxL
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
+import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -2351,6 +2352,28 @@ export function createHubServer({
       // GET /v1/events  全局 SSE（dispatch-r13 U4）：不依附会话，连接即 live_sessions 快照 + 全局增量
       if (method === "GET" && url.pathname === "/v1/events") {
         return sseGlobal(req, res, globalEventClients, liveRowsSnapshot);
+      }
+
+      // GET /v1/usage[?since=<ISO>][&cwd=<path>]  —— 只读用量读数（插件侧调度器算成本配额用）。
+      // 口径：只读会话文件里 `since` 之后的 assistant 消息 `usage.cost.total`（缺省本地零点）；
+      // `cwd` 可选，给了只扫该工作区；阈值/配额判定不在 hub（薄接口只回读数）。
+      if (method === "GET" && url.pathname === "/v1/usage") {
+        const sinceRaw = url.searchParams.get("since");
+        const nowMs = Date.now();
+        let sinceMs = localDayStartMs(nowMs);
+        if (typeof sinceRaw === "string" && sinceRaw.trim() !== "") {
+          const parsed = Date.parse(sinceRaw.trim());
+          if (!Number.isFinite(parsed)) {
+            throw new HttpError(400, "since must be a valid ISO date-time", "invalid_since");
+          }
+          sinceMs = parsed;
+        }
+        const cwdRaw = url.searchParams.get("cwd");
+        const cwd = typeof cwdRaw === "string" && cwdRaw.trim() ? path.resolve(cwdRaw.trim()) : null;
+        const only = cwd ? new Set([usageRealpathSafe(cwd)]) : null;
+        const rows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
+        const logFn = (line) => log("usage cost read failed", line.file, line.error);
+        return json(res, 200, usageToday({ rows, sinceMs, only, log: logFn }));
       }
 
       // GET /v1/sessions?live=1  只回 registry 快照（maxLive>0 时 ≤ MAX_LIVE 行；0=不限，含 cwd/status）
