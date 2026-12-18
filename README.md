@@ -310,7 +310,22 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
 | 命令 | 谁用 | 说明 |
 |---|---|---|
 | `serve` | `pi-hub.service` 的 `ExecStart`、`start/restart` 的 detach 分支、`web` 的后台拉起 | 前台跑 hub。**不是**兼容别名，是真身 |
-| `boot` | `pi-hub-boot.service` / `pi-hub-boot-schedule.service` 的 `ExecStart` | 按白名单拉起会话（判定在 `src/boot.mjs`）；`--tick boot` 只跑无时间字段条目（`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门），`--tick schedule` 只跑 `at`/`every` 预约条目（不过闸门），缺省 `--tick all` 都跑 |
+| `boot` | `pi-hub-boot.service` / `pi-hub-boot-schedule.service` 的 `ExecStart` | 按白名单拉起会话（判定在 `src/boot.mjs`；只 spawn + `boot:true`，不再发 prompt，首轮由 pi-auto boot-brief 从 `.pi/boot/INBOX.md`/pointers 注入）；`--tick boot` 只跑无时间字段条目（`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门），`--tick schedule` 只跑 `at`/`every` 预约条目（不过闸门），缺省 `--tick all` 都跑 |
+
+### 开机注入：`boot:true` + pi-auto boot-brief（单通道）
+
+`pi-hub boot` 只做两件事：**spawn 会话 + 带 boot 位**（`POST /v1/sessions {boot:true}` ⇒ 子进程
+`PI_HUB_BOOT=1`）。开机/预约拉起后「早上做什么」由 pi-auto 的 boot-brief 从**项目自己维护**的
+`.pi/boot/INBOX.md` / `.pi/boot/pointers` 注入（`PI_HUB_BOOT=1` + `session_start(startup)` 触发）。
+
+- **`prompt` 字段 deprecated**：`boot-sessions.json` 里写了 `prompt` 不报错、不保留（归一化后 `prompt:null`），
+  只在判定前打一行 `BOOT warn prompt_deprecated cwd=…`（`--json` 时走 **stderr**，stdout 仍是一个纯 JSON；
+  JSON 的 `warnings` 字段带同份内容），hub **绝不**再 `POST /v1/sessions/:id/prompt`（避免与 boot-brief 双投撞 409）。
+- 定时续做需要任务正文时，由触发源产出：写 handoff brief，或写进项目 `.pi/boot/INBOX.md`；hub 配置不再自造长 prompt。
+- 日志一行一条：`BOOT ok id=<id> cwd=<real> boot=1` / `BOOT skip cwd=<real> reason=<reason>` /
+  `BOOT dry-run cwd=<real>`（不再有 `prompt=sent|none` / `would_prompt=`）。
+- **过期 `at` 清理建议**：一次性 `at` 条目跑过之后不会自动删除；请在跑完后把该条的 `at` 改成下个时间（或删掉该条），
+  否则超过 23 h 后每个 5 min tick 都会打一行 `skip reason=expired_at` 噪音；项目侧 `.pi/boot/INBOX.md` 被 boot-brief 认领后由项目/插件侧回收。
 
 ### 预约启动：`boot-sessions.json` 的 `at` / `every` / `windowMinutes`
 
@@ -338,7 +353,7 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
   只在真拉起成功后写；`at` 与 `every` 共用 `runs` 这张表，所以同一窗口内不会重复 `openSession`。
   v1（只有 `runs`）仍可读 —— 升级不丢去重时间。`days` 只留最近 7 天。
 - **只拉起新会话**：已在跑的会话一律 `skip reason=live`，预约到点也**不会**向它发消息（续轮归 pi-auto 的
-  `auto_switch`/handoff-watch）。
+  `auto_switch`/handoff-watch）；新会话也只 spawn + boot 位，首轮由 boot-brief 从 `.pi/boot/` 注入（见上节）。
 - `at` 与 `every` 同时写、`windowMinutes` 越界、`at`/cron 格式坏 ⇒ 配置错误，`pi-hub boot` 退出 2。
 - 手工验证：`pi-hub boot --dry-run --json --tick schedule`（不写状态、不 spawn）。
 - **不活跃工作区**：`POST /v1/workspaces/inactive {path,inactive}` 可把工作区标记为不活跃（持久化在 `~/.config/pi-hub/workspaces-inactive.json`，`GET /v1/workspaces` 每行多一个 `inactive` 布尔）；标为不活跃时会停掉该工作区 live 会话（只 stop 不删文件），`pi-hub boot` 对其 `skip reason=inactive`。

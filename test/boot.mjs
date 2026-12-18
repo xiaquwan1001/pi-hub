@@ -2,9 +2,12 @@
 /**
  * src/boot.mjs 单测（`pi-hub boot` 的判定 + 执行口径）。
  *
- * 为什么全用注入：boot 会真的 spawn pi 子进程、真的发首轮 prompt（烧额度）。
+ * 为什么全用注入：boot 会真的 spawn pi 子进程（烧额度）。
  * 这里只验「判定 + skip reason + journal 行格式 + 退出码口径」，
- * 开会话与发消息全部走假实现，不碰真实会话库、不碰网络。
+ * 开会话全部走假实现，不碰真实会话库、不碰网络。
+ *
+ * 单通道口径（pi-plugins mailbox）：hub 只 spawn + boot 位，**绝不发 prompt**；
+ * `prompt` 字段 deprecated ⇒ parse 收集 warning、归一化后恒 null、executeBoot 不调用 promptSession。
  *
  * 阴性控制（证明判据会红，不是恒绿）：
  *   - 同一目录用「字符串比较」判 live 会漏掉（`/tmp/x` vs `/tmp/x/`），只有 realpath 归一才拦得住；
@@ -66,16 +69,36 @@ checkEq("bootConfigPath 走 configDir", bootConfigPath("/c"), path.join("/c", "b
       ],
     }),
   );
-  checkEq("逐条默认值：enabled=true / maxAgeHours=24 / prompt=null", cfg.sessions.map((s) => [s.enabled, s.maxAgeHours]), [
+  checkEq("逐条默认值：enabled=true / maxAgeHours=24", cfg.sessions.map((s) => [s.enabled, s.maxAgeHours]), [
     [true, 24],
     [false, 2],
     [true, 1],
   ]);
   checkEq("name/model 缺省 null", [cfg.sessions[0].name, cfg.sessions[0].model], [null, null]);
-  checkEq("空白 prompt 归成 null（否则会发一条空白消息）", cfg.sessions[2].prompt, null);
+  checkEq("prompt deprecated：归一化后一律 null（不保留正文）", cfg.sessions.map((s) => s.prompt), [null, null, null]);
+  checkEq(
+    "写了 prompt 的条目录 warning（deprecated；改由 pi-auto boot-brief 从 .pi/boot/INBOX.md/pointers 注入）",
+    cfg.warnings.map((w) => [w.index, w.cwd, w.code]),
+    [
+      [0, "/abs/one", "prompt_deprecated"],
+      [2, "/abs/three", "prompt_deprecated"],
+    ],
+  );
+  check(
+    "warning 文案写明 deprecated + boot-brief 单通道 + INBOX.md",
+    cfg.warnings.every((w) => /deprecated/.test(w.message) && /boot-brief/.test(w.message) && /INBOX\.md/.test(w.message)),
+    JSON.stringify(cfg.warnings),
+  );
+  check("阴性控制：没写 prompt 的条目不产生 warning", cfg.warnings.length === 2 && !cfg.warnings.some((w) => w.cwd === "/abs/two"));
+}
+{
+  // prompt 非字符串也不报错：deprecated 字段只 warn + 丢弃（旧口径会 BootConfigError）。
+  const cfg = parseBootConfig('{"version":1,"sessions":[{"cwd":"/a","prompt":1}]}');
+  checkEq("prompt 非字符串：不报错，warn + 丢弃", [cfg.sessions[0].prompt, cfg.warnings.map((w) => w.code)], [null, ["prompt_deprecated"]]);
 }
 checkEq("缺 version 视作 1（老配置不用改）", parseBootConfig('{"sessions":[]}').version, 1);
 checkEq("缺 sessions 视作空清单", parseBootConfig('{"version":1}').sessions, []);
+checkEq("没有 prompt 字段 ⇒ warnings 为空", parseBootConfig('{"version":1,"sessions":[{"cwd":"/a"}]}').warnings, []);
 
 throwsBootConfig("坏 JSON → BootConfigError", () => parseBootConfig("{"));
 throwsBootConfig("顶层是数组 → BootConfigError", () => parseBootConfig("[]"));
@@ -85,16 +108,19 @@ throwsBootConfig("缺 cwd → BootConfigError", () => parseBootConfig('{"version
 throwsBootConfig("相对 cwd → BootConfigError", () => parseBootConfig('{"version":1,"sessions":[{"cwd":"rel/dir"}]}'));
 throwsBootConfig("enabled 非布尔 → BootConfigError", () => parseBootConfig('{"version":1,"sessions":[{"cwd":"/a","enabled":"yes"}]}'));
 throwsBootConfig("maxAgeHours=0 → BootConfigError", () => parseBootConfig('{"version":1,"sessions":[{"cwd":"/a","maxAgeHours":0}]}'));
-throwsBootConfig("prompt 非字符串 → BootConfigError", () => parseBootConfig('{"version":1,"sessions":[{"cwd":"/a","prompt":1}]}'));
 
 // ---------- 2. 读文件：缺文件 ≠ 错误 ----------
 {
   const missing = readBootFile("/nope/boot-sessions.json");
-  checkEq("文件不存在 → 空清单 + missing=true（unit 先装、配置后写不报错）", [missing.sessions, missing.missing], [[], true]);
+  checkEq("文件不存在 → 空清单 + missing=true + 空 warnings（unit 先装、配置后写不报错）", [missing.sessions, missing.missing, missing.warnings], [[], true, []]);
   const present = readBootFile("/x/boot-sessions.json", {
     readFile: () => '{"version":1,"sessions":[{"cwd":"/abs/one"}]}',
   });
   checkEq("文件存在 → 解析 + missing=false", [present.sessions.length, present.missing], [1, false]);
+  const warned = readBootFile("/x/boot-sessions.json", {
+    readFile: () => '{"version":1,"sessions":[{"cwd":"/abs/one","prompt":"干活"}]}',
+  });
+  checkEq("readBootFile 透传 parse warnings（prompt deprecated）", warned.warnings.map((w) => w.code), ["prompt_deprecated"]);
   throwsBootConfig("EACCES → BootConfigError（不是静默空清单）", () =>
     readBootFile("/x/boot-sessions.json", {
       readFile: () => {
@@ -272,7 +298,7 @@ const openOk = (calls) => async (opts) => {
   const prompts = [];
   const result = await executeBoot({
     decisions: [
-      { index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null },
+      { index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: null, action: "open", reason: null },
       { index: 1, cwd: "/b", realCwd: "/b", name: null, model: null, prompt: null, action: "open", reason: null },
       { index: 2, cwd: "/c", realCwd: "/c", name: null, model: null, prompt: null, action: "skip", reason: "disabled" },
     ],
@@ -281,16 +307,36 @@ const openOk = (calls) => async (opts) => {
     log,
   });
   checkEq("开成功的两条进 opened，skip 的原样进 skipped", [result.opened.length, result.skipped.length], [2, 1]);
-  checkEq("有 prompt 的发一次、无 prompt 的不发", prompts, [["id-a", "干活"]]);
-  checkEq("opened 保留 prompt 原文 + promptSent 标记（不把文本覆盖成状态词）", [result.opened[0].prompt, result.opened[0].promptSent, result.opened[1].promptSent], [
-    "干活",
-    true,
-    false,
-  ]);
-  checkEq("journal 行：ok 带 id 与 prompt=sent|none", lines, [
-    "BOOT ok id=id-a cwd=/a prompt=sent",
-    "BOOT ok id=id-b cwd=/b prompt=none",
+  checkEq("④ 不带 prompt 的条目也不发 prompt：promptSession 零调用", prompts, []);
+  checkEq("opened 的 prompt 恒 null、无 promptSent 字段（单通道 boot-brief）", [result.opened[0].prompt, result.opened[1].prompt, "promptSent" in result.opened[0]], [null, null, false]);
+  checkEq("openSession 参数不含 prompt 字段（body 只有 cwd/name/model）", [Object.hasOwn(calls[0], "prompt"), Object.hasOwn(calls[1], "prompt")], [false, false]);
+  checkEq("journal 行：ok 带 id 与 boot=1", lines, [
+    "BOOT ok id=id-a cwd=/a boot=1",
+    "BOOT ok id=id-b cwd=/b boot=1",
     "BOOT skip cwd=/c reason=disabled",
+  ]);
+}
+{
+  // ① 带 prompt 的 decision（旧配置/旧调用残留）：绝不发 prompt，仍按 open 记 BOOT ok boot=1。
+  const { lines, log } = collect();
+  const calls = { opened: [], prompts: [], stops: [] };
+  const result = await executeBoot({
+    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
+    openSession: async (opts) => {
+      calls.opened.push(opts);
+      return { id: "id-a" };
+    },
+    promptSession: async (id, text) => calls.prompts.push([id, text]),
+    stopSession: async (id) => calls.stops.push(id),
+    log,
+  });
+  checkEq("① 带 prompt 的 decision ⇒ promptSession 零调用 / stopSession 零调用（不双投）", [calls.prompts.length, calls.stops.length], [0, 0]);
+  check("① 阴性控制：openSession 收到的参数不含 prompt 键（旧实现会传）", !Object.hasOwn(calls.opened[0], "prompt"), JSON.stringify(calls.opened[0]));
+  checkEq("① open 成功即 BOOT ok boot=1（prompt 被忽略不改 skip）", [result.opened.length, result.skipped.length, result.opened[0].prompt, lines], [
+    1,
+    0,
+    null,
+    ["BOOT ok id=id-a cwd=/a boot=1"],
   ]);
 }
 {
@@ -300,17 +346,17 @@ const openOk = (calls) => async (opts) => {
   const result = await executeBoot({
     decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
     openSession: openOk(calls),
-    promptSession: async () => {},
+    promptSession: async (id, text) => prompts.push([id, text]),
     log,
     dryRun: true,
   });
-  checkEq("dry-run：一条都不开（零副作用），只打判定 + 保留会发的 prompt 原文", [calls.length, lines, result.opened[0].prompt, result.opened[0].wouldPrompt], [
+  checkEq("④ dry-run：一条都不开（零副作用），prompt 归一为 null", [calls.length, lines, result.opened[0].prompt], [
     0,
-    ["BOOT dry-run cwd=/a would_prompt=yes"],
-    "干活",
-    true,
+    ["BOOT dry-run cwd=/a"],
+    null,
   ]);
-  checkEq("dry-run 不真发：promptSession 零调用", prompts.length, 0);
+  check("④ 阴性控制：dry-run 日志不再出现 would_prompt=yes", !lines.some((l) => /would_prompt/.test(l)) && !("wouldPrompt" in result.opened[0]), JSON.stringify(lines));
+  checkEq("④ dry-run 不真发：promptSession 零调用", prompts.length, 0);
 }
 {
   const { lines, log } = collect();
@@ -329,7 +375,6 @@ const openOk = (calls) => async (opts) => {
     openSession: async ({ cwd }) => {
       throw failuresByCwd[cwd];
     },
-    promptSession: async () => {},
     log,
   });
   checkEq("打开失败按 code 映射 skip reason（与会话恢复同一套口径）", result.skipped.map((s) => s.reason), [
@@ -342,45 +387,14 @@ const openOk = (calls) => async (opts) => {
 {
   const { lines, log } = collect();
   const result = await executeBoot({
-    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
-    openSession: async () => ({ id: "id-a" }),
-    promptSession: async () => {
-      throw new HttpError(409, "session_locked", "session_locked");
-    },
-    sleep: async () => {},
-    log,
-  });
-  checkEq("prompt 被锁 → skip reason=session_locked（不报 ok）", [result.skipped[0]?.reason, lines], [
-    "session_locked",
-    ["BOOT skip cwd=/a reason=session_locked"],
-  ]);
-}
-{
-  const { log } = collect();
-  const result = await executeBoot({
-    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
-    openSession: async () => ({ id: "id-a" }),
-    promptSession: async () => {
-      throw new HttpError(409, "rejected", "prompt_rejected");
-    },
-    sleep: async () => {},
-    log,
-  });
-  checkEq("prompt 被拒 → skip reason=prompt_rejected", result.skipped[0]?.reason, "prompt_rejected");
-}
-{
-  const { lines, log } = collect();
-  const result = await executeBoot({
-    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
+    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: null, action: "open", reason: null }],
     openSession: async () => null,
-    promptSession: async () => {
-      throw new Error("不该被调用");
-    },
     log,
   });
-  checkEq("拿不到 id 又要求发 prompt → skip reason=open_failed（不静默当成功）", [result.skipped[0]?.reason, lines], [
-    "open_failed",
-    ["BOOT skip cwd=/a reason=open_failed"],
+  checkEq("openSession 没回 id 也照常记 ok（不再为发 prompt 要求 id）", [result.opened.length, result.opened[0]?.id, lines], [
+    1,
+    null,
+    ["BOOT ok id=? cwd=/a boot=1"],
   ]);
 }
 
@@ -414,51 +428,7 @@ const openOk = (calls) => async (opts) => {
   check("阴性控制：不传 inactive 时同一个 cwd 仍判 open（inactive 入参真的在起作用）", without.decisions[0].action === "open");
 }
 
-// ---------- 7. prompt 失败重试（median-boot-forensics-r1 §2） ----------
-{
-  const calls = { opened: [], prompts: [], stops: [], sleeps: [] };
-  const { lines, log } = collect();
-  let attempts = 0;
-  const result = await executeBoot({
-    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
-    openSession: async (opts) => {
-      calls.opened.push(opts);
-      return { id: "id-a" };
-    },
-    promptSession: async (id, text) => {
-      calls.prompts.push([id, text]);
-      attempts += 1;
-      if (attempts === 1) throw new HttpError(409, "rejected", "prompt_rejected");
-    },
-    stopSession: async (id) => calls.stops.push(id),
-    sleep: async (ms) => calls.sleeps.push(ms),
-    log,
-  });
-  checkEq("prompt 首次失败、第二次成功 ⇒ BOOT ok / state 口径（opened=1 skipped=0）", [result.opened.length, result.skipped.length, result.opened[0]?.promptSent], [1, 0, true]);
-  checkEq("重试 1 次：prompt 调 2 次、退避 [500]、不 stop", [calls.prompts.length, calls.sleeps, calls.stops], [2, [500], []]);
-  checkEq("重试成功后的 journal 行是 BOOT ok", lines, ["BOOT ok id=id-a cwd=/a prompt=sent"]);
-}
-{
-  const calls = { prompts: 0, stops: [], sleeps: [] };
-  const { lines, log } = collect();
-  const result = await executeBoot({
-    decisions: [{ index: 0, cwd: "/a", realCwd: "/a", name: null, model: null, prompt: "干活", action: "open", reason: null }],
-    openSession: async () => ({ id: "id-a" }),
-    promptSession: async () => {
-      calls.prompts += 1;
-      throw new HttpError(409, "rejected", "prompt_rejected");
-    },
-    stopSession: async (id) => calls.stops.push(id),
-    sleep: async (ms) => calls.sleeps.push(ms),
-    log,
-  });
-  checkEq("prompt 三次重试全失败：只开 1 个会话 / prompt 初试+3 重试 / 退避 500,1000,2000", [calls.prompts, calls.sleeps], [4, [500, 1000, 2000]]);
-  checkEq("prompt 全失败：stopSession 被调用且只对本次刚开的 id", calls.stops, ["id-a"]);
-  checkEq("prompt 全失败：skip reason=prompt_rejected + openedId + promptFailed", [result.skipped[0]?.reason, result.skipped[0]?.openedId, result.skipped[0]?.promptFailed], ["prompt_rejected", "id-a", true]);
-  checkEq("prompt 全失败：只打一行 skip journal（重试不刷行）", lines, ["BOOT skip cwd=/a reason=prompt_rejected"]);
-}
-
-// ---------- 8. CLI 端到端：有 prompt 无 boot:true / 无 prompt 有 boot:true；at 失败落 runs 去重 ----------
+// ---------- 8. CLI 端到端：有/无 prompt 一律 boot:true（②③）、绝不 POST /prompt、warnings 走 stderr、at 成功落 runs ----------
 const listenMock = () =>
   new Promise((resolve) => {
     const state = { requests: [], promptPlan: {}, promptCount: {} };
@@ -534,7 +504,7 @@ try {
   for (const d of [promptCwd, nopromptCwd, atCwd]) fs.mkdirSync(d, { recursive: true });
   const sidFor = (cwd) => `id-${String(cwd).replace(/[^a-zA-Z0-9]+/g, "_")}`;
   const { realpathSafe } = await import("../src/boot.mjs");
-  // 场景 A：有 prompt 的条目无 boot:true；无 prompt 的条目有 boot:true；prompt 首败次成。
+  // 场景 A：带废弃 prompt 与不带 prompt 的条目**都**带 boot:true；一条 prompt 都不发。
   fs.writeFileSync(
     cfgFile,
     JSON.stringify({
@@ -546,8 +516,6 @@ try {
     }),
   );
   const mockA = await listenMock();
-  const promptId = sidFor(promptCwd);
-  mockA.state.promptPlan[promptId] = [409, 202]; // 首败次成
   let runA;
   try {
     runA = await runCliBoot(mockA.port, cfgDir, cfgFile);
@@ -560,15 +528,22 @@ try {
   } catch {
     /* 保留 null，下面断言会红 */
   }
-  check("CLI 场景 A：exit 0 + opened=2（prompt 首败次成）", runA.code === 0 && jsonA?.opened?.length === 2, `rc=${runA.code} err=${runA.err.slice(-200)} out=${runA.out.slice(-200)}`);
+  check("CLI 场景 A：exit 0 + stdout 是纯 JSON + opened=2", runA.code === 0 && jsonA?.opened?.length === 2, `rc=${runA.code} err=${runA.err.slice(-200)} out=${runA.out.slice(-200)}`);
   const openA = mockA.state.requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions");
   const promptOpen = openA.find((r) => r.body.cwd === promptCwd);
   const nopromptOpen = openA.find((r) => r.body.cwd === nopromptCwd);
-  check("阴性控制：有 prompt 的条目请求体不含 boot:true", Boolean(promptOpen) && promptOpen.body.boot !== true && !Object.hasOwn(promptOpen.body, "boot"), JSON.stringify(promptOpen?.body));
-  check("阴性控制：无 prompt 的条目请求体仍有 boot:true", nopromptOpen?.body?.boot === true, JSON.stringify(nopromptOpen?.body));
-  const promptReqsA = mockA.state.requests.filter((r) => r.method === "POST" && r.path === `/v1/sessions/${promptId}/prompt`);
-  check("CLI 场景 A：prompt 重试后成功（至少 2 次 POST prompt）", promptReqsA.length >= 2, `prompt POSTs=${promptReqsA.length}`);
-  check("CLI 场景 A：没有调用 DELETE /v1/sessions/:id（重试成功不 stop）", mockA.state.requests.every((r) => r.method !== "DELETE"));
+  check("② 带 prompt 的条目请求体也带 boot:true（单通道，不再有『有 prompt 不带 boot 位』分支）",
+    Boolean(promptOpen) && promptOpen.body.boot === true, JSON.stringify(promptOpen?.body));
+  check("③ 不带 prompt 的条目请求体仍有 boot:true", nopromptOpen?.body?.boot === true, JSON.stringify(nopromptOpen?.body));
+  const promptReqsA = mockA.state.requests.filter((r) => r.method === "POST" && /\/prompt$/.test(r.path));
+  check("① CLI 场景 A：绝不 POST /prompt（0 次）", promptReqsA.length === 0, `prompt POSTs=${promptReqsA.length}`);
+  check("CLI 场景 A：没有调用 DELETE /v1/sessions/:id", mockA.state.requests.every((r) => r.method !== "DELETE"));
+  check("CLI 场景 A：--json 下 prompt_deprecated warning 走 stderr（stdout 仍可 JSON.parse）",
+    runA.err.includes("BOOT warn prompt_deprecated") && runA.err.includes(`cwd=${promptCwd}`), `err=${runA.err.slice(-300)}`);
+  check("CLI 场景 A：JSON 输出含 warnings（prompt_deprecated）",
+    Array.isArray(jsonA?.warnings) && jsonA.warnings.some((w) => w.code === "prompt_deprecated" && w.cwd === promptCwd), JSON.stringify(jsonA?.warnings));
+  check("② 阴性控制：无 prompt 条目不会凭空产生 prompt_deprecated warning",
+    !(jsonA?.warnings ?? []).some((w) => w.cwd === nopromptCwd), JSON.stringify(jsonA?.warnings));
   const ledgerA = (await import("../src/boot.mjs")).readBootLedger(path.join(cfgDir, "boot-state.json"));
   const promptReal = realpathSafe(promptCwd);
   const nopromptReal = realpathSafe(nopromptCwd);
@@ -577,7 +552,7 @@ try {
       && Object.values(ledgerA.days).some((row) => row[promptReal]?.kickoffs === 1 && row[nopromptReal]?.kickoffs === 1),
     JSON.stringify({ runs: [...ledgerA.runs.keys()], days: ledgerA.days }));
 
-  // 场景 B：at 条目 prompt 三次重试全失败 ⇒ 只开 1 个会话、DELETE stop 一次、runs 落账（不计 kickoff）、下次 ran_recently。
+  // 场景 B：带废弃 prompt 的 at 条目 ⇒ 仍只 spawn 一次、boot:true、不发 prompt；成功落 runs + days kickoff。
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -587,8 +562,6 @@ try {
     JSON.stringify({ version: 1, sessions: [{ cwd: atCwd, at, windowMinutes: 10, prompt: "干活" }] }),
   );
   const mockB = await listenMock();
-  const failId = sidFor(atCwd);
-  mockB.state.promptPlan[failId] = [409, 409, 409, 409];
   let runB;
   try {
     runB = await runCliBoot(mockB.port, cfgDir, cfgFile);
@@ -602,19 +575,19 @@ try {
     /* null */
   }
   const openB = mockB.state.requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions");
-  const promptReqsB = mockB.state.requests.filter((r) => r.method === "POST" && r.path === `/v1/sessions/${failId}/prompt`);
-  const delB = mockB.state.requests.filter((r) => r.method === "DELETE" && r.path === `/v1/sessions/${failId}`);
+  const promptReqsB = mockB.state.requests.filter((r) => r.method === "POST" && /\/prompt$/.test(r.path));
   check("CLI 场景 B：只打开 1 个会话", openB.length === 1, `POST /v1/sessions=${openB.length}`);
-  check("CLI 场景 B：prompt 初试+3 重试（4 次）全失败", promptReqsB.length === 4, `prompt POSTs=${promptReqsB.length}`);
-  check("CLI 场景 B：stopSession 调 DELETE /v1/sessions/:id 一次且只对该 id", delB.length === 1, JSON.stringify(mockB.state.requests.filter((r) => r.method === "DELETE")));
-  check("CLI 场景 B：JSON skipped 含 reason=prompt_rejected + openedId",
-    jsonB?.skipped?.some((s) => s.reason === "prompt_rejected" && s.openedId === failId), JSON.stringify(jsonB?.skipped));
+  check("CLI 场景 B：带 prompt 的 at 条目也传 boot:true", openB[0]?.body?.boot === true, JSON.stringify(openB[0]?.body));
+  check("CLI 场景 B：绝不 POST /prompt（0 次）", promptReqsB.length === 0, `prompt POSTs=${promptReqsB.length}`);
+  check("CLI 场景 B：没有 DELETE /v1/sessions/:id（open 即成功）", mockB.state.requests.every((r) => r.method !== "DELETE"));
+  check("CLI 场景 B：warnings 含 prompt_deprecated（atCwd）",
+    jsonB?.warnings?.some((w) => w.code === "prompt_deprecated" && w.cwd === atCwd), JSON.stringify(jsonB?.warnings));
   const ledgerB = (await import("../src/boot.mjs")).readBootLedger(path.join(cfgDir, "boot-state.json"));
   const atReal = realpathSafe(atCwd);
   const lastRunMs = ledgerB.runs.get(`${atReal}|schedule`) ?? null;
   check("CLI 场景 B：at 条目 runs 落账（去重时间已写）", Number.isFinite(lastRunMs), JSON.stringify([...ledgerB.runs.entries()]));
-  check("CLI 场景 B：at 失败不计当天 kickoff 成功数（days 无该 cwd）",
-    Object.values(ledgerB.days).every((row) => !row[atReal]), JSON.stringify(ledgerB.days));
+  check("CLI 场景 B：成功拉起计入当天 kickoff（days 该 cwd=1）",
+    Object.values(ledgerB.days).some((row) => row[atReal]?.kickoffs === 1), JSON.stringify(ledgerB.days));
   const { scheduleDecision } = await import("../src/boot.mjs");
   const nextTick = scheduleDecision({ cwd: atCwd, at, windowMinutes: 10 }, Date.now() + 5 * 60_000, lastRunMs);
   check("CLI 场景 B：下一 tick scheduleDecision 返回 ran_recently（不会第二次 spawn）", nextTick.run === false && nextTick.reason === "ran_recently", JSON.stringify(nextTick));

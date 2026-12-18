@@ -2,6 +2,9 @@
 //
 // 判定逻辑全在 src/boot.mjs；这里只做五件事：读配置、`--tick` 分流、过图形桌面闸门
 // （src/desktop-gate.mjs）、问 hub「现在有哪些 live」、按判定发 HTTP，最后写去重状态。
+// 单通道口径（pi-plugins mailbox）：`POST /v1/sessions` **一律带 `boot:true`**（子进程
+// `PI_HUB_BOOT=1`），首轮由 pi-auto boot-brief 从项目 `.pi/boot/INBOX.md` / pointers 注入；
+// CLI 不再发 prompt（`boot-sessions.json` 的 `prompt` 字段 deprecated ⇒ 只打 warn 并忽略）。
 // 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
 //
 // tick 分工（PLAN §3.4）：
@@ -59,6 +62,12 @@ export async function run(ctx) {
     throw err;
   }
 
+  // `prompt` 字段 deprecated：parse 收集的 warning 在这里落地（--json 时走 stderr，stdout 只 JSON）。
+  const configWarnings = config.warnings ?? [];
+  for (const w of configWarnings) {
+    warn(`BOOT warn prompt_deprecated cwd=${w.cwd ?? "-"} index=${w.index ?? "?"} ${w.message}`);
+  }
+
   // 图形桌面闸门：人已在桌面就把整批白名单跳过（reason=desktop_present），不 spawn 任何会话。
   // 只对 **boot tick** 生效：预约条目走 schedule timer，不能因为「人坐在电脑前」就不跑
   // （那正是「明天 9:00 起」想要的反面），所以 schedule/all 拿到 --desktop-grace 也只记一行 warn。
@@ -91,7 +100,7 @@ export async function run(ctx) {
           realCwd: boot.realpathSafe(item.cwd),
           name: item.name,
           model: item.model,
-          prompt: item.prompt,
+          prompt: null,
           action: "skip",
           reason: "desktop_present",
         }));
@@ -104,6 +113,7 @@ export async function run(ctx) {
                 missing: Boolean(config.missing),
                 dryRun,
                 gate: { skipped: true, waitedMs: gate.waitedMs, polls: gate.polls },
+                warnings: configWarnings,
                 opened: [],
                 skipped,
               },
@@ -223,7 +233,7 @@ export async function run(ctx) {
       decisions: plan.decisions,
       dryRun,
       log: emit,
-      openSession: async ({ cwd, name, model, prompt }) => {
+      openSession: async ({ cwd, name, model }) => {
         const res = await hubApi(
           ctx,
           "POST",
@@ -232,10 +242,10 @@ export async function run(ctx) {
             cwd,
             ...(name ? { name } : {}),
             ...(model ? { model } : {}),
-            // 只在无 prompt（!decision.prompt）时带 boot:true：让 hub 给子进程加 `PI_HUB_BOOT=1`，
-            // 会话内 boot-brief 插件据此注入首轮简报；有 prompt 的条目还带 boot 位会与简报双投
-            // （brief 先起轮 ⇒ 随后 POST /prompt 撞 409 prompt_rejected，median-boot-forensics-r1 根因①）。
-            ...(prompt ? {} : { boot: true }),
+            // 单通道：一律带 boot:true（hub 给子进程加 `PI_HUB_BOOT=1`），首轮由 pi-auto boot-brief
+            // 从项目 `.pi/boot/INBOX.md` / pointers 注入；hub 不再发 prompt（prompt 字段 deprecated），
+            // 也不再保留「有 prompt 就不带 boot 位」的条件分支（那会与 boot-brief 双投）。
+            boot: true,
           },
           // 服务端要真 spawn pi 并等 ready 才应答（实测 5–6 s，内存紧时更久）。缺省的 5 s 会让
           // 每次都判成 open_failed，而会话其实已经建起来了：boot-state 不记账（去重/配额失效）。
@@ -250,15 +260,6 @@ export async function run(ctx) {
           emit(`BOOT warn boot_env=attached cwd=${cwd}（会话被别的 pi 持有，不 spawn，简报不会注入）`);
         }
         return res.data?.session ?? null;
-      },
-      promptSession: async (id, text) => {
-        const res = await hubApi(ctx, "POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text });
-        if (!res.ok) throw apiError(res.data, res.status);
-      },
-      stopSession: async (id) => {
-        // 与 DELETE /v1/sessions/:id（不带 delete=1）同一路径：只停子进程，不删会话文件。
-        const res = await hubApi(ctx, "DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
-        if (!res.ok) throw apiError(res.data, res.status);
       },
     });
     opened = result.opened;
@@ -278,15 +279,8 @@ export async function run(ctx) {
   }
 
   // 去重状态：只在真的 `BOOT ok` 后写（SKIP 不写）；--dry-run 不写；写失败只一行 warn，不改退出码。
-  // 例外（median-boot-forensics-r1）：one-shot `at` 条目 open 成功但 prompt 最终被拒 ⇒ 该 at 已触发，
-  // 写 runs 去重避免下一个 5 分钟 tick 反复 spawn；**不**计入 days kickoff 成功数（不是成功拉起）。
-  // `every` 条目下次命中仍可再试（不写 runs）。
-  const promptFailedAtEntries = skipped.filter((entry) => {
-    if (!entry.promptFailed || !entry.openedId) return false;
-    const item = config.sessions[entry.index] ?? {};
-    return Boolean(item.at);
-  });
-  if (!dryRun && (opened.length || promptFailedAtEntries.length)) {
+  // （prompt 字段 deprecated 后不再有「open 成功但 prompt 被拒」的中间态：open 即成功。）
+  if (!dryRun && opened.length) {
     const runs = new Map(lastRun);
     const stamp = Date.now();
     let days = ledger.days;
@@ -295,9 +289,6 @@ export async function run(ctx) {
       runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
       // 日计数：每成功拉起一次 +1（`--dry-run` 不记；SKIP 不记）。
       days = boot.recordKickoff(days, entry.realCwd, new Date(stamp));
-    }
-    for (const entry of promptFailedAtEntries) {
-      runs.set(boot.bootStateKey(config.sessions[entry.index] ?? {}, entry.realCwd), stamp);
     }
     try {
       boot.writeBootState(stateFile, runs, { days });
@@ -317,6 +308,7 @@ export async function run(ctx) {
           liveBefore: plan.liveBefore,
           willOpen: plan.willOpen,
           liveAfter: plan.liveAfter,
+          warnings: configWarnings,
           quota: {
             date: boot.localDateKey(),
             kickoffsToday: Object.fromEntries([...tally.entries()].sort()),

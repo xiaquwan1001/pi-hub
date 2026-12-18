@@ -3,24 +3,28 @@
 // 为什么在 hub 侧：pi-auto 1.x 的服务端（systemd + tmux「开机/常驻确保每个目录一个 agent」）
 // 2026-12-07 已退役；用户登录后用 pi-hub（手机/网页）访问会话比 tmux 方便，所以「开机拉起」
 // 归 hub。CLI 只是一层薄壳：判定（disabled / missing_dir / live / expired / too_many_live）
-// 全在这里，执行只做 HTTP 调用（`openSession` / `promptSession` 注入），失败原因复用
+// 全在这里，执行只做 HTTP 调用（`openSession` 注入），失败原因复用
 // `admin.mjs#resumeSkipReason` —— 与会话锁、MAX_LIVE 的既有口径**一套**，不再抄第二份。
 //
-// 契约（与 pi-hub-suite 的 server lane 共同约定，2026-12-08）：
+// 契约（与 pi-plugins mailbox 口径收敛，2026-12-16）：
 //   配置 ~/.config/pi-hub/boot-sessions.json
-//     {version:1, sessions:[{cwd:'/abs', name?, model?, prompt?, enabled?, maxAgeHours?,
-//                            at?, every?, windowMinutes?}]}
-//   - prompt 缺省 = 只开 idle 会话、不发送任何消息；
+//     {version:1, sessions:[{cwd:'/abs', name?, model?, enabled?, maxAgeHours?,
+//                            at?, every?, windowMinutes?, quota?}]}
+//   - **单通道**：hub 只做 spawn + boot 位（`boot:true` ⇒ 子进程带开机标记位）；早上做什么由
+//     pi-auto boot-brief 从项目 `.pi/boot/INBOX.md` / `.pi/boot/pointers` 注入（项目自维护）。
+//     hub 绝不发送 prompt（不双投）；定时续做的任务正文由触发源产出（handoff brief 或写进项目 INBOX.md）。
+//   - `prompt` 字段 **deprecated**：不报错、不保留（归一化后 `prompt:null`）；条目写了它只收集 warning
+//     （`parseBootConfig().warnings`，CLI 打 `BOOT warn prompt_deprecated …`）并忽略。
 //   - maxAgeHours 默认 24：该 cwd **最近一次会话活动**（会话文件 mtime）距今超过它就跳过
 //     `expired` —— 断电一整天后再开机不该照样自动烧额度。从未有过会话的目录视为新鲜；
 //   - 幂等键 = realpath(cwd) 对 live 集合匹配（v1 不按 sessionId 续接）；
-//   - 日志一行一条（unit 直落 journal）：`BOOT ok id=<id> cwd=<real> prompt=sent|none`
-//     / `BOOT skip cwd=<real> reason=<reason>`。
+//   - 日志一行一条（unit 直落 journal）：`BOOT ok id=<id> cwd=<real> boot=1`
+//     / `BOOT skip cwd=<real> reason=<reason>` / `BOOT warn prompt_deprecated …`。
 //   - 退出码：配置读不了 / JSON 坏 / 字段非法 = 2；其余（含全部 SKIP）= 0。
 //
 // 预约（R11 契约 A，`at`/`every`/`windowMinutes`）：
 //   - 判定抽成纯函数 `scheduleDecision(item, nowMs, lastRunMs)`，落点是 `planBootSessions` 判定链的
-//     **第一层**（在任何 openSession/promptSession 之前）：hub 只负责「拉起新会话」，已 live 的会话
+//     **第一层**（在任何 openSession 之前）：hub 只负责「拉起新会话」，已 live 的会话
 //     一律 `live` 跳过、绝不因此发消息（续轮归 pi-auto 的 auto_switch，见 PLAN §3.2 分工契约）。
 //   - 去重状态 `~/.config/pi-hub/boot-state.json`：`{version:2, runs:{<realCwd>|<tick>:ISO8601}, days:{<YYYY-MM-DD>:{<realCwd>:{kickoffs:N}}}}`，
 //     幂等键 = **realpath(项目根)**，`at` 与 `every` 共用这张表；只在 `BOOT ok` 后写。
@@ -104,7 +108,7 @@ export function realpathSafe(p, fsImpl = fs) {
 function optionalString(value, field, index) {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") throw new BootConfigError(`sessions[${index}].${field} 必须是字符串`);
-  // 全空白等同没写：prompt 为空串会被当成「要发一条空消息」，name 为空串会让列表显示空标题。
+  // 全空白等同没写：name 为空串会让列表显示空标题。
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
 }
@@ -479,8 +483,9 @@ export function writeBootState(
 
 /**
  * 解析并归一化配置（不碰磁盘）。
+ * `prompt` 字段 deprecated：不报错、不保留（归一化后恒为 null）；写了就收集 warning 并忽略。
  * @param {string} raw
- * @returns {{version:number, sessions:Array<{cwd:string,name:string|null,model:string|null,prompt:string|null,enabled:boolean,maxAgeHours:number,at:string|null,every:string|null,windowMinutes:number}>}}
+ * @returns {{version:number, sessions:Array<{cwd:string,name:string|null,model:string|null,prompt:null,enabled:boolean,maxAgeHours:number,at:string|null,every:string|null,windowMinutes:number}>, limits:{kickoffsPerDay:number|null,costPerDayUsd:number|null}, warnings:Array<{code:string,index:number,cwd:string,field:string,message:string}>}}
  */
 export function parseBootConfig(raw) {
   let data;
@@ -500,6 +505,7 @@ export function parseBootConfig(raw) {
   if (!Array.isArray(list)) throw new BootConfigError("sessions 必须是数组");
   // 配额：根 `limits` 是全局默认，条目 `quota` 逐字段覆盖（见 effectiveLimits）。
   const globalLimits = normalizeLimits(data.limits, "limits");
+  const warnings = [];
   const sessions = list.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new BootConfigError(`sessions[${index}] 必须是对象`);
@@ -516,11 +522,22 @@ export function parseBootConfig(raw) {
     // 预约字段在 parse 阶段就校验完（`at` 解析 / cron 段数与范围 / windowMinutes 越界 / 两者并存）：
     // 运行时只做纯判定，配置错误一律 exit 2，不留给「开机后才发现」。
     const schedule = normalizeSchedule(item, `sessions[${index}]`);
+    // prompt 字段 deprecated（pi-plugins mailbox 单通道口径）：hub 只 spawn + boot 位，首轮由
+    // pi-auto boot-brief 从项目 `.pi/boot/INBOX.md` / `.pi/boot/pointers` 注入。写了就 warn + 忽略。
+    if (item.prompt !== undefined && item.prompt !== null) {
+      warnings.push({
+        code: "prompt_deprecated",
+        index,
+        cwd,
+        field: "prompt",
+        message: `sessions[${index}].prompt 已 deprecated：hub 不发送 prompt（首轮由 pi-auto boot-brief 从项目 .pi/boot/INBOX.md / .pi/boot/pointers 单通道注入），该字段被忽略，请删除或把任务正文写进项目 INBOX.md`,
+      });
+    }
     return {
       cwd,
       name: optionalString(item.name, "name", index),
       model: optionalString(item.model, "model", index),
-      prompt: optionalString(item.prompt, "prompt", index),
+      prompt: null,
       enabled,
       maxAgeHours,
       at: schedule.atMs === null ? null : String(item.at).trim(),
@@ -529,7 +546,7 @@ export function parseBootConfig(raw) {
       limits: effectiveLimits(globalLimits, item.quota, `sessions[${index}].quota`),
     };
   });
-  return { version, sessions, limits: globalLimits };
+  return { version, sessions, limits: globalLimits, warnings };
 }
 
 /**
@@ -548,7 +565,7 @@ export function readBootFile(file, { readFile = fs.readFileSync } = {}) {
     raw = readFile(file, "utf8");
   } catch (err) {
     if (err?.code === "ENOENT") {
-      return { version: BOOT_CONFIG_VERSION, sessions: [], file, missing: true };
+      return { version: BOOT_CONFIG_VERSION, sessions: [], warnings: [], file, missing: true };
     }
     throw new BootConfigError(`读不了 ${file}：${err?.code ?? err?.message ?? err}`);
   }
@@ -632,7 +649,8 @@ export function planBootSessions({
       realCwd,
       name: item.name ?? null,
       model: item.model ?? null,
-      prompt: item.prompt || null,
+      // prompt 恒为 null（deprecated 字段不进入判定；兼容字段保留形状）
+      prompt: null,
       action: "open",
       reason: null,
     };
@@ -640,7 +658,7 @@ export function planBootSessions({
       counts.skip += 1;
       decisions.push({ ...base, action: "skip", reason });
     };
-    // 预约层放在判定链**最前面**（disabled 之前、任何 openSession/promptSession 之前）：
+    // 预约层放在判定链**最前面**（disabled 之前、任何 openSession 之前）：
     // 没到点就不该花 IO 去 existsSync / 也不该碰会话。没有 at/every 时它恒返回 ok（R10 语义不变）。
     const schedule = scheduleDecision(item, nowMs, lastRun.get(bootStateKey(item, realCwd)) ?? null);
     if (!schedule.run) {
@@ -708,102 +726,45 @@ function openFailureReason(err) {
   return resumeSkipReason(err);
 }
 
-/** 发首轮 prompt 失败的 code → skip reason。 */
-function promptFailureReason(err) {
-  const code = err?.code;
-  if (code === "session_locked") return "session_locked";
-  if (code === "prompt_rejected") return "prompt_rejected";
-  return openFailureReason(err);
-}
-
-/** prompt 失败时的重试退避（最多重试 3 次，总等待 3.5 s < 4 s）；sleep 可注入以便单测不真等。 */
-export const PROMPT_RETRY_DELAYS = [500, 1000, 2000];
-
 /**
- * 执行判定结果。`openSession` / `promptSession` 注入（CLI 传 HTTP 调用，测试传假实现）。
+ * 执行判定结果。`openSession` 注入（CLI 传 HTTP 调用，测试传假实现）。
  *
- * median-boot-forensics-r1：prompt 失败不再直接 continue —— 同一会话重试至多 3 次
- * （`PROMPT_RETRY_DELAYS`），仍失败则调 `stopSession(id)` 停掉本次刚开的会话并返回
- * `skip reason=prompt_rejected`（带 `openedId` / `promptFailed:true`，调用方据此为 one-shot
- * `at` 条目落 runs 去重，避免下一个 5 分钟 tick 反复 spawn）。
+ * 单通道口径（pi-plugins mailbox）：hub **绝不发送 prompt**（`decision.prompt` 一律忽略，
+ * 即使旧调用传了 `promptSession`/`stopSession` 也不调用）；open 成功即 `BOOT ok … boot=1`，
+ * 首轮由子进程内的 pi-auto boot-brief 负责。
  *
  * @param {object} opts
- *   decisions        `planBootSessions().decisions`
- *   openSession      `async ({cwd,name,model,prompt}) => ({id})`
- *   promptSession    `async (id, text) => void`
- *   stopSession      `async (id) => void`：停掉本次刚开的会话（不删文件；CLI 传 `DELETE /v1/sessions/:id`）
- *   sleep            `async (ms) => void`：重试退避（默认真 setTimeout；测试注入假实现）
- *   log              `(line:string) => void`：一行一条，单位是 journal 的原始行
- *   dryRun           true = 一条都不真开，只按判定打日志
+ *   decisions   `planBootSessions().decisions`
+ *   openSession `async ({cwd,name,model}) => ({id})`
+ *   log         `(line:string) => void`：一行一条，单位是 journal 的原始行
+ *   dryRun      true = 一条都不真开，只按判定打日志
  */
-export async function executeBoot({
-  decisions = [],
-  openSession,
-  promptSession,
-  stopSession = async () => {},
-  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  log = () => {},
-  dryRun = false,
-} = {}) {
+export async function executeBoot({ decisions = [], openSession, log = () => {}, dryRun = false } = {}) {
   const opened = [];
   const skipped = [];
   for (const decision of decisions) {
     if (decision.action !== "open") {
-      skipped.push(decision);
+      skipped.push({ ...decision, prompt: null });
       log(`BOOT skip cwd=${decision.realCwd} reason=${decision.reason}`);
       continue;
     }
     if (dryRun) {
-      // 判定清单要看的是「真跑会发什么」：保留 decision.prompt 原文，只额外标 wouldPrompt。
-      const wouldPrompt = Boolean(decision.prompt);
-      opened.push({ ...decision, id: null, wouldPrompt });
-      log(`BOOT dry-run cwd=${decision.realCwd} would_prompt=${wouldPrompt ? "yes" : "no"}`);
+      opened.push({ ...decision, id: null, prompt: null });
+      log(`BOOT dry-run cwd=${decision.realCwd}`);
       continue;
     }
     let session;
     try {
-      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model, prompt: decision.prompt });
+      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model });
     } catch (err) {
       const reason = openFailureReason(err);
-      skipped.push({ ...decision, action: "skip", reason });
+      skipped.push({ ...decision, action: "skip", reason, prompt: null });
       log(`BOOT skip cwd=${decision.realCwd} reason=${reason}`);
       continue;
     }
     const id = session?.id ?? session?.session?.id ?? null;
-    let promptSent = false;
-    if (decision.prompt) {
-      if (!id) {
-        // 服务端没回 id 就发不了 prompt：按 open_failed 记，不静默当作成功。
-        skipped.push({ ...decision, action: "skip", reason: "open_failed", id });
-        log(`BOOT skip cwd=${decision.realCwd} reason=open_failed`);
-        continue;
-      }
-      let lastErr = null;
-      for (let attempt = 0; attempt <= PROMPT_RETRY_DELAYS.length; attempt++) {
-        try {
-          await promptSession(id, decision.prompt);
-          promptSent = true;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (attempt < PROMPT_RETRY_DELAYS.length) await sleep(PROMPT_RETRY_DELAYS[attempt]);
-        }
-      }
-      if (!promptSent) {
-        const reason = promptFailureReason(lastErr);
-        // 停掉本次刚开的会话：否则它占着 live 位（且按旧指针空转），直到 idle 被 reap。
-        try {
-          await stopSession(id);
-        } catch (err) {
-          log(`BOOT warn stop_failed id=${id} err=${err?.message ?? err}`);
-        }
-        skipped.push({ ...decision, action: "skip", reason, id, openedId: id, promptFailed: true });
-        log(`BOOT skip cwd=${decision.realCwd} reason=${reason}`);
-        continue;
-      }
-    }
-    opened.push({ ...decision, id, promptSent });
-    log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd} prompt=${promptSent ? "sent" : "none"}`);
+    opened.push({ ...decision, id, prompt: null });
+    log(`BOOT ok id=${id ?? "?"} cwd=${decision.realCwd} boot=1`);
   }
   return { opened, skipped };
 }

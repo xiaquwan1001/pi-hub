@@ -7,10 +7,10 @@
  *      鉴权 401；true 停掉该归一化 cwd 的全部 live 会话（与 DELETE stop 同一路径：只 stop 不删文件、
  *      不发 session_deleted），回 `{ok,path,inactive,stopped,failed}`；false 幂等删除；单条 stop 失败计入 failed；
  *   3) `planBootSessions` 判定链 `skip reason=inactive`（在 disabled 之后、existsDir 之前）；
- *   4) `executeBoot` prompt 重试全失败后调 `stopSession(id)`（只停本次刚开的会话）。
+ *   4) `executeBoot` 单通道口径：prompt 字段 deprecated ⇒ 绝不发 prompt（promptSession/stopSession 零调用）。
  *
  * `--selftest`（阴性控制）：把 `src/` 副本改成坏实现，同一套断言必须判红：
- *   ① 坏 store JSON 当异常抛出；② POST 不写 state；③ prompt 失败后不 stop。
+ *   ① 坏 store JSON 当异常抛出；② POST 不写 state；③ executeBoot 把 prompt 透传给 openSession。
  *
  * 内部参数：`PI_HUB_INACTIVE_SRC=<dir>`（selftest 的 src 副本）。
  */
@@ -425,10 +425,10 @@ try {
 }
 
 // ============================================================
-// 4. executeBoot：prompt 重试全失败后 stopSession(id)
+// 4. executeBoot：prompt 字段 deprecated（绝不发 prompt / stopSession）
 // ============================================================
 {
-  const calls = { opened: [], prompts: [], stops: [], sleeps: [], lines: [] };
+  const calls = { opened: [], prompts: [], stops: [], lines: [] };
   const result = await boot.executeBoot({
     decisions: [{ index: 0, cwd: "/p/fail", realCwd: "/p/fail", name: null, model: null, prompt: "干活", action: "open", reason: null }],
     openSession: async (opts) => {
@@ -437,26 +437,20 @@ try {
     },
     promptSession: async (id, text) => {
       calls.prompts.push([id, text]);
-      throw Object.assign(new Error("rejected"), { code: "prompt_rejected" });
     },
     stopSession: async (id) => {
       calls.stops.push(id);
     },
-    sleep: async (ms) => {
-      calls.sleeps.push(ms);
-    },
     log: (l) => calls.lines.push(l),
   });
-  check("prompt 全失败：只打开 1 个会话 / prompt 初试+3 重试 / 退避 500,1000,2000",
-    calls.opened.length === 1 && calls.prompts.length === 4 && JSON.stringify(calls.sleeps) === JSON.stringify([500, 1000, 2000]),
-    `open=${calls.opened.length} prompt=${calls.prompts.length} sleep=${JSON.stringify(calls.sleeps)}`);
-  check("prompt 全失败：stopSession 被调用且只对本次刚开的 id",
-    calls.stops.length === 1 && calls.stops[0] === "sid-fail", JSON.stringify(calls.stops));
-  check("prompt 全失败：返回 skip reason=prompt_rejected + openedId + promptFailed",
-    result.skipped.length === 1 && result.skipped[0].reason === "prompt_rejected" && result.skipped[0].openedId === "sid-fail" && result.skipped[0].promptFailed === true,
-    JSON.stringify(result.skipped[0]));
-  check("prompt 全失败：openSession 收到 prompt 原文（供 CLI 条件化 boot 位）",
-    calls.opened[0].prompt === "干活", JSON.stringify(calls.opened[0]));
+  check("带废弃 prompt 的 decision：只打开 1 个会话、promptSession/stopSession 零调用（不双投）",
+    calls.opened.length === 1 && calls.prompts.length === 0 && calls.stops.length === 0,
+    `open=${calls.opened.length} prompt=${calls.prompts.length} stop=${calls.stops.length}`);
+  check("openSession 参数不含 prompt（hub 只做 spawn + boot 位）",
+    !Object.hasOwn(calls.opened[0], "prompt"), JSON.stringify(calls.opened[0]));
+  check("open 成功即 opened（无 skip）+ BOOT ok boot=1 日志",
+    result.opened.length === 1 && result.skipped.length === 0 && calls.lines.length === 1 && calls.lines[0] === "BOOT ok id=sid-fail cwd=/p/fail boot=1",
+    JSON.stringify({ opened: result.opened.length, skipped: result.skipped.length, lines: calls.lines }));
 }
 
 console.log(failures === 0 ? "WORKSPACE-INACTIVE: OK" : `WORKSPACE-INACTIVE: ${failures} FAILURE(S)`);
@@ -499,14 +493,14 @@ const MUTANTS = [
     },
   },
   {
-    name: "prompt 失败后不 stop（刚开的会话留着占 live 位）",
-    expect: "stopSession 被调用",
+    name: "executeBoot 把 prompt 透传给 openSession（旧双投口径回潮）",
+    expect: "openSession 参数不含 prompt",
     apply(src) {
       return replaceOnce(
         src,
-        "        try {\n          await stopSession(id);\n        } catch (err) {\n          log(`BOOT warn stop_failed id=${id} err=${err?.message ?? err}`);\n        }",
-        "        try {\n          /* mutant */\n        } catch (err) {\n          log(`BOOT warn stop_failed id=${id} err=${err?.message ?? err}`);\n        }",
-        "executeBoot stopSession call",
+        "      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model });",
+        "      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model, prompt: decision.prompt });",
+        "executeBoot openSession prompt leak",
       );
     },
   },

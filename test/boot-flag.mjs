@@ -116,7 +116,9 @@ await check("server 的 POST /v1/sessions 透传 boot、只认布尔 true、并�
   const src = read("src/server.mjs");
   const start = src.indexOf('if (method === "POST" && url.pathname === "/v1/sessions")');
   assert.notEqual(start, -1, "找不到该路由");
-  const body = src.slice(start, start + 2000);
+  // 路由体比 2000 字符长（含注释放/续跑分支），按下一个路由边界切，别用固定窄窗。
+  const end = src.indexOf('if (method === "GET" && url.pathname === "/v1/handoff")', start);
+  const body = src.slice(start, end === -1 ? start + 4000 : end);
   assert.match(body, /const wantBoot = body\.boot === true;/);
   assert.match(body, /boot: wantBoot,/);
   assert.match(body, /boot: session\.boot === true/);
@@ -136,26 +138,23 @@ await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，boot/admin/registr
   }
 });
 
-await check("boot CLI 只在无 prompt 时发 boot:true，对「无回显」与「attached」各留 warn，且两者都不产生 skip", () => {
+await check("boot CLI 一律发 boot:true（含带 prompt 条目），对「无回显」与「attached」各留 warn，且两者都不产生 skip", () => {
   // 2026-12-09 修：boot 的 CLI 主体早已从 bin/pi-hub.mjs 挪到 src/cli/boot.mjs（命令面收敛），
   // 旧写法按 `if (command === "boot")` 切片 → 切出空串（恒 FAIL）。按现在的落点读文件。
   //
-  // median-boot-forensics-r1 §2-1：有 prompt 的条目**不带** boot 位（否则 boot-brief 先起轮 ⇒
-  // 随后 POST prompt 撞 409 prompt_rejected）。静态断言 + 阴性控制：把条件去掉改回无条件 boot:true 必红。
+  // pi-plugins mailbox 单通道口径：hub 只做 spawn + boot 位，**一律** `boot:true`（子进程 `PI_HUB_BOOT=1`
+  // 由 pi-auto boot-brief 从项目 `.pi/boot/INBOX.md`/pointers 注入首轮）；不再有「有 prompt 就不带 boot 位」分支。
+  // 静态断言 + 阴性控制：摘掉 `boot: true` 必红。
   const body = read("src/cli/boot.mjs");
-  const hasConditionalBootFlag = (src) => /\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/.test(src);
-  const hasStrayBootFlag = (src) => /\bboot:\s*true\b/.test(
-    src
-      .replace(/\/\/[^\n]*/g, "")
-      .replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/g, ""),
-  );
-  assert.equal(hasConditionalBootFlag(body), true, "缺 `...(prompt ? {} : { boot: true })`：有 prompt 时仍会发 boot:true");
-  assert.equal(hasStrayBootFlag(body), false, "除条件式外不得出现无条件 boot: true（追加一行也会必红）");
+  const stripComments = (src) => src.replace(/\/\/[^\n]*/g, "");
+  const hasBootTrue = (src) => /\bboot:\s*true\b/.test(stripComments(src));
+  assert.equal(hasBootTrue(body), true, "缺无条件 `boot: true`：POST /v1/sessions 不再传 boot 位");
   assert.equal(
-    hasConditionalBootFlag(body.replace(/\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/, "boot: true,")),
+    /\.\.\.\(prompt\s*\?\s*\{\}\s*:\s*\{\s*boot:\s*true\s*\}\)/.test(body),
     false,
-    "阴性控制：无条件 boot:true 必须判红",
+    "旧条件分支 `...(prompt ? {} : { boot: true })` 必须已删除（有 prompt 也一律 boot:true）",
   );
+  assert.equal(hasBootTrue(body.replace(/boot:\s*true,/, "/* mutant */")), false, "阴性控制：摘掉 boot:true 必须判红");
   assert.match(body, /boot_env=unsupported/);
   assert.match(body, /boot_env=attached/);
   // 两条 warn 分支只 emit，不 push skipped / 不设 skipAllReason
@@ -166,10 +165,16 @@ await check("boot CLI 只在无 prompt 时发 boot:true，对「无回显」与�
   }
 });
 
-await check("旧的 prompt_and_boot_flag 双投 warn 已按新口径删除（有 prompt 不再发 boot 位，不再双投）", () => {
+await check("prompt 字段 deprecated：CLI 不再有 promptSession/stopSession/条件 boot 位，parse warnings 走 BOOT warn prompt_deprecated", () => {
   const body = read("src/cli/boot.mjs");
-  assert.equal(body.includes("prompt_and_boot_flag"), false, "旧双投 warn 应已删除（新口径：有 prompt 不带 boot:true）");
-  assert.equal(/const withPrompt = config\.sessions\.filter\(\(s\) => s\.enabled && s\.prompt\)/.test(body), false);
+  assert.equal(body.includes("prompt_and_boot_flag"), false, "旧双投 warn 应已删除（prompt 已 deprecated）");
+  assert.equal(/promptSession|stopSession/.test(body), false, "CLI 不得保留 prompt 注入 / 停会话路径");
+  assert.equal(/promptFailedAtEntries/.test(body), false, "prompt 失败落 runs 的去重例外应已删除（open 即成功）");
+  assert.match(body, /BOOT warn prompt_deprecated/);
+  const srcBoot = read("src/boot.mjs");
+  const srcBootCode = srcBoot.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.equal(/promptSession|PROMPT_RETRY_DELAYS/.test(srcBootCode), false, "src/boot.mjs 不得保留 prompt 注入/重试实现");
+  assert.match(srcBoot, /prompt_deprecated/);
 });
 
 console.log(failures === 0 ? "BOOT-FLAG: OK" : `BOOT-FLAG: ${failures} failure(s)`);

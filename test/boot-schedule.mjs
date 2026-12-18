@@ -343,19 +343,19 @@ checkEq("常量：默认 window=10 / 范围 1-120 / 补跑上界 23h", [DEFAULT_
     ["open"],
   );
 
-  // median-boot-forensics-r1：one-shot at 条目 open 成功但 prompt 被拒 ⇒ 调用方把去重时间写进 runs；
-  // 下一 tick（+5 分钟）必须 ran_recently（不再 spawn 第二个同名会话）。
+  // 单通道口径：open 即 BOOT ok，调用方把去重时间写进 runs；下一 tick（+5 分钟）必须 ran_recently
+  // （不再 spawn 第二个同名会话）。
   checkEq(
-    "at 条目 prompt_rejected 已落 runs ⇒ 下一 5 分钟 tick 判 ran_recently（阴性控制：不写 runs 会判 open）",
+    "at 条目已落 runs ⇒ 下一 5 分钟 tick 判 ran_recently（阴性控制：不写 runs 会判 open）",
     [
       planBootSessions({ ...base, tick: "schedule", nowMs: atMs + 5 * 60_000, lastRun: new Map([["/sched|schedule", atMs + 2 * 60_000]]) }).decisions.map((d) => d.reason),
       planBootSessions({ ...base, tick: "schedule", nowMs: atMs + 5 * 60_000, lastRun: new Map() }).decisions.map((d) => d.action),
     ],
     [["ran_recently"], ["open"]],
   );
-  // every 条目 prompt 被拒不写 runs ⇒ 下一次 cron 命中仍可再试
+  // every 条目 lastRun 空（从未成功）⇒ 下一次 cron 命中仍可再试
   checkEq(
-    "every 条目 prompt 被拒后下次命中仍可再试（lastRun 空 ⇒ open）",
+    "every 条目 lastRun 空 ⇒ 下次命中仍可再试（open）",
     planBootSessions({
       ...base,
       tick: "schedule",
