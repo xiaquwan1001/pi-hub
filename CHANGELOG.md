@@ -28,6 +28,13 @@
 - **协议（pi-hub-protocol）**：`boot_config_invalid` 改 `status: "legacy"`（不删，避免 diff 门判 breaking），
   `node bin/gen.mjs --write` 同步 web/android 生成物与两份 lock。
 
+## v0.63.1 — 2026-12-18（仅 CI 工作流修正：删除已退役的 `test/desktop-gate.mjs`，换成 `test/boot-flag.mjs`）
+
+> `v0.63.0` tag 的 CI 红在 `Cannot find module test/desktop-gate.mjs`（B4 删了该测试但 `.github/workflows/ci.yml:79` 仍引用）；
+> 按「已发布 tag 不移动」保留 `v0.63.0` 为历史，改发 `0.63.1` 修正工作流；零产品逻辑变更。
+
+- `.github/workflows/ci.yml`：单测步骤把 `node test/desktop-gate.mjs` 改为 `node test/boot-flag.mjs`（保留位 `boot:true`/`PI_HUB_BOOT` 单测）。
+
 ## v0.63.0 — 2026-12-18（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`；保留 `POST /v1/sessions {boot:true}`）
 
 > 计划：`.pi/plans/boot-slim-b4/PLAN.md`；复核：独立 reviewer **PASS-WITH-NOTES**（0 P0 / 1 P1 / 3 P2；P1+P2 已修）。
