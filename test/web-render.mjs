@@ -1238,9 +1238,10 @@ const SCENARIO_G_MEASURE = `(async () => {
 })()`;
 
 /**
- * 场景 G-ROLL（P7-d / D3′④）：浮起胶囊的**非激活不可见 + 点击仍生效**。
- * 真滚：贴底 ⇒ `#btn-jump` 不可见（hidden / opacity 0）；上滚 400px ⇒ 可见（opacity 1）且 `↑ 最早` 按三档判据出现；
- * 真 `.click()` ⇒ 回到底部、pinned=true、胶囊再次不可见。同一份夹具（SCENARIO_G_MEASURE 已渲染的长正文）。
+ * 场景 G-ROLL（P7-d / D3′④ + X18）：浮起胶囊的**非激活不可见 + 点击仍生效**。
+ * 真滚：贴底 ⇒ 双键都不可见（hidden / opacity 0）；上滚 400px ⇒ 方向 older，只弹 `↑ 最早`（opacity 1）；
+ * 下滚一截（未贴底）⇒ 方向 newer，只弹 `↓ 最新`；真 `.click()` ⇒ 回到底部、pinned=true、胶囊再次不可见。
+ * 同一份夹具（SCENARIO_G_MEASURE 已渲染的长正文）。
  */
 const SCENARIO_G_ROLL = `(async () => {
   ${MODULE_URL_HELPER}
@@ -1268,15 +1269,29 @@ const SCENARIO_G_ROLL = `(async () => {
     scrollHeight: Math.round(box.scrollHeight),
     clientHeight: Math.round(box.clientHeight),
     pinned: state.pinned,
+    direction: state.jumpDirection,
     latest: snap(latest),
+    oldest: snap(oldest),
   };
-  // 上滚 400px
+  // 上滚 400px ⇒ 方向 older：只弹「↑ 最早」，不弹「↓ 最新」（X18 同 android 0.52.0）
   box.scrollTop = Math.max(0, box.scrollTop - 400);
   await wait(180);
   await raf();
   const up = {
     scrollTop: Math.round(box.scrollTop),
     pinned: state.pinned,
+    direction: state.jumpDirection,
+    latest: snap(latest),
+    oldest: snap(oldest),
+  };
+  // 再下滚一截（未贴底）⇒ 方向 newer：只弹「↓ 最新」，不弹「↑ 最早」
+  box.scrollTop = Math.min(box.scrollHeight, box.scrollTop + 200);
+  await wait(180);
+  await raf();
+  const down = {
+    scrollTop: Math.round(box.scrollTop),
+    pinned: state.pinned,
+    direction: state.jumpDirection,
     latest: snap(latest),
     oldest: snap(oldest),
   };
@@ -1289,12 +1304,14 @@ const SCENARIO_G_ROLL = `(async () => {
     scrollHeight: Math.round(box.scrollHeight),
     clientHeight: Math.round(box.clientHeight),
     pinned: state.pinned,
+    direction: state.jumpDirection,
     latest: snap(latest),
   };
   return {
     __gRoll: true,
     atBottom,
     up,
+    down,
     clicked,
     moved: atBottom.scrollTop - up.scrollTop,
   };
@@ -2065,11 +2082,14 @@ const SCENARIO_I_COLLAPSE = `(async () => {
 })()`;
 
 const I_STEPS = [SCENARIO_I_SETUP, SCENARIO_I_OPEN, SCENARIO_I_REBUILD, SCENARIO_I_COLLAPSE];
-// ------------------------------------------------- 场景 J（mobile-ux-r1 契约 B：I-5 侧边「收起本轮」）
+// ------------------------------------------------- 场景 J（mobile-ux-r1 契约 B：I-5 侧边「收起本轮」；X18 过程中部显隐）
 //
-// 两轮历史（每轮一个过程组）：先把两轮组都点开（上一轮 + 最后一轮）⇒ pill 显示；点 pill 只折叠
-// **最后一轮**全部过程组（上一轮保持展开），pill 隐藏；随后同一轮追一条流式 thinking（新组）
-// 不得自动重开（本轮已整轮收起），pill 仍隐藏。位置判据：左缘贴消息区、垂直居中、行容器零高不吃事件。
+// 两轮历史（每轮一个过程组）：先把两轮组都点开（上一轮 + 最后一轮）⇒ 此时视野还在组头（未到过程中部）
+// pill 仍隐藏（X18：组头/组尾可见时本就有就地入口）。把视口滚到本轮展开过程组的中部（组头/组尾都在
+// 视口外）⇒ pill 显示；点 pill 只折叠**最后一轮**全部过程组（上一轮保持展开），pill 隐藏；随后同一轮追
+// 一条流式 thinking（新组）不得自动重开（本轮已整轮收起），pill 仍隐藏。位置判据：左缘贴消息区、
+// 垂直居中、行容器零高不吃事件。
+// 最后一轮的过程组带 40 个思考块：展开后组高 > 视口高，「视野在过程中部」才可测。
 const J_HISTORY = [
   { role: "user", entryId: "j-u0", text: "上一轮提问", ts: 1 },
   {
@@ -2082,8 +2102,8 @@ const J_HISTORY = [
   { role: "user", entryId: "j-u1", text: "这一轮提问", ts: 4 },
   {
     role: "assistant", entryId: "j-a2", model: "j-model", ts: 5, blocks: [
-      { type: "thinking", index: 0, text: "这一轮想法" },
-      { type: "toolCall", index: 1, id: "j-tool-1", name: "bash", args: { n: 1 } },
+      ...Array.from({ length: 40 }, (_, i) => ({ type: "thinking", index: i, text: `这一轮想法 ${i + 1}` })),
+      { type: "toolCall", index: 40, id: "j-tool-1", name: "bash", args: { n: 1 } },
     ],
   },
   { role: "assistant", entryId: "j-a3", model: "j-model", ts: 6, blocks: [{ type: "text", index: 0, text: "这一轮汇报" }] },
@@ -2114,15 +2134,29 @@ const SCENARIO_J_SETUP = `(async () => {
   await wait(80);
   const btn = document.getElementById("btn-fold-run");
   const row = document.getElementById("run-fold-row");
+  const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // X18：视野还没到过程中部（组头仍在视口里）⇒ pill 不该弹
+  const pillHiddenBeforeScroll = btn.hidden;
+  // 把视口滚到最后一轮展开过程组的中部（组头/组尾都越过视口）⇒ pill 才该弹
+  const boxEl = document.getElementById("messages");
+  const boxBefore = boxEl.getBoundingClientRect();
+  const lastGroup = groups[groups.length - 1];
+  const gRect = lastGroup.getBoundingClientRect();
+  boxEl.scrollTop += Math.round(gRect.top - boxBefore.top + gRect.height / 2 - boxBefore.height / 2);
+  await wait(120);
+  await raf();
   const box = document.getElementById("messages").getBoundingClientRect();
   const r = btn.getBoundingClientRect();
   const rr = row.getBoundingClientRect();
   const progress = document.getElementById("scroll-progress").getBoundingClientRect();
+  const gAfter = lastGroup.getBoundingClientRect();
   window.__j = { messages, state };
   return {
     __j: "setup",
     groupCount: groups.length,
     opens: groups.map((g) => g.open),
+    pillHiddenBeforeScroll,
+    groupCoversViewport: gAfter.top < box.top && gAfter.bottom > box.bottom,
     pillHidden: btn.hidden,
     pillCenterY: (r.top + r.bottom) / 2,
     boxCenterY: (box.top + box.bottom) / 2,
@@ -2960,6 +2994,11 @@ function uxRenderChecks(obs) {
       && setup?.pillPointer === "auto"
       && setup?.pillRight < setup?.boxRight - 100,
     err(setup) || `hidden=${setup?.pillHidden} 中线差=${Math.round((setup?.pillCenterY ?? 0) - (setup?.boxCenterY ?? 0))}px 左距=${Math.round(setup?.pillLeftGap ?? NaN)}px 行高=${setup?.rowHeight} ptr=${setup?.rowPointer}/${setup?.pillPointer} 右沿=${Math.round(setup?.pillRight ?? NaN)} 进度左=${Math.round(setup?.progressLeft ?? NaN)}`,
+  );
+  add(
+    "场景 J（X18 过程中部显隐）：视野未到过程组中部（组头可见）⇒ pill 隐藏；滚到展开过程组中部（组头/组尾越过视口）⇒ pill 显示",
+    setup?.pillHiddenBeforeScroll === true && setup?.groupCoversViewport === true && setup?.pillHidden === false,
+    err(setup) || `滚前隐藏=${setup?.pillHiddenBeforeScroll} 组覆盖整屏=${setup?.groupCoversViewport} 滚后隐藏=${setup?.pillHidden}`,
   );
   add(
     "场景 J（I-5 文案）：按钮文字「收起本轮」+ aria-label/title「收起本轮过程」",
@@ -4570,16 +4609,20 @@ function layoutChecks(obs) {
       + `｜ 窄屏 ${floatBrief(narrow)} 首条顶=${narrow?.firstContentTop} 上胶囊底=${narrow?.oldestPillBottom} 末行底=${narrow?.lastBubbleBottom} 胶囊顶=${narrow?.nominalPillTop}`,
   );
   add(
-    "场景 G（D3′④）：贴底时 #btn-jump 不可见（hidden/opacity 0）；上滚 400px 后可见且 opacity=1；点击回底并再次隐藏",
-    roll?.atBottom?.pinned === true && roll?.atBottom?.latest?.visible === false
-      && roll?.up?.pinned === false && roll?.up?.latest?.visible === true && roll?.up?.latest?.opacity === "1"
+    "场景 G（D3′④ + X18）：贴底时双键都不可见；上滚 400px 只弹「↑ 最早」；下滚一截只弹「↓ 最新」；点击回底并再次隐藏",
+    roll?.atBottom?.pinned === true && roll?.atBottom?.latest?.visible === false && roll?.atBottom?.oldest?.visible === false
+      && roll?.up?.pinned === false && roll?.up?.oldest?.visible === true && roll?.up?.oldest?.opacity === "1"
+      && roll?.up?.latest?.visible === false
       && roll?.moved >= 380
+      && roll?.down?.pinned === false && roll?.down?.latest?.visible === true && roll?.down?.latest?.opacity === "1"
+      && roll?.down?.oldest?.visible === false
       && roll?.clicked?.pinned === true
       && roll?.clicked?.latest?.visible === false
       && roll.clicked.scrollHeight - roll.clicked.scrollTop - roll.clicked.clientHeight <= 2,
-    err(roll) || `贴底[visible=${roll?.atBottom?.latest?.visible} hidden=${roll?.atBottom?.latest?.hidden} opacity=${roll?.atBottom?.latest?.opacity} pinned=${roll?.atBottom?.pinned}] `
-      + `上滚 400[visible=${roll?.up?.latest?.visible} opacity=${roll?.up?.latest?.opacity} pinned=${roll?.up?.pinned} moved=${roll?.moved}] `
-      + `点击[visible=${roll?.clicked?.latest?.visible} pinned=${roll?.clicked?.pinned} 距底=${(roll?.clicked?.scrollHeight ?? 0) - (roll?.clicked?.scrollTop ?? 0) - (roll?.clicked?.clientHeight ?? 0)}]`,
+    err(roll) || `贴底[两者可见=${roll?.atBottom?.latest?.visible}/${roll?.atBottom?.oldest?.visible} pinned=${roll?.atBottom?.pinned} dir=${roll?.atBottom?.direction}] `
+      + `上滚 400[最早=${roll?.up?.oldest?.visible} 最新=${roll?.up?.latest?.visible} pinned=${roll?.up?.pinned} dir=${roll?.up?.direction} moved=${roll?.moved}] `
+      + `下滚一截[最早=${roll?.down?.oldest?.visible} 最新=${roll?.down?.latest?.visible} dir=${roll?.down?.direction}] `
+      + `点击[最新=${roll?.clicked?.latest?.visible} pinned=${roll?.clicked?.pinned} 距底=${(roll?.clicked?.scrollHeight ?? 0) - (roll?.clicked?.scrollTop ?? 0) - (roll?.clicked?.clientHeight ?? 0)}]`,
   );
   add(
     `场景 G（D4）：窄屏 420×800 正文比 ≥ ${LAYOUT_RATCHET.messagesRatioNarrow} 且固定条 ≤ ${LAYOUT_RATCHET.chromeSum}px`,
@@ -4677,6 +4720,9 @@ delete process.env.PI_HUB_TLS_CERT;
 delete process.env.PI_HUB_TLS_KEY;
 
 const { DIST_ROOT } = await import("../src/static.mjs");
+// 本门测的是**本仓当前 web 构建**（与 web-drafts 钉根同口径）：不钉时 pickWebRoot 会优先选
+// `pi-hub-server/node_modules/pi-hub-web/dist`（npm 装的已发布版本），测到旧版 web 就假红/假绿。
+if (!process.env.PI_HUB_WEB_ROOT) process.env.PI_HUB_WEB_ROOT = DIST_ROOT;
 
 /** 拷一份 dist 到临时目录再做一处注入。返回注入后的 root（`内联替换` 敢不命中就报错）。 */
 function doctoredWebRoot(file, needle, replacement) {
@@ -4852,9 +4898,9 @@ const NO_TOP_PADDING_BUG_ROOT = SELFTEST
     "    padding: 12px max(20px, calc((100% - 860px) / 2)) 48px;",
   )
   : null;
-// 去掉 pinned 判据（胶囊永不隐藏）⇒ D3′④ 必红。
+// 去掉方向判据（跳转胶囊离开贴底就常显）⇒ D3′④ 必红。
 const ALWAYS_VISIBLE_BUG_ROOT = SELFTEST
-  ? doctoredWebRoot("timeline.js", '$("btn-jump").hidden = state.pinned;', '$("btn-jump").hidden = false;')
+  ? doctoredWebRoot("model-view.js", 'showLatest: away && direction === "newer",', "showLatest: away,")
   : null;
 // P7b 阴性控制（web-fix-r2）：折叠态记忆的三条必红。
 // a) recallFold 恒返回 null（清空持久表）⇒ I3 必红；

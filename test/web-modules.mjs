@@ -27,8 +27,10 @@ const WEB = path.join(HERE, "..", "..", "pi-hub-web");
 const ENTRY = "app.js";
 const ENTRY_MAX_LINES = 400;
 const MODULE_MAX_LINES = 800;
-/** index.html 里 `<script src="/sw.js">` 这类根级脚本：不在 import 图里也不算孤儿。 */
-const HTML_SCRIPTS = new Set(["sw.js"]);
+/** index.html / tutorial.html 里 `<script src="/sw.js">` 这类根级脚本：不在 import 图里也不算孤儿。
+ * `tutorial.js`（suite-decouple-ui-i18n-r1 I18NW1）：离线教程页的 i18n 驱动，由 `tutorial.html`
+ * 自己引用（教程页不是 SPA，不可能从 app.js 可达）。 */
+const HTML_SCRIPTS = new Set(["sw.js", "tutorial.js"]);
 /**
  * 冻结基线（棘轮）：拆分之前就存在的纯函数模块本轮不拆，但**不得再长**（只许缩）。
  * 新拆出来的域模块一律受 [MODULE_MAX_LINES] 管（超了就是「该再拆一次」的信号）。

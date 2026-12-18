@@ -322,6 +322,114 @@ const NON_WIRE_CODES = new Map([]);
 const ktFiles = (dir) =>
   fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kt")).map((f) => path.join(dir, f)) : [];
 
+/**
+ * Kotlin 词法级去注释（行/块（含嵌套）/raw string/字符字面量都认；字符串内容与行号保留）。
+ * 只给「android 消费面」用：注释里写 `/v1/session-prompt` 不算调用，真正的请求/文案字面量才算。
+ */
+function stripKotlinComments(src) {
+  let out = "";
+  let i = 0;
+  let block = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (block > 0) {
+      if (c === "/" && n === "*") {
+        block++;
+        i += 2;
+        continue;
+      }
+      if (c === "*" && n === "/") {
+        block--;
+        i += 2;
+        continue;
+      }
+      if (c === "\n") out += "\n";
+      i++;
+      continue;
+    }
+    if (c === '"' && n === '"' && src[i + 2] === '"') {
+      out += '"""';
+      i += 3;
+      while (i < src.length) {
+        if (src[i] === '"' && src[i + 1] === '"' && src[i + 2] === '"') {
+          out += '"""';
+          i += 3;
+          break;
+        }
+        out += src[i];
+        i++;
+      }
+      continue;
+    }
+    if (c === '"') {
+      out += c;
+      i++;
+      while (i < src.length) {
+        const ch = src[i];
+        out += ch;
+        if (ch === "\\") {
+          out += src[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        i++;
+        if (ch === '"') break;
+      }
+      continue;
+    }
+    if (c === "'") {
+      out += c;
+      i++;
+      while (i < src.length) {
+        const ch = src[i];
+        out += ch;
+        if (ch === "\\") {
+          out += src[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        i++;
+        if (ch === "'") break;
+      }
+      continue;
+    }
+    if (c === "/" && n === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      block++;
+      i += 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * android 消费面文本（C-A1 口径）：`Api.kt`（HTTP 客户端，沿用既有口径：含其文档注释里对端点路径的引用，
+ * 如 `POST /v1/subagents/:runId/steer` 在客户端是由 `subagentSteerPath()` 拼出来的）
+ * + i18n 文案表 `Strings*.kt`（去掉注释：用户可见文案里引用契约路径，如 TLS 指纹提示
+ * 里的 `/v1/pair/status`）。i18n 把文案从 `Api.kt` 搬进 `Strings*.kt`，消费面必须跟着覆盖，
+ * 否则合法搬迁会被误判成「客户端不再消费」。生成物 `ProtocolGenerated.kt` 是契约镜像，不算消费。
+ */
+function androidConsumerText() {
+  if (!fs.existsSync(ANDROID_DIR)) return null;
+  const files = ktFiles(ANDROID_DIR).filter((f) => path.basename(f) !== "ProtocolGenerated.kt");
+  if (files.length === 0) return null;
+  const parts = [];
+  if (fs.existsSync(ANDROID_API)) parts.push(`${fs.readFileSync(ANDROID_API, "utf8")}\n`);
+  for (const file of files) {
+    const name = path.basename(file);
+    if (file === ANDROID_API || !/^Strings[A-Za-z]*\.kt$/.test(name)) continue;
+    parts.push(`${stripKotlinComments(fs.readFileSync(file, "utf8"))}\n`);
+  }
+  return parts.join("");
+}
+
 /** 服务端事件字面量：`type: "x"`（含 `type:"x"`），去掉非事件白名单。 */
 export function extractSourceEventTypes(text) {
   const out = new Set();
@@ -1333,7 +1441,7 @@ const webIdPaths = endpointIdPaths(webIds, contract);
 const webPaths = fs.existsSync(webDir)
   ? [...new Set([...webTexts.flatMap((t) => extractConsumerPaths(t)), ...webIdPaths.paths])]
   : null;
-const androidApiText = fs.existsSync(ANDROID_API) ? fs.readFileSync(ANDROID_API, "utf8") : null;
+const androidApiText = androidConsumerText();
 const androidIds = androidApiText === null ? [] : extractEndpointIds(androidApiText);
 const androidIdPaths = endpointIdPaths(androidIds, contract);
 const androidPaths =

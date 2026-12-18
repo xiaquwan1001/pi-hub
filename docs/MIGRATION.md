@@ -1,6 +1,7 @@
 # 迁移到另一台机器（checklist）
 
-> 状态：现行（最后核实 2026-12-09）。适用：换主机 / 重建容器 / 备份恢复。
+> 状态：现行（最后核实 2026-12-18）。适用：换主机 / 重建容器 / 备份恢复。
+> 四仓解耦后的发布形态：npm 三包 `pi-hub-server` / `pi-hub-protocol` / `pi-hub-web` + 安卓 GitHub Release。
 
 hub 的状态不在一个目录里：配置、凭据、会话库、上传文件、owner 指针分属不同位置。
 **只拷 `~/.config/pi-hub` 不够**，缺一项就会出现「连上了但列表空」「设备要全部重配」这类问题。
@@ -40,8 +41,8 @@ hub 的状态不在一个目录里：配置、凭据、会话库、上传文件�
 
 ## 0. 先决条件（新机器）
 
-1. 装 Node ≥ 20 与 `pi`；`pi` 必须能登录、能列模型（见 README「运行前提」）。
-2. 装/启动 hub：`npm i -g pi-hub-server`（或源码 `npm link`）。
+1. 装 Node ≥ 22.19 与 `pi`；`pi` 必须能登录、能列模型（见 README「运行前提」）。
+2. 装/启动 hub：`npm i -g pi-hub-server`（自动带上 `pi-hub-protocol` / `pi-hub-web` 依赖；或源码 `npm link`）。
 3. `pi-hub status --doctor` 末行出现 `models: N available` 再继续。
 
 ## 1. 必须迁移的
@@ -53,7 +54,7 @@ hub 的状态不在一个目录里：配置、凭据、会话库、上传文件�
 | 监听配置 | `$PI_HUB_CONFIG_DIR/listen.json` | 端口/地址（env 会覆盖它，迁移后确认优先级） |
 | 会话库 | `$PI_CODING_AGENT_SESSION_DIR`（默认 `<AGENT_DIR>/sessions`） | 会话 JSONL。**只读**扫描；迁移后确保路径存在且可读 |
 | 项目级会话库 | 各项目 `.pi/settings.json` 的 `sessionDir` | 例如 `y700-elden/.pi/sessions`；hub 只对已有项目的 cwd 自动发现，新项目用 `PI_HUB_EXTRA_SESSION_DIRS` 显式列 |
-| 上传/导出 | `$PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`） | 历史消息里的附件引用；旧的会被自动回收（默认 7 天），要留档先拷走 |
+| 上传/导出 | `$PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`） | 历史消息里的附件引用；默认不按时间清理（`PI_HUB_UPLOAD_TTL_MS=0`），设了 TTL/个数/总量才从最旧回收；要留档先拷走 |
 
 建议整体打包这两个目录（注意权限 0600/0700）：
 

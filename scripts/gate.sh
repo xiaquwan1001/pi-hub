@@ -7,6 +7,8 @@
 #
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
+#   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明）
+#   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
@@ -18,7 +20,7 @@
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
 #   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+ 冒烟
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
-# --selftest：只跑两个门自己的坏样本自证（check-protocol --selftest / check-decouple --selftest）。
+# --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install 的 --selftest）。
 #
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
 #   - test/plugin-core-api.mjs：精确 pin 的 pi-session-integrity/core（CORE_API_VERSION=3）与
@@ -152,6 +154,8 @@ case "$MODE" in
   selftest)
     run_step "protocol:selftest" 900 node "$HUB/scripts/check-protocol.mjs" --selftest
     run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
+    run_step "compat:selftest" 600 node "$HUB/scripts/check-compat.mjs" --selftest
+    run_step "pack-install:selftest" 600 node "$HUB/scripts/check-pack-install.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
     run_step "web-render:selftest" 300 node "$HUB/test/web-render.mjs" --selftest
@@ -160,6 +164,10 @@ case "$MODE" in
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
     step_protocol
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
+    # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明 全部对齐
+    run_step "compat" 180 node "$HUB/scripts/check-compat.mjs"
+    # 发布形态（同 G1）：npm pack 的 server 包在无兄弟仓目录按 npm 布局安装后 /v1/health 200、静态面明确 404；PI_HUB_WEB_ROOT 指 dist 时静态面 200
+    run_step "pack-install" 300 node "$HUB/scripts/check-pack-install.mjs"
     # 意图抽象（client-intent-r1 L2）：真源 .pi/plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
@@ -269,6 +277,8 @@ esac
 
 if [ "$MODE" = "all" ]; then
   run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
+  run_step "compat:selftest" 600 node "$HUB/scripts/check-compat.mjs" --selftest
+  run_step "pack-install:selftest" 600 node "$HUB/scripts/check-pack-install.mjs" --selftest
   run_step "web-routes" 300 node "$HUB/test/web-routes.mjs"
   run_step "web-surface" 300 node "$HUB/test/web-surface.mjs"
   run_step "web-build-test" 180 node "$HUB/test/web-build.mjs"

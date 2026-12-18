@@ -629,6 +629,9 @@ async function openPage(url, viewport) {
       'user_pref("toolkit.telemetry.enabled", false);',
       'user_pref("network.proxy.type", 0);',
       'user_pref("browser.startup.page", 0);',
+      // suite-decouple-ui-i18n-r1：UI 文案已迁键表，默认 follow 取系统语言；本文件断言的是 zh-CN 基准文案，
+      // 故与 test/web-render.mjs 同口径把浏览器系统语言钉成 zh-CN（en 档行为另由 web-render 的 LOCALE 场景验）。
+      'user_pref("intl.accept_languages", "zh-CN");',
     ].join("\n") + "\n",
   );
   const port = await freePort();

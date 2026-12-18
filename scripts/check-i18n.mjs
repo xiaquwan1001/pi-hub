@@ -16,11 +16,14 @@
  * `--selftest`：4 类坏样本必须让判定变红 + 1 个好样本必须绿（删 EN 键 / 破占位符 /
  *   往已翻文件注入硬编码中文 / `error.*` 用不存在的 code；另加空值坏样本），并验证坏样本确实
  *   只命中对应判据（证明门不是恒真/恒红）。
+ * `--strict-zero`（suite-decouple-ui-i18n-r1 G2/I18NW1）：硬编码 CJK 必须**严格为 0** ——
+ *   任何文件读到 >0（哪怕不超 CJK_BASELINE）或基线里还有人没归零，一律 FAIL；不允许用「棘轮基线非 0」
+ *   混过门。与 `--web` 同时给时按更严口径判（退出码 1）。
  * `--all`：当前等价 `--web`（android 键表由 `pi-hub-android/scripts/check-i18n.mjs` 自己判；本脚本
  *   不依赖 android 仓）。
  *
  * 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（--shared 场景）。
- * 用法：node scripts/check-i18n.mjs [--web|--all|--shared|--selftest]
+ * 用法：node scripts/check-i18n.mjs [--web|--all|--shared|--selftest|--strict-zero]
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -33,11 +36,13 @@ const SUITE = path.resolve(HUB, "..");
 const WEB_ROOT = process.env.PI_HUB_WEB_REPO || path.join(SUITE, "pi-hub-web");
 const ANDROID_ROOT = process.env.PI_HUB_ANDROID_REPO || path.join(SUITE, "pi-hub-android");
 
-/** 扫描面排除：键表（值就是 CJK）、生成物（P-PROTO 拥有）、dist/scripts 产物。 */
+/** 扫描面排除：键表（值就是 CJK，含 `i18n.tutorial.*.js` 两个教程数据叶子）、生成物（P-PROTO 拥有）、dist/scripts 产物。 */
 const SCAN_EXCLUDE = new Set([
   "i18n.js",
   "i18n.zh-CN.js",
   "i18n.en.js",
+  "i18n.tutorial.zh-CN.js",
+  "i18n.tutorial.en.js",
   "protocol.generated.js",
 ]);
 
@@ -50,56 +55,74 @@ const SCAN_EXCLUDE = new Set([
  * model.js 23→20、panels.js 12→2、subagent.js 23→0（子代理文案全部走 `subagent.*` 键）。
  */
 const CJK_BASELINE = {
-  "actions.js": 31,
+  "actions.js": 0,
   "app.js": 0,
-  "attachments.js": 18,
-  "composer.js": 1,
-  "dialogs.js": 30,
-  "drawer.js": 1,
-  "entries-view.js": 4,
-  "index.html": 175,
-  "inline-edit.js": 15,
-  "live-status.js": 3,
-  "markdown.js": 10,
-  "message-parts.js": 5,
-  "messages.js": 23,
-  "model-blocks.js": 1,
-  "model-delete.js": 1,
-  "model-format.js": 18,
-  "model-status.js": 5,
-  "model-update.js": 16,
-  "model-view.js": 23,
-  "model.js": 20,
-  "net.js": 9,
-  "panels.js": 2,
-  "pins.js": 4,
-  "protocol-path.js": 4,
-  "rewind-pending.js": 1,
-  "scroll-anchor.js": 1,
-  "selection-model.js": 10,
-  "selection.js": 16,
-  "session-entries.js": 13,
-  "sessions.js": 8,
-  "state.js": 17,
-  "stream.js": 1,
+  "attachments.js": 0,
+  "composer.js": 0,
+  "dialogs.js": 0,
+  "drawer.js": 0,
+  "entries-view.js": 0,
+  "index.html": 0,
+  "inline-edit.js": 0,
+  "live-status.js": 0,
+  "markdown.js": 0,
+  "message-parts.js": 0,
+  "messages.js": 0,
+  "model-blocks.js": 0,
+  "model-delete.js": 0,
+  "model-format.js": 0,
+  "model-status.js": 0,
+  "model-update.js": 0,
+  "model-view.js": 0,
+  "model.js": 0,
+  "net.js": 0,
+  "panels.js": 0,
+  "pins.js": 0,
+  "protocol-path.js": 0,
+  "rewind-pending.js": 0,
+  "scroll-anchor.js": 0,
+  "selection-model.js": 0,
+  "selection.js": 0,
+  "session-entries.js": 0,
+  "sessions.js": 0,
+  "state.js": 0,
+  "stream.js": 0,
   "subagent.js": 0,
-  "timeline.js": 12,
-  "tutorial.html": 263,
-  "ui-request.js": 8,
-  "workspaces.js": 9,
+  "timeline.js": 0,
+  "tutorial.html": 0,
+  "ui-request.js": 0,
+  "workspaces.js": 0,
 };
 
 const CJK = /[\u4e00-\u9fff]/;
 const PLACEHOLDER_RE = /\{(\w+)\}/g;
 
-/** 提取 JS 源码里的字符串字面量（跳过行注释/块注释；含 CJK 的记一条）。 */
+/**
+ * 前一个「有效字符」是否意味着下一个 `/` 开启正则字面量（而不是除号）。
+ * `x / y` 是除，`return /re/`、`(/re/)`、`, /re/`、`= /re/` 是正则。
+ */
+function regexMayStart(prev) {
+  if (!prev) return true;
+  if (/[(,=:[!&|?{};+\-*%~^<>]/.test(prev)) return true;
+  return /\b(?:return|typeof|instanceof|in|of|case|do|else|void|delete|new)$/.test(prev);
+}
+
+/** 提取 JS 源码里的字符串字面量（跳过行注释/块注释/正则字面量；含 CJK 的记一条）。 */
 export function jsCjkLiterals(code) {
   const out = [];
   let i = 0;
   const n = code.length;
+  // 最近一个有效字符（跳过空白）：用于区分 `/` 是正则开头还是除号。
+  // 不做这一步的话，markdown.js 的 `` /```[^\n]*\n?([\s\S]*?)```/g `` 里的反引号会被当成模板字面量开头，
+  // 把后面整段源码（含中文注释）算成一条 CJK「字符串」——归零迁移时它们全是假阳性。
+  let prev = "";
   while (i < n) {
     const ch = code[i];
     const next = code[i + 1];
+    if (ch === "\n" || ch === " " || ch === "\t" || ch === "\r") {
+      i += 1;
+      continue;
+    }
     if (ch === "/" && next === "/") {
       while (i < n && code[i] !== "\n") i += 1;
       continue;
@@ -108,6 +131,27 @@ export function jsCjkLiterals(code) {
       i += 2;
       while (i < n && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
       i += 2;
+      continue;
+    }
+    if (ch === "/" && regexMayStart(prev)) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < n) {
+        const c = code[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === "[") inClass = true;
+        else if (c === "]") inClass = false;
+        else if (c === "/" && !inClass) {
+          j += 1;
+          break;
+        } else if (c === "\n") break;
+        j += 1;
+      }
+      prev = ")";
+      i = j;
       continue;
     }
     if (ch === "'" || ch === '"' || ch === "`") {
@@ -129,9 +173,11 @@ export function jsCjkLiterals(code) {
         j += 1;
       }
       if (CJK.test(text)) out.push(text);
+      prev = ")";
       i = j;
       continue;
     }
+    prev = ch;
     i += 1;
   }
   return out;
@@ -187,7 +233,7 @@ const placeholdersOf = (value) => [...String(value).matchAll(PLACEHOLDER_RE)].ma
  * 纯判定（selftest 直接喂坏样本）：返回 `{ failures: string[], ratchet: {...}, stats: {...} }`。
  * @param {{webRoot: string, zh: Record<string,string>, en: Record<string,string>, errorCodes: Set<string>, baseline?: Record<string,number>, scan?: boolean}} input
  */
-export function evaluateI18n({ webRoot, zh, en, errorCodes, baseline = CJK_BASELINE, scan = true }) {
+export function evaluateI18n({ webRoot, zh, en, errorCodes, baseline = CJK_BASELINE, scan = true, strictZero = false }) {
   const failures = [];
   const zhKeys = Object.keys(zh);
   const enKeys = Object.keys(en);
@@ -240,6 +286,15 @@ export function evaluateI18n({ webRoot, zh, en, errorCodes, baseline = CJK_BASEL
     }
     if (regressed.length) failures.push(`R1 hardcoded CJK regression: ${regressed.slice(0, 6).join(", ")}`);
     if (unexpected.length) failures.push(`R1 hardcoded CJK in unregistered file: ${unexpected.slice(0, 6).join(", ")}`);
+    if (strictZero) {
+      // --strict-zero：任何残余（含基线里仍非 0 的条目）都不许过门。
+      const remaining = Object.entries(scanned.files)
+        .filter(([, count]) => count > 0)
+        .map(([file, count]) => `${file}=${count}`);
+      if (remaining.length) failures.push(`R2 strict-zero hardcoded CJK remaining: ${remaining.slice(0, 8).join(", ")} (total=${scanned.total})`);
+      const nonzeroBaseline = Object.entries(baseline).filter(([, v]) => v !== 0).map(([f, v]) => `${f}=${v}`);
+      if (nonzeroBaseline.length) failures.push(`R2 strict-zero baseline not zero: ${nonzeroBaseline.slice(0, 8).join(", ")}`);
+    }
   }
 
   return {
@@ -262,20 +317,20 @@ async function loadTables(webRoot) {
   return { zh: zhMod.ZH_CN ?? {}, en: enMod.EN ?? {} };
 }
 
-async function runWeb({ quiet = false } = {}) {
+async function runWeb({ quiet = false, strictZero = false } = {}) {
   const { zh, en } = await loadTables(WEB_ROOT);
   const { codes, error } = readErrorCodes(WEB_ROOT);
   if (error) {
     console.log(`FAIL K4 读取 ERROR_CODES 失败：${error}`);
     return { failures: [error], stats: null };
   }
-  const result = evaluateI18n({ webRoot: WEB_ROOT, zh, en, errorCodes: codes });
+  const result = evaluateI18n({ webRoot: WEB_ROOT, zh, en, errorCodes: codes, strictZero });
   if (!quiet) {
     console.log(`PASS/FAIL i18n web gate: webRoot=${WEB_ROOT}`);
     console.log(`  zh-CN keys = ${result.stats.zhKeys}, en keys = ${result.stats.enKeys}`);
     console.log(`  placeholders checked = ${result.stats.placeholders}, error keys = ${result.stats.errorKeys} (⊆ ERROR_CODES ${codes.size})`);
     if (result.ratchet) {
-      console.log(`  hardcoded CJK: total=${result.stats.cjkTotal} ${result.stats.cjkTotal <= result.stats.cjkBaselineTotal ? "≤" : ">"} baseline=${result.stats.cjkBaselineTotal}（逐文件棘轮）`);
+      console.log(`  hardcoded CJK: total=${result.stats.cjkTotal} ${result.stats.cjkTotal <= result.stats.cjkBaselineTotal ? "≤" : ">"} baseline=${result.stats.cjkBaselineTotal}（逐文件棘轮${strictZero ? " · --strict-zero 要求严格 0" : ""}）`);
       const reduced = Object.entries(CJK_BASELINE)
         .filter(([f, b]) => result.ratchet.files[f] !== undefined && result.ratchet.files[f] < b)
         .map(([f, b]) => `${f} ${b}→${result.ratchet.files[f]}`);
@@ -382,6 +437,34 @@ async function runSelftest() {
     check("坏样本 e：EN 值空串 ⇒ K2 必红", r.failures.some((f) => f.startsWith("K2")), r.failures.join(" | "));
   }
 
+  // 坏样本 f：--strict-zero 阴控 —— 种子临时 web 源留 1 条 CJK（基线同样是 0）⇒ R2 必红
+  {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-i18n-strict-"));
+    try {
+      for (const name of fs.readdirSync(WEB_ROOT)) {
+        if (!name.endsWith(".js") && !name.endsWith(".html")) continue;
+        if (name === "protocol.generated.js") continue;
+        fs.copyFileSync(path.join(WEB_ROOT, name), path.join(tmp, name));
+      }
+      fs.appendFileSync(path.join(tmp, "panels.js"), '\nconst __strict = "还剩一条硬编码";\n');
+      const r = evaluateI18n({ webRoot: tmp, zh, en, errorCodes: codes, strictZero: true });
+      check("坏样本 f：--strict-zero 下残余 1 条 CJK ⇒ R2 必红", r.failures.some((f) => f.startsWith("R2 strict-zero hardcoded CJK remaining")), r.failures.join(" | "));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  // 坏样本 g：--strict-zero 阴控 —— 基线本身非 0（哪怕源目录已经 0）⇒ R2 必红
+  {
+    const nonzeroBaseline = { ...CJK_BASELINE, "panels.js": 2 };
+    const r = evaluateI18n({ webRoot: WEB_ROOT, zh, en, errorCodes: codes, baseline: nonzeroBaseline, strictZero: true });
+    check("坏样本 g：--strict-zero 下基线非 0 ⇒ R2 必红", r.failures.some((f) => f.startsWith("R2 strict-zero baseline not zero")), r.failures.join(" | "));
+  }
+  // 好样本：真实仓库在 --strict-zero 下必须绿（total=0 且基线全 0）
+  {
+    const strict = await runWeb({ quiet: true, strictZero: true });
+    check("好样本：真实仓库 --strict-zero 通过（total=0）", strict.failures.length === 0 && strict.stats.cjkTotal === 0, strict.failures.join(" | ") || `total=${strict.stats.cjkTotal}`);
+  }
+
   // 反向阴控：清空 EN 表 ⇒ 至少 K1 红（证明门不是只认「有一张表」）
   {
     const r = evaluateI18n({ webRoot: WEB_ROOT, zh, en: {}, errorCodes: codes });
@@ -394,6 +477,7 @@ async function runSelftest() {
 
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
+const strictZero = flag("--strict-zero");
 const mode = flag("--selftest") ? "selftest" : flag("--shared") ? "shared" : flag("--web") || flag("--all") ? "web" : "web";
 
 if (mode === "selftest") {
@@ -401,6 +485,6 @@ if (mode === "selftest") {
 } else if (mode === "shared") {
   process.exit(await runShared());
 } else {
-  const result = await runWeb();
+  const result = await runWeb({ strictZero });
   process.exit(result.failures.length ? 1 : 0);
 }

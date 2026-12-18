@@ -608,7 +608,7 @@ function pureChecks(h) {
   const rewindSrc = read("web/rewind-pending.js");
   check(
     "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
-    /\{ act: "rewind", glyph: "✎", label: "修改" \}/.test(messagesSrc) && !/\{ act: "rewind", glyph: "✎", label: "回到此处编辑/.test(messagesSrc),
+    /act: "rewind", glyph: "✎", label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
   );
   check(
     "静态：点击路径只进行内编辑（startInlineEdit），不 await fork、不写底部 #prompt、不碰网络",

@@ -3,7 +3,7 @@
 // test/web-model.mjs 覆盖；这里只钉「文件里有这条规则/这个入口」，防止后续改动悄悄删掉）。
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.resolve(ROOT, "..", "pi-hub-web");
@@ -87,6 +87,10 @@ const WEB_MODULES = [
   "inline-edit.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
+/** 中文键表（suite-decouple-ui-i18n-r1 I18NW1）：源码里的文案全在键表里，断言同时核「键被引用」与「zh 值逐字」。
+ *  i18n 迁移后源码不再写中文 ⇒ 旧断言改成 `t("key")` + `ZH[key]` 双核，语义（同一条文案）不变。 */
+const { ZH_CN: ZH } = await import(pathToFileURL(path.join(WEB, "i18n.zh-CN.js")).href);
+const { EN: EN_TABLE } = await import(pathToFileURL(path.join(WEB, "i18n.en.js")).href);
 /** SSE 连接层（游标/去重/判死/退避）在 web/stream.js；这里同时核对 app.js 的接线。 */
 const stream = read("web/stream.js");
 const { resolveStaticPath, webRoot } = await import("../src/static.mjs");
@@ -103,7 +107,7 @@ const servedFromRoot = (name) => {
 let failures = 0;
 const listenerUsesIsPinned = () => {
   const l = app.slice(app.indexOf('$("messages").addEventListener("scroll"'), app.indexOf('$("btn-jump").addEventListener'));
-  return l.includes("isPinned(box)") && l.includes('$("btn-jump").hidden = state.pinned');
+  return l.includes("isPinned(box)") && l.includes("jumpDirectionAfter(") && l.includes("scheduleJumpRow()");
 };
 
 const check = (name, ok, detail = "") => {
@@ -144,7 +148,7 @@ check("历史 toolResult 并回卡片", /role === "toolResult"/.test(readModelLa
 check("不再有旧的单 pre 工具正文函数", !app.includes("function toolBodyText("));
 
 // ---------- 5) 新建会话入口 ----------
-check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && html.includes('aria-label="新建会话"'));
+check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && /id="btn-new"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) && ZH["drawer.newSession"] === "新建会话");
 check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[\s\S]*<\/header>/.test(html));
 check(
   "新建会话（指定工作区）是顶部全局区工具栏里的展开/收起切换按钮（dispatch-r12 U3 + §1.2d）",
@@ -181,11 +185,12 @@ check(
   "主区按 --sidebar 重排（折叠不再写死 left:0）",
   /\.app\s*\{[^}]*left:\s*var\(--sidebar\)/.test(css) && !/body\.sidebar-collapsed \.app\s*\{/.test(css),
 );
-for (const [id, label] of [
-  ["btn-rail-new", "新建会话"],
-  ["btn-rail-more", "更多"],
+for (const [id, key] of [
+  ["btn-rail-new", "drawer.newSession"],
+  ["btn-rail-more", "drawer.more"],
 ]) {
-  check(`图标栏 ${id} 有 aria-label+title`, new RegExp(`id="${id}"[^>]*aria-label="${label}"[^>]*title="${label}"`).test(html));
+  const k = key.replace(".", "\\.");
+  check(`图标栏 ${id} 的 aria-label+title 走键表 ${key}`, new RegExp(`id="${id}"[^>]*data-i18n-attr="aria-label:${k};title:${k}"`).test(html) && Boolean(ZH[key]));
 }
 // 用户 2026-12-10：「搜索会话应该被展开会话列表包含」⇒ 图标栏不再有独立搜索入口
 check("图标栏没有独立搜索入口（展开列表里搜）", !html.includes("btn-rail-search") && !app.includes("btn-rail-search"));
@@ -200,7 +205,7 @@ check(
   })(),
 );
 // mobile-r14 #8：搜索框与 rail 按钮都说清「工作区也会被搜到」（实际行为：/v1/sessions?q 同时匹配 cwd）
-check("搜索框提示 = 搜索工作区/会话…", html.includes('placeholder="搜索工作区/会话…"'));
+check("搜索框提示走键表 drawer.searchPlaceholder（搜索工作区/会话…）", html.includes('data-i18n-attr="placeholder:drawer.searchPlaceholder"') && ZH["drawer.searchPlaceholder"] === "搜索工作区/会话…");
 check(
   "旧提示（只提会话）清零",
   !html.includes('placeholder="搜索会话…"') && !html.includes('aria-label="搜索会话"') && !html.includes('title="搜索会话"'),
@@ -214,8 +219,8 @@ check(
 );
 // 用户 2026-12-10：加会话/工作区刷新（网页没有列表轮询，TUI 新会话要手动拉一次）
 check(
-  "抽屉头有刷新按钮（aria-label+title）",
-  /id="btn-refresh"[^>]*aria-label="刷新会话列表"[^>]*title="刷新会话列表"/.test(html),
+  "抽屉头有刷新按钮（aria-label+title 走 drawer.refresh）",
+  /id="btn-refresh"[^>]*data-i18n-attr="aria-label:drawer\.refresh;title:drawer\.refresh"/.test(html) && ZH["drawer.refresh"] === "刷新会话列表",
 );
 check("刷新按钮接线到 refreshSessionList", /\$\("btn-refresh"\)\.addEventListener\("click", \(\) => refreshSessionList\(\)\)/.test(app));
 check(
@@ -296,10 +301,11 @@ check("菜单销毁路径：blur", app.includes('window.addEventListener("blur",
 check("菜单销毁路径：Escape", /event\.key === "Escape"\) closeCtxMenu\(\)/.test(app));
 check("菜单销毁路径：滚动", app.includes('box.addEventListener("scroll", closeCtxMenu)'));
 check(
-  "菜单项文案对齐安卓 = 复制全文 / 分叉会话 / 用量统计",
-  app.includes('{ act: "copy", label: "复制全文" }') &&
-    app.includes('{ act: "fork", label: "分叉会话" }') &&
-    app.includes('{ act: "usage", label: "用量统计" }'),
+  "菜单项文案对齐安卓 = 复制全文 / 分叉会话 / 用量统计（键表 dialogs.*）",
+  app.includes('act: "copy", label: t("dialogs.copyAll")') &&
+    app.includes('act: "fork", label: t("dialogs.fork")') &&
+    app.includes('act: "usage", label: t("dialogs.usageStats")') &&
+    ZH["dialogs.copyAll"] === "复制全文" && ZH["dialogs.fork"] === "分叉会话" && ZH["dialogs.usageStats"] === "用量统计",
 );
 check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="[^"]*modal/.test(app));
 
@@ -313,7 +319,7 @@ check(
     && app.includes("turnUsageText(item.usage"),
 );
 check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join）", /const metaLine = \[turnModelLabel\([\s\S]{0,200}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine"));
-check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]'));
+check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]') && !app.includes('["usage", "用量"]'));
 // W4：常驻用量条删除 → 改成「每轮末尾 .turn-usage」+ 顶栏 ⋯ 「用量统计」弹层
 check("常驻 #usage-bar 已删除（HTML + 三个子节点）", !html.includes('id="usage-bar"') && !html.includes('id="usage-full"') && !html.includes('id="usage-narrow"'));
 check("常驻用量条 CSS 已删除", !/\.usage-bar\s*\{/.test(css) && !/#usage-narrow\s*\{/.test(css));
@@ -327,7 +333,7 @@ check("弹层字段来自 statsUsageRows(state.stats)", app.includes("statsUsage
 // ---------- 11) 工具卡只留 pi 原生字段（W1-e，不做 bash/read/diff 专用卡） ----------
 check("没有工具专用卡分支", !/tool-card-(bash|read|diff|search|web)/.test(app + css));
 check("没有按 tool.name 分派渲染", !/tool\.name === ["'](bash|read|diff)["']/.test(app));
-check("工具卡只有 参数 / 输出 两段", app.includes('title: "参数"') && app.includes('title: tool.isError ? "错误输出" : "输出"'));
+check("工具卡只有 参数 / 输出 两段（键表 messageParts.*）", app.includes('title: t("messageParts.params")') && app.includes('title: tool.isError ? t("messageParts.errorOutput") : t("messageParts.output")') && ZH["messageParts.params"] === "参数" && ZH["messageParts.output"] === "输出");
 check("工具卡字段来自 pi（toolName + 参数 + 输出 + 错误态）", app.includes("toolInputText(tool)") && app.includes("tool.isError"));
 
 // ---------- 12) 菜单从被点的按钮旁长出（R8-F1） ----------
@@ -379,25 +385,28 @@ check("折叠用 model.js 的纯函数（可单测）", app.includes("toggleColl
 check("模型回填走 pickSessionModel（快照 → 历史）", app.includes("pickSessionModel(session?.model, state.items)") && app.includes("pickSessionModel(state.session?.model, state.items)"));
 check(
   "没有模型时占位显示「默认」",
-  app.includes('setModelPlaceholder($("model-select"), "默认")') && app.includes(`select.querySelector('option[value=""]')`),
+  app.includes('setModelPlaceholder($("model-select"), t("composer.modelDefault"))') && app.includes(`select.querySelector('option[value=""]')`) && ZH["composer.modelDefault"] === "默认",
 );
-check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);/.test(app));
-check("首帧未开会话仍保留「模型…」占位", /id="model-select"><option value=""[^>]*>模型…<\/option>/.test(html));
+check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), t\("composer\.modelDefault"\)\);/.test(app));
+check("首帧未开会话仍保留「模型…」占位", /id="model-select"><option value=""[^>]*data-i18n="composer\.modelPlaceholder"/.test(html) && ZH["composer.modelPlaceholder"] === "模型…");
 
 // ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
 const model = readModelLayer();
-check("速率一位小数（不再 Math.round）", model.includes("速率 ${rate.toFixed(1)} tok/s") && !model.includes("Math.round(rate)"));
-check("命中率一位小数且字段名 = 缓存命中", model.includes("缓存命中 ${(hit * 100).toFixed(1)}%") && !model.includes("Math.round(hit * 100)"));
-check("M 两位（对齐安卓 1.00M）", /\.toFixed\(2\)\}M/.test(model));
-check("成本 3 位（对齐安卓 $3.087）", model.includes("$${cost.toFixed(3)}"));
+check("速率一位小数（locale-format.formatDecimal 1 位 + 键表 usageRate）", model.includes('t("modelFormat.usageRate", { rate: formatDecimal(rate, 1) })') && !model.includes("Math.round(rate)"));
+check("命中率一位小数且字段名 = 缓存命中（键表 modelFormat.usageCacheHit）", model.includes('t("modelFormat.usageCacheHit", { hit: formatPercent(hit, 1) })') && ZH["modelFormat.usageCacheHit"] === "缓存命中 {hit}");
+check("M 两位（对齐安卓 1.00M；locale-format.formatDecimal 2 位）", /formatDecimal\(v \/ 1_000_000, 2\)\}M/.test(model));
+check("成本 3 位（对齐安卓 $3.087；locale-format.formatCost）", model.includes("formatCost(cost, 3)"));
 check("强度 option label 走本地化映射", app.includes("option.textContent = thinkingLevelLabel(level)"));
 check("强度 option 的 value 仍是原始 level", app.includes("option.value = level;"));
-check("强度映射表在 model.js 且含 关/极简/低/中/高/极高/最大", /off: "关"/.test(model) && /minimal: "极简"/.test(model) && /low: "低"/.test(model) && /medium: "中"/.test(model) && /high: "高"/.test(model) && /xhigh: "极高"/.test(model) && /max: "最大"/.test(model));
+check("强度映射表在 model-format.js 且键表值是 关/极简/低/中/高/极高/最大",
+  /off: "modelFormat\.thinkingOff"/.test(model) && /max: "modelFormat\.thinkingMax"/.test(model)
+    && ["modelFormat.thinkingOff", "modelFormat.thinkingMinimal", "modelFormat.thinkingLow", "modelFormat.thinkingMedium", "modelFormat.thinkingHigh", "modelFormat.thinkingXHigh", "modelFormat.thinkingMax"]
+      .map((k) => ZH[k]).join("/") === "关/极简/低/中/高/极高/最大");
 check("组头走 workspaceHeader（名称 + ~ 路径）", app.includes("workspaceHeader(group.cwd, home)") && /export function workspaceHeader/.test(model));
 check("组头路径副行有独立元素 .cwd-path", app.includes('path.className = "cwd-path"'));
 check("组头去掉了 text-transform:uppercase", !/\.group-title\s*\{[^}]*text-transform:\s*uppercase/.test(css));
 check("组头不再整条绝对路径大写（cwd 只放名称）", app.includes("cwd.textContent = groupName"));
-check("思考块统一叫「思考过程」", app.includes('summaryLabel.textContent = "思考过程"'));
+check("思考块统一叫「思考过程」（键表 messages.thinkingProcess）", app.includes('summaryLabel.textContent = t("messages.thinkingProcess")') && ZH["messages.thinkingProcess"] === "思考过程");
 
 // ---------- 17) 错误从 3.2s toast 升级成常驻横幅（P1-9） ----------
 check("HTML 有常驻错误横幅 + 关闭按钮", html.includes('id="error-banner"') && html.includes('id="error-banner-close"'));
@@ -409,21 +418,21 @@ check("常驻错误横幅在 .app 之外（body 直下，脱离 fixed 层叠上�
 check("横幅仍排在消息区之后（不挡输入框/发送键）", html.indexOf('id="error-banner"') > html.indexOf('id="messages"'));
 check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
 check("保留手动关闭", app.includes('$("error-banner-close").addEventListener("click", hideError)') && /function hideError\(\)/.test(app));
-for (const [fn, msg] of [
-  ["exportSession", "导出失败"],
-  ["forkSession", "分叉失败"],
+for (const [fn, key, zhMsg] of [
+  ["exportSession", "actions.exportFailed", "导出失败：{message}"],
+  ["forkSession", "actions.forkFailed", "分叉失败：{message}"],
 ]) {
-  const body = app.slice(app.indexOf(`async function ${fn}`));
-  check(`${fn} 的 catch 走 showError（${msg}）`, body.includes(`showError(\`${msg}：`), msg);
+  const body = app.slice(app.indexOf(`export async function ${fn}`), app.indexOf(`export async function ${fn}`) + 2200);
+  check(`${fn} 的 catch 走 showError（键表 ${key}）`, body.includes(`showError(t("${key}", { message: err.message }))`) && ZH[key] === zhMsg, zhMsg);
 }
-check("rename catch 走 showError", app.includes("showError(`重命名失败："));
-check("compact catch 走 showError", app.includes("showError(`压缩失败："));
+check("rename catch 走 showError（键表 actions.renameFailed）", app.includes('showError(t("actions.renameFailed", { message: err.message }))') && ZH["actions.renameFailed"] === "重命名失败：{message}");
+check("compact catch 走 showError（键表 actions.compactFailed）", app.includes('showError(t("actions.compactFailed", { message: err.message }))') && ZH["actions.compactFailed"] === "压缩失败：{message}");
 check("横幅有 CSS 且 hidden 时 display:none", /\.error-banner\s*\{[^}]*position:\s*fixed/.test(css) && /\.error-banner\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 
 // ---------- 18) 工作区组头 ⋮ 复用 openMenuAt（P1-11） ----------
 check("HTML 有组头菜单两项（折叠/展开 + 删除工作区）", html.includes('id="group-menu"') && html.includes('id="btn-group-toggle"') && html.includes('id="btn-group-delete"') && !html.includes('id="btn-group-all"'));
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
-check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('"折叠该组"') && /id="btn-group-delete"[^>]*class="danger"[^>]*>删除工作区</.test(html) && !/查看全部会话（/.test(app));
+check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('t("dialogs.collapseGroup")') && /id="btn-group-delete"[^>]*class="danger"[^>]*data-i18n="groupMenu\.deleteWorkspace"/.test(html) && ZH["dialogs.collapseGroup"] === "折叠该组" && ZH["groupMenu.deleteWorkspace"] === "删除工作区" && !/查看全部会话（/.test(app));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
 check("锚定菜单（顶栏/组头/会话行/活跃清单/子代理）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
@@ -465,7 +474,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("app.js 从 compose.js 引入 isPinned/draftKeyOf", /import \{[^}]*isPinned[^}]*\} from "\.\/compose\.js"/.test(app) && /import \{[^}]*draftKeyOf[^}]*\} from "\.\/compose\.js"/.test(app));
   check("阈值只有一处（app.js 不再留 60/32 的裸算式）", !/clientHeight < 60/.test(app) && !/clientHeight < 32/.test(app) && !/clientHeight < PIN_BOTTOM_THRESHOLD/.test(app));
   check(
-    "滚动监听用 isPinned 判贴底并切 btn-jump",
+    "滚动监听用 isPinned 判贴底并按滚动方向重算跳转双键（X18）",
     listenerUsesIsPinned(),
   );
   check("静态路由放行 /compose.js", servedFromRoot("compose.js"));
@@ -573,7 +582,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("发送后焦点回输入框（F7 焦点回底部）", /input\.focus\(\);/.test(sendBody) && /state\.pinned = true;\n    scrollToBottom\(\);\n    input\.focus\(\);/.test(sendBody));
   check(
     "HTML：发送键不带 hidden，停止键默认 hidden",
-    /id="btn-send"[^>]*>发送</.test(html) && !/id="btn-send"[^>]*hidden/.test(html) && /id="btn-stop"[^>]*hidden>停止</.test(html),
+    /id="btn-send"[^>]*data-i18n="composer\.send"/.test(html) && !/id="btn-send"[^>]*hidden/.test(html) && /id="btn-stop"[^>]*data-i18n="composer\.stop"[^>]*hidden/.test(html) && ZH["composer.send"] === "发送" && ZH["composer.stop"] === "停止",
   );
 }
 
@@ -678,13 +687,13 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 23) 会话删除（H2：与安卓对齐） ----------
 {
-  check("菜单有删除会话入口", /id="btn-delete-session"[^>]*>删除会话</.test(html));
+  check("菜单有删除会话入口", /id="btn-delete-session"[^>]*data-i18n="menu\.deleteSession"/.test(html) && ZH["menu.deleteSession"] === "删除会话");
   check(
     "删除走 DELETE ?delete=1",
     (app.includes("/v1/sessions/${encodeURIComponent(id)}?delete=1") || app.includes('`${endpointPath("session-delete", { id })}?delete=1`')) &&
       app.includes('"DELETE"'),
   );
-  check("删除前二次确认", /window\.confirm\(`删除会话/.test(app));
+  check("删除前二次确认", /window\.confirm\(t\("actions\.deleteConfirm"/.test(app) && ZH["actions.deleteConfirm"].startsWith("删除会话「{label}」？"));
   check("409 session_locked 给出可操作提示", /err\.code === "session_locked"/.test(app));
   check("删除后清空当前会话态并回到列表", /state\.sessionId = null;/ .test(app.slice(app.indexOf("async function deleteSession"), app.indexOf("async function logout"))) && /await loadSessions\(\)\.catch/.test(app));
 }
@@ -709,9 +718,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 25) 设置面最小集（X4：字号 / 主题 / 缓存 / 地址） ----------
 {
-  check("设置入口在侧边栏搜索行右侧（WG 从 ⋯ 菜单搬来；dispatch-r13 U6 从全局区搬到搜索行）", /id="btn-settings"[^>]*>设置</.test(drawerHeadHtml) && !regionOf(html, '<div id="menu"', "</div>").includes('id="btn-settings"'));
+  check("设置入口在侧边栏搜索行右侧（WG 从 ⋯ 菜单搬来；dispatch-r13 U6 从全局区搬到搜索行）", /id="btn-settings"[^>]*data-i18n="drawer\.settingsBtn"/.test(drawerHeadHtml) && ZH["drawer.settingsBtn"] === "设置" && !regionOf(html, '<div id="menu"', "</div>").includes('id="btn-settings"'));
   check("设置弹层含四组入口", /id="settings"/.test(html) && /id="font-scale-chips"/.test(html) && /id="theme-chips"/.test(html) && /id="btn-clear-cache"/.test(html) && /id="settings-origin-form"/.test(html));
-  check("字号/主题档位对齐安卓常量", app.includes("FONT_SCALE_CHOICES") && app.includes("THEME_CHOICES") && model.includes('["xxlarge", "特大+"]'));
+  check("字号/主题档位对齐安卓常量（文案走 settings.font*/theme* 键）", app.includes("FONT_SCALE_CHOICES") && app.includes("THEME_CHOICES") && model.includes('["xxlarge"]') && model.includes('["auto"]') && ZH["settings.fontXXLarge"] === "特大+" && ZH["settings.themeAuto"] === "跟随系统");
   check("主题/字号落 documentElement 并持久化", app.includes("document.documentElement.dataset.theme") && app.includes("document.documentElement.dataset.font") && app.includes("STORE_KEYS.theme") && app.includes("STORE_KEYS.fontScale"));
   check("清缓存按前缀清历史缓存", app.includes("clearHistoryCaches") && app.includes("HISTORY_CACHE_PREFIX"));
   check("地址切换用 normalizeOrigin 校验", app.includes("normalizeOrigin($(\"settings-origin-input\").value)") && app.includes("location.href = `${target}/`"));
@@ -727,7 +736,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 
 // ---------- 26) 朗读（TTS）与分享（对齐安卓） ----------
 {
-  check("assistant 菜单有朗读", app.includes('act: "speak"') && /speak.*停止朗读|停止朗读.*speak/.test(app));
+  check("assistant 菜单有朗读", app.includes('act: "speak"') && /t\("dialogs\.speakStop"\) : t\("dialogs\.speak"\)/.test(app) && ZH["dialogs.speakStop"] === "停止朗读" && ZH["dialogs.speak"] === "朗读");
   check("朗读用 SpeechSynthesis + 纯文本清洗", app.includes("new SpeechSynthesisUtterance") && app.includes("speechText(item.text)"));
   check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
   check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
@@ -765,7 +774,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check(
     "X7 抽屉头有排序键且三档循环（aria-label/title/持久化键/show 当前档）",
     /id="btn-sort-workspaces"/.test(html) &&
-      /aria-label="排序：客户端交互"/.test(html) &&
+      /data-i18n-attr="aria-label:workspaces\.sortLabelDefault;title:drawer\.sortTitleDefault"/.test(html) &&
+      ZH["workspaces.sortLabelDefault"] === "排序：客户端交互" &&
       /\$\("btn-sort-workspaces"\)\.addEventListener\("click", \(\) => cycleWorkspaceSortMode\(\)\)/.test(app) &&
       /function cycleWorkspaceSortMode\(\)/.test(app) &&
       /store\(STORE_KEYS\.workspaceSort, next\)/.test(app) &&
@@ -785,7 +795,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /rowMore\.dataset\.id = row\.id;/.test(app) && /toggleSessionMenu\(more, more\.dataset\.id\)/.test(app));
   check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
   check("W3 删非当前会话只刷新列表", /if \(id !== state\.sessionId\) \{[\s\S]{0,160}renderDrawer\(\);\s*\n\s*return;/.test(app));
-  check("W3 删除二次确认带会话名", /window\.confirm\(`删除会话「\$\{label\}」/.test(app));
+  check("W3 删除二次确认带会话名", /window\.confirm\(t\("actions\.deleteConfirm", \{ label \}\)\)/.test(app) && ZH["actions.deleteConfirm"].includes("「{label}」"));
   // W5：折叠才显示会话数（回归：禁改反）
   check("W5 默认 .count display:none", /\.group-title \.group-toggle \.count\s*\{[^}]*display:\s*none/.test(css));
   check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));
@@ -824,7 +834,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check(
     "回滚/编辑在生成中拒绝（不抢同一会话）——守卫文案与 planInlineEdit/planInlineSubmit 在 rewind-pending.js",
-    /export const REWIND_BUSY_HINT = "正在生成，先停止或等这一轮结束再回滚"/.test(rewindSrc) &&
+    /export let REWIND_BUSY_HINT = t\("inline\.busyHint"\)/.test(rewindSrc) &&
+      ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
       /export function planInlineEdit\(/.test(rewindSrc) &&
       /export function planInlineSubmit\(/.test(rewindSrc) &&
       /if \(streaming\) return \{ action: "drop"/.test(rewindSrc) &&
@@ -849,7 +860,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
       app.includes("openSession(row.id)"),
   );
-  check("清单底部保留低频「调整存活上限」入口", /id="btn-live-settings"[^>]*>调整存活上限…</.test(html) && /\$\("btn-live-settings"\)\.addEventListener/.test(app));
+  check("清单底部保留低频「调整存活上限」入口", /id="btn-live-settings"[^>]*data-i18n="settings\.liveMenuAdjust"/.test(html) && ZH["settings.liveMenuAdjust"] === "调整存活上限…" && /\$\("btn-live-settings"\)\.addEventListener/.test(app));
 }
 
 // ---------- 28b) 状态语义对齐安卓（双端对齐 A1） ----------
@@ -990,7 +1001,7 @@ if (process.argv.includes("--selftest")) {
       /if \(pending\) body\.model = pending;/.test(app) &&
       /state\.pendingModel = "";/.test(app),
   );
-  check("＋ 失败才退回表单并显示错误（且不切草稿）", app.includes("showNewSessionForm(target);") && !/catch \(err\) \{\s*openNewSession\(target\)/.test(app) && app.includes('error.textContent = `新建失败：${err.message}`'));
+  check("＋ 失败才退回表单并显示错误（且不切草稿）", app.includes("showNewSessionForm(target);") && !/catch \(err\) \{\s*openNewSession\(target\)/.test(app) && app.includes('error.textContent = t("actions.createFailed", { message: err.message })') && ZH["actions.createFailed"] === "新建失败：{message}");
   {
     // 守卫三件套都要在：在飞抛错 + finally 复位 + ＋ 连点静默返回（缺一个就红）
     const createBody = app.slice(app.indexOf("async function prepareNewSession"), app.indexOf("export async function newSessionIn"));
@@ -1000,7 +1011,7 @@ if (process.argv.includes("--selftest")) {
     );
     check("＋ 连点静默返回（不弹第二个错误）", /if \(creatingSession\) return;/.test(app));
   }
-  check("抽屉底部表单是低频「指定工作区」路径", html.includes("新建会话（指定工作区）"));
+  check("抽屉底部表单是低频「指定工作区」路径", html.includes('drawer.newSessionWorkspace') && ZH["drawer.newSessionWorkspace"] === "新建会话（指定工作区）");
   // ③ 折叠组活跃标识
   check(
     "组头 .group-live 状态槽位（纯判据 groupIndicator：活性→蓝转圈 / 未读→绿点 / 空槽）",
@@ -1029,7 +1040,7 @@ if (process.argv.includes("--selftest")) {
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
-  check("删除工作区二次确认：数量 + 不可恢复 + 不删磁盘目录/文件", app.includes("`删除工作区「${cwd}」下的 ${ids.length} 个会话？") && app.includes("会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。"));
+  check("删除工作区二次确认：数量 + 不可恢复 + 不删磁盘目录/文件", app.includes('t("dialogs.deleteWorkspaceConfirm", { cwd, count: ids.length })') && ZH["dialogs.deleteWorkspaceConfirm"] === "删除工作区「{cwd}」下的 {count} 个会话？\n\n会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。");
   check(
     "删除工作区逐个删会话（?delete=1）且失败不中断",
     (app.includes('`${endpointPath("session-delete", { id })}?delete=1`, { method: "DELETE", body: {} })')
@@ -1039,7 +1050,7 @@ if (process.argv.includes("--selftest")) {
   check("删除后清折叠/展开/上次 cwd 入口并复位被删的当前会话", app.includes("state.collapsedGroups = state.collapsedGroups.filter((path) => path !== cwd)") && app.includes("state.expandedGroups.delete(cwd)") && app.includes("resetSessionView()"));
   check("入口清理只在全部删成功时做（部分失败不藏会话）", /if \(!failed\) \{\s*state\.collapsedGroups = state\.collapsedGroups\.filter/.test(app));
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
-  check("部分失败提示写明「工作区未移除」", app.includes("可能被其它进程持锁；工作区未移除"));
+  check("部分失败提示写明「工作区未移除」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区未移除）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条只留会话级两项（分叉/回滚只在每轮末尾、导出分享只在 ⋯）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)) && !/id="act-(fork|rewind|export|share)"/.test(html));
   check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
@@ -1086,7 +1097,7 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "图标按钮带 aria-label + title（不只靠图形）",
-    /btn\.setAttribute\("aria-label", def\.label\)/.test(app) && /btn\.title = def\.label/.test(app) && /复制这条提问/.test(app) && /回到此处编辑/.test(app),
+    /btn\.setAttribute\("aria-label", def\.label\)/.test(app) && /btn\.title = def\.label/.test(app) && app.includes('label: t("messages.copyPrompt")') && ZH["messages.copyPrompt"] === "复制这条提问",
   );
   check(
     "图标指向已有的 runMsgAction（copy/rewind 同一套逻辑，不另写一份）",
@@ -1287,7 +1298,7 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "过程组：标题永远计数（无已折叠/思考中…/运行 bash…旧文案）+ 流式 patch 重算组头",
-    /思考 \$\{thinking\} 轮、调用工具 \$\{tools\} 次/.test(blocksSrc)
+    blocksSrc.includes('t("modelBlocks.processLabel", { thinking, tools })') && ZH["modelBlocks.processLabel"] === "过程 · 思考 {thinking} 轮、调用工具 {tools} 次"
       && blocksSrc.includes("export function processGroupHeaderLabel(group, _state = {})")
       && !/已折叠|思考中…|运行 \$\{/.test(blocksSrc.slice(blocksSrc.indexOf("export function processGroupLabel"), blocksSrc.indexOf("export function groupProcessBlocks") + 20000))
       && pg.includes("refs.label.textContent = processGroupHeaderLabel(entry"),
@@ -1339,7 +1350,7 @@ if (process.argv.includes("--selftest")) {
 // W3「收起全部过程」：菜单项真存在、文案由纯函数取反、流式新块不重开
 {
   const messagesSrc = read("web/messages.js");
-  check("⋯ 菜单有「收起全部过程」入口", /id="btn-process-fold"[^>]*>收起全部过程</.test(html));
+  check("⋯ 菜单有「收起全部过程」入口", /id="btn-process-fold"[^>]*data-i18n="model\.foldAll"/.test(html) && ZH["model.foldAll"] === "收起全部过程");
   check(
     "menu 文案走 processFoldLabel（收起全部过程 ↔ 展开全部过程）",
     app.includes("processFoldLabel(processFoldedNow())") && app.includes("applyProcessFolded(!processFoldedNow())"),
@@ -1520,7 +1531,7 @@ if (process.argv.includes("--selftest")) {
   check("血缘徽标文案有两套（交棒自/交棒给 · 派生自/派生出）", model.includes("交棒自") && model.includes("交棒给") && model.includes("派生自") && model.includes("派生出"));
   check("source:\"pi\" 的边补「（TUI）」", model.includes("LINEAGE_TUI_MARK = \"（TUI）\"") && app.includes("badge.parent.tui"));
   check("父徽标点击切到父会话（openSession）", drawer.includes("openSession(badge.parent.id)") && drawer.includes('dataset.act = "lineage-parent"'));
-  check("子徽标列出子会话，≤5 条其余折叠", drawer.includes("LINEAGE_CHILD_SHOW_MAX") && app.includes("lineageChildRestText(") && drawer.includes("还有") === false && model.includes("还有 ${rest} 个"));
+  check("子徽标列出子会话，≤5 条其余折叠", drawer.includes("LINEAGE_CHILD_SHOW_MAX") && app.includes("lineageChildRestText(") && drawer.includes("还有") === false && model.includes('t("model.lineageChildRest", { rest })') && ZH["model.lineageChildRest"] === "还有 {rest} 个");
   check("没有血缘的行不画徽标（buildLineageLine 返回 null）", drawer.includes("if (!badge) return null"));
   check("徽标有样式（.lineage-chip / .lineage-children）", /\.lineage-chip\s*\{/.test(css) && /\.lineage-children\s*\{/.test(css));
 
@@ -1670,7 +1681,7 @@ function subagentChecks(src) {
 
   // 2) 只读：页头文案 + 覆盖层结构里没有输入区 + 正文用独立容器
   check("页头写「子代理 · <agent> · <state>」（文案走 subagent.header.titleWithState 键）", subSrc.includes('t("subagent.header.titleWithState", {') && subSrc.includes("agent: header.agent || header.title || t(\"subagent.title\")"));
-  check("页头写明只读与续跑途径", htmlSrc.includes("只读（续跑请在主机上用 subagent_resume）"));
+  check("页头写明只读与续跑途径", htmlSrc.includes('data-i18n="subagent.note.readOnly"') && ZH["subagent.note.readOnly"] === "只读（续跑请在主机上用 subagent_resume）");
   check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(htmlSrc) && subSrc.includes('$("subagent-view-body")'));
   check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"))));
 
@@ -2026,7 +2037,7 @@ function wtChecks({ html, css, actions, messages }) {
   const menuHtml = slice(html, '<div id="menu"');
   const barIds = [...barHtml.matchAll(/<button id="([^"]+)"/g)].map((m) => m[1]);
   const menuIds = [...menuHtml.matchAll(/<button id="([^"]+)"/g)].map((m) => m[1]);
-  const defsFrom = messages.indexOf("const TURN_ACTION_DEFS = [");
+  const defsFrom = messages.indexOf("function turnActionDefs() {");
   const defsTo = defsFrom >= 0 ? messages.indexOf("];", defsFrom) : -1;
   const defsBody = defsFrom >= 0 && defsTo > defsFrom ? messages.slice(defsFrom, defsTo) : "";
   const defActs = [...defsBody.matchAll(/\{ act: "([a-z]+)"/g)].map((m) => m[1]);
@@ -2047,7 +2058,7 @@ function wtChecks({ html, css, actions, messages }) {
   const exportEntries = menuIds.filter((id) => /export|share/.test(id));
   check(
     "导出/分享收敛为 ⋮ 里一条入口（不重复两颗）",
-    exportEntries.length === 1 && exportEntries[0] === "btn-export" && />导出 \/ 分享 HTML</.test(menuHtml),
+    exportEntries.length === 1 && exportEntries[0] === "btn-export" && menuHtml.includes('data-i18n="menu.exportShare"') && ZH["menu.exportShare"] === "导出 / 分享 HTML",
     `menu export entries=[${exportEntries.join(",")}]`,
   );
   check(
@@ -2175,16 +2186,16 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   };
   check("I-1 标记 `<!-- intent:I-1 -->` 在 #jump-oldest-row 内部首行", innerFirstLine(oldestRowHtml) === "<!-- intent:I-1 -->");
   check("I-2 标记 `<!-- intent:I-2 -->` 在 #jump-row 内部首行", innerFirstLine(rowHtml) === "<!-- intent:I-2 -->");
-  // 判据一字不改（INTENT.md §2.5 / PLAN §2.5）：落点改到顶边，可见性三档口径原样在场
-  const criterionFrom = modelView.indexOf("export function jumpOldestVisibility(");
+  // X18（android 0.52.0 同表）：跳转双键按最近一次真实滚动方向显示，贴底/跟随中/未滚动一律收起
+  const criterionFrom = modelView.indexOf("export function jumpControlsVisibility(");
   const criterionTo = criterionFrom < 0 ? -1 : modelView.indexOf("\n}\n", criterionFrom);
   const criterionBody = criterionFrom < 0 || criterionTo < 0 ? "" : modelView.slice(criterionFrom, criterionTo);
   check(
-    "旧判据条件仍在场：jumpOldestVisibility 三档口径一字未改（无会话 / 未载完 / 贴顶容差）",
-    /jumpOldestVisibility\(input = \{\}, tolerancePx = 24\)/.test(criterionBody)
-      && /if \(!sessionId\) return false;/.test(criterionBody)
-      && /if \(totalN > inHand\) return true;/.test(criterionBody)
-      && /return top > tol;/.test(criterionBody),
+    "X18 判据（同 android 0.52.0）：jumpControlsVisibility = away && direction（上滚只弹最早、下滚只弹最新）",
+    /jumpControlsVisibility\(input = \{\}\)/.test(criterionBody)
+      && /const away = !following && !atBottom;/.test(criterionBody)
+      && /showOldest: away && direction === "older"/.test(criterionBody)
+      && /showLatest: away && direction === "newer"/.test(criterionBody),
   );
 
   // ③ 原生滚动条隐掉，自绘进度轨保留
@@ -2217,9 +2228,12 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
     app.indexOf("export function refreshJumpRow(") + 1400,
   );
   check(
-    "refreshJumpRow 走纯函数 jumpOldestVisibility，只写两颗按钮的 hidden（行容器不折叠自己）",
-    refreshBody.includes("jumpOldestVisibility({")
+    "refreshJumpRow 走纯函数 jumpControlsVisibility（following/atBottom/direction 三入参），只写两颗按钮的 hidden（行容器不折叠自己）",
+    refreshBody.includes("jumpControlsVisibility({")
+      && refreshBody.includes("atBottom: isPinned(box)")
+      && refreshBody.includes("direction: state.jumpDirection")
       && refreshBody.includes('$("btn-jump-oldest")')
+      && refreshBody.includes('$("btn-jump")')
       && !refreshBody.includes('$("jump-oldest-row").hidden')
       && !refreshBody.includes('$("jump-row").hidden'),
   );
@@ -2229,10 +2243,15 @@ function wjChecks({ css, html, app, modelView, modelJs }) {
   );
   check("renderHistoryMore 也刷一次 #jump-row（渲染路径即时同步）", renderMoreBody.includes("refreshJumpRow();"));
 
-  // ① 纯函数本身住在 model 层，并可从 model.js 取到（timeline 从这里 import）
+  // ① 纯函数本身住在 model 层，并可从 model.js 取到（timeline / jump-row 从这里 import）
   check(
-    "纯函数 jumpOldestVisibility 定义在 model-view.js 并由 model.js 再导出",
-    /export function jumpOldestVisibility\(/.test(modelView) && modelJs.includes("jumpOldestVisibility"),
+    "纯函数 jumpControlsVisibility / jumpDirectionAfter / viewportInExpandedProcessMiddle 定义在 model-view.js；前两键由 model.js 再导出（X18）",
+    /export function jumpControlsVisibility\(/.test(modelView)
+      && /export function jumpDirectionAfter\(/.test(modelView)
+      && /export function viewportInExpandedProcessMiddle\(/.test(modelView)
+      && /export function collapseRunVisibility\(turnHasExpandedGroup, viewportInProcessMiddle\)/.test(modelView)
+      && modelJs.includes("jumpControlsVisibility")
+      && modelJs.includes("jumpDirectionAfter"),
   );
   return results;
 }
@@ -2261,7 +2280,7 @@ if (process.argv.includes("--selftest")) {
       // 阴性控制（client-intent-r1 §4 a）：`↑ 最早` 搬回 `#jump-row` = 顶部整条没了（上意图贴底）
       mutate: (text) =>
         text.replace(
-          '      <div id="jump-oldest-row" class="jump-row jump-oldest-row">\n        <!-- intent:I-1 -->\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n        <div id="history-more" class="history-more" hidden>\n          <button id="btn-load-history" class="jump" type="button">加载更早</button>\n        </div>\n      </div>\n\n',
+          /      <div id="jump-oldest-row"[\s\S]*?<\/div>\n      <\/div>\n\n/,
           "",
         ),
     },
@@ -2271,8 +2290,8 @@ if (process.argv.includes("--selftest")) {
       // 旧形状：两颗按钮又共用一个底部整条（上意图贴底）
       mutate: (text) =>
         text.replace(
-          '<button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>\n',
-          '<button id="btn-jump" class="jump" type="button" hidden>↓ 最新</button>\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" title="一次回到会话最早" hidden>↑ 最早</button>\n',
+          '<button id="btn-jump" class="jump" type="button" data-i18n="jump.latest" hidden></button>\n',
+          '<button id="btn-jump" class="jump" type="button" data-i18n="jump.latest" hidden></button>\n        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" data-i18n="jump.oldest" hidden></button>\n',
         ),
     },
     {
@@ -2300,9 +2319,9 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "modelView",
-      needle: "旧判据条件仍在场",
-      // 阴性控制（§4 c）：顺手给判据加一个恒真条件
-      mutate: (text) => text.replace("  return top > tol;", "  return true;"),
+      needle: "X18 判据",
+      // 阴性控制（§4 c）：判据丢掉方向（离开贴底就两键都弹）
+      mutate: (text) => text.replace('showOldest: away && direction === "older",', "showOldest: away,"),
     },
     {
       field: "css",
@@ -2326,8 +2345,8 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "app",
-      needle: "refreshJumpRow 走纯函数 jumpOldestVisibility",
-      mutate: (text) => text.replace("jumpOldestVisibility({", "Boolean({"),
+      needle: "refreshJumpRow 走纯函数 jumpControlsVisibility",
+      mutate: (text) => text.replace("direction: state.jumpDirection,", 'direction: "none",'),
     },
     {
       field: "app",
@@ -2350,8 +2369,8 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "modelJs",
-      needle: "定义在 model-view.js 并由 model.js 再导出",
-      mutate: (text) => text.replace("  jumpOldestVisibility,\n  collapseRunVisibility,\n  lastTurnItems,\n  rawEntryId,", "  rawEntryId,"),
+      needle: "jumpControlsVisibility / jumpDirectionAfter / viewportInExpandedProcessMiddle 定义在 model-view.js",
+      mutate: (text) => text.replace("  jumpDirectionAfter,\n  jumpControlsVisibility,\n  collapseRunVisibility,\n  lastTurnItems,\n  rawEntryId,", "  rawEntryId,"),
     },
   ];
   for (const control of controls) {
@@ -2410,7 +2429,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "html",
       needle: "导出/分享收敛为 ⋮ 里一条入口",
-      mutate: (text) => text.replace('        <button id="btn-export" type="button">导出 / 分享 HTML</button>\n', ""),
+      mutate: (text) => text.replace('        <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>\n', ""),
     },
     {
       field: "actions",
@@ -2420,15 +2439,15 @@ if (process.argv.includes("--selftest")) {
     {
       field: "messages",
       needle: "五键",
-      mutate: (text) => text.replace('  { act: "rewind", label: "回滚", title: "回滚到这一轮之前（同会话回滚，旧分支保留）并把用户原文回填输入框" },\n', ""),
+      mutate: (text) => text.replace('    { act: "rewind", label: t("messages.turnRewind"), title: t("messages.turnRewindTitle") },\n', ""),
     },
     {
       field: "messages",
       needle: "键序与安卓同表",
       mutate: (text) =>
         text.replace(
-          '  { act: "usage", label: "用量", title: "这一轮的用量" },\n  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },',
-          '  { act: "fork", label: "分叉", title: "从这一轮之后分叉成新会话" },\n  { act: "usage", label: "用量", title: "这一轮的用量" },',
+          '    { act: "usage", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },\n    { act: "fork", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },',
+          '    { act: "fork", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },\n    { act: "usage", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },',
         ),
     },
     {
@@ -2449,7 +2468,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "html",
       needle: "抽屉会话行 ⋮ 仍保留分叉/导出/分享",
-      mutate: (text) => text.replace('      <button id="btn-session-fork" type="button">复制为新分支</button>\n', ""),
+      mutate: (text) => text.replace('      <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>\n', ""),
     },
   ];
   for (const control of controls) {
@@ -2510,7 +2529,7 @@ function wgChecks({ html, css, app }) {
     "全局区 #global-settings = 新建会话（指定工作区）+ 排序/刷新/活跃数气泡（设置已搬到搜索行、检查更新在 #settings 弹层；U6）",
     globalHtml.length > 0 && globalMissing.length === 0 && !globalHtml.includes('id="btn-update"') &&
       !globalHtml.includes('id="btn-settings"') && globalHtml.includes('id="live-slot"') &&
-      /role="group"[^>]*aria-label="全局设置"/.test(globalHtml),
+      /role="group"[^>]*data-i18n-attr="aria-label:drawer\.globalSettings"/.test(globalHtml) && ZH["drawer.globalSettings"] === "全局设置",
     `缺=[${globalMissing.join(",")}]`,
   );
   const headBlock = region(html, '<div class="drawer-head">', '<div id="global-settings"');
@@ -2554,14 +2573,15 @@ function wgChecks({ html, css, app }) {
   const settingsHtml = region(html, '<section id="settings"', "</section>");
   check(
     "「设置」在搜索行、「检查更新」在 #settings 弹层（⋮ 里不再有同名键）",
-    />设置</.test(headBlock) && !/>设置</.test(globalHtml) && !/>检查更新</.test(globalHtml) &&
-      />检查更新</.test(settingsHtml) && !/>检查更新</.test(menuHtml),
+    /data-i18n="drawer\.settingsBtn"/.test(headBlock) && !/>设置</.test(globalHtml) &&
+      !globalHtml.includes('drawer.settingsBtn') && !globalHtml.includes('settings.updateCheck') &&
+      /data-i18n="settings\.updateCheck"/.test(settingsHtml) && !/>检查更新</.test(menuHtml) && ZH["settings.updateCheck"] === "检查更新",
   );
 
   // ④ 折叠态入口：56px 图标栏一颗 ⚙，与展开态「设置」走同一个 openSettings()
   check(
     "折叠态有独立入口 #btn-rail-settings（rail 里的 ⚙，带 aria-label）",
-    /<button id="btn-rail-settings"[^>]*aria-label="全局设置"/.test(html),
+    /<button id="btn-rail-settings"[^>]*data-i18n-attr="aria-label:drawer\.globalSettings;title:drawer\.globalSettings"/.test(html),
   );
   check(
     "⚙ 与展开态「设置」走同一个 openSettings()",
@@ -2620,8 +2640,8 @@ if (process.argv.includes("--selftest")) {
       needle: "会话操作条里不再有全局件",
       mutate: (text) =>
         text.replace(
-          '<div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>',
-          '<div id="session-actions" class="session-actions" role="toolbar" aria-label="会话操作" hidden>\n        <span id="live-slot" class="live-slot" hidden></span>',
+          '<div id="session-actions" class="session-actions" role="toolbar" data-i18n-attr="aria-label:topbar.sessionActions" hidden>',
+          '<div id="session-actions" class="session-actions" role="toolbar" data-i18n-attr="aria-label:topbar.sessionActions" hidden>\n        <span id="live-slot" class="live-slot" hidden></span>',
         ),
     },
     {
@@ -2629,8 +2649,8 @@ if (process.argv.includes("--selftest")) {
       needle: "⋯ 菜单里不再有全局件",
       mutate: (text) =>
         text.replace(
-          '        <button id="btn-process-fold" type="button">收起全部过程</button>',
-          '        <button id="btn-process-fold" type="button">收起全部过程</button>\n        <button id="btn-update" type="button">检查更新</button>',
+          '        <button id="btn-process-fold" type="button" data-i18n="model.foldAll"></button>',
+          '        <button id="btn-process-fold" type="button" data-i18n="model.foldAll"></button>\n        <button id="btn-update" type="button" data-i18n="settings.updateCheck"></button>',
         ),
     },
     {
@@ -2638,7 +2658,7 @@ if (process.argv.includes("--selftest")) {
       needle: "全局区 #global-settings = 新建会话",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-new-session-toggle" class="new-session-toggle" type="button"\n                  data-i18n-attr="aria-label:drawer.newSessionWorkspace;title:drawer.newSessionWorkspace"\n                  aria-expanded="false" aria-controls="new-session" aria-label="新建会话（指定工作区）" title="新建会话（指定工作区）">\n            <span class="caret" aria-hidden="true"></span><span data-i18n="drawer.newSession">新建会话</span>\n          </button>\n',
+          '          <button id="btn-new-session-toggle" class="new-session-toggle" type="button"\n                  data-i18n-attr="aria-label:drawer.newSessionWorkspace;title:drawer.newSessionWorkspace"\n                  aria-expanded="false" aria-controls="new-session">\n            <span class="caret" aria-hidden="true"></span><span data-i18n="drawer.newSession"></span>\n          </button>\n',
           "",
         ),
     },
@@ -2649,12 +2669,12 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) =>
         text
           .replace(
-            '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
-            '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+            '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle"></button>\n',
+            '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>\n',
           )
           .replace(
-            '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
-            '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
+            '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>',
+            '          <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn"></button>',
           ),
     },
     {
@@ -2671,8 +2691,8 @@ if (process.argv.includes("--selftest")) {
       needle: "全文件各只出现一次",
       mutate: (text) =>
         text.replace(
-          '        <button id="btn-process-fold" type="button">收起全部过程</button>',
-          '        <button id="btn-process-fold" type="button">收起全部过程</button>\n        <button id="btn-settings" type="button">设置</button>',
+          '        <button id="btn-process-fold" type="button" data-i18n="model.foldAll"></button>',
+          '        <button id="btn-process-fold" type="button" data-i18n="model.foldAll"></button>\n        <button id="btn-settings" type="button" data-i18n="drawer.settingsBtn"></button>',
         ),
     },
     {
@@ -2682,13 +2702,13 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) =>
         text.replace(
           '        <div id="workspace-sort-row" class="workspace-sort-row">',
-          '        <div id="workspace-sort-row" class="workspace-sort-row">\n          <button id="btn-settings-legacy" type="button">设置</button>',
+          '        <div id="workspace-sort-row" class="workspace-sort-row">\n          <button id="btn-settings-legacy" type="button" data-i18n="drawer.settingsBtn"></button>',
         ),
     },
     {
       field: "html",
       needle: "折叠态有独立入口",
-      mutate: (text) => text.replace('aria-label="全局设置" title="全局设置">⚙', 'aria-label="设置" title="设置">⚙'),
+      mutate: (text) => text.replace('data-i18n-attr="aria-label:drawer.globalSettings;title:drawer.globalSettings">⚙', 'data-i18n-attr="aria-label:drawer.settingsBtn;title:drawer.settingsBtn">⚙'),
     },
     {
       field: "app",
@@ -2797,7 +2817,7 @@ function r9Checks({ html, css, drawer, sessions }) {
   check(
     "R1 #btn-load-older 包进 #load-older-row，右侧有 × #btn-load-older-close（aria-label「关闭加载更早提示」）",
     /id="btn-load-older"/.test(olderRowHtml) &&
-      /id="btn-load-older-close"[^>]*aria-label="关闭加载更早提示"/.test(olderRowHtml),
+      /id="btn-load-older-close"[^>]*data-i18n-attr="aria-label:drawer\.loadOlderClose;title:drawer\.loadOlderClose"/.test(olderRowHtml) && ZH["drawer.loadOlderClose"] === "关闭加载更早提示",
   );
   check(
     "R1 隐藏单位是整行：#load-older-row 的 hidden 由 olderBannerVisible 算（按钮自己不再写 hidden）",
@@ -2836,7 +2856,7 @@ function r9Checks({ html, css, drawer, sessions }) {
   );
   check(
     "R2 #global-settings 仍是 role=\"group\" + aria-label=\"全局设置\"（代码/读屏知道这块是全局信息）",
-    /<div id="global-settings" class="global-settings" role="group"[^>]*aria-label="全局设置">/.test(html),
+    /<div id="global-settings" class="global-settings" role="group"[^>]*data-i18n-attr="aria-label:drawer\.globalSettings">/.test(html) && ZH["drawer.globalSettings"] === "全局设置",
   );
 
   // R3：「检查更新」搬进设置弹层（id 与 panels.js 接线零变化）
@@ -2878,7 +2898,7 @@ if (process.argv.includes("--selftest")) {
       needle: "R1 #btn-load-older 包进 #load-older-row",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose"\n                  aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>\n',
+          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose">×</button>\n',
           "",
         ),
     },
@@ -2901,8 +2921,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R2 「全局」文字标题元素",
       mutate: (text) =>
         text.replace(
-          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings" aria-label="全局设置">\n',
-          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings" aria-label="全局设置">\n        <div class="global-settings-title">全局</div>\n',
+          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings">\n',
+          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings">\n        <div class="global-settings-title">全局</div>\n',
         ),
     },
     {
@@ -2910,8 +2930,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R3 #btn-update 已不在 #global-settings 内",
       mutate: (text) =>
         text.replace(
-          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
-          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>',
+          '          <button id="btn-update" class="global-settings-btn" type="button" data-i18n="settings.updateCheck"></button>\n          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>',
         ),
     },
     {
@@ -2919,8 +2939,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R4 排序键不再住在 .drawer-head 里",
       mutate: (text) =>
         text.replace(
-          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" placeholder="搜索工作区/会话…" spellcheck="false" />',
-          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" placeholder="搜索工作区/会话…" spellcheck="false" />\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
+          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" spellcheck="false" />',
+          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" spellcheck="false" />\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
         ),
     },
     {
@@ -3120,7 +3140,7 @@ const deletedFrameChecks = ({ appSrc, implSrc, noteSrc }) => {
     "打开中的会话被删 ⇒ 提示行出现（只有当前会话才复位：id === state.sessionId + setSubText）",
     implSrc.includes("id === state.sessionId") && implSrc.includes("setSubText(SESSION_DELETED_NOTE)"),
   );
-  add("提示行文案 = 「这个会话已被删除」（契约口径，不是错误文案）", noteSrc.includes('SESSION_DELETED_NOTE = "这个会话已被删除"'));
+  add("提示行文案 = 「这个会话已被删除」（契约口径，不是错误文案；键表 session.deletedNote）", noteSrc.includes('t("session.deletedNote")') && ZH["session.deletedNote"] === "这个会话已被删除");
   add(
     "回到空会话视图：清 state.sessionId/items 并重画空态（renderMessages）",
     code.includes("state.sessionId = null;") && code.includes("state.items = [];") && code.includes("renderMessages()"),
@@ -3746,9 +3766,9 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
     "A4 文本预览是纯文本（textContent 写入、等宽 pre），**不**渲染 HTML",
     a.includes("pre.textContent = text") && !a.includes("innerHTML = text") && /\.attach-preview-text\s*\{[^}]*white-space:\s*pre-wrap/.test(c),
   );
-  add("A4 超限 / 二进制 ⇒「无法预览」+ 下载链接（?download=1）", a.includes("无法预览（二进制文件）") && a.includes("无法预览（文件 ") && a.includes("&download=1"));
+  add("A4 超限 / 二进制 ⇒「无法预览」+ 下载链接（?download=1）", a.includes('t("attachment.binary")') && a.includes('t("attachment.tooLarge"') && a.includes("&download=1") && ZH["attachment.binary"] === "无法预览（二进制文件）。" && ZH["attachment.tooLarge"] === "无法预览（文件 {size}，超过 {limit} 上限）。");
   add("A4 文本预览上限 512KB（`PREVIEW_TEXT_MAX_BYTES = 512 * 1024`）", a.includes("PREVIEW_TEXT_MAX_BYTES = 512 * 1024"));
-  add("A5 403 降级文案：这类路径需要设备令牌，无法在网页预览", a.includes("这类路径需要设备令牌，无法在网页预览"));
+  add("A5 403 降级文案：这类路径需要设备令牌，无法在网页预览（键表 attachment.needToken）", a.includes('t("attachment.needToken")') && ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。");
   add(
     "A6 零新依赖：attachments.js 只 import 同目录 state.js（无外部 URL/CDN/新字体）",
     /^import \{[^}]*\} from "\.\/state\.js";$/m.test(a) && !/https?:\/\//.test(a.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")),
@@ -3854,9 +3874,9 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
     a.includes('chip.className = "chip attach-chip"') &&
       a.includes('open.className = "chip-open"') &&
       a.includes('open.type = "button"') &&
-      a.includes('open.setAttribute("aria-label", `查看附件 ${name}`)') &&
+      a.includes('open.setAttribute("aria-label", t("attachment.viewAria", { name }))') &&
       a.includes('remove.className = "chip-remove"') &&
-      a.includes('remove.setAttribute("aria-label", `移除附件 ${name}`)') &&
+      a.includes('remove.setAttribute("aria-label", t("attachment.removeAria", { name }))') &&
       a.includes('open.addEventListener("click", () => openDraftAttachment(att));') &&
       a.includes("host.hidden = !list.length;"),
   );
@@ -3894,7 +3914,7 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
   add(
     "U2 行内编辑提交：附件按 path 去重后拼尾注（[附件] path；空 path 回 📎 name）；取消只还原气泡（不改原消息）",
     ie.includes("const key = att.path ?? `📎 ${att.name}`;") &&
-      ie.includes("allAttachments.map((att) => (att.path ? `[附件] ${att.path}` : `📎 ${att.name}`))") &&
+      ie.includes('allAttachments.map((att) => (att.path ? t("composer.attachmentRef", { path: att.path }) : `📎 ${att.name}`))') &&
       ie.includes("restoreAndClear(edit.item);") &&
       !/item\.text\s*=/.test(ie),
     ie.slice(ie.indexOf("const bodyText = split.text.trim();"), ie.indexOf("edit.sendBtn.disabled = true;")),
@@ -3908,8 +3928,10 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
   );
   add(
     "U2 403 / 无路径分支文案确定：需要设备令牌时明说不能预览或下载；老 📎 只有文件名也给确定文案",
-    a.includes("这类路径需要设备令牌，无法在网页预览或下载。") &&
-      a.includes("这条附件只有文件名，没有可预览或下载的路径。") &&
+    a.includes('t("attachment.needToken")') &&
+      a.includes('t("attachment.noPath")') &&
+      ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。" &&
+      ZH["attachment.noPath"] === "这条附件只有文件名，没有可预览或下载的路径。" &&
       /if \(status === 403\) \{[\s\S]{0,400}?attach-preview-path/.test(a),
   );
   add(
@@ -3965,7 +3987,7 @@ if (process.argv.includes("--selftest")) {
       field: "attach",
       needle: "U2 403 / 无路径分支文案确定",
       label: "403 文案退回旧形状（不说也下载不了）",
-      mutate: (t) => t.replace("这类路径需要设备令牌，无法在网页预览或下载。", "这类路径需要设备令牌，无法在网页预览。"),
+      mutate: (t) => t.replace('t("attachment.needToken")', 't("attachment.binary")'),
     },
   ];
   for (const control of controls) {
@@ -4013,12 +4035,13 @@ function uxR1Checks(src) {
   // ---- 契约 A：工作区「不活跃」标记 ----
   sink(
     "A1 组头 ⋮ 菜单新增一项 #btn-group-inactive（默认文案「标记为不活跃」，在 #group-menu 内）",
-    /id="btn-group-inactive"[^>]*>标记为不活跃</.test(groupMenu),
+    /id="btn-group-inactive"[^>]*data-i18n="workspaces\.markInactive"/.test(groupMenu) && ZH["workspaces.markInactive"] === "标记为不活跃",
   );
   sink(
     "A2 抽屉 inactive 折叠段标题逐字「已标记不活跃（N）」（纯函数 inactiveSectionTitle，drawer 用它）",
-    workspaces.includes('export const INACTIVE_SECTION_LABEL = "已标记不活跃";')
-      && workspaces.includes("return `${INACTIVE_SECTION_LABEL}（${n}）`;")
+    workspaces.includes('export let INACTIVE_SECTION_LABEL = t("workspaces.inactiveSection");')
+      && workspaces.includes('return t("workspaces.inactiveSectionTitle", { n });')
+      && ZH["workspaces.inactiveSection"] === "已标记不活跃" && ZH["workspaces.inactiveSectionTitle"] === "已标记不活跃（{n}）"
       && drawerRender.includes("inactiveSectionTitle(inactiveTotal)"),
   );
   sink(
@@ -4046,7 +4069,8 @@ function uxR1Checks(src) {
     groupMenuBody.includes("workspaceIsInactive(state.workspaces, groupMenuCwd)")
       && groupMenuBody.includes("inactiveBtn.textContent = inactiveMenuLabel(inactive);")
       && groupMenuBody.includes("inactiveBtn.hidden = !groupMenuCwd;")
-      && workspaces.includes('return inactive ? "取消不活跃标记" : "标记为不活跃";'),
+      && workspaces.includes('return inactive ? t("workspaces.unmarkInactive") : t("workspaces.markInactive");')
+      && ZH["workspaces.unmarkInactive"] === "取消不活跃标记" && ZH["workspaces.markInactive"] === "标记为不活跃",
   );
   sink(
     "A7 ⋮ 菜单项已接到 toggleWorkspaceInactive（bindDialogs）",
@@ -4097,7 +4121,7 @@ function uxR1Checks(src) {
   );
   sink(
     "B2 文案与默认隐藏：按钮「收起本轮」，aria-label/title「收起本轮过程」，初始 hidden",
-    /id="btn-fold-run"[^>]*aria-label="收起本轮过程"[^>]*title="收起本轮过程"[^>]*hidden[^>]*>收起本轮</.test(foldRowHtml),
+    /id="btn-fold-run"[^>]*data-i18n="jump\.foldRun"[^>]*data-i18n-attr="aria-label:jump\.foldRunAria;title:jump\.foldRunAria"[^>]*hidden/.test(foldRowHtml) && ZH["jump.foldRun"] === "收起本轮" && ZH["jump.foldRunAria"] === "收起本轮过程",
   );
   sink(
     "B3 槽位 left × center：行容器零高绝对定位（不 fixed/不占空间/无 right），pointer-events:none、pill 自身 auto",
@@ -4116,10 +4140,12 @@ function uxR1Checks(src) {
       && runFold.includes("row.style.top = `${Math.round("),
   );
   sink(
-    "B5 可见性 = 最后一轮存在 ≥1 个展开态过程组（复用纯函数 collapseRunVisibility）；无展开组即 hidden",
-    refreshBody.includes("collapseRunVisibility(lastTurnGroupsOf(state.items))")
-      && refreshBody.includes("btn.hidden = !visible;")
-      && modelView.includes("export function collapseRunVisibility(groups)"),
+    "B5 可见性 = 最后一轮存在 ≥1 个展开态过程组 **且** 视野在过程中部（复用纯函数 collapseRunVisibility + viewportInExpandedProcessMiddle）；否则 hidden",
+    refreshBody.includes("collapseRunVisibility(expanded.length > 0, inMiddle)")
+      && refreshBody.includes("viewportInExpandedProcessMiddle({")
+      && refreshBody.includes("btn.hidden = !shown;")
+      && modelView.includes("export function collapseRunVisibility(turnHasExpandedGroup, viewportInProcessMiddle)")
+      && modelView.includes("export function viewportInExpandedProcessMiddle("),
   );
   sink(
     "B6 只认最后一轮（lastTurnItems 从最后一条 user 切片；lastTurnGroupsOf 只遍历本轮 item.refs.processGroups）",
@@ -4192,7 +4218,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "workspaces",
       needle: "inactive 折叠段标题逐字",
-      mutate: (text) => text.replace('export const INACTIVE_SECTION_LABEL = "已标记不活跃";', 'export const INACTIVE_SECTION_LABEL = "不活跃工作区";'),
+      mutate: (text) => text.replace('export let INACTIVE_SECTION_LABEL = t("workspaces.inactiveSection");', 'export let INACTIVE_SECTION_LABEL = t("workspaces.markInactive");'),
     },
     {
       field: "drawer",
@@ -4227,7 +4253,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "runFold",
       needle: "可见性 = 最后一轮存在",
-      mutate: (text) => text.replace("if (btn.hidden !== !visible) btn.hidden = !visible;", "btn.hidden = false;"),
+      mutate: (text) => text.replace("if (btn.hidden !== !shown) btn.hidden = !shown;", "btn.hidden = false;"),
     },
     {
       field: "runFold",
@@ -4319,7 +4345,8 @@ function w4Checks(src) {
       !dequeueBody.includes("/queue/remove") &&
       !dequeueBody.includes('session-queue-remove') &&
       renderBody.includes('edit.addEventListener("click", dequeueAll)') &&
-      renderBody.includes("撤回并编辑"),
+      renderBody.includes('edit.textContent = t("state.queueEditAll")') &&
+      ZH["state.queueEditAll"] === "撤回并编辑",
   );
   check(
     "W4 Alt+Up 键位接线：prompt keydown 认 event.altKey + ArrowUp 并调 dequeueAll()",
@@ -4337,10 +4364,11 @@ function w4Checks(src) {
   );
   check(
     "W4 0 条分支：提示「没有可撤回的排队消息」（不得弹「已取回 0 条」），成功才弹「已取回 N 条排队消息」",
-    /if \(plan\.count === 0\)\s*\{\s*\n\s*queueDeps\.toast\?\.\("没有可撤回的排队消息"\);\s*\n\s*return;\s*\n\s*\}/.test(dequeueBody) &&
-      dequeueBody.includes('queueDeps.toast?.(`已取回 ${plan.count} 条排队消息`)') &&
+    /if \(plan\.count === 0\)\s*\{\s*\n\s*queueDeps\.toast\?\.\(t\("state\.queueNone"\)\);\s*\n\s*return;\s*\n\s*\}/.test(dequeueBody) &&
+      dequeueBody.includes('queueDeps.toast?.(t("state.queueRestored", { count: plan.count }))') &&
       !dequeueBody.includes("已取回 0 条") &&
-      dequeueBody.indexOf("没有可撤回的排队消息") < dequeueBody.indexOf("已取回 ${plan.count} 条排队消息"),
+      dequeueBody.indexOf('t("state.queueNone")') < dequeueBody.indexOf('t("state.queueRestored"') &&
+      ZH["state.queueNone"] === "没有可撤回的排队消息" && ZH["state.queueRestored"] === "已取回 {count} 条排队消息",
   );
   check(
     "W4 切会话清排队条（旧会话的队列不带进新会话）",
@@ -4368,7 +4396,7 @@ if (process.argv.includes("--selftest")) {
     {
       label: "c) 0 条也弹「已取回 0 条」",
       needle: "0 条分支",
-      mutate: (text) => text.replaceAll('toast?.("没有可撤回的排队消息")', 'toast?.("已取回 0 条排队消息")'),
+      mutate: (text) => text.replaceAll('t("state.queueNone")', 't("state.queueRestoredOne")'),
     },
   ];
   for (const control of controls) {
@@ -4403,13 +4431,14 @@ function searchClearUiChecks({ html: h, css: c, sessions: s, modelView }) {
 
   check(
     "SC1 HTML：.drawer-head 内有 #btn-search-clear（type=button、aria-label/title「清空搜索」、hidden、×）",
-    /<button id="btn-search-clear" class="search-clear" type="button" aria-label="清空搜索" title="清空搜索" hidden>×<\/button>/.test(headHtml) &&
+    /<button id="btn-search-clear" class="search-clear" type="button" data-i18n-attr="aria-label:drawer\.searchClear;title:drawer\.searchClear" hidden>×<\/button>/.test(headHtml) &&
+      ZH["drawer.searchClear"] === "清空搜索" &&
       (h.match(/id="btn-search-clear"/g) ?? []).length === 1,
   );
   check(
     "SC1 HTML：搜索框与清空按钮同在一个 .search-box 容器里（输入框本体不变，R9 selftest 针子仍命中）",
     headHtml.includes('<div class="search-box">') &&
-      headHtml.includes('id="session-search"') && headHtml.includes('placeholder="搜索工作区/会话…"'),
+      headHtml.includes('id="session-search"') && headHtml.includes('data-i18n-attr="placeholder:drawer.searchPlaceholder"') && ZH["drawer.searchPlaceholder"] === "搜索工作区/会话…",
   );
   check(
     "SC2 纯函数：model-view.js 的 searchClearVisible(value) = String(value ?? \"\") !== \"\"",
@@ -4469,7 +4498,7 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) =>
         text
           .replace('        <div class="search-box">\n', "")
-          .replace('          <button id="btn-search-clear" class="search-clear" type="button" aria-label="清空搜索" title="清空搜索" hidden>×</button>\n', "")
+          .replace('          <button id="btn-search-clear" class="search-clear" type="button" data-i18n-attr="aria-label:drawer.searchClear;title:drawer.searchClear" hidden>×</button>\n', "")
           .replace('        </div>\n      </div>\n      <!-- 全局设置', "      </div>\n      <!-- 全局设置"),
     },
     {
@@ -4666,7 +4695,7 @@ function u1Checks({ html, css, panels, sessions, dialogs, actions, drawer, liveS
   );
   check(
     "U1 会话 ⋮ 菜单有「回收槽位（标记不活跃）」项（id=btn-session-inactive，默认 hidden+disabled）",
-    /id="btn-session-inactive"[^>]*hidden[^>]*disabled[^>]*>回收槽位（标记不活跃）</.test(sessionMenuHtml),
+    /id="btn-session-inactive"[^>]*hidden[^>]*disabled[^>]*data-i18n="sessionMenu\.reclaim" data-i18n-attr="title:sessionMenu\.reclaimTitle"/.test(sessionMenuHtml) && ZH["sessionMenu.reclaim"] === "回收槽位（标记不活跃）",
     sessionMenuHtml.slice(-240),
   );
   check(
@@ -4683,7 +4712,7 @@ function u1Checks({ html, css, panels, sessions, dialogs, actions, drawer, liveS
   );
   check(
     "U1 抽屉行 inactive && !live 显示「不活跃」徽标（badge.inactive + sessionBadgeText 单一真源）",
-    modelStatus.includes('if (row?.inactive === true) return "不活跃";') &&
+    modelStatus.includes('if (row?.inactive === true) return t("modelStatus.inactive");') && ZH["modelStatus.inactive"] === "不活跃" &&
       drawer.includes('row.inactive === true ? " inactive"') &&
       drawer.includes("sessionBadgeText(row,") &&
       liveStatus.includes('row.inactive === true ? " inactive"') &&
@@ -4726,7 +4755,7 @@ if (process.argv.includes("--selftest")) {
       field: "modelStatus",
       needle: "U1 抽屉行 inactive && !live 显示",
       label: "徽标不认 inactive（旧形状：只显时间）",
-      mutate: (text) => text.replace('  if (row?.inactive === true) return "不活跃";\n', ""),
+      mutate: (text) => text.replace('  if (row?.inactive === true) return t("modelStatus.inactive");\n', ""),
     },
     {
       field: "sessions",
@@ -4784,7 +4813,7 @@ function r12w2Checks(src) {
     toolbar.includes('id="workspace-sort-row"') &&
       orderIdx.every((v, i) => v >= 0 && (i === 0 || v > orderIdx[i - 1])) &&
       !toolbar.includes('id="btn-settings"') &&
-      /role="group"[^>]*aria-label="全局设置"/.test(global) &&
+      /role="group"[^>]*data-i18n-attr="aria-label:drawer\.globalSettings"/.test(global) && ZH["drawer.globalSettings"] === "全局设置" &&
       global.indexOf('<form id="new-session"') > global.indexOf('id="live-slot"'),
     `下标=[${orderIdx.join(",")}]`,
   );
@@ -4846,15 +4875,16 @@ function r12w2Checks(src) {
   );
   sink(
     "§1.2c 徽标文案与安卓一致：生成中（active）/待唤醒（idle+parked）/不活跃 单一真源 sessionBadgeText",
-    /if \(streaming\) return "生成中";/.test(statusSrc) &&
-      /if \(liveness === "active"\) return "生成中";/.test(statusSrc) &&
-      /if \(liveness === "parked"\) return "待唤醒";/.test(statusSrc) &&
-      /if \(row\?\.inactive === true\) return "不活跃";/.test(statusSrc) &&
+    /if \(streaming\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
+      /if \(liveness === "active"\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
+      /if \(liveness === "parked"\) return t\("modelStatus\.parked"\);/.test(statusSrc) &&
+      /if \(row\?\.inactive === true\) return t\("modelStatus\.inactive"\);/.test(statusSrc) &&
+      ZH["modelStatus.generating"] === "生成中" && ZH["modelStatus.parked"] === "待唤醒" && ZH["modelStatus.inactive"] === "不活跃" &&
       /sessionBadgeText\(row,/.test(drawerSrc) && /sessionBadgeText\(row,/.test(liveStatus),
   );
   sink(
     "§1.2e 用户消息 ✎ title=「修改」；回答尾「回滚/撤回本轮」同走行内编辑 startInlineEdit",
-    /\{ act: "rewind", glyph: "✎", label: "修改" \}/.test(messagesSrc) &&
+    /act: "rewind", glyph: "✎", label: t\("messages\.edit"\)/.test(messagesSrc) && ZH["messages.edit"] === "修改" &&
       /btn\.title = def\.label/.test(messagesSrc) &&
       /startInlineEdit\(userItem\)/.test(dialogsSrc) &&
       /export function startInlineEdit\(item\)/.test(inlineEdit),
@@ -4886,7 +4916,7 @@ function r12w2Checks(src) {
   );
   sink(
     "§1.2e 流式中拒绝并提示（REWIND_BUSY_HINT：planInlineEdit drop/streaming + planInlineSubmit blocked）",
-    /export const REWIND_BUSY_HINT = "正在生成，先停止或等这一轮结束再回滚"/.test(rewind) &&
+    /export let REWIND_BUSY_HINT = t\("inline\.busyHint"\)/.test(rewind) && ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
       /if \(streaming\) return \{ action: "drop", entryId: anchor \|\| null, item, reason: "streaming" \}/.test(rewind) &&
       /if \(streaming\) return \{ action: "blocked", entryId: anchor \|\| null \}/.test(rewind) &&
       /toast\(REWIND_BUSY_HINT\)/.test(inlineEdit) &&
@@ -4954,13 +4984,13 @@ if (process.argv.includes("--selftest")) {
       field: "modelStatus",
       needle: "§1.2c 徽标文案与安卓一致",
       label: "徽标文案漏掉待唤醒",
-      mutate: (text) => text.replace('if (liveness === "parked") return "待唤醒";', 'if (liveness === "parked") return "运行中";'),
+      mutate: (text) => text.replace('if (liveness === "parked") return t("modelStatus.parked");', 'if (liveness === "parked") return t("modelStatus.running");'),
     },
     {
       field: "messages",
       needle: "§1.2e 用户消息 ✎ title=「修改」",
       label: "用户 ✎ title 退回旧长文案",
-      mutate: (text) => text.replace('{ act: "rewind", glyph: "✎", label: "修改" }', '{ act: "rewind", glyph: "✎", label: "回到此处编辑" }'),
+      mutate: (text) => text.replace('act: "rewind", glyph: "✎", label: t("messages.edit")', 'act: "rewind", glyph: "✎", label: t("messages.copyPrompt")'),
     },
     {
       field: "dialogs",
@@ -5205,11 +5235,16 @@ function wmultiWiringChecks(src) {
       stateSrc.includes("selectedTurnKeys: new Set(),"),
   );
   // ② 会话多选工具条：默认 hidden + 已选 N / 全选 / 取消 / 生成分享内容 / 删除选中（按钮都有文案）
-  const sessionButtons = [...sessionBar.matchAll(/<button id="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [m[1], m[2]]);
+  /** 工具条按钮的「id → 文案」：i18n 迁移后文案在键表里（`data-i18n`），这里按 zh 表还原成旧断言用的文案。 */
+  const buttonTexts = (regionHtml) => [...regionHtml.matchAll(/<button id="([^"]+)"([^>]*)>([^<]*)<\/button>/g)].map((m) => {
+    const key = /data-i18n="([^"]+)"/.exec(m[2]);
+    return [m[1], m[3].trim() || (key ? ZH[key[1]] ?? "" : "")];
+  });
+  const sessionButtons = buttonTexts(sessionBar);
   add(
     "W-MULTI 会话多选工具条（D11）：默认 hidden，已选 N + 全选/取消/生成分享内容/删除选中（按钮都有文案非纯图标）",
     /id="session-selection-bar"[^>]*role="toolbar"[^>]*hidden/.test(h) &&
-      sessionBar.includes("已选 0") &&
+      sessionBar.includes('data-i18n="selection.selectedSessionsZero"') && ZH["selection.selectedSessionsZero"] === "已选 0" &&
       JSON.stringify(sessionButtons) ===
         JSON.stringify([
           ["btn-session-select-all", "全选"],
@@ -5220,11 +5255,11 @@ function wmultiWiringChecks(src) {
     sessionButtons.map(([id, text]) => `${id}:${text}`).join(" / "),
   );
   // ③ 轮次多选工具条：默认 hidden + 已选 N 轮 / 全选 / 取消 / 生成分享内容
-  const turnButtons = [...turnBar.matchAll(/<button id="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [m[1], m[2]]);
+  const turnButtons = buttonTexts(turnBar);
   add(
     "W-MULTI 轮次多选工具条（D11）：默认 hidden，已选 N 轮 + 全选/取消/生成分享内容（按钮都有文案非纯图标）",
     /id="turn-selection-bar"[^>]*role="toolbar"[^>]*hidden/.test(h) &&
-      turnBar.includes("已选 0 轮") &&
+      turnBar.includes('data-i18n="selection.selectedTurnsZero"') && ZH["selection.selectedTurnsZero"] === "已选 0 轮" &&
       JSON.stringify(turnButtons) ===
         JSON.stringify([
           ["btn-turn-select-all", "全选"],
@@ -5247,8 +5282,8 @@ function wmultiWiringChecks(src) {
   add(
     "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「选择此轮」",
     sessionMenu.includes('id="btn-select-sessions"') &&
-      sessionMenu.includes("多选（选择会话）") &&
-      dialogs.includes('{ act: "selectTurn", label: "选择此轮" }') &&
+      sessionMenu.includes('data-i18n="sessionMenu.multiSelect"') && ZH["sessionMenu.multiSelect"] === "多选（选择会话）" &&
+      dialogs.includes('act: "selectTurn", label: t("dialogs.selectTurn")') && ZH["dialogs.selectTurn"] === "选择此轮" &&
       /\$\("btn-select-sessions"\)\.addEventListener\("click",[\s\S]{0,200}?startSessionSelection\(id\)/.test(actions) &&
       /if \(act === "selectTurn"\) \{\n    startTurnSelection\(item\);/.test(dialogs),
   );
@@ -5274,8 +5309,9 @@ function wmultiWiringChecks(src) {
     "W-MULTI 无选中项时工具条隐藏（两处 hidden = count === 0）+ 已选 N / 已选 N 轮",
     selectionSrc.includes("sessionBar.hidden = sessionCount === 0;") &&
       selectionSrc.includes("turnBar.hidden = turnCount === 0;") &&
-      selectionSrc.includes("`已选 ${sessionCount}`") &&
-      selectionSrc.includes("`已选 ${turnCount} 轮`"),
+      selectionSrc.includes('t("selection.selectedSessions", { count: sessionCount })') &&
+      selectionSrc.includes('t("selection.selectedTurns", { count: turnCount })') &&
+      ZH["selection.selectedSessions"] === "已选 {count}" && ZH["selection.selectedTurns"] === "已选 {count} 轮",
   );
   // ⑧ 批量动作：全选=当前组（搜索态带过滤）；删除带确认 + ?delete=1；分享 /history limit=40
   add(
@@ -5372,13 +5408,13 @@ if (process.argv.includes("--selftest")) {
       needle: "W-MULTI 会话多选工具条（D11）",
       mutate: (src) => ({
         ...src,
-        html: src.html.replace('class="selection-bar session-selection-bar" role="toolbar" aria-label="会话多选" hidden>', 'class="selection-bar session-selection-bar" role="toolbar" aria-label="会话多选">'),
+        html: src.html.replace('class="selection-bar session-selection-bar" role="toolbar" data-i18n-attr="aria-label:selection.sessionBarAria" hidden>', 'class="selection-bar session-selection-bar" role="toolbar" data-i18n-attr="aria-label:selection.sessionBarAria">'),
       }),
     },
     {
       label: "会话多选按钮退化成纯图标（删除选中 → ✕）",
       needle: "W-MULTI 会话多选工具条（D11）",
-      mutate: (src) => ({ ...src, html: src.html.replace(">删除选中</button>", ">✕</button>") }),
+      mutate: (src) => ({ ...src, html: src.html.replace('data-i18n="selection.deleteSelected"></button>', "></button>") }),
     },
     {
       label: "无选中项时工具条不隐藏（hidden 恒 false）",
@@ -5401,7 +5437,7 @@ if (process.argv.includes("--selftest")) {
     {
       label: "消息菜单缺「选择此轮」",
       needle: "W-MULTI 入口：会话行菜单",
-      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('  if (turnKeyOfItem(item, state.items)) items.push({ act: "selectTurn", label: "选择此轮" });\n', "") }),
+      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('  if (turnKeyOfItem(item, state.items)) items.push({ act: "selectTurn", label: t("dialogs.selectTurn") });\n', "") }),
     },
     {
       label: "会话行菜单缺「多选（选择会话）」接线",
@@ -5411,7 +5447,7 @@ if (process.argv.includes("--selftest")) {
     {
       label: "批量删除缺二次确认（window.confirm 去掉）",
       needle: "W-MULTI 全选当前组 + 批量删除",
-      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace("window.confirm(`删除选中的 ${ids.length} 个会话？\\n\\n会话文件会从电脑上永久删除，不可恢复。`)", "true") }),
+      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace('window.confirm(t("selection.deleteConfirm", { count: ids.length }))', "true") }),
     },
   ];
   for (const control of controls) {
@@ -5655,9 +5691,10 @@ function wpinWiringChecks(src) {
   // ② 菜单入口（固定会话/工作区 + 压缩前历史）
   add(
     "W-PIN 菜单入口：会话行「固定会话」+「压缩前历史」；工作区组头「固定工作区」",
-    groupMenu.includes('id="btn-pin-workspace"') && groupMenu.includes(">固定工作区</button>") &&
-      sessionMenu.includes('id="btn-pin-session"') && sessionMenu.includes(">固定会话</button>") &&
-      sessionMenu.includes('id="btn-open-entries"') && sessionMenu.includes(">压缩前历史</button>") &&
+    groupMenu.includes('id="btn-pin-workspace"') && groupMenu.includes('data-i18n="pins.pinWorkspace"') &&
+      sessionMenu.includes('id="btn-pin-session"') && sessionMenu.includes('data-i18n="pins.pinSession"') &&
+      sessionMenu.includes('id="btn-open-entries"') && sessionMenu.includes('data-i18n="entries.title"') &&
+      ZH["pins.pinWorkspace"] === "固定工作区" && ZH["pins.pinSession"] === "固定会话" && ZH["entries.title"] === "压缩前历史" &&
       dialogs.includes("textContent = pinSessionMenuLabel(") &&
       dialogs.includes("function syncGroupMenuPin()") &&
       dialogs.includes("pinWorkspaceMenuLabel(Boolean(path && state.pinnedWorkspaces.includes(path)))") &&
@@ -5691,10 +5728,10 @@ function wpinWiringChecks(src) {
   add(
     "W-PIN 只读视图 UI：弹层默认 hidden + 类型/角色/摘要 textContent 渲染 + 关闭/Esc/背景 + nextSince 耗尽隐藏续页",
     /<section id="session-entries"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden>/.test(h) &&
-      entriesModal.includes("压缩前历史") &&
-      entriesModal.includes("原始条目 0 条 · 只读（含压缩前与被放弃分支）") &&
-      entriesModal.includes('id="session-entries-close"') && entriesModal.includes(">关闭</button>") &&
-      entriesModal.includes('id="btn-entries-more"') && entriesModal.includes("加载后续条目") &&
+      entriesModal.includes('data-i18n="entries.title"') && ZH["entries.title"] === "压缩前历史" &&
+      entriesModal.includes('data-i18n="entries.subtitleZero"') && ZH["entries.subtitleZero"] === "原始条目 0 条 · 只读（含压缩前与被放弃分支）" &&
+      entriesModal.includes('id="session-entries-close"') && entriesModal.includes('data-i18n="common.close"') && ZH["common.close"] === "关闭" &&
+      entriesModal.includes('id="btn-entries-more"') && entriesModal.includes('data-i18n="entries.loadMore"') && ZH["entries.loadMore"] === "加载后续条目" &&
       entriesModal.includes('id="session-entries-error"') &&
       entriesModal.includes('id="session-entries-empty"') &&
       entriesView.includes("type.textContent = entryTypeLabel(entry.type)") &&
@@ -5702,7 +5739,7 @@ function wpinWiringChecks(src) {
       entriesView.includes("text.textContent = entry.preview || entry.id") &&
       !entriesView.includes("innerHTML") &&
       entriesView.includes("more.hidden = !view.nextSince || view.loading;") &&
-      entriesView.includes("more.textContent = view.loadingMore ? \"加载中…\" : \"加载后续条目\";") &&
+      entriesView.includes("more.textContent = view.loadingMore ? t(\"common.loading\") : t(\"entries.loadMore\");") &&
       entriesView.includes("export function closeSessionEntries()") &&
       entriesView.includes("state.sessionEntries = null;") &&
       entriesView.includes("event.key === \"Escape\" && state.sessionEntries") &&
@@ -5867,7 +5904,7 @@ if (process.argv.includes("--selftest")) {
       needle: "W-PIN 菜单入口",
       mutate: (src) => ({
         ...src,
-        html: src.html.replace('<button id="btn-pin-session" type="button">固定会话</button>', ""),
+        html: src.html.replace('<button id="btn-pin-session" type="button" data-i18n="pins.pinSession"></button>', ""),
       }),
     },
     {
@@ -5875,7 +5912,7 @@ if (process.argv.includes("--selftest")) {
       needle: "W-PIN 菜单入口",
       mutate: (src) => ({
         ...src,
-        html: src.html.replace('<button id="btn-open-entries" type="button">压缩前历史</button>', ""),
+        html: src.html.replace('<button id="btn-open-entries" type="button" data-i18n="entries.title"></button>', ""),
       }),
     },
     {
@@ -5922,6 +5959,17 @@ if (process.argv.includes("--selftest")) {
         ),
       }),
     },
+    {
+      label: "旧形状：续页按钮文案退回硬编码中文（不走 t(common.loading/entries.loadMore)）",
+      needle: "W-PIN 只读视图 UI",
+      mutate: (src) => ({
+        ...src,
+        entriesView: src.entriesView.replace(
+          'more.textContent = view.loadingMore ? t("common.loading") : t("entries.loadMore");',
+          'more.textContent = view.loadingMore ? "加载中…" : "加载后续条目";',
+        ),
+      }),
+    },
   ];
   for (const control of controls) {
     const mutated = control.mutate(WPIN_BASE);
@@ -5937,6 +5985,86 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-PIN ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 28) suite-decouple-ui-i18n-r1 G4/UI 复审 R2：教程页（tutorial.html）结构与双端等价基线 ----------
+//
+// 口径（INTERACTION-AUDIT-R2 P2 tutorial/help 双端等价）：
+// ① web `pi-hub-web/tutorial.html` = 6 种接法（① 回环 → ② 局域网 → ③ Tailscale → ④ SSH/USB → ⑤ 反代 → ⑥ 换端口/长驻）
+//    + §0 前提 + §7 配对对照，章节 id 顺序固定（quick,s1..s6,pair）；文案可迁 i18n 但结构 id 不动；
+// ② 网页三处入口（登录提示 / 首运行弹窗 / 设置关于）都指向 `/tutorial.html`，CLI `pi-hub web --tutorial` 可达；
+// ③ 安卓 `Tutorial.kt` 场景顺序与网页共有的 4 条（局域网/Tailscale/USB/反代）同序 + 额外「手机热点」，
+//    缺 ① 回环 / ⑥ 换端口（P2 已知差异，登记审计报告；安卓侧断言由 check-ui.sh 由 AND/父会话补）。
+// 阴性控制见下（--selftest：删章节 id / 打乱 nav 锚点 / 少一处入口 ⇒ 同一份断言必红）。
+const TUTORIAL_IDS = ["quick", "s1", "s2", "s3", "s4", "s5", "s6", "pair"];
+function tutorialStructureChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const ids = [...src.tutorial.matchAll(/<section class="tut-card" id="([^"]+)"/g)].map((m) => m[1]);
+  add(
+    "R2 教程页章节 id 顺序固定（quick,s1..s6,pair = §0 + 六种接法 + 配对对照）",
+    ids.join(",") === TUTORIAL_IDS.join(","),
+    `ids=${ids.join(",")}`,
+  );
+  add(
+    "R2 教程页目录锚点与章节一一对应（8 个 href=#id 齐全）",
+    TUTORIAL_IDS.every((id) => src.tutorial.includes(`href="#${id}"`)),
+    TUTORIAL_IDS.filter((id) => !src.tutorial.includes(`href="#${id}"`)).join(","),
+  );
+  add(
+    "R2 教程页指向 FIRST-RUN 详版 + CLI --tutorial 文案可达",
+    src.tutorial.includes("docs/FIRST-RUN.md") &&
+      src.help.includes("--tutorial") &&
+      src.help.includes("pi-hub web --tutorial"),
+  );
+  const tutorialLinks = (src.html.match(/href="\/tutorial\.html"/g) || []).length;
+  add(
+    "R2 网页三处入口指向 /tutorial.html（登录提示 / 首运行 / 设置关于）",
+    tutorialLinks >= 3,
+    `links=${tutorialLinks}`,
+  );
+  return results;
+}
+const TUTORIAL_BASE = {
+  tutorial: read("web/tutorial.html"),
+  html,
+  help: read("src/help-text.mjs"),
+};
+for (const result of tutorialStructureChecks(TUTORIAL_BASE)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "缺章节：删掉 §⑥ 换端口（id=s6 → s6x）",
+      mutate: (src) => ({ ...src, tutorial: src.tutorial.replace('id="s6"', 'id="s6x"') }),
+    },
+    {
+      label: "目录锚点丢一节（删 href=#s3）",
+      mutate: (src) => ({ ...src, tutorial: src.tutorial.replace('href="#s3"', 'href="#s3x"') }),
+    },
+    {
+      label: "缺入口：设置关于不再指向 /tutorial.html",
+      mutate: (src) => ({
+        ...src,
+        html: src.html.replace('href="/tutorial.html" target="_blank" rel="noopener" data-i18n="settings.aboutTutorial"', 'href="/about"'),
+      }),
+    },
+    {
+      label: "CLI 帮助丢掉 --tutorial 入口",
+      mutate: (src) => ({ ...src, help: src.help.split("--tutorial").join("--help-x") }),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(TUTORIAL_BASE);
+    const applied = mutated.tutorial !== TUTORIAL_BASE.tutorial || mutated.html !== TUTORIAL_BASE.html || mutated.help !== TUTORIAL_BASE.help;
+    const red = tutorialStructureChecks(mutated).some((result) => !result.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R2 教程页 ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

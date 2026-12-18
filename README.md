@@ -2,9 +2,11 @@
 
 [![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
 
-pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（只用 Node 内置模块与两个协议真源包），一个会话一个 `pi --mode rpc` 子进程。
+pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node 内置模块 + 5 个 npm 依赖：`pi-hub-protocol`、`pi-hub-web`、`pi-mailbox`、`pi-session-integrity`、`pi-auto-unattended`），一个会话一个 `pi --mode rpc` 子进程。
 
 用途：给手机客户端（Kotlin/Compose）当后端，替代 paseo daemon。手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`），手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
+
+分发与配套仓（四仓解耦）：npm 三包 `pi-hub-server`（本包）/ `pi-hub-protocol`（契约 + 夹具 + 生成器）/ `pi-hub-web`（网页 `dist/`）；安卓客户端由 [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) 的 GitHub Release 分发签名 APK。网页 SPA 不在本仓源码里，由 `pi-hub-web` 依赖提供；解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 第一次部署（新手先读这篇）
 
@@ -147,7 +149,7 @@ node test/lock-per-turn.mjs         # 写保护：活主人 ⇒ 409 / hub 不写
 
 ## 安装 / 从源码构建
 
-需要 Node ≥ 22.19；运行时依赖只有两个纯 JS 包（`pi-session-integrity` + `pi-mailbox`，见 §依赖），不装它们也能起，只是 attach / 信箱投递会退化：
+需要 Node ≥ 22.19；运行时依赖 5 个纯 JS 包（`pi-hub-protocol` + `pi-hub-web` + `pi-mailbox` + `pi-session-integrity` + `pi-auto-unattended`，见 §依赖）：`pi-hub-protocol` / `pi-hub-web` 是必需（契约与网页资产）；`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` 缺了会分别退化 attach / 写保护 / 判活（fail-open）：
 
 ```bash
 git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
@@ -156,13 +158,15 @@ node bin/pi-hub.mjs install --dry-run    # 看它会写哪几个单元文件（�
 node bin/pi-hub.mjs start
 ```
 
-也可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`）：
+也可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`；依赖 `pi-hub-protocol` 与 `pi-hub-web` 会一并装上）：
 
 ```bash
-npm i -g pi-hub-server@latest   # 或 npx pi-hub-server start
+npm i -g pi-hub-server@latest
+pi-hub --help
 pi-hub status --doctor
 pi-hub install                  # Linux/systemd：装开机服务；其他平台直接 start
 pi-hub start
+npm pack --dry-run              # 核包形状：README.md/docs/src/bin/extensions/systemd/LICENSE；不含旧布局目录
 ```
 
 ### 前置：`pi` 必须在 PATH；写保护 = `pi-session-integrity` 的 owner 指针
@@ -198,6 +202,8 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 
 **不跑** `test/smoke.mjs` / `test/lock-and-resume.mjs`：它们要真 `pi` 可执行文件与会话目录，
 云 runner 上没有，跑了只会假红。`concurrency` 同 ref 去重、`timeout-minutes: 15`。
+Linux runner 另跑解耦兼容矩阵 `node scripts/check-compat.mjs --selftest` / `node scripts/check-compat.mjs`
+与 npm 发布形态 `node scripts/check-pack-install.mjs --selftest`（见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)）。
 
 ### 本地跑测试会写哪里（先看这里）
 
@@ -385,7 +391,7 @@ pi-hub install --totp            # 生成 base32 secret 并写进 hub.env（--to
 
 ## 网页界面
 
-hub 自带同源网页 SPA（`web/`，原生 ES module、无框架、无 CDN、无构建步骤），手机浏览器直接开就是客户端：
+hub 同源提供 `pi-hub-web` 包发布的网页 SPA（原生 ES module、无框架、无 CDN；源码与构建在独立仓 `pi-hub-web`，本仓消费其 `dist/`），手机浏览器直接开就是客户端：
 
 ```bash
 # 本机最快路径：一条命令 = 确保回环 hub 在跑（没跑就后台起）+ 一次性码 + 直接打开浏览器
@@ -396,6 +402,11 @@ pi-hub web --port 6799 --ttl 30m  # 换端口 + 浏览器会话 30 分钟后过�
 pi-hub start                    # 手机与主机在同一 Tailscale/WireGuard 网段时，手机上开 http://<主机地址>:6768/
 ```
 
+- **语言（i18n）**：网页三档 `follow`（跟随系统）/ `zh-CN` / `en`，默认 `follow`（系统首个 `zh*` → zh-CN，其余 → en）；
+  设置面「语言」切换即时生效；持久化 `localStorage["pihub.locale"]`；键表缺键回退「当前表 → zh-CN → key」，
+  服务端错误按 `error.<code>` 本地化（不改服务端响应文案）；日期/数字/百分比/金额/文件大小/相对时间走
+  `locale-format.js`（与安卓 `LocaleFormat.kt` 同口径）；`tutorial.html` 与 manifest 同样本地化。
+  双端交互对齐见 `.pi/plans/cross-platform/INTERACTION-SPEC.md`（D1–D12 + X1–X18 均已统一，含 X18 悬浮 pill 方向/过程中部）。
 - **登录**：手机页面粘贴主令牌（`pi-hub token` 查看）。`POST /v1/web/login` 成功后浏览器拿到
   `HttpOnly; SameSite=Strict; Path=/` 的 `pihub_session` cookie，默认 **30 天**免登录（`PI_HUB_WEB_TTL_MS` 可改）；
   服务端内存里只存 `sha256(session)`，hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）。令牌本身不进 localStorage。
@@ -426,13 +437,13 @@ pi-hub start                    # 手机与主机在同一 Tailscale/WireGuard �
   思考块给 `N 字`/`思考中…`，工具卡给 `完成 · 2.4s`/`失败 · 45ms`/`运行中… 12s`。工具卡展开后分「参数 / 输出」两段
   （bash 的单键 `command` 直接显示命令本体）；输出与耗时来自服务端历史里的 `toolResult` 行，重开会话后照样能展开、有时长。
 - **markdown 表格**：`|` 表格画完整边框 + 表头底色 + 奇偶行区分，`:---:`/`---:` 对齐生效；宽表外层 `.table-wrap` 横向滚动，不撑破气泡。
-- **模块切分**：`web/markdown.js`（渲染器）与 `web/model.js`（历史 → 渲染项、时长/状态文案）是不碰 DOM 的纯模块，
-  可在 node 里直接单测（`test/markdown.mjs`、`test/web-model.mjs`）；`web/app.js` 只做事件与 DOM。
+- **模块切分**：网页源码在独立仓 `pi-hub-web/`：`markdown.js`（渲染器）与 `model.js`（历史 → 渲染项、时长/状态文案）
+  是不碰 DOM 的纯模块，`app.js` 只做事件与 DOM；本仓测试 `test/markdown.mjs`、`test/web-model.mjs` 直接加载兄弟仓实现单测。
 - **桌面布局**：`@media (min-width: 900px)` 把会话抽屉变成左侧**常驻侧栏**（300px，无 scrim，登录页在前时整块隐藏），
   正文列居中收窄到 860px；`< 900px` 恢复移动端浮层抽屉语义。侧栏开关全屏只有**一个** `☰`（fixed 在窗口左上角，
   展开 300px / 折叠 56px / 窄屏抽屉三种状态位置不变；`‹`/`›` 两个重复入口已删除），也可用 `Ctrl`(`⌘`)+`B` 切换；
   折叠态记在 `localStorage["pihub.sidebarCollapsed"]` 跨刷新保持（折叠时主区 `left:0`、侧栏完全让位）。
-  桌面端断点同时被 `web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
+  桌面端断点同时被 `pi-hub-web/app.js` 的 `WIDE_QUERY` 引用（两处必须一致）。
 - **键盘**：`Enter` 发送 / `Shift+Enter` 换行；`Ctrl`(`⌘`)+`K` 跳到会话搜索；`Ctrl`(`⌘`)+`B` 折叠/展开桌面侧栏；
   `Esc` 关「更多」菜单，窄屏下再关抽屉（宽屏下抽屉是布局的一部分，`Esc` 不关它）。
 - **每轮操作行（常显，对齐安卓 `TurnActions`）**：每轮最后一条回答落定后，正文下方固定挂一行
@@ -460,7 +471,7 @@ pi-hub start                    # 手机与主机在同一 Tailscale/WireGuard �
   `↑`/`↓` 选择、`Enter`/`Tab` 插入、`Esc` 关闭；客户端缓存 5 min（`localStorage`，与服务端缓存同量级）。候选只列
   `supported !== false` 的命令；选中后回车走 `POST /v1/sessions/:id/command` 执行 pi 内置命令（不产生用户气泡），
   只能在终端用的命令（`/tree`、`/login`…）会直接 toast 服务端给的中文 `hint`。
-- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 直接从 `web/` 读（`/tutorial.html` 是 `pi-hub web --tutorial` 打开的那份离线页，零脚本、免鉴权、不含令牌），
+- **静态资源**：`GET /`、`/index.html`、`/app.js`、`/markdown.js`、`/model.js`、`/style.css`、`/tutorial.html`、`/manifest.webmanifest`、`/sw.js`、`/icons/*` 由 hub 从 web root 哑托管（解析顺序 `PI_HUB_WEB_ROOT` > `node_modules/pi-hub-web/dist` > `../pi-hub-web/dist` > 旧布局兜底；`/tutorial.html` 是 `pi-hub web --tutorial` 打开的本地化教程页，带 `tutorial.js` 经典脚本、免鉴权、不含令牌），
   白名单路由 + `realpath` 出界即 404（路径穿越/符号链接出界都拿不到文件）；`ETag` + `If-None-Match` → `304`，
   `text/html` 回 `no-cache`、其余 `public, max-age=300`；HTML/JS 响应带
   `content-security-policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`。
@@ -802,10 +813,19 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 
 ## API
 
-协议的唯一真源是 [`protocol/endpoints.json`](protocol/endpoints.json)；对外说明（传输、两种鉴权模型、
+协议的唯一真源是 `pi-hub-protocol` 包的 `endpoints.json`（独立仓 `pi-hub-protocol` 的 `endpoints.json`；当前
+**80 个端点、38 个 SSE 事件、121 个错误码**，计数以该文件为准）；对外说明（传输、鉴权模型、
 错误封装与错误码、SSE 事件表、完整端点表、版本/弃用策略）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
-README 不再维护端点表：改端点时同一轮改 `src/` 路由、契约与 PROTOCOL.md，
-`node scripts/check-protocol.mjs` 会对照服务端路由与 web/android 实测消费。
+README 不再维护端点表：改端点时同一轮改 `src/` 路由、`pi-hub-protocol` 契约与 PROTOCOL.md，
+`node scripts/check-protocol.mjs --strict` 会对照服务端路由与 web 与 android 实测消费（默认 `--root` = server 父目录）。
+
+解耦与兼容边界：`protocolVersion`（当前 1，`GET /v1/health` 回给客户端）由契约定义；`pi-hub-web` 在
+`package.json#piHub` 声明 `protocolVersion`（= 契约代）与 `serverMin`（允许的最低服务端版本）；两端各持
+`protocol.lock.json`（`packageVersion` / `protocolVersion` / `contractSha256`）并由生成器与 `--check` 逐字节核对；
+本包 `package.json` 对 `pi-hub-web` 精确 pin、对 `pi-hub-protocol` 用 `^` pin。单一兼容门
+`node scripts/check-compat.mjs`（C1..C10 + `--selftest`）一次核完整张矩阵；发布形态由
+`node scripts/check-pack-install.mjs` 验证（npm tarball 无兄弟仓安装：`/v1/health` 200、无 web 静态面 404、
+显式 `PI_HUB_WEB_ROOT=<path/to/pi-hub-web/dist>` 静态面 200）。矩阵与升级规则见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 设备配对（6 位码，默认）
 
@@ -1013,22 +1033,18 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 - **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
 - 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
 
-### 依赖：两个协议真源（`pi-session-integrity` + `pi-mailbox`）
+### 依赖：解耦两包 + 三个插件真源
 
-`package.json` 的 `dependencies` 只有两个纯 JS 包，都是**协议真源**，hub 不复制它们的常量：
+`package.json` 的 `dependencies` 共 5 个纯 JS 包：`pi-hub-protocol` / `pi-hub-web` 是解耦后的独立发布包；另三个是插件侧**协议真源**（hub 不复制它们的常量）：
 
-- `pi-session-integrity`（owner 指针协议的**真源**）：hub 用 `require("pi-session-integrity/core")` 读它，
-  **不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
-- `pi-mailbox`（信箱投递协议的**真源**）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage`
-  投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
+- `pi-hub-protocol`（契约真源，当前 `^1.11.0`）：本仓 `scripts/check-protocol.mjs` 等从它读 `endpoints.json`；不进运行时请求路径（`src/protocol.mjs` 是常量副本，由兼容门对齐）。
+- `pi-hub-web`（网页资产，当前精确 pin `0.62.0`）：`src/static.mjs` 的 web root 解析在 `node_modules` 里找到 `dist/`；本仓只消费产物、不含 web 源码。
+- `pi-session-integrity`（owner 指针协议的**真源**）：hub 用 `pi-session-integrity/core` 读它，**不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
+- `pi-mailbox`（信箱投递协议的**真源**）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage` 投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
+- `pi-auto-unattended`（判活 contract 的**真源**，`pi-auto-unattended/contract`）：只读 `keepAlive` / pending 等字段派生 `liveness` 三态，缺了 fail-open。
 
-其余全部是 Node 内置模块（CI 的 `A2` 只放行这两个包，多一个就红）；`node_modules` 也只允许这两个包
-（本地开发时可以是 symlink）。
-
-**版本声明与锁文件（2026-12-11）**：两条依赖都按实装的插件版本写（`pi-mailbox ^0.10.1` /
-`pi-session-integrity ^0.5.6`，0.x 的 caret 只覆盖同一 minor，写旧了会装不到 `contract`/`core` 的新导出），
-`package-lock.json` 按 registry 解析后入库（CI `npm install` 走锁文件，钉住 `pi-plugin-kit 0.5.0` 这条间接依赖）。
-本机开发对着 `~/pi-plugins` 工作树测契约时 `node_modules` 是 symlink：**不要在这个仓跑 `npm install`**
+其余全部是 Node 内置模块。`package-lock.json` 按 registry 解析后入库（CI `npm install` 走锁文件）。
+本机开发对着 `~/pi-plugins` 工作树测插件契约时 `node_modules` 可能是 symlink：**不要在这个仓跑 `npm install`**
 （会把 symlink 换回 registry 副本，测的就不是工作树了）；需要恢复就重做 `ln -s ../../../pi-plugins/<pkg> node_modules/<pkg>`。
 
 口径都在明面上：`pi-hub status --doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`

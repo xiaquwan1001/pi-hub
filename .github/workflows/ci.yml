@@ -61,6 +61,23 @@ jobs:
       - name: 契约 vs 上一发布 tag（破坏性变更必须升 protocolVersion，decouple-r4）
         run: node scripts/check-protocol-diff.mjs
 
+      # 兼容矩阵（suite-decouple-ui-i18n-r1 G1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明。
+      # 只在 Linux runner 跑：它要读刚 checkout 的兄弟仓（protocol/web/android）；Windows 上路径/换行口径不同。
+      - name: 兼容矩阵门（含自证）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          node scripts/check-compat.mjs --selftest
+          node scripts/check-compat.mjs
+
+      # 发布形态（同 G1）：npm pack 的 server 包在无兄弟仓目录解包/安装后 /v1/health 200、静态面明确 404；
+      # PI_HUB_WEB_ROOT 指 dist 时静态面 200；--selftest 三类坏样本必红。
+      - name: npm tarball 安装形态（含自证）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          node scripts/check-pack-install.mjs --selftest
+
       - name: Unit tests (no pi binary required)
         run: |
           set -euo pipefail

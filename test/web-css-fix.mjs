@@ -92,7 +92,7 @@ check("P4 `#btn-refresh` 已不在 `.drawer-head` 内",
   drawerHeadHtml.length > 0 && !drawerHeadHtml.includes('id="btn-refresh"'));
 check("P4 刷新键仍在抽屉里且 id/aria-label/title 一字未改（app.js 接线零改动）",
   drawerHtml.includes('id="btn-refresh"') &&
-    /id="btn-refresh"[^>]*aria-label="刷新会话列表"[^>]*title="刷新会话列表"/.test(html) &&
+    /id="btn-refresh"[^>]*data-i18n-attr="aria-label:drawer\.refresh;title:drawer\.refresh"/.test(html) &&
     /\$\("btn-refresh"\)\.addEventListener\("click", \(\) => refreshSessionList\(\)\)/.test(sessions));
 check("P4 全页只有一颗 `#btn-refresh`", (html.match(/id="btn-refresh"/g) ?? []).length === 1);
 check("P4 搜索框仍吃满抽屉头（`.drawer-head input { flex: 1; min-width: 0 }`）",

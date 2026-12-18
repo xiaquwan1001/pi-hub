@@ -391,9 +391,9 @@ check(
   );
   check(
     "§1.2c 徽标文案单一真源与安卓一致：生成中 / 待唤醒 / 不活跃",
-    /if \(streaming\) return "生成中";/.test(statusSrc) &&
-      /if \(liveness === "parked"\) return "待唤醒";/.test(statusSrc) &&
-      /if \(row\?\.inactive === true\) return "不活跃";/.test(statusSrc) &&
+    /if \(streaming\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
+      /if \(liveness === "parked"\) return t\("modelStatus\.parked"\);/.test(statusSrc) &&
+      /if \(row\?\.inactive === true\) return t\("modelStatus\.inactive"\);/.test(statusSrc) &&
       /sessionBadgeText\(row,/.test(drawerSrc) && /sessionBadgeText\(row,/.test(liveSrc),
   );
 }

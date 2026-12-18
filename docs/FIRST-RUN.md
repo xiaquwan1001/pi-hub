@@ -1,7 +1,7 @@
 # 第一次部署：从易到难挑一条接法
 
 > 这份文档只有一件事：**让一个没配过网络的人，五步之内把手机/浏览器连上 hub。**
-> 更细的排障在 `web/tutorial.html`（`pi-hub web --tutorial` 打开，网页版同源），
+> 更细的排障在网页教程 `/tutorial.html`（`pi-hub web --tutorial` 打开，网页版同源；源码在独立仓 `pi-hub-web`），
 > 接口契约在 `README.md`。三处顺序一致：同一 WiFi → 热点 → Tailscale → USB → 公网反代/Funnel。
 
 ## 0. 先跑起来（所有接法共用）

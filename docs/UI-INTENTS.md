@@ -28,6 +28,8 @@
 | `I-5` | 「收起本轮」（过程组侧边浮动 pill） | 「AI 这一轮展开的过程太吵，收起；收完**停在**这一轮的顶或底」 | 无（落点受 §3 约束） | view（跳转+折叠） | `left` × `center` **浮动 pill**（独占） | `Ui.kt#MessageList`（改落点） | `web/run-fold.js` / `index.html#run-fold-row`（本轮新增实现） |
 | `I-6` | 抽屉「加载更早会话 / 工作区」 | 「沿列表继续往下/往早看」 | 沿列表方向 | view | 列表尾部**整行**（不浮动） | 抽屉列表尾 | `#load-older-row` |
 
+> 显隐补充（2026-12-18，android 0.52.0 口径；真源 `INTENT.md` §3.1 / `INTERACTION-SPEC` X18 已统一）：`I-1`/`I-2` 跟最近真实滚动方向走（上滚只弹「↑ 最早」、下滚只弹「↓ 最新」）；`I-5` 仅当展开态过程组覆盖整屏（视野在组中部）才弹。web 已同步（WEB2 lane：`jumpControlsVisibility`/`viewportInExpandedProcessMiddle` + `run-fold.js`/`jump-row.js`）。
+
 「不做 / 登记」的格子不是偷懒：写进表里的意思是**这一端现在没有这个控件**，
 所以门不会去那一端找标记；哪天补上了，格子和标记必须同时到位。
 

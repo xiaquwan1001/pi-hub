@@ -1,8 +1,8 @@
 # pi-hub 协议（HTTP JSON + SSE）
 
-> **单一真源**：`protocol/endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
-> 服务端路由 ↔ 契约 ↔ web/android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
-> `README.md` 的「API」段只留入口链接。
+> **单一真源**：独立契约仓 `pi-hub-protocol` 的 `endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
+> 服务端路由 ↔ 契约 ↔ web 与 android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
+> `README.md` 的「API」段只留入口链接。当前契约计数：80 端点 / 38 SSE 事件 / 121 错误码（以 `endpoints.json` 为准）。
 >
 > `protocolVersion`：**1** · 契约生成自 `pi-hub/src` + `README@6ad8d0b`。
 
@@ -42,8 +42,8 @@
 
 清单来自 `src/*.mjs`；`code` 是稳定契约的一部分（客户端按它分支），`message` 只供人读。
 
-> **本表是 `protocol/endpoints.json` 的 `errors[]` 副本**：code 集合、`status`（stable/legacy）与 `clients`
-> 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web/android 分支）。
+> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `errors[]` 副本**：code 集合、`status`（stable/legacy）与 `clients`
+> 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web 与 android 分支）。
 > 加/改/删错误码必须同批改 ① `src/` 抛出处 ② 契约 `errors[]` ③ 本表；只改一处必红。
 > 契约里的 `http` 是人工核对过的展示值（本表「HTTP」列同源），机检只负责 code 集合与 status。
 > `—` = 不在 HTTP 响应体里直接出现（CLI/admin 内部错误对象，或已被上层重新映射）。
@@ -123,7 +123,7 @@
 
 ## 端点表
 
-下表与 `protocol/endpoints.json` 一一对应（`auth`/`clients`/`status` 由契约给出，
+下表与 `pi-hub-protocol` 的 `endpoints.json` 一一对应（`auth`/`clients`/`status` 由契约给出，
 `clients` 的 `web`/`android` 两维由机检门对照实测消费；`cli`/`admin` 是人工标注）。
 **字段 schema**（dispatch-r14 P-SCHEMA）：字段面端点（`sessions-list` / `workspaces` /
 `workspaces-inactive` / `session-inactive`）在契约里另带 `request.fields` / `response.fields`
@@ -426,7 +426,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 ### SSE 事件
 
-> **本表是 `protocol/endpoints.json` 的 `events[]` 副本**：`type` 集合与 `clients` 由图门
+> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `events[]` 副本**：`type` 集合与 `clients` 由图门
 > `node scripts/check-protocol.mjs` 四向对照（服务端 `type: "x"` 字面 ↔ 契约 ↔ 本表 ↔ web `case` / android `when (type)`）。
 > 改名/新增/删除事件必须三处同批改；服务端有、本表没有同样红。
 > `forked` 是保留给老客户端的 legacy 事件；`live`/`heartbeat` 不占 `seq`。
@@ -441,13 +441,13 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 边界帧不占 `seq`、不进环形缓冲，老客户端按未知类型忽略（向后兼容）。
 
 > 网页端**不用** `EventSource` 的内置重连：它会把 URL 里的 `since` 原样重发，而服务端
-> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`web/app.js` 自己管游标：
+> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`pi-hub-web/app.js` 自己管游标：
 > 断开后关掉连接、按 `since=lastSeq` 重开，并按 `seq` 单调去重。
 
 | `type` | 关键字段 | 说明 |
 |---|---|---|
 | `ready` | `session` | 子进程就绪（`get_state` 已返回） |
-| `user_message` | `text, ts, source?` | 用户输入回显。`source` 缺省 = spawn 模式（子进程 `message_start(role=user)` 的即时回显）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`pi-hub-suite/.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
+| `user_message` | `text, ts, source?` | 用户输入回显。`source` 缺省 = spawn 模式（子进程 `message_start(role=user)` 的即时回显）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
 | `assistant_start` | `ts` | 助手消息开始 |
 | `text_delta` | `index, delta` | **流式正文增量**（追加） |
 | `thinking_delta` | `index, delta` | 思考增量 |
@@ -504,7 +504,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 发送时点紧接着 `invalidateSessionScan()`，因此客户端收到帧后立刻发的 `GET /v1/sessions` 已读到真相。
 客户端行为（两端一致）：`state.sessions` 摘掉该行 + 刷新抽屉；若正好打开着它 ⇒ 提示「这个会话已被删除」
 并回到空会话视图（不弹重试/错误横幅、不自动重连）。不认识这个类型的老客户端按未知框架丢弃即可。
-`session_deleted` 的消费方：web（`web/session-delete.js`）与安卓（`ViewModel.kt` 的 `when(type)` 分支，dispatch-r8 A2）；
+`session_deleted` 的消费方：web（`pi-hub-web/session-delete.js`）与安卓（`ViewModel.kt` 的 `when(type)` 分支，dispatch-r8 A2）；
 契约 `clients` 已标 `["web","android"]`。
 
 ### 会话血缘（`lineage`）
@@ -528,7 +528,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 ## 连接（游标 / 边界 / gap / 心跳 / 重连）
 
-> 本节的机检口径是契约顶层 `connection`（`protocol/endpoints.json`）；常量由
+> 本节的机检口径是契约顶层 `connection`（`pi-hub-protocol` 的 `endpoints.json`）；常量由
 > `scripts/check-protocol.mjs`（服务端 ↔ 契约）与 suite 级 `check-conn.mjs`（三端 ↔ 契约）钉死。
 
 - **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。
@@ -552,7 +552,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 ## 字段 schema（dispatch-r14 P-SCHEMA）
 
-契约不只有「叫什么」，还声明「长什么样」：`protocol/endpoints.json` 的 `events[].fields` 与
+契约不只有「叫什么」，还声明「长什么样」：`pi-hub-protocol` 的 `endpoints.json` 的 `events[].fields` 与
 `endpoints[].request|response.fields` 是字段 schema 的唯一真源（机检门与生成器共用
 `pi-hub-protocol/bin/schema.mjs` 一份判定，不各写一套）。
 
@@ -588,7 +588,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
     条件出现的字段（attach 分支、`agents=1` 面板、`around` 分支、子会话 index）在契约里标 `required:false`。
   - 其余 58 条端点的 request/response 字段面尚未建模（仍以「端点表」说明列为准，诚实边界）。
 
-**校验**（`node pi-hub-protocol/fixtures.test.mjs` / `node scripts/check-protocol.mjs --strict`）：
+**校验**（`node pi-hub-protocol/fixtures.test.mjs` / `node pi-hub-server/scripts/check-protocol.mjs --strict`）：
 
 - 契约结构：字段名合法且同层不重复、`type` 词表内、`required`/`nullable` 为布尔、`items` 只属 `array`、
   `fields` 只属 `object`；clients 非空的事件缺 `fields` = FAIL；X13 字段面端点缺 `request`/`response.fields` = FAIL。
@@ -601,7 +601,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 - 差异门（`bin/diff.mjs`）：字段路径新增 = 只增；同一路径的 `type`/`required`/`nullable` 改了、
   字段被删、整段 schema 被删 = 破坏（`protocolVersion` 必须 +1 并进兼容矩阵）。
 
-**生成物**（`node protocol/bin/gen.mjs --write`，勿手改）：
+**生成物**（`node pi-hub-protocol/bin/gen.mjs --write`，勿手改）：
 
 - `pi-hub-web/protocol.generated.js`：`EVENT_FIELDS`（事件 type → 冻结字段数组）、
   `ENDPOINT_FIELDS`（端点 id → `{request, response}` 冻结字段数组）。
@@ -622,7 +622,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   机检门只 WARN）、`internal`（运维/诊断面，源码必须存在）。
 - **弃用流程**：先标 `legacy` 并保持一个发布周期 → 两端都无消费 → 才从契约删除（删除那一步机检门会红，
   必须与源码一起改）。`legacy` 配对入口（`/v1/pair/{request,status,pending,approve,deny}`）当前即按此口径保留。
-- 改端点/加端点时**同一轮**必须改：`src/` 路由、`protocol/endpoints.json`、`docs/PROTOCOL.md`
+- 改端点/加端点时**同一轮**必须改：`src/` 路由、`pi-hub-protocol` 契约 `endpoints.json`、`docs/PROTOCOL.md`
   （`scripts/check-protocol.mjs` 会同时断言 `clients` 与源码路由）。
 - 逐代兼容矩阵（哪一代协议 ↔ 服务端/网页/安卓哪几个版本号互为兼容）在
   [`docs/PROTOCOL-COMPAT.md`](PROTOCOL-COMPAT.md)，数字由 `node test/protocol.mjs` 对照三仓真实读数。
@@ -631,16 +631,16 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 契约只管「叫什么」，不管「长什么样」。帧/错误体的**真实形状样本**与客户端常量都从契约派生：
 
-- **夹具** `protocol/fixtures/`：`sse/<event-type>.json`（事件帧，`data` 带该事件的真实字段）、
+- **夹具** `pi-hub-protocol/fixtures/`：`sse/<event-type>.json`（事件帧，`data` 带该事件的真实字段）、
   `errors/<code>.json`（`http` + `{error, code}`）、`connection/{live,gap,comment-ping}.json`（边界帧 /
   缺口帧 / `: ping` 注释帧）、`endpoints/<id>.json`（端点 request/response 字段样本，`why` 说明代表的分支）。
   覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条 + 声明了 `request`/`response` 字段面的端点每条），
-  缺一条或多一条都由 `node protocol/fixtures.test.mjs` 判红。
-- **生成物**（`node scripts/gen-protocol.mjs --write`，`--check` 逐字节比对；**勿手改**）：
-  - `web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /
+  缺一条或多一条都由 `node pi-hub-protocol/fixtures.test.mjs` 判红。
+- **生成物**（`node pi-hub-protocol/bin/gen.mjs --write`，`--check` 逐字节比对；本仓 `scripts/gen-protocol.mjs` 只是转发壳；**勿手改**）：
+  - `pi-hub-web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /
     `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINTS`（纯 ESM）；
   - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set + 字段 schema
     `ProtoField` / `EVENT_FIELDS` / `ENDPOINT_FIELDS`）；
   - `pi-hub-android/app/src/test/resources/protocol-fixtures.json`：本目录夹具的合并快照（安卓单测读它）。
-  - 三件都带「由 scripts/gen-protocol.mjs 生成，勿手改」头 + 契约 sha256；`--check` 退出码
-    0=同步 / 1=漂移（含缺文件）/ 77=安卓仓缺席（诚实 SKIP，不是通过）。
+  - 三件都带「由 pi-hub-protocol 生成器生成，勿手改」头 + 契约 sha256；`--check` 退出码
+    0=同步 / 1=漂移（含缺文件）/ 77=侧仓缺席（诚实 SKIP，不是通过）。

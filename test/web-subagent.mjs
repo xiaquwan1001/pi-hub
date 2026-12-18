@@ -599,9 +599,14 @@ function sourceAssertions(src) {
   );
   check("返回父会话键仍在（`#subagent-view-back`）", view.includes('id="subagent-view-back"'));
   check(
-    "静态默认：steer 输入框与按钮都是 disabled + 「服务端未接线」（旧服务端永远这条外观）",
-    /<input id="subagent-steer-input"[^>]*disabled/.test(view) && /<button id="subagent-steer"[^>]*disabled/.test(view) && view.includes("服务端未接线"),
-    "缺 disabled 或文案",
+    "静态默认：steer 输入框与按钮都是 disabled + 「服务端未接线」（旧服务端永远这条外观；文案走 i18n 键）",
+    /<input id="subagent-steer-input"[^>]*disabled/.test(view) &&
+      /<button id="subagent-steer"[^>]*disabled/.test(view) &&
+      view.includes('data-i18n="subagent.steer.button"') &&
+      view.includes("placeholder:subagent.steer.disabled") &&
+      String(src.i18nZh ?? "").includes('"subagent.steer.disabled": "服务端未接线"') &&
+      String(src.i18nZh ?? "").includes('"subagent.steer.button": "steer · 服务端未接线"'),
+    "缺 disabled 或键/文案",
   );
   check(
     "输入框是单行（type=\"text\"，不是 textarea：端点只接受单行语义）",
@@ -657,8 +662,10 @@ function sourceAssertions(src) {
   check("JS：关层清列表与正文（退出视图不留旧行）", /export function closeChildSession\(/.test(js) && js.includes('const list = $("subagent-view-list")'));
   check("JS：面板把本会话完整 agents[] 与 caps 递进层里", /openChildSession\(raw, rawAgents, caps\)/.test(panels));
   check(
-    "静态默认：#subagent-view-note 在 HTML 里可见（无 hidden）且带旧服务端只读文案",
-    /<p id="subagent-view-note"[^>]*>只读（续跑请在主机上用 subagent_resume）<\/p>/.test(view),
+    "静态默认：#subagent-view-note 在 HTML 里可见（无 hidden）且带旧服务端只读文案（文案走 i18n 键）",
+    /<p id="subagent-view-note"[^>]*data-i18n="subagent\.note\.readOnly"[^>]*>/.test(view) &&
+      !/<p id="subagent-view-note"[^>]*\bhidden\b/.test(view) &&
+      String(src.i18nZh ?? "").includes('"subagent.note.readOnly"'),
   );
   check(
     "JS：renderSteerUi 按 showReadOnlyNote 隐藏 #subagent-view-note（旧服务端仍显示静态默认）",
@@ -1134,6 +1141,7 @@ const sourcesOf = () => ({
   css: read("web/style.css"),
   js: read("web/subagent.js"),
   panels: read("web/panels.js"),
+  i18nZh: read("web/i18n.zh-CN.js"),
 });
 
 const baseline = await runAll({ webDir: WEB, sources: sourcesOf() });

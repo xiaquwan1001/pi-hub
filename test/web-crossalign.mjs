@@ -15,7 +15,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   compareWorkspaceGroups,
@@ -294,7 +294,12 @@ function expectedFromAuditTable(total, active) {
   const menuStart = html.indexOf('id="session-menu"');
   // 只取 #session-menu 这个 div 本身（后面紧跟的弹层里还有「设置」之类的字样，不能算进菜单）
   const block = html.slice(menuStart, html.indexOf("</div>", menuStart));
-  const items = [...block.matchAll(/<button id="btn-session-[a-z-]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  // suite-decouple-ui-i18n-r1：菜单文案已迁键表（`data-i18n`），断言按 zh 表还原成同一批文案再比顺序。
+  const { ZH_CN: ZH } = await import(pathToFileURL(path.join(WEB, "i18n.zh-CN.js")).href);
+  const items = [...block.matchAll(/<button id="btn-session-[a-z-]+"([^>]*)>([^<]*)</g)].map((m) => {
+    const key = /data-i18n="([^"]+)"/.exec(m[1]);
+    return m[2].trim() || (key ? ZH[key[1]] ?? "" : "");
+  });
   // dispatch-r12 U1：「回收槽位（标记不活跃）」追加在会话 ⋮ 菜单末尾（只对 live 会话可见/可用）
   check("会话行菜单项顺序 = 重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文 / 回收槽位（标记不活跃）",
     JSON.stringify(items) === JSON.stringify(["重命名", "复制为新分支", "导出（HTML）", "分享", "删除", "压缩上下文", "回收槽位（标记不活跃）"]),

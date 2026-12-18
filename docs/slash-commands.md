@@ -1,6 +1,6 @@
 # 斜杠命令（网页 / 手机端）
 
-口径真源：`web/model-update.js`（客户端路由与补全）、`src/native-commands.mjs`（内置命令表 + 插件子命令表）、
+口径真源：独立仓 `pi-hub-web/model-update.js`（客户端路由与补全）、`src/native-commands.mjs`（内置命令表 + 插件子命令表）、
 `src/server.mjs`（`/v1/commands` / `/v1/sessions/:id/command`）。协议字段见 `docs/PROTOCOL.md`。
 
 ## 路由（什么走命令、什么走普通消息）

@@ -8,7 +8,7 @@ import {
   displayPathLabel,
   firstRunGuide,
   hasOlderSessions,
-  jumpOldestVisibility,
+  jumpControlsVisibility,
   collapseRunVisibility,
   lastTurnItems,
   workspaceIsInactive,
@@ -136,6 +136,8 @@ import {
   setGroupPage,
   turnActionRewindLabel,
   turnGroupAuto,
+  jumpDirectionAfter,
+  viewportInExpandedProcessMiddle,
 } from "../../pi-hub-web/model-view.js";
 import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../../pi-hub-web/scroll-anchor.js";
 import {
@@ -176,8 +178,22 @@ const SELFTEST = process.argv.includes("--selftest");
  * 副本目录里必须带上它和它的数据源 `protocol.generated.js`，否则解析失败（ERR_MODULE_NOT_FOUND）。
  */
 const stageEndpointDeps = (dir) => {
-  for (const dep of ["protocol-path.js", "protocol.generated.js"]) {
+  // suite-decouple-ui-i18n-r1：协议端点表与 i18n 运行时都是单拷模块的传递依赖（state.js / model-view.js /
+  // protocol-path.js 都 import `i18n.js`，后者再 import 两张键表与它们的教程数据叶子），必须一起搬。
+  const deps = [
+    "protocol-path.js",
+    "protocol.generated.js",
+    "i18n.js",
+    "i18n.zh-CN.js",
+    "i18n.en.js",
+    "locale-format.js",
+  ];
+  for (const dep of deps) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
+  }
+  fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
+  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js"]) {
+    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
   }
 };
 
@@ -235,29 +251,77 @@ function removeRowChecks(remove, sink) {
   sink("removeSessionRow：计数下限 0（total 已是 0 时不会变负）", remove(rows, "s-del-a", 0).sessionTotal === 0);
 }
 
-// ---------- 「↑ 最早」显隐（WJ） ----------
-/** 同一份断言跑真实现与 `--selftest` 的坏实现（只把实现改回旧形状）。 */
-function runJumpOldestChecks(fn, sink) {
-  sink("全量在手但滚在正文深处 ⇒ 仍显示（核心修复：点一次就消失）",
-    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 400 }) === true);
-  sink("全量在手且已贴顶 ⇒ 隐藏",
-    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 0 }) === false
-    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 12 }) === false);
-  sink("还有更早未载入 ⇒ 显示（哪怕贴顶）",
-    fn({ sessionId: "s1", loaded: 40, total: 400, scrollTop: 0 }) === true);
-  sink("无会话 / 零条 ⇒ 隐藏",
-    fn({ sessionId: null, loaded: 10, total: 10, scrollTop: 400 }) === false
-    && fn({ sessionId: "s1", loaded: 0, total: 0, scrollTop: 400 }) === false);
-  sink("tolerance 边界（默认 24：正好 24 算贴顶，25 算滚下去了；可覆盖）",
-    fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 24 }) === false
-    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 25 }) === true
-    && fn({ sessionId: "s1", loaded: 10, total: 10, scrollTop: 100 }, 120) === false);
-  sink("坏入参不抛（无参 / null / NaN 字段）",
-    fn() === false && fn(null) === false
-    && fn({ sessionId: "s1", loaded: "x", total: NaN, scrollTop: "y" }) === false);
+// ---------- 「↑ 最早 / ↓ 最新」双键显隐（X18；android 0.52.0 同表） ----------
+/** 同一份断言跑真实现与 `--selftest` 的旧形状。 */
+function runJumpControlsChecks(fn, sink) {
+  const vis = (following, atBottom, direction) => fn({ following, atBottom, direction });
+  sink(
+    "上滚（older）离开贴底 ⇒ 只弹「↑ 最早」，不弹「↓ 最新」",
+    vis(false, false, "older").showOldest === true && vis(false, false, "older").showLatest === false,
+  );
+  sink(
+    "下滚（newer）离开贴底 ⇒ 只弹「↓ 最新」，不弹「↑ 最早」",
+    vis(false, false, "newer").showOldest === false && vis(false, false, "newer").showLatest === true,
+  );
+  sink(
+    "未滚过（none）⇒ 两键都收起",
+    vis(false, false, "none").showOldest === false && vis(false, false, "none").showLatest === false,
+  );
+  sink(
+    "贴底 / 跟随中（atBottom 或 following）⇒ 两键都收起（方向再匹配也不弹）",
+    vis(false, true, "older").showOldest === false && vis(true, false, "newer").showLatest === false
+      && vis(true, true, "older").showOldest === false && vis(true, true, "newer").showLatest === false,
+  );
+  sink(
+    "坏入参不抛（无参 / null / 未知方向 / 缺字段）",
+    fn().showOldest === false && fn().showLatest === false && fn(null).showLatest === false
+      && vis(false, false, "bogus").showOldest === false && vis(false, false, undefined).showLatest === false,
+  );
 }
 
-runJumpOldestChecks(jumpOldestVisibility, check);
+/** 滚动方向推演：只有真的动了才改方向（被动 scroll / 程序化纠正保持原方向）。 */
+function runJumpDirectionChecks(fn, sink) {
+  sink("往上滚（scrollTop 变小）⇒ older", fn(160, 100, "newer") === "older");
+  sink("往下滚（scrollTop 变大）⇒ newer", fn(100, 160, "none") === "newer");
+  sink(
+    "没动（|Δ|≤2：内容增长/程序化纠正）⇒ 保持原方向",
+    fn(100, 102, "older") === "older" && fn(100, 98, "newer") === "newer" && fn(100, 100, "none") === "none",
+  );
+  sink(
+    "坏入参不抛（NaN / undefined / 未知原方向）",
+    fn(NaN, 10, "older") === "none" && fn(0, 10, "bogus") === "newer" && fn(0, 0, "bogus") === "none",
+  );
+}
+
+/** 视野是否落在展开过程组中部（组头/组尾都在视口外）—— android `ProcessViewport.kt` 同表。 */
+function runViewportMiddleChecks(fn, sink) {
+  const keys = new Set(["g1"]);
+  sink(
+    "展开组两端都在视口外（组头在顶上方、组尾在底下方）⇒ 视野在过程中部",
+    fn({ expandedKeys: keys, visible: [{ key: "g1", offsetPx: -50, sizePx: 500 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === true,
+  );
+  sink(
+    "组头在视口内或组尾在视口内（贴边也不算）⇒ 未在过程中部",
+    fn({ expandedKeys: keys, visible: [{ key: "g1", offsetPx: 0, sizePx: 500 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === false
+      && fn({ expandedKeys: keys, visible: [{ key: "g1", offsetPx: -50, sizePx: 450 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === false,
+  );
+  sink(
+    "未展开 / 覆盖整屏的不是展开组 / 空清单 ⇒ 未在过程中部",
+    fn({ expandedKeys: [], visible: [{ key: "g1", offsetPx: -50, sizePx: 900 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === false
+      && fn({ expandedKeys: keys, visible: [{ key: "g2", offsetPx: -50, sizePx: 900 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === false
+      && fn({ expandedKeys: keys, visible: [], viewportStartOffset: 0, viewportEndOffset: 400 }) === false,
+  );
+  sink(
+    "坏入参不抛（无参 / null / NaN 几何或视口）",
+    fn() === false && fn(null) === false
+      && fn({ expandedKeys: keys, visible: [{ key: "g1", offsetPx: NaN, sizePx: 900 }], viewportStartOffset: 0, viewportEndOffset: 400 }) === false
+      && fn({ expandedKeys: keys, visible: [{ key: "g1", offsetPx: -50, sizePx: 900 }], viewportStartOffset: NaN, viewportEndOffset: 400 }) === false,
+  );
+}
+
+runJumpControlsChecks(jumpControlsVisibility, check);
+runJumpDirectionChecks(jumpDirectionAfter, check);
+runViewportMiddleChecks(viewportInExpandedProcessMiddle, check);
 
 check("formatDuration 毫秒档", formatDuration(320) === "320ms");
 check("formatDuration 秒档", formatDuration(2400) === "2.4s");
@@ -1704,11 +1768,13 @@ function uxPureChecks(impl, sink) {
     lastTurn([]).length === 0 && lastTurn(null).length === 0 && lastTurn([a0]).length === 1 && lastTurn([a0])[0] === a0,
   );
   sink(
-    "collapseRunVisibility：任一展开组 ⇒ 显示（含流式自动展开）；全关/无组/空 ⇒ 隐藏",
-    visibility([{ open: false }, { open: true }]) === true
-      && visibility([{ open: false }]) === false
-      && visibility([]) === false
-      && visibility(null) === false,
+    "collapseRunVisibility：本轮有展开组 **且** 视野在过程中部 ⇒ 显示；任一不满足 ⇒ 隐藏（X18 同 android 0.52.0）",
+    visibility(true, true) === true
+      && visibility(true, false) === false
+      && visibility(false, true) === false
+      && visibility(false, false) === false
+      && visibility(1, "yes") === true
+      && visibility(null, undefined) === false,
   );
 }
 uxPureChecks(
@@ -1754,7 +1820,7 @@ function uxRunFoldChecks(impl, sink) {
     const okPure =
       red.some((name) => name.includes("缺字段（旧服务端）一律 false"))
       && red.some((name) => name.includes("从最后一个 user 起到末尾"))
-      && red.some((name) => name.includes("任一展开组"));
+      && red.some((name) => name.includes("视野在过程中部"));
     if (!okPure) failures++;
     console.log(
       `${okPure ? "PASS" : "FAIL"} SELFTEST 旧形状必红：ux 纯函数（inactive 忽略字段 / lastTurnItems 不切片 / visibility 恒 true；红 ${red.length} 条）`,
@@ -1828,36 +1894,66 @@ function uxRunFoldChecks(impl, sink) {
 }
 
 // ---------- 阴性控制（`--selftest`）：把实现改回旧形状 ⇒ 核心断言必红 ----------
-// 旧形状（用户报的就是它）：`Boolean(sessionId) && total > loaded` —— 全量一到手就把「↑ 最早」藏死，
-// 只能切会话才回来。拷一份 `web/model-view.js` 换成旧实现再跑**同一份**断言。
+// 旧形状（X18 前）： `jumpControlsVisibility` 不看方向（离开贴底就两键都弹）、`jumpDirectionAfter` 不看方向、
+// `viewportInExpandedProcessMiddle` 不看视野是否在组中部（只看有展开组）。拷一份 `web/model-view.js`
+// 换成旧实现再跑**同一份**断言。
 if (SELFTEST) {
   const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
-  const OLD_IMPL = [
-    "export function jumpOldestVisibility(input = {}) {",
-    "  const { sessionId, loaded, total } = input ?? {};",
-    "  return Boolean(sessionId) && Number(total) > (Number(loaded) || 0);",
-    "}",
-    "",
-  ].join("\n");
-  const mutated = src.replace(/export function jumpOldestVisibility\([\s\S]*?\n\}\n/, OLD_IMPL);
-  if (mutated === src) {
-    console.error("SELFTEST: 未能替换 jumpOldestVisibility（源码形状变了？）");
-    failures++;
-  } else {
+  const controls = [
+    {
+      label: "jumpControlsVisibility 改回旧形状（不看方向，离开贴底就两键都弹）",
+      find: /export function jumpControlsVisibility\([\s\S]*?\n\}\n/,
+      replace: [
+        "export function jumpControlsVisibility(input = {}) {",
+        "  const { following = false, atBottom = false } = input ?? {};",
+        "  const away = !following && !atBottom;",
+        "  return { showOldest: away, showLatest: away };",
+        "}",
+        "",
+      ].join("\n"),
+      run: (mod, sink) => runJumpControlsChecks(mod.jumpControlsVisibility, sink),
+      hit: "只弹「↑ 最早」",
+    },
+    {
+      label: "jumpDirectionAfter 恒返回 newer（不看滚动方向）",
+      find: 'if (next < prev - tol) return "older";',
+      replace: 'if (next < prev - tol) return "newer";',
+      run: (mod, sink) => runJumpDirectionChecks(mod.jumpDirectionAfter, sink),
+      hit: "往上滚（scrollTop 变小）⇒ older",
+    },
+    {
+      label: "viewportInExpandedProcessMiddle 改回旧形状（只看有展开组，不看视野是否在组中部）",
+      find: /export function viewportInExpandedProcessMiddle\([\s\S]*?\n\}\n/,
+      replace: [
+        "export function viewportInExpandedProcessMiddle(input = {}) {",
+        "  const { expandedKeys = [] } = input ?? {};",
+        "  return Boolean(expandedKeys && expandedKeys.size);",
+        "}",
+        "",
+      ].join("\n"),
+      run: (mod, sink) => runViewportMiddleChecks(mod.viewportInExpandedProcessMiddle, sink),
+      hit: "组头在视口内或组尾在视口内",
+    },
+  ];
+  for (const control of controls) {
+    const mutated = src.replace(control.find, control.replace);
+    if (mutated === src) {
+      console.error(`SELFTEST: 未能替换 ${control.label}（源码形状变了？）`);
+      failures++;
+      continue;
+    }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wj-model-"));
     stageEndpointDeps(dir);
     const file = path.join(dir, "model-view.old.mjs");
     fs.writeFileSync(file, mutated);
     const mod = await import(pathToFileURL(file).href);
     const red = [];
-    runJumpOldestChecks(mod.jumpOldestVisibility, (name, ok) => {
+    control.run(mod, (name, ok) => {
       if (!ok) red.push(name);
     });
-    // 核心那条 + 至少一条附带断言必须红（否则阴性控制没捕获到回退）
-    const coreRed = red.some((n) => n.includes("全量在手但滚在正文深处"));
-    const ok = red.length >= 2 && coreRed;
+    const ok = red.some((name) => name.includes(control.hit));
     if (!ok) failures++;
-    console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -2833,6 +2929,8 @@ if (SELFTEST) {
     }
     const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), "slash-subcmd-"));
     try {
+      // model-update.js 的口径走 i18n 与 locale-format 两个叶子（suite-decouple-ui-i18n-r1 后）：一并 stage。
+      stageEndpointDeps(dir3);
       const file = path.join(dir3, "model-update.bad.mjs");
       fs.writeFileSync(file, source.replace(control.find, control.replace));
       const mod = await import(pathToFileURL(file).href);

@@ -7,13 +7,23 @@
  *   - `tOr` 兜底（缺键返回 fallback / 有键走表）；占位符 `{name}` 替换；
  *   - `STORE_KEYS.locale === "pihub.locale"` + setLocale 落盘 / `<html lang>` / manifest 同步；
  *   - `applyI18nDom` 的 `data-i18n` + `data-i18n-attr`（假 DOM 断言 textContent/attr）；
- *   - 两张 manifest（zh-CN / en）`lang` 字段与开关切链。
+ *   - 两张 manifest（zh-CN / en）`lang` 字段与开关切链；
+ *   - suite-decouple-ui-i18n-r1（G2/I18NW2）新增面：
+ *     ① `storedLocaleMode()`（读回 `pihub.locale`）与 SPA 的 `applyLocale()` 首帧落法；
+ *     ② 切语言**即时生效**（`t()` 立刻返回新 locale 文案、订阅者收到通知、`<html lang>`/manifest 同步）；
+ *     ③ 静态 HTML（index.html / tutorial.html）里每个 `data-i18n` / `data-i18n-attr` 键都在**两表里存在**；
+ *     ④ 离线教程页经典脚本 `tutorial.js`（file:// 可用）的档位解析与 SPA `resolveLocale` 同口径，
+ *        并把 `<html lang>` / manifest / `[data-i18n]` 落到假 DOM；
+ *     ⑤ 缺键只 console.warn 一次 + 记入 `missingKeys()`（不刷屏、不抛）；
+ *     ⑥ `locale-format.js`（日期/数字/百分比/金额/大小/相对时间分档）在 zh-CN 与 en 两档都不产 NaN、
+ *        且 zh-CN 逐字保持旧口径（`1.60M` / `160.0k` / `98.2%` / `2.0 KB`）。
  * `--selftest`：阴性控制 —— 断言函数对坏实现必须判红（缺键返回空串 / 回退链断掉 / 坏档位不归一 /
  *   tOr 把 fallback 吞掉 / 占位符不替换 / 持久化不写键），证明这些断言不是恒真。
  *
  * 用法：node test/web-i18n.mjs [--selftest]
  */
 import fs from "node:fs";
+import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -33,6 +43,11 @@ const i18n = await import(pathToFileURL(path.join(WEB, "i18n.js")).href);
 const { STORE_KEYS } = await import(pathToFileURL(path.join(WEB, "state.js")).href);
 const { ZH_CN } = await import(pathToFileURL(path.join(WEB, "i18n.zh-CN.js")).href);
 const { EN } = await import(pathToFileURL(path.join(WEB, "i18n.en.js")).href);
+// 教程键表是**经典脚本**（非 ESM，file:// 下也能加载）：副作用 import 同一份文件会挂到 globalThis，
+// 下面的 tutorialDriver 再把它们塞进假沙箱里跑 tutorial.js。
+await import(pathToFileURL(path.join(WEB, "i18n/tutorial.zh-CN.js")).href);
+await import(pathToFileURL(path.join(WEB, "i18n/tutorial.en.js")).href);
+const localeFormat = await import(pathToFileURL(path.join(WEB, "locale-format.js")).href);
 
 const {
   LOCALE_MODES,
@@ -66,6 +81,36 @@ const predicates = {
   resolveEn: (resolve) => resolve("follow", ["en-US"]) === "en" && resolve("follow", ["ja"]) === "en" && resolve("follow", []) === "en",
   placeholder: (translate) => translate("time.minutesAgo", { n: 3 }).includes("3"),
   tOrFallback: (or) => or("nope.missing.key", "服务端原串") === "服务端原串",
+};
+
+/**
+ * 把经典脚本 `tutorial.js` 在干净 vm 作用域里跑一遍（与浏览器 / `file://` 同一执行语义）：
+ * 沙箱里只有 `document` / `localStorage` / `navigator` + 两份教程键表（`PIHUB_I18N_TUTORIAL_*`），
+ * 不污染本进程的 globalThis。返回沙箱（`PIHUB_TUTORIAL_I18N` 是脚本自己挂出来的解析器）。
+ */
+const TUT_ZH = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN;
+const TUT_EN = globalThis.PIHUB_I18N_TUTORIAL_EN;
+
+function tutorialDriver(source, ctx) {
+  const sandbox = {
+    document: ctx.document,
+    localStorage: ctx.localStorage,
+    navigator: ctx.navigator,
+    PIHUB_I18N_TUTORIAL_ZH_CN: TUT_ZH,
+    PIHUB_I18N_TUTORIAL_EN: TUT_EN,
+  };
+  vm.createContext(sandbox);
+  sandbox.globalThis = sandbox;
+  vm.runInContext(source, sandbox);
+  return sandbox.PIHUB_TUTORIAL_I18N;
+}
+tutorialDriver.resolveLocale = (source, mode, langs) => {
+  const api = tutorialDriver(source, {
+    document: undefined,
+    localStorage: { getItem: () => null },
+    navigator: { languages: langs },
+  });
+  return api.resolveLocale(mode, langs);
 };
 
 if (!SELFTEST) {
@@ -184,6 +229,126 @@ if (!SELFTEST) {
       `applied=${applied} text=${textEl.textContent} attr=${attrEl.attrs["aria-label"]}`);
   }
 
+  // ---------- 9) suite-decouple-ui-i18n-r1 G2：新面（即时生效 / 静态键覆盖 / 教程经典脚本 / 缺键告警 / locale-format）----------
+  {
+    // ① storedLocaleMode()：读回 localStorage 的档位（坏值/缺省 → follow）
+    mem.set("pihub.locale", "en");
+    check("storedLocaleMode：读回 localStorage[pihub.locale]（en / 坏值 → follow）",
+      i18n.storedLocaleMode() === "en" && (mem.set("pihub.locale", "bogus"), i18n.storedLocaleMode() === "follow") && (mem.delete("pihub.locale"), i18n.storedLocaleMode() === "follow"));
+  }
+  {
+    // ② 即时生效：切 locale 后同一个 t() 立刻给新文案（不 reload、不重导入）
+    setLocale("zh-CN", { persist: false });
+    const before = t("settings.title");
+    setLocale("en", { persist: false, systemLanguages: ["en-US"] });
+    const after = t("settings.title");
+    const enBody = t("modelStatus.generating");
+    setLocale("zh-CN", { persist: false });
+    const backZh = t("modelStatus.generating");
+    check("切语言即时生效：同一 t() 立刻返回新 locale 文案（中→英→中）",
+      before === "设置" && after === "Settings" && enBody === "Generating" && backZh === "生成中",
+      `${before} → ${after} / ${enBody} → ${backZh}`);
+  }
+  {
+    // ③ 静态 HTML 的 data-i18n / data-i18n-attr 键必须在两表里都有（防拼错键名/漏补 en）
+    const collect = (file) => {
+      const html = fs.readFileSync(path.join(WEB, file), "utf8");
+      const keys = new Set();
+      for (const m of html.matchAll(/data-i18n="([^"]+)"/g)) keys.add(m[1]);
+      for (const m of html.matchAll(/data-i18n-attr="([^"]+)"/g)) {
+        for (const part of m[1].split(";")) {
+          const at = part.indexOf(":");
+          if (at > 0) keys.add(part.slice(at + 1).trim());
+        }
+      }
+      return [...keys].filter(Boolean);
+    };
+    const all = [...new Set([...collect("index.html"), ...collect("tutorial.html")])];
+    const missingZh = all.filter((k) => !(k in ZH_CN));
+    const missingEn = all.filter((k) => !(k in EN));
+    check("静态 HTML（index.html + tutorial.html）的 data-i18n 键在两表里都存在",
+      all.length >= 100 && missingZh.length === 0 && missingEn.length === 0,
+      `keys=${all.length} zh-missing=[${missingZh.slice(0, 5).join(",")}] en-missing=[${missingEn.slice(0, 5).join(",")}]`);
+  }
+  {
+    // ④ 离线教程页经典脚本 tutorial.js：在假 DOM 里跑一遍，档位解析与 SPA 同口径 + 落 DOM
+    const script = fs.readFileSync(path.join(WEB, "tutorial.js"), "utf8");
+    const runDriver = (mode, langs) => {
+      const store = new Map([["pihub.locale", mode]]);
+      const makeEl = (attrs) => ({
+        attrs: { ...attrs },
+        textContent: "",
+        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+      });
+      const titleEl = makeEl({ "data-i18n": "tutorial.head.1" });
+      const navEl = makeEl({ "data-i18n-attr": "aria-label:tutorial.nav.aria" });
+      const manifest = { href: "", getAttribute() { return this.href; }, setAttribute(k, v) { this.href = v; } };
+      const doc = {
+        documentElement: { lang: "" },
+        querySelector(sel) { return sel === 'link[rel="manifest"]' ? manifest : null; },
+        querySelectorAll(sel) { return sel === "[data-i18n]" ? [titleEl] : sel === "[data-i18n-attr]" ? [navEl] : []; },
+      };
+      const ctx = { document: doc, localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null) }, navigator: { languages: langs } };
+      tutorialDriver(script, ctx);
+      return { lang: doc.documentElement.lang, manifest: manifest.href, title: titleEl.textContent, nav: navEl.attrs["aria-label"] };
+    };
+    const zhRun = runDriver("zh-CN", ["en-US"]);
+    const enRun = runDriver("en", ["zh-CN"]);
+    const followEn = runDriver("follow", ["en-US"]);
+    const followZh = runDriver("follow", ["zh-Hans"]);
+    check("教程页经典脚本 tutorial.js：zh-CN/en/follow 三档落 <html lang> + manifest + 文案",
+      zhRun.lang === "zh-CN" && zhRun.manifest === "/manifest.webmanifest" && zhRun.title === ZH_CN["tutorial.head.1"] && zhRun.nav === ZH_CN["tutorial.nav.aria"]
+        && enRun.lang === "en" && enRun.manifest === "/manifest.en.webmanifest" && enRun.title === EN["tutorial.head.1"] && enRun.nav === EN["tutorial.nav.aria"]
+        && followEn.lang === "en" && followZh.lang === "zh-CN",
+      `zh=${JSON.stringify(zhRun)} en=${JSON.stringify(enRun)}`);
+    const drift = ["follow", "zh-CN", "en"].flatMap((mode) => [["en-US"], ["zh-CN"], ["zh-Hans"], []].map((langs) => (
+      i18n.resolveLocale(mode, langs) === tutorialDriver.resolveLocale(script, mode, langs)
+    )));
+    check("教程页与 SPA 的档位解析逐格同口径（3 档 × 4 组系统语言）", drift.every(Boolean), `格子=${drift.length}`);
+  }
+  {
+    // ⑤ 缺键告警：只 warn 一次 + 记入 missingKeys（不刷屏、不抛）
+    const warns = [];
+    const realWarn = console.warn;
+    console.warn = (...args) => warns.push(args.join(" "));
+    try {
+      setLocale("zh-CN", { persist: false });
+      const got = t("zzz.never.defined.1");
+      const gotAgain = t("zzz.never.defined.1");
+      check("缺键：返回 key 本身、记入 missingKeys、console.warn 同一键只一次",
+        got === "zzz.never.defined.1" && gotAgain === got && missingKeys().includes("zzz.never.defined.1")
+          && warns.filter((w) => w.includes("zzz.never.defined.1")).length === 1,
+        `warns=${warns.length}`);
+    } finally {
+      console.warn = realWarn;
+    }
+  }
+  {
+    // ⑥ locale-format.js：两档都不产 NaN，且 zh-CN 逐字保持旧口径
+    const lf = localeFormat;
+    const zhSamples = [
+      lf.formatDecimal(1.6, 2, "zh-CN") === "1.60",
+      lf.formatDecimal(160, 1, "zh-CN") === "160.0",
+      lf.formatPercent(0.982, 1, "zh-CN") === "98.2%",
+      lf.formatCost(3.0873, 3, "zh-CN") === "$3.087",
+      lf.formatFileSize(2048, "zh-CN") === "2.0 KB" && lf.formatFileSize(1536 * 1024, "zh-CN") === "1.5 MB" && lf.formatFileSize(12, "zh-CN") === "12 B",
+      lf.formatFileSize(null, "zh-CN") === "" && lf.formatDecimal("x", 2, "zh-CN") === "",
+    ];
+    const enSamples = [
+      lf.formatDecimal(1.6, 2, "en") === "1.60",
+      lf.formatPercent(0.982, 1, "en") === "98.2%",
+      lf.formatFileSize(2048, "en") === "2.0 KB",
+      lf.formatDateParts("2026-12-18T09:05:00", "en").time.length > 0 && lf.formatDateParts("2026-12-18T09:05:00", "zh-CN").time === "09:05",
+      lf.relativeTimeSlot(30_000).slot === "justNow" && lf.relativeTimeSlot(180_000).slot === "minutes" && lf.relativeTimeSlot(180_000).n === 3
+        && lf.relativeTimeSlot(7_200_000).slot === "hours" && lf.relativeTimeSlot(90_000_000).slot === "date",
+    ];
+    const nanFree = ["zh-CN", "en"].every((loc) => ![lf.formatDecimal(0, 1, loc), lf.formatPercent(0, 1, loc), lf.formatFileSize(1024, loc), lf.formatCost(1, 3, loc)].some((v) => /NaN|undefined/.test(v)));
+    check("locale-format.js：zh-CN 保持旧口径（1.60/160.0/98.2%/2.0 KB）+ en 正常 + 无 NaN",
+      zhSamples.every(Boolean) && enSamples.every(Boolean) && nanFree,
+      `zh=${zhSamples.filter(Boolean).length}/${zhSamples.length} en=${enSamples.filter(Boolean).length}/${enSamples.length}`);
+  }
+
   // ---------- 重置成 zh-CN 默认，避免影响同进程后续 run ----------
   setLocale("zh-CN", { persist: false });
 } else {
@@ -206,6 +371,24 @@ if (!SELFTEST) {
   })());
   check("阴控 placeholder：坏实现不替换 {n} ⇒ 判红", predicates.placeholder(t) === true && predicates.placeholder((key) => key) === false);
   check("阴控 tOrFallback：坏实现吞掉 fallback 返回 key ⇒ 判红", predicates.tOrFallback(tOr) === true && predicates.tOrFallback((k) => k) === false);
+  check("阴控 tutorial.js 经典脚本：坏实现不落 textContent（留空）⇒ 判红", (() => {
+    const script = fs.readFileSync(path.join(WEB, "tutorial.js"), "utf8");
+    const runWith = (source) => {
+      const makeEl = (attrs) => ({ attrs: { ...attrs }, textContent: "", getAttribute(k) { return this.attrs[k] ?? null; }, setAttribute(k, v) { this.attrs[k] = String(v); } });
+      const titleEl = makeEl({ "data-i18n": "tutorial.head.1" });
+      const doc = { documentElement: { lang: "" }, querySelector: () => null, querySelectorAll: (sel) => (sel === "[data-i18n]" ? [titleEl] : []) };
+      tutorialDriver(source, { document: doc, localStorage: { getItem: () => "zh-CN" }, navigator: { languages: ["zh-CN"] } });
+      return titleEl.textContent;
+    };
+    const good = runWith(script);
+    const bad = runWith(script.replace("nodes[i].textContent = text(locale, key);", "void key;"));
+    return good === ZH_CN["tutorial.head.1"] && bad === "";
+  })());
+  check("阴控 locale-format 非法入参：坏实现（裸 toFixed 回 NaN）⇒ 判红", (() => {
+    const good = localeFormat.formatDecimal("abc", 2, "zh-CN");
+    const bad = Number("abc").toFixed(2);
+    return good === "" && /NaN/.test(bad);
+  })());
 }
 
 if (failures > 0) {
