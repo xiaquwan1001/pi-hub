@@ -225,6 +225,8 @@ case "$MODE" in
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
     # 插件契约：装上的 core / mailbox 就是 pin 的那两版（单仓 checkout 也能跑）
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
+    # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测
+    run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
     # 指针读侧纯函数 + 锁残骸口径（peek-mode-r1）：不启服务、不 spawn，任何环境都该跑
     run_step "session-owner" 180 node "$HUB/test/session-owner.mjs"
     # 相对 sessionFile 归一（2026-12-13 用户报：交接后原会话网页空白 = /history 退 RPC 超时）

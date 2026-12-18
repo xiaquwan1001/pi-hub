@@ -10,7 +10,7 @@
  * 口径：
  *   - `package.json` 用精确版本（不带 `^`），且装上的版本与声明逐字相同；
  *   - `pi-session-integrity/core` 的 `CORE_API_VERSION` === `src/session-owner.mjs` 的 `REQUIRED_CORE_API`
- *     （= 3；插件 0.6.0 的 peek-mode 契约同版）；
+ *     （= 3；插件 0.10.1 仍沿用这一版 peek-mode 契约）；
  *   - `pi-mailbox/contract` 导出 `mailboxRoot` / `writeMessage`，且 `PI_MAILBOX_DIR=~/x` 的 `~` 展开
  *     与 `$HOME` 同义（曾漏展开 ⇒ hub 写 `<cwd>/~/x`、插件读 `$HOME/x` = 静默丢信）；
  *   - 只用**子路径**导入：`pi-mailbox` 的根导出是 `index.ts`（ESM 直接 import 根会失败）。
@@ -48,9 +48,9 @@ try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const readInstalled = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules", name, "package.json"), "utf8")).version;
   for (const [name, want] of [
-    ["pi-mailbox", "0.10.2"],
-    ["pi-session-integrity", "0.6.0"],
-    ["pi-auto-unattended", "5.2.0"],
+    ["pi-mailbox", "0.12.3"],
+    ["pi-session-integrity", "0.10.1"],
+    ["pi-auto-unattended", "6.1.1"],
   ]) {
     const spec = pkg.dependencies?.[name];
     check(`${name}：package.json 是精确 pin（无 ^ ~ 通配）`, spec === want, String(spec));
@@ -95,6 +95,8 @@ try {
     contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x"),
     contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }),
   );
+  // 注：pi-mailbox 0.12.2 起已把 PI_AUTO_MAILBOX_DIR 标为弃用（计划 1.0.0 移除，解析时打 warn），
+  // 但兼容口径未变（仍与 PI_MAILBOX_DIR 同义）；这条留作移除前的回归探针。
   check(
     "mailbox contract：PI_AUTO_MAILBOX_DIR 同一口径 + 缺省 ~/.pi/agent/mailbox",
     contract.mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x") &&

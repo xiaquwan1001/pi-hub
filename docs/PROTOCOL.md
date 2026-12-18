@@ -171,7 +171,7 @@
 | POST | `/v1/sessions/:id/auto-retry` | device | admin | stable | `{enabled:boolean}` 开关自动重试 |
 | POST | `/v1/sessions/:id/steering-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/follow-up-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
-| POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request` |
+| POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request`。**超时 fail-closed**：待答表 TTL = `ui_request.timeout + 5s`（`timeout` 缺省时 15 min）；到期 hub 自动向 pi 回 `extension_ui_response {id, cancelled:true}` 并移出待答表，之后回答一律 409。主兜底 = 扩展自带 timeout（pi 宿主到点返回 `confirm=false`/`select|input|editor=undefined`），hub 为二次兜底（见 `src/pi-session.mjs:374-395`） |
 | GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载**两个允许根**内的文件：`PI_HUB_UPLOAD_DIR` 子树（export 分享走这条），或 `session=<id>` 对应会话的 cwd 子树（相对 `path` 按 cwd 解析）。**安全边界**：cwd 根**只对主令牌/设备令牌**开放（与 `/v1/admin` 同口径），cookie（网页会话）带 `session=<id>` 一律 `403 session_files_require_token`，而不带 `session` 的 `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用（网页导出/分享不回归）；且无论哪种身份，`CONFIG_DIR`（`token`/`devices.json`…）与 `AGENT_DIR`（`auth.json` 等 provider key）子树**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/符号链接逃逸/命中 CONFIG_DIR\|AGENT_DIR `403 path_not_allowed`、cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
 | GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需主令牌/设备令牌（cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | device | web | stable | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
@@ -307,7 +307,7 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 - **显式 off**：pi-auto `keepAlive=false && !pendingWork` 且 contract 可用 ⇒ 短 grace `OFF_IDLE_MS`（默认 30s，env
   `PI_HUB_OFF_IDLE_MS`；取 `min(threshold, OFF_IDLE_MS)`）后即可回收；
-- **dead-idle**：`keepAlive=true` 但 `idleDueAt` 为空且无 timer/bg ⇒ 不再豁免，按 `IDLE_MS` 可回收；
+- **dead-idle**：`keepAlive=true` 但 `idleDueAt` 为空且无 timer/bg ⇒ 不再豁免，按 `IDLE_MS` 可回收（pi-auto 6.0.0 起 idle 轻推默认关，`idleDueAt` 通常为空 ⇒ keepAlive 且无 timer/bg 走本条；`parked` 布尔仍按 `keepAlive || pendingWork`，不依赖 idle）；
 - **豁免 parked**：仅 `pendingTimers>0 || pendingBg>0 || (keepAlive && idleDueAt!=null)` 免 `reap`/`evictIdle`；
 - **stale parked**：本应豁免但所有已知唤醒时刻（`idleDueAt` / `nextWakeAt` / 可选 `timerDueAts` / `bgDeadlines`）都已逾期超过
   `PARKED_GRACE_MS`（默认 5 min，env `PI_HUB_PARKED_GRACE_MS`）且无任何未来唤醒 ⇒ 视为死等，可回收；旧 v1 contract
@@ -472,7 +472,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |
 | `entry_appended` | `entry` | 扩展追加的自定义条目；序列化超 8 KB 时降级 `{type,id,truncated:true}` |
 | `extension_error` | `extensionPath,event,error` | 扩展抛错（不阻断对话） |
-| `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放 |
+| `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。`timeout?` = 扩展传入的毫秒超时（number\|null，缺省 `null`）；超时语义见该端点：扩展自带 timeout 由 pi 宿主先兜底，hub 在 `timeout+5s`（无 timeout 时 15 min）到期后主动回 `extension_ui_response {id, cancelled:true}`（fail-closed 二次兜底）。进环形缓冲可回放 |
 | `ui_notify` | `uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,text?` | 扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答 |
 | `gap` | `epoch, since, oldestSeq, latestSeq, ts` | **无 `id:` 行**的回放缺口帧：请求的 `since` 落在环形缓冲已滚掉的区间或超前已发 seq 时，先发它再发 `live`；此时**不回放**缓冲（`decouple-r2`） |
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |

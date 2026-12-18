@@ -30,7 +30,10 @@ export function resolveSessionFile(cwd, file) {
 const RING_MAX = CONNECTION.ringMax;
 /** 需要用户回答的扩展 UI 方法；其余按 fire-and-forget 处理。 */
 const UI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
-/** 扩展没给 timeout 时，pending 表保留多久（超时后回答判 409）。 */
+/**
+ * 扩展没给 timeout 时，pending 表保留多久。到期后 hub 主动回 `cancelled:true`（fail-closed 二次兜底）
+ * 并从 pending 删除，之后回答判 409。带 timeout 时 TTL = timeout + 5s（先由 pi 宿主按扩展 timeout 兜底）。
+ */
 const UI_PENDING_TTL_MS = 15 * 60 * 1000;
 const CMD_TIMEOUT_MS = 30000;
 /**
@@ -166,7 +169,7 @@ export class LiveSession {
     this.subscribers = new Set();
     this.pending = new Map();
     this.cmdSeq = 0;
-    /** 扩展 UI 对话框请求：uiId -> {method, at, timer}。回答后删除，超时后判 409。 */
+    /** 扩展 UI 对话框请求：uiId -> {method, at, timer}。回答后删除；到期回 cancelled 并删除，之后回答判 409。 */
     this.uiPending = new Map();
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
@@ -376,7 +379,15 @@ export class LiveSession {
     }
     const timer = setTimeout(() => {
       this.uiPending.delete(rec.id);
-      this.log("ui request expired", rec.id, rec.method);
+      // 超时 fail-closed 二次兜底：扩展自带 timeout 时 pi 宿主会先按 timeout 返回默认值（confirm=false）；
+      // 没带 timeout / 宿主没兜住时由 hub 主动回 cancelled（confirm→false，select/input/editor→undefined），
+      // 不把对话框永久挂在 pi 里。pi 侧 pending 已解决时这条响应会被忽略（幂等）。
+      try {
+        this.#write({ type: "extension_ui_response", id: rec.id, cancelled: true });
+        this.log("ui request expired → cancelled", rec.id, rec.method);
+      } catch (err) {
+        this.log("ui request expired (cancel write failed)", rec.id, rec.method, err?.message ?? String(err));
+      }
     }, ttlMs);
     timer.unref?.();
     this.uiPending.set(rec.id, { method: rec.method, at: Date.now(), timer });

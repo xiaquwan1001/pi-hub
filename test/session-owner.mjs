@@ -7,7 +7,7 @@
  * 「有人在写」（`mode:"owner"`）分成了两种动作，而这两个动作的**唯一**判据就是这两个函数。
  * 端到端行为在 `test/peek-mode.mjs`（真服务端 + 假 pi），这里只锁纯函数与指针读取本身。
  *
- * 契约（pi-session-integrity 0.6.0，2026-12-13 协商）：
+ * 契约（pi-session-integrity 当前 pin 0.10.1；接管/锁口径沿用 0.6.0 协商版，2026-12-13）：
  *   - 同一份指针文件上**只增**字段 `mode: "owner" | "viewer"`；
  *   - 没有这个字段（0.5.x 指针）⇒ 按 `owner` 处理，行为与改动前逐字节一致；
  *   - 只有**小写字面值** `owner` / `viewer` 被承认；其余（`"VIEWER"`、`true`、空串…）一律
@@ -96,7 +96,7 @@ function writePointer(file, { mode, pid = LIVE_PID, startTime = LIVE_START } = {
     plan({ owner: { pid: 2, mode: "owner" }, alive: true, reason: "alive" }, { childPid: 2 }).kind === "spawn" &&
       plan({ owner: { pid: 2, mode: "viewer" }, alive: true, reason: "alive" }, { childPid: 2 }).kind === "spawn",
   );
-  // 接管语义（0.6.0）：viewer 可被另一进程首写接管 —— plan 只描述「现在是谁」，判据由调用方现读。
+  // 接管语义（沿用 0.6.0 协商版）：viewer 可被另一进程首写接管 —— plan 只描述「现在是谁」，判据由调用方现读。
   const takeover = plan({ owner: { pid: 3, mode: "viewer" }, alive: true, reason: "alive" });
   check("livePlan：viewer 的判定带上持有者 pid（调用方要现读，不许缓存）", takeover.owner.pid === 3 && takeover.mode === "viewer");
   check("livePlan：reason 原样透出（诊断用）", takeover.reason === "alive" && plan({ owner: null, alive: false, reason: "no-core(x)" }).reason === "no-core(x)");

@@ -136,6 +136,8 @@ jobs:
           node test/web-protocol-paths.mjs --selftest
           # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
           node test/plugin-core-api.mjs
+          # UI 请求超时 fail-closed：到期主动回 cancelled:true + 过期 409（不 spawn pi，纯单测）
+          node test/ui-confirm-timeout.mjs
           # 删除会话后立刻 GET 必须读到真相（3 s 扫描缓存失效；真 hub + tmp 会话库，不 spawn pi）
           node test/web-delete.mjs
           # session-owner / peek-mode 的「活指针」判据走 /proc（core 判活就是这套）：

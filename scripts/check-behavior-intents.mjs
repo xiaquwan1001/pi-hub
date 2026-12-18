@@ -34,8 +34,8 @@
  *   2 = 用法错。
  *
  * `--selftest`：`mktemp -d` 合成树上跑 6 组坏样本（A11 少调用 / A11 同窗留另一声明函数但删本个调用 /
- *   A14 渲染层同名定义 / A15 不做格缺原因日期 / A15 不做端出现标记 / 未抽象标记）+ 2 组好样本
- *   （干净样本 + 同窗多个声明函数均接线）。
+ *   A14 渲染层同名定义 / A15 不做格缺原因日期 / A15 不做端出现标记 / 未抽象标记）+ 3 组好样本
+ *   （干净样本 + 同窗多个声明函数均接线 + 注释里的伪 fun/function 定义不误判）。
  *
  * 用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--selftest]
  */
@@ -77,6 +77,56 @@ export const A14_LEGACY_BASELINE = [
 
 const escapeRe = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const relOf = (root, file) => path.relative(root, file).split(path.sep).join("/");
+
+/**
+ * 剥掉行/块注释与字符串字面量内容（保留换行，行号不漂移），只用于识别 `fun`/`function` 定义。
+ * 为什么：注释里的 `fun foo(` / `function foo(` 不是定义；按原始文本扫会把只在另一端定义的
+ * 函数误归到这一侧（A11 假红）或把注释文字当成渲染层同名定义（A14 假红，P2-N4）。
+ * 逐字符扫描，跳过单/双引号串、模板串与 Kotlin 三引号串，避免把字符串里的 `//`、`/*` 当注释。
+ */
+function stripComments(text) {
+  const src = String(text ?? "");
+  const out = [];
+  const blank = (ch) => out.push(ch === "\n" ? "\n" : " ");
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < src.length && src[i] !== "\n") { blank(src[i]); i += 1; }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blank(src[i]); blank(src[i + 1]); i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) { blank(src[i]); i += 1; }
+      if (i < src.length) { blank(src[i]); blank(src[i + 1]); i += 2; }
+      continue;
+    }
+    if (ch === '"' && next === '"' && src[i + 2] === '"') {
+      blank(src[i]); blank(src[i + 1]); blank(src[i + 2]); i += 3;
+      while (i < src.length && !(src[i] === '"' && src[i + 1] === '"' && src[i + 2] === '"')) {
+        if (src[i] === "\\" && i + 1 < src.length) { blank(src[i]); blank(src[i + 1]); i += 2; continue; }
+        blank(src[i]); i += 1;
+      }
+      if (i < src.length) { blank(src[i]); blank(src[i + 1]); blank(src[i + 2]); i += 3; }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      blank(ch); i += 1;
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === "\\" && i + 1 < src.length) { blank(src[i]); blank(src[i + 1]); i += 2; continue; }
+        if (src[i] === "\n" && quote !== "`") break;
+        blank(src[i]); i += 1;
+      }
+      if (i < src.length && src[i] === quote) { blank(src[i]); i += 1; }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join("");
+}
 /** 取单元格原始 Markdown（保留反引号；plain 版会把反引号剥掉导致函数名提取为空）。 */
 const rawCell = (row, role) => row.raw?.[role] ?? row[role];
 
@@ -205,7 +255,8 @@ export function runCheck(root) {
     for (const file of listFiles(side.dir, side.exts)) {
       const text = fs.readFileSync(file, "utf8");
       if (side.exts.includes(".kt") || side.exts.includes(".js")) {
-        for (const match of text.matchAll(defRe)) definedBySide[side.name].add(match[1]);
+        // 定义侧识别先剥注释：注释里的伪 fun/function 不算定义（P2-N4）；标记扫描仍读原文（标记本身在注释里）。
+        for (const match of stripComments(text).matchAll(defRe)) definedBySide[side.name].add(match[1]);
       }
       for (const mark of scanIntentMarkers(text)) {
         markersBySide[side.name].push({ id: mark.id, file: relOf(root, file), line: mark.line });
@@ -321,13 +372,13 @@ export function runCheck(root) {
     addFail("A14-render-defines-pure", `${relOf(root, file)}:${line} 渲染层定义了与 A/B 表声明同名的函数 \`${name}\`（只允许调用 L1 纯函数，A14）`);
   };
   for (const file of webRender) {
-    const text = fs.readFileSync(file, "utf8");
+    const text = stripComments(fs.readFileSync(file, "utf8"));
     for (const match of text.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(/g)) {
       reportDef(file, match[1], text.slice(0, match.index).split("\n").length);
     }
   }
   for (const file of androidRender) {
-    const text = fs.readFileSync(file, "utf8");
+    const text = stripComments(fs.readFileSync(file, "utf8"));
     for (const match of text.matchAll(/(?:^|\n)\s*(?:internal\s+|private\s+|public\s+|override\s+|suspend\s+)*fun\s+(?:<[^>]*>\s*)?([A-Za-z_]\w*)\s*\(/g)) {
       reportDef(file, match[1], text.slice(0, match.index).split("\n").length);
     }
@@ -438,7 +489,7 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
 const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
 const patchCell = (rows, id, sideIndex, value) => rows.map((cells) => (cells[0] === `\`${id}\`` ? cells.map((cell, index) => (index === sideIndex ? value : cell)) : cells));
 
-/** 6 组坏样本必红 + 2 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关）。 */
+/** 6 组坏样本必红 + 3 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关 + P2-N4 注释不误判）。 */
 export function selftestCases() {
   const uiNoCall = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = true\n}\n";
   // P2-2：同窗两个声明函数（均定义在 android 侧），用于「删单个调用必红」阴控。
@@ -471,6 +522,22 @@ export function selftestCases() {
       why: "同一落点窗口内两个声明函数都出现调用 ⇒ 逐函数断言绿",
       bRows: withRow(multiDeclRow),
       files: { android: { ...multiDeclDefs.android, "Ui.kt": multiDeclGoodUi } },
+      expectRc: 0,
+      expectCode: null,
+    },
+    {
+      name: "good-comment-fake-defs-ignored",
+      why: "注释里的伪定义（android 行注释 `fun resolveFoldOpen(` / web 行注释 `function resolveGroupExpanded(` / 渲染层块注释里 `fun collapseRunVisibility(`）不算定义 ⇒ A11 不误归类、A14 不误红（P2-N4）",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\n// fun resolveFoldOpen() { 注释里的伪定义，web 侧才有真定义 }\n",
+          "Ui.kt": `${BASE_FILES.android["Ui.kt"]}/* 注释里的伪定义（不应被 A14 当渲染层同名定义）\nfun collapseRunVisibility() = false\n*/\n`,
+        },
+        web: {
+          "state.js": "export const $ = (id) => document.getElementById(id);\n// function resolveGroupExpanded() { 注释里的伪定义，android 侧才有真定义 }\n",
+        },
+      },
       expectRc: 0,
       expectCode: null,
     },

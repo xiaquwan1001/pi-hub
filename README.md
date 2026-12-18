@@ -1031,7 +1031,7 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 
 - pi 的对话框是**阻塞**的：扩展 `await ctx.ui.confirm(...)` 期间，pi 不处理后续命令的响应。所以 `POST /prompt` 的命令响应最长等 **5 分钟**（不是默认 30 s），否则客户端还没看到 `ui_request` 就收到 `409 prompt_rejected`。
 - **不要在 `session_start` 里 await 对话框**：实测 pi 1.8.0 会直接退出（exit 0），`get_state` 拿不到响应。命令/工具钩子里的对话框正常。
-- 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底。
+- 超过 `timeout`（或默认 15 min）未回答的 `ui_request` 会从 pending 表移除，之后回答回 `409 unknown_ui_request`；pi 侧按自己的 `timeout` 自行兜底；到期 hub 也会主动回 `extension_ui_response {id,cancelled:true}` 二次兜底（pi 已解决时幂等忽略），不会永久挂起（见 `docs/PROTOCOL.md:174`）。
 
 ### 依赖：解耦两包 + 三个插件真源
 
@@ -1039,13 +1039,14 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 
 - `pi-hub-protocol`（契约真源，当前 `^1.11.0`）：本仓 `scripts/check-protocol.mjs` 等从它读 `endpoints.json`；不进运行时请求路径（`src/protocol.mjs` 是常量副本，由兼容门对齐）。
 - `pi-hub-web`（网页资产，当前精确 pin `0.63.0`）：`src/static.mjs` 的 web root 解析在 `node_modules` 里找到 `dist/`；本仓只消费产物、不含 web 源码。
-- `pi-session-integrity`（owner 指针协议的**真源**）：hub 用 `pi-session-integrity/core` 读它，**不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
-- `pi-mailbox`（信箱投递协议的**真源**）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage` 投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
-- `pi-auto-unattended`（判活 contract 的**真源**，`pi-auto-unattended/contract`）：只读 `keepAlive` / pending 等字段派生 `liveness` 三态，缺了 fail-open。
+- `pi-session-integrity`（owner 指针协议的**真源**，精确 pin `0.10.1`）：hub 用 `pi-session-integrity/core` 读它，**不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
+- `pi-mailbox`（信箱投递协议的**真源**，精确 pin `0.12.3`）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage` 投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
+- `pi-auto-unattended`（判活 contract 的**真源**，精确 pin `6.1.1`，`pi-auto-unattended/contract`）：只读 `keepAlive` / pending 等字段派生 `liveness` 三态，缺了 fail-open。
 
-其余全部是 Node 内置模块。`package-lock.json` 按 registry 解析后入库（CI `npm install` 走锁文件）。
-本机开发对着 `~/pi-plugins` 工作树测插件契约时 `node_modules` 可能是 symlink：**不要在这个仓跑 `npm install`**
-（会把 symlink 换回 registry 副本，测的就不是工作树了）；需要恢复就重做 `ln -s ../../../pi-plugins/<pkg> node_modules/<pkg>`。
+三个插件真源都是**精确 pin**（不带 `^`/`~`），装上的版本由 `test/plugin-core-api.mjs` 核对；`pi-plugin-kit` 只作为它们的传递依赖装上，hub 不直接 import。
+桥接面清单、插件侧 2026-12-18 重构/废置批的影响与未决待对接项见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**。
+
+其余全部是 Node 内置模块。`package-lock.json` 按 registry 解析后入库（CI `npm install` 走锁文件；本机也按锁文件装 registry 副本，别再混装 `~/pi-plugins` 工作树 symlink，否则 `test/plugin-core-api.mjs` 测到的就不是 pin 的发布版）。
 
 口径都在明面上：`pi-hub status --doctor` 打 `write guard: owner pointer` 与 `session-integrity core: ok`
 （解析不到时给一行 WARN，退出码仍 0）；`serve` banner 同一行；

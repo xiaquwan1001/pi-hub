@@ -232,7 +232,7 @@ try {
   {
     const { body } = await req("GET", `/v1/sessions/${id}`);
     check("接管之后：detail 的 live=true（写权已在本 hub）", body.live === true, `live=${body.live}`);
-    // 真 pi 会在首写时把指针换成自己的 pid + mode:owner（0.6.0 的接管语义）；假 pi 不写指针，
+    // 真 pi 会在首写时把指针换成自己的 pid + mode:owner（当前 pin 的接管语义）；假 pi 不写指针，
     // 所以这里按它暴露出来的 pid 手写一份 —— 它证明「本 hub 自己的写者不算 viewer」。
     const childPid = body.session?.pid;
     check("接管之后：live 会话暴露出自己的子进程 pid", Number.isInteger(childPid) && childPid > 0, String(childPid));
@@ -283,7 +283,7 @@ try {
     check("死 viewer 指针：detail 不给 viewer 字段（不活就不给）", detail.body.viewer === undefined, JSON.stringify(detail.body.viewer));
   }
   // ---- 3e) 接管后的 pid 变化：`viewer` 必须现读指针，不许用缓存的旧 owner ----------
-  // 插件 0.6.0 的语义：活 viewer 可被另一进程首写接管，接管后同一份文件里的 pid 会变。
+  // 插件的接管语义（0.6.0 协商版沿用至今）：活 viewer 可被另一进程首写接管，接管后同一份文件里的 pid 会变。
   {
     const file = writeSessionFixture("peek-takeover", TMP, "接管夹具");
     writePointer(file, { mode: "viewer", pid: LIVE_PID, startTime: LIVE_START });
@@ -303,7 +303,7 @@ try {
       `${JSON.stringify(owned.body.viewer)} prompt=${forwarded.status}`,
     );
   }
-  // ---- 3f) 指针临界区锁（pi-session-integrity@0.6.0）：锁在 ⇒ 不 spawn，限时后回可重试 409 ----
+  // ---- 3f) 指针临界区锁（pi-session-integrity 当前 pin）：锁在 ⇒ 不 spawn，限时后回可重试 409 ----
   // 插件把「首次认领 / 接管」放进 `owners/<key>.lock/` 目录锁里；锁被持有的那几毫秒，读侧看到的是
   // 「暂时没有指针」。hub 若据此 spawn 就会双写 ⇒ 这里锁住「等锁 + 等不到就 409，绝不 spawn」。
   {
@@ -313,7 +313,7 @@ try {
     const file = writeSessionFixture("peek-lock-busy", TMP, "锁在的会话");
     const lockDir = ownerPath(file).replace(/\.owner\.json$/, ".lock");
     fs.mkdirSync(lockDir, { recursive: true });
-    // 新鲜锁 + 活持有者：不写 holder.json 会被 0.6.0 的残骸口径判成「无锁」（5 s 龄/死 pid），
+    // 新鲜锁 + 活持有者：不写 holder.json 会被残骸口径判成「无锁」（5 s 龄/死 pid），
     // 那测的就不是「锁被持有」了。holder 用本进程真实 pid + `/proc` starttime。
     fs.writeFileSync(path.join(lockDir, "holder.json"), JSON.stringify({ pid: process.pid, startTime: core.procStartTime(process.pid) }));
     const before = spawnCount();
