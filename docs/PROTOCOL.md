@@ -307,18 +307,16 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 - **显式 off**：pi-auto `keepAlive=false && !pendingWork` 且 contract 可用 ⇒ 短 grace `OFF_IDLE_MS`（默认 30s，env
   `PI_HUB_OFF_IDLE_MS`；取 `min(threshold, OFF_IDLE_MS)`）后即可回收；
-- **dead-idle**：`keepAlive=true` 但 `idleDueAt` 为空且无 timer/bg ⇒ 不再豁免，按 `IDLE_MS` 可回收（pi-auto 6.0.0 起 idle 轻推默认关，`idleDueAt` 通常为空 ⇒ keepAlive 且无 timer/bg 走本条；`parked` 布尔仍按 `keepAlive || pendingWork`，不依赖 idle）；
-- **豁免 parked**：仅 `pendingTimers>0 || pendingBg>0 || (keepAlive && idleDueAt!=null)` 免 `reap`/`evictIdle`；
-- **stale parked**：本应豁免但所有已知唤醒时刻（`idleDueAt` / `nextWakeAt` / 可选 `timerDueAts` / `bgDeadlines`）都已逾期超过
-  `PARKED_GRACE_MS`（默认 5 min，env `PI_HUB_PARKED_GRACE_MS`）且无任何未来唤醒 ⇒ 视为死等，可回收；旧 v1 contract
-  只有计数没有时间字段时证不出 stale，保守继续豁免；
+- **豁免 parked**：`pendingTimers>0 || pendingBg>0 || keepAlive` 免 `reap`/`evictIdle`；**`keepAlive=true` 即豁免**（不再要求 `idleDueAt != null`，也不再单列 dead-idle —— pi-auto 6.0.0 起 idle 轻推默认关、`idleDueAt` 通常为空，旧口径会把 keepAlive 且无 timer/bg 的会话在 `IDLE_MS` 后回收，违背保活语义）；显式 off（`keepAlive=false && !pendingWork`）不豁免；
+- **stale parked**（唯一例外）：`keepAlive` 或等待件本应豁免，但所有已知唤醒时刻（`idleDueAt` / `nextWakeAt` / 可选 `timerDueAts` / `bgDeadlines`）都已逾期超过
+  `PARKED_GRACE_MS`（默认 5 min，env `PI_HUB_PARKED_GRACE_MS`）且无任何未来唤醒 ⇒ 视为死等，可回收；无任何时间信息（`idleDueAt` 空且无其它唤醒时刻）证不出 stale ⇒ 持续豁免；旧 v1 contract
+  只有计数没有时间字段时同理保守继续豁免；
 - **生成中超时**：runtime 仍 active（`status ∈ {running,thinking,compacting}` / `isStreaming` / `isCompacting` / `activeTools` 非空）
   且 `lastActivity` 超过 `STALE_ACTIVE_MS`（默认 2 h，env `PI_HUB_STALE_ACTIVE_MS`）⇒ 周期器（默认 60s，`reaperIntervalMs`）
   强制 `stop("stale")` 并移出 live，`session_live` 的 `live:false` 帧给**只增**的稳定 reason `"stale"`（旧词
   `stop|reap|evict` 不变）。
 
-`parked` 布尔仍保持 pi-auto 语义（`keepAlive || pendingWork`）兼容 UI/测试；回收豁免按上面更严格的判据（dead-idle 可能
-`liveness=parked` 但仍可按 `IDLE_MS` 回收）。**等待件持有者**（如 pi-auto 的后台 job / timer——进程被停则唤醒丢失）应周期性
+`parked` 布尔仍保持 pi-auto 语义（`keepAlive || pendingWork`）兼容 UI/测试；回收豁免按上面的判据（`liveness=parked` 即豁免，例外只有 stale parked —— 存在已逾期超宽限且无未来唤醒的唤醒时刻时才回收）。**等待件持有者**（如 pi-auto 的后台 job / timer——进程被停则唤醒丢失）应周期性
 `POST /v1/sessions/:id/lease` 为本会话续活（间隔远小于 30s，建议 ≤10s；会话内窄令牌 `PI_HUB_TOKEN` 已放行该端点；
 非 live 会话回 200 `{ok:true,live:false}` 不 spawn）。
 

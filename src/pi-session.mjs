@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
-import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
+import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
@@ -80,6 +80,26 @@ export const ENTRY_APPENDED_MAX_BYTES = 8192;
  * 进程级（而不是按会话）是因为会话会被回收，而「这个 hub 见过多少不认识的事件」不该被回收掉。
  */
 const unknownEvents = { total: 0, byType: new Map() };
+
+/**
+ * 仍由本进程负责回收的会话子进程组（POSIX 上 pgid = 子进程 pid，见 pi-spawn#processGroupSpawnOptions）。
+ * hub 进程意外退出（硬闸 process.exit / 未捕获异常）时兜底整组 SIGKILL，
+ * 防止工具子进程（gradle daemon / headless 浏览器等）以 ppid=1 继续留在 hub service cgroup。
+ */
+const activeProcessGroups = new Set();
+/** POSIX 上会话子进程才自成进程组（Windows 走 taskkill /T，没有进程组信号）。 */
+const PROCESS_GROUPS = processGroupSpawnOptions().detached;
+if (PROCESS_GROUPS) {
+  process.on("exit", () => {
+    for (const pid of activeProcessGroups) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // 组已全部退出
+      }
+    }
+  });
+}
 
 /** 记一条不认识的事件类型（type 可能缺失，统一记成 "(missing type)"）。 */
 export function noteUnknownEvent(type) {
@@ -227,12 +247,14 @@ export class LiveSession {
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
     this.child = spawn(spec.file, spec.args, {
       ...spec.options,
+      ...processGroupSpawnOptions(),
       cwd: this.cwd,
       // 谁在写这份会话由子进程里的 `pi-session-integrity` 插件自己认领（owner 指针），hub 不代认领。
       // `PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」；开机拉起时另有 `PI_HUB_BOOT=1`（见 liveSessionEnv）。
       env: liveSessionEnv({ boot: this.boot, token: this.hubToken, url: this.hubUrl }, process.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
+    if (PROCESS_GROUPS && Number.isInteger(this.child.pid)) activeProcessGroups.add(this.child.pid);
 
     this.child.on("error", (err) => {
       this.childExited = true;
@@ -622,23 +644,34 @@ export class LiveSession {
     return oldId;
   }
 
-  stop(reason = "stop") {
-    this.#shutdown(reason);
+  stop(reason = "stop", opts = {}) {
+    this.#shutdown(reason, opts);
   }
 
-  #shutdown(reason) {
+  #shutdown(reason, { force = false } = {}) {
     if (this.closed) return;
     this.closed = true;
     // 子进程没了，窄令牌立即失效（会话重新 open 时会 mint 新的）
     revokeSessionToken(this.id);
     this.state.status = "closed";
     try {
-      // 子进程已经自己退了就不要再按 pid 发信号（Windows 上 pid 复用会误杀无关进程）。
-      if (!this.childExited && this.child) {
-        killChildTree(this.child);
-        setTimeout(() => {
-          killChildTree(this.child, { force: true });
-        }, 3000).unref();
+      const pid = this.child?.pid;
+      // Windows：子进程已经自己退了就不要再按 pid 发信号（pid 复用会误杀无关进程）。
+      // POSIX：即使直接子进程已退出，后代仍可能是组长 pid 的组员（ppid=1），必须补杀整组，
+      // 否则 gradle daemon / headless 浏览器这类工具子进程会一直留在 hub service cgroup。
+      const shouldReap = Boolean(this.child) && (!this.childExited || PROCESS_GROUPS);
+      if (shouldReap) {
+        killChildTree(this.child, { force });
+        if (force) {
+          if (PROCESS_GROUPS && Number.isInteger(pid)) activeProcessGroups.delete(pid);
+        } else {
+          setTimeout(() => {
+            killChildTree(this.child, { force: true });
+            if (PROCESS_GROUPS && Number.isInteger(pid)) activeProcessGroups.delete(pid);
+          }, 3000).unref();
+        }
+      } else if (PROCESS_GROUPS && Number.isInteger(pid)) {
+        activeProcessGroups.delete(pid);
       }
     } catch {
       // ignore

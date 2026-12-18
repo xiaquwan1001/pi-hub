@@ -81,6 +81,8 @@ jobs:
       # platform-intent-r1 新门（A6 模型层 DOM-free + B 级行为意图 A11/A12/A14/A15）。
       # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（A6/B 级读数稳定后再闸）。B 级 4 处未抽象已抽离
       # ⇒ behavior-intents 默认无参运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
+      # A12 入口基线已从 warn-only 收紧为棘轮（只减不增）：超硬基线 234/232/14 即 `A12-ratchet` rc=1；
+      # 本作业仍 continue-on-error（记账期），但脚本自身已会红。
       # 只在 Linux runner 跑：要读并排 checkout 的 ../pi-hub-web 与 ../pi-hub-android。
       - name: 平台可移植性门（A6 + B 级，记账期）
         if: runner.os == 'Linux'
@@ -131,6 +133,13 @@ jobs:
           node ../pi-hub-protocol/test.mjs
           # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
           node test/web-fixtures.mjs
+          # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web
+          node test/web-steer.mjs
+          # 会话子进程孤儿回收（P1 orphan-reap）：POSIX 进程组 detached/kill(-pid)；win32 下测试诚实 skip（不跑）
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node test/orphan-reap.mjs
+            node test/orphan-reap.mjs --selftest
+          fi
           # web 端点路径消费（protocol-ui-unify-r1）：无契约端点路径字面量残留 + endpointPath id/占位齐全；--selftest 坏样本必红
           node test/web-protocol-paths.mjs
           node test/web-protocol-paths.mjs --selftest

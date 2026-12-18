@@ -6,15 +6,16 @@
  *   ① 阈值 env 可注入 + 默认值；
  *   ② registry 回收判据（reap / evictIdle 同一口径）：
  *      - 显式 off（keepAlive=false && !pendingWork）⇒ OFF_IDLE_MS 短 grace 可回收；
- *      - dead-idle（keepAlive=true 但 idleDueAt 空且无 timer/bg）⇒ 按 IDLE_MS 可回收；
- *      - 真 parked（pendingTimers>0 / pendingBg>0 / keepAlive && idleDueAt!=null）⇒ 豁免；
+ *      - keepAlive 永久豁免（P4 #6：keepAlive=true 即豁免，idleDueAt 空且无 timer/bg 也不按 dead-idle 回收）；
+ *      - 真 parked（pendingTimers>0 / pendingBg>0 / keepAlive=true）⇒ 豁免；
  *      - stale parked（全部唤醒时刻逾期 > PARKED_GRACE_MS 且无未来唤醒）⇒ 可回收；
  *      - active（running/thinking/compacting/流式/压缩/activeTools）⇒ 永不按 idle 回收；
  *      - 生成中超 STALE_ACTIVE_MS ⇒ 强制 stop("stale") 并移出 live；
  *   ③ 周期 reaper（server setInterval）真的定时清理（非只手动调），SSE reason 稳定词只增（reap/stale）；
  *   ④ handoff 联动：handedOffTo 旧会话非 active ⇒ 强制 liveness=inactive；stopOld:true 在 kickoff 后真正 stop 旧 live 并移出 live。
  *
- * `--selftest`（阴性控制，4 类）：off 不回收 / 永远 parked / stale active 不清理 / handoff 不 stop ⇒ 必红。
+ * `--selftest`（阴性控制，5 类）：off 不回收 / keepAlive 仍要求 idleDueAt（旧口径）/ 永远 parked /
+ * stale active 不清理 / handoff 不 stop ⇒ 必红。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -42,10 +43,22 @@ if (SELFTEST) {
       apply: (t) => replaceOnce(t, "    if (!keepAlive && !pendingWork) return Math.min(thresholdMs, this.offIdleMs);", "    if (!keepAlive && !pendingWork) return thresholdMs; /* mutated */", "registry explicit-off threshold"),
     },
     {
-      name: "always-parked",
-      expect: "dead-idle",
+      name: "keepalive-requires-idle",
+      expect: "parkedExemptOf",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive && idleDueAt != null;", "  return true; /* mutated */", "auto-status parkedExemptOf"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive;",
+          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive && detail.idleDueAt != null; /* mutated */",
+          "auto-status keepAlive requires idleDueAt",
+        ),
+    },
+    {
+      name: "always-parked",
+      expect: "显式 off",
+      file: "auto-status.mjs",
+      apply: (t) => replaceOnce(t, "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive;", "  return true; /* mutated */", "auto-status parkedExemptOf"),
     },
     {
       name: "stale-active-not-cleaned",
@@ -193,12 +206,13 @@ function makeRegistry(details = new Map(), opts = {}) {
 // 纯函数口径
 {
   check(
-    "parkedExemptOf：只有 timer/bg/(keepAlive&&idleDueAt) 豁免；dead-idle 与显式 off 不豁免",
+    "parkedExemptOf：keepAlive 即豁免（不再要求 idleDueAt）+ timer/bg 豁免；显式 off 不豁免；空 detail ⇒ null",
     parkedExemptOf(detailOf({ keepAlive: false, pendingTimers: 0, pendingBg: 0 })) === false &&
-      parkedExemptOf(detailOf({ keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })) === false &&
+      parkedExemptOf(detailOf({ keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })) === true &&
       parkedExemptOf(detailOf({ keepAlive: true, idleDueAt: new Date(Date.now() + 60_000).toISOString() })) === true &&
       parkedExemptOf(detailOf({ keepAlive: false, pendingTimers: 1 })) === true &&
-      parkedExemptOf(detailOf({ keepAlive: false, pendingBg: 1 })) === true,
+      parkedExemptOf(detailOf({ keepAlive: false, pendingBg: 1 })) === true &&
+      parkedExemptOf(null) === null,
   );
   const now = Date.now();
   check(
@@ -229,24 +243,24 @@ function makeRegistry(details = new Map(), opts = {}) {
   );
 }
 
-// dead-idle：keepAlive 但 idleDueAt 空且无 timer/bg ⇒ 按 IDLE_MS 可回收
+// keepAlive 永久豁免（P4 #6）：idleDueAt 空且无 timer/bg 的 keepAlive 会话不被 reap（不再按 dead-idle 回收）
 {
   const details = new Map([
-    ["dead-fresh", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
-    ["dead-old", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
+    ["keepalive-fresh", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
+    ["keepalive-old", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
   ]);
   const { registry, add } = makeRegistry(details);
-  add(makeStub({ id: "dead-fresh", idleMsAgo: 31_000 }));
-  add(makeStub({ id: "dead-old", idleMsAgo: IDLE_MS + 60_000 }));
+  add(makeStub({ id: "keepalive-fresh", idleMsAgo: 31_000 }));
+  add(makeStub({ id: "keepalive-old", idleMsAgo: IDLE_MS * 100 }));
   const reaped = registry.reap(IDLE_MS);
   check(
-    "dead-idle：keepAlive 但 idleDueAt 空且无等待件 ⇒ 按 IDLE_MS 可回收（未到 IDLE_MS 保留）",
-    reaped === 1 && !registry.live.has("dead-old") && registry.live.has("dead-fresh"),
+    "keepAlive 永久豁免：idleDueAt=null 且无等待件的 old keepAlive 会话不被 reap（evictIdle 也不淘汰）",
+    reaped === 0 && registry.live.has("keepalive-old") && registry.live.has("keepalive-fresh") && registry.evictIdle(IDLE_MS) === null && registry.live.size === 2,
     `reaped=${reaped} live=[${[...registry.live.keys()]}]`,
   );
 }
 
-// 真 parked 豁免：timer / bg / keepAlive+idleDueAt 未来（含旧 v1 无时间字段的保守豁免）
+// 真 parked 豁免：timer / bg / keepAlive（含未来 idleDueAt 与旧 v1 无时间字段的保守豁免）
 {
   const future = new Date(Date.now() + 60_000).toISOString();
   const details = new Map([
@@ -306,24 +320,24 @@ function makeRegistry(details = new Map(), opts = {}) {
   );
 }
 
-// evictIdle 同一口径：显式 off / dead-idle / stale parked 可淘汰；真 parked 不可
+// evictIdle 同一口径：显式 off / stale parked 可淘汰；keepAlive（idleDueAt 空）与真 parked 不淘汰
 {
   const details = new Map([
     ["off-evict", detailOf({ keepAlive: false, pendingTimers: 0, pendingBg: 0 })],
-    ["dead-evict", detailOf({ keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
+    ["keep-evict", detailOf({ keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
     ["stale-evict", detailOf({ keepAlive: true, idleDueAt: new Date(Date.now() - GRACE_MS - 1000).toISOString() })],
     ["parked-evict", detailOf({ keepAlive: false, pendingBg: 1, nextWakeAt: new Date(Date.now() + 60_000).toISOString() })],
   ]);
   const { registry, add } = makeRegistry(details);
-  for (const id of ["off-evict", "dead-evict", "stale-evict", "parked-evict"]) add(makeStub({ id, idleMsAgo: 2 * IDLE_MS }));
+  for (const id of ["off-evict", "keep-evict", "stale-evict", "parked-evict"]) add(makeStub({ id, idleMsAgo: 2 * IDLE_MS }));
   const evicted = [];
   for (let i = 0; i < 5; i++) {
     const id = registry.evictIdle(IDLE_MS);
     if (id) evicted.push(id);
   }
   check(
-    "evictIdle 同一口径：显式 off / dead-idle / stale parked 可淘汰，真 parked 不淘汰",
-    evicted.length === 3 && !registry.live.has("off-evict") && !registry.live.has("dead-evict") && !registry.live.has("stale-evict") && registry.live.has("parked-evict"),
+    "evictIdle 同一口径：显式 off / stale parked 可淘汰，keepAlive（idleDueAt 空）与真 parked 不淘汰",
+    evicted.length === 2 && !registry.live.has("off-evict") && !registry.live.has("stale-evict") && registry.live.has("keep-evict") && registry.live.has("parked-evict"),
     JSON.stringify({ evicted, live: [...registry.live.keys()] }),
   );
 }
@@ -536,10 +550,10 @@ try {
     JSON.stringify(spFrame ?? null),
   );
 
-  // 周期清理 3：dead-idle 在 IDLE_MS（10min）未到前不应被回收（阈值区分）
-  autoBySession.set("periodic-dead", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 }));
-  const pDead = await hub.registry.open({ id: "periodic-dead", cwd: "/w/dead" });
-  pDead.lastActivity = Date.now() - 1000;
+  // 周期清理 3：keepAlive 永久豁免（idleDueAt 空且无等待件）不被回收，即便超 OFF_IDLE_MS 阈值
+  autoBySession.set("periodic-keepalive", detailOf({ parked: true, keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 }));
+  const pKeepAlive = await hub.registry.open({ id: "periodic-keepalive", cwd: "/w/keepalive" });
+  pKeepAlive.lastActivity = Date.now() - 1000;
 
   // 周期清理 4：生成中超 STALE_ACTIVE_MS ⇒ 强制 stop(reason 稳定词 stale) 并广播
   autoBySession.set("periodic-active", detailOf({ keepAlive: false, pendingTimers: 0, pendingBg: 0 }));
@@ -555,7 +569,7 @@ try {
       pActive.closed === true &&
       pActive.stops.includes("stale") &&
       !hub.registry.live.has("periodic-active") &&
-      hub.registry.live.has("periodic-dead"),
+      hub.registry.live.has("periodic-keepalive"),
     JSON.stringify(activeFrame ?? null),
   );
 

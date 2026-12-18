@@ -74,9 +74,11 @@ export function normalizeAutoDetail(res) {
 }
 
 /**
- * 回收豁免判据（dispatch-r12 §1.2b/§1.2c）：只有**真的还有等待件/会自己醒**才免回收：
- * `pendingTimers > 0 || pendingBg > 0 || (keepAlive && idleDueAt != null)`。
- * `keepAlive && idleDueAt == null && 无等待件` = dead-idle：不算豁免（按 IDLE_MS 可回收）。
+ * 回收豁免判据（dispatch-r12 §1.2b/§1.2c；P4 #6 裁定修订）：只要**真的还有等待件/用户要求保活**就免回收：
+ * `pendingTimers > 0 || pendingBg > 0 || keepAlive`。
+ * `keepAlive=true` 即豁免，不再要求 `idleDueAt != null`：pi-auto 6.0.0 起 idle 轻推默认关，`idleDueAt`
+ * 通常为空，旧条件会把 keepAlive 且无 timer/bg 的会话按 dead-idle 在 `IDLE_MS` 后回收（违背保活语义）。
+ * 显式 off（`keepAlive=false` 且无等待件）仍不豁免。
  * `detail` 为空（contract 不可用/无身份）返回 null，让调用方走 fail-open 的旧布尔口径。
  */
 export function parkedExemptOf(detail) {
@@ -84,9 +86,8 @@ export function parkedExemptOf(detail) {
   const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
   const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
   const keepAlive = detail.keepAlive === true;
-  const idleDueAt = typeof detail.idleDueAt === "string" && detail.idleDueAt ? detail.idleDueAt : null;
   if (pendingTimers > 0 || pendingBg > 0) return true;
-  return keepAlive && idleDueAt != null;
+  return keepAlive;
 }
 
 /** detail 里所有已知唤醒时刻（ms）：idleDueAt / nextWakeAt / 可选 timerDueAts / bgDeadlines。 */
@@ -249,6 +250,6 @@ export function rowAutoDetail(row, now = Date.now(), impl = autoStatus) {
     return d && typeof d === "object" ? d : null;
   }
   if (typeof impl?.describeSession === "function") return normalizeAutoDetail(impl.describeSession(input));
-  // 只有旧布尔 `parked()` 的 impl：没有明细可判 dead-idle/stale parked，返回 null 走 isParked 布尔口径。
+  // 只有旧布尔 `parked()` 的 impl：没有明细可判 keepAlive/pending 与 stale parked，返回 null 走 isParked 布尔口径。
   return null;
 }

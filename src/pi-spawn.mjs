@@ -70,7 +70,26 @@ export function piSpawnSpec(piBin, args = [], opts = {}) {
 }
 
 /**
+ * 会话/一次性 pi 子进程的进程组选项。
+ *
+ * POSIX 上 `detached: true` 让子进程成为新进程组组长（pgid = pid），`killChildTree` 才能用
+ * `process.kill(-pid)` 把 pi 派生的工具子进程（gradle daemon、headless 浏览器、subagent 等）
+ * 连同直接子进程一起收掉；否则它们会变成 ppid=1 的孤儿但仍留在 hub service cgroup 里。
+ * Windows 没有进程组信号，保持 `taskkill /T` 口径，`detached` 会多开控制台，故不开。
+ *
+ * @param {string} [platform]
+ * @returns {{detached:boolean}}
+ */
+export function processGroupSpawnOptions(platform = process.platform) {
+  return { detached: platform !== "win32" };
+}
+
+/**
  * 终止一个 pi 子进程（连同它的子进程树）。
+ *
+ * POSIX：先按进程组杀（子进程以 `processGroupSpawnOptions()` 的 detached 启动时 pgid=pid，
+ * 负 pid 连同后代一起收）；再兜底 `child.kill`，覆盖未 detached 的调用方 / 组长已退但组员还在。
+ * Windows：`taskkill /T` 带走整棵树。
  *
  * @param {import("node:child_process").ChildProcess|null|undefined} child
  * @param {{force?:boolean, platform?:string}} [opts] force=false 先礼后兵（bash→SIGTERM，
@@ -89,8 +108,15 @@ export function killChildTree(child, opts = {}) {
     return;
   }
   if (platform !== "win32") {
+    const signal = force ? "SIGKILL" : "SIGTERM";
+    // 进程组回收是主路径：即使直接子进程已经退出，只要同组后代还在，组长 pid 仍是有效 pgid。
     try {
-      child.kill(force ? "SIGKILL" : "SIGTERM");
+      process.kill(-pid, signal);
+    } catch {
+      // 进程组不存在（未 detached 或已全部退出）：交给下面的直接子进程兜底
+    }
+    try {
+      child.kill(signal);
     } catch {
       // 已经退出
     }

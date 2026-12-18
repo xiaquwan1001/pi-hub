@@ -11,10 +11,11 @@
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
-#   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；未抽象标记默认必红，无豁免开关）
+#   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server --root <suite>（A7 server 侧：child_process spawn/execFile + process.platform 白名单；+ --selftest）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
+#   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 ../pi-hub-web）
 #   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
 #   → test/error-codes.mjs（+ --selftest，dispatch-r15：无 code 的 HttpError 必红）
 # 拆仓后协议/网页/安卓默认取 suite 根下兄弟仓：$ROOT/pi-hub-protocol、$ROOT/pi-hub-web、$ROOT/pi-hub-android。
@@ -181,7 +182,7 @@ case "$MODE" in
     # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
-    # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线（warn-only）+ A14 渲染层禁同名
+    # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线棘轮（只减不增，超基线必红）+ A14 渲染层禁同名
     # 纯函数 + A15 不做格原因/日期与反向标记；A 级冻结表只读不改。原 4 处未抽象（B-5 web/B-6 android/
     # B-7 android/B-8 web）已抽离 ⇒ 默认运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
     run_step "behavior-intents" 180 node "$HUB/scripts/check-behavior-intents.mjs" --root "$ROOT"
@@ -215,6 +216,8 @@ case "$MODE" in
     run_step "web-protocol-paths:selftest" 180 node "$HUB/test/web-protocol-paths.mjs" --selftest
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
+    # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）
+    run_step "web-steer" 120 node "$HUB/test/web-steer.mjs"
     # i18n 基础层（dispatch-r15 W-I18N）：web 键表完整性（K1..K4）+ 硬编码 CJK 棘轮（R1）+ 运行时单测，各带 --selftest 阴控
     run_step "i18n-web" 180 node "$HUB/scripts/check-i18n.mjs" --web
     run_step "i18n-web:selftest" 180 node "$HUB/scripts/check-i18n.mjs" --web --selftest
@@ -227,6 +230,9 @@ case "$MODE" in
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
     # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
+    # 会话子进程孤儿回收（P1 lane A）：detached 进程组回收 + 自然退出补杀 + hub 退出强制整组 + selftest 坏样本必红
+    run_step "orphan-reap" 180 node "$HUB/test/orphan-reap.mjs"
+    run_step "orphan-reap:selftest" 180 node "$HUB/test/orphan-reap.mjs" --selftest
     # 指针读侧纯函数 + 锁残骸口径（peek-mode-r1）：不启服务、不 spawn，任何环境都该跑
     run_step "session-owner" 180 node "$HUB/test/session-owner.mjs"
     # 相对 sessionFile 归一（2026-12-13 用户报：交接后原会话网页空白 = /history 退 RPC 超时）

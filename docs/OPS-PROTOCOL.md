@@ -114,6 +114,8 @@
 
 ### 3.3 快照 `interrupted.json` 与 TTL
 
+**会话子进程是独立进程组（POSIX `detached`），hub 退出/重启时对整组同步 SIGKILL**（不等 3s 定时器，避免 Gradle/Firefox 类后代留在 service cgroup）；判据 `test/orphan-reap.mjs`。
+
 hub 收到 SIGTERM 时写 `interrupted.json`（含 `at`、`reason`、`sessions[]`；每条
 `sessionId`/`title`/`cwd`/`sessionFile`/`wasStreaming`）。
 其中 `intent` 字段仅在「意图文件存在且 `at` ≤ **10 min**」时写 `"restart"`；否则不写/写 `"stop"`。

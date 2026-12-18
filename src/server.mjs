@@ -1872,7 +1872,7 @@ export function createHubServer({
   // pi 版本可见性（PLAN 约束 5）：后台探测一次并每 10 min 刷新，`/v1/health` 读快照。
   // 不 await：pi 挂死时 health 不能跟着挂；拿不到版本就只是字段为 null。
   startPiVersionRefresh(PI_BIN);
-  // 周期回收（dispatch-r12 §1.2c：保留 60s 周期器，并覆盖显式 off / dead-idle / stale parked / 生成中超时）。
+  // 周期回收（dispatch-r12 §1.2c：保留 60s 周期器，并覆盖显式 off / stale parked / 生成中超时；keepAlive 自 2026-12-18 起永久豁免）。
   const reaper = setInterval(() => {
     try {
       registry.reap(idleMs);
@@ -1912,7 +1912,7 @@ export function createHubServer({
       try {
         clearInterval(reaper);
         if (livenessTimer) clearInterval(livenessTimer);
-        registry.closeAll();
+        registry.closeAll({ force: true });
         server.close();
         server.closeAllConnections();
       } catch (err) {
@@ -3408,7 +3408,7 @@ export function createHubServer({
     close() {
       clearInterval(reaper);
       if (livenessTimer) clearInterval(livenessTimer);
-      registry.closeAll();
+      registry.closeAll({ force: true });
       return new Promise((resolve) => {
         server.close(() => resolve());
         // server.close() 只停 accept，**不**断已有连接：SSE 是长连接，浏览器/手机不主动断，

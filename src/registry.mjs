@@ -120,8 +120,8 @@ export class Registry {
     // dispatch-r12 §1.2：activeTools 非空也算 active（干活中永不判可回收），即便 status 还没翻成 running。
     const tools = session.activeTools ?? st.activeTools;
     if ((tools && typeof tools.size === "number" && tools.size > 0) || (Array.isArray(tools) && tools.length > 0)) return false;
-    // pi-auto 联动（判活）：真 parked（pendingTimers / pendingBg / keepAlive && idleDueAt）不是「可回收空闲」，
-    // 与 evictIdle/reap 同一口径（阈值细化见 #effectiveThresholdMs；dead-idle/stale parked 不豁免）。
+    // pi-auto 联动（判活）：真 parked（pendingTimers / pendingBg / keepAlive）不是「可回收空闲」，
+    // 与 evictIdle/reap 同一口径（阈值细化见 #effectiveThresholdMs；keepAlive 永久豁免，仅 stale parked 不豁免）。
     return !this.#sessionParked(session);
   }
 
@@ -143,8 +143,8 @@ export class Registry {
 
   /**
    * 会话是否「免回收 parked」（dispatch-r12 §1.2b/§1.2c）：
-   * - 有明细时：仅 `pendingTimers>0 || pendingBg>0 || (keepAlive && idleDueAt!=null)` 豁免；
-   *   dead-idle（keepAlive 但 idleDueAt 空且无等待件）与 stale parked（全部唤醒时刻逾期超宽限且无未来唤醒）都不豁免；
+   * - 有明细时：仅 `pendingTimers>0 || pendingBg>0 || keepAlive` 豁免（keepAlive 即永久豁免）；
+   *   只有 stale parked（全部唤醒时刻逾期超宽限且无未来唤醒）不豁免；
    * - 无明细（contract 不可用/注入抛错/只有旧布尔回调）：按 `isParked` 布尔 fail-open（旧行为）。
    */
   #sessionParked(session) {
@@ -172,7 +172,7 @@ export class Registry {
    * 该会话回收用的有效阈值（dispatch-r12 §1.2c）：
    * - 显式 off（`keepAlive=false && !pendingWork` 且 contract 可用）⇒ `min(thresholdMs, offIdleMs)`；
    * - stale parked ⇒ 0（已过宽限，立刻可回收）；
-   * - dead-idle / 其余 ⇒ 原 `thresholdMs`（reap 传 IDLE_MS、evictIdle 传 EVICT_IDLE_MS）。
+   * - 其余 ⇒ 原 `thresholdMs`（reap 传 IDLE_MS、evictIdle 传 EVICT_IDLE_MS）。
    * contract 不可用/身份不符（available=false）⇒ 按原阈值 fail-open，不当成显式 off。
    */
   #effectiveThresholdMs(session, thresholdMs, now = Date.now()) {
@@ -372,10 +372,10 @@ export class Registry {
     return stopped;
   }
 
-  closeAll() {
+  closeAll(opts = {}) {
     for (const [id, session] of [...this.live]) {
       try {
-        session.stop("shutdown");
+        session.stop("shutdown", opts);
       } catch (err) {
         this.log("closeAll error", id, err.message);
       }

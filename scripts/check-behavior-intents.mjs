@@ -18,7 +18,9 @@
  *       源码反扫定义集，删了定义就静默从声明集消失）；无括号注解的旧行按「哪端有定义归哪端」，两端都
  *       找不到同样 `A11-no-definition` 必红。括号注解内的反引号词（如 B-8 的输出枚举值 `search`/`null`）
  *       不是函数声明。
- *   A12 **交互入口白名单基线（warn-only）**：输出 A/B 表 id 数与两端交互入口锚点计数报告，不阻断。
+ *   A12 **交互入口白名单基线棘轮（只减不增）**：统计 A/B 表 id 数与两端交互入口锚点数，与冻结基线
+ *       `A12_ENTRY_BASELINE`（android=234 / web=232 / 表内 id=14，见 `.pi/plans/platform-intent-r1/A12-BASELINE.md`）
+ *       逐项比对：任一指标 > 基线 ⇒ `A12-ratchet` 必红；等于或低于基线 ⇒ PASS 并打印 `A12 ratchet 棘轮` 判据行。
  *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
  *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
  *       2026-12-18 实测存量 6 条（drawer.js#groupIndicator、state.js#dequeuePlan、Attachments.kt#
@@ -228,10 +230,22 @@ function checkNotDo(tableName, row, side, markersBySide, addFail) {
   }
 }
 
-/** A12：交互入口白名单基线报告（warn-only，不产生 FAIL）。 */
+/**
+ * A12 交互入口白名单冻结基线（2026-12-18 实测；只减不增，超基线即 `A12-ratchet` 必红）。
+ * 口径与明细见 `.pi/plans/platform-intent-r1/A12-BASELINE.md`。
+ */
+export const A12_ENTRY_BASELINE = {
+  androidEntries: 234,
+  webEntries: 232,
+  tableIds: 14,
+};
+
+/** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
 export function a12Report(root) {
   const androidDir = path.join(root, ANDROID_REL);
   const webDir = path.join(root, WEB_REL);
+  const androidPresent = fs.existsSync(androidDir);
+  const webPresent = fs.existsSync(path.join(webDir, "index.html"));
   let androidEntries = 0;
   const androidByFile = {};
   for (const file of listFiles(androidDir, [".kt"])) {
@@ -252,7 +266,7 @@ export function a12Report(root) {
     const text = fs.readFileSync(file, "utf8");
     webEntries += (text.match(/addEventListener\(\s*["']click["']/g) ?? []).length;
   }
-  return { androidEntries, webEntries, androidByFile, webBtnIds: [...webBtnIds].sort() };
+  return { androidEntries, webEntries, androidByFile, webBtnIds: [...webBtnIds].sort(), androidPresent, webPresent };
 }
 
 /**
@@ -486,10 +500,28 @@ export function runCheck(root) {
     info.push(`A14 存量基线有 ${A14_LEGACY_BASELINE.length - baselineHits} 条已不再命中（可收缩 A14_LEGACY_BASELINE，只减不增）`);
   }
 
-  // ---- A12：交互入口白名单基线（warn-only，不阻断） ----
+  // ---- A12：交互入口白名单基线棘轮（只减不增；任一指标超冻结基线即红） ----
   const a12 = a12Report(root);
-  info.push(`A12 入口白名单基线（warn-only，不阻断）：android 入口锚点=${a12.androidEntries}，web 入口锚点=${a12.webEntries}，表内 A/B id=${aTable.rows.length + bTable.rows.length}`);
-  info.push(`A12 基线明细（warn-only）：web btn-id=${a12.webBtnIds.length} 个（${a12.webBtnIds.slice(0, 8).join(",")}…）；android 有事件入口的文件=${Object.keys(a12.androidByFile).length} 个（${Object.entries(a12.androidByFile).map(([name, count]) => `${name}:${count}`).join(",")}）`);
+  const a12Metrics = [
+    { label: "android 入口锚点", actual: a12.androidEntries, baseline: A12_ENTRY_BASELINE.androidEntries },
+    { label: "web 入口锚点", actual: a12.webEntries, baseline: A12_ENTRY_BASELINE.webEntries },
+    { label: "表内 A/B id", actual: aTable.rows.length + bTable.rows.length, baseline: A12_ENTRY_BASELINE.tableIds },
+  ];
+  const a12Readings = a12Metrics.map((metric) => `${metric.label}=${metric.actual}（基线 ${metric.baseline}）`).join("，");
+  const a12Exceeded = a12Metrics.filter((metric) => metric.actual > metric.baseline);
+  for (const metric of a12Exceeded) {
+    addFail(
+      "A12-ratchet",
+      `A12 入口基线棘轮超基线：${metric.label}=${metric.actual} > 冻结基线 ${metric.baseline}（只减不增；确需新增入口须先复审并同步 A12-BASELINE 与脚本内基线）`,
+    );
+  }
+  if (!a12.androidPresent || !a12.webPresent) {
+    const absent = [a12.androidPresent ? null : "android", a12.webPresent ? null : "web"].filter(Boolean).join("/");
+    info.push(`A12 ratchet 棘轮（只减不增）n/a（源码缺席：${absent}，不判 PASS）`);
+  } else {
+    info.push(`A12 ratchet 棘轮（只减不增）${a12Exceeded.length ? "FAIL" : "PASS"}：${a12Readings}`);
+  }
+  info.push(`A12 基线明细：web btn-id=${a12.webBtnIds.length} 个（${a12.webBtnIds.slice(0, 8).join(",")}…）；android 有事件入口的文件=${Object.keys(a12.androidByFile).length} 个（${Object.entries(a12.androidByFile).map(([name, count]) => `${name}:${count}`).join(",")}）`);
 
   for (const account of accounts) info.push(`ACCOUNT ${account}`);
   return { fails, skips, info, accounts, rows: bTable.rows };
@@ -587,7 +619,7 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
 const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
 const patchCell = (rows, id, sideIndex, value) => rows.map((cells) => (cells[0] === `\`${id}\`` ? cells.map((cell, index) => (index === sideIndex ? value : cell)) : cells));
 
-/** 8 组坏样本必红 + 4 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关 + P2-N4 注释不误判 + A11 定义侧硬化）。 */
+/** 10 组坏样本必红 + 5 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关 + P2-N4 注释不误判 + A11 定义侧硬化 + A12 棘轮阴控）。 */
 export function selftestCases() {
   const uiNoCall = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = true\n}\n";
   // P2-2：同窗两个声明函数（均定义在 android 侧），用于「删单个调用必红」阴控。
@@ -621,6 +653,11 @@ export function selftestCases() {
   ];
   const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
   const hintedDeclBothDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n", "Ui.kt": hintedDeclUi } };
+  // A12 棘轮阴控：按基线数字生成超基线 / 低于基线的入口锚点样本。
+  const a12AndroidEntries = (count) =>
+    Array.from({ length: count }, (_, i) => `val a12Entry${i} = m.onClick = {}`).join("\n") + "\n";
+  const a12WebEntries = (count) =>
+    Array.from({ length: count }, (_, i) => `document.addEventListener("click", () => ${i});`).join("\n") + "\n";
   return [
     {
       name: "good",
@@ -735,6 +772,33 @@ export function selftestCases() {
       files: {},
       expectRc: 1,
       expectCode: "unabstracted",
+    },
+    {
+      name: "bad-A12-ratchet-android-exceeded",
+      why: `android 入口锚点=${A12_ENTRY_BASELINE.androidEntries + 1} > 冻结基线 ${A12_ENTRY_BASELINE.androidEntries} ⇒ A12 棘轮必红`,
+      bRows: BASE_B_ROWS,
+      files: { android: { "Extra.kt": a12AndroidEntries(A12_ENTRY_BASELINE.androidEntries + 1) } },
+      expectRc: 1,
+      expectCode: "A12-ratchet",
+    },
+    {
+      name: "bad-A12-ratchet-web-exceeded",
+      why: `web 入口锚点=${A12_ENTRY_BASELINE.webEntries + 1} > 冻结基线 ${A12_ENTRY_BASELINE.webEntries} ⇒ A12 棘轮必红`,
+      bRows: BASE_B_ROWS,
+      files: { web: { "extra.js": a12WebEntries(A12_ENTRY_BASELINE.webEntries + 1) } },
+      expectRc: 1,
+      expectCode: "A12-ratchet",
+    },
+    {
+      name: "good-A12-ratchet-under-baseline",
+      why: `android/web 入口锚点都低于冻结基线（10/10，基线 ${A12_ENTRY_BASELINE.androidEntries}/${A12_ENTRY_BASELINE.webEntries}）⇒ A12 棘轮绿`,
+      bRows: BASE_B_ROWS,
+      files: {
+        android: { "Extra.kt": a12AndroidEntries(10) },
+        web: { "extra.js": a12WebEntries(10) },
+      },
+      expectRc: 0,
+      expectCode: null,
     },
   ];
 }

@@ -126,7 +126,67 @@ check(
 );
 check("L2 表格不写内联宽度/max-width（列宽归 CSS）", !/\sstyle=/.test(wideTable) && !/max-width/.test(wideTable));
 
-// --selftest：两组阴对，把 web/markdown.js 拷到临时目录打坏，L1 必须各自变红。
+// 11) 子代理 acceptance 模式的 ```acceptance-report 报告块是流水线元数据，不得暴露给用户：
+//     整块（语言标题/JSON/复制按钮）都不渲染；普通 ```json 代码块不受影响；未闭合围栏不得吞后文。
+const REPORT_PAYLOAD = '{"acceptanceReport":{"passed":true,"note":"secret-json-payload"}}';
+const ACCEPTANCE_CASES = [
+  {
+    name: "acceptance-report 隐藏：普通 ```json 代码块照常显示",
+    source: ["```json", REPORT_PAYLOAD, "```"].join("\n"),
+    expect: (html) =>
+      html.includes('<div class="code-card">') &&
+      html.includes("<span>json</span>") &&
+      html.includes("secret-json-payload") &&
+      html.includes("data-copy"),
+  },
+  {
+    name: "acceptance-report 隐藏：小写围栏整块隐藏（标题/JSON/复制按钮都不出现）",
+    source: ["验收完成，正文保留。", "", "```acceptance-report", REPORT_PAYLOAD, "```", "", "后文保留"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>验收完成，正文保留。</p>") &&
+      html.includes("<p>后文保留</p>") &&
+      !html.includes("code-card") &&
+      !html.includes("data-copy") &&
+      !html.includes("acceptance-report") &&
+      !html.includes("secret-json-payload"),
+  },
+  {
+    name: "acceptance-report 隐藏：大写 + 首尾空白 info string 也隐藏",
+    source: ["```  ACCEPTANCE-REPORT  ", REPORT_PAYLOAD, "```"].join("\n"),
+    expect: (html) => !html.includes("code-card") && !html.includes("secret-json-payload") && !html.includes("ACCEPTANCE-REPORT"),
+  },
+  {
+    name: "acceptance-report 隐藏：~ 围栏同样隐藏，前后正文保留",
+    source: ["前文", "", "~~~Acceptance-Report", REPORT_PAYLOAD, "~~~", "", "后文"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>前文</p>") &&
+      html.includes("<p>后文</p>") &&
+      !html.includes("code-card") &&
+      !html.includes("secret-json-payload") &&
+      !html.includes("Acceptance-Report"),
+  },
+  {
+    name: "acceptance-report 隐藏：未闭合围栏不误吞后文",
+    source: ["```acceptance-report", REPORT_PAYLOAD, "", "后文不被吞"].join("\n"),
+    expect: (html) => html.includes("后文不被吞") && html.includes("code-card"),
+  },
+];
+
+for (const testCase of ACCEPTANCE_CASES) {
+  const html = renderMarkdown(testCase.source);
+  check(testCase.name, testCase.expect(html));
+}
+
+/** 阴对判定用：把所有 L1 + acceptance 用例的红色名字收集齐。 */
+const allRed = (md) => {
+  const red = L1_CASES.filter((c) => !l1Verdict(md, c).ok).map((c) => c.name);
+  for (const testCase of ACCEPTANCE_CASES) {
+    if (!testCase.expect(md.renderMarkdown(testCase.source))) red.push(testCase.name);
+  }
+  return red;
+};
+
+// --selftest：四组阴对，把 web/markdown.js 拷到临时目录打坏，对应用例必须各自变红。
 if (process.argv.includes("--selftest")) {
   const HUB = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
   const MD_FILE = path.join(HUB, "..", "pi-hub-web", "markdown.js");
@@ -143,18 +203,49 @@ if (process.argv.includes("--selftest")) {
       to: "const cells = splitRow(lines[i]);",
       mustFail: ["L1 多余单元格并回最后一格（保留原文本、不多出无表头列）", "L1 少于表头补空 <td>"],
     },
+    {
+      name: "阴对③ 停用 acceptance-report 隐藏",
+      from: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
+      to: 'if (closed && lang.toLowerCase() === "acceptance-report" && false) continue;',
+      mustFail: [
+        "acceptance-report 隐藏：小写围栏整块隐藏（标题/JSON/复制按钮都不出现）",
+        "acceptance-report 隐藏：大写 + 首尾空白 info string 也隐藏",
+        "acceptance-report 隐藏：~ 围栏同样隐藏，前后正文保留",
+      ],
+    },
+    {
+      name: "阴对④ 未闭合围栏也隐藏（会吞掉后文）",
+      from: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
+      to: 'if (lang.toLowerCase() === "acceptance-report") continue;',
+      mustFail: ["acceptance-report 隐藏：未闭合围栏不误吞后文"],
+    },
   ];
 
-  const realRed = L1_CASES.filter((c) => !l1Verdict({ renderMarkdown }, c).ok).map((c) => c.name);
+  const realRed = allRed({ renderMarkdown });
   if (realRed.length) {
     failures += 1;
     console.log(`[selftest] FAIL 真实实现已经是红的（阴对没意义）：${realRed.join(" / ")}`);
   } else {
-    console.log(`[selftest] 真实实现 ${L1_CASES.length} 条 L1 全绿（阴对才有意义）`);
+    console.log(`[selftest] 真实实现 ${L1_CASES.length} 条 L1 + ${ACCEPTANCE_CASES.length} 条 acceptance 全绿（阴对才有意义）`);
   }
 
   const sourceText = fs.readFileSync(MD_FILE, "utf8");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-markdown-selftest-"));
+  // markdown.js 依赖同目录的 i18n 运行时（`t` 及其相对依赖），阴对样本拷进临时目录时要按相对 import
+  // 递归带上整条依赖链（否则 import 就 ERR_MODULE_NOT_FOUND，阴对根本跑不起来）。
+  const SRC_DIR = path.dirname(MD_FILE);
+  const copyDeps = (rel) => {
+    const src = path.join(SRC_DIR, rel);
+    const dst = path.join(tmp, rel);
+    if (fs.existsSync(dst)) return;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+    const text = fs.readFileSync(src, "utf8");
+    for (const m of text.matchAll(/(?:from\s+|import\s+)["'](\.{1,2}\/[^"']+)["']/g)) {
+      copyDeps(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+    }
+  };
+  copyDeps("markdown.js");
   for (const [index, mutant] of MUTANTS.entries()) {
     if (!sourceText.includes(mutant.from)) {
       failures += 1;
@@ -164,7 +255,7 @@ if (process.argv.includes("--selftest")) {
     const file = path.join(tmp, `markdown-mutant-${index}.mjs`);
     fs.writeFileSync(file, sourceText.replace(mutant.from, mutant.to));
     const loaded = await import(pathToFileURL(file).href);
-    const red = L1_CASES.filter((c) => !l1Verdict(loaded, c).ok).map((c) => c.name);
+    const red = allRed(loaded);
     const missed = mutant.mustFail.filter((name) => !red.includes(name));
     if (missed.length) {
       failures += 1;
