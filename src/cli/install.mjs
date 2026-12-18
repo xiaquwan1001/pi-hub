@@ -9,7 +9,6 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 
-import { BOOT_CONFIG_FILE } from "../boot.mjs";
 import { readToken } from "../config.mjs";
 import { pidAlive, readPidFile, restartHub, run as runCommand, systemdState, unitNameOf } from "../cli-control.mjs";
 import {
@@ -27,10 +26,6 @@ import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs"
 import { defaultTlsDir, fingerprintOf, initSelfSigned, readTlsConfig } from "../tls.mjs";
 import {
   applySystemctl,
-  bootScheduleServiceNameOf,
-  bootScheduleTimerNameOf,
-  bootServiceNameOf,
-  bootTimerNameOf,
   hubEnvPath,
   installSteps,
   lingerState,
@@ -143,20 +138,11 @@ export function withFrontUnits(
 ) {
   const render = (name) => renderFrontUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir, ports });
   const singleUnitFile = serviceNameOf(unitName);
-  // 两对 boot 单元都靠 `Requires=pi-hub.service` 排序，两个都要换。
-  const bootUnitFiles = new Set([bootServiceNameOf(unitName), bootScheduleServiceNameOf(unitName)]);
   const files = plan.files
     .filter((file) => path.basename(file.path) !== singleUnitFile)
-    .map((file) => {
-      if (file.label === "hub.env") return { ...file, content: removeHubEnvKey(file.content, "PI_HUB_PORT") };
-      // boot 单元靠 `Requires=pi-hub.service` 排序；前门模式下这个单实例 unit 根本不装，
-      // 不改就永远起不来（Requires 找不到 = 直接失败），所以换成前门。
-      if (bootUnitFiles.has(path.basename(file.path))) {
-        const singleRef = new RegExp(`^(Requires|After)=${singleUnitFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "gm");
-        return { ...file, content: file.content.replace(singleRef, `$1=${frontServiceName()}`) };
-      }
-      return file;
-    });
+    .map((file) =>
+      file.label === "hub.env" ? { ...file, content: removeHubEnvKey(file.content, "PI_HUB_PORT") } : file,
+    );
   const [frontUnit, colourUnit, watchdogUnit, watchdogTimerUnit] = frontUnitFileNames();
   files.push(
     { label: frontUnit, path: path.join(dir, frontUnit), content: render("pi-hub-front.service.in"), mode: 0o644 },
@@ -326,15 +312,6 @@ function readFileOr(pathname) {
   }
 }
 
-const exists = (pathname) => {
-  try {
-    fs.accessSync(pathname, fs.constants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 function invalid(message) {
   console.error(`pi-hub install: ${message}`);
   process.exit(2);
@@ -394,8 +371,6 @@ export async function run(ctx) {
   const unitName = unitNameFrom(ctx);
   process.env.PI_HUB_UNIT_NAME = unitName;
   const serviceName = serviceNameOf(unitName);
-  const bootTimerName = bootTimerNameOf(unitName);
-  const bootScheduleTimerName = bootScheduleTimerNameOf(unitName);
 
   // ---------- 1. 前置校验（环境不合法就诚实说，不静默降级成 detach） ----------
   if (process.platform !== "linux") {
@@ -535,9 +510,6 @@ export async function run(ctx) {
   // r9：安装时把「只活在 unit env」的几项落进 settings.json（已有值不覆盖；--dry-run 只打印）。
   const migration = planSettingsMigration({ configDir, hubEnv: currentHubEnv, env: process.env });
 
-  const bootFileExists = exists(path.join(configDir, BOOT_CONFIG_FILE));
-  // --boot 显式要就装；没给也要在 boot-sessions.json 已存在时装（否则白名单永远没人读）。
-  const wantBoot = ctx.has("--boot") || bootFileExists;
   const dir = unitDir(process.env);
   const account = process.env.USER || os.userInfo().username || "pi-hub";
   const home = process.env.HOME || os.homedir();
@@ -548,8 +520,7 @@ export async function run(ctx) {
     node: process.execPath,
     entry: ctx.SELF_ENTRY,
     home,
-    bootFileExists,
-    opts: { configDir, host, port, maxLive, totpSecret, boot: wantBoot, currentHubEnv, unitName, tlsCert, tlsKey },
+    opts: { configDir, host, port, maxLive, totpSecret, currentHubEnv, unitName, tlsCert, tlsKey },
   });
   // --front：单实例 unit → 前门 + 两色模板 + 看门狗 + 两色端口 env；不传时 plan 一字不动（F5）。
   const plan = front
@@ -585,9 +556,6 @@ export async function run(ctx) {
         console.log(`# 已存在 ACTIVE=${activeInit.colour}：不覆盖（重复 install 不能把正在服务的色换掉）`);
       }
     }
-    if (ctx.has("--boot") && !bootFileExists) {
-      console.log(`\n# 注意：--boot 给了但 ${path.join(configDir, BOOT_CONFIG_FILE)} 不存在 —— 开机拉起没有白名单，不装 timer`);
-    }
     if (maxLiveReset) {
       console.log(`\n# --max-live reset：会删掉 ${path.join(configDir, "settings.json")} 的 maxLive 与 hub.env 的 PI_HUB_MAX_LIVE（回到默认）`);
     }
@@ -599,7 +567,7 @@ export async function run(ctx) {
     console.log("\n将执行：");
     const steps = front
       ? frontInstallSteps({ dir, bgDir, ports: frontPorts, colour: activeInit.colour })
-      : installSteps({ dir, unitName, bootInstalled: plan.bootInstalled, restart });
+      : installSteps({ dir, unitName, restart });
     for (const step of steps) console.log(`  · ${step}`);
     console.log("\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）");
     return 0;
@@ -676,10 +644,6 @@ export async function run(ctx) {
   } else {
     actions.push({ args: ["enable", "--now", serviceName] });
   }
-  if (plan.bootInstalled) {
-    actions.push({ args: ["enable", "--now", bootTimerName] });
-    actions.push({ args: ["enable", "--now", bootScheduleTimerName] });
-  }
 
   const applied = await applySystemctl({ actions });
   for (const result of applied.results) console.log(`${result.ok ? "OK  " : "FAIL"} ${result.label}${result.detail ? `：${result.detail}` : ""}`);
@@ -724,8 +688,7 @@ export async function run(ctx) {
     return 0;
   }
 
-  const summary = plan.bootInstalled ? `${serviceName} (+ ${bootTimerName} + ${bootScheduleTimerName})` : serviceName;
-  console.log(`已安装：${summary}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
+  console.log(`已安装：${serviceName}；下一句：${restart ? "pi-hub status" : "pi-hub start"}`);
   await ctx.noticeUpdate();
   return 0;
 }

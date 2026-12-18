@@ -1,11 +1,11 @@
 // workspace-inactive.mjs —— 工作区「不活跃」标记的持久化（mobile-ux-r1 契约 A，纯函数 + 小 IO）。
 //
-// 为什么单独一个文件：server 的 `GET/POST /v1/workspaces*`、`pi-hub boot` 的判定、单测三处共用
+// 为什么单独一个文件：server 的 `GET/POST /v1/workspaces*`、插件侧调度器的判定、单测三处共用
 // 同一份解析/归一化/落盘口径。状态文件与 `boot-sessions.json` 同目录（configDir），形状：
 //   { "version": 1, "inactive": { "<normalizedPath>": "<ISO8601 markedAt>" } }
 //
 // 读坏一律降级成空表（不抛）：标记只是「用户把哪个工作区收起来了」的偏好，坏文件不能把
-// 工作区列表 / 开机拉起整条链路挡死。路径归一化复用 workspaces.mjs 的 POSIX 折叠，
+// 工作区列表 / 插件侧调度整条链路挡死。路径归一化复用 workspaces.mjs 的 POSIX 折叠，
 // 所以 `/w/` 与 `/w` 是同一组（与 `/v1/workspaces` 的分组键同一把尺子）。
 import fs from "node:fs";
 import path from "node:path";
@@ -76,7 +76,7 @@ export function inactiveStateContent(state = emptyState()) {
 
 /**
  * 原子写：同目录 tmp 文件（0600）→ rename 覆盖目标；目录不存在就建。
- * 为什么要 tmp+rename：server / boot 可能并发读到半截 JSON，坏文件虽然会降级成空表，
+ * 为什么要 tmp+rename：server / 调度器可能并发读到半截 JSON，坏文件虽然会降级成空表，
  * 但那一瞬间的「标记全没了」不是可接受的中间态。
  */
 export function writeInactiveState(

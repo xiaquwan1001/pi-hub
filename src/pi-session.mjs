@@ -93,10 +93,10 @@ export function unknownEventStats() {
 /**
  * 子进程环境：在父环境之上叠 hub 的标记（只有这两项，别把别的配置塞进来）。
  *
- * `PI_HUB_BOOT` 只在「这次 spawn 由开机拉起」时出现（`pi-hub boot` → `POST /v1/sessions {boot:true}`）。
+ * `PI_HUB_BOOT` 只在「这次 spawn 由开机拉起」时出现（插件调度器 → `POST /v1/sessions {boot:true}`）。
  * 它是给**会话内插件**的判据（区分「开机拉起」与「手机/桌面手开」）；hub 自己不读它、不落盘、
  * 不进 `admin.json` 的恢复路径 —— 所以断电/重启后不会「带过去」，跨天重投的幂等由插件侧保证。
- * 抽成纯函数是为了能在不起真 pi 的前提下单测（`test/boot-flag.mjs`）。
+ * 抽成纯函数是为了能在不起真 pi 的前提下单测（`test/usage.mjs` 等接线用例）。
  */
 /**
  * hub 的 base URL（`PI_HUB_URL` 的值）：server 真正 listen 之后用 [setHubBaseUrl] 设一次，

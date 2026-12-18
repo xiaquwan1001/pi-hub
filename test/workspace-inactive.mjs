@@ -5,12 +5,10 @@
  *      0600 原子写（tmp+rename，目录自动建）；
  *   2) `POST /v1/workspaces/inactive` + `GET /v1/workspaces.inactive`：校验 400 invalid_path/invalid_inactive、
  *      鉴权 401；true 停掉该归一化 cwd 的全部 live 会话（与 DELETE stop 同一路径：只 stop 不删文件、
- *      不发 session_deleted），回 `{ok,path,inactive,stopped,failed}`；false 幂等删除；单条 stop 失败计入 failed；
- *   3) `planBootSessions` 判定链 `skip reason=inactive`（在 disabled 之后、existsDir 之前）；
- *   4) `executeBoot` 单通道口径：prompt 字段 deprecated ⇒ 绝不发 prompt（promptSession/stopSession 零调用）。
+ *      不发 session_deleted），回 `{ok,path,inactive,stopped,failed}`；false 幂等删除；单条 stop 失败计入 failed。
  *
  * `--selftest`（阴性控制）：把 `src/` 副本改成坏实现，同一套断言必须判红：
- *   ① 坏 store JSON 当异常抛出；② POST 不写 state；③ executeBoot 把 prompt 透传给 openSession。
+ *   ① 坏 store JSON 当异常抛出；② POST 不写 state。
  *
  * 内部参数：`PI_HUB_INACTIVE_SRC=<dir>`（selftest 的 src 副本）。
  */
@@ -46,7 +44,6 @@ const check = (name, ok, detail = "") => {
 const { INACTIVE_FILE, INACTIVE_VERSION, parseInactiveState, readInactiveState, writeInactiveState, setInactive, isInactive } =
   await import(pathToFileURL(path.join(SRC_DIR, "workspace-inactive.mjs")).href);
 const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
-const boot = await import(pathToFileURL(path.join(SRC_DIR, "boot.mjs")).href);
 
 // ============================================================
 // 1. 纯函数 + store 读写
@@ -371,88 +368,6 @@ try {
   await hub.close?.();
 }
 
-// ============================================================
-// 3. boot 判定链 skip inactive
-// ============================================================
-{
-  const NOW = new Date("2026-12-15T09:00:00Z").getTime();
-  const mk = (over = {}) => ({ name: null, model: null, prompt: null, enabled: true, maxAgeHours: 24, ...over });
-  const sessions = [
-    mk({ cwd: "/inactive/ws" }),
-    mk({ cwd: "/inactive/ws", enabled: false }),
-    mk({ cwd: "/inactive/missing" }),
-    mk({ cwd: "/active" }),
-  ];
-  const plan = boot.planBootSessions({
-    sessions,
-    live: [],
-    maxLive: 5,
-    nowMs: NOW,
-    existsDir: (p) => p !== "/inactive/missing",
-    latestActivity: new Map(),
-    realpath: (p) => p,
-    inactive: new Set(["/inactive/ws/", "/inactive/missing"]),
-  });
-  check("planBootSessions：inactive 命中 → skip reason=inactive（在 disabled 之后：disabled 优先）",
-    JSON.stringify(plan.decisions.map((d) => [d.cwd, d.action, d.reason])) === JSON.stringify([
-      ["/inactive/ws", "skip", "inactive"],
-      ["/inactive/ws", "skip", "disabled"],
-      ["/inactive/missing", "skip", "inactive"],
-      ["/active", "open", null],
-    ]),
-    JSON.stringify(plan.decisions.map((d) => [d.cwd, d.reason])));
-  check("inactive 在 existsDir 之前：不存在的目录也报 inactive（不是 missing_dir）", plan.decisions[2].reason === "inactive");
-  // 阴性控制：不传 inactive 时同一条目按原判定链走（证明 inactive 这个入参真的在起作用）
-  const without = boot.planBootSessions({
-    sessions,
-    live: [],
-    maxLive: 5,
-    nowMs: NOW,
-    existsDir: (p) => p !== "/inactive/missing",
-    latestActivity: new Map(),
-    realpath: (p) => p,
-  });
-  check("阴性控制：不传 inactive 时 /inactive/ws 仍是 open、/inactive/missing 报 missing_dir",
-    without.decisions[0].action === "open" && without.decisions[2].reason === "missing_dir",
-    without.decisions.map((d) => d.reason).join(","));
-  // readInactiveWorkspaces：坏文件 → 空集合
-  const bad = path.join(tmp, "boot-bad.json");
-  fs.writeFileSync(bad, "{坏");
-  check("readInactiveWorkspaces(坏文件) → 空集合（读坏不阻断 boot）", boot.readInactiveWorkspaces(bad).size === 0);
-  const good = path.join(tmp, "boot-good.json");
-  writeInactiveState(good, setInactive(parseInactiveState(""), "/w/", true, Date.now()));
-  check("readInactiveWorkspaces(好文件) → 归一化路径集合", boot.readInactiveWorkspaces(good).has("/w"));
-}
-
-// ============================================================
-// 4. executeBoot：prompt 字段 deprecated（绝不发 prompt / stopSession）
-// ============================================================
-{
-  const calls = { opened: [], prompts: [], stops: [], lines: [] };
-  const result = await boot.executeBoot({
-    decisions: [{ index: 0, cwd: "/p/fail", realCwd: "/p/fail", name: null, model: null, prompt: "干活", action: "open", reason: null }],
-    openSession: async (opts) => {
-      calls.opened.push(opts);
-      return { id: "sid-fail" };
-    },
-    promptSession: async (id, text) => {
-      calls.prompts.push([id, text]);
-    },
-    stopSession: async (id) => {
-      calls.stops.push(id);
-    },
-    log: (l) => calls.lines.push(l),
-  });
-  check("带废弃 prompt 的 decision：只打开 1 个会话、promptSession/stopSession 零调用（不双投）",
-    calls.opened.length === 1 && calls.prompts.length === 0 && calls.stops.length === 0,
-    `open=${calls.opened.length} prompt=${calls.prompts.length} stop=${calls.stops.length}`);
-  check("openSession 参数不含 prompt（hub 只做 spawn + boot 位）",
-    !Object.hasOwn(calls.opened[0], "prompt"), JSON.stringify(calls.opened[0]));
-  check("open 成功即 opened（无 skip）+ BOOT ok boot=1 日志",
-    result.opened.length === 1 && result.skipped.length === 0 && calls.lines.length === 1 && calls.lines[0] === "BOOT ok id=sid-fail cwd=/p/fail boot=1",
-    JSON.stringify({ opened: result.opened.length, skipped: result.skipped.length, lines: calls.lines }));
-}
-
 console.log(failures === 0 ? "WORKSPACE-INACTIVE: OK" : `WORKSPACE-INACTIVE: ${failures} FAILURE(S)`);
 if (!SELFTEST) {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -492,18 +407,6 @@ const MUTANTS = [
       );
     },
   },
-  {
-    name: "executeBoot 把 prompt 透传给 openSession（旧双投口径回潮）",
-    expect: "openSession 参数不含 prompt",
-    apply(src) {
-      return replaceOnce(
-        src,
-        "      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model });",
-        "      session = await openSession({ cwd: decision.cwd, name: decision.name, model: decision.model, prompt: decision.prompt });",
-        "executeBoot openSession prompt leak",
-      );
-    },
-  },
 ];
 
 function runSelf(src) {
@@ -524,7 +427,7 @@ for (const [index, mutant] of MUTANTS.entries()) {
     const copySrc = path.join(dir, "src");
     fs.cpSync(realSrc, copySrc, { recursive: true });
     fs.copyFileSync(path.join(REPO, "package.json"), path.join(dir, "package.json"));
-    const file = path.join(copySrc, mutant.expect.startsWith("parseInactiveState") ? "workspace-inactive.mjs" : mutant.expect.startsWith("POST true") ? "server.mjs" : "boot.mjs");
+    const file = path.join(copySrc, mutant.expect.startsWith("parseInactiveState") ? "workspace-inactive.mjs" : "server.mjs");
     let mutated;
     try {
       mutated = mutant.apply(fs.readFileSync(file, "utf8"));

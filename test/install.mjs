@@ -335,65 +335,6 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("--max-live 越界 exit 2", bad.code === 2, bad.all.trim());
 }
 
-// ---------- G. --boot：只在 boot-sessions.json 存在时装 timer ----------
-{
-  const box = makeEnv("boot");
-  const noFile = await runCli(["install", "--boot"], box.env);
-  check("--boot 但无 boot-sessions.json：不装 boot 单元", noFile.code === 0 && !fs.existsSync(path.join(box.unitDir, "pi-hub-boot.timer")));
-  fs.writeFileSync(path.join(box.cfg, "boot-sessions.json"), '{"version":1,"sessions":[]}\n', { mode: 0o600 });
-  const withFile = await runCli(["install"], box.env);
-  const bootService = path.join(box.unitDir, "pi-hub-boot.service");
-  const bootTimer = path.join(box.unitDir, "pi-hub-boot.timer");
-  const scheduleService = path.join(box.unitDir, "pi-hub-boot-schedule.service");
-  const scheduleTimer = path.join(box.unitDir, "pi-hub-boot-schedule.timer");
-  check("有 boot-sessions.json：默认就装 boot 单元", withFile.code === 0 && fs.existsSync(bootService) && fs.existsSync(bootTimer));
-  check("boot service 用 boot --tick boot --wait-ready", read(bootService).includes(`${process.execPath} ${path.join(ROOT, "bin", "pi-hub.mjs")} boot --tick boot --wait-ready 60s`));
-  check("boot service After=/Requires= pi-hub.service", /Requires=pi-hub\.service/.test(read(bootService)) && /After=pi-hub\.service/.test(read(bootService)));
-  // 两对 unit（PLAN §3.4）：开机那对保留桌面闸门、预约那对每 5 分钟且 Persistent=true。
-  check(
-    "boot timer 是 OnBootSec=90s / Persistent=false",
-    read(bootTimer).includes("OnBootSec=90s") && read(bootTimer).includes("Persistent=false") && read(bootTimer).includes("Unit=pi-hub-boot.service"),
-  );
-  check(
-    "schedule timer 是 OnCalendar=*:0/5 / Persistent=true",
-    read(scheduleTimer).includes("OnCalendar=*:0/5") &&
-      read(scheduleTimer).includes("Persistent=true") &&
-      read(scheduleTimer).includes("Unit=pi-hub-boot-schedule.service"),
-  );
-  const scheduleExec = /^ExecStart=.*$/m.exec(read(scheduleService))?.[0] ?? "";
-  check(
-    "schedule service 用 boot --tick schedule 且 ExecStart 不带 --desktop-grace",
-    scheduleExec.includes(`${process.execPath} ${path.join(ROOT, "bin", "pi-hub.mjs")} boot --tick schedule --wait-ready 60s`) &&
-      !scheduleExec.includes("--desktop-grace"),
-  );
-  check(
-    "两对 unit 都装上了（4 个文件）",
-    [bootService, bootTimer, scheduleService, scheduleTimer].every((file) => fs.existsSync(file)),
-  );
-  check(
-    "enable 了两个 timer",
-    box.calls().includes("systemctl --user enable --now pi-hub-boot.timer") &&
-      box.calls().includes("systemctl --user enable --now pi-hub-boot-schedule.timer"),
-  );
-  check("收尾行提到两个 timer", withFile.out.includes("pi-hub-boot.timer") && withFile.out.includes("pi-hub-boot-schedule.timer"));
-  // --dry-run 也要把 4 个 unit 全渲染出来（否则用户看不到预约 timer 就装了什么）。
-  const bootDry = await runCli(["install", "--dry-run"], box.env);
-  check(
-    "install --dry-run 渲染 4 个 unit（两对）且含 OnCalendar=*:0/5",
-    bootDry.code === 0 &&
-      ["pi-hub-boot.service", "pi-hub-boot.timer", "pi-hub-boot-schedule.service", "pi-hub-boot-schedule.timer"].every((name) =>
-        bootDry.out.includes(`${name}（0644）`),
-      ) &&
-      bootDry.out.includes("OnCalendar=*:0/5"),
-    bootDry.out.trim().split("\n").slice(-1).join(" | "),
-  );
-  check(
-    "install --dry-run 的执行步骤列出两个 enable --now timer",
-    bootDry.out.includes("systemctl --user enable --now pi-hub-boot.timer") &&
-      bootDry.out.includes("systemctl --user enable --now pi-hub-boot-schedule.timer"),
-  );
-}
-
 // ---------- H. uninstall：只删单元；--purge 才删 hub.env ----------
 {
   const box = makeEnv("uninstall");
@@ -412,14 +353,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
 
   const res = await runCli(["uninstall"], box.env);
   check("uninstall 退出 0", res.code === 0, res.all.trim().split("\n").pop());
-  check(
-    "单元被删",
-    !fs.existsSync(path.join(box.unitDir, "pi-hub.service")) &&
-      !fs.existsSync(path.join(box.unitDir, "pi-hub-boot.timer")) &&
-      !fs.existsSync(path.join(box.unitDir, "pi-hub-boot.service")) &&
-      !fs.existsSync(path.join(box.unitDir, "pi-hub-boot-schedule.timer")) &&
-      !fs.existsSync(path.join(box.unitDir, "pi-hub-boot-schedule.service")),
-  );
+  check("单元被删", !fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
   check("disable --now + daemon-reload 都跑了", box.calls().includes("systemctl --user disable --now pi-hub.service") && box.calls().slice(beforeCalls.length).includes("systemctl --user daemon-reload"));
   check("hub.env 默认保留", fs.existsSync(box.hubEnv));
   check("token/devices/settings 保留", ["token", "devices.json", "settings.json"].every((f) => fs.existsSync(path.join(box.cfg, f))));

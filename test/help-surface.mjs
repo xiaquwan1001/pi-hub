@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 命令面单测（PLAN §2 契约 A）：`pi-hub -h/-v` 与 unknown 兜底的口径，
- * 以及 internal 的 serve / boot「可执行但不进帮助」。
+ * 以及 internal 的 serve「可执行但不进帮助」（boot 已随 B4 退役，归入被删命令）。
  *
  * 只 spawn `bin/pi-hub.mjs`，不 spawn 真 pi；配置目录用临时目录隔离。
  * 退出码：0=全过 1=有失败。
@@ -40,6 +40,7 @@ const REMOVED = [
   "server",
   "service",
   "sessions-index",
+  "boot",
 ];
 /** help 版面里不许出现的旧命令词（-h 输出 grep，和 gate A6 同一张表）。 */
 const HELP_FORBIDDEN = ["pair-code", "devices", "doctor", "listen", "settings", "web-sessions", "totp", "tutorial", "changelog", "web-login"];
@@ -98,7 +99,7 @@ try {
   {
     const got = COMMAND_NAMES.slice().sort();
     check("COMMAND_NAMES 正好是 9 条对外命令", JSON.stringify(got) === JSON.stringify(PUBLIC_EXPECTED), got.join(" "));
-    check("COMMAND_NAMES 不含 internal（serve/boot）", !got.includes("serve") && !got.includes("boot"));
+    check("COMMAND_NAMES 不含 internal（serve）与已退役的 boot", !got.includes("serve") && !got.includes("boot"));
     check("COMMAND_NAMES 不含被删旧名", REMOVED.every((name) => !got.includes(name)));
   }
 
@@ -169,16 +170,11 @@ try {
   }
 
   // ---------- 6. internal：没有对外帮助，但照常可执行 ----------
-  for (const name of ["serve", "boot"]) {
+  for (const name of ["serve"]) {
     const help = await runCli(["--help", name]);
     check(`--help ${name}：不给对外帮助（exit 2）`, help.code === 2 && /没有这个命令的帮助/.test(help.err), `${help.code} ${help.err.trim().split("\n")[0]}`);
     const bare = await runCli([name, "--help"]);
     check(`${name} --help 同样不给文案`, bare.code === 2 && /没有这个命令的帮助/.test(bare.err), `${bare.code} ${bare.err.trim().split("\n")[0]}`);
-  }
-  {
-    const res = await runCli(["boot", "--json", "--config", path.join(tmp, "boot-missing.json")]);
-    check("internal boot 可执行（缺配置也不报 unknown）", res.code === 0 && !/unknown command/.test(res.err), `${res.code} ${res.err.trim().split("\n")[0]}`);
-    check("boot 首行 stderr 标明 internal", /（internal：给 systemd 用，日常请用 pi-hub start）/.test(res.err.split("\n")[0]), res.err.split("\n")[0]);
   }
   {
     const holder = await occupy();

@@ -58,7 +58,7 @@ pi-hub status                  # 地址变 https://… ，并多一行 TLS 指�
 
 ## 快速开始
 
-对外命令就这 10 条（`-h` 只列它们；`serve` / `boot` 是给 systemd 用的内部命令，见「维护者」）；
+对外命令就这 10 条（`-h` 只列它们；`serve` 是给 systemd 用的内部命令，见「维护者」）；
 **不加参数 = `status`**（不会再一上来就抢端口起服务）。
 
 | 命令 | 干什么 |
@@ -227,12 +227,10 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 | 启动环境（PATH/HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/UPLOAD_DIR） | systemd（EnvironmentFile） | `~/.config/pi-hub/hub.env`（0600，`install` 写）+ 单元里 `EnvironmentFile=-%h/.config/pi-hub/hub.env`；旧的 `environment.d`/drop-in 不强删 |
 | 日志 | systemd（journald） | stdout/stderr 由 journald 收；detach 模式仍用 `hub.log` |
 | 启动顺序 | systemd | `After=network-online.target`、`Wants=network-online.target` |
-| 开机拉起会话 | systemd timer → CLI | `pi-hub-boot.timer`（`OnBootSec=90s`）→ `pi-hub-boot.service`（oneshot，`ExecStart=<abs> boot --tick boot --wait-ready 60s --desktop-grace 5m`）；**只在 `boot-sessions.json` 存在时安装** |
-| 预约拉起会话（`at` / `every`） | systemd timer → CLI | `pi-hub-boot-schedule.timer`（`OnCalendar=*:0/5`、`Persistent=true`）→ `pi-hub-boot-schedule.service`（oneshot，`ExecStart=<abs> boot --tick schedule --wait-ready 60s`，**不带 `--desktop-grace`**：预约优先）；精度 **±5 分钟**；同一份 `boot-state.json` 去重 |
-| 人在桌面就不拉会话（防撞车） | CLI（`src/desktop-gate.mjs`） | `--desktop-grace 5m`：开机 5 min 内 `systemctl --user is-active graphical-session.target` 变 `active`（人进了图形桌面）⇒ 整批 `skip reason=desktop_present`，一条都不 spawn；headless 开机则等到 boot+5m 再放行。删掉该参数 = 关闸门 |
 | 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
+
+> 开机/预约拉起会话（原 `pi-hub-boot*.timer/service` + 桌面闸门 + 配额）已于 2026-12-18 切流迁至 **pi-taskboard**；hub 侧不再安装这类 timer，详见「维护者 → 历史变迁」。
 | 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 默认开（`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` 可关） |
-| 会话白名单判定 | hub 进程 | `src/boot.mjs` 的逻辑不动；systemd 只负责定时与重放 |
 
 ### `pi-hub install` 干什么
 
@@ -241,7 +239,6 @@ pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-r
 pi-hub install --dry-run          # 只把 3~4 个文件的完整内容打出来，不执行任何 systemctl（--print 同义）
 pi-hub install --host 0.0.0.0 --port 6768 --max-live 5
 pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--totp --verify <code> 验证）
-pi-hub install --boot             # 允许装两对 boot timer（默认只在 boot-sessions.json 存在时装）
 pi-hub install --front            # blue/green 前门：装 front + @.service + watchdog，不装单实例 unit
 pi-hub install --front --front-port 6768 --blue-port 6770 --green-port 6771 --dry-run   # 先看要写什么
 ```
@@ -253,9 +250,6 @@ pi-hub install --front --front-port 6768 --blue-port 6770 --green-port 6771 --dr
 - `~/.config/pi-hub/settings.json`（0600）—— 用户级设置 + **部署配置**（`maxLive` / `extraSessionDirs` /
   `updateCommand` / `allowSelfUpdate`）；`install` 会把 hub.env 里的后三项迁进来（已有值不覆盖），
   其余未知键原样保留；
-- 可选 `~/.config/systemd/user/pi-hub-boot.service` + `pi-hub-boot.timer` —— 开机拉起白名单里的**默认**条目；
-- 可选 `~/.config/systemd/user/pi-hub-boot-schedule.service` + `pi-hub-boot-schedule.timer` —— 每 5 分钟判一次
-  **预约**条目（`at`/`every`），关机跨过窗口后开机补跑一次。
 
 `--front`（blue/green 热更新）额外写：`pi-hub-front.service`（6768 上的 TCP 泵）、`pi-hub@.service`（blue/green
 共用的模板单元）、`pi-hub-watchdog.service` + `.timer`（60s 探活），以及
@@ -278,7 +272,7 @@ sudo loginctl enable-linger $USER   # 人工步骤：install 只提示，不代�
 ### `pi-hub uninstall`
 
 ```bash
-pi-hub uninstall            # disable --now 两个单元（存在才做）→ 删单元 → daemon-reload
+pi-hub uninstall            # disable --now pi-hub.service（存在才做）→ 删单元 → daemon-reload
 pi-hub uninstall --purge    # 额外删 ~/.config/pi-hub/hub.env 与 update-cache.json
 pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 pi-hub-front.service / pi-hub@.service /
                             # pi-hub-watchdog.service|.timer 与 ~/.pi-hub/bluegreen/（删前报 ACTIVE 当前色）
@@ -302,92 +296,30 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
 它会临时建一个 `pi-hub-smoke-<pid>-<rand>` 用户单元 + 临时 `PI_HUB_CONFIG_DIR` + 随机端口，跑完在 `trap` 里删掉；
 **不碰你的 `pi-hub` 单元与 `~/.config/pi-hub`**。不加开关时只打用法 / 打 `SKIP`（CI 不跑真 systemd）。
 
-## 维护者：内部命令（`serve` / `boot`）
+## 维护者：内部命令（`serve`）
 
-这两条接受、能跑，但**不出现在 `-h` 里、也没有 `--help` 文案**（被用户敲到时会照常执行，只在 stderr 前加一行
+这条接受、能跑，但**不出现在 `-h` 里、也没有 `--help` 文案**（被用户敲到时会照常执行，只在 stderr 前加一行
 `（internal：给 systemd 用，日常请用 pi-hub start）`）：
 
 | 命令 | 谁用 | 说明 |
 |---|---|---|
 | `serve` | `pi-hub.service` 的 `ExecStart`、`start/restart` 的 detach 分支、`web` 的后台拉起 | 前台跑 hub。**不是**兼容别名，是真身 |
-| `boot` | `pi-hub-boot.service` / `pi-hub-boot-schedule.service` 的 `ExecStart` | 按白名单拉起会话（判定在 `src/boot.mjs`；只 spawn + `boot:true`，不再发 prompt，首轮由 pi-auto boot-brief 从 `.pi/boot/INBOX.md`/pointers 注入）；`--tick boot` 只跑无时间字段条目（`--desktop-grace 5m` 走 `src/desktop-gate.mjs` 的人工在场闸门），`--tick schedule` 只跑 `at`/`every` 预约条目（不过闸门），缺省 `--tick all` 都跑 |
 
-### 开机注入：`boot:true` + pi-auto boot-brief（单通道）
+### 历史变迁：boot 调度已迁至 pi-taskboard（B4 收尾）
 
-`pi-hub boot` 只做两件事：**spawn 会话 + 带 boot 位**（`POST /v1/sessions {boot:true}` ⇒ 子进程
-`PI_HUB_BOOT=1`）。开机/预约拉起后「早上做什么」由 pi-auto 的 boot-brief 从**项目自己维护**的
-`.pi/boot/INBOX.md` / `.pi/boot/pointers` 注入（`PI_HUB_BOOT=1` + `session_start(startup)` 触发）。
-
-- **`prompt` 字段 deprecated**：`boot-sessions.json` 里写了 `prompt` 不报错、不保留（归一化后 `prompt:null`；也不校验类型——任何非 `null` 值一律 warn + 丢弃），
-  只在判定前打一行 `BOOT warn prompt_deprecated cwd=…`（`--json` 时走 **stderr**，stdout 仍是一个纯 JSON；
-  JSON 的 `warnings` 字段带同份内容），hub **绝不**再 `POST /v1/sessions/:id/prompt`（避免与 boot-brief 双投撞 409）。
-- 定时续做需要任务正文时，由触发源产出：写 handoff brief，或写进项目 `.pi/boot/INBOX.md`；hub 配置不再自造长 prompt。
-- 日志一行一条：`BOOT ok id=<id> cwd=<real> boot=1` / `BOOT skip cwd=<real> reason=<reason>` /
-  `BOOT dry-run cwd=<real>`（不再有 `prompt=sent|none` / `would_prompt=`）。
-- **过期 `at` 清理建议**：一次性 `at` 条目跑过之后不会自动删除；请在跑完后把该条的 `at` 改成下个时间（或删掉该条），
-  否则超过 23 h 后每个 5 min tick 都会打一行 `skip reason=expired_at` 噪音；项目侧 `.pi/boot/INBOX.md` 被 boot-brief 认领后由项目/插件侧回收。
-
-### 预约启动：`boot-sessions.json` 的 `at` / `every` / `windowMinutes`
-
-`~/.config/pi-hub/boot-sessions.json` 每条可选三个字段（都不写 = 老语义：每次 timer 触发都判定）：
-
-| 字段 | 类型 | 语义 |
-|---|---|---|
-| `at` | `YYYY-MM-DDTHH:MM`（本地时区，无秒） | **一次性**：只在 `[at, at+windowMinutes)` 内允许跑；过了窗口但 `now-at <= 23h` 仍**补跑一次**（关机补偿），超过 23h ⇒ `skip reason=expired_at` |
-| `every` | 5 段 cron（分 时 日 月 周，本地时区） | **周期**：当前分钟命中且距上次成功 `> windowMinutes` 才跑 |
-| `windowMinutes` | 整数 1-120，默认 10 | 精度窗口 + 去重窗口（同一窗口内 timer 第二次触发不重复拉起） |
-
-```json
-{
-  "version": 1,
-  "sessions": [
-    { "cwd": "/home/me/proj-a", "at": "2026-12-12T09:00", "windowMinutes": 10 },
-    { "cwd": "/home/me/proj-b", "every": "0 9 * * 1-5" }
-  ]
-}
-```
-
-- **精度 ±5 分钟**：`pi-hub-boot-schedule.timer` 是 `OnCalendar=*:0/5`，`at` 的落点误差 ≤ 5 min（不是秒级守护，
-  本仓只做判定不做守护）。
-- **去重**：`~/.config/pi-hub/boot-state.json`（v2：`{"version":2,"runs":{"<realpath(项目根)>|<tick>":"<ISO8601>"},"days":{"<YYYY-MM-DD>":{"<realpath>":{"kickoffs":N}}}}`），
-  只在真拉起成功后写；`at` 与 `every` 共用 `runs` 这张表，所以同一窗口内不会重复 `openSession`。
-  v1（只有 `runs`）仍可读 —— 升级不丢去重时间。`days` 只留最近 7 天。
-- **只拉起新会话**：已在跑的会话一律 `skip reason=live`，预约到点也**不会**向它发消息（续轮归 pi-auto 的
-  `auto_switch`/handoff-watch）；新会话也只 spawn + boot 位，首轮由 boot-brief 从 `.pi/boot/` 注入（见上节）。
-- `at` 与 `every` 同时写、`windowMinutes` 越界、`at`/cron 格式坏 ⇒ 配置错误，`pi-hub boot` 退出 2。
-- 手工验证：`pi-hub boot --dry-run --json --tick schedule`（不写状态、不 spawn）。
-- **不活跃工作区**：`POST /v1/workspaces/inactive {path,inactive}` 可把工作区标记为不活跃（持久化在 `~/.config/pi-hub/workspaces-inactive.json`，`GET /v1/workspaces` 每行多一个 `inactive` 布尔）；标为不活跃时会停掉该工作区 live 会话（只 stop 不删文件），`pi-hub boot` 对其 `skip reason=inactive`。
-
-### 统计与配额：`limits` / `quota`（今日累计 kickoff 与今日成本）
-
-`boot-state.json` 的 `days` 就是「今天这个项目被拉了第几次」。两个维度可以各自设上限，**都不配 = 不限（老行为）**：
-
-| 字段 | 位置 | 语义 |
-|---|---|---|
-| `kickoffsPerDay` | 根 `limits`（全局默认）/ 条目 `quota`（按项目覆盖） | 该 cwd **今日累计 `BOOT ok` 次数**上限（≥1 的整数）。到了就 `skip reason=quota_kickoffs` |
-| `costPerDayUsd` | 同上 | 该 cwd **今日会话累计成本**上限（USD，正数）。到线 `skip reason=quota_cost` |
-
-```json
-{
-  "version": 1,
-  "limits": { "kickoffsPerDay": 5 },
-  "sessions": [
-    { "cwd": "/home/me/proj-a" },
-    { "cwd": "/home/me/proj-b", "quota": { "kickoffsPerDay": 2, "costPerDayUsd": 1.5 } }
-  ]
-}
-```
-
-- 判定顺序：`at/every` → `disabled` → `missing_dir` → **`live`** → `expired` → **配额** → `too_many_live`。
-  已经 live 的会话报 `live`（它本来就在跑，配额不该改写这个事实）；本项目自己的硬上限比全局排队先报。
-- **成本是实测、不是自己记账**：每次判定时扫「今天动过的、本项目会话文件」的 `message.usage.cost.total`
-  （`src/boot-cost.mjs`），跨天按**本地零点**切。只对配了 `costPerDayUsd` 的条目扫盘。
-- **量不到不拦**：某个项目今天没有可读的成本读数时按「未知」处理（不拦），journal 里有
-  `BOOT warn cost_read_failed`。`--dry-run` 不写日计数、不 spawn。
-- 对账：journal 每次配额拒绝都打一行 `BOOT quota cwd=… reason=… kickoffs=3/5 cost=$1.230/$1.50`；
-  `--json` 里 `quota.{date,kickoffsToday,costTodayUsd,scanned}` 是同一份读数。
-- 想立刻解封（比如今天就是要多拉）：把该条 `enabled:false` 改回来之前，先删掉 `boot-state.json` 里
-  `days` 下今天那一行，或临时调大上限 —— 判定只看状态文件与配置，不认「人工放行」参数。
+- **2026-12-18 切流**：开机/预约拉起会话、桌面闸门、`boot-sessions.json` 的 `at`/`every` 判定与
+  kickoff/成本配额全部由 **pi-taskboard** 接管（`taskboard-boot*.{service,timer}` 为生产单元）；
+  hub 侧的 `pi-hub boot` CLI、`src/boot.mjs`、`src/desktop-gate.mjs`、4 个 `pi-hub-boot*.in` 模板、`install --boot`
+  与旧 `pi-hub-boot*.{service,timer}` 已从本仓退役。
+- **仍保留的接口（插件启动器依赖）**：`POST /v1/sessions {boot:true}` 只在 spawn 时给子进程 env 加
+  `PI_HUB_BOOT=1`（不落会话文件、不进 `admin.json` 恢复路径、不 echo 到 `snapshot()`），以及
+  `GET /v1/usage` 只读用量读数（成本实测函数并入 `src/usage.mjs`）。
+- **首轮注入**仍由 pi-auto 的 boot-brief 从项目自己维护的 `.pi/boot/INBOX.md` / `.pi/boot/pointers` 做
+  （`PI_HUB_BOOT=1` + `session_start(startup)` 触发）；hub 不再自造长 prompt。
+- `boot-sessions.json` / `boot-state.json` 属插件侧配置与状态：`pi-hub uninstall`（含 `--purge`）一律保留它们。
+- **不活跃工作区**仍由 hub 提供：`POST /v1/workspaces/inactive {path,inactive}` 持久化标记
+  （`~/.config/pi-hub/workspaces-inactive.json`，0600 原子写），`GET /v1/workspaces` 每行多一个 `inactive` 布尔；
+  标为不活跃时会停掉该工作区 live 会话（只 stop 不删文件），插件侧调度器据此跳过该工作区。
 
 模板在 `systemd/*.in`（含 `__NODE__ __ENTRY__ __HOME__` 占位，由 `install` 渲染）；`systemd/pi-hub.service`
 保留为「人肉复制版」：不想用 `install` 就

@@ -7,7 +7,7 @@
 // 命令面（PLAN §2 契约 A）：对外 10 条 status / start / restart / stop / web / token / update /
 // install / uninstall + -h/-v。旧名（auth / pair / pair-code / devices / doctor / listen / settings /
 // sessions / web-sessions / totp / tutorial / changelog / web-login / server / service）已全部并入
-// 这几条，帮助里不再出现它们；internal 的 serve / boot 只在 README「维护者」段说明。
+// 这几条，帮助里不再出现它们；internal 的 serve 只在 README「维护者」段说明。
 
 /** 通用帮助（`pi-hub -h` / `pi-hub --help`）。顺序与 bin 的命令表一致。 */
 const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 HTTP + SSE hub
@@ -178,7 +178,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   "install": `pi-hub install — 安装/更新开机服务与部署配置（systemd 用户单元 + hub.env）
 
 用法: pi-hub install [--dry-run | --print] [--host H] [--port N] [--max-live N|reset]
-                     [--totp [--force] [--verify <code>]] [--boot] [--restart]
+                     [--totp [--force] [--verify <code>]] [--restart]
                      [--tls-init [--force] | --tls-cert PEM --tls-key PEM | --tls-off]
                      [--front [--front-port N] [--blue-port N] [--green-port N]]
 
@@ -190,7 +190,6 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
   --totp                生成 TOTP secret 并写进 hub.env（二因子，RFC 6238）；
                         hub.env 已有 secret 时不覆盖（--force 才轮换，旧验证器条目随即失效）；
                         --totp --verify <code> 用现有 PI_HUB_TOTP_SECRET 校验一次
-  --boot                额外装开机拉起会话的 timer（仅当 boot-sessions.json 存在）
   --tls-init            生成自签证书（EC P-256，SAN 含本机所有 IP 与主机名）到 ~/.config/pi-hub/tls/，
                         并把 PI_HUB_TLS_CERT/KEY 写进 hub.env → 重启后 hub 走 HTTPS；已存在不覆盖（--force 才重生）
   --tls-cert/--tls-key  用你自己的证书（例：Let's Encrypt DNS-01）；两必须同时给，路径写进 hub.env
@@ -216,7 +215,7 @@ pi-hub.service.d/*.conf。开机自启还需要一句（不替你做 sudo）：
 
 用法: pi-hub uninstall [--dry-run] [--purge]
 
-  默认      disable --now pi-hub.service（与 pi-hub-boot.timer，存在才做）→ 删单元 → daemon-reload
+  默认      disable --now pi-hub.service → 删单元 → daemon-reload
   --dry-run 只打印将要执行的动作，不执行任何 systemctl、不删文件
   --purge   额外删 hub.env 与 update-cache.json
             （token / devices.json / settings.json / boot-sessions.json 一律保留）
@@ -230,7 +229,7 @@ export function generalHelp(version) {
   return GENERAL.replace("__VERSION__", version);
 }
 
-/** 单命令帮助；未知命令（含 internal 的 serve/boot 与已删旧名）返回 null（调用方提示 -h 并退出 2）。 */
+/** 单命令帮助；未知命令（含 internal 的 serve 与已删旧名）返回 null（调用方提示 -h 并退出 2）。 */
 export function commandHelp(name) {
   return Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
 }

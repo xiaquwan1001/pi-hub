@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
- * `hubApi` 的超时参数（src/cli/shared.mjs）与 boot 建会话的不变量。
+ * `hubApi` 的超时参数（src/cli/shared.mjs）。
  *
  * 背景（2026-12-13 事故）：`POST /v1/sessions` 是同步的，hub 要真 spawn `pi --mode rpc` 并等
- * ready 才应答，实测 5–6 s。`hubApi` 缺省 5 s ⇒ 开机 5 条全部 `BOOT skip reason=open_failed`，
- * 而服务端会话其实已经建起来：`boot-state.json` 不记账，去重与 kickoff 配额全失效。
+ * ready 才应答，实测 5–6 s。`hubApi` 缺省 5 s ⇒ 慢应答被误判成失败（当时开机拉起整批
+ * `skip reason=open_failed`，而服务端会话其实已经建起来）。
  *
- * 三条判据：
+ * 两条判据：
  *  1. 慢应答在 `timeoutMs` 内必须拿到 201（**阳性**：放宽超时真能救回慢响应）；
- *  2. 同一慢应答在 `timeoutMs` 之外必须抛（**阴性控制**：证明超时不是恒不触发）；
- *  3. 静态不变量：`src/cli/boot.mjs` 的建会话调用必须显式传 `timeoutMs: BOOT_OPEN_TIMEOUT_MS`，
- *     且该常量 ≥ 30 s —— 否则改回缺省 5 s 这条测试变红，事故会复现。
+ *  2. 同一慢应答在 `timeoutMs` 之外必须抛（**阴性控制**：证明超时不是恒不触发）。
+ *
+ * B4（hub 瘦身）后 `src/cli/boot.mjs` 已退役，原先第 3 条「boot 建会话显式传 timeoutMs」的静态
+ * 不变量随调用方一起移除；调用方（插件侧启动器）仍应显式传放宽后的超时。
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -53,14 +54,6 @@ try {
   threw = err;
 }
 check("slow response beyond timeoutMs → throws", threw !== null, threw ? threw.name : "did not throw");
-
-// 3. 静态不变量：建会话必须带放宽的超时。
-const bootSrc = fs.readFileSync(new URL("../src/cli/boot.mjs", import.meta.url), "utf8");
-const call = bootSrc.slice(bootSrc.indexOf('"/v1/sessions"'));
-check('boot create-session call passes timeoutMs', call.includes("timeoutMs: BOOT_OPEN_TIMEOUT_MS"));
-const m = bootSrc.match(/const BOOT_OPEN_TIMEOUT_MS = ([\d_]+)/);
-const value = m ? Number(m[1].replaceAll("_", "")) : NaN;
-check("BOOT_OPEN_TIMEOUT_MS ≥ 30s", Number.isFinite(value) && value >= 30_000, String(value));
 
 server.close();
 fs.rmSync(dir, { recursive: true, force: true });

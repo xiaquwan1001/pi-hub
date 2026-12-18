@@ -2378,7 +2378,7 @@ export function createHubServer({
 
       // GET /v1/sessions?live=1  只回 registry 快照（maxLive>0 时 ≤ MAX_LIVE 行；0=不限，含 cwd/status）
       // 为什么单开一支：合并列表按 updatedAt 降序且只给 200 行窗口，live 但 idle 久的会话
-      // 会被挤出窗口，`pi-hub boot` 靠它判「这个 cwd 已经有活会话」就不可靠。
+      // 会被挤出窗口；插件侧调度器靠它判「这个 cwd 已经有活会话」就不可靠。
       if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
         const inactiveIds = readSessionInactiveIds();
         const live = registry.list().map((row) => {
@@ -2587,7 +2587,7 @@ export function createHubServer({
           if (file) entry = { id: resumeId, cwd: null, name: null, file };
         }
         const id = resumeId ?? randomUUID();
-        // `boot` 只从 spawn 时刻透传（`pi-hub boot` 用）：注册成子进程 env 的 `PI_HUB_BOOT=1`，
+        // `boot` 只从 spawn 时刻透传（插件侧启动器用）：注册成子进程 env 的 `PI_HUB_BOOT=1`，
         // 给会话内插件一个「这次是开机拉起」的判据。只认布尔 true（`"1"`/`1` 当 false，不新增错误码）；
         // 不落会话文件、不进 admin 恢复路径。attach（桌面持有会话）不 spawn ⇒ echo 会回 false。
         const wantBoot = body.boot === true;
@@ -2599,7 +2599,7 @@ export function createHubServer({
           sessionFile: entry?.file ?? null,
           boot: wantBoot,
         });
-        // 回显的是「真生效了吗」：老客户端不发/不看不受影响，新 CLI 靠它区分
+        // 回显的是「真生效了吗」：不发/不看该字段的客户端不受影响，插件侧启动器靠它区分
         // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
         // 新会话广播（resume 已知会话不重复发「新增」）：其它客户端的抽屉靠它即时看到新行。
         // 新会话还没有落盘（首轮未写）或刚落盘不到 3 s：让扫描下次真读盘，别的客户端刷新才看得见。

@@ -18,29 +18,13 @@ import { UNIT as DEFAULT_UNIT_NAME, run as defaultRun } from "./cli-control.mjs"
 /**
  * 单元基本名：默认 `pi-hub`（与 `src/cli-control.mjs` 的 `UNIT` 同源）。
  * `install`/`uninstall --unit <name>` 会给别的名字（冒烟脚本用临时名字，避免撞用户单元）。
- * 文件名一律 `<unit>.service` / `<unit>-boot.service` / `<unit>-boot.timer`。
+ * 文件名一律 `<unit>.service`（boot 调度单元已迁至 pi-taskboard，hub 侧不再安装）。
  */
 export { DEFAULT_UNIT_NAME };
 export const SERVICE_NAME = `${DEFAULT_UNIT_NAME}.service`;
-export const BOOT_SERVICE_NAME = `${DEFAULT_UNIT_NAME}-boot.service`;
-export const BOOT_TIMER_NAME = `${DEFAULT_UNIT_NAME}-boot.timer`;
-export const BOOT_SCHEDULE_SERVICE_NAME = `${DEFAULT_UNIT_NAME}-boot-schedule.service`;
-export const BOOT_SCHEDULE_TIMER_NAME = `${DEFAULT_UNIT_NAME}-boot-schedule.timer`;
 
 export function serviceNameOf(unitName = DEFAULT_UNIT_NAME) {
   return `${unitName}.service`;
-}
-export function bootServiceNameOf(unitName = DEFAULT_UNIT_NAME) {
-  return `${unitName}-boot.service`;
-}
-export function bootTimerNameOf(unitName = DEFAULT_UNIT_NAME) {
-  return `${unitName}-boot.timer`;
-}
-export function bootScheduleServiceNameOf(unitName = DEFAULT_UNIT_NAME) {
-  return `${unitName}-boot-schedule.service`;
-}
-export function bootScheduleTimerNameOf(unitName = DEFAULT_UNIT_NAME) {
-  return `${unitName}-boot-schedule.timer`;
 }
 
 export const HUB_ENV_NAME = "hub.env";
@@ -58,7 +42,7 @@ export function readTemplate(name, { fsImpl = fs } = {}) {
 /**
  * 模板 → unit 正文：`__NODE__`/`__ENTRY__`/`__HOME__` 换成本机绝对路径。
  * 三处占位必须全部替换掉：漏一个就等于把占位符交给 systemd（ExecStart 直接启动失败）。
- * 模板里的单元交叉引用（boot 单元的 `Requires=`/`After=`、timer 的 `Unit=`）跟着 `unitName` 走：
+ * 模板里的单元交叉引用（`Requires=`/`After=`/`Unit=`）跟着 `unitName` 走：
  * 模板不改成占位符（它是产品名 `pi-hub` 写成的），非默认名字时做一次前缀替换。
  */
 export function renderUnit(template, { node, entry, home, configDir, unitName = DEFAULT_UNIT_NAME }) {
@@ -77,9 +61,6 @@ export function renderUnit(template, { node, entry, home, configDir, unitName = 
   if (unitName !== DEFAULT_UNIT_NAME) {
     // 在替换占位符**之前**改模板里的单元引用（`Requires=`/`After=`/`Unit=`）：
     // 之后做的话，`__ENTRY__` 换进来的 `.../bin/pi-hub.mjs` 会被当成 `pi-hub.` 前缀一起改掉（ExecStart 直接挂）。
-    // 先换长名字（`pi-hub-boot-schedule.` / `pi-hub-boot.`），否则 `pi-hub-boot.`/`pi-hub.` 会把前缀吃掉。
-    out = out.split(`${DEFAULT_UNIT_NAME}-boot-schedule.`).join(`${unitName}-boot-schedule.`);
-    out = out.split(`${DEFAULT_UNIT_NAME}-boot.`).join(`${unitName}-boot.`);
     out = out.split(`${DEFAULT_UNIT_NAME}.`).join(`${unitName}.`);
   }
   for (const [placeholder, value] of Object.entries(values)) out = out.split(placeholder).join(value);
@@ -189,47 +170,15 @@ export function readHubEnvValue(content, key) {
 
 /**
  * 生成安装计划（不落盘、不调 systemctl）：
- *   { files: [{path,label,content,mode}], dir, bootInstalled, hubEnv }
- * `boot` 只有在调用方确认 `boot-sessions.json` 存在（`bootFileExists`）时才真的装 timer ——
- * 没有白名单的开机 timer 只会每次开机空跑一遍（PLAN §4.1「只在 boot-sessions.json 存在时安装」）。
+ *   { files: [{path,label,content,mode}], dir, hubEnv }
  */
-export function planInstall({ env = process.env, node, entry, home, bootFileExists = false, opts = {}, fsImpl = fs }) {
+export function planInstall({ env = process.env, node, entry, home, opts = {}, fsImpl = fs }) {
   const dir = opts.systemdDir ? path.resolve(opts.systemdDir) : unitDir(env);
   const unitName = opts.unitName ?? DEFAULT_UNIT_NAME;
   const files = [];
   const rendered = (name) =>
     renderUnit(readTemplate(name, { fsImpl }), { node, entry, home, configDir: opts.configDir, unitName });
   files.push({ label: serviceNameOf(unitName), path: path.join(dir, serviceNameOf(unitName)), content: rendered("pi-hub.service.in"), mode: 0o644 });
-  const bootInstalled = Boolean(opts.boot) && Boolean(bootFileExists);
-  if (bootInstalled) {
-    // 两对 unit（PLAN §3.4）：开机一次那对（原语义 + 桌面栅门）与每 5 分钟那对（预约条目，不过栅门）。
-    files.push(
-      {
-        label: bootServiceNameOf(unitName),
-        path: path.join(dir, bootServiceNameOf(unitName)),
-        content: rendered("pi-hub-boot.service.in"),
-        mode: 0o644,
-      },
-      {
-        label: bootTimerNameOf(unitName),
-        path: path.join(dir, bootTimerNameOf(unitName)),
-        content: rendered("pi-hub-boot.timer.in"),
-        mode: 0o644,
-      },
-      {
-        label: bootScheduleServiceNameOf(unitName),
-        path: path.join(dir, bootScheduleServiceNameOf(unitName)),
-        content: rendered("pi-hub-boot-schedule.service.in"),
-        mode: 0o644,
-      },
-      {
-        label: bootScheduleTimerNameOf(unitName),
-        path: path.join(dir, bootScheduleTimerNameOf(unitName)),
-        content: rendered("pi-hub-boot-schedule.timer.in"),
-        mode: 0o644,
-      },
-    );
-  }
   const hubEnv = hubEnvLines(opts.currentHubEnv ?? "", {
     host: opts.host,
     port: opts.port,
@@ -247,7 +196,7 @@ export function planInstall({ env = process.env, node, entry, home, bootFileExis
       path.join(home, ".cache", "pi-hub", "uploads"),
   });
   files.push({ label: HUB_ENV_NAME, path: hubEnvPath(opts.configDir), content: hubEnv, mode: 0o600 });
-  return { files, dir, bootInstalled, hubEnv };
+  return { files, dir, hubEnv };
 }
 
 /**
@@ -330,7 +279,7 @@ export async function lingerState({ runImpl = defaultRun, env = process.env, tim
  * 「装的时候到底发生了什么」——dry-run 打印这一份，真装时按同一顺序执行。
  * 顺序与 PLAN §4.2 的序列一致：daemon-reload → enable --now（已在跑只 enable）。
  */
-export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, bootInstalled = false, unitActive = false, restart = false } = {}) {
+export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, unitActive = false, restart = false } = {}) {
   const steps = [
     `写入 ${path.join(dir, serviceNameOf(unitName))}（0644）与 hub.env（0600）`,
     "systemctl --user daemon-reload",
@@ -339,31 +288,15 @@ export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, bootInstalled 
       : unitActive
         ? `systemctl --user enable ${serviceNameOf(unitName)}（已在跑：只设开机自启，不动进程）`
         : `systemctl --user enable --now ${serviceNameOf(unitName)}`,
+    "loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）",
   ];
-  if (bootInstalled) {
-    steps.push(
-      `写入 ${path.join(dir, bootServiceNameOf(unitName))} 与 ${path.join(dir, bootTimerNameOf(unitName))}（0644）`,
-      `写入 ${path.join(dir, bootScheduleServiceNameOf(unitName))} 与 ${path.join(dir, bootScheduleTimerNameOf(unitName))}（0644）`,
-    );
-    steps.push(
-      `systemctl --user enable --now ${bootTimerNameOf(unitName)}（开机 90s 后按白名单拉无时间字段的会话；--desktop-grace 5m：人已在桌面则跳过）`,
-      `systemctl --user enable --now ${bootScheduleTimerNameOf(unitName)}（每 5 分钟判一次 at/every 预约条目；不过桌面闸门，精度 <= 5 分钟）`,
-    );
-  }
-  steps.push("loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）");
   return steps;
 }
 
-/** uninstall 要删的单元（顺序 = disable 顺序：先服务，再两个开机/预约 timer）。 */
-export const UNIT_FILES = [SERVICE_NAME, BOOT_TIMER_NAME, BOOT_SERVICE_NAME, BOOT_SCHEDULE_TIMER_NAME, BOOT_SCHEDULE_SERVICE_NAME];
+/** uninstall 要删的单元。 */
+export const UNIT_FILES = [SERVICE_NAME];
 
 /** 同 `UNIT_FILES`，但单元基本名可注入（`uninstall --unit <name>`）。 */
 export function unitFilesOf(unitName = DEFAULT_UNIT_NAME) {
-  return [
-    serviceNameOf(unitName),
-    bootTimerNameOf(unitName),
-    bootServiceNameOf(unitName),
-    bootScheduleTimerNameOf(unitName),
-    bootScheduleServiceNameOf(unitName),
-  ];
+  return [serviceNameOf(unitName)];
 }

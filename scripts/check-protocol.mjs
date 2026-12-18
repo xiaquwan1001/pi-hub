@@ -315,10 +315,9 @@ const codeShaped = (v) => v.length >= 3 && !NOT_CODE_WORDS.has(v) && (v.includes
 /**
  * `code: "x"` 里**不是线上 HTTP 错误码**的本地告警/诊断值。只允许下面这几条，每条写理由；
  * 条目数由 `--selftest` 钉住（>6 红），防止白名单变成逃生门。
+ * B4：boot 调度迁走后原唯一白名单项已无来源，当前为空（保留机制给以后的本地诊断码）。
  */
-const NON_WIRE_CODES = new Map([
-  ["prompt_deprecated", "boot.mjs：parseBootConfig().warnings 的本地告警码（CLI `BOOT warn`，不是 HTTP 错误响应）"],
-]);
+const NON_WIRE_CODES = new Map([]);
 
 const ktFiles = (dir) =>
   fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kt")).map((f) => path.join(dir, f)) : [];

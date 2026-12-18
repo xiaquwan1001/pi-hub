@@ -5,6 +5,29 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## 未发布（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`）
+
+> 计划：套件根 `.pi/plans/boot-slim-b4/PLAN.md`。**不 bump `package.json` 版本**（发版另批）；
+> 本版未动生产 systemd/配置。背景：boot 调度已于 2026-12-18 切流到 pi-taskboard（B3）。
+
+- **删除（历史面，约 1,200 行）**：`src/boot.mjs`（770）、`src/cli/boot.mjs`（331）、`src/desktop-gate.mjs`（102），
+  以及 `bin/pi-hub.mjs` 的 `boot` internal 命令接线与 `--wait-ready`/`--desktop-grace` 值 flag。
+- **systemd 模板与安装面**：删 `systemd/pi-hub-boot{.service,.timer}.in` 与
+  `pi-hub-boot-schedule{.service,.timer}.in`（4 个 / 72 行）；`src/systemd-install.mjs` 去掉
+  `BOOT_*_NAME`/`boot*NameOf` 与 boot 单元渲染/安装步骤；`src/cli/install.mjs` 去掉 `--boot` 参数、
+  boot timer 的 enable/提示与 `BOOT_CONFIG_FILE` import；`src/help-text.mjs` 去掉 `--boot` 与 boot timer 文案。
+- **保留口径**：`POST /v1/sessions {boot:true}` 与 `PI_HUB_BOOT=1` 透传（插件启动器依赖）；
+  `src/boot-cost.mjs` 的 `costFromSessionFile`/`costTodayByCwd` 并入 `src/usage.mjs`（`GET /v1/usage` 不变，
+  `test/usage.mjs` 保持绿）；`uninstall` 的 `KEPT_FILES` 仍保留 `boot-sessions.json`。
+- **测试/脚本**：删 `test/{boot,boot-flag,boot-schedule,boot-quota,desktop-gate}.mjs`；
+  `test/{install,help-surface,workspace-inactive,hub-api-timeout}.mjs` 去掉已删面引用；
+  `scripts/systemd-smoke.sh` 清理行去掉 boot 单元；`scripts/check-protocol.mjs` 移掉
+  `NON_WIRE_CODES` 的本地告警码白名单项（机制保留为空表）。
+- **文档**：`README.md` boot 章节改为「历史变迁」段（含保留的 `boot:true` 接口与不活跃工作区说明）；
+  `docs/PROTOCOL.md` 的 `boot_config_invalid` 标 legacy。
+- **协议（pi-hub-protocol）**：`boot_config_invalid` 改 `status: "legacy"`（不删，避免 diff 门判 breaking），
+  `node bin/gen.mjs --write` 同步 web/android 生成物与两份 lock。
+
 ## v0.62.0 — 2026-12-18（automation-boundaries-r1 + boot 注入单通道收敛；协议包 1.10.0）
 
 > 计划与复核：套件根 `.pi/plans/automation-boundaries-r1/`（HUB-REPORT）与 `.pi/plans/boot-inbox-converge/`（REVIEW）。

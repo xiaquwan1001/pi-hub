@@ -27,12 +27,11 @@ const PUBLIC_COMMANDS = {
   uninstall: () => import("../src/cli/uninstall.mjs"),
 };
 /**
- * internal：给 systemd 用（`serve` 是 pi-hub.service 的 ExecStart，`boot` 是
- * pi-hub-boot.service 的 ExecStart）。照常可执行，但不进 `-h`、也不给 `--help <name>` 文案。
+ * internal：给 systemd 用（`serve` 是 pi-hub.service 的 ExecStart）。
+ * 照常可执行，但不进 `-h`、也不给 `--help <name>` 文案。
  */
 const INTERNAL_COMMANDS = {
   serve: () => import("../src/cli/serve.mjs"),
-  boot: () => import("../src/cli/boot.mjs"),
 };
 const INTERNAL_NOTICE = "（internal：给 systemd 用，日常请用 pi-hub start）";
 
@@ -46,8 +45,6 @@ const VALUE_FLAGS = new Set([
   "--deny",
   "--revoke",
   "--config",
-  "--wait-ready",
-  "--desktop-grace",
   "--max-live",
   "--tls-cert",
   "--tls-key",
@@ -95,7 +92,7 @@ const wantsVersion = argv.some((a) => a === "-v" || a === "--version");
 
 /**
  * `-h` / `--help` 必须在命令解析之前拦截：裸跑 = status，但 `pi-hub -h` 只是想看说明。
- * 单命令帮助只对外命令表给出；internal 命令（serve/boot）与已删旧名一律「没有这个命令的帮助」。
+ * 单命令帮助只对外命令表给出；internal 命令（serve）与已删旧名一律「没有这个命令的帮助」。
  */
 if (wantsHelp) {
   const { generalHelp, commandHelp } = await import("../src/help-text.mjs");
@@ -130,7 +127,7 @@ if (loader === null) failUnknown(name);
 /**
  * 对外命令的 `--port` 统一在这里校验（1..65535 的整数）：
  * 缺值（`status --port`）与 `--port abc` / `--port 99999` 都 exit 2，
- * 不让下游把 NaN/越界端口打成伪地址。internal 的 serve/boot 不走这一层（serve --port 0 有用）。
+ * 不让下游把 NaN/越界端口打成伪地址。internal 的 serve 不走这一层（serve --port 0 有用）。
  */
 function checkPort(raw) {
   const port = Number(raw);
