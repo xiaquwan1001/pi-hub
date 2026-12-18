@@ -3,10 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveListen } from "./listen.mjs";
+import { resolveConfigDir } from "./config-dir.mjs";
 import { CONNECTION } from "./protocol.mjs";
 
 export const HOME = os.homedir();
-export const CONFIG_DIR = process.env.PI_HUB_CONFIG_DIR || path.join(HOME, ".config", "pi-hub");
+export const CONFIG_DIR = resolveConfigDir(process.env);
 export const UPLOAD_DIR =
   process.env.PI_HUB_UPLOAD_DIR || path.join(HOME, ".cache", "pi-hub", "uploads");
 /**

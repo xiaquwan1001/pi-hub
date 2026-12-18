@@ -38,6 +38,18 @@ check("normalizeMaxLive 接受整数/0=不限/纯数字字符串", normalizeMaxL
 check("normalizeMaxLive 拒绝负数/小数/越界/非数字", [-1, 2.5, MAX_MAX_LIVE + 1, "abc", null, undefined, {}].every((v) => normalizeMaxLive(v) === null));
 check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE === 1_000_000);
 
+// 1b) configDir 唯一口径（2026-12-18 与 pi-hub-client#hubConfigDir 对齐）：
+//     PI_HUB_CONFIG_DIR trim > env.HOME trim > os.homedir，再拼 .config/pi-hub。
+{
+  const { resolveConfigDir } = await import("../src/config-dir.mjs");
+  const { defaultConfigDir: settingsConfigDir } = await import("../src/settings.mjs");
+  const { defaultConfigDir: listenConfigDir } = await import("../src/listen.mjs");
+  check("resolveConfigDir：显式值 trim 后优先", resolveConfigDir({ PI_HUB_CONFIG_DIR: "  /tmp/cfg-dir  ", HOME: "/home/x" }) === "/tmp/cfg-dir");
+  check("resolveConfigDir：显式空串/空白回落 env.HOME", resolveConfigDir({ PI_HUB_CONFIG_DIR: "   ", HOME: "  /home/x  " }) === path.join("/home/x", ".config", "pi-hub"));
+  check("resolveConfigDir：env.HOME 缺/空回落 os.homedir()", resolveConfigDir({}) === path.join(os.homedir(), ".config", "pi-hub") && resolveConfigDir({ HOME: "" }) === path.join(os.homedir(), ".config", "pi-hub"));
+  check("settings/listen 的 defaultConfigDir 同源", settingsConfigDir({ HOME: "/home/y" }) === path.join("/home/y", ".config", "pi-hub") && listenConfigDir() === resolveConfigDir(process.env));
+}
+
 // 2) 缺文件 = 这一层没值；env 生效；都没有 = 默认 0=不限
 {
   const dir = tmpDir();

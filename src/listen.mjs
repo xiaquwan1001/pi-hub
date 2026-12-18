@@ -2,8 +2,8 @@
 // 优先级：serve --host/--port > PI_HUB_HOST/PORT > listen.json > 交互询问 > 默认。
 // 纯函数 resolveListen 供测试；只有 writeListenFile/removeListenFile 碰磁盘。
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { resolveConfigDir } from "./config-dir.mjs";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 6768;
@@ -13,7 +13,7 @@ const SOURCE_ORDER = ["flag", "env", "file", "prompt", "default"];
 
 /** config.mjs 的 CONFIG_DIR 与本文件必须同源；这里单独算一份，避免循环 import。 */
 export function defaultConfigDir() {
-  return process.env.PI_HUB_CONFIG_DIR || path.join(os.homedir(), ".config", "pi-hub");
+  return resolveConfigDir(process.env);
 }
 
 export class ListenError extends Error {

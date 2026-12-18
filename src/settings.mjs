@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveConfigDir } from "./config-dir.mjs";
 
 export const SETTINGS_FILE_NAME = "settings.json";
 export const DEFAULT_MAX_LIVE = 0;
@@ -64,7 +65,7 @@ export function normalizeExtraSessionDirs(value, { home = os.homedir() } = {}) {
 }
 
 export function defaultConfigDir(env = process.env) {
-  return env.PI_HUB_CONFIG_DIR || path.join(os.homedir(), ".config", "pi-hub");
+  return resolveConfigDir(env);
 }
 
 export function settingsFile(configDir = defaultConfigDir()) {
