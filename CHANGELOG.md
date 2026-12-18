@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.66.0 — 2026-12-18（平台可移植性门/跨端夹具 + plugin 桥接对接 + UI confirm 超时兜底）
+
+> 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.64.0`；plugin 契约 pin `pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` / `pi-auto-unattended 6.1.1`；矩阵行 `| 1 | 0.66.0 | 0.64.0 | 0.54.0 |`。
+
+- **平台可移植性门（A2/A5/A6/A7/A8/A11–A15）**：新增 `check-web-model-layer.mjs`（模型层 19 文件 DOM-free + Node 无 DOM 导入）、`check-platform-boundary.mjs` + 两份白名单（server 20 文件 / android 20 文件，注释豁免/A5=A7 清单一致断言）、`check-behavior-intents.mjs`（B 级意图表 + 共享解析器 `scripts/lib/intent-table.mjs`：A11 声明定义/调用窗口、A12 入口基线、A14 渲染层同名禁定义存量归零、A15 不做登记）；跨端行为夹具 78 条（`.pi/plans/cross-platform/fixtures/intents/`）+ `parity-check.mjs` + `--lane parity`；A2 协议自足默认转绿（`../pi-hub-protocol`）；全部带 `--selftest` 阴性控制。
+- **plugin 桥接层对接**：依赖精确 pin 升到 `pi-mailbox 0.12.2→0.12.3`（透传 `pi-session-inject`/`pi-session-registry 0.1.0`）、`pi-session-integrity 0.10.1`、`pi-auto-unattended 6.1.1`；新增 `docs/PLUGIN-BRIDGE.md`（桥接真源/版本表/plugin 侧重构与废置影响/未决待对接项）；契约面零变化，契约门实跑全绿。
+- **UI confirm 超时二次兜底**：`src/pi-session.mjs` 在 `ui_request.timeout` 到期（TTL `timeout+5s`/15min）主动回 `extension_ui_response {id,cancelled:true}`，扩展未自带超时也不会永久挂起；新增 `test/ui-confirm-timeout.mjs`（12 断言 + 阴控）并接入 `gate.sh --fast` 与 CI；`PROTOCOL.md`/README 同步。
+- **模型层/夹具/文档同步**：`check-web-model-layer` 清单随 web 模型层抽离更新到 19 文件；`test/web-model/web-ui/web-live-status/web-parity-fixtures/web-render` 同步新纯模块路径；`check-subagent-panel` 断言与 i18n/R5 真源同步。
+- 回归：`bash scripts/gate.sh --fast` rc=0（FAIL=0 SKIP=0）；`check-compat` PASS=10；`gen.mjs --check`/`check-protocol --strict`/`check-i18n --web|--android --strict-zero` 全 PASS；`check-pack-install --selftest` PASS。
+
 ## v0.65.1 — 2026-12-18（空会话不再被当活跃/恢复，系统通知不算聊过）
 
 > 依赖 pin 不变：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.63.0`；矩阵行 `| 1 | 0.65.1 | 0.63.0 | 0.53.0 |`。
