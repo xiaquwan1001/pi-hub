@@ -5,7 +5,7 @@
 //   { "version": 1, "inactive": { "<normalizedPath>": "<ISO8601 markedAt>" } }
 //
 // 读坏一律降级成空表（不抛）：标记只是「用户把哪个工作区收起来了」的偏好，坏文件不能把
-// 工作区列表 / 插件侧调度整条链路挡死。路径归一化复用 workspaces.mjs 的 POSIX 折叠，
+// 工作区列表 / 插件侧调度整条链路别被挡死。路径归一化复用 workspaces.mjs 的 POSIX 折叠，
 // 所以 `/w/` 与 `/w` 是同一组（与 `/v1/workspaces` 的分组键同一把尺子）。
 import fs from "node:fs";
 import path from "node:path";

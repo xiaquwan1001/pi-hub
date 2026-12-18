@@ -229,8 +229,9 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 | 启动顺序 | systemd | `After=network-online.target`、`Wants=network-online.target` |
 | 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
 
-> 开机/预约拉起会话（原 `pi-hub-boot*.timer/service` + 桌面闸门 + 配额）已于 2026-12-18 切流迁至 **pi-taskboard**；hub 侧不再安装这类 timer，详见「维护者 → 历史变迁」。
 | 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 默认开（`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` 可关） |
+
+> 开机/预约拉起会话（原 `pi-hub-boot*.timer/service` + 桌面闸门 + 配额）已于 2026-12-18 切流迁至 **pi-taskboard**；hub 侧不再安装这类 timer，详见「维护者 → 历史变迁」。
 
 ### `pi-hub install` 干什么
 

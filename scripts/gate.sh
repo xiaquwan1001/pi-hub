@@ -214,6 +214,8 @@ case "$MODE" in
     run_step "sessions-query" 420 node "$HUB/test/sessions-query.mjs"
     # `GET /v1/usage` 薄用量读数（automation-boundaries-r1）：纯函数 + 临时 hub + 夹具，成本配额给插件调度器消费
     run_step "usage" 180 node "$HUB/test/usage.mjs"
+    # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线
+    run_step "boot-flag" 120 node "$HUB/test/boot-flag.mjs"
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest

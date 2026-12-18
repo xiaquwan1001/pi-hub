@@ -343,6 +343,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
   fs.writeFileSync(path.join(box.cfg, "devices.json"), '{"version":1,"devices":[]}\n', { mode: 0o600 });
   fs.writeFileSync(path.join(box.cfg, "settings.json"), "{}\n", { mode: 0o600 });
   fs.writeFileSync(path.join(box.cfg, "update-cache.json"), "{}\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "boot-sessions.json"), '{"version":1,"sessions":[]}\n', { mode: 0o600 });
 
   const beforeCalls = box.calls();
   const dry = await runCli(["uninstall", "--dry-run"], box.env);
@@ -356,14 +357,14 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("单元被删", !fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
   check("disable --now + daemon-reload 都跑了", box.calls().includes("systemctl --user disable --now pi-hub.service") && box.calls().slice(beforeCalls.length).includes("systemctl --user daemon-reload"));
   check("hub.env 默认保留", fs.existsSync(box.hubEnv));
-  check("token/devices/settings 保留", ["token", "devices.json", "settings.json"].every((f) => fs.existsSync(path.join(box.cfg, f))));
+  check("token/devices/settings/boot-sessions 保留", ["token", "devices.json", "settings.json", "boot-sessions.json"].every((f) => fs.existsSync(path.join(box.cfg, f))));
   check("报告里点名保留项", res.out.includes("保留") && res.out.includes("token") && res.out.includes("devices.json"));
 
   const purge = await runCli(["uninstall", "--purge"], box.env);
   check("uninstall --purge 退出 0", purge.code === 0, purge.all.trim().split("\n").pop());
   check("--purge 删 hub.env", !fs.existsSync(box.hubEnv));
   check("--purge 删 update-cache.json", !fs.existsSync(path.join(box.cfg, "update-cache.json")));
-  check("--purge 仍保留 token 与 settings", fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "settings.json")));
+  check("--purge 仍保留 token/settings/boot-sessions", ["token", "settings.json", "boot-sessions.json"].every((f) => fs.existsSync(path.join(box.cfg, f))));
 }
 
 // ---------- I. unit env → settings.json 迁移（r9） ----------
