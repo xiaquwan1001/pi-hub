@@ -13,6 +13,10 @@
 > 本版**只改 `test/cli-serve.mjs` 一处断言**（兼容 `不限` 与 `N live` 两种输出），**零产品逻辑/零运行时行为变更**；
 > npm 包 `files` 不含 `test/`，v0.60.0 已发布内容不受影响。v0.60.0 的 tag 与其红 run 保留为历史（tag 不移动）。
 
+- test/cli-serve.mjs 的 status 上限断言兼容两种输出：默认 0=不限（上限 不限（来源 default））与显式上限（上限 N live）。
+- 零产品逻辑变更：只改测试一处断言，src/ 与运行时行为一字未改（npm 包 files 不含 test/）。
+- docs/PROTOCOL-COMPAT.md 矩阵行服务端列同步为 0.60.1（协议包 1.9.0 / web 0.60.0 / android 0.49.0 不变）。
+
 ## v0.60.0 — 2026-12-18（dispatch-r15 + dispatch-r16：协议门/错误码补齐 + 上限口径不限 + 客户端 i18n/子代理视图配套；协议包 1.9.0）
 
 > 计划/复核：容器仓 `.pi/plans/dispatch-r15/`（四子仓总门 50 PASS / 0 FAIL / rc=0，独立复核 PASS-WITH-NOTES）与
