@@ -76,7 +76,7 @@ jobs:
           node test/cli-ask-guard.mjs
           node test/help-surface.mjs
           node test/update-cli.mjs
-          node test/desktop-gate.mjs
+          node test/boot-flag.mjs
           # 协议生成物漂移（G6）：web/安卓常量与夹具快照、两份 lock 必须与契约同步
           # 只在 Linux runner 跑：Windows checkout 会把文本转成 CRLF，逐字节比对会误报；
           # 单仓没有 android 目录时生成器诚实返回 77（SKIP），把它当通过（安卓仓自己的 CI 再跑全量）
