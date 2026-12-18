@@ -5,6 +5,17 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.65.1 — 2026-12-18（空会话不再被当活跃/恢复，系统通知不算聊过）
+
+> 依赖 pin 不变：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.63.0`；矩阵行 `| 1 | 0.65.1 | 0.63.0 | 0.53.0 |`。
+
+- **空会话不再进入重启快照/恢复**：`snapshotLiveSessions` 跳过无提问/无名字且未在生成的空会话；`planResume`
+  对旧快照里的空会话给 `reason=empty`（有标题或 `wasStreaming` 的会话仍恢复），避免 hub 重启把新建空会话
+  恢复成只有系统条的「活跃会话」。
+- **系统通知不算「聊过」**：`parseHead`/`readFilePreview` 跳过 `【pi:<source>…】` 开头的 user 消息（如
+  `【pi:restart:resume】`），空会话不会再被系统提示改判成非空或占用标题。
+- **回归探针**：新增 `test/empty-session.mjs`（含 2 类坏样本 `--selftest`）并接入 `scripts/gate.sh --fast`。
+
 ## v0.65.0 — 2026-12-18（web 工作区 cwd 文件系统联想 + 文件夹选择器）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.63.0`；矩阵行 `| 1 | 0.65.0 | 0.63.0 | 0.53.0 |`。
