@@ -28,6 +28,24 @@
 - **协议（pi-hub-protocol）**：`boot_config_invalid` 改 `status: "legacy"`（不删，避免 diff 门判 breaking），
   `node bin/gen.mjs --write` 同步 web/android 生成物与两份 lock。
 
+## v0.64.0 — 2026-12-18（解耦兼容门 + 发布形态门；双端 i18n 全量清零；X17/X18 交互统一；README/npm 元数据校订）
+
+> 计划：套件根 `.pi/plans/suite-decouple-ui-i18n-r1/`。依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.62.0`；
+> 安卓 `0.53.0`（versionCode 82）；矩阵行 `| 1 | 0.64.0 | 0.62.0 | 0.53.0 |`。
+
+- **单一兼容矩阵门 `scripts/check-compat.mjs`（C1..C10 + `--selftest`）**：一份门核完全部解耦错版面——契约 `protocolVersion`/sha ↔
+  `pi-hub-protocol` 包版本 ↔ web/android `protocol.lock.json` + 生成物 ↔ web `piHub.protocolVersion`/`serverMin ≤ server` ↔
+  server 依赖 pin 与 `PROTOCOL_VERSION`；坏样本逐类必红、仓库缺席 rc=77（SKIP 不算绿），已接 `gate.sh --fast` 与 CI。
+- **发布形态门 `scripts/check-pack-install.mjs`（R1..R3 + `--selftest`）**：`npm pack` 后在无兄弟仓、无 web 的临时目录安装——`/v1/health` 200、
+  静态面 404；`PI_HUB_WEB_ROOT=<web/dist>` 时静态面 200，证明旧单仓布局与内置 web 不再是发布必需。
+- **双端 i18n 收口（web 硬编码 778 → 0、android 923 → 0）**：`scripts/check-i18n.mjs` web 侧新增 `--strict-zero` 与两条阴控，
+  android 侧 `pi-hub-android/scripts/check-i18n.mjs --strict-zero` 同步；`web-i18n.mjs` 覆盖切语言即时生效/持久化/回退链/缺键告警，
+  `test/web-*` 中文断言改键化后全绿。
+- **双端交互统一与 SPEC（X17/X18）**：`docs/UI-INTENTS.md` 与 `.pi/plans/cross-platform/INTERACTION-SPEC.md` 增 X17（i18n 二期/locale 格式化）与 X18
+  （悬浮 pill 方向 / 过程中部，web 已同步安卓），`test/web-ui.mjs` / `web-render.mjs` / `web-model.mjs` / `web-subagent.mjs` 补断言与阴控。
+- **文档与 npm 元数据**：根/四子仓 README 与 8 份 docs 按四仓解耦重写（旧单仓路径、旧默认值、旧截图说明清零）；
+  `package.json` description/keywords 去「内置 web」并指向 GitHub homepage/bugs；npm `readme` 与仓库 README 同源。
+
 ## v0.63.2 — 2026-12-18（仅 CI 工作流修正 + CHANGELOG 条目补齐；零产品逻辑变更）
 
 > `v0.63.0`/`v0.63.1` tag 各有一次 CI/版本段校验失败，按「已发布 tag 不移动」保留为历史，改发 `0.63.2`。
