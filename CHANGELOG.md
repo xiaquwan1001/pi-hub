@@ -5,6 +5,18 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.65.0 — 2026-12-18（web 工作区 cwd 文件系统联想 + 文件夹选择器）
+
+> 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.63.0`；矩阵行 `| 1 | 0.65.0 | 0.63.0 | 0.53.0 |`。
+
+- **web 新建会话 cwd 联想扩到文件系统**（`pi-hub-web@0.63.0`）：输入路径按 `/v1/workspace?path=<dir>&list=1`
+  做一级目录前缀补全（同时混入已有工作区候选），新增「选择文件夹」逐级浏览选择器；服务端 `/v1/workspace`
+  契约零改动（新 web 只消费既有 `list=1` 形态）。
+- **回归探针**：`test/web-cwd-picker.mjs`（静态 + 真 Firefox + 真 server；前缀联想 / 已有工作区标记 / 点击补全 /
+  选择器进出/上一级/主目录/写回 / 页面无脚本错误），接入 `scripts/gate.sh --all`。
+- **发版版本文件**：`package.json` → `0.65.0`（`pi-hub-web` pin `0.63.0`）、`package-lock.json`、本 CHANGELOG、
+  `docs/PROTOCOL-COMPAT.md` 矩阵行；协议包 `pi-hub-protocol@1.11.0` 与 `PROTOCOL_VERSION=1` 不变。
+
 ## 未发布（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`）
 
 > 计划：套件根 `.pi/plans/boot-slim-b4/PLAN.md`。**不 bump `package.json` 版本**（发版另批）；
