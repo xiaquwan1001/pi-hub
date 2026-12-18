@@ -300,10 +300,24 @@ function expectedFromAuditTable(total, active) {
     const key = /data-i18n="([^"]+)"/.exec(m[1]);
     return m[2].trim() || (key ? ZH[key[1]] ?? "" : "");
   });
-  // dispatch-r12 U1：「回收槽位（标记不活跃）」追加在会话 ⋮ 菜单末尾（只对 live 会话可见/可用）
-  check("会话行菜单项顺序 = 重命名 / 复制为新分支 / 导出（HTML）/ 分享 / 删除 / 压缩上下文 / 回收槽位（标记不活跃）",
-    JSON.stringify(items) === JSON.stringify(["重命名", "复制为新分支", "导出（HTML）", "分享", "删除", "压缩上下文", "回收槽位（标记不活跃）"]),
+  // web-pin-menu-r1 U2：会话行 ⋮ 只管**列表级**操作（重命名 / 删除 / 回收槽位 / 多选 / 固定），
+  // 内容级动作（复制为新分支 / 导出分享 / 压缩上下文 / 压缩前历史）移到会话内入口。
+  check("会话行菜单项顺序 = 重命名 / 删除 / 回收槽位（标记不活跃）（btn-session-* 前缀项）",
+    JSON.stringify(items) === JSON.stringify(["重命名", "删除", "回收槽位（标记不活跃）"]),
     items.join(" / "));
+  check("会话行菜单不含内容级操作（复制为新分支/导出/分享/压缩上下文/压缩前历史）",
+    !block.includes('id="btn-session-fork"') && !block.includes('id="btn-session-export"') &&
+      !block.includes('id="btn-session-share"') && !block.includes('id="btn-session-compact"') &&
+      !block.includes('id="btn-open-entries"'));
+  check("会话行菜单保留列表级入口（多选 / 固定会话）",
+    block.includes('id="btn-select-sessions"') && block.includes('id="btn-pin-session"'));
+  const mainMenuStart = html.indexOf('id="menu"');
+  const mainMenu = html.slice(mainMenuStart, html.indexOf("</div>", mainMenuStart));
+  const actionsBar = html.slice(html.indexOf('id="session-actions"'), html.indexOf('id="conn-dot"'));
+  // 会话内入口承接内容级操作：顶栏 ⋯ = 复制为新分支 / 导出分享 / 压缩前历史；顶栏会话条 = 压缩上下文。
+  check("会话内入口承接内容级操作（#menu: 复制为新分支/导出分享/压缩前历史；#session-actions: 压缩上下文）",
+    mainMenu.includes('id="btn-session-fork"') && mainMenu.includes('id="btn-export"') &&
+      mainMenu.includes('id="btn-open-entries"') && actionsBar.includes('id="act-compact"'));
   check("会话行菜单不含全局项（检查更新/设置/退出登录）",
     !block.includes("检查更新") && !block.includes(">设置<") && !block.includes("退出登录"));
   check("会话行 ⋮ 走统一 openMenuAt 定位器", /function toggleSessionMenu\(anchor, id\)[\s\S]{0,400}openMenuAt\(menu, anchor\)/.test(app));

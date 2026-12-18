@@ -1041,13 +1041,14 @@ if (process.argv.includes("--selftest")) {
   );
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/导出分享/收起全部过程/删除/退出）", ["btn-rename", "btn-export", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("⋯ 菜单保留低频入口（重命名/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 5 个 button，多/少都红
-    // （WG 把全局项「检查更新 / 设置」搬去侧边栏 `#global-settings` 后从 7 减到 5）。
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 7 个 button，多/少都红
+    // （WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
+    // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7）。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 5 个按钮（多一个重复入口就红）", menuButtons === 5, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 7 个按钮（多一个重复入口就红）", menuButtons === 7, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -2095,11 +2096,21 @@ function wtChecks({ html, css, actions, messages }) {
   check("分叉/回滚只在这一轮有 user 消息时出现（安卓 canFork/rollbackEntryId 同口径）", messages.includes("fork.hidden = !tail.user;") && messages.includes("rewind.hidden = !tail.user;"));
   check("CSS 保留每轮操作条样式（.turn-actions）", /(?:^|\n)\.turn-actions\s*\{/.test(css) && /\.turn-actions button\s*\{/.test(css));
 
-  // ④ 能力没丢：抽屉会话行 ⋮ 仍有分叉/导出/分享，活菜单仍有分叉/回滚
+  // ④ 能力没丢（web-pin-menu-r1 U2）：内容级操作移到会话内入口（顶栏 ⋯ + 顶栏会话条），列表 ⋮ 只留列表级
+  const listMenuHtml = slice(html, '<div id="session-menu"');
   check(
-    "抽屉会话行 ⋮ 仍保留分叉/导出/分享（只是不在顶栏）",
-    ["btn-session-fork", "btn-session-export", "btn-session-share"].every((id) => html.includes(`id="${id}"`)) &&
-      ["btn-session-fork", "btn-session-export", "btn-session-share"].every((id) => actions.includes(`$("${id}").addEventListener`)),
+    "内容级操作在会话内入口（⋯：复制为新分支/导出分享/压缩前历史；会话条：压缩上下文）",
+    ["btn-session-fork", "btn-export", "btn-open-entries"].every((id) => menuHtml.includes(`id="${id}"`)) &&
+      ["btn-session-fork", "btn-export", "btn-open-entries"].every((id) => actions.includes(`$("${id}").addEventListener`)) &&
+      menuHtml.includes('data-i18n="sessionMenu.fork"') && menuHtml.includes('data-i18n="entries.title"') &&
+      barHtml.includes('id="act-compact"'),
+  );
+  check(
+    "列表 ⋮ 不再有内容级操作（只留重命名/删除/回收槽位/多选/固定）",
+    !["btn-session-fork", "btn-session-export", "btn-session-share", "btn-session-compact", "btn-open-entries"]
+      .some((id) => listMenuHtml.includes(`id="${id}"`)) &&
+      listMenuHtml.includes('id="btn-session-rename"') && listMenuHtml.includes('id="btn-session-delete"') &&
+      listMenuHtml.includes('id="btn-select-sessions"') && listMenuHtml.includes('id="btn-pin-session"'),
   );
   return results;
 }
@@ -2478,8 +2489,16 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "html",
-      needle: "抽屉会话行 ⋮ 仍保留分叉/导出/分享",
-      mutate: (text) => text.replace('      <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>\n', ""),
+      needle: "内容级操作在会话内入口",
+      mutate: (text) => text.replace('        <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>\n', ""),
+    },
+    {
+      field: "html",
+      needle: "列表 ⋮ 不再有内容级操作",
+      mutate: (text) => text.replace(
+        '<button id="btn-pin-session" type="button" data-i18n="pins.pinSession"></button>',
+        '<button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>\n      <button id="btn-pin-session" type="button" data-i18n="pins.pinSession"></button>',
+      ),
     },
   ];
   for (const control of controls) {
@@ -5684,6 +5703,8 @@ function wpinWiringChecks(src) {
   const region = regionOf;
   const groupMenu = region(h, '<div id="group-menu"', "</div>");
   const sessionMenu = region(h, '<div id="session-menu"', "</div>");
+  // web-pin-menu-r1 U2：「压缩前历史」入口从列表 ⋮ 移到顶栏 ⋯（会话内入口）。
+  const mainMenu = region(h, '<div id="menu"', "</div>");
   const entriesModal = region(h, '<section id="session-entries"', "</section>");
   // ① 状态与本地 prefs 键
   add(
@@ -5709,7 +5730,8 @@ function wpinWiringChecks(src) {
     "W-PIN 菜单入口：会话行「固定会话」+「压缩前历史」；工作区组头「固定工作区」",
     groupMenu.includes('id="btn-pin-workspace"') && groupMenu.includes('data-i18n="pins.pinWorkspace"') &&
       sessionMenu.includes('id="btn-pin-session"') && sessionMenu.includes('data-i18n="pins.pinSession"') &&
-      sessionMenu.includes('id="btn-open-entries"') && sessionMenu.includes('data-i18n="entries.title"') &&
+      mainMenu.includes('id="btn-open-entries"') && mainMenu.includes('data-i18n="entries.title"') &&
+      !sessionMenu.includes('id="btn-open-entries"') &&
       ZH["pins.pinWorkspace"] === "固定工作区" && ZH["pins.pinSession"] === "固定会话" && ZH["entries.title"] === "压缩前历史" &&
       dialogs.includes("textContent = pinSessionMenuLabel(") &&
       dialogs.includes("function syncGroupMenuPin()") &&
@@ -5738,7 +5760,7 @@ function wpinWiringChecks(src) {
       entriesView.includes("normalizeEntriesPage(payload)") &&
       entriesView.includes("mergeEntries(view, page)") &&
       entriesView.includes("entriesErrorText(err)") &&
-      actions.includes("openSessionEntries(id)") &&
+      actions.includes("openSessionEntries(state.sessionId)") &&
       actions.includes("bindEntriesView();"),
   );
   add(
@@ -6001,6 +6023,117 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W-PIN ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 30) web-pin-menu-r1 U1：web 抽屉「已固定」可见标记（对齐安卓 PushPin + ui.pinned） ----------
+// 口径（用户 2026-12-18 23:00 截图）：web 之前只在抽屉用 pinnedFirst 置顶，没有任何可见「已固定」标记；
+// 安卓已有 PushPin（工作区组头 13dp / 会话行 12dp，primary 色，contentDescription=ui.pinned=已固定）。
+// 判据：工作区组头行尾 / 会话行行尾各有 .pin-mark（内联 SVG），title + aria-label = pins.pinned；
+// 只加 flex:none 的标记不改排序/分组/状态槽位、不挤压标题（.session-body min-width:0 + .name ellipsis）。
+// 阴性控制（--selftest）：去掉任一处标记或把主色改掉 ⇒ 同一份断言必红。
+function pinMarkerChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const { drawer: dr, css: c, zh, en } = src;
+  const pinFn = dr.slice(dr.indexOf("function pinMark(kind)"), dr.indexOf("/** 会话行标题：", dr.indexOf("function pinMark(kind)")));
+  const bodyCss = (() => {
+    const at = c.search(/(?:^|\n)\.session-item \.session-body\s*\{/);
+    return at >= 0 ? c.slice(at, c.indexOf("}", at) + 1) : "";
+  })();
+  const nameCss = (() => {
+    const at = c.search(/(?:^|\n)\.session-item \.name\s*\{/);
+    return at >= 0 ? c.slice(at, c.indexOf("}", at) + 1) : "";
+  })();
+  const pinCss = (() => {
+    const at = c.search(/(?:^|\n)\.pin-mark\s*\{/);
+    return at >= 0 ? c.slice(at, c.indexOf("}", at) + 1) : "";
+  })();
+  add(
+    "U1 固定标记文案键 pins.pinned（zh 已固定 / en Pinned，两表一致）",
+    zh["pins.pinned"] === "已固定" && en["pins.pinned"] === "Pinned" &&
+      Object.keys(zh).length === Object.keys(en).length,
+    `zh=${zh["pins.pinned"]} en=${en["pins.pinned"]}`,
+  );
+  add(
+    "U1 pinMark 构造可访问图钉（role=img + title/aria-label=pins.pinned + 内联 SVG，不用 innerHTML）",
+    pinFn.includes('document.createElementNS("http://www.w3.org/2000/svg", "svg")') &&
+      pinFn.includes('wrap.setAttribute("role", "img")') &&
+      pinFn.includes('wrap.title = t("pins.pinned")') &&
+      pinFn.includes('wrap.setAttribute("aria-label", t("pins.pinned"))') &&
+      !pinFn.includes("innerHTML"),
+    pinFn.slice(0, 80),
+  );
+  add(
+    "U1 工作区组头行尾有图钉标记（pinnedWorkspaces 命中 ⇒ pinnedFirst 不变 + head.append(pinMark(group-pin)））",
+    dr.includes('const groupPinned = Boolean(group.path) && state.pinnedWorkspaces.includes(group.path);') &&
+      dr.includes('if (groupPinned) head.append(pinMark("group-pin"));') &&
+      dr.includes("if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);"),
+  );
+  add(
+    "U1 会话行行尾有图钉标记（pinnedSessions 命中 ⇒ rowMore.before(pinMark(row-pin))，排序 pinnedFirst 不变）",
+    dr.includes('if (state.pinnedSessions.includes(row.id)) rowMore.before(pinMark("row-pin"));') &&
+      dr.includes("item.append(body, rowMore);") &&
+      dr.includes("pinnedFirst(rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.pinnedSessions, (row) => row.id)"),
+  );
+  add(
+    "U1 标记样式（.pin-mark primary 色 flex:none；组头 13px / 行 12px；标题仍 min-width:0 + ellipsis 不挤压）",
+    /color:\s*var\(--accent\)/.test(pinCss) && /flex:\s*none/.test(pinCss) &&
+      /\.group-title \.pin-mark svg\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/.test(c) &&
+      /\.pin-mark svg\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/.test(c) &&
+      /min-width:\s*0/.test(bodyCss) &&
+      /text-overflow:\s*ellipsis/.test(nameCss) && /overflow:\s*hidden/.test(nameCss),
+    pinCss.replace(/\s+/g, " ").slice(0, 80),
+  );
+  return results;
+}
+const PINMARK_BASE = {
+  drawer: read("web/drawer.js"),
+  css,
+  zh: ZH,
+  en: EN_TABLE,
+};
+for (const result of pinMarkerChecks(PINMARK_BASE)) check(result.name, result.ok, result.detail);
+
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "工作区组头去掉固定标记",
+      needle: "U1 工作区组头行尾有图钉标记",
+      mutate: (src) => ({
+        ...src,
+        drawer: src.drawer.replace('    if (groupPinned) head.append(pinMark("group-pin"));\n', ""),
+      }),
+    },
+    {
+      label: "会话行去掉固定标记",
+      needle: "U1 会话行行尾有图钉标记",
+      mutate: (src) => ({
+        ...src,
+        drawer: src.drawer.replace('      if (state.pinnedSessions.includes(row.id)) rowMore.before(pinMark("row-pin"));\n', ""),
+      }),
+    },
+    {
+      label: "标记主色改成 neutral（--fg-dim）",
+      needle: "U1 标记样式",
+      mutate: (src) => ({
+        ...src,
+        css: src.css.replace(/(\.pin-mark \{[^}]*color:\s*)var\(--accent\)/, "$1var(--fg-dim)"),
+      }),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(PINMARK_BASE);
+    const applied = mutated.drawer !== PINMARK_BASE.drawer || mutated.css !== PINMARK_BASE.css;
+    const target = pinMarkerChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：U1 固定标记 ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

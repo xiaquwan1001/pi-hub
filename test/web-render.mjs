@@ -3465,6 +3465,30 @@ function u3RenderChecks(obs) {
       && wide?.collapsedDisplay?.head === "none" && wide?.collapsedDisplay?.rail !== "none",
     err(wide) || JSON.stringify(wide?.collapsedDisplay),
   );
+  // web-pin-menu-r1 U1：固定工作区/会话的行尾图钉（真 DOM 几何：13px/12px、primary 色、无障碍文案、
+  // 未固定不挂、固定行仍置顶、长标题 ellipsis 且不横溢）。
+  const pinRowA = wide?.pins?.rows?.find((r) => r.id === "u3-pin-a") ?? null;
+  const pinRowB = wide?.pins?.rows?.find((r) => r.id === "u3-pin-b") ?? null;
+  const pinRowC = wide?.pins?.rows?.find((r) => r.id === "u3-pin-c") ?? null;
+  const pinRows = wide?.pins?.rows ?? [];
+  add(
+    "U1 布局：固定工作区组头有图钉（13px primary / title·aria=已固定 / 仅固定组 1 个）",
+    wide?.pins?.groupPinCount === 1 &&
+      typeof wide?.pins?.groupPin?.width === "number" && wide.pins.groupPin.width >= 11 && wide.pins.groupPin.width <= 14.5 &&
+      String(wide?.pins?.groupPin?.color ?? "") === String(wide?.pins?.accentColor ?? "") &&
+      wide?.pins?.groupPin?.title === "已固定" && wide?.pins?.groupPin?.ariaLabel === "已固定",
+    err(wide) || JSON.stringify(wide?.pins?.groupPin),
+  );
+  add(
+    "U1 布局：固定会话行有图钉（12px primary / title·aria=已固定），未固定行不挂；固定行仍置顶、长标题 ellipsis 不横溢",
+    pinRowA?.hasPin === true && pinRowB?.hasPin === false && pinRowC?.hasPin === false &&
+      typeof pinRowA?.width === "number" && pinRowA.width >= 10 && pinRowA.width <= 13.5 &&
+      String(pinRowA?.color ?? "") === String(wide?.pins?.accentColor ?? "") &&
+      pinRowA?.title === "已固定" && pinRowA?.ariaLabel === "已固定" &&
+      pinRows[0]?.id === "u3-pin-a" && pinRowA?.nameEllipsis === true && pinRowA?.overflow === true &&
+      pinRows.every((r) => r.overflow === true),
+    err(wide) || JSON.stringify(wide?.pins),
+  );
   return results;
 }
 
@@ -3792,6 +3816,68 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     const unreadClass = unreadDot?.className ?? "";
     const unreadStyle = unreadDot ? getComputedStyle(unreadDot, "::before") : null;
     const unreadInfo = unreadStyle ? { background: unreadStyle.backgroundColor, animation: unreadStyle.animationName } : null;
+    // U1 固定标记（web-pin-menu-r1）：固定工作区 + 固定会话 ⇒ 组头 13px / 行 12px 图钉（primary 色，
+    // title/aria-label=已固定）；未固定的组/行不挂；长标题仍 ellipsis（不挤压、不横溢）。
+    const prevPinnedSessions = stateMod.state.pinnedSessions;
+    const prevPinnedWorkspaces = stateMod.state.pinnedWorkspaces;
+    const prevCollapsedGroups = stateMod.state.collapsedGroups;
+    const longTitle = "一个非常非常非常长的会话标题用来确认图钉不会把标题挤出省略号也不会撑破抽屉宽度";
+    stateMod.state.sessions = [
+      { id: "u3-pin-a", cwd: "/w/pin", name: longTitle, preview: "x", updatedAt: new Date(now).toISOString(), live: false, lastStatus: "done" },
+      { id: "u3-pin-b", cwd: "/w/pin", name: "普通行", preview: "y", updatedAt: new Date(now - 1000).toISOString(), live: false, lastStatus: "done" },
+      { id: "u3-pin-c", cwd: "/w/plain", name: "未固定工作区行", preview: "z", updatedAt: new Date(now - 2000).toISOString(), live: false, lastStatus: "done" },
+    ];
+    stateMod.state.pinnedSessions = ["u3-pin-a"];
+    stateMod.state.pinnedWorkspaces = ["/w/pin"];
+    stateMod.state.collapsedGroups = [];
+    drawerMod.renderDrawer();
+    await raf();
+    const accentProbe = document.createElement("span");
+    accentProbe.style.cssText = "position:absolute;visibility:hidden;color:var(--accent)";
+    document.body.append(accentProbe);
+    const accentColor = getComputedStyle(accentProbe).color;
+    accentProbe.remove();
+    const groupHeads = [...document.querySelectorAll("#session-list .group-title")];
+    const pinnedHeads = groupHeads.filter((h) => h.querySelector(".pin-mark"));
+    const groupPinEl = pinnedHeads[0]?.querySelector(".pin-mark") ?? null;
+    const groupPinSvg = groupPinEl?.querySelector("svg") ?? null;
+    const groupPinRect = groupPinSvg ? groupPinSvg.getBoundingClientRect() : null;
+    const rowEls = [...document.querySelectorAll("#session-list .session-item")];
+    const pinRows = rowEls.map((it) => {
+      const pin = it.querySelector(".pin-mark");
+      const svg = pin?.querySelector("svg") ?? null;
+      const r = svg ? svg.getBoundingClientRect() : null;
+      const name = it.querySelector(".name");
+      const style = name ? getComputedStyle(name) : null;
+      return {
+        id: it.dataset.id,
+        hasPin: Boolean(pin),
+        title: pin?.getAttribute("title") ?? "",
+        ariaLabel: pin?.getAttribute("aria-label") ?? "",
+        color: pin ? getComputedStyle(pin).color : "",
+        width: r ? Math.round(r.width * 10) / 10 : null,
+        nameEllipsis: Boolean(name) && name.scrollWidth > name.clientWidth &&
+          style?.textOverflow === "ellipsis" && style?.overflow === "hidden",
+        overflow: it.getBoundingClientRect().right <= (drawer?.getBoundingClientRect().right ?? window.innerWidth) + 1,
+      };
+    });
+    const pins = {
+      accentColor,
+      groupHeads: groupHeads.length,
+      groupPinCount: pinnedHeads.length,
+      groupPin: groupPinEl
+        ? {
+            title: groupPinEl.getAttribute("title"),
+            ariaLabel: groupPinEl.getAttribute("aria-label"),
+            color: getComputedStyle(groupPinEl).color,
+            width: groupPinRect ? Math.round(groupPinRect.width * 10) / 10 : null,
+          }
+        : null,
+      rows: pinRows,
+    };
+    stateMod.state.pinnedSessions = prevPinnedSessions;
+    stateMod.state.pinnedWorkspaces = prevPinnedWorkspaces;
+    stateMod.state.collapsedGroups = prevCollapsedGroups;
     // collapse rail
     document.body.classList.add("sidebar-collapsed");
     await raf();
@@ -3824,6 +3910,7 @@ const SCENARIO_U3_LAYOUT = `(async () => {
       before, opened, openedBelow, closed,
       composer,
       status: { itemLefts, nameLefts, markCounts, groupDotClass, groupDotInfo, unreadClass, unreadInfo },
+      pins,
       collapsedDisplay,
       errs: (window.__errs || []).length,
     };
@@ -5069,12 +5156,12 @@ const U3_OLD_LAYOUT_ROOT = SELFTEST
     (src) =>
       src
         .replace(
-          '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
-          '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+          '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle"></button>\n',
+          '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>\n',
         )
         .replace(
-          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
-          '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
+          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>',
+          '          <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle"></button>',
         ),
     "U6 旧布局：设置搬回工具栏右端、活跃数气泡搬回搜索行右侧（r12 形状）",
   )
@@ -5096,6 +5183,14 @@ const W2_GUTTER_BUG_ROOT = SELFTEST
   )
   : null;
 // §1.2c 组头活跃阴性控制：蓝色转圈改回旧绿色闪烁点。
+// web-pin-menu-r1 U1 阴性控制：去掉会话行固定标记 ⇒ 场景 U3 固定标记判据必红。
+const PIN_NO_MARK_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "drawer.js",
+    'if (state.pinnedSessions.includes(row.id)) rowMore.before(pinMark("row-pin"));',
+    "",
+  )
+  : null;
 const W2_GROUP_COLOR_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "style.css",
@@ -5541,6 +5636,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: W2_COMPOSER_COL_ROOT, label: "composer 控件改回 flex（不再两行三列对齐）", checks: u3RenderChecks, hit: "U3 布局：composer" },
     { root: W2_GUTTER_BUG_ROOT, label: "会话行复活 leading .session-mark（前置缩进/转圈回归）", checks: u3RenderChecks, hit: "U3 布局：会话行无前置状态符号" },
     { root: W2_GROUP_COLOR_BUG_ROOT, label: "组头活跃改回旧绿色闪烁点", checks: u3RenderChecks, hit: "U3 布局：组头状态" },
+    { root: PIN_NO_MARK_ROOT, label: "去掉会话行固定标记（U1）", checks: u3RenderChecks, hit: "U1 布局：固定会话行有图钉" },
   ];
   for (const c of u3u6Controls) {
     let run = { obs: null, error: "" };
