@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.67.1 — 2026-12-18（configDir 解析单一真源：trim / env.HOME，对齐 pi-hub-client#hubConfigDir）
+
+> 依赖 pin 不变：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.65.0`；矩阵行 `| 1 | 0.67.1 | 0.65.0 | 0.55.0 |`；协议不变不重发。
+
+- **配置目录解析收口**：新增 `src/config-dir.mjs#resolveConfigDir`：`PI_HUB_CONFIG_DIR`（trim 后非空）> `env.HOME`（trim 后非空）> `os.homedir()`，拼 `.config/pi-hub`，与 pi-plugins `pi-hub-client#hubConfigDir` 同口径（暂不引入 `XDG_CONFIG_HOME`）；`src/listen.mjs#defaultConfigDir`、`src/settings.mjs#defaultConfigDir`、`src/config.mjs#CONFIG_DIR` 三处同源。
+- **测试**：`test/settings.mjs` 新增 4 条断言（显式值 trim / 空串与空白回落 env.HOME / 缺 HOME 回落 homedir / 三处同源）→ `SETTINGS: OK (48 passed)`。
+- **门（实跑）**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`check-compat` PASS=10、`check-decouple` PASS=5、`check-protocol` PASS、`test/changelog.mjs` OK。
+
 ## v0.67.0 — 2026-12-18（孤儿进程回收 + keepAlive 永久豁免 + A12 棘轮/web-steer 接入 --fast）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.65.0`；plugin 契约 pin 不变（`pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` / `pi-auto-unattended 6.1.1`）；矩阵行 `| 1 | 0.67.0 | 0.65.0 | 0.55.0 |`。
