@@ -104,8 +104,35 @@ try {
     const res = await get("/tutorial.html");
     const body = await res.text();
     check("GET /tutorial.html → 200 且免鉴权（不带 cookie/bearer）", res.status === 200);
-    check("教程页零脚本（CSP 下不需要额外白名单）", !/<script/i.test(body) && !/\son[a-z]+=/i.test(body));
-    check("教程页六节场景 + 地址端口口径都在", ["先记住三件事", "本机回环", "局域网同 WiFi", "Tailscale", "SSH 隧道", "反向代理 + HTTPS", "端口冲突、换端口、长驻", "127.0.0.1", "0.0.0.0", "PI_HUB_HOST"].every((s) => body.includes(s)));
+    // 教程页走「经典脚本」本地化（`file://` 离线也跑）：恰好 3 个同源 src 脚本，无内联脚本/内联事件
+    // ⇒ CSP `script-src 'self'` 就够，不需额外放宽。
+    const scriptTags = [...body.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
+    const WANT_SCRIPTS = ["i18n/tutorial.zh-CN.js", "i18n/tutorial.en.js", "tutorial.js"];
+    check(
+      "教程页恰好 3 个同源经典本地化脚本（无内联脚本/内联事件，CSP 不需额外放宽）",
+      scriptTags.length === WANT_SCRIPTS.length &&
+        WANT_SCRIPTS.every((src) => scriptTags.some((t) => t.includes(`src="${src}"`))) &&
+        !/<script(?![^>]*\bsrc=)/i.test(body) &&
+        !/\son[a-z]+=/i.test(body),
+      scriptTags.join(" "),
+    );
+    // 六节场景文案已迁到 zh-CN / en 两份键表（tutorial.html 只留 `data-i18n` 键 + 地址端口骨架）。
+    const zhRes = await get("/i18n/tutorial.zh-CN.js");
+    const zhTable = await zhRes.text();
+    const enRes = await get("/i18n/tutorial.en.js");
+    const enTable = await enRes.text();
+    check(
+      "教程页六节场景文案在 zh-CN / en 键表里（六节锚点齐全，两档都真译）",
+      zhRes.status === 200 &&
+        enRes.status === 200 &&
+        ["id=\"quick\"", "id=\"s1\"", "id=\"s2\"", "id=\"s3\"", "id=\"s4\"", "id=\"s5\"", "id=\"s6\""].every((s) => body.includes(s)) &&
+        ["先记住三件事", "本机回环", "局域网同 WiFi", "Tailscale", "SSH 隧道", "反向代理", "端口冲突、换端口、长驻"].every((s) => zhTable.includes(s)) &&
+        ["Three things to remember", "Local loopback", "Same-WiFi LAN", "Tailscale", "SSH tunnel", "Reverse proxy", "Port changes"].every((s) => enTable.includes(s)),
+    );
+    check(
+      "教程页地址/端口口径都在（127.0.0.1 / 0.0.0.0 / PI_HUB_HOST）",
+      ["127.0.0.1", "0.0.0.0", "PI_HUB_HOST"].every((s) => body.includes(s) || zhTable.includes(s)),
+    );
   }
 
   {
