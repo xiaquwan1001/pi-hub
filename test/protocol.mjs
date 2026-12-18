@@ -126,6 +126,57 @@ if (schemaModule) {
       return Array.isArray(ep?.request?.fields) && Array.isArray(ep?.response?.fields);
     }),
   );
+  // dispatch-r15 P-PROTO：客户端高频 17 条端点的 request/response 字段面（files 的响应是二进制流，无 response）
+  const clientFreq = [
+    ["health", false, true],
+    ["settings-get", false, true],
+    ["settings-set", true, true],
+    ["models", false, true],
+    ["commands", false, true],
+    ["subagents", true, true],
+    ["subagent-steer", true, true],
+    ["session-detail", false, true],
+    ["session-history", true, true],
+    ["session-entries", true, true],
+    ["session-prompt", true, true],
+    ["session-abort", false, true],
+    ["session-name", true, true],
+    ["session-model", true, true],
+    ["session-compact", false, true],
+    ["files", true, false],
+    ["workspace", true, true],
+  ];
+  const missingFreq = clientFreq
+    .filter(([id, wantReq, wantResp]) => {
+      const ep = endpoints.find((e) => e?.id === id);
+      const hasReq = Array.isArray(ep?.request?.fields) && ep.request.fields.length > 0;
+      const hasResp = Array.isArray(ep?.response?.fields) && ep.response.fields.length > 0;
+      return hasReq !== wantReq || hasResp !== wantResp;
+    })
+    .map(([id]) => id);
+  check(
+    "客户端高频 17 条端点都有声明的 request/response 字段面（dispatch-r15）",
+    missingFreq.length === 0,
+    `不符的：${missingFreq.join(", ")}`,
+  );
+  check(
+    "dispatch-r15 新增稳定错误码已在契约 errors[]（13 条，只增）",
+    [
+      "body_too_large",
+      "commands_unavailable",
+      "empty_body",
+      "entries_failed",
+      "export_path_invalid",
+      "fork_failed",
+      "invalid_enabled",
+      "invalid_json",
+      "invalid_level",
+      "invalid_model",
+      "invalid_session_name",
+      "invalid_ui_answer",
+      "models_unavailable",
+    ].every((code) => doc.errors.some((e) => e?.code === code)),
+  );
 }
 
 // ---- 连接层契约（decouple-r2 C-CONN）：必填键 + gap 事件 ----

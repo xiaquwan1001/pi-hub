@@ -197,7 +197,7 @@ export async function run(ctx) {
     ? path.join(path.dirname(path.resolve(cfgFlag)), boot.INACTIVE_FILE)
     : boot.inactiveStatePath(CONFIG_DIR);
   const inactive = boot.readInactiveWorkspaces(inactiveFile);
-  // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 3），与 registry.open 同一口径。
+  // 上限以用户设置为准（settings.json > PI_HUB_MAX_LIVE > 0=不限），与 registry.open 同一口径。
   const plan = boot.planBootSessions({
     sessions: config.sessions,
     live,

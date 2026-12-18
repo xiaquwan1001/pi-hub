@@ -107,8 +107,11 @@ function freePort() {
  * 运行态场景（过程组展开/收起、关闭按钮）需要在同一个真页面上「现点击再断言」，
  * 静态断言与页面内造假 DOM 都不算数。单条抛异常 ⇒ 记 `{__error}`，由调用方折成 FAIL。
  */
-async function render(url, { waitMs = 6000, steps = [] } = {}) {
+async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
   const profile = tempDir("pi-hub-render-profile-");
+  // 既有场景默认钉在 zh-CN 系统语言（i18n 默认 follow；本机无头 Firefox 默认 en-US 会把 UI 落成英文，
+  // 这里的存量断言（加蛋中…/图片 1 等）是 zh-CN 基准口径；en-US 首屏由专门的「场景 LOCALE」覆盖）。
+  const pinZh = prefs.some((line) => line.includes("intl.accept_languages")) ? [] : ['user_pref("intl.accept_languages", "zh-CN");'];
   fs.writeFileSync(
     path.join(profile, "user.js"),
     [
@@ -116,6 +119,8 @@ async function render(url, { waitMs = 6000, steps = [] } = {}) {
       'user_pref("toolkit.telemetry.enabled", false);',
       'user_pref("network.proxy.type", 0);',
       'user_pref("browser.startup.page", 0);',
+      ...pinZh,
+      ...prefs,
     ].join("\n") + "\n",
   );
   const port = await freePort();
@@ -4105,6 +4110,79 @@ const SCENARIO_R13_GLOBAL = `(async () => {
 
 const GLOBAL_STEPS = [SCENARIO_R13_GLOBAL];
 
+// ------------------------------------------------- i18n locale 场景（dispatch-r15 W-I18N）
+// 系统 en-US + 默认 follow ⇒ 首屏英文；走真实 UI 路径（设置 → 点语言 chip zh-CN）⇒ 立即变中文且不 reload。
+const LOCALE_EN_PREFS = ['user_pref("intl.accept_languages", "en-US");', 'user_pref("intl.locale.requested", "en-US");'];
+const SCENARIO_LOCALE = `(async () => {
+  try {
+    const read = () => ({
+      lang: document.documentElement.lang,
+      manifest: document.querySelector('link[rel="manifest"]')?.getAttribute("href") ?? "",
+      settingsTitle: document.getElementById("settings-title")?.textContent ?? "",
+      sendLabel: document.getElementById("btn-send")?.textContent ?? "",
+      promptPlaceholder: document.getElementById("prompt")?.getAttribute("placeholder") ?? "",
+      settingsBtn: document.getElementById("btn-settings")?.textContent ?? "",
+      liveMenuTitle: document.querySelector(".live-menu-head span")?.textContent ?? "",
+    });
+    const chipList = () => [...document.querySelectorAll("#locale-chips button")].map((b) => ({ value: b.dataset.value, label: b.textContent, active: b.getAttribute("aria-pressed") === "true" }));
+    const before = read();
+    window.__localeNoReload = "alive";
+    // 真实入口：打开设置弹层（renderSettings 建 chip）→ 点 zh-CN chip
+    document.getElementById("btn-settings").click();
+    const chips = chipList();
+    document.querySelector('#locale-chips button[data-value="zh-CN"]')?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const after = read();
+    const afterChips = chipList();
+    const stored = localStorage.getItem("pihub.locale");
+    const survived = window.__localeNoReload === "alive";
+    document.getElementById("settings-close")?.click();
+    return { __locale: true, before, after, chips, afterChips, stored, survived };
+  } catch (e) {
+    return { __locale: true, thrown: String((e && e.stack) || e) };
+  }
+})()`;
+
+/** 场景 LOCALE 的判据（默认 run 与 `--selftest` 的空英文值坏样本共用）。 */
+function localeRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const step = (obs.steps ?? []).find((s) => s && s.__locale) ?? null;
+  const b = step?.before ?? {};
+  const a = step?.after ?? {};
+  const err = (v) => (v?.__error || v?.thrown ? `页面求值异常：${v.__error || v.thrown}` : "");
+  const enMarkers = [b.settingsTitle, b.sendLabel, b.promptPlaceholder, b.settingsBtn, b.liveMenuTitle]
+    .filter((v) => typeof v === "string" && /[A-Za-z]{3,}/.test(v)).length;
+  add(
+    "场景 LOCALE：系统 en-US + 默认 follow ⇒ 首屏英文（≥3 个英文文案锚点）",
+    enMarkers >= 3 && /Settings/.test(b.settingsTitle ?? "") && /Send/.test(b.sendLabel ?? "") && /Settings/.test(b.settingsBtn ?? ""),
+    err(step) || `markers=${enMarkers} title=「${b.settingsTitle}」 send=「${b.sendLabel}」 btn=「${b.settingsBtn}」`,
+  );
+  add(
+    "场景 LOCALE：en 档 <html lang>=en 且 manifest 指向 /manifest.en.webmanifest",
+    b.lang === "en" && b.manifest === "/manifest.en.webmanifest",
+    err(step) || `lang=${b.lang} manifest=${b.manifest}`,
+  );
+  add(
+    "场景 LOCALE：设置面语言 chip 三档（follow/zh-CN/en）且当前档 follow active",
+    Array.isArray(step?.chips) && step.chips.length === 3 && step.chips.map((c) => c.value).join(",") === "follow,zh-CN,en" && step.chips[0].active === true,
+    err(step) || JSON.stringify(step?.chips),
+  );
+  add(
+    "场景 LOCALE：点 zh-CN chip 立即变中文（设置/输入栏/抽屉/静态面）且不 reload",
+    step?.survived === true && /设置/.test(a.settingsTitle ?? "") && /发送/.test(a.sendLabel ?? "") && /发消息/.test(a.promptPlaceholder ?? "")
+      && /设置/.test(a.settingsBtn ?? "") && /活跃会话/.test(a.liveMenuTitle ?? "")
+      && a.lang === "zh-CN" && a.manifest === "/manifest.webmanifest" && step?.stored === "zh-CN",
+    err(step) || `survived=${step?.survived} title=「${a.settingsTitle}」 send=「${a.sendLabel}」 prompt=「${a.promptPlaceholder}」 btn=「${a.settingsBtn}」 live=「${a.liveMenuTitle}」 lang=${a.lang} stored=${step?.stored}`,
+  );
+  add(
+    "场景 LOCALE：切换后设置面 chip 重画（zh-CN active、标签已本地化）",
+    Array.isArray(step?.afterChips) && step.afterChips.length === 3 && step.afterChips[1].active === true && /简体中文/.test(step.afterChips[1].label ?? "") && /跟随系统/.test(step.afterChips[0].label ?? ""),
+    err(step) || JSON.stringify(step?.afterChips),
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -4627,6 +4705,11 @@ function doctoredWebRootMutate(file, mutate, label) {
   return dir;
 }
 
+// 阴性控制（dispatch-r15 W-I18N）：把 EN 的 settings.title 改成空串 ⇒ 英文场景必红（证明场景不是假绿）。
+const LOCALE_EMPTY_EN_ROOT = SELFTEST
+  ? doctoredWebRoot("i18n.en.js", '"settings.title": "Settings",', '"settings.title": "",')
+  : null;
+
 // 阴性控制（默认 run 不注入）：① 把「组包装」禁掉 ⇒ 场景 A 必红；
 // ② 把 v0.32.0 的那段注入 bug 塞回去 ⇒ 首屏判据必红。两次跑各自用一份临时 web root。
 // `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
@@ -4780,8 +4863,9 @@ const ALWAYS_VISIBLE_BUG_ROOT = SELFTEST
 const I_RECALL_NULL_ROOT = SELFTEST
   ? doctoredWebRoot("fold-memory.js", "  return memory.has(k) ? memory.get(k) : null;", "  return null;")
   : null;
+// dispatch-r15 W-SUB：toggle 捕获/rememberFold 搬进共用绑定 `message-bind.js`（主会话与子代理同一份）。
 const I_NO_REMEMBER_ROOT = SELFTEST
-  ? doctoredWebRoot("messages.js", '      rememberFold(block.dataset.foldKey || block.dataset.key || "", block.open);\n', "")
+  ? doctoredWebRoot("message-bind.js", '      rememberFold(`${prefixOf()}${block.dataset.foldKey || block.dataset.key || ""}`, block.open);\n', "")
   : null;
 const I_AUTO_FIRST_ROOT = SELFTEST
   ? doctoredWebRoot("fold-memory.js", "  if (remembered !== null && !foldedAll) return remembered;", "  if (remembered !== null && !foldedAll && !auto) return remembered;")
@@ -4939,11 +5023,11 @@ const U3_OLD_LAYOUT_ROOT = SELFTEST
     (src) =>
       src
         .replace(
-          '        <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
-          '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+          '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
+          '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
         )
         .replace(
-          '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
           '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
         ),
     "U6 旧布局：设置搬回工具栏右端、活跃数气泡搬回搜索行右侧（r12 形状）",
@@ -5015,7 +5099,8 @@ const R13_MULTI_OLD_ROOT = SELFTEST
         mutate: (t) => t.replace("  const auto = Boolean(streaming) && (latest || wasAutoShown(key));", "  const auto = Boolean(streaming) && latest;"),
       },
       {
-        file: "messages.js",
+        // dispatch-r15 W-SUB：toggle 回声判定搬进共用绑定 `message-bind.js`。
+        file: "message-bind.js",
         mutate: (t) => t.replace("if (!userToggle && (pending > 0 || isAutoToggleEcho(auto, block.open))) {", "if (!userToggle && (auto && isAutoToggleEcho(auto, block.open))) {"),
       },
       {
@@ -5521,6 +5606,28 @@ if (!fs.existsSync(FIREFOX)) {
     }
   }
 
+  // ---- 阴性控制（dispatch-r15 W-I18N）：EN 的 settings.title 改成空串 ⇒ 场景 LOCALE 必红 ----
+  {
+    const c = { root: LOCALE_EMPTY_EN_ROOT, label: "i18n.en.js 的 settings.title 改成空串", hit: "场景 LOCALE：系统 en-US" };
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, prefs: LOCALE_EN_PREFS, steps: [SCENARIO_LOCALE] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+    } else {
+      const red = localeRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+      check(
+        `selftest：${c.label} ⇒ 场景 LOCALE 必红（命中「${c.hit}」）`,
+        red.some((name) => name.includes(c.hit)),
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+    }
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -5557,6 +5664,19 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of r13RenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of r13GlobalRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
+    let localeRun = { obs: null, error: "" };
+    try {
+      localeRun = await renderWith(null, { waitMs: 6000, prefs: LOCALE_EN_PREFS, steps: [SCENARIO_LOCALE] });
+    } catch (err) {
+      localeRun.error = err.message;
+    }
+    if (!localeRun.obs) {
+      skip("web-render locale 场景（Firefox 起不来/驱动失败）", localeRun.error);
+    } else {
+      for (const result of localeRenderChecks(localeRun.obs)) check(result.name, result.ok, result.detail);
+      check("场景 LOCALE：无页面脚本错误", localeRun.obs.errors.length === 0, localeRun.obs.errors[0] ?? "");
+    }
   }
 }
 

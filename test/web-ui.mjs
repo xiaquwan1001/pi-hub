@@ -382,7 +382,7 @@ check(
   app.includes('setModelPlaceholder($("model-select"), "默认")') && app.includes(`select.querySelector('option[value=""]')`),
 );
 check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), "默认"\);/.test(app));
-check("首帧未开会话仍保留「模型…」占位", html.includes("<option value=\"\">模型…</option>"));
+check("首帧未开会话仍保留「模型…」占位", /id="model-select"><option value=""[^>]*>模型…<\/option>/.test(html));
 
 // ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
 const model = readModelLayer();
@@ -741,7 +741,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // W1：抽屉截断 + 「显示全部」 + 内存展开态
   check("W1 引入 workspacePreviewLimit 并在每组算 limit", app.includes("workspacePreviewLimit(group.rows.length, active)"));
   check("W1 截断只在非搜索态生效", /!searching && group\.rows\.length > limit/.test(app));
-  check("W1 尾部行文案固定「显示全部 N 个会话」", app.includes("显示全部 ${group.rows.length} 个会话"));
+  check("W1 尾部行文案固定「显示全部 N 个会话」（键锚点 drawer.showAll）", app.includes('t("drawer.showAll", { count: group.rows.length })'));
   check("W1 展开态是内存 Set（不落 localStorage）", /expandedGroups: new Set\(\)/.test(app) && !/STORE_KEYS\.expandedGroups/.test(app));
   check("W1 分档纯函数在 model.js（与安卓同表）", /export function workspacePreviewLimit\(total, active\)/.test(modelSrc));
   // W2：归一化 + 服务端计数 + 组序
@@ -843,7 +843,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "保存走 POST /v1/settings",
     /api\((?:endpointPath\("settings-set"\)|"\/v1\/settings"), \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app),
   );
-  check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
+  check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
   check(
     "活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转",
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
@@ -880,7 +880,7 @@ function statusSemanticChecks({ css: sheet, drawer: drawerSource, panels: panels
   sink("活跃清单行点与顶栏同一份蓝（.live-dot.busy 也是 --accent）", accentOnly(liveBusy), liveBusy.trim());
   sink(
     "清单行点仍由 busy 类驱动（不另写一份色）",
-    /dot\.className = "live-dot" \+ \(liveRowState\(row\) === "生成中" \? " busy" : ""\)/.test(panelsSource),
+    /dot\.className = "live-dot" \+ \(liveRowState\(row\) === t\("settings\.liveStateActive"\) \? " busy" : ""\)/.test(panelsSource),
   );
   sink(
     "会话行不再前置状态符号槽位/蓝转圈（仅工作区组头用蓝色转圈；标题不缩进）",
@@ -1071,7 +1071,7 @@ if (process.argv.includes("--selftest")) {
 {
   check(
     "用户气泡旁有常显图标条（复制 / 回到此处编辑）",
-    /function createUserTools\(item\)/.test(app) && app.includes('row.className = "msg-tools"') && /wrap\.append\(bubble, tools\)/.test(app),
+    /function createUserTools\(item, \{ readOnly = false \} = \{\}\)/.test(app) && app.includes('row.className = "msg-tools"') && /wrap\.append\(bubble, tools\)/.test(app),
   );
   check(
     "图标按钮带 aria-label + title（不只靠图形）",
@@ -1290,9 +1290,10 @@ if (process.argv.includes("--selftest")) {
     pg.includes("if (!block.el) {") && pg.includes("block.el = made.el") && pg.includes("place(group.refs.body, blockEl("),
   );
   check(
-    "过程组：开合口径与思考块同源（resolveFoldOpen → foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 processFoldedNow）",
-    /resolveFoldOpen\(key, \{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto,/.test(pg)
-      && messagesSrc.includes("foldedAll: processFoldedNow()")
+    "过程组：开合口径与思考块同源（resolveFoldOpen → foldOpenFor 的 foldedAll/touched/auto，foldedAll 来自 foldedAllNow/processFoldedNow）",
+    /resolveFoldOpen\(`\$\{state\.foldKeyPrefix \?\? ""\}\$\{key\}`, \{\s*foldedAll,\s*touched: refs\.group\.dataset\.touched === "1",\s*auto,/.test(pg)
+      && messagesSrc.includes("foldedAll: foldedAllNow()")
+      && messagesSrc.includes("return renderOverride ? Boolean(renderOverride.foldedAll) : processFoldedNow();")
       && read("web/fold-memory.js").includes("foldOpenFor({ foldedAll, touched, auto })"),
   );
   check(
@@ -1300,9 +1301,10 @@ if (process.argv.includes("--selftest")) {
     pg.includes("state.setDetailsOpen(refs.group, open)") && read("web/fold-memory.js").includes('el.dataset.auto = "1"'),
   );
   check(
-    "过程组：用户点组头才置 touched，并在 toggle 捕获监听器里重算组头文案",
-    /classList\?\.contains\("process-group"\)/.test(messagesSrc)
-      && messagesSrc.includes("refreshProcessGroupHeader(block, { foldedAll: processFoldedNow() })")
+    "过程组：用户点组头才置 touched，并在 toggle 捕获监听器里重算组头文案（共用绑定在 message-bind.js）",
+    read("web/message-bind.js").includes('"process-group"')
+      && read("web/message-bind.js").includes("refreshProcessGroupHeader(block, { foldedAll: Boolean(foldedAll?.()) })")
+      && messagesSrc.includes('bindMessageInteractions($("messages"),')
       && /export function refreshProcessGroupHeader\(el/.test(pg),
   );
   check(
@@ -1358,9 +1360,9 @@ if (process.argv.includes("--selftest")) {
         && !pg.includes("const streaming = turn.items.some((it) => it.streaming);"),
     );
     ok(
-      "PG fold P0：末轮判定 + messages.js 传 turnRunning（子代理只读页恒 false）",
+      "PG fold P0：末轮判定 + messages.js 传 turnRunning（子代理只读页传 renderOverride.running）",
       pg.includes("isTailTurn") && pg.includes("turnKeyOf(list, list[i]) === turn.key")
-        && messages.includes("turnRunning: renderOverride ? false : Boolean(state.streaming)"),
+        && messages.includes("turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming)"),
     );
     ok(
       "PG fold P0：settled 里 setStreamingUi(false) 先于 patchItem（收敛在 settled 那一帧）",
@@ -1404,7 +1406,7 @@ if (process.argv.includes("--selftest")) {
         needle: "P0：末轮判定 + messages.js 传 turnRunning",
         label: "b) messages.js 不再传 turnRunning",
         mutate: (text) =>
-          text.replace("turnRunning: renderOverride ? false : Boolean(state.streaming)", "turnRunning: false"),
+          text.replace("turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming)", "turnRunning: false"),
       },
       {
         field: "messages",
@@ -1526,7 +1528,7 @@ if (process.argv.includes("--selftest")) {
   check("session_added 用 model.js#insertSessionRow 插行", evCase.includes("insertSessionRow(state.sessions, row)") && model.includes("export function insertSessionRow("));
   check("session_added 不自动切会话（无 openSession / 无 loadSessions 重置列表）", !evCase.includes("openSession(") && !evCase.includes("loadSessions(") && !evCase.includes("$(\"messages\")"));
   check("session_added 挂 new 徽标 30s", evCase.includes("markNewRow(") && app.includes("NEW_BADGE_MS") && /\.badge\.new\s*\{/.test(css) && model.includes("NEW_BADGE_MS = 30_000"));
-  check("session_added 的 handoff 给「交棒已建立：父 → 新」toast", evCase.includes("交棒已建立"));
+  check("session_added 的 handoff 给「交棒已建立：父 → 新」toast", evCase.includes('t("app.handoffEstablished"') && evCase.includes("drawer.rowLabel(parentId)"));
   check("行标题剥掉 kickoff 的插件标签（抽屉名/toast 不显示【pi:handoff:kickoff】当名字）",
     app.slice(app.indexOf("function rowTitle("), app.indexOf("function groupSessions(")).includes("notifyTagOf(raw)")
       && app.includes("name.textContent = rowTitle(row)"));
@@ -1589,9 +1591,9 @@ if (process.argv.includes("--selftest")) {
 
   // 4) 面板渲染：状态原样 / 失败一行 / 空与无法枚举两种提示
   check("面板用 model.js#subagentPanelView", panel.includes("subagentPanelView(data)"));
-  check("无法枚举与暂无子代理两种提示（不画空面板）", panel.includes("无法枚举") && panel.includes("暂无子代理") && panel.includes("renderAgentPanelEmpty("));
+  check("无法枚举与暂无子代理两种提示（不画空面板；文案走 subagent.* 键）", panel.includes('t("subagent.panel.unavailable")') && panel.includes('t("subagent.panel.empty")') && panel.includes("renderAgentPanelEmpty("));
   check("状态值原样显示（不翻译）", panel.includes("state.textContent = row.state"));
-  check("失败原因只在 failed 时出一行", panel.includes("if (row.failure)") && panel.includes("失败：${row.failure}"));
+  check("失败原因只在 failed 时出一行（文案走键表）", panel.includes("if (row.failure)") && panel.includes('t("subagent.failure", { reason: row.failure })'));
   check("字段全覆盖：agent / 时长 / 工具 / 轮次", panel.includes("row.agent") && panel.includes("row.durationText") && panel.includes("row.toolsText") && panel.includes("row.turnsText"));
   check("内容填进来后重新量一次位置", toggle.includes("renderAgentPanel(data)") && toggle.lastIndexOf("openMenuAt(panel, anchor)") > toggle.indexOf("renderAgentPanel(data)"));
 
@@ -1617,15 +1619,25 @@ const SUBAGENT_BASE = {
   html,
   css,
   messages: read("web/messages.js"),
+  messageBind: read("web/message-bind.js"),
+  scrollAnchor: read("web/scroll-anchor.js"),
 };
 
 /**
  * 本节断言对「传入的那份源文本」成立（`--selftest` 里换成旧形状的副本再跑同一套）。
- * @param {{panels:string, sub:string, html:string, css:string, messages:string}} src
+ * @param {{panels:string, sub:string, html:string, css:string, messages:string, messageBind:string, scrollAnchor:string}} src
  * @returns {Array<{name:string, ok:boolean, detail?:string}>}
  */
 function subagentChecks(src) {
-  const { panels: panelsSrc, sub: subSrc, html: htmlSrc, css: cssSrc, messages: messagesSrc } = src;
+  const {
+    panels: panelsSrc,
+    sub: subSrc,
+    html: htmlSrc,
+    css: cssSrc,
+    messages: messagesSrc,
+    messageBind: messageBindSrc,
+    scrollAnchor: scrollAnchorSrc,
+  } = src;
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）。
@@ -1642,11 +1654,11 @@ function subagentChecks(src) {
     "面板行有 childSessionId 才可点，且点开时把本会话 agents[] 一起带进层（列表栏要在同层切换）",
     panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw, rawAgents, caps)"),
   );
-  check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes("子会话文件还没落盘，暂时点不开") && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
+  check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes('t("subagent.row.unopenable", { run: row.runId || row.label })') && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
   check("键盘 Enter/Space 与点击走同一条路", panelsSrc.includes("toggleAgentPanel") && /key !== "Enter" && event\.key !== " "/.test(panelsSrc));
 
   // 2) 只读：页头文案 + 覆盖层结构里没有输入区 + 正文用独立容器
-  check("页头写「子代理 · <agent> · <state>」（文案在 subagent.js）", /子代理 · \$\{header\.agent/.test(subSrc));
+  check("页头写「子代理 · <agent> · <state>」（文案走 subagent.header.titleWithState 键）", subSrc.includes('t("subagent.header.titleWithState", {') && subSrc.includes("agent: header.agent || header.title || t(\"subagent.title\")"));
   check("页头写明只读与续跑途径", htmlSrc.includes("只读（续跑请在主机上用 subagent_resume）"));
   check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(htmlSrc) && subSrc.includes('$("subagent-view-body")'));
   check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"))));
@@ -1697,10 +1709,96 @@ function subagentChecks(src) {
     `${subApiCalls.length} 个 api() 调用：${subApiCalls.map((call) => call.slice(0, 40).replace(/\s+/g, " ")).join(" | ")}`,
   );
   check(
-    "子代理页传自己的口径（窗口 null + 模型空串），不套父会话",
-    subSrc.includes('renderItemsInto(box, items, { contextWindow: null, sessionModel: "" })'),
+    "子代理页传自己的口径（窗口 null + 模型空串 + readOnly），不套父会话",
+    subSrc.includes("renderItemsInto(box, items, subagentRenderOpts(")
+      && /export function subagentRenderOpts\(input\)/.test(subSrc)
+      && subSrc.includes("contextWindow: null,") && subSrc.includes('sessionModel: "",'),
   );
   check("旁路渲染不重建父会话刻度轨道", messagesSrc.includes("if (!renderOverride) progressInvalidate();"));
+
+  // 6) dispatch-r15 W-SUB：只读交互对齐（审计 O1/R1-R5/S1-S4/E2-E4/A1/T3）静态门 + 反向门（审计 §2.2）
+  const subViewHtml = htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"));
+  const bannerBody = subSrc.slice(subSrc.indexOf("function renderErrorBanner("), subSrc.indexOf("function clearErrorBanner("));
+  check(
+    "O1：userToolDefs 的 rewind 受 readOnly 守卫，只读渲染传 readOnly: true（✎ 写入口不进子代理视图）",
+    /export function userToolDefs\(\{ readOnly = false \} = \{\}\)/.test(messagesSrc)
+      && /if \(!readOnly\) defs\.push\(\{ act: "rewind"/.test(messagesSrc)
+      && messagesSrc.includes("userToolDefs({ readOnly })")
+      && messagesSrc.includes("renderOverride?.readOnly === true")
+      && /readOnly: true,/.test(subSrc),
+  );
+  check(
+    "R1：子代理容器与主会话共用 bindMessageInteractions（同一条 [data-copy] 代理 + 折叠记忆）",
+    /export function bindMessageInteractions\(box,/.test(messageBindSrc)
+      && /closest\?\.\("\[data-copy\]"\)/.test(messageBindSrc)
+      && messagesSrc.includes('bindMessageInteractions($("messages"),')
+      && subSrc.includes('$("subagent-view-body")')
+      && subSrc.includes("bindMessageInteractions(box, {"),
+  );
+  check(
+    "R2/R3：子代理折叠记忆在 child:<id>: 键空间，foldedAll 恒 false（不读父会话 processFolded）",
+    subSrc.includes("foldKeyPrefix: () => childFoldPrefix(view?.token?.childSessionId)")
+      && subSrc.includes("foldedAll: () => false")
+      && subSrc.includes("export function childFoldPrefix(childSessionId)")
+      && subSrc.includes("return `child:${id}:`")
+      && subSrc.includes("foldedAll: false,")
+      && !/state\.processFolded\[|\bprocessFoldedNow\b/.test(subSrc),
+  );
+  check(
+    "S3：旁路渲染不进父会话锚通道（patchItem/批闸守卫 + scroll-anchor 只认 #messages）",
+    messagesSrc.includes("if (!renderOverride) beginAnchorWrite();")
+      && messagesSrc.includes("const batch = !opts;")
+      && messagesSrc.includes("if (batch) beginAnchorBatch();")
+      && scrollAnchorSrc.includes('const isAnchorBox = (box) => Boolean(box) && box.id === "messages";')
+      && scrollAnchorSrc.includes("if (!isAnchorBox(box)) return 0;"),
+  );
+  check(
+    "A1：steer 结果与顶部错误横幅都可播报（role=status + aria-live=polite）",
+    /id="subagent-steer-result"[^>]*role="status"[^>]*aria-live="polite"/.test(htmlSrc)
+      && /id="subagent-error"[^>]*role="status"[^>]*aria-live="polite"/.test(htmlSrc),
+  );
+  check(
+    "E3：错误落顶部横幅（#subagent-error）不清正文",
+    bannerBody.length > 0
+      && bannerBody.includes('$("subagent-error")')
+      && bannerBody.includes("banner.hidden = false")
+      && !bannerBody.includes("subagent-view-body")
+      && !subSrc.includes("function renderError(box, err)"),
+  );
+  check(
+    "E4：Esc 只关最内层（capture 监听 + 内层查看器/预览开着时不关子代理层）",
+    subSrc.includes("if (innerOverlayOpen()) return;")
+      && subSrc.includes('for (const id of ["image-viewer", "attach-preview"])')
+      && subSrc.includes('document.addEventListener("keydown", onKeydown, true);'),
+  );
+  check(
+    "R4/S1：页头只读「复制全文」与「↓ 最新」回底键在 #subagent-view 内",
+    subViewHtml.includes('id="subagent-copy-all"')
+      && subViewHtml.includes('id="subagent-jump-latest"')
+      && /class="jump subagent-jump-latest"/.test(subViewHtml),
+  );
+  check(
+    "T3：子代理页文案走 t() 键表（import i18n + 复制全文/错误/下落盘键）",
+    subSrc.includes('import { t } from "./i18n.js";')
+      && subSrc.includes('t("subagent.copyAll")')
+      && subSrc.includes('t("subagent.jumpLatest")')
+      && subSrc.includes('t("subagent.child.notPersisted")'),
+  );
+  check(
+    "反向门：子代理页与 #subagent-view 片段不含主会话写入口字面量（审计 §2.2）",
+    [
+      "startInlineEdit",
+      "rewindSessionAt",
+      "forkSession",
+      "session-prompt",
+      "session-abort",
+      "/tree ",
+      "session-compact",
+      "session-name",
+      "session-delete",
+      'data-act="rewind"',
+    ].every((needle) => !subSrc.includes(needle) && !subViewHtml.includes(needle)),
+  );
   return results;
 }
 
@@ -1748,6 +1846,57 @@ if (process.argv.includes("--selftest")) {
       needle: "唯一的写请求是 steer",
       label: "唯一的写请求是 steer（非 await 写法也抓得住）",
       mutate: (text) => `${text}\nvoid api("/v1/sessions/zzz/steer", { method: "POST", body: {} });\n`,
+    },
+    // dispatch-r15 W-SUB：只读交互对齐 + 反向门各配一条旧形状阴性控制（每条都必须变红）
+    {
+      field: "sub",
+      needle: "O1：userToolDefs 的 rewind 受 readOnly 守卫",
+      label: "O1：子代理不再传 readOnly（✎ 写入口回归）",
+      mutate: (text) => text.replace("    readOnly: true,", "    readOnly: false,"),
+    },
+    {
+      field: "sub",
+      needle: "R1：子代理容器与主会话共用 bindMessageInteractions",
+      label: "R1：子代理容器不绑共用复制代理",
+      mutate: (text) => text.replace("    bindMessageInteractions(box, {", "    // 旧形状：不绑代理\n    void ({"),
+    },
+    {
+      field: "messages",
+      needle: "S3：旁路渲染不进父会话锚通道",
+      label: "S3：删 beginAnchorWrite 守卫",
+      mutate: (text) => text.replace("  if (!renderOverride) beginAnchorWrite();", "  beginAnchorWrite();"),
+    },
+    {
+      field: "html",
+      needle: "A1：steer 结果与顶部错误横幅都可播报",
+      label: "A1：去掉 steer 结果的 aria-live",
+      mutate: (text) =>
+        text.replace(
+          'id="subagent-steer-result" class="subagent-steer-result hint small" role="status" aria-live="polite" hidden',
+          'id="subagent-steer-result" class="subagent-steer-result hint small" hidden',
+        ),
+    },
+    {
+      field: "sub",
+      needle: "E3：错误落顶部横幅（#subagent-error）不清正文",
+      label: "E3：错误横幅改回清空正文",
+      mutate: (text) =>
+        text.replace(
+          'function renderErrorBanner(err) {\n  const banner = $("subagent-error");',
+          'function renderErrorBanner(err) {\n  $("subagent-view-body").textContent = "";\n  const banner = $("subagent-error");',
+        ),
+    },
+    {
+      field: "sub",
+      needle: "E4：Esc 只关最内层",
+      label: "E4：Esc 不再先让内层消费",
+      mutate: (text) => text.replace("  if (innerOverlayOpen()) return;", "  // 旧形状：不看内层"),
+    },
+    {
+      field: "sub",
+      needle: "反向门：子代理页与 #subagent-view 片段不含主会话写入口",
+      label: "反向门：往子代理页塞 rewindSessionAt",
+      mutate: (text) => `${text}\nconst __bad = "rewindSessionAt";\n`,
     },
   ];
   for (const control of controls) {
@@ -1816,14 +1965,14 @@ if (process.argv.includes("--selftest")) {
   check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
 
   // 4) 发送即接管：claimed:true ⇒ toast + 切回 live；409 session_locked 不自吞
-  check("composer：响应 claimed:true ⇒ toast「已接管」+ becomeLive()", /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast\("已接管"\);\s*\n\s*becomeLive\(\);/.test(composerSrc));
+  check("composer：响应 claimed:true ⇒ toast「已接管」+ becomeLive()", /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast\(t\("composer\.claimed"\)\);\s*\n\s*becomeLive\(\);/.test(composerSrc));
   // 复核 P2：服务端每一条成功 prompt 都回 claimed:true ⇒ toast 必须只在本端「只读打开中」时弹一次
   check("composer：claimed 的 toast 有 state.peeking 守卫（不然每条消息都弹假「已接管」）",
     /if \(data\?\.claimed === true\) \{\s*\n\s*if \(state\.peeking\) toast/.test(composerSrc));
   check("claimed 分支只在成功响应上（在 await api(prompt) 之后、catch 之前）", (() => {
     const post = Math.max(composerSrc.indexOf("/prompt`"), composerSrc.indexOf('endpointPath("session-prompt"'));
     const branch = composerSrc.indexOf("data?.claimed === true");
-    const catchAt = composerSrc.indexOf("toast(`发送失败：${err.message}`)");
+    const catchAt = composerSrc.indexOf('toast(t("composer.sendFailed"');
     return post > 0 && branch > post && catchAt > branch;
   })());
   check("composer 从 sessions.js 引入 becomeLive", /import \{[^}]*becomeLive[^}]*\} from "\.\/sessions\.js"/.test(composerSrc));
@@ -1832,7 +1981,7 @@ if (process.argv.includes("--selftest")) {
     (composerSrc.match(/endpointPath\("session-prompt"|\/v1\/sessions\/\$\{[^}]+\}\/prompt/g) ?? []).length === 1,
   );
   check("becomeLive 重新接流（接流走 applyPeek 同一条路）", sessionsSrc.includes("export function becomeLive()") && sessionsSrc.slice(sessionsSrc.indexOf("export function becomeLive(")).includes('follow: true'));
-  check("409 session_locked 不被吞（发送错误仍是 toast 发送失败）", composerSrc.includes("toast(`发送失败：${err.message}`)"));
+  check("409 session_locked 不被吞（发送错误仍是 toast 发送失败）", composerSrc.includes('toast(t("composer.sendFailed"') && composerSrc.includes("tError(err)"));
 
   // 7) 抽屉搜索纳入工作区（2026-12-13 用户报「搜 netease 没有匹配的会话」）：工作区名/路径也参与，
   //    且只有「会话命中 + 工作区命中」都空才出空态；搜索态不得污染组序。
@@ -2350,7 +2499,7 @@ function wgChecks({ html, css, app }) {
     "全局区 #global-settings = 新建会话（指定工作区）+ 排序/刷新/活跃数气泡（设置已搬到搜索行、检查更新在 #settings 弹层；U6）",
     globalHtml.length > 0 && globalMissing.length === 0 && !globalHtml.includes('id="btn-update"') &&
       !globalHtml.includes('id="btn-settings"') && globalHtml.includes('id="live-slot"') &&
-      /role="group" aria-label="全局设置"/.test(globalHtml),
+      /role="group"[^>]*aria-label="全局设置"/.test(globalHtml),
     `缺=[${globalMissing.join(",")}]`,
   );
   const headBlock = region(html, '<div class="drawer-head">', '<div id="global-settings"');
@@ -2401,7 +2550,7 @@ function wgChecks({ html, css, app }) {
   // ④ 折叠态入口：56px 图标栏一颗 ⚙，与展开态「设置」走同一个 openSettings()
   check(
     "折叠态有独立入口 #btn-rail-settings（rail 里的 ⚙，带 aria-label）",
-    /<button id="btn-rail-settings" class="rail-btn" type="button" aria-label="全局设置"/.test(html),
+    /<button id="btn-rail-settings"[^>]*aria-label="全局设置"/.test(html),
   );
   check(
     "⚙ 与展开态「设置」走同一个 openSettings()",
@@ -2426,7 +2575,7 @@ function wgChecks({ html, css, app }) {
   check(
     "live-slot 数字仍来自 /v1/settings（applyLiveLimit 落 count/cap）",
     (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
-      /slot\.textContent = `\$\{count\}\/\$\{cap\}`/.test(app),
+      /slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
   check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
@@ -2478,7 +2627,7 @@ if (process.argv.includes("--selftest")) {
       needle: "全局区 #global-settings = 新建会话",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-new-session-toggle" class="new-session-toggle" type="button"\n                  aria-expanded="false" aria-controls="new-session" aria-label="新建会话（指定工作区）" title="新建会话（指定工作区）">\n            <span class="caret" aria-hidden="true"></span><span>新建会话</span>\n          </button>\n',
+          '          <button id="btn-new-session-toggle" class="new-session-toggle" type="button"\n                  data-i18n-attr="aria-label:drawer.newSessionWorkspace;title:drawer.newSessionWorkspace"\n                  aria-expanded="false" aria-controls="new-session" aria-label="新建会话（指定工作区）" title="新建会话（指定工作区）">\n            <span class="caret" aria-hidden="true"></span><span data-i18n="drawer.newSession">新建会话</span>\n          </button>\n',
           "",
         ),
     },
@@ -2489,11 +2638,11 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) =>
         text
           .replace(
-            '        <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
-            '        <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
+            '        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>\n',
+            '        <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>\n',
           )
           .replace(
-            '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+            '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
             '          <button id="btn-settings" class="global-settings-btn" type="button" title="字号 / 主题 / 服务端地址 / 存活上限">设置</button>',
           ),
     },
@@ -2676,7 +2825,7 @@ function r9Checks({ html, css, drawer, sessions }) {
   );
   check(
     "R2 #global-settings 仍是 role=\"group\" + aria-label=\"全局设置\"（代码/读屏知道这块是全局信息）",
-    /<div id="global-settings" class="global-settings" role="group" aria-label="全局设置">/.test(html),
+    /<div id="global-settings" class="global-settings" role="group"[^>]*aria-label="全局设置">/.test(html),
   );
 
   // R3：「检查更新」搬进设置弹层（id 与 panels.js 接线零变化）
@@ -2718,7 +2867,7 @@ if (process.argv.includes("--selftest")) {
       needle: "R1 #btn-load-older 包进 #load-older-row",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>\n',
+          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose"\n                  aria-label="关闭加载更早提示" title="关闭加载更早提示">×</button>\n',
           "",
         ),
     },
@@ -2741,8 +2890,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R2 「全局」文字标题元素",
       mutate: (text) =>
         text.replace(
-          '      <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">\n',
-          '      <div id="global-settings" class="global-settings" role="group" aria-label="全局设置">\n        <div class="global-settings-title">全局</div>\n',
+          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings" aria-label="全局设置">\n',
+          '      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings" aria-label="全局设置">\n        <div class="global-settings-title">全局</div>\n',
         ),
     },
     {
@@ -2750,8 +2899,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R3 #btn-update 已不在 #global-settings 内",
       mutate: (text) =>
         text.replace(
-          '          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
-          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <span id="live-slot" class="live-slot" hidden title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
+          '          <button id="btn-update" class="global-settings-btn" type="button">检查更新</button>\n          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle" title="活跃会话 / 上限（点开看清单；清单底部可改上限）"></span>',
         ),
     },
     {
@@ -2759,8 +2908,8 @@ if (process.argv.includes("--selftest")) {
       needle: "R4 排序键不再住在 .drawer-head 里",
       mutate: (text) =>
         text.replace(
-          '<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />',
-          '<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
+          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" placeholder="搜索工作区/会话…" spellcheck="false" />',
+          '<input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" placeholder="搜索工作区/会话…" spellcheck="false" />\n        <button id="btn-sort-workspaces" class="icon-btn drawer-sort" type="button">⇅</button>',
         ),
     },
     {
@@ -3939,13 +4088,13 @@ function uxR1Checks(src) {
     "B9 渲染帧刷新接线：patchItem/toggle/renderMessages 都刷 pill；bindMessages 装 bindRunFold",
     (messages.match(/refreshRunFoldRow\(\)/g) ?? []).length >= 5
       && messages.includes("bindRunFold();")
-      && slice(messages, "export function bindMessages()", "bindRunFold();").includes("refreshRunFoldRow();"),
+      && slice(messages, "export function bindMessages()", "bindRunFold();").includes("runFold: refreshRunFoldRow"),
   );
   sink(
     "B10 I-3/I-4 语义不变（过程组单组折叠 + 顶栏 ⋯ 收起全部过程原样保留）",
     html.includes('id="btn-process-fold"') && html.includes("收起全部过程")
       && processGroup.includes("/* intent:I-3 */")
-      && messages.includes("foldedAll: processFoldedNow()")
+      && messages.includes("foldedAll: foldedAllNow()")
       && appSrc.includes("applyProcessFolded(!processFoldedNow())"),
   );
   sink(
@@ -4198,7 +4347,7 @@ function searchClearUiChecks({ html: h, css: c, sessions: s, modelView }) {
   check(
     "SC1 HTML：搜索框与清空按钮同在一个 .search-box 容器里（输入框本体不变，R9 selftest 针子仍命中）",
     headHtml.includes('<div class="search-box">') &&
-      headHtml.includes('<input id="session-search" type="search" placeholder="搜索工作区/会话…" spellcheck="false" />'),
+      headHtml.includes('id="session-search"') && headHtml.includes('placeholder="搜索工作区/会话…"'),
   );
   check(
     "SC2 纯函数：model-view.js 的 searchClearVisible(value) = String(value ?? \"\") !== \"\"",
@@ -4434,7 +4583,7 @@ function u1Checks({ html, css, panels, sessions, dialogs, actions, drawer, liveS
   check(
     "U1 活跃清单每行有「回收槽位」按钮（兄弟按钮；点它不打开会话）",
     renderLiveMenuBody.includes('className = "live-menu-reclaim"') &&
-      renderLiveMenuBody.includes('reclaim.textContent = "回收槽位"') &&
+      renderLiveMenuBody.includes('reclaim.textContent = t("settings.liveMenuReclaim")') &&
       renderLiveMenuBody.includes("event.stopPropagation()") &&
       renderLiveMenuBody.includes("reclaimSessionSlot(row.id, reclaim)") &&
       !/reclaim\.addEventListener\("click",[^)]*\) => openSession\(/.test(renderLiveMenuBody),
@@ -4573,7 +4722,7 @@ function r12w2Checks(src) {
     toolbar.includes('id="workspace-sort-row"') &&
       orderIdx.every((v, i) => v >= 0 && (i === 0 || v > orderIdx[i - 1])) &&
       !toolbar.includes('id="btn-settings"') &&
-      /role="group" aria-label="全局设置"/.test(global) &&
+      /role="group"[^>]*aria-label="全局设置"/.test(global) &&
       global.indexOf('<form id="new-session"') > global.indexOf('id="live-slot"'),
     `下标=[${orderIdx.join(",")}]`,
   );

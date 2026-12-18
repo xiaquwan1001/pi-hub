@@ -36,9 +36,12 @@ try {
     rotateLogFile(log, 1000);
     check("再次轮转覆盖 .1（只留一份历史）", fs.readFileSync(`${log}.1`, "utf8") === "z".repeat(2000));
     check("不存在的文件安全返回 false", rotateLogFile(path.join(tmp, "nope.log"), 1) === false);
-    check("默认上限 5MB", LOG_MAX_BYTES === 5 * 1024 * 1024);
+    check("默认上限 0=不限（不轮转）", LOG_MAX_BYTES === 0);
+    const log2 = path.join(tmp, "hub2.log");
+    fs.writeFileSync(log2, "q".repeat(4096));
+    check("默认不限时大日志不轮转", rotateLogFile(log2, LOG_MAX_BYTES) === false && fs.existsSync(log2));
     check("env 覆盖日志上限", logMaxBytesFromEnv({ PI_HUB_LOG_MAX_BYTES: "123" }) === 123);
-    check("env 坏值回落默认", logMaxBytesFromEnv({ PI_HUB_LOG_MAX_BYTES: "x" }) === LOG_MAX_BYTES);
+    check("env 坏值回落默认 0=不限", logMaxBytesFromEnv({ PI_HUB_LOG_MAX_BYTES: "x" }) === LOG_MAX_BYTES);
   }
 
   // ---------- uploads 回收 ----------
@@ -81,7 +84,12 @@ try {
     check("maxBytes 删到额度内", fs.existsSync(path.join(root3, "small-new")) && r3.kept === 1, JSON.stringify(r3));
 
     check("目录不存在是 no-op", pruneFiles(path.join(tmp, "missing"), { now }).removed === 0);
-    check("默认参数常量", UPLOAD_TTL_MS === 7 * DAY && UPLOAD_MAX_FILES === 2000 && UPLOAD_MAX_BYTES === 500 * 1024 * 1024);
+    const root4 = path.join(tmp, "uploads4");
+    fs.mkdirSync(root4, { recursive: true });
+    mk(path.join(root4, "very-old-big"), 200, 30);
+    const r4 = pruneFiles(root4, { now });
+    check("默认参数不自动清理（TTL/个数/总量都不限）", r4.removed === 0 && fs.existsSync(path.join(root4, "very-old-big")), JSON.stringify(r4));
+    check("默认参数常量（0=不限）", UPLOAD_TTL_MS === 0 && UPLOAD_MAX_FILES === 0 && UPLOAD_MAX_BYTES === 0);
     const opt = pruneOptionsFromEnv({ PI_HUB_UPLOAD_TTL_MS: "1000", PI_HUB_UPLOAD_MAX_FILES: "3" });
     check("env 覆盖回收参数", opt.maxAgeMs === 1000 && opt.maxFiles === 3 && opt.maxBytes === UPLOAD_MAX_BYTES, JSON.stringify(opt));
   }

@@ -1096,6 +1096,21 @@ function selftest() {
       },
       "端点 session-inactive 缺 response.fields",
     );
+    // dispatch-r15 P-PROTO：客户端高频 17 条端点进入字段面后，同样不许删（删了必红）
+    schemaCase(
+      "dispatch-r15 客户端高频端点删掉 response.fields（health）",
+      (doc) => {
+        delete doc.endpoints.find((e) => e.id === "health").response;
+      },
+      "端点 health 缺 response.fields",
+    );
+    schemaCase(
+      "dispatch-r15 文件下载端点删掉 request.fields（files）",
+      (doc) => {
+        delete doc.endpoints.find((e) => e.id === "files").request;
+      },
+      "端点 files 缺 request.fields",
+    );
     write(baseSchema);
     ok("恢复字段 schema 后 rc=0（十次）", run() === 0);
 

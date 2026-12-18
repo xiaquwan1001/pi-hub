@@ -2,7 +2,7 @@
 //
 // 为什么要有这一层：`PI_HUB_MAX_LIVE` 以前只能在 systemd unit / shell 里写死，
 // 想从 5 改成 8 就得改 unit 再重启 hub（web/App 完全够不着）。现在上限是**用户设置**：
-// 优先级 `settings.json` > `PI_HUB_MAX_LIVE` > 默认 3，运行时现读（`registry.open` 每次读），
+// 优先级 `settings.json` > `PI_HUB_MAX_LIVE` > 默认 0（不限），运行时现读（`registry.open` 每次读），
 // 改完不用重启进程就生效；env 只剩「部署默认种子」的作用。
 //
 // 同一层还收 r9 的三项部署配置（以前只活在 systemd unit env 里，任何非 systemd 启动都会静默丢）：
@@ -17,10 +17,10 @@ import os from "node:os";
 import path from "node:path";
 
 export const SETTINGS_FILE_NAME = "settings.json";
-export const DEFAULT_MAX_LIVE = 3;
-/** 上限的取值范围：1 没意义（连首屏都开不了），32 是「本机内存/进程数」的现实天花板。 */
-export const MIN_MAX_LIVE = 1;
-export const MAX_MAX_LIVE = 32;
+export const DEFAULT_MAX_LIVE = 0;
+/** 上限取值范围：0 = 不限（默认）；1_000_000 只为防误填天文数字，不再是 32 的硬天花板。 */
+export const MIN_MAX_LIVE = 0;
+export const MAX_MAX_LIVE = 1_000_000;
 
 /**
  * 额外会话库根的规范化：接受字符串数组（或冒号分隔的字符串，env 口径）。
@@ -118,7 +118,7 @@ export function readSettings(configDir = defaultConfigDir()) {
   if (parsed.maxLive !== undefined) {
     const normalized = normalizeMaxLive(parsed.maxLive);
     if (normalized === null) {
-      out.error = `${file} 的 maxLive 非法（需 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数）：${JSON.stringify(parsed.maxLive)}`;
+      out.error = `${file} 的 maxLive 非法（需 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数，0=不限）：${JSON.stringify(parsed.maxLive)}`;
     } else {
       out.maxLive = normalized;
     }
@@ -269,7 +269,7 @@ export function saveSettings(patch = {}, configDir = defaultConfigDir()) {
     } else {
       const normalized = normalizeMaxLive(patch.maxLive);
       if (normalized === null) {
-        throw new Error(`maxLive 必须是 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数（收到 ${JSON.stringify(patch.maxLive)}）`);
+        throw new Error(`maxLive 必须是 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数，0=不限（收到 ${JSON.stringify(patch.maxLive)}）`);
       }
       raw.maxLive = normalized;
     }

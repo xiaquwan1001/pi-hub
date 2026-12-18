@@ -1,4 +1,4 @@
-// settings.mjs 自测：运行时上限（settings.json > PI_HUB_MAX_LIVE > 3）的读/写/优先级/坏文件，
+// settings.mjs 自测：运行时上限（settings.json > PI_HUB_MAX_LIVE > 0=不限）的读/写/优先级/坏文件，
 // 以及 registry.open 真的按它判定（负样本：settings 写 1 时第 2 个 open 必须 429，且消息里是 max 1）。
 //
 // 隔离必须在任何 ../src/*.mjs 之前（config.mjs 在 import 期就定 CONFIG_DIR）：
@@ -34,11 +34,11 @@ const check = (name, cond) => {
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-settings-"));
 
 // 1) 纯函数：合法范围 / 数字字符串 / 非法值
-check("normalizeMaxLive 接受整数与纯数字字符串", normalizeMaxLive(5) === 5 && normalizeMaxLive("7") === 7);
-check("normalizeMaxLive 拒绝 0/负数/小数/越界/非数字", [0, -1, 2.5, MAX_MAX_LIVE + 1, "abc", null, undefined, {}].every((v) => normalizeMaxLive(v) === null));
-check("范围常量自洽", MIN_MAX_LIVE === 1 && MAX_MAX_LIVE === 32);
+check("normalizeMaxLive 接受整数/0=不限/纯数字字符串", normalizeMaxLive(5) === 5 && normalizeMaxLive(0) === 0 && normalizeMaxLive("7") === 7 && normalizeMaxLive("0") === 0);
+check("normalizeMaxLive 拒绝负数/小数/越界/非数字", [-1, 2.5, MAX_MAX_LIVE + 1, "abc", null, undefined, {}].every((v) => normalizeMaxLive(v) === null));
+check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE === 1_000_000);
 
-// 2) 缺文件 = 这一层没值；env 生效；都没有 = 默认 3
+// 2) 缺文件 = 这一层没值；env 生效；都没有 = 默认 0=不限
 {
   const dir = tmpDir();
   const s = readSettings(dir);
@@ -46,9 +46,9 @@ check("范围常量自洽", MIN_MAX_LIVE === 1 && MAX_MAX_LIVE === 32);
   const fromEnv = resolveMaxLive({ env: { PI_HUB_MAX_LIVE: "6" }, configDir: dir });
   check("无 settings 时 env 生效", fromEnv.value === 6 && fromEnv.source === "env");
   const dflt = resolveMaxLive({ env: {}, configDir: dir });
-  check("都没有时回落默认 3", dflt.value === 3 && dflt.source === "default");
+  check("都没有时回落默认 0=不限", dflt.value === 0 && dflt.source === "default");
   const badEnv = resolveMaxLive({ env: { PI_HUB_MAX_LIVE: "many" }, configDir: dir });
-  check("坏 env 不生效（回落默认）", badEnv.value === 3 && badEnv.source === "default");
+  check("坏 env 不生效（回落默认 0=不限）", badEnv.value === 0 && badEnv.source === "default");
 }
 
 // 3) settings 压过 env（用户设置优先，env 只是部署种子）；未知键保留
@@ -118,6 +118,11 @@ check("范围常量自洽", MIN_MAX_LIVE === 1 && MAX_MAX_LIVE === 32);
   saveSettings({ maxLive: 2 }, dir);
   await registry.open({ id: "c", cwd: "/tmp/s" });
   check("改完 settings 立即生效（无需重启进程）", registry.live.size === 2);
+  // 0 = 不限：超过旧上限 2 仍可继续 open（阴控：上面 maxLive=1 时第 2 个必 429）
+  saveSettings({ maxLive: 0 }, dir);
+  await registry.open({ id: "d", cwd: "/tmp/s" });
+  await registry.open({ id: "e", cwd: "/tmp/s" });
+  check("maxLive=0 ⇒ 不限（3、4 个 live 都开得起来）", registry.live.size === 4);
   if (prevEnv === undefined) delete process.env.PI_HUB_CONFIG_DIR;
   else process.env.PI_HUB_CONFIG_DIR = prevEnv;
 }

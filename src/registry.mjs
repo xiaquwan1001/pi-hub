@@ -255,13 +255,13 @@ export class Registry {
   async open(opts) {
     const existing = this.get(opts.id);
     if (existing) return existing;
-    // 上限每次现读（settings.json > PI_HUB_MAX_LIVE > 3）：网页/CLI 改完立即生效，不用重启 hub。
+    // 上限每次现读（settings.json > PI_HUB_MAX_LIVE > 0=不限）：网页/CLI 改完立即生效，不用重启 hub。
     const cap = resolveMaxLive().value;
-    if (this.live.size >= cap) {
+    if (cap > 0 && this.live.size >= cap) {
       const evicted = this.evictIdle(EVICT_IDLE_MS);
       if (evicted) this.log("open", opts.id, `evicted ${evicted}`);
     }
-    if (this.live.size >= cap) {
+    if (cap > 0 && this.live.size >= cap) {
       const evictable = this.#expired(EVICT_IDLE_MS, Date.now(), { onlyIdle: true }).length;
       const idle = [...this.live.values()].filter((s) => this.#isEvictableIdle(s)).length;
       const parked = [...this.live.values()].filter((s) => this.#sessionParked(s)).length;

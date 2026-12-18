@@ -15,7 +15,7 @@ process.env.PI_HUB_CONFIG_DIR = tmp;
 delete process.env.PI_HUB_NO_AUTH;
 
 const { createHubServer } = await import("../src/server.mjs");
-const { BUNDLED_WEB_ROOT, DIST_ROOT, pickWebRoot, resolveStaticPath, webRoot } = await import("../src/static.mjs");
+const { BUNDLED_WEB_ROOT, DIST_ROOT, HOISTED_WEB_DIST, INSTALLED_WEB_DIST, pickWebRoot, resolveStaticPath, webRoot } = await import("../src/static.mjs");
 const { HUB_VERSION } = await import("../src/update-check.mjs");
 
 const fakeFetchJson = async (url) =>
@@ -126,7 +126,8 @@ try {
     check("无 dist → root 回落 web/ 源目录", pickWebRoot({ env: {}, distRoot: absent, sourceRoot, ...search }) === sourceRoot);
     check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot, ...search }) === distTmp);
     check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: absent, sourceRoot, ...search }) === distTmp);
-    check("实际 root 与 dist 存在性一致", fs.realpathSync(webRoot()) === fs.realpathSync(fs.existsSync(DIST_ROOT) ? DIST_ROOT : sourceRoot));
+    const expectedRoot = [INSTALLED_WEB_DIST, HOISTED_WEB_DIST, DIST_ROOT, sourceRoot].find((p) => fs.existsSync(p));
+    check("实际 root 与存在候选一致", fs.realpathSync(webRoot()) === fs.realpathSync(expectedRoot));
     fs.rmSync(distTmp, { recursive: true, force: true });
     // dev 形态直接从 web/ 取四个入口文件（不查 ?v=，原样下发）
     for (const p of ["/index.html", "/app.js", "/style.css", "/tutorial.html"]) {
@@ -338,7 +339,7 @@ try {
   {
     const res = await get("/v1/settings", cookie);
     const body = await res.json();
-    check("GET /v1/settings → settings/effective/limits", res.status === 200 && "maxLive" in (body.settings ?? {}) && Number.isInteger(body.effective?.value) && body.limits?.max === 32);
+    check("GET /v1/settings → settings/effective/limits", res.status === 200 && "maxLive" in (body.settings ?? {}) && Number.isInteger(body.effective?.value) && body.limits?.max === 1000000);
     check("GET /v1/settings 给出 live 槽位用量", body.live?.count === 0 && body.live?.cap === body.effective.value);
   }
   {
@@ -357,7 +358,7 @@ try {
         headers: { ...cookie, "content-type": "application/json", "x-pi-csrf": csrf },
         body: JSON.stringify(payload),
       });
-    const bad = await post({ maxLive: 0 });
+    const bad = await post({ maxLive: -1 });
     check("POST /v1/settings 非法值 → 400 invalid_max_live", bad.status === 400 && (await bad.json()).error?.code === "invalid_max_live");
     const missing = await post({});
     check("POST /v1/settings 缺字段 → 400", missing.status === 400);

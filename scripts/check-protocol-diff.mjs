@@ -87,6 +87,27 @@ if (argv.includes("--selftest")) {
       e2.status === 1 && e2.out.includes("BREAKING endpoint-schema"),
       e2.out.trim().split("\n").slice(-1)[0],
     );
+    // dispatch-r15 P-PROTO：给原本没有字段面的端点新增 request/response schema、新增错误码，都是只增
+    const newEndpointSchema = clone();
+    const bare = newEndpointSchema.endpoints.find((e) => e.request === undefined && e.response === undefined);
+    if (bare) {
+      bare.request = { fields: [{ name: "zzAdded", type: "string" }] };
+      bare.response = { fields: [{ name: "ok", type: "boolean" }] };
+    }
+    const f = runDiff(newEndpointSchema);
+    check(
+      "端点新增 request/response 字段 schema rc=0（additive）",
+      Boolean(bare) && f.status === 0 && f.out.includes("additive endpoint-schema"),
+      f.out.trim().split("\n").slice(-1)[0],
+    );
+    const newErrorCode = clone();
+    newErrorCode.errors.push({ code: "zz_selftest_code", http: 400, status: "stable", summary: "selftest 新增错误码" });
+    const g = runDiff(newErrorCode);
+    check(
+      "新增错误码 rc=0（additive）",
+      g.status === 0 && g.out.includes("additive error｜新增错误码 zz_selftest_code"),
+      g.out.trim().split("\n").slice(-1)[0],
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

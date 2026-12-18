@@ -45,11 +45,11 @@ export const HOST = LISTEN.host;
 export const LISTEN_SOURCE = LISTEN.source;
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 /**
- * 存活会话上限的**默认种子**（env > 3）。真正判定在 `settings.mjs#resolveMaxLive()`：
+ * 存活会话上限的**默认种子**（env > 0 = 不限）。真正判定在 `settings.mjs#resolveMaxLive()`：
  * 用户设置（`~/.config/pi-hub/settings.json`）优先，且运行时现读。这个常量只为
  * 老调用方（`pi-hub boot` 计划、测试、banner）保留，**不要再拿它当唯一真源**。
  */
-export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 3);
+export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 0);
 /** SSE 心跳间隔（注释帧 + data 帧各一条）：默认值 = 契约 `connection.stream.heartbeat.intervalMs`。 */
 export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || CONNECTION.heartbeatMs);
 export const EVICT_IDLE_MS = Number(process.env.PI_HUB_EVICT_IDLE_MS || 30000);

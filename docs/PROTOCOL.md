@@ -34,8 +34,9 @@
 
 ## 错误封装与错误码
 
-所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。少数 HTTP 层错误
-（`413` 体过大、`416` Range 非法、`500` 未归类）只带 `message`、不带 `code`。
+所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。唯一不带 `code` 的 HTTP 响应是
+`416` Range 非法（`/v1/files` 直接写头，没有 JSON 体）。dispatch-r15 起 `413` 体过大也带 `body_too_large`，
+`src/**` 里不再允许无 code 的 `new HttpError(...)`（机检门 `test/error-codes.mjs`，白名单必须写理由）。
 
 ### 错误码清单
 
@@ -87,17 +88,23 @@
 | `invalid_code` | 400/401 | 配对码/一次性码无效（claim 侧是 401） |
 | `invalid_name` / `invalid_platform` / `invalid_public_key` / `invalid_pair_id` | 400 | 配对入参不合法 |
 | `invalid_limit` / `invalid_before` / `invalid_dir` / `invalid_root` | 400 | 分页/文件浏览参数不合法 |
-| `invalid_inactive` / `invalid_path` | 400 | 不活跃标记入参不合法（`POST /v1/workspaces/inactive`：`inactive` 非布尔 / `path` 非非空绝对路径；`POST /v1/sessions/:id/inactive`：`inactive` 非布尔） |
+| `invalid_inactive` / `invalid_path` | 400 | 不活跃标记入参不合法（`POST /v1/workspaces/inactive`：`inactive` 非布尔 / `path` 非非空绝对路径；`POST /v1/sessions/:id/inactive`：`inactive` 非布尔）；`invalid_path` 也用于缺 `path` 的 `GET /v1/files` / `GET /v1/workspace` |
 | `invalid_mode` / `invalid_setting` / `invalid_settings` / `invalid_confirm` | 400 | 设置类入参不合法 |
 | `invalid_session` / `invalid_session_id` / `invalid_session_ttl` | 400 | 会话入参/会话有效期不合法 |
 | `invalid_streaming_behavior` | 400 | `streamingBehavior` 只接受 `steer`/`followUp` |
-| `invalid_text` | 400 | 子代理插话的 `text` 为空/纯空白/超 128 KiB（`POST /v1/subagents/:runId/steer`） |
+| `invalid_text` | 400 | 子代理插话的 `text` 为空/纯空白/超 128 KiB（`POST /v1/subagents/:runId/steer`）；也用于 `POST /v1/sessions/:id/steer` 的空/非字符串 `text` |
 | `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` | 400 | 排队消息单项操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空） |
 | `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；见上面 queue/remove 的竞态说明） |
 | `invalid_command_text` / `unknown_native_command` / `unsupported_native_command` / `invalid_command_args` | 400 | 内置斜杠命令校验失败（`unsupported_*` 带 `hint`） |
-| `fork_anchor_unresolved` | 400 | `/fork` 明确给了 `entryId`/`userIndex` 但解析不出（**不再静默改锚**成最后一条 user 消息） |
-| `empty_message` | 400 | 消息正文为空 |
-| `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界 |
+| `fork_anchor_unresolved` | 400 | `/fork` 明确给了 `entryId`/`userIndex` 但解析不出（**不再静默改锚**成最后一条 user 消息）；也用于两个锚都没给且没有可用的 user 消息 |
+| `empty_message` | 400 | 消息正文为空（`POST /v1/sessions/:id/{prompt,follow-up}` 的 `text` 与 `images` 都空） |
+| `body_too_large` | 413 | 请求体超过上限（JSON 体 / 上传原始二进制） |
+| `empty_body` | 400 | `POST /v1/upload` 的原始二进制体为空 |
+| `invalid_json` | 400 | 请求体不是合法 JSON |
+| `invalid_enabled` / `invalid_level` / `invalid_model` / `invalid_session_name` / `invalid_ui_answer` | 400 | 会话开关 `enabled` / 推理档位 `level` / 模型 `provider`+`modelId` / 会话名 `name` / 扩展 UI 回答入参不合法 |
+| `models_unavailable` / `commands_unavailable` | 503 | 读不到可选模型表（`get_available_models`）/ 可发现命令表（`get_commands`） |
+| `entries_failed` / `export_path_invalid` / `fork_failed` | 500 | `/entries` 读条目失败（非游标失效）/ 导出落盘逃出 exports 目录 / fork 没回新会话 id |
+| `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界（`cwd_missing` 也用于 `POST /v1/sessions` 的 cwd 缺失/不存在） |
 | `rate_limited` / `too_many_attempts` / `too_many_codes` / `code_locked` / `too_many_live` | 429 | 限速/上限 |
 | `spawn_failed` / `pi_stdin_closed` | 500 | 拉起 pi 失败 / 子进程 stdin 关闭 |
 | `devices_file_corrupt` / `native_command_not_implemented` | 500 | `devices.json` 损坏 / 内置命令声称支持但实现缺失（服务端 bug） |
@@ -560,10 +567,22 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   `{type,nullable?,items?,fields?}`；不带 = 不核元素）。
 - `events[].fields` 是 `data` 的字段表（38 条事件全部声明，且必须含 `type:string`）；
   内部事件（`clients` 为空，如 `agent_end`）也声明。
-- `endpoints[].request` / `endpoints[].response` = `{ fields: [...] }`，当前覆盖 X13 只增字段面：
-  `sessions-list`（`response`：含 `sessions[].inactive/liveness/parked/pid/name/lineage`）、
-  `workspaces`（`response`：`workspaces[].inactive`）、`workspaces-inactive`（`request` + `response`）、
-  `session-inactive`（`request` + `response`）。其余端点字段面尚未建模（仍以本表「说明」列为准）。
+- `endpoints[].request` / `endpoints[].response` = `{ fields: [...] }`，当前覆盖 21 条端点：
+  - **X13 只增字段面**（dispatch-r14）：`sessions-list`（`response`：含 `sessions[].inactive/liveness/parked/pid/name/lineage`）、
+    `workspaces`（`response`：`workspaces[].inactive`）、`workspaces-inactive`（`request` + `response`）、
+    `session-inactive`（`request` + `response`）；
+  - **客户端高频端点二期**（dispatch-r15 P-PROTO，17 条）：`health`、`settings-get`、`settings-set`、`models`、
+    `commands`、`subagents`、`subagent-steer`、`session-detail`、`session-history`、`session-entries`、
+    `session-prompt`、`session-abort`、`session-name`、`session-model`、`session-compact`、`files`、`workspace`。
+  - **方向语义**：`response.fields` = 成功响应的 JSON body 顶层字段面（非 JSON 响应不声明 —— `files` 的响应是
+    二进制流，故意没有 `response`）；`request.fields` = 请求入参字段面：POST = JSON body 顶层字段，
+    GET/HEAD = 查询参数（HTTP 查询串线上都是字符串，故声明为 `string`，`required:true` = 必须给出）。
+  - **嵌套与透传**：固定嵌套对象逐字段建模（`session-detail.session/index/viewer/lineage`、
+    `session-history.messages[]/blocks[]/toolCalls[]`、`health.liveByLiveness/liveLimit/listen/tls`…）；
+    服务端透传的上游结构不猜内层键（`session-entries.entries[]` 是 pi 原始条目、开放对象；
+    `subagents.states` 是动态状态直方图、开放对象；`models[].cost`/`session-history.messages[].usage` 开放对象）。
+    条件出现的字段（attach 分支、`agents=1` 面板、`around` 分支、子会话 index）在契约里标 `required:false`。
+  - 其余 58 条端点的 request/response 字段面尚未建模（仍以「端点表」说明列为准，诚实边界）。
 
 **校验**（`node pi-hub-protocol/fixtures.test.mjs` / `node scripts/check-protocol.mjs --strict`）：
 
@@ -571,6 +590,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   `fields` 只属 `object`；clients 非空的事件缺 `fields` = FAIL；X13 字段面端点缺 `request`/`response.fields` = FAIL。
 - 夹具：`fixtures/sse/<type>.json` 的 `data` 逐字段对照契约 `fields` —— 必填缺席 / 类型不符 /
   `null` 违反 `nullable` / 样本出现契约未声明的键 = FAIL（`required:false` 可缺席；开放对象与无 `items` 数组不核）。
+- 端点夹具（dispatch-r15）：`fixtures/endpoints/<id>.json` 的 `request` / `response` 走同一套逐字段判定 —— 契约声明了
+  哪一侧就必须有哪一侧，没声明侧不许出现（`files.response` 出现 = FAIL）；有字段面的端点缺样本也 FAIL。
 - 生成物：`protocol.generated.js` 的 `EVENT_FIELDS` / `ENDPOINT_FIELDS` 与契约归一化条目逐项相等；
   `ProtocolGenerated.kt` 的 `EVENT_FIELDS` / `ENDPOINT_FIELDS` 事件键、端点键与 `ProtoField` 元组顺序逐项相等。
 - 差异门（`bin/diff.mjs`）：字段路径新增 = 只增；同一路径的 `type`/`required`/`nullable` 改了、
@@ -608,7 +629,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 - **夹具** `protocol/fixtures/`：`sse/<event-type>.json`（事件帧，`data` 带该事件的真实字段）、
   `errors/<code>.json`（`http` + `{error, code}`）、`connection/{live,gap,comment-ping}.json`（边界帧 /
-  缺口帧 / `: ping` 注释帧）。覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条），
+  缺口帧 / `: ping` 注释帧）、`endpoints/<id>.json`（端点 request/response 字段样本，`why` 说明代表的分支）。
+  覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条 + 声明了 `request`/`response` 字段面的端点每条），
   缺一条或多一条都由 `node protocol/fixtures.test.mjs` 判红。
 - **生成物**（`node scripts/gen-protocol.mjs --write`，`--check` 逐字节比对；**勿手改**）：
   - `web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /

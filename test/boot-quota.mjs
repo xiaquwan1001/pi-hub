@@ -195,7 +195,8 @@ const throwsBootConfig = (name, fn) => {
     "配额先于 too_many_live（本项目自己的硬上限比全局排队更该报）",
     planBootSessions({
       sessions: [item({ cwd: "/a" }), item({ cwd: "/b" })],
-      maxLive: 0,
+      live: [{ cwd: "/already-live" }],
+      maxLive: 1,
       nowMs,
       latestActivity: new Map(),
       existsDir: () => true,

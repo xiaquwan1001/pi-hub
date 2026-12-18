@@ -219,7 +219,7 @@ async function bufferBody(req, max) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > max) throw new HttpError(413, "body too large");
+    if (total > max) throw new HttpError(413, "body too large", "body_too_large");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -227,7 +227,7 @@ async function bufferBody(req, max) {
 
 function readRawBody(req, max = MAX_UPLOAD) {
   const body = req.rawBody ?? Buffer.alloc(0);
-  if (body.length > max) throw new HttpError(413, "body too large");
+  if (body.length > max) throw new HttpError(413, "body too large", "body_too_large");
   return body;
 }
 
@@ -237,7 +237,7 @@ function readJsonBody(req) {
   try {
     return JSON.parse(raw.toString("utf8"));
   } catch {
-    throw new HttpError(400, "invalid JSON body");
+    throw new HttpError(400, "invalid JSON body", "invalid_json");
   }
 }
 
@@ -1187,7 +1187,7 @@ async function exportSessionFile(session, sessionId) {
   });
   const exported = path.resolve(data?.path ?? file);
   // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
-  if (!samePath(path.dirname(exported), dir)) throw new HttpError(500, `export wrote outside exports dir: ${exported}`);
+  if (!samePath(path.dirname(exported), dir)) throw new HttpError(500, `export wrote outside exports dir: ${exported}`, "export_path_invalid");
   // pi 按默认 umask 落盘（0644），统一收紧到 0600
   fs.chmodSync(exported, 0o600);
   const stat = fs.statSync(exported);
@@ -1247,7 +1247,7 @@ async function forkSession(registry, session, body = {}, onForked = null) {
     } else {
       // 两个锚都没给 = 旧调用：唯一的兜底，且必须在响应里说清用的是 lastUser。
       entryId = [...history].reverse().find((m) => m.role === "user")?.entryId ?? null;
-      if (!entryId) throw new HttpError(400, "no user message to fork from");
+      if (!entryId) throw new HttpError(400, "no user message to fork from", "fork_anchor_unresolved");
       anchor = "lastUser";
     }
     data = await session.command("fork", { entryId });
@@ -1255,7 +1255,7 @@ async function forkSession(registry, session, body = {}, onForked = null) {
   if (data?.cancelled) return { cancelled: true };
   const state = await session.command("get_state");
   const newId = state?.sessionId;
-  if (!newId) throw new HttpError(500, "fork did not return a new session id");
+  if (!newId) throw new HttpError(500, "fork did not return a new session id", "fork_failed");
   const oldId = session.rekey({
     id: newId,
     sessionFile: state?.sessionFile ?? null,
@@ -2282,7 +2282,7 @@ export function createHubServer({
           throw new HttpError(400, "maxLive is required", "invalid_settings");
         }
         if (body.maxLive !== null && normalizeMaxLive(body.maxLive) === null) {
-          throw new HttpError(400, `maxLive must be an integer ${MIN_MAX_LIVE}–${MAX_MAX_LIVE}`, "invalid_max_live");
+          throw new HttpError(400, `maxLive must be an integer ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} (0 = unlimited)`, "invalid_max_live");
         }
         let saved;
         try {
@@ -2333,7 +2333,7 @@ export function createHubServer({
       // GET /v1/models
       if (method === "GET" && url.pathname === "/v1/models") {
         const models = await listModels().catch((err) => {
-          throw new HttpError(503, `cannot list models: ${err.message}`);
+          throw new HttpError(503, `cannot list models: ${err.message}`, "models_unavailable");
         });
         return json(res, 200, { models });
       }
@@ -2353,7 +2353,7 @@ export function createHubServer({
         return sseGlobal(req, res, globalEventClients, liveRowsSnapshot);
       }
 
-      // GET /v1/sessions?live=1  只回 registry 快照（≤ MAX_LIVE 行，含 cwd/status）
+      // GET /v1/sessions?live=1  只回 registry 快照（maxLive>0 时 ≤ MAX_LIVE 行；0=不限，含 cwd/status）
       // 为什么单开一支：合并列表按 updatedAt 降序且只给 200 行窗口，live 但 idle 久的会话
       // 会被挤出窗口，`pi-hub boot` 靠它判「这个 cwd 已经有活会话」就不可靠。
       if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
@@ -2552,8 +2552,8 @@ export function createHubServer({
       if (method === "POST" && url.pathname === "/v1/sessions") {
         const body = await readJsonBody(req);
         const cwd = typeof body.cwd === "string" && body.cwd ? path.resolve(body.cwd) : null;
-        if (!cwd) throw new HttpError(400, "cwd is required");
-        if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`);
+        if (!cwd) throw new HttpError(400, "cwd is required", "cwd_missing");
+        if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
         // 续跑（resume）也是写：子会话只能由 pi-subagents 的 `subagent_resume` 处理。
         if (resumeId) assertWritableSession(resumeId);
@@ -2758,7 +2758,7 @@ export function createHubServer({
           const data = since
             ? await live.command("get_entries", { since }).catch((err) => {
                 if (err.command === "get_entries") throw new HttpError(409, err.message, "stale_cursor");
-                throw new HttpError(500, err.message);
+                throw new HttpError(500, err.message, "entries_failed");
               })
             : await live.command("get_entries");
           const entries = Array.isArray(data?.entries) ? data.entries : [];
@@ -2828,7 +2828,7 @@ export function createHubServer({
           const body = await readJsonBody(req);
           const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
           const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text && !images.length) throw new HttpError(400, "text or images is required");
+          if (!text && !images.length) throw new HttpError(400, "text or images is required", "empty_message");
           const streamingBehavior = readStreamingBehavior(body);
           const session = await requireLive(registry, sessionId);
           const payload = { message: text || "请看这些图片。" };
@@ -2868,7 +2868,7 @@ export function createHubServer({
           readStreamingBehavior(body); // follow_up 本身没有排队语义，但客户端传了非法值一样 400
           const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
           const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text && !images.length) throw new HttpError(400, "text or images is required");
+          if (!text && !images.length) throw new HttpError(400, "text or images is required", "empty_message");
           const session = await requireLive(registry, sessionId);
           const payload = { message: text || "请看这些图片。" };
           if (images.length) payload.images = images;
@@ -2889,7 +2889,7 @@ export function createHubServer({
         // POST /v1/sessions/:id/steer
         if (method === "POST" && leaf === "steer") {
           const body = await readJsonBody(req);
-          if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+          if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required", "invalid_text");
           const session = await requireLive(registry, sessionId);
           if (session.mode === "attached") {
             await session.command("steer", { message: body.text });
@@ -2910,7 +2910,7 @@ export function createHubServer({
         if (method === "POST" && leaf === "model") {
           const body = await readJsonBody(req);
           if (typeof body.provider !== "string" || typeof body.modelId !== "string") {
-            throw new HttpError(400, "provider and modelId are required");
+            throw new HttpError(400, "provider and modelId are required", "invalid_model");
           }
           const session = await requireLive(registry, sessionId);
           const data = await session.command("set_model", { provider: body.provider, modelId: body.modelId });
@@ -2920,7 +2920,7 @@ export function createHubServer({
         // POST /v1/sessions/:id/thinking  {level}
         if (method === "POST" && leaf === "thinking") {
           const body = await readJsonBody(req);
-          if (typeof body.level !== "string") throw new HttpError(400, "level is required");
+          if (typeof body.level !== "string") throw new HttpError(400, "level is required", "invalid_level");
           const session = await requireLive(registry, sessionId);
           await session.command("set_thinking_level", { level: body.level });
           return json(res, 200, { ok: true });
@@ -2929,7 +2929,7 @@ export function createHubServer({
         // POST /v1/sessions/:id/name  {name}
         if (method === "POST" && leaf === "name") {
           const body = await readJsonBody(req);
-          if (typeof body.name !== "string") throw new HttpError(400, "name is required");
+          if (typeof body.name !== "string") throw new HttpError(400, "name is required", "invalid_session_name");
           const session = await requireLive(registry, sessionId);
           await session.command("set_session_name", { name: body.name });
           return json(res, 200, { name: body.name });
@@ -3105,7 +3105,7 @@ export function createHubServer({
         // 设置类开关：{enabled} / {mode}
         if (method === "POST" && (leaf === "auto-compaction" || leaf === "auto-retry")) {
           const body = await readJsonBody(req);
-          if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean");
+          if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be a boolean", "invalid_enabled");
           const session = await requireLive(registry, sessionId);
           const cmd = leaf === "auto-compaction" ? "set_auto_compaction" : "set_auto_retry";
           await session.command(cmd, { enabled: body.enabled });
@@ -3131,7 +3131,7 @@ export function createHubServer({
           if (!session) throw new HttpError(404, `session ${sessionId} is not live`, "not_live");
           const hasAnswer =
             body.cancelled === true || typeof body.value === "string" || typeof body.confirmed === "boolean";
-          if (!hasAnswer) throw new HttpError(400, "value, confirmed or cancelled is required");
+          if (!hasAnswer) throw new HttpError(400, "value, confirmed or cancelled is required", "invalid_ui_answer");
           try {
             session.answerUi(parts[4], body);
           } catch (err) {
@@ -3144,7 +3144,7 @@ export function createHubServer({
       // GET /v1/commands  (builtin 斜杠命令 + 扩展命令 / prompt 模板 / skill；缓存 5 min)
       if (method === "GET" && url.pathname === "/v1/commands") {
         const commands = await listCommands().catch((err) => {
-          throw new HttpError(503, `cannot list commands: ${err.message}`);
+          throw new HttpError(503, `cannot list commands: ${err.message}`, "commands_unavailable");
         });
         return json(res, 200, { commands: mergeCommands(commands) });
       }
@@ -3154,7 +3154,7 @@ export function createHubServer({
         const rawName = url.searchParams.get("name") || "attachment";
         const safe = path.basename(rawName).replace(/[^\w.\- ()\u4e00-\u9fa5]/g, "_").slice(-120) || "attachment";
         const buf = await readRawBody(req);
-        if (!buf.length) throw new HttpError(400, "empty body");
+        if (!buf.length) throw new HttpError(400, "empty body", "empty_body");
         fs.mkdirSync(UPLOAD_DIR, { recursive: true, mode: 0o700 });
         const file = path.join(UPLOAD_DIR, `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}-${safe}`);
         fs.writeFileSync(file, buf, { mode: 0o600 });
@@ -3182,7 +3182,7 @@ export function createHubServer({
       //   本路由默认就是 `content-disposition: attachment`，值本身不改变响应。
       if ((method === "GET" || method === "HEAD") && url.pathname === "/v1/files") {
         const raw = url.searchParams.get("path");
-        if (!raw) throw new HttpError(400, "path is required");
+        if (!raw) throw new HttpError(400, "path is required", "invalid_path");
         const { real } = resolveDownloadRoot({
           path: raw,
           sessionId: url.searchParams.get("session") || null,
@@ -3263,7 +3263,7 @@ export function createHubServer({
       //   { path, exists, isDir, home, entries:[{name,isDir}] }，只列一级、上限 500、不递归。
       if (method === "GET" && url.pathname === "/v1/workspace") {
         const raw = url.searchParams.get("path");
-        if (!raw) throw new HttpError(400, "path is required");
+        if (!raw) throw new HttpError(400, "path is required", "invalid_path");
         const abs = path.resolve(raw);
         const wantList = url.searchParams.get("list") === "1";
         let stat;

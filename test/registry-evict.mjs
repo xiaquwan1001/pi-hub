@@ -1,7 +1,10 @@
 // 先隔离：settings.json 现在能让「存活上限」偏离 env/3，不隔离就会被本机真实设置污染判定。
 import "./_isolate.mjs";
 import assert from "node:assert/strict";
-import { MAX_LIVE, EVICT_IDLE_MS } from "../src/config.mjs";
+import { EVICT_IDLE_MS } from "../src/config.mjs";
+// 本测试需要一个有限上限来验证淘汰/429：显式抬高到 8（默认 0=不限）。
+const MAX_LIVE = 8;
+process.env.PI_HUB_MAX_LIVE = String(MAX_LIVE);
 import { HttpError, Registry } from "../src/registry.mjs";
 import { LiveSession } from "../src/pi-session.mjs";
 

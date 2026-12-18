@@ -579,7 +579,7 @@ export function latestActivityByCwd(rows = [], { realpath = realpathSafe } = {})
  * @param {object} opts
  *   sessions  `parseBootConfig().sessions`
  *   live      `GET /v1/sessions?live=1` 的行（只需 `cwd`；`registry.list()` 快照）
- *   maxLive   服务端 `MAX_LIVE`（到达上限的条目判 `too_many_live`，不去撞 registry 的 429）
+ *   maxLive   服务端 `MAX_LIVE`（>0 时到达上限的条目判 `too_many_live`；0 = 不限）
  *   nowMs     判定「过期」的当前时间
  *   latestActivity  每个 cwd 的最近活动（`latestActivityByCwd()`）
  *   tick      只判哪一类条目：`boot`=无 at/every、`schedule`=有 at/every、`all`=全部（缺省）
@@ -596,7 +596,7 @@ export function latestActivityByCwd(rows = [], { realpath = realpathSafe } = {})
 export function planBootSessions({
   sessions = [],
   live = [],
-  maxLive = 3,
+  maxLive = 0,
   nowMs = Date.now(),
   latestActivity = new Map(),
   existsDir = (p) => fs.existsSync(p),
@@ -690,7 +690,7 @@ export function planBootSessions({
       });
       continue;
     }
-    if (liveCount >= maxLive) {
+    if (maxLive > 0 && liveCount >= maxLive) {
       skip("too_many_live");
       continue;
     }

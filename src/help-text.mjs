@@ -184,8 +184,8 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 写 ~/.config/systemd/user/pi-hub.service（模板 systemd/pi-hub.service.in 渲染，
 ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-hub/hub.env（0600）：
   --host H / --port N   写进 hub.env 的 PI_HUB_HOST / PI_HUB_PORT
-  --max-live N          同时存活会话上限的部署种子（1–32；运行时可再改，读值看 pi-hub status）
-  --max-live reset      删掉 settings.json 里的 maxLive，回到 hub.env 种子 / 默认 3
+  --max-live N          同时存活会话上限的部署种子（0–1000000，0=不限；运行时可再改，读值看 pi-hub status）
+  --max-live reset      删掉 settings.json 里的 maxLive，回到 hub.env 种子 / 默认 0（不限）
   --totp                生成 TOTP secret 并写进 hub.env（二因子，RFC 6238）；
                         hub.env 已有 secret 时不覆盖（--force 才轮换，旧验证器条目随即失效）；
                         --totp --verify <code> 用现有 PI_HUB_TOTP_SECRET 校验一次

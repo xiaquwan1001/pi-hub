@@ -201,6 +201,8 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
 
 // 撞 maxLive 的 429 文案报告 parked 数
 {
+  const prevMaxLiveEnv = process.env.PI_HUB_MAX_LIVE;
+  process.env.PI_HUB_MAX_LIVE = "2";
   const { resolveMaxLive } = await import(pathToFileURL(path.join(SRC_DIR, "settings.mjs")).href);
   const cap = resolveMaxLive().value;
   const r2 = new Registry({ log: () => {}, isParked: (row) => row.id === "p" });
@@ -216,6 +218,8 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
     err = e;
   }
   check("429 文案包含 parked 计数", err instanceof HttpError && err.code === "too_many_live" && /parked 1/.test(err.message), err?.message ?? "");
+  if (prevMaxLiveEnv === undefined) delete process.env.PI_HUB_MAX_LIVE;
+  else process.env.PI_HUB_MAX_LIVE = prevMaxLiveEnv;
 }
 
 // 注入回调抛错 ⇒ fail-open（按未 parked 处理）

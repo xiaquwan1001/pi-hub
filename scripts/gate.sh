@@ -11,6 +11,7 @@
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
+#   → test/error-codes.mjs（+ --selftest，dispatch-r15：无 code 的 HttpError 必红）
 # 拆仓后协议/网页/安卓默认取 suite 根下兄弟仓：$ROOT/pi-hub-protocol、$ROOT/pi-hub-web、$ROOT/pi-hub-android。
 # 可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 覆盖。
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
@@ -151,6 +152,8 @@ case "$MODE" in
   selftest)
     run_step "protocol:selftest" 900 node "$HUB/scripts/check-protocol.mjs" --selftest
     run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
+    run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
+    run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
     run_step "web-render:selftest" 300 node "$HUB/test/web-render.mjs" --selftest
     ;;
   fast | all)
@@ -162,6 +165,10 @@ case "$MODE" in
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
+    # 无 code 的 HttpError（dispatch-r15 P-PROTO）：客户端按 `error.code` 分支/本地化（i18n），
+    # 新增 `new HttpError(status, message)` 不带 code 即红；update 相关按窄口径豁免，白名单必须写理由。
+    run_step "error-codes" 120 node "$HUB/test/error-codes.mjs"
+    run_step "error-codes:selftest" 180 node "$HUB/test/error-codes.mjs" --selftest
     # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。
     # 之前只靠手工跑 `gen-protocol --check`，加夹具后安卓快照漂移无人发现（suite-triage-r1）。
     run_step "protocol-gen" 120 node "$HUB/scripts/gen-protocol.mjs" --check
@@ -180,6 +187,11 @@ case "$MODE" in
     run_step "web-protocol-paths:selftest" 180 node "$HUB/test/web-protocol-paths.mjs" --selftest
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
+    # i18n 基础层（dispatch-r15 W-I18N）：web 键表完整性（K1..K4）+ 硬编码 CJK 棘轮（R1）+ 运行时单测，各带 --selftest 阴控
+    run_step "i18n-web" 180 node "$HUB/scripts/check-i18n.mjs" --web
+    run_step "i18n-web:selftest" 180 node "$HUB/scripts/check-i18n.mjs" --web --selftest
+    run_step "web-i18n" 180 node "$HUB/test/web-i18n.mjs"
+    run_step "web-i18n:selftest" 180 node "$HUB/test/web-i18n.mjs" --selftest
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
     run_step "protocol-diff-test" 120 node "$PROTOCOL_DIR/diff.test.mjs"
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"

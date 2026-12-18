@@ -185,7 +185,7 @@ export function resolveDownloadRoot({
   allowSessionRoot = true,
   denyRoots,
 }) {
-  if (!rawPath) throw new HttpError(400, "path is required");
+  if (!rawPath) throw new HttpError(400, "path is required", "invalid_path");
   if (sessionId && !allowSessionRoot) throw requireSessionToken();
   const deny = denyRootsOf(denyRoots);
   const session = sessionRootOf({ sessionId, findSession, env });

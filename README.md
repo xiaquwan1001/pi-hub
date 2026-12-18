@@ -738,12 +738,12 @@ pi-hub install --max-live 8    # 写部署默认值（hub.env 里的 PI_HUB_MAX_
 ```
 
 两层语义别混：`install --max-live` 改的是**部署默认值**（env 种子）；`settings.json` 仍压它一头，
-想临时改就手编（或 `POST /v1/settings`），删掉那一项就回落 `PI_HUB_MAX_LIVE` / 默认 3。
+想临时改就手编（或 `POST /v1/settings`），删掉那一项就回落 `PI_HUB_MAX_LIVE` / 默认 0（不限）；`0` 即表示不限。
 
 对应 API（cookie 会话也能写，非 GET 已强制 `x-pi-csrf`；它既不能重启也不能删数据，只是软上限）：
 
 ```text
-GET  /v1/settings   → { settings:{maxLive}, effective:{value,source}, limits:{min:1,max:32}, live:{count,cap}, file, error }
+GET  /v1/settings   → { settings:{maxLive}, effective:{value,source}, limits:{min:0,max:1000000}, live:{count,cap}, file, error }
 POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 ```
 
@@ -771,7 +771,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_CODING_AGENT_SESSION_DIR` | `<AGENT_DIR>/sessions` | 会话库根（只读扫描；也是 spawn 的 pi 写会话的位置）。不设时跟 `AGENT_DIR` 走，所以设了 `PI_CODING_AGENT_DIR` 不会再把列表变空 |
 | `PI_HUB_EXTRA_SESSION_DIRS` | 空 | 额外会话库根（冒号分隔）。pi 允许项目 `.pi/settings.json` 写 `sessionDir`，这类项目的会话不在主库；hub 会对**已有会话的项目**自动发现，从没出现过的新项目须显式列出。**推荐写 `settings.json` 的 `extraSessionDirs`**（运行时读、非 systemd 启动也不丢）；env 保留兼容，两者取并集（如 `PI_HUB_EXTRA_SESSION_DIRS=~/y700-elden/.pi/sessions`） |
 | `PI_HUB_IDLE_MS` | `600000` | 空闲多久杀掉子进程（会话文件保留，随时可续） |
-| `PI_HUB_MAX_LIVE` | `3` | 同时存活会话数上限的**部署默认值**（每个 pi 子进程 RSS ~200–300 MB）。用户设置 `~/.config/pi-hub/settings.json` 的 `maxLive` 优先，见下节 |
+| `PI_HUB_MAX_LIVE` | `0`（不限） | 同时存活会话数上限的**部署默认值**（每个 pi 子进程 RSS ~200–300 MB）。`0` = 不限；用户设置 `~/.config/pi-hub/settings.json` 的 `maxLive` 优先，见下节 |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
 | `PI_HUB_EXTENSIONS` | 空（= 允许 pi 自己发现全部扩展） | `off`/`none` = 回退旧的 `--no-extensions`（不加载任何扩展）；冒号分隔路径 = 显式白名单 `--no-extensions -e a.ts -e b.ts`，见下 |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径）；默认只验设备 token 的 `sha256`，`x-pi-device/ts/nonce/sig` 全部忽略 |
@@ -787,10 +787,10 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_RESUME_AFTER_RESTART` | off（跟随 `admin.json`） | `1`/`0` 覆盖「重启后重建中断会话」开关；**只重建 idle 会话，绝不重发 prompt** |
 | `PI_HUB_WAIT_PORT_FREE` | off | `1` = 绑定端口撞 `EADDRINUSE` 时最多重试 15 s（reexec 重启的新进程会自动带上） |
 | `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |
-| `PI_HUB_LOG_MAX_BYTES` | `5242880`（5 MB） | `hub.log` 单份上限；超过先改名 `hub.log.1`（只留一份历史）再新建 |
-| `PI_HUB_UPLOAD_TTL_MS` | `604800000`（7 天） | `uploads/`（含 `exports/`）文件保留时长；启动时清理更旧的 |
-| `PI_HUB_UPLOAD_MAX_FILES` | `2000` | `uploads/` 文件总数上限（超出从最旧删） |
-| `PI_HUB_UPLOAD_MAX_BYTES` | `524288000`（500 MB） | `uploads/` 总大小上限（超出从最旧删） |
+| `PI_HUB_LOG_MAX_BYTES` | `0`（不限） | `hub.log` 单份上限；`0` = 不轮转；`>0` 时超过先改名 `hub.log.1`（只留一份历史）再新建 |
+| `PI_HUB_UPLOAD_TTL_MS` | `0`（不限） | `uploads/`（含 `exports/`）文件保留时长；`0` = 不按时间清理；启动时清理更旧的 |
+| `PI_HUB_UPLOAD_MAX_FILES` | `0`（不限） | `uploads/` 文件总数上限；`0` = 不限；`>0` 时超出从最旧删 |
+| `PI_HUB_UPLOAD_MAX_BYTES` | `0`（不限） | `uploads/` 总大小上限；`0` = 不限；`>0` 时超出从最旧删 |
 | `PI_HUB_PAIR_MAX_PENDING` | `32` | 待批准配对表上限；满了 `POST /v1/pair/request` 回 `429 pair_queue_full`（公网暴露时防匿名刷内存/刷主机待批准列表） |
 
 ## 运行前提：pi 必须先能用（登录 + 模型）
@@ -810,9 +810,9 @@ pi 本身不可用（`pi --version` 取不到）才 exit 1。
 ## 日志与上传回收
 
 - **hub.log**：`pi-hub start`/后台模式写 `$PI_HUB_CONFIG_DIR/hub.log`（0600）。启动前按
-  `PI_HUB_LOG_MAX_BYTES`（默认 5 MB）检查，超了先改名 `hub.log.1`（只留一份历史），不会无限追加。
+  `PI_HUB_LOG_MAX_BYTES`（默认 0=不限）检查，`>0` 时超了先改名 `hub.log.1`（只留一份历史），不会无限追加。
 - **uploads/exports**：`serve` 启动时递归清理 `$PI_HUB_UPLOAD_DIR`（含 `exports/`）：
-  超过 `PI_HUB_UPLOAD_TTL_MS`（默认 7 天）先删，再按 `PI_HUB_UPLOAD_MAX_FILES` / `PI_HUB_UPLOAD_MAX_BYTES`
+  默认不自动清理（TTL/个数/总量都 = 0 不限）；设了 `PI_HUB_UPLOAD_TTL_MS` / `PI_HUB_UPLOAD_MAX_FILES` / `PI_HUB_UPLOAD_MAX_BYTES`（>0）才按对应阈值
   从最旧开始删。只删普通文件，不碰目录与符号链接；测试入口默认不清理（避免碰真实上传目录）。
 
 ## 插件加载（扩展）

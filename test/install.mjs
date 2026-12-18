@@ -331,7 +331,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("--max-live reset 删掉 maxLive 保留其它键", saved.maxLive === undefined && saved.other === 1, JSON.stringify(saved));
   check("--max-live reset 删掉 hub.env 的 PI_HUB_MAX_LIVE", !read(box.hubEnv).includes("PI_HUB_MAX_LIVE"), read(box.hubEnv).trim().split("\n").join(" | "));
   check("--max-live reset 在输出里点名 hub.env", reset.out.includes("hub.env 的 PI_HUB_MAX_LIVE 已删除"), reset.out.trim().split("\n").slice(-2).join(" | "));
-  const bad = await runCli(["install", "--max-live", "99"], box.env);
+  const bad = await runCli(["install", "--max-live", "1000001"], box.env);
   check("--max-live 越界 exit 2", bad.code === 2, bad.all.trim());
 }
 

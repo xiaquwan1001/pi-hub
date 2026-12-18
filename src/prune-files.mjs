@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** 上传/导出文件默认保留 7 天，最多 2000 个 / 500 MB（都可用 env 覆盖）。 */
-export const UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const UPLOAD_MAX_FILES = 2000;
-export const UPLOAD_MAX_BYTES = 500 * 1024 * 1024;
+/** 上传/导出文件默认不自动清理（TTL/个数/总量都 = 0 不限；都可用 env 覆盖成 >0 才启用）。 */
+export const UPLOAD_TTL_MS = 0;
+export const UPLOAD_MAX_FILES = 0;
+export const UPLOAD_MAX_BYTES = 0;
 
 function collect(dir, out, depth = 0) {
   if (depth > 4) return;
@@ -59,7 +59,7 @@ export function pruneFiles(root, opts = {}) {
 
   let kept = files.filter((f) => !(ttlMs > 0 && now - f.mtimeMs > ttlMs) || !drop(f));
   let total = kept.reduce((n, f) => n + f.size, 0);
-  while (kept.length > maxFiles || total > maxBytes) {
+  while ((maxFiles > 0 && kept.length > maxFiles) || (maxBytes > 0 && total > maxBytes)) {
     const f = kept[0];
     if (!f) break;
     if (drop(f)) total -= f.size;

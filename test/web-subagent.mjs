@@ -194,6 +194,8 @@ const agentD = { runId: "run-d", label: "子代理 D", agent: "reviewer", state:
 const SESSION_AGENTS = [agentA, agentB, agentC, agentD];
 
 // ---------- 4) DOM / 定时器 / fetch 桩（行为断言用；只够本模块用，不是浏览器） ----------
+// dispatch-r15 W-SUB：补上了「真树」所需的最小 DOM（append/insertBefore/remove/firstChild/nextSibling/
+// 真 classList/style/open），因为折叠记忆、只读图钉、滚动隔离都要**真渲染一帧**才算证据。
 const nodes = new Map();
 function createEl(id = "") {
   const el = {
@@ -206,6 +208,10 @@ function createEl(id = "") {
     value: "",
     disabled: undefined,
     placeholder: "",
+    open: false,
+    innerHTML: "",
+    style: {},
+    parentNode: null,
     scrollTop: 0,
     scrollHeight: 0,
     clientHeight: 0,
@@ -213,14 +219,41 @@ function createEl(id = "") {
     attrs: {},
     children: [],
     listeners: {},
-    classList: {
-      toggle() {},
-      add() {},
-      remove() {},
-      contains: () => false,
-    },
     append(...kids) {
-      this.children.push(...kids);
+      for (const kid of kids) {
+        if (kid == null) continue;
+        if (kid.parentNode) kid.remove();
+        kid.parentNode = this;
+        this.children.push(kid);
+      }
+    },
+    insertBefore(kid, ref) {
+      if (kid == null) return kid;
+      if (kid.parentNode) kid.remove();
+      const at = ref ? this.children.indexOf(ref) : -1;
+      kid.parentNode = this;
+      if (at < 0) this.children.push(kid);
+      else this.children.splice(at, 0, kid);
+      return kid;
+    },
+    remove() {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const at = parent.children.indexOf(this);
+      if (at >= 0) parent.children.splice(at, 1);
+      this.parentNode = null;
+    },
+    get firstChild() {
+      return this.children[0] ?? null;
+    },
+    get nextSibling() {
+      const parent = this.parentNode;
+      if (!parent) return null;
+      const at = parent.children.indexOf(this);
+      return at >= 0 ? parent.children[at + 1] ?? null : null;
+    },
+    getBoundingClientRect() {
+      return { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 };
     },
     setAttribute(name, value) {
       this.attrs[name] = String(value);
@@ -229,9 +262,38 @@ function createEl(id = "") {
       delete this.attrs[name];
     },
     focus() {},
+    closest() {
+      return null;
+    },
+    querySelector() {
+      return null;
+    },
     addEventListener(type, fn) {
       (this.listeners[type] ||= []).push(fn);
     },
+  };
+  // 真 classList（按 className 分词）：`isFoldElement` / `resolveFoldOpen` 都读它做判断。
+  const tokens = () => String(el.className || "").split(/\s+/).filter(Boolean);
+  el.classList = {
+    add(...names) {
+      const set = new Set(tokens());
+      names.forEach((name) => set.add(name));
+      el.className = [...set].join(" ");
+    },
+    remove(...names) {
+      const set = new Set(tokens());
+      names.forEach((name) => set.delete(name));
+      el.className = [...set].join(" ");
+    },
+    toggle(name, force) {
+      const set = new Set(tokens());
+      const want = force === undefined ? !set.has(name) : Boolean(force);
+      if (want) set.add(name);
+      else set.delete(name);
+      el.className = [...set].join(" ");
+      return want;
+    },
+    contains: (name) => tokens().includes(name),
   };
   // 真 DOM 的 textContent：赋值清子节点，读取拼接子树（断言「正文里有没有某段字」要真口径）
   Object.defineProperty(el, "textContent", {
@@ -240,11 +302,21 @@ function createEl(id = "") {
     },
     set(value) {
       this._text = String(value ?? "");
+      for (const child of this.children) child.parentNode = null;
       this.children.length = 0;
     },
   });
   return el;
 }
+/** 在桩树里找第一个满足谓词的节点（真渲染的断言用；不依赖 querySelector）。 */
+function walk(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const child of root.children ?? []) walk(child, pred, out);
+  return out;
+}
+/** 渲染后的节点树里唯一的类名命中（折叠卡 / 过程组 / 工具图钉）。 */
+const byClass = (root, name) => walk(root, (el) => el.classList?.contains?.(name) ?? false);
 const node = (id) => {
   if (!nodes.has(id)) nodes.set(id, createEl(id));
   return nodes.get(id);
@@ -272,13 +344,42 @@ let fetchMode = "auto";
  */
 let respond = () => ({ status: 200, body: { messages: [] } });
 const timers = new Set();
+/** document 级监听也记下来：Esc（内层先消费）要真派发一次才算行为证据。 */
+const docListeners = {};
+const fireDocument = (type, event = {}) => {
+  for (const fn of [...(docListeners[type] ?? [])]) fn({ preventDefault() {}, ...event });
+};
 globalThis.document = {
   // 模块只按 id 取这几块固定节点：任何 id 都给一个桩，免得改一处 DOM 就 NPE
   getElementById: (id) => node(id),
   createElement: () => createEl(),
-  addEventListener() {},
-  removeEventListener() {},
+  createDocumentFragment: () => createEl("#fragment"),
+  addEventListener(type, fn) {
+    (docListeners[type] ||= []).push(fn);
+  },
+  removeEventListener(type, fn) {
+    docListeners[type] = (docListeners[type] ?? []).filter((item) => item !== fn);
+  },
 };
+/** 旁路渲染不该进父会话锚通道：rAF 桩只排队不执行（队列长度就是证据）。 */
+const rafQueue = [];
+globalThis.requestAnimationFrame = (fn) => {
+  rafQueue.push(fn);
+  return rafQueue.length;
+};
+/** 剪贴板桩（复制代理 / 复制全文用）。 */
+const clipboardWrites = [];
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: async (value) => {
+        clipboardWrites.push(String(value));
+      },
+    },
+  },
+  configurable: true,
+  writable: true,
+});
 globalThis.window = { matchMedia: () => ({ matches: false }) };
 globalThis.fetch = (urlPath, opts = {}) => {
   const url = String(urlPath);
@@ -316,6 +417,8 @@ function resetHarness() {
   for (const el of nodes.values()) {
     el._hidden = false;
     el._text = "";
+    el.parentNode = null;
+    for (const child of el.children) child.parentNode = null;
     el.children.length = 0;
     el.className = "";
     el.title = "";
@@ -325,10 +428,16 @@ function resetHarness() {
     el.value = "";
     el.disabled = undefined;
     el.placeholder = "";
+    el.open = false;
+    el.innerHTML = "";
+    el.style = {};
     el.scrollTop = 0;
     el.scrollHeight = 0;
     el.clientHeight = 0;
   }
+  for (const key of Object.keys(docListeners)) delete docListeners[key];
+  rafQueue.length = 0;
+  clipboardWrites.length = 0;
   fetchMode = "auto";
 }
 
@@ -615,7 +724,13 @@ async function behaviorAssertions(sub, state) {
   check("晚到：a 的旧响应不画进 b 的正文", !body.textContent.includes("late-a") && body.textContent === "读取中…", body.textContent);
   newFetch?.reject(new Error("b-fail"));
   await flush();
-  check("晚到：b 自己的失败照样落屏（守卫没把新行也挡掉）", body.textContent.includes("b-fail"), body.textContent);
+  // dispatch-r15 W-SUB（E3）：错误落顶部横幅，**不**清正文（这里的「读取中…」就是正文现状）。
+  const errBanner = node("subagent-error");
+  check(
+    "晚到：b 自己的失败照样落屏（守卫没把新行也挡掉）——落顶部错误横幅、不动正文",
+    errBanner.textContent.includes("b-fail") && errBanner.hidden === false && body.textContent === "读取中…",
+    `${errBanner.textContent} / body=${body.textContent}`,
+  );
   fetchMode = "auto";
 
   // ---- 场景 3：退出视图清掉所有轮询 ----
@@ -746,6 +861,255 @@ async function behaviorAssertions(sub, state) {
   return results;
 }
 
+// ---------- 7b) 断言：只读视图交互对齐主会话（dispatch-r15 W-SUB：O1/R1-R5/S1-S3/E2-E4） ----------
+/** 子会话历史夹具（一条用户提问 + 一轮工具调用 + 正文）：折叠卡/过程组/复制都能被它驱动。 */
+const CHILD_PLAY_HISTORY = [
+  { entryId: "u1", role: "user", text: "跑一下" },
+  {
+    entryId: "a1",
+    role: "assistant",
+    blocks: [
+      { type: "toolCall", index: 0, id: "T1", name: "bash", args: { command: "echo 1" } },
+      { type: "text", index: 1, text: "结果是 1" },
+    ],
+  },
+  { entryId: "r1", role: "toolResult", toolName: "bash", toolCallId: "T1", text: "1", isError: false, durationMs: 7 },
+];
+
+/**
+ * 跑只读交互对齐断言（真模块 + DOM 桩）：纯函数 + 行为两层。
+ * @param {string} webDir 真实的 `pi-hub-web`（或 selftest 临时副本）
+ */
+async function parityAssertions(webDir) {
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const sub = await loadModule(webDir);
+  const msgs = await import(pathToFileURL(path.join(webDir, "messages.js")).href);
+  const fold = await import(pathToFileURL(path.join(webDir, "fold-memory.js")).href);
+  const { state } = await import(pathToFileURL(path.join(webDir, "state.js")).href);
+  const body = node("subagent-view-body");
+  const jumpBtn = node("subagent-jump-latest");
+  const copyAllBtn = node("subagent-copy-all");
+
+  // ---- O1（P0）：只读图钉（纯函数） ----
+  const roDefs = msgs.userToolDefs({ readOnly: true });
+  const rwDefs = msgs.userToolDefs({ readOnly: false });
+  check(
+    "O1：userToolDefs({readOnly:true}) 只给 copy（不得出现 ✎「修改」写入口）",
+    roDefs.length === 1 && roDefs[0].act === "copy" && !roDefs.some((def) => def.act === "rewind"),
+    JSON.stringify(roDefs.map((def) => def.act)),
+  );
+  check(
+    "O1：缺省 / readOnly:false ⇒ copy + rewind（主会话原样）且 ⧉ 文案不变",
+    rwDefs.map((def) => def.act).join(",") === "copy,rewind" &&
+      msgs.userToolDefs().map((def) => def.act).join(",") === "copy,rewind" &&
+      roDefs[0].glyph === "⧉" && roDefs[0].label === "复制这条提问",
+    JSON.stringify(rwDefs.map((def) => def.act)),
+  );
+
+  // ---- 渲染口径位（纯函数） ----
+  const optOn = sub.subagentRenderOpts({ alive: true, childSessionId: "c1" });
+  check(
+    "口径位：readOnly + running(alive) + foldedAll:false + child:<id>: 折叠前缀 + 不套父会话窗口/模型",
+    optOn.readOnly === true && optOn.running === true && optOn.foldedAll === false &&
+      optOn.foldKeyPrefix === "child:c1:" && optOn.contextWindow === null && optOn.sessionModel === "",
+    JSON.stringify(optOn),
+  );
+  check(
+    "R5：alive=false ⇒ running=false；坏入参不抛且仍 readOnly",
+    sub.subagentRenderOpts({ alive: false, childSessionId: "c2" }).running === false &&
+      sub.subagentRenderOpts(null).readOnly === true && sub.subagentRenderOpts("x").foldKeyPrefix === "child::",
+  );
+  check(
+    "S1：subagentJumpVisible — 不贴底才给「↓ 最新」；贴底/滚不动/坏入参不给",
+    sub.subagentJumpVisible({ scrollHeight: 1000, scrollTop: 0, clientHeight: 300 }) === true &&
+      sub.subagentJumpVisible({ scrollHeight: 1000, scrollTop: 700, clientHeight: 300 }) === false &&
+      sub.subagentJumpVisible({ scrollHeight: 200, scrollTop: 0, clientHeight: 300 }) === false &&
+      sub.subagentJumpVisible(null) === false,
+  );
+  const copyText = sub.subagentCopyAllText([
+    { role: "user", text: "问一句" },
+    { role: "assistant", text: "答一句" },
+    { role: "assistant", text: "   " },
+  ]);
+  check(
+    "R4：subagentCopyAllText 拼「角色: 正文」并跳过空正文；空/坏入参给空串",
+    copyText === "user:\n问一句\n\nassistant:\n答一句" && sub.subagentCopyAllText(null) === "" && sub.subagentCopyAllText([]) === "",
+    copyText,
+  );
+
+  // ---- 行为 1（真渲染）：在跑自动展开 + 用户图钉只留 copy ----
+  resetHarness();
+  fold.clearFoldMemory();
+  state.sessionId = "parent-1";
+  state.items = [];
+  respond = () => ({ status: 200, body: { messages: CHILD_PLAY_HISTORY } });
+  sub.openChildSession(agentA, SESSION_AGENTS, ["subagent-steer"]);
+  await flush();
+  const groups = byClass(body, "process-group");
+  check(
+    "R5：在跑（alive=true）⇒ 真渲染出的末轮过程组自动展开（running 透传到 turnRunning）",
+    groups.length === 1 && groups[0].open === true,
+    `groups=${groups.length} open=${groups.map((g) => g.open).join(",")}`,
+  );
+  const toolActs = byClass(body, "msg-tools").flatMap((row) => row.children.map((btn) => btn.dataset.act));
+  check(
+    "O1：子代理视图真渲染出的用户气泡只留 copy 图钉（子树里无 data-act=rewind）",
+    toolActs.includes("copy") && !toolActs.includes("rewind"),
+    JSON.stringify(toolActs),
+  );
+  check(
+    "R4：页头「复制全文」字样走键表（复制全文）",
+    copyAllBtn.textContent === "复制全文",
+    copyAllBtn.textContent,
+  );
+
+  // ---- 行为 2（R2）：折叠记忆存在 child:<id>: 键空间，轮询重画后保留 ----
+  const cards = byClass(body, "tool-card");
+  check("工具卡：最新块自动展开、且有稳定折叠键", cards.length === 1 && cards[0].open === true && Boolean(cards[0].dataset.foldKey), `cards=${cards.length} open=${cards.map((c) => c.open).join(",")}`);
+  const card = cards[0];
+  const cardKey = card.dataset.foldKey;
+  fire(body, "click", { target: { closest: (sel) => (sel === "summary" ? { parentElement: card } : null) } });
+  card.open = false;
+  fire(body, "toggle", { target: card });
+  check(
+    "R2：用户手动折叠记在只读页自己的键空间（child:child-a:<foldKey> = false）",
+    fold.recallFold(`child:child-a:${cardKey}`) === false,
+    `key=${cardKey} recall=${fold.recallFold(`child:child-a:${cardKey}`)}`,
+  );
+  check("R2：不污染父会话键空间（裸 foldKey 未命中）", fold.recallFold(cardKey) === null);
+  respond = () => ({
+    status: 200,
+    body: { messages: [...CHILD_PLAY_HISTORY, { entryId: "a2", role: "assistant", text: "又跑了一轮" }] },
+  });
+  const poll = [...timers].find((handle) => handle.ms === 2000);
+  await poll.fn();
+  await flush();
+  const cardsAfter = byClass(body, "tool-card");
+  check(
+    "R2：轮询重画后用户折叠态保留（新节点仍 open=false，不被 auto 顶开）",
+    cardsAfter.length === 1 && cardsAfter[0].open === false,
+    `cards=${cardsAfter.length} open=${cardsAfter.map((c) => c.open).join(",")}`,
+  );
+
+  // ---- 行为 3（R1）：共用复制代理在子代理容器生效 ----
+  const codeEl = { textContent: "console.log(42)" };
+  const codeCard = { querySelector: (sel) => (sel === "code" ? codeEl : null) };
+  const copyBtn = {
+    textContent: "复制",
+    closest: (sel) => (sel === "[data-copy]" ? copyBtn : sel === ".code-card" ? codeCard : null),
+  };
+  for (const fn of [...(body.listeners.click ?? [])]) await fn({ target: copyBtn });
+  check(
+    "R1：子代理容器里点 [data-copy] ⇒ 剪贴板收到代码文本、按钮变「已复制」",
+    clipboardWrites.includes("console.log(42)") && copyBtn.textContent === "已复制",
+    `${JSON.stringify(clipboardWrites)} / ${copyBtn.textContent}`,
+  );
+  clipboardWrites.length = 0;
+  for (const fn of [...(copyAllBtn.listeners.click ?? [])]) await fn({});
+  check(
+    "R4：页头「复制全文」把整页正文写进剪贴板（只写剪贴板、不发请求）",
+    clipboardWrites.length === 1 && clipboardWrites[0].includes("user:\n跑一下") && clipboardWrites[0].includes("assistant:\n又跑了一轮") && copyAllBtn.textContent === "已复制",
+    JSON.stringify(clipboardWrites),
+  );
+  check(
+    "只读：这一段交互全程无任何写请求（仍是 GET /history 轮询）",
+    requests.filter((req) => req.method !== "GET").length === 0,
+    JSON.stringify(requests.map((req) => `${req.method} ${req.url}`)),
+  );
+
+  // ---- 行为 4（S1/S2）：「↓ 最新」可见性与回底 ----
+  body.scrollHeight = 1000;
+  body.clientHeight = 300;
+  body.scrollTop = 0;
+  fire(body, "scroll");
+  check(
+    "S1：「↓ 最新」不贴底时可见、文案走键表",
+    jumpBtn.hidden === false && jumpBtn.textContent === "↓ 最新",
+    `${jumpBtn.hidden} / ${jumpBtn.textContent}`,
+  );
+  for (const fn of [...(jumpBtn.listeners.click ?? [])]) fn({});
+  check(
+    "S1：点「↓ 最新」⇒ 滚回底并隐藏（只改子代理自己的容器）",
+    body.scrollTop === 1000 && jumpBtn.hidden === true,
+    `scrollTop=${body.scrollTop} hidden=${jumpBtn.hidden}`,
+  );
+
+  // ---- 行为 5（S3）：子代理渲染绝不改动父会话 #messages.scrollTop ----
+  sub.closeChildSession();
+  resetHarness();
+  fold.clearFoldMemory();
+  state.sessionId = "parent-1";
+  const parentBox = node("messages");
+  parentBox.scrollTop = 100;
+  parentBox.clientHeight = 300;
+  let parentScrollHeight = 1000;
+  Object.defineProperty(parentBox, "scrollHeight", { configurable: true, get: () => parentScrollHeight });
+  parentBox.getBoundingClientRect = () => ({ top: 0, bottom: 300, height: 300, left: 0, right: 0, width: 0 });
+  state.pinned = false;
+  state.lastScrollTop = 100;
+  // 父会话正在读的条目（有真源）：如果子代理渲染进了父会话锚通道，一定会排一笔 rAF 纠正
+  state.items = [{ entryId: "p1", key: "p1", el: { getBoundingClientRect: () => ({ top: 50, bottom: 200 }) } }];
+  respond = () => ({ status: 200, body: { messages: CHILD_PLAY_HISTORY } });
+  sub.openChildSession(agentA, SESSION_AGENTS, null);
+  await flush();
+  parentScrollHeight = 1100;
+  const rafCount = rafQueue.length;
+  for (const fn of [...rafQueue]) fn();
+  check(
+    "S3：子代理渲染/重画不进父会话锚通道（无 rAF 纠正）且 #messages.scrollTop 不变",
+    parentBox.scrollTop === 100 && rafCount === 0,
+    `scrollTop=${parentBox.scrollTop} raf=${rafCount}`,
+  );
+  delete parentBox.scrollHeight;
+  parentBox.scrollHeight = 0;
+  parentBox.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 });
+  state.items = [];
+
+  // ---- 行为 6（E3/E2）：错误落顶部横幅、不清正文；404 友好文案 ----
+  const bodyBefore = body.textContent;
+  respond = () => ({ status: 404, body: { error: { code: "not_found", message: "gone" } } });
+  await ([...timers].find((handle) => handle.ms === 2000)).fn();
+  await flush();
+  const errBox = node("subagent-error");
+  check(
+    "E3：读失败时正文节点仍在（不整块清空），错误落顶部横幅",
+    body.textContent === bodyBefore && bodyBefore.length > 0 && byClass(body, "tool-card").length === 1,
+    body.textContent.slice(0, 60),
+  );
+  check(
+    "E2：404 ⇒ 友好文案「这个子会话还没有落盘…」而非裸 HTTP 错",
+    errBox.hidden === false && errBox.textContent === "这个子会话还没有落盘（子代理还没写出会话文件）；等它跑起来再点一次。",
+    errBox.textContent,
+  );
+  respond = () => ({ status: 500, body: { error: { code: "boom", message: "服务器炸了" } } });
+  await ([...timers].find((handle) => handle.ms === 2000)).fn();
+  await flush();
+  check(
+    "E2/E3：500 ⇒ 「读取子会话失败：<message>」同样落横幅、正文仍在",
+    errBox.textContent === "读取子会话失败：服务器炸了" && body.textContent === bodyBefore,
+    errBox.textContent,
+  );
+
+  // ---- 行为 7（E4）：Esc 先关内层（图片查看器/附件预览），不把子代理层一起关掉 ----
+  const viewer = node("image-viewer");
+  node("attach-preview").hidden = true;
+  viewer.hidden = false;
+  viewHiddenWrites = [];
+  fireDocument("keydown", { key: "Escape" });
+  check(
+    "E4：图片查看器开着时按 Esc ⇒ 子代理层保持打开（内层先消费）",
+    sub.subagentViewStats().open === true && viewNode.hidden === false && viewHiddenWrites.length === 0,
+    JSON.stringify(viewHiddenWrites),
+  );
+  viewer.hidden = true;
+  fireDocument("keydown", { key: "Escape" });
+  check("E4：内层都关着时按 Esc ⇒ 关掉子代理层", sub.subagentViewStats().open === false && viewNode.hidden === true);
+  sub.closeChildSession();
+  fold.clearFoldMemory();
+  return results;
+}
+
 // ---------- 8) 汇总 ----------
 const report = (results) => {
   for (const r of results) check(r.name, r.ok, r.detail);
@@ -761,6 +1125,7 @@ async function runAll({ webDir, sources }) {
   const results = [...pureAssertions(sub), ...sourceAssertions(sources)];
   // 行为断言会改模块内部状态 ⇒ 放最后；每个 mutant 是新模块实例，互相不串
   results.push(...(await behaviorAssertions(sub, state)));
+  results.push(...(await parityAssertions(webDir)));
   return results;
 }
 
@@ -811,7 +1176,7 @@ const MUTANTS = [
   {
     name: "状态码文案表删一条（409 not_alive 退化成通用失败）",
     file: "subagent.js",
-    find: '  "409 not_alive": "这个子代理已经结束了（不能插话）",\n',
+    find: '  "409 not_alive": "subagent.steer.notAlive",\n',
     replace: "",
   },
   {
@@ -831,6 +1196,54 @@ const MUTANTS = [
     file: "subagent.js",
     find: "    showReadOnlyNote: !enabled,",
     replace: "    showReadOnlyNote: true, // 坏实现：不看能力位",
+  },
+  {
+    name: "O1：只读渲染不再传 readOnly（子代理视图又带回 ✎「修改」写入口）",
+    file: "subagent.js",
+    find: "    readOnly: true,",
+    replace: "    // 坏实现：readOnly 不再传",
+  },
+  {
+    name: "R5：渲染口径位 running 恒 false（在跑子代理的过程组永不自动展开）",
+    file: "subagent.js",
+    find: "    running: alive === true,",
+    replace: "    running: false, // 坏实现：不看 alive",
+  },
+  {
+    name: "R2：子代理折叠记忆不带到 child:<id>: 键空间（与父会话撞键）",
+    file: "subagent.js",
+    find: '      foldKeyPrefix: () => childFoldPrefix(view?.token?.childSessionId),\n      foldedAll: () => false,',
+    replace: '      foldKeyPrefix: "", // 坏实现：不隔离键空间\n      foldedAll: () => false,',
+  },
+  {
+    name: "R1：子代理容器不绑共用复制代理（代码块复制又成死链）",
+    file: "subagent.js",
+    find: "    bindMessageInteractions(box, {",
+    replace: "    // 坏实现：不绑 [data-copy] 代理\n    void ({ ",
+  },
+  {
+    name: "S3：patchItem 无条件进父会话锚通道（子代理重画会改写 #messages.scrollTop）",
+    file: "messages.js",
+    find: "  if (!renderOverride) beginAnchorWrite();",
+    replace: "  beginAnchorWrite(); // 坏实现：不区分旁路渲染",
+  },
+  {
+    name: "E3：读失败时改回清空正文（已读内容被错误行替掉）",
+    file: "subagent.js",
+    find: "    renderErrorBanner(err);",
+    replace: '    $("subagent-view-body").textContent = ""; // 坏实现：错误清正文',
+  },
+  {
+    name: "E4：Esc 不先让内层消费（预览/看图开着也把整层关掉）",
+    file: "subagent.js",
+    find: "  if (innerOverlayOpen()) return; // 内层先消费：不把整层一起关掉",
+    replace: "  // 坏实现：不看内层是否开着",
+  },
+  {
+    name: "S1：回底键恒不可见（长内容没有回底入口）",
+    file: "subagent.js",
+    find: "  const visible = Boolean(view) && subagentJumpVisible(box);",
+    replace: "  const visible = false; // 坏实现：不给回底入口",
   },
 ];
 

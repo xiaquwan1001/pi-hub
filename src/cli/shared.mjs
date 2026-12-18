@@ -433,8 +433,8 @@ export function printStatus({ port, host, snap, updateInfo = null, version, entr
   } else if (snap.pidfile?.pid && !snap.pidAlive) {
     console.log("提示  残留的 pidfile：下次 start 会覆盖（也可 `pi-hub stop` 清掉）");
   }
-  // 「最大同时存活会话」的生效值与来源：settings.json > PI_HUB_MAX_LIVE > 3（改法见 pi-hub install --max-live）。
-  console.log(`上限  ${maxLive.value} live（来源 ${maxLive.source}）`);
+  // 「最大同时存活会话」的生效值与来源：settings.json > PI_HUB_MAX_LIVE > 0=不限（改法见 pi-hub install --max-live）。
+  console.log(`上限  ${maxLive.value === 0 ? "不限" : `${maxLive.value} live`}（来源 ${maxLive.source}）`);
   // 本机双前缀坑：PATH 上的 pi-hub 可能是另一份安装，status 必须说清「我这份在哪」。
   console.log(`安装  ${entry}（node ${process.version}）`);
   // 「改了什么」：本地 CHANGELOG 是磁盘真源（刚装的那版），/v1/update 的 currentNotes 只是
