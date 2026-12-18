@@ -25,6 +25,10 @@ const MODEL_LAYER_FILES = [
   // 双端对齐 A1：抽屉行状态语义（sessionIndicator / newestUnreadIdsByWorkspace）从 model.js
   // 拆成叶子模块（model.js 撞 800 行门）。追加在末尾：不搬动前面的 indexOf 区间。
   "web/model-status.js",
+  // platform-intent-r1 B-5/B-8：附件点击分派（attachmentTapAction）与桌面快捷键匹配（hotkeyAction）
+  // 落模型层叶子，渲染层（attachments.js / dialogs.js）只调用。同样追加在末尾。
+  "web/model-attachments.js",
+  "web/model-hotkeys.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
@@ -251,7 +255,10 @@ check(
 check("折叠态落 localStorage", /sidebarCollapsed: "pihub\.sidebarCollapsed"/.test(app) && app.includes("store(STORE_KEYS.sidebarCollapsed"));
 check("刷新时回放折叠态", /state\.sidebarCollapsed = store\(STORE_KEYS\.sidebarCollapsed\) === "1"/.test(app));
 check("body 上挂 sidebar-collapsed", app.includes('document.body.classList.toggle("sidebar-collapsed"'));
-check("Ctrl/⌘+B 也能切", /event\.key\.toLowerCase\(\) === "b"/.test(app));
+check(
+  "Ctrl/⌘+B 也能切（键位判据在模型层 model-hotkeys.js#hotkeyAction，dialogs.js 只按返回值分派）",
+  read("web/model-hotkeys.js").includes('if (key === "b") return HOTKEY_ACTIONS.TOGGLE_DRAWER;') && app.includes("const action = hotkeyAction(event);"),
+);
 // 同一动作全屏只许一个入口：侧栏开关只剩一个 ☰（fixed 在同一位置），折叠态 ＋/⋯ 让位图标栏
 check("侧栏开关只剩一个 ☰（‹/› 已删）", (html.match(/id="btn-drawer"/g) ?? []).length === 1 && !html.includes('id="btn-drawer-close"') && !html.includes('id="btn-rail-expand"'));
 check("☰ fixed（宽屏在内容区顶栏行，left 跟 --sidebar 走）", /\.drawer-toggle\s*\{[^}]*position:\s*fixed/.test(css) && /\.drawer-toggle\s*\{[^}]*z-index:\s*42/.test(css) && /\.drawer-toggle\s*\{[^}]*left:\s*calc\(var\(--sidebar\) \+ 10px\)/.test(css));
@@ -3881,9 +3888,10 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
       a.includes("host.hidden = !list.length;"),
   );
   add(
-    "U2 chip 点击路由：图片（本地 src 或图片扩展名）→ 全屏查看器；其他 → 右侧预览面板",
+    "U2 chip 点击路由：图片（本地 src 或图片扩展名）→ 全屏查看器；其他 → 右侧预览面板（分派判据在模型层 attachmentTapAction）",
     /export function openDraftAttachment\(att\) \{/.test(a) &&
-      a.includes('if (att?.src || attachmentKind(att?.path) === "image") openImageViewer(att);') &&
+      a.includes('const action = attachmentTapAction({ isImage: attachmentKind(att?.path) === "image", src: att?.src, path: att?.path });') &&
+      a.includes("action === ATTACHMENT_TAP_ACTIONS.PREVIEW_IMAGE || action === ATTACHMENT_TAP_ACTIONS.OPEN_LOCAL") &&
       a.includes("else void openAttachmentPreview(att);"),
   );
   add(

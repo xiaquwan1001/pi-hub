@@ -1,0 +1,27 @@
+# Android 平台 API 边界白名单（A7 / platform-intent-r1 / PLAN-IMPL2）。
+# 口径：`pi-hub-android/app/src/main/java/dev/pi/hub/*.kt` 剥注释后命中 `android.*`/`androidx.*`/`okhttp3` 导入
+# 或 OS 级 API（getSharedPreferences / getSystemService / startActivity / NotificationManager / ClipboardManager /
+# MediaPlayer / SpeechRecognizer / ContentResolver / CameraX）的文件必须在本表登记，且**每条带理由**。
+# 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side android`。
+# 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
+# 当前 20 个文件 / 712 行命中（2026-12-18 实测，基线见 .pi/plans/platform-intent-r1/A7-BASELINE.md）。
+pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt  # 网络与设备身份层：okhttp3 发请求 + SharedPreferences/Base64 存令牌与设备 id
+pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt  # 附件选择与图片解码：ContentResolver/Bitmap/Exif + Compose 渲染附件卡片
+pi-hub-android/app/src/main/java/dev/pi/hub/ChatScrollBar.kt  # 自定义聊天滚动条：Compose Canvas/手势与动画
+pi-hub-android/app/src/main/java/dev/pi/hub/FileBrowser.kt  # 文件浏览器页：Compose 列表 UI + LocalContext 读目录
+pi-hub-android/app/src/main/java/dev/pi/hub/FileDownload.kt  # 下载落盘并唤起系统打开：MediaStore/FileProvider/Intent.startActivity
+pi-hub-android/app/src/main/java/dev/pi/hub/ImageViewer.kt  # 图片查看页：Compose 渲染 + Intent.startActivity 外跳
+pi-hub-android/app/src/main/java/dev/pi/hub/MainActivity.kt  # Android 入口 Activity：setContent + viewModel 装配（平台壳）
+pi-hub-android/app/src/main/java/dev/pi/hub/Markdown.kt  # Markdown 渲染：Compose 文本/布局节点（渲染层）
+pi-hub-android/app/src/main/java/dev/pi/hub/SecretStore.kt  # 密钥保险箱：Android Keystore + SharedPreferences
+pi-hub-android/app/src/main/java/dev/pi/hub/SelectableText.kt  # 文本选择/复制：ClipboardManager/ActionMode/Spannable + startActivity
+pi-hub-android/app/src/main/java/dev/pi/hub/SessionCache.kt  # 会话列表缓存：SharedPreferences 持久化
+pi-hub-android/app/src/main/java/dev/pi/hub/Settings.kt  # 设置页：Compose 页面 + LocalClipboardManager（状态逻辑混居，属 A5 待抽离债）
+pi-hub-android/app/src/main/java/dev/pi/hub/Share.kt  # 系统分享：Intent.startActivity + FileProvider
+pi-hub-android/app/src/main/java/dev/pi/hub/SubagentUi.kt  # 子代理页：Compose 渲染 + LocalClipboardManager/Toast
+pi-hub-android/app/src/main/java/dev/pi/hub/Theme.kt  # Compose 主题：MaterialTheme/配色/CompositionLocal
+pi-hub-android/app/src/main/java/dev/pi/hub/Tts.kt  # 语音播报：android.speech.tts.TextToSpeech + AudioFocus
+pi-hub-android/app/src/main/java/dev/pi/hub/Tutorial.kt  # 教程页：Compose 页面 + LocalClipboardManager/Toast
+pi-hub-android/app/src/main/java/dev/pi/hub/Type.kt  # Compose 排版：Typography/Density/CompositionLocal
+pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt  # 主界面：Compose 页面 + getSystemService(clipboard) + startActivity（状态逻辑混居，属 A5 待抽离债）
+pi-hub-android/app/src/main/java/dev/pi/hub/ViewModel.kt  # 应用状态机：AndroidViewModel + getSharedPreferences + ClipboardManager + okhttp3.Call

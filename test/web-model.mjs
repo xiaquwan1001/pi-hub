@@ -165,6 +165,9 @@ import {
   workspaceHotZone,
   workspaceTier,
 } from "../../pi-hub-web/workspaces.js";
+// platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
+import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS } from "../../pi-hub-web/model-attachments.js";
+import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -490,6 +493,27 @@ check("下方放不下时上翻", bottom.placement === "above" && bottom.top + M
 // 极端视口：哪儿都放不下也不能溢出
 const tiny = menuPlacement({ left: 4, right: 40, top: 4, bottom: 40 }, { width: 500, height: 800 }, { width: 300, height: 400 });
 check("极端视口下夹在窗口内", tiny.left >= 4 && tiny.top >= 4 && tiny.left + 500 >= 300, JSON.stringify(tiny));
+
+// ---------- platform-intent-r1 B-5：附件点击去向（图片/hubPath/本地uri/失效 四态，与安卓 attachmentTapAction 同口径） ----------
+check("B-5 图片且有本地 src ⇒ 全屏查看器", attachmentTapAction({ isImage: true, src: "data:image/png;base64,AAA" }) === ATTACHMENT_TAP_ACTIONS.PREVIEW_IMAGE);
+check("B-5 图片且有 hub 路径 ⇒ 全屏查看器", attachmentTapAction({ isImage: true, path: "/w/a.png" }) === ATTACHMENT_TAP_ACTIONS.PREVIEW_IMAGE);
+check("B-5 文档有 hub 路径 ⇒ 预览面板（下载入口在面板内）", attachmentTapAction({ isImage: false, path: "/w/a.md" }) === ATTACHMENT_TAP_ACTIONS.PREVIEW_PANEL);
+check("B-5 只有本地 src（无 hub 路径）⇒ 本地打开（仍走查看器）", attachmentTapAction({ isImage: false, src: "data:image/png;base64,AAA" }) === ATTACHMENT_TAP_ACTIONS.OPEN_LOCAL);
+check(
+  "B-5 既无 hub 路径也无 src ⇒ 失效提示（绝不无反应）",
+  attachmentTapAction({ path: null }) === ATTACHMENT_TAP_ACTIONS.EXPIRED && attachmentTapAction(null) === ATTACHMENT_TAP_ACTIONS.EXPIRED,
+);
+check("B-5 空白字符串按缺失算（不误判有路径）", attachmentTapAction({ isImage: true, path: "  " }) === ATTACHMENT_TAP_ACTIONS.EXPIRED);
+
+// ---------- platform-intent-r1 B-8：桌面快捷键匹配（Ctrl/⌘+K 搜索、Ctrl/⌘+B 抽屉） ----------
+check("B-8 Ctrl+K ⇒ 搜索", hotkeyAction({ ctrlKey: true, key: "k" }) === HOTKEY_ACTIONS.SEARCH);
+check("B-8 ⌘+K（大写）⇒ 搜索", hotkeyAction({ metaKey: true, key: "K" }) === HOTKEY_ACTIONS.SEARCH);
+check(
+  "B-8 Ctrl+B / ⌘+B ⇒ 抽屉",
+  hotkeyAction({ ctrlKey: true, key: "b" }) === HOTKEY_ACTIONS.TOGGLE_DRAWER && hotkeyAction({ metaKey: true, key: "B" }) === HOTKEY_ACTIONS.TOGGLE_DRAWER,
+);
+check("B-8 无修饰键 ⇒ null（不抢输入法）", hotkeyAction({ key: "k" }) === null && hotkeyAction({ key: "b" }) === null);
+check("B-8 其它组合键 / 坏入参 ⇒ null（不改事件）", hotkeyAction({ ctrlKey: true, key: "c" }) === null && hotkeyAction({ metaKey: true, key: "" }) === null && hotkeyAction(null) === null);
 
 // ---------- 工作区分组折叠（R8-F3：按 cwd 存 localStorage） ----------
 check("空/坏 localStorage 当作没折叠", parseCollapsedGroups(null).length === 0 && parseCollapsedGroups("{oops").length === 0);

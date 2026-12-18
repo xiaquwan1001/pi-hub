@@ -78,6 +78,31 @@ jobs:
           set -euo pipefail
           node scripts/check-pack-install.mjs --selftest
 
+      # platform-intent-r1 新门（A6 模型层 DOM-free + B 级行为意图 A11/A12/A14/A15）。
+      # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（A6/B 级读数稳定后再闸）。B 级 4 处未抽象已抽离 ⇒
+      # behavior-intents 不带 --allow-unabstracted 运行（出现未抽象行仍必红）。
+      # 只在 Linux runner 跑：要读并排 checkout 的 ../pi-hub-web 与 ../pi-hub-android。
+      - name: 平台可移植性门（A6 + B 级，记账期）
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node scripts/check-web-model-layer.mjs --root ..
+          node scripts/check-web-model-layer.mjs --selftest
+          node scripts/check-behavior-intents.mjs --root ..
+          node scripts/check-behavior-intents.mjs --selftest
+
+      # platform-intent-r1 新门（A7 平台 API 白名单隔离，server 侧）：src/**/*.mjs 剥注释后命中
+      # child_process spawn/execFile/execSync + process.platform 的文件必须逐条理由登记在白名单里。
+      # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（读数稳定后再闸）。
+      - name: 平台 API 边界门（A7 server 侧，记账期）
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node scripts/check-platform-boundary.mjs --side server --root ..
+          node scripts/check-platform-boundary.mjs --selftest
+
       - name: Unit tests (no pi binary required)
         run: |
           set -euo pipefail

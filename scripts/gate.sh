@@ -10,6 +10,9 @@
 #   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明）
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
+#   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 15 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
+#   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；未抽象已清零，不再带 --allow-unabstracted）
+#   → scripts/check-platform-boundary.mjs --side server --root <suite>（A7 server 侧：child_process spawn/execFile + process.platform 白名单；+ --selftest）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
@@ -156,6 +159,10 @@ case "$MODE" in
     run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
     run_step "compat:selftest" 600 node "$HUB/scripts/check-compat.mjs" --selftest
     run_step "pack-install:selftest" 600 node "$HUB/scripts/check-pack-install.mjs" --selftest
+    # platform-intent-r1：A6 模型层 DOM-free（3 坏 + 1 好）与 B 级门（5 坏 + 2 好）自证
+    run_step "web-model-layer:selftest" 300 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
+    run_step "behavior-intents:selftest" 300 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
+    run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
     run_step "web-render:selftest" 300 node "$HUB/test/web-render.mjs" --selftest
@@ -171,6 +178,19 @@ case "$MODE" in
     # 意图抽象（client-intent-r1 L2）：真源 .pi/plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
+    # A6（platform-intent-r1）：web 模型层 15 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
+    run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
+    run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
+    # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线（warn-only）+ A14 渲染层禁同名
+    # 纯函数 + A15 不做格原因/日期与反向标记；A 级冻结表只读不改。原 4 处未抽象（B-5 web/B-6 android/
+    # B-7 android/B-8 web）已抽离 ⇒ 默认运行即 ACCOUNT=0（不再传 --allow-unabstracted，出现未抽象仍必红）。
+    run_step "behavior-intents" 180 node "$HUB/scripts/check-behavior-intents.mjs" --root "$ROOT"
+    run_step "behavior-intents:selftest" 180 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
+    # A7（platform-intent-r1 / PLAN-IMPL2）：server 侧平台 API 白名单隔离 —— src/**/*.mjs 剥注释后命中
+    # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
+    # 必须在 platform-boundary-whitelist-server.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
+    run_step "platform-boundary" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side server --root "$ROOT"
+    run_step "platform-boundary:selftest" 180 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
     # 无 code 的 HttpError（dispatch-r15 P-PROTO）：客户端按 `error.code` 分支/本地化（i18n），

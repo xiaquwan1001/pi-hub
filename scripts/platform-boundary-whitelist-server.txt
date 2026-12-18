@@ -1,0 +1,26 @@
+# Server 平台 API 边界白名单（A7 / platform-intent-r1 / PLAN-IMPL2）。
+# 口径：`pi-hub-server/src/**/*.mjs` 剥注释后命中 `child_process`（spawn/spawnSync/execFile/execFileSync/exec/execSync）
+# 或 `process.platform` 的文件必须在本表登记，且**每条带理由**；新增平台调用要先在这里写清「为什么必须绑 OS/进程」再进 PR。
+# 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side server`。
+# 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
+# 当前 20 个文件 / 36 行命中（2026-12-18 实测，基线见 .pi/plans/platform-intent-r1/A7-BASELINE.md）。
+pi-hub-server/src/admin.mjs  # 运维入口：spawn 重启/更新子进程 + POSIX 进程组判活（process.platform 分支）
+pi-hub-server/src/cli-control.mjs  # CLI 进程控制面：execFile/spawn 调 systemctl + Linux 平台守卫（process.platform）
+pi-hub-server/src/cli/install.mjs  # `pi-hub install`：systemd 用户单元安装/卸载，仅 Linux（process.platform 分支）
+pi-hub-server/src/cli/serve.mjs  # 前台起 hub：停信号按平台选（SIGINT/SIGBREAK）+ 端口占用提示命令分平台
+pi-hub-server/src/cli/status.mjs  # `pi-hub status`：打印 platform/arch/version 诊断行
+pi-hub-server/src/cli/web.mjs  # `pi-hub web`：spawn 平台浏览器打开器 + 平台参数选择
+pi-hub-server/src/hub-front.mjs  # blue/green 前门 TCP 泵：信号表按平台选（win32 SIGBREAK）
+pi-hub-server/src/open-browser.mjs  # 打开系统默认浏览器：openerFor/openerArgs 的平台分支（不 spawn，只给命令口径）
+pi-hub-server/src/pi-session.mjs  # pi 会话快照子进程：spawn 一次性 pi 取 sessionFile/状态
+pi-hub-server/src/pi-spawn.mjs  # 跨平台启动/终止 pi 子进程：execFile + Windows 特判（platform 参数）
+pi-hub-server/src/pi-version.mjs  # 实测 `pi --version`：spawn pi 子进程 + timeout 二进制平台分支
+pi-hub-server/src/public-url.mjs  # 公网入口发现：execFileSync 调系统命令行（tailscale/serve 等）
+pi-hub-server/src/rpc-once.mjs  # 一次性 pi RPC 调用：spawn pi 子进程
+pi-hub-server/src/server.mjs  # hub 服务：路径比较按平台大小写（process.platform === win32）
+pi-hub-server/src/session-owner.mjs  # 会话主人指针只读客户端：spawnSync 调 pi-session-integrity CLI
+pi-hub-server/src/systemd-install.mjs  # systemd 用户单元渲染/安装：仅 Linux 守卫（process.platform）
+pi-hub-server/src/tls.mjs  # 自签证书生成：execFileSync 调系统 openssl
+pi-hub-server/src/update-cache.mjs  # 新版判据：spawn 调 npm/registry 查询命令
+pi-hub-server/src/update-check.mjs  # 更新检查：spawn 系统 curl 取上游版本
+pi-hub-server/src/update-install.mjs  # `pi-hub update` 装包：spawn npm + 平台差（detached/which/npmEnv）

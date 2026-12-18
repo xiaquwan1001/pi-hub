@@ -1,0 +1,546 @@
+#!/usr/bin/env node
+/**
+ * B 级行为意图门（platform-intent-r1）：A11 / A12 / A14 / A15。
+ *
+ * 为什么需要：A 级意图门（check-ui-intents.mjs）冻结管 `I-1..I-6` 的「控件在哪、方向/槽位对不对」，
+ * 不管「交互面有没有把判据抽成纯函数、标记旁有没有真的接线、渲染层有没有复制同名公式、不做格是否
+ * 登记了原因+日期」。本门读另立的 B 级表 `.pi/plans/platform-intent-r1/INTENT-B.md`（共享解析器
+ * `scripts/lib/intent-table.mjs`，不与 A 共用同一张表），把防吹牛守则 G1/G2/G4/G5 落成可机检判据。
+ *
+ * 判据（对应 DRAFT-ACCEPTANCE A11/A12/A14/A15）：
+ *   A11 **标记/落点窗口接线**：B 行每端落点 `path:行号` 的 ±25 行窗口内必须出现该行声明的
+ *       纯函数/动作调用；源码里出现 `intent:B-<n>` 标记时同样断言其窗口出现声明调用（防只插标记不接线）。
+ *   A12 **交互入口白名单基线（warn-only）**：输出 A/B 表 id 数与两端交互入口锚点计数报告，不阻断。
+ *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
+ *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
+ *       2026-12-18 实测存量 6 条（drawer.js#groupIndicator、state.js#dequeuePlan、Attachments.kt#
+ *       attachmentTapAction/pendingAttachmentTap/messageAttachmentTap、Ui.kt#workspaceHeaderIndicator）
+ *       登记在 A14_LEGACY_BASELINE（只减不增）；新增同名定义即红。PLAN-IMPL2 ABS lane 抽离的 4 个
+ *       纯函数都落在非渲染层（web `model-attachments.js`/`model-hotkeys.js`、android `Selection.kt`/
+ *       `MenuPlacement.kt`），未动这 6 条存量 ⇒ 基线仍 6 条不减不增。
+ *   A15 **「不做」格**：A/B 表的「不做」格必须带原因 + `YYYY-MM-DD` 日期，且该端源码扫到 `intent:<id>`
+ *       标记即红。A 级旧表只读不改（冻结），只校验不做格与「表内不得出现 B- 行」。
+ *
+ * 未抽象记账：B 表某端落点标「未抽象/待抽」的行默认**判红**（不假绿）；gate/CI 以显式
+ *   `--allow-unabstracted` 运行，门打印 `ACCOUNT` 行记账。2026-12-18 PLAN-IMPL2 ABS lane 已把原
+ *   4 处（B-5 web、B-6 android、B-7 android、B-8 web）抽成命名纯函数并接线 ⇒ 表内已无该标记、
+ *   默认运行 `ACCOUNT=0`；`--allow-unabstracted` 开关已无记账对象（wave2 从 gate.sh/ci.yml 摘除）。
+ *
+ * 退出码：0 = 全跑且 PASS ／ 1 = 有 FAIL ／ 77 = 环境前提缺失（android/web 源码/表缺席 → SKIP 不是 PASS）／
+ *   2 = 用法错。
+ *
+ * `--selftest`：`mktemp -d` 合成树上跑 5 组坏样本（A11 少调用 / A14 渲染层同名定义 / A15 不做格缺原因日期 /
+ *   A15 不做端出现标记 / 未抽象未加 --allow-unabstracted）+ 2 组好样本（干净样本 + 显式 --allow-unabstracted）。
+ *
+ * 用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--allow-unabstracted] [--selftest]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  A_INTENT_IDS,
+  backtickedIdentifiers,
+  declaresImpl,
+  extractATablePureNames,
+  isNotDoCell,
+  isUnabstracted,
+  parseATable,
+  parseBTable,
+  parseLandingRefs,
+  plain,
+  scanIntentMarkers,
+  windowAround,
+} from "./lib/intent-table.mjs";
+
+const SELF = fileURLToPath(import.meta.url);
+const HUB = path.resolve(path.dirname(SELF), "..");
+
+const A_REL = path.join(".pi", "plans", "client-intent-r1", "INTENT.md");
+const B_REL = path.join(".pi", "plans", "platform-intent-r1", "INTENT-B.md");
+const ANDROID_REL = path.join("pi-hub-android", "app", "src", "main", "java", "dev", "pi", "hub");
+const WEB_REL = "pi-hub-web";
+
+/** A14 存量基线（2026-12-18 实测；只减不增，新增同名定义即红）。 */
+export const A14_LEGACY_BASELINE = [
+  { file: "pi-hub-web/drawer.js", name: "groupIndicator", date: "2026-12-18", reason: "存量渲染层同名定义（B-3 组头状态），待抽 L1" },
+  { file: "pi-hub-web/state.js", name: "dequeuePlan", date: "2026-12-18", reason: "存量 DOM 底座文件同名定义（B-4 排队取回），待抽 L1" },
+  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "attachmentTapAction", date: "2026-12-18", reason: "存量 Compose 文件同名定义（B-5 附件点击），待抽 L1" },
+  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "pendingAttachmentTap", date: "2026-12-18", reason: "B-5 附件点击包装纯函数，存量在 Compose 文件" },
+  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt", name: "messageAttachmentTap", date: "2026-12-18", reason: "B-5 附件点击包装纯函数，存量在 Compose 文件" },
+  { file: "pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt", name: "workspaceHeaderIndicator", date: "2026-12-18", reason: "存量 Compose 文件同名定义（B-3 组头状态），待抽 L1" },
+];
+
+const escapeRe = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const relOf = (root, file) => path.relative(root, file).split(path.sep).join("/");
+/** 取单元格原始 Markdown（保留反引号；plain 版会把反引号剥掉导致函数名提取为空）。 */
+const rawCell = (row, role) => row.raw?.[role] ?? row[role];
+
+function listFiles(dir, exts) {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && exts.some((ext) => entry.name.endsWith(ext)))
+    .map((entry) => path.join(dir, entry.name))
+    .sort();
+}
+
+/** A15：不做格必须带原因 + 日期；该端源码出现对应标记即红。 */
+function checkNotDo(tableName, row, side, markersBySide, addFail) {
+  const cell = rawCell(row, side);
+  if (!isNotDoCell(cell)) return;
+  const t = plain(cell);
+  const hasDate = /20\d\d-\d\d-\d\d/.test(t);
+  const reason = t
+    .replace(/20\d\d-\d\d-\d\d/g, "")
+    .replace(/不做|登记为不做|未实现|暂不做|无（|无\(|）|\)|（|\(|：|:|，|,|；|;|。|·|—/g, "")
+    .replace(/\s+/g, "");
+  if (!hasDate || reason.length < 4) {
+    addFail("A15-notdo-missing", `${tableName} ${row.id} 的 ${side} 格登记不做但缺${!hasDate ? "日期（YYYY-MM-DD）" : "原因"}：「${t}」`);
+  }
+  if (markersBySide[side].some((mark) => mark.id === row.id)) {
+    addFail("A15-marker", `${tableName} ${row.id} 的 ${side} 格登记不做，但 ${side} 源码出现 intent:${row.id} 标记`);
+  }
+}
+
+/** A12：交互入口白名单基线报告（warn-only，不产生 FAIL）。 */
+export function a12Report(root) {
+  const androidDir = path.join(root, ANDROID_REL);
+  const webDir = path.join(root, WEB_REL);
+  let androidEntries = 0;
+  const androidByFile = {};
+  for (const file of listFiles(androidDir, [".kt"])) {
+    const text = fs.readFileSync(file, "utf8");
+    const count = (text.match(/\bon(?:Click|LongClick|ValueChange)\s*=|combinedClickable/g) ?? []).length;
+    if (count) androidByFile[path.basename(file)] = count;
+    androidEntries += count;
+  }
+  let webEntries = 0;
+  const webBtnIds = new Set();
+  const indexHtml = path.join(webDir, "index.html");
+  if (fs.existsSync(indexHtml)) {
+    const html = fs.readFileSync(indexHtml, "utf8");
+    webEntries += (html.match(/<button\b/g) ?? []).length + (html.match(/id="btn-/g) ?? []).length;
+    for (const match of html.matchAll(/id="(btn-[^"]*)"/g)) webBtnIds.add(match[1]);
+  }
+  for (const file of listFiles(webDir, [".js"])) {
+    const text = fs.readFileSync(file, "utf8");
+    webEntries += (text.match(/addEventListener\(\s*["']click["']/g) ?? []).length;
+  }
+  return { androidEntries, webEntries, androidByFile, webBtnIds: [...webBtnIds].sort() };
+}
+
+/**
+ * 在 `<root>` 上跑全部判据。返回 { fails, skips, info, accounts, rows }。
+ * 纯判定，不打印、不退出 —— 命令行与 `--selftest` 共用这一份逻辑。
+ */
+export function runCheck(root, options = {}) {
+  const { allowUnabstracted = false } = options;
+  const fails = [];
+  const skips = [];
+  const info = [];
+  const accounts = [];
+  const addFail = (code, detail) => fails.push({ code, detail });
+  const addAccount = (text) => accounts.push(text);
+
+  const aPath = path.join(root, A_REL);
+  const bPath = path.join(root, B_REL);
+  if (!fs.existsSync(aPath)) {
+    addFail("A-parse", `缺冻结的 A 级意图表 ${aPath}（用 --root 指向 suite 根）`);
+  }
+  if (!fs.existsSync(bPath)) {
+    addFail("B-parse", `缺 B 级意图表 ${bPath}（用 --root 指向 suite 根）`);
+  }
+  if (fails.length) return { fails, skips, info, accounts, rows: [] };
+
+  const aMd = fs.readFileSync(aPath, "utf8");
+  const bMd = fs.readFileSync(bPath, "utf8");
+  const aTable = parseATable(aMd);
+  const bTable = parseBTable(bMd);
+  for (const failure of aTable.fails) addFail("A-parse", failure.detail);
+  for (const failure of bTable.fails) addFail("B-parse", failure.detail);
+  if (aTable.fails.length || bTable.fails.length) return { fails, skips, info, accounts, rows: bTable.rows };
+
+  // ---- A 级表冻结校验（只读）：id 集不得变、不得混入 B- 行 ----
+  const aRowIds = aTable.rows.map((row) => row.id);
+  for (const row of aTable.rows) {
+    if (/^B-/.test(row.id)) addFail("A-frozen", `A 级冻结表出现 B 级 id=${row.id}（B 级必须另立 INTENT-B.md）`);
+  }
+  const frozenMissing = A_INTENT_IDS.filter((id) => !aRowIds.includes(id));
+  if (frozenMissing.length) addFail("A-frozen", `A 级冻结表缺 id：${frozenMissing.join(",")}（INTENT.md 一行不改）`);
+
+  // ---- B 级表 id 校验 ----
+  const bIds = new Set();
+  for (const row of bTable.rows) {
+    if (!/^B-\d+$/.test(row.id)) addFail("B-id", `B 级表第 ${row.lineNo} 行 id=\`${row.id}\` 不是 B-<n> 形态`);
+    if (bIds.has(row.id)) addFail("B-id", `B 级表 id=${row.id} 重复（第 ${row.lineNo} 行）`);
+    if (A_INTENT_IDS.includes(row.id)) addFail("B-id", `B 级表 id=${row.id} 与 A 级冻结 id 撞名`);
+    bIds.add(row.id);
+  }
+  info.push(`A 表=${aTable.rows.length} 行（冻结只读）；B 表=${bTable.rows.length} 行（${[...bIds].join(",")}）`);
+
+  // ---- 源码扫描面 + 标记 ----
+  const androidDir = path.join(root, ANDROID_REL);
+  const webDir = path.join(root, WEB_REL);
+  const sides = [
+    { name: "android", dir: androidDir, exts: [".kt"] },
+    { name: "web", dir: webDir, exts: [".js", ".html"] },
+  ];
+  const markersBySide = { android: [], web: [] };
+  const sideExists = {};
+  for (const side of sides) {
+    sideExists[side.name] = fs.existsSync(side.dir);
+    if (!sideExists[side.name]) {
+      skips.push(`${side.name} 源码缺席（${side.dir}）：这一端的窗口/反向扫没跑，SKIP 不是 PASS`);
+      continue;
+    }
+    for (const file of listFiles(side.dir, side.exts)) {
+      for (const mark of scanIntentMarkers(fs.readFileSync(file, "utf8"))) {
+        markersBySide[side.name].push({ id: mark.id, file: relOf(root, file), line: mark.line });
+      }
+    }
+  }
+
+  // ---- A15：不做格（A 表 + B 表） ----
+  for (const row of aTable.rows) {
+    for (const side of ["android", "web"]) checkNotDo("A 表", row, side, markersBySide, addFail);
+  }
+  for (const row of bTable.rows) {
+    for (const side of ["android", "web"]) checkNotDo("B 表", row, side, markersBySide, addFail);
+  }
+
+  // ---- A11：落点窗口 + B 标记窗口须出现声明纯函数/动作调用 ----
+  for (const row of bTable.rows) {
+    const declared = backtickedIdentifiers(rawCell(row, "pure"));
+    for (const side of ["android", "web"]) {
+      const cell = rawCell(row, side);
+      if (!declaresImpl(cell)) continue; // 不做格（A15 已判）
+      if (isUnabstracted(cell)) {
+        addAccount(`${row.id} ${side}：落点标未抽象/待抽，A11 窗口断言未跑（记账）`);
+        if (!allowUnabstracted) addFail("unabstracted", `${row.id} ${side} 落点标未抽象/待抽（不假绿：需显式 --allow-unabstracted 记账）`);
+        continue;
+      }
+      if (!declared.length) {
+        addFail("A11-no-declared-function", `${row.id} ${side} 有落点，但「可用性/落点纯函数」列没有可识别的函数名（需反引号纯标识符）`);
+        continue;
+      }
+      const refs = parseLandingRefs(cell);
+      if (!refs.length) {
+        addFail("A11-landing-missing", `${row.id} ${side} 落点缺 path:行号：「${cell}」`);
+        continue;
+      }
+      const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
+      for (const ref of refs) {
+        const full = path.join(root, ref.file);
+        if (!fs.existsSync(full)) {
+          addFail("A11-landing-missing-file", `${row.id} ${side} 落点文件不存在：${ref.file}`);
+          continue;
+        }
+        const window = windowAround(fs.readFileSync(full, "utf8"), ref.line, 25);
+        if (!callRe.test(window)) {
+          addFail("A11-missing-call", `${row.id} ${side} 落点 ${ref.file}:${ref.line} ±25 行内没有声明的函数调用（${declared.join("/")}）`);
+        }
+      }
+    }
+  }
+  const bById = new Map(bTable.rows.map((row) => [row.id, row]));
+  for (const side of ["android", "web"]) {
+    for (const mark of markersBySide[side]) {
+      if (!/^B-/.test(mark.id)) continue;
+      const row = bById.get(mark.id);
+      if (!row) {
+        addFail("A11-marker-unknown", `${side} 源码 ${mark.file}:${mark.line} 有 intent:${mark.id} 标记，但 B 表没有这一行`);
+        continue;
+      }
+      if (!declaresImpl(row[side])) continue; // 不做端标记由 A15-marker 判
+      const declared = backtickedIdentifiers(rawCell(row, "pure"));
+      if (!declared.length) continue;
+      const window = windowAround(fs.readFileSync(path.join(root, mark.file), "utf8"), mark.line, 25);
+      const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
+      if (!callRe.test(window)) {
+        addFail("A11-marker-window", `${side} ${mark.file}:${mark.line} 的 intent:${mark.id} 标记 ±25 行内没有声明函数调用（${declared.join("/")}）`);
+      }
+    }
+  }
+
+  // ---- A14：渲染层不得定义与 A/B 表声明同名的 fun/function（只调用不红） ----
+  const declaredNames = new Set([
+    ...extractATablePureNames(aMd),
+    ...bTable.rows.flatMap((row) => backtickedIdentifiers(rawCell(row, "pure"))),
+  ]);
+  const baselineKeys = new Set(A14_LEGACY_BASELINE.map((entry) => `${entry.file}#${entry.name}`));
+  const webRender = sideExists.web
+    ? listFiles(webDir, [".js"]).filter((file) => /\b(document|window)\./.test(fs.readFileSync(file, "utf8")))
+    : [];
+  const androidRender = sideExists.android
+    ? listFiles(androidDir, [".kt"]).filter((file) => /^import androidx\.compose/m.test(fs.readFileSync(file, "utf8")))
+    : [];
+  let baselineHits = 0;
+  const reportDef = (file, name, line) => {
+    if (!declaredNames.has(name)) return;
+    const key = `${relOf(root, file)}#${name}`;
+    if (baselineKeys.has(key)) {
+      baselineHits += 1;
+      return;
+    }
+    addFail("A14-render-defines-pure", `${relOf(root, file)}:${line} 渲染层定义了与 A/B 表声明同名的函数 \`${name}\`（只允许调用 L1 纯函数，A14）`);
+  };
+  for (const file of webRender) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(/g)) {
+      reportDef(file, match[1], text.slice(0, match.index).split("\n").length);
+    }
+  }
+  for (const file of androidRender) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(/(?:^|\n)\s*(?:internal\s+|private\s+|public\s+|override\s+|suspend\s+)*fun\s+(?:<[^>]*>\s*)?([A-Za-z_]\w*)\s*\(/g)) {
+      reportDef(file, match[1], text.slice(0, match.index).split("\n").length);
+    }
+  }
+  info.push(`A14 渲染层扫描：web=${webRender.length} 个 DOM 文件，android=${androidRender.length} 个 Compose 文件；声明名=${declaredNames.size} 个；存量基线命中=${baselineHits}/${A14_LEGACY_BASELINE.length}`);
+  if (baselineHits < A14_LEGACY_BASELINE.length) {
+    info.push(`A14 存量基线有 ${A14_LEGACY_BASELINE.length - baselineHits} 条已不再命中（可收缩 A14_LEGACY_BASELINE，只减不增）`);
+  }
+
+  // ---- A12：交互入口白名单基线（warn-only，不阻断） ----
+  const a12 = a12Report(root);
+  info.push(`A12 入口白名单基线（warn-only，不阻断）：android 入口锚点=${a12.androidEntries}，web 入口锚点=${a12.webEntries}，表内 A/B id=${aTable.rows.length + bTable.rows.length}`);
+  info.push(`A12 基线明细（warn-only）：web btn-id=${a12.webBtnIds.length} 个（${a12.webBtnIds.slice(0, 8).join(",")}…）；android 有事件入口的文件=${Object.keys(a12.androidByFile).length} 个（${Object.entries(a12.androidByFile).map(([name, count]) => `${name}:${count}`).join(",")}）`);
+
+  for (const account of accounts) info.push(`ACCOUNT ${account}`);
+  return { fails, skips, info, accounts, rows: bTable.rows };
+}
+
+/** 结果 → 退出码（三态只有这一处判定：0/1/77）。 */
+export function exitCodeOf(result) {
+  if (result.fails.length) return 1;
+  if (result.skips.length) return 77;
+  return 0;
+}
+
+// ---------- 合成树 selftest ----------
+
+function fixtureAMd() {
+  const rows = A_INTENT_IDS.map((id) => `| \`${id}\` | 夹具入口 | 夹具意图 | 无 | view | 组内 | \`Ui.kt\` | \`app.js\` |`).join("\n");
+  return [
+    "# A 级夹具真源（check-behavior-intents --selftest，不是产品文档）",
+    "",
+    "| id | 入口 / 控件 | 用户意图 | 内容方向 | 层级 | 槽位（edge × align） | android | web |",
+    "|---|---|---|---|---|---|---|---|",
+    rows,
+    "",
+    "### 3.1 可用性（纯函数 `collapseRunVisibility`）",
+    "### 3.3 回锚判据（纯函数 `collapseRunLanding`）",
+    "",
+  ].join("\n");
+}
+
+const B_FIXTURE_HEADER = [
+  "| id | 名称 | 触发 | 可用性/落点纯函数 | 动作 | 可观测结果 | 夹具id | android落点 | web落点 | 备注 |",
+  "|---|---|---|---|---|---|---|---|---|---|",
+];
+
+function fixtureBMd(rows) {
+  return ["# B 级夹具真源（--selftest）", "", ...B_FIXTURE_HEADER, ...rows.map((cells) => `| ${cells.join(" | ")} |`), ""].join("\n");
+}
+
+const BASE_B_ROWS = [
+  [
+    "`B-1`",
+    "过程组展开",
+    "组头点击",
+    "`resolveFoldOpen`；`resolveGroupExpanded`",
+    "写折叠覆盖",
+    "早期组 open 不翻转",
+    "待建",
+    "`pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt:3`",
+    "`pi-hub-web/process-group.js:2`",
+    "夹具好行",
+  ],
+  [
+    "`B-2`",
+    "网页独有快捷键",
+    "keydown",
+    "`collapseRunVisibility`",
+    "切搜索",
+    "入口聚焦",
+    "待建",
+    "无（不做：2026-12-18 夹具示例，安卓不设对应入口）",
+    "`pi-hub-web/process-group.js:3`",
+    "夹具不做行",
+  ],
+];
+
+const BASE_FILES = {
+  web: {
+    "fold-memory.js": "export function resolveFoldOpen() { return true; }\n",
+    "process-group.js": "// fixture\nconst open = resolveFoldOpen(\"k\", {});\nconst vis = collapseRunVisibility();\n",
+    "state.js": "export const $ = (id) => document.getElementById(id);\n",
+    "app.js": "export const ok = 1;\n",
+  },
+  android: {
+    "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\n",
+    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n}\n",
+  },
+};
+
+function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
+  fs.mkdirSync(path.join(root, path.dirname(A_REL)), { recursive: true });
+  fs.writeFileSync(path.join(root, A_REL), fixtureAMd());
+  fs.mkdirSync(path.join(root, path.dirname(B_REL)), { recursive: true });
+  fs.writeFileSync(path.join(root, B_REL), fixtureBMd(bRows));
+  const webFiles = { ...BASE_FILES.web, ...(files.web ?? {}) };
+  const androidFiles = { ...BASE_FILES.android, ...(files.android ?? {}) };
+  const webDir = path.join(root, WEB_REL);
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "package.json"), '{"type":"module"}\n');
+  for (const [name, text] of Object.entries(webFiles)) fs.writeFileSync(path.join(webDir, name), text);
+  const androidDir = path.join(root, ANDROID_REL);
+  fs.mkdirSync(androidDir, { recursive: true });
+  for (const [name, text] of Object.entries(androidFiles)) fs.writeFileSync(path.join(androidDir, name), text);
+}
+
+const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
+const patchCell = (rows, id, sideIndex, value) => rows.map((cells) => (cells[0] === `\`${id}\`` ? cells.map((cell, index) => (index === sideIndex ? value : cell)) : cells));
+
+/** 5 组坏样本必红 + 2 组好样本必绿（含显式 --allow-unabstracted 记账样本）。 */
+export function selftestCases() {
+  const uiNoCall = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = true\n}\n";
+  return [
+    {
+      name: "good",
+      why: "A11 窗口有调用、A14 无渲染层同名定义、A15 不做格带原因+日期 ⇒ 必绿",
+      bRows: BASE_B_ROWS,
+      files: {},
+      allowUnabstracted: false,
+      expectRc: 0,
+      expectCode: null,
+    },
+    {
+      name: "bad-A11-missing-call",
+      why: "B-1 android 落点窗口里没有 resolveGroupExpanded 调用 ⇒ A11 必红",
+      bRows: BASE_B_ROWS,
+      files: { android: { "Ui.kt": uiNoCall } },
+      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "A11-missing-call",
+    },
+    {
+      name: "bad-A14-render-defines-pure",
+      why: "Compose 渲染层 Ui.kt 定义 collapseRunVisibility（A 表声明名）⇒ A14 必红",
+      bRows: BASE_B_ROWS,
+      files: { android: { "Ui.kt": `${BASE_FILES.android["Ui.kt"]}internal fun collapseRunVisibility() = false\n` } },
+      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "A14-render-defines-pure",
+    },
+    {
+      name: "bad-A15-notdo-missing-reason-date",
+      why: "B-2 android 不做格只有「无（不做）」缺原因与日期 ⇒ A15 必红",
+      bRows: patchCell(BASE_B_ROWS, "B-2", 7, "无（不做）"),
+      files: {},
+      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "A15-notdo-missing",
+    },
+    {
+      name: "bad-A15-marker-on-notdo-side",
+      why: "B-2 android 登记不做，但 android 源码出现 // intent:B-2 标记 ⇒ A15 必红",
+      bRows: BASE_B_ROWS,
+      files: { android: { "Ui.kt": `${BASE_FILES.android["Ui.kt"]}// intent:B-2\n` } },
+      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "A15-marker",
+    },
+    {
+      name: "bad-unabstracted-without-flag",
+      why: "B-1 web 落点标未抽象/待抽且未加 --allow-unabstracted ⇒ 默认必红（不假绿）",
+      bRows: patchCell(BASE_B_ROWS, "B-1", 8, "未抽象/待抽（内联在 `pi-hub-web/process-group.js:2`）"),
+      files: {},
+      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "unabstracted",
+    },
+    {
+      name: "good-unabstracted-with-flag",
+      why: "同一未抽象样本加 --allow-unabstracted ⇒ 记账通过（ACCOUNT 行）",
+      bRows: patchCell(BASE_B_ROWS, "B-1", 8, "未抽象/待抽（内联在 `pi-hub-web/process-group.js:2`）"),
+      files: {},
+      allowUnabstracted: true,
+      expectRc: 0,
+      expectCode: null,
+    },
+  ];
+}
+
+export function selftest() {
+  const tmpBase = process.env.TMPDIR || "/tmp";
+  const tmp = fs.mkdtempSync(path.join(tmpBase, "pi-hub-behavior-intents-"));
+  let bad = 0;
+  try {
+    for (const testCase of selftestCases()) {
+      const root = path.join(tmp, testCase.name);
+      writeFixture(root, testCase);
+      const result = runCheck(root, { allowUnabstracted: testCase.allowUnabstracted });
+      const rc = exitCodeOf(result);
+      const hitCodes = result.fails.map((failure) => failure.code);
+      const rcOk = rc === testCase.expectRc;
+      const codeOk = testCase.expectCode ? hitCodes.includes(testCase.expectCode) : hitCodes.length === 0;
+      const ok = rcOk && codeOk;
+      if (!ok) bad += 1;
+      console.log(
+        `[selftest] ${ok ? "PASS" : "FAIL"} ${testCase.name}：rc=${rc}（期望 ${testCase.expectRc}）`
+          + `${testCase.expectCode ? `，期望红在 ${testCase.expectCode}` : ""}，实际 ${hitCodes.join(",") || "无"}`
+          + `，ACCOUNT=${result.accounts.length} —— ${testCase.why}`,
+      );
+      if (!ok) {
+        for (const failure of result.fails) console.log(`[selftest]   红：${failure.code}: ${failure.detail}`);
+        for (const skip of result.skips) console.log(`[selftest]   灰：${skip}`);
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  if (bad > 0) {
+    console.log(`[selftest] FAIL（${bad} 组样本没落在预期退出码）`);
+    return false;
+  }
+  const cases = selftestCases();
+  const badCount = cases.filter((testCase) => testCase.expectRc !== 0).length;
+  console.log(`[selftest] PASS（${cases.length} 组样本全部落在预期退出码：${badCount} 组坏样本红、${cases.length - badCount} 组好样本绿）`);
+  return true;
+}
+
+// ---------- 命令行 ----------
+
+function main(argv) {
+  if (argv.includes("-h") || argv.includes("--help")) {
+    console.log("用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--allow-unabstracted] [--selftest]");
+    return 0;
+  }
+  const rootIndex = argv.indexOf("--root");
+  if (rootIndex >= 0 && !argv[rootIndex + 1]) {
+    console.error("[behavior] 用法错：--root 需要目录参数");
+    return 2;
+  }
+  const allowed = ["--root", "--selftest", "--allow-unabstracted"];
+  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !allowed.includes(arg) && index !== rootIndex + 1);
+  if (unknown.length) {
+    console.error(`[behavior] 用法错：无法识别的参数 ${unknown.join(" ")}`);
+    return 2;
+  }
+  if (argv.includes("--selftest")) return selftest() ? 0 : 1;
+
+  const root = path.resolve(rootIndex >= 0 ? argv[rootIndex + 1] : path.resolve(HUB, ".."));
+  const result = runCheck(root, { allowUnabstracted: argv.includes("--allow-unabstracted") });
+  for (const line of result.info) console.log(`[behavior] INFO ${line}`);
+  for (const skip of result.skips) console.log(`[behavior] SKIP ${skip}`);
+  for (const failure of result.fails) console.log(`[behavior] FAIL ${failure.code}: ${failure.detail}`);
+  const rc = exitCodeOf(result);
+  const verdict = rc === 0 ? "PASS" : rc === 77 ? "SKIP（未全跑：SKIP 不是 PASS）" : "FAIL";
+  console.log(`[behavior] ${verdict} root=${root} B行=${result.rows.length} FAIL=${result.fails.length} SKIP=${result.skips.length} ACCOUNT=${result.accounts.length}`);
+  return rc;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
+  process.exit(main(process.argv.slice(2)));
+}
