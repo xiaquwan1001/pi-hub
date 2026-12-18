@@ -83,9 +83,36 @@ function readHead(file, maxBytes = HEAD_BYTES) {
 }
 
 /**
+ * 插件/系统注入消息的标签（与 web `model.js#NOTIFY_TAG_RE` 同一把尺子）：
+ * `【pi:<source>(:<kind>)?】正文`。这类消息走 user 通道落盘，但**不是用户聊过**——
+ * 例如重启续接提示 `【pi:restart:resume】` 会把空会话误判成「已聊过」。
+ */
+export const SYSTEM_NOTIFY_TAG_RE = /^\s*【pi:([a-z0-9][a-z0-9._-]*)(?::([a-z0-9][a-z0-9._-]*))?】/;
+
+/** 文本是否为系统/插件通知（不是用户提问）。 */
+export function isSystemNotifyText(text) {
+  return typeof text === "string" && SYSTEM_NOTIFY_TAG_RE.test(text);
+}
+
+/**
+ * live 会话是否「有内容/真在干活」：有首条用户提问、有名字，或正在生成/压缩。
+ * 刚建的空会话（无提问/无名字、idle）不算活跃：重启快照与恢复计划都跳过它，
+ * 避免 hub 重启把一个空会话恢复成只有系统提示的「活跃会话」。
+ */
+export function isMeaningfulLiveSession(row) {
+  if (!row || typeof row !== "object") return false;
+  if (typeof row.firstUserText === "string" && row.firstUserText.trim()) return true;
+  if (typeof row.name === "string" && row.name.trim()) return true;
+  if (row.isStreaming === true || row.isCompacting === true) return true;
+  const status = row.status;
+  return status === "running" || status === "thinking" || status === "compacting";
+}
+
+/**
  * 只解析头部若干行；遇半行/坏行即停（读者安全：不猜）。
- * `hasMessage` = 头部窗口里出现过任意 `type=message` 记录：空会话（刚建、还没发过一句话）
- * 只有 `session`/`model_change` 之类的元数据行，客户端据此隐藏「没真的聊过」的会话行。
+ * `hasMessage` = 头部窗口里出现过任意**真实** `type=message` 记录（跳过 `【pi:...】` 系统通知）：
+ * 空会话（刚建、还没发过一句话）只有 `session`/`model_change` 之类的元数据行，
+ * 客户端据此隐藏「没真的聊过」的会话行。
  */
 function parseHead(text) {
   const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null };
@@ -108,8 +135,11 @@ function parseHead(text) {
     } else if (rec.type === "session_info") {
       if (rec.name) meta.name = rec.name;
     } else if (rec.type === "message") {
-      meta.hasMessage = true;
-      if (rec.message?.role !== "user") continue;
+      const role = rec.message?.role;
+      if (role !== "user") {
+        meta.hasMessage = true;
+        continue;
+      }
       const content = rec.message.content;
       const text =
         typeof content === "string"
@@ -118,9 +148,12 @@ function parseHead(text) {
               .filter((b) => b?.type === "text")
               .map((b) => b.text)
               .join("\n");
+      const trimmed = text.trim();
+      // 系统/插件通知（【pi:...】）走 user 通道但不是用户提问：不算「聊过」也不当标题。
+      if (trimmed && isSystemNotifyText(trimmed)) continue;
+      meta.hasMessage = true;
       // 标题只用**首条**非空用户消息（用户 2026-12-12 报障：未命名会话的标题变成了每轮最新那句话的开头，
       // 列表标题每轮都在变）。头部窗口里后续 user 消息一律不覆盖已记下的首条；纯空白不算一句。
-      const trimmed = text.trim();
       if (trimmed && !meta.preview) meta.preview = trimmed.slice(0, PREVIEW_MAX);
       if (meta.name && meta.id) break;
     }
@@ -248,7 +281,9 @@ export function readFilePreview(file) {
   try {
     // 与 readHistory 同源解析（按树活动路径取首条 user 消息）：老线性文件结果与 parseHead 一致，
     // 树文件不会把旁支上的 user 消息当成标题（与列表 preview 的 parseHead 口径相比，这里更严格）。
-    const first = readHistory(file).find((m) => m.role === "user" && typeof m.text === "string" && m.text.trim());
+    const first = readHistory(file).find(
+      (m) => m.role === "user" && typeof m.text === "string" && m.text.trim() && !isSystemNotifyText(m.text),
+    );
     return first ? first.text.trim().slice(0, PREVIEW_MAX) : null;
   } catch {
     return null;

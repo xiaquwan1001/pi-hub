@@ -235,6 +235,9 @@ case "$MODE" in
     # 生成中超时四类阈值 + 周期 reaper 真定时 + handedOffTo 强制 inactive / stopOld 真 stop + 4 类坏样本
     run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
     run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
+    # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
+    run_step "empty-session" 180 node "$HUB/test/empty-session.mjs"
+    run_step "empty-session:selftest" 300 node "$HUB/test/empty-session.mjs" --selftest
     # 会话不活跃标记（dispatch-r12 §1.1）：端点/持久化/行字段/清标记/planResume + 4 类坏样本
     run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
     run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest

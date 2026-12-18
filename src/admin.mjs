@@ -25,6 +25,7 @@ import {
   INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
   readInactiveState as readSessionInactiveState,
 } from "./session-inactive.mjs";
+import { isMeaningfulLiveSession } from "./sessions-index.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -331,9 +332,12 @@ export async function detectSystemdOwnership({
   };
 }
 
-/** live 会话快照 → `interrupted.json` 的条目（只记重建 idle 会话所需的最小集合）。 */
+/**
+ * live 会话快照 → `interrupted.json` 的条目（只记重建 idle 会话所需的最小集合）。
+ * 跳过空会话（无首条提问/无名字且没在生成）：刚建未发过话的会话不该被重启恢复成「活跃会话」。
+ */
 export function snapshotLiveSessions(registry, { at = new Date().toISOString() } = {}) {
-  return (registry.list?.() ?? []).map((session) => ({
+  return (registry.list?.() ?? []).filter(isMeaningfulLiveSession).map((session) => ({
     sessionId: session.id,
     title: session.name ?? session.firstUserText ?? null,
     cwd: session.cwd ?? null,
@@ -392,6 +396,12 @@ export function planResume({ interrupted = [], enabled = false, configDir = null
     }
     if (!row.sessionFile) {
       skipped.push({ sessionId: row.sessionId, reason: "no_session_file" });
+      continue;
+    }
+    // 旧版快照（没有 empty 字段）按同一内容口径兜底：无标题、未生成 ⇒ 空会话不恢复。
+    const empty = row.empty === true || (!row.wasStreaming && !row.title && !row.name);
+    if (empty) {
+      skipped.push({ sessionId: row.sessionId, reason: "empty" });
       continue;
     }
     if (marked.has(typeof row.sessionId === "string" ? row.sessionId.trim() : row.sessionId)) {
@@ -635,7 +645,7 @@ export class AdminControl {
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
       interrupted: this.interruptedRows(),
-      liveSessions: (this.registry.list?.() ?? []).map((session) => ({
+      liveSessions: (this.registry.list?.() ?? []).filter(isMeaningfulLiveSession).map((session) => ({
         id: session.id,
         title: session.name ?? session.firstUserText ?? null,
         streaming: session.isStreaming === true,
