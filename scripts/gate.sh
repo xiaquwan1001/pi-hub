@@ -291,6 +291,8 @@ if [ "$MODE" = "all" ]; then
   # 新建会话「按一次没反应/必须按两次」（dispatch-r3 WN2）：真 Firefox + 真抽屉，缺 Firefox ⇒ 77
   run_step "web-new-session" 420 node "$HUB/test/web-new-session.mjs"
   run_step "web-new-session:selftest" 420 node "$HUB/test/web-new-session.mjs" --selftest
+  # 工作区 cwd 文件系统联想 + 文件夹选择器：真 Firefox + 真 server，缺 Firefox ⇒ 77
+  run_step "web-cwd-picker" 180 node "$HUB/test/web-cwd-picker.mjs"
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   step_smoke
 fi
