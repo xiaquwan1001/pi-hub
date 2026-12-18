@@ -8,6 +8,14 @@
 # 环境：GATE_ROOT=<repo>（默认由脚本位置推出）
 set -uo pipefail
 
+# RETIRED 2026-12-18（B4 后续收口）：本批（2026-12-04 hub-gaps）验收已由 scripts/gate.sh --fast 取代，
+# 本文件仅作历史快照保留，不再维护、不冒充绿的。实测漂移已 5 红（A2 依赖白名单、boot/desktop-gate
+# 已删自测、hub-front、internal boot 命令）。直接运行只输出退役说明并诚实 SKIP（exit 77）。
+if [ "${1:-}" != "--selftest-retired" ]; then
+  echo "[gate] RETIRED 2026-12-18: .pi/plans/hub-gaps 历史快照门已退役（被 scripts/gate.sh --fast 取代），SKIP"
+  exit 77
+fi
+
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=${GATE_ROOT:-$(cd "$SELF_DIR/../../.." && pwd)}
 cd "$ROOT" || { echo "[gate] FAIL cannot cd $ROOT"; exit 1; }

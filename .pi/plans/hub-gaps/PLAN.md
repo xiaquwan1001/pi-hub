@@ -1,5 +1,8 @@
 # PLAN: pi-hub 服务端缺口补齐（对照 pi 1.8.0 RPC 协议） — 2026-12-04
 
+> **状态：RETIRED 2026-12-18**。本批验收由 `pi-hub-server/scripts/gate.sh --fast` 取代；本目录仅作历史快照。
+> `gate.sh` 现只返回诚实 SKIP（exit 77），legacy 判据不再维护（与现状漂移 5 红：依赖白名单/已删 boot 与 desktop-gate 自测/hub-front/internal boot）。
+
 > L0（父会话）唯一产物。契约由 L0 定死，L1 只实现，不改契约。
 
 ## 目标与验收

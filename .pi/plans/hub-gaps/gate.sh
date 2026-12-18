@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # hub-gaps gate —— gatekit 薄包装（2026-12-16 gateplan 批量迁移）。
 # 原判据逐字保留在同目录 legacy-gate.sh（不改语义，只把三态收尾并到 gatekit）。
+# RETIRED 2026-12-18：本批历史快照门已退役（当前快门 = scripts/gate.sh --fast）；legacy 只返回 77 → 本包装 SUMMARY = SKIP。
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ONLY=${ONLY:-}
