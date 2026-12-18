@@ -431,7 +431,7 @@ const openOk = (calls) => async (opts) => {
 // ---------- 8. CLI 端到端：有/无 prompt 一律 boot:true（②③）、绝不 POST /prompt、warnings 走 stderr、at 成功落 runs ----------
 const listenMock = () =>
   new Promise((resolve) => {
-    const state = { requests: [], promptPlan: {}, promptCount: {} };
+    const state = { requests: [], promptCount: {} };
     const server = http.createServer(async (req, res) => {
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -454,9 +454,7 @@ const listenMock = () =>
       if (req.method === "POST" && promptMatch) {
         const id = decodeURIComponent(promptMatch[1]);
         state.promptCount[id] = (state.promptCount[id] ?? 0) + 1;
-        const plan = state.promptPlan[id];
-        const status = Array.isArray(plan) && plan.length ? plan.shift() : 202;
-        return status >= 400 ? send(status, { error: { code: "prompt_rejected", message: "rejected" } }) : send(202, { accepted: true });
+        return send(202, { accepted: true });
       }
       const delMatch = /^\/v1\/sessions\/([^/]+)$/.exec(url.pathname);
       if (req.method === "DELETE" && delMatch) {
@@ -502,7 +500,6 @@ try {
   const nopromptCwd = path.join(cliTmp, "e2e-noprompt");
   const atCwd = path.join(cliTmp, "e2e-at");
   for (const d of [promptCwd, nopromptCwd, atCwd]) fs.mkdirSync(d, { recursive: true });
-  const sidFor = (cwd) => `id-${String(cwd).replace(/[^a-zA-Z0-9]+/g, "_")}`;
   const { realpathSafe } = await import("../src/boot.mjs");
   // 场景 A：带废弃 prompt 与不带 prompt 的条目**都**带 boot:true；一条 prompt 都不发。
   fs.writeFileSync(

@@ -318,7 +318,7 @@ pi-hub uninstall --front    # 前门模式（install --front 装的）：再删 
 `PI_HUB_BOOT=1`）。开机/预约拉起后「早上做什么」由 pi-auto 的 boot-brief 从**项目自己维护**的
 `.pi/boot/INBOX.md` / `.pi/boot/pointers` 注入（`PI_HUB_BOOT=1` + `session_start(startup)` 触发）。
 
-- **`prompt` 字段 deprecated**：`boot-sessions.json` 里写了 `prompt` 不报错、不保留（归一化后 `prompt:null`），
+- **`prompt` 字段 deprecated**：`boot-sessions.json` 里写了 `prompt` 不报错、不保留（归一化后 `prompt:null`；也不校验类型——任何非 `null` 值一律 warn + 丢弃），
   只在判定前打一行 `BOOT warn prompt_deprecated cwd=…`（`--json` 时走 **stderr**，stdout 仍是一个纯 JSON；
   JSON 的 `warnings` 字段带同份内容），hub **绝不**再 `POST /v1/sessions/:id/prompt`（避免与 boot-brief 双投撞 409）。
 - 定时续做需要任务正文时，由触发源产出：写 handoff brief，或写进项目 `.pi/boot/INBOX.md`；hub 配置不再自造长 prompt。
