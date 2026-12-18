@@ -5,6 +5,27 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.60.0 — 2026-12-18（dispatch-r15 + dispatch-r16：协议门/错误码补齐 + 上限口径不限 + 客户端 i18n/子代理视图配套；协议包 1.9.0）
+
+> 计划/复核：容器仓 `.pi/plans/dispatch-r15/`（四子仓总门 50 PASS / 0 FAIL / rc=0，独立复核 PASS-WITH-NOTES）与
+> `.pi/plans/dispatch-r16/`（admin-stuck）；`protocolVersion` 仍 1（只增端点字段/错误码，不改既有语义）。
+> 本版**未改** update/admin-update 实现与 `systemd/**`（生产 hub 不重启）。
+
+- **协议包 1.9.0**：`pi-hub-protocol` 端点字段 schema 二期（17 条客户端高频端点补 `request`/`response.fields`，字段面端点 4 → 21）
+  + 13 个新稳定错误码（`errors[]` 107 → 120）；依赖 pin `pi-hub-protocol ^1.9.0` / `pi-hub-web 0.60.0`。
+- **稳定错误码补齐（`src/**` 无 code 的 `new HttpError` 站点实测 23 处 → 0）**：`src/server.mjs` / `src/files.mjs` 13 个新 code
+  （`body_too_large`/`commands_unavailable`/`empty_body`/`entries_failed`/`export_path_invalid`/`fork_failed`/`invalid_enabled`/
+  `invalid_json`/`invalid_level`/`invalid_model`/`invalid_session_name`/`invalid_ui_answer`/`models_unavailable`）+ 复用既有 10 处；
+  `docs/PROTOCOL.md` 错误码表同步；新门 `test/error-codes.mjs`（含 update 窄豁免与 `--selftest`）接入 `scripts/gate.sh --fast`。
+- **上限口径默认不限**：`DEFAULT_MAX_LIVE` 3 → **0（不限）**，`MIN_MAX_LIVE`/`MAX_MAX_LIVE` 改 0–1_000_000（`src/settings.mjs`）；
+  `GET /v1/sessions?live=1` 快照在 `maxLive>0` 时才截断；`settings-get/set` 文案与 `docs/PROTOCOL.md` 口径同步。
+- **协议门加严**：`scripts/check-protocol.mjs` 增字段 schema 结构与生成物漂移校验（web/android 字段常量逐项相等）+ 阴控；
+  `scripts/check-protocol-diff.mjs` 字段 schema 新增=只增、改类型/删字段=破坏 + `--selftest`。
+- **web i18n 门**：新增 `scripts/check-i18n.mjs`（`--web` / `--web --selftest`：键集合双向相等、占位符一致、`error.<code>` ⊆ `ERROR_CODES`、
+  硬编码 CJK 棘轮、`--shared` 报表）与 `test/web-i18n.mjs`，接入 `scripts/gate.sh --fast`。
+- **测试/门**：`test/web-ui.mjs` / `test/web-render.mjs` / `test/web-subagent.mjs` / `test/protocol.mjs` 新增断言与阴性控制；
+  `pi-hub-server/scripts/gate.sh --fast` 全绿；`docs/PROTOCOL-COMPAT.md` 矩阵行更新为 server 0.60.0 / web 0.60.0 / android 0.49.0。
+
 ## v0.59.0 — 2026-12-17（dispatch-r13/r14：全局 SSE 实时状态 + 附件交互 + 协议字段 schema + web 多选/固定/压缩前历史；协议包 1.8.0）
 
 > 计划/复核：容器仓 `.pi/plans/dispatch-r13/`、`.pi/plans/dispatch-r14/`（双批总门全绿，独立复核 PASS-WITH-NOTES）；`protocolVersion` 仍 1（只增端点/字段/schema）。
