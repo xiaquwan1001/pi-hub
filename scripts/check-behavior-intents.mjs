@@ -9,7 +9,11 @@
  *
  * 判据（对应 DRAFT-ACCEPTANCE A11/A12/A14/A15）：
  *   A11 **标记/落点窗口接线**：B 行每端落点 `path:行号` 的 ±25 行窗口内必须出现该行声明的
- *       纯函数/动作调用；源码里出现 `intent:B-<n>` 标记时同样断言其窗口出现声明调用（防只插标记不接线）。
+ *       纯函数/动作调用，且**按 (落点, 侧, 函数名) 逐函数断言**：一行声明多个函数时，每个函数都必须
+ *       在该侧某个落点窗口内出现调用（同窗保留别的声明函数但删掉本个调用 ⇒ 必红，P2-2/N13）；
+ *       源码里出现 `intent:B-<n>` 标记时同样断言其窗口出现该端声明调用（防只插标记不接线）。
+ *       声明函数按「定义所在侧」归类（android `.kt` 的 `fun` / web `.js` 的 `function`），纯函数列里
+ *       非函数定义的反引号词（如 B-8 的输出枚举值 `search`/`null`）不当作函数声明。
  *   A12 **交互入口白名单基线（warn-only）**：输出 A/B 表 id 数与两端交互入口锚点计数报告，不阻断。
  *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
  *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
@@ -21,18 +25,19 @@
  *   A15 **「不做」格**：A/B 表的「不做」格必须带原因 + `YYYY-MM-DD` 日期，且该端源码扫到 `intent:<id>`
  *       标记即红。A 级旧表只读不改（冻结），只校验不做格与「表内不得出现 B- 行」。
  *
- * 未抽象记账：B 表某端落点标「未抽象/待抽」的行默认**判红**（不假绿）；gate/CI 以显式
- *   `--allow-unabstracted` 运行，门打印 `ACCOUNT` 行记账。2026-12-18 PLAN-IMPL2 ABS lane 已把原
- *   4 处（B-5 web、B-6 android、B-7 android、B-8 web）抽成命名纯函数并接线 ⇒ 表内已无该标记、
- *   默认运行 `ACCOUNT=0`；`--allow-unabstracted` 开关已无记账对象（wave2 从 gate.sh/ci.yml 摘除）。
+ * 未抽象：B 表某端落点标「未抽象/待抽」默认**判红**（不假绿，门打印 `ACCOUNT` 行记账，但无豁免开关）。
+ *   2026-12-18 PLAN-IMPL2 ABS lane 已把原 4 处（B-5 web、B-6 android、B-7 android、B-8 web）抽成
+ *   命名纯函数并接线 ⇒ 表内已无该标记、默认运行 `ACCOUNT=0`；`--allow-unabstracted` 开关已删除
+ *   （wave2 从 gate.sh/ci.yml 摘除后，P2-8 从脚本本体删除；再出现未抽象标记仍默认必红）。
  *
  * 退出码：0 = 全跑且 PASS ／ 1 = 有 FAIL ／ 77 = 环境前提缺失（android/web 源码/表缺席 → SKIP 不是 PASS）／
  *   2 = 用法错。
  *
- * `--selftest`：`mktemp -d` 合成树上跑 5 组坏样本（A11 少调用 / A14 渲染层同名定义 / A15 不做格缺原因日期 /
- *   A15 不做端出现标记 / 未抽象未加 --allow-unabstracted）+ 2 组好样本（干净样本 + 显式 --allow-unabstracted）。
+ * `--selftest`：`mktemp -d` 合成树上跑 6 组坏样本（A11 少调用 / A11 同窗留另一声明函数但删本个调用 /
+ *   A14 渲染层同名定义 / A15 不做格缺原因日期 / A15 不做端出现标记 / 未抽象标记）+ 2 组好样本
+ *   （干净样本 + 同窗多个声明函数均接线）。
  *
- * 用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--allow-unabstracted] [--selftest]
+ * 用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--selftest]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -133,8 +138,7 @@ export function a12Report(root) {
  * 在 `<root>` 上跑全部判据。返回 { fails, skips, info, accounts, rows }。
  * 纯判定，不打印、不退出 —— 命令行与 `--selftest` 共用这一份逻辑。
  */
-export function runCheck(root, options = {}) {
-  const { allowUnabstracted = false } = options;
+export function runCheck(root) {
   const fails = [];
   const skips = [];
   const info = [];
@@ -187,18 +191,35 @@ export function runCheck(root, options = {}) {
   ];
   const markersBySide = { android: [], web: [] };
   const sideExists = {};
+  // 声明函数的「定义所在侧」：用于把 B 表纯函数列里的多个函数分到 android / web 两端（P2-2）。
+  const definedBySide = { android: new Set(), web: new Set() };
+  const ANDROID_FUN_DEF_RE = /\bfun\s+(?:<[^>]*>\s*)?([A-Za-z_]\w*)\s*\(/g;
+  const WEB_FUN_DEF_RE = /(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(/g;
   for (const side of sides) {
     sideExists[side.name] = fs.existsSync(side.dir);
     if (!sideExists[side.name]) {
       skips.push(`${side.name} 源码缺席（${side.dir}）：这一端的窗口/反向扫没跑，SKIP 不是 PASS`);
       continue;
     }
+    const defRe = side.name === "android" ? ANDROID_FUN_DEF_RE : WEB_FUN_DEF_RE;
     for (const file of listFiles(side.dir, side.exts)) {
-      for (const mark of scanIntentMarkers(fs.readFileSync(file, "utf8"))) {
+      const text = fs.readFileSync(file, "utf8");
+      if (side.exts.includes(".kt") || side.exts.includes(".js")) {
+        for (const match of text.matchAll(defRe)) definedBySide[side.name].add(match[1]);
+      }
+      for (const mark of scanIntentMarkers(text)) {
         markersBySide[side.name].push({ id: mark.id, file: relOf(root, file), line: mark.line });
       }
     }
   }
+  const declaredBySideOf = (pureCell) => {
+    const all = backtickedIdentifiers(pureCell);
+    return {
+      all,
+      android: all.filter((name) => definedBySide.android.has(name)),
+      web: all.filter((name) => definedBySide.web.has(name)),
+    };
+  };
 
   // ---- A15：不做格（A 表 + B 表） ----
   for (const row of aTable.rows) {
@@ -208,19 +229,23 @@ export function runCheck(root, options = {}) {
     for (const side of ["android", "web"]) checkNotDo("B 表", row, side, markersBySide, addFail);
   }
 
-  // ---- A11：落点窗口 + B 标记窗口须出现声明纯函数/动作调用 ----
+  // ---- A11：落点窗口 + B 标记窗口须出现声明纯函数/动作调用（按 (落点, 侧, 函数名) 逐函数断言） ----
   for (const row of bTable.rows) {
-    const declared = backtickedIdentifiers(rawCell(row, "pure"));
+    const declaredBySide = declaredBySideOf(rawCell(row, "pure"));
     for (const side of ["android", "web"]) {
       const cell = rawCell(row, side);
       if (!declaresImpl(cell)) continue; // 不做格（A15 已判）
       if (isUnabstracted(cell)) {
-        addAccount(`${row.id} ${side}：落点标未抽象/待抽，A11 窗口断言未跑（记账）`);
-        if (!allowUnabstracted) addFail("unabstracted", `${row.id} ${side} 落点标未抽象/待抽（不假绿：需显式 --allow-unabstracted 记账）`);
+        addAccount(`${row.id} ${side}：落点标未抽象/待抽，A11 窗口断言未跑（记账，仍判红）`);
+        addFail("unabstracted", `${row.id} ${side} 落点标未抽象/待抽（不假绿：默认必红，无记账豁免开关）`);
         continue;
       }
+      const declared = declaredBySide[side];
       if (!declared.length) {
-        addFail("A11-no-declared-function", `${row.id} ${side} 有落点，但「可用性/落点纯函数」列没有可识别的函数名（需反引号纯标识符）`);
+        addFail(
+          "A11-no-declared-function",
+          `${row.id} ${side} 有落点，但「可用性/落点纯函数」列没有可识别的 ${side} 端函数名（反引号纯标识符且在 ${side} 源码有定义）：声明=${declaredBySide.all.join("/") || "无"}`,
+        );
         continue;
       }
       const refs = parseLandingRefs(cell);
@@ -229,6 +254,7 @@ export function runCheck(root, options = {}) {
         continue;
       }
       const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
+      const windows = [];
       for (const ref of refs) {
         const full = path.join(root, ref.file);
         if (!fs.existsSync(full)) {
@@ -236,8 +262,18 @@ export function runCheck(root, options = {}) {
           continue;
         }
         const window = windowAround(fs.readFileSync(full, "utf8"), ref.line, 25);
+        windows.push({ ref, text: window });
         if (!callRe.test(window)) {
           addFail("A11-missing-call", `${row.id} ${side} 落点 ${ref.file}:${ref.line} ±25 行内没有声明的函数调用（${declared.join("/")}）`);
+        }
+      }
+      for (const name of declared) {
+        const fnRe = new RegExp(`\\b${escapeRe(name)}\\s*\\(`);
+        if (!windows.some(({ text }) => fnRe.test(text))) {
+          addFail(
+            "A11-missing-call",
+            `${row.id} ${side} 声明函数 ${name} 在全部落点窗口（${refs.map((ref) => `${ref.file}:${ref.line}`).join(", ")}）±25 行内都没有调用`,
+          );
         }
       }
     }
@@ -252,7 +288,7 @@ export function runCheck(root, options = {}) {
         continue;
       }
       if (!declaresImpl(row[side])) continue; // 不做端标记由 A15-marker 判
-      const declared = backtickedIdentifiers(rawCell(row, "pure"));
+      const declared = declaredBySideOf(rawCell(row, "pure"))[side];
       if (!declared.length) continue;
       const window = windowAround(fs.readFileSync(path.join(root, mark.file), "utf8"), mark.line, 25);
       const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
@@ -372,7 +408,7 @@ const BASE_B_ROWS = [
 
 const BASE_FILES = {
   web: {
-    "fold-memory.js": "export function resolveFoldOpen() { return true; }\n",
+    "fold-memory.js": "export function resolveFoldOpen() { return true; }\nexport function collapseRunVisibility() { return true; }\n",
     "process-group.js": "// fixture\nconst open = resolveFoldOpen(\"k\", {});\nconst vis = collapseRunVisibility();\n",
     "state.js": "export const $ = (id) => document.getElementById(id);\n",
     "app.js": "export const ok = 1;\n",
@@ -402,16 +438,39 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
 const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
 const patchCell = (rows, id, sideIndex, value) => rows.map((cells) => (cells[0] === `\`${id}\`` ? cells.map((cell, index) => (index === sideIndex ? value : cell)) : cells));
 
-/** 5 组坏样本必红 + 2 组好样本必绿（含显式 --allow-unabstracted 记账样本）。 */
+/** 6 组坏样本必红 + 2 组好样本必绿（P2-2 逐函数断言 + P2-8 无记账豁免开关）。 */
 export function selftestCases() {
   const uiNoCall = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = true\n}\n";
+  // P2-2：同窗两个声明函数（均定义在 android 侧），用于「删单个调用必红」阴控。
+  const multiDeclRow = [
+    "`B-3`",
+    "多函数同窗",
+    "点击",
+    "`resolveGroupExpanded`；`resolveFoldState`",
+    "动作",
+    "结果",
+    "待建",
+    "`pi-hub-android/app/src/main/java/dev/pi/hub/Ui.kt:4`",
+    "无（不做：2026-12-18 夹具示例，web 不设对应入口）",
+    "夹具多声明行",
+  ];
+  const multiDeclDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n" } };
+  const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
+  const multiDeclBadUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = false\n}\n";
   return [
     {
       name: "good",
       why: "A11 窗口有调用、A14 无渲染层同名定义、A15 不做格带原因+日期 ⇒ 必绿",
       bRows: BASE_B_ROWS,
       files: {},
-      allowUnabstracted: false,
+      expectRc: 0,
+      expectCode: null,
+    },
+    {
+      name: "good-multi-declared-functions",
+      why: "同一落点窗口内两个声明函数都出现调用 ⇒ 逐函数断言绿",
+      bRows: withRow(multiDeclRow),
+      files: { android: { ...multiDeclDefs.android, "Ui.kt": multiDeclGoodUi } },
       expectRc: 0,
       expectCode: null,
     },
@@ -420,7 +479,14 @@ export function selftestCases() {
       why: "B-1 android 落点窗口里没有 resolveGroupExpanded 调用 ⇒ A11 必红",
       bRows: BASE_B_ROWS,
       files: { android: { "Ui.kt": uiNoCall } },
-      allowUnabstracted: false,
+      expectRc: 1,
+      expectCode: "A11-missing-call",
+    },
+    {
+      name: "bad-A11-missing-one-of-declared",
+      why: "同窗仍留 resolveGroupExpanded 但删掉 resolveFoldState 调用 ⇒ 逐函数断言必红（P2-2/N13）",
+      bRows: withRow(multiDeclRow),
+      files: { android: { ...multiDeclDefs.android, "Ui.kt": multiDeclBadUi } },
       expectRc: 1,
       expectCode: "A11-missing-call",
     },
@@ -429,7 +495,6 @@ export function selftestCases() {
       why: "Compose 渲染层 Ui.kt 定义 collapseRunVisibility（A 表声明名）⇒ A14 必红",
       bRows: BASE_B_ROWS,
       files: { android: { "Ui.kt": `${BASE_FILES.android["Ui.kt"]}internal fun collapseRunVisibility() = false\n` } },
-      allowUnabstracted: false,
       expectRc: 1,
       expectCode: "A14-render-defines-pure",
     },
@@ -438,7 +503,6 @@ export function selftestCases() {
       why: "B-2 android 不做格只有「无（不做）」缺原因与日期 ⇒ A15 必红",
       bRows: patchCell(BASE_B_ROWS, "B-2", 7, "无（不做）"),
       files: {},
-      allowUnabstracted: false,
       expectRc: 1,
       expectCode: "A15-notdo-missing",
     },
@@ -447,27 +511,16 @@ export function selftestCases() {
       why: "B-2 android 登记不做，但 android 源码出现 // intent:B-2 标记 ⇒ A15 必红",
       bRows: BASE_B_ROWS,
       files: { android: { "Ui.kt": `${BASE_FILES.android["Ui.kt"]}// intent:B-2\n` } },
-      allowUnabstracted: false,
       expectRc: 1,
       expectCode: "A15-marker",
     },
     {
-      name: "bad-unabstracted-without-flag",
-      why: "B-1 web 落点标未抽象/待抽且未加 --allow-unabstracted ⇒ 默认必红（不假绿）",
+      name: "bad-unabstracted",
+      why: "B-1 web 落点标未抽象/待抽 ⇒ 默认必红（不假绿，无记账豁免开关）",
       bRows: patchCell(BASE_B_ROWS, "B-1", 8, "未抽象/待抽（内联在 `pi-hub-web/process-group.js:2`）"),
       files: {},
-      allowUnabstracted: false,
       expectRc: 1,
       expectCode: "unabstracted",
-    },
-    {
-      name: "good-unabstracted-with-flag",
-      why: "同一未抽象样本加 --allow-unabstracted ⇒ 记账通过（ACCOUNT 行）",
-      bRows: patchCell(BASE_B_ROWS, "B-1", 8, "未抽象/待抽（内联在 `pi-hub-web/process-group.js:2`）"),
-      files: {},
-      allowUnabstracted: true,
-      expectRc: 0,
-      expectCode: null,
     },
   ];
 }
@@ -480,7 +533,7 @@ export function selftest() {
     for (const testCase of selftestCases()) {
       const root = path.join(tmp, testCase.name);
       writeFixture(root, testCase);
-      const result = runCheck(root, { allowUnabstracted: testCase.allowUnabstracted });
+      const result = runCheck(root);
       const rc = exitCodeOf(result);
       const hitCodes = result.fails.map((failure) => failure.code);
       const rcOk = rc === testCase.expectRc;
@@ -514,7 +567,7 @@ export function selftest() {
 
 function main(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
-    console.log("用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--allow-unabstracted] [--selftest]");
+    console.log("用法：node scripts/check-behavior-intents.mjs [--root <suite 根>] [--selftest]");
     return 0;
   }
   const rootIndex = argv.indexOf("--root");
@@ -522,8 +575,8 @@ function main(argv) {
     console.error("[behavior] 用法错：--root 需要目录参数");
     return 2;
   }
-  const allowed = ["--root", "--selftest", "--allow-unabstracted"];
-  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !allowed.includes(arg) && index !== rootIndex + 1);
+  const allowed = ["--root", "--selftest"];
+  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !allowed.includes(arg) && !(rootIndex >= 0 && index === rootIndex + 1));
   if (unknown.length) {
     console.error(`[behavior] 用法错：无法识别的参数 ${unknown.join(" ")}`);
     return 2;
@@ -531,7 +584,7 @@ function main(argv) {
   if (argv.includes("--selftest")) return selftest() ? 0 : 1;
 
   const root = path.resolve(rootIndex >= 0 ? argv[rootIndex + 1] : path.resolve(HUB, ".."));
-  const result = runCheck(root, { allowUnabstracted: argv.includes("--allow-unabstracted") });
+  const result = runCheck(root);
   for (const line of result.info) console.log(`[behavior] INFO ${line}`);
   for (const skip of result.skips) console.log(`[behavior] SKIP ${skip}`);
   for (const failure of result.fails) console.log(`[behavior] FAIL ${failure.code}: ${failure.detail}`);

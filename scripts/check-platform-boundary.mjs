@@ -14,6 +14,9 @@
  *       `^import (android\.|androidx\.|okhttp3)` 或 OS 级 API token（getSharedPreferences / getSystemService /
  *       startActivity / NotificationManager / ClipboardManager / MediaPlayer / SpeechRecognizer /
  *       ContentResolver / CameraX）；命中文件必须在 `platform-boundary-whitelist-android.txt` 登记。
+ *   S2b android 两份清单集合一致性（P2-4）：A5 `pi-hub-android/scripts/platform-whitelist.txt` 与 A7
+ *       `platform-boundary-whitelist-android.txt` 解析第一列（A5 `文件名 | 理由` / A7 `套件相对路径 # 理由`）
+ *       归一到 android 源码相对路径后集合必须相等；不等 ⇒ FAIL 并打印差集；任一清单缺席 ⇒ SKIP（77）。
  *
  * 白名单格式：`<相对路径>  # <理由>`（相对 suite 根，如 `pi-hub-server/src/admin.mjs`；`#` 开头为注释行）。
  *   - 白名单外命中 ⇒ FAIL，打印 `file:line` 与命中 token；
@@ -26,9 +29,9 @@
  *   （诚实 SKIP，规则 30：没跑不是绿；`--side both` 任一侧缺源码即 77）；2 = 用法错。
  *
  * `--selftest`：在 `mktemp -d` 的合成 suite 上跑阴控（独立子进程跑 CLI 验退出码）：
- *   3 组坏样本必红（server 非白名单文件引入 child_process spawnSync / android 非白名单纯文件引入
- *   `import android.content.Context` / 白名单条目缺理由）+ 1 组好样本必绿（注释里写 systemctl/document
- *   与 `import android.content.Context` 不误报）+ 缺源码 ⇒ 77。
+ *   4 组坏样本必红（server 非白名单文件引入 child_process spawnSync / android 非白名单纯文件引入
+ *   `import android.content.Context` / 白名单条目缺理由 / A5 与 A7 android 两份清单集合不一致）+ 1 组好样本必绿
+ *   （注释里写 systemctl/document 与 `import android.content.Context` 不误报，且两份 android 清单一致）+ 缺源码 ⇒ 77。
  *
  * 用法：node scripts/check-platform-boundary.mjs [--side server|android|both] [--root <suite 根>] [--selftest]
  * 零依赖：只用 `node:fs` / `node:path` / `node:child_process`（仅 selftest 子进程）/ `node:url`。
@@ -247,6 +250,32 @@ function canonicalKey(entry, prefix) {
   return clean.startsWith(`${prefix}/`) ? clean : `${prefix}/${clean}`;
 }
 
+/** android 源码相对路径标记（A5 条目可能是裸文件名或完整路径，统一截到它之后的相对路径）。 */
+const ANDROID_SRC_MARKER = `${ANDROID_SRC_REL}/`;
+
+/** A5 `platform-whitelist.txt`（`<文件名> | <理由>`）→ android 源码相对路径集合。 */
+export function parseA5AndroidWhitelist(text) {
+  const set = new Set();
+  for (const rawLine of String(text ?? "").split(/\r?\n/)) {
+    const raw = rawLine.trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const bar = raw.indexOf("|");
+    const file = (bar >= 0 ? raw.slice(0, bar) : raw).trim().replace(/`/g, "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!file) continue;
+    const index = file.indexOf(ANDROID_SRC_MARKER);
+    set.add(index >= 0 ? file.slice(index + ANDROID_SRC_MARKER.length) : file);
+  }
+  return set;
+}
+
+/** A7 android 白名单条目（`pi-hub-android/...` 或裸相对路径）→ android 源码相对路径。 */
+function androidSrcRelOfEntry(entry) {
+  const clean = entry.replace(/^\.\//, "");
+  const withoutRepo = clean.startsWith("pi-hub-android/") ? clean.slice("pi-hub-android/".length) : clean;
+  const index = withoutRepo.indexOf(ANDROID_SRC_MARKER);
+  return index >= 0 ? withoutRepo.slice(index + ANDROID_SRC_MARKER.length) : withoutRepo;
+}
+
 /** 白名单条目 → 仓内实际文件路径（用于「存在」校验）。 */
 function entryPathToRepoFile(entry, repoDir, prefix) {
   const clean = entry.replace(/^\.\//, "");
@@ -460,6 +489,26 @@ export function runCheck({ root, side = "both" }) {
       if (!seen.has(key)) say(notes, `android 白名单多留条目（文件存在但无命中）：${key} —— ${reason}`);
     }
     info.push(`android 扫描 ${files.length} 文件，命中 ${hitFiles} 文件 / ${hitLines} 行，白名单 ${whitelist.size} 条（${path.basename(whitelistFile)}）`);
+
+    // S2b（P2-4）：A5 `pi-hub-android/scripts/platform-whitelist.txt` 与 A7 android 清单文件集合必须相等。
+    const a5File = path.join(repo, "scripts", "platform-whitelist.txt");
+    if (!fs.existsSync(a5File)) {
+      say(skips, `android A5 白名单缺席（${path.relative(root, a5File).split(path.sep).join("/") || a5File}）：A5/A7 两份 android 白名单集合一致性未跑，SKIP 不是 PASS`);
+      continue;
+    }
+    const a5Set = parseA5AndroidWhitelist(fs.readFileSync(a5File, "utf8"));
+    const a7Set = new Set([...entries.keys()].map(androidSrcRelOfEntry));
+    const onlyA5 = [...a5Set].filter((file) => !a7Set.has(file)).sort();
+    const onlyA7 = [...a7Set].filter((file) => !a5Set.has(file)).sort();
+    if (onlyA5.length || onlyA7.length) {
+      say(
+        fails,
+        `android 两份白名单文件集合不一致（A5 ${path.relative(root, a5File).split(path.sep).join("/")} vs A7 ${WHITELIST_ANDROID}）：`
+          + `仅 A5 有 [${onlyA5.join(", ") || "无"}]；仅 A7 有 [${onlyA7.join(", ") || "无"}]`,
+      );
+    } else {
+      info.push(`android 两份白名单文件集合一致（A5 platform-whitelist.txt = A7 ${WHITELIST_ANDROID} = ${a5Set.size} 文件）`);
+    }
   }
 
   const code = fails.length ? 1 : skips.length ? 77 : 0;
@@ -468,7 +517,14 @@ export function runCheck({ root, side = "both" }) {
 
 // ---------- 合成 suite selftest ----------
 
-function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, serverWhitelist, androidWhitelist }) {
+/** 合成套件：A5 清单默认由 A7 android 清单派生（文件集合一致），可显式传 a5Whitelist 造不一致样本。 */
+function a5FromAndroidWhitelist(androidWhitelist) {
+  const { entries } = parseWhitelist(androidWhitelist ?? "");
+  const lines = [...entries.keys()].map((key) => `${key.split("/").pop()} | 合成理由（与 A7 同步）`);
+  return lines.length ? `${lines.join("\n")}\n` : "# A5 白名单（合成，空）\n";
+}
+
+function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, serverWhitelist, androidWhitelist, a5Whitelist }) {
   const serverDir = path.join(root, "pi-hub-server");
   const androidDir = path.join(root, "pi-hub-android");
   fs.mkdirSync(path.join(serverDir, "src"), { recursive: true });
@@ -487,6 +543,11 @@ function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, server
   }
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_SERVER), serverWhitelist ?? "# server 白名单（合成）\n");
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_ANDROID), androidWhitelist ?? "# android 白名单（合成）\n");
+  fs.mkdirSync(path.join(androidDir, "scripts"), { recursive: true });
+  fs.writeFileSync(
+    path.join(androidDir, "scripts", "platform-whitelist.txt"),
+    a5Whitelist ?? a5FromAndroidWhitelist(androidWhitelist),
+  );
 }
 
 /** 独立子进程跑 CLI，验退出码与输出（真实调用面）。 */
@@ -541,9 +602,11 @@ export function selftest() {
               "",
             ].join("\n"),
           },
+          // 两份 android 清单同列 Ok.kt（A5 由 A7 派生）⇒ 一致性不误红。
+          androidWhitelist: "# android 白名单（合成）\npi-hub-android/app/src/main/java/dev/pi/hub/Ok.kt  # 注释豁免样本\n",
         },
         {
-          why: "注释里的 systemctl/document/child_process/android import 不误报（注释豁免）⇒ 必绿",
+          why: "注释里的 systemctl/document/child_process/android import 不误报（注释豁免），两份 android 清单一致 ⇒ 必绿",
           args: (root) => ["--side", "both", "--root", root],
           expectRc: 0,
         },
@@ -580,6 +643,22 @@ export function selftest() {
           args: (root) => ["--side", "android", "--root", root],
           expectRc: 1,
           expectText: "pi-hub-android/app/src/main/java/dev/pi/hub/Lineage.kt:2",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
+        "bad-android-whitelist-set-mismatch",
+        {
+          androidWhitelist: "# android 白名单（合成）\n",
+          a5Whitelist: "Extra.kt | 只在 A5 多写的一行\n",
+        },
+        {
+          why: "A5 与 A7 两份 android 白名单文件集合不一致（只在 A5 多一行）⇒ 必红并打印差集",
+          args: (root) => ["--side", "android", "--root", root],
+          expectRc: 1,
+          expectText: "白名单文件集合不一致",
         },
       ),
     );
@@ -624,7 +703,7 @@ export function selftest() {
     console.log(`[selftest] FAIL（${failed} 组样本没落在预期退出码）`);
     return false;
   }
-  console.log(`[selftest] PASS（${results.length} 组样本全部落在预期退出码：3 组坏样本红、1 组好样本绿、缺源码 77）`);
+  console.log(`[selftest] PASS（${results.length} 组样本全部落在预期退出码：4 组坏样本红、1 组好样本绿、缺源码 77）`);
   return true;
 }
 

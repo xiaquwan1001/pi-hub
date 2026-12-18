@@ -136,7 +136,7 @@ export function declaresImpl(cell) {
 /** 「不做」格（A15 管这个）：不做必须带原因 + 日期。 */
 export const isNotDoCell = (cell) => plain(cell).length > 0 && !declaresImpl(cell);
 
-/** 落点格里显式标了「未抽象/待抽」（B 级门以 --allow-unabstracted 诚实记账）。 */
+/** 落点格里显式标了「未抽象/待抽」（B 级门默认判红，不允许记账豁免）。 */
 export const isUnabstracted = (cell) => /未抽象|待抽/.test(plain(cell));
 
 /** 提取纯函数/动作名：只认反引号里纯标识符（不含路径/冒号的）。

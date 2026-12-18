@@ -79,8 +79,8 @@ jobs:
           node scripts/check-pack-install.mjs --selftest
 
       # platform-intent-r1 新门（A6 模型层 DOM-free + B 级行为意图 A11/A12/A14/A15）。
-      # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（A6/B 级读数稳定后再闸）。B 级 4 处未抽象已抽离 ⇒
-      # behavior-intents 不带 --allow-unabstracted 运行（出现未抽象行仍必红）。
+      # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（A6/B 级读数稳定后再闸）。B 级 4 处未抽象已抽离
+      # ⇒ behavior-intents 默认无参运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
       # 只在 Linux runner 跑：要读并排 checkout 的 ../pi-hub-web 与 ../pi-hub-android。
       - name: 平台可移植性门（A6 + B 级，记账期）
         if: runner.os == 'Linux'
