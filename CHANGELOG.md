@@ -5,6 +5,21 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.61.0 — 2026-12-18（dispatch-r17：重启/更新续接与远程自更新默认开 + 子代理重派提示；协议包 1.9.1）
+
+> 计划与复核：套件根 `.pi/plans/dispatch-r17/`（s-cont 实现，独立复核 REVIEW-server-web：源码层 OK、0 P0 / 0 P1）；
+> 本仓 lane 报告 `.pi/plans/dispatch-r17/LANE-release.md`。`protocolVersion` 仍 1；本版**未改** `systemd/**`、未重启生产 hub。
+
+- **`resumeAfterRestart` 默认 true**（用户 2026-12-18 口径 A）：`src/settings.mjs` 的 `DEFAULT_RESUME_AFTER_RESTART` 改 true；
+  `src/admin.mjs` 的 `resolveResumeFlag` 三源（请求 boolean > settings > env）都未给值时回落 true；显式 settings/env=0/请求 `resume:false` 仍生效。
+- **`allowSelfUpdate` 默认 true**：`src/settings.mjs` 的 `DEFAULT_ALLOW_SELF_UPDATE` 改 true；`src/admin.mjs` 远程更新仅在
+  `settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` 时 403。
+- **`scheduleUpdate` 未显式传 `resume` 时跟随开关/默认**：不再硬编码 `resume===true`，改走 `resolveResumeFlag`。
+- **继续提示含子代理重派语义**：`RESTART_RESUME_PROMPT` 明说「正在运行的子代理也被中断…未完成的子代理请重新派发」（admin-status/admin-settings/admin-update 端点摘要同步）。
+- **文档/帮助同步**：`README.md`、`docs/{PROTOCOL,FIRST-RUN,OPS-PROTOCOL}.md`、`src/help-text.mjs`、`src/cli/{restart,update,serve}.mjs` 文案与默认值对齐。
+- **依赖/矩阵**：`pi-hub-protocol ^1.9.1` / `pi-hub-web 0.60.1`；`docs/PROTOCOL-COMPAT.md` 矩阵行同步为 0.61.0 / 0.60.1 / 0.50.0。
+- **测试**：`test/{admin,settings,restart-resume,web-ui}.mjs` 新增默认开 / 显式 false / 摘要文案 / handoff toast 按工作区收口断言。
+
 ## v0.60.1 — 2026-12-18（仅测试修正：`status` 上限断言兼容默认 0=不限）
 
 > dispatch-r15 把 `DEFAULT_MAX_LIVE` 改成 0（不限）后，`src/cli/shared.mjs` 的 `status` 在无配置时打印
