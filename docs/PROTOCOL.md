@@ -114,7 +114,7 @@
 | `unknown_device` | 404 | 设备 id 不存在 |
 | `unknown_pair` / `unknown_pair_code` | 404 | legacy 配对请求 / 配对码不存在 |
 | `web_disabled` | 404 | `PI_HUB_WEB=off` 时网页面整体关闭 |
-| `self_update_disabled` | 403 | `PI_HUB_ALLOW_SELF_UPDATE=0` 时禁止自更新 |
+| `self_update_disabled` | 403 | `settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0`（显式关闭）时禁止自更新 |
 | `invalid_device` / `invalid_max_live` / `session_required` | 400 | 设备入参 / 存活会话上限 / 缺会话参数 |
 | `pair_expired` / `pair_queue_full` / `pair_code_exhausted` | 410/429/503 | legacy 配对：请求过期 / 待批队列满 / 配对码池耗尽（`status: legacy`） |
 | `boot_config_invalid` | — | 开机预约配置不可解析（`/v1/admin/boot` 的失败原因） |
@@ -213,11 +213,13 @@ followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重�
 | POST | `/v1/admin/settings` | primary | android | stable | 运维卡设置 `{resumeAfterRestart}` |
 | POST | `/v1/admin/restart` | primary | android,cli | stable | 重启 hub（`confirm=restart`）→ 202 + restartId |
 | GET | `/v1/admin/restart/:id` | primary | android | stable | 轮询新进程是否 ready |
-| POST | `/v1/admin/update` | primary | android | stable | 自更新（`confirm=update`；默认关闭，`PI_HUB_ALLOW_SELF_UPDATE!==1` → 403） |
+| POST | `/v1/admin/update` | primary | android | stable | 自更新（`confirm=update`；默认开启，`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` → 403） |
 | GET | `/v1/admin/update/:id` | primary | android | stable | 安装日志尾巴与退出码 |
 
-> **重启重建会话（`interrupted.json` / `resumeAfterRestart`）**：重启后按开关只 `registry.open()` 重建 idle 会话；
-> 重建成功（`resumed`）的会话会收到一条系统提示 `【pi:restart:resume】…继续…`（同一 sessionId 一次，5s 超时，
+> **重启重建会话（`interrupted.json` / `resumeAfterRestart`）**：默认开启（三源都未给值即 `true`，显式 `false` 仍生效）；
+> 重启后按开关只 `registry.open()` 重建 idle 会话；
+> 重建成功（`resumed`）的会话会收到一条系统提示 `【pi:restart:resume】…继续…`（明确告知重启中断了正在运行的子代理、
+> 未完成的子代理请重新派发；同一 sessionId 一次，5s 超时，
 > 失败记 `continueSkipped` 不拖垮其它会话；skipped/`resume:false` 不投）。更新命令走非交互 env 与短超时。
 
 > **`GET /v1/sessions?q=`（会话搜索，只增参数，`protocolVersion` 仍为 1）**：`q` 非空白时按**会话名 + 首条用户消息摘要（`preview`，截到 160 字）+ 工作区路径（`cwd`）**做大小写不敏感子串匹配，只返回命中的行；`total` 只数命中行、`truncated` = 还有命中未返回，`limit`/`before`/`hide_empty` 的叠加语义一字不变（过滤在 `hide_empty` 之后、`before` 游标之前，所以「加载更早」翻的是命中集）。无 `q` 或 `q` 纯空白 ⇒ 响应与不带该参数**逐字段相同**；`?live=1` 分支不认 `q`（仍是 registry 快照）。行数据全部来自 3 s 扫描缓存（`listSessions` 快照），搜索不触发全库重扫。验收：`test/sessions-query.mjs`（命中/未命中/`limit` 叠加/无 `q` 逐字段相等 + 阴性控制：匹配改成只查会话名 ⇒ 工作区命中用例红）。

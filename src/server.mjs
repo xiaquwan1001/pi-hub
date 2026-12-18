@@ -2150,7 +2150,7 @@ export function createHubServer({
       //   GET  /v1/admin/status      版本 / 模式 / 开关 / 中断与 live 会话
       //   POST /v1/admin/restart     {"confirm":"restart"} → 202 + restartId（系统重启或 reexec）
       //   GET  /v1/admin/restart/:id 轮询新进程是否 ready
-      //   POST /v1/admin/update      {"confirm":"update"}；默认关闭：PI_HUB_ALLOW_SELF_UPDATE !== "1" → 403+hint
+      //   POST /v1/admin/update      {"confirm":"update"}；默认开启（settings.allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0 → 403+hint）
       //   GET  /v1/admin/update/:id  安装日志尾巴与退出码
       //   POST /v1/admin/settings    {"resumeAfterRestart":bool}
       // 判定与落盘都在 src/admin.mjs；这里只做鉴权 + 薄接线。

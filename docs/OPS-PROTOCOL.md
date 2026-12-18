@@ -89,7 +89,7 @@
 
 ### 3.1 开关（三源，优先级从高到低）
 
-1. `settings.json` 的 `resumeAfterRestart`（bool，默认 `false`，网页设置面可写）；
+1. `settings.json` 的 `resumeAfterRestart`（bool，默认 `true`，网页设置面可写；`false` 显式关闭）；
 2. `PI_HUB_RESUME_AFTER_RESTART`（env，`1`/`0`，显式覆盖文件值）；
 3. `admin.json` 的 `resumeAfterRestart`（**legacy**，读兼容；写时与 `settings.json` 同步两份）。
 

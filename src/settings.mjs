@@ -18,6 +18,10 @@ import path from "node:path";
 
 export const SETTINGS_FILE_NAME = "settings.json";
 export const DEFAULT_MAX_LIVE = 0;
+/** 自更新开关默认值（dispatch-r17：客户端远程更新/重启默认开）。 */
+export const DEFAULT_ALLOW_SELF_UPDATE = true;
+/** 重启/更新后恢复中断会话的默认值（dispatch-r17：三源都未给值时也开）。 */
+export const DEFAULT_RESUME_AFTER_RESTART = true;
 /** 上限取值范围：0 = 不限（默认）；1_000_000 只为防误填天文数字，不再是 32 的硬天花板。 */
 export const MIN_MAX_LIVE = 0;
 export const MAX_MAX_LIVE = 1_000_000;
@@ -188,19 +192,21 @@ export function resolveUpdateCommand({ env = process.env, configDir = defaultCon
 }
 
 /**
- * 自更新开关：settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE === "1"` > false。
+ * 自更新开关：settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE` > 默认 true（dispatch-r17）。
+ * env 只有 `1` 算显式开；其它非空值（`0` 等）算显式关（保持 `!= "1"` 即关闭的旧口径），未设回落默认。
  * @returns {{value:boolean, source:"settings"|"env"|"default", file:string}}
  */
 export function resolveAllowSelfUpdate({ env = process.env, configDir = defaultConfigDir() } = {}) {
   const settings = readSettings(configDir);
   if (settings.allowSelfUpdate !== null) return { value: settings.allowSelfUpdate, source: "settings", file: settings.file };
-  if (String(env.PI_HUB_ALLOW_SELF_UPDATE ?? "") === "1") return { value: true, source: "env", file: settings.file };
-  return { value: false, source: "default", file: settings.file };
+  const fromEnv = String(env.PI_HUB_ALLOW_SELF_UPDATE ?? "").trim();
+  if (fromEnv) return { value: fromEnv === "1", source: "env", file: settings.file };
+  return { value: DEFAULT_ALLOW_SELF_UPDATE, source: "default", file: settings.file };
 }
 
 /**
  * 重启后是否恢复中断会话的开关，三源优先级：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART`(1/0) > legacy。
- * `value:null` = 这一层没给值（调用方回落到 legacy admin.json 或默认 false）。
+ * `value:null` = 这一层没给值（调用方回落到 legacy admin.json，再回落默认 true，见 DEFAULT_RESUME_AFTER_RESTART）。
  * @returns {{value:boolean|null, source:"settings"|"env"|"default", file:string}}
  */
 export function resolveResumeAfterRestart({ env = process.env, configDir = defaultConfigDir() } = {}) {

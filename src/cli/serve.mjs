@@ -62,7 +62,7 @@ export async function run(ctx) {
   // stop 靠它精确 SIGTERM，不用去扫端口猜 pid。按端口命名（hub-<port>.json）：
   // 同一台机器上的多个临时实例各写各的。写失败不影响服务。
   writePidFile(CONFIG_DIR, { pid: process.pid, port: address.port, host: listen.host, startedAt: new Date().toISOString() });
-  // 重启后的收尾：把 restart.json 标 ready，并按开关重建被中断的会话（**绝不重发 prompt**）。
+  // 重启后的收尾：把 restart.json 标 ready，并按开关重建被中断的会话（绝不重发被中断的那一轮 prompt，只投一条「继续」提示）。
   // 放在监听成功之后：新进程真的占住端口了才算「重启成功」，客户端轮询 restart 状态等这一笔。
   try {
     const ready = await hub.admin.markReady({ startedAt: new Date().toISOString(), host: listen.host, port: address.port });

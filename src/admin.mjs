@@ -7,7 +7,7 @@
 // 硬约束（PLAN update-settings-r1 §1 / §2.3 / §2.4）：
 //   · 绝不自动重发被中断的那一轮用户请求：resume 只 `registry.open()` 重建 **idle** 会话，
 //     重建成功后再投一条「继续」系统提示（见 applyResume）；
-//   · update 默认关闭（`settings.allowSelfUpdate !== true` 且 `PI_HUB_ALLOW_SELF_UPDATE !== "1"`
+//   · update 默认开启（`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE` 非 `1`
 //     → 403 `self_update_disabled` + hint）；
 //   · restart / update 互斥（409 `busy`），两者都要 `confirm` 字面量；
 //   · 绝不调用 `pi-hub restart` CLI（那会再套一层 systemctl/stop，与调用方意图打结）；
@@ -20,7 +20,7 @@ import { HttpError } from "./registry.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
 // 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
-import { defaultConfigDir, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
+import { defaultConfigDir, DEFAULT_RESUME_AFTER_RESTART, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
 import {
   INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
   readInactiveState as readSessionInactiveState,
@@ -252,10 +252,10 @@ export function versionSkewInfo({ version = null, installedVersion = null, asset
   };
 }
 
-/** `admin.json`：目前只有 `resumeAfterRestart` 一项。 */
+/** `admin.json`：目前只有 `resumeAfterRestart` 一项（legacy）。未给值返 `null`（不冒充显式 false）。 */
 export function readAdminSettings(configDir) {
   const raw = readState(configDir, STATE_FILES.admin) ?? {};
-  return { resumeAfterRestart: raw.resumeAfterRestart === true };
+  return { resumeAfterRestart: typeof raw.resumeAfterRestart === "boolean" ? raw.resumeAfterRestart : null };
 }
 
 export function writeAdminSettings(configDir, { resumeAfterRestart }) {
@@ -344,15 +344,25 @@ export function snapshotLiveSessions(registry, { at = new Date().toISOString() }
 }
 
 /**
+ * 本次重启/更新是否恢复会话（dispatch-r17）：请求里的 `resume` > `settings.json` >
+ * `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json` > 默认 `true`。显式 false 仍生效。
+ */
+function resolveResumeFlag(resume, { settings, env, configDir }) {
+  if (typeof resume === "boolean") return resume;
+  const resolved = resolveResumeAfterRestart({ env, configDir });
+  if (resolved.value !== null) return resolved.value;
+  if (typeof settings?.resumeAfterRestart === "boolean") return settings.resumeAfterRestart;
+  return DEFAULT_RESUME_AFTER_RESTART;
+}
+
+/**
  * 重启后要不要恢复：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json`，
- * 另外显式请求里的 `resume`（`pendingRestart.resume`）最优先。默认 false：宁可只在 UI 报
- * 「中断了 N 个会话」，也不擅自起子进程。
+ * 另外显式请求里的 `resume`（`pendingRestart.resume`）最优先。三源都未给值默认 `true`
+ * （dispatch-r17）；显式 false 仍不恢复。
  */
 export function resumeEnabled({ settings = {}, env = process.env, pendingRestart = null, configDir = null } = {}) {
   if (pendingRestart && typeof pendingRestart.resume === "boolean") return pendingRestart.resume;
-  const resolved = resolveResumeAfterRestart({ env, configDir: configDir ?? defaultConfigDir() });
-  if (resolved.value !== null) return resolved.value;
-  return settings.resumeAfterRestart === true;
+  return resolveResumeFlag(undefined, { settings, env, configDir: configDir ?? defaultConfigDir() });
 }
 
 /**
@@ -407,7 +417,7 @@ export function resumeSkipReason(err) {
 
 /** 重启重建后投给会话的「继续」系统提示（文案冻结，带 notifyTag 供 web/android 收成系统条）。 */
 export const RESTART_RESUME_PROMPT =
-  "【pi:restart:resume】hub 重启打断了上一轮执行；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作（若已收口则简述结论后 auto_switch off）。";
+  "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发（若已收口则简述结论后 auto_switch off）。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
 
@@ -547,7 +557,7 @@ export class AdminControl {
     return resolveUpdateCommand({ env: this.env, configDir: this.configDir }).source;
   }
 
-  /** 自更新开关（settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE=1` > 关）。 */
+  /** 自更新开关（settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE` > 默认 true）。 */
   selfUpdateEnabled() {
     return resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).value;
   }
@@ -616,12 +626,12 @@ export class AdminControl {
       modeReason: this.systemdOwnership?.reason ?? null,
       canRestart: true,
       canUpdate,
-      updateDisabledReason: canUpdate ? null : `自更新未开启（settings.json 的 allowSelfUpdate 或 PI_HUB_ALLOW_SELF_UPDATE=1；当前来源 ${allowSource}）`,
+      updateDisabledReason: canUpdate ? null : `自更新已被关闭（settings.json 的 allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0；当前来源 ${allowSource}）`,
       // 手机端要能看见「点了更新会跑哪条命令」：npm 全局装 vs 主机自定义（如 git pull）。
       updateMethod: this.updateCommand.label,
       updateMethodSource: this.updateCommandSource,
       updateHint: canUpdate ? null : selfUpdateHint(this.env, this.configDir),
-      resumeAfterRestart: resolveResumeAfterRestart({ env: this.env, configDir: this.configDir }).value ?? settings.resumeAfterRestart,
+      resumeAfterRestart: resolveResumeFlag(undefined, { settings, env: this.env, configDir: this.configDir }),
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
       interrupted: this.interruptedRows(),
@@ -674,9 +684,8 @@ export class AdminControl {
     // 归属探测在快照之前：探测失败也只是回退 reexec，不该白写一张中断快照。
     const mode = await this.restartMode();
     const at = new Date(this.now()).toISOString();
-    // 请求里没给 resume 就按持久化开关走（三源：settings.json > env > legacy）。
-    const resolvedResume = resolveResumeAfterRestart({ env: this.env, configDir: this.configDir });
-    const resumeFlag = typeof resume === "boolean" ? resume : (resolvedResume.value ?? this.settings.resumeAfterRestart);
+    // 请求里没给 resume 就按持久化开关走（settings.json > env > legacy > 默认 true）。
+    const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
     // 意图必须先落盘：captureInterrupted 靠它把快照标成 restart（普通 stop 不恢复）。
     writeRestartIntent(this.configDir, { source: "admin", resume: resumeFlag, now: this.now() });
     // 先快照：spawn 之后 live 会话会开始退，那时候再取就只剩空表。
@@ -720,7 +729,7 @@ export class AdminControl {
     if (!this.selfUpdateEnabled()) {
       throw httpErrorWithHint(
         403,
-        "self update is disabled on this host (settings.json allowSelfUpdate, or PI_HUB_ALLOW_SELF_UPDATE=1)",
+        "self update is disabled on this host (settings.json allowSelfUpdate=false, or PI_HUB_ALLOW_SELF_UPDATE=0)",
         "self_update_disabled",
         selfUpdateHint(this.env, this.configDir),
       );
@@ -729,7 +738,8 @@ export class AdminControl {
     const id = randomUUID();
     const at = new Date(this.now()).toISOString();
     const restartAfter = restart === true;
-    const resumeFlag = resume === true;
+    // 请求显式 resume boolean 优先；否则同 scheduleRestart 跟随开关（三源都未给值默认 true）。
+    const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
     const record = {
       id,
       state: "running",

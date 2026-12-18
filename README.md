@@ -93,8 +93,9 @@ pi-hub install                      # 装开机自启与部署配置（Linux/sys
 
 `restart` / `stop` 在 live 会话 >0 时会先列出会打断哪些会话并要求确认：交互终端问 `继续？[y/N]`；
 脚本/非交互环境必须加 `--yes`（否则退出码 **4**）；`--dry-run` 只打印计划、绝不发信号。
-`restart` 另接受 `--resume` / `--no-resume`：重启后是否重建中断的会话（只 open，不重发消息、不跑工具；
-不给就按 `settings.json` 的 `resumeAfterRestart` / `PI_HUB_RESUME_AFTER_RESTART` 开关）。普通 `stop` 不恢复。
+`restart` 另接受 `--resume` / `--no-resume`：重启后是否重建中断的会话（只 open 重建 idle 会话，
+再投一条「继续」系统提示；不重发被中断的那一轮请求、不跑工具；
+不给就按 `settings.json` 的 `resumeAfterRestart` / `PI_HUB_RESUME_AFTER_RESTART` 开关，**默认开**）。普通 `stop` 不恢复。
 `status` 会同时打「进程 vX / 磁盘 vY」，两者不一致时提示重启（npm 升级后未重启的场景）。
 
 `start/restart/stop` 都**以实测为准**：`start` 等到 `/v1/health` 应答才返回，`restart` 逐步打印
@@ -230,7 +231,7 @@ Windows 是**同等的 gate**，不是加分项：服务端要能在 Windows 上
 | 预约拉起会话（`at` / `every`） | systemd timer → CLI | `pi-hub-boot-schedule.timer`（`OnCalendar=*:0/5`、`Persistent=true`）→ `pi-hub-boot-schedule.service`（oneshot，`ExecStart=<abs> boot --tick schedule --wait-ready 60s`，**不带 `--desktop-grace`**：预约优先）；精度 **±5 分钟**；同一份 `boot-state.json` 去重 |
 | 人在桌面就不拉会话（防撞车） | CLI（`src/desktop-gate.mjs`） | `--desktop-grace 5m`：开机 5 min 内 `systemctl --user is-active graphical-session.target` 变 `active`（人进了图形桌面）⇒ 整批 `skip reason=desktop_present`，一条都不 spawn；headless 开机则等到 boot+5m 再放行。删掉该参数 = 关闸门 |
 | 更新检查 | hub 进程 + CLI 缓存 | 不加 `pi-hub-update.timer`：更新检查无副作用但要联网，放 timer 只会把「网络失败」变成 journal 噪声 |
-| 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 保持原样（`PI_HUB_ALLOW_SELF_UPDATE=1` 才开） |
+| 自我更新（装包） | CLI `update` | hub 内 `POST /v1/admin/update` 默认开（`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` 可关） |
 | 会话白名单判定 | hub 进程 | `src/boot.mjs` 的逻辑不动；systemd 只负责定时与重放 |
 
 ### `pi-hub install` 干什么
@@ -667,12 +668,13 @@ pi-hub/scripts/hotupdate/switch.sh --status    # 哪个色、各色端口/版本
 | `POST /v1/admin/restart` | 同上 + `{"confirm":"restart"}` | 202 `{restartId, mode, etaMs, resume, liveSessions}`；把 live 会话写进 `interrupted.json`，响应发出后 ~300 ms 关服务退出 |
 | `GET /v1/admin/restart/:id` | 同上 | `{id, state, at, mode, resume, startedAt, resumed, skipped}`；新进程监听成功后 state 变 `ready` |
 | `POST /v1/admin/update` | 同上 + `{"confirm":"update"}` | 后台 `npm i -g pi-hub-server@latest`，日志 `CONFIG_DIR/update.log`，10 min 超时；`restart:true` 成功后走同一条重启路径 |
-| `POST /v1/admin/settings` | 同上 | `{"resumeAfterRestart":bool}` → `CONFIG_DIR/admin.json`（0600） |
+| `POST /v1/admin/settings` | 同上 | `{"resumeAfterRestart":bool}` → `CONFIG_DIR/settings.json`（主）+ `CONFIG_DIR/admin.json`（legacy 镜像，0600） |
 | `GET /v1/admin/update/:id` | 同上 | `{id, state: running|ok|failed, exitCode, error, logTail}` |
 
-- **自更新默认关闭**：`PI_HUB_ALLOW_SELF_UPDATE !== "1"` 时 `POST /v1/admin/update` 直接 403
+- **自更新默认开启**（dispatch-r17）：`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0`
+  （env 非 `1` 即视为关闭）时 `POST /v1/admin/update` 直接 403
   `{"error":{"code":"self_update_disabled","hint":"在主机上执行：… 然后重启 hub"}}`。
-  打开它等于把「能装包」的权限交给带令牌的客户端，自己判断要不要开。
+  打开它等于把「能装包」的权限交给带令牌的客户端，不想要就在 settings.json 里显式关掉。
 - **更新命令可覆盖**：默认 `npm i -g pi-hub-server@latest`；从 git 检出跑 `bin/pi-hub.mjs` 的部署
   （`npm -g` 装的那份根本不会被 unit 用到）用
   `Environment="PI_HUB_UPDATE_CMD=git -C /path/to/pi-hub pull --ff-only"` 覆盖（非空即走 `/bin/sh -c "<cmd>"`）。
@@ -690,12 +692,14 @@ pi-hub/scripts/hotupdate/switch.sh --status    # 哪个色、各色端口/版本
   探测永远不让重启失败 —— 判不准就 reexec。`GET /v1/admin/status` 的 `mode` / `modeReason` 就是这次判定的结果。
 - `/v1/health` 增 `startedAt`（进程启动时间）、`restartId`（reexec 起来的进程才有，否则 `null`）、
   `interrupted`（上次中断的会话数，网页只读展示用）。
-- **重启后恢复中断会话（保守，v0.13.0）**：重启请求与 `SIGTERM` 都会把 live 会话写进
+- **重启后恢复中断会话（默认开，dispatch-r17）**：重启请求与 `SIGTERM` 都会把 live 会话写进
   `CONFIG_DIR/interrupted.json`（`sessionId/cwd/title/sessionFile/wasStreaming`）。
-  `resumeAfterRestart` 默认 **false**：一个会话都不重建，只在客户端/状态里报「上次中断了 N 个会话」。
-  打开（`POST /v1/admin/settings`，或 env `PI_HUB_RESUME_AFTER_RESTART=1`）也只 `registry.open()`
-  重建 **idle** 会话（历史还在，可以接着聊），**绝不重发被中断的那一轮 prompt**；
+  `resumeAfterRestart` 三源（`settings.json` / `PI_HUB_RESUME_AFTER_RESTART` / legacy `admin.json`）都未给值时
+  默认 **true**（显式 false 仍生效）：重启/更新后重建 **idle** 会话（历史还在，可以接着聊），
+  并投一条「继续」系统提示 `【pi:restart:resume】…`——明确告知正在运行的子代理也被中断、未完成的子代理请重新派发，
+  同时请会话检查盘上最新进度/未提交改动并继续未完成的工作；**绝不重发被中断的那一轮 prompt**；
   写保护冲突（有活主人）/ 会话文件缺失 / 超过 `PI_HUB_MAX_LIVE` 只记 `skipped` + 原因，不影响启动。
+  想关掉：`POST /v1/admin/settings` 传 `{"resumeAfterRestart":false}`，或 env `PI_HUB_RESUME_AFTER_RESTART=0`。
 
 ## 部署配置也在 settings.json（不再只活在 systemd unit env）
 
@@ -705,7 +709,7 @@ pi-hub/scripts/hotupdate/switch.sh --status    # 哪个色、各色端口/版本
 |---|---|---|
 | `extraSessionDirs` | 额外会话库根（字符串数组；`~` 展开、必须绝对路径、自动去重，非法项忽略并在 `status` 报 WARN） | `PI_HUB_EXTRA_SESSION_DIRS`（冒号分隔） |
 | `updateCommand` | 手机端「更新服务端」实际执行的命令（默认 `npm i -g pi-hub-server@latest`） | `PI_HUB_UPDATE_CMD` |
-| `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（默认 `false`） | `PI_HUB_ALLOW_SELF_UPDATE=1` |
+| `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（默认 `true`；`false` 显式关闭） | `PI_HUB_ALLOW_SELF_UPDATE=1`（`0`/其它非 `1` 值关闭） |
 
 口径：
 
@@ -782,9 +786,9 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_NO_SYSTEMD=1` | off | 强制 `start`/`stop` 走 detached + `hub-<port>.json` 路线（容器/无 systemd）；`/v1/admin/restart` 也据此强制 reexec（不探测 systemd） |
 | `PI_HUB_ALLOW_CIDRS` | 回环 + RFC1918 + CGNAT + 链路本地 | **入站来源网段白名单**（先于鉴权）：默认 `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10`，即只放行「不可能直接路由到公网」的来源；公网可路由地址回 `403 ip_not_allowed`。`*` = 不限，空串 = 全拒；写错会让进程起不来 |
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 公网反代后面置 `1`：仅当对端在 `PI_HUB_PROXY_CIDRS` 内时，用 `x-forwarded-for`（取**最右一跳**，左边可被伪造）当限速/审计的客户端 IP（否则全世界共用一个限速桶）；对端不可信或值非法一律回退对端地址 |
-| `PI_HUB_ALLOW_SELF_UPDATE` | off（`!= "1"` 即关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑更新命令（默认关闭，403 会给主机侧命令）。`settings.json` 的 `allowSelfUpdate` 优先，`null`/不写才看 env |
+| `PI_HUB_ALLOW_SELF_UPDATE` | 开（默认 `true`；设成 `0`/非 `1` 关闭） | `1` = 允许 `POST /v1/admin/update` 在后台跑更新命令；`0` = 显式关闭（403 会给主机侧命令）。`settings.json` 的 `allowSelfUpdate` 优先，`null`/不写才看 env |
 | `PI_HUB_SYSTEMD_UNIT` | `pi-hub` | `/v1/admin/restart` 走 systemd 路径时重启哪个用户单元（多实例/容器可覆盖） |
-| `PI_HUB_RESUME_AFTER_RESTART` | off（跟随 `admin.json`） | `1`/`0` 覆盖「重启后重建中断会话」开关；**只重建 idle 会话，绝不重发 prompt** |
+| `PI_HUB_RESUME_AFTER_RESTART` | 开（跟随 `settings.json` / 默认 `true`） | `1`/`0` 覆盖「重启后重建中断会话并投继续提示」开关；**只重建 idle 会话，不重发被中断的那一轮 prompt**（未完成的子代理提示重新派发） |
 | `PI_HUB_WAIT_PORT_FREE` | off | `1` = 绑定端口撞 `EADDRINUSE` 时最多重试 15 s（reexec 重启的新进程会自动带上） |
 | `PI_HUB_ACCESS_LOG` | off | `1` = 每个请求打一行 `access <METHOD> <path> <status> <ms>`（量首屏/接口耗时用，默认关） |
 | `PI_HUB_LOG_MAX_BYTES` | `0`（不限） | `hub.log` 单份上限；`0` = 不轮转；`>0` 时超过先改名 `hub.log.1`（只留一份历史）再新建 |

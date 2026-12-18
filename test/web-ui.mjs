@@ -3242,6 +3242,57 @@ if (process.argv.includes("--selftest")) {
   );
 }
 
+// ---------- dispatch-r17 w-bug：handoff 全局 toast 只对当前观察工作区弹 ----------
+// 用户口径（2026-12-18 10:5x）：交棒提示是跨工作区的全局浮窗，用户没观察那个工作区也会弹。
+// 收口：列表行插入/刷新照旧；reason:"handoff" 的 toast 只在事件会话 cwd 与当前观察工作区
+// （当前会话 cwd；无当前会话时 activeCwd/工作区选择 STORE_KEYS.cwd）经 normalize 相等时弹。
+const handoffWorkspaceChecks = ({ appSrc, modelSrc, toastVisible }) => {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok, detail });
+  const code = codeOnly(appSrc);
+  const from = code.indexOf('if (ev.reason === "handoff")');
+  const body = from < 0 ? "" : code.slice(from, from + 500);
+  add("handoff 分支经 handoffToastVisible 判定是否弹（不无条件弹全局浮窗）", /if \(handoffToastVisible\(evRow,/.test(body));
+  add("观察工作区取当前会话 cwd，无当前会话回落 activeCwd（STORE_KEYS.cwd）", body.includes("state.session?.cwd") && body.includes("store(STORE_KEYS.cwd)"));
+  add("纯函数定义在 model.js 且走 normalizeWorkspacePath 归一", /export function handoffToastVisible\(/.test(modelSrc) && /normalizeWorkspacePath\(evRow\?\.cwd\)/.test(modelSrc));
+  add("纯函数：同工作区 handoff 弹（尾斜杠/`.` 归一后仍相等）", toastVisible({ id: "c1", cwd: "/w/a/" }, "/w/./a") === true);
+  add("纯函数：异工作区 handoff 不弹全局浮窗", toastVisible({ id: "c1", cwd: "/w/b" }, "/w/a") === false);
+  add("纯函数：缺 cwd / 未观察任何工作区不弹", toastVisible({ id: "c1" }, "/w/a") === false && toastVisible({ id: "c1", cwd: "/w/a" }, "") === false);
+  return results;
+};
+const handoffToastVisibleFn = (await import("../../pi-hub-web/model.js")).handoffToastVisible;
+{
+  check("model.js 导出 handoffToastVisible 纯函数", typeof handoffToastVisibleFn === "function");
+  for (const r of handoffWorkspaceChecks({ appSrc: read("web/app.js"), modelSrc: read("web/model.js"), toastVisible: handoffToastVisibleFn })) {
+    check(r.name, r.ok, r.detail);
+  }
+}
+if (process.argv.includes("--selftest")) {
+  // 阴性控制：①把纯函数退化成「无条件 true」（= 旧全局弹法）⇒ 异工作区断言必红；
+  // ②把 app.js 的 handoffToastVisible 门去掉（直接 net.toast）⇒ 接线断言必红。
+  const appSrc = read("web/app.js");
+  const always = () => true;
+  const redAlways = handoffWorkspaceChecks({ appSrc, modelSrc: read("web/model.js"), toastVisible: always })
+    .filter((r) => !r.ok).map((r) => r.name);
+  const okAlways = redAlways.some((name) => name.includes("异工作区"));
+  if (!okAlways) failures++;
+  console.log(
+    `${okAlways ? "PASS" : "FAIL"} SELFTEST 退化成全局恒弹 ⇒ 异工作区 handoff 断言必红（红 ${redAlways.length} 条：${redAlways.join(" / ") || "无"}）`,
+  );
+  const unguarded = appSrc.replace(/if \(handoffToastVisible\(evRow, [^\n]+\)\) \{\n/, "{\n");
+  const applied = unguarded !== appSrc;
+  const redApp = applied
+    ? handoffWorkspaceChecks({ appSrc: unguarded, modelSrc: read("web/model.js"), toastVisible: handoffToastVisibleFn })
+      .filter((r) => !r.ok).map((r) => r.name)
+    : [];
+  const okApp = applied && redApp.some((name) => name.includes("经 handoffToastVisible 判定"));
+  if (!okApp) failures++;
+  console.log(
+    `${okApp ? "PASS" : "FAIL"} SELFTEST 去掉 handoffToastVisible 门（无条件弹）⇒ 接线断言必红（红 ${redApp.length} 条：${redApp.join(" / ") || "无"}）`
+      + (applied ? "" : "（替换未命中源码）"),
+  );
+}
+
 // ---------- dispatch-r11 W1：点「加载更早」后 DOM 永久停在「加载中…」 ----------
 // 根因（RESEARCH §B，单点非推断）：`loadSessions` 在 `state.sessionsLoadingOlder` **仍为 true** 时
 // 调 `renderDrawer()` —— drawer.js 按该标志写下按钮的 `disabled=true` 与「加载中…」（drawer.js:615-618）；

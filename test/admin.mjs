@@ -31,6 +31,7 @@ const {
   readAdminSettings,
   readLogTail,
   readState,
+  RESTART_RESUME_PROMPT,
   restartModeOf,
   resumeEnabled,
   resumeSkipReason,
@@ -127,10 +128,12 @@ check("unit 名可覆盖（PI_HUB_SYSTEMD_UNIT）", systemdUnitOf({}) === "pi-hu
 }
 
 // ---------- 3) 恢复开关与计划 ----------
-check("resume 默认关（env 没设、设置里也没有）", resumeEnabled({ settings: {}, env: {} }) === false);
+check("resume 三源都未给值 ⇒ 默认开（dispatch-r17）", resumeEnabled({ settings: {}, env: {} }) === true);
+check("legacy admin.json false 仍生效", resumeEnabled({ settings: { resumeAfterRestart: false }, env: {} }) === false);
 check("env PI_HUB_RESUME_AFTER_RESTART 优先于设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } }) === true);
 check("env =0 也能把设置里的 true 压下去", resumeEnabled({ settings: { resumeAfterRestart: true }, env: { PI_HUB_RESUME_AFTER_RESTART: "0" } }) === false);
 check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: {}, pendingRestart: { resume: true } }) === true);
+check("本次重启请求里的 resume:false 优先于默认开", resumeEnabled({ settings: {}, env: {}, pendingRestart: { resume: false } }) === false);
 
 {
   const rows = [
@@ -251,6 +254,8 @@ check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled(
   check("设置读回", readAdminSettings(dir).resumeAfterRestart === true);
   writeAdminSettings(dir, { resumeAfterRestart: "yes" });
   check("非 true 一律当 false（不猜真值）", readAdminSettings(dir).resumeAfterRestart === false);
+  const emptyDir = fs.mkdtempSync(path.join(tmp, "no-admin-"));
+  check("admin.json 未给值 ⇒ null（不冒充显式 false）", readAdminSettings(emptyDir).resumeAfterRestart === null);
   check("readState 对缺失文件返回 null（不抛）", readState(dir, "nope.json") === null);
   writeState(dir, "log.txt", { a: 1 });
   check("writeState 写 JSON 且可读回", readState(dir, "log.txt").a === 1);
@@ -416,14 +421,33 @@ function makeAdmin({
     check(`${method} confirm 不是字面量 ⇒ 400 invalid_confirm`, err?.status === 400 && err.code === "invalid_confirm", `${err?.status} ${err?.code}`);
   }
   check("confirm 校验失败不退出进程", calls.exit === 0);
+  // dispatch-r17：默认开（三源未给值），显式关闭（env=0 / settings=false）才 403。
+  const allowDefault = control.scheduleUpdate({ confirm: "update" });
+  check("update 默认开启（无 settings/env 关闭）⇒ 202", Boolean(allowDefault.updateId) && allowDefault.restart === false, JSON.stringify(allowDefault));
+  const disabledByEnv = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" } });
   let gate = null;
   try {
-    control.scheduleUpdate({ confirm: "update" });
+    disabledByEnv.control.scheduleUpdate({ confirm: "update" });
   } catch (err) {
     gate = err;
   }
-  check("update 默认关闭 ⇒ 403 self_update_disabled", gate?.status === 403 && gate.code === "self_update_disabled", `${gate?.status} ${gate?.code}`);
+  check("PI_HUB_ALLOW_SELF_UPDATE=0 显式关闭 ⇒ 403 self_update_disabled", gate?.status === 403 && gate.code === "self_update_disabled", `${gate?.status} ${gate?.code}`);
   check("403 带主机侧命令 hint", gate?.hint === SELF_UPDATE_HINT && SELF_UPDATE_HINT.includes("npm i -g pi-hub-server@latest"), gate?.hint ?? "");
+  const disabledStatus = await disabledByEnv.control.status();
+  check(
+    "显式关闭 ⇒ status.canUpdate=false + 一句原因",
+    disabledStatus.canUpdate === false && /PI_HUB_ALLOW_SELF_UPDATE/.test(disabledStatus.updateDisabledReason ?? ""),
+    disabledStatus.updateDisabledReason ?? "",
+  );
+  const settingsOff = makeAdmin({ env: {} });
+  fs.writeFileSync(path.join(settingsOff.configDir, "settings.json"), JSON.stringify({ allowSelfUpdate: false }));
+  let settingsGate = null;
+  try {
+    settingsOff.control.scheduleUpdate({ confirm: "update" });
+  } catch (err) {
+    settingsGate = err;
+  }
+  check("settings.allowSelfUpdate=false 显式关闭 ⇒ 403", settingsGate?.status === 403 && settingsGate.code === "self_update_disabled", `${settingsGate?.status} ${settingsGate?.code}`);
   // 自更新命令可被主机覆盖（git 检出 / 自定义部署）：403 的 hint 也要跟着变，
   // 否则手机端会照着一条在这台机器上根本不生效的 npm 命令做无用功。
   const gitCmd = "git -C /srv/pi-hub pull --ff-only";
@@ -439,7 +463,7 @@ function makeAdmin({
   check("selfUpdateHint: 自定义命令的 hint 带原命令", selfUpdateHint(gitEnv).includes(gitCmd) && !selfUpdateHint(gitEnv).includes("npm i -g"), selfUpdateHint(gitEnv));
   let gitGate = null;
   try {
-    makeAdmin({ env: gitEnv }).control.scheduleUpdate({ confirm: "update" });
+    makeAdmin({ env: { ...gitEnv, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.scheduleUpdate({ confirm: "update" });
   } catch (err) {
     gitGate = err;
   }
@@ -505,11 +529,11 @@ function makeAdmin({
   const spawned = [];
   const children = [];
   const { control, configDir } = makeAdmin({
-    env: { PI_HUB_ALLOW_SELF_UPDATE: "1", PI_HUB_UPDATE_CMD: gitCmd },
+    env: { PI_HUB_UPDATE_CMD: gitCmd },
     spawnImpl: (...args) => { spawned.push(args); const c = fakeChild(); children.push(c); return c; },
   });
   const status = await control.status();
-  check("status.canUpdate=true（开关开了）", status.canUpdate === true, String(status.canUpdate));
+  check("status.canUpdate=true（默认开，开关没关）", status.canUpdate === true, String(status.canUpdate));
   check("status.updateMethod 给客户端看真命令", status.updateMethod === gitCmd && status.updateHint === null, `${status.updateMethod} / ${status.updateHint}`);
   const result = control.scheduleUpdate({ confirm: "update" });
   checkEq("自定义命令 ⇒ /bin/sh -c <cmd>", spawned[0]?.slice(0, 2), ["/bin/sh", ["-c", gitCmd]]);
@@ -520,6 +544,17 @@ function makeAdmin({
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   check("自定义命令成功 ⇒ state=ok", control.updateState(result.updateId).state === "ok");
+}
+// dispatch-r17：scheduleUpdate 的 resume 未显式传时跟随开关（默认 true），显式 false 仍 false。
+{
+  const { control, configDir } = makeAdmin({ env: {}, spawnImpl: () => fakeChild() });
+  control.scheduleUpdate({ confirm: "update", restart: true });
+  check("scheduleUpdate 未传 resume ⇒ 跟随开关（默认 true）", readState(configDir, STATE_FILES.update)?.resume === true, JSON.stringify(readState(configDir, STATE_FILES.update)));
+}
+{
+  const { control, configDir } = makeAdmin({ env: {}, spawnImpl: () => fakeChild() });
+  control.scheduleUpdate({ confirm: "update", restart: true, resume: false });
+  check("scheduleUpdate 显式 resume:false 仍 false", readState(configDir, STATE_FILES.update)?.resume === false, JSON.stringify(readState(configDir, STATE_FILES.update)));
 }
 
 // ---------- 9) markReady：重启后认领 + 恢复（off 不 spawn / on 只 open） ----------
@@ -584,6 +619,25 @@ function makeAdmin({
   check("interrupted.json 标 continueNotified（resumed=true / skipped=false）", rows[0].continueNotified === true && rows[1].continueNotified === false, JSON.stringify(rows));
   await control.markReady({});
   check("同一快照重复 markReady 不重投继续提示（幂等）", prompts.length === 1, String(prompts.length));
+  check(
+    "继续提示文案告知子代理被中断、未完成的重新派发 + 继续",
+    prompts[0].payload.message.includes("子代理") && prompts[0].payload.message.includes("重新派发") && prompts[0].payload.message.includes("继续"),
+    JSON.stringify(prompts[0].payload),
+  );
+  check(
+    "RESTART_RESUME_PROMPT 文案（前缀 + 子代理重派 + 继续）",
+    RESTART_RESUME_PROMPT.startsWith("【pi:restart:resume】") && RESTART_RESUME_PROMPT.includes("子代理") && RESTART_RESUME_PROMPT.includes("重新派发") && RESTART_RESUME_PROMPT.includes("继续"),
+    RESTART_RESUME_PROMPT,
+  );
+}
+{
+  // dispatch-r17：三源都未给值 ⇒ 重启默认恢复并投继续提示
+  const registry = fakeRegistry({ sessions: LIVE });
+  const { control } = makeAdmin({ registry, env: {} });
+  const scheduled = await control.scheduleRestart({ confirm: "restart" });
+  check("未传 resume 且无开关 ⇒ 默认 resume=true", scheduled.resume === true, JSON.stringify(scheduled));
+  const ready = await control.markReady({});
+  check("默认开启 ⇒ 重建 live 会话（只 open）", ready.resume === true && ready.resumed === 1 && registry.opens.length === 1, JSON.stringify(ready));
 }
 {
   // resume:false（或开关关）：只记 skipped，绝不 open、绝不投继续提示
@@ -616,7 +670,8 @@ function makeAdmin({
   for (const key of ["ok", "version", "startedAt", "pid", "mode", "canRestart", "canUpdate", "updateDisabledReason", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"]) {
     check(`status.${key} 存在`, Object.hasOwn(status, key), Object.keys(status).join(","));
   }
-  check("status.canRestart=true，canUpdate=false + 一句原因", status.canRestart === true && status.canUpdate === false && /PI_HUB_ALLOW_SELF_UPDATE/.test(status.updateDisabledReason));
+  check("status.canRestart=true，默认 canUpdate=true（无 settings/env 关闭）", status.canRestart === true && status.canUpdate === true && status.updateDisabledReason === null, `${status.canUpdate} / ${status.updateDisabledReason}`);
+  check("status.resumeAfterRestart 默认 true（三源未给值）", status.resumeAfterRestart === true, String(status.resumeAfterRestart));
   check("status.restart/update 都是 {inProgress,last}", status.restart.inProgress === false && status.update.inProgress === false && status.restart.last === null);
   check("status.liveSessions 有 id/title/streaming", status.liveSessions.length === 2 && status.liveSessions[0].streaming === true && status.liveSessions[0].id === "s-live-1");
   checkEq("settings 校验：非 boolean ⇒ 400", (() => {
@@ -639,7 +694,8 @@ async function liveServerTests() {
     admin: {
       // 显式 env={}：本机可能带着 systemd 的 INVOCATION_ID（图形会话/服务里跑测试），
       // 那样重启模式会判成 systemd 并真的去 systemctl 动 unit —— 测试必须钉死成 reexec。
-      env: {},
+      // PI_HUB_ALLOW_SELF_UPDATE=0：e2e 这一段验「显式关闭 ⇒ 403」（默认开启在单测段验）。
+      env: { PI_HUB_ALLOW_SELF_UPDATE: "0" },
       exit: () => {
         triggers.exit += 1;
       },
@@ -664,6 +720,7 @@ async function liveServerTests() {
 
     const status = await call("GET", "/v1/admin/status");
     check("GET /v1/admin/status（主令牌）⇒ 200 + ok", status.status === 200 && status.body.ok === true && status.body.version === HUB_VERSION, `${status.status}`);
+    check("status 反映显式关闭：canUpdate=false", status.body.canUpdate === false, String(status.body.canUpdate));
 
     const anon = await call("GET", "/v1/admin/status", { headers: {} });
     check("无凭据 ⇒ 401", anon.status === 401);
@@ -674,7 +731,7 @@ async function liveServerTests() {
     check("POST /v1/admin/restart 缺 confirm ⇒ 400 invalid_confirm", noConfirm.status === 400 && noConfirm.body.error?.code === "invalid_confirm", JSON.stringify(noConfirm.body));
 
     const gate = await call("POST", "/v1/admin/update", { body: { confirm: "update" } });
-    check("POST /v1/admin/update 默认 403 + code + hint", gate.status === 403 && gate.body.error?.code === "self_update_disabled" && String(gate.body.error?.hint).includes("npm i -g pi-hub-server@latest"), JSON.stringify(gate.body));
+    check("POST /v1/admin/update 显式关闭 ⇒ 403 + code + hint", gate.status === 403 && gate.body.error?.code === "self_update_disabled" && String(gate.body.error?.hint).includes("npm i -g pi-hub-server@latest"), JSON.stringify(gate.body));
 
     const settings = await call("POST", "/v1/admin/settings", { body: { resumeAfterRestart: true } });
     check("POST /v1/admin/settings ⇒ 200 + 回显，并持久化", settings.status === 200 && settings.body.resumeAfterRestart === true && readAdminSettings(tmp).resumeAfterRestart === true, JSON.stringify(settings.body));

@@ -215,7 +215,7 @@ export async function confirmUpgrade({ liveCount = 0, resumeDefault = { kind: "n
   if (liveCount > 0 && !explicit && !noRestart) {
     const answer = await ask(RESUME_PROMPT);
     resume = /^(y|yes)$/i.test(String(answer ?? "").trim());
-    out.log(resume ? "  重启后会重建这些会话（只 open，不重发消息）。" : "  重启后不会重建这些会话。");
+    out.log(resume ? "  重启后会重建这些会话并投一条「继续」提示（只 open，不重发被中断的那一轮请求）。" : "  重启后不会重建这些会话。");
   }
   const answer = await ask(CONTINUE_PROMPT);
   if (!/^(y|yes)$/i.test(String(answer ?? "").trim())) {

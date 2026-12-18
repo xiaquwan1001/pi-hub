@@ -104,8 +104,9 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
              不碰 systemd 单元；长期改端口/监听地址用 pi-hub install --port N --host H。
 活跃会话：live>0 时先列出会打断哪些会话并要求确认。非交互终端没有 --yes 时拒绝并退出码 4；
          --dry-run 只打印计划、绝不发信号。
---resume / --no-resume：重启后是否重建中断的会话（只 open，不重发消息、不跑工具）；
-         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关。
+--resume / --no-resume：重启后是否重建中断的会话并投一条「继续」提示（只 open 重建 idle 会话，
+         不重发被中断的那一轮请求、不跑工具；未完成的子代理会被告知重新派发）；
+         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关（默认开）。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,
 
   "stop": `pi-hub stop — 停 hub，确认端口 /v1/health 不再应答才返回
@@ -163,7 +164,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   --notes        打印「改了什么」（内容来自安装目录里的 CHANGELOG.md）；--since <ver> 只要该版本之后
   --yes          非交互环境也真的执行升级（没有 TTY 且没 --yes ⇒ 只打印命令并退出 1）
   --no-restart   升级完不重启 hub（默认装完直接重启；不重启时进程仍是旧版，pi-hub restart 生效）
-  --resume / --no-resume  重启后是否重建中断的会话（同 pi-hub restart；不给就问一句 y/N）
+  --resume / --no-resume  重启后是否重建中断的会话并投继续提示（同 pi-hub restart；不给就问一句 y/N）
   --force        忽略「已是最新」的判据再执行一次
   --verbose      打印完整的安装前缀细节（默认首次确认后只留一行；PI_HUB_UPDATE_VERBOSE=1 同效）
 

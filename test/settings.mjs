@@ -166,9 +166,12 @@ check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE ===
 // 8) r9：updateCommand / allowSelfUpdate 的优先级（settings > env > 默认）与坏类型
 {
   const dir = tmpDir();
-  check("默认没有自定义命令、自更新关闭", resolveUpdateCommand({ env: {}, configDir: dir }).source === "default" && resolveUpdateCommand({ env: {}, configDir: dir }).value === null);
+  check("默认没有自定义命令", resolveUpdateCommand({ env: {}, configDir: dir }).source === "default" && resolveUpdateCommand({ env: {}, configDir: dir }).value === null);
+  const allowDefault = resolveAllowSelfUpdate({ env: {}, configDir: dir });
+  check("三源都未给值时自更新默认开（dispatch-r17）", allowDefault.value === true && allowDefault.source === "default", JSON.stringify(allowDefault));
   check("env 提供自定义命令时来源 env", resolveUpdateCommand({ env: { PI_HUB_UPDATE_CMD: "git -C /r pull" }, configDir: dir }).value === "git -C /r pull");
   check("env 打开自更新时来源 env", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, configDir: dir }).value === true);
+  check("env=0 显式关闭自更新", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" }, configDir: dir }).value === false);
   saveSettings({ updateCommand: "git -C /s pull --ff-only", allowSelfUpdate: false }, dir);
   const cmd = resolveUpdateCommand({ env: { PI_HUB_UPDATE_CMD: "git -C /r pull" }, configDir: dir });
   const allow = resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, configDir: dir });

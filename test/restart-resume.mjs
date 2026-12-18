@@ -94,8 +94,9 @@ function writeSnapshot(configDir, snapshot) {
 // ---------- 2) 开关三源优先级 ----------
 {
   const dir = makeConfigDir();
-  check("默认 false（无 settings / env / legacy）", resumeEnabled({ env: {}, configDir: dir }) === false);
+  check("三源都未给值 ⇒ 默认开（dispatch-r17）", resumeEnabled({ env: {}, configDir: dir }) === true);
   check("legacy admin.json true 生效", resumeEnabled({ env: {}, configDir: dir, settings: { resumeAfterRestart: true } }) === true);
+  check("legacy admin.json false 仍生效", resumeEnabled({ env: {}, configDir: dir, settings: { resumeAfterRestart: false } }) === false);
   check("env=1 生效", resumeEnabled({ env: { PI_HUB_RESUME_AFTER_RESTART: "1" }, configDir: dir }) === true);
   check("env=0 压过 legacy", resumeEnabled({ env: { PI_HUB_RESUME_AFTER_RESTART: "0" }, configDir: dir, settings: { resumeAfterRestart: true } }) === false);
   saveSettings({ resumeAfterRestart: true }, dir);
@@ -140,6 +141,7 @@ function writeSnapshot(configDir, snapshot) {
 // ---------- 5) 开关关 → 不恢复（reason=resume_disabled） ----------
 {
   const dir = makeConfigDir();
+  saveSettings({ resumeAfterRestart: false }, dir);
   const { control, opened } = makeControl({ configDir: dir });
   writeRestartIntent(dir, { source: "cli", resume: null, now: fixedNow });
   control.captureInterrupted({ reason: "SIGTERM" });
@@ -156,7 +158,7 @@ function writeSnapshot(configDir, snapshot) {
   writeRestartIntent(dir, { source: "cli", resume: true, now: fixedNow });
   control.captureInterrupted({ reason: "SIGTERM" });
   const ready = await control.markReady({});
-  check("意图 resume:true 压过默认关 → 恢复", ready.resume === true && opened.length === 2);
+  check("意图 resume:true（默认开）→ 恢复", ready.resume === true && opened.length === 2);
 
   const dir2 = makeConfigDir();
   saveSettings({ resumeAfterRestart: true }, dir2);
@@ -167,6 +169,13 @@ function writeSnapshot(configDir, snapshot) {
   const snap2 = JSON.parse(fs.readFileSync(statePath(dir2, STATE_FILES.interrupted), "utf8"));
   check("意图 resume:false 压过开关开 → 不恢复", ready2.resume === false && second.opened.length === 0);
   check("resume:false 的 skipped 原因 = resume_disabled", snap2.sessions.every((s) => s.reason === "resume_disabled"));
+
+  const dir3 = makeConfigDir();
+  const third = makeControl({ configDir: dir3 });
+  writeRestartIntent(dir3, { source: "cli", resume: false, now: fixedNow });
+  third.control.captureInterrupted({ reason: "SIGTERM" });
+  const ready3 = await third.control.markReady({});
+  check("意图 resume:false 压过默认开 → 不恢复", ready3.resume === false && third.opened.length === 0);
 }
 
 // ---------- 7) TTL：快照 > 10 min → 不恢复 ----------
