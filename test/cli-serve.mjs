@@ -195,7 +195,8 @@ try {
     const args = ["--port", String(port), "--host", "127.0.0.1"];
     const stopped = await runCli(["status", ...args], { env });
     check("status 未运行 → 退出码 1 且说「未运行」", stopped.code === 1 && /未运行/.test(stopped.out), `${stopped.code} ${stopped.out.trim().split("\n")[1] ?? ""}`);
-    check("status 打印生效 maxLive 与安装位置", /上限 {2}\d+ live（来源 (settings|env|default)）/.test(stopped.out) && /安装 {2}.*bin[\\/]pi-hub\.mjs/.test(stopped.out), stopped.out.trim().split("\n").slice(-4).join(" | "));
+    // 默认上限 0 = 不限（dispatch-r15）：无配置时 status 打「上限  不限（来源 default）」，有配置才是「N live」。
+    check("status 打印生效 maxLive 与安装位置", /上限 {2}(\d+ live|不限)（来源 (settings|env|default)）/.test(stopped.out) && /安装 {2}.*bin[\\/]pi-hub\.mjs/.test(stopped.out), stopped.out.trim().split("\n").slice(-4).join(" | "));
     const json = await runCli(["status", "--json", ...args], { env });
     let parsed = null;
     try {
