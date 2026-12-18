@@ -312,6 +312,13 @@ const NOT_CODE_WORDS = new Set([
  */
 const SINGLE_WORD_CODES = new Set(["busy", "replay", "csrf", "unauthorized"]);
 const codeShaped = (v) => v.length >= 3 && !NOT_CODE_WORDS.has(v) && (v.includes("_") || SINGLE_WORD_CODES.has(v));
+/**
+ * `code: "x"` 里**不是线上 HTTP 错误码**的本地告警/诊断值。只允许下面这几条，每条写理由；
+ * 条目数由 `--selftest` 钉住（>6 红），防止白名单变成逃生门。
+ */
+const NON_WIRE_CODES = new Map([
+  ["prompt_deprecated", "boot.mjs：parseBootConfig().warnings 的本地告警码（CLI `BOOT warn`，不是 HTTP 错误响应）"],
+]);
 
 const ktFiles = (dir) =>
   fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kt")).map((f) => path.join(dir, f)) : [];
@@ -424,6 +431,7 @@ export function extractSourceCodes(text) {
   for (const m of text.matchAll(/\.code\s*=\s*"([a-z][a-z0-9_]*)"/g)) if (codeShaped(m[1])) out.add(m[1]);
   for (const m of text.matchAll(/\bcode:\s*"([a-z][a-z0-9_]*)"/g)) if (codeShaped(m[1])) out.add(m[1]);
   for (const m of text.matchAll(/\[\s*\d{3}\s*,\s*"[^"]*"\s*,\s*"([a-z][a-z0-9_]*)"\s*\]/g)) out.add(m[1]);
+  for (const v of NON_WIRE_CODES.keys()) out.delete(v);
   return out;
 }
 
@@ -780,6 +788,7 @@ function selftest() {
 
     // --- protocol-r2：事件与错误码的坏样本必红 ---
     ok("非事件白名单 ≤6 条", NON_EVENT_LITERALS.size <= 6);
+    ok("非线上错误码白名单 ≤6 条", NON_WIRE_CODES.size <= 6);
 
     write({ ...base, events: base.events.filter((e) => e.type !== "text_delta") });
     ok("删掉一个事件 → exit 1", run() === 1);
