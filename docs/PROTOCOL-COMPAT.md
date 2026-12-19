@@ -38,7 +38,7 @@
 
 | 面 | 声明位置 | 机检 |
 |---|---|---|
-| 契约 | `pi-hub-protocol` 的 `endpoints.json` 的 `protocolVersion`（当前 1；80 端点 / 38 事件 / 122 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
+| 契约 | `pi-hub-protocol` 的 `endpoints.json` 的 `protocolVersion`（当前 1；82 端点 / 38 事件 / 125 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
 | 协议包 | `pi-hub-protocol/package.json` 的 `name` / `version` | `check-compat` C2；`node pi-hub-protocol/bin/gen.mjs --check` |
 | 服务端 | `package.json#dependencies["pi-hub-protocol"]` pin + `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
 | 网页 | `pi-hub-web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `pi-hub-web/package.json#piHub.protocolVersion` 与 `serverMin` + `pi-hub-web/protocol.lock.json` | `check-compat` C3/C4/C5；`node pi-hub-protocol/bin/gen.mjs --check`；`test/web-build.mjs` |

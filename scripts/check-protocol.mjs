@@ -642,7 +642,26 @@ const PENDING_CLIENT_EVENTS = new Map();
  */
 // 2026-12-17 dispatch-r13：`GET /v1/events` 的合并窗口例外已删（W-LIVE/A-LIVE 两端均已实测消费）。
 // 机制保留给下一次跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
-const PENDING_CLIENT_ENDPOINTS = new Map();
+// 2026-12-19 queue-reorder-r1：Stage 0 只给 `queue` 事件扩字段（无新端点）；Stage 1 落契约 + 服务端，
+// web/android 消费分属 Stage 2/3。Stage 2 消费 web 后删 web，Stage 3 消费 android 后删整条。
+const PENDING_CLIENT_ENDPOINTS = new Map([
+  [
+    "POST /v1/sessions/*/queue/move",
+    {
+      pending: ["web", "android"],
+      why: "queue-reorder-r1 Stage 1 先落契约+服务端；web/android 消费由 Stage 2/3 接入",
+      owner: "queue-reorder-r1 Stage 2（web）/ Stage 3（android）",
+    },
+  ],
+  [
+    "GET /v1/sessions/*/queue",
+    {
+      pending: ["web", "android"],
+      why: "queue-reorder-r1 Stage 1 先落契约+服务端；web/android 消费由 Stage 2/3 接入",
+      owner: "queue-reorder-r1 Stage 2（web）/ Stage 3（android）",
+    },
+  ],
+]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 
@@ -1034,10 +1053,12 @@ function selftest() {
     // --- dispatch-r13 U4/S-LIVE+W-LIVE/A-LIVE：PENDING_CLIENT_ENDPOINTS 的合成例外 + 过期棘轮 ---
     // 真实例外已删（两端都已消费 GET /v1/events）：像 PLANNED_CLIENT_PATHS 那样用合成条目证明窄口仍有牙。
     const pendingEpSrc = fs.readFileSync(scriptCopy, "utf8");
-    const pendingAnchor = "const PENDING_CLIENT_ENDPOINTS = new Map();";
+    // queue-reorder-r1 Stage 1 起表里有真实合并窗口条目（queue/move、GET queue）：合成样本**追加**在该表里
+    // （不能整表替換，否则真实条目被抹掉会让合成用例的基线误红）。
+    const pendingAnchor = "const PENDING_CLIENT_ENDPOINTS = new Map([";
     const withSyntheticPending = pendingEpSrc.replace(
       pendingAnchor,
-      'const PENDING_CLIENT_ENDPOINTS = new Map([\n  [\n    "GET /v1/events",\n    { pending: ["web", "android"], why: "selftest 合成条目（合并窗口）", owner: "check-protocol --selftest" },\n  ],\n]);',
+      `${pendingAnchor}\n  [\n    "GET /v1/events",\n    { pending: ["web", "android"], why: "selftest 合成条目（合并窗口）", owner: "check-protocol --selftest" },\n  ],`,
     );
     ok("PENDING_CLIENT_ENDPOINTS 锚点命中（空表形状变了就没法造合成样本）", withSyntheticPending !== pendingEpSrc);
     const netCopy = path.join(hubTmp, "web/net.js");

@@ -55,7 +55,36 @@ import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsV
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { readTlsConfig } from "./tls.mjs";
-import { QueueOpError, applyQueueRemove, applyQueueUpdate, normalizeQueue, queueResubmitPlan } from "./queue-ops.mjs";
+import {
+  QUEUE_KINDS,
+  QueueOpError,
+  applyQueueMove,
+  applyQueueRemove,
+  applyQueueUpdate,
+  normalizeQueue,
+  queueMoveNoop,
+  queueResubmitPlan,
+  reconcileItems,
+} from "./queue-ops.mjs";
+import {
+  appendQueueItems,
+  attachQueueShadow,
+  beginQueueHold,
+  endQueueHold,
+  ensureQueueState,
+  externalQueueItems,
+  lookupQueueOp,
+  publishQueueFrame,
+  queueEquals,
+  queueFromItems,
+  queueItemsEqualSnapshot,
+  queueKnownTexts,
+  queueOpResponse,
+  queueSnapshot,
+  recordQueueUserText,
+  rememberQueueOp,
+} from "./queue-shadow.mjs";
+import { acquireQueueLock, withQueueLock } from "./queue-lock.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
 import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import {
@@ -1100,55 +1129,417 @@ async function requireLive(registry, sessionId, { readOnly = false } = {}) {
 
 /**
  * 把一份队列按原顺序/原行为投回去（steering → `steer`，followUp → `follow_up`）。
- * 队列单项操作（remove/update）的实现底座，见 `src/queue-ops.mjs` 与 docs/PROTOCOL.md 的竞态说明。
+ * 每条都读 pi 响应并校验 `disposition === "queued"`（DESIGN §4.4 / 复核 P1-3）：
+ * `handled`（被 input handler 吞掉）或抛错 = 该条没入队 ⇒ 抛错走回滚，不静默丢消息。
  */
-async function resubmitQueue(session, queue) {
-  for (const step of queueResubmitPlan(queue)) {
-    await session.command(step.command, { message: step.message });
+async function resubmitQueue(session, queue, { items = [] } = {}) {
+  const plan = queueResubmitPlan(queue);
+  for (let i = 0; i < plan.length; i++) {
+    const step = plan[i];
+    const res = await session.command(step.command, { message: step.message });
+    if (res?.disposition !== "queued") {
+      const id = items[i]?.id ?? `item#${i}`;
+      const err = new Error(
+        `resubmit ${step.command} (${id}) returned disposition=${JSON.stringify(res?.disposition ?? null)} (expected "queued")`,
+      );
+      err.disposition = res?.disposition ?? null;
+      err.itemId = items[i]?.id ?? null;
+      throw err;
+    }
   }
 }
 
-/** 尽力回滚：先再清一次（丢掉半投进去的项），再把原队列投回。失败不掩盖原始错误。 */
+/**
+ * 尽力回滚：先再清一次（丢掉半投进去的项），再把原队列逐条投回（best-effort：单条失败不阻断后续，
+ * 失败不掩盖原始错误）。
+ */
 async function restoreQueue(session, original) {
   await session.command("clear_queue").catch(() => {});
-  await resubmitQueue(session, original).catch(() => {});
+  for (const step of queueResubmitPlan(original)) {
+    try {
+      await session.command(step.command, { message: step.message });
+    } catch {
+      /* best-effort 回滚：继续投剩下的 */
+    }
+  }
 }
 
-/** 排队单项操作的错误码（HTTP 状态随码走；字面量同时是 scripts/check-protocol.mjs 的源码真源）。 */
+/** 排队操作的错误码（HTTP 状态随码走；字面量同时是 scripts/check-protocol.mjs 的源码真源）。 */
 const QUEUE_OP_ERRORS = {
   invalid_queue_kind: { status: 400, code: "invalid_queue_kind" },
   invalid_queue_index: { status: 400, code: "invalid_queue_index" },
   invalid_queue_text: { status: 400, code: "invalid_queue_text" },
+  invalid_queue_move: { status: 400, code: "invalid_queue_move" },
+  queue_conflict: { status: 409, code: "queue_conflict" },
+  queue_entry_not_movable: { status: 409, code: "queue_entry_not_movable" },
   queue_rewrite_failed: { status: 500, code: "queue_rewrite_failed" },
 };
 
-/**
- * 「清空 → 改一项 → 重投保留项」的事务外壳（queue/remove 与 queue/update 共用）：
- * 参数非法时先把刚清掉的队列投回去再报 400；重投失败时先清半成品、再把原队列投回，报 500。
- */
-async function rewriteQueueOrThrow(session, mutate) {
-  const cleared = normalizeQueue(await session.command("clear_queue"));
-  let next;
-  try {
-    next = mutate(cleared);
-  } catch (err) {
-    // 参数非法（越界/坏 kind/空文本）：先把刚才清掉的队列投回去，再按 400 报错
-    await restoreQueue(session, cleared);
-    if (err instanceof QueueOpError) {
-      const mapped = QUEUE_OP_ERRORS[err.code] ?? QUEUE_OP_ERRORS.invalid_queue_kind;
-      throw new HttpError(mapped.status, err.message, mapped.code);
+/** 短窗口（DESIGN §4.4）：带 streamingBehavior 的 prompt / steer / follow-up 持队列锁最多这么久。 */
+const DEFAULT_QUEUE_LOCK_PROMPT_WAIT_MS = 5000;
+const QUEUE_LOCK_PROMPT_WAIT_MS = (() => {
+  const raw = Number(process.env.PI_HUB_QUEUE_LOCK_PROMPT_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_QUEUE_LOCK_PROMPT_WAIT_MS;
+})();
+
+function queueBodyOf(body) {
+  return body && typeof body === "object" && !Array.isArray(body) ? body : {};
+}
+
+/** 乐观并发版本：`expectedVersion` 缺省或显式 `null` 都按「未提供」处理（不做 CAS，DESIGN §4.4）。 */
+function queueExpectedVersion(body) {
+  const v = queueBodyOf(body).expectedVersion;
+  return v === undefined || v === null ? null : v;
+}
+
+/** QueueOpError → HttpError（queue_conflict 带 error.data.current 当前权威快照）。 */
+function mapQueueOpError(err, state) {
+  if (!(err instanceof QueueOpError)) return err;
+  const mapped = QUEUE_OP_ERRORS[err.code] ?? QUEUE_OP_ERRORS.invalid_queue_move;
+  if (mapped.code === "queue_conflict") {
+    return new HttpError(mapped.status, err.message, mapped.code, { current: queueSnapshot(state) });
+  }
+  return new HttpError(mapped.status, err.message, mapped.code);
+}
+
+/** 请求形状校验（不碰 pi）：kind 枚举、整数下标、move 的 id/from/to 组合与同 kind 必须给 to.index。 */
+function validateQueueRequestShape(op, body) {
+  const b = queueBodyOf(body);
+  if (op === "clear") return;
+  if (op === "move") {
+    if (b.id !== undefined && b.id !== null && b.id !== "" && typeof b.id !== "string") {
+      throw new QueueOpError("invalid_queue_move", "id must be a non-empty string");
     }
-    throw err;
+    const hasId = typeof b.id === "string" && b.id.length > 0;
+    const hasFrom = b.from !== undefined && b.from !== null;
+    if (!hasId && !hasFrom) throw new QueueOpError("invalid_queue_move", "queue move requires id or from{kind,index}");
+    if (hasFrom) {
+      if (typeof b.from !== "object" || Array.isArray(b.from)) {
+        throw new QueueOpError("invalid_queue_move", "from must be {kind,index}");
+      }
+      if (!QUEUE_KINDS.includes(b.from.kind)) {
+        throw new QueueOpError("invalid_queue_kind", 'from.kind must be "steering" or "followUp"');
+      }
+      if (!Number.isInteger(b.from.index) || b.from.index < 0) {
+        throw new QueueOpError("invalid_queue_index", `from.index ${b.from.index} is invalid`);
+      }
+    }
+    if (!b.to || typeof b.to !== "object" || Array.isArray(b.to)) {
+      throw new QueueOpError("invalid_queue_move", "to{kind,index?} is required");
+    }
+    if (!QUEUE_KINDS.includes(b.to.kind)) {
+      throw new QueueOpError("invalid_queue_kind", 'to.kind must be "steering" or "followUp"');
+    }
+    if (b.to.index !== undefined && b.to.index !== null && !Number.isInteger(b.to.index)) {
+      throw new QueueOpError("invalid_queue_index", `to.index ${b.to.index} is invalid`);
+    }
+    if (hasFrom && b.from.kind === b.to.kind && (b.to.index === undefined || b.to.index === null)) {
+      throw new QueueOpError("invalid_queue_move", "to.index is required when moving within the same kind");
+    }
+    return;
   }
+  // remove / update
+  if (b.id !== undefined && b.id !== null && typeof b.id !== "string") {
+    throw new QueueOpError("invalid_queue_index", "id must be a string");
+  }
+  const hasId = typeof b.id === "string" && b.id.length > 0;
+  if (!hasId) {
+    if (!QUEUE_KINDS.includes(b.kind)) throw new QueueOpError("invalid_queue_kind", 'kind must be "steering" or "followUp"');
+    if (!Number.isInteger(b.index) || b.index < 0) {
+      throw new QueueOpError("invalid_queue_index", `queue index ${b.index} is invalid`);
+    }
+  } else if (b.kind !== undefined && !QUEUE_KINDS.includes(b.kind)) {
+    throw new QueueOpError("invalid_queue_kind", 'kind must be "steering" or "followUp"');
+  }
+  if (op === "update" && (typeof b.text !== "string" || !b.text.trim())) {
+    throw new QueueOpError("invalid_queue_text", "text is required");
+  }
+}
+
+/**
+ * 在当前真实快照（items + queue）上解析操作并算出下一份队列（纯函数，不碰 pi）。
+ * `allowId:false` = 首次建可信快照（known:false）：请求里的 id 不可解析（move 回退 `from`，
+ * remove/update 回退 `kind`+`index`，两者都没给才 400 invalid_queue_move）。
+ */
+function resolveQueueOperation(op, body, items, queue, { allowId = true } = {}) {
+  const b = queueBodyOf(body);
+  if (op === "move") {
+    let from = null;
+    let item = null;
+    if (typeof b.id === "string" && b.id) {
+      if (allowId) {
+        item = (items ?? []).find((it) => it && it.id === b.id) ?? null;
+        if (item) {
+          from = { kind: item.kind, index: item.index };
+        } else if (!b.from) {
+          throw new QueueOpError("queue_conflict", `queue item ${b.id} no longer exists`);
+        }
+      } else if (!b.from) {
+        // known:false 首次建可信快照：请求里的 id 不可解析（§4.4 专条），有 from 时回退 from。
+        throw new QueueOpError("invalid_queue_move", `queue item ${b.id} cannot be resolved before a trusted snapshot exists`);
+      }
+    }
+    if (!from) {
+      if (!b.from || typeof b.from !== "object" || Array.isArray(b.from)) {
+        throw new QueueOpError("invalid_queue_move", "queue move requires id or from{kind,index}");
+      }
+      const kind = b.from.kind;
+      const index = b.from.index;
+      if (!QUEUE_KINDS.includes(kind)) {
+        throw new QueueOpError("invalid_queue_kind", 'from.kind must be "steering" or "followUp"');
+      }
+      const list = queue[kind];
+      if (!Number.isInteger(index) || index < 0 || index >= list.length) {
+        throw new QueueOpError("invalid_queue_index", `queue index ${index} out of range (0..${list.length - 1})`);
+      }
+      from = { kind, index };
+      item = (items ?? []).find((it) => it && it.kind === kind && it.index === index) ?? null;
+    }
+    if (b.expectedText !== undefined && (typeof b.expectedText !== "string" || item?.text !== b.expectedText)) {
+      throw new QueueOpError("queue_conflict", "expectedText does not match the current queue item");
+    }
+    if (item && item.locked === true) {
+      // 用户 2026-12-19 裁定：系统/插件通知不锁（locked 恒 false）；保留策略位与错误码，默认不触发。
+      throw new QueueOpError("queue_entry_not_movable", "queue item is locked and cannot be moved");
+    }
+    if (typeof item?.text === "string" && item.text.startsWith("/")) {
+      throw new QueueOpError("invalid_queue_move", "queue item text starting with '/' cannot be requeued");
+    }
+    const next = applyQueueMove(queue, {
+      from,
+      to: { kind: b.to.kind, index: b.to.index === null ? null : b.to.index },
+    });
+    return { next, from, item };
+  }
+  if (op === "remove" || op === "update") {
+    let kind = b.kind;
+    let index = b.index;
+    let item = null;
+    if (typeof b.id === "string" && b.id) {
+      if (!allowId) {
+        // known:false 首次建可信快照：请求里的 id 不可解析（§4.4 专条），有 kind/index 时回退。
+        if (b.kind === undefined && (b.index === undefined || b.index === null)) {
+          throw new QueueOpError("invalid_queue_move", `queue item ${b.id} cannot be resolved before a trusted snapshot exists`);
+        }
+      } else {
+        item = (items ?? []).find((it) => it && it.id === b.id) ?? null;
+        if (item) {
+          kind = item.kind;
+          index = item.index;
+        } else if (b.kind === undefined && (b.index === undefined || b.index === null)) {
+          throw new QueueOpError("queue_conflict", `queue item ${b.id} no longer exists`);
+        }
+      }
+    }
+    if (!item) {
+      if (!QUEUE_KINDS.includes(kind)) throw new QueueOpError("invalid_queue_kind", 'kind must be "steering" or "followUp"');
+      const list = queue[kind];
+      if (!Number.isInteger(index) || index < 0 || index >= list.length) {
+        throw new QueueOpError("invalid_queue_index", `queue index ${index} out of range (0..${list.length - 1})`);
+      }
+      item = (items ?? []).find((it) => it && it.kind === kind && it.index === index) ?? null;
+    }
+    if (op === "update") {
+      const value = typeof b.text === "string" ? b.text : "";
+      if (!value.trim()) throw new QueueOpError("invalid_queue_text", "text is required");
+      if (value.startsWith("/")) throw new QueueOpError("invalid_queue_text", "text starting with '/' cannot be requeued");
+      return { next: applyQueueUpdate(queue, kind, index, value), item };
+    }
+    return { next: applyQueueRemove(queue, kind, index), item };
+  }
+  return { next: { steering: [], followUp: [] }, item: null };
+}
+
+/**
+ * 队列事务外壳（DESIGN §4.4）：per-session 锁 → 预检 → 冻结影子/置 hold → clear_queue →
+ * 改序/切 kind/撤回/编辑/清空 → 逐条重投（校验 disposition）→ 终快照比对 → 成功/回滚统一 emit 一帧权威 queue。
+ * 早退（trusted no-op）不触碰 pi；hold 的释放只在 finally。
+ */
+async function rewriteQueueOrThrow(session, op, body) {
+  const state = ensureQueueState(session);
+  return withQueueLock(session, async () => {
+    const b = queueBodyOf(body);
+    const opId = typeof b.opId === "string" && b.opId ? b.opId : null;
+    const cached = lookupQueueOp(state, opId);
+    if (cached) return cached;
+    const trusted = state.known && !state.needsReconcile;
+    const preKnown = state.known;
+    const wantVersion = queueExpectedVersion(b);
+    if (trusted) {
+      if (wantVersion !== null && wantVersion !== state.version) {
+        throw new HttpError(
+          409,
+          `queue version conflict: expected ${wantVersion}, current ${state.version}`,
+          "queue_conflict",
+          { current: queueSnapshot(state) },
+        );
+      }
+      try {
+        validateQueueRequestShape(op, b);
+      } catch (err) {
+        throw mapQueueOpError(err, state);
+      }
+      if (op === "move") {
+        const shadowQueue = queueFromItems(state.items);
+        try {
+          const resolved = resolveQueueOperation("move", b, state.items, shadowQueue, { allowId: true });
+          // no-op 前置保护：必须在 clear_queue 之前判定并早退（不调任何 pi 命令）
+          if (queueMoveNoop(shadowQueue, { from: resolved.from, to: { kind: b.to.kind, index: b.to.index ?? null } })) {
+            return rememberQueueOp(state, opId, queueOpResponse(state));
+          }
+        } catch (err) {
+          throw mapQueueOpError(err, state);
+        }
+      } else if (op === "remove" || op === "update") {
+        const shadowQueue = queueFromItems(state.items);
+        try {
+          resolveQueueOperation(op, b, state.items, shadowQueue, { allowId: true });
+        } catch (err) {
+          throw mapQueueOpError(err, state);
+        }
+      }
+    } else {
+      if (state.known && state.needsReconcile && wantVersion !== null && wantVersion !== state.version) {
+        throw new HttpError(
+          409,
+          `queue version conflict: expected ${wantVersion}, current ${state.version}`,
+          "queue_conflict",
+          { current: queueSnapshot(state) },
+        );
+      }
+      try {
+        validateQueueRequestShape(op, b);
+      } catch (err) {
+        throw mapQueueOpError(err, state);
+      }
+    }
+    const bump = preKnown;
+    const allowId = preKnown;
+    // 冻结 baseItems = 此刻的 state.items（hold 期间 hook 不改写 items/version；
+    // 只有 known:false 首次拿真实快照后按 §4.4 专条换成新建的 items）。
+    beginQueueHold(state);
+    try {
+      const cleared = normalizeQueue(await session.command("clear_queue"));
+      // known:false 首次拿到可信快照：version 置 1；影子用这份真实快照建（后续对账沿用同一套 id）。
+      if (!state.known) {
+        state.items = reconcileItems([], cleared, { knownTexts: queueKnownTexts(state) });
+        state.known = true;
+        state.version = 1;
+      }
+      const alignedItems = reconcileItems(state.items, cleared, { knownTexts: queueKnownTexts(state) });
+      if (trusted) {
+        if (!queueItemsEqualSnapshot(state.items, cleared)) {
+          // 真实快照与影子对不上（clear 前被消费/外部注入）→ 还原真实快照 + 409 带当前快照
+          await restoreQueue(session, cleared);
+          publishQueueFrame(session, state, cleared, { bump: true });
+          throw new HttpError(
+            409,
+            "queue changed concurrently (shadow no longer matches the real queue)",
+            "queue_conflict",
+            { current: queueSnapshot(state) },
+          );
+        }
+      } else {
+        state.needsReconcile = false;
+      }
+      // known:false：操作前 version 为 0；客户端带 expectedVersion≠0 → 还原并 409（data.current version=1）
+      if (!preKnown && wantVersion !== null && wantVersion !== 0) {
+        await restoreQueue(session, cleared);
+        publishQueueFrame(session, state, cleared, { bump: false });
+        throw new HttpError(
+          409,
+          `queue version conflict: expected ${wantVersion}, current 1`,
+          "queue_conflict",
+          { current: queueSnapshot(state) },
+        );
+      }
+      if (op === "clear") {
+        const removed = cleared;
+        publishQueueFrame(session, state, { steering: [], followUp: [] }, { bump });
+        const resp = { steering: removed.steering, followUp: removed.followUp, items: [], version: state.version };
+        return rememberQueueOp(state, opId, resp);
+      }
+      let next;
+      try {
+        next = normalizeQueue(resolveQueueOperation(op, b, alignedItems, cleared, { allowId }).next);
+      } catch (err) {
+        await restoreQueue(session, cleared);
+        publishQueueFrame(session, state, cleared, { bump });
+        throw mapQueueOpError(err, state);
+      }
+      if (op === "move" && queueEquals(next, cleared)) {
+        // clear 之后才发现等价（known:false / needsReconcile）：必须 restore 真实快照再 200，不得清空后直接返回。
+        await restoreQueue(session, cleared);
+        publishQueueFrame(session, state, cleared, { bump });
+        return rememberQueueOp(state, opId, queueOpResponse(state));
+      }
+      const nextItems = reconcileItems(state.items, next, { knownTexts: queueKnownTexts(state) });
+      let resubmitError = null;
+      try {
+        await resubmitQueue(session, next, { items: nextItems });
+      } catch (err) {
+        resubmitError = err;
+      }
+      const finalSnapshot = state.pendingSnapshot ?? normalizeQueue(next);
+      const finalOk = !resubmitError && queueEquals(next, finalSnapshot);
+      if (!finalOk) {
+        // 回滚保留窗口内观测到的外部新增（追加到原快照之后）
+        const external = externalQueueItems(state.holdObserved, cleared, next);
+        const restoredQueue = appendQueueItems(cleared, external);
+        await restoreQueue(session, restoredQueue);
+        publishQueueFrame(session, state, restoredQueue, { bump });
+        const detail = resubmitError ? resubmitError.message : "final queue does not match the resubmit plan";
+        throw new HttpError(500, `queue rewrite failed: ${detail}`, "queue_rewrite_failed", {
+          current: queueSnapshot(state),
+        });
+      }
+      publishQueueFrame(session, state, finalSnapshot, { bump });
+      return rememberQueueOp(state, opId, queueOpResponse(state));
+    } finally {
+      endQueueHold(state);
+    }
+  });
+}
+
+/**
+ * 队列写入短窗口锁（DESIGN §4.4）：prompt(带 streamingBehavior)/steer/follow-up 与队列事务共用同一把
+ * per-session 锁；窗口内收到 pi 响应、观测到 queue 帧，或窗口超时即释放（超时同时标 needsReconcile）。
+ */
+async function runQueueWriteWindow(session, start) {
+  const state = ensureQueueState(session);
+  const lock = await acquireQueueLock(session);
+  let released = false;
+  let resolveFrame;
+  const frameSeen = new Promise((resolve) => {
+    resolveFrame = resolve;
+  });
+  const release = () => {
+    if (released) return;
+    released = true;
+    lock.release();
+  };
+  state.frameWaiters.add(resolveFrame);
+  const timer = setTimeout(() => {
+    if (released) return;
+    state.needsReconcile = true;
+    release();
+  }, QUEUE_LOCK_PROMPT_WAIT_MS);
+  timer.unref?.();
+  frameSeen.then(() => {
+    if (!released) release();
+  });
   try {
-    await resubmitQueue(session, next);
-  } catch (err) {
-    // 重投中途失败：先清掉半成品，再把原队列投回（尽力回滚；回滚也失败只能如实报错）
-    await restoreQueue(session, cleared);
-    const mapped = QUEUE_OP_ERRORS.queue_rewrite_failed;
-    throw new HttpError(mapped.status, `queue rewrite failed: ${err.message}`, mapped.code);
+    const pending = start();
+    try {
+      return await pending;
+    } finally {
+      if (!released) release();
+    }
+  } finally {
+    clearTimeout(timer);
+    state.frameWaiters.delete(resolveFrame);
+    if (!released) release();
   }
-  return next;
 }
 
 /**
@@ -1679,6 +2070,8 @@ export function createHubServer({
   const registry = new Registry({
     log,
     onLiveEvent: onRegistryLiveEvent,
+    // 队列影子/帧保持在会话创建时就位（DESIGN §4.4）：首帧 queue 起就带 items/version。
+    onSession: (session) => attachQueueShadow(session),
     // pi-auto 联动（判活）：contract 不可用/身份不符 ⇒ isRowParked 恒 false（fail-open 回到现状）。
     isParked: (row) => rowParked(row),
     // dispatch-r12 §1.2c：回收判据要读 pi-auto 明细（keepAlive / pendingTimers / pendingBg / idleDueAt / nextWakeAt）。
@@ -2822,35 +3215,46 @@ export function createHubServer({
           });
         }
 
-        // POST /v1/sessions/:id/queue/clear
-        if (method === "POST" && leaf === "queue" && parts[4] === "clear") {
-          const session = await requireLive(registry, sessionId);
-          const data = await session.command("clear_queue");
-          return json(res, 200, { steering: data?.steering ?? [], followUp: data?.followUp ?? [] });
+        // GET /v1/sessions/:id/queue → hub 影子的权威快照 {steering,followUp,items,version,known}
+        // 只读、不触发 clear、不 spawn、不写 pi；known:false = 还没观测过可信快照（新开/重启后）。
+        if (method === "GET" && leaf === "queue") {
+          const live = registry.get(sessionId);
+          if (!live) {
+            if (!findSession(sessionId)) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            return json(res, 200, { steering: [], followUp: [], items: [], version: 0, known: false });
+          }
+          const state = ensureQueueState(live);
+          return json(res, 200, queueSnapshot(state));
         }
 
-        // POST /v1/sessions/:id/queue/remove  {kind, index}  → 撤回一条，返回新队列
-        // pi RPC 只有 `clear_queue`（一次拿全量并清空），没有单项删除/修改 ⇒ hub 用
-        // 「clear_queue 拿全量 → 内存里改一项 → 按原顺序/原行为重投保留项」实现（src/queue-ops.mjs）。
-        // 已知竞态（与 docs/PROTOCOL.md 同一份口径）：clear 与重投之间如果有**别的客户端**投递或本轮的
-        // 消费者动作，那段时间窗口里的投递会排在我们重投之后（相对顺序可能变）。
+        // POST /v1/sessions/:id/queue/clear → 清空排队消息；旧字段 {steering,followUp} 仍是被移除的文本，
+        // 只增 items/version（清空后的队列 items=[]）。
+        if (method === "POST" && leaf === "queue" && parts[4] === "clear") {
+          const body = await readJsonBody(req);
+          const session = await requireLive(registry, sessionId);
+          return json(res, 200, await rewriteQueueOrThrow(session, "clear", body));
+        }
+
+        // POST /v1/sessions/:id/queue/remove  {id? | kind, index}  → 撤回一条，返回重投后的新队列 + items/version
         if (method === "POST" && leaf === "queue" && parts[4] === "remove") {
           const body = await readJsonBody(req);
           const session = await requireLive(registry, sessionId);
-          const next = await rewriteQueueOrThrow(session, (queue) =>
-            applyQueueRemove(queue, body.kind, body.index),
-          );
-          return json(res, 200, { steering: next.steering, followUp: next.followUp });
+          return json(res, 200, await rewriteQueueOrThrow(session, "remove", body));
         }
 
-        // POST /v1/sessions/:id/queue/update  {kind, index, text} → 编辑一条，返回新队列（同上：clear + 重投）
+        // POST /v1/sessions/:id/queue/update  {id? | kind, index, text} → 编辑一条（同上：clear + 重投）
         if (method === "POST" && leaf === "queue" && parts[4] === "update") {
           const body = await readJsonBody(req);
           const session = await requireLive(registry, sessionId);
-          const next = await rewriteQueueOrThrow(session, (queue) =>
-            applyQueueUpdate(queue, body.kind, body.index, body.text),
-          );
-          return json(res, 200, { steering: next.steering, followUp: next.followUp });
+          return json(res, 200, await rewriteQueueOrThrow(session, "update", body));
+        }
+
+        // POST /v1/sessions/:id/queue/move  {id? | from{kind,index}, expectedText?, to{kind,index?}, expectedVersion?, opId?}
+        // 同 kind 改序（先删后插）；跨 kind 切换属性（省略 to.index → 保持原相对位置 min(fromIndex,targetLen)）。
+        if (method === "POST" && leaf === "queue" && parts[4] === "move") {
+          const body = await readJsonBody(req);
+          const session = await requireLive(registry, sessionId);
+          return json(res, 200, await rewriteQueueOrThrow(session, "move", body));
         }
 
         // POST /v1/sessions/:id/retry/abort
@@ -2900,10 +3304,15 @@ export function createHubServer({
               claimed: true,
             });
           }
+          // 来源分类 `user`：只有真会往队列写的路径才记（带 streamingBehavior 的 prompt；无它则直接执行不入队，
+          // attach 分支已在上面提前返回）。
+          if (streamingBehavior) recordQueueUserText(ensureQueueState(session), payload.message);
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
           // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
-          const data = await session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+          // 带 streamingBehavior = 会往队列写 ⇒ 持 per-session 队列锁（短窗口，DESIGN §4.4）。
+          const runPrompt = () => session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 });
+          const data = await (streamingBehavior ? runQueueWriteWindow(session, runPrompt) : runPrompt()).catch((err) => {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "prompt_rejected");
           });
@@ -2929,7 +3338,11 @@ export function createHubServer({
             session.noteUserText(text);
             return json(res, 202, { ok: true, mode: "attached", forwarded: true });
           }
-          const data = await session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
+          // 来源分类 `user`：只有真正入队（非 attach）才记；attach 转桌面信箱，hub 不观测它的队列帧。
+          recordQueueUserText(ensureQueueState(session), payload.message);
+          const data = await runQueueWriteWindow(session, () =>
+            session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }),
+          ).catch((err) => {
             if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
             throw new HttpError(409, err.message, "follow_up_rejected");
           });
@@ -2947,7 +3360,9 @@ export function createHubServer({
             await session.command("steer", { message: body.text });
             return json(res, 200, { ok: true, mode: "attached", forwarded: true });
           }
-          await session.command("steer", { message: body.text });
+          // 来源分类 `user`：steer 直接进 pi 队列（attach 分支已在上面提前返回）。
+          recordQueueUserText(ensureQueueState(session), body.text);
+          await runQueueWriteWindow(session, () => session.command("steer", { message: body.text }));
           return json(res, 200, { ok: true });
         }
 
@@ -3104,16 +3519,19 @@ export function createHubServer({
             return json(res, 200, await runNativeCommand({ text }));
           }
           const session = await requireLive(registry, sessionId);
-          const result = await runNativeCommand({
-            session,
-            text,
-            hooks: {
-              fork: (payload) => forkSession(registry, session, payload, (id) => broadcastSessionAdded(id, "fork")),
-              tree: (payload) => navigateSessionTree(session, payload.entryId),
-              export: () => exportSessionFile(session, sessionId),
-              stats: () => liveSessionStats(session),
-            },
-          });
+          const runCommand = () =>
+            runNativeCommand({
+              session,
+              text,
+              hooks: {
+                fork: (payload) => forkSession(registry, session, payload, (id) => broadcastSessionAdded(id, "fork")),
+                tree: (payload) => navigateSessionTree(session, payload.entryId),
+                export: () => exportSessionFile(session, sessionId),
+                stats: () => liveSessionStats(session),
+              },
+            });
+          // 原生 `/clear` 会动 pi 队列（clear_queue）：与 queue/* 事务持同一把 per-session 锁（DESIGN §4.4）。
+          const result = parsed.cmd.action === "clear" ? await withQueueLock(session, runCommand) : await runCommand();
           return json(res, 200, result);
         }
 
@@ -3382,6 +3800,8 @@ export function createHubServer({
         // `hint` 只在 403 门禁那种「用户得自己去主机上做一步」时带（如 self_update_disabled）。
         const error = { message: err.message, code: err.code ?? null };
         if (err.hint) error.hint = err.hint;
+        // 只增：可选结构化附加信息（queue_conflict 的 data.current 当前权威队列快照等）。
+        if (err.data) error.data = err.data;
         json(res, status, { error });
       } else res.end();
     }

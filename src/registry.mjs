@@ -6,10 +6,12 @@ import { AttachedSession } from "./attached-session.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 
 export class HttpError extends Error {
-  constructor(status, message, code = undefined) {
+  constructor(status, message, code = undefined, data = undefined) {
     super(message);
     this.status = status;
     this.code = code;
+    // 只增：可选的错误体结构化附加信息（如 queue_conflict 的 `data.current` 当前权威快照）。
+    if (data !== undefined) this.data = data;
   }
 }
 
@@ -22,11 +24,12 @@ function attachEnabled(env = process.env) {
 }
 
 export class Registry {
-  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, isParked?:(row:any)=>boolean, autoDetail?:(row:any)=>object|null, offIdleMs?:number, parkedGraceMs?:number, staleActiveMs?:number}} [deps] */
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, onSession?:(session:any)=>void, isParked?:(row:any)=>boolean, autoDetail?:(row:any)=>object|null, offIdleMs?:number, parkedGraceMs?:number, staleActiveMs?:number}} [deps] */
   constructor({
     log = () => {},
     createSession = (opts) => new LiveSession(opts),
     onLiveEvent = null,
+    onSession = null,
     isParked = null,
     autoDetail = null,
     offIdleMs = OFF_IDLE_MS,
@@ -35,6 +38,8 @@ export class Registry {
   } = {}) {
     this.log = log;
     this.createSession = createSession;
+    /** 会话对象创建后的钩子（server 用它挂 queue-shadow：影子/帧保持在 start/首帧之前就位）。 */
+    this.onSession = onSession;
     /** 存活会话状态变化回调（server 用它广播 additive 全局 SSE 帧）；缺省 = 不通知（单测/CLI）。 */
     this.onLiveEvent = onLiveEvent;
     /** pi-auto 联动（判活）：`(row) => boolean`，缺省 null = 不联动（parked 恒 false）。 */
@@ -272,6 +277,13 @@ export class Registry {
       );
     }
     const session = this.#create(opts);
+    if (typeof this.onSession === "function") {
+      try {
+        this.onSession(session);
+      } catch (err) {
+        this.log("onSession error", err?.message ?? String(err));
+      }
+    }
     session.onClose = () => {
       if (this.live.get(session.id) === session) this.live.delete(session.id);
     };

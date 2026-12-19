@@ -2,7 +2,7 @@
 
 > **单一真源**：独立契约仓 `pi-hub-protocol` 的 `endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
 > 服务端路由 ↔ 契约 ↔ web 与 android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
-> `README.md` 的「API」段只留入口链接。当前契约计数：80 端点 / 38 SSE 事件 / 122 错误码（以 `endpoints.json` 为准）。
+> `README.md` 的「API」段只留入口链接。当前契约计数：82 端点 / 38 SSE 事件 / 125 错误码（以 `endpoints.json` 为准）。
 >
 > `protocolVersion`：**1** · 契约生成自 `pi-hub/src` + `README@6ad8d0b`。
 
@@ -34,7 +34,7 @@
 
 ## 错误封装与错误码
 
-所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。唯一不带 `code` 的 HTTP 响应是
+所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用 `error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或 `GET /v1/sessions/:id/queue`）。唯一不带 `code` 的 HTTP 响应是
 `416` Range 非法（`/v1/files` 直接写头，没有 JSON 体）。dispatch-r15 起 `413` 体过大也带 `body_too_large`，
 `src/**` 里不再允许无 code 的 `new HttpError(...)`（机检门 `test/error-codes.mjs`，白名单必须写理由）。
 
@@ -94,8 +94,10 @@
 | `invalid_since` | 400 | `GET /v1/usage` 的 `since` 不是合法 ISO 日期时间 |
 | `invalid_streaming_behavior` | 400 | `streamingBehavior` 只接受 `steer`/`followUp` |
 | `invalid_text` | 400 | 子代理插话的 `text` 为空/纯空白/超 128 KiB（`POST /v1/subagents/:runId/steer`）；也用于 `POST /v1/sessions/:id/steer` 的空/非字符串 `text` |
-| `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` | 400 | 排队消息单项操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空） |
-| `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；见上面 queue/remove 的竞态说明） |
+| `invalid_queue_kind` / `invalid_queue_index` / `invalid_queue_text` / `invalid_queue_move` | 400 | 排队消息操作入参不合法（kind 只接受 steering/followUp；index 越界或非整数；编辑文本为空；move 形状非法/同 kind 省略 `to.index`/目标文本以 `/` 开头） |
+| `queue_conflict` | 409 | 队列冲突：`expectedVersion` 过期 / id 已不在 / `expectedText` 不符 / 真实快照与影子不一致；响应体 `error.data.current = {steering,followUp,items,version,known}` |
+| `queue_entry_not_movable` | 409 | 目标排队项 `locked:true`（策略预留位；当前 `locked` 恒 false，默认不触发） |
+| `queue_rewrite_failed` | 500 | 重投排队消息失败（已尽力回滚原队列；`error.data.current` 带最佳已知快照；见下面 queue 链路说明） |
 | `invalid_command_text` / `unknown_native_command` / `unsupported_native_command` / `invalid_command_args` | 400 | 内置斜杠命令校验失败（`unsupported_*` 带 `hint`） |
 | `fork_anchor_unresolved` | 400 | `/fork` 明确给了 `entryId`/`userIndex` 但解析不出（**不再静默改锚**成最后一条 user 消息）；也用于两个锚都没给且没有可用的 user 消息 |
 | `empty_message` | 400 | 消息正文为空（`POST /v1/sessions/:id/{prompt,follow-up}` 的 `text` 与 `images` 都空） |
@@ -182,15 +184,21 @@
 | GET | `/v1/commands` | device | web,android | stable | `{commands:[{name,aliases,usage,description,source:"builtin",supported,hint}] + 扩展项}]`：**pi 内置斜杠命令在前**（`source:"builtin"`，`supported:false` 时带中文 `hint`；见 `src/native-commands.mjs` 的 `BUILTIN_COMMANDS`），后面跟原来 `get_commands` 的扩展命令 / prompt 模板 / skill（字段不变；缓存 5 min）。**只增字段 `subcommands`**（slash-subcommand-r1）：已知插件命令（`source:"extension"`，如 `/auto` → `on/off/status`、`/timer` → `list/cancel`）带 `subcommands:[{value,description?}]`（`pi get_commands` 不带结构化子命令元数据，由 `src/native-commands.mjs` 的 `EXTENSION_SUBCOMMANDS` 静态表附加；若扩展行自带合法 `subcommands` 则原样保留）；老客户端忽略即可 |
 | GET | `/v1/extensions` | device | android | stable | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`） |
 | GET | `/v1/plugins` | device | android | stable | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
-| POST | `/v1/sessions/:id/queue/clear` | device | android | stable | 清空排队消息 → `{steering,followUp}`（返回被移除的文本） |
-| POST | `/v1/sessions/:id/queue/remove` | device | android | stable | `{kind:"steering"\|"followUp", index}` → `{steering,followUp}`（撤回一条，返回重投后的新队列）；`kind` 非法 → `400 invalid_queue_kind`，下标越界/非整数 → `400 invalid_queue_index` |
-| POST | `/v1/sessions/:id/queue/update` | device | android | stable | `{kind,index,text}` → `{steering,followUp}`（编辑一条）；空/纯空白 `text` → `400 invalid_queue_text` |
+| POST | `/v1/sessions/:id/queue/clear` | device | web,android | stable | 清空排队消息 → `{steering,followUp}`（返回被移除的文本）+ 只增 `items`/`version`（清空后 `items:[]`） |
+| GET | `/v1/sessions/:id/queue` | device | web,android | stable | **只读**hub 影子队列快照 `{steering,followUp,items,version,known}`：不触发 clear、不 spawn、不写 pi；`known:false` = 该 live 会话还没观测过可信快照（items=[]/version=0，不伪造）；旧服务端 404、旧客户端不发即可 |
+| POST | `/v1/sessions/:id/queue/move` | device | web,android | stable | 移动/切换排队消息 kind：请求 `{id?\|from:{kind,index}, expectedText?, to:{kind,index?}, expectedVersion?, opId?}`。`expectedVersion` 缺省或为 `null` 均视为未提供（不做 CAS）。定位：`id` 优先，找不到时用 `from`（都没有/形状错 → `400 invalid_queue_move`）；**`id` 不可解析的错误码取决于是否已有可信快照**：`known:true`（含 `needsReconcile:true` 的影子真值）→ `409 queue_conflict`（`id` 确已不在），`known:false`（首次建快照，尚无 id 可解析）→ `400 invalid_queue_move`（给了 `from` 则回退）。同 kind **先移除源项再按下标插入**（`to.index` 上界 = 删源后长度，`to.index === 删除前长度` 视为末尾；同 kind 省略 `to.index` → `400 invalid_queue_move`）；跨 kind 省略/为 `null` 的 `to.index` → **保持原相对位置** 钳制 `min(fromIndex, 目标组当前长度)`（用户 2026-12-19 裁定）；no-op（同 kind 归一后同位置）在 `clear_queue` 之前直接 200 不触碰 pi；响应 `{steering,followUp,items,version}`；冲突 `409 queue_conflict` 带 `error.data.current`；不可动 `409 queue_entry_not_movable` |
+| POST | `/v1/sessions/:id/queue/remove` | device | web,android | stable | `{id? \| kind:"steering"\|"followUp", index}` → `{steering,followUp,items,version}`（撤回一条，返回重投后的新队列）；`kind` 非法 → `400 invalid_queue_kind`，下标越界/非整数 → `400 invalid_queue_index`；`known:false` 下 `id` 不可解析，给了 `kind`+`index` 就回退，否则 `400 invalid_queue_move` |
+| POST | `/v1/sessions/:id/queue/update` | device | android | stable | `{id? \| kind,index,text}` → `{steering,followUp,items,version}`（编辑一条）；空/纯空白 `text` → `400 invalid_queue_text`；`known:false` 下 `id` 不可解析同 `remove`（回退 `kind`+`index`，都没给 → `400 invalid_queue_move`） |
 
-**排队消息单项操作的实现与竞态（诚实口径）**：pi RPC 只有 `clear_queue`（一次拿全量并清空），没有删一条/改一条。
-hub 因此用「`clear_queue` 拿全量 → 内存里改一项（`src/queue-ops.mjs`）→ 按原顺序、原行为（steering→`steer`、
-followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重投之间若有**别的客户端**投递，或本轮消费者正好动队列，
-那段时间窗口里的消息会排在我们重投的项之后（相对顺序可能变）——这是本实现的固有窗口，客户端不应把它当原子事务；
-参数非法时会先清掉、再把原队列原样投回（尽力回滚），重投失败同理，但回滚本身失败只能 500 `queue_rewrite_failed`。
+**排队消息链路（queue-reorder-r1，服务端虚拟队列层；诚实口径）**：pi RPC 只有 `clear_queue`（一次拿全量并清空），
+没有单项删除/修改/改序。hub 用「per-session 队列锁 → 预检 → 冻结影子并置帧保持 → `clear_queue` 拿真实全量 →
+内存里改一项（`src/queue-ops.mjs`）→ 按原顺序/原行为（steering→`steer`、followUp→`follow_up`）逐条 `await` 重投 →
+校验终快照」实现，并在操作结束/失败后统一 emit **一帧**权威 `queue`（含 `items`/`version`，hold 期间的中间帧一律不泄露）。
+
+- **hub 影子与 id**：每个 live 会话维护 `queueShadow`（`items` 带 hub-scoped id、`source`∈user/system/unknown（不产 `plugin`）、`sourceTag`、`locked`；`version` 每次权威帧/操作成功 +1，首次可信快照为 1）。`GET /queue` 的 `known:false` 如实回 `{items:[],version:0}`。影子只在内存，hub 重启/会话重开后 id 重建（用户 2026-12-19 裁定接受）。
+- **锁覆盖**：`queue/clear|remove|update|move`、`POST /command` 的原生 `/clear`、`steer`、`follow-up`、带 `streamingBehavior` 的 `prompt` 共用同一把 per-session FIFO 锁；带队列写入语义的 prompt/steer/follow-up 只持短窗口（默认 5 s，`PI_HUB_QUEUE_LOCK_PROMPT_WAIT_MS` 可配），窗口内收到响应或观测到 `queue` 帧即释放，超时则释放并把影子标 `needsReconcile:true`（下一帧/下次操作取真实快照对账后清掉）。
+- **重投校验**：每条重投都校验 pi 响应 `disposition === "queued"`（`handled`/抛错即失败）；全部重投后再比对终快照与期望队列；不等/失败 → `restoreQueue(原快照 ∪ 窗口内观测到的外部新增)` → `500 queue_rewrite_failed`（`error.data.current` 带最佳已知快照）。`queue/move` 与 `queue/update` 若目标文本以 `/` 开头在 `clear_queue` 之前就拒（`400`），不把清空后的队列推进必败路径。
+- **残余窗口与丢失面（诚实声明）**：pi 进程内扩展（`sendCustomMessage`/直接 `sendUserMessage`）与 `pi-mailbox` 在 clear→重投之间的注入不受 hub 锁约束（影子对账/回滚会尽量保留观测到的外部新增）；`clear_queue` 不回图片、也清掉不进 `queue_update` 的隐藏项（`sendCustomMessage`）；用户 2026-12-19 裁定本轮接受现状 + 客户端在首次改序/切 kind 前弹确认警告。pi 空闲（无 active run）时重投项可能停在队列里直到下一次 prompt/continue（现状，非本设计引入）。
 | POST | `/v1/sessions/:id/retry/abort` | device | admin | stable | 中止正在等待的自动重试 → `{ok:true}` |
 | POST | `/v1/sessions/:id/export` | device | web,android | stable | 导出 HTML → `{path,size}`；落 `PI_HUB_UPLOAD_DIR/exports/`，忽略客户端给的 `outputPath` |
 | GET | `/v1/sessions/:id/thinking` | device | web,android | stable | `{level, levels, model}`（`get_state` + `get_available_thinking_levels`） |
@@ -464,7 +472,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `session_live` | `id, cwd, live, status, lastStatus, isStreaming, isCompacting, parked, liveness, inactive, updatedAt, reason?, ts` | **全局增量帧**（无 `id:` 行、不占 `seq`）：live 会话 open / status 变化（running/thinking/compacting/idle）/ stop / idle reap / evict 时广播；`live:false` 带 `reason:"stop"\|"reap"\|"evict"\|"stale"`（只增；`stale` = 生成中超时强制停止）且 `cwd` 仍由会话本身给出。客户端据此增量 patch 抽屉行徽标与工作区组头活跃绿点（不整表重拉）；工作区顺序在增量期间不主动重排（`lastUsedAt desc → path asc` 的整表口径在下次 relist 收敛，另由 live 归 0/周期兜底触发一次低频合并刷新）。老客户端忽略 |
 | `session_deleted` | `id, reason:"delete"` | **会话被真删除**的全局广播（不带 `id:` 行）：只在 `DELETE /v1/sessions/:id?delete=1` 成功后发；`stop`（不带 `delete=1`）不发。客户端摘行；正打开着它则提示并回空会话视图（不重连）。详见下表后说明 |
 | `session_added` | `session, lineage, parentSessionId, reason:"create"\|"fork"\|"handoff"` | **新会话出现**的全局广播（不带 `id:` 行）：`POST /v1/sessions`、fork/clone 路由、`POST /v1/handoff` 首次 `201` 后发给所有已连接的 SSE 客户端；`session` 与 `/v1/sessions` 的行同形（含 `lineage`），`lineage` 直接是聚合结果（客户端不用回拉），`parentSessionId` = pi 会话头里解析出的父 id（无则 `null`）。旧事件（如 `forked`）保留 |
-| `queue` | `steering, followUp` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑） |
+| `queue` | `steering, followUp, items, version` | 排队消息（web / android 都消费；客户端据此画「排队 N」与撤回/编辑）。旧字段 `steering`/`followUp` 逐字不变；**只增** `items:[{id,kind,index,text,source,sourceTag,locked}]`（hub id + 来源分类 + 锁定位）与 `version`（每次权威 `queue` 帧递增，用于乐观并发/去重）。契约里这两个新字段标 `required:false`：**本版服务端必发**，但旧服务端（≤1.12.0）的帧没有它们，客户端按缺省降级（`items` 缺省 = 不显示新控件，`version` 缺省 = 按 0 处理、不做乐观并发）。**冻结口径：`items[].index` 永远是「该 kind 内的下标」（0..该 kind 长度-1），不是 `items` 扁平数组下标**；`items` 数组本身顺序是 `[steering..., followUp...]`，客户端按 `kind`+`index` 定位。 |
 | `tool_progress` | `id,name,args,preview` | 工具执行中的部分输出（`preview` 截断 2000 字符）；按 `id` 用新值**替换**卡片内容 |
 | `usage` | `usage` | 流式期间累计用量，**500 ms 节流**；`text_end`/`assistant_message` 时强制补发最后一次 |
 | `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |

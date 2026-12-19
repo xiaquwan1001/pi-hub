@@ -4,6 +4,7 @@ import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
 // 额外会话库根在**扫描时**合并：env（老 unit 兼容）∪ settings.json（运行时读）。
 // 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
 import { extraSessionDirs } from "./settings.mjs";
+import { SYSTEM_NOTIFY_TAG_RE } from "./queue-ops.mjs";
 
 const HEAD_BYTES = 64 * 1024;
 /**
@@ -86,8 +87,9 @@ function readHead(file, maxBytes = HEAD_BYTES) {
  * 插件/系统注入消息的标签（与 web `model.js#NOTIFY_TAG_RE` 同一把尺子）：
  * `【pi:<source>(:<kind>)?】正文`。这类消息走 user 通道落盘，但**不是用户聊过**——
  * 例如重启续接提示 `【pi:restart:resume】` 会把空会话误判成「已聊过」。
+ * 正则只有一份定义（`queue-ops.mjs`），这里 re-export 供既有调用方使用。
  */
-export const SYSTEM_NOTIFY_TAG_RE = /^\s*【pi:([a-z0-9][a-z0-9._-]*)(?::([a-z0-9][a-z0-9._-]*))?】/;
+export { SYSTEM_NOTIFY_TAG_RE };
 
 /** 文本是否为系统/插件通知（不是用户提问）。 */
 export function isSystemNotifyText(text) {

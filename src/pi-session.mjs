@@ -219,6 +219,11 @@ export class LiveSession {
     this.readiness = null;
     this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, messageCount: 0 };
     this.onClose = null;
+    /**
+     * 队列帧保持/合并钩子（server 的 queue-shadow 注入，DESIGN §4.4）：
+     * 返回 `null` = 扣住本帧（由队列操作结束时统一 emit 一帧权威 queue）；返回对象 = 用返回值替换事件。
+     */
+    this.queueFrameHook = null;
   }
 
   /**
@@ -596,6 +601,12 @@ export class LiveSession {
   }
 
   emit(event) {
+    // 队列帧先过钩子（server 注入）：hold 期间扣住中间帧，自由态对账后发权威帧（含 items/version）。
+    if (event && event.type === "queue" && typeof this.queueFrameHook === "function") {
+      const out = this.queueFrameHook(event);
+      if (out === null || out === undefined) return null;
+      event = out;
+    }
     const ev = { seq: ++this.seq, ...event };
     this.ring.push(ev);
     if (this.ring.length > RING_MAX) this.ring.splice(0, this.ring.length - RING_MAX);

@@ -198,6 +198,12 @@ case "$MODE" in
     # 新增 `new HttpError(status, message)` 不带 code 即红；update 相关按窄口径豁免，白名单必须写理由。
     run_step "error-codes" 120 node "$HUB/test/error-codes.mjs"
     run_step "error-codes:selftest" 180 node "$HUB/test/error-codes.mjs" --selftest
+    # 排队消息纯函数 + 服务端队列事务（queue-reorder-r1 Stage 0+1）：改序/切 kind 钳制/两遍对账/
+    # per-session 锁/帧合并/回滚/disposition 校验，各自带 --selftest 坏样本（坏实现必红）。
+    run_step "queue-ops" 120 node "$HUB/test/queue-ops.mjs"
+    run_step "queue-ops:selftest" 120 node "$HUB/test/queue-ops.mjs" --selftest
+    run_step "queue-move" 180 node "$HUB/test/queue-move.mjs"
+    run_step "queue-move:selftest" 180 node "$HUB/test/queue-move.mjs" --selftest
     # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。
     # 之前只靠手工跑 `gen-protocol --check`，加夹具后安卓快照漂移无人发现（suite-triage-r1）。
     run_step "protocol-gen" 120 node "$HUB/scripts/gen-protocol.mjs" --check

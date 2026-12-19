@@ -814,7 +814,7 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 ## API
 
 协议的唯一真源是 `pi-hub-protocol` 包的 `endpoints.json`（独立仓 `pi-hub-protocol` 的 `endpoints.json`；当前
-**80 个端点、38 个 SSE 事件、121 个错误码**，计数以该文件为准）；对外说明（传输、鉴权模型、
+**82 个端点、38 个 SSE 事件、125 个错误码**，计数以该文件为准）；对外说明（传输、鉴权模型、
 错误封装与错误码、SSE 事件表、完整端点表、版本/弃用策略）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 README 不再维护端点表：改端点时同一轮改 `src/` 路由、`pi-hub-protocol` 契约与 PROTOCOL.md，
 `node scripts/check-protocol.mjs --strict` 会对照服务端路由与 web 与 android 实测消费（默认 `--root` = server 父目录）。
