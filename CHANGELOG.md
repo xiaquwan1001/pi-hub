@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.68.3 — 2026-12-19（重启中断子代理盘点/交接：不假续跑，有界 continuePrompt）
+
+> 依赖 pin 不变：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.67.0；矩阵行 | 1 | 0.68.3 | 0.67.0 | 0.57.3 |；protocolVersion 仍 1（无协议变更）。
+
+- **重启前采集（captureSubagentHandoff）**：`captureInterrupted` 写入 `interrupted.json` 每会话 additive 字段 `interruptedSubagents/Total/Truncated/CapHit/CapturedAt`；仅收 alive 且非终态（unknown 保留、不写 resumable），次数字段/单行白名单/IO 预算与截断，异常降级不抛。
+- **重启后二次判活（recheckSubagentHandoff）**：按 runId 直读 status.json、不过滤终态（stale reconciliation 改写 failed 的 run 保留并标 `terminal` + `resumable`）；verdict 闭合四值 `still_alive|terminal|interrupted|unknown`；`buildContinuePrompt` 无 handoff 时逐字等于冻结基文案，有 handoff 时拼有界清单（≤2400 码点/≤8 条/单行 JSON 转义/workflow 条目硬性「先查再派发」autoResume 指引），客户端自定义 prompt 逐字不动；新增 `subagentHandoff.phase` 状态机。
+- **测试/门**：新增 `test/restart-handoff.mjs`（正控 56 项 + `--selftest` 阴控 N1–N8/N10–N13，含 workflow child `parentWorkflowRunId` 端到端与 JSON 转义/长度封顶）；`test/{admin,restart-resume,subagents}.mjs` 隔离 `PI_SUBAGENT_RUNS_DIR`；四测试登记进 `scripts/gate.sh --fast`；`bash .pi/plans/restart-subagent-handoff-r1/gate.sh --lane review` rc=0（pass=11 fail=0），reviewer PASS-WITH-NOTES（P1 已关闭）；`scripts/gate.sh --fast` PASS=87 FAIL=0（仅本机 `plugin-contract-check` 既有环境 SKIP rc=77）。
+
 ## v0.68.2 — 2026-12-19（消费升级：pi-hub-protocol ^1.12.1 + pi-hub-web 0.67.0；补发上批未保存的版本组合）
 
 > 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.67.0；矩阵行 | 1 | 0.68.2 | 0.67.0 | 0.57.2 |；protocolVersion 仍 1（无协议变更）。
