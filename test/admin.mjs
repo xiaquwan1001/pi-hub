@@ -467,6 +467,14 @@ function makeAdmin({
   );
   checkEq("status.counts 聚合（live/working/parked/inactive/revivable）", status.counts, { live: 2, working: 1, parked: 0, inactive: 0, revivable: 0 });
   check("status.canOperate 默认 true", status.canOperate === true);
+  // 复核 P2-2：`systemdAt` 只在真探测时更新（缓存命中不刷新新鲜度）。
+  {
+    await control.restartMode();
+    const probedFirst = control.systemdProbedAt;
+    await new Promise((r) => setTimeout(r, 5));
+    await control.restartMode();
+    check("systemdAt 只在实际探测时更新（缓存命中不刷新）", typeof probedFirst === "string" && control.systemdProbedAt === probedFirst, `${probedFirst} -> ${control.systemdProbedAt}`);
+  }
   const result = await control.scheduleRestart({ confirm: "restart", resume: true, resumeSessions: ["s-live-1"], resumePrompts: { "s-live-1": "只继续这个" } });
   check("scheduleRestart 回显 selectedSessions 计数 + 白名单", result.selectedSessions === 1, JSON.stringify(result));
   const snap = readState(configDir, STATE_FILES.interrupted);
@@ -979,6 +987,8 @@ async function opsPanelTests() {
       ["POST /v1/sessions/:id/inactive", "POST", "/v1/sessions/does-not-matter/inactive", { inactive: true }],
       ["DELETE /v1/sessions/:id", "DELETE", "/v1/sessions/does-not-matter", {}],
       ["POST /v1/settings {maxLive}", "POST", "/v1/settings", { maxLive: 5 }],
+      // 复核 P1-1：工作区级批量停止 + 持久偏好写入，与上述三例同属 admin/运维写，统一入 operator 门。
+      ["POST /v1/workspaces/inactive", "POST", "/v1/workspaces/inactive", { path: "/tmp/ops-q7-ws", inactive: false }],
     ];
     for (const [name, method, apiPath, body] of q7Cases) {
       const unauth = await call(method, apiPath, { headers: cookieHeaders, body });
@@ -996,11 +1006,15 @@ async function opsPanelTests() {
     check("Q7：已授权 operator cookie POST inactive 通过 operator 门（未知会话 ⇒ 404 session_not_found，不是 403）", opInactive.status === 404 && opInactive.body?.error?.code === "session_not_found", `${opInactive.status} ${JSON.stringify(opInactive.body)}`);
     const opDelete = await call("DELETE", "/v1/sessions/does-not-matter", { headers: cookieHeaders, body: {} });
     check("Q7：已授权 operator cookie DELETE /v1/sessions/:id 通过 operator 门（未知 ⇒ 200 stopped:false）", opDelete.status === 200 && opDelete.body?.stopped === false, `${opDelete.status} ${JSON.stringify(opDelete.body)}`);
+    const opWsInactive = await call("POST", "/v1/workspaces/inactive", { headers: cookieHeaders, body: { path: "/tmp/ops-q7-ws", inactive: false } });
+    check("Q7：已授权 operator cookie POST /v1/workspaces/inactive ⇒ 200（通过 operator 门）", opWsInactive.status === 200 && opWsInactive.body?.ok === true && opWsInactive.body?.inactive === false, `${opWsInactive.status} ${JSON.stringify(opWsInactive.body)}`);
     // 撤销后回到未授权（写 403 / 读 /v1/admin/* 403）
     writeOps({ version: 1, readOnlyAdmin: false, clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } } });
     const revokedWrite = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 5 } });
     const revokedRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
     check("撤销（revokedAt）后立即失效：写 403 operator_required、读 /v1/admin/status 403", revokedWrite.status === 403 && revokedWrite.body?.error?.code === "operator_required" && revokedRead.status === 403, `${revokedWrite.status}/${revokedRead.status}`);
+    const revokedWsInactive = await call("POST", "/v1/workspaces/inactive", { headers: cookieHeaders, body: { path: "/tmp/ops-q7-ws", inactive: false } });
+    check("撤销（revokedAt）后 POST /v1/workspaces/inactive 也立即 403 operator_required", revokedWsInactive.status === 403 && revokedWsInactive.body?.error?.code === "operator_required", `${revokedWsInactive.status} ${JSON.stringify(revokedWsInactive.body)}`);
     await call("POST", "/v1/settings", { headers: bearer, body: { maxLive: null } });
 
     // --- 诊断：不含 token/设备哈希；operator 才拿 logTail/paths ---
@@ -1024,6 +1038,18 @@ async function opsPanelTests() {
     check("POST /v1/doctor：第 6 次（每身份 5 次/分）⇒ 429 rate_limited", lastDoc.status === 429 && lastDoc.body?.error?.code === "rate_limited", `${lastDoc.status} ${JSON.stringify(lastDoc.body)}`);
     const diagCached = await call("GET", "/v1/admin/diagnostics", { headers: bearer });
     check("diagnostics 返回最近一次 doctor 的缓存结果（不重跑）", diagCached.status === 200 && diagCached.body?.doctor && typeof diagCached.body.doctor.at === "string" && diagCached.body.doctor.pi && diagCached.body.doctor.models, JSON.stringify(diagCached.body?.doctor ?? null));
+    // 复核 P2-1：非 operator 的 redacted 诊断不得借 doctor 缓存泄露主机路径。
+    writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
+    const diagViewer = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    const viewerDoctor = diagViewer.body?.doctor;
+    const viewerDoctorText = JSON.stringify(viewerDoctor ?? null);
+    check(
+      "Q6 只读 redacted 诊断：doctor 缓存不含主机路径（无 sessionsDir.path / pi.sessionFile）",
+      diagViewer.status === 200 && diagViewer.body?.redacted === true && viewerDoctor && typeof viewerDoctor.at === "string" &&
+        !Object.hasOwn(viewerDoctor.sessionsDir ?? {}, "path") && !Object.hasOwn(viewerDoctor.pi ?? {}, "sessionFile") &&
+        !viewerDoctorText.includes(tmp),
+      viewerDoctorText.slice(0, 240),
+    );
   } finally {
     rmOps();
     await hub.close().catch(() => {});

@@ -269,6 +269,12 @@ check(
   Boolean(s1Row) && s1Row.cwd === "/w/proj" && s1Row.live === true && typeof s1Row.inactive === "boolean" && ["active", "parked", "inactive"].includes(s1Row.liveness),
   JSON.stringify(s1Row ?? null),
 );
+// 复核 P2-3：SSE 快照行形状必须与契约 events.fields 一致（不静默吐出未声明字段；SessionView 权威字段只进 /v1/sessions 与 admin/status）。
+check(
+  "live_sessions 快照行不含契约未声明字段（presence/owner/revivable/handedOffTo）",
+  Boolean(s1Row) && !("presence" in s1Row) && !("owner" in s1Row) && !("revivable" in s1Row) && !("handedOffTo" in s1Row) && !("work" in s1Row),
+  JSON.stringify(s1Row ?? null),
+);
 
 // ③ 触发 registry status running：只连全局流也必须收到 session_live delta
 s1.state.status = "running";

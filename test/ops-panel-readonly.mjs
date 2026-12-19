@@ -89,6 +89,13 @@ try {
       writeDenied.status === 403 && writeDenied.body?.error?.code === "operator_required" && maxLiveDenied.status === 403 && maxLiveDenied.body?.error?.code === "operator_required",
       `${writeDenied.status}/${maxLiveDenied.status}`,
     );
+    // 复核 P1-1：工作区不活跃写端点（批量停会话 + 持久偏好）与 Q7 同门；不能绕过。
+    const wsInactiveDenied = await call("POST", "/v1/workspaces/inactive", { headers: cookieHeaders, body: { path: "/tmp/ops-panel-ws", inactive: true } });
+    check(
+      "Q7/P1-1：未授权 cookie 写 POST /v1/workspaces/inactive ⇒ 403 operator_required（不得停止会话/写盘）",
+      wsInactiveDenied.status === 403 && wsInactiveDenied.body?.error?.code === "operator_required",
+      `${wsInactiveDenied.status} ${JSON.stringify(wsInactiveDenied.body)}`,
+    );
     const text = JSON.stringify({ status: opened.body, diag: openedDiag.body });
     check("只读响应不泄露主令牌（正文不含 hub.token）", !text.includes(hub.token), "token leak check");
   } finally {
@@ -129,7 +136,21 @@ try {
     "只读面板不做写操作（无 method: \"POST\"/DELETE；不调用写路由）",
     !/method:\s*["'](POST|DELETE|PUT|PATCH)["']/.test(opsCode) && !/settings-set|session-inactive|session-delete|admin-restart|admin-update/.test(opsCode),
   );
-  const requiredKeys = ["ops.title", "ops.open", "ops.overview", "ops.counts", "ops.sessions", "ops.diagnostics", "ops.needAuth", "ops.needUpgrade", "ops.diagRedacted", "ops.diagLogTail", "error.operator_required"];
+  // 复核 P1-2：Q7 落地后既有写控件（maxLive / 回收槽位 / 工作区不活跃）在未授权时置灰 + 授权引导。
+  const dialogs = fs.readFileSync(path.join(WEB_ROOT, "dialogs.js"), "utf8");
+  check(
+    "P1-2 设置面：maxLive 表单带授权引导节点（#settings-maxlive-op-hint，非 btn 入口）",
+    /id="settings-maxlive-op-hint"/.test(html) && /applyMaxLiveOperatorGate\(\)/.test(panels) && /settings-maxlive-op-hint/.test(panels) && /probeOpsOperator\(\)/.test(panels),
+  );
+  check(
+    "P1-2 能力探测：ops-panel.js 通过 admin-diagnostics 探 operator（operator:true）/ 403 判非 operator；未授权时置灰不误伤旧 hub",
+    /probeOpsOperator/.test(opsSrc) && /endpointPath\("admin-diagnostics"\)/.test(opsSrc) && /err\?\.status === 403 \? false : null/.test(opsSrc),
+  );
+  check(
+    "P1-2 回收槽位/工作区不活跃：未授权（opsIsOperatorKnown()===false）时置灰 + 授权提示文案（dialogs/panels）",
+    /reclaim\.disabled = true/.test(panels) && /liveMenuReclaimNeedOperator/.test(panels) && /applyGroupInactiveOperatorGate/.test(dialogs) && /markInactiveNeedOperator/.test(dialogs) && /error\.operator_required/.test(dialogs) && /reclaimNeedOperator/.test(dialogs),
+  );
+  const requiredKeys = ["ops.title", "ops.open", "ops.overview", "ops.counts", "ops.sessions", "ops.diagnostics", "ops.needAuth", "ops.needUpgrade", "ops.diagRedacted", "ops.diagLogTail", "error.operator_required", "settings.operatorRequiredHint", "settings.liveMenuReclaimNeedOperator", "sessionMenu.reclaimNeedOperator", "workspaces.markInactiveNeedOperator"];
   check(
     "i18n zh/en 双表都有 ops.* 与 error.operator_required 键",
     requiredKeys.every((k) => zh.includes(`"${k}"`) && en.includes(`"${k}"`)),
@@ -167,7 +188,9 @@ try {
       const h = await bootHub(create);
       try {
         const res = await h.call("POST", "/v1/settings", { headers: h.cookieHeaders, body: { maxLive: 3 } });
-        return { red: res.status !== 403 && res.body?.error?.code !== "operator_required", detail: `未授权 cookie POST /v1/settings ⇒ ${res.status}` };
+        const resWs = await h.call("POST", "/v1/workspaces/inactive", { headers: h.cookieHeaders, body: { path: "/tmp/ops-mut-ws", inactive: true } });
+        const leaked = (r) => r.status !== 403 && r.body?.error?.code !== "operator_required";
+        return { red: leaked(res) || leaked(resWs), detail: `未授权 cookie POST /v1/settings ⇒ ${res.status}；POST /v1/workspaces/inactive ⇒ ${resWs.status}` };
       } finally {
         await h.hub.close().catch(() => {});
       }

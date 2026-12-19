@@ -681,8 +681,27 @@ export class AdminControl {
     /** 注入诊断只读字段（server 有 autoStatusImpl/registry；测试缺省为 null）。 */
     this.autoStatusProvider = null;
     this.unknownEventsProvider = null;
-    /** systemd 归属探测时刻（service.systemdAt 的新鲜度提示）。 */
+    /** systemd 归属探测时刻（service.systemdAt 的新鲜度提示）：只在实际探测时更新（复核 P2-2）。 */
     this.systemdProbedAt = null;
+  }
+
+  /** 只读（非 operator）诊断里的 doctor 缓存脱敏（复核 P2-1）：剥掉会话目录/会话文件等主机路径。 */
+  redactedDoctor() {
+    const doctor = this.lastDoctor;
+    if (!doctor || typeof doctor !== "object") return doctor ?? null;
+    const stripPaths = (row) => {
+      if (!row || typeof row !== "object") return row;
+      const { path: _path, sessionFile: _sessionFile, ...rest } = row;
+      // 错误字符串可能带绝对路径：脱敏时只留占位说明（排障细节限 operator）。
+      if (typeof rest.error === "string") rest.error = "redacted";
+      return rest;
+    };
+    return {
+      ...doctor,
+      sessionsDir: stripPaths(doctor.sessionsDir),
+      pi: stripPaths(doctor.pi),
+      models: stripPaths(doctor.models),
+    };
   }
 
   /** `GET /v1/admin/diagnostics`（只读；`operator=false` 时剥离 logTail/paths/配置文件路径，DESIGN §3.2.2 + Q6）。 */
@@ -708,7 +727,7 @@ export class AdminControl {
         ? { configDir: this.configDir, sessionsDir: SESSIONS_DIR, agentDir: AGENT_DIR, logFile }
         : null,
       logTail: isOperator ? readLogTailBytes(logFile, bytes) : null,
-      doctor: this.lastDoctor,
+      doctor: isOperator ? this.lastDoctor : this.redactedDoctor(),
       systemd: service.systemd,
       systemdAt: service.systemdAt,
       autoStatus: this.autoStatusProvider ? this.autoStatusProvider() : null,
@@ -889,8 +908,9 @@ export class AdminControl {
           runner: this.runner,
         });
       }
+      // 复核 P2-2：`systemdAt` 是「真探测时刻」的新鲜度字段，缓存命中不刷新它。
+      this.systemdProbedAt = new Date().toISOString();
     }
-    this.systemdProbedAt = new Date().toISOString();
     return restartModeOf(this.env, this.systemdOwnership);
   }
 

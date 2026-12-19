@@ -96,7 +96,7 @@ import {
   runNativeCommand,
 } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
-import { deriveSessionState, sessionStateFields } from "./session-state.mjs";
+import { deriveSessionState } from "./session-state.mjs";
 import { isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
@@ -2050,8 +2050,9 @@ export function createHubServer({
       liveness: state.liveness,
       updatedAt: snap.lastActivity ?? null,
       inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,
-      // 只增（session-ops-panel-r1 Phase 1）：SessionView 权威字段（旧字段逐字段保留）。
-      ...sessionStateFields(state, { includeLiveness: false }),
+      // 注意：`live_sessions` 帧行形状由契约 events.fields 冻结（复核 P2-3）。SessionView 权威字段
+      //（presence/work/owner/revivable…）只进 `/v1/sessions` 行与 `/v1/admin/status.liveSessions`；
+      // 若要扩到 SSE 快照/增量，须先在 endpoints.json + fixture + PROTOCOL.md 声明（Phase 2）。
     };
   };
   const liveRowsSnapshot = () => {
@@ -2943,7 +2944,10 @@ export function createHubServer({
       // inactive:true ⇒ 归一化后写标记（markedAt=now，重复标记幂等更新），并停掉该工作区**全部 live 会话**
       //（与 DELETE /v1/sessions/:id 不带 delete=1 同一路径：只 stop 不删文件、不广播 session_deleted）；
       // inactive:false ⇒ 删除标记（幂等）。单条 stop 失败不让整单 500，计入 `failed`。
+      // Q7 方案 A（统一门，复核 P1-1）：这是会话级批量停止 + 持久偏好写入，与 `POST /v1/sessions/:id/inactive`
+      // 同类写法，写路径统一归 operator（未授权 cookie → 403 operator_required；CSRF 仍由 authenticate 强制）。
       if (method === "POST" && url.pathname === "/v1/workspaces/inactive") {
+        requireOperator(req, auth);
         const rawBody = await readJsonBody(req);
         const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
         const rawPath = body.path;
