@@ -152,6 +152,18 @@ import {
   state as stateMod,
 } from "../../pi-hub-web/state.js";
 import {
+  applyQueueSnapshot,
+  dragPlan,
+  movePlan,
+  queueItemsOf,
+  queueMoveRequestBody,
+  queueSupportsReorder,
+  reconcileQueuedAttachments,
+  sourceBadgeOf,
+  toggleKindPlan,
+  toggleKindTarget,
+} from "../../pi-hub-web/model-queue.js";
+import {
   WORKSPACE_PAGE_SIZE,
   WORKSPACE_TIER_DORMANT_30D,
   WORKSPACE_TIER_DORMANT_7D,
@@ -2978,6 +2990,347 @@ if (SELFTEST) {
       );
     } finally {
       fs.rmSync(dir3, { recursive: true, force: true });
+    }
+  }
+}
+
+
+// ---------- queue-reorder-r1 Stage 2：改序/切 kind/来源/快照合并/附件按 id 对账纯函数 ----------
+function queueReorderModelChecks(mod, sink) {
+  const report = (name, ok, detail = "") => sink(name, ok, detail);
+  const mkItems = (steering, followUp) => [
+    ...steering.map((text, index) => ({
+      id: text.id,
+      kind: "steering",
+      index,
+      text: text.text,
+      source: text.source ?? "user",
+      sourceTag: text.sourceTag ?? null,
+      locked: false,
+    })),
+    ...followUp.map((text, index) => ({
+      id: text.id,
+      kind: "followUp",
+      index,
+      text: text.text,
+      source: text.source ?? "user",
+      sourceTag: text.sourceTag ?? null,
+      locked: false,
+    })),
+  ];
+  const frame = {
+    steering: ["A", "B", "C"],
+    followUp: ["X"],
+    version: 7,
+    items: mkItems(
+      [
+        { id: "q1", text: "A" },
+        { id: "q2", text: "B", source: "system", sourceTag: { source: "auto", kind: "timer" } },
+        { id: "q3", text: "C", source: "unknown" },
+      ],
+      [{ id: "q4", text: "X" }],
+    ),
+  };
+  const rows = mod.queueItemsOf(frame);
+  report(
+    "QR queueItemsOf：带 items 的帧按 steering 在前 followUp 在后 + kind 内下标 + 来源字段",
+    rows.length === 4
+      && rows.map((r) => `${r.id}:${r.kind}:${r.index}`).join(",") === "q1:steering:0,q2:steering:1,q3:steering:2,q4:followUp:0"
+      && rows[1].source === "system" && rows[1].sourceTag?.source === "auto" && rows[1].sourceTag?.kind === "timer"
+      && rows[2].source === "unknown" && rows.every((r) => r.legacy === false && r.locked === false),
+    JSON.stringify(rows.map((r) => [r.id, r.kind, r.index, r.source])),
+  );
+  report("QR queueSupportsReorder：带 items+id 为 true", mod.queueSupportsReorder(frame) === true);
+  const legacyRows = mod.queueItemsOf({ steering: ["L1"], followUp: ["L2"] });
+  report(
+    "QR 旧帧降级：无 items 合成 legacy 行（id null / legacy true）且不支持新控件",
+    legacyRows.length === 2
+      && legacyRows.every((r) => r.legacy === true && r.id === null)
+      && legacyRows.map((r) => r.text).join(",") === "L1,L2"
+      && mod.queueSupportsReorder({ steering: ["L1"], followUp: ["L2"] }) === false
+      && mod.queueItemsOf({}).length === 0
+      && mod.queueItemsOf(null).length === 0,
+    JSON.stringify(legacyRows),
+  );
+  // ---- 同 kind 改序 ----
+  const up = mod.movePlan(rows, "q2", "steering", 0);
+  report(
+    "QR movePlan 同 kind 上移：splice 语义其余项相对顺序不变",
+    Boolean(up) && up.to.kind === "steering" && up.to.index === 0 && up.noop === false
+      && up.next.map((r) => r.id).join(",") === "q2,q1,q3,q4"
+      && up.next.map((r) => r.index).join(",") === "0,1,2,0",
+    JSON.stringify(up),
+  );
+  const self = mod.movePlan(rows, "q1", "steering", 0);
+  report("QR movePlan 同 kind 原位：noop=true", Boolean(self) && self.noop === true, JSON.stringify(self));
+  const tail = mod.movePlan(rows, "q1", "steering", 3);
+  report(
+    "QR movePlan 同 kind：to.index === 删除前长度 规范化为末尾（len-1）",
+    Boolean(tail) && tail.to.index === 2 && tail.noop === false && tail.next.map((r) => r.id).join(",") === "q2,q3,q1,q4",
+    JSON.stringify(tail),
+  );
+  report(
+    "QR movePlan 越界/缺下标/未知 id → null",
+    mod.movePlan(rows, "q1", "steering", 4) === null
+      && mod.movePlan(rows, "q1", "steering", -1) === null
+      && mod.movePlan(rows, "q1", "steering", undefined) === null
+      && mod.movePlan(rows, "nope", "steering", 0) === null
+      && mod.movePlan(rows, "q1", "bogus", 0) === null,
+  );
+  // ---- 切 kind 钳制（保持原相对位置，不是追加到目标组末尾）----
+  const toQueue = mod.toggleKindPlan(rows, "q1");
+  report(
+    "QR toggleKindPlan：A(steering 0)→排队 钳制 min(0,1)=0（不沉底）+ omitIndex=true",
+    Boolean(toQueue) && toQueue.omitIndex === true && toQueue.to.kind === "followUp" && toQueue.to.index === 0
+      && toQueue.next.filter((r) => r.kind === "followUp").map((r) => r.id).join(",") === "q1,q4"
+      && toQueue.next.find((r) => r.id === "q1").index === 0,
+    JSON.stringify(toQueue),
+  );
+  const toSteer = mod.toggleKindPlan(rows, "q4");
+  report(
+    "QR toggleKindPlan：X(followUp 0)→插队 钳制 min(0,3)=0 → [X,A,B,C]",
+    Boolean(toSteer) && toSteer.to.kind === "steering" && toSteer.to.index === 0
+      && toSteer.next.filter((r) => r.kind === "steering").map((r) => r.id).join(",") === "q4,q1,q2,q3",
+    JSON.stringify(toSteer),
+  );
+  const wide = {
+    steering: ["A", "B", "C"],
+    followUp: ["X", "Y", "Z", "W", "Q", "R"],
+    version: 1,
+    items: mkItems(
+      [{ id: "a", text: "A" }, { id: "b", text: "B" }, { id: "c", text: "C" }],
+      [{ id: "x", text: "X" }, { id: "y", text: "Y" }, { id: "z", text: "Z" }, { id: "w", text: "W" }, { id: "qq", text: "Q" }, { id: "r", text: "R" }],
+    ),
+  };
+  const wideRows = mod.queueItemsOf(wide);
+  const zPlan = mod.toggleKindPlan(wideRows, "z");
+  const rPlan = mod.toggleKindPlan(wideRows, "r");
+  report(
+    "QR toggleKindTarget 钳制：followUp[2] Z→插队 得 [A,B,Z,C]；followUp[5] R→插队 钳制到末尾 [A,B,C,R]",
+    mod.toggleKindTarget(wideRows.find((r) => r.id === "z"), wideRows).index === 2
+      && zPlan?.next.filter((r) => r.kind === "steering").map((r) => r.text).join(",") === "A,B,Z,C"
+      && mod.toggleKindTarget(wideRows.find((r) => r.id === "r"), wideRows).index === 3
+      && rPlan?.next.filter((r) => r.kind === "steering").map((r) => r.text).join(",") === "A,B,C,R",
+    JSON.stringify({ z: zPlan?.to, r: rPlan?.to }),
+  );
+  report("QR toggleKindPlan 未知 id → null", mod.toggleKindPlan(rows, "nope") === null);
+  // ---- 来源徽标 ----
+  report(
+    "QR sourceBadgeOf：system 带 sourceTag（auto:timer）/ unknown 外部 / user 无徽标 / legacy 不显示",
+    String(mod.sourceBadgeOf(rows[1]) ?? "").includes("auto:timer")
+      && mod.sourceBadgeOf(rows[2]) === "外部"
+      && mod.sourceBadgeOf(rows[0]) === null
+      && mod.sourceBadgeOf(legacyRows[0]) === null,
+    JSON.stringify([mod.sourceBadgeOf(rows[1]), mod.sourceBadgeOf(rows[2]), mod.sourceBadgeOf(rows[0])]),
+  );
+  // ---- 附件按 id 对账/重排 ----
+  const imgA = { type: "image", mimeType: "image/png", data: "AAA" };
+  const imgB = { type: "image", mimeType: "image/png", data: "BBB" };
+  const bound = mod.reconcileQueuedAttachments(
+    [
+      { text: "A", images: [imgA], docs: [] },
+      { text: "B", images: [imgB], docs: [] },
+    ],
+    rows,
+  );
+  report(
+    "QR 附件对账：无 id 记录按文本 FIFO 认领当前行并回写 id",
+    bound.length === 2 && bound.map((r) => r.id).join(",") === "q1,q2" && bound[1].images[0].data === "BBB",
+    JSON.stringify(bound.map((r) => r.id)),
+  );
+  const movedRows = mod.queueItemsOf({
+    steering: ["B", "C"],
+    followUp: ["A", "X"],
+    version: 8,
+    items: mkItems([{ id: "q2", text: "B" }, { id: "q3", text: "C" }], [{ id: "q1", text: "A" }, { id: "q4", text: "X" }]),
+  });
+  const reordered = mod.reconcileQueuedAttachments(bound, movedRows);
+  report(
+    "QR 附件按 id 重排：切 kind 后附件跟着项走（q2 在 q1 前，图片不串台）",
+    reordered.length === 2 && reordered.map((r) => r.id).join(",") === "q2,q1"
+      && reordered[0].images[0].data === "BBB" && reordered[1].images[0].data === "AAA",
+    JSON.stringify(reordered.map((r) => [r.id, r.images?.[0]?.data])),
+  );
+  const gone = mod.reconcileQueuedAttachments(bound, movedRows.filter((r) => r.id !== "q2"));
+  report(
+    "QR 附件对账：项真正消失才丢登记（剩 A 一条）",
+    gone.length === 1 && gone[0].id === "q1" && gone[0].images[0].data === "AAA",
+    JSON.stringify(gone.map((r) => r.id)),
+  );
+  const dupRows = [
+    { id: "d1", kind: "steering", index: 0, text: "同文", legacy: false },
+    { id: "d2", kind: "steering", index: 1, text: "同文", legacy: false },
+  ];
+  const dupBound = mod.reconcileQueuedAttachments(
+    [{ text: "同文", images: [imgA], docs: [] }, { text: "同文", images: [imgB], docs: [] }],
+    dupRows,
+  );
+  report(
+    "QR 附件对账：重复文本按 FIFO 绑定 id（d1→A, d2→B）",
+    dupBound.length === 2 && dupBound[0].id === "d1" && dupBound[0].images[0].data === "AAA"
+      && dupBound[1].id === "d2" && dupBound[1].images[0].data === "BBB",
+    JSON.stringify(dupBound.map((r) => [r.id, r.images?.[0]?.data])),
+  );
+  const rebound = mod.reconcileQueuedAttachments(
+    [{ id: "old-id", text: "A", images: [imgA], docs: [] }],
+    [{ id: "new-id", kind: "steering", index: 0, text: "A", legacy: false }],
+  );
+  report(
+    "QR 附件对账：id 重建（重启后）按文本回绑新 id 不丢附件",
+    rebound.length === 1 && rebound[0].id === "new-id" && rebound[0].images[0].data === "AAA",
+    JSON.stringify(rebound),
+  );
+  // ---- applyQueueSnapshot：version 合并 + 附件重排 ----
+  const base = mod.applyQueueSnapshot(null, frame).queue;
+  report(
+    "QR applyQueueSnapshot：新帧落 items/version/steering/followUp",
+    base.version === 7 && base.items?.length === 4 && base.steering.join(",") === "A,B,C",
+    JSON.stringify(base),
+  );
+  const stale = mod.applyQueueSnapshot(base, {
+    steering: ["A"],
+    followUp: [],
+    version: 6,
+    items: mkItems([{ id: "q1", text: "A" }], []),
+  });
+  report("QR version 更旧帧丢弃（stale=true 保持当前快照）", stale.stale === true && stale.queue === base && stale.queue.version === 7);
+  const newer = mod.applyQueueSnapshot(base, { ...frame, version: 8, steering: ["B", "A", "C"] });
+  report("QR version 更新帧覆盖（version=8）", newer.stale === false && newer.queue.version === 8 && newer.queue.steering.join(",") === "B,A,C");
+  const sameInFlight = mod.applyQueueSnapshot(base, { ...frame, steering: [], followUp: [], items: [] }, { inFlight: true });
+  report(
+    "QR in-flight 期间同/旧 version 帧不闪回（inFlight=true 丢弃）",
+    sameInFlight.stale === true && sameInFlight.queue === base,
+  );
+  const sameIdle = mod.applyQueueSnapshot(base, { ...frame, steering: [], followUp: [], items: [], version: 7 });
+  report("QR 非 in-flight 同 version 帧照常应用", sameIdle.stale === false && sameIdle.queue.items.length === 0);
+  const legacySnapshot = mod.applyQueueSnapshot(base, { steering: ["L1"], followUp: [] });
+  report(
+    "QR 旧服务端帧（无 items）合并：items=null（UI 隐藏新控件）",
+    legacySnapshot.stale === false && legacySnapshot.queue.items === null && legacySnapshot.queue.steering.join(",") === "L1",
+    JSON.stringify(legacySnapshot.queue),
+  );
+  const map = new Map([["sess-x", [{ text: "A", images: [imgA], docs: [] }, { text: "B", images: [imgB], docs: [] }]]]);
+  const withAttach = mod.applyQueueSnapshot(base, {
+    steering: ["B", "C"],
+    followUp: ["A", "X"],
+    version: 8,
+    items: mkItems([{ id: "q2", text: "B" }, { id: "q3", text: "C" }], [{ id: "q1", text: "A" }, { id: "q4", text: "X" }]),
+  }, { sessionId: "sess-x", queuedAttachments: map });
+  report(
+    "QR applyQueueSnapshot 附件按 id 重排（Map 里顺序 = 新 items 顺序）",
+    withAttach.stale === false
+      && map.get("sess-x").map((r) => r.id).join(",") === "q2,q1"
+      && map.get("sess-x")[0].images[0].data === "BBB",
+    JSON.stringify(map.get("sess-x")?.map((r) => r.id)),
+  );
+  // ---- 请求体：切 kind 省略 to.index ----
+  const moveBody = mod.queueMoveRequestBody(mod.movePlan(rows, "q2", "steering", 0), 7, "op-1");
+  const toggleBody = mod.queueMoveRequestBody(mod.toggleKindPlan(rows, "q1"), 7, "op-2");
+  report(
+    "QR queueMoveRequestBody：同 kind 带 to.index；切 kind 省略 to.index；带 expectedVersion/opId",
+    moveBody?.to?.kind === "steering" && moveBody.to.index === 0 && moveBody.expectedVersion === 7 && moveBody.opId === "op-1"
+      && toggleBody?.to?.kind === "followUp" && !("index" in toggleBody.to) && toggleBody.expectedVersion === 7 && toggleBody.opId === "op-2",
+    JSON.stringify({ moveBody, toggleBody }),
+  );
+  report(
+    "QR queueMoveRequestBody：无 version 不带 expectedVersion",
+    !("expectedVersion" in (mod.queueMoveRequestBody(mod.movePlan(rows, "q2", "steering", 0), undefined, "") ?? {})),
+  );
+  // ---- 跨组拖动 stub ----
+  report(
+    "QR dragPlan：跨组分支第一阶段不接线（返回 null 不产生 move 请求）；组内走 movePlan",
+    mod.dragPlan(rows, "q1", "followUp", 0) === null
+      && mod.dragPlan(rows, "q2", "steering", 0)?.next?.map((r) => r.id).join(",") === "q2,q1,q3,q4",
+    JSON.stringify(mod.dragPlan(rows, "q1", "followUp", 0)),
+  );
+}
+
+queueReorderModelChecks(
+  {
+    queueItemsOf,
+    queueSupportsReorder,
+    movePlan,
+    toggleKindTarget,
+    toggleKindPlan,
+    sourceBadgeOf,
+    reconcileQueuedAttachments,
+    applyQueueSnapshot,
+    queueMoveRequestBody,
+    dragPlan,
+  },
+  check,
+);
+
+// 阴性控制（`--selftest`）：5 类坏实现必红。
+if (SELFTEST) {
+  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
+  const makeImpl = (mod) => ({
+    queueItemsOf: mod.queueItemsOf,
+    queueSupportsReorder: mod.queueSupportsReorder,
+    movePlan: mod.movePlan,
+    toggleKindTarget: mod.toggleKindTarget,
+    toggleKindPlan: mod.toggleKindPlan,
+    sourceBadgeOf: mod.sourceBadgeOf,
+    reconcileQueuedAttachments: mod.reconcileQueuedAttachments,
+    applyQueueSnapshot: mod.applyQueueSnapshot,
+    queueMoveRequestBody: mod.queueMoveRequestBody,
+    dragPlan: mod.dragPlan,
+  });
+  const controls = [
+    {
+      label: "toggleKindTarget 回退成追加到目标组末尾（不钳制）",
+      find: "return { kind, index: Math.min(fromIndex, targetLen) };",
+      replace: "return { kind, index: targetLen };",
+      hit: "toggleKindPlan：A(steering 0)→排队",
+    },
+    {
+      label: "applyQueueSnapshot 去掉更旧 version 丢弃",
+      find: "if (frameVersion < prevVersion) return { queue: prev, stale: true };",
+      replace: "/* 阴性控制：不判 version */",
+      hit: "version 更旧帧丢弃",
+    },
+    {
+      label: "附件对账忽略 id（无法按 id 重排）",
+      find: "const row = byId.get(record.id);",
+      replace: "const row = null;",
+      hit: "附件按 id 重排",
+    },
+    {
+      label: "旧帧无 items 不降级（legacy 标记丢失）",
+      find: "legacy: true,",
+      replace: "legacy: false,",
+      hit: "旧帧降级",
+    },
+    {
+      label: "跨组拖动 stub 放开（跨组产生 move 请求）",
+      find: "if (toKind !== item.kind) return null; // 第一阶段不接线",
+      replace: "/* 阴性控制：放开跨组 */ //",
+      hit: "dragPlan",
+    },
+  ];
+  for (const control of controls) {
+    if (!source.includes(control.find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 ${control.label}（源码形状变了？）`);
+      continue;
+    }
+    const dir4 = fs.mkdtempSync(path.join(os.tmpdir(), "qr-model-"));
+    try {
+      stageEndpointDeps(dir4);
+      const file = path.join(dir4, "model-queue.bad.mjs");
+      fs.writeFileSync(file, source.replace(control.find, control.replace));
+      const mod = await import(pathToFileURL(file).href);
+      const red = [];
+      queueReorderModelChecks(makeImpl(mod), (name, ok) => {
+        if (!ok) red.push(name);
+      });
+      const ok = red.some((name) => name.includes(control.hit));
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+      );
+    } finally {
+      fs.rmSync(dir4, { recursive: true, force: true });
     }
   }
 }

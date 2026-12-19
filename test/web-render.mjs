@@ -4475,6 +4475,269 @@ function wgRenderChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 场景 QR（queue-reorder-r1 Stage 2：排队条改序/切 kind/来源/警告/409 回滚）
+// 走生产 `app.handleEvent({type:"queue"})` → state.js#applyQueueFrame/renderQueueBar + 假 api 假 SSE：
+// 新帧分组/徽标/↑↓ 禁用 → 旧形状帧无新控件 → 警告闸门（取消不发请求）→ 乐观重排 + in-flight 中间帧不闪空
+// → 409 error.data.current 回滚+toast → 切 kind 省略 to.index 且落点钳制非末尾 + 附件按 id 重排
+// → 500 回滚 → 409 无 data 回退 GET /queue。
+const SCENARIO_QR_REORDER = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const app = await import(modUrl("app.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const calls = [];
+    const toasts = [];
+    let defer = null;
+    let deferredResolve = null;
+    let nextReply = null;
+    const mkItems = (steering, followUp) => [
+      ...steering.map((it, index) => ({ id: it.id, kind: "steering", index, text: it.text, source: it.source || "user", sourceTag: it.sourceTag || null, locked: false })),
+      ...followUp.map((it, index) => ({ id: it.id, kind: "followUp", index, text: it.text, source: it.source || "user", sourceTag: it.sourceTag || null, locked: false })),
+    ];
+    const frame = (version, steering, followUp) => ({
+      steering: steering.map((it) => it.text),
+      followUp: followUp.map((it) => it.text),
+      version,
+      items: mkItems(steering, followUp),
+    });
+    const S = (id, text, extra) => Object.assign({ id, text }, extra || {});
+    const initSteering = [S("q1", "A"), S("q2", "B", { source: "system", sourceTag: { source: "auto", kind: "timer" } }), S("q3", "C", { source: "unknown" })];
+    const initFollow = [S("q4", "X")];
+    const conflictCurrent = frame(9, [S("q1", "A"), S("q3", "C"), S("q2", "B")], [S("q4", "X")]);
+    stateMod.linkQueue({
+      api: async (url, opts = {}) => {
+        calls.push({ url, method: opts.method, body: opts.body });
+        if (url.endsWith("/queue/move")) {
+          if (defer) {
+            const d = defer;
+            defer = null;
+            await d.promise;
+            if (d.error) throw d.error;
+            return d.reply;
+          }
+          if (nextReply && nextReply.error) { const e = nextReply.error; nextReply = null; throw e; }
+          const reply = nextReply && nextReply.reply;
+          nextReply = null;
+          return reply;
+        }
+        if (url.endsWith("/queue")) {
+          return Object.assign({ known: true }, frame(13, [S("q9", "Z")], []));
+        }
+        throw new Error("unexpected " + url);
+      },
+      toast: (msg) => toasts.push(msg),
+      setSubText: () => {},
+    });
+    const prevSession = stateMod.state.sessionId;
+    const prevWarn = localStorage.getItem("pihub.queueReorderWarned");
+    localStorage.removeItem("pihub.queueReorderWarned");
+    stateMod.state.sessionId = "sess-qr";
+    stateMod.state.items.length = 0;
+    stateMod.state.queuedAttachments.clear();
+    stateMod.state.queue = { steering: [], followUp: [] };
+    const bar = document.getElementById("queue-bar");
+    const rowsOf = () => [...bar.querySelectorAll(".queue-item")].map((el) => el.dataset.kind + ":" + el.dataset.index + ":" + el.dataset.id + ":" + el.querySelector(".queue-text").textContent);
+    const headsOf = () => [...bar.querySelectorAll(".queue-group-head")].map((el) => el.dataset.kind + "=" + el.textContent);
+    const rowEl = (id) => [...bar.querySelectorAll(".queue-item")].find((el) => el.dataset.id === id);
+    const btnOf = (id, cls) => rowEl(id) ? rowEl(id).querySelector(cls) : null;
+    const moveCalls = () => calls.filter((c) => c.url.endsWith("/queue/move"));
+
+    // ---- 1) 新帧：分组头/来源徽标/↑↓ 首尾禁用 ----
+    app.handleEvent(Object.assign({ type: "queue" }, frame(7, initSteering, initFollow)));
+    const initRows = rowsOf();
+    const initHeads = headsOf();
+    const badgeB = (btnOf("q2", ".queue-source") || {}).textContent || "";
+    const badgeC = (btnOf("q3", ".queue-source") || {}).textContent || "";
+    const badgeA = (btnOf("q1", ".queue-source") || {}).textContent || "-";
+    const upDisabledA = btnOf("q1", ".queue-move-up") ? btnOf("q1", ".queue-move-up").disabled : null;
+    const downDisabledC = btnOf("q3", ".queue-move-down") ? btnOf("q3", ".queue-move-down").disabled : null;
+    const upEnabledB = btnOf("q2", ".queue-move-up") ? btnOf("q2", ".queue-move-up").disabled === false : null;
+
+    // ---- 2) 旧形状帧（无 items）：不展示新控件 ----
+    app.handleEvent({ type: "queue", steering: ["L1"], followUp: ["L2"] });
+    const legacyRows = rowsOf();
+    const legacyNewControls = bar.querySelectorAll(".queue-move, .queue-kind-toggle, .queue-source, .queue-group-head").length;
+    app.handleEvent(Object.assign({ type: "queue" }, frame(8, initSteering, initFollow)));
+    stateMod.recordQueuedAttachments("sess-qr", { text: "A", images: [{ type: "image", mimeType: "image/png", data: "AAA" }], docs: [] });
+    stateMod.recordQueuedAttachments("sess-qr", { text: "B", images: [{ type: "image", mimeType: "image/png", data: "BBB" }], docs: [] });
+
+    // ---- 3) 警告闸门：取消不发请求不改顺序；确认（勾不再提示）后才乐观重排 ----
+    btnOf("q2", ".queue-move-up").click();
+    await wait(20);
+    const warnShown = Boolean(document.querySelector(".queue-warn"));
+    const callsAfterGate = moveCalls().length;
+    document.querySelector(".queue-warn-cancel").click();
+    await wait(20);
+    const warnAfterCancel = Boolean(document.querySelector(".queue-warn"));
+    const callsAfterCancel = moveCalls().length;
+    const rowsAfterCancel = rowsOf();
+    let resolveDefer = null;
+    defer = {
+      promise: new Promise((resolve) => { resolveDefer = resolve; }),
+      error: Object.assign(new Error("conflict"), { status: 409, code: "queue_conflict", data: { current: conflictCurrent } }),
+    };
+    const resolveFirstDefer = () => resolveDefer();
+    btnOf("q2", ".queue-move-up").click();
+    await wait(20);
+    document.querySelector(".queue-warn-box").checked = true;
+    document.querySelector(".queue-warn-ok").click();
+    await wait(20);
+    const warnKeyAfterOk = localStorage.getItem("pihub.queueReorderWarned");
+    const optimisticRows = rowsOf();
+    const optimisticHeads = headsOf();
+    const firstMoveBody = moveCalls()[0] ? moveCalls()[0].body : null;
+    // 中间帧（同 version 8 的空队列 / 旧顺序帧）：in-flight 期间不得闪空/闪回
+    app.handleEvent({ type: "queue", steering: [], followUp: [], version: 8, items: [] });
+    const rowsAfterEmptyMid = rowsOf();
+    app.handleEvent(Object.assign({ type: "queue" }, frame(8, initSteering, initFollow)));
+    const rowsAfterOldMid = rowsOf();
+    // 解析 409 queue_conflict：error.data.current 回滚/刷新 + toast
+    resolveFirstDefer();
+    await wait(60);
+    const rowsAfterConflict = rowsOf();
+    const versionAfterConflict = stateMod.state.queue.version;
+    const toastConflict = toasts[toasts.length - 1];
+    const attachAfterConflict = stateMod.queuedAttachmentSnapshot("sess-qr").map((r) => (r.id || "") + ":" + ((r.images && r.images[0] && r.images[0].data) || "-")).join(",");
+
+    // ---- 4) 切 kind：省略 to.index + 落点钳制非末尾（A → followUp[0]，不是末尾）+ 附件按 id 重排 ----
+    app.handleEvent(Object.assign({ type: "queue" }, frame(10, initSteering, initFollow)));
+    const toggleNext = frame(11, [S("q2", "B"), S("q3", "C")], [S("q1", "A"), S("q4", "X")]);
+    let resolveToggle = null;
+    defer = { promise: new Promise((resolve) => { resolveToggle = resolve; }), reply: toggleNext };
+    btnOf("q1", ".queue-kind-toggle").click();
+    await wait(20);
+    const toggleWarnShown = Boolean(document.querySelector(".queue-warn"));
+    const toggleOptimistic = rowsOf();
+    const toggleOptimisticHeads = headsOf();
+    resolveToggle();
+    await wait(60);
+    const toggleFinal = rowsOf();
+    const toggleFinalHeads = headsOf();
+    const toggleCall = moveCalls()[moveCalls().length - 1];
+    const toggleBody = toggleCall ? toggleCall.body : null;
+    const attachAfterToggle = stateMod.queuedAttachmentSnapshot("sess-qr").map((r) => (r.id || "") + ":" + ((r.images && r.images[0] && r.images[0].data) || "-")).join(",");
+
+    // ---- 5) 500 queue_rewrite_failed：回滚到操作前 + toast（不再弹警告） ----
+    nextReply = { error: Object.assign(new Error("boom"), { status: 500, code: "queue_rewrite_failed" }) };
+    const before500 = rowsOf();
+    btnOf("q2", ".queue-move-down").click();
+    await wait(60);
+    const after500 = rowsOf();
+    const toast500 = toasts[toasts.length - 1];
+    const call500 = moveCalls()[moveCalls().length - 1];
+    const warnAfterSuppressed = Boolean(document.querySelector(".queue-warn"));
+
+    // ---- 6) 409 无 error.data：回退 GET /queue 刷新 ----
+    nextReply = { error: Object.assign(new Error("conflict"), { status: 409, code: "queue_conflict", data: null }) };
+    btnOf("q2", ".queue-kind-toggle").click();
+    await wait(80);
+    const getCall = calls.find((c) => c.url.endsWith("/queue"));
+    const rowsAfterGet = rowsOf();
+
+    // 还原现场
+    stateMod.state.sessionId = prevSession;
+    localStorage.removeItem("pihub.queueReorderWarned");
+    if (prevWarn !== null) localStorage.setItem("pihub.queueReorderWarned", prevWarn);
+    stateMod.state.queuedAttachments.clear();
+    stateMod.state.queue = { steering: [], followUp: [] };
+    stateMod.clearQueue();
+    return {
+      __qr: "reorder",
+      initRows, initHeads, badgeB, badgeC, badgeA, upDisabledA, downDisabledC, upEnabledB,
+      legacyRows, legacyNewControls,
+      warnShown, callsAfterGate, warnAfterCancel, callsAfterCancel, rowsAfterCancel,
+      warnKeyAfterOk, optimisticRows, optimisticHeads, firstMoveBody,
+      rowsAfterEmptyMid, rowsAfterOldMid, rowsAfterConflict, versionAfterConflict, toastConflict, attachAfterConflict,
+      toggleWarnShown, toggleOptimistic, toggleOptimisticHeads, toggleFinal, toggleFinalHeads, toggleBody, attachAfterToggle,
+      before500, after500, toast500, call500, warnAfterSuppressed,
+      getUrl: getCall ? getCall.url : null, rowsAfterGet,
+      callCount: calls.length,
+    };
+  } catch (e) { return { __qr: "reorder", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 QR 判据（queue-reorder-r1 Stage 2）。 */
+function qrRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const q = (obs.steps ?? []).find((step) => step && step.__qr === "reorder") ?? null;
+  const err = (v) => (v?.thrown ? `页面求值异常：${v.thrown}` : "");
+  add(
+    "QR 初始新帧：分组头（插队/排队）+ 来源徽标（系统通知 auto:timer / 外部 / 用户无）+ ↑↓ 首尾禁用",
+    Array.isArray(q?.initRows) && q.initRows.join("|") === "steering:0:q1:A|steering:1:q2:B|steering:2:q3:C|followUp:0:q4:X"
+      && Array.isArray(q?.initHeads) && q.initHeads.join("|") === "steering=插队（3）|followUp=排队（1）"
+      && String(q?.badgeB ?? "").includes("auto:timer") && q?.badgeC === "外部" && q?.badgeA === "-"
+      && q?.upDisabledA === true && q?.downDisabledC === true && q?.upEnabledB === true,
+    err(q) || JSON.stringify({ rows: q?.initRows, heads: q?.initHeads, badges: [q?.badgeB, q?.badgeC, q?.badgeA], dis: [q?.upDisabledA, q?.downDisabledC, q?.upEnabledB] }),
+  );
+  add(
+    "QR 旧形状帧（无 items）：隐藏 ↑↓/kind 切换/来源徽标/分组头（只有旧控件）",
+    Array.isArray(q?.legacyRows) && q.legacyRows.join("|") === "steering:0:undefined:L1|followUp:0:undefined:L2"
+      && q?.legacyNewControls === 0,
+    err(q) || JSON.stringify({ legacyRows: q?.legacyRows, newControls: q?.legacyNewControls }),
+  );
+  add(
+    "QR 警告闸门：未确认不发 move 请求且不改顺序；取消后仍不弹响应；确认后才发请求",
+    q?.warnShown === true && q?.callsAfterGate === 0
+      && q?.warnAfterCancel === false && q?.callsAfterCancel === 0
+      && Array.isArray(q?.rowsAfterCancel) && q.rowsAfterCancel.join("|") === "steering:0:q1:A|steering:1:q2:B|steering:2:q3:C|followUp:0:q4:X"
+      && q?.warnKeyAfterOk === "1"
+      && Array.isArray(q?.optimisticRows) && q.optimisticRows.join("|") === "steering:0:q2:B|steering:1:q1:A|steering:2:q3:C|followUp:0:q4:X",
+    err(q) || JSON.stringify({ warnShown: q?.warnShown, callsAfterGate: q?.callsAfterGate, rowsAfterCancel: q?.rowsAfterCancel, opt: q?.optimisticRows }),
+  );
+  add(
+    "QR 乐观重排请求体：POST /queue/move 带 id/from/to.index/expectedVersion/opId",
+    q?.firstMoveBody?.id === "q2" && q?.firstMoveBody?.to?.kind === "steering" && q?.firstMoveBody?.to?.index === 0
+      && q?.firstMoveBody?.expectedVersion === 8 && typeof q?.firstMoveBody?.opId === "string" && q.firstMoveBody.opId.length > 0
+      && q?.firstMoveBody?.from?.kind === "steering" && q?.firstMoveBody?.from?.index === 1,
+    err(q) || JSON.stringify(q?.firstMoveBody),
+  );
+  add(
+    "QR 中间帧合并不闪空：in-flight 期间同 version 空队列/旧顺序帧不覆盖乐观重排",
+    Array.isArray(q?.rowsAfterEmptyMid) && q.rowsAfterEmptyMid.join("|") === "steering:0:q2:B|steering:1:q1:A|steering:2:q3:C|followUp:0:q4:X"
+      && Array.isArray(q?.rowsAfterOldMid) && q.rowsAfterOldMid.join("|") === "steering:0:q2:B|steering:1:q1:A|steering:2:q3:C|followUp:0:q4:X",
+    err(q) || JSON.stringify({ empty: q?.rowsAfterEmptyMid, old: q?.rowsAfterOldMid }),
+  );
+  add(
+    "QR 409 queue_conflict：用 error.data.current 回滚/刷新到权威快照 + toast + 附件不丢",
+    Array.isArray(q?.rowsAfterConflict) && q.rowsAfterConflict.join("|") === "steering:0:q1:A|steering:1:q3:C|steering:2:q2:B|followUp:0:q4:X"
+      && q?.versionAfterConflict === 9
+      && q?.toastConflict === "队列已被其它客户端修改，已刷新"
+      && q?.attachAfterConflict === "q1:AAA,q2:BBB",
+    err(q) || JSON.stringify({ rows: q?.rowsAfterConflict, v: q?.versionAfterConflict, toast: q?.toastConflict, attach: q?.attachAfterConflict }),
+  );
+  add(
+    "QR 切 kind：请求省略 to.index；乐观预演落点钳制非末尾（A→followUp[0]）；分组变化且文本不丢",
+    q?.toggleWarnShown === false
+      && Array.isArray(q?.toggleOptimistic) && q.toggleOptimistic.join("|") === "steering:0:q2:B|steering:1:q3:C|followUp:0:q1:A|followUp:1:q4:X"
+      && Array.isArray(q?.toggleOptimisticHeads) && q.toggleOptimisticHeads.join("|") === "steering=插队（2）|followUp=排队（2）"
+      && q?.toggleBody?.id === "q1" && q?.toggleBody?.to?.kind === "followUp" && !("index" in (q?.toggleBody?.to ?? {}))
+      && q?.toggleBody?.expectedVersion === 10
+      && Array.isArray(q?.toggleFinal) && q.toggleFinal.join("|") === "steering:0:q2:B|steering:1:q3:C|followUp:0:q1:A|followUp:1:q4:X",
+    err(q) || JSON.stringify({ opt: q?.toggleOptimistic, heads: q?.toggleOptimisticHeads, body: q?.toggleBody, final: q?.toggleFinal }),
+  );
+  add(
+    "QR 附件按 id 重排：切 kind 后附件登记顺序跟随新 items（q2:BBB 在 q1:AAA 前，不丢不串台）",
+    q?.attachAfterToggle === "q2:BBB,q1:AAA",
+    err(q) || `attach=${q?.attachAfterToggle}`,
+  );
+  add(
+    "QR 500 queue_rewrite_failed：回滚到操作前 + 失败 toast（已「不再提示」不再弹警告框）",
+    Array.isArray(q?.before500) && Array.isArray(q?.after500) && q.after500.join("|") === q.before500.join("|")
+      && q?.call500?.body?.expectedVersion === 11 && q?.call500?.body?.to?.index === 1
+      && String(q?.toast500 ?? "").includes("调整排队顺序失败") && q?.warnAfterSuppressed === false,
+    err(q) || JSON.stringify({ before500: q?.before500, after500: q?.after500, toast: q?.toast500, body: q?.call500?.body }),
+  );
+  add(
+    "QR 409 无 error.data：回退 GET /queue 刷新权威快照",
+    typeof q?.getUrl === "string" && q.getUrl === "/v1/sessions/sess-qr/queue"
+      && Array.isArray(q?.rowsAfterGet) && q.rowsAfterGet.join("|") === "steering:0:q9:Z",
+    err(q) || JSON.stringify({ getUrl: q?.getUrl, rows: q?.rowsAfterGet }),
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -4540,6 +4803,8 @@ const RUNTIME_STEPS = [
   ...GLOBAL_STEPS,
   // 场景 WG（workspace-groups-r1 X19）：分组切换条真 DOM（建组 → 切 tab → 组内固定 → 未分组 → 搜索跨组 → 删组回落）
   SCENARIO_WG_DRAWER,
+  // 场景 QR（queue-reorder-r1 Stage 2）：排队条改序/切 kind/来源徽标/丢失面警告/409 回滚
+  SCENARIO_QR_REORDER,
 ];
 
 /**
@@ -5228,6 +5493,54 @@ const Q_NO_RESTORE_ROOT = SELFTEST
   : null;
 const Q_NO_STRIP_ROOT = SELFTEST
   ? doctoredWebRoot("model-queue.js", "const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };")
+  : null;
+
+// 阴性控制（queue-reorder-r1 Stage 2）：5 类坏实现 ⇒ 场景 QR 对应判据必红。
+// a) 去掉 version 覆盖（旧/同版帧照单全收）⇒ 中间帧闪空；
+// b) 附件对账忽略 id（不重排）⇒ 切 kind 后附件顺序不跟项走；
+// c) 旧服务端无 items 也显示新控件（降级失效）；
+// d) 去掉丢失面警告闸门（未确认就发 move）；
+// e) 切 kind 回退成追加到目标组末尾（不钳制）。
+const QR_NO_VERSION_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "model-queue.js",
+    (src) => {
+      const needle = "  if (prevVersion !== null && frameVersion !== null) {\n    if (frameVersion < prevVersion) return { queue: prev, stale: true };\n    if (deps.inFlight && frameVersion <= prevVersion) return { queue: prev, stale: true };\n  }";
+      if (!src.includes(needle)) return src;
+      return src.replace(needle, "  /* 阴性控制：去掉 version 覆盖 */");
+    },
+    "去掉 applyQueueSnapshot 的 version 守卫",
+  )
+  : null;
+const QR_NO_ATTACH_ID_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "model-queue.js",
+    (src) => src.replace(
+      "export function reconcileQueuedAttachments(records, nextRows) {\n  const list = Array.isArray(records) ? records : [];",
+      "export function reconcileQueuedAttachments(records, nextRows) {\n  return Array.isArray(records) ? records.slice() : [];\n  const list = Array.isArray(records) ? records : [];",
+    ),
+    "附件对账恒返回原顺序",
+  )
+  : null;
+const QR_NO_LEGACY_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "model-queue.js",
+    (src) => src.replace(
+      "export function queueSupportsReorder(queue) {\n",
+      "export function queueSupportsReorder(queue) {\n  return true; // 阴性控制：旧帧也显示新控件\n",
+    ),
+    "无 items 降级失效",
+  )
+  : null;
+const QR_NO_WARN_ROOT = SELFTEST
+  ? doctoredWebRoot("state.js", "  if (queueReorderWarned()) return Promise.resolve(true);", "  return Promise.resolve(true);")
+  : null;
+const QR_TOGGLE_APPEND_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "model-queue.js",
+    (src) => src.replace("return { kind, index: Math.min(fromIndex, targetLen) };", "return { kind, index: targetLen };"),
+    "切 kind 回退成追加到目标组末尾",
+  )
   : null;
 
 // 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。
@@ -5943,6 +6256,34 @@ if (!fs.existsSync(FIREFOX)) {
     }
   }
 
+  // ---- 阴性控制（queue-reorder-r1 Stage 2）：场景 QR 的 5 类坏实现必红 ----
+  const qrControls = [
+    { root: QR_NO_VERSION_ROOT, label: "去掉 version 覆盖（中间帧闪空/闪回）", hit: "中间帧合并不闪空" },
+    { root: QR_NO_ATTACH_ID_ROOT, label: "附件对账忽略 id（不按 id 重排）", hit: "附件按 id 重排" },
+    { root: QR_NO_LEGACY_ROOT, label: "无 items 旧帧也显示新控件（降级失效）", hit: "旧形状帧" },
+    { root: QR_NO_WARN_ROOT, label: "去掉丢失面警告闸门", hit: "警告闸门" },
+    { root: QR_TOGGLE_APPEND_ROOT, label: "切 kind 回退成追加到目标组末尾", hit: "切 kind" },
+  ];
+  for (const c of qrControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_QR_REORDER] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = qrRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 QR 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -5980,6 +6321,7 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of r13GlobalRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of wgRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of qrRenderChecks(obs)) check(result.name, result.ok, result.detail);
     // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
     let localeRun = { obs: null, error: "" };
     try {

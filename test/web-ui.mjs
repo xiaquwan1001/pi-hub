@@ -6225,5 +6225,179 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
+
+// ---------- queue-reorder-r1 Stage 2：Web 排队条改序/切 kind/来源徽标/丢失面警告/409 回滚 ----------
+const QR_BASE = {
+  state: read("web/state.js"),
+  modelQueue: read("web/model-queue.js"),
+  net: read("web/net.js"),
+  css,
+  zh: ZH,
+  en: EN_TABLE,
+};
+function queueReorderUiChecks(src) {
+  const { state: stateSrc, modelQueue, net: netSrc, css: cssSrc, zh, en } = src;
+  const results = [];
+  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const moveBody = w4Between(stateSrc, "async function runQueueMove(plan)", "\n}\n");
+  const applyBody = w4Between(stateSrc, "export function applyQueueFrame(ev)", "\n}\n");
+  const renderBody = w4Between(stateSrc, "export function renderQueueBar()", "\n}\n");
+  const clearBody = w4Between(stateSrc, "export function clearQueue()", "\n}\n");
+  check(
+    "QR 模型层纯函数齐全（queueItemsOf/movePlan/toggleKindPlan/toggleKindTarget/sourceBadgeOf/applyQueueSnapshot/dragPlan/reconcileQueuedAttachments）",
+    ["queueItemsOf", "movePlan", "toggleKindPlan", "toggleKindTarget", "sourceBadgeOf", "applyQueueSnapshot", "reconcileQueuedAttachments", "dragPlan", "queueMoveRequestBody"]
+      .every((name) => modelQueue.includes(`export function ${name}(`)),
+  );
+  check(
+    "QR 切 kind 保持原相对位置：toggleKindTarget 用 min(fromIndex, targetLen) 钳制；toggleKindPlan omitIndex=true",
+    modelQueue.includes("return { kind, index: Math.min(fromIndex, targetLen) };")
+      && /export function toggleKindPlan[\s\S]{0,500}omitIndex: true/.test(modelQueue),
+  );
+  check(
+    "QR 切 kind 请求省略 to.index（queueMoveRequestBody 按 omitIndex 分支）",
+    modelQueue.includes('const to = plan.omitIndex ? { kind: plan.to.kind } : { kind: plan.to.kind, index: plan.to.index };')
+      && modelQueue.includes("if (Number.isFinite(expectedVersion)) body.expectedVersion = expectedVersion;"),
+  );
+  check(
+    "QR 跨组拖动第一阶段 stub：dragPlan 跨组返回 null 不产生 move 请求",
+    /export function dragPlan[\s\S]{0,400}if \(toKind !== item\.kind\) return null;/.test(modelQueue)
+      && modelQueue.includes("第一阶段不接线（Stage 4 放开）"),
+  );
+  check(
+    "QR state 走 POST /queue/move + expectedVersion + opId + from 兜底",
+    stateSrc.includes('endpointPath("session-queue-move", { id: sessionId })')
+      && moveBody.includes("queueMoveRequestBody(plan, prevQueue.version, makeQueueOpId())")
+      && modelQueue.includes("body.expectedVersion = expectedVersion")
+      && modelQueue.includes("if (opId) body.opId = opId")
+      && modelQueue.includes("from: { kind: plan.from.kind, index: plan.from.index }"),
+  );
+  check(
+    "QR 乐观重排 + 单飞 in-flight + 切会话丢弃挂起（token 作废）",
+    moveBody.includes("applyQueueSnapshot(prevQueue, queueWithRows(prevQueue, plan.next)") 
+      && moveBody.includes("if (token !== queueOpToken || state.sessionId !== sessionId) return;")
+      && moveBody.includes("if (token === queueOpToken) queueMoveInFlight = false;")
+      && stateSrc.includes("let queueMoveInFlight = false;")
+      && clearBody.includes("queueOpToken += 1;")
+      && clearBody.includes("queueMoveInFlight = false;"),
+  );
+  check(
+    "QR 无 items 隐藏新控件（旧服务端帧不展示 ↑↓/kind 切换也不弹警告）",
+    renderBody.includes("const supportsReorder = queueSupportsReorder(state.queue);")
+      && renderBody.includes('tag.className = supportsReorder ? "queue-kind queue-kind-toggle" : "queue-kind";')
+      && renderBody.includes("if (supportsReorder) {")
+      && renderBody.includes('moveBtn("queue-move-up"')
+      && moveBody.includes("if (!queueSupportsReorder(state.queue)) return;"),
+  );
+  check(
+    "QR 排队条分组头 + ↑↓/切换接线 + 来源徽标",
+    renderBody.includes('head.className = "queue-group-head"')
+      && renderBody.includes('t(kind === "steering" ? "state.queueGroupSteering" : "state.queueGroupQueue", { n: group.length })')
+      && renderBody.includes("toggleQueuedItemKind(row.id)")
+      && renderBody.includes("moveQueuedItem(row.id, row.kind, row.index + delta)")
+      && renderBody.includes('moveBtn("queue-move-up", "↑"')
+      && renderBody.includes('moveBtn("queue-move-down", "↓"')
+      && renderBody.includes("const badge = sourceBadgeOf(row);")
+      && renderBody.includes('badgeEl.className = "queue-source";'),
+  );
+  check(
+    "QR 丢失面确认警告闸门 + 「不再提示」本地记住",
+    moveBody.includes("if (!(await confirmQueueReorderLoss())) return;")
+      && stateSrc.includes("function queueReorderWarned()")
+      && stateSrc.includes("store(STORE_KEYS.queueReorderWarned) === \"1\"")
+      && stateSrc.includes('if (result && wrap.querySelector(".queue-warn-box").checked) store(STORE_KEYS.queueReorderWarned, "1");')
+      && stateSrc.includes('queueReorderWarned: "pihub.queueReorderWarned"')
+      && stateSrc.includes('t("state.queueReorderWarnDontAsk")')
+      && zh["state.queueReorderWarnDontAsk"] === "不再提示"
+      && Boolean(en["state.queueReorderWarnDontAsk"]),
+  );
+  check(
+    "QR 409 queue_conflict：优先 error.data.current 回滚/刷新 + toast；无 data 回退 GET /queue",
+    moveBody.includes('if (err?.code === "queue_conflict")')
+      && moveBody.includes("const current = err?.data?.current;")
+      && stateSrc.includes('if (err?.code === "queue_entry_not_movable")')
+      && stateSrc.includes("async function refreshQueueSnapshot(sessionId, token)")
+      && stateSrc.includes('endpointPath("session-queue-get", { id: sessionId })')
+      && moveBody.includes('t("state.queueConflictRefreshed")')
+      && moveBody.includes('t("state.queueMoveFailed", { message: err?.message ?? String(err) })')
+      && netSrc.includes("this.data = data ?? null;")
+      && netSrc.includes("payload?.error?.data ?? null"),
+  );
+  check(
+    "QR 附件按 id 对账重排（state.js 不再从文本差删附件）",
+    applyBody.includes("applyQueueSnapshot(prev, ev, {")
+      && !applyBody.includes("dropQueuedAttachments")
+      && applyBody.includes("dropQueuedEchoesForText(row.text)")
+      && modelQueue.includes("reconcileQueuedAttachments")
+      && modelQueue.includes("const row = byId.get(record.id);")
+      && !w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n").includes("dropQueuedAttachments"),
+  );
+  check(
+    "QR 新样式（分组头/切换/来源/↑↓/警告框）与双表 i18n 键齐全",
+    /\.queue-group-head\s*\{/.test(cssSrc)
+      && /\.queue-kind-toggle\s*\{/.test(cssSrc)
+      && /\.queue-source\s*\{/.test(cssSrc)
+      && /\.queue-move\s*\{/.test(cssSrc)
+      && /\.queue-warn\s*\{/.test(cssSrc)
+      && [
+        "state.queueGroupSteering", "state.queueGroupQueue", "state.queueKindSwitchTitle", "state.queueKindSwitchAria",
+        "state.queueMoveUpTitle", "state.queueMoveDownTitle", "state.queueMoveUpAria", "state.queueMoveDownAria",
+        "state.queueSourceSystem", "state.queueSourceSystemPlain", "state.queueSourceUnknown",
+        "state.queueReorderWarn", "state.queueReorderWarnDontAsk", "state.queueReorderWarnOk",
+        "state.queueConflictRefreshed", "state.queueNotMovable", "state.queueMoveFailed",
+      ].every((key) => typeof zh[key] === "string" && zh[key] && typeof en[key] === "string" && en[key]),
+  );
+  return results;
+}
+for (const result of queueReorderUiChecks(QR_BASE)) check(result.name, result.ok, result.detail);
+
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "modelQueue",
+      label: "切 kind 请求又带上 to.index",
+      needle: "切 kind 请求省略 to.index",
+      mutate: (text) => text.replace(
+        "const to = plan.omitIndex ? { kind: plan.to.kind } : { kind: plan.to.kind, index: plan.to.index };",
+        "const to = { kind: plan.to.kind, index: plan.to.index };",
+      ),
+    },
+    {
+      field: "state",
+      label: "去掉丢失面警告闸门",
+      needle: "丢失面确认警告闸门",
+      mutate: (text) => text.replace("if (!(await confirmQueueReorderLoss())) return;", "/* 阴性控制：不弹警告 */"),
+    },
+    {
+      field: "state",
+      label: "旧服务端帧也显示新控件（无 items 降级失效）",
+      needle: "无 items 隐藏新控件",
+      mutate: (text) => text.replace("const supportsReorder = queueSupportsReorder(state.queue);", "const supportsReorder = true;"),
+    },
+    {
+      field: "state",
+      label: "applyQueueFrame 退回文本差删附件",
+      needle: "附件按 id 对账重排",
+      mutate: (text) => text.replace(
+        "const snapshot = applyQueueSnapshot(prev, ev, {",
+        "dropQueuedAttachments(state.sessionId, removedQueueTexts(prev, ev));\n  const snapshot = applyQueueSnapshot(prev, ev, {",
+      ),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(QR_BASE[control.field]);
+    const applied = mutated !== QR_BASE[control.field];
+    const results = queueReorderUiChecks({ ...QR_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：QR ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

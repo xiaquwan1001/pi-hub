@@ -643,22 +643,23 @@ const PENDING_CLIENT_EVENTS = new Map();
 // 2026-12-17 dispatch-r13：`GET /v1/events` 的合并窗口例外已删（W-LIVE/A-LIVE 两端均已实测消费）。
 // 机制保留给下一次跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 // 2026-12-19 queue-reorder-r1：Stage 0 只给 `queue` 事件扩字段（无新端点）；Stage 1 落契约 + 服务端，
-// web/android 消费分属 Stage 2/3。Stage 2 消费 web 后删 web，Stage 3 消费 android 后删整条。
+// web/android 消费分属 Stage 2/3。Stage 2 已消费 web（queue/move + 409 无 data 回退 GET queue）⇒ 删 web；
+// Stage 3 消费 android 后删整条。
 const PENDING_CLIENT_ENDPOINTS = new Map([
   [
     "POST /v1/sessions/*/queue/move",
     {
-      pending: ["web", "android"],
-      why: "queue-reorder-r1 Stage 1 先落契约+服务端；web/android 消费由 Stage 2/3 接入",
-      owner: "queue-reorder-r1 Stage 2（web）/ Stage 3（android）",
+      pending: ["android"],
+      why: "queue-reorder-r1 Stage 1 落地；web 已在 Stage 2 消费，android 消费由 Stage 3 接入",
+      owner: "queue-reorder-r1 Stage 3（android）",
     },
   ],
   [
     "GET /v1/sessions/*/queue",
     {
-      pending: ["web", "android"],
-      why: "queue-reorder-r1 Stage 1 先落契约+服务端；web/android 消费由 Stage 2/3 接入",
-      owner: "queue-reorder-r1 Stage 2（web）/ Stage 3（android）",
+      pending: ["android"],
+      why: "queue-reorder-r1 Stage 1 落地；web 已在 Stage 2 消费（409 无 data 回退），android 消费由 Stage 3 接入",
+      owner: "queue-reorder-r1 Stage 3（android）",
     },
   ],
 ]);
