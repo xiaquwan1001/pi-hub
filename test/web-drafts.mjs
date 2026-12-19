@@ -300,6 +300,42 @@ const PAGE_CHECK = `(async () => {
       state.pendingModel === "",
   );
 
+  // 6c) dup-session-send-r1：并发 ensureSession 共享同一个 POST /v1/sessions；
+  //     并发两次 send()（连点发送/连按 Enter）只发 1 次 POST /v1/sessions + 1 次 prompt。
+  await actions.newSessionIn("/tmp/proj");
+  window.__newSessionPosts = 0;
+  window.__newSessionBodies = [];
+  window.__promptPosts = 0;
+  const [ensuredA, ensuredB] = await Promise.all([composer.ensureSession(), composer.ensureSession()]);
+  check(
+    "并发 ensureSession：只 1 次 POST /v1/sessions、两个调用拿到同一 id、带非空 clientRequestId",
+    (window.__newSessionPosts || 0) === 1 &&
+      ensuredA === ensuredB &&
+      typeof ensuredA === "string" &&
+      typeof window.__newSessionBodies?.[0]?.clientRequestId === "string" &&
+      window.__newSessionBodies[0].clientRequestId.length > 0,
+  );
+  await actions.newSessionIn("/tmp/proj");
+  window.__newSessionPosts = 0;
+  window.__newSessionBodies = [];
+  window.__promptPosts = 0;
+  window.__promptBodies = [];
+  input.value = "连按两次回车";
+  input.dispatchEvent(new Event("input"));
+  await Promise.all([composer.send(), composer.send()]);
+  check(
+    "并发两次 send()：只 1 次 POST /v1/sessions + 1 次 prompt（第二个被单飞锁忽略）",
+    (window.__newSessionPosts || 0) === 1 &&
+      (window.__promptPosts || 0) === 1 &&
+      String(window.__promptBodies?.[0]?.text ?? "").startsWith("连按两次回车") &&
+      typeof state.sessionId === "string" &&
+      state.sessionId.startsWith("s:NEW"),
+  );
+  check(
+    "并发 send() 后输入框已清空、草稿键落到新会话",
+    input.value === "" && state.draftKey === state.sessionId,
+  );
+
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
   composer.switchDraft("n:");
   type("");
@@ -508,6 +544,14 @@ const SABOTAGE = {
       ['    const path = await prepareNewSession(target);\n    resetNewDraft(path);',
        '    const path = await prepareNewSession(target);\n    await api(endpointPath("sessions-create"), { method: "POST", body: { cwd: path } });\n    resetNewDraft(path);'],
     ],
+  },
+  ensureSessionReuse: {
+    label: "ensureSession 去掉进行中 Promise 复用（并发各发一次 POST /v1/sessions）",
+    edits: [['  if (ensureSessionInFlight) return ensureSessionInFlight;\n', '']],
+  },
+  sendLock: {
+    label: "send() 去掉单飞锁（并发两次 send 各发一次 prompt）",
+    edits: [['  if (sendInFlight) return;\n', '']],
   },
 };
 

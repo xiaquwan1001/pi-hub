@@ -511,7 +511,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check(
     "用户发送 = 唯一无条件贴底的时机（pinned=true + 滚底）",
-    /state\.pinned = true;\n    scrollToBottom\(\);/.test(sendBody),
+    /state\.pinned = true;\n\s+scrollToBottom\(\);/.test(sendBody),
   );
 
   // ---- F7：草稿按会话/窗口隔离 ----
@@ -567,7 +567,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "发送成功后清「写字时那个键 + 当前键」的附件（失败路径还回去）",
     sendBody.includes("dropAttachmentsKey(state.attachmentsByKey, sentDraftKey)") &&
       sendBody.includes("dropAttachmentsKey(state.attachmentsByKey, state.draftKey)") &&
-      /state\.images = images;\n    state\.docs = docs;\n    renderAttachments\(\);/.test(sendBody),
+      /state\.images = images;\n\s+state\.docs = docs;\n\s+renderAttachments\(\);/.test(sendBody),
   );
   check(
     "删会话连带删它的附件与草稿（不留垃圾）",
@@ -592,7 +592,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     (/\/v1\/sessions\/\$\{id\}\/prompt/.test(sendBody) || sendBody.includes('endpointPath("session-prompt", { id })')) &&
       sendBody.includes('data?.disposition === "queued"'),
   );
-  check("发送后焦点回输入框（F7 焦点回底部）", /input\.focus\(\);/.test(sendBody) && /state\.pinned = true;\n    scrollToBottom\(\);\n    input\.focus\(\);/.test(sendBody));
+  check("发送后焦点回输入框（F7 焦点回底部）", /input\.focus\(\);/.test(sendBody) && /state\.pinned = true;\n\s+scrollToBottom\(\);\n\s+input\.focus\(\);/.test(sendBody));
   check(
     "HTML：发送键不带 hidden，停止键默认 hidden",
     /id="btn-send"[^>]*data-i18n="composer\.send"/.test(html) && !/id="btn-send"[^>]*hidden/.test(html) && /id="btn-stop"[^>]*data-i18n="composer\.stop"[^>]*hidden/.test(html) && ZH["composer.send"] === "发送" && ZH["composer.stop"] === "停止",
@@ -6629,6 +6629,88 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：B-9 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- dup-session-send-r1：连点发送 / ensureSession 并发锁（2026-12-19 双同名会话事故） ----------
+// 静的接线面：失败/并发时共享 Promise、客户端幂等键、send() 单飞锁 + finally 释放。
+// 行为面（真 Firefox + 桩 fetch 数 POST 次数）在 test/web-drafts.mjs；两边都带阴控。
+const DUP_SEND_BASE = { composer: read("web/composer.js") };
+/** 接受任意一份源文本（`--selftest` 换成注入过旧形状的副本再跑，必红）。 */
+function dupSessionSendChecks({ composer: co }) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const ensureSrc = co.slice(co.indexOf("export async function ensureSession("), co.indexOf("export async function send()"));
+  const sendSrc = co.slice(co.indexOf("export async function send()"), co.indexOf("export async function stop()"));
+  add(
+    "DUP ensureSession 复用进行中的 Promise（并发调用共享同一个 POST /v1/sessions，finally 清空）",
+    /let ensureSessionInFlight = null;/.test(co) &&
+      /if \(ensureSessionInFlight\) return ensureSessionInFlight;/.test(ensureSrc) &&
+      /ensureSessionInFlight = promise;/.test(ensureSrc) &&
+      /promise = run\.finally\(\(\) => \{/.test(ensureSrc) &&
+      /ensureSessionInFlight = null;/.test(ensureSrc),
+  );
+  add(
+    "DUP ensureSession 带客户端幂等键（body.clientRequestId；同 cwd+model 重试复用，成功后清空）",
+    /body\.clientRequestId = sessionCreateAttempt\.key;/.test(ensureSrc) &&
+      /sessionCreateAttempt = \{ signature, key: newClientRequestId\(\) \};/.test(ensureSrc) &&
+      /sessionCreateAttempt = null;/.test(ensureSrc) &&
+      /function newClientRequestId\(\)/.test(co),
+  );
+  add(
+    "DUP send() 单飞锁：入口判 sendInFlight，finally 释放（失败/提前 return 也不卡死）",
+    /let sendInFlight = false;/.test(co) &&
+      /if \(sendInFlight\) return;/.test(sendSrc) &&
+      /sendInFlight = true;\s*\n\s*try \{/.test(sendSrc) &&
+      /\} finally \{\s*\n\s*sendInFlight = false;/.test(sendSrc),
+  );
+  add(
+    "DUP 单飞锁在最早 await 之前置位（斜杠命令分流与 ensureSession/prompt 都受锁保护）",
+    sendSrc.indexOf("sendInFlight = true;") >= 0 &&
+      sendSrc.indexOf("sendInFlight = true;") < sendSrc.indexOf("await loadCommands()") &&
+      sendSrc.indexOf("sendInFlight = true;") < sendSrc.indexOf("await ensureSession()"),
+  );
+  return results;
+}
+{
+  for (const result of dupSessionSendChecks(DUP_SEND_BASE)) check(result.name, result.ok, result.detail);
+}
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "去掉 ensureSession Promise 复用",
+      needle: "DUP ensureSession 复用进行中的 Promise",
+      mutate: (text) => text.replace("  if (ensureSessionInFlight) return ensureSessionInFlight;\n", ""),
+    },
+    {
+      label: "去掉 send() 单飞锁入口守卫",
+      needle: "DUP send() 单飞锁",
+      mutate: (text) => text.replace("  if (sendInFlight) return;\n", ""),
+    },
+    {
+      label: "去掉 finally 释放锁",
+      needle: "DUP send() 单飞锁",
+      mutate: (text) => text.replace("    sendInFlight = false;\n", ""),
+    },
+    {
+      label: "去掉客户端幂等键 body.clientRequestId",
+      needle: "DUP ensureSession 带客户端幂等键",
+      mutate: (text) => text.replace("  body.clientRequestId = sessionCreateAttempt.key;\n", ""),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(DUP_SEND_BASE.composer);
+    const applied = mutated !== DUP_SEND_BASE.composer;
+    const results = dupSessionSendChecks({ composer: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：DUP ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

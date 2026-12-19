@@ -258,6 +258,10 @@ case "$MODE" in
     run_step "usage" 180 node "$HUB/test/usage.mjs"
     # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线
     run_step "boot-flag" 120 node "$HUB/test/boot-flag.mjs"
+    # `POST /v1/sessions` 幂等键（dup-session-send-r1）：同 auth+clientRequestId 短窗口去重，
+    # 顺序/并发重复只建一次、不同 key 各自建、失败可重试；+ selftest 三组坏样本必红。
+    run_step "session-create-idem" 120 node "$HUB/test/session-create-idem.mjs"
+    run_step "session-create-idem:selftest" 180 node "$HUB/test/session-create-idem.mjs" --selftest
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest

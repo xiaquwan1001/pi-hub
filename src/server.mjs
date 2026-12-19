@@ -97,6 +97,7 @@ import {
 } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
+import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
@@ -2166,6 +2167,8 @@ export function createHubServer({
   const needSignature = requireSignature(process.env);
   // Web 会话只在内存：hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）
   const webAuth = new WebAuth({ token, log });
+  // 建会话短窗口幂等（客户端 `clientRequestId`）：连点发送/并发重试不重复 spawn 同名会话。
+  const sessionCreateIdem = createSessionCreateIdempotency();
   // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
   const otpStore = createOtpStore();
   const otpCreateLimited = slidingWindowLimiter();
@@ -3008,28 +3011,39 @@ export function createHubServer({
           const file = findSessionFileById(resumeId);
           if (file) entry = { id: resumeId, cwd: null, name: null, file };
         }
-        const id = resumeId ?? randomUUID();
         // `boot` 只从 spawn 时刻透传（插件侧启动器用）：注册成子进程 env 的 `PI_HUB_BOOT=1`，
         // 给会话内插件一个「这次是开机拉起」的判据。只认布尔 true（`"1"`/`1` 当 false，不新增错误码）；
         // 不落会话文件、不进 admin 恢复路径。attach（桌面持有会话）不 spawn ⇒ echo 会回 false。
         const wantBoot = body.boot === true;
-        const session = await registry.open({
-          id,
-          cwd: entry?.cwd ?? cwd,
-          name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
-          model: typeof body.model === "string" ? body.model : null,
-          sessionFile: entry?.file ?? null,
-          boot: wantBoot,
-        });
-        // 回显的是「真生效了吗」：不发/不看该字段的客户端不受影响，插件侧启动器靠它区分
-        // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
-        // 新会话广播（resume 已知会话不重复发「新增」）：其它客户端的抽屉靠它即时看到新行。
-        // 新会话还没有落盘（首轮未写）或刚落盘不到 3 s：让扫描下次真读盘，别的客户端刷新才看得见。
-        if (!entry) invalidateSessionScan();
-        if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
-        // 显式打开/续会话（带 id）成功 ⇒ 清掉会话不活跃标记（dispatch-r12 §1.1）。
-        if (resumeId) writeSessionInactive(resumeId, false);
-        return json(res, 201, { session: session.snapshot(), boot: session.boot === true });
+        const createOnce = async () => {
+          const id = resumeId ?? randomUUID();
+          const session = await registry.open({
+            id,
+            cwd: entry?.cwd ?? cwd,
+            name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
+            model: typeof body.model === "string" ? body.model : null,
+            sessionFile: entry?.file ?? null,
+            boot: wantBoot,
+          });
+          // 回显的是「真生效了吗」：不发/不看该字段的客户端不受影响，插件侧启动器靠它区分
+          // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
+          // 新会话广播（resume 已知会话不重复发「新增」）：其它客户端的抽屉靠它即时看到新行。
+          // 新会话还没有落盘（首轮未写）或刚落盘不到 3 s：让扫描下次真读盘，别的客户端刷新才看得见。
+          if (!entry) invalidateSessionScan();
+          if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
+          // 显式打开/续会话（带 id）成功 ⇒ 清掉会话不活跃标记（dispatch-r12 §1.1）。
+          if (resumeId) writeSessionInactive(resumeId, false);
+          return { session: session.snapshot(), boot: session.boot === true };
+        };
+        // 幂等：只在「新建」（不带 body.id）且带 `clientRequestId` 时走短窗口去重；
+        // resume（带 id）语义不变（本来就不新建）。重放/并发同 key 返回首次的同一响应，不二次 spawn/广播。
+        const clientRequestId = typeof body.clientRequestId === "string" ? body.clientRequestId : "";
+        if (resumeId || !clientRequestId.trim()) {
+          return json(res, 201, await createOnce());
+        }
+        const outcome = await sessionCreateIdem.run(authIdempotencyKey(req, auth), clientRequestId, createOnce);
+        if (outcome.dedupe) log("sessions create dedupe", outcome.value?.session?.id ?? null);
+        return json(res, 201, outcome.value);
       }
 
       // GET /v1/handoff   交接能力（hub-handoff-r1 定稿：available 恒 true；插件据此把 capability 翻转）
