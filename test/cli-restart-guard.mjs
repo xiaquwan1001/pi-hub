@@ -66,7 +66,7 @@ function runCli(args, { env = {} } = {}) {
 }
 
 // ---------- 0) 纯函数矩阵（不做 I/O） ----------
-const { planLiveGuard, liveSessionLines, liveSessionLabel, resolveResumeFlag, printVersionSkew } = await import("../src/cli/shared.mjs");
+const { planLiveGuard, liveSessionLines, liveSessionLabel, resolveResumeFlag, resolveResumeSelection, printVersionSkew } = await import("../src/cli/shared.mjs");
 check("planLiveGuard live=0 → proceed", planLiveGuard({ liveCount: 0, isTTY: false }) === "proceed");
 check("planLiveGuard live>0 + TTY → ask", planLiveGuard({ liveCount: 2, isTTY: true }) === "ask");
 check("planLiveGuard live>0 + 非 TTY → refuse", planLiveGuard({ liveCount: 2, isTTY: false }) === "refuse");
@@ -79,6 +79,22 @@ check("resolveResumeFlag 默认 undefined", resolveResumeFlag(ctxHas()).value ==
 check("resolveResumeFlag --resume → true", resolveResumeFlag(ctxHas("--resume")).value === true);
 check("resolveResumeFlag --no-resume → false", resolveResumeFlag(ctxHas("--no-resume")).value === false);
 check("resolveResumeFlag 两个同给 → error", Boolean(resolveResumeFlag(ctxHas("--resume", "--no-resume")).error));
+{
+  const rows = [{ id: "aaaaaaaa1111" }, { id: "bbbbbbbb2222" }, { id: "cccccccc3333" }];
+  check("liveSessionLines 默认不截断：11 个会话全部列出（无「还有 N 个」）", (() => {
+    const list = Array.from({ length: 11 }, (_, i) => ({ id: `s${i}` }));
+    const lines = liveSessionLines(list);
+    return lines.length === 11 && lines.every((line) => !line.includes("还有"));
+  })());
+  const only = resolveResumeSelection(["--resume-sessions", "aaaaaaaa,bbbb"], rows);
+  check("resolveResumeSelection：前缀/完整 id 白名单", JSON.stringify(only.resumeSessions) === JSON.stringify(["aaaaaaaa1111", "bbbbbbbb2222"]), JSON.stringify(only));
+  const skip = resolveResumeSelection(["--skip-sessions=cccc"], rows);
+  check("resolveResumeSelection：黑名单得到其余 id", JSON.stringify(skip.resumeSessions) === JSON.stringify(["aaaaaaaa1111", "bbbbbbbb2222"]), JSON.stringify(skip));
+  const prompted = resolveResumeSelection(["--resume-sessions", "aaaa", "--resume-prompt", "请继续任务"], rows);
+  check("resolveResumeSelection：--resume-prompt 只映射到选中会话", JSON.stringify(prompted.resumePrompts) === JSON.stringify({ aaaaaaaa1111: "请继续任务" }), JSON.stringify(prompted));
+  check("resolveResumeSelection：未知 id 报错", /找不到会话/.test(resolveResumeSelection(["--resume-sessions", "deadbeef"], rows).error ?? ""));
+  check("resolveResumeSelection：白/黑名单同给报错", /不能同时给/.test(resolveResumeSelection(["--resume-sessions", "aaaa", "--skip-sessions", "bbbb"], rows).error ?? ""));
+}
 
 // ---------- 1) 版本错配行（K1） ----------
 {

@@ -2,7 +2,7 @@
 
 > **单一真源**：独立契约仓 `pi-hub-protocol` 的 `endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
 > 服务端路由 ↔ 契约 ↔ web 与 android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
-> `README.md` 的「API」段只留入口链接。当前契约计数：80 端点 / 38 SSE 事件 / 121 错误码（以 `endpoints.json` 为准）。
+> `README.md` 的「API」段只留入口链接。当前契约计数：80 端点 / 38 SSE 事件 / 122 错误码（以 `endpoints.json` 为准）。
 >
 > `protocolVersion`：**1** · 契约生成自 `pi-hub/src` + `README@6ad8d0b`。
 
@@ -89,7 +89,7 @@
 | `invalid_name` / `invalid_platform` / `invalid_public_key` / `invalid_pair_id` | 400 | 配对入参不合法 |
 | `invalid_limit` / `invalid_before` / `invalid_dir` / `invalid_root` | 400 | 分页/文件浏览参数不合法 |
 | `invalid_inactive` / `invalid_path` | 400 | 不活跃标记入参不合法（`POST /v1/workspaces/inactive`：`inactive` 非布尔 / `path` 非非空绝对路径；`POST /v1/sessions/:id/inactive`：`inactive` 非布尔）；`invalid_path` 也用于缺 `path` 的 `GET /v1/files` / `GET /v1/workspace` |
-| `invalid_mode` / `invalid_setting` / `invalid_settings` / `invalid_confirm` | 400 | 设置类入参不合法 |
+| `invalid_mode` / `invalid_setting` / `invalid_settings` / `invalid_confirm` / `invalid_resume_selection` | 400 | 设置类入参不合法（`invalid_resume_selection` = 重启控制台的 `resumeSessions`/`resumePrompts` 形状不对或超限） |
 | `invalid_session` / `invalid_session_id` / `invalid_session_ttl` | 400 | 会话入参/会话有效期不合法 |
 | `invalid_since` | 400 | `GET /v1/usage` 的 `since` 不是合法 ISO 日期时间 |
 | `invalid_streaming_behavior` | 400 | `streamingBehavior` 只接受 `steer`/`followUp` |
@@ -211,11 +211,11 @@ followUp→`follow_up`）重投保留项」实现。已知竞态：clear 与重�
 | GET | `/v1/settings` | device | web | stable | 读取 hub 设置（`maxLive` 软上限） |
 | POST | `/v1/settings` | device | web | stable | 写入 hub 设置（`maxLive` 软上限） |
 | GET | `/v1/reach` | device | web,android | stable | 客户端/网页向导可达性探测（需鉴权，别裸奔内网 IP） |
-| GET | `/v1/admin/status` | primary | android | stable | 运维卡：版本/模式/开关/中断与 live 会话（主令牌或设备令牌） |
+| GET | `/v1/admin/status` | primary | android | stable | 运维卡/重启控制台：版本/模式/开关/中断与 live 会话（主令牌或设备令牌）。**只增** live 行明细：`preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason`（含空会话，供控制台展示“会打断谁、能不能重建”）；**只增** interrupted 行：`resumeSelected`（本次是否勾选重建）/`prompt`（per-session 继续提示）/`continueNotified`/`reason` |
 | POST | `/v1/admin/settings` | primary | android | stable | 运维卡设置 `{resumeAfterRestart}` |
-| POST | `/v1/admin/restart` | primary | android,cli | stable | 重启 hub（`confirm=restart`）→ 202 + restartId |
+| POST | `/v1/admin/restart` | primary | android,cli | stable | 重启 hub（`confirm=restart`）→ 202 + restartId。**只增**请求字段：`resumeSessions`（白名单数组，`[]`=一个都不重建，不给=全部可重建）与 `resumePrompts`（`{sessionId: text}` per-session 继续提示覆盖）；响应只增 `selectedSessions`；形状不对 → 400 `invalid_resume_selection` |
 | GET | `/v1/admin/restart/:id` | primary | android | stable | 轮询新进程是否 ready |
-| POST | `/v1/admin/update` | primary | android | stable | 自更新（`confirm=update`；默认开启，`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` → 403） |
+| POST | `/v1/admin/update` | primary | android | stable | 自更新（`confirm=update`；默认开启，`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0` → 403）。**只增**请求字段 `resumeSessions` / `resumePrompts`：重启阶段按重启控制台勾选重建（安装完成时对届时仍 live 的会话生效） |
 | GET | `/v1/admin/update/:id` | primary | android | stable | 安装日志尾巴与退出码 |
 
 > **重启重建会话（`interrupted.json` / `resumeAfterRestart`）**：默认开启（三源都未给值即 `true`，显式 `false` 仍生效）；

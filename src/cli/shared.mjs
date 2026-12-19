@@ -36,18 +36,20 @@ export function liveSessionLabel(row) {
  * ——绝不印 `pid null`。`count`/`reason` 只在「有 live 会话但一行明细都拿不到」时用：
  * 那时必须留一行兜底（2026-12-14 用户实测：「打断 6 个活跃会话：」下面一行明细都没有）。
  */
-export function liveSessionLines(rows, { limit = 6, count = null, reason = null } = {}) {
+export function liveSessionLines(rows, { limit = Infinity, count = null, reason = null } = {}) {
   const list = rows ?? [];
   if (!list.length) {
     if (Number(count) > 0) return [`  · （取不到会话明细：${reason || "hub 没有返回会话行"}）`];
     return [];
   }
-  const lines = list.slice(0, limit).map((row) => {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : list.length;
+  const lines = list.slice(0, cap).map((row) => {
     const v = liveSessionLabel(row);
     const pid = Number.isInteger(row?.pid) && row.pid > 0 ? `  pid ${row.pid}` : "";
-    return `  · ${v.id}  ${v.title}${v.streaming ? "（正在生成）" : ""}${pid}`;
+    const cwd = typeof row?.cwd === "string" && row.cwd.trim() ? `  ${row.cwd.trim()}` : "";
+    return `  · ${v.id}  ${v.title}${v.streaming ? "（正在生成）" : ""}${pid}${cwd}`;
   });
-  if (list.length > limit) lines.push(`  … 还有 ${list.length - limit} 个`);
+  if (list.length > cap) lines.push(`  … 还有 ${list.length - cap} 个`);
   return lines;
 }
 
@@ -87,7 +89,7 @@ export async function probeLiveSessions({ port, token = readToken(), timeout = 1
       // 下面一行明细都没有（2026-12-14 用户实测）。不要再按一个不存在的字段筛。
       rows = (data?.sessions ?? [])
         .filter((row) => typeof row?.id === "string" && row.id)
-        .map((row) => ({ id: row.id, title: row.name ?? row.preview ?? null, streaming: row.status === "running", pid: row.pid ?? null }));
+        .map((row) => ({ id: row.id, title: row.name ?? row.preview ?? null, streaming: row.status === "running", pid: row.pid ?? null, cwd: row.cwd ?? null }));
       if (!rows.length && count > 0) reason = "服务端没有返回 live 行";
     } else {
       reason = `HTTP ${res.status}`;
@@ -174,6 +176,85 @@ export async function confirmLiveGuard(ctx, { action = "重启", port, token = r
     return { proceed: false, code: 1, live };
   }
   return { proceed: true, live };
+}
+
+/** 从 argv 收集可重复的「id 列表」flag（`--name a,b --name=c`）。 */
+export function collectFlagTokens(argv = [], name) {
+  const out = [];
+  const push = (raw) => {
+    for (const token of String(raw ?? "").split(/[\s,]+/)) {
+      const id = token.trim();
+      if (id) out.push(id);
+    }
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === name) {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) push(next);
+    } else if (arg.startsWith(`${name}=`)) {
+      push(arg.slice(name.length + 1));
+    }
+  }
+  return out;
+}
+
+/** 取单个字符串 flag 的值（`--name v` 或 `--name=v`）；没给/下一个是 flag → null。 */
+export function flagValueOf(argv = [], name) {
+  const inline = argv.find((a) => a.startsWith(`${name}=`));
+  if (inline !== undefined) return inline.slice(name.length + 1);
+  const i = argv.indexOf(name);
+  if (i < 0) return null;
+  const next = argv[i + 1];
+  if (next === undefined || next.startsWith("-")) return null;
+  return next;
+}
+
+/**
+ * 重启控制台的 CLI 选择：`--resume-sessions <id,...>`（白名单） / `--skip-sessions <id,...>`（黑名单）
+ * / `--resume-prompt <text>`（覆盖继续提示）。id 接受完整 id 或唯一前缀（命令行只打 8 位短 id）。
+ * @returns {{resumeSessions:string[]|null, resumePrompts:Record<string,string>|null, error?:string}}
+ */
+export function resolveResumeSelection(argv = [], liveRows = []) {
+  const only = collectFlagTokens(argv, "--resume-sessions");
+  const skip = collectFlagTokens(argv, "--skip-sessions");
+  const promptRaw = flagValueOf(argv, "--resume-prompt");
+  if (only.length && skip.length) return { resumeSessions: null, resumePrompts: null, error: "--resume-sessions 与 --skip-sessions 不能同时给" };
+  const allIds = (liveRows ?? []).map((row) => row?.id).filter((id) => typeof id === "string" && id);
+  const resolve = (tokens) => {
+    const out = [];
+    for (const token of tokens) {
+      if (allIds.includes(token)) {
+        out.push(token);
+        continue;
+      }
+      const hits = allIds.filter((id) => id.startsWith(token));
+      if (hits.length === 1) out.push(hits[0]);
+      else if (hits.length > 1) return { error: `会话 id 前缀 ${token} 命中 ${hits.length} 个，请写长一点` };
+      else return { error: `找不到会话 ${token}（先看 --dry-run 的清单）` };
+    }
+    return { ids: [...new Set(out)] };
+  };
+  let selection = null;
+  if (only.length) {
+    const resolved = resolve(only);
+    if (resolved.error) return { resumeSessions: null, resumePrompts: null, error: resolved.error };
+    selection = resolved.ids;
+  } else if (skip.length) {
+    const resolved = resolve(skip);
+    if (resolved.error) return { resumeSessions: null, resumePrompts: null, error: resolved.error };
+    const excluded = new Set(resolved.ids);
+    selection = allIds.filter((id) => !excluded.has(id));
+  }
+  let prompts = null;
+  const prompt = typeof promptRaw === "string" ? promptRaw.trim() : "";
+  if (prompt) {
+    const targets = selection ?? allIds;
+    prompts = {};
+    for (const id of targets) prompts[id] = prompt;
+    if (!Object.keys(prompts).length) prompts = null;
+  }
+  return { resumeSessions: selection, resumePrompts: prompts };
 }
 
 /** `--resume` / `--no-resume`（同给 = 用法错误，返回 `{error:true}`）。 */

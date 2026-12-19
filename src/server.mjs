@@ -22,7 +22,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, countersFromMessages, findSession, invalidateSessionScan, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, countersFromMessages, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -1941,6 +1941,23 @@ export function createHubServer({
       };
     },
   });
+  // 重启控制台的数据源：带 liveness / inactive / preview 的 live 行（admin.mjs 只做判定与形状）。
+  admin.liveSessionProvider = () => {
+    const inactiveIds = readSessionInactiveIds();
+    return registry.list().map((row) => {
+      const liveness = livenessFor(row, sessionObjectFor(row.id));
+      return {
+        ...row,
+        title: row.name ?? row.firstUserText ?? null,
+        preview: livePreview(row),
+        pid: row.pid ?? null,
+        liveness,
+        inactive: inactiveIds.has(row.id),
+        meaningful: isMeaningfulLiveSession(row),
+        streaming: row.isStreaming === true,
+      };
+    });
+  };
 
   // 可选访问日志（`PI_HUB_ACCESS_LOG=1`）：一行一个请求，带状态码与耗时。
   // 只用来量首屏到底发了多少请求、哪几个是串行的；默认关。
@@ -2167,14 +2184,26 @@ export function createHubServer({
       if (url.pathname === '/v1/admin/restart' && method === "POST") {
         requireAdminToken(auth);
         const body = readJsonBody(req);
-        const result = await admin.scheduleRestart({ confirm: body.confirm, resume: body.resume, reason: body.reason });
+        const result = await admin.scheduleRestart({
+          confirm: body.confirm,
+          resume: body.resume,
+          reason: body.reason,
+          resumeSessions: body.resumeSessions,
+          resumePrompts: body.resumePrompts,
+        });
         log("admin restart", result.restartId, result.mode, `resume=${result.resume}`);
         return json(res, 202, result);
       }
       if (url.pathname === '/v1/admin/update' && method === "POST") {
         requireAdminToken(auth);
         const body = readJsonBody(req);
-        const result = admin.scheduleUpdate({ confirm: body.confirm, restart: body.restart, resume: body.resume });
+        const result = admin.scheduleUpdate({
+          confirm: body.confirm,
+          restart: body.restart,
+          resume: body.resume,
+          resumeSessions: body.resumeSessions,
+          resumePrompts: body.resumePrompts,
+        });
         log("admin update", result.updateId, `restart=${result.restart}`);
         return json(res, 202, result);
       }

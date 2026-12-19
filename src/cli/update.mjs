@@ -42,6 +42,7 @@ import {
   printNotes,
   printVersionSkew,
   resolveResumeFlag,
+  resolveResumeSelection,
   writeRestartIntent,
 } from "./shared.mjs";
 import { frontLine, frontMode } from "./install.mjs";
@@ -380,6 +381,12 @@ async function upgrade(ctx) {
   } catch {
     // 探活失败不当成错误：升级本身不需要 hub 在线
   }
+  // 重启控制台的 CLI 选择（--resume-sessions / --skip-sessions / --resume-prompt）。
+  const selection = resolveResumeSelection(ctx.argv ?? [], live.rows);
+  if (selection.error) {
+    console.error(selection.error);
+    return 1;
+  }
 
   const yes = ctx.has("--yes");
   const isTTY = process.stdin?.isTTY === true;
@@ -494,18 +501,24 @@ async function upgrade(ctx) {
     console.log("  scripts/hotupdate/switch.sh --status     # 现在哪个色、版本、在途连接数");
     return 0;
   }
-  return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume });
+  return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume, selection });
 }
 
 /** 升级后重启（走 src/cli-control.mjs 的 restartHub，**不调用 `pi-hub restart` CLI**）。 */
-async function restartAfterUpgrade(ctx, newVersion, { resume = null } = {}) {
+async function restartAfterUpgrade(ctx, newVersion, { resume = null, selection = null } = {}) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
   console.log(`重启 hub 让新版本生效…（端口 ${port}，健康等待上限 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s）`);
   // K3：与 `pi-hub restart` 写同一份意图，新进程才知道这是「重启」而不是普通停止。
   // `resume` = 确认闸门的答案（P3 先问的那一条）：答 y/n 就是 true/false；没问过（显式默认全无）
   // 则是它取到的默认值 / null（null = 新进程按 settings.json / env 开关走）。
-  writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume });
+  // selection = 重启控制台的选择白名单（null = 全部可重建）。
+  writeRestartIntent(ctx.CONFIG_DIR, {
+    source: "cli",
+    resume,
+    resumeSessions: selection?.resumeSessions ?? null,
+    resumePrompts: selection?.resumePrompts ?? null,
+  });
   const startedAt = Date.now();
   const heartbeat = setInterval(() => {
     console.error(`… 仍在重启（已 ${Math.round((Date.now() - startedAt) / 1000)}s）`);

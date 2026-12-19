@@ -18,6 +18,7 @@ import {
   printNotes,
   reachableHost,
   resolveResumeFlag,
+  resolveResumeSelection,
   writeRestartIntent,
 } from "./shared.mjs";
 
@@ -45,6 +46,11 @@ export async function run(ctx) {
         : "重启后是否重建会话：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 的开关（默认开）。";
   const guard = await confirmLiveGuard(ctx, { action: "重启", port, token, resumeText });
   if (!guard.proceed) return guard.code;
+  const selection = resolveResumeSelection(ctx.argv ?? [], guard.live?.rows ?? []);
+  if (selection.error) {
+    console.error(selection.error);
+    return 1;
+  }
 
   const svc = forceDetach ? { usable: false } : await systemdState({});
   if (dryRun) {
@@ -53,7 +59,12 @@ export async function run(ctx) {
   }
   console.log(`重启中…（${svc.usable ? `systemd ${unitNameOf()}.service` : forceDetach ? "临时实例（不走 systemctl）" : "后台进程"}，端口 ${port}）`);
   // 意图先落盘：hub 收到 SIGTERM 时据此判断「这是重启，不是普通停止」。
-  writeRestartIntent(ctx.CONFIG_DIR, { source: "cli", resume: resume.value ?? null });
+  writeRestartIntent(ctx.CONFIG_DIR, {
+    source: "cli",
+    resume: resume.value ?? null,
+    resumeSessions: selection.resumeSessions,
+    resumePrompts: selection.resumePrompts,
+  });
   const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token, forceDetach });
   for (const step of res.steps) {
     console.log(`  ${step.ok ? "ok  " : "FAIL"}  ${step.name.padEnd(18)} ${formatDuration(step.ms).padStart(5)}${step.detail ? `  ${step.detail}` : ""}`);

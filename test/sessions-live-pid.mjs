@@ -119,7 +119,7 @@ try {
     check("probeLiveSessions 的行带 pid", live.rows.length === 2 && live.rows.some((r) => r.pid === pidA) && live.rows.some((r) => r.pid === pidB), JSON.stringify(live.rows.map((r) => r.pid)));
     const lines = liveSessionLines(live.rows, { count: live.count, reason: live.reason });
     check("明细行印出 pid（两条各一行）", lines.filter((l) => new RegExp(`pid ${pidA}\\b`).test(l)).length === 1 && lines.filter((l) => new RegExp(`pid ${pidB}\\b`).test(l)).length === 1, lines.join(" | "));
-    check("明细行形状 = `  · <id8>  <title>…  pid <n>`", lines.every((l) => /^ {2}· [0-9a-f]{8} {2}.+ {2}pid \d+$/.test(l)), lines[0] ?? "");
+    check("明细行形状 = `  · <id8>  <title>…  pid <n>  <cwd?>`", lines.every((l) => /^ {2}· [0-9a-f]{8} {2}.+ {2}pid \d+( {2}\/.+)?$/.test(l)), lines[0] ?? "");
     check("pid 就是真子进程 pid（与 spawn 日志对得上）", live.rows.every((r) => logged.includes(r.pid)), JSON.stringify(live.rows.map((r) => r.pid)));
   }
 

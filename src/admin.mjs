@@ -190,14 +190,74 @@ export function readRestartIntent(configDir) {
   }
 }
 
-/** 写重启意图（CLI 与 admin 走同一格式，字段冻结）：`{version:1, at, pid, source, resume?}`。 */
-export function writeRestartIntent(configDir, { source = "cli", resume = null, now = Date.now() } = {}) {
+/**
+ * 写重启意图（CLI 与 admin 走同一格式）：`{version:1, at, pid, source, resume?, resumeSessions?, resumePrompts?}`。
+ * `resumeSessions`（只增，重启控制台）：显式白名单 = 新进程只重建这些会话（`[]` = 一个都不重建）；
+ * 不给/非数组 = 全部可重建会话。`resumePrompts` = 可选 per-session 继续提示覆盖。
+ */
+export function writeRestartIntent(configDir, { source = "cli", resume = null, resumeSessions = null, resumePrompts = null, now = Date.now() } = {}) {
   const file = path.join(configDir, RESTART_INTENT_FILE);
   const payload = { version: 1, at: new Date(now).toISOString(), pid: process.pid, source };
   if (typeof resume === "boolean") payload.resume = resume;
+  const ids = normalizeResumeSessions(resumeSessions);
+  if (ids !== null) payload.resumeSessions = ids;
+  const prompts = normalizeResumePrompts(resumePrompts);
+  if (prompts !== null) payload.resumePrompts = prompts;
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
   return payload;
+}
+
+/** 请求里的继续提示单条上限（字符）：客户端输入框溢出保护，服务端只夹不拒。 */
+export const CONTINUE_PROMPT_MAX = 4000;
+
+/**
+ * 会话重建选择白名单：`undefined/null` ⇒ null（= 全部，沿用旧行为）；
+ * 非数组/元素非字符串 ⇒ 抛 400 `invalid_resume_selection`（不静默吞掉客户端错误）；
+ * 数组（含空数组）⇒ trim/去重后的 id 列表（空数组 = 明确一个都不重建）。
+ */
+export function normalizeResumeSessions(value) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value)) {
+    throw new HttpError(400, "resumeSessions must be an array of session ids", "invalid_resume_selection");
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new HttpError(400, "resumeSessions must contain non-empty strings", "invalid_resume_selection");
+    }
+    const id = item.trim();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length > 500) {
+      throw new HttpError(400, "resumeSessions has too many entries (max 500)", "invalid_resume_selection");
+    }
+  }
+  return out;
+}
+
+/**
+ * per-session 继续提示覆盖：`undefined/null` ⇒ null；非纯对象/值为非字符串 ⇒ 400
+ * `invalid_resume_selection`；值 trim 后为空视为没给；超长夹到 CONTINUE_PROMPT_MAX。
+ */
+export function normalizeResumePrompts(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "resumePrompts must be an object of sessionId -> prompt", "invalid_resume_selection");
+  }
+  const out = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw !== "string") {
+      throw new HttpError(400, "resumePrompts values must be strings", "invalid_resume_selection");
+    }
+    const id = String(key).trim();
+    const text = raw.trim();
+    if (!id || !text) continue;
+    out[id] = text.length > CONTINUE_PROMPT_MAX ? text.slice(0, CONTINUE_PROMPT_MAX) : text;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** 删重启意图（消费完成 / 重启失败回滚）；不存在也算成功。 */
@@ -348,6 +408,21 @@ export function snapshotLiveSessions(registry, { at = new Date().toISOString() }
 }
 
 /**
+ * 单个 live 会话「能不能在重启后被重建」的判据（与 `planResume` 同一套口径，供控制台预览用）：
+ * 返回 null = 可重建；否则返回跳过原因（no_cwd / no_session_file / empty / inactive）。
+ */
+export function resumeEligibility(row, { inactiveIds = new Set() } = {}) {
+  if (!row?.id && !row?.sessionId) return "invalid_snapshot";
+  const id = row.id ?? row.sessionId;
+  if (!row.cwd) return "no_cwd";
+  if (!row.sessionFile) return "no_session_file";
+  const empty = row.empty === true || (!row.wasStreaming && !row.title && !row.name);
+  if (empty) return "empty";
+  if (inactiveIds instanceof Set && inactiveIds.has(id)) return "inactive";
+  return null;
+}
+
+/**
  * 本次重启/更新是否恢复会话（dispatch-r17）：请求里的 `resume` > `settings.json` >
  * `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json` > 默认 `true`。显式 false 仍生效。
  */
@@ -390,6 +465,11 @@ export function planResume({ interrupted = [], enabled = false, configDir = null
       skipped.push({ sessionId: null, reason: "invalid_snapshot" });
       continue;
     }
+    // 重启控制台显式取消勾选（只重建选中的）：不 open、不投继续提示。
+    if (row.resumeSelected === false) {
+      skipped.push({ sessionId: row.sessionId, reason: "deselected" });
+      continue;
+    }
     if (!row.cwd) {
       skipped.push({ sessionId: row.sessionId, reason: "no_cwd" });
       continue;
@@ -408,7 +488,9 @@ export function planResume({ interrupted = [], enabled = false, configDir = null
       skipped.push({ sessionId: row.sessionId, reason: "inactive" });
       continue;
     }
-    candidates.push({ id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile });
+    const candidate = { id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile };
+    if (typeof row.prompt === "string" && row.prompt.trim()) candidate.continuePrompt = row.prompt.trim();
+    candidates.push(candidate);
   }
   if (!enabled) return { enabled: false, candidates: [], skipped };
   return { enabled: true, candidates, skipped };
@@ -487,8 +569,9 @@ export async function applyResume({
       continue;
     }
     try {
+      const message = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : RESTART_RESUME_PROMPT;
       await withTimeout(
-        Promise.resolve(session.command("prompt", { message: RESTART_RESUME_PROMPT }, { timeoutMs: continueTimeoutMs })),
+        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),
         continueTimeoutMs,
       );
       continued.push(item.id);
@@ -552,6 +635,59 @@ export class AdminControl {
     this.systemdOwnership = null;
     /** 最近一次 spawn 起来的更新子进程（超时/退出回调要用）。 */
     this.updateChild = null;
+    /**
+     * live 会话明细提供者（server 注入带 liveness / inactive / preview 的行；缺省由 registry.list() 兜底）。
+     * 只读；控制台展示用，不影响重启快照口径。
+     */
+    this.liveSessionProvider = null;
+  }
+
+  /** 会话级「不活跃」标记集合（与 planResume 同源）。 */
+  inactiveIds() {
+    try {
+      return new Set(readSessionInactiveState(path.join(this.configDir, SESSIONS_INACTIVE_FILE)).inactive.keys());
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
+   * 重启控制台的数据源：每个 live 会话的内容摘要 / 工作区 / pid / 判活 / 是否可重建 + 跳过原因。
+   * 含空会话（`meaningful:false`），让用户看见「这些也会被打断，但重建不了」。
+   */
+  liveSessionDetails() {
+    const rows = this.liveSessionProvider ? this.liveSessionProvider() : (this.registry.list?.() ?? []);
+    const inactiveIds = this.inactiveIds();
+    const out = [];
+    for (const row of rows ?? []) {
+      if (!row || typeof row.id !== "string" || !row.id) continue;
+      const title = row.name ?? row.firstUserText ?? null;
+      const skip = resumeEligibility(
+        {
+          id: row.id,
+          cwd: row.cwd ?? null,
+          sessionFile: row.sessionFile ?? row.session?.sessionFile ?? null,
+          name: row.name ?? null,
+          title,
+          wasStreaming: row.isStreaming === true || row.streaming === true,
+        },
+        { inactiveIds },
+      );
+      out.push({
+        id: row.id,
+        title,
+        preview: row.preview ?? row.firstUserText ?? null,
+        cwd: row.cwd ?? null,
+        pid: Number.isInteger(row.pid) && row.pid > 0 ? row.pid : null,
+        streaming: row.isStreaming === true || row.streaming === true,
+        liveness: row.liveness ?? (row.isStreaming === true ? "active" : "inactive"),
+        inactive: row.inactive === true || inactiveIds.has(row.id),
+        meaningful: row.meaningful ?? isMeaningfulLiveSession(row),
+        resumeEligible: skip === null,
+        resumeSkipReason: skip,
+      });
+    }
+    return out;
   }
 
   /**
@@ -596,6 +732,8 @@ export class AdminControl {
       at: row?.at ?? null,
       resumed: row?.resumed === true,
       continueNotified: row?.continueNotified === true,
+      resumeSelected: row?.resumeSelected !== false,
+      prompt: typeof row?.prompt === "string" && row.prompt.trim() ? row.prompt.trim() : null,
       reason: row?.reason ?? null,
     }));
   }
@@ -645,11 +783,8 @@ export class AdminControl {
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
       interrupted: this.interruptedRows(),
-      liveSessions: (this.registry.list?.() ?? []).filter(isMeaningfulLiveSession).map((session) => ({
-        id: session.id,
-        title: session.name ?? session.firstUserText ?? null,
-        streaming: session.isStreaming === true,
-      })),
+      // 只增字段（重启控制台）：preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason。
+      liveSessions: this.liveSessionDetails(),
     };
   }
 
@@ -666,9 +801,19 @@ export class AdminControl {
     const at = new Date(this.now()).toISOString();
     const intent = readRestartIntent(this.configDir);
     const fresh = restartIntentFresh(intent, { now: this.now() });
-    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({ ...row, resumed: false, reason: null }));
+    const selection = fresh && Array.isArray(intent.resumeSessions) ? new Set(intent.resumeSessions) : null;
+    const prompts = fresh && intent.resumePrompts && typeof intent.resumePrompts === "object" ? intent.resumePrompts : {};
+    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({
+      ...row,
+      // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
+      resumeSelected: selection ? selection.has(row.sessionId) : true,
+      ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
+      resumed: false,
+      reason: null,
+    }));
     const payload = { at, reason, intent: fresh ? "restart" : "stop", sessions };
     if (fresh && typeof intent.resume === "boolean") payload.resume = intent.resume;
+    if (fresh && Array.isArray(intent.resumeSessions)) payload.resumeSessions = intent.resumeSessions;
     this.write(STATE_FILES.interrupted, payload);
     return sessions;
   }
@@ -685,10 +830,13 @@ export class AdminControl {
   }
 
   /** `POST /v1/admin/restart`：快照 → 落盘 → spawn → 安排退出，返回 202 的正文。 */
-  async scheduleRestart({ confirm, resume, reason } = {}) {
+  async scheduleRestart({ confirm, resume, reason, resumeSessions, resumePrompts } = {}) {
     if (confirm !== "restart") {
       throw new HttpError(400, 'confirm must be the literal "restart"', "invalid_confirm");
     }
+    // 先校验选择白名单（坏请求不落任何状态、不碰 busy）。
+    const selection = normalizeResumeSessions(resumeSessions);
+    const prompts = normalizeResumePrompts(resumePrompts);
     this.#assertIdle("restart");
     const id = randomUUID();
     // 归属探测在快照之前：探测失败也只是回退 reexec，不该白写一张中断快照。
@@ -697,7 +845,7 @@ export class AdminControl {
     // 请求里没给 resume 就按持久化开关走（settings.json > env > legacy > 默认 true）。
     const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
     // 意图必须先落盘：captureInterrupted 靠它把快照标成 restart（普通 stop 不恢复）。
-    writeRestartIntent(this.configDir, { source: "admin", resume: resumeFlag, now: this.now() });
+    writeRestartIntent(this.configDir, { source: "admin", resume: resumeFlag, resumeSessions: selection, resumePrompts: prompts, now: this.now() });
     // 先快照：spawn 之后 live 会话会开始退，那时候再取就只剩空表。
     const live = this.captureInterrupted({ reason: "restart" });
     const record = {
@@ -706,8 +854,10 @@ export class AdminControl {
       at,
       mode,
       resume: resumeFlag,
+      resumeSessions: selection,
       reason: typeof reason === "string" ? reason.slice(0, 200) : null,
       liveSessions: live.length,
+      selectedSessions: live.filter((row) => row.resumeSelected !== false).length,
       pid: process.pid,
     };
     this.restartInProgress = true;
@@ -722,7 +872,15 @@ export class AdminControl {
     }
     // 响应由调用方随后写出（≤ 同一次事件循环），300 ms 后才真的关服务退出。
     this.exitSoon();
-    return { ok: true, restartId: id, mode, etaMs: RESTART_ETA_MS, resume: resumeFlag, liveSessions: live.length };
+    return {
+      ok: true,
+      restartId: id,
+      mode,
+      etaMs: RESTART_ETA_MS,
+      resume: resumeFlag,
+      liveSessions: live.length,
+      selectedSessions: record.selectedSessions,
+    };
   }
 
   restartState(id) {
@@ -732,10 +890,12 @@ export class AdminControl {
   }
 
   /** `POST /v1/admin/update`：门禁 → 后台更新命令（默认 npm）→ （可选）走同一条重启路径。 */
-  scheduleUpdate({ confirm, restart, resume } = {}) {
+  scheduleUpdate({ confirm, restart, resume, resumeSessions, resumePrompts } = {}) {
     if (confirm !== "update") {
       throw new HttpError(400, 'confirm must be the literal "update"', "invalid_confirm");
     }
+    const selection = normalizeResumeSessions(resumeSessions);
+    const prompts = normalizeResumePrompts(resumePrompts);
     if (!this.selfUpdateEnabled()) {
       throw httpErrorWithHint(
         403,
@@ -756,6 +916,7 @@ export class AdminControl {
       at,
       restart: restartAfter,
       resume: resumeFlag,
+      resumeSessions: selection,
       command: this.updateCommand.label,
       logFile: statePath(this.configDir, STATE_FILES.updateLog),
       pid: process.pid,
@@ -763,7 +924,7 @@ export class AdminControl {
     this.updateInProgress = true;
     this.write(STATE_FILES.update, record);
     try {
-      this.#spawnUpdate({ id, restartAfter, resumeFlag });
+      this.#spawnUpdate({ id, restartAfter, resumeFlag, selection, prompts });
     } catch (err) {
       this.updateInProgress = false;
       this.write(STATE_FILES.update, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
@@ -897,7 +1058,7 @@ export class AdminControl {
    * 非交互 env、日志进 `CONFIG_DIR/update.log`、硬超时（默认 2 min，`PI_HUB_UPDATE_TIMEOUT_MS`
    * 可覆盖）先 SIGTERM 再 SIGKILL 整个进程组。
    */
-  #spawnUpdate({ id, restartAfter, resumeFlag }) {
+  #spawnUpdate({ id, restartAfter, resumeFlag, selection = null, prompts = null }) {
     fs.mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
     const logFile = statePath(this.configDir, STATE_FILES.updateLog);
     const out = fs.openSync(logFile, "a", 0o600);
@@ -922,7 +1083,7 @@ export class AdminControl {
       clearTimeout(timer);
       clearTimeout(graceTimer);
       clearTimeout(killTimer);
-      return this.#finishUpdate({ id, restartAfter, resumeFlag, ...fields }).catch((err) => {
+      return this.#finishUpdate({ id, restartAfter, resumeFlag, selection, prompts, ...fields }).catch((err) => {
         this.log("update finish failed", err?.message ?? err);
         return null;
       });
@@ -952,7 +1113,7 @@ export class AdminControl {
   }
 
   /** 更新收尾：写 `update.json`；`restart:true` 且安装成功就走与 restart 完全相同的路径。 */
-  async #finishUpdate({ id, state, restartAfter = false, resumeFlag = false, exitCode = null, signal = null, error = null }) {
+  async #finishUpdate({ id, state, restartAfter = false, resumeFlag = false, selection = null, prompts = null, exitCode = null, signal = null, error = null }) {
     this.updateInProgress = false;
     const previous = this.read(STATE_FILES.update) ?? {};
     const record = {
@@ -968,7 +1129,13 @@ export class AdminControl {
     this.write(STATE_FILES.update, record);
     if (state === "ok" && restartAfter) {
       try {
-        const restart = await this.scheduleRestart({ confirm: "restart", resume: resumeFlag, reason: `update ${id}` });
+        const restart = await this.scheduleRestart({
+          confirm: "restart",
+          resume: resumeFlag,
+          resumeSessions: selection,
+          resumePrompts: prompts,
+          reason: `update ${id}`,
+        });
         this.write(STATE_FILES.update, { ...record, restartId: restart.restartId });
       } catch (err) {
         this.log("update restart failed", err.message);

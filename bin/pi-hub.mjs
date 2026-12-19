@@ -51,6 +51,9 @@ const VALUE_FLAGS = new Set([
   "--account",
   "--issuer",
   "--verify",
+  "--resume-sessions",
+  "--skip-sessions",
+  "--resume-prompt",
 ]);
 
 /**

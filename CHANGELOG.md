@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.68.0 — 2026-12-19（重启控制台：活跃会话全量明细 + 逐会话重建选择 + CLI 不截断）
+
+> 依赖 pin：pi-hub-protocol ^1.12.0、pi-hub-web 精确 0.66.2；矩阵行 | 1 | 0.68.0 | 0.66.2 | 0.57.0 |；protocolVersion 仍 1（只增字段/错误码）。
+
+- 服务端 src/admin.mjs / src/server.mjs：/v1/admin/status 的 liveSessions 全量明细（preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason，含空会话）+ interrupted 逐行 resumeSelected/prompt/continueNotified/reason；/v1/admin/restart|update 新增 resumeSessions（重建白名单，空数组=都不重建）与 resumePrompts（per-session 继续提示）并落进 restart-intent.json / interrupted.json；planResume 跳过 resumeSelected:false（reason=deselected）且候选可带 continuePrompt；坏入参 400 invalid_resume_selection。
+- CLI src/cli/*.mjs：liveSessionLines 默认不截断（11 个会话全部列出，仍带 pid + 新增 cwd；limit 仅显式传入时生效）；restart / update 新增 --resume-sessions <id,...> / --skip-sessions <id,...> / --resume-prompt <text>（支持唯一前缀），与手机端控制台同口径。
+- 判据/门（实跑）：test/admin.mjs（白名单/自定义提示/deselected/非法入参/status 明细，含阴控）、test/cli-restart-guard.mjs（默认不截断 + 选择器）、test/update-cli.mjs/test/sessions-live-pid.mjs 更新；bash scripts/gate.sh --fast FAIL=0 SKIP=0；契约 1.12.0 + gen --write 同步 web/android 生成物与锁；check-behavior-intents A12 基线经复审 247→251（安卓重启控制台 4 个入口，见 .pi/plans/platform-intent-r1/A12-BASELINE.md §6）。
+
 ## v0.67.3 — 2026-12-19（web 消费升级 0.66.1 + web-group-ux-r1 判据）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.66.1`；矩阵行 `| 1 | 0.67.3 | 0.66.1 | 0.56.1 |`；协议不变不重发。

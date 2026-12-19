@@ -94,7 +94,7 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
 
   "restart": `pi-hub restart — 重启，并逐步报「停 / 起 / health」与各自耗时
 
-用法: pi-hub restart [--port N] [--host H] [--resume|--no-resume] [--yes] [--dry-run]
+用法: pi-hub restart [--port N] [--host H] [--resume|--no-resume] [--resume-sessions <id,...>] [--skip-sessions <id,...>] [--resume-prompt <text>] [--yes] [--dry-run]
 
 以前只能手敲 systemctl --user restart：卡 30 s 也不知道成没成。现在：
   1) stop：systemd 走 stop（整 cgroup），否则 pidfile → SIGTERM（5 s 不退就 SIGKILL）
@@ -107,6 +107,8 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
 --resume / --no-resume：重启后是否重建中断的会话并投一条「继续」提示（只 open 重建 idle 会话，
          不重发被中断的那一轮请求、不跑工具；未完成的子代理会被告知重新派发）；
          不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关（默认开）。
+--resume-sessions / --skip-sessions：只重建白名单 / 排除黑名单（id 或唯一前缀，逗号分隔）；默认全部可重建。
+--resume-prompt：覆盖投给选中会话的「继续」提示（默认用内置冻结文案）。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,
 
   "stop": `pi-hub stop — 停 hub，确认端口 /v1/health 不再应答才返回
@@ -157,7 +159,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 
   "update": `pi-hub update — 检查 / 升级到最新版（可安装版本以 npm registry 为准）
 
-用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart] [--resume|--no-resume] [--verbose]
+用法: pi-hub update [--check] [--json] [--notes [--since <ver>]] [--yes] [--no-restart] [--resume|--no-resume] [--resume-sessions <id,...>] [--skip-sessions <id,...>] [--resume-prompt <text>] [--verbose]
 
   --check        只打印判据：退出码 0=已最新 / 1=有可安装新版 / 2=检查失败（网络）
   --json         机器可读 {local,npm,github,notes,updateCommand,publishChainBroken,checkedAt}
@@ -165,13 +167,14 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   --yes          非交互环境也真的执行升级（没有 TTY 且没 --yes ⇒ 只打印命令并退出 1）
   --no-restart   升级完不重启 hub（默认装完直接重启；不重启时进程仍是旧版，pi-hub restart 生效）
   --resume / --no-resume  重启后是否重建中断的会话并投继续提示（同 pi-hub restart；不给就问一句 y/N）
+  --resume-sessions / --skip-sessions / --resume-prompt  重启控制台选择（同 pi-hub restart）
   --force        忽略「已是最新」的判据再执行一次
   --verbose      打印完整的安装前缀细节（默认首次确认后只留一行；PI_HUB_UPDATE_VERBOSE=1 同效）
 
 判据分两路：可安装版本 = npm registry 的 latest（能不能真升上去），
 发布版本 = GitHub releases latest（只决定 notes 与「发布链告警」）。
 确认前先打目标版本「改了什么」（最多 5 条），装完再用新安装目录的 CHANGELOG 复核一次。
-升级会重启 hub：先列出被打断的会话（名字 + pid），再问「重启后是否重建」（y/N）、最后问「继续？」。
+升级会重启 hub：先列出全部被打断的会话（名字 + pid + cwd，不再截断），再问「重启后是否重建」（y/N）、最后问「继续？」。
 安装前缀只在首次（或换前缀）时讲全，之后只留一行 —— 已确认过的记在 ~/.config/pi-hub/update-prefix-ack.json。
 成功装完默认重启 hub 让新版生效（--no-restart 跳过）。`,
 

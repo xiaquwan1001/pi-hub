@@ -709,8 +709,8 @@ async function runUAssertions(impl) {
     return true;
   });
   await add("U6 WIRING：闸门的答案直接进 writeRestartIntent", () => {
-    assert.match(impl.updateSrc, /restartAfterUpgrade\(ctx, .*resume: gate\.resume \}\)/);
-    assert.match(impl.updateSrc, /writeRestartIntent\(ctx\.CONFIG_DIR, \{ source: "cli", resume \}\)/);
+    assert.match(impl.updateSrc, /restartAfterUpgrade\(ctx, .*resume: gate\.resume, selection \}\)/);
+    assert.match(impl.updateSrc, /writeRestartIntent\(ctx\.CONFIG_DIR, \{[\s\S]*?resume,[\s\S]*?resumeSessions: selection\?\.resumeSessions/);
     return true;
   });
 

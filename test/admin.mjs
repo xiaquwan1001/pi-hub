@@ -25,6 +25,7 @@ const {
   AdminControl,
   applyResume,
   detectSystemdOwnership,
+  resumeEligibility,
   LOG_TAIL_CHARS,
   parseSystemdOwnership,
   planResume,
@@ -150,6 +151,41 @@ check("本次重启请求里的 resume:false 优先于默认开", resumeEnabled(
     { id: "a", cwd: "/tmp", name: "A", sessionFile: "/tmp/a.jsonl" },
   ]);
   check("缺 sessionFile / cwd 的记 skipped", on.skipped.map((s) => `${s.sessionId}:${s.reason}`).join(",") === "b:no_session_file,c:no_cwd,null:invalid_snapshot");
+}
+
+// ---------- 3.5) 重启控制台：勾选白名单 + per-session 继续提示 ----------
+{
+  const rows = [
+    { sessionId: "keep", cwd: "/tmp", title: "保留", sessionFile: "/tmp/keep.jsonl", wasStreaming: true, resumeSelected: true, prompt: "自定义继续" },
+    { sessionId: "drop", cwd: "/tmp", title: "取消", sessionFile: "/tmp/drop.jsonl", wasStreaming: false, resumeSelected: false },
+  ];
+  const plan = planResume({ interrupted: rows, enabled: true, configDir: path.join(tmp, "cfg-none") });
+  check(
+    "planResume：resumeSelected=false 记 skipped reason=deselected（不 open、不重发）",
+    plan.skipped.length === 1 && plan.skipped[0].sessionId === "drop" && plan.skipped[0].reason === "deselected",
+    JSON.stringify(plan.skipped),
+  );
+  check(
+    "planResume：per-session prompt 带进 candidate.continuePrompt",
+    plan.candidates.length === 1 && plan.candidates[0].id === "keep" && plan.candidates[0].continuePrompt === "自定义继续",
+    JSON.stringify(plan.candidates),
+  );
+  const prompts = [];
+  const registry = {
+    list: () => [],
+    async open(opts) {
+      return { id: opts.id, command: async (type, payload) => prompts.push({ type, payload }) };
+    },
+  };
+  const applied = await applyResume({ candidates: plan.candidates, registry });
+  check("applyResume：投的是自定义继续提示（不是内置冻结文案）", applied.continued.join(",") === "keep" && prompts[0]?.payload?.message === "自定义继续", JSON.stringify(prompts));
+  check(
+    "resumeEligibility：可重建/缺文件/空会话/inactive 四类原因",
+    resumeEligibility({ id: "x", cwd: "/t", sessionFile: "/t/x.jsonl", name: "n", wasStreaming: false }) === null &&
+      resumeEligibility({ id: "y", cwd: "/t", sessionFile: null, name: "n" }) === "no_session_file" &&
+      resumeEligibility({ id: "z", cwd: "/t", sessionFile: "/t/z.jsonl", name: null, wasStreaming: false }) === "empty" &&
+      resumeEligibility({ id: "i", cwd: "/t", sessionFile: "/t/i.jsonl", name: "n" }, { inactiveIds: new Set(["i"]) }) === "inactive",
+  );
 }
 
 // ---------- 4) 恢复落地：open + 重建后投一条「继续」系统提示 ----------
@@ -403,6 +439,43 @@ function makeAdmin({
   check("spawn 失败后不占着 busy（可以重试）", (await control.status()).restart.inProgress === false);
 }
 
+// ---------- 6.5) 重启控制台：status 明细 + 勾选白名单落盘 + 非法值 400 ----------
+{
+  const { control, configDir } = makeAdmin({ env: {} });
+  const status = await control.status();
+  const first = status.liveSessions.find((row) => row.id === "s-live-1");
+  check(
+    "status.liveSessions 带内容/工作区/pid/可重建原因（只增字段）",
+    first?.cwd === "/tmp/proj" && first?.resumeEligible === true && first?.resumeSkipReason === null && first?.streaming === true && first?.preview === null,
+    JSON.stringify(first),
+  );
+  const second = status.liveSessions.find((row) => row.id === "s-idle-2");
+  check("status.liveSessions：缺 sessionFile 的标 resumeEligible=false + no_session_file", second?.resumeEligible === false && second?.resumeSkipReason === "no_session_file" && second?.preview === "看下这个报错", JSON.stringify(second));
+  const result = await control.scheduleRestart({ confirm: "restart", resume: true, resumeSessions: ["s-live-1"], resumePrompts: { "s-live-1": "只继续这个" } });
+  check("scheduleRestart 回显 selectedSessions 计数 + 白名单", result.selectedSessions === 1, JSON.stringify(result));
+  const snap = readState(configDir, STATE_FILES.interrupted);
+  const kept = snap?.sessions?.find((row) => row.sessionId === "s-live-1");
+  const dropped = snap?.sessions?.find((row) => row.sessionId === "s-idle-2");
+  check("interrupted.json：白名单内 resumeSelected=true + prompt，白名单外 resumeSelected=false", kept?.resumeSelected === true && kept?.prompt === "只继续这个" && dropped?.resumeSelected === false, JSON.stringify(snap?.sessions));
+}
+{
+  const { control } = makeAdmin({ env: {} });
+  let bad = null;
+  try {
+    await control.scheduleRestart({ confirm: "restart", resumeSessions: "s-live-1" });
+  } catch (err) {
+    bad = err;
+  }
+  check("resumeSessions 非数组 ⇒ 400 invalid_resume_selection（不落状态）", bad?.status === 400 && bad.code === "invalid_resume_selection", `${bad?.status} ${bad?.code}`);
+  let badPrompt = null;
+  try {
+    await control.scheduleRestart({ confirm: "restart", resumePrompts: ["x"] });
+  } catch (err) {
+    badPrompt = err;
+  }
+  check("resumePrompts 非对象 ⇒ 400 invalid_resume_selection", badPrompt?.status === 400 && badPrompt.code === "invalid_resume_selection", `${badPrompt?.status} ${badPrompt?.code}`);
+}
+
 // ---------- 7) confirm 字面量 / update 门禁 ----------
 {
   const { control, calls } = makeAdmin({ env: {} });
@@ -586,6 +659,34 @@ function makeAdmin({
   const rows = control.interruptedRows();
   check("恢复过的行标 resumed=true，缺 sessionFile 的行给原因", rows[0].resumed === true && rows[1].resumed === false && rows[1].reason === "no_session_file", JSON.stringify(rows));
   check("markReady 计数：resumed=1 skipped=1", ready.resumed === 1 && ready.skipped === 1, JSON.stringify(ready));
+}
+{
+  // 重启控制台：白名单只重建勾选的会话 + per-session 继续提示；未勾选的记 deselected 不 open
+  const prompts = [];
+  const registry = {
+    opens: [],
+    list: () => LIVE,
+    async open(opts) {
+      this.opens.push(opts);
+      return { id: opts.id, command: async (type, payload) => { prompts.push({ id: opts.id, type, payload }); } };
+    },
+  };
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  await control.scheduleRestart({
+    confirm: "restart",
+    resume: true,
+    resumeSessions: ["s-live-1"],
+    resumePrompts: { "s-live-1": "控制台自定义继续" },
+  });
+  const ready = await control.markReady({});
+  check("markReady + 白名单：只重建/通知勾选的会话，未勾选的记 deselected", ready.resumed === 1 && registry.opens.length === 1 && registry.opens[0].id === "s-live-1", JSON.stringify({ ready, opens: registry.opens.map((o) => o.id) }));
+  check("markReady + 自定义提示：投的是控制台给的继续提示", prompts.length === 1 && prompts[0].payload.message === "控制台自定义继续", JSON.stringify(prompts));
+  const rows = control.interruptedRows();
+  check(
+    "interrupted 行保留 resumeSelected/prompt，未勾选行 reason=deselected（不重建）",
+    rows[0]?.resumeSelected === true && rows[0]?.prompt === "控制台自定义继续" && rows[0]?.resumed === true && rows[1]?.resumeSelected === false && rows[1]?.reason === "deselected",
+    JSON.stringify(rows),
+  );
 }
 {
   // 锁冲突：开着恢复也只记 skipped，不影响启动
@@ -773,7 +874,7 @@ async function resumeContinueNegativeControl() {
     const target = path.join(dir, "src", "admin.mjs");
     const source = fs.readFileSync(target, "utf8");
     const anchor =
-      '      await withTimeout(\n        Promise.resolve(session.command("prompt", { message: RESTART_RESUME_PROMPT }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
+      '      const message = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : RESTART_RESUME_PROMPT;\n      await withTimeout(\n        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
     if (source.split(anchor).length !== 2) throw new Error("阴控锚点不唯一/不存在（admin.mjs 的 continue prompt 调用被改了）");
     fs.writeFileSync(target, source.replace(anchor, '      throw new Error("negative-control: prompt call removed");'));
     const mutant = await import(pathToFileURL(target).href);
