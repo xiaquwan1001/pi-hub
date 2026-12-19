@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.68.1 — 2026-12-19（验收测试单元化阶段 1：web-render 选择器/清单 + selftest 预算热修）
+
+> 依赖 pin：pi-hub-protocol ^1.12.0、pi-hub-web 精确 0.66.2；矩阵行 | 1 | 0.68.1 | 0.66.2 | 0.57.1 |；protocolVersion 仍 1（无协议变更）。
+
+- **web-render 选择器（acceptance-test-units-r1 阶段 1）**：`test/web-render.mjs` 新增 `--list [--json]`（单元含 id/kind）、`--only=<id[,id...]>`、`--selftest --only=<id[,id...]>`；默认全量行为/输出/退出码不变，断言谓词原文未动。
+- **单元清单**：新增 `test/units/manifest.json` 初版（113 条 = 30 scenario + 83 control，含 id/file/select/covers/controls/tier/timeoutSec）。
+- **selftest 预算热修**：`scripts/gate.sh` 的 `web-render:selftest` 单步预算 300→900 秒（当前实测约 668s，旧预算必超时）。
+- **实跑读数**：全量 normal 167 PASS 与 baseline diff=0；全量 selftest 130 PASS/0 FAIL（历史 128 + 2 OPS 断言）；3 个坏值注入目标单元红、其余单元绿；`bash .pi/plans/acceptance-test-units-r1/gate.sh --lane a` pass=7 fail=0 skip=0。
+
 ## v0.68.0 — 2026-12-19（重启控制台：活跃会话全量明细 + 逐会话重建选择 + CLI 不截断）
 
 > 依赖 pin：pi-hub-protocol ^1.12.0、pi-hub-web 精确 0.66.2；矩阵行 | 1 | 0.68.0 | 0.66.2 | 0.57.0 |；protocolVersion 仍 1（只增字段/错误码）。
