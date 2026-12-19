@@ -255,6 +255,9 @@ case "$MODE" in
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
+    # 工作区自定义分组（workspace-groups-r1）：纯逻辑 + 接线 + --selftest 坏样本
+    run_step "web-workspace-groups" 180 node "$HUB/test/web-workspace-groups.mjs"
+    run_step "web-workspace-groups:selftest" 240 node "$HUB/test/web-workspace-groups.mjs" --selftest
     # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲；dispatch-r12 细粒度 liveness + 对账广播）：
     # contract fail-open + v1/v2 兼容 + registry reap/evict + 真契约集成
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"

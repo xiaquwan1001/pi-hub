@@ -235,8 +235,8 @@ function checkNotDo(tableName, row, side, markersBySide, addFail) {
  * 口径与明细见 `.pi/plans/platform-intent-r1/A12-BASELINE.md`。
  */
 export const A12_ENTRY_BASELINE = {
-  androidEntries: 234,
-  webEntries: 232,
+  androidEntries: 247,
+  webEntries: 234,
   tableIds: 14,
 };
 

@@ -2,7 +2,7 @@
 /**
  * A6 门：Web 模型层 DOM-free、可 Node 无头单测（platform-intent-r1）。
  *
- * 为什么需要：web 侧的可移植性承诺是「换渲染引擎时，模型层 19 个文件一行不改」——
+ * 为什么需要：web 侧的可移植性承诺是「换渲染引擎时，模型层 20 个文件一行不改」——
  * 模型层（`model.js` + 域模块 + 7 个叶子模块）必须是纯 JS：不碰 `document`/`window`/
  * `localStorage`/`navigator`/`HTMLElement`，并且脱离浏览器（不定义任何 DOM 全局）能被 Node 直接
  * `import`。事实目前是绿的，但没有门：谁在模型层里写一行 `window.innerWidth` 没人拦。
@@ -33,7 +33,7 @@ const HUB = path.resolve(path.dirname(SELF), "..");
 
 /**
  * 模型层文件清单（与 `test/web-ui.mjs:17-28` 的 `MODEL_LAYER_FILES` 8 个保持一致 +
- * 11 个叶子模块 = 19）。新增模型层文件必须同时改这里与 `test/web-ui.mjs`。
+ * 12 个叶子模块 = 20）。新增模型层文件必须同时改这里与 `test/web-ui.mjs`。
  */
 export const MODEL_LAYER_FILES = [
   "model.js",
@@ -59,6 +59,8 @@ export const MODEL_LAYER_FILES = [
   // （dequeuePlan/队列帧/附件尾注）落模型层叶子，渲染层（drawer.js/state.js）只调用。同样追加在末尾。
   "model-indicator.js",
   "model-queue.js",
+  // workspace-groups-r1：工作区自定义分组纯逻辑（渲染层 drawer.js/dialogs.js 只调用）。
+  "workspace-groups.js",
 ];
 
 const DOM_RE = /\b(document|window|localStorage|navigator|HTMLElement)\./g;
@@ -118,7 +120,7 @@ export function runCheck(root) {
   for (const name of MODEL_LAYER_FILES) {
     const file = path.join(webDir, name);
     if (!fs.existsSync(file)) {
-      addFail("model-missing", `模型层文件缺席：${path.relative(root, file)}（清单 19 个由 web-ui.mjs MODEL_LAYER_FILES + 11 叶子定义）`);
+      addFail("model-missing", `模型层文件缺席：${path.relative(root, file)}（清单 20 个由 web-ui.mjs MODEL_LAYER_FILES + 11 叶子定义）`);
       continue;
     }
     scanned += 1;

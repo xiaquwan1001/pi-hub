@@ -4370,6 +4370,85 @@ function localeRenderChecks(obs) {
   return results;
 }
 
+
+// ------------------------------------------------- 场景 WG（workspace-groups-r1，X19：分组切换条 + 真 DOM 过滤）
+const SCENARIO_WG_DRAWER = `(async () => {
+  ${MODULE_URL_HELPER}
+  const drawer = await import(modUrl("drawer.js"));
+  const sessions = await import(modUrl("sessions.js"));
+  const { state } = await import(modUrl("state.js"));
+  state.workspaces = [
+    { path: "/wg/a", name: "a", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+    { path: "/wg/b", name: "b", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+    { path: "/wg/c", name: "c", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+  ];
+  state.sessions = [
+    { id: "wg-s1", cwd: "/wg/a", name: "a 会话", preview: "aa", updatedAt: "2026-12-15T00:00:00Z" },
+    { id: "wg-s2", cwd: "/wg/b", name: "b 会话", preview: "bb", updatedAt: "2026-12-14T00:00:00Z" },
+    { id: "wg-s3", cwd: "/wg/c", name: "c 会话", preview: "cc", updatedAt: "2026-12-13T00:00:00Z" },
+  ];
+  state.sessionId = "wg-s1";
+  state.search = "";
+  state.pinnedWorkspaces = [];
+  state.collapsedGroups = [];
+  state.expandedGroups = new Set();
+  sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/wg/a", "/wg/b"] }]);
+  state.activeWorkspaceGroupTab = "__all__";
+  drawer.renderDrawer();
+  const tabTexts = [...document.querySelectorAll("#workspace-group-tabs .group-tab")].map((b) => b.textContent);
+  const allCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  const hasUngroupedTab = Boolean(document.querySelector('[data-group-tab="__ungrouped__"]'));
+  const dotOnGroup = Boolean(document.querySelector('[data-group-tab="g1"] .group-tab-dot'));
+  document.querySelector('[data-group-tab="g1"]').click();
+  const groupCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  // J3：tab 内仍走 pinnedFirst（固定 /wg/b 置顶）
+  state.pinnedWorkspaces = ["/wg/b"];
+  drawer.renderDrawer();
+  const pinnedFirstCwd = document.querySelector("#session-list .group-toggle")?.dataset.cwd ?? "";
+  state.pinnedWorkspaces = [];
+  document.querySelector('[data-group-tab="__ungrouped__"]').click();
+  const ungroupedCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  // J4：搜索态隐藏 tab 且跨全部分组命中（g1 的 b 会话也命中）
+  state.search = "b 会话";
+  drawer.renderDrawer();
+  const tabsHiddenInSearch = document.getElementById("workspace-group-tabs").hidden === true;
+  const searchCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  state.search = "";
+  // J5/J2：删组后选中 tab 回落「全部」，三个工作区都可再看到
+  state.activeWorkspaceGroupTab = "g1";
+  sessions.saveWorkspaceGroups([]);
+  drawer.renderDrawer();
+  const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
+  const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, dotOnGroup, groupCwds, pinnedFirstCwd, ungroupedCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+})()`;
+
+function wgRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__wg === "drawer") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 WG（X19 G1）：切换条 = 全部 / 自定义组 / 未分组 / 管理分组；活跃工作区所在组 chip 有指示点；全部下 3 个工作区",
+    Array.isArray(r?.tabTexts) && r.tabTexts[0] === "全部" && r.tabTexts[1] === "工作" && r.tabTexts.some((x) => x.includes("未分组")) && r.tabTexts.some((x) => x.includes("管理分组")) &&
+      r.unpinned === undefined && r.hasUngroupedTab === true && r.dotOnGroup === true && Array.isArray(r.allCwds) && r.allCwds.join(",") === "/wg/a,/wg/b,/wg/c",
+    err(r) || `tabs=${JSON.stringify(r?.tabTexts)} all=${r?.allCwds} dot=${r?.dotOnGroup}`,
+  );
+  add(
+    "场景 WG（X19 G2/G3）：点自定义组只显示该组工作区；组内 pinnedFirst 仍置顶；未分组 tab 只显示未归属",
+    Array.isArray(r?.groupCwds) && r.groupCwds.join(",") === "/wg/a,/wg/b" && r.pinnedFirstCwd === "/wg/b" &&
+      Array.isArray(r.ungroupedCwds) && r.ungroupedCwds.join(",") === "/wg/c",
+    err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} ungrouped=${r?.ungroupedCwds}`,
+  );
+  add(
+    "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落全部且工作区仍在",
+    r?.tabsHiddenInSearch === true && Array.isArray(r?.searchCwds) && r.searchCwds.join(",") === "/wg/b" &&
+      r.fallbackActive === "__all__" && Array.isArray(r.cwdsAfterDelete) && r.cwdsAfterDelete.join(",") === "/wg/a,/wg/b,/wg/c",
+    err(r) || `hidden=${r?.tabsHiddenInSearch} search=${r?.searchCwds} fallback=${r?.fallbackActive} afterDel=${r?.cwdsAfterDelete}`,
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -4433,6 +4512,8 @@ const RUNTIME_STEPS = [
   ...R13_STEPS,
   // 场景 R13-GLOBAL（dispatch-r13 W-LIVE）：全局事件流 /v1/events（启动即连、快照/delta 实时、重连收敛）
   ...GLOBAL_STEPS,
+  // 场景 WG（workspace-groups-r1 X19）：分组切换条真 DOM（建组 → 切 tab → 组内固定 → 未分组 → 搜索跨组 → 删组回落）
+  SCENARIO_WG_DRAWER,
 ];
 
 /**
@@ -5872,6 +5953,7 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of r13RenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of r13GlobalRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of wgRenderChecks(obs)) check(result.name, result.ok, result.detail);
     // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
     let localeRun = { obs: null, error: "" };
     try {

@@ -33,6 +33,8 @@ const MODEL_LAYER_FILES = [
   // （dequeuePlan/队列帧/附件尾注）落模型层叶子，渲染层（drawer.js/state.js）只调用。同样追加在末尾。
   "web/model-indicator.js",
   "web/model-queue.js",
+  // workspace-groups-r1：工作区自定义分组纯逻辑（渲染层只调用）。
+  "web/workspace-groups.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
