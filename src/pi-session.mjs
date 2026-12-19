@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
+import { BridgeServer, bridgeEnvFor, stripBridgeEnv, BRIDGE_UNKNOWN_REQUEST_CODE } from "./bridge-server.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
@@ -133,8 +134,12 @@ export function setHubBaseUrl(url) {
   hubBaseUrl = typeof url === "string" && /^https?:\/\//.test(url) ? url : null;
 }
 
-export function liveSessionEnv({ boot, token, url } = {}, base = process.env) {
-  const env = { ...base, PI_HUB: "1" };
+export function liveSessionEnv({ boot, token, url, bridge } = {}, base = process.env) {
+  // sudo bridge env 卫生（P1-2）：无条件剥离继承的 `PI_ARCHIMEDES_BRIDGE*` / `PI_SUBAGENT_SOCKET`，
+  // 仅当本会话 bridge active 时叠加自己的 4 个 env；不改入参 base 与 process.env。
+  const env = stripBridgeEnv(base);
+  delete env.PI_HUB_SUDO_BRIDGE;
+  env.PI_HUB = "1";
   if (boot === true) env.PI_HUB_BOOT = "1";
   // hub 自己的 base URL：插件（pi-agent-handoff 等）靠它找 `/v1/handoff`，不用去猜 listen.json。
   // 只认显式传入的值（serve 用真实绑定地址算好再传），不在这里读配置猜。
@@ -142,6 +147,22 @@ export function liveSessionEnv({ boot, token, url } = {}, base = process.env) {
   // 窄令牌（`src/session-token.mjs`）：只够调 `/v1/handoff*` 与 prompt/abort/lease。
   // 主令牌不注入：插件要更高的权限得显式读 `~/.config/pi-hub/token`（那是它自己的选择）。
   if (typeof token === "string" && token) env.PI_HUB_TOKEN = token;
+  const bridgeRequested = bridge !== undefined && bridge !== null;
+  const sudoOff = String(base?.PI_HUB_SUDO_BRIDGE ?? "").trim().toLowerCase() === "off";
+  const bridgeActive =
+    !sudoOff &&
+    bridge?.active === true &&
+    typeof bridge.socketPath === "string" &&
+    bridge.socketPath.length > 0 &&
+    typeof bridge.token === "string" &&
+    bridge.token.length > 0;
+  if (bridgeActive) {
+    Object.assign(env, bridgeEnvFor({ socketPath: bridge.socketPath, token: bridge.token, pid: process.pid }));
+    env.PI_HUB_SUDO_BRIDGE = "active";
+  } else if (bridgeRequested || sudoOff) {
+    // 显式传了 bridge 但非 active / PI_HUB_SUDO_BRIDGE=off：gate 降级，且一个 bridge env 都没有。
+    env.PI_HUB_SUDO_BRIDGE = "gate";
+  }
   return env;
 }
 
@@ -193,6 +214,8 @@ export class LiveSession {
     this.uiPending = new Map();
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
+    /** 会话级 sudo bridge（`src/bridge-server.mjs`，DESIGN sudo-bridge-r1 §3.2）：仅 LiveSession spawn 时创建。 */
+    this.bridge = null;
     this.child = null;
     /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
     this.childExited = false;
@@ -243,9 +266,46 @@ export class LiveSession {
     throw err;
   }
 
+  /**
+   * 创建并启动会话级 sudo bridge（spawn 前）。
+   * `PI_HUB_SUDO_BRIDGE=off` / Windows / 不支持 / listen 失败一律返回 null，由 liveSessionEnv 走 gate 降级，
+   * 不阻止会话启动。
+   */
+  async #startBridge() {
+    if (String(process.env.PI_HUB_SUDO_BRIDGE ?? "").trim().toLowerCase() === "off") return null;
+    let candidate = null;
+    try {
+      candidate = new BridgeServer({
+        // token 启动时随机且不随 rekey 变化（不用可变的 session.id）。
+        token: randomBytes(16).toString("hex"),
+        sessionId: this.id,
+        getActiveTools: () => this.activeTools,
+        // Lane 2 才接 SSE/端点事件；本 lane 仅保留日志/回调钩子（只记元数据，不含密码）。
+        log: (...args) => this.log("bridge", ...args),
+      });
+      if (!candidate.supported) {
+        candidate.close();
+        return null;
+      }
+      await candidate.listen();
+      this.log("bridge listening", this.id);
+      return candidate;
+    } catch (err) {
+      this.log("bridge unavailable", this.id, err?.code ?? err?.message ?? "error");
+      try {
+        candidate?.close();
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+  }
+
   async start() {
     // spawn 前先问一次指针：桌面 TUI 正开着这份会话时提前 409，而不是起一个写者去写坏文件。
     this.#assertOwnerFree();
+    // sudo bridge 必须在 spawn 前就绪，子进程 `session_start` 才看得到 4 个 env（§1.1 评估时机）。
+    this.bridge = await this.#startBridge();
     const args = piArgs({ sessionId: this.id, name: this.name, model: this.model });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
@@ -256,7 +316,17 @@ export class LiveSession {
       cwd: this.cwd,
       // 谁在写这份会话由子进程里的 `pi-session-integrity` 插件自己认领（owner 指针），hub 不代认领。
       // `PI_HUB=1` 让 pi/扩展能识别「这是 hub 代管」；开机拉起时另有 `PI_HUB_BOOT=1`（见 liveSessionEnv）。
-      env: liveSessionEnv({ boot: this.boot, token: this.hubToken, url: this.hubUrl }, process.env),
+      env: liveSessionEnv(
+        {
+          boot: this.boot,
+          token: this.hubToken,
+          url: this.hubUrl,
+          bridge: this.bridge
+            ? { active: true, socketPath: this.bridge.path, token: this.bridge.token }
+            : { active: false },
+        },
+        process.env,
+      ),
       stdio: ["pipe", "pipe", "pipe"],
     });
     if (PROCESS_GROUPS && Number.isInteger(this.child.pid)) activeProcessGroups.add(this.child.pid);
@@ -441,6 +511,17 @@ export class LiveSession {
     }
     this.#write(res);
     return true;
+  }
+
+  /** 回答一个 sudo bridge 请求（Lane 2 端点调用）；无 bridge 或未知 reqId 抛 `unknown_bridge_request`。 */
+  answerBridge(reqId, payload = {}) {
+    if (!this.bridge) {
+      const err = new Error(`unknown or expired bridge request: ${reqId}`);
+      err.code = BRIDGE_UNKNOWN_REQUEST_CODE;
+      err.statusCode = 409;
+      throw err;
+    }
+    return this.bridge.answer(reqId, payload);
   }
 
   #trackTools(ev) {
@@ -662,6 +743,14 @@ export class LiveSession {
   #shutdown(reason, { force = false } = {}) {
     if (this.closed) return;
     this.closed = true;
+    // sudo bridge：先关 socket/拒绝 pending（子进程侧收到 error 帧而不是 transport 错误），再回收子进程树。
+    if (this.bridge) {
+      try {
+        this.bridge.close();
+      } catch {
+        // bridge.close 幂等；失败不阻塞会话关闭
+      }
+    }
     // 子进程没了，窄令牌立即失效（会话重新 open 时会 mint 新的）
     revokeSessionToken(this.id);
     this.state.status = "closed";

@@ -236,6 +236,8 @@ case "$MODE" in
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
     # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
+    # sudo-bridge-r1 Lane1：bridge socket server 帧/绑定/超时/env 卫生/密码哨兵红线（全 tmp 夹具，不 spawn 真 pi）
+    run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
     # 会话子进程孤儿回收（P1 lane A）：detached 进程组回收 + 自然退出补杀 + hub 退出强制整组 + selftest 坏样本必红
     run_step "orphan-reap" 180 node "$HUB/test/orphan-reap.mjs"
     run_step "orphan-reap:selftest" 180 node "$HUB/test/orphan-reap.mjs" --selftest
