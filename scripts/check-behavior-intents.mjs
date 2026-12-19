@@ -19,7 +19,7 @@
  *       找不到同样 `A11-no-definition` 必红。括号注解内的反引号词（如 B-8 的输出枚举值 `search`/`null`）
  *       不是函数声明。
  *   A12 **交互入口白名单基线棘轮（只减不增）**：统计 A/B 表 id 数与两端交互入口锚点数，与冻结基线
- *       `A12_ENTRY_BASELINE`（android=256 / web=241 / 表内 id=15，见 `.pi/plans/platform-intent-r1/A12-BASELINE.md`）
+ *       `A12_ENTRY_BASELINE`（android=256 / web=250 / 表内 id=15，见 `.pi/plans/platform-intent-r1/A12-BASELINE.md`）
  *       逐项比对：任一指标 > 基线 ⇒ `A12-ratchet` 必红；等于或低于基线 ⇒ PASS 并打印 `A12 ratchet 棘轮` 判据行。
  *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
  *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
@@ -236,7 +236,9 @@ function checkNotDo(tableName, row, side, markersBySide, addFail) {
  */
 export const A12_ENTRY_BASELINE = {
   androidEntries: 256,
-  webEntries: 241,
+  // 2026-12-19 session-ops-panel-r1 Phase 1 复审：241 → 250（只读运维面板 3 个按钮：entry/refresh/close
+  // 的 <button> + id="btn-*" = +6，与 3 个 addEventListener("click") = +3；真实增量，见 A12-BASELINE.md §6）。
+  webEntries: 250,
   tableIds: 15,
 };
 

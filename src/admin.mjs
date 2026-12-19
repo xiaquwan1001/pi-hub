@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { HttpError } from "./registry.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
@@ -26,6 +27,9 @@ import {
   readInactiveState as readSessionInactiveState,
 } from "./session-inactive.mjs";
 import { isMeaningfulLiveSession } from "./sessions-index.mjs";
+import { AGENT_DIR, SESSIONS_DIR } from "./config.mjs";
+import { deploymentConfigRows, resolveMaxLive } from "./settings.mjs";
+import { deriveSessionState, aggregateSessionCounts, WORK } from "./session-state.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -35,6 +39,38 @@ export const RESTART_ETA_MS = 1500;
 export const UPDATE_TIMEOUT_MS = 2 * 60 * 1000;
 /** 状态文件里保留的日志尾巴长度。 */
 export const LOG_TAIL_CHARS = 2000;
+/** `GET /v1/admin/diagnostics` 的日志尾巴默认/上限字节数（DESIGN §3.2.2：?logBytes=8192，上限 64KB）。 */
+export const DIAG_LOG_DEFAULT_BYTES = 8192;
+export const DIAG_LOG_MAX_BYTES = 64 * 1024;
+/** 本进程 package.json（读磁盘已装版本，与 server.mjs 同路径口径）。 */
+const SELF_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+
+/** 日志尾巴的敏感词脱敏：Bearer token 与长十六进制串（哈希/令牌）一律打码。 */
+export function redactDiagnosticText(text) {
+  return String(text ?? "")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
+    .replace(/\b[a-f0-9]{32,}\b/gi, "***");
+}
+
+/** 读日志文件尾部最多 `maxBytes` 字节（坏路径/缺文件返回空串，不抛）。 */
+export function readLogTailBytes(file, maxBytes = DIAG_LOG_DEFAULT_BYTES) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size <= 0) return { file, bytes: 0, text: "" };
+    const size = Math.max(0, Math.min(maxBytes, stat.size));
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(size);
+      fs.readSync(fd, buf, 0, size, stat.size - size);
+      const text = buf.toString("utf8");
+      return { file, bytes: Buffer.byteLength(text), text: redactDiagnosticText(text) };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    return { file, bytes: 0, text: "", error: err?.code ?? String(err?.message ?? err) };
+  }
+}
 /** 探测 unit 归属的上限：systemctl 卡住也不许把重启拖成「点了没反应」。 */
 export const SYSTEMD_PROBE_TIMEOUT_MS = 4000;
 /** 只有这个时间窗内的 pending 记录才认为「说的是我刚重启」（systemd 路径不传 env）。 */
@@ -640,6 +676,77 @@ export class AdminControl {
      * 只读；控制台展示用，不影响重启快照口径。
      */
     this.liveSessionProvider = null;
+    /** 最近一次 `POST /v1/doctor` 的重跑结果（诊断屏只读走缓存，DESIGN §3.2.2）。 */
+    this.lastDoctor = null;
+    /** 注入诊断只读字段（server 有 autoStatusImpl/registry；测试缺省为 null）。 */
+    this.autoStatusProvider = null;
+    this.unknownEventsProvider = null;
+    /** systemd 归属探测时刻（service.systemdAt 的新鲜度提示）。 */
+    this.systemdProbedAt = null;
+  }
+
+  /** `GET /v1/admin/diagnostics`（只读；`operator=false` 时剥离 logTail/paths/配置文件路径，DESIGN §3.2.2 + Q6）。 */
+  async diagnostics({ logBytes = DIAG_LOG_DEFAULT_BYTES, operator = true } = {}) {
+    const rawBytes = Number(logBytes);
+    const bytes = Math.min(
+      Math.max(Number.isFinite(rawBytes) && rawBytes > 0 ? Math.floor(rawBytes) : DIAG_LOG_DEFAULT_BYTES, 1),
+      DIAG_LOG_MAX_BYTES,
+    );
+    const configRows = deploymentConfigRows({ env: this.env, configDir: this.configDir });
+    const maxLive = resolveMaxLive({ env: this.env, configDir: this.configDir });
+    configRows.push({ key: "maxLive", value: maxLive.value, source: maxLive.source, file: maxLive.file });
+    const logFile = path.join(this.configDir, "hub.log");
+    const service = await this.serviceView();
+    const isOperator = operator === true;
+    return {
+      ok: true,
+      at: new Date().toISOString(),
+      operator: isOperator,
+      ...(isOperator ? {} : { redacted: true }),
+      config: configRows.map((row) => ({ key: row.key, value: row.value, source: row.source, ...(isOperator ? { file: row.file ?? null } : {}) })),
+      paths: isOperator
+        ? { configDir: this.configDir, sessionsDir: SESSIONS_DIR, agentDir: AGENT_DIR, logFile }
+        : null,
+      logTail: isOperator ? readLogTailBytes(logFile, bytes) : null,
+      doctor: this.lastDoctor,
+      systemd: service.systemd,
+      systemdAt: service.systemdAt,
+      autoStatus: this.autoStatusProvider ? this.autoStatusProvider() : null,
+      unknownEvents: this.unknownEventsProvider ? this.unknownEventsProvider() : null,
+    };
+  }
+
+  /** 服务状态投影（DESIGN §2.3）：全部现算，不落盘；systemd 复用归属探测缓存（不每请求现探）。 */
+  async serviceView() {
+    const mode = await this.restartMode();
+    const own = this.systemdOwnership;
+    const systemd =
+      own && (own.mainPid != null || own.loadState != null || own.activeState != null)
+        ? {
+            active: own.loadState === "loaded" && own.activeState === "active",
+            sub: own.activeState ?? null,
+            mainPid: own.mainPid ?? null,
+            since: null,
+            nRestarts: null,
+          }
+        : null;
+    const installedVersion = readPackageVersion(SELF_PKG);
+    return {
+      running: true,
+      pid: process.pid,
+      startedAt: this.startedAt,
+      version: this.version,
+      installedVersion,
+      versionSkew: versionSkewInfo({ version: this.version, installedVersion }).versionSkew,
+      webAssetsVersion: null,
+      webAssetsSkew: false,
+      listen: typeof this.boundAddress === "function" ? this.boundAddress() : null,
+      mode,
+      restartable: true,
+      modeReason: this.systemdOwnership?.reason ?? null,
+      systemd,
+      systemdAt: systemd ? this.systemdProbedAt : null,
+    };
   }
 
   /** 会话级「不活跃」标记集合（与 planResume 同源）。 */
@@ -662,17 +769,33 @@ export class AdminControl {
     for (const row of rows ?? []) {
       if (!row || typeof row.id !== "string" || !row.id) continue;
       const title = row.name ?? row.firstUserText ?? null;
+      const sessionFile = row.sessionFile ?? row.session?.sessionFile ?? null;
       const skip = resumeEligibility(
         {
           id: row.id,
           cwd: row.cwd ?? null,
-          sessionFile: row.sessionFile ?? row.session?.sessionFile ?? null,
+          sessionFile,
           name: row.name ?? null,
           title,
           wasStreaming: row.isStreaming === true || row.streaming === true,
         },
         { inactiveIds },
       );
+      const inactive = row.inactive === true || inactiveIds.has(row.id);
+      const meaningful = row.meaningful ?? isMeaningfulLiveSession(row);
+      // 唯一投影（DESIGN §2.2）：live 行的 liveness/parked/presence/work/owner 全由 deriveSessionState 导出。
+      const state = deriveSessionState({
+        id: row.id,
+        live: true,
+        attached: row.sessionAttached === true || row.presence === "attached",
+        working: row.work === WORK.working || (row.work == null && (row.liveness === "active" || row.isStreaming === true)),
+        parked: row.parked === true || (row.parked == null && row.liveness === "parked"),
+        inactive,
+        handedOffTo: row.handedOffTo ?? null,
+        cwd: row.cwd ?? null,
+        sessionFile,
+        meaningful,
+      });
       out.push({
         id: row.id,
         title,
@@ -680,11 +803,20 @@ export class AdminControl {
         cwd: row.cwd ?? null,
         pid: Number.isInteger(row.pid) && row.pid > 0 ? row.pid : null,
         streaming: row.isStreaming === true || row.streaming === true,
-        liveness: row.liveness ?? (row.isStreaming === true ? "active" : "inactive"),
-        inactive: row.inactive === true || inactiveIds.has(row.id),
-        meaningful: row.meaningful ?? isMeaningfulLiveSession(row),
+        liveness: state.liveness,
+        inactive,
+        meaningful,
         resumeEligible: skip === null,
         resumeSkipReason: skip,
+        // 只增（session-ops-panel-r1 Phase 1）：SessionView 权威字段（旧字段逐字段保留）。
+        presence: state.presence,
+        work: state.work,
+        owner: state.owner,
+        externalOwnerAlive: state.externalOwnerAlive,
+        handedOffTo: state.handedOffTo,
+        parked: state.parked,
+        revivable: state.revivable,
+        revivableReason: state.revivableReason,
       });
     }
     return out;
@@ -758,6 +890,7 @@ export class AdminControl {
         });
       }
     }
+    this.systemdProbedAt = new Date().toISOString();
     return restartModeOf(this.env, this.systemdOwnership);
   }
 
@@ -765,12 +898,14 @@ export class AdminControl {
     const settings = this.settings;
     const canUpdate = this.selfUpdateEnabled();
     const allowSource = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).source;
+    const liveSessions = this.liveSessionDetails();
+    const service = await this.serviceView();
     return {
       ok: true,
       version: this.version,
       startedAt: this.startedAt,
       pid: process.pid,
-      mode: await this.restartMode(),
+      mode: service.mode,
       modeReason: this.systemdOwnership?.reason ?? null,
       canRestart: true,
       canUpdate,
@@ -784,7 +919,11 @@ export class AdminControl {
       update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
       interrupted: this.interruptedRows(),
       // 只增字段（重启控制台）：preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason。
-      liveSessions: this.liveSessionDetails(),
+      liveSessions,
+      // 只增（session-ops-panel-r1 Phase 1，DESIGN §2.3）：服务状态投影 + SessionView 聚合计数 + 操作能力。
+      service,
+      counts: aggregateSessionCounts(liveSessions),
+      canOperate: true,
     };
   }
 

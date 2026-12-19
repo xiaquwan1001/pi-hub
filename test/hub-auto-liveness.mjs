@@ -40,7 +40,7 @@ if (SELFTEST) {
       name: "active-still-parked",
       expect: "active 干活中永不为 parked",
       file: "server.mjs",
-      apply: (t) => replaceOnce(t, "    if (active) return LIVENESS.active;", "    if (false) return LIVENESS.active;", "server active priority"),
+      apply: (t) => replaceOnce(t, "      working: active,\n", "      working: false,\n", "server active priority"),
     },
     {
       name: "no-reconcile-scan",

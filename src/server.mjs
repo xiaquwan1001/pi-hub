@@ -96,6 +96,8 @@ import {
   runNativeCommand,
 } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
+import { deriveSessionState, sessionStateFields } from "./session-state.mjs";
+import { isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
 import { handoffCapability, submitHandoff } from "./handoff.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
@@ -1971,20 +1973,38 @@ export function createHubServer({
   };
   /** 本实例统一的 parked 判据（pi-auto 联动；测试可注入假 contract，缺省走真实 autoStatus）。 */
   const rowParked = (row, now = Date.now()) => isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl);
-  /** 判活三态（dispatch-r12 §1.2）：active 优先；非 active 才按 contract parked 判 parked，否则 inactive。 */
-  const livenessFor = (snap, sessionObj = null) => {
+  /**
+   * live 会话的唯一投影（DESIGN §2.2）：`deriveSessionState()` 是唯一计算点。
+   * 旧 `livenessFor` 的 active → handedOffTo 例外 → parked 顺序在投影内保持逐例等价。
+   */
+  const sessionStateOfLive = (snap, sessionObj = null, inactiveIds = null) => {
+    const id = snap?.id ?? sessionObj?.id ?? null;
     const active = workingStateOf(snap) || workingStateOf(sessionObj);
-    if (active) return LIVENESS.active;
-    const id = snap?.id ?? sessionObj?.id;
-    // dispatch-r12 §1.2c：已交棒出去（handedOffTo 存在）的旧会话非 active ⇒ 强制 inactive（不得显示待唤醒）。
-    if (id && handedOffTo(id)) return LIVENESS.inactive;
-    const parked = rowParked({
+    // 已交棒出去（handedOffTo 存在）的旧会话非 active ⇒ 强制 inactive（不得显示待唤醒；DESIGN §2.2 P1-3 #1）。
+    const handoff = id ? handedOffTo(id) : null;
+    const parked =
+      active || handoff
+        ? false
+        : rowParked({
+            id,
+            pid: snap?.pid ?? sessionObj?.pid ?? null,
+            cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
+          });
+    return deriveSessionState({
       id,
-      pid: snap?.pid ?? sessionObj?.pid ?? null,
-      cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
+      live: true,
+      attached: sessionObj?.mode === "attached",
+      working: active,
+      parked,
+      inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false,
+      handedOffTo: handoff,
+      cwd: snap?.cwd ?? sessionObj?.cwd ?? null,
+      sessionFile: snap?.sessionFile ?? sessionObj?.sessionFile ?? null,
+      meaningful: snap ? isMeaningfulLiveSession(snap) : false,
     });
-    return livenessOf({ active: false, parked });
   };
+  /** 判活三态（dispatch-r12 §1.2）：legacy alias，由唯一投影导出（不再另算一份）。 */
+  const livenessFor = (snap, sessionObj = null) => sessionStateOfLive(snap, sessionObj, null).liveness;
   /**
    * 已连接的 SSE 写入口（`/v1/sessions/:id/events`）。
    * `session.emit` 只给该会话自己的订阅者；新会话出现时必须广播给**所有**连着的客户端，
@@ -2017,7 +2037,7 @@ export function createHubServer({
   /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。
    * `inactive`（dispatch-r13 §1.4）：会话级不活跃标记，布尔缺省 false；快照与 delta 同口径。 */
   const liveRowOfSnapshot = (snap, inactiveIds = null) => {
-    const liveness = livenessFor(snap, sessionObjectFor(snap.id));
+    const state = sessionStateOfLive(snap, sessionObjectFor(snap.id), inactiveIds);
     return {
       id: snap.id,
       cwd: snap.cwd ?? "",
@@ -2026,10 +2046,12 @@ export function createHubServer({
       lastStatus: rowLastStatus(snap, null),
       isStreaming: Boolean(snap.isStreaming),
       isCompacting: Boolean(snap.isCompacting),
-      parked: liveness === LIVENESS.parked,
-      liveness,
+      parked: state.parked,
+      liveness: state.liveness,
       updatedAt: snap.lastActivity ?? null,
       inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,
+      // 只增（session-ops-panel-r1 Phase 1）：SessionView 权威字段（旧字段逐字段保留）。
+      ...sessionStateFields(state, { includeLiveness: false }),
     };
   };
   const liveRowsSnapshot = () => {
@@ -2167,6 +2189,24 @@ export function createHubServer({
   const needSignature = requireSignature(process.env);
   // Web 会话只在内存：hub 重启 = 所有浏览器重新登录（不落盘就没有 session 文件泄漏面）
   const webAuth = new WebAuth({ token, log });
+  // 独立运维控制权限域（Q1/Q6/Q7，session-ops-panel-r1 Phase 1）：只在特权路由上被动询问；
+  // 不活动时不影响现有鉴权链（普通会话/聊天路由不经过它）。
+  const cookieForOps = (req, auth) => (auth?.via === "cookie" ? webAuth.cookieValue(req) : null);
+  const isOperator = (req, auth) => isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth) });
+  const requireOperator = (req, auth) => {
+    if (!isOperator(req, auth)) throw new HttpError(403, "operator authorization required", "operator_required");
+  };
+  /**
+   * `/v1/admin/*` 只读 GET 的鉴权（Q6）：operator（主令牌/设备令牌/已授权 cookie）恒放行（true）；
+   * 主机侧开关开启时 cookie 只读放行（false，路由据此剥离 logTail/updateHint 等主机命令）；
+   * 其余仍按旧门 403 `admin_requires_token`（未授权 cookie 默认拒）。
+   */
+  const requireAdminRead = (req, auth) => {
+    if (isOperator(req, auth)) return true;
+    if (isOpsReadOnlyAdminOpen({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth) })) return false;
+    requireAdminToken(auth);
+    return false;
+  };
   // 建会话短窗口幂等（客户端 `clientRequestId`）：连点发送/并发重试不重复 spawn 同名会话。
   const sessionCreateIdem = createSessionCreateIdempotency();
   // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
@@ -2199,6 +2239,14 @@ export function createHubServer({
    * 注意：`PI_HUB_ALLOW_CIDRS` 的判定仍用**对端**地址，不受这里影响。
    */
   const peerIp = (req) => resolveClientIp(req, proxyTrust);
+  // 重诊断限速（DESIGN §3.2.2 P2-5）：`POST /v1/doctor` 每身份 5 次/分；普通只读走缓存结果。
+  const doctorLimited = slidingWindowLimiter({ limit: 5, windowMs: 60 * 1000 });
+  const operatorIdentityOf = (req, auth) => {
+    if (auth?.primary) return "primary";
+    if (auth?.device?.id) return `device:${auth.device.id}`;
+    if (auth?.via === "cookie") return `cookie:${opsClientKeyOfCookie(webAuth.cookieValue(req)) ?? "unknown"}`;
+    return `ip:${peerIp(req)}`;
+  };
   const totpSecret = loadTotpSecret(process.env.PI_HUB_TOTP_SECRET);
   /** TOTP 已用步号（防同窗口重放）：步号 → 命中时间，60 s 清理。 */
   const totpCounters = new Map();
@@ -2337,20 +2385,33 @@ export function createHubServer({
       };
     },
   });
+  // 诊断只读字段（GET /v1/admin/diagnostics 用；与 /v1/health 同一口径）。
+  admin.autoStatusProvider = () => autoStatusImpl?.status ?? AUTO_STATUS;
+  admin.unknownEventsProvider = () => registry.unknownEvents();
   // 重启控制台的数据源：带 liveness / inactive / preview 的 live 行（admin.mjs 只做判定与形状）。
   admin.liveSessionProvider = () => {
     const inactiveIds = readSessionInactiveIds();
     return registry.list().map((row) => {
-      const liveness = livenessFor(row, sessionObjectFor(row.id));
+      const sessionObj = sessionObjectFor(row.id);
+      const state = sessionStateOfLive(row, sessionObj, inactiveIds);
       return {
         ...row,
         title: row.name ?? row.firstUserText ?? null,
         preview: livePreview(row),
         pid: row.pid ?? null,
-        liveness,
+        liveness: state.liveness,
         inactive: inactiveIds.has(row.id),
         meaningful: isMeaningfulLiveSession(row),
         streaming: row.isStreaming === true,
+        sessionAttached: state.presence === "attached",
+        presence: state.presence,
+        work: state.work,
+        owner: state.owner,
+        externalOwnerAlive: state.externalOwnerAlive,
+        handedOffTo: state.handedOffTo,
+        parked: state.parked,
+        revivable: state.revivable,
+        revivableReason: state.revivableReason,
       };
     });
   };
@@ -2569,16 +2630,26 @@ export function createHubServer({
       //   POST /v1/admin/settings    {"resumeAfterRestart":bool}
       // 判定与落盘都在 src/admin.mjs；这里只做鉴权 + 薄接线。
       if (url.pathname === '/v1/admin/status' && method === "GET") {
-        requireAdminToken(auth);
-        return json(res, 200, await admin.status());
+        const operator = requireAdminRead(req, auth);
+        const body = await admin.status();
+        if (!operator) {
+          // Q6：只读开放给 cookie 时也不吐主机命令/运维提示（updateHint 恒限 operator）。
+          body.updateHint = null;
+          body.canOperate = false;
+        }
+        return json(res, 200, body);
+      }
+      if (url.pathname === '/v1/admin/diagnostics' && method === "GET") {
+        const operator = requireAdminRead(req, auth);
+        return json(res, 200, await admin.diagnostics({ logBytes: url.searchParams.get("logBytes"), operator }));
       }
       if (url.pathname === '/v1/admin/settings' && method === "POST") {
-        requireAdminToken(auth);
+        requireOperator(req, auth);
         const body = readJsonBody(req);
         return json(res, 200, admin.saveSettings({ resumeAfterRestart: body.resumeAfterRestart }));
       }
       if (url.pathname === '/v1/admin/restart' && method === "POST") {
-        requireAdminToken(auth);
+        requireOperator(req, auth);
         const body = readJsonBody(req);
         const result = await admin.scheduleRestart({
           confirm: body.confirm,
@@ -2591,7 +2662,7 @@ export function createHubServer({
         return json(res, 202, result);
       }
       if (url.pathname === '/v1/admin/update' && method === "POST") {
-        requireAdminToken(auth);
+        requireOperator(req, auth);
         const body = readJsonBody(req);
         const result = admin.scheduleUpdate({
           confirm: body.confirm,
@@ -2703,6 +2774,8 @@ export function createHubServer({
         });
       }
       if (url.pathname === "/v1/settings" && method === "POST") {
+        // Q7 方案 A（统一门）：`maxLive` 从 cookie 可写改为 operator 门（未授权 cookie → 403 operator_required）。
+        requireOperator(req, auth);
         const body = await readJsonBody(req);
         if (!Object.prototype.hasOwnProperty.call(body, "maxLive")) {
           throw new HttpError(400, "maxLive is required", "invalid_settings");
@@ -3451,6 +3524,8 @@ export function createHubServer({
 
         // DELETE /v1/sessions/:id[?delete=1]
         if (method === "DELETE" && !leaf) {
+          // Q7 方案 A（统一门）：写路径归 operator（未授权 cookie → 403 operator_required）。
+          requireOperator(req, auth);
           // 子会话的 jsonl 属 pi-subagents（父会话目录下）：停/删都算写，一律 409。
           assertWritableSession(sessionId);
           const live = registry.get(sessionId);
@@ -3553,6 +3628,8 @@ export function createHubServer({
         // inactive:true 写标记并停该会话 live 进程（与 DELETE 不带 delete=1 同一 stop 路径：只 stop
         // 不删文件、不发 session_deleted）；inactive:false 删标记（幂等，不 spawn）。
         if (method === "POST" && leaf === "inactive") {
+          // Q7 方案 A（统一门）：回收槽位/不活跃标记归 operator（未授权 cookie → 403 operator_required）。
+          requireOperator(req, auth);
           const rawBody = await readJsonBody(req);
           const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
           if (typeof body.inactive !== "boolean") {
@@ -3783,7 +3860,12 @@ export function createHubServer({
       }
 
       // POST /v1/doctor  (诊断：能否起 pi、模型表是否可读)
+      // 重跑归 operator 门（DESIGN §3.2.2 P2-5：每身份 5 次/分）；普通只读走 GET /v1/admin/diagnostics 的缓存结果。
       if (method === "POST" && url.pathname === "/v1/doctor") {
+        requireOperator(req, auth);
+        if (doctorLimited(operatorIdentityOf(req, auth))) {
+          throw new HttpError(429, "too many doctor runs (limit 5/min)", "rate_limited");
+        }
         const result = { pi: null, models: null, sessionsDir: null };
         try {
           const stat = fs.statSync(SESSIONS_DIR);
@@ -3803,6 +3885,7 @@ export function createHubServer({
         } catch (err) {
           result.models = { ok: false, error: err.message };
         }
+        admin.lastDoctor = { at: new Date().toISOString(), ...result };
         return json(res, 200, result);
       }
 

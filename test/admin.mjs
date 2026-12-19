@@ -19,6 +19,8 @@ delete process.env.PI_HUB_NO_AUTH;
 delete process.env.PI_HUB_ALLOW_SELF_UPDATE;
 delete process.env.PI_HUB_RESTART_ID;
 delete process.env.PI_HUB_RESUME_AFTER_RESTART;
+// doctor 重跑测试：不真的拉起本机 pi（否则每跑一次要等 rpc 超时），让 spawn 立即失败。
+process.env.PI_HUB_PI_BIN = "/nonexistent/pi-missing";
 
 const adminMod = await import("../src/admin.mjs");
 const {
@@ -451,6 +453,20 @@ function makeAdmin({
   );
   const second = status.liveSessions.find((row) => row.id === "s-idle-2");
   check("status.liveSessions：缺 sessionFile 的标 resumeEligible=false + no_session_file", second?.resumeEligible === false && second?.resumeSkipReason === "no_session_file" && second?.preview === "看下这个报错", JSON.stringify(second));
+  // 只增（session-ops-panel-r1 Phase 1）：SessionView 权威字段 + service/counts。
+  check(
+    "status.liveSessions 增 SessionView 字段（presence/work/owner/parked/revivable/revivableReason）",
+    first?.presence === "live" && first?.work === "working" && first?.owner === "hub" && first?.parked === false && first?.revivable === false && first?.revivableReason === null && first?.handedOffTo === null && first?.externalOwnerAlive === false,
+    JSON.stringify({ presence: first?.presence, work: first?.work, owner: first?.owner, revivable: first?.revivable }),
+  );
+  check("status.liveSessions 第二行 work=idle/liveness=inactive", second?.work === "idle" && second?.liveness === "inactive" && second?.presence === "live", JSON.stringify({ work: second?.work, liveness: second?.liveness }));
+  check(
+    "status.service 形状（running/pid/startedAt/version/installedVersion/versionSkew/listen/mode/restartable/modeReason/systemd/systemdAt）",
+    status.service?.running === true && status.service?.pid === process.pid && typeof status.service?.startedAt === "string" && status.service?.version === HUB_VERSION && typeof status.service?.installedVersion === "string" && status.service?.versionSkew === false && typeof status.service?.listen?.port === "number" && status.service?.mode === "reexec" && status.service?.restartable === true && Object.hasOwn(status.service, "modeReason") && Object.hasOwn(status.service, "systemd") && Object.hasOwn(status.service, "systemdAt"),
+    JSON.stringify(status.service),
+  );
+  checkEq("status.counts 聚合（live/working/parked/inactive/revivable）", status.counts, { live: 2, working: 1, parked: 0, inactive: 0, revivable: 0 });
+  check("status.canOperate 默认 true", status.canOperate === true);
   const result = await control.scheduleRestart({ confirm: "restart", resume: true, resumeSessions: ["s-live-1"], resumePrompts: { "s-live-1": "只继续这个" } });
   check("scheduleRestart 回显 selectedSessions 计数 + 白名单", result.selectedSessions === 1, JSON.stringify(result));
   const snap = readState(configDir, STATE_FILES.interrupted);
@@ -896,8 +912,127 @@ async function resumeContinueNegativeControl() {
   }
 }
 
+// ---------- 12) 运维面板权限边界（Q6/Q7）+ 诊断契约（session-ops-panel-r1 Phase 1） ----------
+async function opsPanelTests() {
+  const { createHash } = await import("node:crypto");
+  const opsFile = path.join(tmp, "ops-auth.json");
+  const rmOps = () => { try { fs.unlinkSync(opsFile); } catch {} };
+  rmOps();
+  const hub = createHubServer({
+    fetchJson: async () => ({ tag_name: "v0.0.0" }),
+    admin: { env: { PI_HUB_ALLOW_SELF_UPDATE: "0" }, exit: () => {}, spawnImpl: () => fakeChild() },
+  });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const bearer = { authorization: `Bearer ${hub.token}`, "content-type": "application/json" };
+  const call = async (method, apiPath, { headers = bearer, body } = {}) => {
+    const res = await fetch(base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
+  };
+  // 真 cookie 会话（主令牌换 cookie）：Q6/Q7 都需要「已登录但未授权的 web 会话」。
+  const login = await fetch(base + "/v1/web/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: hub.token }) });
+  const setCookie = login.headers.get("set-cookie") ?? "";
+  const cookie = setCookie.split(";")[0];
+  const cookieValue = cookie.split("=").slice(1).join("=");
+  const csrfRes = await call("GET", "/v1/web/csrf", { headers: { cookie } });
+  const csrf = csrfRes.body?.csrf;
+  const cookieHeaders = { cookie, "x-pi-csrf": csrf, "content-type": "application/json" };
+  const clientKey = createHash("sha256").update(cookieValue).digest("hex");
+  const writeOps = (doc) => fs.writeFileSync(opsFile, JSON.stringify(doc));
+  try {
+    check("测试前置：cookie 登录成功并拿到 CSRF", cookie.startsWith("pihub_session=") && typeof csrf === "string" && csrf.length > 0, `${cookie ? "cookie ok" : "no cookie"} csrf=${Boolean(csrf)}`);
+
+    // --- Q6 默认：cookie 不能读 /v1/admin/*（保持既有 401/403 断言口径） ---
+    const statusDefault = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    check("Q6 默认：cookie 读 /v1/admin/status ⇒ 403 admin_requires_token", statusDefault.status === 403 && statusDefault.body?.error?.code === "admin_requires_token", `${statusDefault.status} ${JSON.stringify(statusDefault.body)}`);
+    const diagDefault = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    check("Q6 默认：cookie 读 /v1/admin/diagnostics ⇒ 403 admin_requires_token", diagDefault.status === 403 && diagDefault.body?.error?.code === "admin_requires_token", `${diagDefault.status} ${JSON.stringify(diagDefault.body)}`);
+
+    // --- Q6 授权开启（主机侧只读开关）：cookie GET 只读 200、写仍 403 ---
+    writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
+    const statusRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const statusCore = statusRead.body;
+    const oldStatusKeys = ["ok", "version", "startedAt", "pid", "mode", "modeReason", "canRestart", "canUpdate", "updateDisabledReason", "updateMethod", "updateMethodSource", "updateHint", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"];
+    check(
+      "Q6 只读开启：cookie 读 /v1/admin/status ⇒ 200（旧字段逐字段保留）",
+      statusRead.status === 200 && oldStatusKeys.every((k) => Object.hasOwn(statusCore ?? {}, k)) && Array.isArray(statusCore?.liveSessions) && typeof statusCore?.service === "object" && typeof statusCore?.counts === "object",
+      `${statusRead.status} keys=${Object.keys(statusCore ?? {}).join(",")}`,
+    );
+    check("Q6 只读开启：只读 cookie 不带主机命令/写能力（updateHint=null / canOperate=false）", statusCore?.updateHint === null && statusCore?.canOperate === false, JSON.stringify({ updateHint: statusCore?.updateHint, canOperate: statusCore?.canOperate }));
+    const statusToken = await call("GET", "/v1/admin/status", { headers: bearer });
+    check("operator（主令牌）拿完整 status（canOperate=true，updateHint 可见）", statusToken.status === 200 && statusToken.body?.canOperate === true && typeof statusToken.body?.updateHint === "string", JSON.stringify({ canOperate: statusToken.body?.canOperate, updateHint: statusToken.body?.updateHint }));
+    const diagRead = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    check(
+      "Q6 只读开启：cookie 读 /v1/admin/diagnostics ⇒ 200 但 redacted（logTail=null / paths=null / config 无 file）",
+      diagRead.status === 200 && diagRead.body?.redacted === true && diagRead.body?.logTail === null && diagRead.body?.paths === null && (diagRead.body?.config ?? []).every((r) => !Object.hasOwn(r, "file")) && diagRead.body?.operator === false,
+      JSON.stringify({ redacted: diagRead.body?.redacted, logTail: diagRead.body?.logTail, paths: diagRead.body?.paths }).slice(0, 200),
+    );
+    const writeAsReadOnly = await call("POST", "/v1/admin/settings", { headers: cookieHeaders, body: { resumeAfterRestart: true } });
+    check("Q6 只读开启：cookie 写 /v1/admin/settings ⇒ 403 operator_required", writeAsReadOnly.status === 403 && writeAsReadOnly.body?.error?.code === "operator_required", `${writeAsReadOnly.status} ${JSON.stringify(writeAsReadOnly.body)}`);
+    // 关闭只读开关 ⇒ 立即回到 403
+    writeOps({ version: 1, readOnlyAdmin: false, clients: {} });
+    const statusClosed = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    check("Q6 关闭开关后立即回到 403 admin_requires_token", statusClosed.status === 403 && statusClosed.body?.error?.code === "admin_requires_token", `${statusClosed.status}`);
+
+    // --- Q7 方案 A：既有 cookie 写端点统一 operator 门 ---
+    const q7Cases = [
+      ["POST /v1/sessions/:id/inactive", "POST", "/v1/sessions/does-not-matter/inactive", { inactive: true }],
+      ["DELETE /v1/sessions/:id", "DELETE", "/v1/sessions/does-not-matter", {}],
+      ["POST /v1/settings {maxLive}", "POST", "/v1/settings", { maxLive: 5 }],
+    ];
+    for (const [name, method, apiPath, body] of q7Cases) {
+      const unauth = await call(method, apiPath, { headers: cookieHeaders, body });
+      check(`Q7：未授权 cookie ${name} ⇒ 403 operator_required`, unauth.status === 403 && unauth.body?.error?.code === "operator_required", `${unauth.status} ${JSON.stringify(unauth.body)}`);
+      const okToken = await call(method, apiPath, { headers: bearer, body });
+      check(`Q7：主令牌（operator）${name} 不受 operator_required 拦（非 403）`, okToken.status !== 403 && okToken.body?.error?.code !== "operator_required", `${okToken.status} ${JSON.stringify(okToken.body)}`);
+    }
+    // 已授权 operator cookie（配对式一次授权记录：clientKey=sha256(cookie 值)，未 revoked）
+    writeOps({ version: 1, readOnlyAdmin: false, clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: null } } });
+    const opStatus = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    check("已授权 operator cookie：/v1/admin/status ⇒ 200 且 canOperate=true", opStatus.status === 200 && opStatus.body?.canOperate === true, `${opStatus.status} ${JSON.stringify(opStatus.body?.canOperate)}`);
+    const opSettings = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 5 } });
+    check("Q7：已授权 operator cookie POST /v1/settings {maxLive} ⇒ 200 生效", opSettings.status === 200 && opSettings.body?.effective?.value === 5, `${opSettings.status} ${JSON.stringify(opSettings.body)}`);
+    const opInactive = await call("POST", "/v1/sessions/does-not-matter/inactive", { headers: cookieHeaders, body: { inactive: true } });
+    check("Q7：已授权 operator cookie POST inactive 通过 operator 门（未知会话 ⇒ 404 session_not_found，不是 403）", opInactive.status === 404 && opInactive.body?.error?.code === "session_not_found", `${opInactive.status} ${JSON.stringify(opInactive.body)}`);
+    const opDelete = await call("DELETE", "/v1/sessions/does-not-matter", { headers: cookieHeaders, body: {} });
+    check("Q7：已授权 operator cookie DELETE /v1/sessions/:id 通过 operator 门（未知 ⇒ 200 stopped:false）", opDelete.status === 200 && opDelete.body?.stopped === false, `${opDelete.status} ${JSON.stringify(opDelete.body)}`);
+    // 撤销后回到未授权（写 403 / 读 /v1/admin/* 403）
+    writeOps({ version: 1, readOnlyAdmin: false, clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } } });
+    const revokedWrite = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 5 } });
+    const revokedRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    check("撤销（revokedAt）后立即失效：写 403 operator_required、读 /v1/admin/status 403", revokedWrite.status === 403 && revokedWrite.body?.error?.code === "operator_required" && revokedRead.status === 403, `${revokedWrite.status}/${revokedRead.status}`);
+    await call("POST", "/v1/settings", { headers: bearer, body: { maxLive: null } });
+
+    // --- 诊断：不含 token/设备哈希；operator 才拿 logTail/paths ---
+    fs.writeFileSync(path.join(tmp, "hub.log"), "2026-12-19 hub log line\nAuthorization: Bearer supersecretvalue123\n");
+    const diagOp = await call("GET", "/v1/admin/diagnostics?logBytes=4096", { headers: bearer });
+    const diagText = JSON.stringify(diagOp.body ?? {});
+    check("operator 诊断：200 且带 logTail/paths/config.file", diagOp.status === 200 && typeof diagOp.body?.logTail?.text === "string" && diagOp.body?.paths?.configDir === tmp && (diagOp.body?.config ?? []).some((r) => typeof r.file === "string"), `${diagOp.status} ${JSON.stringify(Object.keys(diagOp.body ?? {}))}`);
+    check("诊断：日志尾巴 Bearer 已脱敏", !diagText.includes("supersecretvalue123") && diagText.includes("Bearer ***"), diagOp.body?.logTail?.text ?? "");
+    check(
+      "诊断不返回主令牌/设备令牌/设备哈希（无 token 字段，正文不含 hub.token）",
+      !diagText.includes(hub.token) && !/"token"/i.test(diagText) && !/tokenSha256|deviceHash/i.test(diagText),
+      "token leak check",
+    );
+    check("诊断 config 含 maxLive 来源行", (diagOp.body?.config ?? []).some((r) => r.key === "maxLive" && ["default", "settings", "env"].includes(r.source)), JSON.stringify(diagOp.body?.config));
+
+    // --- POST /v1/doctor：operator 门 + 每身份 5 次/分 + 缓存进 diagnostics ---
+    const docCookie = await call("POST", "/v1/doctor", { headers: cookieHeaders, body: {} });
+    check("POST /v1/doctor：未授权 cookie ⇒ 403 operator_required", docCookie.status === 403 && docCookie.body?.error?.code === "operator_required", `${docCookie.status} ${JSON.stringify(docCookie.body)}`);
+    let lastDoc = null;
+    for (let i = 0; i < 6; i += 1) lastDoc = await call("POST", "/v1/doctor", { headers: bearer, body: {} });
+    check("POST /v1/doctor：第 6 次（每身份 5 次/分）⇒ 429 rate_limited", lastDoc.status === 429 && lastDoc.body?.error?.code === "rate_limited", `${lastDoc.status} ${JSON.stringify(lastDoc.body)}`);
+    const diagCached = await call("GET", "/v1/admin/diagnostics", { headers: bearer });
+    check("diagnostics 返回最近一次 doctor 的缓存结果（不重跑）", diagCached.status === 200 && diagCached.body?.doctor && typeof diagCached.body.doctor.at === "string" && diagCached.body.doctor.pi && diagCached.body.doctor.models, JSON.stringify(diagCached.body?.doctor ?? null));
+  } finally {
+    rmOps();
+    await hub.close().catch(() => {});
+  }
+}
+
 try {
   await liveServerTests();
+  await opsPanelTests();
   await resumeContinueNegativeControl();
 } catch (err) {
   failures += 1;

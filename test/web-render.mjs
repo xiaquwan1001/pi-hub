@@ -3607,6 +3607,63 @@ function allReadRenderChecks(obs) {
   return results;
 }
 
+/** 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置弹层入口 → 概览/计数/会话/诊断 → 关闭）。 */
+const SCENARIO_OPS_PANEL = `(async () => {
+  try {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const settingsBtn = document.getElementById("btn-settings");
+    const entryBtn = document.getElementById("btn-ops-panel");
+    const panel = document.getElementById("ops-panel");
+    if (!settingsBtn || !entryBtn || !panel) return { __ops: "panel", present: false };
+    settingsBtn.click();
+    await sleep(50);
+    const wasHidden = panel.hidden === true;
+    entryBtn.click();
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(50);
+      const ov = document.getElementById("ops-overview");
+      const cnt = document.getElementById("ops-counts");
+      const lst = document.getElementById("ops-sessions-list");
+      const dg = document.getElementById("ops-diagnostics-body");
+      if (ov && ov.textContent.trim() && cnt && cnt.textContent.trim() && lst && lst.textContent.trim() && dg && dg.textContent.trim()) break;
+    }
+    const overview = document.getElementById("ops-overview")?.textContent ?? "";
+    const counts = document.getElementById("ops-counts")?.textContent ?? "";
+    const sessions = document.getElementById("ops-sessions-list")?.textContent ?? "";
+    const diag = document.getElementById("ops-diagnostics-body")?.textContent ?? "";
+    const opened = panel.hidden === false;
+    document.getElementById("btn-ops-close")?.click();
+    await sleep(30);
+    const closed = panel.hidden === true;
+    document.getElementById("settings-close")?.click();
+    await sleep(30);
+    return { __ops: "panel", present: true, wasHidden, opened, closed, overview, counts, sessions, diag, errs: (window.__errs || []).length };
+  } catch (e) { return { __ops: "panel", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 OPS 判据（session-ops-panel-r1 Phase 1）：面板四区有真实内容、可开关、页面零脚本错误。 */
+function opsPanelRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const o = (obs.steps ?? []).find((step) => step && step.__ops === "panel") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 OPS（只读运维面板）：设置弹层入口 → 面板打开 → 概览/计数/会话/诊断四区有内容 → 关闭",
+    o?.present === true && o?.wasHidden === true && o?.opened === true && o?.closed === true &&
+      typeof o?.overview === "string" && o.overview.trim().length > 0 && !o.overview.includes("ops.") &&
+      typeof o?.counts === "string" && o.counts.trim().length > 0 && !o.counts.includes("ops.") &&
+      typeof o?.sessions === "string" && o.sessions.trim().length > 0 &&
+      typeof o?.diag === "string" && o.diag.trim().length > 0 && !o.diag.includes("ops."),
+    err(o) || JSON.stringify({ opened: o?.opened, closed: o?.closed, overview: (o?.overview ?? "").slice(0, 90), counts: o?.counts, diagLen: (o?.diag ?? "").length }),
+  );
+  add(
+    "场景 OPS（只读运维面板）：未触发脚本错误（缺端点/降级不崩）",
+    o?.errs === 0,
+    err(o) || `errs=${o?.errs}`,
+  );
+  return results;
+}
+
 // ------------------------------------------------- 场景 SLASH（slash-subcommand-r1）
 // 真 DOM / 真输入事件 / 真按钮点击：`/auto ` 出子命令候选 → mousedown 选中补全 → 发送走 /command。
 // window.fetch 换成受控夹具，记录请求 URL/body，并断言没有乐观用户气泡、没有误置流式态。
@@ -4946,6 +5003,8 @@ const RUNTIME_STEPS = [
   SCENARIO_QR_REORDER,
   // 场景 ALL-READ（web-mark-all-read-r1 B-9）：一键已读（未读绿点 → 点击 → ready/persist/toast）
   SCENARIO_ALL_READ,
+  // 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置入口 → 概览/计数/会话/诊断 → 关闭）
+  SCENARIO_OPS_PANEL,
 ];
 
 /**
@@ -5729,6 +5788,15 @@ const ALL_READ_NO_BUTTON_ROOT = SELFTEST
   )
   : null;
 
+// 阴性控制（session-ops-panel-r1 Phase 1）：把只读运维面板加载改成必抛 ⇒ 面板空/页面报错，场景 OPS 必红。
+const OPS_PANEL_BROKEN_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+      "ops-panel.js",
+      (src) => src.replace("export async function loadOpsPanel() {", 'export async function loadOpsPanel() {\n  throw new Error("negative-control: ops panel broken");'),
+      "loadOpsPanel throw",
+    )
+  : null;
+
 // 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。
 // a) 注掉 R1 的 Restore（`box.scrollTop += drift`）⇒ 流式/工具卡/上翻三处必红；
 // b) 注掉 R3 的补偿（`box.scrollTop += first.px`）⇒ 折叠/展开必红；
@@ -6472,6 +6540,27 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（session-ops-panel-r1 Phase 1）：只读运维面板加载必抛 ⇒ 场景 OPS 必红 ----
+  {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(OPS_PANEL_BROKEN_ROOT, { waitMs: 6000, steps: [SCENARIO_OPS_PANEL] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip("web-render selftest（Firefox 起不来/驱动失败）：只读运维面板加载必抛", run.error);
+    } else {
+      const red = opsPanelRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+      check(
+        "selftest：loadOpsPanel 改成必抛 ⇒ 场景 OPS 必红（命中「场景 OPS」）",
+        red.some((name) => name.includes("场景 OPS")),
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check("selftest：loadOpsPanel 必抛后页面仍能跑（不是驱动坏了才判红）", run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+    }
+  }
+
   // ---- 阴性控制（web-mark-all-read-r1 B-9）：只改 now / 删按钮 ⇒ 场景 ALL-READ 必红 ----
   const allReadControls = [
     { root: ALL_READ_ONLY_NOW_ROOT, label: "markAllRead 改回只用 now（忽略 updatedAt）", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
@@ -6536,6 +6625,7 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of wgRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of qrRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of allReadRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of opsPanelRenderChecks(obs)) check(result.name, result.ok, result.detail);
     // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
     let localeRun = { obs: null, error: "" };
     try {

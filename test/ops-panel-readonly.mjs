@@ -1,0 +1,202 @@
+#!/usr/bin/env node
+/**
+ * 只读运维面板路径与权限边界端到端（session-ops-panel-r1 Phase 1 验收判据 ③ ④）。
+ *
+ * 判据：
+ *   - 只读面板依赖的三条只读路径：`/v1/health` + `GET /v1/settings`（cookie 可读）、`GET /v1/admin/status|diagnostics`
+ *     （Q6：默认 403，主机侧只读开关开启后 200；写仍 403 `operator_required`）；
+ *   - web 面板资产：入口/只读列表/诊断折叠区锚点在 index.html + panels.js，双端 i18n 键齐，渲染只用 textContent
+ *     （不用 innerHTML 拼接服务端字符串）、不接触主令牌；旧服务端 404 / 未授权 403 有降级文案；
+ *   - 阴控（变异 src 副本后必红）：放宽 operator 门（requireOperator 空实现）⇒ 未授权 cookie 写不再 403；
+ *     放宽 admin 只读门（requireAdminRead 恒 true）⇒ 默认 cookie 读 `/v1/admin/status` 不再 403。
+ *
+ * 用法：node test/ops-panel-readonly.mjs
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, "..", "src");
+const HUB_ROOT = path.resolve(HERE, "..");
+const WEB_ROOT = path.resolve(HUB_ROOT, "..", "pi-hub-web");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-panel-"));
+process.env.PI_HUB_CONFIG_DIR = tmp;
+process.env.PI_HUB_PI_BIN = "/nonexistent/pi-missing";
+delete process.env.PI_HUB_NO_AUTH;
+delete process.env.PI_HUB_ALLOW_SELF_UPDATE;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+const { createHubServer } = await import("../src/server.mjs");
+
+/** 启动实例 + 主令牌换 cookie；返回 call / cookie / csrf 工具。 */
+async function bootHub(create = createHubServer) {
+  const hub = create({ fetchJson: async () => ({ tag_name: "v0.0.0" }), admin: { env: { PI_HUB_ALLOW_SELF_UPDATE: "0" }, exit: () => {}, spawnImpl: () => ({ on() {}, unref() {} }) } });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const login = await fetch(base + "/v1/web/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: hub.token }) });
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+  const call = async (method, apiPath, { headers = { cookie }, body } = {}) => {
+    const res = await fetch(base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  const csrfRes = await call("GET", "/v1/web/csrf");
+  const cookieHeaders = { cookie, "x-pi-csrf": csrfRes.body?.csrf ?? "", "content-type": "application/json" };
+  return { hub, base, cookie, cookieHeaders, call };
+}
+
+const opsFile = path.join(tmp, "ops-auth.json");
+const writeOps = (doc) => fs.writeFileSync(opsFile, JSON.stringify(doc));
+const rmOps = () => { try { fs.unlinkSync(opsFile); } catch {} };
+
+try {
+  rmOps();
+  // ---------- 1) HTTP：只读面板路径 + Q6 权限 ----------
+  const { hub, cookie, cookieHeaders, call } = await bootHub();
+  try {
+    const health = await call("GET", "/v1/health");
+    const settings = await call("GET", "/v1/settings");
+    check(
+      "只读降级基线：cookie 可读 /v1/health 与 GET /v1/settings（旧服务端/未授权时面板概览仍可用）",
+      health.status === 200 && typeof health.body?.version === "string" && health.body?.ok === true && settings.status === 200 && typeof settings.body?.effective?.value === "number",
+      `${health.status}/${settings.status}`,
+    );
+    const denied = await call("GET", "/v1/admin/status");
+    const deniedDiag = await call("GET", "/v1/admin/diagnostics");
+    check(
+      "Q6 默认：cookie 读 /v1/admin/status 与 /v1/admin/diagnostics ⇒ 403 admin_requires_token",
+      denied.status === 403 && denied.body?.error?.code === "admin_requires_token" && deniedDiag.status === 403 && deniedDiag.body?.error?.code === "admin_requires_token",
+      `${denied.status}/${deniedDiag.status}`,
+    );
+    writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
+    const opened = await call("GET", "/v1/admin/status");
+    const openedDiag = await call("GET", "/v1/admin/diagnostics");
+    check(
+      "Q6 只读开启：cookie 读 status/diagnostics ⇒ 200（status.canOperate=false；diagnostics.redacted=true）",
+      opened.status === 200 && opened.body?.canOperate === false && Array.isArray(opened.body?.liveSessions) && openedDiag.status === 200 && openedDiag.body?.redacted === true && openedDiag.body?.logTail === null,
+      `${opened.status}/${openedDiag.status}`,
+    );
+    const writeDenied = await call("POST", "/v1/admin/settings", { headers: cookieHeaders, body: { resumeAfterRestart: false } });
+    const maxLiveDenied = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 2 } });
+    check(
+      "Q6 只读开启 + Q7：cookie 写 /v1/admin/settings 与 POST /v1/settings ⇒ 403 operator_required",
+      writeDenied.status === 403 && writeDenied.body?.error?.code === "operator_required" && maxLiveDenied.status === 403 && maxLiveDenied.body?.error?.code === "operator_required",
+      `${writeDenied.status}/${maxLiveDenied.status}`,
+    );
+    const text = JSON.stringify({ status: opened.body, diag: openedDiag.body });
+    check("只读响应不泄露主令牌（正文不含 hub.token）", !text.includes(hub.token), "token leak check");
+  } finally {
+    rmOps();
+    await hub.close().catch(() => {});
+  }
+
+  // ---------- 2) web 面板资产（只读、textContent、双端 i18n、降级分支） ----------
+  const html = fs.readFileSync(path.join(WEB_ROOT, "index.html"), "utf8");
+  const panels = fs.readFileSync(path.join(WEB_ROOT, "panels.js"), "utf8");
+  const opsSrc = fs.readFileSync(path.join(WEB_ROOT, "ops-panel.js"), "utf8");
+  const zh = fs.readFileSync(path.join(WEB_ROOT, "i18n.zh-CN.js"), "utf8");
+  const en = fs.readFileSync(path.join(WEB_ROOT, "i18n.en.js"), "utf8");
+  check(
+    "index.html：设置弹层入口 #btn-ops-panel + 只读面板 #ops-panel / #ops-sessions-list / #ops-diagnostics（details 折叠）",
+    /id="btn-ops-panel"/.test(html) && /id="ops-panel"/.test(html) && /id="ops-sessions-list"/.test(html) && /<details id="ops-diagnostics"/.test(html) && /id="ops-diagnostics-body"/.test(html),
+  );
+  check(
+    "ops-panel.js：运维面板走 endpointPath(admin-status/admin-diagnostics)，并含 403/404 降级分支（不崩、不显示空壳）",
+    opsSrc.includes('endpointPath("admin-status")') && opsSrc.includes('endpointPath("admin-diagnostics")') && opsSrc.includes("err.status === 403") && opsSrc.includes("ops.needAuth") && opsSrc.includes("err.status === 404") && opsSrc.includes("ops.needUpgrade"),
+  );
+  check(
+    "panels.js：设置弹层入口接到只读面板（import ops-panel.js + 3 个按钮监听 entry/refresh/close）",
+    panels.includes('from "./ops-panel.js"') && panels.includes('$("btn-ops-panel").addEventListener("click"') && panels.includes('$("btn-ops-refresh").addEventListener("click"') && panels.includes('$("btn-ops-close").addEventListener("click"'),
+  );
+  // 剥掉行注释再扫（注释里写「不做 innerHTML」不是真的用了 innerHTML）。
+  const opsCode = opsSrc.split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+  check(
+    "只读面板渲染只用 textContent（无 innerHTML/insertAdjacentHTML 拼接服务端字符串）",
+    opsCode.length > 500 && /textContent/.test(opsCode) && !/innerHTML|insertAdjacentHTML|outerHTML/.test(opsCode),
+  );
+  check(
+    "只读面板不碰主令牌/鉴权头（无 token / authorization 读取）",
+    !/\btoken\b|authorization/i.test(opsCode),
+    (/.*(?:\btoken\b|authorization).*/i.exec(opsCode) ?? [""])[0],
+  );
+  check(
+    "只读面板不做写操作（无 method: \"POST\"/DELETE；不调用写路由）",
+    !/method:\s*["'](POST|DELETE|PUT|PATCH)["']/.test(opsCode) && !/settings-set|session-inactive|session-delete|admin-restart|admin-update/.test(opsCode),
+  );
+  const requiredKeys = ["ops.title", "ops.open", "ops.overview", "ops.counts", "ops.sessions", "ops.diagnostics", "ops.needAuth", "ops.needUpgrade", "ops.diagRedacted", "ops.diagLogTail", "error.operator_required"];
+  check(
+    "i18n zh/en 双表都有 ops.* 与 error.operator_required 键",
+    requiredKeys.every((k) => zh.includes(`"${k}"`) && en.includes(`"${k}"`)),
+    requiredKeys.filter((k) => !zh.includes(`"${k}"`) || !en.includes(`"${k}"`)).join(","),
+  );
+
+  // ---------- 3) 阴控：放宽门禁实现 ⇒ 权限断言必红 ----------
+  async function mutateAndProbe(label, mutateSrc, probe) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-mut-"));
+    try {
+      fs.cpSync(SRC, path.join(dir, "src"), { recursive: true });
+      fs.copyFileSync(path.join(HUB_ROOT, "package.json"), path.join(dir, "package.json"));
+      const modules = path.join(HUB_ROOT, "node_modules");
+      if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+      const target = path.join(dir, "src", "server.mjs");
+      const source = fs.readFileSync(target, "utf8");
+      const mutated = mutateSrc(source);
+      if (mutated === source) throw new Error(`${label}：变异锚点不命中（实现被改了？）`);
+      fs.writeFileSync(target, mutated);
+      const mod = await import(pathToFileURL(target).href);
+      const out = await probe(mod.createHubServer);
+      check(`阴控：${label} ⇒ 权限断言必红`, out.red, out.detail);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  await mutateAndProbe(
+    "把 requireOperator 放开（未授权 cookie 可写）",
+    (src) => {
+      const anchor = '  const requireOperator = (req, auth) => {\n    if (!isOperator(req, auth)) throw new HttpError(403, "operator authorization required", "operator_required");\n  };';
+      return src.includes(anchor) ? src.replace(anchor, "  const requireOperator = () => {};") : src;
+    },
+    async (create) => {
+      const h = await bootHub(create);
+      try {
+        const res = await h.call("POST", "/v1/settings", { headers: h.cookieHeaders, body: { maxLive: 3 } });
+        return { red: res.status !== 403 && res.body?.error?.code !== "operator_required", detail: `未授权 cookie POST /v1/settings ⇒ ${res.status}` };
+      } finally {
+        await h.hub.close().catch(() => {});
+      }
+    },
+  );
+
+  await mutateAndProbe(
+    "把 requireAdminRead 放开（默认 cookie 可读 /v1/admin/status）",
+    (src) => {
+      const anchor = '  const requireAdminRead = (req, auth) => {\n    if (isOperator(req, auth)) return true;';
+      return src.includes(anchor) ? src.replace(anchor, '  const requireAdminRead = (req, auth) => {\n    if (true) return true;\n    if (isOperator(req, auth)) return true;') : src;
+    },
+    async (create) => {
+      const h = await bootHub(create);
+      try {
+        const res = await h.call("GET", "/v1/admin/status");
+        return { red: res.status !== 403 && res.body?.error?.code !== "admin_requires_token", detail: `默认 cookie GET /v1/admin/status ⇒ ${res.status}` };
+      } finally {
+        await h.hub.close().catch(() => {});
+      }
+    },
+  );
+} catch (err) {
+  failures += 1;
+  console.log(`FAIL 端到端异常 — ${err?.stack ?? err}`);
+} finally {
+  rmOps();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log(failures === 0 ? "\nOPS-PANEL-READONLY: PASS" : `\nOPS-PANEL-READONLY: FAIL (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

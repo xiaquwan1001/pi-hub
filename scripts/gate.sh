@@ -279,6 +279,12 @@ case "$MODE" in
     # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
     run_step "empty-session" 180 node "$HUB/test/empty-session.mjs"
     run_step "empty-session:selftest" 300 node "$HUB/test/empty-session.mjs" --selftest
+    # 会话状态唯一投影（session-ops-panel-r1 Phase 1）：真值表（working/parked/inactive/handedOff/closed/attached/external/empty）
+    # + legacy liveness 与旧 livenessFor 逐例等价 + 3 类阴控（删 active / 删 handedOffTo 例外 / externalOwnerAlive 置 false）必红
+    run_step "session-state" 180 node "$HUB/test/session-state.mjs"
+    # 只读运维面板路径与权限边界（session-ops-panel-r1 Phase 1）：Q6 默认 403/只读开启 200/写 403、
+    # Q7 三例 operator 门、web 面板降级与只读断言 + 2 类门禁阴控（放宽 requireOperator / requireAdminRead）必红
+    run_step "ops-panel-readonly" 240 node "$HUB/test/ops-panel-readonly.mjs"
     # 会话不活跃标记（dispatch-r12 §1.1）：端点/持久化/行字段/清标记/planResume + 4 类坏样本
     run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
     run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest
