@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.68.2 — 2026-12-19（消费升级：pi-hub-protocol ^1.12.1 + pi-hub-web 0.67.0；补发上批未保存的版本组合）
+
+> 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.67.0；矩阵行 | 1 | 0.68.2 | 0.67.0 | 0.57.2 |；protocolVersion 仍 1（无协议变更）。
+
+- **web 消费升级 0.67.0**：pin `pi-hub-web` 0.66.2 → 0.67.0（queue-reorder 排队改序/切 kind/来源徽标、一键已读、只读运维面板、连点发送单飞）；`package-lock.json`、`README.md`、`docs/PROTOCOL-COMPAT.md` 矩阵同步。
+- **protocol pin ^1.12.1**：契约包 1.12.1 打包发布 queue-reorder-r1 / dup-session-send-r1 / session-ops-panel-r1 Phase 1 全部 additive 增量；服务端运行时 `src/protocol.mjs` 常量与生成物保持同步（protocolVersion 1）。
+- **说明**：v0.68.1 的验收测试单元化阶段 1（web-render 选择器/清单 + selftest 预算 900）与 session-ops-panel-r1 Phase 1 服务端代码均已含在本版；本版不新增运行时行为。
+
 ## v0.68.1 — 2026-12-19（验收测试单元化阶段 1：web-render 选择器/清单 + selftest 预算热修）
 
 > 依赖 pin：pi-hub-protocol ^1.12.0、pi-hub-web 精确 0.66.2；矩阵行 | 1 | 0.68.1 | 0.66.2 | 0.57.1 |；protocolVersion 仍 1（无协议变更）。
