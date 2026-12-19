@@ -321,6 +321,14 @@ case "$MODE" in
     # 跑法必须 `env -u PI_SUBAGENT_CHILD`（否则 pi-subagents 自禁用，命令表里没 `subagents-steer`）。
     run_step "subagent-steer" 420 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs"
     run_step "subagent-steer:selftest" 900 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs" --selftest
+    # 子代理只读计数/面板口径（V1/V2：归属/判活/容器展开/坏样本自证）；夹具全在 .tmp-tests
+    run_step "subagents" 300 node "$HUB/test/subagents.mjs"
+    # 管理面（重启/自更新/中断恢复）单测 + 路由端到端 + 阴控 —— 重启交接链同源
+    run_step "admin" 420 node "$HUB/test/admin.mjs"
+    run_step "restart-resume" 240 node "$HUB/test/restart-resume.mjs"
+    # restart-subagent-handoff-r1：采集/复核/prompt 注入/状态机 + --selftest 坏样本必红
+    run_step "restart-handoff" 240 node "$HUB/test/restart-handoff.mjs"
+    run_step "restart-handoff:selftest" 420 node "$HUB/test/restart-handoff.mjs" --selftest
     step_contract_check
     ;;
 esac

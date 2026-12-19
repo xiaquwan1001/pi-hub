@@ -507,7 +507,19 @@ function cloneSummary(value) {
   return { ...value, states: { ...value.states }, degraded: { ...value.degraded } };
 }
 
-function buildSummary(sessionFile, root) {
+/**
+ * 本会话（含祖先链）认领的 run 集合 + 每个 run 的 status/marker。
+ * `buildSummary`（面板计数）与 `captureSubagentHandoff`（重启前交接采集）共用同一份归属/
+ * 容器展开口径，避免出现第二份「哪些 run 算本会话的」规则。
+ * `overBudget`（可选）：采集期传 `() => 已超时`，在展开/认领循环的每一步检查预算，
+ * 命中即提前返回已有结果并置 `truncated:true`（防单会话采集 overshoot 挤占重启 SIGTERM 窗口）。
+ * @param {string} sessionFile
+ * @param {string} root
+ * @param {(() => boolean)|null} [overBudget]
+ * @returns {{runs: Map<string, {status: any|null, marker: boolean}>, boot: {id: string|null, hasProc: boolean}, truncated: boolean}}
+ */
+function collectSessionRuns(sessionFile, root, overBudget = null) {
+  const exceeded = typeof overBudget === "function" ? () => overBudget() === true : () => false;
   const session = parentSessionIdOf(sessionFile);
   // 归属范围 = 当前会话 + 祖先链（显式 fork/handoff 出的新分支仍看得到父会话发起的 run；
   // pi-subagents 自己的 succession 继承链只在进程内，这里按落盘血缘补上）。
@@ -530,8 +542,13 @@ function buildSummary(sessionFile, root) {
   for (const runId of sessionRunIds(sessionFile)) claim(runId);
   /** 容器 runId -> 它引用的真实子 runId 列表。 */
   const containerChildren = new Map();
+  let truncated = false;
   const expandContainers = () => {
     while (queue.length > 0) {
+      if (exceeded()) {
+        truncated = true;
+        return;
+      }
       const runId = queue.shift();
       const status = readStatus(path.join(root, runId, STATUS_FILE));
       if (!status || !isWorkflowContainer(status)) continue;
@@ -545,17 +562,23 @@ function buildSummary(sessionFile, root) {
   expandContainers();
   // marker 里也可能出现本会话的容器（running 期）：同样展开它的子 run，但不把容器当条目。
   // `sessionId` 拼不出归属的 marker 只接受 jsonl 已认领的（那条路径已由上面的 BFS 覆盖）。
-  for (const runId of markerIds) {
-    if (containerChildren.has(runId)) continue;
-    const status = readStatus(path.join(root, runId, STATUS_FILE));
-    if (!status || !isWorkflowContainer(status)) continue;
-    const owner = sessionIdFromStatus(status);
-    if (owner === null || !owns(owner)) continue;
-    const childIds = workflowChildRunIds(status, runId);
-    containerChildren.set(runId, childIds);
-    for (const id of childIds) claim(id);
+  if (!truncated) {
+    for (const runId of markerIds) {
+      if (exceeded()) {
+        truncated = true;
+        break;
+      }
+      if (containerChildren.has(runId)) continue;
+      const status = readStatus(path.join(root, runId, STATUS_FILE));
+      if (!status || !isWorkflowContainer(status)) continue;
+      const owner = sessionIdFromStatus(status);
+      if (owner === null || !owns(owner)) continue;
+      const childIds = workflowChildRunIds(status, runId);
+      containerChildren.set(runId, childIds);
+      for (const id of childIds) claim(id);
+    }
   }
-  expandContainers();
+  if (!truncated) expandContainers();
   // 容器在磁盘上一个落点子 run 都没有（无 status.json 也无 run 目录）⇒ 保留容器本身 1 条降级条目。
   const degradedContainers = new Set();
   for (const [runId, childIds] of containerChildren) {
@@ -565,6 +588,10 @@ function buildSummary(sessionFile, root) {
     isWorkflowContainer(status) && containerChildren.has(runId) && !degradedContainers.has(runId);
 
   for (const runId of claimed) {
+    if (exceeded()) {
+      truncated = true;
+      break;
+    }
     const status = readStatus(path.join(root, runId, STATUS_FILE));
     if (status) {
       // 归属真源：status.json.sessionId 的 basename 去 <ISO>_ 前缀 = hub 会话 id（相对路径按 cwd 拼绝对）。
@@ -580,26 +607,38 @@ function buildSummary(sessionFile, root) {
     if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false });
   }
 
-  for (const runId of markerIds) {
-    const status = readStatus(path.join(root, runId, STATUS_FILE));
-    if (status) {
-      const owner = sessionIdFromStatus(status);
-      if (owner === null) {
-        // sessionId 拼不成绝对路径（相对路径且没 cwd）：只接受本会话 jsonl 已经认领的。
-        const known = runs.get(runId);
-        if (!known) continue;
-        known.marker = true;
+  if (!truncated) {
+    for (const runId of markerIds) {
+      if (exceeded()) {
+        truncated = true;
+        break;
+      }
+      const status = readStatus(path.join(root, runId, STATUS_FILE));
+      if (status) {
+        const owner = sessionIdFromStatus(status);
+        if (owner === null) {
+          // sessionId 拼不成绝对路径（相对路径且没 cwd）：只接受本会话 jsonl 已经认领的。
+          const known = runs.get(runId);
+          if (!known) continue;
+          known.marker = true;
+          continue;
+        }
+        if (!owns(owner)) continue;
+        if (skipsContainer(runId, status)) continue;
+        runs.set(runId, { status, marker: true });
         continue;
       }
-      if (!owns(owner)) continue;
-      if (skipsContainer(runId, status)) continue;
-      runs.set(runId, { status, marker: true });
-      continue;
+      const known = runs.get(runId);
+      if (!known) continue; // marker 有、status 坏、jsonl 也没提过 ⇒ 归属无从判断，不猜
+      known.marker = true;
     }
-    const known = runs.get(runId);
-    if (!known) continue; // marker 有、status 坏、jsonl 也没提过 ⇒ 归属无从判断，不猜
-    known.marker = true;
   }
+  return { runs, boot, truncated };
+}
+
+function buildSummary(sessionFile, root) {
+  const session = parentSessionIdOf(sessionFile);
+  const { runs, boot } = collectSessionRuns(sessionFile, root);
 
   const states = {};
   let active = 0;
@@ -714,6 +753,176 @@ function compareAgents(a, b) {
   const bt = b.lastActivityAt ? Date.parse(b.lastActivityAt) : Number.NEGATIVE_INFINITY;
   if (at !== bt) return bt - at;
   return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
+}
+
+/** 重启前采集的同步 IO 总预算（ms）：SIGTERM 后 3 s 硬退，要给 writeState 留时间。 */
+export const CAPTURE_IO_BUDGET_MS = 1200;
+/** 采集要解析的父会话 `.jsonl` 大小上限（字节）：超限跳过该会话（不猜）。 */
+export const CAPTURE_SESSION_JSONL_MAX_BYTES = 8 * 1024 * 1024;
+/** 采集落盘条数上限（单会话）；完整清单在 interrupted.json，prompt 另有更小上限。 */
+export const CAPTURE_HANDOFF_LIMIT = 12;
+/** 复核后交给 prompt 的条数上限。 */
+export const RECHECK_HANDOFF_LIMIT = 8;
+/** 上游 `subagent_resume` 可续的状态（`docs/tool-reference.md`：paused/completed/failed；stopped 不可）。 */
+const RESUMABLE_STATES = new Set(["paused", "failed", "complete", "completed"]);
+
+/** 采集条目有没有保存的子会话文件：任一 step.sessionFile 存在（只 stat，不读正文）；无法确定 ⇒ null。 */
+function handoffHasSessionFile(status) {
+  if (!status || typeof status !== "object") return null;
+  const steps = Array.isArray(status.steps) ? status.steps : [];
+  const cwd = typeof status.cwd === "string" && status.cwd ? status.cwd : null;
+  let sawPath = false;
+  for (const step of steps) {
+    const raw = step?.sessionFile;
+    if (typeof raw !== "string" || !raw) continue;
+    sawPath = true;
+    const file = path.isAbsolute(raw) ? raw : cwd ? path.resolve(cwd, raw) : null;
+    if (file && statOrNull(file)?.isFile()) return true;
+  }
+  return sawPath ? false : null;
+}
+
+function compareHandoffEntries(a, b) {
+  const at = a.lastActivityAt ? Date.parse(a.lastActivityAt) : Number.NEGATIVE_INFINITY;
+  const bt = b.lastActivityAt ? Date.parse(b.lastActivityAt) : Number.NEGATIVE_INFINITY;
+  if (at !== bt) return bt - at;
+  return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
+}
+
+/**
+ * 条目是不是 workflow 来源：容器本身 `mode==="workflow"`，或展开后的 child 带
+ * `status.parentWorkflowRunId` / `steps[].parentWorkflowRunId`（真机 child 的 `mode` 仍是
+ * `"single"`，不派生的话 prompt 的 autoResume 硬性指引在真实主路径永不触发）。
+ */
+function isWorkflowDerived(status) {
+  if (status?.mode === "workflow") return true;
+  if (typeof status?.parentWorkflowRunId === "string" && status.parentWorkflowRunId) return true;
+  const steps = Array.isArray(status?.steps) ? status.steps : [];
+  return steps.some((step) => typeof step?.parentWorkflowRunId === "string" && step.parentWorkflowRunId);
+}
+
+function handoffModeOf(status) {
+  if (isWorkflowDerived(status)) return "workflow";
+  return typeof status?.mode === "string" && status.mode ? status.mode : null;
+}
+
+function captureHandoffEntry(runId, status, capState, root) {
+  const step = firstStep(status);
+  const startedAt = msOrNull(status?.startedAt);
+  const lastAt = msOrNull(status?.lastUpdate) ?? msOrNull(status?.lastActivityAt);
+  const statusFile = path.join(root, runId, STATUS_FILE);
+  return {
+    runId,
+    state: capState,
+    agent: oneLine(step?.agent ?? status?.agent ?? null),
+    label: oneLine(step?.label ?? status?.label ?? status?.title ?? null),
+    mode: handoffModeOf(status),
+    stepCount: Array.isArray(status?.steps) ? status.steps.length : 0,
+    startedAt: isoOrNull(startedAt),
+    lastActivityAt: isoOrNull(lastAt),
+    hasSessionFile: handoffHasSessionFile(status),
+    statusFile: statOrNull(statusFile)?.isFile() ? statusFile : null,
+    outputFile: typeof status?.outputFile === "string" && status.outputFile ? status.outputFile : null,
+    artifactsDir: typeof status?.artifactsDir === "string" && status.artifactsDir ? status.artifactsDir : null,
+    capturedAlive: true,
+  };
+}
+
+/**
+ * 重启前采集：本会话「此刻仍可能活跃」的 run（杀前主证据，不复用复核的终态口径）。
+ * 只收 `alive === true && state ∉ TERMINAL_STATES`；`state === "unknown"` 保留（不猜死）；
+ * **只写 `hasSessionFile`，绝不写 `resumable`**（`resumable` 只在重启后复核期算）。
+ * `sessionFile` 不存在/为空 ⇒ 在任何 `readdirSync(root/.active-runs)` 之前短路返回空。
+ * 不读 `events.jsonl`、不 listdir run 根、不碰别的会话 run。
+ * @param {string} sessionFile
+ * @param {{root?:string, limit?:number, now?:number|(() => number), budgetMs?:number}} [opts]
+ * @returns {{items: any[], total: number, truncated: boolean, capHit: boolean}}
+ */
+export function captureSubagentHandoff(sessionFile, opts = {}) {
+  const root = opts.root ?? runsRoot();
+  const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : CAPTURE_HANDOFF_LIMIT;
+  const budgetMs = Number.isFinite(opts.budgetMs) ? opts.budgetMs : CAPTURE_IO_BUDGET_MS;
+  const empty = { items: [], total: 0, truncated: false, capHit: false };
+  try {
+    if (typeof sessionFile !== "string" || !path.isAbsolute(sessionFile)) return empty;
+    const sessionStat = statOrNull(sessionFile);
+    if (!sessionStat || !sessionStat.isFile() || sessionStat.size === 0) return empty;
+    const clock = typeof opts.now === "function" ? opts.now : typeof opts.now === "number" && Number.isFinite(opts.now) ? () => opts.now : () => Date.now();
+    const startedAtMs = clock();
+    const overBudget = () => clock() - startedAtMs >= budgetMs;
+    if (!(budgetMs > 0) || overBudget()) return { ...empty, capHit: true };
+    if (sessionStat.size > CAPTURE_SESSION_JSONL_MAX_BYTES) return { ...empty, capHit: true };
+
+    const { runs, boot, truncated: collectTruncated } = collectSessionRuns(sessionFile, root, overBudget);
+    const items = [];
+    let capHit = collectTruncated === true;
+    for (const [runId, { status, marker }] of runs) {
+      if (clock() - startedAtMs >= budgetMs) {
+        capHit = true;
+        break;
+      }
+      const capState = runState(status, boot);
+      const captureAlive = marker && !provablyDead(status, boot);
+      if (!captureAlive) continue;
+      if (TERMINAL_STATES.has(String(capState).toLowerCase())) continue;
+      items.push(captureHandoffEntry(runId, status, capState, root));
+    }
+    items.sort(compareHandoffEntries);
+    const total = items.length;
+    const truncated = total > limit;
+    if (clock() - startedAtMs >= budgetMs) capHit = true;
+    return { items: truncated ? items.slice(0, limit) : items, total, truncated, capHit };
+  } catch {
+    return empty; // 采集失败绝不向上抛（重启不能被它拖住）
+  }
+}
+
+/** 复核单条：`verdict` 闭合四值 `still_alive|terminal|interrupted|unknown`，不因终态丢弃。 */
+function recheckVerdict(status, boot) {
+  if (!status) return { state: "unknown", verdict: "unknown" };
+  const raw = typeof status.state === "string" && status.state ? status.state : null;
+  if (!raw) return { state: "unknown", verdict: "unknown" };
+  const lower = raw.toLowerCase();
+  if (!isVersioned(status)) {
+    if (!KNOWN_STATES.has(lower)) return { state: "unknown", verdict: "unknown" };
+    if (TERMINAL_STATES.has(lower)) return { state: raw, verdict: "terminal" };
+    return { state: raw, verdict: "unknown" };
+  }
+  if (!KNOWN_STATES.has(lower) && !TERMINAL_STATES.has(lower)) return { state: "unknown", verdict: "unknown" };
+  if (TERMINAL_STATES.has(lower)) return { state: raw, verdict: "terminal" };
+  if (pidAlive(status.pid, boot) === true && bootMatches(status, boot)) {
+    return { state: raw, verdict: "still_alive" };
+  }
+  return { state: raw, verdict: "interrupted" };
+}
+
+/**
+ * 重启后二次判活（独立纯函数，与采集**不共用**「排除终态」过滤）：按 `runId` 直读
+ * `<root>/<runId>/status.json`，不 listdir `.active-runs`、不重解析会话 jsonl。
+ * 终态条目原样保留并标 `verdict:"terminal"`（重启后 run 常被 stale reconciliation 改写成 `failed`）。
+ * `resumable` 只在这里算：有保存会话文件 && state ∈ {paused,failed,complete,completed}；读不到/未知 ⇒ null。
+ * @param {any[]} items 快照里的采集条目（至少带 `runId`）
+ * @param {{root?:string, now?:number|(() => number), limit?:number}} [opts]
+ * @returns {{items: any[], total: number, truncated: boolean}}
+ */
+export function recheckSubagentHandoff(items, opts = {}) {
+  const root = opts.root ?? runsRoot();
+  const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : RECHECK_HANDOFF_LIMIT;
+  const boot = currentBoot();
+  const list = Array.isArray(items) ? items : [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object" || typeof item.runId !== "string" || !UUID_NAME.test(item.runId)) continue;
+    const status = readStatus(path.join(root, item.runId, STATUS_FILE));
+    const { state, verdict } = recheckVerdict(status, boot);
+    const observed = handoffHasSessionFile(status);
+    const hasSession = item.hasSessionFile === true || observed === true ? true : item.hasSessionFile === false || observed === false ? false : null;
+    const resumable = state !== "unknown" && hasSession !== null ? Boolean(hasSession && RESUMABLE_STATES.has(String(state).toLowerCase())) : null;
+    out.push({ ...item, state, verdict, resumable });
+  }
+  const total = out.length;
+  const truncated = total > limit;
+  return { items: truncated ? out.slice(0, limit) : out, total, truncated };
 }
 
 /** 测试/诊断用：清掉两处进程内缓存（真实服务不需要）。 */

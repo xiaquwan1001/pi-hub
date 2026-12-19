@@ -20,6 +20,8 @@ import { spawn } from "node:child_process";
 import { HttpError } from "./registry.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
+// 重启前子代理采集 / 重启后复核（口径全在 subagent-runs.mjs，这里只接线）。
+import { CAPTURE_IO_BUDGET_MS, captureSubagentHandoff, recheckSubagentHandoff, runsRoot as subagentRunsRoot } from "./subagent-runs.mjs";
 // 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
 import { defaultConfigDir, DEFAULT_RESUME_AFTER_RESTART, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
 import {
@@ -526,6 +528,10 @@ export function planResume({ interrupted = [], enabled = false, configDir = null
     }
     const candidate = { id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile };
     if (typeof row.prompt === "string" && row.prompt.trim()) candidate.continuePrompt = row.prompt.trim();
+    // 子代理交接透传（additive）：采集清单与状态机随候选行进 applyResume。
+    if (Array.isArray(row.interruptedSubagents)) candidate.interruptedSubagents = row.interruptedSubagents;
+    if (typeof row.interruptedSubagentsCapturedAt === "string") candidate.interruptedSubagentsCapturedAt = row.interruptedSubagentsCapturedAt;
+    if (row.subagentHandoff && typeof row.subagentHandoff === "object") candidate.subagentHandoff = { ...row.subagentHandoff };
     candidates.push(candidate);
   }
   if (!enabled) return { enabled: false, candidates: [], skipped };
@@ -548,6 +554,80 @@ export const RESTART_RESUME_PROMPT =
   "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发（若已收口则简述结论后 auto_switch off）。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
+/** 子代理交接清单拼进 prompt 的总长上限（码点，与 CONTINUE_PROMPT_MAX=4000 独立）。 */
+export const RESTART_HANDOFF_PROMPT_MAX = 2400;
+/** prompt 里默认最多列几条（完整清单只在 interrupted.json）。 */
+export const RESTART_HANDOFF_PROMPT_MAX_ITEMS = 8;
+/** workflow 条目的固定指引：autoResume 已由静态证据判定会触发，要求先查再派发。 */
+const WORKFLOW_AUTO_RESUME_HINT =
+  "可能已被 pi-subagents autoResume 自动续跑（新 runId），先 subagent_status/subagent_agents 查，勿重复派发；若已出现新 runId，以新 id 为准";
+const HANDOFF_PROMPT_TRAILER =
+  "处理规则：先 subagent_status/subagent_agents 查最新状态；verdict=still_alive 勿重复派发；resumable=true 用 subagent_resume({id,message})（返回新 runId，之后用新 id）；resumable=false 或确认已无保存会话再重新派发；verdict 取值仅 still_alive|terminal|interrupted|unknown 四值。";
+
+/** 单行安全文本：剥控制/零宽字符、压空白、去首 `/`、按码点截断（≤max）。 */
+function handoffText(value, max) {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\/+/, "")
+    .trim();
+  if (!cleaned) return null;
+  const chars = Array.from(cleaned);
+  return chars.length > max ? chars.slice(0, max).join("") : cleaned;
+}
+
+/** prompt 里的单条清单：白名单字段 + 单行 JSON（由 JSON.stringify 转义）。 */
+function handoffPromptEntry(entry) {
+  return {
+    runId: typeof entry?.runId === "string" ? entry.runId : null,
+    state: typeof entry?.state === "string" ? entry.state : "unknown",
+    agent: handoffText(entry?.agent ?? null, 60),
+    label: handoffText(entry?.label ?? null, 120),
+    mode: typeof entry?.mode === "string" && entry.mode ? entry.mode : null,
+    verdict: typeof entry?.verdict === "string" ? entry.verdict : "unknown",
+    resumable: typeof entry?.resumable === "boolean" ? entry.resumable : null,
+  };
+}
+
+/**
+ * 默认继续提示 = 冻结基文案 + （有 handoff 时）有界转义安全的子代理清单块。
+ * - 无 handoff/空 items ⇒ **逐字节**返回 `base`（零回归）；
+ * - 总长 ≤ `RESTART_HANDOFF_PROMPT_MAX` 码点，默认最多 8 条 + `…(+k more)`；
+ * - `mode === "workflow"` 条目后必带固定 autoResume 先查再派发指引（非 workflow 不带）；
+ * - 第一行仍是 `【pi:restart:resume】`（子块用不同标签，不伪造/重复主标签）。
+ */
+export function buildContinuePrompt({ base = RESTART_RESUME_PROMPT, handoff } = {}) {
+  const items = Array.isArray(handoff?.items) ? handoff.items : [];
+  if (!items.length) return base;
+  const total = Number.isInteger(handoff?.total) && handoff.total >= items.length ? handoff.total : items.length;
+  const capturedAt = typeof handoff?.capturedAt === "string" && handoff.capturedAt ? handoff.capturedAt : null;
+  const head =
+    `【pi:restart:resume:subagents】hub 重启前本会话有 ${total} 个未收尾子代理` +
+    `${capturedAt ? `（记录于 ${capturedAt}；下面按重启后复核结果标注，不代表仍在运行）` : "（下面按重启后复核结果标注，不代表仍在运行）"}：`;
+  const tail = `\n${HANDOFF_PROMPT_TRAILER}`;
+  const prefix = `${base}\n\n${head}`;
+  const maxItems = Math.min(items.length, RESTART_HANDOFF_PROMPT_MAX_ITEMS);
+  let body = "";
+  let included = 0;
+  for (let i = 0; i < maxItems; i += 1) {
+    const entry = handoffPromptEntry(items[i]);
+    let block = `\n- ${JSON.stringify(entry)}`;
+    if (entry.mode === "workflow") block += `\n  ↳ ${WORKFLOW_AUTO_RESUME_HINT}`;
+    const more = total - (included + 1);
+    const moreLine = more > 0 ? `\n…(+${more} more，见 interrupted.json)` : "";
+    const candidate = `${prefix}${body}${block}${moreLine}${tail}`;
+    if (Array.from(candidate).length > RESTART_HANDOFF_PROMPT_MAX) break;
+    body += block;
+    included += 1;
+  }
+  const remaining = total - included;
+  const moreLine = remaining > 0 ? `\n…(+${remaining} more，见 interrupted.json)` : "";
+  const prompt = `${prefix}${body}${moreLine}${tail}`;
+  const chars = Array.from(prompt);
+  return chars.length > RESTART_HANDOFF_PROMPT_MAX ? chars.slice(0, RESTART_HANDOFF_PROMPT_MAX).join("") : prompt;
+}
 
 function withTimeout(promise, ms) {
   let timer = null;
@@ -605,7 +685,14 @@ export async function applyResume({
       continue;
     }
     try {
-      const message = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : RESTART_RESUME_PROMPT;
+      const custom = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : null;
+      const handoff = item.subagentHandoff && Array.isArray(item.subagentHandoff.items)
+        ? item.subagentHandoff
+        : Array.isArray(item.interruptedSubagents)
+          ? { items: item.interruptedSubagents, total: item.interruptedSubagents.length, truncated: false }
+          : null;
+      // 自定义 prompt 逐字不动（Q2 裁定：不追加清单）；默认文案走 buildContinuePrompt。
+      const message = custom ?? buildContinuePrompt({ base: RESTART_RESUME_PROMPT, handoff });
       await withTimeout(
         Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),
         continueTimeoutMs,
@@ -886,6 +973,12 @@ export class AdminControl {
       resumeSelected: row?.resumeSelected !== false,
       prompt: typeof row?.prompt === "string" && row.prompt.trim() ? row.prompt.trim() : null,
       reason: row?.reason ?? null,
+      // 只增透传（P4 客户端可见的前置，不新开端点）：采集到的子代理清单与状态机。
+      interruptedSubagents: Array.isArray(row?.interruptedSubagents) ? row.interruptedSubagents : [],
+      interruptedSubagentsTotal: Number.isInteger(row?.interruptedSubagentsTotal) ? row.interruptedSubagentsTotal : 0,
+      interruptedSubagentsTruncated: row?.interruptedSubagentsTruncated === true,
+      interruptedSubagentsCapHit: row?.interruptedSubagentsCapHit === true,
+      subagentHandoff: row?.subagentHandoff && typeof row.subagentHandoff === "object" ? row.subagentHandoff : null,
     }));
   }
 
@@ -962,14 +1055,39 @@ export class AdminControl {
     const fresh = restartIntentFresh(intent, { now: this.now() });
     const selection = fresh && Array.isArray(intent.resumeSessions) ? new Set(intent.resumeSessions) : null;
     const prompts = fresh && intent.resumePrompts && typeof intent.resumePrompts === "object" ? intent.resumePrompts : {};
-    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({
-      ...row,
-      // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
-      resumeSelected: selection ? selection.has(row.sessionId) : true,
-      ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
-      resumed: false,
-      reason: null,
-    }));
+    const budgetStartedAt = Date.now();
+    let budgetHit = false;
+    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => {
+      let handoff = { items: [], total: 0, truncated: false, capHit: false };
+      try {
+        if (Date.now() - budgetStartedAt >= CAPTURE_IO_BUDGET_MS) {
+          budgetHit = true;
+          handoff = { ...handoff, capHit: true };
+        } else {
+          const captured = captureSubagentHandoff(row.sessionFile, { root: subagentRunsRoot() });
+          if (captured && typeof captured === "object") handoff = captured;
+          if (handoff.capHit === true) budgetHit = true;
+        }
+      } catch {
+        // 采集失败绝不抛（与 captureInterrupted 既有「写失败只返回 false」同一精神）。
+        handoff = { items: [], total: 0, truncated: false, capHit: false };
+      }
+      return {
+        ...row,
+        // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
+        resumeSelected: selection ? selection.has(row.sessionId) : true,
+        ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
+        // 只增：杀前子代理清单（采集期不写 resumable，复核期才算）。
+        interruptedSubagents: Array.isArray(handoff.items) ? handoff.items : [],
+        interruptedSubagentsTotal: Number.isInteger(handoff.total) ? handoff.total : 0,
+        interruptedSubagentsTruncated: handoff.truncated === true,
+        interruptedSubagentsCapHit: handoff.capHit === true || budgetHit,
+        interruptedSubagentsCapturedAt: at,
+        subagentHandoff: { phase: "captured" },
+        resumed: false,
+        reason: null,
+      };
+    });
     const payload = { at, reason, intent: fresh ? "restart" : "stop", sessions };
     if (fresh && typeof intent.resume === "boolean") payload.resume = intent.resume;
     if (fresh && Array.isArray(intent.resumeSessions)) payload.resumeSessions = intent.resumeSessions;
@@ -1130,25 +1248,62 @@ export class AdminControl {
     if (isRestart || intent) clearRestartIntent(this.configDir);
     const plan = planResume({ interrupted: rows, enabled, configDir: this.configDir });
     const alreadyNotified = new Set(rows.filter((row) => row?.continueNotified === true && row?.sessionId).map((row) => row.sessionId));
+    // 重启后二次判活：只对有采集清单的候选行做（按 runId 直读 status.json，不过滤终态）。
+    const verifiedById = new Map();
+    let candidates = plan.candidates;
+    if (plan.enabled) {
+      candidates = plan.candidates.map((candidate) => {
+        const captured = Array.isArray(candidate.interruptedSubagents) ? candidate.interruptedSubagents : [];
+        if (!captured.length) return candidate;
+        try {
+          const rechecked = recheckSubagentHandoff(captured, { root: subagentRunsRoot() });
+          const handoff = {
+            phase: "verified",
+            capturedAt: typeof candidate.interruptedSubagentsCapturedAt === "string" ? candidate.interruptedSubagentsCapturedAt : null,
+            items: rechecked.items,
+            total: rechecked.total,
+            truncated: rechecked.truncated,
+          };
+          verifiedById.set(candidate.id, handoff);
+          return { ...candidate, subagentHandoff: handoff };
+        } catch {
+          return candidate;
+        }
+      });
+    }
     const applied = plan.enabled
-      ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log, alreadyNotified })
+      ? await applyResume({ candidates, registry: this.registry, log: this.log, alreadyNotified })
       : { resumed: [], skipped: [], continued: [], continueSkipped: [] };
     const skipped = [...plan.skipped, ...applied.skipped];
     if (rows.length) {
       const reasonById = new Map(skipped.map((row) => [row.sessionId, row.reason]));
       const resumedIds = new Set(applied.resumed);
       const continuedIds = new Set(applied.continued);
+      const appliedSkipIds = new Set(applied.skipped.map((row) => row.sessionId));
+      const continueFailReasons = new Map(applied.continueSkipped.map((row) => [row.sessionId, row.reason]));
       this.write(STATE_FILES.interrupted, {
         at: snapshot?.at ?? startedAt,
         reason: snapshot?.reason ?? "restart",
         intent: snapshot?.intent ?? (matched ? "restart" : "stop"),
         resume: enabled,
-        sessions: rows.map((row) => ({
-          ...row,
-          resumed: resumedIds.has(row.sessionId),
-          continueNotified: continuedIds.has(row.sessionId) || row?.continueNotified === true,
-          reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
-        })),
+        sessions: rows.map((row) => {
+          const updated = {
+            ...row,
+            resumed: resumedIds.has(row.sessionId),
+            continueNotified: continuedIds.has(row.sessionId) || row?.continueNotified === true,
+            reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
+          };
+          if (row?.subagentHandoff && typeof row.subagentHandoff === "object") {
+            // 最小状态机：captured → verified → delivered / failed。
+            let phase = typeof row.subagentHandoff.phase === "string" ? row.subagentHandoff.phase : "captured";
+            const skipReasonForContinue = continueFailReasons.get(row.sessionId);
+            if (continuedIds.has(row.sessionId) || row?.continueNotified === true) phase = "delivered";
+            else if (["prompt_failed", "prompt_timeout", "no_command"].includes(skipReasonForContinue) || appliedSkipIds.has(row.sessionId)) phase = "failed";
+            else if (verifiedById.has(row.sessionId)) phase = "verified";
+            updated.subagentHandoff = { ...row.subagentHandoff, phase };
+          }
+          return updated;
+        }),
       });
     }
     if (matched) {

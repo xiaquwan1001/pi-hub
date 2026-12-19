@@ -15,6 +15,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-admin-"));
 process.env.PI_HUB_CONFIG_DIR = tmp;
+// 隔离：子代理 run 根指到本测试 tmp 夹具（绝不读本机真实 run 目录）。
+process.env.PI_SUBAGENT_RUNS_DIR = path.join(tmp, "subagent-runs");
 delete process.env.PI_HUB_NO_AUTH;
 delete process.env.PI_HUB_ALLOW_SELF_UPDATE;
 delete process.env.PI_HUB_RESTART_ID;
@@ -898,7 +900,7 @@ async function resumeContinueNegativeControl() {
     const target = path.join(dir, "src", "admin.mjs");
     const source = fs.readFileSync(target, "utf8");
     const anchor =
-      '      const message = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : RESTART_RESUME_PROMPT;\n      await withTimeout(\n        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
+      '      const message = custom ?? buildContinuePrompt({ base: RESTART_RESUME_PROMPT, handoff });\n      await withTimeout(\n        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
     if (source.split(anchor).length !== 2) throw new Error("阴控锚点不唯一/不存在（admin.mjs 的 continue prompt 调用被改了）");
     fs.writeFileSync(target, source.replace(anchor, '      throw new Error("negative-control: prompt call removed");'));
     const mutant = await import(pathToFileURL(target).href);

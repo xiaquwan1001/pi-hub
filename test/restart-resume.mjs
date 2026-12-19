@@ -7,6 +7,8 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-restart-resume-"));
 process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
+// 隔离：子代理 run 根指到本测试 tmp 夹具（绝不读本机真实 run 目录）。
+process.env.PI_SUBAGENT_RUNS_DIR = path.join(tmp, "subagent-runs");
 process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
 delete process.env.PI_HUB_RESUME_AFTER_RESTART;
 delete process.env.PI_HUB_RESTART_ID;
