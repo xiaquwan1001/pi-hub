@@ -643,25 +643,9 @@ const PENDING_CLIENT_EVENTS = new Map();
 // 2026-12-17 dispatch-r13：`GET /v1/events` 的合并窗口例外已删（W-LIVE/A-LIVE 两端均已实测消费）。
 // 机制保留给下一次跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 // 2026-12-19 queue-reorder-r1：Stage 0 只给 `queue` 事件扩字段（无新端点）；Stage 1 落契约 + 服务端，
-// web/android 消费分属 Stage 2/3。Stage 2 已消费 web（queue/move + 409 无 data 回退 GET queue）⇒ 删 web；
-// Stage 3 消费 android 后删整条。
+// web/android 消费分属 Stage 2/3。Stage 2 已消费 web（queue/move + 409 无 data 回退 GET queue）；
+// Stage 3 已消费 android（Api.queueMove / Api.queueGet）⇒ 两条例外整条删除（表回到空）。
 const PENDING_CLIENT_ENDPOINTS = new Map([
-  [
-    "POST /v1/sessions/*/queue/move",
-    {
-      pending: ["android"],
-      why: "queue-reorder-r1 Stage 1 落地；web 已在 Stage 2 消费，android 消费由 Stage 3 接入",
-      owner: "queue-reorder-r1 Stage 3（android）",
-    },
-  ],
-  [
-    "GET /v1/sessions/*/queue",
-    {
-      pending: ["android"],
-      why: "queue-reorder-r1 Stage 1 落地；web 已在 Stage 2 消费（409 无 data 回退），android 消费由 Stage 3 接入",
-      owner: "queue-reorder-r1 Stage 3（android）",
-    },
-  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
@@ -1054,8 +1038,8 @@ function selftest() {
     // --- dispatch-r13 U4/S-LIVE+W-LIVE/A-LIVE：PENDING_CLIENT_ENDPOINTS 的合成例外 + 过期棘轮 ---
     // 真实例外已删（两端都已消费 GET /v1/events）：像 PLANNED_CLIENT_PATHS 那样用合成条目证明窄口仍有牙。
     const pendingEpSrc = fs.readFileSync(scriptCopy, "utf8");
-    // queue-reorder-r1 Stage 1 起表里有真实合并窗口条目（queue/move、GET queue）：合成样本**追加**在该表里
-    // （不能整表替換，否则真实条目被抹掉会让合成用例的基线误红）。
+    // queue-reorder-r1 Stage 3 收口后表里已无真实条目（queue/move + GET queue 两端均已消费）；
+    // 合成样本**追加**在该表里（保持 `new Map([` 锚点，下一窗口如有真实条目也不能整表替换）。
     const pendingAnchor = "const PENDING_CLIENT_ENDPOINTS = new Map([";
     const withSyntheticPending = pendingEpSrc.replace(
       pendingAnchor,
