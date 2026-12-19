@@ -4549,6 +4549,9 @@ const SCENARIO_QR_REORDER = `(async () => {
         if (url.endsWith("/queue")) {
           return Object.assign({ known: true }, frame(13, [S("q9", "Z")], []));
         }
+        if (url.endsWith("/queue/clear")) {
+          return { steering: [], followUp: [] };
+        }
         throw new Error("unexpected " + url);
       },
       toast: (msg) => toasts.push(msg),
@@ -4660,6 +4663,19 @@ const SCENARIO_QR_REORDER = `(async () => {
     const getCall = calls.find((c) => c.url.endsWith("/queue"));
     const rowsAfterGet = rowsOf();
 
+    // ---- 7) dequeueAll 作废 in-flight token：清空后迟到的 move 回包不得把旧队列应用回来 ----
+    app.handleEvent(Object.assign({ type: "queue" }, frame(14, initSteering, initFollow)));
+    let resolveLateMove = null;
+    defer = { promise: new Promise((resolve) => { resolveLateMove = resolve; }), reply: frame(15, initSteering, initFollow) };
+    btnOf("q2", ".queue-move-up").click();
+    await wait(20);
+    await stateMod.dequeueAll();
+    const rowsAfterDequeue = rowsOf();
+    const lateMoveBody = moveCalls()[moveCalls().length - 1] ? moveCalls()[moveCalls().length - 1].body : null;
+    resolveLateMove();
+    await wait(60);
+    const rowsAfterLateMove = rowsOf();
+
     // 还原现场
     stateMod.state.sessionId = prevSession;
     localStorage.removeItem("pihub.queueReorderWarned");
@@ -4677,6 +4693,7 @@ const SCENARIO_QR_REORDER = `(async () => {
       toggleWarnShown, toggleOptimistic, toggleOptimisticHeads, toggleFinal, toggleFinalHeads, toggleBody, attachAfterToggle,
       before500, after500, toast500, call500, warnAfterSuppressed,
       getUrl: getCall ? getCall.url : null, rowsAfterGet,
+      rowsAfterDequeue, lateMoveBody, rowsAfterLateMove,
       callCount: calls.length,
     };
   } catch (e) { return { __qr: "reorder", thrown: String((e && e.stack) || e) }; }
@@ -4759,6 +4776,13 @@ function qrRenderChecks(obs) {
     typeof q?.getUrl === "string" && q.getUrl === "/v1/sessions/sess-qr/queue"
       && Array.isArray(q?.rowsAfterGet) && q.rowsAfterGet.join("|") === "steering:0:q9:Z",
     err(q) || JSON.stringify({ getUrl: q?.getUrl, rows: q?.rowsAfterGet }),
+  );
+  add(
+    "QR dequeueAll 作废 in-flight token：清空后迟到的 move 回包不改回队列（不闪回）",
+    Array.isArray(q?.rowsAfterDequeue) && q.rowsAfterDequeue.length === 0
+      && Array.isArray(q?.rowsAfterLateMove) && q.rowsAfterLateMove.length === 0
+      && q?.lateMoveBody?.id === "q2" && q?.lateMoveBody?.expectedVersion === 14,
+    err(q) || JSON.stringify({ deq: q?.rowsAfterDequeue, late: q?.rowsAfterLateMove, body: q?.lateMoveBody }),
   );
   return results;
 }
@@ -5636,6 +5660,16 @@ const QR_TOGGLE_APPEND_ROOT = SELFTEST
     "切 kind 回退成追加到目标组末尾",
   )
   : null;
+const QR_NO_DEQUEUE_TOKEN_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "state.js",
+    (src) => src.replace(
+      "    clearQueue();\n    renderQueueBar();",
+      "    state.queue = { steering: [], followUp: [] };\n    renderQueueBar();",
+    ),
+    "dequeueAll 不作废 in-flight token",
+  )
+  : null;
 
 // 阴性控制（web-mark-all-read-r1 B-9）：① markAllRead 改回只用 now（忽略 updatedAt / 丢旧条目）⇒ 场景 ALL-READ 必红；
 // ② 删按钮 + 删绑定（页面不炸但按钮不存在、点击无效）⇒ 场景 ALL-READ 必红。
@@ -6382,6 +6416,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: QR_NO_LEGACY_ROOT, label: "无 items 旧帧也显示新控件（降级失效）", hit: "旧形状帧" },
     { root: QR_NO_WARN_ROOT, label: "去掉丢失面警告闸门", hit: "警告闸门" },
     { root: QR_TOGGLE_APPEND_ROOT, label: "切 kind 回退成追加到目标组末尾", hit: "切 kind" },
+    { root: QR_NO_DEQUEUE_TOKEN_ROOT, label: "dequeueAll 不作废 in-flight token", hit: "dequeueAll 作废 in-flight token" },
   ];
   for (const c of qrControls) {
     let run = { obs: null, error: "" };

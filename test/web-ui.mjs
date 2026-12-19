@@ -4372,7 +4372,7 @@ function w4Checks(src) {
     (removeBody.includes("/v1/sessions/${state.sessionId}/queue/remove")
       || removeBody.includes('endpointPath("session-queue-remove", { id: state.sessionId })')) &&
       removeBody.includes("body: { kind, index }") &&
-      removeBody.includes("state.queue = normalizeQueueFrame(data)") &&
+      removeBody.includes("state.queue = merged.stale ? prev : merged.queue;") &&
       renderBody.includes('remove.addEventListener("click", () => removeQueuedItem(row.kind, row.index))'),
   );
   check(
@@ -6243,6 +6243,9 @@ function queueReorderUiChecks(src) {
   const applyBody = w4Between(stateSrc, "export function applyQueueFrame(ev)", "\n}\n");
   const renderBody = w4Between(stateSrc, "export function renderQueueBar()", "\n}\n");
   const clearBody = w4Between(stateSrc, "export function clearQueue()", "\n}\n");
+  const removeBody = w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n");
+  const editBody = w4Between(stateSrc, "export async function editQueuedItem", "\n}\n");
+  const dequeueBody = w4Between(stateSrc, "export async function dequeueAll()", "\n}\n");
   check(
     "QR 模型层纯函数齐全（queueItemsOf/movePlan/toggleKindPlan/toggleKindTarget/sourceBadgeOf/applyQueueSnapshot/dragPlan/reconcileQueuedAttachments）",
     ["queueItemsOf", "movePlan", "toggleKindPlan", "toggleKindTarget", "sourceBadgeOf", "applyQueueSnapshot", "reconcileQueuedAttachments", "dragPlan", "queueMoveRequestBody"]
@@ -6279,6 +6282,28 @@ function queueReorderUiChecks(src) {
       && stateSrc.includes("let queueMoveInFlight = false;")
       && clearBody.includes("queueOpToken += 1;")
       && clearBody.includes("queueMoveInFlight = false;"),
+  );
+  check(
+    "QR 单飞覆盖队列操作：dequeueAll 改用 clearQueue 作废 in-flight token；×/✎/#btn-queue-edit 在 in-flight 时禁用",
+    dequeueBody.includes("clearQueue();")
+      && !dequeueBody.includes("state.queue = { steering: [], followUp: [] };")
+      && renderBody.includes("edit.disabled = remove.disabled = queueMoveInFlight;")
+      && renderBody.includes("edit.disabled = queueMoveInFlight;"),
+  );
+  check(
+    "QR remove/edit 在 stale 帧分支保留 prev（不回退旧形状帧/不抹 items）",
+    removeBody.includes("state.queue = merged.stale ? prev : merged.queue;")
+      && editBody.includes("state.queue = merged.stale ? prev : merged.queue;")
+      && !removeBody.includes("state.queue = normalizeQueueFrame(data);")
+      && !editBody.includes("normalizeQueueFrame(data)"),
+  );
+  check(
+    "QR 新交互入口走 addEventListener('click')（计入 A12 棘轮，不用 onclick 绕过）",
+    renderBody.includes('tag.addEventListener("click", () => toggleQueuedItemKind(row.id));')
+      && renderBody.includes('b.addEventListener("click", () => moveQueuedItem(row.id, row.kind, row.index + delta));')
+      && stateSrc.includes('wrap.querySelector(".queue-warn-ok").addEventListener("click", () => done(true));')
+      && stateSrc.includes('wrap.querySelector(".queue-warn-cancel").addEventListener("click", () => done(false));')
+      && !/\.onclick\s*=/.test(stateSrc),
   );
   check(
     "QR 无 items 隐藏新控件（旧服务端帧不展示 ↑↓/kind 切换也不弹警告）",
@@ -6382,6 +6407,33 @@ if (process.argv.includes("--selftest")) {
         "dropQueuedAttachments(state.sessionId, removedQueueTexts(prev, ev));\n  const snapshot = applyQueueSnapshot(prev, ev, {",
       ),
     },
+    {
+      field: "state",
+      label: "dequeueAll 不作废 in-flight token（直接清空）",
+      needle: "单飞覆盖队列操作",
+      mutate: (text) => text.replace(
+        "    clearQueue();\n    renderQueueBar();",
+        "    state.queue = { steering: [], followUp: [] };\n    renderQueueBar();",
+      ),
+    },
+    {
+      field: "state",
+      label: "remove/edit stale 分支回退旧形状帧",
+      needle: "remove/edit 在 stale 帧分支保留 prev",
+      mutate: (text) => text.replace(
+        "state.queue = merged.stale ? prev : merged.queue;",
+        "state.queue = merged.stale ? normalizeQueueFrame(data) : merged.queue;",
+      ),
+    },
+    {
+      field: "state",
+      label: "新交互入口退回 onclick",
+      needle: "新交互入口走 addEventListener",
+      mutate: (text) => text.replace(
+        'tag.addEventListener("click", () => toggleQueuedItemKind(row.id));',
+        "tag.onclick = () => toggleQueuedItemKind(row.id);",
+      ),
+    },
   ];
   for (const control of controls) {
     const mutated = control.mutate(QR_BASE[control.field]);
@@ -6403,7 +6455,7 @@ if (process.argv.includes("--selftest")) {
 // ---------- B-9（web-mark-all-read-r1）：抽屉「一键已读」按钮 + 纯函数接线 + i18n + 意图标记 ----------
 // 判据：按钮在工具栏行（排序与刷新之间）、样式同规格 30×30、点击走 sessions.js#markAllRead →
 // model-status.js#allReadAt（两端同口径，纯函数在模型层）、成功 toast 用 drawer.markAllRead.done、
-// 源码带 /* intent:B-9 */ 标记（与 INTENT-B B-9 双向）。
+// 不写 intent:B-9 标记（A 级冻结门只认 I-<n>；双向登记以 INTENT-B B-9 + 落点行号为准）。
 function b9Checks(src) {
   const results = [];
   const sink = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });

@@ -3209,6 +3209,16 @@ function queueReorderModelChecks(mod, sink) {
       && dupBound[1].id === "d2" && dupBound[1].images[0].data === "BBB",
     JSON.stringify(dupBound.map((r) => [r.id, r.images?.[0]?.data])),
   );
+  const idFirst = mod.reconcileQueuedAttachments(
+    [{ id: "d2", text: "同文", images: [imgB], docs: [] }, { id: "d1", text: "同文", images: [imgA], docs: [] }],
+    dupRows,
+  );
+  report(
+    "QR 附件对账：同文本时按 id 优先（不被文本 FIFO 抢位）",
+    idFirst.length === 2 && idFirst[0].id === "d1" && idFirst[0].images[0].data === "AAA"
+      && idFirst[1].id === "d2" && idFirst[1].images[0].data === "BBB",
+    JSON.stringify(idFirst.map((r) => [r.id, r.images?.[0]?.data])),
+  );
   const rebound = mod.reconcileQueuedAttachments(
     [{ id: "old-id", text: "A", images: [imgA], docs: [] }],
     [{ id: "new-id", kind: "steering", index: 0, text: "A", legacy: false }],
@@ -3217,6 +3227,27 @@ function queueReorderModelChecks(mod, sink) {
     "QR 附件对账：id 重建（重启后）按文本回绑新 id 不丢附件",
     rebound.length === 1 && rebound[0].id === "new-id" && rebound[0].images[0].data === "AAA",
     JSON.stringify(rebound),
+  );
+  const idReused = mod.reconcileQueuedAttachments(
+    [{ id: "q1", text: "A", images: [imgA], docs: [] }],
+    [
+      { id: "q1", kind: "steering", index: 0, text: "B", legacy: false },
+      { id: "q2", kind: "steering", index: 1, text: "A", legacy: false },
+    ],
+  );
+  report(
+    "QR 附件对账：id 复用但文本不符时不认领（落回文本 FIFO，附件不串台）",
+    idReused.length === 1 && idReused[0].id === "q2" && idReused[0].images[0].data === "AAA",
+    JSON.stringify(idReused.map((r) => [r.id, r.images?.[0]?.data])),
+  );
+  const idReusedGone = mod.reconcileQueuedAttachments(
+    [{ id: "q1", text: "A", images: [imgA], docs: [] }],
+    [{ id: "q1", kind: "steering", index: 0, text: "B", legacy: false }],
+  );
+  report(
+    "QR 附件对账：id 复用且无同文本行时丢弃登记（不绑到别项）",
+    idReusedGone.length === 0,
+    JSON.stringify(idReusedGone),
   );
   // ---- applyQueueSnapshot：version 合并 + 附件重排 ----
   const base = mod.applyQueueSnapshot(null, frame).queue;
@@ -3331,7 +3362,13 @@ if (SELFTEST) {
       label: "附件对账忽略 id（无法按 id 重排）",
       find: "const row = byId.get(record.id);",
       replace: "const row = null;",
-      hit: "附件按 id 重排",
+      hit: "按 id 优先",
+    },
+    {
+      label: "附件对账 id 命中不校验文本（id 复用串台）",
+      find: 'if (row && !taken.has(row) && String(row?.text ?? "") === String(record?.text ?? "")) {',
+      replace: "if (row && !taken.has(row)) {",
+      hit: "id 复用但文本不符",
     },
     {
       label: "旧帧无 items 不降级（legacy 标记丢失）",
