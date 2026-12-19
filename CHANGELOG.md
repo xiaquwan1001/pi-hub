@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.67.2 — 2026-12-19（web 消费升级 0.66.0 + workspace-groups-r1 判据/门）
+
+> 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.66.0`；矩阵行 `| 1 | 0.67.2 | 0.66.0 | 0.56.0 |`；协议不变不重发。
+
+- **web 消费升级**：pin `pi-hub-web` 0.65.0 → **0.66.0**（工作区自定义分组 X19 / 固定标记 / 会话列表菜单精简 / 上翻滚动不回拉），`package-lock.json`、README、`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 矩阵同步。
+- **workspace-groups-r1 判据**：新增 `test/web-workspace-groups.mjs`（纯函数 + 接线 + 3 条坏实现 `--selftest` 阴控），接入 `scripts/gate.sh --fast`；`test/web-render.mjs` 新增场景 WG（真 DOM：建组→切 tab→组内 `pinnedFirst`→未分组→搜索跨组→删组回落）；`test/web-ui.mjs` 模型层清单补齐 `workspace-groups.js`（模型层 19→20 文件，DOM-free 门同步）。
+- **A12 入口基线复审更新**：android 234→247、web 232→234（X19 新增分组切换条/移动/管理弹层入口），同步 `.pi/plans/platform-intent-r1/A12-BASELINE.md` §6；B 表落点行号随源码位移更新。
+- **门（实跑）**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`check-behavior-intents` PASS（ACCOUNT=0）；`check-web-model-layer` 20/20；web-render（含场景 WG）PASS。
+
 ## v0.67.1 — 2026-12-18（configDir 解析单一真源：trim / env.HOME，对齐 pi-hub-client#hubConfigDir）
 
 > 依赖 pin 不变：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.65.0`；矩阵行 `| 1 | 0.67.1 | 0.65.0 | 0.55.0 |`；协议不变不重发。
