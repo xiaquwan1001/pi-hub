@@ -14,7 +14,7 @@
 | `pi-session-integrity` | `0.10.1` | 0.10.1 | `pi-session-integrity/core` | owner 指针协议：状态目录名、key 算法、TTL（45 s）、字段表、`/proc` 判活、临界区锁 |
 | `pi-auto-unattended` | `6.1.1` | 6.1.1 | `pi-auto-unattended/contract` | 判活视图 `describeSession`/`sessionParked`、auto 状态件形状（`session-<pid>.json` / `timers` / `bg`） |
 | `pi-hub-protocol` | `^1.11.0` | 1.11.0 | 契约包（端点/错误码/事件/生成物） | 协议契约 |
-| `pi-hub-web` | `0.66.0` | 0.66.0 | 网页 `dist/` 资产 | 网页 SPA |
+| `pi-hub-web` | `0.66.1` | 0.66.1 | 网页 `dist/` 资产 | 网页 SPA |
 
 `pi-plugin-kit` 不是 hub 的直接依赖：`pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` 各自精确 pin `pi-plugin-kit 0.6.1`（装到顶层 `node_modules/pi-plugin-kit@0.6.1`），
 `pi-auto-unattended 6.1.1` 与 `pi-session-registry 0.1.0` 精确 pin `0.6.3`（嵌套装到 `node_modules/pi-auto-unattended/node_modules/pi-plugin-kit@0.6.3` 与 `node_modules/pi-session-registry/node_modules/pi-plugin-kit@0.6.3`）；hub 不直接 import kit。

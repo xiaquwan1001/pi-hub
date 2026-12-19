@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.67.3 — 2026-12-19（web 消费升级 0.66.1 + web-group-ux-r1 判据）
+
+> 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.66.1`；矩阵行 `| 1 | 0.67.3 | 0.66.1 | 0.56.1 |`；协议不变不重发。
+
+- **web 消费升级**：pin `pi-hub-web` 0.66.0 → **0.66.1**（分组切换条无未分组/新建分组按钮/新建表单去模型/选文件夹不弹自身候选），`package-lock.json`、README、`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 矩阵同步。
+- **web-group-ux-r1 判据**：`test/web-workspace-groups.mjs` 纯函数/接线更新（无未分组 tab、新建表单 createOnly、旧未分组值回落全部）；`test/web-render.mjs` 场景 WG 更新（无未分组 chip / 新建分组 / 再次点当前自定义组开管理）；`test/web-cwd-picker.mjs` 新增选文件夹后不冒同值气泡断言；`test/web-new-session.mjs`/`web-ui.mjs` 断言新建表单无重复模型选择；`INTERACTION-SPEC` X19 更新 + 新增 X20（意图真源 `.pi/plans/web-group-ux-r1/INTENT.md`）。
+- **门（实跑）**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`check-compat` PASS=10；`check-behavior-intents` FAIL=0 ACCOUNT=0（A12 棘轮 247/234 不变）；`check-i18n --web/--android --strict-zero` PASS；跨平台 spec gate `--lane spec`/`--selftest` PASS。
+
 ## v0.67.2 — 2026-12-19（web 消费升级 0.66.0 + workspace-groups-r1 判据/门）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.66.0`；矩阵行 `| 1 | 0.67.2 | 0.66.0 | 0.56.0 |`；协议不变不重发。
