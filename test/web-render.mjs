@@ -5432,6 +5432,245 @@ function foldChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 验收测试单元注册表（acceptance-test-units-r1 阶段 1）
+// 单元 id 一律用 `/` 分隔（`web-render/scenario-*` / `web-render/control/*`）。本表只登记选择器与元数据，
+// 断言谓词原样留在上方 `*Checks` 与下方 selftest 分支；阶段 1 不拆文件、不改判据。
+const UNIT_FILE = "test/web-render.mjs";
+
+/** 阴控 root 注册表：group = 变异组单元 id；每项 = 一个 `*ROOT` 坏 web root（也是可单独 `--only` 的 root 单元）。 */
+const CONTROL_ROOT_SPECS = [
+  { group: "web-render/control/grouping", cover: ["web-render/scenario-A"], const: "GROUPING_BUG_ROOT", id: "web-render/control/grouping/grouping-bug" },
+  { group: "web-render/control/panels", cover: ["web-render/boot-smoke"], const: "PANELS_BUG_ROOT", id: "web-render/control/panels/panels-bug" },
+  { group: "web-render/control/jump-fixed", cover: ["web-render/scenario-C"], const: "JUMP_FIXED_BUG_ROOT", id: "web-render/control/jump-fixed/jump-fixed-bug" },
+  { group: "web-render/control/e", cover: ["web-render/scenario-E"], const: "PER_MESSAGE_BUG_ROOT", id: "web-render/control/e/per-message-bug" },
+  { group: "web-render/control/e", cover: ["web-render/scenario-E"], const: "FIRSTBLOCK_KEY_BUG_ROOT", id: "web-render/control/e/firstblock-key-bug" },
+  { group: "web-render/control/e", cover: ["web-render/scenario-E"], const: "NO_FLUSH_BUG_ROOT", id: "web-render/control/e/no-flush-bug" },
+  { group: "web-render/control/e", cover: ["web-render/scenario-E"], const: "SINGLE_MSG_N_BUG_ROOT", id: "web-render/control/e/single-msg-n-bug" },
+  { group: "web-render/control/e", cover: ["web-render/scenario-E"], const: "PER_MSG_META_BUG_ROOT", id: "web-render/control/e/per-msg-meta-bug" },
+  { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_NO_STRIP_ROOT", id: "web-render/control/f/attach-no-strip" },
+  { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_NO_IMG_ROOT", id: "web-render/control/f/attach-no-img" },
+  { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_EMPTY_PANEL_ROOT", id: "web-render/control/f/attach-empty-panel" },
+  { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_CARDS_BELOW_ROOT", id: "web-render/control/f/attach-cards-below" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "SESSION_ACTIONS_ROW_BUG_ROOT", id: "web-render/control/g/session-actions-row-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "OLDEST_OWN_ROW_BUG_ROOT", id: "web-render/control/g/oldest-own-row-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "JUMP_ROW_FIXED_BUG_ROOT", id: "web-render/control/g/jump-row-fixed-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "INFLOW_ROWS_BUG_ROOT", id: "web-render/control/g/inflow-rows-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "PTR_EVENTS_BUG_ROOT", id: "web-render/control/g/ptr-events-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "NO_PADDING_BUG_ROOT", id: "web-render/control/g/no-padding-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "NO_TOP_PADDING_BUG_ROOT", id: "web-render/control/g/no-top-padding-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "ALWAYS_VISIBLE_BUG_ROOT", id: "web-render/control/g/always-visible-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "COMPOSER_WIDE_BUG_ROOT", id: "web-render/control/g/composer-wide-bug" },
+  { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_NO_HIDE_ROOT", id: "web-render/control/css-geom/css-no-hide" },
+  { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SELECT_MIN_ROOT", id: "web-render/control/css-geom/css-select-min" },
+  { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SIDEBAR_WIDE_ROOT", id: "web-render/control/css-geom/css-sidebar-wide" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "NO_RESTORE_ROOT", id: "web-render/control/h/no-restore" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "NO_COMPENSATION_ROOT", id: "web-render/control/h/no-compensation" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "NO_MUTEX_ROOT", id: "web-render/control/h/no-mutex" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "NO_FOLLOW_GATE_ROOT", id: "web-render/control/h/no-follow-gate" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "TOOLCARD_SNAPS_ROOT", id: "web-render/control/h/toolcard-snaps" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "LEGACY_FOLLOW_GATE_ROOT", id: "web-render/control/h/legacy-follow-gate" },
+  { group: "web-render/control/h", cover: ["web-render/scenario-H", "web-render/scenario-H-LIVE"], const: "U3_NO_REBASE_ROOT", id: "web-render/control/h/u3-no-rebase" },
+  { group: "web-render/control/i", cover: ["web-render/scenario-I"], const: "I_RECALL_NULL_ROOT", id: "web-render/control/i/recall-null" },
+  { group: "web-render/control/i", cover: ["web-render/scenario-I"], const: "I_NO_REMEMBER_ROOT", id: "web-render/control/i/no-remember" },
+  { group: "web-render/control/i", cover: ["web-render/scenario-I"], const: "I_AUTO_FIRST_ROOT", id: "web-render/control/i/auto-first" },
+  { group: "web-render/control/n", cover: ["web-render/scenario-N"], const: "N_OLD_AUTO_ROOT", id: "web-render/control/n/old-auto" },
+  { group: "web-render/control/n", cover: ["web-render/scenario-N"], const: "N_NO_TOUCHED_PRIORITY_ROOT", id: "web-render/control/n/no-touched-priority" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "T_NO_KEY_ROOT", id: "web-render/control/tq/t-no-key" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "T_NO_REPLAY_ROOT", id: "web-render/control/tq/t-no-replay" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "Q_NO_RESTORE_ROOT", id: "web-render/control/tq/q-no-restore" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "Q_NO_STRIP_ROOT", id: "web-render/control/tq/q-no-strip" },
+  { group: "web-render/control/slash", cover: ["web-render/scenario-SLASH"], const: "SLASH_ROUTE_BUG_ROOT", id: "web-render/control/slash/route-bug" },
+  { group: "web-render/control/slash", cover: ["web-render/scenario-SLASH"], const: "SLASH_NO_SUB_BUG_ROOT", id: "web-render/control/slash/no-sub-bug" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "U6_NO_FLOOR_ROOT", id: "web-render/control/u3u6/u6-no-floor" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "U3_OLD_LAYOUT_ROOT", id: "web-render/control/u3u6/u3-old-layout" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "W2_COMPOSER_COL_ROOT", id: "web-render/control/u3u6/w2-composer-col" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "W2_GUTTER_BUG_ROOT", id: "web-render/control/u3u6/w2-gutter-bug" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "W2_GROUP_COLOR_BUG_ROOT", id: "web-render/control/u3u6/w2-group-color-bug" },
+  { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "PIN_NO_MARK_ROOT", id: "web-render/control/u3u6/pin-no-mark" },
+  { group: "web-render/control/r13", cover: ["web-render/scenario-R13"], const: "R13_OLD_U1_ROOT", id: "web-render/control/r13/old-u1" },
+  { group: "web-render/control/r13", cover: ["web-render/scenario-R13"], const: "R13_MULTI_OLD_ROOT", id: "web-render/control/r13/multi-old" },
+  { group: "web-render/control/r13-att", cover: ["web-render/scenario-R13-ATT"], const: "R13_ATT_OLD_ROOT", id: "web-render/control/r13-att/old-att" },
+  { group: "web-render/control/r13-global", cover: ["web-render/scenario-R13-GLOBAL"], const: "R13_GLOBAL_OLD_ROOT", id: "web-render/control/r13-global/old-global" },
+  { group: "web-render/control/locale", cover: ["web-render/scenario-LOCALE"], const: "LOCALE_EMPTY_EN_ROOT", id: "web-render/control/locale/empty-en" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_VERSION_ROOT", id: "web-render/control/qr/no-version" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_ATTACH_ID_ROOT", id: "web-render/control/qr/no-attach-id" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_LEGACY_ROOT", id: "web-render/control/qr/no-legacy" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_WARN_ROOT", id: "web-render/control/qr/no-warn" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_TOGGLE_APPEND_ROOT", id: "web-render/control/qr/toggle-append" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_DEQUEUE_TOKEN_ROOT", id: "web-render/control/qr/no-dequeue-token" },
+  { group: "web-render/control/qr", cover: ["web-render/scenario-QR"], const: "QR_NO_INVALID_REFRESH_ROOT", id: "web-render/control/qr/no-invalid-refresh" },
+  { group: "web-render/control/ops", cover: ["web-render/scenario-OPS"], const: "OPS_PANEL_BROKEN_ROOT", id: "web-render/control/ops/panel-broken" },
+  { group: "web-render/control/all-read", cover: ["web-render/scenario-ALL-READ"], const: "ALL_READ_ONLY_NOW_ROOT", id: "web-render/control/all-read/only-now" },
+  { group: "web-render/control/all-read", cover: ["web-render/scenario-ALL-READ"], const: "ALL_READ_NO_BUTTON_ROOT", id: "web-render/control/all-read/no-button" },
+];
+/** 常量名 → root 单元 id（selftest 分支里给每个 control 对象挂 `unit` 用，避免两处手抄漂移）。 */
+const CONTROL_ROOT_ID = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.const, s.id]));
+const CONTROL_ROOT_GROUP = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.id, s.group]));
+const CONTROL_GROUP_IDS = [...new Set(CONTROL_ROOT_SPECS.map((s) => s.group))];
+
+const scenarioUnit = (id, match, timeoutSec = 90) => ({
+  id,
+  kind: "scenario",
+  match,
+  covers: [id],
+  controls: [...new Set(CONTROL_ROOT_SPECS.filter((s) => s.cover.includes(id)).map((s) => s.group))],
+  tier: "browser",
+  timeoutSec,
+  select: `node test/web-render.mjs --only=${id}`,
+});
+
+/** 正常 run 的场景族单元（按现有断言名归族；`--only` 时只报命中单元的结果）。 */
+const SCENARIO_UNITS = [
+  scenarioUnit("web-render/boot-smoke", /^web 首屏/, 60),
+  scenarioUnit("web-render/scenario-A", /^场景 A：/),
+  scenarioUnit("web-render/scenario-B", /^场景 B：/),
+  scenarioUnit("web-render/scenario-C", /^场景 C：/),
+  scenarioUnit("web-render/scenario-CSS-GEOM", /^场景 CSS-GEOM/),
+  scenarioUnit("web-render/scenario-E", /^场景 E[：（]/),
+  scenarioUnit("web-render/scenario-F", /^场景 F/),
+  scenarioUnit("web-render/scenario-G", /^场景 G（/),
+  scenarioUnit("web-render/scenario-H", /^场景 H（/),
+  scenarioUnit("web-render/scenario-H-LIVE", /^场景 H-LIVE/),
+  scenarioUnit("web-render/scenario-I", /^场景 I（/),
+  scenarioUnit("web-render/scenario-J", /^场景 J（/),
+  scenarioUnit("web-render/scenario-K", /^场景 K（/),
+  scenarioUnit("web-render/scenario-L", /^场景 L（/),
+  scenarioUnit("web-render/scenario-LOCALE", /^场景 LOCALE/, 60),
+  scenarioUnit("web-render/scenario-M", /^场景 M（/),
+  scenarioUnit("web-render/scenario-N", /^场景 N（/),
+  scenarioUnit("web-render/scenario-OPS", /^场景 OPS/),
+  scenarioUnit("web-render/scenario-Q2", /^Q2 场景：/),
+  scenarioUnit("web-render/scenario-QR", /^QR /),
+  scenarioUnit("web-render/scenario-R13", /^R13 U/),
+  scenarioUnit("web-render/scenario-R13-ATT", /^R13-ATT：/),
+  scenarioUnit("web-render/scenario-R13-GLOBAL", /^R13-GLOBAL：/),
+  scenarioUnit("web-render/scenario-SC", /^场景 SC（/),
+  scenarioUnit("web-render/scenario-SLASH", /^场景 SLASH/),
+  scenarioUnit("web-render/scenario-T", /^T[12] /),
+  scenarioUnit("web-render/scenario-ALL-READ", /^场景 ALL-READ/),
+  scenarioUnit("web-render/scenario-U3", /^U[13] 布局：/),
+  scenarioUnit("web-render/scenario-U6", /^U6 /),
+  scenarioUnit("web-render/scenario-WG", /^场景 WG/),
+];
+
+/** 阴控单元：每个变异组一条（group），组内每个坏 root 也各一条（root 可单独 `--only`）。 */
+const CONTROL_UNITS = CONTROL_GROUP_IDS.flatMap((group) => {
+  const roots = CONTROL_ROOT_SPECS.filter((s) => s.group === group);
+  const covers = [...new Set(roots.flatMap((s) => s.cover))];
+  return [
+    {
+      id: group,
+      kind: "control",
+      unitType: "group",
+      roots: roots.map((s) => s.id),
+      covers,
+      controls: roots.map((s) => s.id),
+      tier: "selftest-full",
+      timeoutSec: Math.max(45, roots.length * 30),
+      select: `node test/web-render.mjs --selftest --only=${group}`,
+    },
+    ...roots.map((s) => ({
+      id: s.id,
+      kind: "control",
+      unitType: "root",
+      covers: s.cover,
+      controls: [s.id],
+      tier: "selftest-full",
+      timeoutSec: 30,
+      select: `node test/web-render.mjs --selftest --only=${s.id}`,
+    })),
+  ];
+});
+const ALL_UNITS = [...SCENARIO_UNITS, ...CONTROL_UNITS];
+
+const listEntry = (u) => ({
+  id: u.id,
+  kind: u.kind,
+  unitType: u.unitType,
+  file: UNIT_FILE,
+  select: u.select,
+  covers: u.covers,
+  controls: u.controls,
+  tier: u.tier,
+  timeoutSec: u.timeoutSec,
+});
+
+// ---- CLI：--list [--json] / --only=<id[,id...]>（默认全量行为/输出不变）----
+const CLI_ARGS = process.argv.slice(2);
+const onlyFlag = CLI_ARGS.find((a) => a === "--only" || a.startsWith("--only="));
+const ONLY_RAW = onlyFlag === undefined
+  ? null
+  : (() => {
+    const value = onlyFlag === "--only" ? "" : onlyFlag.slice("--only=".length);
+    const parts = value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) {
+      console.error("[web-render] --only 需要至少一个单元 id");
+      process.exit(2);
+    }
+    return parts;
+  })();
+
+if (CLI_ARGS.includes("--list")) {
+  if (CLI_ARGS.includes("--json")) {
+    console.log(JSON.stringify(ALL_UNITS.map(listEntry), null, 2));
+  } else {
+    for (const u of ALL_UNITS) {
+      console.log(`${u.id}\t${u.kind}\ttier=${u.tier}\ttimeoutSec=${u.timeoutSec}\tcovers=${u.covers.join(",")}`);
+    }
+  }
+  process.exit(0);
+}
+
+/** 解析 `--only`（精确 id；也接受短别名如 `scenario-G` / `control/qr` / `qr`，歧义或未知一律非 0）。 */
+function resolveOnlyIds(raws, kind) {
+  const ids = new Set();
+  for (const raw of raws) {
+    let unit = ALL_UNITS.find((u) => u.id === raw);
+    if (!unit) {
+      const cands = ALL_UNITS.filter(
+        (u) => u.kind === kind && (u.id === `web-render/${raw}` || u.id.endsWith(`/${raw}`)),
+      );
+      if (cands.length === 1) unit = cands[0];
+      else if (cands.length > 1) {
+        console.error(`[web-render] --only=${raw} 匹配到多个单元：${cands.map((u) => u.id).join(", ")}`);
+        process.exit(2);
+      }
+    }
+    if (!unit) {
+      console.error(`[web-render] --only 未知单元：${raw}`);
+      process.exit(2);
+    }
+    if (unit.kind !== kind) {
+      console.error(`[web-render] --only=${raw} 是 ${unit.kind} 单元，当前模式只能选 ${kind}（control 单元需配合 --selftest）`);
+      process.exit(2);
+    }
+    ids.add(unit.id);
+  }
+  return ids;
+}
+
+let selectedScenarioIds = null;
+let selectedControlIds = null;
+if (ONLY_RAW) {
+  if (SELFTEST) selectedControlIds = resolveOnlyIds(ONLY_RAW, "control");
+  else selectedScenarioIds = resolveOnlyIds(ONLY_RAW, "scenario");
+}
+/** selftest 选中判定：选到组 id（全部 root）或某个 root id 都只跑该阴控。 */
+const wantControl = (rootId) => {
+  if (!selectedControlIds) return true;
+  return selectedControlIds.has(rootId) || selectedControlIds.has(CONTROL_ROOT_GROUP[rootId]);
+};
+/** 正常 run 选中判定：按断言名归族，只报选中单元的断言。 */
+const scenarioUnitFor = (name) => SCENARIO_UNITS.find((u) => u.match.test(name));
+const shouldReport = (name) => {
+  if (!selectedScenarioIds) return true;
+  const unit = scenarioUnitFor(name);
+  return Boolean(unit && selectedScenarioIds.has(unit.id));
+};
+const reportResults = (results) => {
+  for (const result of results) if (shouldReport(result.name)) check(result.name, result.ok, result.detail);
+};
+
 // --------------------------------------------------------------- 起真 server
 const cfg = tempDir("pi-hub-render-cfg-");
 process.env.PI_HUB_CONFIG_DIR = cfg;
@@ -6040,62 +6279,68 @@ if (!fs.existsSync(FIREFOX)) {
   skip("web-render（缺 Firefox）", `找不到 ${FIREFOX}；装 firefox 或设 PI_FIREFOX_BIN`);
 } else if (SELFTEST) {
   // ---- 阴性控制 ①：组包装禁掉（groupProcessBlocks 恒返回逐块 = 今天的 N 行形状）----
-  let groupRun = { obs: null, error: "" };
-  try {
-    groupRun = await renderWith(GROUPING_BUG_ROOT, { waitMs: 5000, steps: RUNTIME_STEPS });
-  } catch (err) {
-    groupRun.error = err.message;
-  }
-  if (!groupRun.obs) {
-    skip("web-render selftest（Firefox 起不来/驱动失败）", groupRun.error);
-  } else {
-    const red = scenarioChecks(groupRun.obs).filter((r) => !r.ok).map((r) => r.name);
-    const coreRed = red.some((name) => name.includes("只出 1 个过程组"));
-    check(
-      "selftest：把 groupProcessBlocks 改成恒返回逐块 ⇒ 场景 A 必红",
-      coreRed && red.length >= 2,
-      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
-    );
-    check("selftest：禁掉组包装后页面仍能跑（不是驱动坏了才判红）", groupRun.obs.title === "pi hub" && groupRun.obs.bodyLen > 0);
+  if (wantControl(CONTROL_ROOT_ID.GROUPING_BUG_ROOT)) {
+    let groupRun = { obs: null, error: "" };
+    try {
+      groupRun = await renderWith(GROUPING_BUG_ROOT, { waitMs: 5000, steps: RUNTIME_STEPS });
+    } catch (err) {
+      groupRun.error = err.message;
+    }
+    if (!groupRun.obs) {
+      skip("web-render selftest（Firefox 起不来/驱动失败）", groupRun.error);
+    } else {
+      const red = scenarioChecks(groupRun.obs).filter((r) => !r.ok).map((r) => r.name);
+      const coreRed = red.some((name) => name.includes("只出 1 个过程组"));
+      check(
+        "selftest：把 groupProcessBlocks 改成恒返回逐块 ⇒ 场景 A 必红",
+        coreRed && red.length >= 2,
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check("selftest：禁掉组包装后页面仍能跑（不是驱动坏了才判红）", groupRun.obs.title === "pi hub" && groupRun.obs.bodyLen > 0);
+    }
   }
 
   // ---- 阴性控制 ②：v0.32.0 的 `data` 未定义 ⇒ 首屏判据必红 ----
-  let panelsRun = { obs: null, error: "" };
-  try {
-    panelsRun = await renderWith(PANELS_BUG_ROOT, { waitMs: 5000 });
-  } catch (err) {
-    panelsRun.error = err.message;
-  }
-  if (!panelsRun.obs) {
-    skip("web-render selftest（Firefox 起不来/驱动失败）", panelsRun.error);
-  } else {
-    const problems = judge(panelsRun.obs);
-    check(
-      "selftest：注入 `data` 未定义 ⇒ 必须判红",
-      problems.length > 0,
-      problems.length ? problems[0] : `观测：${JSON.stringify({ errors: panelsRun.obs.errors, boot: panelsRun.obs.boot, bodyLen: panelsRun.obs.bodyLen })}`,
-    );
-    check("selftest：注入后仍能拿到页面（不是驱动坏了才判红）", panelsRun.obs.title === "pi hub" && panelsRun.obs.bodyLen >= 0);
+  if (wantControl(CONTROL_ROOT_ID.PANELS_BUG_ROOT)) {
+    let panelsRun = { obs: null, error: "" };
+    try {
+      panelsRun = await renderWith(PANELS_BUG_ROOT, { waitMs: 5000 });
+    } catch (err) {
+      panelsRun.error = err.message;
+    }
+    if (!panelsRun.obs) {
+      skip("web-render selftest（Firefox 起不来/驱动失败）", panelsRun.error);
+    } else {
+      const problems = judge(panelsRun.obs);
+      check(
+        "selftest：注入 `data` 未定义 ⇒ 必须判红",
+        problems.length > 0,
+        problems.length ? problems[0] : `观测：${JSON.stringify({ errors: panelsRun.obs.errors, boot: panelsRun.obs.boot, bodyLen: panelsRun.obs.bodyLen })}`,
+      );
+      check("selftest：注入后仍能拿到页面（不是驱动坏了才判红）", panelsRun.obs.title === "pi hub" && panelsRun.obs.bodyLen >= 0);
+    }
   }
 
   // ---- 阴性控制 ③：I-1 宿主条改成 position:fixed 贴左下 ⇒ 场景 C 几何判据必红 ----
-  let jumpRun = { obs: null, error: "" };
-  try {
-    jumpRun = await renderWith(JUMP_FIXED_BUG_ROOT, { waitMs: 6000, steps: RUNTIME_STEPS });
-  } catch (err) {
-    jumpRun.error = err.message;
-  }
-  if (!jumpRun.obs) {
-    skip("web-render selftest（Firefox 起不来/驱动失败）", jumpRun.error);
-  } else {
-    const red = scenarioChecks(jumpRun.obs).filter((r) => !r.ok).map((r) => r.name);
-    const geometryRed = red.filter((name) => name.includes("场景 C"));
-    check(
-      "selftest：把 I-1（↑ 最早）浮到视口底部（上意图贴底）⇒ 场景 C 几何判据必红（≥1 条）",
-      geometryRed.length >= 1,
-      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
-    );
-    check("selftest：注入后页面仍能跑（不是驱动坏了才判红）", jumpRun.obs.title === "pi hub" && jumpRun.obs.bodyLen > 0);
+  if (wantControl(CONTROL_ROOT_ID.JUMP_FIXED_BUG_ROOT)) {
+    let jumpRun = { obs: null, error: "" };
+    try {
+      jumpRun = await renderWith(JUMP_FIXED_BUG_ROOT, { waitMs: 6000, steps: RUNTIME_STEPS });
+    } catch (err) {
+      jumpRun.error = err.message;
+    }
+    if (!jumpRun.obs) {
+      skip("web-render selftest（Firefox 起不来/驱动失败）", jumpRun.error);
+    } else {
+      const red = scenarioChecks(jumpRun.obs).filter((r) => !r.ok).map((r) => r.name);
+      const geometryRed = red.filter((name) => name.includes("场景 C"));
+      check(
+        "selftest：把 I-1（↑ 最早）浮到视口底部（上意图贴底）⇒ 场景 C 几何判据必红（≥1 条）",
+        geometryRed.length >= 1,
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check("selftest：注入后页面仍能跑（不是驱动坏了才判红）", jumpRun.obs.title === "pi hub" && jumpRun.obs.bodyLen > 0);
+    }
   }
 
   // ---- 阴性控制 ④~⑧（web-process-turn-r1 + B-1）：场景 E 的每条判据都要真红 ----
@@ -6105,13 +6350,14 @@ if (!fs.existsSync(FIREFOX)) {
     return scenarioChecks(padded).filter((r) => !r.ok && r.name.includes("场景 E")).map((r) => r.name);
   };
   const eControls = [
-    { root: PER_MESSAGE_BUG_ROOT, label: "把分组改回逐消息（每 item 各自成组）", hit: "恰好 1 个过程组" },
-    { root: FIRSTBLOCK_KEY_BUG_ROOT, label: "组 key 改回首条块 key", hit: "data-key 不变" },
-    { root: NO_FLUSH_BUG_ROOT, label: "换轮时不做 flush（整段会话当一个轮）", hit: "2 个组" },
-    { root: SINGLE_MSG_N_BUG_ROOT, label: "N 取单条消息而非本轮合计", hit: "本轮合计" },
-    { root: PER_MSG_META_BUG_ROOT, label: "usage 行改回每条 assistant 都挂", hit: "usage 行只挂一处" },
+    { unit: CONTROL_ROOT_ID.PER_MESSAGE_BUG_ROOT, root: PER_MESSAGE_BUG_ROOT, label: "把分组改回逐消息（每 item 各自成组）", hit: "恰好 1 个过程组" },
+    { unit: CONTROL_ROOT_ID.FIRSTBLOCK_KEY_BUG_ROOT, root: FIRSTBLOCK_KEY_BUG_ROOT, label: "组 key 改回首条块 key", hit: "data-key 不变" },
+    { unit: CONTROL_ROOT_ID.NO_FLUSH_BUG_ROOT, root: NO_FLUSH_BUG_ROOT, label: "换轮时不做 flush（整段会话当一个轮）", hit: "2 个组" },
+    { unit: CONTROL_ROOT_ID.SINGLE_MSG_N_BUG_ROOT, root: SINGLE_MSG_N_BUG_ROOT, label: "N 取单条消息而非本轮合计", hit: "本轮合计" },
+    { unit: CONTROL_ROOT_ID.PER_MSG_META_BUG_ROOT, root: PER_MSG_META_BUG_ROOT, label: "usage 行改回每条 assistant 都挂", hit: "usage 行只挂一处" },
   ];
   for (const c of eControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: E_ONLY });
@@ -6139,12 +6385,13 @@ if (!fs.existsSync(FIREFOX)) {
     return scenarioChecks(padded).filter((r) => !r.ok && r.name.includes("场景 F")).map((r) => r.name);
   };
   const fControls = [
-    { root: ATTACH_NO_STRIP_ROOT, label: "正文不剥离（尾注留在正文里）", hit: "不再出现 `[附件]` 尾注" },
-    { root: ATTACH_NO_IMG_ROOT, label: "图片卡不放 <img>（改文字卡）", hit: "<img> 真加载" },
-    { root: ATTACH_EMPTY_PANEL_ROOT, label: "点卡片不写内容（面板空）", hit: "面板里是文件正文" },
-    { root: ATTACH_CARDS_BELOW_ROOT, label: "卡片放到正文之下（insertBefore → append）", hit: "在正文气泡**之上**" },
+    { unit: CONTROL_ROOT_ID.ATTACH_NO_STRIP_ROOT, root: ATTACH_NO_STRIP_ROOT, label: "正文不剥离（尾注留在正文里）", hit: "不再出现 `[附件]` 尾注" },
+    { unit: CONTROL_ROOT_ID.ATTACH_NO_IMG_ROOT, root: ATTACH_NO_IMG_ROOT, label: "图片卡不放 <img>（改文字卡）", hit: "<img> 真加载" },
+    { unit: CONTROL_ROOT_ID.ATTACH_EMPTY_PANEL_ROOT, root: ATTACH_EMPTY_PANEL_ROOT, label: "点卡片不写内容（面板空）", hit: "面板里是文件正文" },
+    { unit: CONTROL_ROOT_ID.ATTACH_CARDS_BELOW_ROOT, root: ATTACH_CARDS_BELOW_ROOT, label: "卡片放到正文之下（insertBefore → append）", hit: "在正文气泡**之上**" },
   ];
   for (const c of fControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: F_ONLY });
@@ -6173,17 +6420,18 @@ if (!fs.existsSync(FIREFOX)) {
     SCENARIO_G_ROLL,
   ];
   const gControls = [
-    { root: SESSION_ACTIONS_ROW_BUG_ROOT, label: "#session-actions 改回独立一行", hit: "G2）" },
-    { root: OLDEST_OWN_ROW_BUG_ROOT, label: "「↑ 最早」搬回独立一行", hit: "D2a）" },
-    { root: JUMP_ROW_FIXED_BUG_ROOT, label: "行容器改 position:fixed", hit: "D3′①" },
-    { root: INFLOW_ROWS_BUG_ROOT, label: "两条搬回流内（占位横条回来）", hit: "G1）" },
-    { root: PTR_EVENTS_BUG_ROOT, label: "行容器 pointer-events:auto", hit: "D3′②" },
-    { root: NO_PADDING_BUG_ROOT, label: "去掉 #messages padding-bottom", hit: "D3′③" },
-    { root: NO_TOP_PADDING_BUG_ROOT, label: "去掉 #messages 顶部 padding（上胶囊压首条正文）", hit: "D3′③" },
-    { root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
-    { root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
+    { unit: CONTROL_ROOT_ID.SESSION_ACTIONS_ROW_BUG_ROOT, root: SESSION_ACTIONS_ROW_BUG_ROOT, label: "#session-actions 改回独立一行", hit: "G2）" },
+    { unit: CONTROL_ROOT_ID.OLDEST_OWN_ROW_BUG_ROOT, root: OLDEST_OWN_ROW_BUG_ROOT, label: "「↑ 最早」搬回独立一行", hit: "D2a）" },
+    { unit: CONTROL_ROOT_ID.JUMP_ROW_FIXED_BUG_ROOT, root: JUMP_ROW_FIXED_BUG_ROOT, label: "行容器改 position:fixed", hit: "D3′①" },
+    { unit: CONTROL_ROOT_ID.INFLOW_ROWS_BUG_ROOT, root: INFLOW_ROWS_BUG_ROOT, label: "两条搬回流内（占位横条回来）", hit: "G1）" },
+    { unit: CONTROL_ROOT_ID.PTR_EVENTS_BUG_ROOT, root: PTR_EVENTS_BUG_ROOT, label: "行容器 pointer-events:auto", hit: "D3′②" },
+    { unit: CONTROL_ROOT_ID.NO_PADDING_BUG_ROOT, root: NO_PADDING_BUG_ROOT, label: "去掉 #messages padding-bottom", hit: "D3′③" },
+    { unit: CONTROL_ROOT_ID.NO_TOP_PADDING_BUG_ROOT, root: NO_TOP_PADDING_BUG_ROOT, label: "去掉 #messages 顶部 padding（上胶囊压首条正文）", hit: "D3′③" },
+    { unit: CONTROL_ROOT_ID.ALWAYS_VISIBLE_BUG_ROOT, root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
+    { unit: CONTROL_ROOT_ID.COMPOSER_WIDE_BUG_ROOT, root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
   ];
   for (const c of gControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: G_ONLY });
@@ -6205,11 +6453,12 @@ if (!fs.existsSync(FIREFOX)) {
   // ---- 阴性控制（L-CSS 复核 P2-3）：CSS-GEOM 三条几何判据各自必红 ----
   const CSS_GEOM_ONLY = [{ viewport: { width: 1000, height: 800 } }, SCENARIO_CSS_GEOM];
   const cssControls = [
-    { root: CSS_NO_HIDE_ROOT, label: "去掉空壳隐藏规则", hit: "CSS-GEOM（空白）" },
-    { root: CSS_SELECT_MIN_ROOT, label: "模型/思考档列宽压扁到 20px", hit: "CSS-GEOM（强度档/模型档）" },
-    { root: CSS_SIDEBAR_WIDE_ROOT, label: "侧栏回到 300px", hit: "CSS-GEOM（侧栏）" },
+    { unit: CONTROL_ROOT_ID.CSS_NO_HIDE_ROOT, root: CSS_NO_HIDE_ROOT, label: "去掉空壳隐藏规则", hit: "CSS-GEOM（空白）" },
+    { unit: CONTROL_ROOT_ID.CSS_SELECT_MIN_ROOT, root: CSS_SELECT_MIN_ROOT, label: "模型/思考档列宽压扁到 20px", hit: "CSS-GEOM（强度档/模型档）" },
+    { unit: CONTROL_ROOT_ID.CSS_SIDEBAR_WIDE_ROOT, root: CSS_SIDEBAR_WIDE_ROOT, label: "侧栏回到 300px", hit: "CSS-GEOM（侧栏）" },
   ];
   for (const c of cssControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: CSS_GEOM_ONLY });
@@ -6235,15 +6484,16 @@ if (!fs.existsSync(FIREFOX)) {
     return anchorChecks(padded).filter((r) => !r.ok).map((r) => r.name);
   };
   const anchorControls = [
-    { root: NO_RESTORE_ROOT, label: "注掉 R1 的 Restore", hit: "场景 H（S1）" },
-    { root: NO_COMPENSATION_ROOT, label: "注掉 R3 的折叠补偿", hit: "场景 H（S3a）：补偿通道真的发了" },
-    { root: NO_MUTEX_ROOT, label: "注掉 R4 的互斥（readAnchorAction 不看 jumping）", hit: "场景 H（S5）" },
-    { root: NO_FOLLOW_GATE_ROOT, label: "去掉 R2 的跟随闸（tool/turnEnd 一律贴底）", hit: "场景 H-LIVE（A" },
-    { root: TOOLCARD_SNAPS_ROOT, label: "新工具卡分支强制 scrollToBottom()", hit: "场景 H-LIVE（A" },
-    { root: LEGACY_FOLLOW_GATE_ROOT, label: "旧跟随闸写法（isPinned ⇒ pinned=true）", hit: "场景 H-LIVE（D" },
-    { root: U3_NO_REBASE_ROOT, label: "去掉用户滚动 Rebase（SCROLL_REBASE_PX 放大）", hit: "场景 H（S8" },
+    { unit: CONTROL_ROOT_ID.NO_RESTORE_ROOT, root: NO_RESTORE_ROOT, label: "注掉 R1 的 Restore", hit: "场景 H（S1）" },
+    { unit: CONTROL_ROOT_ID.NO_COMPENSATION_ROOT, root: NO_COMPENSATION_ROOT, label: "注掉 R3 的折叠补偿", hit: "场景 H（S3a）：补偿通道真的发了" },
+    { unit: CONTROL_ROOT_ID.NO_MUTEX_ROOT, root: NO_MUTEX_ROOT, label: "注掉 R4 的互斥（readAnchorAction 不看 jumping）", hit: "场景 H（S5）" },
+    { unit: CONTROL_ROOT_ID.NO_FOLLOW_GATE_ROOT, root: NO_FOLLOW_GATE_ROOT, label: "去掉 R2 的跟随闸（tool/turnEnd 一律贴底）", hit: "场景 H-LIVE（A" },
+    { unit: CONTROL_ROOT_ID.TOOLCARD_SNAPS_ROOT, root: TOOLCARD_SNAPS_ROOT, label: "新工具卡分支强制 scrollToBottom()", hit: "场景 H-LIVE（A" },
+    { unit: CONTROL_ROOT_ID.LEGACY_FOLLOW_GATE_ROOT, root: LEGACY_FOLLOW_GATE_ROOT, label: "旧跟随闸写法（isPinned ⇒ pinned=true）", hit: "场景 H-LIVE（D" },
+    { unit: CONTROL_ROOT_ID.U3_NO_REBASE_ROOT, root: U3_NO_REBASE_ROOT, label: "去掉用户滚动 Rebase（SCROLL_REBASE_PX 放大）", hit: "场景 H（S8" },
   ];
   for (const c of anchorControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: H_STEPS });
@@ -6264,11 +6514,12 @@ if (!fs.existsSync(FIREFOX)) {
   }
   // ---- 阴性控制（web-fix-r2 P7b）：场景 I 的三条必红 ----
   const iControls = [
-    { root: I_RECALL_NULL_ROOT, label: "recallFold 恒返回 null（清空持久表）⇒ I3 必红", hit: "场景 I（I2/I3）" },
-    { root: I_NO_REMEMBER_ROOT, label: "toggle 路径不记表 ⇒ I3 必红", hit: "场景 I（I2/I3）" },
-    { root: I_AUTO_FIRST_ROOT, label: "recall 优先级低于 auto ⇒ I4 必红", hit: "场景 I（I4）" },
+    { unit: CONTROL_ROOT_ID.I_RECALL_NULL_ROOT, root: I_RECALL_NULL_ROOT, label: "recallFold 恒返回 null（清空持久表）⇒ I3 必红", hit: "场景 I（I2/I3）" },
+    { unit: CONTROL_ROOT_ID.I_NO_REMEMBER_ROOT, root: I_NO_REMEMBER_ROOT, label: "toggle 路径不记表 ⇒ I3 必红", hit: "场景 I（I2/I3）" },
+    { unit: CONTROL_ROOT_ID.I_AUTO_FIRST_ROOT, root: I_AUTO_FIRST_ROOT, label: "recall 优先级低于 auto ⇒ I4 必红", hit: "场景 I（I4）" },
   ];
   for (const c of iControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: I_STEPS });
@@ -6289,10 +6540,11 @@ if (!fs.existsSync(FIREFOX)) {
   }
   // ---- 阴性控制（process-group-fold-r1）：场景 N 的两条必红 ----
   const nControls = [
-    { root: N_OLD_AUTO_ROOT, label: "组 auto 改回逐 item streaming（旧形状）", hit: "PG fold 2" },
-    { root: N_NO_TOUCHED_PRIORITY_ROOT, label: "拆掉用户折叠优先（记忆让位 auto + touched 失效）", hit: "PG fold 5" },
+    { unit: CONTROL_ROOT_ID.N_OLD_AUTO_ROOT, root: N_OLD_AUTO_ROOT, label: "组 auto 改回逐 item streaming（旧形状）", hit: "PG fold 2" },
+    { unit: CONTROL_ROOT_ID.N_NO_TOUCHED_PRIORITY_ROOT, root: N_NO_TOUCHED_PRIORITY_ROOT, label: "拆掉用户折叠优先（记忆让位 auto + touched 失效）", hit: "PG fold 5" },
   ];
   for (const c of nControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 6000, steps: N_STEPS });
@@ -6317,12 +6569,13 @@ if (!fs.existsSync(FIREFOX)) {
   // ---- 阴性控制（web-stream-queue-edit-r1 Lane T / Lane Q2）：T 两条 + Q2 两条必红 ----
   const TQ_STEPS = [SCENARIO_T_RELOAD, SCENARIO_T_REPLAY, SCENARIO_Q_QUEUE_EDIT];
   const tqControls = [
-    { root: T_NO_KEY_ROOT, label: "Lane T 历史项不带身份键（live delta 另起一条）", checks: tRenderChecks, hit: "T1 刷新后流式思考" },
-    { root: T_NO_REPLAY_ROOT, label: "Lane T 首连回放帧丢弃（刷新前前缀丢）", checks: tRenderChecks, hit: "T2 首连回放" },
-    { root: Q_NO_RESTORE_ROOT, label: "Lane Q2 编辑不回填附件", checks: qRenderChecks, hit: "Q2 场景" },
-    { root: Q_NO_STRIP_ROOT, label: "Lane Q2 队列文本不剥 [附件] 尾注", checks: qRenderChecks, hit: "Q2 场景" },
+    { unit: CONTROL_ROOT_ID.T_NO_KEY_ROOT, root: T_NO_KEY_ROOT, label: "Lane T 历史项不带身份键（live delta 另起一条）", checks: tRenderChecks, hit: "T1 刷新后流式思考" },
+    { unit: CONTROL_ROOT_ID.T_NO_REPLAY_ROOT, root: T_NO_REPLAY_ROOT, label: "Lane T 首连回放帧丢弃（刷新前前缀丢）", checks: tRenderChecks, hit: "T2 首连回放" },
+    { unit: CONTROL_ROOT_ID.Q_NO_RESTORE_ROOT, root: Q_NO_RESTORE_ROOT, label: "Lane Q2 编辑不回填附件", checks: qRenderChecks, hit: "Q2 场景" },
+    { unit: CONTROL_ROOT_ID.Q_NO_STRIP_ROOT, root: Q_NO_STRIP_ROOT, label: "Lane Q2 队列文本不剥 [附件] 尾注", checks: qRenderChecks, hit: "Q2 场景" },
   ];
   for (const c of tqControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 6000, steps: TQ_STEPS });
@@ -6346,10 +6599,11 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制（slash-subcommand-r1）：路由改回 builtin-only / 丢掉 subcommands ⇒ 场景 SLASH 必红 ----
   const slashControls = [
-    { root: SLASH_ROUTE_BUG_ROOT, label: "parseNativeSlash 改回只认 builtin（/auto on 误走 /prompt）", hit: "场景 SLASH（slash-subcommand-r1）：发送走" },
-    { root: SLASH_NO_SUB_BUG_ROOT, label: "slashArgumentCandidates 丢掉 subcommands（/auto 空无候选）", hit: "场景 SLASH（slash-subcommand-r1）：/au 出" },
+    { unit: CONTROL_ROOT_ID.SLASH_ROUTE_BUG_ROOT, root: SLASH_ROUTE_BUG_ROOT, label: "parseNativeSlash 改回只认 builtin（/auto on 误走 /prompt）", hit: "场景 SLASH（slash-subcommand-r1）：发送走" },
+    { unit: CONTROL_ROOT_ID.SLASH_NO_SUB_BUG_ROOT, root: SLASH_NO_SUB_BUG_ROOT, label: "slashArgumentCandidates 丢掉 subcommands（/auto 空无候选）", hit: "场景 SLASH（slash-subcommand-r1）：/au 出" },
   ];
   for (const c of slashControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_SLASH_SUBCOMMAND] });
@@ -6371,14 +6625,15 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制（dispatch-r12 W1）：U6 回放水位注掉 / U3 旧布局 ⇒ 对应场景必红 ----
   const u3u6Controls = [
-    { root: U6_NO_FLOOR_ROOT, label: "U6 注掉回放水位（旧形状：旧分支回放照单全收）", checks: u6RenderChecks, hit: "U6 回滚后首连回放：旧分支" },
-    { root: U3_OLD_LAYOUT_ROOT, label: "U6 旧布局（设置搬回工具栏、活跃数气泡搬回搜索行右侧）", checks: u3RenderChecks, hit: "U6 布局：活跃会话数" },
-    { root: W2_COMPOSER_COL_ROOT, label: "composer 控件改回 flex（不再两行三列对齐）", checks: u3RenderChecks, hit: "U3 布局：composer" },
-    { root: W2_GUTTER_BUG_ROOT, label: "会话行复活 leading .session-mark（前置缩进/转圈回归）", checks: u3RenderChecks, hit: "U3 布局：会话行无前置状态符号" },
-    { root: W2_GROUP_COLOR_BUG_ROOT, label: "组头活跃改回旧绿色闪烁点", checks: u3RenderChecks, hit: "U3 布局：组头状态" },
-    { root: PIN_NO_MARK_ROOT, label: "去掉会话行固定标记（U1）", checks: u3RenderChecks, hit: "U1 布局：固定会话行有图钉" },
+    { unit: CONTROL_ROOT_ID.U6_NO_FLOOR_ROOT, root: U6_NO_FLOOR_ROOT, label: "U6 注掉回放水位（旧形状：旧分支回放照单全收）", checks: u6RenderChecks, hit: "U6 回滚后首连回放：旧分支" },
+    { unit: CONTROL_ROOT_ID.U3_OLD_LAYOUT_ROOT, root: U3_OLD_LAYOUT_ROOT, label: "U6 旧布局（设置搬回工具栏、活跃数气泡搬回搜索行右侧）", checks: u3RenderChecks, hit: "U6 布局：活跃会话数" },
+    { unit: CONTROL_ROOT_ID.W2_COMPOSER_COL_ROOT, root: W2_COMPOSER_COL_ROOT, label: "composer 控件改回 flex（不再两行三列对齐）", checks: u3RenderChecks, hit: "U3 布局：composer" },
+    { unit: CONTROL_ROOT_ID.W2_GUTTER_BUG_ROOT, root: W2_GUTTER_BUG_ROOT, label: "会话行复活 leading .session-mark（前置缩进/转圈回归）", checks: u3RenderChecks, hit: "U3 布局：会话行无前置状态符号" },
+    { unit: CONTROL_ROOT_ID.W2_GROUP_COLOR_BUG_ROOT, root: W2_GROUP_COLOR_BUG_ROOT, label: "组头活跃改回旧绿色闪烁点", checks: u3RenderChecks, hit: "U3 布局：组头状态" },
+    { unit: CONTROL_ROOT_ID.PIN_NO_MARK_ROOT, root: PIN_NO_MARK_ROOT, label: "去掉会话行固定标记（U1）", checks: u3RenderChecks, hit: "U1 布局：固定会话行有图钉" },
   ];
   for (const c of u3u6Controls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, {
@@ -6409,14 +6664,16 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制（dispatch-r13 W-BUG）：U1/U3/U4 旧形状各一条，场景 R13 对应判据必红 ----
   const r13Controls = [
-    { root: R13_OLD_U1_ROOT, label: "U1 旧形状 keepsGroupOpen（同 message 非空正文不收组）", hits: ["R13 U1：同一 message 汇报后的 tool 另起新组"] },
+    { unit: CONTROL_ROOT_ID.R13_OLD_U1_ROOT, root: R13_OLD_U1_ROOT, label: "U1 旧形状 keepsGroupOpen（同 message 非空正文不收组）", hits: ["R13 U1：同一 message 汇报后的 tool 另起新组"] },
     {
+      unit: CONTROL_ROOT_ID.R13_MULTI_OLD_ROOT,
       root: R13_MULTI_OLD_ROOT,
       label: "U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx）",
       hits: ["R13 U3：早期过程组 open 全程稳定", "R13 U3：同 tick 程序化连翻两次不误写", "R13 U4：工作区组头实时状态"],
     },
   ];
   for (const c of r13Controls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 5000, steps: R13_STEPS });
@@ -6439,7 +6696,7 @@ if (!fs.existsSync(FIREFOX)) {
   }
 
   // ---- 阴性控制（dispatch-r13 W-ATT）：U2 旧形状合集 ⇒ 场景 R13-ATT 必红 ----
-  {
+  if (wantControl(CONTROL_ROOT_ID.R13_ATT_OLD_ROOT)) {
     const c = {
       root: R13_ATT_OLD_ROOT,
       label: "W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口）",
@@ -6467,7 +6724,7 @@ if (!fs.existsSync(FIREFOX)) {
   }
 
   // ---- 阴性控制（dispatch-r13 W-LIVE）：启动不建全局流（只靠会话流/peek.follow）⇒ 场景 R13-GLOBAL 必红 ----
-  {
+  if (wantControl(CONTROL_ROOT_ID.R13_GLOBAL_OLD_ROOT)) {
     const c = { root: R13_GLOBAL_OLD_ROOT, label: "W-LIVE 旧形状（启动不建全局流，仅会话流/peek.follow）", hit: "R13-GLOBAL：启动即保持全局流" };
     let run = { obs: null, error: "" };
     try {
@@ -6489,7 +6746,7 @@ if (!fs.existsSync(FIREFOX)) {
   }
 
   // ---- 阴性控制（dispatch-r15 W-I18N）：EN 的 settings.title 改成空串 ⇒ 场景 LOCALE 必红 ----
-  {
+  if (wantControl(CONTROL_ROOT_ID.LOCALE_EMPTY_EN_ROOT)) {
     const c = { root: LOCALE_EMPTY_EN_ROOT, label: "i18n.en.js 的 settings.title 改成空串", hit: "场景 LOCALE：系统 en-US" };
     let run = { obs: null, error: "" };
     try {
@@ -6512,15 +6769,16 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制（queue-reorder-r1 Stage 2）：场景 QR 的 5 类坏实现必红 ----
   const qrControls = [
-    { root: QR_NO_VERSION_ROOT, label: "去掉 version 覆盖（中间帧闪空/闪回）", hit: "中间帧合并不闪空" },
-    { root: QR_NO_ATTACH_ID_ROOT, label: "附件对账忽略 id（不按 id 重排）", hit: "附件按 id 重排" },
-    { root: QR_NO_LEGACY_ROOT, label: "无 items 旧帧也显示新控件（降级失效）", hit: "旧形状帧" },
-    { root: QR_NO_WARN_ROOT, label: "去掉丢失面警告闸门", hit: "警告闸门" },
-    { root: QR_TOGGLE_APPEND_ROOT, label: "切 kind 回退成追加到目标组末尾", hit: "切 kind" },
-    { root: QR_NO_DEQUEUE_TOKEN_ROOT, label: "dequeueAll 不作废 in-flight token", hit: "dequeueAll 作废 in-flight token" },
-    { root: QR_NO_INVALID_REFRESH_ROOT, label: "invalid_queue_move 不刷新快照（只当通用失败）", hit: "400 invalid_queue_move" },
+    { unit: CONTROL_ROOT_ID.QR_NO_VERSION_ROOT, root: QR_NO_VERSION_ROOT, label: "去掉 version 覆盖（中间帧闪空/闪回）", hit: "中间帧合并不闪空" },
+    { unit: CONTROL_ROOT_ID.QR_NO_ATTACH_ID_ROOT, root: QR_NO_ATTACH_ID_ROOT, label: "附件对账忽略 id（不按 id 重排）", hit: "附件按 id 重排" },
+    { unit: CONTROL_ROOT_ID.QR_NO_LEGACY_ROOT, root: QR_NO_LEGACY_ROOT, label: "无 items 旧帧也显示新控件（降级失效）", hit: "旧形状帧" },
+    { unit: CONTROL_ROOT_ID.QR_NO_WARN_ROOT, root: QR_NO_WARN_ROOT, label: "去掉丢失面警告闸门", hit: "警告闸门" },
+    { unit: CONTROL_ROOT_ID.QR_TOGGLE_APPEND_ROOT, root: QR_TOGGLE_APPEND_ROOT, label: "切 kind 回退成追加到目标组末尾", hit: "切 kind" },
+    { unit: CONTROL_ROOT_ID.QR_NO_DEQUEUE_TOKEN_ROOT, root: QR_NO_DEQUEUE_TOKEN_ROOT, label: "dequeueAll 不作废 in-flight token", hit: "dequeueAll 作废 in-flight token" },
+    { unit: CONTROL_ROOT_ID.QR_NO_INVALID_REFRESH_ROOT, root: QR_NO_INVALID_REFRESH_ROOT, label: "invalid_queue_move 不刷新快照（只当通用失败）", hit: "400 invalid_queue_move" },
   ];
   for (const c of qrControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_QR_REORDER] });
@@ -6541,7 +6799,7 @@ if (!fs.existsSync(FIREFOX)) {
   }
 
   // ---- 阴性控制（session-ops-panel-r1 Phase 1）：只读运维面板加载必抛 ⇒ 场景 OPS 必红 ----
-  {
+  if (wantControl(CONTROL_ROOT_ID.OPS_PANEL_BROKEN_ROOT)) {
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(OPS_PANEL_BROKEN_ROOT, { waitMs: 6000, steps: [SCENARIO_OPS_PANEL] });
@@ -6563,10 +6821,11 @@ if (!fs.existsSync(FIREFOX)) {
 
   // ---- 阴性控制（web-mark-all-read-r1 B-9）：只改 now / 删按钮 ⇒ 场景 ALL-READ 必红 ----
   const allReadControls = [
-    { root: ALL_READ_ONLY_NOW_ROOT, label: "markAllRead 改回只用 now（忽略 updatedAt）", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
-    { root: ALL_READ_NO_BUTTON_ROOT, label: "删掉一键已读按钮", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
+    { unit: CONTROL_ROOT_ID.ALL_READ_ONLY_NOW_ROOT, root: ALL_READ_ONLY_NOW_ROOT, label: "markAllRead 改回只用 now（忽略 updatedAt）", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
+    { unit: CONTROL_ROOT_ID.ALL_READ_NO_BUTTON_ROOT, root: ALL_READ_NO_BUTTON_ROOT, label: "删掉一键已读按钮", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
   ];
   for (const c of allReadControls) {
+    if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
       run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_ALL_READ] });
@@ -6587,46 +6846,57 @@ if (!fs.existsSync(FIREFOX)) {
   }
 
 } else {
-  let run = { obs: null, error: "" };
-  try {
-    run = await renderWith(null, { waitMs: 6000, steps: RUNTIME_STEPS });
-  } catch (err) {
-    run.error = err.message;
+  // `--only` 只选 LOCALE 时不必跑主场景渲染；其他场景共用一次 RUNTIME_STEPS 渲染（按族拆渲染留阶段 3）。
+  const needMainRender = !selectedScenarioIds || [...selectedScenarioIds].some((id) => id !== "web-render/scenario-LOCALE");
+  const needLocaleRender = !selectedScenarioIds || selectedScenarioIds.has("web-render/scenario-LOCALE");
+  let mainObs = null;
+  if (needMainRender) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(null, { waitMs: 6000, steps: RUNTIME_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    const obs = run.obs;
+    mainObs = obs;
+    if (!obs) {
+      skip("web-render（Firefox 起不来/驱动失败）", run.error);
+    } else {
+      const problems = judge(obs);
+      if (shouldReport("web 首屏：")) for (const p of problems) check(`web 首屏：${p}`, false);
+      if (shouldReport("web 首屏可渲染")) {
+        check(
+          "web 首屏可渲染（无脚本错误 + 骨架已摘 + 主界面可见）",
+          problems.length === 0,
+          problems.length ? "" : `title=${obs.title} boot=${obs.boot} login=${obs.login} sessions=${obs.sessions} 正文 ${obs.bodyLen} 字`,
+        );
+      }
+      reportResults(scenarioChecks(obs));
+      reportResults(layoutChecks(obs));
+      reportResults(anchorChecks(obs));
+      reportResults(foldChecks(obs));
+      reportResults(uxRenderChecks(obs));
+      reportResults(inactiveRenderChecks(obs));
+      reportResults(w2RenderChecks(obs));
+      reportResults(w4RenderChecks(obs));
+      reportResults(pgFoldRenderChecks(obs));
+      reportResults(searchClearRenderChecks(obs));
+      reportResults(tRenderChecks(obs));
+      reportResults(qRenderChecks(obs));
+      reportResults(slashRenderChecks(obs));
+      reportResults(u3RenderChecks(obs));
+      reportResults(u6RenderChecks(obs));
+      reportResults(r13RenderChecks(obs));
+      reportResults(r13GlobalRenderChecks(obs));
+      reportResults(r13AttRenderChecks(obs));
+      reportResults(wgRenderChecks(obs));
+      reportResults(qrRenderChecks(obs));
+      reportResults(allReadRenderChecks(obs));
+      reportResults(opsPanelRenderChecks(obs));
+    }
   }
-  const obs = run.obs;
-  if (!obs) {
-    skip("web-render（Firefox 起不来/驱动失败）", run.error);
-  } else {
-    const problems = judge(obs);
-    for (const p of problems) check(`web 首屏：${p}`, false);
-    check(
-      "web 首屏可渲染（无脚本错误 + 骨架已摘 + 主界面可见）",
-      problems.length === 0,
-      problems.length ? "" : `title=${obs.title} boot=${obs.boot} login=${obs.login} sessions=${obs.sessions} 正文 ${obs.bodyLen} 字`,
-    );
-    for (const result of scenarioChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of layoutChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of anchorChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of foldChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of uxRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of inactiveRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of w2RenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of w4RenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of pgFoldRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of searchClearRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of tRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of qRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of slashRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of u3RenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of u6RenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of r13RenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of r13GlobalRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of wgRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of qrRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of allReadRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    for (const result of opsPanelRenderChecks(obs)) check(result.name, result.ok, result.detail);
-    // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
+  // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
+  if (needLocaleRender && (selectedScenarioIds || mainObs)) {
     let localeRun = { obs: null, error: "" };
     try {
       localeRun = await renderWith(null, { waitMs: 6000, prefs: LOCALE_EN_PREFS, steps: [SCENARIO_LOCALE] });
@@ -6636,8 +6906,10 @@ if (!fs.existsSync(FIREFOX)) {
     if (!localeRun.obs) {
       skip("web-render locale 场景（Firefox 起不来/驱动失败）", localeRun.error);
     } else {
-      for (const result of localeRenderChecks(localeRun.obs)) check(result.name, result.ok, result.detail);
-      check("场景 LOCALE：无页面脚本错误", localeRun.obs.errors.length === 0, localeRun.obs.errors[0] ?? "");
+      reportResults(localeRenderChecks(localeRun.obs));
+      if (shouldReport("场景 LOCALE")) {
+        check("场景 LOCALE：无页面脚本错误", localeRun.obs.errors.length === 0, localeRun.obs.errors[0] ?? "");
+      }
     }
   }
 }

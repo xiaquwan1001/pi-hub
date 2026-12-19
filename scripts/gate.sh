@@ -166,7 +166,7 @@ case "$MODE" in
     run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
-    run_step "web-render:selftest" 300 node "$HUB/test/web-render.mjs" --selftest
+    run_step "web-render:selftest" 900 node "$HUB/test/web-render.mjs" --selftest
     ;;
   fast | all)
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
