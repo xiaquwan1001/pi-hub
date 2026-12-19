@@ -4371,7 +4371,7 @@ function localeRenderChecks(obs) {
 }
 
 
-// ------------------------------------------------- 场景 WG（workspace-groups-r1，X19：分组切换条 + 真 DOM 过滤）
+// ------------------------------------------------- 场景 WG（workspace-groups-r1 / web-group-ux-r1，X19：分组切换条 + 真 DOM 过滤）
 const SCENARIO_WG_DRAWER = `(async () => {
   ${MODULE_URL_HELPER}
   const drawer = await import(modUrl("drawer.js"));
@@ -4398,6 +4398,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   const tabTexts = [...document.querySelectorAll("#workspace-group-tabs .group-tab")].map((b) => b.textContent);
   const allCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
   const hasUngroupedTab = Boolean(document.querySelector('[data-group-tab="__ungrouped__"]'));
+  const hasCreateBtn = Boolean(document.querySelector("#workspace-group-tabs .group-tab-create"));
   const dotOnGroup = Boolean(document.querySelector('[data-group-tab="g1"] .group-tab-dot'));
   document.querySelector('[data-group-tab="g1"]').click();
   const groupCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
@@ -4406,8 +4407,25 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const pinnedFirstCwd = document.querySelector("#session-list .group-toggle")?.dataset.cwd ?? "";
   state.pinnedWorkspaces = [];
-  document.querySelector('[data-group-tab="__ungrouped__"]').click();
-  const ungroupedCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  // 再次点击当前已选中的自定义组 = 打开分组管理（改名/排序/删除）
+  document.querySelector('[data-group-tab="g1"]').click();
+  const manageOpened = document.getElementById("group-manage-modal").hidden === false;
+  const manageTitle = document.getElementById("group-manage-title").textContent;
+  const manageListVisible = document.getElementById("group-manage-list").hidden === false;
+  document.getElementById("group-manage-close").click();
+  // 点「新建分组」= 只开新建表单；提交后创建成功并关层
+  document.querySelector(".group-tab-create").click();
+  const createOpened = document.getElementById("group-manage-modal").hidden === false;
+  const createTitle = document.getElementById("group-manage-title").textContent;
+  const createListHidden = document.getElementById("group-manage-list").hidden === true;
+  const nameInput = document.getElementById("group-manage-new-name");
+  nameInput.value = "新组";
+  document.getElementById("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  const createClosed = document.getElementById("group-manage-modal").hidden === true;
+  const tabsAfterCreate = [...document.querySelectorAll("#workspace-group-tabs .group-tab")].map((b) => b.textContent);
+  // 回「全部」：未归属 /wg/c 仍在全部里（没有未分组 chip）
+  document.querySelector('[data-group-tab="__all__"]').click();
+  const allAgainCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
   // J4：搜索态隐藏 tab 且跨全部分组命中（g1 的 b 会话也命中）
   state.search = "b 会话";
   drawer.renderDrawer();
@@ -4420,7 +4438,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
   const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
-  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, dotOnGroup, groupCwds, pinnedFirstCwd, ungroupedCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, groupCwds, pinnedFirstCwd, manageOpened, manageTitle, manageListVisible, createOpened, createTitle, createListHidden, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
 })()`;
 
 function wgRenderChecks(obs) {
@@ -4429,21 +4447,29 @@ function wgRenderChecks(obs) {
   const r = (obs.steps ?? []).find((step) => step && step.__wg === "drawer") ?? null;
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
-    "场景 WG（X19 G1）：切换条 = 全部 / 自定义组 / 未分组 / 管理分组；活跃工作区所在组 chip 有指示点；全部下 3 个工作区",
-    Array.isArray(r?.tabTexts) && r.tabTexts[0] === "全部" && r.tabTexts[1] === "工作" && r.tabTexts.some((x) => x.includes("未分组")) && r.tabTexts.some((x) => x.includes("管理分组")) &&
-      r.unpinned === undefined && r.hasUngroupedTab === true && r.dotOnGroup === true && Array.isArray(r.allCwds) && r.allCwds.join(",") === "/wg/a,/wg/b,/wg/c",
+    "场景 WG（X19 G1）：切换条 = 全部 / 自定义组 / 新建分组（无未分组无管理分组）；活跃工作区所在组 chip 有指示点；全部下 3 个工作区",
+    Array.isArray(r?.tabTexts) && r.tabTexts[0] === "全部" && r.tabTexts[1] === "工作" && r.tabTexts.includes("新建分组") &&
+      !r.tabTexts.some((x) => x.includes("未分组") || x.includes("管理分组")) &&
+      r.hasUngroupedTab === false && r.hasCreateBtn === true && r.dotOnGroup === true && Array.isArray(r.allCwds) && r.allCwds.join(",") === "/wg/a,/wg/b,/wg/c",
     err(r) || `tabs=${JSON.stringify(r?.tabTexts)} all=${r?.allCwds} dot=${r?.dotOnGroup}`,
   );
   add(
-    "场景 WG（X19 G2/G3）：点自定义组只显示该组工作区；组内 pinnedFirst 仍置顶；未分组 tab 只显示未归属",
+    "场景 WG（X19 G2/G3）：点自定义组只显示该组工作区；组内 pinnedFirst 仍置顶；未归属工作区在全部",
     Array.isArray(r?.groupCwds) && r.groupCwds.join(",") === "/wg/a,/wg/b" && r.pinnedFirstCwd === "/wg/b" &&
-      Array.isArray(r.ungroupedCwds) && r.ungroupedCwds.join(",") === "/wg/c",
-    err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} ungrouped=${r?.ungroupedCwds}`,
+      Array.isArray(r?.allAgainCwds) && r.allAgainCwds.join(",") === "/wg/a,/wg/b,/wg/c",
+    err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} allAgain=${r?.allAgainCwds}`,
+  );
+  add(
+    "场景 WG（X19 G6/G7）：再次点当前自定义组开管理；新建分组按钮只开新建表单且提交创建成功并关层",
+    r?.manageOpened === true && r.manageTitle === "管理分组" && r.manageListVisible === true &&
+      r.createOpened === true && r.createTitle === "新建分组" && r.createListHidden === true && r.createClosed === true &&
+      Array.isArray(r?.tabsAfterCreate) && r.tabsAfterCreate.includes("新组"),
+    err(r) || `manage=${r?.manageOpened}/${r?.manageTitle}/${r?.manageListVisible} create=${r?.createOpened}/${r?.createTitle}/${r?.createListHidden}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
   );
   add(
     "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落全部且工作区仍在",
     r?.tabsHiddenInSearch === true && Array.isArray(r?.searchCwds) && r.searchCwds.join(",") === "/wg/b" &&
-      r.fallbackActive === "__all__" && Array.isArray(r.cwdsAfterDelete) && r.cwdsAfterDelete.join(",") === "/wg/a,/wg/b,/wg/c",
+      r.fallbackActive === "__all__" && Array.isArray(r?.cwdsAfterDelete) && r.cwdsAfterDelete.join(",") === "/wg/a,/wg/b,/wg/c",
     err(r) || `hidden=${r?.tabsHiddenInSearch} search=${r?.searchCwds} fallback=${r?.fallbackActive} afterDel=${r?.cwdsAfterDelete}`,
   );
   return results;

@@ -74,14 +74,14 @@ export function groupModelChecks(m) {
   ck("renameWorkspaceGroup", renamed[0].name === "新名" && m.renameWorkspaceGroup(norm, "g1", " ")[0].name === "工作");
   ck("deleteWorkspaceGroup 路径回未分组", m.groupOfWorkspace(m.deleteWorkspaceGroup(norm, "g1"), "/a") === "" && m.deleteWorkspaceGroup(norm, "nx").length === norm.length);
   ck("moveWorkspaceGroup 上下移与边界", m.moveWorkspaceGroup(norm, "g1", 1)[1].id === "g1" && m.moveWorkspaceGroup(norm, "g1", -1)[0].id === "g1" && m.moveWorkspaceGroup(norm, "g2", 1)[1].id === "g2");
-  // tab 过滤
-  ck("workspaceInGroupTab 全部/未分组/组", m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/a") && m.workspaceInGroupTab(norm, m.UNGROUPED_GROUP_TAB, "/x") && !m.workspaceInGroupTab(norm, "g2", "/a") && m.workspaceInGroupTab(norm, "g2", "/d"));
+  // tab 过滤（web-group-ux-r1：不显示「未分组」chip，未归属工作区只在「全部」）
+  ck("workspaceInGroupTab 全部/组/未归属只在全部", m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/a") && m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/x") && !m.workspaceInGroupTab(norm, "g2", "/a") && m.workspaceInGroupTab(norm, "g2", "/d") && !m.workspaceInGroupTab(norm, "g2", "/x"));
   const tabs = m.workspaceGroupTabs(norm, [{ path: "/a" }, { path: "/d" }, { path: "/x" }]);
-  ck("workspaceGroupTabs 顺序与未分组出现", tabs.map((t) => t.id).join(",") === `${m.ALL_GROUP_TAB},g1,g2,${m.UNGROUPED_GROUP_TAB}`);
-  const tabsNoUngrouped = m.workspaceGroupTabs(norm, [{ path: "/a" }, { path: "/d" }]);
-  ck("workspaceGroupTabs 无未归属不显示未分组", tabsNoUngrouped.every((t) => t.id !== m.UNGROUPED_GROUP_TAB));
-  ck("activeWorkspaceGroupTab", m.activeWorkspaceGroupTab(norm, "/d") === "g2" && m.activeWorkspaceGroupTab(norm, "/x") === m.UNGROUPED_GROUP_TAB && m.activeWorkspaceGroupTab(norm, "") === "");
-  ck("resolveGroupTab 组被删回落全部", m.resolveGroupTab(norm, "g1") === "g1" && m.resolveGroupTab(norm, "gone") === m.ALL_GROUP_TAB);
+  ck("workspaceGroupTabs 只有全部与自定义组（无未分组）", tabs.map((t) => t.id).join(",") === `${m.ALL_GROUP_TAB},g1,g2` && tabs.every((t) => t.kind !== "ungrouped"));
+  const tabsNoGroups = m.workspaceGroupTabs([], [{ path: "/x" }]);
+  ck("workspaceGroupTabs 无分组时仅全部（未归属放全部）", tabsNoGroups.length === 1 && tabsNoGroups[0].id === m.ALL_GROUP_TAB);
+  ck("activeWorkspaceGroupTab 未归属不给 chip 指示", m.activeWorkspaceGroupTab(norm, "/d") === "g2" && m.activeWorkspaceGroupTab(norm, "/x") === "" && m.activeWorkspaceGroupTab(norm, "") === "");
+  ck("resolveGroupTab 组被删/旧未分组值回落全部", m.resolveGroupTab(norm, "g1") === "g1" && m.resolveGroupTab(norm, "gone") === m.ALL_GROUP_TAB && m.resolveGroupTab(norm, m.UNGROUPED_GROUP_TAB) === m.ALL_GROUP_TAB);
   return red;
 }
 
@@ -96,8 +96,9 @@ for (const name of [
   "moveWorkspaceToGroup 剥离旧组", "moveWorkspaceToGroup 幂等", "moveWorkspaceToGroup 目标不存在=移出",
   "moveWorkspaceToGroup 空路径不改", "createWorkspaceGroup 追加且 id 不冲突", "createWorkspaceGroup 空名忽略",
   "renameWorkspaceGroup", "deleteWorkspaceGroup 路径回未分组", "moveWorkspaceGroup 上下移与边界",
-  "workspaceInGroupTab 全部/未分组/组", "workspaceGroupTabs 顺序与未分组出现",
-  "workspaceGroupTabs 无未归属不显示未分组", "activeWorkspaceGroupTab", "resolveGroupTab 组被删回落全部",
+  "workspaceInGroupTab 全部/组/未归属只在全部", "workspaceGroupTabs 只有全部与自定义组（无未分组）",
+  "workspaceGroupTabs 无分组时仅全部（未归属放全部）", "activeWorkspaceGroupTab 未归属不给 chip 指示",
+  "resolveGroupTab 组被删/旧未分组值回落全部",
 ]) check(`J1 ${name}`, !red.includes(name));
 
 // ---------- 静态接线（J2–J7） ----------
@@ -115,7 +116,8 @@ check("J2 分组 tab 条接线：容器 + renderGroupTabs + 过滤接入 renderD
   html.includes('id="workspace-group-tabs"') && drawer.includes("function renderGroupTabs(") &&
   drawer.includes("workspaceInGroupTab(state.workspaceGroups, groupTab, group.path)") &&
   drawer.includes("activeGroups = activeGroups.filter(inGroupTab);") &&
-  drawer.includes("inactiveGroups.filter(inGroupTab)"));
+  drawer.includes("inactiveGroups.filter(inGroupTab)") &&
+  drawer.includes("const tabs = workspaceGroupTabs(state.workspaceGroups);"));
 check("J3 排序与固定不回归：分组过滤在 pinnedFirst(sortWorkspaceGroups(...)) 之前",
   drawer.indexOf("activeGroups = activeGroups.filter(inGroupTab);") < drawer.indexOf("activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups"));
 check("J4 搜索态忽略/隐藏分组 tab",
@@ -124,11 +126,14 @@ check("J4 搜索态忽略/隐藏分组 tab",
 check("J5 持久化键与写回单一入口",
   state.includes('workspaceGroups: "pihub.workspaceGroups"') && sessions.includes("loadWorkspaceGroupPrefs()") &&
   sessions.includes("store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(state.workspaceGroups))"));
-check("J6 移动与分组管理弹层接线 + 删除二次确认 + Esc",
+check("J6 移动与分组弹层接线 + 新建按钮（web-group-ux-r1）+ 删除二次确认 + Esc",
   html.includes('id="btn-group-move"') && html.includes('id="move-group-modal"') &&
   html.includes('id="group-manage-modal"') && dialogs.includes("function openMoveGroupDialog(") &&
-  dialogs.includes("function openGroupManageDialog(") && dialogs.includes("window.confirm(t(\"dialogs.groupDeleteConfirm\"") &&
-  dialogs.includes("closeGroupModals();"));
+  dialogs.includes("function openGroupManageDialog(") && dialogs.includes("groupManageCreateOnly") &&
+  dialogs.includes("if (groupManageCreateOnly) {") && dialogs.includes("window.confirm(t(\"dialogs.groupDeleteConfirm\"") &&
+  dialogs.includes("closeGroupModals();") &&
+  drawer.includes("group-tab-create") && drawer.includes('t("drawer.groupCreate")') &&
+  !drawer.includes("group-tab-manage") && !drawer.includes('t("drawer.groupManage")'));
 check("J7 可访问性与尺寸：role=tab/aria-selected + 点击区 min-height",
   drawer.includes('btn.setAttribute("role", "tab")') && drawer.includes('btn.setAttribute("aria-selected"') &&
   css.includes(".group-tab {") && css.includes("min-height: 32px;") && css.includes(".group-pick-item {") && css.includes("min-height: 40px;"));

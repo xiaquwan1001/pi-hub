@@ -233,6 +233,32 @@ try {
     })()`),
   );
   line("B3 点候选补全完整路径并收起候选", b3.value === WS_A && b3.hidden === true, JSON.stringify(b3));
+  // B3b：补全/选中完整目录后不因聚焦再弹同值自身候选（web-group-ux-r1）
+  await sleep(450);
+  const b3b = JSON.parse(
+    await evaluate(`JSON.stringify({
+      hidden: document.getElementById("cwd-suggestions").hidden,
+      items: [...document.querySelectorAll("#cwd-suggestions .cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
+    })`),
+  );
+  line("B3b 选中完整目录后不弹同值候选气泡", b3b.hidden === true && b3b.items.length === 0, JSON.stringify(b3b));
+  // 手输完整目录（等于已有工作区 WS_B）也不应把自身作为候选
+  const b3c = JSON.parse(
+    await evaluate(`(async () => {
+      const i = document.getElementById("new-cwd");
+      i.value = ${JSON.stringify(WS_B)};
+      i.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 450));
+      const box = document.getElementById("cwd-suggestions");
+      return JSON.stringify({
+        hidden: box.hidden,
+        items: [...box.querySelectorAll(".cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
+      });
+    })()`),
+  );
+  line("B3c 输入完整目录路径时自身不出现在候选里", !b3c.items.includes(WS_B) && !b3c.items.some((x) => x === "ws-b"), JSON.stringify(b3c));
+  // 复位输入，B4 选择器仍从 WS_A 起步
+  await evaluate(`document.getElementById("new-cwd").value = ${JSON.stringify(WS_A)}; true`);
 
   // B4：选择器 —— 从输入框当前路径（WS_A 存在）起步，列 project-one（不列 notes.txt），点进去/上一级/选择
   await evaluate(`document.getElementById("btn-cwd-browse").click()`);
@@ -259,6 +285,15 @@ try {
     await evaluate(`JSON.stringify({ hidden: document.getElementById("cwd-picker-modal").hidden, value: document.getElementById("new-cwd").value })`),
   );
   line("B4 选择此文件夹写回输入框并关闭模态", b4d.hidden === true && b4d.value === WS_A, JSON.stringify(b4d));
+  // B4d2：选择文件夹后等 focus 触发的联想跑完，不再冒出一行同目录名气泡
+  await sleep(450);
+  const b4d2 = JSON.parse(
+    await evaluate(`JSON.stringify({
+      hidden: document.getElementById("cwd-suggestions").hidden,
+      items: [...document.querySelectorAll("#cwd-suggestions .cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
+    })`),
+  );
+  line("B4d 选文件夹后不冒出一行同目录名气泡", b4d2.hidden === true && b4d2.items.length === 0, JSON.stringify(b4d2));
   await evaluate(`document.getElementById("btn-cwd-browse").click()`);
   await sleep(400);
   await evaluate(`document.getElementById("cwd-picker-home").click()`);

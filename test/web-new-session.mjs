@@ -130,8 +130,9 @@ function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css 
   );
   check(
     "L1 表单提交同样不 POST /v1/sessions（走 prepareNewSession + resetNewDraft）",
-    formSrc.includes("await prepareNewSession(cwd, model)") &&
+    formSrc.includes("await prepareNewSession(cwd)") &&
       formSrc.includes("resetNewDraft(path)") &&
+      !formSrc.includes("new-model") &&
       !formSrc.includes("createSessionIn") &&
       !/sessions-create|method:\s*"POST"/.test(prepareBody) &&
       /api\(`\$\{endpointPath\("workspace"\)\}\?path=\$\{encodeURIComponent\(cwd\)\}`\)/.test(prepareBody),
@@ -973,9 +974,7 @@ const formOk = JSON.parse(
     actions.setNewSessionOpen(true, ${JSON.stringify(WS_B)});
     const form = document.getElementById("new-session");
     document.getElementById("new-cwd").value = ${JSON.stringify(WS_B)};
-    const sel = document.getElementById("new-model");
-    sel.append(new Option("prov/form-model", "prov/form-model"));
-    sel.value = "prov/form-model";
+    const hasNewModel = Boolean(document.getElementById("new-model"));
     window.__stub.posts = 0; window.__stub.workspaceGets = 0; window.__stub.postBodies = [];
     const beforeRows = document.querySelectorAll("#session-list .session-item").length;
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -996,6 +995,7 @@ const formOk = JSON.parse(
       errorHidden: document.getElementById("new-error").hidden,
       sessionActionsHidden: document.getElementById("session-actions").hidden,
       title: document.getElementById("session-title").textContent,
+      hasNewModel,
     });
   `),
 );
@@ -1013,9 +1013,9 @@ line(
   JSON.stringify(formOk),
 );
 line(
-  "[LAZY] 表单里选的模型不丢：记入 pendingModel 等首次建会话带上",
-  formOk.pendingModel === "prov/form-model",
-  `pendingModel=${JSON.stringify(formOk.pendingModel)}`,
+  "[LAZY] 新建会话/工作区表单不再有重复模型选择（#new-model 已移除；模型只走输入栏）",
+  formOk.hasNewModel === false && formOk.pendingModel === "",
+  `hasNewModel=${formOk.hasNewModel} pendingModel=${JSON.stringify(formOk.pendingModel)}`,
 );
 
 const formBad = JSON.parse(
@@ -1025,8 +1025,6 @@ const formBad = JSON.parse(
     actions.setNewSessionOpen(true, ${JSON.stringify(badDir)});
     const form = document.getElementById("new-session");
     document.getElementById("new-cwd").value = ${JSON.stringify(badDir)};
-    const sel = document.getElementById("new-model");
-    sel.value = "prov/bad-model";
     window.__stub.posts = 0; window.__stub.workspaceGets = 0;
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     const t0 = performance.now();
@@ -1051,7 +1049,7 @@ line(
     formBad.posts === 0 &&
     formBad.draftKey === `n:${WS_B}` &&
     formBad.sessionId === null &&
-    formBad.pendingModel === "prov/form-model",
+    formBad.pendingModel === "",
   JSON.stringify(formBad),
 );
 // 关闭表单，别影响后面的发送测试

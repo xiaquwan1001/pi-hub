@@ -996,10 +996,13 @@ if (process.argv.includes("--selftest")) {
   check("清单行显示会话名 + 状态 + cwd", app.includes("live-menu-name") && app.includes("live-menu-meta") && app.includes("liveRowState(row)"));
   // ② ＋ 直达：目标工作区已知就不再弹表单；新建会话 = 本地草稿态（不 GET/POST 建会话）
   check(
-    "prepareNewSession 是唯一新建入口（表单与 ＋ 共用，只校验目录）",
-    /async function prepareNewSession\(cwd, model = ""\)/.test(app) &&
-      app.includes("await prepareNewSession(cwd, model)") &&
-      app.includes("await prepareNewSession(target)"),
+    "prepareNewSession 是唯一新建入口（表单与 ＋ 共用，只校验目录；新建表单无重复模型选择）",
+    /async function prepareNewSession\(cwd\)/.test(app) &&
+      app.includes("await prepareNewSession(cwd)") &&
+      app.includes("await prepareNewSession(target)") &&
+      !html.includes('id="new-model"') &&
+      !app.includes('$("new-model")') &&
+      read("web/composer.js").includes('const select = $("model-select");'),
   );
   check(
     "＋ 直达先校验目录，但不再 POST /v1/sessions（首次发送才建会话）",
