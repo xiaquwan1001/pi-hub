@@ -4516,6 +4516,7 @@ const SCENARIO_QR_REORDER = `(async () => {
     let defer = null;
     let deferredResolve = null;
     let nextReply = null;
+    let getReply = null;
     const mkItems = (steering, followUp) => [
       ...steering.map((it, index) => ({ id: it.id, kind: "steering", index, text: it.text, source: it.source || "user", sourceTag: it.sourceTag || null, locked: false })),
       ...followUp.map((it, index) => ({ id: it.id, kind: "followUp", index, text: it.text, source: it.source || "user", sourceTag: it.sourceTag || null, locked: false })),
@@ -4547,6 +4548,7 @@ const SCENARIO_QR_REORDER = `(async () => {
           return reply;
         }
         if (url.endsWith("/queue")) {
+          if (getReply) return getReply;
           return Object.assign({ known: true }, frame(13, [S("q9", "Z")], []));
         }
         if (url.endsWith("/queue/clear")) {
@@ -4676,6 +4678,18 @@ const SCENARIO_QR_REORDER = `(async () => {
     await wait(60);
     const rowsAfterLateMove = rowsOf();
 
+    // ---- 8) 400 invalid_queue_move（known:false 用 id）：刷新 GET /queue + 友好提示（复核 P2-4） ----
+    app.handleEvent(Object.assign({ type: "queue" }, frame(16, [S("q9", "Z"), S("q8", "Y")], [])));
+    getReply = Object.assign({ known: true }, frame(17, [S("q9", "Z"), S("q11", "V")], []));
+    const getCallsBeforeInvalid = calls.filter((c) => c.url.endsWith("/queue")).length;
+    nextReply = { error: Object.assign(new Error("item cannot be resolved"), { status: 400, code: "invalid_queue_move" }) };
+    btnOf("q8", ".queue-move-up").click();
+    await wait(80);
+    const getCallsAfterInvalid = calls.filter((c) => c.url.endsWith("/queue")).length;
+    const rowsAfterInvalid = rowsOf();
+    const toastInvalid = toasts[toasts.length - 1];
+    getReply = null;
+
     // 还原现场
     stateMod.state.sessionId = prevSession;
     localStorage.removeItem("pihub.queueReorderWarned");
@@ -4694,6 +4708,7 @@ const SCENARIO_QR_REORDER = `(async () => {
       before500, after500, toast500, call500, warnAfterSuppressed,
       getUrl: getCall ? getCall.url : null, rowsAfterGet,
       rowsAfterDequeue, lateMoveBody, rowsAfterLateMove,
+      getCallsBeforeInvalid, getCallsAfterInvalid, rowsAfterInvalid, toastInvalid,
       callCount: calls.length,
     };
   } catch (e) { return { __qr: "reorder", thrown: String((e && e.stack) || e) }; }
@@ -4776,6 +4791,14 @@ function qrRenderChecks(obs) {
     typeof q?.getUrl === "string" && q.getUrl === "/v1/sessions/sess-qr/queue"
       && Array.isArray(q?.rowsAfterGet) && q.rowsAfterGet.join("|") === "steering:0:q9:Z",
     err(q) || JSON.stringify({ getUrl: q?.getUrl, rows: q?.rowsAfterGet }),
+  );
+  add(
+    "QR 400 invalid_queue_move（known:false 用 id）：回退 GET /queue 刷新权威快照 + 友好提示（复核 P2-4）",
+    Number.isFinite(q?.getCallsBeforeInvalid) && Number.isFinite(q?.getCallsAfterInvalid)
+      && q.getCallsAfterInvalid === q.getCallsBeforeInvalid + 1
+      && Array.isArray(q?.rowsAfterInvalid) && q.rowsAfterInvalid.join("|") === "steering:0:q9:Z|steering:1:q11:V"
+      && q?.toastInvalid === "队列已刷新，请重试",
+    err(q) || JSON.stringify({ before: q?.getCallsBeforeInvalid, after: q?.getCallsAfterInvalid, rows: q?.rowsAfterInvalid, toast: q?.toastInvalid }),
   );
   add(
     "QR dequeueAll 作废 in-flight token：清空后迟到的 move 回包不改回队列（不闪回）",
@@ -5670,6 +5693,16 @@ const QR_NO_DEQUEUE_TOKEN_ROOT = SELFTEST
     "dequeueAll 不作废 in-flight token",
   )
   : null;
+const QR_NO_INVALID_REFRESH_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "state.js",
+    (src) => src.replace(
+      '    } else if (err?.code === "invalid_queue_move") {\n      // 复核 P2-4：known:false（hub 重启/影子重建）用 id 改序被 400 拒绝 → 刷新快照降级。\n      await refreshQueueSnapshot(sessionId, token);\n      queueDeps.toast?.(t("state.queueSnapshotRefreshed"));\n',
+      "",
+    ),
+    "invalid_queue_move 不刷新快照",
+  )
+  : null;
 
 // 阴性控制（web-mark-all-read-r1 B-9）：① markAllRead 改回只用 now（忽略 updatedAt / 丢旧条目）⇒ 场景 ALL-READ 必红；
 // ② 删按钮 + 删绑定（页面不炸但按钮不存在、点击无效）⇒ 场景 ALL-READ 必红。
@@ -6417,6 +6450,7 @@ if (!fs.existsSync(FIREFOX)) {
     { root: QR_NO_WARN_ROOT, label: "去掉丢失面警告闸门", hit: "警告闸门" },
     { root: QR_TOGGLE_APPEND_ROOT, label: "切 kind 回退成追加到目标组末尾", hit: "切 kind" },
     { root: QR_NO_DEQUEUE_TOKEN_ROOT, label: "dequeueAll 不作废 in-flight token", hit: "dequeueAll 作废 in-flight token" },
+    { root: QR_NO_INVALID_REFRESH_ROOT, label: "invalid_queue_move 不刷新快照（只当通用失败）", hit: "400 invalid_queue_move" },
   ];
   for (const c of qrControls) {
     let run = { obs: null, error: "" };

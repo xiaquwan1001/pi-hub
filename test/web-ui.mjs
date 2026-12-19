@@ -6348,6 +6348,14 @@ function queueReorderUiChecks(src) {
       && netSrc.includes("payload?.error?.data ?? null"),
   );
   check(
+    "QR 400 invalid_queue_move（known:false 用 id）：回退 GET /queue 刷新快照 + 友好提示（复核 P2-4）",
+    /else if \(err\?\.code === "invalid_queue_move"\) \{[\s\S]{0,200}await refreshQueueSnapshot\(sessionId, token\);/.test(moveBody)
+      && moveBody.indexOf('err?.code === "invalid_queue_move"') < moveBody.indexOf('t("state.queueMoveFailed"')
+      && moveBody.includes('t("state.queueSnapshotRefreshed")')
+      && zh["state.queueSnapshotRefreshed"] === "队列已刷新，请重试"
+      && typeof en["state.queueSnapshotRefreshed"] === "string" && en["state.queueSnapshotRefreshed"].length > 0,
+  );
+  check(
     "QR 附件按 id 对账重排（state.js 不再从文本差删附件）",
     applyBody.includes("applyQueueSnapshot(prev, ev, {")
       && !applyBody.includes("dropQueuedAttachments")
@@ -6368,7 +6376,7 @@ function queueReorderUiChecks(src) {
         "state.queueMoveUpTitle", "state.queueMoveDownTitle", "state.queueMoveUpAria", "state.queueMoveDownAria",
         "state.queueSourceSystem", "state.queueSourceSystemPlain", "state.queueSourceUnknown",
         "state.queueReorderWarn", "state.queueReorderWarnDontAsk", "state.queueReorderWarnOk",
-        "state.queueConflictRefreshed", "state.queueNotMovable", "state.queueMoveFailed",
+        "state.queueConflictRefreshed", "state.queueSnapshotRefreshed", "state.queueNotMovable", "state.queueMoveFailed",
       ].every((key) => typeof zh[key] === "string" && zh[key] && typeof en[key] === "string" && en[key]),
   );
   return results;
@@ -6423,6 +6431,15 @@ if (process.argv.includes("--selftest")) {
       mutate: (text) => text.replace(
         "state.queue = merged.stale ? prev : merged.queue;",
         "state.queue = merged.stale ? normalizeQueueFrame(data) : merged.queue;",
+      ),
+    },
+    {
+      field: "state",
+      label: "invalid_queue_move 分支不刷新快照（只当通用失败）",
+      needle: "400 invalid_queue_move",
+      mutate: (text) => text.replace(
+        /    } else if \(err\?\.code === "invalid_queue_move"\) \{\n[\s\S]*?queueDeps\.toast\?\.\(t\("state\.queueSnapshotRefreshed"\)\);\n/,
+        "",
       ),
     },
     {
