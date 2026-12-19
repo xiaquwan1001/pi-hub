@@ -3582,6 +3582,31 @@ function u6RenderChecks(obs) {
   return results;
 }
 
+/** 场景 ALL-READ 判据（web-mark-all-read-r1 B-9：抽屉一键已读）。 */
+function allReadRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const a = (obs.steps ?? []).find((step) => step && step.__ar === "allread") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : "");
+  add(
+    "场景 ALL-READ（B-9）：未读绿点存在 → 真点 #btn-mark-all-read → readAt 取 max(now, updatedAt)、pihub.readAt 持久化（旧条目保留）",
+    a?.buttonPresent === true &&
+      a?.beforeDots >= 2 && a?.beforeUnreadRows >= 2 &&
+      typeof a?.readAtA === "number" && a.readAtA === a.future &&
+      typeof a?.readAtB === "number" && a.readAtB >= a.now &&
+      a?.storedA === a?.readAtA && a?.storedKeepOld === 7 && a?.keepOld === 7,
+    err(a) || JSON.stringify({ beforeDots: a?.beforeDots, beforeUnreadRows: a?.beforeUnreadRows, readAtA: a?.readAtA, future: a?.future, readAtB: a?.readAtB, now: a?.now, storedA: a?.storedA, storedKeepOld: a?.storedKeepOld, buttonPresent: a?.buttonPresent, label: a?.buttonLabel }),
+  );
+  add(
+    "场景 ALL-READ（B-9）：点击后组头绿点与会话行未读全消失 + toast「已全部标为已读」可见 + 按钮 aria-label 走 i18n",
+    a?.afterDots === 0 && a?.afterUnreadRows === 0 &&
+      a?.toastText === "已全部标为已读" && a?.toastVisible === true &&
+      a?.buttonLabel === "全部标为已读" && a?.errs === 0,
+    err(a) || JSON.stringify({ afterDots: a?.afterDots, afterUnreadRows: a?.afterUnreadRows, toast: a?.toastText, vis: a?.toastVisible, label: a?.buttonLabel, errs: a?.errs }),
+  );
+  return results;
+}
+
 // ------------------------------------------------- 场景 SLASH（slash-subcommand-r1）
 // 真 DOM / 真输入事件 / 真按钮点击：`/auto ` 出子命令候选 → mousedown 选中补全 → 发送走 /command。
 // window.fetch 换成受控夹具，记录请求 URL/body，并断言没有乐观用户气泡、没有误置流式态。
@@ -4738,6 +4763,73 @@ function qrRenderChecks(obs) {
   return results;
 }
 
+// 场景 ALL-READ（web-mark-all-read-r1 B-9）：真 DOM 里未读绿点 → 真点 #btn-mark-all-read →
+// readAt 更新（含 updatedAt 在未来时取 max(now, updatedAt)）、pihub.readAt 持久化、绿点消失、toast 出现。
+const SCENARIO_ALL_READ = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    await import(modUrl("app.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const drawerMod = await import(modUrl("drawer.js"));
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const prev = {
+      sessionId: stateMod.state.sessionId,
+      sessions: stateMod.state.sessions,
+      readAt: stateMod.state.readAt,
+      raw: localStorage.getItem("pihub.readAt"),
+    };
+    const drawer = document.getElementById("drawer");
+    const wasHidden = drawer ? drawer.hidden : true;
+    if (drawer) drawer.hidden = false;
+    const now = Date.now();
+    const future = now + 60000;
+    stateMod.state.sessions = [
+      { id: "allread-a", cwd: "/w/allread", name: "未读 A", preview: "x", updatedAt: new Date(future).toISOString(), live: false, status: "idle", lastStatus: "done" },
+      { id: "allread-b", cwd: "/w/allread2", name: "未读 B", preview: "y", updatedAt: new Date(now - 1000).toISOString(), live: false, status: "idle", lastStatus: "done" },
+    ];
+    stateMod.state.readAt = { "keep-old": 7 };
+    stateMod.state.sessionId = "someone-else";
+    drawerMod.renderDrawer();
+    await raf();
+    const beforeDots = document.querySelectorAll("#session-list .group-live.unread").length;
+    const beforeUnreadRows = document.querySelectorAll("#session-list .session-item.unread").length;
+    const toast = document.getElementById("toast");
+    if (toast) { toast.hidden = true; toast.textContent = ""; }
+    const btn = document.getElementById("btn-mark-all-read");
+    const buttonPresent = Boolean(btn);
+    const buttonLabel = btn ? btn.getAttribute("aria-label") : null;
+    if (btn) btn.click();
+    await raf();
+    const afterDots = document.querySelectorAll("#session-list .group-live.unread").length;
+    const afterUnreadRows = document.querySelectorAll("#session-list .session-item.unread").length;
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem("pihub.readAt") || "{}"); } catch {}
+    const readAt = stateMod.state.readAt;
+    const result = {
+      __ar: "allread",
+      now, future,
+      beforeDots, beforeUnreadRows, afterDots, afterUnreadRows,
+      buttonPresent, buttonLabel,
+      readAtA: readAt["allread-a"] ?? null,
+      readAtB: readAt["allread-b"] ?? null,
+      keepOld: readAt["keep-old"] ?? null,
+      storedA: stored["allread-a"] ?? null,
+      storedKeepOld: stored["keep-old"] ?? null,
+      toastText: toast ? toast.textContent : "",
+      toastVisible: toast ? !toast.hidden : false,
+      errs: (window.__errs || []).length,
+    };
+    stateMod.state.sessions = prev.sessions;
+    stateMod.state.readAt = prev.readAt;
+    stateMod.state.sessionId = prev.sessionId;
+    drawerMod.renderDrawer();
+    if (drawer) drawer.hidden = wasHidden;
+    if (prev.raw === null) localStorage.removeItem("pihub.readAt");
+    else localStorage.setItem("pihub.readAt", prev.raw);
+    return result;
+  } catch (e) { return { __ar: "allread", thrown: String((e && e.stack) || e) }; }
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -4805,6 +4897,8 @@ const RUNTIME_STEPS = [
   SCENARIO_WG_DRAWER,
   // 场景 QR（queue-reorder-r1 Stage 2）：排队条改序/切 kind/来源徽标/丢失面警告/409 回滚
   SCENARIO_QR_REORDER,
+  // 场景 ALL-READ（web-mark-all-read-r1 B-9）：一键已读（未读绿点 → 点击 → ready/persist/toast）
+  SCENARIO_ALL_READ,
 ];
 
 /**
@@ -5540,6 +5634,31 @@ const QR_TOGGLE_APPEND_ROOT = SELFTEST
     "model-queue.js",
     (src) => src.replace("return { kind, index: Math.min(fromIndex, targetLen) };", "return { kind, index: targetLen };"),
     "切 kind 回退成追加到目标组末尾",
+  )
+  : null;
+
+// 阴性控制（web-mark-all-read-r1 B-9）：① markAllRead 改回只用 now（忽略 updatedAt / 丢旧条目）⇒ 场景 ALL-READ 必红；
+// ② 删按钮 + 删绑定（页面不炸但按钮不存在、点击无效）⇒ 场景 ALL-READ 必红。
+const ALL_READ_ONLY_NOW_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "sessions.js",
+    "state.readAt = allReadAt(state.readAt, state.sessions, Date.now());",
+    "state.readAt = Object.fromEntries(state.sessions.map((row) => [String(row?.id ?? \"\").trim(), Date.now()]).filter(([k]) => k));",
+  )
+  : null;
+const ALL_READ_NO_BUTTON_ROOT = SELFTEST
+  ? doctoredWebRootMany(
+    [
+      {
+        file: "index.html",
+        mutate: (src) => src.replace(/<button id="btn-mark-all-read"[\s\S]*?<\/button>\n/, ""),
+      },
+      {
+        file: "sessions.js",
+        mutate: (src) => src.replace('  $("btn-mark-all-read").addEventListener("click", () => markAllRead());\n', ""),
+      },
+    ],
+    "删掉一键已读按钮与绑定",
   )
   : null;
 
@@ -6284,6 +6403,31 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（web-mark-all-read-r1 B-9）：只改 now / 删按钮 ⇒ 场景 ALL-READ 必红 ----
+  const allReadControls = [
+    { root: ALL_READ_ONLY_NOW_ROOT, label: "markAllRead 改回只用 now（忽略 updatedAt）", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
+    { root: ALL_READ_NO_BUTTON_ROOT, label: "删掉一键已读按钮", hit: "场景 ALL-READ（B-9）：未读绿点存在" },
+  ];
+  for (const c of allReadControls) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_ALL_READ] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = allReadRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 ALL-READ 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   let run = { obs: null, error: "" };
   try {
@@ -6322,6 +6466,7 @@ if (!fs.existsSync(FIREFOX)) {
     for (const result of r13AttRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of wgRenderChecks(obs)) check(result.name, result.ok, result.detail);
     for (const result of qrRenderChecks(obs)) check(result.name, result.ok, result.detail);
+    for (const result of allReadRenderChecks(obs)) check(result.name, result.ok, result.detail);
     // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
     let localeRun = { obs: null, error: "" };
     try {

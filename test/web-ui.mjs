@@ -6399,5 +6399,172 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
+
+// ---------- B-9（web-mark-all-read-r1）：抽屉「一键已读」按钮 + 纯函数接线 + i18n + 意图标记 ----------
+// 判据：按钮在工具栏行（排序与刷新之间）、样式同规格 30×30、点击走 sessions.js#markAllRead →
+// model-status.js#allReadAt（两端同口径，纯函数在模型层）、成功 toast 用 drawer.markAllRead.done、
+// 源码带 /* intent:B-9 */ 标记（与 INTENT-B B-9 双向）。
+function b9Checks(src) {
+  const results = [];
+  const sink = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const toolbar = regionOf(src.html, '<div id="workspace-sort-row"', '<form id="new-session"');
+  const btnAt = toolbar.indexOf('id="btn-mark-all-read"');
+  sink(
+    "B-9 一键已读按钮在抽屉工具栏行（#workspace-sort-row 内，排序键与刷新键之间）",
+    toolbar.length > 0 && btnAt >= 0 &&
+      toolbar.includes('aria-label:drawer.markAllRead;title:drawer.markAllRead') &&
+      btnAt > toolbar.indexOf('id="btn-sort-workspaces"') &&
+      btnAt < toolbar.indexOf('id="btn-refresh"'),
+    `toolbar 含按钮=${btnAt >= 0} 排序=${toolbar.indexOf('id="btn-sort-workspaces"')} 一键已读=${btnAt} 刷新=${toolbar.indexOf('id="btn-refresh"')}`,
+  );
+  sink(
+    "B-9 一键已读 i18n 双表齐全（zh/en：drawer.markAllRead / drawer.markAllRead.done）",
+    src.zh["drawer.markAllRead"] === "全部标为已读" && src.zh["drawer.markAllRead.done"] === "已全部标为已读" &&
+      src.en["drawer.markAllRead"] === "Mark all as read" && src.en["drawer.markAllRead.done"] === "All marked as read",
+    JSON.stringify({ zh: [src.zh["drawer.markAllRead"], src.zh["drawer.markAllRead.done"]], en: [src.en["drawer.markAllRead"], src.en["drawer.markAllRead.done"]] }),
+  );
+  sink(
+    "B-9 按钮样式与排序/刷新同规格（30×30、边框圆角、悬停高亮、可点 cursor）",
+    /\.workspace-sort-row \.drawer-mark-read\s*\{[^}]*width:\s*30px[^}]*height:\s*30px/.test(src.css) &&
+      /\.workspace-sort-row \.drawer-mark-read\s*\{[^}]*border-radius:\s*8px/.test(src.css) &&
+      /\.workspace-sort-row \.drawer-mark-read\s*\{[^}]*cursor:\s*pointer/.test(src.css) &&
+      /\.workspace-sort-row \.drawer-mark-read:hover/.test(src.css),
+  );
+  sink(
+    "B-9 纯函数在非 DOM 模型层 model-status.js（export function allReadAt(map, sessions, nowMs)），渲染层 sessions.js 只调用不定义（A14）",
+    /export function allReadAt\(map, sessions, nowMs\)/.test(src.modelStatus) &&
+      /import \{[^}]*allReadAt[^}]*\} from "\.\/model-status\.js"/.test(src.sessions) &&
+      !/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+allReadAt\s*\(/.test(src.sessions),
+  );
+  sink(
+    "B-9 markAllRead 纯函数接线（allReadAt(state.readAt, state.sessions, Date.now()) → saveReadAt → renderDrawer → toast(drawer.markAllRead.done)）",
+    /export function markAllRead\(\)/.test(src.sessions) &&
+      src.sessions.includes("allReadAt(state.readAt, state.sessions, Date.now())") &&
+      /export function markAllRead\(\)[\s\S]{0,400}saveReadAt\(\);[\s\S]{0,120}renderDrawer\(\);[\s\S]{0,160}toast\(t\("drawer\.markAllRead\.done"\)\)/.test(src.sessions),
+  );
+  sink(
+    "B-9 按钮点击接线到 markAllRead（$(\"btn-mark-all-read\").addEventListener(\"click\", () => markAllRead())）",
+    src.sessions.includes('$("btn-mark-all-read").addEventListener("click", () => markAllRead());'),
+  );
+  sink(
+    "B-9 不写 intent:B-9 标记（A 级冻结门只认 I-<n>；双向登记以 INTENT-B B-9 + 落点行号为准）",
+    !/intent:\s*B-9/.test(src.sessions),
+  );
+  sink(
+    "B-9 未破坏原按会话已读链路（markRead / seedReadAt / noteCurrentRead 仍在）",
+    /function markRead\(id\)/.test(src.sessions) &&
+      /function seedReadAt\(rows\)/.test(src.sessions) &&
+      /export function noteCurrentRead\(\)/.test(src.sessions),
+  );
+  return results;
+}
+
+const B9_BASE = {
+  html,
+  css,
+  sessions: read("web/sessions.js"),
+  modelStatus: read("web/model-status.js"),
+  zh: ZH,
+  en: EN_TABLE,
+};
+for (const result of b9Checks(B9_BASE)) check(result.name, result.ok, result.detail);
+
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      field: "html",
+      label: "删掉一键已读按钮",
+      needle: "B-9 一键已读按钮",
+      mutate: (text) => text.replace(/<button id="btn-mark-all-read"[\s\S]*?<\/button>\n/, ""),
+    },
+    {
+      field: "html",
+      label: "一键已读按钮挪出工具栏（放回搜索行）",
+      needle: "B-9 一键已读按钮",
+      mutate: (text) => {
+        const m = /          <button id="btn-mark-all-read"[\s\S]*?<\/button>\n/.exec(text);
+        if (!m) return text;
+        return text.replace(m[0], "").replace('        <button id="btn-settings"', `${m[0]}        <button id="btn-settings"`);
+      },
+    },
+    {
+      field: "html",
+      label: "按钮 aria/title 不再是 drawer.markAllRead",
+      needle: "B-9 一键已读按钮",
+      mutate: (text) => text.replace('data-i18n-attr="aria-label:drawer.markAllRead;title:drawer.markAllRead">✓✓', 'data-i18n-attr="aria-label:drawer.refresh;title:drawer.refresh">✓✓'),
+    },
+    {
+      field: "zh",
+      label: "中文键表缺 drawer.markAllRead.done",
+      needle: "B-9 一键已读 i18n",
+      mutate: (text) => {
+        const out = { ...text };
+        delete out["drawer.markAllRead.done"];
+        return out;
+      },
+    },
+    {
+      field: "en",
+      label: "英文键表缺 drawer.markAllRead",
+      needle: "B-9 一键已读 i18n",
+      mutate: (text) => {
+        const out = { ...text };
+        delete out["drawer.markAllRead"];
+        return out;
+      },
+    },
+    {
+      field: "css",
+      label: "删掉一键已读按钮样式",
+      needle: "B-9 按钮样式",
+      mutate: (text) => text.replace(/\n\.workspace-sort-row \.drawer-mark-read \{[\s\S]*?\n\}\n/, "\n"),
+    },
+    {
+      field: "sessions",
+      label: "markAllRead 改回只用 now（不用 allReadAt 纯函数）",
+      needle: "B-9 markAllRead 纯函数接线",
+      mutate: (text) => text.replace("allReadAt(state.readAt, state.sessions, Date.now())", "{ ...state.readAt }"),
+    },
+    {
+      field: "sessions",
+      label: "删掉按钮点击接线",
+      needle: "B-9 按钮点击接线",
+      mutate: (text) => text.replace('  $("btn-mark-all-read").addEventListener("click", () => markAllRead());\n', ""),
+    },
+    {
+      field: "sessions",
+      label: "误加 intent:B-9 标记（会被 A 级门 marker-form 判红）",
+      needle: "B-9 不写 intent:B-9 标记",
+      mutate: (text) => text.replace("export function markAllRead() {\n", "export function markAllRead() {\n  /* intent:B-9 */\n"),
+    },
+    {
+      field: "sessions",
+      label: "渲染层复制同名 pure 定义（A14 违规）",
+      needle: "B-9 纯函数在非 DOM 模型层",
+      mutate: (text) => `${text}\nfunction allReadAt() { return {}; }\n`,
+    },
+    {
+      field: "sessions",
+      label: "删掉 markRead（破坏原按会话已读）",
+      needle: "B-9 未破坏原按会话已读链路",
+      mutate: (text) => text.replace("function markRead(id) {", "function legacyMarkRead(id) {"),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(B9_BASE[control.field]);
+    const applied = mutated !== B9_BASE[control.field];
+    const results = b9Checks({ ...B9_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：B-9 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

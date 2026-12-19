@@ -29,6 +29,7 @@ import { groupIndicator } from "../../pi-hub-web/model-indicator.js";
 import { dequeuePlan } from "../../pi-hub-web/model-queue.js";
 import { attachmentTapAction } from "../../pi-hub-web/model-attachments.js";
 import { sessionIdsInGroup } from "../../pi-hub-web/selection-model.js";
+import { allReadAt } from "../../pi-hub-web/model-status.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -126,6 +127,8 @@ const DISPATCH = {
   },
   // B-7：单端夹具（几何口径与安卓 touchMenuPlacement 不同源，见 INTENT-B B-7 备注）。
   "menu-placement": (input) => menuPlacement(input.anchorRect, input.menuSize, input.viewport, input.gap ?? 10),
+  // B-9：一键已读（web allReadAt ↔ 安卓 withAllReadAt）：时间戳取 max(now, updatedMs, 旧值)。
+  "all-read-at": (input) => allReadAt(input.readAt ?? {}, input.sessions ?? [], input.nowMs ?? 0),
 };
 
 const canonical = (value) => JSON.stringify(value, (_k, v) =>

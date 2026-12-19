@@ -179,6 +179,7 @@ import {
 } from "../../pi-hub-web/workspaces.js";
 // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
 import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS } from "../../pi-hub-web/model-attachments.js";
+import { allReadAt } from "../../pi-hub-web/model-status.js";
 import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -1028,6 +1029,43 @@ function indicatorChecks(impl, sink) {
   );
 }
 indicatorChecks({ sessionIndicator, newestUnreadIdsByWorkspace }, check);
+
+// ---------- 一键已读时间戳表（platform-intent-r1 B-9；web allReadAt ↔ android withAllReadAt） ----------
+// 两端同口径：max(now, 该会话 updatedMs, 旧值)；空 id 跳过；列表外旧条目保留；坏 updatedAt 降级用 now。
+function allReadAtChecks(impl, sink) {
+  const { allReadAt: fn } = impl;
+  const norm = (m) => JSON.stringify(Object.fromEntries(Object.entries(m ?? {}).sort()));
+  const eq = (actual, expected) => norm(actual) === norm(expected);
+  sink(
+    "allReadAt：时间戳取 max(now, updatedMs)（now=100，a=200、b=50 ⇒ a=200,b=100）",
+    eq(fn({ a: 10 }, [{ id: "a", updatedAtMs: 200 }, { id: "b", updatedAtMs: 50 }], 100), { a: 200, b: 100 }),
+  );
+  sink(
+    "allReadAt：空列表不改表（保留旧 readAt）",
+    eq(fn({ a: 10 }, [], 100), { a: 10 }) && eq(fn({}, [], 100), {}),
+  );
+  sink(
+    "allReadAt：旧值不倒退且列表外旧条目保留（a=500 > max(100,200)）",
+    eq(fn({ a: 500, old: 7 }, [{ id: "a", updatedAtMs: 200 }, { id: "b", updatedAtMs: 50 }], 100), { a: 500, old: 7, b: 100 }),
+  );
+  sink(
+    "allReadAt：坏/缺 updatedAt 降级用 now（非法串/缺字段都不写 NaN、不炸）",
+    eq(fn({}, [{ id: "a" }, { id: "b", updatedAtMs: "bad" }, { id: "c", updatedAt: "nope" }], 100), { a: 100, b: 100, c: 100 }),
+  );
+  sink(
+    "allReadAt：空 id 跳过；支持 ISO updatedAt 行（state.sessions 形状）",
+    eq(fn({}, [{ id: " ", updatedAtMs: 999 }, { id: "a", updatedAt: new Date(200).toISOString() }], 100), { a: 200 }),
+  );
+  sink(
+    "allReadAt：不改入参（返回新对象）",
+    (() => {
+      const src = { a: 1 };
+      const out = fn(src, [{ id: "a", updatedAtMs: 300 }], 100);
+      return out !== src && src.a === 1 && out.a === 300;
+    })(),
+  );
+}
+allReadAtChecks({ allReadAt }, check);
 
 // ---------- 会话右侧进度条：线性映射 / 与段集合无关 / 端部钳位（chat-scroll-r2 lane W） ----------
 {
@@ -3332,6 +3370,43 @@ if (SELFTEST) {
     } finally {
       fs.rmSync(dir4, { recursive: true, force: true });
     }
+  }
+}
+
+// ---------- 阴性控制（`--selftest`）：B-9 allReadAt 改回旧形状 ⇒ 同一套断言必红 ----------
+if (SELFTEST) {
+  // 旧形状①：只用 now（忽略该会话 updatedAt ⇒ 时钟慢时会留绿点）
+  const legacyAllReadOnlyNow = (map, sessions, nowMs) => {
+    const next = { ...(map ?? {}) };
+    for (const row of Array.isArray(sessions) ? sessions : []) {
+      const key = String(row?.id ?? "").trim();
+      if (key) next[key] = nowMs;
+    }
+    return next;
+  };
+  // 旧形状②：直接覆盖（旧已读时间戳倒退）
+  const legacyAllReadRegress = (map, sessions, nowMs) => {
+    const next = { ...(map ?? {}) };
+    for (const row of Array.isArray(sessions) ? sessions : []) {
+      const key = String(row?.id ?? "").trim();
+      if (key) next[key] = Math.max(nowMs, Number(row?.updatedAtMs) || 0);
+    }
+    return next;
+  };
+  const controls = [
+    { label: "只用 now（忽略 updatedMs）", impl: legacyAllReadOnlyNow, hit: "max(now, updatedMs)" },
+    { label: "直接覆盖（旧值倒退）", impl: legacyAllReadRegress, hit: "旧值不倒退" },
+  ];
+  for (const control of controls) {
+    const red = [];
+    allReadAtChecks({ allReadAt: control.impl }, (name, ok) => {
+      if (!ok) red.push(name);
+    });
+    const coreRed = red.some((name) => name.includes(control.hit));
+    if (!coreRed) failures++;
+    console.log(
+      `${coreRed ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+    );
   }
 }
 
