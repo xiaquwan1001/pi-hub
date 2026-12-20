@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.69.0 — 2026-12-20（plugin-state-sync-r2：contract v3 waiting/回收口径 + handoff relation 分流；pin web 0.68.1 / auto-unattended 7.4.0）
+
+> 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.68.1、pi-auto-unattended 精确 7.4.0（contract v3，含 pi-auto-core 0.3.0）；矩阵行 | 1 | 0.69.0 | 0.68.1 | 0.57.4 |；protocolVersion 仍 1（无协议变更）。
+
+- **handoff relation 分流（Q2）**：`POST /v1/handoff` 可选 `relation:"handoff"|"spawn"|"relay"|"fork"`（缺省兼容：kind=relay→relay、显式 stopOld:false→spawn、stopOld:true/未传→handoff）；仅 relation=handoff 写 `handedOffTo` 并强制旧会话 inactive；spawn/relay/fork 保留 parentId 血缘不算交棒，fork 父会话保持 active/parked；`handoffs.json` 同 id 合并（链式 A→B→C 不丢字段）。
+- **handoff 错误体 additive（Q8）**：`POST /v1/handoff` 错误响应增 `retryable`/`retryAfterMs`（429/5xx 可重试 + retryAfterMs，4xx 业务拒收 retryable=false），其余端点不变。
+- **contract v3 waiting 双读（Q1/Q4/Q7）**：`src/auto-status.mjs` 兼容 AUTO_API_VERSION 1/2/3，归一 `waiting`/`expectWake[]`（缺/坏 fail-open）；`parked = keepAlive || pendingWork || waiting`；`WAITING_GRACE_MS=30min` 独立于 `PARKED_GRACE_MS=5min`，有效 waiting 免回收、全部逾期可回收；pi-auto-lease 侧纳入 waiting 续租（plugin 7.4.0）。
+- **插件 pin**：`pi-auto-unattended` 6.1.1→7.4.0（传递 pi-auto-core 0.3.0）；`test/plugin-core-api.mjs` 支持表接受 v1/v2/v3；`docs/PLUGIN-BRIDGE.md` 同步。
+- **测试/门**：新增 `test/handoff-relation.mjs`（54 断言 + 源码变异阴控）、`test/auto-waiting.mjs`（v2/v3 双读 + 4 类 selftest 阴控）；`test/{hub-auto-liveness,liveness-reclaim}.mjs` 同步；`bash .pi/plans/plugin-state-sync-r2/gate.sh --lane all` rc=0；`scripts/gate.sh --fast` FAIL=0（仅既有 plugin-contract-check SKIP）。
+
 ## v0.68.4 — 2026-12-20（消费升级 pi-hub-web 0.68.0；含夜间接力 handoff kind=relay 保留）
 
 > 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.68.0；矩阵行 | 1 | 0.68.4 | 0.68.0 | 0.57.4 |；protocolVersion 仍 1（无协议变更）。
