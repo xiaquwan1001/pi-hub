@@ -4995,6 +4995,245 @@ const SCENARIO_ALL_READ = `(async () => {
   } catch (e) { return { __ar: "allread", thrown: String((e && e.stack) || e) }; }
 })()`;
 
+// ------------------------------------------------- 场景 P（web-scroll-top-jitter-r1）
+//
+// 用户 2026-12-20 截图：「加载更早（144/146）」贴顶时上翻抽搐/卡顿。真 DOM 复现三条根因：
+// R-A 锚点在 await 前采（等待期间上滑被拉回）、R-B 每次翻页整屏重建、R-C 600px 触发区无方向/冷却/防抖。
+// 夹具：30 条已载入 + total=300 + hasMore；mock `/history` 延迟 150ms 返回 30 条更早消息；marks=[]。
+const SCENARIO_P_SETUP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const timeline = await import(modUrl("timeline.js"));
+  const { state } = await import(modUrl("state.js"));
+  const box = document.getElementById("messages");
+  const shortText = (label) => label + " 一行正文";
+  const cur = [];
+  for (let i = 0; i < 30; i += 1) {
+    if (i % 2 === 0) cur.push({ role: "user", entryId: "p-cur-u" + i, text: "现有第 " + i + " 问", ts: 1000 + i });
+    else cur.push({ role: "assistant", entryId: "p-cur-a" + i, ts: 1000 + i, blocks: [{ type: "text", index: 0, text: shortText("现有汇报" + i) }] });
+  }
+  state.sessionId = "p-render-session";
+  state.marks = [];
+  state.streaming = false;
+  state.pinned = true;
+  state.historyRaw = cur;
+  state.historyTotal = 300;
+  state.historyNextBefore = "p-cur-u0";
+  state.historyHasMore = true;
+  state.historyLoadingOlder = false;
+  state.items = mb.historyToItems(cur);
+  state.lastScrollTop = 0;
+  messages.renderMessages({ keepScroll: true });
+  const realFetch = window.fetch.bind(window);
+  window.__p = { mb, messages, timeline, state, box, reqs: 0, pages: 0, probes: [] };
+  window.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/v1/sessions/p-render-session/history")) {
+      window.__p.reqs += 1;
+      const page = window.__p.pages;
+      window.__p.pages += 1;
+      const older = [];
+      for (let i = 0; i < 30; i += 1) {
+        if (i % 2 === 0) older.push({ role: "user", entryId: "p-old-" + page + "-u" + i, text: "更早第 " + page + "-" + i + " 问", ts: 10 + i });
+        else older.push({ role: "assistant", entryId: "p-old-" + page + "-a" + i, ts: 10 + i, blocks: [{ type: "text", index: 0, text: shortText("更早汇报" + page + "-" + i) }] });
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      return new Response(JSON.stringify({ messages: older, total: 300, hasOlder: true, nextBefore: "p-old-cursor-" + page }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return realFetch(url, opts);
+  };
+  window.__p.observer = new MutationObserver((records) => {
+    for (const r of records) window.__p.probes.push({ removed: r.removedNodes.length, added: r.addedNodes.length });
+  });
+  window.__p.observer.observe(box, { childList: true });
+  await new Promise((r) => requestAnimationFrame(r));
+  return {
+    __p: "setup",
+    itemCount: state.items.length,
+    scrollHeight: Math.round(box.scrollHeight),
+    clientHeight: Math.round(box.clientHeight),
+    probeId: state.items[10]?.entryId ?? null,
+  };
+})()`;
+
+/** 场景 P T1/T2/T3：上翻触发（防抖 100ms）→ 请求在飞时继续上滑到顶 → 回包后量回拉/级联/节点保持。 */
+const SCENARIO_P_T1 = `(async () => {
+  const { state, box, probes } = window.__p;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const raf = () => new Promise((r) => requestAnimationFrame(r));
+  const probeItem = state.items[10];
+  const probeEl = probeItem.el;
+  const probeId = probeItem.entryId;
+  const reqBase = window.__p.reqs;
+  probes.length = 0;
+  // 用户从 800 上翻到 100（向上滚、进入阈值 120）⇒ 防抖 100ms 后发第 1 次请求
+  box.scrollTop = 800;
+  state.lastScrollTop = 800;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(50);
+  box.scrollTop = 100;
+  state.lastScrollTop = 800;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(150);
+  const inflight = { reqs: window.__p.reqs - reqBase, loading: state.historyLoadingOlder };
+  // 请求在飞时用户继续上滑到顶（0）：旧实现会把这 100px 拉回
+  box.scrollTop = 0;
+  state.lastScrollTop = 100;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(50);
+  const boxRect = box.getBoundingClientRect();
+  const victim = state.items.find((it) => it.el && it.el.getBoundingClientRect().bottom > boxRect.top + 1) || state.items[0];
+  const offsetBefore = victim.el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  // 等回包（mock 150ms，此时已过 ~200ms）
+  await wait(250);
+  await raf();
+  await raf();
+  const afterEl = victim.entryId ? state.items.find((it) => it.entryId === victim.entryId)?.el : null;
+  const offsetAfter = afterEl ? afterEl.getBoundingClientRect().top - box.getBoundingClientRect().top : 9999;
+  const pullBack = Math.round(Math.abs(offsetAfter - offsetBefore) * 10) / 10;
+  const probeAfter = state.items.find((it) => it.entryId === probeId);
+  const t3 = {
+    sameEl: probeAfter?.el === probeEl && probeEl.isConnected === true,
+    removed: probes.reduce((n, p) => n + p.removed, 0),
+    added: probes.reduce((n, p) => n + p.added, 0),
+    total: state.items.length,
+    entryIndexSize: window.__p.timeline.progress.entryIndex.size,
+  };
+  // T2：回包落地后等 500ms，期间派发几次程序化 scroll（top===prev，不构成向上）⇒ 不得级联新请求
+  const reqAfterFirst = window.__p.reqs - reqBase;
+  for (let i = 0; i < 3; i += 1) {
+    state.lastScrollTop = box.scrollTop;
+    box.dispatchEvent(new Event("scroll"));
+    await wait(170);
+  }
+  const reqAfterIdle = window.__p.reqs - reqBase;
+  return {
+    __p: "t1",
+    inflight,
+    offsetBefore: Math.round(offsetBefore * 10) / 10,
+    offsetAfter: Math.round(offsetAfter * 10) / 10,
+    pullBack,
+    scrollTop: Math.round(box.scrollTop),
+    reqAfterFirst,
+    reqAfterIdle,
+    t3,
+  };
+})()`;
+
+/** 场景 P T4：触发闸（程序化不触发 / top=500>120 不触发 / 向上滚到 top=120 触发 / 冷却内不触发）。 */
+const SCENARIO_P_T4 = `(async () => {
+  const { state, box } = window.__p;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(500); // 等上一页冷却（400ms）过期
+  const base = window.__p.reqs;
+  // (a) 程序化滚动到 100（同步 lastScrollTop ⇒ top===prev）⇒ 不触发
+  box.scrollTop = 100;
+  state.lastScrollTop = box.scrollTop;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(180);
+  const afterProgrammatic = window.__p.reqs - base;
+  // (b) 向上滚但 top=500 > 阈值 120 ⇒ 不触发
+  box.scrollTop = 500;
+  state.lastScrollTop = 800;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(180);
+  const afterHigh = window.__p.reqs - base;
+  // (c) 向上滚到 top=120（阈值边界，含）⇒ 触发（100ms 防抖）
+  box.scrollTop = 120;
+  state.lastScrollTop = 500;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(180);
+  const afterBoundary = window.__p.reqs - base;
+  // 等本页回包（mock 150ms）落地 + 冷却开始
+  for (let i = 0; i < 20 && state.historyLoadingOlder; i += 1) await wait(50);
+  await wait(30);
+  // (d) 冷却内（finally 后 <400ms）向上滚到 60 ⇒ 不触发
+  const coolBase = window.__p.reqs;
+  box.scrollTop = 60;
+  state.lastScrollTop = 300;
+  box.dispatchEvent(new Event("scroll"));
+  await wait(180);
+  const afterCooldown = window.__p.reqs - coolBase;
+  return { __p: "t4", afterProgrammatic, afterHigh, afterBoundary, afterCooldown, loading: state.historyLoadingOlder };
+})()`;
+
+/** 场景 P T5（S6 回归）：中点滚到 1500 点 `#btn-load-history` 手工加载 ⇒ 仍保锚（drift ≤2px、scrollTop += H）。 */
+const SCENARIO_P_T5 = `(async () => {
+  const { state, box, timeline } = window.__p;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(450);
+  box.scrollTop = 1500;
+  state.lastScrollTop = 1500;
+  await wait(120);
+  const anchor = timeline.captureScrollAnchor();
+  const beforeEl = anchor?.entryId ? state.items.find((it) => it.entryId === anchor.entryId)?.el : null;
+  const base = beforeEl ? beforeEl.getBoundingClientRect().top : 0;
+  const scrollBefore = Math.round(box.scrollTop);
+  document.getElementById("btn-load-history").click();
+  for (let i = 0; i < 30 && state.historyLoadingOlder; i += 1) await wait(50);
+  await wait(120);
+  await new Promise((r) => requestAnimationFrame(r));
+  const afterEl = anchor?.entryId ? state.items.find((it) => it.entryId === anchor.entryId)?.el : null;
+  const drift = afterEl && beforeEl ? Math.round((afterEl.getBoundingClientRect().top - base) * 10) / 10 : 999;
+  return { __p: "t5", entryId: anchor?.entryId ?? null, drift, scrollMoved: Math.round(box.scrollTop) - scrollBefore, reqs: window.__p.reqs };
+})()`;
+
+const P_STEPS = [
+  { viewport: { width: 1280, height: 800 } },
+  SCENARIO_P_SETUP,
+  SCENARIO_P_T1,
+  SCENARIO_P_T4,
+  SCENARIO_P_T5,
+];
+
+/** 场景 P 判据（web-scroll-top-jitter-r1 T1–T5）。 */
+function prependRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const steps = obs.steps ?? [];
+  const by = (id) => steps.find((step) => step && step.__p === id) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const setup = by("setup");
+  const t1 = by("t1");
+  const t4 = by("t4");
+  const t5 = by("t5");
+  add(
+    "场景 P（夹具）：30 条已载入可滚 + historyHasMore=true（mock 分页延迟 150ms）",
+    setup?.itemCount === 30 && typeof setup?.scrollHeight === "number"
+      && setup.scrollHeight - setup.clientHeight > 1000 && Boolean(setup?.probeId),
+    err(setup) || `items=${setup?.itemCount} scrollHeight=${setup?.scrollHeight} clientHeight=${setup?.clientHeight}`,
+  );
+  add(
+    "场景 P（T1 回拉）：请求在飞时上滑到顶 ⇒ 回包后视口顶条目偏移不变（pullBack ≤ 2px；旧实现 ~100px）",
+    t1?.inflight?.reqs === 1 && t1?.inflight?.loading === true
+      && typeof t1?.pullBack === "number" && t1.pullBack <= 2,
+    err(t1) || `inflight=${JSON.stringify(t1?.inflight)} offsetBefore=${t1?.offsetBefore} offsetAfter=${t1?.offsetAfter} pullBack=${t1?.pullBack}px scrollTop=${t1?.scrollTop}`,
+  );
+  add(
+    "场景 P（T2 无级联）：一次上翻只发 1 次请求，回包后 500ms 内程序化 scroll 不再新增请求",
+    t1?.reqAfterFirst === 1 && t1?.reqAfterIdle === 1,
+    err(t1) || `reqAfterFirst=${t1?.reqAfterFirst} reqAfterIdle=${t1?.reqAfterIdle}`,
+  );
+  add(
+    "场景 P（T3 增量 prepend）：既有消息节点保持（未整屏重建）、既有节点零移除、entryIndex 同步",
+    t1?.t3?.sameEl === true && t1?.t3?.removed === 0 && t1?.t3?.added > 0
+      && t1?.t3?.total === 60 && t1?.t3?.entryIndexSize === 60,
+    err(t1) || `t3=${JSON.stringify(t1?.t3)}`,
+  );
+  add(
+    "场景 P（T4 触发闸）：程序化不触发 / top=500 不触发 / 向上滚到 top=120 触发 / 冷却内不触发",
+    t4?.afterProgrammatic === 0 && t4?.afterHigh === 0 && t4?.afterBoundary === 1 && t4?.afterCooldown === 0,
+    err(t4) || `afterProgrammatic=${t4?.afterProgrammatic} afterHigh=${t4?.afterHigh} afterBoundary=${t4?.afterBoundary} afterCooldown=${t4?.afterCooldown}`,
+  );
+  add(
+    "场景 P（T5 S6 回归）：滚到 1500 点「加载更早」手工加载仍保锚（漂移 ≤ 2px 且 scrollTop 增加 > 100）",
+    Boolean(t5?.entryId) && Math.abs(t5?.drift ?? 999) <= 2 && t5?.scrollMoved > 100,
+    err(t5) || `entryId=${t5?.entryId} drift=${t5?.drift}px scrollMoved=${t5?.scrollMoved}px reqs=${t5?.reqs}`,
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -5066,6 +5305,8 @@ const RUNTIME_STEPS = [
   SCENARIO_ALL_READ,
   // 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置入口 → 概览/计数/会话/诊断 → 关闭）
   SCENARIO_OPS_PANEL,
+  // 场景 P（web-scroll-top-jitter-r1 T1–T5）：上翻加载更早的回拉/级联/整屏重建/触发闸/保锚回归
+  ...P_STEPS,
 ];
 
 /**
@@ -5589,6 +5830,10 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/ops", cover: ["web-render/scenario-OPS"], const: "OPS_PANEL_BROKEN_ROOT", id: "web-render/control/ops/panel-broken" },
   { group: "web-render/control/all-read", cover: ["web-render/scenario-ALL-READ"], const: "ALL_READ_ONLY_NOW_ROOT", id: "web-render/control/all-read/only-now" },
   { group: "web-render/control/all-read", cover: ["web-render/scenario-ALL-READ"], const: "ALL_READ_NO_BUTTON_ROOT", id: "web-render/control/all-read/no-button" },
+  { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_ANCHOR_EARLY_ROOT", id: "web-render/control/p/anchor-early" },
+  { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_FULL_REBUILD_ROOT", id: "web-render/control/p/full-rebuild" },
+  { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_DIRECTION_ROOT", id: "web-render/control/p/no-direction" },
+  { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_COOLDOWN_ROOT", id: "web-render/control/p/no-cooldown" },
 ];
 /** 常量名 → root 单元 id（selftest 分支里给每个 control 对象挂 `unit` 用，避免两处手抄漂移）。 */
 const CONTROL_ROOT_ID = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.const, s.id]));
@@ -5638,6 +5883,7 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-U3", /^U[13] 布局：/),
   scenarioUnit("web-render/scenario-U6", /^U6 /),
   scenarioUnit("web-render/scenario-WG", /^场景 WG/),
+  scenarioUnit("web-render/scenario-P", /^场景 P（/),
 ];
 
 /** 阴控单元：每个变异组一条（group），组内每个坏 root 也各一条（root 可单独 `--only`）。 */
@@ -6155,6 +6401,58 @@ const OPS_PANEL_BROKEN_ROOT = SELFTEST
       (src) => src.replace("export async function loadOpsPanel() {", 'export async function loadOpsPanel() {\n  throw new Error("negative-control: ops panel broken");'),
       "loadOpsPanel throw",
     )
+  : null;
+
+// 阴性控制（web-scroll-top-jitter-r1 场景 P）：
+// a) 锚点放回 await 之前（旧 R-A 时机）⇒ 等待期间上滑被拉回 ⇒ T1 必红；
+// b) loadOlderHistory 改回整屏重建（旧 R-B）⇒ 既有节点被替换 ⇒ T3 必红；
+// c) shouldAutoLoadOlder 去掉方向判断（旧 R-C 无方向闸）⇒ 程序化滚动也触发 ⇒ T4 必红；
+// d) shouldAutoLoadOlder 去掉冷却 ⇒ 冷却内再次触发 ⇒ T4 必红。
+const P_ANCHOR_EARLY_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "history-paging.js",
+    (src) => {
+      const late = "    // P1（R-A）：锚点必须在 await 返回后、DOM 变更前一刻采 —— 网络等待期间用户继续上滑的落点才算数。\n    const anchor = captureScrollAnchor();\n";
+      const head = "  try {\n    const before = state.historyNextBefore || oldestEntryId(state.historyRaw);\n";
+      if (!src.includes(late) || !src.includes(head)) return src;
+      return src
+        .replace(late, "")
+        .replace(head, "  try {\n    const anchor = captureScrollAnchor(); // 阴性控制：旧 R-A 时机（await 之前）\n    const before = state.historyNextBefore || oldestEntryId(state.historyRaw);\n");
+    },
+    "锚点放回 await 之前（旧 R-A）",
+  )
+  : null;
+const P_FULL_REBUILD_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "history-paging.js",
+    (src) => {
+      const needle = `      if (before) prependHistoryItems({ box: $("messages"), older });\n      else renderHistoryPreservingLive({ keepScroll: true });\n`;
+      if (!src.includes(needle)) return src;
+      return src.replace(needle, "      renderHistoryPreservingLive({ keepScroll: true }); // 阴性控制：整屏重建（旧 R-B）\n");
+    },
+    "loadOlderHistory 改回整屏重建（旧 R-B）",
+  )
+  : null;
+const P_NO_DIRECTION_ROOT = SELFTEST
+  ? doctoredWebRootMany(
+    [
+      {
+        file: "timeline.js",
+        mutate: (src) => src.replace(
+          "  if (top < prev - 1) autoLoadProbe = { top, prev };\n  else if (top > prev + 1) autoLoadProbe = null;\n",
+          "  autoLoadProbe = { top, prev }; // 阴性控制：探针不看方向\n",
+        ),
+      },
+      {
+        file: "model-view.js",
+        mutate: (src) => src.replace("  if (!(t < p - 1)) return false;\n", "  /* 阴性控制：去掉方向判断 */\n"),
+      },
+    ],
+    "去掉向上滚方向判断（旧 R-C，两层同拆）",
+  )
+  : null;
+const P_NO_COOLDOWN_ROOT = SELFTEST
+  ? doctoredWebRoot("model-view.js", "  if (Number(now) < Number(cooldownUntil || 0)) return false;\n", "  /* 阴性控制：去掉冷却 */\n")
   : null;
 
 // 阴性控制（web-scroll-anchor-r1 S1–S6 + H-LIVE）：三条新通道各自「注掉 ⇒ 必红」。
@@ -6969,6 +7267,34 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（web-scroll-top-jitter-r1 场景 P）：旧 R-A/R-B/R-C 各一条必红 ----
+  const pControls = [
+    { unit: CONTROL_ROOT_ID.P_ANCHOR_EARLY_ROOT, root: P_ANCHOR_EARLY_ROOT, label: "锚点放回 await 之前（旧 R-A）", hit: "T1 回拉" },
+    { unit: CONTROL_ROOT_ID.P_FULL_REBUILD_ROOT, root: P_FULL_REBUILD_ROOT, label: "loadOlderHistory 改回整屏重建（旧 R-B）", hit: "T3 增量 prepend" },
+    { unit: CONTROL_ROOT_ID.P_NO_DIRECTION_ROOT, root: P_NO_DIRECTION_ROOT, label: "去掉向上滚方向判断（旧 R-C）", hit: "T4 触发闸" },
+    { unit: CONTROL_ROOT_ID.P_NO_COOLDOWN_ROOT, root: P_NO_COOLDOWN_ROOT, label: "去掉自动翻页冷却", hit: "T4 触发闸" },
+  ];
+  for (const c of pControls) {
+    if (!wantControl(c.unit)) continue;
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: P_STEPS });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = prependRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 P 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   // `--only` 只选 LOCALE 时不必跑主场景渲染；其他场景共用一次 RUNTIME_STEPS 渲染（按族拆渲染留阶段 3）。
   const needMainRender = !selectedScenarioIds || [...selectedScenarioIds].some((id) => id !== "web-render/scenario-LOCALE");
@@ -7017,6 +7343,7 @@ if (!fs.existsSync(FIREFOX)) {
       reportResults(qrRenderChecks(obs));
       reportResults(allReadRenderChecks(obs));
       reportResults(opsPanelRenderChecks(obs));
+      reportResults(prependRenderChecks(obs));
     }
   }
   // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）

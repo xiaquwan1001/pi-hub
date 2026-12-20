@@ -127,6 +127,8 @@ import {
   slashSourceLabel,
 } from "../../pi-hub-web/model.js";
 import {
+  AUTO_LOAD_COOLDOWN_MS,
+  AUTO_LOAD_TOP_PX,
   groupHasOlderSessions,
   groupOlderLabel,
   groupPageOf,
@@ -134,6 +136,7 @@ import {
   rewindTurnInfo,
   searchClearVisible,
   setGroupPage,
+  shouldAutoLoadOlder,
   turnActionRewindLabel,
   turnGroupAuto,
   jumpDirectionAfter,
@@ -3474,6 +3477,119 @@ if (SELFTEST) {
     console.log(
       `${coreRed ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
     );
+  }
+}
+
+// ---------- 上翻自动加载更早触发闸（web-scroll-top-jitter-r1 P3） ----------
+// 同一份矩阵既跑真实现，也在 --selftest 里跑「去掉方向 / 去掉冷却」的旧形状（必红）。
+function autoLoadOlderChecks(impl, sink) {
+  const { shouldAutoLoadOlder: should, AUTO_LOAD_TOP_PX: topPx, AUTO_LOAD_COOLDOWN_MS: coolMs } = impl;
+  const base = { top: 100, prev: 200, hasMore: true, loading: false, now: 1000, cooldownUntil: 0 };
+  sink(
+    "shouldAutoLoadOlder：向上滚进阈值（top<prev-1 且 top<=120）触发",
+    should({ ...base }) === true
+      && should({ ...base, top: 0, prev: 50 }) === true
+      && should({ ...base, top: 100, prev: 102 }) === true,
+  );
+  sink(
+    "shouldAutoLoadOlder：向下滚（top>prev）不触发",
+    should({ ...base, top: 300, prev: 200 }) === false
+      && should({ ...base, top: 500, prev: 200 }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：top===prev（程序化/被动滚动）不触发",
+    should({ ...base, top: 100, prev: 100 }) === false
+      && should({ ...base, top: 60, prev: 60 }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：向上不足 2px（top=prev-1）不触发，跨过 1px 才触发",
+    should({ ...base, top: 99, prev: 100 }) === false
+      && should({ ...base, top: 98, prev: 100 }) === true,
+  );
+  sink(
+    "shouldAutoLoadOlder：hasMore=false 不触发",
+    should({ ...base, hasMore: false }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：loading=true 不触发",
+    should({ ...base, loading: true }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：冷却内不触发（now<cooldownUntil），到期 now===cooldownUntil 放行",
+    should({ ...base, now: 1200, cooldownUntil: 1400 }) === false
+      && should({ ...base, now: 1400, cooldownUntil: 1400 }) === true,
+  );
+  sink(
+    "shouldAutoLoadOlder：阈值边界 top===threshold 触发，threshold+1 不触发",
+    should({ ...base, top: 120, prev: 300 }) === true
+      && should({ ...base, top: 121, prev: 300 }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：prev 缺失 / 非数值不触发",
+    should({ ...base, prev: null }) === false
+      && should({ ...base, prev: undefined }) === false
+      && should({ ...base, top: Number.NaN, prev: 200 }) === false
+      && should({ ...base, top: 100, prev: "oops" }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：自定义 thresholdPx 生效",
+    should({ ...base, top: 500, prev: 800, thresholdPx: 600 }) === true
+      && should({ ...base, top: 500, prev: 800, thresholdPx: 400 }) === false,
+  );
+  sink(
+    "shouldAutoLoadOlder：常量 AUTO_LOAD_TOP_PX=120 / AUTO_LOAD_COOLDOWN_MS=400",
+    topPx === 120 && coolMs === 400,
+  );
+  sink(
+    "shouldAutoLoadOlder：只传 hasMore/loading 时其余缺省不触发（prev 默认 null）",
+    should({ hasMore: true, loading: false, top: 0, now: 1000 }) === false,
+  );
+}
+
+{
+  autoLoadOlderChecks({ shouldAutoLoadOlder, AUTO_LOAD_TOP_PX, AUTO_LOAD_COOLDOWN_MS }, (name, ok) => check(name, ok));
+}
+
+if (SELFTEST) {
+  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const controls = [
+    {
+      label: "去掉向上滚方向判断（if (!(t < p - 1)) return false;）",
+      find: "  if (!(t < p - 1)) return false;\n",
+      replace: "  /* 阴性控制：不判方向 */\n",
+      hit: "top===prev",
+    },
+    {
+      label: "去掉冷却判断（now < cooldownUntil）",
+      find: "  if (Number(now) < Number(cooldownUntil || 0)) return false;\n",
+      replace: "  /* 阴性控制：不判冷却 */\n",
+      hit: "冷却内不触发",
+    },
+  ];
+  for (const control of controls) {
+    if (!source.includes(control.find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 ${control.label}（源码形状变了？）`);
+      continue;
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "autoload-model-"));
+    try {
+      stageEndpointDeps(dir);
+      const file = path.join(dir, "model-view.bad.mjs");
+      fs.writeFileSync(file, source.replace(control.find, control.replace));
+      const mod = await import(pathToFileURL(file).href);
+      const red = [];
+      autoLoadOlderChecks(mod, (name, ok) => {
+        if (!ok) red.push(name);
+      });
+      const ok = red.some((name) => name.includes(control.hit));
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 

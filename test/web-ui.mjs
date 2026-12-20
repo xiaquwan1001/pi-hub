@@ -104,6 +104,13 @@ const WEB_MODULES = [
   "msg-menu.js",
   "session-prefs.js",
   "drawer-search.js",
+  // web-scroll-top-jitter-r1：timeline.js 顶格 800 行 ⇒ 分页/锚点迁到 history-paging.js，增量 prepend 在
+  // scroll-prepend.js，进度轨共享状态在 progress-view.js，索引重建在 session-index.js。
+  // 追加在末尾：前面所有声明都按 indexOf 切片，插在中间会把别人的区间带走。
+  "history-paging.js",
+  "scroll-prepend.js",
+  "progress-view.js",
+  "session-index.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** 中文键表（suite-decouple-ui-i18n-r1 I18NW1）：源码里的文案全在键表里，断言同时核「键被引用」与「zh 值逐字」。
@@ -730,7 +737,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("openSession 首屏按页拉取并合并缓存", app.includes("historyPageQuery(id, null, HISTORY_PAGE_SIZE)") && app.includes("mergeNewestPage(state.historyRaw, fresh)"));
   check("首屏先画本地缓存", /const cached = loadHistoryCache\(id\);/.test(app) && /if \(cached\.length\)/.test(app));
   check("缓存写入按会话键且限长", app.includes("historyCacheKey(id)") && app.includes("messages.slice(-HISTORY_CACHE_MAX)"));
-  check("加载更早用 before 游标 + prepend 去重", /loadOlderHistory/.test(app) && app.includes("historyPageQuery(id, before, HISTORY_PAGE_SIZE)") && app.includes("mergeOlderPage(older, state.historyRaw)"));
+  check("加载更早用 before 游标 + prepend 去重", /loadOlderHistory/.test(app) && app.includes("historyPageQuery(id, before, HISTORY_PAGE_SIZE)") && app.includes("mergeOlderPage(older, prevRaw)") && app.includes("merged.slice(0, Math.max(0, merged.length - prevRaw.length))") && app.includes("prependHistoryItems({ box: $(\"messages\"), older: added })"));
   check("prepend 前后锚定阅读位置", /const anchor = captureScrollAnchor\(\);/.test(app) && /restoreScrollAnchor\(anchor\)/.test(app));
   check("prepend 不贴底（keepScroll）", app.includes("renderHistoryPreservingLive({ keepScroll: true })") && /renderMessages\(\{ keepScroll \}\)/.test(app));
   check("prepend 保留流式 live 项", /state\.items\.filter\(\(it\) => it\.live\)/.test(app));
@@ -1528,22 +1535,31 @@ if (process.argv.includes("--selftest")) {
     app.includes("historyAroundQuery(id, entryId, HISTORY_PAGE_SIZE)") && app.includes("loadMarkNeighborhood(mark.entryId)"),
   );
   check("404 unknown_entry 提示「该检查点已不存在」并重拉 marks", app.includes('err.code === "unknown_entry"') && app.includes("该检查点已不存在"));
-  // P3：锚点存「身份 + 偏移」，不许再存 DOM 元素
+  // P3：锚点存「身份 + 偏移」，不许再存 DOM 元素（web-scroll-top-jitter-r1：entryId → key → item 对象引用）
   const captureBody = app.slice(app.indexOf("function captureScrollAnchor("), app.indexOf("function restoreScrollAnchor("));
   check(
-    "captureScrollAnchor 存 {entryId, index, offsetPx}（不存 DOM 元素）",
-    captureBody.includes("entryId: item.entryId ?? null") && captureBody.includes("index,") && captureBody.includes("offsetPx:") && !captureBody.includes("return first"),
+    "captureScrollAnchor 存 {entryId, key, index, item, offsetPx}（不存 DOM 元素）",
+    captureBody.includes("entryId: item.entryId ?? null") && captureBody.includes("key: item.key ?? null")
+      && captureBody.includes("index,") && captureBody.includes("offsetPx:") && !captureBody.includes("return first"),
   );
-  const restoreBody = app.slice(app.indexOf("function restoreScrollAnchor("), app.indexOf("// ---------- 设置面（X4"));
+  const restoreBody = app.slice(app.indexOf("function resolveScrollAnchor("), app.indexOf("// 增量 prepend"));
   check(
-    "restoreScrollAnchor 按 entryId 找**新** item（退而按下标）",
-    restoreBody.includes("state.items.find((it) => it.entryId === anchor.entryId)") && restoreBody.includes("state.items[anchor.index]"),
+    "restoreScrollAnchor 按 entryId → key → 对象引用找**新** item（不再用旧下标猜）",
+    restoreBody.includes("it.entryId === anchor.entryId") && restoreBody.includes("it.key === anchor.key")
+      && restoreBody.includes("state.items.indexOf(anchor.item)") && !restoreBody.includes("state.items[anchor.index]"),
   );
   check(
     "restoreScrollAnchor 不读 anchor.el（脱离文档的旧元素 rect 全 0 ⇒ drift 为负、视野上移）",
     !restoreBody.includes("anchor.el") && restoreBody.includes("item.el.getBoundingClientRect()"),
   );
-  check("上翻到阈值自动加载更早一页（OLDER_SCROLL_THRESHOLD_PX）", /const OLDER_SCROLL_THRESHOLD_PX = \d+;/.test(app) && /top < OLDER_SCROLL_THRESHOLD_PX && state\.historyHasMore && !state\.historyLoadingOlder/.test(app));
+  const modelViewSrc = read("web/model-view.js");
+  check(
+    "上翻到阈值自动加载更早一页（AUTO_LOAD_TOP_PX=120 触发闸 + ~100ms 防抖，阈值 600 条件已删）",
+    /const AUTO_LOAD_TOP_PX = 120;/.test(modelViewSrc) && /export function shouldAutoLoadOlder\(/.test(modelViewSrc)
+      && /export const OLDER_SCROLL_THRESHOLD_PX = AUTO_LOAD_TOP_PX;/.test(app)
+      && app.includes("shouldAutoLoadOlder({") && app.includes("AUTO_LOAD_DEBOUNCE_MS = 100")
+      && !/top < OLDER_SCROLL_THRESHOLD_PX && state\.historyHasMore && !state\.historyLoadingOlder/.test(app),
+  );
 }
 
 // ---------- r6-compat C-W：血缘展示（抽屉徽标 / 顶栏面包屑 / session_added / 标签系统条） ----------
