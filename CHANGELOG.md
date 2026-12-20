@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.68.4 — 2026-12-20（消费升级 pi-hub-web 0.68.0；含夜间接力 handoff kind=relay 保留）
+
+> 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.68.0；矩阵行 | 1 | 0.68.4 | 0.68.0 | 0.57.4 |；protocolVersion 仍 1（无协议变更）。
+
+- **web 消费升级 0.68.0**：N1 abort 后 `/history` 对账补锚点可直接编辑；N2 顶栏四等份用量饼图；N3 排队消息撤回/编辑不回填图片（双端口径）；`package-lock.json`、`README.md`、`docs/PROTOCOL-COMPAT.md` 矩阵同步。
+- **夜间接力契约补齐（nightly-relay-hub-r1，master `ca078f7`）**：`handoff` kind=relay 保留与 lineage 修正，`test/nightly-relay-contract.mjs` 接入 `scripts/gate.sh --fast`。
+- **测试/门**：`test/{web-model,web-render,web-rewind,web-search-backfill,web-ui,web-workspace-groups}.mjs` 补 N1/N2/N3 正控+阴控；`bash .pi/plans/user-todo-20261220/gate.sh --lane all --fast` rc=0、`web-render` rc=0。
+
 ## v0.68.3 — 2026-12-19（重启中断子代理盘点/交接：不假续跑，有界 continuePrompt）
 
 > 依赖 pin 不变：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.67.0；矩阵行 | 1 | 0.68.3 | 0.67.0 | 0.57.3 |；protocolVersion 仍 1（无协议变更）。
