@@ -12,14 +12,14 @@
 |---|---|---|---|---|
 | `pi-mailbox` | `0.12.3` | 0.12.3 | `pi-mailbox/contract` | 信箱根解析（`PI_MAILBOX_DIR` > …、`~` 展开）、投递件字段表、原子写 |
 | `pi-session-integrity` | `0.10.1` | 0.10.1 | `pi-session-integrity/core` | owner 指针协议：状态目录名、key 算法、TTL（45 s）、字段表、`/proc` 判活、临界区锁 |
-| `pi-auto-unattended` | `6.1.1` | 6.1.1 | `pi-auto-unattended/contract` | 判活视图 `describeSession`/`sessionParked`、auto 状态件形状（`session-<pid>.json` / `timers` / `bg`） |
+| `pi-auto-unattended` | `7.4.0` | 7.4.0 | `pi-auto-unattended/contract` | 判活视图 `describeSession`/`sessionParked`、auto 状态件形状（`session-<pid>.json` / `timers` / `bg`） |
 | `pi-hub-protocol` | `^1.12.0` | 1.12.0 | 契约包（端点/错误码/事件/生成物） | 协议契约 |
 | `pi-hub-web` | `0.66.2` | 0.66.2 | 网页 `dist/` 资产 | 网页 SPA |
 
 `pi-plugin-kit` 不是 hub 的直接依赖：`pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` 各自精确 pin `pi-plugin-kit 0.6.1`（装到顶层 `node_modules/pi-plugin-kit@0.6.1`），
-`pi-auto-unattended 6.1.1` 与 `pi-session-registry 0.1.0` 精确 pin `0.6.3`（嵌套装到 `node_modules/pi-auto-unattended/node_modules/pi-plugin-kit@0.6.3` 与 `node_modules/pi-session-registry/node_modules/pi-plugin-kit@0.6.3`）；hub 不直接 import kit。
+`pi-auto-unattended 7.4.0`（传递 `pi-auto-core 0.3.0`）与 `pi-session-registry 0.1.0` 嵌装 `pi-plugin-kit@0.6.11`；hub 不直接 import kit。
 **未加入直接 deps（已被传递引入）**：`pi-session-registry@0.1.0`（由 `pi-mailbox 0.12.3` 传递引入，顶层 `node_modules/pi-session-registry@0.1.0`）、
-`pi-session-inject@0.1.0`（由 `pi-mailbox 0.12.3` 与 `pi-auto-unattended 6.1.1` 传递引入，去重后顶层 `node_modules/pi-session-inject@0.1.0`）。
+`pi-session-inject@0.1.0`（由 `pi-mailbox 0.12.3` 与 `pi-auto-unattended 7.4.0` 传递引入，去重后顶层 `node_modules/pi-session-inject@0.1.0`）。
 两包 npm 已可安装（实测 `npm view` = 0.1.0），但 hub 代码**不直接消费**它们（既无 import 也不写进 `package.json`），只经 mailbox/auto 传递。
 
 `test/plugin-core-api.mjs` 逐字核对上表的 pin 与装上的版本。
@@ -30,7 +30,7 @@
 |---|---|---|
 | `src/session-owner.mjs` | `pi-mailbox/contract` → `mailboxRoot`、`writeMessage` | attached 模式下把 `prompt`/`steer` 投进主人 pid 的信箱（`sendMailboxMessage`）；`export { mailboxRoot }` 就是契约本体（不是副本）。`test/plugin-core-api.mjs` 断言 `mailboxRoot === contract.mailboxRoot` |
 | `src/session-owner.mjs` | `pi-session-integrity/core`（`createRequire` 解析） | 读 owner 指针判「谁在写这份会话」：`REQUIRED_CORE_API = 3`（0.10.1 的 `CORE_API_VERSION` 仍为 3）；用 `ownerPath`/`ownersDir`/`sessionKey`/`canonicalSessionPath`/`procStartTime`/`ownerAlive`/`DEFAULT_TTL_MS`/`STATE_DIRNAME`/`pidAlive`。core 解析不到 ⇒ 退回 CLI `pi-session-integrity owner <session> --json`；版本不符 ⇒ fail-open 判「无指针」 |
-| `src/auto-status.mjs` | `pi-auto-unattended/contract`（`createRequire`） | 判活/回收：`SUPPORTED_AUTO_CONTRACT_VERSIONS = [1, 2, 3]`、`REQUIRED_AUTO_CONTRACT_VERSION = 1`（当前 pin 6.1.1 的 `AUTO_API_VERSION` 仍为 2）；只读 `parked`/`keepAlive`/`pendingTimers`/`pendingBg`/`pendingWork`/`inactive`/`idleDueAt`/`nextWakeAt`，v3 additive `waiting`/`expectWake[]`（缺/坏 fail-open `parked=false` / `waiting:false` / `expectWake:[]`） |
+| `src/auto-status.mjs` | `pi-auto-unattended/contract`（`createRequire`） | 判活/回收：`SUPPORTED_AUTO_CONTRACT_VERSIONS = [1, 2, 3]`、`REQUIRED_AUTO_CONTRACT_VERSION = 1`（当前 pin 7.4.0 的 `AUTO_API_VERSION` 为 3，v2 仍兼容）；只读 `parked`/`keepAlive`/`pendingTimers`/`pendingBg`/`pendingWork`/`inactive`/`idleDueAt`/`nextWakeAt`，v3 additive `waiting`/`expectWake[]`（缺/坏 fail-open `parked=false` / `waiting:false` / `expectWake:[]`） |
 | `src/handoff.mjs` | （无 import） | kickoff 信封（`【pi:handoff:kickoff】`）+ `minBriefChars: 40` / `maxBriefBytes: 32768`；与插件侧 `pi-agent-handoff`/`pi-peer-agent` 的常量由插件仓 `contract-check.mjs` C33 对拍 |
 | `src/pi-session.mjs` | （无 import） | 给子进程注入 `PI_HUB`/`PI_HUB_URL`/`PI_HUB_TOKEN`（窄令牌）/`PI_HUB_BOOT=1`（仅 `boot:true` spawn）；转发扩展 UI 对话框 |
 
@@ -68,7 +68,7 @@ hub **不读** mailbox 的 `presence/<pid>.json` 名册（在线/可回收视图
 
 | 插件侧变化 | 对本桥接面的影响 |
 |---|---|
-| **`pi-session-registry@0.1.0` / `pi-session-inject@0.1.0` 已发 npm（commit `e7742df` 首发）** | hub **仍不加这两个直接依赖**：它们作为 `pi-mailbox 0.12.3` / `pi-auto-unattended 6.1.1` 的传递依赖装到顶层 `node_modules`（见 §1）。presence 写方从 pi-mailbox 迁到 `pi-session-registry` 的 writer 扩展（磁盘布局仍是 `<mailboxRoot>/presence/<pid>.json`）；hub 不读 presence ⇒ 无需改动。`pi-session-registry/lib` 的读面登记为「可选后续」（§5.2） |
+| **`pi-session-registry@0.1.0` / `pi-session-inject@0.1.0` 已发 npm（commit `e7742df` 首发）** | hub **仍不加这两个直接依赖**：它们作为 `pi-mailbox 0.12.3` / `pi-auto-unattended 7.4.0` 的传递依赖装到顶层 `node_modules`（见 §1）。presence 写方从 pi-mailbox 迁到 `pi-session-registry` 的 writer 扩展（磁盘布局仍是 `<mailboxRoot>/presence/<pid>.json`）；hub 不读 presence ⇒ 无需改动。`pi-session-registry/lib` 的读面登记为「可选后续」（§5.2） |
 | **presence 写方迁出 mailbox**（`pi-mailbox 0.12.3` 起名册读写收敛到 `pi-session-registry`，mailbox 不再写 presence/心跳/labels） | 名册仍归 mailbox 根下的 `presence/` 子目录；hub 只经 `pi-mailbox/contract` 用 `mailboxRoot()`，根解析不变（已 pin 0.12.3，实跑 `plugin-core-api`/`pi-auto-contract`/`contract-check` 均绿，无需代码改动） |
 | **trim 批：`taskboard` / `reload_runtime` 改 `exposure:"deferred"`** | 只影响 pi 宿主工具暴露面；hub 不调用这两个工具 ⇒ 无影响（hub 仍用 `/v1/sessions`、`boot:true` 与 `pi-auto` 契约） |
 | **peer join 通报默认关闭**（`PI_SESSION_SPAWN_PEER_NOTICE` 需显式 `on`） | 只减少注入噪声；hub 不改 |
@@ -98,7 +98,7 @@ hub **不读** mailbox 的 `presence/<pid>.json` 名册（在线/可回收视图
    遗留：`README.md`「扩展 UI 桥的实测边界」仍只写 pi 侧自行兜底，待下次改 README 时同步（本轮文件边界未含 README）。
 2. **`pi-session-registry` / `pi-session-inject` 已发布并已 repin（2026-12-18）**：`~/pi-plugins` commits `e7742df`（首发 `pi-plugin-kit 0.6.3` +
    `pi-session-registry/inject 0.1.0` + 8 包依赖迁移补发）与 `b20d124`（公开文档去内部计划路径，不改包面）；npm 实测
-   `pi-mailbox 0.12.3` / `pi-auto-unattended 6.1.1` / `pi-plugin-kit 0.6.3` / `pi-session-registry 0.1.0` / `pi-session-inject 0.1.0` 均可安装。
+   `pi-mailbox 0.12.3` / `pi-auto-unattended 7.4.0`（`pi-auto-core 0.3.0`） / `pi-plugin-kit 0.6.11` / `pi-session-registry 0.1.0` / `pi-session-inject 0.1.0` 均可安装。
    hub 已 repin `pi-mailbox 0.12.3` + `pi-auto-unattended 6.1.1`（`pi-session-integrity` 仍 0.10.1），两新包只作传递依赖（见 §1）；
    hub 代码仍**不直接消费**它们（不 import、不进 `package.json`）。
    **可选后续**：`pi-session-registry/lib` 已导出在线名册读面（`listPresence`/`listLivePresence`/`readPresence`/`presenceDir`/`peersInCwd`/
