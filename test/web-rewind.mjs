@@ -583,6 +583,100 @@ async function w7(h) {
   check("W7 composer 不再依赖 applyRewindBeforeSend / syncPendingRewind / #rewind-chip", !/applyRewindBeforeSend|syncPendingRewind|rewind-chip/.test(composerSrc));
 }
 
+// ---------- W8（N1 2026-12-19）：实时发送/立刻 abort 后 live 气泡缺 entryId ⇒ 从 /history 补锚点直接编辑 ----------
+
+/** 预置：历史两轮 + 一条 live 用户气泡（实时 user_message 帧不带 entryId，pending 已确认）。 */
+function seedLiveNoEntry(h) {
+  seed(h);
+  const historyUser = { role: "user", entryId: "e1", text: "第一问" };
+  const historyAssistant = { role: "assistant", text: "回答一" };
+  const liveUser = { role: "user", key: "u:live:9", text: "刚发就 abort 的这句", ts: new Date().toISOString(), live: true, pending: false };
+  const liveAssistant = { role: "assistant", text: "", live: true, key: "L9:1", streaming: false };
+  h.state.items = [historyUser, historyAssistant, liveUser, liveAssistant].map((it) => {
+    if (it.role === "user") attachUserDom(it);
+    return it;
+  });
+  h.state.historyRaw = [historyUser, historyAssistant];
+  h.state.historyTotal = 2;
+  return { historyUser, liveUser, liveAssistant };
+}
+
+const abortHistoryRoute = (text, entryId) => (url) => {
+  if (url.includes("/history")) {
+    return {
+      status: 200,
+      body: {
+        messages: [
+          { entryId: "e1", role: "user", text: "第一问" },
+          { entryId: "a1", role: "assistant", text: "回答一" },
+          { entryId, role: "user", text },
+        ],
+        total: 3,
+        nextBefore: "e1",
+      },
+    };
+  }
+  return okRoute(url);
+};
+
+async function w8(h) {
+  // ① 行为：点 live 气泡 ✎ ⇒ 先 GET /history 补锚点，再进编辑框（不 toast noEntryAnchor、不刷新页面）
+  const { liveUser } = seedLiveNoEntry(h);
+  route = abortHistoryRoute("刚发就 abort 的这句", "u-abort-1");
+  await h.dialogs.runMsgAction("rewind", liveUser);
+  check("W8 live 气泡无 entryId ⇒ 先拉当前会话 /history 补锚点", historyRequests().some((r) => r.url.startsWith("/v1/sessions/s1/history")), JSON.stringify(historyRequests().map((r) => r.url)));
+  check("W8 补回锚点 = 历史里同文本 user 的 entryId", liveUser.entryId === "u-abort-1", String(liveUser.entryId));
+  check(
+    "W8 abort 后无需刷新即可直接进入行内编辑（无 noEntryAnchor toast、编辑框出现）",
+    Boolean(editorOf(liveUser)) && h.inlineEdit.activeInlineEdit()?.entryId === "u-abort-1" && !String(h.node("toast").textContent).includes("entryId"),
+    `${h.node("toast").textContent} / ${h.inlineEdit.activeInlineEdit()?.entryId}`,
+  );
+  check("W8 点 ✎ 仍零 /command、零 /prompt、零 /fork", commandRequests().length === 0 && promptRequests().length === 0 && forkRequests().length === 0, JSON.stringify(requests.map((r) => r.url)));
+  // ② 提交：/tree 用补回的锚点
+  const parts = partsOf(editorOf(liveUser)) ?? {};
+  check("W8 编辑框预填 live 气泡原文", parts?.textarea?.value === "刚发就 abort 的这句", String(parts?.textarea?.value));
+  if (parts.textarea) parts.textarea.value = "改完再发";
+  fire(parts.send, "click");
+  await flush();
+  const cmds = commandRequests();
+  check('W8 提交 /tree 用补回锚点 u-abort-1', cmds.length === 1 && JSON.stringify(bodyOf(cmds[0])) === '{"text":"/tree u-abort-1"}', JSON.stringify(bodyOf(cmds[0])));
+  check("W8 提交 prompt 仍打原会话 s1 且文本为改后那份", promptRequests()[0]?.url === "/v1/sessions/s1/prompt" && bodyOf(promptRequests()[0])?.text === "改完再发", JSON.stringify(promptRequests()[0]));
+
+  // ③ 主动对账入口（settled 后调用的那个）：先补 entryId，之后点 ✎ 不再多发 /history
+  const seeded = seedLiveNoEntry(h);
+  route = abortHistoryRoute("刚发就 abort 的这句", "u-abort-2");
+  requests = [];
+  const filled = await h.actions.reconcileLiveEntryIds();
+  check("W8 reconcileLiveEntryIds 补上 1 条 live 锚点", filled === 1 && seeded.liveUser.entryId === "u-abort-2", `filled=${filled} entryId=${seeded.liveUser.entryId}`);
+  check("W8 主动对账不改历史项既有 entryId / 不新增气泡", seeded.historyUser.entryId === "e1" && h.state.items.length === 4, JSON.stringify(h.state.items.map((it) => it.entryId)));
+  const before = historyRequests().length;
+  await h.dialogs.runMsgAction("rewind", seeded.liveUser);
+  check(
+    "W8 已有锚点后再点 ✎ 不再拉 /history、直接进编辑",
+    historyRequests().length === before && Boolean(editorOf(seeded.liveUser)) && h.inlineEdit.activeInlineEdit()?.entryId === "u-abort-2",
+    `hist=${historyRequests().length} before=${before}`,
+  );
+  h.inlineEdit.cancelInlineEdit();
+
+  // ④ 找不到同文本历史（服务端还没落盘）：不伪造锚点、仍落到明确提示（不静默失败）
+  const seeded2 = seedLiveNoEntry(h);
+  route = (url) => {
+    if (url.includes("/history")) return { status: 200, body: { messages: [{ entryId: "e1", role: "user", text: "第一问" }], total: 1, nextBefore: null } };
+    return okRoute(url);
+  };
+  requests = [];
+  await h.dialogs.runMsgAction("rewind", seeded2.liveUser);
+  check("W8 历史里没有对应 user ⇒ 不伪造 entryId、不进入编辑", !seeded2.liveUser.entryId && editorOf(seeded2.liveUser) === null && seeded2.liveUser.editing !== true, String(seeded2.liveUser.entryId));
+  check("W8 未命中时给明确 noEntryAnchor 提示（不静默）", String(h.node("toast").textContent).includes("没有 entryId"), h.node("toast").textContent);
+
+  // ⑤ 流式中不拉历史（守卫交给 startInlineEdit 的 streaming 提示）
+  const seeded3 = seedLiveNoEntry(h);
+  h.state.streaming = true;
+  requests = [];
+  await h.dialogs.runMsgAction("rewind", seeded3.liveUser);
+  check("W8 流式中点 ✎ 不发 /history（仍走流式拒绝）", historyRequests().length === 0 && editorOf(seeded3.liveUser) === null, JSON.stringify(requests.map((r) => r.url)));
+}
+
 // ---------- 纯函数 + 静态不变量 ----------
 
 function pureChecks(h) {
@@ -600,12 +694,42 @@ function pureChecks(h) {
   const items = [{ role: "user", entryId: "e1" }, { role: "assistant" }, { role: "user", entryId: "e2" }];
   check("pure：resolveRewindItem 按 entryId 找回 user 提问（不看 assistant）", r.resolveRewindItem(items, "e2") === items[2] && r.resolveRewindItem(items, "nope") === null);
 
+  // ---- N1：planLiveEntryIds（live 气泡与服务端历史配回 entryId）+ 阴控 ----
+  const liveItems = [
+    { role: "user", entryId: "e1", text: "第一问" },
+    { role: "assistant", text: "回答" },
+    { role: "user", text: "刚发的", live: true },
+  ];
+  const histMsgs = [
+    { entryId: "e1", role: "user", text: "第一问" },
+    { entryId: "a1", role: "assistant", text: "回答" },
+    { entryId: "u-9", role: "user", text: " 刚发的 " },
+  ];
+  const planned = r.planLiveEntryIds(liveItems, histMsgs);
+  check("pure：planLiveEntryIds 给 live 无 id user 项配回历史 entryId（trim 归一）", planned.length === 1 && planned[0].item === liveItems[2] && planned[0].entryId === "u-9", JSON.stringify(planned.map((x) => x.entryId)));
+  check("pure：planLiveEntryIds 不重复占用已有 entryId", planned.every((x) => x.entryId !== "e1"));
+  check("pure：planLiveEntryIds 不给非 live 项补（老会话不伪造）", r.planLiveEntryIds([{ role: "user", text: "刚发的" }], histMsgs).length === 0);
+  check("pure：planLiveEntryIds 不给已带 entryId 的 live 项覆盖", r.planLiveEntryIds([{ role: "user", entryId: "keep", text: "刚发的", live: true }], histMsgs).length === 0);
+  check("pure：planLiveEntryIds 文本不同不配", r.planLiveEntryIds([{ role: "user", text: "别的", live: true }], histMsgs).length === 0);
+  const dupItems = [{ role: "user", text: "同一句", live: true }, { role: "user", text: "同一句", live: true }];
+  const dupPlan = r.planLiveEntryIds(dupItems, [{ entryId: "u-old", role: "user", text: "同一句" }, { entryId: "u-new", role: "user", text: "同一句" }]);
+  check(
+    "pure：planLiveEntryIds 同文本多条按新配新倒序消费",
+    dupPlan.length === 2 && dupPlan[0].item === dupItems[1] && dupPlan[0].entryId === "u-new" && dupPlan[1].entryId === "u-old",
+    JSON.stringify(dupPlan.map((x) => [dupItems.indexOf(x.item), x.entryId])),
+  );
+  check("pure：planLiveEntryIds 坏入参不抛且空", r.planLiveEntryIds(null, null).length === 0 && r.planLiveEntryIds(undefined, histMsgs).length === 0);
+
   const dialogsSrc = read("web/dialogs.js");
   const inlineSrc = read("web/inline-edit.js");
   const composerSrc = read("web/composer.js");
   const messagesSrc = read("web/messages.js");
   const actionsSrc = read("web/actions.js");
   const rewindSrc = read("web/rewind-pending.js");
+  // ---- N1 静态：settled 主动补锚点 + 点击回退时按需补 ----
+  const appSrcN1 = read("web/app.js");
+  check("静态：settled 收口主动补 live entryId（N1：轮结束/abort 即补锚点）", /case "settled":[\s\S]*?reconcileLiveEntryIds\(\)/.test(appSrcN1));
+  check("静态：rewindTo 在缺 entryId 且非流式时先 reconcileLiveEntryIds（N1）", /if \(!userItem\.entryId && !state\.streaming\) await reconcileLiveEntryIds\(\);/.test(dialogsSrc));
   check(
     "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
     /act: "rewind", glyph: "✎", label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
@@ -660,6 +784,7 @@ async function runScenario(webRoot) {
   await w5(h);
   await w6(h);
   await w7(h);
+  await w8(h);
   pureChecks(h);
   return current;
 }
@@ -671,7 +796,7 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "pure", "静态"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }
@@ -695,10 +820,20 @@ process.on("exit", () => {
 function copyWeb() {
   const dir = path.join(tempDir(), "web");
   fs.mkdirSync(dir, { recursive: true });
-  for (const name of fs.readdirSync(WEB)) {
-    if (!name.endsWith(".js") && name !== "package.json") continue;
-    fs.copyFileSync(path.join(WEB, name), path.join(dir, name));
-  }
+  const copyTree = (from, to) => {
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const src = path.join(from, entry.name);
+      const dst = path.join(to, entry.name);
+      if (entry.isDirectory()) {
+        // i18n/ 下的键表以副作用 import 进 i18n.zh-CN/en（缺了目录模块求值直接失败）
+        fs.mkdirSync(dst, { recursive: true });
+        copyTree(src, dst);
+      } else if (entry.name.endsWith(".js") || entry.name === "package.json") {
+        fs.copyFileSync(src, dst);
+      }
+    }
+  };
+  copyTree(WEB, dir);
   return dir;
 }
 
@@ -725,7 +860,7 @@ async function selftest() {
       run: async () => {
         const web = copyWeb();
         patch(web, "dialogs.js", "  startInlineEdit(userItem);", "  await rewindSessionAt({ entryId: userItem.entryId });\n  startInlineEdit(userItem);");
-        patch(web, "dialogs.js", 'import { forkSession, renameSession, resetSessionView } from "./actions.js";', 'import { forkSession, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";');
+        patch(web, "dialogs.js", 'import { forkSession, reconcileLiveEntryIds, renameSession, resetSessionView } from "./actions.js";', 'import { forkSession, reconcileLiveEntryIds, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";');
         const h = await makeHarness(web);
         current = [];
         await w1(h);
@@ -789,6 +924,42 @@ async function selftest() {
         const h = await makeHarness(web);
         current = [];
         await w2Live(h);
+        return current;
+      },
+    },
+    {
+      name: "no-live-anchor-lazy",
+      note: "点 ✎ 不再按需补 entryId（旧形状：live 气泡永远 no_entry）⇒ W8 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "dialogs.js", "  if (!userItem.entryId && !state.streaming) await reconcileLiveEntryIds();\n", "");
+        const h = await makeHarness(web);
+        current = [];
+        await w8(h);
+        return current;
+      },
+    },
+    {
+      name: "no-live-anchor-match",
+      note: "planLiveEntryIds 永不配对（坏值注入）⇒ W8 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-pending.js", "      matches.push({ item, entryId: id });\n", "");
+        const h = await makeHarness(web);
+        current = [];
+        await w8(h);
+        return current;
+      },
+    },
+    {
+      name: "no-live-anchor-assign",
+      note: "reconcileLiveEntryIds 配对结果不写回 item（坏值注入）⇒ W8 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "actions.js", "    for (const { item, entryId } of plan) item.entryId = entryId;\n", "    void plan;\n");
+        const h = await makeHarness(web);
+        current = [];
+        await w8(h);
         return current;
       },
     },

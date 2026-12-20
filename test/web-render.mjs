@@ -1166,6 +1166,34 @@ const SCENARIO_G_MEASURE = `(async () => {
     clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
   }
 
+  // N2（user-todo-20261220）：顶栏用量是四等份饼图 SVG（不是 Unicode ◔），点击仍开 #usage-stats 弹层。
+  const usageBtn = document.getElementById("act-usage");
+  const usageSvg = usageBtn ? usageBtn.querySelector("svg.usage-pie") : null;
+  const usageSvgRect = usageSvg ? usageSvg.getBoundingClientRect() : null;
+  const usageSegs = usageSvg ? [...usageSvg.querySelectorAll(".usage-pie-seg")] : [];
+  const usagePie = {
+    svg: Boolean(usageSvg),
+    segs: usageSegs.length,
+    segFills: [...new Set(usageSegs.map((seg) => getComputedStyle(seg).fill))],
+    width: usageSvgRect ? Math.round(usageSvgRect.width * 100) / 100 : 0,
+    height: usageSvgRect ? Math.round(usageSvgRect.height * 100) / 100 : 0,
+    visible: Boolean(usageSvgRect && usageSvgRect.width > 0 && usageSvgRect.height > 0 && usageSvg.getClientRects().length > 0),
+    ariaLabel: usageBtn ? (usageBtn.getAttribute("aria-label") || "") : "",
+    title: usageBtn ? (usageBtn.getAttribute("title") || "") : "",
+    text: usageBtn ? usageBtn.textContent.trim() : "",
+    svgAriaHidden: usageSvg ? usageSvg.getAttribute("aria-hidden") : null,
+    svgFocusable: usageSvg ? usageSvg.getAttribute("focusable") : null,
+  };
+  let usageOpens = false;
+  const usageModal = document.getElementById("usage-stats");
+  if (usageBtn && usageModal) {
+    usageBtn.click();
+    usageOpens = usageModal.hidden === false;
+    const closeUsage = document.getElementById("usage-stats-close");
+    if (closeUsage) closeUsage.click();
+    if (!usageModal.hidden) usageModal.hidden = true;
+  }
+
   // P7-c 顶可达性（复核 P1-1）：scrollTop=0 时首条可见正文必须在「↑ 最早」胶囊底之下（不被永久压住）。
   box.scrollTop = 0;
   await raf();
@@ -1229,6 +1257,8 @@ const SCENARIO_G_MEASURE = `(async () => {
     scrollable,
     atBottomHidden,
     clickable,
+    usagePie,
+    usageOpens,
     sendRight: sendBtn ? Math.round(sendBtn.getBoundingClientRect().right) : null,
     promptWidth: prompt ? Math.round(prompt.getBoundingClientRect().width) : null,
     composerOverflowIds,
@@ -3298,6 +3328,7 @@ const SCENARIO_Q_QUEUE_EDIT = `(async () => {
       chips: chipsNow(),
       rows: bar.querySelectorAll(".queue-item").length,
       hasFootnote: prompt.value.includes("[附件]"),
+      registry: stateMod.queuedAttachmentSnapshot("sess-q").length,
     };
     bar.querySelector("#btn-queue-edit").click();
     await wait(60);
@@ -3309,6 +3340,7 @@ const SCENARIO_Q_QUEUE_EDIT = `(async () => {
       rows: bar.querySelectorAll(".queue-item").length,
       barHidden: bar.hidden,
       hasFootnote: prompt.value.includes("[附件]"),
+      registry: stateMod.queuedAttachmentSnapshot("sess-q").length,
     };
     prompt.value = "";
     prompt.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3333,8 +3365,28 @@ const SCENARIO_Q_QUEUE_EDIT = `(async () => {
       barHidden: bar.hidden,
       registry: stateMod.queuedAttachmentSnapshot("sess-q").length,
     };
+    // N3 根因 3：dequeueAll 0 条分支也要消费本次登记（否则残留记录会被后续同文本项认领并弹回旧图）
     stateMod.state.queuedAttachments.clear();
-    return { __q: "edit", editButtons: editBtns.filter(Boolean).length, afterEdit, afterAll, afterRemove, calls, toasts };
+    queue = { steering: [], followUp: [] };
+    app.handleEvent({ type: "queue", steering: [], followUp: [] });
+    const promptBeforeZero = prompt.value;
+    stateMod.recordQueuedAttachments("sess-q", {
+      text: "残留同文本\\n\\n[附件] /tmp/q-stale.txt",
+      images: [{ type: "image", mimeType: "image/jpeg", data: "QSTALE" }],
+      docs: [{ name: "q-stale.txt", path: "/tmp/q-stale.txt" }],
+    });
+    const registryBeforeZero = stateMod.queuedAttachmentSnapshot("sess-q").length;
+    await stateMod.dequeueAll();
+    await wait(20);
+    const afterZero = {
+      registryBefore: registryBeforeZero,
+      registry: stateMod.queuedAttachmentSnapshot("sess-q").length,
+      images: stateMod.state.images.map((i) => i.data),
+      docs: stateMod.state.docs.map((d) => d.path),
+      textUnchanged: prompt.value === promptBeforeZero,
+    };
+    stateMod.state.queuedAttachments.clear();
+    return { __q: "edit", editButtons: editBtns.filter(Boolean).length, afterEdit, afterAll, afterRemove, afterZero, calls, toasts };
   } catch (e) { return { __q: "edit", thrown: String((e && e.stack) || e) }; }
 })()`;
 
@@ -3409,24 +3461,26 @@ function qRenderChecks(obs) {
     err(q) || `editButtons=${q?.editButtons}`,
   );
   add(
-    "Q2 场景：单条编辑 —— 文字回输入框且无 [附件] 尾注，附件回附件区（文档 chip）",
+    "Q2 场景：单条编辑 —— 文字回输入框且无 [附件] 尾注，文档回附件区（chip）；被编辑项登记已消费",
     q?.afterEdit?.text === "第二条排队" && q?.afterEdit?.hasFootnote === false
-      && q?.afterEdit?.docs?.join(",") === "/tmp/q-b.pdf"
+      && q?.afterEdit?.docs?.join(",") === "/tmp/q-b.pdf" && q?.afterEdit?.images?.length === 0
       && q?.afterEdit?.chips?.length === 1 && String(q?.afterEdit?.chips?.[0] ?? "").includes("q-b.pdf")
-      && q?.afterEdit?.rows === 1
+      && q?.afterEdit?.rows === 1 && q?.afterEdit?.registry === 1
       && (q?.calls ?? []).some((c) => c.url.endsWith("/v1/sessions/sess-q/queue/remove") && c.body?.kind === "followUp" && c.body?.index === 1),
     err(q) || JSON.stringify(q?.afterEdit),
   );
   add(
-    "Q2 场景：撤回并编辑 —— 剩余文本按序回输入框（排在原草稿前）+ 图片/文档全部回附件区",
+    "Q2 场景：撤回并编辑 —— 文本+文档回填，已发图片不回填（N3：随撤回消失）",
     q?.afterAll?.text === "带附件的排队问题\n\n第二条排队"
       && q?.afterAll?.hasFootnote === false
       && q?.afterAll?.docs?.join(",") === "/tmp/q-a.txt,/tmp/q-b.pdf"
-      && q?.afterAll?.images?.join(",") === "QAAA"
-      && q?.afterAll?.chips?.length === 3
+      && q?.afterAll?.images?.length === 0
+      && q?.afterAll?.chips?.length === 2
       && (q?.afterAll?.chips ?? []).some((c) => c.includes("q-a.txt"))
       && (q?.afterAll?.chips ?? []).some((c) => c.includes("q-b.pdf"))
-      && q?.afterAll?.rows === 0 && q?.afterAll?.barHidden === true,
+      && !(q?.afterAll?.chips ?? []).some((c) => c.includes("QAAA"))
+      && q?.afterAll?.rows === 0 && q?.afterAll?.barHidden === true
+      && q?.afterAll?.registry === 0,
     err(q) || JSON.stringify(q?.afterAll),
   );
   add(
@@ -3435,6 +3489,13 @@ function qRenderChecks(obs) {
       && q?.afterRemove?.chips === 0 && q?.afterRemove?.rows === 0 && q?.afterRemove?.barHidden === true
       && q?.afterRemove?.registry === 0,
     err(q) || JSON.stringify(q?.afterRemove),
+  );
+  add(
+    "Q2 场景（N3）：dequeueAll 0 条分支也消费本次登记（不残留可被同文本认领的旧图）",
+    q?.afterZero?.registryBefore === 1 && q?.afterZero?.registry === 0
+      && q?.afterZero?.images?.length === 0 && q?.afterZero?.docs?.length === 0
+      && q?.afterZero?.textUnchanged === true,
+    err(q) || JSON.stringify(q?.afterZero),
   );
   return results;
 }
@@ -5383,6 +5444,29 @@ function layoutChecks(obs) {
     d5(narrow).length === 0,
     err(narrow) || `不可点/缺失=[${d5(narrow).join(",")}]`,
   );
+  const pieOk = (g) => {
+    const p = g?.usagePie;
+    return p?.svg === true && p.segs === 4 && p.visible === true
+      && p.width >= 12 && p.width <= 20 && p.height >= 12 && p.height <= 20
+      && p.text === "" && typeof p.ariaLabel === "string" && p.ariaLabel.length > 0
+      && typeof p.title === "string" && p.title.length > 0
+      && p.svgAriaHidden === "true" && p.svgFocusable === "false"
+      && Array.isArray(p.segFills) && p.segFills.length === 1 && p.segFills[0] !== "none";
+  };
+  const pieBrief = (g) =>
+    `svg=${g?.usagePie?.svg} segs=${g?.usagePie?.segs} 几何=${g?.usagePie?.width}×${g?.usagePie?.height} `
+    + `visible=${g?.usagePie?.visible} text=「${g?.usagePie?.text}」 aria=${g?.usagePie?.ariaLabel} `
+    + `hidden=${g?.usagePie?.svgAriaHidden} focusable=${g?.usagePie?.svgFocusable} fill=[${(g?.usagePie?.segFills ?? []).join(",")}]`;
+  add(
+    "场景 G（N2）：顶栏用量是四等份饼图 SVG（16×16 可见 + 恰 4 扇区 + 无 ◔ 文本 + aria-label/title 仍在）",
+    pieOk(wide) && pieOk(narrow),
+    err(wide) || err(narrow) || `宽屏 ${pieBrief(wide)} ｜ 窄屏 ${pieBrief(narrow)}`,
+  );
+  add(
+    "场景 G（N2）：点顶栏用量仍开 #usage-stats 弹层（宽/窄屏都真点）",
+    wide?.usageOpens === true && narrow?.usageOpens === true,
+    err(wide) || err(narrow) || `宽屏 opens=${wide?.usageOpens} 窄屏 opens=${narrow?.usageOpens}`,
+  );
   return results;
 }
 
@@ -5460,6 +5544,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "NO_TOP_PADDING_BUG_ROOT", id: "web-render/control/g/no-top-padding-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "ALWAYS_VISIBLE_BUG_ROOT", id: "web-render/control/g/always-visible-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "COMPOSER_WIDE_BUG_ROOT", id: "web-render/control/g/composer-wide-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "USAGE_PIE_BUG_ROOT", id: "web-render/control/g/usage-pie-bug" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_NO_HIDE_ROOT", id: "web-render/control/css-geom/css-no-hide" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SELECT_MIN_ROOT", id: "web-render/control/css-geom/css-select-min" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SIDEBAR_WIDE_ROOT", id: "web-render/control/css-geom/css-sidebar-wide" },
@@ -5479,6 +5564,8 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "T_NO_REPLAY_ROOT", id: "web-render/control/tq/t-no-replay" },
   { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "Q_NO_RESTORE_ROOT", id: "web-render/control/tq/q-no-restore" },
   { group: "web-render/control/tq", cover: ["web-render/scenario-T", "web-render/scenario-Q2"], const: "Q_NO_STRIP_ROOT", id: "web-render/control/tq/q-no-strip" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-Q2"], const: "Q_RESTORE_IMAGE_ROOT", id: "web-render/control/tq/q-restore-image" },
+  { group: "web-render/control/tq", cover: ["web-render/scenario-Q2"], const: "Q_DEQUEUE_ALL_KEEP_RECORDS_ROOT", id: "web-render/control/tq/q-dequeue-all-keep-records" },
   { group: "web-render/control/slash", cover: ["web-render/scenario-SLASH"], const: "SLASH_ROUTE_BUG_ROOT", id: "web-render/control/slash/route-bug" },
   { group: "web-render/control/slash", cover: ["web-render/scenario-SLASH"], const: "SLASH_NO_SUB_BUG_ROOT", id: "web-render/control/slash/no-sub-bug" },
   { group: "web-render/control/u3u6", cover: ["web-render/scenario-U3", "web-render/scenario-U6"], const: "U6_NO_FLOOR_ROOT", id: "web-render/control/u3u6/u6-no-floor" },
@@ -5913,6 +6000,13 @@ const COMPOSER_WIDE_BUG_ROOT = SELFTEST
     ".composer-row {\n  display: flex;\n  gap: 6px;\n  align-items: center;\n  min-width: 1200px;\n}",
   )
   : null;
+// 阴性控制（user-todo-20261220 N2）：顶栏用量改回 Unicode ◔ ⇒ 场景 G 的 N2 饼图断言必红。
+const USAGE_PIE_BUG_ROOT = SELFTEST
+  ? doctoredWebRootMutate("index.html", (src) => {
+    const re = /<svg class="usage-pie"[\s\S]*?<\/svg>/;
+    return re.test(src) ? src.replace(re, "◔") : src;
+  }, "顶栏用量改回 ◔")
+  : null;
 
 // 阴性控制（web-stream-queue-edit-r1 Lane T / Lane Q2）：
 // T a) 历史项不带身份键 ⇒ live delta 另起一条（前缀被丢）；b) 首连回放丢弃 ⇒ 刷新前思考前缀丢失；
@@ -5932,6 +6026,33 @@ const Q_NO_RESTORE_ROOT = SELFTEST
   : null;
 const Q_NO_STRIP_ROOT = SELFTEST
   ? doctoredWebRoot("model-queue.js", "const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };")
+  : null;
+// 阴性控制（user-todo-20261220 N3 分支 B）：撤回编辑把图片塞回输入区 ⇒ 「撤回并编辑…已发图片不回填」断言必红。
+const Q_RESTORE_IMAGE_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "state.js",
+    (src) => src.replace(
+      "function restoreRestoredAttachments(plan) {\n  const docs = Array.isArray(plan?.docs) ? plan.docs : [];",
+      "function restoreRestoredAttachments(plan) {\n  state.images = [...(Array.isArray(plan?.images) ? plan.images : []), ...state.images];\n  const docs = Array.isArray(plan?.docs) ? plan.docs : [];",
+    ),
+    "撤回编辑把图片塞回输入区",
+  )
+  : null;
+// 阴性控制（user-todo-20261220 N3 根因 3）：dequeueAll 把消费登记放回 `plan.count === 0` 早退之后（旧形状）
+// ⇒ 「dequeueAll 0 条分支也消费本次登记」断言必红。
+const Q_DEQUEUE_ALL_KEEP_RECORDS_ROOT = SELFTEST
+  ? doctoredWebRootMutate(
+    "state.js",
+    (src) => {
+      const needle = "    dropQueuedAttachments(sessionId, records.map((record) => record.text));\n    if (plan.count === 0) {\n      queueDeps.toast?.(t(\"state.queueNone\"));\n      return;\n    }";
+      if (!src.includes(needle)) return src;
+      return src.replace(
+        needle,
+        "    if (plan.count === 0) {\n      queueDeps.toast?.(t(\"state.queueNone\"));\n      return;\n    }\n    dropQueuedAttachments(sessionId, records.map((record) => record.text));",
+      );
+    },
+    "dequeueAll 0 条分支保留附件登记",
+  )
   : null;
 
 // 阴性控制（queue-reorder-r1 Stage 2）：5 类坏实现 ⇒ 场景 QR 对应判据必红。
@@ -6429,6 +6550,7 @@ if (!fs.existsSync(FIREFOX)) {
     { unit: CONTROL_ROOT_ID.NO_TOP_PADDING_BUG_ROOT, root: NO_TOP_PADDING_BUG_ROOT, label: "去掉 #messages 顶部 padding（上胶囊压首条正文）", hit: "D3′③" },
     { unit: CONTROL_ROOT_ID.ALWAYS_VISIBLE_BUG_ROOT, root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
     { unit: CONTROL_ROOT_ID.COMPOSER_WIDE_BUG_ROOT, root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
+    { unit: CONTROL_ROOT_ID.USAGE_PIE_BUG_ROOT, root: USAGE_PIE_BUG_ROOT, label: "顶栏用量改回 Unicode ◔", hit: "N2）" },
   ];
   for (const c of gControls) {
     if (!wantControl(c.unit)) continue;
@@ -6573,6 +6695,8 @@ if (!fs.existsSync(FIREFOX)) {
     { unit: CONTROL_ROOT_ID.T_NO_REPLAY_ROOT, root: T_NO_REPLAY_ROOT, label: "Lane T 首连回放帧丢弃（刷新前前缀丢）", checks: tRenderChecks, hit: "T2 首连回放" },
     { unit: CONTROL_ROOT_ID.Q_NO_RESTORE_ROOT, root: Q_NO_RESTORE_ROOT, label: "Lane Q2 编辑不回填附件", checks: qRenderChecks, hit: "Q2 场景" },
     { unit: CONTROL_ROOT_ID.Q_NO_STRIP_ROOT, root: Q_NO_STRIP_ROOT, label: "Lane Q2 队列文本不剥 [附件] 尾注", checks: qRenderChecks, hit: "Q2 场景" },
+    { unit: CONTROL_ROOT_ID.Q_RESTORE_IMAGE_ROOT, root: Q_RESTORE_IMAGE_ROOT, label: "N3 撤回编辑把图片塞回输入区", checks: qRenderChecks, hit: "撤回并编辑" },
+    { unit: CONTROL_ROOT_ID.Q_DEQUEUE_ALL_KEEP_RECORDS_ROOT, root: Q_DEQUEUE_ALL_KEEP_RECORDS_ROOT, label: "N3 dequeueAll 0 条分支保留附件登记", checks: qRenderChecks, hit: "dequeueAll 0 条分支" },
   ];
   for (const c of tqControls) {
     if (!wantControl(c.unit)) continue;

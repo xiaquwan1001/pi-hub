@@ -3292,6 +3292,30 @@ function queueReorderModelChecks(mod, sink) {
       && map.get("sess-x")[0].images[0].data === "BBB",
     JSON.stringify(map.get("sess-x")?.map((r) => r.id)),
   );
+  // ---- N3（user-todo-20261220）：队列清空/撤回后不残留可被同文本再认领的附件记录 ----
+  const clearedRecords = mod.reconcileQueuedAttachments(
+    [
+      { id: "q1", text: "A", images: [imgA], docs: [] },
+      { text: "B", images: [imgB], docs: [] },
+    ],
+    [],
+  );
+  report(
+    "N3 附件对账：队列清空/撤回后无行认领的记录一律丢弃（不残留可被同文本再认领的旧图）",
+    clearedRecords.length === 0,
+    JSON.stringify(clearedRecords),
+  );
+  const clearMap = new Map([["sess-x", [{ text: "A", images: [imgA], docs: [] }]]]);
+  const clearedSnap = mod.applyQueueSnapshot(
+    { steering: ["A"], followUp: [], items: mkItems([{ id: "q1", text: "A" }], []), version: 5 },
+    { steering: [], followUp: [], items: [], version: 6 },
+    { sessionId: "sess-x", queuedAttachments: clearMap },
+  );
+  report(
+    "N3 队列帧清空时登记表同步删键（无残留同文本旧图）",
+    clearedSnap.stale === false && !clearMap.has("sess-x"),
+    JSON.stringify(clearedSnap),
+  );
   // ---- 请求体：切 kind 省略 to.index ----
   const moveBody = mod.queueMoveRequestBody(mod.movePlan(rows, "q2", "steering", 0), 7, "op-1");
   const toggleBody = mod.queueMoveRequestBody(mod.toggleKindPlan(rows, "q1"), 7, "op-2");
@@ -3381,6 +3405,12 @@ if (SELFTEST) {
       find: "if (toKind !== item.kind) return null; // 第一阶段不接线",
       replace: "/* 阴性控制：放开跨组 */ //",
       hit: "dragPlan",
+    },
+    {
+      label: "附件对账不消费无主记录（撤回/清空后残留旧图）",
+      find: "export function reconcileQueuedAttachments(records, nextRows) {\n  const list = Array.isArray(records) ? records : [];",
+      replace: "export function reconcileQueuedAttachments(records, nextRows) {\n  return Array.isArray(records) ? records.slice() : [];\n  const list = Array.isArray(records) ? records : [];",
+      hit: "N3 附件对账",
     },
   ];
   for (const control of controls) {

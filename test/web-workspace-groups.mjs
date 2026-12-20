@@ -104,7 +104,8 @@ for (const name of [
 // ---------- 静态接线（J2–J7） ----------
 const read = (p) => fs.readFileSync(p, "utf8");
 const drawer = read(path.join(WEB, "drawer.js"));
-const sessions = read(path.join(WEB, "sessions.js"));
+// web-modules S2 拆分：工作区偏好回放/写回在 session-prefs.js（sessions.js 转出）。
+const sessions = read(path.join(WEB, "sessions.js")) + "\n" + read(path.join(WEB, "session-prefs.js"));
 const dialogs = read(path.join(WEB, "dialogs.js"));
 const html = read(path.join(WEB, "index.html"));
 const css = read(path.join(WEB, "style.css"));

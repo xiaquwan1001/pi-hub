@@ -28,10 +28,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
 const WEB = fs.realpathSync(path.join(REPO, "..", "pi-hub-web"));
 const DRAWER = path.join(WEB, "drawer.js");
+const DRAWER_SEARCH = path.join(WEB, "drawer-search.js");
 const SESSIONS = path.join(WEB, "sessions.js");
 const SELFTEST = process.argv.includes("--selftest");
 
 const realSource = fs.readFileSync(DRAWER, "utf8");
+// web-modules S2 拆分：搜索纯函数在 drawer-search.js（drawer.js 转出）。坏样本锚点可能落在任一文件。
+const drawerSearchSource = fs.readFileSync(DRAWER_SEARCH, "utf8");
 const sessionsSource = fs.readFileSync(SESSIONS, "utf8");
 
 // ---------- 假行 ----------
@@ -302,20 +305,25 @@ async function selftest(realResults) {
     try {
       fs.cpSync(WEB, tmp, { recursive: true, filter: (src) => !src.includes(`${path.sep}dist`) });
       let source = realSource;
+      let searchSource = drawerSearchSource;
       let anchorsOk = true;
       for (const [find, replace] of mutant.edits) {
-        if (source.split(find).length !== 2) {
+        const inDrawer = source.split(find).length === 2;
+        const inSearch = searchSource.split(find).length === 2;
+        if (!inDrawer && !inSearch) {
           console.error(`[selftest] FAIL 坏样本锚点不唯一/不存在：${mutant.name} ← ${find}`);
           anchorsOk = false;
           break;
         }
-        source = source.replace(find, replace);
+        if (inDrawer) source = source.replace(find, replace);
+        else searchSource = searchSource.replace(find, replace);
       }
       if (!anchorsOk) {
         bad++;
         continue;
       }
       fs.writeFileSync(path.join(tmp, "drawer.js"), source);
+      fs.writeFileSync(path.join(tmp, "drawer-search.js"), searchSource);
       const mod = await import(pathToFileURL(path.join(tmp, "drawer.js")).href);
       const failed = runAssertions(mod).filter((r) => !r.ok);
       if (failed.length) {

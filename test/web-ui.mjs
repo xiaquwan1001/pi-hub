@@ -8,6 +8,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.resolve(ROOT, "..", "pi-hub-web");
 const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
+// user-todo-20261220 lane a（N1）：web-modules S2 拆出的 session-prefs.js / msg-menu.js 与源文件同属「应用源码」，
+// 凡是对会话偏好 / 消息菜单做静态断言的基座都按同一份拼接口径读（内部断言与阴控仍命中同一份文本）。
+const readSessions = () => read("web/sessions.js") + "\n" + read("web/session-prefs.js");
+const readDialogs = () => read("web/dialogs.js") + "\n" + read("web/msg-menu.js");
 
 /**
  * model 层源码 = `web/model.js` + 拆出去的域模块（model-format/select/blocks/view/update、workspaces）拼接。
@@ -95,6 +99,11 @@ const WEB_MODULES = [
   "ui-request.js",
   // dispatch-r12 §1.2e：行内编辑（点 ✎ / 回滚 → 原地编辑框 → 发送才 /tree + prompt）追加在末尾。
   "inline-edit.js",
+  // user-todo-20261220 lane a（N1）：web-modules S2 就地把超 800 行模块拆出的叶子模块。
+  // 追加在末尾：前面所有声明都按 indexOf 切片，插在中间会把别人的区间带走。
+  "msg-menu.js",
+  "session-prefs.js",
+  "drawer-search.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** 中文键表（suite-decouple-ui-i18n-r1 I18NW1）：源码里的文案全在键表里，断言同时核「键被引用」与「zh 值逐字」。
@@ -2920,7 +2929,7 @@ function r9Checks({ html, css, drawer, sessions }) {
   return results;
 }
 
-const R9_BASE = { html, css, drawer: read("web/drawer.js"), sessions: read("web/sessions.js") };
+const R9_BASE = { html, css, drawer: read("web/drawer.js"), sessions: readSessions() };
 for (const result of r9Checks(R9_BASE)) check(result.name, result.ok, result.detail);
 
 // R9 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
@@ -4412,6 +4421,13 @@ function w4Checks(src) {
     composerSrc.includes("if (previous !== nextKey) clearQueue();") &&
       stateSrc.includes("export function clearQueue()"),
   );
+  check(
+    "N3 撤回编辑只回填文档（图片不回填输入区）+ dequeueAll 先消费登记再判 0 条（根因 3）",
+    /function restoreRestoredAttachments\(plan\) \{\s*\n\s*const docs = Array\.isArray\(plan\?\.docs\) \? plan\.docs : \[\];/.test(stateSrc)
+      && !w4Between(stateSrc, "function restoreRestoredAttachments(plan) {", "\n}\n").includes("state.images")
+      && dequeueBody.includes("dropQueuedAttachments(sessionId")
+      && dequeueBody.indexOf("dropQueuedAttachments(sessionId") < dequeueBody.indexOf("if (plan.count === 0)"),
+  );
   return results;
 }
 for (const result of w4Checks(W4_BASE)) check(result.name, result.ok, result.detail);
@@ -4972,12 +4988,12 @@ const R12W2_BASE = {
   modelIndicator: read("web/model-indicator.js"),
   liveStatus: read("web/live-status.js"),
   modelStatus: read("web/model-status.js"),
-  dialogs: read("web/dialogs.js"),
+  dialogs: readDialogs(),
   inlineEdit: read("web/inline-edit.js"),
   rewind: read("web/rewind-pending.js"),
   composer: read("web/composer.js"),
   messages: read("web/messages.js"),
-  sessions: read("web/sessions.js"),
+  sessions: readSessions(),
 };
 for (const result of r12w2Checks(R12W2_BASE)) check(result.name, result.ok, result.detail);
 
@@ -5384,7 +5400,7 @@ const WMULTI_BASE = {
   stateSrc: read("web/state.js"),
   selectionSrc: read("web/selection.js"),
   drawer: read("web/drawer.js"),
-  dialogs: read("web/dialogs.js"),
+  dialogs: readDialogs(),
   actions: read("web/actions.js"),
   app: read("web/app.js"),
 };
@@ -5808,8 +5824,8 @@ const WPIN_BASE = {
   css: read("web/style.css"),
   stateSrc: read("web/state.js"),
   drawer: read("web/drawer.js"),
-  sessions: read("web/sessions.js"),
-  dialogs: read("web/dialogs.js"),
+  sessions: readSessions(),
+  dialogs: readDialogs(),
   actions: read("web/actions.js"),
   entriesView: read("web/entries-view.js"),
 };
@@ -6711,6 +6727,116 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：DUP ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- user-todo-20261220 N2：顶栏「用量」是四等份饼图 SVG（不是 Unicode ◔） ----------
+// 用户原话：「右上角『用量』标识做成真正的四等份饼状图」。判据：button 内是内联 4 扇区饼图 SVG、
+// 不再出现 ◔ 字符、无障碍名/i18n 不变、点击仍开 #usage-stats 弹层、CSS 尺寸零边距走 currentColor。
+const USAGE_PIE_BASE = { html, css, timeline: read("web/timeline.js") };
+/** 接受任意一份源文本（`--selftest` 换成旧形状/缺扇区副本再跑同一套，必红）。 */
+function usagePieChecks({ html: h, css: c, timeline: tl }) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const button = regionOf(h, '<button id="act-usage"', "</button>");
+  const svgMatch = button.match(/<svg class="usage-pie"[\s\S]*?<\/svg>/);
+  const svg = svgMatch ? svgMatch[0] : "";
+  const segs = [...svg.matchAll(/<path class="usage-pie-seg" d="([^"]+)"/g)].map((m) => m[1]);
+  const ruleBody = (selector) => {
+    const at = c.indexOf(`\n${selector} {`);
+    if (at < 0) return "";
+    const open = c.indexOf("{", at);
+    const close = c.indexOf("}", open);
+    return open >= 0 && close > open ? c.slice(open + 1, close) : "";
+  };
+  const pieRule = ruleBody(".usage-pie");
+  const segRule = ruleBody(".usage-pie-seg");
+  const openFn = tl.slice(tl.indexOf("export function openUsageStats("), tl.indexOf("export function closeUsageStats("));
+
+  add(
+    "N2 顶栏用量是内联 SVG 饼图（svg.usage-pie / viewBox 16 / aria-hidden / focusable=false）",
+    button.length > 0 && svg.length > 0 && /class="usage-pie"/.test(svg) && /viewBox="0 0 16 16"/.test(svg)
+      && /aria-hidden="true"/.test(svg) && /focusable="false"/.test(svg),
+  );
+  add(
+    "N2 饼图恰有四个等分扇区（usage-pie-seg ×4、圆心/半径一致、路径各异）",
+    segs.length === 4 && new Set(segs).size === 4
+      && segs.every((d) => /^M 8 8 L /.test(d) && d.includes("A 6.8 6.8 0 0 1 ") && / Z$/.test(d)),
+    `segs=${segs.length}`,
+  );
+  add("N2 用量按钮不再是 Unicode ◔（旧字符必红）", !button.includes("◔") && !h.includes("◔"));
+  add(
+    "N2 用量按钮保留 type=button 与 i18n aria-label/title（无障碍名不变）",
+    /<button id="act-usage" class="act" type="button" data-i18n-attr="aria-label:topbar\.usage;title:topbar\.usage"/.test(button),
+  );
+  add(
+    "N2 点击用量仍打开 #usage-stats 弹层",
+    tl.includes('$("act-usage").addEventListener("click", openUsageStats)')
+      && openFn.includes('$("usage-stats").hidden = false') && h.includes('id="usage-stats"'),
+  );
+  add(
+    "N2 .usage-pie 固定 16×16 块级零边距（不撑破顶栏），扇区走 currentColor 跟随主题",
+    /display:\s*block/.test(pieRule) && /width:\s*16px/.test(pieRule) && /height:\s*16px/.test(pieRule)
+      && /flex:\s*none/.test(pieRule) && !/(?:margin|padding)\s*:/.test(pieRule)
+      && !/#[0-9a-fA-F]{3,8}|rgb\(/.test(pieRule)
+      && /fill:\s*currentColor/.test(segRule) && !/#[0-9a-fA-F]{3,8}|rgb\(/.test(segRule),
+    `pie=[${pieRule.trim().replace(/\s+/g, " ")}] seg=[${segRule.trim().replace(/\s+/g, " ")}]`,
+  );
+  return results;
+}
+for (const result of usagePieChecks(USAGE_PIE_BASE)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    {
+      label: "用量改回 Unicode ◔",
+      needle: "N2 用量按钮不再是 Unicode ◔",
+      field: "html",
+      mutate: (text) => text.replace(/<svg class="usage-pie"[\s\S]*?<\/svg>/, "◔"),
+    },
+    {
+      label: "扇区少一个（3 扇区）",
+      needle: "N2 饼图恰有四个等分扇区",
+      field: "html",
+      mutate: (text) => text.replace(/<path class="usage-pie-seg"[^>]*\/>/, ""),
+    },
+    {
+      label: "去掉 aria-label（只留 title）",
+      needle: "N2 用量按钮保留 type=button 与 i18n aria-label/title",
+      field: "html",
+      mutate: (text) => text.replace('data-i18n-attr="aria-label:topbar.usage;title:topbar.usage"', 'data-i18n-attr="title:topbar.usage"'),
+    },
+    {
+      label: "去掉 .usage-pie 尺寸",
+      needle: "N2 .usage-pie 固定 16×16",
+      field: "css",
+      mutate: (text) => text.replace(".usage-pie {\n  display: block;\n  width: 16px;\n  height: 16px;\n  flex: none;\n}", ".usage-pie {\n  display: block;\n}"),
+    },
+    {
+      label: "扇区硬编码颜色（不跟随主题）",
+      needle: "N2 .usage-pie 固定 16×16",
+      field: "css",
+      mutate: (text) => text.replace("  fill: currentColor;\n  stroke: none;", "  fill: #111111;\n  stroke: none;"),
+    },
+    {
+      label: "去掉 act-usage 点击接线",
+      needle: "N2 点击用量仍打开 #usage-stats",
+      field: "timeline",
+      mutate: (text) => text.replace('  $("act-usage").addEventListener("click", openUsageStats);\n', ""),
+    },
+  ];
+  for (const control of controls) {
+    const mutated = control.mutate(USAGE_PIE_BASE[control.field]);
+    const applied = mutated !== USAGE_PIE_BASE[control.field];
+    const results = usagePieChecks({ ...USAGE_PIE_BASE, [control.field]: mutated });
+    const target = results.find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：N2 ${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );
