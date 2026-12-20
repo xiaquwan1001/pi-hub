@@ -429,6 +429,9 @@ try {
     const tool = await api("POST", "/v1/handoff", { from: OLD, brief: brief("工具触发"), kind: "tool", goal: "自动触发" });
     const saved2 = JSON.parse(fs.readFileSync(file, "utf8"));
     check("kind=tool 原样收（不压成 renew）", tool.status === 201 && saved2?.links?.[tool.body?.id]?.kind === "tool", JSON.stringify(saved2?.links?.[tool.body?.id] ?? null));
+    const relay = await api("POST", "/v1/handoff", { from: OLD, brief: brief("双机夜间接力"), kind: "relay", goal: "夜间接力" });
+    const saved3 = JSON.parse(fs.readFileSync(file, "utf8"));
+    check("kind=relay 原样收（不压成 renew）", relay.status === 201 && relay.body?.kind === "relay" && saved3?.links?.[relay.body?.id]?.kind === "relay", JSON.stringify(saved3?.links?.[relay.body?.id] ?? null));
     const mode = fs.statSync(file).mode & 0o777;
     check("handoffs.json 权限 0600", mode === 0o600, mode.toString(8));
   }

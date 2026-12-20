@@ -260,6 +260,10 @@ case "$MODE" in
     run_step "usage" 180 node "$HUB/test/usage.mjs"
     # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线
     run_step "boot-flag" 120 node "$HUB/test/boot-flag.mjs"
+    # hub 侧交接服务（hub-handoff-r1）：POST/GET /v1/handoff 契约（code 全集/kickoff/dedupe/stopOld/血缘）
+    run_step "handoff" 240 node "$HUB/test/handoff.mjs"
+    # 夜间接力调用链（pi-relay take/close/status 用到的 hub 面）：handoff(kind=relay)/settings/sessions/lease/boot + 契约声明
+    run_step "nightly-relay-contract" 240 node "$HUB/test/nightly-relay-contract.mjs"
     # `POST /v1/sessions` 幂等键（dup-session-send-r1）：同 auth+clientRequestId 短窗口去重，
     # 顺序/并发重复只建一次、不同 key 各自建、失败可重试；+ selftest 三组坏样本必红。
     run_step "session-create-idem" 120 node "$HUB/test/session-create-idem.mjs"

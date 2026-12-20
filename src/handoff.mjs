@@ -124,8 +124,9 @@ async function runHandoff(deps, input) {
   const fromId = typeof input.from === "string" && input.from.trim() ? input.from.trim() : null;
   const brief = typeof input.brief === "string" ? input.brief : "";
   const goal = typeof input.goal === "string" && input.goal.trim() ? input.goal.trim() : null;
-  // kind 词表按插件原样收（`tool` 是工具触发，不能被压成 renew）；未知/缺省才回落 `renew`。
-  const kind = input.kind === "auto" || input.kind === "tool" ? input.kind : "renew";
+  // kind 词表按调用方原样收（`tool` 工具触发、`relay` 双机夜间接力都不能被压成 renew）；
+  // 未知/缺省才回落 `renew`。
+  const kind = input.kind === "auto" || input.kind === "tool" || input.kind === "relay" ? input.kind : "renew";
   const stopOld = input.stopOld === true;
 
   // 先校验 brief（与 cwd/from 无关的前置条件），保证「格式坏」永远先报 400。

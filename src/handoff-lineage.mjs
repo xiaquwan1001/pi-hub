@@ -16,8 +16,8 @@ const FILE = path.join(CONFIG_DIR, "handoffs.json");
 const MAX_ENTRIES = 2000;
 /** `goal` 落盘/输出的截断上限：客户端只拿它做一行标题，超长只浪费带宽。 */
 export const GOAL_MAX = 200;
-/** `kind` 词表（插件原样传，不得归并）：handoff 触发面。 */
-export const HANDOFF_KINDS = ["auto", "renew", "tool"];
+/** `kind` 词表（调用方原样传，不得归并）：handoff 触发面（`relay` = pi-relay 双机夜间接力）。 */
+export const HANDOFF_KINDS = ["auto", "renew", "tool", "relay"];
 
 /** 血缘关系分类：hub 的 `POST /v1/handoff` 是 handoff，fork/clone 路由是 fork。 */
 /** @typedef {"handoff"|"fork"} HubRelation */
@@ -108,7 +108,7 @@ function link(oldId, newId, relation, { kind = null, goal = null } = {}) {
 }
 
 /** 记录一次交接：`oldId -> newId`。同 id 重复交接只保留最后一条（最新一次）。
- * `meta.kind` 按插件词表原样存（`auto|renew|tool`，不归并）；`meta.goal` 截断到 `GOAL_MAX`。 */
+ * `meta.kind` 按词表原样存（`auto|renew|tool|relay`，不归并）；`meta.goal` 截断到 `GOAL_MAX`。 */
 export function linkHandoff(oldId, newId, meta = {}) {
   link(oldId, newId, "handoff", meta);
 }
