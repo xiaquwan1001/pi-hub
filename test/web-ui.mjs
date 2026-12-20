@@ -6752,9 +6752,18 @@ if (process.argv.includes("--selftest")) {
 // ---------- user-todo-20261220 N2：顶栏「用量」是四等份饼图 SVG（不是 Unicode ◔） ----------
 // 用户原话：「右上角『用量』标识做成真正的四等份饼状图」。判据：button 内是内联 4 扇区饼图 SVG、
 // 不再出现 ◔ 字符、无障碍名/i18n 不变、点击仍开 #usage-stats 弹层、CSS 尺寸零边距走 currentColor。
-const USAGE_PIE_BASE = { html, css, timeline: read("web/timeline.js") };
+const USAGE_PIE_BASE = {
+  html,
+  css,
+  timeline: read("web/timeline.js"),
+  sessions: read("web/sessions.js"),
+  actions: read("web/actions.js"),
+  sessionDelete: read("web/session-delete.js"),
+  modelFormat: read("web/model-format.js"),
+  model: read("web/model.js"),
+};
 /** 接受任意一份源文本（`--selftest` 换成旧形状/缺扇区副本再跑同一套，必红）。 */
-function usagePieChecks({ html: h, css: c, timeline: tl }) {
+function usagePieChecks({ html: h, css: c, timeline: tl, sessions: ss, actions: ac, sessionDelete: sd, modelFormat: mf, model: mj }) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const button = regionOf(h, '<button id="act-usage"', "</button>");
@@ -6801,6 +6810,46 @@ function usagePieChecks({ html: h, css: c, timeline: tl }) {
       && /fill:\s*currentColor/.test(segRule) && !/#[0-9a-fA-F]{3,8}|rgb\(/.test(segRule),
     `pie=[${pieRule.trim().replace(/\s+/g, " ")}] seg=[${segRule.trim().replace(/\s+/g, " ")}]`,
   );
+  // usage-pie-r1：扇区带固定顺序，session 开始（无 stats）不亮；点亮数由 stats.contextUsage.percent
+  // 按 25/50/75/100 基线算；未点亮弱化、点亮 .lit；applyStats 与清会话路径都刷新。
+  const segTags = [...svg.matchAll(/<path class="usage-pie-seg"[^>]*>/g)].map((m) => m[0]);
+  const segIndexes = segTags.map((tag) => {
+    const m = tag.match(/\bdata-seg="(\d+)"/);
+    return m ? Number(m[1]) : -1;
+  });
+  const litRule = ruleBody(".usage-pie-seg.lit");
+  const segOpacity = Number((segRule.match(/opacity\s*:\s*([0-9.]+)/) || [])[1]);
+  const litOpacity = Number((litRule.match(/opacity\s*:\s*([0-9.]+)/) || [])[1]);
+  const renderFn = tl.slice(tl.indexOf("export function renderUsagePie("), tl.indexOf("export function applyStats("));
+  const applyStart = tl.indexOf("export function applyStats(");
+  const applyStatsFn = applyStart >= 0 ? tl.slice(applyStart, tl.indexOf("\n}\n", applyStart) + 3) : "";
+  const clearRefresh = (text) => (text.match(/state\.stats = null;[ \t]*(?:\n[ \t]*)?renderUsagePie\(null\)/g) ?? []).length;
+  const clearAll = (text) => (text.match(/state\.stats = null;/g) ?? []).length;
+  add(
+    "N2 四个扇区带稳定顺序 data-seg=0..3 且默认无 .lit（会话开始不显示 4/4）",
+    segIndexes.length === 4 && segIndexes.every((n, i) => n === i) && !/usage-pie-seg[^"]*\blit\b/.test(svg),
+    `data-seg=[${segIndexes.join(",")}]`,
+  );
+  add(
+    "N2 未点亮扇区弱化（opacity<1）、.usage-pie-seg.lit 点亮到 1",
+    segOpacity > 0 && segOpacity < 1 && litOpacity === 1,
+    `unlit=${segOpacity} lit=${litOpacity}`,
+  );
+  add(
+    "N2 点亮由纯函数 usagePieLitCount 驱动（model-format 定义 + model.js 转出 + timeline 切 lit 类）",
+    /export function usagePieLitCount\(percent\)/.test(mf)
+      && /export\s*\{[\s\S]*\busagePieLitCount\b[\s\S]*\}\s*from\s*"\.\/model-format\.js"/.test(mj)
+      && renderFn.length > 0 && /usagePieLitCount\(\s*stats\?\.contextUsage\?\.percent\s*\)/.test(renderFn)
+      && /classList\.toggle\(\s*"lit"\s*,\s*index < lit\s*\)/.test(renderFn),
+  );
+  add(
+    "N2 applyStats 与清会话入口都刷新饼图（无 stats/切会话回 0 格）",
+    applyStatsFn.length > 0 && /renderUsagePie\(stats\)/.test(applyStatsFn)
+      && clearAll(ss) > 0 && clearRefresh(ss) === clearAll(ss)
+      && clearAll(ac) > 0 && clearRefresh(ac) === clearAll(ac)
+      && clearAll(sd) > 0 && clearRefresh(sd) === clearAll(sd),
+    `sessions=${clearRefresh(ss)}/${clearAll(ss)} actions=${clearRefresh(ac)}/${clearAll(ac)} delete=${clearRefresh(sd)}/${clearAll(sd)}`,
+  );
   return results;
 }
 for (const result of usagePieChecks(USAGE_PIE_BASE)) check(result.name, result.ok, result.detail);
@@ -6841,6 +6890,36 @@ if (process.argv.includes("--selftest")) {
       needle: "N2 点击用量仍打开 #usage-stats",
       field: "timeline",
       mutate: (text) => text.replace('  $("act-usage").addEventListener("click", openUsageStats);\n', ""),
+    },
+    {
+      label: "扇区去掉 data-seg 顺序",
+      needle: "N2 四个扇区带稳定顺序",
+      field: "html",
+      mutate: (text) => text.replace(/ data-seg="\d+"/g, ""),
+    },
+    {
+      label: "扇区默认全亮（旧常亮 4/4）",
+      needle: "N2 四个扇区带稳定顺序",
+      field: "html",
+      mutate: (text) => text.replace(/class="usage-pie-seg"/g, 'class="usage-pie-seg lit"'),
+    },
+    {
+      label: "未点亮扇区不弱化（旧 opacity:1）",
+      needle: "N2 未点亮扇区弱化",
+      field: "css",
+      mutate: (text) => text.replace("  opacity: 0.28;\n}", "}"),
+    },
+    {
+      label: "点亮脱离 usagePieLitCount（恒 4 格）",
+      needle: "N2 点亮由纯函数 usagePieLitCount",
+      field: "timeline",
+      mutate: (text) => text.replace("const lit = usagePieLitCount(stats?.contextUsage?.percent);", "const lit = 4;"),
+    },
+    {
+      label: "清会话不刷新饼图（残留上一会话点亮数）",
+      needle: "N2 applyStats 与清会话入口",
+      field: "sessions",
+      mutate: (text) => text.replace(" renderUsagePie(null);", ""),
     },
   ];
   for (const control of controls) {

@@ -114,6 +114,7 @@ import {
   updateBannerView,
   updateNoticeText,
   usageLines,
+  usagePieLitCount,
   workspaceHeader,
   workspacePreviewLimit,
   liveMessageKey,
@@ -3580,6 +3581,73 @@ if (SELFTEST) {
       const mod = await import(pathToFileURL(file).href);
       const red = [];
       autoLoadOlderChecks(mod, (name, ok) => {
+        if (!ok) red.push(name);
+      });
+      const ok = red.some((name) => name.includes(control.hit));
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：${control.label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+// ---------- usage-pie-r1：顶栏用量饼图点亮格数（25/50/75/100 基线） ----------
+function usagePieChecks(impl, sink) {
+  const fn = impl.usagePieLitCount;
+  const cases = [
+    [null, 0], [undefined, 0], [NaN, 0], ["bad", 0], [-5, 0], [0, 0],
+    [24.9, 0], [25, 1], [49.9, 1], [50, 2], [74.9, 2], [75, 3], [99.9, 3], [100, 4], [150, 4],
+  ];
+  sink(
+    "usagePieLitCount：25/50/75/100 基线矩阵（0 格起点、≥100 封顶 4）",
+    typeof fn === "function" && cases.every(([p, want]) => fn(p) === want),
+  );
+  sink(
+    "usagePieLitCount：缺失/非法/负值 ⇒ 0 格（不当满格）",
+    typeof fn === "function" && fn(Infinity) === 0 && fn(-Infinity) === 0 && fn("") === 0 && fn("oops") === 0 && fn({}) === 0 && fn(-1) === 0,
+  );
+}
+usagePieChecks({ usagePieLitCount }, (name, ok) => check(name, ok));
+
+if (SELFTEST) {
+  const formatSource = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-format.js"), "utf8");
+  const controls = [
+    {
+      label: "恒亮 4 格（旧常亮）",
+      find: "  const p = Number(percent);\n",
+      replace: "  return 4;\n  const p = Number(percent);\n",
+      hit: "基线矩阵",
+    },
+    {
+      label: "阈值错位（25 改成 20）",
+      find: "  if (!Number.isFinite(p) || p < 25) return 0;\n",
+      replace: "  if (!Number.isFinite(p) || p < 20) return 0;\n",
+      hit: "基线矩阵",
+    },
+    {
+      label: "缺失/非法当满格（null/NaN ⇒ 4）",
+      find: "  if (!Number.isFinite(p) || p < 25) return 0;\n",
+      replace: "  if (percent === null || percent === undefined || !Number.isFinite(p)) return 4;\n  if (p < 25) return 0;\n",
+      hit: "缺失/非法",
+    },
+  ];
+  for (const control of controls) {
+    if (!formatSource.includes(control.find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 usagePieLitCount 的 ${control.label}（源码形状变了？）`);
+      continue;
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-pie-model-"));
+    try {
+      stageEndpointDeps(dir);
+      const file = path.join(dir, "model-format.bad.mjs");
+      fs.writeFileSync(file, formatSource.replace(control.find, control.replace));
+      const mod = await import(pathToFileURL(file).href);
+      const red = [];
+      usagePieChecks(mod, (name, ok) => {
         if (!ok) red.push(name);
       });
       const ok = red.some((name) => name.includes(control.hit));

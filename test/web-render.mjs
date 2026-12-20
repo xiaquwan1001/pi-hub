@@ -1174,6 +1174,8 @@ const SCENARIO_G_MEASURE = `(async () => {
   const usagePie = {
     svg: Boolean(usageSvg),
     segs: usageSegs.length,
+    lit: usageSegs.filter((seg) => seg.classList.contains("lit")).length,
+    opacities: usageSegs.map((seg) => Number(getComputedStyle(seg).opacity)),
     segFills: [...new Set(usageSegs.map((seg) => getComputedStyle(seg).fill))],
     width: usageSvgRect ? Math.round(usageSvgRect.width * 100) / 100 : 0,
     height: usageSvgRect ? Math.round(usageSvgRect.height * 100) / 100 : 0,
@@ -1193,6 +1195,26 @@ const SCENARIO_G_MEASURE = `(async () => {
     if (closeUsage) closeUsage.click();
     if (!usageModal.hidden) usageModal.hidden = true;
   }
+
+  // usage-pie-r1：饼图点亮格数由 stats.contextUsage.percent 按 25/50/75/100 基线驱动
+  // （无 stats / 0% / 清会话 ⇒ 0 格）。走页面同一份 timeline 模块的 applyStats（生产路径）。
+  const pieState = () => {
+    const segs = [...document.querySelectorAll("#act-usage .usage-pie-seg")];
+    return {
+      lit: segs.filter((seg) => seg.classList.contains("lit")).length,
+      opacities: segs.map((seg) => Number(getComputedStyle(seg).opacity)),
+    };
+  };
+  const usageGauge = { initial: pieState(), probes: [] };
+  const timelineForPie = await import(modUrl("timeline.js"));
+  for (const pct of [0, 24.9, 25, 50, 75, 100, 150]) {
+    timelineForPie.applyStats({ contextUsage: { percent: pct } });
+    usageGauge.probes.push({ pct, ...pieState() });
+  }
+  timelineForPie.applyStats({ contextUsage: null });
+  usageGauge.noContext = pieState();
+  timelineForPie.applyStats(null);
+  usageGauge.cleared = pieState();
 
   // P7-c 顶可达性（复核 P1-1）：scrollTop=0 时首条可见正文必须在「↑ 最早」胶囊底之下（不被永久压住）。
   box.scrollTop = 0;
@@ -1258,6 +1280,7 @@ const SCENARIO_G_MEASURE = `(async () => {
     atBottomHidden,
     clickable,
     usagePie,
+    usageGauge,
     usageOpens,
     sendRight: sendBtn ? Math.round(sendBtn.getBoundingClientRect().right) : null,
     promptWidth: prompt ? Math.round(prompt.getBoundingClientRect().width) : null,
@@ -5708,6 +5731,36 @@ function layoutChecks(obs) {
     wide?.usageOpens === true && narrow?.usageOpens === true,
     err(wide) || err(narrow) || `宽屏 opens=${wide?.usageOpens} 窄屏 opens=${narrow?.usageOpens}`,
   );
+  const gaugeOk = (g) => {
+    const u = g?.usageGauge;
+    if (!u || !Array.isArray(u.probes)) return false;
+    const byPct = new Map(u.probes.map((p) => [String(p.pct), p]));
+    const litAt = (pct) => byPct.get(String(pct))?.lit;
+    const zeroOp = byPct.get(String(0))?.opacities ?? [];
+    const oneOp = byPct.get(String(25))?.opacities ?? [];
+    const fullOp = byPct.get(String(100))?.opacities ?? [];
+    return u.initial?.lit === 0
+      && g?.usagePie?.lit === 0
+      && Array.isArray(u.initial?.opacities) && u.initial.opacities.length === 4 && u.initial.opacities.every((o) => o < 1)
+      && litAt(0) === 0 && litAt(24.9) === 0 && litAt(25) === 1 && litAt(50) === 2
+      && litAt(75) === 3 && litAt(100) === 4 && litAt(150) === 4
+      && zeroOp.length === 4 && zeroOp.every((o) => o < 1)
+      && oneOp.length === 4 && oneOp[0] === 1 && oneOp.slice(1).every((o) => o < 1)
+      && fullOp.length === 4 && fullOp.every((o) => o === 1)
+      && u.noContext?.lit === 0 && u.cleared?.lit === 0;
+  };
+  const gaugeBrief = (g) => {
+    const u = g?.usageGauge;
+    if (!u) return "（没有读数）";
+    return `initial=${u.initial?.lit} probes=${(u.probes ?? []).map((p) => `${p.pct}:${p.lit}`).join(",")} `
+      + `noCtx=${u.noContext?.lit} cleared=${u.cleared?.lit} `
+      + `op初始=[${(u.initial?.opacities ?? []).join(",")}] op100=[${(u.probes?.find((p) => p.pct === 100)?.opacities ?? []).join(",")}]`;
+  };
+  add(
+    "场景 G（N2-gauge）：饼图按 25/50/75/100 基线点亮（会话开始/0% ⇒ 0 格，清会话回 0 格；阴控 0% 亮 4 格必红）",
+    gaugeOk(wide) && gaugeOk(narrow),
+    err(wide) || err(narrow) || `宽屏 ${gaugeBrief(wide)} ｜ 窄屏 ${gaugeBrief(narrow)}`,
+  );
   return results;
 }
 
@@ -5786,6 +5839,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "ALWAYS_VISIBLE_BUG_ROOT", id: "web-render/control/g/always-visible-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "COMPOSER_WIDE_BUG_ROOT", id: "web-render/control/g/composer-wide-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "USAGE_PIE_BUG_ROOT", id: "web-render/control/g/usage-pie-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "USAGE_PIE_GAUGE_BUG_ROOT", id: "web-render/control/g/usage-pie-gauge-bug" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_NO_HIDE_ROOT", id: "web-render/control/css-geom/css-no-hide" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SELECT_MIN_ROOT", id: "web-render/control/css-geom/css-select-min" },
   { group: "web-render/control/css-geom", cover: ["web-render/scenario-CSS-GEOM"], const: "CSS_SIDEBAR_WIDE_ROOT", id: "web-render/control/css-geom/css-sidebar-wide" },
@@ -6252,6 +6306,14 @@ const USAGE_PIE_BUG_ROOT = SELFTEST
     const re = /<svg class="usage-pie"[\s\S]*?<\/svg>/;
     return re.test(src) ? src.replace(re, "◔") : src;
   }, "顶栏用量改回 ◔")
+  : null;
+// 阴性控制（usage-pie-r1）：饼图无视百分比恒亮 4 格（旧常亮）⇒ 场景 G 的 N2-gauge 必红。
+const USAGE_PIE_GAUGE_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "timeline.js",
+    "  const lit = usagePieLitCount(stats?.contextUsage?.percent);",
+    "  const lit = 4; // 阴性控制：无视百分比恒亮 4 格",
+  )
   : null;
 
 // 阴性控制（web-stream-queue-edit-r1 Lane T / Lane Q2）：
@@ -6849,6 +6911,7 @@ if (!fs.existsSync(FIREFOX)) {
     { unit: CONTROL_ROOT_ID.ALWAYS_VISIBLE_BUG_ROOT, root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
     { unit: CONTROL_ROOT_ID.COMPOSER_WIDE_BUG_ROOT, root: COMPOSER_WIDE_BUG_ROOT, label: "输入区加 min-width: 1200px", hit: "横向溢出" },
     { unit: CONTROL_ROOT_ID.USAGE_PIE_BUG_ROOT, root: USAGE_PIE_BUG_ROOT, label: "顶栏用量改回 Unicode ◔", hit: "N2）" },
+    { unit: CONTROL_ROOT_ID.USAGE_PIE_GAUGE_BUG_ROOT, root: USAGE_PIE_GAUGE_BUG_ROOT, label: "饼图无视百分比恒亮 4 格（旧常亮）", hit: "N2-gauge" },
   ];
   for (const c of gControls) {
     if (!wantControl(c.unit)) continue;
