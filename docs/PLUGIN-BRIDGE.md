@@ -2,7 +2,7 @@
 
 **口径**：hub 与 `~/pi-plugins` 的插件之间只有两类接缝：① hub **消费**插件发布的契约子路径（真源在插件侧，hub 不复制）；
 ② 插件（及外部脚本）**消费** hub 的 HTTP 面。本文列出这两类接缝的现状、插件侧 2026-12-18 重构/废置批对本桥接面的影响，以及未决待对接项。
-机器检查：`node test/plugin-core-api.mjs`、`node test/pi-auto-contract.mjs`、`node ~/pi-plugins/pi-mailbox/bin/contract-check.mjs`（均在 `bash scripts/gate.sh --fast` 里）。
+机器检查：`node test/plugin-core-api.mjs`、`node test/pi-auto-contract.mjs`、`node test/auto-waiting.mjs`、`node ~/pi-plugins/pi-mailbox/bin/contract-check.mjs`（均在 `bash scripts/gate.sh --fast` 里）。
 
 ## 1. 依赖与精确 pin
 
@@ -30,7 +30,7 @@
 |---|---|---|
 | `src/session-owner.mjs` | `pi-mailbox/contract` → `mailboxRoot`、`writeMessage` | attached 模式下把 `prompt`/`steer` 投进主人 pid 的信箱（`sendMailboxMessage`）；`export { mailboxRoot }` 就是契约本体（不是副本）。`test/plugin-core-api.mjs` 断言 `mailboxRoot === contract.mailboxRoot` |
 | `src/session-owner.mjs` | `pi-session-integrity/core`（`createRequire` 解析） | 读 owner 指针判「谁在写这份会话」：`REQUIRED_CORE_API = 3`（0.10.1 的 `CORE_API_VERSION` 仍为 3）；用 `ownerPath`/`ownersDir`/`sessionKey`/`canonicalSessionPath`/`procStartTime`/`ownerAlive`/`DEFAULT_TTL_MS`/`STATE_DIRNAME`/`pidAlive`。core 解析不到 ⇒ 退回 CLI `pi-session-integrity owner <session> --json`；版本不符 ⇒ fail-open 判「无指针」 |
-| `src/auto-status.mjs` | `pi-auto-unattended/contract`（`createRequire`） | 判活/回收：`SUPPORTED_AUTO_CONTRACT_VERSIONS = [1, 2]`、`REQUIRED_AUTO_CONTRACT_VERSION = 1`（6.1.1 的 `AUTO_API_VERSION` 仍为 2）；只读 `parked`/`keepAlive`/`pendingTimers`/`pendingBg`/`pendingWork`/`inactive`/`idleDueAt`/`nextWakeAt`，缺了/坏了 fail-open `parked=false` |
+| `src/auto-status.mjs` | `pi-auto-unattended/contract`（`createRequire`） | 判活/回收：`SUPPORTED_AUTO_CONTRACT_VERSIONS = [1, 2, 3]`、`REQUIRED_AUTO_CONTRACT_VERSION = 1`（当前 pin 6.1.1 的 `AUTO_API_VERSION` 仍为 2）；只读 `parked`/`keepAlive`/`pendingTimers`/`pendingBg`/`pendingWork`/`inactive`/`idleDueAt`/`nextWakeAt`，v3 additive `waiting`/`expectWake[]`（缺/坏 fail-open `parked=false` / `waiting:false` / `expectWake:[]`） |
 | `src/handoff.mjs` | （无 import） | kickoff 信封（`【pi:handoff:kickoff】`）+ `minBriefChars: 40` / `maxBriefBytes: 32768`；与插件侧 `pi-agent-handoff`/`pi-peer-agent` 的常量由插件仓 `contract-check.mjs` C33 对拍 |
 | `src/pi-session.mjs` | （无 import） | 给子进程注入 `PI_HUB`/`PI_HUB_URL`/`PI_HUB_TOKEN`（窄令牌）/`PI_HUB_BOOT=1`（仅 `boot:true` spawn）；转发扩展 UI 对话框 |
 
@@ -39,6 +39,24 @@ hub **不读** mailbox 的 `presence/<pid>.json` 名册（在线/可回收视图
 降级语义（都是方向一致的 fail-open，不是静默绿）：
 - `CORE_STATUS` / `AUTO_STATUS`（`/v1/health`、`pi-hub status --doctor` 可诊断）；
 - `pi-mailbox/contract` 解析失败 ⇒ attached 投递报错而非改走自造路径（`session-owner.mjs` 顶层直接 import，装不上就是启动失败）。
+
+### 2.1 contract v3 的 waiting 契约（plugin-state-sync-r2 Q1/Q4/Q7，additive）
+
+- **版本双读**：hub 接受 `AUTO_API_VERSION ∈ {1,2,3}`（`SUPPORTED_AUTO_CONTRACT_VERSIONS`）；contract 版本 <3 或没有 `waiting`/`expectWake` 字段 ⇒ 行为同 v2（fail-open `waiting:false` / `expectWake:[]`，旧字段语义不变）。
+- **v3 字段**（`pi-auto-unattended/contract#describeSession`）：
+  `waiting:boolean`（有效 `expectWake` 条数 > 0）、`expectWake:Array<{source:"mailbox"|"taskboard"|"subagent", since:ISO, deadline:ISO|null, ref?:string}>`；
+  `parked = keepAlive || pendingWork || waiting`、`inactive = !keepAlive && !pendingWork && !waiting`、`reasons[]` 增 `"waiting"`、`nextWakeAt` 最早候选追加 `expectWake[].deadline`。
+  hub 只在 `src/auto-status.mjs#normalizeAutoDetail` 归一（丢弃无 `source` 的坏条目，`parked` 并入 `waiting`，
+  `nextWakeAt` 取旧候选与 `expectWake[].deadline` 最早者；`baseNextWakeAt` 保留旧候选供 timer/bg stale 判定），
+  **展示与回收共用同一份归一 detail**（不再各算一套）。
+- **宽限分两档（Q4）**：
+  - timer/bg：`PARKED_GRACE_MS=5min`（`PI_HUB_PARKED_GRACE_MS` 可配），仅看 timer/bg/idleDueAt（不含 `expectWake[].deadline`）；
+  - waiting：`WAITING_GRACE_MS=30min`（`PI_HUB_WAITING_GRACE_MS` 可配，`src/config.mjs`，**不复用** 5min）。
+    有效 `expectWake`（`deadline` 未到；`deadline=null` 时 `since` 起未超 `WAITING_GRACE_MS`）⇒ `parkedExemptOf` 豁免（`keepAlive=false` 也免回收）；
+    全部条目逾期 ⇒ `isStaleWaiting` ⇒ stale 可回收（阈值 0，不等 `IDLE_MS`）；无条目 ⇒ 保守不判 stale。
+  - 阴控：非 waiting 的 `keepAlive=false && !pendingWork` 会话仍按 `OFF_IDLE_MS=30s` 回收。
+- **实现与回归**：`src/{auto-status,registry,config}.mjs`；`test/auto-waiting.mjs`（+ `--selftest` 4 类坏样本）+ `test/liveness-reclaim.mjs`；`bash scripts/gate.sh --fast`。
+  hub **不**直接解析插件侧 waiting 落盘文件（`<autoRoot>/waiting/<pid>.json` 归 `pi-auto-core` 写），只经 contract 读。
 
 ## 3. 插件侧 2026-12-18 重构/废置现状与本桥接面的影响
 

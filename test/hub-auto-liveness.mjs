@@ -52,7 +52,7 @@ if (SELFTEST) {
       name: "v2-not-accepted",
       expect: "v2 contract 兼容",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1]);", "auto contract supported versions"),
+      apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1]);", "auto contract supported versions"),
     },
   ];
   let bad = 0;
@@ -231,11 +231,11 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
 }
 
 
-// ---------- ③ v1/v2 contract 兼容 + 判活纯函数 ----------
+// ---------- ③ v1/v2/v3 contract 兼容 + 判活纯函数 ----------
 {
   check(
-    "contract 支持表含 v1 与 v2（旧 REQUIRED 仍是 1 供旧引用核对）",
-    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(1) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(2) && REQUIRED_AUTO_CONTRACT_VERSION === 1,
+    "contract 支持表含 v1/v2/v3（旧 REQUIRED 仍是 1 供旧引用核对）",
+    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(1) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(2) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(3) && REQUIRED_AUTO_CONTRACT_VERSION === 1,
     JSON.stringify(SUPPORTED_AUTO_CONTRACT_VERSIONS),
   );
   const v2 = createAutoStatus({
@@ -276,8 +276,20 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
   });
   const dIdle = idleV1.detail({ pid: 1, sessionId: "s", cwd: "/w" });
   check("auto off idle ⇒ detail.parked=false / pendingWork=false / inactive=true", dIdle.parked === false && dIdle.pendingWork === false && dIdle.inactive === true, JSON.stringify(dIdle));
-  const v3 = createAutoStatus({ requireImpl: () => ({ AUTO_API_VERSION: 3, describeSession: () => ({ parked: true }) }) });
-  check("v3（不在支持表）⇒ fail-open api-mismatch", v3.available === false && v3.status.startsWith("api-mismatch") && v3.parked({ pid: 1, sessionId: "s" }) === false, v3.status);
+  const v3 = createAutoStatus({
+    requireImpl: () => ({
+      AUTO_API_VERSION: 3,
+      describeSession: () => ({ found: true, parked: true, waiting: true, expectWake: [{ source: "mailbox", since: "2026-12-16T00:00:00.000Z", deadline: null }] }),
+    }),
+  });
+  const d3 = v3.detail({ pid: 1, sessionId: "s", cwd: "/w" });
+  check(
+    "v3 contract 兼容：AUTO_API_VERSION=3 可用且 waiting/expectWake 归一（parked 并入 waiting）",
+    v3.status === "ok" && v3.available === true && d3.waiting === true && d3.expectWake.length === 1 && d3.parked === true && d3.reasons.includes("waiting"),
+    JSON.stringify({ status: v3.status, d3 }),
+  );
+  const v4 = createAutoStatus({ requireImpl: () => ({ AUTO_API_VERSION: 4, describeSession: () => ({ parked: true }) }) });
+  check("v4（不在支持表）⇒ fail-open api-mismatch", v4.available === false && v4.status.startsWith("api-mismatch") && v4.parked({ pid: 1, sessionId: "s" }) === false, v4.status);
   check(
     "workingStateOf：running/thinking/compacting/isStreaming/isCompacting/activeTools 非空 ⇒ active",
     workingStateOf({ status: "running" }) &&

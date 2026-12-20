@@ -1,5 +1,5 @@
-import { EVICT_IDLE_MS, OFF_IDLE_MS, PARKED_GRACE_MS, STALE_ACTIVE_MS } from "./config.mjs";
-import { isStaleParked, parkedExemptOf, workingStateOf } from "./auto-status.mjs";
+import { EVICT_IDLE_MS, OFF_IDLE_MS, PARKED_GRACE_MS, STALE_ACTIVE_MS, WAITING_GRACE_MS } from "./config.mjs";
+import { activeExpectWakeOf, isStaleParked, isStaleWaiting, parkedExemptOf, workingStateOf } from "./auto-status.mjs";
 import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { AttachedSession } from "./attached-session.mjs";
@@ -24,7 +24,7 @@ function attachEnabled(env = process.env) {
 }
 
 export class Registry {
-  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, onSession?:(session:any)=>void, isParked?:(row:any)=>boolean, autoDetail?:(row:any)=>object|null, offIdleMs?:number, parkedGraceMs?:number, staleActiveMs?:number}} [deps] */
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, onSession?:(session:any)=>void, isParked?:(row:any)=>boolean, autoDetail?:(row:any)=>object|null, offIdleMs?:number, parkedGraceMs?:number, waitingGraceMs?:number, staleActiveMs?:number}} [deps] */
   constructor({
     log = () => {},
     createSession = (opts) => new LiveSession(opts),
@@ -34,6 +34,7 @@ export class Registry {
     autoDetail = null,
     offIdleMs = OFF_IDLE_MS,
     parkedGraceMs = PARKED_GRACE_MS,
+    waitingGraceMs = WAITING_GRACE_MS,
     staleActiveMs = STALE_ACTIVE_MS,
   } = {}) {
     this.log = log;
@@ -46,9 +47,10 @@ export class Registry {
     this.isParked = isParked;
     /** pi-auto 明细（dispatch-r12 §1.2c）：`(row) => detail|null`；缺省 = 退回 isParked 布尔口径。 */
     this.autoDetail = autoDetail;
-    /** 可注入阈值（测试/服务选项）：显式 off 空闲 / stale parked 宽限 / 生成中超时。 */
+    /** 可注入阈值（测试/服务选项）：显式 off 空闲 / stale parked 宽限 / stale waiting 宽限 / 生成中超时。 */
     this.offIdleMs = offIdleMs;
     this.parkedGraceMs = parkedGraceMs;
+    this.waitingGraceMs = waitingGraceMs;
     this.staleActiveMs = staleActiveMs;
     /** @type {Map<string, LiveSession>} */
     this.live = new Map();
@@ -147,16 +149,19 @@ export class Registry {
   }
 
   /**
-   * 会话是否「免回收 parked」（dispatch-r12 §1.2b/§1.2c）：
-   * - 有明细时：仅 `pendingTimers>0 || pendingBg>0 || keepAlive` 豁免（keepAlive 即永久豁免）；
-   *   只有 stale parked（全部唤醒时刻逾期超宽限且无未来唤醒）不豁免；
+   * 会话是否「免回收 parked」（dispatch-r12 §1.2b/§1.2c；Q7 v3 waiting）：
+   * - 有明细时：仅 `pendingTimers>0 || pendingBg>0 || 有效 expectWake || keepAlive` 豁免
+   *   （keepAlive 即永久豁免）；stale parked（timer/bg 唤醒时刻逾期超 `parkedGraceMs`）
+   *   与 stale waiting（expectWake 全部逾期超 `waitingGraceMs`）不豁免（两档宽限不混用）；
    * - 无明细（contract 不可用/注入抛错/只有旧布尔回调）：按 `isParked` 布尔 fail-open（旧行为）。
    */
   #sessionParked(session) {
     const detail = this.#autoDetailFor(session);
     if (detail) {
-      if (isStaleParked(detail, Date.now(), this.parkedGraceMs)) return false;
-      if (detail.available !== false) return parkedExemptOf(detail) === true;
+      const now = Date.now();
+      if (isStaleParked(detail, now, this.parkedGraceMs)) return false;
+      if (isStaleWaiting(detail, now, this.waitingGraceMs)) return false;
+      if (detail.available !== false) return parkedExemptOf(detail, now, this.waitingGraceMs) === true;
     }
     if (typeof this.isParked !== "function") return false;
     try {
@@ -174,9 +179,9 @@ export class Registry {
   }
 
   /**
-   * 该会话回收用的有效阈值（dispatch-r12 §1.2c）：
-   * - 显式 off（`keepAlive=false && !pendingWork` 且 contract 可用）⇒ `min(thresholdMs, offIdleMs)`；
-   * - stale parked ⇒ 0（已过宽限，立刻可回收）；
+   * 该会话回收用的有效阈值（dispatch-r12 §1.2c；Q4/Q7 增 stale waiting）：
+   * - 显式 off（`keepAlive=false && !pendingWork && 无有效 waiting` 且 contract 可用）⇒ `min(thresholdMs, offIdleMs)`；
+   * - stale parked（timer/bg 档，5min）或 stale waiting（expectWake 档，30min/null-deadline）⇒ 0（立刻可回收）；
    * - 其余 ⇒ 原 `thresholdMs`（reap 传 IDLE_MS、evictIdle 传 EVICT_IDLE_MS）。
    * contract 不可用/身份不符（available=false）⇒ 按原阈值 fail-open，不当成显式 off。
    */
@@ -184,12 +189,13 @@ export class Registry {
     const detail = this.#autoDetailFor(session);
     if (!detail || detail.available === false) return thresholdMs;
     if (isStaleParked(detail, now, this.parkedGraceMs)) return 0;
+    if (isStaleWaiting(detail, now, this.waitingGraceMs)) return 0;
     const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
     const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
     const pendingWork = detail.pendingWork === true || pendingTimers > 0 || pendingBg > 0;
     const keepAlive = detail.keepAlive === true;
-    const idleDueAt = typeof detail.idleDueAt === "string" && detail.idleDueAt ? detail.idleDueAt : null;
-    if (!keepAlive && !pendingWork) return Math.min(thresholdMs, this.offIdleMs);
+    const waitingAlive = activeExpectWakeOf(detail, now, this.waitingGraceMs).length > 0;
+    if (!keepAlive && !pendingWork && !waitingAlive) return Math.min(thresholdMs, this.offIdleMs);
     return thresholdMs;
   }
 

@@ -17,6 +17,23 @@ export const HANDOFF_MIN_CHARS = 40;
 export const HANDOFF_MAX_BYTES = 32768;
 /** 幂等窗口：同一 `(from, briefHash)` 在 10 min 内重复提交只算一次交接。 */
 export const HANDOFF_DEDUPE_TTL_MS = 10 * 60 * 1000;
+/** `relation` 词表（DECISIONS Q2）：仅 `handoff` 写 `handedOffTo` 并强制旧会话 inactive。 */
+export const HANDOFF_RELATIONS = ["handoff", "spawn", "relay", "fork"];
+/** 缺省兼容推断：显式合法 relation 原样收；缺省/未知按 kind/stopOld 推断（relay kind→relay；显式 stopOld:false→spawn；其余含未传→handoff 兼容旧 API）。 */
+export function resolveHandoffRelation(value, stopOld, kind) {
+  if (HANDOFF_RELATIONS.includes(value)) return value;
+  if (kind === "relay") return "relay";
+  return stopOld === false ? "spawn" : "handoff";
+}
+/** 429/5xx 的可重试建议等待（ms）；`retryAfterMs` 只作为 Q8 错误体 additive 字段给出（非强制）。 */
+export const HANDOFF_RETRY_AFTER_MS = 5000;
+/** Q8 错误体 additive 字段：429/5xx 可重试并带 `retryAfterMs`；其余 4xx 业务拒收 `retryable:false` 不带等待。 */
+export function handoffErrorExtra(status, { retryAfterMs } = {}) {
+  const retryable = status === 429 || status >= 500;
+  if (!retryable) return { retryable: false };
+  const ms = Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : HANDOFF_RETRY_AFTER_MS;
+  return { retryable: true, retryAfterMs: ms };
+}
 
 /** kickoff 投递与 `POST /v1/sessions/:id/prompt` 同一条 timeout 口径（扩展对话框可能 await）。 */
 const KICKOFF_TIMEOUT_MS = 5 * 60 * 1000;
@@ -113,7 +130,7 @@ async function stopOldSession(live) {
  *   now?: () => number,
  *   log?: (...args: any[]) => void,
  * }} deps 会话子进程边界（server 用 registry / findSession 实现，测试用假实现）
- * @param {{from?: string, cwd?: string, brief?: string, goal?: string, kind?: string, stopOld?: boolean}} [input]
+ * @param {{from?: string, cwd?: string, brief?: string, goal?: string, kind?: string, stopOld?: boolean, relation?: string}} [input]
  */
 export function submitHandoff(deps, input = {}) {
   // 同步返回 Promise（实现体在 runHandoff）：调用方一律 `await`，路由层不必区分两种形状。
@@ -128,6 +145,8 @@ async function runHandoff(deps, input) {
   // 未知/缺省才回落 `renew`。
   const kind = input.kind === "auto" || input.kind === "tool" || input.kind === "relay" ? input.kind : "renew";
   const stopOld = input.stopOld === true;
+  // relation 缺省兼容推断（Q2）：stopOld:true → handoff（交棒），stopOld:false → spawn（平级派生）。
+  const relation = resolveHandoffRelation(input.relation, input.stopOld, kind);
 
   // 先校验 brief（与 cwd/from 无关的前置条件），保证「格式坏」永远先报 400。
   if (brief.trim().length < HANDOFF_MIN_CHARS) {
@@ -172,6 +191,7 @@ async function runHandoff(deps, input) {
       briefHash: key.slice(key.indexOf(":") + 1),
       stoppedOld: hit.stoppedOld,
       kind: hit.kind,
+      relation: hit.relation,
       session: deps.liveSession?.(hit.id)?.snapshot() ?? null,
     };
   }
@@ -206,11 +226,11 @@ async function runHandoff(deps, input) {
   // 停旧会话放在 kickoff 投递之后：新会话没接上就不该动旧会话。
   const stoppedOld = stopOld && oldLive ? await stopOldSession(oldLive) : false;
 
-  dedupe.set(key, { id, cwd, stoppedOld, kind, at: now });
+  dedupe.set(key, { id, cwd, stoppedOld, kind, relation, at: now });
   // 血缘回调（可选）：server 用它把 `old -> new` 落到 handoffs.json，供会话行 `parentId`/`handedOffTo`/`lineage` 读。
-  // `kind`/`goal` 随边一起持久化（客户端要显示「工具触发/renew」与交接目标）。
-  if (fromId) deps.linkHandoff?.(fromId, id, { kind, goal });
-  deps.log?.("handoff", fromId ?? "unattached", "->", id, `cwd=${cwd}`, `stopOld=${stopOld} stoppedOld=${stoppedOld}`);
+  // `kind`/`goal`/`relation` 随边一起持久化（客户端要显示「工具触发/renew」与交接目标；只有 relation=handoff 算交棒）。
+  if (fromId) deps.linkHandoff?.(fromId, id, { kind, goal, relation });
+  deps.log?.("handoff", fromId ?? "unattached", "->", id, `cwd=${cwd}`, `relation=${relation}`, `stopOld=${stopOld} stoppedOld=${stoppedOld}`);
 
   return {
     ok: true,
@@ -223,6 +243,7 @@ async function runHandoff(deps, input) {
     briefHash: key.slice(key.indexOf(":") + 1),
     stoppedOld,
     kind,
+    relation,
     session: session.snapshot(),
   };
 }

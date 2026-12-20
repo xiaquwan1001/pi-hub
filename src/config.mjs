@@ -65,6 +65,12 @@ export const OFF_IDLE_MS = Number(process.env.PI_HUB_OFF_IDLE_MS || 30000);
  */
 export const PARKED_GRACE_MS = Number(process.env.PI_HUB_PARKED_GRACE_MS || 5 * 60 * 1000);
 /**
+ * 等待态宽限（plugin-state-sync-r2 Q4）：contract v3 `expectWake[]` 的 `deadline` 未知（null）时，
+ * 从条目 `since` 起超过它才算 stale waiting 可回收（默认 30 min，可配）。
+ * **不复用** `PARKED_GRACE_MS`（5 min 只属 timer/bg）。
+ */
+export const WAITING_GRACE_MS = Number(process.env.PI_HUB_WAITING_GRACE_MS || 30 * 60 * 1000);
+/**
  * 生成中超时（dispatch-r12 §1.2c）：runtime 仍 active（running/thinking/compacting/流式/压缩/工具在跑）
  * 但 `lastActivity` 超过它 ⇒ 强制 stop（reason=`stale`）并移出 live（默认 2 h）。
  */

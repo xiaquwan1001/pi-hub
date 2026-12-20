@@ -40,7 +40,7 @@ if (SELFTEST) {
       name: "off-not-reclaimed",
       expect: "显式 off",
       file: "registry.mjs",
-      apply: (t) => replaceOnce(t, "    if (!keepAlive && !pendingWork) return Math.min(thresholdMs, this.offIdleMs);", "    if (!keepAlive && !pendingWork) return thresholdMs; /* mutated */", "registry explicit-off threshold"),
+      apply: (t) => replaceOnce(t, "    if (!keepAlive && !pendingWork && !waitingAlive) return Math.min(thresholdMs, this.offIdleMs);", "    if (!keepAlive && !pendingWork && !waitingAlive) return thresholdMs; /* mutated */", "registry explicit-off threshold"),
     },
     {
       name: "keepalive-requires-idle",
@@ -49,8 +49,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive;",
-          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive && detail.idleDueAt != null; /* mutated */",
+          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive;",
+          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive && detail.idleDueAt != null; /* mutated */",
           "auto-status keepAlive requires idleDueAt",
         ),
     },
@@ -58,7 +58,13 @@ if (SELFTEST) {
       name: "always-parked",
       expect: "显式 off",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  return keepAlive;", "  return true; /* mutated */", "auto-status parkedExemptOf"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive;",
+          "  return true; /* mutated */",
+          "auto-status parkedExemptOf",
+        ),
     },
     {
       name: "stale-active-not-cleaned",
@@ -132,26 +138,26 @@ resetHandoffLineage();
 // ---------- ① 阈值 env 可注入 + 默认值 ----------
 {
   check(
-    "config 导出回收阈值且默认值合理（OFF_IDLE_MS=30s / PARKED_GRACE_MS=5min / STALE_ACTIVE_MS=2h）",
-    config.OFF_IDLE_MS === 30000 && config.PARKED_GRACE_MS === 5 * 60 * 1000 && config.STALE_ACTIVE_MS === 2 * 60 * 60 * 1000,
-    JSON.stringify({ off: config.OFF_IDLE_MS, grace: config.PARKED_GRACE_MS, stale: config.STALE_ACTIVE_MS }),
+    "config 导出回收阈值且默认值合理（OFF_IDLE_MS=30s / PARKED_GRACE_MS=5min / WAITING_GRACE_MS=30min / STALE_ACTIVE_MS=2h）",
+    config.OFF_IDLE_MS === 30000 && config.PARKED_GRACE_MS === 5 * 60 * 1000 && config.WAITING_GRACE_MS === 30 * 60 * 1000 && config.STALE_ACTIVE_MS === 2 * 60 * 60 * 1000,
+    JSON.stringify({ off: config.OFF_IDLE_MS, grace: config.PARKED_GRACE_MS, waiting: config.WAITING_GRACE_MS, stale: config.STALE_ACTIVE_MS }),
   );
   const probe = spawnSync(
     process.execPath,
     [
       "--input-type=module",
       "-e",
-      `const c = await import(${JSON.stringify(pathToFileURL(path.join(SRC_DIR, "config.mjs")).href)}); console.log(JSON.stringify({off:c.OFF_IDLE_MS,grace:c.PARKED_GRACE_MS,stale:c.STALE_ACTIVE_MS}));`,
+      `const c = await import(${JSON.stringify(pathToFileURL(path.join(SRC_DIR, "config.mjs")).href)}); console.log(JSON.stringify({off:c.OFF_IDLE_MS,grace:c.PARKED_GRACE_MS,waiting:c.WAITING_GRACE_MS,stale:c.STALE_ACTIVE_MS}));`,
     ],
     {
-      env: { ...process.env, PI_HUB_OFF_IDLE_MS: "1234", PI_HUB_PARKED_GRACE_MS: "2345", PI_HUB_STALE_ACTIVE_MS: "3456" },
+      env: { ...process.env, PI_HUB_OFF_IDLE_MS: "1234", PI_HUB_PARKED_GRACE_MS: "2345", PI_HUB_WAITING_GRACE_MS: "4567", PI_HUB_STALE_ACTIVE_MS: "3456" },
       encoding: "utf8",
       timeout: 30_000,
     },
   );
   check(
-    "env 覆盖阈值：PI_HUB_OFF_IDLE_MS / PI_HUB_PARKED_GRACE_MS / PI_HUB_STALE_ACTIVE_MS",
-    probe.status === 0 && JSON.parse(probe.stdout.trim()).off === 1234 && JSON.parse(probe.stdout.trim()).grace === 2345 && JSON.parse(probe.stdout.trim()).stale === 3456,
+    "env 覆盖阈值：PI_HUB_OFF_IDLE_MS / PI_HUB_PARKED_GRACE_MS / PI_HUB_WAITING_GRACE_MS / PI_HUB_STALE_ACTIVE_MS",
+    probe.status === 0 && JSON.parse(probe.stdout.trim()).off === 1234 && JSON.parse(probe.stdout.trim()).grace === 2345 && JSON.parse(probe.stdout.trim()).waiting === 4567 && JSON.parse(probe.stdout.trim()).stale === 3456,
     probe.stdout.trim() || probe.stderr.trim(),
   );
 }
@@ -579,21 +585,31 @@ try {
   fs.mkdirSync(CWD_H, { recursive: true });
   fs.mkdirSync(CWD_H2, { recursive: true });
   writeSessionFixture("ho-stop", CWD_H2);
-  // 4a) handedOffTo 存在的旧会话非 active ⇒ 强制 liveness=inactive（即使 contract 说 parked）
+  // 4a) Q2 relation 分流：仅 `relation=handoff` 写 handedOffTo 并强制旧会话 inactive；
+  //     缺 relation + stopOld:false ⇒ `spawn`（保留纯血缘，旧会话仍按 contract 显示 parked）。
   autoBySession.set("ho-old", detailOf({ parked: true, keepAlive: false, pendingTimers: 1, nextWakeAt: new Date(Date.now() + 3600_000).toISOString() }));
   await hub.registry.open({ id: "ho-old", cwd: CWD_H });
   const beforeRes = await api("GET", "/v1/sessions?live=1");
   const beforeRow = beforeRes.body.sessions.find((r) => r.id === "ho-old");
   check("handoff 前：旧会话 auto parked ⇒ liveness=parked", beforeRow?.liveness === "parked" && beforeRow?.parked === true, JSON.stringify(beforeRow ?? null));
-  const BRIEF_A = "交接联动判活测试：旧会话已交棒出去之后，liveness 必须强制为 inactive，不得继续显示为待唤醒（parked），哪怕 pi-auto contract 仍说它 parked。这段简报必须超过四十个字符以便通过 least 校验。";
-  const ho = await api("POST", "/v1/handoff", { from: "ho-old", brief: BRIEF_A, goal: "handoff 联动" });
-  const childId = ho.body?.id;
+  const BRIEF_A = "交接联动判活测试：缺 relation 且 stopOld:false 时默认推断为 spawn，不写 handedOffTo，旧会话仍按 pi-auto contract 显示 parked。这段简报必须超过四十个字符以便通过 least 校验。";
+  const spawnHo = await api("POST", "/v1/handoff", { from: "ho-old", brief: BRIEF_A, goal: "spawn 联动", stopOld: false });
+  const afterSpawnRes = await api("GET", "/v1/sessions?live=1");
+  const oldAfterSpawn = afterSpawnRes.body.sessions.find((r) => r.id === "ho-old");
+  check(
+    "缺 relation + stopOld:false ⇒ relation=spawn：不写 handedOffTo，旧会话不强制 inactive（仍 parked）",
+    spawnHo.status === 201 && spawnHo.body?.relation === "spawn" && oldAfterSpawn?.liveness === "parked" && oldAfterSpawn?.parked === true && !oldAfterSpawn?.handedOffTo,
+    JSON.stringify({ status: spawnHo.status, relation: spawnHo.body?.relation, oldAfter: oldAfterSpawn ? { live: oldAfterSpawn.live, liveness: oldAfterSpawn.liveness, parked: oldAfterSpawn.parked, handedOffTo: oldAfterSpawn.handedOffTo ?? null } : null }),
+  );
+  const BRIEF_A2 = "交接联动判活测试：显式 relation=handoff 时旧会话已交棒出去之后，liveness 必须强制为 inactive，不得继续显示为待唤醒（parked），哪怕 pi-auto contract 仍说它 parked。这段简报必须超过四十个字符以便通过校验。";
+  const ho = await api("POST", "/v1/handoff", { from: "ho-old", brief: BRIEF_A2, goal: "handoff 联动", relation: "handoff" });
   const afterRes = await api("GET", "/v1/sessions?live=1");
   const oldAfter = afterRes.body.sessions.find((r) => r.id === "ho-old");
+  const oldDetail = await api("GET", "/v1/sessions/ho-old");
   check(
-    "handoff handedOffTo 存在且旧会话非 active ⇒ liveness 强制 inactive（不得显示待唤醒）",
-    ho.status === 201 && oldAfter?.liveness === "inactive" && oldAfter?.parked === false,
-    JSON.stringify({ status: ho.status, oldAfter: oldAfter ? { live: oldAfter.live, liveness: oldAfter.liveness, parked: oldAfter.parked } : null }),
+    "relation=handoff：写 handedOffTo 且旧会话非 active ⇒ liveness 强制 inactive（不得显示待唤醒）",
+    ho.status === 201 && ho.body?.relation === "handoff" && oldAfter?.liveness === "inactive" && oldAfter?.parked === false && oldDetail.body?.handedOffTo === ho.body?.id,
+    JSON.stringify({ status: ho.status, relation: ho.body?.relation, oldAfter: oldAfter ? { live: oldAfter.live, liveness: oldAfter.liveness, parked: oldAfter.parked } : null, handedOffTo: oldDetail.body?.handedOffTo ?? null }),
   );
 
   // 4b) stopOld:true ⇒ kickoff 投递成功后真正 stop 旧 live 并移出 live（不只 abort）

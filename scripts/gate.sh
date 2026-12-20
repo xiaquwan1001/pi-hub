@@ -282,6 +282,10 @@ case "$MODE" in
     # 生成中超时四类阈值 + 周期 reaper 真定时 + handedOffTo 强制 inactive / stopOld 真 stop + 4 类坏样本
     run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
     run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
+    # 待唤醒 waiting × contract v2/v3 双读（plugin-state-sync-r2 H2 Q4/Q7）：归一 waiting/expectWake、
+    # 有效 waiting 免回收、deadline 过期 / deadline=null 超 WAITING_GRACE_MS(30min) 可回收 + 阴控 + 4 类坏样本
+    run_step "auto-waiting" 180 node "$HUB/test/auto-waiting.mjs"
+    run_step "auto-waiting:selftest" 420 node "$HUB/test/auto-waiting.mjs" --selftest
     # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
     run_step "empty-session" 180 node "$HUB/test/empty-session.mjs"
     run_step "empty-session:selftest" 300 node "$HUB/test/empty-session.mjs" --selftest

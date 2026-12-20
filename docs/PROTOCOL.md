@@ -34,7 +34,7 @@
 
 ## 错误封装与错误码
 
-所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用 `error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或 `GET /v1/sessions/:id/queue`）。唯一不带 `code` 的 HTTP 响应是
+所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用 `error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或 `GET /v1/sessions/:id/queue`）。**只增**（Q8）：`POST /v1/handoff` 的错误体在 `error` 里补机器可读 `retryable`（boolean）与 `retryAfterMs`（ms，仅可重试时出现）——429（如 `too_many_live`）与 5xx ⇒ `retryable:true` + `retryAfterMs:5000`（当前固定值）；400/404/409 等业务拒收 ⇒ `retryable:false`（不带 `retryAfterMs`）；既有 `{error:{code,message}}` 形状不变，其它端点的错误体不增字段。唯一不带 `code` 的 HTTP 响应是
 `416` Range 非法（`/v1/files` 直接写头，没有 JSON 体）。dispatch-r15 起 `413` 体过大也带 `body_too_large`，
 `src/**` 里不再允许无 code 的 `new HttpError(...)`（机检门 `test/error-codes.mjs`，白名单必须写理由）。
 
@@ -152,7 +152,7 @@
 | POST | `/v1/sessions` | device | web,android,cli | stable | 建/续会话 `{cwd, id?, name?, model?, boot?, clientRequestId?}` → `201 {session, boot}`；**只增** `clientRequestId`（新建会话幂等键，dup-session-send-r1）：仅不带 `id` 的新建路径生效，同鉴权主体 + 同 key 在 60 s 内重复/并发 `POST` 只 spawn 一次并返回首次的同一 `{session, boot}`、不重复广播 `session_added`（失败不缓存、可重试；不同 key 或不同 auth 各自创建；不带该字段行为不变）；续会话时 `id` 必填（带 `id` 打开/续会话成功后清掉该会话的不活跃标记）。`model` 形如 `provider/id`，**只在新会话创建时生效**（续会话不改模型，换模型用 `POST /v1/sessions/:id/model`）—— 安卓「无会话时先选模型」就是靠它落地。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（插件侧启动器据此只打告警，不 skip）。新会话（非续接已存在的 `id`）会向所有已连接的 SSE 客户端广播 `session_added`（`reason:"create"`） |
 | POST | `/v1/sessions/:id/inactive` | device | web,android,cli | stable | **会话不活跃标记**（dispatch-r12 §1.1；**Q7 方案 A**：写路径归 operator，未授权 cookie → `403 operator_required`）：请求 `{inactive:boolean}`（非布尔 → `400 invalid_inactive`；未知会话 → `404 session_not_found`）。`inactive:true`：写入会话级持久化标记（`~/.config/pi-hub/sessions-inactive.json`，0600 原子写，坏文件降级空表；已带标记的会话重复标记幂等回 200 `stopped:0`）并停掉该会话 live 进程——与 `DELETE /v1/sessions/:id`（不带 `delete=1`，只 stop 不删文件、不发 `session_deleted`）同一 stop 路径（`reason:"stopped"`，回收槽位）；`inactive:false`：删除标记（幂等，不 spawn）。200 回 `{ok:true, id, inactive:<bool>, stopped:<number>}`。显式打开/续会话（`POST /v1/sessions` 带 `id`）与 `DELETE /v1/sessions/:id?delete=1` 成功后清标记；hub 重启 resume（`admin.mjs#planResume`）跳过已标记会话（`reason=inactive`） |
 | GET | `/v1/handoff` | device | admin | stable | **交接能力**（插件据此把 capability 从 `not-tui` 翻转成 `available:true, provider:"hub"`）：`200 {available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`。`available` 恒 true 是服务端事实——路由在就有这个能力；`mode` 是 hub 自己起 pi 的模式（serve 恒 `rpc`，含 attach 会话） |
-| POST | `/v1/handoff` | device | admin | stable | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）`stopOld:true` 停旧会话：kickoff 投递成功后先 `abort` 再真正 `stop("stopped")` 让旧会话退出并移出 live（不只 abort；旧行保留 `live:false` + `handedOffTo` 血缘）。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, …}`（不建第二个会话，幂等只放内存、重启即失效）。`kind` 接受 `auto|renew|tool|relay`（原样收，`tool`/`relay` 不压成 `renew`；`relay` = 双机夜间接力 `pi-relay take` 的审计标记），与 `goal`（≤200 字）一起落进 `handoffs.json` 的 links 记录。kickoff 形状：首行是冻结前缀 `【pi:handoff:kickoff】 # <goal 或「（未指定目标）」>`、次行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时再一行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节。首次 `201` 广播 `session_added`（`reason:"handoff"`）；`200` 幂等重放**不**重复广播 |
+| POST | `/v1/handoff` | device | admin | stable | **一次调用完成交接**：`{from?, cwd?, brief, goal?, kind?, stopOld?, relation?}` → 新建会话（cwd 与旧会话同源）→ 投 kickoff（与 `/prompt` 同一条 `session.command("prompt",{message})` 路径）→（可选）`stopOld:true` 停旧会话：kickoff 投递成功后先 `abort` 再真正 `stop("stopped")` 让旧会话退出并移出 live（不只 abort；旧行保留 `live:false` + `handedOffTo` 血缘）。首次 `201 {ok:true, dedupe:false, id, parentId, briefHash, cwd, kickoff:"posted", stoppedOld, kind, relation, session}`；同一 `(from, brief)` 10 min 内重放 ⇒ `200 {dedupe:true, id, parentId, briefHash, relation, …}`（不建第二个会话，幂等只放内存、重启即失效）。`kind` 接受 `auto|renew|tool|relay`（原样收，`tool`/`relay` 不压成 `renew`；`relay` = 双机夜间接力 `pi-relay take` 的审计标记），与 `goal`（≤200 字）一起落进 `handoffs.json` 的 links 记录。**`relation`（Q2）**接受 `handoff|spawn|relay|fork`（未知/缺省兼容推断：`kind=relay` → `relay`；显式 `stopOld:false` → `spawn`；`stopOld:true` 或未传 `stopOld`（旧 API）→ `handoff`）；**仅 `relation=handoff`** 写 `handedOffTo` 并触发旧会话强制 `inactive`，`spawn|relay|fork` 只保留 `parentId`/childIds 血缘、不算交棒（fork 父会话保持 active/parked）；`relation` 随边落盘并在响应/lineage 回显。kickoff 形状：首行是冻结前缀 `【pi:handoff:kickoff】 # <goal 或「（未指定目标）」>`、次行 `[交接] 来自会话 <id\|unattached>（cwd: …）`、`goal` 非空时再一行 `目标：<goal>`、空行后**原样**贴 brief。错误码见「交接服务」小节。首次 `201` 广播 `session_added`（`reason:"handoff"`）；`200` 幂等重放**不**重复广播 |
 | GET | `/v1/sessions/:id` | device | web,android | stable | `{session, index, live, lineage}`（`lineage` 见下方「会话血缘」，平铺 `parentId`/`handedOffTo` 保留）。**只增** `viewer:{pid,alive:true,mode:"owner"\|"viewer"}`（peek-mode-r1）：有人活生生拿着这份 owner 指针时给出它是谁、是在写（owner）还是只是打开着（viewer）；没指针/死指针/就是本 hub 自己的子进程 ⇒ **不给这个字段**。客户端据此决定连不连 `/events`：`live:true` 或活 `mode:"owner"`（attach，零 spawn）才连；活 `mode:"viewer"` 不连（`/events` 回 `404 not_live`）；都没有 ⇒ 不连（发送才 spawn） |
 | GET | `/v1/sessions/:id/history?limit=N&before=<entryId>` | device | web,android | stable | live 会话优先用 `get_entries` 的 entries+leafId 按活动树路径回溯（`/tree` 换叶后立刻读到新活动分支；`get_entries` 结果按会话做**短 TTL 缓存**（1 s），`/tree` 成功/写入口（prompt/command/queue/compact 等）/会话状态变化（`seq`、status/isStreaming/messageCount 等）都会让它失效，换叶后立刻读新分支），失败/无 leafId 才回落读 `sessionFile`（只吃完整行，带 `fromFile:true`），文件没有消息时退回 RPC `get_messages` → `{source, fromFile?, messages, hasMore, total, nextBefore}`；`before` 取「更旧一页」（页边界对齐 user 消息、不拆轮），游标失效 → `409 stale_history_cursor`；`limit=0`（缺省）= 全部 |
 | GET | `/v1/sessions/:id/history?around=<entryId>&limit=N` | device | web,android | stable | 同一路由的**分支**（`limit`/`before` 行为一字不变）：以该 `entryId` 为中心取前后各约 `limit/2` 条（在会话首/尾**夹紧**，不留半页空白；页头仍对齐 user 消息，所以可能比 `limit` 多一条），`limit` 缺省/非正数 → `HISTORY_PAGE_DEFAULT = 60`（与两端首屏一页同口径）→ 既有 `{source, messages, hasMore, total, nextBefore}` **全部保留**，只在 `around` 分支**只增** `anchorIndex`（该条在全文里的下标，0 起）、`hasOlder`、`hasNewer`；`around` 不在该会话里 → `404 unknown_entry`（客户端据此提示「该检查点已不存在」），未知会话 → `404 unknown_session`。用途：右侧进度条跳到**没加载过**的检查点时先取回该条邻域再滚过去（`test/session-paging.mjs`） |
@@ -273,7 +273,8 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 请求字段：`from`（旧会话 id，可选；给了就据此取 cwd 与旧会话状态）、`cwd`（可选，`from` 没给时必须给，
 两者都有时 `cwd` 优先）、`brief`（必填，≥40 字符且 ≤32768 字节）、`goal`（可选，一行目标）、
-`kind`（`renew`|`auto`，默认 `renew`，只用于回显与审计）、`stopOld`（默认 `false`）。
+`kind`（`renew`|`auto`|`tool`|`relay`，默认 `renew`，只用于回显与审计）、`stopOld`（默认 `false`）、
+`relation`（`handoff`|`spawn`|`relay`|`fork`，可选；缺省/未知按 `stopOld` 推断：`true`→`handoff`，`false`→`spawn`）。
 
 | 状态 | code | 何时 |
 |---|---|---|
@@ -285,17 +286,23 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 | 409 | `same_session` | 保留位（`from` 与新会话同 id 这类错用；正常永不触发） |
 | 409 | `prompt_rejected` | kickoff 投递被 pi 拒（`message` 里带 pi 的原始 reason） |
 
+错误体（只增，Q8）：`error` 上额外带 `retryable`（429 / 5xx ⇒ `true` 并附 `retryAfterMs`，当前 5000；400/404/409 ⇒ `false` 不带 `retryAfterMs`），供插件做有限退避重试（最多 3 次后清 keepAlive）；`code`/`message` 不变。
+
 边界：**不在旧会话里投任何 prompt**（旧会话可能正在跑）；`stopOld:true` 在 kickoff 投递成功后先 `abort`
 再真正 `stop("stopped")` 并移出 live（dispatch-r12 §1.2c；旧会话不 live 就是 no-op，`abort`/`stop` 自身的失败
 不扩散，只体现为 `stoppedOld:false`）；不做跨工作区搬移、不做 brief 归档；
 `stoppedOld` 是「真的调了 stop（或退化路径里 abort 成功）且没抛」的如实回显。验收在 `test/handoff.mjs` 与
 `test/liveness-reclaim.mjs`。
 
-**血缘（`parentId` / `handedOffTo`）**：响应里 `parentId` = 被交接的旧会话 id（`stopOld:false` 时同样回），
-`briefHash` = `sha256(brief)` 十六进制（= 幂等键的那一半，插件写进审计可用于对账）。会话行
-（`/v1/sessions`、`/v1/sessions/:id`）**只在存在血缘时**加 `parentId` / `handedOffTo`，没有交接过的行
-不出现这两个键（行形状对老客户端不变）。血缘落 `~/.config/pi-hub/handoffs.json`（0600、原子写、
-坏文件当空表），hub 重启后仍能串起来；它**只记 id 对应关系**，幂等表仍只放内存。
+**血缘（`parentId` / `handedOffTo`，Q2 relation 分流）**：响应里 `parentId` = 被交接的旧会话 id（`stopOld:false`
+时同样回）并回显 `relation`；`briefHash` = `sha256(brief)` 十六进制（= 幂等键的那一半，插件写进审计可用于对账）。
+会话行（`/v1/sessions`、`/v1/sessions/:id`）**只在存在血缘时**加 `parentId` / `handedOffTo`，没有交接过的行
+不出现这两个键（行形状对老客户端不变）。**只有 `relation=handoff` 才写 `handedOffTo` 并在 `session-state`
+强制 inactive**；`spawn`/`relay`/`fork`（含 `linkFork`）保留 `parentId` 与 `lineage.childIds` 血缘但不写
+`handedOffTo`、不强制 inactive（fork 父会话保持 active/parked）。血缘落 `~/.config/pi-hub/handoffs.json`
+（0600、原子写、坏文件当空表），hub 重启后仍能串起来；同 id 既是子又是父（链式 `A→B→C`）时**合并落盘**
+（`parentId`/`handedOffTo`/`kind`/`goal` 各自保留，不互相覆盖），每边带 `parentRelation`/`childRelation` 与兼容键
+`relation`；它**只记 id 对应关系**，幂等表仍只放内存。
 `parentId` 是 **hub 自己的血缘**，不写 pi 会话头的 `parentSession`（CLI 没有这个参数，只有 TUI 的
 `newSession({parentSession})` 会写），导出/分享出去的文件里看不到它。
 
@@ -317,7 +324,7 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 - **显式 off**：pi-auto `keepAlive=false && !pendingWork` 且 contract 可用 ⇒ 短 grace `OFF_IDLE_MS`（默认 30s，env
   `PI_HUB_OFF_IDLE_MS`；取 `min(threshold, OFF_IDLE_MS)`）后即可回收；
-- **豁免 parked**：`pendingTimers>0 || pendingBg>0 || keepAlive` 免 `reap`/`evictIdle`；**`keepAlive=true` 即豁免**（不再要求 `idleDueAt != null`，也不再单列 dead-idle —— pi-auto 6.0.0 起 idle 轻推默认关、`idleDueAt` 通常为空，旧口径会把 keepAlive 且无 timer/bg 的会话在 `IDLE_MS` 后回收，违背保活语义）；显式 off（`keepAlive=false && !pendingWork`）不豁免；
+- **豁免 parked**：`pendingTimers>0 || pendingBg>0 || keepAlive || waiting` 免 `reap`/`evictIdle`；**`keepAlive=true` 即豁免**（不再要求 `idleDueAt != null`，也不再单列 dead-idle —— pi-auto 6.0.0 起 idle 轻推默认关、`idleDueAt` 通常为空，旧口径会把 keepAlive 且无 timer/bg 的会话在 `IDLE_MS` 后回收，违背保活语义）；显式 off（`keepAlive=false && !pendingWork`）不豁免；
 - **stale parked**（唯一例外）：`keepAlive` 或等待件本应豁免，但所有已知唤醒时刻（`idleDueAt` / `nextWakeAt` / 可选 `timerDueAts` / `bgDeadlines`）都已逾期超过
   `PARKED_GRACE_MS`（默认 5 min，env `PI_HUB_PARKED_GRACE_MS`）且无任何未来唤醒 ⇒ 视为死等，可回收；无任何时间信息（`idleDueAt` 空且无其它唤醒时刻）证不出 stale ⇒ 持续豁免；旧 v1 contract
   只有计数没有时间字段时同理保守继续豁免；
@@ -500,9 +507,9 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 **`parked` / `liveness`（pi-auto 判活联动，只增字段）**：live 行（`/v1/sessions`、`/v1/sessions?live=1`、`live_sessions`、`session_live`）只增 `parked:boolean` 与 `liveness:"active"\|"parked"\|"inactive"`（dispatch-r12 §1.2）；dispatch-r13 §1.4 起 `live_sessions` / `session_live` 行同时只增 `inactive:boolean`（会话级不活跃标记，缺省 `false`；`live:false` 帧也带真实标记）：
 - `active`：hub 运行时判定正在干活（`status ∈ {running,thinking,compacting}` 或 `isStreaming` 或 `isCompacting` 或 `activeTools` 非空）⇒ **永不判 `parked`/可回收**（`parked=false`）；
-- `parked`：非 active，且 pi-auto 说 `keepAlive===true` / 有本会话 pending timer / 未结单 bg（`pi-auto-unattended/contract` v1 旧字段；v2 起 additively 增 `pendingWork/inactive/nextWakeAt`，hub 同时接受 `AUTO_API_VERSION` 1 与 2，缺新字段按旧字段派生）⇒「待唤醒」，免 `reap`/`evictIdle`；
-- `inactive`：非 active，且 pi-auto 说 `keepAlive===false && pendingTimers===0 && pendingBg===0`（或 contract 不可用 fail-open）⇒「不活跃」，可回收（仍需过 idle 阈值才对 reap/evictIdle 生效）。
-`parked` 布尔 = `liveness === "parked"`（活跃干活中不再为 true）。**handoff 联动**：`handedOffTo(id)` 存在的旧会话非 active 时强制 `liveness:"inactive"`（不得显示待唤醒），`POST /v1/handoff stopOld:true` 在 kickoff 投递成功后真正 stop 旧 live 并移出 live（旧行 `live:false` + `handedOffTo` 血缘保留）。hub 的 `reap`/`evictIdle` 对真 parked 空闲会话不回收（显式 stop/inactive/delete 照常；回收豁免/超时判据见「空闲回收与 lease 口径」），`/v1/health` 只增 `parkedLive`、`liveByLiveness:{active,parked,inactive}` 与 `autoStatus`（contract 可用性诊断：`ok`/`resolve-failed(...)`/`api-mismatch(...)`）。contract 不可用/版本不符/身份不符 fail-open 为 `parked:false`（`liveness` 落到 `active` 或 `inactive`）。auto 状态文件变化（auto_switch off / bg 完成 / timer 增删）不一定伴随 pi RPC status 事件 ⇒ server 默认 ~2 s 对账扫描 live 会话，`liveness` 变化时广播 `session_live`（默认 `2000` ms；注入面 `createHubServer({livenessScanMs})`，`0` 关闭；测试可直接调 `scanLiveness()`）。
+- `parked`：非 active，且 pi-auto 说 `keepAlive===true` / 有本会话 pending timer / 未结单 bg / v3 `waiting`（`pi-auto-unattended/contract` v1 旧字段；v2 增 `pendingWork/inactive/nextWakeAt`；v3 additive 增 `waiting:boolean` 与 `expectWake:[{source,since,deadline,ref?}]`，`parked = keepAlive || pendingWork || waiting`；hub 同时接受 `AUTO_API_VERSION` 1/2/3，缺新字段按旧字段派生、坏件 fail-open）⇒「待唤醒」，免 `reap`/`evictIdle`；
+- `inactive`：非 active，且 pi-auto 说 `keepAlive===false && !pendingWork && !waiting`（或 contract 不可用 fail-open）⇒「不活跃」，可回收（仍需过 idle 阈值才对 reap/evictIdle 生效）。v3 waiting 的过期判定用独立 `WAITING_GRACE_MS`（默认 30min，可配）：`expectWake[].deadline` 到期或 `deadline=null` 且 `since` 超 30min 即 stale，可回收；不复用 timer/bg 的 `PARKED_GRACE_MS=5min`。
+`parked` 布尔 = `liveness === "parked"`（活跃干活中不再为 true）。**handoff 联动**：`handedOffTo(id)` 存在（仅 `relation=handoff` 的交棒边）的旧会话非 active 时强制 `liveness:"inactive"`（不得显示待唤醒；`spawn`/`relay`/`fork` 不算交棒、父会话保持原判据），`POST /v1/handoff stopOld:true` 在 kickoff 投递成功后真正 stop 旧 live 并移出 live（旧行 `live:false` + `handedOffTo` 血缘保留）。hub 的 `reap`/`evictIdle` 对真 parked 空闲会话不回收（显式 stop/inactive/delete 照常；回收豁免/超时判据见「空闲回收与 lease 口径」），`/v1/health` 只增 `parkedLive`、`liveByLiveness:{active,parked,inactive}` 与 `autoStatus`（contract 可用性诊断：`ok`/`resolve-failed(...)`/`api-mismatch(...)`）。contract 不可用/版本不符/身份不符 fail-open 为 `parked:false`（`liveness` 落到 `active` 或 `inactive`）。auto 状态文件变化（auto_switch off / bg 完成 / timer 增删）不一定伴随 pi RPC status 事件 ⇒ server 默认 ~2 s 对账扫描 live 会话，`liveness` 变化时广播 `session_live`（默认 `2000` ms；注入面 `createHubServer({livenessScanMs})`，`0` 关闭；测试可直接调 `scanLiveness()`）。
 
 **`session_deleted`（dispatch-r7，只增事件，`protocolVersion` 不升）**：`DELETE /v1/sessions/:id?delete=1`
 成功（回 `{deleted:true, file:<bool>}`）之后，向所有已连接的全局 SSE 订阅者（`GET /v1/events` 的 `globalEventClients` 与 per-session SSE 的 `newSessionClients` 并行同帧）广播一帧
@@ -525,11 +532,11 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   "kind": "auto|renew|tool|null", "goal": "交接目标（无则 omit）" }
 ```
 
-- 真源两个：hub 自己的 `handoffs.json`（`POST /v1/handoff` 与 fork 路由写，`source:"hub"`，知道 `relation`/`kind`/`goal`）
+- 真源两个：hub 自己的 `handoffs.json`（`POST /v1/handoff` 与 fork 路由写，`source:"hub"`，知道 `relation`/`kind`/`goal`；`handoffs.json` 的 `relation` 词表为 `handoff|spawn|relay|fork`）
   与 pi 会话文件头的 `parentSession`（TUI 的 fork/handoff 写父会话文件**绝对路径**，取文件名里 `_<uuid>.jsonl` 的 id，`source:"pi"`）。
 - **按边判**（`r6-compat` §6.1）：每一条父边先看 hub 记录、缺了才看会话头；同一行内两者不会同时生效，但混合链（祖边只有 hub、父边只有头）能串起来。
 - `kind` 按插件词表原样收 `auto|renew|tool`（`tool` 是工具触发，不压成 `renew`）；`goal` 落盘/输出截断到 200 字，没有时省略 `goal` 键。
-- 只有 `parentSession` 时 `relation:"fork"`（pi 原生分不清 fork/handoff，统一按 fork 记）。
+- 只有 `parentSession` 时 `relation:"fork"`（pi 原生分不清 fork/handoff，统一按 fork 记）；hub 的 `spawn`/`relay`/`fork` 边在公开 `lineage.relation` 里同样归 `fork`（协议词表只有 `handoff|fork`），只有 `relation=handoff` 的交棒边归 `handoff`。
 - `depth` = 往上数祖先层数（父=1），沿父链最多 20 层防环；没有父会话时 `depth:0`、`relation`/`source` 为 `null`。
 - 不用全文件扫描：`parentSession` 只从既有的头部窗口（64 KB，必要时 1 MB）读；血缘聚合是纯函数（`sessionLineage`）。
 - `POST /v1/handoff` 的 kickoff 首行是冻结前缀 `【pi:handoff:kickoff】 # <goal>`（插件侧 `【pi:<source>[:<kind>]】` 语法），客户端一条正则即可分类，其后仍是 `[交接] 来自会话 …` 人读头。

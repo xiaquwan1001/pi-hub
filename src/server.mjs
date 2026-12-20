@@ -98,7 +98,7 @@ import {
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { deriveSessionState } from "./session-state.mjs";
 import { isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
-import { handoffCapability, submitHandoff } from "./handoff.mjs";
+import { handoffCapability, handoffErrorExtra, submitHandoff } from "./handoff.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
@@ -1980,7 +1980,8 @@ export function createHubServer({
   const sessionStateOfLive = (snap, sessionObj = null, inactiveIds = null) => {
     const id = snap?.id ?? sessionObj?.id ?? null;
     const active = workingStateOf(snap) || workingStateOf(sessionObj);
-    // 已交棒出去（handedOffTo 存在）的旧会话非 active ⇒ 强制 inactive（不得显示待唤醒；DESIGN §2.2 P1-3 #1）。
+    // 已交棒出去（handedOffTo 只对 relation=handoff 有值）的旧会话非 active ⇒ 强制 inactive
+    // （不得显示待唤醒；DESIGN §2.2 P1-3 #1；spawn/relay/fork 不写 handedOffTo，父会话保持原判据）。
     const handoff = id ? handedOffTo(id) : null;
     const parked =
       active || handoff
@@ -3128,8 +3129,9 @@ export function createHubServer({
         return json(res, 200, handoffCapability());
       }
 
-      // POST /v1/handoff  {from?, cwd?, brief, goal?, kind?, stopOld?} → 201 新会话 / 200 命中幂等
+      // POST /v1/handoff  {from?, cwd?, brief, goal?, kind?, stopOld?, relation?} → 201 新会话 / 200 命中幂等
       // 建新会话 + 投 kickoff（同一个 prompt 路径）；（可选）abort 旧会话。code 全集见 src/handoff.mjs。
+      // relation 缺省按 stopOld 推断（true→handoff，false→spawn）；只有 handoff 写 handedOffTo 并强制 inactive。
       if (method === "POST" && url.pathname === "/v1/handoff") {
         const body = readJsonBody(req);
         const result = await submitHandoff(handoffDeps, body);
@@ -3903,6 +3905,11 @@ export function createHubServer({
         if (err.hint) error.hint = err.hint;
         // 只增：可选结构化附加信息（queue_conflict 的 data.current 当前权威队列快照等）。
         if (err.data) error.data = err.data;
+        // Q8（additive）：`POST /v1/handoff` 错误体补机器可读 `retryable`/`retryAfterMs`
+        // （429/5xx ⇒ true + retryAfterMs；其余 4xx 业务拒收 ⇒ false 不带等待）；其它端点的错误体不变。
+        if (method === "POST" && url.pathname === "/v1/handoff") {
+          Object.assign(error, handoffErrorExtra(status, { retryAfterMs: err.retryAfterMs }));
+        }
         json(res, status, { error });
       } else res.end();
     }
