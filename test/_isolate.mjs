@@ -22,7 +22,10 @@ const fill = (k, v) => {
 fill("PI_HUB_CONFIG_DIR", path.join(ROOT, "config"));
 fill("PI_HUB_UPLOAD_DIR", path.join(ROOT, "uploads"));
 fill("PI_CODING_AGENT_SESSION_DIR", path.join(ROOT, "sessions"));
-for (const k of ["PI_HUB_CONFIG_DIR", "PI_HUB_UPLOAD_DIR", "PI_CODING_AGENT_SESSION_DIR"]) {
+// sudo-bridge-r1 Lane4（REVIEW-lane1 P2-4）：bridge socket 目录默认在 $XDG_RUNTIME_DIR/pi-hub-bridge；
+// 不隔离就会把空目录/测试 socket 写进真实 /run/user/<uid>。只填未设置的值，显式配置优先。
+fill("XDG_RUNTIME_DIR", path.join(ROOT, "xdg"));
+for (const k of ["PI_HUB_CONFIG_DIR", "PI_HUB_UPLOAD_DIR", "PI_CODING_AGENT_SESSION_DIR", "XDG_RUNTIME_DIR"]) {
   fs.mkdirSync(process.env[k], { recursive: true });
 }
 

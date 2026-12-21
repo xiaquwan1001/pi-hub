@@ -21,8 +21,9 @@ const restore = () => {
 };
 
 try {
-  const { HUB_TREE_EXTENSION, extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
+  const { HUB_TREE_EXTENSION, HUB_SUDO_GATE_EXTENSION, extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
   const HUB_TREE = HUB_TREE_EXTENSION;
+  const HUB_SUDO_GATE = HUB_SUDO_GATE_EXTENSION;
 
   // ---------- 默认：允许插件发现 ----------
   delete process.env.PI_HUB_EXTENSIONS;
@@ -40,6 +41,12 @@ try {
       JSON.stringify(paths),
     );
     check("hub 会话树扩展文件真实存在", fs.existsSync(HUB_TREE), HUB_TREE);
+    check(
+      "默认（all）追加 hub sudo 降级扩展（extensions/hub-sudo-gate.js）",
+      HUB_SUDO_GATE.endsWith(`${path.sep}extensions${path.sep}hub-sudo-gate.js`) && paths.includes(HUB_SUDO_GATE),
+      JSON.stringify(paths),
+    );
+    check("hub sudo 降级扩展文件真实存在", fs.existsSync(HUB_SUDO_GATE), HUB_SUDO_GATE);
     const withOpts = piArgs({ sessionId: "sid", name: "n", model: "p/m", noSession: true });
     check(
       "选项透传不变（--no-session/--session-id/--name/--model）",
@@ -74,7 +81,7 @@ try {
     check("显式路径 mode = explicit", extensionsMode() === "explicit", extensionsMode());
     check(
       "显式路径 → --no-extensions + 每个一个 -e（配置顺序不变，末尾追加 hub 会话树扩展）",
-      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/tmp/a.ts", "-e", "/tmp/b.ts", "-e", HUB_TREE]),
+      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/tmp/a.ts", "-e", "/tmp/b.ts", "-e", HUB_TREE, "-e", HUB_SUDO_GATE]),
       args.join(" "),
     );
     check("显式路径不含默认探测路径", !args.some((a) => a.includes("better-custom-provider")), args.join(" "));
@@ -84,14 +91,20 @@ try {
     const args = piArgs({});
     check(
       "单路径也保持 --no-extensions + -e（仍追加 hub 会话树扩展）",
-      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE]),
+      JSON.stringify(args) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE, "-e", HUB_SUDO_GATE]),
       args.join(" "),
     );
     // 显式列表里已经写了 hub-tree 时不重复追加（同一条 -e 两次只会让 pi 重复加载）
     process.env.PI_HUB_EXTENSIONS = `/only/one.ts:${HUB_TREE}`;
     check(
-      "显式列表已含 hub 会话树扩展 ⇒ 不重复追加",
-      JSON.stringify(piArgs({})) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE]),
+      "显式列表已含 hub 会话树扩展 ⇒ 不重复追加（仍补 sudo 降级扩展）",
+      JSON.stringify(piArgs({})) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE, "-e", HUB_SUDO_GATE]),
+      piArgs({}).join(" "),
+    );
+    process.env.PI_HUB_EXTENSIONS = `/only/one.ts:${HUB_TREE}:${HUB_SUDO_GATE}`;
+    check(
+      "显式列表已含两个 hub 扩展 ⇒ 均不重复追加",
+      JSON.stringify(piArgs({})) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE, "-e", HUB_SUDO_GATE]),
       piArgs({}).join(" "),
     );
   }

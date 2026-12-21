@@ -9,6 +9,10 @@ import { AGENT_DIR, PI_BIN } from "./config.mjs";
  * 路径按本模块位置解析（不依赖 cwd / npm 安装形态的 AGENT_DIR）。
  */
 export const HUB_TREE_EXTENSION = fileURLToPath(new URL("../extensions/hub-tree.js", import.meta.url));
+/**
+ * hub 自带的 sudo 降级扩展（sudo-bridge-r1 Lane4）：bridge 不可用时 hide+block `sudo_exec`。
+ */
+export const HUB_SUDO_GATE_EXTENSION = fileURLToPath(new URL("../extensions/hub-sudo-gate.js", import.meta.url));
 
 /**
  * hub 启动 pi 时的扩展加载口径（PLAN auth-simple §3 / C3）。
@@ -44,17 +48,19 @@ export function extensionsMode(env = process.env) {
 export function extensionPaths(env = process.env) {
   const mode = extensionsMode(env);
   if (mode === "none") return [];
-  const hubTree = existsFile(HUB_TREE_EXTENSION) ? [HUB_TREE_EXTENSION] : [];
+  const hubExtensions = [HUB_TREE_EXTENSION, HUB_SUDO_GATE_EXTENSION].filter(existsFile);
   if (mode === "explicit") {
     const configured = String(env.PI_HUB_EXTENSIONS ?? "")
       .split(":")
       .map((s) => s.trim())
       .filter(Boolean);
-    return configured.includes(HUB_TREE_EXTENSION) ? configured : [...configured, ...hubTree];
+    const missing = hubExtensions.filter((p) => !configured.includes(p));
+    return [...configured, ...missing];
   }
   const candidates = [
     path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
     HUB_TREE_EXTENSION,
+    HUB_SUDO_GATE_EXTENSION,
   ];
   return candidates.filter(existsFile);
 }
