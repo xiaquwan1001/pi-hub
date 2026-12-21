@@ -198,7 +198,15 @@ import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../p
 import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
 import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
-import { shareTurnMarkdown } from "../../pi-hub-web/selection-model.js";
+import {
+  buildTurnShareMarkdown,
+  shareHeadingTitle,
+  shareLineFor,
+  shareLinesForItem,
+  shareLinesForRawMessage,
+  shareToolSummary,
+  shareTurnMarkdown,
+} from "../../pi-hub-web/selection-model.js";
 import { allReadAt } from "../../pi-hub-web/model-status.js";
 import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
 import fs from "node:fs";
@@ -233,6 +241,16 @@ const stageEndpointDeps = (dir) => {
   fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
   for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js", "rewind.zh-CN.js", "rewind.en.js", "attach-drop.zh-CN.js", "attach-drop.en.js"]) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
+  }
+};
+/**
+ * selection-model.js 的 selftest 坏样本副本需要它的传递依赖（import ./model.js + ./i18n.js）：
+ * model.js 再转出/导入 model-* 与 workspaces（都在 web 根，逐个单拷）。
+ */
+const stageSelectionModelDeps = (dir) => {
+  stageEndpointDeps(dir);
+  for (const dep of ["model.js", "model-select.js", "model-blocks.js", "model-view.js", "model-update.js", "model-delete.js", "model-status.js", "workspaces.js"]) {
+    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
   }
 };
 
@@ -3933,6 +3951,82 @@ check("B-26 shareTurnMarkdown：assistant/user/空轮（与多选分享同格式
     shareTurnMarkdown({ role: "assistant", text: "   " }) === "" &&
     shareTurnMarkdown({ role: "assistant", blocks: [{ kind: "text", text: "你好" }] }) === "**pi**: 你好");
 
+// B-26 / user-todo-20261221-r4 R1：分享 markdown 与安卓新口径同步（标题清洗 + 工具摘要；无 args 兼容不变）。
+function w2ShareFormatChecks(impl, sink) {
+  sink(
+    "B-26 shareHeadingTitle 标题前导 # 清洗（trim/取首行/去前导 # 及空白/空白回空串）",
+    impl.shareHeadingTitle(" ## 会话甲 \n第二行") === "会话甲" &&
+      impl.shareHeadingTitle("# # 检查我们下游改动") === "检查我们下游改动" &&
+      impl.shareHeadingTitle("   ") === "" &&
+      impl.shareHeadingTitle("###") === "",
+    `title=${JSON.stringify(impl.shareHeadingTitle(" ## 会话甲 \n第二行"))}`,
+  );
+  const long81 = "a".repeat(81);
+  const cyclic = {};
+  cyclic.self = cyclic;
+  sink(
+    "B-26 shareToolSummary 工具摘要（字符串命令/对象 command/多行折叠空白/80 字截断加 …/空坏值 null）",
+    impl.shareToolSummary("ls -la\nsecond line") === "ls -la" &&
+      impl.shareToolSummary({ command: "git   status", cwd: "/w" }) === "git status" &&
+      impl.shareToolSummary({ cwd: "/w" }) === '{"cwd":"/w"}' &&
+      impl.shareToolSummary("\n  \n  echo   hi  \n") === "echo hi" &&
+      impl.shareToolSummary("a".repeat(80)) === "a".repeat(80) &&
+      impl.shareToolSummary(long81) === `${"a".repeat(80)}…` &&
+      impl.shareToolSummary("") === null &&
+      impl.shareToolSummary(null) === null &&
+      impl.shareToolSummary(undefined) === null &&
+      impl.shareToolSummary(123) === null &&
+      impl.shareToolSummary(cyclic) === null,
+    `str=${JSON.stringify(impl.shareToolSummary("ls -la\nsecond line"))} trunc=${JSON.stringify(impl.shareToolSummary(long81))}`,
+  );
+  sink(
+    "B-26 shareLineFor 工具有 args 出摘要、无/空 args 保持旧格式（- 工具: name）",
+    impl.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "echo   hi\nmore" }) === "- 工具: bash — echo hi" &&
+      impl.shareLineFor({ role: "tool", toolName: "bash", args: { command: "pwd" } }) === "- 工具: bash — pwd" &&
+      impl.shareLineFor({ role: "tool", toolName: "bash" }) === "- 工具: bash" &&
+      impl.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "\n  \n" }) === "- 工具: bash" &&
+      impl.shareLineFor({ role: "tool" }) === "- 工具: tool",
+    `tool=${JSON.stringify(impl.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "echo hi" }))}`,
+  );
+  sink(
+    "B-26 分享参数透传：raw blocks.args 与渲染项 block.tool.args 出摘要（无 args 仍旧格式）",
+    impl.shareLinesForRawMessage({
+      role: "assistant",
+      blocks: [
+        { type: "text", text: "看" },
+        { type: "toolCall", name: "bash", args: { command: "ls -la" } },
+        { type: "text", text: "完" },
+      ],
+    }).join("|") === "**pi**: 看|- 工具: bash — ls -la|**pi**: 完" &&
+      impl.shareLinesForItem({
+        role: "assistant",
+        blocks: [
+          { kind: "text", index: 1, seq: 1, text: "看" },
+          { kind: "toolCall", index: 2, seq: 2, tool: { name: "bash", args: { command: "ls -la" } } },
+          { kind: "text", index: 3, seq: 3, text: "完" },
+        ],
+      }).join("|") === "**pi**: 看|- 工具: bash — ls -la|**pi**: 完" &&
+      impl.shareLinesForRawMessage({ role: "assistant", blocks: [{ type: "toolCall", name: "read" }] }).join("|") === "- 工具: read",
+    impl.shareLinesForRawMessage({ role: "assistant", blocks: [{ type: "toolCall", name: "bash", args: { command: "ls -la" } }] }).join("|"),
+  );
+  const titleItems = [
+    { role: "user", entryId: "u1", text: "Q1" },
+    { role: "assistant", key: "a1", blocks: [{ kind: "toolCall", index: 1, seq: 1, tool: { name: "bash", args: "ls" } }] },
+  ];
+  const titleMd = impl.buildTurnShareMarkdown("## 会话甲\n第二行", titleItems, new Set(["u1"]));
+  sink(
+    "B-26 轮次分享标题清洗 + header 单次（前导 # 不叠成 # #；标题只出现一次）",
+    titleMd === "# 会话甲 摘录\n\n**你**: Q1\n\n- 工具: bash — ls\n\n" &&
+      titleMd.split("# 会话甲 摘录").length === 2 &&
+      !titleMd.includes("# #"),
+    JSON.stringify(titleMd),
+  );
+}
+w2ShareFormatChecks(
+  { shareHeadingTitle, shareToolSummary, shareLineFor, shareLinesForRawMessage, shareLinesForItem, buildTurnShareMarkdown },
+  check,
+);
+
 // ---------- 接线静态断言（B-35 / B-29 / B-13 / B-33 / B-19 / B-27 / B-34）----------
 // 坏样本：B-35 stop() 不调 /queue/clear + dequeuePlan 直接 abort（或先 abort 后 clear）⇒ 必红（修 X8 假绿）。
 function w2WiringChecks(src, sink) {
@@ -4005,7 +4099,7 @@ w2WiringChecks(w2WebSrc, check);
 // ---------- 阴控（--selftest）：坏改副本必红 ----------
 if (SELFTEST) {
   const webFile = (name) => fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", name), "utf8");
-  const runMutated = async (file, find, replace, checksFn, label, hit) => {
+  const runMutated = async (file, find, replace, checksFn, label, hit, stage = stageEndpointDeps) => {
     const source = webFile(file);
     if (!source.includes(find)) {
       failures++;
@@ -4014,7 +4108,7 @@ if (SELFTEST) {
     }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dual-align-w2-"));
     try {
-      stageEndpointDeps(dir);
+      stage(dir);
       const target = path.join(dir, `${file.replace(/\.js$/, "")}.bad.mjs`);
       fs.writeFileSync(target, source.replace(find, replace));
       const mod = await import(pathToFileURL(target).href);
@@ -4108,6 +4202,25 @@ if (SELFTEST) {
   const okN5Icons = redN5Icons.some((name) => name.includes("N5 icon"));
   if (!okN5Icons) failures++;
   console.log(`${okN5Icons ? "PASS" : "FAIL"} SELFTEST 坏样本必红：N5 icon 表序错（红 ${redN5Icons.length} 条：${redN5Icons.join(" / ") || "无"}）`);
+  // R1 分享新口径阴控：标题不清洗 / 摘要丢失 ⇒ 同一份断言必红。
+  await runMutated(
+    "selection-model.js",
+    'return first.replace(/^[#\\s]+/, "").trim();',
+    "return first;",
+    (m, s) => w2ShareFormatChecks(m, s),
+    "R1 shareHeadingTitle 不清洗前导 #（标题保留 ##）",
+    "shareHeadingTitle",
+    stageSelectionModelDeps,
+  );
+  await runMutated(
+    "selection-model.js",
+    "  return collapsed.length > limit ? `${collapsed.slice(0, limit)}…` : collapsed;",
+    "  return null;",
+    (m, s) => w2ShareFormatChecks(m, s),
+    "R1 shareToolSummary 摘要丢失（恒返回 null ⇒ 工具行回落旧格式）",
+    "shareToolSummary",
+    stageSelectionModelDeps,
+  );
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

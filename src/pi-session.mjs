@@ -266,6 +266,11 @@ export class LiveSession {
      * 返回 `null` = 扣住本帧（由队列操作结束时统一 emit 一帧权威 queue）；返回对象 = 用返回值替换事件。
      */
     this.queueFrameHook = null;
+    /**
+     * user_message 到达钩子（server 的 queue-shadow 注入）：排队项已投递时对账移除影子并发布权威 queue 帧
+     * （pi 的 queue_update 与 message_start 可能不同步/漏发）。
+     */
+    this.queueUserMessageHook = null;
   }
 
   /**
@@ -478,6 +483,13 @@ export class LiveSession {
         this.state.sessionName = this.name;
       }
       this.#trackTools(out.emit);
+      if (out.emit.type === "user_message" && typeof this.queueUserMessageHook === "function") {
+        try {
+          this.queueUserMessageHook(out.emit);
+        } catch (err) {
+          this.log("queue user_message hook error", err?.message ?? String(err));
+        }
+      }
       this.emit(out.emit);
     }
     if (out.usageAt != null) this.lastUsageAt = out.usageAt;

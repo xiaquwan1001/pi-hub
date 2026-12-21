@@ -5237,6 +5237,54 @@ function wmultiPureChecks(mod) {
       mod.shareLineFor({ role: "toolResult", text: "x" }) === null,
     `user=${JSON.stringify(mod.shareLineFor({ role: "user", text: "  问一句  " }))} tool=${JSON.stringify(mod.shareLineFor({ role: "tool", toolName: "bash" }))}`,
   );
+  // ①-b 工具摘要（user-todo-20261221-r4 R1）：有 args 出 `- 工具: name — summary`，无/空 args 回落旧格式
+  const long81 = "a".repeat(81);
+  add(
+    "W-MULTI 分享工具行摘要（命令字符串/对象 command/多行折叠/80 字截断 …/无 args 回落旧格式）",
+    mod.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "echo   hi\nmore" }) === "- 工具: bash — echo hi" &&
+      mod.shareLineFor({ role: "tool", toolName: "bash", args: { command: "git   status", cwd: "/w" } }) === "- 工具: bash — git status" &&
+      mod.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "\n  \n" }) === "- 工具: bash" &&
+      mod.shareLineFor({ role: "tool", toolName: "bash", toolArgs: long81 }) === `- 工具: bash — ${"a".repeat(80)}…` &&
+      mod.shareToolSummary("ls -la\nsecond line") === "ls -la" &&
+      mod.shareToolSummary({ cwd: "/w" }) === '{"cwd":"/w"}' &&
+      mod.shareToolSummary("a".repeat(80)) === "a".repeat(80) &&
+      mod.shareToolSummary("a".repeat(81)) === `${"a".repeat(80)}…` &&
+      mod.shareToolSummary("") === null && mod.shareToolSummary(null) === null && mod.shareToolSummary(123) === null &&
+      mod.shareLineFor({ role: "tool", toolName: "bash" }) === "- 工具: bash" &&
+      ZH["selection.shareLineToolSummary"] === "- 工具: {name} — {summary}" &&
+      EN_TABLE["selection.shareLineToolSummary"] === "- Tool: {name} — {summary}",
+    `tool=${JSON.stringify(mod.shareLineFor({ role: "tool", toolName: "bash", toolArgs: "echo hi" }))} trunc=${JSON.stringify(mod.shareToolSummary(long81))}`,
+  );
+  // ①-c 标题清洗 + 参数透传（raw blocks.args / 渲染项 tool.args）
+  add(
+    "W-MULTI 分享标题前导 # 清洗（trim/首行/去前导 # 与空白/空白回空串）",
+    mod.shareHeadingTitle(" ## 会话甲 \n第二行") === "会话甲" &&
+      mod.shareHeadingTitle("# # 检查我们下游改动") === "检查我们下游改动" &&
+      mod.shareHeadingTitle("   ") === "" &&
+      mod.shareHeadingTitle("###") === "",
+    `heading=${JSON.stringify(mod.shareHeadingTitle(" ## 会话甲 \n第二行"))}`,
+  );
+  add(
+    "W-MULTI 工具参数透传：raw blocks.args 与渲染项 block.tool.args 出摘要，无 args 仍旧格式",
+    mod.shareLinesForRawMessage({
+      role: "assistant",
+      blocks: [
+        { type: "text", text: "看" },
+        { type: "toolCall", name: "bash", args: { command: "ls -la" } },
+        { type: "text", text: "完" },
+      ],
+    }).join("|") === "**pi**: 看|- 工具: bash — ls -la|**pi**: 完" &&
+      mod.shareLinesForItem({
+        role: "assistant",
+        blocks: [
+          { kind: "text", index: 1, seq: 1, text: "看" },
+          { kind: "toolCall", index: 2, seq: 2, tool: { name: "bash", args: { command: "ls -la" } } },
+          { kind: "text", index: 3, seq: 3, text: "完" },
+        ],
+      }).join("|") === "**pi**: 看|- 工具: bash — ls -la|**pi**: 完" &&
+      mod.shareLinesForRawMessage({ role: "assistant", blocks: [{ type: "toolCall", name: "read" }] }).join("|") === "- 工具: read",
+    mod.shareLinesForRawMessage({ role: "assistant", blocks: [{ type: "toolCall", name: "bash", args: { command: "ls -la" } }] }).join("|"),
+  );
   // ② 轮次归并：user 起新轮、assistant 归前一轮的 user、会话首条 assistant 自成一 轮
   const items = [
     { role: "user", entryId: "u1", text: "Q1" },
@@ -5272,6 +5320,15 @@ function wmultiPureChecks(mod) {
     "W-MULTI 轮次分享 markdown 逐字对齐安卓（# <标题> 摘录 + 按原顺序只出选中轮 + 工具行）",
     turnMd === turnWant,
     JSON.stringify(turnMd),
+  );
+  // ③-b header 单次 + 标题清洗（标题带前导 # / 换行时不出现 `# #`，标题只出现一次）
+  const cleanTitleMd = mod.buildTurnShareMarkdown("## 会话甲\n第二行", items, new Set(["u2"]));
+  add(
+    "W-MULTI 轮次分享 header 单次（标题清洗前导 #、取首行，不叠 # #）",
+    cleanTitleMd === turnWant &&
+      cleanTitleMd.split("# 会话甲 摘录").length === 2 &&
+      !cleanTitleMd.includes("# #"),
+    JSON.stringify(cleanTitleMd),
   );
   // ④ 会话批量分享：每个选中会话一节；缺 cwd/updatedAt 写（未记录）；单会话失败只记一行
   const sessionMd = mod.buildSessionShareMarkdown([
@@ -5565,6 +5622,44 @@ if (process.argv.includes("--selftest")) {
       needle: "W-MULTI 全选当前组 + 批量删除",
       mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace('window.confirm(t("selection.deleteConfirm", { count: ids.length }))', "true") }),
     },
+    {
+      label: "标题不清洗（header 保留前导 #）",
+      needle: "W-MULTI 轮次分享 header 单次",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          buildTurnShareMarkdown: (title, items, keys) => {
+            const clean = src.pure.buildTurnShareMarkdown(title, items, keys);
+            const cleaned = src.pure.shareHeadingTitle(title);
+            const rawTitle = String(title ?? "").trim().split(/\r?\n/)[0].trim();
+            return clean.replace(`# ${cleaned} 摘录`, `# ${rawTitle} 摘录`);
+          },
+        },
+      }),
+    },
+    {
+      label: "工具摘要丢失（shareLineFor 忽略 args 回落旧格式）",
+      needle: "W-MULTI 分享工具行摘要",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          shareLineFor: (msg) => src.pure.shareLineFor({ ...msg, toolArgs: undefined, args: undefined }),
+        },
+      }),
+    },
+    {
+      label: "标题清洗函数返回原串（不清前导 #）",
+      needle: "W-MULTI 分享标题前导 # 清洗",
+      mutate: (src) => ({
+        ...src,
+        pure: {
+          ...src.pure,
+          shareHeadingTitle: (raw) => String(raw ?? "").trim(),
+        },
+      }),
+    },
   ];
   for (const control of controls) {
     const mutated = control.mutate(WMULTI_BASE);
@@ -5578,7 +5673,9 @@ if (process.argv.includes("--selftest")) {
         mutated.pure.shareLineFor !== WMULTI_BASE.pure.shareLineFor ||
         mutated.pure.buildTurns !== WMULTI_BASE.pure.buildTurns ||
         mutated.pure.buildTurnShareMarkdown !== WMULTI_BASE.pure.buildTurnShareMarkdown ||
-        mutated.pure.buildSessionShareMarkdown !== WMULTI_BASE.pure.buildSessionShareMarkdown;
+        mutated.pure.buildSessionShareMarkdown !== WMULTI_BASE.pure.buildSessionShareMarkdown ||
+        mutated.pure.shareHeadingTitle !== WMULTI_BASE.pure.shareHeadingTitle ||
+        mutated.pure.shareToolSummary !== WMULTI_BASE.pure.shareToolSummary;
     }
     const results = wmultiChecks(mutated);
     const target = results.find((result) => result.name.includes(control.needle));

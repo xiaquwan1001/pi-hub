@@ -244,7 +244,9 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-21 user-todo-20261221-r3 spec-sync 复审：269 → 277（+8 净额：Ui.kt 158→171 +13，本轮 usage-scroll /
   // rewind-entry / attach-multi 真实交互入口（过程块/工具/工具结果/系统通知 combinedClickable 长按 + RewindHereMenu 等）；
   // SelectableText.kt 5→0 −5（提交 5db34c2 改原生分段 Dialog，Compose onClick 锚点消失）；明细见 A12-BASELINE.md §6）。
-  androidEntries: 277,
+  // 2026-12-21 user-todo-20261221-r4 复审：277 → 279（+2：Settings.kt 74→75 关于页服务端更新内容可展开 NavRow onClick；
+  // Ui.kt 171→172 ServerUpdateNoticeDialog 成功弹窗 gotIt TextButton onClick；web 259 不变；明细见 A12-BASELINE.md §6）。
+  androidEntries: 279,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 rewind-any-point-r1（N6）复审：254 → 259（+5：index.html 新增 #btn-open-rewind-picker

@@ -179,6 +179,23 @@ function handleQueueFrame(session, state, event) {
   return null;
 }
 
+/**
+ * `user_message` 到达 = 排队项已投递（pi 的 queue_update 可能漏发/滞后）：
+ * 按 steering 优先、followUp 次之的 FIFO 从影子移除首个同文本项并广播权威 queue 帧。
+ * hold 期间跳过（事务结束会统一发布权威帧，不破坏 clear→改→重投窗口）。
+ */
+function handleUserMessageDelivered(session, state, text) {
+  if (state.held) return false;
+  const target = typeof text === "string" ? text.trim() : "";
+  if (!target) return false;
+  let index = state.items.findIndex((item) => item?.kind === "steering" && String(item.text ?? "").trim() === target);
+  if (index < 0) index = state.items.findIndex((item) => item?.kind === "followUp" && String(item.text ?? "").trim() === target);
+  if (index < 0) return false;
+  const next = queueFromItems(state.items.filter((_, i) => i !== index));
+  publishQueueFrame(session, state, next, { bump: true });
+  return true;
+}
+
 /** 给会话挂影子状态与队列帧钩子（幂等）。 */
 export function attachQueueShadow(session) {
   if (!session || typeof session !== "object") return null;
@@ -189,6 +206,7 @@ export function attachQueueShadow(session) {
   // 暴露为会话属性（DESIGN §4.1 口径；测试/排障可读）。
   session.queueShadow = state;
   session.queueFrameHook = (event) => handleQueueFrame(session, state, event);
+  session.queueUserMessageHook = (event) => handleUserMessageDelivered(session, state, event?.text);
   return state;
 }
 

@@ -1231,6 +1231,51 @@ const callsText = (s) => s.calls.map((c) => `${c.name}:${c.message ?? ""}`);
   );
 }
 
+// ============================================================
+// L. user_message 到达即对账清队列影子（pi 漏发/滞后 queue_update 的兜底）
+// ============================================================
+{
+  const id = `s-deliver-${++seq}`;
+  const s = await openLive(id);
+  seedQueue(s, { steering: ["已发出的插队", "下一条插队"], followUp: ["排队一"] });
+  const before = (await api("GET", queuePath(id))).body;
+  const frames = [];
+  const unsub = s.subscribe((ev) => {
+    if (ev.type === "queue") frames.push(ev);
+  }, s.seq);
+  const handled = s.queueUserMessageHook?.({ type: "user_message", text: " 已发出的插队 " });
+  const after = (await api("GET", queuePath(id))).body;
+  check(
+    "L1 user_message 到达 ⇒ 影子按 steering FIFO 移除已投递项并广播权威 queue 帧（version+1）",
+    handled === true &&
+      pick(after.steering) === pick(["下一条插队"]) &&
+      pick(after.followUp) === pick(["排队一"]) &&
+      after.items.length === 2 &&
+      after.version === before.version + 1 &&
+      frames.length === 1 &&
+      pick(frames[0].steering) === pick(["下一条插队"]),
+    `handled=${handled} before=${pick(before)} after=${pick(after)} frames=${pick(frames.map((f) => [f.version, f.steering]))}`,
+  );
+  const noMatch = s.queueUserMessageHook?.({ type: "user_message", text: "不是队列里的文本" });
+  check("L2 无匹配 user_message 不动队列影子/不再广播", noMatch === false && frames.length === 1 && (await api("GET", queuePath(id))).body.version === before.version + 1, `frames=${frames.length}`);
+  const state = queueStateOf(s);
+  state.held = true;
+  const held = s.queueUserMessageHook?.({ type: "user_message", text: "下一条插队" });
+  state.held = false;
+  const heldAfter = (await api("GET", queuePath(id))).body;
+  check("L3 hold 期间跳过（不破坏 clear→改→重投事务窗口）", held === false && heldAfter.version === before.version + 1 && pick(heldAfter.steering) === pick(["下一条插队"]), `held=${held} after=${pick(heldAfter)}`);
+  unsub();
+  // drain remaining
+  s.queueUserMessageHook?.({ type: "user_message", text: "下一条插队" });
+  const follow = s.queueUserMessageHook?.({ type: "user_message", text: "排队一" });
+  check("L4 followUp 投递同样清理（steering 空后）", follow === true && (await api("GET", queuePath(id))).body.items.length === 0, pick((await api("GET", queuePath(id))).body));
+  const src = fs.readFileSync(path.join(SRC_DIR, "pi-session.mjs"), "utf8");
+  check(
+    "L5 pi-session 在 emit user_message 前调用 queueUserMessageHook（接线真实存在）",
+    src.includes("this.queueUserMessageHook === \"function\"") && src.indexOf("this.queueUserMessageHook(out.emit)") < src.indexOf("this.emit(out.emit);", src.indexOf("this.queueUserMessageHook(out.emit)")),
+  );
+}
+
 // ---------- 收尾 ----------
 try {
   await hub.close?.();
