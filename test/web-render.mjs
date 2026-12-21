@@ -19,7 +19,7 @@
  *   6. 运行态场景 F（web-attachments-r1 A2/A3/A4/A5）：带 2 个附件（1 图 + 1 txt）的 user 消息经生产链路
  *      落地后正文不含 `[附件]`、`.attachment-card` = 2、图片卡里 `<img>` 真加载（`naturalWidth > 0`）、
  *      点 txt 卡 ⇒ 右侧面板出现且**真读到**夹具内容、点图片卡 ⇒ 全屏查看器、`Esc` 后消失、
- *      路径在 UPLOAD_DIR 外（cookie 403）⇒ 面板写「需要设备令牌」，全程 `window.__errs` 为空。
+ *      路径在 UPLOAD_DIR 外（cookie 403 path_not_allowed）⇒ 面板写「该路径受保护」，全程 `window.__errs` 为空。
  *
  * 依赖：本机 Firefox（`PI_FIREFOX_BIN` 可覆盖）。缺 Firefox / 起不来 ⇒ 打印 SKIP 并 **exit 77**
  * （SKIP 不是 PASS，规则 30）。
@@ -94,6 +94,13 @@ fs.writeFileSync(fixtureText, "第一行\nhello-attachment\n最后一行\n");
 const outsideDir = tempDir("pi-hub-render-outside-");
 const fixtureOutside = path.join(outsideDir, "r1-attach-outside.txt");
 fs.writeFileSync(fixtureOutside, "outside-hello\n");
+// handoff brief 窄口夹具（真实 server 端到端）：AGENT_DIR/state/agent-handoff/briefs/*.md 必须能经 cookie 读到正文。
+const agentDir = tempDir("pi-hub-render-agent-");
+process.env.PI_HUB_AGENT_DIR = agentDir;
+const briefDir = path.join(agentDir, "state", "agent-handoff", "briefs");
+const fixtureBrief = path.join(briefDir, "53bff8882b13-8813c0ef.md");
+fs.mkdirSync(briefDir, { recursive: true });
+fs.writeFileSync(fixtureBrief, "# Handoff brief\nhello-brief\n");
 
 /** 一个空闲端口（BiDi 调试口）。 */
 function freePort() {
@@ -640,7 +647,9 @@ const FIXTURE = JSON.stringify({
   image: fixtureImage,
   text: fixtureText,
   outside: fixtureOutside,
+  brief: fixtureBrief,
   marker: "hello-attachment",
+  briefMarker: "hello-brief",
   imageName: "r1-attach-thumb.png",
   textName: "r1-attach-note.txt",
 });
@@ -737,12 +746,13 @@ const SCENARIO_F_ESCAPE = `(() => {
   return { viewerVisibleBefore, viewerHidden, panelHidden: panel.hidden };
 })()`;
 
-/** 场景 F-5（A5 降级）：路径在 `PI_HUB_UPLOAD_DIR` 之外 ⇒ cookie 读不到（403），面板要明确写清楚。 */
+/** 场景 F-5（A5 降级）：路径在 `PI_HUB_UPLOAD_DIR` 之外 ⇒ cookie 读不到（403 path_not_allowed），面板要明确写受保护。 */
 const SCENARIO_F_DEGRADE = `(async () => {
   ${MODULE_URL_HELPER}
   const mb = await import(modUrl("model-blocks.js"));
   const messages = await import(modUrl("messages.js"));
   const { state } = await import(modUrl("state.js"));
+  const i18n = await import(modUrl("i18n.js"));
   const fx = ${FIXTURE};
   const [item] = mb.historyToItems([{ role: "user", text: "看这个路径\\n\\n[附件] " + fx.outside, ts: 2 }]);
   state.items.push(item);
@@ -751,14 +761,92 @@ const SCENARIO_F_DEGRADE = `(async () => {
   if (!card) return { cardCount: 0 };
   card.click();
   const body = document.getElementById("attach-preview-body");
-  for (let i = 0; i < 100 && !body.textContent.includes("设备令牌"); i += 1) await new Promise((r) => setTimeout(r, 50));
+  const protectedPath = i18n.t("attachment.protectedPath");
+  for (let i = 0; i < 100 && !body.textContent.includes(protectedPath); i += 1) await new Promise((r) => setTimeout(r, 50));
   return {
     cardCount: item.el.querySelectorAll(".attachment-card").length,
     panelVisible: !document.getElementById("attach-preview").hidden,
-    needsToken: body.textContent.includes("设备令牌"),
+    protectedPath: body.textContent.includes(protectedPath),
+    needsToken: body.textContent.includes(i18n.t("attachment.needToken")),
     text: body.textContent,
     errs: (window.__errs || []).length,
   };
+})()`;
+
+/**
+ * 场景 F-6（user-todo-20261221-r3 web-files-403）：AI 正文里的文件 chip 左键不走裸直链导航
+ * （cookie 读非 UPLOAD_DIR 路径会 403 浏览器错误页），改走附件卡片同一条已鉴权预览链路：
+ * 路径在 UPLOAD_DIR 外 ⇒ 面板内明确提示「该路径受保护」且页面不跳走；UPLOAD_DIR 内与 handoff briefs*.md ⇒ 真读到正文。
+ */
+const SCENARIO_F_CHIP = `(async () => {
+  ${MODULE_URL_HELPER}
+  const mb = await import(modUrl("model-blocks.js"));
+  const messages = await import(modUrl("messages.js"));
+  const { state } = await import(modUrl("state.js"));
+  const i18n = await import(modUrl("i18n.js"));
+  const fx = ${FIXTURE};
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const esc = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  esc();
+  await wait(80);
+  state.items.length = 0;
+  messages.renderMessages();
+  const [item] = mb.historyToItems([
+    { role: "assistant", model: "test-model", ts: 20, blocks: [{ type: "text", index: 0, text: "汇报见 " + fx.outside }] },
+  ]);
+  state.items.push(item);
+  messages.appendItemEl(item);
+  const chip = item.el.querySelector(".file-chip");
+  if (!chip) return { __fchip: true, chip: false };
+  const beforeHref = location.href;
+  const dataPath = chip.getAttribute("data-file-path") || "";
+  const href = chip.getAttribute("href") || "";
+  chip.click();
+  const body = document.getElementById("attach-preview-body");
+  const protectedPath = i18n.t("attachment.protectedPath");
+  for (let i = 0; i < 80 && !body.textContent.includes(protectedPath); i += 1) await wait(50);
+  const out = {
+    __fchip: true,
+    chip: true,
+    dataPath,
+    href,
+    stayed: location.href === beforeHref,
+    panelVisible: !document.getElementById("attach-preview").hidden,
+    protectedPath: body.textContent.includes(protectedPath),
+    needsToken: body.textContent.includes(i18n.t("attachment.needToken")),
+    text: body.textContent,
+  };
+  esc();
+  await wait(80);
+  // UPLOAD_DIR 内的文件 chip：同一链路真读到正文（不是只有 403 分支）
+  state.items.length = 0;
+  messages.renderMessages();
+  const [item2] = mb.historyToItems([
+    { role: "assistant", model: "test-model", ts: 21, blocks: [{ type: "text", index: 0, text: "附件 " + fx.text }] },
+  ]);
+  state.items.push(item2);
+  messages.appendItemEl(item2);
+  item2.el.querySelector(".file-chip")?.click();
+  for (let i = 0; i < 100 && !body.textContent.includes(fx.marker); i += 1) await wait(50);
+  out.uploadRead = body.textContent.includes(fx.marker);
+  esc();
+  await wait(80);
+  // 真实临时 AGENT_DIR/state/agent-handoff/briefs/*.md（原始 bug1 路径形状）：同一链路真读到正文
+  state.items.length = 0;
+  messages.renderMessages();
+  const [item3] = mb.historyToItems([
+    { role: "assistant", model: "test-model", ts: 22, blocks: [{ type: "text", index: 0, text: "汇报 " + fx.brief }] },
+  ]);
+  state.items.push(item3);
+  messages.appendItemEl(item3);
+  item3.el.querySelector(".file-chip")?.click();
+  for (let i = 0; i < 100 && !body.textContent.includes(fx.briefMarker); i += 1) await wait(50);
+  out.briefPath = fx.brief;
+  out.briefRead = body.textContent.includes(fx.briefMarker);
+  out.errs = (window.__errs || []).length;
+  esc();
+  await wait(80);
+  return out;
 })()`;
 
 /**
@@ -837,7 +925,9 @@ const SCENARIO_R13_ATT = `(async () => {
     state.docs = [{ name: "r1-attach-outside.txt", path: fx.outside }];
     composer.renderAttachments();
     chips()[0].querySelector(".chip-open").click();
-    await waitFor(() => body.textContent.includes("设备令牌"), 100);
+    const i18nMod = await import(modUrl("i18n.js"));
+    const protectedPathText = i18nMod.t("attachment.protectedPath");
+    await waitFor(() => body.textContent.includes(protectedPathText), 100);
     out.forbidden = { text: body.textContent, downloadLink: Boolean(body.querySelector(".attach-preview-download")) };
     esc();
     await wait(60);
@@ -2936,8 +3026,8 @@ function r13AttRenderChecks(obs) {
     err() || JSON.stringify({ preview: a?.inputPreviewRead, afterRemoveDoc: a?.afterRemoveDoc, afterRemoveAll: a?.afterRemoveAll }),
   );
   add(
-    "R13-ATT：403 分支明确「无法在网页预览或下载」且不给假下载入口",
-    ok((x) => String(x.forbidden?.text ?? "").includes("无法在网页预览或下载") && x.forbidden?.downloadLink === false),
+    "R13-ATT：403 分支明确「该路径受保护，网页端无法预览或下载」且不给假下载入口",
+    ok((x) => String(x.forbidden?.text ?? "").includes("该路径受保护，网页端无法预览或下载。") && x.forbidden?.downloadLink === false),
     err() || JSON.stringify(a?.forbidden),
   );
   add(
@@ -4661,6 +4751,105 @@ function wgRenderChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 场景 SIDEBAR / DROP（user-todo-20261221-r3 web-ui）
+// 真 DOM 回归 ①：桌面折叠侧栏（body.sidebar-collapsed）后工作区分组气泡栏（#workspace-group-tabs）必须真的
+// display:none 且高度 0（截图缺陷：56px 图标栏底部漏出「全部 / 新建分组」）。
+// 真 DOM 回归 ②：全页面 dragover 显示 #drop-overlay + 取消默认；dragleave 收起；drop 多文件按拖入顺序走
+// addDoc（mock /v1/upload 捕获顺序，不写盘）。
+const SCENARIO_SIDEBAR_COLLAPSE = `(async () => {
+  ${MODULE_URL_HELPER}
+  const drawer = await import(modUrl("drawer.js"));
+  const { state } = await import(modUrl("state.js"));
+  state.search = "";
+  drawer.renderDrawer();
+  const tabs = document.getElementById("workspace-group-tabs");
+  const overlays = document.querySelectorAll("#workspace-group-tabs .group-tab").length;
+  const beforeDisplay = tabs ? getComputedStyle(tabs).display : "";
+  const beforeHeight = tabs ? tabs.getBoundingClientRect().height : -1;
+  document.body.classList.add("sidebar-collapsed");
+  const afterDisplay = tabs ? getComputedStyle(tabs).display : "";
+  const afterHeight = tabs ? tabs.getBoundingClientRect().height : -1;
+  const rail = document.querySelector("#drawer .rail");
+  const railDisplay = rail ? getComputedStyle(rail).display : "";
+  document.body.classList.remove("sidebar-collapsed");
+  return { __sidebar: true, viewport: window.innerWidth, overlays, beforeDisplay, beforeHeight, afterDisplay, afterHeight, railDisplay };
+})()`;
+
+function sidebarCollapseChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__sidebar) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 SIDEBAR：桌面折叠侧栏下 #workspace-group-tabs 真不可见（display=none 且高度 0），rail 显示",
+    r?.viewport >= 900 && r?.overlays > 0 && r?.beforeDisplay !== "none" && r?.beforeHeight > 0 &&
+      r?.afterDisplay === "none" && r?.afterHeight === 0 && r?.railDisplay === "flex",
+    err(r) || JSON.stringify(r),
+  );
+  return results;
+}
+
+const SCENARIO_DROP_ATTACH = `(async () => {
+  ${MODULE_URL_HELPER}
+  const { state } = await import(modUrl("state.js"));
+  const composer = await import(modUrl("composer.js"));
+  const overlay = document.getElementById("drop-overlay");
+  const dt = new DataTransfer();
+  dt.items.add(new File(["b-first"], "r3-drop-b.txt", { type: "text/plain" }));
+  dt.items.add(new File(["a-second"], "r3-drop-a.txt", { type: "text/plain" }));
+  const target = document.getElementById("messages");
+  const over = new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true });
+  target.dispatchEvent(over);
+  const overlayShown = overlay ? overlay.hidden === false : false;
+  const defaultPrevented = over.defaultPrevented === true;
+  target.dispatchEvent(new DragEvent("dragleave", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  const overlayAfterLeave = overlay ? overlay.hidden === true : false;
+  const calls = [];
+  const realFetch = window.fetch;
+  window.fetch = async (url, opts) => {
+    const text = String(url);
+    if (text.includes("/v1/upload")) {
+      const name = new URL(text, location.origin).searchParams.get("name") || "";
+      calls.push(name);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, name: name, path: "/tmp/r3-drop/" + name }) };
+    }
+    return realFetch(url, opts);
+  };
+  state.images = [];
+  state.docs = [];
+  const dropEvent = new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(dropEvent);
+  for (let i = 0; i < 80 && calls.length < 2; i += 1) await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 80));
+  window.fetch = realFetch;
+  const docs = state.docs.map((d) => d.name);
+  const dropPrevented = dropEvent.defaultPrevented === true;
+  const overlayAfterDrop = overlay ? overlay.hidden === true : false;
+  state.docs = [];
+  composer.renderAttachments();
+  return { __drop: true, overlayShown, defaultPrevented, overlayAfterLeave, dropPrevented, overlayAfterDrop, calls, docs };
+})()`;
+
+function dropAttachChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__drop) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 DROP：全页面 dragover 显示 #drop-overlay 并取消默认（防浏览器打开文件）；dragleave / drop 收起高亮",
+    r?.overlayShown === true && r?.defaultPrevented === true && r?.overlayAfterLeave === true &&
+      r?.dropPrevented === true && r?.overlayAfterDrop === true,
+    err(r) || JSON.stringify(r),
+  );
+  add(
+    "场景 DROP：drop 多文件按拖入顺序走 addDoc 落 state.docs（b 先 a 后，单张不吞其余）",
+    Array.isArray(r?.calls) && r.calls.join(",") === "r3-drop-b.txt,r3-drop-a.txt" &&
+      Array.isArray(r?.docs) && r.docs.join(",") === "r3-drop-b.txt,r3-drop-a.txt",
+    err(r) || JSON.stringify({ calls: r?.calls, docs: r?.docs }),
+  );
+  return results;
+}
+
 // ------------------------------------------------- 场景 N4（user-todo-20261220-r2：新建分组直接多选添加目录）
 // 真 DOM 流：新建分组 -> 展开目录多选 -> 列子目录（只列目录）-> 勾选 2 个 -> 跳进子目录（已选不丢）
 // -> 添加当前目录 -> 移除 -> 返回 -> 确认 -> 提交（逐条校验 /v1/workspace?path=）->
@@ -5636,9 +5825,15 @@ const SCENARIO_RW_SETUP = `(async () => {
     ];
     const history = [
       { role: "user", entryId: "u1", text: "第一问", ts: 1 },
-      { role: "assistant", entryId: "a2", model: "rw-model", ts: 2, blocks: [{ type: "text", index: 0, text: "回答一" }] },
+      { role: "user", entryId: "sys", text: "【pi:subagent:done】子代理完成", ts: 1.5 },
+      { role: "assistant", entryId: "a2", model: "rw-model", ts: 2, blocks: [{ type: "thinking", index: 0, text: "思考一" }, { type: "text", index: 1, text: "回答一" }] },
       { role: "user", entryId: "u3", text: "第二问", ts: 3 },
-      { role: "assistant", entryId: "a4", model: "rw-model", ts: 4, blocks: [{ type: "text", index: 0, text: "完成" }] },
+      { role: "assistant", entryId: "a3", model: "rw-model", ts: 4, blocks: [{ type: "thinking", index: 0, text: "思考二" }, { type: "toolCall", index: 1, id: "call-1", name: "bash", args: { command: "ls" } }] },
+      { role: "toolResult", entryId: "tr1", toolCallId: "call-1", toolName: "bash", text: "ok", ts: 4.5 },
+      { role: "assistant", entryId: "a4", model: "rw-model", ts: 5, blocks: [{ type: "thinking", index: 0, text: "思考三" }, { type: "text", index: 1, text: "完成" }] },
+      { role: "custom", entryId: "cm1", ts: 5.5, content: [{ type: "text", text: "注入上下文" }] },
+      { role: "user", entryId: "u5", text: "旧会话问题", ts: 6 },
+      { role: "assistant", ts: 7, blocks: [{ type: "thinking", index: 0, text: "未落盘思考" }, { type: "text", index: 1, text: "旧会话回答" }] },
     ];
     const prev = {
       fetch: window.fetch,
@@ -5931,6 +6126,122 @@ const SCENARIO_RW5 = `(async () => {
   } catch (e) { return { __rw: "rw5", __error: String((e && e.stack) || e) }; }
 })()`;
 
+const SCENARIO_RW6 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const { state } = await import(modUrl("state.js"));
+    const picker = await import(modUrl("rewind-picker.js"));
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    const menuState = () => {
+      const menu = $("ctx-menu");
+      const open = Boolean(menu && !menu.hidden);
+      const here = open ? menu.querySelector('[data-act="rewindHere"]') : null;
+      return {
+        open,
+        here: Boolean(here),
+        label: here ? here.textContent : "",
+        missing: here ? here.dataset.missingEntry === "1" : false,
+        ariaDisabled: here ? here.getAttribute("aria-disabled") || "" : "",
+        title: here ? here.title || "" : "",
+        acts: open ? [...menu.querySelectorAll("button[data-act]")].map((b) => b.dataset.act) : [],
+      };
+    };
+    const thinkBlocks = [...document.querySelectorAll("#messages .thinking-block")];
+    const toolCards = [...document.querySelectorAll("#messages .tool-card")];
+    const think4 = thinkBlocks.find((el) => el.dataset.rewindOwner === "a4") || null;
+    const thinkNoEntry = thinkBlocks.find((el) => el.dataset.rewindOwner === "") || null;
+    const tool3 = toolCards.find((el) => el.dataset.rewindOwner === "a3") || null;
+    const sysBars = [...document.querySelectorAll("#messages .sys-tag")];
+    const sysBar = sysBars.find((el) => el.textContent.includes("子代理完成")) || null;
+    const customBar = sysBars.find((el) => el.textContent.includes("注入上下文")) || null;
+    const hostEntryOf = (el) => state.items.find((it) => it && it.el === el.closest(".msg"))?.entryId ?? "";
+
+    // ① 右键思考块（a4；跨 message 过程组里宿主是 a3 的 msg）→ 菜单含回到此处 → 确认 entry=a4 / landing=at
+    const rThink = { found: Boolean(think4), dataset: think4 ? think4.dataset.rewindOwner : "", hostEntry: think4 ? hostEntryOf(think4) : "" };
+    if (think4) {
+      think4.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 140, clientY: 160 }));
+      await wait(50);
+      rThink.menu = menuState();
+      if (rThink.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
+      await wait(60);
+      rThink.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
+      rThink.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
+      rThink.modalOpen = $("rewind-picker").hidden === false;
+      document.querySelector("[data-rewind-cancel]")?.click();
+      picker.closeRewindPicker();
+      await wait(30);
+    }
+
+    // ② 触屏长按工具卡（a3，400ms）→ 菜单含回到此处；松开/点外关闭
+    const rTool = { found: Boolean(tool3), dataset: tool3 ? tool3.dataset.rewindOwner : "" };
+    if (tool3) {
+      tool3.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0, clientX: 150, clientY: 180 }));
+      await wait(430);
+      rTool.menu = menuState();
+      tool3.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", button: 0, clientX: 150, clientY: 180 }));
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 }));
+      await wait(40);
+      rTool.closed = Boolean($("ctx-menu") && $("ctx-menu").hidden === true);
+    }
+
+    // ③ 右键系统通知条（【pi:…】注入 user，entryId=sys）→ 菜单含回到此处 → 确认 landing=before
+    const rSys = { found: Boolean(sysBar) };
+    if (sysBar) {
+      sysBar.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 200 }));
+      await wait(50);
+      rSys.menu = menuState();
+      if (rSys.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
+      await wait(60);
+      rSys.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
+      rSys.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
+      document.querySelector("[data-rewind-cancel]")?.click();
+      picker.closeRewindPicker();
+      await wait(30);
+    }
+
+    // ④ 右键 custom_message 注入条（entryId=cm1）→ 菜单含回到此处 → 确认 landing=before
+    const rCustom = { found: Boolean(customBar) };
+    if (customBar) {
+      customBar.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 220 }));
+      await wait(50);
+      rCustom.menu = menuState();
+      if (rCustom.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
+      await wait(60);
+      rCustom.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
+      rCustom.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
+      document.querySelector("[data-rewind-cancel]")?.click();
+      picker.closeRewindPicker();
+      await wait(30);
+    }
+
+    // ⑤ 缺 entryId（旧会话/未落盘）思考块：入口诚实在（标 missing + title=confirmNoEntry），点击只 toast，不弹确认、不发 /tree
+    const rMissing = { found: Boolean(thinkNoEntry) };
+    const cmdBefore = calls.filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length;
+    if (thinkNoEntry) {
+      thinkNoEntry.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 130, clientY: 240 }));
+      await wait(50);
+      rMissing.menu = menuState();
+      if (rMissing.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
+      await wait(60);
+      rMissing.toast = $("toast").textContent;
+      rMissing.modalOpen = $("rewind-picker").hidden === false;
+      rMissing.newCommands = calls.filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length - cmdBefore;
+    }
+    return {
+      __rw: "rw6",
+      rThink,
+      rTool,
+      rSys,
+      rCustom,
+      rMissing,
+      thinkDatasets: thinkBlocks.map((el) => el.dataset.rewindOwner),
+      toolDatasets: toolCards.map((el) => el.dataset.rewindOwner),
+    };
+  } catch (e) { return { __rw: "rw6", __error: String((e && e.stack) || e) }; }
+})()`;
+
 const SCENARIO_RW_CLEANUP = `(async () => {
   try {
     ${MODULE_URL_HELPER}
@@ -6039,6 +6350,43 @@ function rwRenderChecks(obs) {
       r5?.cmdBody?.text === "/tree b1" && r5?.forkCalls === 0 && r5?.modalClosed === true,
     err(r5) || JSON.stringify({ before: r5?.beforeOff, after: afterRows, entries: [r5?.entriesBefore, r5?.entriesAfter], b2: r5?.confirmB2, b1: r5?.confirmB1, cmd: r5?.cmdBody }),
   );
+  const r6 = step("rw6");
+  add(
+    "RW6：右键思考块（跨 message 过程组：宿主 a3 / 块锚 a4）→ 菜单含「回退到此处」→ 确认 entry=a4 landing=at",
+    r6?.rThink?.found === true && r6?.rThink?.dataset === "a4" && r6?.rThink?.hostEntry === "a3" &&
+      r6?.rThink?.menu?.open === true && r6?.rThink?.menu?.here === true &&
+      String(r6?.rThink?.menu?.label).includes("回退到此处") && r6?.rThink?.menu?.missing === false &&
+      r6?.rThink?.confirmEntry === "a4" && r6?.rThink?.confirmLanding === "at" && r6?.rThink?.modalOpen === true,
+    err(r6) || JSON.stringify(r6?.rThink),
+  );
+  add(
+    "RW6：触屏长按工具卡（400ms，a3）→ 菜单含「回退到此处」；点外关闭",
+    r6?.rTool?.found === true && r6?.rTool?.dataset === "a3" &&
+      r6?.rTool?.menu?.open === true && r6?.rTool?.menu?.here === true &&
+      String(r6?.rTool?.menu?.label).includes("回退到此处") && r6?.rTool?.closed === true,
+    err(r6) || JSON.stringify(r6?.rTool),
+  );
+  add(
+    "RW6：系统通知（【pi:…】注入 user，sys）右键 → 菜单含「回退到此处」→ 确认 entry=sys landing=before",
+    r6?.rSys?.found === true && r6?.rSys?.menu?.open === true && r6?.rSys?.menu?.here === true &&
+      String(r6?.rSys?.menu?.label).includes("回退到此处") &&
+      r6?.rSys?.confirmEntry === "sys" && r6?.rSys?.confirmLanding === "before",
+    err(r6) || JSON.stringify(r6?.rSys),
+  );
+  add(
+    "RW6：custom_message 注入条（cm1）右键 → 菜单含「回退到此处」→ 确认 entry=cm1 landing=before",
+    r6?.rCustom?.found === true && r6?.rCustom?.menu?.open === true && r6?.rCustom?.menu?.here === true &&
+      String(r6?.rCustom?.menu?.label).includes("回退到此处") &&
+      r6?.rCustom?.confirmEntry === "cm1" && r6?.rCustom?.confirmLanding === "before",
+    err(r6) || JSON.stringify(r6?.rCustom),
+  );
+  add(
+    "RW6：缺 entryId（旧会话/流式未落盘）思考块入口诚实（missing+aria-disabled+confirmNoEntry），点击只 toast 不弹确认、零 /command",
+    r6?.rMissing?.found === true && r6?.rMissing?.menu?.here === true && r6?.rMissing?.menu?.missing === true &&
+      r6?.rMissing?.menu?.ariaDisabled === "true" && String(r6?.rMissing?.menu?.title).includes("entryId") &&
+      String(r6?.rMissing?.toast).includes("entryId") && r6?.rMissing?.modalOpen === false && r6?.rMissing?.newCommands === 0,
+    err(r6) || JSON.stringify(r6?.rMissing),
+  );
   return results;
 }
 
@@ -6060,6 +6408,7 @@ const RUNTIME_STEPS = [
   SCENARIO_F_CLICK_IMAGE,
   SCENARIO_F_ESCAPE,
   SCENARIO_F_DEGRADE,
+  SCENARIO_F_CHIP,
   // 场景 R13-ATT（dispatch-r13 W-ATT）：输入区/行内编辑附件卡片 + 查看器下载 + 403/无路径 + 提交/取消语义
   SCENARIO_R13_ATT,
   // L-CSS 几何门（复核 P2-3）：1000×800 下空壳 gap / 强度档 / 侧栏与刷新键同排
@@ -6126,7 +6475,12 @@ const RUNTIME_STEPS = [
   SCENARIO_RW3,
   SCENARIO_RW4,
   SCENARIO_RW5,
+  SCENARIO_RW6,
   SCENARIO_RW_CLEANUP,
+  // 场景 SIDEBAR / DROP（user-todo-20261221-r3 web-ui）：折叠侧栏气泡栏不漏 + 全页面拖拽附件
+  { viewport: { width: 1400, height: 900 } },
+  SCENARIO_SIDEBAR_COLLAPSE,
+  SCENARIO_DROP_ATTACH,
 ];
 
 /**
@@ -6302,9 +6656,18 @@ function scenarioChecks(obs) {
     err(fEscape) || JSON.stringify(fEscape ?? {}),
   );
   add(
-    "场景 F（A5）：UPLOAD_DIR 之外的路径 ⇒ 面板写「需要设备令牌」，且不产生未捕获错误",
-    fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.needsToken === true && fDegrade.errs === 0,
+    "场景 F（A5）：UPLOAD_DIR 之外的路径 ⇒ 面板写「该路径受保护」，且不产生未捕获错误",
+    fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.protectedPath === true && fDegrade.needsToken === false && fDegrade.errs === 0,
     err(fDegrade) || `card=${fDegrade?.cardCount} panel=${fDegrade?.panelVisible} 文案=${String(fDegrade?.text).slice(0, 40)} errs=${fDegrade?.errs}`,
+  );
+  const fChip = (obs.steps ?? []).find((st) => st && st.__fchip) ?? null;
+  add(
+    "场景 F（web-files-403）：AI 正文文件 chip 不直链导航，403 明说路径受保护，brief 路径真读到正文",
+    fChip?.chip === true && fChip?.stayed === true && fChip?.panelVisible === true &&
+      fChip?.protectedPath === true && fChip?.needsToken === false && fChip?.uploadRead === true && fChip?.briefRead === true &&
+      String(fChip?.briefPath ?? "").includes("/state/agent-handoff/briefs/") && fChip?.errs === 0 &&
+      String(fChip?.href ?? "").startsWith("/v1/files?path=") && !/token|csrf/i.test(decodeURIComponent(String(fChip?.href ?? ""))),
+    err(fChip) || JSON.stringify(fChip ?? {}),
   );
   // ---- 场景 CSS-GEOM（L-CSS 复核 P2-3：四条像素读数进仓内门）----
   const cssGeom = (obs.steps ?? []).find((step) => step && step.__css === "cssGeom") ?? null;
@@ -6626,6 +6989,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_NO_IMG_ROOT", id: "web-render/control/f/attach-no-img" },
   { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_EMPTY_PANEL_ROOT", id: "web-render/control/f/attach-empty-panel" },
   { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_CARDS_BELOW_ROOT", id: "web-render/control/f/attach-cards-below" },
+  { group: "web-render/control/f", cover: ["web-render/scenario-F"], const: "ATTACH_CHIP_DIRECT_ROOT", id: "web-render/control/f/attach-chip-direct" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "SESSION_ACTIONS_ROW_BUG_ROOT", id: "web-render/control/g/session-actions-row-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "OLDEST_OWN_ROW_BUG_ROOT", id: "web-render/control/g/oldest-own-row-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "JUMP_ROW_FIXED_BUG_ROOT", id: "web-render/control/g/jump-row-fixed-bug" },
@@ -6692,6 +7056,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_FORK_BUG_ROOT", id: "web-render/control/rw/fork-bug" },
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_STREAM_GUARD_ROOT", id: "web-render/control/rw/no-stream-guard" },
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_WARNING_ROOT", id: "web-render/control/rw/no-warning" },
+  { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_BLOCK_ANCHOR_ROOT", id: "web-render/control/rw/no-block-anchor" },
 ];
 /** 常量名 → root 单元 id（selftest 分支里给每个 control 对象挂 `unit` 用，避免两处手抄漂移）。 */
 const CONTROL_ROOT_ID = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.const, s.id]));
@@ -6743,7 +7108,9 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-WG", /^场景 WG/),
   scenarioUnit("web-render/scenario-N4", /^场景 N4/),
   scenarioUnit("web-render/scenario-N5", /^场景 N5/),
-  scenarioUnit("web-render/scenario-RW", /^RW[1-5]：/),
+  scenarioUnit("web-render/scenario-RW", /^RW[1-6]：/),
+  scenarioUnit("web-render/scenario-SIDEBAR", /^场景 SIDEBAR/),
+  scenarioUnit("web-render/scenario-DROP", /^场景 DROP/),
   scenarioUnit("web-render/scenario-P", /^场景 P（/),
 ];
 
@@ -6977,6 +7344,14 @@ const RW_NO_WARNING_ROOT = SELFTEST
     "      false",
   )
   : null;
+// 阴控（user-todo-20261221-r3 web-rewind-entry）：思考块不写所属 message entryId 锚点 ⇒ RW6 必红。
+const RW_NO_BLOCK_ANCHOR_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "messages.js",
+    '    block.refs.thinking.dataset.rewindOwner = item?.entryId ?? "";',
+    '    block.refs.thinking.dataset.rewindOwner = "";',
+  )
+  : null;
 const GROUPING_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "model-blocks.js",
@@ -7059,6 +7434,14 @@ const ATTACH_EMPTY_PANEL_ROOT = SELFTEST
   : null;
 const ATTACH_CARDS_BELOW_ROOT = SELFTEST
   ? doctoredWebRoot("attachments.js", "  item.el.insertBefore(host, item.refs.bubble);", "  item.el.append(host);")
+  : null;
+// 阴性控制（web-files-403）：把 file chip 拦截退回裸直链导航（原 bug：浏览器跳 403 JSON 错误页）⇒ 场景 F CHIP 判据必红。
+const ATTACH_CHIP_DIRECT_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "message-bind.js",
+    '        event.preventDefault();\n        openDraftAttachment(target);\n        return;',
+    '        return;',
+  )
   : null;
 
 // 阴性控制（web-layout-r1 §3 D1–D4）：每条棘轮/结构判据都要真判红。
@@ -7844,7 +8227,7 @@ if (ORCHESTRATE) {
   }
 
   // ---- 阴性控制 ⑨~⑫（web-attachments-r1）：场景 F 的每条判据都要真红 ----
-  const F_ONLY = [SCENARIO_F_SETUP, SCENARIO_F_CLICK_TEXT, SCENARIO_F_CLICK_IMAGE, SCENARIO_F_ESCAPE, SCENARIO_F_DEGRADE];
+  const F_ONLY = [SCENARIO_F_SETUP, SCENARIO_F_CLICK_TEXT, SCENARIO_F_CLICK_IMAGE, SCENARIO_F_ESCAPE, SCENARIO_F_DEGRADE, SCENARIO_F_CHIP];
   const fFirstIndex = RUNTIME_STEPS.indexOf(SCENARIO_F_SETUP);
   const fRed = (obs) => {
     const padded = { ...obs, steps: [...Array(fFirstIndex).fill(undefined), ...(obs.steps ?? [])] };
@@ -7855,6 +8238,7 @@ if (ORCHESTRATE) {
     { unit: CONTROL_ROOT_ID.ATTACH_NO_IMG_ROOT, root: ATTACH_NO_IMG_ROOT, label: "图片卡不放 <img>（改文字卡）", hit: "<img> 真加载" },
     { unit: CONTROL_ROOT_ID.ATTACH_EMPTY_PANEL_ROOT, root: ATTACH_EMPTY_PANEL_ROOT, label: "点卡片不写内容（面板空）", hit: "面板里是文件正文" },
     { unit: CONTROL_ROOT_ID.ATTACH_CARDS_BELOW_ROOT, root: ATTACH_CARDS_BELOW_ROOT, label: "卡片放到正文之下（insertBefore → append）", hit: "在正文气泡**之上**" },
+    { unit: CONTROL_ROOT_ID.ATTACH_CHIP_DIRECT_ROOT, root: ATTACH_CHIP_DIRECT_ROOT, label: "file chip 退回裸直链导航（原 403 bug）", hit: "web-files-403" },
   ];
   for (const c of fControls) {
     if (!wantControl(c.unit)) continue;
@@ -8395,11 +8779,12 @@ if (ORCHESTRATE) {
   }
 
   // ---- 阴性控制（rewind-any-point-r1 场景 RW）：确认改走 fork / 流式不拦 / 漏 warning ⇒ 必红 ----
-  const RW_STEPS_FOR_TEST = [SCENARIO_RW_SETUP, SCENARIO_RW1, SCENARIO_RW2, SCENARIO_RW3, SCENARIO_RW4, SCENARIO_RW5, SCENARIO_RW_CLEANUP];
+  const RW_STEPS_FOR_TEST = [SCENARIO_RW_SETUP, SCENARIO_RW1, SCENARIO_RW2, SCENARIO_RW3, SCENARIO_RW4, SCENARIO_RW5, SCENARIO_RW6, SCENARIO_RW_CLEANUP];
   const rwControls = [
     { unit: CONTROL_ROOT_ID.RW_FORK_BUG_ROOT, root: RW_FORK_BUG_ROOT, label: "确认后改走 fork（/tree 变 /fork）", hit: "RW1：点 assistant 点→确认" },
     { unit: CONTROL_ROOT_ID.RW_NO_STREAM_GUARD_ROOT, root: RW_NO_STREAM_GUARD_ROOT, label: "流式中不拦（去掉 streaming 拦截）", hit: "RW4：流式中点选被拦" },
     { unit: CONTROL_ROOT_ID.RW_NO_WARNING_ROOT, root: RW_NO_WARNING_ROOT, label: "漏 warning（悬空检测恒 false）", hit: "RW1：打开选择器" },
+    { unit: CONTROL_ROOT_ID.RW_NO_BLOCK_ANCHOR_ROOT, root: RW_NO_BLOCK_ANCHOR_ROOT, label: "思考块漏写所属 entryId 锚点", hit: "RW6：右键思考块" },
   ];
   for (const c of rwControls) {
     if (!wantControl(c.unit)) continue;
@@ -8474,6 +8859,8 @@ if (ORCHESTRATE) {
       reportResults(prependRenderChecks(obs));
       reportResults(n5RenderChecks(obs));
       reportResults(rwRenderChecks(obs));
+      reportResults(sidebarCollapseChecks(obs));
+      reportResults(dropAttachChecks(obs));
     }
   }
   // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）

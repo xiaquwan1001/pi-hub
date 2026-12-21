@@ -3847,7 +3847,14 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   );
   add("A4 超限 / 二进制 ⇒「无法预览」+ 下载链接（?download=1）", a.includes('t("attachment.binary")') && a.includes('t("attachment.tooLarge"') && a.includes("&download=1") && ZH["attachment.binary"] === "无法预览（二进制文件）。" && ZH["attachment.tooLarge"] === "无法预览（文件 {size}，超过 {limit} 上限）。");
   add("A4 文本预览上限 512KB（`PREVIEW_TEXT_MAX_BYTES = 512 * 1024`）", a.includes("PREVIEW_TEXT_MAX_BYTES = 512 * 1024"));
-  add("A5 403 降级文案：这类路径需要设备令牌，无法在网页预览（键表 attachment.needToken）", a.includes('t("attachment.needToken")') && ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。");
+  add(
+    "A5 401/403 降级文案：按服务端 error.code 区分需要设备令牌（attachment.needToken）与受保护路径（attachment.protectedPath）",
+    a.includes('"attachment.needToken"') &&
+      a.includes('"attachment.protectedPath"') &&
+      a.includes('code === "path_not_allowed"') &&
+      ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。" &&
+      ZH["attachment.protectedPath"] === "该路径受保护，网页端无法预览或下载。",
+  );
   add(
     "A6 零新依赖：attachments.js 只 import 同目录 state.js（无外部 URL/CDN/新字体）",
     /^import \{[^}]*\} from "\.\/state\.js";$/m.test(a) && !/https?:\/\//.test(a.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")),
@@ -3884,6 +3891,17 @@ if (process.argv.includes("--selftest")) {
       label: "缩略图规格改成不限高",
       needle: "缩略图规格",
       mutate: (src) => ({ ...src, css: src.css.replace("  max-height: 160px;\n  object-fit: cover;", "  object-fit: cover;") }),
+    },
+    {
+      label: "403 分类文案退回单一 needToken（去掉 protectedPath）",
+      needle: "A5 401/403 降级文案",
+      mutate: (src) => ({
+        ...src,
+        attach: src.attach.replace(
+          'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
+          'code === "path_not_allowed" ? "attachment.needToken" : "attachment.needToken"',
+        ),
+      }),
     },
   ];
   for (const control of wiringControls) {
@@ -4007,12 +4025,14 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
       ie.indexOf("if (!done) {") < ie.indexOf("restoreAndClear(item);"),
   );
   add(
-    "U2 403 / 无路径分支文案确定：需要设备令牌时明说不能预览或下载；老 📎 只有文件名也给确定文案",
-    a.includes('t("attachment.needToken")') &&
+    "U2 401/403 / 无路径分支文案确定：需要设备令牌/受保护路径/老 📎 只有文件名各给确定文案",
+    a.includes('"attachment.needToken"') &&
+      a.includes('"attachment.protectedPath"') &&
       a.includes('t("attachment.noPath")') &&
       ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。" &&
+      ZH["attachment.protectedPath"] === "该路径受保护，网页端无法预览或下载。" &&
       ZH["attachment.noPath"] === "这条附件只有文件名，没有可预览或下载的路径。" &&
-      /if \(status === 403\) \{[\s\S]{0,400}?attach-preview-path/.test(a),
+      /if \(status === 401 \|\| status === 403\) \{[\s\S]{0,700}?attach-preview-path/.test(a),
   );
   add(
     "U2 样式：编辑框附件行 flex:none；chip-open 可点主体（focus-visible 可见）",
@@ -4065,9 +4085,13 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "attach",
-      needle: "U2 403 / 无路径分支文案确定",
+      needle: "U2 401/403 / 无路径分支文案确定",
       label: "403 文案退回旧形状（不说也下载不了）",
-      mutate: (t) => t.replace('t("attachment.needToken")', 't("attachment.binary")'),
+      mutate: (t) =>
+        t.replace(
+          'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
+          'code === "path_not_allowed" ? "attachment.binary" : "attachment.binary"',
+        ),
     },
   ];
   for (const control of controls) {
@@ -7544,6 +7568,192 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST N6 坏样本必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 30) user-todo-20261221-r3 web-ui：折叠侧栏气泡栏 + 拖拽附件 + 文档多选 ----------
+const R3_UI_SRC = {
+  css,
+  html,
+  composer: read("web/composer.js"),
+  dropZone: read("web/drop-zone.js"),
+  intake: read("web/attach-intake.js"),
+  drawer: read("web/drawer.js"),
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+  zhFrag: read("web/i18n/attach-drop.zh-CN.js"),
+  enFrag: read("web/i18n/attach-drop.en.js"),
+};
+const r3Intake = await import(pathToFileURL(path.join(WEB, "attach-intake.js")).href);
+/** 去注释后的源码（判「无硬编码中文」只看字符串/代码，中文注释不算）。 */
+const r3StripComments = (text) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+const R3_ATTACH_KEYS = ["composer.dropHint", "composer.dropSub", "composer.dropDirIgnored", "composer.batchMoreFailed"];
+const r3KeySet = (text) => [...text.matchAll(/"(composer\.[A-Za-z]+)":/g)].map((m) => m[1]);
+const r3Placeholders = (text) => new Set([...text.matchAll(/\{([A-Za-z]+)\}/g)].map((m) => m[1]));
+
+function r3UiChecks(src, intake) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  // ① 折叠侧栏气泡栏泄露（根因：@media(min-width:900px) 的折叠隐藏清单漏了 .group-tabs）
+  {
+    const collapseAt = src.css.search(/body\.sidebar-collapsed \.group-tabs[^{]*\{[^}]*display:\s*none/);
+    const mediaAt = src.css.indexOf("@media (min-width: 900px) {");
+    const liveSlotAt = src.css.indexOf("body.sidebar-collapsed .live-slot");
+    const baseHidden = /(^|\n)\.group-tabs\s*\{[^}]*display:\s*none/.test(src.css);
+    add(
+      "R3 折叠态气泡栏：桌面 media 内 body.sidebar-collapsed .group-tabs（含会话多选条）display:none；基态仍显示",
+      collapseAt > 0 && mediaAt >= 0 && liveSlotAt >= 0 && collapseAt > mediaAt && collapseAt > liveSlotAt &&
+        /body\.sidebar-collapsed \.group-tabs,\s*\n\s*body\.sidebar-collapsed \.session-selection-bar \{[^}]*display:\s*none/.test(src.css) &&
+        !baseHidden && /\.group-tabs\s*\{[^}]*display:\s*flex/.test(src.css) && /\.group-tabs\[hidden\]\s*\{[^}]*display:\s*none/.test(src.css),
+      `collapseAt=${collapseAt} mediaAt=${mediaAt} baseHidden=${baseHidden}`,
+    );
+  }
+  // ② 文档多选 + 批量（顺序 / 不吞其余 / 统一汇总提示 / 目录拒绝 / 空拖拽安全）
+  {
+    const docInputOk = /<input id="doc-input" type="file" multiple hidden \/>/.test(src.html);
+    const imageInputOk = /<input id="image-input" type="file" accept="image\/\*" multiple hidden \/>/.test(src.html);
+    const composerOk = /import \{ bindAttachInputs \} from "\.\/drop-zone\.js"/.test(src.composer) &&
+      /bindAttachInputs\(\{ addImages, addDoc \}\)/.test(src.composer) &&
+      /if \(reject\) return \{ ok: false, name: file\.name, reason: reject \};/.test(src.composer) &&
+      /return \{ ok: true, name: payload\.name \?\? file\.name \};/.test(src.composer) &&
+      /reason: "composer\.uploadFailed", message: tError\(err\)/.test(src.composer) &&
+      !/for \(const file of event\.target\.files\) await addDoc\(file\)/.test(src.composer);
+    const batchOk = /export async function addDocsBatch\(files, addDoc\)/.test(src.dropZone) &&
+      /for \(const file of normalizeFileList\(files\)\)/.test(src.dropZone) &&
+      /outcomes\.push\(await addDoc\(file\)\)/.test(src.dropZone) &&
+      /summarizeAttachmentBatch\(outcomes\)/.test(src.dropZone) &&
+      /const message = attachmentFailureMessage\(summary, t\);/.test(src.dropZone) &&
+      /if \(message\) toast\(message\);/.test(src.dropZone) &&
+      /normalizeFileList\(event\.target\.files\)/.test(src.dropZone) &&
+      /event\.target\.value = "";\s*\n\s*await addDocsBatch\(files, addDoc\);/.test(src.dropZone);
+    add(
+      "R3 文档多选：#doc-input 加 multiple（图片仍 multiple）；批量按选择顺序逐件 await addDoc + 失败不吞其余 + 汇总一条 toast",
+      docInputOk && imageInputOk && composerOk && batchOk,
+      `doc=${docInputOk} image=${imageInputOk} composer=${composerOk} batch=${batchOk}`,
+    );
+  }
+  // ③ 拖拽接线（全页面 dragover 高亮 + 取消默认 + dragleave 收起 + 目录拒绝/空拖拽安全 + 走 addImages/addDoc）
+  {
+    const zoneOk = /addEventListener\("dragenter"/.test(src.dropZone) &&
+      /addEventListener\("dragover"/.test(src.dropZone) &&
+      /addEventListener\("dragleave"/.test(src.dropZone) &&
+      /addEventListener\("drop"/.test(src.dropZone) &&
+      /webkitGetAsEntry\(\)/.test(src.dropZone) &&
+      /planDroppedEntries\(droppedEntriesOf\(dataTransfer\)\)/.test(src.dropZone) &&
+      /await addImages\(plan\.images\)/.test(src.dropZone) &&
+      /await addDocsBatch\(plan\.docs, addDoc\)/.test(src.dropZone) &&
+      /if \(dropDepth <= 0\) hideDropOverlay\(\);/.test(src.dropZone) &&
+      /toast\(t\("composer\.dropDirIgnored", \{ count: plan\.dirCount \}\)\)/.test(src.dropZone);
+    const preventOk = (src.dropZone.match(/event\.preventDefault\(\)/g) ?? []).length >= 2 &&
+      /event\.preventDefault\(\);\s*\n\s*try \{\s*\n\s*event\.dataTransfer\.dropEffect = "copy";/.test(src.dropZone);
+    const overlayHtmlOk = src.html.indexOf('id="drop-overlay"') > src.html.indexOf('id="scrim"') &&
+      /<div id="drop-overlay"[^>]*class="drop-overlay"[^>]*hidden/.test(src.html) &&
+      /data-i18n="composer\.dropHint"/.test(src.html) && /data-i18n="composer\.dropSub"/.test(src.html);
+    const overlayZ = Number((/\.drop-overlay\s*\{[^}]*z-index:\s*(\d+)/.exec(src.css) ?? [])[1]);
+    const overlayCssOk = /\.drop-overlay\s*\{[^}]*position:\s*fixed/.test(src.css) &&
+      /\.drop-overlay\s*\{[^}]*pointer-events:\s*none/.test(src.css) &&
+      overlayZ > 40 && overlayZ < 60;
+    add(
+      "R3 拖拽接线：全页面 dragover 高亮 #drop-overlay + preventDefault 防打开；dragleave 收起；目录提示/图片文档分路",
+      zoneOk && preventOk && overlayHtmlOk && overlayCssOk,
+      `zone=${zoneOk} prevent=${preventOk} html=${overlayHtmlOk} css=${overlayCssOk} z=${overlayZ}`,
+    );
+  }
+  // ④ 纯函数：isImageFile / normalizeFileList / planDroppedEntries / planAttachmentBatch / summarize / failureMessage
+  {
+    const f = (name, type, size = 10) => ({ name, type, size });
+    const imageOk = intake.isImageFile(f("p.jpg", "image/jpeg")) && intake.isImageFile(f("a.PNG", "")) &&
+      !intake.isImageFile(f("a.txt", "text/plain")) && !intake.isImageFile(f("noext", ""));
+    const normOk = intake.normalizeFileList(null).length === 0 && intake.normalizeFileList("x").length === 0 &&
+      intake.normalizeFileList([f("b.txt"), null, f("a.txt")]).map((x) => x.name).join(",") === "b.txt,a.txt";
+    add("R3 纯函数：isImageFile 认 MIME/扩展名；normalizeFileList 空安全且保序", imageOk && normOk, `image=${imageOk} norm=${normOk}`);
+    const plan = intake.planDroppedEntries([
+      { kind: "file", file: f("z.png", "image/png") },
+      { kind: "directory" },
+      { kind: "file", file: f("m.txt", "text/plain") },
+      { kind: "unknown" },
+      { kind: "file", file: f("n.jpg", "") },
+      { kind: "file", file: f("a.pdf", "application/pdf") },
+    ]);
+    const planOk = plan.images.map((x) => x.name).join(",") === "z.png,n.jpg" &&
+      plan.docs.map((x) => x.name).join(",") === "m.txt,a.pdf" && plan.dirCount === 1 && plan.ignoredCount === 1 &&
+      intake.planDroppedEntries(null).images.length === 0 && intake.planDroppedEntries([]).dirCount === 0;
+    add("R3 纯函数：planDroppedEntries 图片/文档分桶保序 + 目录/忽略计数 + 空拖拽安全", planOk, JSON.stringify({ images: plan.images.length, docs: plan.docs.length, dir: plan.dirCount, ign: plan.ignoredCount }));
+    const quotaPlan = intake.planAttachmentBatch(
+      [f("i1.png", "image/png"), f("i2.png", "image/png"), f("d1.txt", "text/plain")],
+      { imageCount: 3, totalCount: 4 },
+    );
+    const bigPlan = intake.planAttachmentBatch([f("big.bin", "application/octet-stream", 32 * 1024 * 1024 + 1)], { imageCount: 0, totalCount: 0 });
+    const quotaOk = quotaPlan.map((p) => p.name).join(",") === "i1.png,i2.png,d1.txt" &&
+      quotaPlan[0].reject === null && quotaPlan[1].reject === "attach.reject.imageLimit" &&
+      quotaPlan[2].reject === "attach.reject.totalLimit" && bigPlan[0].reject === "attach.reject.fileTooLarge";
+    add("R3 纯函数：planAttachmentBatch 按选择顺序给配额预演（第 5 张图拒 / 满 5 件拒后续 / >32MB 拒）", quotaOk, JSON.stringify(quotaPlan.map((p) => p.reject)));
+    const summary = intake.summarizeAttachmentBatch([
+      { ok: true, name: "a.txt" },
+      { ok: false, name: "b.txt", reason: "attach.reject.totalLimit" },
+      { ok: false, name: "c.txt", reason: "composer.uploadFailed", message: "boom" },
+    ]);
+    const tr = (key, params) => `${key}${params?.count ? `+${params.count}` : ""}${params?.name ? `:${params.name}` : ""}${params?.message ? `:${params.message}` : ""}`;
+    const message = intake.attachmentFailureMessage(summary, tr);
+    const summaryOk = summary.total === 3 && summary.added === 1 && summary.failed === 2 && summary.first?.name === "b.txt" && summary.more === 1 &&
+      message === "attach.reject.totalLimit:b.txt · composer.batchMoreFailed+1" &&
+      intake.summarizeAttachmentBatch([]).failed === 0 && intake.attachmentFailureMessage(intake.summarizeAttachmentBatch([{ ok: true }]), tr) === "";
+    add("R3 纯函数：summarizeAttachmentBatch + attachmentFailureMessage（部分失败计数/首错逐字/更多失败后缀/全成功空串）", summaryOk, message);
+  }
+  // ⑤ i18n 双表对称 + CJK 0 + 纯模块边界
+  {
+    const zhKeys = r3KeySet(src.zhFrag);
+    const enKeys = r3KeySet(src.enFrag);
+    const zhPh = [...r3Placeholders(src.zhFrag)].sort().join(",");
+    const enPh = [...r3Placeholders(src.enFrag)].sort().join(",");
+    const i18nOk = JSON.stringify(zhKeys) === JSON.stringify(R3_ATTACH_KEYS) && JSON.stringify(enKeys) === JSON.stringify(R3_ATTACH_KEYS) &&
+      zhPh === enPh && zhPh === "count" &&
+      src.zh.includes('import "./i18n/attach-drop.zh-CN.js"') && src.zh.includes("...ATTACH_DROP_ZH_CN") &&
+      src.en.includes('import "./i18n/attach-drop.en.js"') && src.en.includes("...ATTACH_DROP_EN") &&
+      src.zhFrag.includes('"composer.dropHint": "松开添加附件"') && src.enFrag.includes('"composer.dropHint": "Drop to add attachments"') &&
+      src.zhFrag.includes('"composer.dropDirIgnored": "已忽略 {count} 个文件夹：只能拖入文件"') &&
+      src.enFrag.includes('"composer.dropDirIgnored": "Ignored {count} folder(s): only files can be dropped"');
+    const pureOk = !/\b(document|window|localStorage|navigator|fetch)\b/.test(r3StripComments(src.intake)) &&
+      !/from ["']\.\.\//.test(src.intake) &&
+      /import \{ attachmentQuota \} from "\.\/model-attachments\.js"/.test(src.intake) &&
+      !/[\u4e00-\u9fff]/.test(r3StripComments(src.intake)) &&
+      !/[\u4e00-\u9fff]/.test(r3StripComments(src.dropZone));
+    add("R3 i18n 双表对称（4 新键 + {count} 占位符）+ 并入两表；attach-intake 纯模块边界；新源码 CJK 0", i18nOk && pureOk, `zh=${zhKeys.length} en=${enKeys.length} pure=${pureOk}`);
+  }
+  return results;
+}
+for (const result of r3UiChecks(R3_UI_SRC, r3Intake)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const r3BadQuota = { ...r3Intake, planAttachmentBatch: (files, counts) => r3Intake.planAttachmentBatch(files, counts).map((x) => ({ ...x, reject: null })) };
+  const r3BadOrder = { ...r3Intake, planDroppedEntries: (entries) => { const p = r3Intake.planDroppedEntries(entries); return { ...p, docs: [...p.docs].reverse() }; } };
+  const r3BadSummary = { ...r3Intake, summarizeAttachmentBatch: (outcomes) => ({ total: (outcomes ?? []).length, added: (outcomes ?? []).length, failed: 0, first: null, more: 0 }) };
+  const r3BadMore = { ...r3Intake, attachmentFailureMessage: (summary, tr) => { const f = summary?.first; return f ? tr(f.reason, { name: f.name, message: f.message }) : ""; } };
+  const r3Controls = [
+    { label: "折叠态不藏 .group-tabs", needle: "R3 折叠态气泡栏", intake: r3Intake, mut: (s) => ({ ...s, css: s.css.replace("body.sidebar-collapsed .group-tabs,\n  body.sidebar-collapsed .session-selection-bar {", "body.sidebar-collapsed .session-selection-bar {") }) },
+    { label: "#doc-input 去掉 multiple", needle: "R3 文档多选", intake: r3Intake, mut: (s) => ({ ...s, html: s.html.replace('<input id="doc-input" type="file" multiple hidden />', '<input id="doc-input" type="file" hidden />') }) },
+    { label: "dragover 不 preventDefault", needle: "R3 拖拽接线", intake: r3Intake, mut: (s) => ({ ...s, dropZone: s.dropZone.replace('event.preventDefault();\n    try {\n      event.dataTransfer.dropEffect = "copy";', 'try {\n      event.dataTransfer.dropEffect = "copy";') }) },
+    { label: "拖拽层不写 hidden 收起（dragleave 不藏）", needle: "R3 拖拽接线", intake: r3Intake, mut: (s) => ({ ...s, dropZone: s.dropZone.replace("if (dropDepth <= 0) hideDropOverlay();", "if (dropDepth <= 0) showDropOverlay();") }) },
+    { label: "planDroppedEntries 文档倒序", needle: "R3 纯函数：planDroppedEntries", intake: r3BadOrder, impl: true, mut: (s) => s },
+    { label: "planAttachmentBatch 不报配额拒绝", needle: "R3 纯函数：planAttachmentBatch", intake: r3BadQuota, impl: true, mut: (s) => s },
+    { label: "summarizeAttachmentBatch 吞掉失败", needle: "R3 纯函数：summarizeAttachmentBatch", intake: r3BadSummary, impl: true, mut: (s) => s },
+    { label: "attachmentFailureMessage 丢「另有 N 个」后缀", needle: "R3 纯函数：summarizeAttachmentBatch", intake: r3BadMore, impl: true, mut: (s) => s },
+    { label: "zh 片段少键（dropDirIgnored）", needle: "R3 i18n 双表对称", intake: r3Intake, mut: (s) => ({ ...s, zhFrag: s.zhFrag.replace(/\s*"composer\.dropDirIgnored": "[^"]*",/, "") }) },
+    { label: "drop-zone 硬编码中文", needle: "R3 i18n 双表对称", intake: r3Intake, mut: (s) => ({ ...s, dropZone: s.dropZone.replace('toast(t("composer.dropDirIgnored", { count: plan.dirCount }))', 'toast("已忽略文件夹")') }) },
+    { label: "composer 不再调 bindAttachInputs", needle: "R3 文档多选", intake: r3Intake, mut: (s) => ({ ...s, composer: s.composer.replace("bindAttachInputs({ addImages, addDoc });", "") }) },
+  ];
+  for (const control of r3Controls) {
+    const mutated = control.mut(R3_UI_SRC);
+    const applied = control.impl === true || Object.keys(mutated).some((key) => mutated[key] !== R3_UI_SRC[key]);
+    const target = r3UiChecks(mutated, control.intake).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST R3 坏样本必红：${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

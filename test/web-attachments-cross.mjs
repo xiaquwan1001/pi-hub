@@ -79,10 +79,14 @@ const FIX_PNG = path.join(uploadDir, "att-cross-thumb.png");
 const FIX_TXT = path.join(uploadDir, "att-cross-note.txt");
 const FIX_BIN = path.join(uploadDir, "att-deadbeef.bin");
 const FIX_OUTSIDE = path.join(outsideDir, "att-cross-outside.txt");
+const FIX_NEED_TOKEN = path.join(outsideDir, "att-cross-needs-token.txt");
+const FIX_LEGACY_403 = path.join(outsideDir, "att-cross-legacy-403.txt");
 fs.writeFileSync(FIX_PNG, ONE_PIXEL_PNG);
 fs.writeFileSync(FIX_TXT, "第一行\nhello-attachment\n最后一行\n");
 fs.writeFileSync(FIX_BIN, ONE_PIXEL_PNG);
 fs.writeFileSync(FIX_OUTSIDE, "outside-hello\n");
+fs.writeFileSync(FIX_NEED_TOKEN, "needs-token\n");
+fs.writeFileSync(FIX_LEGACY_403, "legacy-403\n");
 const PNG_DATA_URL = `data:image/png;base64,${ONE_PIXEL_PNG.toString("base64")}`;
 const FILES_PREFIX = "/v1/files?path=";
 const fileHref = (p) => `${FILES_PREFIX}${encodeURIComponent(String(p ?? ""))}`;
@@ -130,8 +134,18 @@ const fixtureServer = http.createServer((req, res) => {
   if (url.pathname === "/v1/files") {
     const file = url.searchParams.get("path") ?? "";
     if (!file.startsWith(uploadDir + path.sep)) {
+      // 403 分类夹具：outside=path_not_allowed（受保护）、needs-token=session_files_require_token、
+      // legacy=403 空 body（老 mock 兼容回退 needToken）。
+      if (file === FIX_LEGACY_403) {
+        res.writeHead(403, { "content-type": "application/json" });
+        if (req.method === "HEAD") res.end();
+        else res.end("");
+        return;
+      }
+      const code = file === FIX_NEED_TOKEN ? "session_files_require_token" : "path_not_allowed";
       res.writeHead(403, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { code: "path_not_allowed" } }));
+      if (req.method === "HEAD") res.end();
+      else res.end(JSON.stringify({ error: { code } }));
       return;
     }
     let body;
@@ -406,6 +420,8 @@ async function runScenario(webRoot) {
   const mb = await import(modUrl("model-blocks.js"));
   const inlineEdit = await import(modUrl("inline-edit.js"));
   const protoPath = await import(modUrl("protocol-path.js"));
+  const markdown = await import(modUrl("markdown.js"));
+  const i18n = await import(modUrl("i18n.js"));
   // app.js 在 shim 下 boot 走「未登录」分支（web-session ok:false ⇒ showLogin），linkModules() 已把
   // 上行回调全部装配好（messages.link 等），handleEvent 可以直接用生产实现。
   const app = await import(modUrl("app.js"));
@@ -694,6 +710,125 @@ async function runScenario(webRoot) {
     JSON.stringify(promptBody),
   );
 
+  // ---------- K：AI 正文文件 chip 与附件卡片统一已鉴权链路（user-todo-20261221-r3 web-files-403） ----------
+  const chipHtml = markdown.renderMarkdown(`汇报见 ${FIX_OUTSIDE}`);
+  check(
+    "K1 markdown file-chip 带 data-file-path/data-file-name 且 href 仍是 /v1/files?path=…&download=1",
+    chipHtml.includes('class="file-chip"') &&
+      chipHtml.includes(`data-file-path="${FIX_OUTSIDE}"`) &&
+      chipHtml.includes('data-file-name="att-cross-outside.txt"') &&
+      chipHtml.includes(`href="${fileHref(FIX_OUTSIDE)}&amp;download=1"`) &&
+      !chipHtml.includes("target=\"_blank\""),
+    chipHtml,
+  );
+  const fileChipEl = (p) => {
+    const name = p.split("/").pop();
+    const el = document.createElement("a");
+    el.className = "file-chip";
+    el.dataset.filePath = p;
+    el.dataset.fileName = name;
+    el.setAttribute("href", `${fileHref(p)}&download=1`);
+    el.setAttribute("download", name);
+    el.textContent = name;
+    el.closest = (sel) => (sel === ".file-chip" ? el : null);
+    return el;
+  };
+  /** 模拟左键：把 chip 作为事件目标送进 `#messages` 既有 click 委托（不新加监听）。 */
+  const clickFileChip = async (p) => {
+    const chip = fileChipEl(p);
+    let prevented = false;
+    const listeners = node("messages").listeners.click ?? [];
+    await Promise.all(
+      listeners.map((fn) => fn({ target: chip, preventDefault() { prevented = true; }, stopPropagation() {} })),
+    );
+    return { chip, prevented, listenerCount: listeners.length };
+  };
+  const waitFor = async (fn, tries = 120, ms = 20) => {
+    for (let i = 0; i < tries; i += 1) {
+      if (fn()) return true;
+      await new Promise((r) => setTimeout(r, ms));
+    }
+    return Boolean(fn());
+  };
+  panel.hidden = true;
+  panelBody.textContent = "";
+  requests = [];
+  const outsideClick = await clickFileChip(FIX_OUTSIDE);
+  const needTokenText = i18n.t("attachment.needToken");
+  const protectedPathText = i18n.t("attachment.protectedPath");
+  const outsideRed = await waitFor(() => panelTextOf().includes(protectedPathText));
+  const outsideRequests = requests.filter((r) => r.url.startsWith("/v1/files"));
+  check(
+    "K2 file-chip 点 UPLOAD_DIR 外路径：拦截默认导航（不把浏览器甩到 403 页）",
+    outsideClick.listenerCount > 0 && outsideClick.prevented === true,
+    JSON.stringify({ prevented: outsideClick.prevented, listeners: outsideClick.listenerCount }),
+  );
+  check(
+    "K3 file-chip 403（path_not_allowed）：已鉴权 HEAD 后读 error.code，面板提示受保护路径，URL 不拼令牌",
+    outsideRed === true &&
+      panel.hidden === false &&
+      panelTextOf().includes(protectedPathText) &&
+      !panelTextOf().includes(needTokenText) &&
+      !panelTextOf().includes("HTTP 403") &&
+      outsideRequests.some((r) => r.method === "HEAD" && r.url.startsWith(`${fileHref(FIX_OUTSIDE)}`)) &&
+      outsideRequests.some((r) => r.method === "GET" && r.url.startsWith(`${fileHref(FIX_OUTSIDE)}`)) &&
+      outsideRequests.every((r) => !/token|csrf|authorization|secret/i.test(decodeURIComponent(r.url))),
+    JSON.stringify({ red: outsideRed, panelHidden: panel.hidden, requests: outsideRequests, text: panelTextOf() }),
+  );
+  document.getElementById("attach-preview-close").click();
+  panel.hidden = true;
+  panelBody.textContent = "";
+  requests = [];
+  const needTokenClick = await clickFileChip(FIX_NEED_TOKEN);
+  const needTokenRed = await waitFor(() => panelTextOf().includes(needTokenText));
+  check(
+    "K3b file-chip 403（session_files_require_token）：面板仍提示「需要设备令牌」",
+    needTokenClick.prevented === true && needTokenRed === true && panelTextOf().includes(needTokenText) && !panelTextOf().includes(protectedPathText),
+    JSON.stringify({ red: needTokenRed, text: panelTextOf() }),
+  );
+  document.getElementById("attach-preview-close").click();
+  panel.hidden = true;
+  panelBody.textContent = "";
+  requests = [];
+  const legacyClick = await clickFileChip(FIX_LEGACY_403);
+  const legacyRed = await waitFor(() => panelTextOf().includes(needTokenText));
+  check(
+    "K3c HEAD 403 无 body（老 mock/遗留服务端）：回退「需要设备令牌」保持兼容",
+    legacyClick.prevented === true && legacyRed === true && panelTextOf().includes(needTokenText),
+    JSON.stringify({ red: legacyRed, text: panelTextOf() }),
+  );
+  document.getElementById("attach-preview-close").click();
+  panel.hidden = true;
+  panelBody.textContent = "";
+  requests = [];
+  const uploadClick = await clickFileChip(FIX_TXT);
+  const uploadRed = await waitFor(() => panelTextOf().includes("hello-attachment"));
+  check(
+    "K4 file-chip 点 UPLOAD_DIR 内路径：同一链路 HEAD+GET 真读到正文（不再走直链两套口径）",
+    uploadClick.prevented === true &&
+      uploadRed === true &&
+      panel.hidden === false &&
+      panelTextOf().includes("hello-attachment") &&
+      requests.some((r) => r.method === "GET" && r.url === fileHref(FIX_TXT)),
+    JSON.stringify({ prevented: uploadClick.prevented, red: uploadRed, text: panelTextOf() }),
+  );
+  document.getElementById("attach-preview-close").click();
+  panel.hidden = true;
+  panelBody.textContent = "";
+  const imageViewer = document.getElementById("image-viewer");
+  imageViewer.hidden = true;
+  const imageClick = await clickFileChip(FIX_PNG);
+  check(
+    "K5 file-chip 图片仍走与附件卡一致的全屏查看器（download 同源链接不拼令牌）",
+    imageClick.prevented === true &&
+      imageViewer.hidden === false &&
+      document.getElementById("image-viewer-img").src === fileHref(FIX_PNG) &&
+      document.getElementById("image-viewer-download").href === `${fileHref(FIX_PNG)}&download=1`,
+    JSON.stringify({ viewerHidden: imageViewer.hidden, src: document.getElementById("image-viewer-img").src }),
+  );
+  document.getElementById("image-viewer-close").click();
+  imageViewer.hidden = true;
+
   return current;
 }
 
@@ -754,7 +889,7 @@ async function selftest() {
         patch(
           web,
           "model-blocks.js",
-          '        text: m.text ?? "",',
+          '        text: m.text ?? (custom ? customMessageText(m) : ""),',
           '        text: (m.text ?? "") + (Array.isArray(m.attachments) ? m.attachments.filter((a) => a?.path).map((a) => "\\n[附件] " + a.path).join("") : ""),',
         ),
     },
@@ -775,6 +910,42 @@ async function selftest() {
       mutate: (web) =>
         patch(web, "app.js", "        if (evAttachments.length) { item.attachments = evAttachments; messages.patchItem(item); }\n", ""),
     },
+    {
+      name: "file-chip-direct-navigation",
+      note: "把 file chip 退回旧直链导航（不拦截/不走进已鉴权预览）⇒ K2~K5 file-chip 断言必红",
+      expect: "file-chip",
+      mutate: (web) =>
+        patch(
+          web,
+          "message-bind.js",
+          '    const chip = event.target?.closest?.(".file-chip");\n    if (chip) {',
+          '    const chip = null;\n    if (false) {',
+        ),
+    },
+    {
+      name: "403-code-classification",
+      note: "把 403 path_not_allowed 退回 needToken（不区分 error.code）⇒ K3 必红",
+      expect: "K3 file-chip 403（path_not_allowed）",
+      mutate: (web) =>
+        patch(
+          web,
+          "attachments.js",
+          'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
+          'code === "path_not_allowed" ? "attachment.needToken" : "attachment.needToken"',
+        ),
+    },
+    {
+      name: "403-empty-body-fallback",
+      note: "去掉无 code/空 body 回退 needToken（全用 protectedPath）⇒ K3b/K3c 必红",
+      expect: "K3c",
+      mutate: (web) =>
+        patch(
+          web,
+          "attachments.js",
+          'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
+          'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.protectedPath"',
+        ),
+    },
   ];
   for (const c of cases) {
     const web = copyWeb();
@@ -782,7 +953,7 @@ async function selftest() {
     current = [];
     const results = await runScenario(web);
     const red = failuresOf(results);
-    const ok = red.length > 0;
+    const ok = c.expect ? red.some((r) => r.name.includes(c.expect)) : red.length > 0;
     if (!ok) failures += 1;
     console.log(`${ok ? "PASS" : "FAIL"} [阴对${c.name}] ${c.note}（${red.length} 条红：${red.map((r) => r.name).join(" / ") || "一条都没红"}）`);
   }

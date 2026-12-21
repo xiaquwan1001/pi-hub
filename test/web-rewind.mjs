@@ -230,6 +230,8 @@ async function makeHarness(webRoot) {
   const rewind = await import(url("rewind-pending.js"));
   const inlineEdit = await import(url("inline-edit.js"));
   const rewindAny = await import(url("rewind-points.js"));
+  const rewindEntry = await import(url("rewind-entry.js"));
+  const modelBlocks = await import(url("model-blocks.js"));
 
   net.link({
     applyStats: noop,
@@ -271,7 +273,7 @@ async function makeHarness(webRoot) {
   composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
   dialogs.bindDialogs();
 
-  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, node };
+  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, rewindEntry, modelBlocks, webRoot, node };
 }
 
 /** 给 user 项造最小 DOM 壳（bubble + tools），供行内编辑原地替换。 */
@@ -945,6 +947,128 @@ function rewindAnyChecks(rp) {
   );
 }
 
+// ---------- 思考块/工具卡/系统通知「回到此处」入口（user-todo-20261221-r3 web-rewind-entry） ----------
+
+function rewindEntryChecks(h) {
+  const E = h.rewindEntry;
+  const RP = h.rewindAny;
+  const sysItem = { role: "user", entryId: "sys", text: "【pi:subagent:done】子代理完成" };
+  const userItem = { role: "user", entryId: "u1", text: "第一问" };
+  const customItem = { role: "user", entryId: "cm1", messageType: "custom_message", text: "注入的上下文" };
+  const asstItem = { role: "assistant", entryId: "a2", text: "回答" };
+  const abortItem = { role: "assistant", entryId: "a3", stopReason: "aborted", text: "（被中断）" };
+  const toolResItem = { role: "toolResult", entryId: "tr1" };
+  const tSys = E.rewindTargetOfItem(sysItem);
+  const tUser = E.rewindTargetOfItem(userItem);
+  const tCustom = E.rewindTargetOfItem(customItem);
+  const tAsst = E.rewindTargetOfItem(asstItem);
+  const tAbort = E.rewindTargetOfItem(abortItem);
+  const tToolRes = E.rewindTargetOfItem(toolResItem);
+  check(
+    "RE-pure：landing 1:1 pi 原生（user/系统通知/custom_message ⇒ before；assistant/中断/toolResult ⇒ at）",
+    tSys?.kind === "system" && tSys?.landing === "before" &&
+      tUser?.kind === "user" && tUser?.landing === "before" &&
+      tCustom?.kind === "customMessage" && tCustom?.landing === "before" &&
+      tAsst?.kind === "assistant" && tAsst?.landing === "at" &&
+      tAbort?.kind === "interrupted" && tAbort?.landing === "at" &&
+      tToolRes?.kind === "toolResult" && tToolRes?.landing === "at",
+    JSON.stringify({ tSys, tUser, tCustom, tAsst, tAbort, tToolRes }),
+  );
+  check(
+    "RE-pure：rewindLandingOfKind 与 rewindPoints 分类逐点一致（混合树 7 点）",
+    (() => {
+      const pts = RP.rewindPoints([
+        { id: "u1", parentId: null, type: "message", message: { role: "user", content: [{ type: "text", text: "q" }] } },
+        { id: "sys", parentId: "u1", type: "message", message: { role: "user", content: "【pi:subagent:done】ok" } },
+        { id: "a2", parentId: "sys", type: "message", message: { role: "assistant", stopReason: "aborted", content: [{ type: "text", text: "x" }] } },
+        { id: "u3", parentId: "a2", type: "message", message: { role: "user", content: [{ type: "text", text: "q2" }] } },
+        { id: "a3", parentId: "u3", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }] } },
+        { id: "tr1", parentId: "a3", type: "message", message: { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: "ok" }] } },
+        { id: "a4", parentId: "tr1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "完成" }] } },
+        { id: "cm1", parentId: "u1", type: "custom_message", content: "注入的上下文" },
+      ], "a4", { includeOffPath: true }).points;
+      return pts.length === 8 && pts.every((p) => RP.rewindLandingOfKind(p.kind) === p.landing);
+    })(),
+  );
+  check(
+    "RE-pure：缺 entryId 不伪造（target.entryId=null；rewindHerePlan ⇒ disabled + rewind.confirmNoEntry）",
+    E.rewindTargetOfItem({ ...asstItem, entryId: "" })?.entryId === null &&
+      E.rewindTargetOfBlock("thinking", "")?.entryId === null &&
+      E.rewindHerePlan({ target: E.rewindTargetOfBlock("thinking", "") }).action === "disabled" &&
+      E.rewindHerePlan({ target: E.rewindTargetOfBlock("thinking", "") }).messageKey === "rewind.confirmNoEntry",
+  );
+  const tThink = E.rewindTargetOfBlock("thinking", "a2");
+  const tTool = E.rewindTargetOfBlock("toolCall", "a2");
+  check(
+    "RE-pure：思考块/工具调用块锚定所属 message entryId（landing=at；块无独立 entry，坏 kind 返 null）",
+    tThink?.entryId === "a2" && tThink?.kind === "assistant" && tThink?.landing === "at" &&
+      tTool?.entryId === "a2" && tTool?.kind === "assistant" && tTool?.landing === "at" &&
+      E.rewindTargetOfBlock("text", "a2") === null,
+  );
+  check(
+    "RE-pure：菜单目标集合（assistant/中断/系统通知/custom_message/toolResult 有入口；普通 user 走既有编辑不加）",
+    Boolean(E.rewindHereMenuTarget(tAsst)) && Boolean(E.rewindHereMenuTarget(tAbort)) &&
+      Boolean(E.rewindHereMenuTarget(tSys)) && Boolean(E.rewindHereMenuTarget(tCustom)) &&
+      Boolean(E.rewindHereMenuTarget(tToolRes)) && E.rewindHereMenuTarget(tUser) === null &&
+      E.rewindHereMenuTarget(null) === null,
+  );
+  check(
+    "RE-pure：rewindHerePlan 流式 blocked(confirmBusy) / 只读 disabled(confirmReadOnly) / 正常 confirm",
+    E.rewindHerePlan({ target: tThink, streaming: true }).action === "blocked" &&
+      E.rewindHerePlan({ target: tThink, streaming: true }).messageKey === "rewind.confirmBusy" &&
+      E.rewindHerePlan({ target: tThink, readOnly: true }).action === "disabled" &&
+      E.rewindHerePlan({ target: tThink, readOnly: true }).messageKey === "rewind.confirmReadOnly" &&
+      E.rewindHerePlan({ target: tThink }).action === "confirm",
+  );
+  const cmItems = h.modelBlocks.blocksToItems([
+    { role: "user", entryId: "u1", text: "问" },
+    { role: "custom", entryId: "cm1", content: [{ type: "text", text: "注入上下文" }] },
+    { role: "assistant", entryId: "a2", blocks: [{ type: "thinking", index: 0, text: "想" }] },
+  ]);
+  check(
+    "RE-pure：model-blocks 保留 custom_message（role custom/messageType）为注入条并带 entryId；思考块所属 item entryId 保留",
+    cmItems.length === 3 && cmItems[1]?.role === "user" && cmItems[1]?.entryId === "cm1" &&
+      cmItems[1]?.messageType === "custom_message" && cmItems[1]?.text === "注入上下文" &&
+      cmItems[2]?.role === "assistant" && cmItems[2]?.entryId === "a2" &&
+      cmItems[2]?.blocks?.[0]?.kind === "thinking",
+    JSON.stringify(cmItems.map((it) => [it.role, it.entryId, it.messageType ?? "", it.text])),
+  );
+
+  const msgMenu = read("web/msg-menu.js", h.webRoot);
+  const messages = read("web/messages.js", h.webRoot);
+  const picker = read("web/rewind-picker.js", h.webRoot);
+  const entry = read("web/rewind-entry.js", h.webRoot);
+  const blocks = read("web/model-blocks.js", h.webRoot);
+  const dialogsSrc = read("web/dialogs.js", h.webRoot);
+  check(
+    "RE-static：messages.js 思考/工具块写入 dataset.rewindOwner（所属 message entryId，跨过程组搬运后仍正确）",
+    (messages.match(/dataset\.rewindOwner = item\?\.entryId \?\? ""/g) ?? []).length >= 2,
+  );
+  check(
+    "RE-static：msg-menu.js 接 rewind-entry（块锚点解析 + 系统通知/custom_message + 诚实缺 entryId；不新增 click 监听）",
+    entry.includes("export function rewindTargetOfBlock(") && entry.includes("export function rewindTargetOfItem(") &&
+      msgMenu.includes("rewindTargetOfBlock(") && msgMenu.includes("rewindTargetOfItem(") &&
+      msgMenu.includes("rewindHereMenuTarget(") && msgMenu.includes('closest?.(".thinking-block, .tool-card")') &&
+      msgMenu.includes("block.dataset?.rewindOwner") && msgMenu.includes("rewind.confirmNoEntry") &&
+      msgMenu.includes("rewind.menuHere") && (msgMenu.match(/addEventListener\(\s*["']click["']/g) ?? []).length === 1 &&
+      dialogsSrc.includes('if (act === "rewindHere")') && dialogsSrc.includes("confirmRewindEntry("),
+  );
+  check(
+    "RE-static：rewind-picker.js 直达确认按 itemKind/landing 计算 before/at（user/系统/custom_message ⇒ before）并记录 landing",
+    /import \{[^}]*rewindLandingOfKind[^}]*\} from "\.\/rewind-points\.js"/.test(picker) &&
+      picker.includes("rewindLandingOfKind(itemKind)") && picker.includes("landing: resolvedLanding") &&
+      /confirm: \{[^}]*landing: resolvedLanding/.test(picker),
+  );
+  check(
+    "RE-static：messages.js 系统通知/custom_message 渲染为注入条（rewind.pickerKindCustom 复用冻结键）",
+    messages.includes('item.messageType === "custom_message"') && messages.includes('t("rewind.pickerKindCustom")'),
+  );
+  check(
+    "RE-static：model-blocks.js 兼容 custom_message 投影（不伪造聊天行，保留 entryId）",
+    blocks.includes('m?.role === "custom" || m?.messageType === "custom_message"') && blocks.includes('messageType: custom ? "custom_message" : undefined'),
+  );
+}
+
 // ---------- 主流程 ----------
 
 async function runScenario(webRoot) {
@@ -961,6 +1085,7 @@ async function runScenario(webRoot) {
   await w8(h);
   pureChecks(h);
   rewindAnyChecks(h.rewindAny);
+  rewindEntryChecks(h);
   return current;
 }
 
@@ -1047,7 +1172,7 @@ async function selftest() {
       note: "点击回填底部 prompt（旧 chip 形态）⇒ W1 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "inline-edit.js", "  const split = splitAttachments(target.text ?? \"\");", "  const split = splitAttachments(target.text ?? \"\");\n  $(\"prompt\").value = split.text;");
+        patch(web, "inline-edit.js", "  const split = mergeUserAttachments(target);", "  const split = mergeUserAttachments(target);\n  $(\"prompt\").value = split.text;");
         const h = await makeHarness(web);
         current = [];
         await w1(h);
@@ -1248,6 +1373,91 @@ async function selftest() {
         const h = await makeHarness(web);
         current = [];
         rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    // ---- user-todo-20261221-r3 web-rewind-entry：入口/landing/系统通知/custom_message 阴控 ----
+    {
+      name: "re-system-landing-at",
+      note: "系统通知/custom_message landing 改成 at（不按 pi 原生 before）⇒ RE-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", "  return kindOrRole === REWIND_KINDS.USER || kindOrRole === REWIND_KINDS.SYSTEM || kindOrRole === REWIND_KINDS.CUSTOM_MESSAGE", "  return kindOrRole === REWIND_KINDS.USER");
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-block-entry-fake",
+      note: "思考/工具块忽略所属 message entryId（回退到宿主/空）⇒ RE-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-entry.js", '    entryId: String(entryId ?? "").trim() || null,', "    entryId: null,");
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-missing-block-dataset",
+      note: "messages.js 漏写思考块 dataset.rewindOwner ⇒ RE-static 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "messages.js", '    block.refs.thinking.dataset.rewindOwner = item?.entryId ?? "";\n', "");
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-msg-menu-no-block-target",
+      note: "msg-menu.js 不解析块锚点（去掉 closest thinking/tool-card）⇒ RE-static 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "msg-menu.js", '  const block = el?.closest?.(".thinking-block, .tool-card") ?? null;', "  const block = null;");
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-msg-menu-extra-click",
+      note: "msg-menu.js 新增 click 监听（破 A12 入口棘轮）⇒ RE-static 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "msg-menu.js", "function ensureCtxMenu() {", 'function ensureCtxMenu() {\n  document.addEventListener("click", () => {});');
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-picker-landing-hardcoded-at",
+      note: "rewind-picker.js 直达确认写死 landing=at（不再按 itemKind 算 before）⇒ RE-static 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-picker.js", "  const resolvedLanding = landing === REWIND_LANDING.BEFORE || landing === REWIND_LANDING.AT ? landing : rewindLandingOfKind(itemKind);", "  const resolvedLanding = REWIND_LANDING.AT;");
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "re-model-blocks-drop-custom",
+      note: "model-blocks.js 不再兼容 custom_message 投影 ⇒ RE-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "model-blocks.js", 'if (m?.role === "user" || m?.role === "custom" || m?.messageType === "custom_message") {', 'if (m?.role === "user") {');
+        const h = await makeHarness(web);
+        current = [];
+        rewindEntryChecks(h);
         return current;
       },
     },

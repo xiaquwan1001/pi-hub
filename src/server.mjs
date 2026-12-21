@@ -3881,9 +3881,12 @@ export function createHubServer({
       //   鉴权边界：会话 cwd 根**只对主令牌/设备令牌**开放（与 /v1/admin 同口径），cookie 带
       //   `session=<id>` 一律 403 `session_files_require_token`；`UPLOAD_DIR` 根对 cookie 照旧可用，
       //   所以网页导出/分享不回归。会话 cwd 可以是 `$HOME`，因此 CONFIG_DIR/AGENT_DIR 子树
-      //   （主令牌、设备台账、provider key）在任何身份下都 403 `path_not_allowed`。
+      //   （主令牌、设备台账、provider key）在任何身份下都 403 `path_not_allowed` —— 唯一例外是
+      //   AI 汇报交付物窄口：`AGENT_DIR/state/agent-handoff/briefs` 的直接 `.md` 子文件（安全文件名白名单、
+      //   realpath 直接子文件、非目录/非符号链接逃逸）允许同源 cookie 与主令牌/设备令牌只读（见
+      //   src/files.mjs#resolveBriefDownload）；其它 AGENT_DIR 内容仍 403，且不开放目录列举。
       //   根解析/Range/ETag 全在 src/files.mjs；错误码：400（缺 path）、404 `file_not_found` /
-      //   `not_a_file`、403 `path_not_allowed`（越界、符号链接逃逸或命中 CONFIG_DIR/AGENT_DIR）、
+      //   `not_a_file`、403 `path_not_allowed`（越界、符号链接逃逸或命中 CONFIG_DIR/AGENT_DIR 非 brief 内容）、
       //   403 `session_files_require_token`（cookie 请求会话根）、403 `session_files_disabled`
       //   （`PI_HUB_ALLOW_SESSION_FILES=0` 且路径只命中会话 cwd）。`download=1` 只是显式要求附件，
       //   本路由默认就是 `content-disposition: attachment`，值本身不改变响应。
@@ -3944,7 +3947,8 @@ export function createHubServer({
       //   排序（目录先 / mtime 降序 / 名字升序）、`.git` 跳过、隐藏文件开关、`..` 与绝对 dir 的
       //   400 全在 src/files.mjs；这里只解析查询串与回 JSON。
       //   鉴权同上下载：`session=<id>` 需主令牌/设备令牌（cookie → 403 `session_files_require_token`），
-      //   `root=uploads` 对 cookie 可用；CONFIG_DIR/AGENT_DIR 子树 403 `path_not_allowed` 且不出现在列举里。
+      //   `root=uploads` 对 cookie 可用；CONFIG_DIR/AGENT_DIR 子树 403 `path_not_allowed` 且不出现在列举里
+      //   （briefs 只读窄口仅用于 `/v1/files` 单文件下载，**不**开放列举）。
       if (method === "GET" && url.pathname === "/v1/files/list") {
         const { root } = resolveListRoot({
           sessionId: url.searchParams.get("session") || null,

@@ -20,6 +20,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-files-"));
 // 隔离必须在 import src/* 之前完成：config.mjs 在 import 期就把几个目录读成常量。
@@ -86,6 +88,15 @@ fs.symlinkSync(peer(OUTSIDE, "secret.txt"), peer(CWD, "secret-link.txt"));
 write(peer(CONFIG_DIR, "token"), "primary-token-placeholder\n");
 write(peer(AGENT_DIR, "auth.json"), '{"openai":{"key":"sk-test-not-a-real-key"}}');
 fs.symlinkSync(CONFIG_DIR, peer(CWD, "cfg-link"));
+// handoff brief 窄口夹具（AGENT_DIR/state/agent-handoff/briefs）：合法直接 .md + 各类坏样本。
+const BRIEFS = peer(AGENT_DIR, "state", "agent-handoff", "briefs");
+const BRIEF = write(peer(BRIEFS, "53bff8882b13-8813c0ef.md"), "# Handoff brief\nhello-brief\n");
+write(peer(BRIEFS, "auth.json"), '{"openai":{"key":"sk-brief-denied"}}');
+write(peer(BRIEFS, "notes.txt"), "not markdown");
+write(peer(BRIEFS, "bad name.md"), "# bad name");
+write(peer(BRIEFS, "subdir", "nested.md"), "# nested");
+fs.symlinkSync(peer(OUTSIDE, "secret.txt"), peer(BRIEFS, "escape.md"));
+write(peer(AGENT_DIR, "state", "agent-handoff", "other", "other.md"), "# other state");
 
 // 排序夹具：目录 subdir(500) / b.txt(3000) / .env(2000) / c0,c1(1500) / a.txt(1000)
 const LIST = peer(CWD, "list");
@@ -244,6 +255,30 @@ try {
       denyRoots: [peer(TMP, "elsewhere")],
     });
     check("denylist：denyRoots 可注入（换成无关目录后同一路径放行）", injected.real === fs.realpathSync(peer(CONFIG_DIR, "token")), JSON.stringify(injected));
+  }
+
+  // ---------- handoff briefs 窄口径只读例外（user-todo-20261221-r3 web-files-403 闭环） ----------
+  {
+    const cookieBrief = resolveDownloadRoot({ path: BRIEF, sessionId: null, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false });
+    check(
+      "brief 窄口：cookie 无 session 的绝对 brief 路径 → kind=brief，realpath/root 正确",
+      cookieBrief.kind === "brief" && cookieBrief.root === fs.realpathSync(BRIEFS) && cookieBrief.real === fs.realpathSync(BRIEF),
+      JSON.stringify(cookieBrief),
+    );
+    const sessionBrief = resolveDownloadRoot({ path: BRIEF, sessionId: SESSION_ID, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false });
+    check("brief 窄口：cookie 带 session 参数也不被 session_files_require_token 阻断", sessionBrief.kind === "brief", JSON.stringify(sessionBrief));
+    const relBrief = path.relative(CWD, BRIEF);
+    check("brief 窄口：相对路径不算 brief（按既有会话根/denylist 拒绝）", errorCode(() => resolveDownload(relBrief)) === "path_not_allowed" && errorCode(() => resolveDownloadRoot({ path: relBrief, sessionId: null, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false })) !== null);
+    const briefDenied = (p) =>
+      errorCode(() => resolveDownloadRoot({ path: p, sessionId: null, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false })) === "path_not_allowed";
+    check("brief 窄口坏样本：同目录 auth.json → 403 path_not_allowed", briefDenied(peer(BRIEFS, "auth.json")));
+    check("brief 窄口坏样本：同目录非 .md（notes.txt）→ 403 path_not_allowed", briefDenied(peer(BRIEFS, "notes.txt")));
+    check("brief 窄口坏样本：同目录非法文件名（bad name.md）→ 403 path_not_allowed", briefDenied(peer(BRIEFS, "bad name.md")));
+    check("brief 窄口坏样本：briefs 子目录本身 → 403 path_not_allowed", briefDenied(BRIEFS));
+    check("brief 窄口坏样本：子目录里的 .md（subdir/nested.md）→ 403 path_not_allowed", briefDenied(peer(BRIEFS, "subdir", "nested.md")));
+    check("brief 窄口坏样本：指向外部的符号链接 escape.md → 403 path_not_allowed", briefDenied(peer(BRIEFS, "escape.md")));
+    check("brief 窄口坏样本：其它 state 目录（agent-handoff/other/other.md）→ 403 path_not_allowed", briefDenied(peer(AGENT_DIR, "state", "agent-handoff", "other", "other.md")));
+    check("brief 窄口坏样本：AGENT_DIR/auth.json 仍 403 path_not_allowed", briefDenied(peer(AGENT_DIR, "auth.json")));
   }
 
   // ---------- 身份边界（P1-1 鉴权收窄：session 根需 token） ----------
@@ -437,6 +472,8 @@ try {
     check("HTTP denylist：AGENT_DIR/auth.json → 403 path_not_allowed", agent.status === 403 && (await agent.json()).error?.code === "path_not_allowed", `status=${agent.status}`);
     const listDeny = await get(`/v1/files/list?session=${SESSION_ID}&dir=${q(".config/pi-hub")}`);
     check("HTTP list denylist：dir = CONFIG_DIR → 403 path_not_allowed", listDeny.status === 403 && (await listDeny.json()).error?.code === "path_not_allowed", `status=${listDeny.status}`);
+    const listBriefs = await get(`/v1/files/list?session=${SESSION_ID}&dir=${q(".pi/agent/state/agent-handoff/briefs")}`);
+    check("HTTP list：briefs 目录不开放列举 → 403 path_not_allowed", listBriefs.status === 403 && (await listBriefs.json()).error?.code === "path_not_allowed", `status=${listBriefs.status}`);
 
     // cookie（Web）身份：session 根 403，UPLOAD_DIR 根照旧 200。
     const login = await fetch(`${base}/v1/web/login`, {
@@ -456,10 +493,91 @@ try {
     check("HTTP cookie 身份：UPLOAD_DIR 根仍 200（Web 导出/分享不回归）", cookieUploads.status === 200 && (await cookieUploads.text()) === "0123456789", `status=${cookieUploads.status}`);
     const cookieUploadsList = await cookieGet("/v1/files/list?root=uploads");
     check("HTTP cookie 身份：root=uploads 列举仍 200", cookieUploadsList.status === 200 && (await cookieUploadsList.json()).root === fs.realpathSync(UPLOADS), `status=${cookieUploadsList.status}`);
+
+    // briefs 窄口：cookie 无 session / 带 session 都能读到正文；主令牌同样 200；坏样本一律 403 path_not_allowed。
+    const briefCookie = await cookieGet(`/v1/files?path=${q(BRIEF)}`);
+    const briefCookieBody = await briefCookie.text();
+    check("HTTP cookie brief 窄口：无 session 绝对 path → 200 且读到正文", briefCookie.status === 200 && briefCookieBody === "# Handoff brief\nhello-brief\n", `status=${briefCookie.status} body=${JSON.stringify(briefCookieBody.slice(0, 40))}`);
+    const briefCookieSession = await cookieGet(`/v1/files?session=${SESSION_ID}&path=${q(BRIEF)}`);
+    check("HTTP cookie brief 窄口：带 session 参数也 200（不被 session_files_require_token 阻断）", briefCookieSession.status === 200 && (await briefCookieSession.text()) === "# Handoff brief\nhello-brief\n", `status=${briefCookieSession.status}`);
+    const briefAuth = await get(`/v1/files?path=${q(BRIEF)}`);
+    check("HTTP 主令牌 brief 窄口：无 session 绝对 path → 200 且读到正文", briefAuth.status === 200 && (await briefAuth.text()) === "# Handoff brief\nhello-brief\n", `status=${briefAuth.status}`);
+    const briefAuthSession = await get(`/v1/files?session=${SESSION_ID}&path=${q(BRIEF)}`);
+    check("HTTP 主令牌 brief 窄口：带 session 参数也 200", briefAuthSession.status === 200 && (await briefAuthSession.text()) === "# Handoff brief\nhello-brief\n", `status=${briefAuthSession.status}`);
+    const briefHead = await fetch(`${base}/v1/files?path=${q(BRIEF)}`, { method: "HEAD", headers: { cookie } });
+    check("HTTP cookie brief 窄口 HEAD → 200 无 body", briefHead.status === 200 && (await briefHead.text()) === "", `status=${briefHead.status}`);
+    for (const [label, sample] of [
+      ["同目录 auth.json", peer(BRIEFS, "auth.json")],
+      ["同目录非 .md（notes.txt）", peer(BRIEFS, "notes.txt")],
+      ["同目录非法文件名（bad name.md）", peer(BRIEFS, "bad name.md")],
+      ["briefs 子目录本身", BRIEFS],
+      ["子目录里的 .md", peer(BRIEFS, "subdir", "nested.md")],
+      ["指向外部的符号链接 escape.md", peer(BRIEFS, "escape.md")],
+      ["其它 state 目录", peer(AGENT_DIR, "state", "agent-handoff", "other", "other.md")],
+      ["AGENT_DIR/auth.json", peer(AGENT_DIR, "auth.json")],
+    ]) {
+      const res = await cookieGet(`/v1/files?path=${q(sample)}`);
+      const body = await res.json();
+      check(`HTTP cookie brief 窄口坏样本：${label} → 403 path_not_allowed`, res.status === 403 && body.error?.code === "path_not_allowed", `status=${res.status} body=${JSON.stringify(body).slice(0, 100)}`);
+    }
+    const briefAuthBad = await get(`/v1/files?path=${q(peer(BRIEFS, "escape.md"))}`);
+    check("HTTP 主令牌 brief 窄口坏样本：指向外部的符号链接 → 403 path_not_allowed", briefAuthBad.status === 403 && (await briefAuthBad.json()).error?.code === "path_not_allowed", `status=${briefAuthBad.status}`);
   }
 } finally {
   await hub.close?.();
   fs.rmSync(TMP, { recursive: true, force: true });
+}
+
+// ---------- 阴控（--selftest）：把 brief 窄规则从临时副本里去掉（旧行为）⇒ 同一好样本必被拒（红） ----------
+if (process.argv.includes("--selftest")) {
+  const SELF = path.dirname(path.resolve(pathToFileURL(process.argv[1]).pathname));
+  const selftestRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-files-selftest-"));
+  try {
+    const srcCopy = path.join(selftestRoot, "src");
+    fs.cpSync(path.join(SELF, "..", "src"), srcCopy, { recursive: true });
+    const nodeModules = path.join(SELF, "..", "node_modules");
+    if (fs.existsSync(nodeModules)) fs.symlinkSync(nodeModules, path.join(selftestRoot, "node_modules"), "dir");
+    const filesCopy = path.join(srcCopy, "files.mjs");
+    const original = fs.readFileSync(filesCopy, "utf8");
+    const needle = "  const brief = resolveBriefDownload(rawPath);\n  if (brief?.error) throw brief.error;\n  if (brief) return brief;\n";
+    const mutated = original.includes(needle) ? original.replace(needle, "  const brief = null;\n") : original;
+    const applied = mutated !== original;
+    fs.writeFileSync(filesCopy, mutated);
+    const stHome = path.join(selftestRoot, "home");
+    const stAgent = path.join(stHome, ".pi", "agent");
+    const stBriefs = path.join(stAgent, "state", "agent-handoff", "briefs");
+    fs.mkdirSync(stBriefs, { recursive: true });
+    const stBrief = path.join(stBriefs, "53bff8882b13-8813c0ef.md");
+    fs.writeFileSync(stBrief, "# Handoff brief\nhello-brief\n");
+    const stCfg = path.join(stHome, ".config", "pi-hub");
+    const stUpload = path.join(selftestRoot, "uploads");
+    const stSess = path.join(selftestRoot, "sessions");
+    for (const d of [stCfg, stUpload, stSess]) fs.mkdirSync(d, { recursive: true });
+    const code = `
+      const { resolveDownloadRoot } = await import(process.argv[1]);
+      try {
+        const hit = resolveDownloadRoot({ path: process.argv[2], sessionId: null, uploadDir: process.env.PI_HUB_UPLOAD_DIR, allowSessionRoot: false });
+        console.log("allowed:" + hit.kind);
+      } catch (err) {
+        console.log("denied:" + err.code);
+      }
+    `;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code, pathToFileURL(filesCopy).href, stBrief], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PI_HUB_CONFIG_DIR: stCfg,
+        PI_HUB_AGENT_DIR: stAgent,
+        PI_HUB_UPLOAD_DIR: stUpload,
+        PI_CODING_AGENT_SESSION_DIR: stSess,
+      },
+    });
+    const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim();
+    const red = out.includes("denied:path_not_allowed");
+    check("selftest：brief 窄规则去掉（旧行为）⇒ 同一合法 brief 样本必被拒（必红，证明判据非恒绿）", applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
+  } finally {
+    fs.rmSync(selftestRoot, { recursive: true, force: true });
+  }
 }
 
 console.log(`\nFILES: ${failures === 0 ? "OK" : `${failures} FAIL`}（${passes} PASS / ${passes + failures} 断言）`);

@@ -6,6 +6,13 @@
 // 于是 `..` 穿越、符号链接逃逸、兄弟目录（`uploads-evil` 与 `uploads` 同前缀）都只会是
 // 403 `path_not_allowed`，不会因为字符串前缀相同而漏放。
 //
+// 窄口径只读例外（user-todo-20261221-r3 web-files-403 闭环）：AI 汇报交付物
+// `AGENT_DIR/state/agent-handoff/briefs/<name>.md` 在不放宽 AGENT_DIR/CONFIG_DIR 其余边界的前提下
+// 允许已鉴权读取（cookie/主令牌/设备令牌均可）：绝对路径 realpath 后必须是 briefs 目录的**直接子文件**、
+// 文件名匹配 `^[A-Za-z0-9._-]+\.md$`、`stat.isFile()` 且非目录；符号链接逃逸 realpath 后越界同样 403
+// `path_not_allowed`。其它 AGENT_DIR 内容（auth.json / 非 .md / 子目录 / 其它 state 目录）仍走 denylist，
+// 且不开放任何目录列举。
+//
 // 本模块以纯函数为主（根解析 / Range / ETag / 列举）：server.mjs 只做鉴权、HTTP 头、
 // 流式回传与审计日志。`PI_HUB_ALLOW_SESSION_FILES=0` 时会话 cwd 根整体关闭
 // （只留 UPLOAD_DIR），请求按 `session_files_disabled` 拒绝。
@@ -66,6 +73,38 @@ function insideRoot(root, real) {
 /** 默认的永不外泄目录：hub 自己的状态目录 + pi 的 agent 目录（主令牌/设备台账/provider key）。 */
 export function defaultDenyRoots() {
   return [CONFIG_DIR, AGENT_DIR];
+}
+
+/** AI 汇报 brief 的窄口径文件名白名单（只认 briefs 目录下的直接 `.md` 子文件）。 */
+export const BRIEF_FILE_NAME_RE = /^[A-Za-z0-9._-]+\.md$/;
+
+/** briefs 根（realpath；目录不存在时用最近存在祖先拼回，边界仍基于真实路径）。 */
+function briefsRootOf() {
+  return realpathAllowingMissing(path.resolve(AGENT_DIR, "state", "agent-handoff", "briefs"));
+}
+
+/**
+ * 窄口径 brief 解析（仅绝对路径）：
+ * - 不在 briefs 目录（realpath 或字面路径均不在）⇒ 返回 null，让调用方走既有根/denylist 逻辑；
+ * - 命中 briefs 但非法（非直接子文件 / 非 `.md` / 名字不在白名单 / 目录 / 符号链接逃逸）⇒ 403 `path_not_allowed`；
+ * - 合法直接 `.md` 普通文件 ⇒ `{real, root, kind:"brief"}`。
+ */
+export function resolveBriefDownload(rawPath) {
+  if (!isAbsoluteAnywhere(rawPath)) return null;
+  const briefsRoot = briefsRootOf();
+  const lexical = path.resolve(rawPath);
+  const real = realpathAllowingMissing(lexical);
+  if (!insideRoot(briefsRoot, real) && !insideRoot(briefsRoot, lexical)) return null;
+  const bad = () => ({ error: new HttpError(403, `path is not an allowed handoff brief: ${real}`, "path_not_allowed") });
+  if (path.dirname(real) !== briefsRoot || !BRIEF_FILE_NAME_RE.test(path.basename(real))) return bad();
+  let stat;
+  try {
+    stat = fs.statSync(real);
+  } catch {
+    return { error: new HttpError(404, `brief not found: ${rawPath}`, "file_not_found") };
+  }
+  if (!stat.isFile()) return bad();
+  return { real, root: briefsRoot, kind: "brief" };
 }
 
 /** `denyRoots` 入参归一：默认取 `defaultDenyRoots()`，每项都过 realpath（符号链接也算同一棵树）。 */
@@ -174,7 +213,7 @@ function resolveInRoot({ root, raw, denyRoots }) {
  *          allowSessionRoot?: boolean, denyRoots?: string[]}} opts
  *   `allowSessionRoot=false`（cookie 身份）时只要带了 `session=<id>` 就 403，不解析、不泄漏会话是否存在。
  *   `denyRoots` 默认 `defaultDenyRoots()`（CONFIG_DIR + AGENT_DIR）。
- * @returns {{real: string, root: string, kind: "upload"|"session"}}
+ * @returns {{real: string, root: string, kind: "upload"|"session"|"brief"}}
  */
 export function resolveDownloadRoot({
   path: rawPath,
@@ -186,6 +225,10 @@ export function resolveDownloadRoot({
   denyRoots,
 }) {
   if (!rawPath) throw new HttpError(400, "path is required", "invalid_path");
+  // brief 窄口先于 session 身份边界：即使带了 session 参数（cookie 或令牌）也按 briefs 自身规则放行/拒绝。
+  const brief = resolveBriefDownload(rawPath);
+  if (brief?.error) throw brief.error;
+  if (brief) return brief;
   if (sessionId && !allowSessionRoot) throw requireSessionToken();
   const deny = denyRootsOf(denyRoots);
   const session = sessionRootOf({ sessionId, findSession, env });

@@ -193,7 +193,7 @@ import {
   workspaceTier,
 } from "../../pi-hub-web/workspaces.js";
 // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
-import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS, attachmentQuota } from "../../pi-hub-web/model-attachments.js";
+import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS, attachmentQuota, planAttachmentAdds } from "../../pi-hub-web/model-attachments.js";
 import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../pi-hub-web/model-speech.js";
 import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
@@ -231,7 +231,7 @@ const stageEndpointDeps = (dir) => {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
   }
   fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
-  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js", "rewind.zh-CN.js", "rewind.en.js"]) {
+  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js", "rewind.zh-CN.js", "rewind.en.js", "attach-drop.zh-CN.js", "attach-drop.en.js"]) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
   }
 };
@@ -3809,10 +3809,16 @@ function w2SpeechChecks(impl, sink) {
   sink("B-12 speechText：去有序列表标记", S("1. 第一\n2. 第二") === "第一\n第二");
   sink("B-12 speechText：表格分隔行删掉 + 竖线转 ，", S("| a | b |\n|---|---|\n| 1 | 2 |") === "， a ， b ，\n\n， 1 ， 2 ，", JSON.stringify(S("| a | b |\n|---|---|\n| 1 | 2 |")));
   sink("B-12 speechText：3+ 空行折叠成 1 空行", S("甲\n\n\n\n乙") === "甲\n\n乙");
-  sink("B-25 generatingLabel：0 / null ⇒ 等待态键（不画 0 tokens）",
-    impl.generatingLabel(0).key === "ui.generatingWaiting" && impl.generatingLabel(null).key === "ui.generatingWaiting" && !("tokens" in impl.generatingLabel(0)));
-  sink("B-25 generatingLabel：>0 ⇒ ui.generatingTokens + formatTokens",
-    JSON.stringify(impl.generatingLabel(5000)) === JSON.stringify({ key: "ui.generatingTokens", tokens: "5.0k" }));
+  sink("B-25 generatingLabel：0 / null / 5000 恒为单一 ui.generating（无 tokens 字段）",
+    JSON.stringify(impl.generatingLabel(0)) === JSON.stringify({ key: "ui.generating" }) &&
+      JSON.stringify(impl.generatingLabel(null)) === JSON.stringify({ key: "ui.generating" }) &&
+      JSON.stringify(impl.generatingLabel(5000)) === JSON.stringify({ key: "ui.generating" }) &&
+      !("tokens" in impl.generatingLabel(0)) && !("tokens" in impl.generatingLabel(5000)));
+  sink("B-25 generatingLabel：999 / 75643 / 坏值仍同一文案（不再按 totalTokens 分支）",
+    impl.generatingLabel(999).key === "ui.generating" &&
+      impl.generatingLabel(75643).key === "ui.generating" &&
+      impl.generatingLabel("bad").key === "ui.generating" &&
+      !("tokens" in impl.generatingLabel(999)) && !("tokens" in impl.generatingLabel(75643)));
   sink("B-28 userBubbleCollapsed：折叠表命中 + 长文本 + 非多选 ⇒ true",
     impl.userBubbleCollapsed("u1", ["u1"], false, true) === true);
   sink("B-28 userBubbleCollapsed：多选态禁用 ⇒ false",
@@ -3852,6 +3858,28 @@ function w2AttachChecks(impl, sink) {
   sink("B-31 attachmentQuota：第 5 件拒（totalLimit）", impl.attachmentQuota(0, 5, false, 1000) === "attach.reject.totalLimit");
   sink("B-31 attachmentQuota：32*1024*1024 边界放行", impl.attachmentQuota(0, 0, false, 33554432) === null);
   sink("B-31 attachmentQuota：3 图 4 件 + 边界大小放行", impl.attachmentQuota(3, 4, true, 33554432) === null);
+  const P = impl.planAttachmentAdds;
+  const cand = (isImage, size, name) => ({ isImage, size, name });
+  sink("B-36 attach-plan-order-mixed：0/0 [img,doc,img,doc] ⇒ accepted=[0,1,2,3]",
+    JSON.stringify(P(0, 0, [cand(true, 1000, "i1.jpg"), cand(false, 1000, "d1.pdf"), cand(true, 1000, "i2.jpg"), cand(false, 1000, "d2.pdf")])) ===
+      JSON.stringify({ accepted: [0, 1, 2, 3], rejected: [], error: null }));
+  sink("B-36 attach-plan-partial-image-limit：4 图/4 件 [img,doc] ⇒ 只拒 img，doc 仍收、error=imageLimit",
+    JSON.stringify(P(4, 4, [cand(true, 1000, "x.jpg"), cand(false, 1000, "b.pdf")])) ===
+      JSON.stringify({ accepted: [1], rejected: [{ index: 0, key: "attach.reject.imageLimit" }], error: "attach.reject.imageLimit" }));
+  sink("B-36 attach-plan-partial-doc-huge：0/0 [doc ok, doc 32MB+1, doc ok] ⇒ accepted=[0,2]",
+    JSON.stringify(P(0, 0, [cand(false, 1000, "a.txt"), cand(false, 33554433, "big.bin"), cand(false, 1000, "c.txt")])) ===
+      JSON.stringify({ accepted: [0, 2], rejected: [{ index: 1, key: "attach.reject.fileTooLarge" }], error: "attach.reject.fileTooLarge" }));
+  sink("B-36 attach-plan-all-rejected-first-error：4 图/5 件 [img,doc] ⇒ accepted=[]；首错 imageLimit（判定序 image>total）",
+    JSON.stringify(P(4, 5, [cand(true, 1000, "x.jpg"), cand(false, 1000, "b.pdf")])) ===
+      JSON.stringify({ accepted: [], rejected: [{ index: 0, key: "attach.reject.imageLimit" }, { index: 1, key: "attach.reject.totalLimit" }], error: "attach.reject.imageLimit" }));
+  sink("B-36 attach-plan-boundary-32mb：32MB 放行、32MB+1 拒",
+    JSON.stringify(P(0, 0, [cand(false, 33554432, "ok.bin"), cand(false, 33554433, "big.bin")])) ===
+      JSON.stringify({ accepted: [0], rejected: [{ index: 1, key: "attach.reject.fileTooLarge" }], error: "attach.reject.fileTooLarge" }));
+  sink("B-36 attach-plan-duplicates-kept：同 (isImage,name,size) 不去重、各占配额",
+    JSON.stringify(P(0, 0, [cand(false, 10, "a.txt"), cand(false, 10, "a.txt")])) ===
+      JSON.stringify({ accepted: [0, 1], rejected: [], error: null }));
+  sink("B-36 attach-plan-empty：空批次 ⇒ 全空 error=null",
+    JSON.stringify(P(0, 0, [])) === JSON.stringify({ accepted: [], rejected: [], error: null }));
 }
 
 function w2DraftsChecks(impl, sink) {
@@ -3893,7 +3921,7 @@ w2UpdateChecks({ updateDecision, shouldAutoCheckUpdate }, check);
 w2FormatChecks({ turnUsageLine, usageStatRows, usageActionTarget, statsUsageRows, formatTokens, formatContextWindow, formatContextWindow, formatTokens }, check);
 w2SpeechChecks({ speechText, generatingLabel, userBubbleCollapsed, messageMenuActions, touchTargetMin, TOUCH_TARGET_MIN_PX, TOUCH_TARGET_MIN_DP }, check);
 w2FileChecks({ findFileRefs }, check);
-w2AttachChecks({ attachmentQuota }, check);
+w2AttachChecks({ attachmentQuota, planAttachmentAdds }, check);
 w2DraftsChecks({ encodeDrafts, decodeDrafts, capDraftKeys }, check);
 w2MarkdownChecks({ codeBlockCopy, renderMarkdown: (await import("../../pi-hub-web/markdown.js")).renderMarkdown }, check);
 w2SpeechAutoChecks({ shouldAutoRead, encodeAutoReadPref, AUTO_READ_STORE_KEY }, check);
@@ -3944,8 +3972,21 @@ function w2WiringChecks(src, sink) {
       (String(src.messageIcons).match(/aria-hidden="true" focusable="false"/g) ?? []).length >= 6 &&
       String(src.messages).includes("btn.innerHTML = iconSvg(def.icon);") &&
       !/\.textContent = def\.label/.test(String(src.messages)));
-  sink("B-31 接线：composer.js 上传前调 attachmentQuota（addImages/addDoc 都走）",
-    (String(src.composer).match(/attachmentQuota\(state\.images\.length/g) ?? []).length >= 2);
+  // 迁移（INTENT-ATTACH-MULTI §4.1）：接线点从 attachmentQuota 迁到 B-36 planAttachmentAdds；
+  // B-31 行为断言保留在 w2AttachChecks（不删旧断言凑绿，只迁接线）。
+  const composerText = String(src.composer);
+  const bodyOf = (name, next) => {
+    const start = composerText.indexOf(`export async function ${name}(`);
+    if (start < 0) return "";
+    const end = next ? composerText.indexOf(`export async function ${next}(`, start + 1) : composerText.indexOf("\nexport ", start + 1);
+    return composerText.slice(start, end > start ? end : undefined);
+  };
+  sink("B-36 接线：composer.js addImages/addDoc/addDocs 都调 planAttachmentAdds（唯一入列计划纯函数；B-31 行为断言保留）",
+    /planAttachmentAdds\(/.test(bodyOf("addImages", "addDoc")) &&
+      /planAttachmentAdds\(/.test(bodyOf("addDoc", "addDocs")) &&
+      /planAttachmentAdds\(/.test(bodyOf("addDocs", "ensureSession")) &&
+      !/attachmentQuota\(state\.images\.length/.test(composerText) &&
+      /planAttachmentAdds\(state\.images\.length, state\.images\.length \+ state\.docs\.length/.test(bodyOf("addImages", "addDoc")));
   sink("B-32 接线：composer.js#saveDraft 调 capDraftKeys 裁 40 条",
     String(src.composer).includes("capDraftKeys(") && String(src.composer).includes("DRAFTS_INDEX_STORE_KEY"));
 }
@@ -3993,10 +4034,52 @@ if (SELFTEST) {
   await runMutated("model-format.js", 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatContextWindow(ctx.contextWindow));', 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatTokens(ctx.contextWindow));', (m, s) => w2FormatChecks(m, s), "B-33 usageStatRows 窗口写 1.00M（不同源）", "窗口 1M");
   await runMutated("model-view.js", '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "")', '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "$1")', (m, s) => w2SpeechChecks(m, s), "B-12 speechText 保留图片 alt（旧形状）", "图片删除");
   await runMutated("model-view.js", "if (multiselect === true || longText !== true) return false;", "if (longText !== true) return false;", (m, s) => w2SpeechChecks(m, s), "B-28 userBubbleCollapsed 多选态仍折叠", "多选态禁用");
-  await runMutated("model-view.js", 'if (Number.isFinite(n) && n > 0) return { key: "ui.generatingTokens", tokens: formatTokens(n) };', 'if (Number.isFinite(n)) return { key: "ui.generatingTokens", tokens: formatTokens(n) }; return { key: "ui.generatingWaiting" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 0 画 tokens", "0 / null");
+  await runMutated("model-view.js", 'return { key: "ui.generating" };', 'return totalTokens ? { key: "ui.generating" } : { key: "ui.generatingWaiting" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 旧等待态（0/null 返 ui.generatingWaiting）", "0 / null");
+  await runMutated("model-view.js", 'return { key: "ui.generating" };', 'const n = Number(totalTokens); return Number.isFinite(n) && n > 0 ? { key: "ui.generatingTokens", tokens: "5.0k" } : { key: "ui.generating" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 仍按 totalTokens 分支（>0 返 tokens）", "恒为单一");
   await runMutated("model-view.js", 'if (item?.canShare === true) out.push("share");', '', (m, s) => w2SpeechChecks(m, s), "B-27 messageMenuActions 缺 share", "项表/顺序");
   await runMutated("model-filelinks.js", 'if (before !== null && (/\\p{L}|\\p{N}/u.test(before) || BEFORE_BLOCKER.includes(before))) continue;', '/* 坏样本：不挡前缀 */', (m, s) => w2FileChecks(m, s), "B-29 findFileRefs 认得 ~/（前缀挡板被拆）", "~/");
   await runMutated("model-attachments.js", "if (total >= MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", "if (total > MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", (m, s) => w2AttachChecks(m, s), "B-31 第 5 件不拒", "第 5 件");
+  // B-36 阴控（每个新判据至少 1 个坏样本必红）
+  await runMutated(
+    "model-attachments.js",
+    "      rejected.push({ index, key });\n      continue;",
+    "      rejected.push({ index, key });\n      break;",
+    (m, s) => w2AttachChecks(m, s),
+    "B-36 遇拒即中止整批（break，不连坐后续）",
+    "attach-plan-partial-image-limit",
+  );
+  await runMutated(
+    "model-attachments.js",
+    "    accepted.push(index);",
+    "    accepted.unshift(index);",
+    (m, s) => w2AttachChecks(m, s),
+    "B-36 accepted 倒序（不按选择顺序）",
+    "attach-plan-order-mixed",
+  );
+  await runMutated(
+    "model-attachments.js",
+    "  return { accepted, rejected, error: rejected.length ? rejected[0].key : null };",
+    '  return { accepted, rejected, error: rejected.length ? "最多一次发送 4 张图片" : null };',
+    (m, s) => w2AttachChecks(m, s),
+    "B-36 error 返回本地化文案（不是 i18n key）",
+    "attach-plan-all-rejected-first-error",
+  );
+  await runMutated(
+    "model-attachments.js",
+    "      rejected.push({ index, key });\n      continue;",
+    "      rejected.push({ index, key });\n      totalCount += 1;\n      continue;",
+    (m, s) => w2AttachChecks(m, s),
+    "B-36 被拒项也推进计数（后续合法项被误拒）",
+    "attach-plan-partial-image-limit",
+  );
+  await runMutated(
+    "model-attachments.js",
+    "  const list = Array.isArray(candidates) ? candidates : [];",
+    "  const list = Array.isArray(candidates) ? candidates.filter((c, i, arr) => arr.findIndex((x) => x && x.isImage === c.isImage && x.name === c.name && x.size === c.size) === i) : [];",
+    (m, s) => w2AttachChecks(m, s),
+    "B-36 同 (isImage,name,size) 自动去重（违反冻结口径）",
+    "attach-plan-duplicates-kept",
+  );
   await runMutated("model-drafts.js", ".slice(-DRAFT_MAX_ENTRIES);", ";", (m, s) => w2DraftsChecks(m, s), "B-32 41 条不裁", "41 条");
   await runMutated("markdown.js", "return code == null ? \"\" : String(code);", "return `\\`\\`\\`${String(input?.lang ?? \"\")}\\n${String(code ?? \"\")}`;", (m, s) => w2MarkdownChecks(m, s), "B-30 codeBlockCopy 含 language/围栏", "带 lang");
   await runMutated("model-speech.js", 'return pref === true || pref === 1 || pref === "1" || pref === "true";', "return pref !== false;", (m, s) => w2SpeechAutoChecks(m, s), "B-13 shouldAutoRead 坏值也开", "开");
@@ -4006,6 +4089,11 @@ if (SELFTEST) {
   const okStop = redComposer.some((name) => name.includes("B-35 接线"));
   if (!okStop) failures++;
   console.log(`${okStop ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-35 stop 不调 /queue/clear 直接 abort（红 ${redComposer.length} 条：${redComposer.join(" / ") || "无"}）`);
+  const redComposer36 = [];
+  w2WiringChecks({ ...w2WebSrc, composer: w2WebSrc.composer.replace(/planAttachmentAdds\(/g, "noPlan(") }, (name, ok) => { if (!ok) redComposer36.push(name); });
+  const okPlanWire = redComposer36.some((name) => name.includes("B-36 接线"));
+  if (!okPlanWire) failures++;
+  console.log(`${okPlanWire ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-36 composer 不接 planAttachmentAdds（红 ${redComposer36.length} 条：${redComposer36.join(" / ") || "无"}）`);
   const redCss = [];
   w2WiringChecks({ ...w2WebSrc, css: w2WebSrc.css.replace(".msg-tools button {\n", ".msg-tools button {\n  min-height: 34px;\n") }, (name, ok) => { if (!ok) redCss.push(name); });
   // 34px 注在前面仍被原 40px 覆盖 ⇒ 同一块里把 40 改 34 才算坏样本
