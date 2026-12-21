@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.70.1 — 2026-12-21（Windows 检出修复：keepalive 夹具文件名去冒号；承载 0.70.0 全部内容）
+
+> 依赖 pin 不变：pi-hub-protocol ^1.13.0、pi-hub-web 精确 0.69.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.70.1 | 0.69.0 | 0.57.5 |；protocolVersion 仍 1。
+
+- **修复 Windows CI 检出失败**：`test/fixtures/keepalive-r2/pending/sess-wait-valid/` 下夹具文件名含 `:`（`taskboard:t-77:1:notify.deferred:v3.json`）在 Windows 非法路径，重命名为 `taskboard-t-77-1-notify.deferred-v3.json`，同步 `manifest.json` 与 `test/keepalive-crossrepo-fixtures.mjs`（内容与哈希不变，跨样本断言仍 PASS）。
+- **0.70.0 内容原样保留**（v0.70.0 tag 保留不动，不作为发布版；发布以 v0.70.1 为准）：sudo-bridge Lane2 + keepalive h1-h6 + N6 任意点位回退 + N4/N5/双端对齐门禁。
+- **测试/门**：`node test/keepalive-crossrepo-fixtures.mjs` PASS；`keepalive-impl-r1/gate.sh --lane all` 28/0/0；`pi-hub-server/scripts/gate.sh --fast` FAIL=0 SKIP=0。
+
 ## v0.70.0 — 2026-12-21（sudo-bridge Lane2 + keepalive h1-h6 + N6 任意点位回退 + N4/N5 + 双端对齐；pin protocol ^1.13.0 / web 0.69.0）
 
 > 依赖 pin：pi-hub-protocol ^1.13.0（1.13.0）、pi-hub-web 精确 0.69.0、pi-auto-unattended 精确 7.4.0；矩阵行 | 1 | 0.70.0 | 0.69.0 | 0.57.5 |；protocolVersion 仍 1（只增协议，无破坏）。

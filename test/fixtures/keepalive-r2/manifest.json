@@ -12,7 +12,7 @@
     "outbox/outbox-rows.json": "25f11697a5c0b205a9a238f900f1b771227b8b817ad273e22ddd3d61e64d1a6b",
     "pending/queued-mailbox-send-stdout.txt": "4ae5d28e3df530116bb671c6990087c1e8a8604c7fc867a5512851491d1dfba5",
     "pending/sess-wait-valid/bad-json.json": "288e734d4d295870743dc244ddbf732b32babcce1a105acaf1209fcb43abd3ad",
-    "pending/sess-wait-valid/taskboard:t-77:1:notify.deferred:v3.json": "6b9a8bb2dfd6e28a72d65f54b5b3e8e8937ae1fc22959ca40f56e0c7a322d7cc",
+    "pending/sess-wait-valid/taskboard-t-77-1-notify.deferred-v3.json": "6b9a8bb2dfd6e28a72d65f54b5b3e8e8937ae1fc22959ca40f56e0c7a322d7cc",
     "waiting/424242.json": "44b9124edba66f7122b31af5b456f7d9e13cf39492d27e2e2d40d017194a1aa8",
     "waiting/999001.json": "b05954052b50298f50906b95a3d845da77262ec74b5e91dffeb61e4ac4a669e2",
     "waiting/by-session/bad-identity.json": "4a28a26a497f38824e505a5190436673002f5eee52f5a828b4e641a7c0eae349",

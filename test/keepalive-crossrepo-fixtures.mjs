@@ -225,7 +225,7 @@ const relOf = (full) => path.relative(FIXTURES, full).split(path.sep).join("/");
 // ---------- ② 跨样本一致（pending ↔ waiting ↔ outbox ↔ stdout） ----------
 {
   const waitingValid = JSON.parse(fs.readFileSync(path.join(FIXTURES, "waiting/by-session/sess-wait-valid.json"), "utf8"));
-  const pendingRel = "pending/sess-wait-valid/taskboard:t-77:1:notify.deferred:v3.json";
+  const pendingRel = "pending/sess-wait-valid/taskboard-t-77-1-notify.deferred-v3.json";
   const pending = JSON.parse(fs.readFileSync(path.join(FIXTURES, pendingRel), "utf8"));
   const outbox = JSON.parse(fs.readFileSync(path.join(FIXTURES, "outbox/outbox-rows.json"), "utf8"));
   const stdout = fs.readFileSync(path.join(FIXTURES, "pending/queued-mailbox-send-stdout.txt"), "utf8").trim();
