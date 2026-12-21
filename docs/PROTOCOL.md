@@ -58,7 +58,7 @@
 | `local_only` | 403 | 该路由只接受 loopback 请求 |
 | `admin_requires_token` | 403 | `/v1/admin/*` 需要主令牌或设备令牌（cookie 默认不行；Q6 主机侧只读开关开启后仅只读 GET 放行） |
 | `insecure_bridge_transport` | 403 | sudo 密码答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）；fail-closed 不写回 pi |
-| `operator_required` | 403 | 运维写操作需要 operator 授权（主令牌/设备令牌/已完成配对式一次授权的 web 客户端）：Q7 三例（`POST /v1/sessions/:id/inactive`、`DELETE /v1/sessions/:id`、`POST /v1/settings`）+ `POST /v1/workspaces/inactive`（同类会话级批量停止/持久偏好写入，复核 P1-1 同门）与 `POST /v1/doctor`、`/v1/admin/*` 写；未授权 cookie 保持只读 |
+| `operator_required` | 403 | 运维写操作需要 operator 授权（主令牌/设备令牌/已完成配对式一次授权的 web 客户端；授权入口 = 主机运行 `pi-hub web` 用一次性码登录）：Q7 三例（`POST /v1/sessions/:id/inactive`、`DELETE /v1/sessions/:id`、`POST /v1/settings`）+ `POST /v1/workspaces/inactive`（同类会话级批量停止/持久偏好写入，复核 P1-1 同门）与 `POST /v1/doctor`、`/v1/admin/*` 写；未授权 cookie 保持只读 |
 | `session_token_forbidden` | 403 | 会话窄令牌越权（不在白名单内） |
 | `csrf` | 403 | cookie 鉴权下非 GET/HEAD 缺 `x-pi-csrf` 或不匹配 |
 | `ip_not_allowed` | 403 | 来源地址不在 `PI_HUB_ALLOW_CIDRS` |

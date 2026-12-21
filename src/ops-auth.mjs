@@ -15,8 +15,9 @@
  * （只存哈希，不落 cookie 原文；hub 重启 = 浏览器会话需重登，clientKey 自然作废）。
  * 撤销（`revokedAt` 非空）或关闭开关后**立即**回到 403（每次现读文件，不做进程内缓存）。
  *
- * Phase 2 补齐项（不在本轮）：`POST /v1/web/ops-authorize {code}` 一次性授权码消费端点、
- * 主机侧短时授权码生成/展示（CLI/`pi-hub web`）、面板撤销入口（DESIGN §3.2.2 / §3.3.3）。
+ * 授权入口：主机侧 `pi-hub web`（loopback+主令牌生成一次性码）兑换成功即把该会话 clientKey
+ * 写入 `ops-auth.json`（`POST /v1/web/otp/redeem` → `issueWebSession(reason:"otp")` → `grantOpsClient`）。
+ * 仍待 Phase 2：独立 `POST /v1/web/ops-authorize` 端点、面板撤销入口（DESIGN §3.2.2 / §3.3.3）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -91,6 +92,33 @@ export function isOpsOperator({ configDir, auth = null, cookieValue = null } = {
   if (!key) return false;
   const rec = readOpsAuth(configDir).clients[key];
   return Boolean(rec && !rec.revokedAt);
+}
+
+/**
+ * 记一次主机侧配对式授权：把该 clientKey 写入 `ops-auth.json`（authorizedAt=now、撤销清空），
+ * 保留既有 readOnlyAdmin 与其它客户端记录。原子写 0600；写失败抛出（授权不能假装成功）。
+ * @param {{configDir:string, clientKey:string|null, now?:number}} input
+ * @returns {{ok:boolean, clientKey?:string, authorizedAt?:string, error?:string}}
+ */
+export function grantOpsClient({ configDir, clientKey = null, now = Date.now() } = {}) {
+  if (typeof clientKey !== "string" || !/^[0-9a-f]{64}$/.test(clientKey)) {
+    return { ok: false, error: "invalid clientKey" };
+  }
+  const current = readOpsAuth(configDir);
+  if (current.error) return { ok: false, error: current.error };
+  const at = new Date(Number.isFinite(now) ? now : Date.now()).toISOString();
+  const doc = {
+    version: OPS_AUTH_VERSION,
+    readOnlyAdmin: current.readOnlyAdmin === true,
+    clients: { ...current.clients, [clientKey]: { authorizedAt: at, revokedAt: null } },
+  };
+  const file = opsAuthFile(configDir);
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return { ok: true, clientKey, authorizedAt: at };
 }
 
 /**

@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+
+## v0.73.1 — 2026-12-21（修 web「标记不活跃」按钮不生效：`pi-hub web` OTP 兑换即配对式授权 operator）
+
+> 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.72.1、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.73.1 | 0.72.1 | 0.60.0 |；protocolVersion 仍 1。
+
+- **根因**：普通 web cookie 默认是只读 viewer（Q7 operator 门），而配对式授权入口缺失；`pi-hub web` 的主机侧一次性码（loopback+主令牌生成）兑换后只建 cookie 未写 `ops-auth.json`，导致工作区「标记为不活跃」/回收槽位/maxLive 控件在 web 全部置灰「不生效」。
+- **修复**：`src/ops-auth.mjs` 新增 `grantOpsClient`（原子写 0600，保留 readOnlyAdmin/其它客户端）；`src/server.mjs#issueWebSession` 仅在 `reason === "otp"` 时把该会话 clientKey 记入 `ops-auth.json`（authorizedAt/revokedAt=null）；普通 `/v1/web/login` cookie 仍为未授权只读（Q6/Q7 不松）。web 侧 i18n 引导改为「主机运行 `pi-hub web` 重新打开浏览器完成一次授权」。
+- **测试/门**：`test/ops-panel-readonly.mjs` 新增配对式授权正控（OTP cookie 可写 + `ops-auth.json` 记录）与普通 login cookie 仍 403 的负控；`gate.sh --fast` FAIL=0 SKIP=0。
+
+
 ## v0.73.0 — 2026-12-21（排队消息投递即清影子 + 消费 web 0.72.0/安卓 0.60.0 + README 精简）
 
 > 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.72.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.73.0 | 0.72.0 | 0.60.0 |；protocolVersion 仍 1。

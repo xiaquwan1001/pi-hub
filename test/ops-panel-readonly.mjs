@@ -103,6 +103,59 @@ try {
     await hub.close().catch(() => {});
   }
 
+  // ---------- 1b) 配对式授权：主机 OTP 兑换出的 cookie 是 operator（可写）；普通 login cookie 仍只读 ----------
+  {
+    rmOps();
+    const h = await bootHub();
+    try {
+      const created = await fetch(h.base + "/v1/web/otp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${h.hub.token}`, "content-type": "application/json" },
+        body: "{}",
+      });
+      const code = (await created.json())?.code;
+      const redeem = await fetch(h.base + "/v1/web/otp/redeem", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const otpCookie = (redeem.headers.get("set-cookie") ?? "").split(";")[0];
+      const otpCall = async (method, apiPath, { headers = { cookie: otpCookie }, body } = {}) => {
+        const res = await fetch(h.base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: res.status, body: await res.json().catch(() => null) };
+      };
+      const otpCsrf = (await otpCall("GET", "/v1/web/csrf"))?.body?.csrf;
+      const otpWriteHeaders = { cookie: otpCookie, "x-pi-csrf": otpCsrf ?? "", "content-type": "application/json" };
+      const diag = await otpCall("GET", "/v1/admin/diagnostics");
+      const write = await otpCall("POST", "/v1/workspaces/inactive", {
+        headers: otpWriteHeaders,
+        body: { path: "/tmp/ops-otp-ws", inactive: false },
+      });
+      check(
+        "配对式授权：主机 OTP 兑换的 cookie 是 operator（diagnostics operator:true + 工作区不活跃端点可写）",
+        created.status === 201 && redeem.status === 200 && diag.status === 200 && diag.body?.operator === true && write.status === 200,
+        `otp=${created.status} redeem=${redeem.status} diag=${diag.status}/${diag.body?.operator} write=${write.status}`,
+      );
+      const opsDoc = fs.existsSync(opsFile) ? JSON.parse(fs.readFileSync(opsFile, "utf8")) : null;
+      const records = Object.values(opsDoc?.clients ?? {});
+      check(
+        "配对式授权：ops-auth.json 落 authorizedAt 非空/revokedAt=null 的 clientKey 记录",
+        records.length === 1 && typeof records[0]?.authorizedAt === "string" && records[0]?.revokedAt === null,
+        JSON.stringify(records),
+      );
+      // 普通 login 换的 cookie（h.cookie）仍必须不是 operator（Q7 门不松）
+      const loginWrite = await h.call("POST", "/v1/workspaces/inactive", { headers: h.cookieHeaders, body: { path: "/tmp/ops-login-ws", inactive: false } });
+      check(
+        "配对式授权不放宽普通 login cookie：未授权 cookie 写仍 403 operator_required",
+        loginWrite.status === 403 && loginWrite.body?.error?.code === "operator_required",
+        `${loginWrite.status} ${JSON.stringify(loginWrite.body)}`,
+      );
+    } finally {
+      rmOps();
+      await h.hub.close().catch(() => {});
+    }
+  }
+
   // ---------- 2) web 面板资产（只读、textContent、双端 i18n、降级分支） ----------
   const html = fs.readFileSync(path.join(WEB_ROOT, "index.html"), "utf8");
   const panels = fs.readFileSync(path.join(WEB_ROOT, "panels.js"), "utf8");
