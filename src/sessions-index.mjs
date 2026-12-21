@@ -5,6 +5,7 @@ import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
 // 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
 import { extraSessionDirs } from "./settings.mjs";
 import { SYSTEM_NOTIFY_TAG_RE } from "./queue-ops.mjs";
+import { attachmentsOf } from "./attachments.mjs";
 
 const HEAD_BYTES = 64 * 1024;
 /**
@@ -597,6 +598,8 @@ export function projectMessageBlocks(message, { turnIndex = 0, messageIndex = 0 
  */
 export function readHistory(file, opts = {}) {
   const limit = opts.limit ?? 0; // 0 = 全部
+  const customAttach = hasCustomAttachOptions(opts);
+  const attachOpts = attachOptionsOf(opts);
   let stat;
   try {
     stat = fs.statSync(file);
@@ -606,18 +609,21 @@ export function readHistory(file, opts = {}) {
     historyCacheCounters.misses++;
     return [];
   }
-  const cached = historyCache.get(file);
+  const cached = customAttach ? null : historyCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     historyCacheCounters.hits++;
     // 命中即刷新 LRU 位置（Map 保序，删了再插回到队尾）。
     historyCache.delete(file);
     historyCache.set(file, cached);
-    const messages = cached.messages;
+    // 装饰步骤放在返回前：缓存里存的是未挂 attachments 的消息对象与平行附件清单，
+    // 每次返回浅拷贝一条挂 attachments 的副本（纯文本消息对象原样复用 ⇒ 深度相等不变、缓存不被改写）。
+    const messages = decorateWithAttachments(cached.messages, cached.attachments);
     return limit > 0 ? messages.slice(-limit) : messages.slice();
   }
   let out;
   try {
-    out = parseHistoryText(fs.readFileSync(file, "utf8"));
+    const text = fs.readFileSync(file, "utf8");
+    out = customAttach ? parseHistoryTextWithAttachOptions(text, attachOpts) : parseHistoryText(text);
   } catch {
     // 与老行为一致：读不到就是没有历史（含 stat 到 read 之间被删掉的竞态）。
     historyCache.delete(file);
@@ -625,11 +631,20 @@ export function readHistory(file, opts = {}) {
     return [];
   }
   historyCacheCounters.misses++;
-  historyCache.delete(file);
-  historyCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, messages: out });
-  // LRU 淘汰：超上限踢最久未用的那份（`Map.keys()` 首项）。
-  while (historyCache.size > HISTORY_CACHE_MAX) historyCache.delete(historyCache.keys().next().value);
-  return limit > 0 ? out.slice(-limit) : out.slice();
+  // 把附件清单拆到平行数组、消息本体保持未装饰（缓存不存装饰结果；返回前再挂）。
+  const metas = out.map((m) => {
+    const atts = m.attachments && m.attachments.length ? m.attachments : null;
+    if (Object.prototype.hasOwnProperty.call(m, "attachments")) delete m.attachments;
+    return atts;
+  });
+  const decorated = decorateWithAttachments(out, metas);
+  if (!customAttach) {
+    historyCache.delete(file);
+    historyCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, messages: out, attachments: metas });
+    // LRU 淘汰：超上限踢最久未用的那份（`Map.keys()` 首项）。
+    while (historyCache.size > HISTORY_CACHE_MAX) historyCache.delete(historyCache.keys().next().value);
+  }
+  return limit > 0 ? decorated.slice(-limit) : decorated.slice();
 }
 
 /** `readHistory` 解析缓存的可观测计数（测试/诊断用；`entries` = 当前缓存份数）。 */
@@ -784,8 +799,41 @@ export function countersFromMessages(messages) {
   return counters;
 }
 
-/** 活动记录 → 规整历史（`turnIndex/messageIndex` 按传入路径顺序重算，与 live 口径一致）。 */
-function messagesFromRecords(records) {
+/** 是否传了测试注入的附件选项（uploadDir/materialize/maxBytes）：自定义路径不进 LRU 缓存。 */
+function hasCustomAttachOptions(opts) {
+  return Boolean(
+    opts &&
+      (Object.prototype.hasOwnProperty.call(opts, "uploadDir") ||
+        Object.prototype.hasOwnProperty.call(opts, "materialize") ||
+        Object.prototype.hasOwnProperty.call(opts, "maxBytes")),
+  );
+}
+
+/** 从 readHistory 的 opts 里挑出附件投影选项（其余字段如 limit 不往下传）。 */
+function attachOptionsOf(opts) {
+  const out = {};
+  if (!opts) return out;
+  if (opts.uploadDir !== undefined) out.uploadDir = opts.uploadDir;
+  if (opts.maxBytes !== undefined) out.maxBytes = opts.maxBytes;
+  if (opts.materialize !== undefined) out.materialize = opts.materialize;
+  return out;
+}
+
+/** 未装饰消息 + 平行附件清单 → 返回消息（有附件的浅拷贝并挂 `attachments`，纯文本保持原对象）。 */
+function decorateWithAttachments(messages, metas) {
+  if (!Array.isArray(metas)) return messages;
+  return messages.map((m, i) => {
+    const atts = metas[i];
+    return atts && atts.length ? { ...m, attachments: atts.slice() } : m;
+  });
+}
+
+/**
+ * 活动记录 → 规整历史（`turnIndex/messageIndex` 按传入路径顺序重算，与 live 口径一致）。
+ * 按协议 additive `attachments[]` 投影 user 消息（空数组不写键）；`attachOpts` 可注入
+ * uploadDir/materialize（默认走 UPLOAD_DIR 内容寻址材料化）。
+ */
+function messagesFromRecords(records, attachOpts = {}) {
   const out = [];
   // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant（口径 = `advanceCounters`）。
   // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
@@ -810,7 +858,7 @@ function messagesFromRecords(records) {
         toolCalls.push({ id: b.id, name: b.name, args: b.arguments ?? b.args ?? null });
       }
     }
-    out.push({
+    const outMsg = {
       entryId: rec.id,
       role: m.role,
       text: textParts.join("\n"),
@@ -833,7 +881,12 @@ function messagesFromRecords(records) {
       provider: m.provider ?? null,
       durationMs: m.durationMs ?? null,
       stopReason: m.stopReason ?? null,
-    });
+    };
+    if (m.role === "user") {
+      const attachments = attachmentsOf(m, attachOpts);
+      if (attachments.length) outMsg.attachments = attachments;
+    }
+    out.push(outMsg);
   }
   return out;
 }
@@ -846,9 +899,9 @@ function messagesFromRecords(records) {
  * @param {string|null|undefined} leafId
  * @returns {any[]}
  */
-export function activeHistoryMessages(entries, leafId) {
+export function activeHistoryMessages(entries, leafId, opts = {}) {
   const path = activeEntryPath(entries, leafId);
-  return path.length ? messagesFromRecords(path) : [];
+  return path.length ? messagesFromRecords(path, attachOptionsOf(opts)) : [];
 }
 
 /**
@@ -912,6 +965,11 @@ function parseHistoryText(text) {
   return messagesFromRecords(activeHistoryRecords(parseRecords(text)));
 }
 
+/** 同 parseHistoryText，但带测试注入的附件选项（自定义 uploadDir/materialize，不进 LRU 缓存）。 */
+function parseHistoryTextWithAttachOptions(text, attachOpts) {
+  return messagesFromRecords(activeHistoryRecords(parseRecords(text)), attachOpts);
+}
+
 /**
  * 会话文件 → 历史消息 + 「是否只读到窗口」。
  *
@@ -925,7 +983,7 @@ function parseHistoryText(text) {
  * @param {string} file
  * @returns {{messages:any[], truncated:boolean}}
  */
-export function readHistoryWindowed(file) {
+export function readHistoryWindowed(file, opts = {}) {
   let stat;
   try {
     stat = fs.statSync(file);
@@ -933,11 +991,11 @@ export function readHistoryWindowed(file) {
     return { messages: [], truncated: false };
   }
   if (stat.size <= HEAD_RETRY_BYTES + TAIL_RETRY_BYTES) {
-    return { messages: readHistory(file), truncated: false };
+    return { messages: readHistory(file, opts), truncated: false };
   }
   const head = parseRecords(readHead(file, HEAD_RETRY_BYTES));
   const tail = parseRecords(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
-  const messages = messagesFromRecords(activeHistoryRecords([...head, ...tail]));
+  const messages = messagesFromRecords(activeHistoryRecords([...head, ...tail]), attachOptionsOf(opts));
   return { messages, truncated: true };
 }
 

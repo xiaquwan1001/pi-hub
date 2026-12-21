@@ -29,6 +29,7 @@ import { HttpError } from "./registry.mjs";
 import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
+import { attachmentsOf } from "./attachments.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -483,8 +484,12 @@ export class AttachedSession {
       this.#bumpCounters("user");
       this.state.messageCount += 1;
       // 正文与 `assistant_message` 同一口径（`textOf`：字符串 content 或 text 块拼接）；
-      // 图片/附件只有路径文本，没有二进制通道。
-      this.emit({ type: "user_message", text: textOf(m), ts, source: "attach" });
+      // 图片/附件只有路径文本，没有二进制通道；协议 additive `attachments[]` 由同一投影函数给出
+      // （attach 转发落盘的 `[附件] path` 尾注与桌面写者落盘的内联 image 块都走 `attachmentsOf`）。
+      const ev = { type: "user_message", text: textOf(m), ts, source: "attach" };
+      const attachments = attachmentsOf(m);
+      if (attachments.length) ev.attachments = attachments;
+      this.emit(ev);
       return;
     }
     if (m.role === "assistant") {

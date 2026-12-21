@@ -24,6 +24,7 @@ import {
   readToken,
 } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf } from "./sessions-index.mjs";
+import { attachmentsOf } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -311,7 +312,7 @@ function normalizeMessages(messages, limit = 0) {
       }
     }
     const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : (m.timestamp ?? null);
-    out.push({
+    const msg = {
       entryId: m.id ?? null,
       role: m.role,
       text: parts.join("\n"),
@@ -332,7 +333,13 @@ function normalizeMessages(messages, limit = 0) {
       provider: m.provider ?? null,
       durationMs: m.durationMs ?? null,
       stopReason: m.stopReason ?? null,
-    });
+    };
+    if (m.role === "user") {
+      // additive `attachments[]`：/history 的 RPC 降级路径（get_messages）与文件口径同一投影。
+      const attachments = attachmentsOf(m);
+      if (attachments.length) msg.attachments = attachments;
+    }
+    out.push(msg);
   }
   return limit > 0 ? out.slice(-limit) : out;
 }

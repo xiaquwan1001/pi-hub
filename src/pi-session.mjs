@@ -9,6 +9,7 @@ import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
+import { attachmentsOf } from "./attachments.mjs";
 
 /**
  * pi 的 `get_state()` / `fork` 回给 hub 的 `sessionFile` 是**相对 pi 自己的 cwd** 的
@@ -860,7 +861,13 @@ export function normalizeEvent(ev, ctx = {}) {
       return { emit: { type: "status", status: "thinking" }, status: "thinking" };
     case "message_start": {
       const m = ev.message;
-      if (m?.role === "user") return { emit: { type: "user_message", text: extractText(m), ts: tsIso(m) }, turnIndex: turnIndex + 1 };
+      if (m?.role === "user") {
+        const emit = { type: "user_message", text: extractText(m), ts: tsIso(m) };
+        // additive：附件（`[附件]` 尾注 + 内联 image 块材料化）只在非空时挂上，纯文本事件形状不变。
+        const attachments = attachmentsOf(m);
+        if (attachments.length) emit.attachments = attachments;
+        return { emit, turnIndex: turnIndex + 1 };
+      }
       if (m?.role === "assistant") {
         const nextMessage = messageIndex + 1;
         // blockIndex=null：这是整条 message 的起点，不是某一块。

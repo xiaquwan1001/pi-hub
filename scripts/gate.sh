@@ -228,6 +228,8 @@ case "$MODE" in
     run_step "web-protocol-paths:selftest" 180 node "$HUB/test/web-protocol-paths.mjs" --selftest
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
+    run_step "web-attachments-cross" 240 node "$HUB/test/web-attachments-cross.mjs"
+    run_step "web-attachments-cross:selftest" 240 node "$HUB/test/web-attachments-cross.mjs" --selftest
     # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）
     run_step "web-steer" 120 node "$HUB/test/web-steer.mjs"
     # i18n 基础层（dispatch-r15 W-I18N）：web 键表完整性（K1..K4）+ 硬编码 CJK 棘轮（R1）+ 运行时单测，各带 --selftest 阴控
@@ -246,6 +248,13 @@ case "$MODE" in
     run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
     # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
     run_step "bridge-endpoint" 300 node "$HUB/test/bridge-endpoint.mjs"
+    # sudo-bridge-r1 Lane4：降级扩展 hide+block（mock pi 单测 + 真 pi RPC 冒烟，不调模型）
+    run_step "sudo-gate" 180 node "$HUB/test/sudo-gate.mjs"
+    # sudo-bridge-r1 Lane4：真 pi 端到端（本地 mock provider；bridge 正控+阴控/哨兵红线）
+    run_step "bridge-e2e" 300 node "$HUB/test/bridge-e2e.mjs"
+    # attachment-cross-client-visibility-r1：图片材料化 + history/SSE attachments 投影 + 阴控
+    run_step "attachments-cross" 180 node "$HUB/test/attachments-cross.mjs"
+    run_step "attachments-cross:selftest" 180 node "$HUB/test/attachments-cross.mjs" --selftest
     # 会话子进程孤儿回收（P1 lane A）：detached 进程组回收 + 自然退出补杀 + hub 退出强制整组 + selftest 坏样本必红
     run_step "orphan-reap" 180 node "$HUB/test/orphan-reap.mjs"
     run_step "orphan-reap:selftest" 180 node "$HUB/test/orphan-reap.mjs" --selftest
