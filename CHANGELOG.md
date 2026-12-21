@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.71.0 — 2026-12-21（附件跨端可见 + sudo-bridge Lane4 + acceptance 阶段 2 + P2 收尾；pin protocol 1.14.0 / web 0.70.0）
+
+> 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.70.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.71.0 | 0.70.0 | 0.58.0 |；protocolVersion 仍 1。
+
+- 附件跨端可见（attachment-cross-client-visibility-r1）：协议 additive attachments 投影；新增 src/attachments.mjs 内容寻址材料化（上传目录 0700/0600、幂等、单张失败跳过、不泄漏 base64）；history/SSE/attach/RPC 降级同口径挂 attachments，正文 text 不变；新增 test/attachments-cross.mjs（43 正控 + 15 阴控）与 test/web-attachments-cross.mjs（36 正控 + 5 变异阴控）并登记 scripts/gate.sh。
+- sudo-bridge-r1 Lane4：新增 extensions/hub-sudo-gate.js（gate 模式 hide+block sudo_exec，active 放行）并在 src/pi-args.mjs 自动加载（all/explicit，none 不加载）；新增 test/sudo-gate.mjs（20）与 test/bridge-e2e.mjs（45 真 pi RPC，本地 mock provider，密码哨兵红线 0 泄漏）；test/_isolate.mjs 补 XDG_RUNTIME_DIR 隔离；登记 scripts/gate.sh。
+- acceptance-test-units-r1 阶段 2：test/web-render.mjs 支持 --jobs=N 并行 selftest（默认 min(4,nproc)；串行 875.75s → jobs=4 229s → jobs=8 125s），PASS 名集与基线 160 名严格等价、坏基线必红；新增 test/units/selftest-baseline.names、manifest 136 条。
+- P2 收尾：keepalive d1 lane；web-ui 注释与 SPEC X50 token 对齐；bridge-endpoint Lane3 扫描面；web-i18n 未知 --android flag rc=2 回归；docs/PROTOCOL-COMPAT.md 矩阵与 CHANGELOG 纯文本基线修复。
+- 测试/门：pi-hub-server/scripts/gate.sh --fast FAIL=0 SKIP=0（含 sudo-gate、bridge-e2e、attachments-cross、web-attachments-cross）；cross spec 501 断言。
+
 ## v0.70.3 — 2026-12-21（P2 收尾 + keepalive H-5 夹具与 plugin P-7 同份对齐）
 
 > 依赖 pin：pi-hub-protocol ^1.13.0、pi-hub-web 精确 0.69.1、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.70.3 | 0.69.1 | 0.57.6 |；protocolVersion 仍 1。
