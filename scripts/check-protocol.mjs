@@ -300,6 +300,7 @@ const NON_EVENT_LITERALS = new Map([
   ["thinking", "sessions-index.mjs / web：历史条目块类型"],
   ["message", "sessions-index.mjs / web / android：会话树 entry.type（user/assistant/toolResult 承载条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
   ["custom_message", "sessions-index.mjs / web / android：会话树 entry.type（注入/自定义消息条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
+  ["image", "attachments.mjs / web attachments.js：user 消息附件 `attachments[].type` 枚举值（不是 SSE 事件；attachment-cross-client-visibility-r1 方案 A）"],
 ]);
 const SHAPE = /^[a-z][a-z0-9_]*$/;
 /** 这些单字在构造器参数里是同名对象/枚举/编码，不是错误码。 */

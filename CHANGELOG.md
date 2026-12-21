@@ -9,9 +9,9 @@
 
 > 依赖 pin：pi-hub-protocol ^1.13.0、pi-hub-web 精确 0.69.1、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.70.3 | 0.69.1 | 0.57.6 |；protocolVersion 仍 1。
 
-- **H-5 跨仓夹具对齐（keepalive-impl-r1）**：`test/fixtures/keepalive-r2/**` 镜像 plugin `pi-auto-core/test/fixtures/keepalive-r2/manifest.json#mirrorForH5` 全量 19 样本（waiting/by-session、waiting/pid、pending、outbox、mailbox-send），`test/keepalive-crossrepo-fixtures.mjs` 自动探测 plugin 实际路径并逐文件 sha256 对拍（19/19，不再 SKIP）；保留 hub 独有 8 case（20 cases/27 samples）。
-- **P2 收尾**：`scripts/check-i18n.mjs` 未知 flag（如 --android）rc=2 不再静默跑 web 门；`test/bridge-endpoint.mjs` Lane3 条件断言（扫 pi-hub-web/*.js）；`test/fork-anchor.mjs` F4d 接受 `t("actions.forkHistoryIncomplete")`；`test/smoke.mjs` B1b 出界 settingsPackages 改隔离夹具（不再依赖本机 settings）；`test/web-render.mjs` 新增 N4 坏 root 阴控；`test/web-ui.mjs`/`web-i18n.mjs` 同步 turn-actions.js 源拼接与未知 flag 阴控。
-- **D-1 隔离演练脚本**（.pi/plans/keepalive-impl-r1/drill.sh）已落地并纳入 keepalive gate `--lane d1`（不在本包）。
+- H-5 跨仓夹具对齐（keepalive-impl-r1）：test/fixtures/keepalive-r2 下全部夹具 镜像 plugin pi-auto-core/test/fixtures/keepalive-r2/manifest.json#mirrorForH5 全量 19 样本（waiting/by-session、waiting/pid、pending、outbox、mailbox-send），test/keepalive-crossrepo-fixtures.mjs 自动探测 plugin 实际路径并逐文件 sha256 对拍（19/19，不再 SKIP）；保留 hub 独有 8 case（20 cases/27 samples）。
+- P2 收尾：scripts/check-i18n.mjs 未知 flag（如 --android）rc=2 不再静默跑 web 门；test/bridge-endpoint.mjs Lane3 条件断言（扫 pi-hub-web/*.js）；test/fork-anchor.mjs F4d 接受 t("actions.forkHistoryIncomplete")；test/smoke.mjs B1b 出界 settingsPackages 改隔离夹具（不再依赖本机 settings）；test/web-render.mjs 新增 N4 坏 root 阴控；test/web-ui.mjs/web-i18n.mjs 同步 turn-actions.js 源拼接与未知 flag 阴控。
+- D-1 隔离演练脚本（.pi/plans/keepalive-impl-r1/drill.sh）已落地并纳入 keepalive gate --lane d1（不在本包）。
 
 ## v0.70.2 — 2026-12-21（Windows 单测路径分隔符修复；承载 0.70.0/0.70.1 全部内容）
 
