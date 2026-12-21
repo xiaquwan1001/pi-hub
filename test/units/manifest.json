@@ -1,8 +1,8 @@
 {
   "schema": "pi-hub-acceptance-units/v1",
-  "phase": "acceptance-test-units-r1-phase1",
+  "phase": "acceptance-test-units-r1-phase2",
   "generatedFrom": "node test/web-render.mjs --list --json",
-  "note": "阶段 1 初版：仅登记 web-render.mjs 现有场景族（browser）与阴控组/root（selftest-full）；谓词/断言未变。",
+  "note": "阶段 2 重新生成：登记 web-render.mjs 全部场景族（browser）与阴控组/root（selftest-full）；谓词/断言未变（仅同步其他 lane 新增的单元，阶段 1 初版 113 条）。",
   "units": [
     {
       "id": "web-render/boot-smoke",
@@ -411,6 +411,62 @@
       "timeoutSec": 90
     },
     {
+      "id": "web-render/scenario-N4",
+      "kind": "scenario",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --only=web-render/scenario-N4",
+      "covers": [
+        "web-render/scenario-N4"
+      ],
+      "controls": [
+        "web-render/control/n4"
+      ],
+      "tier": "browser",
+      "timeoutSec": 90
+    },
+    {
+      "id": "web-render/scenario-N5",
+      "kind": "scenario",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --only=web-render/scenario-N5",
+      "covers": [
+        "web-render/scenario-N5"
+      ],
+      "controls": [
+        "web-render/control/n5"
+      ],
+      "tier": "browser",
+      "timeoutSec": 90
+    },
+    {
+      "id": "web-render/scenario-RW",
+      "kind": "scenario",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --only=web-render/scenario-RW",
+      "covers": [
+        "web-render/scenario-RW"
+      ],
+      "controls": [
+        "web-render/control/rw"
+      ],
+      "tier": "browser",
+      "timeoutSec": 90
+    },
+    {
+      "id": "web-render/scenario-P",
+      "kind": "scenario",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --only=web-render/scenario-P",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p"
+      ],
+      "tier": "browser",
+      "timeoutSec": 90
+    },
+    {
       "id": "web-render/control/grouping",
       "kind": "control",
       "unitType": "group",
@@ -690,10 +746,12 @@
         "web-render/control/g/no-padding-bug",
         "web-render/control/g/no-top-padding-bug",
         "web-render/control/g/always-visible-bug",
-        "web-render/control/g/composer-wide-bug"
+        "web-render/control/g/composer-wide-bug",
+        "web-render/control/g/usage-pie-bug",
+        "web-render/control/g/usage-pie-gauge-bug"
       ],
       "tier": "selftest-full",
-      "timeoutSec": 270
+      "timeoutSec": 330
     },
     {
       "id": "web-render/control/g/session-actions-row-bug",
@@ -826,6 +884,36 @@
       ],
       "controls": [
         "web-render/control/g/composer-wide-bug"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/g/usage-pie-bug",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/g/usage-pie-bug",
+      "covers": [
+        "web-render/scenario-G"
+      ],
+      "controls": [
+        "web-render/control/g/usage-pie-bug"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/g/usage-pie-gauge-bug",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/g/usage-pie-gauge-bug",
+      "covers": [
+        "web-render/scenario-G"
+      ],
+      "controls": [
+        "web-render/control/g/usage-pie-gauge-bug"
       ],
       "tier": "selftest-full",
       "timeoutSec": 30
@@ -1148,10 +1236,12 @@
         "web-render/control/tq/t-no-key",
         "web-render/control/tq/t-no-replay",
         "web-render/control/tq/q-no-restore",
-        "web-render/control/tq/q-no-strip"
+        "web-render/control/tq/q-no-strip",
+        "web-render/control/tq/q-restore-image",
+        "web-render/control/tq/q-dequeue-all-keep-records"
       ],
       "tier": "selftest-full",
-      "timeoutSec": 120
+      "timeoutSec": 180
     },
     {
       "id": "web-render/control/tq/t-no-key",
@@ -1213,6 +1303,36 @@
       ],
       "controls": [
         "web-render/control/tq/q-no-strip"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/tq/q-restore-image",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/tq/q-restore-image",
+      "covers": [
+        "web-render/scenario-Q2"
+      ],
+      "controls": [
+        "web-render/control/tq/q-restore-image"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/tq/q-dequeue-all-keep-records",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/tq/q-dequeue-all-keep-records",
+      "covers": [
+        "web-render/scenario-Q2"
+      ],
+      "controls": [
+        "web-render/control/tq/q-dequeue-all-keep-records"
       ],
       "tier": "selftest-full",
       "timeoutSec": 30
@@ -1714,6 +1834,238 @@
       ],
       "controls": [
         "web-render/control/all-read/no-button"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/p",
+      "kind": "control",
+      "unitType": "group",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/p",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p/anchor-early",
+        "web-render/control/p/full-rebuild",
+        "web-render/control/p/no-direction",
+        "web-render/control/p/no-cooldown"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 120
+    },
+    {
+      "id": "web-render/control/p/anchor-early",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/p/anchor-early",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p/anchor-early"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/p/full-rebuild",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/p/full-rebuild",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p/full-rebuild"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/p/no-direction",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/p/no-direction",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p/no-direction"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/p/no-cooldown",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/p/no-cooldown",
+      "covers": [
+        "web-render/scenario-P"
+      ],
+      "controls": [
+        "web-render/control/p/no-cooldown"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/n4",
+      "kind": "control",
+      "unitType": "group",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n4",
+      "covers": [
+        "web-render/scenario-N4"
+      ],
+      "controls": [
+        "web-render/control/n4/no-local-save"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 45
+    },
+    {
+      "id": "web-render/control/n4/no-local-save",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n4/no-local-save",
+      "covers": [
+        "web-render/scenario-N4"
+      ],
+      "controls": [
+        "web-render/control/n4/no-local-save"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/n5",
+      "kind": "control",
+      "unitType": "group",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n5",
+      "covers": [
+        "web-render/scenario-N5"
+      ],
+      "controls": [
+        "web-render/control/n5/text-label",
+        "web-render/control/n5/speak-no-stop",
+        "web-render/control/n5/rewind-aria"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 90
+    },
+    {
+      "id": "web-render/control/n5/text-label",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n5/text-label",
+      "covers": [
+        "web-render/scenario-N5"
+      ],
+      "controls": [
+        "web-render/control/n5/text-label"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/n5/speak-no-stop",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n5/speak-no-stop",
+      "covers": [
+        "web-render/scenario-N5"
+      ],
+      "controls": [
+        "web-render/control/n5/speak-no-stop"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/n5/rewind-aria",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/n5/rewind-aria",
+      "covers": [
+        "web-render/scenario-N5"
+      ],
+      "controls": [
+        "web-render/control/n5/rewind-aria"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/rw",
+      "kind": "control",
+      "unitType": "group",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/rw",
+      "covers": [
+        "web-render/scenario-RW"
+      ],
+      "controls": [
+        "web-render/control/rw/fork-bug",
+        "web-render/control/rw/no-stream-guard",
+        "web-render/control/rw/no-warning"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 90
+    },
+    {
+      "id": "web-render/control/rw/fork-bug",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/rw/fork-bug",
+      "covers": [
+        "web-render/scenario-RW"
+      ],
+      "controls": [
+        "web-render/control/rw/fork-bug"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/rw/no-stream-guard",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/rw/no-stream-guard",
+      "covers": [
+        "web-render/scenario-RW"
+      ],
+      "controls": [
+        "web-render/control/rw/no-stream-guard"
+      ],
+      "tier": "selftest-full",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web-render/control/rw/no-warning",
+      "kind": "control",
+      "unitType": "root",
+      "file": "test/web-render.mjs",
+      "select": "node test/web-render.mjs --selftest --only=web-render/control/rw/no-warning",
+      "covers": [
+        "web-render/scenario-RW"
+      ],
+      "controls": [
+        "web-render/control/rw/no-warning"
       ],
       "tier": "selftest-full",
       "timeoutSec": 30

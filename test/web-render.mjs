@@ -38,6 +38,12 @@ import { spawn } from "node:child_process";
 const FIREFOX = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
 const SELFTEST = process.argv.includes("--selftest");
 const REQUESTED_TIMEOUT = Number(process.env.PI_HUB_RENDER_TIMEOUT_MS || 20000) || 20000;
+const TIMING = process.env.PI_HUB_RENDER_TIMING === "1";
+const PROCESS_T0 = Date.now();
+/** 耗时探针（`PI_HUB_RENDER_TIMING=1` 才打到 stderr；不影响 stdout 的 PASS/FAIL 名集）。 */
+const timingLog = (label, fields) => {
+  if (TIMING) console.error(`[render-timing] ${label} ${fields}`);
+};
 
 let failures = 0;
 let skips = 0;
@@ -108,6 +114,10 @@ function freePort() {
  * 静态断言与页面内造假 DOM 都不算数。单条抛异常 ⇒ 记 `{__error}`，由调用方折成 FAIL。
  */
 async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
+  const renderT0 = Date.now();
+  let tBrowser = 0;
+  let tWait = 0;
+  let tSteps = 0;
   const profile = tempDir("pi-hub-render-profile-");
   // 既有场景默认钉在 zh-CN 系统语言（i18n 默认 follow；本机无头 Firefox 默认 en-US 会把 UI 落成英文，
   // 这里的存量断言（加蛋中…/图片 1 等）是 zh-CN 基准口径；en-US 首屏由专门的「场景 LOCALE」覆盖）。
@@ -154,6 +164,7 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
       ws.addEventListener("open", resolve, { once: true });
       ws.addEventListener("error", () => reject(new Error(`BiDi WebSocket 连接失败：${wsUrl}`)), { once: true });
     });
+    tBrowser = Date.now();
 
     let nextId = 1;
     const pending = new Map();
@@ -208,6 +219,7 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
     const context = tree.contexts[0].context;
     await send("browsingContext.navigate", { context, url, wait: "complete" });
     await new Promise((r) => setTimeout(r, waitMs));
+    tWait = Date.now();
 
     const evaluate = async (expression) => {
       const res = await send("script.evaluate", {
@@ -244,6 +256,7 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
       }
     }
 
+    tSteps = Date.now();
     const errors = JSON.parse((await evaluate("JSON.stringify(window.__errs || [])")) || "[]");
     const result = {
       errors: [...errors, ...logs],
@@ -260,6 +273,13 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
     return result;
   } finally {
     kill();
+    const tB = tBrowser || Date.now();
+    const tW = tWait || tB;
+    const tS = tSteps || tW;
+    timingLog(
+      "render",
+      `browser=${tB - renderT0}ms wait=${tW - tB}ms steps=${tS - tW}ms tail=${Date.now() - tS}ms total=${Date.now() - renderT0}ms`,
+    );
   }
 }
 
@@ -6795,6 +6815,22 @@ if (CLI_ARGS.includes("--list")) {
   process.exit(0);
 }
 
+// ---- CLI：--jobs=<N>（selftest 并行度；正常 run 固定 1，场景族顺序/语义不变）----
+// 默认 `min(4, nproc)`（阶段 2 实测后回填，见 LANE-stage2.md）；`--jobs=1` 走原串行路径。
+function parseJobsArg() {
+  const idx = CLI_ARGS.findIndex((a) => a === "--jobs" || a.startsWith("--jobs="));
+  const nproc = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  if (idx === -1) return SELFTEST ? Math.min(4, nproc) : 1;
+  const raw = CLI_ARGS[idx] === "--jobs" ? CLI_ARGS[idx + 1] : CLI_ARGS[idx].slice("--jobs=".length);
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    console.error("[web-render] --jobs 需要正整数");
+    process.exit(2);
+  }
+  return n;
+}
+const JOBS_RAW = parseJobsArg();
+const JOBS = SELFTEST ? JOBS_RAW : 1;
 /** 解析 `--only`（精确 id；也接受短别名如 `scenario-G` / `control/qr` / `qr`，歧义或未知一律非 0）。 */
 function resolveOnlyIds(raws, kind) {
   const ids = new Set();
@@ -6834,6 +6870,13 @@ const wantControl = (rootId) => {
   if (!selectedControlIds) return true;
   return selectedControlIds.has(rootId) || selectedControlIds.has(CONTROL_ROOT_GROUP[rootId]);
 };
+/** 选中的阴控 root（按 `CONTROL_ROOT_SPECS` 顺序 = 串行 selftest 分块的输出顺序）。 */
+const SELECTED_ROOTS = CONTROL_ROOT_SPECS.filter((s) => wantControl(s.id));
+/** 编排进程：仅 selftest 且选中多个 root 且 `--jobs>1` 时启用；worker 子进程固定 `--jobs=1`。 */
+const ORCHESTRATE = SELFTEST && JOBS > 1 && SELECTED_ROOTS.length > 1;
+if (!SELFTEST && JOBS_RAW > 1) {
+  console.error("[web-render] 正常 run 不并行（场景共享 server 状态，保持顺序语义）；忽略 --jobs，按 1 跑");
+}
 /** 正常 run 选中判定：按断言名归族，只报选中单元的断言。 */
 const scenarioUnitFor = (name) => SCENARIO_UNITS.find((u) => u.match.test(name));
 const shouldReport = (name) => {
@@ -6859,6 +6902,7 @@ if (!process.env.PI_HUB_WEB_ROOT) process.env.PI_HUB_WEB_ROOT = DIST_ROOT;
 
 /** 拷一份 dist 到临时目录再做一处注入。返回注入后的 root（`内联替换` 敢不命中就报错）。 */
 function doctoredWebRoot(file, needle, replacement) {
+  if (ORCHESTRATE) return null;
   const dir = tempDir("pi-hub-render-doctored-");
   fs.cpSync(DIST_ROOT, dir, { recursive: true });
   const target = path.join(dir, file);
@@ -6874,6 +6918,7 @@ function doctoredWebRoot(file, needle, replacement) {
  * 搬到顶栏外/行外，再插回去）。返回后必须与原文不同 —— 否则报错，不许假绿。
  */
 function doctoredWebRootMutate(file, mutate, label) {
+  if (ORCHESTRATE) return null;
   const dir = tempDir("pi-hub-render-doctored-");
   fs.cpSync(DIST_ROOT, dir, { recursive: true });
   const target = path.join(dir, file);
@@ -7564,10 +7609,16 @@ const R13_ATT_OLD_ROOT = SELFTEST
   )
   : null;
 
-const { createHubServer } = await import("../src/server.mjs");
-const hub = createHubServer({});
-const address = await hub.listen({ port: 0, host: "127.0.0.1" });
-const base = `http://127.0.0.1:${address.port}/`;
+// 编排进程自己不跑页面（只汇总 worker）：不拷坏 root、不起 server；worker 子进程各自构造/启动。
+let hub = { close: async () => {} };
+let base = "";
+if (!ORCHESTRATE) {
+  const { createHubServer } = await import("../src/server.mjs");
+  hub = createHubServer({});
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  base = `http://127.0.0.1:${address.port}/`;
+}
+timingLog("startup", `init_to_server=${Date.now() - PROCESS_T0}ms`);
 
 /** 带注入 web root 跑一次页面（拿到观测结果或错误文本）。 */
 async function renderWith(root, options) {
@@ -7583,7 +7634,114 @@ async function renderWith(root, options) {
   }
 }
 
-if (!fs.existsSync(FIREFOX)) {
+
+/**
+ * selftest 并行编排（acceptance-test-units-r1 阶段 2）：每个阴控 root 交给一个 worker 子进程
+ * （`--selftest --only=<root> --jobs=1`：各自独立 server/端口、config+upload 临时目录、Firefox profile），
+ * 并发上限 `--jobs=N`，完成一个立刻取下一个（按 root 时长自然负载均衡）。输出按 `CONTROL_ROOT_SPECS`
+ * 顺序回放（与串行同名序）；任一 worker 异常退出 / FAIL / PASS 名重复 / 与基线名集不等 ⇒ FAIL（rc=1）。
+ * 基线名集对照：`PI_HUB_RENDER_EXPECT_NAMES=<file>`（仅全量 run 生效；缺失/多余/重复均判 FAIL）。
+ */
+async function runSelftestParallel(roots) {
+  const t0 = Date.now();
+  const results = new Array(roots.length);
+  let next = 0;
+  const runRoot = (rootId) =>
+    new Promise((resolve) => {
+      const started = Date.now();
+      const child = spawn(process.execPath, [process.argv[1], "--selftest", `--only=${rootId}`, "--jobs=1"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => {
+        out += d;
+      });
+      child.stderr.on("data", (d) => {
+        err += d;
+      });
+      child.on("error", (e) =>
+        resolve({ rootId, code: null, signal: null, ms: Date.now() - started, out, err: `${err}\n${e.message}` }));
+      child.on("close", (code, signal) => resolve({ rootId, code, signal, ms: Date.now() - started, out, err }));
+    });
+  const pump = async () => {
+    while (next < roots.length) {
+      const i = next++;
+      results[i] = await runRoot(roots[i].id);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(JOBS, roots.length) }, pump));
+
+  const lineName = (line) => line.replace(/^(PASS|FAIL|SKIP) /, "").replace(/ — .*$/, "");
+  const passNames = [];
+  const seenAssertion = new Set();
+  const dupNames = new Set();
+  for (const r of results) {
+    const resultLines = r.out.split("\n").filter((l) => /^(PASS|FAIL|SKIP) /.test(l));
+    const childFails = resultLines.filter((l) => l.startsWith("FAIL ")).length;
+    const badExit = r.code !== 0 && r.code !== 1 && r.code !== 77;
+    if (badExit || (r.code === 0 && childFails > 0)) {
+      failures++;
+      console.log(
+        `FAIL [web-render selftest worker] root=${r.rootId} 退出码=${r.code === null ? "null" : r.code}${r.signal ? ` signal=${r.signal}` : ""}`,
+      );
+      const tail = (r.err || r.out).trim().split("\n").slice(-6).join(" | ");
+      if (tail) console.log(`[web-render selftest worker 尾部] ${tail}`);
+    } else if (!resultLines.length && r.code !== 77) {
+      failures++;
+      console.log(`FAIL [web-render selftest worker] root=${r.rootId} 无任何断言输出（退出码=${r.code}）`);
+    }
+    for (const line of resultLines) {
+      console.log(line);
+      if (line.startsWith("FAIL ")) failures++;
+      else if (line.startsWith("SKIP ")) skips++;
+      else {
+        const name = lineName(line);
+        passNames.push(name);
+        if (seenAssertion.has(name)) dupNames.add(name);
+        seenAssertion.add(name);
+      }
+    }
+    timingLog("worker", `root=${r.rootId} ms=${r.ms} code=${r.code} lines=${resultLines.length}`);
+  }
+  for (const name of dupNames) {
+    failures++;
+    console.log(`FAIL [web-render selftest] 断言名重复（聚合去重自证）：${name}`);
+  }
+
+  const expectFile = process.env.PI_HUB_RENDER_EXPECT_NAMES || "";
+  if (expectFile) {
+    if (selectedControlIds) {
+      console.error("[web-render] --only 子集运行跳过基线名集对照");
+    } else {
+      const expected = fs.readFileSync(expectFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+      const gotSet = new Set(passNames);
+      const baseSet = new Set(expected);
+      const missing = expected.filter((n) => !gotSet.has(n));
+      const extra = [...gotSet].filter((n) => !baseSet.has(n));
+      const dupCount = passNames.length - gotSet.size;
+      if (missing.length || extra.length || dupCount > 0 || passNames.length !== expected.length) {
+        failures++;
+        console.log(
+          `FAIL [web-render selftest] PASS 名集相对基线不等：got=${passNames.length}（去重 ${gotSet.size}） base=${expected.length} 缺失=${missing.length} 多余=${extra.length} 重复=${dupCount}`,
+        );
+        for (const n of missing.slice(0, 5)) console.log(`  缺失：${n}`);
+        for (const n of extra.slice(0, 5)) console.log(`  多余：${n}`);
+      } else {
+        console.log(`[web-render] selftest PASS 名集 == 基线（${expected.length} 条，无重复/无缺失；expect=${expectFile}）`);
+      }
+    }
+  }
+  console.log(`[web-render] selftest 并行完成 jobs=${JOBS} roots=${roots.length} 耗时=${((Date.now() - t0) / 1000).toFixed(2)}s`);
+}
+
+if (ORCHESTRATE) {
+  if (!fs.existsSync(FIREFOX)) {
+    skip("web-render（缺 Firefox）", `找不到 ${FIREFOX}；装 firefox 或设 PI_FIREFOX_BIN`);
+  } else {
+    await runSelftestParallel(SELECTED_ROOTS);
+  }
+} else if (!fs.existsSync(FIREFOX)) {
   skip("web-render（缺 Firefox）", `找不到 ${FIREFOX}；装 firefox 或设 PI_FIREFOX_BIN`);
 } else if (SELFTEST) {
   // ---- 阴性控制 ①：组包装禁掉（groupProcessBlocks 恒返回逐块 = 今天的 N 行形状）----

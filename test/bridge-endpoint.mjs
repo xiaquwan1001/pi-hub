@@ -235,9 +235,10 @@ try {
   const webAppPath = path.resolve(here, "../../pi-hub-web/app.js");
   const webDir = path.resolve(here, "../../pi-hub-web");
   if (fs.existsSync(webAppPath)) {
-    // P2（sudo-bridge REVIEW-lane2）：不再把「Lane3 尚未落地」写成永久断言；Lane3 落地时须收紧为
-    // 「桥 UI 仅 password/掩码、不得经 ui_request 或 createElement("input") 落明文框」并同步 web 门。
-    // 扫描面扩到 pi-hub-web/*.js（Lane3 可把桥 UI 放新模块，不能只看 app.js）。
+    // Lane3 落地必改（sudo-bridge REVIEW-lane2 P2）：扫描范围扩到 pi-hub-web/*.js，判据改为
+    // 「桥分支内不得创建 input/ui-request 作答框，或必须 type=password」并同步 web 门。
+    // 扫描面已按此扩到 pi-hub-web/*.js；Lane3 尚未落地时仍走旧客户端断言（无桥分支 = legacy client shape），
+    // 不把「尚未落地」写成永久断言。
     const webSources = fs.readdirSync(webDir)
       .filter((f) => f.endsWith(".js") && !f.startsWith(".") && f !== "protocol.generated.js")
       .map((f) => ({ file: f, text: fs.readFileSync(path.join(webDir, f), "utf8") }));

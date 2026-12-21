@@ -1,0 +1,160 @@
+selftest：把 groupProcessBlocks 改成恒返回逐块 ⇒ 场景 A 必红
+selftest：禁掉组包装后页面仍能跑（不是驱动坏了才判红）
+selftest：注入 `data` 未定义 ⇒ 必须判红
+selftest：注入后仍能拿到页面（不是驱动坏了才判红）
+selftest：把 I-1（↑ 最早）浮到视口底部（上意图贴底）⇒ 场景 C 几何判据必红（≥1 条）
+selftest：注入后页面仍能跑（不是驱动坏了才判红）
+selftest：把分组改回逐消息（每 item 各自成组） ⇒ 场景 E 必红（命中「恰好 1 个过程组」）
+selftest：把分组改回逐消息（每 item 各自成组） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：组 key 改回首条块 key ⇒ 场景 E 必红（命中「data-key 不变」）
+selftest：组 key 改回首条块 key 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：换轮时不做 flush（整段会话当一个轮） ⇒ 场景 E 必红（命中「2 个组」）
+selftest：换轮时不做 flush（整段会话当一个轮） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：N 取单条消息而非本轮合计 ⇒ 场景 E 必红（命中「本轮合计」）
+selftest：N 取单条消息而非本轮合计 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：usage 行改回每条 assistant 都挂 ⇒ 场景 E 必红（命中「usage 行只挂一处」）
+selftest：usage 行改回每条 assistant 都挂 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：正文不剥离（尾注留在正文里） ⇒ 场景 F 必红（命中「不再出现 `[附件]` 尾注」）
+selftest：正文不剥离（尾注留在正文里） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：图片卡不放 <img>（改文字卡） ⇒ 场景 F 必红（命中「<img> 真加载」）
+selftest：图片卡不放 <img>（改文字卡） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：点卡片不写内容（面板空） ⇒ 场景 F 必红（命中「面板里是文件正文」）
+selftest：点卡片不写内容（面板空） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：卡片放到正文之下（insertBefore → append） ⇒ 场景 F 必红（命中「在正文气泡**之上**」）
+selftest：卡片放到正文之下（insertBefore → append） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：#session-actions 改回独立一行 ⇒ 场景 G 必红（命中「G2）」）
+selftest：#session-actions 改回独立一行 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：「↑ 最早」搬回独立一行 ⇒ 场景 G 必红（命中「D2a）」）
+selftest：「↑ 最早」搬回独立一行 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：行容器改 position:fixed ⇒ 场景 G 必红（命中「D3′①」）
+selftest：行容器改 position:fixed 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：两条搬回流内（占位横条回来） ⇒ 场景 G 必红（命中「G1）」）
+selftest：两条搬回流内（占位横条回来） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：行容器 pointer-events:auto ⇒ 场景 G 必红（命中「D3′②」）
+selftest：行容器 pointer-events:auto 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉 #messages padding-bottom ⇒ 场景 G 必红（命中「D3′③」）
+selftest：去掉 #messages padding-bottom 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉 #messages 顶部 padding（上胶囊压首条正文） ⇒ 场景 G 必红（命中「D3′③」）
+selftest：去掉 #messages 顶部 padding（上胶囊压首条正文） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉 pinned 判据（胶囊永不隐藏） ⇒ 场景 G 必红（命中「D3′④」）
+selftest：去掉 pinned 判据（胶囊永不隐藏） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：输入区加 min-width: 1200px ⇒ 场景 G 必红（命中「横向溢出」）
+selftest：输入区加 min-width: 1200px 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：顶栏用量改回 Unicode ◔ ⇒ 场景 G 必红（命中「N2）」）
+selftest：顶栏用量改回 Unicode ◔ 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：饼图无视百分比恒亮 4 格（旧常亮） ⇒ 场景 G 必红（命中「N2-gauge」）
+selftest：饼图无视百分比恒亮 4 格（旧常亮） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉空壳隐藏规则 ⇒ CSS-GEOM 必红（命中「CSS-GEOM（空白）」）
+selftest：去掉空壳隐藏规则 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：模型/思考档列宽压扁到 20px ⇒ CSS-GEOM 必红（命中「CSS-GEOM（强度档/模型档）」）
+selftest：模型/思考档列宽压扁到 20px 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：侧栏回到 300px ⇒ CSS-GEOM 必红（命中「CSS-GEOM（侧栏）」）
+selftest：侧栏回到 300px 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：注掉 R1 的 Restore ⇒ 场景 H 必红（命中「场景 H（S1）」）
+selftest：注掉 R1 的 Restore 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：注掉 R3 的折叠补偿 ⇒ 场景 H 必红（命中「场景 H（S3a）：补偿通道真的发了」）
+selftest：注掉 R3 的折叠补偿 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：注掉 R4 的互斥（readAnchorAction 不看 jumping） ⇒ 场景 H 必红（命中「场景 H（S5）」）
+selftest：注掉 R4 的互斥（readAnchorAction 不看 jumping） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉 R2 的跟随闸（tool/turnEnd 一律贴底） ⇒ 场景 H 必红（命中「场景 H-LIVE（A」）
+selftest：去掉 R2 的跟随闸（tool/turnEnd 一律贴底） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：新工具卡分支强制 scrollToBottom() ⇒ 场景 H 必红（命中「场景 H-LIVE（A」）
+selftest：新工具卡分支强制 scrollToBottom() 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：旧跟随闸写法（isPinned ⇒ pinned=true） ⇒ 场景 H 必红（命中「场景 H-LIVE（D」）
+selftest：旧跟随闸写法（isPinned ⇒ pinned=true） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉用户滚动 Rebase（SCROLL_REBASE_PX 放大） ⇒ 场景 H 必红（命中「场景 H（S8」）
+selftest：去掉用户滚动 Rebase（SCROLL_REBASE_PX 放大） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：recallFold 恒返回 null（清空持久表）⇒ I3 必红
+selftest：recallFold 恒返回 null（清空持久表）⇒ I3 必红 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：toggle 路径不记表 ⇒ I3 必红
+selftest：toggle 路径不记表 ⇒ I3 必红 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：recall 优先级低于 auto ⇒ I4 必红
+selftest：recall 优先级低于 auto ⇒ I4 必红 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：组 auto 改回逐 item streaming（旧形状） ⇒ 场景 N 必红（命中「PG fold 2」）
+selftest：组 auto 改回逐 item streaming（旧形状） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：拆掉用户折叠优先（记忆让位 auto + touched 失效） ⇒ 场景 N 必红（命中「PG fold 5」）
+selftest：拆掉用户折叠优先（记忆让位 auto + touched 失效） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：Lane T 历史项不带身份键（live delta 另起一条） ⇒ 场景必红（命中「T1 刷新后流式思考」）
+selftest：Lane T 历史项不带身份键（live delta 另起一条） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：Lane T 首连回放帧丢弃（刷新前前缀丢） ⇒ 场景必红（命中「T2 首连回放」）
+selftest：Lane T 首连回放帧丢弃（刷新前前缀丢） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：Lane Q2 编辑不回填附件 ⇒ 场景必红（命中「Q2 场景」）
+selftest：Lane Q2 编辑不回填附件 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：Lane Q2 队列文本不剥 [附件] 尾注 ⇒ 场景必红（命中「Q2 场景」）
+selftest：Lane Q2 队列文本不剥 [附件] 尾注 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：N3 撤回编辑把图片塞回输入区 ⇒ 场景必红（命中「撤回并编辑」）
+selftest：N3 撤回编辑把图片塞回输入区 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：N3 dequeueAll 0 条分支保留附件登记 ⇒ 场景必红（命中「dequeueAll 0 条分支」）
+selftest：N3 dequeueAll 0 条分支保留附件登记 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：parseNativeSlash 改回只认 builtin（/auto on 误走 /prompt） ⇒ 场景 SLASH 必红（命中「场景 SLASH（slash-subcommand-r1）：发送走」）
+selftest：parseNativeSlash 改回只认 builtin（/auto on 误走 /prompt） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：slashArgumentCandidates 丢掉 subcommands（/auto 空无候选） ⇒ 场景 SLASH 必红（命中「场景 SLASH（slash-subcommand-r1）：/au 出」）
+selftest：slashArgumentCandidates 丢掉 subcommands（/auto 空无候选） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：U6 注掉回放水位（旧形状：旧分支回放照单全收） ⇒ 场景必红（命中「U6 回滚后首连回放：旧分支」）
+selftest：U6 注掉回放水位（旧形状：旧分支回放照单全收） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：U6 旧布局（设置搬回工具栏、活跃数气泡搬回搜索行右侧） ⇒ 场景必红（命中「U6 布局：活跃会话数」）
+selftest：U6 旧布局（设置搬回工具栏、活跃数气泡搬回搜索行右侧） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：composer 控件改回 flex（不再两行三列对齐） ⇒ 场景必红（命中「U3 布局：composer」）
+selftest：composer 控件改回 flex（不再两行三列对齐） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：会话行复活 leading .session-mark（前置缩进/转圈回归） ⇒ 场景必红（命中「U3 布局：会话行无前置状态符号」）
+selftest：会话行复活 leading .session-mark（前置缩进/转圈回归） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：组头活跃改回旧绿色闪烁点 ⇒ 场景必红（命中「U3 布局：组头状态」）
+selftest：组头活跃改回旧绿色闪烁点 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉会话行固定标记（U1） ⇒ 场景必红（命中「U1 布局：固定会话行有图钉」）
+selftest：去掉会话行固定标记（U1） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：U1 旧形状 keepsGroupOpen（同 message 非空正文不收组） ⇒ 场景 R13 必红（命中「R13 U1：同一 message 汇报后的 tool 另起新组」）
+selftest：U1 旧形状 keepsGroupOpen（同 message 非空正文不收组） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx） ⇒ 场景 R13 必红（命中「R13 U3：早期过程组 open 全程稳定」）
+selftest：U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx） ⇒ 场景 R13 必红（命中「R13 U3：同 tick 程序化连翻两次不误写」）
+selftest：U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx） ⇒ 场景 R13 必红（命中「R13 U4：工作区组头实时状态」）
+selftest：U3/U4 旧形状合集（无组级闩锁 + toggle 回声只认单 auto + renderDrawer 残缺 ctx） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口） ⇒ 场景 R13-ATT 必红（命中「R13-ATT：输入区图片卡片点开全屏查看器」）
+selftest：W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口） ⇒ 场景 R13-ATT 必红（命中「R13-ATT：行内编辑框 = 与输入区同一套卡片」）
+selftest：W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口） ⇒ 场景 R13-ATT 必红（命中「R13-ATT：行内编辑卡片可点开」）
+selftest：W-ATT 旧形状（chip 不可点 + 编辑框无卡片 + 查看器无下载入口） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：W-LIVE 旧形状（启动不建全局流，仅会话流/peek.follow） ⇒ 场景 R13-GLOBAL 必红（命中「R13-GLOBAL：启动即保持全局流」）
+selftest：W-LIVE 旧形状（启动不建全局流，仅会话流/peek.follow） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：i18n.en.js 的 settings.title 改成空串 ⇒ 场景 LOCALE 必红（命中「场景 LOCALE：系统 en-US」）
+selftest：i18n.en.js 的 settings.title 改成空串 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉 version 覆盖（中间帧闪空/闪回） ⇒ 场景 QR 必红（命中「中间帧合并不闪空」）
+selftest：去掉 version 覆盖（中间帧闪空/闪回） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：附件对账忽略 id（不按 id 重排） ⇒ 场景 QR 必红（命中「附件按 id 重排」）
+selftest：附件对账忽略 id（不按 id 重排） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：无 items 旧帧也显示新控件（降级失效） ⇒ 场景 QR 必红（命中「旧形状帧」）
+selftest：无 items 旧帧也显示新控件（降级失效） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉丢失面警告闸门 ⇒ 场景 QR 必红（命中「警告闸门」）
+selftest：去掉丢失面警告闸门 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：切 kind 回退成追加到目标组末尾 ⇒ 场景 QR 必红（命中「切 kind」）
+selftest：切 kind 回退成追加到目标组末尾 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：dequeueAll 不作废 in-flight token ⇒ 场景 QR 必红（命中「dequeueAll 作废 in-flight token」）
+selftest：dequeueAll 不作废 in-flight token 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：invalid_queue_move 不刷新快照（只当通用失败） ⇒ 场景 QR 必红（命中「400 invalid_queue_move」）
+selftest：invalid_queue_move 不刷新快照（只当通用失败） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：loadOpsPanel 改成必抛 ⇒ 场景 OPS 必红（命中「场景 OPS」）
+selftest：loadOpsPanel 必抛后页面仍能跑（不是驱动坏了才判红）
+selftest：markAllRead 改回只用 now（忽略 updatedAt） ⇒ 场景 ALL-READ 必红（命中「场景 ALL-READ（B-9）：未读绿点存在」）
+selftest：markAllRead 改回只用 now（忽略 updatedAt） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：删掉一键已读按钮 ⇒ 场景 ALL-READ 必红（命中「场景 ALL-READ（B-9）：未读绿点存在」）
+selftest：删掉一键已读按钮 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：锚点放回 await 之前（旧 R-A） ⇒ 场景 P 必红（命中「T1 回拉」）
+selftest：锚点放回 await 之前（旧 R-A） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：loadOlderHistory 改回整屏重建（旧 R-B） ⇒ 场景 P 必红（命中「T3 增量 prepend」）
+selftest：loadOlderHistory 改回整屏重建（旧 R-B） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉向上滚方向判断（旧 R-C） ⇒ 场景 P 必红（命中「T4 触发闸」）
+selftest：去掉向上滚方向判断（旧 R-C） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：去掉自动翻页冷却 ⇒ 场景 P 必红（命中「T4 触发闸」）
+selftest：去掉自动翻页冷却 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：提交后不写 localWorkspaces ⇒ 场景 N4 必红（命中「场景 N4（R5）」）
+selftest：提交后不写 localWorkspaces 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：每轮按钮改回文字 label ⇒ 场景 N5 必红（命中「场景 N5（I1）」）
+selftest：每轮按钮改回文字 label 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：朗读态不切 Stop 图标 ⇒ 场景 N5 必红（命中「场景 N5（I4）」）
+selftest：朗读态不切 Stop 图标 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：撤回本轮 aria 不更新 ⇒ 场景 N5 必红（命中「场景 N5（I6）」）
+selftest：撤回本轮 aria 不更新 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：确认后改走 fork（/tree 变 /fork） ⇒ 场景 RW 必红（命中「RW1：点 assistant 点→确认」）
+selftest：确认后改走 fork（/tree 变 /fork） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：流式中不拦（去掉 streaming 拦截） ⇒ 场景 RW 必红（命中「RW4：流式中点选被拦」）
+selftest：流式中不拦（去掉 streaming 拦截） 注入后页面仍能跑（不是驱动坏了才判红）
+selftest：漏 warning（悬空检测恒 false） ⇒ 场景 RW 必红（命中「RW1：打开选择器」）
+selftest：漏 warning（悬空检测恒 false） 注入后页面仍能跑（不是驱动坏了才判红）

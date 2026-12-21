@@ -91,7 +91,7 @@ const WEB_MODULES = [
   "timeline.js",
   "messages.js",
   // user-todo-20261220-r2 P2-4（2026-12-21）：messages.js 799/800 余量耗尽，每轮操作行拆到 turn-actions.js；
-  // 紧邻 messages.js 之后（语义相邻），WT_BASE/N5_UI_SRC 已同时拼接两文件，既有 indexOf 切片复核仍命中。
+  // 实际插在 messages.js 之后（不是末尾，语义相邻），WT_BASE/N5_UI_SRC 已同时拼接两文件，切片项已逐条复核。
   "turn-actions.js",
   "panels.js",
   "dialogs.js",
