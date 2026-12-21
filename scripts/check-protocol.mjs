@@ -298,6 +298,8 @@ const NON_EVENT_LITERALS = new Map([
   ["extension_ui_response", "rpc-once.mjs + pi-session.mjs：给 pi 的 RPC 应答对象，走 stdout 不走 SSE"],
   ["text", "sessions-index.mjs / web：历史条目块类型（`history.entries[].type`）"],
   ["thinking", "sessions-index.mjs / web：历史条目块类型"],
+  ["message", "sessions-index.mjs / web / android：会话树 entry.type（user/assistant/toolResult 承载条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
+  ["custom_message", "sessions-index.mjs / web / android：会话树 entry.type（注入/自定义消息条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
 ]);
 const SHAPE = /^[a-z][a-z0-9_]*$/;
 /** 这些单字在构造器参数里是同名对象/枚举/编码，不是错误码。 */
@@ -482,7 +484,9 @@ export function extractAndroidEvents(text, frames = {}, constants = {}) {
       depth = 0;
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
     } else if (depth < 0) {
-      for (const m of line.matchAll(/\btype\s*==\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+      for (const m of line.matchAll(/\btype\s*==\s*"([a-z][a-z0-9_]*)"/g)) {
+        if (!NON_EVENT_LITERALS.has(m[1])) out.add(m[1]);
+      }
       for (const m of line.matchAll(/\btype\s*==\s*(?:ProtocolGenerated|ProtocolConst)\.([A-Z_][A-Z0-9_]*)/g)) {
         if (generated.has(m[1])) out.add(generated.get(m[1]));
       }
@@ -630,7 +634,16 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
  * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
-const PENDING_CLIENT_EVENTS = new Map();
+const PENDING_CLIENT_EVENTS = new Map([
+  [
+    "bridge_request",
+    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端；掩码/确认 UI 消费属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
+  ],
+  [
+    "bridge_resolved",
+    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端；多端 dismiss 消费属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
+  ],
+]);
 
 /**
  * 「契约声称 web/android 消费、客户端尚未落地」的**带过期时间的**端点例外（跨 lane 合并窗口用）。
@@ -646,6 +659,10 @@ const PENDING_CLIENT_EVENTS = new Map();
 // web/android 消费分属 Stage 2/3。Stage 2 已消费 web（queue/move + 409 无 data 回退 GET queue）；
 // Stage 3 已消费 android（Api.queueMove / Api.queueGet）⇒ 两条例外整条删除（表回到空）。
 const PENDING_CLIENT_ENDPOINTS = new Map([
+  [
+    "POST /v1/sessions/*/bridge/*",
+    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端端点；web/android 掩码 UI 调用属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
+  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
@@ -898,7 +915,7 @@ function selftest() {
     ok("恢复后 rc=0", run() === 0);
 
     // --- protocol-r2：事件与错误码的坏样本必红 ---
-    ok("非事件白名单 ≤6 条", NON_EVENT_LITERALS.size <= 6);
+    ok("非事件白名单 ≤8 条", NON_EVENT_LITERALS.size <= 8);
     ok("非线上错误码白名单 ≤6 条", NON_WIRE_CODES.size <= 6);
 
     write({ ...base, events: base.events.filter((e) => e.type !== "text_delta") });

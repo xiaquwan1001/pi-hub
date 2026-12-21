@@ -1,0 +1,18 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-mixed",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-expired-mixed",
+      "since": "2026-12-20T11:40:00.000Z",
+      "deadline": "2026-12-20T11:58:00.000Z"
+    },
+    {
+      "source": "taskboard",
+      "ref": "task-78",
+      "since": "2026-12-20T11:59:00.000Z",
+      "deadline": "2026-12-20T12:08:00.000Z"
+    }
+  ]
+}

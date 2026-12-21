@@ -1,0 +1,14 @@
+{
+  "contractVersion": 3,
+  "pid": 424242,
+  "procStart": "boot-20261220",
+  "sessionId": "sess-wait-pid",
+  "entries": [
+    {
+      "source": "taskboard",
+      "ref": "task-77",
+      "since": "2026-12-20T11:58:00.000Z",
+      "deadline": "2026-12-20T12:10:00.000Z"
+    }
+  ]
+}

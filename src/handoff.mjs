@@ -15,7 +15,7 @@ import { HttpError } from "./registry.mjs";
 export const HANDOFF_MIN_CHARS = 40;
 /** 简报最大字节数（UTF-8）：kickoff 是一次 prompt，别把整个上下文塞进去。 */
 export const HANDOFF_MAX_BYTES = 32768;
-/** 幂等窗口：同一 `(from, briefHash)` 在 10 min 内重复提交只算一次交接。 */
+/** 幂等窗口：同一 `(from, briefHash, relation, stopOld)` 在 10 min 内重复提交只算一次交接。 */
 export const HANDOFF_DEDUPE_TTL_MS = 10 * 60 * 1000;
 /** `relation` 词表（DECISIONS Q2）：仅 `handoff` 写 `handedOffTo` 并强制旧会话 inactive。 */
 export const HANDOFF_RELATIONS = ["handoff", "spawn", "relay", "fork"];
@@ -74,7 +74,7 @@ export function kickoffText({ from = null, cwd, goal = null, brief }) {
   return `${lines.join("\n")}\n\n${brief}`;
 }
 
-/** 进程内幂等表：key = `(from, briefHash)`。只放内存（重启即失效，够用；不写盘）。 */
+/** 进程内幂等表：key = `(from, briefHash, relation, stopOld)`（DECISIONS-R2 Q8a）。只放内存（重启即失效，够用；不写盘）。 */
 const dedupe = new Map();
 
 /** 清空幂等表（测试用：同一进程里多组用例不互相命中）。 */
@@ -173,7 +173,9 @@ async function runHandoff(deps, input) {
   if (!cwdExists(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
 
   const now = (deps.now ?? Date.now)();
-  const key = `${fromId ?? "unattached"}:${briefHash(brief)}`;
+  const digest = briefHash(brief);
+  // 幂等键含 relation+stopOld（Q8a）：跨 relation 同 from+brief 是新请求，不是重放；响应仍回 digest 原文。
+  const key = `${fromId ?? "unattached"}:${digest}:${relation}:${stopOld ? 1 : 0}`;
   for (const [k, v] of dedupe) if (now - v.at >= HANDOFF_DEDUPE_TTL_MS) dedupe.delete(k);
   const hit = dedupe.get(key);
   if (hit) {
@@ -188,7 +190,7 @@ async function runHandoff(deps, input) {
       cwd: hit.cwd,
       kickoff: "posted",
       // dedupe 用的就是 `sha256(brief)` 的十六进制：插件把它写进 audit.log，重放时能对上账。
-      briefHash: key.slice(key.indexOf(":") + 1),
+      briefHash: digest,
       stoppedOld: hit.stoppedOld,
       kind: hit.kind,
       relation: hit.relation,
@@ -240,7 +242,7 @@ async function runHandoff(deps, input) {
     parentId: fromId,
     cwd,
     kickoff: "posted",
-    briefHash: key.slice(key.indexOf(":") + 1),
+    briefHash: digest,
     stoppedOld,
     kind,
     relation,

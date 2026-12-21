@@ -206,7 +206,7 @@ const BRIEF = brief("交接简报");
 }
 
 {
-  // dedupe：(from, briefHash) 10 min 内只交接一次
+  // dedupe：(from, briefHash, relation, stopOld) 10 min 内只交接一次
   resetHandoffDedupe();
   const deps = fakeDeps({ known: new Map([["old-1", { live: null, cwd: "/w/proj", name: null, sessionFile: null }]]) });
   const a = await submitHandoff(deps, { from: "old-1", brief: brief("幂等用例") });
@@ -217,6 +217,20 @@ const BRIEF = brief("交接简报");
   check("dedupe：重放也回 parentId + 同一个 briefHash", b.parentId === a.parentId && b.briefHash === a.briefHash, `${b.parentId}/${b.briefHash}`);
   const c = await submitHandoff(deps, { from: "old-1", brief: brief("换了正文的简报") });
   check("dedupe：换 brief ⇒ 新会话", c.dedupe === false && c.id !== a.id && deps.opened.length === 2);
+
+  // Q8a：幂等键含 relation+stopOld ⇒ 同 from+brief 换 relation 是新请求；briefHash 两路径都是 sha256(brief) 原文
+  resetHandoffDedupe();
+  const relBrief = brief("换 relation 用例");
+  const depsRel = fakeDeps({ known: new Map([["old-1", { live: null, cwd: "/w/proj", name: null, sessionFile: null }]]) });
+  const r1 = await submitHandoff(depsRel, { from: "old-1", brief: relBrief, relation: "spawn" });
+  const r2 = await submitHandoff(depsRel, { from: "old-1", brief: relBrief, relation: "handoff" });
+  check("Q8a：同 from+brief 换 relation ⇒ 新请求（dedupe=false、新 id）",
+    r2.dedupe === false && r2.id !== r1.id && depsRel.opened.length === 2,
+    JSON.stringify({ r1: { id: r1.id, dedupe: r1.dedupe }, r2: { id: r2.id, dedupe: r2.dedupe }, opened: depsRel.opened.length }));
+  check("Q8a：briefHash 两路径均为 sha256(brief) 原文（无 relation/stopOld 后缀）",
+    r1.briefHash === createHash("sha256").update(relBrief, "utf8").digest("hex") &&
+      r2.briefHash === r1.briefHash && r2.briefHash.length === 64,
+    `${r1.briefHash} vs ${r2.briefHash}`);
 
   // TTL 过期后同一 body 会重新交接（注入时钟，不 sleep）
   resetHandoffDedupe();

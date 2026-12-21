@@ -672,6 +672,49 @@ export function activeEntryPath(entries, leafId) {
   return path.reverse();
 }
 
+/**
+ * `/tree <entryId>` 的落点语义（对齐 pi 1.10.0 `resolveTreeNavigationTarget`）：
+ * `type==="message" && role==="user"` 或 `custom_message` ⇒ `"before"`（leaf 移到其 `parentId`，回到这条之前）；
+ * 其它任何 entry ⇒ `"at"`（leaf 移到 entry 自身，继续于其后）。
+ * @param {any} entry 会话树条目
+ * @returns {"before"|"at"}
+ */
+export function treeLandingOf(entry) {
+  const isUserMessage = entry?.type === "message" && entry?.message?.role === "user";
+  return isUserMessage || entry?.type === "custom_message" ? "before" : "at";
+}
+
+/**
+ * 落点路径上的悬挂工具调用警告：从 `leafId` 沿 `parentId` 回溯的路径上，
+ * assistant message 的 toolCall 块（content 数组里类型为 toolCall 的块）按 id 收集，
+ * 与路径上 `role:"toolResult"` 条目的 `toolCallId` 配对；有未配对 ⇒ `["dangling_tool_call"]`。
+ * 不阻断（pi 原生允许），只作为只增字段交客户端二次确认。
+ * @param {any[]} entries
+ * @param {string|null|undefined} leafId
+ * @returns {string[]}
+ */
+export function danglingToolCallWarnings(entries, leafId) {
+  const path = activeEntryPath(entries, leafId);
+  if (!path.length) return [];
+  const calls = new Set();
+  const results = new Set();
+  for (const rec of path) {
+    if (rec?.type !== "message" || !rec.message) continue;
+    const role = rec.message.role;
+    if (role === "assistant") {
+      const content = Array.isArray(rec.message.content) ? rec.message.content : [];
+      for (const b of content) {
+        if (b?.type === "toolCall" && typeof b.id === "string" && b.id) calls.add(b.id);
+      }
+    } else if (role === "toolResult") {
+      const id = rec.message.toolCallId;
+      if (typeof id === "string" && id) results.add(id);
+    }
+  }
+  for (const id of calls) if (!results.has(id)) return ["dangling_tool_call"];
+  return [];
+}
+
 /** 文本 → JSON 记录数组（半行/坏行一律丢弃：窗口从行中间切进来时首尾行必然不完整）。 */
 function parseRecords(text) {
   const records = [];

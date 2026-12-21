@@ -108,13 +108,19 @@ step_protocol() {
   esac
 }
 
-# 插件侧的对侧自检（pi-mailbox 的 contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
+# 插件侧的对侧自检（插件仓级 tests/contracts/contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
 # 本机有 `~/pi-plugins` 才跑；没有就 SKIP（77 = 灰，不算绿）。
+# 插件 0.14.0 起契约门迁到仓级 tests/contracts/contract-check.mjs（旧 pi-mailbox/bin/contract-check.mjs 已移出 tarball，保留兼容回退）。
 step_contract_check() {
-  local script="$HOME/pi-plugins/pi-mailbox/bin/contract-check.mjs"
+  local script="$HOME/pi-plugins/tests/contracts/contract-check.mjs"
   if [ ! -f "$script" ]; then
-    skip "plugin-contract-check（本机没有 ~/pi-plugins：对侧判据不可复跑，SKIP 不算绿）"
-    return
+    local legacy="$HOME/pi-plugins/pi-mailbox/bin/contract-check.mjs"
+    if [ -f "$legacy" ]; then
+      script="$legacy"
+    else
+      skip "plugin-contract-check（本机没有 ~/pi-plugins：对侧判据不可复跑，SKIP 不算绿）"
+      return
+    fi
   fi
   run_step "plugin-contract-check" 300 node "$script"
 }
@@ -238,6 +244,8 @@ case "$MODE" in
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
     # sudo-bridge-r1 Lane1：bridge socket server 帧/绑定/超时/env 卫生/密码哨兵红线（全 tmp 夹具，不 spawn 真 pi）
     run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
+    # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
+    run_step "bridge-endpoint" 300 node "$HUB/test/bridge-endpoint.mjs"
     # 会话子进程孤儿回收（P1 lane A）：detached 进程组回收 + 自然退出补杀 + hub 退出强制整组 + selftest 坏样本必红
     run_step "orphan-reap" 180 node "$HUB/test/orphan-reap.mjs"
     run_step "orphan-reap:selftest" 180 node "$HUB/test/orphan-reap.mjs" --selftest
@@ -317,6 +325,11 @@ case "$MODE" in
     #   fork 子代理祖先归属 + 活跃子代理 fork 409（夹具 run 根；selftest 坏样本「exact-id / 只认当前 root / 删越界检查」）。
     run_step "rewind-tree" 180 node "$HUB/test/rewind-tree.mjs"
     run_step "rewind-tree:selftest" 300 node "$HUB/test/rewind-tree.mjs" --selftest
+    # rewind-any-point-r1：`/tree <entryId>` 放开任意 entry（before/at 落点语义、幂等 unchanged、悬挂 toolCall
+    #   warnings、/tree 进 withQueueLock）+ 非 live `/entries` 读会话文件（不 spawn）；selftest 3 类坏样
+    #   （landing 语义恒 at / 非 live 退回空集 / tree 不持锁）必红
+    run_step "rewind-any-point" 180 node "$HUB/test/rewind-any-point.mjs"
+    run_step "rewind-any-point:selftest" 420 node "$HUB/test/rewind-any-point.mjs" --selftest
     # `/tree` 换叶后的 live 回放窗口与顺序三元组计数（dispatch-r12 S3 / U6 根治）：
     #   ring 截断（换叶后旧分支帧不再回放、since=0 重连回放段为空、新帧 seq 接换叶后递增）+ spawn/resume 按
     #   活动路径种入 turnIndex/messageIndex + attach tailer 换叶感知（parentId 跳了）；selftest 5 类坏样本

@@ -39,8 +39,14 @@ if (SELFTEST) {
     {
       name: "off-not-reclaimed",
       expect: "显式 off",
-      file: "registry.mjs",
-      apply: (t) => replaceOnce(t, "    if (!keepAlive && !pendingWork && !waitingAlive) return Math.min(thresholdMs, this.offIdleMs);", "    if (!keepAlive && !pendingWork && !waitingAlive) return thresholdMs; /* mutated */", "registry explicit-off threshold"),
+      file: "auto-status.mjs",
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };",
+          "  return { ...base, parked: false, exempt: false, thresholdOverride: null }; /* mutated */",
+          "auto-status explicit-off threshold",
+        ),
     },
     {
       name: "keepalive-requires-idle",
@@ -49,8 +55,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive;",
-          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive && detail.idleDueAt != null; /* mutated */",
+          "  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
+          "  if (keepAlive && detail.idleDueAt != null) return { ...base, parked: true, exempt: true, thresholdOverride: null }; /* mutated */",
           "auto-status keepAlive requires idleDueAt",
         ),
     },
@@ -61,9 +67,9 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (pendingTimers > 0 || pendingBg > 0) return true;\n  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;\n  return keepAlive;",
-          "  return true; /* mutated */",
-          "auto-status parkedExemptOf",
+          "  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };",
+          "  return { ...base, parked: true, exempt: true, thresholdOverride: null }; /* mutated */",
+          "auto-status parkedStateOf off branch",
         ),
     },
     {
@@ -222,11 +228,11 @@ function makeRegistry(details = new Map(), opts = {}) {
   );
   const now = Date.now();
   check(
-    "isStaleParked：全部唤醒逾期 > grace 且无未来 ⇒ true；有未来或未过宽限 ⇒ false",
-    isStaleParked(detailOf({ keepAlive: true, idleDueAt: new Date(now - GRACE_MS - 1000).toISOString() }), now, GRACE_MS) === true &&
-      isStaleParked(detailOf({ keepAlive: true, idleDueAt: new Date(now - 2 * 60_000).toISOString() }), now, GRACE_MS) === false &&
-      isStaleParked(detailOf({ keepAlive: false, pendingTimers: 2, timerDueAts: [now - GRACE_MS - 1000, now + 60_000] }), now, GRACE_MS) === false &&
+    "isStaleParked：keepAlive=false 且全部唤醒逾期 > grace 无未来 ⇒ true；keepAlive=true 永久豁免（D1）；有未来/宽限内/无时间 ⇒ false",
+    isStaleParked(detailOf({ keepAlive: true, idleDueAt: new Date(now - GRACE_MS - 1000).toISOString() }), now, GRACE_MS) === false &&
       isStaleParked(detailOf({ keepAlive: false, pendingTimers: 2, timerDueAts: [now - GRACE_MS - 2000, now - GRACE_MS - 1000] }), now, GRACE_MS) === true &&
+      isStaleParked(detailOf({ keepAlive: false, pendingTimers: 2, timerDueAts: [now - GRACE_MS - 1000, now + 60_000] }), now, GRACE_MS) === false &&
+      isStaleParked(detailOf({ keepAlive: false, pendingTimers: 1, timerDueAts: [now - 2 * 60_000] }), now, GRACE_MS) === false &&
       isStaleParked(detailOf({ keepAlive: false, pendingTimers: 1 }), now, GRACE_MS) === false,
   );
   check("wakeTimesOf 汇总 idleDueAt/nextWakeAt/timerDueAts/bgDeadlines", wakeTimesOf(detailOf({ idleDueAt: "2026-01-01T00:00:00.000Z", timerDueAts: ["2026-01-02T00:00:00.000Z"], bgDeadlines: ["2026-01-03T00:00:00.000Z"] })).length === 4);
@@ -294,16 +300,16 @@ function makeRegistry(details = new Map(), opts = {}) {
   const details = new Map([
     ["stale-timer", detailOf({ keepAlive: false, pendingTimers: 2, timerDueAts: [past(GRACE_MS + 20_000), past(GRACE_MS + 10_000)] })],
     ["stale-bg", detailOf({ keepAlive: false, pendingBg: 1, bgDeadlines: [past(GRACE_MS + 10_000)] })],
-    ["stale-idle", detailOf({ keepAlive: true, idleDueAt: past(GRACE_MS + 10_000) })],
-    ["grace-inside", detailOf({ keepAlive: true, idleDueAt: past(2 * 60_000) })],
+    ["keepalive-overdue", detailOf({ keepAlive: true, idleDueAt: past(GRACE_MS + 10_000) })],
+    ["grace-inside", detailOf({ keepAlive: false, pendingTimers: 1, timerDueAts: [past(2 * 60_000)] })],
     ["has-future", detailOf({ keepAlive: false, pendingTimers: 2, timerDueAts: [past(GRACE_MS + 10_000), new Date(now + 60_000).toISOString()] })],
   ]);
   const { registry, add } = makeRegistry(details);
   for (const id of details.keys()) add(makeStub({ id, idleMsAgo: 1000 }));
   const reaped = registry.reap(IDLE_MS);
   check(
-    "stale parked：timer/bg/idleDueAt 全部逾期超 PARKED_GRACE_MS 且无未来唤醒 ⇒ 可回收；宽限内/有未来 ⇒ 保留",
-    reaped === 3 && !registry.live.has("stale-timer") && !registry.live.has("stale-bg") && !registry.live.has("stale-idle") && registry.live.has("grace-inside") && registry.live.has("has-future"),
+    "stale parked（D1）：keepAlive=false + timer/bg 全逾期超 PARKED_GRACE_MS 无未来 ⇒ 可回收；keepAlive=true 全逾期永久豁免；宽限内/有未来 ⇒ 保留",
+    reaped === 2 && !registry.live.has("stale-timer") && !registry.live.has("stale-bg") && registry.live.has("keepalive-overdue") && registry.live.has("keepalive-overdue") && registry.live.has("grace-inside") && registry.live.has("has-future"),
     `reaped=${reaped} live=[${[...registry.live.keys()]}]`,
   );
 }
@@ -331,19 +337,20 @@ function makeRegistry(details = new Map(), opts = {}) {
   const details = new Map([
     ["off-evict", detailOf({ keepAlive: false, pendingTimers: 0, pendingBg: 0 })],
     ["keep-evict", detailOf({ keepAlive: true, idleDueAt: null, pendingTimers: 0, pendingBg: 0 })],
-    ["stale-evict", detailOf({ keepAlive: true, idleDueAt: new Date(Date.now() - GRACE_MS - 1000).toISOString() })],
+    ["stale-evict", detailOf({ keepAlive: false, pendingBg: 1, bgDeadlines: [new Date(Date.now() - GRACE_MS - 1000).toISOString()] })],
+    ["keep-overdue-evict", detailOf({ keepAlive: true, idleDueAt: new Date(Date.now() - GRACE_MS - 1000).toISOString() })],
     ["parked-evict", detailOf({ keepAlive: false, pendingBg: 1, nextWakeAt: new Date(Date.now() + 60_000).toISOString() })],
   ]);
   const { registry, add } = makeRegistry(details);
-  for (const id of ["off-evict", "keep-evict", "stale-evict", "parked-evict"]) add(makeStub({ id, idleMsAgo: 2 * IDLE_MS }));
+  for (const id of ["off-evict", "keep-evict", "stale-evict", "keep-overdue-evict", "parked-evict"]) add(makeStub({ id, idleMsAgo: 2 * IDLE_MS }));
   const evicted = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     const id = registry.evictIdle(IDLE_MS);
     if (id) evicted.push(id);
   }
   check(
-    "evictIdle 同一口径：显式 off / stale parked 可淘汰，keepAlive（idleDueAt 空）与真 parked 不淘汰",
-    evicted.length === 2 && !registry.live.has("off-evict") && !registry.live.has("stale-evict") && registry.live.has("keep-evict") && registry.live.has("parked-evict"),
+    "evictIdle 同一口径（D1）：显式 off / keepAlive=false stale parked 可淘汰，keepAlive（空或全逾期）与真 parked 不淘汰",
+    evicted.length === 2 && !registry.live.has("off-evict") && !registry.live.has("stale-evict") && registry.live.has("keep-evict") && registry.live.has("keep-overdue-evict") && registry.live.has("parked-evict"),
     JSON.stringify({ evicted, live: [...registry.live.keys()] }),
   );
 }
@@ -358,7 +365,7 @@ function makeRegistry(details = new Map(), opts = {}) {
   add2(makeStub({ id: "inj-off", idleMsAgo: 1_000 }));
   check("阈值注入：offIdleMs=500 时 1s 空闲即回收", r2.reap(IDLE_MS) === 1 && !r2.live.has("inj-off"));
 
-  const graceDetails = new Map([["inj-grace", detailOf({ keepAlive: true, idleDueAt: new Date(Date.now() - 2_000).toISOString() })]]);
+  const graceDetails = new Map([["inj-grace", detailOf({ keepAlive: false, pendingTimers: 1, timerDueAts: [new Date(Date.now() - 2_000).toISOString()] })]]);
   const { registry: r3, add: add3 } = makeRegistry(graceDetails, { parkedGraceMs: 60_000 });
   add3(makeStub({ id: "inj-grace", idleMsAgo: 1000 }));
   check("阈值注入：parkedGraceMs=60000 时 2s 逾期不算 stale", r3.reap(IDLE_MS) === 0 && r3.live.has("inj-grace"));

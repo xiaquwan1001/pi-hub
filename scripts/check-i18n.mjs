@@ -12,7 +12,11 @@
  *   R1 硬编码 CJK 棘轮：web 源（`*.js` + `index.html`/`tutorial.html`，排除键表/生成物/dist/scripts）
  *      按文件统计含 CJK 的字符串字面量 / HTML 文本节点与 aria-label|title|placeholder|alt|label 属性，
  *      逐文件不得高于冻结基线（只许降，不许新增文件/新增量）。基线见 [CJK_BASELINE]。
- * `--shared`：两端同键不同值报表（只告警不判红；android 键表缺席时诚实提示 SKIP，不失败）。
+ * `--shared`：两端同键不同值**白名单门**（android 源码字面量按 Kotlin 转义反转义后与 web 运行期值比较）（dual-client-align-r2 g0，G-2）：
+ *   现状 26 条同键不同值逐条登记在 `SHARED_COPY_WHITELIST`（key + lang + 裁定 align/exempt + 原因 + 日期），
+ *   另把 R2-15 同义异名键（`drawer.empty*`）登记在 `SHARED_SYNONYM_KEYS`；每轮输出实际差异与白名单逐条对照：
+ *   差异未登记 / 白名单条目字段坏（缺原因/日期/坏裁定）⇒ FAIL 退出码 1（不再只告警）；白名单里 align 的项
+ *   被 w0 对齐掉只打 INFO 不算红（提示可从白名单清理）；android 键表缺席时诚实提示 SKIP，不失败。
  * `--selftest`：4 类坏样本必须让判定变红 + 1 个好样本必须绿（删 EN 键 / 破占位符 /
  *   往已翻文件注入硬编码中文 / `error.*` 用不存在的 code；另加空值坏样本），并验证坏样本确实
  *   只命中对应判据（证明门不是恒真/恒红）。
@@ -22,7 +26,7 @@
  * `--all`：当前等价 `--web`（android 键表由 `pi-hub-android/scripts/check-i18n.mjs` 自己判；本脚本
  *   不依赖 android 仓）。
  *
- * 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（--shared 场景）。
+ * 退出码：0=全部 PASS / 1=有 FAIL（含 --shared 未登记差异）/ 77=只有 SKIP（android 键表缺席的 --shared 场景）。
  * 用法：node scripts/check-i18n.mjs [--web|--all|--shared|--selftest|--strict-zero]
  */
 import fs from "node:fs";
@@ -93,6 +97,98 @@ const CJK_BASELINE = {
   "ui-request.js": 0,
   "workspaces.js": 0,
 };
+
+/**
+ * 共享键文案白名单（dual-client-align-r2 g0，G-2 / R2-22；2026-12-20 冻结）。
+ * 现状 26 条同键不同值逐条裁定：`align` = 由 w0 把 web 表值对齐到 android 现值（只改 web 键表，不动调用方），
+ * `exempt` = 端适配保留（原因写明，例如 web 调用方占位符名不同 / 文案内嵌返回箭头）。
+ * `--shared` 按此表逐条对照：实际差异不在表内 ⇒ FAIL（防止新的同键漂移静默溜过）。
+ */
+export const SHARED_COPY_WHITELIST = [
+  { key: "time.justNow", lang: "en", decision: "align", reason: '同一时间档位文案，统一为 android 现值 "Just now"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "drawer.refresh", lang: "en", decision: "align", reason: '同一刷新入口文案，统一为 android 现值 "Refresh sessions"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "settings.about", lang: "zh-CN", decision: "align", reason: '同一设置段标题，统一为 android 现值「关于」（w0 改 web 表）', date: "2026-12-20" },
+  { key: "settings.about", lang: "en", decision: "align", reason: '同一设置段标题，统一为 android 现值 "About"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "settings.maxLiveUnlimited", lang: "en", decision: "align", reason: '同一取值文案，统一为 android 现值 "Unlimited"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.badge", lang: "zh-CN", decision: "exempt", reason: "端适配：占位符名不同（web {active} 由 model.js 传参 / android {running}），对齐需改调用方，不在 w0 写面", date: "2026-12-20" },
+  { key: "subagent.badge", lang: "en", decision: "exempt", reason: "端适配：占位符名不同（web {active} / android {running}），对齐需改调用方，不在 w0 写面", date: "2026-12-20" },
+  { key: "subagent.panel.empty", lang: "zh-CN", decision: "align", reason: "同一空态文案，统一为 android 现值（含刚启动未落盘说明；w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.panel.empty", lang: "en", decision: "align", reason: "同一空态文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.list.empty", lang: "zh-CN", decision: "align", reason: "同一空态文案，统一为 android 现值（含旧服务端 agents[] 说明；w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.list.empty", lang: "en", decision: "align", reason: "同一空态文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.child.loading", lang: "en", decision: "align", reason: '同一加载态文案，统一为 android 现值 "Loading…"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.child.empty", lang: "en", decision: "align", reason: "同一空态长句，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.child.notPersisted", lang: "en", decision: "align", reason: "同一未落盘提示，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+  { key: "subagent.child.loadFailed", lang: "en", decision: "align", reason: '同一失败文案，统一为 android 现值 "Failed to load child session: {message}"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.child.unknownError", lang: "en", decision: "align", reason: '同一未知错误文案，统一为 android 现值 "Unknown error"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.back", lang: "zh-CN", decision: "exempt", reason: "端适配：web 文案内嵌返回箭头「← 返回父会话」，android 用返回图标 +「返回父会话」", date: "2026-12-20" },
+  { key: "subagent.back", lang: "en", decision: "exempt", reason: '端适配：web 文案内嵌返回箭头 "← Back to parent"，android 用返回图标 + "Back to parent session"', date: "2026-12-20" },
+  { key: "subagent.steer.placeholder", lang: "en", decision: "align", reason: '同一输入占位符，统一为 android 现值 "Add a line for this subagent (live steer)"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.steer.disabled", lang: "en", decision: "align", reason: '同一禁用提示，统一为 android 现值 "Server not wired up"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.steer.sent", lang: "en", decision: "align", reason: '同一已发送提示，统一为 android 现值 "Sent (accepted by server)"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.steer.notAlive", lang: "en", decision: "align", reason: '同一不可插话提示，统一为 android 现值 "This subagent has finished (cannot steer)"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.steer.inputAria", lang: "zh-CN", decision: "align", reason: '同一 aria 文案，统一为 android 现值「steer 输入框」（w0 改 web 表）', date: "2026-12-20" },
+  { key: "subagent.steer.inputAria", lang: "en", decision: "align", reason: '同一 aria 文案，统一为 android 现值 "Steer input"（w0 改 web 表）', date: "2026-12-20" },
+  { key: "error.unknown_entry", lang: "zh-CN", decision: "align", reason: "同一错误码文案，统一为 android 现值（含正在刷新刻度；w0 改 web 表）", date: "2026-12-20" },
+  { key: "error.unknown_entry", lang: "en", decision: "align", reason: "同一错误码文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+];
+
+/**
+ * 同义异名键纳管（dual-client-align-r2 g0，G-2 / R2-15；2026-12-20 冻结）。
+ * `--shared` 只比同键值，这几对「同义但键名不同」原先无门纳管；登记后由 w0 把 web 键名/文案向 android
+ * 看齐（旧键保留别名不断引用），并在每轮 `--shared` 输出里逐对核对两侧键都存在。
+ */
+export const SHARED_SYNONYM_KEYS = [
+  { webKey: "drawer.emptyNone", androidKey: "drawer.emptyNoSessions", decision: "align", reason: "同义空态键：web 键名/文案向 android 看齐「还没有会话」（旧键保留别名，w0）", date: "2026-12-20" },
+  { webKey: "drawer.emptyMatch", androidKey: "drawer.emptyNoMatch", decision: "align", reason: "同义空态键：web 键名/文案向 android 看齐「没有匹配的会话或工作区」（旧键保留别名，w0）", date: "2026-12-20" },
+];
+
+const SHARED_DECISIONS = new Set(["align", "exempt"]);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 校验一条白名单条目字段完整（缺原因/日期/坏裁定 ⇒ 返回错误串，否则空串）。 */
+export function sharedWhitelistEntryError(entry, idx = 0) {
+  if (!entry || typeof entry !== "object") return `第 ${idx + 1} 条不是对象`;
+  if (!entry.key && !(entry.webKey && entry.androidKey)) return `第 ${idx + 1} 条缺 key（或 webKey+androidKey）`;
+  if (entry.key && !["zh-CN", "en"].includes(entry.lang)) return `${entry.key}: 缺/坏 lang（应 zh-CN|en）`;
+  if (!SHARED_DECISIONS.has(entry.decision)) return `${entry.key ?? entry.webKey}: 坏 decision（应 align|exempt）`;
+  if (!String(entry.reason ?? "").trim()) return `${entry.key ?? entry.webKey}: 缺 reason`;
+  if (!ISO_DATE_RE.test(String(entry.date ?? ""))) return `${entry.key ?? entry.webKey}: 缺/坏 date（应 YYYY-MM-DD）`;
+  return "";
+}
+
+/**
+ * 纯判定（`--shared` 与 selftest 共用）：把实际差异与白名单逐条对照。
+ * @param {{key:string, lang:string, web:string, android:string}[]} diffs
+ * @param {Array} whitelist
+ * @returns {{failures:string[], listed:Array, unlisted:Array, stale:Array}}
+ */
+export function classifySharedDiffs(diffs, whitelist = SHARED_COPY_WHITELIST) {
+  const failures = [];
+  const listed = [];
+  const unlisted = [];
+  const stale = [];
+  const byId = new Map();
+  whitelist.forEach((entry, index) => {
+    const err = sharedWhitelistEntryError(entry, index);
+    if (err) failures.push(`白名单条目坏：${err}`);
+    else byId.set(`${entry.key}\u0000${entry.lang}`, entry);
+  });
+  for (const diff of diffs) {
+    const entry = byId.get(`${diff.key}\u0000${diff.lang}`);
+    if (!entry) {
+      unlisted.push(diff);
+      failures.push(`未登记的同键不同值：${diff.key} [${diff.lang}] web=${diff.web} / android=${diff.android}`);
+    } else {
+      listed.push({ ...diff, decision: entry.decision, reason: entry.reason, date: entry.date });
+    }
+  }
+  const present = new Set(diffs.filter((d) => byId.has(`${d.key}\u0000${d.lang}`)).map((d) => `${d.key}\u0000${d.lang}`));
+  for (const [id, entry] of byId) {
+    if (!present.has(id)) stale.push(entry);
+  }
+  return { failures, listed, unlisted, stale };
+}
 
 const CJK = /[\u4e00-\u9fff]/;
 const PLACEHOLDER_RE = /\{(\w+)\}/g;
@@ -342,33 +438,104 @@ async function runWeb({ quiet = false, strictZero = false } = {}) {
   return result;
 }
 
-/** `--shared`：双端同键不同值报表（只告警，不判红）。 */
+/**
+ * Kotlin 字符串字面量反转义：`\n` / `\t` / `\r` / `\b` / `\f` / `\\` / `\"` / `\'` / `\$` / `\uXXXX`
+ * 还原成**运行期值**。web 表是 JS 模块（`import` 后已是真实换行/退格），android 表只能从 `.kt` 源码
+ * 正则抽字面量；不做这一步会把 `{warning}\n\n…` 这类同值多行文案误判成同键不同值
+ * （rewind-any-point-r1 `rewind.confirmWarnBody` 首次触发）。
+ */
+export function unescapeKotlinString(raw) {
+  return raw.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, esc) => {
+    if (esc.length === 5 && esc[0] === "u") return String.fromCharCode(parseInt(esc.slice(1), 16));
+    switch (esc) {
+      case "n": return "\n";
+      case "r": return "\r";
+      case "t": return "\t";
+      case "b": return "\b";
+      case "f": return "\f";
+      case "\\": return "\\";
+      case '"': return '"';
+      case "'": return "'";
+      case "$": return "$";
+      default: return esc;
+    }
+  });
+}
+
+/** 从 Android `Strings*.kt` 源码抽 `"key" to "value"` 键表，并把 Kotlin 转义还原成运行期值。 */
+export function parseKtTable(text) {
+  return Object.fromEntries(
+    [...text.matchAll(/"([^"]+)"\s+to\s+"((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], unescapeKotlinString(m[2])]),
+  );
+}
+
+/**
+ * 收集双端同键不同值：android 侧键存在且与 web 运行期值不等。
+ * Kotlin 字面量转义已在 `parseKtTable` 还原，因此转义同值不会误报（`rewind.confirmWarnBody` 回归）。
+ */
+export function sharedValueDiffs(webTables, ktZh, ktEn) {
+  const diffs = [];
+  for (const key of Object.keys(webTables.zh)) {
+    if (ktZh[key] !== undefined && webTables.zh[key] !== ktZh[key]) {
+      diffs.push({ key, lang: "zh-CN", web: webTables.zh[key], android: ktZh[key] });
+    }
+    if (ktEn[key] !== undefined && webTables.en[key] !== ktEn[key]) {
+      diffs.push({ key, lang: "en", web: webTables.en[key], android: ktEn[key] });
+    }
+  }
+  return diffs;
+}
+
+/** `--shared`：双端同键不同值白名单门（G-2 / R2-22 + R2-15 同义异名键）。 */
 async function runShared() {
-  console.log("[check-i18n] --shared: report only (warning, never fails)");
+  console.log("[check-i18n] --shared: whitelist gate（未登记差异判红；白名单见 SHARED_COPY_WHITELIST）");
   const zhFile = path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsZhCn.kt");
   const enFile = path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsEn.kt");
   if (!fs.existsSync(zhFile) || !fs.existsSync(enFile)) {
     console.log("[check-i18n] --shared: android StringsZhCn.kt/StringsEn.kt not present — skipped (warning only)");
     return 0;
   }
-  const parseKt = (file) =>
-    Object.fromEntries(
-      [...fs.readFileSync(file, "utf8").matchAll(/"([^"]+)"\s+to\s+"((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[2]]),
-    );
-  const ktZh = parseKt(zhFile);
-  const ktEn = parseKt(enFile);
+  const ktZh = parseKtTable(fs.readFileSync(zhFile, "utf8"));
+  const ktEn = parseKtTable(fs.readFileSync(enFile, "utf8"));
   const webTables = await loadTables(WEB_ROOT);
-  const diffs = [];
-  for (const key of Object.keys(webTables.zh)) {
-    if (ktZh[key] !== undefined && webTables.zh[key] !== ktZh[key]) diffs.push(`${key}: web=${webTables.zh[key]} / android=${ktZh[key]}`);
-    if (ktEn[key] !== undefined && webTables.en[key] !== ktEn[key]) diffs.push(`${key}: web.en=${webTables.en[key]} / android.en=${ktEn[key]}`);
+  const diffs = sharedValueDiffs(webTables, ktZh, ktEn);
+  const whitelist = SHARED_COPY_WHITELIST;
+  const result = classifySharedDiffs(diffs, whitelist);
+  const aligns = result.listed.filter((d) => d.decision === "align");
+  const exempts = result.listed.filter((d) => d.decision === "exempt");
+  console.log(
+    `[check-i18n] --shared: 实际 ${diffs.length} 条同键不同值；白名单 ${whitelist.length} 条（align=${aligns.length} exempt=${exempts.length}）`
+      + `；未登记 ${result.unlisted.length}；已对齐可清理 ${result.stale.length}`,
+  );
+  for (const d of result.listed) {
+    console.log(`  ${d.decision === "exempt" ? "EXEMPT" : "ALIGN "} ${d.key} [${d.lang}]: web=${d.web} / android=${d.android}（${d.reason}，${d.date}）`);
   }
-  if (diffs.length) {
-    console.log(`[check-i18n] --shared: ${diffs.length} 条同键不同值（只告警）`);
-    for (const line of diffs.slice(0, 20)) console.log(`  WARN ${line}`);
-  } else {
-    console.log("[check-i18n] --shared: no differing values among shared keys");
+  for (const d of result.unlisted) {
+    console.log(`  UNLISTED ${d.key} [${d.lang}]: web=${d.web} / android=${d.android}`);
   }
+  for (const entry of result.stale) {
+    const label = entry.key ? `${entry.key} [${entry.lang}]` : `${entry.webKey}→${entry.androidKey}`;
+    console.log(`  INFO 白名单条目当前已无差异（${entry.decision}，可从白名单清理）：${label}`);
+  }
+  // R2-15 同义异名键：登记对两侧键存在性逐对核对（缺键 ⇒ FAIL）
+  const synFails = [];
+  for (const pair of SHARED_SYNONYM_KEYS) {
+    const err = sharedWhitelistEntryError(pair, 0);
+    if (err) { synFails.push(`同义键条目坏：${err}`); continue; }
+    const missing = [];
+    if (webTables.zh[pair.webKey] === undefined) missing.push(`web.zh:${pair.webKey}`);
+    if (ktZh[pair.androidKey] === undefined) missing.push(`android.zh:${pair.androidKey}`);
+    if (missing.length) synFails.push(`同义键登记对缺键：${pair.webKey}↔${pair.androidKey}（${missing.join(", ")}）`);
+  }
+  console.log(`[check-i18n] --shared: 同义异名键登记 ${SHARED_SYNONYM_KEYS.length} 对（R2-15：${SHARED_SYNONYM_KEYS.map((p) => `${p.webKey}↔${p.androidKey}`).join("；")}）`);
+  for (const f of synFails) console.log(`FAIL ${f}`);
+  const failures = [...result.failures, ...synFails];
+  for (const f of result.failures) console.log(`FAIL ${f}`);
+  if (failures.length) {
+    console.log(`[check-i18n] --shared: FAIL（${failures.length} 条：未登记差异或白名单条目坏）`);
+    return 1;
+  }
+  console.log(`[check-i18n] --shared: PASS（实际差异与白名单一致：align=${aligns.length} exempt=${exempts.length}）`);
   return 0;
 }
 
@@ -381,6 +548,14 @@ async function runSelftest() {
   const { zh, en } = await loadTables(WEB_ROOT);
   const { codes } = readErrorCodes(WEB_ROOT);
   const clone = (obj) => ({ ...obj });
+  const ktZhOf = (() => {
+    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsZhCn.kt"), "utf8"));
+    return (key) => map[key];
+  })();
+  const ktEnOf = (() => {
+    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsEn.kt"), "utf8"));
+    return (key) => map[key];
+  })();
 
   // 好样本必须绿
   const good = await runWeb({ quiet: true });
@@ -465,6 +640,69 @@ async function runSelftest() {
     check("好样本：真实仓库 --strict-zero 通过（total=0）", strict.failures.length === 0 && strict.stats.cjkTotal === 0, strict.failures.join(" | ") || `total=${strict.stats.cjkTotal}`);
   }
 
+  // --shared 白名单门（dual-client-align-r2 g0，G-2）阴控：未登记差异 / 白名单坏条目必红，全登记必绿
+  {
+    const goodDiff = { key: "time.justNow", lang: "en", web: "just now", android: "Just now" };
+    const wl = [{ key: "time.justNow", lang: "en", decision: "align", reason: "统一", date: "2026-12-20" }];
+    const okRes = classifySharedDiffs([goodDiff], wl);
+    check("好样本：--shared 实际差异全部在白名单 ⇒ 绿", okRes.failures.length === 0 && okRes.listed.length === 1 && okRes.unlisted.length === 0, okRes.failures.join(" | "));
+    const unlistedRes = classifySharedDiffs([goodDiff, { ...goodDiff, key: "drawer.refresh" }], wl);
+    check("坏样本 h：未登记的同键不同值 ⇒ 必红（退出码 1）", unlistedRes.failures.some((f) => f.startsWith("未登记的同键不同值：drawer.refresh")), unlistedRes.failures.join(" | "));
+    const badEntryRes = classifySharedDiffs([goodDiff], [{ key: "time.justNow", lang: "en", decision: "align", reason: "", date: "2026-12-20" }]);
+    check("坏样本 i：白名单条目缺 reason ⇒ 必红", badEntryRes.failures.some((f) => f.includes("缺 reason")), badEntryRes.failures.join(" | "));
+    const badDateRes = classifySharedDiffs([goodDiff], [{ key: "time.justNow", lang: "en", decision: "align", reason: "统一", date: "today" }]);
+    check("坏样本 j：白名单条目坏日期 ⇒ 必红", badDateRes.failures.some((f) => f.includes("坏 date")), badDateRes.failures.join(" | "));
+    const staleRes = classifySharedDiffs([], wl);
+    check("好样本：白名单条目已对齐无差异 ⇒ 不算红（stale 提示可清理）", staleRes.failures.length === 0 && staleRes.stale.length === 1, JSON.stringify(staleRes));
+    // 真实仓库：实际 26 条差异必须与白名单一致（工会），且表内条目本身都合法
+    const realRes = classifySharedDiffs(
+      Object.keys(zh).flatMap((key) => {
+        const out = [];
+        if (ktZhOf(key) !== undefined && zh[key] !== ktZhOf(key)) out.push({ key, lang: "zh-CN", web: zh[key], android: ktZhOf(key) });
+        if (ktEnOf(key) !== undefined && en[key] !== ktEnOf(key)) out.push({ key, lang: "en", web: en[key], android: ktEnOf(key) });
+        return out;
+      }),
+      SHARED_COPY_WHITELIST,
+    );
+    const realAlign = realRes.listed.filter((d) => d.decision === "align").length;
+    const realExempt = realRes.listed.filter((d) => d.decision === "exempt").length;
+    check(
+      "真实仓库：--shared 实际差异与 SHARED_COPY_WHITELIST 一致（align=0 / listed=4 / exempt=4 / stale=22）",
+      realRes.failures.length === 0 && realRes.unlisted.length === 0 && realAlign === 0 && realExempt === 4
+        && realRes.listed.length === 4 && realRes.stale.length === 22 && SHARED_COPY_WHITELIST.length === 26,
+      realRes.failures.join(" | ") || `align=${realAlign} exempt=${realExempt} listed=${realRes.listed.length} stale=${realRes.stale.length}`,
+    );
+  }
+  // 好/坏样本：Kotlin 转义串（\n/\t/\"）反转义后与 web 运行期同值才算同值；真差异仍必红
+  {
+    const kt = parseKtTable('"rewind.confirmWarnBody" to "{warning}\\n\\n仍要回退到此处吗？",\n"quote" to "a \\"b\\" \\t c"');
+    check(
+      "好样本：Kotlin 转义串反转义后与运行期同值（\\n/\\t/\\\"）",
+      kt["rewind.confirmWarnBody"] === "{warning}\n\n仍要回退到此处吗？" && kt["quote"] === 'a "b" \t c',
+      JSON.stringify(kt),
+    );
+    const sameDiffs = sharedValueDiffs(
+      { zh: { "rewind.confirmWarnBody": "{warning}\n\n仍要回退到此处吗？", quote: 'a "b" \t c' }, en: {} },
+      kt,
+      {},
+    );
+    const sameRes = classifySharedDiffs(sameDiffs, []);
+    check(
+      "好样本：\n 转义同值不产生 --shared 差异（rewind.confirmWarnBody 回归）",
+      sameDiffs.length === 0 && sameRes.failures.length === 0 && sameRes.unlisted.length === 0,
+      sameRes.failures.join(" | ") || JSON.stringify(sameDiffs),
+    );
+    const diffKt = parseKtTable('"rewind.confirmWarnBody" to "{warning}\\n\\n别的文案"');
+    const badRes = classifySharedDiffs(
+      sharedValueDiffs({ zh: { "rewind.confirmWarnBody": "{warning}\n\n仍要回退到此处吗？" }, en: {} }, diffKt, {}),
+      [],
+    );
+    check(
+      "坏样本 k：反转义后真差异仍必红（防抹平）",
+      badRes.failures.some((f) => f.startsWith("未登记的同键不同值：rewind.confirmWarnBody")),
+      badRes.failures.join(" | "),
+    );
+  }
   // 反向阴控：清空 EN 表 ⇒ 至少 K1 红（证明门不是只认「有一张表」）
   {
     const r = evaluateI18n({ webRoot: WEB_ROOT, zh, en: {}, errorCodes: codes });
@@ -480,11 +718,14 @@ const flag = (name) => argv.includes(name);
 const strictZero = flag("--strict-zero");
 const mode = flag("--selftest") ? "selftest" : flag("--shared") ? "shared" : flag("--web") || flag("--all") ? "web" : "web";
 
-if (mode === "selftest") {
-  process.exit(await runSelftest());
-} else if (mode === "shared") {
-  process.exit(await runShared());
-} else {
-  const result = await runWeb({ strictZero });
-  process.exit(result.failures.length ? 1 : 0);
+// 仅作为命令行入口执行；被 `test/web-i18n.mjs` 等 import 时只导出纯函数/白名单（不跑门、不 process.exit）。
+if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
+  if (mode === "selftest") {
+    process.exit(await runSelftest());
+  } else if (mode === "shared") {
+    process.exit(await runShared());
+  } else {
+    const result = await runWeb({ strictZero });
+    process.exit(result.failures.length ? 1 : 0);
+  }
 }

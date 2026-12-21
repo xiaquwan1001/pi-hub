@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-future-timer",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-stale-with-timer",
+      "since": "2026-12-20T11:20:00.000Z",
+      "deadline": null
+    }
+  ]
+}

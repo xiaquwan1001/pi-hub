@@ -8,13 +8,15 @@
  *
  * 只做一件事：把参数 entryId 原样交给 `ctx.navigateTree(..., { summarize: false })`
  * （不生成分支摘要、不追加 label，避免换叶本身往会话文件里写新条目）。
+ * 落点语义由 pi 的 `resolveTreeNavigationTarget` 决定：user 消息 / custom_message 落到其 parentId
+ * （回到这条之前），其它任何 entry 落到 entry 自身（继续于其后）。
  * 锚点校验 / leafId 复核 / 错误码都在 hub 服务端（`src/server.mjs` 的 `/command` tree hook）。
  *
  * @param {import("@earendil-works/pi-coding-agent").ExtensionAPI} pi
  */
 export default function (pi) {
   pi.registerCommand("hub-rewind", {
-    description: "pi-hub: 同会话原地换叶到指定条目之前（供 /tree <entryId> 调用）",
+    description: "pi-hub: 同会话原地换叶到指定条目（user/custom_message 之前，其它之后；供 /tree <entryId> 调用）",
     handler: async (args, ctx) => {
       const entryId = String(args ?? "").trim();
       if (!entryId) {

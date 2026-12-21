@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-null-stale",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-null-stale",
+      "since": "2026-12-20T11:25:00.000Z",
+      "deadline": null
+    }
+  ]
+}

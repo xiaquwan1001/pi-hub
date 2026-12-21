@@ -17,6 +17,9 @@
  *     ⑤ 缺键只 console.warn 一次 + 记入 `missingKeys()`（不刷屏、不抛）；
  *     ⑥ `locale-format.js`（日期/数字/百分比/金额/大小/相对时间分档）在 zh-CN 与 en 两档都不产 NaN、
  *        且 zh-CN 逐字保持旧口径（`1.60M` / `160.0k` / `98.2%` / `2.0 KB`）。
+ *   ⑦ G-2（dual-client-align-r2 g0/w0）：`--shared` 同键不同值白名单（`SHARED_COPY_WHITELIST` 26 条 / 同义异名键
+ *     `drawer.empty*` 2 对；w0 已把 22 条 align 对齐到 android 现值，故现存差异只剩 exempt 4 条，白名单条目
+ *     由 `--shared` 打 stale INFO）；未登记差异/坏白名单条目必红（`--selftest` 阴控）。
  * `--selftest`：阴性控制 —— 断言函数对坏实现必须判红（缺键返回空串 / 回退链断掉 / 坏档位不归一 /
  *   tOr 把 fallback 吞掉 / 占位符不替换 / 持久化不写键），证明这些断言不是恒真。
  *
@@ -48,6 +51,7 @@ const { EN } = await import(pathToFileURL(path.join(WEB, "i18n.en.js")).href);
 await import(pathToFileURL(path.join(WEB, "i18n/tutorial.zh-CN.js")).href);
 await import(pathToFileURL(path.join(WEB, "i18n/tutorial.en.js")).href);
 const localeFormat = await import(pathToFileURL(path.join(WEB, "locale-format.js")).href);
+const i18nGate = await import(pathToFileURL(path.join(HUB, "scripts/check-i18n.mjs")).href);
 
 const {
   LOCALE_MODES,
@@ -349,6 +353,39 @@ if (!SELFTEST) {
       `zh=${zhSamples.filter(Boolean).length}/${zhSamples.length} en=${enSamples.filter(Boolean).length}/${enSamples.length}`);
   }
 
+  // ---------- ⑦ G-2（dual-client-align-r2 g0）：--shared 白名单门 ----------
+  {
+    const parseKt = (file) => i18nGate.parseKtTable(fs.readFileSync(file, "utf8"));
+    const ktZh = parseKt(path.join(SUITE, "pi-hub-android/app/src/main/java/dev/pi/hub/StringsZhCn.kt"));
+    const ktEn = parseKt(path.join(SUITE, "pi-hub-android/app/src/main/java/dev/pi/hub/StringsEn.kt"));
+    const diffs = [];
+    for (const key of Object.keys(ZH_CN)) {
+      if (ktZh[key] !== undefined && ZH_CN[key] !== ktZh[key]) diffs.push({ key, lang: "zh-CN", web: ZH_CN[key], android: ktZh[key] });
+      if (ktEn[key] !== undefined && EN[key] !== ktEn[key]) diffs.push({ key, lang: "en", web: EN[key], android: ktEn[key] });
+    }
+    const res = i18nGate.classifySharedDiffs(diffs, i18nGate.SHARED_COPY_WHITELIST);
+    check(
+      "G-2 --shared 白名单：w0 对齐后实际差异只剩 exempt 4 条（22 条 align 已一致可清理），无未登记差异",
+      res.failures.length === 0 && res.unlisted.length === 0 && res.listed.length === 4
+        && res.listed.every((d) => d.decision === "exempt")
+        && res.stale.length === 22 && res.stale.every((e) => e.decision === "align")
+        && i18nGate.SHARED_COPY_WHITELIST.length === 26,
+      res.failures.join(" | ") || `listed=${res.listed.length} stale=${res.stale.length} whitelist=${i18nGate.SHARED_COPY_WHITELIST.length}`,
+    );
+    const wl = i18nGate.SHARED_COPY_WHITELIST;
+    const wlAlign = wl.filter((e) => e.decision === "align").length;
+    const wlExempt = wl.filter((e) => e.decision === "exempt").length;
+    const exemptListed = res.listed.filter((d) => d.decision === "exempt").length;
+    check("G-2 --shared 裁定：白名单仍保留 align=22 / exempt=4（全部带 reason + YYYY-MM-DD）；当前 diff 的 exempt=4",
+      wlAlign === 22 && wlExempt === 4 && exemptListed === 4
+        && wl.every((e) => String(e.reason ?? "").trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date ?? ""))),
+      `wl align=${wlAlign} exempt=${wlExempt} listed exempt=${exemptListed}`);
+    const syn = i18nGate.SHARED_SYNONYM_KEYS;
+    check("G-2 同义异名键：drawer.empty* 2 对登记且两侧键都存在",
+      syn.length === 2 && syn.every((pair) => ZH_CN[pair.webKey] !== undefined && ktZh[pair.androidKey] !== undefined),
+      JSON.stringify(syn.map((pair) => [pair.webKey, pair.androidKey])));
+  }
+
   // ---------- 重置成 zh-CN 默认，避免影响同进程后续 run ----------
   setLocale("zh-CN", { persist: false });
 } else {
@@ -383,6 +420,14 @@ if (!SELFTEST) {
     const good = runWith(script);
     const bad = runWith(script.replace("nodes[i].textContent = text(locale, key);", "void key;"));
     return good === ZH_CN["tutorial.head.1"] && bad === "";
+  })());
+  check("阴控 G-2 --shared：未登记差异必红 / 白名单坏条目必红 / 全登记必绿", (() => {
+    const wl = [{ key: "time.justNow", lang: "en", decision: "align", reason: "统一", date: "2026-12-20" }];
+    const diff = { key: "time.justNow", lang: "en", web: "just now", android: "Just now" };
+    const good = i18nGate.classifySharedDiffs([diff], wl);
+    const unlisted = i18nGate.classifySharedDiffs([diff, { ...diff, key: "drawer.query" }], wl);
+    const badEntry = i18nGate.classifySharedDiffs([diff], [{ key: "time.justNow", lang: "en", decision: "align", reason: "" }]);
+    return good.failures.length === 0 && unlisted.failures.some((f) => /未登记/.test(f)) && badEntry.failures.some((f) => /缺 reason|date/.test(f));
   })());
   check("阴控 locale-format 非法入参：坏实现（裸 toFixed 回 NaN）⇒ 判红", (() => {
     const good = localeFormat.formatDecimal("abc", 2, "zh-CN");

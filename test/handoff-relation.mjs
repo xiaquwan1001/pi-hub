@@ -8,9 +8,13 @@
  *      `linkFork` 与 handedOffTo 分离；链式 A→B→C 落盘合并（同 id 的 parentId/handedOffTo/kind/goal 均保留）；
  *      新进程重读 handoffs.json 字段不丢。
  *   C. 端到端（隔离 hub + 假子进程）：relation=spawn/relay/fork + from + stopOld:false 不写 handedOffTo、
- *      父会话保持 live；缺 relation 推断；relation=handoff 走强制 inactive 口径；错误体 retryable/retryAfterMs
- *      （400/404/409 false，429/5xx true+ms），其它端点错误体不变。
- *   D. 阴性控制（改坏源码副本后必须变红）：删 handedOffTo 的 relation 守卫 / 删 handoffErrorExtra 的 429 分支。
+ *      父会话保持 live；缺 relation 推断；relation=handoff 走强制 inactive 口径；Q8a 幂等键拆 relation+stopOld
+ *      （跨 relation/stopOld = 201 dedupe:false 新 id；同 relation+同 stopOld = 200 dedupe:true；briefHash 仍 sha256(brief)）；
+ *      Q8c relay 不写 handedOffTo、显式 relation 优先于 kind=relay；错误体 retryable/retryAfterMs
+ *      （400/404/409 含 old_busy false，429/5xx true+5000），其它端点错误体不变。
+ *   D. 阴性控制（改坏源码副本后必须变红）：删 handedOffTo 的 relation 守卫 / 删 handoffErrorExtra 的 429 分支 /
+ *      恢复旧幂等键（不含 relation:stopOld）/ 409(old_busy) 加 retryable:true 例外 / briefHash 带后缀 /
+ *      kind=relay 覆盖显式 relation。
  *
  * 不 spawn 真 pi、不碰本机 6768；隔离环境见 `_isolate.mjs`。
  */
@@ -19,11 +23,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // 端到端会同时开多个假 live 会话：临时抬高上限，避免 429 掩盖 relation/血缘断言（429 用例单独用 settings 压到 1）。
 process.env.PI_HUB_MAX_LIVE = "32";
-const { tempDir } = await import("./_isolate.mjs");
+const { tempDir, writeSessionFixture } = await import("./_isolate.mjs");
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, "..", "src");
 
@@ -35,6 +40,8 @@ const check = (name, ok, detail = "") => {
 
 const brief = (tag) => `handoff relation 测试简报（${tag}）：旧会话改好 ranged request，剩余 CRC 校验与重试上限，接着干。`;
 const BRIEF = brief("通用");
+/** 响应里的 `briefHash` 必须是 `sha256(brief)` 原文（Q8a：不能是幂等键截出来的 `hash:relation:1`）。 */
+const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const {
   HANDOFF_RETRY_AFTER_MS,
@@ -44,6 +51,7 @@ const {
   submitHandoff,
 } = await import("../src/handoff.mjs");
 const lineage = await import("../src/handoff-lineage.mjs");
+const { invalidateSessionScan } = await import("../src/sessions-index.mjs");
 const { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, parentOf, resetHandoffLineage, sessionLineage } = lineage;
 
 // ---------- A. 纯逻辑：relation 推断 + Q8 错误体字段 ----------
@@ -51,7 +59,12 @@ const { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, parentOf, 
   check("缺省 + stopOld:true ⇒ relation=handoff", resolveHandoffRelation(undefined, true) === "handoff");
   check("缺省 + stopOld:false ⇒ relation=spawn", resolveHandoffRelation(undefined, false) === "spawn");
   check("缺省 + 未传 stopOld（旧 API）⇒ relation=handoff（兼容旧调用）", resolveHandoffRelation(undefined, undefined) === "handoff");
-  check("缺省 + kind=relay ⇒ relation=relay", resolveHandoffRelation(undefined, false, "relay") === "relay");
+  check("缺省 + kind=relay ⇒ relation=relay（stopOld 两种都推断 relay）",
+    resolveHandoffRelation(undefined, false, "relay") === "relay" && resolveHandoffRelation(undefined, true, "relay") === "relay");
+  check("显式 relation 优先于 kind=relay（Q8c：kind 不得覆盖显式 relation）",
+    resolveHandoffRelation("spawn", true, "relay") === "spawn" &&
+      resolveHandoffRelation("handoff", false, "relay") === "handoff" &&
+      resolveHandoffRelation("fork", false, "relay") === "fork");
   check("显式 spawn/relay/fork 原样收（不被 stopOld 覆盖）",
     resolveHandoffRelation("spawn", true) === "spawn" &&
       resolveHandoffRelation("relay", false) === "relay" &&
@@ -69,6 +82,13 @@ const { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, parentOf, 
   check("400 ⇒ retryable:false 且不带 retryAfterMs", e400.retryable === false && !("retryAfterMs" in e400), JSON.stringify(e400));
   const e409 = handoffErrorExtra(409);
   check("409 ⇒ retryable:false 且不带 retryAfterMs", e409.retryable === false && !("retryAfterMs" in e409), JSON.stringify(e409));
+  // Q8b 锁定：409（含 old_busy/same_session/prompt_rejected/session_locked）一律 retryable:false，给 retryAfterMs 也不得带
+  const e409extra = handoffErrorExtra(409, { retryAfterMs: 1234 });
+  check("409 带 retryAfterMs 也不成例外 ⇒ retryable:false 且不透传 retryAfterMs",
+    e409extra.retryable === false && !("retryAfterMs" in e409extra), JSON.stringify(e409extra));
+  check("429/5xx 的 retryAfterMs 默认 = 5000（Q8b 冻结词表）",
+    handoffErrorExtra(429).retryAfterMs === 5000 && handoffErrorExtra(503).retryAfterMs === 5000 && HANDOFF_RETRY_AFTER_MS === 5000,
+    JSON.stringify({ e429: handoffErrorExtra(429), e503: handoffErrorExtra(503) }));
   const e404 = handoffErrorExtra(404);
   check("404 ⇒ retryable:false 且不带 retryAfterMs", e404.retryable === false && !("retryAfterMs" in e404), JSON.stringify(e404));
 }
@@ -291,6 +311,79 @@ try {
       JSON.stringify({ status: got.status, relation: got.body?.relation, pRow: pRow ? { live: pRow.live, handedOffTo: pRow.handedOffTo, liveness: pRow.liveness, parked: pRow.parked } : null }));
   }
 
+  // 3b) Q8a 幂等键拆键：key = from:briefHash:relation:stopOld
+  //     跨 relation / 跨 stopOld 同 from+brief = 新请求（201 dedupe:false 新 id）；同 relation+同 stopOld = 200 dedupe:true；
+  //     两路径 `briefHash` 均回 `sha256(brief)` 原文。
+  {
+    const pId = "dedupe-key-parent";
+    writeSessionFixture(pId, CWD); // 停旧后仍能从会话索引解析（否则重放会先 404）
+    invalidateSessionScan(); // 前面的 GET /v1/sessions 已经把扫描缓存了（3s）：新夹具要重扫才能被 findSession 看到
+    const parent = await hub.registry.open({ id: pId, cwd: CWD });
+    parent.lastActivity = Date.now();
+    const b = brief("幂等键拆 relation+stopOld");
+    const digest = sha(b);
+
+    const spawn1 = await api("POST", "/v1/handoff", { from: pId, brief: b, stopOld: false, relation: "spawn" });
+    check("Q8a：spawn + stopOld:false ⇒ 201 dedupe:false、relation=spawn、briefHash=sha256(brief)",
+      spawn1.status === 201 && spawn1.body?.dedupe === false && spawn1.body?.relation === "spawn" &&
+        spawn1.body?.stoppedOld === false && spawn1.body?.briefHash === digest,
+      JSON.stringify({ status: spawn1.status, body: spawn1.body && { dedupe: spawn1.body.dedupe, relation: spawn1.body.relation, stoppedOld: spawn1.body.stoppedOld, briefHash: spawn1.body.briefHash } }));
+
+    const spawn2 = await api("POST", "/v1/handoff", { from: pId, brief: b, stopOld: false, relation: "spawn" });
+    check("Q8a：同 relation+同 stopOld 重放 ⇒ 200 dedupe:true、同 id、回显同 relation/stoppedOld/session.id、briefHash 仍原文",
+      spawn2.status === 200 && spawn2.body?.dedupe === true && spawn2.body?.id === spawn1.body?.id &&
+        spawn2.body?.relation === "spawn" && spawn2.body?.stoppedOld === false &&
+        spawn2.body?.session?.id === spawn1.body?.id && spawn2.body?.briefHash === digest,
+      JSON.stringify({ status: spawn2.status, body: spawn2.body && { dedupe: spawn2.body.dedupe, id: spawn2.body.id, relation: spawn2.body.relation, stoppedOld: spawn2.body.stoppedOld, sessionId: spawn2.body.session?.id, briefHash: spawn2.body.briefHash } }));
+    check("Q8a：spawn 重放后父会话仍 live、不写 handedOffTo",
+      hub.registry.get(pId) !== null && !("handedOffTo" in (readLinks()?.[pId] ?? {})),
+      JSON.stringify({ live: Boolean(hub.registry.get(pId)), link: readLinks()?.[pId] ?? null }));
+
+    const ho = await api("POST", "/v1/handoff", { from: pId, brief: b, stopOld: true, relation: "handoff" });
+    check("Q8a：跨 relation 同 from+brief ⇒ 全新请求（201 dedupe:false、新 id、按新 relation/stopOld 执行）",
+      ho.status === 201 && ho.body?.dedupe === false && ho.body?.id !== spawn1.body?.id &&
+        ho.body?.relation === "handoff" && ho.body?.stoppedOld === true,
+      JSON.stringify({ status: ho.status, body: ho.body && { dedupe: ho.body.dedupe, id: ho.body.id, relation: ho.body.relation, stoppedOld: ho.body.stoppedOld } }));
+    check("Q8a：跨 relation 新请求真的停旧 + 写 handedOffTo、briefHash=sha256(brief) 原文",
+      hub.registry.get(pId) === null && readLinks()?.[pId]?.handedOffTo === ho.body?.id && ho.body?.briefHash === digest,
+      JSON.stringify({ live: Boolean(hub.registry.get(pId)), handedOffTo: readLinks()?.[pId]?.handedOffTo ?? null, briefHash: ho.body?.briefHash }));
+
+    const ho2 = await api("POST", "/v1/handoff", { from: pId, brief: b, stopOld: true, relation: "handoff" });
+    check("Q8a：handoff 同 relation+同 stopOld 重放 ⇒ 200 dedupe:true、同 id、回显同 relation/stoppedOld/session.id、briefHash 仍原文",
+      ho2.status === 200 && ho2.body?.dedupe === true && ho2.body?.id === ho.body?.id &&
+        ho2.body?.relation === "handoff" && ho2.body?.stoppedOld === true &&
+        ho2.body?.session?.id === ho.body?.id && ho2.body?.briefHash === digest,
+      JSON.stringify({ status: ho2.status, error: ho2.body?.error ?? null, body: ho2.body && { dedupe: ho2.body.dedupe, id: ho2.body.id, relation: ho2.body.relation, stoppedOld: ho2.body.stoppedOld, sessionId: ho2.body.session?.id, briefHash: ho2.body.briefHash } }));
+
+    // 同 relation 但 stopOld 不同也是新请求（key 的另一维）
+    const ho3 = await api("POST", "/v1/handoff", { from: pId, brief: b, stopOld: false, relation: "handoff" });
+    check("Q8a：同 relation 但 stopOld 不同 ⇒ 201 dedupe:false 新 id（key 含 stopOld）",
+      ho3.status === 201 && ho3.body?.dedupe === false && ho3.body?.id !== ho.body?.id &&
+        ho3.body?.relation === "handoff" && ho3.body?.stoppedOld === false && ho3.body?.briefHash === digest,
+      JSON.stringify({ status: ho3.status, error: ho3.body?.error ?? null, body: ho3.body && { dedupe: ho3.body.dedupe, id: ho3.body.id, relation: ho3.body.relation, stoppedOld: ho3.body.stoppedOld } }));
+  }
+
+  // 3c) relay / 显式 relation 回归（Q8c）：kind=relay 无显式 relation ⇒ 推断 relay；显式 relation 优先；relay 不写 handedOffTo
+  {
+    const inferId = "relay-infer-parent";
+    const inferParent = await hub.registry.open({ id: inferId, cwd: CWD });
+    inferParent.lastActivity = Date.now();
+    const inferred = await api("POST", "/v1/handoff", { from: inferId, brief: brief("kind=relay 无显式 relation"), stopOld: false, kind: "relay" });
+    check("kind=relay 且无显式 relation ⇒ relation=relay、201、不写 handedOffTo",
+      inferred.status === 201 && inferred.body?.relation === "relay" && inferred.body?.kind === "relay" &&
+        hub.registry.get(inferId) !== null && !("handedOffTo" in (readLinks()?.[inferId] ?? {})),
+      JSON.stringify({ status: inferred.status, relation: inferred.body?.relation, kind: inferred.body?.kind, link: readLinks()?.[inferId] ?? null }));
+
+    const explicitId = "relay-explicit-parent";
+    const explicitParent = await hub.registry.open({ id: explicitId, cwd: CWD });
+    explicitParent.lastActivity = Date.now();
+    const explicit = await api("POST", "/v1/handoff", { from: explicitId, brief: brief("显式 relation 优先于 kind=relay"), stopOld: false, kind: "relay", relation: "spawn" });
+    check("显式 relation 优先于 kind=relay（kind=relay + relation=spawn ⇒ relation=spawn）",
+      explicit.status === 201 && explicit.body?.relation === "spawn" && explicit.body?.kind === "relay" &&
+        hub.registry.get(explicitId) !== null && !("handedOffTo" in (readLinks()?.[explicitId] ?? {})),
+      JSON.stringify({ status: explicit.status, relation: explicit.body?.relation, kind: explicit.body?.kind, link: readLinks()?.[explicitId] ?? null }));
+  }
+
   // 4) 错误体 additive retryable/retryAfterMs
   {
     const short = await api("POST", "/v1/handoff", { cwd: CWD, brief: "太短" });
@@ -316,9 +409,9 @@ try {
     const capRes = await api("POST", "/v1/settings", { maxLive: 1 });
     check("设置 maxLive=1 成功（429 用例前置）", capRes.status === 200, String(capRes.status));
     const tooMany = await api("POST", "/v1/handoff", { cwd: CWD, brief: brief("429 too_many_live") });
-    check("429 too_many_live 错误体：retryable=true + retryAfterMs>0",
+    check("429 too_many_live 错误体：retryable=true + retryAfterMs=5000（Q8b 冻结词表）",
       tooMany.status === 429 && tooMany.body?.error?.code === "too_many_live" && tooMany.body?.error?.retryable === true &&
-        typeof tooMany.body?.error?.retryAfterMs === "number" && tooMany.body.error.retryAfterMs > 0,
+        tooMany.body.error.retryAfterMs === HANDOFF_RETRY_AFTER_MS,
       `${tooMany.status} ${JSON.stringify(tooMany.body?.error ?? null)}`);
     await api("POST", "/v1/settings", { maxLive: null });
 
@@ -327,8 +420,8 @@ try {
     };
     const failed = await api("POST", "/v1/handoff", { cwd: CWD, brief: brief("500 上游失败") });
     hub.registry.createSession = createSession;
-    check("5xx 错误体：retryable=true + retryAfterMs>0",
-      failed.status >= 500 && failed.body?.error?.retryable === true && typeof failed.body?.error?.retryAfterMs === "number" && failed.body.error.retryAfterMs > 0,
+    check("5xx 错误体：retryable=true + retryAfterMs=5000（Q8b 冻结词表）",
+      failed.status >= 500 && failed.body?.error?.retryable === true && failed.body.error.retryAfterMs === HANDOFF_RETRY_AFTER_MS,
       `${failed.status} ${JSON.stringify(failed.body?.error ?? null)}`);
 
     // 范围阴控：其它端点的错误体不增 retryable（additive 只落 POST /v1/handoff）
@@ -362,7 +455,8 @@ async function negativeControl(label, file, mutate, expectations) {
     fs.writeFileSync(target, mutated);
     const mod = await import(pathToFileURL(target).href);
     mod.resetHandoffLineage?.();
-    const survivors = expectations.filter((fn) => fn(mod)).length;
+    let survivors = 0;
+    for (const fn of expectations) if (await fn(mod)) survivors++;
     check(`阴控：${label} ⇒ 判据必红（当前剩余 ${survivors}/${expectations.length}）`, survivors < expectations.length, `survivors=${survivors}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -398,6 +492,93 @@ await negativeControl(
     return src.includes(anchor) ? src.replace(anchor, "const retryable = status >= 500;") : src;
   },
   [(mod) => mod.handoffErrorExtra(429).retryable === true],
+);
+
+// ---------- Q8a/Q8b/Q8c 变异阴控（正控在 C 段端到端 + A 段纯逻辑） ----------
+
+/** submitHandoff 纯逻辑阴控用假 deps（不 spawn pi）。 */
+function relationDeps({ liveIds = [] } = {}) {
+  const live = new Map();
+  for (const id of liveIds) live.set(id, new FakeSession({ id, cwd: "/w/nk" }));
+  return {
+    live,
+    resolveSession: (id) => {
+      const s = live.get(id);
+      return s ? { live: s, cwd: s.cwd } : null;
+    },
+    openSession: async ({ id, cwd }) => {
+      const s = new FakeSession({ id, cwd });
+      await s.start();
+      live.set(id, s);
+      return s;
+    },
+    liveSession: (id) => live.get(id) ?? null,
+    cwdExists: () => true,
+  };
+}
+
+await negativeControl(
+  "恢复旧幂等键 from:briefHash（不含 relation:stopOld）",
+  "handoff.mjs",
+  (src) => {
+    const anchor = 'const key = `${fromId ?? "unattached"}:${digest}:${relation}:${stopOld ? 1 : 0}`;';
+    return src.includes(anchor) ? src.replace(anchor, 'const key = `${fromId ?? "unattached"}:${digest}`;') : src;
+  },
+  [
+    async (mod) => {
+      mod.resetHandoffDedupe();
+      const deps = relationDeps({ liveIds: ["nc-old"] });
+      await mod.submitHandoff(deps, { from: "nc-old", brief: BRIEF, stopOld: false, relation: "spawn" });
+      const next = await mod.submitHandoff(deps, { from: "nc-old", brief: BRIEF, stopOld: true, relation: "handoff" });
+      return next.dedupe === false && next.relation === "handoff";
+    },
+  ],
+);
+
+await negativeControl(
+  "给 409（old_busy 例外）加 retryable:true",
+  "handoff.mjs",
+  (src) => {
+    const anchor = "const retryable = status === 429 || status >= 500;";
+    return src.includes(anchor) ? src.replace(anchor, "const retryable = status === 429 || status >= 500 || status === 409;") : src;
+  },
+  [
+    (mod) => mod.handoffErrorExtra(409).retryable === false,
+    (mod) => !("retryAfterMs" in mod.handoffErrorExtra(409)),
+  ],
+);
+
+await negativeControl(
+  "briefHash 回显带 relation/stopOld 后缀（幂等键切片形态）",
+  "handoff.mjs",
+  (src) => {
+    const anchor = "briefHash: digest,";
+    return src.includes(anchor) ? src.replaceAll(anchor, "briefHash: `${digest}:${relation}:${stopOld ? 1 : 0}`,") : src;
+  },
+  [
+    async (mod) => {
+      mod.resetHandoffDedupe();
+      const deps = relationDeps();
+      const first = await mod.submitHandoff(deps, { cwd: "/w/nk", brief: BRIEF, relation: "spawn" });
+      const replay = await mod.submitHandoff(deps, { cwd: "/w/nk", brief: BRIEF, relation: "spawn" });
+      return first.briefHash === sha(BRIEF) && replay.briefHash === sha(BRIEF);
+    },
+  ],
+);
+
+await negativeControl(
+  "让 kind=relay 覆盖显式 relation",
+  "handoff.mjs",
+  (src) => {
+    const anchor = '  if (HANDOFF_RELATIONS.includes(value)) return value;\n  if (kind === "relay") return "relay";';
+    return src.includes(anchor)
+      ? src.replace(anchor, '  if (kind === "relay") return "relay";\n  if (HANDOFF_RELATIONS.includes(value)) return value;')
+      : src;
+  },
+  [
+    (mod) => mod.resolveHandoffRelation("spawn", true, "relay") === "spawn",
+    (mod) => mod.resolveHandoffRelation("handoff", false, "relay") === "handoff",
+  ],
 );
 
 console.log(failures === 0 ? "\nHANDOFF-RELATION: PASS" : `\nHANDOFF-RELATION: FAIL (${failures})`);

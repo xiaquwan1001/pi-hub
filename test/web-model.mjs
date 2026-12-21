@@ -55,6 +55,7 @@ import {
   sessionTitle,
   setProcessFolded,
   shouldAutoCheckUpdate,
+  updateDecision,
   shouldRelocate,
   speechText,
   fontScaleZoom,
@@ -111,6 +112,9 @@ import {
   toolStateText,
   turnModelLabel,
   turnUsageText,
+  turnUsageLine,
+  usageStatRows,
+  usageActionTarget,
   updateBannerView,
   updateNoticeText,
   usageLines,
@@ -130,6 +134,12 @@ import {
 import {
   AUTO_LOAD_COOLDOWN_MS,
   AUTO_LOAD_TOP_PX,
+  generatingLabel,
+  userBubbleCollapsed,
+  touchTargetMin,
+  TOUCH_TARGET_MIN_PX,
+  TOUCH_TARGET_MIN_DP,
+  messageMenuActions,
   groupHasOlderSessions,
   groupOlderLabel,
   groupPageOf,
@@ -156,6 +166,7 @@ import {
   state as stateMod,
 } from "../../pi-hub-web/state.js";
 import {
+  abortPlan,
   applyQueueSnapshot,
   dragPlan,
   movePlan,
@@ -182,7 +193,12 @@ import {
   workspaceTier,
 } from "../../pi-hub-web/workspaces.js";
 // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
-import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS } from "../../pi-hub-web/model-attachments.js";
+import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS, attachmentQuota } from "../../pi-hub-web/model-attachments.js";
+import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../pi-hub-web/model-speech.js";
+import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
+import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
+import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
+import { shareTurnMarkdown } from "../../pi-hub-web/selection-model.js";
 import { allReadAt } from "../../pi-hub-web/model-status.js";
 import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
 import fs from "node:fs";
@@ -207,12 +223,15 @@ const stageEndpointDeps = (dir) => {
     "i18n.zh-CN.js",
     "i18n.en.js",
     "locale-format.js",
+    // dual-client-align-r2 w2：model-view.js import model-format.js；markdown.js import model-filelinks.js
+    "model-format.js",
+    "model-filelinks.js",
   ];
   for (const dep of deps) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
   }
   fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
-  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js"]) {
+  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js", "rewind.zh-CN.js", "rewind.en.js"]) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
   }
 };
@@ -454,7 +473,7 @@ const STATS = {
 const lines = usageLines(STATS, null);
 check(
   "宽屏一行：上下文/占用/速率/缓存命中/成本",
-  lines.full === "上下文 16% · 160.0k/1.00M · 速率 100.3 tok/s · 缓存命中 98.2% · $1.235",
+  lines.full === "上下文 16% · 160.0k/1M · 速率 100.3 tok/s · 缓存命中 98.2% · $1.235",
   lines.full,
 );
 check("窄屏只留 16% · $1.23", lines.narrow === "16% · $1.23", lines.narrow);
@@ -3659,6 +3678,348 @@ if (SELFTEST) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+}
+
+
+// ============================================================
+// dual-client-align-r2 w2：web 消息/用量/朗读/附件/草稿/队列面
+// （B-12/13/21/24/25/26/27/28/29/30/31/32/33/34/35）
+// 同一份断言跑真实现与 --selftest 的坏改副本（坏样本必红）。
+// ============================================================
+function w2QueueChecks(impl, sink) {
+  const run = (input) => impl.abortPlan(
+    { steering: input.steering ?? [], followUp: input.followUp ?? [] },
+    { currentText: input.currentText ?? "", clearOk: input.clearOk !== false },
+  );
+  const pick = (p) => ({ order: p.order, degraded: p.degraded, count: p.count, text: p.text });
+  const ORDER = ["clear", "dequeue", "abort"];
+  sink(
+    "B-35 abortPlan：有队列 ⇒ clear→dequeue→abort 顺序 + 文本与 B-4 同口径",
+    JSON.stringify(pick(run({ steering: ["S1"], followUp: ["F1"], currentText: "草稿", clearOk: true }))) ===
+      JSON.stringify({ order: ORDER, degraded: false, count: 2, text: "S1\n\nF1\n\n草稿" }),
+    JSON.stringify(pick(run({ steering: ["S1"], followUp: ["F1"], currentText: "草稿" }))),
+  );
+  sink(
+    "B-35 abortPlan：无队列 ⇒ count 0 / 草稿原样",
+    JSON.stringify(pick(run({ steering: [], followUp: [], currentText: "草稿" }))) ===
+      JSON.stringify({ order: ORDER, degraded: false, count: 0, text: "草稿" }),
+  );
+  sink(
+    "B-35 abortPlan：clear 失败 ⇒ degraded:true 仍算取回稿（失败降级不搭进 abort）",
+    JSON.stringify(pick(run({ steering: ["S1"], followUp: [], currentText: "草稿", clearOk: false }))) ===
+      JSON.stringify({ order: ORDER, degraded: true, count: 1, text: "S1\n\n草稿" }),
+  );
+  sink(
+    "B-35 abortPlan：空草稿不加尾随空行",
+    JSON.stringify(pick(run({ steering: ["S1"], followUp: [], currentText: "", clearOk: true }))) ===
+      JSON.stringify({ order: ORDER, degraded: false, count: 1, text: "S1" }),
+  );
+}
+
+function w2UpdateChecks(impl, sink) {
+  sink("B-21 updateDecision：没查过（lastCheckedAt=0）⇒ due", impl.updateDecision({ now: 1000, lastCheckedAt: 0, intervalMs: 86400000, off: false }).due === true);
+  sink("B-21 updateDecision：未到间隔 ⇒ not due", impl.updateDecision({ now: 1000, lastCheckedAt: 500, intervalMs: 1000, off: false }).due === false);
+  sink("B-21 updateDecision：边界相等 ⇒ due", impl.updateDecision({ now: 2000, lastCheckedAt: 1000, intervalMs: 1000, off: false }).due === true);
+  sink("B-21 updateDecision：off=true 永不到期", impl.updateDecision({ now: 999999, lastCheckedAt: 0, intervalMs: 1, off: true }).due === false);
+  sink("B-21 shouldAutoCheckUpdate 与 updateDecision 同源（24h 内不查/到点再查）",
+    impl.shouldAutoCheckUpdate(1e12, 1e12 + 60_000) === false && impl.shouldAutoCheckUpdate(1e12, 1e12 + 24 * 3600 * 1000) === true);
+}
+
+function w2FormatChecks(impl, sink) {
+  const full = impl.turnUsageLine({
+    model: "claude-sonnet",
+    usage: { input: 1000, cacheRead: 4000, cacheWrite: 0, output: 100, totalTokens: 5000, cost: { total: 0.022 } },
+    durationMs: 3700,
+    contextWindow: 200000,
+  });
+  sink(
+    "B-24 turnUsageLine：全字段表（model/duration/cacheHit/context/speed/cost）",
+    JSON.stringify(full) === JSON.stringify([
+      { field: "model", value: "claude-sonnet" },
+      { field: "duration", value: "3.7s" },
+      { field: "cacheHit", value: "80.0%" },
+      { field: "context", value: "5.0k/200k" },
+      { field: "speed", value: "27.0 tok/s" },
+      { field: "cost", value: "$0.022" },
+    ]),
+    JSON.stringify(full),
+  );
+  const sparse = impl.turnUsageLine({
+    usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 0, totalTokens: 1000, cost: { total: 0 } },
+    durationMs: null,
+    contextWindow: null,
+  });
+  sink(
+    "B-24 turnUsageLine：缺字段不出现（只留 cacheHit + context）",
+    JSON.stringify(sparse) === JSON.stringify([
+      { field: "cacheHit", value: "0.0%" },
+      { field: "context", value: "1.0k" },
+    ]),
+    JSON.stringify(sparse),
+  );
+  sink("B-24 formatTokens：k 阈值 1000（9999/10000 ⇒ 10.0k，1M ⇒ 1.00M）",
+    impl.formatTokens(9999) === "10.0k" && impl.formatTokens(10000) === "10.0k" && impl.formatTokens(1000000) === "1.00M");
+  sink("B-24 formatContextWindow：窗口档位 1M / 200k", impl.formatContextWindow(1000000) === "1M" && impl.formatContextWindow(200000) === "200k");
+  const statRows = impl.usageStatRows({
+    contextUsage: { percent: 16, tokens: 160000, contextWindow: 1000000 },
+    model: "claude-sonnet",
+    tokens: { input: 1000, cacheRead: 4000, output: 2000, total: 7000 },
+    totalMessages: 8,
+    cost: 1.235,
+    tokensPerSecond: 100.24,
+    cacheHitRate: 0.8,
+  });
+  sink(
+    "B-33 usageStatRows：字段表全序 + 数字格式同源（窗口 1M）",
+    JSON.stringify(statRows) === JSON.stringify([
+      { field: "contextPercent", value: "16%" },
+      { field: "contextTokens", value: "160.0k" },
+      { field: "contextWindow", value: "1M" },
+      { field: "model", value: "claude-sonnet" },
+      { field: "tokensInput", value: "1.0k" },
+      { field: "tokensCacheRead", value: "4.0k" },
+      { field: "tokensOutput", value: "2.0k" },
+      { field: "tokensTotal", value: "7.0k" },
+      { field: "messages", value: "8" },
+      { field: "cost", value: "$1.235" },
+      { field: "speed", value: "100.2 tok/s" },
+      { field: "cacheHit", value: "80.0%" },
+    ]),
+    JSON.stringify(statRows),
+  );
+  const sparseRows = impl.usageStatRows({ contextUsage: { percent: 0, tokens: 0, contextWindow: 200000 }, cost: 0.5 });
+  sink(
+    "B-33 usageStatRows：缺 model/tokens 不编行（0% / 0 / 200k / $0.500）",
+    JSON.stringify(sparseRows) === JSON.stringify([
+      { field: "contextPercent", value: "0%" },
+      { field: "contextTokens", value: "0" },
+      { field: "contextWindow", value: "200k" },
+      { field: "cost", value: "$0.500" },
+    ]),
+    JSON.stringify(sparseRows),
+  );
+  sink("B-33 usageActionTarget：open usage-dialog / focus current-turn",
+    JSON.stringify(impl.usageActionTarget()) === JSON.stringify({ open: "usage-dialog", focus: "current-turn" }));
+}
+
+function w2SpeechChecks(impl, sink) {
+  const S = impl.speechText;
+  sink("B-12 speechText（R-2 canonical）：图片删除（不保留 alt）", S("看这张 ![截图](/tmp/a.png) 图") === "看这张  图", JSON.stringify(S("看这张 ![截图](/tmp/a.png) 图")));
+  sink("B-12 speechText：去删除线 ~~旧~~新 ⇒ 旧新", S("~~旧~~新") === "旧新");
+  sink("B-12 speechText：去有序列表标记", S("1. 第一\n2. 第二") === "第一\n第二");
+  sink("B-12 speechText：表格分隔行删掉 + 竖线转 ，", S("| a | b |\n|---|---|\n| 1 | 2 |") === "， a ， b ，\n\n， 1 ， 2 ，", JSON.stringify(S("| a | b |\n|---|---|\n| 1 | 2 |")));
+  sink("B-12 speechText：3+ 空行折叠成 1 空行", S("甲\n\n\n\n乙") === "甲\n\n乙");
+  sink("B-25 generatingLabel：0 / null ⇒ 等待态键（不画 0 tokens）",
+    impl.generatingLabel(0).key === "ui.generatingWaiting" && impl.generatingLabel(null).key === "ui.generatingWaiting" && !("tokens" in impl.generatingLabel(0)));
+  sink("B-25 generatingLabel：>0 ⇒ ui.generatingTokens + formatTokens",
+    JSON.stringify(impl.generatingLabel(5000)) === JSON.stringify({ key: "ui.generatingTokens", tokens: "5.0k" }));
+  sink("B-28 userBubbleCollapsed：折叠表命中 + 长文本 + 非多选 ⇒ true",
+    impl.userBubbleCollapsed("u1", ["u1"], false, true) === true);
+  sink("B-28 userBubbleCollapsed：多选态禁用 ⇒ false",
+    impl.userBubbleCollapsed("u1", ["u1"], true, true) === false);
+  sink("B-27 messageMenuActions：项表/顺序与夹具逐值同序（4 组）",
+    JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: false, canFork: true, canShare: false, canEditResend: false, canSelectTurn: false })) === JSON.stringify(["copy", "speak", "rewind", "fork"]) &&
+      JSON.stringify(impl.messageMenuActions({ role: "user", hasText: true, hasUsage: false, canFork: false, canShare: false, canEditResend: true, canSelectTurn: false })) === JSON.stringify(["copy", "rewind", "editAndSend"]) &&
+      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: true, canFork: true, canShare: true, canEditResend: false, canSelectTurn: true })) === JSON.stringify(["copy", "speak", "rewind", "fork", "usage", "share", "selectTurn"]) &&
+      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: false, canFork: false, canShare: true, canEditResend: false, canSelectTurn: false })) === JSON.stringify(["copy", "speak", "rewind", "share"]));
+  sink("B-34 touchTargetMin：quickkey/turn-actions ⇒ {minPx:40, minDp:40}",
+    JSON.stringify(impl.touchTargetMin("quickkey")) === JSON.stringify({ minPx: 40, minDp: 40 }) &&
+      JSON.stringify(impl.touchTargetMin("turn-actions")) === JSON.stringify({ minPx: 40, minDp: 40 }) &&
+      impl.TOUCH_TARGET_MIN_PX === 40 && impl.TOUCH_TARGET_MIN_DP === 40);
+}
+
+function w2FileChecks(impl, sink) {
+  const F = impl.findFileRefs;
+  sink("B-29 findFileRefs：绝对路径两条（保原序）",
+    JSON.stringify(F("见 /tmp/dir/a.png 和 /tmp/x/b.md。", null)) ===
+      JSON.stringify([{ raw: "/tmp/dir/a.png", path: "/tmp/dir/a.png", name: "a.png" }, { raw: "/tmp/x/b.md", path: "/tmp/x/b.md", name: "b.md" }]));
+  sink("B-29 findFileRefs：不认 ~/（~ 前缀挡掉）", JSON.stringify(F("~/a.png", null)) === "[]");
+  sink("B-29 findFileRefs：不认 http://", JSON.stringify(F("http://host/a.png", null)) === "[]");
+  sink("B-29 findFileRefs：去尾标点（逗号/句号不进食路径）",
+    JSON.stringify(F("看 /tmp/a.png, 然后 /tmp/b.md.", null)) ===
+      JSON.stringify([{ raw: "/tmp/a.png", path: "/tmp/a.png", name: "a.png" }, { raw: "/tmp/b.md", path: "/tmp/b.md", name: "b.md" }]));
+  sink("B-29 findFileRefs：按出现顺序去重",
+    JSON.stringify(F("/b/a.png /a/c.png /b/a.png", null)) ===
+      JSON.stringify([{ raw: "/b/a.png", path: "/b/a.png", name: "a.png" }, { raw: "/a/c.png", path: "/a/c.png", name: "c.png" }]));
+  sink("B-29 findFileRefs：扩展名白名单（.exe 不认）",
+    JSON.stringify(F("/tmp/run.exe /tmp/ok.json", null)) === JSON.stringify([{ raw: "/tmp/ok.json", path: "/tmp/ok.json", name: "ok.json" }]));
+  sink("B-29 findFileRefs：file:// 前缀去掉（raw 留原文，path 去前缀）",
+    JSON.stringify(F("file:///tmp/a.png", null)) === JSON.stringify([{ raw: "file:///tmp/a.png", path: "/tmp/a.png", name: "a.png" }]));
+}
+
+function w2AttachChecks(impl, sink) {
+  sink("B-31 attachmentQuota：第 4 张图拒（imageLimit）", impl.attachmentQuota(4, 4, true, 1000) === "attach.reject.imageLimit");
+  sink("B-31 attachmentQuota：第 5 件拒（totalLimit）", impl.attachmentQuota(0, 5, false, 1000) === "attach.reject.totalLimit");
+  sink("B-31 attachmentQuota：32*1024*1024 边界放行", impl.attachmentQuota(0, 0, false, 33554432) === null);
+  sink("B-31 attachmentQuota：3 图 4 件 + 边界大小放行", impl.attachmentQuota(3, 4, true, 33554432) === null);
+}
+
+function w2DraftsChecks(impl, sink) {
+  const entries41 = Array.from({ length: 41 }, (_, i) => [`k${i}`, `v${i}`]);
+  const decoded41 = impl.decodeDrafts(impl.encodeDrafts(entries41));
+  const keys41 = Object.keys(decoded41);
+  sink("B-32 encodeDrafts/decodeDrafts：41 条只保留末尾 40 条（k1..k40）",
+    keys41.length === 40 && keys41[0] === "k1" && keys41[39] === "k40", `len=${keys41.length} first=${keys41[0]}`);
+  sink("B-32 encodeDrafts：空白值丢弃保原序（a,c,d）",
+    JSON.stringify(Object.keys(impl.decodeDrafts(impl.encodeDrafts([["a", "1"], ["b", "  "], ["c", "3"], ["d", "4"]])))) === JSON.stringify(["a", "c", "d"]));
+  sink("B-32 encodeDrafts：转义可逆（换行/制表/反斜杠）",
+    impl.encodeDrafts([["k", "line1\nline2\t\\x"]]) === "k\tline1\\nline2\\t\\\\x" &&
+      impl.decodeDrafts(impl.encodeDrafts([["k", "line1\nline2\t\\x"]]))["k"] === "line1\nline2\t\\x");
+  sink("B-32 capDraftKeys：上限 40 且返回 dropped", impl.capDraftKeys(entries41.map(([k]) => k)).kept.length === 40 && impl.capDraftKeys(entries41.map(([k]) => k)).dropped[0] === "k0");
+}
+
+function w2MarkdownChecks(impl, sink) {
+  sink("B-30 codeBlockCopy：带 lang 也只给代码原文（不含语言标签/围栏）",
+    impl.codeBlockCopy({ lang: "js", code: "const a = 1;\nconsole.log(a);" }) === "const a = 1;\nconsole.log(a);");
+  sink("B-30 codeBlockCopy：无 lang 原样", impl.codeBlockCopy({ lang: "", code: "plain text" }) === "plain text");
+  const html = impl.renderMarkdown("看 /tmp/a.png 图");
+  sink("B-29 正文文件 chip：renderMarkdown 认路径出 /v1/files 下载 chip（忽略 ~/ 与 http://）",
+    html.includes('class="file-chips"') && html.includes("/v1/files?path=%2Ftmp%2Fa.png") &&
+      !impl.renderMarkdown("http://host/a.png").includes("file-chips") && !impl.renderMarkdown("~/a.png").includes("file-chips"),
+    html);
+  sink("B-30 代码块复制仍渲染 data-copy 键（web 能力不删）", impl.renderMarkdown("```js\nconst a = 1;\n```").includes("data-copy"));
+}
+
+function w2SpeechAutoChecks(impl, sink) {
+  sink("B-13 shouldAutoRead：true/\"1\" ⇒ 开；false ⇒ 关",
+    impl.shouldAutoRead(true) === true && impl.shouldAutoRead("1") === true && impl.shouldAutoRead(false) === false && impl.shouldAutoRead("0") === false);
+  sink("B-13 偏好持久化键与编码（pihub.autoRead / \"1\"|\"0\"）",
+    impl.AUTO_READ_STORE_KEY === "pihub.autoRead" && impl.encodeAutoReadPref(true) === "1" && impl.encodeAutoReadPref(false) === "0");
+}
+
+// ---------- 真实现跑一遍 ----------
+w2QueueChecks({ abortPlan }, check);
+w2UpdateChecks({ updateDecision, shouldAutoCheckUpdate }, check);
+w2FormatChecks({ turnUsageLine, usageStatRows, usageActionTarget, statsUsageRows, formatTokens, formatContextWindow, formatContextWindow, formatTokens }, check);
+w2SpeechChecks({ speechText, generatingLabel, userBubbleCollapsed, messageMenuActions, touchTargetMin, TOUCH_TARGET_MIN_PX, TOUCH_TARGET_MIN_DP }, check);
+w2FileChecks({ findFileRefs }, check);
+w2AttachChecks({ attachmentQuota }, check);
+w2DraftsChecks({ encodeDrafts, decodeDrafts, capDraftKeys }, check);
+w2MarkdownChecks({ codeBlockCopy, renderMarkdown: (await import("../../pi-hub-web/markdown.js")).renderMarkdown }, check);
+w2SpeechAutoChecks({ shouldAutoRead, encodeAutoReadPref, AUTO_READ_STORE_KEY }, check);
+check("B-32 常量：DRAFT_MAX_ENTRIES=40 + 索引键", DRAFT_MAX_ENTRIES === 40 && DRAFTS_INDEX_STORE_KEY === "pihub.drafts.index");
+check("B-29 fileKindOf：image/text/archive/media/other", fileKindOf("a.png") === "image" && fileKindOf("a.md") === "text" && fileKindOf("a.zip") === "archive" && fileKindOf("a.mp3") === "media" && fileKindOf("a.exe") === "other");
+check("B-26 shareTurnMarkdown：assistant/user/空轮（与多选分享同格式）",
+  shareTurnMarkdown({ role: "assistant", text: "你好" }) === "**pi**: 你好" &&
+    shareTurnMarkdown({ role: "user", text: "问题" }) === "**你**: 问题" &&
+    shareTurnMarkdown({ role: "assistant", text: "   " }) === "" &&
+    shareTurnMarkdown({ role: "assistant", blocks: [{ kind: "text", text: "你好" }] }) === "**pi**: 你好");
+
+// ---------- 接线静态断言（B-35 / B-29 / B-13 / B-33 / B-19 / B-27 / B-34）----------
+// 坏样本：B-35 stop() 不调 /queue/clear + dequeuePlan 直接 abort（或先 abort 后 clear）⇒ 必红（修 X8 假绿）。
+function w2WiringChecks(src, sink) {
+  const stopBody = String(src.composer).slice(String(src.composer).indexOf("export async function stop()"));
+  const clearAt = stopBody.indexOf('endpointPath("session-queue-clear"');
+  const planAt = stopBody.indexOf("abortPlan(");
+  const restoreAt = stopBody.indexOf("restoreRestoredAttachments(plan)");
+  const abortAt = stopBody.indexOf('endpointPath("session-abort"');
+  sink(
+    "B-35 接线：composer.js#stop 顺序 = /queue/clear → abortPlan → 回填草稿 → /session-abort",
+    clearAt >= 0 && planAt > clearAt && restoreAt > planAt && abortAt > restoreAt,
+    `clear=${clearAt} plan=${planAt} restore=${restoreAt} abort=${abortAt}`,
+  );
+  sink("B-35 接线：stop 走 abortPlan（声明纯函数被调用，不是散装分支）", /abortPlan\(state\.queue/.test(stopBody));
+  sink("B-29 接线：markdown.js#renderMarkdown 用 findFileRefs 出 file-chips",
+    String(src.markdown).includes("findFileRefs(source") && String(src.markdown).includes("file-chips"));
+  sink("B-13 接线：messages.js#finalizeMessage 用 shouldAutoRead 触发自动朗读",
+    /finalizeMessage[\s\S]{0,500}shouldAutoRead\(store\(AUTO_READ_STORE_KEY\)\)/.test(String(src.messages)));
+  sink("B-33 接线：dialogs.js#runMsgAction usage 打开统计弹层并定位（usageActionTarget/openUsageStats）",
+    String(src.dialogs).includes("usageActionTarget()") && String(src.dialogs).includes("openUsageStats()") && String(src.dialogs).includes('row?.scrollIntoView'));
+  sink("B-26 接线：dialogs.js share 走 shareTurnMarkdown + 下载", String(src.dialogs).includes("shareTurnMarkdown(item)") && String(src.dialogs).includes("downloadMarkdownText("));
+  sink("B-19 接线：dialogs.js 用 w1 冻结 workspaceMenuActions 同步组头菜单 + copy-path/hide 动作",
+    String(src.dialogs).includes("workspaceMenuActions(groupMenuCtx())") && String(src.dialogs).includes('act === "copy-path"'));
+  sink("B-27 接线：msg-menu.js 用 messageMenuActions 项表（不在渲染层定义同名纯函数）",
+    /import \{ messageMenuActions \} from "\.\/model-view\.js"/.test(String(src.msgMenu)) &&
+      !/function messageMenuActions/.test(String(src.msgMenu)));
+  sink("B-28 接线：message-bind.js 用 userBubbleCollapsed 折叠判据",
+    String(src.messageBind).includes("userBubbleCollapsed(") && String(src.messages).includes("applyUserBubbleCollapse("));
+  sink("B-34 web CSS：.turn-actions button / .msg-tools button 触控下限 ≥40px（34/30 必红）",
+    /\.turn-actions button\s*\{[^}]*min-height:\s*40px/.test(String(src.css)) &&
+      /\.msg-tools button\s*\{[^}]*min-height:\s*40px/.test(String(src.css)) &&
+      !/\.msg-tools button\s*\{[^}]*min-height:\s*30px/.test(String(src.css)));
+  sink("N5 icon 表：TURN_ACTION_ICONS 5 键同序 / USER_TOOL_ICONS / ICON_SVGS 6 图标 aria-hidden；messages 用 iconSvg 不写 label 文字",
+    /export const TURN_ACTION_ICONS = \[\s*\{ act: "copy", icon: "content-copy" \},\s*\{ act: "speak", icon: "volume-up" \},\s*\{ act: "usage", icon: "query-stats" \},\s*\{ act: "fork", icon: "call-split" \},\s*\{ act: "rewind", icon: "edit" \},/.test(String(src.messageIcons)) &&
+      /export const USER_TOOL_ICONS = \{ copy: "content-copy", rewind: "edit" \}/.test(String(src.messageIcons)) &&
+      ["content-copy", "volume-up", "stop", "query-stats", "call-split", "edit"].every((name) => String(src.messageIcons).includes(`"${name}":`) || String(src.messageIcons).includes(`  ${name}:`)) &&
+      (String(src.messageIcons).match(/aria-hidden="true" focusable="false"/g) ?? []).length >= 6 &&
+      String(src.messages).includes("btn.innerHTML = iconSvg(def.icon);") &&
+      !/\.textContent = def\.label/.test(String(src.messages)));
+  sink("B-31 接线：composer.js 上传前调 attachmentQuota（addImages/addDoc 都走）",
+    (String(src.composer).match(/attachmentQuota\(state\.images\.length/g) ?? []).length >= 2);
+  sink("B-32 接线：composer.js#saveDraft 调 capDraftKeys 裁 40 条",
+    String(src.composer).includes("capDraftKeys(") && String(src.composer).includes("DRAFTS_INDEX_STORE_KEY"));
+}
+const w2WebSrc = {
+  composer: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "composer.js"), "utf8"),
+  dialogs: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "dialogs.js"), "utf8"),
+  messages: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "messages.js"), "utf8"),
+  messageBind: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "message-bind.js"), "utf8"),
+  msgMenu: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "msg-menu.js"), "utf8"),
+  messageIcons: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "message-icons.js"), "utf8"),
+  markdown: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "markdown.js"), "utf8"),
+  css: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "style.css"), "utf8"),
+};
+w2WiringChecks(w2WebSrc, check);
+
+// ---------- 阴控（--selftest）：坏改副本必红 ----------
+if (SELFTEST) {
+  const webFile = (name) => fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", name), "utf8");
+  const runMutated = async (file, find, replace, checksFn, label, hit) => {
+    const source = webFile(file);
+    if (!source.includes(find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 ${label}（${file} 源码形状变了？）`);
+      return;
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dual-align-w2-"));
+    try {
+      stageEndpointDeps(dir);
+      const target = path.join(dir, `${file.replace(/\.js$/, "")}.bad.mjs`);
+      fs.writeFileSync(target, source.replace(find, replace));
+      const mod = await import(pathToFileURL(target).href);
+      const red = [];
+      checksFn(mod, (name, ok) => { if (!ok) red.push(name); });
+      const ok = red.some((name) => name.includes(hit));
+      if (!ok) failures++;
+      console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 坏样本必红：${label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  await runMutated("model-queue.js", "degraded: clearOk === false,", "degraded: false,", (m, s) => w2QueueChecks(m, s), "B-35 abortPlan 忽略 clearOk（degraded 恒 false）", "clear 失败");
+  await runMutated("model-queue.js", 'order: ["clear", "dequeue", "abort"],', 'order: ["abort", "clear", "dequeue"],', (m, s) => w2QueueChecks(m, s), "B-35 abortPlan 顺序错（先 abort 后 clear）", "顺序");
+  await runMutated("model-update.js", 'if (off === true) return { due: false };', '/* 坏样本：忽略 off */', (m, s) => w2UpdateChecks(m, s), "B-21 updateDecision 忽略 off", "off=true");
+  await runMutated("model-format.js", 'if (cost > 0) push("cost", formatCost(cost, 3));', 'if (cost > 0) push("cost", String(cost));', (m, s) => w2FormatChecks(m, s), "B-24 turnUsageLine 费用不走 formatCost", "全字段表");
+  await runMutated("model-format.js", 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatContextWindow(ctx.contextWindow));', 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatTokens(ctx.contextWindow));', (m, s) => w2FormatChecks(m, s), "B-33 usageStatRows 窗口写 1.00M（不同源）", "窗口 1M");
+  await runMutated("model-view.js", '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "")', '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "$1")', (m, s) => w2SpeechChecks(m, s), "B-12 speechText 保留图片 alt（旧形状）", "图片删除");
+  await runMutated("model-view.js", "if (multiselect === true || longText !== true) return false;", "if (longText !== true) return false;", (m, s) => w2SpeechChecks(m, s), "B-28 userBubbleCollapsed 多选态仍折叠", "多选态禁用");
+  await runMutated("model-view.js", 'if (Number.isFinite(n) && n > 0) return { key: "ui.generatingTokens", tokens: formatTokens(n) };', 'if (Number.isFinite(n)) return { key: "ui.generatingTokens", tokens: formatTokens(n) }; return { key: "ui.generatingWaiting" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 0 画 tokens", "0 / null");
+  await runMutated("model-view.js", 'if (item?.canShare === true) out.push("share");', '', (m, s) => w2SpeechChecks(m, s), "B-27 messageMenuActions 缺 share", "项表/顺序");
+  await runMutated("model-filelinks.js", 'if (before !== null && (/\\p{L}|\\p{N}/u.test(before) || BEFORE_BLOCKER.includes(before))) continue;', '/* 坏样本：不挡前缀 */', (m, s) => w2FileChecks(m, s), "B-29 findFileRefs 认得 ~/（前缀挡板被拆）", "~/");
+  await runMutated("model-attachments.js", "if (total >= MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", "if (total > MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", (m, s) => w2AttachChecks(m, s), "B-31 第 5 件不拒", "第 5 件");
+  await runMutated("model-drafts.js", ".slice(-DRAFT_MAX_ENTRIES);", ";", (m, s) => w2DraftsChecks(m, s), "B-32 41 条不裁", "41 条");
+  await runMutated("markdown.js", "return code == null ? \"\" : String(code);", "return `\\`\\`\\`${String(input?.lang ?? \"\")}\\n${String(code ?? \"\")}`;", (m, s) => w2MarkdownChecks(m, s), "B-30 codeBlockCopy 含 language/围栏", "带 lang");
+  await runMutated("model-speech.js", 'return pref === true || pref === 1 || pref === "1" || pref === "true";', "return pref !== false;", (m, s) => w2SpeechAutoChecks(m, s), "B-13 shouldAutoRead 坏值也开", "开");
+  // 接线坏样本：B-35 撤掉 /queue/clear（旧 stop 形状）⇒ 接线断言必红
+  const redComposer = [];
+  w2WiringChecks({ ...w2WebSrc, composer: w2WebSrc.composer.replace('endpointPath("session-queue-clear", { id: state.sessionId })', 'endpointPath("session-abort", { id: state.sessionId })') }, (name, ok) => { if (!ok) redComposer.push(name); });
+  const okStop = redComposer.some((name) => name.includes("B-35 接线"));
+  if (!okStop) failures++;
+  console.log(`${okStop ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-35 stop 不调 /queue/clear 直接 abort（红 ${redComposer.length} 条：${redComposer.join(" / ") || "无"}）`);
+  const redCss = [];
+  w2WiringChecks({ ...w2WebSrc, css: w2WebSrc.css.replace(".msg-tools button {\n", ".msg-tools button {\n  min-height: 34px;\n") }, (name, ok) => { if (!ok) redCss.push(name); });
+  // 34px 注在前面仍被原 40px 覆盖 ⇒ 同一块里把 40 改 34 才算坏样本
+  const css34 = w2WebSrc.css.replace(/(\.msg-tools button\s*\{[^}]*?)min-height:\s*40px/s, "$1min-height: 34px");
+  const redCss34 = [];
+  w2WiringChecks({ ...w2WebSrc, css: css34 }, (name, ok) => { if (!ok) redCss34.push(name); });
+  const okCss34 = redCss34.some((name) => name.includes("B-34 web CSS"));
+  if (!okCss34) failures++;
+  console.log(`${okCss34 ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-34 .msg-tools 触控下限改回 34px（红 ${redCss34.length} 条：${redCss34.join(" / ") || "无"}）`);
+  const redN5Icons = [];
+  w2WiringChecks({ ...w2WebSrc, messageIcons: w2WebSrc.messageIcons.replace('  { act: "copy", icon: "content-copy" },\n  { act: "speak", icon: "volume-up" },', '  { act: "speak", icon: "volume-up" },\n  { act: "copy", icon: "content-copy" },') }, (name, ok) => { if (!ok) redN5Icons.push(name); });
+  const okN5Icons = redN5Icons.some((name) => name.includes("N5 icon"));
+  if (!okN5Icons) failures++;
+  console.log(`${okN5Icons ? "PASS" : "FAIL"} SELFTEST 坏样本必红：N5 icon 表序错（红 ${redN5Icons.length} 条：${redN5Icons.join(" / ") || "无"}）`);
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

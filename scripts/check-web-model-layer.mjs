@@ -61,6 +61,22 @@ export const MODEL_LAYER_FILES = [
   "model-queue.js",
   // workspace-groups-r1：工作区自定义分组纯逻辑（渲染层 drawer.js/dialogs.js 只调用）。
   "workspace-groups.js",
+  // dual-client-align-r2（w1/w2/an2）+ user-todo-20261220-r2 n5-web：新增 DOM-free 纯模型叶子
+  // （model-actions / composer-panel / live / settings / plugins / menu / search / status-view /
+  // firstrun / drafts / speech / filelinks / message-icons），渲染层只调用。
+  "model-actions.js",
+  "model-composer-panel.js",
+  "model-live.js",
+  "model-settings.js",
+  "model-plugins.js",
+  "model-menu.js",
+  "model-search.js",
+  "model-status-view.js",
+  "model-firstrun.js",
+  "model-drafts.js",
+  "model-speech.js",
+  "model-filelinks.js",
+  "message-icons.js",
 ];
 
 const DOM_RE = /\b(document|window|localStorage|navigator|HTMLElement)\./g;

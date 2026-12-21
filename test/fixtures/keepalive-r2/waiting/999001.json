@@ -1,0 +1,14 @@
+{
+  "contractVersion": 3,
+  "pid": 999001,
+  "procStart": "boot-old",
+  "sessionId": "sess-pid-mismatch",
+  "entries": [
+    {
+      "source": "taskboard",
+      "ref": "task-88",
+      "since": "2026-12-20T11:59:00.000Z",
+      "deadline": "2026-12-20T12:20:00.000Z"
+    }
+  ]
+}

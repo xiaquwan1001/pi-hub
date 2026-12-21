@@ -3,11 +3,15 @@
  * `/tree <entryId>`（S1）：同会话原地换叶的服务端契约（零协议变更，走既有 `POST /v1/sessions/:id/command`）。
  *
  * 判据（PLAN hub-rewind-tree-r1 §1 S1）：
- * - 成功：调 `prompt {message:"/hub-rewind <entryId>"}` → `get_entries` 复核 `leafId === 目标 user 的 parentId`
- *   （根为 null）→ 回 `{ok:true, command:"tree", entryId, text, leafId, message}`；
+ * - 成功：调 `prompt {message:"/hub-rewind <entryId>"}` → `get_entries` 复核 `leafId === expectedLeaf`
+ *   （`landing:"before"` = 目标 `parentId`（根为 null）；`landing:"at"` = 目标自身 id）→
+ *   回 `{ok:true, command:"tree", entryId, text, leafId, landing, unchanged, message}`；
  *   **零次 fork/clone**、零 rekey、不 emit `forked`、不广播 `session_added`、会话 id 不变；
  * - 流式/压缩中 ⇒ 409 `busy` + hint；
- * - 锚点不存在 / 非 user / 不在当前活动分支 ⇒ 400 `invalid_command_args` + hint（不编造）；
+ * - 任意存在的 entry 都允许（rewind-any-point-r1：user/assistant/toolResult/旧分支/label/model_change 等）；
+ *   仅 `entryId` 不存在 ⇒ 400 `invalid_command_args` + hint（不编造）；
+ * - 幂等：当前 leaf 已是目标落点 ⇒ 200 `unchanged:true` 且不发 prompt；
+ * - `warnings`：落点路径上有未配对 toolCall ⇒ 200 带 `warnings:["dangling_tool_call"]`（不阻断）；
  * - 扩展缺失（`get_commands` 无 `hub-rewind`）⇒ 409 `unsupported_native_command` + hint（不偷偷 fork）；
  * - 换叶未生效（leafId 对不上 / prompt 未 handled）⇒ 409 `busy` + 中文 hint（具体原因在 hint），不谎报成功；
  * - 无参/多参 ⇒ 400 `invalid_command_args`；
@@ -58,6 +62,9 @@ const ENTRIES = [
   msg("u2", "a1", "user", "第二问"),
   msg("a2", "u2", "assistant", "答二"),
   msg("u9", "a1", "user", "旁支旧问"),
+  // 记账/标签类条目（rewind-any-point-r1：任意存在 entry 都能换叶，不因类型拒绝）
+  { type: "label", id: "l1", parentId: "a2", timestamp: TS, targetId: "u2", label: "重要" },
+  { type: "model_change", id: "m1", parentId: "a2", timestamp: TS, model: "x" },
 ];
 const LEAF = "a2";
 const TEXT_OF = new Map([["u1", "第一问"], ["u2", "第二问"], ["u9", "旁支旧问"]]);
@@ -125,7 +132,10 @@ function makeSession(id, opts = {}) {
         if (promptBehavior === "not_handled") return { disposition: "started" };
         if (promptBehavior === "mismatch") return { disposition: "handled" };
         const target = entries.find((e) => e.id === match[1]);
-        if (target) leafId = target.parentId ?? null;
+        if (target) {
+          const landing = (target.type === "message" && target.message?.role === "user") || target.type === "custom_message" ? "before" : "at";
+          leafId = landing === "before" ? target.parentId ?? null : target.id;
+        }
         return { disposition: "handled" };
       }
       return {};
@@ -246,6 +256,8 @@ async function runAssertions(module) {
             r.body.entryId === "u2" &&
             r.body.text === "第二问" &&
             r.body.leafId === "a1" &&
+            r.body.landing === "before" &&
+            r.body.unchanged !== true &&
             typeof r.body.message === "string",
           `status=${r.status} body=${JSON.stringify(r.body)}`,
         );
@@ -284,14 +296,112 @@ async function runAssertions(module) {
       );
     });
 
-    // ---------- R3 锚点校验（不存在/非 user/不在活动分支） ----------
-    for (const [label, anchor] of [["不存在", "nope"], ["assistant 条目", "a1"], ["不在活动分支的 user", "u9"]]) {
+    // ---------- R3 锚点校验（rewind-any-point-r1）：任意存在的 entry 都允许，仅不存在 ⇒ 400 ----------
+    for (const [label, anchor, wantLanding, wantLeaf, wantText] of [
+      ["assistant 条目 a1", "a1", "at", "a1", null],
+      ["不在活动分支的 user u9", "u9", "before", "a1", "旁支旧问"],
+      ["label 条目 l1", "l1", "at", "l1", null],
+      ["model_change 条目 m1", "m1", "at", "m1", null],
+    ]) {
       await withSession({}, async (id, session) => {
         const r = await command(id, `/tree ${anchor}`);
         ok(
-          `锚点${label} → 400 invalid_command_args + hint（且不发 prompt）`,
-          r.status === 400 && r.body?.error?.code === "invalid_command_args" && typeof r.body?.error?.hint === "string" && r.body.error.hint.length > 0 && named(session.calls, "prompt").length === 0,
-          `status=${r.status} body=${JSON.stringify(r.body)} calls=${session.calls.map((c) => c.name).join(",")}`,
+          `${label} → 200 landing=${wantLanding} leafId=${wantLeaf}（任意存在 entry，不因类型/旁支拒绝）`,
+          r.status === 200 &&
+            r.body.ok === true &&
+            r.body.command === "tree" &&
+            r.body.entryId === anchor &&
+            r.body.landing === wantLanding &&
+            r.body.leafId === wantLeaf &&
+            r.body.text === wantText &&
+            r.body.unchanged !== true &&
+            named(session.calls, "prompt")[0]?.payload?.message === `/hub-rewind ${anchor}`,
+          `status=${r.status} body=${JSON.stringify(r.body)}`,
+        );
+      });
+    }
+    await withSession({}, async (id, session) => {
+      const r = await command(id, "/tree nope");
+      ok(
+        "不存在的 entryId → 400 invalid_command_args + hint（且不发 prompt）",
+        r.status === 400 && r.body?.error?.code === "invalid_command_args" && typeof r.body?.error?.hint === "string" && r.body.error.hint.length > 0 && named(session.calls, "prompt").length === 0,
+        `status=${r.status} body=${JSON.stringify(r.body)} calls=${session.calls.map((c) => c.name).join(",")}`,
+      );
+    });
+    // ---------- R3b 幂等：当前 leaf 已是目标落点 ⇒ unchanged:true 且不再发 prompt ----------
+    await withSession({}, async (id, session) => {
+      const first = await command(id, "/tree u2");
+      const promptsAfterFirst = named(session.calls, "prompt").length;
+      const second = await command(id, "/tree u2");
+      ok(
+        "重复 /tree u2：第一次换叶、第二次 200 unchanged:true 且不再发 prompt",
+        first.status === 200 &&
+          first.body.unchanged !== true &&
+          promptsAfterFirst === 1 &&
+          second.status === 200 &&
+          second.body.ok === true &&
+          second.body.unchanged === true &&
+          second.body.landing === "before" &&
+          second.body.leafId === "a1" &&
+          named(session.calls, "prompt").length === 1,
+        `first=${JSON.stringify(first.body)} second=${JSON.stringify(second.body)} prompts=${named(session.calls, "prompt").length}`,
+      );
+    });
+    await withSession({ leafId: "a1" }, async (id, session) => {
+      const r = await command(id, "/tree a1");
+      ok(
+        "/tree a1 当 leaf 已是 a1 → 200 unchanged:true 且不发 prompt",
+        r.status === 200 && r.body.ok === true && r.body.unchanged === true && r.body.landing === "at" && r.body.leafId === "a1" && named(session.calls, "prompt").length === 0,
+        `status=${r.status} body=${JSON.stringify(r.body)} prompts=${named(session.calls, "prompt").length}`,
+      );
+    });
+    // ---------- R3c warnings：落点路径上有未配对 toolCall ⇒ dangling_tool_call（不阻断）；配对后无 ----------
+    {
+      const toolEntries = [
+        msg("u1", null, "user", "第一问"),
+        {
+          type: "message",
+          id: "ta",
+          parentId: "u1",
+          timestamp: TS,
+          message: { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: {} }], stopReason: "toolUse" },
+        },
+        msg("u2", "ta", "user", "继续"),
+        msg("a2", "u2", "assistant", "答二"),
+      ];
+      await withSession({ entries: toolEntries, leafId: "a2" }, async (id, session) => {
+        const r = await command(id, "/tree ta");
+        ok(
+          '悬挂 toolCall 的 assistant 落点 → 200 带 warnings:["dangling_tool_call"]（不阻断）',
+          r.status === 200 && r.body.ok === true && r.body.landing === "at" && r.body.leafId === "ta" && Array.isArray(r.body.warnings) && r.body.warnings.length === 1 && r.body.warnings[0] === "dangling_tool_call",
+          `status=${r.status} body=${JSON.stringify(r.body)}`,
+        );
+      });
+      const pairedEntries = [
+        toolEntries[0],
+        toolEntries[1],
+        {
+          type: "message",
+          id: "tr1",
+          parentId: "ta",
+          timestamp: TS,
+          message: { role: "toolResult", toolCallId: "tc1", toolName: "bash", content: [{ type: "text", text: "ok" }] },
+        },
+        { ...toolEntries[2], parentId: "tr1" },
+        { ...toolEntries[3], parentId: "u2" },
+      ];
+      await withSession({ entries: pairedEntries, leafId: "a2" }, async (id, session) => {
+        const atTr = await command(id, "/tree tr1");
+        ok(
+          "补上配对 toolResult 后 /tree tr1 → 200 landing=at leafId=tr1 且无 warnings",
+          atTr.status === 200 && atTr.body.landing === "at" && atTr.body.leafId === "tr1" && atTr.body.warnings === undefined,
+          `status=${atTr.status} body=${JSON.stringify(atTr.body)}`,
+        );
+        const beforeU2 = await command(id, "/tree u2");
+        ok(
+          "补上配对 toolResult 后 /tree u2（before）→ 200 leafId=tr1 且无 warnings",
+          beforeU2.status === 200 && beforeU2.body.landing === "before" && beforeU2.body.leafId === "tr1" && beforeU2.body.warnings === undefined,
+          `status=${beforeU2.status} body=${JSON.stringify(beforeU2.body)}`,
         );
       });
     }
@@ -567,8 +677,8 @@ const MUTANTS = [
       },
       {
         file: "server.mjs",
-        find: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`, "busy");',
-        replace: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`);',
+        find: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标落点（landing=${landing}）的 expectedLeaf=${JSON.stringify(expectedLeaf)} 不一致`, "busy");',
+        replace: 'const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标落点（landing=${landing}）的 expectedLeaf=${JSON.stringify(expectedLeaf)} 不一致`);',
       },
     ],
   },
@@ -599,6 +709,53 @@ const MUTANTS = [
         file: "server.mjs",
         find: "  if (Date.now() - cached.at >= HISTORY_TREE_TTL_MS || cached.fingerprint !== historyTreeFingerprint(session)) {",
         replace: "  if (Date.now() - cached.at >= HISTORY_TREE_TTL_MS) {",
+      },
+    ],
+  },
+  {
+    name: "锚点限制回活动路径/user 消息（rewind-any-point-r1 之前的旧口径）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages,",
+        replace: "import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages,",
+      },
+      {
+        file: "server.mjs",
+        find: "  const target = entries.find((entry) => entry?.id === entryId) ?? null;",
+        replace:
+          "  const activeIds = new Set(activeEntryPath(entries, leafIdBefore).map((entry) => entry?.id));\n" +
+          '  const target = entries.find((entry) => entry?.id === entryId && activeIds.has(entry.id) && entry?.type === "message" && entry?.message?.role === "user") ?? null;',
+      },
+    ],
+  },
+  {
+    name: "expectedLeaf 固定取 target.parentId（不按 resolveTreeNavigationTarget 区分 before/at）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "  const expectedLeaf = landing === \"before\" ? target.parentId ?? null : target.id;",
+        replace: "  const expectedLeaf = target.parentId ?? null;",
+      },
+    ],
+  },
+  {
+    name: "去掉幂等早退（leaf 已在目标落点仍重发 prompt）",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "  if (leafIdBefore === expectedLeaf) {",
+        replace: "  if (false) {",
+      },
+    ],
+  },
+  {
+    name: "warnings 恒空（不检测悬挂 toolCall）",
+    edits: [
+      {
+        file: "sessions-index.mjs",
+        find: "  const calls = new Set();\n  const results = new Set();",
+        replace: "  return [];\n  const calls = new Set();\n  const results = new Set();",
       },
     ],
   },

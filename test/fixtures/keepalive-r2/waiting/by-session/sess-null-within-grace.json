@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-null-within-grace",
+  "entries": [
+    {
+      "source": "taskboard",
+      "ref": "lease-9",
+      "since": "2026-12-20T11:50:00.000Z",
+      "deadline": null
+    }
+  ]
+}

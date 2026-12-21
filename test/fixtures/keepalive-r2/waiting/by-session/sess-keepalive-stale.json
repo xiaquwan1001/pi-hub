@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-keepalive-stale",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-old-keepalive",
+      "since": "2026-12-20T11:20:00.000Z",
+      "deadline": null
+    }
+  ]
+}

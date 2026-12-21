@@ -166,6 +166,24 @@ export function liveSessionEnv({ boot, token, url, bridge } = {}, base = process
   return env;
 }
 
+/**
+ * BridgeServer 结算 info → 契约 `bridge_resolved.outcome` 枚举：
+ * confirmed / declined / password_provided / cancelled / timeout / peer_closed / error。
+ * BridgeServer 对“成功答复”统一记 `answered`，这里按 method 区分 confirm / password（不含密码）。
+ */
+function bridgeResolvedOutcome(res) {
+  const outcome = String(res?.outcome ?? "");
+  if (outcome === "answered") {
+    if (res?.method === "password") return "password_provided";
+    if (res?.method === "confirm") return "confirmed";
+    return "error";
+  }
+  if (outcome === "declined" || outcome === "cancelled" || outcome === "timeout" || outcome === "peer_closed" || outcome === "error") {
+    return outcome;
+  }
+  return "error";
+}
+
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
   /**
@@ -280,7 +298,9 @@ export class LiveSession {
         token: randomBytes(16).toString("hex"),
         sessionId: this.id,
         getActiveTools: () => this.activeTools,
-        // Lane 2 才接 SSE/端点事件；本 lane 仅保留日志/回调钩子（只记元数据，不含密码）。
+        // bridge 请求/结算转发为 SSE 事件（字段严格按契约，绝不含密码）。
+        onRequest: (req) => this.#emitBridgeRequest(req),
+        onResolved: (res) => this.#emitBridgeResolved(res),
         log: (...args) => this.log("bridge", ...args),
       });
       if (!candidate.supported) {
@@ -522,6 +542,30 @@ export class LiveSession {
       throw err;
     }
     return this.bridge.answer(reqId, payload);
+  }
+
+  /** 让一个挂起的 bridge 请求 fail-closed（如传输门拒收密码）；无 bridge/未知 reqId 返回 false。 */
+  failBridge(reqId, opts = {}) {
+    if (!this.bridge) return false;
+    return this.bridge.fail(reqId, opts);
+  }
+
+  /** `bridge_request` SSE 事件：字段严格按契约，绝不含密码/秘密。 */
+  #emitBridgeRequest(req) {
+    this.emit({
+      type: "bridge_request",
+      reqId: req.reqId,
+      kind: req.kind,
+      command: req.command,
+      reason: req.reason,
+      timeout: Number.isFinite(req.timeout) ? req.timeout : null,
+      toolCallId: typeof req.toolCallId === "string" && req.toolCallId ? req.toolCallId : null,
+    });
+  }
+
+  /** `bridge_resolved` SSE 事件：outcome 映射到契约枚举，不含任何秘密。 */
+  #emitBridgeResolved(res) {
+    this.emit({ type: "bridge_resolved", reqId: res.reqId, outcome: bridgeResolvedOutcome(res) });
   }
 
   #trackTools(ev) {

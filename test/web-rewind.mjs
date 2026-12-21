@@ -229,6 +229,7 @@ async function makeHarness(webRoot) {
   const dialogs = await import(url("dialogs.js"));
   const rewind = await import(url("rewind-pending.js"));
   const inlineEdit = await import(url("inline-edit.js"));
+  const rewindAny = await import(url("rewind-points.js"));
 
   net.link({
     applyStats: noop,
@@ -270,7 +271,7 @@ async function makeHarness(webRoot) {
   composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
   dialogs.bindDialogs();
 
-  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, node };
+  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, node };
 }
 
 /** 给 user 项造最小 DOM 壳（bubble + tools），供行内编辑原地替换。 */
@@ -732,7 +733,7 @@ function pureChecks(h) {
   check("静态：rewindTo 在缺 entryId 且非流式时先 reconcileLiveEntryIds（N1）", /if \(!userItem\.entryId && !state\.streaming\) await reconcileLiveEntryIds\(\);/.test(dialogsSrc));
   check(
     "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
-    /act: "rewind", glyph: "✎", label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
+    /act: "rewind", icon: USER_TOOL_ICONS\.rewind, label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
   );
   check(
     "静态：点击路径只进行内编辑（startInlineEdit），不 await fork、不写底部 #prompt、不碰网络",
@@ -771,6 +772,179 @@ function pureChecks(h) {
   check("静态：messages patchUserItem 在 editing 时跳过（不覆盖行内编辑框）", /if \(item\.editing === true\) return;/.test(messagesSrc));
 }
 
+// ---------- N6（rewind-any-point-r1）：rewindPoints / rewindConfirmPlan / rewindCommandText 矩阵 ----------
+
+/** 混合树夹具：u1→mc→sys(【pi:…】)→a2(aborted)→piSys(role=system)→cmp→u3→lbl→a3(toolCall)→tr1(toolResult)→a4，
+ *  另有旧分支 u3→b1→b2、custom_message cm1、usage 记账条目与排队项（无 entryId）。 */
+function rewindAnyFixture() {
+  const text = (t) => [{ type: "text", text: t }];
+  const entries = [
+    { id: "u1", parentId: null, type: "message", message: { role: "user", content: text("第一问") } },
+    { id: "mc", parentId: "u1", type: "model_change", model: "x" },
+    { id: "sys", parentId: "mc", type: "message", message: { role: "user", content: "【pi:subagent:done】子代理完成" } },
+    { id: "a2", parentId: "sys", type: "message", message: { role: "assistant", stopReason: "aborted", content: text("（被中断）") } },
+    { id: "piSys", parentId: "a2", type: "message", message: { role: "system", content: text("pi 内部装载快照") } },
+    { id: "cmp", parentId: "piSys", type: "compaction", summary: "压缩摘要" },
+    { id: "u3", parentId: "cmp", type: "message", message: { role: "user", content: text("第二问") } },
+    { id: "lbl", parentId: "u3", type: "label", label: "checkpoint" },
+    { id: "a3", parentId: "lbl", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: {} }] } },
+    { id: "tr1", parentId: "a3", type: "message", message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: text("ok") } },
+    { id: "a4", parentId: "tr1", type: "message", message: { role: "assistant", content: text("完成") } },
+    { id: "usage", parentId: "a4", type: "usage", usage: { totalTokens: 1 } },
+    // 旧分支（不在活动路径上）
+    { id: "b1", parentId: "u3", type: "message", message: { role: "user", content: text("旧分支问题") } },
+    { id: "b2", parentId: "b1", type: "message", message: { role: "assistant", content: text("旧分支回答") } },
+    { id: "cm1", parentId: "u1", type: "custom_message", content: "注入的上下文" },
+  ];
+  return entries;
+}
+
+function rewindAnyChecks(rp) {
+  const entries = rewindAnyFixture();
+  const active = rp.rewindPoints(entries, "a4", { includeOffPath: false });
+  const points = active.points;
+  const byId = Object.fromEntries(points.map((p) => [p.entryId, p]));
+  const ids = points.map((p) => p.entryId);
+  const wantOrder = ["u1", "sys", "a2", "u3", "a3", "tr1", "a4"];
+  check(
+    "RW-pure：混合树活动路径点位（顺序/类型齐全：user/system/interrupted/user/assistant/toolResult/assistant）",
+    JSON.stringify(ids) === JSON.stringify(wantOrder) &&
+      JSON.stringify(ids.map((id) => byId[id].kind)) === JSON.stringify(["user", "system", "interrupted", "user", "assistant", "toolResult", "assistant"]),
+    JSON.stringify(ids.map((id) => [id, byId[id]?.kind])),
+  );
+  check(
+    "RW-pure：landing 语义 user/system=before，其余（interrupted/assistant/toolResult）=at",
+    byId.u1?.landing === "before" && byId.sys?.landing === "before" && byId.u3?.landing === "before" &&
+      byId.a2?.landing === "at" && byId.a3?.landing === "at" && byId.tr1?.landing === "at" && byId.a4?.landing === "at",
+    JSON.stringify(ids.map((id) => [id, byId[id]?.landing])),
+  );
+  check(
+    "RW-pure：当前 leaf 标记唯一（a4），其余 false；activeLeafId=a4",
+    active.activeLeafId === "a4" && byId.a4?.isCurrentLeaf === true && points.filter((p) => p.isCurrentLeaf).length === 1 &&
+      points.every((p) => p.onActivePath === true),
+  );
+  check(
+    "RW-pure：过滤记账/压缩/pi 内部 role=system/usage/label（不出现在点位里）",
+    ["mc", "cmp", "piSys", "usage", "lbl"].every((id) => !ids.includes(id)),
+    JSON.stringify(ids),
+  );
+  check(
+    "RW-pure：includeOffPath=false 不列旧支（b1/b2/cm1 不出现）",
+    !ids.includes("b1") && !ids.includes("b2") && !ids.includes("cm1"),
+    JSON.stringify(ids),
+  );
+  const withOff = rp.rewindPoints(entries, "a4", { includeOffPath: true });
+  const offIds = withOff.points.map((p) => p.entryId);
+  const offById = Object.fromEntries(withOff.points.map((p) => [p.entryId, p]));
+  check(
+    "RW-pure：includeOffPath=true 列旧支（b1/b2/cm1，onActivePath=false，按 append 顺序追加在末尾）",
+    JSON.stringify(offIds.slice(0, wantOrder.length)) === JSON.stringify(wantOrder) &&
+      offIds.includes("b1") && offIds.includes("b2") && offIds.includes("cm1") &&
+      offById.b1?.onActivePath === false && offById.b2?.onActivePath === false && offById.cm1?.onActivePath === false &&
+      offById.cm1?.kind === "customMessage" && offById.cm1?.landing === "before" &&
+      offById.b1?.kind === "user" && offById.b2?.kind === "assistant",
+    JSON.stringify(withOff.points.map((p) => [p.entryId, p.onActivePath, p.kind])),
+  );
+  check(
+    "RW-pure：warning 只挂在悬空 toolCall 的落点（a3），补齐 toolResult 的 tr1/a4 不带",
+    byId.a3?.warning === "dangling_tool_call" && byId.tr1?.warning === undefined && byId.a4?.warning === undefined &&
+      byId.u1?.warning === undefined,
+    JSON.stringify(ids.map((id) => [id, byId[id]?.warning ?? null])),
+  );
+  const plain = rewindAnyFixture().map((e) => e.id === "a3"
+    ? { ...e, message: { role: "assistant", content: [{ type: "text", text: "纯文本回答" }] } }
+    : e);
+  const plainPt = Object.fromEntries(rp.rewindPoints(plain, "a4").points.map((p) => [p.entryId, p]));
+  check(
+    "RW-pure：无 toolCall 的 assistant 落点不带 warning（补齐/无悬挂即清）",
+    plainPt.a3?.warning === undefined && plainPt.tr1?.warning === undefined && plainPt.a4?.warning === undefined,
+    JSON.stringify(Object.values(plainPt).map((p) => [p.entryId, p.warning ?? null])),
+  );
+  check(
+    "RW-pure：toolName/textPreview/toolResult 文案字段（tr1.toolName=bash；sys 预览取标签后正文）",
+    byId.tr1?.toolName === "bash" && String(byId.tr1?.textPreview).includes("ok") &&
+      byId.a3?.toolName === "bash" &&
+      byId.sys?.textPreview === "子代理完成" && byId.u1?.textPreview === "第一问" &&
+      Number.isFinite(byId.u1?.turnIndex) && Number.isFinite(byId.a4?.turnIndex) &&
+      byId.u1.turnIndex === 1 && byId.a3.turnIndex >= 2,
+    JSON.stringify({ sys: byId.sys, tr1: byId.tr1, u1: { p: byId.u1?.textPreview, t: byId.u1?.turnIndex } }),
+  );
+
+  // `/history` messages 兜底：无 parent 链 ⇒ 活动路径序列；无 entryId 的排队项不伪造锚点
+  const messages = [
+    { entryId: "h1", role: "user", text: "问1" },
+    { entryId: "h2", role: "assistant", text: "答1", stopReason: "aborted" },
+    { entryId: "h3", role: "user", text: "【pi:notify:done】系统通知" },
+    { role: "user", text: "排队中（无 entryId）", queued: true },
+  ];
+  const hist = rp.rewindPoints(messages);
+  check(
+    "RW-pure：/history 兜底（messagesToEntries）成活动路径；无 entryId 的排队项不得伪造点位",
+    hist.activeLeafId === "h3" &&
+      JSON.stringify(hist.points.map((p) => p.entryId)) === JSON.stringify(["h1", "h2", "h3"]) &&
+      hist.points[0]?.kind === "user" && hist.points[1]?.kind === "interrupted" &&
+      hist.points[2]?.kind === "system" && hist.points[2]?.landing === "before" &&
+      hist.points.length === 3,
+    JSON.stringify(hist.points.map((p) => [p.entryId, p.kind, p.landing])),
+  );
+  // /history messages 的 toolCalls 形状（与 entries.content toolCall 块两形状兼容）
+  const histTools = [
+    { entryId: "t1", role: "assistant", text: "", toolCalls: [{ id: "tc1", name: "read" }] },
+    { entryId: "t2", role: "toolResult", toolCallId: "tc1", toolName: "read", text: "file body" },
+  ];
+  const ht = rp.rewindPoints(histTools);
+  check(
+    "RW-pure：/history toolCalls 形状兼容（assistant 点带 warning，toolResult 落点配对后无）",
+    ht.points.find((p) => p.entryId === "t1")?.kind === "assistant" &&
+      ht.points.find((p) => p.entryId === "t1")?.warning === "dangling_tool_call" &&
+      ht.points.find((p) => p.entryId === "t2")?.kind === "toolResult" &&
+      ht.points.find((p) => p.entryId === "t2")?.warning === undefined &&
+      ht.points.find((p) => p.entryId === "t2")?.toolName === "read",
+    JSON.stringify(ht.points.map((p) => [p.entryId, p.kind, p.warning ?? null])),
+  );
+  // 坏形状/空输入不抛
+  const empties = [rp.rewindPoints(null, null), rp.rewindPoints([], "x"), rp.rewindPoints([{ foo: 1 }], null)];
+  check(
+    "RW-pure：坏形状/空输入不抛且产空点",
+    empties.every((r) => Array.isArray(r.points) && r.points.length === 0),
+  );
+
+  // rewindConfirmPlan 判据
+  const pBusy = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true, landing: "at" });
+  const pReadOnly = rp.rewindConfirmPlan({ streaming: false, readOnly: true, hasEntry: true, landing: "at" });
+  const pNoEntry = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: false, landing: "at" });
+  const pWarn = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: true, landing: "at", warning: "dangling_tool_call" });
+  const pPlain = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: true, landing: "before", warning: null });
+  check(
+    "RW-pure：confirmPlan streaming→blocked(confirmBusy)；readOnly→disabled(confirmReadOnly)；无 entry→disabled(confirmNoEntry)",
+    pBusy.action === "blocked" && pBusy.messageKey === "rewind.confirmBusy" &&
+      pReadOnly.action === "disabled" && pReadOnly.messageKey === "rewind.confirmReadOnly" &&
+      pNoEntry.action === "disabled" && pNoEntry.messageKey === "rewind.confirmNoEntry",
+    JSON.stringify({ pBusy, pReadOnly, pNoEntry }),
+  );
+  check(
+    "RW-pure：confirmPlan warning→confirm+warn(true)/warningKey；普通→confirm+warn(false)",
+    pWarn.action === "confirm" && pWarn.warn === true && pWarn.warningKey === "rewind.pickerWarnDangling" &&
+      pPlain.action === "confirm" && pPlain.warn === false && (pPlain.warningKey ?? null) === null,
+    JSON.stringify({ pWarn, pPlain }),
+  );
+  check(
+    "RW-pure：confirmPlan 流式优先于只读/无 entry（blocked 先返回）",
+    rp.rewindConfirmPlan({ streaming: true, readOnly: true, hasEntry: false }).action === "blocked",
+  );
+  check(
+    "RW-pure：rewindCommandText = `/tree <entryId>`（trim；空串不发半截命令）",
+    rp.rewindCommandText("x") === "/tree x" && rp.rewindCommandText(" a2 ") === "/tree a2" && rp.rewindCommandText("") === "" && rp.rewindCommandText(null) === "",
+    JSON.stringify([rp.rewindCommandText("x"), rp.rewindCommandText(" a2 "), rp.rewindCommandText("")]),
+  );
+  check(
+    "RW-pure：导出常量（REWIND_LANDING before/at、REWIND_WARNING_DANGLING）",
+    rp.REWIND_LANDING?.BEFORE === "before" && rp.REWIND_LANDING?.AT === "at" &&
+      rp.REWIND_WARNING_DANGLING === "dangling_tool_call" &&
+      typeof rp.messagesToEntries === "function" && typeof rp.isInjectedSystemText === "function",
+  );
+}
+
 // ---------- 主流程 ----------
 
 async function runScenario(webRoot) {
@@ -786,6 +960,7 @@ async function runScenario(webRoot) {
   await w7(h);
   await w8(h);
   pureChecks(h);
+  rewindAnyChecks(h.rewindAny);
   return current;
 }
 
@@ -796,7 +971,7 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "pure", "静态"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "pure", "RW-pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }
@@ -960,6 +1135,119 @@ async function selftest() {
         const h = await makeHarness(web);
         current = [];
         await w8(h);
+        return current;
+      },
+    },
+    // ---- N6（rewind-any-point-r1）：rewindPoints 判据矩阵的阴性控制（每类坏实现必须判红）----
+    {
+      name: "rw-user-landing",
+      note: "把 user landing 改成 entry.id（不是 before）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(
+          web,
+          "rewind-points.js",
+          "      ? { kind: REWIND_KINDS.SYSTEM, role, landing: REWIND_LANDING.BEFORE }\n      : { kind: REWIND_KINDS.USER, role, landing: REWIND_LANDING.BEFORE };",
+          "      ? { kind: REWIND_KINDS.SYSTEM, role, landing: entry.id }\n      : { kind: REWIND_KINDS.USER, role, landing: entry.id };",
+        );
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-drop-system",
+      note: "system（【pi:…】）当普通 user（不分类 system）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(
+          web,
+          "rewind-points.js",
+          "    return isInjectedSystemText(textOfEntry(entry))\n      ? { kind: REWIND_KINDS.SYSTEM, role, landing: REWIND_LANDING.BEFORE }\n      : { kind: REWIND_KINDS.USER, role, landing: REWIND_LANDING.BEFORE };",
+          "    return { kind: REWIND_KINDS.USER, role, landing: REWIND_LANDING.BEFORE };",
+        );
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-drop-toolResult",
+      note: "漏 toolResult（不产该点位）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", '  if (role === "toolResult") return { kind: REWIND_KINDS.TOOL_RESULT, role, landing: REWIND_LANDING.AT };\n', "");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-drop-aborted",
+      note: "漏 aborted（interrupted 当 assistant）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", 'message?.stopReason === "aborted"', "false");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-no-warning",
+      note: "warning 恒无（不检测悬空 toolCall）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", "      classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)", "      false");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-queue-leak",
+      note: "排队项（无 entryId）伪造锚点混入点位 ⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(
+          web,
+          "rewind-points.js",
+          '    const id = String(msg.entryId ?? "").trim();\n    if (!id) continue;',
+          '    const id = String(msg.entryId ?? "").trim() || `q-${entries.length}`;',
+        );
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-offpath-default",
+      note: "默认也列旧分支（includeOffPath 默认值失效）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", "  const includeOffPath = opts?.includeOffPath === true;", "  const includeOffPath = true;");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-filter-leak",
+      note: "记账条目（model_change/compaction/usage）当点位列出 ⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", '  if (type !== "message") return null;', '  if (type !== "message") return { kind: REWIND_KINDS.USER, role: "user", landing: REWIND_LANDING.BEFORE };');
+        patch(web, "rewind-points.js", "    if (!POINT_ENTRY_TYPES.has(entry.type)) return;\n", "");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
         return current;
       },
     },

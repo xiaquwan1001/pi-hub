@@ -75,7 +75,7 @@ export const BUILTIN_COMMANDS = [
   {
     name: "tree",
     usage: "/tree <entryId>",
-    description: "回到指定用户消息之前（同会话原地换叶，不新建会话）",
+    description: "同会话原地换叶到指定 entry（user/custom_message 回到之前，其它回退到其后）",
     supported: true,
     action: "tree",
   },
@@ -386,11 +386,12 @@ async function runCompact(session, args) {
 }
 
 /**
- * `/tree <entryId>`：同会话原地换叶（回到某条 user 消息之前，不新建会话、不换 id）。
+ * `/tree <entryId>`：同会话原地换叶到会话树里任意存在的 entry（user/custom_message 回到之前，
+ * 其它 entry 回退到其后；不新建会话、不换 id）。
  *
  * pi RPC 没有 `navigate_tree`，所以真正的换叶由 hub 自带的扩展命令 `/hub-rewind <entryId>` 完成
  * （`extensions/hub-tree.js` → `ctx.navigateTree(id,{summarize:false})`）。本函数只做参数校验 +
- * 把 `hooks.tree({entryId})` 的校验/复核结果规整成对外形状：
+ * 把 `hooks.tree({entryId})` 的校验/复核结果规整成对外形状（`landing/unchanged/warnings` 只增透传）：
  * - 无参/多参 ⇒ 400 `invalid_command_args`；
  * - `hooks.tree` 缺失（老调用方/未注入）⇒ 409 `unsupported_native_command` + hint（诚实降级）。
  */
@@ -409,6 +410,9 @@ async function runTree(_session, args, hooks) {
     entryId: data?.entryId ?? args,
     text: data?.text ?? null,
     leafId: data?.leafId ?? null,
+    ...(data?.landing ? { landing: data.landing } : {}),
+    ...(data?.unchanged === true ? { unchanged: true } : {}),
+    ...(Array.isArray(data?.warnings) ? { warnings: data.warnings } : {}),
     message: data?.message ?? "已回到该消息之前（同会话原地换叶）",
   };
 }

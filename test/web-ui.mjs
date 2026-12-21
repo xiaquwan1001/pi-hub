@@ -39,6 +39,20 @@ const MODEL_LAYER_FILES = [
   "web/model-queue.js",
   // workspace-groups-r1：工作区自定义分组纯逻辑（渲染层只调用）。
   "web/workspace-groups.js",
+  // dual-client-align-r2（w1/w2/an2）+ user-todo-20261220-r2 n5-web：新增 DOM-free 纯模型叶子。
+  "web/model-actions.js",
+  "web/model-composer-panel.js",
+  "web/model-live.js",
+  "web/model-settings.js",
+  "web/model-plugins.js",
+  "web/model-menu.js",
+  "web/model-search.js",
+  "web/model-status-view.js",
+  "web/model-firstrun.js",
+  "web/model-drafts.js",
+  "web/model-speech.js",
+  "web/model-filelinks.js",
+  "web/message-icons.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
@@ -383,7 +397,7 @@ check("销毁路径：外部 pointerdown", app.includes("closeAnchoredMenu();") 
 check("销毁路径：失焦", /window.addEventListener\("blur", \(\) => closeAnchoredMenu\(\)\)/.test(app));
 check("销毁路径：任何滚动（捕获阶段）", /window.addEventListener\("scroll", \(\) => closeAnchoredMenu\(\), true\)/.test(app));
 check("销毁路径：Escape", /if \(closeAnchoredMenu\(\)\) return;/.test(app));
-check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(\) \{\n  \/\/[^\n]*\n  closeAnchoredMenu\(\);/.test(app));
+check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(\) \{\n(?:\s*\/\/[^\n]*\n)?\s*closeAnchoredMenu\(\);/.test(app));
 
 // ---------- 13) 侧栏开关收敛成一个 ☰（v0.21：用户要求删掉 ‹ / ›） ----------
 check("☰ 一个按钮同时承担开/收（aria-expanded 按形态算）", /id="btn-drawer"[^>]*aria-controls="drawer"[^>]*aria-expanded="true"/.test(html) && /const expanded = isWideScreen\(\) \? !state\.sidebarCollapsed : !\$\("drawer"\)\.hidden/.test(app) && /\$\("btn-drawer"\)\?\.setAttribute\("aria-expanded", String\(expanded\)\)/.test(app));
@@ -445,7 +459,7 @@ check("HTML 有常驻错误横幅 + 关闭按钮", html.includes('id="error-bann
 const appSection = html.slice(html.indexOf('<section id="app"'), html.indexOf("<!-- 会话抽屉"));
 check("常驻错误横幅在 .app 之外（body 直下，脱离 fixed 层叠上下文）", appSection.indexOf('id="error-banner"') < 0 && html.includes('id="error-banner"'));
 check("横幅仍排在消息区之后（不挡输入框/发送键）", html.indexOf('id="error-banner"') > html.indexOf('id="messages"'));
-check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
+check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n(?:  lastConnError = [^\n]+\n)?  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
 check("保留手动关闭", app.includes('$("error-banner-close").addEventListener("click", hideError)') && /function hideError\(\)/.test(app));
 for (const [fn, key, zhMsg] of [
   ["exportSession", "actions.exportFailed", "导出失败：{message}"],
@@ -840,7 +854,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   // 会话操作直达条：只剩**本会话级**的 2 个键 + 槽位徽标（WT 起分叉/回滚在每轮末尾，导出/分享在 ⋯）
   check("会话操作条只留本会话级的两个键（压缩 / 用量）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)));
   check("两个会话级键都接线到动作函数", ["act-compact", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
-  check("操作条默认 hidden、开会话后显示", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && /\$\("session-actions"\)\.hidden = false/.test(app));
+  check("操作条默认 hidden、开会话后显示（B-10 sessionActionIds 项表驱动）", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && (/\$\("session-actions"\)\.hidden = false/.test(app) || /\$\("session-actions"\)\.hidden = sessionActionIds\(Boolean\(id\)\)\.length === 0/.test(app)));
   // 每轮末尾操作行
   check("每轮操作行落点用 model.js 的 turnTails（与安卓同口径）", app.includes("turnTails(state.items") && /export function turnTails\(/.test(modelSrc));
   const flushBody = app.slice(app.indexOf("function flushPatch"), app.indexOf("/**\n * 每轮回答末尾的直达按键"));
@@ -883,7 +897,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "保存走 POST /v1/settings",
     /api\((?:endpointPath\("settings-set"\)|"\/v1\/settings"), \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app),
   );
-  check("槽位徽标显示 count/cap 并可点开活跃会话清单", /slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
+  check("槽位徽标显示 count/cap（B-14 liveSlotView）并可点开活跃会话清单", (/slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) || /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = cap > 0 \? slotView\.text :/.test(app)) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
   check(
     "活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转",
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
@@ -1064,12 +1078,13 @@ if (process.argv.includes("--selftest")) {
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   check("⋯ 菜单保留低频入口（重命名/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 7 个 button，多/少都红
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 8 个 button，多/少都红
     // （WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
-    // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7）。
+    // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7；rewind-any-point-r1 N6 在「压缩前历史」
+    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8）。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 7 个按钮（多一个重复入口就红）", menuButtons === 7, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 8 个按钮（多一个重复入口就红；N6 新增回退到任意点位入口）", menuButtons === 8, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -1134,7 +1149,7 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "图标指向已有的 runMsgAction（copy/rewind 同一套逻辑，不另写一份）",
-    /btn\.addEventListener\("click", \(\) => runMsgAction\(def\.act, item\)\)/.test(app) && /\{ act: "copy", glyph:/.test(app) && /\{ act: "rewind", glyph:/.test(app),
+    /btn\.addEventListener\("click", \(\) => runMsgAction\(def\.act, item\)\)/.test(app) && /\{ act: "copy", icon: USER_TOOL_ICONS\.copy/.test(app) && /\{ act: "rewind", icon: USER_TOOL_ICONS\.rewind/.test(app),
   );
   check("CSS 有 .msg-tools（不占行高、默认半透明）", /\.msg-tools\s*\{[^}]*display:\s*flex/.test(css) && /\.msg-tools button\s*\{[^}]*opacity:/.test(css));
   const modelSrc2 = readModelLayer();
@@ -1153,7 +1168,8 @@ function rewindChecks({ app, modelSrc, rewind }) {
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   check(
     "「撤回本轮」只给最后一轮的空回答；历史轮一律「回滚」",
-    /rewind\.textContent = turnActionRewindLabel\(\{ isLast: isLastTurn, hasText \}\)/.test(app) &&
+    /rewind\.setAttribute\("aria-label", turnActionRewindLabel\(\{ isLast: isLastTurn, hasText \}\)\)/.test(app) &&
+      !/rewind\.textContent/.test(app) &&
       /export function turnActionRewindLabel\(\{ isLast = false, hasText = false \} = \{\}\)/.test(modelSrc) &&
       /if \(btn\) btn\.hidden = !hasText;/.test(app),
   );
@@ -1186,7 +1202,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "app",
       needle: "「撤回本轮」只给最后一轮的空回答",
-      mutate: (text) => text.replace("rewind.textContent = turnActionRewindLabel({ isLast: isLastTurn, hasText });", 'rewind.textContent = hasText ? "回滚" : "撤回本轮";'),
+      mutate: (text) => text.replace('rewind.setAttribute("aria-label", turnActionRewindLabel({ isLast: isLastTurn, hasText }));', 'rewind.textContent = hasText ? "回滚" : "撤回本轮";'),
     },
     {
       field: "modelSrc",
@@ -2491,15 +2507,15 @@ if (process.argv.includes("--selftest")) {
     {
       field: "messages",
       needle: "五键",
-      mutate: (text) => text.replace('    { act: "rewind", label: t("messages.turnRewind"), title: t("messages.turnRewindTitle") },\n', ""),
+      mutate: (text) => text.replace('    { act: "rewind", icon: "edit", label: t("messages.turnRewind"), title: t("messages.turnRewindTitle") },\n', ""),
     },
     {
       field: "messages",
       needle: "键序与安卓同表",
       mutate: (text) =>
         text.replace(
-          '    { act: "usage", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },\n    { act: "fork", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },',
-          '    { act: "fork", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },\n    { act: "usage", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },',
+          '    { act: "usage", icon: "query-stats", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },\n    { act: "fork", icon: "call-split", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },',
+          '    { act: "fork", icon: "call-split", label: t("messages.turnFork"), title: t("messages.turnForkTitle") },\n    { act: "usage", icon: "query-stats", label: t("messages.turnUsage"), title: t("messages.turnUsageTitle") },',
         ),
     },
     {
@@ -2666,7 +2682,7 @@ function wgChecks({ html, css, app }) {
   check(
     "live-slot 数字仍来自 /v1/settings（applyLiveLimit 落 count/cap）",
     (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
-      /slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app),
+      (/slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) || /const slotView = liveSlotView\(count, cap\)/.test(app)),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
   check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
@@ -4517,10 +4533,11 @@ function searchClearUiChecks({ html: h, css: c, sessions: s, modelView }) {
       modelView.includes('return String(value ?? "") !== "";'),
   );
   check(
-    "SC2 sessions.js：import searchClearVisible + input 监听同步按钮 hidden + syncSearchClear 用 searchClearVisible",
-    /import \{[^}]*\bsearchClearVisible\b[^}]*\} from "\.\/model-view\.js"/.test(s) &&
+    "SC2 sessions.js：drawerSearchState（B-18，model-search.js）+ input 监听同步按钮 hidden + syncSearchClear 用状态机",
+    /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(s) &&
       inputHandler.includes("syncSearchClear();") &&
-      s.includes("if (btn) btn.hidden = !searchClearVisible("),
+      s.includes("const view = drawerSearchState(") &&
+      s.includes("if (btn) btn.hidden = !view.clearVisible;"),
   );
   check(
     "SC3 #btn-search-clear click 清空四动作：清值 + state.search=\"\" + olderBannerDismissed=false + renderDrawer + scheduleSearchBackfill + 按钮隐藏 + focus",
@@ -4580,7 +4597,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "sessions",
-      needle: "SC2 sessions.js：import searchClearVisible",
+      needle: "SC2 sessions.js：drawerSearchState",
       label: "c) input 监听不同步按钮 hidden（按钮永远不显）",
       mutate: (text) =>
         text.replace(
@@ -4955,7 +4972,7 @@ function r12w2Checks(src) {
   );
   sink(
     "§1.2e 用户消息 ✎ title=「修改」；回答尾「回滚/撤回本轮」同走行内编辑 startInlineEdit",
-    /act: "rewind", glyph: "✎", label: t\("messages\.edit"\)/.test(messagesSrc) && ZH["messages.edit"] === "修改" &&
+    /act: "rewind", icon: USER_TOOL_ICONS\.rewind, label: t\("messages\.edit"\)/.test(messagesSrc) && ZH["messages.edit"] === "修改" &&
       /btn\.title = def\.label/.test(messagesSrc) &&
       /startInlineEdit\(userItem\)/.test(dialogsSrc) &&
       /export function startInlineEdit\(item\)/.test(inlineEdit),
@@ -5062,7 +5079,7 @@ if (process.argv.includes("--selftest")) {
       field: "messages",
       needle: "§1.2e 用户消息 ✎ title=「修改」",
       label: "用户 ✎ title 退回旧长文案",
-      mutate: (text) => text.replace('act: "rewind", glyph: "✎", label: t("messages.edit")', 'act: "rewind", glyph: "✎", label: t("messages.copyPrompt")'),
+      mutate: (text) => text.replace('act: "rewind", icon: USER_TOOL_ICONS.rewind, label: t("messages.edit")', 'act: "rewind", icon: USER_TOOL_ICONS.rewind, label: t("messages.copyPrompt")'),
     },
     {
       field: "dialogs",
@@ -5509,7 +5526,7 @@ if (process.argv.includes("--selftest")) {
     {
       label: "消息菜单缺「选择此轮」",
       needle: "W-MULTI 入口：会话行菜单",
-      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('  if (turnKeyOfItem(item, state.items)) items.push({ act: "selectTurn", label: t("dialogs.selectTurn") });\n', "") }),
+      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('{ act: "selectTurn", label: t("dialogs.selectTurn") },', '') }),
     },
     {
       label: "会话行菜单缺「多选（选择会话）」接线",
@@ -6932,6 +6949,598 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：N2 ${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- w1（dual-client-align-r2）：web 入口/设置/抽屉面（B-10/11/14/15/16/17/18/19/20/21/22/23） ----------
+{
+  // stage 2 晋升：正样本已迁到 fixtures/intents/ 顶层；坏样本仍留 pending/bad-samples.json 作阴控。
+  const w1PendingDir = path.resolve(ROOT, "..", ".pi/plans/cross-platform/fixtures/intents");
+  const readPending = (file) => JSON.parse(fs.readFileSync(path.join(w1PendingDir, file), "utf8"));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const w1 = {
+    actions: await import(pathToFileURL(path.join(WEB, "model-actions.js")).href),
+    composerPanel: await import(pathToFileURL(path.join(WEB, "model-composer-panel.js")).href),
+    live: await import(pathToFileURL(path.join(WEB, "model-live.js")).href),
+    settings: await import(pathToFileURL(path.join(WEB, "model-settings.js")).href),
+    plugins: await import(pathToFileURL(path.join(WEB, "model-plugins.js")).href),
+    workspaces: await import(pathToFileURL(path.join(WEB, "workspaces.js")).href),
+    search: await import(pathToFileURL(path.join(WEB, "model-search.js")).href),
+    menu: await import(pathToFileURL(path.join(WEB, "model-menu.js")).href),
+    statusView: await import(pathToFileURL(path.join(WEB, "model-status-view.js")).href),
+    firstrun: await import(pathToFileURL(path.join(WEB, "model-firstrun.js")).href),
+    update: await import(pathToFileURL(path.join(WEB, "model-update.js")).href),
+  };
+  // 新模型叶子必须 DOM-free（与 check-web-model-layer 同口径；新增文件待该脚本 MODEL_LAYER_FILES 纳入）
+  for (const name of ["model-actions.js", "model-composer-panel.js", "model-live.js", "model-settings.js", "model-plugins.js", "model-search.js", "model-menu.js", "model-status-view.js", "model-firstrun.js"]) {
+    const src = read(`web/${name}`);
+    check(`w1 模型叶子 DOM-free：${name}`, !/\b(document|window|localStorage|navigator|HTMLElement)\./.test(src));
+  }
+  const webIntent = {
+    "B-10": (input) => w1.actions.sessionActionIds(input.hasSession),
+    "B-11": (input) => (Array.isArray(input?.ids) ? input.ids.map(w1.composerPanel.composerPanelLabelKey) : w1.composerPanel.composerPanelItems()),
+    "B-14": (input) => w1.live.liveSlotView(input.count, input.cap),
+    "B-15": (input) =>
+      input?.op === "items"
+        ? w1.settings.settingsItemRegistry()
+        : input?.op === "titles"
+          ? w1.settings.settingsSections(input.locale).map((s) => s.title)
+          : w1.settings.settingsSections(input?.locale).map((s) => s.id),
+    "B-16": (input) => w1.plugins.pluginsView(input),
+    "B-17": (input) => w1.workspaces.mergeWorkspaces(input.server, input.local, input.activeCwd),
+    "B-18": (input) => w1.search.drawerSearchState(input),
+    "B-19": (input) => w1.menu.workspaceMenuActions(input),
+    "B-20": (input) => w1.menu.rowMenuTrigger(input.pressedMs, input.thresholdMs),
+    "B-21": (input) => w1.update.updateDecision(input),
+    "B-22": (input) => w1.statusView.serverStatusView(input),
+    "B-23": (input) => w1.firstrun.firstRunGuide(input.reach),
+  };
+
+  // 正样本：pending 夹具逐值相等（B-15 zh/en 标题等 w0 落键后转绿，先核键冻结）
+  const pendingFiles = [
+    "session-actions.json", "composer-panel.json", "live-slot.json", "plugins-view.json",
+    "workspace-merge.json", "drawer-search.json", "workspace-menu.json", "row-menu-trigger.json",
+    "update-decision.json", "server-status.json", "first-run-guide.json",
+  ];
+  let w1Pos = 0;
+  for (const file of pendingFiles) {
+    for (const c of readPending(file)) {
+      if (Array.isArray(c.sides) && !c.sides.includes("web")) continue;
+      const got = webIntent[c.intent](c.input);
+      check(`w1 夹具 ${c.intent} ${c.id}（web 与 pending 逐值相等）`, same(got, c.expected), `got=${JSON.stringify(got)}`);
+      w1Pos += 1;
+    }
+  }
+  // B-15 设置分类：顺序/注册表严格；标题走 i18n 键（键未落时按 titleKey 回退，w0 落键后与夹具逐字相等）
+  for (const c of readPending("settings-sections.json")) {
+    if (c.id === "settings-sections-zh" || c.id === "settings-sections-en") continue;
+    const got = webIntent["B-15"](c.input);
+    check(`w1 夹具 B-15 ${c.id}（web 与 pending 逐值相等）`, same(got, c.expected), `got=${JSON.stringify(got)}`);
+    w1Pos += 1;
+  }
+  check(
+    "w1 B-15 settingsSections 标题键冻结（settings.category.*）",
+    same(w1.settings.settingsSections("zh-CN").map((s) => s.titleKey), [
+      "settings.category.connection", "settings.category.display", "settings.category.data", "settings.category.plugins", "settings.category.about",
+    ]),
+  );
+  {
+    const zh = readPending("settings-sections.json").find((c) => c.id === "settings-sections-zh");
+    const en = readPending("settings-sections.json").find((c) => c.id === "settings-sections-en");
+    const zhReady = w1.settings.settingsSections("zh-CN").every((s) => typeof ZH[s.titleKey] === "string");
+    const enReady = w1.settings.settingsSections("en").every((s) => typeof EN_TABLE[s.titleKey] === "string");
+    if (zhReady && enReady) {
+      check("w1 夹具 B-15 settings-sections-zh（w0 键已落）", same(w1.settings.settingsSections("zh-CN").map((s) => s.title), zh.expected));
+      check("w1 夹具 B-15 settings-sections-en（w0 键已落）", same(w1.settings.settingsSections("en").map((s) => s.title), en.expected));
+      w1Pos += 2;
+    } else {
+      check(
+        "w1 B-15 标题夹具待 w0 落键（键缺失时回退 titleKey，不假绿成夹具通过）",
+        !zhReady || !enReady,
+      );
+    }
+  }
+  // 阴控：pending/bad-samples.json 的 B-10..B-23 output 坏样本必须让好实现判红（好实现输出 ≠ wrongExpected）
+  const w1Bad = readPending("pending/bad-samples.json").filter((b) => b.kind === "output" && webIntent[b.intent]);
+  for (const bad of w1Bad) {
+    const got = webIntent[bad.intent](bad.input);
+    check(`w1 阴控 ${bad.id}（好实现输出 ≠ wrongExpected，坏样本必红）`, !same(got, bad.wrongExpected), `got=${JSON.stringify(got)}`);
+  }
+  check("w1 阴控覆盖 w1 12 条意图各 1 条 output 坏样本（B-12/B-13 归 w2）", w1Bad.length === 12, `count=${w1Bad.length}`);
+
+  // wiring 静态锚点（B-10/14/15/16/17/18/19/20/21/22/23）
+  const w1Src = {
+    panels: read("web/panels.js"),
+    net: read("web/net.js"),
+    actions: read("web/actions.js"),
+    sessions: read("web/sessions.js"),
+    drawer: read("web/drawer.js"),
+    html,
+  };
+  const w1Wiring = (src) => ({
+    b10: /\$?\("session-actions"\)\.hidden = sessionActionIds\(/.test(src.sessions) && /sessionActionIds\(false\)\.length === 0/.test(src.actions),
+    b14: /const slotView = liveSlotView\(count, cap\)/.test(src.panels) && /slot\.classList\.toggle\("full", slotView\.full\)/.test(src.panels),
+    b15: /renderSettingsExtras\(\)/.test(src.panels) && /settingsChoiceRows\(\)/.test(src.panels) && /id="settings-extra"/.test(src.html),
+    b16: /id="settings-plugins"/.test(src.html) && /pluginsInfoFromApi\(/.test(src.panels) && /api\(endpointPath\("plugins"\)\)/.test(src.panels) && /api\(endpointPath\("extensions"\)\)/.test(src.panels),
+    b17: /mergeWorkspaceList\(/.test(src.sessions) && /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.actions) && /mergeWorkspaceList\(/.test(src.actions),
+    b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
+    b20: /rowMenuTrigger\(Date\.now\(\) - rowPressAt, ROW_MENU_LONG_PRESS_MS\)/.test(src.drawer) && /addEventListener\("pointerdown", onListPointerDown\)/.test(src.drawer),
+    b21: /updateDecision\(input\)\.due/.test(src.panels) && /normalizeUpdateInterval\(store\(SETTINGS_STORE_KEYS\.updateInterval\)\)/.test(src.panels),
+    b22: /id="conn-detail"/.test(src.html) && /serverStatusView\(/.test(src.net) && /renderConnDetail\(panel, connStatusView\(\)/.test(src.panels) && /\$\("conn-dot"\)\.addEventListener\("click", toggleConnDetail\)/.test(src.panels),
+    b23: /firstRunGuide\(reach\)/.test(src.panels) && /firstRunGuideView\(reach\)/.test(src.panels) && /import \{ firstRunGuide, firstRunGuideView \} from "\.\/model-firstrun\.js"/.test(src.panels),
+  });
+  const w1Good = w1Wiring(w1Src);
+  for (const [key, ok] of Object.entries(w1Good)) {
+    check(`w1 接线 ${key}（落点窗口可回填）`, ok === true);
+  }
+  if (process.argv.includes("--selftest")) {
+    const controls = [
+      { key: "b14", field: "panels", from: "const slotView = liveSlotView(count, cap);", to: "const slotView = { text: `${count}/${cap}`, full: cap > 0 && count >= cap };", label: "B-14 删 liveSlotView 纯函数调用" },
+      { key: "b15", field: "panels", from: "for (const row of settingsChoiceRows()) {", to: "for (const row of []) {", label: "B-15 删 settingsChoiceRows 使用" },
+      { key: "b20", field: "drawer", from: "!rowMenuTrigger(Date.now() - rowPressAt, ROW_MENU_LONG_PRESS_MS)", to: "false", label: "B-20 删 rowMenuTrigger 调用" },
+      { key: "b21", field: "panels", from: "if (!updateDecision(input).due) return;", to: "if (!input.now) return;", label: "B-21 删 updateDecision 调用" },
+      { key: "b22", field: "net", from: "return serverStatusView({", to: "return { status: \"green\", token: \"plain\", baseUrl: \"\", error: \"\" }) || ({", label: "B-22 删 serverStatusView 掩码调用" },
+    ];
+    for (const c of controls) {
+      const mutated = { ...w1Src, [c.field]: w1Src[c.field].replace(c.from, c.to) };
+      const applied = mutated[c.field] !== w1Src[c.field];
+      const red = w1Wiring(mutated)[c.key] === false;
+      const ok = applied && red;
+      if (!ok) failures++;
+      console.log(`${ok ? "PASS" : "FAIL"} SELFTEST w1 旧形状必红：${c.label}${applied ? "" : "（替换未命中）"}${red ? "" : "（断言仍绿）"}`);
+    }
+  }
+  console.log(`[w1] INFO pending 夹具正样本通过 ${w1Pos} 条（B-15 zh/en 标题待 w0 落键），wiring 锚点 ${Object.keys(w1Good).length} 组`);
+}
+
+// ---------- N4（user-todo-20261220-r2）：新建分组弹层直选多目录为分组工作区 ----------
+// 纯函数与行为面由 test/web-workspace-groups.mjs / test/web-render.mjs（场景 N4）覆盖；
+// 这里钉静态接线（容器、单一 click 委托、先校验后建组、写 localWorkspaces 清 hidden、切新组 tab、冻结 i18n 键），
+// 并配 --selftest 坏样本（同一套断言换坏源码必红；替换未命中计 FAIL，不假绿）。
+const N4_UI_SRC = {
+  html,
+  css,
+  dialogs: read("web/dialogs.js"),
+  groupDialog: read("web/group-dialog.js"),
+  groupDirPicker: read("web/group-dir-picker.js"),
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+};
+function n4UiChecks(src) {
+  const results = [];
+  const add = (name, ok) => results.push({ name, ok: Boolean(ok) });
+  const gd = src.groupDialog;
+  const dp = src.groupDirPicker;
+  const n4Modal = regionOf(src.html, '<section id="group-manage-modal"', "</section>");
+  const clickListeners = (dp.match(/addEventListener\(\s*["']click["']/g) || []).length;
+  const validateCallAt = gd.indexOf("await validateGroupDirs(picked)");
+  const createCallAt = gd.indexOf("createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths)");
+  add(
+    "N4 UI 容器：分组弹层内有空容器 #group-dir-picker 与错误行 #group-manage-error（role=alert）",
+    src.html.includes('id="group-manage-error" class="error" role="alert"') &&
+      n4Modal.includes('id="group-dir-picker"') &&
+      /<div id="group-dir-picker"[^>]*><\/div>/.test(src.html),
+  );
+  add(
+    "N4 UI 单一 click 委托：group-dir-picker.js 恰 1 个 click 监听 + dialogs.js 接线 bindGroupDirPicker 与 submitNewGroup",
+    clickListeners === 1 &&
+      dp.includes('root.addEventListener("click", onPickerClick)') &&
+      src.dialogs.includes("bindGroupDirPicker();") &&
+      src.dialogs.includes("from \"./group-dir-picker.js\"") &&
+      src.dialogs.includes('$("group-manage-new").addEventListener("submit", groupDialogHandlers.submitNewGroup)'),
+  );
+  add(
+    "N4 UI 多选：勾选=累积（selected 追加）+ role=checkbox/aria-checked + 移除 aria-label + 添加当前目录 + 已选计数",
+    dp.includes('setAttribute("role", "checkbox")') &&
+      dp.includes('setAttribute("aria-checked"') &&
+      dp.includes("selected = [...selected, normalized];") &&
+      dp.includes('t("drawer.groupPickRemove", { path })') &&
+      dp.includes('toolBtn("add-current", "drawer.groupAddCurrentDir")') &&
+      dp.includes('t("drawer.groupPickPicked", { n: selected.length })') &&
+      dp.includes('t("drawer.groupPickConfirm", { n: selected.length })'),
+  );
+  add(
+    "N4 UI 目录浏览：endpointPath(\"workspace\") + &list=1 + 只认 isDir + 隐藏点开头 + 按名排序",
+    dp.includes('endpointPath("workspace")') &&
+      dp.includes("&list=1") &&
+      dp.includes("entry?.isDir") &&
+      dp.includes('startsWith(".")') &&
+      dp.includes("localeCompare"),
+  );
+  add(
+    "N4 UI 提交先校验后保存：wait validateGroupDirs 在 createWorkspaceGroupWithPaths 之前（exists && isDir；失败提示 groupBadDir）",
+    validateCallAt > 0 && createCallAt > validateCallAt &&
+      gd.includes("!payload?.exists || !payload?.isDir") &&
+      gd.includes('t("drawer.groupBadDir", { path })') &&
+      gd.includes("setGroupManageError("),
+  );
+  add(
+    "N4 UI 提交写 localWorkspaces + 清 hidden + 唯一入口 saveWorkspaceGroups + 切新组 tab",
+    gd.includes("if (paths.length) registerLocalWorkspaces(paths);") &&
+      gd.includes("addLocalWorkspacePaths(") &&
+      gd.includes("SETTINGS_STORE_KEYS.localWorkspaces") &&
+      gd.includes("removeHiddenWorkspacePaths(") &&
+      gd.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
+      gd.includes("mergeWorkspaceList(state.workspaces, local, hidden)") &&
+      gd.includes("saveWorkspaceGroups(nextGroups);") &&
+      gd.includes("state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);"),
+  );
+  add(
+    "N4 UI 空名不建组 + createOnly 才显示多选区（open/closeGroupDirPicker）",
+    gd.includes("if (!name.trim()) return;") &&
+      gd.includes("if (groupManageCreateOnly) openGroupDirPicker();") &&
+      gd.includes("else closeGroupDirPicker();"),
+  );
+  const frozenZh = {
+    "drawer.groupPickTitle": "选择分组工作区目录",
+    "drawer.groupPickDirs": "选择目录（可多选）",
+    "drawer.groupPickConfirm": "添加所选目录（{n}）",
+    "drawer.groupAddCurrentDir": "添加当前目录",
+    "drawer.groupPickPicked": "已选 {n} 个目录",
+    "drawer.groupPickRemove": "移除 {path}",
+    "drawer.groupPickEmpty": "这个目录下没有子目录",
+    "drawer.groupPickLoadFailed": "目录读取失败：{message}",
+    "drawer.groupBadDir": "不是有效目录：{path}",
+    "drawer.groupPickMultiHint": "勾选要加入分组的目录，可切换目录继续选",
+  };
+  add(
+    "N4 UI 冻结 10 键：zh-CN 值逐字相等 + en 同键非空且占位符集合一致",
+    Object.entries(frozenZh).every(([k, v]) => src.zh.includes(`${JSON.stringify(k)}: ${JSON.stringify(v)}`)) &&
+      Object.keys(frozenZh).every((k) => new RegExp(`${JSON.stringify(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: "`).test(src.en)) &&
+      Object.entries(frozenZh).every(([k, v]) => {
+        const m = src.en.match(new RegExp(`${JSON.stringify(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: "([^"]*)"`));
+        if (!m) return false;
+        const ph = (t) => (t.match(/\{\w+\}/g) || []).sort().join(",");
+        return ph(m[1]) === ph(v);
+      }),
+  );
+  return results;
+}
+{
+  for (const result of n4UiChecks(N4_UI_SRC)) check(result.name, result.ok);
+}
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    { field: "html", needle: "N4 UI 容器", mut: (t) => t.replace(' id="group-manage-error" class="error" role="alert"', ' id="group-manage-error" class="error"'), label: "去掉错误行 role=alert" },
+    { field: "dialogs", needle: "N4 UI 单一 click 委托", mut: (t) => t.replace("  bindGroupDirPicker();\n", ""), label: "删 dialogs.js 的 bindGroupDirPicker() 接线" },
+    { field: "groupDirPicker", needle: "N4 UI 多选", mut: (t) => t.replace("  selected = [...selected, normalized];", "  selected = [normalized];"), label: "多选改回只保留最后一个" },
+    { field: "groupDirPicker", needle: "N4 UI 目录浏览", mut: (t) => t.replaceAll("&list=1", ""), label: "删目录浏览 list=1" },
+    {
+      field: "groupDialog",
+      needle: "N4 UI 提交先校验后保存",
+      mut: (t) => t.replace("async function submitNewGroupWithDirs(name, picked, input) {\n  let paths = [];", "async function submitNewGroupWithDirs(name, picked, input) {\n  let paths = [];\n  applyCreatedGroup(createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths), [], null);"),
+      label: "先建组后校验（顺序倒置）",
+    },
+    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  if (paths.length) registerLocalWorkspaces(paths);\n", ""), label: "删登记本地工作区" },
+    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);\n", ""), label: "删切新组 tab（D-N4-1）" },
+    { field: "groupDialog", needle: "N4 UI 空名不建组", mut: (t) => t.replace("if (!name.trim()) return;", "if (!name) return;"), label: "空名守卫只判 null 不 trim" },
+    { field: "zh", needle: "N4 UI 冻结 10 键", mut: (t) => t.replace('"drawer.groupBadDir": "不是有效目录：{path}"', '"drawer.groupBadDir": "坏路径：{path}"'), label: "zh 冻键值被改字" },
+  ];
+  for (const control of controls) {
+    const mutated = { ...N4_UI_SRC, [control.field]: control.mut(N4_UI_SRC[control.field]) };
+    const applied = mutated[control.field] !== N4_UI_SRC[control.field];
+    const target = n4UiChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST N4 坏样本必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- N5（user-todo-20261220-r2）：每轮末尾 5 键文字→icon / 用户气泡 icon 同表 ----------
+const N5_UI_SRC = {
+  messages: read("web/messages.js"),
+  icons: read("web/message-icons.js"),
+  css,
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+};
+function n5UiChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
+  const pairsFrom = (text, marker, re) => {
+    const from = text.indexOf(marker);
+    const to = from >= 0 ? text.indexOf("];", from) : -1;
+    const body = from >= 0 && to > from ? text.slice(from, to) : "";
+    return [...body.matchAll(re)].map((m) => [m[1], m[2]]);
+  };
+  const frozen = [["copy", "content-copy"], ["speak", "volume-up"], ["usage", "query-stats"], ["fork", "call-split"], ["rewind", "edit"]];
+  const tablePairs = pairsFrom(src.icons, "export const TURN_ACTION_ICONS = [", /\{ act: "([a-z]+)", icon: "([a-z-]+)" \}/g);
+  const defPairs = pairsFrom(src.messages, "function turnActionDefs() {", /\{ act: "([a-z]+)", icon: "([a-z-]+)"/g);
+  add(
+    "N5 共享表：TURN_ACTION_ICONS = 5 键同序 copy/speak/usage/fork/rewind 与 icon key",
+    tablePairs.length === 5 && JSON.stringify(tablePairs) === JSON.stringify(frozen),
+    JSON.stringify(tablePairs),
+  );
+  add(
+    "N5 共享表：turnActionDefs 与 TURN_ACTION_ICONS 同序同 icon key",
+    defPairs.length === 5 && JSON.stringify(defPairs) === JSON.stringify(tablePairs),
+    JSON.stringify(defPairs),
+  );
+  add(
+    "N5 用户气泡 icon 表：USER_TOOL_ICONS copy=content-copy / rewind=edit + ICON_SVGS 6 个（含 stop）",
+    /export const USER_TOOL_ICONS = \{ copy: "content-copy", rewind: "edit" \}/.test(src.icons) &&
+      ["content-copy", "volume-up", "stop", "query-stats", "call-split", "edit"].every((name) =>
+        src.icons.includes(`"${name}":\n    '<svg`) || src.icons.includes(`  ${name}:\n    '<svg`)) &&
+      (src.icons.match(/aria-hidden="true" focusable="false"/g) ?? []).length >= 6,
+  );
+  add(
+    "N5 纯模块约束：message-icons.js 零 DOM / 零 CJK；iconSvg 只回固定常量（未知回空串）",
+    !/\b(document|window|localStorage|navigator|HTMLElement)\./.test(src.icons) &&
+      !/[\u4e00-\u9fff]/.test(src.icons) &&
+      /export function iconSvg\(name\) \{/.test(src.icons) &&
+      src.icons.includes("Object.prototype.hasOwnProperty.call(ICON_SVGS, name)") &&
+      src.icons.includes(': ""'),
+  );
+  const renderFrom = src.messages.indexOf("if (!refs.actions) {");
+  const renderTo = renderFrom >= 0 ? src.messages.indexOf("refs.actions = row;", renderFrom) : -1;
+  const renderBody = renderFrom >= 0 && renderTo > renderFrom ? src.messages.slice(renderFrom, renderTo) : "";
+  add(
+    "N5 每轮按钮 icon 化：innerHTML=iconSvg(def.icon) + aria-label/title/data-act 保留、无可见文字",
+    renderBody.includes("btn.innerHTML = iconSvg(def.icon);") &&
+      renderBody.includes('btn.setAttribute("aria-label", def.label);') &&
+      renderBody.includes("btn.title = def.title;") &&
+      renderBody.includes("btn.dataset.act = def.act;") &&
+      !/\.textContent\b/.test(renderBody),
+  );
+  add(
+    "N5 朗读态：切 stop/volume-up SVG + aria-label turnStop/turnSpeak + aria-pressed + active（不写 textContent）",
+    src.messages.includes('speak.innerHTML = iconSvg(speakOn ? "stop" : "volume-up");') &&
+      src.messages.includes('speak.setAttribute("aria-label", speakOn ? t("messages.turnStop") : t("messages.turnSpeak"));') &&
+      src.messages.includes('speak.setAttribute("aria-pressed", speakOn ? "true" : "false");') &&
+      src.messages.includes('speak.classList.toggle("active", speakOn);') &&
+      !/speak\.textContent/.test(src.messages),
+  );
+  add(
+    "N5 回滚/撤回本轮：只改 aria-label（turnActionRewindLabel）不写 textContent，title 原位",
+    src.messages.includes('rewind.setAttribute("aria-label", turnActionRewindLabel({ isLast: isLastTurn, hasText }));') &&
+      src.messages.includes("rewind.title = isLastTurn && !hasText") &&
+      !/rewind\.textContent/.test(src.messages),
+  );
+  add(
+    "N5 显隐规则不变（空正文隐藏 copy/speak；无 usage 隐藏 usage；无 user 隐藏 fork/rewind）",
+    src.messages.includes("if (btn) btn.hidden = !hasText;") &&
+      src.messages.includes("if (usage) usage.hidden = !item.usage;") &&
+      src.messages.includes("if (fork) fork.hidden = !tail.user;") &&
+      src.messages.includes("rewind.hidden = !tail.user;"),
+  );
+  const userToolsFrom = src.messages.indexOf("function createUserTools(");
+  const userToolsTo = userToolsFrom >= 0 ? src.messages.indexOf("return row;", userToolsFrom) : -1;
+  const userToolsBody = userToolsFrom >= 0 && userToolsTo > userToolsFrom ? src.messages.slice(userToolsFrom, userToolsTo) : "";
+  add(
+    "N5 用户气泡按钮：iconSvg 渲染 + aria-label/title + readOnly 仍只 copy",
+    userToolsBody.includes("btn.innerHTML = iconSvg(def.icon);") &&
+      userToolsBody.includes('btn.setAttribute("aria-label", def.label);') &&
+      userToolsBody.includes("btn.title = def.label;") &&
+      !/\.textContent\b/.test(userToolsBody) &&
+      src.messages.includes('const defs = [{ act: "copy", icon: USER_TOOL_ICONS.copy, label: t("messages.copyPrompt") }];') &&
+      src.messages.includes('if (!readOnly) defs.push({ act: "rewind", icon: USER_TOOL_ICONS.rewind, label: t("messages.edit") });'),
+  );
+  add(
+    "N5 CSS：icon 按钮 inline-flex 居中 + SVG 17px；触控下限仍 ≥40px；speak active 色保留",
+    /\.turn-actions button\s*\{[^}]*display:\s*inline-flex[^}]*align-items:\s*center[^}]*justify-content:\s*center/s.test(src.css) &&
+      /\.msg-tools button\s*\{[^}]*display:\s*inline-flex[^}]*align-items:\s*center[^}]*justify-content:\s*center/s.test(src.css) &&
+      /\.turn-actions button\s*\{[^}]*min-width:\s*40px[^}]*min-height:\s*40px/s.test(src.css) &&
+      /\.msg-tools button\s*\{[^}]*min-width:\s*40px[^}]*min-height:\s*40px/s.test(src.css) &&
+      /\.turn-actions button svg,\s*\n\.msg-tools button svg\s*\{[^}]*width:\s*17px[^}]*height:\s*17px/s.test(src.css) &&
+      /\.turn-actions button\.active\s*\{[^}]*color:\s*var\(--accent\)/s.test(src.css),
+  );
+  const keys = ["messages.turnCopy", "messages.turnCopyTitle", "messages.turnSpeak", "messages.turnSpeakTitle", "messages.turnStop", "messages.turnUsage", "messages.turnUsageTitle", "messages.turnFork", "messages.turnForkTitle", "messages.turnRewind", "messages.turnRewindTitle", "messages.turnActionsAria", "messages.rewindWithdrawTitle", "messages.rewindTurnTitle", "messages.copyPrompt", "messages.edit"];
+  add(
+    "N5 i18n：复用既有 16 键 zh/en 均存在（未新增键）",
+    keys.every((key) => src.zh.includes(`${JSON.stringify(key)}: "`) && src.en.includes(`${JSON.stringify(key)}: "`)),
+  );
+  return results;
+}
+for (const result of n5UiChecks(N5_UI_SRC)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    { field: "messages", label: "改回 btn.textContent = def.label（可见文字）", needle: "N5 每轮按钮 icon 化", mut: (t) => t.replace('        btn.innerHTML = iconSvg(def.icon);\n        btn.title = def.title;', '        btn.textContent = def.label;\n        btn.title = def.title;') },
+    { field: "messages", label: "去掉 aria-label", needle: "N5 每轮按钮 icon 化", mut: (t) => t.replace('        btn.setAttribute("aria-label", def.label);\n', "") },
+    { field: "icons", label: "TURN_ACTION_ICONS 少一项", needle: "N5 共享表：TURN_ACTION_ICONS", mut: (t) => t.replace('  { act: "fork", icon: "call-split" },\n', "") },
+    { field: "icons", label: "TURN_ACTION_ICONS 顺序错", needle: "N5 共享表：TURN_ACTION_ICONS", mut: (t) => t.replace('  { act: "copy", icon: "content-copy" },\n  { act: "speak", icon: "volume-up" },', '  { act: "speak", icon: "volume-up" },\n  { act: "copy", icon: "content-copy" },') },
+    { field: "messages", label: "朗读态不切 Stop", needle: "N5 朗读态", mut: (t) => t.replace('speak.innerHTML = iconSvg(speakOn ? "stop" : "volume-up");', 'speak.innerHTML = iconSvg("volume-up");') },
+    { field: "messages", label: "撤回本轮 aria 不更新", needle: "N5 回滚/撤回本轮", mut: (t) => t.replace('rewind.setAttribute("aria-label", turnActionRewindLabel({ isLast: isLastTurn, hasText }));', 'rewind.setAttribute("aria-label", t("messages.turnRewind"));') },
+    { field: "messages", label: "readOnly 露出编辑", needle: "N5 用户气泡按钮", mut: (t) => t.replace('  if (!readOnly) defs.push(', '  defs.push(') },
+    { field: "messages", label: "用户气泡按钮写可见文字", needle: "N5 用户气泡按钮", mut: (t) => t.replace('    btn.innerHTML = iconSvg(def.icon);\n    btn.title = def.label;', '    btn.textContent = def.label;\n    btn.title = def.label;') },
+    { field: "icons", label: "SVG 缺 aria-hidden/focusable", needle: "N5 用户气泡 icon 表", mut: (t) => t.replace('aria-hidden="true" focusable="false"', "") },
+    { field: "css", label: "icon 尺寸改小（9px）", needle: "N5 CSS", mut: (t) => t.replace(".turn-actions button svg,\n.msg-tools button svg {\n  width: 17px;\n  height: 17px;", ".turn-actions button svg,\n.msg-tools button svg {\n  width: 9px;\n  height: 9px;") },
+  ];
+  for (const control of controls) {
+    const mutated = { ...N5_UI_SRC, [control.field]: control.mut(N5_UI_SRC[control.field]) };
+    const applied = mutated[control.field] !== N5_UI_SRC[control.field];
+    const target = n5UiChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST N5 坏样本必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- N6（rewind-any-point-r1）：回退到任意点位选择器 + 直达静态接线 ----------
+// 纯函数矩阵/行为面由 test/web-rewind.mjs 与 test/web-render.mjs（RW1–RW5）覆盖；
+// 这里钉静态接线与 i18n 冻结键，并配 --selftest 坏样本（改走 fork / 漏 warning 必红）。
+const N6_REWIND_KEYS = [
+  "rewind.pickerTitle", "rewind.pickerOpen", "rewind.pickerAria", "rewind.pickerSubtitle",
+  "rewind.pickerLoading", "rewind.pickerEmpty", "rewind.pickerInactive", "rewind.pickerError",
+  "rewind.pickerIncludeBranches", "rewind.pickerCurrentLeaf", "rewind.pickerGroupTurn",
+  "rewind.pickerKindUser", "rewind.pickerKindSystem", "rewind.pickerKindAssistant",
+  "rewind.pickerKindInterrupted", "rewind.pickerKindToolResult", "rewind.pickerKindToolCall",
+  "rewind.pickerKindCustom", "rewind.pickerLandingBefore", "rewind.pickerLandingAt",
+  "rewind.pickerWarnDangling", "rewind.pickerWarnUnsafe", "rewind.confirmTitle",
+  "rewind.confirmBody", "rewind.confirmWarnBody", "rewind.confirmOk", "rewind.confirmCancel",
+  "rewind.confirmBusy", "rewind.confirmReadOnly", "rewind.confirmNoEntry", "rewind.done",
+  "rewind.failed", "rewind.menuHere", "rewind.menuOpenPicker", "rewind.menuEditBefore",
+];
+const N6_UI_SRC = {
+  html,
+  css,
+  dialogs: read("web/dialogs.js"),
+  msgMenu: read("web/msg-menu.js"),
+  modelView: read("web/model-view.js"),
+  actions: read("web/actions.js"),
+  picker: read("web/rewind-picker.js"),
+  points: read("web/rewind-points.js"),
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+  zhFrag: read("web/i18n/rewind.zh-CN.js"),
+  enFrag: read("web/i18n/rewind.en.js"),
+};
+/** 去注释后的源码（判「无硬编码中文」只看字符串/代码，中文注释不算）。 */
+const n6StripComments = (text) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+const n6KeySet = (text) => [...text.matchAll(/"(rewind\.[A-Za-z]+)":/g)].map((m) => m[1]);
+const n6Placeholders = (text) => new Set([...text.matchAll(/\{([A-Za-z]+)\}/g)].map((m) => m[1]));
+function n6UiChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const modal = regionOf(src.html, '<section id="rewind-picker"', "</section>");
+  add(
+    "N6 UI 容器：index.html #rewind-picker role=dialog aria-modal=true aria-labelledby hidden + 列表/确认区/旧分支开关",
+    /<section id="rewind-picker"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="rewind-picker-title"[^>]*hidden/.test(src.html) &&
+      modal.includes('id="rewind-picker-list"') &&
+      modal.includes('id="rewind-picker-confirm"') &&
+      modal.includes('id="rewind-picker-branches"') &&
+      modal.includes('id="rewind-picker-error"') &&
+      modal.includes('id="rewind-picker-empty"') &&
+      modal.includes('data-i18n="rewind.pickerTitle"'),
+    modal.slice(0, 200),
+  );
+  {
+    const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
+    const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
+    add(
+      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 正好 8 个按钮）+ dialogs.js 接线 openRewindPicker",
+      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 8 &&
+        /\$\("btn-open-rewind-picker"\)\.addEventListener\("click",[\s\S]*?openRewindPicker\(/.test(src.dialogs),
+      `#menu buttons=${menuButtons}`,
+    );
+  }
+  add(
+    "N6 纯模块 rewind-points.js：导出 rewindPoints/rewindConfirmPlan/rewindCommandText/messagesToEntries/isInjectedSystemText + 常量",
+    ["rewindPoints", "rewindConfirmPlan", "rewindCommandText", "messagesToEntries", "isInjectedSystemText"].every((name) =>
+      new RegExp(`export function ${name}\\(`).test(src.points)) &&
+      /export const REWIND_LANDING = Object\.freeze\(\{ BEFORE: "before", AT: "at" \}\)/.test(src.points) &&
+      /export const REWIND_WARNING_DANGLING = "dangling_tool_call"/.test(src.points) &&
+      src.points.includes("danglingToolCallOnPath(list, entry.id)") &&
+      /classified\.landing === REWIND_LANDING\.AT && danglingToolCallOnPath\(list, entry\.id\)/.test(src.points),
+  );
+  add(
+    "N6 纯模块约束：rewind-points.js 不碰 DOM/网络/服务端（无 document/window/fetch/server import，无硬编码中文）",
+    !/\b(document|window|localStorage|navigator|fetch)\b/.test(n6StripComments(src.points)) &&
+      !/from ["']\.\.\//.test(src.points) &&
+      !/[\u4e00-\u9fff]/.test(n6StripComments(src.points)) &&
+      !/[\u4e00-\u9fff]/.test(n6StripComments(src.picker)),
+  );
+  {
+    const picker = src.picker;
+    const cmdAt = src.actions.indexOf("export async function rewindSessionAt");
+    const cmdEnd = src.actions.indexOf("/** 生成导出文件并取回", cmdAt);
+    const cmdBody = cmdAt >= 0 && cmdEnd > cmdAt ? src.actions.slice(cmdAt, cmdEnd) : "";
+    add(
+      "N6 picker 走 /tree：rewind-picker.js 调 rewindSessionAt（不 /fork）；actions rewindSessionAt 发 `/tree <entryId>` + 刷新历史",
+      /import \{[^}]*rewindSessionAt[^}]*\} from "\.\/actions\.js"/.test(picker) &&
+        picker.includes("await rewindSessionAt({ id: view.sessionId, entryId })") &&
+        !/\/fork/.test(n6StripComments(picker)) &&
+        !/forkSession/.test(n6StripComments(picker)) &&
+        cmdBody.includes("`/tree ${anchor}`") && cmdBody.includes("refreshHistoryAfterRewind(") && !cmdBody.includes("/fork"),
+    );
+  }
+  add(
+    "N6 picker 网络/判据接线：endpointPath(\"session-entries\") + withStaleCursorRetry + rewindPoints/rewindConfirmPlan + 旧分支开关",
+    src.picker.includes('endpointPath("session-entries", { id })') &&
+      src.picker.includes("withStaleCursorRetry(") &&
+      src.picker.includes("rewindPoints(view.entries, view.leafId") &&
+      src.picker.includes("rewindConfirmPlan({") &&
+      src.html.includes('data-i18n="rewind.pickerIncludeBranches"') &&
+      src.picker.includes("data-rewind-entry") &&
+      src.picker.includes("data-rewind-confirm"),
+  );
+  add(
+    "N6 直达接线：dialogs.js rewindHere→confirmRewindEntry；msg-menu.js assistant+entryId 插入 rewindHere（旧 rewind 保留）",
+    /if \(act === "rewindHere"\)[\s\S]*?confirmRewindEntry\(item\?\.entryId \?\? "", \{ itemKind: item\?\.role \?\? null \}\);/.test(src.dialogs) &&
+      /if \(act === "rewindPicker"\)[\s\S]*?openRewindPicker\(\{ sessionId: state\.sessionId \}\)/.test(src.dialogs) &&
+      src.msgMenu.includes('{ act: "rewindHere", label: t("rewind.menuHere") }') &&
+      src.msgMenu.includes('if (item?.entryId && item.role === "assistant")') &&
+      src.msgMenu.includes('{ act: "rewind", label: item.role === "assistant"') &&
+      src.modelView.includes("export function messageMenuActions("),
+  );
+  add(
+    "N6 编辑/分叉语义不变：user ✎ 仍 rewind（startInlineEdit）、显式分叉仍有 /fork 路径、messageMenuActions 项表未混入 rewindHere",
+    /if \(act === "rewind"\) \{\s*\n\s*await rewindTo\(item\);/.test(src.dialogs) &&
+      /if \(act === "editAndSend"\)/.test(src.dialogs) &&
+      src.actions.includes("endpointPath(\"session-fork\"") &&
+      !src.modelView.slice(src.modelView.indexOf("export function messageMenuActions"), src.modelView.indexOf("export function rewindTurnInfo")).includes("rewindHere"),
+  );
+  {
+    const zhKeys = n6KeySet(src.zhFrag);
+    const enKeys = n6KeySet(src.enFrag);
+    const zhPh = n6Placeholders(src.zhFrag);
+    const enPh = n6Placeholders(src.enFrag);
+    add(
+      "N6 i18n 冻结 35 键：zh/en 片段键集相同且逐字齐全；占位符集合一致；两表引入并 spread 片段",
+      JSON.stringify(zhKeys) === JSON.stringify(N6_REWIND_KEYS) &&
+        JSON.stringify(enKeys) === JSON.stringify(N6_REWIND_KEYS) &&
+        JSON.stringify([...zhPh].sort()) === JSON.stringify([...enPh].sort()) &&
+        src.zh.includes('import "./i18n/rewind.zh-CN.js"') && src.zh.includes("...REWIND_ZH_CN") &&
+        src.en.includes('import "./i18n/rewind.en.js"') && src.en.includes("...REWIND_EN"),
+      `zh=${zhKeys.length} en=${enKeys.length}`,
+    );
+    add(
+      "N6 i18n 值抽查：pickerTitle/confirmBusy/menuHere/menuOpenPicker/done/failed zh+en 逐字（PLAN §3 冻结）",
+      src.zhFrag.includes('"rewind.pickerTitle": "回退到任意点位"') &&
+        src.enFrag.includes('"rewind.pickerTitle": "Rewind to any point"') &&
+        src.zhFrag.includes('"rewind.menuOpenPicker": "回退到任意点位…"') &&
+        src.enFrag.includes('"rewind.menuOpenPicker": "Rewind to any point…"') &&
+        src.zhFrag.includes('"rewind.menuHere": "回退到此处"') &&
+        src.enFrag.includes('"rewind.menuHere": "Rewind to here"') &&
+        src.zhFrag.includes('"rewind.confirmBusy": "正在生成或压缩中，不能回退；请先等待结束或停止生成"') &&
+        src.enFrag.includes("\"rewind.confirmBusy\": \"Can't rewind while generating or compacting; wait or stop first\"") &&
+        src.zhFrag.includes('"rewind.failed": "回退失败：{message}"') &&
+        src.enFrag.includes('"rewind.failed": "Rewind failed: {message}"'),
+    );
+  }
+  add(
+    "N6 CSS：选择器卡片/列表行高 ≥40px（触控下限）+ 当前 leaf/warning 标记样式",
+    /\.rewind-point\s*\{[^}]*min-height:\s*40px/s.test(src.css) &&
+      /\.rewind-point\.is-current\s*\{/.test(src.css) &&
+      /\.rewind-point\.has-warning\s+\.rewind-kind\s*\{/.test(src.css) &&
+      /\.rewind-warning-note\s*\{/.test(src.css),
+  );
+  return results;
+}
+for (const result of n6UiChecks(N6_UI_SRC)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const controls = [
+    { field: "picker", label: "改走 fork（rewindSessionAt→forkSession）", needle: "N6 picker 走 /tree", mut: (t) => t.replace(/rewindSessionAt/g, "forkSession") },
+    { field: "points", label: "漏 warning（悬空检测恒 false）", needle: "N6 纯模块 rewind-points.js", mut: (t) => t.replace("classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)", "false") },
+    { field: "html", label: "删掉 btn-open-rewind-picker 入口", needle: "N6 UI 入口", mut: (t) => t.replace(/\s*<button id="btn-open-rewind-picker"[^>]*><\/button>/, "") },
+    { field: "html", label: "去掉 aria-modal=true", needle: "N6 UI 容器", mut: (t) => t.replace('role="dialog" aria-modal="true" aria-labelledby="rewind-picker-title"', 'role="dialog" aria-labelledby="rewind-picker-title"') },
+    { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 35 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
+    { field: "picker", label: "picker 硬编码中文（不走 t()）", needle: "N6 纯模块约束", mut: (t) => t.replace('user: "rewind.pickerKindUser",', 'user: "用户提问",') },
+    { field: "dialogs", label: "删 rewindHere 直达接线", needle: "N6 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
+    { field: "msgMenu", label: "menu 只留旧 rewind（去掉 rewindHere 插入）", needle: "N6 直达接线", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
+  ];
+  for (const control of controls) {
+    const mutated = { ...N6_UI_SRC, [control.field]: control.mut(N6_UI_SRC[control.field]) };
+    const applied = mutated[control.field] !== N6_UI_SRC[control.field];
+    const target = n6UiChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST N6 坏样本必红：${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

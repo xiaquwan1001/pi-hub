@@ -5,6 +5,16 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.70.0 — 2026-12-21（sudo-bridge Lane2 + keepalive h1-h6 + N6 任意点位回退 + N4/N5 + 双端对齐；pin protocol ^1.13.0 / web 0.69.0）
+
+> 依赖 pin：pi-hub-protocol ^1.13.0（1.13.0）、pi-hub-web 精确 0.69.0、pi-auto-unattended 精确 7.4.0；矩阵行 | 1 | 0.70.0 | 0.69.0 | 0.57.5 |；protocolVersion 仍 1（只增协议，无破坏）。
+
+- **sudo-bridge-r1 Lane2（协议 1.13.0 additive + 服务端转发）**：`bridge_request`/`bridge_resolved` SSE 事件、`POST /v1/sessions/:id/bridge/:reqId` 端点与 3 新错误码；`src/bridge-server.mjs` codemode 嵌套放宽与 answer/fail 错误码；`src/pi-session.mjs` 转发且密码不进 ring/日志；`src/server.mjs` 路由与传输门（TLS/本机无代理头/逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1` 默认 off，403 fail-closed）；新增 `test/bridge-endpoint.mjs` 正/阴控并登记 `scripts/gate.sh --fast`。
+- **keepalive-impl-r1 h1-h6**：contract v3 waiting/expectWake/回收豁免与 handoff relation 幂等/错误体已在 0.69.0；本轮补齐跨仓夹具 `test/keepalive-crossrepo-fixtures.mjs`、观测字段测试、`docs/PROTOCOL.md` 与 `docs/PLUGIN-BRIDGE.md` 口径清理、`scripts/gate.sh` 改接仓级契约门（旧路径兼容回退）。
+- **N6 回退到任意点位（rewind-any-point-r1 srv-rewind-any）**：`POST /command {text:"/tree <entryId>"}` 接受会话树任意存在 entry（before/at 落点、幂等 `unchanged`、`warnings:["dangling_tool_call"]`、`/tree` 进 `withQueueLock`）；`GET /entries` 非 live 改为读会话文件原始树记录（不 spawn，形状不变）；`docs/PROTOCOL.md` 同步；`test/rewind-tree.mjs` 改判据 + 新增 `test/rewind-any-point.mjs`（正/阴控）。
+- **N4/N5 + dual-client-align-r2 测试与基线**：X49/X50/X51 规范与夹具（`.pi/plans/cross-platform/fixtures/intents/` 与 `fixtures/rewind/`）、`web-parity-fixtures.mjs` 读入、`check-behavior-intents.mjs` A11 行号与 A12 基线复审（android 269 / web 259 / tableIds 41）。
+- **测试/门**：`bash pi-hub-server/scripts/gate.sh --fast` FAIL=0 SKIP=0；`cross-platform/gate.sh --lane all` rc=0（X1–X51，501 断言）；`keepalive-impl-r1/gate.sh --lane all` 28/0/0；`sudo-bridge-r1/gate.sh --lane lane2` rc=0（提交后复跑）；`dual-client-align-r2/gate.sh --lane all` 23/0/0。
+
 ## v0.69.0 — 2026-12-20（plugin-state-sync-r2：contract v3 waiting/回收口径 + handoff relation 分流；pin web 0.68.1 / auto-unattended 7.4.0）
 
 > 依赖 pin：pi-hub-protocol ^1.12.1、pi-hub-web 精确 0.68.1、pi-auto-unattended 精确 7.4.0（contract v3，含 pi-auto-core 0.3.0）；矩阵行 | 1 | 0.69.0 | 0.68.1 | 0.57.4 |；protocolVersion 仍 1（无协议变更）。

@@ -36,16 +36,40 @@ if (SELFTEST) {
   const base = fs.mkdtempSync(path.join(REPO, ".tmp-tests-auto-waiting-selftest-"));
   const MUTANTS = [
     {
+      name: "keepalive-not-priority",
+      expect: "D1 keepAlive=true + stale waiting",
+      file: "auto-status.mjs",
+      apply: (t) => replaceOnce(t, "  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };", "  /* mutated */", "auto-status keepAlive priority"),
+    },
+    {
+      name: "future-wake-not-exempt",
+      expect: "D1 未来 timer/bg",
+      file: "auto-status.mjs",
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  if (futureWake && (pendingWork || entries.length > 0)) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
+          "  /* mutated */",
+          "auto-status future wake short-circuit",
+        ),
+    },
+    {
       name: "waiting-not-exempt",
       expect: "有效 waiting 免回收",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;", "  /* mutated */", "auto-status waiting exempt"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  if (activeWaiting.length > 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
+          "  /* mutated */",
+          "auto-status waiting exempt",
+        ),
     },
     {
       name: "waiting-never-stale",
       expect: "等待全部逾期",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  return activeExpectWakeOf(detail, now, waitingGraceMs).length === 0;", "  return false; /* mutated */", "auto-status stale waiting"),
+      apply: (t) => replaceOnce(t, "  const staleWaiting = entries.length > 0 && activeWaiting.length === 0;", "  const staleWaiting = false; /* mutated */", "auto-status stale waiting"),
     },
     {
       name: "deadline-null-uses-5min",
@@ -64,6 +88,50 @@ if (SELFTEST) {
       expect: "v3 contract 双读",
       file: "auto-status.mjs",
       apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2]);", "auto contract supported versions"),
+    },
+    {
+      name: "display-ignores-active-expectwake",
+      expect: "D2 展示：stale waiting",
+      file: "auto-status.mjs",
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "    return { ...base, parked: false, exempt: false, thresholdOverride: 0 };",
+          "    return { ...base, parked: true, exempt: false, thresholdOverride: 0 }; /* mutated */",
+          "auto-status display stale parked",
+        ),
+    },
+    {
+      name: "h1-waiting-deadline-mixed",
+      expect: "H1 baseNextWakeAt",
+      file: "auto-status.mjs",
+      apply: (t) => {
+        let m = replaceOnce(
+          t,
+          "  const baseNextWakeAt = rawNextWakeAt !== null && !(Number.isFinite(rawNextMs) && expectDeadlineMs.has(rawNextMs)) ? rawNextWakeAt : idleDueAt;",
+          "  const baseNextWakeAt = rawNextWakeAt ?? idleDueAt; /* mutated */",
+          "auto-status H1 baseNextWakeAt",
+        );
+        m = replaceOnce(
+          m,
+          "  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt, { skipExpectDeadline: true });",
+          "  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt); /* mutated */",
+          "auto-status H1 wakeTimesOf",
+        );
+        return m;
+      },
+    },
+    {
+      name: "waiting-grace-default-wrong",
+      expect: "WAITING_GRACE_MS 默认 30min",
+      file: "config.mjs",
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "export const WAITING_GRACE_MS = Number(process.env.PI_HUB_WAITING_GRACE_MS || 30 * 60 * 1000);",
+          "export const WAITING_GRACE_MS = Number(process.env.PI_HUB_WAITING_GRACE_MS || 5 * 60 * 1000);",
+          "config WAITING_GRACE_MS default",
+        ),
     },
   ];
   let bad = 0;
@@ -106,9 +174,12 @@ const {
   createAutoStatus,
   parkedExemptOf,
   activeExpectWakeOf,
+  parkedStateOf,
   isStaleWaiting,
   isStaleParked,
+  wakeTimesOf,
   isRowParked,
+  livenessOf,
   SUPPORTED_AUTO_CONTRACT_VERSIONS,
 } = await import(pathToFileURL(path.join(SRC_DIR, "auto-status.mjs")).href);
 const { Registry } = await import(pathToFileURL(path.join(SRC_DIR, "registry.mjs")).href);
@@ -427,6 +498,211 @@ const detailOf = (o = {}) => normalizeAutoDetail({ found: true, ...o });
     "v2 回归：无 expectWake ⇒ 无 stale waiting 误判（off 会话回收，keepAlive 无时间信息仍永久豁免）",
     reaped === 1 && !registry.live.has("v2-off") && registry.live.has("v2-keep") && isStaleWaiting(details.get("v2-keep"), Date.now(), WAIT_MS) === false,
     `reaped=${reaped} live=[${[...registry.live.keys()]}]`,
+  );
+}
+
+// ---------- ⑤ D1 stale 优先级 / D2 展示同口径 / H1 / H3 ----------
+const implOf = (detail) => ({ status: "ok", available: detail.available !== false, detail: () => detail });
+const rowOf = (id) => ({ id, pid: 8100, cwd: "/w", live: true });
+
+{
+  const now = Date.now();
+  const gl = { parkedGraceMs: GRACE_MS, waitingGraceMs: WAIT_MS };
+  const staleWaitEntry = { source: "mailbox", since: new Date(now - 40 * MIN).toISOString(), deadline: null };
+
+  // D1：keepAlive=true + stale waiting ⇒ 展示 parked、回收豁免（stale 不覆盖 keepAlive）
+  const keepStale = detailOf({ keepAlive: true, waiting: true, expectWake: [staleWaitEntry] });
+  const keepStaleState = parkedStateOf(keepStale, now, gl);
+  check(
+    "D1 keepAlive=true + stale waiting ⇒ 豁免且展示 parked（stale 档不覆盖 keepAlive），reap=0",
+    keepStaleState.parked === true &&
+      keepStaleState.exempt === true &&
+      keepStaleState.staleWaiting === true &&
+      isRowParked(rowOf("s"), now, implOf(keepStale)) === true &&
+      (() => {
+        const d = new Map([["keep-stale", keepStale]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "keep-stale", idleMsAgo: IDLE_MS * 3 }));
+        return registry.reap(IDLE_MS) === 0 && registry.live.has("keep-stale");
+      })(),
+    JSON.stringify(keepStaleState),
+  );
+
+  // D1：存在未来到期 timer/bg 也不被 stale 档回收（即使同时有 stale waiting）
+  const futureTimerStaleWait = detailOf({
+    keepAlive: false,
+    pendingTimers: 1,
+    timerDueAts: [new Date(now + 10 * MIN).toISOString()],
+    waiting: true,
+    expectWake: [staleWaitEntry],
+  });
+  const futureTimerState = parkedStateOf(futureTimerStaleWait, now, gl);
+  check(
+    "D1 未来 timer/bg + stale waiting ⇒ 豁免且 parked，reap=0",
+    futureTimerState.parked === true &&
+      futureTimerState.exempt === true &&
+      isRowParked(rowOf("s"), now, implOf(futureTimerStaleWait)) === true &&
+      (() => {
+        const d = new Map([["future-timer", futureTimerStaleWait]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "future-timer", idleMsAgo: IDLE_MS * 3 }));
+        return registry.reap(IDLE_MS) === 0 && registry.live.has("future-timer");
+      })(),
+    JSON.stringify(futureTimerState),
+  );
+
+  // D1+H1 真 contract 形状：pendingTimers=1 未来但 nextWakeAt 被 expectWake deadline 占位（剔除后无时间信息）⇒ 保守豁免
+  const expiredDeadline = new Date(now - 5 * MIN).toISOString();
+  const maskedFutureTimer = normalizeAutoDetail({
+    found: true,
+    keepAlive: false,
+    pendingTimers: 1,
+    pendingBg: 0,
+    pendingWork: true,
+    waiting: true,
+    nextWakeAt: expiredDeadline,
+    expectWake: [{ source: "mailbox", since: new Date(now - 40 * MIN).toISOString(), deadline: expiredDeadline }],
+  });
+  const maskedState = parkedStateOf(maskedFutureTimer, now, gl);
+  check(
+    "D1 未来 timer/bg（nextWakeAt 被 waiting deadline 占位、剔除后无时间信息）⇒ 保守豁免 parked=true、reap=0",
+    maskedFutureTimer.baseNextWakeAt === null &&
+      wakeTimesOf(maskedFutureTimer).length === 0 &&
+      maskedState.parked === true &&
+      maskedState.exempt === true &&
+      (() => {
+        const d = new Map([["masked-future-timer", maskedFutureTimer]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "masked-future-timer", idleMsAgo: IDLE_MS * 3 }));
+        return registry.reap(IDLE_MS) === 0 && registry.live.has("masked-future-timer");
+      })(),
+    JSON.stringify(maskedState),
+  );
+
+  // D1：keepAlive=true + 全部逾期 timer/bg(>5min) ⇒ 不回收（stale parked 仅 keepAlive=false）
+  const keepOverdue = detailOf({
+    keepAlive: true,
+    pendingTimers: 1,
+    timerDueAts: [new Date(now - GRACE_MS - 60_000).toISOString()],
+  });
+  const keepOverdueState = parkedStateOf(keepOverdue, now, gl);
+  check(
+    "D1 keepAlive=true + 全逾期 timer/bg(>5min) ⇒ parked 且豁免，reap=0",
+    keepOverdueState.parked === true &&
+      keepOverdueState.exempt === true &&
+      keepOverdueState.staleParked === false &&
+      (() => {
+        const d = new Map([["keep-overdue", keepOverdue]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "keep-overdue", idleMsAgo: IDLE_MS * 3 }));
+        return registry.reap(IDLE_MS) === 0 && registry.live.has("keep-overdue");
+      })(),
+    JSON.stringify(keepOverdueState),
+  );
+
+  // D2：keepAlive=false + 仅 stale waiting ⇒ 可回收（threshold 0），展示 parked=false / liveness=inactive
+  const onlyStale = detailOf({ keepAlive: false, waiting: true, expectWake: [staleWaitEntry] });
+  const onlyStaleState = parkedStateOf(onlyStale, now, gl);
+  const onlyStaleParked = isRowParked(rowOf("s"), now, implOf(onlyStale));
+  check(
+    "D2 展示：stale waiting ⇒ parked=false / liveness=inactive（与回收同口径），reap 可回收",
+    onlyStaleState.parked === false &&
+      onlyStaleState.exempt === false &&
+      onlyStaleState.thresholdOverride === 0 &&
+      onlyStaleParked === false &&
+      livenessOf({ parked: onlyStaleParked }) === "inactive" &&
+      (() => {
+        const d = new Map([["only-stale", onlyStale]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "only-stale", idleMsAgo: 1000 }));
+        return registry.reap(IDLE_MS) === 1 && !registry.live.has("only-stale");
+      })(),
+    JSON.stringify(onlyStaleState),
+  );
+
+  // keepAlive=false + 有效 waiting ⇒ parked + reap=0
+  const validWait = detailOf({
+    keepAlive: false,
+    waiting: true,
+    expectWake: [{ source: "taskboard", since: new Date(now - MIN).toISOString(), deadline: new Date(now + 5 * MIN).toISOString() }],
+  });
+  check(
+    "D1/D2 keepAlive=false + 有效 waiting ⇒ parked=true 且 reap=0",
+    parkedStateOf(validWait, now, gl).parked === true &&
+      isRowParked(rowOf("s"), now, implOf(validWait)) === true &&
+      (() => {
+        const d = new Map([["valid-wait", validWait]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "valid-wait", idleMsAgo: IDLE_MS * 3 }));
+        return registry.reap(IDLE_MS) === 0 && registry.live.has("valid-wait");
+      })(),
+  );
+
+  // H1：nextWakeAt 命中 expectWake.deadline 时剔除，回退 idleDueAt/timerDueAts/bgDeadlines；不混入 timer/bg 档
+  const deadlineIso = new Date(now + 5 * MIN).toISOString();
+  const idleIso = new Date(now + 20 * MIN).toISOString();
+  const h1 = normalizeAutoDetail({
+    found: true,
+    keepAlive: false,
+    pendingTimers: 1,
+    nextWakeAt: deadlineIso,
+    idleDueAt: null,
+    expectWake: [{ source: "taskboard", since: new Date(now - MIN).toISOString(), deadline: deadlineIso }],
+  });
+  const h1Fallback = normalizeAutoDetail({
+    found: true,
+    keepAlive: false,
+    pendingTimers: 1,
+    nextWakeAt: deadlineIso,
+    idleDueAt: idleIso,
+    expectWake: [{ source: "taskboard", since: new Date(now - MIN).toISOString(), deadline: deadlineIso }],
+  });
+  const h1Timer = normalizeAutoDetail({
+    found: true,
+    keepAlive: false,
+    pendingTimers: 1,
+    nextWakeAt: deadlineIso,
+    idleDueAt: null,
+    timerDueAts: [new Date(now + 7 * MIN).toISOString()],
+    expectWake: [{ source: "taskboard", since: new Date(now - MIN).toISOString(), deadline: deadlineIso }],
+  });
+  check(
+    "H1 baseNextWakeAt 不混入 expectWake.deadline（命中即剔除；回退 idleDueAt/timerDueAts；wakeTimesOf 不含 waiting deadline）",
+    h1.baseNextWakeAt === null &&
+      wakeTimesOf(h1).length === 0 &&
+      h1Fallback.baseNextWakeAt === idleIso &&
+      wakeTimesOf(h1Fallback).length > 0 &&
+      wakeTimesOf(h1Fallback).every((t) => t === Date.parse(idleIso)) &&
+      h1Timer.baseNextWakeAt === null &&
+      wakeTimesOf(h1Timer).length === 1 &&
+      wakeTimesOf(h1Timer)[0] !== Date.parse(deadlineIso),
+    JSON.stringify({ h1: { base: h1.baseNextWakeAt, wakes: wakeTimesOf(h1) }, h1Fallback: { base: h1Fallback.baseNextWakeAt, wakes: wakeTimesOf(h1Fallback) }, h1Timer: { base: h1Timer.baseNextWakeAt, wakes: wakeTimesOf(h1Timer) } }),
+  );
+
+  // legacy：只有旧布尔 parked() 的 impl（无 detail/describeSession）行为不变
+  const legacyImpl = { status: "ok", parked: (input) => input.sessionId === "legacy" };
+  check(
+    "D2 legacy 仅 parked 布尔 impl 行为不变（isRowParked 透传布尔）",
+    isRowParked(rowOf("legacy"), now, legacyImpl) === true && isRowParked(rowOf("other"), now, legacyImpl) === false,
+  );
+
+  // H3：坏输入 waiting:true + expectWake:[] ⇒ 只看条目 fail-open（parked=false，可回收）
+  const badInput = normalizeAutoDetail({ found: true, keepAlive: false, pendingTimers: 0, pendingBg: 0, waiting: true, expectWake: [] });
+  const badState = parkedStateOf(badInput, now, gl);
+  check(
+    "H3 坏输入 waiting:true+expectWake:[] ⇒ parked=false（展示 fail-open）且按 off 阈值可回收",
+    badInput.waiting === true &&
+      badInput.parked === false &&
+      badState.parked === false &&
+      badState.exempt === false &&
+      isRowParked(rowOf("s"), now, implOf(badInput)) === false &&
+      (() => {
+        const d = new Map([["bad-input", badInput]]);
+        const { registry, add } = makeRegistry(d);
+        add(makeStub({ id: "bad-input", idleMsAgo: 31_000 }));
+        return registry.reap(IDLE_MS) === 1 && !registry.live.has("bad-input");
+      })(),
+    JSON.stringify(badState),
   );
 }
 

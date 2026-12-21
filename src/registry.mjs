@@ -1,5 +1,5 @@
 import { EVICT_IDLE_MS, OFF_IDLE_MS, PARKED_GRACE_MS, STALE_ACTIVE_MS, WAITING_GRACE_MS } from "./config.mjs";
-import { activeExpectWakeOf, isStaleParked, isStaleWaiting, parkedExemptOf, workingStateOf } from "./auto-status.mjs";
+import { parkedStateOf, workingStateOf } from "./auto-status.mjs";
 import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { AttachedSession } from "./attached-session.mjs";
@@ -149,19 +149,21 @@ export class Registry {
   }
 
   /**
-   * 会话是否「免回收 parked」（dispatch-r12 §1.2b/§1.2c；Q7 v3 waiting）：
-   * - 有明细时：仅 `pendingTimers>0 || pendingBg>0 || 有效 expectWake || keepAlive` 豁免
-   *   （keepAlive 即永久豁免）；stale parked（timer/bg 唤醒时刻逾期超 `parkedGraceMs`）
-   *   与 stale waiting（expectWake 全部逾期超 `waitingGraceMs`）不豁免（两档宽限不混用）；
-   * - 无明细（contract 不可用/注入抛错/只有旧布尔回调）：按 `isParked` 布尔 fail-open（旧行为）。
+   * 会话是否「免回收 parked」（Q5/D1；与展示同一 helper `parkedStateOf`）：
+   * - keepAlive=true 永久豁免（stale waiting / stale parked 都不覆盖）；
+   * - 有未来 timer/bg 或有效 waiting 豁免；keepAlive=false 且无未来 timer/bg、全部等待/唤醒已逾期
+   *   ⇒ stale waiting/stale parked 不豁免（展示同口径 parked=false）；
+   * - 无明细/不可用（contract 不可用/注入抛错/只有旧布尔回调）：按 `isParked` 布尔 fail-open（旧行为）。
    */
   #sessionParked(session) {
     const detail = this.#autoDetailFor(session);
     if (detail) {
-      const now = Date.now();
-      if (isStaleParked(detail, now, this.parkedGraceMs)) return false;
-      if (isStaleWaiting(detail, now, this.waitingGraceMs)) return false;
-      if (detail.available !== false) return parkedExemptOf(detail, now, this.waitingGraceMs) === true;
+      const state = parkedStateOf(detail, Date.now(), {
+        parkedGraceMs: this.parkedGraceMs,
+        waitingGraceMs: this.waitingGraceMs,
+        offIdleMs: this.offIdleMs,
+      });
+      if (!state.failOpen) return state.exempt === true;
     }
     if (typeof this.isParked !== "function") return false;
     try {
@@ -179,24 +181,22 @@ export class Registry {
   }
 
   /**
-   * 该会话回收用的有效阈值（dispatch-r12 §1.2c；Q4/Q7 增 stale waiting）：
-   * - 显式 off（`keepAlive=false && !pendingWork && 无有效 waiting` 且 contract 可用）⇒ `min(thresholdMs, offIdleMs)`；
-   * - stale parked（timer/bg 档，5min）或 stale waiting（expectWake 档，30min/null-deadline）⇒ 0（立刻可回收）；
-   * - 其余 ⇒ 原 `thresholdMs`（reap 传 IDLE_MS、evictIdle 传 EVICT_IDLE_MS）。
-   * contract 不可用/身份不符（available=false）⇒ 按原阈值 fail-open，不当成显式 off。
+   * 该会话回收用的有效阈值（Q4/Q5/D1；与 `#sessionParked` 共用 `parkedStateOf`）：
+   * - stale waiting/stale parked（keepAlive=false 且无未来 timer/bg、全部逾期）⇒ 0（立刻可回收）；
+   * - 显式 off（`keepAlive=false` 且无等待件）⇒ `min(thresholdMs, offIdleMs)`；
+   * - 其余（keepAlive / 未来 timer-bg / 有效 waiting）⇒ 原 `thresholdMs`；
+   * contract 不可用/身份不符（failOpen）⇒ 按原阈值 fail-open，不当成显式 off。
    */
   #effectiveThresholdMs(session, thresholdMs, now = Date.now()) {
     const detail = this.#autoDetailFor(session);
-    if (!detail || detail.available === false) return thresholdMs;
-    if (isStaleParked(detail, now, this.parkedGraceMs)) return 0;
-    if (isStaleWaiting(detail, now, this.waitingGraceMs)) return 0;
-    const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
-    const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
-    const pendingWork = detail.pendingWork === true || pendingTimers > 0 || pendingBg > 0;
-    const keepAlive = detail.keepAlive === true;
-    const waitingAlive = activeExpectWakeOf(detail, now, this.waitingGraceMs).length > 0;
-    if (!keepAlive && !pendingWork && !waitingAlive) return Math.min(thresholdMs, this.offIdleMs);
-    return thresholdMs;
+    if (!detail) return thresholdMs;
+    const state = parkedStateOf(detail, now, {
+      parkedGraceMs: this.parkedGraceMs,
+      waitingGraceMs: this.waitingGraceMs,
+      offIdleMs: this.offIdleMs,
+    });
+    if (state.failOpen || state.thresholdOverride === null) return thresholdMs;
+    return Math.min(thresholdMs, state.thresholdOverride);
   }
 
   /**

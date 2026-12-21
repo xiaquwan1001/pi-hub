@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "shapeSource": "DECISIONS-R2 Q1/Q4/Q5/Q6/Q10 冻结形状 + IMPL-PLAN H-5（P-1/P-2 落地后对齐 P-7 夹具 hash）",
+  "anchor": "2026-12-20T12:00:00.000Z",
+  "grace": {
+    "parkedGraceMs": 300000,
+    "waitingGraceMs": 1800000,
+    "offIdleMs": 30000,
+    "reapIdleMs": 600000
+  },
+  "samples": {
+    "outbox/outbox-rows.json": "25f11697a5c0b205a9a238f900f1b771227b8b817ad273e22ddd3d61e64d1a6b",
+    "pending/queued-mailbox-send-stdout.txt": "4ae5d28e3df530116bb671c6990087c1e8a8604c7fc867a5512851491d1dfba5",
+    "pending/sess-wait-valid/bad-json.json": "288e734d4d295870743dc244ddbf732b32babcce1a105acaf1209fcb43abd3ad",
+    "pending/sess-wait-valid/taskboard:t-77:1:notify.deferred:v3.json": "6b9a8bb2dfd6e28a72d65f54b5b3e8e8937ae1fc22959ca40f56e0c7a322d7cc",
+    "waiting/424242.json": "44b9124edba66f7122b31af5b456f7d9e13cf39492d27e2e2d40d017194a1aa8",
+    "waiting/999001.json": "b05954052b50298f50906b95a3d845da77262ec74b5e91dffeb61e4ac4a669e2",
+    "waiting/by-session/bad-identity.json": "4a28a26a497f38824e505a5190436673002f5eee52f5a828b4e641a7c0eae349",
+    "waiting/by-session/bad-json.json": "519cefe5253b6d92b7aee78e97109bca6cc5e6536a0267841fc985d83de93618",
+    "waiting/by-session/bad-missing-ref.json": "3ae4aaef5890aa6fb3a967babfaa25a26a0429f83bf5bf3cc52bdf1478119d98",
+    "waiting/by-session/bad-missing-source.json": "54067750757b11462ab5e5b28b3eb1d3a53f862f0919ae692bac9790adac2173",
+    "waiting/by-session/sess-bad-waiting-flag.json": "205f60184455fea97212b7d7a365b74d9995fbfcea5742353b420fc84420c510",
+    "waiting/by-session/sess-future-timer.json": "803bc1d08f5a549634f58eadab4e9f78b57b770b2ad5cd9949ed372181cab80d",
+    "waiting/by-session/sess-keepalive-stale.json": "f0cf851b900445c61c220b682d73185e886d4cbbf73bc358616da703621c4e9c",
+    "waiting/by-session/sess-mixed.json": "67ab483ac5ead59d50f83ed3484f827c773b57d13ded2a55296002c7869b0638",
+    "waiting/by-session/sess-null-stale.json": "1e7021e495949cdf241a270654b70771296307ffd8c04cff04ad8372b40748cd",
+    "waiting/by-session/sess-null-within-grace.json": "3b09d08e9fedd1ec4546392ba14eab28df2ed0c33eb4b8a1bfbcebcf1d4c04f1",
+    "waiting/by-session/sess-off.json": "d7359eb6eccab305161f25f8ce13a9ceccf2a31093a1d148cdd8e944991ecb8a",
+    "waiting/by-session/sess-stale-deadline.json": "291def112fd655bd470d2549a8a1d4823c142b7994796da0d52be4aaa82634aa",
+    "waiting/by-session/sess-subagent-legacy.json": "5e50c71dc6b3bf538767c8e27b5cd2afd9eeb2a164e1ea77a20c574807b829e1",
+    "waiting/by-session/sess-timer-stale.json": "f7d754304104fa9b224174cb26f2fbc5dd8c313f6dac9811bad477ad911488e7",
+    "waiting/by-session/sess-wait-valid.json": "827ba2e1a3fd91fcb52e86ca73d814136504b766da345a3072d09947d277631b"
+  },
+  "cases": [
+    {
+      "id": "by-session-valid-mailbox",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-wait-valid.json",
+      "session": { "id": "sess-wait-valid", "pid": 424242, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+    },
+    {
+      "id": "waiting-pid-valid-taskboard",
+      "kind": "waiting-pid",
+      "sample": "waiting/424242.json",
+      "session": { "id": "sess-wait-pid", "pid": 424242, "procStart": "boot-20261220", "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+    },
+    {
+      "id": "by-session-subagent-legacy-accepted",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-subagent-legacy.json",
+      "session": { "id": "sess-subagent-legacy", "pid": 424243, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+    },
+    {
+      "id": "by-session-keepalive-stale-waiting",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-keepalive-stale.json",
+      "session": { "id": "sess-keepalive-stale", "pid": 424244, "cwd": "/w/demo", "keepAlive": true, "idleMsAgoMs": 1800000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-mixed-expired-and-valid",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-mixed.json",
+      "session": { "id": "sess-mixed", "pid": 424245, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+    },
+    {
+      "id": "by-session-null-deadline-within-grace",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-null-within-grace.json",
+      "session": { "id": "sess-null-within-grace", "pid": 424246, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+    },
+    {
+      "id": "by-session-future-timer-with-stale-waiting",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-future-timer.json",
+      "session": { "id": "sess-future-timer", "pid": 424247, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1800000 },
+      "contract": { "waiting": true, "pendingTimers": 1, "timerDueAts": ["2026-12-20T12:10:00.000Z"] },
+      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-stale-deadline",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-stale-deadline.json",
+      "session": { "id": "sess-stale-deadline", "pid": 424248, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-null-deadline-stale",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-null-stale.json",
+      "session": { "id": "sess-null-stale", "pid": 424249, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-stale-timer-bg",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-timer-stale.json",
+      "session": { "id": "sess-timer-stale", "pid": 424250, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
+      "contract": { "waiting": false, "pendingTimers": 1, "timerDueAts": ["2026-12-20T11:50:00.000Z"] },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-bad-json-fail-open",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/bad-json.json",
+      "session": { "id": "sess-bad-json", "pid": 424251, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-bad-missing-source-fail-open",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/bad-missing-source.json",
+      "session": { "id": "sess-bad-source", "pid": 424252, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-bad-missing-ref-fail-open",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/bad-missing-ref.json",
+      "session": { "id": "sess-bad-ref", "pid": 424253, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-bad-identity-fail-open",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/bad-identity.json",
+      "session": { "id": "sess-bad-identity", "pid": 424254, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "waiting-pid-procstart-mismatch-fail-open",
+      "kind": "waiting-pid",
+      "sample": "waiting/999001.json",
+      "session": { "id": "sess-pid-mismatch", "pid": 999001, "procStart": "boot-actual", "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-h3-waiting-true-empty-entries",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-bad-waiting-flag.json",
+      "session": { "id": "sess-bad-waiting-flag", "pid": 424255, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": true },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-explicit-off-fresh",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-off.json",
+      "session": { "id": "sess-off", "pid": 424256, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 10000 },
+      "contract": { "waiting": false },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+    },
+    {
+      "id": "by-session-explicit-off-stale",
+      "kind": "waiting-by-session",
+      "sample": "waiting/by-session/sess-off.json",
+      "session": { "id": "sess-off", "pid": 424256, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
+      "contract": { "waiting": false },
+      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+    }
+  ]
+}

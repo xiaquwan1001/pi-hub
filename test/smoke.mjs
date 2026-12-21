@@ -445,10 +445,28 @@ try {
       nstats.stats?.contextUsage === null && typeof nstats.stats?.totalMessages === "number" && typeof nstats.stats?.tokens?.total === "number",
       `total=${nstats.stats?.totalMessages} tokens=${nstats.stats?.tokens?.total} cost=${nstats.stats?.cost}`,
     );
+    // 非 live `/entries`（D-N6-1=A）读会话文件原始记录（过滤 session 头行）；判据以磁盘文件为真源，不假设夹具恰好是它。
+    const diskRecords = fs
+      .readFileSync(diskOnly.file, "utf8")
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
+    const diskLeafId = [...diskRecords].reverse().find((rec) => typeof rec.id === "string" && rec.id)?.id ?? null;
     check(
-      "non-live entries empty not 500",
-      Array.isArray(nentries.entries) && nentries.entries.length === 0 && nentries.leafId === null,
-      `entries=${nentries.entries?.length} leafId=${nentries.leafId}`,
+      "non-live entries reads session file (not 500)",
+      Array.isArray(nentries.entries) &&
+        nentries.entries.length === diskRecords.length &&
+        nentries.entries.map((e) => e?.id).join(",") === diskRecords.map((r) => r?.id).join(",") &&
+        nentries.entries.every((e) => e?.type !== "session") &&
+        nentries.leafId === diskLeafId,
+      `entries=${nentries.entries?.length}/${diskRecords.length} leafId=${nentries.leafId}/${diskLeafId}`,
     );
     check(
       "non-live GET does not spawn",

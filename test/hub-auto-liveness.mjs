@@ -37,6 +37,18 @@ if (SELFTEST) {
       apply: (t) => replaceOnce(t, "return !this.#sessionParked(session);", "return true; /* mutated */", "registry parked gate"),
     },
     {
+      name: "keepalive-stale-priority-dropped",
+      expect: "D1 keepAlive",
+      file: "registry.mjs",
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "      if (!state.failOpen) return state.exempt === true;",
+          "      if (!state.failOpen) return state.parked === true && state.staleWaiting !== true; /* mutated */",
+          "registry keepAlive priority dropped",
+        ),
+    },
+    {
       name: "active-still-parked",
       expect: "active 干活中永不为 parked",
       file: "server.mjs",
@@ -501,6 +513,112 @@ check("显式 stop 照停 parked 会话", p3.closed === true && p3.stops.include
       reaped === 1 && !hub.registry.live.has("s-inactive") && hub.registry.live.has("s-parked") && hub.registry.live.has("s-active") && hub.registry.live.has("s-tools"),
       `reaped=${reaped} live=[${[...hub.registry.live.keys()]}]`,
     );
+
+    // D2/H3：stale waiting 展示与回收同口径（row + health 计数），valid waiting 保留
+    // 本块会同时开多于 5 个 live 会话（外部环境可能注入 PI_HUB_MAX_LIVE=5）；关掉上限避免 open 触发 evict。
+    process.env.PI_HUB_MAX_LIVE = "0";
+    autoBySession.set("s-wait-stale", {
+      found: true,
+      parked: true,
+      keepAlive: false,
+      pendingTimers: 0,
+      pendingBg: 0,
+      pendingWork: false,
+      waiting: true,
+      expectWake: [{ source: "mailbox", since: new Date(Date.now() - 31 * 60_000).toISOString(), deadline: null }],
+    });
+    autoBySession.set("s-wait-valid", {
+      found: true,
+      parked: true,
+      keepAlive: false,
+      pendingTimers: 0,
+      pendingBg: 0,
+      pendingWork: false,
+      waiting: true,
+      expectWake: [{ source: "mailbox", since: new Date(Date.now() - 10 * 60_000).toISOString(), deadline: null }],
+    });
+    autoBySession.set("s-wait-bad", {
+      found: true,
+      parked: true,
+      keepAlive: false,
+      pendingTimers: 0,
+      pendingBg: 0,
+      pendingWork: false,
+      waiting: true,
+      expectWake: [],
+    });
+    autoBySession.set("s-keep-stale", {
+      found: true,
+      parked: true,
+      keepAlive: true,
+      pendingTimers: 0,
+      pendingBg: 0,
+      pendingWork: false,
+      waiting: true,
+      expectWake: [{ source: "mailbox", since: new Date(Date.now() - 31 * 60_000).toISOString(), deadline: null }],
+    });
+    for (const id of ["s-wait-stale", "s-wait-valid", "s-wait-bad", "s-keep-stale"]) await hub.registry.open({ id, cwd: `/w/${id}` });
+    const waitRows = (await api("GET", "/v1/sessions?live=1")).body.sessions;
+    const waitRow = (id) => waitRows.find((r) => r.id === id);
+    check(
+      "D2 展示：stale waiting（null-deadline 31min）⇒ liveness=inactive/parked=false；10min 有效 ⇒ parked",
+      waitRow("s-wait-stale")?.liveness === "inactive" && waitRow("s-wait-stale")?.parked === false &&
+        waitRow("s-wait-valid")?.liveness === "parked" && waitRow("s-wait-valid")?.parked === true,
+      JSON.stringify([waitRow("s-wait-stale")?.liveness, waitRow("s-wait-stale")?.parked, waitRow("s-wait-valid")?.liveness, waitRow("s-wait-valid")?.parked]),
+    );
+    check(
+      "H3 展示：坏输入 waiting:true+expectWake:[] ⇒ parked=false/liveness=inactive（fail-open）",
+      waitRow("s-wait-bad")?.liveness === "inactive" && waitRow("s-wait-bad")?.parked === false,
+      JSON.stringify({ liveness: waitRow("s-wait-bad")?.liveness, parked: waitRow("s-wait-bad")?.parked }),
+    );
+    check(
+      "D1 keepAlive=true + stale waiting 展示 liveness=parked/parked=true（stale 不覆盖 keepAlive）",
+      waitRow("s-keep-stale")?.liveness === "parked" && waitRow("s-keep-stale")?.parked === true,
+      JSON.stringify({ liveness: waitRow("s-keep-stale")?.liveness, parked: waitRow("s-keep-stale")?.parked }),
+    );
+    const waitHealth = await api("GET", "/v1/health");
+    const parkedInRows = waitRows.filter((r) => r.parked === true).length;
+    check(
+      "/v1/health：stale waiting / 坏输入不计入 parkedLive（与行同口径）",
+      waitHealth.body.parkedLive === parkedInRows && waitRow("s-wait-stale")?.parked !== true && waitRow("s-wait-bad")?.parked !== true,
+      JSON.stringify({ parkedLive: waitHealth.body.parkedLive, parkedInRows, liveByLiveness: waitHealth.body.liveByLiveness }),
+    );
+    for (const id of ["s-wait-stale", "s-wait-bad", "s-keep-stale"]) {
+      const s = hub.registry.live.get(id);
+      if (s) s.lastActivity = Date.now() - STALE;
+    }
+    const waitReaped = hub.registry.reap(60_000);
+    check(
+      "D1 keepAlive=true + stale waiting reap 不回收；回收同口径：stale waiting / 坏输入（off 阈值）可回收，有效 waiting 保留",
+      waitReaped === 2 && !hub.registry.live.has("s-wait-stale") && !hub.registry.live.has("s-wait-bad") && hub.registry.live.has("s-wait-valid") && hub.registry.live.has("s-keep-stale"),
+      `reaped=${waitReaped} live=[${[...hub.registry.live.keys()]}]`,
+    );
+
+    // D2：stale 瞬间由 scanLiveness 广播 session_live(parked:false,liveness:"inactive")
+    const expiresAt = new Date(Date.now() + 700).toISOString();
+    autoBySession.set("s-wait-expire", {
+      found: true,
+      parked: true,
+      keepAlive: false,
+      pendingTimers: 0,
+      pendingBg: 0,
+      pendingWork: false,
+      waiting: true,
+      expectWake: [{ source: "mailbox", since: new Date().toISOString(), deadline: expiresAt }],
+    });
+    await hub.registry.open({ id: "s-wait-expire", cwd: "/w/wait-expire" });
+    const sseExpire = await openSse("s-wait-expire");
+    await sseExpire.next((e) => e.type === "live");
+    const snapExpire = await sseExpire.next((e) => e.type === "live_sessions");
+    const rowExpire = snapExpire?.event?.sessions?.find((r) => r.id === "s-wait-expire");
+    check("D2 展示：future deadline 的 waiting 初始 parked", rowExpire?.liveness === "parked" && rowExpire?.parked === true, JSON.stringify(rowExpire ?? null));
+    const expireFrame = await sseExpire.next((e) => e.type === "session_live" && e.id === "s-wait-expire" && e.liveness === "inactive", 2500);
+    check(
+      "D2 广播：waiting 到期瞬间 scanLiveness 发 session_live(parked:false,liveness:inactive)",
+      Boolean(expireFrame) && expireFrame.event.parked === false && expireFrame.event.live === true && expireFrame.event.liveness === "inactive",
+      JSON.stringify(expireFrame?.event ?? null),
+    );
+    sseExpire.close();
 
     // SSE live_sessions 快照带 liveness + 对账广播（auto 状态变化无 RPC status 事件）
     autoBySession.set("s-recon", { parked: true, pendingWork: true, keepAlive: false, pendingTimers: 1, pendingBg: 0 });

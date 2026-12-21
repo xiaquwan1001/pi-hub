@@ -29,12 +29,47 @@ const STALE_SOCKET_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TTL_MS = 120_000;
 const MAX_TTL_MS = 300_000;
 const BRIDGE_SUDO_METHODS = new Set(["confirm", "password"]);
-// 内部错误码/响应帧类型先用常量持有（Lane 1 不动协议契约；Lane 2 再把 unknown_bridge_request 进契约）。
+// 契约错误码（Lane 2 已进 endpoints.json）：未知/已答、形态不符与传输门拒收。
 const UNKNOWN_BRIDGE_REQUEST = "unknown_bridge_request";
+const INVALID_BRIDGE_ANSWER = "invalid_bridge_answer";
 const BRIDGE_UNSUPPORTED = "bridge_unsupported";
 const BRIDGE_CLOSED = "bridge_closed";
 const FRAME_RESPONSE = "response";
 export const BRIDGE_UNKNOWN_REQUEST_CODE = UNKNOWN_BRIDGE_REQUEST;
+export const BRIDGE_INVALID_ANSWER_CODE = INVALID_BRIDGE_ANSWER;
+
+/**
+ * 严格三选一校验 bridge 回答（DESIGN §3.4）：`{confirmed:boolean}` | `{password:string(1..1024)}` | `{cancelled:true}`。
+ * 多余键/空串/超长/错类型一律抛 `code="invalid_bridge_answer"`（statusCode 400）；kind 匹配由 answer() 判。
+ * @param {any} payload
+ * @returns {{mode:"confirm", confirmed:boolean}|{mode:"password", password:string}|{mode:"cancelled"}}
+ */
+export function normalizeBridgeAnswer(payload) {
+  const bad = (message) => {
+    const err = new Error(message);
+    err.code = INVALID_BRIDGE_ANSWER;
+    err.statusCode = 400;
+    return err;
+  };
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw bad("bridge answer must be a JSON object");
+  const keys = Object.keys(payload);
+  if (keys.length !== 1) throw bad("bridge answer must be exactly one of {confirmed} | {password} | {cancelled}");
+  const key = keys[0];
+  if (key === "confirmed") {
+    if (typeof payload.confirmed !== "boolean") throw bad("confirmed must be a boolean");
+    return { mode: "confirm", confirmed: payload.confirmed };
+  }
+  if (key === "password") {
+    if (typeof payload.password !== "string") throw bad("password must be a string");
+    if (payload.password.length < 1 || payload.password.length > 1024) throw bad("password length must be 1..1024");
+    return { mode: "password", password: payload.password };
+  }
+  if (key === "cancelled") {
+    if (payload.cancelled !== true) throw bad("cancelled must be true");
+    return { mode: "cancelled" };
+  }
+  throw bad("bridge answer must be exactly one of {confirmed} | {password} | {cancelled}");
+}
 
 /** 返回新对象：删除 4 个 `PI_ARCHIMEDES_BRIDGE*` 与 `PI_SUBAGENT_SOCKET`，不改入参。 */
 export function stripBridgeEnv(env) {
@@ -275,7 +310,21 @@ export class BridgeServer {
   }
 
   /**
-   * 回答一个挂起请求（首个答案胜出）。未知/已答/过期 reqId 抛 `code="unknown_bridge_request"`。
+   * 服务端主动让一个挂起请求 fail-closed（如传输门拒收密码）：写 error 帧、删 pending、通知 onResolved。
+   * 不把任何答案写回连接；未知 reqId 返回 false。
+   * @param {string} reqId
+   * @param {{error?:string, outcome?:string}} [opts]
+   */
+  fail(reqId, { error = "bridge request rejected", outcome = "error" } = {}) {
+    const entry = this.pending.get(reqId);
+    if (!entry) return false;
+    this.#resolvePending(entry, { error }, outcome);
+    return true;
+  }
+
+  /**
+   * 回答一个挂起请求（首个答案胜出）。未知/已答/过期 reqId 抛 `code="unknown_bridge_request"`；
+   * 回答形态不合法或与 pending kind 不匹配抛 `code="invalid_bridge_answer"`（statusCode 400）。
    * @param {string} reqId
    * @param {{confirmed?:boolean, password?:string, cancelled?:boolean}} payload
    */
@@ -287,19 +336,24 @@ export class BridgeServer {
       err.statusCode = 409;
       throw err;
     }
-    const p = payload && typeof payload === "object" ? payload : {};
-    if (p.cancelled === true) {
+    const answer = normalizeBridgeAnswer(payload);
+    if (answer.mode === "cancelled") {
       this.#resolvePending(entry, { error: "cancelled by user" }, "cancelled");
       return { ok: true };
     }
+    if (answer.mode !== entry.kind) {
+      const err = new Error(`bridge answer does not match request kind: ${entry.kind}`);
+      err.code = INVALID_BRIDGE_ANSWER;
+      err.statusCode = 400;
+      throw err;
+    }
     if (entry.method === "confirm") {
-      const confirmed = p.confirmed === true;
+      const confirmed = answer.confirmed === true;
       if (confirmed && entry.toolCallId) this.confirmedToolCalls.add(entry.toolCallId);
       this.#resolvePending(entry, { result: { confirmed } }, confirmed ? "answered" : "declined");
       return { ok: true };
     }
-    const password = typeof p.password === "string" ? p.password : "";
-    this.#resolvePending(entry, { result: { password } }, "answered");
+    this.#resolvePending(entry, { result: { password: answer.password } }, "answered");
     return { ok: true };
   }
 
@@ -515,28 +569,49 @@ export class BridgeServer {
       return;
     }
 
-    // 绑定校验（§3.3）：当前恰有 1 个活跃 sudo_exec 且 command/reason 匹配；任何其它活跃工具即拒。
+    // 绑定校验（§3.3 + USER-DECISIONS codemode 放宽）：活跃工具里必须恰有 1 个匹配 command/reason 的
+    // `sudo_exec`；其余活跃工具只允许是该 `sudo_exec` 的 `codemode` 父调用（父 id 是子 id 的前缀
+    // `<caller>/<n>`，且 tool.name === "codemode"）。bash/subagent/其它任何工具存在即拒。
     const active = this.getActiveTools();
     if (!(active instanceof Map) || active.size === 0) {
       this.#respondError(sock, requestId, "no active sudo_exec tool call");
       return;
     }
-    if (active.size !== 1) {
-      this.#respondError(sock, requestId, "other active tool calls present");
+    const entries = [...active.entries()];
+    let matched = null;
+    for (const [id, tool] of entries) {
+      if (!tool || tool.name !== "sudo_exec") continue;
+      const toolArgs = tool.args && typeof tool.args === "object" ? tool.args : {};
+      const toolCommand = typeof toolArgs.command === "string" ? toolArgs.command.trim() : null;
+      const toolReason = typeof toolArgs.reason === "string" ? toolArgs.reason.trim() : null;
+      if (toolCommand !== command || toolReason !== reason) continue;
+      if (matched) {
+        this.#respondError(sock, requestId, "ambiguous active sudo_exec tool calls");
+        return;
+      }
+      matched = { toolCallId: id };
+    }
+    if (!matched) {
+      const hasSudo = entries.some(([, tool]) => tool?.name === "sudo_exec");
+      this.#respondError(
+        sock,
+        requestId,
+        hasSudo ? "bridge request does not match active sudo_exec tool call" : "active tool is not sudo_exec",
+      );
       return;
     }
-    const [[toolCallId, tool]] = [...active.entries()];
-    if (!tool || tool.name !== "sudo_exec") {
-      this.#respondError(sock, requestId, "active tool is not sudo_exec");
-      return;
+    const { toolCallId } = matched;
+    for (const [id, tool] of entries) {
+      if (id === toolCallId) continue;
+      const isCodemodeParent = tool?.name === "codemode" && toolCallId.startsWith(`${id}/`);
+      if (!isCodemodeParent) {
+        this.#respondError(sock, requestId, "other active tool calls present");
+        return;
+      }
     }
-    const toolArgs = tool.args && typeof tool.args === "object" ? tool.args : {};
-    const toolCommand = typeof toolArgs.command === "string" ? toolArgs.command.trim() : null;
-    const toolReason = typeof toolArgs.reason === "string" ? toolArgs.reason.trim() : null;
-    if (toolCommand !== command || toolReason !== reason) {
-      this.#respondError(sock, requestId, "bridge request does not match active sudo_exec tool call");
-      return;
-    }
+    // 已结束工具的绑定状态清理（P2）：只保留仍在 activeTools 里的 toolCallId。
+    for (const id of [...this.confirmedToolCalls]) if (!active.has(id)) this.confirmedToolCalls.delete(id);
+    for (const id of [...this.toolCallUsage.keys()]) if (!active.has(id)) this.toolCallUsage.delete(id);
 
     const usage = this.toolCallUsage.get(toolCallId) ?? { confirm: false, password: false };
     if (method === "confirm") {

@@ -907,10 +907,10 @@ async function parityAssertions(webDir) {
     JSON.stringify(roDefs.map((def) => def.act)),
   );
   check(
-    "O1：缺省 / readOnly:false ⇒ copy + rewind（主会话原样）且 ⧉ 文案不变",
+    "O1：缺省 / readOnly:false ⇒ copy + rewind（主会话原样）且 icon/文案走共享表",
     rwDefs.map((def) => def.act).join(",") === "copy,rewind" &&
       msgs.userToolDefs().map((def) => def.act).join(",") === "copy,rewind" &&
-      roDefs[0].glyph === "⧉" && roDefs[0].label === "复制这条提问",
+      roDefs[0].icon === "content-copy" && rwDefs[1].icon === "edit" && roDefs[0].label === "复制这条提问",
     JSON.stringify(rwDefs.map((def) => def.act)),
   );
 
@@ -1210,6 +1210,12 @@ const MUTANTS = [
     file: "subagent.js",
     find: "    readOnly: true,",
     replace: "    // 坏实现：readOnly 不再传",
+  },
+  {
+    name: "O1/N5：userToolDefs 去掉 readOnly 守卫（只读视图露出编辑）",
+    file: "messages.js",
+    find: '  if (!readOnly) defs.push({ act: "rewind", icon: USER_TOOL_ICONS.rewind, label: t("messages.edit") });',
+    replace: '  defs.push({ act: "rewind", icon: USER_TOOL_ICONS.rewind, label: t("messages.edit") });',
   },
   {
     name: "R5：渲染口径位 running 恒 false（在跑子代理的过程组永不自动展开）",

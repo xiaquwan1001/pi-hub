@@ -48,7 +48,7 @@ try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const readInstalled = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules", name, "package.json"), "utf8")).version;
   for (const [name, want] of [
-    ["pi-mailbox", "0.12.3"],
+    ["pi-mailbox", "0.14.0"],
     ["pi-session-integrity", "0.10.1"],
     ["pi-auto-unattended", "7.4.0"],
   ]) {
@@ -90,6 +90,12 @@ try {
   // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
   const contract = await import("pi-mailbox/contract");
   check("mailbox contract：mailboxRoot / writeMessage 都在", typeof contract.mailboxRoot === "function" && typeof contract.writeMessage === "function");
+  // hub 只消费这两个导出（`src/session-owner.mjs:31` 的 import）；0.14.0 的 MAILBOX_API_VERSION 仍为 2 ⇒ 抬 pin 不换口径。
+  check(
+    "mailbox contract：MAILBOX_API_VERSION === 2（hub 消费面不变：mailboxRoot / writeMessage）",
+    contract.MAILBOX_API_VERSION === 2 && contract.CONTRACT_VERSION === 2,
+    String(contract.MAILBOX_API_VERSION),
+  );
   check(
     "mailbox contract：PI_MAILBOX_DIR=~/x ⇒ $HOME/x（不是 <cwd>/~/x）",
     contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x"),

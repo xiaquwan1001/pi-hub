@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-other",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-other-session",
+      "since": "2026-12-20T11:59:00.000Z",
+      "deadline": "2026-12-20T12:20:00.000Z"
+    }
+  ]
+}

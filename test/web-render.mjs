@@ -4641,7 +4641,211 @@ function wgRenderChecks(obs) {
   return results;
 }
 
-// ------------------------------------------------- 场景 QR（queue-reorder-r1 Stage 2：排队条改序/切 kind/来源/警告/409 回滚）
+// ------------------------------------------------- 场景 N4（user-todo-20261220-r2：新建分组直接多选添加目录）
+// 真 DOM 流：新建分组 -> 展开目录多选 -> 列子目录（只列目录）-> 勾选 2 个 -> 跳进子目录（已选不丢）
+// -> 添加当前目录 -> 移除 -> 返回 -> 确认 -> 提交（逐条校验 /v1/workspace?path=）->
+// 新组含 2 路径 + 旧组被剥除 + localWorkspaces 登记 + hidden 清同路径 + 切新组 tab + 组内只显 2 行；
+// 反例：选中不存在目录 -> 提示 groupBadDir 且不建组/不登记（不半成功）。
+const n4Root = tempDir("pi-hub-render-n4-");
+const N4_A = path.join(n4Root, "n4-a");
+const N4_DEEP = path.join(N4_A, "deep");
+const N4_B = path.join(n4Root, "n4-b");
+const N4_MISSING = path.join(n4Root, "n4-gone");
+for (const dir of [N4_DEEP, N4_B]) fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(n4Root, "note.txt"), "x");
+const N4_OLD_OTHER = "/n4/other-hidden";
+
+const SCENARIO_N4 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const drawer = await import(modUrl("drawer.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    const gdp = await import(modUrl("group-dir-picker.js"));
+    const { state } = await import(modUrl("state.js"));
+    const $ = (id) => document.getElementById(id);
+    const byAct = (act) => document.querySelector('#group-dir-picker [data-group-dir-act="' + act + '"]');
+    const rowOf = (p) => document.querySelector('#group-dir-list .group-dir-row[data-path="' + p + '"]');
+    const pickedPaths = () => [...document.querySelectorAll("#group-dir-picked .group-dir-picked-row")].map((r) => r.dataset.path);
+    const listNames = () => [...document.querySelectorAll("#group-dir-list .group-dir-row .group-dir-name")].map((b) => b.textContent);
+    const submitForm = () => $("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    state.workspaces = [];
+    state.sessions = [];
+    state.sessionId = null;
+    state.search = "";
+    state.pinnedWorkspaces = [];
+    state.collapsedGroups = [];
+    state.expandedGroups = new Set();
+    sessions.saveWorkspaceGroups([{ id: "g1", name: "旧组", paths: [${JSON.stringify(N4_A)}] }]);
+    state.activeWorkspaceGroupTab = "__all__";
+    localStorage.setItem("pihub.localWorkspaces", JSON.stringify([]));
+    localStorage.setItem("pihub.hiddenWorkspaces", JSON.stringify([${JSON.stringify(N4_B)}, ${JSON.stringify(N4_OLD_OTHER)}]));
+    drawer.renderDrawer();
+
+    // 1) 新建分组 -> 目录多选区可见（浏览器默认收起）
+    document.querySelector(".group-tab-create").click();
+    const modalOpened = $("group-manage-modal").hidden === false;
+    const pickerVisible = $("group-dir-picker").hidden === false;
+    const browserHiddenFirst = $("group-dir-browser").hidden === true;
+    const toggleLabel = byAct("toggle")?.textContent ?? "";
+
+    // 2) 展开浏览器 -> 列子目录（只看得到 n4-a / n4-b，且按名排序；note.txt 不得列出）
+    byAct("toggle").click();
+    await wait(500);
+    await gdp.loadGroupDir(${JSON.stringify(n4Root)});
+    await wait(120);
+    const pathTitle = $("group-dir-path").title;
+    const namesFirst = listNames();
+    const rowsFirst = [...document.querySelectorAll("#group-dir-list .group-dir-row")].map((r) => r.dataset.path);
+
+    // 3) 勾选 n4-a 与 n4-b（多选）
+    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check").click();
+    rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check").click();
+    const checkedStates = [
+      rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check")?.getAttribute("aria-checked"),
+      rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check")?.getAttribute("aria-checked"),
+    ];
+    const pickedAfterTick = pickedPaths();
+    const countAfterTick = $("group-dir-picked-count").textContent;
+    const confirmAfterTick = byAct("confirm").textContent;
+
+    // 4) 跳进 n4-a -> 列 deep；已选跨目录不丢
+    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-name").click();
+    await wait(400);
+    const namesInA = listNames();
+    const pickedAfterEnter = pickedPaths();
+
+    // 5) 跳进 deep -> 添加当前目录（第 3 个）-> 移除 deep -> 回 2 个
+    rowOf(${JSON.stringify(N4_DEEP)})?.querySelector(".group-dir-name").click();
+    await wait(400);
+    byAct("add-current").click();
+    const pickedAfterAddCurrent = pickedPaths();
+    const countAfterAddCurrent = $("group-dir-picked-count").textContent;
+    document.querySelector('#group-dir-picked .group-dir-picked-row[data-path="' + ${JSON.stringify(N4_DEEP)} + '"] [data-group-dir-act="remove"]')?.click();
+    const pickedAfterRemove = pickedPaths();
+
+    // 6) 上一级两次回到 n4Root -> 确认收起浏览器（已选仍 2 个）
+    byAct("up").click();
+    await wait(400);
+    const pathAfterUp1 = $("group-dir-path").title;
+    byAct("up").click();
+    await wait(400);
+    const pathAfterUp2 = $("group-dir-path").title;
+    byAct("confirm").click();
+    const browserHiddenAfterConfirm = $("group-dir-browser").hidden === true;
+    const pickedAfterConfirm = pickedPaths();
+
+    // 7) 填名提交（异步：逐条校验目录）
+    $("group-manage-new-name").value = "N4组";
+    submitForm();
+    await wait(900);
+    const modalClosed = $("group-manage-modal").hidden === true;
+    const groupsRaw = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]");
+    const groups = Array.isArray(groupsRaw?.groups) ? groupsRaw.groups : [];
+    const localRaw = JSON.parse(localStorage.getItem("pihub.localWorkspaces") || "[]");
+    const hiddenRaw = JSON.parse(localStorage.getItem("pihub.hiddenWorkspaces") || "[]");
+    const activeTab = state.activeWorkspaceGroupTab;
+    const activeChip = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
+    const groupCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+
+    // 8) 点「全部」仍能看到这两个工作区
+    document.querySelector('[data-group-tab="__all__"]').click();
+    const allCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+
+    // 9) 反例：选中不存在目录（列表读失败 -> 添加当前目录 -> 提交）=> 提示 groupBadDir，不建组不登记
+    document.querySelector(".group-tab-create").click();
+    gdp.openGroupDirPicker({ start: ${JSON.stringify(N4_MISSING)} });
+    byAct("toggle").click();
+    await wait(600);
+    const dirErrorText = $("group-dir-error").hidden ? "" : $("group-dir-error").textContent;
+    byAct("add-current").click();
+    const pickedBad = pickedPaths();
+    $("group-manage-new-name").value = "坏组";
+    submitForm();
+    await wait(900);
+    const modalStillOpen = $("group-manage-modal").hidden === false;
+    const manageErrorText = $("group-manage-error").hidden ? "" : $("group-manage-error").textContent;
+    const groupsAfterBadRaw = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]");
+    const groupsAfterBad = Array.isArray(groupsAfterBadRaw?.groups) ? groupsAfterBadRaw.groups : [];
+    const localAfterBad = JSON.parse(localStorage.getItem("pihub.localWorkspaces") || "[]");
+    $("group-manage-close").click();
+    const closedAfterBad = $("group-manage-modal").hidden === true;
+
+    return { __n4: true, modalOpened, pickerVisible, browserHiddenFirst, toggleLabel, pathTitle, namesFirst, rowsFirst,
+      checkedStates, pickedAfterTick, countAfterTick, confirmAfterTick, namesInA, pickedAfterEnter, pickedAfterAddCurrent,
+      countAfterAddCurrent, pickedAfterRemove, pathAfterUp1, pathAfterUp2, browserHiddenAfterConfirm, pickedAfterConfirm,
+      modalClosed, groups, localRaw, hiddenRaw, activeTab, activeChip, groupCwds, allCwds, dirErrorText, pickedBad,
+      modalStillOpen, manageErrorText, groupsAfterBad, localAfterBad, closedAfterBad };
+  } catch (err) {
+    return { __error: String(err && err.stack ? err.stack : err) };
+  }
+})()`;
+
+function n4RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__n4) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 N4（R1）：新建分组弹层有目录多选区（默认收起；按钮文案=选择目录（可多选））",
+    r?.modalOpened === true && r?.pickerVisible === true && r?.browserHiddenFirst === true && r?.toggleLabel === "选择目录（可多选）",
+    err(r) || `modal=${r?.modalOpened} picker=${r?.pickerVisible} browserHidden=${r?.browserHiddenFirst} toggle=「${r?.toggleLabel}」`,
+  );
+  add(
+    "场景 N4（R2）：目录浏览器只列子目录（n4-a/n4-b 按名排序，note.txt 不在内）且路径栏显示当前目录",
+    r?.pathTitle === n4Root && Array.isArray(r?.namesFirst) && r.namesFirst.join(",") === "n4-a,n4-b" &&
+      Array.isArray(r?.rowsFirst) && r.rowsFirst.join(",") === [N4_A, N4_B].join(",") && !r.namesFirst.includes("note.txt"),
+    err(r) || `path=${r?.pathTitle} names=${JSON.stringify(r?.namesFirst)} rows=${JSON.stringify(r?.rowsFirst)}`,
+  );
+  add(
+    "场景 N4（R3）：勾选两个子目录 => aria-checked 均为 true，已选区=2 条，计数「已选 2 个目录」，确认钮带 ({n})",
+    Array.isArray(r?.checkedStates) && r.checkedStates.join(",") === "true,true" &&
+      Array.isArray(r?.pickedAfterTick) && r.pickedAfterTick.join(",") === [N4_A, N4_B].join(",") &&
+      r?.countAfterTick === "已选 2 个目录" && r?.confirmAfterTick === "添加所选目录（2）",
+    err(r) || `checked=${JSON.stringify(r?.checkedStates)} picked=${JSON.stringify(r?.pickedAfterTick)} count=「${r?.countAfterTick}」 confirm=「${r?.confirmAfterTick}」`,
+  );
+  add(
+    "场景 N4（R4）：跳进子目录已选不丢；添加当前目录 +1；移除 -1；上一级两级回根",
+    Array.isArray(r?.namesInA) && r.namesInA.join(",") === "deep" &&
+      Array.isArray(r?.pickedAfterEnter) && r.pickedAfterEnter.join(",") === [N4_A, N4_B].join(",") &&
+      Array.isArray(r?.pickedAfterAddCurrent) && r.pickedAfterAddCurrent.join(",") === [N4_A, N4_B, N4_DEEP].join(",") &&
+      r?.countAfterAddCurrent === "已选 3 个目录" &&
+      Array.isArray(r?.pickedAfterRemove) && r.pickedAfterRemove.join(",") === [N4_A, N4_B].join(",") &&
+      r?.pathAfterUp1 === N4_A && r?.pathAfterUp2 === n4Root,
+    err(r) || `inA=${JSON.stringify(r?.namesInA)} enter=${JSON.stringify(r?.pickedAfterEnter)} addCur=${JSON.stringify(r?.pickedAfterAddCurrent)} remove=${JSON.stringify(r?.pickedAfterRemove)} up=${r?.pathAfterUp1}/${r?.pathAfterUp2}`,
+  );
+  const newGroup = Array.isArray(r?.groups) ? r.groups.find((g) => g.name === "N4组") : null;
+  const oldGroup = Array.isArray(r?.groups) ? r.groups.find((g) => g.id === "g1") : null;
+  add(
+    "场景 N4（R5）：提交成功关层；新组含 2 目录（按选择序）；旧组被剥除；local 登记两目录；hidden 清同路径；切新组 tab",
+    r?.browserHiddenAfterConfirm === true && Array.isArray(r?.pickedAfterConfirm) && r.pickedAfterConfirm.length === 2 &&
+      r?.modalClosed === true && Boolean(newGroup) && Array.isArray(newGroup.paths) && newGroup.paths.join(",") === [N4_A, N4_B].join(",") &&
+      Boolean(oldGroup) && Array.isArray(oldGroup.paths) && oldGroup.paths.length === 0 &&
+      Array.isArray(r?.localRaw) && r.localRaw.join(",") === [N4_A, N4_B].join(",") &&
+      Array.isArray(r?.hiddenRaw) && r.hiddenRaw.join(",") === N4_OLD_OTHER &&
+      newGroup && r?.activeTab === newGroup.id && r?.activeChip === newGroup.id,
+    err(r) || `closed=${r?.modalClosed} new=${JSON.stringify(newGroup)} old=${JSON.stringify(oldGroup)} local=${JSON.stringify(r?.localRaw)} hidden=${JSON.stringify(r?.hiddenRaw)} tab=${r?.activeTab}/${r?.activeChip}`,
+  );
+  add(
+    "场景 N4（R6）：切到新组 tab 后抽屉只渲染这 2 个工作区；点「全部」也仍可见",
+    Array.isArray(r?.groupCwds) && r.groupCwds.join(",") === [N4_A, N4_B].join(",") &&
+      Array.isArray(r?.allCwds) && r.allCwds.join(",") === [N4_A, N4_B].join(","),
+    err(r) || `group=${JSON.stringify(r?.groupCwds)} all=${JSON.stringify(r?.allCwds)}`,
+  );
+  add(
+    "场景 N4（R7 反例）：选中不存在目录 -> 目录读取失败提示 + 提交提示不是有效目录，弹层不关、不建组、不登记",
+    typeof r?.dirErrorText === "string" && r.dirErrorText.includes("目录读取失败") && r.dirErrorText.includes(N4_MISSING) &&
+      Array.isArray(r?.pickedBad) && r.pickedBad.join(",") === N4_MISSING &&
+      r?.modalStillOpen === true &&
+      typeof r?.manageErrorText === "string" && r.manageErrorText.includes("不是有效目录") && r.manageErrorText.includes(N4_MISSING) &&
+      Array.isArray(r?.groupsAfterBad) && r.groupsAfterBad.length === 2 && !r.groupsAfterBad.some((g) => g.name === "坏组") &&
+      Array.isArray(r?.localAfterBad) && !r.localAfterBad.includes(N4_MISSING) &&
+      r?.closedAfterBad === true,
+    err(r) || `dirErr=「${r?.dirErrorText}」 pickedBad=${JSON.stringify(r?.pickedBad)} open=${r?.modalStillOpen} manageErr=「${r?.manageErrorText}」 groups=${JSON.stringify(r?.groupsAfterBad)} local=${JSON.stringify(r?.localAfterBad)}`,
+  );
+  return results;
+}
+
 // 走生产 `app.handleEvent({type:"queue"})` → state.js#applyQueueFrame/renderQueueBar + 假 api 假 SSE：
 // 新帧分组/徽标/↑↓ 禁用 → 旧形状帧无新控件 → 警告闸门（取消不发请求）→ 乐观重排 + in-flight 中间帧不闪空
 // → 409 error.data.current 回滚+toast → 切 kind 省略 to.index 且落点钳制非末尾 + 附件按 id 重排
@@ -5257,6 +5461,567 @@ function prependRenderChecks(obs) {
   return results;
 }
 
+// ------------------------------------------------- 场景 N5（user-todo-20261220-r2：每轮 5 键 icon / 用户气泡 icon）
+// 真 DOM：历史 → renderMessages → 助手尾行 5 个按钮只有 SVG（无可见文字），保留 data-act/aria-label/title；
+// 朗读态切 Stop 图标+aria+active；末轮空正文 rewind aria=撤回本轮；用户气泡 copy/rewind 走同一 icon 表。
+const N5_HISTORY = [
+  { role: "user", entryId: "n5-u1", text: "第一问", ts: 1 },
+  { role: "assistant", entryId: "n5-a1", model: "n5-model", ts: 2, usage: { totalTokens: 120, inputTokens: 80, outputTokens: 40 }, blocks: [{ type: "text", index: 0, text: "回答一" }] },
+  { role: "user", entryId: "n5-u2", text: "第二问", ts: 3 },
+  { role: "assistant", entryId: "n5-a2", model: "n5-model", ts: 4, blocks: [{ type: "text", index: 0, text: "" }] },
+];
+const SCENARIO_N5 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const messages = await import(modUrl("messages.js"));
+    const mb = await import(modUrl("model-blocks.js"));
+    const { state } = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const history = ${JSON.stringify(N5_HISTORY)};
+    state.sessionId = "n5-render-session";
+    state.streaming = false;
+    state.speakingItem = null;
+    state.marks = [];
+    state.items = mb.historyToItems(history);
+    messages.renderMessages({ keepScroll: true });
+    await wait(80);
+    const rowInfo = (row) => ({
+      acts: [...row.querySelectorAll("button")].map((b) => b.dataset.act),
+      svgs: [...row.querySelectorAll("button")].map((b) => b.querySelectorAll("svg").length),
+      texts: [...row.querySelectorAll("button")].map((b) => b.textContent.trim()),
+      arias: [...row.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") || ""),
+      titles: [...row.querySelectorAll("button")].map((b) => b.title || ""),
+      hidden: [...row.querySelectorAll("button")].map((b) => b.hidden === true),
+    });
+    const actions = [...document.querySelectorAll("#messages .turn-actions")];
+    const rows = actions.map(rowInfo);
+    const userTools = [...document.querySelectorAll("#messages .msg.user .msg-tools")].map(rowInfo);
+    const firstRow = actions[0];
+    const secondRow = actions[1];
+    const firstReplyItem = state.items[1];
+    const speakBefore = firstRow?.querySelector('[data-act="speak"]');
+    const speakBeforeIcon = speakBefore?.querySelector("svg")?.outerHTML ?? "";
+    state.speakingItem = firstReplyItem;
+    messages.syncTurnActions();
+    const speakOn = firstRow?.querySelector('[data-act="speak"]');
+    const speakOnState = {
+      aria: speakOn?.getAttribute("aria-label") || "",
+      title: speakOn?.title || "",
+      pressed: speakOn?.getAttribute("aria-pressed") || "",
+      active: speakOn?.classList.contains("active") === true,
+      icon: speakOn?.querySelector("svg")?.outerHTML ?? "",
+    };
+    state.speakingItem = null;
+    messages.syncTurnActions();
+    const speakOff = firstRow?.querySelector('[data-act="speak"]');
+    const speakOffState = {
+      aria: speakOff?.getAttribute("aria-label") || "",
+      title: speakOff?.title || "",
+      pressed: speakOff?.getAttribute("aria-pressed") || "",
+      active: speakOff?.classList.contains("active") === true,
+      icon: speakOff?.querySelector("svg")?.outerHTML ?? "",
+    };
+    const firstRev = firstRow?.querySelector('[data-act="rewind"]');
+    const secondRev = secondRow?.querySelector('[data-act="rewind"]');
+    return {
+      __n5: true,
+      rowCount: actions.length,
+      rows,
+      userTools,
+      speakBeforeIcon,
+      speakOnState,
+      speakOffState,
+      firstRevAria: firstRev?.getAttribute("aria-label") || "",
+      firstRevTitle: firstRev?.title || "",
+      secondRevAria: secondRev?.getAttribute("aria-label") || "",
+      secondRevTitle: secondRev?.title || "",
+    };
+  } catch (err) {
+    return { __error: String(err && err.stack ? err.stack : err) };
+  }
+})()`;
+
+function n5RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__n5) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const row0 = r?.rows?.[0] ?? null;
+  const row1 = r?.rows?.[1] ?? null;
+  add(
+    "场景 N5（I1）：助手尾行 2 条 × 5 键同序（copy,speak,usage,fork,rewind），每键含 SVG 且无可见文字",
+    r?.rowCount === 2 &&
+      [row0, row1].every((row) => row?.acts?.join(",") === "copy,speak,usage,fork,rewind" &&
+        Array.isArray(row.svgs) && row.svgs.length === 5 && row.svgs.every((n) => n === 1) &&
+        Array.isArray(row.texts) && row.texts.length === 5 && row.texts.every((text) => text === "")),
+    err(r) || `rows=${r?.rowCount} row0=${JSON.stringify(row0)} row1=${JSON.stringify(row1)}`,
+  );
+  add(
+    "场景 N5（I2）：aria-label 为 zh 文案且 title 非空（第一轮 复制/朗读/用量/分叉/回滚）",
+    row0?.arias?.join(",") === "复制,朗读,用量,分叉,回滚" &&
+      Array.isArray(row0?.titles) && row0.titles.length === 5 && row0.titles.every((t) => t.trim().length > 0),
+    err(r) || `arias=${JSON.stringify(row0?.arias)} titles=${JSON.stringify(row0?.titles)}`,
+  );
+  add(
+    "场景 N5（I3）：末轮空正文 copy/speak/usage 隐藏、fork/rewind 可见；rewind aria=撤回本轮（图标仍在）",
+    row1?.hidden?.join(",") === "true,true,true,false,false" &&
+      row1?.arias?.[4] === "撤回本轮" && row1?.svgs?.[4] === 1 && row1?.texts?.[4] === "",
+    err(r) || `hidden=${JSON.stringify(row1?.hidden)} aria4=${row1?.arias?.[4]} svg4=${row1?.svgs?.[4]}`,
+  );
+  add(
+    "场景 N5（I4）：朗读态切 Stop 图标 + aria=停止 + aria-pressed=true + active；停止后还原",
+    r?.speakOnState?.aria === "停止" && r?.speakOnState?.pressed === "true" && r?.speakOnState?.active === true &&
+      r?.speakOnState?.icon !== r?.speakBeforeIcon &&
+      r?.speakOnState?.title === "朗读 / 停止（浏览器 TTS）" &&
+      r?.speakOffState?.aria === "朗读" && r?.speakOffState?.pressed === "false" && r?.speakOffState?.active === false &&
+      r?.speakOffState?.icon === r?.speakBeforeIcon,
+    err(r) || `on=${JSON.stringify(r?.speakOnState)} off=${JSON.stringify(r?.speakOffState)}`,
+  );
+  add(
+    "场景 N5（I5）：用户气泡 2 个 icon 按钮 data-act=copy,rewind，无文字，aria/title=复制这条提问/修改",
+    Array.isArray(r?.userTools) && r.userTools.length === 2 &&
+      r.userTools.every((row) => row.acts.join(",") === "copy,rewind" && row.svgs.every((n) => n === 1) && row.texts.every((text) => text === "") && row.arias[0] === "复制这条提问" && row.arias[1] === "修改" && row.titles[0] === "复制这条提问" && row.titles[1] === "修改"),
+    err(r) || JSON.stringify(r?.userTools ?? null),
+  );
+  add(
+    "场景 N5（I6）：历史轮 rewind aria=回滚+title 同会话回滚；末轮 title=撤回这一轮",
+    r?.firstRevAria === "回滚" && String(r?.firstRevTitle).includes("同会话回滚") &&
+      r?.secondRevAria === "撤回本轮" && String(r?.secondRevTitle).includes("撤回这一轮"),
+    err(r) || `first=${r?.firstRevAria}/「${r?.firstRevTitle}」 second=${r?.secondRevAria}/「${r?.secondRevTitle}」`,
+  );
+  return results;
+}
+
+// ------------------------------------------------- 场景 RW（rewind-any-point-r1 N6：回退到任意点位选择器 + 直达）
+// 真 DOM：mock /entries → 打开选择器（分组/当前 leaf/warning/旧分支开关）→ 点选 → 二次确认 →
+// POST /command {text:"/tree <entryId>"}（不是 /fork）+ /history 重拉；坏网络保留弹层；右键 assistant
+// 「回退到此处」直达；系统条显示「系统消息」；流式中被拦（零 /command）；旧分支开关可见可选。
+const SCENARIO_RW_SETUP = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const mb = await import(modUrl("model-blocks.js"));
+    const messages = await import(modUrl("messages.js"));
+    const { state } = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const entries = [
+      { id: "u1", parentId: null, type: "message", message: { role: "user", content: [{ type: "text", text: "第一问" }] } },
+      { id: "sys", parentId: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "【pi:subagent:done】子代理完成" }] } },
+      { id: "a2", parentId: "sys", type: "message", message: { role: "assistant", content: [{ type: "text", text: "回答一" }] } },
+      { id: "u3", parentId: "a2", type: "message", message: { role: "user", content: [{ type: "text", text: "第二问" }] } },
+      { id: "a3", parentId: "u3", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash" }] } },
+      { id: "tr1", parentId: "a3", type: "message", message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "ok" }] } },
+      { id: "a4", parentId: "tr1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "完成" }] } },
+      { id: "b1", parentId: "u3", type: "message", message: { role: "user", content: [{ type: "text", text: "旧分支问题" }] } },
+      { id: "b2", parentId: "b1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "旧分支回答" }] } },
+    ];
+    const history = [
+      { role: "user", entryId: "u1", text: "第一问", ts: 1 },
+      { role: "assistant", entryId: "a2", model: "rw-model", ts: 2, blocks: [{ type: "text", index: 0, text: "回答一" }] },
+      { role: "user", entryId: "u3", text: "第二问", ts: 3 },
+      { role: "assistant", entryId: "a4", model: "rw-model", ts: 4, blocks: [{ type: "text", index: 0, text: "完成" }] },
+    ];
+    const prev = {
+      fetch: window.fetch,
+      sessionId: state.sessionId,
+      draftKey: state.draftKey,
+      session: state.session,
+      sessions: state.sessions,
+      liveSessions: state.liveSessions,
+      streaming: state.streaming,
+      items: state.items.slice(),
+      historyRaw: state.historyRaw,
+      historyTotal: state.historyTotal,
+      replayFloorMs: state.replayFloorMs,
+    };
+    const calls = [];
+    window.__rw = { entries, history, calls, failCommand: false, prev };
+    state.sessionId = "rw-s";
+    state.draftKey = "rw-s";
+    state.session = { id: "rw-s", cwd: "/work" };
+    state.sessions = [{ id: "rw-s", cwd: "/work", live: true }];
+    state.liveSessions = [{ id: "rw-s", cwd: "/work" }];
+    state.streaming = false;
+    state.peeking = false;
+    state.historyRaw = history;
+    state.historyTotal = history.length;
+    state.replayFloorMs = 0;
+    state.items = mb.historyToItems(history);
+    messages.renderMessages({ keepScroll: false });
+    const jsonRes = (status, payload) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) });
+    window.fetch = async (input, init = {}) => {
+      const url = String(typeof input === "string" ? input : (input && input.url) || "");
+      const method = String((init && init.method) || "GET").toUpperCase();
+      let body = null;
+      if (init && init.body) { try { body = JSON.parse(String(init.body)); } catch { body = null; } }
+      calls.push({ url, method, body });
+      if (url.indexOf("/v1/sessions/rw-s/entries") >= 0) return jsonRes(200, { entries, leafId: "a4", nextSince: null });
+      if (url.indexOf("/v1/sessions/rw-s/command") >= 0) {
+        if (window.__rw.failCommand) return jsonRes(500, { error: { code: "boom", message: "mock rewind failed", hint: "回滚被拒" } });
+        return jsonRes(200, { ok: true, command: "tree", entryId: body && body.text ? String(body.text).replace("/tree ", "") : "", text: null, leafId: null, message: "已回退" });
+      }
+      if (url.indexOf("/v1/sessions/rw-s/history") >= 0) return jsonRes(200, { messages: history, total: history.length, nextBefore: null });
+      if (url.indexOf("/stats") >= 0) return jsonRes(200, { stats: null });
+      if (url.indexOf("/marks") >= 0) return jsonRes(200, { marks: [], truncated: false });
+      if (url.indexOf("/v1/sessions") >= 0) return jsonRes(200, { sessions: [], total: 0 });
+      if (url.indexOf("/v1/workspaces") >= 0) return jsonRes(200, { workspaces: [], total: 0 });
+      if (url.indexOf("/v1/subagents") >= 0) return jsonRes(200, { agents: [], caps: [] });
+      return jsonRes(200, {});
+    };
+    await wait(60);
+    return { __rw: "setup", entries: entries.length, items: state.items.length, modalHidden: document.getElementById("rewind-picker").hidden === true };
+  } catch (e) { return { __rw: "setup", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW1 = `(async () => {
+  try {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    $("menu").hidden = false;
+    $("btn-open-rewind-picker").click();
+    const rowsReady = await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const modalOpen = $("rewind-picker").hidden === false;
+    const rows = [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
+      id: r.dataset.rewindEntry, kind: r.dataset.kind, landing: r.dataset.landing, cls: r.className, text: r.textContent,
+    }));
+    const groupHeads = [...document.querySelectorAll("#rewind-picker-list .rewind-group-head")].map((el) => el.textContent);
+    const currentRows = rows.filter((r) => r.cls.includes("is-current")).map((r) => r.id);
+    const warningNote = document.querySelector("#rewind-picker-list .rewind-warning-note")?.textContent ?? "";
+    const a3Warning = document.querySelector('[data-rewind-entry="a3"] .rewind-warning');
+    const a3WarningTitle = a3Warning ? a3Warning.getAttribute("title") || "" : "";
+    const base1 = calls.length;
+    document.querySelector('[data-rewind-entry="a2"]').click();
+    const confirm1 = {
+      shown: $("rewind-picker-confirm").hidden === false,
+      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
+      title: document.querySelector(".rewind-confirm-title")?.textContent ?? "",
+      body: document.querySelector(".rewind-confirm-body")?.textContent ?? "",
+      warnBody: document.querySelector(".rewind-confirm-body")?.textContent?.includes("仍要回退到此处吗") === true,
+    };
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(base1).some((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0));
+    await waitFor(() => calls.slice(base1).some((c) => c.url.indexOf("/history") >= 0));
+    await waitFor(() => $("rewind-picker").hidden === true);
+    await wait(80);
+    const step1 = calls.slice(base1);
+    const cmd1 = step1.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    const after1 = {
+      cmdUrl: cmd1 ? cmd1.url : "",
+      cmdBody: cmd1 ? cmd1.body : null,
+      historyCalls: step1.filter((c) => c.url.indexOf("/v1/sessions/rw-s/history") >= 0).length,
+      forkCalls: step1.filter((c) => c.url.indexOf("/fork") >= 0).length,
+      promptCalls: step1.filter((c) => c.url.indexOf("/prompt") >= 0).length,
+      modalClosed: $("rewind-picker").hidden === true,
+      toast: $("toast").textContent,
+    };
+    // 坏网络样本：/command 500 ⇒ 弹层保留 + 行内/横幅错误，可关闭
+    window.__rw.failCommand = true;
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const base2 = calls.length;
+    document.querySelector('[data-rewind-entry="a2"]').click();
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(base2).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
+    await wait(180);
+    const badErr = {
+      errShown: $("rewind-picker-error").hidden === false,
+      errText: $("rewind-picker-error").hidden ? "" : $("rewind-picker-error").textContent,
+      modalStillOpen: $("rewind-picker").hidden === false,
+      confirmGone: !document.querySelector("[data-rewind-confirm]"),
+      bannerShown: $("error-banner").hidden === false,
+    };
+    window.__rw.failCommand = false;
+    $("rewind-picker-close").click();
+    await wait(80);
+    badErr.closedByButton = $("rewind-picker").hidden === true;
+    return { __rw: "rw1", rowsReady, modalOpen, rows, groupHeads, currentRows, warningNote, a3WarningTitle, confirm1, after1, badErr };
+  } catch (e) { return { __rw: "rw1", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW2 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const { state } = await import(modUrl("state.js"));
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    const item = state.items.find((it) => it && it.role === "assistant" && it.entryId === "a4") || state.items.find((it) => it && it.role === "assistant");
+    const el = item?.el ?? null;
+    let menuActs = [];
+    let hereLabel = "";
+    let hereFound = false;
+    if (el) {
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }));
+      await wait(60);
+      const menu = $("ctx-menu");
+      menuActs = menu ? [...menu.querySelectorAll("button[data-act]")].map((b) => b.dataset.act) : [];
+      const here = menu ? menu.querySelector('[data-act="rewindHere"]') : null;
+      hereFound = Boolean(here);
+      hereLabel = here ? here.textContent : "";
+      if (here) here.click();
+    }
+    await wait(80);
+    const confirmShown = $("rewind-picker-confirm").hidden === false;
+    const confirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
+    const confirmBody = document.querySelector(".rewind-confirm-body")?.textContent ?? "";
+    const inlineEditorBefore = Boolean(document.querySelector(".msg-inline-edit"));
+    const base = calls.length;
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
+    await waitFor(() => $("rewind-picker").hidden === true);
+    await wait(80);
+    const step = calls.slice(base);
+    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    return {
+      __rw: "rw2",
+      itemEntryId: item?.entryId ?? "",
+      hasEl: Boolean(el),
+      menuActs,
+      hereFound,
+      hereLabel,
+      confirmShown,
+      confirmEntry,
+      confirmBody,
+      inlineEditorBefore,
+      cmdUrl: cmd ? cmd.url : "",
+      cmdBody: cmd ? cmd.body : null,
+      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
+      promptCalls: step.filter((c) => c.url.indexOf("/prompt") >= 0).length,
+      historyCalls: step.filter((c) => c.url.indexOf("/history") >= 0).length,
+      modalClosed: $("rewind-picker").hidden === true,
+      inlineEditorAfter: Boolean(document.querySelector(".msg-inline-edit")),
+    };
+  } catch (e) { return { __rw: "rw2", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW3 = `(async () => {
+  try {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const sysRow = document.querySelector('[data-rewind-entry="sys"]');
+    const sysInfo = {
+      kind: sysRow?.dataset.kind ?? "",
+      landing: sysRow?.dataset.landing ?? "",
+      text: sysRow?.textContent ?? "",
+    };
+    const base = calls.length;
+    if (sysRow) sysRow.click();
+    const confirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
+    const confirmBody = document.querySelector(".rewind-confirm-body")?.textContent ?? "";
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
+    await waitFor(() => $("rewind-picker").hidden === true);
+    await wait(60);
+    const step = calls.slice(base);
+    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    return {
+      __rw: "rw3",
+      sysInfo,
+      confirmEntry,
+      confirmBody,
+      cmdBody: cmd ? cmd.body : null,
+      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
+      modalClosed: $("rewind-picker").hidden === true,
+    };
+  } catch (e) { return { __rw: "rw3", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW4 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const { state } = await import(modUrl("state.js"));
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    state.streaming = true;
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const base = calls.length;
+    document.querySelector('[data-rewind-entry="u1"]')?.click();
+    await wait(140);
+    const confirmBox = $("rewind-picker-confirm");
+    const out = {
+      __rw: "rw4",
+      confirmButtonShown: Boolean(confirmBox && confirmBox.querySelector("[data-rewind-confirm]")),
+      hintText: confirmBox ? confirmBox.textContent : "",
+      toast: $("toast").textContent,
+      cmdFetches: calls.slice(base).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+      modalOpen: $("rewind-picker").hidden === false,
+    };
+    $("rewind-picker-close").click();
+    await wait(60);
+    state.streaming = false;
+    out.closed = $("rewind-picker").hidden === true;
+    return out;
+  } catch (e) { return { __rw: "rw4", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW5 = `(async () => {
+  try {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const idsOf = () => [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => r.dataset.rewindEntry);
+    const beforeOff = idsOf();
+    const entriesBefore = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
+    const branches = $("rewind-picker-branches");
+    branches.checked = true;
+    branches.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(100);
+    const entriesAfter = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
+    const afterRows = [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
+      id: r.dataset.rewindEntry, off: r.classList.contains("is-offpath"), landing: r.dataset.landing, kind: r.dataset.kind,
+    }));
+    const base = calls.length;
+    document.querySelector('[data-rewind-entry="b2"]')?.click();
+    const confirmB2 = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
+    document.querySelector("[data-rewind-cancel]")?.click();
+    const confirmGoneAfterCancel = !document.querySelector("[data-rewind-confirm]");
+    document.querySelector('[data-rewind-entry="b1"]')?.click();
+    const confirmB1 = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
+    await waitFor(() => $("rewind-picker").hidden === true);
+    await wait(60);
+    const step = calls.slice(base);
+    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    return {
+      __rw: "rw5",
+      beforeOff,
+      afterRows,
+      entriesBefore,
+      entriesAfter,
+      confirmB2,
+      confirmGoneAfterCancel,
+      confirmB1,
+      cmdBody: cmd ? cmd.body : null,
+      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
+      modalClosed: $("rewind-picker").hidden === true,
+    };
+  } catch (e) { return { __rw: "rw5", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_RW_CLEANUP = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const picker = await import(modUrl("rewind-picker.js"));
+    const net = await import(modUrl("net.js"));
+    const messages = await import(modUrl("messages.js"));
+    const { state } = await import(modUrl("state.js"));
+    const prev = window.__rw.prev;
+    picker.closeRewindPicker();
+    net.hideError();
+    window.fetch = prev.fetch;
+    state.sessionId = prev.sessionId;
+    state.draftKey = prev.draftKey;
+    state.session = prev.session;
+    state.sessions = prev.sessions;
+    state.liveSessions = prev.liveSessions;
+    state.streaming = prev.streaming;
+    state.items = prev.items;
+    state.historyRaw = prev.historyRaw;
+    state.historyTotal = prev.historyTotal;
+    state.replayFloorMs = prev.replayFloorMs;
+    messages.renderMessages({ keepScroll: true });
+    return { __rw: "cleanup", restored: true };
+  } catch (e) { return { __rw: "cleanup", __error: String((e && e.stack) || e) }; }
+})()`;
+
+function rwRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const step = (marker) => (obs.steps ?? []).find((st) => st && st.__rw === marker) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const r1 = step("rw1");
+  const rows = Array.isArray(r1?.rows) ? r1.rows : [];
+  const rowById = Object.fromEntries(rows.map((r) => [r.id, r]));
+  add(
+    "RW1：打开选择器（弹层可见 + 活动路径 7 点 + 分组 3 轮 + 当前 leaf=a4 + warning 标记/文案）",
+    r1?.modalOpen === true && r1?.rowsReady === true &&
+      JSON.stringify(rows.map((r) => r.id)) === JSON.stringify(["u1", "sys", "a2", "u3", "a3", "tr1", "a4"]) &&
+      Array.isArray(r1?.groupHeads) && r1.groupHeads.length === 3 &&
+      JSON.stringify(r1?.currentRows) === JSON.stringify(["a4"]) &&
+      String(r1?.warningNote).includes("工具调用没有对应结果") &&
+      String(r1?.a3WarningTitle).includes("工具调用没有对应结果") &&
+      rowById.u1?.kind === "user" && rowById.sys?.kind === "system" && rowById.a3?.kind === "assistant" &&
+      rowById.tr1?.kind === "toolResult" && rowById.u1?.landing === "before" && rowById.a4?.landing === "at" &&
+      String(rowById.sys?.text).includes("系统消息") && String(rowById.tr1?.text).includes("工具结果：bash"),
+    err(r1) || JSON.stringify({ ready: r1?.rowsReady, ids: rows.map((r) => r.id), groups: r1?.groupHeads, cur: r1?.currentRows, warn: r1?.warningNote, a3w: r1?.a3WarningTitle }),
+  );
+  add(
+    "RW1：点 assistant 点→确认 → POST /command {text:\"/tree a2\"}（不是 /fork/不 /prompt）+ /history 重拉 + 弹层关闭",
+    r1?.confirm1?.shown === true && r1?.confirm1?.entry === "a2" &&
+      String(r1?.confirm1?.title).includes("回退到此处") && String(r1?.confirm1?.body).includes("旧分支保留") &&
+      r1?.confirm1?.warnBody === false &&
+      r1?.after1?.cmdUrl.includes("/v1/sessions/rw-s/command") === true &&
+      r1?.after1?.cmdBody?.text === "/tree a2" &&
+      r1?.after1?.historyCalls === 1 && r1?.after1?.forkCalls === 0 && r1?.after1?.promptCalls === 0 &&
+      r1?.after1?.modalClosed === true && String(r1?.after1?.toast).includes("已回退"),
+    err(r1) || JSON.stringify({ confirm: r1?.confirm1, after: r1?.after1 }),
+  );
+  add(
+    "RW1：坏网络样本（/command 500）⇒ 弹层保留 + 错误文案 + 无确认按钮 + 错误横幅，按钮可关",
+    r1?.badErr?.modalStillOpen === true && r1?.badErr?.errShown === true &&
+      String(r1?.badErr?.errText).includes("回退失败") && r1?.badErr?.confirmGone === true &&
+      r1?.badErr?.bannerShown === true && r1?.badErr?.closedByButton === true,
+    err(r1) || JSON.stringify(r1?.badErr),
+  );
+  const r2 = step("rw2");
+  add(
+    "RW2：右键 assistant → 菜单有「回退到此处」→确认→ POST /command /tree a4（不编辑/不 /prompt/不 /fork）",
+    r2?.hasEl === true && r2?.itemEntryId === "a4" &&
+      Array.isArray(r2?.menuActs) && r2.menuActs.includes("rewindHere") &&
+      r2?.hereFound === true && String(r2?.hereLabel).includes("回退到此处") &&
+      r2?.confirmShown === true && r2?.confirmEntry === "a4" && r2?.inlineEditorBefore === false &&
+      r2?.cmdUrl.includes("/v1/sessions/rw-s/command") === true && r2?.cmdBody?.text === "/tree a4" &&
+      r2?.forkCalls === 0 && r2?.promptCalls === 0 && r2?.inlineEditorAfter === false &&
+      r2?.modalClosed === true,
+    err(r2) || JSON.stringify(r2),
+  );
+  const r3 = step("rw3");
+  add(
+    "RW3：系统条（【pi:…】）在选择器显示「系统消息」+「回到这条之前」→确认发 /tree sys",
+    r3?.sysInfo?.kind === "system" && r3?.sysInfo?.landing === "before" &&
+      String(r3?.sysInfo?.text).includes("系统消息") && String(r3?.sysInfo?.text).includes("回到这条之前") &&
+      String(r3?.sysInfo?.text).includes("子代理完成") &&
+      r3?.confirmEntry === "sys" && String(r3?.confirmBody).includes("旧分支保留") &&
+      r3?.cmdBody?.text === "/tree sys" && r3?.forkCalls === 0 && r3?.modalClosed === true,
+    err(r3) || JSON.stringify(r3),
+  );
+  const r4 = step("rw4");
+  add(
+    "RW4：流式中点选被拦（确认区无按钮 + hint=繁忙提示 + 零 /command + 弹层仍开）",
+    r4?.confirmButtonShown === false && String(r4?.hintText).includes("正在生成或压缩中") &&
+      String(r4?.toast).includes("正在生成或压缩中") && r4?.cmdFetches === 0 &&
+      r4?.modalOpen === true && r4?.closed === true,
+    err(r4) || JSON.stringify(r4),
+  );
+  const r5 = step("rw5");
+  const afterRows = Array.isArray(r5?.afterRows) ? r5.afterRows : [];
+  const offRow = (id) => afterRows.find((r) => r.id === id);
+  add(
+    "RW5：「显示旧分支」切换后旧支节点可见可选（b1/b2 is-offpath；切开关不重拉 entries；选 b1 确认 /tree b1；取消可收起确认）",
+    Array.isArray(r5?.beforeOff) && !r5.beforeOff.includes("b1") && !r5.beforeOff.includes("b2") &&
+      offRow("b1")?.off === true && offRow("b2")?.off === true &&
+      offRow("b1")?.kind === "user" && offRow("b2")?.kind === "assistant" &&
+      r5?.entriesBefore === r5?.entriesAfter &&
+      r5?.confirmB2 === "b2" && r5?.confirmGoneAfterCancel === true && r5?.confirmB1 === "b1" &&
+      r5?.cmdBody?.text === "/tree b1" && r5?.forkCalls === 0 && r5?.modalClosed === true,
+    err(r5) || JSON.stringify({ before: r5?.beforeOff, after: afterRows, entries: [r5?.entriesBefore, r5?.entriesAfter], b2: r5?.confirmB2, b1: r5?.confirmB1, cmd: r5?.cmdBody }),
+  );
+  return results;
+}
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -5322,6 +6087,8 @@ const RUNTIME_STEPS = [
   ...GLOBAL_STEPS,
   // 场景 WG（workspace-groups-r1 X19）：分组切换条真 DOM（建组 → 切 tab → 组内固定 → 未分组 → 搜索跨组 → 删组回落）
   SCENARIO_WG_DRAWER,
+  // 场景 N4（user-todo-20261220-r2）：新建分组直接多选添加目录（真 DOM：浏览/多选/校验/落盘/切新组 tab）
+  SCENARIO_N4,
   // 场景 QR（queue-reorder-r1 Stage 2）：排队条改序/切 kind/来源徽标/丢失面警告/409 回滚
   SCENARIO_QR_REORDER,
   // 场景 ALL-READ（web-mark-all-read-r1 B-9）：一键已读（未读绿点 → 点击 → ready/persist/toast）
@@ -5330,6 +6097,16 @@ const RUNTIME_STEPS = [
   SCENARIO_OPS_PANEL,
   // 场景 P（web-scroll-top-jitter-r1 T1–T5）：上翻加载更早的回拉/级联/整屏重建/触发闸/保锚回归
   ...P_STEPS,
+  // 场景 N5（user-todo-20261220-r2）：每轮 5 键 icon + 用户气泡 icon（真 DOM）
+  SCENARIO_N5,
+  // 场景 RW（rewind-any-point-r1 N6）：选择器/直达/系统条/流式拦截/旧分支开关（真 DOM）
+  SCENARIO_RW_SETUP,
+  SCENARIO_RW1,
+  SCENARIO_RW2,
+  SCENARIO_RW3,
+  SCENARIO_RW4,
+  SCENARIO_RW5,
+  SCENARIO_RW_CLEANUP,
 ];
 
 /**
@@ -5888,6 +6665,12 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_FULL_REBUILD_ROOT", id: "web-render/control/p/full-rebuild" },
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_DIRECTION_ROOT", id: "web-render/control/p/no-direction" },
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_COOLDOWN_ROOT", id: "web-render/control/p/no-cooldown" },
+  { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_TEXT_LABEL_BUG_ROOT", id: "web-render/control/n5/text-label" },
+  { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_SPEAK_NO_STOP_ROOT", id: "web-render/control/n5/speak-no-stop" },
+  { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_REWIND_ARIA_BUG_ROOT", id: "web-render/control/n5/rewind-aria" },
+  { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_FORK_BUG_ROOT", id: "web-render/control/rw/fork-bug" },
+  { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_STREAM_GUARD_ROOT", id: "web-render/control/rw/no-stream-guard" },
+  { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_WARNING_ROOT", id: "web-render/control/rw/no-warning" },
 ];
 /** 常量名 → root 单元 id（selftest 分支里给每个 control 对象挂 `unit` 用，避免两处手抄漂移）。 */
 const CONTROL_ROOT_ID = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.const, s.id]));
@@ -5937,6 +6720,9 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-U3", /^U[13] 布局：/),
   scenarioUnit("web-render/scenario-U6", /^U6 /),
   scenarioUnit("web-render/scenario-WG", /^场景 WG/),
+  scenarioUnit("web-render/scenario-N4", /^场景 N4/),
+  scenarioUnit("web-render/scenario-N5", /^场景 N5/),
+  scenarioUnit("web-render/scenario-RW", /^RW[1-5]：/),
   scenarioUnit("web-render/scenario-P", /^场景 P（/),
 ];
 
@@ -6105,6 +6891,42 @@ const LOCALE_EMPTY_EN_ROOT = SELFTEST
 // 阴性控制（默认 run 不注入）：① 把「组包装」禁掉 ⇒ 场景 A 必红；
 // ② 把 v0.32.0 的那段注入 bug 塞回去 ⇒ 首屏判据必红。两次跑各自用一份临时 web root。
 // `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
+// 阴性控制（user-todo-20261220-r2 N5）：每轮操作按钮改回文字 label / 朗读不切 Stop / 撤回本轮 aria 不更新 ⇒ 场景 N5 必红。
+const N5_TEXT_LABEL_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "messages.js",
+    '        btn.dataset.act = def.act;\n        btn.innerHTML = iconSvg(def.icon);\n        btn.title = def.title;',
+    '        btn.dataset.act = def.act;\n        btn.textContent = def.label;\n        btn.title = def.title;',
+  )
+  : null;
+const N5_SPEAK_NO_STOP_ROOT = SELFTEST
+  ? doctoredWebRoot("messages.js", 'speak.innerHTML = iconSvg(speakOn ? "stop" : "volume-up");', 'speak.innerHTML = iconSvg("volume-up");')
+  : null;
+const N5_REWIND_ARIA_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "messages.js",
+    'rewind.setAttribute("aria-label", turnActionRewindLabel({ isLast: isLastTurn, hasText }));',
+    'rewind.setAttribute("aria-label", t("messages.turnRewind"));',
+  )
+  : null;
+// 阴性控制（rewind-any-point-r1 N6）：确认后改走 fork / 流式不拦 / 漏 warning ⇒ 场景 RW 必红。
+const RW_FORK_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot("actions.js", "text: `/tree ${anchor}`", "text: `/fork ${anchor}`")
+  : null;
+const RW_NO_STREAM_GUARD_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "rewind-points.js",
+    '  if (streaming) return { action: "blocked", messageKey: "rewind.confirmBusy" };\n',
+    "",
+  )
+  : null;
+const RW_NO_WARNING_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "rewind-points.js",
+    "      classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)",
+    "      false",
+  )
+  : null;
 const GROUPING_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "model-blocks.js",
@@ -6488,7 +7310,7 @@ const P_FULL_REBUILD_ROOT = SELFTEST
   ? doctoredWebRootMutate(
     "history-paging.js",
     (src) => {
-      const needle = `      if (before) prependHistoryItems({ box: $("messages"), older });\n      else renderHistoryPreservingLive({ keepScroll: true });\n`;
+      const needle = `      if (before) prependHistoryItems({ box: $("messages"), older: added });\n      else renderHistoryPreservingLive({ keepScroll: true });\n`;
       if (!src.includes(needle)) return src;
       return src.replace(needle, "      renderHistoryPreservingLive({ keepScroll: true }); // 阴性控制：整屏重建（旧 R-B）\n");
     },
@@ -7358,6 +8180,61 @@ if (!fs.existsSync(FIREFOX)) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（user-todo-20261220-r2 场景 N5）：每轮按钮回文字/朗读不切 Stop/撤回本轮 aria 不更新 ⇒ 必红 ----
+  const n5Controls = [
+    { unit: CONTROL_ROOT_ID.N5_TEXT_LABEL_BUG_ROOT, root: N5_TEXT_LABEL_BUG_ROOT, label: "每轮按钮改回文字 label", hit: "场景 N5（I1）" },
+    { unit: CONTROL_ROOT_ID.N5_SPEAK_NO_STOP_ROOT, root: N5_SPEAK_NO_STOP_ROOT, label: "朗读态不切 Stop 图标", hit: "场景 N5（I4）" },
+    { unit: CONTROL_ROOT_ID.N5_REWIND_ARIA_BUG_ROOT, root: N5_REWIND_ARIA_BUG_ROOT, label: "撤回本轮 aria 不更新", hit: "场景 N5（I6）" },
+  ];
+  for (const c of n5Controls) {
+    if (!wantControl(c.unit)) continue;
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_N5] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = n5RenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 N5 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制（rewind-any-point-r1 场景 RW）：确认改走 fork / 流式不拦 / 漏 warning ⇒ 必红 ----
+  const RW_STEPS_FOR_TEST = [SCENARIO_RW_SETUP, SCENARIO_RW1, SCENARIO_RW2, SCENARIO_RW3, SCENARIO_RW4, SCENARIO_RW5, SCENARIO_RW_CLEANUP];
+  const rwControls = [
+    { unit: CONTROL_ROOT_ID.RW_FORK_BUG_ROOT, root: RW_FORK_BUG_ROOT, label: "确认后改走 fork（/tree 变 /fork）", hit: "RW1：点 assistant 点→确认" },
+    { unit: CONTROL_ROOT_ID.RW_NO_STREAM_GUARD_ROOT, root: RW_NO_STREAM_GUARD_ROOT, label: "流式中不拦（去掉 streaming 拦截）", hit: "RW4：流式中点选被拦" },
+    { unit: CONTROL_ROOT_ID.RW_NO_WARNING_ROOT, root: RW_NO_WARNING_ROOT, label: "漏 warning（悬空检测恒 false）", hit: "RW1：打开选择器" },
+  ];
+  for (const c of rwControls) {
+    if (!wantControl(c.unit)) continue;
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(c.root, { waitMs: 6000, steps: RW_STEPS_FOR_TEST });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      continue;
+    }
+    const red = rwRenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+    check(
+      `selftest：${c.label} ⇒ 场景 RW 必红（命中「${c.hit}」）`,
+      red.some((name) => name.includes(c.hit)),
+      `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+    );
+    check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
 } else {
   // `--only` 只选 LOCALE 时不必跑主场景渲染；其他场景共用一次 RUNTIME_STEPS 渲染（按族拆渲染留阶段 3）。
   const needMainRender = !selectedScenarioIds || [...selectedScenarioIds].some((id) => id !== "web-render/scenario-LOCALE");
@@ -7403,10 +8280,13 @@ if (!fs.existsSync(FIREFOX)) {
       reportResults(r13GlobalRenderChecks(obs));
       reportResults(r13AttRenderChecks(obs));
       reportResults(wgRenderChecks(obs));
+      reportResults(n4RenderChecks(obs));
       reportResults(qrRenderChecks(obs));
       reportResults(allReadRenderChecks(obs));
       reportResults(opsPanelRenderChecks(obs));
       reportResults(prependRenderChecks(obs));
+      reportResults(n5RenderChecks(obs));
+      reportResults(rwRenderChecks(obs));
     }
   }
   // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）

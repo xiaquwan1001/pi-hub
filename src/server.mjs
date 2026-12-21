@@ -19,15 +19,17 @@ import {
   SESSIONS_DIR,
   STALE_ACTIVE_MS,
   UPLOAD_DIR,
+  WAITING_GRACE_MS,
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeEntryPath, activeHistoryMessages, buildMarks, countersFromMessages, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, sliceHistoryAround, sliceHistoryPage, sortSessionRows } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf } from "./sessions-index.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
+import { normalizeBridgeAnswer } from "./bridge-server.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
-import { AUTO_STATUS, LIVENESS, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
+import { AUTO_STATUS, LIVENESS, activeExpectWakeOf, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
 import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
 import {
   INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
@@ -111,6 +113,17 @@ const MAX_UPLOAD = 32 * 1024 * 1024;
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
+}
+
+/**
+ * sudo-bridge-r1 密码答案传输门（DESIGN §3.6）：TLS（`req.socket.encrypted`）或本机直连
+ * （`isLocalRequest(req)`：回环地址且不带任何代理头）或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`
+ * （默认 off）。不满足即 fail-closed：不把答案写回 pi，并让 pending 以 error 结算。
+ */
+export function bridgePasswordTransportAllowed(req) {
+  if (req?.socket?.encrypted === true) return true;
+  if (isLocalRequest(req)) return true;
+  return String(process.env.PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD ?? "") === "1";
 }
 
 /**
@@ -956,6 +969,26 @@ function normalizeSessionCwd(raw) {
 }
 
 /**
+ * 行级等待观测（Q10/H-4）：`waiting:boolean` + `expectWakeCount:number`（有效 `expectWake` 条目数，
+ * 走 auto-status 的过期 helper `activeExpectWakeOf`：stale waiting 一律 `waiting:false` / count 0）。
+ * 只回布尔/计数，**不暴露** `ref`/`deadline` 字段名或原文。
+ */
+function waitingInfoOf(snap, sessionObj = null, now = Date.now(), impl = autoStatus, waitingGraceMsArg = WAITING_GRACE_MS) {
+  const detail = rowAutoDetail(
+    {
+      id: snap?.id ?? sessionObj?.id ?? null,
+      pid: snap?.pid ?? sessionObj?.pid ?? null,
+      cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
+      live: true,
+    },
+    now,
+    impl,
+  );
+  const active = detail ? activeExpectWakeOf(detail, now, waitingGraceMsArg) : [];
+  return { waiting: active.length > 0, expectWakeCount: active.length };
+}
+
+/**
  * 会话库 + 存活状态合并。
  * `limit` 省略时保持旧行为（磁盘侧 200 条 + 未落盘的 live 行，不做合并截断）；
  * `before` 是 `updatedAt` ISO 游标，只保留严格早于它的条目。
@@ -971,7 +1004,7 @@ function normalizeSessionCwd(raw) {
  */
 function mergedSessions(
   registry,
-  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null } = {},
+  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, liveWaiting = null } = {},
 ) {
   const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
@@ -982,18 +1015,20 @@ function mergedSessions(
     typeof liveLiveness === "function"
       ? liveLiveness(snap, sessionObj)
       : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj), parked: isRowParked({ ...snap, live: true }) });
+  /** live 行的等待观测：优先用 server 注入的同一口径（含 autoStatusImpl/waitingGraceMs）。 */
+  const resolveWaiting = (snap, sessionObj = null) =>
+    typeof liveWaiting === "function" ? liveWaiting(snap, sessionObj) : waitingInfoOf(snap, sessionObj);
   // 全量扫描：total/truncated 需要全局计数，且 `before` 游标翻到底时不能被 MAX_SESSIONS_LIMIT 卡住
   // （验收夹具就是 1200 条会话，翻到第 1 条必须能扫过 1000）。limit 只在最后切片时生效。
   const diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
   const rows = diskRows.map((entry) => {
     const session = live.get(entry.id);
     const liveObj = session ? registry.live?.get?.(entry.id) ?? null : null;
-    const liveness = session
-      ? resolveLiveness(
-          { id: entry.id, pid: session.pid ?? null, cwd: entry.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting },
-          liveObj,
-        )
+    const rowInput = session
+      ? { id: entry.id, pid: session.pid ?? null, cwd: entry.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting }
       : null;
+    const liveness = rowInput ? resolveLiveness(rowInput, liveObj) : null;
+    const waiting = rowInput ? resolveWaiting(rowInput, liveObj) : null;
     return {
       id: entry.id,
       name: session?.name ?? entry.name,
@@ -1010,7 +1045,7 @@ function mergedSessions(
       // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
       // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
       // parked（pi-auto 联动，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
-      ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness } : {}),
+      ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting } : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）
       ...lineageFields(entry.id),
@@ -1025,11 +1060,10 @@ function mergedSessions(
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
     // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
     const liveObj = registry.live?.get?.(id) ?? null;
-    const liveness = resolveLiveness(
-      { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting },
-      liveObj,
-    );
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    const rowInput = { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting };
+    const liveness = resolveLiveness(rowInput, liveObj);
+    const waiting = resolveWaiting(rowInput, liveObj);
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -1746,18 +1780,22 @@ function writeHistoryTreeCache(session, tree) {
 }
 
 /**
- * `/tree <entryId>`：**同会话原地换叶**（回到某条 user 消息之前；不新建会话、不换 id/文件/目录、
+ * `/tree <entryId>`：**同会话原地换叶**到会话树里**任意存在的 entry**（不新建会话、不换 id/文件/目录、
  * 不写血缘、不广播 `session_added`/`forked`）。
  *
  * 为什么走扩展命令：pi RPC 没有 `navigate_tree`，但扩展命令上下文有 `ctx.navigateTree`
  * （`extensions/hub-tree.js` 注册 `/hub-rewind`），与 `/subagents-steer` 同一条 prompt 通道。
+ * 落点语义对齐 pi 1.10.0 `resolveTreeNavigationTarget`（`sessions-index.mjs#treeLandingOf`）：
+ * user 消息 / `custom_message` ⇒ `landing:"before"`（leaf 移到其 `parentId`）；其它任何 entry ⇒ `landing:"at"`（leaf 移到 entry 自身）。
  * 校验口径（错误码全部复用既有契约，零协议变更；两个「换叶未生效」分支也落在既有 409 `busy` + hint，
  * hint 写清是 disposition 未 handled 还是 leafId 对不上）：
  * - attach 会话（只读跟随，写者在桌面）⇒ 409 `attached_read_only` + hint（不谎报成功、不 fork）；
  * - 流式/压缩中 ⇒ 409 `busy` + hint；
- * - 锚点必须是**当前活动分支上的 user message**（get_entries → leaf 沿 parentId 回溯）否则 400 `invalid_command_args` + hint；
+ * - `entryId` 必须是会话树里存在的条目（不再限活动路径/user）否则 400 `invalid_command_args` + hint；
  * - 命令表里没有 `hub-rewind`（扩展未加载，如 `PI_HUB_EXTENSIONS=off`）⇒ 409 `unsupported_native_command` + hint（诚实降级，不偷偷 fork）；
- * - 执行后用 `get_entries` 复核 `leafId === 目标 user 的 parentId`（根为 null）；不一致/未 handled ⇒ 409 `busy` + hint，不谎报成功。
+ * - 当前 leaf 已是目标落点 ⇒ 幂等成功（`unchanged:true`，不发 prompt）；
+ * - 执行后用 `get_entries` 复核 `leafId === expectedLeaf`；不一致/未 handled ⇒ 409 `busy` + hint，不谎报成功。
+ * 只增字段：`landing`、`unchanged`、`warnings`（落点路径上有未配对 toolCall ⇒ `["dangling_tool_call"]`，不阻断）。
  * 已知限制（与 `navigateTree` 一致）：不生成分支摘要、不追加条目；若回滚后没有发新消息就重开进程，
  * leaf 会按 pi 的加载口径回到文件末条（旧分支数据仍在，不丢）。
  */
@@ -1776,12 +1814,10 @@ async function navigateSessionTree(session, entryId) {
   const before = await session.command("get_entries");
   const entries = Array.isArray(before?.entries) ? before.entries : [];
   const leafIdBefore = before?.leafId ?? null;
-  const active = activeEntryPath(entries, leafIdBefore);
-  const target = active.find((entry) => entry?.id === entryId) ?? null;
-  const isUserMessage = target?.type === "message" && target?.message?.role === "user";
-  if (!isUserMessage) {
-    const err = new HttpError(400, `entryId=${JSON.stringify(entryId)} 不是当前活动分支上的用户消息`, "invalid_command_args");
-    err.hint = "锚点必须是当前活动分支上的 user 消息条目（可用 /v1/sessions/:id/history 返回的 entryId）";
+  const target = entries.find((entry) => entry?.id === entryId) ?? null;
+  if (!target) {
+    const err = new HttpError(400, `entryId=${JSON.stringify(entryId)} 不存在于该会话树`, "invalid_command_args");
+    err.hint = "entryId 必须是该会话树里存在的条目（可用 /v1/sessions/:id/entries 或 /history 返回的 entryId）";
     throw err;
   }
   const commands = await session.command("get_commands").catch(() => null);
@@ -1791,6 +1827,23 @@ async function navigateSessionTree(session, entryId) {
     const err = new HttpError(409, "服务端没有加载会话树扩展（/tree 暂不可用）", "unsupported_native_command");
     err.hint = "pi 启动时需加载 hub-tree 扩展（PI_HUB_EXTENSIONS=off 时不加载扩展）；显式新建分支请用 /fork <entryId>";
     throw err;
+  }
+  const landing = treeLandingOf(target);
+  const expectedLeaf = landing === "before" ? target.parentId ?? null : target.id;
+  const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
+  const warnings = danglingToolCallWarnings(entries, expectedLeaf);
+  if (leafIdBefore === expectedLeaf) {
+    // 幂等早退：当前 leaf 已是目标落点（重复点击/超时重试/「已在 parent」），不发 prompt、不重排帧。
+    invalidateHistoryTreeCache(session);
+    return {
+      entryId,
+      text,
+      leafId: leafIdBefore,
+      landing,
+      unchanged: true,
+      ...(warnings.length ? { warnings } : {}),
+      message: "已在该点位",
+    };
   }
   const result = await session.command("prompt", { message: `/${HUB_REWIND_COMMAND} ${entryId}` });
   // 换叶只改 pi 内存 leaf、不 emit 事件：prompt 一返回就显式清 /history 树缓存（两条失败分支也一样，
@@ -1803,10 +1856,9 @@ async function navigateSessionTree(session, entryId) {
   }
   const after = await session.command("get_entries");
   const leafId = after?.leafId ?? null;
-  const expected = target.parentId ?? null;
-  if (leafId !== expected) {
-    const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标 user 消息的 parentId=${JSON.stringify(expected)} 不一致`, "busy");
-    err.hint = "换叶未生效（leafId 与目标 user 消息的 parentId 不一致）：请刷新 /history 确认当前活动分支后重试，或改用 /fork <entryId> 显式新建分支";
+  if (leafId !== expectedLeaf) {
+    const err = new HttpError(409, `树导航未生效：leafId=${JSON.stringify(leafId)} 与目标落点（landing=${landing}）的 expectedLeaf=${JSON.stringify(expectedLeaf)} 不一致`, "busy");
+    err.hint = "换叶未生效（leafId 与目标落点不一致）：请刷新 /history 确认当前活动分支后重试，或改用 /fork <entryId> 显式新建分支";
     throw err;
   }
   // 换叶后的两件收尾（dispatch-r12 U6 根治）：
@@ -1822,9 +1874,12 @@ async function navigateSessionTree(session, entryId) {
   invalidateHistoryTreeCache(session);
   return {
     entryId,
-    text: messageTextOf(target.message),
+    text,
     leafId,
-    message: "已回到该消息之前（同会话原地换叶；发送新内容后落在新分支）",
+    landing,
+    unchanged: false,
+    ...(warnings.length ? { warnings } : {}),
+    message: landing === "before" ? "已回到该消息之前（同会话原地换叶；发送新内容后落在新分支）" : "已回退到该点位之后（同会话原地换叶；发送新内容后落在新分支）",
   };
 }
 
@@ -1958,6 +2013,7 @@ export function createHubServer({
   idleMs = IDLE_MS,
   offIdleMs = OFF_IDLE_MS,
   parkedGraceMs = PARKED_GRACE_MS,
+  waitingGraceMs = WAITING_GRACE_MS,
   staleActiveMs = STALE_ACTIVE_MS,
   reaperIntervalMs = 60000,
 } = {}) {
@@ -1972,7 +2028,11 @@ export function createHubServer({
     writeSessionInactiveState(sessionInactiveStateFile, setSessionInactiveState(state, id, inactive, Date.now()));
   };
   /** 本实例统一的 parked 判据（pi-auto 联动；测试可注入假 contract，缺省走真实 autoStatus）。 */
-  const rowParked = (row, now = Date.now()) => isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl);
+  const rowParked = (row, now = Date.now()) =>
+    isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl, { parkedGraceMs, waitingGraceMs });
+  /** Q10/H-4 等待观测：与 rowParked 同一份 auto-status 明细 + 同一等待宽限；stale waiting ⇒ waiting:false。 */
+  const rowWaiting = (snap, sessionObj = null, now = Date.now()) =>
+    waitingInfoOf(snap, sessionObj, now, autoStatusImpl, waitingGraceMs);
   /**
    * live 会话的唯一投影（DESIGN §2.2）：`deriveSessionState()` 是唯一计算点。
    * 旧 `livenessFor` 的 active → handedOffTo 例外 → parked 顺序在投影内保持逐例等价。
@@ -2038,7 +2098,9 @@ export function createHubServer({
   /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。
    * `inactive`（dispatch-r13 §1.4）：会话级不活跃标记，布尔缺省 false；快照与 delta 同口径。 */
   const liveRowOfSnapshot = (snap, inactiveIds = null) => {
-    const state = sessionStateOfLive(snap, sessionObjectFor(snap.id), inactiveIds);
+    const sessionObj = sessionObjectFor(snap.id);
+    const state = sessionStateOfLive(snap, sessionObj, inactiveIds);
+    const waiting = rowWaiting(snap, sessionObj);
     return {
       id: snap.id,
       cwd: snap.cwd ?? "",
@@ -2049,6 +2111,8 @@ export function createHubServer({
       isCompacting: Boolean(snap.isCompacting),
       parked: state.parked,
       liveness: state.liveness,
+      waiting: waiting.waiting,
+      expectWakeCount: waiting.expectWakeCount,
       updatedAt: snap.lastActivity ?? null,
       inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,
       // 注意：`live_sessions` 帧行形状由契约 events.fields 冻结（复核 P2-3）。SessionView 权威字段
@@ -2065,7 +2129,9 @@ export function createHubServer({
   /** 广播一帧 session_live（status 事件与 liveness 对账扫描共用同一份构造/广播口径）。 */
   const broadcastSessionLive = (ev) => {
     const live = ev.live !== false;
-    const liveness = live ? ev.liveness ?? livenessFor(ev, sessionObjectFor(ev.id)) : LIVENESS.inactive;
+    const sessionObj = live ? sessionObjectFor(ev.id) : null;
+    const liveness = live ? ev.liveness ?? livenessFor(ev, sessionObj) : LIVENESS.inactive;
+    const waiting = live ? rowWaiting(ev, sessionObj) : { waiting: false, expectWakeCount: 0 };
     if (live) lastLiveLiveness.set(ev.id, liveness);
     else lastLiveLiveness.delete(ev.id);
     const payload = {
@@ -2079,6 +2145,8 @@ export function createHubServer({
       isCompacting: Boolean(ev.isCompacting),
       parked: live && liveness === LIVENESS.parked,
       liveness,
+      waiting: waiting.waiting,
+      expectWakeCount: waiting.expectWakeCount,
       // 只增字段（dispatch-r13 §1.4）：会话级不活跃标记（live:false 帧也带真实标记，供客户端回收槽位/徽标）。
       inactive: readSessionInactiveIds().has(ev.id),
       updatedAt: ev.updatedAt ?? new Date().toISOString(),
@@ -2103,6 +2171,7 @@ export function createHubServer({
     autoDetail: (row) => rowAutoDetail(row, Date.now(), autoStatusImpl),
     offIdleMs,
     parkedGraceMs,
+    waitingGraceMs,
     staleActiveMs,
   });
   /** 判活对账扫描：auto 状态文件（auto_switch off / bg 完成 / timer 增删）变化不一定伴随 pi RPC status 事件。 */
@@ -2151,7 +2220,7 @@ export function createHubServer({
   const broadcastSessionAdded = (id, reason) => {
     if (!id) return;
     const row =
-      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj) }).sessions.find((r) => r.id === id) ??
+      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj), liveWaiting: (snap, obj) => rowWaiting(snap, obj) }).sessions.find((r) => r.id === id) ??
       { id, inactive: false, lineage: lineageFor(id) };
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
     const payload = { type: "session_added", session: row, lineage: row.lineage, parentSessionId: piParentOf(id), reason };
@@ -2634,6 +2703,12 @@ export function createHubServer({
       if (url.pathname === '/v1/admin/status' && method === "GET") {
         const operator = requireAdminRead(req, auth);
         const body = await admin.status();
+        // Q10/H-4：liveSessions 只增 waiting/expectWakeCount（形状由 admin.mjs 固定，这里按同一 helper 补齐）。
+        const waitingById = new Map(registry.list().map((row) => [row.id, rowWaiting(row, sessionObjectFor(row.id))]));
+        body.liveSessions = (Array.isArray(body.liveSessions) ? body.liveSessions : []).map((row) => ({
+          ...row,
+          ...(waitingById.get(row.id) ?? { waiting: false, expectWakeCount: 0 }),
+        }));
         if (!operator) {
           // Q6：只读开放给 cookie 时也不吐主机命令/运维提示（updateHint 恒限 operator）。
           body.updateHint = null;
@@ -2699,9 +2774,13 @@ export function createHubServer({
           assetsNow: webAssetsVersion,
         });
         const liveByLiveness = { active: 0, parked: 0, inactive: 0 };
-        for (const row of registry.list()) {
-          const lv = livenessFor(row, sessionObjectFor(row.id));
+        const liveRows = registry.list();
+        let waitingLive = 0;
+        for (const row of liveRows) {
+          const sessionObj = sessionObjectFor(row.id);
+          const lv = livenessFor(row, sessionObj);
           if (Object.prototype.hasOwnProperty.call(liveByLiveness, lv)) liveByLiveness[lv] += 1;
+          if (rowWaiting(row, sessionObj).waiting) waitingLive += 1;
         }
         return json(res, 200, {
           ok: true,
@@ -2717,6 +2796,8 @@ export function createHubServer({
           liveSessions: registry.list().length,
           // 只增（pi-auto 联动诊断）：parked 会话数 + contract 可用性（ok / resolve-failed / api-mismatch）
           parkedLive: liveByLiveness.parked,
+          // 只增（Q10/H-4）：有效等待（waiting:true）的 live 会话数；不改 liveByLiveness 键集合。
+          waitingLive,
           // 只增（dispatch-r12 §1.2）：三态判活计数（active 干活中 / parked 待唤醒 / inactive 可回收）。
           liveByLiveness,
           autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
@@ -2882,8 +2963,10 @@ export function createHubServer({
       if (method === "GET" && url.pathname === "/v1/sessions" && url.searchParams.get("live") === "1") {
         const inactiveIds = readSessionInactiveIds();
         const live = registry.list().map((row) => {
-          const liveness = livenessFor(row, sessionObjectFor(row.id));
-          return { ...row, parked: liveness === LIVENESS.parked, liveness, inactive: inactiveIds.has(row.id) };
+          const sessionObj = sessionObjectFor(row.id);
+          const liveness = livenessFor(row, sessionObj);
+          const waiting = rowWaiting(row, sessionObj);
+          return { ...row, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds.has(row.id) };
         });
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }
@@ -2914,6 +2997,7 @@ export function createHubServer({
           cwd,
           inactiveIds: readSessionInactiveIds(),
           liveLiveness: (snap, obj) => livenessFor(snap, obj),
+          liveWaiting: (snap, obj) => rowWaiting(snap, obj),
         });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
@@ -3287,10 +3371,27 @@ export function createHubServer({
           const limit = Number(url.searchParams.get("limit") ?? 0);
           const live = registry.get(sessionId);
           if (!live) {
-            // 非 live 不 spawn：会话文件里的 entries 没有 RPC 树节点，诚实返回空集而不是 500。
-            const entry = findSession(sessionId);
+            // 非 live 不 spawn：直接读会话文件原始记录（过滤 session 头行），形状与 live 一致（D-N6-1=A）。
+            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
-            return json(res, 200, { entries: [], leafId: null, nextSince: since });
+            const file = entry.file;
+            const records = file ? readSessionRecords(file) : [];
+            const entries = records.filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
+            let leafId = file ? lastTreeLeafId(file) : null;
+            if (!leafId) {
+              for (let i = entries.length - 1; i >= 0; i -= 1) {
+                const id = entries[i]?.id;
+                if (typeof id === "string" && id) {
+                  leafId = id;
+                  break;
+                }
+              }
+            }
+            return json(res, 200, {
+              entries: Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries,
+              leafId,
+              nextSince: leafId ?? since,
+            });
           }
           // pi 在 since 不匹配任何 entry id 时回 success:false（command() 只在这个分支带 .command）
           const data = since
@@ -3625,6 +3726,10 @@ export function createHubServer({
                 stats: () => liveSessionStats(session),
               },
             });
+          // 原生 `/tree` 会换叶：与 queue/*、`/clear` 持同一把 per-session 锁（DESIGN §4.4）。
+          if (parsed.cmd.action === "tree") {
+            return json(res, 200, await withQueueLock(session, runCommand));
+          }
           // 原生 `/clear` 会动 pi 队列（clear_queue）：与 queue/* 事务持同一把 per-session 锁（DESIGN §4.4）。
           const result = parsed.cmd.action === "clear" ? await withQueueLock(session, runCommand) : await runCommand();
           return json(res, 200, result);
@@ -3703,6 +3808,34 @@ export function createHubServer({
             session.answerUi(parts[4], body);
           } catch (err) {
             throw new HttpError(err.statusCode ?? 409, err.message, err.code ?? "unknown_ui_request");
+          }
+          return json(res, 200, { ok: true });
+        }
+
+        // POST /v1/sessions/:id/bridge/:reqId  回答 sudo bridge 请求（confirm/password）
+        // body 严格三选一：{confirmed:boolean}（仅 confirm）| {password:string(1..1024)}（仅 password）| {cancelled:true}
+        // 未知/过期/已答 → 409 unknown_bridge_request（首个答案胜出）；形态/kind 不符 → 400 invalid_bridge_answer；
+        // password 答案不满足传输门 → 403 insecure_bridge_transport（fail-closed：不写回 pi，pending 以 error 结算）。
+        if (method === "POST" && leaf === "bridge" && parts[4]) {
+          const body = await readJsonBody(req);
+          const session = registry.get(sessionId);
+          if (!session) throw new HttpError(404, `session ${sessionId} is not live`, "not_live");
+          let answer;
+          try {
+            answer = normalizeBridgeAnswer(body);
+          } catch (err) {
+            throw new HttpError(err.statusCode ?? 400, err.message, err.code ?? "invalid_bridge_answer");
+          }
+          if (answer.mode === "password" && !bridgePasswordTransportAllowed(req)) {
+            if (typeof session.failBridge === "function") {
+              session.failBridge(parts[4], { error: "bridge password requires secure transport", outcome: "error" });
+            }
+            throw new HttpError(403, "bridge password requires TLS or local request", "insecure_bridge_transport");
+          }
+          try {
+            session.answerBridge(parts[4], body);
+          } catch (err) {
+            throw new HttpError(err.statusCode ?? 409, err.message, err.code ?? "unknown_bridge_request");
           }
           return json(res, 200, { ok: true });
         }

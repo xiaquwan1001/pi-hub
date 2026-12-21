@@ -814,7 +814,7 @@ PI_HUB_EXTENSIONS=off pi-hub start    # /v1/extensions → {extensions:[], mode:
 ## API
 
 协议的唯一真源是 `pi-hub-protocol` 包的 `endpoints.json`（独立仓 `pi-hub-protocol` 的 `endpoints.json`；当前
-**82 个端点、38 个 SSE 事件、125 个错误码**，计数以该文件为准）；对外说明（传输、鉴权模型、
+**84 个端点、40 个 SSE 事件、129 个错误码**，计数以该文件为准）；对外说明（传输、鉴权模型、
 错误封装与错误码、SSE 事件表、完整端点表、版本/弃用策略）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 README 不再维护端点表：改端点时同一轮改 `src/` 路由、`pi-hub-protocol` 契约与 PROTOCOL.md，
 `node scripts/check-protocol.mjs --strict` 会对照服务端路由与 web 与 android 实测消费（默认 `--root` = server 父目录）。
@@ -1038,7 +1038,7 @@ pi 的 SessionManager 没有并发保护（两个进程共写一个会话文件�
 `package.json` 的 `dependencies` 共 5 个纯 JS 包：`pi-hub-protocol` / `pi-hub-web` 是解耦后的独立发布包；另三个是插件侧**协议真源**（hub 不复制它们的常量）：
 
 - `pi-hub-protocol`（契约真源，当前 `^1.12.0`）：本仓 `scripts/check-protocol.mjs` 等从它读 `endpoints.json`；不进运行时请求路径（`src/protocol.mjs` 是常量副本，由兼容门对齐）。
-- `pi-hub-web`（网页资产，当前精确 pin `0.68.1`）：`src/static.mjs` 的 web root 解析在 `node_modules` 里找到 `dist/`；本仓只消费产物、不含 web 源码。
+- `pi-hub-web`（网页资产，当前精确 pin `0.69.0`）：`src/static.mjs` 的 web root 解析在 `node_modules` 里找到 `dist/`；本仓只消费产物、不含 web 源码。
 - `pi-session-integrity`（owner 指针协议的**真源**，精确 pin `0.10.1`）：hub 用 `pi-session-integrity/core` 读它，**不复制**任何一条协议常量（key 算法 / 目录名 / TTL / `/proc` 判活）。
 - `pi-mailbox`（信箱投递协议的**真源**，精确 pin `0.12.3`）：hub 用 `pi-mailbox/contract` 的 `mailboxRoot` / `writeMessage` 投递 attach 模式下的 `prompt`/`steer`（原子写 + 字段表 + `~` 展开都在插件侧）。
 - `pi-auto-unattended`（判活 contract 的**真源**，精确 pin `6.1.1`，`pi-auto-unattended/contract`）：只读 `keepAlive` / pending 等字段派生 `liveness` 三态，缺了 fail-open。

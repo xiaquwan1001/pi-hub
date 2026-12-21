@@ -13,7 +13,7 @@
  * 归一与回收判据都在本文件（registry 回收 / 行显示共用同一份归一 detail，不各算一套）。
  */
 import { createRequire } from "node:module";
-import { WAITING_GRACE_MS } from "./config.mjs";
+import { OFF_IDLE_MS, PARKED_GRACE_MS, WAITING_GRACE_MS } from "./config.mjs";
 
 /** 契约子路径（与 pi-mailbox/contract 同类：纯 Node 可 require 的 .mjs）。 */
 export const AUTO_CONTRACT_SPEC = "pi-auto-unattended/contract";
@@ -83,6 +83,19 @@ function normalizeReasons(res, { keepAlive, pendingTimers, pendingBg, waiting })
   return out;
 }
 
+/** `expectWake[]` 里所有可解析的 deadline（ms 集合）：H1 用来把 waiting deadline 从 timer/bg 档剔除。 */
+function expectDeadlineTimes(detail) {
+  const out = new Set();
+  const entries = detail && Array.isArray(detail.expectWake) ? detail.expectWake : [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.deadline !== "string" || !entry.deadline) continue;
+    const ms = Date.parse(entry.deadline);
+    if (Number.isFinite(ms)) out.add(ms);
+  }
+  return out;
+}
+
 /**
  * 把 contract 返回的 v1/v2/v3 形状归一成消费方要的派生字段（缺字段按 v1 旧字段派生）。
  * `parked` 以 contract 自己的 `parked===true` 为准，v3 另并入 `waiting`（`parked = keepAlive || pendingWork || waiting`）。
@@ -113,12 +126,20 @@ export function normalizeAutoDetail(res) {
   const pendingBg = Number.isFinite(res.pendingBg) ? res.pendingBg : 0;
   const pendingWork = typeof res.pendingWork === "boolean" ? res.pendingWork : pendingTimers > 0 || pendingBg > 0;
   const expectWake = normalizeExpectWake(res.expectWake);
-  const waiting = res.waiting === true || expectWake.length > 0;
-  const parked = res.parked === true || waiting;
-  const inactive = typeof res.inactive === "boolean" ? res.inactive : !keepAlive && !pendingWork && !waiting;
+  // H3：坏输入 `waiting:true + expectWake:[]` —— `waiting` 只做原字段回显，不参与判活；
+  // 展示/回收一律看 `expectWake` 条目（activeExpectWakeOf / parkedStateOf）。
+  const waiting = res.waiting === true;
+  const waitingEntries = expectWake.length > 0;
+  const parked = res.parked === true || waitingEntries;
+  const inactive = typeof res.inactive === "boolean" ? res.inactive : !keepAlive && !pendingWork && !waitingEntries;
   const idleDueAt = typeof res.idleDueAt === "string" && res.idleDueAt ? res.idleDueAt : null;
-  // baseNextWakeAt = 不含 waiting 的旧候选（timer/bg stale 判定只看它，不被 waiting deadline 混算）。
-  const baseNextWakeAt = typeof res.nextWakeAt === "string" && res.nextWakeAt ? res.nextWakeAt : idleDueAt;
+  const rawNextWakeAt = typeof res.nextWakeAt === "string" && res.nextWakeAt ? res.nextWakeAt : null;
+  // H1：contract 的 nextWakeAt 可能把 expectWake[].deadline 并进最早候选（plugin describeSession 即如此）；
+  // 命中任一 expectWake deadline 时剔除，回退 idleDueAt（timer/bg 另行由 timerDueAts/bgDeadlines 进入 wakeTimesOf），
+  // 绝不把 waiting deadline 混入 timer/bg 的 5min stale 档。
+  const expectDeadlineMs = expectDeadlineTimes({ expectWake });
+  const rawNextMs = rawNextWakeAt !== null ? Date.parse(rawNextWakeAt) : NaN;
+  const baseNextWakeAt = rawNextWakeAt !== null && !(Number.isFinite(rawNextMs) && expectDeadlineMs.has(rawNextMs)) ? rawNextWakeAt : idleDueAt;
   const nextWakeAt = earliestWakeOf(baseNextWakeAt, expectWake);
   const problem = typeof res.problem === "string" ? res.problem : "";
   // contract 不可用/身份不符（found:false 或 problem 非空）≠「用户显式 off」：回收按普通 IDLE_MS fail-open。
@@ -137,7 +158,7 @@ export function normalizeAutoDetail(res) {
     nextWakeAt,
     baseNextWakeAt,
     expectWake,
-    reasons: normalizeReasons(res, { keepAlive, pendingTimers, pendingBg, waiting }),
+    reasons: normalizeReasons(res, { keepAlive, pendingTimers, pendingBg, waiting: waitingEntries }),
     timerDueAts: times(res.timerDueAts),
     bgDeadlines: times(res.bgDeadlines),
   };
@@ -178,6 +199,57 @@ export function isStaleWaiting(detail, now = Date.now(), waitingGraceMs = WAITIN
 }
 
 /**
+ * 展示与回收共用的唯一判据（Q4/Q5/D1/D2/H1/H3）：`parked`（待唤醒展示）、`exempt`（免回收）、
+ * `thresholdOverride`（回收阈值覆盖：0=立刻可回收，offIdleMs=显式 off，null=用原阈值）、
+ * `staleWaiting`、`staleParked`。
+ *
+ * 优先级（冻结 Q5/§2-4）：
+ *   1. contract 不可用/身份不符（available=false）⇒ failOpen（调用方走旧布尔口径 / 原阈值）；
+ *   2. `keepAlive===true` 永久豁免（stale waiting / stale parked 都不覆盖）；
+ *   3. 未来到期 timer/bg（含未到期唤醒时刻，且确有等待件/等待条目）⇒ 豁免，不被 stale 档回收；
+ *   4. 有效 waiting ⇒ 豁免（parked）；
+ *   5. `keepAlive=false` 且无未来 timer/bg、全部等待/唤醒已逾期 ⇒ stale waiting / stale parked：
+ *      `parked=false`、`exempt=false`、`thresholdOverride=0`（展示与回收同口径）；
+ *   6. 仍有 pendingWork（宽限内/无时间信息）⇒ 豁免（保守）；
+ *   7. 显式 off（`keepAlive=false` 且无等待件）⇒ `parked=false`、`thresholdOverride=offIdleMs`。
+ * H3：坏输入 `waiting:true + expectWake:[]` 只看条目 ⇒ 无条目 ⇒ 走 off（fail-open 可回收，parked=false）。
+ */
+export function parkedStateOf(detail, now = Date.now(), { parkedGraceMs = PARKED_GRACE_MS, waitingGraceMs = WAITING_GRACE_MS, offIdleMs = OFF_IDLE_MS } = {}) {
+  if (!detail || typeof detail !== "object" || detail.available === false) {
+    return { parked: false, exempt: false, thresholdOverride: null, staleWaiting: false, staleParked: false, failOpen: true };
+  }
+  const keepAlive = detail.keepAlive === true;
+  const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
+  const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
+  const pendingWork = detail.pendingWork === true || pendingTimers > 0 || pendingBg > 0;
+  const entries = Array.isArray(detail.expectWake) ? detail.expectWake : [];
+  const activeWaiting = activeExpectWakeOf(detail, now, waitingGraceMs);
+  const staleWaiting = entries.length > 0 && activeWaiting.length === 0;
+  const times = wakeTimesOf(detail);
+  const futureWake = times.some((t) => t > now);
+  // D1：stale parked（timer/bg 档 grace）仅在 keepAlive=false 时生效；无时间信息保守 false（继续豁免）。
+  const staleParked =
+    !keepAlive &&
+    pendingWork &&
+    activeWaiting.length === 0 &&
+    times.length > 0 &&
+    !futureWake &&
+    times.every((t) => now - t > parkedGraceMs);
+  const base = { staleWaiting, staleParked, failOpen: false };
+  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };
+  if (futureWake && (pendingWork || entries.length > 0)) return { ...base, parked: true, exempt: true, thresholdOverride: null };
+  if (activeWaiting.length > 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };
+  if (staleWaiting || staleParked) {
+    // D1/H1：有 pendingWork 但没有任何可用的 timer/bg 时间信息（例如 contract nextWakeAt 混入 waiting
+    // deadline 后被剔除、idleDueAt 为空）⇒ 证不出 timer/bg 已逾期，保守豁免（不按 stale waiting 回收）。
+    if (pendingWork && times.length === 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };
+    return { ...base, parked: false, exempt: false, thresholdOverride: 0 };
+  }
+  if (pendingWork) return { ...base, parked: true, exempt: true, thresholdOverride: null };
+  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };
+}
+
+/**
  * 回收豁免判据（dispatch-r12 §1.2b/§1.2c；P4 #6 裁定修订；Q7 v3 增 waiting）：只要**真的还有等待件/用户要求保活**就免回收：
  * `pendingTimers > 0 || pendingBg > 0 || 有效 waiting || keepAlive`。
  * `keepAlive=true` 即豁免，不再要求 `idleDueAt != null`：pi-auto 6.0.0 起 idle 轻推默认关，`idleDueAt`
@@ -187,12 +259,8 @@ export function isStaleWaiting(detail, now = Date.now(), waitingGraceMs = WAITIN
  */
 export function parkedExemptOf(detail, now = Date.now(), waitingGraceMs = WAITING_GRACE_MS) {
   if (!detail || typeof detail !== "object") return null;
-  const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
-  const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
-  const keepAlive = detail.keepAlive === true;
-  if (pendingTimers > 0 || pendingBg > 0) return true;
-  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return true;
-  return keepAlive;
+  const state = parkedStateOf(detail, now, { waitingGraceMs });
+  return state.failOpen ? null : state.exempt;
 }
 
 /** detail 里所有已知唤醒时刻（ms）：idleDueAt / nextWakeAt / 可选 timerDueAts / bgDeadlines。
@@ -203,14 +271,18 @@ export function parkedExemptOf(detail, now = Date.now(), waitingGraceMs = WAITIN
  */
 export function wakeTimesOf(detail) {
   const out = [];
-  const push = (v) => {
+  if (!detail || typeof detail !== "object") return out;
+  const expectMs = expectDeadlineTimes(detail);
+  const push = (v, { skipExpectDeadline = false } = {}) => {
     if (v === null || v === undefined || v === "") return;
     const ms = typeof v === "number" ? v : Date.parse(String(v));
-    if (Number.isFinite(ms)) out.push(ms);
+    if (!Number.isFinite(ms)) return;
+    if (skipExpectDeadline && expectMs.has(ms)) return;
+    out.push(ms);
   };
-  if (!detail || typeof detail !== "object") return out;
   push(detail.idleDueAt);
-  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt);
+  // H1：手搭 detail 没有 baseNextWakeAt 时退回 nextWakeAt，但命中 expectWake deadline 就剔除。
+  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt, { skipExpectDeadline: true });
   if (Array.isArray(detail.timerDueAts)) for (const v of detail.timerDueAts) push(v);
   if (Array.isArray(detail.bgDeadlines)) for (const v of detail.bgDeadlines) push(v);
   return out;
@@ -223,13 +295,8 @@ export function wakeTimesOf(detail) {
  * 有效 waiting（有 future deadline / 未超 WAITING_GRACE_MS）也算「有未来唤醒」⇒ 不算 stale
  * （stale waiting 走 isStaleWaiting，两档宽限不混用）。
  */
-export function isStaleParked(detail, now = Date.now(), graceMs = 5 * 60 * 1000, waitingGraceMs = WAITING_GRACE_MS) {
-  if (parkedExemptOf(detail, now, waitingGraceMs) !== true) return false;
-  if (activeExpectWakeOf(detail, now, waitingGraceMs).length > 0) return false;
-  const times = wakeTimesOf(detail);
-  if (!times.length) return false;
-  if (times.some((t) => t > now)) return false;
-  return times.every((t) => now - t > graceMs);
+export function isStaleParked(detail, now = Date.now(), graceMs = PARKED_GRACE_MS, waitingGraceMs = WAITING_GRACE_MS) {
+  return parkedStateOf(detail, now, { parkedGraceMs: graceMs, waitingGraceMs }).staleParked === true;
 }
 
 /**
@@ -341,11 +408,22 @@ export function autoInputFromRow(row, now = Date.now()) {
   return { pid, sessionId, cwd, now };
 }
 
-/** 行是否 parked（仅 live 行；contract 不可用/pid 缺失/身份不符 ⇒ false）。 */
-export function isRowParked(row, now = Date.now(), impl = autoStatus) {
+/**
+ * 行是否 parked（仅 live 行；contract 不可用/pid 缺失/身份不符 ⇒ false）。
+ * D2：展示与回收同一口径 —— 有归一 detail 时走 `parkedStateOf`（stale waiting ⇒ parked=false）；
+ * 只有旧布尔 `parked()` 的 impl（legacy）行为不变，直接透传布尔。
+ * `opts` 透传 `waitingGraceMs`/`parkedGraceMs`（createHubServer 注入）。
+ */
+export function isRowParked(row, now = Date.now(), impl = autoStatus, opts = {}) {
   if (!row || row.live === false) return false;
   const input = autoInputFromRow(row, now);
   if (!input.pid || !input.sessionId) return false;
+  const detail = rowAutoDetail(row, now, impl);
+  if (detail) {
+    const state = parkedStateOf(detail, now, opts);
+    if (!state.failOpen) return state.parked === true;
+  }
+  // legacy：只有旧布尔 parked() 的 impl（无 detail/describeSession）保持旧行为。
   return impl.parked(input) === true;
 }
 

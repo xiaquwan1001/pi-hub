@@ -217,7 +217,16 @@ try {
   }
   {
     const { status, body } = await req("GET", `/v1/sessions/${id}/entries`);
-    check("GET /entries：200 诚实空集（非 live 分支，不 spawn）", status === 200 && body.entries.length === 0, `${status}`);
+    check(
+      "GET /entries：200 读会话文件原始记录（非 live 分支，过滤 session 头行，不 spawn）",
+      status === 200 &&
+        Array.isArray(body.entries) &&
+        body.entries.length === 1 &&
+        body.entries[0]?.id === "m-fixture-1" &&
+        body.leafId === "m-fixture-1" &&
+        body.nextSince === "m-fixture-1",
+      `${status} entries=${body.entries?.length} leafId=${body.leafId}`,
+    );
   }
   check("以上六个请求之后 spawn 次数不变（硬线：GET 不 spawn）", spawnCount() === spawnsBefore, `${spawnsBefore} → ${spawnCount()}`);
   check("以上六个请求之后 registry 里没有这个会话（live=1 不含它）", !String(JSON.stringify(await liveIds())).includes(id));
