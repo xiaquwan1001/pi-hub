@@ -450,6 +450,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   `leafId` 与 `expectedLeaf` 不一致 ⇒ `409 busy` + hint（leafId 不一致，hint 含 landing 与 expected/actual）；两条都复用既有 `busy` 稳定码，不新增错误码。
   `/tree` 与 `/clear`、queue/* 共用 per-session `withQueueLock`（同一把 FIFO 锁，避免与清队列/另一次换叶交错）。
   扩展随 `extensionPaths()` 在 `all` / `explicit` 模式自动加载；`PI_HUB_EXTENSIONS=off`/`none` 时不加载 ⇒ `409 unsupported_native_command` + hint（不偷偷 fork）。
+  同理内置的 `extensions/hub-sudo-gate.js` 也在 `all` / `explicit` 自动加载（`explicit` 白名单不能排除内置扩展，要全关只能 `PI_HUB_EXTENSIONS=off`/`none`）：`PI_HUB_SUDO_BRIDGE=gate`/未设置时隐藏并拦截 `sudo_exec`（`[human-gate]`），`active` 时原样放行。
 - **已知局限（不假装）**：`navigateTree(..., {summarize:false})` 不写分支摘要、不追加条目，所以只换叶不落盘——
   回滚后**若还没发新消息就重开进程/会话**，pi 按文件末条重建 leaf，会回到回滚前的位置（旧分支数据没丢）；
   另外本轮不新增 SSE 事件，其它客户端要靠刷新历史/进入会话后看新活动路径。需要持久分支标记可改走显式 fork。
