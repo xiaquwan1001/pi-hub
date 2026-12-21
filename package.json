@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-server",
-  "version": "0.71.0",
+  "version": "0.72.0",
   "type": "module",
   "description": "HTTP+SSE hub over pi RPC mode: one writer per session, many readers; API-first, web UI served from the pi-hub-web package dist or PI_HUB_WEB_ROOT",
   "license": "MIT",
@@ -40,7 +40,7 @@
   "dependencies": {
     "pi-auto-unattended": "7.4.0",
     "pi-hub-protocol": "^1.14.0",
-    "pi-hub-web": "0.70.0",
+    "pi-hub-web": "0.71.0",
     "pi-mailbox": "0.14.0",
     "pi-session-integrity": "0.10.1"
   },

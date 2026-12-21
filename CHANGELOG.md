@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.72.0 — 2026-12-21（handoff brief 窄口径只读放行 + 本轮跨端门/夹具同步；pin protocol 1.14.0 / web 0.71.0）
+
+> 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.71.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.72.0 | 0.71.0 | 0.59.0 |；protocolVersion 仍 1。
+
+- `src/files.mjs` 新增 `resolveBriefDownload`：仅放行 `AGENT_DIR/state/agent-handoff/briefs/` 直接子 `.md`（realpath + 文件名白名单 + 普通文件），同源 cookie/主令牌可只读下载；其它 AGENT_DIR/CONFIG_DIR、非 `.md`、子目录、符号链接逃逸仍 403，session cookie 边界不变；`test/files.mjs` 158/159 PASS 含阴控。
+- 本轮跨端实现配套：`check-behavior-intents.mjs` A12 基线与 B-30/B-31/B-36 落点、`test/web-*.mjs` 随 B-36/拖拽/回到此处/文件 chip 403/单态生成中与 7 条 `attach-plan` 夹具同步；`gate.sh --fast` FAIL=0 SKIP=0。
+- 兼容矩阵更新为 server 0.72.0 / web 0.71.0 / android 0.59.0（protocol 1.14.0 不变）；`package-lock.json` pin `pi-hub-web@0.71.0`。
+
 ## v0.71.0 — 2026-12-21（附件跨端可见 + sudo-bridge Lane4 + acceptance 阶段 2 + P2 收尾；pin protocol 1.14.0 / web 0.70.0）
 
 > 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.70.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.71.0 | 0.70.0 | 0.58.0 |；protocolVersion 仍 1。
