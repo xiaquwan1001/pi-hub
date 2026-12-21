@@ -5,6 +5,15 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.73.0 — 2026-12-21（排队消息投递即清影子 + 消费 web 0.72.0/安卓 0.60.0 + README 精简）
+
+> 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.72.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.73.0 | 0.72.0 | 0.60.0 |；protocolVersion 仍 1。
+
+- **排队消息清理（R5）**：`queue-shadow.mjs` 新增 `handleUserMessageDelivered`（`user_message` 到达按 steering→followUp FIFO 移除影子项并 `publishQueueFrame` 权威帧，hold 跳过）；`pi-session.mjs` 在 emit `user_message` 前调用 `queueUserMessageHook`；`test/queue-move.mjs` 新增 L1–L5 正控与阴控。
+- **跨端同步**：消费 `pi-hub-web` 0.72.0（分享标题清洗/工具摘要）与安卓 0.60.0；`check-behavior-intents.mjs` A12 基线 android 277→279（新增服务端更新内容 NavRow 与服务端更新成功弹窗按钮）、`INTENT-B.md` 落点行号同步；web-model/web-ui 分享断言补齐。
+- **README 精简**：server README 1074→349 行（保留 5 分钟快速开始/10 命令/鉴权/安装更新/运维摘要与 docs 链接，去掉历史流水账），web/protocol README 同步去过期计数与旧 pin。
+- **测试/门**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`test/queue-move.mjs` QUEUE-MOVE: OK（L1–L5）；cross spec 557 断言 rc=0。
+
 ## v0.72.0 — 2026-12-21（handoff brief 窄口径只读放行 + 本轮跨端门/夹具同步；pin protocol 1.14.0 / web 0.71.0）
 
 > 依赖 pin：pi-hub-protocol ^1.14.0、pi-hub-web 精确 0.71.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.72.0 | 0.71.0 | 0.59.0 |；protocolVersion 仍 1。
