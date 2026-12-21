@@ -28,6 +28,8 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-plugin-core-"));
 /** `~` 展开的落点必须真的是 `$HOME` 下面：用一个独一无二的名字，收尾删掉。 */
 const HOME_SUBDIR = `pi-hub-plugin-core-${process.pid}`;
 const HOME_MAILBOX = path.join(os.homedir(), HOME_SUBDIR);
+/** contract 在 Windows 上把 `~/x` 展开成 `<HOME>/x`（分隔符混用）；按规范化路径比较，不绑死分隔符。 */
+const samePath = (a, b) => path.normalize(String(a)) === path.normalize(String(b));
 
 process.env.PI_HUB_CONFIG_DIR = path.join(TMP, "config");
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(TMP, "sessions");
@@ -98,22 +100,22 @@ try {
   );
   check(
     "mailbox contract：PI_MAILBOX_DIR=~/x ⇒ $HOME/x（不是 <cwd>/~/x）",
-    contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x"),
+    samePath(contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }), path.join(os.homedir(), "x")),
     contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }),
   );
   // 注：pi-mailbox 0.12.2 起已把 PI_AUTO_MAILBOX_DIR 标为弃用（计划 1.0.0 移除，解析时打 warn），
   // 但兼容口径未变（仍与 PI_MAILBOX_DIR 同义）；这条留作移除前的回归探针。
   check(
     "mailbox contract：PI_AUTO_MAILBOX_DIR 同一口径 + 缺省 ~/.pi/agent/mailbox",
-    contract.mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/x" }) === path.join(os.homedir(), "x") &&
-      contract.mailboxRoot({}) === path.join(os.homedir(), ".pi", "agent", "mailbox"),
+    samePath(contract.mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/x" }), path.join(os.homedir(), "x")) &&
+      samePath(contract.mailboxRoot({}), path.join(os.homedir(), ".pi", "agent", "mailbox")),
     contract.mailboxRoot({}),
   );
 
   // ---------- 4) hub 的投递真的落在契约解析出来的根下 ----------
   const { mailboxRoot, sendMailboxMessage } = await import("../src/session-owner.mjs");
   check("hub 侧 mailboxRoot 就是 contract 的那一个（不是副本）", mailboxRoot === contract.mailboxRoot);
-  check("hub 侧按环境解析 ⇒ $HOME/<子目录>（PI_MAILBOX_DIR 生效）", mailboxRoot() === HOME_MAILBOX, mailboxRoot());
+  check("hub 侧按环境解析 ⇒ $HOME/<子目录>（PI_MAILBOX_DIR 生效）", samePath(mailboxRoot(), HOME_MAILBOX), mailboxRoot());
   const pid = 424242;
   const written = sendMailboxMessage({ pid, text: "契约探针", deliverAs: "steer", root: mailboxRoot() });
   check("sendMailboxMessage：落盘在 <root>/inbox/<pid>/ 下", written.startsWith(path.join(HOME_MAILBOX, "inbox", String(pid))), written);

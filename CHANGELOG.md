@@ -5,6 +5,14 @@
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
 > `/v1/health` 与 `/v1/update` 的 `server.current` 全部读它。发版顺序：**先改 version，再打同名 tag**。
 
+## v0.70.2 — 2026-12-21（Windows 单测路径分隔符修复；承载 0.70.0/0.70.1 全部内容）
+
+> 依赖 pin 不变：pi-hub-protocol ^1.13.0、pi-hub-web 精确 0.69.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.70.2 | 0.69.0 | 0.57.5 |；protocolVersion 仍 1。
+
+- **修复 Windows 单测失败**：`test/plugin-core-api.mjs` 在 pi-mailbox 0.14.0 下 `~` 展开在 Windows 返回 `C:\Users\.../x`（分隔符混用），改用 `path.normalize` 等价路径比较（不绑死分隔符，Linux/Windows 同口径）；行为代码未变。
+- **0.70.0/0.70.1 内容原样保留**：v0.70.0 / v0.70.1 tag 保留不动（不作为发布版）：sudo-bridge Lane2 + keepalive h1-h6 + N6 任意点位回退 + N4/N5/双端对齐门禁 + 夹具去冒号路径。
+- **测试/门**：`node test/plugin-core-api.mjs` OK；`pi-hub-server/scripts/gate.sh --fast` FAIL=0 SKIP=0。
+
 ## v0.70.1 — 2026-12-21（Windows 检出修复：keepalive 夹具文件名去冒号；承载 0.70.0 全部内容）
 
 > 依赖 pin 不变：pi-hub-protocol ^1.13.0、pi-hub-web 精确 0.69.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.70.1 | 0.69.0 | 0.57.5 |；protocolVersion 仍 1。
