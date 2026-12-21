@@ -720,6 +720,13 @@ const mode = flag("--selftest") ? "selftest" : flag("--shared") ? "shared" : fla
 
 // 仅作为命令行入口执行；被 `test/web-i18n.mjs` 等 import 时只导出纯函数/白名单（不跑门、不 process.exit）。
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
+  // P2-5：未知 flag 不再静默落回 web 门（如 --android 由 android 仓脚本负责，这里必须红）。
+  const KNOWN_FLAGS = new Set(["--web", "--all", "--shared", "--selftest", "--strict-zero"]);
+  const unknown = argv.filter((a) => !KNOWN_FLAGS.has(a));
+  if (unknown.length) {
+    console.error(`FAIL check-i18n: unknown flag(s) ${unknown.join(" ")}（android i18n 请用 pi-hub-android/scripts/check-i18n.mjs）`);
+    process.exit(2);
+  }
   if (mode === "selftest") {
     process.exit(await runSelftest());
   } else if (mode === "shared") {

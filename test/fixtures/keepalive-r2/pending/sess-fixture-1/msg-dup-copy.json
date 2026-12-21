@@ -1,0 +1,8 @@
+{
+  "text": "taskboard task-1 blocked (attempt 1): waiting on input",
+  "from": "taskboard",
+  "ts": "2026-12-20T11:57:00.000Z",
+  "id": "msg-dup",
+  "deliverAs": "followUp",
+  "toSessionId": "sess-fixture-1"
+}

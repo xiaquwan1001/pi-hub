@@ -27,6 +27,7 @@
  */
 import fs from "node:fs";
 import vm from "node:vm";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -428,6 +429,10 @@ if (!SELFTEST) {
     const unlisted = i18nGate.classifySharedDiffs([diff, { ...diff, key: "drawer.query" }], wl);
     const badEntry = i18nGate.classifySharedDiffs([diff], [{ key: "time.justNow", lang: "en", decision: "align", reason: "" }]);
     return good.failures.length === 0 && unlisted.failures.some((f) => /未登记/.test(f)) && badEntry.failures.some((f) => /缺 reason|date/.test(f));
+  })());
+  check("阴控 check-i18n 未知 flag（--android）必须 rc=2 不静默跑 web 门", (() => {
+    const r = spawnSync(process.execPath, [path.join(HUB, "scripts", "check-i18n.mjs"), "--android", "--strict-zero"], { encoding: "utf8" });
+    return r.status === 2 && /unknown flag/.test(r.stderr ?? "");
   })());
   check("阴控 locale-format 非法入参：坏实现（裸 toFixed 回 NaN）⇒ 判红", (() => {
     const good = localeFormat.formatDecimal("abc", 2, "zh-CN");

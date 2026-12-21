@@ -1,10 +1,10 @@
 {
   "contractVersion": 3,
-  "sessionId": "sess-null-within-grace",
+  "sessionId": "sess-null-deadline-valid",
   "entries": [
     {
-      "source": "taskboard",
-      "ref": "lease-9",
+      "source": "mailbox",
+      "ref": "msg-null-valid",
       "since": "2026-12-20T11:50:00.000Z",
       "deadline": null
     }

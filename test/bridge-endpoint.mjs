@@ -233,11 +233,24 @@ try {
 
   // 旧客户端（未升级 web）对未知 SSE 事件走 default: break，不渲染任何输入框。
   const webAppPath = path.resolve(here, "../../pi-hub-web/app.js");
+  const webDir = path.resolve(here, "../../pi-hub-web");
   if (fs.existsSync(webAppPath)) {
-    const webApp = fs.readFileSync(webAppPath, "utf8");
+    // P2（sudo-bridge REVIEW-lane2）：不再把「Lane3 尚未落地」写成永久断言；Lane3 落地时须收紧为
+    // 「桥 UI 仅 password/掩码、不得经 ui_request 或 createElement("input") 落明文框」并同步 web 门。
+    // 扫描面扩到 pi-hub-web/*.js（Lane3 可把桥 UI 放新模块，不能只看 app.js）。
+    const webSources = fs.readdirSync(webDir)
+      .filter((f) => f.endsWith(".js") && !f.startsWith(".") && f !== "protocol.generated.js")
+      .map((f) => ({ file: f, text: fs.readFileSync(path.join(webDir, f), "utf8") }));
+    const webApp = webSources.find((s) => s.file === "app.js")?.text ?? fs.readFileSync(webAppPath, "utf8");
+    const branch = webSources.find((s) => /bridge_request|bridge_resolved/.test(s.text)) ?? null;
+    const ignoresUnknown = /default:\s*\n\s*break;/.test(webApp);
+    const unmaskedBridgeInput = branch
+      ? /(?:bridge_request|bridge_resolved)[\s\S]{0,3000}(?:document\.createElement\(\s*["']input["']\s*\)|type\s*=\s*["']?text["']?)/.test(branch.text)
+      : false;
     check(
-      "旧 web 客户端无 bridge_request 处理分支且 default 忽略未知事件（不会渲染未掩码框）",
-      !/bridge_request|bridge_resolved/.test(webApp) && /default:\s*\n\s*break;/.test(webApp),
+      "旧 web 客户端无 bridge_request 处理分支且 default 忽略未知事件（或已升级：分支不渲染明文 input）",
+      ignoresUnknown && (!branch || !unmaskedBridgeInput),
+      branch ? `bridge branch present (${branch.file})` : "legacy client shape",
     );
   } else {
     check("旧 web 客户端静态检查（web 仓缺席按说明跳过）", true, "pi-hub-web 不在场");

@@ -55,6 +55,8 @@ async function hostExtensionsFromFixture() {
   fs.writeFileSync(path.join(outside, "index.js"), "export default {};\n");
   fs.symlinkSync(outside, path.join(exts, "linked"));
   fs.writeFileSync(path.join(exts, "notes.txt"), "not an extension\n");
+  // B1b 夹具：settings.json 声明一个相对路径出界包（不依赖本机真实 settings 是否含此类条目）
+  fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["../outside"] }));
   const root = path.resolve(import.meta.dirname, "..");
   const script = `
     import { createHubServer } from ${JSON.stringify(path.join(root, "src", "server.mjs"))};
@@ -64,7 +66,7 @@ async function hostExtensionsFromFixture() {
       headers: { authorization: "Bearer " + hub.token },
     });
     const body = await res.json();
-    process.stdout.write(JSON.stringify(body.host?.extensions ?? []));
+    process.stdout.write(JSON.stringify({ extensions: body.host?.extensions ?? [], settingsPackages: body.host?.settingsPackages ?? [] }));
     await hub.close();
   `;
   const out = await new Promise((resolve) => {
@@ -89,9 +91,10 @@ async function hostExtensionsFromFixture() {
     child.on("close", () => {
       const text = Buffer.concat(chunks).toString("utf8");
       try {
-        resolve({ list: JSON.parse(text), outsideTarget: outside });
+        const parsed = JSON.parse(text);
+        resolve({ list: parsed.extensions ?? [], settings: parsed.settingsPackages ?? [], outsideTarget: outside });
       } catch {
-        resolve({ list: [], outsideTarget: outside, error: Buffer.concat(errs).toString("utf8").slice(0, 300) });
+        resolve({ list: [], settings: [], outsideTarget: outside, error: Buffer.concat(errs).toString("utf8").slice(0, 300) });
       }
     });
   }).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -409,17 +412,20 @@ try {
     settingsPackages.length === declaredPackages.length,
     `count=${settingsPackages.length} declared=${declaredPackages.length}`,
   );
-  const outsideSettings = settingsPackages.filter((p) => p.outsideAgentDir === true);
+  // B1b 的「出界相对路径」形状改由隔离夹具确定性验证（真实 settings 可能是 0 条，不再依赖本机环境）。
+  const fixtureSettings = Array.isArray(fixtureExt.settings) ? fixtureExt.settings : [];
+  const outsideSettings = fixtureSettings.filter((p) => p.outsideAgentDir === true);
   check(
-    "plugins settingsPackages outside relative",
-    outsideSettings.length > 0 &&
+    "plugins settingsPackages outside relative (fixture)",
+    outsideSettings.length === 1 &&
       outsideSettings.every(
         (p) =>
           typeof p.source === "string" &&
+          p.source === "../outside" &&
           typeof p.path === "string" &&
           p.path.startsWith("/") &&
           typeof p.realPath === "string" &&
-          p.realPath.startsWith("/") &&
+          p.realPath === fixtureExt.outsideTarget &&
           p.exists === true,
       ),
     `outside=${outsideSettings.length}`,

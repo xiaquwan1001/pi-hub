@@ -1,14 +1,14 @@
 {
   "contractVersion": 3,
   "pid": 424242,
-  "procStart": "boot-20261220",
-  "sessionId": "sess-wait-pid",
+  "procStart": "fixture-proc-start",
+  "sessionId": "sess-fixture-1",
   "entries": [
     {
       "source": "taskboard",
-      "ref": "task-77",
+      "ref": "task-1",
       "since": "2026-12-20T11:58:00.000Z",
-      "deadline": "2026-12-20T12:10:00.000Z"
+      "deadline": "2026-12-20T12:30:00.000Z"
     }
   ]
 }

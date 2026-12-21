@@ -1,0 +1,14 @@
+{
+  "contractVersion": 3,
+  "pid": 999999,
+  "procStart": "fixture-proc-start",
+  "sessionId": "sess-fixture-1",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-bad-pid",
+      "since": "2026-12-20T11:55:00.000Z",
+      "deadline": "2026-12-20T12:30:00.000Z"
+    }
+  ]
+}

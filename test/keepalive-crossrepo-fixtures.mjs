@@ -14,9 +14,12 @@
  *
  * 本脚本做四件事：
  *   ① 夹具完整性：`manifest.json#samples` 的 sha256 与盘上文件逐一一致（`--print-hashes` 打印哈希表）；
- *      若 plugin P-7 夹具目录存在则比对同份文件哈希（不存在只打印 SKIP，不阻断本轮）；
- *   ② 跨样本一致：pending 件 id / toSessionId / ts 与 by-session waiting 条目同源，waiting deadline=ts+7d
- *      （Q6 mailbox 口径），outbox 封存行 `message_id` 与 waiting `ref` 一致，`mailbox-send` queued stdout 同 id；
+ *      并自动探测 plugin P-7 夹具目录（`~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2`，或 env
+ *      `PI_HUB_KEEPALIVE_PLUGIN_FIXTURES`），对 plugin `manifest.mirrorForH5` 全量 19 文件逐字节比对
+ *      sha256（两仓真正同份；目录确实不存在时只打印 SKIP）；
+ *   ② 跨样本一致（镜像 plugin 样本）：pending 件 id / toSessionId / ts 与 by-session waiting 条目同源，
+ *      waiting deadline=ts+7d（Q6 mailbox 口径），outbox 行/封存行字段与 waiting/session 对齐，
+ *      mailbox-send queued stdout 同 id，重复 pending 件按 (sessionId,id) 去重；
  *   ③ hub 读侧容错：缺 source 丢弃、旧源 `subagent` 接受；
  *   ④ 表驱动（`manifest.cases[]`）：每行期望 `{parked,liveness,reap,waiting,expectWakeCount}`，
  *      用 H-1 的 `parkedStateOf`/`activeExpectWakeOf`/`isRowParked` + `deriveSessionState` + `Registry.reap`
@@ -42,9 +45,13 @@ const SELFTEST = process.argv.includes("--selftest");
 const PRINT_HASHES = process.argv.includes("--print-hashes");
 const SRC_DIR = process.env.PI_HUB_KEEPALIVE_SRC ? path.resolve(process.env.PI_HUB_KEEPALIVE_SRC) : path.join(REPO, "src");
 const FIXTURES = path.join(REPO, "test", "fixtures", "keepalive-r2");
+const PLUGIN_FIXTURE_CANDIDATES = [
+  process.env.PI_HUB_KEEPALIVE_PLUGIN_FIXTURES,
+  path.join(process.env.HOME ?? "", "pi-plugins", "pi-auto-core", "test", "fixtures", "keepalive-r2"),
+  path.join(process.env.HOME ?? "", "pi-plugins", ".pi", "plans", "next-round-20261220", "evidence", "fixtures", "keepalive-r2"),
+].filter(Boolean);
 const PLUGIN_FIXTURES =
-  process.env.PI_HUB_KEEPALIVE_PLUGIN_FIXTURES ??
-  path.join(process.env.HOME ?? "", "pi-plugins", ".pi", "plans", "next-round-20261220", "evidence", "fixtures", "keepalive-r2");
+  PLUGIN_FIXTURE_CANDIDATES.find((dir) => fs.existsSync(path.join(dir, "manifest.json"))) ?? null;
 delete process.env.PI_SUBAGENT_CHILD;
 
 function replaceOnce(src, find, replace, label) {
@@ -63,7 +70,7 @@ if (SELFTEST) {
     },
     {
       name: "waiting-not-exempt",
-      expect: "FAIL by-session-valid-mailbox",
+      expect: "FAIL by-session-fixture-valid-mailbox-taskboard",
       file: "auto-status.mjs",
       apply: (t) =>
         replaceOnce(
@@ -201,82 +208,158 @@ const relOf = (full) => path.relative(FIXTURES, full).split(path.sep).join("/");
   }
   check("fixtures hash：sha256 与 manifest.samples 全部一致", mismatched.length === 0, mismatched.join("; ") || `${listed.length} files`);
 
-  // 与 plugin P-7 同份 JSON 校验（P-7 未落地时只 SKIP，不阻断）
-  if (fs.existsSync(PLUGIN_FIXTURES)) {
+  // 与 plugin P-7 同份 JSON 校验：自动探测 plugin 夹具目录，逐字节对拍 mirrorForH5 全量文件
+  const hubMirror = Array.isArray(manifest.mirrorForH5) ? manifest.mirrorForH5 : [];
+  if (PLUGIN_FIXTURES) {
+    const pluginManifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_FIXTURES, "manifest.json"), "utf8"));
+    const pluginMirror = Array.isArray(pluginManifest.mirrorForH5) ? pluginManifest.mirrorForH5 : [];
+    check(
+      "fixtures 镜像集：hub manifest.mirrorForH5 与 plugin manifest.mirrorForH5 同一清单",
+      JSON.stringify([...hubMirror].sort()) === JSON.stringify([...pluginMirror].sort()),
+      `hub=${hubMirror.length} plugin=${pluginMirror.length} dir=${PLUGIN_FIXTURES}`,
+    );
     const compared = [];
     const diffs = [];
-    for (const rel of listed) {
+    for (const rel of pluginMirror) {
+      const hubFile = path.join(FIXTURES, rel);
       const pluginFile = path.join(PLUGIN_FIXTURES, rel);
-      if (!fs.existsSync(pluginFile)) continue;
+      if (!fs.existsSync(hubFile)) {
+        diffs.push(`${rel}: 缺 hub 文件`);
+        continue;
+      }
+      if (!fs.existsSync(pluginFile)) {
+        diffs.push(`${rel}: 缺 plugin 文件`);
+        continue;
+      }
+      const hubDigest = sha256(fs.readFileSync(hubFile));
+      const pluginDigest = sha256(fs.readFileSync(pluginFile));
       compared.push(rel);
-      const digest = sha256(fs.readFileSync(pluginFile));
-      if (digest !== manifest.samples[rel]) diffs.push(`${rel}: hub=${manifest.samples[rel]} plugin=${digest}`);
+      if (hubDigest !== pluginDigest) diffs.push(`${rel}: hub=${hubDigest} plugin=${pluginDigest}`);
+      if (pluginManifest.sha256 && pluginManifest.sha256[rel] && pluginManifest.sha256[rel] !== pluginDigest) {
+        diffs.push(`${rel}: plugin manifest sha256 不符`);
+      }
+      if (manifest.samples[rel] !== pluginDigest) diffs.push(`${rel}: hub manifest.samples 与 plugin sha256 不符`);
     }
     check(
-      "fixtures 同份 hash：与 plugin P-7 夹具一致（同路径文件逐一比对）",
-      diffs.length === 0,
-      diffs.join("; ") || `${compared.length} shared files compared`,
+      `fixtures 同份 hash：与 plugin P-7 夹具逐字节一致（mirrorForH5 ${pluginMirror.length} 文件）`,
+      diffs.length === 0 && compared.length === pluginMirror.length,
+      diffs.join("; ") || `${compared.length}/${pluginMirror.length} mirror files identical`,
     );
   } else {
-    console.log(`SKIP fixtures 同份 hash：plugin P-7 夹具目录不存在（${PLUGIN_FIXTURES}）——P-1/P-2/P-7 落地后对齐 manifest.samples`);
+    console.log(`SKIP fixtures 同份 hash：未找到 plugin P-7 夹具目录（candidates=${PLUGIN_FIXTURE_CANDIDATES.join(", ")}）`);
   }
 }
 
-// ---------- ② 跨样本一致（pending ↔ waiting ↔ outbox ↔ stdout） ----------
+// ---------- ② 跨样本一致（pending ↔ waiting ↔ outbox ↔ stdout；镜像 plugin 样本） ----------
 {
-  const waitingValid = JSON.parse(fs.readFileSync(path.join(FIXTURES, "waiting/by-session/sess-wait-valid.json"), "utf8"));
-  const pendingRel = "pending/sess-wait-valid/taskboard-t-77-1-notify.deferred-v3.json";
-  const pending = JSON.parse(fs.readFileSync(path.join(FIXTURES, pendingRel), "utf8"));
-  const outbox = JSON.parse(fs.readFileSync(path.join(FIXTURES, "outbox/outbox-rows.json"), "utf8"));
-  const stdout = fs.readFileSync(path.join(FIXTURES, "pending/queued-mailbox-send-stdout.txt"), "utf8").trim();
-  const waitingEntry = waitingValid.entries[0];
+  const waitingValid = JSON.parse(fs.readFileSync(path.join(FIXTURES, "waiting/by-session/sess-fixture-1.json"), "utf8"));
+  const pending = JSON.parse(fs.readFileSync(path.join(FIXTURES, "pending/sess-fixture-1/msg-1.json"), "utf8"));
+  const row = JSON.parse(fs.readFileSync(path.join(FIXTURES, "outbox/row.json"), "utf8"));
+  const sealed = JSON.parse(fs.readFileSync(path.join(FIXTURES, "outbox/row-sealed.json"), "utf8"));
+  const queuedStdout = fs.readFileSync(path.join(FIXTURES, "mailbox-send/queued.stdout.txt"), "utf8").trim();
+  const onlineStdout = fs.readFileSync(path.join(FIXTURES, "mailbox-send/online.stdout.txt"), "utf8").trim();
+  const mailboxEntry = waitingValid.entries.find((e) => e.source === "mailbox");
+  const taskboardEntry = waitingValid.entries.find((e) => e.source === "taskboard");
 
   check(
-    "交叉一致：waiting(ref/since/deadline) ↔ pending(id/toSessionId/ts) 同源（mailbox deadline=queuedAt+7d，Q6 口径）",
-    waitingEntry.source === "mailbox" &&
-      waitingEntry.ref === pending.id &&
+    "交叉一致：waiting mailbox(ref/since/deadline) ↔ pending(id/toSessionId/ts) 同源（mailbox deadline=queuedAt+7d，Q6 口径）",
+    Boolean(mailboxEntry) &&
+      mailboxEntry.ref === pending.id &&
       pending.toSessionId === waitingValid.sessionId &&
-      waitingEntry.since === pending.ts &&
-      ParseIso(waitingEntry.deadline) === ParseIso(pending.ts) + 7 * 24 * 60 * 60 * 1000,
-    JSON.stringify({ waiting: waitingEntry, pending: { id: pending.id, ts: pending.ts, toSessionId: pending.toSessionId } }),
+      mailboxEntry.since === pending.ts &&
+      ParseIso(mailboxEntry.deadline) === ParseIso(pending.ts) + 7 * 24 * 60 * 60 * 1000,
+    JSON.stringify({ waiting: mailboxEntry, pending: { id: pending.id, ts: pending.ts, toSessionId: pending.toSessionId } }),
+  );
+  check(
+    "交叉一致：pending 正样本字段与 taskboard/session 对齐",
+    pending.id === "msg-1" &&
+      pending.toSessionId === "sess-fixture-1" &&
+      pending.from === "taskboard" &&
+      pending.deliverAs === "followUp" &&
+      typeof pending.text === "string" &&
+      pending.text === row.payload,
+    JSON.stringify(pending),
   );
 
-  const sealed = outbox.find((row) => row.message_id === waitingEntry.ref);
-  const requiredCols = ["message_id", "task_id", "board", "attempt", "event", "target_kind", "target_value", "payload", "attempts", "next_retry_at", "deadline", "created_at", "last_error"];
+  const requiredCols = [
+    "id",
+    "message_id",
+    "task_id",
+    "board",
+    "attempt",
+    "event",
+    "target_kind",
+    "target_value",
+    "payload",
+    "attempts",
+    "next_retry_at",
+    "deadline",
+    "created_at",
+    "last_error",
+  ];
   check(
-    "交叉一致：outbox `notify.deferred` 封存行 message_id=waiting.ref，target_kind=session，列齐全（Q2）",
-    Boolean(sealed) &&
-      sealed.event === "notify.deferred" &&
-      sealed.target_kind === "session" &&
-      sealed.target_value === waitingValid.sessionId &&
-      requiredCols.every((c) => Object.prototype.hasOwnProperty.call(sealed, c)),
-    JSON.stringify(sealed ?? null),
+    "交叉一致：outbox row.json（notify_outbox 行）列齐全、message_id/target_value/task_id 与 waiting 对齐、退避 15s/deadline 30min",
+    requiredCols.every((c) => Object.prototype.hasOwnProperty.call(row, c)) &&
+      row.event === "done" &&
+      row.target_kind === "session" &&
+      row.target_value === waitingValid.sessionId &&
+      row.task_id === taskboardEntry?.ref &&
+      row.message_id === "taskboard:task-1:1:done:v2" &&
+      ParseIso(row.next_retry_at) - ParseIso(row.created_at) === 15_000 &&
+      ParseIso(row.deadline) - ParseIso(row.created_at) === 30 * 60_000,
+    JSON.stringify(row),
   );
   check(
-    "交叉一致：outbox 封存行 state=sealed/sealed_at 有值且 created_at=pending.ts",
-    Boolean(sealed) && sealed.state === "sealed" && typeof sealed.sealed_at === "string" && sealed.created_at === pending.ts,
-    JSON.stringify(sealed ? { state: sealed.state, sealed_at: sealed.sealed_at, created_at: sealed.created_at } : null),
+    "交叉一致：outbox row-sealed.json（notify.deferred 封存）next_retry_at 哨兵=9999-12-31T23:59:59.999Z、last_error=sealed:deferred",
+    requiredCols.every((c) => Object.prototype.hasOwnProperty.call(sealed, c)) &&
+      sealed.next_retry_at === "9999-12-31T23:59:59.999Z" &&
+      sealed.last_error === "sealed:deferred" &&
+      sealed.attempts === 2 &&
+      ParseIso(sealed.next_retry_at) > ParseIso(sealed.deadline),
+    JSON.stringify(sealed),
   );
+
+  const queuedLine = /^queued id=(\S+) session=(\S+) file=(\S+)$/.exec(queuedStdout);
   check(
-    "交叉一致：mailbox-send queued stdout 行 id/session 与 pending 一致",
-    stdout === `queued id=${pending.id} session=${pending.toSessionId} file=/tmp/pi-mailbox/pending/${pending.toSessionId}/${pending.id}.json`,
-    stdout,
+    "交叉一致：mailbox-send queued stdout 回执 id/session/file 与 pending 一致",
+    Boolean(queuedLine) &&
+      queuedLine[1] === pending.id &&
+      queuedLine[2] === pending.toSessionId &&
+      queuedLine[3].endsWith(`/pending/${pending.toSessionId}/${pending.id}.json`),
+    queuedStdout,
   );
+  check("负样本：mailbox-send online stdout 无 queued 行（parseQueuedReceipt 返回 null）", !/^queued\b/m.test(onlineStdout), onlineStdout);
 
   let badJsonParsed = true;
   try {
-    JSON.parse(fs.readFileSync(path.join(FIXTURES, "pending/sess-wait-valid/bad-json.json"), "utf8"));
+    JSON.parse(fs.readFileSync(path.join(FIXTURES, "pending/sess-fixture-1/msg-bad-json.json"), "utf8"));
   } catch {
     badJsonParsed = false;
   }
-  check("坏件样本：pending bad-json.json 故意不可解析（drain 遇坏件跳过，GC 7d 清）", badJsonParsed === false);
+  check("坏件样本：pending msg-bad-json.json 故意不可解析（drain 遇坏件跳过，GC 7d 清）", badJsonParsed === false);
   let waitingBadJsonParsed = true;
   try {
-    JSON.parse(fs.readFileSync(path.join(FIXTURES, "waiting/by-session/bad-json.json"), "utf8"));
+    JSON.parse(fs.readFileSync(path.join(FIXTURES, "waiting/by-session/sess-bad-json.json"), "utf8"));
   } catch {
     waitingBadJsonParsed = false;
   }
-  check("坏件样本：waiting bad-json.json 故意不可解析", waitingBadJsonParsed === false);
+  check("坏件样本：waiting sess-bad-json.json 故意不可解析", waitingBadJsonParsed === false);
+
+  const pendingIds = [];
+  for (const name of fs.readdirSync(path.join(FIXTURES, "pending/sess-fixture-1")).sort()) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const msg = JSON.parse(fs.readFileSync(path.join(FIXTURES, "pending/sess-fixture-1", name), "utf8"));
+      if (msg && typeof msg === "object" && typeof msg.id === "string") pendingIds.push(`${msg.toSessionId}\u0000${msg.id}`);
+    } catch {
+      /* 坏样本被跳过 */
+    }
+  }
+  check(
+    "重复样本：pending msg-dup.json + msg-dup-copy.json 同 (sessionId,id)，可解析 3 件去重剩 2",
+    pendingIds.length === 3 && new Set(pendingIds).size === 2,
+    JSON.stringify(pendingIds),
+  );
 }
 
 function ParseIso(v) {

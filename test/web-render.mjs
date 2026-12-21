@@ -6665,6 +6665,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_FULL_REBUILD_ROOT", id: "web-render/control/p/full-rebuild" },
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_DIRECTION_ROOT", id: "web-render/control/p/no-direction" },
   { group: "web-render/control/p", cover: ["web-render/scenario-P"], const: "P_NO_COOLDOWN_ROOT", id: "web-render/control/p/no-cooldown" },
+  { group: "web-render/control/n4", cover: ["web-render/scenario-N4"], const: "N4_NO_LOCAL_SAVE_ROOT", id: "web-render/control/n4/no-local-save" },
   { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_TEXT_LABEL_BUG_ROOT", id: "web-render/control/n5/text-label" },
   { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_SPEAK_NO_STOP_ROOT", id: "web-render/control/n5/speak-no-stop" },
   { group: "web-render/control/n5", cover: ["web-render/scenario-N5"], const: "N5_REWIND_ARIA_BUG_ROOT", id: "web-render/control/n5/rewind-aria" },
@@ -6891,20 +6892,24 @@ const LOCALE_EMPTY_EN_ROOT = SELFTEST
 // 阴性控制（默认 run 不注入）：① 把「组包装」禁掉 ⇒ 场景 A 必红；
 // ② 把 v0.32.0 的那段注入 bug 塞回去 ⇒ 首屏判据必红。两次跑各自用一份临时 web root。
 // `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
+// 阴性控制（user-todo-20261220-r2 N4，P2-3）：提交成功路径不写 localWorkspaces ⇒ 场景 N4 必红。
+const N4_NO_LOCAL_SAVE_ROOT = SELFTEST
+  ? doctoredWebRoot("group-dialog.js", "  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));\n", "")
+  : null;
 // 阴性控制（user-todo-20261220-r2 N5）：每轮操作按钮改回文字 label / 朗读不切 Stop / 撤回本轮 aria 不更新 ⇒ 场景 N5 必红。
 const N5_TEXT_LABEL_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
-    "messages.js",
+    "turn-actions.js",
     '        btn.dataset.act = def.act;\n        btn.innerHTML = iconSvg(def.icon);\n        btn.title = def.title;',
     '        btn.dataset.act = def.act;\n        btn.textContent = def.label;\n        btn.title = def.title;',
   )
   : null;
 const N5_SPEAK_NO_STOP_ROOT = SELFTEST
-  ? doctoredWebRoot("messages.js", 'speak.innerHTML = iconSvg(speakOn ? "stop" : "volume-up");', 'speak.innerHTML = iconSvg("volume-up");')
+  ? doctoredWebRoot("turn-actions.js", 'speak.innerHTML = iconSvg(speakOn ? "stop" : "volume-up");', 'speak.innerHTML = iconSvg("volume-up");')
   : null;
 const N5_REWIND_ARIA_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
-    "messages.js",
+    "turn-actions.js",
     'rewind.setAttribute("aria-label", turnActionRewindLabel({ isLast: isLastTurn, hasText }));',
     'rewind.setAttribute("aria-label", t("messages.turnRewind"));',
   )
@@ -8178,6 +8183,30 @@ if (!fs.existsSync(FIREFOX)) {
       `红 ${red.length} 条：${red.join(" / ") || "无"}`,
     );
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+  }
+
+  // ---- 阴性控制（user-todo-20261220-r2 场景 N4，P2-3）：提交后不写 localWorkspaces ⇒ 场景 N4 必红 ----
+  {
+    const c = { unit: CONTROL_ROOT_ID.N4_NO_LOCAL_SAVE_ROOT, root: N4_NO_LOCAL_SAVE_ROOT, label: "提交后不写 localWorkspaces", hit: "场景 N4（R5）" };
+    if (wantControl(c.unit)) {
+      let run = { obs: null, error: "" };
+      try {
+        run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_N4] });
+      } catch (err) {
+        run.error = err.message;
+      }
+      if (!run.obs) {
+        skip(`web-render selftest（Firefox 起不来/驱动失败）：${c.label}`, run.error);
+      } else {
+        const red = n4RenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+        check(
+          `selftest：${c.label} ⇒ 场景 N4 必红（命中「${c.hit}」）`,
+          red.some((name) => name.includes(c.hit)),
+          `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+        );
+        check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+      }
+    }
   }
 
   // ---- 阴性控制（user-todo-20261220-r2 场景 N5）：每轮按钮回文字/朗读不切 Stop/撤回本轮 aria 不更新 ⇒ 必红 ----

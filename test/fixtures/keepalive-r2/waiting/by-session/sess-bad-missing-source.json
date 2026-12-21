@@ -1,0 +1,11 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-bad-missing-source",
+  "entries": [
+    {
+      "ref": "msg-no-source",
+      "since": "2026-12-20T11:55:00.000Z",
+      "deadline": "2026-12-20T12:30:00.000Z"
+    }
+  ]
+}

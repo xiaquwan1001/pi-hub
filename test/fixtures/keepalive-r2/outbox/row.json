@@ -1,0 +1,16 @@
+{
+  "id": 1,
+  "message_id": "taskboard:task-1:1:done:v2",
+  "task_id": "task-1",
+  "board": "main",
+  "attempt": 1,
+  "event": "done",
+  "target_kind": "session",
+  "target_value": "sess-fixture-1",
+  "payload": "taskboard task-1 done (attempt 1): shipped",
+  "attempts": 1,
+  "next_retry_at": "2026-12-20T12:00:15.000Z",
+  "deadline": "2026-12-20T12:30:00.000Z",
+  "created_at": "2026-12-20T12:00:00.000Z",
+  "last_error": "mailbox-send exited 3: no session"
+}

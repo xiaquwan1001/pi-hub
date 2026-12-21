@@ -1,6 +1,7 @@
 {
-  "schemaVersion": 1,
-  "shapeSource": "DECISIONS-R2 Q1/Q4/Q5/Q6/Q10 冻结形状 + IMPL-PLAN H-5（P-1/P-2 落地后对齐 P-7 夹具 hash）",
+  "schemaVersion": 2,
+  "shapeSource": "DECISIONS-R2 Q1/Q4/Q5/Q6/Q10 冻结形状 + IMPL-PLAN H-5；镜像集逐字节对齐 plugin P-7 `pi-auto-core/test/fixtures/keepalive-r2`（manifest.mirrorForH5 全量 19 文件）",
+  "pluginFixturePath": "~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2",
   "anchor": "2026-12-20T12:00:00.000Z",
   "grace": {
     "parkedGraceMs": 300000,
@@ -8,173 +9,508 @@
     "offIdleMs": 30000,
     "reapIdleMs": 600000
   },
+  "mirrorForH5": [
+    "mailbox-send/online.stdout.txt",
+    "mailbox-send/queued.stdout.txt",
+    "outbox/row-sealed.json",
+    "outbox/row.json",
+    "pending/sess-fixture-1/msg-1.json",
+    "pending/sess-fixture-1/msg-bad-json.json",
+    "pending/sess-fixture-1/msg-dup-copy.json",
+    "pending/sess-fixture-1/msg-dup.json",
+    "waiting/424242.json",
+    "waiting/424243.json",
+    "waiting/424244.json",
+    "waiting/by-session/sess-bad-expired.json",
+    "waiting/by-session/sess-bad-json.json",
+    "waiting/by-session/sess-bad-missing-ref.json",
+    "waiting/by-session/sess-bad-missing-source.json",
+    "waiting/by-session/sess-bad-session-mismatch.json",
+    "waiting/by-session/sess-fixture-1.json",
+    "waiting/by-session/sess-null-deadline-valid.json",
+    "waiting/by-session/sess-stale-null-deadline.json"
+  ],
   "samples": {
-    "outbox/outbox-rows.json": "25f11697a5c0b205a9a238f900f1b771227b8b817ad273e22ddd3d61e64d1a6b",
-    "pending/queued-mailbox-send-stdout.txt": "4ae5d28e3df530116bb671c6990087c1e8a8604c7fc867a5512851491d1dfba5",
-    "pending/sess-wait-valid/bad-json.json": "288e734d4d295870743dc244ddbf732b32babcce1a105acaf1209fcb43abd3ad",
-    "pending/sess-wait-valid/taskboard-t-77-1-notify.deferred-v3.json": "6b9a8bb2dfd6e28a72d65f54b5b3e8e8937ae1fc22959ca40f56e0c7a322d7cc",
-    "waiting/424242.json": "44b9124edba66f7122b31af5b456f7d9e13cf39492d27e2e2d40d017194a1aa8",
+    "mailbox-send/online.stdout.txt": "d0fae50b9c9a8c1971994436ab1753b78e534526a43a760ffea22c523105bdc8",
+    "mailbox-send/queued.stdout.txt": "b7890f7da7585048c077b768e28754515153ecb4165fb1eb5ab031727100653d",
+    "outbox/row-sealed.json": "b756c14c26932ed17ca5f8ac68abab928ce44ead1b52f6b496d279db683c47b1",
+    "outbox/row.json": "b55fd677138ffba5a97b8da4e28943d4b0203d7f9f118727eef8bf092de0be88",
+    "pending/sess-fixture-1/msg-1.json": "3d2f9d026df056cb480c391a60d37dbc734d0674cfa7050eecf4dff4fde45cb3",
+    "pending/sess-fixture-1/msg-bad-json.json": "08218acd34889280fe93d65547c9f3cf0c57c8a4aff91799073733a6e2b5f8ac",
+    "pending/sess-fixture-1/msg-dup-copy.json": "be8be0928a9bba80f1ed52deab23b77d3113f324c4466b6ae86e0374572a63ad",
+    "pending/sess-fixture-1/msg-dup.json": "e6ad9393b7006b83b071bdf3c4f4ec087956cfba1c117e36ffa0ce90afc285b0",
+    "waiting/424242.json": "40221acaa055ea8b7558bb36e10ba4a29b75d3cc5c6c5dc397db7c74cb2fd5cc",
+    "waiting/424243.json": "a4f1b85756ac12c77c9cb238cd1c888c4986067f8edbea541eb730c61e9a96f8",
+    "waiting/424244.json": "20d6f03b88c468b6c9647182e08624cd154d4f73d4b7370f006ea4d2eb8cfac3",
     "waiting/999001.json": "b05954052b50298f50906b95a3d845da77262ec74b5e91dffeb61e4ac4a669e2",
-    "waiting/by-session/bad-identity.json": "4a28a26a497f38824e505a5190436673002f5eee52f5a828b4e641a7c0eae349",
-    "waiting/by-session/bad-json.json": "519cefe5253b6d92b7aee78e97109bca6cc5e6536a0267841fc985d83de93618",
-    "waiting/by-session/bad-missing-ref.json": "3ae4aaef5890aa6fb3a967babfaa25a26a0429f83bf5bf3cc52bdf1478119d98",
-    "waiting/by-session/bad-missing-source.json": "54067750757b11462ab5e5b28b3eb1d3a53f862f0919ae692bac9790adac2173",
+    "waiting/by-session/sess-bad-expired.json": "2fe646f7db739cbecd79c11a6c06e6a56cf8a388b1ad45d6c5ada9fa246ab5e8",
+    "waiting/by-session/sess-bad-json.json": "b816c43f26f773fee663a298f5457b2a71b1e44ca15a656dc4dff3ae83e7db97",
+    "waiting/by-session/sess-bad-missing-ref.json": "a38ac65014458f58eb890ba4465c60aef81c73bfc17aa14ed69671327e02ab09",
+    "waiting/by-session/sess-bad-missing-source.json": "5d74b9f99b37425a43217436bc5f72cfc1fed4028dd985da7d8474044d18422c",
+    "waiting/by-session/sess-bad-session-mismatch.json": "b93a406e13306e9a4c1609881b07d369f310576b2b320c2d4d271c3cd0e2d3b1",
     "waiting/by-session/sess-bad-waiting-flag.json": "205f60184455fea97212b7d7a365b74d9995fbfcea5742353b420fc84420c510",
+    "waiting/by-session/sess-fixture-1.json": "f176c10c9077493a059628c193c6bbd6552a5f745d0c3594c25f862fe899c4cc",
     "waiting/by-session/sess-future-timer.json": "803bc1d08f5a549634f58eadab4e9f78b57b770b2ad5cd9949ed372181cab80d",
     "waiting/by-session/sess-keepalive-stale.json": "f0cf851b900445c61c220b682d73185e886d4cbbf73bc358616da703621c4e9c",
     "waiting/by-session/sess-mixed.json": "67ab483ac5ead59d50f83ed3484f827c773b57d13ded2a55296002c7869b0638",
-    "waiting/by-session/sess-null-stale.json": "1e7021e495949cdf241a270654b70771296307ffd8c04cff04ad8372b40748cd",
-    "waiting/by-session/sess-null-within-grace.json": "3b09d08e9fedd1ec4546392ba14eab28df2ed0c33eb4b8a1bfbcebcf1d4c04f1",
+    "waiting/by-session/sess-null-deadline-valid.json": "0c777cf7abaa952eae237ca19eee7822714142ffc3513c2a912dfbcd0f123124",
     "waiting/by-session/sess-off.json": "d7359eb6eccab305161f25f8ce13a9ceccf2a31093a1d148cdd8e944991ecb8a",
-    "waiting/by-session/sess-stale-deadline.json": "291def112fd655bd470d2549a8a1d4823c142b7994796da0d52be4aaa82634aa",
+    "waiting/by-session/sess-stale-null-deadline.json": "716a1ce53c865be425f5cb8f5c234f5f309a332b8fec31f11688bc394b2bcd65",
     "waiting/by-session/sess-subagent-legacy.json": "5e50c71dc6b3bf538767c8e27b5cd2afd9eeb2a164e1ea77a20c574807b829e1",
-    "waiting/by-session/sess-timer-stale.json": "f7d754304104fa9b224174cb26f2fbc5dd8c313f6dac9811bad477ad911488e7",
-    "waiting/by-session/sess-wait-valid.json": "827ba2e1a3fd91fcb52e86ca73d814136504b766da345a3072d09947d277631b"
+    "waiting/by-session/sess-timer-stale.json": "f7d754304104fa9b224174cb26f2fbc5dd8c313f6dac9811bad477ad911488e7"
   },
   "cases": [
     {
-      "id": "by-session-valid-mailbox",
+      "id": "by-session-fixture-valid-mailbox-taskboard",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/sess-wait-valid.json",
-      "session": { "id": "sess-wait-valid", "pid": 424242, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+      "sample": "waiting/by-session/sess-fixture-1.json",
+      "session": {
+        "id": "sess-fixture-1",
+        "pid": 424242,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 600000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": true,
+        "expectWakeCount": 2
+      }
     },
     {
       "id": "waiting-pid-valid-taskboard",
       "kind": "waiting-pid",
       "sample": "waiting/424242.json",
-      "session": { "id": "sess-wait-pid", "pid": 424242, "procStart": "boot-20261220", "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+      "session": {
+        "id": "sess-fixture-1",
+        "pid": 424242,
+        "procStart": "fixture-proc-start",
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 600000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": true,
+        "expectWakeCount": 1
+      }
     },
     {
       "id": "by-session-subagent-legacy-accepted",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-subagent-legacy.json",
-      "session": { "id": "sess-subagent-legacy", "pid": 424243, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+      "session": {
+        "id": "sess-subagent-legacy",
+        "pid": 424243,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 600000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": true,
+        "expectWakeCount": 1
+      }
     },
     {
       "id": "by-session-keepalive-stale-waiting",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-keepalive-stale.json",
-      "session": { "id": "sess-keepalive-stale", "pid": 424244, "cwd": "/w/demo", "keepAlive": true, "idleMsAgoMs": 1800000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-keepalive-stale",
+        "pid": 424244,
+        "cwd": "/w/demo",
+        "keepAlive": true,
+        "idleMsAgoMs": 1800000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-mixed-expired-and-valid",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-mixed.json",
-      "session": { "id": "sess-mixed", "pid": 424245, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+      "session": {
+        "id": "sess-mixed",
+        "pid": 424245,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 600000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": true,
+        "expectWakeCount": 1
+      }
     },
     {
       "id": "by-session-null-deadline-within-grace",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/sess-null-within-grace.json",
-      "session": { "id": "sess-null-within-grace", "pid": 424246, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 600000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": true, "expectWakeCount": 1 }
+      "sample": "waiting/by-session/sess-null-deadline-valid.json",
+      "session": {
+        "id": "sess-null-deadline-valid",
+        "pid": 424246,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 600000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": true,
+        "expectWakeCount": 1
+      }
     },
     {
       "id": "by-session-future-timer-with-stale-waiting",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-future-timer.json",
-      "session": { "id": "sess-future-timer", "pid": 424247, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1800000 },
-      "contract": { "waiting": true, "pendingTimers": 1, "timerDueAts": ["2026-12-20T12:10:00.000Z"] },
-      "expected": { "parked": true, "liveness": "parked", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-future-timer",
+        "pid": 424247,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 1800000
+      },
+      "contract": {
+        "waiting": true,
+        "pendingTimers": 1,
+        "timerDueAts": [
+          "2026-12-20T12:10:00.000Z"
+        ]
+      },
+      "expected": {
+        "parked": true,
+        "liveness": "parked",
+        "reap": 0,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-stale-deadline",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/sess-stale-deadline.json",
-      "session": { "id": "sess-stale-deadline", "pid": 424248, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-bad-expired.json",
+      "session": {
+        "id": "sess-bad-expired",
+        "pid": 424248,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 1000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-null-deadline-stale",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/sess-null-stale.json",
-      "session": { "id": "sess-null-stale", "pid": 424249, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-stale-null-deadline.json",
+      "session": {
+        "id": "sess-stale-null-deadline",
+        "pid": 424249,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 1000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-stale-timer-bg",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-timer-stale.json",
-      "session": { "id": "sess-timer-stale", "pid": 424250, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 1000 },
-      "contract": { "waiting": false, "pendingTimers": 1, "timerDueAts": ["2026-12-20T11:50:00.000Z"] },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-timer-stale",
+        "pid": 424250,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 1000
+      },
+      "contract": {
+        "waiting": false,
+        "pendingTimers": 1,
+        "timerDueAts": [
+          "2026-12-20T11:50:00.000Z"
+        ]
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-bad-json-fail-open",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/bad-json.json",
-      "session": { "id": "sess-bad-json", "pid": 424251, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-bad-json.json",
+      "session": {
+        "id": "sess-bad-json",
+        "pid": 424251,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-bad-missing-source-fail-open",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/bad-missing-source.json",
-      "session": { "id": "sess-bad-source", "pid": 424252, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-bad-missing-source.json",
+      "session": {
+        "id": "sess-bad-missing-source",
+        "pid": 424252,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-bad-missing-ref-fail-open",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/bad-missing-ref.json",
-      "session": { "id": "sess-bad-ref", "pid": 424253, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-bad-missing-ref.json",
+      "session": {
+        "id": "sess-bad-missing-ref",
+        "pid": 424253,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-bad-identity-fail-open",
       "kind": "waiting-by-session",
-      "sample": "waiting/by-session/bad-identity.json",
-      "session": { "id": "sess-bad-identity", "pid": 424254, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "sample": "waiting/by-session/sess-bad-session-mismatch.json",
+      "session": {
+        "id": "sess-bad-session-mismatch",
+        "pid": 424254,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "waiting-pid-procstart-mismatch-fail-open",
       "kind": "waiting-pid",
       "sample": "waiting/999001.json",
-      "session": { "id": "sess-pid-mismatch", "pid": 999001, "procStart": "boot-actual", "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-pid-mismatch",
+        "pid": 999001,
+        "procStart": "boot-actual",
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
+    },
+    {
+      "id": "waiting-pid-bad-json-fail-open",
+      "kind": "waiting-pid",
+      "sample": "waiting/424243.json",
+      "session": {
+        "id": "sess-fixture-1",
+        "pid": 424243,
+        "procStart": "fixture-proc-start",
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
+    },
+    {
+      "id": "waiting-pid-identity-mismatch-fail-open",
+      "kind": "waiting-pid",
+      "sample": "waiting/424244.json",
+      "session": {
+        "id": "sess-fixture-1",
+        "pid": 424244,
+        "procStart": "fixture-proc-start",
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-h3-waiting-true-empty-entries",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-bad-waiting-flag.json",
-      "session": { "id": "sess-bad-waiting-flag", "pid": 424255, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": true },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-bad-waiting-flag",
+        "pid": 424255,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": true
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-explicit-off-fresh",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-off.json",
-      "session": { "id": "sess-off", "pid": 424256, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 10000 },
-      "contract": { "waiting": false },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 0, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-off",
+        "pid": 424256,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 10000
+      },
+      "contract": {
+        "waiting": false
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 0,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     },
     {
       "id": "by-session-explicit-off-stale",
       "kind": "waiting-by-session",
       "sample": "waiting/by-session/sess-off.json",
-      "session": { "id": "sess-off", "pid": 424256, "cwd": "/w/demo", "keepAlive": false, "idleMsAgoMs": 31000 },
-      "contract": { "waiting": false },
-      "expected": { "parked": false, "liveness": "inactive", "reap": 1, "waiting": false, "expectWakeCount": 0 }
+      "session": {
+        "id": "sess-off",
+        "pid": 424256,
+        "cwd": "/w/demo",
+        "keepAlive": false,
+        "idleMsAgoMs": 31000
+      },
+      "contract": {
+        "waiting": false
+      },
+      "expected": {
+        "parked": false,
+        "liveness": "inactive",
+        "reap": 1,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
     }
   ]
 }

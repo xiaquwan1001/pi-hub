@@ -1,0 +1,1 @@
+[mailbox] → pid 424242  /home/agent/proj  42 字符  附件 0 个  file=/home/agent/.pi/agent/mailbox/inbox/424242/1766231700000-a1b2c3-msg-1.json id=msg-1

@@ -90,6 +90,9 @@ const WEB_MODULES = [
   "drawer.js",
   "timeline.js",
   "messages.js",
+  // user-todo-20261220-r2 P2-4（2026-12-21）：messages.js 799/800 余量耗尽，每轮操作行拆到 turn-actions.js；
+  // 紧邻 messages.js 之后（语义相邻），WT_BASE/N5_UI_SRC 已同时拼接两文件，既有 indexOf 切片复核仍命中。
+  "turn-actions.js",
   "panels.js",
   "dialogs.js",
   // subagent-visibility-r1：子代理只读会话页（面板行点开的哪一层）。追加在末尾：
@@ -2165,7 +2168,7 @@ const WT_BASE = {
   html,
   css,
   actions: read("web/actions.js"),
-  messages: read("web/messages.js"),
+  messages: read("web/messages.js") + "\n" + read("web/turn-actions.js"),
 };
 for (const result of wtChecks(WT_BASE)) check(result.name, result.ok, result.detail);
 
@@ -7236,7 +7239,7 @@ if (process.argv.includes("--selftest")) {
 
 // ---------- N5（user-todo-20261220-r2）：每轮末尾 5 键文字→icon / 用户气泡 icon 同表 ----------
 const N5_UI_SRC = {
-  messages: read("web/messages.js"),
+  messages: read("web/messages.js") + "\n" + read("web/turn-actions.js"),
   icons: read("web/message-icons.js"),
   css,
   zh: read("web/i18n.zh-CN.js"),

@@ -1,0 +1,12 @@
+{
+  "contractVersion": 3,
+  "sessionId": "sess-bad-expired",
+  "entries": [
+    {
+      "source": "mailbox",
+      "ref": "msg-expired",
+      "since": "2026-12-20T10:00:00.000Z",
+      "deadline": "2026-12-20T11:00:00.000Z"
+    }
+  ]
+}

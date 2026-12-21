@@ -1,0 +1,16 @@
+{
+  "id": 2,
+  "message_id": "taskboard:task-1:2:done:v2",
+  "task_id": "task-1",
+  "board": "main",
+  "attempt": 2,
+  "event": "done",
+  "target_kind": "session",
+  "target_value": "sess-fixture-1",
+  "payload": "taskboard task-1 done (attempt 2): shipped",
+  "attempts": 2,
+  "next_retry_at": "9999-12-31T23:59:59.999Z",
+  "deadline": "2026-12-20T12:30:00.000Z",
+  "created_at": "2026-12-20T12:00:00.000Z",
+  "last_error": "sealed:deferred"
+}

@@ -276,8 +276,9 @@ async function runAssertions(module, actionsSource) {
         fnBody(actionsSource, "forkSession").length > 0 && !fnBody(actionsSource, "forkSession").includes("userIndexFor("),
         fnBody(actionsSource, "forkSession").slice(0, 60));
       ok("F4d 历史不完整时给的是可读拒绝文案（不是发假下标）",
-        actionsSource.includes("历史未完整加载，无法定位分叉点")
-          && /if \(state\.historyRaw\.length < state\.historyTotal\) \{[\s\S]{0,200}?toast\("历史未完整加载/.test(actionsSource));
+        (/if \(state\.historyRaw\.length < state\.historyTotal\) \{[\s\S]{0,200}?toast\("历史未完整加载/.test(actionsSource)
+          || /if \(state\.historyRaw\.length < state\.historyTotal\) \{[\s\S]{0,200}?toast\(t\("actions\.forkHistoryIncomplete"\)\)/.test(actionsSource))
+          && (actionsSource.includes("历史未完整加载，无法定位分叉点") || actionsSource.includes('t("actions.forkHistoryIncomplete")')));
       ok("F4e 发的锚点是 entryId（`{ entryId: ... }`），不是只发 userIndex",
         /\{ entryId: [A-Za-z0-9_$.?]+\.entryId \}/.test(actionsSource));
     }

@@ -1,0 +1,1 @@
+queued id=msg-1 session=sess-fixture-1 file=/home/agent/.pi/agent/mailbox/pending/sess-fixture-1/msg-1.json
