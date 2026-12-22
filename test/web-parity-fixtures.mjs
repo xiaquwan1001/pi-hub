@@ -12,9 +12,10 @@
  *     parity-check 靠这行与安卓 runner 对账。
  *   - 退出码：0=本端适用夹具全过 · 1=有失败/夹具非法
  * 阶段 2（dual-client-align-r2 g0 2026-12-20）：B-10..B-35 夹具已从 pending/ 晋升到顶层 `fixtures/intents/*.json`
- * （真源）；user-todo-20261221-r3（spec-sync 2026-12-21）新增 B-36 `attach-plan.json`（7 条）并扩到 27 意图。
- * `--check-pending` 改作 post-promotion 阴控校验：`pending/bad-samples.json` 形状/27 意图覆盖 + 与活跃
- * 真源 id 不撞号 + 每条 B-10..B-36 意图在活跃真源里至少 1 条正样本；`--check-pending --selftest` 为阴控。
+ * （真源）；user-todo-20261221-r3（spec-sync 2026-12-21）新增 B-36 `attach-plan.json`（7 条），client-pi-config-r1 新增
+ * B-38 `pi-config.json`（8 条；B-37 `share-card.json` 补 intent 字段），并扩到 29 意图（B-10..B-38）。
+ * `--check-pending` 改作 post-promotion 阴控校验：`pending/bad-samples.json` 形状/29 意图覆盖 + 与活跃
+ * 真源 id 不撞号 + 每条 B-10..B-38 意图在活跃真源里至少 1 条正样本；`--check-pending --selftest` 为阴控。
  * 用法：node pi-hub-server/test/web-parity-fixtures.mjs [--fixtures-dir <dir>] [--root <suite 根>] [--check-pending [--selftest]]
  */
 import fs from "node:fs";
@@ -63,6 +64,7 @@ import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
 import { decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { rewindPoints } from "../../pi-hub-web/rewind-points.js";
 import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
+import { buildGatewayRequest, piConfigSummary } from "../../pi-hub-web/model-pi-config.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -205,6 +207,13 @@ const DISPATCH = {
     if (input?.op === "layout") return shareCardLayout();
     return shareCardModel(input);
   },
+  // B-38：原生 pi 模型/网关配置（op=summary 验脱敏摘要归一，op=request 验网关请求校验/clearKey 语义）。
+  "pi-config": (input) => {
+    const op = input.op ?? "summary";
+    if (op === "summary") return piConfigSummary(input.payload);
+    if (op === "request") return buildGatewayRequest(input.payload);
+    throw new Error(`web pi-config 无 op ${op}`);
+  },
   "drafts": (input) => {
     if (input?.op === "encoded") return encodeDrafts(input.entries);
     return Object.keys(decodeDrafts(encodeDrafts(input.entries)));
@@ -223,18 +232,18 @@ const DISPATCH = {
 };
 
 /**
- * 阶段 2 post-promotion 复核（dual-client-align-r2 g0 2026-12-20；user-todo-20261221-r3 spec-sync 扩到 B-36）：B-10..B-36 正样本已晋升到顶层 `fixtures/intents/`，
+ * 阶段 2 post-promotion 复核（dual-client-align-r2 g0 2026-12-20；user-todo-20261221-r3 spec-sync 扩到 B-36；client-pi-config-r1 扩到 B-38）：B-10..B-38 正样本已晋升到顶层 `fixtures/intents/`，
  * `pending/bad-samples.json` 保留作阴控。本函数校验：
- *   - `pending/bad-samples.json` 形状合法（{id,intent,why}，intent ∈ B-10..B-36，kind ∈ output|wiring 及对应字段）；
+ *   - `pending/bad-samples.json` 形状合法（{id,intent,why}，intent ∈ B-10..B-38，kind ∈ output|wiring 及对应字段）；
  *   - bad-samples 的 id 不与活跃真源撞号；
- *   - 活跃真源（activeEntries，带 `intent` 字段）对 B-10..B-36 每条意图至少 1 条正样本；
- *   - bad-samples 对 B-10..B-36 每条意图至少 1 条坏样本（若 pending 目录仍有旧式正样本文件也按旧形状校验，向后兼容）。
+ *   - 活跃真源（activeEntries，带 `intent` 字段）对 B-10..B-38 每条意图至少 1 条正样本；
+ *   - bad-samples 对 B-10..B-38 每条意图至少 1 条坏样本（若 pending 目录仍有旧式正样本文件也按旧形状校验，向后兼容）。
  * 返回 `{errors, positive, bad, intents}`。
  */
 export function validatePending(pendingDir, activeIds = new Set(), activeEntries = []) {
   const errors = [];
   const ids = new Set(activeIds);
-  const INTENTS = Array.from({ length: 27 }, (_, i) => `B-${i + 10}`);
+  const INTENTS = Array.from({ length: 29 }, (_, i) => `B-${i + 10}`);
   if (!fs.existsSync(pendingDir)) return { errors: [`缺 pending 目录 ${pendingDir}`], positive: 0, bad: 0, intents: [] };
   const files = fs.readdirSync(pendingDir).filter((f) => f.endsWith(".json")).sort();
   const positiveIntents = new Set();
@@ -261,7 +270,7 @@ export function validatePending(pendingDir, activeIds = new Set(), activeEntries
         if (typeof entry.id !== "string" || !entry.id) errors.push("bad-samples.json: 缺 id");
         else if (ids.has(entry.id)) errors.push(`bad-samples.json: id 重复 ${entry.id}`);
         else ids.add(entry.id);
-        if (!INTENTS.includes(entry.intent)) errors.push(`${entry.id}: intent=${entry.intent} 不在 B-10..B-36`);
+        if (!INTENTS.includes(entry.intent)) errors.push(`${entry.id}: intent=${entry.intent} 不在 B-10..B-38`);
         else badIntents.add(entry.intent);
         if (!String(entry.why ?? "").trim()) errors.push(`${entry.id}: 缺 why`);
         if (entry.kind === "wiring") {
@@ -290,7 +299,7 @@ export function validatePending(pendingDir, activeIds = new Set(), activeEntries
         }
       }
       if (entry.intent !== undefined) {
-        if (!INTENTS.includes(entry.intent)) errors.push(`${file} (${entry.id}): intent=${entry.intent} 不在 B-10..B-36`);
+        if (!INTENTS.includes(entry.intent)) errors.push(`${file} (${entry.id}): intent=${entry.intent} 不在 B-10..B-38`);
         else positiveIntents.add(entry.intent);
       } else {
         errors.push(`${file} (${entry.id}): 缺 intent`);
@@ -566,14 +575,14 @@ if (argv.includes("--check-pending")) {
   }
   const result = validatePending(dir, activeIds, rows);
   for (const err of result.errors) console.log(`[parity-web] FAIL pending: ${err}`);
-  console.log(`[parity-web] PENDING positive=${result.positive} bad=${result.bad} intents=${result.intents.length}/27 errors=${result.errors.length}`);
+  console.log(`[parity-web] PENDING positive=${result.positive} bad=${result.bad} intents=${result.intents.length}/29 errors=${result.errors.length}`);
   process.exit(result.errors.length ? 1 : 0);
 }
 console.log(`PARITY-WEB cases=${cases} pass=${pass} fail=${fail} skip=${skip}`);
 const pendingDirForInfo = path.join(FIXTURES_DIR, "pending");
 if (fs.existsSync(pendingDirForInfo)) {
   const info = validatePending(pendingDirForInfo, new Set(rows.map((r) => r.id)), rows);
-  console.log(`[parity-web] INFO pending bad-samples=${info.bad}（B-10..B-36=${info.intents.length}/27；夹具已晋升顶层，不计入本次 cases；errors=${info.errors.length}）`);
+  console.log(`[parity-web] INFO pending bad-samples=${info.bad}（B-10..B-38=${info.intents.length}/29；夹具已晋升顶层，不计入本次 cases；errors=${info.errors.length}）`);
 }
 // N6 共享回退点夹具：不计入 PARITY-WEB cases（A13/intents 集合等式保持 176/159 口径），失败仍使 runner rc=1。
 const rewindResult = checkRewindFixtures();

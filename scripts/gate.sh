@@ -285,6 +285,10 @@ case "$MODE" in
     run_step "boot-gui:selftest" 420 node "$HUB/test/boot-gui.mjs" --selftest
     run_step "web-boot-panel" 180 node "$HUB/test/web-boot-panel.mjs"
     run_step "web-boot-panel:selftest" 240 node "$HUB/test/web-boot-panel.mjs" --selftest
+    # 原生 pi 模型/网关配置读写（client-pi-config-r1）：脱敏摘要 + 网关 URL/key 写回（operator 门+CSRF+rev 乐观锁、
+    # 未知键保留、0600+备份原子写、坏 JSON 不覆盖、符号链接 403、响应永不含 key 明文）+ selftest 变异必红
+    run_step "pi-config" 240 node "$HUB/test/pi-config.mjs"
+    run_step "pi-config:selftest" 300 node "$HUB/test/pi-config.mjs" --selftest
     # 消息意外终止/错误收尾投影（user-todo-20261222 R5）：四条投影透传 errorMessage + 空 content error 行不丢 + 删透传阴控必红
     run_step "termination" 240 node "$HUB/test/termination.mjs"
     run_step "termination:selftest" 300 node "$HUB/test/termination.mjs" --selftest

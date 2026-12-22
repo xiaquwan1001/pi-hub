@@ -14,6 +14,7 @@ pi-hub-android/app/src/main/java/dev/pi/hub/FileDownload.kt  # 下载落盘并�
 pi-hub-android/app/src/main/java/dev/pi/hub/ImageViewer.kt  # 图片查看页：Compose 渲染 + Intent.startActivity 外跳
 pi-hub-android/app/src/main/java/dev/pi/hub/MainActivity.kt  # Android 入口 Activity：setContent + viewModel 装配（平台壳）
 pi-hub-android/app/src/main/java/dev/pi/hub/Markdown.kt  # Markdown 渲染：Compose 文本/布局节点（渲染层）
+pi-hub-android/app/src/main/java/dev/pi/hub/PiConfigPanel.kt  # 模型与网关面板：Compose 渲染层（状态机/校验全在纯 Kotlin PiConfig.kt；本文件只渲染与转发点击）
 pi-hub-android/app/src/main/java/dev/pi/hub/SecretStore.kt  # 密钥保险箱：Android Keystore + SharedPreferences
 pi-hub-android/app/src/main/java/dev/pi/hub/SelectableText.kt  # 内联文本选择/复制/分享：SelectionContainer/TextToolbar/ClipboardManager + startActivity
 pi-hub-android/app/src/main/java/dev/pi/hub/ShareCardRender.kt  # 摘录分享卡片：Compose 预览弹层 + Canvas/Bitmap 生成 PNG + FileProvider/MediaStore/startActivity 分享保存

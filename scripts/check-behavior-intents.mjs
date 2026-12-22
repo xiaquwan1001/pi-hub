@@ -19,9 +19,8 @@
  *       找不到同样 `A11-no-definition` 必红。括号注解内的反引号词（如 B-8 的输出枚举值 `search`/`null`）
  *       不是函数声明。
  *   A12 **交互入口白名单基线棘轮（只减不增）**：统计 A/B 表 id 数与两端交互入口锚点数，与冻结基线
- *       `A12_ENTRY_BASELINE`（android=277 / web=259 / 表内 id=42=6 A + 36 B；2026-12-21 rewind-any-point-r1 复审：
- *       入口锚点 263→269 / 254→259；user-todo-20261221-r3 spec-sync 复审：android 269→277 / 表内 id 41→42（B-36 入表），
- *       逐项见 A12-BASELINE.md §6）
+ *       `A12_ENTRY_BASELINE`（android=289 / web=306 / 表内 id=44=6 A + 38 B；2026-12-22 client-pi-config-r1 复审：
+ *       android 286→289 / web 293→306 / 表内 id 43→44（B-38 入表），逐项见 A12-BASELINE.md §6）
  *       逐项比对：任一指标 > 基线 ⇒ `A12-ratchet` 必红；等于或低于基线 ⇒ PASS 并打印 `A12 ratchet 棘轮` 判据行。
  *   A14 **渲染层禁同名定义**：渲染层文件（web 24 个含 `(document|window).` 的 JS + android 12 个含
  *       `import androidx.compose` 的 KT）不得定义与 A/B 表声明同名的 `fun`/`function`（只调用不红）。
@@ -246,7 +245,11 @@ export const A12_ENTRY_BASELINE = {
   // SelectableText.kt 5→0 −5（提交 5db34c2 改原生分段 Dialog，Compose onClick 锚点消失）；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 user-todo-20261221-r4 复审：277 → 279（+2：Settings.kt 74→75 关于页服务端更新内容可展开 NavRow onClick；
   // Ui.kt 171→172 ServerUpdateNoticeDialog 成功弹窗 gotIt TextButton onClick；web 259 不变；明细见 A12-BASELINE.md §6）。
-  androidEntries: 286,
+  // 2026-12-22 client-pi-config-r1（B-38 原生 pi 网关 URL/key 配置面板）：android 286→289（PiConfigPanel.kt 3 个 Compose onClick：
+  // 刷新 PiTextButton / provider 行 PiClickableRow / 保存 PrimaryButton）；web 293→306（index.html 4 个新 <button> + 4 个 id="btn-*" =
+  // 8 锚点，pi-config-panel.js 5 个 click 监听：provider 行动态按钮、#btn-pi-config、#btn-pi-config-refresh、#btn-pi-config-close、
+  // #pi-config-panel 遮罩委托）；表内 id 43→44（B-38 入表）；来源见 A12-BASELINE.md §6。
+  androidEntries: 289,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 rewind-any-point-r1（N6）复审：254 → 259（+5：index.html 新增 #btn-open-rewind-picker
@@ -256,11 +259,11 @@ export const A12_ENTRY_BASELINE = {
   // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
   // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
   // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
-  webEntries: 293,
+  webEntries: 306,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
-  tableIds: 43,
+  tableIds: 44,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */

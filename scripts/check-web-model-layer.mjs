@@ -79,6 +79,8 @@ export const MODEL_LAYER_FILES = [
   "message-icons.js",
   // B-37：摘录图片分享卡片纯模型/统一排版规范（渲染层 share-card.js 只调用）。
   "model-share-card.js",
+  // B-38：原生 pi 模型/网关配置摘要与网关请求纯模型（渲染层 pi-config-panel.js 只调用）。
+  "model-pi-config.js",
 ];
 
 const DOM_RE = /\b(document|window|localStorage|navigator|HTMLElement)\./g;

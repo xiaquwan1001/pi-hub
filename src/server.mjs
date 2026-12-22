@@ -100,6 +100,7 @@ import {
   runNativeCommand,
 } from "./native-commands.mjs";
 import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
+import { readPiModelConfig, writePiGateway } from "./pi-config.mjs";
 import { deriveSessionState } from "./session-state.mjs";
 import { grantOpsClient, isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
 import { handoffCapability, handoffErrorExtra, submitHandoff } from "./handoff.mjs";
@@ -2312,6 +2313,18 @@ export function createHubServer({
   const otpStore = createOtpStore();
   const otpCreateLimited = slidingWindowLimiter();
   const otpRedeemLimited = slidingWindowLimiter();
+  // 原生 pi 网关配置写限速（每身份 10 次/分）：主令牌/设备/配对 cookie 各自独立桶。
+  const piGatewayWriteLimited = slidingWindowLimiter({ limit: 10, windowMs: 60 * 1000 });
+  const piGatewayIdentity = (req, auth) => {
+    if (auth.primary) return "primary";
+    if (auth.device?.id) return `device:${auth.device.id}`;
+    if (auth.via === "cookie") {
+      const cookieKey = opsClientKeyOfCookie(cookieForOps(req, auth));
+      return `cookie:${cookieKey ?? peerIp(req)}`;
+    }
+    if (auth.user) return `proxy:${auth.user}`;
+    return `ip:${peerIp(req)}`;
+  };
   // 反代可信身份（M6）与 TOTP（M5）在进程启动时各读一次 env：
   // PI_HUB_TRUST_PROXY / PI_HUB_PROXY_SECRET / PI_HUB_PROXY_CIDRS / PI_HUB_PROXY_USER_HEADER、PI_HUB_TOTP_SECRET
   const proxyTrust = parseTrustProxyEnv(process.env);
@@ -3105,6 +3118,36 @@ export function createHubServer({
           stopped,
           failed,
         });
+      }
+
+      // GET /v1/pi/model-config —— 原生 pi 模型/网关配置脱敏摘要（operator 门；绝不回 key/token 明文）。
+      if (method === "GET" && url.pathname === "/v1/pi/model-config") {
+        requireOperator(req, auth);
+        return json(res, 200, readPiModelConfig({ agentDir: AGENT_DIR }));
+      }
+      // PUT /v1/pi/model-config/gateway —— 写回 <AGENT_DIR>/models.json + auth.json：operator + CSRF（authenticate 已强制）
+      // + rev 乐观锁 + 每身份 10 次/分；响应只回脱敏摘要 + changed（不含 key 明文）。
+      if (method === "PUT" && url.pathname === "/v1/pi/model-config/gateway") {
+        requireOperator(req, auth);
+        if (piGatewayWriteLimited(piGatewayIdentity(req, auth))) {
+          throw new HttpError(429, "too many pi gateway config writes", "rate_limited");
+        }
+        const body = readJsonBody(req);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new HttpError(400, "body must be a JSON object", "pi_config_invalid");
+        }
+        const result = writePiGateway({
+          agentDir: AGENT_DIR,
+          rev: body.rev,
+          provider: body.provider,
+          baseUrl: body.baseUrl,
+          apiKey: body.apiKey,
+          clearKey: body.clearKey,
+          api: body.api,
+          models: body.models,
+        });
+        log("pi gateway config", result.changed.provider, `key=${result.changed.keyAction}`);
+        return json(res, 200, { ok: true, ...result.summary, changed: result.changed });
       }
 
       // GET/PUT /v1/ops/boot-list —— 开机名单窄端点（boot-GUI hub 侧 R3）：CONFIG_DIR 固定三文件，
