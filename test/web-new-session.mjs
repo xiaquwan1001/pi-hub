@@ -879,10 +879,10 @@ line(
 );
 
 line(
-  "[LAZY] 点 ＋ 后是本地草稿窗口：sessionId=null / 草稿键 n:<cwd> / 标题回默认 / #session-actions hidden",
+  "[LAZY] 点 ＋ 后是本地草稿窗口：sessionId=null / 草稿键 n:<cwd> / 标题=当前工作区名 / #session-actions hidden",
   h1.settled.stateSessionId === null &&
     h1.settled.draftKey === `n:${WS_A}` &&
-    h1.settled.title === "pi hub" &&
+    h1.settled.title === path.basename(WS_A) &&
     h1.settled.sessionActionsHidden === true,
   `sessionId=${h1.settled.stateSessionId} draftKey=${JSON.stringify(h1.settled.draftKey)} title=${JSON.stringify(h1.settled.title)} sessionActionsHidden=${h1.settled.sessionActionsHidden}`,
 );
@@ -1009,7 +1009,7 @@ line(
     formOk.afterRows === formOk.beforeRows &&
     formOk.errorHidden === true &&
     formOk.sessionActionsHidden === true &&
-    formOk.title === "pi hub",
+    formOk.title === path.basename(WS_B),
   JSON.stringify(formOk),
 );
 line(
