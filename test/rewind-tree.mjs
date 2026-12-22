@@ -581,6 +581,45 @@ async function runAssertions(module) {
           `prompt=${pres.status} calls=${c1}→${c2} body=${JSON.stringify(pbody)}`,
         );
       });
+      // R11e：get_entries 在飞期间 seq/state 变化（新事件）⇒ 旧快照不得用新指纹写入缓存
+      // （否则紧接着的 /history 命中旧树直到 TTL 过期，客户端就看到陈旧内容）。
+      await withSession({}, async (id, session) => {
+        const staleEntries = [
+          msg("u1", null, "user", "第一问"),
+          msg("a1", "u1", "assistant", "答一"),
+          msg("u2", "a1", "user", "第二问"),
+          msg("a2", "u2", "assistant", "答二"),
+        ];
+        const freshEntries = [...staleEntries, msg("a3", "a2", "assistant", "答三")];
+        const origCommand = session.command.bind(session);
+        let rpc = 0;
+        session.command = async (name, payload) => {
+          if (name !== "get_entries") return origCommand(name, payload);
+          rpc += 1;
+          session.calls.push({ name, payload });
+          if (rpc === 1) {
+            // 模拟 RPC 在飞时事件到达：seq/状态变了，但返回的 tree 是在变化前取的旧快照。
+            session.seq += 1;
+            session.state.status = "running";
+            return { entries: staleEntries, leafId: "a2" };
+          }
+          return { entries: freshEntries, leafId: "a3" };
+        };
+        const h1 = await historyOf(id);
+        const h2 = await historyOf(id);
+        const texts1 = (h1.body?.messages ?? []).map((m) => m.text);
+        const texts2 = (h2.body?.messages ?? []).map((m) => m.text);
+        ok(
+          "缓存：get_entries 在飞期间状态变化 ⇒ 不缓存旧树，下一次 /history 重新取到新条目",
+          h1.status === 200 &&
+            h2.status === 200 &&
+            JSON.stringify(texts1) === JSON.stringify(["第一问", "答一", "第二问", "答二"]) &&
+            JSON.stringify(texts2) === JSON.stringify(["第一问", "答一", "第二问", "答二", "答三"]) &&
+            rpc === 2,
+          `texts1=${JSON.stringify(texts1)} texts2=${JSON.stringify(texts2)} rpc=${rpc}`,
+        );
+      });
+
       // R11d：换叶后立刻 /history 必须读新分支（缓存先被旧分支预热，/tree 后不得被旧缓存骗）
       {
         const file = path.join(tmp, "sessions", `rewind-tree-cache-branch-${(seq += 1)}.jsonl`);
@@ -699,6 +738,16 @@ const MUTANTS = [
         file: "server.mjs",
         find: "  invalidateHistoryTreeCache(session);\n  return {\n    entryId,",
         replace: "  return {\n    entryId,",
+      },
+    ],
+  },
+  {
+    name: "缓存竞态：get_entries 在飞期间状态变化仍用旧树回填缓存",
+    edits: [
+      {
+        file: "server.mjs",
+        find: "                const unchanged = historyTreeFingerprint(live, { activity: false }) === fingerprintBefore;",
+        replace: "                const unchanged = true;",
       },
     ],
   },

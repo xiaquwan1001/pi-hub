@@ -524,6 +524,9 @@ export class LiveSession {
    * @param {any} rec 原始 pi 事件（取 message.timestamp 做匹配）
    */
   #holdUserMessage(emit, rec) {
+    // 重入/异常防线：上一个 hold 还挂着时先释放冲刷（emit 旧 user_message 并按序重路由其 heldRecs），
+    // 绝不能直接清空 `heldRecs`，否则旧 hold 期间缓冲的 rec（可能含 queue_update）会被丢掉。
+    while (this.pendingUserMessage) this.#releaseUserMessage(this.pendingUserMessage, null);
     const pending = {
       emit,
       tsMs: Number.isFinite(rec?.message?.timestamp) ? rec.message.timestamp : null,
@@ -531,7 +534,6 @@ export class LiveSession {
       timer: null,
     };
     this.pendingUserMessage = pending;
-    this.heldRecs = [];
     this.#tryResolveUserMessage(pending);
   }
 

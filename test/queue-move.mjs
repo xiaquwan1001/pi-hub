@@ -127,6 +127,38 @@ if (SELFTEST) {
       "clamp-append-to-end",
       () => copySrc("clamp-append-to-end", replaceIn("queue-ops.mjs", "Math.min(from.index, targetList.length)", "targetList.length")),
     ],
+    [
+      "no-recent-removed-guard",
+      () =>
+        copySrc(
+          "no-recent-removed-guard",
+          replaceIn(
+            "queue-shadow.mjs",
+            "if (takeRecentQueueRemoved(state, target)) return false;",
+            "/* negative control: recent-removed guard disabled */",
+          ),
+        ),
+    ],
+    [
+      "no-image-hint-match",
+      () =>
+        copySrc(
+          "no-image-hint-match",
+          replaceIn("queue-shadow.mjs", "return delivered === item || delivered.startsWith(`${item}\\n\\n`);", "return delivered === item;"),
+        ),
+    ],
+    [
+      "hold-drops-buffer",
+      () =>
+        copySrc(
+          "hold-drops-buffer",
+          replaceIn(
+            "pi-session.mjs",
+            "while (this.pendingUserMessage) this.#releaseUserMessage(this.pendingUserMessage, null);",
+            "this.heldRecs = [];",
+          ),
+        ),
+    ],
   ];
   let bad = 0;
   for (const [name, build] of mutations) {
@@ -186,7 +218,7 @@ const pick = (v) => JSON.stringify(v);
 const queueOf = (s) => ({ steering: [...s.queue.steering], followUp: [...s.queue.followUp] });
 
 const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
-const { queueStateOf } = await import(pathToFileURL(path.join(SRC_DIR, "queue-shadow.mjs")).href);
+const { queueStateOf, recordQueueUserText } = await import(pathToFileURL(path.join(SRC_DIR, "queue-shadow.mjs")).href);
 
 /** 假会话：模拟 pi 的队列行为（clear_queue 清空+emit、steer/follow_up 入队+emit、返回 disposition）。 */
 class FakeSession {
@@ -1274,6 +1306,135 @@ const callsText = (s) => s.calls.map((c) => `${c.name}:${c.message ?? ""}`);
     "L5 pi-session 在 emit user_message 前调用 queueUserMessageHook（接线真实存在）",
     src.includes("this.queueUserMessageHook === \"function\"") && src.indexOf("this.queueUserMessageHook(out.emit)") < src.indexOf("this.emit(out.emit);", src.indexOf("this.queueUserMessageHook(out.emit)")),
   );
+}
+
+// ============================================================
+// L2. followUp 残留修复（同文本 steer+followUp / pi 图片尺寸提示 / kind 记录 / hold 不丢缓冲）
+// ============================================================
+{
+  // L6 同文本 steer+followUp：pi 顺序安全先发 queue_update（只清 steering，剩 followUp），
+  // 随后 user_message 兜底钩子不得把仍在队列的同文本 followUp 提前删掉。
+  {
+    const id = `s-deliver-same-${++seq}`;
+    const s = await openLive(id);
+    seedQueue(s, { steering: ["同文"], followUp: ["同文"] });
+    const seeded = (await api("GET", queuePath(id))).body;
+    const frames = [];
+    const unsub = s.subscribe((ev) => {
+      if (ev.type === "queue") frames.push(ev);
+    }, s.seq);
+    // pi 的 queue_update：steer 投递，清掉 steering 只留 followUp
+    s.queue = { steering: [], followUp: ["同文"] };
+    s.emitQueue();
+    const afterFrame = (await api("GET", queuePath(id))).body;
+    const frameCountBeforeMsg = frames.length;
+    const handledSteer = s.queueUserMessageHook?.({ type: "user_message", text: "同文" });
+    const mid = (await api("GET", queuePath(id))).body;
+    check(
+      "L6 同文本 steer+followUp：queue_update 先清 steering ⇒ user_message 不误删仍在队列的 followUp",
+      seeded.items.length === 2 &&
+        afterFrame.items.length === 1 &&
+        pick(afterFrame.followUp) === pick(["同文"]) &&
+        handledSteer === false &&
+        pick(mid.followUp) === pick(["同文"]) &&
+        mid.items.length === 1 &&
+        frames.length === frameCountBeforeMsg &&
+        mid.version === afterFrame.version,
+      `handled=${handledSteer} seeded=${pick(seeded.items.map((i) => [i.kind, i.text]))} frame=${pick(afterFrame.items)} mid=${pick(mid.items)}`,
+    );
+    // 随后 followUp 真正投递：queue_update 清空 + user_message 兜底不再删（影子已空）
+    s.queue = { steering: [], followUp: [] };
+    s.emitQueue();
+    const afterFollowFrame = (await api("GET", queuePath(id))).body;
+    const handledFollow = s.queueUserMessageHook?.({ type: "user_message", text: "同文" });
+    const end = (await api("GET", queuePath(id))).body;
+    check(
+      "L7 同文本 followUp 真正投递（queue_update + user_message）后影子才清空（不提前、不残留）",
+      afterFollowFrame.items.length === 0 && end.items.length === 0 && pick(end.followUp) === pick([]) && end.version === afterFollowFrame.version,
+      `handledFollow=${handledFollow} end=${pick(end)}`,
+    );
+    unsub();
+  }
+
+  // L8 带图 hints：pi 在带图排队消息正文后追加 `\n\n<尺寸提示>`，兜底 user_message 仍须命中
+  {
+    const id = `s-deliver-hints-${++seq}`;
+    const s = await openLive(id);
+    seedQueue(s, { steering: [], followUp: ["排队原句"] });
+    const handled = s.queueUserMessageHook?.({
+      type: "user_message",
+      text: "排队原句\n\n[Image resized to 1024x768 (0.4 MB)]",
+    });
+    const after = (await api("GET", queuePath(id))).body;
+    check(
+      "L8 带图 hints：user_message('原句\\n\\n[Image ...]') 兜底清掉同原文 followUp 项",
+      handled === true && after.items.length === 0 && pick(after.followUp) === pick([]),
+      `handled=${handled} after=${pick(after)}`,
+    );
+    // 阳/阴对照：分隔符不是 `\n\n` 的同前缀文本不得误匹配
+    const idNeg = `s-deliver-hints-neg-${++seq}`;
+    const sNeg = await openLive(idNeg);
+    seedQueue(sNeg, { steering: [], followUp: ["排队原句"] });
+    const miss = sNeg.queueUserMessageHook?.({ type: "user_message", text: "排队原句扩展" });
+    const negAfter = (await api("GET", queuePath(idNeg))).body;
+    check(
+      "L8b 阴控：同前缀但非 '\\n\\n' 分隔的文本不误删队列项",
+      miss === false && negAfter.items.length === 1 && pick(negAfter.followUp) === pick(["排队原句"]),
+      `miss=${miss} after=${pick(negAfter)}`,
+    );
+  }
+
+  // L9 recordQueueUserText：记录 kind（steering/followUp），兼容旧两参调用（kind=null）
+  {
+    const id = `s-user-kind-${++seq}`;
+    const s = await openLive(id);
+    const state = queueStateOf(s);
+    const okNew = recordQueueUserText(state, " 带图排队 ", "followUp");
+    const okOld = recordQueueUserText(state, "旧调用文本");
+    const byText = (text) => state.userTexts.find((entry) => entry.text === text);
+    check(
+      "L9 recordQueueUserText 记录 kind 且兼容旧两参调用（kind=null）",
+      okNew === true &&
+        okOld === true &&
+        byText("带图排队")?.kind === "followUp" &&
+        byText("旧调用文本")?.kind === null,
+      pick(state.userTexts),
+    );
+  }
+
+  // L10 server 路由：steer / follow-up / prompt(streamingBehavior) 传对应 kind
+  {
+    const id = `s-user-kind-route-${++seq}`;
+    const s = await openLive(id);
+    await api("POST", `/v1/sessions/${encodeURIComponent(id)}/steer`, { text: "插队K" });
+    await api("POST", `/v1/sessions/${encodeURIComponent(id)}/follow-up`, { text: "排队K" });
+    await api("POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text: "插话提示K", streamingBehavior: "steer" });
+    await api("POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text: "排队提示K", streamingBehavior: "followUp" });
+    const entries = queueStateOf(s).userTexts;
+    const kindOf = (text) => entries.find((entry) => entry.text === text)?.kind;
+    check(
+      "L10 server 路由把 steer/follow-up/prompt(streamingBehavior) 记成对应 kind",
+      kindOf("插队K") === "steering" &&
+        kindOf("排队K") === "followUp" &&
+        kindOf("插话提示K") === "steering" &&
+        kindOf("排队提示K") === "followUp",
+      pick(entries),
+    );
+  }
+
+  // L11 pi-session #holdUserMessage 重入时先释放冲刷旧 hold，不得清空 heldRecs 丢缓冲
+  {
+    const src = fs.readFileSync(path.join(SRC_DIR, "pi-session.mjs"), "utf8");
+    const start = src.indexOf("#holdUserMessage(emit, rec)");
+    const body = start >= 0 ? src.slice(start, src.indexOf("#tryResolveUserMessage(pending)", start + 1)) : "";
+    const releaseAt = body.indexOf("#releaseUserMessage(this.pendingUserMessage, null)");
+    const pendingAt = body.indexOf("this.pendingUserMessage = pending;");
+    check(
+      "L11 pi-session #holdUserMessage 先释放冲刷旧 hold（不清空未冲刷的 heldRecs）",
+      start >= 0 && releaseAt >= 0 && pendingAt > releaseAt && !body.includes("this.heldRecs = []"),
+      `releaseAt=${releaseAt} pendingAt=${pendingAt} body=${body.replace(/\n/g, " ").slice(0, 240)}`,
+    );
+  }
 }
 
 // ---------- 收尾 ----------

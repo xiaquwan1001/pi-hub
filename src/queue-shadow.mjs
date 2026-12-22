@@ -14,6 +14,8 @@ export const QUEUE_OP_LRU_MAX = 32;
 /** 用户入队文本短 LRU（来源分类用：hub 自己的 prompt/steer/follow-up 提交文本）。 */
 const USER_TEXT_MAX = 64;
 const USER_TEXT_TTL_MS = 10 * 60 * 1000;
+/** 「刚落下的 queue 帧已移除同文本项」的守卫时间窗（pi 顺序安全：queue_update 先于 user_message）。 */
+const QUEUE_REMOVED_GUARD_TTL_MS = 5000;
 
 /** @type {WeakMap<object, object>} session → queue state。 */
 const states = new WeakMap();
@@ -40,8 +42,10 @@ function createQueueState() {
     frameWaiters: new Set(),
     /** opId → 上次成功响应（LRU，Map 插入序）。 */
     opIds: new Map(),
-    /** hub 近期自己入队的文本（来源分类 `user`）。 */
+    /** hub 近期自己入队的文本（来源分类 `user`；`{text, ts, kind}`，kind 可为 null）。 */
     userTexts: [],
+    /** 最近一次自由态 queue 帧移除的项（`{ts, texts}`）：user_message 兜底钩子据此判「已由 queue 帧对账」。 */
+    lastQueueRemoved: null,
   };
 }
 
@@ -101,13 +105,15 @@ export function queueKnownTexts(state) {
 }
 
 /** 记一条 hub 自己真会写进队列的文本（带 `streamingBehavior` 的 prompt / steer / follow-up；
- * attach 与不带 `streamingBehavior` 的 prompt 不入队，不记），用于来源分类 `user`。 */
-export function recordQueueUserText(state, text) {
+ * attach 与不带 `streamingBehavior` 的 prompt 不入队，不记），用于来源分类 `user`。
+ * `kind`（可选，默认 null）：记录提交对应的队列种类 `steering`/`followUp`（兼容旧两参调用）。 */
+export function recordQueueUserText(state, text, kind = null) {
   if (!state) return false;
   const trimmed = typeof text === "string" ? text.trim() : "";
   if (!trimmed) return false;
+  const normalizedKind = QUEUE_KINDS.includes(kind) ? kind : null;
   state.userTexts = state.userTexts.filter((entry) => entry.text !== trimmed);
-  state.userTexts.push({ text: trimmed, ts: Date.now() });
+  state.userTexts.push({ text: trimmed, ts: Date.now(), kind: normalizedKind });
   if (state.userTexts.length > USER_TEXT_MAX) state.userTexts.splice(0, state.userTexts.length - USER_TEXT_MAX);
   return true;
 }
@@ -158,6 +164,37 @@ export function publishQueueFrame(session, state, snapshot, { bump = true } = {}
   return payload;
 }
 
+/** 旧影子 items 相对新快照被移除的文本（多重集差；空文本忽略）。 */
+function queueRemovedTexts(beforeItems, snapshot) {
+  const q = normalizeQueue(snapshot);
+  const remaining = new Map();
+  for (const kind of QUEUE_KINDS) {
+    for (const text of q[kind]) {
+      const t = String(text ?? "").trim();
+      if (!t) continue;
+      remaining.set(t, (remaining.get(t) ?? 0) + 1);
+    }
+  }
+  const removed = [];
+  for (const item of beforeItems ?? []) {
+    const t = String(item?.text ?? "").trim();
+    if (!t) continue;
+    const n = remaining.get(t) ?? 0;
+    if (n > 0) remaining.set(t, n - 1);
+    else removed.push(t);
+  }
+  return removed;
+}
+
+/** 把本次 queue 帧移除的文本并入 `lastQueueRemoved`（窗口内累加，供紧随其后的 user_message 判定）。 */
+function recordQueueRemoved(state, removed) {
+  if (!removed.length) return;
+  const now = Date.now();
+  const prev = state.lastQueueRemoved;
+  const kept = prev && now - prev.ts <= QUEUE_REMOVED_GUARD_TTL_MS && Array.isArray(prev.texts) ? prev.texts : [];
+  state.lastQueueRemoved = { ts: now, texts: [...kept, ...removed].slice(-16) };
+}
+
 /** hold 期间收到的帧只记入 `pendingSnapshot` / `holdObserved`，不 emit（DESIGN §4.1）。 */
 function handleQueueFrame(session, state, event) {
   if (state.bypass) return event;
@@ -166,7 +203,9 @@ function handleQueueFrame(session, state, event) {
     state.pendingSnapshot = snapshot;
     state.holdObserved.push(snapshot);
   } else {
+    const removed = queueRemovedTexts(state.items, snapshot);
     publishQueueFrame(session, state, snapshot, { bump: true });
+    recordQueueRemoved(state, removed);
   }
   for (const resolve of [...state.frameWaiters]) {
     try {
@@ -180,16 +219,46 @@ function handleQueueFrame(session, state, event) {
 }
 
 /**
+ * 投递文本匹配：trim 后逐字相等，或 pi 带图时在正文后追加 `\n\n<尺寸提示>` ⇒ 前缀命中
+ * （agent-session.js:819-828；覆盖 user_message 回显正文与队列原文不完全相等的情况）。
+ */
+function deliveryTextMatches(itemText, deliveredText) {
+  const item = typeof itemText === "string" ? itemText.trim() : "";
+  if (!item) return false;
+  const delivered = typeof deliveredText === "string" ? deliveredText.trim() : "";
+  if (!delivered) return false;
+  return delivered === item || delivered.startsWith(`${item}\n\n`);
+}
+
+/** 刚落下的 queue 帧是否已移除同文本项（是则消费一条记录返回 true，本次 user_message 不再重复删项）。 */
+function takeRecentQueueRemoved(state, deliveredText) {
+  const rec = state.lastQueueRemoved;
+  if (!rec || !Array.isArray(rec.texts) || rec.texts.length === 0) return false;
+  if (Date.now() - rec.ts > QUEUE_REMOVED_GUARD_TTL_MS) {
+    state.lastQueueRemoved = null;
+    return false;
+  }
+  const index = rec.texts.findIndex((removedText) => deliveryTextMatches(removedText, deliveredText));
+  if (index < 0) return false;
+  rec.texts.splice(index, 1);
+  if (rec.texts.length === 0) state.lastQueueRemoved = null;
+  return true;
+}
+
+/**
  * `user_message` 到达 = 排队项已投递（pi 的 queue_update 可能漏发/滞后）：
- * 按 steering 优先、followUp 次之的 FIFO 从影子移除首个同文本项并广播权威 queue 帧。
+ * 若刚落下的 queue 帧已移除同文本项（`lastQueueRemoved`），本次视为已由 queue 帧对账、返回 false
+ * （不得误删仍在队列的同文本另一项：同文本 steer+followUp 时 steering 的 queue_update 先到）；
+ * 否则按 steering 优先、followUp 次之的 FIFO 从影子移除首个同文本项并广播权威 queue 帧。
  * hold 期间跳过（事务结束会统一发布权威帧，不破坏 clear→改→重投窗口）。
  */
 function handleUserMessageDelivered(session, state, text) {
   if (state.held) return false;
   const target = typeof text === "string" ? text.trim() : "";
   if (!target) return false;
-  let index = state.items.findIndex((item) => item?.kind === "steering" && String(item.text ?? "").trim() === target);
-  if (index < 0) index = state.items.findIndex((item) => item?.kind === "followUp" && String(item.text ?? "").trim() === target);
+  if (takeRecentQueueRemoved(state, target)) return false;
+  let index = state.items.findIndex((item) => item?.kind === "steering" && deliveryTextMatches(item?.text, target));
+  if (index < 0) index = state.items.findIndex((item) => item?.kind === "followUp" && deliveryTextMatches(item?.text, target));
   if (index < 0) return false;
   const next = queueFromItems(state.items.filter((_, i) => i !== index));
   publishQueueFrame(session, state, next, { bump: true });

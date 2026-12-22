@@ -1753,13 +1753,16 @@ const historyTreeGeneration = new WeakMap();
 
 const historyTreeGenerationOf = (session) => historyTreeGeneration.get(session) ?? 0;
 
-function historyTreeFingerprint(session) {
+function historyTreeFingerprint(session, { activity = true } = {}) {
   const st = session?.state ?? {};
   return JSON.stringify([
     session?.id ?? null,
     session?.sessionFile ?? null,
     session?.seq ?? null,
-    session?.lastActivity ?? null,
+    // `lastActivity` 在每次 stdout 行都会刷新（含 get_entries 自己的 response 行）——
+    // 并发竞态检查（before/after）排除它，否则响应自身必变导致缓存永不写入；
+    // 读命中时（activity=true）仍看它，任何新帧都会让缓存失效。
+    activity ? (session?.lastActivity ?? null) : null,
     st.status ?? session?.status ?? null,
     st.isStreaming ?? session?.isStreaming ?? null,
     st.isCompacting ?? session?.isCompacting ?? null,
@@ -3384,11 +3387,19 @@ export function createHubServer({
               const generationBefore = historyTreeGenerationOf(live);
               let tree = readHistoryTreeCache(live);
               const fromCache = Boolean(tree);
+              // 并发竞态（不只看显式 invalidate）：get_entries 在飞期间会话状态/seq 变了
+              // （新消息、完成事件、换叶之外的状态变化）⇒ 返回的 tree 可能是旧快照，
+              // 绝不能用「最新指纹」把它写进缓存（否则接下来 TTL 内全都读旧值）；
+              // 状态位（不含 get_entries 响应自身会刷新的 lastActivity）不一致就不缓存。
+              const fingerprintBefore = historyTreeFingerprint(live, { activity: false });
               if (!tree) tree = await live.command("get_entries", {}).catch(() => null);
               const entries = Array.isArray(tree?.entries) ? tree.entries : [];
               const leafId = tree?.leafId ?? null;
               if (entries.length) {
-                if (!fromCache && historyTreeGenerationOf(live) === generationBefore) writeHistoryTreeCache(live, tree);
+                const unchanged = historyTreeFingerprint(live, { activity: false }) === fingerprintBefore;
+                if (!fromCache && unchanged && historyTreeGenerationOf(live) === generationBefore) {
+                  writeHistoryTreeCache(live, tree);
+                }
                 active = leafId ? activeHistoryMessages(entries, leafId) : [];
                 treeResolved = true;
               }
@@ -3605,8 +3616,10 @@ export function createHubServer({
             });
           }
           // 来源分类 `user`：只有真会往队列写的路径才记（带 streamingBehavior 的 prompt；无它则直接执行不入队，
-          // attach 分支已在上面提前返回）。
-          if (streamingBehavior) recordQueueUserText(ensureQueueState(session), payload.message);
+          // attach 分支已在上面提前返回）。kind 跟 streamingBehavior 走：steer → steering，followUp → followUp。
+          if (streamingBehavior) {
+            recordQueueUserText(ensureQueueState(session), payload.message, streamingBehavior === "steer" ? "steering" : "followUp");
+          }
           // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
           // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
           // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
@@ -3639,7 +3652,7 @@ export function createHubServer({
             return json(res, 202, { ok: true, mode: "attached", forwarded: true });
           }
           // 来源分类 `user`：只有真正入队（非 attach）才记；attach 转桌面信箱，hub 不观测它的队列帧。
-          recordQueueUserText(ensureQueueState(session), payload.message);
+          recordQueueUserText(ensureQueueState(session), payload.message, "followUp");
           const data = await runQueueWriteWindow(session, () =>
             session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }),
           ).catch((err) => {
@@ -3661,7 +3674,7 @@ export function createHubServer({
             return json(res, 200, { ok: true, mode: "attached", forwarded: true });
           }
           // 来源分类 `user`：steer 直接进 pi 队列（attach 分支已在上面提前返回）。
-          recordQueueUserText(ensureQueueState(session), body.text);
+          recordQueueUserText(ensureQueueState(session), body.text, "steering");
           await runQueueWriteWindow(session, () => session.command("steer", { message: body.text }));
           return json(res, 200, { ok: true });
         }
