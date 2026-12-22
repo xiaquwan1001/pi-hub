@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.76.0 — 2026-12-22（新建会话 cwd 回归断言 + 分组菜单/boot 结构化测试；消费 web 0.75.0 / android 0.63.0）
+
+> 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.75.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.76.0 | 0.75.0 | 0.63.0 |；protocolVersion 仍 1。
+
+- **新建会话 cwd 回归**：`web-compose` 增 `draftCwdOfKey` 单测；`web-new-session` 在 `pihub.cwd` 指向旧工作区时仍按草稿键 cwd 建会话；`web-ui` 顶栏 ＋ 目标断言同步。
+- **分组交互统一测试（R1）**：新增 `test/web-group-menu.mjs`（气泡右键/长按/内联重命名/删除二次确认/新建弹层 + 3 条阴控）并接入 `gate.sh --fast`；同步 `web-workspace-groups`/`web-render`/`web-ui`。
+- **开机名单结构化测试（R4）**：`test/web-boot-panel.mjs` 覆盖勾选项目/@at/别名行/文件夹选择器/保留行写回与变异阴控。
+- **测试/门**：`bash scripts/gate.sh --fast` PASS FAIL=0 SKIP=0；`check-compat` PASS；protocol gen/test/fixtures 同步绿。
+
 ## v0.75.0 — 2026-12-22（原生 pi 模型/网关配置 + 新建会话标题断言；消费 protocol 1.16.0 / web 0.74.0 / android 0.62.0）
 
 > 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.74.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.75.0 | 0.74.0 | 0.62.0 |；protocolVersion 仍 1。
