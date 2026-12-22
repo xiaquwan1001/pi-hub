@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -41,6 +41,15 @@ const pickerSrc = fs.existsSync(pickerPath) ? fs.readFileSync(pickerPath, "utf8"
 
 line("S1 新建会话 cwd 不再依赖 datalist（`list=\"cwd-options\"` 与 `<datalist>` 已移除）", !html.includes("list=\"cwd-options\"") && !html.includes("<datalist"));
 line("S2 表单有选择文件夹按钮与自定义候选容器", /id="btn-cwd-browse"/.test(html) && /id="cwd-suggestions"/.test(html) && /id="new-cwd"[^>]*aria-controls="cwd-suggestions"/.test(html));
+const labelRowMatch = html.match(/<div class="cwd-label-row">[\s\S]*?<\/div>/);
+line(
+  "S2b 选择文件夹按钮与工作区 cwd 标签同横栏（输入框独占下一行）",
+  Boolean(labelRowMatch) &&
+    labelRowMatch[0].includes('for="new-cwd"') &&
+    labelRowMatch[0].includes('id="btn-cwd-browse"') &&
+    !labelRowMatch[0].includes('id="new-cwd"') &&
+    /\.cwd-label-row\s*\{[^}]*justify-content:\s*space-between/.test(fs.readFileSync(path.join(WEB, "style.css"), "utf8")),
+);
 line(
   "S3 文件夹选择器模态结构齐（modal/path/list/up/home/cancel/select）",
   ["cwd-picker-modal", "cwd-picker-title", "cwd-picker-path", "cwd-picker-list", "cwd-picker-up", "cwd-picker-home", "cwd-picker-cancel", "cwd-picker-select"].every((id) => html.includes(`id="${id}"`)),
@@ -49,6 +58,30 @@ line("S4 app.js 接线 bindCwdPicker", /import \{ bindCwdPicker \} from "\.\/cwd
 line(
   "S5 cwd-picker.js 走契约端点 + list=1 且 import endpointPath",
   /from "\.\/protocol-path\.js"/.test(pickerSrc) && /endpointPath\("workspace"\)/.test(pickerSrc) && /list=1/.test(pickerSrc),
+);
+// S6：纯函数（相对标签 + known/dir 去重归并）单测（Node 直接 import model 叶子）
+const wsMod = await import(pathToFileURL(path.join(WEB, "workspaces.js")).href);
+const s6Label = [
+  wsMod.cwdSuggestionLabel("/home/me/proj/sub", "/home/me/proj"),
+  wsMod.cwdSuggestionLabel("/home/me/proj", "/"),
+  wsMod.cwdSuggestionLabel("/other/x", "/home/me/proj"),
+];
+line(
+  "S6 候选展示相对当前目录（cwdSuggestionLabel）",
+  s6Label[0] === "sub" && s6Label[1] === "home/me/proj" && s6Label[2] === "/other/x",
+  JSON.stringify(s6Label),
+);
+const s6Merged = wsMod.mergeCwdSuggestions(
+  [{ kind: "known", value: "/w/a/", label: "a" }, { kind: "known", value: "/w/b", label: "b" }],
+  [{ kind: "dir", value: "/w/a", label: "a" }, { kind: "dir", value: "/w/c", label: "c" }],
+);
+line(
+  "S6 known/dir 按归一化路径去重保序（known 保留 tag 项）",
+  s6Merged.length === 3 &&
+    s6Merged.map((x) => x.value).join(",") === "/w/a/,/w/b,/w/c" &&
+    s6Merged[0].kind === "known" &&
+    s6Merged[2].kind === "dir",
+  JSON.stringify(s6Merged),
 );
 
 if (!fs.existsSync(FIREFOX)) {
@@ -207,6 +240,26 @@ try {
   await evaluate(`document.getElementById("btn-new-session-toggle").click()`);
   await sleep(150);
 
+  // B0：布局 —— 「选择文件夹」按钮与「工作区 cwd」标签同横栏右对齐，输入框独占整行
+  const b0 = JSON.parse(
+    await evaluate(`(() => {
+      const row = document.querySelector("#new-session .cwd-label-row");
+      const label = row.querySelector("label");
+      const btn = document.getElementById("btn-cwd-browse");
+      const input = document.getElementById("new-cwd");
+      const r = (el) => el.getBoundingClientRect();
+      const rr = r(row), lr = r(label), br = r(btn), ir = r(input);
+      return JSON.stringify({
+        sameRow: Math.abs((lr.top + lr.bottom) / 2 - (br.top + br.bottom) / 2) <= 4,
+        btnRight: Math.abs(rr.right - br.right) <= 1.5,
+        btnAfterLabel: br.left >= lr.right - 1,
+        inputBelow: ir.top >= rr.bottom - 1,
+        inputFull: Math.abs(ir.left - rr.left) <= 1.5 && Math.abs(ir.right - rr.right) <= 1.5,
+      });
+    })()`),
+  );
+  line("B0 选择文件夹按钮与 cwd 标签同栏右对齐、输入框整行", b0.sameRow && b0.btnRight && b0.btnAfterLabel && b0.inputBelow && b0.inputFull, JSON.stringify(b0));
+
   // B1：输入 `<tmp>/w` → 候选应含 ws-a / ws-b（文件系统一级目录 + 已知工作区），且不含 file notes.txt
   const b1 = JSON.parse(
     await evaluate(`(async () => {
@@ -219,9 +272,14 @@ try {
     })()`),
   );
   const b1Texts = b1.items.map((x) => x.text);
-  line("B1 文件系统前缀联想：`<tmp>/w` 出 ws-a / ws-b", !b1.hidden && b1Texts.includes("ws-a") && b1Texts.includes(WS_B), JSON.stringify(b1Texts));
+  line("B1 文件系统前缀联想：`<tmp>/w` 出 ws-a / ws-b（相对当前目录展示，不带根前缀）", !b1.hidden && b1Texts.includes("ws-a") && b1Texts.includes("ws-b") && !b1Texts.some((x) => String(x).startsWith(tmp)), JSON.stringify(b1Texts));
   line("B1 不列普通文件（notes.txt 不在候选）", !b1Texts.some((x) => String(x).includes("notes.txt")), JSON.stringify(b1Texts));
-  line("B2 已有工作区（会话 cwd=WS_B）带 cwdPicker.knownTag 标记", b1.items.some((x) => x.text === WS_B && x.tag === "已有工作区"), JSON.stringify(b1.items.find((x) => x.text === WS_B)));
+  const b1Known = b1.items.filter((x) => x.text === "ws-b");
+  line(
+    "B2 已有工作区（会话 cwd=WS_B）与目录候选去重归并，只留一条带 cwdPicker.knownTag",
+    b1Known.length === 1 && b1Known[0].tag === "已有工作区",
+    JSON.stringify(b1Known),
+  );
 
   // B3：点击候选 ws-a → 写回完整路径、候选收起
   const b3 = JSON.parse(
@@ -302,6 +360,74 @@ try {
   line("B4 主目录按钮跳到服务端 home", b4e.path === os.homedir() || b4e.path === process.env.HOME, JSON.stringify(b4e));
   await evaluate(`document.getElementById("cwd-picker-cancel").click()`);
   await sleep(100);
+
+  // C：焦点/点击移出「新建会话」自动折叠（表单内/选择器内不算移开）
+  const c1 = JSON.parse(
+    await evaluate(`(() => {
+      const form = document.getElementById("new-session");
+      const input = document.getElementById("new-cwd");
+      input.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      return JSON.stringify({ hidden: form.hidden });
+    })()`),
+  );
+  line("C1 点击表单内部（输入框）不折叠", c1.hidden === false, JSON.stringify(c1));
+  const cModal = JSON.parse(
+    await evaluate(`(() => {
+      const form = document.getElementById("new-session");
+      const picker = document.getElementById("cwd-picker-modal");
+      picker.hidden = false;
+      picker.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const kept = form.hidden === false;
+      picker.hidden = true;
+      return JSON.stringify({ kept });
+    })()`),
+  );
+  line("C1b 选择文件夹模态内操作不折叠新建会话", cModal.kept === true, JSON.stringify(cModal));
+  const c2 = JSON.parse(
+    await evaluate(`(async () => {
+      const search = document.getElementById("session-search");
+      search.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      return JSON.stringify({
+        hidden: document.getElementById("new-session").hidden,
+        expanded: document.getElementById("btn-new-session-toggle").getAttribute("aria-expanded"),
+      });
+    })()`),
+  );
+  line("C2 点击其他内容（搜索框）自动折叠新建会话并同步 aria-expanded", c2.hidden === true && c2.expanded === "false", JSON.stringify(c2));
+  const c3 = JSON.parse(
+    await evaluate(`(async () => {
+      const toggle = document.getElementById("btn-new-session-toggle");
+      toggle.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const input = document.getElementById("new-cwd");
+      const search = document.getElementById("session-search");
+      // 无头浏览器不派发程序化 focus 的 focusout，直接投递同形事件验证折叠路径。
+      input.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: search }));
+      await new Promise((r) => setTimeout(r, 40));
+      return JSON.stringify({
+        hidden: document.getElementById("new-session").hidden,
+        expanded: toggle.getAttribute("aria-expanded"),
+      });
+    })()`),
+  );
+  line("C3 焦点移出到其他控件（focusout）自动折叠", c3.hidden === true && c3.expanded === "false", JSON.stringify(c3));
+  const c4 = JSON.parse(
+    await evaluate(`(async () => {
+      const toggle = document.getElementById("btn-new-session-toggle");
+      toggle.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const form = document.getElementById("new-session");
+      const input = document.getElementById("new-cwd");
+      input.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: document.getElementById("btn-cwd-browse") }));
+      await new Promise((r) => setTimeout(r, 40));
+      const kept = form.hidden === false;
+      toggle.click();
+      await new Promise((r) => setTimeout(r, 40));
+      return JSON.stringify({ kept, closed: form.hidden === true });
+    })()`),
+  );
+  line("C4 焦点在新建会话内部移动不折叠；再点开关可正常收起", c4.kept === true && c4.closed === true, JSON.stringify(c4));
 
   const errs = JSON.parse(await evaluate(`JSON.stringify(window.__errs || [])`));
   line("B5 页面无脚本错误", errs.length === 0, JSON.stringify(errs));
