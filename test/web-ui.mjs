@@ -7346,10 +7346,10 @@ function n4UiChecks(src) {
       gd.includes("state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);"),
   );
   add(
-    "N4 UI 空名不建组 + createOnly 才显示多选区（open/closeGroupDirPicker）",
+    "N4 UI 空名不建组 + 新建弹层显示多选区（open/closeGroupDirPicker）",
     gd.includes("if (!name.trim()) return;") &&
-      gd.includes("if (groupManageCreateOnly) openGroupDirPicker();") &&
-      gd.includes("else closeGroupDirPicker();"),
+      gd.includes("  openGroupDirPicker();") &&
+      gd.includes("closeGroupDirPicker()"),
   );
   const frozenZh = {
     "drawer.groupPickTitle": "选择分组工作区目录",

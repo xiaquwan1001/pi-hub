@@ -175,12 +175,12 @@ check("J4 搜索态忽略/隐藏分组 tab",
 check("J5 持久化键与写回单一入口",
   state.includes('workspaceGroups: "pihub.workspaceGroups"') && sessions.includes("loadWorkspaceGroupPrefs()") &&
   sessions.includes("store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(state.workspaceGroups))"));
-check("J6 移动与分组弹层接线 + 新建按钮（web-group-ux-r1）+ 删除二次确认 + Esc",
+check("J6 移动与新建分组弹层接线（无管理列表）+ 气泡菜单删除二次确认 + bindGroupTabMenu + Esc（R1 统一）",
   html.includes('id="btn-group-move"') && html.includes('id="move-group-modal"') &&
-  html.includes('id="group-manage-modal"') && dialogs.includes("function openMoveGroupDialog(") &&
-  dialogs.includes("function openGroupManageDialog(") && dialogs.includes("groupManageCreateOnly") &&
-  dialogs.includes("if (groupManageCreateOnly) {") && dialogs.includes("window.confirm(t(\"dialogs.groupDeleteConfirm\"") &&
-  dialogs.includes("closeGroupModals();") &&
+  html.includes('id="group-manage-modal"') && !html.includes('id="group-manage-list"') &&
+  dialogs.includes("function openMoveGroupDialog(") && dialogs.includes("function openGroupManageDialog(") &&
+  dialogs.includes("window.confirm(t(\"dialogs.groupDeleteConfirm\"") &&
+  dialogs.includes("bindGroupTabMenu();") && dialogs.includes("closeGroupModals();") &&
   drawer.includes("group-tab-create") && drawer.includes('t("drawer.groupCreate")') &&
   !drawer.includes("group-tab-manage") && !drawer.includes('t("drawer.groupManage")'));
 check("J7 可访问性与尺寸：role=tab/aria-selected + 点击区 min-height",
@@ -231,8 +231,8 @@ export function n4WebChecks(src) {
     gd.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
     gd.includes("nextActiveGroupTabAfterCreate(state.workspaceGroups)") &&
     gd.includes("mergeWorkspaceList(state.workspaces, local, hidden)"));
-  ck("N4-web 提交：createOnly 下打开弹层才显示多选区（openGroupDirPicker / closeGroupDirPicker）+ 错误行",
-    gd.includes("if (groupManageCreateOnly) openGroupDirPicker();") && gd.includes("else closeGroupDirPicker();") &&
+  ck("N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",
+    gd.includes("  openGroupDirPicker();") && gd.includes("closeGroupDirPicker()") &&
     gd.includes("setGroupManageError(") && gd.includes('$("group-manage-error")'));
   ck("N4-web 提交：空名不建组（name.trim() 守卫仍在）", gd.includes('if (!name.trim()) return;'));
   // i18n：§3 冻结 10 键两端同键且值逐字相等
@@ -281,7 +281,7 @@ for (const name of [
   "N4-web 多选：目录空态/读取失败走冻结键（groupPickEmpty/groupPickLoadFailed）",
   "N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
   "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
-  "N4-web 提交：createOnly 下打开弹层才显示多选区（openGroupDirPicker / closeGroupDirPicker）+ 错误行",
+  "N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",
   "N4-web 提交：空名不建组（name.trim() 守卫仍在）",
   "N4-web i18n：冻结 10 键落入 zh-CN 表且值逐字相等",
   "N4-web i18n：冻结 10 键落入 en 表（非空且占位符一致）",

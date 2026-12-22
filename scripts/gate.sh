@@ -306,6 +306,9 @@ case "$MODE" in
     # 工作区自定义分组（workspace-groups-r1）：纯逻辑 + 接线 + --selftest 坏样本
     run_step "web-workspace-groups" 180 node "$HUB/test/web-workspace-groups.mjs"
     run_step "web-workspace-groups:selftest" 240 node "$HUB/test/web-workspace-groups.mjs" --selftest
+    # 分组交互统一（user-todo-20261222-r2 R1）：气泡右键/长按锚定菜单 + 内联重命名 + 新建弹层只留表单
+    run_step "web-group-menu" 180 node "$HUB/test/web-group-menu.mjs"
+    run_step "web-group-menu:selftest" 240 node "$HUB/test/web-group-menu.mjs" --selftest
     # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲；dispatch-r12 细粒度 liveness + 对账广播）：
     # contract fail-open + v1/v2 兼容 + registry reap/evict + 真契约集成
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"

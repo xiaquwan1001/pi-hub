@@ -4685,17 +4685,24 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const pinnedFirstCwd = document.querySelector("#session-list .group-toggle")?.dataset.cwd ?? "";
   state.pinnedWorkspaces = [];
-  // 再次点击当前已选中的自定义组 = 打开分组管理（改名/排序/删除）
+  // R1（user-todo-20261222-r2）：再次点击当前已选中的自定义组只选中（不开中心管理弹窗）
   document.querySelector('[data-group-tab="g1"]').click();
   const manageOpened = document.getElementById("group-manage-modal").hidden === false;
-  const manageTitle = document.getElementById("group-manage-title").textContent;
-  const manageListVisible = document.getElementById("group-manage-list").hidden === false;
-  document.getElementById("group-manage-close").click();
-  // 点「新建分组」= 只开新建表单；提交后创建成功并关层
+  // R1：右键已有分组气泡 = 锚定菜单（重命名/上移/下移/删除；首个上移禁用）；Esc 关闭
+  const g1Tab = document.querySelector('[data-group-tab="g1"]');
+  g1Tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+  const ctxMenu = document.getElementById("group-tab-menu");
+  const ctxMenuVisible = Boolean(ctxMenu && ctxMenu.hidden === false);
+  const ctxItems = ctxMenu ? [...ctxMenu.querySelectorAll("button")].map((b) => b.textContent) : [];
+  const ctxUpDisabled = ctxMenu?.querySelector('[data-group-tab-act="up"]')?.disabled === true;
+  const ctxDownDisabled = ctxMenu?.querySelector('[data-group-tab-act="down"]')?.disabled === true;
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  const ctxMenuClosed = !ctxMenu || ctxMenu.hidden === true;
+  // 点「新建分组」= 只开新建表单（无已有组管理列表）；提交后创建成功并关层
   document.querySelector(".group-tab-create").click();
   const createOpened = document.getElementById("group-manage-modal").hidden === false;
   const createTitle = document.getElementById("group-manage-title").textContent;
-  const createListHidden = document.getElementById("group-manage-list").hidden === true;
+  const createListAbsent = document.getElementById("group-manage-list") === null;
   const nameInput = document.getElementById("group-manage-new-name");
   nameInput.value = "新组";
   document.getElementById("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -4716,7 +4723,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
   const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
-  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, groupCwds, pinnedFirstCwd, manageOpened, manageTitle, manageListVisible, createOpened, createTitle, createListHidden, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, groupCwds, pinnedFirstCwd, manageOpened, ctxMenuVisible, ctxItems, ctxUpDisabled, ctxDownDisabled, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
 })()`;
 
 function wgRenderChecks(obs) {
@@ -4738,11 +4745,13 @@ function wgRenderChecks(obs) {
     err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} allAgain=${r?.allAgainCwds}`,
   );
   add(
-    "场景 WG（X19 G6/G7）：再次点当前自定义组开管理；新建分组按钮只开新建表单且提交创建成功并关层",
-    r?.manageOpened === true && r.manageTitle === "管理分组" && r.manageListVisible === true &&
-      r.createOpened === true && r.createTitle === "新建分组" && r.createListHidden === true && r.createClosed === true &&
+    "场景 WG（R1 统一交互）：单击当前自定义组只选中（不开管理弹窗）；右键气泡弹锚定菜单（重命名/上移/下移/删除，首末项边界禁用，Esc 关闭）；新建按钮只开新建表单（无管理列表）并提交创建成功",
+    r?.manageOpened === false &&
+      r?.ctxMenuVisible === true && Array.isArray(r?.ctxItems) && r.ctxItems.join(",") === "重命名,上移,下移,删除" &&
+      r?.ctxUpDisabled === true && r?.ctxDownDisabled === true && r?.ctxMenuClosed === true &&
+      r?.createOpened === true && r.createTitle === "新建分组" && r.createListAbsent === true && r.createClosed === true &&
       Array.isArray(r?.tabsAfterCreate) && r.tabsAfterCreate.includes("新组"),
-    err(r) || `manage=${r?.manageOpened}/${r?.manageTitle}/${r?.manageListVisible} create=${r?.createOpened}/${r?.createTitle}/${r?.createListHidden}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
+    err(r) || `manage=${r?.manageOpened} menu=${r?.ctxMenuVisible}/${JSON.stringify(r?.ctxItems)}/${r?.ctxUpDisabled}/${r?.ctxDownDisabled}/${r?.ctxMenuClosed} create=${r?.createOpened}/${r?.createTitle}/${r?.createListAbsent}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
   );
   add(
     "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落全部且工作区仍在",
