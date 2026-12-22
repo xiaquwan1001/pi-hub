@@ -1,5 +1,16 @@
 # 变更记录（pi-hub）
 
+## v0.74.0 — 2026-12-22（boot-GUI 窄端点 + operator 文件边界 + 意外终止/entryId 投影 + 消费 protocol 1.15.0 / web 0.73.0 / android 0.61.0）
+
+> 依赖 pin：pi-hub-protocol ^1.15.0、pi-hub-web 精确 0.73.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.74.0 | 0.73.0 | 0.61.0 |；protocolVersion 仍 1。
+
+- **boot-GUI 端点（t-20261221-ee9f2b）**：新增 `src/boot-config.mjs` 与 `GET/PUT /v1/ops/boot-list`、`GET/PUT /v1/workspaces/boot-inbox`（operator+CSRF、固定文件/已知工作区路径闸、符号链接 403、tmp+rename+.bak、大小上限、validateOnly 临时试算）；校验只调 plugin `taskboard boot --validate --json`（`PI_HUB_BOOT_VALIDATE_BIN` 可配，不可用/旧版/超时诚实返回 `boot_validator_unavailable` 不伪造 ok）；`test/boot-gui.mjs` 正/阴控 + `test/web-boot-panel.mjs`。
+- **web 运维/附件授权**：本机回环 cookie 默认 operator 并保持 CSRF/非回环 viewer 403；operator 读文件受控根 + 敏感路径 denylist（realpath/符号链接同判）；`test/files.mjs`/`ops-panel-readonly.mjs`/`web-attachments-cross.mjs` 同步。
+- **意外终止与 entryId 投影**：`pi-session.mjs`/`attached-session.mjs`/`sessions-index.mjs`/`server.normalizeMessages` 透传 `errorMessage` 与 `user_message.entryId`（`message_end(user)` 发出 + 尾窗解析 + 去重/降级）；`test/termination.mjs`、`test/user-message-entryid.mjs` 正/阴控。
+- **B-37 摘录分享卡片配套**：`test/share-card-render.mjs`（假 Canvas 真渲染 + 阴控必红）与 `test/web-ui.mjs`/`web-model.mjs`/`web-parity-fixtures.mjs` 断言同步；`check-behavior-intents.mjs` A12 基线 android 286 / web 293 / 表内 43。
+- **测试/门**：`bash scripts/gate.sh --fast` PASS FAIL=0 SKIP=0；protocol gen/test、cross parity 189 / spec 557 断言、Android `scripts/gate.sh --fast` / `check-ui.sh` / 单测 1419 全绿；默认 PATH plugin 升 `pi-taskboard@0.5.0` 后 boot 校验真实 `available:true, ok:true`。
+
+
 > 一个 tag = 一个可安装版本；`v*` tag 会触发 CI 做 `npm pack` 并把 tarball 挂到 GitHub Release
 > （`.github/workflows/ci.yml` 的 `pack` job，资产名 `pi-hub-server-<version>.tgz`）。
 > `package.json` 的 `version` 是唯一真源：`src/update-check.mjs` 的 `HUB_VERSION`、`-h` banner、
