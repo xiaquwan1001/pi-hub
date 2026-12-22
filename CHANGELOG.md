@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.75.0 — 2026-12-22（原生 pi 模型/网关配置 + 新建会话标题断言；消费 protocol 1.16.0 / web 0.74.0 / android 0.62.0）
+
+> 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.74.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.75.0 | 0.74.0 | 0.62.0 |；protocolVersion 仍 1。
+
+- **原生 pi 模型/网关配置端点**：新增 `src/pi-config.mjs` 与 `GET /v1/pi/model-config`、`PUT /v1/pi/model-config/gateway`（operator+CSRF、脱敏摘要、key 留空保持/clearKey 显式清、rev 乐观锁、0600/备份/原子写、坏 JSON 不覆盖、1 MiB 上限与回滚）；`test/pi-config.mjs` 正/阴控。
+- **新建会话标题**：`test/web-new-session.mjs` 断言改为当前工作区名（`ws-a`/`ws-b`）。
+- **测试/门**：`bash scripts/gate.sh --fast` PASS FAIL=0 SKIP=0；protocol gen/test/fixtures、cross-platform spec/api/parity、Android 全量单测 1433/0、`check-ui.sh` 全绿。
+
+
 ## v0.74.0 — 2026-12-22（boot-GUI 窄端点 + operator 文件边界 + 意外终止/entryId 投影 + 消费 protocol 1.15.0 / web 0.73.0 / android 0.61.0）
 
 > 依赖 pin：pi-hub-protocol ^1.15.0、pi-hub-web 精确 0.73.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.74.0 | 0.73.0 | 0.61.0 |；protocolVersion 仍 1。
