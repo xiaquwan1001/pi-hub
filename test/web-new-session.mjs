@@ -83,9 +83,11 @@ function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css 
   const newSessionBody = newSessionSrc.slice(0, newSessionSrc.indexOf("\n}\n") + 3);
 
   // H1-① 单一实现：三个 ＋ 入口（顶栏 / 折叠图标栏 / 抽屉分组）都走同一个 newSessionIn
-  const btnNewWired = /addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd \?\? store\(STORE_KEYS\.cwd\) \?\? null\)\)/.test(sessions);
+  const btnNewWired = /const newSessionCwd = \(\) => state\.session\?\.cwd \|\| draftCwdOfKey\(state\.draftKey\) \|\| store\(STORE_KEYS\.cwd\) \|\| null;/.test(sessions) &&
+    sessions.includes('$("btn-new").addEventListener("click", () => newSessionIn(newSessionCwd()))') &&
+    sessions.includes('$("btn-rail-new").addEventListener("click", () => newSessionIn(newSessionCwd()))');
   check(
-    "H1 顶栏 ＋ 与折叠栏 ＋ 都走同一个 newSessionIn（单一实现）",
+    "H1 顶栏 ＋ 与折叠栏 ＋ 都走同一个 newSessionIn（单一实现；目标优先当前草稿键 cwd）",
     btnNewWired && sessions.includes('$("btn-new").addEventListener') && sessions.includes('$("btn-rail-new").addEventListener'),
   );
   check("H1 分组 ＋ 也走同一个 newSessionIn", /newSessionIn\(add\.dataset\.cwd\)/.test(drawer));
@@ -150,8 +152,8 @@ function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css 
       !/sessions-create|method:\s*"POST"/.test(draftBody),
   );
   check(
-    "L2 ensureSession 用草稿工作区（STORE_KEYS.cwd）建会话并把 pendingModel 放进 body.model，成功后清空",
-    /const cwd = store\(STORE_KEYS\.cwd\)/.test(ensureBody) &&
+    "L2 ensureSession 用本标签页草稿键 cwd（draftCwdOfKey）建会话、localStorage 仅兜底，并把 pendingModel 放进 body.model，成功后清空",
+    /const cwd = draftCwdOfKey\(state\.draftKey\) \|\| store\(STORE_KEYS\.cwd\) \|\| state\.session\?\.cwd \|\| ""/.test(ensureBody) &&
       /if \(pending\) body\.model = pending;/.test(ensureBody) &&
       /state\.pendingModel = "";/.test(ensureBody),
   );
@@ -1080,6 +1082,9 @@ const firstSend = JSON.parse(
     const input = document.getElementById("prompt");
     input.value = "草稿里的第一句";
     input.dispatchEvent(new Event("input"));
+    // 回归：localStorage 的 pihub.cwd 停在别的工作区（配额满静默失败/另一标签页覆盖）时，
+    // 预览是 WS_B 草稿的新会话必须仍按本标签页草稿键 n:<WS_B> 建会话，不得落回旧工作区。
+    try { localStorage.setItem("pihub.cwd", ${JSON.stringify(WS_A)}); } catch {}
     window.__stub.posts = 0; window.__stub.postBodies = []; window.__stub.postTimes = [];
     window.__stub.prompts = 0; window.__stub.promptBodies = [];
     await composer.send();
@@ -1097,7 +1102,7 @@ const firstSend = JSON.parse(
   `),
 );
 line(
-  "[LAZY] 草稿里发第一条：恰好 1 次 POST /v1/sessions（带草稿 cwd 与 pendingModel）+ 1 次 prompt",
+  "[LAZY] 草稿里发第一条（pihub.cwd 被别的工作区污染）：仍按草稿键 cwd 建 1 次会话 + 1 次 prompt",
   firstSend.posts === 1 &&
     firstSend.postBodies?.[0]?.cwd === WS_B &&
     firstSend.postBodies?.[0]?.model === "prov/model-x" &&

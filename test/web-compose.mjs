@@ -5,6 +5,7 @@ import {
   DRAFT_STORAGE_PREFIX,
   PIN_BOTTOM_THRESHOLD,
   attachmentsFor,
+  draftCwdOfKey,
   draftKeyOf,
   draftStorageKey,
   dropAttachmentsKey,
@@ -55,6 +56,8 @@ check("会话键不看 cwd（同一会话不同 cwd 展示也是同一份草稿�
 check("新会话窗口键 = n:<cwd>", draftKeyOf(null, "/home/me/p") === "n:/home/me/p");
 check("空 cwd 也有一份兜底草稿（空项目/空会话的新开窗口）", draftKeyOf(null, "") === "n:" && draftKeyOf(undefined, undefined) === "n:");
 check("数字 id 也当会话键", draftKeyOf(42, "/x") === "42");
+check("新会话键还原 cwd（发送以它为准）", draftCwdOfKey("n:/home/me/p") === "/home/me/p");
+check("会话键/空窗口不还原假 cwd", draftCwdOfKey("session-a") === "" && draftCwdOfKey("n:") === "" && draftCwdOfKey(null) === "");
 
 const a = draftKeyOf("session-a", "/home/me/p");
 const b = draftKeyOf("session-b", "/home/me/p");

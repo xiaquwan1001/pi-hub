@@ -205,7 +205,11 @@ check("新建表单默认收起", /<form id="new-session"[^>]*hidden/.test(html)
 check("表单收起时 display:none", /\.new-session\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
 check("分组标题有 + 按钮样式", /\.group-title\s+\.group-new\s*\{/.test(css));
 check("分组 + 直达建会话（不再弹选工作区表单）", /newSessionIn\(add\.dataset\.cwd\)/.test(app) && !/openNewSession\(group\.cwd\)/.test(app));
-check("顶栏 + 用当前会话 cwd（直达）", /btn-new"\)\.addEventListener\("click", \(\) => newSessionIn\(state\.session\?\.cwd/.test(app));
+check(
+  "顶栏 + 用当前会话 cwd（直达；无会话时优先本标签页草稿键 cwd，最后才回落 localStorage 偏好）",
+  /const newSessionCwd = \(\) => state\.session\?\.cwd \|\| draftCwdOfKey\(state\.draftKey\) \|\| store\(STORE_KEYS\.cwd\) \|\| null;/.test(app) &&
+    /btn-new"\)\.addEventListener\("click", \(\) => newSessionIn\(newSessionCwd\(\)\)\)/.test(app),
+);
 
 // ---------- 6) 静态路由放行新模块 ----------
 for (const name of ["markdown.js", "model.js", "app.js"]) {
