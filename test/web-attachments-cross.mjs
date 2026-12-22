@@ -756,6 +756,7 @@ async function runScenario(webRoot) {
   const outsideClick = await clickFileChip(FIX_OUTSIDE);
   const needTokenText = i18n.t("attachment.needToken");
   const protectedPathText = i18n.t("attachment.protectedPath");
+  const authGuidance = "pi-hub web";
   const outsideRed = await waitFor(() => panelTextOf().includes(protectedPathText));
   const outsideRequests = requests.filter((r) => r.url.startsWith("/v1/files"));
   check(
@@ -768,6 +769,7 @@ async function runScenario(webRoot) {
     outsideRed === true &&
       panel.hidden === false &&
       panelTextOf().includes(protectedPathText) &&
+      panelTextOf().includes(authGuidance) &&
       !panelTextOf().includes(needTokenText) &&
       !panelTextOf().includes("HTTP 403") &&
       outsideRequests.some((r) => r.method === "HEAD" && r.url.startsWith(`${fileHref(FIX_OUTSIDE)}`)) &&
@@ -782,8 +784,8 @@ async function runScenario(webRoot) {
   const needTokenClick = await clickFileChip(FIX_NEED_TOKEN);
   const needTokenRed = await waitFor(() => panelTextOf().includes(needTokenText));
   check(
-    "K3b file-chip 403（session_files_require_token）：面板仍提示「需要设备令牌」",
-    needTokenClick.prevented === true && needTokenRed === true && panelTextOf().includes(needTokenText) && !panelTextOf().includes(protectedPathText),
+    "K3b file-chip 403（session_files_require_token）：面板提示需运维授权并给出 `pi-hub web` 授权指引",
+    needTokenClick.prevented === true && needTokenRed === true && panelTextOf().includes(needTokenText) && panelTextOf().includes(authGuidance) && !panelTextOf().includes(protectedPathText),
     JSON.stringify({ red: needTokenRed, text: panelTextOf() }),
   );
   document.getElementById("attach-preview-close").click();
@@ -793,8 +795,8 @@ async function runScenario(webRoot) {
   const legacyClick = await clickFileChip(FIX_LEGACY_403);
   const legacyRed = await waitFor(() => panelTextOf().includes(needTokenText));
   check(
-    "K3c HEAD 403 无 body（老 mock/遗留服务端）：回退「需要设备令牌」保持兼容",
-    legacyClick.prevented === true && legacyRed === true && panelTextOf().includes(needTokenText),
+    "K3c HEAD 403 无 body（老 mock/遗留服务端）：回退 needToken 文案（含 `pi-hub web` 指引）保持兼容",
+    legacyClick.prevented === true && legacyRed === true && panelTextOf().includes(needTokenText) && panelTextOf().includes(authGuidance),
     JSON.stringify({ red: legacyRed, text: panelTextOf() }),
   );
   document.getElementById("attach-preview-close").click();
@@ -944,6 +946,30 @@ async function selftest() {
           "attachments.js",
           'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
           'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.protectedPath"',
+        ),
+    },
+    {
+      name: "old-copy-needToken-no-guidance",
+      note: "needToken 退回旧文案（无 pi-hub web 授权指引）⇒ K3b/K3c 必红",
+      expect: "K3b",
+      mutate: (web) =>
+        patch(
+          web,
+          "i18n.en.js",
+          '"attachment.needToken": "This path requires operator authorization: run `pi-hub web` on the host and reopen the browser to authorize (local loopback is authorized by default)."',
+          '"attachment.needToken": "This path needs a device token; it cannot be previewed or downloaded in the browser."',
+        ),
+    },
+    {
+      name: "old-copy-protectedPath-no-guidance",
+      note: "protectedPath 退回旧文案（无 pi-hub web 授权指引）⇒ K3 必红",
+      expect: "K3 file-chip 403（path_not_allowed）",
+      mutate: (web) =>
+        patch(
+          web,
+          "i18n.en.js",
+          '"attachment.protectedPath": "This protected path (config/credential directory) can\'t be previewed or downloaded from the web; to view other attachments, run `pi-hub web` on the host and reopen the browser to authorize (local loopback is authorized by default)."',
+          '"attachment.protectedPath": "This protected path can\'t be previewed or downloaded from the web."',
         ),
     },
   ];

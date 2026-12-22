@@ -14,6 +14,7 @@
  * clients:{<clientKey>:{authorizedAt, revokedAt}}}`；`clientKey = sha256(cookie 会话值)`
  * （只存哈希，不落 cookie 原文；hub 重启 = 浏览器会话需重登，clientKey 自然作废）。
  * 撤销（`revokedAt` 非空）或关闭开关后**立即**回到 403（每次现读文件，不做进程内缓存）。
+ * 撤销优先于本机回环默认 operator：已撤销的 clientKey 即使本机直连也返回 false（复核修复 P2-1）。
  *
  * 授权入口：主机侧 `pi-hub web`（loopback+主令牌生成一次性码）兑换成功即把该会话 clientKey
  * 写入 `ops-auth.json`（`POST /v1/web/otp/redeem` → `issueWebSession(reason:"otp")` → `grantOpsClient`）。
@@ -82,15 +83,19 @@ export function readOpsAuth(configDir) {
 /**
  * 该请求身份是不是 operator（可写）。
  * - 主令牌 / 设备令牌（`tokenIdentity`）恒为 operator（现状不变）；
- * - cookie 只有在 `ops-auth.json` 里有**未撤销**的 clientKey 授权记录时才是 operator（默认不信任）。
- * @param {{configDir:string, auth?:object, cookieValue?:string|null}} input
+ * - cookie 的 clientKey 在 `ops-auth.json` 已有记录且 `revokedAt` 非空 ⇒ false（即使本机回环直连也不
+ *   绕过撤销，复核修复 P2-1）；
+ * - 未授权（无记录）的 cookie 只有本机回环直连（`isLocalRequest`）才默认 operator；
+ * - 其它 cookie 只有在 `ops-auth.json` 里有**未撤销**的 clientKey 授权记录时才是 operator。
+ * @param {{configDir:string, auth?:object, cookieValue?:string|null, localRequest?:boolean}} input
  */
-export function isOpsOperator({ configDir, auth = null, cookieValue = null } = {}) {
+export function isOpsOperator({ configDir, auth = null, cookieValue = null, localRequest = false } = {}) {
   if (auth?.primary === true || auth?.device) return true;
   if (auth?.via !== "cookie") return false;
   const key = opsClientKeyOfCookie(cookieValue);
-  if (!key) return false;
-  const rec = readOpsAuth(configDir).clients[key];
+  const rec = key ? readOpsAuth(configDir).clients[key] : null;
+  if (rec?.revokedAt) return false;
+  if (localRequest === true) return true;
   return Boolean(rec && !rec.revokedAt);
 }
 
@@ -126,8 +131,8 @@ export function grantOpsClient({ configDir, clientKey = null, now = Date.now() }
  * `readOnlyAdmin === true`（或该 cookie 已是授权 operator）时放行**只读**。
  * 开关默认关；关闭/撤销后立即回到 403。
  */
-export function isOpsReadOnlyAdminOpen({ configDir, auth = null, cookieValue = null } = {}) {
-  if (isOpsOperator({ configDir, auth, cookieValue })) return true;
+export function isOpsReadOnlyAdminOpen({ configDir, auth = null, cookieValue = null, localRequest = false } = {}) {
+  if (isOpsOperator({ configDir, auth, cookieValue, localRequest })) return true;
   if (auth?.via !== "cookie") return false;
   return readOpsAuth(configDir).readOnlyAdmin === true;
 }

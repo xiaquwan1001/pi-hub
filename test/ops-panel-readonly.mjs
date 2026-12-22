@@ -4,11 +4,16 @@
  *
  * 判据：
  *   - 只读面板依赖的三条只读路径：`/v1/health` + `GET /v1/settings`（cookie 可读）、`GET /v1/admin/status|diagnostics`
- *     （Q6：默认 403，主机侧只读开关开启后 200；写仍 403 `operator_required`）；
+ *     （Q6：非 operator cookie 默认 403，主机侧只读开关开启后 200；写仍 403 `operator_required`）；
+ *   - R1（user-todo-20261222）：本机回环直连的普通 login cookie 默认 operator（diagnostics operator:true + 写端点 200）；
+ *     带代理头（`x-forwarded-for`）模拟远端仍是 viewer（写 403 `operator_required`）；OTP 配对 operator 保持；
+ *   - P2-1（复核修复）：回环默认 operator 不得绕过 `ops-auth.json` 的 `revokedAt`——已撤销 clientKey 即使
+ *     本机回环也返回 false（写 403 `operator_required`、读 `/v1/admin/status` 403）；无记录的本地 cookie 仍默认 operator；
  *   - web 面板资产：入口/只读列表/诊断折叠区锚点在 index.html + panels.js，双端 i18n 键齐，渲染只用 textContent
  *     （不用 innerHTML 拼接服务端字符串）、不接触主令牌；旧服务端 404 / 未授权 403 有降级文案；
- *   - 阴控（变异 src 副本后必红）：放宽 operator 门（requireOperator 空实现）⇒ 未授权 cookie 写不再 403；
- *     放宽 admin 只读门（requireAdminRead 恒 true）⇒ 默认 cookie 读 `/v1/admin/status` 不再 403。
+ *   - 阴控（变异 src 副本后必红）：放宽 operator 门（requireOperator 空实现）⇒ viewer cookie 写不再 403；
+ *     放宽 admin 只读门（requireAdminRead 恒 true）⇒ 默认 viewer cookie 读 `/v1/admin/status` 不再 403；
+ *     去掉本机回环默认 operator ⇒ 本机 cookie 写不再 200；去掉 `revokedAt` 优先判定 ⇒ 已撤销的本机 cookie 又变 operator。
  *
  * 用法：node test/ops-panel-readonly.mjs
  */
@@ -34,6 +39,7 @@ const check = (name, ok, detail = "") => {
 };
 
 const { createHubServer } = await import("../src/server.mjs");
+const { isOpsOperator, opsClientKeyOfCookie } = await import("../src/ops-auth.mjs");
 
 /** 启动实例 + 主令牌换 cookie；返回 call / cookie / csrf 工具。 */
 async function bootHub(create = createHubServer) {
@@ -51,13 +57,17 @@ async function bootHub(create = createHubServer) {
   return { hub, base, cookie, cookieHeaders, call };
 }
 
+/** 模拟非本机（反代/公网）来源：回环对端 + 任一代理头 ⇒ isLocalRequest=false。 */
+const REMOTE_HEADERS = { "x-forwarded-for": "203.0.113.7" };
+const withRemote = (headers = {}) => ({ ...headers, ...REMOTE_HEADERS });
+
 const opsFile = path.join(tmp, "ops-auth.json");
 const writeOps = (doc) => fs.writeFileSync(opsFile, JSON.stringify(doc));
 const rmOps = () => { try { fs.unlinkSync(opsFile); } catch {} };
 
 try {
   rmOps();
-  // ---------- 1) HTTP：只读面板路径 + Q6 权限 ----------
+  // ---------- 1) HTTP：只读面板路径 + Q6 权限 + R1 本机回环默认 operator ----------
   const { hub, cookie, cookieHeaders, call } = await bootHub();
   try {
     const health = await call("GET", "/v1/health");
@@ -67,35 +77,83 @@ try {
       health.status === 200 && typeof health.body?.version === "string" && health.body?.ok === true && settings.status === 200 && typeof settings.body?.effective?.value === "number",
       `${health.status}/${settings.status}`,
     );
-    const denied = await call("GET", "/v1/admin/status");
-    const deniedDiag = await call("GET", "/v1/admin/diagnostics");
+    // R1 正控：本机回环直连的普通 login cookie 默认 operator。
+    const localDiag = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    const localStatus = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const localWrite = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 2 } });
     check(
-      "Q6 默认：cookie 读 /v1/admin/status 与 /v1/admin/diagnostics ⇒ 403 admin_requires_token",
+      "R1 正控：本机回环 login cookie 默认 operator（diagnostics operator:true + status canOperate:true + POST /v1/settings 200）",
+      localDiag.status === 200 && localDiag.body?.operator === true && localStatus.status === 200 && localStatus.body?.canOperate === true && localWrite.status === 200 && localWrite.body?.effective?.value === 2,
+      `diag=${localDiag.status}/${localDiag.body?.operator} status=${localStatus.status}/${localStatus.body?.canOperate} write=${localWrite.status}`,
+    );
+    await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: null } });
+    // R1 负控：带代理头模拟远端来源 ⇒ 同一普通 login cookie 仍是只读 viewer。
+    const denied = await call("GET", "/v1/admin/status", { headers: withRemote({ cookie }) });
+    const deniedDiag = await call("GET", "/v1/admin/diagnostics", { headers: withRemote({ cookie }) });
+    check(
+      "R1 负控（代理头）：远端 viewer cookie 读 /v1/admin/status 与 /v1/admin/diagnostics ⇒ 403 admin_requires_token",
       denied.status === 403 && denied.body?.error?.code === "admin_requires_token" && deniedDiag.status === 403 && deniedDiag.body?.error?.code === "admin_requires_token",
       `${denied.status}/${deniedDiag.status}`,
     );
-    writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
-    const opened = await call("GET", "/v1/admin/status");
-    const openedDiag = await call("GET", "/v1/admin/diagnostics");
+    const remoteMaxLive = await call("POST", "/v1/settings", { headers: withRemote(cookieHeaders), body: { maxLive: 2 } });
+    const remoteWsInactive = await call("POST", "/v1/workspaces/inactive", { headers: withRemote(cookieHeaders), body: { path: "/tmp/ops-panel-ws", inactive: true } });
     check(
-      "Q6 只读开启：cookie 读 status/diagnostics ⇒ 200（status.canOperate=false；diagnostics.redacted=true）",
-      opened.status === 200 && opened.body?.canOperate === false && Array.isArray(opened.body?.liveSessions) && openedDiag.status === 200 && openedDiag.body?.redacted === true && openedDiag.body?.logTail === null,
+      "R1 负控（代理头）：远端 viewer cookie 写 POST /v1/settings 与 POST /v1/workspaces/inactive ⇒ 403 operator_required",
+      remoteMaxLive.status === 403 && remoteMaxLive.body?.error?.code === "operator_required" && remoteWsInactive.status === 403 && remoteWsInactive.body?.error?.code === "operator_required",
+      `${remoteMaxLive.status}/${remoteWsInactive.status}`,
+    );
+    writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
+    const opened = await call("GET", "/v1/admin/status", { headers: withRemote({ cookie }) });
+    const openedDiag = await call("GET", "/v1/admin/diagnostics", { headers: withRemote({ cookie }) });
+    check(
+      "Q6 只读开启：非 operator cookie 读 status/diagnostics ⇒ 200（status.canOperate=false；diagnostics.redacted=true）",
+      opened.status === 200 && opened.body?.canOperate === false && Array.isArray(opened.body?.liveSessions) && openedDiag.status === 200 && openedDiag.body?.redacted === true && openedDiag.body?.logTail === null && openedDiag.body?.operator === false,
       `${opened.status}/${openedDiag.status}`,
     );
-    const writeDenied = await call("POST", "/v1/admin/settings", { headers: cookieHeaders, body: { resumeAfterRestart: false } });
-    const maxLiveDenied = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 2 } });
+    const writeDenied = await call("POST", "/v1/admin/settings", { headers: withRemote(cookieHeaders), body: { resumeAfterRestart: false } });
+    const maxLiveDenied = await call("POST", "/v1/settings", { headers: withRemote(cookieHeaders), body: { maxLive: 2 } });
     check(
-      "Q6 只读开启 + Q7：cookie 写 /v1/admin/settings 与 POST /v1/settings ⇒ 403 operator_required",
+      "Q6 只读开启 + Q7：非 operator cookie 写 /v1/admin/settings 与 POST /v1/settings ⇒ 403 operator_required",
       writeDenied.status === 403 && writeDenied.body?.error?.code === "operator_required" && maxLiveDenied.status === 403 && maxLiveDenied.body?.error?.code === "operator_required",
       `${writeDenied.status}/${maxLiveDenied.status}`,
     );
     // 复核 P1-1：工作区不活跃写端点（批量停会话 + 持久偏好）与 Q7 同门；不能绕过。
-    const wsInactiveDenied = await call("POST", "/v1/workspaces/inactive", { headers: cookieHeaders, body: { path: "/tmp/ops-panel-ws", inactive: true } });
+    const wsInactiveDenied = await call("POST", "/v1/workspaces/inactive", { headers: withRemote(cookieHeaders), body: { path: "/tmp/ops-panel-ws", inactive: true } });
     check(
-      "Q7/P1-1：未授权 cookie 写 POST /v1/workspaces/inactive ⇒ 403 operator_required（不得停止会话/写盘）",
+      "Q7/P1-1：非 operator cookie 写 POST /v1/workspaces/inactive ⇒ 403 operator_required（不得停止会话/写盘）",
       wsInactiveDenied.status === 403 && wsInactiveDenied.body?.error?.code === "operator_required",
       `${wsInactiveDenied.status} ${JSON.stringify(wsInactiveDenied.body)}`,
     );
+    // 关闭只读开关 ⇒ 立即回到 403。
+    writeOps({ version: 1, readOnlyAdmin: false, clients: {} });
+    const closed = await call("GET", "/v1/admin/status", { headers: withRemote({ cookie }) });
+    check("Q6 关闭开关后立即回到 403 admin_requires_token（非 operator cookie）", closed.status === 403 && closed.body?.error?.code === "admin_requires_token", `${closed.status}`);
+    // P2-1（复核修复）：回环默认 operator 不得绕过 ops-auth.json 的 revokedAt。
+    const sessionValue = cookie.split("=").slice(1).join("=");
+    const clientKey = opsClientKeyOfCookie(sessionValue);
+    check("P2-1 前置：opsClientKeyOfCookie 算出本会话 clientKey", typeof clientKey === "string" && /^[0-9a-f]{64}$/.test(clientKey));
+    writeOps({
+      version: 1,
+      readOnlyAdmin: false,
+      clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } },
+    });
+    const revokedLocalWrite = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 2 } });
+    const revokedLocalStatus = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const revokedLocalDiag = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    check(
+      "P2-1 负控（本机回环已撤销）：写 POST /v1/settings ⇒ 403 operator_required、读 status/diagnostics ⇒ 403 admin_requires_token",
+      revokedLocalWrite.status === 403 && revokedLocalWrite.body?.error?.code === "operator_required" && revokedLocalStatus.status === 403 && revokedLocalStatus.body?.error?.code === "admin_requires_token" && revokedLocalDiag.status === 403 && revokedLocalDiag.body?.error?.code === "admin_requires_token",
+      `write=${revokedLocalWrite.status}/${revokedLocalWrite.body?.error?.code} status=${revokedLocalStatus.status}/${revokedLocalStatus.body?.error?.code} diag=${revokedLocalDiag.status}/${revokedLocalDiag.body?.error?.code}`,
+    );
+    // 纯函数口径：已撤销 clientKey 即使 localRequest=true 也 false；无记录的本地 cookie 仍默认 operator（正控）。
+    const revokedIsOp = isOpsOperator({ configDir: tmp, auth: { via: "cookie" }, cookieValue: sessionValue, localRequest: true });
+    const unrecordedIsOp = isOpsOperator({ configDir: tmp, auth: { via: "cookie" }, cookieValue: "unrecorded-cookie-value", localRequest: true });
+    check(
+      "P2-1 纯函数：revokedAt 非空 ⇒ localRequest=true 也 false；无记录的本地 cookie 仍默认 true",
+      revokedIsOp === false && unrecordedIsOp === true,
+      `revoked=${revokedIsOp} unrecorded=${unrecordedIsOp}`,
+    );
+    rmOps();
     const text = JSON.stringify({ status: opened.body, diag: openedDiag.body });
     check("只读响应不泄露主令牌（正文不含 hub.token）", !text.includes(hub.token), "token leak check");
   } finally {
@@ -103,7 +161,7 @@ try {
     await hub.close().catch(() => {});
   }
 
-  // ---------- 1b) 配对式授权：主机 OTP 兑换出的 cookie 是 operator（可写）；普通 login cookie 仍只读 ----------
+  // ---------- 1b) 配对式授权：主机 OTP 兑换出的 cookie 是 operator（经代理头仍可写）；远端普通 login cookie 仍只读 ----------
   {
     rmOps();
     const h = await bootHub();
@@ -124,15 +182,16 @@ try {
         const res = await fetch(h.base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
         return { status: res.status, body: await res.json().catch(() => null) };
       };
-      const otpCsrf = (await otpCall("GET", "/v1/web/csrf"))?.body?.csrf;
-      const otpWriteHeaders = { cookie: otpCookie, "x-pi-csrf": otpCsrf ?? "", "content-type": "application/json" };
-      const diag = await otpCall("GET", "/v1/admin/diagnostics");
+      const otpCsrf = (await otpCall("GET", "/v1/web/csrf", { headers: withRemote({ cookie: otpCookie }) }))?.body?.csrf;
+      const otpWriteHeaders = withRemote({ cookie: otpCookie, "x-pi-csrf": otpCsrf ?? "", "content-type": "application/json" });
+      // 带代理头（非本机来源）也能 operator：证明 ops-auth.json 的配对授权记录独立生效，不只靠本机回环默认。
+      const diag = await otpCall("GET", "/v1/admin/diagnostics", { headers: withRemote({ cookie: otpCookie }) });
       const write = await otpCall("POST", "/v1/workspaces/inactive", {
         headers: otpWriteHeaders,
         body: { path: "/tmp/ops-otp-ws", inactive: false },
       });
       check(
-        "配对式授权：主机 OTP 兑换的 cookie 是 operator（diagnostics operator:true + 工作区不活跃端点可写）",
+        "配对式授权：主机 OTP 兑换的 cookie 是 operator（带代理头仍 diagnostics operator:true + 工作区不活跃端点可写）",
         created.status === 201 && redeem.status === 200 && diag.status === 200 && diag.body?.operator === true && write.status === 200,
         `otp=${created.status} redeem=${redeem.status} diag=${diag.status}/${diag.body?.operator} write=${write.status}`,
       );
@@ -143,10 +202,10 @@ try {
         records.length === 1 && typeof records[0]?.authorizedAt === "string" && records[0]?.revokedAt === null,
         JSON.stringify(records),
       );
-      // 普通 login 换的 cookie（h.cookie）仍必须不是 operator（Q7 门不松）
-      const loginWrite = await h.call("POST", "/v1/workspaces/inactive", { headers: h.cookieHeaders, body: { path: "/tmp/ops-login-ws", inactive: false } });
+      // 远端普通 login 换的 cookie（h.cookie + 代理头）仍必须不是 operator（Q7 门不松）
+      const loginWrite = await h.call("POST", "/v1/workspaces/inactive", { headers: withRemote(h.cookieHeaders), body: { path: "/tmp/ops-login-ws", inactive: false } });
       check(
-        "配对式授权不放宽普通 login cookie：未授权 cookie 写仍 403 operator_required",
+        "配对式授权不放宽远端普通 login cookie：未授权 cookie 写仍 403 operator_required",
         loginWrite.status === 403 && loginWrite.body?.error?.code === "operator_required",
         `${loginWrite.status} ${JSON.stringify(loginWrite.body)}`,
       );
@@ -211,19 +270,19 @@ try {
   );
 
   // ---------- 3) 阴控：放宽门禁实现 ⇒ 权限断言必红 ----------
-  async function mutateAndProbe(label, mutateSrc, probe) {
+  async function mutateAndProbe(label, mutateSrc, probe, file = "server.mjs") {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-mut-"));
     try {
       fs.cpSync(SRC, path.join(dir, "src"), { recursive: true });
       fs.copyFileSync(path.join(HUB_ROOT, "package.json"), path.join(dir, "package.json"));
       const modules = path.join(HUB_ROOT, "node_modules");
       if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
-      const target = path.join(dir, "src", "server.mjs");
+      const target = path.join(dir, "src", file);
       const source = fs.readFileSync(target, "utf8");
       const mutated = mutateSrc(source);
       if (mutated === source) throw new Error(`${label}：变异锚点不命中（实现被改了？）`);
       fs.writeFileSync(target, mutated);
-      const mod = await import(pathToFileURL(target).href);
+      const mod = await import(pathToFileURL(path.join(dir, "src", "server.mjs")).href);
       const out = await probe(mod.createHubServer);
       check(`阴控：${label} ⇒ 权限断言必红`, out.red, out.detail);
     } finally {
@@ -240,10 +299,10 @@ try {
     async (create) => {
       const h = await bootHub(create);
       try {
-        const res = await h.call("POST", "/v1/settings", { headers: h.cookieHeaders, body: { maxLive: 3 } });
-        const resWs = await h.call("POST", "/v1/workspaces/inactive", { headers: h.cookieHeaders, body: { path: "/tmp/ops-mut-ws", inactive: true } });
+        const res = await h.call("POST", "/v1/settings", { headers: withRemote(h.cookieHeaders), body: { maxLive: 3 } });
+        const resWs = await h.call("POST", "/v1/workspaces/inactive", { headers: withRemote(h.cookieHeaders), body: { path: "/tmp/ops-mut-ws", inactive: true } });
         const leaked = (r) => r.status !== 403 && r.body?.error?.code !== "operator_required";
-        return { red: leaked(res) || leaked(resWs), detail: `未授权 cookie POST /v1/settings ⇒ ${res.status}；POST /v1/workspaces/inactive ⇒ ${resWs.status}` };
+        return { red: leaked(res) || leaked(resWs), detail: `远端 viewer cookie POST /v1/settings ⇒ ${res.status}；POST /v1/workspaces/inactive ⇒ ${resWs.status}` };
       } finally {
         await h.hub.close().catch(() => {});
       }
@@ -251,7 +310,7 @@ try {
   );
 
   await mutateAndProbe(
-    "把 requireAdminRead 放开（默认 cookie 可读 /v1/admin/status）",
+    "把 requireAdminRead 放开（默认 viewer cookie 可读 /v1/admin/status）",
     (src) => {
       const anchor = '  const requireAdminRead = (req, auth) => {\n    if (isOperator(req, auth)) return true;';
       return src.includes(anchor) ? src.replace(anchor, '  const requireAdminRead = (req, auth) => {\n    if (true) return true;\n    if (isOperator(req, auth)) return true;') : src;
@@ -259,12 +318,52 @@ try {
     async (create) => {
       const h = await bootHub(create);
       try {
-        const res = await h.call("GET", "/v1/admin/status");
-        return { red: res.status !== 403 && res.body?.error?.code !== "admin_requires_token", detail: `默认 cookie GET /v1/admin/status ⇒ ${res.status}` };
+        const res = await h.call("GET", "/v1/admin/status", { headers: { cookie: h.cookie, ...REMOTE_HEADERS } });
+        return { red: res.status !== 403 && res.body?.error?.code !== "admin_requires_token", detail: `远端 viewer cookie GET /v1/admin/status ⇒ ${res.status}` };
       } finally {
         await h.hub.close().catch(() => {});
       }
     },
+  );
+
+  await mutateAndProbe(
+    "去掉本机回环默认 operator（localRequest 恒 false）",
+    (src) => {
+      const anchor = 'isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth), localRequest: isLocalRequest(req) })';
+      return src.includes(anchor) ? src.replace(anchor, 'isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth), localRequest: false })') : src;
+    },
+    async (create) => {
+      const h = await bootHub(create);
+      try {
+        const res = await h.call("POST", "/v1/settings", { headers: h.cookieHeaders, body: { maxLive: 3 } });
+        return { red: !(res.status === 200 && res.body?.effective?.value === 3), detail: `本机 cookie POST /v1/settings ⇒ ${res.status}` };
+      } finally {
+        await h.hub.close().catch(() => {});
+      }
+    },
+  );
+
+  // P2-1（复核修复）阴控：去掉 revokedAt 优先判定 ⇒ 已撤销的本机回环 cookie 又变 operator（必红）。
+  await mutateAndProbe(
+    "去掉 ops-auth 的 revokedAt 优先判定（撤销被回环默认绕过）",
+    (src) => {
+      const anchor = "  if (rec?.revokedAt) return false;\n";
+      return src.includes(anchor) ? src.replace(anchor, "") : src;
+    },
+    async (create) => {
+      const h = await bootHub(create);
+      try {
+        const value = h.cookie.split("=").slice(1).join("=");
+        const key = opsClientKeyOfCookie(value);
+        writeOps({ version: 1, readOnlyAdmin: false, clients: { [key]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } } });
+        const res = await h.call("POST", "/v1/settings", { headers: h.cookieHeaders, body: { maxLive: 3 } });
+        return { red: res.status === 200, detail: `已撤销的本机 cookie POST /v1/settings ⇒ ${res.status} ${JSON.stringify(res.body)}` };
+      } finally {
+        rmOps();
+        await h.hub.close().catch(() => {});
+      }
+    },
+    "ops-auth.mjs",
   );
 } catch (err) {
   failures += 1;

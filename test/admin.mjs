@@ -944,23 +944,24 @@ async function opsPanelTests() {
   const setCookie = login.headers.get("set-cookie") ?? "";
   const cookie = setCookie.split(";")[0];
   const cookieValue = cookie.split("=").slice(1).join("=");
-  const csrfRes = await call("GET", "/v1/web/csrf", { headers: { cookie } });
+  // R1（user-todo-20261222）：本机回环直连 login cookie 默认 operator；Q6/Q7 的 viewer 负控必须带代理头模拟远端。
+  const csrfRes = await call("GET", "/v1/web/csrf", { headers: { cookie, "x-forwarded-for": "203.0.113.7" } });
   const csrf = csrfRes.body?.csrf;
-  const cookieHeaders = { cookie, "x-pi-csrf": csrf, "content-type": "application/json" };
+  const cookieHeaders = { cookie, "x-forwarded-for": "203.0.113.7", "x-pi-csrf": csrf, "content-type": "application/json" };
   const clientKey = createHash("sha256").update(cookieValue).digest("hex");
   const writeOps = (doc) => fs.writeFileSync(opsFile, JSON.stringify(doc));
   try {
     check("测试前置：cookie 登录成功并拿到 CSRF", cookie.startsWith("pihub_session=") && typeof csrf === "string" && csrf.length > 0, `${cookie ? "cookie ok" : "no cookie"} csrf=${Boolean(csrf)}`);
 
     // --- Q6 默认：cookie 不能读 /v1/admin/*（保持既有 401/403 断言口径） ---
-    const statusDefault = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const statusDefault = await call("GET", "/v1/admin/status", { headers: cookieHeaders });
     check("Q6 默认：cookie 读 /v1/admin/status ⇒ 403 admin_requires_token", statusDefault.status === 403 && statusDefault.body?.error?.code === "admin_requires_token", `${statusDefault.status} ${JSON.stringify(statusDefault.body)}`);
-    const diagDefault = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    const diagDefault = await call("GET", "/v1/admin/diagnostics", { headers: cookieHeaders });
     check("Q6 默认：cookie 读 /v1/admin/diagnostics ⇒ 403 admin_requires_token", diagDefault.status === 403 && diagDefault.body?.error?.code === "admin_requires_token", `${diagDefault.status} ${JSON.stringify(diagDefault.body)}`);
 
     // --- Q6 授权开启（主机侧只读开关）：cookie GET 只读 200、写仍 403 ---
     writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
-    const statusRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const statusRead = await call("GET", "/v1/admin/status", { headers: cookieHeaders });
     const statusCore = statusRead.body;
     const oldStatusKeys = ["ok", "version", "startedAt", "pid", "mode", "modeReason", "canRestart", "canUpdate", "updateDisabledReason", "updateMethod", "updateMethodSource", "updateHint", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"];
     check(
@@ -971,7 +972,7 @@ async function opsPanelTests() {
     check("Q6 只读开启：只读 cookie 不带主机命令/写能力（updateHint=null / canOperate=false）", statusCore?.updateHint === null && statusCore?.canOperate === false, JSON.stringify({ updateHint: statusCore?.updateHint, canOperate: statusCore?.canOperate }));
     const statusToken = await call("GET", "/v1/admin/status", { headers: bearer });
     check("operator（主令牌）拿完整 status（canOperate=true，updateHint 可见）", statusToken.status === 200 && statusToken.body?.canOperate === true && typeof statusToken.body?.updateHint === "string", JSON.stringify({ canOperate: statusToken.body?.canOperate, updateHint: statusToken.body?.updateHint }));
-    const diagRead = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    const diagRead = await call("GET", "/v1/admin/diagnostics", { headers: cookieHeaders });
     check(
       "Q6 只读开启：cookie 读 /v1/admin/diagnostics ⇒ 200 但 redacted（logTail=null / paths=null / config 无 file）",
       diagRead.status === 200 && diagRead.body?.redacted === true && diagRead.body?.logTail === null && diagRead.body?.paths === null && (diagRead.body?.config ?? []).every((r) => !Object.hasOwn(r, "file")) && diagRead.body?.operator === false,
@@ -981,7 +982,7 @@ async function opsPanelTests() {
     check("Q6 只读开启：cookie 写 /v1/admin/settings ⇒ 403 operator_required", writeAsReadOnly.status === 403 && writeAsReadOnly.body?.error?.code === "operator_required", `${writeAsReadOnly.status} ${JSON.stringify(writeAsReadOnly.body)}`);
     // 关闭只读开关 ⇒ 立即回到 403
     writeOps({ version: 1, readOnlyAdmin: false, clients: {} });
-    const statusClosed = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const statusClosed = await call("GET", "/v1/admin/status", { headers: cookieHeaders });
     check("Q6 关闭开关后立即回到 403 admin_requires_token", statusClosed.status === 403 && statusClosed.body?.error?.code === "admin_requires_token", `${statusClosed.status}`);
 
     // --- Q7 方案 A：既有 cookie 写端点统一 operator 门 ---
@@ -1000,7 +1001,7 @@ async function opsPanelTests() {
     }
     // 已授权 operator cookie（配对式一次授权记录：clientKey=sha256(cookie 值)，未 revoked）
     writeOps({ version: 1, readOnlyAdmin: false, clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: null } } });
-    const opStatus = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const opStatus = await call("GET", "/v1/admin/status", { headers: cookieHeaders });
     check("已授权 operator cookie：/v1/admin/status ⇒ 200 且 canOperate=true", opStatus.status === 200 && opStatus.body?.canOperate === true, `${opStatus.status} ${JSON.stringify(opStatus.body?.canOperate)}`);
     const opSettings = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 5 } });
     check("Q7：已授权 operator cookie POST /v1/settings {maxLive} ⇒ 200 生效", opSettings.status === 200 && opSettings.body?.effective?.value === 5, `${opSettings.status} ${JSON.stringify(opSettings.body)}`);
@@ -1013,10 +1014,19 @@ async function opsPanelTests() {
     // 撤销后回到未授权（写 403 / 读 /v1/admin/* 403）
     writeOps({ version: 1, readOnlyAdmin: false, clients: { [clientKey]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } } });
     const revokedWrite = await call("POST", "/v1/settings", { headers: cookieHeaders, body: { maxLive: 5 } });
-    const revokedRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    const revokedRead = await call("GET", "/v1/admin/status", { headers: cookieHeaders });
     check("撤销（revokedAt）后立即失效：写 403 operator_required、读 /v1/admin/status 403", revokedWrite.status === 403 && revokedWrite.body?.error?.code === "operator_required" && revokedRead.status === 403, `${revokedWrite.status}/${revokedRead.status}`);
     const revokedWsInactive = await call("POST", "/v1/workspaces/inactive", { headers: cookieHeaders, body: { path: "/tmp/ops-q7-ws", inactive: false } });
     check("撤销（revokedAt）后 POST /v1/workspaces/inactive 也立即 403 operator_required", revokedWsInactive.status === 403 && revokedWsInactive.body?.error?.code === "operator_required", `${revokedWsInactive.status} ${JSON.stringify(revokedWsInactive.body)}`);
+    // P2-1（复核修复）：本机回环直连（无代理头）cookie 的 clientKey 已撤销也必须失效，回环默认 operator 不绕过 revokedAt。
+    const localRevokedHeaders = { cookie, "x-pi-csrf": csrf, "content-type": "application/json" };
+    const revokedLocalWrite = await call("POST", "/v1/settings", { headers: localRevokedHeaders, body: { maxLive: 5 } });
+    const revokedLocalRead = await call("GET", "/v1/admin/status", { headers: { cookie } });
+    check(
+      "撤销（revokedAt）后本机回环 cookie 也立即失效：写 403 operator_required、读 /v1/admin/status 403 admin_requires_token",
+      revokedLocalWrite.status === 403 && revokedLocalWrite.body?.error?.code === "operator_required" && revokedLocalRead.status === 403 && revokedLocalRead.body?.error?.code === "admin_requires_token",
+      `${revokedLocalWrite.status}/${revokedLocalWrite.body?.error?.code} ${revokedLocalRead.status}/${revokedLocalRead.body?.error?.code}`,
+    );
     await call("POST", "/v1/settings", { headers: bearer, body: { maxLive: null } });
 
     // --- 诊断：不含 token/设备哈希；operator 才拿 logTail/paths ---
@@ -1042,7 +1052,7 @@ async function opsPanelTests() {
     check("diagnostics 返回最近一次 doctor 的缓存结果（不重跑）", diagCached.status === 200 && diagCached.body?.doctor && typeof diagCached.body.doctor.at === "string" && diagCached.body.doctor.pi && diagCached.body.doctor.models, JSON.stringify(diagCached.body?.doctor ?? null));
     // 复核 P2-1：非 operator 的 redacted 诊断不得借 doctor 缓存泄露主机路径。
     writeOps({ version: 1, readOnlyAdmin: true, clients: {} });
-    const diagViewer = await call("GET", "/v1/admin/diagnostics", { headers: { cookie } });
+    const diagViewer = await call("GET", "/v1/admin/diagnostics", { headers: cookieHeaders });
     const viewerDoctor = diagViewer.body?.doctor;
     const viewerDoctorText = JSON.stringify(viewerDoctor ?? null);
     check(

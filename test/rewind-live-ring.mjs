@@ -73,10 +73,10 @@ const ENTRIES = [
   rec("u9", "a1", "user", "旁支旧问"),
 ];
 
-const userStart = (text, tsMs = TS_MS) => ({
-  type: "message_start",
-  message: { role: "user", content: [{ type: "text", text }], timestamp: tsMs },
-});
+const userStart = (text, tsMs = TS_MS) => [
+  { type: "message_start", message: { role: "user", content: [{ type: "text", text }], timestamp: tsMs } },
+  { type: "message_end", message: { role: "user", content: [{ type: "text", text }], timestamp: tsMs } },
+];
 const assistantEvents = (text, tsMs = TS_MS) => [
   { type: "message_start", message: { role: "assistant", content: [{ type: "text", text }], timestamp: tsMs } },
   { type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], timestamp: tsMs, stopReason: "end_turn" } },
@@ -221,7 +221,7 @@ async function runAssertions(mod) {
     hub.registry.live.set(id, session);
     try {
       // 旧分支两轮历史进 ring（模拟 `/tree` 之前 live 已经跑过的 u1/a1/u2/a2）
-      feed(session, [userStart("第一问"), ...assistantEvents("答一"), userStart("第二问"), ...assistantEvents("答二")]);
+      feed(session, [...userStart("第一问"), ...assistantEvents("答一"), ...userStart("第二问"), ...assistantEvents("答二")]);
       ok(
         "R1 前提：/tree 之前旧分支事件确实在 ring 里（第二问 / 答二）",
         session.ring.some((e) => e.type === "user_message" && e.text === "第二问") &&
@@ -266,7 +266,7 @@ async function runAssertions(mod) {
       );
 
       // 换叶后发新分支（u3 接 a1，a3 接 u3）
-      feed(session, [userStart("新分支问"), ...assistantEvents("新分支答")]);
+      feed(session, [...userStart("新分支问"), ...assistantEvents("新分支答")]);
       const first = session.ring[0];
       const newAssistant = session.ring.find((e) => e.type === "assistant_message" && e.text === "新分支答");
       ok(
@@ -332,7 +332,16 @@ async function runAssertions(mod) {
           session.messageIndex === fromHistory.messageIndex,
         `history=${JSON.stringify(fromHistory)} session=${session.turnIndex}/${session.messageIndex}`,
       );
-      feed(session, [userStart("续问", TS_MS + 1000), ...assistantEvents("续答", TS_MS + 1000)]);
+      // 真实 pi 在 message_end(user) 后把该条 append 进会话文件；同步补一条让 entryId 解析立即可得
+      // （否则会走短重试窗口，assistant 事件在缓冲里等超时才放出）。
+      appendLine(file, {
+        type: "message",
+        id: "u3",
+        parentId: "a2",
+        timestamp: TS,
+        message: { role: "user", content: [{ type: "text", text: "续问" }], timestamp: TS_MS + 1000 },
+      });
+      feed(session, [...userStart("续问", TS_MS + 1000), ...assistantEvents("续答", TS_MS + 1000)]);
       const next = session.ring.find((e) => e.type === "assistant_message" && e.text === "续答");
       ok(
         "R2 续会话首条 assistant 帧 turnIndex=3 / messageIndex=3（接在活动路径之后，不与历史 turn 1 撞号）",

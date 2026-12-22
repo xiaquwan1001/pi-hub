@@ -53,6 +53,8 @@ const MODEL_LAYER_FILES = [
   "web/model-speech.js",
   "web/model-filelinks.js",
   "web/message-icons.js",
+  // B-37：摘录图片分享卡片纯模型/统一排版规范（渲染层 share-card.js 只调用）。
+  "web/model-share-card.js",
 ];
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
@@ -358,13 +360,37 @@ check("菜单不是顶层页面/模态（无 fullscreen/modal 类）", !/class="
 // ---------- 10) 用量去重 + 省固定空间（W1-b / crossalign W4） ----------
 check("消息 meta 不再带 N tokens", !/metaParts\.push\(`\$\{formatTokens/.test(app) && !app.includes("tokens`);"));
 // R4 新口径：一行到底 —— `模型（仅变化时） · 耗时 · 缓存命中 · 上下文 216.2k/1M · 速率 · 费用`，
-// 不再有独立的 metaParts 三段，也绝不上屏 stopReason（`toolUse` 那类流式阶段标记）
+// meta 行不含 stopReason（终止/错误另走 `.msg-termination`，R5）。
 check(
   "meta 行只由 turnModelLabel + turnUsageText 拼成（无 stopReason / 无旧 metaParts）",
-  !app.includes("metaParts") && !app.includes("item.stopReason") && app.includes("turnModelLabel(item.model, previousTurnModel(item))")
+  !app.includes("metaParts")
+    && !/metaLine\s*=\s*\[[^\]]*stopReason/.test(app)
+    && !/refs\.meta\.textContent\s*=[^;]*stopReason/.test(app)
+    && app.includes("turnModelLabel(item.model, previousTurnModel(item))")
     && app.includes("turnUsageText(item.usage"),
 );
 check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join）", /const metaLine = \[turnModelLabel\([\s\S]{0,200}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine"));
+// R5（user-todo-20261222）：消息意外终止/错误收尾条（textContent 纯文本、空正文也显示、i18n 片段齐全）。
+check(
+  "R5 终止条：buildItemEl 建 .msg-termination 且 patchItem 用 textContent 渲染（禁 innerHTML）",
+  app.includes('className: "msg-termination"') && /term\.textContent = notice \? notice\.text : ""/.test(app) && !app.includes("term.innerHTML"),
+);
+check(
+  "R5 终止条：finalizeMessage 保存 stopReason/errorMessage（settled 不清除）",
+  /export function finalizeMessage\(item, ev\)[\s\S]{0,300}item\.stopReason = ev\.stopReason \?\? null;[\s\S]{0,120}item\.errorMessage = ev\.errorMessage \?\? null;/.test(app) && /case "settled":[\s\S]{0,400}item\.streaming = false;[\s\S]{0,120}messages\.patchItem\(item\)/.test(app) && !/case "settled":[\s\S]{0,500}errorMessage = null/.test(app),
+);
+check(
+  "R5 终止条：CSS .msg-termination + 空壳守卫覆盖（空正文错误不被 display:none）",
+  /\.msg-termination\s*\{/.test(css) && /\.msg-termination\.is-error\s*\{/.test(css) && /:has\(> \.msg-termination:not\(\[hidden\]\)\)/.test(css),
+);
+check(
+  "R5 终止条：i18n 片段 termination.* 键在 zh/en 两表齐全",
+  ["termination.aborted", "termination.abortedNoMessage", "termination.error", "termination.errorNoMessage", "termination.length", "termination.lengthDetail"].every((k) => typeof ZH[k] === "string" && typeof EN_TABLE[k] === "string"),
+);
+check(
+  "R5 终止条：model-blocks 纯函数 terminationNotice（aborted/error/length/正常 null）",
+  /export function terminationNotice\(item\)[\s\S]{0,1600}stop === "aborted"[\s\S]{0,600}stop === "error" \|\| detail/.test(readModelLayer()) && read("web/messages.js").includes("terminationNotice(item)"),
+);
 check("删掉旧的「用量」常显按钮", !app.includes('[["copy", "复制"], ["fork", "分叉"], ["usage", "用量"]]') && !app.includes('["usage", "用量"]'));
 // W4：常驻用量条删除 → 改成「每轮末尾 .turn-usage」+ 顶栏 ⋯ 「用量统计」弹层
 check("常驻 #usage-bar 已删除（HTML + 三个子节点）", !html.includes('id="usage-bar"') && !html.includes('id="usage-full"') && !html.includes('id="usage-narrow"'));
@@ -869,7 +895,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check(
     "回滚定位到该轮 user 消息（turnUserFor）并进入行内编辑（startInlineEdit）",
     /function turnUserFor\(item\)/.test(app) &&
-      /async function rewindTo\(item\)[\s\S]{0,400}?startInlineEdit\(userItem\)/.test(app) &&
+      /async function rewindTo\(item\)[\s\S]{0,900}?startInlineEdit\(userItem\)/.test(app) &&
       /export function startInlineEdit\(item\)/.test(app),
   );
   check(
@@ -879,13 +905,15 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       /endpointPath\("session-prompt", \{ id \}\)/.test(app),
   );
   check(
-    "回滚/编辑在生成中拒绝（不抢同一会话）——守卫文案与 planInlineEdit/planInlineSubmit 在 rewind-pending.js",
+    "回滚/编辑在生成中先 abort→等 settled 再 /tree（R9 D1）——needsAbort/abortRunAndWait + 失败降级文案",
     /export let REWIND_BUSY_HINT = t\("inline\.busyHint"\)/.test(rewindSrc) &&
       ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
       /export function planInlineEdit\(/.test(rewindSrc) &&
       /export function planInlineSubmit\(/.test(rewindSrc) &&
-      /if \(streaming\) return \{ action: "drop"/.test(rewindSrc) &&
-      /if \(streaming\) return \{ action: "blocked"/.test(rewindSrc) &&
+      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
+      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc) &&
+      /export async function abortRunAndWait/.test(app) &&
+      /abortRunAndWait\(\{ id: state\.sessionId \}\)/.test(app) &&
       /toast\(REWIND_BUSY_HINT\)/.test(app),
   );
   check("右键菜单也给了回滚入口", /act: "rewind"/.test(app));
@@ -1081,13 +1109,14 @@ if (process.argv.includes("--selftest")) {
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   check("⋯ 菜单保留低频入口（重命名/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 8 个 button，多/少都红
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 9 个 button，多/少都红
     // （WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
     // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7；rewind-any-point-r1 N6 在「压缩前历史」
-    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8）。
+    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8；boot-GUI hub 侧 R3 在会话内 ⋯
+    // 菜单加「开机指令…」`btn-boot-inbox` ⇒ 8 + 1 = 9）。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 8 个按钮（多一个重复入口就红；N6 新增回退到任意点位入口）", menuButtons === 8, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 9 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + boot-GUI 开机指令入口）", menuButtons === 9, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -3848,12 +3877,12 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   add("A4 超限 / 二进制 ⇒「无法预览」+ 下载链接（?download=1）", a.includes('t("attachment.binary")') && a.includes('t("attachment.tooLarge"') && a.includes("&download=1") && ZH["attachment.binary"] === "无法预览（二进制文件）。" && ZH["attachment.tooLarge"] === "无法预览（文件 {size}，超过 {limit} 上限）。");
   add("A4 文本预览上限 512KB（`PREVIEW_TEXT_MAX_BYTES = 512 * 1024`）", a.includes("PREVIEW_TEXT_MAX_BYTES = 512 * 1024"));
   add(
-    "A5 401/403 降级文案：按服务端 error.code 区分需要设备令牌（attachment.needToken）与受保护路径（attachment.protectedPath）",
+    "A5 401/403 降级文案：按服务端 error.code 区分运维授权（attachment.needToken）与受保护路径（attachment.protectedPath）",
     a.includes('"attachment.needToken"') &&
       a.includes('"attachment.protectedPath"') &&
       a.includes('code === "path_not_allowed"') &&
-      ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。" &&
-      ZH["attachment.protectedPath"] === "该路径受保护，网页端无法预览或下载。",
+      ZH["attachment.needToken"] === "这类路径需要运维授权（operator）：请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
+      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载；如需查看其它附件，请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。",
   );
   add(
     "A6 零新依赖：attachments.js 只 import 同目录 state.js（无外部 URL/CDN/新字体）",
@@ -3866,6 +3895,18 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   const sources = { attach: attachmentSource, messages: read("web/messages.js"), html, css };
   for (const result of attachmentWiringChecks(sources)) check(result.name, result.ok, result.detail);
 }
+
+/** R2 文案门：403 提示必须自足给出 `pi-hub web` 可执行授权指引（zh/en 双表）。 */
+function attachmentGuidanceChecks(zh, en) {
+  const keys = ["attachment.needToken", "attachment.protectedPath"];
+  const bad = [];
+  for (const key of keys) {
+    if (typeof zh[key] !== "string" || !zh[key].includes("pi-hub web")) bad.push(`zh:${key}`);
+    if (typeof en[key] !== "string" || !en[key].includes("pi-hub web")) bad.push(`en:${key}`);
+  }
+  return [{ name: "R2 403 文案自足：zh/en needToken/protectedPath 均含 `pi-hub web` 授权指引", ok: bad.length === 0, detail: bad.join(",") }];
+}
+for (const result of attachmentGuidanceChecks(ZH, EN_TABLE)) check(result.name, result.ok, result.detail);
 
 // 阴性控制：把卡片放到正文**之下**、把缩略图换成文字、把剥离换成全文替换 —— 各改一次必红。
 if (process.argv.includes("--selftest")) {
@@ -3917,6 +3958,11 @@ if (process.argv.includes("--selftest")) {
         + (red ? "" : "（断言仍绿）"),
     );
   }
+  // R2 旧文案阴控：403 文案退回旧值（无 `pi-hub web` 指引）⇒ 文案门必红。
+  const oldZh = { ...ZH, "attachment.needToken": "这类路径需要设备令牌，无法在网页预览或下载。", "attachment.protectedPath": "该路径受保护，网页端无法预览或下载。" };
+  const oldCopyRed = attachmentGuidanceChecks(oldZh, EN_TABLE).some((result) => !result.ok);
+  if (!oldCopyRed) failures++;
+  console.log(`${oldCopyRed ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R2 403 文案退回旧值（无 pi-hub web 指引）`);
   // A1：把「只剥尾部」换成「全文逐行删除」⇒ 正文中间那条用例必红。
   const wholeFileStrip = (text) => {
     const kept = [];
@@ -4025,12 +4071,12 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
       ie.indexOf("if (!done) {") < ie.indexOf("restoreAndClear(item);"),
   );
   add(
-    "U2 401/403 / 无路径分支文案确定：需要设备令牌/受保护路径/老 📎 只有文件名各给确定文案",
+    "U2 401/403 / 无路径分支文案确定：运维授权/受保护路径/老 📎 只有文件名各给确定文案",
     a.includes('"attachment.needToken"') &&
       a.includes('"attachment.protectedPath"') &&
       a.includes('t("attachment.noPath")') &&
-      ZH["attachment.needToken"] === "这类路径需要设备令牌，无法在网页预览或下载。" &&
-      ZH["attachment.protectedPath"] === "该路径受保护，网页端无法预览或下载。" &&
+      ZH["attachment.needToken"] === "这类路径需要运维授权（operator）：请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
+      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载；如需查看其它附件，请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
       ZH["attachment.noPath"] === "这条附件只有文件名，没有可预览或下载的路径。" &&
       /if \(status === 401 \|\| status === 403\) \{[\s\S]{0,700}?attach-preview-path/.test(a),
   );
@@ -5030,10 +5076,13 @@ function r12w2Checks(src) {
       /item\.editing === true\) return;/.test(messagesSrc),
   );
   sink(
-    "§1.2e 流式中拒绝并提示（REWIND_BUSY_HINT：planInlineEdit drop/streaming + planInlineSubmit blocked）",
+    "§1.2e 流式中先 abort→等 settled 再 /tree（R9 D1；planInlineEdit/planInlineSubmit needsAbort，不再 busy 拒绝）",
     /export let REWIND_BUSY_HINT = t\("inline\.busyHint"\)/.test(rewind) && ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
-      /if \(streaming\) return \{ action: "drop", entryId: anchor \|\| null, item, reason: "streaming" \}/.test(rewind) &&
-      /if \(streaming\) return \{ action: "blocked", entryId: anchor \|\| null \}/.test(rewind) &&
+      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewind) &&
+      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewind) &&
+      /!\/action: "drop".*reason: "streaming"/.test(rewind) === false &&
+      /plan\.needsAbort/.test(inlineEdit) &&
+      /await abortRunAndWait\(\{ id: edit\.sessionId \?\? state\.sessionId \}\)/.test(inlineEdit) &&
       /toast\(REWIND_BUSY_HINT\)/.test(inlineEdit) &&
       /state\.streaming === true/.test(inlineEdit),
   );
@@ -5122,9 +5171,9 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "rewind",
-      needle: "§1.2e 流式中拒绝并提示",
-      label: "点击侧去掉流式守卫",
-      mutate: (text) => text.replace('  if (streaming) return { action: "drop", entryId: anchor || null, item, reason: "streaming" };\n', ""),
+      needle: "§1.2e 流式中先 abort→等 settled 再 /tree",
+      label: "去掉流式中 needsAbort（不再先 abort）",
+      mutate: (text) => text.replaceAll("needsAbort: true", "needsAbort: false"),
     },
   ];
   for (const control of controls) {
@@ -7545,8 +7594,8 @@ function n6UiChecks(src) {
     const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
     add(
-      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 正好 8 个按钮）+ dialogs.js 接线 openRewindPicker",
-      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 8 &&
+      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 9 个按钮 = 既有 8 + boot-GUI 开机指令）+ dialogs.js 接线 openRewindPicker",
+      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 9 &&
         /\$\("btn-open-rewind-picker"\)\.addEventListener\("click",[\s\S]*?openRewindPicker\(/.test(src.dialogs),
       `#menu buttons=${menuButtons}`,
     );
@@ -7851,6 +7900,106 @@ if (process.argv.includes("--selftest")) {
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} SELFTEST R3 坏样本必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
+// ---------- 31) B-37：安卓内联选择文本 + 双端摘录图片分享卡片（统一意图/排版） ----------
+const SHARE_CARD_UI_SRC = {
+  html: read("web/index.html"),
+  css: read("web/style.css"),
+  shareCard: read("web/share-card.js"),
+  model: read("web/model-share-card.js"),
+  selection: read("web/selection.js"),
+  zhFrag: read("web/i18n/share-card.zh-CN.js"),
+  enFrag: read("web/i18n/share-card.en.js"),
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+};
+function shareCardUiChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const keys = (text) => [...text.matchAll(/"(shareCard\.[A-Za-z]+)":/g)].map((m) => m[1]).sort();
+  const zhKeys = keys(src.zhFrag);
+  const enKeys = keys(src.enFrag);
+  const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+  add(
+    "B-37 分享卡片/选择浮条 DOM：隐藏弹层 + Canvas + 分享/保存；浮条复制/全选/分享三键",
+    /<section id="share-card"[^>]*role="dialog"[^>]*hidden>/.test(src.html) &&
+      src.html.includes('id="share-card-canvas"') &&
+      src.html.includes('data-share-card-act="share"') &&
+      src.html.includes('data-share-card-act="save"') &&
+      /<div id="text-selection-bar"[^>]*role="toolbar"[^>]*hidden>/.test(src.html) &&
+      src.html.includes('data-sel-act="copy"') &&
+      src.html.includes('data-sel-act="all"') &&
+      src.html.includes('data-sel-act="share"'),
+  );
+  add(
+    "B-37 选择浮条接线：selection.js 调 bindShareCard；share-card.js 监听选区/复制/全选/分享并打开卡片",
+    src.selection.includes("bindShareCard();") &&
+      src.shareCard.includes("bindShareCard") &&
+      src.shareCard.includes('addEventListener("selectionchange"') &&
+      src.shareCard.includes("openShareCard(") &&
+      src.shareCard.includes("selectAllInOwner(") &&
+      src.shareCard.includes("navigator.clipboard.writeText("),
+  );
+  add(
+    "B-37 图片预览/导出：Canvas 统一排版渲染 + PNG blob 下载/系统分享（不改 .md 分享预览）",
+    src.shareCard.includes("drawShareCardCanvas(") &&
+      src.shareCard.includes("shareCardLayout()") &&
+      src.shareCard.includes("shareCardModel(") &&
+      src.shareCard.includes("canvas.toBlob") &&
+      src.shareCard.includes('"image/png"') &&
+      src.shareCard.includes("navigator.canShare") &&
+      src.shareCard.includes("pi-hub-share-") &&
+      !/function shareCardModel\(|function shareCardLayout\(/.test(src.shareCard),
+  );
+  add(
+    "B-37 模型层 DOM-free：model-share-card.js 无 document/window/localStorage/navigator 调用",
+    !/\b(document|window|localStorage|navigator)\./.test(strip(src.model)) &&
+      src.model.includes("export function shareCardModel(") &&
+      src.model.includes("export function shareCardLayout("),
+  );
+  add(
+    "B-37 i18n：share-card 片段 zh/en 同键同值（剪贴板/全选/分享/保存/日期/声明/失败）+ 并入两张主表",
+    JSON.stringify(zhKeys) === JSON.stringify(enKeys) && zhKeys.length === 11 &&
+      src.zh.includes('import "./i18n/share-card.zh-CN.js"') && src.zh.includes("...SHARE_CARD_ZH_CN") &&
+      src.en.includes('import "./i18n/share-card.en.js"') && src.en.includes("...SHARE_CARD_EN") &&
+      src.zhFrag.includes('"shareCard.excerptDate": "摘录于 {date}"') &&
+      src.enFrag.includes('"shareCard.excerptDate": "Excerpted {date}"') &&
+      src.zhFrag.includes('"shareCard.disclaimer": "回答由 AI 生成，仅供参考"') &&
+      src.enFrag.includes('"shareCard.disclaimer": "AI-generated, for reference only"'),
+  );
+  add(
+    "B-37 样式：底部弹层/预览 Canvas/双按钮（≥48px）/选择浮条（fixed + hidden）",
+    /#share-card\s*\{[^}]*align-items:\s*flex-end/.test(src.css) &&
+      /\.share-card-canvas\s*\{[^}]*width:\s*min\(364px/.test(src.css) &&
+      /\.share-card-btn\s*\{[^}]*min-height:\s*48px/.test(src.css) &&
+      /\.text-selection-bar\s*\{[^}]*position:\s*fixed/.test(src.css) &&
+      /\.text-selection-bar\[hidden\]\s*\{[^}]*display:\s*none/.test(src.css),
+  );
+  return results;
+}
+for (const result of shareCardUiChecks(SHARE_CARD_UI_SRC)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const shareCardControls = [
+    { label: "分享卡片弹层不再默认 hidden", needle: "B-37 分享卡片/选择浮条 DOM", mut: (s) => ({ ...s, html: s.html.replace('<section id="share-card" class="modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title" hidden>', '<section id="share-card" class="modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title">') }) },
+    { label: "selection.js 不再调 bindShareCard", needle: "B-37 选择浮条接线", mut: (s) => ({ ...s, selection: s.selection.replace("  bindShareCard();\n", "") }) },
+    { label: "分享不生成 PNG（去掉 navigator.canShare 分支）", needle: "B-37 图片预览/导出", mut: (s) => ({ ...s, shareCard: s.shareCard.replace("navigator.canShare", "false") }) },
+    { label: "model-share-card 引入 document 调用", needle: "B-37 模型层 DOM-free", mut: (s) => ({ ...s, model: s.model.replace("export function shareCardLayout() {", "export function shareCardLayout() {\n  const _bad = document.title;") }) },
+    { label: "zh 片段缺 disclaimer 键", needle: "B-37 i18n", mut: (s) => ({ ...s, zhFrag: s.zhFrag.replace(/\s*"shareCard\.disclaimer": "[^"]*",/, "") }) },
+  ];
+  for (const control of shareCardControls) {
+    const mutated = control.mut(SHARE_CARD_UI_SRC);
+    const applied = Object.keys(mutated).some((key) => mutated[key] !== SHARE_CARD_UI_SRC[key]);
+    const target = shareCardUiChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST B-37 坏样本必红：${control.label}`
         + (applied ? "" : "（替换未命中源码）")
         + (red ? "" : "（断言仍绿）"),
     );

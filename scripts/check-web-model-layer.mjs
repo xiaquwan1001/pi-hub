@@ -77,6 +77,8 @@ export const MODEL_LAYER_FILES = [
   "model-speech.js",
   "model-filelinks.js",
   "message-icons.js",
+  // B-37：摘录图片分享卡片纯模型/统一排版规范（渲染层 share-card.js 只调用）。
+  "model-share-card.js",
 ];
 
 const DOM_RE = /\b(document|window|localStorage|navigator|HTMLElement)\./g;

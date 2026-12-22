@@ -9,9 +9,12 @@
  *   - Range：`bytes=0-9` / `bytes=10-` / `bytes=-5` / 越界 416 / 多段与坏语法 416 / HEAD；
  *   - 列举：排序（目录先 + mtime 降序 + 名字升序）、隐藏文件开关、`.git` 跳过、limit/truncated、
  *     `..` 与绝对 dir 400；
- *   - 两道纵深（FINAL-REVIEW P1-1）：`session` 根只给主令牌/设备令牌（cookie → 403
- *     `session_files_require_token`，UPLOAD_DIR 根对 cookie 仍可用）；CONFIG_DIR/AGENT_DIR 子树
- *     无论哪种身份都 403 `path_not_allowed`（含指向它们的符号链接）且不出现在列举里；
+ *   - 两道纵深（FINAL-REVIEW P1-1）+ R2（user-todo-20261222）+ 复核修复（P1/P2-2）：`session` 根只给
+ *     operator（非 operator cookie → 403 `session_files_require_token`，UPLOAD_DIR 根对 cookie 仍可用）；
+ *     operator 可读受控根内普通文件（session cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与临时目录报告），
+ *     但 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵（auth.json/models-* / mcp/settings/trust/
+ *     agent-handoff.json/wechat-assistant/sessions/backups …）与 HOME 级凭据位置（`.ssh`/`.npmrc` 等）
+ *     无论哪种身份都 403 `path_not_allowed`（含符号链接）且不出现在列举里；operator 允许根之外也 403；
  *   - 坏样本自证：同一断言对越界样本必须红（断言不是恒绿）。
  *
  * 夹具形状：假 HOME（`TMP/home`）= 会话 cwd，`CONFIG_DIR` / `AGENT_DIR` 长在它里面——
@@ -97,6 +100,37 @@ write(peer(BRIEFS, "bad name.md"), "# bad name");
 write(peer(BRIEFS, "subdir", "nested.md"), "# nested");
 fs.symlinkSync(peer(OUTSIDE, "secret.txt"), peer(BRIEFS, "escape.md"));
 write(peer(AGENT_DIR, "state", "agent-handoff", "other", "other.md"), "# other state");
+const TASKBOARD_BRIEFS = peer(AGENT_DIR, "state", "taskboard", "briefs");
+const TASKBOARD_BRIEF = write(peer(TASKBOARD_BRIEFS, "report.md"), "# Taskboard brief\nhello-taskboard\n");
+const REPORT_FILE = write(peer(TMP, "reports", "agent-report.md"), "# Agent report\nhello-report\n");
+// P2-2（复核修复）：字面 `/tmp` 报告（不随 TMPDIR 变）仍可读（释放时清理）。
+const SYSTEM_TMP_REPORT = write(peer("/tmp", `pi-hub-files-system-report-${process.pid}.md`), "# System tmp report\nhello-system-tmp\n");
+write(peer(AGENT_DIR, "models.json"), '{"provider":{"key":"sk-models-denied"}}');
+write(peer(AGENT_DIR, "mcp.json"), '{"mcpServers":{}}');
+// 复核修复 P1（AGENT_DIR 白名单）：state/\** 之外的凭据/会话/备份/设置一律不读（不再按文件名枚举）。
+write(peer(AGENT_DIR, "wechat-assistant", "credentials.json"), '{"token":"sk-wechat-credential"}');
+write(peer(AGENT_DIR, "wechat-assistant", "context-tokens.json"), '{"tokens":{"a":"sk-context-token"}}');
+write(peer(AGENT_DIR, "sessions", "s1", "session.jsonl"), '{"type":"session"}\n');
+write(peer(AGENT_DIR, "backups", "auth.json.bak"), '{"key":"sk-backup"}');
+write(peer(AGENT_DIR, "settings.json"), '{"theme":"dark"}');
+write(peer(AGENT_DIR, "trust.json"), '{"trusted":true}');
+write(peer(AGENT_DIR, "agent-handoff.json"), '{"handoff":"x"}');
+const AGENT_STATE_REPORT = write(peer(AGENT_DIR, "state", "reports", "agent-report.md"), "# State report\nhello-state\n");
+// 复核修复 P2-2（HOME 级敏感位置）：假 HOME 夹具（不碰真实 ~/.ssh、~/.npmrc）。
+write(peer(CWD, ".ssh", "id_rsa"), "PRIVATE KEY");
+write(peer(CWD, ".npmrc"), "//registry.npmjs.org/:_authToken=sk-npm-token");
+write(peer(CWD, ".netrc"), "machine example.com login u password p");
+write(peer(CWD, ".git-credentials"), "https://user:pass@example.com");
+write(peer(CWD, ".aws", "credentials"), "[default]\naws_secret_access_key=x");
+write(peer(CWD, ".gnupg", "secring.gpg"), "gpg");
+write(peer(CWD, ".kube", "config"), "kube");
+write(peer(CWD, ".docker", "config.json"), "docker");
+write(peer(CWD, ".config", "gcloud", "credentials.db"), "gcloud");
+write(peer(CWD, ".config", "gh", "hosts.yml"), "gh");
+write(peer(CWD, ".pi", "wechat", "credentials.json"), '{"token":"sk-wechat-home"}');
+write(peer(CWD, ".config", "phone-clip", "token"), "sk-phone-clip");
+write(peer(CWD, ".bash_history"), "export SECRET=x\n");
+write(peer(CWD, "reports", "agent-report.md"), "# Home report\nhello-home\n");
 
 // 排序夹具：目录 subdir(500) / b.txt(3000) / .env(2000) / c0,c1(1500) / a.txt(1000)
 const LIST = peer(CWD, "list");
@@ -119,6 +153,8 @@ const sessionFile = writeSessionFixture(SESSION_ID, CWD);
 const find = (id) => findSession(id);
 const resolveDownload = (p, sessionId = SESSION_ID, env = process.env) =>
   resolveDownloadRoot({ path: p, sessionId, uploadDir: UPLOAD_DIR, findSession: find, env });
+const resolveOperatorDownload = (p, sessionId = SESSION_ID, env = process.env) =>
+  resolveDownloadRoot({ path: p, sessionId, uploadDir: UPLOAD_DIR, findSession: find, env, operator: true });
 const errorCode = (fn) => {
   try {
     fn();
@@ -134,6 +170,16 @@ const base = `http://127.0.0.1:${port}`;
 const auth = { authorization: `Bearer ${hub.token}` };
 const get = (p, headers = {}) => fetch(base + p, { headers: { ...auth, ...headers } });
 const q = (value) => encodeURIComponent(value);
+// 非 operator cookie（带代理头模拟远端 viewer）：本机回环 login cookie 现在是 operator，负控必须走代理头。
+const viewerLogin = await fetch(`${base}/v1/web/login`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ token: hub.token }),
+});
+const viewerCookie = (viewerLogin.headers.getSetCookie?.()[0] ?? viewerLogin.headers.get("set-cookie") ?? "").split(";")[0];
+const viewerHeaders = { cookie: viewerCookie, "x-forwarded-for": "203.0.113.7" };
+const viewerGet = (p, opts = {}) =>
+  fetch(base + p, { ...opts, headers: { ...viewerHeaders, ...(opts.headers ?? {}) } });
 
 try {
   // ---------- 夹具自检（避免后面所有断言都建在空目录上） ----------
@@ -281,7 +327,62 @@ try {
     check("brief 窄口坏样本：AGENT_DIR/auth.json 仍 403 path_not_allowed", briefDenied(peer(AGENT_DIR, "auth.json")));
   }
 
-  // ---------- 身份边界（P1-1 鉴权收窄：session 根需 token） ----------
+  // ---------- operator 文件访问（user-todo-20261222 R2）：任意普通文件 + 敏感 denylist ----------
+  {
+    const opReads = (p, sessionId = SESSION_ID) => {
+      const out = resolveOperatorDownload(p, sessionId);
+      return out?.kind;
+    };
+    check("operator：会话 cwd 内相对路径可读（kind=session）", opReads("notes.txt") === "session" && resolveOperatorDownload("docs/a.md").real === fs.realpathSync(peer(CWD, "docs", "a.md")));
+    check("operator：无 session 的 /tmp 下 agent 报告绝对路径可读（kind=file）", opReads(REPORT_FILE, null) === "file" && resolveOperatorDownload(REPORT_FILE, null).real === fs.realpathSync(REPORT_FILE));
+    check("operator：字面 /tmp 下报告可读（kind=file）", opReads(SYSTEM_TMP_REPORT, null) === "file" && resolveOperatorDownload(SYSTEM_TMP_REPORT, null).real === fs.realpathSync(SYSTEM_TMP_REPORT));
+    check("operator：AGENT_DIR/state/taskboard/briefs/*.md 可读", errorCode(() => resolveOperatorDownload(TASKBOARD_BRIEF, null)) === null);
+    check("operator：AGENT_DIR/state/reports/*.md 可读（state/\** 白名单）", errorCode(() => resolveOperatorDownload(AGENT_STATE_REPORT, null)) === null);
+    check("operator：AGENT_DIR 普通文件（briefs/notes.txt）可读", errorCode(() => resolveOperatorDownload(peer(BRIEFS, "notes.txt"), null)) === null);
+    check("operator：HOME 下普通 reports 可读（假 HOME 相对路径）", opReads("reports/agent-report.md") === "session");
+    check("operator：UPLOAD_DIR 文件仍可读（kind=upload）", opReads(peer(UPLOADS, "hello.txt"), null) === "upload");
+    const opDenied = (p) => errorCode(() => resolveOperatorDownload(p, null)) === "path_not_allowed";
+    check("operator denylist：CONFIG_DIR/token → 403 path_not_allowed", opDenied(peer(CONFIG_DIR, "token")));
+    check("operator denylist：符号链接指向 CONFIG_DIR → 403 path_not_allowed", opDenied(peer(CWD, "cfg-link", "token")));
+    // 复核修复 P1：AGENT_DIR 只白名单 state/**；其余整棵拒绝（含真实凭据文件名、会话、备份、设置）。
+    for (const [label, sample] of [
+      ["AGENT_DIR/auth.json", peer(AGENT_DIR, "auth.json")],
+      ["AGENT_DIR/models.json", peer(AGENT_DIR, "models.json")],
+      ["AGENT_DIR/mcp.json", peer(AGENT_DIR, "mcp.json")],
+      ["wechat-assistant/credentials.json", peer(AGENT_DIR, "wechat-assistant", "credentials.json")],
+      ["wechat-assistant/context-tokens.json", peer(AGENT_DIR, "wechat-assistant", "context-tokens.json")],
+      ["sessions/s1/session.jsonl", peer(AGENT_DIR, "sessions", "s1", "session.jsonl")],
+      ["backups/auth.json.bak", peer(AGENT_DIR, "backups", "auth.json.bak")],
+      ["settings.json", peer(AGENT_DIR, "settings.json")],
+      ["trust.json", peer(AGENT_DIR, "trust.json")],
+      ["agent-handoff.json", peer(AGENT_DIR, "agent-handoff.json")],
+    ]) {
+      check(`operator denylist：${label} → 403 path_not_allowed`, opDenied(sample));
+    }
+    // 复核修复 P2-2：HOME 级凭据位置即使 operator 也不读；敏感判定按 realpath（含符号链接）。
+    for (const [label, sample] of [
+      [".ssh/id_rsa", ".ssh/id_rsa"],
+      [".npmrc", ".npmrc"],
+      [".netrc", ".netrc"],
+      [".git-credentials", ".git-credentials"],
+      [".aws/credentials", ".aws/credentials"],
+      [".gnupg/secring.gpg", ".gnupg/secring.gpg"],
+      [".kube/config", ".kube/config"],
+      [".docker/config.json", ".docker/config.json"],
+      [".config/gcloud/credentials.db", ".config/gcloud/credentials.db"],
+      [".config/gh/hosts.yml", ".config/gh/hosts.yml"],
+      [".pi/wechat/credentials.json", ".pi/wechat/credentials.json"],
+      [".config/phone-clip/token", ".config/phone-clip/token"],
+      [".bash_history", ".bash_history"],
+    ]) {
+      check(`operator 敏感 denylist：${label} → 403 path_not_allowed`, opDenied(peer(CWD, sample)));
+    }
+    // 复核修复 P2-2：operator 允许根之外（HOME/tmpdir/UPLOAD_DIR/session cwd/AGENT_DIR state 之外）不读。
+    check("operator 允许根之外：/etc/passwd → 403 path_not_allowed", opDenied("/etc/passwd"));
+    check("operator：PI_HUB_ALLOW_SESSION_FILES=0 时会话 cwd 文件 → 403 session_files_disabled", errorCode(() => resolveOperatorDownload("notes.txt", SESSION_ID, { ...process.env, PI_HUB_ALLOW_SESSION_FILES: "0" })) === "session_files_disabled");
+  }
+
+  // ---------- 身份边界（P1-1 鉴权收窄：session 根需 operator） ----------
   {
     const cookieDownload = (() => {
       try {
@@ -383,11 +484,11 @@ try {
     const res = await get(`/v1/files?session=${SESSION_ID}&path=${q("docs/a.md")}`);
     const body = await res.text();
     check("HTTP 会话根：session=<id>&path=docs/a.md → 200 且内容正确", res.status === 200 && body === "# a", `status=${res.status} body=${body}`);
-    const escape = await get(`/v1/files?session=${SESSION_ID}&path=${q("../outside/secret.txt")}`);
+    const escape = await viewerGet(`/v1/files?path=${q(peer(OUTSIDE, "secret.txt"))}`);
     const escapeBody = await escape.json();
-    check("HTTP 会话根：../ 逃逸 → 403 path_not_allowed", escape.status === 403 && escapeBody.error?.code === "path_not_allowed", `status=${escape.status} ${JSON.stringify(escapeBody).slice(0, 120)}`);
-    const link = await get(`/v1/files?session=${SESSION_ID}&path=${q("secret-link.txt")}`);
-    check("HTTP 会话根：符号链接逃逸 → 403 path_not_allowed", link.status === 403 && (await link.json()).error?.code === "path_not_allowed");
+    check("HTTP 非 operator cookie：无 session 越界绝对路径 → 403 path_not_allowed", escape.status === 403 && escapeBody.error?.code === "path_not_allowed", `status=${escape.status} ${JSON.stringify(escapeBody).slice(0, 120)}`);
+    const link = await viewerGet(`/v1/files?path=${q(peer(CWD, "secret-link.txt"))}`);
+    check("HTTP 非 operator cookie：符号链接指向根外 → 403 path_not_allowed", link.status === 403 && (await link.json()).error?.code === "path_not_allowed");
     const dir = await get(`/v1/files?session=${SESSION_ID}&path=${q("only-dir")}`);
     check("HTTP 会话根：目录 → 404 not_a_file", dir.status === 404 && (await dir.json()).error?.code === "not_a_file");
     const missingSession = await get(`/v1/files?session=deadbeef-0000-4000-8000-000000000000&path=${q("docs/a.md")}`);
@@ -484,28 +585,70 @@ try {
     const rawCookie = login.headers.getSetCookie?.()[0] ?? login.headers.get("set-cookie") ?? "";
     const cookie = rawCookie.split(";")[0];
     check("HTTP cookie 身份：/v1/web/login 拿到 session cookie", login.status === 200 && cookie.startsWith("pihub_session="), `status=${login.status} cookie=${cookie.split("=")[0]}`);
-    const cookieGet = (p) => fetch(base + p, { headers: { cookie } });
-    const asCookie = await cookieGet(`/v1/files?session=${SESSION_ID}&path=${q("notes.txt")}`);
-    check("HTTP cookie 身份：session 根 → 403 session_files_require_token", asCookie.status === 403 && (await asCookie.json()).error?.code === "session_files_require_token", `status=${asCookie.status}`);
-    const asCookieList = await cookieGet(`/v1/files/list?session=${SESSION_ID}&dir=docs`);
-    check("HTTP cookie 身份：列举 session 根 → 403 session_files_require_token", asCookieList.status === 403 && (await asCookieList.json()).error?.code === "session_files_require_token", `status=${asCookieList.status}`);
+    const cookieGet = (p, opts = {}) => fetch(base + p, { ...opts, headers: { cookie, ...(opts.headers ?? {}) } });
+    // R1：本机回环 login cookie 默认 operator ⇒ session 根/列举 200。
+    const opCookieGet = await cookieGet(`/v1/files?session=${SESSION_ID}&path=${q("notes.txt")}`);
+    check("HTTP operator cookie（本机回环）：session 根 → 200 且读到正文", opCookieGet.status === 200 && (await opCookieGet.text()) === "cwd notes", `status=${opCookieGet.status}`);
+    const opCookieList = await cookieGet(`/v1/files/list?session=${SESSION_ID}&dir=docs`);
+    check("HTTP operator cookie（本机回环）：列举 session 根 → 200", opCookieList.status === 200 && (await opCookieList.json()).root === fs.realpathSync(CWD), `status=${opCookieList.status}`);
+    // 负控：带代理头的同一 login cookie 仍是 viewer（旧边界）。
+    const asCookie = await viewerGet(`/v1/files?session=${SESSION_ID}&path=${q("notes.txt")}`);
+    check("HTTP 非 operator cookie 身份：session 根 → 403 session_files_require_token", asCookie.status === 403 && (await asCookie.json()).error?.code === "session_files_require_token", `status=${asCookie.status}`);
+    const asCookieList = await viewerGet(`/v1/files/list?session=${SESSION_ID}&dir=docs`);
+    check("HTTP 非 operator cookie 身份：列举 session 根 → 403 session_files_require_token", asCookieList.status === 403 && (await asCookieList.json()).error?.code === "session_files_require_token", `status=${asCookieList.status}`);
     const cookieUploads = await cookieGet(`/v1/files?path=${q(peer(UPLOADS, "hello.txt"))}`);
     check("HTTP cookie 身份：UPLOAD_DIR 根仍 200（Web 导出/分享不回归）", cookieUploads.status === 200 && (await cookieUploads.text()) === "0123456789", `status=${cookieUploads.status}`);
     const cookieUploadsList = await cookieGet("/v1/files/list?root=uploads");
     check("HTTP cookie 身份：root=uploads 列举仍 200", cookieUploadsList.status === 200 && (await cookieUploadsList.json()).root === fs.realpathSync(UPLOADS), `status=${cookieUploadsList.status}`);
 
-    // briefs 窄口：cookie 无 session / 带 session 都能读到正文；主令牌同样 200；坏样本一律 403 path_not_allowed。
-    const briefCookie = await cookieGet(`/v1/files?path=${q(BRIEF)}`);
+    // operator cookie（本机回环）读取 agent 附件（briefs / taskboard / /tmp 报告）。
+    const opReport = await cookieGet(`/v1/files?path=${q(REPORT_FILE)}`);
+    check("HTTP operator cookie：/tmp 下 agent 报告（无 session 绝对路径）→ 200 且读到正文", opReport.status === 200 && (await opReport.text()) === "# Agent report\nhello-report\n", `status=${opReport.status}`);
+    const opTaskboard = await cookieGet(`/v1/files?path=${q(TASKBOARD_BRIEF)}`);
+    check("HTTP operator cookie：AGENT_DIR/state/taskboard/briefs/*.md → 200 且读到正文", opTaskboard.status === 200 && (await opTaskboard.text()) === "# Taskboard brief\nhello-taskboard\n", `status=${opTaskboard.status}`);
+    const opAgentOther = await cookieGet(`/v1/files?path=${q(peer(BRIEFS, "notes.txt"))}`);
+    check("HTTP operator cookie：AGENT_DIR 普通文件（briefs/notes.txt）→ 200", opAgentOther.status === 200 && (await opAgentOther.text()) === "not markdown", `status=${opAgentOther.status}`);
+    // operator 的敏感 denylist 必须保留：CONFIG_DIR 整棵 + AGENT_DIR 非 state 整棵 + HOME 级凭据路径。
+    for (const [label, sample] of [
+      ["CONFIG_DIR/token", peer(CONFIG_DIR, "token")],
+      ["符号链接 cfg-link/token", peer(CWD, "cfg-link", "token")],
+      ["AGENT_DIR/auth.json", peer(AGENT_DIR, "auth.json")],
+      ["AGENT_DIR/models.json", peer(AGENT_DIR, "models.json")],
+      ["AGENT_DIR/mcp.json", peer(AGENT_DIR, "mcp.json")],
+      ["AGENT_DIR/wechat-assistant/credentials.json", peer(AGENT_DIR, "wechat-assistant", "credentials.json")],
+      ["AGENT_DIR/wechat-assistant/context-tokens.json", peer(AGENT_DIR, "wechat-assistant", "context-tokens.json")],
+      ["AGENT_DIR/sessions/s1/session.jsonl", peer(AGENT_DIR, "sessions", "s1", "session.jsonl")],
+      ["AGENT_DIR/backups/auth.json.bak", peer(AGENT_DIR, "backups", "auth.json.bak")],
+      ["AGENT_DIR/settings.json", peer(AGENT_DIR, "settings.json")],
+      ["AGENT_DIR/trust.json", peer(AGENT_DIR, "trust.json")],
+      ["AGENT_DIR/agent-handoff.json", peer(AGENT_DIR, "agent-handoff.json")],
+      [".ssh/id_rsa", peer(CWD, ".ssh", "id_rsa")],
+      [".npmrc", peer(CWD, ".npmrc")],
+      [".config/gcloud/credentials.db", peer(CWD, ".config", "gcloud", "credentials.db")],
+      [".pi/wechat/credentials.json", peer(CWD, ".pi", "wechat", "credentials.json")],
+      [".config/phone-clip/token", peer(CWD, ".config", "phone-clip", "token")],
+      [".bash_history", peer(CWD, ".bash_history")],
+      ["/etc/passwd（允许根之外）", "/etc/passwd"],
+    ]) {
+      const res = await cookieGet(`/v1/files?path=${q(sample)}`);
+      const body = await res.json();
+      check(`HTTP operator cookie denylist：${label} → 403 path_not_allowed`, res.status === 403 && body.error?.code === "path_not_allowed", `status=${res.status} body=${JSON.stringify(body).slice(0, 100)}`);
+    }
+    const opStateReport = await cookieGet(`/v1/files?path=${q(AGENT_STATE_REPORT)}`);
+    check("HTTP operator cookie：AGENT_DIR/state/reports/*.md → 200 且读到正文", opStateReport.status === 200 && (await opStateReport.text()) === "# State report\nhello-state\n", `status=${opStateReport.status}`);
+
+    // briefs 窄口（非 operator cookie）：无 session / 带 session 都能读到正文；坏样本一律 403 path_not_allowed。
+    const briefCookie = await viewerGet(`/v1/files?path=${q(BRIEF)}`);
     const briefCookieBody = await briefCookie.text();
-    check("HTTP cookie brief 窄口：无 session 绝对 path → 200 且读到正文", briefCookie.status === 200 && briefCookieBody === "# Handoff brief\nhello-brief\n", `status=${briefCookie.status} body=${JSON.stringify(briefCookieBody.slice(0, 40))}`);
-    const briefCookieSession = await cookieGet(`/v1/files?session=${SESSION_ID}&path=${q(BRIEF)}`);
-    check("HTTP cookie brief 窄口：带 session 参数也 200（不被 session_files_require_token 阻断）", briefCookieSession.status === 200 && (await briefCookieSession.text()) === "# Handoff brief\nhello-brief\n", `status=${briefCookieSession.status}`);
+    check("HTTP 非 operator cookie brief 窄口：无 session 绝对 path → 200 且读到正文", briefCookie.status === 200 && briefCookieBody === "# Handoff brief\nhello-brief\n", `status=${briefCookie.status} body=${JSON.stringify(briefCookieBody.slice(0, 40))}`);
+    const briefCookieSession = await viewerGet(`/v1/files?session=${SESSION_ID}&path=${q(BRIEF)}`);
+    check("HTTP 非 operator cookie brief 窄口：带 session 参数也 200（不被 session_files_require_token 阻断）", briefCookieSession.status === 200 && (await briefCookieSession.text()) === "# Handoff brief\nhello-brief\n", `status=${briefCookieSession.status}`);
     const briefAuth = await get(`/v1/files?path=${q(BRIEF)}`);
     check("HTTP 主令牌 brief 窄口：无 session 绝对 path → 200 且读到正文", briefAuth.status === 200 && (await briefAuth.text()) === "# Handoff brief\nhello-brief\n", `status=${briefAuth.status}`);
     const briefAuthSession = await get(`/v1/files?session=${SESSION_ID}&path=${q(BRIEF)}`);
     check("HTTP 主令牌 brief 窄口：带 session 参数也 200", briefAuthSession.status === 200 && (await briefAuthSession.text()) === "# Handoff brief\nhello-brief\n", `status=${briefAuthSession.status}`);
-    const briefHead = await fetch(`${base}/v1/files?path=${q(BRIEF)}`, { method: "HEAD", headers: { cookie } });
-    check("HTTP cookie brief 窄口 HEAD → 200 无 body", briefHead.status === 200 && (await briefHead.text()) === "", `status=${briefHead.status}`);
+    const briefHead = await viewerGet(`/v1/files?path=${q(BRIEF)}`, { method: "HEAD" });
+    check("HTTP 非 operator cookie brief 窄口 HEAD → 200 无 body", briefHead.status === 200 && (await briefHead.text()) === "", `status=${briefHead.status}`);
     for (const [label, sample] of [
       ["同目录 auth.json", peer(BRIEFS, "auth.json")],
       ["同目录非 .md（notes.txt）", peer(BRIEFS, "notes.txt")],
@@ -516,16 +659,19 @@ try {
       ["其它 state 目录", peer(AGENT_DIR, "state", "agent-handoff", "other", "other.md")],
       ["AGENT_DIR/auth.json", peer(AGENT_DIR, "auth.json")],
     ]) {
-      const res = await cookieGet(`/v1/files?path=${q(sample)}`);
+      const res = await viewerGet(`/v1/files?path=${q(sample)}`);
       const body = await res.json();
-      check(`HTTP cookie brief 窄口坏样本：${label} → 403 path_not_allowed`, res.status === 403 && body.error?.code === "path_not_allowed", `status=${res.status} body=${JSON.stringify(body).slice(0, 100)}`);
+      check(`HTTP 非 operator cookie brief 窄口坏样本：${label} → 403 path_not_allowed`, res.status === 403 && body.error?.code === "path_not_allowed", `status=${res.status} body=${JSON.stringify(body).slice(0, 100)}`);
     }
-    const briefAuthBad = await get(`/v1/files?path=${q(peer(BRIEFS, "escape.md"))}`);
-    check("HTTP 主令牌 brief 窄口坏样本：指向外部的符号链接 → 403 path_not_allowed", briefAuthBad.status === 403 && (await briefAuthBad.json()).error?.code === "path_not_allowed", `status=${briefAuthBad.status}`);
+    const briefAuthBad = await get(`/v1/files?path=${q(peer(AGENT_DIR, "auth.json"))}`);
+    check("HTTP 主令牌（operator）敏感 denylist：AGENT_DIR/auth.json → 403 path_not_allowed", briefAuthBad.status === 403 && (await briefAuthBad.json()).error?.code === "path_not_allowed", `status=${briefAuthBad.status}`);
+    const viewerAgentReport = await viewerGet(`/v1/files?path=${q(REPORT_FILE)}`);
+    check("HTTP 非 operator cookie：/tmp 报告仍 403 path_not_allowed（旧边界不回归）", viewerAgentReport.status === 403 && (await viewerAgentReport.json()).error?.code === "path_not_allowed", `status=${viewerAgentReport.status}`);
   }
 } finally {
   await hub.close?.();
   fs.rmSync(TMP, { recursive: true, force: true });
+  fs.rmSync(SYSTEM_TMP_REPORT, { force: true });
 }
 
 // ---------- 阴控（--selftest）：把 brief 窄规则从临时副本里去掉（旧行为）⇒ 同一好样本必被拒（红） ----------
@@ -577,6 +723,114 @@ if (process.argv.includes("--selftest")) {
     check("selftest：brief 窄规则去掉（旧行为）⇒ 同一合法 brief 样本必被拒（必红，证明判据非恒绿）", applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
   } finally {
     fs.rmSync(selftestRoot, { recursive: true, force: true });
+  }
+  // 阴控 2：把 operatorDenied 改恒 false ⇒ CONFIG_DIR/token 对 operator 不再 403（必红，证明 denylist 门非恒真）。
+  const selftestRoot2 = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-files-selftest-op-"));
+  try {
+    const srcCopy = path.join(selftestRoot2, "src");
+    fs.cpSync(path.join(SELF, "..", "src"), srcCopy, { recursive: true });
+    const nodeModules = path.join(SELF, "..", "node_modules");
+    if (fs.existsSync(nodeModules)) fs.symlinkSync(nodeModules, path.join(selftestRoot2, "node_modules"), "dir");
+    const filesCopy = path.join(srcCopy, "files.mjs");
+    const original = fs.readFileSync(filesCopy, "utf8");
+    const needle = "function operatorDenied(real) {\n";
+    const mutated = original.includes(needle) ? original.replace(needle, "function operatorDenied(real) {\n  return false;\n") : original;
+    const applied = mutated !== original;
+    fs.writeFileSync(filesCopy, mutated);
+    const stHome = path.join(selftestRoot2, "home");
+    const stCfg = path.join(stHome, ".config", "pi-hub");
+    const stAgent = path.join(stHome, ".pi", "agent");
+    const stUpload = path.join(selftestRoot2, "uploads");
+    const stSess = path.join(selftestRoot2, "sessions");
+    for (const d of [stCfg, stAgent, stUpload, stSess]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(stCfg, "token"), "selftest-token\n");
+    const code = `
+      const { resolveDownloadRoot } = await import(process.argv[1]);
+      try {
+        const hit = resolveDownloadRoot({ path: process.argv[2], sessionId: null, uploadDir: process.env.PI_HUB_UPLOAD_DIR, allowSessionRoot: true, operator: true });
+        console.log("allowed:" + hit.kind);
+      } catch (err) {
+        console.log("denied:" + err.code);
+      }
+    `;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code, pathToFileURL(filesCopy).href, path.join(stCfg, "token")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PI_HUB_CONFIG_DIR: stCfg,
+        PI_HUB_AGENT_DIR: stAgent,
+        PI_HUB_UPLOAD_DIR: stUpload,
+        PI_CODING_AGENT_SESSION_DIR: stSess,
+      },
+    });
+    const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim();
+    const red = out.includes("allowed:");
+    check("selftest：operatorDenied 放空（denylist 失效）⇒ CONFIG_DIR/token 对 operator 不再 403（必红，证明 denylist 非恒真）", applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
+  } finally {
+    fs.rmSync(selftestRoot2, { recursive: true, force: true });
+  }
+  // 阴控 3/4（复核修复 P1/P2-2）：分别去掉 AGENT_DIR 白名单门与 HOME 级敏感路径门 ⇒ 对应样本必须变 allowed（必红）。
+  for (const [label, needle, replacement, fixtureRel, expectOut] of [
+    [
+      "AGENT_DIR 白名单失效（非 state 凭据放行）",
+      "  return !insideRoot(agentStateRootOf(), real);\n",
+      "  return false;\n",
+      path.join("agent", "wechat-assistant", "credentials.json"),
+      "allowed:",
+    ],
+    [
+      "HOME 级敏感路径门失效（.ssh 放行）",
+      "  if (operatorSensitive(real)) return true;\n",
+      "  if (false) return true;\n",
+      path.join("home", ".ssh", "id_rsa"),
+      "allowed:",
+    ],
+  ]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-files-selftest-gate-"));
+    try {
+      const srcCopy = path.join(root, "src");
+      fs.cpSync(path.join(SELF, "..", "src"), srcCopy, { recursive: true });
+      const nodeModules = path.join(SELF, "..", "node_modules");
+      if (fs.existsSync(nodeModules)) fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+      const filesCopy = path.join(srcCopy, "files.mjs");
+      const original = fs.readFileSync(filesCopy, "utf8");
+      const mutated = original.replace(needle, replacement);
+      const applied = mutated !== original;
+      fs.writeFileSync(filesCopy, mutated);
+      const stHome = path.join(root, "home");
+      const stCfg = path.join(stHome, ".config", "pi-hub");
+      const stAgent = path.join(root, "agent");
+      const stUpload = path.join(root, "uploads");
+      const stSess = path.join(root, "sessions");
+      for (const d of [stCfg, stAgent, stUpload, stSess]) fs.mkdirSync(d, { recursive: true });
+      const sample = path.join(root, fixtureRel);
+      fs.mkdirSync(path.dirname(sample), { recursive: true });
+      fs.writeFileSync(sample, "selftest-fixture\n");
+      const code = `
+        const { resolveDownloadRoot } = await import(process.argv[1]);
+        try {
+          const hit = resolveDownloadRoot({ path: process.argv[2], sessionId: null, uploadDir: process.env.PI_HUB_UPLOAD_DIR, allowSessionRoot: true, operator: true });
+          console.log("allowed:" + hit.kind);
+        } catch (err) {
+          console.log("denied:" + err.code);
+        }
+      `;
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", code, pathToFileURL(filesCopy).href, sample], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PI_HUB_CONFIG_DIR: stCfg,
+          PI_HUB_AGENT_DIR: stAgent,
+          PI_HUB_UPLOAD_DIR: stUpload,
+          PI_CODING_AGENT_SESSION_DIR: stSess,
+        },
+      });
+      const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim();
+      const red = out.includes(expectOut);
+      check(`selftest：${label} ⇒ 样本变 allowed（必红，证明该门非恒真）`, applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }
 }
 

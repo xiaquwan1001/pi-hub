@@ -10,7 +10,7 @@
  *   - 幂等：同内容重复读取不重复写盘（文件名/文件数/mtime 不变）；
  *   - 纯图片（空 text）消息保留空 text + attachments；纯文本消息不写 `attachments` 键（深度相等不破）；
  *   - 文档尾注 `[附件] path` 合并进同一 `attachments[]`（.pdf → doc / .png → image），按 path 去重；
- *   - SSE `normalizeEvent(message_start user)` 只在非空时带 attachments，纯文本事件形状不变；
+ *   - SSE `normalizeEvent(message_end user)` 只在非空时带 attachments，纯文本事件形状不变；
  *   - attach 模式 `AttachedSession` tail 的 user_message 同口径；
  *   - 非法 mime / 超大小闸的图片单张跳过、不 500、不影响其余合法图与正文。
  * 阴控（--selftest）：
@@ -317,11 +317,11 @@ check("正控：返回消息带 attachments 且缓存计数仍有效", hit.find(
 // 7) SSE：normalizeEvent user_message（仅非空挂 attachments；纯文本形状不变）
 {
   const ts = "2026-12-21T04:11:02.000Z";
-  const plain = normalizeEvent({ type: "message_start", message: { role: "user", content: [{ type: "text", text: "hi" }], timestamp: ts } });
+  const plain = normalizeEvent({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "hi" }], timestamp: ts } });
   check("正控：纯文本 user_message 事件形状不变（无 attachments 键）", JSON.stringify(plain.emit) === JSON.stringify({ type: "user_message", text: "hi", ts }), JSON.stringify(plain.emit));
 
   const withImg = normalizeEvent({
-    type: "message_start",
+    type: "message_end",
     message: {
       role: "user",
       timestamp: ts,
@@ -335,7 +335,7 @@ check("正控：返回消息带 attachments 且缓存计数仍有效", hit.find(
   check("正控：SSE text 不变且不回传 base64", withImg.emit?.text === "看这张" && !JSON.stringify(withImg.emit).includes(PNG_B64));
 
   const tail = normalizeEvent({
-    type: "message_start",
+    type: "message_end",
     message: { role: "user", timestamp: ts, content: [{ type: "text", text: `文档\n\n[附件] ${DOC_PATH}` }] },
   });
   check("正控：SSE 文档尾注 → attachments type=doc", tail.emit?.attachments?.length === 1 && tail.emit.attachments[0].type === "doc" && tail.emit.attachments[0].path === DOC_PATH, JSON.stringify(tail.emit?.attachments));

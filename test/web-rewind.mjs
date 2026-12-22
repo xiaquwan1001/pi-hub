@@ -539,32 +539,61 @@ async function w5(h) {
   check("W5 全程零请求（toggle/覆盖/取消都不碰网络）", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
 }
 
-// ---------- W6：流式中拒绝进入/提交并提示 ----------
+// ---------- W6：流式中先 abort → 等 settled → 进入编辑 / `/tree`（R9 D1） ----------
 
 async function w6(h) {
+  const hint = "正在生成，先停止或等这一轮结束再回滚";
+  const abortRoute = (onIdle) => (url) => {
+    if (url.includes("/abort")) {
+      setTimeout(onIdle, 0);
+      return { status: 200, body: { ok: true } };
+    }
+    return okRoute(url);
+  };
+  // ① 点编辑/回退：先 POST /abort，等非 streaming 后进入行内编辑（不再 busy 提示拒绝、不拉 history、不 /command）
   seed(h, { streaming: true });
   const userItem = h.state.items[0];
+  route = abortRoute(() => { h.state.streaming = false; h.actions.notifyStreamSettled(); });
   await h.dialogs.runMsgAction("rewind", userItem);
-  const hint = "正在生成，先停止或等这一轮结束再回滚";
-  check("W6 流式中不进入编辑（无编辑框、item.editing 未置）", editorOf(userItem) === null && userItem.editing !== true && h.inlineEdit.activeInlineEdit() === null);
-  check("W6 提示文案与旧守卫一字不差", h.node("toast").textContent === hint, h.node("toast").textContent);
-  check("W6 常量与旧守卫同值", h.rewind.REWIND_BUSY_HINT === hint, h.rewind.REWIND_BUSY_HINT);
+  const aborts = requests.filter((r) => r.url.includes("/abort"));
+  check("W6 流式中点编辑/回退 ⇒ 先 POST /v1/sessions/s1/abort 一次", aborts.length === 1 && aborts[0].url === "/v1/sessions/s1/abort" && aborts[0].method === "POST", JSON.stringify(requests.map((r) => `${r.method}:${r.url}`)));
+  check("W6 abort 等 settled 后进入编辑框（锚 e1、无 busy 提示、点一下不发 /tree）", editorOf(userItem) !== null && h.inlineEdit.activeInlineEdit()?.entryId === "e1" && commandRequests().length === 0 && !String(h.node("toast").textContent).includes("正在生成"), `${h.node("toast").textContent}`);
+  check("W6 常量仍导出且同值（abort 失败/超时降级提示用）", h.rewind.REWIND_BUSY_HINT === hint, h.rewind.REWIND_BUSY_HINT);
   const plan = h.rewind.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: "s1", streaming: true });
-  check("W6 planInlineEdit 返回 drop/streaming", plan.action === "drop" && plan.reason === "streaming", JSON.stringify(plan));
-  check("W6 流式中一个请求都不发", requests.length === 0, JSON.stringify(requests.map((r) => r.url)));
-  // 进入编辑后流式才开：提交被拒、编辑框保留
+  check("W6 planInlineEdit 流式 ⇒ start + needsAbort（不再 drop/streaming）", plan.action === "start" && plan.needsAbort === true, JSON.stringify(plan));
+  // ② 流式中提交：先 abort，等 non-streaming 后立即 /tree → 刷新历史 → prompt（abort 在 /command 之前）
   seed(h);
   const item2 = h.state.items[0];
+  route = okRoute;
   await h.dialogs.runMsgAction("rewind", item2);
   h.state.streaming = true;
+  requests = [];
+  route = abortRoute(() => { h.state.streaming = false; h.actions.notifyStreamSettled(); });
   const parts = partsOf(editorOf(item2));
   parts.textarea.value = "流式中提交";
   fire(parts.send, "click");
   await flush();
-  check("W6 流式中提交被拒：零 /command、零 /prompt、编辑框保留", commandRequests().length === 0 && promptRequests().length === 0 && Boolean(editorOf(item2)) && partsOf(editorOf(item2))?.textarea?.value === "流式中提交", JSON.stringify(requests.map((r) => r.url)));
-  check("W6 提交被拒也给出同一句提示", h.node("toast").textContent === hint, h.node("toast").textContent);
+  const urls = requests.map((r) => r.url);
+  const abortIdx = urls.findIndex((u) => u.includes("/abort"));
+  const cmdIdx = urls.findIndex((u) => isCommandUrl(u));
+  const promptIdx = urls.findIndex((u) => u.includes("/prompt"));
+  check("W6 流式中提交顺序：abort → /tree /command → prompt", abortIdx >= 0 && cmdIdx > abortIdx && promptIdx > cmdIdx, JSON.stringify(urls));
+  check("W6 提交 /tree 用锚 e1、prompt 带编辑后文本", JSON.stringify(bodyOf(commandRequests()[0])) === '{"text":"/tree e1"}' && bodyOf(promptRequests()[0])?.text === "流式中提交", `${JSON.stringify(bodyOf(commandRequests()[0]))} / ${JSON.stringify(bodyOf(promptRequests()[0]))}`);
   const plan2 = h.rewind.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x" });
-  check("W6 planInlineSubmit 返回 blocked", plan2.action === "blocked", JSON.stringify(plan2));
+  check("W6 planInlineSubmit 流式 ⇒ rewindThenSend + needsAbort（不再 blocked）", plan2.action === "rewindThenSend" && plan2.needsAbort === true, JSON.stringify(plan2));
+  // ③ abort 失败降级：不发 /tree/prompt，编辑框与文本保留并提示 busy hint
+  seed(h);
+  const item3 = h.state.items[0];
+  route = okRoute;
+  await h.dialogs.runMsgAction("rewind", item3);
+  h.state.streaming = true;
+  requests = [];
+  route = (url) => (url.includes("/abort") ? { status: 500, body: { error: { code: "boom", message: "abort failed" } } } : okRoute(url));
+  const parts3 = partsOf(editorOf(item3));
+  parts3.textarea.value = "abort 失败仍保留";
+  fire(parts3.send, "click");
+  await flush();
+  check("W6 abort 失败 ⇒ 零 /command、编辑框保留并提示 busy hint", commandRequests().length === 0 && promptRequests().length === 0 && Boolean(editorOf(item3)) && partsOf(editorOf(item3))?.textarea?.value === "abort 失败仍保留" && h.node("toast").textContent === hint, `${JSON.stringify(requests.map((r) => r.url))} / ${h.node("toast").textContent}`);
 }
 
 // ---------- W7：普通发送/草稿不被破坏 ----------
@@ -672,12 +701,20 @@ async function w8(h) {
   check("W8 历史里没有对应 user ⇒ 不伪造 entryId、不进入编辑", !seeded2.liveUser.entryId && editorOf(seeded2.liveUser) === null && seeded2.liveUser.editing !== true, String(seeded2.liveUser.entryId));
   check("W8 未命中时给明确 noEntryAnchor 提示（不静默）", String(h.node("toast").textContent).includes("没有 entryId"), h.node("toast").textContent);
 
-  // ⑤ 流式中不拉历史（守卫交给 startInlineEdit 的 streaming 提示）
+  // ⑤ 流式中点 ✎：先 abort 等 settled，再走 /history 补锚点（旧服务端降级）进入编辑（D1）
   const seeded3 = seedLiveNoEntry(h);
   h.state.streaming = true;
   requests = [];
+  route = (url) => {
+    if (url.includes("/abort")) {
+      setTimeout(() => { h.state.streaming = false; h.actions.notifyStreamSettled(); }, 0);
+      return { status: 200, body: { ok: true } };
+    }
+    return abortHistoryRoute("刚发就 abort 的这句", "u-abort-stream")(url);
+  };
   await h.dialogs.runMsgAction("rewind", seeded3.liveUser);
-  check("W8 流式中点 ✎ 不发 /history（仍走流式拒绝）", historyRequests().length === 0 && editorOf(seeded3.liveUser) === null, JSON.stringify(requests.map((r) => r.url)));
+  const u3 = requests.map((r) => r.url);
+  check("W8 流式中点 ✎ 顺序：先 /abort → 再 /history 补锚点 → 进入编辑", u3.some((u) => u.includes("/abort")) && u3.findIndex((u) => u.includes("/abort")) < u3.findIndex((u) => u.includes("/history")) && seeded3.liveUser.entryId === "u-abort-stream" && Boolean(editorOf(seeded3.liveUser)), JSON.stringify(u3));
 }
 
 // ---------- 纯函数 + 静态不变量 ----------
@@ -732,7 +769,7 @@ function pureChecks(h) {
   // ---- N1 静态：settled 主动补锚点 + 点击回退时按需补 ----
   const appSrcN1 = read("web/app.js");
   check("静态：settled 收口主动补 live entryId（N1：轮结束/abort 即补锚点）", /case "settled":[\s\S]*?reconcileLiveEntryIds\(\)/.test(appSrcN1));
-  check("静态：rewindTo 在缺 entryId 且非流式时先 reconcileLiveEntryIds（N1）", /if \(!userItem\.entryId && !state\.streaming\) await reconcileLiveEntryIds\(\);/.test(dialogsSrc));
+  check("静态：rewindTo 流式中先 abort→等 settled，缺 entryId 再 reconcileLiveEntryIds（R9 D1/N1）", /if \(state\.streaming === true\) \{[\s\S]{0,160}?abortRunAndWait\(\{ id: state\.sessionId \}\)[\s\S]{0,200}?if \(!userItem\.entryId\) await reconcileLiveEntryIds\(\);[\s\S]{0,80}?startInlineEdit\(userItem\)/.test(dialogsSrc));
   check(
     "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
     /act: "rewind", icon: USER_TOOL_ICONS\.rewind, label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
@@ -771,6 +808,31 @@ function pureChecks(h) {
   check("静态：取消恢复原气泡（bubble/tools hidden 复位 + editor 移除）", /item\.refs\?\.bubble\) item\.refs\.bubble\.hidden = false;|refs\.bubble\.hidden = false/.test(inlineSrc) && /if \(edit\?\.editor\) edit\.editor\.remove\(\);/.test(inlineSrc));
   check("静态：rewind-pending 是行内编辑纯判据（无旧 pending/chip 实现）", /export function planInlineEdit\(/.test(rewindSrc) && /export function planInlineSubmit\(/.test(rewindSrc) && !/export function renderRewindChip|export const PENDING_REWIND_PREFIX/.test(rewindSrc));
   check("静态：composer 不再 import rewind-pending / 不再回填草稿", /from "\\.\/rewind-pending\\.js"/.test(composerSrc) === false);
+  const appSrcR9 = read("web/app.js", h.webRoot);
+  check(
+    "静态（R9）：app.js user_message 写 entryId（confirm 气泡 + append 项，非空字符串才写；旧服务端缺省不写）",
+    /const evEntryId = typeof ev\.entryId === "string" && ev\.entryId \? ev\.entryId : null;/.test(appSrcR9) &&
+      /if \(evEntryId\) item\.entryId = evEntryId;/.test(appSrcR9) &&
+      /\.\.\.\(evEntryId \? \{ entryId: evEntryId \} : \{\}\)/.test(appSrcR9),
+  );
+  check(
+    "静态（R9）：settled/status idle/closed 通知 abort 等待者（notifyStreamSettled）",
+    /export function notifyStreamSettled\(\)/.test(actionsSrc) && /export async function abortRunAndWait/.test(actionsSrc) &&
+      /endpointPath\("session-abort", \{ id \}\)/.test(actionsSrc) &&
+      /notifyStreamSettled\(\)/.test(appSrcR9),
+  );
+  check(
+    "静态（R9）：行内提交流式中也要 abort→等 settled 再 /tree（plan.needsAbort + abortRunAndWait）",
+    /plan\.needsAbort/.test(inlineSrc) && /await abortRunAndWait\(\{ id: edit\.sessionId \?\? state\.sessionId \}\)/.test(inlineSrc) &&
+      /toast\(REWIND_BUSY_HINT\)/.test(inlineSrc),
+  );
+  check(
+    "静态（R9）：streaming 不再 drop/blocked（planInlineEdit/planInlineSubmit 返回 needsAbort）",
+    !/action: "drop", entryId: anchor \|\| null, item, reason: "streaming"/.test(rewindSrc) &&
+      !/action: "blocked"/.test(rewindSrc) &&
+      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
+      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc),
+  );
   check("静态：messages patchUserItem 在 editing 时跳过（不覆盖行内编辑框）", /if \(item\.editing === true\) return;/.test(messagesSrc));
 }
 
@@ -1160,7 +1222,7 @@ async function selftest() {
       run: async () => {
         const web = copyWeb();
         patch(web, "dialogs.js", "  startInlineEdit(userItem);", "  await rewindSessionAt({ entryId: userItem.entryId });\n  startInlineEdit(userItem);");
-        patch(web, "dialogs.js", 'import { forkSession, reconcileLiveEntryIds, renameSession, resetSessionView } from "./actions.js";', 'import { forkSession, reconcileLiveEntryIds, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";');
+        patch(web, "dialogs.js", 'import { abortRunAndWait, forkSession, reconcileLiveEntryIds, renameSession, resetSessionView } from "./actions.js";', 'import { abortRunAndWait, forkSession, reconcileLiveEntryIds, renameSession, resetSessionView, rewindSessionAt } from "./actions.js";');
         const h = await makeHarness(web);
         current = [];
         await w1(h);
@@ -1192,14 +1254,27 @@ async function selftest() {
       },
     },
     {
-      name: "no-stream-guard",
-      note: "提交侧去掉流式拦截 ⇒ W6 判红",
+      name: "no-stream-abort",
+      note: "流式中去掉自动 abort（点 ✎ 不再先调 abort 端点）⇒ W6 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "rewind-pending.js", '  if (streaming) return { action: "blocked", entryId: anchor || null };\n', "");
+        patch(web, "dialogs.js", "  if (state.streaming === true) {\n    const idle = await abortRunAndWait({ id: state.sessionId });\n    if (!idle) {\n      toast(REWIND_BUSY_HINT);\n      return;\n    }\n  }\n", "");
         const h = await makeHarness(web);
         current = [];
         await w6(h);
+        return current;
+      },
+    },
+    {
+      name: "no-app-entryid",
+      note: "app.js 的 user_message 不写 entryId（旧形状）⇒ R9 静态判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "app.js", "        item.pending = false; item.queued = false; item.ts = ev.ts; if (evEntryId) item.entryId = evEntryId;", "        item.pending = false; item.queued = false; item.ts = ev.ts;");
+        patch(web, "app.js", "live: true, ...(evEntryId ? { entryId: evEntryId } : {})", "live: true");
+        const h = await makeHarness(web);
+        current = [];
+        pureChecks(h);
         return current;
       },
     },
@@ -1232,7 +1307,7 @@ async function selftest() {
       note: "点 ✎ 不再按需补 entryId（旧形状：live 气泡永远 no_entry）⇒ W8 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "dialogs.js", "  if (!userItem.entryId && !state.streaming) await reconcileLiveEntryIds();\n", "");
+        patch(web, "dialogs.js", "  if (!userItem.entryId) await reconcileLiveEntryIds();\n", "");
         const h = await makeHarness(web);
         current = [];
         await w8(h);

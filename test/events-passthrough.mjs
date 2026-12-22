@@ -38,8 +38,14 @@ test("turn_start → status thinking", () => {
   assert.equal(out.status, "thinking");
 });
 
-test("message_start(user) → user_message", () => {
+test("message_start(user) → 只推进 turnIndex、不发事件（对外 user_message 移到 message_end(user)）", () => {
   const out = normalizeEvent({ type: "message_start", message: { role: "user", content: [TEXT("hi")], timestamp: TS } });
+  assert.deepEqual(out.emit, null);
+  assert.equal(out.turnIndex, 1);
+});
+
+test("message_end(user) → user_message（正式发点；附件的 additive 形状同源）", () => {
+  const out = normalizeEvent({ type: "message_end", message: { role: "user", content: [TEXT("hi")], timestamp: TS } });
   assert.deepEqual(out.emit, { type: "user_message", text: "hi", ts: TS_ISO });
 });
 
@@ -532,13 +538,15 @@ test("turn_start 不推进 turnIndex（pi 每个循环都发，一轮多条的 k
   assert.equal(out.emit.status, "thinking");
 });
 
-test("message_start(user) → 推进 turnIndex（一条 user 一轮，与历史/attach 同口径）", () => {
+test("message_start(user) → 推进 turnIndex（一条 user 一轮，与历史/attach 同口径；user_message 在 message_end 发）", () => {
   const out = normalizeEvent(
     { type: "message_start", message: { role: "user", content: [TEXT("hi")], timestamp: TS } },
     { turnIndex: 2, messageIndex: 5 },
   );
   assert.equal(out.turnIndex, 3);
-  assert.deepEqual(out.emit, { type: "user_message", text: "hi", ts: TS_ISO });
+  assert.deepEqual(out.emit, null);
+  const end = normalizeEvent({ type: "message_end", message: { role: "user", content: [TEXT("hi")], timestamp: TS } }, { turnIndex: 3, messageIndex: 5 });
+  assert.deepEqual(end.emit, { type: "user_message", text: "hi", ts: TS_ISO });
 });
 
 test("带工具的一轮：多次 turn_start 不推进 turnIndex，同轮多条 assistant 共享一个 turnIndex（与历史一致）", () => {

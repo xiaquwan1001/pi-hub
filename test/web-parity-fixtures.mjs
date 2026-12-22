@@ -62,6 +62,7 @@ import { findFileRefs } from "../../pi-hub-web/model-filelinks.js";
 import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
 import { decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { rewindPoints } from "../../pi-hub-web/rewind-points.js";
+import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -199,6 +200,11 @@ const DISPATCH = {
   "attach-quota": (input) => attachmentQuota(input.imageCount, input.totalCount, input.isImage, input.size),
   // B-36：附件多选入列计划（跨端同输入同 `{accepted,rejected,error}`；error 恒为 i18n key）。
   "attach-plan": (input) => planAttachmentAdds(input.existingImageCount, input.existingTotalCount, input.candidates),
+  // B-37：摘录图片分享卡片（同一模型/排版常量；op=layout 验排版规范，其余验摘录归一/截断）。
+  "share-card": (input) => {
+    if (input?.op === "layout") return shareCardLayout();
+    return shareCardModel(input);
+  },
   "drafts": (input) => {
     if (input?.op === "encoded") return encodeDrafts(input.entries);
     return Object.keys(decodeDrafts(encodeDrafts(input.entries)));

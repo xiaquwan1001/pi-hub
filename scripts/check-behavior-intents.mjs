@@ -246,16 +246,21 @@ export const A12_ENTRY_BASELINE = {
   // SelectableText.kt 5→0 −5（提交 5db34c2 改原生分段 Dialog，Compose onClick 锚点消失）；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 user-todo-20261221-r4 复审：277 → 279（+2：Settings.kt 74→75 关于页服务端更新内容可展开 NavRow onClick；
   // Ui.kt 171→172 ServerUpdateNoticeDialog 成功弹窗 gotIt TextButton onClick；web 259 不变；明细见 A12-BASELINE.md §6）。
-  androidEntries: 279,
+  androidEntries: 286,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 rewind-any-point-r1（N6）复审：254 → 259（+5：index.html 新增 #btn-open-rewind-picker
   // <button>+id 2 锚点 + #rewind-picker-close <button> 1 锚点；dialogs.js 开选择器 1 监听 + rewind-picker.js 弹层委托 1 监听）。
-  webEntries: 259,
+  // 2026-12-22 B-37 摘录图片分享卡片（share-card）：android 279→286（SelectableText 自定义工具栏 1 + ShareCardRender 4 + Ui 2 内联选择关闭/提示等）；web 286→293（index.html 5 button + share-card.js 2 click 监听）；表内 id 42→43（B-37 入表）；来源见 A12-BASELINE.md §6。
+  // 2026-12-22 boot-GUI hub 侧 R3（user-todo-20261222）：259 → 286（+27：index.html 18 锚点 =
+  // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
+  // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
+  // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
+  webEntries: 293,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
-  tableIds: 42,
+  tableIds: 43,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */

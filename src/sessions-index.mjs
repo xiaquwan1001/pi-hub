@@ -881,6 +881,7 @@ function messagesFromRecords(records, attachOpts = {}) {
       provider: m.provider ?? null,
       durationMs: m.durationMs ?? null,
       stopReason: m.stopReason ?? null,
+      errorMessage: m.errorMessage ?? null,
     };
     if (m.role === "user") {
       const attachments = attachmentsOf(m, attachOpts);
@@ -926,6 +927,63 @@ export function readSessionRecords(file) {
  * @param {string} file
  * @returns {string|null}
  */
+/**
+ * 按目标找会话文件里最近一条 user message 条目的 `id`（spawn 的 `user_message` 落盘竞态兜底用：
+ * pi 在 `message_end(user)` 事件之后才 append 会话文件，hub 收到事件后短重试读尾窗即可拿到正式 entryId）。
+ * 只读尾窗（64KB→1MB，与 `lastTreeLeafId` 同口径）；不命中/文件缺失/坏行 ⇒ null（不猜、不伪造）。
+ * 匹配条件：`type:"message" && role:"user"`、`id` 非空且不在 `excludeIds`；给了 `text` 就必须正文相等，
+ * 给了 `timestamp` 且记录带数字 timestamp 就必须相等（避免同文本旧消息在落盘前被认成新条目的 id）。
+ * @param {string} file
+ * @param {{text?:string, timestamp?:number|null, excludeIds?:Iterable<string>}} [target]
+ * @returns {string|null}
+ */
+export function findUserMessageEntryId(file, target = {}) {
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  if (!stat.size) return null;
+  const excluded = target.excludeIds instanceof Set ? target.excludeIds : new Set(target.excludeIds ?? []);
+  const wantedText = typeof target.text === "string" ? target.text : null;
+  const wantedTs = Number.isFinite(target.timestamp) ? target.timestamp : null;
+  const matchIn = (text) => {
+    const lines = text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let rec;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        continue; // 尾窗从行中间切进来：跳过不完整行
+      }
+      if (rec?.type !== "message" || rec.message?.role !== "user") continue;
+      const id = typeof rec.id === "string" && rec.id ? rec.id : "";
+      if (!id || excluded.has(id)) continue;
+      const m = rec.message;
+      if (wantedText !== null) {
+        const content = m.content;
+        const textOf = typeof content === "string" ? content : (Array.isArray(content) ? content : []).filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+        if (textOf !== wantedText) continue;
+      }
+      if (wantedTs !== null && Number.isFinite(m.timestamp) && m.timestamp !== wantedTs) continue;
+      return id;
+    }
+    return null;
+  };
+  for (const window of [TAIL_BYTES, TAIL_RETRY_BYTES]) {
+    try {
+      const hit = matchIn(readTail(file, stat.size, window).text);
+      if (hit) return hit;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function lastTreeLeafId(file) {
   let stat;
   try {

@@ -199,6 +199,8 @@ case "$MODE" in
     run_step "platform-boundary" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side server --root "$ROOT"
     run_step "platform-boundary:selftest" 180 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
+    # B-37 摘录图片分享卡片（Node 假 Canvas 跑真实 share-card.js 渲染 + 阴控；不依赖浏览器）
+    run_step "share-card-render" 120 node "$HUB/test/share-card-render.mjs"
     run_step "protocol-test" 120 node "$HUB/test/protocol.mjs"
     # 无 code 的 HttpError（dispatch-r15 P-PROTO）：客户端按 `error.code` 分支/本地化（i18n），
     # 新增 `new HttpError(status, message)` 不带 code 即红；update 相关按窄口径豁免，白名单必须写理由。
@@ -277,6 +279,15 @@ case "$MODE" in
     run_step "usage" 180 node "$HUB/test/usage.mjs"
     # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线
     run_step "boot-flag" 120 node "$HUB/test/boot-flag.mjs"
+    # boot-GUI hub 侧 R3（user-todo-20261222）：boot-list / boot-inbox 窄端点（operator 门+CSRF、路径/符号链接 403、
+    # 原子写+`.bak`、validateOnly 不落盘、plugin 校验器不可用/旧版/超时/非 JSON 诚实降级）+ web 面板（接线+假 DOM）
+    run_step "boot-gui" 300 node "$HUB/test/boot-gui.mjs"
+    run_step "boot-gui:selftest" 420 node "$HUB/test/boot-gui.mjs" --selftest
+    run_step "web-boot-panel" 180 node "$HUB/test/web-boot-panel.mjs"
+    run_step "web-boot-panel:selftest" 240 node "$HUB/test/web-boot-panel.mjs" --selftest
+    # 消息意外终止/错误收尾投影（user-todo-20261222 R5）：四条投影透传 errorMessage + 空 content error 行不丢 + 删透传阴控必红
+    run_step "termination" 240 node "$HUB/test/termination.mjs"
+    run_step "termination:selftest" 300 node "$HUB/test/termination.mjs" --selftest
     # hub 侧交接服务（hub-handoff-r1）：POST/GET /v1/handoff 契约（code 全集/kickoff/dedupe/stopOld/血缘）
     run_step "handoff" 240 node "$HUB/test/handoff.mjs"
     # 夜间接力调用链（pi-relay take/close/status 用到的 hub 面）：handoff(kind=relay)/settings/sessions/lease/boot + 契约声明

@@ -8,24 +8,33 @@
 //
 // 窄口径只读例外（user-todo-20261221-r3 web-files-403 闭环）：AI 汇报交付物
 // `AGENT_DIR/state/agent-handoff/briefs/<name>.md` 在不放宽 AGENT_DIR/CONFIG_DIR 其余边界的前提下
-// 允许已鉴权读取（cookie/主令牌/设备令牌均可）：绝对路径 realpath 后必须是 briefs 目录的**直接子文件**、
+// 允许非 operator cookie 读取：绝对路径 realpath 后必须是 briefs 目录的**直接子文件**、
 // 文件名匹配 `^[A-Za-z0-9._-]+\.md$`、`stat.isFile()` 且非目录；符号链接逃逸 realpath 后越界同样 403
 // `path_not_allowed`。其它 AGENT_DIR 内容（auth.json / 非 .md / 子目录 / 其它 state 目录）仍走 denylist，
 // 且不开放任何目录列举。
+//
+// operator 文件访问（user-todo-20261222 R2 + 复核修复 P1/P2-2）：operator（主令牌/设备令牌/本机回环或
+// OTP 已授权 cookie）可读**受控根内**的普通文件 —— 会话 cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与
+// 系统临时目录（agent 报告）—— 但保留敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵
+// （auth.json / models-* / mcp / settings / trust / agent-handoff.json / wechat-assistant / sessions / backups …
+// 一律 403，不再按文件名枚举）与 HOME 级凭据位置（`.ssh` / `.npmrc` / `.netrc` / `.aws` / `.gnupg` /
+// `.kube` / `.docker` / `.config/gcloud` / `.config/gh` / `.git-credentials` 等）。全部按 realpath 判定，
+// 符号链接指向真实路径命中同样 403 `path_not_allowed`。非 operator cookie 仍沿用旧的两根 + briefs 窄口边界。
 //
 // 本模块以纯函数为主（根解析 / Range / ETag / 列举）：server.mjs 只做鉴权、HTTP 头、
 // 流式回传与审计日志。`PI_HUB_ALLOW_SESSION_FILES=0` 时会话 cwd 根整体关闭
 // （只留 UPLOAD_DIR），请求按 `session_files_disabled` 拒绝。
 //
 // 两道纵深（FINAL-REVIEW P1-1）：
-//   1) 会话 cwd 根只对主令牌/设备令牌开放（`allowSessionRoot`），cookie 会话请求 session 根
-//      一律 403 `session_files_require_token` —— 与 `/v1/admin` 拒绝 cookie 的口径一致；
-//   2) 无论哪种身份，命中 hub 自己的 `CONFIG_DIR`（主令牌 / 设备台账）或 `AGENT_DIR`
-//      （provider key）子树一律 403 `path_not_allowed`：会话 cwd 可以是 `$HOME`，那两个目录
-//      天然长在允许根里面（`denyRoots` 可注入，默认取 src/config.mjs 的两个常量）。
+//   1) 会话 cwd 根只对 operator 开放（`allowSessionRoot`），非 operator cookie 请求 session 根
+//      一律 403 `session_files_require_token`；
+//   2) 无论哪种身份，命中 hub 自己的 `CONFIG_DIR`（主令牌 / 设备台账）或 `AGENT_DIR` 敏感面
+//      一律 403 `path_not_allowed`：会话 cwd 可以是 `$HOME`，那两个目录天然长在允许根里面
+//      （`denyRoots` 可注入，默认取 src/config.mjs 的两个常量；operator 视角的 AGENT_DIR 例外只有 `state/**`）。
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { AGENT_DIR, CONFIG_DIR } from "./config.mjs";
+import { AGENT_DIR, CONFIG_DIR, HOME } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
 
 /** `/v1/files/list` 默认条数与上限（一个目录几万条时不能让手机端等一次全量 JSON）。 */
@@ -77,6 +86,85 @@ export function defaultDenyRoots() {
 
 /** AI 汇报 brief 的窄口径文件名白名单（只认 briefs 目录下的直接 `.md` 子文件）。 */
 export const BRIEF_FILE_NAME_RE = /^[A-Za-z0-9._-]+\.md$/;
+
+/**
+ * operator 在 AGENT_DIR 内唯一可读的子目录：`state/**`（handoff/taskboard briefs、agent reports 等）。
+ * 其余 AGENT_DIR 一律整棵拒绝（复核 P1：`wechat-assistant/credentials.json`、`context-tokens.json`、
+ * `sessions/**`、`backups/**`、`settings.json`、`trust.json`、`agent-handoff.json` 都曾按文件名漏放）。
+ */
+const AGENT_STATE_DIR = "state";
+
+/** operator 也不读的凭据/密钥目录段（按 realpath 路径段匹配，不依赖 HOME 前缀）。 */
+const OPERATOR_SENSITIVE_SEGMENTS = [
+  [".ssh"],
+  [".aws"],
+  [".gnupg"],
+  [".kube"],
+  [".docker"],
+  [".password-store"],
+  [".config", "gcloud"],
+  [".config", "gh"],
+  // 复核轮 2 P1：真实凭据位置（~/.pi/wechat/credentials.json、~/.config/phone-clip/token）。
+  [".pi", "wechat"],
+  [".config", "phone-clip"],
+];
+/** operator 也不读的凭据文件名（任意目录下的同名文件）。 */
+const OPERATOR_SENSITIVE_BASENAMES = new Set([
+  ".npmrc",
+  ".netrc",
+  ".git-credentials",
+  ".pypirc",
+  ".vault-token",
+  ".htpasswd",
+  ".pgpass",
+  ".bash_history",
+  ".zsh_history",
+  ".python_history",
+]);
+
+function hasSegmentSequence(segments, seq) {
+  for (let i = 0; i + seq.length <= segments.length; i += 1) {
+    if (seq.every((entry, j) => segments[i + j] === entry)) return true;
+  }
+  return false;
+}
+
+/** HOME 级凭据/密钥位置（复核 P2-2）：operator 任意绝对路径读取不得泛读这些位置。 */
+function operatorSensitive(real) {
+  const segments = real.split(path.sep).filter(Boolean);
+  const base = segments[segments.length - 1] ?? "";
+  if (OPERATOR_SENSITIVE_BASENAMES.has(base)) return true;
+  return OPERATOR_SENSITIVE_SEGMENTS.some((seq) => hasSegmentSequence(segments, seq));
+}
+
+/** AGENT_DIR/state 根（realpath；不存在时用最近存在祖先拼回，边界仍基于真实路径）。 */
+function agentStateRootOf() {
+  return realpathAllowingMissing(path.resolve(AGENT_DIR, AGENT_STATE_DIR));
+}
+
+/** operator 敏感 denylist：CONFIG_DIR 整棵 + HOME 级凭据路径 + AGENT_DIR 除 state/** 外整棵（按 realpath 判）。 */
+function operatorDenied(real) {
+  const configRoot = realpathAllowingMissing(path.resolve(CONFIG_DIR));
+  if (insideRoot(configRoot, real)) return true;
+  if (operatorSensitive(real)) return true;
+  const agentRoot = realpathAllowingMissing(path.resolve(AGENT_DIR));
+  if (!insideRoot(agentRoot, real)) return false;
+  return !insideRoot(agentStateRootOf(), real);
+}
+
+/** operator 可读根：UPLOAD_DIR、会话 cwd、AGENT_DIR/state、HOME、系统临时目录与 `/tmp`（realpath 后前缀判定）。 */
+function operatorAllowedRootsOf({ uploadRoot, sessionRoot = null }) {
+  const roots = [
+    uploadRoot,
+    agentStateRootOf(),
+    realpathAllowingMissing(path.resolve(HOME)),
+    realpathAllowingMissing(path.resolve(os.tmpdir())),
+    // `os.tmpdir()` 跟 `TMPDIR` 走（本机可能是 `~/.cache/pi-tmp`）；字面 `/tmp` 是 agent 报告/脚本的惯例落点。
+    realpathAllowingMissing("/tmp"),
+  ];
+  if (sessionRoot) roots.push(sessionRoot);
+  return roots;
+}
 
 /** briefs 根（realpath；目录不存在时用最近存在祖先拼回，边界仍基于真实路径）。 */
 function briefsRootOf() {
@@ -132,7 +220,7 @@ function reservedError(real) {
   return err;
 }
 
-/** 会话 cwd 根的身份边界：cookie（网页会话）只能用 UPLOAD_DIR 根。 */
+/** 会话 cwd 根的身份边界：非 operator cookie（网页只读会话）只能用 UPLOAD_DIR 根。 */
 function requireSessionToken() {
   return new HttpError(
     403,
@@ -207,13 +295,48 @@ function resolveInRoot({ root, raw, denyRoots }) {
   return { real, stat };
 }
 
+/** operator 文件解析：受控根内普通文件 + 敏感 denylist + 会话 cwd 开关。 */
+function resolveOperatorDownload({ rawPath, sessionId, uploadDir, findSession, env }) {
+  const session = sessionId ? sessionRootOf({ sessionId, findSession, env }) : null;
+  const uploadRoot = realpathAllowingMissing(path.resolve(uploadDir));
+  let lexical;
+  if (isAbsoluteAnywhere(rawPath)) {
+    lexical = path.resolve(rawPath);
+  } else if (session) {
+    lexical = path.resolve(session.root, rawPath);
+  } else {
+    lexical = path.resolve(uploadRootOf(uploadDir).root, rawPath);
+  }
+  const real = realpathAllowingMissing(lexical);
+  if (operatorDenied(real)) throw reservedError(real);
+  if (session && insideRoot(session.root, real) && session.disabled) {
+    throw new HttpError(403, "session file access is disabled (PI_HUB_ALLOW_SESSION_FILES=0)", "session_files_disabled");
+  }
+  const allowedRoots = operatorAllowedRootsOf({ uploadRoot, sessionRoot: session?.root ?? null });
+  if (!allowedRoots.some((root) => insideRoot(root, real))) {
+    throw new HttpError(403, `path is outside operator-allowed roots: ${real}`, "path_not_allowed");
+  }
+  let stat;
+  try {
+    stat = fs.statSync(real);
+  } catch {
+    throw new HttpError(404, `file not found: ${rawPath}`, "file_not_found");
+  }
+  if (!stat.isFile()) throw new HttpError(404, `not a file: ${rawPath}`, "not_a_file");
+  if (insideRoot(uploadRoot, real)) return { real, root: uploadRoot, kind: "upload" };
+  if (session && insideRoot(session.root, real)) return { real, root: session.root, kind: "session" };
+  return { real, root: path.dirname(real), kind: "file" };
+}
+
 /**
  * 下载用的允许根解析（PLAN file-download-r1 §2.1）。
  * @param {{path: string, sessionId?: string|null, uploadDir: string, findSession?: Function, env?: object,
- *          allowSessionRoot?: boolean, denyRoots?: string[]}} opts
- *   `allowSessionRoot=false`（cookie 身份）时只要带了 `session=<id>` 就 403，不解析、不泄漏会话是否存在。
+ *          allowSessionRoot?: boolean, operator?: boolean, denyRoots?: string[]}} opts
+ *   `allowSessionRoot=false`（非 operator cookie 身份）时只要带了 `session=<id>` 就 403，不解析、不泄漏会话是否存在。
+ *   `operator=true` 时走 operator 受控普通文件读取（允许根：UPLOAD_DIR/会话 cwd/AGENT_DIR/state/HOME/tmpdir；
+ *   保留 CONFIG_DIR 整棵、AGENT_DIR 非 state 整棵与 HOME 级凭据 denylist）。
  *   `denyRoots` 默认 `defaultDenyRoots()`（CONFIG_DIR + AGENT_DIR）。
- * @returns {{real: string, root: string, kind: "upload"|"session"|"brief"}}
+ * @returns {{real: string, root: string, kind: "upload"|"session"|"brief"|"file"}}
  */
 export function resolveDownloadRoot({
   path: rawPath,
@@ -222,10 +345,12 @@ export function resolveDownloadRoot({
   findSession,
   env = process.env,
   allowSessionRoot = true,
+  operator = false,
   denyRoots,
 }) {
   if (!rawPath) throw new HttpError(400, "path is required", "invalid_path");
-  // brief 窄口先于 session 身份边界：即使带了 session 参数（cookie 或令牌）也按 briefs 自身规则放行/拒绝。
+  if (operator) return resolveOperatorDownload({ rawPath, sessionId, uploadDir, findSession, env });
+  // brief 窄口先于 session 身份边界：即使带了 session 参数（非 operator cookie 或令牌）也按 briefs 自身规则放行/拒绝。
   const brief = resolveBriefDownload(rawPath);
   if (brief?.error) throw brief.error;
   if (brief) return brief;

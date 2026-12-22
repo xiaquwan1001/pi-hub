@@ -2,7 +2,7 @@
 
 > **单一真源**：独立契约仓 `pi-hub-protocol` 的 `endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
 > 服务端路由 ↔ 契约 ↔ web 与 android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
-> `README.md` 的「API」段只留入口链接。当前契约计数：84 端点 / 40 SSE 事件 / 129 错误码（以 `endpoints.json` 为准）。
+> `README.md` 的「API」段只留入口链接。当前契约计数：88 端点 / 40 SSE 事件 / 134 错误码（以 `endpoints.json` 为准）。
 >
 > `protocolVersion`：**1** · 契约生成自 `pi-hub/src` + `README@6ad8d0b`。
 
@@ -56,14 +56,14 @@
 | `bad_signature` / `replay` / `stale_timestamp` / `device_revoked` | 401 | 强制签名模式下的设备签名失败 |
 | `primary_token_required` | 403 | 该路由只收主令牌（`/v1/devices`、本机管理面） |
 | `local_only` | 403 | 该路由只接受 loopback 请求 |
-| `admin_requires_token` | 403 | `/v1/admin/*` 需要主令牌或设备令牌（cookie 默认不行；Q6 主机侧只读开关开启后仅只读 GET 放行） |
+| `admin_requires_token` | 403 | `/v1/admin/*` 需要主令牌、设备令牌或 operator cookie（本机回环直连 cookie 默认 operator；远端/带代理头的普通 cookie 默认不行；Q6 主机侧只读开关开启后仅只读 GET 放行） |
 | `insecure_bridge_transport` | 403 | sudo 密码答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）；fail-closed 不写回 pi |
-| `operator_required` | 403 | 运维写操作需要 operator 授权（主令牌/设备令牌/已完成配对式一次授权的 web 客户端；授权入口 = 主机运行 `pi-hub web` 用一次性码登录）：Q7 三例（`POST /v1/sessions/:id/inactive`、`DELETE /v1/sessions/:id`、`POST /v1/settings`）+ `POST /v1/workspaces/inactive`（同类会话级批量停止/持久偏好写入，复核 P1-1 同门）与 `POST /v1/doctor`、`/v1/admin/*` 写；未授权 cookie 保持只读 |
+| `operator_required` | 403 | 运维写操作需要 operator 授权（主令牌/设备令牌/本机回环直连 web cookie 默认/已完成配对式一次授权的 web 客户端；远端授权入口 = 主机运行 `pi-hub web` 重新打开浏览器）：Q7 三例（`POST /v1/sessions/:id/inactive`、`DELETE /v1/sessions/:id`、`POST /v1/settings`）+ `POST /v1/workspaces/inactive`（同类会话级批量停止/持久偏好写入，复核 P1-1 同门）与 `POST /v1/doctor`、`/v1/admin/*` 写；带代理头/非回环的未授权 cookie 保持只读 |
 | `session_token_forbidden` | 403 | 会话窄令牌越权（不在白名单内） |
 | `csrf` | 403 | cookie 鉴权下非 GET/HEAD 缺 `x-pi-csrf` 或不匹配 |
 | `ip_not_allowed` | 403 | 来源地址不在 `PI_HUB_ALLOW_CIDRS` |
-| `path_not_allowed` | 403 | `/v1/files*` 越界、符号链接逃逸、命中 `CONFIG_DIR`/`AGENT_DIR` |
-| `session_files_require_token` | 403 | cookie 身份请求会话 cwd 根的文件 |
+| `path_not_allowed` | 403 | `/v1/files*` 越界/符号链接逃逸（非 operator）、operator 允许根之外，或命中敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等） |
+| `session_files_require_token` | 403 | 非 operator cookie（远端/带代理头）请求会话 cwd 根的文件 |
 | `session_files_disabled` | 403 | `PI_HUB_ALLOW_SESSION_FILES=0` 时会话 cwd 根不可用 |
 | `attached_read_only` | 409 | attach 模式下该写入口只读（含 `/tree` 回滚：请在桌面端做） |
 | `no_route` | 404 | 未知 `/v1` 路由 |
@@ -124,6 +124,11 @@
 | `self_update_disabled` | 403 | `settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0`（显式关闭）时禁止自更新 |
 | `invalid_device` / `invalid_max_live` / `session_required` | 400 | 设备入参 / 存活会话上限 / 缺会话参数 |
 | `pair_expired` / `pair_queue_full` / `pair_code_exhausted` | 410/429/503 | legacy 配对：请求过期 / 待批队列满 / 配对码池耗尽（`status: legacy`） |
+| `invalid_boot_content` | 400 | 开机名单 / INBOX 写入字段不合法（`PUT /v1/ops/boot-list` 缺 `listContent`/`aliasesContent` 或类型不对、未知字段；`PUT /v1/workspaces/boot-inbox` 缺 `content` 或携带 `pointers` 等只读/未知字段） |
+| `workspace_not_found` | 404 | `/v1/workspaces/boot-inbox` 的 `cwd` 不存在/非目录/不在已知工作区集合（不读不写）；`cwd` 非绝对路径/含 `..` → `400 invalid_path` |
+| `boot_read_failed` | 500 | 开机名单 / 开机指令读盘失败（CONFIG_DIR 或工作区/boot 目录不可读等非 ENOENT 错误） |
+| `boot_write_failed` | 500 | 开机名单 / INBOX 写盘失败（创建目录/备份/临时文件/rename 失败） |
+| `boot_validator_unavailable` | — | 开机名单校验器不可用（plugin `taskboard boot --validate --json` 找不到/旧版无 `--validate`/超时/非 JSON/形状不合约）；只作 `validation.error.code`（HTTP 200 由 `validation.available:false, ok:null` 承载），绝不伪造 `ok:true` |
 | `boot_config_invalid` | — | **legacy**：开机预约配置不可解析（原 `/v1/admin/boot` 的失败原因）。B4 后服务端已移除（boot 调度迁至 pi-taskboard），保留一个发布周期 |
 | `unknown_anchor` | — | 历史锚点 entry id 不存在；HTTP 层重新映射为 `unknown_entry` |
 
@@ -152,6 +157,10 @@
 | GET | `/v1/workspaces?limit=500[&hide_empty=1]` | device | web,android | stable | **工作区汇总**（客户端抽屉分组与新建工作区候选的数据源）：`{workspaces:[{path,name,sessions,live,lastUsedAt}], total, truncated}`。按 **POSIX 归一化 cwd** 分组（去尾 `/`、合并 `//`、消 `.`/`..`，所以 `/w/` 与 `/w` 是同一组），空 cwd 的会话不入表；`sessions` = 该 cwd 的会话文件数，`live` = `registry` 里该 cwd 的活跃会话数（两者独立计数，刚建未落盘是 `sessions:0, live:1`），`lastUsedAt` = max(会话 `updatedAt`, live 的 `lastActivity`)（都不知时间为 `null`，客户端按 0 处理）；排序 `lastUsedAt` 降序（`null` 排最后）→ `path` 升序；`limit` 默认 500 / 上限 2000（越界只夹不抛，非正整数 `400 invalid_limit`），`truncated` = 组数大于 `limit`；`hide_empty=1` 时与 `/v1/sessions` 同口径（`sessions` 不含空会话，只有空会话的工作区整组不出现）。复用 `/v1/sessions` 的扫描缓存（3 s TTL），不另起一轮全盘扫描；鉴权同其他 `/v1/*`。**只增**每行 `inactive`（布尔，缺省 `false`）：该工作区被用户标记为不活跃（`POST /v1/workspaces/inactive`）；inactive 行仍出现在列表里，`limit`/排序/`truncated` 语义不变（客户端负责折叠，`test/workspace-inactive.mjs`） |
 | GET | `/v1/usage?since=ISO[&cwd=path]` | device | admin | stable | **只读用量读数**（插件侧 boot 调度器算成本配额用，阈值判定不在 hub）：`since` 缺省本地零点（ISO 日期时间，非法 → `400 invalid_since`）；`cwd` 可选，只扫该工作区。口径 = 会话消息行里 `timestamp >= since` 的 assistant `usage.cost.total` 累加（坏文件只计数不抛）；200 回 `{since,date,costUsd,sessions,unreadable,byCwd}`（`byCwd` key=realpath(cwd)，无成本的工作区不出现；「量不到」≠「超了」，缺 key 由调用方按不拦处理） |
 | POST | `/v1/workspaces/inactive` | device | web,android | stable | **工作区不活跃标记**（mobile-ux-r1 契约 A）：请求 `{path, inactive:true|false}`。`path` 必须是非空绝对路径字符串（否则 `400 invalid_path`）；`inactive` 必须是布尔（否则 `400 invalid_inactive`）。`inactive:true`：POSIX 归一化 path 后写入标记（markedAt=now；重复标记幂等更新），并停掉该工作区**全部 live 会话**——与 `DELETE /v1/sessions/:id`（不带 `delete=1`，只 stop 不删文件、不发 `session_deleted`）同一路径（按归一化 cwd 匹配；单条 stop 失败不让整单 500，计入 `failed`）；`inactive:false`：删除标记（幂等，不停会话）。200 回 `{ok:true, path:"<normalized>", inactive:<bool>, stopped:<number>, failed:<number>}`。**Q7 方案 A（统一门，复核 P1-1）**：写路径归 operator（未授权 cookie → `403 operator_required`；主令牌/设备令牌/已授权 web 客户端可写；写仍强制 `x-pi-csrf`）。持久化文件 `~/.config/pi-hub/workspaces-inactive.json`（0600 原子写；读坏按空表）；插件侧调度器（pi-taskboard）对命中不活跃的工作区 `skip reason=inactive` |
+| GET | `/v1/ops/boot-list` | device | web | stable | **开机名单只读视图（boot-GUI hub 侧 R3）**：`{ok, dir, files:{list,aliases,sessions}, validation}`；固定读 CONFIG_DIR 下 `boot-list.txt` / `boot-aliases.tsv`（可写展示）与 `boot-sessions.json`（只读），不接受任何客户端路径参数；文件 `{path,exists,content,bytes,mtime,tooLarge,readError}`（符号链接 → `403 path_not_allowed`）；`validation` 由 plugin `taskboard boot --validate --json` 给出（`{available,ok,errors,warnings,sessions,exitCode,validator,error}`），不可用时 `available:false, ok:null, error.code=boot_validator_unavailable`（绝不伪造 ok:true）。**operator 门**（未授权/带代理头的普通 cookie → `403 operator_required`） |
+| PUT | `/v1/ops/boot-list` | device | web | stable | **开机名单写入**：`{listContent?, aliasesContent?, validateOnly?}`（至少给一个字符串字段，否则 `400 invalid_boot_content`；各 ≤ 64 KiB，超限 `413 body_too_large`）。`validateOnly:true` 只在 `os.tmpdir()` 临时目录试算（缺的字段复制当前真实内容），不写真实文件，回 `{ok:true, saved:false, changed:false, validation, backups:[]}`；保存（`validateOnly:false`/缺省）内容相同不写不备份，有变化先留 `.bak-<YYYYMMDD-HHmmss>`（0600）再同目录 tmp+rename，回 `{ok:true, saved:true, changed, files, validation, backups}`；校验 errors 不阻止保存（`200 saved:true, validation.ok:false`）。**operator 门** + cookie 写仍强制 `x-pi-csrf` |
+| GET | `/v1/workspaces/boot-inbox?cwd=<abs>` | device | web | stable | **工作区一次性开机指令（boot-GUI hub 侧 R3）**：`cwd` 必须是已知工作区（磁盘会话行 cwd ∪ live registry cwd ∪ `boot-sessions.json` 的 `sessions[].cwd`），不存在/非目录/不在集合 → `404 workspace_not_found`；非绝对路径/含 `..` → `400 invalid_path`。读 `<cwd>/.pi/boot/INBOX.md`（`{path,exists,content,bytes,mtime,mtimeMs,state,stale,ageMs,willInject,reason,tooLarge,readError}`）与 `pointers`（只读 `{path,exists,content,bytes,mtime,readOnly:true,tooLarge,readError}`）；`state` ∈ `pending`（存在且 ≤24h，下次带 `PI_HUB_BOOT=1` 的启动会认领并注入）/`stale`（存在但 >24h，会归档但不投指令）/`consumed`（不存在但有 `boot-consumed/<slug>-<sha8>/…-INBOX.md` 归档）/`none`/`unknown`（读盘或消费映射失败，附 `reason`）；`consumption:{mapped,dir,archiveCount,latestArchive,latestConsumedAt,reason}` **只读列归档，不区分「已注入」与「超龄归档未注入」**。`.pi`/`.pi/boot`/`INBOX.md`/`pointers` 符号链接或 realpath 越界（含兄弟前缀 `/ws-evil`）→ `403 path_not_allowed`。**operator 门** |
+| PUT | `/v1/workspaces/boot-inbox?cwd=<abs>` | device | web | stable | **写工作区一次性开机指令**：`{content:string}`（缺失/非字符串 → `400 invalid_boot_content`；`pointers`/`pointersContent` 等只读字段 → `400 invalid_boot_content`；UTF-8 > 256 KiB → `413 body_too_large`）。允许空串（会被认领归档但不注入内容）。写入同目录 tmp+rename（旧 `INBOX.md` 有变化先留 `.bak-<YYYYMMDD-HHmmss>`），保存即刷新 mtime（`inbox.state` 重新变 `pending`）；不改 `pointers`、不触及其它 `.pi/boot/*`。回 `{ok:true, saved:true, changed, backup, …同 GET 读数}`。**operator 门** + cookie 写仍强制 `x-pi-csrf` |
 | POST | `/v1/sessions` | device | web,android,cli | stable | 建/续会话 `{cwd, id?, name?, model?, boot?, clientRequestId?}` → `201 {session, boot}`；**只增** `clientRequestId`（新建会话幂等键，dup-session-send-r1）：仅不带 `id` 的新建路径生效，同鉴权主体 + 同 key 在 60 s 内重复/并发 `POST` 只 spawn 一次并返回首次的同一 `{session, boot}`、不重复广播 `session_added`（失败不缓存、可重试；不同 key 或不同 auth 各自创建；不带该字段行为不变）；续会话时 `id` 必填（带 `id` 打开/续会话成功后清掉该会话的不活跃标记）。`model` 形如 `provider/id`，**只在新会话创建时生效**（续会话不改模型，换模型用 `POST /v1/sessions/:id/model`）—— 安卓「无会话时先选模型」就是靠它落地。`boot:true`（只认布尔真值）= 「本次 spawn 由开机拉起」：仅给子进程 env 加 `PI_HUB_BOOT=1`（会话内插件据此注入首轮简报），**不落会话文件、不进 `admin.json` 恢复路径、不进 `snapshot()`**；attach（会话被桌面 TUI 持有、不 spawn）时该位不可达，回显 `boot:false`；老 hub 会静默丢弃该字段 ⇒ 回显缺失（插件侧启动器据此只打告警，不 skip）。新会话（非续接已存在的 `id`）会向所有已连接的 SSE 客户端广播 `session_added`（`reason:"create"`）。**带 `id`+`cwd` 的 resume 是离线唤醒的推荐入口**（不注入额外 user prompt；见下方「离线唤醒入口」） |
 | POST | `/v1/sessions/:id/inactive` | device | web,android,cli | stable | **会话不活跃标记**（dispatch-r12 §1.1；**Q7 方案 A**：写路径归 operator，未授权 cookie → `403 operator_required`）：请求 `{inactive:boolean}`（非布尔 → `400 invalid_inactive`；未知会话 → `404 session_not_found`）。`inactive:true`：写入会话级持久化标记（`~/.config/pi-hub/sessions-inactive.json`，0600 原子写，坏文件降级空表；已带标记的会话重复标记幂等回 200 `stopped:0`）并停掉该会话 live 进程——与 `DELETE /v1/sessions/:id`（不带 `delete=1`，只 stop 不删文件、不发 `session_deleted`）同一 stop 路径（`reason:"stopped"`，回收槽位）；`inactive:false`：删除标记（幂等，不 spawn）。200 回 `{ok:true, id, inactive:<bool>, stopped:<number>}`。显式打开/续会话（`POST /v1/sessions` 带 `id`）与 `DELETE /v1/sessions/:id?delete=1` 成功后清标记；hub 重启 resume（`admin.mjs#planResume`）跳过已标记会话（`reason=inactive`） |
 | GET | `/v1/handoff` | device | admin | stable | **交接能力**（插件据此把 capability 从 `not-tui` 翻转成 `available:true, provider:"hub"`）：`200 {available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768}`。`available` 恒 true 是服务端事实——路由在就有这个能力；`mode` 是 hub 自己起 pi 的模式（serve 恒 `rpc`，含 attach 会话） |
@@ -179,8 +188,8 @@
 | POST | `/v1/sessions/:id/follow-up-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request`。**超时 fail-closed**：待答表 TTL = `ui_request.timeout + 5s`（`timeout` 缺省时 15 min）；到期 hub 自动向 pi 回 `extension_ui_response {id, cancelled:true}` 并移出待答表，之后回答一律 409。主兜底 = 扩展自带 timeout（pi 宿主到点返回 `confirm=false`/`select|input|editor=undefined`），hub 为二次兜底（见 `src/pi-session.mjs:374-395`） |
 | POST | `/v1/sessions/:id/bridge/:reqId` | device | web,android | stable | 回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 → `409 unknown_bridge_request`（首个答案胜出）；形态/kind 不匹配 → `400 invalid_bridge_answer`；password 答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）→ `403 insecure_bridge_transport` 且使 pending fail-closed（不把密码写回 pi）；confirm/cancelled 不受传输门限制 |
-| GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载**两个允许根**内的文件：`PI_HUB_UPLOAD_DIR` 子树（export 分享走这条），或 `session=<id>` 对应会话的 cwd 子树（相对 `path` 按 cwd 解析）。**安全边界**：cwd 根**只对主令牌/设备令牌**开放（与 `/v1/admin` 同口径），cookie（网页会话）带 `session=<id>` 一律 `403 session_files_require_token`，而不带 `session` 的 `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用（网页导出/分享不回归）；且无论哪种身份，`CONFIG_DIR`（`token`/`devices.json`…）与 `AGENT_DIR`（`auth.json` 等 provider key）子树**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/符号链接逃逸/命中 CONFIG_DIR\|AGENT_DIR `403 path_not_allowed`、cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
-| GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需主令牌/设备令牌（cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
+| GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载文件：**operator**（主令牌/设备令牌/本机回环直连 web cookie 默认/配对授权 cookie）可读该会话 cwd、`PI_HUB_UPLOAD_DIR`、`AGENT_DIR/state/**` 与 HOME/系统临时目录下的普通文件（agent 附件与报告）；**非 operator cookie**仍只可用 `PI_HUB_UPLOAD_DIR` 与 handoff briefs 窄口，带 `session=<id>` 一律 `403 session_files_require_token`。**敏感 denylist**：无论哪种身份，`CONFIG_DIR` 整棵（`token`/`devices.json`…）、`AGENT_DIR` 除 `state/**` 外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等）**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`；operator 读出允许根之外也 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/命中敏感 denylist `403 path_not_allowed`、非 operator cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
+| GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需 operator（非 operator cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | device | web | stable | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
 | GET | `/v1/subagents?session=<id>` | device | web,android | stable | **本会话的子代理计数**（客户端徽标「N 个（活跃 M）」的唯一真源）：`{session, total, active, states:{running,complete,failed,…,unknown}, degraded:{unversioned}}`。`total` = 本会话直接子代理的 run 数（父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，按 `status.json.sessionId` 复核归属——相对路径按 `status.json.cwd` 拼绝对；归属接受**当前会话及其祖先链**（pi 会话头 `parentSession` + hub `handoffs.json` 的 fork/handoff 记录，深度上限 20 防环），所以显式 fork 出的子会话仍看得到父会话的 run；孙代理不算）；`active` = 其中 marker 还在且未被判死的；`states` = 状态直方图，v3 形状的非终态只有 `pid`+`bootId`+`/proc` 核得上活才报 `running`，否则降级 `unknown`（stale marker / `status.json` 缺失或损坏，一律不 500）。`lifecycleArtifactVersion` **缺失/非数字/其它值**的 run：不解析任何版本相关字段（`pid`/`bootId` 不看，既不判活也不判死），只信跨版本稳定的 `state` 值域 `running|complete|failed|partial|paused|stopped|rejected`；值域外的 `state` 报 `unknown`，这批 run 的条数记在 `degraded.unversioned`（只增字段，客户端可忽略）。**只读、不 listdir run 根、不读 `events.jsonl`**，与 `/v1/sessions/:id/stats` 完全解耦（不塞进 stats、不进 SSE emit 路径）；同 session 1 s 内复用同一快照。缺 `session` → `400 invalid_session`，未知会话 → `404 unknown_session`。**V2 面板**：加 `&agents=1&limit=<n>`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）额外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive}]`（排序：活着的在前，同组按最近活动降序；缺字段一律 `null`、不填 0；`failureReason` 只在失败态给一行）与 `truncated`/`source`/`scannedAt`；仍与 V1 同一次快照派生、不额外读盘。**只增字段 `caps`**（dispatch-r6）：`["subagent-steer"]` = 该会话的 pi 命令表里有 `subagents-steer`（判据与 `POST /v1/subagents/:runId/steer` 的 `409 server_no_steer` 同一份，缓存沿用 `listCommands()` 的 5 min（冷缓存时最多每 5 min 一次 `get_commands` spawn；5 s 轮询本身不新增 spawn））；不置位时是**空数组**（旧服务端缺字段），客户端缺字段/空数组都当不可用 |
 | POST | `/v1/subagents/:runId/steer` | device | web,android | stable | **子代理插话**（dispatch-r6，通道 A）：`{session:"<父会话 id>", text:"<单行文本>", childId?}` → `202 {accepted:true, runId, channel:"prompt"}`。实现 = 在该 run 的**父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）；**不**写 run 目录的 `control/steer-requests/`（插件私有格式）。`runId` 的作用域 = 该 `session` 的 `agents[]`（`limit=100`，超出即 `404 unknown_run`），`runId` 只有 UUID 形状才可能在表里 ⇒ 非 UUID 一律 `404 unknown_run`。`childId` 只认 workflow child key / child run id / `step:<i>`（透传 `--child`，由插件调 `resolveAsyncStatusChild` 解析；不合法时由插件回 `steer_rejected`）。失败码共六个（其中 5 个有专属文案，`steer_rejected` 走两端兜底）：`404 unknown_run`（run 不在该会话 `agents[]`）、`400 invalid_session`（`session` 缺失/空）、`400 invalid_text`（`text` 空/纯空白/超 128 KiB）、`409 not_alive`（`alive:false` 或 `state` ∉ `running`/`queued`）、`409 server_no_steer`（无 `subagents-steer` 命令 / 父会话 attach / 父会话非 live）、`409 steer_rejected`（`disposition !== "handled"`）。**两条已声明局限（见下方「子代理插话的局限」）** |
@@ -357,25 +366,29 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
 
 ### 文件下载与浏览的边界（`/v1/files`）
 
-服务端**只**暴露两个根（`src/files.mjs`，判定只有一处）：`PI_HUB_UPLOAD_DIR` 子树与会话 cwd 子树
+非 operator 的 cookie 只暴露两个根（`src/files.mjs`，判定只有一处）：`PI_HUB_UPLOAD_DIR` 子树与会话 cwd 子树
 （`session=<id>` 先查会话库、再回落 live registry，所以刚建还没落盘的会话也能浏览）。
 两者都在 `realpath` 之后按「等于 root 或以 `root+sep` 开头」判边界，所以 `..` 穿越、符号链接逃逸、
 同前缀的兄弟目录（`uploads-evil`）一律 `403 path_not_allowed`；目标不存在回 `404 file_not_found`，
-目标是目录回 `404 not_a_file`。**会话 cwd 根 = 设备令牌就能读该会话项目的全部文件**（和 `read` 工具
-同权限），不想要这个面就设 `PI_HUB_ALLOW_SESSION_FILES=0`，只留上传目录；每次成功下载都在日志里留
+目标是目录回 `404 not_a_file`。**operator**（主令牌/设备令牌/本机回环直连 web cookie 默认/配对授权 cookie）
+可读会话 cwd 与受控根内的普通文件（agent 附件：`UPLOAD_DIR`、`AGENT_DIR/state/**`、`/tmp` 或 HOME 下报告等）；
+允许根之外一律 `403 path_not_allowed`；不想要会话 cwd 面就设 `PI_HUB_ALLOW_SESSION_FILES=0`，只留上传目录；每次成功下载都在日志里留
 `download <path> <size> <ip> <身份>`。`Range`/`HEAD`/`ETag` 让大文件不必整块进内存；
 `/v1/files/list` 只列一层（不递归）、`limit` 上限 500，避免手机端拉一次几十 MB 的 JSON。
 
 两条额外的硬边界（与上面的根判定同层，`src/files.mjs` 一处实现）：
 
-- **会话 cwd 根需 token，cookie 不可用**：`session=<id>` 只接受主令牌或设备令牌（与 `/v1/admin`
-  同一个口径），网页 cookie 带 `session` 一律 `403 session_files_require_token`；不带 `session` 的
-  `PI_HUB_UPLOAD_DIR` 根对 cookie 照旧可用，所以网页的导出/分享下载不回归。
-- **`CONFIG_DIR` / `AGENT_DIR` 永不外泄**：会话 cwd 可以是 `$HOME`，那里就有主令牌
+- **会话 cwd 根需 operator，非 operator cookie 不可用**：`session=<id>` 只接受 operator；带代理头/非回环的
+  普通 login cookie 带 `session` 一律 `403 session_files_require_token`；不带 `session` 的
+  `PI_HUB_UPLOAD_DIR` 根与 handoff briefs 窄口对非 operator cookie 照旧可用，所以网页的导出/分享下载不回归。
+- **`CONFIG_DIR` / `AGENT_DIR` 凭据永不外泄**：会话 cwd 可以是 `$HOME`，那里就有主令牌
   （`~/.config/pi-hub/token`）、设备台账（`devices.json`）与 provider key（`~/.pi/agent/auth.json`）。
-  因此无论哪种身份，`realpath` 命中这两个目录的子树（含符号链接指向）一律 `403 path_not_allowed`，
-  `/v1/files/list` 同样拒绝，且这两棵树不会出现在上级目录列表里。两个根取自 `src/config.mjs`
-  （`CONFIG_DIR`、`AGENT_DIR`，后者跟 `PI_HUB_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`）。
+  因此无论哪种身份，`realpath` 命中 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵
+  （`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …，
+  含符号链接指向）或 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/
+  `.git-credentials` 等）一律 `403 path_not_allowed`；operator 也只在受控根（会话 cwd、`UPLOAD_DIR`、`AGENT_DIR/state/**`、
+  HOME 与系统临时目录）内可读。`/v1/files/list` 同样拒绝 `CONFIG_DIR`/`AGENT_DIR` 两棵树，且它们不会出现在上级目录列表里。
+  两个根取自 `src/config.mjs`（`CONFIG_DIR`、`AGENT_DIR`，后者跟 `PI_HUB_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`）。
 
 ### `/v1/plugins` 的边界（只读，不安装）
 
@@ -445,6 +458,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   当前 leaf 已是目标落点 ⇒ **幂等成功**（`unchanged:true`，不发 prompt，仍清 `/history` 树缓存）；
   落点路径（leaf 沿 `parentId` 回溯）上 assistant 的 `toolCall` 没有对应 `toolResult` ⇒ 成功响应额外带
   `warnings:["dangling_tool_call"]`（只增字段、不阻断，交客户端二次确认）。
+  客户端口径（D1）：流式生成中用户点编辑/回退时先 `POST /v1/sessions/:id/abort` 中止本轮，等 `settled`/非 streaming 后立即走 `/tree <entryId>`（两步由客户端负责）；服务端 `/tree` 仍保留「流式/压缩中 ⇒ `409 busy`」守卫。`user_message.entryId` 让「已发送但 AI 未响应」的本机气泡也立刻可回退/可编辑（attach 只读会话仍 409）。
   发送下一条新消息后它落在新分支，旧分支保留在树里（不删旧枝）。
   换叶未生效不谎报成功：prompt 未返回 `disposition:"handled"` ⇒ `409 busy` + hint（未 handled），或复核
   `leafId` 与 `expectedLeaf` 不一致 ⇒ `409 busy` + hint（leafId 不一致，hint 含 landing 与 expected/actual）；两条都复用既有 `busy` 稳定码，不新增错误码。
@@ -493,7 +507,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `type` | 关键字段 | 说明 |
 |---|---|---|
 | `ready` | `session` | 子进程就绪（`get_state` 已返回） |
-| `user_message` | `text, ts, source?` | 用户输入回显。`source` 缺省 = spawn 模式（子进程 `message_start(role=user)` 的即时回显）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
+| `user_message` | `text, ts, entryId?, source?` | 用户输入回显。`source` 缺省 = spawn 模式：`message_start(role=user)` 只推进 `turnIndex`，对外事件在 `message_end(role=user)` 时发出（等 pi 把该 user 条目落盘并解析出正式 `entryId`；短重试/缓冲保证先于后续 assistant/tool 事件且同一 user 只发一次；超时降级为不带 `entryId` 的旧行为、不阻塞）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达；`entryId` = 该记录已有的 `rec.id`）。`entryId` 是会话树/`/tree <entryId>` 认可的正式锚点（只增、可空；旧服务端或旧数据缺省不伪造）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
 | `assistant_start` | `ts` | 助手消息开始 |
 | `text_delta` | `index, delta` | **流式正文增量**（追加） |
 | `thinking_delta` | `index, delta` | 思考增量 |

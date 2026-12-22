@@ -19,7 +19,7 @@
  *   6. 运行态场景 F（web-attachments-r1 A2/A3/A4/A5）：带 2 个附件（1 图 + 1 txt）的 user 消息经生产链路
  *      落地后正文不含 `[附件]`、`.attachment-card` = 2、图片卡里 `<img>` 真加载（`naturalWidth > 0`）、
  *      点 txt 卡 ⇒ 右侧面板出现且**真读到**夹具内容、点图片卡 ⇒ 全屏查看器、`Esc` 后消失、
- *      路径在 UPLOAD_DIR 外（cookie 403 path_not_allowed）⇒ 面板写「该路径受保护」，全程 `window.__errs` 为空。
+ *      路径命中敏感 denylist（AGENT_DIR/auth.json，403 path_not_allowed）⇒ 面板写「该路径受保护」，全程 `window.__errs` 为空。
  *
  * 依赖：本机 Firefox（`PI_FIREFOX_BIN` 可覆盖）。缺 Firefox / 起不来 ⇒ 打印 SKIP 并 **exit 77**
  * （SKIP 不是 PASS，规则 30）。
@@ -74,10 +74,10 @@ function cleanup() {
 process.on("exit", cleanup);
 
 /**
- * 场景 F 的附件夹具：`PI_HUB_UPLOAD_DIR` 指向临时目录（`/v1/files` 对 cookie 只开这个子树），
+ * 场景 F 的附件夹具：`PI_HUB_UPLOAD_DIR` 指向临时目录（`/v1/files` 对非 operator cookie 只开这个子树），
  * 里面放一张 1x1 PNG（缩略图判据需要**真能解码**的图，否则 `naturalWidth` 恒为 0）和一个纯文本
  * （正文有 `hello-attachment` 标记，用来证明面板里显示的是**文件内容**而不是文件名）。
- * 另有一个在本目录**之外**的文本：cookie 读它必 403（A5 的降级文案）。
+ * 另有 AGENT_DIR/auth.json（敏感 denylist）：任何身份读它都必 403（A5 的降级文案）。
  * 必须在 `import("../src/server.mjs")` 之前设好 —— `src/config.mjs` 在模块加载时读 env。
  */
 const uploadDir = tempDir("pi-hub-render-uploads-");
@@ -90,13 +90,15 @@ const fixtureImage = path.join(uploadDir, "r1-attach-thumb.png");
 const fixtureText = path.join(uploadDir, "r1-attach-note.txt");
 fs.writeFileSync(fixtureImage, onePixelPng);
 fs.writeFileSync(fixtureText, "第一行\nhello-attachment\n最后一行\n");
-/** 同一次运行里另一个临时目录 = UPLOAD_DIR 之外（cookie 读它 403 `path_not_allowed`）。 */
-const outsideDir = tempDir("pi-hub-render-outside-");
-const fixtureOutside = path.join(outsideDir, "r1-attach-outside.txt");
-fs.writeFileSync(fixtureOutside, "outside-hello\n");
 // handoff brief 窄口夹具（真实 server 端到端）：AGENT_DIR/state/agent-handoff/briefs/*.md 必须能经 cookie 读到正文。
 const agentDir = tempDir("pi-hub-render-agent-");
 process.env.PI_HUB_AGENT_DIR = agentDir;
+/**
+ * R2（user-todo-20261222）：本机回环/operator 可读受控普通文件，但 AGENT_DIR 凭据文件仍在敏感 denylist。
+ * 这里的 403 `path_not_allowed` 降级夹具用 `AGENT_DIR/auth.json`（不再是 UPLOAD_DIR 外的普通文件，那现已可读）。
+ */
+const fixtureOutside = path.join(agentDir, "auth.json");
+fs.writeFileSync(fixtureOutside, '{"provider":{"key":"sk-render-denied"}}\n');
 const briefDir = path.join(agentDir, "state", "agent-handoff", "briefs");
 const fixtureBrief = path.join(briefDir, "53bff8882b13-8813c0ef.md");
 fs.mkdirSync(briefDir, { recursive: true });
@@ -746,7 +748,7 @@ const SCENARIO_F_ESCAPE = `(() => {
   return { viewerVisibleBefore, viewerHidden, panelHidden: panel.hidden };
 })()`;
 
-/** 场景 F-5（A5 降级）：路径在 `PI_HUB_UPLOAD_DIR` 之外 ⇒ cookie 读不到（403 path_not_allowed），面板要明确写受保护。 */
+/** 场景 F-5（A5 降级）：路径命中敏感 denylist（AGENT_DIR/auth.json）⇒ 403 path_not_allowed，面板要明确写受保护。 */
 const SCENARIO_F_DEGRADE = `(async () => {
   ${MODULE_URL_HELPER}
   const mb = await import(modUrl("model-blocks.js"));
@@ -776,7 +778,7 @@ const SCENARIO_F_DEGRADE = `(async () => {
 /**
  * 场景 F-6（user-todo-20261221-r3 web-files-403）：AI 正文里的文件 chip 左键不走裸直链导航
  * （cookie 读非 UPLOAD_DIR 路径会 403 浏览器错误页），改走附件卡片同一条已鉴权预览链路：
- * 路径在 UPLOAD_DIR 外 ⇒ 面板内明确提示「该路径受保护」且页面不跳走；UPLOAD_DIR 内与 handoff briefs*.md ⇒ 真读到正文。
+ * 路径命中敏感 denylist（AGENT_DIR/auth.json）⇒ 面板内明确提示「该路径受保护」且页面不跳走；UPLOAD_DIR 内与 handoff briefs*.md ⇒ 真读到正文。
  */
 const SCENARIO_F_CHIP = `(async () => {
   ${MODULE_URL_HELPER}
@@ -3026,8 +3028,8 @@ function r13AttRenderChecks(obs) {
     err() || JSON.stringify({ preview: a?.inputPreviewRead, afterRemoveDoc: a?.afterRemoveDoc, afterRemoveAll: a?.afterRemoveAll }),
   );
   add(
-    "R13-ATT：403 分支明确「该路径受保护，网页端无法预览或下载」且不给假下载入口",
-    ok((x) => String(x.forbidden?.text ?? "").includes("该路径受保护，网页端无法预览或下载。") && x.forbidden?.downloadLink === false),
+    "R13-ATT：403 分支明确「该路径受保护」并给出 `pi-hub web` 授权指引，且不给假下载入口",
+    ok((x) => String(x.forbidden?.text ?? "").includes("该路径受保护（配置/凭据目录），网页端无法预览或下载") && String(x.forbidden?.text ?? "").includes("pi-hub web") && x.forbidden?.downloadLink === false),
     err() || JSON.stringify(a?.forbidden),
   );
   add(
@@ -6268,6 +6270,24 @@ const SCENARIO_RW_CLEANUP = `(async () => {
   } catch (e) { return { __rw: "cleanup", __error: String((e && e.stack) || e) }; }
 })()`;
 
+/** 场景 R9（user-todo-20261222）：user_message.additive entryId 落渲染项（正/负样本）。 */
+function r9RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((s) => s?.__r9 === "entryid");
+  add(
+    "场景 R9：app.handleEvent(user_message) 带 entryId ⇒ append 新项与 confirm 乐观气泡都写入 entryId（未响应也可回退/编辑）",
+    Boolean(r) && !r.__error && r.appendedEntryId === "u-r9-1" && r.appendedCount === 1 && r.confirmedEntryId === "u-r9-2" && r.confirmedPending === false,
+    r?.__error ?? JSON.stringify(r),
+  );
+  add(
+    "场景 R9：旧服务端不带 entryId / 排队乐观项 ⇒ 不伪造 entryId（缺省保留）",
+    Boolean(r) && !r.__error && r.legacyHasEntryId === false && r.queuedHasEntryId === false,
+    r?.__error ?? JSON.stringify(r),
+  );
+  return results;
+}
+
 function rwRenderChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
@@ -6390,6 +6410,129 @@ function rwRenderChecks(obs) {
   return results;
 }
 
+/** 场景 TERM（user-todo-20261222 R5）：消息意外终止 / 错误收尾条（空正文历史重进 + live 空正文 + XSS 阴控 + settled 不清除）。 */
+const SCENARIO_TERM = `(async () => {
+  ${MODULE_URL_HELPER}
+  try {
+    const messages = await import(modUrl("messages.js"));
+    const mb = await import(modUrl("model-blocks.js"));
+    const { state } = await import(modUrl("state.js"));
+    const app = await import(modUrl("app.js"));
+    const box = document.getElementById("messages");
+    state.sessionId = "term-session";
+    state.marks = [];
+    state.items.length = 0;
+    state.pinned = true;
+    const hist = mb.historyToItems([
+      { entryId: "t-u1", role: "user", text: "误触 Esc", ts: 1 },
+      { entryId: "t-a1", role: "assistant", text: "", blocks: [], stopReason: "aborted", errorMessage: "Operation aborted", turnIndex: 1, messageIndex: 1, ts: 2 },
+      { entryId: "t-u2", role: "user", text: "鉴权", ts: 3 },
+      { entryId: "t-a2", role: "assistant", text: "", blocks: [], stopReason: "error", errorMessage: "401 Unauthorized: invalid api key", turnIndex: 1, messageIndex: 2, ts: 4 },
+      { entryId: "t-u3", role: "user", text: "正常", ts: 5 },
+      { entryId: "t-a3", role: "assistant", text: "好的", blocks: [{ type: "text", index: 0, text: "好的" }], stopReason: "stop", turnIndex: 1, messageIndex: 3, ts: 6 },
+    ]);
+    for (const it of hist) state.items.push(it);
+    messages.renderMessages({ keepScroll: false });
+    await new Promise((r) => setTimeout(r, 100));
+    const visibleNotices = [...box.querySelectorAll(".msg-termination")].filter((el) => !el.hidden).map((el) => el.textContent);
+    const histOk = visibleNotices.length === 2
+      && visibleNotices.some((t) => t.includes("Operation aborted"))
+      && visibleNotices.some((t) => t.includes("401 Unauthorized"))
+      && visibleNotices.every((t) => !t.includes("好的"));
+    const ev = (type, extra) => ({ type, turnIndex: 9, messageIndex: 9, ...extra });
+    const xss = '<img data-xss="1" src=x onerror="window.__xssHit=1"> 502 Bad Gateway';
+    app.handleEvent(ev("assistant_start"));
+    app.handleEvent(ev("assistant_message", { text: "", thinking: "", stopReason: "error", errorMessage: xss }));
+    await new Promise((r) => setTimeout(r, 80));
+    const liveItem = state.items.find((it) => it.errorMessage === xss);
+    const liveTerm = liveItem?.el?.querySelector(".msg-termination");
+    app.handleEvent(ev("settled"));
+    await new Promise((r) => setTimeout(r, 80));
+    const liveTermAfter = liveItem?.el?.querySelector(".msg-termination");
+    return {
+      __term: "term",
+      histVisible: visibleNotices.length,
+      histTexts: visibleNotices,
+      histOk,
+      liveFound: Boolean(liveItem && liveTerm),
+      liveVisible: Boolean(liveTerm && !liveTerm.hidden && liveTerm.textContent.includes('<img data-xss="1"') && liveTerm.textContent.includes("502 Bad Gateway")),
+      xssInjected: Boolean(box.querySelector('img[data-xss="1"]')) || window.__xssHit === 1,
+      settledKept: Boolean(liveTermAfter && !liveTermAfter.hidden && liveTermAfter.textContent.includes("502 Bad Gateway")),
+    };
+  } catch (e) {
+    return { __term: "term", thrown: String((e && e.stack) || e) };
+  }
+})()`;
+
+function termRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const term = (obs.steps ?? []).find((s) => s && s.__term === "term") ?? null;
+  const err = term?.thrown ? `thrown=${term.thrown}` : "";
+  add(
+    "场景 TERM：重进历史仍显示 aborted/error 空正文终止条（正常 stop 不显示）",
+    term?.histOk === true,
+    err || `visible=${term?.histVisible} texts=${JSON.stringify(term?.histTexts ?? [])}`,
+  );
+  add(
+    "场景 TERM：live 空正文 error 也显示原文，after settled 不清除",
+    term?.liveFound === true && term?.liveVisible === true && term?.settledKept === true,
+    err || `found=${term?.liveFound} visible=${term?.liveVisible} settled=${term?.settledKept}`,
+  );
+  add(
+    "场景 TERM：errorMessage 的 HTML 只当纯文本渲染（XSS 阴控：不生成节点、不触发 onerror）",
+    term?.xssInjected === false && term?.liveVisible === true,
+    err || `xssInjected=${term?.xssInjected}`,
+  );
+  return results;
+}
+
+// ------------------------------------------------- 场景 R9（user-todo-20261222）：user_message.entryId 落渲染项
+// 真 app.handleEvent：带 additive entryId 的非空字符串写入 append 新项与 confirm 乐观气泡；
+// 旧服务端不带 entryId 时不写（保持缺省，不伪造）；排队的乐观项在真正 user_message 前不带 entryId。
+const SCENARIO_R9_ENTRYID = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const { state } = await import(modUrl("state.js"));
+    const messages = await import(modUrl("messages.js"));
+    const app = await import(modUrl("app.js"));
+    const prev = { sessionId: state.sessionId, draftKey: state.draftKey, session: state.session, items: state.items.slice(), streaming: state.streaming };
+    state.sessionId = "r9-entryid-s";
+    state.draftKey = "r9-entryid-s";
+    state.session = { id: "r9-entryid-s", cwd: "/work" };
+    state.streaming = false;
+    state.items = [];
+    // ① append：无乐观气泡，服务端 user_message 带 entryId ⇒ 新项带 entryId（未响应也能回退/编辑）
+    app.handleEvent({ type: "user_message", text: "未响应提问", ts: new Date().toISOString(), entryId: "u-r9-1" });
+    const appended = state.items[0];
+    // ② confirm：本机乐观气泡被同文本回显认领，同时写入 entryId
+    const pendingItem = { role: "user", key: "u:live:r9", text: "已有气泡", ts: new Date().toISOString(), pending: true, live: true, el: null, refs: null };
+    state.items.push(pendingItem);
+    app.handleEvent({ type: "user_message", text: "已有气泡", ts: new Date().toISOString(), entryId: "u-r9-2" });
+    const confirmed = state.items.find((it) => it.text === "已有气泡");
+    // ③ 旧服务端（不带 entryId）：不伪造 entryId 键
+    const legacyPending = { role: "user", key: "u:live:r9b", text: "旧服务端", ts: new Date().toISOString(), pending: true, live: true, el: null, refs: null };
+    state.items.push(legacyPending);
+    app.handleEvent({ type: "user_message", text: "旧服务端", ts: new Date().toISOString() });
+    const legacy = state.items.find((it) => it.text === "旧服务端");
+    // ④ 排队的乐观项（尚未真正执行）不带 entryId
+    const queued = { role: "user", key: "u:live:r9q", text: "排队中", ts: new Date().toISOString(), pending: true, queued: true, live: true, el: null, refs: null };
+    state.items.push(queued);
+    const out = {
+      __r9: "entryid",
+      appendedEntryId: appended?.entryId ?? null,
+      appendedCount: state.items.filter((it) => it.text === "未响应提问").length,
+      confirmedEntryId: confirmed?.entryId ?? null,
+      confirmedPending: confirmed?.pending,
+      legacyHasEntryId: Boolean(legacy && Object.prototype.hasOwnProperty.call(legacy, "entryId")),
+      queuedHasEntryId: Object.prototype.hasOwnProperty.call(queued, "entryId"),
+    };
+    state.items = prev.items; state.sessionId = prev.sessionId; state.draftKey = prev.draftKey; state.session = prev.session; state.streaming = prev.streaming;
+    messages.renderMessages({ keepScroll: true });
+    return out;
+  } catch (e) { return { __r9: "entryid", __error: String((e && e.stack) || e) }; }
+})()`;
+
 const RUNTIME_STEPS = [
   SCENARIO_A_SETUP,
   SCENARIO_A_CLICK,
@@ -6481,6 +6624,9 @@ const RUNTIME_STEPS = [
   { viewport: { width: 1400, height: 900 } },
   SCENARIO_SIDEBAR_COLLAPSE,
   SCENARIO_DROP_ATTACH,
+  SCENARIO_TERM,
+  // 场景 R9（user-todo-20261222）：user_message.entryId 写进 append/confirm 渲染项（旧服务端缺省不伪造）
+  SCENARIO_R9_ENTRYID,
 ];
 
 /**
@@ -6656,7 +6802,7 @@ function scenarioChecks(obs) {
     err(fEscape) || JSON.stringify(fEscape ?? {}),
   );
   add(
-    "场景 F（A5）：UPLOAD_DIR 之外的路径 ⇒ 面板写「该路径受保护」，且不产生未捕获错误",
+    "场景 F（A5）：敏感 denylist 路径（AGENT_DIR/auth.json）⇒ 面板写「该路径受保护」，且不产生未捕获错误",
     fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.protectedPath === true && fDegrade.needsToken === false && fDegrade.errs === 0,
     err(fDegrade) || `card=${fDegrade?.cardCount} panel=${fDegrade?.panelVisible} 文案=${String(fDegrade?.text).slice(0, 40)} errs=${fDegrade?.errs}`,
   );
@@ -7057,6 +7203,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_STREAM_GUARD_ROOT", id: "web-render/control/rw/no-stream-guard" },
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_WARNING_ROOT", id: "web-render/control/rw/no-warning" },
   { group: "web-render/control/rw", cover: ["web-render/scenario-RW"], const: "RW_NO_BLOCK_ANCHOR_ROOT", id: "web-render/control/rw/no-block-anchor" },
+  { group: "web-render/control/r9", cover: [], const: "R9_NO_ENTRYID_ROOT", id: "web-render/control/r9/no-entryid" },
 ];
 /** 常量名 → root 单元 id（selftest 分支里给每个 control 对象挂 `unit` 用，避免两处手抄漂移）。 */
 const CONTROL_ROOT_ID = Object.fromEntries(CONTROL_ROOT_SPECS.map((s) => [s.const, s.id]));
@@ -7111,6 +7258,7 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-RW", /^RW[1-6]：/),
   scenarioUnit("web-render/scenario-SIDEBAR", /^场景 SIDEBAR/),
   scenarioUnit("web-render/scenario-DROP", /^场景 DROP/),
+  scenarioUnit("web-render/scenario-TERM", /^场景 TERM/),
   scenarioUnit("web-render/scenario-P", /^场景 P（/),
 ];
 
@@ -7342,6 +7490,14 @@ const RW_NO_WARNING_ROOT = SELFTEST
     "rewind-points.js",
     "      classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)",
     "      false",
+  )
+  : null;
+// 阴控（user-todo-20261222 R9）：app.js user_message 确认气泡不写 entryId ⇒ 场景 R9 必红。
+const R9_NO_ENTRYID_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "app.js",
+    "        item.pending = false; item.queued = false; item.ts = ev.ts; if (evEntryId) item.entryId = evEntryId; // 服务端 ts 才是真时间（本地时钟只用于时间窗）",
+    "        item.pending = false; item.queued = false; item.ts = ev.ts; // 服务端 ts 才是真时间（本地时钟只用于时间窗）",
   )
   : null;
 // 阴控（user-todo-20261221-r3 web-rewind-entry）：思考块不写所属 message entryId 锚点 ⇒ RW6 必红。
@@ -7818,10 +7974,11 @@ const LEGACY_FOLLOW_GATE_ROOT = SELFTEST
   )
   : null;
 // g) 去掉空壳隐藏规则 ⇒ 30 条空壳各吃 12px gap ⇒ CSS-GEOM（空白）必红。
+//    （选择器含第 4 个 :not(:has(> .msg-termination:not([hidden])))，R5 termination 追加）
 const CSS_NO_HIDE_ROOT = SELFTEST
   ? doctoredWebRoot(
     "style.css",
-    ".messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden]))) {\n  display: none;\n}",
+    ".messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden]))):not(:has(> .msg-termination:not([hidden]))) {\n  display: none;\n}",
     "",
   )
   : null;
@@ -8807,6 +8964,27 @@ if (ORCHESTRATE) {
     check(`selftest：${c.label} 注入后页面仍能跑（不是驱动坏了才判红）`, run.obs.title === "pi hub" && run.obs.bodyLen > 0);
   }
 
+  // ---- 阴性控制（user-todo-20261222 R9）：app.js 不把 entryId 写进 confirm 气泡 ⇒ 场景 R9 必红 ----
+  if (wantControl(CONTROL_ROOT_ID.R9_NO_ENTRYID_ROOT)) {
+    let run = { obs: null, error: "" };
+    try {
+      run = await renderWith(R9_NO_ENTRYID_ROOT, { waitMs: 6000, steps: [SCENARIO_R9_ENTRYID] });
+    } catch (err) {
+      run.error = err.message;
+    }
+    if (!run.obs) {
+      skip("web-render selftest（Firefox 起不来/驱动失败）：R9 app 不写 entryId", run.error);
+    } else {
+      const red = r9RenderChecks(run.obs).filter((r) => !r.ok).map((r) => r.name);
+      check(
+        "selftest：app.js 不把 entryId 写进 confirm 气泡 ⇒ 场景 R9 必红（命中「场景 R9：app.handleEvent」）",
+        red.some((name) => name.includes("场景 R9：app.handleEvent")),
+        `红 ${red.length} 条：${red.join(" / ") || "无"}`,
+      );
+      check("selftest：app.js 不写 entryId 注入后页面仍能跑（不是驱动坏了才判红）", run.obs.title === "pi hub" && run.obs.bodyLen > 0);
+    }
+  }
+
 } else {
   // `--only` 只选 LOCALE 时不必跑主场景渲染；其他场景共用一次 RUNTIME_STEPS 渲染（按族拆渲染留阶段 3）。
   const needMainRender = !selectedScenarioIds || [...selectedScenarioIds].some((id) => id !== "web-render/scenario-LOCALE");
@@ -8861,6 +9039,8 @@ if (ORCHESTRATE) {
       reportResults(rwRenderChecks(obs));
       reportResults(sidebarCollapseChecks(obs));
       reportResults(dropAttachChecks(obs));
+      reportResults(termRenderChecks(obs));
+      reportResults(r9RenderChecks(obs));
     }
   }
   // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）

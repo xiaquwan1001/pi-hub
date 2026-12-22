@@ -6,7 +6,7 @@ import { piArgs } from "./pi-args.mjs";
 import { BridgeServer, bridgeEnvFor, stripBridgeEnv, BRIDGE_UNKNOWN_REQUEST_CODE } from "./bridge-server.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
-import { PREVIEW_MAX, countersFromMessages, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
+import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
 import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -53,6 +53,13 @@ const READ_ONLY_COMMANDS = new Set([
 ]);
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
+/**
+ * spawn 的 `user_message` 落盘竞态窗口：pi 在 `message_end(user)` 事件之后才把该 user 条目 append 进
+ * 会话文件，hub 收到事件时立刻读尾窗通常还没写完，所以短重试拿正式 `entryId`；超时降级旧行为（不带
+ * entryId，不阻塞后续 assistant/tool 事件）。
+ */
+export const USER_ENTRY_ID_TIMEOUT_MS = 300;
+export const USER_ENTRY_ID_RETRY_MS = 20;
 
 /**
  * 写保护冲突判定（唯一真源 = `pi-session-integrity/core` 的 owner 指针）：
@@ -255,6 +262,14 @@ export class LiveSession {
     this.messageIndex = 0;
     /** toolCallId -> 声明它的 assistant 块位置 {turnIndex, messageIndex, blockIndex}（tool_execution_* 靠它归位）。 */
     this.toolBlocks = new Map();
+    /** 已带 entryId 发过的 user 条目 id（落盘尾窗解析时排除旧条目，同文本重发不误认）。 */
+    this.seenUserEntryIds = new Set();
+    /** 等待解析 entryId 的 user_message（null = 无挂起）；期间后续 pi 事件进 heldRecs 保序。 */
+    this.pendingUserMessage = null;
+    this.heldRecs = [];
+    /** 落盘解析超时 / 重试间隔（构造可覆盖，仅供测试缩短等待）。 */
+    this.userEntryIdTimeoutMs = Number.isFinite(opts.userEntryIdTimeoutMs) ? opts.userEntryIdTimeoutMs : USER_ENTRY_ID_TIMEOUT_MS;
+    this.userEntryIdRetryMs = Number.isFinite(opts.userEntryIdRetryMs) ? opts.userEntryIdRetryMs : USER_ENTRY_ID_RETRY_MS;
     /** readiness 是否已完成（get_state 返回）。 */
     this.ready = false;
     /** @type {Promise<boolean>|null} */
@@ -455,6 +470,13 @@ export class LiveSession {
       }
       return;
     }
+    // user_message 等 entryId 落盘期间，后续 pi 事件（assistant_start/text_delta/...）先保序压住，
+    // 由 #releaseUserMessage 在发出 user_message 之后按原顺序重新 #route（保证先 user 再 assistant）；
+    // response 帧永不压住（否则 get_entries/命令响应会与等待互相死锁）。
+    if (this.pendingUserMessage) {
+      this.heldRecs.push(rec);
+      return;
+    }
     if (rec.type === "extension_ui_request") {
       this.#handleUiRequest(rec);
       return;
@@ -477,23 +499,82 @@ export class LiveSession {
     if (out.streaming !== undefined) this.state.isStreaming = out.streaming;
     if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
     if (out.emit) {
-      // normalizeEvent 是纯函数，改名这类实例副作用只能在这里落地。
-      if (out.emit.type === "session_renamed") {
-        this.name = out.emit.name ?? null;
-        this.state.sessionName = this.name;
-      }
-      this.#trackTools(out.emit);
-      if (out.emit.type === "user_message" && typeof this.queueUserMessageHook === "function") {
-        try {
-          this.queueUserMessageHook(out.emit);
-        } catch (err) {
-          this.log("queue user_message hook error", err?.message ?? String(err));
+      if (out.emit.type === "user_message") {
+        // 对外 user_message 只在 message_end(user) 发出：先解析 pi 落盘的正式 entryId（短重试/缓冲），
+        // 超时降级为无 entryId 旧行为；同一条 user 只发一次（message_start 不再发）。
+        this.#holdUserMessage(out.emit, rec);
+      } else {
+        // normalizeEvent 是纯函数，改名这类实例副作用只能在这里落地。
+        if (out.emit.type === "session_renamed") {
+          this.name = out.emit.name ?? null;
+          this.state.sessionName = this.name;
         }
+        this.#trackTools(out.emit);
+        this.emit(out.emit);
       }
-      this.emit(out.emit);
     }
     if (out.usageAt != null) this.lastUsageAt = out.usageAt;
     if (out.usageEmit) this.emit(out.usageEmit);
+  }
+
+  /**
+   * user_message 挂起：压住后续事件，短重试解析 pi 落盘的正式 user entryId，解析到（或超时/无文件）
+   * 再释放。#releaseUserMessage 负责唯一一次 emit（queueUserMessageHook 也只在发出点触发）。
+   * @param {object} emit normalizeEvent 产出的 user_message（无 entryId）
+   * @param {any} rec 原始 pi 事件（取 message.timestamp 做匹配）
+   */
+  #holdUserMessage(emit, rec) {
+    const pending = {
+      emit,
+      tsMs: Number.isFinite(rec?.message?.timestamp) ? rec.message.timestamp : null,
+      startedAt: Date.now(),
+      timer: null,
+    };
+    this.pendingUserMessage = pending;
+    this.heldRecs = [];
+    this.#tryResolveUserMessage(pending);
+  }
+
+  #tryResolveUserMessage(pending) {
+    if (this.pendingUserMessage !== pending) return;
+    let entryId = null;
+    if (this.sessionFile) {
+      entryId = findUserMessageEntryId(this.sessionFile, {
+        text: pending.emit.text,
+        timestamp: pending.tsMs,
+        excludeIds: this.seenUserEntryIds,
+      });
+    }
+    const elapsed = Date.now() - pending.startedAt;
+    if (entryId || !this.sessionFile || elapsed >= this.userEntryIdTimeoutMs) {
+      this.#releaseUserMessage(pending, entryId);
+      return;
+    }
+    const delay = Math.max(1, Math.min(this.userEntryIdRetryMs, this.userEntryIdTimeoutMs - elapsed));
+    pending.timer = setTimeout(() => {
+      pending.timer = null;
+      this.#tryResolveUserMessage(pending);
+    }, delay);
+    pending.timer.unref?.();
+  }
+
+  #releaseUserMessage(pending, entryId) {
+    if (this.pendingUserMessage !== pending) return;
+    if (pending.timer) clearTimeout(pending.timer);
+    this.pendingUserMessage = null;
+    const held = this.heldRecs;
+    this.heldRecs = [];
+    const event = entryId ? { ...pending.emit, entryId } : pending.emit;
+    if (entryId) this.seenUserEntryIds.add(entryId);
+    if (typeof this.queueUserMessageHook === "function") {
+      try {
+        this.queueUserMessageHook(event);
+      } catch (err) {
+        this.log("queue user_message hook error", err?.message ?? String(err));
+      }
+    }
+    this.emit(event);
+    for (const rec of held) this.#route(rec);
   }
 
   /**
@@ -841,6 +922,8 @@ export class LiveSession {
     for (const [, entry] of this.uiPending) clearTimeout(entry.timer);
     this.uiPending.clear();
     this.activeTools.clear();
+    // 子进程退出/断流时挂起的 user_message 不能丢：立即按无 entryId（或已解析到的）降级释放并冲刷后续缓冲。
+    if (this.pendingUserMessage) this.#releaseUserMessage(this.pendingUserMessage, null);
     this.emit({ type: "closed", reason });
     this.onClose?.(reason);
   }
@@ -874,11 +957,9 @@ export function normalizeEvent(ev, ctx = {}) {
     case "message_start": {
       const m = ev.message;
       if (m?.role === "user") {
-        const emit = { type: "user_message", text: extractText(m), ts: tsIso(m) };
-        // additive：附件（`[附件]` 尾注 + 内联 image 块材料化）只在非空时挂上，纯文本事件形状不变。
-        const attachments = attachmentsOf(m);
-        if (attachments.length) emit.attachments = attachments;
-        return { emit, turnIndex: turnIndex + 1 };
+        // 只推进 turnIndex（一条 user 一轮）；对外 user_message 移到 message_end(user) 时发出，
+        // 以便 LiveSession 先解析 pi 落盘的正式 entryId（同一条 user 只发一次）。
+        return { emit: null, turnIndex: turnIndex + 1 };
       }
       if (m?.role === "assistant") {
         const nextMessage = messageIndex + 1;
@@ -895,6 +976,13 @@ export function normalizeEvent(ev, ctx = {}) {
     case "message_end": {
       const m = ev.message;
       if (!m) return { emit: null };
+      if (m.role === "user") {
+        const emit = { type: "user_message", text: extractText(m), ts: tsIso(m) };
+        // additive：附件（`[附件]` 尾注 + 内联 image 块材料化）只在非空时挂上，纯文本事件形状不变。
+        const attachments = attachmentsOf(m);
+        if (attachments.length) emit.attachments = attachments;
+        return { emit };
+      }
       if (m.role !== "assistant") return { emit: null };
       const emit = {
         type: "assistant_message",
@@ -902,6 +990,7 @@ export function normalizeEvent(ev, ctx = {}) {
         thinking: extractThinking(m),
         ts: tsIso(m),
         stopReason: m.stopReason,
+        errorMessage: m.errorMessage ?? null,
         usage: m.usage ?? null,
         model: m.model ?? null,
         provider: m.provider ?? null,

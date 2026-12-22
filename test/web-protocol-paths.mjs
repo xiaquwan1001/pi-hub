@@ -16,7 +16,7 @@
  *     未列白名单的 `/v1` 字面量）必红，好样本（含注释里的 `/v1/...`、白名单前缀）必绿；同时真源仍须绿。
  *   D 运行时行为：`protocol-path.js#endpointPath` 的无占位/编码/缺参/多参/未知 id（RangeError 消息点名）。
  *
- * 真源：`pi-hub-protocol/endpoints.json`（84 条，路径模板；dispatch-r12 新增 `session-inactive`，dispatch-r13 新增 `global-events`，automation-boundaries-r1 新增 `usage`，queue-reorder-r1 新增 `session-queue-get`/`session-queue-move`，session-ops-panel-r1 新增 `admin-diagnostics`，sudo-bridge-r1 Lane2 新增 `session-bridge-answer`）+ 生成物 `pi-hub-web/protocol.generated.js`
+ * 真源：`pi-hub-protocol/endpoints.json`（88 条，路径模板；dispatch-r12 新增 `session-inactive`，dispatch-r13 新增 `global-events`，automation-boundaries-r1 新增 `usage`，queue-reorder-r1 新增 `session-queue-get`/`session-queue-move`，session-ops-panel-r1 新增 `admin-diagnostics`，sudo-bridge-r1 Lane2 新增 `session-bridge-answer`，boot-GUI R3 新增 `ops-boot-list-get`/`ops-boot-list-put`/`workspaces-boot-inbox-get`/`workspaces-boot-inbox-put`）+ 生成物 `pi-hub-web/protocol.generated.js`
  * （`ENDPOINTS` —— 两者 id 集合必须一致）。零依赖 node，不联网、不启服务。
  * 退出码：0=全过 / 1=有 FAIL。用法：node test/web-protocol-paths.mjs [--selftest]
  */
@@ -514,7 +514,7 @@ check(
   JSON.stringify(genIds) === JSON.stringify(contractIds),
   `generated=${genIds.length} contract=${contractIds.length}`,
 );
-check("A0 契约端点条数 = 84", CONTRACT.size === 84, `${CONTRACT.size}`);
+check("A0 契约端点条数 = 88", CONTRACT.size === 88, `${CONTRACT.size}`);
 const pathMismatch = contractIds.filter((id) => ENDPOINTS[id]?.path !== CONTRACT.get(id));
 check("A0 生成物 path = 契约 path（逐条）", pathMismatch.length === 0, pathMismatch.join(", "));
 

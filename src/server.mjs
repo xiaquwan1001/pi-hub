@@ -48,6 +48,7 @@ import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
 import { PROTOCOL_VERSION } from "./protocol.mjs";
 import { createWebSurface } from "./web-surface.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
+import { readBootInbox, readBootList, readBootSessionsCwds, saveBootInbox, saveBootList } from "./boot-config.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
@@ -290,7 +291,7 @@ function readJsonBody(req) {
 
 
 /** 把 RPC get_messages 的 content 数组规整成与会话文件相同的历史形状。 */
-function normalizeMessages(messages, limit = 0) {
+export function normalizeMessages(messages, limit = 0) {
   const out = [];
   // 与 `sessions-index.readHistory` 同一口径的顺序计数（两条来源的 blocks[] 必须能对齐）。
   let turnIndex = 0;
@@ -333,6 +334,7 @@ function normalizeMessages(messages, limit = 0) {
       provider: m.provider ?? null,
       durationMs: m.durationMs ?? null,
       stopReason: m.stopReason ?? null,
+      errorMessage: m.errorMessage ?? null,
     };
     if (m.role === "user") {
       // additive `attachments[]`：/history 的 RPC 降级路径（get_messages）与文件口径同一投影。
@@ -2270,9 +2272,28 @@ export function createHubServer({
   // 独立运维控制权限域（Q1/Q6/Q7，session-ops-panel-r1 Phase 1）：只在特权路由上被动询问；
   // 不活动时不影响现有鉴权链（普通会话/聊天路由不经过它）。
   const cookieForOps = (req, auth) => (auth?.via === "cookie" ? webAuth.cookieValue(req) : null);
-  const isOperator = (req, auth) => isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth) });
+  // R1（user-todo-20261222）：本机回环直连（isLocalRequest：回环对端且无代理头）的 web cookie 默认 operator；
+  // 带任何代理头/非回环来源的普通 login cookie 仍是 viewer（负控）；OTP/主令牌/设备令牌口径不变。
+  const isOperator = (req, auth) =>
+    isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth), localRequest: isLocalRequest(req) });
   const requireOperator = (req, auth) => {
     if (!isOperator(req, auth)) throw new HttpError(403, "operator authorization required", "operator_required");
+  };
+  /** boot-inbox 的已知工作区来源：磁盘会话行 cwd ∪ live registry cwd ∪ boot-sessions.json 的 sessions[].cwd。 */
+  const knownWorkspaceCwds = () => {
+    const cwds = [];
+    try {
+      for (const row of listSessions({ limit: Number.MAX_SAFE_INTEGER })) if (row?.cwd) cwds.push(row.cwd);
+    } catch {
+      // 会话索引临时扫描失败不影响已配置工作区来源
+    }
+    for (const row of registry.list()) if (row?.cwd) cwds.push(row.cwd);
+    try {
+      cwds.push(...readBootSessionsCwds({ configDir: CONFIG_DIR }));
+    } catch {
+      // 只读配置读取失败不阻断 boot-inbox 请求
+    }
+    return cwds;
   };
   /**
    * `/v1/admin/*` 只读 GET 的鉴权（Q6）：operator（主令牌/设备令牌/已授权 cookie）恒放行（true）；
@@ -2281,7 +2302,7 @@ export function createHubServer({
    */
   const requireAdminRead = (req, auth) => {
     if (isOperator(req, auth)) return true;
-    if (isOpsReadOnlyAdminOpen({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth) })) return false;
+    if (isOpsReadOnlyAdminOpen({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth), localRequest: isLocalRequest(req) })) return false;
     requireAdminToken(auth);
     return false;
   };
@@ -3086,6 +3107,33 @@ export function createHubServer({
         });
       }
 
+      // GET/PUT /v1/ops/boot-list —— 开机名单窄端点（boot-GUI hub 侧 R3）：CONFIG_DIR 固定三文件，
+      // boot-list.txt / boot-aliases.tsv 可写、boot-sessions.json 只读展示；试算/校验只调 plugin
+      // `taskboard boot --validate --json`（校验器不可用时诚实地 `available:false, ok:null`）。
+      // 鉴权：GET/PUT 都走 operator 门；cookie 写仍需 x-pi-csrf（authenticate 已强制）。
+      if (method === "GET" && url.pathname === "/v1/ops/boot-list") {
+        requireOperator(req, auth);
+        return json(res, 200, await readBootList({ configDir: CONFIG_DIR }));
+      }
+      if (method === "PUT" && url.pathname === "/v1/ops/boot-list") {
+        requireOperator(req, auth);
+        const body = await readJsonBody(req);
+        return json(res, 200, await saveBootList({ configDir: CONFIG_DIR, body }));
+      }
+
+      // GET/PUT /v1/workspaces/boot-inbox?cwd=<abs> —— 工作区一次性开机指令（<cwd>/.pi/boot/INBOX.md 可写、
+      // pointers 只读）：cwd 必须命中已知工作区；`.pi`/`.pi/boot` 与目标文件走 realpath 边界 + 符号链接拒绝；
+      // 写盘 tmp+rename、旧文件备份 `.bak-<ts>`；保存刷新 mtime 重新激活一次性指令。
+      if (method === "GET" && url.pathname === "/v1/workspaces/boot-inbox") {
+        requireOperator(req, auth);
+        return json(res, 200, await readBootInbox({ rawCwd: url.searchParams.get("cwd"), knownCwds: knownWorkspaceCwds() }));
+      }
+      if (method === "PUT" && url.pathname === "/v1/workspaces/boot-inbox") {
+        requireOperator(req, auth);
+        const body = await readJsonBody(req);
+        return json(res, 200, await saveBootInbox({ rawCwd: url.searchParams.get("cwd"), knownCwds: knownWorkspaceCwds(), body }));
+      }
+
       // GET /v1/subagents?session=<id> —— 本会话的子代理计数（客户端徽标「N 个（活跃 M）」）。
       // 只读、不 spawn、不进 SSE emit 路径：真源是插件落的 `<runDir>/status.json` 与
       // `<runsRoot>/.active-runs/` marker（口径全在 src/subagent-runs.mjs）。鉴权同其他 `/v1/*`。
@@ -3886,27 +3934,29 @@ export function createHubServer({
       //   下载两个允许根（`UPLOAD_DIR` 子树、会话 cwd 子树）内的文件；export 分享走的还是这里。
       //   `session` 给了就用该会话 cwd 解析相对 path（绝对 path 也必须在 cwd 或 UPLOAD_DIR 内）；
       //   `Range` → 206/416，`HEAD` 只回头；成功下载写一行审计日志（不打印文件内容）。
-      //   鉴权边界：会话 cwd 根**只对主令牌/设备令牌**开放（与 /v1/admin 同口径），cookie 带
-      //   `session=<id>` 一律 403 `session_files_require_token`；`UPLOAD_DIR` 根对 cookie 照旧可用，
-      //   所以网页导出/分享不回归。会话 cwd 可以是 `$HOME`，因此 CONFIG_DIR/AGENT_DIR 子树
-      //   （主令牌、设备台账、provider key）在任何身份下都 403 `path_not_allowed` —— 唯一例外是
-      //   AI 汇报交付物窄口：`AGENT_DIR/state/agent-handoff/briefs` 的直接 `.md` 子文件（安全文件名白名单、
-      //   realpath 直接子文件、非目录/非符号链接逃逸）允许同源 cookie 与主令牌/设备令牌只读（见
-      //   src/files.mjs#resolveBriefDownload）；其它 AGENT_DIR 内容仍 403，且不开放目录列举。
+      //   鉴权边界：**operator**（主令牌/设备令牌/已授权 web cookie/本机回环直连 cookie）开放会话 cwd 根
+      //   并可读取受控根内的普通文件（会话 cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与系统临时目录的
+      //   agent 报告）；非 operator cookie 仍沿用旧边界（会话 cwd 根 403 `session_files_require_token`，
+      //   `UPLOAD_DIR` 与 agent-handoff briefs 窄口照旧可用）。无论哪种身份，`CONFIG_DIR` 整棵、
+      //   `AGENT_DIR` 除 `state/**` 外整棵（auth.json / models* / mcp / settings / trust / agent-handoff.json /
+      //   wechat-assistant / sessions / backups …）与 HOME 级凭据位置（`.ssh` / `.npmrc` 等）一律 403
+      //   `path_not_allowed`；operator 读出允许根之外也 403 `path_not_allowed`（见 src/files.mjs）。
       //   根解析/Range/ETag 全在 src/files.mjs；错误码：400（缺 path）、404 `file_not_found` /
-      //   `not_a_file`、403 `path_not_allowed`（越界、符号链接逃逸或命中 CONFIG_DIR/AGENT_DIR 非 brief 内容）、
-      //   403 `session_files_require_token`（cookie 请求会话根）、403 `session_files_disabled`
+      //   `not_a_file`、403 `path_not_allowed`（越界/命中敏感 denylist）、
+      //   403 `session_files_require_token`（非 operator cookie 请求会话根）、403 `session_files_disabled`
       //   （`PI_HUB_ALLOW_SESSION_FILES=0` 且路径只命中会话 cwd）。`download=1` 只是显式要求附件，
       //   本路由默认就是 `content-disposition: attachment`，值本身不改变响应。
       if ((method === "GET" || method === "HEAD") && url.pathname === "/v1/files") {
         const raw = url.searchParams.get("path");
         if (!raw) throw new HttpError(400, "path is required", "invalid_path");
+        const operatorAccess = isOperator(req, auth);
         const { real } = resolveDownloadRoot({
           path: raw,
           sessionId: url.searchParams.get("session") || null,
           uploadDir: UPLOAD_DIR,
           findSession: sessionForFiles,
-          allowSessionRoot: tokenIdentity(auth),
+          allowSessionRoot: operatorAccess,
+          operator: operatorAccess,
         });
         // 重新 stat 而不是复用根解析里那次：解析完到发头之间文件可能被删（导出回收/用户 rm），
         // 这种竞态应当回 404 file_not_found，而不是 500。
@@ -3954,16 +4004,16 @@ export function createHubServer({
       //   文件浏览（PLAN file-download-r1 §2.2）：只列一层，`{root,dir,parent,entries,truncated}`。
       //   排序（目录先 / mtime 降序 / 名字升序）、`.git` 跳过、隐藏文件开关、`..` 与绝对 dir 的
       //   400 全在 src/files.mjs；这里只解析查询串与回 JSON。
-      //   鉴权同上下载：`session=<id>` 需主令牌/设备令牌（cookie → 403 `session_files_require_token`），
+      //   鉴权同上下载：`session=<id>` 需 operator（非 operator cookie → 403 `session_files_require_token`），
       //   `root=uploads` 对 cookie 可用；CONFIG_DIR/AGENT_DIR 子树 403 `path_not_allowed` 且不出现在列举里
-      //   （briefs 只读窄口仅用于 `/v1/files` 单文件下载，**不**开放列举）。
+      //   （briefs 只读窄口与 operator 任意文件读取仅用于 `/v1/files` 单文件下载，**不**开放列举）。
       if (method === "GET" && url.pathname === "/v1/files/list") {
         const { root } = resolveListRoot({
           sessionId: url.searchParams.get("session") || null,
           rootKind: url.searchParams.get("root") || null,
           uploadDir: UPLOAD_DIR,
           findSession: sessionForFiles,
-          allowSessionRoot: tokenIdentity(auth),
+          allowSessionRoot: isOperator(req, auth),
         });
         return json(
           res,

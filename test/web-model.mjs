@@ -56,6 +56,7 @@ import {
   setProcessFolded,
   shouldAutoCheckUpdate,
   updateDecision,
+  terminationNotice,
   shouldRelocate,
   speechText,
   fontScaleZoom,
@@ -198,6 +199,7 @@ import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../p
 import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
 import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
+import { SHARE_CARD_MAX_CHARS, shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
 import {
   buildTurnShareMarkdown,
   shareHeadingTitle,
@@ -209,6 +211,7 @@ import {
 } from "../../pi-hub-web/selection-model.js";
 import { allReadAt } from "../../pi-hub-web/model-status.js";
 import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
+import { planInlineEdit, planInlineSubmit } from "../../pi-hub-web/rewind-pending.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -239,7 +242,8 @@ const stageEndpointDeps = (dir) => {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
   }
   fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
-  for (const dep of ["tutorial.zh-CN.js", "tutorial.en.js", "rewind.zh-CN.js", "rewind.en.js", "attach-drop.zh-CN.js", "attach-drop.en.js"]) {
+  // 复制全部 i18n 片段（新增片段无需再手改本清单；peer 并发新增片段也不会让 selftest 找不到模块）。
+  for (const dep of fs.readdirSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n")).filter((name) => name.endsWith(".js"))) {
     fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
   }
 };
@@ -916,6 +920,33 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("pairTools 卡片顺序 = 声明序（结果乱序不改顺序）", [...cards.keys()].join(",") === "A,B");
   check("pairTools 结果并回各自卡片", cards.get("A").preview === "out-a" && cards.get("B").preview === "out-b");
   check("pairTools 状态都是 done", cards.get("A").state === "done" && cards.get("B").state === "done");
+}
+
+// ---------- 意外终止/错误收尾（R5）：模型层纯函数 + 历史保留字段 ----------
+{
+  // blocksToItems 保留 additive errorMessage（缺失/正常 ⇒ null，不编造）
+  const hist = blocksToItems([
+    { entryId: "a-ok", role: "assistant", text: "答", stopReason: "stop" },
+    { entryId: "a-ab", role: "assistant", text: "", stopReason: "aborted", errorMessage: "Operation aborted" },
+    { entryId: "a-err", role: "assistant", text: "", stopReason: "error", errorMessage: "401 Unauthorized: invalid api key" },
+    { entryId: "a-old", role: "assistant", text: "旧" },
+  ]);
+  check("blocksToItems：保留 stopReason + errorMessage（缺字段 ⇒ null）", hist.map((it) => `${it.entryId}:${it.stopReason ?? "null"}:${it.errorMessage ?? "null"}`).join("|") === "a-ok:stop:null|a-ab:aborted:Operation aborted|a-err:error:401 Unauthorized: invalid api key|a-old:null:null", JSON.stringify(hist.map((it) => [it.stopReason, it.errorMessage])));
+
+  // terminationNotice：aborted / error / length / 正常 stop null / 仅 errorMessage / 原文保留
+  const aborted = terminationNotice({ stopReason: "aborted", errorMessage: "Operation aborted" });
+  check("terminationNotice：aborted 带原文", aborted?.kind === "aborted" && aborted.text.includes("Operation aborted"), JSON.stringify(aborted));
+  const abortedNoMsg = terminationNotice({ stopReason: "aborted" });
+  check("terminationNotice：aborted 无 errorMessage 仍给说明（不硬编码 command aborted）", abortedNoMsg?.kind === "aborted" && !abortedNoMsg.text.includes("command aborted") && abortedNoMsg.text.length > 0, JSON.stringify(abortedNoMsg));
+  const err = terminationNotice({ stopReason: "error", errorMessage: "402 Payment Required: insufficient quota" });
+  check("terminationNotice：error 原文逐字保留（不截 402/关键字）", err?.kind === "error" && err.text.includes("402 Payment Required: insufficient quota"), JSON.stringify(err));
+  check("terminationNotice：仅 errorMessage 也提示", terminationNotice({ stopReason: null, errorMessage: "ECONNREFUSED" })?.kind === "error");
+  const len = terminationNotice({ stopReason: "length" });
+  check("terminationNotice：length 提示截断", len?.kind === "length" && len.text.length > 0, JSON.stringify(len));
+  check("terminationNotice：正常 stop / toolUse / 缺字段 ⇒ null", terminationNotice({ stopReason: "stop", errorMessage: null }) === null && terminationNotice({ stopReason: "toolUse" }) === null && terminationNotice({}) === null && terminationNotice(null) === null);
+  // 阴控：把正常 stop 也判成提示的坏实现必红（证明上面的 null 判据不是恒绿）
+  const badImpl = (item) => (item?.stopReason === "stop" ? { kind: "error", text: "bad" } : terminationNotice(item));
+  check("terminationNotice 阴控：正常 stop 被上屏 ⇒ 判据必红", badImpl({ stopReason: "stop" }) !== null && terminationNotice({ stopReason: "stop" }) === null);
 }
 
 // ---------- 每轮末尾操作行落点（对齐安卓 turnTails） ----------
@@ -4027,6 +4058,52 @@ w2ShareFormatChecks(
   check,
 );
 
+// ---------- B-37：摘录图片分享卡片（纯模型 + 统一排版规范） ----------
+function w2ShareCardChecks(impl, sink) {
+  const basic = impl.shareCardModel({ text: "  第一行  \r\n第二行\t\n\n", date: " 2026-12-22 " });
+  sink(
+    "B-37 shareCardModel 摘录归一（换行/行尾空白/trim）+ 日期 trim",
+    basic && basic.text === "第一行\n第二行" && basic.date === "2026-12-22" && basic.truncated === false,
+    JSON.stringify(basic),
+  );
+  sink(
+    "B-37 shareCardModel 空摘录返回 null；超长按 maxChars 截断加 …",
+    impl.shareCardModel({ text: "  \n\t ", date: "2026-12-22" }) === null &&
+      impl.shareCardModel({ text: "abcdefgh", date: "2026-12-22", maxChars: 5 })?.text === "abcde…" &&
+      impl.shareCardModel({ text: "abcdefgh", date: "2026-12-22", maxChars: 5 })?.truncated === true &&
+      impl.shareCardExcerpt("abcde", 5)?.text === "abcde" &&
+      impl.shareCardExcerpt("abcdef", 5)?.truncated === true,
+    JSON.stringify(impl.shareCardModel({ text: "abcdefgh", date: "2026-12-22", maxChars: 5 })),
+  );
+  const layout = impl.shareCardLayout();
+  sink(
+    "B-37 shareCardLayout 统一排版常量（宽/内距/字号/行高/品牌/色值/上限与安卓一致）",
+    layout && layout.width === 340 && layout.outerPadding === 12 && layout.padding === 24 &&
+      layout.radius === 18 && layout.logoHeight === 22 && layout.quoteSize === 72 &&
+      layout.bodyFontSize === 16 && layout.bodyLineHeight === 26 && layout.dateFontSize === 13 &&
+      layout.disclaimerFontSize === 11 && layout.sectionGap === 18 && layout.dividerGap === 14 &&
+      layout.maxTextChars === 1200 && layout.scale === 3 &&
+      layout.background === "#101116" && layout.cardBackground === "#1c1d23" &&
+      layout.fg === "#f2f3f6" && layout.fgDim === "#9a9ba3" && layout.accent === "#4d6cff" &&
+      layout.brand === "π pi-hub",
+    JSON.stringify({ width: layout?.width, brand: layout?.brand }),
+  );
+  sink(
+    "B-37 接线：share-card.js 用 model-share-card.js 的模型/排版并绘制 Canvas；选择浮条经 selection.js 绑定",
+    String(impl.shareCardSrc).includes("shareCardModel(") &&
+      String(impl.shareCardSrc).includes("shareCardLayout(") &&
+      String(impl.shareCardSrc).includes("drawShareCardCanvas(") &&
+      String(impl.shareCardSrc).includes("navigator.share") &&
+      String(impl.selectionSrc).includes("bindShareCard") &&
+      !/function shareCardModel\(|function shareCardLayout\(/.test(String(impl.shareCardSrc)),
+  );
+}
+const SHARE_CARD_WEB_SRC = {
+  shareCardSrc: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "share-card.js"), "utf8"),
+  selectionSrc: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "selection.js"), "utf8"),
+};
+w2ShareCardChecks({ shareCardExcerpt, shareCardModel, shareCardLayout, ...SHARE_CARD_WEB_SRC }, check);
+
 // ---------- 接线静态断言（B-35 / B-29 / B-13 / B-33 / B-19 / B-27 / B-34）----------
 // 坏样本：B-35 stop() 不调 /queue/clear + dequeuePlan 直接 abort（或先 abort 后 clear）⇒ 必红（修 X8 假绿）。
 function w2WiringChecks(src, sink) {
@@ -4221,6 +4298,47 @@ if (SELFTEST) {
     "shareToolSummary",
     stageSelectionModelDeps,
   );
+}
+
+
+
+// ---------- R9（user-todo-20261222）纯判据：流式中先 abort 再编辑/回退（D1） ----------
+{
+  const editStream = planInlineEdit({ item: { role: "user", entryId: "u1" }, sessionId: "s1", streaming: true });
+  check("R9 planInlineEdit：流式中不再 drop/streaming，返回 start + needsAbort", editStream.action === "start" && editStream.entryId === "u1" && editStream.needsAbort === true, JSON.stringify(editStream));
+  check("R9 planInlineEdit：缺 entryId 仍 drop/no_entry（旧服务端/队列不伪造锚点）", planInlineEdit({ item: { role: "user", text: "无id" }, sessionId: "s1", streaming: true }).reason === "no_entry");
+  check("R9 planInlineEdit：无会话仍 drop/no_session；非流式不带 needsAbort", planInlineEdit({ item: { role: "user", entryId: "u1" }, sessionId: null }).reason === "no_session" && planInlineEdit({ item: { role: "user", entryId: "u1" }, sessionId: "s1", streaming: false })?.needsAbort === undefined);
+  const submitStream = planInlineSubmit({ edit: { entryId: "u1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "改后" });
+  check("R9 planInlineSubmit：流式中不再 blocked，返回 rewindThenSend + needsAbort", submitStream.action === "rewindThenSend" && submitStream.entryId === "u1" && submitStream.needsAbort === true, JSON.stringify(submitStream));
+  check("R9 planInlineSubmit：缺 entryId/空文本仍 no_entry/empty（不伪造/不发空）", planInlineSubmit({ edit: { entryId: "", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x" }).action === "no_entry" && planInlineSubmit({ edit: { entryId: "u1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "  " }).action === "empty");
+  check("R9 planInlineSubmit：非流式返回形状不变（无 needsAbort 键）", JSON.stringify(planInlineSubmit({ edit: { entryId: "u1", sessionId: "s1" }, sessionId: "s1", streaming: false, text: "x" })) === '{"action":"rewindThenSend","entryId":"u1"}');
+}
+
+// ---------- B-37 阴控：坏样本必红 ----------
+if (SELFTEST) {
+  const shareCardMut = async (find, replace, label, hit) => {
+    const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-share-card.js"), "utf8");
+    if (!source.includes(find)) {
+      failures++;
+      console.log(`FAIL SELFTEST 未能替换 ${label}`);
+      return;
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "share-card-selftest-"));
+    try {
+      const target = path.join(dir, "model-share-card.bad.mjs");
+      fs.writeFileSync(target, source.replace(find, replace));
+      const mod = await import(pathToFileURL(target).href);
+      const red = [];
+      w2ShareCardChecks({ ...mod, ...SHARE_CARD_WEB_SRC }, (name, ok) => { if (!ok) red.push(name); });
+      const ok = red.some((name) => name.includes(hit));
+      if (!ok) failures++;
+      console.log(`${ok ? "PASS" : "FAIL"} SELFTEST 坏样本必红：${label}（红 ${red.length} 条：${red.join(" / ") || "无"}）`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  await shareCardMut('return { text: normalized, truncated: false };', 'return { text: String(raw ?? ""), truncated: false };', "B-37 摘录不归一（保留 CRLF/空白）", "shareCardModel 摘录归一");
+  await shareCardMut("    width: 340,", "    width: 360,", "B-37 排版宽度改成 360（与安卓统一规范不一致）", "shareCardLayout 统一排版常量");
 }
 
 console.log(failures ? `\nWEB-MODEL: FAIL (${failures})` : "\nWEB-MODEL: OK");

@@ -3,8 +3,9 @@
 # 或 `process.platform` 的文件必须在本表登记，且**每条带理由**；新增平台调用要先在这里写清「为什么必须绑 OS/进程」再进 PR。
 # 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side server`。
 # 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
-# 当前 20 个文件 / 36 行命中（2026-12-18 实测，基线见 .pi/plans/platform-intent-r1/A7-BASELINE.md）。
+# 当前 21 个文件 / 38 行命中（2026-12-22 boot-GUI R3 新增 boot-config.mjs 后实测；历史基线见 .pi/plans/platform-intent-r1/A7-BASELINE.md）。
 pi-hub-server/src/admin.mjs  # 运维入口：spawn 重启/更新子进程 + POSIX 进程组判活（process.platform 分支）
+pi-hub-server/src/boot-config.mjs  # 开机名单校验：execFile 固定 argv 调 plugin `taskboard boot --validate --json`（env PI_HUB_BOOT_VALIDATE_BIN 可换命令/脚本）
 pi-hub-server/src/cli-control.mjs  # CLI 进程控制面：execFile/spawn 调 systemctl + Linux 平台守卫（process.platform）
 pi-hub-server/src/cli/install.mjs  # `pi-hub install`：systemd 用户单元安装/卸载，仅 Linux（process.platform 分支）
 pi-hub-server/src/cli/serve.mjs  # 前台起 hub：停信号按平台选（SIGINT/SIGBREAK）+ 端口占用提示命令分平台

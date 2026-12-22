@@ -48,20 +48,21 @@ const drawerHeadHtml = regionOf(html, '<div class="drawer-head">', "</div>");
 const sortRowHtml = regionOf(html, '<div id="workspace-sort-row"', '<div id="session-list"');
 
 // ---------- 1) §1 折叠过程组与汇报之间的空白（CSS-only：空壳 `display:none`，不吃 flex gap） ----------
-const shellRule = ".messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden])))";
+const shellRule = ".messages > .msg:not(:has(> .msg-blocks > *)):not(:has(> .bubble)):not(:has(> .meta:not([hidden]))):not(:has(> .msg-termination:not([hidden])))";
 check(
-  "P1 空壳隐藏规则存在（`.messages > .msg` + 三个 :not 守卫 ⇒ display:none）",
+  "P1 空壳隐藏规则存在（`.messages > .msg` + 四个 :not 守卫 ⇒ display:none）",
   (() => {
     const body = ruleBody(shellRule);
     return Boolean(body) && /display:\s*none/.test(body);
   })(),
 );
 check(
-  "P1 三个守卫各自在位：无块 / 无直接气泡（user 项） / 无可见 usage 行",
+  "P1 四个守卫各自在位：无块 / 无直接气泡（user 项） / 无可见 usage 行 / 无可见终止条",
   css.includes(shellRule) &&
     shellRule.includes(":not(:has(> .msg-blocks > *))") &&
     shellRule.includes(":not(:has(> .bubble))") &&
-    shellRule.includes(":not(:has(> .meta:not([hidden])))"),
+    shellRule.includes(":not(:has(> .meta:not([hidden])))") &&
+    shellRule.includes(":not(:has(> .msg-termination:not([hidden])))"),
 );
 check(
   "P1 反假绿：`.messages` 的 gap 仍是 12px（修复不是「把 gap 改小」）",

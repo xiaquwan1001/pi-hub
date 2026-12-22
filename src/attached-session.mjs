@@ -487,6 +487,9 @@ export class AttachedSession {
       // 图片/附件只有路径文本，没有二进制通道；协议 additive `attachments[]` 由同一投影函数给出
       // （attach 转发落盘的 `[附件] path` 尾注与桌面写者落盘的内联 image 块都走 `attachmentsOf`）。
       const ev = { type: "user_message", text: textOf(m), ts, source: "attach" };
+      // D3：attach 的 user_message 也带已有 `rec.id` 作正式 entryId（展示/选择器/对账用；仍 attached_read_only）；
+      // 老数据缺 rec.id 时不写（不伪造）。
+      if (recId) ev.entryId = recId;
       const attachments = attachmentsOf(m);
       if (attachments.length) ev.attachments = attachments;
       this.emit(ev);
@@ -526,6 +529,7 @@ export class AttachedSession {
         thinking: thinkingOf(m),
         ts,
         stopReason: m.stopReason ?? null,
+        errorMessage: m.errorMessage ?? null,
         usage: m.usage ?? null,
         model: m.model ?? null,
         provider: m.provider ?? null,
