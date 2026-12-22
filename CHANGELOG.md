@@ -1,5 +1,13 @@
 # 变更记录（pi-hub）
 
+## v0.77.0 — 2026-12-22（web cwd 联想/布局/折叠回归断言；消费 web 0.76.0 / android 0.63.0）
+
+> 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.76.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.77.0 | 0.76.0 | 0.63.0 |；protocolVersion 仍 1。
+
+- **web-cwd-picker 回归**： 新增 B0 标签栏几何、S2b 结构、S6 相对标签/去重纯函数、B1/B2 去重归并、C1–C4 焦点移出折叠断言；同步 `web-cwd-picker.mjs`。
+- **规范/意图同步**： `INTERACTION-SPEC` X19/X49 断言 token 与 R1 统一交互口径同步；`INTENT-B` B-10 web 落点行号随 actions.js 更新。
+- **测试/门**： `bash scripts/gate.sh --fast` PASS FAIL=0 SKIP=0；cross-platform spec 557 断言 rc=0；check-compat PASS。
+
 ## v0.76.0 — 2026-12-22（新建会话 cwd 回归断言 + 分组菜单/boot 结构化测试；消费 web 0.75.0 / android 0.63.0）
 
 > 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.75.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.76.0 | 0.75.0 | 0.63.0 |；protocolVersion 仍 1。
