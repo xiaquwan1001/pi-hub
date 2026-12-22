@@ -338,7 +338,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。只驱动 pi：没有多 provider adapter，要 claude-code / codex 就在 pi 里配。
   图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径；`/v1/sessions/:id/export`
   只写 `PI_HUB_UPLOAD_DIR/exports`（目录 0700、文件 0600），不接受客户端给的路径。
-- 协议真源是 `pi-hub-protocol` 的 `endpoints.json`（当前 **90 个端点、40 个 SSE 事件、140 个错误码**，计数以该文件为准；`protocolVersion` 当前 1，
+- 协议真源是 `pi-hub-protocol` 的 `endpoints.json`（当前 **93 个端点、40 个 SSE 事件、147 个错误码**，计数以该文件为准；`protocolVersion` 当前 1，
   `GET /v1/health` 回给客户端）。端点表、SSE 事件表、错误码与版本/弃用策略见 [docs/PROTOCOL.md](docs/PROTOCOL.md)；改端点时同一轮改 `src/` 路由、
   契约与 PROTOCOL.md，`node scripts/check-protocol.mjs --strict` 与 `node scripts/check-compat.mjs`（C1..C10）核矩阵。
 - Windows：纯 Node 直接可用（无 systemd → `start` 走 detached 模式；`pi` 是 `pi.cmd`，由 `src/pi-spawn.mjs` 走 `cmd.exe` 并逐参数加引号；没有 `/proc`

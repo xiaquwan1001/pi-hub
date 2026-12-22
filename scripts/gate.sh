@@ -210,6 +210,8 @@ case "$MODE" in
     # per-session 锁/帧合并/回滚/disposition 校验，各自带 --selftest 坏样本（坏实现必红）。
     run_step "queue-ops" 120 node "$HUB/test/queue-ops.mjs"
     run_step "queue-ops:selftest" 120 node "$HUB/test/queue-ops.mjs" --selftest
+    # 插件管理（服务端 lane）：query/source 归一化 + npm/git/pi 命令 argv 断言（假 run）+ search→install→remove 端到端
+    run_step "plugin-ops" 180 node "$HUB/test/plugin-ops.mjs"
     run_step "queue-move" 180 node "$HUB/test/queue-move.mjs"
     run_step "queue-move:selftest" 180 node "$HUB/test/queue-move.mjs" --selftest
     # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。

@@ -7201,7 +7201,7 @@ if (process.argv.includes("--selftest")) {
   check(
     "w1 B-15 settingsSections 标题键冻结（settings.category.*）",
     same(w1.settings.settingsSections("zh-CN").map((s) => s.titleKey), [
-      "settings.category.connection", "settings.category.display", "settings.category.data", "settings.category.plugins", "settings.category.about",
+      "settings.category.connection", "settings.category.display", "settings.category.data", "settings.category.gateway", "settings.category.about",
     ]),
   );
   {
@@ -7220,6 +7220,83 @@ if (process.argv.includes("--selftest")) {
       );
     }
   }
+  // 插件管理纯逻辑（model-plugins.js DOM-free）：来源判定/错误码映射/降级判定/主机行/搜索结果归一。
+  {
+    const mp = w1.plugins;
+    check(
+      "w1 插件管理：可删来源只认 npm:/git:github.com/https://github.com，本地路径/其他 git 主机不可删",
+      mp.pluginRemovableSource("npm:pi-mailbox") === true &&
+        mp.pluginRemovableSource("git:github.com/owner/repo") === true &&
+        mp.pluginRemovableSource("git:https://example.com/x.git") === false &&
+        mp.pluginRemovableSource("git:gitlab.com/owner/repo") === false &&
+        mp.pluginRemovableSource("https://github.com/owner/repo") === true &&
+        mp.pluginRemovableSource("./local-plugin") === false &&
+        mp.pluginRemovableSource("/abs/plugin") === false &&
+        mp.pluginRemovableSource("") === false,
+    );
+    const codes = {
+      invalid_plugin_query: "pluginAdmin.errInvalidQuery",
+      invalid_plugin_source: "pluginAdmin.errInvalidSource",
+      plugin_not_installed: "pluginAdmin.errNotInstalled",
+      plugin_operation_busy: "pluginAdmin.errBusy",
+      plugin_search_failed: "pluginAdmin.searchFailed",
+      plugin_install_failed: "pluginAdmin.installFailed",
+      plugin_remove_failed: "pluginAdmin.removeFailed",
+      operator_required: "pluginAdmin.needOperator",
+    };
+    check(
+      "w1 插件管理：8 个服务端错误码映射文案键，未知码返回 null",
+      Object.entries(codes).every(([code, key]) => mp.pluginAdminErrorKey(code) === key) &&
+        typeof ZH[codes.invalid_plugin_query] === "string" &&
+        typeof EN_TABLE[codes.operator_required] === "string" &&
+        mp.pluginAdminErrorKey("some_unknown_code") === null,
+    );
+    check(
+      "w1 插件管理：403/operator_required 判未授权；404/405 判旧服务端降级",
+      mp.pluginAdminDenied({ status: 403 }) === true &&
+        mp.pluginAdminDenied({ code: "operator_required" }) === true &&
+        mp.pluginAdminDenied({ status: 500 }) === false &&
+        mp.pluginAdminUnsupported({ status: 404 }) === true &&
+        mp.pluginAdminUnsupported({ status: 405 }) === true &&
+        mp.pluginAdminUnsupported({ status: 404, code: "no_route" }) === true &&
+        mp.pluginAdminUnsupported({ status: 404, code: "plugin_not_installed" }) === false &&
+        mp.pluginAdminUnsupported({ status: 500 }) === false,
+    );
+    const rows = mp.pluginsHostRows({
+      host: {
+        settingsPackages: [{ source: "npm:pi-mailbox", scope: "user", exists: true }, { source: "./local-plugin", scope: "user", exists: true }],
+        extensions: [{ path: "/agent/extensions/a.js" }],
+        npmPackages: [],
+        localPackages: [],
+      },
+    });
+    check(
+      "w1 插件管理：主机条目保留 source，仅可删来源带 removable",
+      rows.length === 3 &&
+        rows[0].name === "npm:pi-mailbox" &&
+        rows[0].source === "npm:pi-mailbox" &&
+        rows[0].removable === true &&
+        rows[1].source === "./local-plugin" &&
+        rows[1].removable === false &&
+        rows[2].removable === false,
+    );
+    const search = mp.pluginSearchResults({
+      query: "mailbox",
+      results: [
+        { source: "npm:pi-mailbox", name: "pi-mailbox", kind: "pi", version: "1.0.0", description: "mail" },
+        { name: "missing-source" },
+      ],
+    });
+    check(
+      "w1 插件管理：搜索结果归一化（name/kind/version/description/source）并丢弃缺 source 项",
+      search.length === 1 &&
+        search[0].source === "npm:pi-mailbox" &&
+        search[0].name === "pi-mailbox" &&
+        search[0].kind === "pi" &&
+        search[0].version === "1.0.0" &&
+        search[0].description === "mail",
+    );
+  }
   // 阴控：pending/bad-samples.json 的 B-10..B-23 output 坏样本必须让好实现判红（好实现输出 ≠ wrongExpected）
   const w1Bad = readPending("pending/bad-samples.json").filter((b) => b.kind === "output" && webIntent[b.intent]);
   for (const bad of w1Bad) {
@@ -7231,6 +7308,7 @@ if (process.argv.includes("--selftest")) {
   // wiring 静态锚点（B-10/14/15/16/17/18/19/20/21/22/23）
   const w1Src = {
     panels: read("web/panels.js"),
+    pluginAdmin: read("web/plugin-admin.js"),
     net: read("web/net.js"),
     actions: read("web/actions.js"),
     sessions: read("web/sessions.js"),
@@ -7241,7 +7319,18 @@ if (process.argv.includes("--selftest")) {
     b10: /\$?\("session-actions"\)\.hidden = sessionActionIds\(/.test(src.sessions) && /sessionActionIds\(false\)\.length === 0/.test(src.actions),
     b14: /const slotView = liveSlotView\(count, cap\)/.test(src.panels) && /slot\.classList\.toggle\("full", slotView\.full\)/.test(src.panels),
     b15: /renderSettingsExtras\(\)/.test(src.panels) && /settingsChoiceRows\(\)/.test(src.panels) && /id="settings-extra"/.test(src.html),
-    b16: /id="settings-plugins"/.test(src.html) && /pluginsInfoFromApi\(/.test(src.panels) && /api\(endpointPath\("plugins"\)\)/.test(src.panels) && /api\(endpointPath\("extensions"\)\)/.test(src.panels),
+    b16:
+      /id="settings-plugins"/.test(src.html) &&
+      /import \{ renderSettingsPlugins \} from "\.\/plugin-admin\.js"/.test(src.panels) &&
+      /pluginsInfoFromApi\(/.test(src.pluginAdmin) &&
+      /api\(endpointPath\("plugins"\)\)/.test(src.pluginAdmin) &&
+      /api\(endpointPath\("extensions"\)\)/.test(src.pluginAdmin) &&
+      /endpointPath\("plugins-search"\)/.test(src.pluginAdmin) &&
+      /endpointPath\("plugins-install"\)/.test(src.pluginAdmin) &&
+      /endpointPath\("plugins-remove"\)/.test(src.pluginAdmin) &&
+      /window\.confirm\(t\("pluginAdmin\.installConfirm"/.test(src.pluginAdmin) &&
+      /window\.confirm\(t\("pluginAdmin\.removeConfirm"/.test(src.pluginAdmin) &&
+      !/\/v1\//.test(src.pluginAdmin),
     b17: /mergeWorkspaceList\(/.test(src.sessions) && /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.actions) && /mergeWorkspaceList\(/.test(src.actions),
     b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
     b20: /rowMenuTrigger\(Date\.now\(\) - rowPressAt, ROW_MENU_LONG_PRESS_MS\)/.test(src.drawer) && /addEventListener\("pointerdown", onListPointerDown\)/.test(src.drawer),
@@ -7257,6 +7346,8 @@ if (process.argv.includes("--selftest")) {
     const controls = [
       { key: "b14", field: "panels", from: "const slotView = liveSlotView(count, cap);", to: "const slotView = { text: `${count}/${cap}`, full: cap > 0 && count >= cap };", label: "B-14 删 liveSlotView 纯函数调用" },
       { key: "b15", field: "panels", from: "for (const row of settingsChoiceRows()) {", to: "for (const row of []) {", label: "B-15 删 settingsChoiceRows 使用" },
+      { key: "b16", field: "pluginAdmin", from: 'await api(endpointPath("plugins-install")', to: 'await api("/v1/plugins/install"', label: "B-16 插件安装端点改回裸路径" },
+      { key: "b16", field: "pluginAdmin", from: 'if (!window.confirm(t("pluginAdmin.installConfirm"', to: 'if (true', label: "B-16 删安装二次确认" },
       { key: "b20", field: "drawer", from: "!rowMenuTrigger(Date.now() - rowPressAt, ROW_MENU_LONG_PRESS_MS)", to: "false", label: "B-20 删 rowMenuTrigger 调用" },
       { key: "b21", field: "panels", from: "if (!updateDecision(input).due) return;", to: "if (!input.now) return;", label: "B-21 删 updateDecision 调用" },
       { key: "b22", field: "net", from: "return serverStatusView({", to: "return { status: \"green\", token: \"plain\", baseUrl: \"\", error: \"\" }) || ({", label: "B-22 删 serverStatusView 掩码调用" },

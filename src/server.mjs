@@ -108,6 +108,7 @@ import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-cr
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
+import { createPluginOps } from "./plugin-ops.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -2016,11 +2017,13 @@ function sseGlobal(req, res, globalClients, liveSnapshot = null) {
  *   `pruneUploads` 只在真正的 serve 入口（bin/pi-hub.mjs）打开：测试经常只隔离
  *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
  *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
+ *   `plugins` 只给测试注入（agentDir/piBin/run/spawnImpl 等，见 plugin-ops.mjs#createPluginOps）。
  */
 export function createHubServer({
   fetchJson,
   pruneUploads = false,
   admin: adminOptions = {},
+  plugins: pluginOptions = {},
   autoStatusImpl = autoStatus,
   livenessScanMs = 2000,
   idleMs = IDLE_MS,
@@ -2031,6 +2034,13 @@ export function createHubServer({
   reaperIntervalMs = 60000,
 } = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
+  // 插件管理（搜索/安装/卸载）：唯一子进程边界的实例；默认 agentDir/piBin 取本实例 host 配置。
+  const pluginOps = createPluginOps({
+    agentDir: AGENT_DIR,
+    piBin: PI_BIN,
+    describePlugins,
+    ...pluginOptions,
+  });
   /** 会话不活跃标记文件（与 workspaces-inactive.json 同目录；dispatch-r12 §1.1）。 */
   const sessionInactiveStateFile = path.join(CONFIG_DIR, SESSIONS_INACTIVE_FILE);
   const readSessionInactiveIds = () => new Set(readSessionInactiveState(sessionInactiveStateFile).inactive.keys());
@@ -2980,6 +2990,38 @@ export function createHubServer({
       // GET /v1/plugins  (主机已安装的 pi 资源只读清单 + hub 已加载扩展 + 客户端接入点)
       if (method === "GET" && url.pathname === "/v1/plugins") {
         return json(res, 200, describePlugins());
+      }
+
+      // GET /v1/plugins/search?q=… —— 主机侧可安装插件候选搜索（operator 门；只读不安装）
+      if (method === "GET" && url.pathname === "/v1/plugins/search") {
+        requireOperator(req, auth);
+        const result = await pluginOps.search(url.searchParams.get("q"));
+        log("plugin search", JSON.stringify(result.query), `results=${result.results.length}`);
+        return json(res, 200, result);
+      }
+
+      // POST /v1/plugins/install —— {source} 安装 pi 插件/扩展（operator 门 + 主机串行 + 固定 argv）
+      if (method === "POST" && url.pathname === "/v1/plugins/install") {
+        requireOperator(req, auth);
+        const body = readJsonBody(req);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new HttpError(400, "body must be a JSON object", "invalid_plugin_source");
+        }
+        const result = await pluginOps.install(body.source);
+        log("plugin install", result.source, result.action);
+        return json(res, 200, result);
+      }
+
+      // POST /v1/plugins/remove —— {source} 卸载已配置插件（operator 门 + 主机串行 + 固定 argv）
+      if (method === "POST" && url.pathname === "/v1/plugins/remove") {
+        requireOperator(req, auth);
+        const body = readJsonBody(req);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new HttpError(400, "body must be a JSON object", "invalid_plugin_source");
+        }
+        const result = await pluginOps.remove(body.source);
+        log("plugin remove", result.source, result.action);
+        return json(res, 200, result);
       }
 
       // GET /v1/events  全局 SSE（dispatch-r13 U4）：不依附会话，连接即 live_sessions 快照 + 全局增量
