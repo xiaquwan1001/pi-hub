@@ -3140,6 +3140,8 @@ export function createHubServer({
           diskRows = diskRows.filter((row) => !row.empty);
           liveRows = liveRows.filter((row) => row.firstUserText || row.name);
         }
+        // live 行用内容时间（文件 mtime/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
+        liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row) }));
         // 行只增 `inactive` 布尔（缺省 false）；inactive 的行仍留在列表里（客户端负责折叠）。
         const inactive = new Set(readInactiveState(inactiveStateFile).inactive.keys());
         return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit, inactive }));

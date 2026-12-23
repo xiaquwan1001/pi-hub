@@ -65,12 +65,13 @@ function clampLimit(limit) {
  *
  * - `sessions` 只数磁盘会话行（`sessions-index` 的一级会话文件）；`live` 单独数 registry 里的活跃会话，
  *   两者不混：刚建还没落盘的会话 `sessions=0, live=1`，客户端据此知道「服务端有活跃会话」。
- * - `lastUsedAt` = max(会话行 `updatedAt`, live 的 `lastActivity`)；两处都没有时间（不现实，但保持诚实）
+ * - `lastUsedAt` = max(会话行 `updatedAt`, live 的内容 `updatedAt`)；两处都没有时间（不现实，但保持诚实）
  *   时给 `null`，客户端按 0 处理（PLAN §1 约束 3：未知 = 最近，不能静默隐藏）。
+ *   live 行缺 `updatedAt` 的旧形状才回落 `lastActivity`（只读 RPC / lease 会刷新它，不能优先用）。
  * - 排序：`lastUsedAt` 降序（缺失排最后）→ `path` 升序，与 `sortSessionRows` 一样是确定序，请求之间不抖。
  *
  * @param {Array<{cwd?:string|null, updatedAt?:string|null, updatedAtMs?:number|null}>} rows 全量会话行
- * @param {Array<{cwd?:string|null, lastActivity?:string|null, lastActivityMs?:number|null}>} liveRows `registry.list()` 快照
+ * @param {Array<{cwd?:string|null, updatedAt?:string|null, lastActivity?:string|null, lastActivityMs?:number|null}>} liveRows `registry.list()` 快照（含内容时间 `updatedAt`）
  * @param {{limit?:number, inactive?:Set<string>}} [opts]
  *   `inactive` = 被标记不活跃的归一化路径（缺省空表）；命中的行 `inactive:true`，**仍留在列表里**
  *   （客户端负责收进折叠段，服务端不隐藏）。
@@ -107,7 +108,7 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = ne
     if (!workspacePath) continue;
     const g = groupFor(workspacePath);
     g.live += 1;
-    const ms = toMs(live?.lastActivity, live?.lastActivityMs);
+    const ms = toMs(live?.updatedAt, live?.updatedAtMs, live?.lastActivity, live?.lastActivityMs);
     if (ms > g.lastUsedMs) g.lastUsedMs = ms;
   }
 

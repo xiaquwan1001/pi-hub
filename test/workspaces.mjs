@@ -121,7 +121,7 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
 // ---- 排序：lastUsedAt 降序（缺失排最后）→ path 升序 ----
 {
   const rows = [row("/old", iso(1)), row("/new", iso(60))];
-  const live = [{ cwd: "/live-newest", lastActivity: iso(90) }, { cwd: "/live-no-activity" }];
+  const live = [{ cwd: "/live-newest", updatedAt: iso(90) }, { cwd: "/live-no-activity" }];
   const out = aggregateWorkspaces(rows, live);
   const order = out.workspaces.map((w) => w.path);
   check("排序：lastUsedAt 降序，无时间（live 没 lastActivity）排最后",
@@ -136,18 +136,25 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
     tie.workspaces.map((w) => w.path).join(","));
 }
 
-// ---- live 合并：计数 + lastActivity 并入 lastUsedAt ----
+// ---- live 合并：计数 + 内容 updatedAt 并入 lastUsedAt（旧形状才回落 lastActivity） ----
 {
   const rows = [row("/proj", iso(10)), row("/proj", iso(20))];
-  const live = [{ cwd: "/proj/", lastActivity: iso(50) }];
+  const live = [{ cwd: "/proj/", updatedAt: iso(50), lastActivity: iso(90) }];
   const [w] = aggregateWorkspaces(rows, live).workspaces;
   check("live 合并：live=1 且 sessions=2（两个计数不互相污染）", w.live === 1 && w.sessions === 2, JSON.stringify(w));
-  check("live 合并：lastUsedAt 取 max(会话 updatedAt, live.lastActivity)",
+  check("live 合并：lastUsedAt 取 max(会话 updatedAt, live 内容 updatedAt)，不用 lastActivity",
     w.lastUsedAt === iso(50), `${w.lastUsedAt} vs ${iso(50)}`);
-  const onlyLive = aggregateWorkspaces([], [{ cwd: "/brand-new", lastActivity: iso(70) }]).workspaces[0];
+  checkWithBadSample("live 合并：lastActivity 更新不得盖过内容 updatedAt（只读 RPC/lease 不推工作区）",
+    (x) => x === iso(50), w.lastUsedAt,
+    aggregateWorkspaces(rows, [{ cwd: "/proj/", lastActivity: iso(90) }]).workspaces[0].lastUsedAt,
+    `got=${w.lastUsedAt}`);
+  const legacy = aggregateWorkspaces([], [{ cwd: "/legacy", lastActivity: iso(70) }]).workspaces[0];
+  check("live 合并：旧形状缺 updatedAt 时回落 lastActivity",
+    legacy.lastUsedAt === iso(70), String(legacy.lastUsedAt));
+  const onlyLive = aggregateWorkspaces([], [{ cwd: "/brand-new", updatedAt: iso(70) }]).workspaces[0];
   check("live 合并：未落盘的 live 工作区也进表（sessions=0, live=1）",
     onlyLive.path === "/brand-new" && onlyLive.sessions === 0 && onlyLive.live === 1, JSON.stringify(onlyLive));
-  const twoLive = aggregateWorkspaces([], [{ cwd: "/x", lastActivity: iso(1) }, { cwd: "/x/", lastActivity: iso(2) }]).workspaces[0];
+  const twoLive = aggregateWorkspaces([], [{ cwd: "/x", updatedAt: iso(1) }, { cwd: "/x/", updatedAt: iso(2) }]).workspaces[0];
   check("live 合并：同 cwd 的两条 live 归一组（live=2）", twoLive.live === 2, JSON.stringify(twoLive));
 }
 

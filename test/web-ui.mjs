@@ -6191,7 +6191,7 @@ if (process.argv.includes("--selftest")) {
       needle: "W-PIN 抽屉按 pins 置顶",
       mutate: (src) => ({
         ...src,
-        drawer: src.drawer.replace(
+        drawer: src.drawer.replaceAll(
           "state.pinnedSessions, (row) => row.id)",
           "[], (row) => row.id)",
         ),

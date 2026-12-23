@@ -2545,9 +2545,9 @@ const SCENARIO_L_W2_DRAWER = `(async () => {
     })),
   ];
   state.sessions = [
-    { id: "l-1", cwd: "/w/r1", name: "s1", preview: "p1", updatedAt: "2026-12-15T03:00:00Z" },
-    { id: "l-2", cwd: "/w/r1", name: "s2", preview: "p2", updatedAt: "2026-12-15T02:00:00Z" },
-    { id: "l-3", cwd: "/w/r1", name: "s3", preview: "p3", updatedAt: "2026-12-15T01:00:00Z" },
+    { id: "l-1", cwd: "/w/r1", name: "s1", preview: "p1", updatedAt: iso(0.04) },
+    { id: "l-2", cwd: "/w/r1", name: "s2", preview: "p2", updatedAt: iso(0.06) },
+    { id: "l-3", cwd: "/w/r1", name: "s3", preview: "p3", updatedAt: iso(0.08) },
   ];
   drawer.renderDrawer();
   const list1 = document.getElementById("session-list");
@@ -2559,7 +2559,7 @@ const SCENARIO_L_W2_DRAWER = `(async () => {
   const groupBtn = [...list1.querySelectorAll(".group-older")].map((b) => b.textContent);
   state.groupPages = { "/w/r1": { total: 21, cursor: null, truncated: false, loading: true } };
   drawer.renderDrawer();
-  const loadingBtn = list1.querySelector(".group-older");
+  const loadingBtn = list1.querySelector('.group-older[data-cwd="/w/r1"]');
   const loadingText = loadingBtn?.textContent ?? "";
   const loadingDisabled = loadingBtn?.disabled === true;
   state.groupPages = {};

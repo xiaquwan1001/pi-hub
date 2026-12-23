@@ -89,6 +89,13 @@ if (SELFTEST) {
   bad += run("content-does-not-advance-clock", "pi-session.mjs", (t) =>
     t.replace("    if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();\n", ""),
   );
+  // ⑤ /v1/workspaces 退回 lastActivity ⇒ 只读 RPC 后 lastUsedAt 判据必红
+  bad += run("workspaces-uses-lastActivity", "server.mjs", (t) =>
+    t.replace(
+      "liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row) }));",
+      "liveRows = liveRows.map((row) => ({ ...row, updatedAt: row.lastActivity }));",
+    ),
+  );
   try {
     fs.rmSync(base, { recursive: true, force: true });
   } catch {}
@@ -256,6 +263,9 @@ const snap2 = await sse2.next((e) => e.type === "live_sessions");
 const row2 = snap2?.event?.sessions?.find((r) => r.id === "s-clock");
 check("③ 只读 RPC 后 live_sessions.updatedAt 不变成 now（仍 = 内容时间）", row2?.updatedAt === new Date(contentMs).toISOString(), `updatedAt=${row2?.updatedAt}`);
 check("③ 只读 RPC 后 updatedAt 不越过 readAt（已读会话不复亮绿点）", Number.isFinite(Date.parse(row2?.updatedAt)) && Date.parse(row2?.updatedAt) <= readAt, `updatedAt=${row2?.updatedAt} readAt=${new Date(readAt).toISOString()}`);
+const wsRO = await (await fetch(`${base}/v1/workspaces`, { headers: auth })).json();
+const wsRowRO = (wsRO.workspaces ?? []).find((w) => w.path === CWD);
+check("③ 只读 RPC 后 /v1/workspaces lastUsedAt = 内容时间（不是 lastActivity）", wsRowRO?.lastUsedAt === new Date(contentMs).toISOString(), `lastUsedAt=${wsRowRO?.lastUsedAt}`);
 sse2.close();
 
 // 状态变化广播的 session_live delta 同样带内容时间（不是 touch 后的 now）
