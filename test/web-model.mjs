@@ -504,6 +504,29 @@ const resumeText = sessionResumeInfoText({
 }, RESUME_NOW);
 check("resume 正文含原版 TUI 提示与 pi --session 命令", resumeText.startsWith("To resume this session:\npi --session 3aa59bb2-f989-423d-9969-fd66996988ac\n"));
 check("resume 正文含标题/路径/消息数/年龄（换行压平）", resumeText.includes("title: 有agent建议我们的工作进度、待办… 补充") && resumeText.includes("file: /home/xuqianhui/.pi/agent/sessions/--home-xuqianhui--/x_3aa59bb2-f989-423d-9969-fd66996988ac.jsonl") && resumeText.includes("messages: 17") && resumeText.includes("updated: 2026-12-22T20:00:00.000Z (13h)"));
+// 会话行 ⋮ 复用同一份文本口径（任意会话 id）：缺字段整行省略、不编造 0/假路径
+const minimalResumeText = sessionResumeInfoText({ id: "s-1" }, RESUME_NOW);
+check(
+  "resume 缺 file/messages/model/updated 时整行省略（只留 resume 命令与 session）",
+  minimalResumeText === "To resume this session:\npi --session s-1\n\nsession: s-1",
+  JSON.stringify(minimalResumeText),
+);
+check("resume 全空只有首段提示（不产 pi --session）", sessionResumeInfoText({}, RESUME_NOW) === "To resume this session:");
+check("resume 非法/空年龄返回空串", sessionAgeLabel("", RESUME_NOW) === "" && sessionAgeLabel("not-a-date", RESUME_NOW) === "" && sessionAgeLabel(null, RESUME_NOW) === "");
+const windowsPath = "C:\\Users\\a b\\sessions\\x_3aa59bb2-f989-423d-9969-fd66996988ac.jsonl";
+const windowsResumeText = sessionResumeInfoText({ id: "s-2", file: windowsPath, messages: 0, updatedAt: "bad-iso" }, RESUME_NOW);
+check("resume Windows 反斜杠路径原样保留 + messages 0 保留 + 非法 updated 只出时间不带年龄", windowsResumeText.includes(`file: ${windowsPath}`) && windowsResumeText.includes("messages: 0") && windowsResumeText.includes("updated: bad-iso") && !windowsResumeText.includes("bad-iso ("), windowsResumeText);
+const modelObjResumeText = sessionResumeInfoText({ id: "s-3", model: { provider: "anthropic", id: "claude-x" } }, RESUME_NOW);
+check("resume model 对象拼 provider/id", modelObjResumeText.includes("model: anthropic/claude-x"), modelObjResumeText);
+check(
+  "resume messages 数值校验（非数值省略 / 负数归零 / 小数截断 / 数值字符串可读）",
+  !sessionResumeInfoText({ id: "s-4", messages: "abc" }, RESUME_NOW).includes("messages:") &&
+    sessionResumeInfoText({ id: "s-4", messages: -3 }, RESUME_NOW).includes("messages: 0") &&
+    sessionResumeInfoText({ id: "s-4", messages: 17.9 }, RESUME_NOW).includes("messages: 17") &&
+    sessionResumeInfoText({ id: "s-4", messages: "17" }, RESUME_NOW).includes("messages: 17"),
+);
+const blankTitleResumeText = sessionResumeInfoText({ id: "s-5", title: "  a\n\t b  ", cwd: "  /tmp/x  " }, RESUME_NOW);
+check("resume 标题空白压平成单行 + cwd 去首尾空白", blankTitleResumeText.includes("title: a b") && blankTitleResumeText.includes("cwd: /tmp/x"), blankTitleResumeText);
 
 // ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
 const STATS = {

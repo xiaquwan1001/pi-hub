@@ -8101,5 +8101,71 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
+// ---------- 32) 会话行 ⋮「复制会话索引信息」（复用顶栏文案口径 + 年龄取文件 mtime） ----------
+const ROW_COPY_SESSION_SRC = { html, actions: read("web/actions.js"), ZH };
+function rowCopySessionChecks(src) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const menu = regionOf(src.html, '<div id="session-menu"', "</div>");
+  const mainMenu = regionOf(src.html, '<div id="menu"', "</div>");
+  const pinAt = menu.indexOf('id="btn-pin-session"');
+  const rowAt = menu.indexOf('id="btn-row-copy-session-info"');
+  add(
+    "行级复制会话索引信息：为新按钮（不是 btn-session-* 前缀），在 #session-menu 末项、复用 menu.copySessionInfo",
+    rowAt > pinAt && pinAt >= 0 &&
+      menu.includes('id="btn-row-copy-session-info"') &&
+      menu.includes('data-i18n="menu.copySessionInfo"') &&
+      !/btn-session-[a-z-]+/.test(menu.slice(rowAt, menu.indexOf(">", rowAt) + 1)) &&
+      src.ZH["menu.copySessionInfo"] === "复制会话索引信息",
+    `rowAt=${rowAt} pinAt=${pinAt}`,
+  );
+  add(
+    "行级绑定：sessionMenuTarget() → closeAnchoredMenu() → copySessionInfo(id)（作用于该行，不是当前会话）",
+    /\$\("btn-row-copy-session-info"\)\.addEventListener\("click", async \(\) => \{\s*const id = sessionMenuTarget\(\);\s*closeAnchoredMenu\(\);\s*await copySessionInfo\(id\);\s*\}\);/.test(src.actions),
+  );
+  add(
+    "顶栏 ⋯ 入口保留（btn-copy-session-info 仍对当前会话 copySessionInfo()）",
+    mainMenu.includes('id="btn-copy-session-info"') &&
+      mainMenu.includes('data-i18n="menu.copySessionInfo"') &&
+      /\$\("btn-copy-session-info"\)\.addEventListener\("click", async \(\) => \{\s*closeAnchoredMenu\(\);\s*await copySessionInfo\(\);\s*\}\);/.test(src.actions),
+  );
+  add(
+    "年龄权威 = 文件 mtime（row.updatedAt 优先），缺失才回落 snap.lastActivity",
+    src.actions.includes('updatedAt: row?.updatedAt ?? snap?.lastActivity ?? ""') &&
+      !src.actions.includes('updatedAt: snap?.lastActivity ?? row?.updatedAt'),
+  );
+  add(
+    "copySessionInfo 仍支持任意 id（无 id 直接失败 toast）且失败不静默",
+    src.actions.includes("export async function copySessionInfo(id = state.sessionId)") &&
+      /if \(!id\) \{\s*toast\(t\("actions\.copySessionInfoFailed"\)\);\s*return;\s*\}/.test(src.actions) &&
+      src.actions.includes('toast(t("actions.copySessionInfoDone"))') &&
+      src.actions.includes('toast(t("actions.copySessionInfoFailed"))'),
+  );
+  return results;
+}
+for (const result of rowCopySessionChecks(ROW_COPY_SESSION_SRC)) check(result.name, result.ok, result.detail);
+if (process.argv.includes("--selftest")) {
+  const rowCopyControls = [
+    { label: "删掉行级复制按钮", needle: "行级复制会话索引信息", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-row-copy-session-info"[^>]*><\/button>/, "") }) },
+    { label: "行级监听改成不带 id（拷当前会话而不是该行）", needle: "行级绑定", mut: (s) => ({ ...s, actions: s.actions.replace("await copySessionInfo(id);", "await copySessionInfo();") }) },
+    { label: "删掉顶栏 ⋯ 复制入口", needle: "顶栏 ⋯ 入口保留", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-copy-session-info"[^>]*><\/button>/, "") }) },
+    { label: "年龄优先级倒回 snap.lastActivity", needle: "年龄权威", mut: (s) => ({ ...s, actions: s.actions.replace('updatedAt: row?.updatedAt ?? snap?.lastActivity ?? ""', 'updatedAt: snap?.lastActivity ?? row?.updatedAt ?? ""') }) },
+    { label: "拷贝流程改成静默失败（去掉失败 toast）", needle: "copySessionInfo 仍支持任意 id", mut: (s) => ({ ...s, actions: s.actions.replace('toast(t("actions.copySessionInfoFailed"))', "") }) },
+  ];
+  for (const control of rowCopyControls) {
+    const mutated = control.mut(ROW_COPY_SESSION_SRC);
+    const applied = Object.keys(mutated).some((key) => mutated[key] !== ROW_COPY_SESSION_SRC[key]);
+    const target = rowCopySessionChecks(mutated).find((result) => result.name.includes(control.needle));
+    const red = Boolean(target && !target.ok);
+    const ok = applied && red;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 行级会话索引复制坏样本必红：${control.label}`
+        + (applied ? "" : "（替换未命中源码）")
+        + (red ? "" : "（断言仍绿）"),
+    );
+  }
+}
+
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);
