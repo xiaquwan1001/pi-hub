@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.79.0 — 2026-12-23（会话索引/子代理归属门/绿点内容时间修复；消费 protocol 1.18.0 / web 0.78.0 / android 0.65.0）
+
+> 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.78.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.79.0 | 0.78.0 | 0.65.0 |；protocolVersion 仍 1。
+
+- **子代理归属门**：`GET /v1/subagents` 的 `agents[]` 增 `steerable`/`ownerSessionId`（仅当前会话直接拥有的 run 可 steer；祖先/交接前旧会话 run 可见但 `steerable=false`）；`POST /v1/subagents/:runId/steer` 对非直接拥有 run 在转发前返 `409 not_steerable`，不注入 `/subagents-steer`。
+- **绿点回归根因修复**：live 帧 `updatedAt` 改用内容时间（`max(文件 mtime, lastContentAt)`），`lastActivity` 淘汰语义保持不变；只读 RPC/lease 不再刷新会话内容时间，切断已读会话移开焦点后复亮链路。
+- **会话索引与年龄口径**：会话行复制索引入口与 mtime 优先年龄测试；适配 agent-utility 新插件仓布局（`PI_HUB_PLUGINS_ROOT` / 新布局候选）。
+- **测试/门**：新增 `test/live-content-time.mjs`（17 条 + selftest 4/4 必红）并接入 `gate.sh --fast`；`subagent-steer`/`subagents`/`subagents-fork-lineage`/`web-subagent`/`web-live-status`/`session-live`/`global-events` 全绿；`gate.sh --fast` FAIL=0 SKIP=0；`check-compat` PASS 10；`cross-platform spec` 565 断言 rc=0。
+
 ## v0.78.0 — 2026-12-23（插件运维端点/最近活跃门控测试；消费 protocol 1.17.0 / web 0.77.0 / android 0.64.0）
 
 > 依赖 pin：pi-hub-protocol ^1.17.0、pi-hub-web 精确 0.77.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.78.0 | 0.77.0 | 0.64.0 |；protocolVersion 仍 1。
