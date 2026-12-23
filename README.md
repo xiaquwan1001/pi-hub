@@ -127,8 +127,22 @@ pi-hub start
 ## 部署与开机自启（`install` / `uninstall`）
 
 职责判据只有一句：**声明式、无状态、崩溃后可安全重放 → systemd；需要读业务状态、要人确认或有交互 → CLI 或 hub 进程。**
-进程守护/崩溃重启/停超时/开机自启/启动环境/日志都归 systemd（不加 `pi-hub-update.timer`：放 timer 只会把网络失败变成 journal 噪声）；
-更新检查与装包归 CLI 与 hub 进程。
+进程守护/崩溃重启/停超时/开机自启/启动环境/日志都归 systemd（每 boot 首次拉起前由 `ExecStartPre=-… update --auto-boot` 检查并安装新版，
+同一 boot 只查一次；不加 `pi-hub-update.timer`：放 timer 只会把网络失败变成 journal 噪声）；更新检查与装包归 CLI 与 hub 进程。
+
+### 自动更新（开机 / 首次 start / 空闲时段）
+
+- **开机**：`pi-hub.service` / `pi-hub-front.service` / `pi-hub@.service` 的 `ExecStartPre` 调 `pi-hub update --auto-boot`。
+  用 `/proc/sys/kernel/random/boot_id` 去重（同一 boot 只检查一次，失败由 systemd `-` 前缀忽略并继续启动旧版）。
+  默认开；`settings.autoUpdate.boot=false` 或 `PI_HUB_AUTO_UPDATE_BOOT=off` 关闭。
+- **首次 CLI start**：`pi-hub start` 在 hub 未运行时若发现可安装新版且是交互终端，会问「现在更新再启动？[y/N]」；
+  答 y 先装进磁盘再启动新版；拒绝后同一版本不再追问（`update-prompt.json`）；非 TTY / 临时实例（`--port/--host`）不问。
+- **空闲时段**：`settings.autoUpdate.idle=true` 时 hub 每分钟判断：每日 `at` 之后、没有活跃/parked 会话且连续空闲 `idleMinutes`
+  分钟才自动 `POST /v1/admin/update`（等同点「更新服务端」，装完重启）。当天只触发一次，状态落 `auto-update.json`。
+- **配置**：`pi-hub install --auto-update-boot on|off --auto-update-idle on|off --auto-update-at HH:MM --auto-update-idle-minutes N`
+  （写进 `settings.json` 的 `autoUpdate`；env 种子 `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}`）。
+- **web / protocol**：`npm i -g pi-hub-server@latest` 会按服务端 `package.json` 依赖一并安装/升级 `pi-hub-web` 与 `pi-hub-protocol`，
+  更新成功后会打印两者版本（`随附组件：…`）。若设了 `PI_HUB_WEB_ROOT` 指向外部 web 目录，服务端不会替换它（更新时会告警提示单独升级）。
 
 ```bash
 pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-reload → enable --now
@@ -177,7 +191,8 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
   「用的是 x 分钟前的缓存」，不会把「查不到」当成「已是最新」。非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1。升级后默认询问要不要 `pi-hub restart`
   （`--no-restart` 跳过）；从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
 - **自更新**（手机端「更新服务端」）：`POST /v1/admin/update`，默认开，`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0`
-  关掉（403 并给出主机侧命令）；日志 `CONFIG_DIR/update.log`，10 min 超时。
+  关掉（403 并给出主机侧命令）；日志 `CONFIG_DIR/update.log`，2 min 硬超时。服务端自动更新（开机 / 首次 start / 空闲时段）复用
+  同一条安装链路，`web` 与 `protocol` 作为服务端 npm 依赖随同更新并在成功后打印版本。
 - **前门（blue/green）模式不要用 `pi-hub restart` 升级**：用 `pi-hub update --yes --no-restart` + `pi-hub/scripts/hotupdate/switch.sh`
   （`--dry-run` / `--status`）：起空闲色 → 断言 `version == package.json` → 翻 `ACTIVE` → 排空 → 停旧色。翻转只影响新连接（在途 SSE 不断）；
   已知限制：旧色停下时它拉起的 pi 子会话会被一起终止 —— v1 语义是「在途流不断 + 客户端无感重连 + replay 补帧」，不是「会话不断」。
@@ -248,6 +263,7 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 | `updateCommand` | 手机端「更新服务端」实际执行的命令（默认 `npm i -g pi-hub-server@latest`） | `PI_HUB_UPDATE_CMD` |
 | `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（默认 `true`） | `PI_HUB_ALLOW_SELF_UPDATE` |
 | `resumeAfterRestart` | 重启后是否重建中断的 idle 会话（默认 `true`） | `PI_HUB_RESUME_AFTER_RESTART` |
+| `autoUpdate` | 自动更新：`{boot:true, idle:false, at:"03:00", idleMinutes:10}`（见「升级」节的自动更新） | `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}` |
 
 优先级：**settings > env > 默认**；`install` 会把 `hub.env` 里的部署项迁进 settings（已有值不覆盖），`pi-hub status [--doctor]` 逐项打配置来源
 （`from settings` / `from env` / `默认`）。对应 API（cookie 也能写，非 GET 强制 `x-pi-csrf`；不能重启也不能删数据）：

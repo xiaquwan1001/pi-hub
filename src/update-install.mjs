@@ -314,3 +314,67 @@ function versionAtPrefix(prefix) {
     return null;
   }
 }
+
+/** 读某个包的 package.json 版本；不存在/坏 JSON → null。 */
+function packageVersionAtDir(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 服务端随附的两个组件（web / protocol）版本。
+ * 装包形态：`npm i -g pi-hub-server@latest` 会按其 package.json 依赖把 pi-hub-web 与
+ * pi-hub-protocol 一起装/升级（通常 hoisted 到同一 node_modules 层，也可能在包内 node_modules），
+ * 所以这里按 `prefix/node_modules/<name>` 与 hoisted `prefix/../<name>` 两个常见落点找。
+ * 读不到只报 null，不猜。
+ */
+export function companionVersionsOf(entry, { readPackage = (file) => JSON.parse(fs.readFileSync(file, "utf8")) } = {}) {
+  const prefix = entry ? installPrefixOf(entry) : null;
+  const declared = {};
+  if (prefix) {
+    try {
+      const pkg = readPackage(path.join(prefix, "package.json"));
+      for (const name of ["pi-hub-web", "pi-hub-protocol"]) {
+        if (typeof pkg?.dependencies?.[name] === "string") declared[name] = pkg.dependencies[name];
+      }
+    } catch {
+      // package.json 读不到就不报 declared
+    }
+  }
+  const installed = (name) => {
+    if (!prefix) return null;
+    const candidates = [
+      path.join(prefix, "node_modules", name),
+      path.join(prefix, "..", name),
+      path.join(prefix, "..", "node_modules", name),
+    ];
+    for (const dir of candidates) {
+      const version = packageVersionAtDir(dir);
+      if (version) return version;
+    }
+    return null;
+  };
+  return {
+    web: { name: "pi-hub-web", declared: declared["pi-hub-web"] ?? null, installed: installed("pi-hub-web") },
+    protocol: { name: "pi-hub-protocol", declared: declared["pi-hub-protocol"] ?? null, installed: installed("pi-hub-protocol") },
+    prefix,
+  };
+}
+
+/**
+ * 一行随附组件版本（update / auto-boot 成功后的核对行）。
+ * 显式 `PI_HUB_WEB_ROOT` 会绕过随包 web，必须点名告警（更新服务端不会替换那个目录）。
+ */
+export function companionUpdateLine(entry, env = process.env) {
+  const info = companionVersionsOf(entry);
+  const fmt = (row) => (row.installed ? `v${row.installed}` : row.declared ? `未安装（声明 ${row.declared}）` : "未声明");
+  const lines = [`随附组件：pi-hub-web ${fmt(info.web)}，pi-hub-protocol ${fmt(info.protocol)}（随服务端 npm 依赖一同更新）`];
+  const explicitWeb = String(env.PI_HUB_WEB_ROOT ?? "").trim();
+  if (explicitWeb) {
+    lines.push(`⚠ 已设置 PI_HUB_WEB_ROOT=${explicitWeb}：服务端会继续托管这个外部目录，自动更新不会替换它（升级 web 需单独更新该目录）`);
+  }
+  return lines;
+}

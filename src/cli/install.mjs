@@ -346,6 +346,36 @@ function portFlag(ctx, name, fallback) {
   return value;
 }
 
+/** `--auto-update-*`：解析成 settings.autoUpdate 的局部 patch（未给的键不动）。 */
+function autoUpdatePatchFrom(ctx) {
+  const patch = {};
+  const onOff = (name) => {
+    if (!ctx.has(name)) return null;
+    const raw = ctx.flag(name, null);
+    if (raw === null) invalid(`${name} 需要 on|off`);
+    const v = String(raw).trim().toLowerCase();
+    if (["on", "true", "1", "yes"].includes(v)) return true;
+    if (["off", "false", "0", "no"].includes(v)) return false;
+    invalid(`${name} 只接受 on|off（收到 ${raw}）`);
+  };
+  const boot = onOff("--auto-update-boot");
+  if (boot !== null) patch.boot = boot;
+  const idle = onOff("--auto-update-idle");
+  if (idle !== null) patch.idle = idle;
+  if (ctx.has("--auto-update-at")) {
+    const raw = ctx.flag("--auto-update-at", null);
+    if (raw === null || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(String(raw).trim())) invalid(`--auto-update-at 需要 HH:MM（00:00–23:59，收到 ${raw ?? "空"}）`);
+    patch.at = String(raw).trim();
+  }
+  if (ctx.has("--auto-update-idle-minutes")) {
+    const raw = ctx.flag("--auto-update-idle-minutes", null);
+    const n = Number(raw);
+    if (raw === null || !Number.isInteger(n) || n < 0 || n > 1440) invalid(`--auto-update-idle-minutes 需要 0–1440 的整数（收到 ${raw ?? "空"}）`);
+    patch.idleMinutes = n;
+  }
+  return patch;
+}
+
 function frontPortsFrom(ctx) {
   const ports = {
     front: portFlag(ctx, "--front-port", FRONT_PORTS.front),
@@ -404,6 +434,8 @@ export async function run(ctx) {
     maxLive = normalizeMaxLive(maxLiveRaw);
     if (maxLive === null) invalid(`--max-live 需要 ${MIN_MAX_LIVE}–${MAX_MAX_LIVE} 的整数或 reset（收到 ${maxLiveRaw}）`);
   }
+  const autoUpdatePatch = autoUpdatePatchFrom(ctx);
+  const hasAutoUpdatePatch = Object.keys(autoUpdatePatch).length > 0;
 
   // front 模式的端口三件套（不传 = FRONT_PORTS 默认值）。
   const frontPorts = front ? frontPortsFrom(ctx) : null;
@@ -559,6 +591,9 @@ export async function run(ctx) {
     if (maxLiveReset) {
       console.log(`\n# --max-live reset：会删掉 ${path.join(configDir, "settings.json")} 的 maxLive 与 hub.env 的 PI_HUB_MAX_LIVE（回到默认）`);
     }
+    if (hasAutoUpdatePatch) {
+      console.log(`\n# autoUpdate：会合并写进 ${path.join(configDir, "settings.json")}：${JSON.stringify(autoUpdatePatch)}`);
+    }
     if (totpNote) console.log(`\n# TOTP：${totpNote}`);
     if (tlsNote) console.log(`\n# TLS：${tlsNote}`);
     if (totpSecret) printTotpSecret(totpSecret, account, envFile, { dryRun: true });
@@ -599,6 +634,15 @@ export async function run(ctx) {
   }
 
   applySettingsMigration(migration, { configDir, dryRun: false });
+  if (hasAutoUpdatePatch) {
+    try {
+      saveSettings({ autoUpdate: autoUpdatePatch }, configDir);
+      console.log(`已写 settings.autoUpdate：${JSON.stringify(autoUpdatePatch)} → ${path.join(configDir, "settings.json")}`);
+    } catch (err) {
+      console.error(`pi-hub install: 写 autoUpdate 设置失败：${err.message}`);
+      return 2;
+    }
+  }
 
   let written;
   try {

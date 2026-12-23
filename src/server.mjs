@@ -56,6 +56,7 @@ import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdenti
 import { allowCidrsCoverLoopback, allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
 import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsVersion, versionSkewInfo } from "./admin.mjs";
+import { createAutoUpdateScheduler } from "./auto-update.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
 import { readTlsConfig } from "./tls.mjs";
@@ -2035,6 +2036,8 @@ export function createHubServer({
   waitingGraceMs = WAITING_GRACE_MS,
   staleActiveMs = STALE_ACTIVE_MS,
   reaperIntervalMs = 60000,
+  autoUpdateIntervalMs = 60000,
+  autoUpdate: autoUpdateOptions = {},
 } = {}) {
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
   // 插件管理（搜索/安装/卸载）：唯一子进程边界的实例；默认 agentDir/piBin 取本实例 host 配置。
@@ -2513,6 +2516,7 @@ export function createHubServer({
       try {
         clearInterval(reaper);
         if (livenessTimer) clearInterval(livenessTimer);
+        autoUpdateScheduler.stop();
         registry.closeAll({ force: true });
         server.close();
         server.closeAllConnections();
@@ -2542,6 +2546,23 @@ export function createHubServer({
       };
     },
   });
+  // 空闲时段自动更新（settings.autoUpdate.idle）：每分钟判一次，真正安装/重启走 admin.scheduleUpdate。
+  // 测试可传 autoUpdateIntervalMs:0 关闭定时器，直接调用 autoUpdateScheduler.checkAndMaybeUpdate()。
+  const autoUpdateNow = adminOptions.now ?? (() => Date.now());
+  const autoUpdateScheduler = createAutoUpdateScheduler({
+    configDir: CONFIG_DIR,
+    registry,
+    admin,
+    env: adminOptions.env ?? process.env,
+    log,
+    now: autoUpdateNow,
+    intervalMs: autoUpdateIntervalMs,
+    hubStartedAt: autoUpdateNow(),
+    checkVersionsImpl: autoUpdateOptions.checkVersions,
+    isBusyRow: (row, nowMs) => workingStateOf(row) || rowParked(row, nowMs),
+  });
+  autoUpdateScheduler.start();
+
   // 诊断只读字段（GET /v1/admin/diagnostics 用；与 /v1/health 同一口径）。
   admin.autoStatusProvider = () => autoStatusImpl?.status ?? AUTO_STATUS;
   admin.unknownEventsProvider = () => registry.unknownEvents();
@@ -4272,6 +4293,8 @@ export function createHubServer({
     admin,
     /** 判活对账扫描（默认 ~2s；测试可直接调用一次，或传 livenessScanMs:0 关掉定时器）。 */
     scanLiveness,
+    /** 空闲自动更新调度器（测试可直接调 checkAndMaybeUpdate；interval=0 时不起定时器）。 */
+    autoUpdateScheduler,
     /** 进程启动时间（banner / 测试读它，避免各自 new Date()）。 */
     startedAt,
     /** 实际使用的写保护来源（banner / 测试读它，避免每处各自重新解析）：恒 "owner"。 */
@@ -4301,6 +4324,7 @@ export function createHubServer({
     close() {
       clearInterval(reaper);
       if (livenessTimer) clearInterval(livenessTimer);
+      autoUpdateScheduler.stop();
       registry.closeAll({ force: true });
       return new Promise((resolve) => {
         server.close(() => resolve());

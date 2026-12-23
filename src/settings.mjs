@@ -26,6 +26,55 @@ export const DEFAULT_RESUME_AFTER_RESTART = true;
 /** 上限取值范围：0 = 不限（默认）；1_000_000 只为防误填天文数字，不再是 32 的硬天花板。 */
 export const MIN_MAX_LIVE = 0;
 export const MAX_MAX_LIVE = 1_000_000;
+/**
+ * 自动更新默认值：
+ *   boot=true        —— systemd ExecStartPre 在每个 boot 首次拉起前检查并安装（同一 boot 只查一次）
+ *   idle=false       —— 空闲时段自动更新默认关，由用户显式开启
+ *   at="03:00"       —— 每日从这时起进入可更新窗口（本地时间）
+ *   idleMinutes=10   —— 窗口内还需连续空闲这么久才触发，避免打断刚结束的会话
+ */
+export const DEFAULT_AUTO_UPDATE = Object.freeze({ boot: true, idle: false, at: "03:00", idleMinutes: 10 });
+const AUTO_UPDATE_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const AUTO_UPDATE_MAX_IDLE_MINUTES = 1440;
+
+function normalizeBooleanString(value) {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (["1", "true", "on", "yes"].includes(raw)) return true;
+  if (["0", "false", "off", "no"].includes(raw)) return false;
+  return null;
+}
+
+/**
+ * 规范化 autoUpdate（只接受认识的字段；非法字段不抛，进 warnings 交由调用方展示）。
+ * @returns {{value:{boot?:boolean,idle?:boolean,at?:string,idleMinutes?:number}, warnings:string[]}}
+ */
+export function normalizeAutoUpdate(value, { file = "settings.json" } = {}) {
+  const warnings = [];
+  if (value === undefined || value === null) return { value: {}, warnings };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    warnings.push(`${file} 的 autoUpdate 必须是对象，已忽略：${JSON.stringify(value)}`);
+    return { value: {}, warnings };
+  }
+  const out = {};
+  if (Object.prototype.hasOwnProperty.call(value, "boot")) {
+    if (typeof value.boot === "boolean") out.boot = value.boot;
+    else warnings.push(`${file} 的 autoUpdate.boot 必须是布尔值，已忽略：${JSON.stringify(value.boot)}`);
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "idle")) {
+    if (typeof value.idle === "boolean") out.idle = value.idle;
+    else warnings.push(`${file} 的 autoUpdate.idle 必须是布尔值，已忽略：${JSON.stringify(value.idle)}`);
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "at")) {
+    if (typeof value.at === "string" && AUTO_UPDATE_TIME_RE.test(value.at.trim())) out.at = value.at.trim();
+    else warnings.push(`${file} 的 autoUpdate.at 必须是 HH:MM（00:00–23:59），已忽略：${JSON.stringify(value.at)}`);
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "idleMinutes")) {
+    const n = typeof value.idleMinutes === "string" && /^\d+$/.test(value.idleMinutes.trim()) ? Number(value.idleMinutes.trim()) : value.idleMinutes;
+    if (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= AUTO_UPDATE_MAX_IDLE_MINUTES) out.idleMinutes = n;
+    else warnings.push(`${file} 的 autoUpdate.idleMinutes 必须是 0–${AUTO_UPDATE_MAX_IDLE_MINUTES} 的整数，已忽略：${JSON.stringify(value.idleMinutes)}`);
+  }
+  return { value: out, warnings };
+}
 
 /**
  * 额外会话库根的规范化：接受字符串数组（或冒号分隔的字符串，env 口径）。
@@ -95,6 +144,7 @@ export function readSettings(configDir = defaultConfigDir()) {
     updateCommand: null,
     allowSelfUpdate: null,
     resumeAfterRestart: null,
+    autoUpdate: null,
     warnings: [],
     error: null,
     corrupt: false,
@@ -145,6 +195,11 @@ export function readSettings(configDir = defaultConfigDir()) {
   if (parsed.resumeAfterRestart !== undefined) {
     if (typeof parsed.resumeAfterRestart === "boolean") out.resumeAfterRestart = parsed.resumeAfterRestart;
     else out.warnings.push(`${file} 的 resumeAfterRestart 必须是布尔值，已忽略：${JSON.stringify(parsed.resumeAfterRestart)}`);
+  }
+  if (parsed.autoUpdate !== undefined) {
+    const { value, warnings } = normalizeAutoUpdate(parsed.autoUpdate, { file });
+    out.autoUpdate = value;
+    out.warnings.push(...warnings);
   }
   return out;
 }
@@ -220,7 +275,51 @@ export function resolveResumeAfterRestart({ env = process.env, configDir = defau
 }
 
 /**
- * `pi-hub status` / `pi-hub install` 的「部署配置来源」表（只报 r9 的三项；maxLive 另有一行）。
+ * 自动更新配置的生效值：settings.autoUpdate 逐字段 > env 种子 > 默认。
+ * env：PI_HUB_AUTO_UPDATE_BOOT / PI_HUB_AUTO_UPDATE_IDLE（on/off/1/0）、
+ * PI_HUB_AUTO_UPDATE_AT（HH:MM）、PI_HUB_AUTO_UPDATE_IDLE_MINUTES（整数）。
+ * @returns {{value:{boot:boolean,idle:boolean,at:string,idleMinutes:number}, sources:{boot:string,idle:string,at:string,idleMinutes:string}, file:string, warnings:string[]}}
+ */
+export function resolveAutoUpdate({ env = process.env, configDir = defaultConfigDir() } = {}) {
+  const settings = readSettings(configDir);
+  const fromSettings = settings.autoUpdate ?? {};
+  const warnings = [...(settings.warnings ?? [])];
+  const pick = (key, envKey, parseEnv, fallback) => {
+    if (Object.prototype.hasOwnProperty.call(fromSettings, key)) return { value: fromSettings[key], source: "settings" };
+    if (env[envKey] !== undefined && String(env[envKey]).trim() !== "") {
+      const parsed = parseEnv(env[envKey]);
+      if (parsed !== null) return { value: parsed, source: "env" };
+      warnings.push(`${envKey} 非法，已忽略：${JSON.stringify(env[envKey])}`);
+    }
+    return { value: fallback, source: "default" };
+  };
+  const boot = pick("boot", "PI_HUB_AUTO_UPDATE_BOOT", normalizeBooleanString, DEFAULT_AUTO_UPDATE.boot);
+  const idle = pick("idle", "PI_HUB_AUTO_UPDATE_IDLE", normalizeBooleanString, DEFAULT_AUTO_UPDATE.idle);
+  const at = pick(
+    "at",
+    "PI_HUB_AUTO_UPDATE_AT",
+    (v) => (typeof v === "string" && AUTO_UPDATE_TIME_RE.test(v.trim()) ? v.trim() : null),
+    DEFAULT_AUTO_UPDATE.at,
+  );
+  const idleMinutes = pick(
+    "idleMinutes",
+    "PI_HUB_AUTO_UPDATE_IDLE_MINUTES",
+    (v) => {
+      const n = Number(v);
+      return Number.isInteger(n) && n >= 0 && n <= AUTO_UPDATE_MAX_IDLE_MINUTES ? n : null;
+    },
+    DEFAULT_AUTO_UPDATE.idleMinutes,
+  );
+  return {
+    value: { boot: boot.value, idle: idle.value, at: at.value, idleMinutes: idleMinutes.value },
+    sources: { boot: boot.source, idle: idle.source, at: at.source, idleMinutes: idleMinutes.source },
+    file: settings.file,
+    warnings,
+  };
+}
+
+/**
+ * `pi-hub status` / `pi-hub install` 的「部署配置来源」表（r9 三项 + autoUpdate；maxLive 另有一行）。
  * 目的是让「少数据」一眼可见：实例没有 unit env 时，这几行会写 `默认` 而不是默默什么都不扫。
  * @returns {Array<{key:string, value:any, source:string, file:string}>}
  */
@@ -228,16 +327,29 @@ export function deploymentConfigRows({ env = process.env, configDir = defaultCon
   const extra = extraSessionDirs({ env, configDir });
   const update = resolveUpdateCommand({ env, configDir });
   const allow = resolveAllowSelfUpdate({ env, configDir });
+  const auto = resolveAutoUpdate({ env, configDir });
+  const autoSource = Object.values(auto.sources).every((s) => s === "default")
+    ? "default"
+    : Object.values(auto.sources).some((s) => s === "settings")
+      ? Object.values(auto.sources).some((s) => s === "env")
+        ? "env+settings"
+        : "settings"
+      : "env";
   return [
     { key: "extraSessionDirs", value: extra.dirs, source: extra.source, file: extra.file },
     { key: "updateCommand", value: update.value ?? "npm i -g pi-hub-server@latest", source: update.source, file: update.file },
     { key: "allowSelfUpdate", value: allow.value, source: allow.source, file: allow.file },
+    { key: "autoUpdate", value: auto.value, source: autoSource, file: auto.file },
   ];
 }
 
-/** 一行的值怎么展示（`extraSessionDirs` 报个数，其余报原值）。 */
+/** 一行的值怎么展示（`extraSessionDirs` 报个数，autoUpdate 报开关/时间，其余报原值）。 */
 export function formatConfigValue(row) {
   if (row.key === "extraSessionDirs") return `${row.value.length} 个`;
+  if (row.key === "autoUpdate") {
+    const v = row.value;
+    return `boot=${v.boot ? "on" : "off"} idle=${v.idle ? `on@${v.at}(空闲${v.idleMinutes}分钟)` : "off"}`;
+  }
   return String(row.value);
 }
 
@@ -309,6 +421,22 @@ export function saveSettings(patch = {}, configDir = defaultConfigDir()) {
     if (patch.resumeAfterRestart === null) delete raw.resumeAfterRestart;
     else if (typeof patch.resumeAfterRestart === "boolean") raw.resumeAfterRestart = patch.resumeAfterRestart;
     else throw new Error(`resumeAfterRestart 必须是布尔值（收到 ${JSON.stringify(patch.resumeAfterRestart)}）`);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "autoUpdate")) {
+    if (patch.autoUpdate === null) {
+      delete raw.autoUpdate;
+    } else {
+      if (!patch.autoUpdate || typeof patch.autoUpdate !== "object" || Array.isArray(patch.autoUpdate)) {
+        throw new Error(`autoUpdate 必须是对象（收到 ${JSON.stringify(patch.autoUpdate)}）`);
+      }
+      const { value, warnings: autoWarnings } = normalizeAutoUpdate(patch.autoUpdate, { file });
+      if (autoWarnings.length) throw new Error(autoWarnings.join("；"));
+      const merged = { ...(raw.autoUpdate && typeof raw.autoUpdate === "object" && !Array.isArray(raw.autoUpdate) ? raw.autoUpdate : {}) };
+      for (const key of Object.keys(patch.autoUpdate)) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) merged[key] = value[key];
+      }
+      raw.autoUpdate = merged;
+    }
   }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}`;

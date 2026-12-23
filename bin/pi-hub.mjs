@@ -54,6 +54,10 @@ const VALUE_FLAGS = new Set([
   "--resume-sessions",
   "--skip-sessions",
   "--resume-prompt",
+  "--auto-update-boot",
+  "--auto-update-idle",
+  "--auto-update-at",
+  "--auto-update-idle-minutes",
 ]);
 
 /**

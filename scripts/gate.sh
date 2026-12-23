@@ -280,6 +280,8 @@ case "$MODE" in
     run_step "install" 600 node "$HUB/test/install.mjs"
     # update-check 纯单测（当前版 notes 取自本机 CHANGELOG 段；v0.49.1 段落曾无 bullet 条目）
     run_step "update-check" 180 node "$HUB/test/update-check.mjs"
+    # 服务端自动更新（开机 ExecStartPre / 首次 start 提醒 / 空闲调度 / web+protocol 随附版本）
+    run_step "auto-update" 180 node "$HUB/test/auto-update.mjs"
     # 删除会话后「立刻读」必须读到真相（3 s 扫描缓存失效）：2026-12-13 用户报「删了列表还有它」
     run_step "web-delete" 180 node "$HUB/test/web-delete.mjs"
     # peek-mode-r1 的唯一行为面判据（viewer 不 spawn / 锁守卫与锁残骸 / 接管现读 / 409 ⇔ attach 同源）：

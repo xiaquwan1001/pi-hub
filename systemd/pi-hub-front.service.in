@@ -22,6 +22,9 @@ StartLimitBurst=10
 [Service]
 Type=simple
 ExecStart=__NODE__ __FRONT__
+# 开机首次拉起前检查并安装新版（同一 boot 只查一次；前门先起时由它完成，后续颜色单元跳过）。
+ExecStartPre=-__NODE__ __ENTRY__ update --auto-boot
+TimeoutStartSec=120
 WorkingDirectory=__HOME__
 # 前门是被误杀/崩溃都不该断服的那一层：`always` 而非 `on-failure`（hub unit 同理）。
 Restart=always

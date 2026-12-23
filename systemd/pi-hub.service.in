@@ -13,6 +13,11 @@ Type=simple
 # **不要**改回「裸命令名交给 env 去找」那种写法：本机可能有两套 node 前缀，
 # PATH 上的 pi-hub 未必是这份代码（0.17.6 / 0.21.0 事故就是这么来的）。
 ExecStart=__NODE__ __ENTRY__ serve
+# 开机首次拉起前检查并安装新版（同一 boot 只查一次；失败由 `-` 忽略，照常启动旧版）。
+# 可用 settings.autoUpdate.boot=false 或 PI_HUB_AUTO_UPDATE_BOOT=off 关闭。
+ExecStartPre=-__NODE__ __ENTRY__ update --auto-boot
+# ExecStartPre 的更新安装最多 60s（cli 内部还有硬超时），给 systemd 留充足余量。
+TimeoutStartSec=120
 WorkingDirectory=__HOME__
 # `always` 而不是 `on-failure`：hub 的 SIGTERM handler 收尾后是 `exit(0)`，被外部 kill（含会话子进程误杀）
 # 在 systemd 眼里就是「成功结束」，`on-failure` 不会拉起——2026-12-10 11:22:40 实测因此脱管 28 s。

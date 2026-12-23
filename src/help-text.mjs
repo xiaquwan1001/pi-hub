@@ -176,7 +176,15 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 确认前先打目标版本「改了什么」（最多 5 条），装完再用新安装目录的 CHANGELOG 复核一次。
 升级会重启 hub：先列出全部被打断的会话（名字 + pid + cwd，不再截断），再问「重启后是否重建」（y/N）、最后问「继续？」。
 安装前缀只在首次（或换前缀）时讲全，之后只留一行 —— 已确认过的记在 ~/.config/pi-hub/update-prefix-ack.json。
-成功装完默认重启 hub 让新版生效（--no-restart 跳过）。`,
+成功装完默认重启 hub 让新版生效（--no-restart 跳过）。
+
+自动更新（另一条入口，不需要人工确认）：
+  · 开机：systemd ExecStartPre 调 \`update --auto-boot\`，同一 boot 只检查一次（默认开）；
+    settings.autoUpdate.boot=false 或 PI_HUB_AUTO_UPDATE_BOOT=off 关闭。
+  · 首次 cli start：交互终端里有新版会问「现在更新再启动？[y/N]」（拒绝后同一版本不再追问）。
+  · 空闲时段：settings.autoUpdate.idle=true 时，每日 at 之后且连续空闲 idleMinutes 分钟自动安装并重启。
+  · web/protocol：npm 安装 pi-hub-server 会按依赖一起装/升级 pi-hub-web 与 pi-hub-protocol；
+    更新成功会打印两者版本（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
 
   "install": `pi-hub install — 安装/更新开机服务与部署配置（systemd 用户单元 + hub.env）
 
@@ -184,6 +192,8 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
                      [--totp [--force] [--verify <code>]] [--restart]
                      [--tls-init [--force] | --tls-cert PEM --tls-key PEM | --tls-off]
                      [--front [--front-port N] [--blue-port N] [--green-port N]]
+                     [--auto-update-boot on|off] [--auto-update-idle on|off]
+                     [--auto-update-at HH:MM] [--auto-update-idle-minutes N]
 
 写 ~/.config/systemd/user/pi-hub.service（模板 systemd/pi-hub.service.in 渲染，
 ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-hub/hub.env（0600）：
@@ -203,6 +213,10 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
   --front-port N        前门端口（默认 6768；只在 --front 下生效）
   --blue-port N         蓝色后端端口（默认 6770；写进 ~/.pi-hub/bluegreen/blue.env）
   --green-port N        绿色后端端口（默认 6771；写进 ~/.pi-hub/bluegreen/green.env）
+  --auto-update-boot on|off       开机前自动检查并更新（默认 on；同一 boot 只查一次）
+  --auto-update-idle on|off       空闲时段自动更新（默认 off）
+  --auto-update-at HH:MM          空闲窗口开始时间（本地时间，默认 03:00）
+  --auto-update-idle-minutes N    窗口内需连续空闲多久（默认 10 分钟）
   --dry-run / --print   只打印要写的文件全文，不执行任何 systemctl、不落盘
   --restart             装完直接重启 hub（走 pi-hub restart）
   （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）

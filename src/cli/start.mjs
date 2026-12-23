@@ -21,6 +21,15 @@ export async function run(ctx) {
   if (already.ok) {
     console.log(`已经在跑：${formatListenUrl(host, port)}（v${already.version}，${already.liveSessions} live）—— 要重启用 pi-hub restart`);
   } else {
+    // 首次 `pi-hub start` 且有可安装新版：交互终端里问一句「现在更新再启动？」（非 TTY/临时实例不问）。
+    if (!forceDetach) {
+      try {
+        const { offerUpdateBeforeStart } = await import("./update.mjs");
+        await offerUpdateBeforeStart(ctx);
+      } catch {
+        // 更新提醒绝不能挡住启动
+      }
+    }
     const res = await startHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token, forceDetach });
     if (!res.ok) {
       console.error(`启动失败（${res.mode}）：${res.error ?? "未知原因"}`);

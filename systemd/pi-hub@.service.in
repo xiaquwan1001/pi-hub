@@ -21,6 +21,9 @@ EnvironmentFile=-%h/.pi-hub/bluegreen/%i.env
 # 只监听回环：外面只有前门（:6768）一个入口，别让 LAN 绕过 blue/green 直连某一色。
 Environment=PI_HUB_HOST=127.0.0.1
 ExecStart=__NODE__ __ENTRY__ serve --port ${PI_HUB_PORT}
+# 若本单元在本 boot 最先被拉起（前门未先起），也先检查更新；同一 boot 已查过则 noop。
+ExecStartPre=-__NODE__ __ENTRY__ update --auto-boot
+TimeoutStartSec=120
 WorkingDirectory=__HOME__
 # `always`：active 色崩了要自己回来（切换期间旧色是 `systemctl stop` 的，显式 stop 会抑制 Restart）。
 Restart=always

@@ -16,6 +16,7 @@ import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 import { notesForVersion, parseChangelog } from "../changelog.mjs";
 import { checkVersions, updateCachePath } from "../update-cache.mjs";
 import {
+  companionUpdateLine,
   updateTimeoutMs,
   installedVersionAt,
   installPrefixOf,
@@ -29,9 +30,16 @@ import {
   whichNpm,
   whichPiHub,
 } from "../update-install.mjs";
+import {
+  patchAutoUpdateState,
+  readBootId,
+  readPromptState,
+  shouldRunBoot,
+  writePromptState,
+} from "../auto-update.mjs";
 import { HEALTH_TIMEOUT_MS, restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
-import { resolveResumeAfterRestart } from "../settings.mjs";
+import { resolveAllowSelfUpdate, resolveResumeAfterRestart } from "../settings.mjs";
 
 import {
   askLine,
@@ -89,6 +97,7 @@ export function updateCheckJson(info) {
 
 export async function run(ctx) {
   if (ctx.has("--refresh-cache")) return refreshCache(ctx);
+  if (ctx.has("--auto-boot")) return autoBoot(ctx);
   if (ctx.has("--notes")) return printUpdateNotes(ctx);
   if (ctx.has("--check")) return checkOnly(ctx);
   return upgrade(ctx);
@@ -312,6 +321,206 @@ async function refreshCache(ctx) {
   }
 }
 
+/** 安装命令/前缀上下文（升级、开机自动更新、首次 start 提示共用同一份前缀选择）。 */
+export async function resolveInstallCommand({ entry, configDir, env = process.env } = {}) {
+  const runningFrom = installPrefixOf(entry);
+  const installNpmPrefix = npmPrefixOfEntry(entry);
+  const pathNpm = whichNpm();
+  const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
+  const prefixNpm = npmAtPrefix(installNpmPrefix);
+  const { updateCommandOf } = await import("../admin.mjs");
+  let command = updateCommandOf(env, configDir);
+  let installEnv = env;
+  if (command.kind === "npm" && prefixNpm) {
+    command = { ...command, command: prefixNpm };
+    // 光指到前缀内的 npm 不够：它的 shebang 是 `#!/usr/bin/env node`，npm 的 globalPrefix
+    // 跟着「跑它的那个 node」走。把前缀自带的 node 放到 PATH 最前，才真的装进这个前缀。
+    installEnv = npmEnvFor(installNpmPrefix, env);
+  }
+  const commandLabel = command.kind === "custom" ? command.label : `${command.command} ${command.args.join(" ")}`;
+  return { runningFrom, installNpmPrefix, pathNpm, pathNpmPrefix, prefixNpm, command, installEnv, commandLabel };
+}
+
+function printCompanionUpdate(ctx, env = process.env, out = console) {
+  for (const line of companionUpdateLine(ctx.SELF_ENTRY, env)) out.log(line);
+}
+
+/** 开机自动更新专用超时：默认 60s（systemd ExecStartPre 不能被一次 npm 安装拖到 90s 超时杀服务），
+ * `PI_HUB_AUTO_UPDATE_TIMEOUT_MS` 可显式覆盖；否则不超过 PI_HUB_UPDATE_TIMEOUT_MS。 */
+export function autoBootTimeoutMs(env = process.env) {
+  const raw = Number(env.PI_HUB_AUTO_UPDATE_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return Math.min(updateTimeoutMs(env), 60_000);
+}
+
+/**
+ * systemd ExecStartPre 入口：`pi-hub update --auto-boot`。
+ * 同一 boot（/proc boot_id）只检查一次；不交互、不重启；检查/安装失败只记录状态并返回非 0
+ * （unit 模板里 ExecStartPre 带 `-` 前缀，失败不会阻止旧版服务启动）。
+ * 依赖可注入（测试不联网、不 spawn 真 npm）。
+ */
+export async function autoBoot(
+  ctx,
+  {
+    env = process.env,
+    out = console,
+    now = () => Date.now(),
+    bootId,
+    readBootIdImpl = readBootId,
+    checkVersionsImpl = checkVersions,
+    runUpdateCommandImpl = runUpdateCommand,
+  } = {},
+) {
+  const configDir = ctx.CONFIG_DIR;
+  if (env.PI_HUB_NO_UPDATE_CHECK === "1") return 0;
+  const resolvedBootId = bootId !== undefined ? bootId : readBootIdImpl();
+  const gate = shouldRunBoot({ configDir, env, bootId: resolvedBootId });
+  if (!gate.run) {
+    if (gate.reason === "disabled") out.log("自动更新（开机）：已关闭（autoUpdate.boot=false）");
+    return 0;
+  }
+  const at = new Date(now()).toISOString();
+  const bootFields = { lastBootId: resolvedBootId ?? null, lastBootAt: at };
+  const allow = resolveAllowSelfUpdate({ env, configDir });
+  if (!allow.value) {
+    patchAutoUpdateState(configDir, { ...bootFields, lastBootStatus: "disabled" });
+    out.log("自动更新（开机）：allowSelfUpdate=false，跳过");
+    return 0;
+  }
+  let info;
+  try {
+    info = await checkVersionsImpl({ configDir, env, now, force: true });
+  } catch (err) {
+    const error = String(err?.message ?? err).slice(0, 200);
+    patchAutoUpdateState(configDir, { ...bootFields, lastBootStatus: "check_failed", error });
+    out.error(`自动更新（开机）：检查失败（${error}），继续启动当前版本`);
+    return 1;
+  }
+  if (!info?.npm || compareVersions(info.npm, info.local) <= 0) {
+    patchAutoUpdateState(configDir, {
+      ...bootFields,
+      lastBootStatus: "up_to_date",
+      local: info?.local ?? null,
+      npm: info?.npm ?? null,
+      error: null,
+    });
+    out.log(`自动更新（开机）：已是最新 v${info?.local ?? "?"}`);
+    return 0;
+  }
+  out.log(`自动更新（开机）：有新版 v${info.local} → v${info.npm}，开始安装…`);
+  let plan;
+  try {
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+  } catch (err) {
+    const error = String(err?.message ?? err).slice(0, 200);
+    patchAutoUpdateState(configDir, { ...bootFields, lastBootStatus: "failed", error });
+    out.error(`自动更新（开机）：准备安装命令失败（${error}）`);
+    return 1;
+  }
+  const timeoutMs = autoBootTimeoutMs(env);
+  out.log(`自动更新（开机）：执行 ${plan.commandLabel}（硬超时 ${Math.round(timeoutMs / 1000)}s）`);
+  const result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs });
+  if (!result.ok) {
+    const error = result.timedOut ? `timeout after ${timeoutMs} ms` : result.error ?? `exit ${result.exitCode ?? "?"}`;
+    patchAutoUpdateState(configDir, {
+      ...bootFields,
+      lastBootStatus: "failed",
+      local: info.local,
+      npm: info.npm,
+      error: String(error).slice(0, 200),
+    });
+    out.error(`自动更新（开机）：安装失败（${error}），继续启动当前版本`);
+    return Number.isInteger(result.exitCode) && result.exitCode !== 0 ? result.exitCode : 1;
+  }
+  const installed = installedVersionAt(ctx.SELF_ENTRY);
+  if (installed && compareVersions(installed, info.npm) < 0) {
+    patchAutoUpdateState(configDir, {
+      ...bootFields,
+      lastBootStatus: "version_mismatch",
+      local: info.local,
+      npm: info.npm,
+      installed,
+      error: `installed ${installed} < npm ${info.npm}`,
+    });
+    out.error(`自动更新（开机）：命令成功但安装前缀仍是 v${installed}（npm 最新 v${info.npm}）`);
+    return 3;
+  }
+  writePrefixAck(configDir, { prefix: plan.runningFrom, npmPath: plan.pathNpm, at });
+  patchAutoUpdateState(configDir, {
+    ...bootFields,
+    lastBootStatus: "updated",
+    lastBootLocal: info.local,
+    lastBootNpm: info.npm,
+    lastBootInstalled: installed ?? null,
+    error: null,
+  });
+  out.log(`自动更新（开机）：已更新 v${info.local} → v${installed ?? info.npm}，随后启动新版`);
+  printCompanionUpdate(ctx, env, out);
+  return 0;
+}
+
+/**
+ * `pi-hub start` 的首次交互提醒：有可安装新版且用户还没拒绝过这个版本时问一句；
+ * 答 y 直接装进磁盘（不重启，因为 hub 还没起），随后 start 自然拉起新版。
+ * 非 TTY / 临时实例（--port/--host）/ 检查失败都不打扰，绝不阻塞启动。
+ */
+export async function offerUpdateBeforeStart(
+  ctx,
+  {
+    env = process.env,
+    out = console,
+    isTTY = process.stdin?.isTTY === true,
+    ask = askLine,
+    now = () => Date.now(),
+    checkVersionsImpl = checkVersions,
+    runUpdateCommandImpl = runUpdateCommand,
+  } = {},
+) {
+  if (!isTTY || env.PI_HUB_NO_UPDATE_CHECK === "1") return { action: "skipped", reason: "non_tty" };
+  if (ctx.has("--port") || ctx.has("--host") || ctx.has("--no-update-prompt")) return { action: "skipped", reason: "non_interactive_start" };
+  const configDir = ctx.CONFIG_DIR;
+  let info;
+  try {
+    info = await checkVersionsImpl({ configDir, env, now, force: false });
+  } catch {
+    return { action: "skipped", reason: "check_failed" };
+  }
+  if (!info?.npm || compareVersions(info.npm, info.local) <= 0) return { action: "up_to_date", local: info?.local ?? null };
+  if (readPromptState(configDir).declinedVersion === info.npm) return { action: "skipped", reason: "already_declined", npm: info.npm };
+  out.log(`有新版 v${info.local} → v${info.npm}；升级：pi-hub update`);
+  const answer = await ask(`现在更新到 v${info.npm} 再启动？[y/N] `);
+  if (!/^(y|yes)$/i.test(String(answer ?? "").trim())) {
+    writePromptState(configDir, { declinedVersion: info.npm, declinedAt: new Date(now()).toISOString() });
+    out.log(`已跳过，继续启动 v${info.local}（不再提醒 v${info.npm}；手动升级：pi-hub update）`);
+    return { action: "declined", local: info.local, npm: info.npm };
+  }
+  if (!resolveAllowSelfUpdate({ env, configDir }).value) {
+    out.log("自动更新已被关闭（settings.allowSelfUpdate=false），继续启动当前版本");
+    return { action: "skipped", reason: "self_update_disabled" };
+  }
+  let plan;
+  try {
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+  } catch (err) {
+    out.error(`准备升级命令失败：${err?.message ?? err}`);
+    return { action: "failed", error: String(err?.message ?? err) };
+  }
+  out.log(`执行中：${plan.commandLabel}（输出实时显示，完成后继续启动）`);
+  const result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs: updateTimeoutMs(plan.installEnv) });
+  if (!result.ok) {
+    const tail = String(result.outputTail ?? "").trim();
+    out.error(`更新失败（${result.timedOut ? "超时" : result.error ?? `exit ${result.exitCode ?? "?"}`}），继续启动当前版本`);
+    if (tail) for (const line of tail.split("\n").slice(-5)) out.error(`  ${line}`);
+    return { action: "failed", error: String(result.error ?? "update failed") };
+  }
+  const installed = installedVersionAt(ctx.SELF_ENTRY);
+  writePrefixAck(configDir, { prefix: plan.runningFrom, npmPath: plan.pathNpm, at: new Date(now()).toISOString() });
+  writePromptState(configDir, { acceptedVersion: info.npm, acceptedAt: new Date(now()).toISOString(), declinedVersion: null });
+  out.log(`已更新到磁盘 v${installed ?? info.npm}；接下来启动的就是新版`);
+  printCompanionUpdate(ctx, env, out);
+  return { action: "updated", local: info.local, npm: info.npm, installed };
+}
+
 /** `pi-hub update`：查版本 → 确认 → 装 → 核对 PATH → 重启。 */
 async function upgrade(ctx) {
   // 显式 `pi-hub update` 同样强制取数；`--force` 只额外表示「同版本也重装」。
@@ -332,21 +541,11 @@ async function upgrade(ctx) {
 
   // 本机双前缀坑：先讲清「我更新的是哪个前缀」（PLAN §1 第二条 P0 后果）。
   // P1：只在首次 / 换前缀时讲全，之后一行；`--verbose`（或 PI_HUB_UPDATE_VERBOSE=1）随时看全量。
-  const runningFrom = installPrefixOf(ctx.SELF_ENTRY);
-  const installNpmPrefix = npmPrefixOfEntry(ctx.SELF_ENTRY);
-  const pathNpm = whichNpm();
-  const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
-  const prefixNpm = npmAtPrefix(installNpmPrefix);
-  const { updateCommandOf } = await import("../admin.mjs");
-  let command = updateCommandOf(process.env);
-  let installEnv = process.env;
-  if (command.kind === "npm" && prefixNpm) {
-    command = { ...command, command: prefixNpm };
-    // 光指到前缀内的 npm 不够：它的 shebang 是 `#!/usr/bin/env node`，npm 的 globalPrefix
-    // 跟着「跑它的那个 node」走。把前缀自带的 node 放到 PATH 最前，才真的装进这个前缀。
-    installEnv = npmEnvFor(installNpmPrefix, process.env);
-  }
-  const commandLabel = command.kind === "custom" ? command.label : `${command.command} ${command.args.join(" ")}`;
+  const { runningFrom, installNpmPrefix, pathNpm, pathNpmPrefix, prefixNpm, command, installEnv, commandLabel } = await resolveInstallCommand({
+    entry: ctx.SELF_ENTRY,
+    configDir: ctx.CONFIG_DIR,
+    env: process.env,
+  });
   const notice = prefixNoticeLines({
     ack: readPrefixAck(ctx.CONFIG_DIR),
     installPrefix: runningFrom,
@@ -453,6 +652,7 @@ async function upgrade(ctx) {
   // 事后核对：这份安装前缀里现在是什么版本？PATH 上生效的又是哪一份？
   const shadow = pathShadowing({ entry: ctx.SELF_ENTRY, commandPath: whichPiHub() });
   console.log(`已安装 ${shadow.runningFrom} v${shadow.entryVersion ?? "?"}（npm 上可安装的最新：v${info.npm ?? "?"}）`);
+  printCompanionUpdate(ctx, process.env, console);
   if (shadow.entryVersion && info.npm && compareVersions(shadow.entryVersion, info.npm) < 0) {
     // npm 报成功但前缀里还是旧版：要么发布链断了（registry 上能装的就比本地旧），
     // 要么装进了另一套 node 前缀（npm 的 globalPrefix 跟跑它的那个 node 走）。
