@@ -41,7 +41,7 @@ import {
 } from "./session-inactive.mjs";
 import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
-import { extensionPaths, extensionsMode, piArgs } from "./pi-args.mjs";
+import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
 // 协议版本（`/v1/health.protocolVersion`）：真源是 `protocol/endpoints.json`，此处由门禁对齐。
@@ -860,6 +860,32 @@ function readStreamingBehavior(body) {
     throw new HttpError(400, 'streamingBehavior must be "steer" or "followUp"', "invalid_streaming_behavior");
   }
   return body.streamingBehavior;
+}
+
+/**
+ * `POST /v1/sessions` 的 per-session 扩展模式（additive）：省略 = 走进程 env `PI_HUB_EXTENSIONS`；
+ * 只接受严格 `"all"` / `"none"`（含 null / 非字符串在内的其它值一律 400 `invalid_session`）。
+ */
+function readSessionExtensions(body) {
+  if (!Object.prototype.hasOwnProperty.call(body, "extensions") || body.extensions === undefined) return undefined;
+  if (!isSessionExtensions(body.extensions)) {
+    throw new HttpError(400, 'extensions must be "all" or "none"', "invalid_session");
+  }
+  return body.extensions;
+}
+
+/** `POST /v1/sessions` 回显该会话实际生效的扩展口径（`requested` = 本次请求；attached ⇒ controllable:false）。 */
+function sessionExtensionsEcho(session, requested) {
+  const actual =
+    typeof session.extensionsSnapshot === "function"
+      ? session.extensionsSnapshot()
+      : session.snapshot?.()?.extensions ?? null;
+  return {
+    requested: requested ?? null,
+    mode: actual?.mode ?? null,
+    hubExtensions: actual?.hubExtensions ?? null,
+    controllable: actual?.controllable === true,
+  };
 }
 
 /** 布尔查询参数：`1`/`true`/`yes`/`on` 算真（缺省/其它值算假，不抛错——只增开关，老链接不受影响）。 */
@@ -3385,6 +3411,7 @@ export function createHubServer({
         // 给会话内插件一个「这次是开机拉起」的判据。只认布尔 true（`"1"`/`1` 当 false，不新增错误码）；
         // 不落会话文件、不进 admin 恢复路径。attach（桌面持有会话）不 spawn ⇒ echo 会回 false。
         const wantBoot = body.boot === true;
+        const sessionExtensions = readSessionExtensions(body);
         const createOnce = async () => {
           const id = resumeId ?? randomUUID();
           const session = await registry.open({
@@ -3394,6 +3421,7 @@ export function createHubServer({
             model: typeof body.model === "string" ? body.model : null,
             sessionFile: entry?.file ?? null,
             boot: wantBoot,
+            extensions: sessionExtensions,
           });
           // 回显的是「真生效了吗」：不发/不看该字段的客户端不受影响，插件侧启动器靠它区分
           // 「hub 太老（字段被静默丢弃）→ 无 echo」与「attached → echo=false」。
@@ -3403,7 +3431,12 @@ export function createHubServer({
           if (!entry) broadcastSessionAdded(session.snapshot().id, "create");
           // 显式打开/续会话（带 id）成功 ⇒ 清掉会话不活跃标记（dispatch-r12 §1.1）。
           if (resumeId) writeSessionInactive(resumeId, false);
-          return { session: session.snapshot(), boot: session.boot === true };
+          return {
+            session: session.snapshot(),
+            boot: session.boot === true,
+            // 只增字段：实际生效的扩展口径（attach ⇒ controllable:false；已 live 复用 ⇒ 回该会话实际 mode）。
+            extensions: sessionExtensionsEcho(session, sessionExtensions),
+          };
         };
         // 幂等：只在「新建」（不带 body.id）且带 `clientRequestId` 时走短窗口去重；
         // resume（带 id）语义不变（本来就不新建）。重放/并发同 key 返回首次的同一响应，不二次 spawn/广播。

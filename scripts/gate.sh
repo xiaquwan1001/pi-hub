@@ -293,6 +293,10 @@ case "$MODE" in
     run_step "usage" 180 node "$HUB/test/usage.mjs"
     # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线
     run_step "boot-flag" 120 node "$HUB/test/boot-flag.mjs"
+    # 单会话扩展模式（Lane P additive `POST /v1/sessions {extensions:"all"|"none"}`）：none 仍加载 hub 自带扩展、
+    # 非法值 400 invalid_session、attached 诚实不可控 + 4 类坏样本自证
+    run_step "session-extensions" 180 node "$HUB/test/session-extensions.mjs"
+    run_step "session-extensions:selftest" 300 node "$HUB/test/session-extensions.mjs" --selftest
     # boot-GUI hub 侧 R3（user-todo-20261222）：boot-list / boot-inbox 窄端点（operator 门+CSRF、路径/符号链接 403、
     # 原子写+`.bak`、validateOnly 不落盘、plugin 校验器不可用/旧版/超时/非 JSON 诚实降级）+ web 面板（接线+假 DOM）
     run_step "boot-gui" 300 node "$HUB/test/boot-gui.mjs"

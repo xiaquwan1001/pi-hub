@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { PI_BIN } from "./config.mjs";
-import { piArgs } from "./pi-args.mjs";
+import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { BridgeServer, bridgeEnvFor, stripBridgeEnv, BRIDGE_UNKNOWN_REQUEST_CODE } from "./bridge-server.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
@@ -219,7 +219,8 @@ function bridgeResolvedOutcome(res) {
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
   /**
-   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile?:string|null, boot?:boolean, log?:(...a:any[])=>void}} opts
+   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile?:string|null, boot?:boolean,
+   *          extensions?:"all"|"none"|null, log?:(...a:any[])=>void}} opts
    */
   constructor(opts) {
     this.id = opts.id;
@@ -228,6 +229,13 @@ export class LiveSession {
     this.model = opts.model ?? null;
     /** 只影响 spawn 时的 env（`liveSessionEnv`），不进 `snapshot()`：那是会话行的常驻形状。 */
     this.boot = opts.boot === true;
+    /**
+     * per-session 扩展请求（`POST /v1/sessions {extensions:"all"|"none"}`；null = 未传，走 env
+     * `PI_HUB_EXTENSIONS`）。只在本次 spawn 的参数里生效，运行中不可改。
+     */
+    this.extensionsRequested = isSessionExtensions(opts.extensions) ? opts.extensions : null;
+    /** spawn 实际生效的扩展口径（snapshot 回显的真相；`start()` 用同一份 `extensionPlan` spawn）。 */
+    this.extensionsPlan = extensionPlan({ session: this.extensionsRequested });
     /**
      * 会话窄令牌：只进子进程 env（`PI_HUB_TOKEN`），**不进 `snapshot()`/任何 API 输出**。
      * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
@@ -377,7 +385,10 @@ export class LiveSession {
     this.#assertOwnerFree();
     // sudo bridge 必须在 spawn 前就绪，子进程 `session_start` 才看得到 4 个 env（§1.1 评估时机）。
     this.bridge = await this.#startBridge();
-    const args = piArgs({ sessionId: this.id, name: this.name, model: this.model });
+    // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
+    const extensionPlanNow = extensionPlan({ session: this.extensionsRequested });
+    this.extensionsPlan = { mode: extensionPlanNow.mode, hubExtensions: extensionPlanNow.hubExtensions };
+    const args = piArgs({ sessionId: this.id, name: this.name, model: this.model, extensions: this.extensionsRequested });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
@@ -832,6 +843,16 @@ export class LiveSession {
     this.lastActivity = Date.now();
   }
 
+  /** 会话扩展口径回显（POST 响应与 snapshot 共用；attach 见 `AttachedSession.extensionsSnapshot`）。 */
+  extensionsSnapshot() {
+    return {
+      requested: this.extensionsRequested,
+      mode: this.extensionsPlan.mode,
+      hubExtensions: this.extensionsPlan.hubExtensions,
+      controllable: true,
+    };
+  }
+
   snapshot() {
     return {
       id: this.id,
@@ -848,6 +869,8 @@ export class LiveSession {
       pid: this.child?.pid ?? null,
       startedAt: new Date(this.startedAt).toISOString(),
       lastActivity: new Date(this.lastActivity).toISOString(),
+      // 只增字段：该会话实际生效的扩展口径（per-session `extensions` 请求 + env 默认）。
+      extensions: this.extensionsSnapshot(),
     };
   }
 
