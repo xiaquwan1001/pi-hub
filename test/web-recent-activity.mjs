@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 最近活跃排序（recent）提交式门控 + 刷新按钮索引对账的自动化测试。
 // 覆盖：a 工具调用不重排；b 完成且出现绿色正式汇报才提升；c 完成无绿点不提升；
-// d 其余两档排序不受影响；e 刷新后失效/他主机目录消失且工作区按当前排序重算；f 主机隔离不串。
+// d 其余两档排序不受影响；e 刷新后失效/他主机目录消失且工作区按当前排序重算；f 主机隔离不串；
+// g 服务端工作区表不可信（请求失败/旧服务端）时刷新跳过裁剪、一条索引都不删。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,6 +155,29 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("f) 主机隔离：本机空列表/他主机路径不串（只保留当前主机目录）",
     hostB.localPaths.join(",") === "/host-a/proj" && hostB.pinnedPaths.length === 0 &&
       hostB.recentPaths.join(",") === "/host-a/proj" && hostB.groupPaths.length === 0);
+
+  // g) 服务端工作区表不可信（workspaceData===null / supported===false）⇒ 一条索引都不删
+  const untrusted = reconcileWorkspaceIndex({
+    serverRows: [],
+    sessions: [row("a", "/w/a", 1000)],
+    activePath: "/w/a",
+    localPaths: allCwds,
+    hiddenPaths: ["/stale/gone", "/w/a"],
+    pinnedPaths: ["/host-b/only", "/w/a"],
+    collapsedPaths: ["/stale/gone"],
+    recentPaths: ["/stale/gone", "/w/b"],
+    groupPaths: ["/stale/gone", "/w/a", "/host-b/only"],
+    trusted: false,
+  });
+  check("g) 服务端表不可信 ⇒ 跳过破坏性裁剪（local/hidden/pinned/collapsed/recent/group 一条不删）",
+    untrusted.localPaths.join(",") === allCwds.join(",") &&
+      untrusted.hiddenPaths.join(",") === "/stale/gone,/w/a" &&
+      untrusted.pinnedPaths.join(",") === "/host-b/only,/w/a" &&
+      untrusted.collapsedPaths.join(",") === "/stale/gone" &&
+      untrusted.recentPaths.join(",") === "/stale/gone,/w/b" &&
+      untrusted.groupPaths.join(",") === "/stale/gone,/w/a,/host-b/only");
+  check("g) 阴控：同一夹具 trusted=true 会删掉 /stale/gone（与不可信分支相反）",
+    !rec.localPaths.includes("/stale/gone") && untrusted.localPaths.includes("/stale/gone"));
 }
 
 // 接线断言（行为面已在上面验证；这里防刷新/实时/渲染入口被绕过）
@@ -172,6 +196,9 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("接线：抽屉渲染使用提交式 recentActivity（recent 档行/组排序）",
     /commitRecentActivity\(state\.recentActivity/.test(drawerSrc) && /sortGroupRows\(rows, ctx\)/.test(drawerSrc) &&
       /recentWorkspaceRanks: recent\.state\.workspaceRanks/.test(drawerSrc));
+  check("接线：刷新裁剪受「服务端工作区表可信」守卫（不可信不调 pruneWorkspaceIndexes）",
+    /workspaceData !== null && workspaceData\.supported !== false/.test(sessionsSrc) &&
+      /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc));
 }
 
 console.log(`WEB-RECENT-ACTIVITY: ${fails === 0 ? "OK" : `FAIL (${fails}/${total})`}`);
