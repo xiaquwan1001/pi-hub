@@ -1062,6 +1062,43 @@ await awaitTest("0 消息桌面会话：entry=null 时按 id 从 owner 指针定
   session.stop("test-done");
 });
 
+// ---------------------------------------------------------------- 6e) 续接已有历史的计数种入
+// Lane W 发现的 bug：AttachedSession 构造时 turnIndex/messageIndex 恒 0，attach 续接已有历史后
+// 新落盘记录从 L1:1 起，会与历史首条 assistant 撞号（客户端 live key 冲突）。修复 = start() 按
+// 活动路径种入计数（与 LiveSession.adoptCounters 同口径）。
+await awaitTest("计数种入：历史已有 L1:1 时，attach 后新落盘记录顺延到 L2:2（不撞号）", async () => {
+  const file = sessionFileFixture([
+    { type: "session", id: "s-attach-counters", cwd: TMP, timestamp: nowIso() },
+    { type: "message", id: "u1", parentId: null, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "历史提问" }] } },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: nowIso(),
+      message: { role: "assistant", content: [{ type: "text", text: "历史回答" }], stopReason: "stop", timestamp: Date.now() },
+    },
+  ]);
+  writePointer(file);
+  const session = new AttachedSession({ id: "s-attach-counters", cwd: TMP, sessionFile: file, owner: writePointer(file), log: () => {} });
+  const events = [];
+  session.subscribe((ev) => events.push(ev));
+  await session.start();
+  assert.equal(session.turnIndex, 1, `start() 应按历史活动路径种入 turnIndex=1（拿到 ${session.turnIndex}）`);
+  assert.equal(session.messageIndex, 1, `start() 应按历史活动路径种入 messageIndex=1（拿到 ${session.messageIndex}）`);
+  events.length = 0;
+  appendLine(file, dupUserRec("u2", "继续"));
+  appendLine(file, dupAssistantRec("a2", "继续回答"));
+  assert.ok(await waitUntil(() => events.some((ev) => ev.type === "assistant_message")), "新落盘的 assistant 应发出 assistant_message");
+  session.stop("test-done");
+  const start = events.find((ev) => ev.type === "assistant_start");
+  const msg = events.find((ev) => ev.type === "assistant_message");
+  assert.equal(start?.turnIndex, 2, `assistant_start.turnIndex 应顺延到 2（拿到 ${start?.turnIndex}）`);
+  assert.equal(start?.messageIndex, 2, `assistant_start.messageIndex 应顺延到 2（拿到 ${start?.messageIndex}）`);
+  assert.equal(msg?.turnIndex, 2, `assistant_message.turnIndex 应顺延到 2（拿到 ${msg?.turnIndex}）`);
+  assert.equal(msg?.messageIndex, 2, `assistant_message.messageIndex 应顺延到 2（拿到 ${msg?.messageIndex}）`);
+  assert.notEqual(`${msg?.turnIndex}:${msg?.messageIndex}`, "1:1", "不许与历史首条 assistant 撞号（L1:1）");
+});
+
 // ---------------------------------------------------------------- 7) 坏样本自证
 const probeSrc = path.join(TMP, "probe");
 fs.cpSync(path.join(ROOT, "src"), path.join(probeSrc, "src"), { recursive: true });
@@ -1109,6 +1146,78 @@ test("坏样本自证：把「活 owner 判活」改成恒 false ⇒ attach 断�
     const run = runProbe();
     assert.notEqual(run.status, 0, `判活恒 false 时 probe 仍通过：${run.stdout}`);
     assert.match(run.stderr + run.stdout, /NOT ATTACHED/);
+  } finally {
+    fs.writeFileSync(target, original);
+  }
+});
+
+
+// 计数种入的阴性控制：坏实现（start() 不种入计数 ⇒ 从 0 起）必须让 probe 判红。
+const counterProbeRunner = path.join(probeSrc, "counter-probe.mjs");
+fs.writeFileSync(
+  counterProbeRunner,
+  `import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AttachedSession } from "./src/attached-session.mjs";
+import { AGENT_DIR } from "./src/config.mjs";
+import * as core from "pi-session-integrity/core";
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-counter-probe-"));
+const file = path.join(dir, "s.jsonl");
+const ts = new Date().toISOString();
+const lines = [
+  { type: "session", id: "s-probe-counters", cwd: dir, timestamp: ts },
+  { type: "message", id: "u1", parentId: null, timestamp: ts, message: { role: "user", content: [{ type: "text", text: "u1" }] } },
+  { type: "message", id: "a1", parentId: "u1", timestamp: ts, message: { role: "assistant", content: [{ type: "text", text: "a1" }], stopReason: "stop", timestamp: Date.now() } },
+];
+fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\\n") + "\\n");
+const claim = core.tryClaimOwner(file, { pid: process.pid, cwd: dir, token: "probe" }, { agentDir: AGENT_DIR });
+if (!claim.ok) {
+  console.error("COUNTER_PROBE_FAIL claim " + claim.reason);
+  process.exit(1);
+}
+const session = new AttachedSession({ id: "s-probe-counters", cwd: dir, sessionFile: file, owner: claim.owner, log: () => {} });
+const events = [];
+session.subscribe((ev) => events.push(ev));
+await session.start();
+const started = { t: session.turnIndex, m: session.messageIndex };
+fs.appendFileSync(file, JSON.stringify({ type: "message", id: "u2", parentId: "a1", timestamp: new Date().toISOString(), message: { role: "user", content: [{ type: "text", text: "u2" }] } }) + "\\n");
+fs.appendFileSync(file, JSON.stringify({ type: "message", id: "a2", parentId: "u2", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: "a2" }], stopReason: "stop", timestamp: Date.now() } }) + "\\n");
+const deadline = Date.now() + 2500;
+while (Date.now() < deadline && !events.some((ev) => ev.type === "assistant_message")) await new Promise((r) => setTimeout(r, 30));
+session.stop("probe");
+const msg = events.find((ev) => ev.type === "assistant_message");
+const ok = started.t === 1 && started.m === 1 && msg?.turnIndex === 2 && msg?.messageIndex === 2;
+if (!ok) {
+  console.error("COUNTER_PROBE_FAIL " + JSON.stringify({ started, msg: msg && { t: msg.turnIndex, m: msg.messageIndex } }));
+  process.exit(1);
+}
+console.log("COUNTER_PROBE_OK");
+process.exit(0);
+`,
+);
+const probeCounterEnv = { ...process.env };
+const runCounterProbe = () =>
+  spawnSync(process.execPath, [counterProbeRunner], { cwd: probeSrc, env: probeCounterEnv, encoding: "utf8", timeout: 30_000 });
+
+test("坏样本自证：计数种入基线（真源码）probe 必须绿", () => {
+  const run = runCounterProbe();
+  assert.equal(run.status, 0, `counter probe exit=${run.status} ${run.stderr}`);
+  assert.match(run.stdout, /COUNTER_PROBE_OK/);
+});
+
+test("坏样本自证：attach start() 不种入计数 ⇒ 新记录撞 L1:1，probe 必须红", () => {
+  const target = path.join(probeSrc, "src", "attached-session.mjs");
+  const original = fs.readFileSync(target, "utf8");
+  const find = "    const counters = countersFromMessages(messages);\n    this.turnIndex = counters.turnIndex;\n    this.messageIndex = counters.messageIndex;";
+  assert.ok(original.includes(find), "坏样本锚点不存在（计数种入代码漂了）");
+  const mutated = original.replace(find, "    // mutant: counters stay 0");
+  assert.notEqual(mutated, original, "坏样本没改到任何一行");
+  fs.writeFileSync(target, mutated);
+  try {
+    const run = runCounterProbe();
+    assert.notEqual(run.status, 0, `不种入计数时 probe 仍通过：${run.stdout}`);
+    assert.match(run.stderr + run.stdout, /COUNTER_PROBE_FAIL/);
   } finally {
     fs.writeFileSync(target, original);
   }

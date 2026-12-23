@@ -31,6 +31,7 @@ import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { CONTENT_EVENT_TYPES } from "./pi-session.mjs";
+import { isSessionExtensions } from "./pi-args.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -135,7 +136,7 @@ function writeAttachment(image) {
 export class AttachedSession {
   /**
    * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile:string,
-   *          owner:object, log?:(...a:any[])=>void}} opts
+   *          owner:object, extensions?:"all"|"none"|null, log?:(...a:any[])=>void}} opts
    */
   constructor(opts) {
     this.id = opts.id;
@@ -145,6 +146,8 @@ export class AttachedSession {
     this.sessionFile = opts.sessionFile;
     this.owner = opts.owner;
     this.mode = "attached";
+    /** per-session 扩展请求：attach 不 spawn，hub 改不了桌面写者的扩展加载（回显 controllable:false）。 */
+    this.extensionsRequested = isSessionExtensions(opts.extensions) ? opts.extensions : null;
     this.firstUserText = null;
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
@@ -227,7 +230,12 @@ export class AttachedSession {
     }
     this.log("attach mode", this.id, `owner pid ${this.owner.pid}`, this.sessionFile);
     this.adoptFirstUserText();
-    this.#refreshProjection();
+    const messages = this.#refreshProjection();
+    // 续接已有历史：与 LiveSession.adoptCounters 同口径，按活动路径种入 turnIndex/messageIndex。
+    // 否则计数从 0 起，attach 后新落盘记录会从 L1:1 起与历史首条 assistant 撞号。
+    const counters = countersFromMessages(messages);
+    this.turnIndex = counters.turnIndex;
+    this.messageIndex = counters.messageIndex;
     // 打开时主人还在跑（刚发完 prompt、上游慢）⇒ 快照里就得是 running/thinking，
     // 手机进会话才显示「思考中…」而不是「已完成」。
     if (this.pendingTurn) this.state.status = this.#statusForPending();
@@ -706,6 +714,14 @@ export class AttachedSession {
     this.lastActivity = Date.now();
   }
 
+  /**
+   * 与 `LiveSession.extensionsSnapshot()` 同形，但诚实声明不可控：attach 只读跟随桌面写者，
+   * hub 不 spawn、无法决定那个 pi 进程加载了哪些扩展（mode/hubExtensions 未知 = null）。
+   */
+  extensionsSnapshot() {
+    return { requested: this.extensionsRequested, mode: null, hubExtensions: null, controllable: false };
+  }
+
   /** 与 `LiveSession.snapshot()` 同形（server 的会话列表/状态接口直接吃它）+ attach 专有字段。 */
   snapshot() {
     return {
@@ -724,6 +740,8 @@ export class AttachedSession {
       lastActivity: new Date(this.lastActivity).toISOString(),
       mode: "attached",
       ownerPid: this.owner?.pid ?? null,
+      // 只增字段：与 LiveSession 同形；attached 时 controllable:false（hub 不可控）。
+      extensions: this.extensionsSnapshot(),
     };
   }
 
