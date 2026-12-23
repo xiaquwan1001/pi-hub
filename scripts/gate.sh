@@ -343,6 +343,8 @@ case "$MODE" in
     run_step "global-events:selftest" 420 node "$HUB/test/global-events.mjs" --selftest
     run_step "web-live-status" 180 node "$HUB/test/web-live-status.mjs"
     run_step "web-live-status:selftest" 300 node "$HUB/test/web-live-status.mjs" --selftest
+    # 最近活跃排序（绿色正式汇报才提升）+ 刷新按钮三排序/主机隔离索引对账（2026-12-23）
+    run_step "web-recent-activity" 180 node "$HUB/test/web-recent-activity.mjs"
     run_step "pi-auto-contract" 180 node "$HUB/test/pi-auto-contract.mjs"
     # 会话删除广播（dispatch-r7 S1）：`DELETE ?delete=1` 成功后全局广播、`stop` 不广播；
     # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
