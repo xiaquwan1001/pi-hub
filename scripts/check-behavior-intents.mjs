@@ -255,6 +255,8 @@ export const A12_ENTRY_BASELINE = {
   // android 300 不变；表内 id 44 不变；见 A12-BASELINE.md §6。
   // 2026-12-23 会话行复制会话索引信息复审：web 311→314（index.html #btn-row-copy-session-info <button>+id 2 锚点 +
   // actions.js 行菜单 click 监听 1）；android 300 不变；表内 id 44 不变；见 A12-BASELINE.md §6。
+  // 2026-12-23 并发 web bb17399 复审：web 314→318（index.html 附件预览 buttons +2 锚点；attachments.js click 监听 +2）；
+  // android 300/表内 id 44 不变；见 A12-BASELINE.md §6。
   androidEntries: 300,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
@@ -265,7 +267,7 @@ export const A12_ENTRY_BASELINE = {
   // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
   // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
   // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
-  webEntries: 314,
+  webEntries: 318,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
