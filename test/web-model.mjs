@@ -132,6 +132,8 @@ import {
   slashCompletionAt,
   slashSourceLabel,
 } from "../../pi-hub-web/model.js";
+import { sessionAgeLabel, sessionResumeInfoText } from "../../pi-hub-web/model-format.js";
+import { isRecoveredTermination } from "../../pi-hub-web/model-blocks.js";
 import {
   AUTO_LOAD_COOLDOWN_MS,
   AUTO_LOAD_TOP_PX,
@@ -484,6 +486,24 @@ check(
   sessionTitle({ sessionId: "01a248f5-eb99-767c-a52b-a39162540514" }) === "01a248f5",
 );
 check("全空给默认标题", sessionTitle(null) === "pi hub");
+
+// ---------- 会话索引信息复制（顶栏 ⋯：resume 命令 + resume 面板行信息） ----------
+const RESUME_NOW = Date.parse("2026-12-23T09:00:00.000Z");
+check("resume 年龄档位与 pi TUI 同口径", ["now", "5m", "13h", "3d", "2w", "2mo", "1y"].every((want, i) => {
+  const ago = [0, 5 * 60000, 13 * 3600000, 3 * 86400000, 14 * 86400000, 60 * 86400000, 400 * 86400000][i];
+  return sessionAgeLabel(new Date(RESUME_NOW - ago).toISOString(), RESUME_NOW) === want;
+}));
+const resumeText = sessionResumeInfoText({
+  id: "3aa59bb2-f989-423d-9969-fd66996988ac",
+  title: "有agent建议我们的工作进度、待办…\n补充",
+  cwd: "/home/xuqianhui",
+  file: "/home/xuqianhui/.pi/agent/sessions/--home-xuqianhui--/x_3aa59bb2-f989-423d-9969-fd66996988ac.jsonl",
+  messages: 17,
+  model: "ustc-dsf",
+  updatedAt: "2026-12-22T20:00:00.000Z",
+}, RESUME_NOW);
+check("resume 正文含原版 TUI 提示与 pi --session 命令", resumeText.startsWith("To resume this session:\npi --session 3aa59bb2-f989-423d-9969-fd66996988ac\n"));
+check("resume 正文含标题/路径/消息数/年龄（换行压平）", resumeText.includes("title: 有agent建议我们的工作进度、待办… 补充") && resumeText.includes("file: /home/xuqianhui/.pi/agent/sessions/--home-xuqianhui--/x_3aa59bb2-f989-423d-9969-fd66996988ac.jsonl") && resumeText.includes("messages: 17") && resumeText.includes("updated: 2026-12-22T20:00:00.000Z (13h)"));
 
 // ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
 const STATS = {
@@ -947,6 +967,30 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   // 阴控：把正常 stop 也判成提示的坏实现必红（证明上面的 null 判据不是恒绿）
   const badImpl = (item) => (item?.stopReason === "stop" ? { kind: "error", text: "bad" } : terminationNotice(item));
   check("terminationNotice 阴控：正常 stop 被上屏 ⇒ 判据必红", badImpl({ stopReason: "stop" }) !== null && terminationNotice({ stopReason: "stop" }) === null);
+
+  // 中途断流但同轮被恢复（用户 2026-12-23）：恢复态判定 + notice 并入过程段（不单独占行）
+  const ru = { role: "user", text: "q" };
+  const rerr = { role: "assistant", stopReason: "error", errorMessage: "400 invalid model" };
+  const rrec = { role: "assistant", text: "恢复后的答复", stopReason: "stop" };
+  check("isRecoveredTermination：同轮后面还有 assistant ⇒ true", isRecoveredTermination([ru, rerr, rrec], rerr) === true);
+  check("isRecoveredTermination：轮末终态（后面无 assistant / 下一轮 user 隔断）⇒ false", isRecoveredTermination([ru, rerr], rerr) === false && isRecoveredTermination([ru, rerr, ru, rrec], rerr) === false);
+  check("isRecoveredTermination：正常 stop / 坏入参不误判不抛", isRecoveredTermination([ru, rrec], rrec) === false && isRecoveredTermination(null, rerr) === false && isRecoveredTermination([ru, rerr, rrec], null) === false);
+  const recoveredGroup = groupProcessBlocks([{ kind: "thinking", text: "想" }, { kind: "notice", owner: rerr }], { turnKey: "T" });
+  check(
+    "groupProcessBlocks：恢复态 notice 并入过程段且计数不把它当思考/工具",
+    recoveredGroup.length === 1 && recoveredGroup[0].kind === "process" && recoveredGroup[0].blocks.map((b) => b.kind).join(",") === "thinking,notice"
+      && recoveredGroup[0].blocks.filter((b) => b.kind === "thinking").length === 1
+      && recoveredGroup[0].blocks.filter((b) => b.kind === "toolCall").length === 0,
+    JSON.stringify(recoveredGroup.map((g) => g.kind)) + " " + JSON.stringify(recoveredGroup[0]?.blocks?.map((b) => b.kind)),
+  );
+  check(
+    "groupProcessBlocks 阴控：notice 特判去掉（按普通未知块处理）⇒ 组会被切开、判据必红",
+    (() => {
+      const unrelated = groupProcessBlocks([{ kind: "thinking", text: "a" }, { kind: "other" }, { kind: "thinking", text: "b" }], { turnKey: "T" });
+      const merged = unrelated.length === 1 && unrelated[0].kind === "process";
+      return !merged && unrelated.some((e) => e.kind === "block" && e.block?.kind === "other");
+    })(),
+  );
 }
 
 // ---------- 每轮末尾操作行落点（对齐安卓 turnTails） ----------

@@ -251,6 +251,8 @@ export const A12_ENTRY_BASELINE = {
   // #pi-config-panel 遮罩委托）；表内 id 43→44（B-38 入表）；来源见 A12-BASELINE.md §6。
   // 2026-12-23 用户设置页改版复审：android 289→300（Settings.kt 75→86：SettingsHostSwitcher 主机卡片/使用按钮 + HostPluginsSection
   // 搜索/安装/删除/确认弹窗按钮）；web 306→308（plugin-admin.js 安装/删除 2 个 click 监听）；表内 id 44 不变；见 A12-BASELINE.md §6。
+  // 2026-12-23 会话索引复制复审：web 308→311（index.html #btn-copy-session-info <button>+id 2 锚点 + actions.js click 监听 1）；
+  // android 300 不变；表内 id 44 不变；见 A12-BASELINE.md §6。
   androidEntries: 300,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
@@ -261,7 +263,7 @@ export const A12_ENTRY_BASELINE = {
   // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
   // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
   // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
-  webEntries: 308,
+  webEntries: 311,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。

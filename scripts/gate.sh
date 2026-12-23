@@ -109,16 +109,26 @@ step_protocol() {
 }
 
 # 插件侧的对侧自检（插件仓级 tests/contracts/contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
-# 本机有 `~/pi-plugins` 才跑；没有就 SKIP（77 = 灰，不算绿）。
+# 本机有插件源码仓才跑；没有就 SKIP（77 = 灰，不算绿）。
 # 插件 0.14.0 起契约门迁到仓级 tests/contracts/contract-check.mjs（旧 pi-mailbox/bin/contract-check.mjs 已移出 tarball，保留兼容回退）。
+# 目录解析：PI_HUB_PLUGINS_ROOT > ~/pi-plugins（旧）> agent-utility 新布局 > agent-extras 旧布局。
 step_contract_check() {
-  local script="$HOME/pi-plugins/tests/contracts/contract-check.mjs"
-  if [ ! -f "$script" ]; then
-    local legacy="$HOME/pi-plugins/pi-mailbox/bin/contract-check.mjs"
-    if [ -f "$legacy" ]; then
+  local script="" legacy="" root
+  for root in "${PI_HUB_PLUGINS_ROOT:-}" "$HOME/pi-plugins" "$HOME/agent-utility/pi-related/pi-plugins/self" "$HOME/agent-extras/agent-plugins/self/pi-plugins"; do
+    [ -n "$root" ] || continue
+    if [ -f "$root/tests/contracts/contract-check.mjs" ]; then
+      script="$root/tests/contracts/contract-check.mjs"
+      break
+    fi
+    if [ -z "$legacy" ] && [ -f "$root/pi-mailbox/bin/contract-check.mjs" ]; then
+      legacy="$root/pi-mailbox/bin/contract-check.mjs"
+    fi
+  done
+  if [ -z "$script" ]; then
+    if [ -n "$legacy" ]; then
       script="$legacy"
     else
-      skip "plugin-contract-check（本机没有 ~/pi-plugins：对侧判据不可复跑，SKIP 不算绿）"
+      skip "plugin-contract-check（本机没有插件源码仓 ~/pi-plugins 或 agent-utility 新布局：对侧判据不可复跑，SKIP 不算绿）"
       return
     fi
   fi

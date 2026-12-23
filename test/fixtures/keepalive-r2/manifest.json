@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "shapeSource": "DECISIONS-R2 Q1/Q4/Q5/Q6/Q10 冻结形状 + IMPL-PLAN H-5；镜像集逐字节对齐 plugin P-7 `pi-auto-core/test/fixtures/keepalive-r2`（manifest.mirrorForH5 全量 19 文件）",
-  "pluginFixturePath": "~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2",
+  "pluginFixturePath": "~/agent-utility/pi-related/pi-plugins/self/pi-auto-unified/pi-auto-core/test/fixtures/keepalive-r2",
   "anchor": "2026-12-20T12:00:00.000Z",
   "grace": {
     "parkedGraceMs": 300000,

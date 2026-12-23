@@ -732,8 +732,14 @@ try {
   );
 
   // ---------- 11) 真插件（本机存在时）作为额外正控 ----------
-  const realPlugin = path.join(process.env.HOME ?? "", "pi-plugins", "pi-taskboard", "bin", "taskboard.mjs");
-  if (fs.existsSync(realPlugin)) {
+  const realPluginCandidates = [
+    process.env.PI_HUB_BOOT_VALIDATE_BIN,
+    path.join(process.env.HOME ?? "", "pi-plugins", "pi-taskboard", "bin", "taskboard.mjs"),
+    path.join(process.env.HOME ?? "", "agent-utility", "pi-related", "pi-plugins", "self", "pi-taskboard", "bin", "taskboard.mjs"),
+    path.join(process.env.HOME ?? "", "agent-extras", "agent-plugins", "self", "pi-plugins", "pi-taskboard", "bin", "taskboard.mjs"),
+  ].filter(Boolean);
+  const realPlugin = realPluginCandidates.find((candidate) => fs.existsSync(candidate)) ?? "";
+  if (realPlugin) {
     try {
       process.env.PI_HUB_BOOT_VALIDATE_BIN = realPlugin;
       const realGet = await call("GET", "/v1/ops/boot-list");

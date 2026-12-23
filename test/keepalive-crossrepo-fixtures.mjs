@@ -14,7 +14,7 @@
  *
  * 本脚本做四件事：
  *   ① 夹具完整性：`manifest.json#samples` 的 sha256 与盘上文件逐一一致（`--print-hashes` 打印哈希表）；
- *      并自动探测 plugin P-7 夹具目录（`~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2`，或 env
+ *      并自动探测 plugin P-7 夹具目录（`~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2`、agent-utility 新布局 `.../pi-plugins/self/pi-auto-unified/pi-auto-core/test/fixtures/keepalive-r2`，或 env
  *      `PI_HUB_KEEPALIVE_PLUGIN_FIXTURES`），对 plugin `manifest.mirrorForH5` 全量 19 文件逐字节比对
  *      sha256（两仓真正同份；目录确实不存在时只打印 SKIP）；
  *   ② 跨样本一致（镜像 plugin 样本）：pending 件 id / toSessionId / ts 与 by-session waiting 条目同源，
@@ -49,6 +49,8 @@ const PLUGIN_FIXTURE_CANDIDATES = [
   process.env.PI_HUB_KEEPALIVE_PLUGIN_FIXTURES,
   path.join(process.env.HOME ?? "", "pi-plugins", "pi-auto-core", "test", "fixtures", "keepalive-r2"),
   path.join(process.env.HOME ?? "", "pi-plugins", ".pi", "plans", "next-round-20261220", "evidence", "fixtures", "keepalive-r2"),
+  path.join(process.env.HOME ?? "", "agent-utility", "pi-related", "pi-plugins", "self", "pi-auto-unified", "pi-auto-core", "test", "fixtures", "keepalive-r2"),
+  path.join(process.env.HOME ?? "", "agent-extras", "agent-plugins", "self", "pi-plugins", "pi-auto-core", "test", "fixtures", "keepalive-r2"),
 ].filter(Boolean);
 const PLUGIN_FIXTURES =
   PLUGIN_FIXTURE_CANDIDATES.find((dir) => fs.existsSync(path.join(dir, "manifest.json"))) ?? null;

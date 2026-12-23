@@ -1111,16 +1111,16 @@ if (process.argv.includes("--selftest")) {
   );
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("⋯ 菜单保留低频入口（重命名/复制会话索引信息/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-copy-session-info", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 9 个 button，多/少都红
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 10 个 button，多/少都红
     // （WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
     // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7；rewind-any-point-r1 N6 在「压缩前历史」
     // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8；boot-GUI hub 侧 R3 在会话内 ⋯
-    // 菜单加「开机指令…」`btn-boot-inbox` ⇒ 8 + 1 = 9）。
+    // 菜单加「开机指令…」`btn-boot-inbox` ⇒ 8 + 1 = 9；会话索引复制 `btn-copy-session-info` ⇒ 9 + 1 = 10）。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 9 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + boot-GUI 开机指令入口）", menuButtons === 9, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 10 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + boot-GUI 开机指令入口 + 会话索引复制入口）", menuButtons === 10, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -7689,8 +7689,8 @@ function n6UiChecks(src) {
     const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
     add(
-      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 9 个按钮 = 既有 8 + boot-GUI 开机指令）+ dialogs.js 接线 openRewindPicker",
-      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 9 &&
+      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 10 个按钮 = 既有 9 + 会话索引复制入口）+ dialogs.js 接线 openRewindPicker",
+      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 10 &&
         /\$\("btn-open-rewind-picker"\)\.addEventListener\("click",[\s\S]*?openRewindPicker\(/.test(src.dialogs),
       `#menu buttons=${menuButtons}`,
     );

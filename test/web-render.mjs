@@ -6458,6 +6458,20 @@ const SCENARIO_TERM = `(async () => {
     app.handleEvent(ev("settled"));
     await new Promise((r) => setTimeout(r, 80));
     const liveTermAfter = liveItem?.el?.querySelector(".msg-termination");
+    // 同轮中途断流但后面被恢复（用户 2026-12-23）：提示收进过程组，不单独占行
+    state.items.length = 0;
+    const recHist = mb.historyToItems([
+      { entryId: "r-u1", role: "user", text: "跑个任务", ts: 10 },
+      { entryId: "r-a1", role: "assistant", text: "", blocks: [{ type: "thinking", index: 0, text: "先想一下" }], stopReason: "toolUse", turnIndex: 2, messageIndex: 0, ts: 11 },
+      { entryId: "r-err", role: "assistant", text: "", blocks: [], stopReason: "error", errorMessage: "400 Invalid model name passed in model=ustc-dsf-k5", turnIndex: 2, messageIndex: 1, ts: 12 },
+      { entryId: "r-a2", role: "assistant", text: "恢复后的答复", blocks: [{ type: "text", index: 0, text: "恢复后的答复" }], stopReason: "stop", turnIndex: 2, messageIndex: 2, ts: 13 },
+    ]);
+    for (const it of recHist) state.items.push(it);
+    messages.renderMessages({ keepScroll: false });
+    await new Promise((r) => setTimeout(r, 100));
+    const recErrItem = recHist.find((it) => it.errorMessage);
+    const recGroup = box.querySelector(".process-group");
+    const recTerm = box.querySelector(".process-group-body .msg-termination");
     return {
       __term: "term",
       histVisible: visibleNotices.length,
@@ -6467,6 +6481,9 @@ const SCENARIO_TERM = `(async () => {
       liveVisible: Boolean(liveTerm && !liveTerm.hidden && liveTerm.textContent.includes('<img data-xss="1"') && liveTerm.textContent.includes("502 Bad Gateway")),
       xssInjected: Boolean(box.querySelector('img[data-xss="1"]')) || window.__xssHit === 1,
       settledKept: Boolean(liveTermAfter && !liveTermAfter.hidden && liveTermAfter.textContent.includes("502 Bad Gateway")),
+      recoveredInGroup: Boolean(recTerm && recGroup && recTerm.closest(".process-group") === recGroup && recTerm.textContent.includes("400 Invalid model")),
+      recoveredNoStandalone: Boolean(recErrItem?.el && recErrItem.el.querySelector(".msg-termination") === null && getComputedStyle(recErrItem.el).display === "none"),
+      recoveredLabel: String(recGroup?.querySelector(".process-group-label")?.textContent ?? ""),
     };
   } catch (e) {
     return { __term: "term", thrown: String((e && e.stack) || e) };
@@ -6492,6 +6509,12 @@ function termRenderChecks(obs) {
     "场景 TERM：errorMessage 的 HTML 只当纯文本渲染（XSS 阴控：不生成节点、不触发 onerror）",
     term?.xssInjected === false && term?.liveVisible === true,
     err || `xssInjected=${term?.xssInjected}`,
+  );
+  add(
+    "场景 TERM：同轮中途 error 后又被恢复 ⇒ 提示收进过程组、空壳消息不单独占行且计数不把 notice 算工具",
+    term?.recoveredInGroup === true && term?.recoveredNoStandalone === true
+      && String(term?.recoveredLabel).includes("思考 1 轮") && String(term?.recoveredLabel).includes("调用工具 0 次"),
+    err || `inGroup=${term?.recoveredInGroup} noStandalone=${term?.recoveredNoStandalone} label=${term?.recoveredLabel}`,
   );
   return results;
 }
