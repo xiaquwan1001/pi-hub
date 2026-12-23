@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.79.1 — 2026-12-23（工作区 lastUsedAt 内容时间 + P2 测试修复；消费 protocol 1.18.0 / web 0.78.0 / android 0.65.1）
+
+> 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.78.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.79.1 | 0.78.0 | 0.65.1 |；protocolVersion 仍 1。
+
+- **工作区 lastUsedAt 内容时间**：`GET /v1/workspaces` 的 live 行 `lastUsedAt` 改用会话文件 mtime/内容钟/startedAt（与 live 帧、`/v1/sessions` 同口径），不再用会被只读 RPC/lease 刷新的 `lastActivity`；旧形状缺 `updatedAt` 才回落；`test/workspaces.mjs` 加坏样本自证，`test/live-content-time.mjs` 扩到 5 条阴控。
+- **既有测试 FAIL 清理**：`test/web-ui.mjs --selftest` W-PIN 阴控改 `replaceAll`；`test/web-render.mjs` 场景 L 会话时间改相对当前时间并对准 `/w/r1` 组内按钮。
+- **文档**：`docs/PROTOCOL.md` 补 `updatedAt` 来源与 `/v1/workspaces` `lastUsedAt` 口径。
+- **测试/门**：`scripts/gate.sh --fast` FAIL=0 SKIP=0；cross-platform spec 565 断言 rc=0。
+
 ## v0.79.0 — 2026-12-23（会话索引/子代理归属门/绿点内容时间修复；消费 protocol 1.18.0 / web 0.78.0 / android 0.65.0）
 
 > 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.78.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.79.0 | 0.78.0 | 0.65.0 |；protocolVersion 仍 1。
