@@ -348,6 +348,9 @@ case "$MODE" in
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
+    # live 帧 updatedAt = 内容时间（2026-12-23 未读绿点复亮回归根因）：只读 RPC/lease 不刷新，真实内容事件才前进 + selftest 4 类坏样本
+    run_step "live-content-time" 300 node "$HUB/test/live-content-time.mjs"
+    run_step "live-content-time:selftest" 420 node "$HUB/test/live-content-time.mjs" --selftest
     # 全局 SSE `/v1/events`（dispatch-r13 S-LIVE）：无当前会话也收 session_live / live_sessions 快照 + per-session 兼容 + selftest
     run_step "global-events" 300 node "$HUB/test/global-events.mjs"
     run_step "global-events:selftest" 420 node "$HUB/test/global-events.mjs" --selftest

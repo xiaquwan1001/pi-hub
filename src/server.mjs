@@ -23,7 +23,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf } from "./sessions-index.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -1069,12 +1069,15 @@ function mergedSessions(
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
-    // 未落盘的行没有文件 mtime：`lastActivity` 是实时值（每个请求重新取快照），preview 取首条用户消息。
+    // 未落盘的行没有文件 mtime：`updatedAt` 取内容时间（内容钟/文件 mtime），拿不到才回落 startedAt；
+    // **不能**用 `lastActivity`（只读 RPC / lease 会刷新它）—— 否则刚读过的会话会重新变未读。
     const liveObj = registry.live?.get?.(id) ?? null;
     const rowInput = { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting };
     const liveness = resolveLiveness(rowInput, liveObj);
     const waiting = resolveWaiting(rowInput, liveObj);
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: session.lastActivity, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    const contentMs = contentUpdatedAtMs(session.sessionFile ?? liveObj?.sessionFile, liveObj?.lastContentAt);
+    const liveUpdatedAt = contentMs > 0 ? new Date(contentMs).toISOString() : (typeof session.startedAt === "string" ? session.startedAt : null);
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -2118,6 +2121,26 @@ export function createHubServer({
   };
   /** 取 registry 里的真会话对象（为了读 activeTools / state；快照里没有 activeTools）。 */
   const sessionObjectFor = (id) => (registry.live instanceof Map ? registry.live.get(id) ?? null : null);
+  /**
+   * live 帧行的「内容更新时间」：未读绿点（`updatedAt > readAt`）与最近活跃排序的判据。
+   *
+   * 优先级：会话文件 mtime / 会话内容钟（`lastContentAt`，只在真实内容/轮次事件推进）取较大者 →
+   * `startedAt`（会话创建时间；不随时间漂移）。**绝不**用 `lastActivity`（只读 RPC response / lease /
+   * 心跳都会 touch 它）或 `new Date()` 当「现在」：那会把刚读过的会话重新推成已完成未读（2026-12-23 回归）。
+   * @param {string} id
+   * @param {any} [snap] registry 事件/快照（可缺 sessionFile）
+   * @returns {string|null}
+   */
+  const liveContentUpdatedAt = (id, snap = null) => {
+    const sessionObj = sessionObjectFor(id);
+    const file = snap?.sessionFile ?? sessionObj?.sessionFile ?? sessionObj?.state?.sessionFile ?? null;
+    const contentMs = contentUpdatedAtMs(file, sessionObj?.lastContentAt);
+    if (contentMs > 0) return new Date(contentMs).toISOString();
+    const startedAt = snap?.startedAt ?? sessionObj?.startedAt;
+    if (typeof startedAt === "string" && startedAt) return startedAt;
+    if (Number.isFinite(startedAt)) return new Date(startedAt).toISOString();
+    return null;
+  };
   /** live_sessions 快照行的同一口径（server 内部帧；与 /v1/sessions 行只保留活跃状态所需字段）。
    * `inactive`（dispatch-r13 §1.4）：会话级不活跃标记，布尔缺省 false；快照与 delta 同口径。 */
   const liveRowOfSnapshot = (snap, inactiveIds = null) => {
@@ -2136,7 +2159,7 @@ export function createHubServer({
       liveness: state.liveness,
       waiting: waiting.waiting,
       expectWakeCount: waiting.expectWakeCount,
-      updatedAt: snap.lastActivity ?? null,
+      updatedAt: liveContentUpdatedAt(snap.id, snap),
       inactive: inactiveIds instanceof Set ? inactiveIds.has(snap.id) : false,
       // 注意：`live_sessions` 帧行形状由契约 events.fields 冻结（复核 P2-3）。SessionView 权威字段
       //（presence/work/owner/revivable…）只进 `/v1/sessions` 行与 `/v1/admin/status.liveSessions`；
@@ -2172,7 +2195,8 @@ export function createHubServer({
       expectWakeCount: waiting.expectWakeCount,
       // 只增字段（dispatch-r13 §1.4）：会话级不活跃标记（live:false 帧也带真实标记，供客户端回收槽位/徽标）。
       inactive: readSessionInactiveIds().has(ev.id),
-      updatedAt: ev.updatedAt ?? new Date().toISOString(),
+      // 内容时间（文件 mtime/内容钟/startedAt），不是 lastActivity：见 liveContentUpdatedAt。
+      updatedAt: liveContentUpdatedAt(ev.id, ev) ?? (typeof ev.updatedAt === "string" ? ev.updatedAt : null),
       ...(live ? {} : { reason: ev.reason ?? "stop" }),
       ts: Date.now(),
     };
@@ -2213,7 +2237,7 @@ export function createHubServer({
         isStreaming: snap?.isStreaming,
         isCompacting: snap?.isCompacting,
         pid: snap?.pid ?? session?.pid ?? null,
-        updatedAt: snap?.lastActivity ?? null,
+        updatedAt: liveContentUpdatedAt(id, snap),
         liveness,
       });
       changed.push(id);
@@ -3060,7 +3084,9 @@ export function createHubServer({
           const sessionObj = sessionObjectFor(row.id);
           const liveness = livenessFor(row, sessionObj);
           const waiting = rowWaiting(row, sessionObj);
-          return { ...row, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds.has(row.id) };
+          // `updatedAt` 给内容时间（与 live_sessions 帧同口径）：客户端 `?live=1` 对账也不得把
+          // lastActivity（被只读 RPC/lease 刷新）当成行更新时间。
+          return { ...row, updatedAt: liveContentUpdatedAt(row.id, row), parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds.has(row.id) };
         });
         return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
       }

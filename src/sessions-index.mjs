@@ -43,6 +43,33 @@ export function parentSessionIdOf(value) {
   return FILE_ID_RE.test(id) ? id : null;
 }
 
+/**
+ * 会话的「内容更新时间」（毫秒）：会话文件 mtime 与会话内容钟（`lastContentAt`）取较大者。
+ *
+ * 为什么两个取最大：
+ * - 会话文件 mtime 与 `/v1/sessions` 磁盘行 `updatedAt` 同源，是真实内容落盘时间（旧会话续跑/attach
+ *   不会把旧内容算成「刚更新」）；
+ * - `lastContentAt` 只在真实内容/轮次事件推进，覆盖「事件刚发出、文件还差几毫秒才 flush」的窗口；
+ * - 两者都没有（未落盘/测试 stub）返回 0，由调用方回落到 `startedAt`（**绝不**用 `lastActivity`，
+ *   它会被只读 RPC response / lease / 心跳 touch，也不允许用当前时间兜底）。
+ *
+ * @param {string|null|undefined} sessionFile 会话 jsonl 路径
+ * @param {number|null|undefined} lastContentAt 会话内容钟（毫秒）
+ * @returns {number}
+ */
+export function contentUpdatedAtMs(sessionFile, lastContentAt) {
+  let mtimeMs = 0;
+  if (sessionFile) {
+    try {
+      mtimeMs = fs.statSync(sessionFile).mtimeMs;
+    } catch {
+      mtimeMs = 0;
+    }
+  }
+  const contentMs = Number.isFinite(lastContentAt) && lastContentAt > 0 ? lastContentAt : 0;
+  return Math.max(mtimeMs, contentMs);
+}
+
 /** @type {{at:number, entries:any[]}} */
 let cache = { at: 0, entries: [] };
 

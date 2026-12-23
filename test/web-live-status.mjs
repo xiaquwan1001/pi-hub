@@ -139,6 +139,37 @@ if (SELFTEST) {
     (t) => t.replace("net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);"),
     "app.js",
   );
+  // ⑪ 2026-12-23 未读复亮回归阴控：
+  //  ① 退回无条件覆盖 updatedAt（旧实现）⇒ 「只读帧不推 updatedAt / 不复亮绿点」必红；
+  //  ② 过度修复（永不接受 updatedAt）⇒ 「真实轮次收口必须点亮绿点」必红；
+  //  ③ markRead 退回只用 Date.now()（不钳制 row.updatedAt）⇒ 源码/纯函数断言必红。
+  bad += run(
+    "live-frame-always-bumps-updatedAt",
+    (t) =>
+      t.replace(
+        '  if (norm.updatedAt && String(norm.updatedAt) > String(row.updatedAt ?? "") && (wasBusy || nextBusy || settledToDone)) {',
+        '  if (norm.updatedAt && String(norm.updatedAt) > String(row.updatedAt ?? "")) {',
+      ),
+    "live-status.js",
+  );
+  bad += run(
+    "never-accepts-content-time",
+    (t) =>
+      t.replace(
+        '  if (norm.updatedAt && String(norm.updatedAt) > String(row.updatedAt ?? "") && (wasBusy || nextBusy || settledToDone)) {',
+        '  if (false) {',
+      ),
+    "live-status.js",
+  );
+  bad += run(
+    "mark-read-no-clock-clamp",
+    (t) =>
+      t.replace(
+        "  state.readAt = allReadAt(state.readAt, [{ id, updatedAt: row?.updatedAt }], Date.now());",
+        "  state.readAt[id] = Date.now();",
+      ),
+    "sessions.js",
+  );
   bad += run(
     "global-stream-stopped-on-readonly-peek",
     (t) => t.replace("  stopStream();\n  // 只读/无流打开", "  stopStream(); stopGlobalStream();\n  // 只读/无流打开"),
@@ -179,7 +210,7 @@ const check = (name, ok, detail = "") => {
 const impl = await import(pathToFileURL(path.join(WEB_DIR, "live-status.js")).href);
 const { applyLiveEvent, applyLiveSnapshot, applyLocalSessionStatus, normalizeLiveRow } = impl;
 const statusMod = await import(pathToFileURL(path.join(WEB_DIR, "model-status.js")).href);
-const { liveLivenessOf, sessionBadgeText, rowIsBusy } = statusMod;
+const { liveLivenessOf, sessionBadgeText, rowIsBusy, allReadAt, newestUnreadIdsByWorkspace } = statusMod;
 const { groupHasActive, groupIndicator, groupHasUnread } = await import(pathToFileURL(path.join(WEB_DIR, "drawer.js")).href);
 
 const mkState = () => ({
@@ -599,6 +630,63 @@ check("groupHasActive：空 cwd 恒 false", groupHasActive({ cwd: "", rows: [{ i
       !/livePollTimer[\s\S]{0,300}if \(state\.stream\) return;/.test(sessionsSrc) &&
       /window\.addEventListener\("focus", \(\) => kickLiveSnapshot\(\)\)/.test(sessionsSrc),
   );
+}
+
+// ⑪ 2026-12-23 回归：已读后收到只读 live 帧/快照不得再变未读（绿点不复亮）；真实轮次完成必须点亮。
+{
+  const T = (s) => new Date(Date.UTC(2026, 11, 23, 12, 0, 0) + s * 1000).toISOString();
+  // 正控（复现 bug）：live idle/done 会话已读（readAt 晚于内容 updatedAt），随后收到只读活动触发的 live 帧
+  // （updatedAt = now > readAt，status idle / lastStatus done 都没变）⇒ 不得推进行 updatedAt、不得变 unread。
+  st = {
+    sessionId: "other",
+    streaming: false,
+    readAt: { s1: Date.parse(T(120)) },
+    sessions: [{ id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, updatedAt: T(60) }],
+    workspaces: [{ path: "/w/a", name: "a", sessions: 1, live: 1, lastUsedAt: T(60), inactive: false }],
+    liveSessions: [{ id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, updatedAt: T(60) }],
+  };
+  applyLiveEvent(st, { type: "session_live", id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, updatedAt: T(180) });
+  check("⑪ 只读活动帧（idle/done 同态，updatedAt=now）不推进行 updatedAt", st.sessions[0].updatedAt === T(60), st.sessions[0].updatedAt);
+  check(
+    "⑪ 已读后只读帧不把会话推回未读（组头 none + newestUnread 为空）",
+    groupIndicator({ cwd: "/w/a", rows: st.sessions }, st) === "none" &&
+      newestUnreadIdsByWorkspace([{ rows: st.sessions }], { readAtMs: st.readAt, currentId: st.sessionId }).size === 0,
+  );
+  // 全量快照同理（打开会话/重连时服务端发 live_sessions；只读活动不得让绿点复亮）。
+  applyLiveSnapshot(st, [{ id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, updatedAt: T(200) }]);
+  check(
+    "⑪ 只读对账快照（同态 idle/done）同样不推 updatedAt / 不复亮绿点",
+    st.sessions[0].updatedAt === T(60) && groupIndicator({ cwd: "/w/a", rows: st.sessions }, st) === "none",
+  );
+  // 移开焦点/切走（currentId 排除消失）后仍不亮：readAt 已追上内容时间。
+  st.sessionId = null;
+  check("⑪ 移开焦点（currentId 排除消失）后仍不亮：readAt 晚于内容时间", groupIndicator({ cwd: "/w/a", rows: st.sessions }, st) === "none");
+
+  // 阴控（防过度修复）：真实新一轮完成（running → done 且内容时间前进）必须点亮绿点。
+  st = {
+    sessionId: "other",
+    streaming: false,
+    readAt: { s1: Date.parse(T(100)) },
+    sessions: [{ id: "s1", cwd: "/w/a", live: true, status: "running", lastStatus: "running", isStreaming: true, isCompacting: false, updatedAt: T(60) }],
+    workspaces: [{ path: "/w/a", name: "a", sessions: 1, live: 1, lastUsedAt: T(60), inactive: false }],
+    liveSessions: [{ id: "s1", cwd: "/w/a", live: true, status: "running", lastStatus: "running", isStreaming: true, isCompacting: false, updatedAt: T(60) }],
+  };
+  applyLiveEvent(st, { type: "session_live", id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false, updatedAt: T(150) });
+  check(
+    "⑪ 真实轮次收口（running→done 且内容时间前进）推进 updatedAt 并点亮绿点",
+    st.sessions[0].updatedAt === T(150) &&
+      groupIndicator({ cwd: "/w/a", rows: st.sessions }, st) === "unread" &&
+      newestUnreadIdsByWorkspace([{ rows: st.sessions }], { readAtMs: st.readAt, currentId: st.sessionId }).has("s1"),
+  );
+  st.sessionId = "s1";
+  check("⑪ 当前正在看的会话不挂组头绿点（currentId 排除不变）", groupIndicator({ cwd: "/w/a", rows: st.sessions }, st) === "none");
+
+  // markRead 时钟钳制：纯函数 allReadAt = max(now, 行 updatedAt, 旧值)；sessions.js markRead 必须走它。
+  const clamped = allReadAt({ s1: 0 }, [{ id: "s1", updatedAt: T(300) }], Date.parse(T(200)));
+  check("⑪ 已读时间戳钳制：客户端时钟落后时取 max(now, row.updatedAt)", clamped.s1 === Date.parse(T(300)), String(clamped.s1));
+  const sessionsSrc2 = fs.readFileSync(path.join(WEB_DIR, "sessions.js"), "utf8");
+  const markReadBody = sessionsSrc2.slice(sessionsSrc2.indexOf("function markRead(id)"), sessionsSrc2.indexOf("export function markAllRead"));
+  check("⑪ sessions.js markRead 走 allReadAt（不再只用 Date.now()）", /allReadAt\(/.test(markReadBody) && /updatedAt/.test(markReadBody));
 }
 
 if (failures) {

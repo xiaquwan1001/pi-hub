@@ -2,6 +2,7 @@ import { EVICT_IDLE_MS, OFF_IDLE_MS, PARKED_GRACE_MS, STALE_ACTIVE_MS, WAITING_G
 import { parkedStateOf, workingStateOf } from "./auto-status.mjs";
 import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
+import { contentUpdatedAtMs } from "./sessions-index.mjs";
 import { AttachedSession } from "./attached-session.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 
@@ -93,6 +94,17 @@ export class Registry {
       const key = `${live}|${snap.status ?? ""}|${Boolean(snap.isStreaming)}|${Boolean(snap.isCompacting)}|${snap.cwd ?? fallbackCwd}`;
       if (reason === null && key === lastKey) return;
       lastKey = key;
+      // live 帧的 `updatedAt` 只给内容时间（文件 mtime / 内容钟 / 会话创建时间）——
+      // 不能用 `snap.lastActivity`（只读 RPC / lease 会刷新它）或当前时间：那会把刚读过的会话推成未读。
+      const contentMs = contentUpdatedAtMs(snap.sessionFile ?? session.sessionFile, session.lastContentAt);
+      const updatedAt =
+        contentMs > 0
+          ? new Date(contentMs).toISOString()
+          : typeof snap.startedAt === "string" && snap.startedAt
+            ? snap.startedAt
+            : Number.isFinite(snap.startedAt)
+              ? new Date(snap.startedAt).toISOString()
+              : null;
       this.#emitLive({
         id: snap.id ?? fallbackId,
         cwd: snap.cwd ?? fallbackCwd,
@@ -101,7 +113,7 @@ export class Registry {
         isStreaming: Boolean(snap.isStreaming),
         isCompacting: Boolean(snap.isCompacting),
         pid: snap.pid ?? session.pid ?? null,
-        updatedAt: snap.lastActivity ?? new Date().toISOString(),
+        updatedAt,
         reason,
       });
     };

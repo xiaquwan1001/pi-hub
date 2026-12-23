@@ -54,6 +54,30 @@ const READ_ONLY_COMMANDS = new Set([
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
 /**
+ * 「内容事件」类型：只有这些事件推进 `lastContentAt`（会话内容时间）。
+ * 只读 RPC response（get_state/get_entries/get_session_stats…）、lease、心跳、liveness 扫描
+ * 走 `touch()` 推 `lastActivity`，**不算**内容 —— `lastContentAt` 是 live 帧 `updatedAt`
+ * 的口径（客户端未读绿点/最近活跃排序按它判读），`lastActivity` 仍只服务淘汰/staleActiveMs。
+ */
+export const CONTENT_EVENT_TYPES = new Set([
+  "user_message",
+  "assistant_start",
+  "assistant_message",
+  "text_delta",
+  "thinking_delta",
+  "text_end",
+  "thinking_end",
+  "tool_call",
+  "tool_start",
+  "tool_progress",
+  "tool_end",
+  "turn_end",
+  "agent_end",
+  "settled",
+  "compaction_end",
+  "entry_appended",
+]);
+/**
  * spawn 的 `user_message` 落盘竞态窗口：pi 在 `message_end(user)` 事件之后才把该 user 条目 append 进
  * 会话文件，hub 收到事件时立刻读尾窗通常还没写完，所以短重试拿正式 `entryId`；超时降级旧行为（不带
  * entryId，不阻塞后续 assistant/tool 事件）。
@@ -221,6 +245,12 @@ export class LiveSession {
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
+    /**
+     * 会话内容时间（毫秒；0 = 还没有任何内容事件）：只在真实内容/轮次事件推进（见 CONTENT_EVENT_TYPES）。
+     * 与 lastActivity 分离：只读 RPC response / lease / 心跳会 touch() lastActivity，但绝不能刷新它，
+     * 否则刚读过的会话会被 live 帧的 updatedAt 推成「已完成未读」。
+     */
+    this.lastContentAt = 0;
     this.seq = 0;
     /**
      * seq 的「命名空间」：seq 从 1 开始、只在本对象内单调。hub 重启（或会话被回收后重建）
@@ -828,6 +858,7 @@ export class LiveSession {
       if (out === null || out === undefined) return null;
       event = out;
     }
+    if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();
     const ev = { seq: ++this.seq, ...event };
     this.ring.push(ev);
     if (this.ring.length > RING_MAX) this.ring.splice(0, this.ring.length - RING_MAX);

@@ -30,6 +30,7 @@ import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessag
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
+import { CONTENT_EVENT_TYPES } from "./pi-session.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -148,6 +149,11 @@ export class AttachedSession {
     this.log = opts.log ?? (() => {});
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
+    /**
+     * 会话内容时间（毫秒；0 = 还没有新内容）：与 LiveSession 同口径，只在 CONTENT_EVENT_TYPES 推进；
+     * 只读 RPC / touch() 不碰它（live 帧 updatedAt 的口径，见 pi-session.mjs）。
+     */
+    this.lastContentAt = 0;
     this.seq = 0;
     /** seq 的命名空间（与 LiveSession 同口径）：换进程/换对象 ⇒ 客户端重置 since 游标。 */
     this.epoch = `${process.pid}:${randomUUID()}`;
@@ -722,6 +728,7 @@ export class AttachedSession {
   }
 
   emit(event) {
+    if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();
     const ev = { seq: ++this.seq, ...event };
     this.ring.push(ev);
     if (this.ring.length > RING_MAX) this.ring.splice(0, this.ring.length - RING_MAX);
