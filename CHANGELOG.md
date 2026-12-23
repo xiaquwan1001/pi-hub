@@ -1,5 +1,15 @@
 # 变更记录（pi-hub）
 
+## v0.78.0 — 2026-12-23（插件运维端点/最近活跃门控测试；消费 protocol 1.17.0 / web 0.77.0 / android 0.64.0）
+
+> 依赖 pin：pi-hub-protocol ^1.17.0、pi-hub-web 精确 0.77.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.78.0 | 0.77.0 | 0.64.0 |；protocolVersion 仍 1。
+
+- **主机侧插件搜索/安装/删除与运维门**：新增 `src/plugin-ops.mjs` 与 `GET /v1/plugins/search`、`POST /v1/plugins/install`、`POST /v1/plugins/remove`（operator 门 + CSRF、主机串行、固定 argv、硬超时、`pi install/remove` 执行与全量 plugins 快照）；`test/plugin-ops.mjs` 正/阴控。
+- **队列 followUp 对账与 history 树缓存竞态**：强化 `queue-shadow` 对账守卫与 history 树缓存失效语义；`test/queue-move.mjs`、`test/rewind-tree.mjs` 回归。
+- **最近活跃排序门控测试**：新增 `test/web-recent-activity.mjs`（28 条，覆盖绿色正式汇报提交式提升、工具调用不重排、三档排序、刷新索引对账与不可信服务端表守卫），接入 `scripts/gate.sh --fast`。
+- **规范/意图同步**：`INTENT-B` Android 落点行号与 B-25 web 落点同步（`check-behavior-intents` FAIL=0）。
+- **测试/门**：`scripts/gate.sh --fast` FAIL=0（本机缺 `~/pi-plugins` 时 `plugin-contract-check` 诚实 SKIP）；`check-compat` PASS 10；cross-platform spec 565 断言 rc=0。
+
 ## v0.77.0 — 2026-12-22（web cwd 联想/布局/折叠回归断言；消费 web 0.76.0 / android 0.63.0）
 
 > 依赖 pin：pi-hub-protocol ^1.16.0、pi-hub-web 精确 0.76.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.77.0 | 0.76.0 | 0.63.0 |；protocolVersion 仍 1。
