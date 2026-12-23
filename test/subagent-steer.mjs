@@ -56,7 +56,11 @@ const RUN_DONE = uuid(202); // complete + marker（alive 真、state 终态）
 const RUN_NOMARK = uuid(203); // running 但没有 marker（alive=false）
 const RUN_FOREIGN = uuid(204); // 归属 OTHER 的 run
 const RUN_IDLE = uuid(205); // 归属 PARENT_IDLE 的活 run
+const HANDOFF_B = uuid(104); // handoff 新会话 B（handoffs.json 记 A→B）
+const RUN_OWNED_B = uuid(206); // 归属 HANDOFF_B 的活 run（直接 owned 正控）
 const NOW = Date.UTC(2026, 11, 12, 4, 0, 0);
+const IS_NO_STEER = SCENARIO === "no-steer";
+const IS_HANDOFF = SCENARIO === "handoff";
 
 /**
  * 假 `pi --mode rpc`：只回本测试要用的三类命令。
@@ -148,7 +152,7 @@ delete process.env.PI_SUBAGENT_RUNNER_PID;
 fs.writeFileSync(
   path.join(CTRL, "commands.json"),
   JSON.stringify(
-    SCENARIO === "main"
+    !IS_NO_STEER
       ? [
           { name: "help", description: "内置帮助", source: "builtin" },
           { name: "subagents-steer", description: "给运行中的子代理补一句话", source: "extension" },
@@ -220,9 +224,23 @@ marker(RUN_IDLE);
 writeRun(RUN_FOREIGN, status(RUN_FOREIGN, FILE_OTHER));
 marker(RUN_FOREIGN);
 
+// handoff 场景：新会话 B 通过 hub handoffs.json（A→B）继承血缘，B 的 jsonl 提到祖先 A 的 RUN_HOT
+// 与 B 自己的 RUN_OWNED_B（夹具里 A、B 共享 PROJECT/cwd，owner 按 status.json.sessionId 区分）。
+let FILE_B = null;
+if (IS_HANDOFF) {
+  FILE_B = writeSession(HANDOFF_B, [`Async workflow [${RUN_HOT}]\nAsync workflow [${RUN_OWNED_B}]`]);
+  writeRun(RUN_OWNED_B, status(RUN_OWNED_B, FILE_B));
+  marker(RUN_OWNED_B);
+  const lineageMod = await import(pathToFileURL(path.join(SRC_DIR, "handoff-lineage.mjs")).href);
+  lineageMod.linkHandoff(PARENT, HANDOFF_B, { relation: "handoff" });
+}
+
 // 假 pi 的 `get_state.sessionFile`：夹具会话 jsonl 的绝对路径（hub 据此把 live 会话与 agents[] 对上）。
-// main 场景只 live 一个 `PARENT`；no-steer 场景只 live 一个 `PARENT_IDLE`（两者不同时活，免得互指）。
-fs.writeFileSync(path.join(CTRL, "session-file.txt"), SCENARIO === "main" ? FILE_PARENT : FILE_IDLE);
+// main 场景只 live 一个 `PARENT`；no-steer 场景只 live 一个 `PARENT_IDLE`；handoff 场景只 live 一个 `HANDOFF_B`。
+fs.writeFileSync(
+  path.join(CTRL, "session-file.txt"),
+  IS_HANDOFF ? FILE_B : IS_NO_STEER ? FILE_IDLE : FILE_PARENT,
+);
 
 // ---------- 起临时 hub（真 HTTP、随机端口、假 pi，不碰生产 hub） ----------
 const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
@@ -268,7 +286,7 @@ check(
   listing.status === 200 && Array.isArray(listing.body?.agents) && listing.body.agents.some((a) => a.runId === RUN_HOT),
   `${listing.status} ${JSON.stringify(listing.body?.agents?.map((a) => [a.runId, a.state, a.alive]))}`,
 );
-if (SCENARIO === "main") {
+if (!IS_NO_STEER) {
   check(
     `caps 含位：命令表里有 subagents-steer ⇒ caps=["subagent-steer"]`,
     Array.isArray(listing.body?.caps) && listing.body.caps.includes("subagent-steer"),
@@ -387,6 +405,65 @@ if (SCENARIO === "main") {
   fs.writeFileSync(path.join(CTRL, "disposition.txt"), "handled");
 }
 
+// ---------- handoff 血缘场景：祖先 A→B，B 能看到但不可 steer；B 直接拥有的 run 仍可 steer ----------
+if (IS_HANDOFF) {
+  const liveB = await call("POST", "/v1/sessions", { id: HANDOFF_B, cwd: PROJECT });
+  check("handoff：新会话 B spawn 成 live（假 pi）：201", liveB.status === 201, `${liveB.status} ${JSON.stringify(liveB.body).slice(0, 120)}`);
+
+  const listB = await subagents(`session=${HANDOFF_B}&agents=1&limit=100`);
+  const ancestorAgent = listB.body?.agents?.find((a) => a.runId === RUN_HOT) ?? null;
+  const ownedAgent = listB.body?.agents?.find((a) => a.runId === RUN_OWNED_B) ?? null;
+  check(
+    "handoff：B 的 agents[] 仍能看到祖先 A 的 run（血缘可见）",
+    listB.status === 200 && ancestorAgent !== null && ancestorAgent.alive === true,
+    `${listB.status} ${JSON.stringify(listB.body?.agents?.map((a) => [a.runId, a.state, a.alive, a.steerable]))}`,
+  );
+  check(
+    "handoff：祖先 run 仍可展示但 steerable=false（ownerSessionId=A）",
+    ancestorAgent?.steerable === false && ancestorAgent?.ownerSessionId === PARENT,
+    JSON.stringify(ancestorAgent),
+  );
+  check(
+    "handoff：B 直接拥有的 run steerable=true（ownerSessionId=B）",
+    ownedAgent?.steerable === true && ownedAgent?.ownerSessionId === HANDOFF_B,
+    JSON.stringify(ownedAgent),
+  );
+  check(
+    "handoff：caps 仍是全局 subagent-steer（能力位 ≠ 逐 run 可操作）",
+    Array.isArray(listB.body?.caps) && listB.body.caps.includes("subagent-steer"),
+    JSON.stringify(listB.body?.caps),
+  );
+
+  const before = prompts().length;
+  const rejected = await steer(RUN_HOT, { session: HANDOFF_B, text: "旧会话的子代理也指挥一下" });
+  check(
+    "handoff：祖先 run ⇒ 409 not_steerable（不向当前 pi 注入）",
+    rejected.status === 409 && rejected.body?.error?.code === "not_steerable",
+    `${rejected.status} ${JSON.stringify(rejected.body)}`,
+  );
+  check(
+    "handoff：被拒时 fake pi prompts 没收到任何 /subagents-steer",
+    prompts().slice(before).length === 0 && !prompts().some((line) => String(line ?? "").includes(`/subagents-steer ${RUN_HOT}`)),
+    JSON.stringify(prompts().slice(before)),
+  );
+
+  const acceptedOwned = await steer(RUN_OWNED_B, { session: HANDOFF_B, text: "继续当前会话的子代理" });
+  check(
+    "handoff：B 直接 owned 的 run 仍 202 {accepted:true, runId, channel:\"prompt\"}",
+    acceptedOwned.status === 202 &&
+      acceptedOwned.body?.accepted === true &&
+      acceptedOwned.body?.runId === RUN_OWNED_B &&
+      acceptedOwned.body?.channel === "prompt",
+    `${acceptedOwned.status} ${JSON.stringify(acceptedOwned.body)}`,
+  );
+  const sentOwned = prompts().slice(before);
+  check(
+    "handoff：直接 owned 的报文逐字节仍是 `/subagents-steer <runId> <text>`",
+    sentOwned.length === 1 && sentOwned[0] === `/subagents-steer ${RUN_OWNED_B} 继续当前会话的子代理`,
+    JSON.stringify(sentOwned),
+  );
+}
+
 // ---------- 父会话非 live ⇒ 409 server_no_steer（两个场景都测） ----------
 const idle = await steer(RUN_IDLE, { session: PARENT_IDLE, text: "x" });
 check(
@@ -395,7 +472,7 @@ check(
   `${idle.status} ${JSON.stringify(idle.body)}`,
 );
 
-if (SCENARIO !== "main") {
+if (IS_NO_STEER) {
   // 命令表里没有 subagents-steer：live 父会话也得 409（与 caps 同一判据）。
   const liveIdle = await call("POST", "/v1/sessions", { id: PARENT_IDLE, cwd: PROJECT });
   check("no-steer 场景：父会话仍能 spawn 成 live", liveIdle.status === 201, `${liveIdle.status}`);
@@ -416,16 +493,28 @@ if (SCENARIO !== "main") {
 // ---------- 清理 + no-steer 反证 ----------
 await hub.close?.();
 if (SCENARIO === "main") {
-  // 同一套实现、不同命令表（子进程：`listCommands` 的 5 min 缓存是进程内的，必须换进程）。
-  const child = runSelf({ scenario: "no-steer", src: SRC_DIR });
-  const childFails = child.out.split("\n").filter((line) => line.startsWith("FAIL "));
-  check(
-    "no-steer 子场景（命令表里没有 subagents-steer）：caps 不置位 + 409 server_no_steer 全绿",
-    child.status === 0,
-    child.status === 0 ? "" : childFails.slice(0, 3).join(" / ") || `rc=${child.status}`,
-  );
-  // 把子进程的 FAIL 行搬上来：selftest 靠它们判「红的是预期那条」（不搬就只剩一个 rc）。
-  for (const line of childFails) console.log(`       ${line}`);
+  // 同一套实现、不同夹具/命令表（子进程：`listCommands` 的 5 min 缓存是进程内的，必须换进程）。
+  for (const childCase of [
+    {
+      scenario: "no-steer",
+      label: "no-steer 子场景（命令表里没有 subagents-steer）：caps 不置位 + 409 server_no_steer 全绿",
+    },
+    {
+      scenario: "handoff",
+      label:
+        "handoff 子场景（handoffs.json A→B）：祖先 run 可见但 steerable=false、POST 409 not_steerable 且不注入；B 自有 run 仍 202",
+    },
+  ]) {
+    const child = runSelf({ scenario: childCase.scenario, src: SRC_DIR });
+    const childFails = child.out.split("\n").filter((line) => line.startsWith("FAIL "));
+    check(
+      childCase.label,
+      child.status === 0,
+      child.status === 0 ? "" : childFails.slice(0, 3).join(" / ") || `rc=${child.status}`,
+    );
+    // 把子进程的 FAIL 行搬上来：selftest 靠它们判「红的是预期那条」（不搬就只剩一个 rc）。
+    for (const line of childFails) console.log(`       ${line}`);
+  }
 }
 fs.rmSync(ROOT, { recursive: true, force: true });
 console.log(failures === 0 ? "\nSUBAGENT-STEER: OK" : `\n${failures} FAIL`);
@@ -454,6 +543,21 @@ const MUTANTS = [
     replace: 'const SUBAGENTS_STEER_COMMAND = "subagents_steer";',
     expect: "202",
   },
+  {
+    name: "删掉 steerable 归属闸（祖先 run 也放行 ⇒ 旧 202 泄漏）",
+    file: "server.mjs",
+    find:
+      '          if (agent.steerable !== true) {\n            throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");\n          }',
+    replace: "          // 坏实现：不查归属闸，照旧往当前 pi 投 /subagents-steer",
+    expect: "handoff：祖先 run ⇒ 409 not_steerable",
+  },
+  {
+    name: "steerable 恒 true（祖先/旧会话 run 也标可操作）",
+    file: "subagent-runs.mjs",
+    find: "    const steerable = ownerSessionId !== null && ownerSessionId === session;",
+    replace: "    const steerable = true;",
+    expect: "handoff：祖先 run 仍可展示但 steerable=false",
+  },
 ];
 
 /** 在子进程里跑本文件（默认 scenario 或 selftest 子用例），回 {status, out}。 */
@@ -476,7 +580,7 @@ for (const [index, mutant] of MUTANTS.entries()) {
   try {
     fs.cpSync(realSrc, copySrc, { recursive: true });
     fs.copyFileSync(path.join(REPO, "package.json"), path.join(dir, "package.json"));
-    const file = path.join(copySrc, "server.mjs");
+    const file = path.join(copySrc, mutant.file ?? "server.mjs");
     const real = fs.readFileSync(file, "utf8");
     if (real.split(mutant.find).length !== 2) {
       console.error(`[selftest] FAIL 坏样本锚点不唯一/不存在：${mutant.name}\n       ← ${mutant.find}`);

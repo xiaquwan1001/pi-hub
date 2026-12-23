@@ -3283,6 +3283,14 @@ export function createHubServer({
           const agents = file ? subagentSummary(file, { agents: true, limit: MAX_AGENT_LIMIT }).agents : [];
           const agent = agents.find((entry) => entry.runId === runId) ?? null;
           if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
+          // 归属闸（与 agents[].steerable 同一判定）：只有**当前会话直接拥有**的 run 才允许投
+          // `/subagents-steer`。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但 pi-subagents
+          // 的 run ownership 只在同进程 succession 链里继承；hub handoff 新 spawn pi 并停旧进程 ⇒
+          // 跨进程不继承 ownership，插件会 ownsRun 拒收并落 isError，hub 若照旧回 202 就是谎报。
+          // 无权时直接 409 not_steerable，绝不向当前 pi 注入 `/subagents-steer`。
+          if (agent.steerable !== true) {
+            throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");
+          }
           // 插件侧门限：只有 running/queued 能 steer，终态要 `subagent_resume`。
           if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
             throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");

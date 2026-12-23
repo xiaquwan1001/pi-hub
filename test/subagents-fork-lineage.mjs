@@ -185,6 +185,17 @@ async function runAssertions({ server, runs }) {
     ok("父会话 childSessionOf 越界仍拒", runs.childSessionOf(parentFile, RUN_ESC) === null, String(runs.childSessionOf(parentFile, RUN_ESC)));
   }
 
+  // ---------- 1b. steerable：父会话直接拥有的 run 可操作；fork/继承来的 run 仅展示不可操作 ----------
+  {
+    runs.clearSubagentCaches();
+    const parentAgents = runs.subagentSummary(parentFile, { force: true, agents: true });
+    ok(
+      "父会话直接拥有的 run：steerable=true 且 ownerSessionId=P1",
+      parentAgents.agents.length === 3 && parentAgents.agents.every((a) => a.steerable === true && a.ownerSessionId === P1),
+      JSON.stringify(parentAgents.agents.map((a) => [a.runId, a.steerable, a.ownerSessionId])),
+    );
+  }
+
   // ---------- 2. pi 头 parentSession 的 fork 子会话：看到父会话 run + 解析父 root 的子会话 ----------
   {
     runs.clearSubagentCaches();
@@ -198,6 +209,11 @@ async function runAssertions({ server, runs }) {
       "（坏样本自证：exact-id 归属下 F1 会一个 run 都看不到）",
       summary.total > 0 && !ownsExact(F1, P1),
       `total=${summary.total} exact=${ownsExact(F1, P1)}`,
+    );
+    ok(
+      "fork 子会话继承来的 run：仍可见但 steerable=false 且 ownerSessionId=P1（不猜同进程 succession）",
+      summary.agents.length === 3 && summary.agents.every((a) => a.steerable === false && a.ownerSessionId === P1),
+      JSON.stringify(summary.agents.map((a) => [a.runId, a.steerable, a.ownerSessionId])),
     );
     ok(
       "fork 子会话 childSessionOf 解析到父 sessionRoot 内的子会话（RUN_A → CHILD_A）",
@@ -232,6 +248,11 @@ async function runAssertions({ server, runs }) {
       JSON.stringify({ session: summary.session, total: summary.total, active: summary.active, ids: ids(summary.agents) }),
     );
     ok(
+      "hub 血缘 fork 子会话继承来的 run 一律 steerable=false（ownerSessionId=P1）",
+      summary.agents.length === 3 && summary.agents.every((a) => a.steerable === false && a.ownerSessionId === P1),
+      JSON.stringify(summary.agents.map((a) => [a.runId, a.steerable, a.ownerSessionId])),
+    );
+    ok(
       "hub 血缘 fork 子会话 childSessionOf 仍能解析父 root 的子会话",
       runs.childSessionOf(f2File, RUN_A)?.childSessionId === CHILD_A,
       JSON.stringify(runs.childSessionOf(f2File, RUN_A)),
@@ -259,6 +280,11 @@ async function runAssertions({ server, runs }) {
       "GET /v1/subagents?session=F1&agents=1 → 200，含父会话 run 且子会话 id 可解析",
       subRes.status === 200 && subBody.total === 3 && subBody.active === 1 && subBody.agents.find((a) => a.runId === RUN_A)?.childSessionId === CHILD_A,
       `${subRes.status} ${JSON.stringify({ total: subBody.total, active: subBody.active })}`,
+    );
+    ok(
+      "GET /v1/subagents?session=F1&agents=1 的 agent 带 additive steerable=false / ownerSessionId=P1",
+      Array.isArray(subBody.agents) && subBody.agents.every((a) => a.steerable === false && a.ownerSessionId === P1),
+      JSON.stringify(subBody.agents?.map((a) => [a.runId, a.steerable, a.ownerSessionId])),
     );
 
     // 有活跃子代理（RUN_B marker）⇒ fork 409 busy + hint，零 fork RPC
@@ -325,6 +351,16 @@ const MUTANTS = [
   {
     name: "删掉越界检查（不校验子会话文件前缀）",
     edits: [{ file: "subagent-runs.mjs", find: "if (!roots.some((prefix) => file.startsWith(prefix))) continue;", replace: "if (false) continue;" }],
+  },
+  {
+    name: "steerable 恒 true（继承来的 run 也标可操作）",
+    edits: [
+      {
+        file: "subagent-runs.mjs",
+        find: "const steerable = ownerSessionId !== null && ownerSessionId === session;",
+        replace: "const steerable = true;",
+      },
+    ],
   },
 ];
 

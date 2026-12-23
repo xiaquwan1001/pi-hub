@@ -508,26 +508,30 @@ function cloneSummary(value) {
 }
 
 /**
- * 本会话（含祖先链）认领的 run 集合 + 每个 run 的 status/marker。
+ * 本会话（含祖先链）认领的 run 集合 + 每个 run 的 status/marker/owner。
  * `buildSummary`（面板计数）与 `captureSubagentHandoff`（重启前交接采集）共用同一份归属/
  * 容器展开口径，避免出现第二份「哪些 run 算本会话的」规则。
- * `overBudget`（可选）：采集期传 `() => 已超时`，在展开/认领循环的每一步检查预算，
- * 命中即提前返回已有结果并置 `truncated:true`（防单会话采集 overshoot 挤占重启 SIGTERM 窗口）。
+ * `owner` = `status.json.sessionId` 解析出的归属会话 id（解析不出是 null）；`steerable` 的
+ * 判定要用它区分「当前会话直接拥有」与「祖先血缘可见」——二者都进 runs（展示/计数），
+ * 但只有前者可操作（`POST /v1/subagents/:runId/steer`）。`overBudget`（可选）：采集期传
+ * `() => 已超时`，在展开/认领循环的每一步检查预算，命中即提前返回已有结果并置
+ * `truncated:true`（防单会话采集 overshoot 挤占重启 SIGTERM 窗口）。
  * @param {string} sessionFile
  * @param {string} root
  * @param {(() => boolean)|null} [overBudget]
- * @returns {{runs: Map<string, {status: any|null, marker: boolean}>, boot: {id: string|null, hasProc: boolean}, truncated: boolean}}
+ * @returns {{runs: Map<string, {status: any|null, marker: boolean, owner: string|null}>, boot: {id: string|null, hasProc: boolean}, truncated: boolean}}
  */
 function collectSessionRuns(sessionFile, root, overBudget = null) {
   const exceeded = typeof overBudget === "function" ? () => overBudget() === true : () => false;
   const session = parentSessionIdOf(sessionFile);
-  // 归属范围 = 当前会话 + 祖先链（显式 fork/handoff 出的新分支仍看得到父会话发起的 run；
-  // pi-subagents 自己的 succession 继承链只在进程内，这里按落盘血缘补上）。
+  // 展示/计数范围 = 当前会话 + 祖先链（显式 fork/handoff 出的新分支仍看得到父会话发起的 run；
+  // pi-subagents 自己的 succession 继承链只在进程内，这里按落盘血缘补上可见性——**不**代表可 steer，
+  // 可操作性由 buildSummary 的 steerable 按「归属会话是否当前会话」单独判定）。
   const ancestry = sessionAncestry(sessionFile);
   const owns = (owner) => owner === null || ancestry.ids.has(owner);
   const boot = currentBoot();
   const markerIds = activeMarkerRunIds(root);
-  /** runId -> {status:object|null, marker:boolean}；只装本会话的 run。 */
+  /** runId -> {status:object|null, marker:boolean, owner:string|null}；只装本会话（含祖先链）的 run。 */
   const runs = new Map();
 
   // 候选集 = jsonl 提到的 ∪ workflow 容器引用的真实子 run（BFS，允许容器套容器）。
@@ -599,12 +603,12 @@ function collectSessionRuns(sessionFile, root, overBudget = null) {
       const owner = sessionIdFromStatus(status);
       if (!owns(owner)) continue;
       if (skipsContainer(runId, status)) continue;
-      runs.set(runId, { status, marker: false });
+      runs.set(runId, { status, marker: false, owner });
       continue;
     }
     // status.json 缺失/损坏：只有在 run 目录真的存在时才留下（mission id / 请求 id 没有目录），
-    // 归属只能靠「本会话 jsonl 提到过」这条一手证据。
-    if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false });
+    // 归属只能靠「本会话 jsonl 提到过」这条一手证据（owner 无从确认 ⇒ null，不可 steer）。
+    if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false, owner: null });
   }
 
   if (!truncated) {
@@ -625,7 +629,7 @@ function collectSessionRuns(sessionFile, root, overBudget = null) {
         }
         if (!owns(owner)) continue;
         if (skipsContainer(runId, status)) continue;
-        runs.set(runId, { status, marker: true });
+        runs.set(runId, { status, marker: true, owner });
         continue;
       }
       const known = runs.get(runId);
@@ -644,13 +648,21 @@ function buildSummary(sessionFile, root) {
   let active = 0;
   let unversioned = 0;
   const agents = [];
-  for (const [runId, { status, marker }] of runs) {
+  for (const [runId, { status, marker, owner }] of runs) {
     const state = runState(status, boot);
     states[state] = (states[state] ?? 0) + 1;
     if (status && !isVersioned(status)) unversioned += 1;
     const alive = marker && !provablyDead(status, boot);
     if (alive) active += 1;
-    agents.push(agentEntry(runId, status, state, alive));
+    const ownerSessionId = typeof owner === "string" && owner ? owner : null;
+    // 保守的归属判定（不是「同进程 succession」的完整推断）：pi-subagents 的 run ownership 只认
+    // 同进程 succession 链，hub handoff 会新 spawn pi 并停旧进程 ⇒ 跨进程不继承 ownership，且
+    // 插件没有受支持的跨进程继承入口。hub 无从确认同进程 succession，只能用它确实能从落盘确认
+    // 的一手证据：status.json.sessionId 解析出的归属会话 id 是否 == 当前会话 id。祖先（fork/handoff）
+    // 或其他会话拥有的 run 仍可展示/计数，但可操作性一律 false；owner 缺失/解析不出同样 false（不猜）。
+    // 终态/非 running 仍由 alive/state 门与 409 not_alive 单独拦，不在这里混判。
+    const steerable = ownerSessionId !== null && ownerSessionId === session;
+    agents.push(agentEntry(runId, status, state, alive, { steerable, ownerSessionId }));
   }
   agents.sort(compareAgents);
   const sorted = {};
@@ -724,7 +736,7 @@ function failureReasonOf(status, state) {
  * `durationMs` = `lastUpdate`（无则 `lastActivityAt`）− `startedAt`，缺失 → null。
  * 状态与徽标同一套 `runState()` 判据，`unknown` 原样给出（客户端显示「状态未知」）。
  */
-function agentEntry(runId, status, state, alive) {
+function agentEntry(runId, status, state, alive, ownership = {}) {
   const step = firstStep(status);
   const startedAt = msOrNull(status?.startedAt);
   const lastAt = msOrNull(status?.lastUpdate) ?? msOrNull(status?.lastActivityAt);
@@ -743,6 +755,10 @@ function agentEntry(runId, status, state, alive) {
     lastActivityAt: isoOrNull(lastAt),
     failureReason: failureReasonOf(status, state),
     alive,
+    // 只增字段：`steerable` = 当前会话对这条 run 有直接归属（能否投 `/subagents-steer` 的归属前置；
+    // 仍受 alive/state 与 caps 约束）；`ownerSessionId` = 落盘可确认的归属会话 id（看不出是 null）。
+    steerable: ownership.steerable === true,
+    ownerSessionId: ownership.ownerSessionId ?? null,
   };
 }
 

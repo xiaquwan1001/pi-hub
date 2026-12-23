@@ -663,6 +663,17 @@ check(
 );
 const byRun = Object.fromEntries(v2Agents.agents.map((entry) => [entry.runId, entry]));
 check(
+  "steerable/ownerSessionId（只增字段）：直接拥有的 run steerable=true、owner=当前会话；无 status.json 的 run 不可确认 ⇒ false/null",
+  byRun[RUN_V2_HOT].steerable === true &&
+    byRun[RUN_V2_HOT].ownerSessionId === ID_V2 &&
+    byRun[RUN_V2_UNK].steerable === false &&
+    byRun[RUN_V2_UNK].ownerSessionId === null,
+  JSON.stringify({
+    hot: [byRun[RUN_V2_HOT].steerable, byRun[RUN_V2_HOT].ownerSessionId],
+    unk: [byRun[RUN_V2_UNK].steerable, byRun[RUN_V2_UNK].ownerSessionId],
+  }),
+);
+check(
   "entry 字段逐项对得上 status.json：label/agent/toolCount/turnCount/durationMs",
   byRun[RUN_V2_HOT].label === "lane hot" &&
     byRun[RUN_V2_HOT].agent === "worker" &&

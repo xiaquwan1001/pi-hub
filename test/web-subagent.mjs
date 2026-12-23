@@ -481,6 +481,17 @@ function pureAssertions(sub) {
   check("steerPlan：会话缺失 ⇒ invalid_session（与服务端 400 invalid_session 同口径）", sub.steerPlan({ capabilities: ["subagent-steer"], runId: "r", text: "x" }).reason === "invalid_session");
   check("steerPlan：文本为空 ⇒ empty_text", sub.steerPlan({ capabilities: ["subagent-steer"], session: "p", runId: "r", text: "   " }).reason === "empty_text");
   check("steerPlan：坏入参不抛（null/undefined/字符串）", sub.steerPlan(null).ok === false && sub.steerPlan(undefined).ok === false && sub.steerPlan("nope").reason === "server_no_steer");
+  const steerInherited = sub.steerPlan({ capabilities: ["subagent-steer"], runId: "run-inherited", session: "parent-1", text: "继续", steerable: false });
+  check(
+    "steerPlan：agents[].steerable=false（祖先/旧会话 run）⇒ 不产出请求计划（not_steerable）",
+    steerInherited.ok === false && steerInherited.reason === "not_steerable",
+    JSON.stringify(steerInherited),
+  );
+  check(
+    "steerPlan：steerable=true 或缺字段（旧服务端）⇒ 旧行为不变",
+    sub.steerPlan({ capabilities: ["subagent-steer"], runId: "run-a", session: "parent-1", text: "继续", steerable: true }).ok === true &&
+      sub.steerPlan({ capabilities: ["subagent-steer"], runId: "run-a", session: "parent-1", text: "继续" }).ok === true,
+  );
 
   // ---- steerUiState：caps 三种形状（无字段 / 空数组 / 含位） ----
   const uiMissing = sub.steerUiState({ runId: "run-a", text: "继续" });
@@ -510,6 +521,25 @@ function pureAssertions(sub) {
     sub.steerUiState({ caps: [42, { name: "subagent-steer" }, "subagent-resume"], runId: "r", text: "x" }).enabled === false,
   );
   check("steerUiState：坏入参不抛（null/undefined/字符串）", sub.steerUiState(null).enabled === false && sub.steerUiState("nope").canSend === false);
+  const uiInherited = sub.steerUiState({ caps: ["subagent-steer"], runId: "run-inherited", text: "继续", steerable: false });
+  check(
+    "steerUiState：caps 有但 run steerable=false ⇒ 禁用并提示「旧会话」不能指挥",
+    uiInherited.enabled === false &&
+      uiInherited.canSend === false &&
+      uiInherited.placeholder === "该子代理属于已交接的旧会话，当前会话不能继续指挥" &&
+      uiInherited.disabledText === "该子代理属于已交接的旧会话，当前会话不能继续指挥",
+    JSON.stringify(uiInherited),
+  );
+  check(
+    "steerUiState：steerable=true 或缺字段（旧服务端）⇒ 仍按 caps 可用（旧行为不变）",
+    sub.steerUiState({ caps: ["subagent-steer"], runId: "run-a", text: "继续", steerable: true }).enabled === true &&
+      sub.steerUiState({ caps: ["subagent-steer"], runId: "run-a", text: "继续" }).enabled === true,
+  );
+  check(
+    "steerUiState：以旧会话为提示时不再误挂「服务端未接线」只读横幅（caps 仍含位）",
+    uiInherited.showReadOnlyNote === false,
+    String(uiInherited.showReadOnlyNote),
+  );
   check(
     "steerUiState：showReadOnlyNote — steer 可用时隐藏只读提示，旧服务端/坏 caps 显示（对齐安卓）",
     uiMissing.showReadOnlyNote === true && uiEmpty.showReadOnlyNote === true && uiOn.showReadOnlyNote === false &&
@@ -528,6 +558,12 @@ function pureAssertions(sub) {
   check("steerResultText 400 invalid_text ⇒ 「内容不能为空」", rInvalid.ok === false && rInvalid.text === "内容不能为空", JSON.stringify(rInvalid));
   const rUnknown = sub.steerResultText(404, { error: { code: "unknown_run" } });
   check("steerResultText 404 unknown_run ⇒ 「找不到这个子代理 run」", rUnknown.ok === false && rUnknown.text === "找不到这个子代理 run", JSON.stringify(rUnknown));
+  const rNotSteerable = sub.steerResultText(409, { error: { code: "not_steerable" } });
+  check(
+    "steerResultText 409 not_steerable ⇒ 「该子代理属于已交接的旧会话，当前会话不能继续指挥」",
+    rNotSteerable.ok === false && rNotSteerable.clear === false && rNotSteerable.text === "该子代理属于已交接的旧会话，当前会话不能继续指挥",
+    JSON.stringify(rNotSteerable),
+  );
   check(
     "steerResultText：表外的码（409 steer_rejected / 500 / 502 带码 / 网络）⇒ 带状态码的通用失败（有码就一并带，与安卓同拼写）、不装成功",
     sub.steerResultText(409, { error: { code: "steer_rejected" } }).text === "发送失败（HTTP 409 steer_rejected）" &&
@@ -805,6 +841,36 @@ async function behaviorAssertions(sub, state) {
   await flush();
   check("caps 缺失：点了也不发 steer 请求（客户端门挡住，不只是 disabled 属性）", steerRequests().length === 0, JSON.stringify(steerRequests()));
   check("caps 缺失：不会谎报已发送", steerResult.textContent !== "已发送（服务端已接受）", steerResult.textContent);
+
+  // ---- 场景 5b：run steerable=false（祖先/交接前旧会话）⇒ 即使 caps 含位也禁用并给明确提示 ----
+  resetHarness();
+  state.sessionId = "parent-1";
+  const inheritedAgent = { ...agentA, runId: "run-inherited", childSessionId: "child-inherited", steerable: false };
+  sub.openChildSession(inheritedAgent, [inheritedAgent], ["subagent-steer"]);
+  await flush();
+  check(
+    "steerable=false：输入框与按钮保持 disabled，占位给出旧会话提示",
+    steerInput.disabled === true &&
+      steerButton.disabled === true &&
+      steerInput.placeholder === "该子代理属于已交接的旧会话，当前会话不能继续指挥",
+    `${steerInput.disabled} / ${steerInput.placeholder}`,
+  );
+  check(
+    "steerable=false：层内只读横幅不冒充「服务端未接线」（caps 含位，问题在归属）",
+    node("subagent-view-note").hidden === true,
+    String(node("subagent-view-note").hidden),
+  );
+  requests.length = 0;
+  steerInput.value = "强行指挥旧会话子代理";
+  fire(steerInput, "input");
+  fire(steerButton, "click");
+  await flush();
+  check(
+    "steerable=false：点了也不发 steer 请求（客户端门挡住，服务端另有 409 not_steerable）",
+    steerRequests().length === 0,
+    JSON.stringify(steerRequests()),
+  );
+  check("steerable=false：不会谎报已发送", steerResult.textContent !== "已发送（服务端已接受）", steerResult.textContent);
 
   // ---- 场景 6：409 server_no_steer ⇒ 退回 disabled + 「服务端未接线」 ----
   resetHarness();
@@ -1178,8 +1244,14 @@ const MUTANTS = [
   {
     name: "改回永远 disabled（入口不看 caps，恒禁用）",
     file: "subagent.js",
-    find: "  const enabled = hasSteerCapability(caps);",
+    find: "  const enabled = capability && owned;",
     replace: "  const enabled = false; // 坏实现：入口永远 disabled",
+  },
+  {
+    name: "删掉 steerable=false 门（祖先/旧会话继承的 run 也当可操作）",
+    file: "subagent.js",
+    find: "  const owned = steerable !== false;",
+    replace: "  const owned = true; // 坏实现：不看 agents[].steerable",
   },
   {
     name: "状态码文案表删一条（409 not_alive 退化成通用失败）",
@@ -1202,7 +1274,7 @@ const MUTANTS = [
   {
     name: "只读提示恒显示（steer 可用仍挂「只读」旧文案）",
     file: "subagent.js",
-    find: "    showReadOnlyNote: !enabled,",
+    find: "    showReadOnlyNote: !capability,",
     replace: "    showReadOnlyNote: true, // 坏实现：不看能力位",
   },
   {
