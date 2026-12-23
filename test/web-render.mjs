@@ -90,6 +90,7 @@ const fixtureImage = path.join(uploadDir, "r1-attach-thumb.png");
 const fixtureText = path.join(uploadDir, "r1-attach-note.txt");
 fs.writeFileSync(fixtureImage, onePixelPng);
 fs.writeFileSync(fixtureText, "第一行\nhello-attachment\n最后一行\n");
+const fixtureTextBodyMarker = "hello-attachment";
 // handoff brief 窄口夹具（真实 server 端到端）：AGENT_DIR/state/agent-handoff/briefs/*.md 必须能经 cookie 读到正文。
 const agentDir = tempDir("pi-hub-render-agent-");
 process.env.PI_HUB_AGENT_DIR = agentDir;
@@ -715,6 +716,14 @@ const SCENARIO_F_CLICK_TEXT = `(async () => {
   const body = document.getElementById("attach-preview-body");
   for (let i = 0; i < 100 && !body.textContent.includes(fx.marker); i += 1) await new Promise((r) => setTimeout(r, 50));
   const pre = body.querySelector(".attach-preview-text");
+  const pathEl = document.getElementById("attach-preview-path");
+  const copyPath = document.getElementById("attach-preview-copy-path");
+  const copyContent = document.getElementById("attach-preview-copy-content");
+  const download = document.getElementById("attach-preview-download");
+  const keyEvent = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+  document.dispatchEvent(keyEvent);
+  const selection = window.getSelection?.();
+  const selectedText = selection?.toString?.() ?? "";
   return {
     clicked: true,
     panelVisible: !panel.hidden && panel.checkVisibility(),
@@ -723,6 +732,15 @@ const SCENARIO_F_CLICK_TEXT = `(async () => {
     // 纯文本：标记在 pre 的 textContent 里且没有子元素（不渲染 HTML）
     plainText: Boolean(pre) && pre.textContent.includes(fx.marker) && pre.children.length === 0,
     width: Math.round(panel.getBoundingClientRect().width),
+    pathVisible: !pathEl.hidden && pathEl.checkVisibility() && pathEl.textContent === fx.text,
+    copyPathVisible: !copyPath.hidden && copyPath.checkVisibility() && copyPath.textContent.length > 0,
+    copyContentVisible: !copyContent.hidden && copyContent.checkVisibility() && copyContent.textContent.length > 0,
+    downloadVisible: !download.hidden && download.checkVisibility(),
+    downloadHref: download.getAttribute("href") ?? "",
+    downloadName: download.getAttribute("download") ?? "",
+    ctrlAPrevented: keyEvent.defaultPrevented,
+    ctrlAInPanel: Boolean(selection?.anchorNode && panel.contains(selection.anchorNode)),
+    ctrlASelected: selectedText,
   };
 })()`;
 
@@ -765,12 +783,18 @@ const SCENARIO_F_DEGRADE = `(async () => {
   const body = document.getElementById("attach-preview-body");
   const protectedPath = i18n.t("attachment.protectedPath");
   for (let i = 0; i < 100 && !body.textContent.includes(protectedPath); i += 1) await new Promise((r) => setTimeout(r, 50));
+  const pathEl = document.getElementById("attach-preview-path");
+  const copyPath = document.getElementById("attach-preview-copy-path");
+  const download = document.getElementById("attach-preview-download");
   return {
     cardCount: item.el.querySelectorAll(".attachment-card").length,
     panelVisible: !document.getElementById("attach-preview").hidden,
     protectedPath: body.textContent.includes(protectedPath),
     needsToken: body.textContent.includes(i18n.t("attachment.needToken")),
     text: body.textContent,
+    pathVisible: !pathEl.hidden && pathEl.textContent === fx.outside,
+    copyPathVisible: !copyPath.hidden,
+    downloadHidden: download.hidden === true,
     errs: (window.__errs || []).length,
   };
 })()`;
@@ -6824,6 +6848,20 @@ function scenarioChecks(obs) {
     err(fClickText) || `panel=${fClickText?.panelVisible} marker=${fClickText?.hasMarker} plain=${fClickText?.plainText} title=「${fClickText?.title}」`,
   );
   add(
+    "场景 F（A4b）：预览侧栏始终显示磁盘路径 + 复制路径/复制内容/保存到本地按钮",
+    fClickText?.pathVisible === true && String(fClickText?.pathText ?? fClickText?.title ?? "").length > 0 &&
+      fClickText?.copyPathVisible === true && fClickText?.copyContentVisible === true &&
+      fClickText?.downloadVisible === true && String(fClickText?.downloadHref).includes("/v1/files?path=") &&
+      String(fClickText?.downloadHref).includes("download=1") && fClickText?.downloadName === "r1-attach-note.txt",
+    err(fClickText) || JSON.stringify({ path: fClickText?.pathVisible, cp: fClickText?.copyPathVisible, cc: fClickText?.copyContentVisible, dl: fClickText?.downloadVisible, href: fClickText?.downloadHref, name: fClickText?.downloadName }),
+  );
+  add(
+    "场景 F（A4c）：面板内 Ctrl+A 只选面板正文（含文件内容、不含页面其它正文）",
+    fClickText?.ctrlAPrevented === true && fClickText?.ctrlAInPanel === true &&
+      String(fClickText?.ctrlASelected ?? "").includes(fixtureTextBodyMarker) && !String(fClickText?.ctrlASelected ?? "").includes("看这两个附件"),
+    err(fClickText) || `prevented=${fClickText?.ctrlAPrevented} inPanel=${fClickText?.ctrlAInPanel} sel=${JSON.stringify(String(fClickText?.ctrlASelected ?? "").slice(0, 80))}`,
+  );
+  add(
     "场景 F（A4）：点图片卡 ⇒ 全屏查看器可见（原图走 /v1/files?path=）",
     fClickImage?.clicked === true && fClickImage.viewerVisible === true && String(fClickImage.src).includes("/v1/files?path="),
     err(fClickImage) || `viewer=${fClickImage?.viewerVisible} src=${String(fClickImage?.src).slice(0, 60)}`,
@@ -6837,6 +6875,11 @@ function scenarioChecks(obs) {
     "场景 F（A5）：敏感 denylist 路径（AGENT_DIR/auth.json）⇒ 面板写「该路径受保护」，且不产生未捕获错误",
     fDegrade?.cardCount === 1 && fDegrade.panelVisible === true && fDegrade.protectedPath === true && fDegrade.needsToken === false && fDegrade.errs === 0,
     err(fDegrade) || `card=${fDegrade?.cardCount} panel=${fDegrade?.panelVisible} 文案=${String(fDegrade?.text).slice(0, 40)} errs=${fDegrade?.errs}`,
+  );
+  add(
+    "场景 F（A5b）：403 仍显示磁盘路径并提供复制路径（保存到本地隐藏，不诱导 403 下载）",
+    fDegrade?.pathVisible === true && fDegrade?.copyPathVisible === true && fDegrade?.downloadHidden === true,
+    err(fDegrade) || JSON.stringify({ path: fDegrade?.pathVisible, cp: fDegrade?.copyPathVisible, dlHidden: fDegrade?.downloadHidden }),
   );
   const fChip = (obs.steps ?? []).find((st) => st && st.__fchip) ?? null;
   add(

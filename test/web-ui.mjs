@@ -3998,12 +3998,14 @@ const DRAFT_BASE = {
   attach: attachmentSource,
   composer: read("web/composer.js"),
   inlineEdit: read("web/inline-edit.js"),
+  sessions: read("web/sessions.js"),
+  actions: read("web/actions.js"),
   html,
   css,
 };
 
 /** U2 结构接线：接受任意源文本（`--selftest` 换成旧形状再跑，必红）。 */
-function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, css: c }) {
+function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, sessions: se, actions: ac, html: h, css: c }) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   add(
@@ -4082,7 +4084,32 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, html: h, 
       ZH["attachment.needToken"] === "这类路径需要运维授权（operator）：请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
       ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载；如需查看其它附件，请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
       ZH["attachment.noPath"] === "这条附件只有文件名，没有可预览或下载的路径。" &&
-      /if \(status === 401 \|\| status === 403\) \{[\s\S]{0,700}?attach-preview-path/.test(a),
+      /if \(status === 401 \|\| status === 403\) \{[\s\S]{0,700}?syncPreviewActions\(previewPath, pathName, \{ canDownload: false \}\)/.test(a),
+  );
+  add(
+    "附件预览侧栏：始终显示磁盘路径行 + 复制路径/复制内容/保存到本地按钮（非仅 403 才给路径）",
+    h.includes('id="attach-preview-path"') && h.includes('id="attach-preview-copy-path"') &&
+      h.includes('id="attach-preview-copy-content"') && h.includes('id="attach-preview-download"') &&
+      a.includes("pathEl.hidden = !path;") && a.includes('pathEl.textContent = path || "";') &&
+      a.includes("copyPath.hidden = !path;") && a.includes("download.hidden = !path || !canDownload;") &&
+      a.includes("fileUrl(path, { download: true })") && a.includes("navigator.clipboard.writeText") &&
+      a.includes('t("attachment.copyPath")') && a.includes('t("attachment.copyContent")') &&
+      a.includes('t("attachment.saveLocal")') && a.includes("syncPreviewActions(previewPath, pathName);") &&
+      ZH["attachment.copyPath"] === "复制路径" && ZH["attachment.saveLocal"] === "保存到本地" &&
+      EN_TABLE["attachment.copyPath"] === "Copy path" && EN_TABLE["attachment.saveLocal"] === "Save locally",
+  );
+  add(
+    "附件预览面板内 Ctrl+A 只选面板正文（不选整页）",
+    a.includes("(event.ctrlKey || event.metaKey)") && a.includes('String(event.key ?? "").toLowerCase() === "a"') &&
+      a.includes("panel.contains(event.target)") && a.includes("range.selectNodeContents(body)") &&
+      a.includes("event.preventDefault();"),
+  );
+  add(
+    "切换会话自动收起附件预览/图片查看器（openSession 与 resetSessionView 都收）",
+    se.includes('import { closeAttachmentPreview, closeImageViewer } from "./attachments.js";') &&
+      se.includes("export function closeAttachmentOverlays() {") &&
+      /export async function openSession[\s\S]*?closeAttachmentOverlays\(\);[\s\S]*?closeDrawer\(\);/.test(se) &&
+      ac.includes("closeAttachmentOverlays") && /export async function resetSessionView[\s\S]*?closeAttachmentOverlays\(\);/.test(ac),
   );
   add(
     "U2 样式：编辑框附件行 flex:none；chip-open 可点主体（focus-visible 可见）",
@@ -4142,6 +4169,24 @@ if (process.argv.includes("--selftest")) {
           'code === "path_not_allowed" ? "attachment.protectedPath" : "attachment.needToken"',
           'code === "path_not_allowed" ? "attachment.binary" : "attachment.binary"',
         ),
+    },
+    {
+      field: "attach",
+      needle: "附件预览侧栏：始终显示磁盘路径行",
+      label: "路径行退回只在 403 分支显示（旧形状）",
+      mutate: (t) => t.replace('pathEl.hidden = !path;', 'pathEl.hidden = true;'),
+    },
+    {
+      field: "attach",
+      needle: "附件预览面板内 Ctrl+A",
+      label: "Ctrl+A 不拦截（选中整页旧形状）",
+      mutate: (t) => t.replace("range.selectNodeContents(body);", "range.selectNodeContents(document.documentElement);"),
+    },
+    {
+      field: "sessions",
+      needle: "切换会话自动收起",
+      label: "切会话不收起预览面板（旧形状）",
+      mutate: (t) => t.replace("  closeAttachmentOverlays();\n  closeDrawer();", "  closeDrawer();"),
     },
   ];
   for (const control of controls) {
