@@ -5,7 +5,7 @@
  * 两层覆盖：
  *   1) 纯函数 `normalizeWorkspacePath` / `aggregateWorkspaces`：坏样本自证（`/w/` 与 `/w` 同组、
  *      `../` 折叠、空 cwd 不入表、limit 截断 `truncated=true`）、排序（`lastUsedAt` 降序 → path 升序）、
- *      live 合并（计数 + `lastActivity` 并入 `lastUsedAt`）；
+ *      live 合并（计数 + live 内容 `updatedAt` 并入 `lastUsedAt`，不读 `lastActivity`）；
  *   2) 真 http server（127.0.0.1:0）：路由形状、鉴权（未登录 401）、`limit` 校验与截断。
  *
  * 不 spawn pi、不联网：会话库用 `PI_CODING_AGENT_SESSION_DIR` 指到 tmp 现造的 jsonl。
@@ -124,7 +124,7 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
   const live = [{ cwd: "/live-newest", updatedAt: iso(90) }, { cwd: "/live-no-activity" }];
   const out = aggregateWorkspaces(rows, live);
   const order = out.workspaces.map((w) => w.path);
-  check("排序：lastUsedAt 降序，无时间（live 没 lastActivity）排最后",
+  check("排序：lastUsedAt 降序，无时间（live 无内容 updatedAt）排最后",
     JSON.stringify(order) === JSON.stringify(["/live-newest", "/new", "/old", "/live-no-activity"]), order.join(","));
   check("聚合：无时间信息的工作区 lastUsedAt=null（不编造 1970）",
     out.workspaces.find((w) => w.path === "/live-no-activity").lastUsedAt === null,
@@ -144,9 +144,9 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
   check("live 合并：live=1 且 sessions=2（两个计数不互相污染）", w.live === 1 && w.sessions === 2, JSON.stringify(w));
   check("live 合并：lastUsedAt 取 max(会话 updatedAt, live 内容 updatedAt)，不用 lastActivity",
     w.lastUsedAt === iso(50), `${w.lastUsedAt} vs ${iso(50)}`);
+  // 阴控坏样本：旧实现会把 live.lastActivity（iso(90)）并进 lastUsedAt —— 同一输入下旧值必须判红。
   checkWithBadSample("live 合并：lastActivity 更新不得盖过内容 updatedAt（只读 RPC/lease 不推工作区）",
-    (x) => x === iso(50), w.lastUsedAt,
-    aggregateWorkspaces(rows, [{ cwd: "/proj/", lastActivity: iso(90) }]).workspaces[0].lastUsedAt,
+    (x) => x === iso(50), w.lastUsedAt, iso(90),
     `got=${w.lastUsedAt}`);
   const legacy = aggregateWorkspaces([], [{ cwd: "/legacy", lastActivity: iso(70) }]).workspaces[0];
   check("live 合并：旧形状缺 updatedAt 时回落 lastActivity",
