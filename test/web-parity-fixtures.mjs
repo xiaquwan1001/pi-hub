@@ -733,11 +733,12 @@ const canonical = (value) => JSON.stringify(value, (_k, v) =>
 );
 
 /**
- * N6（rewind-any-point-r1）：共享回退点夹具（`.pi/plans/cross-platform/fixtures/rewind/*.json`）。
- * 每条 `{id, input:{entries, leafId, includeOffPath}, expected:{points, activeLeafId}}`；只比两端纯函数
- * 共同口径 `entryId/kind/landing/onActivePath/warning/expectedLeaf`（web `textPreview` 80 字 / android
- * `preview` 60 字与 labelKey 属端渲染差异，不入共同期望）。android 侧由 `RewindPointsTest` 内同值向量对账
- * （测试资源不在 spec-rewind 写面，见 LANE-spec-rewind.md 完成记录）。
+ * N6（rewind-any-point-r1）+ rewind-fidelity-r1：共享回退点夹具（`.pi/plans/cross-platform/fixtures/rewind/*.json`）。
+ * 每条 `{id, input:{entries, leafId, includeOffPath, includeAllEntries}, expected:{points, activeLeafId}}`；
+ * 比两端纯函数共同口径 `entryId/kind/landing/onActivePath/warning/expectedLeaf`；当该 case 的 expected
+ * 点带 `preview` 字段时再比预览文本（rewind-fidelity-r1 扩展夹具；截断上限仍属端渲染差异，向量保持短文）。
+ * `input.includeAllEntries`（默认 false）透传 `rewindPoints` 第三参（rewind-fidelity-r1 冻结契约 §3）。
+ * android 侧由 `RewindPointsTest` 内同值向量对账（测试资源不在 spec-rewind 写面，见 LANE-spec-rewind.md 完成记录）。
  * @param {string} [dir]
  * @returns {{cases:number, pass:number, fail:number, failures:string[]}}
  */
@@ -777,7 +778,11 @@ export function checkRewindFixtures(dir = REWIND_FIXTURES_DIR) {
       try {
         const result = rewindPoints(entries, c.input.leafId ?? null, {
           includeOffPath: c.input.includeOffPath === true,
+          includeAllEntries: c.input.includeAllEntries === true,
         });
+        const comparePreview = c.expected.points.some(
+          (pt) => pt && typeof pt === "object" && Object.prototype.hasOwnProperty.call(pt, "preview"),
+        );
         actual = {
           points: result.points.map((p) => ({
             entryId: p.entryId,
@@ -787,6 +792,7 @@ export function checkRewindFixtures(dir = REWIND_FIXTURES_DIR) {
             warning: p.warning ?? null,
             expectedLeaf:
               p.landing === "before" ? (byId.get(p.entryId)?.parentId ?? null) : p.entryId,
+            ...(comparePreview ? { preview: p.textPreview ?? "" } : {}),
           })),
           activeLeafId: result.activeLeafId,
         };
@@ -807,7 +813,10 @@ export function checkRewindFixtures(dir = REWIND_FIXTURES_DIR) {
   return out;
 }
 
-/** 回退点夹具阴控：好样本全绿；改 kind / 丢 warning / before 用 entry.id 当 expectedLeaf 均必红。 */
+/**
+ * 回退点夹具阴控：好样本全绿；改 kind / 丢 warning / before 用 entry.id 当 expectedLeaf /
+ * 漏新类型（compaction）/ all 默认泄漏 settings / usage 泄漏 / 预览字段改错 均必红。
+ */
 function selftestRewindFixtures() {
   let badCases = 0;
   const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "pi-hub-rewind-fixtures-selftest-"));
@@ -824,12 +833,14 @@ function selftestRewindFixtures() {
       badCases += 1;
       console.log(`[parity-web] FAIL rewind selftest 好样本应绿：${good.failures.slice(0, 2).join(" | ")}`);
     }
-    const mutate = (name, fn, label) => {
+    const mutate = (name, file, caseId, fn, label) => {
       const dir = copy(name);
-      const file = path.join(dir, "rewind-points-mixed.json");
-      const list = JSON.parse(fs.readFileSync(file, "utf8"));
-      fn(list[0]);
-      fs.writeFileSync(file, `${JSON.stringify(list, null, 2)}\n`);
+      const filePath = path.join(dir, file);
+      const list = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const target = caseId ? list.find((c) => c.id === caseId) : list[0];
+      if (!target) throw new Error(`selftest 找不到夹具 case=${caseId}（${file}）`);
+      fn(target);
+      fs.writeFileSync(filePath, `${JSON.stringify(list, null, 2)}\n`);
       const r = checkRewindFixtures(dir);
       if (r.fail > 0) console.log(`[parity-web] PASS rewind selftest ${label}必红`);
       else {
@@ -837,14 +848,52 @@ function selftestRewindFixtures() {
         console.log(`[parity-web] FAIL rewind selftest ${label}仍绿`);
       }
     };
-    mutate("kind", (c) => { c.expected.points[1].kind = "user"; }, "system 分类改坏");
-    mutate("warning", (c) => { c.expected.points[4].warning = null; }, "漏 dangling warning");
-    mutate("landing", (c) => { c.expected.points[1].expectedLeaf = "u2"; }, "before 落点用 entry.id");
+    mutate("kind", "rewind-points-mixed.json", null, (c) => { c.expected.points[1].kind = "user"; }, "system 分类改坏");
+    mutate("warning", "rewind-points-mixed.json", null, (c) => { c.expected.points[4].warning = null; }, "漏 dangling warning");
+    mutate("landing", "rewind-points-mixed.json", null, (c) => { c.expected.points[1].expectedLeaf = "u2"; }, "before 落点用 entry.id");
+    mutate(
+      "missing-new-kind",
+      "rewind-points-extended.json",
+      "rewind-points-extended-default",
+      (c) => { c.input.entries.find((e) => e.id === "cp1").type = "unknown_entry"; },
+      "漏新类型 compaction（点不在输出里）",
+    );
+    mutate(
+      "all-default-leak",
+      "rewind-points-extended.json",
+      "rewind-points-extended-default",
+      (c) => { c.input.includeAllEntries = true; },
+      "all 默认泄漏（includeAll=false 出现 settings 条目）",
+    );
+    mutate(
+      "usage-leak",
+      "rewind-points-extended.json",
+      "rewind-points-extended-default",
+      (c) => {
+        c.expected.points.push({
+          entryId: "us1",
+          kind: "usage",
+          landing: "at",
+          onActivePath: true,
+          warning: null,
+          expectedLeaf: "us1",
+          preview: "",
+        });
+      },
+      "usage 泄漏（usage 被列为点位）",
+    );
+    mutate(
+      "preview-wrong",
+      "rewind-points-extended.json",
+      "rewind-points-extended-default",
+      (c) => { c.expected.points.find((pt) => pt.entryId === "cp1").preview = "wrong summary"; },
+      "预览字段改错（compaction summary）",
+    );
     if (badCases) {
       console.log(`[parity-web] FAIL rewind selftest（${badCases} 组没落预期）`);
       return 1;
     }
-    console.log("[parity-web] PASS rewind selftest（改 kind/丢 warning/before 落点错必红，好样本必绿）");
+    console.log("[parity-web] PASS rewind selftest（改 kind/丢 warning/before 落点错/漏新类型/all 默认泄漏/usage 泄漏/预览错必红，好样本必绿）");
     return 0;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

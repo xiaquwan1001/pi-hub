@@ -7,6 +7,8 @@
  *   user / custom_message ⇒ `landing:"before"`、`leafId = parentId ?? null`、`text` 为正文；
  *   assistant / toolResult / aborted assistant / 旧分支 / 记账条目 ⇒ `landing:"at"`、`leafId = 自身 id`、`text:null`；
  * - 任意存在的 entry 都允许（不再限活动路径/user）；不存在 ⇒ 400 `invalid_command_args` + hint；
+ *   rewind-fidelity-r1 补正控：compaction / branch_summary / systemEntry（`role:"system"`）/ bashExecution /
+ *   label 均按 `landing:"at"`、`leafId=entry.id` 换叶（服务端不按客户端点位过滤）；
  * - 幂等：当前 leaf 已是目标落点 ⇒ 200 `unchanged:true` 且不再发 prompt；
  * - `warnings`：落点路径上有未配对 toolCall ⇒ `["dangling_tool_call"]`（不阻断）；配对后无；
  * - 并发：`/tree` 进 per-session `withQueueLock`（两个并发 `/tree` 不交错：第二个请求的 get_entries 在第一个 prompt 完成之后）；
@@ -63,6 +65,19 @@ const MIXED = [
   msg("a2", "u2", "assistant", "答二（中断）", { stopReason: "aborted" }),
   msg("u9", "a1", "user", "旁支旧问"),
   { type: "custom_message", id: "c1", parentId: "a1", timestamp: TS, customType: "hub-note", content: [{ type: "text", text: "注入说明" }] },
+];
+
+// 扩展元数据树（rewind-fidelity-r1）：u1 → se1(role:system) → be1(bashExecution) → cp1(compaction)
+// → bs1(branch_summary) → l1(label) → u2 → a2(leaf)；全为非 user/custom_message ⇒ 服务端落点均 "at"。
+const META_ENTRIES = [
+  msg("u1", null, "user", "第一问"),
+  msg("se1", "u1", "system", "系统提示快照"),
+  msg("be1", "se1", "bashExecution", "命令输出"),
+  { type: "compaction", id: "cp1", parentId: "be1", timestamp: TS, summary: "压缩摘要" },
+  { type: "branch_summary", id: "bs1", parentId: "cp1", timestamp: TS, summary: "分支摘要" },
+  { type: "label", id: "l1", parentId: "bs1", timestamp: TS, label: "标签" },
+  msg("u2", "l1", "user", "继续"),
+  msg("a2", "u2", "assistant", "答二"),
 ];
 
 // 工具树：u1 → ta(toolCall tc1) → tr1(toolResult tc1) → u2 → a2(leaf)
@@ -312,6 +327,33 @@ async function runAssertions(module) {
         r.status === 400 && r.body?.error?.code === "invalid_command_args" && typeof r.body?.error?.hint === "string" && r.body.error.hint.length > 0 && named(session.calls, "prompt").length === 0,
         `status=${r.status} body=${JSON.stringify(r.body)}`,
       );
+    });
+
+    // ---------- A7 rewind-fidelity-r1：元数据条目（compaction/branch_summary/systemEntry/bashExecution/label）----------
+    await withSession({ entries: META_ENTRIES, leafId: "a2" }, async (id, session) => {
+      const checks = [
+        ["cp1", "compaction 条目"],
+        ["bs1", "branch_summary 条目"],
+        ["se1", "message role=system（systemEntry）条目"],
+        ["be1", "message role=bashExecution 条目"],
+        ["l1", "label 条目"],
+      ];
+      for (const [entryId, name] of checks) {
+        const r = await command(id, `/tree ${entryId}`);
+        ok(
+          `${name} → 200 landing=at leafId=${entryId} text=null（服务端可 /tree 任意 entry）`,
+          r.status === 200 &&
+            r.body.ok === true &&
+            r.body.command === "tree" &&
+            r.body.entryId === entryId &&
+            r.body.landing === "at" &&
+            r.body.leafId === entryId &&
+            r.body.text === null &&
+            r.body.unchanged !== true &&
+            named(session.calls, "prompt").some((c) => c.payload?.message === `/hub-rewind ${entryId}`),
+          `status=${r.status} body=${JSON.stringify(r.body)}`,
+        );
+      }
     });
 
     // ---------- B1 toolResult（at）且路径上 toolCall 已配对 ⇒ 无 warnings ----------

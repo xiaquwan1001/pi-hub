@@ -1895,11 +1895,22 @@ if (SELFTEST) {
 }
 
 // ---------- peek-mode-r1：只看一眼不该拉起 pi（`GET /v1/sessions/:id` → 连不连流） ----------
+/** rewind-fidelity-r1：`attachReadOnly` 矩阵（只拦桌面 owner attach；idle/viewer 留空）。 */
+const peekAttachReadOnlyChecks = (peek) =>
+  [
+    ["live ⇒ false", { live: true, viewer: { pid: 1, alive: true, mode: "owner" } }, false],
+    ["idle（未运行）⇒ false", { live: false }, false],
+    ["viewer ⇒ false", { live: false, viewer: { pid: 2, alive: true, mode: "viewer" } }, false],
+    ["桌面 owner attach ⇒ true", { live: false, viewer: { pid: 3, alive: true, mode: "owner" } }, true],
+    ["过期 owner（alive:false）⇒ false", { live: false, viewer: { pid: 4, alive: false, mode: "owner" } }, false],
+    ["坏入参 null ⇒ false", null, false],
+  ].map(([label, input, want]) => ({ name: `peekState attachReadOnly：${label}`, ok: peek(input)?.attachReadOnly === want }));
 {
   // live：自己就是 owner，输入区不挂提示行，行为与改动前一致
   const live = peekState({ live: true, session: { id: "s1" }, viewer: { pid: 4242, alive: true, mode: "owner" } });
   check("peekState：live ⇒ live/非只读/无提示", live.live === true && live.readOnly === false && live.note === "");
   check("peekState：live 时 viewer 原样转出（mode 缺省按 owner）", live.viewer?.pid === 4242 && live.viewer?.alive === true && live.viewer?.mode === "owner");
+  check("peekState：live ⇒ attachReadOnly=false（旧 readOnly 语义保留）", live.attachReadOnly === false && live.readOnly === false);
 
   // 另一处打开（mode:"viewer"）：只读 + 「发送即接管」。这是本轮的核心文案口径
   const peeked = peekState({ live: false, viewer: { pid: 777, alive: true, mode: "viewer" } });
@@ -1920,15 +1931,41 @@ if (SELFTEST) {
   const desktop = peekState({ live: false, viewer: { pid: 9, alive: true, mode: "owner" } });
   check("peekState：桌面在写 ⇒ follow=true（attach 零 spawn，必须实时跟随）", desktop.follow === true && desktop.live === false && desktop.readOnly === true);
   check("peekState：桌面在写的文案是「实时跟随（只读）」而不是「发送即接管」", desktop.note === PEEK_NOTE_DESKTOP && desktop.note.includes("实时跟随") && !desktop.note.includes("接管"));
+  check("peekState：桌面 owner attach 才 attachReadOnly=true（旧 readOnly 仍为 true）", desktop.attachReadOnly === true && desktop.readOnly === true);
+  check("peekState：idle/viewer 的 attachReadOnly=false（回退允许走 /tree）", idle.attachReadOnly === false && peeked.attachReadOnly === false);
+  for (const row of peekAttachReadOnlyChecks(peekState)) check(row.name, row.ok);
   check("peekState：mode:viewer 不 follow（/events 会 404 not_live）", peeked.follow === false);
   check("peekState：指针过期（alive:false）退化成未运行（不冒充接管）", peekState({ live: false, viewer: { pid: 9, alive: false, mode: "viewer" } }).note === PEEK_NOTE_IDLE);
 
   // 坏入参：null / undefined / 非对象 / 字符串 live ⇒ 一律按「不能连」降级（宁可不实时，不拉起 pi）
   for (const bad of [null, undefined, {}, { live: "true" }, { live: 1 }, "nope", 7]) {
     const s = peekState(bad);
-    check(`peekState：坏入参 ${JSON.stringify(bad) ?? String(bad)} ⇒ live=false / readOnly=true / 不连流`, s.live === false && s.readOnly === true && s.follow === false);
+    check(`peekState：坏入参 ${JSON.stringify(bad) ?? String(bad)} ⇒ live=false / readOnly=true / attachReadOnly=false / 不连流`, s.live === false && s.readOnly === true && s.attachReadOnly === false && s.follow === false);
   }
   check("peekState：数组/非对象 viewer 当没有（不把字符串解构出脏字段）", peekState({ live: false, viewer: "live" }).viewer === null);
+}
+
+// 阴性控制（`--selftest`）：attachReadOnly 误用 `!live`（idle/viewer 也预拦只读）⇒ 矩阵必红。
+if (SELFTEST) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wj-peek-"));
+  try {
+    stageSelectionModelDeps(dir);
+    const modelSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model.js"), "utf8");
+    const mutated = modelSrc.replace("const attachReadOnly = !live && desktopAttach;", "const attachReadOnly = !live;");
+    const applied = mutated !== modelSrc;
+    fs.writeFileSync(path.join(dir, "model.js"), mutated);
+    const mod = await import(pathToFileURL(path.join(dir, "model.js")).href);
+    const red = peekAttachReadOnlyChecks(mod.peekState).filter((row) => !row.ok);
+    const ok = applied && red.some((row) => row.name.includes("idle") || row.name.includes("viewer"));
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：attachReadOnly 误用 !live（idle/viewer 也预拦）`
+        + (applied ? "" : "（替换未命中源码）")
+        + `（红 ${red.length} 条：${red.map((row) => row.name).join(" / ") || "无"}）`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // ---------- 抽屉搜索：工作区命中组（2026-12-13 用户报「搜 netease 没有匹配的会话」） ----------

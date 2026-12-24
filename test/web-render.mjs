@@ -5942,6 +5942,8 @@ const SCENARIO_RW_SETUP = `(async () => {
       sessions: state.sessions,
       liveSessions: state.liveSessions,
       streaming: state.streaming,
+      peeking: state.peeking,
+      attachReadOnly: state.attachReadOnly,
       items: state.items.slice(),
       historyRaw: state.historyRaw,
       historyTotal: state.historyTotal,
@@ -5956,6 +5958,7 @@ const SCENARIO_RW_SETUP = `(async () => {
     state.liveSessions = [{ id: "rw-s", cwd: "/work" }];
     state.streaming = false;
     state.peeking = false;
+    state.attachReadOnly = false;
     state.historyRaw = history;
     state.historyTotal = history.length;
     state.replayFloorMs = 0;
@@ -6341,6 +6344,84 @@ const SCENARIO_RW6 = `(async () => {
   } catch (e) { return { __rw: "rw6", __error: String((e && e.stack) || e) }; }
 })()`;
 
+const SCENARIO_RW7 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const { state } = await import(modUrl("state.js"));
+    const picker = await import(modUrl("rewind-picker.js"));
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    const rowsOf = () => [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
+      id: r.dataset.rewindEntry, kind: r.dataset.kind, text: r.textContent,
+    }));
+    // 追加新类型/设置条目（离主路径，需要 branches + all 才可见）
+    window.__rw.entries.push(
+      { id: "be1", parentId: "u3", type: "message", message: { role: "bashExecution", command: "ls -la", content: [] } },
+      { id: "cp1", parentId: "u3", type: "compaction", summary: "compacted summary" },
+      { id: "bs1", parentId: "u3", type: "branch_summary", summary: "branch summary text" },
+      { id: "lbl", parentId: "u3", type: "label", label: "checkpoint" },
+    );
+    // 1) idle（未运行·发送即启动）：peeking=true 但 attachReadOnly=false ⇒ 允许进入确认（不被误拦只读）
+    state.peeking = true;
+    state.attachReadOnly = false;
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const baseIdle = calls.length;
+    document.querySelector('[data-rewind-entry="a2"]').click();
+    const idleConfirm = {
+      shown: $("rewind-picker-confirm").hidden === false,
+      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
+      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
+      toast: $("toast").textContent,
+    };
+    document.querySelector("[data-rewind-cancel]")?.click();
+    const idleNoCmd = calls.slice(baseIdle).filter((c) => c.method === "POST").length;
+    // 2) 真正 attach owner（attachReadOnly=true）⇒ 预拦 只读会话不能回退，零命令
+    state.attachReadOnly = true;
+    document.querySelector('[data-rewind-entry="a2"]').click();
+    const attachBlocked = {
+      confirmButtonShown: Boolean(document.querySelector("[data-rewind-confirm]")),
+      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
+      toast: $("toast").textContent,
+      cmds: calls.slice(baseIdle).filter((c) => c.method === "POST").length,
+    };
+    // 3) 新类型/all：显示旧分支后 cp1/be1/bs1 默认即出，lbl 需勾 #rewind-picker-all；切开关不重拉 entries
+    state.attachReadOnly = false;
+    const entriesBase = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
+    const branches = $("rewind-picker-branches");
+    branches.checked = true;
+    branches.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(80);
+    const rowsDefault = rowsOf();
+    const allBox = $("rewind-picker-all");
+    allBox.checked = true;
+    allBox.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(80);
+    const rowsAll = rowsOf();
+    const entriesAfter = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
+    document.querySelector('[data-rewind-entry="lbl"]')?.click();
+    const allConfirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
+    document.querySelector("[data-rewind-cancel]")?.click();
+    picker.closeRewindPicker();
+    state.peeking = window.__rw.prev.peeking;
+    state.attachReadOnly = window.__rw.prev.attachReadOnly;
+    return {
+      __rw: "rw7",
+      idleConfirm,
+      idleNoCmd,
+      attachBlocked,
+      rowsDefault,
+      rowsAll,
+      entriesBase,
+      entriesAfter,
+      allConfirmEntry,
+      modalClosed: $("rewind-picker").hidden === true,
+    };
+  } catch (e) { return { __rw: "rw7", __error: String((e && e.stack) || e) }; }
+})()`;
+
 const SCENARIO_RW_CLEANUP = `(async () => {
   try {
     ${MODULE_URL_HELPER}
@@ -6358,6 +6439,8 @@ const SCENARIO_RW_CLEANUP = `(async () => {
     state.sessions = prev.sessions;
     state.liveSessions = prev.liveSessions;
     state.streaming = prev.streaming;
+    state.peeking = prev.peeking;
+    state.attachReadOnly = prev.attachReadOnly;
     state.items = prev.items;
     state.historyRaw = prev.historyRaw;
     state.historyTotal = prev.historyTotal;
@@ -6475,6 +6558,28 @@ function rwRenderChecks(obs) {
       String(r6?.rThink?.menu?.label).includes("回退到此处") && r6?.rThink?.menu?.missing === false &&
       r6?.rThink?.confirmEntry === "a4" && r6?.rThink?.confirmLanding === "at" && r6?.rThink?.modalOpen === true,
     err(r6) || JSON.stringify(r6?.rThink),
+  );
+  const r7 = step("rw7");
+  const r7All = Array.isArray(r7?.rowsAll) ? r7.rowsAll : [];
+  const r7DefaultIds = Array.isArray(r7?.rowsDefault) ? r7.rowsDefault.map((r) => r.id) : [];
+  const r7AllById = Object.fromEntries(r7All.map((r) => [r.id, r]));
+  add(
+    "RW7：idle（peeking=true/attachReadOnly=false）允许进入确认（不被误拦只读）；真正 attachReadOnly 才预拦且零命令",
+    r7?.idleConfirm?.shown === true && r7?.idleConfirm?.entry === "a2" &&
+      !String(r7?.idleConfirm?.hint).includes("只读会话不能回退") && r7?.idleNoCmd === 0 &&
+      r7?.attachBlocked?.confirmButtonShown === false &&
+      (String(r7?.attachBlocked?.hint).includes("只读会话不能回退") || String(r7?.attachBlocked?.toast).includes("只读会话不能回退")) &&
+      r7?.attachBlocked?.cmds === 0 && r7?.modalClosed === true,
+    err(r7) || JSON.stringify({ idle: r7?.idleConfirm, idleNoCmd: r7?.idleNoCmd, attach: r7?.attachBlocked }),
+  );
+  add(
+    "RW7：新类型默认可见 + #rewind-picker-all 才列 settings（lbl）；切开关不重拉 entries；自定义条目可确认",
+    r7DefaultIds.includes("be1") && r7DefaultIds.includes("cp1") && r7DefaultIds.includes("bs1") && !r7DefaultIds.includes("lbl") &&
+      r7AllById.be1?.kind === "bashExecution" && r7AllById.cp1?.kind === "compaction" &&
+      r7AllById.bs1?.kind === "branchSummary" && r7AllById.lbl?.kind === "label" &&
+      String(r7AllById.cp1?.text).includes("上下文压缩") && String(r7AllById.lbl?.text).includes("标签") &&
+      r7?.entriesBase === r7?.entriesAfter && r7?.allConfirmEntry === "lbl",
+    err(r7) || JSON.stringify({ def: r7DefaultIds, all: r7All.map((r) => [r.id, r.kind]), entries: [r7?.entriesBase, r7?.entriesAfter], confirm: r7?.allConfirmEntry }),
   );
   add(
     "RW6：触屏长按工具卡（400ms，a3）→ 菜单含「回退到此处」；点外关闭",
@@ -6740,6 +6845,7 @@ const RUNTIME_STEPS = [
   SCENARIO_RW4,
   SCENARIO_RW5,
   SCENARIO_RW6,
+  SCENARIO_RW7,
   SCENARIO_RW_CLEANUP,
   // 场景 SIDEBAR / DROP（user-todo-20261221-r3 web-ui）：折叠侧栏气泡栏不漏 + 全页面拖拽附件
   { viewport: { width: 1400, height: 900 } },
@@ -7418,7 +7524,7 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-WG", /^场景 WG/),
   scenarioUnit("web-render/scenario-N4", /^场景 N4/),
   scenarioUnit("web-render/scenario-N5", /^场景 N5/),
-  scenarioUnit("web-render/scenario-RW", /^RW[1-6]：/),
+  scenarioUnit("web-render/scenario-RW", /^RW[1-7]：/),
   scenarioUnit("web-render/scenario-SIDEBAR", /^场景 SIDEBAR/),
   scenarioUnit("web-render/scenario-DROP", /^场景 DROP/),
   scenarioUnit("web-render/scenario-TERM", /^场景 TERM/),

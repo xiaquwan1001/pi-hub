@@ -844,7 +844,7 @@ function rewindAnyFixture() {
   const text = (t) => [{ type: "text", text: t }];
   const entries = [
     { id: "u1", parentId: null, type: "message", message: { role: "user", content: text("第一问") } },
-    { id: "mc", parentId: "u1", type: "model_change", model: "x" },
+    { id: "mc", parentId: "u1", type: "model_change", modelId: "x" },
     { id: "sys", parentId: "mc", type: "message", message: { role: "user", content: "【pi:subagent:done】子代理完成" } },
     { id: "a2", parentId: "sys", type: "message", message: { role: "assistant", stopReason: "aborted", content: text("（被中断）") } },
     { id: "piSys", parentId: "a2", type: "message", message: { role: "system", content: text("pi 内部装载快照") } },
@@ -869,17 +869,18 @@ function rewindAnyChecks(rp) {
   const points = active.points;
   const byId = Object.fromEntries(points.map((p) => [p.entryId, p]));
   const ids = points.map((p) => p.entryId);
-  const wantOrder = ["u1", "sys", "a2", "u3", "a3", "tr1", "a4"];
+  const wantOrder = ["u1", "sys", "a2", "piSys", "cmp", "u3", "a3", "tr1", "a4"];
   check(
-    "RW-pure：混合树活动路径点位（顺序/类型齐全：user/system/interrupted/user/assistant/toolResult/assistant）",
+    "RW-pure：混合树活动路径点位（顺序/类型齐全：user/system/interrupted/systemEntry/compaction/user/assistant/toolResult/assistant）",
     JSON.stringify(ids) === JSON.stringify(wantOrder) &&
-      JSON.stringify(ids.map((id) => byId[id].kind)) === JSON.stringify(["user", "system", "interrupted", "user", "assistant", "toolResult", "assistant"]),
+      JSON.stringify(ids.map((id) => byId[id].kind)) === JSON.stringify(["user", "system", "interrupted", "systemEntry", "compaction", "user", "assistant", "toolResult", "assistant"]),
     JSON.stringify(ids.map((id) => [id, byId[id]?.kind])),
   );
   check(
-    "RW-pure：landing 语义 user/system=before，其余（interrupted/assistant/toolResult）=at",
+    "RW-pure：landing 语义 user/system=before，其余（interrupted/systemEntry/compaction/assistant/toolResult）=at",
     byId.u1?.landing === "before" && byId.sys?.landing === "before" && byId.u3?.landing === "before" &&
-      byId.a2?.landing === "at" && byId.a3?.landing === "at" && byId.tr1?.landing === "at" && byId.a4?.landing === "at",
+      byId.a2?.landing === "at" && byId.piSys?.landing === "at" && byId.cmp?.landing === "at" &&
+      byId.a3?.landing === "at" && byId.tr1?.landing === "at" && byId.a4?.landing === "at",
     JSON.stringify(ids.map((id) => [id, byId[id]?.landing])),
   );
   check(
@@ -888,9 +889,41 @@ function rewindAnyChecks(rp) {
       points.every((p) => p.onActivePath === true),
   );
   check(
-    "RW-pure：过滤记账/压缩/pi 内部 role=system/usage/label（不出现在点位里）",
-    ["mc", "cmp", "piSys", "usage", "lbl"].every((id) => !ids.includes(id)),
+    "RW-pure：默认过滤 settings 记账条目与 usage（model_change/label/usage 不列；role=system 归 systemEntry、compaction 默认列）",
+    ["mc", "usage", "lbl"].every((id) => !ids.includes(id)) && ids.includes("piSys") && ids.includes("cmp"),
     JSON.stringify(ids),
+  );
+  const allEntries = rp.rewindPoints(entries, "a4", { includeAllEntries: true });
+  const allById = Object.fromEntries(allEntries.points.map((p) => [p.entryId, p]));
+  check(
+    "RW-pure：includeAllEntries=true 才列 settings 条目（modelChange/label；usage 永远不列）",
+    allById.mc?.kind === "modelChange" && allById.mc?.landing === "at" &&
+      allById.lbl?.kind === "label" && allById.lbl?.landing === "at" &&
+      allById.lbl?.textPreview === "checkpoint" && allById.mc?.textPreview === "x" &&
+      !allEntries.points.some((p) => p.entryId === "usage"),
+    JSON.stringify(allEntries.points.map((p) => [p.entryId, p.kind, p.textPreview])),
+  );
+  const extended = [
+    { id: "eu1", parentId: null, type: "message", message: { role: "user", content: "run" } },
+    { id: "ebe", parentId: "eu1", type: "message", message: { role: "bashExecution", command: "ls -la", content: [] } },
+    { id: "ecp", parentId: "ebe", type: "compaction", summary: "compacted summary", tokensBefore: 10 },
+    { id: "ebs", parentId: "ecp", type: "branch_summary", summary: "branch summary text" },
+    { id: "eu2", parentId: "ebs", type: "message", message: { role: "user", content: "next" } },
+    { id: "ea2", parentId: "eu2", type: "assistant", content: "done" },
+  ];
+  // 用 message 形状覆盖 assistant（上面 ea2 故意用坏 type=assistant 不进点）
+  extended[5] = { id: "ea2", parentId: "eu2", type: "message", message: { role: "assistant", content: "done" } };
+  const extDefault = rp.rewindPoints(extended, "ea2", {});
+  const extAll = rp.rewindPoints(extended, "ea2", { includeAllEntries: true });
+  const extById = Object.fromEntries(extDefault.points.map((p) => [p.entryId, p]));
+  check(
+    "RW-pure：新默认类型 bashExecution/compaction/branchSummary 带预览与 at 落点；不因 includeAll=false 被滤掉",
+    JSON.stringify(extDefault.points.map((p) => p.entryId)) === JSON.stringify(["eu1", "ebe", "ecp", "ebs", "eu2", "ea2"]) &&
+      extById.ebe?.kind === "bashExecution" && extById.ebe?.textPreview === "ls -la" && extById.ebe?.landing === "at" &&
+      extById.ecp?.kind === "compaction" && extById.ecp?.textPreview === "compacted summary" && extById.ecp?.landing === "at" &&
+      extById.ebs?.kind === "branchSummary" && extById.ebs?.textPreview === "branch summary text" && extById.ebs?.landing === "at" &&
+      extAll.points.some((p) => p.entryId === "ecp" && p.kind === "compaction"),
+    JSON.stringify(extDefault.points.map((p) => [p.entryId, p.kind, p.textPreview, p.landing])),
   );
   check(
     "RW-pure：includeOffPath=false 不列旧支（b1/b2/cm1 不出现）",
@@ -1122,8 +1155,8 @@ function rewindEntryChecks(h) {
       /confirm: \{[^}]*landing: resolvedLanding/.test(picker),
   );
   check(
-    "RE-static：messages.js 系统通知/custom_message 渲染为注入条（rewind.pickerKindCustom 复用冻结键）",
-    messages.includes('item.messageType === "custom_message"') && messages.includes('t("rewind.pickerKindCustom")'),
+    "RE-static：messages.js 系统通知/custom_message 渲染为注入条（用 rewind.pickerKindCustomMessage 键，custom 键留给自定义条目）",
+    messages.includes('item.messageType === "custom_message"') && messages.includes('t("rewind.pickerKindCustomMessage")'),
   );
   check(
     "RE-static：model-blocks.js 兼容 custom_message 投影（不伪造聊天行，保留 entryId）",
@@ -1440,11 +1473,24 @@ async function selftest() {
     },
     {
       name: "rw-filter-leak",
-      note: "记账条目（model_change/compaction/usage）当点位列出 ⇒ RW-pure 判红",
+      note: "settings 记账条目（model_change/label）默认泄漏 ⇒ RW-pure 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "rewind-points.js", '  if (type !== "message") return null;', '  if (type !== "message") return { kind: REWIND_KINDS.USER, role: "user", landing: REWIND_LANDING.BEFORE };');
-        patch(web, "rewind-points.js", "    if (!POINT_ENTRY_TYPES.has(entry.type)) return;\n", "");
+        patch(web, "rewind-points.js", "const pointTypes = includeAllEntries ? ALL_ENTRY_TYPES : DEFAULT_ENTRY_TYPES;", "const pointTypes = ALL_ENTRY_TYPES;");
+        patch(web, "rewind-points.js", "if (includeAllEntries && SETTINGS_KIND_BY_TYPE[type]) {", "if (SETTINGS_KIND_BY_TYPE[type]) {");
+        const h = await makeHarness(web);
+        current = [];
+        rewindAnyChecks(h.rewindAny);
+        return current;
+      },
+    },
+    {
+      name: "rw-drop-new-kinds",
+      note: "漏新默认类型（compaction/systemEntry）⇒ RW-pure 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", 'if (type === "compaction") return { kind: REWIND_KINDS.COMPACTION, role: "compaction", landing: REWIND_LANDING.AT };', "if (type === \"compaction\") return null;");
+        patch(web, "rewind-points.js", 'if (role === "system") return { kind: REWIND_KINDS.SYSTEM_ENTRY, role, landing: REWIND_LANDING.AT };', 'if (role === "system") return null;');
         const h = await makeHarness(web);
         current = [];
         rewindAnyChecks(h.rewindAny);

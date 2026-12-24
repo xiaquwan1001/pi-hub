@@ -2070,6 +2070,7 @@ if (process.argv.includes("--selftest")) {
     /const desktopAttach = viewer\?\.alive === true && viewer\.mode === "owner";/.test(modelSrc)
     && /const follow = live \|\| desktopAttach;/.test(modelSrc));
   check("applyPeek 记 state.peeking（不是 follow 才算「只读打开中」）", peekFn.includes("state.peeking = !peek?.follow;"));
+  check("applyPeek 记 state.attachReadOnly（仅桌面 owner attach 才为 true；idle/viewer 允许回退）", peekFn.includes("state.attachReadOnly = peek?.attachReadOnly === true") && read("web/state.js").includes("attachReadOnly: false"));
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
   check("切会话先清旧流与旧提示", /setStreamingUi\(false\);\s*\n\s*\/\/[^\n]*\n\s*state\.claimedFor = null;\s*\n\s*applyPeek\(null\);/.test(sessionsSrc));
 
@@ -7703,10 +7704,14 @@ if (process.argv.includes("--selftest")) {
 const N6_REWIND_KEYS = [
   "rewind.pickerTitle", "rewind.pickerOpen", "rewind.pickerAria", "rewind.pickerSubtitle",
   "rewind.pickerLoading", "rewind.pickerEmpty", "rewind.pickerInactive", "rewind.pickerError",
-  "rewind.pickerIncludeBranches", "rewind.pickerCurrentLeaf", "rewind.pickerGroupTurn",
+  "rewind.pickerIncludeBranches", "rewind.pickerIncludeAll", "rewind.pickerCurrentLeaf", "rewind.pickerGroupTurn",
   "rewind.pickerKindUser", "rewind.pickerKindSystem", "rewind.pickerKindAssistant",
   "rewind.pickerKindInterrupted", "rewind.pickerKindToolResult", "rewind.pickerKindToolCall",
-  "rewind.pickerKindCustom", "rewind.pickerLandingBefore", "rewind.pickerLandingAt",
+  "rewind.pickerKindCustomMessage", "rewind.pickerKindCustom", "rewind.pickerKindBashExecution",
+  "rewind.pickerKindCompaction", "rewind.pickerKindBranchSummary", "rewind.pickerKindSystemEntry",
+  "rewind.pickerKindLabel", "rewind.pickerKindModelChange", "rewind.pickerKindThinkingLevelChange",
+  "rewind.pickerKindContextEdit", "rewind.pickerKindSessionInfo",
+  "rewind.pickerLandingBefore", "rewind.pickerLandingAt",
   "rewind.pickerWarnDangling", "rewind.pickerWarnUnsafe", "rewind.confirmTitle",
   "rewind.confirmBody", "rewind.confirmWarnBody", "rewind.confirmOk", "rewind.confirmCancel",
   "rewind.confirmBusy", "rewind.confirmReadOnly", "rewind.confirmNoEntry", "rewind.done",
@@ -7725,6 +7730,8 @@ const N6_UI_SRC = {
   en: read("web/i18n.en.js"),
   zhFrag: read("web/i18n/rewind.zh-CN.js"),
   enFrag: read("web/i18n/rewind.en.js"),
+  sessions: read("web/sessions.js"),
+  state: read("web/state.js"),
 };
 /** 去注释后的源码（判「无硬编码中文」只看字符串/代码，中文注释不算）。 */
 const n6StripComments = (text) =>
@@ -7797,6 +7804,21 @@ function n6UiChecks(src) {
       src.picker.includes("data-rewind-confirm"),
   );
   add(
+    "N6 只读判据：rewind-picker isReadOnly 只读 state.attachReadOnly（不读 state.peeking）；idle/viewer 可回退",
+    src.picker.includes("const isReadOnly = () => state.attachReadOnly === true;") &&
+      !/isReadOnly\s*=\s*\(\)\s*=>\s*state\.peeking/.test(src.picker) &&
+      src.sessions.includes("state.attachReadOnly = peek?.attachReadOnly === true") &&
+      src.state.includes("attachReadOnly: false"),
+  );
+  add(
+    "N6 全部条目开关：index.html #rewind-picker-all + picker includeAllEntries 透传 + 切换重算",
+    src.html.includes('id="rewind-picker-all"') &&
+      src.html.includes('data-i18n="rewind.pickerIncludeAll"') &&
+      src.picker.includes("rewind-picker-all") &&
+      src.picker.includes("onAllEntriesChange") &&
+      src.picker.includes("includeAllEntries: view.includeAll === true"),
+  );
+  add(
     "N6 直达接线：dialogs.js rewindHere→confirmRewindEntry；msg-menu.js assistant+entryId 插入 rewindHere（旧 rewind 保留）",
     /if \(act === "rewindHere"\)[\s\S]*?confirmRewindEntry\(item\?\.entryId \?\? "", \{ itemKind: item\?\.role \?\? null \}\);/.test(src.dialogs) &&
       /if \(act === "rewindPicker"\)[\s\S]*?openRewindPicker\(\{ sessionId: state\.sessionId \}\)/.test(src.dialogs) &&
@@ -7818,7 +7840,7 @@ function n6UiChecks(src) {
     const zhPh = n6Placeholders(src.zhFrag);
     const enPh = n6Placeholders(src.enFrag);
     add(
-      "N6 i18n 冻结 35 键：zh/en 片段键集相同且逐字齐全；占位符集合一致；两表引入并 spread 片段",
+      "N6 i18n 冻结 46 键：zh/en 片段键集相同且逐字齐全；占位符集合一致；两表引入并 spread 片段",
       JSON.stringify(zhKeys) === JSON.stringify(N6_REWIND_KEYS) &&
         JSON.stringify(enKeys) === JSON.stringify(N6_REWIND_KEYS) &&
         JSON.stringify([...zhPh].sort()) === JSON.stringify([...enPh].sort()) &&
@@ -7856,7 +7878,9 @@ if (process.argv.includes("--selftest")) {
     { field: "points", label: "漏 warning（悬空检测恒 false）", needle: "N6 纯模块 rewind-points.js", mut: (t) => t.replace("classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)", "false") },
     { field: "html", label: "删掉 btn-open-rewind-picker 入口", needle: "N6 UI 入口", mut: (t) => t.replace(/\s*<button id="btn-open-rewind-picker"[^>]*><\/button>/, "") },
     { field: "html", label: "去掉 aria-modal=true", needle: "N6 UI 容器", mut: (t) => t.replace('role="dialog" aria-modal="true" aria-labelledby="rewind-picker-title"', 'role="dialog" aria-labelledby="rewind-picker-title"') },
-    { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 35 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
+    { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 46 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
+    { field: "picker", label: "只读判据退回 state.peeking（idle 被误拦）", needle: "N6 只读判据", mut: (t) => t.replace("const isReadOnly = () => state.attachReadOnly === true;", "const isReadOnly = () => state.peeking === true;") },
+    { field: "picker", label: "includeAll 不传给 rewindPoints", needle: "N6 全部条目开关", mut: (t) => t.replace("includeAllEntries: view.includeAll === true,", "includeAllEntries: false,") },
     { field: "picker", label: "picker 硬编码中文（不走 t()）", needle: "N6 纯模块约束", mut: (t) => t.replace('user: "rewind.pickerKindUser",', 'user: "用户提问",') },
     { field: "dialogs", label: "删 rewindHere 直达接线", needle: "N6 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
     { field: "msgMenu", label: "menu 只留旧 rewind（去掉 rewindHere 插入）", needle: "N6 直达接线", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
