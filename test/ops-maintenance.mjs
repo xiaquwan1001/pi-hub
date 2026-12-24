@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 
 import { LOG_MAX_BYTES, logMaxBytesFromEnv, rotateLogFile } from "../src/log-rotate.mjs";
 import { pruneFiles, pruneOptionsFromEnv, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_TTL_MS } from "../src/prune-files.mjs";
+import { removeUploadFiles } from "../src/attachments.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-"));
 let failures = 0;
@@ -87,11 +88,24 @@ try {
     const root4 = path.join(tmp, "uploads4");
     fs.mkdirSync(root4, { recursive: true });
     mk(path.join(root4, "very-old-big"), 200, 30);
+    mk(path.join(root4, "fresh-default"), 5, 1);
     const r4 = pruneFiles(root4, { now });
-    check("默认参数不自动清理（TTL/个数/总量都不限）", r4.removed === 0 && fs.existsSync(path.join(root4, "very-old-big")), JSON.stringify(r4));
-    check("默认参数常量（0=不限）", UPLOAD_TTL_MS === 0 && UPLOAD_MAX_FILES === 0 && UPLOAD_MAX_BYTES === 0);
+    check("默认 TTL=7天：删 30 天旧文件、留 1 天新文件", r4.removed === 1 && !fs.existsSync(path.join(root4, "very-old-big")) && fs.existsSync(path.join(root4, "fresh-default")), JSON.stringify(r4));
+    check("默认参数常量（TTL 7天；个数/总量不限）", UPLOAD_TTL_MS === 7 * DAY && UPLOAD_MAX_FILES === 0 && UPLOAD_MAX_BYTES === 0);
     const opt = pruneOptionsFromEnv({ PI_HUB_UPLOAD_TTL_MS: "1000", PI_HUB_UPLOAD_MAX_FILES: "3" });
     check("env 覆盖回收参数", opt.maxAgeMs === 1000 && opt.maxFiles === 3 && opt.maxBytes === UPLOAD_MAX_BYTES, JSON.stringify(opt));
+
+    // 撤回/编辑清理：只删 UPLOAD_DIR 子树内的文件，目录外路径必须拒绝（防误删）
+    const root5 = path.join(tmp, "uploads5");
+    const outside = path.join(tmp, "outside.txt");
+    fs.mkdirSync(root5, { recursive: true });
+    fs.writeFileSync(path.join(root5, "inside.txt"), "in");
+    fs.writeFileSync(outside, "out");
+    const deleted = removeUploadFiles([path.join(root5, "inside.txt"), outside, path.join(root5, "missing.txt")], root5);
+    check("removeUploadFiles 只删 UPLOAD_DIR 子树内文件（目录外/不存在忽略）", deleted === 1 && !fs.existsSync(path.join(root5, "inside.txt")) && fs.existsSync(outside), String(deleted));
+    fs.writeFileSync(path.join(root5, "second.txt"), "2");
+    const badDelete = removeUploadFiles([path.join(root5, "second.txt")], path.join(tmp, "wrong-root"));
+    check("removeUploadFiles 坏样本：错 uploadDir 不得删文件", badDelete === 0 && fs.existsSync(path.join(root5, "second.txt")), String(badDelete));
   }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

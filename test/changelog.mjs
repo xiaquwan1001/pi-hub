@@ -115,6 +115,11 @@ check("normalizeVersion 去 v、拒绝非 semver", normalizeVersion("v1.2.3") ==
   const entries = parseChangelog(fs.readFileSync(path.join(REPO, "CHANGELOG.md"), "utf8"));
   const current = notesForVersion(entries, pkg.version);
   check(`CHANGELOG.md 有 package.json 的版本段（v${pkg.version}）`, Boolean(current), entries.map((e) => e.version).join(","));
+  check(
+    "CHANGELOG 当前段条目已清洗为纯文本（无 ** / 反引号 / markdown 链接）",
+    Boolean(current?.items?.length) && current.items.every((t) => !/\*\*|`|\[[^\]]+\]\([^)]+\)/.test(t)),
+    JSON.stringify(current?.items?.slice(0, 2)),
+  );
   check("本版段有日期与 ≥3 条条目（否则等于没写）", Boolean(current?.date) && (current?.items.length ?? 0) >= 3, JSON.stringify({ date: current?.date, items: current?.items.length }));
   check("本仓所有段都解析出了版本号", entries.every((e) => normalizeVersion(e.version)), entries.map((e) => e.version).join(","));
 }

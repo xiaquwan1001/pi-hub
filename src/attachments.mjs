@@ -156,6 +156,32 @@ export function tailAttachmentPaths(text) {
 }
 
 /**
+ * 删除一批上传目录内的附件文件（只删 UPLOAD_DIR 子树内普通文件/符号链接，目录外路径忽略）。
+ * 供队列撤回/编辑清理使用；调用方负责先排除仍被其它队列项引用的路径。
+ * @param {string[]} paths
+ * @param {string} [uploadDir]
+ * @returns {number} 实际删除数量
+ */
+export function removeUploadFiles(paths, uploadDir = UPLOAD_DIR) {
+  const root = path.resolve(uploadDir);
+  let removed = 0;
+  for (const p of paths ?? []) {
+    if (typeof p !== "string" || !p) continue;
+    const resolved = path.resolve(p);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) continue;
+    try {
+      const st = fs.lstatSync(resolved);
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+      fs.unlinkSync(resolved);
+      removed++;
+    } catch {
+      /* 不存在/已删/无权限均忽略 */
+    }
+  }
+  return removed;
+}
+
+/**
  * 正文去掉**尾部**附件尾注行（`[附件] <path>` / `📎 <name>` 及其前空行）后的文本。
  * 只剥尾部连续尾注行，正文中间同样文案不动。搜索匹配用：尾注路径是 hub 落盘的
  * `UPLOAD_DIR` 元数据（如 `~/.cache/pi-hub/uploads/...`），不是用户聊过的内容，不能当搜索命中。

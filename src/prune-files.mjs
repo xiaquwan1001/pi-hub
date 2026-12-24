@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** 上传/导出文件默认不自动清理（TTL/个数/总量都 = 0 不限；都可用 env 覆盖成 >0 才启用）。 */
-export const UPLOAD_TTL_MS = 0;
+/** 上传/导出文件默认 TTL 7 天（个数/总量默认 0=不限；都可用 env 覆盖）。 */
+export const UPLOAD_DEFAULT_TTL_DAYS = 7;
+export const UPLOAD_TTL_MS = UPLOAD_DEFAULT_TTL_DAYS * 24 * 60 * 60 * 1000;
 export const UPLOAD_MAX_FILES = 0;
 export const UPLOAD_MAX_BYTES = 0;
 

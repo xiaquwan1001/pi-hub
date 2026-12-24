@@ -99,6 +99,19 @@ function userTextsOf(state) {
   return new Set(kept.map((entry) => entry.text));
 }
 
+/** 最近 hub 自己入队文本 → images 列表（来源分类与队列影子补图共用同一 TTL）。 */
+export function queueKnownImages(state) {
+  if (!state) return new Map();
+  userTextsOf(state);
+  const out = new Map();
+  for (const entry of state.userTexts) {
+    if (entry?.images && Array.isArray(entry.images) && entry.images.length && !out.has(entry.text)) {
+      out.set(entry.text, entry.images);
+    }
+  }
+  return out;
+}
+
 /** 当前有效的 hub 入队文本集合（来源分类 `user` 判据；也供已知/未知分支直接构造 items 用）。 */
 export function queueKnownTexts(state) {
   return userTextsOf(state);
@@ -107,13 +120,16 @@ export function queueKnownTexts(state) {
 /** 记一条 hub 自己真会写进队列的文本（带 `streamingBehavior` 的 prompt / steer / follow-up；
  * attach 与不带 `streamingBehavior` 的 prompt 不入队，不记），用于来源分类 `user`。
  * `kind`（可选，默认 null）：记录提交对应的队列种类 `steering`/`followUp`（兼容旧两参调用）。 */
-export function recordQueueUserText(state, text, kind = null) {
+export function recordQueueUserText(state, text, kind = null, images = null) {
   if (!state) return false;
   const trimmed = typeof text === "string" ? text.trim() : "";
   if (!trimmed) return false;
   const normalizedKind = QUEUE_KINDS.includes(kind) ? kind : null;
+  const cleanImages = Array.isArray(images)
+    ? images.filter((it) => it && typeof it.data === "string" && typeof it.mimeType === "string").map((it) => ({ data: it.data, mimeType: it.mimeType }))
+    : null;
   state.userTexts = state.userTexts.filter((entry) => entry.text !== trimmed);
-  state.userTexts.push({ text: trimmed, ts: Date.now(), kind: normalizedKind });
+  state.userTexts.push({ text: trimmed, ts: Date.now(), kind: normalizedKind, images: cleanImages && cleanImages.length ? cleanImages : null });
   if (state.userTexts.length > USER_TEXT_MAX) state.userTexts.splice(0, state.userTexts.length - USER_TEXT_MAX);
   return true;
 }

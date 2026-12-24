@@ -485,6 +485,35 @@ for (const [label, move, code] of [
   );
 }
 
+// ---------- queue images：影子补图 / 重投带图 ----------
+
+{
+  const imgs = [{ data: "aW1n", mimeType: "image/png" }];
+  const knownImages = new Map([["带图", imgs]]);
+  const fresh = reconcileItems([], { steering: ["带图"], followUp: [] }, { knownImages });
+  check(
+    "影子新项按 knownImages 补 images（纯文本队列不丢图）",
+    Array.isArray(fresh[0].images) && fresh[0].images[0].mimeType === "image/png" && fresh[0].images !== imgs,
+    pick(fresh),
+  );
+  const plan = queueResubmitPlan({ steering: ["带图"], followUp: [] }, { items: fresh });
+  check(
+    "queueResubmitPlan 带 items 时把 images 一并放进重投步骤",
+    plan.length === 1 && plan[0].message === "带图" && Array.isArray(plan[0].images) && plan[0].images[0].data === "aW1n",
+    pick(plan),
+  );
+  const noImg = reconcileItems([], { steering: ["带图"], followUp: [] }, {});
+  const badPlan = queueResubmitPlan({ steering: ["带图"], followUp: [] }, { items: noImg });
+  checkWithBadSample(
+    "重投不带图（坏样本）",
+    (p) => Array.isArray(p[0]?.images) && p[0].images.length > 0,
+    plan,
+    badPlan,
+  );
+  const kept = reconcileItems(fresh, { steering: ["带图"], followUp: [] });
+  check("已有影子项对账保留 images", kept[0].images?.[0]?.data === "aW1n", pick(kept));
+}
+
 // ---------- queueItemsOf：index 是 kind 内下标 ----------
 
 {

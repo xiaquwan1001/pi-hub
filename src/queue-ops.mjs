@@ -84,12 +84,19 @@ export function applyQueueUpdate(queue, kind, index, text) {
  *
  * 只回投**目标队列**不够：`clear_queue` 把两种队列一起清空，所以 after 的两个列表都要投回去。
  */
-export function queueResubmitPlan(after) {
+export function queueResubmitPlan(after, opts = {}) {
   const q = normalizeQueue(after);
+  const items = Array.isArray(opts?.items) ? opts.items : [];
   const plan = [];
+  const pushStep = (command, kind, index, message) => {
+    const step = { command, message };
+    const item = items.find((it) => it && it.kind === kind && it.index === index);
+    if (Array.isArray(item?.images) && item.images.length) step.images = item.images.map((it) => ({ ...it }));
+    plan.push(step);
+  };
   // steering 先投：插话语义是「本轮马上生效」，与 followUp 的先后在 pi 侧各走各的队列，互不影响顺序。
-  for (const message of q.steering) plan.push({ command: "steer", message });
-  for (const message of q.followUp) plan.push({ command: "follow_up", message });
+  q.steering.forEach((message, index) => pushStep("steer", "steering", index, message));
+  q.followUp.forEach((message, index) => pushStep("follow_up", "followUp", index, message));
   return plan;
 }
 
@@ -238,6 +245,11 @@ export function reconcileItems(baseItems, snapshot, opts = {}) {
   }
   const used = new Array(base.length).fill(false);
   const matched = new Array(flat.length).fill(null);
+  const knownImages = opts?.knownImages instanceof Map ? opts.knownImages : null;
+  const imagesOf = (text) => {
+    const v = knownImages?.get(text);
+    return Array.isArray(v) && v.length ? v.map((it) => ({ ...it })) : null;
+  };
   // 第一遍：同 kind FIFO 配对
   for (let i = 0; i < flat.length; i++) {
     const target = flat[i];
@@ -275,7 +287,7 @@ export function reconcileItems(baseItems, snapshot, opts = {}) {
         source: prev.source ?? "unknown",
         sourceTag: prev.sourceTag ?? null,
         locked: prev.locked === true,
-        images: prev.images ?? null,
+        images: prev.images ?? imagesOf(target.text),
       };
     }
     seq += 1;
@@ -289,7 +301,7 @@ export function reconcileItems(baseItems, snapshot, opts = {}) {
       sourceTag: cls.sourceTag,
       // 用户 2026-12-19 裁定：系统/插件通知**不锁**；字段保留为未来扩展位（策略钩子）。
       locked: false,
-      images: null,
+      images: imagesOf(target.text),
     };
   });
 }
@@ -312,6 +324,7 @@ export function queueItemsOf(shadow) {
       source: item.source,
       sourceTag: item.sourceTag ?? null,
       locked: item.locked === true,
+      images: Array.isArray(item.images) && item.images.length ? item.images.map((it) => ({ ...it })) : null,
     };
   });
 }

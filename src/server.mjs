@@ -24,7 +24,7 @@ import {
   readToken,
 } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
-import { attachmentsOf } from "./attachments.mjs";
+import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -83,6 +83,7 @@ import {
   queueEquals,
   queueFromItems,
   queueItemsEqualSnapshot,
+  queueKnownImages,
   queueKnownTexts,
   queueOpResponse,
   queueSnapshot,
@@ -1216,10 +1217,11 @@ async function requireLive(registry, sessionId, { readOnly = false } = {}) {
  * `handled`（被 input handler 吞掉）或抛错 = 该条没入队 ⇒ 抛错走回滚，不静默丢消息。
  */
 async function resubmitQueue(session, queue, { items = [] } = {}) {
-  const plan = queueResubmitPlan(queue);
+  const plan = queueResubmitPlan(queue, { items });
   for (let i = 0; i < plan.length; i++) {
     const step = plan[i];
-    const res = await session.command(step.command, { message: step.message });
+    const payload = step.images ? { message: step.message, images: step.images } : { message: step.message };
+    const res = await session.command(step.command, payload);
     if (res?.disposition !== "queued") {
       const id = items[i]?.id ?? `item#${i}`;
       const err = new Error(
@@ -1236,11 +1238,12 @@ async function resubmitQueue(session, queue, { items = [] } = {}) {
  * 尽力回滚：先再清一次（丢掉半投进去的项），再把原队列逐条投回（best-effort：单条失败不阻断后续，
  * 失败不掩盖原始错误）。
  */
-async function restoreQueue(session, original) {
+async function restoreQueue(session, original, { items = [] } = {}) {
   await session.command("clear_queue").catch(() => {});
-  for (const step of queueResubmitPlan(original)) {
+  for (const step of queueResubmitPlan(original, { items })) {
     try {
-      await session.command(step.command, { message: step.message });
+      const payload = step.images ? { message: step.message, images: step.images } : { message: step.message };
+      await session.command(step.command, payload);
     } catch {
       /* best-effort 回滚：继续投剩下的 */
     }
@@ -1505,15 +1508,15 @@ async function rewriteQueueOrThrow(session, op, body) {
       const cleared = normalizeQueue(await session.command("clear_queue"));
       // known:false 首次拿到可信快照：version 置 1；影子用这份真实快照建（后续对账沿用同一套 id）。
       if (!state.known) {
-        state.items = reconcileItems([], cleared, { knownTexts: queueKnownTexts(state) });
+        state.items = reconcileItems([], cleared, { knownTexts: queueKnownTexts(state), knownImages: queueKnownImages(state) });
         state.known = true;
         state.version = 1;
       }
-      const alignedItems = reconcileItems(state.items, cleared, { knownTexts: queueKnownTexts(state) });
+      const alignedItems = reconcileItems(state.items, cleared, { knownTexts: queueKnownTexts(state), knownImages: queueKnownImages(state) });
       if (trusted) {
         if (!queueItemsEqualSnapshot(state.items, cleared)) {
           // 真实快照与影子对不上（clear 前被消费/外部注入）→ 还原真实快照 + 409 带当前快照
-          await restoreQueue(session, cleared);
+          await restoreQueue(session, cleared, { items: alignedItems });
           publishQueueFrame(session, state, cleared, { bump: true });
           throw new HttpError(
             409,
@@ -1527,7 +1530,7 @@ async function rewriteQueueOrThrow(session, op, body) {
       }
       // known:false：操作前 version 为 0；客户端带 expectedVersion≠0 → 还原并 409（data.current version=1）
       if (!preKnown && wantVersion !== null && wantVersion !== 0) {
-        await restoreQueue(session, cleared);
+        await restoreQueue(session, cleared, { items: alignedItems });
         publishQueueFrame(session, state, cleared, { bump: false });
         throw new HttpError(
           409,
@@ -1539,6 +1542,8 @@ async function rewriteQueueOrThrow(session, op, body) {
       if (op === "clear") {
         const removed = cleared;
         publishQueueFrame(session, state, { steering: [], followUp: [] }, { bump });
+        const cleanupPaths = [...removed.steering, ...removed.followUp].flatMap((text) => tailAttachmentPaths(text));
+        if (cleanupPaths.length) removeUploadFiles(cleanupPaths, UPLOAD_DIR);
         const resp = { steering: removed.steering, followUp: removed.followUp, items: [], version: state.version };
         return rememberQueueOp(state, opId, resp);
       }
@@ -1546,17 +1551,17 @@ async function rewriteQueueOrThrow(session, op, body) {
       try {
         next = normalizeQueue(resolveQueueOperation(op, b, alignedItems, cleared, { allowId }).next);
       } catch (err) {
-        await restoreQueue(session, cleared);
+        await restoreQueue(session, cleared, { items: alignedItems });
         publishQueueFrame(session, state, cleared, { bump });
         throw mapQueueOpError(err, state);
       }
       if (op === "move" && queueEquals(next, cleared)) {
         // clear 之后才发现等价（known:false / needsReconcile）：必须 restore 真实快照再 200，不得清空后直接返回。
-        await restoreQueue(session, cleared);
+        await restoreQueue(session, cleared, { items: alignedItems });
         publishQueueFrame(session, state, cleared, { bump });
         return rememberQueueOp(state, opId, queueOpResponse(state));
       }
-      const nextItems = reconcileItems(state.items, next, { knownTexts: queueKnownTexts(state) });
+      const nextItems = reconcileItems(state.items, next, { knownTexts: queueKnownTexts(state), knownImages: queueKnownImages(state) });
       let resubmitError = null;
       try {
         await resubmitQueue(session, next, { items: nextItems });
@@ -1569,7 +1574,8 @@ async function rewriteQueueOrThrow(session, op, body) {
         // 回滚保留窗口内观测到的外部新增（追加到原快照之后）
         const external = externalQueueItems(state.holdObserved, cleared, next);
         const restoredQueue = appendQueueItems(cleared, external);
-        await restoreQueue(session, restoredQueue);
+        const restoredItems = reconcileItems(state.items, restoredQueue, { knownTexts: queueKnownTexts(state), knownImages: queueKnownImages(state) });
+        await restoreQueue(session, restoredQueue, { items: restoredItems });
         publishQueueFrame(session, state, restoredQueue, { bump });
         const detail = resubmitError ? resubmitError.message : "final queue does not match the resubmit plan";
         throw new HttpError(500, `queue rewrite failed: ${detail}`, "queue_rewrite_failed", {
@@ -1577,6 +1583,17 @@ async function rewriteQueueOrThrow(session, op, body) {
         });
       }
       publishQueueFrame(session, state, finalSnapshot, { bump });
+      if (op === "remove" || op === "update") {
+        let oldText = "";
+        try {
+          oldText = resolveQueueOperation(op, b, alignedItems, cleared, { allowId }).item?.text ?? "";
+        } catch {
+          oldText = "";
+        }
+        const keep = new Set([...next.steering, ...next.followUp].flatMap((text) => tailAttachmentPaths(text)).map((p) => path.resolve(p)));
+        const drop = tailAttachmentPaths(oldText).filter((p) => !keep.has(path.resolve(p)));
+        if (drop.length) removeUploadFiles(drop, UPLOAD_DIR);
+      }
       return rememberQueueOp(state, opId, queueOpResponse(state));
     } finally {
       endQueueHold(state);
@@ -3793,7 +3810,7 @@ export function createHubServer({
             // 来源分类 `user`：只有真会往队列写的路径才记（带 streamingBehavior 的 prompt；无它则直接执行不入队，
             // attach 分支已在上面提前返回）。kind 跟 streamingBehavior 走：steer → steering，followUp → followUp。
             if (streamingBehavior) {
-              recordQueueUserText(ensureQueueState(session), payload.message, streamingBehavior === "steer" ? "steering" : "followUp");
+              recordQueueUserText(ensureQueueState(session), payload.message, streamingBehavior === "steer" ? "steering" : "followUp", images);
             }
             // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
             // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
@@ -3832,7 +3849,7 @@ export function createHubServer({
             return json(res, 202, { ok: true, mode: "attached", forwarded: true });
           }
           // 来源分类 `user`：只有真正入队（非 attach）才记；attach 转桌面信箱，hub 不观测它的队列帧。
-          recordQueueUserText(ensureQueueState(session), payload.message, "followUp");
+          recordQueueUserText(ensureQueueState(session), payload.message, "followUp", images);
           const data = await runQueueWriteWindow(session, () =>
             session.command("follow_up", payload, { timeoutMs: 5 * 60 * 1000 }),
           ).catch((err) => {

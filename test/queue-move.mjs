@@ -1400,6 +1400,16 @@ const callsText = (s) => s.calls.map((c) => `${c.name}:${c.message ?? ""}`);
         byText("旧调用文本")?.kind === null,
       pick(state.userTexts),
     );
+    // 带图入队：recordQueueUserText 存 images（非法项过滤）；删改后旧键覆盖为新图/空
+    recordQueueUserText(state, "带图排队", "followUp", [{ data: "aW1n", mimeType: "image/png" }, { data: 123, mimeType: "image/png" }]);
+    const withImg = byText("带图排队");
+    recordQueueUserText(state, "带图排队", "followUp", null);
+    const noImg = byText("带图排队");
+    check(
+      "L9b recordQueueUserText 记录 images（坏项过滤）且空图清旧映射",
+      withImg?.images?.length === 1 && withImg.images[0].mimeType === "image/png" && noImg?.images === null,
+      pick(state.userTexts),
+    );
   }
 
   // L10 server 路由：steer / follow-up / prompt(streamingBehavior) 传对应 kind
