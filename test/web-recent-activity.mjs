@@ -15,7 +15,10 @@ const {
   commitRecentActivity, greenReportIds, createRecentActivityState,
   sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
 } = await mod("model-status.js");
-const { sortWorkspaceGroups, workspaceSortModeOf } = await mod("workspaces.js");
+const {
+  sortWorkspaceGroups, workspaceSortModeOf, initialWorkspaceOrder, parseRecentWorkspaces, parseWorkspaceOrder,
+  serializeWorkspaceOrder, RECENT_WORKSPACES_CAP,
+} = await mod("workspaces.js");
 
 let fails = 0;
 let total = 0;
@@ -180,6 +183,89 @@ const row = (id, cwd, ms, extra = {}) => ({
     !rec.localPaths.includes("/stale/gone") && untrusted.localPaths.includes("/stale/gone"));
 }
 
+// 交互排序持久化 / 升级不重置 / 初始兜底序（Bug2 回归）：
+// 旧版本 web 只在内存保存 recentWorkspaces/workspaceOrder（刷新/升级即丢），空表又退回 path 字典序，
+// 结果 `.pi/.../pi-2860-*` 这类零星测试工作区压过会话多的高频真实工作区。
+{
+  const workspacesFixture = [
+    { path: "/home/x/.pi/agent/pi-2860-1", sessions: 1, lastUsedAt: iso(9000) },
+    { path: "/home/x/pi-hub", sessions: 65, lastUsedAt: iso(1000) },
+    { path: "/home/x/gopeed", sessions: 26, lastUsedAt: iso(5000) },
+    { path: "/home/x/home", sessions: 2, lastUsedAt: iso(2000) },
+  ];
+  const initial = initialWorkspaceOrder(workspacesFixture, []);
+  check("Bug2 初始兜底序：体积高的真实工作区压过零星测试/低频工作区",
+    initial.join(",") === "/home/x/pi-hub,/home/x/gopeed,/home/x/home,/home/x/.pi/agent/pi-2860-1", initial.join(","));
+  check("Bug2 阴控：按 path 字典序会把 .pi/.../pi-2860 测试目录顶到第一（与判据相反）",
+    workspacesFixture.map((w) => w.path).sort()[0] === "/home/x/.pi/agent/pi-2860-1" && initial[0] !== "/home/x/.pi/agent/pi-2860-1");
+  const sessionsOnlyInitial = initialWorkspaceOrder([], [
+    row("s1", "/home/x/.pi/agent/pi-2860-1", 9000),
+    row("s2", "/home/x/pi-hub", 1000),
+    row("s3", "/home/x/pi-hub", 2000),
+    row("s4", "/home/x/pi-hub", 3000),
+    row("s5", "/home/x/gopeed", 5000),
+    row("s6", "/home/x/gopeed", 6000),
+  ]);
+  check("Bug2 初始兜底序：无 /v1/workspaces 时用本地会话数/最新活动同口径",
+    sessionsOnlyInitial.join(",") === "/home/x/pi-hub,/home/x/gopeed,/home/x/.pi/agent/pi-2860-1", sessionsOnlyInitial.join(","));
+  const tieInitial = initialWorkspaceOrder([
+    { path: "/b", sessions: 3, lastUsedAt: iso(900) },
+    { path: "/a", sessions: 3, lastUsedAt: iso(100) },
+    { path: "/c", sessions: 3, lastUsedAt: iso(100) },
+  ], []);
+  check("Bug2 初始兜底序：同会话数按最近使用降序 → path 升序", tieInitial.join(",") === "/b,/a,/c", tieInitial.join(","));
+
+  // 解析/迁移：新 JSON 格式回放；旧换行格式与旧键（pihub.recentCwds）可迁；坏值不回吐脏路径。
+  const recentRaw = JSON.stringify(["/home/x/pi-hub/", "/home/x/gopeed", "/home/x/pi-hub", "bogus", 42, ""]);
+  const parsedRecent = parseRecentWorkspaces(recentRaw);
+  check("Bug2 持久化解析：归一/去重/坏值丢弃/保序",
+    parsedRecent.join(",") === "/home/x/pi-hub,/home/x/gopeed", parsedRecent.join(","));
+  const manyRecent = Array.from({ length: RECENT_WORKSPACES_CAP + 3 }, (_, i) => `/w/${i}`);
+  check("Bug2 持久化解析：最近交互列表按上限裁剪",
+    parseRecentWorkspaces(JSON.stringify(manyRecent)).length === RECENT_WORKSPACES_CAP);
+  check("Bug2 持久化解析：旧换行格式（安卓 prefs lines 形态）可读，坏串回落空表",
+    parseRecentWorkspaces("/home/x/pi-hub\n/home/x/gopeed\n").join(",") === "/home/x/pi-hub,/home/x/gopeed" &&
+      parseRecentWorkspaces("not-json").length === 0 && parseRecentWorkspaces("[bad").length === 0 &&
+      parseWorkspaceOrder("{}").length === 0 && parseWorkspaceOrder(null).length === 0);
+  check("Bug2 上一版组序序列化 roundtrip（归一 JSON 数组）",
+    parseWorkspaceOrder(serializeWorkspaceOrder(["/home/x/pi-hub/", "/home/x/gopeed", "/home/x/pi-hub"])).join(",") ===
+      "/home/x/pi-hub,/home/x/gopeed");
+
+  // 真实 localStorage 回放：模拟旧版只剩 pihub.workspaceSort（无交互键）与旧键 pihub.recentCwds 升级。
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (mem.has(key) ? mem.get(key) : null),
+    setItem: (key, value) => { mem.set(key, String(value)); },
+    removeItem: (key) => { mem.delete(key); },
+  };
+  const { loadWorkspaceInteractionPrefs } = await mod("session-prefs.js");
+  mem.set("pihub.workspaceSort", "interaction");
+  const oldLoad = loadWorkspaceInteractionPrefs();
+  check("Bug2 旧版升级首载：缺交互键不崩（回空表），排序档仍 interaction，首屏由初始兜底序接管",
+    oldLoad.recentWorkspaces.length === 0 && oldLoad.workspaceOrder.length === 0 &&
+      sortWorkspaceGroups(workspacesFixture, "interaction", { previousOrder: initial }).map((g) => g.path).join(",") === initial.join(","));
+  mem.clear();
+  mem.set("pihub.recentCwds", "/home/x/pi-hub\n/home/x/gopeed");
+  const legacyLoad = loadWorkspaceInteractionPrefs();
+  check("Bug2 旧键迁移：pihub.recentCwds 读入并迁到 pihub.recentWorkspaces（旧键保留）",
+    legacyLoad.recentWorkspaces.join(",") === "/home/x/pi-hub,/home/x/gopeed" &&
+      JSON.parse(mem.get("pihub.recentWorkspaces")).join(",") === "/home/x/pi-hub,/home/x/gopeed" &&
+      mem.get("pihub.recentCwds") === "/home/x/pi-hub\n/home/x/gopeed");
+  mem.clear();
+  mem.set("pihub.recentWorkspaces", JSON.stringify(["/home/x/pi-hub", "/home/x/gopeed"]));
+  mem.set("pihub.workspaceOrder", JSON.stringify(["/home/x/gopeed", "/home/x/pi-hub", "/home/x/home", "/home/x/.pi/agent/pi-2860-1"]));
+  const persistedLoad = loadWorkspaceInteractionPrefs();
+  check("Bug2 新版升级回放：交互顺序/上一版组序均从 localStorage 恢复（不重置）",
+    persistedLoad.recentWorkspaces.join(",") === "/home/x/pi-hub,/home/x/gopeed" &&
+      persistedLoad.workspaceOrder.join(",") === "/home/x/gopeed,/home/x/pi-hub,/home/x/home,/home/x/.pi/agent/pi-2860-1");
+  const replayOrder = sortWorkspaceGroups(workspacesFixture, "interaction", {
+    activePath: "/home/x/pi-hub", recentWorkspaces: persistedLoad.recentWorkspaces,
+    previousOrder: persistedLoad.workspaceOrder,
+  }).map((g) => g.path);
+  check("Bug2 升级后交互档：activePath → 持久化最近交互 → 上一版组序（测试工作区不跳前）",
+    replayOrder.join(",") === "/home/x/pi-hub,/home/x/gopeed,/home/x/home,/home/x/.pi/agent/pi-2860-1", replayOrder.join(","));
+}
+
 // 接线断言（行为面已在上面验证；这里防刷新/实时/渲染入口被绕过）
 {
   const read = (rel) => fs.readFileSync(path.join(WEB, rel), "utf8");
@@ -199,6 +285,17 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("接线：刷新裁剪受「服务端工作区表可信」守卫（不可信不调 pruneWorkspaceIndexes）",
     /workspaceData !== null && workspaceData\.supported !== false/.test(sessionsSrc) &&
       /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc));
+  const stateSrc = read("state.js");
+  check("接线：交互顺序持久键在 state.js（recentWorkspaces / workspaceOrder）",
+    /recentWorkspaces: "pihub\.recentWorkspaces"/.test(stateSrc) && /workspaceOrder: "pihub\.workspaceOrder"/.test(stateSrc));
+  check("接线：启动回放 + 会话切换/组头点击/渲染落盘交互顺序（升级不重置）",
+    /loadWorkspaceInteractionPrefs\(\)/.test(prefSrc) && /loadWorkspaceInteractionPrefs\(\);/.test(sessionsSrc) &&
+      /store\(STORE_KEYS\.recentWorkspaces, serializeWorkspaceOrder\(state\.recentWorkspaces\)\)/.test(sessionsSrc) &&
+      /store\(STORE_KEYS\.recentWorkspaces, serializeWorkspaceOrder\(state\.recentWorkspaces\)\)/.test(drawerSrc) &&
+      /store\(STORE_KEYS\.workspaceOrder, serializeWorkspaceOrder\(visiblePaths\)\)/.test(drawerSrc));
+  check("接线：首屏缺上一版组序时用 initialWorkspaceOrder 预热（不退回 path 字典序）",
+    /state\.workspaceOrder\.length > 0/.test(drawerSrc) &&
+      /initialWorkspaceOrder\(state\.workspaces, state\.sessions\)/.test(drawerSrc));
 }
 
 console.log(`WEB-RECENT-ACTIVITY: ${fails === 0 ? "OK" : `FAIL (${fails}/${total})`}`);
