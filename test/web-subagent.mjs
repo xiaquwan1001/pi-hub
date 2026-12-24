@@ -607,6 +607,10 @@ function pureAssertions(sub) {
   check("切换计划：不在本会话清单里 ⇒ unknown_run", sub.subagentSwitchPlan({ agents: SESSION_AGENTS, currentRunId: "run-a", runId: "run-zzz" }).reason === "unknown_run");
   check("切换计划：该行没有子会话文件 ⇒ no_child_session", sub.subagentSwitchPlan({ agents: SESSION_AGENTS, currentRunId: "run-a", runId: "run-c" }).reason === "no_child_session");
   check("切换计划：空清单 ⇒ no_subagents、坏入参不抛", sub.subagentSwitchPlan({ agents: null, runId: "x" }).reason === "no_subagents" && sub.subagentSwitchPlan().reason === "unknown_run");
+  check(
+    "世代号纯函数：与安卓 nextSubagentToken 同口径（负数/坏值回到 1）",
+    sub.nextSubagentToken(0) === 1 && sub.nextSubagentToken(7) === 8 && sub.nextSubagentToken(-5) === 1,
+  );
 
   return results;
 }
@@ -618,7 +622,7 @@ function pureAssertions(sub) {
 function sourceAssertions(src) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const { html, css, js, panels } = src;
+  const { html, css, js, panels, model } = src;
   const view = (() => {
     const from = html.indexOf('<section id="subagent-view"');
     const to = from >= 0 ? html.indexOf("</section>", from) : -1;
@@ -651,13 +655,13 @@ function sourceAssertions(src) {
   check("行内结果行在层里（成功/失败不 toast）", /<p id="subagent-steer-result"/.test(view));
   check(
     "能力位判定只有一处（hasSteerCapability）：steerPlan / steerUiState 不各写一套",
-    /function hasSteerCapability\(caps\) \{\s*\n\s*return Array\.isArray\(caps\) && caps\.some\(\(cap\) => cap === SUBAGENT_STEER_CAPABILITY\);\s*\n\}/.test(js) &&
-      (js.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length === 2,
-    `出现 ${(js.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length} 次`,
+    /function hasSteerCapability\(caps\) \{\s*\n\s*return Array\.isArray\(caps\) && caps\.some\(\(cap\) => cap === SUBAGENT_STEER_CAPABILITY\);\s*\n\}/.test(model) &&
+      (model.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length === 2,
+    `出现 ${(model.match(/SUBAGENT_STEER_CAPABILITY/g) ?? []).length} 次`,
   );
   check(
     "写请求只有一条：POST 走 steerPlan.path（可执行路径模板只拼一次，发送不另拼路径）",
-    (js.match(/path: `\/v1\/subagents\/\$\{encodeURIComponent\(id\)\}\/steer`|path: endpointPath\("subagent-steer", \{ runId: id \}\)/g) ?? []).length === 1 &&
+    (model.match(/path: `\/v1\/subagents\/\$\{encodeURIComponent\(id\)\}\/steer`|path: endpointPath\("subagent-steer", \{ runId: id \}\)/g) ?? []).length === 1 &&
       js.includes("api(plan.path, { method: plan.method, body: plan.body })") &&
       (js.match(/await api\(/g) ?? []).length === 2,
   );
@@ -686,7 +690,7 @@ function sourceAssertions(src) {
   const switchBody = js.slice(js.indexOf("export function switchChildSession("), js.indexOf("export function openChildSession("));
   check("JS：切换路径里不关层也不重进（没有 closeChildSession()/openChildSession()）", switchBody.length > 0 && !switchBody.includes("closeChildSession(") && !switchBody.includes("openChildSession("));
   check("JS：换正文前清旧轮询（不留双轮询）", js.includes("if (plan.cancelPoll) clearPoll();"));
-  check("JS：换正文世代号 +1", js.includes("if (plan.bumpGeneration) generation += 1;"));
+  check("JS：换正文世代号 +1", js.includes("if (plan.bumpGeneration) generation = nextSubagentToken(generation);"));
   check("JS：晚到的旧响应按世代号丢弃", /const stillCurrent = \(token\) => Boolean\(view\) && token\.gen === generation;/.test(js));
   check("JS：只有一枚轮询定时器（换行/关层都走 clearPoll）", js.includes("let pollTimer = 0;") && js.includes("function clearPoll()"));
   check("JS：不写父会话 state.sessionId（父会话流与草稿不受影响）", !/state\.sessionId\s*=/.test(js));
@@ -1206,6 +1210,7 @@ const sourcesOf = () => ({
   html: read("web/index.html"),
   css: read("web/style.css"),
   js: read("web/subagent.js"),
+  model: read("web/model-subagent.js"),
   panels: read("web/panels.js"),
   i18nZh: read("web/i18n.zh-CN.js"),
 });
@@ -1237,25 +1242,25 @@ const MUTANTS = [
   },
   {
     name: "删 caps 门（hasSteerCapability 恒真：新旧服务端一视同仁）",
-    file: "subagent.js",
+    file: "model-subagent.js",
     find: "  return Array.isArray(caps) && caps.some((cap) => cap === SUBAGENT_STEER_CAPABILITY);",
     replace: "  return true; // 坏实现：不看服务端能力位",
   },
   {
     name: "改回永远 disabled（入口不看 caps，恒禁用）",
-    file: "subagent.js",
+    file: "model-subagent.js",
     find: "  const enabled = capability && owned;",
     replace: "  const enabled = false; // 坏实现：入口永远 disabled",
   },
   {
     name: "删掉 steerable=false 门（祖先/旧会话继承的 run 也当可操作）",
-    file: "subagent.js",
+    file: "model-subagent.js",
     find: "  const owned = steerable !== false;",
     replace: "  const owned = true; // 坏实现：不看 agents[].steerable",
   },
   {
     name: "状态码文案表删一条（409 not_alive 退化成通用失败）",
-    file: "subagent.js",
+    file: "model-subagent.js",
     find: '  "409 not_alive": "subagent.steer.notAlive",\n',
     replace: "",
   },
@@ -1273,7 +1278,7 @@ const MUTANTS = [
   },
   {
     name: "只读提示恒显示（steer 可用仍挂「只读」旧文案）",
-    file: "subagent.js",
+    file: "model-subagent.js",
     find: "    showReadOnlyNote: !capability,",
     replace: "    showReadOnlyNote: true, // 坏实现：不看能力位",
   },
@@ -1354,7 +1359,11 @@ async function selftest() {
       }
       const mutated = real.replace(mutant.find, mutant.replace);
       fs.writeFileSync(path.join(tmp, mutant.file), mutated);
-      const sources = { ...sourcesOf(), js: mutant.file === "subagent.js" ? mutated : read("web/subagent.js") };
+      const sources = {
+        ...sourcesOf(),
+        js: mutant.file === "subagent.js" ? mutated : read("web/subagent.js"),
+        model: mutant.file === "model-subagent.js" ? mutated : read("web/model-subagent.js"),
+      };
       const results = await runAll({ webDir: tmp, sources });
       const failed = results.filter((r) => !r.ok);
       if (failed.length) {

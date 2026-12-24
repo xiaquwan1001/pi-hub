@@ -11,6 +11,7 @@
 //   这样本模块不碰 res，可纯单测（test/web-auth.mjs 不 spawn、不联网）。
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { AUTH_DISABLED } from "./config.mjs";
+import { errorEnvelopeExtra, retryAfterHeaders } from "./error-envelope.mjs";
 
 export const SESSION_COOKIE = "pihub_session";
 const DEFAULT_WEB_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -346,10 +347,11 @@ export function handleWebLogin(req, ctx) {
   const ip = ctx.ip ?? null;
   const limited = webAuth.limiter.before(ip);
   if (limited) {
+    const extra = errorEnvelopeExtra(429, { retryAfterMs: limited.retryAfterMs });
     return {
       status: 429,
-      headers: {},
-      body: errorBody("rate_limited", "too many login attempts", { retryAfterMs: limited.retryAfterMs }),
+      headers: retryAfterHeaders(extra),
+      body: errorBody("rate_limited", "too many login attempts", extra),
     };
   }
   const token = typeof ctx.body?.token === "string" ? ctx.body.token : "";

@@ -74,12 +74,19 @@ if (SELFTEST) {
   // ② 全局流连接时不再发 live_sessions 快照
   bad += run("no-global-snapshot", (t) =>
     t.replace(
-      '      const snapFrame = `data: ${JSON.stringify({ type: "live_sessions", sessions: liveSnapshot() })}\\n\\n`;',
-      '      const snapFrame = `data: ${JSON.stringify({ type: "__mutated__" })}\\n\\n`;',
+      '    const snapFrame = `data: ${JSON.stringify({ type: "live_sessions", sessions: snapRows })}\\n\\n`;',
+      '    const snapFrame = `data: ${JSON.stringify({ type: "__mutated__" })}\\n\\n`;',
     ),
   );
   // ③ 全局流连接不登记进 globalEventClients（只写了首帧快照，之后收不到任何增量）
   bad += run("no-global-register", (t) => t.replace("  globalClients.add(write);\n", "  /* mutated: no global register */\n"));
+  // ④ 全局 live 边界帧不带 sessionsDigest 轻量游标（E4）⇒ 必须判红
+  bad += run("no-sessions-digest", (t) =>
+    t.replace(
+      "...(digest ? { sessionsDigest: digest } : {})",
+      "",
+    ),
+  );
   try {
     fs.rmSync(base, { recursive: true, force: true });
   } catch {}
@@ -263,6 +270,12 @@ const snap = await g.next((e) => e.type === "live_sessions");
 check("边界之后收到 live_sessions 全量快照", Boolean(snap) && Boolean(live) && snap.order > live.order);
 check("live_sessions 快照无 id: 行（不占 seq）", Boolean(snap) && !/^id:/m.test(snap.raw));
 const snapRows = snap?.event?.sessions ?? [];
+const { sessionsDigest } = await import(pathToFileURL(path.join(SRC_DIR, "global-cursor.mjs")).href);
+check(
+  "全局 live 边界帧带 sessionsDigest 轻量游标且等于紧随快照的摘要（E4）",
+  typeof live?.event?.sessionsDigest === "string" && live.event.sessionsDigest.length >= 16 && live.event.sessionsDigest === sessionsDigest(snapRows),
+  JSON.stringify({ live: live?.event?.sessionsDigest ?? null, want: sessionsDigest(snapRows) }),
+);
 const s1Row = snapRows.find((r) => r.id === "s1");
 check(
   "快照含 s1 且行带 inactive 布尔 + liveness",

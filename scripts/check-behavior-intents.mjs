@@ -37,6 +37,11 @@
  *       `slashCompletionAt`/`slashArgumentCandidates`/`slashCandidates`）；web canonical 侧
  *       `model-update.js` 认 extension、`composer.js` 接子命令候选。缺任一项 ⇒ `A16-slash-parity` 必红；
  *       `--selftest` 用删除 `subcommands` / 删补全落点 / 删 web extension 分支三组阴控证明会红。
+ *   A18 **子代理 steer/switch 语义静态防回归（client-audit P1-2/P1-3）**：两端纯函数落点存在
+ *       （web `model-subagent.js` + `subagent.js` re-export；android `SubagentRuns.kt`）、reason 词表同词
+ *       （server_no_steer/not_steerable/unknown_run/invalid_session/empty_text + switch 4 因）且旧词
+ *       `bad_run_id`/`bad_session_id` 不得回归、回执成功判据只认 202（禁 `200..299`）、steerPlan 判定
+ *       顺序一致（能力位→steerable→runId→session→text）；`--selftest` 四组阴控证明会红。
  *
  * 未抽象：B 表某端落点标「未抽象/待抽」默认**判红**（不假绿，门打印 `ACCOUNT` 行记账，但无豁免开关）。
  *   2026-12-18 PLAN-IMPL2 ABS lane 已把原 4 处（B-5 web、B-6 android、B-7 android、B-8 web）抽成
@@ -278,7 +283,8 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
   // 2026-12-24 client-audit P0-2（B-39 斜杠命令语义统一入表）：44 → 45（6 A + 39 B）；无新增交互入口锚点。
   // 2026-12-24 client-audit P1-1（B-40 扩展 UI 请求状态机统一入表）：45 → 46（6 A + 40 B）；无新增交互入口锚点。
-  tableIds: 46,
+  // 2026-12-24 client-audit P1-2/P1-3（B-41 steer / B-42 切换计划统一入表）：46 → 48（6 A + 42 B）；无新增交互入口锚点。
+  tableIds: 48,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
@@ -719,6 +725,106 @@ export function runCheck(root) {
   }
   info.push(`A17 扩展 UI 请求静态面：命中 ${a17Hits}/${a17Total}（纯函数落点 + confirm 拒绝载荷 + AlertDialog/无自绘遮罩 + 409 i18n 键）`);
 
+
+  // ---- A18：子代理 steer/switch 语义静态防回归（client-audit P1-2/P1-3） ----
+  // 正控=真源码；阴控=--selftest 复现旧 reason 词表 / 200..299 成功判据 / 缺回执键表行 / 缺世代号纯函数。
+  const subagentRel = { web: path.join(WEB_REL, "subagent.js"), android: path.join(ANDROID_REL, "SubagentRuns.kt") };
+  const readSubagent = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+  const subagentText = {
+    // web 渲染层 `subagent.js` + L1 纯模块 `model-subagent.js`（A14：B 表声明的纯函数定义在纯模块里）
+    web: sideExists.web
+      ? [path.join(root, subagentRel.web), path.join(root, "pi-hub-web/model-subagent.js")]
+          .map(readSubagent)
+          .filter((text) => text !== null)
+          .join("\n") || null
+      : null,
+    android: sideExists.android ? readSubagent(path.join(root, subagentRel.android)) : null,
+  };
+  const subagentNeedles = [
+    { side: "web", needle: "export function steerPlan(", why: "web canonical steerPlan 必须存在" },
+    { side: "web", needle: "export function steerResultText(", why: "web canonical steerResultText 必须存在" },
+    { side: "web", needle: "export function subagentSwitchPlan(", why: "web canonical subagentSwitchPlan 必须存在" },
+    { side: "web", needle: "export function nextSubagentToken(", why: "web 必须导出 nextSubagentToken（与安卓同世代号口径）" },
+    { side: "web", needle: 'key === "202"', why: "web 回执成功判据只认 202" },
+    { side: "android", needle: "fun subagentSteerPlan(", why: "android SubagentRuns.kt 必须定义 subagentSteerPlan" },
+    { side: "android", needle: "fun subagentSteerReply(", why: "android SubagentRuns.kt 必须定义 subagentSteerReply" },
+    { side: "android", needle: "fun subagentChildSwitchPlan(", why: "android SubagentRuns.kt 必须定义 subagentChildSwitchPlan" },
+    { side: "android", needle: "fun nextSubagentToken(", why: "android SubagentRuns.kt 必须定义 nextSubagentToken" },
+    { side: "android", needle: 'key == "202"', why: "android 回执成功判据只认 202（与 web 同）" },
+  ];
+  const subagentVocab = [
+    '"server_no_steer"', '"not_steerable"', '"unknown_run"', '"invalid_session"', '"empty_text"',
+    '"no_subagents"', '"already_open"', '"no_child_session"',
+    '"409 not_alive"', '"409 not_steerable"', '"409 server_no_steer"', '"400 invalid_text"', '"404 unknown_run"',
+  ];
+  const subagentForbidden = ["bad_run_id", "bad_session_id", "status in 200..299", "status >= 200", "status < 300"];
+  let a18Hits = 0;
+  let a18Total = 0;
+  for (const side of ["web", "android"]) {
+    if (!sideExists[side]) continue;
+    const text = subagentText[side];
+    if (text === null) {
+      addFail("A18-subagent-parity", `缺文件 ${subagentRel[side]}（子代理 steer/switch 语义落点）`);
+      continue;
+    }
+    for (const spec of subagentNeedles.filter((item) => item.side === side)) {
+      a18Total += 1;
+      if (text.includes(spec.needle)) a18Hits += 1;
+      else addFail("A18-subagent-parity", `${subagentRel[side]} 缺「${spec.needle}」：${spec.why}`);
+    }
+    for (const needle of subagentVocab) {
+      a18Total += 1;
+      if (text.includes(needle)) a18Hits += 1;
+      else addFail("A18-subagent-parity", `${subagentRel[side]} 缺词表锚点「${needle}」（两端 reason/回执键表必须同词表）`);
+    }
+    for (const bad of subagentForbidden) {
+      if (text.includes(bad)) {
+        addFail("A18-subagent-parity", `${subagentRel[side]} 出现漂移词/旧成功判据「${bad}」（必须与 web canonical 同一词表且只认 202）`);
+      }
+    }
+  }
+  // 判定顺序锚点：能力位 → steerable → runId → session → text（两端函数体按此顺序出现）。
+  const subagentOrder = [
+    {
+      side: "web",
+      head: "export function steerPlan(",
+      tokens: ["hasSteerCapability(", "steerable === false", '"unknown_run"', '"invalid_session"', '"empty_text"'],
+    },
+    {
+      side: "android",
+      head: "fun subagentSteerPlan(",
+      tokens: [
+        "subagentSteerAvailable(capabilities)",
+        "steerable == false",
+        "SUBAGENT_UNKNOWN_RUN_REASON",
+        "SUBAGENT_INVALID_SESSION_REASON",
+        "SUBAGENT_EMPTY_TEXT_REASON",
+      ],
+    },
+  ];
+  for (const spec of subagentOrder) {
+    if (!sideExists[spec.side]) continue;
+    const text = subagentText[spec.side];
+    if (text === null) continue;
+    a18Total += 1;
+    const start = text.indexOf(spec.head);
+    const end = start >= 0 ? text.indexOf("\n}", start) : -1;
+    const body = start >= 0 && end > start ? text.slice(start, end) : "";
+    let last = -1;
+    let ordered = body.length > 0;
+    for (const token of spec.tokens) {
+      const at = body.indexOf(token);
+      if (at < 0 || at < last) {
+        ordered = false;
+        break;
+      }
+      last = at;
+    }
+    if (ordered) a18Hits += 1;
+    else addFail("A18-subagent-parity", `${subagentRel[spec.side]} 的 ${spec.head} 判定顺序漂移（应：能力位→steerable→runId→session→text）`);
+  }
+  info.push(`A18 子代理 steer/switch 静态面：命中 ${a18Hits}/${a18Total}（两端纯函数落点 + reason 词表 + 202-only 成功判据 + 判定顺序）`);
+
   // ---- A14：渲染层不得定义与 A/B 表声明同名的 fun/function（只调用不红） ----
   const declaredNames = new Set([
     ...extractATablePureNames(aMd),
@@ -887,6 +993,38 @@ const BASE_FILES = {
       "const r = uiRequestRemainingMs(0, 1000, 0);",
       "const e = uiRequestExpired(0, 1000, 0);",
     ].join("\n") + "\n",
+    // A18 fixture stubs（子代理 steer/switch 语义落点 stub；真仓对应 pi-hub-web/subagent.js）
+    "subagent.js": [
+      "export const SUBAGENT_STEER_CAPABILITY = \"subagent-steer\";",
+      "function hasSteerCapability(caps) { return Array.isArray(caps) && caps.some((cap) => cap === SUBAGENT_STEER_CAPABILITY); }",
+      "export function steerPlan(input) {",
+      "  if (!hasSteerCapability(input?.capabilities)) return { ok: false, reason: \"server_no_steer\" };",
+      "  if (input?.steerable === false) return { ok: false, reason: \"not_steerable\" };",
+      "  if (!input?.runId) return { ok: false, reason: \"unknown_run\" };",
+      "  if (!input?.session) return { ok: false, reason: \"invalid_session\" };",
+      "  if (!input?.text) return { ok: false, reason: \"empty_text\" };",
+      "  return { ok: true, method: \"POST\", path: `/v1/subagents/${input.runId}/steer`, body: {} };",
+      "}",
+      "export function steerResultText(status, body) {",
+      "  const code = body?.error?.code ?? \"\";",
+      "  const key = code ? `${status} ${code}` : String(status);",
+      "  const table = { 202: \"subagent.steer.sent\", \"409 not_alive\": \"subagent.steer.notAlive\",",
+      "    \"409 not_steerable\": \"subagent.steer.notSteerable\", \"409 server_no_steer\": \"subagent.steer.disabled\",",
+      "    \"400 invalid_text\": \"subagent.steer.invalidText\", \"404 unknown_run\": \"subagent.steer.unknownRun\" };",
+      "  const hit = table[key];",
+      "  return { ok: key === \"202\", clear: key === \"202\", disable: key === \"409 server_no_steer\", code, key: hit || \"subagent.steer.network\", text: hit || \"\" };",
+      "}",
+      "export function nextSubagentToken(previousToken) { const next = previousToken + 1; return next <= 0 ? 1 : next; }",
+      "export function subagentSwitchPlan(input) {",
+      "  if (!input?.runId) return { ok: false, reason: \"unknown_run\" };",
+      "  if (!Array.isArray(input?.agents) || !input.agents.length) return { ok: false, reason: \"no_subagents\" };",
+      "  const row = input.agents.find((a) => a.runId === input.runId);",
+      "  if (!row) return { ok: false, reason: \"unknown_run\" };",
+      "  if (row.runId === input.currentRunId) return { ok: false, reason: \"already_open\" };",
+      "  if (!row.childSessionId) return { ok: false, reason: \"no_child_session\" };",
+      "  return { ok: true, childRunId: row.runId, childSessionId: row.childSessionId, cancelPoll: true, bumpGeneration: true, scrollTop: 0, keepParentSession: true };",
+      "}",
+    ].join("\n") + "\n",
     "i18n.zh-CN.js": "export const ZH_CN = { \"error.unknown_ui_request\": \"该请求已过期\" };\n",
     "i18n.en.js": "export const EN = { \"error.unknown_ui_request\": \"This request has expired\" };\n",
   },
@@ -906,6 +1044,53 @@ const BASE_FILES = {
       "fun uiRequestRemainingMs(receivedAt: Long, timeoutMs: Long?, nowMs: Long): Long? = null",
       "fun uiRequestExpired(receivedAt: Long, timeoutMs: Long?, nowMs: Long): Boolean = false",
       "fun uiRequestErrorKey(status: Int, errorCode: String?): String? = null",
+    ].join("\n") + "\n",
+    // A18 fixture stubs（子代理 steer/switch 语义落点 stub；真仓对应 SubagentRuns.kt）
+    "SubagentRuns.kt": [
+      "const val SUBAGENT_NO_STEER_REASON = \"server_no_steer\"",
+      "const val SUBAGENT_NOT_STEERABLE_REASON = \"not_steerable\"",
+      "const val SUBAGENT_UNKNOWN_RUN_REASON = \"unknown_run\"",
+      "const val SUBAGENT_INVALID_SESSION_REASON = \"invalid_session\"",
+      "const val SUBAGENT_EMPTY_TEXT_REASON = \"empty_text\"",
+      "const val SUBAGENT_NO_SUBAGENTS_REASON = \"no_subagents\"",
+      "const val SUBAGENT_ALREADY_OPEN_REASON = \"already_open\"",
+      "const val SUBAGENT_NO_CHILD_SESSION_REASON = \"no_child_session\"",
+      "fun subagentSteerAvailable(caps: List<String>?): Boolean = caps.orEmpty().any { it == \"subagent-steer\" }",
+      "fun subagentSteerPlan(capabilities: List<String>?, runId: String?, sessionId: String?, text: String?, steerable: Boolean? = null): SubagentSteerPlan {",
+      "    if (!subagentSteerAvailable(capabilities)) return SubagentSteerPlan(ok = false, reason = SUBAGENT_NO_STEER_REASON)",
+      "    if (steerable == false) return SubagentSteerPlan(ok = false, reason = SUBAGENT_NOT_STEERABLE_REASON)",
+      "    if (runId.isNullOrBlank()) return SubagentSteerPlan(ok = false, reason = SUBAGENT_UNKNOWN_RUN_REASON)",
+      "    if (sessionId.isNullOrBlank()) return SubagentSteerPlan(ok = false, reason = SUBAGENT_INVALID_SESSION_REASON)",
+      "    if (text.isNullOrBlank()) return SubagentSteerPlan(ok = false, reason = SUBAGENT_EMPTY_TEXT_REASON)",
+      "    return SubagentSteerPlan(ok = true, method = \"POST\", path = \"/v1/subagents/$runId/steer\")",
+      "}",
+      "fun subagentSteerReply(status: Int, errorCode: String? = null): SubagentSteerReply {",
+      "    val code = errorCode?.trim().orEmpty()",
+      "    val key = if (code.isNotEmpty()) \"$status $code\" else status.toString()",
+      "    val hit = when (key) {",
+      "        \"202\" -> \"subagent.steer.sent\"",
+      "        \"409 not_alive\" -> \"subagent.steer.notAlive\"",
+      "        \"409 not_steerable\" -> \"subagent.steer.notSteerable\"",
+      "        \"409 server_no_steer\" -> \"subagent.steer.disabled\"",
+      "        \"400 invalid_text\" -> \"subagent.steer.invalidText\"",
+      "        \"404 unknown_run\" -> \"subagent.steer.unknownRun\"",
+      "        else -> null",
+      "    }",
+      "    val ok = key == \"202\"",
+      "    return SubagentSteerReply(text = hit ?: \"\", ok = ok, key = hit ?: \"subagent.steer.network\")",
+      "}",
+      "fun subagentChildSwitchPlan(runs: List<SubagentRun>, runId: String?, selectedRunId: String?, previousToken: Long): SubagentChildSwitchPlan {",
+      "    if (runId.isNullOrEmpty()) return SubagentChildSwitchPlan(ok = false, reason = SUBAGENT_UNKNOWN_RUN_REASON)",
+      "    if (runs.isEmpty()) return SubagentChildSwitchPlan(ok = false, reason = SUBAGENT_NO_SUBAGENTS_REASON)",
+      "    val row = runs.firstOrNull { it.runId == runId } ?: return SubagentChildSwitchPlan(ok = false, reason = SUBAGENT_UNKNOWN_RUN_REASON)",
+      "    if (row.runId == selectedRunId) return SubagentChildSwitchPlan(ok = false, reason = SUBAGENT_ALREADY_OPEN_REASON)",
+      "    if (row.childSessionId.isNullOrBlank()) return SubagentChildSwitchPlan(ok = false, reason = SUBAGENT_NO_CHILD_SESSION_REASON)",
+      "    return SubagentChildSwitchPlan(ok = true, childSessionId = row.childSessionId, token = nextSubagentToken(previousToken))",
+      "}",
+      "fun nextSubagentToken(previousToken: Long): Long {",
+      "    val next = previousToken + 1L",
+      "    return if (next <= 0L) 1L else next",
+      "}",
     ].join("\n") + "\n",
     "ViewModel.kt": [
       "// fixture ViewModel.kt",
@@ -1134,6 +1319,60 @@ export function selftestCases() {
       files: { web: { "model-update.js": "const ok = c.source === \"builtin\";\n" } },
       expectRc: 1,
       expectCode: "A16-slash-parity",
+    },
+    {
+      name: "bad-A18-subagent-android-old-reason",
+      why: "android SubagentRuns.kt 回退旧 reason 词表（unknown_run → bad_run_id）⇒ A18-subagent-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "SubagentRuns.kt": BASE_FILES.android["SubagentRuns.kt"].replace(
+            'const val SUBAGENT_UNKNOWN_RUN_REASON = "unknown_run"',
+            'const val SUBAGENT_UNKNOWN_RUN_REASON = "bad_run_id"',
+          ),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A18-subagent-parity",
+    },
+    {
+      name: "bad-A18-subagent-android-success-criterion",
+      why: "android subagentSteerReply 回退 200..299 成功判据 ⇒ A18-subagent-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "SubagentRuns.kt": BASE_FILES.android["SubagentRuns.kt"].replace(
+            'val ok = key == "202"',
+            'val ok = status in 200..299',
+          ),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A18-subagent-parity",
+    },
+    {
+      name: "bad-A18-subagent-web-key-table-missing",
+      why: "web steerResultText 键表删掉 409 not_alive ⇒ A18-subagent-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "subagent.js": BASE_FILES.web["subagent.js"].replace('\"409 not_alive\": \"subagent.steer.notAlive\",', ""),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A18-subagent-parity",
+    },
+    {
+      name: "bad-A18-subagent-web-next-token-missing",
+      why: "web 删掉 nextSubagentToken 导出（世代号纯函数缺位）⇒ A18-subagent-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "subagent.js": BASE_FILES.web["subagent.js"].replace("export function nextSubagentToken(previousToken) { const next = previousToken + 1; return next <= 0 ? 1 : next; }\n", ""),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A18-subagent-parity",
     },
     {
       name: "bad-A17-ui-request-model-missing",

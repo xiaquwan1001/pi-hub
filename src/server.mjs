@@ -45,7 +45,7 @@ import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./p
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
 import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
 // 协议版本（`/v1/health.protocolVersion`）：真源是 `protocol/endpoints.json`，此处由门禁对齐。
-import { PROTOCOL_VERSION } from "./protocol.mjs";
+import { PROTOCOL_CAPABILITIES, PROTOCOL_VERSION } from "./protocol.mjs";
 import { createWebSurface } from "./web-surface.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
 import { readBootInbox, readBootList, readBootSessionsCwds, saveBootInbox, saveBootList } from "./boot-config.mjs";
@@ -104,7 +104,10 @@ import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxL
 import { readPiModelConfig, writePiGateway } from "./pi-config.mjs";
 import { deriveSessionState } from "./session-state.mjs";
 import { grantOpsClient, isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
-import { handoffCapability, handoffErrorExtra, submitHandoff } from "./handoff.mjs";
+import { handoffCapability, submitHandoff } from "./handoff.mjs";
+import { errorEnvelopeExtra, retryAfterHeaders } from "./error-envelope.mjs";
+import { sessionsDigest } from "./global-cursor.mjs";
+import { createPromptIdempotency } from "./prompt-idem.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
@@ -2020,15 +2023,22 @@ function sseGlobal(req, res, globalClients, liveSnapshot = null) {
     "x-accel-buffering": "no",
   });
   const write = (frame) => res.write(frame);
-  res.write(": live\n\n");
-  res.write(`data: ${JSON.stringify({ type: "live", epoch: null, ts: Date.now() })}\n\n`);
+  // 轻量游标（client-audit 04 E4）：live 边界帧带 sessionsDigest = 这份 live_sessions 快照的摘要 sha256；
+  // 与快照用同一份 rows 计算，保证「边界帧的摘要 == 紧随其后的快照」（客户端据此对账，无需 replay/seq）。
+  let snapRows = null;
   if (typeof liveSnapshot === "function") {
     try {
-      const snapFrame = `data: ${JSON.stringify({ type: "live_sessions", sessions: liveSnapshot() })}\n\n`;
-      res.write(snapFrame);
+      snapRows = liveSnapshot();
     } catch {
-      // 快照构造失败不影响流（下一帧/重连再对账）
+      snapRows = null; // 快照构造失败不影响流（下一帧/重连再对账）
     }
+  }
+  const digest = Array.isArray(snapRows) ? sessionsDigest(snapRows) : null;
+  res.write(": live\n\n");
+  res.write(`data: ${JSON.stringify({ type: "live", epoch: null, ts: Date.now(), ...(digest ? { sessionsDigest: digest } : {}) })}\n\n`);
+  if (Array.isArray(snapRows)) {
+    const snapFrame = `data: ${JSON.stringify({ type: "live_sessions", sessions: snapRows })}\n\n`;
+    res.write(snapFrame);
   }
   globalClients.add(write);
   const heartbeat = setInterval(() => {
@@ -2394,6 +2404,8 @@ export function createHubServer({
   };
   // 建会话短窗口幂等（客户端 `clientRequestId`）：连点发送/并发重试不重复 spawn 同名会话。
   const sessionCreateIdem = createSessionCreateIdempotency();
+  // 投 prompt 短窗口幂等（客户端 `clientMessageId`，client-audit 04 E9）：10 min 内同键重复/并发只投递一次。
+  const promptIdem = createPromptIdempotency();
   // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
   const otpStore = createOtpStore();
   const otpCreateLimited = slidingWindowLimiter();
@@ -2941,6 +2953,9 @@ export function createHubServer({
           // 协议契约的版本（`protocol/endpoints.json`）：客户端据此判断能不能用某批字段/事件；
           // 只增字段不递增，破坏性变更才 +1（docs/PROTOCOL.md「版本与弃用策略」）。
           protocolVersion: PROTOCOL_VERSION,
+          // 能力协商（client-audit 04 E7）：本构建真实提供的能力清单；真源是契约
+          // `connection.negotiation.capabilities`，服务端副本 `PROTOCOL_CAPABILITIES` 由门禁对齐。
+          capabilities: [...PROTOCOL_CAPABILITIES],
           version: HUB_VERSION,
           // K1（只增）：旧进程 + 新磁盘包 / 新 dist 的错配可见性。任一无值 → false，不造假警。
           installedVersion: versionInfo.installedVersion,
@@ -3745,6 +3760,8 @@ export function createHubServer({
         }
 
         // POST /v1/sessions/:id/prompt
+        // 只增可选 `clientMessageId`（client-audit 04 E9）：短窗幂等（10 min，口径同 handoff 的
+        // `(from, sha256(brief))`），重复/并发同键只真正投递一次并返回首次的同一响应。
         if (method === "POST" && leaf === "prompt") {
           const body = await readJsonBody(req);
           const images = Array.isArray(body.images) ? body.images.filter((i) => i?.data && i?.mimeType).slice(0, 4) : [];
@@ -3752,42 +3769,51 @@ export function createHubServer({
           if (!text && !images.length) throw new HttpError(400, "text or images is required", "empty_message");
           const streamingBehavior = readStreamingBehavior(body);
           const session = await requireLive(registry, sessionId);
-          const payload = { message: text || "请看这些图片。" };
-          if (images.length) payload.images = images;
-          if (streamingBehavior) payload.streamingBehavior = streamingBehavior;
-          // attach 模式：会话的写者是桌面那个 pi 进程，hub 只把 prompt 投进它的信箱（本轮插话），
-          // 所以回 202（已接受、已转发）而不是 200（pi 已执行）——客户端据此显示「已转给桌面 pid X」。
-          if (session.mode === "attached") {
-            const forwarded = await session.command("prompt", payload);
-            session.noteUserText(text);
-            return json(res, 202, {
-              mode: "attached",
-              owner: forwarded?.owner ?? session.owner?.pid ?? null,
-              forwarded: true,
-              disposition: "attached",
-              // 只增字段（peek-mode-r1）：这条写已被 hub 接住（attach 分支 = 已投进桌面写者的信箱）。
-              claimed: true,
+          const sendOnce = async () => {
+            const payload = { message: text || "请看这些图片。" };
+            if (images.length) payload.images = images;
+            if (streamingBehavior) payload.streamingBehavior = streamingBehavior;
+            // attach 模式：会话的写者是桌面那个 pi 进程，hub 只把 prompt 投进它的信箱（本轮插话），
+            // 所以回 202（已接受、已转发）而不是 200（pi 已执行）——客户端据此显示「已转给桌面 pid X」。
+            if (session.mode === "attached") {
+              const forwarded = await session.command("prompt", payload);
+              session.noteUserText(text);
+              return {
+                status: 202,
+                body: {
+                  mode: "attached",
+                  owner: forwarded?.owner ?? session.owner?.pid ?? null,
+                  forwarded: true,
+                  disposition: "attached",
+                  // 只增字段（peek-mode-r1）：这条写已被 hub 接住（attach 分支 = 已投进桌面写者的信箱）。
+                  claimed: true,
+                },
+              };
+            }
+            // 来源分类 `user`：只有真会往队列写的路径才记（带 streamingBehavior 的 prompt；无它则直接执行不入队，
+            // attach 分支已在上面提前返回）。kind 跟 streamingBehavior 走：steer → steering，followUp → followUp。
+            if (streamingBehavior) {
+              recordQueueUserText(ensureQueueState(session), payload.message, streamingBehavior === "steer" ? "steering" : "followUp");
+            }
+            // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
+            // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
+            // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
+            // 带 streamingBehavior = 会往队列写 ⇒ 持 per-session 队列锁（短窗口，DESIGN §4.4）。
+            const runPrompt = () => session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 });
+            const data = await (streamingBehavior ? runQueueWriteWindow(session, runPrompt) : runPrompt()).catch((err) => {
+              if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
+              throw new HttpError(409, err.message, "prompt_rejected");
             });
-          }
-          // 来源分类 `user`：只有真会往队列写的路径才记（带 streamingBehavior 的 prompt；无它则直接执行不入队，
-          // attach 分支已在上面提前返回）。kind 跟 streamingBehavior 走：steer → steering，followUp → followUp。
-          if (streamingBehavior) {
-            recordQueueUserText(ensureQueueState(session), payload.message, streamingBehavior === "steer" ? "steering" : "followUp");
-          }
-          // 扩展命令里可能 await 一个对话框；pi 会等命令处理完才回 prompt 响应，
-          // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
-          // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
-          // 带 streamingBehavior = 会往队列写 ⇒ 持 per-session 队列锁（短窗口，DESIGN §4.4）。
-          const runPrompt = () => session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 });
-          const data = await (streamingBehavior ? runQueueWriteWindow(session, runPrompt) : runPrompt()).catch((err) => {
-            if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
-            throw new HttpError(409, err.message, "prompt_rejected");
-          });
-          // 列表标题：未命名会话显示首条用户消息（只在还没有首条时写入）。
-          session.noteUserText(text);
-          // 只增字段（peek-mode-r1）：走到这里说明写权在本 hub（可能刚 auto-upgrade 掉一个
-          // 活 viewer 指针）—— attach 分支也给，客户端据此把「只读」提示换成「已接管」。
-          return json(res, 200, { disposition: data?.disposition ?? null, claimed: true });
+            // 列表标题：未命名会话显示首条用户消息（只在还没有首条时写入）。
+            session.noteUserText(text);
+            // 只增字段（peek-mode-r1）：走到这里说明写权在本 hub（可能刚 auto-upgrade 掉一个
+            // 活 viewer 指针）—— attach 分支也给，客户端据此把「只读」提示换成「已接管」。
+            return { status: 200, body: { disposition: data?.disposition ?? null, claimed: true } };
+          };
+          const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : "";
+          const outcome = await promptIdem.run(authIdempotencyKey(req, auth), sessionId, clientMessageId, sendOnce);
+          if (outcome.dedupe) log("session prompt dedupe", sessionId);
+          return json(res, outcome.value.status, outcome.value.body);
         }
 
         // POST /v1/sessions/:id/follow-up  {text, images?} → 转发 pi `follow_up`（agent 说完再说）
@@ -4317,12 +4343,11 @@ export function createHubServer({
         if (err.hint) error.hint = err.hint;
         // 只增：可选结构化附加信息（queue_conflict 的 data.current 当前权威队列快照等）。
         if (err.data) error.data = err.data;
-        // Q8（additive）：`POST /v1/handoff` 错误体补机器可读 `retryable`/`retryAfterMs`
-        // （429/5xx ⇒ true + retryAfterMs；其余 4xx 业务拒收 ⇒ false 不带等待）；其它端点的错误体不变。
-        if (method === "POST" && url.pathname === "/v1/handoff") {
-          Object.assign(error, handoffErrorExtra(status, { retryAfterMs: err.retryAfterMs }));
-        }
-        json(res, status, { error });
+        // client-audit 04 E8（通用错误封装）：`retryable`/`retryAfterMs` 从 handoff 专享提升为所有端点通用
+        // （429/5xx ⇒ true + retryAfterMs，并配 `Retry-After` 头；其余 4xx 业务拒收 ⇒ false 不带等待）。
+        const extra = errorEnvelopeExtra(status, { retryAfterMs: err.retryAfterMs });
+        Object.assign(error, extra);
+        json(res, status, { error }, retryAfterHeaders(extra));
       } else res.end();
     }
   };

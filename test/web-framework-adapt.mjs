@@ -171,20 +171,20 @@ function staticChecks(src) {
       focusCode.includes("opener.isConnected === false"),
   );
   const wiring = [
-    ["panels openSettings", fnBody(src.panels, "export function openSettings()"), 'modalOpened($("settings"))'],
-    ["panels closeSettings", fnBody(src.panels, "export function closeSettings()"), 'modalClosed($("settings"))'],
-    ["panels maybeShowFirstRun", fnBody(src.panels, "export async function maybeShowFirstRun()"), 'modalOpened($("first-run"))'],
-    ["panels dismissFirstRun", fnBody(src.panels, "export function dismissFirstRun()"), 'modalClosed($("first-run"))'],
-    ["ops-panel openOpsPanel", fnBody(src.opsPanel, "export async function openOpsPanel()"), 'modalOpened($("ops-panel"))'],
-    ["ops-panel closeOpsPanel", fnBody(src.opsPanel, "export function closeOpsPanel()"), 'modalClosed($("ops-panel"))'],
-    ["pi-config openPiConfigPanel", fnBody(src.piConfigPanel, "export function openPiConfigPanel()"), "modalOpened(panel)"],
-    ["pi-config closePiConfigPanel", fnBody(src.piConfigPanel, "export function closePiConfigPanel()"), "modalClosed(panel)"],
-    ["timeline openUsageStats", fnBody(src.timeline, "export function openUsageStats()"), 'modalOpened($("usage-stats"))'],
-    ["timeline closeUsageStats", fnBody(src.timeline, "export function closeUsageStats()"), 'modalClosed($("usage-stats"))'],
+    ["panels openSettings", fnBody(src.panels, "export function openSettings()"), 'openModal("settings")'],
+    ["panels closeSettings", fnBody(src.panels, "export function closeSettings()"), 'closeModal("settings")'],
+    ["panels maybeShowFirstRun", fnBody(src.panels, "export async function maybeShowFirstRun()"), 'openModal("first-run")'],
+    ["panels dismissFirstRun", fnBody(src.panels, "export function dismissFirstRun()"), 'closeModal("first-run")'],
+    ["ops-panel openOpsPanel", fnBody(src.opsPanel, "export async function openOpsPanel()"), 'openModal("ops-panel")'],
+    ["ops-panel closeOpsPanel", fnBody(src.opsPanel, "export function closeOpsPanel()"), 'closeModal("ops-panel")'],
+    ["pi-config openPiConfigPanel", fnBody(src.piConfigPanel, "export function openPiConfigPanel()"), 'openModal("pi-config-panel")'],
+    ["pi-config closePiConfigPanel", fnBody(src.piConfigPanel, "export function closePiConfigPanel()"), 'closeModal("pi-config-panel")'],
+    ["timeline openUsageStats", fnBody(src.timeline, "export function openUsageStats()"), 'openModal("usage-stats")'],
+    ["timeline closeUsageStats", fnBody(src.timeline, "export function closeUsageStats()"), 'closeModal("usage-stats")'],
   ];
   const missingWiring = wiring.filter(([, body, needle]) => !body.includes(needle)).map(([label]) => label);
   add(
-    "W-1 五个弹层（settings/ops-panel/pi-config-panel/usage-stats/first-run）开关都接上 modalOpened / modalClosed",
+    "W-1 五个弹层（settings/ops-panel/pi-config-panel/usage-stats/first-run）开关都接上 openModal / closeModal（modal-focus.js 单入口）",
     missingWiring.length === 0,
     missingWiring.join(", "),
   );
@@ -634,10 +634,10 @@ if (SELFTEST) {
     m.dialogs = m.dialogs.replace('      if ($("boot-list") && !$("boot-list").hidden) { closeBootList(); return; }\n', "");
   });
   mutateAndCheck("closeSettings 删掉还焦点（modalClosed）", (m) => {
-    m.panels = m.panels.replace('  $("settings").hidden = true;\n  modalClosed($("settings"));', '  $("settings").hidden = true;');
+    m.panels = m.panels.replace('  closeModal("settings");\n', "");
   });
   mutateAndCheck("openUsageStats 删掉打开聚焦（modalOpened）", (m) => {
-    m.timeline = m.timeline.replace('  modalOpened($("usage-stats"));\n', "");
+    m.timeline = m.timeline.replace('  openModal("usage-stats");\n', "");
   });
   mutateAndCheck("modal-focus 删掉聚焦首个可交互元素", (m) => {
     m.modalFocus = m.modalFocus.replace("      el.focus();\n      return;", "      return;");

@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HttpError } from "./registry.mjs";
+import { DEFAULT_RETRY_AFTER_MS, errorEnvelopeExtra } from "./error-envelope.mjs";
 
 /** 简报最短字符数（`trim()` 之后计）：太短的 brief 交接过去等于没交接。 */
 export const HANDOFF_MIN_CHARS = 40;
@@ -25,14 +26,11 @@ export function resolveHandoffRelation(value, stopOld, kind) {
   if (kind === "relay") return "relay";
   return stopOld === false ? "spawn" : "handoff";
 }
-/** 429/5xx 的可重试建议等待（ms）；`retryAfterMs` 只作为 Q8 错误体 additive 字段给出（非强制）。 */
-export const HANDOFF_RETRY_AFTER_MS = 5000;
-/** Q8 错误体 additive 字段：429/5xx 可重试并带 `retryAfterMs`；其余 4xx 业务拒收 `retryable:false` 不带等待。 */
+/** 429/5xx 的可重试建议等待（ms）；Q8 词表冻结值，现由通用 `error-envelope.mjs` 统一提供。 */
+export const HANDOFF_RETRY_AFTER_MS = DEFAULT_RETRY_AFTER_MS;
+/** Q8 错误体 additive 字段：委托通用 `errorEnvelopeExtra`（429/5xx 可重试带 `retryAfterMs`；其余 4xx `retryable:false`）。 */
 export function handoffErrorExtra(status, { retryAfterMs } = {}) {
-  const retryable = status === 429 || status >= 500;
-  if (!retryable) return { retryable: false };
-  const ms = Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : HANDOFF_RETRY_AFTER_MS;
-  return { retryable: true, retryAfterMs: ms };
+  return errorEnvelopeExtra(status, { retryAfterMs });
 }
 
 /** kickoff 投递与 `POST /v1/sessions/:id/prompt` 同一条 timeout 口径（扩展对话框可能 await）。 */

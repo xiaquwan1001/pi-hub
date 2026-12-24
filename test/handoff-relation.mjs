@@ -424,17 +424,19 @@ try {
       failed.status >= 500 && failed.body?.error?.retryable === true && failed.body.error.retryAfterMs === HANDOFF_RETRY_AFTER_MS,
       `${failed.status} ${JSON.stringify(failed.body?.error ?? null)}`);
 
-    // 范围阴控：其它端点的错误体不增 retryable（additive 只落 POST /v1/handoff）
+    // client-audit 04 E8：retryable/retryAfterMs 已从 handoff 专享提升为所有端点通用；
+    // 其它端点的 4xx 业务拒收同样带 retryable:false 且不带 retryAfterMs（形状与 handoff 一致）。
     const otherErr = await api("POST", "/v1/sessions", {});
-    check("阴控：其它端点错误体不带 retryable（范围仅 POST /v1/handoff）",
-      otherErr.status === 400 && otherErr.body?.error?.code && !("retryable" in otherErr.body.error),
+    check("其它端点 4xx 错误体也带 retryable:false 且无 retryAfterMs（E8 通用封装）",
+      otherErr.status === 400 && otherErr.body?.error?.code && otherErr.body?.error?.retryable === false && !("retryAfterMs" in otherErr.body.error),
       `${otherErr.status} ${JSON.stringify(otherErr.body?.error ?? null)}`);
 
-    // 接线锚点：server 的 catch 调 handoffErrorExtra（不是另一套公式）
+    // 接线锚点：server 的 catch 调通用 errorEnvelopeExtra（不是另一套公式），对所有端点生效
     const serverSrc = fs.readFileSync(path.join(SRC, "server.mjs"), "utf8");
-    check("server.mjs 错误响应带 handoffErrorExtra 接线（且限定 POST /v1/handoff）",
-      /handoffErrorExtra\(status, \{ retryAfterMs: err\.retryAfterMs \}\)/.test(serverSrc) &&
-        /method === "POST" && url\.pathname === "\/v1\/handoff"/.test(serverSrc));
+    check("server.mjs 错误响应统一经 errorEnvelopeExtra 接线（不再限定 POST /v1/handoff）",
+      /errorEnvelopeExtra\(status, \{ retryAfterMs: err\.retryAfterMs \}\)/.test(serverSrc) &&
+        /retryAfterHeaders\(extra\)/.test(serverSrc) &&
+        !/Object\.assign\(error, handoffErrorExtra/.test(serverSrc));
   }
 } finally {
   await hub.close();
@@ -485,13 +487,13 @@ await negativeControl(
 );
 
 await negativeControl(
-  "删 handoffErrorExtra 的 429 可重试分支",
-  "handoff.mjs",
+  "删 errorEnvelopeExtra 的 429 可重试分支",
+  "error-envelope.mjs",
   (src) => {
     const anchor = "const retryable = status === 429 || status >= 500;";
     return src.includes(anchor) ? src.replace(anchor, "const retryable = status >= 500;") : src;
   },
-  [(mod) => mod.handoffErrorExtra(429).retryable === true],
+  [(mod) => mod.errorEnvelopeExtra(429).retryable === true],
 );
 
 // ---------- Q8a/Q8b/Q8c 变异阴控（正控在 C 段端到端 + A 段纯逻辑） ----------
@@ -537,14 +539,14 @@ await negativeControl(
 
 await negativeControl(
   "给 409（old_busy 例外）加 retryable:true",
-  "handoff.mjs",
+  "error-envelope.mjs",
   (src) => {
     const anchor = "const retryable = status === 429 || status >= 500;";
     return src.includes(anchor) ? src.replace(anchor, "const retryable = status === 429 || status >= 500 || status === 409;") : src;
   },
   [
-    (mod) => mod.handoffErrorExtra(409).retryable === false,
-    (mod) => !("retryAfterMs" in mod.handoffErrorExtra(409)),
+    (mod) => mod.errorEnvelopeExtra(409).retryable === false,
+    (mod) => !("retryAfterMs" in mod.errorEnvelopeExtra(409)),
   ],
 );
 

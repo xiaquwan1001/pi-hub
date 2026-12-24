@@ -79,6 +79,12 @@ import {
   uiRequestPayload,
   uiRequestRemainingMs,
 } from "../../pi-hub-web/model-ui-request.js";
+import {
+  nextSubagentToken,
+  steerPlan,
+  steerResultText,
+  subagentSwitchPlan,
+} from "../../pi-hub-web/subagent.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -296,6 +302,51 @@ const DISPATCH = {
     }
     if (op === "errorKey") return uiRequestErrorKey(input.status ?? 0, input.errorCode ?? null);
     throw new Error(`web ui-request 无 op ${op}`);
+  },
+  // B-41：子代理 steer 计划与回执（client-audit P1-2）——web `subagent.js` canonical；
+  // plan 比 {ok,reason} 或 {ok,method,path,body}；reply 比 {ok,clear,disable,code,key}（本地化字不入夹具）。
+  "subagent-steer": (input) => {
+    const op = input.op ?? "plan";
+    if (op === "plan") {
+      const plan = steerPlan({
+        capabilities: input.capabilities,
+        runId: input.runId,
+        session: input.session,
+        text: input.text,
+        steerable: input.steerable,
+      });
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      return { ok: true, method: plan.method, path: plan.path, body: plan.body };
+    }
+    if (op === "reply") {
+      const body = typeof input.code === "string" && input.code ? { error: { code: input.code } } : null;
+      const reply = steerResultText(input.status, body);
+      return { ok: reply.ok, clear: reply.clear, disable: reply.disable, code: reply.code, key: reply.key };
+    }
+    throw new Error(`web subagent-steer 无 op ${op}`);
+  },
+  // B-42：子代理切换计划（client-audit P1-3）——与 android `SubagentRuns.kt` 同 reason 枚举 + 世代号口径。
+  "subagent-switch": (input) => {
+    const op = input.op ?? "switch";
+    if (op === "generation") return { token: nextSubagentToken(input.previousToken) };
+    if (op === "switch") {
+      const plan = subagentSwitchPlan({
+        agents: input.agents,
+        currentRunId: input.currentRunId,
+        runId: input.runId,
+      });
+      if (!plan.ok) return { ok: false, reason: plan.reason };
+      return {
+        ok: true,
+        childRunId: plan.childRunId,
+        childSessionId: plan.childSessionId,
+        cancelPoll: plan.cancelPoll,
+        bumpGeneration: plan.bumpGeneration,
+        scrollTop: plan.scrollTop,
+        keepParentSession: plan.keepParentSession,
+      };
+    }
+    throw new Error(`web subagent-switch 无 op ${op}`);
   },
 };
 

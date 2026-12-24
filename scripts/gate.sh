@@ -16,6 +16,7 @@
 #   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
+#   → test/web-modal-history.mjs（14 弹层单入口 + Esc/popstate 行为 + 阴控）
 #   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 ../pi-hub-web）
 #   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
 #   → test/error-codes.mjs（+ --selftest，dispatch-r15：无 code 的 HttpError 必红）
@@ -197,6 +198,7 @@ case "$MODE" in
     run_step "web-render:selftest" 900 node "$HUB/test/web-render.mjs" --selftest
     run_step "web-reuse:selftest" 180 node "$HUB/test/web-reuse.mjs" --selftest
     run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
+    run_step "web-modal-history:selftest" 240 node "$HUB/test/web-modal-history.mjs" --selftest
     ;;
   fast | all)
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
@@ -235,6 +237,8 @@ case "$MODE" in
     # 新增 `new HttpError(status, message)` 不带 code 即红；update 相关按窄口径豁免，白名单必须写理由。
     run_step "error-codes" 120 node "$HUB/test/error-codes.mjs"
     run_step "error-codes:selftest" 180 node "$HUB/test/error-codes.mjs" --selftest
+    # client-audit 04 E7/E8/E5：health.capabilities 能力协商 + 通用错误封装 retryable/retryAfterMs + Retry-After 头
+    run_step "protocol-semantics" 180 node "$HUB/test/protocol-semantics.mjs"
     # 排队消息纯函数 + 服务端队列事务（queue-reorder-r1 Stage 0+1）：改序/切 kind 钳制/两遍对账/
     # per-session 锁/帧合并/回滚/disposition 校验，各自带 --selftest 坏样本（坏实现必红）。
     run_step "queue-ops" 120 node "$HUB/test/queue-ops.mjs"
@@ -267,6 +271,9 @@ case "$MODE" in
     # 框架优先适配（clipboard 兜底 / 无障碍 / URL 输入 / 设置 chip / 弹层 Esc 焦点）+ 阴控
     run_step "web-framework-adapt" 180 node "$HUB/test/web-framework-adapt.mjs"
     run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
+    # 弹层生命周期 + History 返回键语义（client-audit 02 R3/R4、03 W1-W4）：14 弹层单入口接线 + Esc/popstate 行为 + 阴控
+    run_step "web-modal-history" 180 node "$HUB/test/web-modal-history.mjs"
+    run_step "web-modal-history:selftest" 240 node "$HUB/test/web-modal-history.mjs" --selftest
     run_step "web-attachments-cross" 240 node "$HUB/test/web-attachments-cross.mjs"
     run_step "web-attachments-cross:selftest" 240 node "$HUB/test/web-attachments-cross.mjs" --selftest
     # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）
@@ -343,6 +350,9 @@ case "$MODE" in
     # 顺序/并发重复只建一次、不同 key 各自建、失败可重试；+ selftest 三组坏样本必红。
     run_step "session-create-idem" 120 node "$HUB/test/session-create-idem.mjs"
     run_step "session-create-idem:selftest" 180 node "$HUB/test/session-create-idem.mjs" --selftest
+    # `POST /v1/sessions/:id/prompt` 短窗幂等键 clientMessageId（client-audit 04 E9）+ 阴控
+    run_step "prompt-idem" 180 node "$HUB/test/prompt-idem.mjs"
+    run_step "prompt-idem:selftest" 240 node "$HUB/test/prompt-idem.mjs" --selftest
     # 搜索态「命中工作区的会话行」有界补拉（dispatch-r3 W1）：纯函数 + 接线不变量，自带 --selftest 坏样本
     run_step "web-search-backfill" 180 node "$HUB/test/web-search-backfill.mjs"
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest

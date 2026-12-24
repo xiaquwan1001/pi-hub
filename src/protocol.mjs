@@ -25,3 +25,32 @@ export const CONNECTION = {
   ringMax: 2000,
   reconnect: { baseMs: 2000, factor: 2, maxMs: 10000, giveUpOn: [401, 403, 404] },
 };
+
+/**
+ * 能力协商清单（`GET /v1/health.capabilities`）：唯一真源是契约 `connection.negotiation.capabilities`，
+ * 这里是服务端副本，由 `scripts/check-protocol.mjs` 对齐（不一致即红）。每个条目都是本构建真实提供的能力：
+ *   queue-rewrite（队列改写端点）/ bridge-answer（sudo bridge 回答端点）/ session-inactive（会话不活跃标记）/
+ *   global-sse（全局 /v1/events 流）/ handoff（交接端点）/ session-create-idempotency（clientRequestId 幂等）/
+ *   prompt-idempotency（clientMessageId 幂等）/ error-retry（统一 errorEnvelope retryable/retryAfterMs + Retry-After）。
+ */
+export const PROTOCOL_CAPABILITIES = Object.freeze([
+  "queue-rewrite",
+  "bridge-answer",
+  "session-inactive",
+  "global-sse",
+  "handoff",
+  "session-create-idempotency",
+  "prompt-idempotency",
+  "error-retry",
+]);
+
+/**
+ * 错误封装重试语义（`protocol/endpoints.json` 顶层 `errorEnvelope.retry`）：429/5xx 可重试 + 默认等待 5000ms，
+ * 并在 HTTP 响应头带 `Retry-After`（秒，向上取整）。服务端副本，由 `scripts/check-protocol.mjs` 对齐。
+ */
+export const ERROR_ENVELOPE = Object.freeze({
+  wrapper: "error",
+  retryableStatuses: Object.freeze([429, "5xx"]),
+  defaultRetryAfterMs: 5000,
+  header: "retry-after",
+});

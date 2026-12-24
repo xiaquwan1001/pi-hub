@@ -7046,7 +7046,8 @@ function usagePieChecks({ html: h, css: c, timeline: tl, sessions: ss, actions: 
   add(
     "N2 点击用量仍打开 #usage-stats 弹层",
     tl.includes('$("act-usage").addEventListener("click", openUsageStats)')
-      && openFn.includes('$("usage-stats").hidden = false') && h.includes('id="usage-stats"'),
+      && openFn.includes('openModal("usage-stats")') && tl.includes('from "./modal-focus.js"')
+      && h.includes('id="usage-stats"'),
   );
   add(
     "N2 .usage-pie 固定 16×16 块级零边距（不撑破顶栏），扇区走 currentColor 跟随主题",

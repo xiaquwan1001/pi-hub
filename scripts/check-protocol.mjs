@@ -1477,6 +1477,81 @@ function selftest() {
         ok("恢复服务端 GET /v1/settings 守卫后 rc=0", run() === 0);
       }
     }
+    // --- client-audit 04 E7/E8/E9/E4/E5：语义契约坏样本必红 ---
+    schemaCase(
+      "health 删 capabilities 字段",
+      (doc) => {
+        doc.endpoints.find((e) => e.id === "health").response.fields = doc.endpoints
+          .find((e) => e.id === "health")
+          .response.fields.filter((f) => f.name !== "capabilities");
+      },
+      "health.response.fields 缺 capabilities",
+    );
+    schemaCase(
+      "negotiation.capabilities 与服务端 PROTOCOL_CAPABILITIES 不一致",
+      (doc) => {
+        doc.connection.negotiation.capabilities.push("zz-not-a-real-capability");
+      },
+      "capabilities 契约与 src/protocol.mjs 不一致",
+    );
+    schemaCase(
+      "connection.stream.resume.header 丢掉 last-event-id",
+      (doc) => {
+        delete doc.connection.stream.resume.header;
+      },
+      "connection.stream.resume.header",
+    );
+    schemaCase(
+      "globalStream.replay 改成 true（全局流无回放）",
+      (doc) => {
+        doc.connection.globalStream.replay = true;
+      },
+      "connection.globalStream.replay 必须是 false",
+    );
+    schemaCase(
+      "globalStream.cursorField 未在 live 事件字段声明",
+      (doc) => {
+        doc.connection.globalStream.cursorField = "zzUndeclaredCursor";
+      },
+      "未在 live 事件 fields 里声明",
+    );
+    schemaCase(
+      "契约删掉顶层 errorEnvelope",
+      (doc) => {
+        delete doc.errorEnvelope;
+      },
+      "契约缺顶层 errorEnvelope",
+    );
+    schemaCase(
+      "errorEnvelope.fields 删 retryable",
+      (doc) => {
+        doc.errorEnvelope.fields = doc.errorEnvelope.fields.filter((f) => f.name !== "retryable");
+      },
+      "errorEnvelope.fields 缺 retryable",
+    );
+    schemaCase(
+      "errorEnvelope.retry.defaultRetryAfterMs 与源码不一致",
+      (doc) => {
+        doc.errorEnvelope.retry.defaultRetryAfterMs = 1234;
+      },
+      "errorEnvelope.retry.defaultRetryAfterMs",
+    );
+    schemaCase(
+      "sessions-create.request.fields 缺 clientRequestId",
+      (doc) => {
+        const ep = doc.endpoints.find((e) => e.id === "sessions-create");
+        ep.request.fields = ep.request.fields.filter((f) => f.name !== "clientRequestId");
+      },
+      "sessions-create.request.fields 缺 clientRequestId",
+    );
+    schemaCase(
+      "session-prompt.request.fields 缺 clientMessageId",
+      (doc) => {
+        const ep = doc.endpoints.find((e) => e.id === "session-prompt");
+        ep.request.fields = ep.request.fields.filter((f) => f.name !== "clientMessageId");
+      },
+      "session-prompt.request.fields 缺 clientMessageId",
+    );
     write(baseSchema);
     ok("恢复字段 schema 后 rc=0（十次）", run() === 0);
 
@@ -1982,6 +2057,118 @@ function checkConnection({ connection, serverConn, configText, sessionFiles, web
   return fails;
 }
 
+/**
+ * 协议语义门（client-audit 04 E7/E8/E9/E4/E5）：能力协商、通用错误封装、幂等键、全局流轻量游标。
+ * 只核本仓能看见的面：契约 ↔ 服务端副本常量 ↔ 服务端源码锚点 ↔ 文档。
+ */
+function checkProtocolSemantics({ contractDoc, healthEndpoint, events, serverCapabilities, serverErrorEnvelope, serverSrcText, docMd }) {
+  const fails = [];
+  const connection = contractDoc.connection ?? {};
+
+  // --- E7 能力协商 ---
+  const neg = connection.negotiation ?? {};
+  if (neg.capabilitiesField !== "capabilities") {
+    fails.push(`connection.negotiation.capabilitiesField = ${JSON.stringify(neg.capabilitiesField)}，应为 "capabilities"`);
+  }
+  const caps = neg.capabilities;
+  if (!Array.isArray(caps) || caps.length === 0 || !caps.every((c) => typeof c === "string" && c.length > 0)) {
+    fails.push(`connection.negotiation.capabilities 必须是非空字符串数组：${JSON.stringify(caps)}`);
+  } else if (!Array.isArray(serverCapabilities)) {
+    fails.push("src/protocol.mjs 缺导出 PROTOCOL_CAPABILITIES（能力协商清单失去服务端副本）");
+  } else if (JSON.stringify(serverCapabilities) !== JSON.stringify(caps)) {
+    fails.push(
+      `capabilities 契约与 src/protocol.mjs 不一致（契约 ${JSON.stringify(caps)}，源码 ${JSON.stringify(serverCapabilities)}）`,
+    );
+  }
+  const capField = healthEndpoint?.response?.fields?.find((f) => f?.name === neg.capabilitiesField);
+  if (!capField) {
+    fails.push(`端点 health.response.fields 缺 ${neg.capabilitiesField}（connection.negotiation.capabilitiesField）`);
+  } else if (capField.type !== "array" || capField.items?.type !== "string") {
+    fails.push(`端点 health.response.fields.${neg.capabilitiesField} 必须是 string[]（现在是 ${JSON.stringify(capField.type)}/${JSON.stringify(capField.items?.type)}）`);
+  }
+  if (neg.field !== "protocolVersion") {
+    fails.push(`connection.negotiation.field = ${JSON.stringify(neg.field)}，应为 "protocolVersion"`);
+  }
+
+  // --- E5 Last-Event-ID 头进契约且服务端真读 ---
+  if (connection.stream?.resume?.header !== "last-event-id") {
+    fails.push(`connection.stream.resume.header = ${JSON.stringify(connection.stream?.resume?.header)}，应为 "last-event-id"`);
+  }
+  if (!/req\.headers\["last-event-id"\]/.test(serverSrcText ?? "")) {
+    fails.push("server.mjs 未读取 last-event-id 请求头（connection.stream.resume.header 失去实现）");
+  }
+
+  // --- E4 全局流轻量游标（replay:false + sessionsDigest 边界字段） ---
+  const gs = connection.globalStream;
+  if (!gs || typeof gs !== "object") {
+    fails.push("契约 connection 缺 globalStream（全局 SSE 语义没有单一真源）");
+  } else {
+    if (gs.endpointId !== "global-events") fails.push(`connection.globalStream.endpointId = ${JSON.stringify(gs.endpointId)}，应为 "global-events"`);
+    if (!contractDoc.endpoints?.some((e) => e.id === gs.endpointId)) {
+      fails.push(`connection.globalStream.endpointId ${JSON.stringify(gs.endpointId)} 不在契约 endpoints[] 里`);
+    }
+    if (gs.replay !== false) fails.push(`connection.globalStream.replay 必须是 false（全局流无回放）：${JSON.stringify(gs.replay)}`);
+    if (gs.seq !== false) fails.push(`connection.globalStream.seq 必须是 false（全局流无 seq）：${JSON.stringify(gs.seq)}`);
+    if (typeof gs.cursorField !== "string" || !gs.cursorField) {
+      fails.push(`connection.globalStream.cursorField 必须是非空字符串：${JSON.stringify(gs.cursorField)}`);
+    } else {
+      const liveEvent = (events ?? []).find((e) => e.type === gs.boundaryFrame);
+      if (!liveEvent) fails.push(`connection.globalStream.boundaryFrame ${JSON.stringify(gs.boundaryFrame)} 不在契约 events[] 里`);
+      else if (!Array.isArray(liveEvent.fields) || !liveEvent.fields.some((f) => f?.name === gs.cursorField)) {
+        fails.push(`connection.globalStream.cursorField ${JSON.stringify(gs.cursorField)} 未在 ${gs.boundaryFrame} 事件 fields 里声明`);
+      }
+      if (!(serverSrcText ?? "").includes(gs.cursorField)) {
+        fails.push(`server.mjs 未使用全局流游标字段 ${JSON.stringify(gs.cursorField)}（cursorField 失去实现）`);
+      }
+    }
+  }
+
+  // --- E8 通用错误封装（errorEnvelope ↔ 服务端 ERROR_ENVELOPE ↔ catch 接线） ---
+  const ee = contractDoc.errorEnvelope;
+  if (!ee || typeof ee !== "object") {
+    fails.push("契约缺顶层 errorEnvelope（通用错误封装 retryable/retryAfterMs 没有机读 schema）");
+  } else {
+    if (ee.wrapper !== "error") fails.push(`errorEnvelope.wrapper = ${JSON.stringify(ee.wrapper)}，应为 "error"`);
+    const names = new Set((Array.isArray(ee.fields) ? ee.fields : []).map((f) => f?.name));
+    for (const required of ["code", "message", "hint", "data", "retryable", "retryAfterMs"]) {
+      if (!names.has(required)) fails.push(`errorEnvelope.fields 缺 ${required} 字段声明`);
+    }
+    const retry = ee.retry ?? {};
+    if (!serverErrorEnvelope || typeof serverErrorEnvelope !== "object") {
+      fails.push("src/protocol.mjs 缺导出 ERROR_ENVELOPE（错误封装重试语义失去服务端副本）");
+    } else {
+      if (retry.defaultRetryAfterMs !== serverErrorEnvelope.defaultRetryAfterMs) {
+        fails.push(`errorEnvelope.retry.defaultRetryAfterMs = ${JSON.stringify(retry.defaultRetryAfterMs)}，源码 ${JSON.stringify(serverErrorEnvelope.defaultRetryAfterMs)}`);
+      }
+      if (retry.header !== serverErrorEnvelope.header) {
+        fails.push(`errorEnvelope.retry.header = ${JSON.stringify(retry.header)}，源码 ${JSON.stringify(serverErrorEnvelope.header)}`);
+      }
+      if (JSON.stringify(retry.retryableStatuses) !== JSON.stringify(serverErrorEnvelope.retryableStatuses)) {
+        fails.push(`errorEnvelope.retry.retryableStatuses = ${JSON.stringify(retry.retryableStatuses)}，源码 ${JSON.stringify(serverErrorEnvelope.retryableStatuses)}`);
+      }
+    }
+    if (retry.retryableField !== "retryable" || retry.retryAfterField !== "retryAfterMs") {
+      fails.push(`errorEnvelope.retry 字段名应为 retryable/retryAfterMs：${JSON.stringify({ retryableField: retry.retryableField, retryAfterField: retry.retryAfterField })}`);
+    }
+  }
+  if (!/errorEnvelopeExtra\(status,\s*\{\s*retryAfterMs:\s*err\.retryAfterMs\s*\}\)/.test(serverSrcText ?? "")) {
+    fails.push("server.mjs 的错误响应 catch 未统一接 errorEnvelopeExtra（E8 通用 retryable/retryAfterMs 未接线）");
+  }
+
+  // --- E9 幂等键进契约 ---
+  for (const [id, field] of [["sessions-create", "clientRequestId"], ["session-prompt", "clientMessageId"]]) {
+    const ep = contractDoc.endpoints?.find((e) => e.id === id);
+    const has = Array.isArray(ep?.request?.fields) && ep.request.fields.some((f) => f?.name === field);
+    if (!has) fails.push(`${id}.request.fields 缺 ${field}（幂等键契约未冻结）`);
+  }
+
+  // --- 文档入口 ---
+  if (docMd && !/Retry-After/i.test(docMd)) {
+    fails.push("docs/PROTOCOL.md 未记录通用 retryable/retryAfterMs + Retry-After 口径");
+  }
+  return fails;
+}
+
 // 协议版本：契约顶层 `protocolVersion` 必须与服务端回给客户端的常量一致（protocol-r2）。
 const protocolSrc = path.join(HUB, "src/protocol.mjs");
 const declaredVersion = Number(
@@ -1993,9 +2180,8 @@ else if (contractDoc.protocolVersion !== declaredVersion) {
 }
 
 // 连接层契约（decouple-r2 C-CONN）：运行时 import，不解析文本（导出形状本身也要对）。
-const serverConn = await import(pathToFileURL(protocolSrc).href)
-  .then((m) => m.CONNECTION ?? null)
-  .catch(() => null);
+const protocolMod = await import(pathToFileURL(protocolSrc).href).catch(() => null);
+const serverConn = protocolMod?.CONNECTION ?? null;
 fails.push(
   ...checkConnection({
     connection: contractDoc.connection,
@@ -2008,6 +2194,19 @@ fails.push(
     webTexts,
     docMd,
     events,
+  }),
+);
+fails.push(
+  ...checkProtocolSemantics({
+    contractDoc,
+    healthEndpoint: contractDoc.endpoints?.find((e) => e.id === "health"),
+    events,
+    serverCapabilities: protocolMod?.PROTOCOL_CAPABILITIES ?? null,
+    serverErrorEnvelope: protocolMod?.ERROR_ENVELOPE ?? null,
+    serverSrcText: fs.existsSync(path.join(HUB, "src/server.mjs"))
+      ? fs.readFileSync(path.join(HUB, "src/server.mjs"), "utf8")
+      : null,
+    docMd,
   }),
 );
 const both = contract.filter(

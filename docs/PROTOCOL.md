@@ -41,7 +41,15 @@
 
 ## 错误封装与错误码
 
-所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化。错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用 `error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或 `GET /v1/sessions/:id/queue`）。**只增**（Q8）：`POST /v1/handoff` 的错误体在 `error` 里补机器可读 `retryable`（boolean）与 `retryAfterMs`（ms，仅可重试时出现）——429（如 `too_many_live`）与 5xx ⇒ `retryable:true` + `retryAfterMs:5000`（当前固定值）；400/404/409 等业务拒收 ⇒ `retryable:false`（不带 `retryAfterMs`）；既有 `{error:{code,message}}` 形状不变，其它端点的错误体不增字段。唯一不带 `code` 的 HTTP 响应是
+所有错误：`{"error":{"message":"...","code":"..."}}`，状态码语义化；契约顶层 `errorEnvelope` 是它的机读 schema
+（`error:{code,message,hint?,data?,retryable?,retryAfterMs?}`，`wrapper:"error"`，错字段名/缺必填由 `check-protocol` 与夹具门校验）。
+错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用
+`error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或
+`GET /v1/sessions/:id/queue`）。**只增（client-audit 04 E8：从 Q8 handoff 专享提升为通用）**：所有 JSON 错误响应在 `error`
+里带机器可读 `retryable`（boolean）与（仅可重试时）`retryAfterMs`（ms）——429 与 5xx ⇒ `retryable:true` +
+`retryAfterMs:5000`（`errorEnvelope.retry.defaultRetryAfterMs`，当前固定值）且 HTTP 响应头带 `Retry-After: 5`
+（秒，`ceil(retryAfterMs/1000)`）；400/404/409 等业务拒收 ⇒ `retryable:false`（不带 `retryAfterMs`、不下发 `Retry-After`）；
+既有 `{error:{code,message}}` 形状与其它键不变。唯一不带 `code` 的 HTTP 响应是
 `416` Range 非法（`/v1/files` 直接写头，没有 JSON 体）。dispatch-r15 起 `413` 体过大也带 `body_too_large`，
 `src/**` 里不再允许无 code 的 `new HttpError(...)`（机检门 `test/error-codes.mjs`，白名单必须写理由）。
 
@@ -164,7 +172,7 @@
 
 | 方法 | 路径 | 鉴权 | 客户端 | 状态 | 说明 |
 |---|---|---|---|---|---|
-| GET | `/v1/health` | device | web,android,cli | stable | `{ok, version, liveSessions, parkedLive, waitingLive, liveByLiveness:{active,parked,inactive}, autoStatus, idleMs, listen:{host,port}, sessionLock, piVersion}`（`waitingLive` 为只增可选字段：有效等待 `waiting:true` 的 live 会话数，不改 `liveByLiveness` 键集合） |
+| GET | `/v1/health` | device | web,android,cli | stable | `{ok, protocolVersion, capabilities:[string], version, liveSessions, parkedLive, waitingLive, liveByLiveness:{active,parked,inactive}, autoStatus, idleMs, listen:{host,port}, sessionLock, piVersion}`（`waitingLive` 为只增可选字段：有效等待 `waiting:true` 的 live 会话数，不改 `liveByLiveness` 键集合；`capabilities` = 能力协商清单（E7，契约 `connection.negotiation.capabilities`，如 `queue-rewrite`/`bridge-answer`/`session-inactive`/`global-sse`/`handoff`/`session-create-idempotency`/`prompt-idempotency`/`error-retry`）） |
 | POST | `/v1/web/login` | none | web | stable | 主令牌换网页会话 cookie：`{token, totp?}` → `{ok,expiresAt}` + `Set-Cookie: pihub_session=…`（`HttpOnly; SameSite=Strict; Path=/`，https 加 `Secure`）；`AUTH_DISABLED` 时直接放行并回 `{ok,authDisabled:true}`；错令牌 `401 invalid_token`（≥250 ms 失败延迟），设了 `PI_HUB_TOTP_SECRET` 而缺/错 `totp` → `401 bad_totp`，每 IP 10 次/分 → `429 rate_limited` |
 | GET | `/v1/web/session` | none | web | stable | 网页启动自检：`{ok,expiresAt}`（cookie 有效或带主令牌 Bearer 都算 `ok:true`；未登录也回 200，`ok:false`） |
 | GET | `/v1/web/sessions` | web-cookie | cli | stable | 网页会话列表（cookie 会话，或主令牌/可信代理身份）：`{ok,sessions:[{id,createdAt,lastSeenAt,expiresAt,ip,uaHash}],currentId}` |
@@ -195,7 +203,7 @@
 | GET | `/v1/sessions/:id/marks` | device | web,android | stable | **会话全局检查点**（右侧进度条刻度的唯一真源，与服务端/客户端已加载多少页无关）：`{sessionId, total, truncated, marks:[{entryId, kind:"user"\|"ai", preview, turnIndex}]}`，只读、**不 spawn**（live 读 `live.sessionFile`，否则走索引里的会话文件；都没有 → `404 unknown_session`）。口径：一轮 = 一条 user 消息开头，`user` 刻度 = 该轮 user，`ai` 刻度 = 该轮**最后一条有正文**的 assistant（同轮多条取最后一条；空回答不出刻度）；`entryId` 取会话文件里的 `rec.id`（与 `/history.nextBefore` 同源），拿不到 id 的记录**跳过、不伪造**；`turnIndex` 从 0 起、同轮 user/ai 共享；`preview` = 正文首个非空行 ≤40 字 + `…`，无正文（只有附件）→「（附件）」。文件超扫描上限（沿用索引已有的 1 MB 头 + 1 MB 尾窗口策略）→ `truncated:true` 且只给窗口内刻度（客户端标注「旧刻度缺失」）；`total` = 本次实际给出的刻度数（客户端按它均分 N 个刻度，`test/marks.mjs`） |
 | GET | `/v1/sessions/:id/events?since=SEQ` | device | web,android | stable | **SSE**，见下表；也接受 `last-event-id` 头；回放结束后写 `: live` 注释行作为新旧事件边界 |
 | GET | `/v1/events` | device | web,android,cli | stable | **全局 SSE**（dispatch-r13 U4，只增端点）：不依附任何会话、不 spawn；鉴权 / 心跳（`: ping` + `heartbeat`）/ 关闭清理与 `/v1/sessions/:id/events` 同口径。连接先发 `live` 边界帧（无 `since`、`epoch:null`）与一帧 `live_sessions` 全量快照，之后只推全局帧 `session_live`/`live_sessions`/`session_added`/`session_deleted`；与 per-session SSE 的旧客户端兼容并行广播；**无 replay、无 seq、无 `id:` 行**（不占任何会话的 seq 环形缓冲） |
-| POST | `/v1/sessions/:id/prompt` | device | web,android,cli | stable | `{text, images?, streamingBehavior?}` → `{disposition:"started"\|"queued"\|"handled", claimed:true}`（`claimed` 只增：这条写已被 hub 接住，可能刚把活 `mode:"viewer"` 指针原子升级成 owner ⇒ 客户端把「只读」提示收掉并接上流；每条成功 prompt 都会带它，客户端不要每发一条都提示「已接管」）；**attach 模式（桌面持有会话）→ `202 {mode:"attached",owner,forwarded:true,disposition:"attached",claimed:true}`**（转信箱，见下文 attach 章节）；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
+| POST | `/v1/sessions/:id/prompt` | device | web,android,cli | stable | `{text, images?, streamingBehavior?, clientMessageId?}` → `{disposition:"started"\|"queued"\|"handled", claimed:true}`；只增可选 `clientMessageId`（E9 短窗幂等键：同 `(鉴权主体, sessionId, sha256(clientMessageId))` 10 min 内顺序/并发重复只投递一次并返回首次的同一响应、不重复入队/记首条标题；不同 id 各自生效；失败不缓存）（`claimed` 只增：这条写已被 hub 接住，可能刚把活 `mode:"viewer"` 指针原子升级成 owner ⇒ 客户端把「只读」提示收掉并接上流；每条成功 prompt 都会带它，客户端不要每发一条都提示「已接管」）；**attach 模式（桌面持有会话）→ `202 {mode:"attached",owner,forwarded:true,disposition:"attached",claimed:true}`**（转信箱，见下文 attach 章节）；`images` 为 `[{type:"image",data:base64,mimeType}]`，最多 4 张，纯图片消息可省略 text；`streamingBehavior` 只接受 `steer`/`followUp`，其它值 → `400 invalid_streaming_behavior` |
 | POST | `/v1/sessions/:id/follow-up` | device | admin | stable | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；**attach → `202 {ok:true,mode:"attached",forwarded:true}`**；非法 `streamingBehavior` → 400 |
 | POST | `/v1/upload?name=foo.pdf` | device | web,android | stable | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
 | POST | `/v1/sessions/:id/steer` | device | admin | stable | `{text}` 流中插话；**attach → `200 {ok:true,mode:"attached",forwarded:true}`**（转信箱） |
@@ -338,7 +346,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 | 409 | `same_session` | 保留位（`from` 与新会话同 id 这类错用；正常永不触发） |
 | 409 | `prompt_rejected` | kickoff 投递被 pi 拒（`message` 里带 pi 的原始 reason） |
 
-错误体（只增，Q8 冻结词表）：`error` 上额外带 `retryable`（boolean）与（仅可重试时）`retryAfterMs` —— 429 / 5xx ⇒ `{retryable:true, retryAfterMs:5000}`（当前固定值）；其余 4xx（含 `409 old_busy`、`same_session`、`prompt_rejected`、`session_locked` 及 400/404 各码）⇒ `{retryable:false}`（不带 `retryAfterMs`），供插件做有限退避重试（最多 3 次后清 keepAlive）；`code`/`message` 不变；该附加字段**仅 `/v1/handoff` 注入**，其它端点错误体不增字段。
+错误体（只增，Q8 冻结词表；client-audit 04 E8 起为所有端点通用）：`error` 上额外带 `retryable`（boolean）与（仅可重试时）`retryAfterMs` —— 429 / 5xx ⇒ `{retryable:true, retryAfterMs:5000}`（当前固定值）+ HTTP `Retry-After` 头；其余 4xx（含 `409 old_busy`、`same_session`、`prompt_rejected`、`session_locked` 及 400/404 各码）⇒ `{retryable:false}`（不带 `retryAfterMs`），供插件/客户端做有限退避重试（最多 3 次后清 keepAlive）；`code`/`message` 不变。
 
 **幂等键（Q8a）**：`key = ${fromId ?? "unattached"}:${briefHash(brief)}:${relation}:${stopOld ? 1 : 0}`（`briefHash` = `sha256(brief)` 十六进制）。同键 10 min 内重放 ⇒ `200 {dedupe:true}` 同 id，且回显同一 `relation`/`stoppedOld`/`session.id`；跨 `relation` 或跨 `stopOld` 为全新请求（`201 dedupe:false`、新 id、按新 `relation`/`stopOld` 执行，不报 409 冲突）；响应 `briefHash` 两条路径均回 `sha256(brief)` 原文（不从幂等键切片）。幂等表为进程内存态（重启/发版丢窗口）。
 
@@ -401,7 +409,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 - **权限**：`POST /v1/sessions` 不在会话窄令牌白名单（只用主令牌/设备令牌，或 web cookie+`x-pi-csrf`）⇒ 带会话内 `PI_HUB_TOKEN` 调用回 `403 session_token_forbidden`；子会话（`childSessions`）被 `assertWritableSession` 拒 ⇒ `409 read_only_session`。
 - **幂等与已 live**：进程内 `registry.open` 对同 id 已有 live 会话直接返回既有实例（不二次 spawn）；resume 路径**不走** `clientRequestId` 短窗口幂等（仅「新建且无 body.id」走）；跨进程并发认领可能冲突（写路径 owner 锁等待）：`409 session_locked` ⇒ 调用方按 409/429 退避重试。
 - **副作用与预检**：resume 成功会清掉该会话的不活跃标记（`writeSessionInactive(id, false)`）⇒ hub 不拒绝 `inactive:true` 或 `handedOffTo` 非空的会话；调用方须在调用前用 `GET /v1/sessions`（含 lineage/`handedOffTo`/`inactive`）自查并硬拒。
-- **限流/错误体**：`maxLive` 满且无可腾位时 `registry.open` 抛 `429 too_many_live`；该端点错误体**不带** `retryable`/`retryAfterMs`（仅 `/v1/handoff` 注入该词表，见上文）⇒ 调用方自定退避/尊重响应里若有的 `retryAfterMs`。
+- **限流/错误体**：`maxLive` 满且无可腾位时 `registry.open` 抛 `429 too_many_live`；E8 起该端点错误体同样带 `retryable:true` + `retryAfterMs:5000` 与 `Retry-After: 5` 头（与所有端点同一口径，见上文「错误封装与错误码」）。
 
 ### 文件下载与浏览的边界（`/v1/files`）
 
@@ -635,8 +643,9 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 > 本节的机检口径是契约顶层 `connection`（`pi-hub-protocol` 的 `endpoints.json`）；常量由
 > `scripts/check-protocol.mjs`（服务端 ↔ 契约）与 suite 级 `check-conn.mjs`（三端 ↔ 契约）钉死。
 
-- **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。
-- **全局事件流**：`GET /v1/events`（dispatch-r13 U4）只推全局帧（`live_sessions`/`session_live`/`session_added`/`session_deleted`）：连接先 `: live` + data `live`（`epoch:null`、无 `since`）+ 一帧 `live_sessions` 快照，之后只发增量；**无 `since`、无回放、无 `id:` 行、不占任何会话 seq**；心跳（`: ping` + `heartbeat`）与关闭清理同会话 SSE。
+- **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。恢复游标同时接受 `Last-Event-ID` 请求头（契约 `connection.stream.resume.header = "last-event-id"`，E5：`since ?? req.headers["last-event-id"]`）。
+- **全局事件流**：`GET /v1/events`（dispatch-r13 U4）只推全局帧（`live_sessions`/`session_live`/`session_added`/`session_renamed`/`session_deleted`）：连接先 `: live` + data `live`（`epoch:null`、无 `since`、只增 `sessionsDigest` 轻量游标）+ 一帧 `live_sessions` 快照，之后只发增量；**无 `since`、无回放、无 `id:` 行、不占任何会话 seq**；心跳（`: ping` + `heartbeat`）与关闭清理同会话 SSE。契约 `connection.globalStream = {endpointId:"global-events", replay:false, seq:false, boundaryFrame:"live", snapshotFrame:"live_sessions", cursorField:"sessionsDigest"}`。
+- **全局流轻量游标（client-audit 04 E4）**：`live` 边界帧的 `sessionsDigest` = 紧随其后的 `live_sessions` 快照行的摘要 sha256（`src/global-cursor.mjs#sessionsDigest`）；客户端与本地 live 集合摘要比对，不一致就重拉 `/v1/sessions?live=1` 或列表页对账（不引入 replay/seq）。
 - **游标**：`since` = 客户端**最后应用**的 `seq`（不是收到的最后一个）；`seq` 每会话单调、环形缓冲 2000 条。
 - **命名空间**：`live.epoch` 变了（hub 重启 / 会话对象重建）⇒ 游标归零，客户端不得再按旧 seq 去重。
 - **握手顺序**：（可选 `gap`）→ 注释 `: live` → data `live` → 回放帧（仅无 gap 时）→ 实时帧。
@@ -719,7 +728,11 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   `protocolVersion`**（`protocol-r2` 起；源码常量 `src/protocol.mjs`，由 `scripts/check-protocol.mjs`
   与契约顶层 `protocolVersion` 对齐）。客户端拿它判断「对面这支 hub 支不支持我认的这批字段/事件」，
   不要用 `version`（产品版本号）做协议判断。
-- `features[]` 能力协商仍未做：触发条件是**某个客户端真的要按 feature 探测**（decouple-r1 PLAN §6 N1）。
+- **能力协商（client-audit 04 E7）**：`GET /v1/health.capabilities: string[]` 返回本构建真实提供的能力清单（契约
+  `connection.negotiation.capabilitiesField = "capabilities"` + `connection.negotiation.capabilities[]`，服务端副本
+  `src/protocol.mjs#PROTOCOL_CAPABILITIES`，由 `scripts/check-protocol.mjs` 对齐）：`queue-rewrite`、`bridge-answer`、
+  `session-inactive`、`global-sse`、`handoff`、`session-create-idempotency`、`prompt-idempotency`、`error-retry`。
+  客户端可按能力探测而不是只比 `protocolVersion`；新增能力先在契约登记（只增，不递增 `protocolVersion`）。
 - **只增字段**：响应里新增字段允许随时出现，客户端必须忽略不认识的键；不新增删除/改名的字段。
 - **老服务端降级**：客户端读到缺字段/旧形状时走降级分支，不把缺失当错误（例如 `empty`/`hide_empty`、
   `lineage`、`failureReason` 都是只增项）。
