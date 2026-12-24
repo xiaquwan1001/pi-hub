@@ -92,7 +92,7 @@ if (SELFTEST) {
   // ⑤ /v1/workspaces 退回 lastActivity ⇒ 只读 RPC 后 lastUsedAt 判据必红
   bad += run("workspaces-uses-lastActivity", "server.mjs", (t) =>
     t.replace(
-      "liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row) }));",
+      "liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));",
       "liveRows = liveRows.map((row) => ({ ...row, updatedAt: row.lastActivity }));",
     ),
   );

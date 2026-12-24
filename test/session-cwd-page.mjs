@@ -62,8 +62,14 @@ function writeSession(n, { cwd, messages = 1, text = null } = {}) {
   return id;
 }
 
-// 夹具：/w 组 8 行（含 1 条空会话、1 条写 `/w/`、1 条写 `/w//.`）、/w/sub 2 行、/w2 1 行、
-// /other 1 行、无 cwd 1 行 ⇒ 全局 13 行，四个 cwd 组之和 = 12（少的那条就是无 cwd 行）。
+// 夹具：W 组 8 行（含 1 条空会话、1 条写 `W/`、1 条写 `W//.`）、W/sub 2 行、W2 1 行、
+// OTHER 1 行、无 cwd 1 行 ⇒ 全局 13 行，四个 cwd 组之和 = 12（少的那条就是无 cwd 行）。
+// 2026-12-24：工作区目录真实存在于 tmp 下（扫描会给行算 cwdExists，不存在的 cwd 不参与 q）。
+const W = path.join(tmp, "w");
+const W_SUB = path.join(W, "sub");
+const W2 = path.join(tmp, "w2");
+const OTHER = path.join(tmp, "other");
+for (const dir of [W, W_SUB, W2, OTHER]) fs.mkdirSync(dir, { recursive: true });
 const W_NUMS = [1, 2, 3, 4, 5, 6, 7, 20];
 const SUB_NUMS = [8, 9];
 const W2_NUMS = [10];
@@ -75,21 +81,21 @@ const TOTAL_W_VISIBLE = 7; // 去掉空会话 20
 const TOTAL_SUB = SUB_NUMS.length; // 2
 const TOTAL_W2 = W2_NUMS.length; // 1
 const TOTAL_OTHER = OTHER_NUMS.length; // 1
-const TOTAL_Q_W = 11; // q=/w 的子串命中数（/w 8 + /w/sub 2 + /w2 1）：证明 cwd ≠ q
+const TOTAL_Q_W = 11; // q=W 的子串命中数（W 8 + W/sub 2 + W2 1）：证明 cwd ≠ q
 
-writeSession(1, { cwd: "/w" });
-writeSession(2, { cwd: "/w" });
-writeSession(3, { cwd: "/w", text: "alpha beta gamma" }); // q=alpha 的靶子
-writeSession(4, { cwd: "/w" });
-writeSession(5, { cwd: "/w" });
-writeSession(6, { cwd: "/w/" }); // 尾斜杠写法：必须与 /w 同组
-writeSession(7, { cwd: "/w//." }); // 重复斜杠 + `.` 段：同样必须与 /w 同组
-writeSession(8, { cwd: "/w/sub" });
-writeSession(9, { cwd: "/w/sub" });
-writeSession(10, { cwd: "/w2" }); // 同名前缀：cwd 精确相等不许混进来
-writeSession(11, { cwd: "/other" });
+writeSession(1, { cwd: W });
+writeSession(2, { cwd: W });
+writeSession(3, { cwd: W, text: "alpha beta gamma" }); // q=alpha 的靶子
+writeSession(4, { cwd: W });
+writeSession(5, { cwd: W });
+writeSession(6, { cwd: `${W}/` }); // 尾斜杠写法：必须与 W 同组
+writeSession(7, { cwd: `${W}//.` }); // 重复斜杠 + `.` 段：同样必须与 W 同组
+writeSession(8, { cwd: W_SUB });
+writeSession(9, { cwd: W_SUB });
+writeSession(10, { cwd: W2 }); // 同名前缀：cwd 精确相等不许混进来
+writeSession(11, { cwd: OTHER });
 writeSession(NULLCWD_NUM, { cwd: null }); // 没有 cwd 的会话：任何非空 cwd 都不该回它
-writeSession(20, { cwd: "/w", messages: 0 }); // 空会话（hide_empty 判据）
+writeSession(20, { cwd: W, messages: 0 }); // 空会话（hide_empty 判据）
 
 const asSet = (nums) => nums.map(uuid).sort().join(",");
 
@@ -124,15 +130,15 @@ async function runAssertions(module) {
 
   try {
     // ---------- 1) 只回该 cwd 的行 ----------
-    const w = await page(cwdQuery("/w"));
-    ok("cwd=/w → 200", w.status === 200, `status=${w.status}`);
-    ok("cwd=/w 只回该组 8 条（含 `/w/` 与 `/w//.` 两条写法不同的）",
+    const w = await page(cwdQuery(W));
+    ok("cwd=W → 200", w.status === 200, `status=${w.status}`);
+    ok("cwd=W 只回该组 8 条（含 `W/` 与 `W//.` 两条写法不同的）",
       rowIds(w.body) === asSet(W_NUMS), `got=${w.body.sessions.map((r) => r.cwd).join(" | ")} n=${w.body.sessions.length}`);
-    ok("cwd=/w 里没有 /w/sub、/w2、/other 的行",
+    ok("cwd=W 里没有 W/sub、W2、OTHER 的行",
       !w.body.sessions.some((r) => [uuid(8), uuid(9), uuid(10), uuid(11), uuid(NULLCWD_NUM)].includes(r.id)),
       w.body.sessions.map((r) => r.id).join(","));
-    ok("cwd=/w 每行的归一化路径都是 /w",
-      w.body.sessions.every((r) => ["/w", "/w/", "/w//."].includes(r.cwd)), [...new Set(w.body.sessions.map((r) => r.cwd))].join("|"));
+    ok("cwd=W 每行的归一化路径都是 W",
+      w.body.sessions.every((r) => [W, `${W}/`, `${W}//.`].includes(r.cwd)), [...new Set(w.body.sessions.map((r) => r.cwd))].join("|"));
 
     // ---------- 2) total/truncated = 该 cwd 口径 ----------
     ok(`cwd=/w → total=${TOTAL_W}（组内数，不是全局 ${TOTAL_ALL}）且 truncated=false`,
@@ -141,17 +147,17 @@ async function runAssertions(module) {
     {
       const all = await page("");
       ok(`不带 cwd 仍是全局 ${TOTAL_ALL} 条（旧行为不变）`, all.body.total === TOTAL_ALL, `total=${all.body.total}`);
-      const qw = await page(`?q=${encodeURIComponent("/w")}`);
-      ok(`q=/w 是子串搜索：命中 ${TOTAL_Q_W} 条 > 组内 ${TOTAL_W}（证明 cwd 不能用 q 顶替）`,
+      const qw = await page(`?q=${encodeURIComponent(W)}`);
+      ok(`q=W 是子串搜索：命中 ${TOTAL_Q_W} 条 > 组内 ${TOTAL_W}（证明 cwd 不能用 q 顶替）`,
         qw.body.total === TOTAL_Q_W, `total=${qw.body.total}`);
       okWithBadSample("cwd 口径不能退化成 q 的子串命中", (total) => total === TOTAL_W, w.body.total, qw.body.total,
         `cwd.total=${w.body.total} q.total=${qw.body.total}`);
     }
 
     // ---------- 3) 尾斜杠 / 重复斜杠 / 空白归一化 ----------
-    for (const [variant, label] of [["/w/", "尾斜杠"], ["/w//.", "重复斜杠+`.`段"], ["  /w/  ", "前后空白"]] ) {
+    for (const [variant, label] of [[`${W}/`, "尾斜杠"], [`${W}//.`, "重复斜杠+`.`段"], [`  ${W}/  `, "前后空白"]] ) {
       const r = await page(cwdQuery(variant));
-      ok(`cwd=${JSON.stringify(variant)}（${label}）与 /w 同组同 total`,
+      ok(`cwd=${JSON.stringify(variant)}（${label}）与 W 同组同 total`,
         r.status === 200 && rowIds(r.body) === asSet(W_NUMS) && r.body.total === TOTAL_W,
         `status=${r.status} total=${r.body.total}`);
     }
@@ -171,18 +177,18 @@ async function runAssertions(module) {
 
     // ---------- 5) 子目录不混进父目录（精确相等，而不是前缀/子串） ----------
     {
-      const sub = await page(cwdQuery("/w/sub"));
-      ok(`cwd=/w/sub → 只回 ${TOTAL_SUB} 条 /w/sub 的行`,
+      const sub = await page(cwdQuery(W_SUB));
+      ok(`cwd=W/sub → 只回 ${TOTAL_SUB} 条 W/sub 的行`,
         rowIds(sub.body) === asSet(SUB_NUMS) && sub.body.total === TOTAL_SUB,
         `n=${sub.body.sessions.length} total=${sub.body.total}`);
-      ok("cwd=/w/sub 不含父目录 /w 的行",
+      ok("cwd=W/sub 不含父目录 W 的行",
         !w.body.sessions.some((r) => SUB_NUMS.map(uuid).includes(r.id)), rowIds(w.body));
-      const w2 = await page(cwdQuery("/w2"));
-      ok("cwd=/w2（同名前缀）只回自己那 1 条", rowIds(w2.body) === asSet(W2_NUMS) && w2.body.total === TOTAL_W2,
+      const w2 = await page(cwdQuery(W2));
+      ok("cwd=W2（同名前缀）只回自己那 1 条", rowIds(w2.body) === asSet(W2_NUMS) && w2.body.total === TOTAL_W2,
         `total=${w2.body.total}`);
 
       // 各组 total 之和 = 全局 total（只差「没有 cwd」的那条）
-      const sums = [w, sub, w2, await page(cwdQuery("/other"))].map((r) => r.body.total);
+      const sums = [w, sub, w2, await page(cwdQuery(OTHER))].map((r) => r.body.total);
       const sum = sums.reduce((a, b) => a + b, 0);
       ok(`四个 cwd 组的 total 之和 ${sum} = 全局 ${TOTAL_ALL} - 无 cwd 行 1`,
         sum === TOTAL_ALL - 1, `sums=${sums.join("+")}=${sum}`);
@@ -192,8 +198,8 @@ async function runAssertions(module) {
 
     // ---------- 6) limit 只切窗口，total 仍是组内数 ----------
     {
-      const limited = await page(cwdQuery("/w", `&limit=3`));
-      ok(`cwd=/w&limit=3 → 3 行 / total=${TOTAL_W} / truncated=true`,
+      const limited = await page(cwdQuery(W, `&limit=3`));
+      ok(`cwd=W&limit=3 → 3 行 / total=${TOTAL_W} / truncated=true`,
         limited.body.sessions.length === 3 && limited.body.total === TOTAL_W && limited.body.truncated === true,
         `n=${limited.body.sessions.length} total=${limited.body.total} truncated=${limited.body.truncated}`);
     }
@@ -206,7 +212,7 @@ async function runAssertions(module) {
       let pages = 0;
       let broken = "";
       for (;;) {
-        const q = cwdQuery("/w", `&limit=3${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+        const q = cwdQuery(W, `&limit=3${before ? `&before=${encodeURIComponent(before)}` : ""}`);
         const { status, body } = await page(q);
         if (status !== 200) { broken = `status=${status}`; break; }
         if (body.total !== TOTAL_W) broken = `total=${body.total}`;
@@ -233,11 +239,11 @@ async function runAssertions(module) {
 
     // ---------- 8) 与 hide_empty 叠加 ----------
     {
-      const hidden = await page(cwdQuery("/w", "&hide_empty=1"));
-      ok(`cwd=/w&hide_empty=1 → ${TOTAL_W_VISIBLE} 行 / total=${TOTAL_W_VISIBLE}（不含空会话）`,
+      const hidden = await page(cwdQuery(W, "&hide_empty=1"));
+      ok(`cwd=W&hide_empty=1 → ${TOTAL_W_VISIBLE} 行 / total=${TOTAL_W_VISIBLE}（不含空会话）`,
         hidden.body.sessions.length === TOTAL_W_VISIBLE && hidden.body.total === TOTAL_W_VISIBLE,
         `n=${hidden.body.sessions.length} total=${hidden.body.total}`);
-      ok("hide_empty 掉的那条正是 /w 组里的空会话",
+      ok("hide_empty 掉的那条正是 W 组里的空会话",
         !hidden.body.sessions.some((r) => r.id === uuid(20)) && !hidden.body.sessions.some((r) => r.empty === true),
         hidden.body.sessions.map((r) => r.id).join(","));
       okWithBadSample("hide_empty 与 cwd 同口径（total 不是含空会话的 8）",
@@ -246,18 +252,18 @@ async function runAssertions(module) {
 
     // ---------- 9) 与 q 叠加（cwd 在 q 之后收窄，两者互不越权） ----------
     {
-      const both = await page(cwdQuery("/w", `&q=alpha`));
-      ok("cwd=/w&q=alpha → 只回组内命中那 1 条",
+      const both = await page(cwdQuery(W, `&q=alpha`));
+      ok("cwd=W&q=alpha → 只回组内命中那 1 条",
         both.body.total === 1 && both.body.sessions[0]?.id === uuid(3), `total=${both.body.total}`);
-      const elsewhere = await page(cwdQuery("/other", "&q=alpha"));
-      ok("cwd=/other&q=alpha → 0 条（组外的命中不算）",
+      const elsewhere = await page(cwdQuery(OTHER, "&q=alpha"));
+      ok("cwd=OTHER&q=alpha → 0 条（组外的命中不算）",
         elsewhere.status === 200 && elsewhere.body.total === 0 && elsewhere.body.sessions.length === 0
           && elsewhere.body.truncated === false,
         `total=${elsewhere.body.total} status=${elsewhere.status}`);
       const qOnly = await page("?q=alpha");
       ok("不带 cwd 的 q=alpha → 仍是全局命中 1 条（q 行为不变）", qOnly.body.total === 1, `total=${qOnly.body.total}`);
-      const all3 = await page(cwdQuery("/w", "&q=/w&hide_empty=1"));
-      ok("cwd+q=/w+hide_empty 三者叠加 → 该组非空 7 条",
+      const all3 = await page(cwdQuery(W, `&q=${encodeURIComponent(W)}&hide_empty=1`));
+      ok("cwd+q=W+hide_empty 三者叠加 → 该组非空 7 条",
         all3.body.total === TOTAL_W_VISIBLE, `total=${all3.body.total}`);
     }
 

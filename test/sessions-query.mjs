@@ -51,6 +51,11 @@ function writeSession({ file, id, name, preview, cwd, mtimeMs }) {
 }
 
 // ---------- 夹具 ----------
+// 工作区目录真实建出来：扫描会给每行算 `cwdExists`，不存在的 cwd 不参与搜索（已移动/已删除工作区）。
+for (let i = 0; i < 5; i++) fs.mkdirSync(path.join(WORK, `bulk-${i}`), { recursive: true });
+for (const name of ["alpha", "beta", "PIPELINE-zone", "omega", "emptyq-ws"]) {
+  fs.mkdirSync(path.join(WORK, name), { recursive: true });
+}
 for (let n = 0; n < BULK; n++) {
   writeSession({
     file: path.join(PROJECT, `bulk-${n}.jsonl`),
@@ -70,6 +75,10 @@ const SPECIALS = [
   { id: "s-omega", key: "omega", name: "Delta", preview: "unrelated", cwd: path.join(WORK, "omega") },
   // 空会话（没有 message、没命名）：`q=emptyq` 只靠 cwd 命中，`hide_empty=1` 时必须被丢掉。
   { id: "s-emptyq", key: "emptyq", name: null, preview: null, cwd: path.join(WORK, "emptyq-ws") },
+  // 已移动/已删除的旧工作区（目录不存在）：cwd 含 staleq，名称/摘要也故意含 staleq，仍不得成为搜索命中。
+  { id: "s-stale", key: "staleq", name: "staleq old title", preview: "staleq old preview", cwd: path.join(WORK, "moved-away-staleq") },
+  // 摘要尾部的附件尾注路径（hub 元数据）含 attach-only-token;:不能当命中；正文“看下这张图”仍能命中。
+  { id: "s-attach", key: "attach-only-token", name: null, preview: "看下这张图\n\n[附件] /tmp/pi-hub/uploads/attach-only-token.png", cwd: path.join(WORK, "alpha") },
 ];
 SPECIALS.forEach((s, i) => {
   writeSession({ file: path.join(PROJECT, `special-${i}.jsonl`), ...s, mtimeMs: BASE + (BULK + i) * 1000 });
@@ -112,8 +121,9 @@ try {
     check("无 q：响应顶层只有 sessions/total/truncated（没有新增字段）", JSON.stringify(Object.keys(plain.body)) === JSON.stringify(["sessions", "total", "truncated"]), Object.keys(plain.body).join(","));
     const rowKeys = Object.keys(plain.body.sessions[0] ?? {}).sort();
     // dispatch-r12：普通行只增 inactive（会话不活跃标记，缺省 false）——字段面仍无其它新增。
-    const wantRowKeys = ["createdAt", "cwd", "empty", "id", "inactive", "lastStatus", "lineage", "live", "model", "name", "preview", "status", "updatedAt"].sort();
-    check("无 q：行字段面与改动前一致", JSON.stringify(rowKeys) === JSON.stringify(wantRowKeys), rowKeys.join(","));
+    // 2026-12-24：只增 `cwdExists`（会话头里的工作区目录是否仍存在，false = 已移动/已删除）。
+    const wantRowKeys = ["createdAt", "cwd", "cwdExists", "empty", "id", "inactive", "lastStatus", "lineage", "live", "model", "name", "preview", "status", "updatedAt"].sort();
+    check("无 q：行字段面与改动前一致（只增 cwdExists）", JSON.stringify(rowKeys) === JSON.stringify(wantRowKeys), rowKeys.join(","));
     check(`无 q：total=${TOTAL}（全量，不受 q 影响）`, plain.body.total === TOTAL, `total=${plain.body.total}`);
     check("无 q：默认窗口仍是 200 行 / truncated=true", plain.body.sessions.length === 200 && plain.body.truncated === true, `rows=${plain.body.sessions.length} truncated=${plain.body.truncated}`);
 
@@ -143,6 +153,15 @@ try {
     check("命中时 total 只数命中行 / truncated=false", byCwd.body.total === 1 && byCwd.body.truncated === false, `total=${byCwd.body.total}`);
     const lower = await get(q("pipeline-zone"));
     check("cwd 匹配同样是大小写不敏感子串", JSON.stringify(idsOf(lower.body)) === JSON.stringify(["s-pipeline"]), JSON.stringify(idsOf(lower.body)));
+    // 2026-12-24 Bug 1：已移动/已删除工作区的旧会话不算搜索命中（即使名称/摘要/cwd 都含查询词）。
+    const stale = await get(q("staleq"));
+    check("不存在工作区的旧会话不算搜索命中（cwdExists=false）", stale.body.total === 0 && stale.body.sessions.length === 0, JSON.stringify(idsOf(stale.body)));
+    check("命中行 cwdExists=true（真实存在的目录）", byCwd.body.sessions[0]?.cwdExists === true, JSON.stringify(byCwd.body.sessions[0]?.cwdExists));
+    // 2026-12-24 Bug 1：摘要尾部的 `[附件] <path>` 尾注（hub 元数据）不算命中；正文本身仍命中。
+    const attachOnly = await get(q("attach-only-token"));
+    check("摘要里的附件尾注路径不算搜索命中", attachOnly.body.total === 0 && attachOnly.body.sessions.length === 0, JSON.stringify(idsOf(attachOnly.body)));
+    const attachBody = await get(q("看下这张图"));
+    check("剥尾注后正文仍正常命中", JSON.stringify(idsOf(attachBody.body)) === JSON.stringify(["s-attach"]), JSON.stringify(idsOf(attachBody.body)));
   }
 
   // ---------- 3) 未命中 ----------
@@ -308,11 +327,13 @@ console.log("PROBE-OK " + kind);
     const indexPath = path.join(probeSrc, "src", "sessions-index.mjs");
     const indexOriginal = fs.readFileSync(indexPath, "utf8");
     const nameOnly = indexOriginal.replace(
-      "return [row?.name, row?.preview, row?.cwd];",
+      "return [row?.name, searchablePreview(row?.preview), row?.cwd];",
       "return [row?.name];",
     );
     assert.notEqual(nameOnly, indexOriginal, "坏样本没改到任何一行（锚点漂了，阴性控制会变恒绿）");
     check("坏样本 A：锚点在（sessionQueryFields 只留会话名）", /return \[row\?\.name\];/.test(nameOnly));
+    const anchorB = indexOriginal.includes("const needle = q.trim().toLowerCase();\n  return needle ? needle : null;");
+    check("坏样本 B：锚点在（normalizeSessionQuery）", anchorB);
     fs.writeFileSync(indexPath, nameOnly);
     let mutantA;
     try {

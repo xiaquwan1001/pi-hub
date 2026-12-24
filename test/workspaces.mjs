@@ -177,6 +177,16 @@ const row = (cwd, updatedAt) => ({ id: `s-${++rowSeq}`, cwd, updatedAt });
   check("不传 inactive 时所有行 inactive=false", none.workspaces.every((w) => w.inactive === false), JSON.stringify(none.workspaces));
 }
 
+// ---- exists（只增字段）：目录存在性来自行上的 cwdExists，缺字段 = true ----
+{
+  const alive = aggregateWorkspaces([{ ...row("/real", iso(1)), cwdExists: true }], [{ cwd: "/live", updatedAt: iso(2), cwdExists: true }]);
+  check("exists：cwdExists=true 的磁盘/live 工作区 exists=true", alive.workspaces.every((w) => w.exists === true), JSON.stringify(alive.workspaces));
+  const gone = aggregateWorkspaces([{ ...row("/gone", iso(1)), cwdExists: false }], []);
+  check("exists：cwdExists=false 的工作区 exists=false（仍留在表里，只增字段不删行）", gone.workspaces.length === 1 && gone.workspaces[0].exists === false, JSON.stringify(gone.workspaces));
+  const legacy = aggregateWorkspaces([row("/legacy", iso(1))], []);
+  check("exists：调用方不带 cwdExists 时默认 true（旧调用/纯函数口径不变）", legacy.workspaces[0].exists === true, JSON.stringify(legacy.workspaces));
+}
+
 // ============================================================
 // 3. HTTP 层（真 server，127.0.0.1:0）
 // ============================================================
@@ -195,10 +205,15 @@ function writeSession(cwd, minutes) {
   fs.writeFileSync(file, `${recs.map((r) => JSON.stringify(r)).join("\n")}\n`);
   fs.utimesSync(file, new Date(TS + minutes * 60_000), new Date(TS + minutes * 60_000));
 }
-writeSession("/tmp/ws-a", 10);
-writeSession("/tmp/ws-a/", 11); // 与 /tmp/ws-a 同组（坏样本）
-writeSession("/tmp/ws-b", 20);
-writeSession("/tmp/ws-c", 5);
+const WS_A = path.join(tmp, "ws-a");
+const WS_B = path.join(tmp, "ws-b");
+const WS_C = path.join(tmp, "ws-c-gone"); // 故意不建：已移动/已删除工作区（exists=false）
+fs.mkdirSync(WS_A, { recursive: true });
+fs.mkdirSync(WS_B, { recursive: true });
+writeSession(WS_A, 10);
+writeSession(`${WS_A}/`, 11); // 与 WS_A 同组（坏样本）
+writeSession(WS_B, 20);
+writeSession(WS_C, 5);
 writeSession(null, 30); // 没有 cwd 的会话：不入表
 
 const { createHubServer } = await import("../src/server.mjs");
@@ -223,21 +238,26 @@ try {
     check("GET /v1/workspaces → 200", res.status === 200, JSON.stringify(body).slice(0, 160));
     check("响应形状 {workspaces,total,truncated}", Array.isArray(body.workspaces) && typeof body.total === "number" && body.truncated === false,
       JSON.stringify(Object.keys(body)));
-    check("行字段恰好 {path,name,sessions,live,lastUsedAt,inactive}（不多不少）",
-      body.workspaces.every((w) => Object.keys(w).sort().join(",") === "inactive,lastUsedAt,live,name,path,sessions"),
+    check("行字段恰好 {path,name,sessions,live,lastUsedAt,inactive,exists}（不多不少）",
+      body.workspaces.every((w) => Object.keys(w).sort().join(",") === "exists,inactive,lastUsedAt,live,name,path,sessions"),
       JSON.stringify(body.workspaces[0]));
     check("未标记时每行 inactive=false（缺省布尔，不是 undefined）",
       body.workspaces.every((w) => w.inactive === false), JSON.stringify(body.workspaces.map((w) => w.inactive)));
-    check("HTTP 层也把 `/tmp/ws-a/` 与 `/tmp/ws-a` 合成一组（sessions=2）",
-      body.workspaces.filter((w) => w.path === "/tmp/ws-a").length === 1
-        && body.workspaces.find((w) => w.path === "/tmp/ws-a")?.sessions === 2,
+    check("HTTP 层也把 `WS_A/` 与 `WS_A` 合成一组（sessions=2）",
+      body.workspaces.filter((w) => w.path === WS_A).length === 1
+        && body.workspaces.find((w) => w.path === WS_A)?.sessions === 2,
       JSON.stringify(body.workspaces));
     check("没有 cwd 的会话不入表（total=3，不是 4）", body.total === 3 && body.workspaces.length === 3, `total=${body.total}`);
-    check("排序 lastUsedAt 降序：/tmp/ws-b(20min) → /tmp/ws-a(11min) → /tmp/ws-c(5min)",
-      JSON.stringify(body.workspaces.map((w) => w.path)) === JSON.stringify(["/tmp/ws-b", "/tmp/ws-a", "/tmp/ws-c"]),
+    check("排序 lastUsedAt 降序：WS_B(20min) → WS_A(11min) → WS_C(5min)",
+      JSON.stringify(body.workspaces.map((w) => w.path)) === JSON.stringify([WS_B, WS_A, WS_C]),
       body.workspaces.map((w) => `${w.path}@${w.lastUsedAt}`).join(","));
     check("没有 live 会话时 live=0（不用磁盘行冒充活跃）", body.workspaces.every((w) => w.live === 0));
-    check("name 是末段（/tmp/ws-a → ws-a）", body.workspaces.find((w) => w.path === "/tmp/ws-a")?.name === "ws-a");
+    check("name 是末段（WS_A → ws-a）", body.workspaces.find((w) => w.path === WS_A)?.name === "ws-a");
+    check("exists：真实目录 WS_A/WS_B 为 true，已删目录 WS_C 为 false",
+      body.workspaces.find((w) => w.path === WS_A)?.exists === true
+        && body.workspaces.find((w) => w.path === WS_B)?.exists === true
+        && body.workspaces.find((w) => w.path === WS_C)?.exists === false,
+      JSON.stringify(body.workspaces.map((w) => [w.path, w.exists])));
   }
 
   // ---- limit 截断 ----

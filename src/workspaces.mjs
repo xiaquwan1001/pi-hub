@@ -69,13 +69,16 @@ function clampLimit(limit) {
  *   时给 `null`，客户端按 0 处理（PLAN §1 约束 3：未知 = 最近，不能静默隐藏）。
  *   live 行缺 `updatedAt` 的旧形状才回落 `lastActivity`（只读 RPC / lease 会刷新它，不能优先用）。
  * - 排序：`lastUsedAt` 降序（缺失排最后）→ `path` 升序，与 `sortSessionRows` 一样是确定序，请求之间不抖。
+ * - `exists`（只增字段）：该工作区目录当前是否真实存在。由调用方在会话行/ live 行上带 `cwdExists`
+ *   传入；缺字段按 `true` 处理（纯函数不碰文件系统，旧调用方/单测口径不变）。客户端据此不把
+ *   已移动/已删除的旧工作区当搜索命中。
  *
- * @param {Array<{cwd?:string|null, updatedAt?:string|null, updatedAtMs?:number|null}>} rows 全量会话行
- * @param {Array<{cwd?:string|null, updatedAt?:string|null, lastActivity?:string|null, lastActivityMs?:number|null}>} liveRows `registry.list()` 快照（含内容时间 `updatedAt`）
+ * @param {Array<{cwd?:string|null, updatedAt?:string|null, updatedAtMs?:number|null, cwdExists?:boolean}>} rows 全量会话行
+ * @param {Array<{cwd?:string|null, updatedAt?:string|null, lastActivity?:string|null, lastActivityMs?:number|null, cwdExists?:boolean}>} liveRows `registry.list()` 快照（含内容时间 `updatedAt`）
  * @param {{limit?:number, inactive?:Set<string>}} [opts]
  *   `inactive` = 被标记不活跃的归一化路径（缺省空表）；命中的行 `inactive:true`，**仍留在列表里**
  *   （客户端负责收进折叠段，服务端不隐藏）。
- * @returns {{workspaces:Array<{path:string,name:string,sessions:number,live:number,lastUsedAt:string|null,inactive:boolean}>, total:number, truncated:boolean}}
+ * @returns {{workspaces:Array<{path:string,name:string,sessions:number,live:number,lastUsedAt:string|null,inactive:boolean,exists:boolean}>, total:number, truncated:boolean}}
  */
 export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = new Set() } = {}) {
   const cap = clampLimit(limit);
@@ -84,15 +87,18 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = ne
     const normalized = normalizeWorkspacePath(raw);
     if (normalized) inactiveKeys.add(normalized);
   }
-  /** @type {Map<string, {path:string,name:string,sessions:number,live:number,lastUsedMs:number}>} */
+  /** @type {Map<string, {path:string,name:string,sessions:number,live:number,lastUsedMs:number,exists:boolean}>} */
   const groups = new Map();
   const groupFor = (workspacePath) => {
     let g = groups.get(workspacePath);
     if (!g) {
-      g = { path: workspacePath, name: workspaceName(workspacePath), sessions: 0, live: 0, lastUsedMs: 0 };
+      g = { path: workspacePath, name: workspaceName(workspacePath), sessions: 0, live: 0, lastUsedMs: 0, exists: true };
       groups.set(workspacePath, g);
     }
     return g;
+  };
+  const noteExists = (g, row) => {
+    if (row?.cwdExists === false) g.exists = false;
   };
 
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -100,6 +106,7 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = ne
     if (!workspacePath) continue; // 空 cwd：不知道属于哪个工作区，不入表（也不造假路径）
     const g = groupFor(workspacePath);
     g.sessions += 1;
+    noteExists(g, row);
     const ms = toMs(row?.updatedAt, row?.updatedAtMs);
     if (ms > g.lastUsedMs) g.lastUsedMs = ms;
   }
@@ -108,6 +115,7 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = ne
     if (!workspacePath) continue;
     const g = groupFor(workspacePath);
     g.live += 1;
+    noteExists(g, live);
     const ms = toMs(live?.updatedAt, live?.updatedAtMs, live?.lastActivity, live?.lastActivityMs);
     if (ms > g.lastUsedMs) g.lastUsedMs = ms;
   }
@@ -125,6 +133,7 @@ export function aggregateWorkspaces(rows, liveRows, { limit = 500, inactive = ne
     live: g.live,
     lastUsedAt: g.lastUsedMs > 0 ? new Date(g.lastUsedMs).toISOString() : null,
     inactive: inactiveKeys.has(g.path),
+    exists: g.exists !== false,
   }));
   return { workspaces, total, truncated: total > workspaces.length };
 }

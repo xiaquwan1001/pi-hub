@@ -1928,6 +1928,11 @@ if (SELFTEST) {
   check("workspaceHitGroups：坏入参不抛（workspaces 非数组 / 条目缺 path）",
     workspaceHitGroups(null, "x", []).length === 0 && workspaceHitGroups([{}, { path: null }], "x", []).length === 0);
   check("workspaceHitGroups：名字命中（路径不带 needle）也算", workspaceHitGroups([{ path: "/w/abc", name: "netease" }], "netease", []).length === 1);
+  // 2026-12-24 Bug 1：已移动/已删除的工作区（exists=false）不当作搜索命中；旧服务端缺字段 = 仍可命中。
+  check("workspaceHitGroups：exists=false 的旧工作区不算命中",
+    workspaceHitGroups([{ path: "/home/u/pi-hub-suite", name: "pi-hub-suite", exists: false }], "pi-hub", []).length === 0);
+  check("workspaceHitGroups：缺 exists 字段（旧服务端）仍可命中",
+    workspaceHitGroups([{ path: "/home/u/pi-hub", name: "pi-hub" }], "pi-hub", []).length === 1);
 }
 
 // ---------- mobile-ux-r1：工作区「不活跃」纯函数（契约 A）+ 「收起本轮」（契约 B） ----------

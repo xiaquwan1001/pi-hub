@@ -5,7 +5,7 @@ import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
 // 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
 import { extraSessionDirs } from "./settings.mjs";
 import { SYSTEM_NOTIFY_TAG_RE } from "./queue-ops.mjs";
-import { attachmentsOf } from "./attachments.mjs";
+import { attachmentsOf, stripAttachmentTail } from "./attachments.mjs";
 
 const HEAD_BYTES = 64 * 1024;
 /**
@@ -23,6 +23,24 @@ const CACHE_TTL_MS = 3000;
 const PROJECT_SESSION_DIR_MAX = 200;
 /** 会话列表 `preview` 的截断长度：客户端把它当未命名会话的标题，160 字够一眼认出。 */
 export const PREVIEW_MAX = 160;
+
+/**
+ * 工作区目录是否仍真实存在（`false` = 已删除/已移动）。
+ * 空 cwd / 非绝对路径不当作「不存在」（没有工作区可判，或相对路径没有可信基准），返回 `true`。
+ * 只用于给会话行/工作区行加 `cwdExists`/`exists` 标记，绝不隐式删行（老客户端行为不变）。
+ * @param {unknown} rawCwd
+ * @returns {boolean}
+ */
+export function workspaceDirExists(rawCwd) {
+  if (typeof rawCwd !== "string") return true;
+  const cwd = rawCwd.trim();
+  if (!cwd || !path.isAbsolute(cwd)) return true;
+  try {
+    return fs.statSync(cwd).isDirectory();
+  } catch {
+    return false;
+  }
+}
 /** 会话文件名里的 id 段（`<timestamp>_<uuid>.jsonl`）：`parentSession` 也从这条口径取父 id。 */
 const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -356,6 +374,8 @@ function scanSessions(force = false) {
   const seenRoots = new Set();
   const cwds = new Set();
   const roots = [];
+  /** cwd -> 是否仍是真实目录（本次扫描只 stat 一次/工作区） */
+  const existsCache = new Map();
 
   const addRoot = (dir) => {
     try {
@@ -398,9 +418,17 @@ function scanSessions(force = false) {
       seenFiles.add(file);
       const meta = readFileMeta(file, stat);
       if (meta.cwd) cwds.add(meta.cwd);
+      // 同一次扫描里一个 cwd 只 stat 一次（大量会话共享工作区）。
+      let cwdExists = true;
+      if (meta.cwd) {
+        if (!existsCache.has(meta.cwd)) existsCache.set(meta.cwd, workspaceDirExists(meta.cwd));
+        cwdExists = existsCache.get(meta.cwd);
+      }
       entries.push({
         id: meta.id ?? fallbackName.replace(/\.jsonl$/, "").split("_").pop(),
         cwd: meta.cwd,
+        // false = 会话头里的 cwd 已不存在（已移动/已删除的旧工作区）：客户端据此不把它当搜索命中/不列组
+        cwdExists,
         name: meta.name,
         preview: meta.preview,
         model: meta.model,
@@ -481,14 +509,27 @@ export function countSessions(opts = {}) {
 }
 
 /**
+ * 搜索用的摘要文本：剥掉尾部 hub 附件尾注（`[附件] <path>` / `📎 <name>`）。
+ * 附件路径落在 `UPLOAD_DIR`（如 `~/.cache/pi-hub/uploads/...`），是 hub 元数据不是用户正文；
+ * 不剥的话搜 `pi-hub` 会把毫不相干的会话（只是带了一张附件）全匹配出来。展示用 `preview` 不动。
+ * @param {unknown} preview
+ * @returns {string|null}
+ */
+function searchablePreview(preview) {
+  if (typeof preview !== "string") return null;
+  return stripAttachmentTail(preview);
+}
+
+/**
  * `GET /v1/sessions?q=` 的匹配字段：**会话名 + 首条用户消息摘要 + 工作区路径**。
  * `preview` 已经是首条用户消息（截到 `PREVIEW_MAX`），所以超出 160 字的正文搜不到——这是有意的：
  * 搜索只吃列表行里已有的字段，不为搜索再去读会话正文（那会把 3 s 缓存变成每请求全库重扫）。
+ * 摘要里的附件尾注路径不算用户内容（见 `searchablePreview`）。
  * @param {any} row 会话列表行（`mergedSessions` 的输出形状）
  * @returns {any[]}
  */
 export function sessionQueryFields(row) {
-  return [row?.name, row?.preview, row?.cwd];
+  return [row?.name, searchablePreview(row?.preview), row?.cwd];
 }
 
 /**
@@ -512,6 +553,8 @@ export function normalizeSessionQuery(q) {
  */
 export function matchesSessionQuery(row, needle) {
   if (!needle) return true;
+  // 已移动/已删除工作区的旧会话不当作搜索命中（会话头里的 cwd 只是元数据，不代表还在工作区里）。
+  if (row?.cwdExists === false) return false;
   return sessionQueryFields(row).some((value) => typeof value === "string" && value.toLowerCase().includes(needle));
 }
 

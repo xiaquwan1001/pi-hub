@@ -17,6 +17,8 @@ import { UPLOAD_DIR } from "./config.mjs";
 
 /** 服务端回显里文档附件的尾注前缀（= web `attachments.js` / 安卓 `Api.kt` 同一口径）。 */
 export const ATTACHMENT_PATH_PREFIX = "[附件]";
+/** 老客户端的只带文件名尾注前缀（与 web `splitAttachments` / 安卓 `attachmentBodyKey` 同口径）。 */
+const ATTACHMENT_THUMB_PREFIX = "📎";
 /** 协议 `attachments[].type` 的两个取值（具名常量：避免被静态事件扫描误认成 SSE 事件字面量）。 */
 export const ATTACHMENT_TYPE_IMAGE = "image";
 export const ATTACHMENT_TYPE_DOC = "doc";
@@ -151,6 +153,38 @@ export function tailAttachmentPaths(text) {
     break;
   }
   return paths;
+}
+
+/**
+ * 正文去掉**尾部**附件尾注行（`[附件] <path>` / `📎 <name>` 及其前空行）后的文本。
+ * 只剥尾部连续尾注行，正文中间同样文案不动。搜索匹配用：尾注路径是 hub 落盘的
+ * `UPLOAD_DIR` 元数据（如 `~/.cache/pi-hub/uploads/...`），不是用户聊过的内容，不能当搜索命中。
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripAttachmentTail(text) {
+  const lines = String(text ?? "").split("\n");
+  let end = lines.length;
+  let stripped = false;
+  while (end > 0) {
+    const line = lines[end - 1].trim();
+    const isAttachment =
+      line === ATTACHMENT_PATH_PREFIX ||
+      line.startsWith(`${ATTACHMENT_PATH_PREFIX} `) ||
+      line === ATTACHMENT_THUMB_PREFIX ||
+      line.startsWith(`${ATTACHMENT_THUMB_PREFIX} `);
+    if (isAttachment) {
+      end -= 1;
+      stripped = true;
+      continue;
+    }
+    if (stripped && line === "") {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(0, end).join("\n");
 }
 
 /**

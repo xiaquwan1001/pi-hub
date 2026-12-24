@@ -23,7 +23,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -1073,6 +1073,8 @@ function mergedSessions(
       // 文件里已解析出首条用户消息就用它；还没写盘（刚建会话/首轮未 flush）用 live 记录的兜底。
       preview: entry.preview ?? livePreview(session),
       cwd: entry.cwd,
+      // 只增字段：会话头里的工作区目录是否仍存在（false = 已移动/已删除的旧工作区）。
+      cwdExists: entry.cwdExists !== false,
       model: modelAlias(session?.model ?? entry.model),
       updatedAt: entry.updatedAt,
       createdAt: entry.createdAt,
@@ -1104,7 +1106,7 @@ function mergedSessions(
     const waiting = resolveWaiting(rowInput, liveObj);
     const contentMs = contentUpdatedAtMs(session.sessionFile ?? liveObj?.sessionFile, liveObj?.lastContentAt);
     const liveUpdatedAt = contentMs > 0 ? new Date(contentMs).toISOString() : (typeof session.startedAt === "string" ? session.startedAt : null);
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -3188,7 +3190,8 @@ export function createHubServer({
           liveRows = liveRows.filter((row) => row.firstUserText || row.name);
         }
         // live 行用内容时间（文件 mtime/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
-        liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row) }));
+        // cwdExists 由这里补上（registry 快照没有磁盘扫描字段），供 aggregateWorkspaces 产出 `exists`。
+        liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));
         // 行只增 `inactive` 布尔（缺省 false）；inactive 的行仍留在列表里（客户端负责折叠）。
         const inactive = new Set(readInactiveState(inactiveStateFile).inactive.keys());
         return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit, inactive }));
