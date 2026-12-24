@@ -771,7 +771,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     (app.includes("/v1/sessions/${encodeURIComponent(id)}?delete=1") || app.includes('`${endpointPath("session-delete", { id })}?delete=1`')) &&
       app.includes('"DELETE"'),
   );
-  check("删除前二次确认", /window\.confirm\(t\("actions\.deleteConfirm"/.test(app) && ZH["actions.deleteConfirm"].startsWith("删除会话「{label}」？"));
+  check("删除前二次确认（confirmDialog，不用 window.confirm）", /confirmDialog\(\{\s*message: t\("actions\.deleteConfirm", \{ label \}\)/.test(app) && ZH["actions.deleteConfirm"].startsWith("删除会话「{label}」？"));
   check("409 session_locked 给出可操作提示", /err\.code === "session_locked"/.test(app));
   check("删除后清空当前会话态并回到列表", /state\.sessionId = null;/ .test(app.slice(app.indexOf("async function deleteSession"), app.indexOf("async function logout"))) && /await loadSessions\(\)\.catch/.test(app));
 }
@@ -817,7 +817,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("assistant 菜单有朗读", app.includes('act: "speak"') && /t\("dialogs\.speakStop"\) : t\("dialogs\.speak"\)/.test(app) && ZH["dialogs.speakStop"] === "停止朗读" && ZH["dialogs.speak"] === "朗读");
   check("朗读用 SpeechSynthesis + 纯文本清洗", app.includes("new SpeechSynthesisUtterance") && app.includes("speechText(item.text)"));
   check("再点朗读 = 停止", app.includes("synth.cancel();") && /speakingItem === item/.test(app));
-  check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("navigator.canShare") && app.includes("navigator.share") && app.includes("downloadBlob(blob, name)"));
+  check("分享走导出 + Web Share，降级下载", app.includes("async function shareSession") && app.includes("canShareFiles([file])") && app.includes("shareFile(file") && app.includes("downloadBlob(blob, name)"));
 }
 
 // ---------- 27) 跨端对齐 R1（crossalign-r1）：W1/W2/W3/W5/W6 静态锚点 ----------
@@ -873,7 +873,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /rowMore\.dataset\.id = row\.id;/.test(app) && /toggleSessionMenu\(more, more\.dataset\.id\)/.test(app));
   check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
   check("W3 删非当前会话只刷新列表", /if \(id !== state\.sessionId\) \{[\s\S]{0,160}renderDrawer\(\);\s*\n\s*return;/.test(app));
-  check("W3 删除二次确认带会话名", /window\.confirm\(t\("actions\.deleteConfirm", \{ label \}\)\)/.test(app) && ZH["actions.deleteConfirm"].includes("「{label}」"));
+  check("W3 删除二次确认带会话名", /confirmDialog\(\{\s*message: t\("actions\.deleteConfirm", \{ label \}\)/.test(app) && ZH["actions.deleteConfirm"].includes("「{label}」"));
   // W5：折叠才显示会话数（回归：禁改反）
   check("W5 默认 .count display:none", /\.group-title \.group-toggle \.count\s*\{[^}]*display:\s*none/.test(css));
   check("W5 [aria-expanded=\"false\"] 时 .count display:inline", /\.group-title \.group-toggle\[aria-expanded="false"\] \.count\s*\{[^}]*display:\s*inline/.test(css));

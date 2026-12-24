@@ -25,6 +25,7 @@
  * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>]
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -772,15 +773,9 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
  * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
+// 2026-12-24 sudo-bridge-r1 Lane3：`bridge_request` / `bridge_resolved` 已两端消费（web `app.js` +
+// android `ViewModel.kt`），两条例外删除，表回到空（机制保留给下一次跨 lane 合并窗口）。
 const PENDING_CLIENT_EVENTS = new Map([
-  [
-    "bridge_request",
-    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端；掩码/确认 UI 消费属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
-  ],
-  [
-    "bridge_resolved",
-    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端；多端 dismiss 消费属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
-  ],
 ]);
 
 /**
@@ -796,11 +791,9 @@ const PENDING_CLIENT_EVENTS = new Map([
 // 2026-12-19 queue-reorder-r1：Stage 0 只给 `queue` 事件扩字段（无新端点）；Stage 1 落契约 + 服务端，
 // web/android 消费分属 Stage 2/3。Stage 2 已消费 web（queue/move + 409 无 data 回退 GET queue）；
 // Stage 3 已消费 android（Api.queueMove / Api.queueGet）⇒ 两条例外整条删除（表回到空）。
+// 2026-12-24 sudo-bridge-r1 Lane3：`session-bridge-answer` 已两端消费（web `bridge-request.js` +
+// android `Api.kt#answerBridge`），bridge 例外删除，表回到空。
 const PENDING_CLIENT_ENDPOINTS = new Map([
-  [
-    "POST /v1/sessions/*/bridge/*",
-    { pending: ["web", "android"], why: "sudo-bridge-r1 Lane2 只落契约+服务端端点；web/android 掩码 UI 调用属 Lane3，接入后删掉本条", owner: "sudo-bridge-r1 Lane3" },
-  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
@@ -1004,6 +997,17 @@ function selftest() {
       if (f.endsWith(".js")) fs.copyFileSync(path.join(WEB_DIR, f), path.join(hubTmp, "web", f));
     }
     copy(PROTOCOL_DIR, path.join(hubTmp, "protocol"));
+    for (const f of ["package.json", "CHANGELOG.md"]) {
+      const srcFile = path.join(HUB, f);
+      if (fs.existsSync(srcFile)) fs.copyFileSync(srcFile, path.join(hubTmp, f));
+    }
+    // 运行时字段 witness 会 import src 模块（依赖 pi-mailbox / pi-session-integrity）；副本里给最小只读符号链接，
+    // 其余依赖不必带（pi-hub-protocol 留给后面「包优先」测试自己创建目录）。
+    fs.mkdirSync(path.join(hubTmp, "node_modules"), { recursive: true });
+    for (const dep of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
+      const depSrc = path.join(HUB, "node_modules", dep);
+      if (fs.existsSync(depSrc)) fs.symlinkSync(depSrc, path.join(hubTmp, "node_modules", dep), "dir");
+    }
     const andDir = path.join(tmp, "pi-hub-android/app/src/main/java/dev/pi/hub");
     fs.mkdirSync(andDir, { recursive: true });
     for (const f of ktFiles(ANDROID_DIR)) fs.copyFileSync(f, path.join(andDir, path.basename(f)));
@@ -1456,7 +1460,42 @@ function selftest() {
       },
       "sessionToken 契约与 session-token.mjs 白名单不一致",
     );
+    // --- client-audit 04 E1 二期：schema witness 防漂移（响应键超集 / 客户端请求键超集）正/阴控 ---
+    schemaCase(
+      "防漂移：删掉 extensions.response 的 mode 字段（服务端 describeExtensions 真发 mode）",
+      (doc) => {
+        const ep = doc.endpoints.find((e) => e.id === "extensions");
+        ep.response.fields = ep.response.fields.filter((f) => f.name !== "mode");
+      },
+      'schema extensions.response(source)：服务端真实响应键 "mode" 未在契约 schema 声明',
+    );
+    schemaCase(
+      "防漂移：删掉 session-command.request 的 text 字段（客户端真发 {text}）",
+      (doc) => {
+        const ep = doc.endpoints.find((e) => e.id === "session-command");
+        ep.request.fields = ep.request.fields.filter((f) => f.name !== "text");
+      },
+      'schema session-command.request：客户端web body发送键 "text" 未在契约 request.fields 声明',
+    );
     write(baseSchema);
+    {
+      const witnessServerPath = path.join(hubTmp, "src/server.mjs");
+      const witnessServerOrig = fs.readFileSync(witnessServerPath, "utf8");
+      const anchorSrc = 'source: process.env.PI_HUB_EXTENSIONS === undefined ? "default" : "env",\n    mode,';
+      const mutatedSrc = 'source: process.env.PI_HUB_EXTENSIONS === undefined ? "default" : "env",\n    modeX: mode,';
+      if (!witnessServerOrig.includes(anchorSrc)) {
+        ok("schema witness 源码坏样本锚点命中（describeExtensions 返回对象形状变了）", false);
+      } else {
+        fs.writeFileSync(witnessServerPath, witnessServerOrig.replace(anchorSrc, mutatedSrc));
+        const res = run(true);
+        ok(
+          '服务端 describeExtensions 新增未声明键 modeX ⇒ 响应键超集检查 exit 1',
+          res.status === 1 && res.out.includes('schema extensions.response(source)：服务端真实响应键 "modeX" 未在契约 schema 声明'),
+        );
+        fs.writeFileSync(witnessServerPath, witnessServerOrig);
+        ok("恢复 describeExtensions 后 rc=0（schema witness）", run() === 0);
+      }
+    }
     {
       const guardServerPath = path.join(hubTmp, "src/server.mjs");
       const guardServerOrig = fs.readFileSync(guardServerPath, "utf8");
@@ -2169,6 +2208,652 @@ function checkProtocolSemantics({ contractDoc, healthEndpoint, events, serverCap
   return fails;
 }
 
+
+// ---------- 2f) 字段 schema 防漂移（client-audit 04 E1 二期） ----------
+// 已声明 response.fields 的端点：服务端真实响应键必须是 schema 的子集（多一个键即红）。
+// 已声明 request.fields 的端点：web/android 客户端字面发送的键必须是 schema 的子集。
+// 来源：可无副作用 import 的纯函数直接运行时取样；未导出的路由/构造函数用「源码对象字面量包含锚点」
+// 抽取顶层键（真实源码文本，不是手抄期望）。锚点缺失 = FAIL（迫使源码形状变化时同步契约）。
+const SCHEMA_WITNESSES_SOURCE = Object.freeze([
+  { id: "session-detail", file: "server.mjs", needle: "session: live ? live.snapshot() : null", path: "" },
+  { id: "session-detail", file: "server.mjs", needle: "session: null,", path: "", label: "child" },
+  { id: "session-detail", file: "server.mjs", needle: "alive: true, mode: plan.mode", path: "viewer", label: "viewer" },
+  { id: "session-detail", file: "pi-session.mjs", needle: "extensions: this.extensionsSnapshot(),", path: "session", label: "live snapshot" },
+  { id: "session-detail", file: "attached-session.mjs", needle: "ownerPid: this.owner?.pid ?? null,", path: "session", label: "attached snapshot" },
+  { id: "session-fork", file: "server.mjs", needle: "cancelled: false, anchor, text:", path: "", label: "fork ok" },
+  { id: "session-fork", file: "server.mjs", needle: "cancelled: true };", path: "", label: "fork cancelled" },
+  { id: "session-export", file: "server.mjs", needle: "path: exported, size: stat.size", path: "" },
+  { id: "session-inactive", file: "server.mjs", needle: "ok: true, id: sessionId, inactive: body.inactive, stopped", path: "" },
+  { id: "workspaces-inactive", file: "server.mjs", needle: "path: normalizedPath,\n          inactive: body.inactive,", path: "" },
+  { id: "session-command", file: "server.mjs", needle: "command: ext.name,", path: "", label: "extension command branch" },
+  { id: "session-thinking-get", file: "server.mjs", needle: "levels: levels?.levels ?? [\"off\", \"low\", \"medium\", \"high\"],", path: "" },
+  { id: "session-lease", file: "server.mjs", needle: "ok: true, live: false, status: null", path: "", label: "not live" },
+  { id: "session-lease", file: "server.mjs", needle: "ok: true, live: true, status: session.state?.status ?? null", path: "", label: "live" },
+  { id: "extensions", file: "server.mjs", needle: "source: process.env.PI_HUB_EXTENSIONS === undefined ? \"default\" : \"env\",", path: "" },
+  { id: "extensions", file: "server.mjs", needle: "ok: false, error: \"not a file\"", path: "extensions[]", label: "extension item error" },
+  { id: "extensions", file: "server.mjs", needle: "path: p, ok: true", path: "extensions[]", label: "extension item ok" },
+  { id: "plugins", file: "server.mjs", needle: "hub: { loaded: describe.extensions, extras: describe.extras, source: describe.source },", path: "" },
+  { id: "plugins", file: "server.mjs", needle: "settingsPackages: settings.list,", path: "host", label: "host" },
+  { id: "plugins", file: "server.mjs", needle: "loaded: describe.extensions,", path: "hub", label: "hub" },
+  { id: "plugins", file: "server.mjs", needle: "mcpServers: Object.keys(mcp?.mcpServers ?? {}).length,", path: "host.counts", label: "counts" },
+  { id: "plugins", file: "server.mjs", needle: "id: \"slash-commands\"", path: "clientIntegrationPoints[]", label: "client integration point" },
+]);
+
+function jsObjectRanges(text) {
+  const ranges = [];
+  const stack = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const j = text.indexOf("\n", i + 2);
+      i = j < 0 ? n : j + 1;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const j = text.indexOf("*/", i + 2);
+      i = j < 0 ? n : j + 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      i++;
+      while (i < n) {
+        if (text[i] === "\\") { i += 2; continue; }
+        if (text[i] === q) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === "`") {
+      i++;
+      let tplDepth = 0;
+      while (i < n) {
+        if (text[i] === "\\") { i += 2; continue; }
+        if (text[i] === "$" && text[i + 1] === "{") { tplDepth++; i += 2; continue; }
+        if (text[i] === "}" && tplDepth > 0) { tplDepth--; i++; continue; }
+        if (text[i] === "`" && tplDepth === 0) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === "/") {
+      let j = i - 1;
+      while (j >= 0 && /\s/.test(text[j])) j--;
+      const prev = j >= 0 ? text[j] : "";
+      if (j < 0 || "=(:,![&|?{};".includes(prev)) {
+        i++;
+        let inClass = false;
+        while (i < n) {
+          if (text[i] === "\\") { i += 2; continue; }
+          if (text[i] === "[") { inClass = true; i++; continue; }
+          if (text[i] === "]") { inClass = false; i++; continue; }
+          if (text[i] === "/" && !inClass) { i++; break; }
+          if (text[i] === "\n") break;
+          i++;
+        }
+        continue;
+      }
+    }
+    if (c === "{") stack.push(i);
+    else if (c === "}") {
+      const open = stack.pop();
+      if (open !== undefined) ranges.push({ open, close: i });
+    }
+    i++;
+  }
+  return ranges;
+}
+
+function jsObjectKeysFromRange(text, open, close) {
+  const keys = [];
+  const flush = (a, b) => {
+    const seg = text.slice(a, b).trim();
+    if (!seg || seg.startsWith("...")) return;
+    if (seg[0] === '"' || seg[0] === "'") {
+      const q = seg[0];
+      let k = 1;
+      let out = "";
+      while (k < seg.length) {
+        if (seg[k] === "\\") { out += seg[k + 1] ?? ""; k += 2; continue; }
+        if (seg[k] === q) break;
+        out += seg[k];
+        k++;
+      }
+      if (out) keys.push(out);
+      return;
+    }
+    const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(seg);
+    if (m) keys.push(m[0]);
+  };
+  let segStart = open + 1;
+  let i = open + 1;
+  let depth = 0;
+  while (i < close) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const j = text.indexOf("\n", i + 2);
+      i = j < 0 ? close : j + 1;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const j = text.indexOf("*/", i + 2);
+      i = j < 0 ? close : j + 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      i++;
+      while (i < close) {
+        if (text[i] === "\\") { i += 2; continue; }
+        if (text[i] === c) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === "`") {
+      i++;
+      let tplDepth = 0;
+      while (i < close) {
+        if (text[i] === "\\") { i += 2; continue; }
+        if (text[i] === "$" && text[i + 1] === "{") { tplDepth++; i += 2; continue; }
+        if (text[i] === "}" && tplDepth > 0) { tplDepth--; i++; continue; }
+        if (text[i] === "`" && tplDepth === 0) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (c === "/") {
+      let j = i - 1;
+      while (j >= open && /\s/.test(text[j])) j--;
+      const prev = j >= open ? text[j] : "";
+      if (j < open || "=(:,![&|?{};".includes(prev)) {
+        i++;
+        let inClass = false;
+        while (i < close) {
+          if (text[i] === "\\") { i += 2; continue; }
+          if (text[i] === "[") { inClass = true; i++; continue; }
+          if (text[i] === "]") { inClass = false; i++; continue; }
+          if (text[i] === "/" && !inClass) { i++; break; }
+          if (text[i] === "\n") break;
+          i++;
+        }
+        continue;
+      }
+    }
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      flush(segStart, i);
+      segStart = i + 1;
+    }
+    i++;
+  }
+  flush(segStart, close);
+  return keys;
+}
+
+function sourceTextCache(HUB) {
+  const cache = new Map();
+  return (file) => {
+    if (!cache.has(file)) {
+      const p = path.join(HUB, "src", file);
+      cache.set(file, fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null);
+    }
+    return cache.get(file);
+  };
+}
+
+function objectKeysAtNeedle(text, needle, occurrence = 0) {
+  let idx = -1;
+  let from = 0;
+  for (let k = 0; k <= occurrence; k++) {
+    idx = text.indexOf(needle, from);
+    if (idx < 0) return null;
+    from = idx + 1;
+  }
+  const ranges = jsObjectRanges(text);
+  const hit = ranges.filter((r) => r.open < idx && idx < r.close).sort((a, b) => b.open - a.open)[0];
+  if (!hit) return null;
+  return jsObjectKeysFromRange(text, hit.open, hit.close);
+}
+
+function resolveFieldListAtPath(respFields, fieldPath) {
+  let fields = respFields ?? [];
+  for (const seg of String(fieldPath || "").split(".").filter(Boolean)) {
+    const isArray = seg.endsWith("[]");
+    const name = isArray ? seg.slice(0, -2) : seg;
+    const field = (fields ?? []).find((f) => f?.name === name);
+    if (!field) return null;
+    fields = isArray ? field.items?.fields : field.fields;
+    if (!Array.isArray(fields)) return null;
+  }
+  return fields;
+}
+
+function collectUndeclaredKeys(fields, value, where, problems) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const byName = new Map((fields ?? []).map((f) => [f.name, f]));
+  for (const k of Object.keys(value)) {
+    if (!byName.has(k)) {
+      problems.push(`${where}.${k}：服务端真实响应键未在契约 schema 声明`);
+    }
+  }
+  for (const [k, f] of byName) {
+    if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+    const v = value[k];
+    if (v === null || v === undefined) continue;
+    if (Array.isArray(v) && Array.isArray(f.items?.fields)) {
+      v.forEach((item, i) => collectUndeclaredKeys(f.items.fields, item, `${where}.${k}[${i}]`, problems));
+    } else if (v && typeof v === "object" && !Array.isArray(v) && Array.isArray(f.fields)) {
+      collectUndeclaredKeys(f.fields, v, `${where}.${k}`, problems);
+    }
+  }
+}
+
+async function runtimeSchemaWitnesses(HUB) {
+  const samples = [];
+  const add = (id, label, value) => samples.push({ id, label, value });
+  const importSrc = (file) => import(pathToFileURL(path.join(HUB, "src", file)).href);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "check-protocol-witness-"));
+  const savedValidatorEnv = process.env.PI_HUB_BOOT_VALIDATE_BIN;
+  try {
+    // session-marks：真实 buildMarks
+    {
+      const idx = await importSrc("sessions-index.mjs");
+      const messages = [
+        { role: "user", entryId: "u1", text: "第一条用户消息" },
+        { role: "assistant", entryId: "a2", text: "答复正文" },
+        { role: "assistant", entryId: "a3", text: "   " },
+      ];
+      const marks = idx.buildMarks(messages);
+      add("session-marks", "non-empty", { sessionId: "s1", total: marks.length, truncated: false, marks });
+      add("session-marks", "empty", { sessionId: "s1", total: 0, truncated: false, marks: [] });
+    }
+    // session-command：真实 runNativeCommand 各分支
+    {
+      const native = await importSrc("native-commands.mjs");
+      const snap = {
+        id: "s1",
+        cwd: "/home/u/proj",
+        name: "n",
+        firstUserText: "hello",
+        model: null,
+        status: "idle",
+        ready: true,
+        isStreaming: false,
+        isCompacting: false,
+        sessionFile: "/tmp/s1.jsonl",
+        pid: 123,
+        startedAt: "2026-12-17T09:00:00.000Z",
+        lastActivity: "2026-12-17T10:00:00.000Z",
+        extensions: { requested: null, mode: "all", hubExtensions: true, controllable: true },
+      };
+      const stats = {
+        userMessages: 1,
+        assistantMessages: 1,
+        toolCalls: 0,
+        toolResults: 0,
+        totalMessages: 2,
+        tokens: null,
+        cost: 0,
+        contextUsage: null,
+        tokensPerSecond: null,
+        cacheHitRate: null,
+      };
+      const session = {
+        async command(cmd) {
+          switch (cmd) {
+            case "get_state":
+              return {
+                sessionId: "s1",
+                cwd: snap.cwd,
+                sessionName: "n",
+                model: { id: "m1", provider: "p" },
+                thinkingLevel: "medium",
+                sessionFile: snap.sessionFile,
+                status: "idle",
+                isStreaming: false,
+                isCompacting: false,
+              };
+            case "get_available_models":
+              return { models: [{ id: "m1", provider: "p" }] };
+            case "get_available_thinking_levels":
+              return { levels: ["off", "low", "medium", "high"] };
+            case "set_model":
+              return { id: "m1", provider: "p" };
+            case "compact":
+              return { tokensBefore: 100, estimatedTokensAfter: 20 };
+            case "get_last_assistant_text":
+              return { text: "最后回答" };
+            case "clear_queue":
+              return { steering: ["a"], followUp: [] };
+            case "prompt":
+              return { disposition: "handled" };
+            default:
+              return {};
+          }
+        },
+      };
+      const hooks = {
+        fork: async (payload) => (payload.clone ? { cancelled: false, session: snap } : { cancelled: false, session: snap, text: "user text" }),
+        export: async () => ({ path: "/tmp/export.html", size: 42 }),
+        stats: async () => stats,
+        tree: async () => ({
+          entryId: "u1",
+          text: "回滚文本",
+          leafId: "l1",
+          landing: "before",
+          unchanged: false,
+          warnings: ["dangling_tool_call"],
+          message: "ok",
+        }),
+      };
+      for (const text of [
+        "/help",
+        "/model",
+        "/model p/m1",
+        "/thinking",
+        "/thinking high",
+        "/name",
+        "/name 新名字",
+        "/compact",
+        "/copy",
+        "/session",
+        "/clear",
+        "/abort",
+        "/export",
+        "/fork u1",
+        "/clone",
+        "/tree u1",
+      ]) {
+        const result = await native.runNativeCommand({ session, text, hooks });
+        add("session-command", text, result);
+      }
+    }
+    // pi-model-config get / gateway-put：真实读写函数（临时 agentDir）
+    {
+      const cfg = await importSrc("pi-config.mjs");
+      const agentDir = path.join(tmpRoot, "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-chat" }));
+      fs.writeFileSync(
+        path.join(agentDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            deepseek: {
+              baseUrl: "https://api.deepseek.com/v1",
+              api: "openai-completions",
+              models: [{ id: "deepseek-chat" }],
+            },
+          },
+        }),
+      );
+      const summary = cfg.readPiModelConfig({ agentDir, env: {} });
+      add("pi-model-config-get", "read", summary);
+      const written = cfg.writePiGateway({
+        agentDir,
+        rev: summary.rev,
+        provider: "deepseek",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-test-fixture",
+        api: "openai-completions",
+        models: [{ id: "deepseek-chat" }],
+        env: {},
+      });
+      add("pi-model-config-gateway-put", "write", { ok: true, ...written.summary, changed: written.changed });
+    }
+    // reach：真实 reachPlan + 路由级追加字段
+    {
+      const reach = await importSrc("reach.mjs");
+      const interfaces = {
+        eth0: [{ family: "IPv4", address: "192.168.1.10", internal: false }],
+        tailscale0: [{ family: "IPv4", address: "100.64.1.2", internal: false }],
+      };
+      const classified = reach.classifyInterfaces(interfaces);
+      const plan = reach.reachPlan({ host: "127.0.0.1", port: 6768, interfaces: classified, scheme: "http", publicEntry: null });
+      add("reach", "loopback-only", { ...plan, port: 6768, host: "127.0.0.1", firstRun: true });
+      const publicEntry = { url: "https://demo.example.ts.net", mode: "tailscale", source: "env", funnelOn: false };
+      const plan2 = reach.reachPlan({ host: "0.0.0.0", port: 6768, interfaces: classified, scheme: "https", publicEntry });
+      add("reach", "public-entry", { ...plan2, port: 6768, host: "0.0.0.0", firstRun: false });
+    }
+    // update-check：真实 UpdateChecker（注入假上游，无网络）
+    {
+      const updates = await importSrc("update-check.mjs");
+      const checker = new updates.UpdateChecker({
+        fetchJson: async () => ({ tag_name: "v9.9.9", name: "v9.9.9", body: "## v9.9.9 — 2026-12-18\n- note\n" }),
+        changelogText: "## v9.9.9 — 2026-12-18\n- note\n",
+      });
+      add("update-check", "success", await checker.get({ androidCurrent: "1.2.3" }));
+      const errChecker = new updates.UpdateChecker({
+        fetchJson: async () => {
+          throw new Error("offline");
+        },
+        changelogText: "",
+      });
+      add("update-check", "upstream-error", await errChecker.get({ androidCurrent: null }));
+    }
+    // usage：真实 usageToday
+    {
+      const usage = await importSrc("usage.mjs");
+      add("usage", "empty", usage.usageToday({ rows: [], sinceMs: Date.UTC(2026, 11, 17), nowMs: Date.UTC(2026, 11, 17, 12) }));
+    }
+    // devices-revoke：真实 publicDevice 投影
+    {
+      const pairing = await importSrc("pairing.mjs");
+      const device = pairing.publicDevice({
+        id: "dev-1",
+        name: "华为 ELS-AN00",
+        platform: "android",
+        createdAt: "2026-12-16T09:00:00.000Z",
+        lastSeenAt: "2026-12-17T10:00:00.000Z",
+        revoked: true,
+        fingerprint: "a1b2c3d4e5f6070899",
+      });
+      add("devices-revoke", "revoked", { ok: true, device });
+    }
+    // ops-boot-list / workspaces-boot-inbox：真实 boot-config 读写（validator 故意指向不存在路径 → 诚实降级）
+    {
+      const boot = await importSrc("boot-config.mjs");
+      process.env.PI_HUB_BOOT_VALIDATE_BIN = path.join(tmpRoot, "no-such-validator");
+      const configDir = path.join(tmpRoot, "config");
+      fs.mkdirSync(configDir, { recursive: true });
+      add("ops-boot-list-get", "validator-unavailable", await boot.readBootList({ configDir }));
+      add(
+        "ops-boot-list-put",
+        "validateOnly",
+        await boot.saveBootList({
+          configDir,
+          body: { listContent: "proj /home/u/proj\n", aliasesContent: "p /home/u/proj\n", validateOnly: true },
+        }),
+      );
+      const workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, "ws-")));
+      const autoStateRoot = path.join(tmpRoot, "auto");
+      add("workspaces-boot-inbox-get", "absent", await boot.readBootInbox({ rawCwd: workspace, knownCwds: [workspace], autoStateRoot }));
+      add(
+        "workspaces-boot-inbox-put",
+        "saved",
+        await boot.saveBootInbox({
+          rawCwd: workspace,
+          knownCwds: [workspace],
+          body: { content: "- 开机后先跑测试\n" },
+          autoStateRoot,
+        }),
+      );
+    }
+    // plugins-search / install / remove：真实 createPluginOps（注入假执行器与插件快照）
+    {
+      const ops = await importSrc("plugin-ops.mjs");
+      const agentDir = path.join(tmpRoot, "plugins-agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      const describePlugins = () => ({
+        host: {
+          agentDir,
+          settingsPackages: [],
+          extensions: [],
+          npmPackages: [],
+          localPackages: [],
+          counts: { skills: 0, prompts: 0, themes: 0, mcpServers: 0 },
+          errors: [],
+        },
+        hub: { loaded: [], extras: [], source: "default" },
+        clientIntegrationPoints: [],
+      });
+      const run = async () => ({ code: 0, stdout: "", stderr: "", timedOut: false });
+      const pluginOps = ops.createPluginOps({ agentDir, piBin: "pi", describePlugins, run });
+      add("plugins-search", "github", await pluginOps.search("owner/repo"));
+      add("plugins-install", "installed", await pluginOps.install("npm:demo-pkg"));
+      fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:demo-pkg"] }));
+      add("plugins-install", "already-installed", await pluginOps.install("npm:demo-pkg"));
+      add("plugins-remove", "removed", await pluginOps.remove("npm:demo-pkg"));
+    }
+  } finally {
+    if (savedValidatorEnv === undefined) delete process.env.PI_HUB_BOOT_VALIDATE_BIN;
+    else process.env.PI_HUB_BOOT_VALIDATE_BIN = savedValidatorEnv;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+  return samples;
+}
+
+function clientRequestKeysFound({ ep, webTexts, androidText, webRanges, androidRanges }) {
+  const found = [];
+  const queryRe = /[?&]([A-Za-z_][A-Za-z0-9_]*)=/g;
+  // web：endpointPath("<id>" 附近的 body 对象字面量 + 查询参数
+  {
+    const needle = `endpointPath("${ep.id}"`;
+    for (const text of webTexts ?? []) {
+      let from = 0;
+      while (true) {
+        const idx = text.indexOf(needle, from);
+        if (idx < 0) break;
+        from = idx + needle.length;
+        let end = Math.min(text.length, idx + 500);
+        const next = text.indexOf("endpointPath(", from);
+        if (next >= 0 && next < end) end = next;
+        const win = text.slice(idx, end);
+        for (const m of win.matchAll(/body\s*:\s*(?:JSON\.stringify\(\s*)?\{/g)) {
+          const brace = win.indexOf("{", m.index);
+          const open = idx + brace;
+          const ranges = webRanges.get(text) ?? [];
+          const hit = ranges.find((r) => r.open === open);
+          if (hit) {
+            for (const k of jsObjectKeysFromRange(text, hit.open, hit.close)) found.push({ key: k, where: "web body" });
+          }
+        }
+        for (const m of win.matchAll(queryRe)) found.push({ key: m[1], where: "web query" });
+      }
+    }
+  }
+  // android：所在函数的 JSONObject().put("k")/查询参数（按函数体切块，避免溢出到下一个端点）
+  if (androidText) {
+    const needle = `ProtocolPaths.path("${ep.id}"`;
+    const fnHeads = ["    fun ", "    private fun ", "    suspend fun ", "    internal fun ", "    private suspend fun ", "    override fun "];
+    const nextFnStarts = ["\n    fun ", "\n    private fun ", "\n    suspend fun ", "\n    internal fun ", "\n    private suspend fun ", "\n    override fun ", "\n    /**"];
+    let from = 0;
+    while (true) {
+      const idx = androidText.indexOf(needle, from);
+      if (idx < 0) break;
+      from = idx + needle.length;
+      let fnStart = -1;
+      for (const head of fnHeads) {
+        const j = androidText.lastIndexOf(head, idx);
+        if (j > fnStart) fnStart = j;
+      }
+      let nextFn = androidText.length;
+      for (const head of nextFnStarts) {
+        const j = androidText.indexOf(head, idx);
+        if (j >= 0) nextFn = Math.min(nextFn, j + 1);
+      }
+      const start = fnStart >= 0 ? fnStart : idx;
+      const end = Math.min(nextFn, start + 2500);
+      const win = androidText.slice(start, Math.max(end, idx + needle.length));
+      for (const m of win.matchAll(/\.put\(\s*"([A-Za-z_][A-Za-z0-9_]*)"/g)) found.push({ key: m[1], where: "android body" });
+      for (const m of win.matchAll(queryRe)) found.push({ key: m[1], where: "android query" });
+      for (const m of win.matchAll(/add\(\s*"([A-Za-z_][A-Za-z0-9_]*)=/g)) found.push({ key: m[1], where: "android query" });
+    }
+  }
+  return found;
+}
+
+async function checkSchemaWitnesses({ contractDoc, HUB, webTexts, androidText }) {
+  const fails = [];
+  const endpoints = contractDoc.endpoints ?? [];
+  const runtimeSamples = await runtimeSchemaWitnesses(HUB);
+  for (const sample of runtimeSamples) {
+    const ep = endpoints.find((e) => e.id === sample.id);
+    if (!ep) {
+      fails.push(`schema witness ${sample.id}：契约已无该端点（删掉 witness 或补回端点）`);
+      continue;
+    }
+    if (!Array.isArray(ep.response?.fields)) {
+      fails.push(`schema witness ${sample.id}：契约未声明 response.fields，无法做响应键超集检查`);
+      continue;
+    }
+    const problems = [];
+    collectUndeclaredKeys(ep.response.fields, sample.value, `schema ${sample.id}.response(${sample.label})`, problems);
+    fails.push(...problems);
+  }
+  const srcText = sourceTextCache(HUB);
+  for (const w of SCHEMA_WITNESSES_SOURCE) {
+    const ep = endpoints.find((e) => e.id === w.id);
+    if (!ep) {
+      fails.push(`schema witness ${w.id}：契约已无该端点（删掉 witness 或补回端点）`);
+      continue;
+    }
+    if (!Array.isArray(ep.response?.fields)) {
+      fails.push(`schema witness ${w.id}：契约未声明 response.fields，无法做响应键超集检查`);
+      continue;
+    }
+    const text = srcText(w.file);
+    if (text === null) {
+      fails.push(`schema witness ${w.id}：缺服务端源码 src/${w.file}`);
+      continue;
+    }
+    const keys = objectKeysAtNeedle(text, w.needle, w.occurrence ?? 0);
+    if (!keys || keys.length === 0) {
+      fails.push(`schema witness ${w.id}：源码锚点未命中 src/${w.file}（${JSON.stringify(w.needle)}）`);
+      continue;
+    }
+    const fields = resolveFieldListAtPath(ep.response.fields, w.path);
+    if (!fields) {
+      fails.push(`schema witness ${w.id}：契约 response.fields 缺路径 ${JSON.stringify(w.path || "<root>")}`);
+      continue;
+    }
+    const declared = new Set(fields.map((f) => f.name));
+    for (const k of keys) {
+      if (!declared.has(k)) {
+        fails.push(
+          `schema ${w.id}.response${w.path ? "." + w.path : ""}(${w.label ?? "source"})：服务端真实响应键 ${JSON.stringify(k)} 未在契约 schema 声明（src/${w.file}）`,
+        );
+      }
+    }
+  }
+  // 请求侧：客户端字面发送键必须是 request.fields 子集（web 与 android 两端分别扫）
+  const webRanges = new Map((webTexts ?? []).map((t) => [t, jsObjectRanges(t)]));
+  const androidRanges = new Map();
+  const collectDeclaredNames = (fields, out = new Set()) => {
+    for (const f of fields ?? []) {
+      if (f?.name) out.add(f.name);
+      if (Array.isArray(f?.fields)) collectDeclaredNames(f.fields, out);
+      if (Array.isArray(f?.items?.fields)) collectDeclaredNames(f.items.fields, out);
+    }
+    return out;
+  };
+  for (const ep of endpoints) {
+    if (!Array.isArray(ep.request?.fields)) continue;
+    const declared = collectDeclaredNames(ep.request.fields);
+    const found = clientRequestKeysFound({ ep, webTexts, androidText, webRanges, androidRanges });
+    for (const hit of found) {
+      if (!declared.has(hit.key)) {
+        fails.push(
+          `schema ${ep.id}.request：客户端${hit.where}发送键 ${JSON.stringify(hit.key)} 未在契约 request.fields 声明`,
+        );
+      }
+    }
+  }
+  return fails;
+}
+
 // 协议版本：契约顶层 `protocolVersion` 必须与服务端回给客户端的常量一致（protocol-r2）。
 const protocolSrc = path.join(HUB, "src/protocol.mjs");
 const declaredVersion = Number(
@@ -2208,6 +2893,14 @@ fails.push(
       : null,
     docMd,
   }),
+);
+fails.push(
+  ...(await checkSchemaWitnesses({
+    contractDoc,
+    HUB,
+    webTexts,
+    androidText: androidConsumerText(),
+  })),
 );
 const both = contract.filter(
   (e) => (e.clients ?? []).includes("web") && (e.clients ?? []).includes("android"),

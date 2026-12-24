@@ -4,19 +4,19 @@
 # 新增平台调用要先在这里写清「为什么必须绑浏览器能力」再进 PR。
 # 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side web`。
 # 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
-# 当前 10 个文件 / 24 行命中（2026-12-24 实测；含 modal-focus.js 弹层生命周期 + History 返回键）：
-#   - 新 L3 适配：platform-locale.js / platform-share.js / platform-observe.js / platform-sw.js（能力唯一出口）
+# 当前 9 个文件 / 23 行命中（2026-12-24 实测；含 modal-focus.js 弹层生命周期 + History 返回键）：
+#   - 新 L3 适配：platform-locale.js / platform-share.js / platform-observe.js / platform-sw.js / platform-viewport.js（能力唯一出口）
 #   - 弹层生命周期单入口：modal-focus.js（History API 返回栈，client-audit 02 R3/R4 + 03 W1-W4）
-#   - 既有平台/基础设施：app.js（SW+history）/ state.js（matchMedia 宽屏断点）/ clipboard.js（navigator.clipboard）
-#   - 本轮未改的既有命中：actions.js（会话分享 navigator.share，留待下一批收口）/ selection.js（MutationObserver）
+#   - 既有平台/基础设施：app.js（SW+history）/ clipboard.js（navigator.clipboard）
+#   - 本轮未改的既有命中：selection.js（MutationObserver）
+#   - actions.js / state.js 已清零：分享走 platform-share.js、confirm/prompt 走共享弹层、视口断点走 platform-viewport.js
 #   net.js / stream.js / sw.js 在当前 token 口径下 0 命中，故不列入（多留条目只 NOTE）。
-pi-hub-web/actions.js  # 会话导出分享仍直调 navigator.canShare/navigator.share（client-audit L-W5 留待下一批收口到 platform-share.js）
 pi-hub-web/app.js  # 启动入口：Service Worker 注册（navigator.serviceWorker）+ 兑换登录码后 history.replaceState
 pi-hub-web/clipboard.js  # L3 剪贴板适配：安全上下文 navigator.clipboard.writeText + 非安全上下文 execCommand 兜底
 pi-hub-web/modal-focus.js  # 自绘弹层生命周期单入口：打开栈 + History API 返回键（pushState/back/popstate，client-audit 03 W4）
 pi-hub-web/platform-locale.js  # L3 语言适配：navigator.languages/language 读取与 zh* 归一（SPA 与教程页唯一出口）
 pi-hub-web/platform-observe.js  # L3 尺寸观察适配：ResizeObserver 能力探测与 no-op 降级
-pi-hub-web/platform-share.js  # L3 分享适配：Web Share 能力探测 canShareFiles + shareFile 调用
+pi-hub-web/platform-share.js  # L3 分享适配：Web Share 能力探测 canShareFiles + shareFile 调用（share-card/actions 唯一出口）
 pi-hub-web/platform-sw.js  # L3 Service Worker 适配：navigator.serviceWorker.register 封装（app.js 调用点留待下一批接线）
+pi-hub-web/platform-viewport.js  # L3 视口形态适配：window.matchMedia 宽屏断点唯一出口（layoutMode/isWideScreen，含一次 resize 监听）
 pi-hub-web/selection.js  # 选区重画 MutationObserver（渲染层 DOM 变更观察，属既有平台 API 调用）
-pi-hub-web/state.js  # 共享底座：WIDE_QUERY window.matchMedia 宽屏断点（client-audit L-W1 留待 platform/viewport.js 收口）

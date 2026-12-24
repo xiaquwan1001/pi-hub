@@ -91,6 +91,18 @@ const WEB_REL = "pi-hub-web";
  */
 export const A14_LEGACY_BASELINE = [];
 
+/**
+ * A20 同名成对纯函数覆盖率冻结基线（client-audit 2026-12-24 01 §0：41/137 = 29.9%；
+ * P1-4 批量晋升 pins/workspace-groups/queue-ops/entries-delete/history-paging/locale-format/search-path 后实测
+ * 108/158 = 68.4%）。只升不降：新加同名成对函数却不补夹具/INTENT-B 登记 ⇒ 比例下降 ⇒ `A20-coverage-ratchet` 必红。
+ * 口径：web `pi-hub-web/*.js` 顶层 `export function` × android `dev/pi/hub/*.kt` 顶层 `fun`（含 internal/泛型），
+ * 大小写不敏感配对；「已覆盖」= 被 `web-parity-fixtures.mjs` import（跨端夹具）或在 `INTENT-B.md` 被反引号登记。
+ */
+export const INTENT_COVERAGE_BASELINE = {
+  covered: 108,
+  total: 158,
+};
+
 const escapeRe = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const relOf = (root, file) => path.relative(root, file).split(path.sep).join("/");
 
@@ -267,7 +279,10 @@ export const A12_ENTRY_BASELINE = {
   // actions.js 行菜单 click 监听 1）；android 300 不变；表内 id 44 不变；见 A12-BASELINE.md §6。
   // 2026-12-23 并发 web bb17399 复审：web 314→318（index.html 附件预览 buttons +2 锚点；attachments.js click 监听 +2）；
   // android 300/表内 id 44 不变；见 A12-BASELINE.md §6。
-  androidEntries: 300,
+  // 2026-12-24 sudo-bridge-r1 Lane3（web/android 掩码审批 UI）：android 299→304（+5：Ui.kt
+  // `BridgeRequestDialog` 的 confirm allow/reject + password onValueChange/submit/cancel 交互入口）；
+  // web 318→319（bridge-request.js 1 个动态按钮 click 监听；弹层动态创建不增 index.html 锚点）；表内 id 49 不变；见 A12-BASELINE.md §6。
+  androidEntries: 304,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 rewind-any-point-r1（N6）复审：254 → 259（+5：index.html 新增 #btn-open-rewind-picker
@@ -277,7 +292,7 @@ export const A12_ENTRY_BASELINE = {
   // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
   // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
   // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
-  webEntries: 318,
+  webEntries: 319,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
@@ -285,8 +300,55 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-24 client-audit P1-1（B-40 扩展 UI 请求状态机统一入表）：45 → 46（6 A + 40 B）；无新增交互入口锚点。
   // 2026-12-24 client-audit P1-2/P1-3（B-41 steer / B-42 切换计划统一入表）：46 → 48（6 A + 42 B）；无新增交互入口锚点。
   // 2026-12-24 client-audit P0 draft-semantics（B-43 内容编辑草稿入表）：48 → 49（6 A + 43 B）；无新增交互入口锚点（回退选择器动态行动态委托，不增静态 click 监听）。
-  tableIds: 49,
+  // 2026-12-24 client-audit P1-4（B-44..B-50 固定/分组/排队改序/entries/历史分页/locale 格式化/搜索路径夹具入表）：49 → 56（6 A + 50 B）；
+  // android 入口锚点 304 / web 入口锚点 319 不变（纯函数夹具与实现分歧修正不新增交互入口）。
+  tableIds: 56,
 };
+
+/**
+ * A20：同名成对纯函数覆盖率读数（web `export function` × android 顶层 `fun`，大小写不敏感配对）。
+ * 已覆盖 = 被 web 跨端夹具 runner import 或 INTENT-B.md 反引号登记。
+ */
+export function intentCoverageReport(root) {
+  const webDir = path.join(root, WEB_REL);
+  const androidDir = path.join(root, ANDROID_REL);
+  const androidFuns = new Set();
+  for (const file of listFiles(androidDir, [".kt"])) {
+    const text = stripComments(fs.readFileSync(file, "utf8"));
+    for (const match of text.matchAll(/^(?:internal\s+)?fun\s+(?:<[^>]*>\s*)?([A-Za-z_]\w*)/gm)) {
+      androidFuns.add(match[1].toLowerCase());
+    }
+  }
+  const webFns = new Set();
+  for (const file of listFiles(webDir, [".js"])) {
+    const text = stripComments(fs.readFileSync(file, "utf8"));
+    for (const match of text.matchAll(/^export function ([A-Za-z_$][\w$]*)/gm)) {
+      webFns.add(match[1].toLowerCase());
+    }
+  }
+  const pairs = [...webFns].filter((name) => androidFuns.has(name)).sort();
+  const coveredNames = new Set();
+  const bPath = path.join(root, B_REL);
+  if (fs.existsSync(bPath)) {
+    const bMd = fs.readFileSync(bPath, "utf8");
+    for (const match of bMd.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)) {
+      coveredNames.add(match[1].toLowerCase());
+    }
+  }
+  const runnerPath = path.join(root, "pi-hub-server", "test", "web-parity-fixtures.mjs");
+  const hasRunner = fs.existsSync(runnerPath);
+  if (hasRunner) {
+    const runner = fs.readFileSync(runnerPath, "utf8");
+    for (const match of runner.matchAll(/import\s*\{([\s\S]*?)\}\s*from\s*"[^"]+"/g)) {
+      for (const part of match[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/)[0].trim();
+        if (/^[A-Za-z_$][\w$]*$/.test(name)) coveredNames.add(name.toLowerCase());
+      }
+    }
+  }
+  const covered = pairs.filter((name) => coveredNames.has(name)).length;
+  return { pairs: pairs.length, covered, uncovered: pairs.length - covered, hasRunner };
+}
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
 export function a12Report(root) {
@@ -957,6 +1019,26 @@ export function runCheck(root) {
   }
   info.push(`A12 基线明细：web btn-id=${a12.webBtnIds.length} 个（${a12.webBtnIds.slice(0, 8).join(",")}…）；android 有事件入口的文件=${Object.keys(a12.androidByFile).length} 个（${Object.entries(a12.androidByFile).map(([name, count]) => `${name}:${count}`).join(",")}）`);
 
+  // ---- A20：同名成对纯函数覆盖率棘轮（只升不降；新加同名函数不补夹具/登记即红） ----
+  const cov = intentCoverageReport(root);
+  if (!cov.hasRunner || cov.pairs === 0) {
+    info.push(`A20 同名成对纯函数覆盖率棘轮 n/a（${!cov.hasRunner ? "缺 web 跨端夹具 runner" : "未抽到同名成对函数"}，不判 PASS）`);
+  } else {
+    const baseRatio = INTENT_COVERAGE_BASELINE.covered / INTENT_COVERAGE_BASELINE.total;
+    const actualRatio = cov.covered / cov.pairs;
+    const pct = (value) => `${(value * 100).toFixed(1)}%`;
+    const dropped = actualRatio + 1e-12 < baseRatio;
+    if (dropped) {
+      addFail(
+        "A20-coverage-ratchet",
+        `同名成对纯函数覆盖率下降：${cov.covered}/${cov.pairs}（${pct(actualRatio)}） < 基线 ${INTENT_COVERAGE_BASELINE.covered}/${INTENT_COVERAGE_BASELINE.total}（${pct(baseRatio)}）；新加同名纯函数须同时补跨端夹具或 INTENT-B 登记`,
+      );
+    }
+    info.push(
+      `A20 同名成对纯函数覆盖率棘轮（只升不降）${dropped ? "FAIL" : "PASS"}：${cov.covered}/${cov.pairs}（${pct(actualRatio)}，基线 ${INTENT_COVERAGE_BASELINE.covered}/${INTENT_COVERAGE_BASELINE.total} = ${pct(baseRatio)}）`,
+    );
+  }
+
   for (const account of accounts) info.push(`ACCOUNT ${account}`);
   return { fails, skips, info, accounts, rows: bTable.rows };
 }
@@ -1234,6 +1316,11 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
   const androidDir = path.join(root, ANDROID_REL);
   fs.mkdirSync(androidDir, { recursive: true });
   for (const [name, text] of Object.entries(androidFiles)) fs.writeFileSync(path.join(androidDir, name), text);
+  for (const [name, text] of Object.entries(files.runner ?? {})) {
+    const runnerPath = path.join(root, "pi-hub-server", "test", name);
+    fs.mkdirSync(path.dirname(runnerPath), { recursive: true });
+    fs.writeFileSync(runnerPath, text);
+  }
 }
 
 const withRow = (row) => [...BASE_B_ROWS.map((cells) => [...cells]), row];
@@ -1273,6 +1360,38 @@ export function selftestCases() {
   ];
   const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" + A17_ANDROID_UI_SNIPPET + "\n";
   const hintedDeclBothDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n", "Ui.kt": hintedDeclUi } };
+  // A20 覆盖率棘轮阴控：按基线数字生成与 BASE_FILES 已有成对函数互补的同名函数，
+  // covered/total 恰好等于基线；增一对未覆盖函数或删一条夹具登记即跌破。
+  const existingCoveragePairs = () => {
+    const webNames = new Set();
+    for (const text of Object.values(BASE_FILES.web)) {
+      for (const m of text.matchAll(/^export function ([A-Za-z_$][\w$]*)/gm)) webNames.add(m[1].toLowerCase());
+    }
+    const androidNames = new Set();
+    for (const text of Object.values(BASE_FILES.android)) {
+      for (const m of text.matchAll(/^(?:internal\s+)?fun\s+(?:<[^>]*>\s*)?([A-Za-z_]\w*)/gm)) androidNames.add(m[1].toLowerCase());
+    }
+    const pairs = [...webNames].filter((name) => androidNames.has(name));
+    const registered = new Set();
+    const md = fixtureBMd(BASE_B_ROWS);
+    for (const m of md.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)) registered.add(m[1].toLowerCase());
+    return { total: pairs.length, covered: pairs.filter((name) => registered.has(name)).length };
+  };
+  const coverageFixtureFiles = ({ extraUncoveredPairs = 0, dropRegistrations = 0 } = {}) => {
+    const existing = existingCoveragePairs();
+    const genTotal = Math.max(0, INTENT_COVERAGE_BASELINE.total - existing.total) + extraUncoveredPairs;
+    const genCovered = Math.max(0, INTENT_COVERAGE_BASELINE.covered - existing.covered - dropRegistrations);
+    const names = Array.from({ length: genTotal }, (_, i) => `covPair${i}`);
+    const webText = names.map((name) => `export function ${name}() { return 0; }`).join("\n") + "\n";
+    const androidText = names.map((name) => `internal fun ${name}() = 0`).join("\n") + "\n";
+    const imported = names.slice(0, genCovered).join(", ");
+    const runnerText = `import { ${imported} } from "../../pi-hub-web/cov-pairs.js";\n`;
+    return {
+      web: { "cov-pairs.js": webText },
+      android: { "CovPairs.kt": androidText },
+      runner: { "web-parity-fixtures.mjs": runnerText },
+    };
+  };
   // A12 棘轮阴控：按基线数字生成超基线 / 低于基线的入口锚点样本。
   const a12AndroidEntries = (count) =>
     Array.from({ length: count }, (_, i) => `val a12Entry${i} = m.onClick = {}`).join("\n") + "\n";
@@ -1608,6 +1727,30 @@ export function selftestCases() {
       },
       expectRc: 0,
       expectCode: null,
+    },
+    {
+      name: "good-A20-coverage-ratchet-at-baseline",
+      why: `同名成对纯函数覆盖恰好等于冻结基线（${INTENT_COVERAGE_BASELINE.covered}/${INTENT_COVERAGE_BASELINE.total}）⇒ A20 棘轮绿`,
+      bRows: BASE_B_ROWS,
+      files: coverageFixtureFiles(),
+      expectRc: 0,
+      expectCode: null,
+    },
+    {
+      name: "bad-A20-coverage-new-uncovered-pair",
+      why: "新加一对同名纯函数但不补夹具/INTENT-B 登记 ⇒ 覆盖率比例下降 ⇒ A20 必红",
+      bRows: BASE_B_ROWS,
+      files: coverageFixtureFiles({ extraUncoveredPairs: 1 }),
+      expectRc: 1,
+      expectCode: "A20-coverage-ratchet",
+    },
+    {
+      name: "bad-A20-coverage-missing-fixture-registration",
+      why: "删一条夹具登记（少 import 一个已覆盖函数）⇒ 覆盖率比例下降 ⇒ A20 必红",
+      bRows: BASE_B_ROWS,
+      files: coverageFixtureFiles({ dropRegistrations: 1 }),
+      expectRc: 1,
+      expectCode: "A20-coverage-ratchet",
     },
   ];
 }

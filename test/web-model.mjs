@@ -253,6 +253,7 @@ const stageEndpointDeps = (dir) => {
     "platform-share.js",
     "platform-observe.js",
     "platform-sw.js",
+    "platform-viewport.js",
     "locale-format.js",
     // dual-client-align-r2 w2：model-view.js import model-format.js；markdown.js import model-filelinks.js
     "model-format.js",

@@ -5,8 +5,8 @@
  * 为什么需要：这一轮把「手写模拟平台控件」收口到 Web 惯例：
  *   C1 指针统一（W7）：composer.js（#slash 候选）与 cwd-picker.js（#cwd-suggestions）不再用
  *      `mousedown + preventDefault` 保焦点，统一 `pointerdown`；
- *   C2 原生确认框（W12）：window.confirm / window.prompt 计数基线只减不增；当前只剩
- *      actions.js 的两处（confirm 删除会话 + prompt 重命名，留待后续 lane），其余源文件 0 处；
+ *   C2 原生确认框（W12）：window.confirm / window.prompt 全仓冻结基线 0（actions.js 已改走 confirmDialog/promptDialog）；
+ *      其余源文件 0 处；actions.js 不得再直调 navigator.canShare/share（走 platform-share.js）；
  *   C3 锚定/长按浮层底座（R4/W5/W11）：anchored-popup.js 是长按计时（ROW_MENU_LONG_PRESS_MS 400ms /
  *      rowMenuTrigger / 位移 10px）与外部销毁（外部 pointerdown / blur / scroll / resize / Esc）的唯一出口；
  *      dialogs/msg-menu/group-dialog/drawer 只消费 openAnchoredPopup/closeAnchoredPopup/bindLongPress；
@@ -30,10 +30,10 @@ const HUB = path.resolve(HERE, "..");
 const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.resolve(HUB, "..", "pi-hub-web");
 const SELFTEST = process.argv.includes("--selftest");
 
-/** window.confirm / window.prompt 冻结基线（只减不增；按文件白名单）。 */
+/** window.confirm / window.prompt 冻结基线（只减不增；按文件白名单；已清零 ⇒ 基线 0）。 */
 export const WINDOW_DIALOG_BASELINE = {
-  total: 2,
-  byFile: { "actions.js": 2 },
+  total: 0,
+  byFile: {},
 };
 
 let failures = 0;
@@ -92,7 +92,7 @@ export function runGate(webDir) {
       /box\.addEventListener\("pointerdown", \(event\) => event\.preventDefault\(\)\);/.test(codeOf("cwd-picker.js")),
   );
 
-  // ---------- C2 W12：window.confirm / prompt 基线只减不增（actions.js 白名单） ----------
+  // ---------- C2 W12：window.confirm / prompt 基线只减不增（冻结基线 0） ----------
   const dialogHits = [];
   let totalDialogs = 0;
   for (const [file, code] of sources) {
@@ -106,19 +106,29 @@ export function runGate(webDir) {
   const illegalDialogFiles = dialogHits.filter((hit) => !(hit.file in allowedByFile));
   const overFileBaseline = dialogHits.filter((hit) => hit.sum > (allowedByFile[hit.file] ?? 0));
   add(
-    `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total} 且只允许白名单 actions.js`,
+    `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total}（全仓不再使用原生阻塞对话框）`,
     totalDialogs <= WINDOW_DIALOG_BASELINE.total && illegalDialogFiles.length === 0 && overFileBaseline.length === 0,
     `total=${totalDialogs}; hits=${dialogHits.map((hit) => `${hit.file}:${hit.confirm}/${hit.prompt}`).join(",") || "none"}`,
   );
   add(
-    "C2 W12 范围内五处确认/输入已收敛到 confirmDialog（selection/dialogs/group-dialog/plugin-admin）",
-    ["selection.js", "dialogs.js", "group-dialog.js", "plugin-admin.js"].every(
+    "C2 W12 六处确认/输入已收敛到共享弹层（selection/dialogs/group-dialog/plugin-admin/actions 调 confirmDialog + actions promptDialog）",
+    ["selection.js", "dialogs.js", "group-dialog.js", "plugin-admin.js", "actions.js"].every(
       (file) => codeOf(file).includes('from "./confirm-dialog.js"') && codeOf(file).includes("confirmDialog("),
-    ),
+    ) &&
+      codeOf("actions.js").includes("function promptDialog(") &&
+      codeOf("actions.js").includes('from "./modal-focus.js"') &&
+      codeOf("actions.js").includes("openModal(root") &&
+      codeOf("actions.js").includes("closeModal(root)"),
   );
   add(
-    "C2 W12 actions.js 白名单剩余 2 处（confirm + prompt）登记在案，未被误删或扩散",
-    countWindowDialog(codeOf("actions.js")).confirm === 1 && countWindowDialog(codeOf("actions.js")).prompt === 1,
+    "C2 W12 actions.js 白名单已清零：0 处 window.confirm/prompt，且分享走 platform-share（不直调 navigator.canShare/share）",
+    countWindowDialog(codeOf("actions.js")).confirm === 0 &&
+      countWindowDialog(codeOf("actions.js")).prompt === 0 &&
+      codeOf("actions.js").includes('from "./platform-share.js"') &&
+      codeOf("actions.js").includes("canShareFiles([file])") &&
+      codeOf("actions.js").includes("shareFile(file") &&
+      !codeOf("actions.js").includes("navigator.canShare") &&
+      !codeOf("actions.js").includes("navigator.share"),
   );
 
   // ---------- C3 R4/W5/W11：anchored-popup.js 唯一长按/外部销毁出口 ----------
@@ -274,13 +284,34 @@ if (SELFTEST) {
         label: "selection.js 重新引入 window.confirm",
         file: "selection.js",
         inject: "\nexport function legacyConfirm(text) { return window.confirm(text); }\n",
-        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total} 且只允许白名单 actions.js`,
+        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total}（全仓不再使用原生阻塞对话框）`,
       },
       {
         label: "dialogs.js 重新引入 window.prompt",
         file: "dialogs.js",
         inject: "\nexport function legacyPrompt(text) { return window.prompt(text); }\n",
-        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total} 且只允许白名单 actions.js`,
+        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total}（全仓不再使用原生阻塞对话框）`,
+      },
+      {
+        label: "actions.js 删除确认改回 window.confirm",
+        file: "actions.js",
+        find: "const ok = await confirmDialog({",
+        replace: "const ok = window.confirm(",
+        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total}（全仓不再使用原生阻塞对话框）`,
+      },
+      {
+        label: "actions.js 重命名改回 window.prompt",
+        file: "actions.js",
+        find: 'const name = await promptDialog({ message: t("actions.renamePrompt"), value: row?.name ?? "" });',
+        replace: 'const name = window.prompt(t("actions.renamePrompt"), row?.name ?? "");',
+        expect: `C2 W12 window.confirm/prompt 总数 ≤ 冻结基线 ${WINDOW_DIALOG_BASELINE.total}（全仓不再使用原生阻塞对话框）`,
+      },
+      {
+        label: "actions.js 会话分享改回裸 navigator.canShare/navigator.share",
+        file: "actions.js",
+        find: 'if (canShareFiles([file])) {\n      await shareFile(file, t("actions.shareTitle", { title }));',
+        replace: 'if (navigator.canShare?.({ files: [file] }) && navigator.share) {\n      await navigator.share({ files: [file], title: t("actions.shareTitle", { title }) });',
+        expect: "C2 W12 actions.js 白名单已清零：0 处 window.confirm/prompt，且分享走 platform-share（不直调 navigator.canShare/share）",
       },
       {
         label: "msg-menu.js 自己重建 setTimeout 长按计时",

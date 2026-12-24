@@ -69,6 +69,7 @@ function loadSources() {
     composer: read("composer.js"),
     attachments: read("attachments.js"),
     actions: read("actions.js"),
+    state: read("state.js"),
     messageBind: read("message-bind.js"),
     selection: read("selection.js"),
     shareCard: read("share-card.js"),
@@ -84,6 +85,7 @@ function loadSources() {
     platformShare: read("platform-share.js"),
     platformObserve: read("platform-observe.js"),
     platformSw: read("platform-sw.js"),
+    platformViewport: read("platform-viewport.js"),
     runFold: read("run-fold.js"),
     jumpRow: read("jump-row.js"),
   };
@@ -222,6 +224,10 @@ function staticChecks(src) {
     const i18nCode = stripComments(src.i18n);
     const tutorialCode = stripComments(src.tutorial);
     const shareCardCode = stripComments(src.shareCard);
+    const actionsCode = stripComments(src.actions);
+    const dialogsCode2 = stripComments(src.dialogs);
+    const stateCode = stripComments(src.state);
+    const viewportCode = stripComments(src.platformViewport);
     const runFoldCode = stripComments(src.runFold);
     const jumpRowCode = stripComments(src.jumpRow);
     const timelineCode = stripComments(src.timeline);
@@ -238,14 +244,43 @@ function staticChecks(src) {
         !tutorialCode.includes("navigator.language"),
     );
     add(
-      "L-W5 Web Share 能力探测收进 platform-share.js：share-card.js 只调 canShareFiles/shareFile（不直呼 navigator.canShare/share）",
+      "L-W5 Web Share 能力探测收进 platform-share.js：share-card.js 与 actions.js 只调 canShareFiles/shareFile（不直呼 navigator.canShare/share）",
       src.platformShare.includes("export function canShareFiles(") &&
         src.platformShare.includes("export async function shareFile(") &&
         shareCardCode.includes('from "./platform-share.js"') &&
         shareCardCode.includes("canShareFiles([file])") &&
         shareCardCode.includes("shareFile(file") &&
         !shareCardCode.includes("navigator.canShare") &&
-        !shareCardCode.includes("navigator.share"),
+        !shareCardCode.includes("navigator.share") &&
+        actionsCode.includes('from "./platform-share.js"') &&
+        actionsCode.includes("canShareFiles([file])") &&
+        actionsCode.includes("shareFile(file") &&
+        !actionsCode.includes("navigator.canShare") &&
+        !actionsCode.includes("navigator.share"),
+    );
+    add(
+      "L-W1 视口断点唯一出口 platform-viewport.js：window.matchMedia + 一次 resize 监听；state 只 re-export，dialogs/actions 从它读",
+      viewportCode.includes("export function layoutMode(") &&
+        viewportCode.includes("export function isWideScreen(") &&
+        viewportCode.includes("window.matchMedia(WIDE_QUERY)") &&
+        viewportCode.includes('addEventListener("resize"') &&
+        stateCode.includes('export { isWideScreen, layoutMode } from "./platform-viewport.js"') &&
+        !stateCode.includes("window.matchMedia") &&
+        dialogsCode2.includes('from "./platform-viewport.js"') &&
+        !dialogsCode2.includes("window.matchMedia") &&
+        actionsCode.includes('from "./platform-viewport.js"') &&
+        !actionsCode.includes("window.matchMedia"),
+    );
+    add(
+      "L-W12 actions.js 无 window.confirm/prompt：删除走 confirmDialog，重命名走 promptDialog（modal-focus 单入口）",
+      !actionsCode.includes("window.confirm") &&
+        !actionsCode.includes("window.prompt") &&
+        actionsCode.includes('from "./confirm-dialog.js"') &&
+        actionsCode.includes("confirmDialog({") &&
+        actionsCode.includes("function promptDialog(") &&
+        actionsCode.includes("openModal(root") &&
+        actionsCode.includes("closeModal(root)") &&
+        actionsCode.includes("registerModalCloser("),
     );
     add(
       "L-W6 ResizeObserver 统一走 platform-observe.js：run-fold/jump-row/timeline 都调 observeResize（不再各自探测/构造）",
@@ -660,6 +695,22 @@ if (SELFTEST) {
   mutateAndCheck("share-card 分享改回裸 navigator.canShare/navigator.share", (m) => {
     m.shareCard = m.shareCard.replace("canShareFiles([file])", "navigator.canShare?.({ files: [file] }) && navigator.share")
       .replace("await shareFile(file, t(\"shareCard.title\"));", "await navigator.share({ files: [file], title: t(\"shareCard.title\") });");
+  });
+  mutateAndCheck("actions 会话分享改回裸 navigator.canShare/navigator.share", (m) => {
+    m.actions = m.actions.replace("canShareFiles([file])", "navigator.canShare?.({ files: [file] }) && navigator.share")
+      .replace("await shareFile(file, t(\"actions.shareTitle\", { title }));", "await navigator.share({ files: [file], title: t(\"actions.shareTitle\", { title }) });");
+  });
+  mutateAndCheck("actions 删除确认改回 window.confirm", (m) => {
+    m.actions = m.actions.replace("const ok = await confirmDialog({", "const ok = window.confirm(");
+  });
+  mutateAndCheck("actions 重命名改回 window.prompt", (m) => {
+    m.actions = m.actions.replace('const name = await promptDialog({ message: t("actions.renamePrompt"), value: row?.name ?? "" });', 'const name = window.prompt(t("actions.renamePrompt"), row?.name ?? "");');
+  });
+  mutateAndCheck("state.js 改回直写 window.matchMedia 断点", (m) => {
+    m.state += "\nconst _wide = () => window.matchMedia(\"(min-width: 900px)\").matches;\n";
+  });
+  mutateAndCheck("platform-viewport.js 删掉 layoutMode 导出", (m) => {
+    m.platformViewport = m.platformViewport.replace("export function layoutMode(", "function layoutMode(");
   });
   mutateAndCheck("run-fold 改回直接构造 ResizeObserver", (m) => {
     m.runFold += "\nconst _ro = new ResizeObserver(() => {});\n";

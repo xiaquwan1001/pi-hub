@@ -371,7 +371,7 @@ if (SELFTEST) {
     try {
       for (const f of [
         "workspace-groups.js", "workspaces.js", "protocol.generated.js", "i18n.js", "i18n.zh-CN.js", "i18n.en.js",
-        "platform.js", "platform-locale.js", "platform-share.js", "platform-observe.js", "platform-sw.js",
+        "platform.js", "platform-locale.js", "platform-share.js", "platform-observe.js", "platform-sw.js", "platform-viewport.js",
       ]) {
         fs.copyFileSync(path.join(WEB, f), path.join(tmp, f));
       }

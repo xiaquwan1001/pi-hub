@@ -823,6 +823,37 @@ export function selftest() {
     results.push(
       selftestCase(
         tmp,
+        "bad-web-matchmedia-leak",
+        {
+          webFiles: { "viewport-leak.js": "export const wide = () => window.matchMedia(\"(min-width: 900px)\").matches;\n" },
+        },
+        {
+          why: "web 非白名单文件命中 window.matchMedia（L-W1 视口断点渗漏）⇒ 必红并打印 file:line",
+          args: (root) => ["--side", "web", "--root", root],
+          expectRc: 1,
+          expectText: "pi-hub-web/viewport-leak.js:1",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
+        "good-web-matchmedia-whitelisted",
+        {
+          webFiles: { "platform-viewport-leak.js": "export const wide = () => window.matchMedia(\"(min-width: 900px)\").matches;\n" },
+          webWhitelist: "# web 白名单（合成）\npi-hub-web/platform-viewport-leak.js  # 合成 L3 视口适配：已登记后不报红\n",
+        },
+        {
+          why: "window.matchMedia 命中文件登记进 web 白名单（platform-viewport 语义）后 ⇒ 必绿（新边界门正控）",
+          args: (root) => ["--side", "web", "--root", root],
+          expectRc: 0,
+          expectText: "web 扫描 1 文件",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
         "good-web-history-local-variable",
         {
           webFiles: { "local.js": "const history = [];\nexport const n = history.length;\n" },

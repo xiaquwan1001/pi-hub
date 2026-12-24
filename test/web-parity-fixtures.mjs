@@ -24,10 +24,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   collapseRunVisibility,
+  displayPathLabel,
   generatingLabel,
+  guessHome,
   jumpControlsVisibility,
   jumpDirectionAfter,
   menuPlacement,
+  mergeNewestPage,
   messageMenuActions,
   speechText,
   touchTargetMin,
@@ -35,9 +38,31 @@ import {
   viewportInExpandedProcessMiddle,
 } from "../../pi-hub-web/model-view.js";
 import { resolveFoldOpen } from "../../pi-hub-web/fold-memory.js";
-import { mergeWorkspaces, sortWorkspaceGroups } from "../../pi-hub-web/workspaces.js";
+import {
+  mergeWorkspaces,
+  normalizeWorkspacePath,
+  sortWorkspaceGroups,
+  workspacePreviewLimit,
+  workspaceTier,
+} from "../../pi-hub-web/workspaces.js";
 import { groupIndicator } from "../../pi-hub-web/model-indicator.js";
-import { abortPlan, dequeuePlan } from "../../pi-hub-web/model-queue.js";
+import {
+  abortPlan,
+  applyQueueSnapshot,
+  dequeuePlan,
+  dragPlan,
+  movePlan,
+  queueItemsOf,
+  queueMoveRequestBody,
+  queueSupportsReorder,
+  queueWithRows,
+  reconcileQueuedAttachments,
+  removedQueueTexts,
+  sourceBadgeOf,
+  stripQueuedAttachments,
+  toggleKindPlan,
+  toggleKindTarget,
+} from "../../pi-hub-web/model-queue.js";
 import { attachmentQuota, attachmentTapAction, planAttachmentAdds } from "../../pi-hub-web/model-attachments.js";
 import { sessionIdsInGroup, shareTurnMarkdown } from "../../pi-hub-web/selection-model.js";
 import { allReadAt } from "../../pi-hub-web/model-status.js";
@@ -95,6 +120,42 @@ import {
   steerResultText,
   subagentSwitchPlan,
 } from "../../pi-hub-web/subagent.js";
+import {
+  movePinned,
+  parsePinned,
+  pinnedFirst,
+  serializePinned,
+  togglePinned,
+} from "../../pi-hub-web/pins.js";
+import {
+  activeWorkspaceGroupTab,
+  createWorkspaceGroup,
+  createWorkspaceGroupWithPaths,
+  deleteWorkspaceGroup,
+  groupOfWorkspace,
+  moveWorkspaceGroup,
+  moveWorkspaceToGroup,
+  normalizeWorkspaceGroups,
+  parseWorkspaceGroups,
+  renameWorkspaceGroup,
+  resolveGroupTab,
+  serializeWorkspaceGroups,
+  workspaceGroupTabs,
+  workspaceInGroupTab,
+} from "../../pi-hub-web/workspace-groups.js";
+import { entryTypeLabel, mergeEntries, staleCursorPlan } from "../../pi-hub-web/session-entries.js";
+import { removeSessionRow } from "../../pi-hub-web/model-delete.js";
+import {
+  formatCost,
+  formatDateParts,
+  formatDecimal,
+  formatFileSize,
+  formatNumber,
+  formatPercent,
+  localeTagOf,
+  relativeTimeSlot,
+} from "../../pi-hub-web/locale-format.js";
+import { searchRowMatches, searchablePreview } from "../../pi-hub-web/drawer-search.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -247,6 +308,190 @@ const DISPATCH = {
   "drafts": (input) => {
     if (input?.op === "encoded") return encodeDrafts(input.entries);
     return Object.keys(decodeDrafts(encodeDrafts(input.entries)));
+  },
+  // B-44：固定会话/固定工作区（client-audit P1-4）——与 android `Pins.kt` 同一批纯函数同规则。
+  "pins": (input) => {
+    const op = input.op ?? "";
+    if (op === "toggle") return togglePinned(input.list ?? [], input.id);
+    if (op === "pinned-first") {
+      const items = input.items ?? [];
+      return pinnedFirst(items, input.pinnedIds ?? [], (item) => item?.id).map((item) => item?.id);
+    }
+    if (op === "move") return movePinned(input.list ?? [], input.from, input.to);
+    if (op === "parse") return parsePinned(input.raw);
+    if (op === "serialize") return serializePinned(input.list ?? []);
+    throw new Error(`web pins 无 op ${op}`);
+  },
+  // B-45：工作区自定义分组（14 个纯函数，X19/workspace-groups-r1）——与 android `WorkspaceGroups.kt` 同口径。
+  "workspace-groups": (input) => {
+    const op = input.op ?? "";
+    const groups = input.groups ?? [];
+    if (op === "normalize") return normalizeWorkspaceGroups(groups);
+    if (op === "parse") return parseWorkspaceGroups(input.text);
+    if (op === "serialize") return serializeWorkspaceGroups(groups);
+    if (op === "group-of") return groupOfWorkspace(groups, input.path ?? "");
+    if (op === "in-tab") return workspaceInGroupTab(groups, input.tabId ?? "", input.path ?? "");
+    if (op === "move-to-group") return moveWorkspaceToGroup(groups, input.path ?? "", input.targetGroupId ?? "");
+    if (op === "create") return createWorkspaceGroup(groups, input.name ?? "");
+    if (op === "create-with-paths") {
+      return createWorkspaceGroupWithPaths(groups, input.name ?? "", input.paths ?? []);
+    }
+    if (op === "active-tab") return activeWorkspaceGroupTab(groups, input.path ?? "");
+    if (op === "rename") return renameWorkspaceGroup(groups, input.id ?? "", input.name ?? "");
+    if (op === "delete") return deleteWorkspaceGroup(groups, input.id ?? "");
+    if (op === "move-group") return moveWorkspaceGroup(groups, input.id ?? "", input.delta ?? 0);
+    if (op === "tabs") return workspaceGroupTabs(groups).map((tab) => tab.id);
+    if (op === "resolve-tab") return resolveGroupTab(groups, input.tabId);
+    throw new Error(`web workspace-groups 无 op ${op}`);
+  },
+  // B-46：排队改序/切 kind/快照合并（queue-reorder-r1 X22）——与 android `QueueOps.kt` 同口径。
+  "queue-ops": (input) => {
+    const projectRow = (row) => ({
+      id: row?.id ?? null,
+      kind: row?.kind ?? "",
+      index: row?.index ?? 0,
+      text: row?.text ?? "",
+      source: row?.source ?? "unknown",
+      sourceTag: row?.sourceTag ?? null,
+      locked: row?.locked === true,
+      legacy: row?.legacy === true,
+    });
+    const projectRows = (rows) => (Array.isArray(rows) ? rows.map(projectRow) : []);
+    const projectPlan = (plan) =>
+      plan === null || plan === undefined
+        ? null
+        : {
+            id: plan.id,
+            from: { kind: plan.from.kind, index: plan.from.index },
+            to: { kind: plan.to.kind, index: plan.to.index },
+            omitIndex: plan.omitIndex,
+            noop: plan.noop,
+            next: projectRows(plan.next),
+          };
+    const op = input.op ?? "";
+    if (op === "strip") {
+      const r = stripQueuedAttachments(input.text ?? "");
+      return { text: r.text, paths: r.docs.map((doc) => doc.path) };
+    }
+    if (op === "items") return projectRows(queueItemsOf(input.frame ?? {}));
+    if (op === "supports") return queueSupportsReorder(input.frame ?? {});
+    if (op === "with-rows") {
+      const q = queueWithRows(input.queue ?? {}, input.rows ?? []);
+      return {
+        version: q.version ?? null,
+        steering: q.steering,
+        followUp: q.followUp,
+        items: projectRows(q.items),
+      };
+    }
+    if (op === "move") {
+      return projectPlan(movePlan(input.rows ?? [], input.id ?? "", input.toKind ?? "", input.toIndex));
+    }
+    if (op === "toggle-target") {
+      const target = toggleKindTarget(input.item, input.snapshot ?? []);
+      return { kind: target.kind, index: target.index };
+    }
+    if (op === "toggle-plan") {
+      return projectPlan(toggleKindPlan(input.rows ?? [], input.id ?? ""));
+    }
+    if (op === "drag") {
+      return projectPlan(dragPlan(input.rows ?? [], input.id ?? "", input.toKind ?? "", input.toIndex));
+    }
+    if (op === "reconcile") {
+      return reconcileQueuedAttachments(input.records ?? [], input.rows ?? []).map((record) => ({
+        id: record.id ?? null,
+        text: record.text ?? "",
+      }));
+    }
+    if (op === "apply-snapshot") {
+      const result = applyQueueSnapshot(input.prev ?? null, input.frame ?? {}, { inFlight: input.inFlight === true });
+      return {
+        stale: result.stale,
+        steering: result.queue.steering ?? [],
+        followUp: result.queue.followUp ?? [],
+        items: result.queue.items == null ? null : projectRows(result.queue.items),
+        version: result.queue.version ?? null,
+      };
+    }
+    if (op === "request-body") {
+      const plan = input.plan;
+      if (!plan || !plan.id) return null;
+      return queueMoveRequestBody(plan, input.expectedVersion ?? null, input.opId ?? "");
+    }
+    if (op === "removed") return removedQueueTexts(input.prev ?? {}, input.next ?? {});
+    if (op === "source-badge") return sourceBadgeOf(input.item ?? null);
+    throw new Error(`web queue-ops 无 op ${op}`);
+  },
+  // B-47：压缩前历史条目（mergeEntries/staleCursorPlan/entryTypeLabel）+ 删除帧摘行（removeSessionRow）。
+  "entries-delete": (input) => {
+    const op = input.op ?? "";
+    if (op === "label-cases") return (input.types ?? []).map((type) => entryTypeLabel(type));
+    if (op === "merge") {
+      const merged = mergeEntries(input.prev, input.page);
+      return {
+        entries: merged.entries.map((entry) => ({ id: entry.id, type: entry.type, preview: entry.preview })),
+        leafId: merged.leafId ?? null,
+        nextSince: merged.nextSince ?? null,
+      };
+    }
+    if (op === "stale") return staleCursorPlan(input.attempts ?? 0, input.stale === true);
+    if (op === "remove") {
+      const result = removeSessionRow(input.rows ?? [], input.id ?? "", input.total);
+      return {
+        ids: result.sessions.map((row) => row.id),
+        total: result.sessionTotal,
+        removed: result.removed,
+      };
+    }
+    throw new Error(`web entries-delete 无 op ${op}`);
+  },
+  // B-48：历史分页合并（X5）——web `model-view.js#mergeNewestPage` ↔ android `HistoryPaging.kt#mergeNewestPage`。
+  "history-paging": (input) => {
+    if ((input.op ?? "merge-newest") !== "merge-newest") throw new Error(`web history-paging 无 op ${input.op}`);
+    const cached = (input.cached ?? []).map((message) => ({ ...message }));
+    const fresh = (input.fresh ?? []).map((message) => ({ ...message }));
+    return mergeNewestPage(cached, fresh).map((message) => ({
+      entryId: typeof message.entryId === "string" ? message.entryId : null,
+      tag: typeof message.tag === "string" ? message.tag : null,
+    }));
+  },
+  // B-49：locale 格式化（X17）——与 android `LocaleFormat.kt` 同输入同输出。
+  "locale-format": (input) => {
+    const toNumber = (value) => {
+      if (value === "NaN") return NaN;
+      if (value === "Infinity") return Infinity;
+      if (value === "-Infinity") return -Infinity;
+      return value;
+    };
+    const op = input.op ?? "";
+    const locale = input.locale ?? "zh-CN";
+    if (op === "tag-cases") return (input.locales ?? []).map((value) => localeTagOf(value));
+    if (op === "decimal") return formatDecimal(toNumber(input.value), input.digits ?? 0, locale);
+    if (op === "number") return formatNumber(toNumber(input.value), locale);
+    if (op === "percent") return formatPercent(toNumber(input.value), input.digits ?? 1, locale);
+    if (op === "cost") return formatCost(toNumber(input.value), input.digits ?? 3, locale);
+    if (op === "file-size") return formatFileSize(input.bytes, locale);
+    if (op === "date") {
+      const date = new Date(input.year, input.month - 1, input.day, input.hour, input.minute, 0, 0);
+      const parts = formatDateParts(date, locale);
+      return { month: parts.month, day: parts.day, time: parts.time };
+    }
+    if (op === "relative") return relativeTimeSlot(input.deltaMs);
+    throw new Error(`web locale-format 无 op ${op}`);
+  },
+  // B-50：搜索判据/摘要 + 路径归一/展示 + 工作区分档边界（X1/X2/X3/X4/X13）——与 android 同口径。
+  "search-path": (input) => {
+    const op = input.op ?? "";
+    if (op === "searchable-preview") return searchablePreview(input.preview);
+    if (op === "row-matches") return searchRowMatches(input.row ?? {}, input.needle ?? "");
+    if (op === "normalize-cwd") return normalizeWorkspacePath(input.raw ?? null);
+    if (op === "path-label") return displayPathLabel(input.path ?? null, input.home ?? null);
+    if (op === "tier") {
+      return workspaceTier(input.lastUsedMs, input.nowMs, input.warmDays ?? undefined, input.coldDays ?? undefined);
+    }
+    if (op === "preview-limit") return workspacePreviewLimit(input.total, input.active === true);
+    if (op === "guess-home") return guessHome(input.paths ?? []);
+    throw new Error(`web search-path 无 op ${op}`);
   },
   // B-43：内容编辑草稿（draftEdits / message-edit + rewind-edit）——与 android `Drafts.kt` 同一批纯函数同规则。
   "draft-records": (input) => {

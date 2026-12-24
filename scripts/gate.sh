@@ -309,6 +309,8 @@ case "$MODE" in
     run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
     # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
     run_step "bridge-endpoint" 300 node "$HUB/test/bridge-endpoint.mjs"
+    # sudo-bridge-r1 Lane3：web/android 掩码审批 UI 静/动态门（type=password / PasswordVisualTransformation / 哨兵红线 / 阴控）
+    run_step "bridge-client" 180 node "$HUB/test/bridge-client.mjs"
     # sudo-bridge-r1 Lane4：降级扩展 hide+block（mock pi 单测 + 真 pi RPC 冒烟，不调模型）
     run_step "sudo-gate" 180 node "$HUB/test/sudo-gate.mjs"
     # sudo-bridge-r1 Lane4：真 pi 端到端（本地 mock provider；bridge 正控+阴控/哨兵红线）
