@@ -1,5 +1,18 @@
 # 变更记录（pi-hub）
 
+## v0.80.0 — 2026-12-24（审计批次服务端/门禁 + 自动更新 + 回退保真回归；消费 protocol 1.19.0 / web 0.79.0 / android 0.66.0）
+
+> 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.79.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.80.0 | 0.79.0 | 0.66.0 |；protocolVersion 仍 1。
+
+- **回退保真回归与 parity 夹具**：test/rewind-any-point.mjs 增加 compaction/branch_summary/systemEntry/bashExecution/label 正控（22 断言）；新增扩展夹具 rewind-points-extended.json；web-rewind/web-ui/web-model/web-render 更新（新增 RW7 真 DOM 场景：idle 允许确认、attachReadOnly 预拦零命令、includeAll 才列 settings）；parity 支持 includeAllEntries 与 preview 字段，selftest 增 4 组阴控（共 7 组）；INTERACTION-SPEC X51 与 INTENT-B 行号同步。
+- **服务端自动更新**：settings.autoUpdate + systemd `ExecStartPre --auto-boot`（同一 boot 去重）+ start 交互提醒 + 空闲调度器 + web/protocol 随附版本报告；`test/auto-update.mjs`。
+- **per-session 扩展模式**：`POST /v1/sessions` 支持可选 `extensions: "all"|"none"`（none 保留 hub 自带 hub-tree/hub-sudo-gate），响应/快照只增 `extensions:{requested,mode,hubExtensions,controllable}`，`test/session-extensions.mjs` 正控+4 类阴控。
+- **attach 与队列影子**：`AttachedSession` 续接历史按活动路径种入 turnIndex/messageIndex（防 L1:1 撞号，`test/owner-attach.mjs`）；队列影子保留图片重投（userTexts 记 images + reconcileItems 补图 + queueResubmitPlan/restoreQueue 带图）与上传附件清理/TTL 7 天（仅删 UPLOAD_DIR 子树、保留其他队列项引用）。
+- **搜索/排序与客户端语义服务端门**：`GET /v1/sessions?q=` 与 `/v1/workspaces` 增 cwdExists/exists 过滤已移动工作区；服务端 `errorEnvelope`/`Retry-After`、`clientRequestId`/`clientMessageId`、全局流游标与 sessionsDigest、`session_renamed` 全局广播；新增 `test/web-stream-dup.mjs`（19 PASS + 6 类阴控）与 `test/prompt-idem.mjs` 等。
+- **审计批次门禁**：`check-reuse` 防重复门（13 组阴控）、`check-platform-boundary` web 侧门、A16 斜杠一致性、A17 UI 请求、A18 子代理、A19 草稿 34/34+4 阴控、A20 覆盖率棘轮；web-draft-edits/web-platform-cleanup/web-modal-history/web-protocol-client 接入 gate fast；i18n-common 公共键门（183 键）接入；check-protocol PENDING 例外 8→2。
+- **多端适配 r1 测试**：web-boot-panel/web-cwd-picker 跟随共享目录选择器改版；新增 web-framework-adapt（26 正控 + 19 阴控）；web-ui 剪贴板断言改查 `clipboard.js`。
+- **测试/门**：rewind-fidelity-r1 总门 PASS 5/0/0；全量 web-render 218 PASS / 0 FAIL；check-compat PASS 10；cross-platform spec 571 断言 rc=0；check-behavior-intents FAIL=0；`scripts/gate.sh --fast` FAIL=0 SKIP=0。
+
 ## v0.79.1 — 2026-12-23（工作区 lastUsedAt 内容时间 + P2 测试修复；消费 protocol 1.18.0 / web 0.78.0 / android 0.65.1）
 
 > 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.78.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.79.1 | 0.78.0 | 0.65.1 |；protocolVersion 仍 1。
