@@ -214,9 +214,18 @@ function staticChecks(src) {
       dialogsCode.includes("closeBootList") &&
       dialogsCode.includes("closeBootInbox"),
   );
+  const migratedDialogs = ["usage-stats", "session-entries", "pi-config-panel", "share-preview"];
+  const migratedOk = migratedDialogs.every((id) =>
+    new RegExp(`<dialog id="${id}" class="modal" aria-labelledby="${id === "pi-config-panel" ? "pi-config" : id}-title">`).test(src.html),
+  );
+  const dialogTags = src.html.match(/<dialog\b/g) ?? [];
   add(
-    "W-1 不迁原生 <dialog>（index.html 仍用 section.modal，不改 role/aria/hidden 语义）",
-    !/<dialog\b/.test(src.html) && /<section id="settings" class="modal" role="dialog" aria-modal="true"/.test(src.html),
+    "W-1 原生 <dialog> 渐进迁移：4 个低风险弹层为 <dialog class=modal aria-labelledby>（closed=无 open）；settings 等仍为 section.modal role/aria-modal/hidden（不整体改语义）",
+    migratedOk &&
+      dialogTags.length === migratedDialogs.length &&
+      /<section id="settings" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>/.test(src.html) &&
+      /<section id="ops-panel" class="modal" role="dialog" aria-modal="true"/.test(src.html),
+    `migrated=${migratedOk} dialogs=${dialogTags.length}`,
   );
 
   // ---------- client-audit 03 L-W4..W7：web L3 平台适配层（locale/share/observe/sw） ----------

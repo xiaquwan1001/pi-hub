@@ -22,6 +22,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+// client-audit 04 E4/E7/E8/E9 协议客户端纯函数（专用单测 web-protocol-client.mjs；此处登记 A20 同名成对覆盖）。
+import {
+  capabilitiesOf,
+  clearIdempotencyAttempt,
+  negotiateProtocol,
+  parseRetryAfterHeaderMs,
+  planGlobalLiveSync,
+  resolveIdempotencyAttempt,
+  retryAfterSeconds,
+} from "../../pi-hub-web/protocol-client.js";
 import {
   collapseRunVisibility,
   displayPathLabel,

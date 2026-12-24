@@ -10,10 +10,12 @@ pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt  # 附件选择与图
 pi-hub-android/app/src/main/java/dev/pi/hub/ChatScrollBar.kt  # 自定义聊天滚动条：Compose Canvas/手势与动画
 pi-hub-android/app/src/main/java/dev/pi/hub/Clipboard.kt  # 剪贴板 L3 适配：ClipboardManager 读写 + shouldShowCopyToast（全仓唯一剪贴板出口）
 pi-hub-android/app/src/main/java/dev/pi/hub/DeviceInfo.kt  # 设备身份 L3 适配：Build.VERSION.RELEASE → 协议 platform 串
-pi-hub-android/app/src/main/java/dev/pi/hub/DialogScroll.kt  # 长内容弹层滚动容器：Compose ScrollableDialogBody 布局
+pi-hub-android/app/src/main/java/dev/pi/hub/DialogScroll.kt  # 长内容弹层滚动容器与弹层壳：Compose ScrollableDialogBody + PiDialog 布局
 pi-hub-android/app/src/main/java/dev/pi/hub/FileBrowser.kt  # 文件浏览器页：Compose 列表 UI + LocalContext 读目录
 pi-hub-android/app/src/main/java/dev/pi/hub/FileDownload.kt  # 下载落盘并唤起系统打开：MediaStore/FileProvider/Intent.startActivity
+pi-hub-android/app/src/main/java/dev/pi/hub/HostDirBrowser.kt  # 宿主主机目录浏览器共享 UI 骨架（审计 R1/A1）：Compose 渲染层
 pi-hub-android/app/src/main/java/dev/pi/hub/ImageViewer.kt  # 图片查看页：Compose 渲染 + Intent.startActivity 外跳
+pi-hub-android/app/src/main/java/dev/pi/hub/Insets.kt  # 系统栏 inset L3 适配（审计 L-A6/L-A7/A11）：WindowInsets 读写 + bottomNavInset 零 inset 兜底
 pi-hub-android/app/src/main/java/dev/pi/hub/MainActivity.kt  # Android 入口 Activity：setContent + viewModel 装配（平台壳）
 pi-hub-android/app/src/main/java/dev/pi/hub/Markdown.kt  # Markdown 渲染：Compose 文本/布局节点（渲染层）
 pi-hub-android/app/src/main/java/dev/pi/hub/PiConfigPanel.kt  # 模型与网关面板：Compose 渲染层（状态机/校验全在纯 Kotlin PiConfig.kt；本文件只渲染与转发点击）

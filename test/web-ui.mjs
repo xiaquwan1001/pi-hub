@@ -5504,7 +5504,7 @@ function wmultiWiringChecks(src) {
   const region = regionOf;
   const sessionBar = region(h, '<div id="session-selection-bar"', "</div>");
   const turnBar = region(h, '<div id="turn-selection-bar"', "</div>");
-  const shareModal = region(h, '<section id="share-preview"', "</section>");
+  const shareModal = region(h, '<dialog id="share-preview"', "</dialog>");
   const sessionMenu = region(h, '<div id="session-menu"', "</div>");
   const clickHandler = region(selectionSrc, '$("messages")?.addEventListener(', "// 历史整屏重画");
   // ① 状态字段（D11：进入/退出多选 + 选中集合）
@@ -5551,8 +5551,8 @@ function wmultiWiringChecks(src) {
   );
   // ④ 分享预览面板（复制 / 下载 .md / 关闭；正文 textContent 写入）
   add(
-    "W-MULTI 分享预览面板（对齐安卓 SharePreviewDialog）：#share-preview 默认 hidden + 复制/下载 .md/关闭",
-    /<section id="share-preview"[^>]*role="dialog"[^>]*hidden>/.test(h) &&
+    "W-MULTI 分享预览面板（对齐安卓 SharePreviewDialog）：#share-preview 原生 <dialog>（aria-labelledby 可访问名）+ 默认 hidden + 复制/下载 .md/关闭",
+    /<dialog id="share-preview" class="modal" aria-labelledby="share-preview-title">/.test(h) &&
       shareModal.includes('id="share-preview-text"') &&
       shareModal.includes('id="share-preview-copy"') &&
       shareModal.includes('id="share-preview-download"') &&
@@ -5992,7 +5992,7 @@ function wpinWiringChecks(src) {
   const sessionMenu = region(h, '<div id="session-menu"', "</div>");
   // web-pin-menu-r1 U2：「压缩前历史」入口从列表 ⋮ 移到顶栏 ⋯（会话内入口）。
   const mainMenu = region(h, '<div id="menu"', "</div>");
-  const entriesModal = region(h, '<section id="session-entries"', "</section>");
+  const entriesModal = region(h, '<dialog id="session-entries"', "</dialog>");
   // ① 状态与本地 prefs 键
   add(
     "W-PIN 状态与本地 prefs 键（pinnedSessions/pinnedWorkspaces 键 + state 字段 + sessionEntries）",
@@ -6051,8 +6051,8 @@ function wpinWiringChecks(src) {
       actions.includes("bindEntriesView();"),
   );
   add(
-    "W-PIN 只读视图 UI：弹层默认 hidden + 类型/角色/摘要 textContent 渲染 + 关闭/Esc/背景 + nextSince 耗尽隐藏续页",
-    /<section id="session-entries"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden>/.test(h) &&
+    "W-PIN 只读视图 UI：原生 <dialog>（模态语义由 showModal 提供，aria-labelledby 可访问名）+ 默认 hidden + 类型/角色/摘要 textContent 渲染 + 关闭/Esc/背景 + nextSince 耗尽隐藏续页",
+    /<dialog id="session-entries" class="modal" aria-labelledby="session-entries-title">/.test(h) &&
       entriesModal.includes('data-i18n="entries.title"') && ZH["entries.title"] === "压缩前历史" &&
       entriesModal.includes('data-i18n="entries.subtitleZero"') && ZH["entries.subtitleZero"] === "原始条目 0 条 · 只读（含压缩前与被放弃分支）" &&
       entriesModal.includes('id="session-entries-close"') && entriesModal.includes('data-i18n="common.close"') && ZH["common.close"] === "关闭" &&
@@ -6938,9 +6938,9 @@ function dupSessionSendChecks({ composer: co }) {
   add(
     "DUP ensureSession 带客户端幂等键（body.clientRequestId；同 cwd+model 重试复用，成功后清空）",
     /body\.clientRequestId = sessionCreateAttempt\.key;/.test(ensureSrc) &&
-      /sessionCreateAttempt = \{ signature, key: newClientRequestId\(\) \};/.test(ensureSrc) &&
+      /sessionCreateAttempt = \{ signature, key: newIdempotencyKey\("web-create"\) \};/.test(ensureSrc) &&
       /sessionCreateAttempt = null;/.test(ensureSrc) &&
-      /function newClientRequestId\(\)/.test(co),
+      /newIdempotencyKey\("web-create"\)/.test(co),
   );
   add(
     "DUP send() 单飞锁：入口判 sendInFlight，finally 释放（失败/提前 return 也不卡死）",

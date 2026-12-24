@@ -2,22 +2,28 @@
 /**
  * web 弹层生命周期与返回键语义门（client-audit 20261224 02 R3/R4、03 W1-W4）。
  *
- * 为什么需要：14 个 section.modal 各自写 hidden，焦点管理只覆盖 5 个，Esc 是 dialogs.js 的串行 if 白名单，
+ * 为什么需要：14 个弹层各自写 hidden，焦点管理只覆盖 5 个，Esc 是 dialogs.js 的串行 if 白名单，
  * 浏览器/安卓返回键在 web 端无对应语义（只认 Esc）。本轮统一到 modal-focus.js 单入口：
  *   openModal(id) / closeModal(id) / closeTopModal() / isModalOpen(id) / registerModalCloser(id, closer)；
  *   open 压 history.pushState({modal, modalToken})，popstate 关栈顶（{fromHistory:true}），
  *   UI 关闭时 history.back() 回收条目；Esc（dialogs.js）统一先落 closeTopModal。
+ *   渐进迁移：4 个低风险弹层（first-run/usage-stats/session-entries/pi-config-panel）改原生 <dialog>，
+ *   仍经本单入口（openModal 调 showModal() / closeModal 调 close() / cancel 走 closeTopModal()）；
+ *   背景主容器 inert/aria-hidden + Tab 圈定（W2）；anchored-popup.js 的 Popover 渐进增强（F2）。
  *
  * 判据：
  *   S1 dialogs.js Esc 统一先落 closeTopModal（旧 if 链只作栈外兜底）；
- *   S2 14 个 section.modal id 在 index.html 存在，且全部经 openModal/closeModal/registerModalCloser 接线；
+ *   S2 14 个弹层 id 在 index.html 存在（4 个原生 <dialog> + 10 个 section.modal），且全部经单入口接线；
  *   S3 14 个弹层根元素的 hidden 不再由业务模块直接切（只在 modal-focus.js 内）；
  *   S4 modal-focus.js 导出全部契约 + 兼容 modalOpened/modalClosed；
  *   S5 openModal 走 historyPushState（内部 history.pushState）；S6 closeTopModal 经注册 closer 分派；
  *   S7 popstate 监听与 closeTopModal({fromHistory:true})；S8 app.js 登录 hash 清理 replaceState 未破坏；
- *   行为（假 DOM）：Esc 关栈顶 + 还焦点、LIFO 不串、UI 关闭回收历史条目、popstate 关最上层、空栈返回 false。
- *   `--selftest`：静态坏样本（删 openModal 的 pushState / 删 closeTopModal 分派 / 删 Esc 统一落点 / 删一条 id 接线 /
- *   删 popstate 落点）必红 + 行为坏样本（临时副本删 pushState、删 closer 分派）行为判据必红。
+ *   S9 原生 <dialog> 渐进迁移：showModal/close/cancel 接线、无裸 <dialog> 绕过单入口、可访问名（aria-labelledby/aria-label）；
+ *   S10 W2：背景 inert/aria-hidden 栈式还原 + Tab 圈定；S11 F2：anchored-popup Popover 渐进增强 + 回退路径；
+ *   行为（假 DOM）：Esc 关栈顶 + 还焦点、LIFO 不串、UI 关闭回收历史条目、popstate 关最上层、空栈返回 false、
+ *   原生 dialog showModal/close/cancel、背景 inert 还原、Tab 循环、popover 能力存在/缺失两路径。
+ *   `--selftest`：静态坏样本（删 pushState / closer 分派 / Esc 落点 / id 接线 / popstate / showModal / close /
+ *   cancel / inert / Tab / popover）必红 + 行为坏样本（临时副本删 pushState、删 closer 分派、删 showModal）行为判据必红。
  *
  * 用法：node test/web-modal-history.mjs [--selftest]
  */
@@ -47,6 +53,10 @@ const MODAL_IDS = [
   "session-entries",
   "rewind-picker",
 ];
+
+/** 已渐进迁移到原生 <dialog> 的弹层（W1）：仍由 modal-focus.js 单入口控制 showModal/close/cancel。 */
+const NATIVE_DIALOG_IDS = ["usage-stats", "session-entries", "pi-config-panel", "share-preview"];
+const DIALOG_TITLE_IDS = { "pi-config-panel": "pi-config-title" };
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -92,6 +102,8 @@ function loadSources() {
     app: read("app.js"),
     panels: read("panels.js"),
     timeline: read("timeline.js"),
+    popup: read("anchored-popup.js"),
+    css: read("style.css"),
     all,
   };
 }
@@ -117,18 +129,20 @@ function staticChecks(src) {
     `topIdx=${topIdx} legacyIdx=${legacyIdx}`,
   );
 
-  // S2 14 个 section.modal id 全部经 modal 单入口接线
+  // S2 14 个弹层 id 全部经 modal 单入口接线（4 个原生 dialog + 10 个 section.modal）
   const sourceCode = [...src.all.entries()]
     .filter(([name]) => name !== "modal-focus.js")
     .map(([, code]) => stripComments(code))
     .join("\n");
-  const missingInHtml = MODAL_IDS.filter((id) => !src.html.includes(`<section id="${id}" class="modal"`));
+  const expectedTag = (id) => (NATIVE_DIALOG_IDS.includes(id) ? `dialog id="${id}" class="modal"` : `section id="${id}" class="modal"`);
+  const missingInHtml = MODAL_IDS.filter((id) => !src.html.includes(`<${expectedTag(id)}`));
   const missingOpen = MODAL_IDS.filter((id) => !sourceCode.includes(`openModal("${id}"`));
   const missingClose = MODAL_IDS.filter((id) => !sourceCode.includes(`closeModal("${id}"`));
   const missingRegister = MODAL_IDS.filter((id) => !sourceCode.includes(`registerModalCloser("${id}"`));
   add(
-    "S2 14 个 section.modal id 均在 index.html 且全部接 openModal/closeModal/registerModalCloser",
+    "S2 14 个弹层 id 均在 index.html（4 个原生 <dialog> + 10 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
     MODAL_IDS.length === 14 &&
+      NATIVE_DIALOG_IDS.length >= 3 &&
       missingInHtml.length === 0 &&
       missingOpen.length === 0 &&
       missingClose.length === 0 &&
@@ -194,6 +208,98 @@ function staticChecks(src) {
     stripComments(src.app).includes('history.replaceState(null, "", location.pathname + location.search)'),
   );
 
+  // S9 原生 <dialog> 渐进迁移（W1）：showModal/close/cancel 接线 + 无裸 <dialog> + 可访问名
+  const dialogTags = [...src.html.matchAll(/<dialog\b[^>]*>/g)].map((m) => m[0]);
+  const sectionModalTags = [...src.html.matchAll(/<section\b[^>]*class="modal"[^>]*>/g)].map((m) => m[0]);
+  const accessible = (tag) => /aria-labelledby="[^"]+"/.test(tag) || /aria-label="[^"]+"/.test(tag);
+  const dialogHtmlOk =
+    dialogTags.length === NATIVE_DIALOG_IDS.length &&
+    NATIVE_DIALOG_IDS.every((id) =>
+      dialogTags.some((tag) => tag.includes(`id="${id}"`) && tag.includes(`class="modal"`) && tag.includes(`aria-labelledby="${DIALOG_TITLE_IDS[id] ?? `${id}-title`}"`) && !/\s(hidden|open)\b/.test(tag) && !tag.includes('role="dialog"') && !tag.includes('aria-modal=')),
+    );
+  const staleHiddenConsumers = [...src.all.entries()]
+    .filter(([name]) => name !== "modal-focus.js")
+    .filter(([, code]) => /querySelectorAll\(["']dialog\.modal/.test(stripComments(code)))
+    .map(([name]) => name);
+  const initBody = fnBody(src.modalFocus, "function initNativeDialogs(");
+  const nativeClosedOk =
+    dialogTags.every((tag) => !/\shidden\b/.test(tag)) &&
+    initBody.includes('querySelectorAll("dialog.modal")') &&
+    initBody.includes("el.hidden = true;") &&
+    modalCode.includes("initNativeDialogs();") &&
+    staleHiddenConsumers.length === 0;
+  const dialogStyleOk =
+    /dialog\.modal::backdrop\s*\{[^}]*background:/.test(src.css) &&
+    /dialog\.modal:not\(\[open\]\)\s*\{[^}]*display:\s*none/.test(src.css);
+  const accessibilityOk = dialogTags.every(accessible) && sectionModalTags.every(accessible);
+  const showBody = fnBody(src.modalFocus, "function showModalElement(");
+  const hideBody = fnBody(src.modalFocus, "function hideModalElement(");
+  const cancelBody = fnBody(src.modalFocus, "function bindNativeDialog(");
+  const bareDialogs = [...src.all.entries()]
+    .filter(([name]) => name !== "modal-focus.js")
+    .filter(([, code]) => stripComments(code).includes(".showModal(") || stripComments(code).includes('createElement("dialog")'))
+    .map(([name]) => name);
+  add(
+    "S9 原生 <dialog>：4 个迁移弹层带 aria-labelledby/aria-label + showModal/close/cancel 接线；无裸 <dialog>/showModal 绕过 modal-focus；section.modal 均有可访问名",
+    dialogHtmlOk &&
+      nativeClosedOk &&
+      dialogStyleOk &&
+      accessibilityOk &&
+      showBody.includes("el.showModal()") &&
+      hideBody.includes("el.close()") &&
+      cancelBody.includes('addEventListener("cancel"') &&
+      cancelBody.includes("closeTopModal()") &&
+      modalCode.includes("bindNativeDialog(el);") &&
+      fnBody(src.modalFocus, "export function openModal(").includes("showModalElement(el);") &&
+      fnBody(src.modalFocus, "export function closeModal(").includes("hideModalElement(entry.el);") &&
+      bareDialogs.length === 0,
+    `dialogHtml=${dialogHtmlOk} aria=${accessibilityOk} show=${showBody.includes("el.showModal()")} close=${hideBody.includes("el.close()")} cancel=${cancelBody.includes("closeTopModal()")} bare=${bareDialogs.join(",") || "-"}`,
+  );
+
+  // S10 W2：背景 inert/aria-hidden 栈式还原 + Tab 圈定
+  const trapBody = fnBody(src.modalFocus, "function trapFocusKeydown(");
+  const inertBody = fnBody(src.modalFocus, "function applyBackgroundInert(");
+  add(
+    "S10 W2：modal-focus.js 背景主容器 inert/aria-hidden（栈式保存/还原）+ Tab 循环留在栈顶弹层内",
+    modalCode.includes("const BACKGROUND_IDS = [") &&
+      inertBody.includes("el.inert = true;") &&
+      inertBody.includes('setAttribute("aria-hidden", "true")') &&
+      modalCode.includes("function restoreBackgroundInert(") &&
+      modalCode.includes("applyBackgroundInert(el);") &&
+      modalCode.includes("restoreBackgroundInert();") &&
+      trapBody.includes('event.key !== "Tab"') &&
+      trapBody.includes("focusableIn(top.el)") &&
+      trapBody.includes("preventDefault") &&
+      modalCode.includes("ensureFocusTrapBound()") &&
+      modalCode.includes('doc.addEventListener("keydown", trapFocusKeydown)'),
+    `inert=${inertBody.includes("el.inert = true;")} tab=${trapBody.includes('event.key !== "Tab"')}`,
+  );
+
+  // S11 F2：anchored-popup.js Popover 渐进增强（能力存在走 top-layer，缺失回退现有定位/销毁）
+  const popupCode = stripComments(src.popup);
+  const popoverLeaks = [...src.all.entries()]
+    .filter(([name]) => !["anchored-popup.js"].includes(name))
+    .filter(([, code]) => stripComments(code).includes("showPopover") || stripComments(code).includes("hidePopover"))
+    .map(([name]) => name);
+  add(
+    "S11 F2：anchored-popup.js 支持 showPopover/hidePopover 时设 popover=manual 进 top-layer，缺失/抛错回退现有定位与 hidden 销毁（调用方 API 不变）",
+    popupCode.includes("export function openAnchoredPopup(") &&
+      popupCode.includes("export function closeAnchoredPopup(") &&
+      popupCode.includes("export function bindLongPress(") &&
+      popupCode.includes("showPopupLayer(el)") &&
+      popupCode.includes("hidePopupLayer(current.el, current.usedPopover)") &&
+      popupCode.includes("el.showPopover()") &&
+      popupCode.includes("el.hidePopover()") &&
+      popupCode.includes('setAttribute("popover", "manual")') &&
+      popupCode.includes('removeAttribute("popover")') &&
+      popupCode.includes('el.style.position = "fixed"') &&
+      popupCode.includes("el.hidden = false;") &&
+      popupCode.includes("el.hidden = true;") &&
+      popupCode.includes("try {") &&
+      popoverLeaks.length === 0,
+    `popup=${popupCode.includes("el.showPopover()")} leaks=${popoverLeaks.join(",") || "-"}`,
+  );
+
   return results;
 }
 
@@ -227,6 +333,7 @@ class FakeEl {
     if (name === "id") this.id = String(value);
   }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  removeAttribute(name) { this.attributes.delete(name); }
   addEventListener(type, fn) {
     const list = this.listeners.get(type) ?? [];
     list.push(fn);
@@ -245,6 +352,25 @@ class FakeEl {
   querySelectorAll() { return this.focusables; }
   async fire(type, event = { preventDefault() {}, stopPropagation() {} }) {
     for (const fn of this.listeners.get(type) ?? []) await fn(event);
+  }
+}
+
+class FakeDialog extends FakeEl {
+  constructor(id) {
+    super("DIALOG");
+    this.id = id;
+    this.open = false;
+    this.showModalCount = 0;
+    this.closeCount = 0;
+  }
+  showModal() {
+    this.showModalCount += 1;
+    this.open = true;
+    this.hidden = false;
+  }
+  close() {
+    this.closeCount += 1;
+    this.open = false;
   }
 }
 
@@ -511,15 +637,143 @@ check(
   `nestedOpened=${nestedOpened} nested1=${nested1} nonTop=${nonTopClosed} final=${nestedFinal} index=${historyIndex} state=${JSON.stringify(historyStub.state)}`,
 );
 
+// 6) 原生 <dialog>：openModal 调 showModal()、closeModal 调 close()、cancel 事件走 closeTopModal
+resetModals();
+{
+  const baseOpener = makeButton();
+  const focusBtn = makeButton();
+  const dialogEl = new FakeDialog("usage-stats");
+  dialogEl.hidden = true;
+  dialogEl.focusables = [focusBtn];
+  documentStub.activeElement = baseOpener;
+  modal.openModal(dialogEl, { history: false });
+  const opened = dialogEl.hidden === false && dialogEl.open === true && dialogEl.showModalCount === 1 && documentStub.activeElement === focusBtn && modal.isModalOpen(dialogEl);
+  modal.closeModal(dialogEl);
+  const closed = dialogEl.hidden === true && dialogEl.open === false && dialogEl.closeCount === 1 && documentStub.activeElement === baseOpener && modal.isModalOpen(dialogEl) === false;
+  // cancel 事件（Esc 关闭请求）：preventDefault 后统一落 closeTopModal ⇒ close() 且栈清空
+  documentStub.activeElement = baseOpener;
+  modal.openModal(dialogEl, { history: false });
+  const cancelEvent = { prevented: false, preventDefault() { this.prevented = true; } };
+  await dialogEl.fire("cancel", cancelEvent);
+  const cancelled = cancelEvent.prevented === true && dialogEl.hidden === true && dialogEl.closeCount === 2 && modal.isModalOpen(dialogEl) === false;
+  check(
+    "假 DOM：原生 <dialog> 经 modal-focus 单入口 open→showModal / close→close / cancel→closeTopModal（焦点与栈同步）",
+    opened && closed && cancelled,
+    `opened=${opened} closed=${closed} cancelled=${cancelled} show=${dialogEl.showModalCount} close=${dialogEl.closeCount}`,
+  );
+}
+
+// 7) W2：背景主容器 inert/aria-hidden 栈式还原（预存 aria-hidden 保持原值）
+resetModals();
+{
+  const appBg = el("app");
+  appBg.inert = false;
+  appBg.removeAttribute("aria-hidden");
+  const drawerBg = el("drawer");
+  drawerBg.inert = false;
+  drawerBg.removeAttribute("aria-hidden");
+  const loginBg = el("login");
+  loginBg.inert = false;
+  loginBg.setAttribute("aria-hidden", "true");
+  el("settings").focusables = [makeButton()];
+  el("boot-list").focusables = [makeButton()];
+  documentStub.activeElement = makeButton();
+  modal.openModal("settings", { history: false });
+  const applied = appBg.inert === true && appBg.getAttribute("aria-hidden") === "true" && drawerBg.inert === true && drawerBg.getAttribute("aria-hidden") === "true" && loginBg.inert === true && loginBg.getAttribute("aria-hidden") === "true";
+  modal.openModal("boot-list", { history: false });
+  modal.closeModal("boot-list");
+  const heldWhileStacked = appBg.inert === true && appBg.getAttribute("aria-hidden") === "true";
+  modal.closeModal("settings");
+  const restored = appBg.inert === false && appBg.getAttribute("aria-hidden") === null && drawerBg.inert === false && drawerBg.getAttribute("aria-hidden") === null && loginBg.inert === false && loginBg.getAttribute("aria-hidden") === "true";
+  check(
+    "假 DOM：W2 首个弹层打开给背景主容器加 inert/aria-hidden；嵌套保持；栈空还原到打开前的值",
+    applied && heldWhileStacked && restored,
+    `applied=${applied} held=${heldWhileStacked} restored=${restored}`,
+  );
+}
+
+// 8) W2：Tab 循环留在栈顶弹层内（首尾回绕；焦点在弹层外时拉回）
+resetModals();
+{
+  const t1 = makeButton();
+  const t2 = makeButton();
+  el("settings").focusables = [t1, t2];
+  el("boot-list").focusables = [makeButton()];
+  documentStub.activeElement = t1;
+  modal.openModal("settings", { history: false });
+  modal.openModal("boot-list", { history: false });
+  modal.closeModal("boot-list");
+  const fireTab = (target, shiftKey) => {
+    const event = { key: "Tab", shiftKey, target: documentStub.body, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+    documentStub.activeElement = target;
+    for (const fn of docListeners.get("keydown") ?? []) {
+      try { fn(event); } catch { /* 其它模块不是本用例目标 */ }
+    }
+    return event;
+  };
+  const fwd = fireTab(t2, false);
+  const wrapForward = fwd.prevented === true && documentStub.activeElement === t1;
+  const back = fireTab(t1, true);
+  const wrapBackward = back.prevented === true && documentStub.activeElement === t2;
+  const outside = makeButton();
+  const pulled = fireTab(outside, false);
+  const pulledBack = pulled.prevented === true && documentStub.activeElement === t1;
+  check(
+    "假 DOM：W2 Tab 在栈顶弹层内循环（末尾 Tab 回首个 / 首个 Shift+Tab 回末尾 / 弹层外焦点被拉回）",
+    wrapForward && wrapBackward && pulledBack,
+    `fwd=${wrapForward} back=${wrapBackward} pulled=${pulledBack}`,
+  );
+  modal.closeModal("settings");
+}
+
+// 9) F2：anchored-popup Popover 渐进增强（能力存在 / 缺失两条路径）
+resetModals();
+{
+  const popupMod = await mod("anchored-popup.js");
+  const makePopupEl = () => {
+    const node = new FakeEl("div");
+    node.hidden = true;
+    node.getBoundingClientRect = () => ({ width: 120, height: 80, left: 0, top: 0, right: 120, bottom: 80 });
+    return node;
+  };
+  const anchorEl = new FakeEl("button");
+  anchorEl.id = "btn-menu";
+  anchorEl.getBoundingClientRect = () => ({ left: 100, top: 100, right: 180, bottom: 130, width: 80, height: 30 });
+  // 能力存在：设 popover=manual + showPopover/hidePopover；关闭清属性
+  const capable = makePopupEl();
+  let shown = 0;
+  let hiddenPop = 0;
+  capable.showPopover = () => { shown += 1; };
+  capable.hidePopover = () => { hiddenPop += 1; };
+  popupMod.openAnchoredPopup(capable, anchorEl, { place: "below" });
+  const popoverOpen =
+    shown === 1 && capable.hidden === false && capable.getAttribute("popover") === "manual" && capable.style.position === "fixed" && capable.style.left === "100px" && capable.style.top === "134px";
+  popupMod.closeAnchoredPopup();
+  const popoverClose = hiddenPop === 1 && capable.hidden === true && capable.getAttribute("popover") === null;
+  // 能力缺失：不设 popover 属性，回退手动定位 + hidden 开关
+  const fallback = makePopupEl();
+  popupMod.openAnchoredPopup(fallback, anchorEl, { place: "below" });
+  const fallbackOpen =
+    fallback.hidden === false && fallback.getAttribute("popover") === null && fallback.style.position === "fixed" && fallback.style.left === "100px" && fallback.style.top === "134px";
+  popupMod.closeAnchoredPopup();
+  const fallbackClose = fallback.hidden === true && fallback.getAttribute("popover") === null;
+  check(
+    "假 DOM：F2 Popover 能力存在走 popover=manual + showPopover/hidePopover；能力缺失回退手动定位/hidden（关闭清属性）",
+    popoverOpen && popoverClose && fallbackOpen && fallbackClose,
+    `open=${popoverOpen} close=${popoverClose} fbOpen=${fallbackOpen} fbClose=${fallbackClose}`,
+  );
+}
+
 // ======================================================================================
 // --selftest：静态坏样本必红 + 行为坏样本（临时副本）行为判据必红
 // ======================================================================================
 if (SELFTEST) {
   const mutateAndCheck = (label, mutate) => {
     const mutated = { ...srcNow, all: new Map(srcNow.all) };
-    const before = JSON.stringify([...mutated.all.entries()]);
+    const snapshot = (value) => JSON.stringify({ ...value, all: [...value.all.entries()] });
+    const before = snapshot(mutated);
     mutate(mutated);
-    const applied = JSON.stringify([...mutated.all.entries()]) !== before;
+    const applied = snapshot(mutated) !== before;
     const results = staticChecks(mutated);
     const failed = results.filter((result) => !result.ok).map((result) => result.name);
     check(`阴控（静态）：${label} ⇒ 静态判据必红`, applied && failed.length > 0, applied ? `failed=${failed[0] ?? "none"}` : "变异未命中");
@@ -550,6 +804,33 @@ if (SELFTEST) {
   mutateAndCheck("改坏 app.js 登录 hash 清理（replaceState）", (m) => {
     m.app = m.app.replace('history.replaceState(null, "", location.pathname + location.search)', "history.replaceState(null, \"\", location.href)");
     m.all.set("app.js", m.app);
+  });
+  mutateAndCheck("删原生 dialog 的 showModal() 接线", (m) => {
+    m.modalFocus = m.modalFocus.replace("if (el.open !== true) el.showModal();", "void el;");
+    m.all.set("modal-focus.js", m.modalFocus);
+  });
+  mutateAndCheck("删原生 dialog 的 close() 接线", (m) => {
+    m.modalFocus = m.modalFocus.replace("if (el.open === true) el.close();", "void el;");
+    m.all.set("modal-focus.js", m.modalFocus);
+  });
+  mutateAndCheck("删原生 dialog 的 cancel 事件接线", (m) => {
+    m.modalFocus = m.modalFocus.replace('el.addEventListener("cancel", (event) => {', 'el.addEventListener("cancel-removed", (event) => {');
+    m.all.set("modal-focus.js", m.modalFocus);
+  });
+  mutateAndCheck("移除迁移 dialog 的 aria-labelledby（可访问名）", (m) => {
+    m.html = m.html.replace(' aria-labelledby="usage-stats-title"', "");
+  });
+  mutateAndCheck("删背景 inert 标记（W2）", (m) => {
+    m.modalFocus = m.modalFocus.replace("el.inert = true;", "void el;");
+    m.all.set("modal-focus.js", m.modalFocus);
+  });
+  mutateAndCheck("删 Tab 圈定（W2）", (m) => {
+    m.modalFocus = m.modalFocus.replace('if (!event || event.key !== "Tab") return;', "return;");
+    m.all.set("modal-focus.js", m.modalFocus);
+  });
+  mutateAndCheck("删 Popover 的 showPopover 调用（F2）", (m) => {
+    m.popup = m.popup.replace("if (!alreadyOpen) el.showPopover();", "void el;");
+    m.all.set("anchored-popup.js", m.popup);
   });
 
   // 行为阴控：临时副本删 openModal 的 pushState ⇒ 打开后历史不入栈
@@ -592,6 +873,25 @@ if (SELFTEST) {
       "阴控（行为）：删 closeTopModal 分派副本 ⇒ 注册 closer 不被调用（行为判据必红）",
       closerCalls === 0,
       `closerCalls=${closerCalls}`,
+    );
+
+    const noShowPath = path.join(tmpDir, "modal-focus-noshowmodal.js");
+    fs.writeFileSync(
+      noShowPath,
+      srcNow.modalFocus.replace("if (el.open !== true) el.showModal();", "void el;"),
+    );
+    const noShow = await import(pathToFileURL(noShowPath).href);
+    resetModals();
+    const noShowDialog = new FakeDialog("first-run");
+    noShowDialog.hidden = true;
+    noShowDialog.focusables = [makeButton()];
+    noShow.openModal(noShowDialog, { history: false });
+    const noShowCalled = noShowDialog.showModalCount;
+    noShow.closeModal(noShowDialog);
+    check(
+      "阴控（行为）：删 showModal() 接线的副本 ⇒ 原生 dialog 未被 showModal（行为判据必红）",
+      noShowCalled === 0,
+      `showModalCalled=${noShowCalled}`,
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

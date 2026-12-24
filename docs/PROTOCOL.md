@@ -45,11 +45,13 @@
 （`error:{code,message,hint?,data?,retryable?,retryAfterMs?}`，`wrapper:"error"`，错字段名/缺必填由 `check-protocol` 与夹具门校验）。
 错误体可选带 `data`（只增字段：`{"error":{...,"data":{...}}}`，不改 `message`/`code`/`hint` 的既有语义；当前 `queue_conflict` 用
 `error.data.current` 附当前权威队列快照 `{steering,followUp,items,version,known}`，客户端没有 `data` 时回退到等下一帧或
-`GET /v1/sessions/:id/queue`）。**只增（client-audit 04 E8：从 Q8 handoff 专享提升为通用）**：所有 JSON 错误响应在 `error`
+`GET /v1/sessions/:id/queue`）。**只增（client-audit 04 E8：从 Q8 handoff 专享提升为通用，但只在统一错误封装路径上）**：经统一错误封装路径（`src/server.mjs` 顶层 catch → `src/error-envelope.mjs#errorEnvelopeExtra`，含 `src/web-auth.mjs` 的限速分支）的 JSON 错误响应在 `error`
 里带机器可读 `retryable`（boolean）与（仅可重试时）`retryAfterMs`（ms）——429 与 5xx ⇒ `retryable:true` +
 `retryAfterMs:5000`（`errorEnvelope.retry.defaultRetryAfterMs`，当前固定值）且 HTTP 响应头带 `Retry-After: 5`
 （秒，`ceil(retryAfterMs/1000)`）；400/404/409 等业务拒收 ⇒ `retryable:false`（不带 `retryAfterMs`、不下发 `Retry-After`）；
-既有 `{error:{code,message}}` 形状与其它键不变。唯一不带 `code` 的 HTTP 响应是
+既有 `{error:{code,message}}` 形状与其它键不变。**少数直写 JSON 错误体的路径不经同一封装、不带 `retryable`**（如 `src/server.mjs` 的
+`ip_not_allowed` / `web_disabled`、`src/boot-config.mjs` 的 `boot_validator_unavailable`、`src/web-auth.mjs#handleWebLogin` 的非限速分支）；
+客户端不得假设每个 JSON 错误都有 `retryable`（缺省当作不可重试）。唯一不带 `code` 的 HTTP 响应是
 `416` Range 非法（`/v1/files` 直接写头，没有 JSON 体）。dispatch-r15 起 `413` 体过大也带 `body_too_large`，
 `src/**` 里不再允许无 code 的 `new HttpError(...)`（机检门 `test/error-codes.mjs`，白名单必须写理由）。
 
@@ -59,7 +61,7 @@
 
 > **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `errors[]` 副本**：code 集合与 `status`（stable/legacy）
 > 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web 与 android 分支）。
-> 契约 `errors[].clients` 是**未启用的死字段**（当前 148 条错误码 0 条填写，门也不核对客户端错误码归属），不要依赖它。
+> 契约 `errors[].clients` 是**未启用的死字段**（当前 148 条错误码 0 条填写；`check-protocol` 只在该字段被填写时才做「标注 ↔ 实测分支」比对，故 0 条填写时等于不核，当前不产生归属要求），不要依赖它。
 > 加/改/删错误码必须同批改 ① `src/` 抛出处 ② 契约 `errors[]` ③ 本表；只改一处必红。
 > 契约里的 `http` 是人工核对过的展示值（本表「HTTP」列同源），机检只负责 code 集合与 status。
 > `—` = 不在 HTTP 响应体里直接出现（CLI/admin 内部错误对象，或已被上层重新映射）。
@@ -346,7 +348,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 | 409 | `same_session` | 保留位（`from` 与新会话同 id 这类错用；正常永不触发） |
 | 409 | `prompt_rejected` | kickoff 投递被 pi 拒（`message` 里带 pi 的原始 reason） |
 
-错误体（只增，Q8 冻结词表；client-audit 04 E8 起为所有端点通用）：`error` 上额外带 `retryable`（boolean）与（仅可重试时）`retryAfterMs` —— 429 / 5xx ⇒ `{retryable:true, retryAfterMs:5000}`（当前固定值）+ HTTP `Retry-After` 头；其余 4xx（含 `409 old_busy`、`same_session`、`prompt_rejected`、`session_locked` 及 400/404 各码）⇒ `{retryable:false}`（不带 `retryAfterMs`），供插件/客户端做有限退避重试（最多 3 次后清 keepAlive）；`code`/`message` 不变。
+错误体（只增，Q8 冻结词表；client-audit 04 E8 起经统一错误封装路径的端点通用）：`error` 上额外带 `retryable`（boolean）与（仅可重试时）`retryAfterMs` —— 429 / 5xx ⇒ `{retryable:true, retryAfterMs:5000}`（当前固定值）+ HTTP `Retry-After` 头；其余 4xx（含 `409 old_busy`、`same_session`、`prompt_rejected`、`session_locked` 及 400/404 各码）⇒ `{retryable:false}`（不带 `retryAfterMs`），供插件/客户端做有限退避重试（最多 3 次后清 keepAlive）；`code`/`message` 不变。
 
 **幂等键（Q8a）**：`key = ${fromId ?? "unattached"}:${briefHash(brief)}:${relation}:${stopOld ? 1 : 0}`（`briefHash` = `sha256(brief)` 十六进制）。同键 10 min 内重放 ⇒ `200 {dedupe:true}` 同 id，且回显同一 `relation`/`stoppedOld`/`session.id`；跨 `relation` 或跨 `stopOld` 为全新请求（`201 dedupe:false`、新 id、按新 `relation`/`stopOld` 执行，不报 409 冲突）；响应 `briefHash` 两条路径均回 `sha256(brief)` 原文（不从幂等键切片）。幂等表为进程内存态（重启/发版丢窗口）。
 
@@ -409,7 +411,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 - **权限**：`POST /v1/sessions` 不在会话窄令牌白名单（只用主令牌/设备令牌，或 web cookie+`x-pi-csrf`）⇒ 带会话内 `PI_HUB_TOKEN` 调用回 `403 session_token_forbidden`；子会话（`childSessions`）被 `assertWritableSession` 拒 ⇒ `409 read_only_session`。
 - **幂等与已 live**：进程内 `registry.open` 对同 id 已有 live 会话直接返回既有实例（不二次 spawn）；resume 路径**不走** `clientRequestId` 短窗口幂等（仅「新建且无 body.id」走）；跨进程并发认领可能冲突（写路径 owner 锁等待）：`409 session_locked` ⇒ 调用方按 409/429 退避重试。
 - **副作用与预检**：resume 成功会清掉该会话的不活跃标记（`writeSessionInactive(id, false)`）⇒ hub 不拒绝 `inactive:true` 或 `handedOffTo` 非空的会话；调用方须在调用前用 `GET /v1/sessions`（含 lineage/`handedOffTo`/`inactive`）自查并硬拒。
-- **限流/错误体**：`maxLive` 满且无可腾位时 `registry.open` 抛 `429 too_many_live`；E8 起该端点错误体同样带 `retryable:true` + `retryAfterMs:5000` 与 `Retry-After: 5` 头（与所有端点同一口径，见上文「错误封装与错误码」）。
+- **限流/错误体**：`maxLive` 满且无可腾位时 `registry.open` 抛 `429 too_many_live`；E8 起该端点错误体同样带 `retryable:true` + `retryAfterMs:5000` 与 `Retry-After: 5` 头（与经统一错误封装路径的端点同一口径，见上文「错误封装与错误码」）。
 
 ### 文件下载与浏览的边界（`/v1/files`）
 

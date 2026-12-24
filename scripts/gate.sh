@@ -14,6 +14,7 @@
 #   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
 #   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
+#   → scripts/check-reuse.mjs --root <suite>（client-audit 02 §7 通用防重复门：已收口符号唯一性 + 跨文件 ≥8 行重复窗口棘轮 + web/android 平台旁路计数棘轮；+ --selftest 阴控）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → test/web-modal-history.mjs（14 弹层单入口 + Esc/popstate 行为 + 阴控）
@@ -26,7 +27,7 @@
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
 #   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+ 冒烟
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
-# --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install 的 --selftest）。
+# --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install / reuse 的 --selftest）。
 #
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
 #   - test/plugin-core-api.mjs：精确 pin 的 pi-session-integrity/core（CORE_API_VERSION=3）与
@@ -193,6 +194,7 @@ case "$MODE" in
     run_step "web-model-layer:selftest" 300 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     run_step "behavior-intents:selftest" 300 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
+    run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "i18n-common:selftest" 240 node "$PROTOCOL_DIR/bin/check-i18n-common.mjs" --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
@@ -232,6 +234,11 @@ case "$MODE" in
     # platform-boundary-whitelist-web.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
     run_step "platform-boundary-web" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side web --root "$ROOT"
     run_step "platform-boundary:selftest" 180 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
+    # client-audit 02 §7 通用防重复门：已收口公共符号全仓定义恰 1 处 + 待收口双写定义白名单（只减不增）+
+    # 跨文件 ≥8 行重复窗口棘轮（web/android 基线只减不增）+ 平台旁路计数（web 剪贴板/window.confirm/prompt
+    # 已清零保持 0；android 剪贴板平台 API 收口在 Clipboard.kt）+ --selftest 合成 suite 阴控
+    run_step "reuse" 120 node "$HUB/scripts/check-reuse.mjs" --root "$ROOT"
+    run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     # B-37 摘录图片分享卡片（Node 假 Canvas 跑真实 share-card.js 渲染 + 阴控；不依赖浏览器）
     run_step "share-card-render" 120 node "$HUB/test/share-card-render.mjs"
