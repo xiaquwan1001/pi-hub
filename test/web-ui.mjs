@@ -4092,7 +4092,8 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, sessions:
       h.includes('id="attach-preview-copy-content"') && h.includes('id="attach-preview-download"') &&
       a.includes("pathEl.hidden = !path;") && a.includes('pathEl.textContent = path || "";') &&
       a.includes("copyPath.hidden = !path;") && a.includes("download.hidden = !path || !canDownload;") &&
-      a.includes("fileUrl(path, { download: true })") && a.includes("navigator.clipboard.writeText") &&
+      a.includes("fileUrl(path, { download: true })") && a.includes('from "./clipboard.js"') &&
+      a.includes("await copyText(text)") && !a.includes("navigator.clipboard") &&
       a.includes('t("attachment.copyPath")') && a.includes('t("attachment.copyContent")') &&
       a.includes('t("attachment.saveLocal")') && a.includes("syncPreviewActions(previewPath, pathName);") &&
       ZH["attachment.copyPath"] === "复制路径" && ZH["attachment.saveLocal"] === "保存到本地" &&
@@ -4175,6 +4176,12 @@ if (process.argv.includes("--selftest")) {
       needle: "附件预览侧栏：始终显示磁盘路径行",
       label: "路径行退回只在 403 分支显示（旧形状）",
       mutate: (t) => t.replace('pathEl.hidden = !path;', 'pathEl.hidden = true;'),
+    },
+    {
+      field: "attach",
+      needle: "附件预览侧栏：始终显示磁盘路径行",
+      label: "复制改回裸 navigator.clipboard（绕过 clipboard.js 兜底）",
+      mutate: (t) => t.replace("await copyText(text)", "await navigator.clipboard.writeText(text)"),
     },
     {
       field: "attach",
@@ -7418,7 +7425,8 @@ const N4_UI_SRC = {
   css,
   dialogs: read("web/dialogs.js"),
   groupDialog: read("web/group-dialog.js"),
-  groupDirPicker: read("web/group-dir-picker.js"),
+  // client-audit R1：列目录/过滤/路径拆分落在共用叶子 dir-browser.js，静态断言按承载文件拼接读。
+  groupDirPicker: read("web/group-dir-picker.js") + "\n" + read("web/dir-browser.js"),
   zh: read("web/i18n.zh-CN.js"),
   en: read("web/i18n.en.js"),
 };
@@ -8181,11 +8189,14 @@ function rowCopySessionChecks(src) {
       !src.actions.includes('updatedAt: snap?.lastActivity ?? row?.updatedAt'),
   );
   add(
-    "copySessionInfo 仍支持任意 id（无 id 直接失败 toast）且失败不静默",
+    "copySessionInfo 仍支持任意 id（无 id 直接失败 toast）且失败不静默（复制走 clipboard.js 的 copyText）",
     src.actions.includes("export async function copySessionInfo(id = state.sessionId)") &&
       /if \(!id\) \{\s*toast\(t\("actions\.copySessionInfoFailed"\)\);\s*return;\s*\}/.test(src.actions) &&
       src.actions.includes('toast(t("actions.copySessionInfoDone"))') &&
-      src.actions.includes('toast(t("actions.copySessionInfoFailed"))'),
+      src.actions.includes('toast(t("actions.copySessionInfoFailed"))') &&
+      src.actions.includes('from "./clipboard.js"') &&
+      src.actions.includes("await copyText(text)") &&
+      !src.actions.includes("navigator.clipboard"),
   );
   return results;
 }

@@ -55,7 +55,7 @@ import { base32Decode, verifyTotp } from "./totp.mjs";
 import { isLocalRequest, parseTrustProxyEnv, resolveClientIp, resolveProxyIdentity } from "./proxy-auth.mjs";
 import { allowCidrsCoverLoopback, allowCidrsFromEnv, isPeerAllowed } from "./net-allow.mjs";
 import { HUB_VERSION, UpdateChecker } from "./update-check.mjs";
-import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsVersion, versionSkewInfo } from "./admin.mjs";
+import { AdminControl, RESTART_EXIT_DELAY_MS, readPackageVersion, readWebAssetsVersion, versionSkewSnapshot } from "./admin.mjs";
 import { createAutoUpdateScheduler } from "./auto-update.mjs";
 import { probeInterfaces, reachPlan } from "./reach.mjs";
 import { createPublicEntryCache } from "./public-url.mjs";
@@ -2531,6 +2531,14 @@ export function createHubServer({
     assetsNowCache = { at: now, value };
     return value;
   };
+  /** K1 读数（`/v1/health` 与 `AdminControl.serviceView` 共用同一份，避免同名同义两答案）。 */
+  const currentVersionSkew = () =>
+    versionSkewSnapshot({
+      version: HUB_VERSION,
+      installedVersion: readPackageVersion(SELF_PKG),
+      assetsAtBoot,
+      assetsNow: currentAssetsVersion(),
+    });
 
   let exitingForRestart = false;
   /**
@@ -2566,6 +2574,7 @@ export function createHubServer({
     now: adminOptions.now,
     spawnImpl: adminOptions.spawnImpl,
     exitSoon: exitSoonForRestart,
+    versionSkewProvider: currentVersionSkew,
     boundAddress: () => {
       const bound = server.address() ?? {};
       return {
@@ -2900,14 +2909,7 @@ export function createHubServer({
       // GET /v1/health
       if (method === "GET" && url.pathname === "/v1/health") {
         const piVersion = piVersionSnapshot();
-        const installedVersion = readPackageVersion(SELF_PKG);
-        const webAssetsVersion = currentAssetsVersion();
-        const skew = versionSkewInfo({
-          version: HUB_VERSION,
-          installedVersion,
-          assetsAtBoot,
-          assetsNow: webAssetsVersion,
-        });
+        const versionInfo = currentVersionSkew();
         const liveByLiveness = { active: 0, parked: 0, inactive: 0 };
         const liveRows = registry.list();
         let waitingLive = 0;
@@ -2924,10 +2926,10 @@ export function createHubServer({
           protocolVersion: PROTOCOL_VERSION,
           version: HUB_VERSION,
           // K1（只增）：旧进程 + 新磁盘包 / 新 dist 的错配可见性。任一无值 → false，不造假警。
-          installedVersion,
-          versionSkew: skew.versionSkew,
-          webAssetsVersion,
-          webAssetsSkew: skew.webAssetsSkew,
+          installedVersion: versionInfo.installedVersion,
+          versionSkew: versionInfo.versionSkew,
+          webAssetsVersion: versionInfo.webAssetsVersion,
+          webAssetsSkew: versionInfo.webAssetsSkew,
           liveSessions: registry.list().length,
           // 只增（pi-auto 联动诊断）：parked 会话数 + contract 可用性（ok / resolve-failed / api-mismatch）
           parkedLive: liveByLiveness.parked,

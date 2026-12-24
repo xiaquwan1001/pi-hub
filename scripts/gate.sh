@@ -6,7 +6,8 @@
 # 判定收成仓内单入口，别人只需记 `bash scripts/gate.sh --fast`。
 #
 # 顺序（--fast，默认）：
-#   test/check-syntax.mjs → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
+#   test/check-syntax.mjs → 契约计数门（套件根 tools/readme-counts.mjs --check）
+#   → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明）
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
@@ -108,6 +109,17 @@ step_protocol() {
   esac
 }
 
+# 契约计数门（README / pi-hub-protocol/README.md / docs/PROTOCOL.md 生成块 ↔ endpoints.json）：
+# 判据脚本只在套件容器仓（`$ROOT/tools/readme-counts.mjs`）；单仓 checkout / CI 没有它 ⇒ SKIP（77 不算绿）。
+step_readme_counts() {
+  local script="$ROOT/tools/readme-counts.mjs"
+  if [ ! -f "$script" ]; then
+    skip "readme-counts（缺 $script：契约计数门只在套件容器仓）"
+    return
+  fi
+  run_step "readme-counts" 60 node "$script" --check
+}
+
 # 插件侧的对侧自检（插件仓级 tests/contracts/contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
 # 本机有插件源码仓才跑；没有就 SKIP（77 = 灰，不算绿）。
 # 插件 0.14.0 起契约门迁到仓级 tests/contracts/contract-check.mjs（旧 pi-mailbox/bin/contract-check.mjs 已移出 tarball，保留兼容回退）。
@@ -183,9 +195,12 @@ case "$MODE" in
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
     run_step "web-render:selftest" 900 node "$HUB/test/web-render.mjs" --selftest
+    run_step "web-reuse:selftest" 180 node "$HUB/test/web-reuse.mjs" --selftest
+    run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
     ;;
   fast | all)
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
+    step_readme_counts
     step_protocol
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
     # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明 全部对齐
@@ -242,6 +257,12 @@ case "$MODE" in
     run_step "web-protocol-paths:selftest" 180 node "$HUB/test/web-protocol-paths.mjs" --selftest
     # 输入缓冲区纯逻辑（贴底/草稿键/附件隔离）：不启浏览器，任何环境都该跑
     run_step "web-compose" 120 node "$HUB/test/web-compose.mjs"
+    # client-audit 02 R1（W1-W3/W6）：宿主目录浏览器纯逻辑唯一（dir-browser.js）+ 剪贴板无旁路，静态门 + 临时副本阴控
+    run_step "web-reuse" 120 node "$HUB/test/web-reuse.mjs"
+    run_step "web-reuse:selftest" 180 node "$HUB/test/web-reuse.mjs" --selftest
+    # 框架优先适配（clipboard 兜底 / 无障碍 / URL 输入 / 设置 chip / 弹层 Esc 焦点）+ 阴控
+    run_step "web-framework-adapt" 180 node "$HUB/test/web-framework-adapt.mjs"
+    run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
     run_step "web-attachments-cross" 240 node "$HUB/test/web-attachments-cross.mjs"
     run_step "web-attachments-cross:selftest" 240 node "$HUB/test/web-attachments-cross.mjs" --selftest
     # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）

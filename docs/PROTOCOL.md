@@ -2,9 +2,13 @@
 
 > **单一真源**：独立契约仓 `pi-hub-protocol` 的 `endpoints.json`（机检门 `scripts/check-protocol.mjs` 三方对照：
 > 服务端路由 ↔ 契约 ↔ web 与 android 消费）。本文是对外说明（字段/错误码/SSE/端点表），
-> `README.md` 的「API」段只留入口链接。当前契约计数：88 端点 / 40 SSE 事件 / 134 错误码（以 `endpoints.json` 为准）。
->
-> `protocolVersion`：**1** · 契约生成自 `pi-hub/src` + `README@6ad8d0b`。
+> `README.md` 的「API」段只留入口链接。
+
+<!-- BEGIN generated:protocol-counts -->
+契约计数（以 `endpoints.json` 为准）：**93 个端点、40 个 SSE 事件、148 个错误码**，`protocolVersion = 1`。
+<!-- END generated:protocol-counts -->
+
+> `protocolVersion`：**1** · 契约生成自 `pi-hub-server/src` + `README@6ad8d0b`。
 
 ## 传输
 
@@ -18,7 +22,8 @@
 
 四种入口（M1–M4）+ 两个加分项（M5 TOTP、M6 可信代理），详见 [docs/AUTH.md](AUTH.md)。
 端点的 `auth` 字段声明**主入口**；端点实际接受的身份集合以 `src/server.mjs` 的 `authenticate`
-与各路由首行判定为准（两者不一致由 `scripts/check-protocol.mjs` + 代码评审兜住）。
+与各路由首行的 `requireOperator` / `requireAdminToken` 等守卫为准。**`auth` 与路由守卫的对照目前靠人工代码评审**
+（`scripts/check-protocol.mjs` 只核契约 ↔ 生成物，不核服务端鉴权守卫）。
 
 | `auth` | 含义 |
 |---|---|

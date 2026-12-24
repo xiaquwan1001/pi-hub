@@ -152,9 +152,10 @@ const drawer = read(path.join(WEB, "drawer.js"));
 // web-modules S2 拆分：工作区偏好回放/写回在 session-prefs.js（sessions.js 转出）。
 const sessions = read(path.join(WEB, "sessions.js")) + "\n" + read(path.join(WEB, "session-prefs.js"));
 // N4（user-todo-20261220-r2）：分组弹层（移动到分组/管理/新建 + 目录多选）从 dialogs.js 搬到 group-dialog.js
-// （dialogs.js 撞 800 行门），目录多选区的 DOM 在 group-dir-picker.js；断言按「承载实现的那组文件」拼接读。
+// （dialogs.js 撞 800 行门），目录多选区的 DOM 在 group-dir-picker.js、列目录/过滤在 dir-browser.js；
+// 断言按「承载实现的那组文件」拼接读。
 const dialogs = read(path.join(WEB, "dialogs.js")) + "\n" + read(path.join(WEB, "group-dialog.js"));
-const dirPicker = read(path.join(WEB, "group-dir-picker.js"));
+const dirPicker = read(path.join(WEB, "group-dir-picker.js")) + "\n" + read(path.join(WEB, "dir-browser.js"));
 const html = read(path.join(WEB, "index.html"));
 const css = read(path.join(WEB, "style.css"));
 const state = read(path.join(WEB, "state.js"));

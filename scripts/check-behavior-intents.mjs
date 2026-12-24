@@ -32,6 +32,11 @@
  *       `Selection.kt`/`MenuPlacement.kt`）也一直落在非渲染层。新增同名定义即红（只减不增）。
  *   A15 **「不做」格**：A/B 表的「不做」格必须带原因 + `YYYY-MM-DD` 日期，且该端源码扫到 `intent:<id>`
  *       标记即红。A 级旧表只读不改（冻结），只校验不做格与「表内不得出现 B- 行」。
+ *   A16 **斜杠语义静态防回归（client-audit P0-2）**：android 必须消费 `/v1/commands` 的 `subcommands`
+ *       （`Api.kt` 解析 + `NativeSlash.kt` 消费）且输入栏补全落点存在（`Ui.kt` 调
+ *       `slashCompletionAt`/`slashArgumentCandidates`/`slashCandidates`）；web canonical 侧
+ *       `model-update.js` 认 extension、`composer.js` 接子命令候选。缺任一项 ⇒ `A16-slash-parity` 必红；
+ *       `--selftest` 用删除 `subcommands` / 删补全落点 / 删 web extension 分支三组阴控证明会红。
  *
  * 未抽象：B 表某端落点标「未抽象/待抽」默认**判红**（不假绿，门打印 `ACCOUNT` 行记账，但无豁免开关）。
  *   2026-12-18 PLAN-IMPL2 ABS lane 已把原 4 处（B-5 web、B-6 android、B-7 android、B-8 web）抽成
@@ -271,7 +276,8 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
-  tableIds: 44,
+  // 2026-12-24 client-audit P0-2（B-39 斜杠命令语义统一入表）：44 → 45（6 A + 39 B）；无新增交互入口锚点。
+  tableIds: 45,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
@@ -495,6 +501,79 @@ export function runCheck(root) {
     }
   }
 
+  // ---- A16：斜杠命令语义静态防回归（client-audit P0-2；正控=真源码，阴控=--selftest 删片段） ----
+  const SLASH_GATE_CHECKS = [
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "Api.kt"),
+      needle: 'optJSONArray("subcommands")',
+      why: "Api.kt 必须解析 GET /v1/commands 的只增字段 subcommands",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "NativeSlash.kt"),
+      needle: "cmd?.subcommands",
+      why: "NativeSlash.kt 必须消费 subcommands（slashArgumentCandidates）",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "NativeSlash.kt"),
+      needle: "fun slashArgumentCandidates(",
+      why: "NativeSlash.kt 必须定义 slashArgumentCandidates",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "NativeSlash.kt"),
+      needle: "fun slashCompletionAt(",
+      why: "NativeSlash.kt 必须定义 slashCompletionAt",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "Ui.kt"),
+      needle: "slashCompletionAt(",
+      why: "Ui.kt 输入栏补全落点（slashCompletionAt）必须存在",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "Ui.kt"),
+      needle: "slashArgumentCandidates(",
+      why: "Ui.kt 必须接子命令参数候选（slashArgumentCandidates）",
+    },
+    {
+      side: "android",
+      file: path.join(ANDROID_REL, "Ui.kt"),
+      needle: "slashCandidates(",
+      why: "Ui.kt 必须接命令名候选（slashCandidates）",
+    },
+    {
+      side: "web",
+      file: path.join(WEB_REL, "model-update.js"),
+      needle: 'source === "extension"',
+      why: "web canonical model-update.js 必须认 source === extension",
+    },
+    {
+      side: "web",
+      file: path.join(WEB_REL, "composer.js"),
+      needle: "slashArgumentCandidates(",
+      why: "web composer.js 补全必须接 slashArgumentCandidates",
+    },
+  ];
+  let a16Hits = 0;
+  for (const check of SLASH_GATE_CHECKS) {
+    if (!sideExists[check.side]) continue;
+    const full = path.join(root, check.file);
+    if (!fs.existsSync(full)) {
+      addFail("A16-slash-parity", `斜杠补全落点缺文件 ${check.file}（${check.why}）`);
+      continue;
+    }
+    if (!fs.readFileSync(full, "utf8").includes(check.needle)) {
+      addFail("A16-slash-parity", `${check.file} 缺「${check.needle}」：${check.why}`);
+    } else {
+      a16Hits += 1;
+    }
+  }
+  info.push(`A16 斜杠语义静态面：命中 ${a16Hits}/${SLASH_GATE_CHECKS.length}（android 消费 subcommands + 补全落点 + web canonical）`);
+
   // ---- A14：渲染层不得定义与 A/B 表声明同名的 fun/function（只调用不红） ----
   const declaredNames = new Set([
     ...extractATablePureNames(aMd),
@@ -627,10 +706,15 @@ const BASE_FILES = {
     "process-group.js": "// fixture\nconst open = resolveFoldOpen(\"k\", {});\nconst vis = collapseRunVisibility();\n",
     "state.js": "export const $ = (id) => document.getElementById(id);\n",
     "app.js": "export const ok = 1;\n",
+    // A16 fixture stubs（真实仓里对应真文件；合成树只放被门检查的最小片段）
+    "model-update.js": "const ok = c.source === \"extension\";\n",
+    "composer.js": "const items = slashArgumentCandidates(cmd, prefix);\n",
   },
   android: {
     "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\n",
-    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n}\n",
+    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n",
+    "Api.kt": "// fixture Api.kt\nval subcommands = c.optJSONArray(\"subcommands\")\n",
+    "NativeSlash.kt": "// fixture NativeSlash.kt\nfun slashArgumentCandidates() = cmd?.subcommands\nfun slashCompletionAt() = Unit\n",
   },
 };
 
@@ -670,7 +754,7 @@ export function selftestCases() {
     "夹具多声明行",
   ];
   const multiDeclDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n" } };
-  const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
+  const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n";
   const multiDeclBadUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = false\n}\n";
   // A11 定义侧硬化：带端注解的声明行（真源 = B 表），android 侧两个声明函数。
   const hintedDeclRow = [
@@ -685,7 +769,7 @@ export function selftestCases() {
     "`pi-hub-web/process-group.js:2`",
     "夹具定义侧硬化行",
   ];
-  const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n}\n";
+  const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n";
   const hintedDeclBothDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n", "Ui.kt": hintedDeclUi } };
   // A12 棘轮阴控：按基线数字生成超基线 / 低于基线的入口锚点样本。
   const a12AndroidEntries = (count) =>
@@ -822,6 +906,34 @@ export function selftestCases() {
       files: { web: { "extra.js": a12WebEntries(A12_ENTRY_BASELINE.webEntries + 1) } },
       expectRc: 1,
       expectCode: "A12-ratchet",
+    },
+    {
+      name: "bad-A16-slash-missing-subcommands",
+      why: "android Api.kt 不再解析 /v1/commands 的 subcommands ⇒ A16-slash-parity 必红（防回归）",
+      bRows: BASE_B_ROWS,
+      files: { android: { "Api.kt": "// subcommands 消费被删\n" } },
+      expectRc: 1,
+      expectCode: "A16-slash-parity",
+    },
+    {
+      name: "bad-A16-slash-missing-completion-wire",
+      why: "android Ui.kt 删掉 slashArgumentCandidates 落点（只剩命令名候选）⇒ A16-slash-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val c = slashCandidates()\n}\n",
+        },
+      },
+      expectRc: 1,
+      expectCode: "A16-slash-parity",
+    },
+    {
+      name: "bad-A16-slash-web-extension-branch",
+      why: "web canonical model-update.js 丢掉 source === extension 分支 ⇒ A16-slash-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: { web: { "model-update.js": "const ok = c.source === \"builtin\";\n" } },
+      expectRc: 1,
+      expectCode: "A16-slash-parity",
     },
     {
       name: "good-A12-ratchet-under-baseline",

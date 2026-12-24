@@ -4,7 +4,8 @@
  *
  * 覆盖 AUDIT-WEB 的 Top 5 落点：
  *   W-2  剪贴板统一助手 clipboard.js：安全上下文优先 navigator.clipboard.writeText，非安全上下文
- *        （默认局域网 HTTP）回退离屏 textarea + select() + document.execCommand("copy")；7 处复制共用同一入口；
+ *        （默认局域网 HTTP）回退离屏 textarea + select() + document.execCommand("copy")；9 处复制共用同一入口
+ *        （client-audit R1 W6 后 attachments/actions 两处旁路也已收口，不再直调 navigator.clipboard）；
  *   W-13 #toast 补 role="status" aria-live="polite" aria-atomic="true"；
  *   W-10 两处真 URL 输入（#settings-origin-input / #pi-config-baseurl）用 type=url inputmode=url
  *        autocomplete=url，两个表单加 novalidate 保留现有本地化 JS 校验；#pi-config-api 是「API 协议」
@@ -66,6 +67,8 @@ function loadSources() {
     panels: read("panels.js"),
     dialogs: read("dialogs.js"),
     composer: read("composer.js"),
+    attachments: read("attachments.js"),
+    actions: read("actions.js"),
     messageBind: read("message-bind.js"),
     selection: read("selection.js"),
     shareCard: read("share-card.js"),
@@ -83,7 +86,7 @@ function staticChecks(src) {
   const clip = stripComments(src.clipboard);
   const focusCode = stripComments(src.modalFocus);
   const dialogsCode = stripComments(src.dialogs);
-  const copyCallers = [src.composer, src.dialogs, src.messageBind, src.selection, src.shareCard, src.subagent].map(stripComments);
+  const copyCallers = [src.composer, src.dialogs, src.messageBind, src.selection, src.shareCard, src.subagent, src.attachments, src.actions].map(stripComments);
   const copyCallCount = copyCallers.reduce((n, code) => n + (code.match(/await copyText\(/g) ?? []).length, 0);
 
   // ---------- W-2 剪贴板统一入口 + 非安全上下文 fallback ----------
@@ -100,8 +103,8 @@ function staticChecks(src) {
       clip.includes("return false;"),
   );
   add(
-    "W-2 7 处复制调用全部走 copyText（6 个调用方都 import ./clipboard.js，无裸 navigator.clipboard）",
-    copyCallCount === 7 &&
+    "W-2 9 处复制调用全部走 copyText（8 个调用方都 import ./clipboard.js，无裸 navigator.clipboard）",
+    copyCallCount === 9 &&
       copyCallers.every((code) => code.includes('from "./clipboard.js"') && code.includes("copyText(")) &&
       copyCallers.every((code) => !code.includes("navigator.clipboard")) &&
       stripComments(src.dialogs).includes('copyText(item.text ?? "")') &&
@@ -534,6 +537,12 @@ if (SELFTEST) {
   });
   mutateAndCheck("dialogs 删掉一处 copyText（runMsgAction 改回裸调用）", (m) => {
     m.dialogs = m.dialogs.replace('const ok = await copyText(item.text ?? "");', 'await navigator.clipboard.writeText(item.text ?? "");');
+  });
+  mutateAndCheck("attachments 复制改回裸 navigator.clipboard.writeText", (m) => {
+    m.attachments = m.attachments.replace("await copyText(text)", "await navigator.clipboard.writeText(text)");
+  });
+  mutateAndCheck("actions 复制会话信息改回裸 navigator.clipboard.writeText", (m) => {
+    m.actions = m.actions.replace("await copyText(text)", "await navigator.clipboard.writeText(text)");
   });
   mutateAndCheck("#toast 删掉 role/aria-live 无障碍属性", (m) => {
     m.html = m.html.replace(' role="status" aria-live="polite" aria-atomic="true"', "");

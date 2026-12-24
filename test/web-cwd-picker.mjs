@@ -5,7 +5,7 @@
  * 用户报告：新建会话表单里的 cwd 联想只对已建过工作区的路径生效，且只能手打 cwd、没有选文件夹入口。
  * 修后判据（静态 + 真 Firefox + 真 server，临时 PI_HUB_CONFIG_DIR + 现造目录树）：
  *   S 静态：`#new-cwd` 无 datalist 依赖；有 `#btn-cwd-browse` / `#cwd-suggestions` / `#cwd-picker-modal`；
- *     app.js 接线 `bindCwdPicker`；cwd-picker.js 走 `endpointPath("workspace")` 且带 `&list=1`。
+ *     app.js 接线 `bindCwdPicker`；cwd-picker.js 复用 dir-browser.js，由它走 `endpointPath("workspace")` 且带 `&list=1`。
  *   B1 前缀联想：输入 `<tmp>/w` → 候选只出 `ws-a`（文件系统一级目录），不是「已有工作区」独有。
  *   B2 已有工作区候选：空输入/前缀命中会话 cwd 时出现带 `cwdPicker.knownTag` 的候选。
  *   B3 键盘/点击补全：点候选把完整路径写回 `#new-cwd`，列表收起。
@@ -38,6 +38,8 @@ const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
 const appSrc = fs.readFileSync(path.join(WEB, "app.js"), "utf8");
 const pickerPath = path.join(WEB, "cwd-picker.js");
 const pickerSrc = fs.existsSync(pickerPath) ? fs.readFileSync(pickerPath, "utf8") : "";
+const dirBrowserPath = path.join(WEB, "dir-browser.js");
+const dirBrowserSrc = fs.existsSync(dirBrowserPath) ? fs.readFileSync(dirBrowserPath, "utf8") : "";
 
 line("S1 新建会话 cwd 不再依赖 datalist（`list=\"cwd-options\"` 与 `<datalist>` 已移除）", !html.includes("list=\"cwd-options\"") && !html.includes("<datalist"));
 line("S2 表单有选择文件夹按钮与自定义候选容器", /id="btn-cwd-browse"/.test(html) && /id="cwd-suggestions"/.test(html) && /id="new-cwd"[^>]*aria-controls="cwd-suggestions"/.test(html));
@@ -56,8 +58,11 @@ line(
 );
 line("S4 app.js 接线 bindCwdPicker", /import \{ bindCwdPicker \} from "\.\/cwd-picker\.js"/.test(appSrc) && /bindCwdPicker\(\);/.test(appSrc));
 line(
-  "S5 cwd-picker.js 走契约端点 + list=1 且 import endpointPath",
-  /from "\.\/protocol-path\.js"/.test(pickerSrc) && /endpointPath\("workspace"\)/.test(pickerSrc) && /list=1/.test(pickerSrc),
+  "S5 cwd-picker.js 复用 dir-browser.js，底层走契约端点 + list=1 且 import endpointPath",
+  /from "\.\/dir-browser\.js"/.test(pickerSrc) &&
+    /from "\.\/protocol-path\.js"/.test(dirBrowserSrc) &&
+    /endpointPath\("workspace"\)/.test(dirBrowserSrc) &&
+    /list=1/.test(dirBrowserSrc),
 );
 // S6：纯函数（相对标签 + known/dir 去重归并）单测（Node 直接 import model 叶子）
 const wsMod = await import(pathToFileURL(path.join(WEB, "workspaces.js")).href);

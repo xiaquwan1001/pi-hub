@@ -77,6 +77,31 @@ check(
   names(slashCandidates(COMMANDS, "")),
 );
 check("候选按前缀/子串过滤", names(slashCandidates(COMMANDS, "co")) === "compact");
+// client-audit P0-2：扩展命令（source=extension）与子串匹配（非仅前缀）也和 android 同口径
+const EXT_COMMANDS = [
+  ...COMMANDS,
+  {
+    name: "auto",
+    description: "pi-auto 开关",
+    source: "extension",
+    subcommands: [
+      { value: "on", description: "开启" },
+      { value: "off", description: "关闭" },
+      { value: "status", description: "查看状态" },
+    ],
+  },
+];
+check(
+  "扩展命令 source=extension 路由为命令并保留参数",
+  parseNativeSlash("/auto on", EXT_COMMANDS)?.name === "auto" &&
+    parseNativeSlash("/auto on", EXT_COMMANDS)?.args === "on" &&
+    routeOf("/auto on", EXT_COMMANDS)?.kind === "command",
+);
+check("候选子串匹配（odel 命中 model）", names(slashCandidates(EXT_COMMANDS, "odel")) === "model");
+check(
+  "候选缺 supported 字段视为可用",
+  names(slashCandidates([{ name: "legacy", source: "extension" }], "")) === "legacy",
+);
 check("候选 limit", slashCandidates(COMMANDS, "", 2).length === 2);
 check("候选保持服务端顺序（builtin 在前）", slashCandidates(COMMANDS, "")[0].name === "model");
 checkWithBadSample(

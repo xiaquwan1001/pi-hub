@@ -60,6 +60,7 @@ function loadSources() {
     html: read("index.html"),
     boot: read("boot-panel.js"),
     cwdPicker: read("cwd-picker.js"),
+    dirBrowser: read("dir-browser.js"),
     panels: read("panels.js"),
     dialogs: read("dialogs.js"),
     css: read("style.css"),
@@ -78,10 +79,10 @@ function staticChecks(src) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const bootCode = stripComments(src.boot);
-  const pickerCode = stripComments(src.cwdPicker);
+  const pickerCode = stripComments(src.cwdPicker + "\n" + src.dirBrowser);
 
   add(
-    "boot-panel.js 走 endpointPath(契约 id)：ops-boot-list / workspaces-boot-inbox（无 /v1 字面量）；目录浏览端点只在 cwd-picker.js",
+    "boot-panel.js 走 endpointPath(契约 id)：ops-boot-list / workspaces-boot-inbox（无 /v1 字面量）；目录浏览端点只在 cwd-picker.js + dir-browser.js",
     src.boot.includes('from "./protocol-path.js"') &&
       bootCode.includes('endpointPath("ops-boot-list-get")') &&
       bootCode.includes('endpointPath("ops-boot-list-put")') &&

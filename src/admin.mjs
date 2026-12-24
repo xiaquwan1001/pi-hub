@@ -351,6 +351,21 @@ export function versionSkewInfo({ version = null, installedVersion = null, asset
   };
 }
 
+/**
+ * K1 版本错配快照（唯一实现）：`/v1/health` 与 `/v1/admin/status.service` 共用，
+ * 杜绝同名同义的 `versionSkew` / `webAssetsVersion` / `webAssetsSkew` 两个端点各算一份。
+ * `assetsAtBoot` / `assetsNow` 由调用方注入（server.mjs 持有 web 资产版本的 5 s 缓存）。
+ */
+export function versionSkewSnapshot({ version = null, installedVersion = null, assetsAtBoot = null, assetsNow = null } = {}) {
+  const skew = versionSkewInfo({ version, installedVersion, assetsAtBoot, assetsNow });
+  return {
+    installedVersion,
+    versionSkew: skew.versionSkew,
+    webAssetsVersion: assetsNow ?? null,
+    webAssetsSkew: skew.webAssetsSkew,
+  };
+}
+
 /** `admin.json`：目前只有 `resumeAfterRestart` 一项（legacy）。未给值返 `null`（不冒充显式 false）。 */
 export function readAdminSettings(configDir) {
   const raw = readState(configDir, STATE_FILES.admin) ?? {};
@@ -740,6 +755,7 @@ export class AdminControl {
     runner = runCommand,
     boundAddress = () => ({}),
     exitSoon = () => {},
+    versionSkewProvider = null,
   } = {}) {
     this.configDir = configDir;
     this.registry = registry;
@@ -752,6 +768,9 @@ export class AdminControl {
     this.runner = runner;
     this.boundAddress = boundAddress;
     this.exitSoon = exitSoon;
+    // server 注入 K1 快照（与 /v1/health 同一实现）；测试/独立构造时回落到「仅进程 vs 磁盘版本」
+    // （无 web 资产读数 ⇒ webAssetsVersion=null / webAssetsSkew=false，不造假警）。
+    this.versionSkewProvider = versionSkewProvider;
     this.restartInProgress = false;
     this.updateInProgress = false;
     /** systemd 归属探测结果（MainPID 在一个进程生命周期内不变，探一次就够）。 */
@@ -837,15 +856,18 @@ export class AdminControl {
           }
         : null;
     const installedVersion = readPackageVersion(SELF_PKG);
+    const versionInfo = this.versionSkewProvider
+      ? this.versionSkewProvider()
+      : versionSkewSnapshot({ version: this.version, installedVersion });
     return {
       running: true,
       pid: process.pid,
       startedAt: this.startedAt,
       version: this.version,
-      installedVersion,
-      versionSkew: versionSkewInfo({ version: this.version, installedVersion }).versionSkew,
-      webAssetsVersion: null,
-      webAssetsSkew: false,
+      installedVersion: versionInfo.installedVersion,
+      versionSkew: versionInfo.versionSkew,
+      webAssetsVersion: versionInfo.webAssetsVersion,
+      webAssetsSkew: versionInfo.webAssetsSkew,
       listen: typeof this.boundAddress === "function" ? this.boundAddress() : null,
       mode,
       restartable: true,

@@ -49,7 +49,14 @@ import { settingsItemRegistry, settingsSections } from "../../pi-hub-web/model-s
 import { pluginsView } from "../../pi-hub-web/model-plugins.js";
 import { drawerSearchState } from "../../pi-hub-web/model-search.js";
 import { rowMenuTrigger, workspaceMenuActions } from "../../pi-hub-web/model-menu.js";
-import { updateDecision } from "../../pi-hub-web/model-update.js";
+import {
+  nativeSlashRoute,
+  parseNativeSlash,
+  slashArgumentCandidates,
+  slashCandidates,
+  slashCompletionAt,
+  updateDecision,
+} from "../../pi-hub-web/model-update.js";
 import { serverStatusView } from "../../pi-hub-web/model-status-view.js";
 import { firstRunGuide } from "../../pi-hub-web/model-firstrun.js";
 import {
@@ -228,6 +235,43 @@ const DISPATCH = {
       { currentText: input.currentText ?? "", clearOk: input.clearOk !== false },
     );
     return { order: plan.order, degraded: plan.degraded, count: plan.count, text: plan.text };
+  },
+  // B-39：斜杠命令语义统一（client-audit P0-2）——命令路由 / 候选 / 子命令参数 / 补全上下文，
+  // 与 android `NativeSlash.kt` 同一输入同一结果；canonical 规则源是 web `model-update.js`。
+  "slash": (input) => {
+    const commands = Array.isArray(input.commands) ? input.commands : [];
+    const normalizeName = (c) => String(c?.name ?? "").replace(/^\/+/, "");
+    const op = input.op;
+    if (op === "parse") {
+      const parsed = parseNativeSlash(input.text ?? "", commands);
+      return parsed ? { name: parsed.name, args: parsed.args, source: parsed.cmd?.source ?? null } : null;
+    }
+    if (op === "route") {
+      const route = nativeSlashRoute(input.text ?? "", commands);
+      return route ? { kind: route.kind, name: route.parsed.name, args: route.parsed.args } : null;
+    }
+    if (op === "candidates") {
+      return slashCandidates(commands, input.query ?? "", input.limit ?? 8).map(normalizeName);
+    }
+    if (op === "argCandidates") {
+      return slashArgumentCandidates(input.command ?? null, input.prefix ?? "", input.limit ?? 8).map((x) => ({
+        command: x.command,
+        value: x.value,
+        description: x.description,
+        source: x.source,
+      }));
+    }
+    if (op === "completion") {
+      const text = input.text ?? "";
+      const caret = input.caret ?? text.length;
+      const ctx = slashCompletionAt(text, caret, commands);
+      if (!ctx) return null;
+      if (ctx.kind === "argument") {
+        return { kind: "argument", command: ctx.command, prefix: ctx.prefix, from: ctx.from, to: ctx.to };
+      }
+      return { kind: "command", needle: ctx.needle, from: ctx.from, to: ctx.to };
+    }
+    throw new Error(`web slash 无 op ${op}`);
   },
 };
 
