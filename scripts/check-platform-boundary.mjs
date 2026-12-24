@@ -17,6 +17,10 @@
  *   S2b android 两份清单集合一致性（P2-4）：A5 `pi-hub-android/scripts/platform-whitelist.txt` 与 A7
  *       `platform-boundary-whitelist-android.txt` 解析第一列（A5 `文件名 | 理由` / A7 `套件相对路径 # 理由`）
  *       归一到 android 源码相对路径后集合必须相等；不等 ⇒ FAIL 并打印差集；任一清单缺席 ⇒ SKIP（77）。
+ *   S3 web 侧（client-audit 20261224 03-platform-adapt L-W4..W7 / §4 规则 3 对称门）：`pi-hub-web/*.js`
+ *       剥注释后，命中 `navigator.` / `window.matchMedia` / `ResizeObserver` / `MutationObserver` /
+ *       `serviceWorker` / `history.<History API>` 的文件必须在 `platform-boundary-whitelist-web.txt` 登记；
+ *       命中 `pi-hub-web/...` 相对套件根路径。视觉/语言/分享/观察器/SW 适配模块是合法白名单（L3）。
  *
  * 白名单格式：`<相对路径>  # <理由>`（相对 suite 根，如 `pi-hub-server/src/admin.mjs`；`#` 开头为注释行）。
  *   - 白名单外命中 ⇒ FAIL，打印 `file:line` 与命中 token；
@@ -29,11 +33,13 @@
  *   （诚实 SKIP，规则 30：没跑不是绿；`--side both` 任一侧缺源码即 77）；2 = 用法错。
  *
  * `--selftest`：在 `mktemp -d` 的合成 suite 上跑阴控（独立子进程跑 CLI 验退出码）：
- *   4 组坏样本必红（server 非白名单文件引入 child_process spawnSync / android 非白名单纯文件引入
- *   `import android.content.Context` / 白名单条目缺理由 / A5 与 A7 android 两份清单集合不一致）+ 1 组好样本必绿
- *   （注释里写 systemctl/document 与 `import android.content.Context` 不误报，且两份 android 清单一致）+ 缺源码 ⇒ 77。
+ *   坏样本必红（server 非白名单文件引入 child_process spawnSync / android 非白名单纯文件引入
+ *   `import android.content.Context` / 白名单条目缺理由 / A5 与 A7 android 两份清单集合不一致 /
+ *   web 非白名单文件命中 `navigator.`）+ 好样本必绿（注释里写 systemctl/document/android import/web 平台 token
+ *   不误报，两份 android 清单一致，web 命中文件进白名单后绿）+ 缺源码 ⇒ 77。
  *
- * 用法：node scripts/check-platform-boundary.mjs [--side server|android|both] [--root <suite 根>] [--selftest]
+ * 用法：node scripts/check-platform-boundary.mjs [--side server|android|web|both|all] [--root <suite 根>] [--selftest]
+ *   （`both` = server+android；`all` = server+android+web）
  * 零依赖：只用 `node:fs` / `node:path` / `node:child_process`（仅 selftest 子进程）/ `node:url`。
  */
 import fs from "node:fs";
@@ -49,6 +55,7 @@ const SERVER_SRC_REL = "src";
 const ANDROID_SRC_REL = "app/src/main/java/dev/pi/hub";
 const WHITELIST_SERVER = "platform-boundary-whitelist-server.txt";
 const WHITELIST_ANDROID = "platform-boundary-whitelist-android.txt";
+const WHITELIST_WEB = "platform-boundary-whitelist-web.txt";
 
 /** child_process 的进程级调用符号（A7 判据）。 */
 const CHILD_PROCESS_SYMBOLS = ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync"];
@@ -59,6 +66,19 @@ const SERVER_TOKEN_RE = /\b(?:spawnSync|spawn|execFileSync|execFile|execSync|exe
 
 const ANDROID_IMPORT_RE = /^\s*import\s+(?:android\.|androidx\.|okhttp3\b)/;
 const ANDROID_OS_RE = /\b(?:getSharedPreferences|getSystemService|startActivity|NotificationManager|ClipboardManager|MediaPlayer|SpeechRecognizer|ContentResolver|CameraX)\b/;
+
+/**
+ * web 侧平台 API token（S3）。`history.` 收紧到 History API 成员，避免把局部数组 `history.length`
+ * 或字符串 `"pihub.history."` 误判成浏览器历史 API（当前 app.js 只有 `history.replaceState`）。
+ */
+const WEB_TOKEN_RES = [
+  { name: "navigator.", re: /\bnavigator\./ },
+  { name: "window.matchMedia", re: /\bwindow\.matchMedia\b/ },
+  { name: "ResizeObserver", re: /\bResizeObserver\b/ },
+  { name: "MutationObserver", re: /\bMutationObserver\b/ },
+  { name: "serviceWorker", re: /\bserviceWorker\b/ },
+  { name: "history.", re: /\bhistory\.(?:replaceState|pushState|scrollRestoration|back|forward|go|state)\b/ },
+];
 
 /** 剥 JS 注释（保留字符串内容与行号；`//` 行注释与 `/* *\/` 块注释不参与命中）。 */
 export function stripJsComments(src) {
@@ -345,6 +365,18 @@ export function scanAndroidText(text) {
   return hits;
 }
 
+/** 扫一个 web 文件（剥注释后逐行判定；每行合并命中 token）。 */
+export function scanWebText(text) {
+  const code = stripJsComments(text);
+  const hits = [];
+  const lines = code.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const tokens = WEB_TOKEN_RES.filter(({ re }) => re.test(lines[i])).map(({ name }) => name);
+    if (tokens.length) hits.push({ line: i + 1, token: tokens.join("+") });
+  }
+  return hits;
+}
+
 /** 解析 server/android 源码 dir（suite 布局 / 单仓 CI 布局都认）。 */
 function resolveServerRepo(root) {
   const suiteCandidate = path.join(root, "pi-hub-server");
@@ -361,6 +393,14 @@ function resolveAndroidRepo(root) {
   const suiteCandidate = path.join(root, "pi-hub-android");
   if (fs.existsSync(path.join(suiteCandidate, ANDROID_SRC_REL))) return suiteCandidate;
   if (fs.existsSync(path.join(root, ANDROID_SRC_REL))) return root;
+  return null;
+}
+
+/** 解析 web 仓（suite 布局 `pi-hub-web/` 或单仓根含 app.js+index.html 的 CI 布局）。 */
+function resolveWebRepo(root) {
+  const suiteCandidate = path.join(root, "pi-hub-web");
+  if (fs.existsSync(suiteCandidate) && fs.statSync(suiteCandidate).isDirectory()) return suiteCandidate;
+  if (fs.existsSync(path.join(root, "app.js")) && fs.existsSync(path.join(root, "index.html"))) return root;
   return null;
 }
 
@@ -384,7 +424,7 @@ export function runCheck({ root, side = "both" }) {
   const info = [];
   const say = (bucket, line) => bucket.push(line);
 
-  const sides = side === "both" ? ["server", "android"] : [side];
+  const sides = side === "both" ? ["server", "android"] : side === "all" ? ["server", "android", "web"] : [side];
 
   for (const current of sides) {
     if (current === "server") {
@@ -437,6 +477,7 @@ export function runCheck({ root, side = "both" }) {
       continue;
     }
 
+    if (current === "android") {
     // android 侧
     const repo = resolveAndroidRepo(root);
     if (!repo) {
@@ -509,6 +550,60 @@ export function runCheck({ root, side = "both" }) {
     } else {
       info.push(`android 两份白名单文件集合一致（A5 platform-whitelist.txt = A7 ${WHITELIST_ANDROID} = ${a5Set.size} 文件）`);
     }
+    continue;
+    }
+
+    // web 侧（client-audit 03 L-W4..W7 / §4 规则 3 对称门）
+    const webRepo = resolveWebRepo(root);
+    if (!webRepo) {
+      say(skips, "web 侧缺源码（找不到 pi-hub-web/*.js 或单仓 app.js+index.html）：没跑不是 PASS");
+      continue;
+    }
+    const webWhitelistFile = resolveWhitelistFile(root, WHITELIST_WEB);
+    if (!webWhitelistFile) {
+      say(fails, `web 白名单文件缺席：${WHITELIST_WEB}`);
+      continue;
+    }
+    const webParsed = parseWhitelist(fs.readFileSync(webWhitelistFile, "utf8"));
+    for (const bad of webParsed.malformed) {
+      say(fails, `web 白名单第 ${bad.line} 行无效（缺理由或缺路径）：${bad.text}`);
+    }
+    const webWhitelist = new Map();
+    for (const [entry, reason] of webParsed.entries) {
+      const key = canonicalKey(entry, "pi-hub-web");
+      const target = entryPathToRepoFile(entry, webRepo, "pi-hub-web");
+      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+        say(fails, `web 白名单无效条目（文件不存在）：${entry} —— ${reason}`);
+        continue;
+      }
+      webWhitelist.set(key, reason);
+    }
+    const webFiles = fs
+      .readdirSync(webRepo, { withFileTypes: true })
+      .filter((item) => item.isFile() && item.name.endsWith(".js"))
+      .map((item) => path.join(webRepo, item.name))
+      .sort();
+    let webHitFiles = 0;
+    let webHitLines = 0;
+    const webSeen = new Set();
+    for (const file of webFiles) {
+      const rel = path.relative(webRepo, file).split(path.sep).join("/");
+      const key = `pi-hub-web/${rel}`;
+      const hits = scanWebText(fs.readFileSync(file, "utf8"));
+      if (!hits.length) continue;
+      webHitFiles += 1;
+      webHitLines += hits.length;
+      webSeen.add(key);
+      const whitelisted = webWhitelist.has(key);
+      info.push(`web hit ${key} lines=${hits.length}${whitelisted ? " (whitelisted)" : ""}`);
+      if (!whitelisted) {
+        for (const hit of hits) say(fails, `${key}:${hit.line} 命中 ${hit.token}（未在 ${WHITELIST_WEB} 登记）`);
+      }
+    }
+    for (const [key, reason] of webWhitelist) {
+      if (!webSeen.has(key)) say(notes, `web 白名单多留条目（文件存在但无命中）：${key} —— ${reason}`);
+    }
+    info.push(`web 扫描 ${webFiles.length} 文件，命中 ${webHitFiles} 文件 / ${webHitLines} 行，白名单 ${webWhitelist.size} 条（${path.basename(webWhitelistFile)}）`);
   }
 
   const code = fails.length ? 1 : skips.length ? 77 : 0;
@@ -524,12 +619,14 @@ function a5FromAndroidWhitelist(androidWhitelist) {
   return lines.length ? `${lines.join("\n")}\n` : "# A5 白名单（合成，空）\n";
 }
 
-function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, serverWhitelist, androidWhitelist, a5Whitelist }) {
+function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, webFiles = {}, serverWhitelist, androidWhitelist, webWhitelist, a5Whitelist }) {
   const serverDir = path.join(root, "pi-hub-server");
   const androidDir = path.join(root, "pi-hub-android");
+  const webDir = path.join(root, "pi-hub-web");
   fs.mkdirSync(path.join(serverDir, "src"), { recursive: true });
   fs.mkdirSync(path.join(serverDir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(androidDir, ANDROID_SRC_REL), { recursive: true });
+  fs.mkdirSync(webDir, { recursive: true });
   fs.writeFileSync(path.join(serverDir, "package.json"), '{"type":"module"}\n');
   for (const [rel, content] of Object.entries(serverFiles)) {
     const file = path.join(serverDir, rel);
@@ -541,8 +638,14 @@ function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, server
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
   }
+  for (const [rel, content] of Object.entries(webFiles)) {
+    const file = path.join(webDir, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_SERVER), serverWhitelist ?? "# server 白名单（合成）\n");
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_ANDROID), androidWhitelist ?? "# android 白名单（合成）\n");
+  fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_WEB), webWhitelist ?? "# web 白名单（合成）\n");
   fs.mkdirSync(path.join(androidDir, "scripts"), { recursive: true });
   fs.writeFileSync(
     path.join(androidDir, "scripts", "platform-whitelist.txt"),
@@ -602,12 +705,20 @@ export function selftest() {
               "",
             ].join("\n"),
           },
+          webFiles: {
+            "ok.js": [
+              "// navigator.languages / window.matchMedia / ResizeObserver / MutationObserver / serviceWorker / history.replaceState 只在注释里",
+              "/* navigator.clipboard.writeText(...) 块注释同样豁免 */",
+              "export const ok = true;",
+              "",
+            ].join("\n"),
+          },
           // 两份 android 清单同列 Ok.kt（A5 由 A7 派生）⇒ 一致性不误红。
           androidWhitelist: "# android 白名单（合成）\npi-hub-android/app/src/main/java/dev/pi/hub/Ok.kt  # 注释豁免样本\n",
         },
         {
-          why: "注释里的 systemctl/document/child_process/android import 不误报（注释豁免），两份 android 清单一致 ⇒ 必绿",
-          args: (root) => ["--side", "both", "--root", root],
+          why: "注释里的 systemctl/document/child_process/android import/web 平台 token 不误报（注释豁免），两份 android 清单一致 ⇒ 必绿",
+          args: (root) => ["--side", "all", "--root", root],
           expectRc: 0,
         },
       ),
@@ -681,6 +792,51 @@ export function selftest() {
     results.push(
       selftestCase(
         tmp,
+        "bad-web-platform-api",
+        {
+          webFiles: { "leak.js": "export const read = () => navigator.languages;\n" },
+        },
+        {
+          why: "web 非白名单文件命中 navigator. ⇒ 必红并打印 file:line（临时注入违规文件阴控）",
+          args: (root) => ["--side", "web", "--root", root],
+          expectRc: 1,
+          expectText: "pi-hub-web/leak.js:1",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
+        "good-web-whitelisted",
+        {
+          webFiles: { "leak.js": "export const read = () => navigator.languages;\n" },
+          webWhitelist: "# web 白名单（合成）\npi-hub-web/leak.js  # 合成平台适配：已登记后不报红\n",
+        },
+        {
+          why: "同一违规文件登记进 platform-boundary-whitelist-web.txt 后 ⇒ 必绿（白名单正控）",
+          args: (root) => ["--side", "web", "--root", root],
+          expectRc: 0,
+          expectText: "web 扫描 1 文件",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
+        "good-web-history-local-variable",
+        {
+          webFiles: { "local.js": "const history = [];\nexport const n = history.length;\n" },
+        },
+        {
+          why: "局部数组 history.length 不误报成浏览器 history. API",
+          args: (root) => ["--side", "web", "--root", root],
+          expectRc: 0,
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
         "skip-missing-source",
         {},
         {
@@ -703,7 +859,7 @@ export function selftest() {
     console.log(`[selftest] FAIL（${failed} 组样本没落在预期退出码）`);
     return false;
   }
-  console.log(`[selftest] PASS（${results.length} 组样本全部落在预期退出码：4 组坏样本红、1 组好样本绿、缺源码 77）`);
+  console.log(`[selftest] PASS（${results.length} 组样本全部落在预期退出码：server/android/web 坏样本红、好样本绿、缺源码 77）`);
   return true;
 }
 
@@ -711,15 +867,15 @@ export function selftest() {
 
 function main(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
-    console.log("用法：node scripts/check-platform-boundary.mjs [--side server|android|both] [--root <suite 根>] [--selftest]");
+    console.log("用法：node scripts/check-platform-boundary.mjs [--side server|android|web|both|all] [--root <suite 根>] [--selftest]");
     return 0;
   }
   let side = "both";
   const sideIndex = argv.indexOf("--side");
   if (sideIndex >= 0) {
     side = argv[sideIndex + 1];
-    if (!["server", "android", "both"].includes(side)) {
-      console.error("[platform-boundary] 用法错：--side 只接受 server|android|both");
+    if (!["server", "android", "web", "both", "all"].includes(side)) {
+      console.error("[platform-boundary] 用法错：--side 只接受 server|android|web|both|all");
       return 2;
     }
   }

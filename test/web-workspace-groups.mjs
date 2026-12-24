@@ -368,7 +368,10 @@ if (SELFTEST) {
   ]) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wg-selftest-"));
     try {
-      for (const f of ["workspace-groups.js", "workspaces.js", "i18n.js", "i18n.zh-CN.js", "i18n.en.js"]) {
+      for (const f of [
+        "workspace-groups.js", "workspaces.js", "i18n.js", "i18n.zh-CN.js", "i18n.en.js",
+        "platform.js", "platform-locale.js", "platform-share.js", "platform-observe.js", "platform-sw.js",
+      ]) {
         fs.copyFileSync(path.join(WEB, f), path.join(tmp, f));
       }
       fs.cpSync(path.join(WEB, "i18n"), path.join(tmp, "i18n"), { recursive: true });

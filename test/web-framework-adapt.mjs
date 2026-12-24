@@ -76,6 +76,16 @@ function loadSources() {
     opsPanel: read("ops-panel.js"),
     piConfigPanel: read("pi-config-panel.js"),
     timeline: read("timeline.js"),
+    // client-audit 03 L-W4..W7：web L3 平台适配层（language/share/observe/sw）
+    i18n: read("i18n.js"),
+    tutorial: read("tutorial.js"),
+    platformIndex: read("platform.js"),
+    platformLocale: read("platform-locale.js"),
+    platformShare: read("platform-share.js"),
+    platformObserve: read("platform-observe.js"),
+    platformSw: read("platform-sw.js"),
+    runFold: read("run-fold.js"),
+    jumpRow: read("jump-row.js"),
   };
 }
 
@@ -206,6 +216,52 @@ function staticChecks(src) {
     "W-1 不迁原生 <dialog>（index.html 仍用 section.modal，不改 role/aria/hidden 语义）",
     !/<dialog\b/.test(src.html) && /<section id="settings" class="modal" role="dialog" aria-modal="true"/.test(src.html),
   );
+
+  // ---------- client-audit 03 L-W4..W7：web L3 平台适配层（locale/share/observe/sw） ----------
+  {
+    const i18nCode = stripComments(src.i18n);
+    const tutorialCode = stripComments(src.tutorial);
+    const shareCardCode = stripComments(src.shareCard);
+    const runFoldCode = stripComments(src.runFold);
+    const jumpRowCode = stripComments(src.jumpRow);
+    const timelineCode = stripComments(src.timeline);
+    add(
+      "L-W4 系统语言唯一出口 platform-locale.js：i18n.js 与经典脚本 tutorial.js 共用（不再各自直读 navigator.languages/language）",
+      src.platformLocale.includes("PIHUB_PLATFORM_LOCALE") &&
+        src.platformLocale.includes("navigator.languages") &&
+        src.platformLocale.includes("navigator.language") &&
+        i18nCode.includes('from "./platform.js"') &&
+        !i18nCode.includes("navigator.languages") &&
+        !i18nCode.includes("navigator.language") &&
+        tutorialCode.includes("PIHUB_PLATFORM_LOCALE") &&
+        !tutorialCode.includes("navigator.languages") &&
+        !tutorialCode.includes("navigator.language"),
+    );
+    add(
+      "L-W5 Web Share 能力探测收进 platform-share.js：share-card.js 只调 canShareFiles/shareFile（不直呼 navigator.canShare/share）",
+      src.platformShare.includes("export function canShareFiles(") &&
+        src.platformShare.includes("export async function shareFile(") &&
+        shareCardCode.includes('from "./platform-share.js"') &&
+        shareCardCode.includes("canShareFiles([file])") &&
+        shareCardCode.includes("shareFile(file") &&
+        !shareCardCode.includes("navigator.canShare") &&
+        !shareCardCode.includes("navigator.share"),
+    );
+    add(
+      "L-W6 ResizeObserver 统一走 platform-observe.js：run-fold/jump-row/timeline 都调 observeResize（不再各自探测/构造）",
+      src.platformObserve.includes("export function observeResize(") &&
+        src.platformObserve.includes('typeof ResizeObserver === "function"') &&
+        runFoldCode.includes("observeResize(") && !runFoldCode.includes("ResizeObserver") &&
+        jumpRowCode.includes("observeResize(") && !jumpRowCode.includes("ResizeObserver") &&
+        timelineCode.includes("observeResize(") && !timelineCode.includes("ResizeObserver"),
+    );
+    add(
+      "L-W7 Service Worker 注册收进 platform-sw.js（export registerServiceWorker；统一出口 platform.js 可达）",
+      src.platformSw.includes("export async function registerServiceWorker(") &&
+        src.platformSw.includes("navigator.serviceWorker.register(") &&
+        src.platformIndex.includes("registerServiceWorker"),
+    );
+  }
 
   // ---------- 顺手：过期注释 ----------
   add(
@@ -588,6 +644,19 @@ if (SELFTEST) {
   });
   mutateAndCheck("index.html 迁 <dialog>（撞既有 role/aria/hidden 断言）", (m) => {
     m.html = m.html.replace('<section id="settings" class="modal"', "<dialog id=\"settings\" class=\"modal\"");
+  });
+  mutateAndCheck("i18n.js 改回直读 navigator.languages", (m) => {
+    m.i18n += "\nconst _systemLangs = navigator.languages;\n";
+  });
+  mutateAndCheck("share-card 分享改回裸 navigator.canShare/navigator.share", (m) => {
+    m.shareCard = m.shareCard.replace("canShareFiles([file])", "navigator.canShare?.({ files: [file] }) && navigator.share")
+      .replace("await shareFile(file, t(\"shareCard.title\"));", "await navigator.share({ files: [file], title: t(\"shareCard.title\") });");
+  });
+  mutateAndCheck("run-fold 改回直接构造 ResizeObserver", (m) => {
+    m.runFold += "\nconst _ro = new ResizeObserver(() => {});\n";
+  });
+  mutateAndCheck("platform-sw 删掉 registerServiceWorker 导出", (m) => {
+    m.platformSw = m.platformSw.replace("export async function registerServiceWorker(", "async function registerServiceWorker(");
   });
   mutateAndCheck("启动名单过期注释改回去", (m) => {
     m.html = m.html.replace("界面无别名输入、无试算/dry-run 按钮：保存后直接展示服务端 validation", "试算/校验只调 plugin `taskboard boot --validate --json`");

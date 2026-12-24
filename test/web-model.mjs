@@ -235,6 +235,11 @@ const stageEndpointDeps = (dir) => {
     "i18n.js",
     "i18n.zh-CN.js",
     "i18n.en.js",
+    "platform.js",
+    "platform-locale.js",
+    "platform-share.js",
+    "platform-observe.js",
+    "platform-sw.js",
     "locale-format.js",
     // dual-client-align-r2 w2：model-view.js import model-format.js；markdown.js import model-filelinks.js
     "model-format.js",
@@ -4165,7 +4170,8 @@ function w2ShareCardChecks(impl, sink) {
     String(impl.shareCardSrc).includes("shareCardModel(") &&
       String(impl.shareCardSrc).includes("shareCardLayout(") &&
       String(impl.shareCardSrc).includes("drawShareCardCanvas(") &&
-      String(impl.shareCardSrc).includes("navigator.share") &&
+      String(impl.shareCardSrc).includes('from "./platform-share.js"') &&
+      String(impl.shareCardSrc).includes("shareFile(") &&
       String(impl.selectionSrc).includes("bindShareCard") &&
       !/function shareCardModel\(|function shareCardLayout\(/.test(String(impl.shareCardSrc)),
   );

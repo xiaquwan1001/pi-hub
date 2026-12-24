@@ -72,6 +72,13 @@ import { decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { rewindPoints } from "../../pi-hub-web/rewind-points.js";
 import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
 import { buildGatewayRequest, piConfigSummary } from "../../pi-hub-web/model-pi-config.js";
+import {
+  uiRequestApply,
+  uiRequestErrorKey,
+  uiRequestExpired,
+  uiRequestPayload,
+  uiRequestRemainingMs,
+} from "../../pi-hub-web/model-ui-request.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");
@@ -272,6 +279,23 @@ const DISPATCH = {
       return { kind: "command", needle: ctx.needle, from: ctx.from, to: ctx.to };
     }
     throw new Error(`web slash 无 op ${op}`);
+  },
+  // B-40：扩展 UI 请求状态机与载荷语义（client-audit P1-1）——与 android `UiRequestState.kt` 同一输入同一结果。
+  "ui-request": (input) => {
+    const op = input.op ?? "";
+    if (["enqueue", "answer", "cancel", "expire"].includes(op)) {
+      const next = uiRequestApply(input.queue ?? [], input.answered ?? [], op, input.uiId ?? "");
+      return { queue: next.queue, answered: next.answered, head: next.queue[0] ?? null };
+    }
+    if (op === "payload") return uiRequestPayload(input.method, input.action, input.value);
+    if (op === "countdown") {
+      return {
+        remainingMs: uiRequestRemainingMs(input.receivedAt, input.timeoutMs ?? null, input.nowMs),
+        expired: uiRequestExpired(input.receivedAt, input.timeoutMs ?? null, input.nowMs),
+      };
+    }
+    if (op === "errorKey") return uiRequestErrorKey(input.status ?? 0, input.errorCode ?? null);
+    throw new Error(`web ui-request 无 op ${op}`);
   },
 };
 

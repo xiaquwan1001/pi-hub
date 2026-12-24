@@ -13,7 +13,7 @@
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
 #   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
-#   → scripts/check-platform-boundary.mjs --side server --root <suite>（A7 server 侧：child_process spawn/execFile + process.platform 白名单；+ --selftest）
+#   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
 #   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 ../pi-hub-web）
@@ -222,6 +222,10 @@ case "$MODE" in
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
     # 必须在 platform-boundary-whitelist-server.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
     run_step "platform-boundary" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side server --root "$ROOT"
+    # A7-web（client-audit 03 L-W4..W7 / §4 规则 3）：web 侧平台 API 对称门 —— pi-hub-web/*.js 剥注释后命中
+    # navigator./window.matchMedia/ResizeObserver/MutationObserver/serviceWorker/history.* 的文件必须在
+    # platform-boundary-whitelist-web.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
+    run_step "platform-boundary-web" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side web --root "$ROOT"
     run_step "platform-boundary:selftest" 180 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     # B-37 摘录图片分享卡片（Node 假 Canvas 跑真实 share-card.js 渲染 + 阴控；不依赖浏览器）

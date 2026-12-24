@@ -8101,7 +8101,8 @@ function shareCardUiChecks(src) {
       src.shareCard.includes("shareCardModel(") &&
       src.shareCard.includes("canvas.toBlob") &&
       src.shareCard.includes('"image/png"') &&
-      src.shareCard.includes("navigator.canShare") &&
+      src.shareCard.includes('from "./platform-share.js"') &&
+      src.shareCard.includes("canShareFiles([file])") &&
       src.shareCard.includes("pi-hub-share-") &&
       !/function shareCardModel\(|function shareCardLayout\(/.test(src.shareCard),
   );
@@ -8136,7 +8137,7 @@ if (process.argv.includes("--selftest")) {
   const shareCardControls = [
     { label: "分享卡片弹层不再默认 hidden", needle: "B-37 分享卡片/选择浮条 DOM", mut: (s) => ({ ...s, html: s.html.replace('<section id="share-card" class="modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title" hidden>', '<section id="share-card" class="modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title">') }) },
     { label: "selection.js 不再调 bindShareCard", needle: "B-37 选择浮条接线", mut: (s) => ({ ...s, selection: s.selection.replace("  bindShareCard();\n", "") }) },
-    { label: "分享不生成 PNG（去掉 navigator.canShare 分支）", needle: "B-37 图片预览/导出", mut: (s) => ({ ...s, shareCard: s.shareCard.replace("navigator.canShare", "false") }) },
+    { label: "分享不生成 PNG（去掉 Web Share 能力守卫）", needle: "B-37 图片预览/导出", mut: (s) => ({ ...s, shareCard: s.shareCard.replace("canShareFiles([file])", "false") }) },
     { label: "model-share-card 引入 document 调用", needle: "B-37 模型层 DOM-free", mut: (s) => ({ ...s, model: s.model.replace("export function shareCardLayout() {", "export function shareCardLayout() {\n  const _bad = document.title;") }) },
     { label: "zh 片段缺 disclaimer 键", needle: "B-37 i18n", mut: (s) => ({ ...s, zhFrag: s.zhFrag.replace(/\s*"shareCard\.disclaimer": "[^"]*",/, "") }) },
   ];

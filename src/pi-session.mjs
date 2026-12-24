@@ -324,6 +324,11 @@ export class LiveSession {
      * （pi 的 queue_update 与 message_start 可能不同步/漏发）。
      */
     this.queueUserMessageHook = null;
+    /**
+     * 全局帧钩子（server 注入）：`session_renamed` 走 `broadcastGlobalEvent`（全局流 + `newSessionClients`
+     * 会话流兼容），不进本会话 ring/seq；没有钩子（单测/CLI）时退回普通 `emit()`。
+     */
+    this.globalFrameHook = null;
   }
 
   /**
@@ -880,6 +885,11 @@ export class LiveSession {
       const out = this.queueFrameHook(event);
       if (out === null || out === undefined) return null;
       event = out;
+    }
+    // 改名走全局广播（client-audit 04 E2）：server 注入的钩子把它投到会话流 + 全局流（data: 帧无 id）；
+    // 钩子返回 true 表示已投递，不再写进会话 ring/seq（会话流老客户端仍经 newSessionClients 收到）。
+    if (event && event.type === "session_renamed" && typeof this.globalFrameHook === "function") {
+      if (this.globalFrameHook({ ...event })) return null;
     }
     if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();
     const ev = { seq: ++this.seq, ...event };

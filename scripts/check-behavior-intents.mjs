@@ -277,7 +277,8 @@ export const A12_ENTRY_BASELINE = {
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
   // 2026-12-24 client-audit P0-2（B-39 斜杠命令语义统一入表）：44 → 45（6 A + 39 B）；无新增交互入口锚点。
-  tableIds: 45,
+  // 2026-12-24 client-audit P1-1（B-40 扩展 UI 请求状态机统一入表）：45 → 46（6 A + 40 B）；无新增交互入口锚点。
+  tableIds: 46,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
@@ -574,6 +575,150 @@ export function runCheck(root) {
   }
   info.push(`A16 斜杠语义静态面：命中 ${a16Hits}/${SLASH_GATE_CHECKS.length}（android 消费 subcommands + 补全落点 + web canonical）`);
 
+  // ---- A17：扩展 UI 请求状态机/载荷语义/框架对话框静态防回归（client-audit P1-1） ----
+  // 正控=真源码；阴控=--selftest 分别删 model 导出、让 confirm 拒绝写 cancelled、复现自绘全屏遮罩、删 web 倒计时接线。
+  const uiReqFiles = {
+    webModel: path.join(root, WEB_REL, "model-ui-request.js"),
+    webView: path.join(root, WEB_REL, "ui-request.js"),
+    androidModel: path.join(root, ANDROID_REL, "UiRequestState.kt"),
+    androidVm: path.join(root, ANDROID_REL, "ViewModel.kt"),
+    androidUi: path.join(root, ANDROID_REL, "Ui.kt"),
+  };
+  const readUiReq = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+  const uiReqNeedles = [
+    {
+      side: "web",
+      key: "webModel",
+      needles: [
+        "export function uiRequestApply(",
+        "export function uiRequestPayload(",
+        "export function uiRequestRemainingMs(",
+        "export function uiRequestExpired(",
+        "export function uiRequestErrorKey(",
+      ],
+      why: "web model-ui-request.js 必须导出队列/载荷/倒计时/错误键纯函数",
+    },
+    {
+      side: "android",
+      key: "androidModel",
+      needles: [
+        "fun uiRequestApply(",
+        "fun uiRequestPayload(",
+        "fun uiRequestRemainingMs(",
+        "fun uiRequestExpired(",
+        "fun uiRequestErrorKey(",
+      ],
+      why: "android UiRequestState.kt 必须定义队列/载荷/倒计时/错误键纯函数",
+    },
+    {
+      side: "web",
+      key: "webView",
+      needles: [
+        "uiRequestApply(",
+        "uiRequestPayload(",
+        "uiRequestErrorKey(",
+        "uiRequestRemainingMs(",
+        "uiRequestExpired(",
+      ],
+      why: "web ui-request.js 必须接纯函数（队列/载荷/错误键/倒计时）",
+    },
+    {
+      side: "android",
+      key: "androidVm",
+      needles: ["uiRequestApply(", "uiRequestPayload(", "uiRequestErrorKey("],
+      why: "android ViewModel.kt 必须接队列/载荷/错误键纯函数",
+    },
+    {
+      side: "android",
+      key: "androidUi",
+      needles: ["uiRequestRemainingMs(", "uiRequestExpired("],
+      why: "android Ui.kt 倒计时必须走纯函数",
+    },
+  ];
+  let a17Hits = 0;
+  let a17Total = 0;
+  for (const spec of uiReqNeedles) {
+    if (!sideExists[spec.side]) continue;
+    const text = readUiReq(uiReqFiles[spec.key]);
+    a17Total += spec.needles.length;
+    if (text === null) {
+      addFail("A17-ui-request-parity", `缺文件 ${relOf(root, uiReqFiles[spec.key])}（${spec.why}）`);
+      continue;
+    }
+    for (const needle of spec.needles) {
+      if (!text.includes(needle)) {
+        addFail("A17-ui-request-parity", `${relOf(root, uiReqFiles[spec.key])} 缺「${needle}」：${spec.why}`);
+      } else {
+        a17Hits += 1;
+      }
+    }
+  }
+  // confirm 拒绝载荷冻结：android confirm body 不得写 cancelled，web 渲染层不得直接写 cancelled 字面量（统一走 uiRequestPayload）。
+  const vmText = readUiReq(uiReqFiles.androidVm);
+  const webViewText = readUiReq(uiReqFiles.webView);
+  const webModelText = readUiReq(uiReqFiles.webModel);
+  const androidModelText = readUiReq(uiReqFiles.androidModel);
+  if (sideExists.android && vmText !== null) {
+    const bodyMatch = /fun confirmUiRequest\([^)]*\)\s*\{([\s\S]*?)\n    \}/.exec(vmText);
+    if (!bodyMatch) {
+      addFail("A17-ui-request-parity", "ViewModel.kt 缺 confirmUiRequest 函数体");
+    } else {
+      const body = bodyMatch[1];
+      if (!body.includes("uiRequestPayload(")) {
+        addFail("A17-ui-request-parity", "confirmUiRequest 必须走 uiRequestPayload（拒绝 => {confirmed:false}）");
+      }
+      if (/["']cancelled["']/.test(body)) {
+        addFail("A17-confirm-reject-cancelled", "confirmUiRequest 拒绝分支不得发 cancelled（应 uiRequestPayload reject => {confirmed:false}）");
+      }
+    }
+  }
+  if (sideExists.web && webViewText !== null) {
+    if (/\bcancelled\b/.test(webViewText)) {
+      addFail("A17-confirm-reject-cancelled", "web ui-request.js 不得直接写 cancelled 载荷（统一走 uiRequestPayload）");
+    }
+  }
+  if (webModelText !== null && (!webModelText.includes("{ cancelled: true }") || !webModelText.includes("{ confirmed: false }"))) {
+    addFail("A17-confirm-reject-cancelled", "web model-ui-request.js 必须冻结取消 { cancelled: true } 与 confirm 拒绝 { confirmed: false } 两套载荷");
+  }
+  if (androidModelText !== null && (!androidModelText.includes('"cancelled" to true') || !androidModelText.includes('"confirmed" to false'))) {
+    addFail("A17-confirm-reject-cancelled", "android UiRequestState.kt 必须冻结取消 cancelled=true 与 confirm 拒绝 confirmed=false 两套载荷");
+  }
+  // android 对话框框架化：UiRequestOverlay 必须用 M3 AlertDialog/Dialog，不得再出现自绘全屏遮罩（fillMaxSize + 0.42f scrim）。
+  const uiText = readUiReq(uiReqFiles.androidUi);
+  if (sideExists.android && uiText !== null) {
+    const start = uiText.indexOf("private fun UiRequestOverlay");
+    const mainMarker = "/* -------------------------------- Main";
+    const markerAt = start >= 0 ? uiText.indexOf(mainMarker, start) : -1;
+    const end = start >= 0 ? (markerAt > start ? markerAt : Math.min(uiText.length, start + 9000)) : -1;
+    const body = start >= 0 ? uiText.slice(start, end) : "";
+    if (!body) {
+      addFail("A17-ui-request-parity", "Ui.kt 缺 UiRequestOverlay");
+    } else {
+      if (!/AlertDialog\s*\(/.test(body) && !/\bDialog\s*\(/.test(body)) {
+        addFail("A17-ui-request-parity", "UiRequestOverlay 必须用 M3 AlertDialog/Dialog 承载（框架化）");
+      }
+      if (/fillMaxSize\s*\(/.test(body) || /Color\.Black\.copy\s*\(\s*alpha\s*=\s*0\.42f/.test(body)) {
+        addFail("A17-android-scrim", "UiRequestOverlay 不得再出现自绘 Box 全屏遮罩（fillMaxSize + 0.42f scrim）");
+      }
+      if (!/RadioButton\s*\(/.test(body)) {
+        addFail("A17-ui-request-parity", "UiRequestOverlay 的 select 选项必须用 RadioButton/可选行");
+      }
+      if (!/TextButton\s*\(/.test(body)) {
+        addFail("A17-ui-request-parity", "UiRequestOverlay 的 confirm 按钮必须用 TextButton");
+      }
+    }
+  }
+  // 409 专用错误键 i18n 两端键表都存在（web 本轮补键；android 既有）。
+  if (sideExists.web) {
+    for (const rel of ["pi-hub-web/i18n.zh-CN.js", "pi-hub-web/i18n.en.js"]) {
+      const text = readUiReq(path.join(root, rel));
+      if (text === null || !text.includes('"error.unknown_ui_request"')) {
+        addFail("A17-ui-request-parity", `${rel} 缺 error.unknown_ui_request 键（409 专用错误键两端统一）`);
+      }
+    }
+  }
+  info.push(`A17 扩展 UI 请求静态面：命中 ${a17Hits}/${a17Total}（纯函数落点 + confirm 拒绝载荷 + AlertDialog/无自绘遮罩 + 409 i18n 键）`);
+
   // ---- A14：渲染层不得定义与 A/B 表声明同名的 fun/function（只调用不红） ----
   const declaredNames = new Set([
     ...extractATablePureNames(aMd),
@@ -700,6 +845,20 @@ const BASE_B_ROWS = [
   ],
 ];
 
+const A17_ANDROID_UI_SNIPPET = [
+  "@Composable private fun UiRequestOverlay(req: UiRequest, vm: AppViewModel) {",
+  "    val left = uiRequestRemainingMs(req.receivedAt, req.timeoutMs, System.currentTimeMillis())",
+  "    if (uiRequestExpired(req.receivedAt, req.timeoutMs, System.currentTimeMillis())) vm.expireUiRequest(req.uiId)",
+  "    AlertDialog(",
+  "        onDismissRequest = { vm.cancelUiRequest(req) },",
+  "        title = {},",
+  "        text = { RadioButton(selected = false, onClick = null) },",
+  "        confirmButton = { TextButton(onClick = {}) {} },",
+  "        dismissButton = {},",
+  "    )",
+  "}",
+].join("\n");
+
 const BASE_FILES = {
   web: {
     "fold-memory.js": "export function resolveFoldOpen() { return true; }\nexport function collapseRunVisibility() { return true; }\n",
@@ -709,12 +868,53 @@ const BASE_FILES = {
     // A16 fixture stubs（真实仓里对应真文件；合成树只放被门检查的最小片段）
     "model-update.js": "const ok = c.source === \"extension\";\n",
     "composer.js": "const items = slashArgumentCandidates(cmd, prefix);\n",
+    // A17 fixture stubs（扩展 UI 请求状态机/载荷/倒计时/错误键 + web 409 i18n 键）
+    "model-ui-request.js": [
+      "export function uiRequestApply(queue, answered, op, uiId) { return { queue, answered }; }",
+      "export function uiRequestPayload(method, action, value) {",
+      "  if (action === \"cancel\") return { cancelled: true };",
+      "  if (action === \"reject\") return { confirmed: false };",
+      "  return null;",
+      "}",
+      "export function uiRequestRemainingMs() { return null; }",
+      "export function uiRequestExpired() { return false; }",
+      "export function uiRequestErrorKey() { return null; }",
+    ].join("\n") + "\n",
+    "ui-request.js": [
+      "const q = uiRequestApply([], [], \"enqueue\", uiId);",
+      "const p = uiRequestPayload(\"confirm\", \"reject\");",
+      "const k = uiRequestErrorKey(409, \"unknown_ui_request\");",
+      "const r = uiRequestRemainingMs(0, 1000, 0);",
+      "const e = uiRequestExpired(0, 1000, 0);",
+    ].join("\n") + "\n",
+    "i18n.zh-CN.js": "export const ZH_CN = { \"error.unknown_ui_request\": \"该请求已过期\" };\n",
+    "i18n.en.js": "export const EN = { \"error.unknown_ui_request\": \"This request has expired\" };\n",
   },
   android: {
     "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\n",
-    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n",
+    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" + A17_ANDROID_UI_SNIPPET + "\n",
     "Api.kt": "// fixture Api.kt\nval subcommands = c.optJSONArray(\"subcommands\")\n",
     "NativeSlash.kt": "// fixture NativeSlash.kt\nfun slashArgumentCandidates() = cmd?.subcommands\nfun slashCompletionAt() = Unit\n",
+    // A17 fixture stubs（队列/载荷/倒计时/错误键纯函数 + ViewModel 调用接线）
+    "UiRequestState.kt": [
+      "fun uiRequestApply(queue: List<String>, answered: List<String>, op: String, uiId: String) = UiRequestQueueState(queue, answered)",
+      "fun uiRequestPayload(method: String, action: String, value: String? = null): Map<String, Any?>? = when (action) {",
+      "    \"cancel\" -> mapOf(\"cancelled\" to true)",
+      "    \"reject\" -> mapOf(\"confirmed\" to false)",
+      "    else -> null",
+      "}",
+      "fun uiRequestRemainingMs(receivedAt: Long, timeoutMs: Long?, nowMs: Long): Long? = null",
+      "fun uiRequestExpired(receivedAt: Long, timeoutMs: Long?, nowMs: Long): Boolean = false",
+      "fun uiRequestErrorKey(status: Int, errorCode: String?): String? = null",
+    ].join("\n") + "\n",
+    "ViewModel.kt": [
+      "// fixture ViewModel.kt",
+      "fun confirmUiRequest(req: UiRequest, allow: Boolean) {",
+      "    val payload = uiRequestPayload(\"confirm\", if (allow) \"allow\" else \"reject\")",
+      "    }",
+      "val a = uiRequestApply(emptyList(), emptyList(), \"enqueue\", \"u1\")",
+      "val b = uiRequestErrorKey(409, null)",
+    ].join("\n") + "\n",
   },
 };
 
@@ -754,7 +954,7 @@ export function selftestCases() {
     "夹具多声明行",
   ];
   const multiDeclDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n" } };
-  const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n";
+  const multiDeclGoodUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" + A17_ANDROID_UI_SNIPPET + "\n";
   const multiDeclBadUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = false\n}\n";
   // A11 定义侧硬化：带端注解的声明行（真源 = B 表），android 侧两个声明函数。
   const hintedDeclRow = [
@@ -769,7 +969,7 @@ export function selftestCases() {
     "`pi-hub-web/process-group.js:2`",
     "夹具定义侧硬化行",
   ];
-  const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n";
+  const hintedDeclUi = "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val f = resolveFoldState()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" + A17_ANDROID_UI_SNIPPET + "\n";
   const hintedDeclBothDefs = { android: { "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\ninternal fun resolveFoldState() = false\n", "Ui.kt": hintedDeclUi } };
   // A12 棘轮阴控：按基线数字生成超基线 / 低于基线的入口锚点样本。
   const a12AndroidEntries = (count) =>
@@ -934,6 +1134,65 @@ export function selftestCases() {
       files: { web: { "model-update.js": "const ok = c.source === \"builtin\";\n" } },
       expectRc: 1,
       expectCode: "A16-slash-parity",
+    },
+    {
+      name: "bad-A17-ui-request-model-missing",
+      why: "web model-ui-request.js 被删掉导出（只剩注释）⇒ A17-ui-request-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: { web: { "model-ui-request.js": "// 导出被删\n" } },
+      expectRc: 1,
+      expectCode: "A17-ui-request-parity",
+    },
+    {
+      name: "bad-A17-confirm-reject-cancelled",
+      why: "android confirmUiRequest 拒绝分支改回发 cancelled ⇒ A17-confirm-reject-cancelled 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "ViewModel.kt": [
+            "// fixture ViewModel.kt",
+            "fun confirmUiRequest(req: UiRequest, allow: Boolean) {",
+            "    val payload = uiRequestPayload(\"confirm\", \"cancelled\")",
+            "    }",
+            "val a = uiRequestApply(emptyList(), emptyList(), \"enqueue\", \"u1\")",
+            "val b = uiRequestErrorKey(409, null)",
+          ].join("\n") + "\n",
+        },
+      },
+      expectRc: 1,
+      expectCode: "A17-confirm-reject-cancelled",
+    },
+    {
+      name: "bad-A17-android-custom-scrim",
+      why: "Ui.kt 的 UiRequestOverlay 恢复自绘 Box 全屏遮罩（fillMaxSize + 0.42f scrim）⇒ A17-android-scrim 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "Ui.kt":
+            "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" +
+            "@Composable private fun UiRequestOverlay(req: UiRequest, vm: AppViewModel) {\n" +
+            "    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))\n" +
+            "    AlertDialog(onDismissRequest = {}, title = {}, text = { RadioButton(selected = false, onClick = null) }, confirmButton = { TextButton(onClick = {}) {} }, dismissButton = {})\n" +
+            "}\n",
+        },
+      },
+      expectRc: 1,
+      expectCode: "A17-android-scrim",
+    },
+    {
+      name: "bad-A17-web-timer-wire-missing",
+      why: "web ui-request.js 删掉倒计时纯函数接线（uiRequestRemainingMs/uiRequestExpired）⇒ A17-ui-request-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "ui-request.js":
+            "const q = uiRequestApply([], [], \"enqueue\", uiId);\n" +
+            "const p = uiRequestPayload(\"confirm\", \"reject\");\n" +
+            "const k = uiRequestErrorKey(409, \"unknown_ui_request\");\n",
+        },
+      },
+      expectRc: 1,
+      expectCode: "A17-ui-request-parity",
     },
     {
       name: "good-A12-ratchet-under-baseline",

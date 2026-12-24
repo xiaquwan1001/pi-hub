@@ -22,8 +22,10 @@
 
 四种入口（M1–M4）+ 两个加分项（M5 TOTP、M6 可信代理），详见 [docs/AUTH.md](AUTH.md)。
 端点的 `auth` 字段声明**主入口**；端点实际接受的身份集合以 `src/server.mjs` 的 `authenticate`
-与各路由首行的 `requireOperator` / `requireAdminToken` 等守卫为准。**`auth` 与路由守卫的对照目前靠人工代码评审**
-（`scripts/check-protocol.mjs` 只核契约 ↔ 生成物，不核服务端鉴权守卫）。
+与各路由首行的 `requireOperator` / `requireAdminToken` 等守卫为准。契约的 `operator: true|false` 声明该路由
+是否调 `requireOperator(req, auth)`（`GET /v1/settings` 可读 `operator:false`，`POST /v1/settings` 写 `operator:true`），
+`sessionToken: true|false` 声明会话窄令牌是否放行（对照 `src/session-token.mjs` 白名单）；两者都由
+`scripts/check-protocol.mjs` 与服务端源码机检对照（`auth` 枚举与 `requireAdminToken` 等其余守卫仍靠代码评审）。
 
 | `auth` | 含义 |
 |---|---|
@@ -47,8 +49,9 @@
 
 清单来自 `src/*.mjs`；`code` 是稳定契约的一部分（客户端按它分支），`message` 只供人读。
 
-> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `errors[]` 副本**：code 集合、`status`（stable/legacy）与 `clients`
+> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `errors[]` 副本**：code 集合与 `status`（stable/legacy）
 > 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web 与 android 分支）。
+> 契约 `errors[].clients` 是**未启用的死字段**（当前 148 条错误码 0 条填写，门也不核对客户端错误码归属），不要依赖它。
 > 加/改/删错误码必须同批改 ① `src/` 抛出处 ② 契约 `errors[]` ③ 本表；只改一处必红。
 > 契约里的 `http` 是人工核对过的展示值（本表「HTTP」列同源），机检只负责 code 集合与 status。
 > `—` = 不在 HTTP 响应体里直接出现（CLI/admin 内部错误对象，或已被上层重新映射）。
@@ -524,7 +527,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 ### SSE 事件
 
-> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `events[]` 副本**：`type` 集合与 `clients` 由图门
+> **本表是 `pi-hub-protocol` 的 `endpoints.json` 的 `events[]` 副本**：`type` 集合、`clients` 与 `scope`
+> （`session`/`global`/`both`，按服务端 emit/`broadcastGlobalEvent`/两条 SSE 边界帧真实投递路径机检）由图门
 > `node scripts/check-protocol.mjs` 四向对照（服务端 `type: "x"` 字面 ↔ 契约 ↔ 本表 ↔ web `case` / android `when (type)`）。
 > 改名/新增/删除事件必须三处同批改；服务端有、本表没有同样红。
 > `forked` 是保留给老客户端的 legacy 事件；`live`/`heartbeat` 不占 `seq`。

@@ -2006,7 +2006,7 @@ function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
  * 与 `sse()` 同一套响应头 / 心跳 / 关闭清理口径，但没有 replay/seq：不读 since、
  * 不写 `id:` 行、不碰任何会话的环形缓冲。连接先写 `live` 边界帧（web/android 现有
  * parser 都要求边界之后才交付帧）与一帧 `live_sessions` 全量快照，之后由
- * `broadcastGlobalFrame` 推 `session_live` / `live_sessions` / `session_added` / `session_deleted`。
+ * `broadcastGlobalFrame` 推 `session_live` / `live_sessions` / `session_added` / `session_renamed` / `session_deleted`。
  * @param {any} req
  * @param {any} res
  * @param {Set<(frame: string) => void>} globalClients 全局订阅写入口集合（`globalEventClients`）
@@ -2132,7 +2132,7 @@ export function createHubServer({
   const newSessionClients = new Set();
   /**
    * 全局 SSE 写入口（`GET /v1/events`，dispatch-r13 U4）：不依附任何会话，无 replay/seq。
-   * 只收全局帧（live_sessions/session_live/session_added/session_deleted）；心跳/关闭同 `sse()`。
+   * 只收全局帧（live_sessions/session_live/session_added/session_renamed/session_deleted）；心跳/关闭同 `sse()`。
    * @type {Set<(frame: string) => void>}
    */
   const globalEventClients = new Set();
@@ -2149,6 +2149,14 @@ export function createHubServer({
         // 断掉的连接由各自 SSE 的 cleanup 移除，不因为一个死连接拖垮整个广播
       }
     }
+  };
+  /**
+   * 全局事件帧统一入口（`broadcastGlobalEvent(type, body)`）：把 `{ type, ...body }` 序列化成无 `id:`
+   * 的全局帧，经 `broadcastGlobalFrame` 同时投给会话流（`newSessionClients`）与全局流（`globalEventClients`）。
+   * 搭成独立 helper 是为了让 `check-protocol` 能从调用点静态抽出「哪些事件走全局投递」（事件 scope 机检）。
+   */
+  const broadcastGlobalEvent = (type, body = {}) => {
+    broadcastGlobalFrame(`data: ${JSON.stringify({ type, ...body })}\n\n`);
   };
   /** 取 registry 里的真会话对象（为了读 activeTools / state；快照里没有 activeTools）。 */
   const sessionObjectFor = (id) => (registry.live instanceof Map ? registry.live.get(id) ?? null : null);
@@ -2212,7 +2220,6 @@ export function createHubServer({
     if (live) lastLiveLiveness.set(ev.id, liveness);
     else lastLiveLiveness.delete(ev.id);
     const payload = {
-      type: "session_live",
       id: ev.id,
       cwd: ev.cwd ?? "",
       live,
@@ -2231,8 +2238,7 @@ export function createHubServer({
       ...(live ? {} : { reason: ev.reason ?? "stop" }),
       ts: Date.now(),
     };
-    const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    broadcastGlobalFrame(frame);
+    broadcastGlobalEvent("session_live", payload);
   };
   // 存活会话状态变化（additive 全局 SSE：session_live）；registry 在下面构造，回调延迟执行。
   const onRegistryLiveEvent = (ev) => {
@@ -2242,7 +2248,16 @@ export function createHubServer({
     log,
     onLiveEvent: onRegistryLiveEvent,
     // 队列影子/帧保持在会话创建时就位（DESIGN §4.4）：首帧 queue 起就带 items/version。
-    onSession: (session) => attachQueueShadow(session),
+    // 会话改名走全局广播（client-audit 04 E2）：pi-session 的 emit() 优先调 globalFrameHook，
+    // 经 broadcastGlobalEvent 同时投递会话流（newSessionClients）与全局流（globalEventClients）。
+    onSession: (session) => {
+      attachQueueShadow(session);
+      session.globalFrameHook = (event) => {
+        if (event?.type !== "session_renamed") return false;
+        broadcastGlobalEvent("session_renamed", { name: event.name ?? null });
+        return true;
+      };
+    },
     // pi-auto 联动（判活）：contract 不可用/身份不符 ⇒ isRowParked 恒 false（fail-open 回到现状）。
     isParked: (row) => rowParked(row),
     // dispatch-r12 §1.2c：回收判据要读 pi-auto 明细（keepAlive / pendingTimers / pendingBg / idleDueAt / nextWakeAt）。
@@ -2301,9 +2316,12 @@ export function createHubServer({
       mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj), liveWaiting: (snap, obj) => rowWaiting(snap, obj) }).sessions.find((r) => r.id === id) ??
       { id, inactive: false, lineage: lineageFor(id) };
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
-    const payload = { type: "session_added", session: row, lineage: row.lineage, parentSessionId: piParentOf(id), reason };
-    const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    broadcastGlobalFrame(frame);
+    broadcastGlobalEvent("session_added", {
+      session: row,
+      lineage: row.lineage,
+      parentSessionId: piParentOf(id),
+      reason,
+    });
     log("session_added", id, reason);
   };
 
@@ -2316,8 +2334,7 @@ export function createHubServer({
    */
   const broadcastSessionDeleted = (id) => {
     if (!id) return;
-    const frame = `data: ${JSON.stringify({ type: "session_deleted", id, reason: "delete" })}\n\n`;
-    broadcastGlobalFrame(frame);
+    broadcastGlobalEvent("session_deleted", { id, reason: "delete" });
     log("session_deleted", id);
   };
   // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。

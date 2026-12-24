@@ -137,7 +137,17 @@ function condSegmentVariants(cond) {
   return [base];
 }
 
-/** @returns {Array<{method:string,path:string}>} */
+/**
+ * 路由首行是否调用 `requireOperator(req, auth)`（client-audit 04 E6 机检口径）。
+ * 只认块体开头（跳过空白与行/块注释）的守卫调用，避免把嵌套子块里的 requireOperator 误算到父路由。
+ */
+function blockStartsWithOperator(text, b) {
+  if (b.open === b.close) return false;
+  const body = text.slice(b.open + 1, b.close);
+  return /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*requireOperator\s*\(\s*req\s*,\s*auth\s*\)/.test(body);
+}
+
+/** @returns {Array<{method:string,path:string,operator:boolean}>} */
 export function extractSourceRoutes(text) {
   const blocks = findBlocks(text);
   const routes = [];
@@ -145,9 +155,10 @@ export function extractSourceRoutes(text) {
   for (const b of blocks) {
     const methods = condMethods(b.cond);
     if (!methods.length) continue; // 无 method 的行只是兜底 404 / 内层再判
+    const operator = blockStartsWithOperator(text, b);
     const literal = condPathname(b.cond);
     if (literal) {
-      for (const method of methods) routes.push({ method, path: literal });
+      for (const method of methods) routes.push({ method, path: literal, operator });
       continue;
     }
     const ownVariants = condSegmentVariants(b.cond);
@@ -173,7 +184,7 @@ export function extractSourceRoutes(text) {
       for (let i = 0; i <= stop; i++) parts.push(seg.has(i) ? seg.get(i) : "*");
       if (!parts.length) continue;
       const p = norm("/" + parts.join("/"));
-      for (const method of methods) routes.push({ method, path: p });
+      for (const method of methods) routes.push({ method, path: p, operator });
     }
   }
   return routes;
@@ -413,24 +424,16 @@ function stripKotlinComments(src) {
 }
 
 /**
- * android 消费面文本（C-A1 口径）：`Api.kt`（HTTP 客户端，沿用既有口径：含其文档注释里对端点路径的引用，
- * 如 `POST /v1/subagents/:runId/steer` 在客户端是由 `subagentSteerPath()` 拼出来的）
- * + i18n 文案表 `Strings*.kt`（去掉注释：用户可见文案里引用契约路径，如 TLS 指纹提示
- * 里的 `/v1/pair/status`）。i18n 把文案从 `Api.kt` 搬进 `Strings*.kt`，消费面必须跟着覆盖，
- * 否则合法搬迁会被误判成「客户端不再消费」。生成物 `ProtocolGenerated.kt` 是契约镜像，不算消费。
+ * android 消费面文本（C-A1 口径）：只认 `Api.kt` 里的真实请求/路径引用（含其文档注释里对端点路径的引用，
+ * 如 `POST /v1/subagents/:runId/steer` 在客户端是由 `subagentSteerPath()` 拼出来的）。
+ * i18n 文案 `Strings*.kt` 里提到路径只是给人看的提示，不是调用——曾把 `GET /v1/pair/status`
+ * 误算成 android 消费（client-audit 04 D5：android 真入口是 `POST /v1/pair/claim`）。
+ * 生成物 `ProtocolGenerated.kt` 是契约镜像，不算消费。
  */
 function androidConsumerText() {
   if (!fs.existsSync(ANDROID_DIR)) return null;
-  const files = ktFiles(ANDROID_DIR).filter((f) => path.basename(f) !== "ProtocolGenerated.kt");
-  if (files.length === 0) return null;
-  const parts = [];
-  if (fs.existsSync(ANDROID_API)) parts.push(`${fs.readFileSync(ANDROID_API, "utf8")}\n`);
-  for (const file of files) {
-    const name = path.basename(file);
-    if (file === ANDROID_API || !/^Strings[A-Za-z]*\.kt$/.test(name)) continue;
-    parts.push(`${stripKotlinComments(fs.readFileSync(file, "utf8"))}\n`);
-  }
-  return parts.join("");
+  if (!fs.existsSync(ANDROID_API)) return null;
+  return fs.readFileSync(ANDROID_API, "utf8");
 }
 
 /** 服务端事件字面量：`type: "x"`（含 `type:"x"`），去掉非事件白名单。 */
@@ -439,7 +442,141 @@ export function extractSourceEventTypes(text) {
   for (const m of text.matchAll(/\btype:\s*"([a-z][a-z0-9_]*)"/g)) {
     if (!NON_EVENT_LITERALS.has(m[1])) out.add(m[1]);
   }
+  // 全局广播 helper 的 type 是第一个参数（payload 对象不必再写一遍 type 字面量）。
+  for (const m of text.matchAll(/\bbroadcastGlobalEvent\(\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
   return out;
+}
+
+/**
+ * 取 `function <name>(...) { ... }` 的块体（按花括号配平；字符串/注释里的括号不参与配平）。
+ * 事件作用域机检（client-audit 04 E2）靠它区分 `sse()`（会话流）与 `sseGlobal()`（全局流）各自直接写出的边界帧。
+ */
+export function extractFunctionBody(text, name) {
+  const m = new RegExp(`\\bfunction\\s+${name}\\s*\\(`).exec(text);
+  if (!m) return "";
+  let i = text.indexOf("{", m.index + m[0].length);
+  if (i < 0) return "";
+  let depth = 0;
+  let out = "";
+  let quote = null;
+  let lineComment = false;
+  let blockComment = false;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    const n = text[i + 1];
+    if (lineComment) {
+      if (c === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (c === "*" && n === "/") {
+        blockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (c === "\\") {
+        out += c + (n ?? "");
+        i++;
+        continue;
+      }
+      out += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "/" && n === "/") {
+      lineComment = true;
+      i++;
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      blockComment = true;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) break;
+    out += c;
+  }
+  return out;
+}
+
+/** 某个流处理函数体里直接 `res.write(...{ type: "x" ...})` 写出的帧类型。 */
+export function extractStreamFrameTypes(body) {
+  const out = new Set();
+  for (const m of body.matchAll(/\btype:\s*"([a-z][a-z0-9_]*)"/g)) {
+    if (!NON_EVENT_LITERALS.has(m[1])) out.add(m[1]);
+  }
+  return out;
+}
+
+/** 全局广播口 `broadcastGlobalEvent("x", ...)` 投递的事件类型（client-audit 04 E2 的广播落点）。 */
+export function extractGlobalBroadcastTypes(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/\bbroadcastGlobalEvent\(\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1]);
+  return out;
+}
+
+/** 会话自身 `emit({type:"x"})` 调用点的事件类型（server 的 `session.emit({type:"forked"})` 等）。 */
+export function extractEmitCallTypes(texts) {
+  const out = new Set();
+  for (const text of texts) {
+    for (const m of text.matchAll(/\.emit\(\s*\{[^}]*?\btype:\s*"([a-z][a-z0-9_]*)"/g)) {
+      if (!NON_EVENT_LITERALS.has(m[1])) out.add(m[1]);
+    }
+  }
+  return out;
+}
+
+/**
+ * 事件作用域（`events[].scope`）机检（client-audit 04 E2）：
+ *   - 投递路径全部来自服务端源码：`broadcastGlobalEvent`（经 `broadcastGlobalFrame` 写
+ *     `newSessionClients` + `globalEventClients`）、`sse()` / `sseGlobal()` 直接写出的边界帧、
+ *     会话模块自身 emit；
+ *   - 两边都到 ⇒ `both`；只到全局 ⇒ `global`；只到会话 ⇒ `session`；
+ *   - 契约声明与推导不一致（含缺 scope / 非法值）即 FAIL。
+ */
+export function checkEventScopes({ events, srcFiles }) {
+  const fails = [];
+  const SCOPE_VALUES = new Set(["session", "global", "both"]);
+  const serverText = srcFiles.find((x) => x.file === "server.mjs")?.text ?? "";
+  const sessionModuleTexts = srcFiles
+    .filter((x) => ["pi-session.mjs", "attached-session.mjs", "queue-shadow.mjs"].includes(x.file))
+    .map((x) => x.text);
+  const broadcastTypes = extractGlobalBroadcastTypes(serverText);
+  const sseTypes = extractStreamFrameTypes(extractFunctionBody(serverText, "sse"));
+  const sseGlobalTypes = extractStreamFrameTypes(extractFunctionBody(serverText, "sseGlobal"));
+  const globalDelivery = new Set([...broadcastTypes, ...sseGlobalTypes]);
+  const sessionDelivery = new Set([
+    ...extractSourceEventTypes(sessionModuleTexts.join("\n")),
+    ...extractEmitCallTypes([...sessionModuleTexts, serverText]),
+    ...sseTypes,
+    ...broadcastTypes,
+  ]);
+  for (const ev of events) {
+    if (!SCOPE_VALUES.has(ev.scope)) {
+      fails.push(`事件 ${ev.type} 的 scope 缺失或非法：${JSON.stringify(ev.scope)}（允许 session/global/both）`);
+      continue;
+    }
+    const want = globalDelivery.has(ev.type)
+      ? sessionDelivery.has(ev.type)
+        ? "both"
+        : "global"
+      : sessionDelivery.has(ev.type)
+        ? "session"
+        : null;
+    if (!want) {
+      fails.push(`事件 ${ev.type} 在服务端源码里找不到 emit/broadcast 落点（scope=${ev.scope} 无从核对）`);
+    } else if (ev.scope !== want) {
+      fails.push(`事件 ${ev.type} 的 scope 契约与投递路径不一致（契约 ${ev.scope}，源码 ${want}）`);
+    }
+  }
+  return fails;
 }
 
 /** web 消费：`case "x":` 事件分发 + `X.type === "x"` / `X.type == "x"`（`typeof X.type === "string"` 是类型守卫，不是事件消费）。 */
@@ -764,8 +901,18 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
   const contractKeys = new Map(contract.map((e) => [key(e), e]));
   const sourceKeys = new Map(source.map((e) => [key(e), e]));
 
+  for (const e of contract) {
+    if (typeof e.operator !== "boolean") fails.push(`端点 ${e.id} 缺 operator 布尔（requireOperator 守卫对照的依据）`);
+    if (typeof e.sessionToken !== "boolean") fails.push(`端点 ${e.id} 缺 sessionToken 布尔（会话窄令牌白名单对照的依据）`);
+  }
   for (const [k, s] of sourceKeys) {
     if (!contractKeys.has(k)) fails.push(`源码有路由、契约没有：${k}（${s.file}）`);
+    else {
+      const ep = contractKeys.get(k);
+      if (typeof ep.operator === "boolean" && ep.operator !== s.operator) {
+        fails.push(`operator 契约与源码不一致：${k}（契约 ${ep.operator}，源码 requireOperator=${s.operator}）`);
+      }
+    }
   }
   for (const [k, e] of contractKeys) {
     if (sourceKeys.has(k)) continue;
@@ -1251,6 +1398,85 @@ function selftest() {
       },
       "端点 files 缺 request.fields",
     );
+    // --- client-audit 04 E2：事件 scope 契约 ↔ 服务端投递落点的一致性（正/阴控） ---
+    schemaCase(
+      "事件 scope 改成与投递路径不符（session_renamed both → session）",
+      (doc) => {
+        doc.events.find((e) => e.type === "session_renamed").scope = "session";
+      },
+      "scope 契约与投递路径不一致",
+    );
+    schemaCase(
+      "事件 scope 缺失",
+      (doc) => {
+        delete doc.events.find((e) => e.type === "text_delta").scope;
+      },
+      "scope 缺失或非法",
+    );
+    write(baseSchema);
+    {
+      const scopeServerPath = path.join(hubTmp, "src/server.mjs");
+      const scopeServerOrig = fs.readFileSync(scopeServerPath, "utf8");
+      const scopeMutated = scopeServerOrig.replace(
+        'broadcastGlobalEvent("session_renamed", { name: event.name ?? null });',
+        '/* selftest mutated: session_renamed 不广播全局 */',
+      );
+      if (scopeMutated === scopeServerOrig) {
+        ok("事件 scope 源码坏样本锚点命中（broadcastGlobalEvent session_renamed 形状变了）", false);
+      } else {
+        fs.writeFileSync(scopeServerPath, scopeMutated);
+        const res = run(true);
+        ok(
+          "服务端 session_renamed 不走全局广播 ⇒ scope 契约 both 与源码 session 不一致 → exit 1",
+          res.status === 1 && res.out.includes("scope 契约与投递路径不一致"),
+        );
+        fs.writeFileSync(scopeServerPath, scopeServerOrig);
+        ok("恢复服务端 session_renamed 全局广播后 rc=0", run() === 0);
+      }
+    }
+    // --- client-audit 04 E6：operator/sessionToken 契约 ↔ 服务端守卫/白名单（正/阴控） ---
+    schemaCase(
+      "operator 契约与源码不一致（settings-set true → false）",
+      (doc) => {
+        doc.endpoints.find((e) => e.id === "settings-set").operator = false;
+      },
+      "operator 契约与源码不一致",
+    );
+    schemaCase(
+      "端点缺 operator 布尔",
+      (doc) => {
+        delete doc.endpoints.find((e) => e.id === "health").operator;
+      },
+      "缺 operator 布尔",
+    );
+    schemaCase(
+      "sessionToken 契约与白名单不一致（handoff true → false）",
+      (doc) => {
+        doc.endpoints.find((e) => e.id === "handoff").sessionToken = false;
+      },
+      "sessionToken 契约与 session-token.mjs 白名单不一致",
+    );
+    write(baseSchema);
+    {
+      const guardServerPath = path.join(hubTmp, "src/server.mjs");
+      const guardServerOrig = fs.readFileSync(guardServerPath, "utf8");
+      const guardMutated = guardServerOrig.replace(
+        'if (url.pathname === "/v1/settings" && method === "GET") {',
+        'if (url.pathname === "/v1/settings" && method === "GET") {\n        requireOperator(req, auth);',
+      );
+      if (guardMutated === guardServerOrig) {
+        ok("operator 源码坏样本锚点命中（GET /v1/settings 路由形状变了）", false);
+      } else {
+        fs.writeFileSync(guardServerPath, guardMutated);
+        const res = run(true);
+        ok(
+          "服务端 GET /v1/settings 多出 requireOperator（契约 operator=false）→ exit 1",
+          res.status === 1 && res.out.includes("operator 契约与源码不一致"),
+        );
+        fs.writeFileSync(guardServerPath, guardServerOrig);
+        ok("恢复服务端 GET /v1/settings 守卫后 rc=0", run() === 0);
+      }
+    }
     write(baseSchema);
     ok("恢复字段 schema 后 rc=0（十次）", run() === 0);
 
@@ -1484,7 +1710,11 @@ fails.push(...generatedWebProblems, ...unknownEndpointIdFails);
 
 // 事件 / 错误码（protocol-r2）：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费
 const srcDir = path.join(HUB, "src");
-const srcTexts = fs.readdirSync(srcDir).filter((f) => f.endsWith(".mjs")).map((f) => fs.readFileSync(path.join(srcDir, f), "utf8"));
+const srcFiles = fs
+  .readdirSync(srcDir)
+  .filter((f) => f.endsWith(".mjs"))
+  .map((file) => ({ file, text: fs.readFileSync(path.join(srcDir, file), "utf8") }));
+const srcTexts = srcFiles.map((x) => x.text);
 const ktTexts = ktFiles(ANDROID_DIR).map((f) => fs.readFileSync(f, "utf8"));
 const docFile = path.join(HUB, "docs/PROTOCOL.md");
 const docMd = fs.existsSync(docFile) ? fs.readFileSync(docFile, "utf8") : null;
@@ -1627,6 +1857,30 @@ if (!schemaLib) {
   if (hasSchema) generatedFails.push(`契约带字段 schema 但缺 ${SCHEMA_MODULE}（字段 schema 校验无从执行）`);
 } else {
   generatedFails.push(...schemaLib.validateContractSchema(contractDoc));
+}
+// 事件作用域（client-audit 04 E2）：契约 scope ↔ 服务端全局广播/会话 emit/两条 SSE 边界帧落点对照。
+generatedFails.push(...checkEventScopes({ events, srcFiles }));
+// 会话窄令牌（client-audit 04 E6）：契约 sessionToken ↔ src/session-token.mjs 的 SESSION_TOKEN_ROUTES 白名单对照。
+{
+  const sessionTokenSrc = path.join(HUB, "src/session-token.mjs");
+  if (!fs.existsSync(sessionTokenSrc)) {
+    generatedFails.push(`缺 src/session-token.mjs（sessionToken 契约无从对照会话窄令牌白名单）`);
+  } else {
+    const mod = await import(pathToFileURL(sessionTokenSrc).href);
+    for (const e of contract) {
+      const concrete = e.path.replace(/:[a-zA-Z][A-Za-z0-9_]*/g, "probe");
+      const allowed = typeof mod.sessionTokenAllows === "function" ? mod.sessionTokenAllows(e.method, concrete) : null;
+      if (allowed === null) {
+        generatedFails.push(`src/session-token.mjs 缺 sessionTokenAllows（sessionToken 契约无从对照）`);
+        break;
+      }
+      if (typeof e.sessionToken === "boolean" && e.sessionToken !== allowed) {
+        generatedFails.push(
+          `sessionToken 契约与 session-token.mjs 白名单不一致：${e.method} ${e.path}（契约 ${e.sessionToken}，实际 ${allowed}）`,
+        );
+      }
+    }
+  }
 }
 fails.push(...generatedFails);
 

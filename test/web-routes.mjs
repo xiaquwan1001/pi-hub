@@ -104,12 +104,12 @@ try {
     const res = await get("/tutorial.html");
     const body = await res.text();
     check("GET /tutorial.html → 200 且免鉴权（不带 cookie/bearer）", res.status === 200);
-    // 教程页走「经典脚本」本地化（`file://` 离线也跑）：恰好 3 个同源 src 脚本，无内联脚本/内联事件
-    // ⇒ CSP `script-src 'self'` 就够，不需额外放宽。
+    // 教程页走「经典脚本」本地化（`file://` 离线也跑）：恰好 4 个同源 src 脚本（含 L3 platform-locale.js），
+    // 无内联脚本/内联事件 ⇒ CSP `script-src 'self'` 就够，不需额外放宽。
     const scriptTags = [...body.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
-    const WANT_SCRIPTS = ["i18n/tutorial.zh-CN.js", "i18n/tutorial.en.js", "tutorial.js"];
+    const WANT_SCRIPTS = ["i18n/tutorial.zh-CN.js", "i18n/tutorial.en.js", "platform-locale.js", "tutorial.js"];
     check(
-      "教程页恰好 3 个同源经典本地化脚本（无内联脚本/内联事件，CSP 不需额外放宽）",
+      "教程页恰好 4 个同源经典本地化脚本（无内联脚本/内联事件，CSP 不需额外放宽）",
       scriptTags.length === WANT_SCRIPTS.length &&
         WANT_SCRIPTS.every((src) => scriptTags.some((t) => t.includes(`src="${src}"`))) &&
         !/<script(?![^>]*\bsrc=)/i.test(body) &&

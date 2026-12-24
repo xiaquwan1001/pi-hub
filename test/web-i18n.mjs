@@ -95,6 +95,8 @@ const predicates = {
  */
 const TUT_ZH = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN;
 const TUT_EN = globalThis.PIHUB_I18N_TUTORIAL_EN;
+// 教程页经典脚本与 SPA 共用 L3 平台语言适配（platform-locale.js）：tutorial.html 先加载它，沙箱同样先跑一遍。
+const PLATFORM_LOCALE_SOURCE = fs.readFileSync(path.join(WEB, "platform-locale.js"), "utf8");
 
 function tutorialDriver(source, ctx) {
   const sandbox = {
@@ -106,6 +108,7 @@ function tutorialDriver(source, ctx) {
   };
   vm.createContext(sandbox);
   sandbox.globalThis = sandbox;
+  vm.runInContext(PLATFORM_LOCALE_SOURCE, sandbox);
   vm.runInContext(source, sandbox);
   return sandbox.PIHUB_TUTORIAL_I18N;
 }
