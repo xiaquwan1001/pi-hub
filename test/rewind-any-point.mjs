@@ -508,8 +508,8 @@ const MUTANTS = [
       },
       {
         file: "server.mjs",
-        find: "            let leafId = file ? lastTreeLeafId(file) : null;",
-        replace: "            let leafId = null;",
+        find: "            const leafId = effectiveLeafIdFromRecords(entries);",
+        replace: "            const leafId = null;",
       },
     ],
   },

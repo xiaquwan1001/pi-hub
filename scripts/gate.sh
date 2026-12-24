@@ -437,6 +437,8 @@ case "$MODE" in
     # rewind-any-point-r1：`/tree <entryId>` 放开任意 entry（before/at 落点语义、幂等 unchanged、悬挂 toolCall
     #   warnings、/tree 进 withQueueLock）+ 非 live `/entries` 读会话文件（不 spawn）；selftest 3 类坏样
     #   （landing 语义恒 at / 非 live 退回空集 / tree 不持锁）必红
+    # attach live-relay ingress + control 平面 + attach 读侧（HUB-CONTRACT §1/§6；临时目录 Unix socket 夹具，不 spawn pi）
+    run_step "attach-relay" 240 node "$HUB/test/attach-relay.mjs"
     run_step "rewind-any-point" 180 node "$HUB/test/rewind-any-point.mjs"
     run_step "rewind-any-point:selftest" 420 node "$HUB/test/rewind-any-point.mjs" --selftest
     # `/tree` 换叶后的 live 回放窗口与顺序三元组计数（dispatch-r12 S3 / U6 根治）：

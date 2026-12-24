@@ -916,8 +916,9 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
       /export function planInlineEdit\(/.test(rewindSrc) &&
       /export function planInlineSubmit\(/.test(rewindSrc) &&
-      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
-      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc) &&
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc) &&
+      /attachRewind: state\.attachRewind === true/.test(read("web/inline-edit.js")) &&
       /export async function abortRunAndWait/.test(app) &&
       /abortRunAndWait\(\{ id: state\.sessionId \}\)/.test(app) &&
       /toast\(REWIND_BUSY_HINT\)/.test(app),
@@ -2071,6 +2072,25 @@ if (process.argv.includes("--selftest")) {
     && /const follow = live \|\| desktopAttach;/.test(modelSrc));
   check("applyPeek 记 state.peeking（不是 follow 才算「只读打开中」）", peekFn.includes("state.peeking = !peek?.follow;"));
   check("applyPeek 记 state.attachReadOnly（仅桌面 owner attach 才为 true；idle/viewer 允许回退）", peekFn.includes("state.attachReadOnly = peek?.attachReadOnly === true") && read("web/state.js").includes("attachReadOnly: false"));
+  // attach-relay-rewind：session.relay 解析 + attachRewind 门控接线（模型层判定 / applyPeek / picker / inline / dialogs）
+  check("peekState 解析 session.relay（兼容 detail.relay）：connected 严格 true + ops 过滤字符串 + rewind 交集",
+    /const nestedRelay = detail\?\.session/.test(modelSrc) &&
+      /const topRelay = detail\?\.relay;/.test(modelSrc) &&
+      /const relayConnected = relayRaw\?\.connected === true;/.test(modelSrc) &&
+      /Array\.isArray\(relayRaw\?\.ops\) \? relayRaw\.ops\.filter\(\(op\) => typeof op === "string"\) : \[\]/.test(modelSrc) &&
+      /const relayRewind = relayConnected && relayOps\.includes\("rewind"\);/.test(modelSrc) &&
+      /const attachReadOnly = !live && desktopAttach && !relayRewind;/.test(modelSrc) &&
+      /attachRelay: \{ connected: relayConnected, ops: relayOps, rewind: relayRewind \}/.test(modelSrc));
+  check("applyPeek 记 state.attachRewind（缺省 false；becomeLive/切会话复位）",
+    peekFn.includes("state.attachRewind = peek?.attachRewind === true") &&
+      read("web/state.js").includes("attachRewind: false") &&
+      /applyPeek\(\{ live: true,[^}]*attachRewind: false/.test(sessionsSrc));
+  check("attach-rewind 接线：rewind-picker/rewind-entry 把 attachRewind 传进 rewindConfirmPlan；inline-edit/dialogs 按 attachRewind 跳过前置 abort 且非 attach 仍 abort",
+    (read("web/rewind-picker.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
+      read("web/rewind-entry.js").includes("attachRewind,") &&
+      read("web/rewind-points.js").includes("if (streaming && !attachRewind) return { action: \"blocked\", messageKey: \"rewind.confirmBusy\" };") &&
+      (read("web/inline-edit.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
+      read("web/dialogs.js").includes("if (state.streaming === true && state.attachRewind !== true) {"));
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
   check("切会话先清旧流与旧提示", /setStreamingUi\(false\);\s*\n\s*\/\/[^\n]*\n\s*state\.claimedFor = null;\s*\n\s*applyPeek\(null\);/.test(sessionsSrc));
 
@@ -5138,8 +5158,8 @@ function r12w2Checks(src) {
   sink(
     "§1.2e 流式中先 abort→等 settled 再 /tree（R9 D1；planInlineEdit/planInlineSubmit needsAbort，不再 busy 拒绝）",
     /export let REWIND_BUSY_HINT = t\("inline\.busyHint"\)/.test(rewind) && ZH["inline.busyHint"] === "正在生成，先停止或等这一轮结束再回滚" &&
-      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewind) &&
-      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewind) &&
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewind) &&
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewind) &&
       /!\/action: "drop".*reason: "streaming"/.test(rewind) === false &&
       /plan\.needsAbort/.test(inlineEdit) &&
       /await abortRunAndWait\(\{ id: edit\.sessionId \?\? state\.sessionId \}\)/.test(inlineEdit) &&
@@ -7320,23 +7340,60 @@ if (process.argv.includes("--selftest")) {
         mp.pluginAdminUnsupported({ status: 404, code: "plugin_not_installed" }) === false &&
         mp.pluginAdminUnsupported({ status: 500 }) === false,
     );
-    const rows = mp.pluginsHostRows({
+    const hostSample = {
       host: {
         settingsPackages: [{ source: "npm:pi-mailbox", scope: "user", exists: true }, { source: "./local-plugin", scope: "user", exists: true }],
         extensions: [{ path: "/agent/extensions/a.js" }],
-        npmPackages: [],
-        localPackages: [],
+        npmPackages: [
+          { name: "pi-hub-client", version: "0.1.7", hasPiManifest: false },
+          { name: "@scope/core", version: "2.0.0", hasPiManifest: true },
+        ],
+        localPackages: [{ path: "/agent/local-packages/local-pkg", name: "local-pkg" }],
       },
-    });
+    };
+    const rows = mp.pluginsHostRows(hostSample);
     check(
-      "w1 插件管理：主机条目保留 source，仅可删来源带 removable",
-      rows.length === 3 &&
+      "w1 插件管理：主机插件行保留 source，仅可删来源带 removable；npm 直接装包不算插件行",
+      rows.length === 4 &&
         rows[0].name === "npm:pi-mailbox" &&
         rows[0].source === "npm:pi-mailbox" &&
         rows[0].removable === true &&
         rows[1].source === "./local-plugin" &&
         rows[1].removable === false &&
-        rows[2].removable === false,
+        rows.some((r) => r.name === "local-pkg" && r.removable === false) &&
+        rows.some((r) => r.name === "/agent/extensions/a.js" && r.removable === false) &&
+        rows.every((r) => r.name !== "pi-hub-client" && r.name !== "@scope/core"),
+    );
+    const groups = mp.pluginsHostGroups(hostSample);
+    const hostCounts = mp.pluginsHostCounts(hostSample);
+    check(
+      "w1 插件管理：主机分组区分 pi install 插件 / 本地扩展 / npm 直接装包（只读、不计入插件数）",
+      groups.plugins.length === 3 &&
+        groups.extensions.length === 1 &&
+        groups.npmPackages.length === 2 &&
+        groups.npmPackages.every((r) => r.removable === false) &&
+        groups.npmPackages[0].hasPiManifest === false &&
+        groups.npmPackages[1].hasPiManifest === true &&
+        hostCounts.plugins === 3 &&
+        hostCounts.extensions === 1 &&
+        hostCounts.npmPackages === 2 &&
+        mp.pluginsNpmRows(hostSample).map((r) => r.name).join(",") === "pi-hub-client,@scope/core" &&
+        mp.pluginsInfoFromApi({ host: hostSample.host, hub: { loaded: [] }, clientIntegrationPoints: [] }, null).host.total === 6,
+    );
+    // 阴控：即使原始 host 行被伪造带 removable/source，npm 直接装包也不得进入插件分组或可删按钮。
+    const badNpmHost = {
+      host: {
+        ...hostSample.host,
+        settingsPackages: [],
+        localPackages: [],
+        npmPackages: [{ name: "pi-hub-client", version: "0.1.7", hasPiManifest: false, source: "npm:pi-hub-client", removable: true }],
+      },
+    };
+    check(
+      "w1 插件管理 阴控：伪造可删的 npm 直接装包仍不算插件/不可删",
+      mp.pluginsHostRows(badNpmHost).length === 1 &&
+        mp.pluginsHostRows(badNpmHost)[0].removable === false &&
+        mp.pluginsHostGroups(badNpmHost).npmPackages.every((r) => r.removable === false && r.source === undefined),
     );
     const search = mp.pluginSearchResults({
       query: "mailbox",

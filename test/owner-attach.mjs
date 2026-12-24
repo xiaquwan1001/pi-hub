@@ -367,8 +367,11 @@ await awaitTest("get_messages：从会话文件投影出完整历史", async () 
   assert.equal(data.messages[2].role, "toolResult");
 });
 
-await awaitTest("get_entries 诚实空集 / get_available_thinking_levels", async () => {
-  assert.deepEqual(await attached.command("get_entries"), { entries: [], leafId: null, nextSince: null });
+await awaitTest("get_entries 读会话文件原始记录（过滤 session 头行）/ get_available_thinking_levels", async () => {
+  const data = await attached.command("get_entries");
+  assert.deepEqual(data.entries.map((e) => e.id), ["m1", "m2", "m3"]);
+  assert.equal(data.leafId, "m3");
+  assert.equal(data.nextSince, "m3");
   assert.deepEqual(await attached.command("get_available_thinking_levels"), { levels: ["off", "low", "medium", "high"] });
 });
 

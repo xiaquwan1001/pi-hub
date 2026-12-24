@@ -23,12 +23,14 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, lastTreeLeafId, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { normalizeBridgeAnswer } from "./bridge-server.mjs";
+import { createAttachRelayServer, relaySummaryOf } from "./attach-relay-server.mjs";
+import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { AUTO_STATUS, LIVENESS, activeExpectWakeOf, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
 import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
@@ -570,14 +572,19 @@ function collectHostExtensions(root, errors) {
   return out;
 }
 
+/** `npm:@scope/pkg@1.2.3` → `@scope/pkg`；非 npm: 源或空名返回 null。 */
+function npmPackageNameOf(source) {
+  if (typeof source !== "string" || !source.startsWith("npm:")) return null;
+  const spec = source.slice(4);
+  const at = spec.lastIndexOf("@");
+  const name = at > 0 ? spec.slice(0, at) : spec;
+  return name || null;
+}
+
 /** settings.json 的 `packages[]`：npm 包解析到 `agentDir/npm/node_modules`，本地路径相对 agentDir。 */
 function resolvePackageDir(source) {
-  if (source.startsWith("npm:")) {
-    const spec = source.slice(4);
-    const at = spec.lastIndexOf("@");
-    const name = at > 0 ? spec.slice(0, at) : spec;
-    return path.join(AGENT_DIR, "npm", "node_modules", ...name.split("/"));
-  }
+  const npmName = npmPackageNameOf(source);
+  if (npmName) return path.join(AGENT_DIR, "npm", "node_modules", ...npmName.split("/"));
   if (/^(?:git|github|https?):/.test(source)) return null; // 远程源没有本地落地路径
   return path.resolve(AGENT_DIR, source);
 }
@@ -628,9 +635,28 @@ function collectSettingsPackages(root, errors) {
   return out;
 }
 
-/** npmPackages：只列 pi 包（`pi` 字段或 `keywords` 含 `pi-package`），出界的 symlink 包剔除。 */
-function collectNpmPackages(root) {
-  const base = path.join(AGENT_DIR, "npm", "node_modules");
+/** settings.json packages 里声明的 npm 包名（去 `npm:` 前缀与 `@version`）。 */
+function declaredNpmPackageNames() {
+  const settings = readJsonFile(path.join(AGENT_DIR, "settings.json"));
+  const names = new Set();
+  if (!settings) return names;
+  const list = Array.isArray(settings.packages) ? settings.packages : [];
+  for (const raw of list) {
+    const source = typeof raw === "string" ? raw : raw?.source;
+    const name = npmPackageNameOf(source);
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+/**
+ * npmPackages：`agentDir/npm/node_modules` 下的 npm 直接装包/依赖（只读，不是 pi install 插件）。
+ * - 已由 settings.json packages 声明的 npm 插件已在 `settingsPackages` 列出，这里不重复列；
+ * - `hasPiManifest` 只认真实 `pi` 字段（`keywords` 含 `pi-package` 只对画廊发现有效，不能当插件）；
+ * - 出界的 symlink 包剔除（realpath 必须落在 agentDir 内）。
+ */
+function collectNpmPackages(root, declaredNpmNames) {
+  const base = path.join(root, "npm", "node_modules");
   const out = [];
   let dirents = [];
   try {
@@ -659,10 +685,12 @@ function collectNpmPackages(root) {
     if (!real || !pathInside(root, real)) continue;
     const pkg = readJsonFile(path.join(dir, "package.json"));
     if (!pkg) continue;
-    const hasPiManifest = Boolean(pkg.pi) || (Array.isArray(pkg.keywords) && pkg.keywords.includes("pi-package"));
-    if (!hasPiManifest) continue;
-    out.push({ name: pkg.name ?? path.basename(dir), version: pkg.version ?? null, hasPiManifest });
+    const name = pkg.name ?? path.basename(dir);
+    if (declaredNpmNames?.has(name)) continue;
+    const hasPiManifest = Boolean(pkg.pi) && typeof pkg.pi === "object" && !Array.isArray(pkg.pi) && Object.keys(pkg.pi).length > 0;
+    out.push({ name, version: pkg.version ?? null, hasPiManifest });
   }
+  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return out;
 }
 
@@ -726,7 +754,7 @@ function describePlugins() {
   };
   const settings = trim(collectSettingsPackages(root, errors));
   const extensions = trim(collectHostExtensions(root, errors));
-  const npm = trim(collectNpmPackages(root));
+  const npm = trim(collectNpmPackages(root, declaredNpmPackageNames()));
   const local = trim(collectLocalPackages(root));
   const truncated = {};
   for (const [name, segment] of [
@@ -1865,12 +1893,148 @@ function writeHistoryTreeCache(session, tree) {
  * 已知限制（与 `navigateTree` 一致）：不生成分支摘要、不追加条目；若回滚后没有发新消息就重开进程，
  * leaf 会按 pi 的加载口径回到文件末条（旧分支数据仍在，不丢）。
  */
-async function navigateSessionTree(session, entryId) {
-  if (session?.mode === "attached") {
+/** 桌面未在 5s 内发回 control_result 的诚实 hint（契约 §6.4：未确认，不谎报成功、不自动重试）。 */
+const ATTACH_REWIND_UNCONFIRMED_HINT = "桌面尚未确认回退，结果可能已生效，请刷新历史确认";
+
+/** control_result{ok:false} 的错误码 → HTTP（HUB-CONTRACT.md §6.4）。 */
+function mapAttachControlError(error) {
+  const rawCode = typeof error?.code === "string" ? error.code : "";
+  const code = rawCode || "bad_request";
+  const message = typeof error?.message === "string" && error.message ? error.message : "";
+  const suffix = message ? `：${message}` : "";
+  if (code === "busy" || code === "cancelled") {
+    const err = new HttpError(409, `桌面拒绝回退（${code}）${suffix}`, "busy");
+    err.hint =
+      code === "cancelled"
+        ? "桌面端取消了这次换叶（session_before_tree hook 取消）；可稍后重试"
+        : "桌面会话正忙：等当前轮次结束、清空编辑器草稿或排队消息后重试";
+    return err;
+  }
+  if (code === "no_host_api") {
+    const err = new HttpError(409, `桌面端不支持回退（no_host_api）${suffix}`, "attached_read_only");
+    err.hint = "桌面 pi 版本缺 navigateTree/sessionManager API；只能在桌面升级 pi 后回退";
+    return err;
+  }
+  // not_found / bad_request / 未知码降级（契约§6.2：非枚举码统一降级 bad_request）
+  const err = new HttpError(400, `桌面拒绝回退（${code}）${suffix}`, "invalid_command_args");
+  err.hint = "entryId 必须是该会话树里存在的条目（可用 /v1/sessions/:id/entries 或 /history 返回的 entryId）";
+  return err;
+}
+
+/** relay.rewind 抛出的传输/超时/单飞错误 → HTTP（§6.4）：timeout→409 busy+未确认 hint；掉线→409 attached_read_only。 */
+function mapAttachRelayError(error) {
+  const code = typeof error?.code === "string" ? error.code : "";
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (code === "relay_timeout") {
+    const err = new HttpError(409, `桌面在等待窗口内未确认回退（${message || "timeout"}）`, "busy");
+    err.hint = ATTACH_REWIND_UNCONFIRMED_HINT;
+    return err;
+  }
+  if (code === "busy" || code === "relay_busy") {
+    const err = new HttpError(409, message || "桌面正在处理另一条回退请求", "busy");
+    err.hint = "上一条回退仍在进行，请稍后重试";
+    return err;
+  }
+  if (code === "relay_disconnected") {
+    const err = new HttpError(409, "桌面 relay 连接已断开，回退未确认（临时退回只读）", "attached_read_only");
+    err.hint = "attach 只读跟随：桌面连接已断开，请刷新历史确认；不会自动重试";
+    return err;
+  }
+  if (code === "relay_unavailable") {
+    const err = new HttpError(409, "attach 会话只读跟随，不能在 hub 端回滚", "attached_read_only");
+    err.hint = "attach 只读跟随：回滚请在桌面端做";
+    return err;
+  }
+  return mapAttachControlError({ code, message });
+}
+
+/**
+ * attach `/tree <entryId>`：经 owners 的 relay control 平面转发 `rewind`（不 spawn、不 fork）。
+ * 读侧先按会话文件 + leaf overlay/pi-undo-pin 校验 target 与幂等；成功复核 leafId === expectedLeaf；
+ * 失败按 HUB-CONTRACT.md §6.4 映射 HTTP（无 relay/ops 无 rewind ⇒ 现状 409 attached_read_only）。
+ */
+async function navigateAttachedSessionTree(session, entryId, { timeoutMs } = {}) {
+  const waitMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : Number.isFinite(session.attachRelayRewindTimeoutMs) && session.attachRelayRewindTimeoutMs > 0
+        ? session.attachRelayRewindTimeoutMs
+        : 5000;
+  const relay = session.attachRelay ?? null;
+  const relayStatus = typeof relay?.status === "function" ? relay.status(session.id) : null;
+  const relayOps = Array.isArray(relayStatus?.ops) ? relayStatus.ops : [];
+  if (!relay || relayStatus?.connected !== true || !relayOps.includes("rewind")) {
     const err = new HttpError(409, "attach 会话只读跟随，不能在 hub 端回滚", "attached_read_only");
     err.hint = "attach 只读跟随：回滚请在桌面端做";
     throw err;
   }
+  const before = await session.command("get_entries");
+  const entries = Array.isArray(before?.entries) ? before.entries : [];
+  const leafIdBefore = before?.leafId ?? null;
+  const target = entries.find((entry) => entry && entry.id === entryId) ?? null;
+  if (!target) {
+    const err = new HttpError(400, `entryId=${JSON.stringify(entryId)} 不存在于该会话树`, "invalid_command_args");
+    err.hint = "entryId 必须是该会话树里存在的条目（可用 /v1/sessions/:id/entries 或 /history 返回的 entryId）";
+    throw err;
+  }
+  const landing = treeLandingOf(target);
+  const expectedLeaf = landing === "before" ? (target.parentId ?? null) : target.id;
+  const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
+  const warnings = danglingToolCallWarnings(entries, expectedLeaf);
+  if (expectedLeaf === leafIdBefore) {
+    // 幂等早退：当前 leaf 已是目标落点（读侧 overlay/pin 已反映），不发 control、不谎报成功。
+    invalidateHistoryTreeCache(session);
+    return {
+      entryId,
+      text,
+      leafId: leafIdBefore,
+      landing,
+      unchanged: true,
+      ...(warnings.length ? { warnings } : {}),
+      message: "已在该点位",
+    };
+  }
+  let result;
+  try {
+    result = await relay.rewind(session.id, entryId, { timeoutMs: waitMs });
+  } catch (err) {
+    throw mapAttachRelayError(err);
+  }
+  if (!result || result.ok !== true) throw mapAttachControlError(result?.error);
+  const leafId = result.leafId ?? null;
+  if (leafId !== expectedLeaf) {
+    const err = new HttpError(
+      409,
+      `桌面回退落点不一致：leafId=${JSON.stringify(leafId)} 与目标落点（landing=${landing}）的 expectedLeaf=${JSON.stringify(expectedLeaf)} 不一致`,
+      "busy",
+    );
+    err.hint = "换叶未确认（leafId 与目标落点不一致）：请刷新 /history 确认当前活动分支后重试";
+    throw err;
+  }
+  try {
+    session.applyLeafOverlay?.(entryId, leafId);
+  } catch {
+    /* overlay 只是读侧加速；写失败不谎报回退失败 */
+  }
+  invalidateHistoryTreeCache(session);
+  const unchanged = result.unchanged === true;
+  return {
+    entryId,
+    text,
+    leafId,
+    landing,
+    unchanged,
+    ...(warnings.length ? { warnings } : {}),
+    message: unchanged
+      ? "已在该点位"
+      : landing === "before"
+        ? "已回到该消息之前（同会话原地换叶；发送新内容后落在新分支）"
+        : "已回退到该点位之后（同会话原地换叶；发送新内容后落在新分支）",
+  };
+}
+
+async function navigateSessionTree(session, entryId, opts = {}) {
+  if (session?.mode === "attached") return navigateAttachedSessionTree(session, entryId, opts);
   const snap = session.snapshot();
   if (snap.isStreaming || snap.isCompacting || LIVE_RUNNING_STATES.has(snap.status)) {
     const err = new HttpError(409, "会话正在生成或压缩中，不能切换历史位置", "busy");
@@ -2093,7 +2257,13 @@ export function createHubServer({
   reaperIntervalMs = 60000,
   autoUpdateIntervalMs = 60000,
   autoUpdate: autoUpdateOptions = {},
+  attachRelay = null,
 } = {}) {
+  // attach relay ingress 默认不启动（测试/历史调用共享真实 XDG_CONFIG/XDG_RUNTIME，自动 bind 会有副作用）；
+  // 生产入口 `src/cli/serve.mjs` 显式传 `attachRelay: true`。对象形式支持 {enabled, socketPath, tokenFile, timeoutMs, ...}。
+  const attachRelayOptions = attachRelay === true ? { enabled: true } : attachRelay && typeof attachRelay === "object" ? attachRelay : null;
+  const attachRelayEnabled = Boolean(attachRelayOptions && attachRelayOptions.enabled !== false);
+  const attachRelayRewindTimeoutMs = Number.isFinite(attachRelayOptions?.timeoutMs) && attachRelayOptions.timeoutMs > 0 ? attachRelayOptions.timeoutMs : 5000;
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
   // 插件管理（搜索/安装/卸载）：唯一子进程边界的实例；默认 agentDir/piBin 取本实例 host 配置。
   const pluginOps = createPluginOps({
@@ -2271,6 +2441,8 @@ export function createHubServer({
   const onRegistryLiveEvent = (ev) => {
     broadcastSessionLive(ev);
   };
+  /** attach relay server（仅 attachRelay 启用时构造；默认 null）。 */
+  let attachRelayServer = null;
   const registry = new Registry({
     log,
     onLiveEvent: onRegistryLiveEvent,
@@ -2279,6 +2451,10 @@ export function createHubServer({
     // 经 broadcastGlobalEvent 同时投递会话流（newSessionClients）与全局流（globalEventClients）。
     onSession: (session) => {
       attachQueueShadow(session);
+      if (attachRelayServer && session?.mode === "attached") {
+        session.attachRelay = attachRelayServer;
+        session.attachRelayRewindTimeoutMs = attachRelayRewindTimeoutMs;
+      }
       session.globalFrameHook = (event) => {
         if (event?.type !== "session_renamed") return false;
         broadcastGlobalEvent("session_renamed", { name: event.name ?? null });
@@ -2294,6 +2470,45 @@ export function createHubServer({
     waitingGraceMs,
     staleActiveMs,
   });
+  /** attach-eligible 判据（relay hello 校验与冷 hub `GET /v1/sessions/:id` 顶层 relay 同口径）：
+   *  已 open 的会话必须是 AttachedSession；否则文件存在且 `readOwner`→`livePlan` 为 attach（不是 hub spawn live）；未知一律 false。 */
+  const isAttachEligibleSession = (sessionId) => {
+    const live = registry.get(sessionId);
+    if (live) return live.mode === "attached";
+    const entry = findSession(sessionId);
+    const file = entry?.file ?? findSessionFileById(sessionId);
+    if (!file) return false;
+    try {
+      return livePlan(readOwner(file), { childPid: null }).kind === "attach";
+    } catch {
+      return false;
+    }
+  };
+  if (attachRelayEnabled) {
+    attachRelayServer = createAttachRelayServer({
+      configDir: attachRelayOptions.configDir ?? CONFIG_DIR,
+      env: attachRelayOptions.env ?? process.env,
+      listenInfo: attachRelayOptions.listenInfo,
+      socketPath: attachRelayOptions.socketPath,
+      tokenFile: attachRelayOptions.tokenFile,
+      token: attachRelayOptions.token,
+      timeoutMs: attachRelayOptions.timeoutMs,
+      helloTimeoutMs: attachRelayOptions.helloTimeoutMs,
+      isAttachEligible: isAttachEligibleSession,
+      onLeafChanged: (sessionId, entryId, leafId) => {
+        const session = registry.get(sessionId);
+        if (!session) return;
+        try {
+          session.applyLeafOverlay?.(entryId, leafId);
+        } catch {
+          /* ignore */
+        }
+        invalidateHistoryTreeCache(session);
+      },
+      log: (...args) => log("attach relay", ...args),
+    });
+  }
+
   /** 判活对账扫描：auto 状态文件（auto_switch off / bg 完成 / timer 增删）变化不一定伴随 pi RPC status 事件。 */
   const scanLiveness = () => {
     const changed = [];
@@ -3541,9 +3756,17 @@ export function createHubServer({
           // peek-mode-r1（只增字段）：有人活生生地拿着这份会话（`mode` = owner 或 viewer）时
           // 告诉客户端它打开了 —— 没有指针 / 不活 / 就是本 hub 的子进程 ⇒ 不给这个字段。
           const holder = peekHolder(live, entry);
+          // attach-rewind（REVIEW P1-1）：冷 hub 首次 peek（registry 还没有 AttachedSession ⇒ `session:null`）
+          // 但会话 attach-eligible 且 relay 已启动时，只增顶层 `relay:{connected,ops}`（与 session.relay 同形，
+          // 不透出 epoch）⇒ 客户端首次打开即可判 attachRewind，不必等 `/events` 建连/二次 peek。
+          // 旧服务端无该字段、旧客户端忽略；GET 只读不 open/spawn。
+          const coldRelay =
+            !live && attachRelayServer && typeof attachRelayServer.status === "function" && isAttachEligibleSession(sessionId)
+              ? relaySummaryOf(attachRelayServer.status(sessionId))
+              : null;
           // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
           // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...(coldRelay ? { relay: coldRelay } : {}), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
@@ -3680,16 +3903,9 @@ export function createHubServer({
             const file = entry.file;
             const records = file ? readSessionRecords(file) : [];
             const entries = records.filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
-            let leafId = file ? lastTreeLeafId(file) : null;
-            if (!leafId) {
-              for (let i = entries.length - 1; i >= 0; i -= 1) {
-                const id = entries[i]?.id;
-                if (typeof id === "string" && id) {
-                  leafId = id;
-                  break;
-                }
-              }
-            }
+            // 与 attach `AttachedSession.command("get_entries")` 同一口径（REVIEW P2-1）：认 `pi-undo-pin` 有效 leaf，
+            // 不把 pin custom 记录自身的 id 当 leafId（pin at=null ⇒ null；坏 pin 忽略）。
+            const leafId = effectiveLeafIdFromRecords(entries);
             return json(res, 200, {
               entries: Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries,
               leafId,
@@ -3697,9 +3913,13 @@ export function createHubServer({
             });
           }
           // pi 在 since 不匹配任何 entry id 时回 success:false（command() 只在这个分支带 .command）
+          // pi 在 since 不匹配任何 entry id 时回 success:false（command() 只在这个分支带 .command）；
+          // attach 的 `command("get_entries", {since})` 直接抛 HttpError(409,...,"stale_cursor")。
           const data = since
             ? await live.command("get_entries", { since }).catch((err) => {
-                if (err.command === "get_entries") throw new HttpError(409, err.message, "stale_cursor");
+                if (err?.code === "stale_cursor" || err.command === "get_entries") {
+                  throw new HttpError(409, err.message, "stale_cursor");
+                }
                 throw new HttpError(500, err.message, "entries_failed");
               })
             : await live.command("get_entries");
@@ -4388,6 +4608,8 @@ export function createHubServer({
     token,
     /** 管理面（重启 / 自更新 / 恢复）；bin 启动成功后用它 markReady。 */
     admin,
+    /** attach relay ingress server（默认 null；仅 attachRelay 启用时非 null；测试/诊断用）。 */
+    attachRelay: attachRelayServer,
     /** 判活对账扫描（默认 ~2s；测试可直接调用一次，或传 livenessScanMs:0 关掉定时器）。 */
     scanLiveness,
     /** 空闲自动更新调度器（测试可直接调 checkAndMaybeUpdate；interval=0 时不起定时器）。 */
@@ -4407,10 +4629,18 @@ export function createHubServer({
           server.off("listening", onListening);
           reject(err);
         };
-        const onListening = () => {
+        const onListening = async () => {
           server.off("error", onError);
           // 绑定成功才可能有「正确」的 URL：给后续 spawn 的会话注入 `PI_HUB_URL`。
           setHubBaseUrl(childBaseUrl());
+          // attach relay fail-open：启动失败只记日志（无 relay ⇒ /tree 维持 409 attached_read_only），不阻止 HTTP listen。
+          if (attachRelayServer) {
+            try {
+              await attachRelayServer.listen();
+            } catch (err) {
+              log("attach relay listen failed", err?.code ?? "", err?.message ?? String(err));
+            }
+          }
           resolve(server.address());
         };
         server.once("error", onError);
@@ -4422,6 +4652,13 @@ export function createHubServer({
       clearInterval(reaper);
       if (livenessTimer) clearInterval(livenessTimer);
       autoUpdateScheduler.stop();
+      if (attachRelayServer) {
+        try {
+          attachRelayServer.close();
+        } catch (err) {
+          log("attach relay close error", err?.message ?? String(err));
+        }
+      }
       registry.closeAll({ force: true });
       return new Promise((resolve) => {
         server.close(() => resolve());

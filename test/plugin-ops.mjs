@@ -624,6 +624,91 @@ try {
         e2eCalls.every((c) => Array.isArray(c.args) && c.args.every((a) => typeof a === "string") && c.opts && typeof c.opts.timeoutMs === "number"),
       JSON.stringify(e2eCalls.map((c) => [c.cmd, c.args])),
     );
+
+    // ---- GET /v1/plugins 主机分类：pi install 插件（settingsPackages） vs npm 直接装包（npmPackages，只读） ----
+    // 夹具：真实 pi 插件（pi 清单 + 常规目录）、仅 pi-package keyword 的库、普通 npm 包、未声明的 pi 清单依赖。
+    const nm = path.join(ROUTE_AGENT, "npm", "node_modules");
+    const writeNpmPkg = (name, pkg, extra) => {
+      const dir = path.join(nm, ...name.split("/"));
+      fs.mkdirSync(dir, { recursive: true });
+      writeJson(dir, "package.json", pkg);
+      if (extra) extra(dir);
+    };
+    writeNpmPkg(
+      "pi-real-plugin",
+      { name: "pi-real-plugin", version: "1.2.3", keywords: ["pi-package"], pi: { extensions: ["./extensions/main.ts"] } },
+      (dir) => {
+        fs.mkdirSync(path.join(dir, "extensions"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "extensions", "main.ts"), "export default {};\n");
+      },
+    );
+    writeNpmPkg(
+      "pi-conventional-plugin",
+      { name: "pi-conventional-plugin", version: "0.3.0", keywords: ["pi-package"] },
+      (dir) => {
+        fs.mkdirSync(path.join(dir, "extensions"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "extensions", "index.ts"), "export default {};\n");
+      },
+    );
+    writeNpmPkg("pi-hub-client", { name: "pi-hub-client", version: "0.1.7", keywords: ["pi", "pi-package", "library"] });
+    writeNpmPkg("plain-lib", { name: "plain-lib", version: "0.0.1" });
+    // P2-2 坏值阴控：非空普通对象以外的 `pi` 字段都不算真实清单。
+    writeNpmPkg("bad-pi-string", { name: "bad-pi-string", version: "1.0.0", pi: "yes" });
+    writeNpmPkg("bad-pi-number", { name: "bad-pi-number", version: "1.0.0", pi: 1 });
+    writeNpmPkg("bad-pi-empty-object", { name: "bad-pi-empty-object", version: "1.0.0", pi: {} });
+    writeNpmPkg("bad-pi-array", { name: "bad-pi-array", version: "1.0.0", pi: [] });
+    writeNpmPkg("@scope/core-lib", {
+      name: "@scope/core-lib",
+      version: "2.0.0",
+      keywords: ["pi-package"],
+      pi: { extensions: ["./src/index.ts"] },
+    });
+    writeJson(ROUTE_AGENT, "settings.json", { packages: ["npm:pi-real-plugin", "npm:pi-conventional-plugin"] });
+
+    const pluginsRes = await call("GET", "/v1/plugins", { headers: bearer });
+    const expectedHost = {
+      declared: ["npm:pi-real-plugin", "npm:pi-conventional-plugin"],
+      npmOnly: ["pi-hub-client", "plain-lib", "@scope/core-lib", "bad-pi-string", "bad-pi-number", "bad-pi-empty-object", "bad-pi-array"],
+      declaredNpm: ["pi-real-plugin", "pi-conventional-plugin"],
+      manifest: {
+        "pi-hub-client": false,
+        "plain-lib": false,
+        "@scope/core-lib": true,
+        "bad-pi-string": false,
+        "bad-pi-number": false,
+        "bad-pi-empty-object": false,
+        "bad-pi-array": false,
+      },
+    };
+    const hostClassification = (body, expected) => {
+      const host = body?.host ?? {};
+      const sources = (host.settingsPackages ?? []).map((p) => (typeof p === "string" ? p : p.source));
+      const npmPackages = Array.isArray(host.npmPackages) ? host.npmPackages : [];
+      const byName = Object.fromEntries(npmPackages.map((p) => [p.name, p]));
+      return (
+        sources.length === expected.declared.length &&
+        expected.declared.every((s) => sources.includes(s)) &&
+        expected.npmOnly.every((name) => Boolean(byName[name])) &&
+        expected.declaredNpm.every((name) => !byName[name]) &&
+        Object.entries(expected.manifest).every(([name, flag]) => byName[name]?.hasPiManifest === flag)
+      );
+    };
+    check(
+      "路由 GET /v1/plugins：声明插件只在 settingsPackages；npmPackages 为未声明的 npm 直接装包且仅真实 pi 清单算 hasPiManifest",
+      pluginsRes.status === 200 && hostClassification(pluginsRes.body, expectedHost),
+      JSON.stringify({ status: pluginsRes.status, host: pluginsRes.body?.host }),
+    );
+    // 阴控：旧缺陷形状（重复列出声明插件 / 仅 keyword 库标 hasPiManifest:true / 坏值 pi 字段算清单）必须被同一判据判红。
+    const buggyBody = structuredClone(pluginsRes.body);
+    buggyBody.host.npmPackages.push({ name: "pi-real-plugin", version: "1.2.3", hasPiManifest: true });
+    const keywordBuggy = structuredClone(pluginsRes.body);
+    keywordBuggy.host.npmPackages.find((p) => p.name === "pi-hub-client").hasPiManifest = true;
+    const badPiBuggy = structuredClone(pluginsRes.body);
+    badPiBuggy.host.npmPackages.find((p) => p.name === "bad-pi-string").hasPiManifest = true;
+    check(
+      "路由 GET /v1/plugins 阴控：旧缺陷分类（重复插件 / keyword 当 pi 清单 / 坏值 pi 字符串当清单）被同一判据判红",
+      !hostClassification(buggyBody, expectedHost) && !hostClassification(keywordBuggy, expectedHost) && !hostClassification(badPiBuggy, expectedHost),
+    );
   } finally {
     await hub.close().catch(() => {});
   }

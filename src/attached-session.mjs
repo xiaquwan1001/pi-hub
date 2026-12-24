@@ -32,6 +32,7 @@ import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { CONTENT_EVENT_TYPES } from "./pi-session.mjs";
 import { isSessionExtensions } from "./pi-args.mjs";
+import { relaySummaryOf } from "./attach-relay-server.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -54,6 +55,36 @@ export const ATTACH_EMITTED_MAX = 4096;
  * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
  */
 const TERMINAL_STOP_REASONS = new Set(["stop", "end_turn", "endTurn", "max_tokens", "length", "content_filter", "aborted", "error"]);
+/** 桌面 rewind 成功后追加的 custom entry 类型（与插件 `REWIND_PIN_ENTRY` 同值；不进 LLM 上下文）。 */
+export const REWIND_PIN_ENTRY = "pi-undo-pin";
+
+/**
+ * 文件权威有效 leaf（不含 overlay），供 attach `get_entries` 与非 live `/entries` 共用同一口径：
+ * - 普通非 session 记录带 string id ⇒ leaf = rec.id；
+ * - `type === "custom" && customType === "pi-undo-pin"` 且 `data.v === 1`：
+ *   `data.at === null` ⇒ leaf = null（根回退）；string 且存在于 entries ⇒ leaf = data.at；坏 pin 忽略（保持上一 leaf）；
+ * - pin 之后的新普通记录覆盖 leaf（回到新记录 id）。
+ * @param {any[]} entries 已过滤掉 `type === "session"` 头行的记录（append 顺序）
+ * @returns {string|null}
+ */
+export function effectiveLeafIdFromRecords(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const ids = new Set();
+  for (const rec of list) if (typeof rec?.id === "string" && rec.id) ids.add(rec.id);
+  let leafId = null;
+  for (const rec of list) {
+    if (rec?.type === "custom" && rec?.customType === REWIND_PIN_ENTRY) {
+      const data = rec.data;
+      if (data && typeof data === "object" && data.v === 1) {
+        if (data.at === null) leafId = null;
+        else if (typeof data.at === "string" && ids.has(data.at)) leafId = data.at;
+      }
+      continue;
+    }
+    if (typeof rec?.id === "string" && rec.id) leafId = rec.id;
+  }
+  return leafId;
+}
 
 /** assistant 消息是否以工具调用收尾（这一轮还在等工具结果/下一次模型调用）。 */
 function hasToolCall(content) {
@@ -146,6 +177,13 @@ export class AttachedSession {
     this.sessionFile = opts.sessionFile;
     this.owner = opts.owner;
     this.mode = "attached";
+    /** attach relay server 引用（server.mjs 在 onSession 注入）；只经 status() 暴露 connected/ops。 */
+    this.attachRelay = null;
+    /**
+     * attach leaf 覆盖（control_result / leaf_changed 先到、pin 还没落盘时优先）：
+     * `{leafId, entryId, at}`；tail 读到任何新非 session 记录后清除，回到文件权威（pi-undo-pin）。
+     */
+    this.leafOverlay = null;
     /** per-session 扩展请求：attach 不 spawn，hub 改不了桌面写者的扩展加载（回显 controllable:false）。 */
     this.extensionsRequested = isSessionExtensions(opts.extensions) ? opts.extensions : null;
     this.firstUserText = null;
@@ -338,6 +376,7 @@ export class AttachedSession {
       this.log("attach resync", this.id, `ino=${stat.ino} size=${stat.size}`);
       this.tail = { ino: stat.ino, consumed: stat.size, partial: Buffer.alloc(0) };
       this.treeLeafId = lastTreeLeafId(this.sessionFile);
+      this.leafOverlay = null;
       this.#refreshProjection({ resynced: true });
       return;
     }
@@ -448,6 +487,8 @@ export class AttachedSession {
    */
   #noteTreeRecord(rec) {
     if (!rec || rec.type === "session") return;
+    // 任何新树记录落盘 ⇒ 文件重新成为 leaf 权威（覆盖只在 pin/新记录落盘前兜底）。
+    if (this.leafOverlay) this.leafOverlay = null;
     if (typeof rec.id !== "string" || !rec.id) return;
     const prev = this.treeLeafId;
     this.treeLeafId = rec.id;
@@ -585,7 +626,7 @@ export class AttachedSession {
     if (type === "get_state") return this.#state();
     if (type === "get_messages") return { messages: readHistory(this.sessionFile) };
     if (type === "get_session_stats") return this.#stats();
-    if (type === "get_entries") return { entries: [], leafId: null, nextSince: null };
+    if (type === "get_entries") return this.#entries(payload);
     if (type === "get_available_thinking_levels") return { levels: ["off", "low", "medium", "high"] };
     if (READ_ONLY_COMMANDS.has(type)) return null;
     throw this.#readOnlyError(type);
@@ -635,6 +676,47 @@ export class AttachedSession {
       attachments,
       skipped,
     };
+  }
+
+  /**
+   * compute effective leaf from session records in append order:
+   * - ordinary non-session record with string id ⇒ leaf = rec.id;
+   * - `type === "custom" && customType === "pi-undo-pin"` with `data.v === 1` and `data.at` string|null ⇒ leaf = data.at
+   *   (a string `at` must exist in entries; invalid/missing pins are ignored, keeping the previous leaf);
+   * - overlay (`this.leafOverlay`) wins over the file until the next tail tree record clears it.
+   */
+  #entries(payload = {}) {
+    const records = readSessionRecords(this.sessionFile);
+    const entries = records.filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
+    const ids = new Set();
+    for (const rec of entries) if (typeof rec?.id === "string" && rec.id) ids.add(rec.id);
+    let leafId = effectiveLeafIdFromRecords(entries);
+    if (this.leafOverlay) {
+      const overlayLeaf = this.leafOverlay.leafId;
+      if (overlayLeaf === null || (typeof overlayLeaf === "string" && ids.has(overlayLeaf))) leafId = overlayLeaf;
+    }
+    const since = typeof payload?.since === "string" && payload.since ? payload.since : null;
+    let sliced = entries;
+    if (since) {
+      const index = entries.findIndex((rec) => rec?.id === since);
+      if (index < 0) throw new HttpError(409, `since cursor ${JSON.stringify(since)} is not an entry id in this session`, "stale_cursor");
+      sliced = entries.slice(index + 1);
+    }
+    return { entries: sliced, leafId, nextSince: leafId ?? since };
+  }
+
+  /**
+   * Record an attach leaf override (from control_result/leaf_changed) without mutating the session file.
+   * Accepted shapes: `(entryId, leafId)` or `(leafId)` (entryId omitted ⇒ null).
+   */
+  applyLeafOverlay(entryId, leafId) {
+    if (leafId === undefined) {
+      leafId = entryId;
+      entryId = null;
+    }
+    if (leafId !== null && (typeof leafId !== "string" || !leafId)) return false;
+    this.leafOverlay = { leafId, entryId: typeof entryId === "string" && entryId ? entryId : null, at: Date.now() };
+    return true;
   }
 
   #state() {
@@ -724,6 +806,7 @@ export class AttachedSession {
 
   /** 与 `LiveSession.snapshot()` 同形（server 的会话列表/状态接口直接吃它）+ attach 专有字段。 */
   snapshot() {
+    const relayStatus = typeof this.attachRelay?.status === "function" ? this.attachRelay.status(this.id) : null;
     return {
       id: this.id,
       cwd: this.cwd,
@@ -742,6 +825,8 @@ export class AttachedSession {
       ownerPid: this.owner?.pid ?? null,
       // 只增字段：与 LiveSession 同形；attached 时 controllable:false（hub 不可控）。
       extensions: this.extensionsSnapshot(),
+      // 只增字段（additive）：attach relay 连接状态；旧客户端忽略。缺省未连接/空 ops。
+      relay: relaySummaryOf(relayStatus),
     };
   }
 
@@ -792,6 +877,7 @@ export class AttachedSession {
     this.state.sessionName = this.name;
     this.tail = { ino: null, consumed: 0, partial: Buffer.alloc(0) };
     this.treeLeafId = null;
+    this.leafOverlay = null;
     return oldId;
   }
 

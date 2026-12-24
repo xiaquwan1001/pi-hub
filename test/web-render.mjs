@@ -6422,6 +6422,108 @@ const SCENARIO_RW7 = `(async () => {
   } catch (e) { return { __rw: "rw7", __error: String((e && e.stack) || e) }; }
 })()`;
 
+const SCENARIO_RW8 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    const model = await import(modUrl("model.js"));
+    const picker = await import(modUrl("rewind-picker.js"));
+    const { state } = await import(modUrl("state.js"));
+    const calls = window.__rw.calls;
+    const $ = (id) => document.getElementById(id);
+    const owner = { pid: 9, alive: true, mode: "owner" };
+    // 正控：桌面 owner attach + session.relay connected + ops 含 rewind ⇒ 放行确认并能发 /tree
+    const okPeek = model.peekState({
+      live: false,
+      viewer: owner,
+      session: { id: "rw-s", relay: { connected: true, ops: ["rewind"] } },
+    });
+    state.peeking = !okPeek.follow;
+    state.attachReadOnly = okPeek.attachReadOnly;
+    state.attachRewind = okPeek.attachRewind;
+    state.streaming = false;
+    $("btn-open-rewind-picker").click();
+    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const baseOk = calls.length;
+    document.querySelector('[data-rewind-entry="a2"]').click();
+    const okConfirm = {
+      shown: $("rewind-picker-confirm").hidden === false,
+      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
+      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
+      toast: $("toast").textContent,
+    };
+    document.querySelector("[data-rewind-confirm]")?.click();
+    await waitFor(() => calls.slice(baseOk).some((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0));
+    await waitFor(() => $("rewind-picker").hidden === true);
+    await wait(80);
+    const okCmd = calls.slice(baseOk).find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    const okResult = {
+      peek: {
+        attachReadOnly: okPeek.attachReadOnly,
+        attachRewind: okPeek.attachRewind,
+        relayConnected: okPeek.attachRelay?.connected,
+        relayOps: okPeek.attachRelay?.ops,
+        relayRewind: okPeek.attachRelay?.rewind,
+        note: okPeek.note,
+      },
+      confirm: okConfirm,
+      cmdBody: okCmd ? okCmd.body : null,
+      modalClosed: $("rewind-picker").hidden === true,
+    };
+    // 阴控：旧服务端无 relay ⇒ attachReadOnly=true 预拦（confirmRewindEntry disabled + 只读文案 + 零新命令）
+    const oldPeek = model.peekState({ live: false, viewer: owner });
+    state.attachReadOnly = oldPeek.attachReadOnly;
+    state.attachRewind = oldPeek.attachRewind;
+    const baseOld = calls.length;
+    const oldBlocked = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    await wait(40);
+    const oldResult = {
+      attachReadOnly: oldPeek.attachReadOnly,
+      attachRewind: oldPeek.attachRewind,
+      action: oldBlocked.action,
+      message: oldBlocked.message ?? "",
+      toast: $("toast").textContent,
+      newCmds: calls.slice(baseOld).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+    };
+    // 阴控：relay connected 但 ops=["other"]（无 rewind）/ 坏值 ⇒ 仍只读预拦
+    const otherPeek = model.peekState({
+      live: false,
+      viewer: owner,
+      session: { relay: { connected: true, ops: ["other"] } },
+    });
+    state.attachReadOnly = otherPeek.attachReadOnly;
+    state.attachRewind = otherPeek.attachRewind;
+    const otherBlocked = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    const badPeek = model.peekState({
+      live: false,
+      viewer: owner,
+      session: { relay: { connected: "true", ops: "rewind" } },
+    });
+    const otherResult = {
+      attachReadOnly: otherPeek.attachReadOnly,
+      attachRewind: otherPeek.attachRewind,
+      action: otherBlocked.action,
+      message: otherBlocked.message ?? "",
+      toast: $("toast").textContent,
+      badAttachReadOnly: badPeek.attachReadOnly,
+      badAttachRewind: badPeek.attachRewind,
+      badRelay: badPeek.attachRelay,
+    };
+    // 正控：streaming + attachRewind ⇒ 不预拦（可进入确认；不在此确认发命令）
+    state.streaming = true;
+    state.attachReadOnly = okPeek.attachReadOnly;
+    state.attachRewind = okPeek.attachRewind;
+    const streamed = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    picker.closeRewindPicker();
+    state.streaming = false;
+    state.peeking = window.__rw.prev.peeking;
+    state.attachReadOnly = window.__rw.prev.attachReadOnly;
+    state.attachRewind = false;
+    return { __rw: "rw8", okResult, oldResult, otherResult, streamAction: streamed.action, streamMessage: streamed.message ?? "" };
+  } catch (e) { return { __rw: "rw8", __error: String((e && e.stack) || e) }; }
+})()`;
+
 const SCENARIO_RW_CLEANUP = `(async () => {
   try {
     ${MODULE_URL_HELPER}
@@ -6608,6 +6710,32 @@ function rwRenderChecks(obs) {
       r6?.rMissing?.menu?.ariaDisabled === "true" && String(r6?.rMissing?.menu?.title).includes("entryId") &&
       String(r6?.rMissing?.toast).includes("entryId") && r6?.rMissing?.modalOpen === false && r6?.rMissing?.newCommands === 0,
     err(r6) || JSON.stringify(r6?.rMissing),
+  );
+  const r8 = step("rw8");
+  add(
+    "RW8：desktop owner attach + session.relay connected+ops 含 rewind ⇒ attachReadOnly=false/attachRewind=true、文案仍「实时跟随」、放行确认并发 /tree a2",
+    r8?.okResult?.peek?.attachReadOnly === false && r8?.okResult?.peek?.attachRewind === true &&
+      r8?.okResult?.peek?.relayConnected === true && r8?.okResult?.peek?.relayRewind === true &&
+      r8?.okResult?.peek?.relayOps?.includes("rewind") === true &&
+      String(r8?.okResult?.peek?.note).includes("实时跟随") && !String(r8?.okResult?.peek?.note).includes("接管") &&
+      r8?.okResult?.confirm?.shown === true && r8?.okResult?.confirm?.entry === "a2" &&
+      r8?.okResult?.cmdBody?.text === "/tree a2" && r8?.okResult?.modalClosed === true,
+    err(r8) || JSON.stringify(r8?.okResult),
+  );
+  add(
+    "RW8：阴控 旧服务端无 relay / ops=[other] / relay 坏值 ⇒ attachReadOnly=true/attachRewind=false + confirmRewindEntry disabled(只读会话不能回退) + 零命令",
+    r8?.oldResult?.attachReadOnly === true && r8?.oldResult?.attachRewind === false &&
+      r8?.oldResult?.action === "disabled" && String(r8?.oldResult?.message).includes("只读会话不能回退") &&
+      String(r8?.oldResult?.toast).includes("只读会话不能回退") && r8?.oldResult?.newCmds === 0 &&
+      r8?.otherResult?.attachReadOnly === true && r8?.otherResult?.attachRewind === false &&
+      r8?.otherResult?.action === "disabled" && String(r8?.otherResult?.message).includes("只读会话不能回退") &&
+      r8?.otherResult?.badAttachReadOnly === true && r8?.otherResult?.badAttachRewind === false,
+    err(r8) || JSON.stringify({ old: r8?.oldResult, other: r8?.otherResult }),
+  );
+  add(
+    "RW8：streaming + attachRewind ⇒ confirmRewindEntry 放行进入确认（不因流式 blocked）",
+    r8?.streamAction === "confirm",
+    err(r8) || JSON.stringify({ action: r8?.streamAction, msg: r8?.streamMessage }),
   );
   return results;
 }
@@ -6846,6 +6974,7 @@ const RUNTIME_STEPS = [
   SCENARIO_RW5,
   SCENARIO_RW6,
   SCENARIO_RW7,
+  SCENARIO_RW8,
   SCENARIO_RW_CLEANUP,
   // 场景 SIDEBAR / DROP（user-todo-20261221-r3 web-ui）：折叠侧栏气泡栏不漏 + 全页面拖拽附件
   { viewport: { width: 1400, height: 900 } },

@@ -30,7 +30,8 @@ export async function run(ctx) {
   const port = listen.port;
   const host = listen.host;
 
-  const hub = createHubServer({ pruneUploads: true });
+  // 生产入口启用 attach live-relay ingress（默认 createHubServer 不启动，避免测试共享真实 XDG 的副作用）。
+  const hub = createHubServer({ pruneUploads: true, attachRelay: true });
 
   let address;
   try {

@@ -717,6 +717,67 @@ async function w8(h) {
   check("W8 流式中点 ✎ 顺序：先 /abort → 再 /history 补锚点 → 进入编辑", u3.some((u) => u.includes("/abort")) && u3.findIndex((u) => u.includes("/abort")) < u3.findIndex((u) => u.includes("/history")) && seeded3.liveUser.entryId === "u-abort-stream" && Boolean(editorOf(seeded3.liveUser)), JSON.stringify(u3));
 }
 
+// ---------- W9（attach-relay-rewind）：attach + relay rewind 可用时跳过前置 abort，直接 /tree ----------
+
+async function w9(h) {
+  // ① 点编辑/回退：桌面 owner attach 且 relay rewind 可用、streaming=true ⇒ **不** POST /abort，直接开编辑器
+  seed(h, { streaming: true });
+  h.state.attachReadOnly = false;
+  h.state.attachRewind = true;
+  const userItem = h.state.items[0];
+  route = (url) => {
+    if (url.includes("/abort")) return { status: 409, body: { error: { code: "attached_read_only", message: "attach 只读", hint: "attach 只读跟随：回滚请在桌面端做" } } };
+    return okRoute(url);
+  };
+  await h.dialogs.runMsgAction("rewind", userItem);
+  check("W9 attachRewind 时流式中点编辑不先 POST /abort（不被 409 attached_read_only 阻断）",
+    requests.every((r) => !r.url.includes("/abort")), JSON.stringify(requests.map((r) => `${r.method}:${r.url}`)));
+  check("W9 跳过 abort 后直接进入编辑框（锚 e1、零 /command）",
+    Boolean(editorOf(userItem)) && h.inlineEdit.activeInlineEdit()?.entryId === "e1" && commandRequests().length === 0,
+    `${h.node("toast").textContent} / ${h.inlineEdit.activeInlineEdit()?.entryId}`);
+  check("W9 planInlineEdit streaming+attachRewind ⇒ start 且无 needsAbort",
+    h.rewind.planInlineEdit({ item: { role: "user", entryId: "e1" }, sessionId: "s1", streaming: true, attachRewind: true }).needsAbort !== true);
+  // ② 提交：流式中仍不 abort，直接 /command /tree e1 → 刷新历史 → prompt（owner handler 自己 abort+waitIdle）
+  requests = [];
+  const parts = partsOf(editorOf(userItem));
+  if (parts?.textarea) parts.textarea.value = "attach 改过的";
+  if (parts?.send) fire(parts.send, "click");
+  await flush();
+  const urls = requests.map((r) => `${r.method}:${r.url}`);
+  const cmdIdx = requests.findIndex((r) => isCommandUrl(r.url));
+  const histIdx = requests.findIndex((r) => r.url.includes("/history"));
+  const promptIdx = requests.findIndex((r) => r.url.includes("/prompt"));
+  check("W9 提交顺序：/tree /command → /history → /prompt，且零 /abort", Boolean(parts?.send) && requests.every((r) => !r.url.includes("/abort")) && cmdIdx >= 0 && histIdx > cmdIdx && promptIdx > histIdx, JSON.stringify(urls));
+  check('W9 /command body = {text:"/tree e1"}，prompt 带编辑后文本（mailbox prompt 由后续链路发）',
+    JSON.stringify(bodyOf(commandRequests()[0])) === '{"text":"/tree e1"}' && bodyOf(promptRequests()[0])?.text === "attach 改过的",
+    `${JSON.stringify(bodyOf(commandRequests()[0]))} / ${JSON.stringify(bodyOf(promptRequests()[0]))}`);
+  check("W9 planInlineSubmit streaming+attachRewind ⇒ rewindThenSend 且无 needsAbort",
+    h.rewind.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x", attachRewind: true }).needsAbort !== true);
+  // ③ 阴控：attachRewind=false（旧服务端/无 relay）时仍先 abort，绝不放行跳过
+  seed(h, { streaming: true });
+  h.state.attachRewind = false;
+  const item2 = h.state.items[0];
+  requests = [];
+  route = (url) => (url.includes("/abort") ? { status: 409, body: { error: { code: "attached_read_only", message: "attach 只读", hint: "attach 只读跟随：回滚请在桌面端做" } } } : okRoute(url));
+  await h.dialogs.runMsgAction("rewind", item2);
+  check("W9 阴控 attachRewind=false 流式中仍先 POST /abort，409 阻断不进入编辑",
+    requests.some((r) => r.url.includes("/abort")) && !editorOf(item2),
+    JSON.stringify(requests.map((r) => `${r.method}:${r.url}`)));
+  const blocked = h.rewind.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x" });
+  check("W9 阴控 planInlineSubmit 默认（attachRewind 缺省）流式仍 needsAbort=true", blocked.needsAbort === true);
+  // ④ rewindConfirmPlan：attachRewind 时流式放行确认；只读/缺 entry 仍拦
+  const rp = h.rewindAny;
+  const pAttach = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true, attachRewind: true });
+  const pDefault = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true });
+  const pRo = rp.rewindConfirmPlan({ streaming: true, readOnly: true, hasEntry: true, attachRewind: true });
+  check("W9 rewindConfirmPlan streaming+attachRewind ⇒ confirm；默认流式仍 blocked；只读仍 disabled(confirmReadOnly)",
+    pAttach.action === "confirm" && pDefault.action === "blocked" && pDefault.messageKey === "rewind.confirmBusy" &&
+      pRo.action === "disabled" && pRo.messageKey === "rewind.confirmReadOnly",
+    JSON.stringify({ pAttach, pDefault, pRo }));
+  h.state.streaming = false;
+  h.state.attachRewind = false;
+}
+
 // ---------- 纯函数 + 静态不变量 ----------
 
 function pureChecks(h) {
@@ -769,7 +830,10 @@ function pureChecks(h) {
   // ---- N1 静态：settled 主动补锚点 + 点击回退时按需补 ----
   const appSrcN1 = read("web/app.js");
   check("静态：settled 收口主动补 live entryId（N1：轮结束/abort 即补锚点）", /case "settled":[\s\S]*?reconcileLiveEntryIds\(\)/.test(appSrcN1));
-  check("静态：rewindTo 流式中先 abort→等 settled，缺 entryId 再 reconcileLiveEntryIds（R9 D1/N1）", /if \(state\.streaming === true\) \{[\s\S]{0,160}?abortRunAndWait\(\{ id: state\.sessionId \}\)[\s\S]{0,200}?if \(!userItem\.entryId\) await reconcileLiveEntryIds\(\);[\s\S]{0,80}?startInlineEdit\(userItem\)/.test(dialogsSrc));
+  check("静态：rewindTo 流式中先 abort→等 settled（attachRewind 不跳过），缺 entryId 再 reconcileLiveEntryIds（R9 D1/N1）", /if \(state\.streaming === true && state\.attachRewind !== true\) \{[\s\S]{0,160}?abortRunAndWait\(\{ id: state\.sessionId \}\)[\s\S]{0,200}?if \(!userItem\.entryId\) await reconcileLiveEntryIds\(\);[\s\S]{0,80}?startInlineEdit\(userItem\)/.test(dialogsSrc));
+  check("静态（attach-rewind）：inline-edit 把 state.attachRewind 传进 planInlineEdit/planInlineSubmit；rewindTo 在 attachRewind=true 时跳过前置 abort",
+    (inlineSrc.match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
+      dialogsSrc.includes("if (state.streaming === true && state.attachRewind !== true) {"));
   check(
     "静态：用户消息旁 ✎ title=「修改」（不再是旧长文案）",
     /act: "rewind", icon: USER_TOOL_ICONS\.rewind, label: t\("messages\.edit"\)/.test(messagesSrc) && !/label: "回到此处编辑"/.test(messagesSrc),
@@ -827,11 +891,11 @@ function pureChecks(h) {
       /toast\(REWIND_BUSY_HINT\)/.test(inlineSrc),
   );
   check(
-    "静态（R9）：streaming 不再 drop/blocked（planInlineEdit/planInlineSubmit 返回 needsAbort）",
+    "静态（R9）：streaming 不再 drop/blocked（planInlineEdit/planInlineSubmit 非 attachRewind 时返回 needsAbort）",
     !/action: "drop", entryId: anchor \|\| null, item, reason: "streaming"/.test(rewindSrc) &&
       !/action: "blocked"/.test(rewindSrc) &&
-      /streaming \? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
-      /streaming \? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc),
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "start", entryId: anchor, item, needsAbort: true \}/.test(rewindSrc) &&
+      /streaming && !attachRewind\s*\n\s*\? \{ action: "rewindThenSend", entryId: anchor, needsAbort: true \}/.test(rewindSrc),
   );
   check("静态：messages patchUserItem 在 editing 时跳过（不覆盖行内编辑框）", /if \(item\.editing === true\) return;/.test(messagesSrc));
 }
@@ -1178,6 +1242,7 @@ async function runScenario(webRoot) {
   await w6(h);
   await w7(h);
   await w8(h);
+  await w9(h);
   pureChecks(h);
   rewindAnyChecks(h.rewindAny);
   rewindEntryChecks(h);
@@ -1191,7 +1256,7 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "pure", "RW-pure", "静态"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "pure", "RW-pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }
@@ -1291,10 +1356,35 @@ async function selftest() {
       note: "流式中去掉自动 abort（点 ✎ 不再先调 abort 端点）⇒ W6 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "dialogs.js", "  if (state.streaming === true) {\n    const idle = await abortRunAndWait({ id: state.sessionId });\n    if (!idle) {\n      toast(REWIND_BUSY_HINT);\n      return;\n    }\n  }\n", "");
+        patch(web, "dialogs.js", "  if (state.streaming === true && state.attachRewind !== true) {\n    const idle = await abortRunAndWait({ id: state.sessionId });\n    if (!idle) {\n      toast(REWIND_BUSY_HINT);\n      return;\n    }\n  }\n", "");
         const h = await makeHarness(web);
         current = [];
         await w6(h);
+        return current;
+      },
+    },
+    {
+      name: "attach-rewind-always-skip-abort",
+      note: "把 attachRewind 恒当真（旧服务端/非 attach 也跳过 abort）⇒ W6 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "dialogs.js", "if (state.streaming === true && state.attachRewind !== true) {", "if (false) {");
+        const h = await makeHarness(web);
+        current = [];
+        await w6(h);
+        return current;
+      },
+    },
+    {
+      name: "attach-rewind-never-skip",
+      note: "attachRewind 不跳过前置 abort（回到旧路径）⇒ W9 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "dialogs.js", "if (state.streaming === true && state.attachRewind !== true) {", "if (state.streaming === true) {");
+        patch(web, "inline-edit.js", "    attachRewind: state.attachRewind === true,\n  });", "    attachRewind: false,\n  });");
+        const h = await makeHarness(web);
+        current = [];
+        await w9(h);
         return current;
       },
     },

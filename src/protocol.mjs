@@ -31,7 +31,8 @@ export const CONNECTION = {
  * 这里是服务端副本，由 `scripts/check-protocol.mjs` 对齐（不一致即红）。每个条目都是本构建真实提供的能力：
  *   queue-rewrite（队列改写端点）/ bridge-answer（sudo bridge 回答端点）/ session-inactive（会话不活跃标记）/
  *   global-sse（全局 /v1/events 流）/ handoff（交接端点）/ session-create-idempotency（clientRequestId 幂等）/
- *   prompt-idempotency（clientMessageId 幂等）/ error-retry（统一 errorEnvelope retryable/retryAfterMs + Retry-After）。
+ *   prompt-idempotency（clientMessageId 幂等）/ error-retry（统一 errorEnvelope retryable/retryAfterMs + Retry-After）/
+ *   attach-relay（attach 实时流 Unix socket ingress）/ attach-rewind（attach control 平面 rewind 转发）。
  */
 export const PROTOCOL_CAPABILITIES = Object.freeze([
   "queue-rewrite",
@@ -42,6 +43,8 @@ export const PROTOCOL_CAPABILITIES = Object.freeze([
   "session-create-idempotency",
   "prompt-idempotency",
   "error-retry",
+  "attach-relay",
+  "attach-rewind",
 ]);
 
 /**

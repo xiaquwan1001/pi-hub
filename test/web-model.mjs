@@ -1895,15 +1895,29 @@ if (SELFTEST) {
 }
 
 // ---------- peek-mode-r1：只看一眼不该拉起 pi（`GET /v1/sessions/:id` → 连不连流） ----------
-/** rewind-fidelity-r1：`attachReadOnly` 矩阵（只拦桌面 owner attach；idle/viewer 留空）。 */
+/**
+ * rewind-fidelity-r1 + attach-relay-rewind：`attachReadOnly` 矩阵（只拦桌面 owner attach 且 relay
+ * 未连接/不支持 rewind；idle/viewer 留空；connected+ops 含 rewind 放行）。
+ */
 const peekAttachReadOnlyChecks = (peek) =>
   [
     ["live ⇒ false", { live: true, viewer: { pid: 1, alive: true, mode: "owner" } }, false],
     ["idle（未运行）⇒ false", { live: false }, false],
     ["viewer ⇒ false", { live: false, viewer: { pid: 2, alive: true, mode: "viewer" } }, false],
-    ["桌面 owner attach ⇒ true", { live: false, viewer: { pid: 3, alive: true, mode: "owner" } }, true],
+    ["桌面 owner attach（无 relay / 旧服务端）⇒ true", { live: false, viewer: { pid: 3, alive: true, mode: "owner" } }, true],
     ["过期 owner（alive:false）⇒ false", { live: false, viewer: { pid: 4, alive: false, mode: "owner" } }, false],
     ["坏入参 null ⇒ false", null, false],
+    ["attach relay connected+ops 含 rewind ⇒ false（放行）", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: true, ops: ["rewind"] } } }, false],
+    ["attach relay connected+ops 含 rewind 且多 op ⇒ false", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: true, ops: ["other", "rewind"] } } }, false],
+    ["attach relay connected=false（ops 含 rewind 也不放）⇒ true", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: false, ops: ["rewind"] } } }, true],
+    ["attach relay connected+ops=[] ⇒ true", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: true, ops: [] } } }, true],
+    ["attach relay connected+ops=[other]（无 rewind）⇒ true", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: true, ops: ["other"] } } }, true],
+    ["兼容顶层 detail.relay connected+rewind ⇒ false", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, relay: { connected: true, ops: ["rewind"] } }, false],
+    ["冷 hub（session:null + 顶层 detail.relay connected+rewind）⇒ false", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: null, relay: { connected: true, ops: ["rewind"] } }, false],
+    ["relay 坏值（字符串/数组/connected 非布尔/ops 非数组）⇒ true", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: "true", ops: "rewind" } } }, true],
+    ["relay ops 混入非字符串（只剩 rewind 仍算）⇒ false", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, session: { relay: { connected: true, ops: [1, null, "rewind", "x"] } } }, false],
+    ["health capabilities 有 attach-rewind 但 session.relay 缺字段 ⇒ true（不因全局能力放行）", { live: false, viewer: { pid: 5, alive: true, mode: "owner" }, capabilities: ["attach-relay", "attach-rewind"] }, true],
+    ["attach relay 支持 rewind 但不影响 idle/viewer ⇒ true/false 分别按 desktopAttach", { live: false, viewer: { pid: 6, alive: true, mode: "viewer" }, session: { relay: { connected: true, ops: ["rewind"] } } }, false],
   ].map(([label, input, want]) => ({ name: `peekState attachReadOnly：${label}`, ok: peek(input)?.attachReadOnly === want }));
 {
   // live：自己就是 owner，输入区不挂提示行，行为与改动前一致
@@ -1937,6 +1951,45 @@ const peekAttachReadOnlyChecks = (peek) =>
   check("peekState：mode:viewer 不 follow（/events 会 404 not_live）", peeked.follow === false);
   check("peekState：指针过期（alive:false）退化成未运行（不冒充接管）", peekState({ live: false, viewer: { pid: 9, alive: false, mode: "viewer" } }).note === PEEK_NOTE_IDLE);
 
+  // attach-relay-rewind：session.relay 解析、attachRewind 判据与文案不变（仍「实时跟随（只读）」提示）
+  const desktopRelay = peekState({
+    live: false,
+    viewer: { pid: 9, alive: true, mode: "owner" },
+    session: { id: "s1", relay: { connected: true, ops: ["rewind", 7, null] } },
+  });
+  check("peekState：desktop owner attach + session.relay connected+rewind ⇒ attachReadOnly=false / attachRewind=true",
+    desktopRelay.attachReadOnly === false && desktopRelay.attachRewind === true);
+  check("peekState：attachRelay 透出 connected/ops(过滤非字符串)/rewind",
+    desktopRelay.attachRelay?.connected === true && JSON.stringify(desktopRelay.attachRelay?.ops) === JSON.stringify(["rewind"]) &&
+      desktopRelay.attachRelay?.rewind === true);
+  check("peekState：relay 放行不改 peek 文案与 follow/readOnly 旧语义（仍「实时跟随」且 follow=true）",
+    desktopRelay.note === PEEK_NOTE_DESKTOP && desktopRelay.follow === true && desktopRelay.readOnly === true &&
+      desktopRelay.note.includes("实时跟随") && !desktopRelay.note.includes("接管"));
+  const desktopNoRelay = peekState({ live: false, viewer: { pid: 9, alive: true, mode: "owner" } });
+  check("peekState：old server 无 relay ⇒ attachReadOnly=true / attachRewind=false / attachRelay 默认空",
+    desktopNoRelay.attachReadOnly === true && desktopNoRelay.attachRewind === false &&
+      desktopNoRelay.attachRelay?.connected === false && JSON.stringify(desktopNoRelay.attachRelay?.ops) === "[]" &&
+      desktopNoRelay.attachRelay?.rewind === false);
+  for (const [label, relay] of [
+    ["relay 字符串", { session: { relay: "rewind" } }],
+    ["relay 数组", { session: { relay: ["rewind"] } }],
+    ["relay connected 字符串", { session: { relay: { connected: "true", ops: ["rewind"] } } }],
+    ["relay ops 字符串", { session: { relay: { connected: true, ops: "rewind" } } }],
+    ["relay ops=[other]", { session: { relay: { connected: true, ops: ["other"] } } }],
+    ["relay connected=false", { session: { relay: { connected: false, ops: ["rewind"] } } }],
+  ]) {
+    const s = peekState({ live: false, viewer: { pid: 9, alive: true, mode: "owner" }, ...relay });
+    check(`peekState 阴控（${label}）⇒ attachReadOnly=true / attachRewind=false`,
+      s.attachReadOnly === true && s.attachRewind === false && s.attachRelay?.rewind === false);
+  }
+  check("peekState 阴控：capabilities 声明 attach-rewind 也不能在 relay 缺字段时放行",
+    peekState({
+      live: false,
+      viewer: { pid: 9, alive: true, mode: "owner" },
+      capabilities: ["attach-relay", "attach-rewind"],
+      session: { id: "s1" },
+    }).attachReadOnly === true);
+
   // 坏入参：null / undefined / 非对象 / 字符串 live ⇒ 一律按「不能连」降级（宁可不实时，不拉起 pi）
   for (const bad of [null, undefined, {}, { live: "true" }, { live: 1 }, "nope", 7]) {
     const s = peekState(bad);
@@ -1951,18 +2004,50 @@ if (SELFTEST) {
   try {
     stageSelectionModelDeps(dir);
     const modelSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model.js"), "utf8");
-    const mutated = modelSrc.replace("const attachReadOnly = !live && desktopAttach;", "const attachReadOnly = !live;");
-    const applied = mutated !== modelSrc;
-    fs.writeFileSync(path.join(dir, "model.js"), mutated);
-    const mod = await import(pathToFileURL(path.join(dir, "model.js")).href);
-    const red = peekAttachReadOnlyChecks(mod.peekState).filter((row) => !row.ok);
-    const ok = applied && red.some((row) => row.name.includes("idle") || row.name.includes("viewer"));
-    if (!ok) failures++;
-    console.log(
-      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：attachReadOnly 误用 !live（idle/viewer 也预拦）`
-        + (applied ? "" : "（替换未命中源码）")
-        + `（红 ${red.length} 条：${red.map((row) => row.name).join(" / ") || "无"}）`,
-    );
+    const cases = [
+      {
+        label: "旧形状必红：attachReadOnly 误用 !live（idle/viewer 也预拦）",
+        from: "const attachReadOnly = !live && desktopAttach && !relayRewind;",
+        to: "const attachReadOnly = !live;",
+        hit: (row) => row.name.includes("idle") || row.name.includes("viewer"),
+      },
+      {
+        label: "旧形状必红：忽略 relay rewind（桌面 owner attach 恒预拦）",
+        from: "const attachReadOnly = !live && desktopAttach && !relayRewind;",
+        to: "const attachReadOnly = !live && desktopAttach;",
+        hit: (row) => row.name.includes("connected+ops 含 rewind"),
+      },
+      {
+        label: "阴控必红：只认 session.relay 不兼容 detail.relay",
+        from: "const topRelay = detail?.relay;",
+        to: "const topRelay = null;",
+        hit: (row) => row.name.includes("顶层 detail.relay"),
+      },
+      {
+        label: "阴控必红：ops 不过滤非字符串/坏值时也放行",
+        from: 'const relayRewind = relayConnected && relayOps.includes("rewind");',
+        to: 'const relayRewind = relayConnected && Array.isArray(relayRaw?.ops);',
+        hit: (row) => row.name.includes("ops=[]"),
+      },
+    ];
+    for (const c of cases) {
+      const mutated = modelSrc.replace(c.from, c.to);
+      const applied = mutated !== modelSrc;
+      const f = path.join(dir, `model-${Math.random().toString(36).slice(2)}.js`);
+      fs.writeFileSync(f, mutated);
+      let red = [];
+      if (applied) {
+        const mod = await import(pathToFileURL(f).href);
+        red = peekAttachReadOnlyChecks(mod.peekState).filter((row) => !row.ok);
+      }
+      const ok = applied && red.some(c.hit);
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} SELFTEST ${c.label}`
+          + (applied ? "" : "（替换未命中源码）")
+          + `（红 ${red.length} 条：${red.map((row) => row.name).join(" / ") || "无"}）`,
+      );
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
