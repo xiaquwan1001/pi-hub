@@ -1507,6 +1507,64 @@ const SCENARIO_G_ROLL = `(async () => {
 })()`;
 
 /**
+ * 场景 G-WHEEL（R-E）：滚轮落在「↑ 最早 / ↓ 最新」胶囊上必须照样滚正文，不能吞掉。
+ * 胶囊是 `#messages` 的兄弟浮层（pointer-events:auto），真浏览器里滚轮命中它时默认不滚正文；
+ * 这里在真页面派发可取消的 WheelEvent 到胶囊（bubbles:true）验证 jump-row.js 的转发：
+ *   - 上滚 -120 / 下滚 +80 都 preventDefault 且 `#messages.scrollTop` 同步变化；
+ *   - 聚焦胶囊后滚轮仍转发（不破坏焦点）；真实行容器空白（非 .jump 目标）不接管；
+ *   - 真点「↓ 最新」仍回到底部（不破坏点击/显隐链路）。
+ */
+const SCENARIO_G_WHEEL = `(async () => {
+  const box = document.getElementById("messages");
+  const oldest = document.getElementById("btn-jump-oldest");
+  const latest = document.getElementById("btn-jump");
+  const oldestRow = document.getElementById("jump-oldest-row");
+  const row = document.getElementById("jump-row");
+  if (!box || !oldest || !latest || !oldestRow || !row) return { __gWheel: true, present: false };
+  const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 先停在中段（上下都有滚动余量）并让 scroll/rAF 链落定，再强制胶囊可见（显隐判据归 D3′④）
+  box.scrollTop = 600;
+  await wait(160);
+  await raf();
+  oldestRow.hidden = false; oldest.hidden = false;
+  row.hidden = false; latest.hidden = false;
+  await raf();
+  const fire = (target, deltaY) => {
+    const ev = new WheelEvent("wheel", { deltaY, deltaMode: 0, bubbles: true, cancelable: true });
+    target.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented, scrollTop: Math.round(box.scrollTop) };
+  };
+  const before = Math.round(box.scrollTop);
+  const up = fire(oldest, -120);
+  const down = fire(latest, 80);
+  oldest.focus();
+  const focused = document.activeElement === oldest;
+  const focusUp = fire(oldest, -60);
+  // 行容器空白处（target 不是 .jump 胶囊）不接管：不 preventDefault、不动正文滚动
+  const onRow = fire(row, 120);
+  const afterRow = Math.round(box.scrollTop);
+  // 真点「↓ 最新」仍生效（点击/显隐不受滚轮转发影响）
+  latest.click();
+  await wait(180);
+  await raf();
+  const clickedDistance = Math.round(box.scrollHeight - box.scrollTop - box.clientHeight);
+  return {
+    __gWheel: true,
+    present: true,
+    before,
+    up,
+    down,
+    focused,
+    focusUp,
+    onRow,
+    afterRow,
+    clickedAtBottom: clickedDistance <= 2,
+    clickedDistance,
+  };
+})()`;
+
+/**
  * 场景 H（web-scroll-anchor-r1 S1–S6）：AI 工作过程（思考/工具）重排**不许把视口顶走**。
  *
  * 用户 2026-12-14 18:3x：「AI 工作过程的思考和工具调用引发的排版重排会让用户会话页面焦点跳变」——
@@ -6625,6 +6683,7 @@ const RUNTIME_STEPS = [
   { viewport: { width: 420, height: 800 } },
   SCENARIO_G_MEASURE,
   SCENARIO_G_ROLL,
+  SCENARIO_G_WHEEL,
   // 场景 H（web-scroll-anchor-r1 S1–S6）：阅读锚 / 跟随闸 / 折叠补偿 / 互斥
   ...H_STEPS,
   // 场景 I（web-fix-r2 P7b）：折叠态记忆（真实 jumpToOldest 整屏重画后回放）
@@ -7056,6 +7115,28 @@ function layoutChecks(obs) {
       + `下滚一截[最早=${roll?.down?.oldest?.visible} 最新=${roll?.down?.latest?.visible} dir=${roll?.down?.direction}] `
       + `点击[最新=${roll?.clicked?.latest?.visible} pinned=${roll?.clicked?.pinned} 距底=${(roll?.clicked?.scrollHeight ?? 0) - (roll?.clicked?.scrollTop ?? 0) - (roll?.clicked?.clientHeight ?? 0)}]`,
   );
+  const wheel = (obs.steps ?? []).find((step) => step && step.__gWheel);
+  const wheelDetail = wheel
+    ? `before=${wheel.before} 上滚=${wheel.up?.scrollTop}(prevented=${wheel.up?.prevented}) `
+      + `下滚=${wheel.down?.scrollTop}(prevented=${wheel.down?.prevented}) 聚焦=${wheel.focused}/`
+      + `${wheel.focusUp?.scrollTop} 行空白=${wheel.onRow?.scrollTop}(prevented=${wheel.onRow?.prevented}) `
+      + `点击后距底=${wheel.clickedDistance}`
+    : "（没有读数）";
+  add(
+    "场景 G（D3′⑤）：滚轮落在「↑ 最早 / ↓ 最新」胶囊上照样滚正文（-120/+80 同步生效且 preventDefault），焦点/点击/行空白不接管不破坏",
+    wheel?.present === true
+      && wheel?.up?.prevented === true && typeof wheel.before === "number"
+      && Math.abs(wheel.up.scrollTop - (wheel.before - 120)) <= 2
+      && wheel?.down?.prevented === true
+      && Math.abs(wheel.down.scrollTop - (wheel.up.scrollTop + 80)) <= 2
+      && wheel?.focused === true && wheel?.focusUp?.prevented === true
+      && Math.abs(wheel.focusUp.scrollTop - (wheel.down.scrollTop - 60)) <= 2
+      && wheel?.onRow?.prevented === false
+      && wheel?.onRow?.scrollTop === wheel?.focusUp?.scrollTop
+      && wheel?.afterRow === wheel?.focusUp?.scrollTop
+      && wheel?.clickedAtBottom === true,
+    err(wheel) || wheelDetail,
+  );
   add(
     `场景 G（D4）：窄屏 420×800 正文比 ≥ ${LAYOUT_RATCHET.messagesRatioNarrow} 且固定条 ≤ ${LAYOUT_RATCHET.chromeSum}px`,
     typeof narrow?.ratio === "number" && narrow.ratio >= LAYOUT_RATCHET.messagesRatioNarrow
@@ -7222,6 +7303,7 @@ const CONTROL_ROOT_SPECS = [
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "JUMP_ROW_FIXED_BUG_ROOT", id: "web-render/control/g/jump-row-fixed-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "INFLOW_ROWS_BUG_ROOT", id: "web-render/control/g/inflow-rows-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "PTR_EVENTS_BUG_ROOT", id: "web-render/control/g/ptr-events-bug" },
+  { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "WHEEL_SWALLOW_BUG_ROOT", id: "web-render/control/g/wheel-swallow-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "NO_PADDING_BUG_ROOT", id: "web-render/control/g/no-padding-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "NO_TOP_PADDING_BUG_ROOT", id: "web-render/control/g/no-top-padding-bug" },
   { group: "web-render/control/g", cover: ["web-render/scenario-G"], const: "ALWAYS_VISIBLE_BUG_ROOT", id: "web-render/control/g/always-visible-bug" },
@@ -7723,6 +7805,14 @@ const INFLOW_ROWS_BUG_ROOT = SELFTEST
 // 容器 pointer-events:auto ⇒ D3′② 必红（容器偷走滚动手势/选字）。
 const PTR_EVENTS_BUG_ROOT = SELFTEST
   ? doctoredWebRoot("style.css", "  overflow: visible;\n  pointer-events: none;", "  overflow: visible;\n  pointer-events: auto;")
+  : null;
+// 胶囊不转发滚轮（旧 R-E 吞滚轮）⇒ D3′⑤ 必红。
+const WHEEL_SWALLOW_BUG_ROOT = SELFTEST
+  ? doctoredWebRoot(
+    "jump-row.js",
+    '  bindCapsuleWheel($("jump-oldest-row"));\n  bindCapsuleWheel($("jump-row"));\n',
+    "  /* 阴性控制：胶囊不转发滚轮（旧 R-E 吞滚轮） */\n",
+  )
   : null;
 // 去掉 #messages 的 padding-bottom ⇒ D3′③ 必红（末行被胶囊永久压住）。
 const NO_PADDING_BUG_ROOT = SELFTEST
@@ -8506,6 +8596,7 @@ if (ORCHESTRATE) {
     { viewport: { width: 420, height: 800 } },
     SCENARIO_G_MEASURE,
     SCENARIO_G_ROLL,
+    SCENARIO_G_WHEEL,
   ];
   const gControls = [
     { unit: CONTROL_ROOT_ID.SESSION_ACTIONS_ROW_BUG_ROOT, root: SESSION_ACTIONS_ROW_BUG_ROOT, label: "#session-actions 改回独立一行", hit: "G2）" },
@@ -8513,6 +8604,7 @@ if (ORCHESTRATE) {
     { unit: CONTROL_ROOT_ID.JUMP_ROW_FIXED_BUG_ROOT, root: JUMP_ROW_FIXED_BUG_ROOT, label: "行容器改 position:fixed", hit: "D3′①" },
     { unit: CONTROL_ROOT_ID.INFLOW_ROWS_BUG_ROOT, root: INFLOW_ROWS_BUG_ROOT, label: "两条搬回流内（占位横条回来）", hit: "G1）" },
     { unit: CONTROL_ROOT_ID.PTR_EVENTS_BUG_ROOT, root: PTR_EVENTS_BUG_ROOT, label: "行容器 pointer-events:auto", hit: "D3′②" },
+    { unit: CONTROL_ROOT_ID.WHEEL_SWALLOW_BUG_ROOT, root: WHEEL_SWALLOW_BUG_ROOT, label: "胶囊不转发滚轮（旧 R-E 吞滚轮）", hit: "D3′⑤" },
     { unit: CONTROL_ROOT_ID.NO_PADDING_BUG_ROOT, root: NO_PADDING_BUG_ROOT, label: "去掉 #messages padding-bottom", hit: "D3′③" },
     { unit: CONTROL_ROOT_ID.NO_TOP_PADDING_BUG_ROOT, root: NO_TOP_PADDING_BUG_ROOT, label: "去掉 #messages 顶部 padding（上胶囊压首条正文）", hit: "D3′③" },
     { unit: CONTROL_ROOT_ID.ALWAYS_VISIBLE_BUG_ROOT, root: ALWAYS_VISIBLE_BUG_ROOT, label: "去掉 pinned 判据（胶囊永不隐藏）", hit: "D3′④" },
