@@ -80,7 +80,7 @@ export const ANDROID_UNIQUE_SYMBOLS = [
   "normalizeCwd", // WorkspacePaths.kt（路径归一，X1）
   "canonicalWorkspacePath",
   "pickerJoinDir", // GroupDirPicker.kt（目录进入，A2）
-  "pathParent", // Ui.kt（路径上溯）
+  "pathParent", // GroupDirPicker.kt（路径上溯）
   "pathDisplayLabel", // Ui.kt（路径展示，X2）
   "shortenPath",
   "jsonString", // JsonText.kt（JSON 字符串字面量转义，A4）

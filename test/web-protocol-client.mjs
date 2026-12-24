@@ -24,6 +24,7 @@ const pc = await import("../../pi-hub-web/protocol-client.js");
 const {
   DEFAULT_RETRY_AFTER_MS,
   capabilitiesOf,
+  globalStreamCapabilityAllows,
   hasCapability,
   negotiateProtocol,
   parseRetryAfterHeaderMs,
@@ -76,6 +77,19 @@ const check = (name, ok, detail = "") => {
   check("A8 阴控：非法 protocolVersion ⇒ unknown（不误判成 ok/newer）", bogus.status === "unknown" && bogus.compatible === true);
   const custom = negotiateProtocol({ protocolVersion: 3 }, { appVersion: 2 });
   check("A9 版本门可注入 appVersion（3 > 2 ⇒ newer）", custom.status === "newer" && custom.appVersion === 2);
+  check(
+    "A10 全局流能力门三态：未知/含 global-sse 照旧连；已声明但缺 global-sse ⇒ 不连",
+    globalStreamCapabilityAllows({}) === true &&
+      globalStreamCapabilityAllows({ capabilities: "global-sse" }) === true &&
+      globalStreamCapabilityAllows({ capabilities: ["global-sse"] }) === true &&
+      globalStreamCapabilityAllows({ capabilities: ["prompt-idempotency"] }) === false &&
+      globalStreamCapabilityAllows({ capabilities: [] }) === false,
+    JSON.stringify([
+      globalStreamCapabilityAllows({}),
+      globalStreamCapabilityAllows({ capabilities: ["global-sse"] }),
+      globalStreamCapabilityAllows({ capabilities: [] }),
+    ]),
+  );
 }
 
 // ---------- B. 错误封装 / 重试 ----------
@@ -205,6 +219,19 @@ const check = (name, ok, detail = "") => {
   check(
     "E6 阴控：net.js 的 request 循环只在 planRetry 判定后重试（没有按 status 裸重试/对 POST 重试）",
     !/res\.status\s*===\s*429\s*\)\s*\{[^}]*fetch\(/.test(net) && net.includes("if (!plan.retry) throw finalizeApiError(err)"),
+  );
+  check(
+    "E7 能力门真消费：connectGlobalStream 用最近 health 判 global-sse，缺能力门控并提示；start 先协商再建流",
+    net.includes("state.health = health") &&
+      net.includes("if (!globalStreamCapabilityAllows(state.health))") &&
+      net.includes('toast(t("net.globalStreamUnsupported")') &&
+      app.includes("await net.checkProtocolNegotiation(); net.markAuthed(true); net.connectGlobalStream();"),
+  );
+  check(
+    "E8 阴控：能力门不是只看 capabilities 非空（缺字段/坏值仍连；已知缺 global-sse 必不连）",
+    globalStreamCapabilityAllows(null) === true &&
+      globalStreamCapabilityAllows({ capabilities: ["bridge-answer"] }) === false &&
+      net.includes("state.globalStreamUnsupported = true"),
   );
 }
 
