@@ -167,6 +167,8 @@ import {
   queuedAttachmentSnapshot,
   dropQueuedAttachments,
   state as stateMod,
+  IMAGE_MAX_EDGE,
+  IMAGE_QUALITY,
 } from "../../pi-hub-web/state.js";
 import {
   abortPlan,
@@ -182,6 +184,8 @@ import {
   toggleKindTarget,
 } from "../../pi-hub-web/model-queue.js";
 import {
+  TIER_COLD_DAYS,
+  TIER_WARM_DAYS,
   WORKSPACE_PAGE_SIZE,
   WORKSPACE_TIER_DORMANT_30D,
   WORKSPACE_TIER_DORMANT_7D,
@@ -196,7 +200,16 @@ import {
   workspaceTier,
 } from "../../pi-hub-web/workspaces.js";
 // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
-import { attachmentTapAction, ATTACHMENT_TAP_ACTIONS, attachmentQuota, planAttachmentAdds } from "../../pi-hub-web/model-attachments.js";
+import {
+  attachmentTapAction,
+  ATTACHMENT_TAP_ACTIONS,
+  attachmentQuota,
+  planAttachmentAdds,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_ATTACHMENTS,
+} from "../../pi-hub-web/model-attachments.js";
+import { SHARED } from "../../pi-hub-web/protocol.generated.js";
 import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../pi-hub-web/model-speech.js";
 import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
 import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
@@ -2536,6 +2549,19 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
     groupOlderLabel(3, 21) === "加载更早会话（3/21）" &&
       groupOlderLabel(3, "21") === "加载更早会话（3/21）" &&
       groupOlderLabel(21, 21) === "加载更早会话（21/21）");
+
+  // ⑤a 跨端共享常量（client-audit 02 R2）：web 导出值全部来自生成物 SHARED，不许各自写死数字
+  check(
+    "跨端共享常量：state/workspaces/model-attachments 导出值 = 生成物 SHARED（图片/附件/工作区阈值）",
+    IMAGE_MAX_EDGE === SHARED.image.maxEdge &&
+      IMAGE_QUALITY === SHARED.image.quality / 100 &&
+      MAX_ATTACHMENTS === SHARED.attachments.max &&
+      MAX_IMAGE_ATTACHMENTS === SHARED.attachments.maxImages &&
+      MAX_ATTACHMENT_BYTES === SHARED.attachments.maxBytes &&
+      TIER_WARM_DAYS === SHARED.workspace.tierDays[0] &&
+      TIER_COLD_DAYS === SHARED.workspace.tierDays[1],
+    JSON.stringify({ IMAGE_MAX_EDGE, IMAGE_QUALITY, MAX_ATTACHMENTS, MAX_IMAGE_ATTACHMENTS, MAX_ATTACHMENT_BYTES, TIER_WARM_DAYS, TIER_COLD_DAYS }),
+  );
 
   // ⑤ workspaceTier 逐字对齐安卓 WorkspaceTier.kt:10（<7 天 recent / 7-30 dormant7d / ≥30 dormant30d）
   const NOW = Date.parse("2026-12-15T00:00:00.000Z");

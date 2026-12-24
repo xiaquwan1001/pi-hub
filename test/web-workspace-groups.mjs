@@ -180,7 +180,8 @@ check("J6 移动与新建分组弹层接线（无管理列表）+ 气泡菜单�
   html.includes('id="btn-group-move"') && html.includes('id="move-group-modal"') &&
   html.includes('id="group-manage-modal"') && !html.includes('id="group-manage-list"') &&
   dialogs.includes("function openMoveGroupDialog(") && dialogs.includes("function openGroupManageDialog(") &&
-  dialogs.includes("window.confirm(t(\"dialogs.groupDeleteConfirm\"") &&
+  dialogs.includes("confirmDialog({ message: t(\"dialogs.groupDeleteConfirm\"") &&
+  !dialogs.includes("window.confirm(") &&
   dialogs.includes("bindGroupTabMenu();") && dialogs.includes("closeGroupModals();") &&
   drawer.includes("group-tab-create") && drawer.includes('t("drawer.groupCreate")') &&
   !drawer.includes("group-tab-manage") && !drawer.includes('t("drawer.groupManage")'));
@@ -213,8 +214,8 @@ export function n4WebChecks(src) {
     dp.includes('endpointPath("workspace")') && dp.includes("&list=1") && dp.includes("entry?.isDir") &&
     dp.includes('startsWith(".")') && dp.includes("localeCompare"));
   // 多选语义：切换目录不丢已选（selected 模块级、勾选 aria-checked、移除 aria-label、添加当前目录）
-  ck("N4-web 多选：aria-checked 勾选态 + 移除按钮 aria-label + 添加当前目录 + 已选计数",
-    dp.includes('setAttribute("role", "checkbox")') && dp.includes('"aria-checked"') &&
+  ck("N4-web 多选：原生 input[type=checkbox] checked + 移除按钮 aria-label + 添加当前目录 + 已选计数",
+    dp.includes('input.type = "checkbox"') && dp.includes("input.checked = checked;") && !dp.includes('setAttribute("role", "checkbox")') &&
     dp.includes('t("drawer.groupPickRemove", { path })') && dp.includes('toolBtn("add-current", "drawer.groupAddCurrentDir")') &&
     dp.includes('t("drawer.groupPickPicked", { n: selected.length })') && dp.includes('t("drawer.groupPickConfirm", { n: selected.length })'));
   ck("N4-web 多选：目录空态/读取失败走冻结键（groupPickEmpty/groupPickLoadFailed）",
@@ -278,7 +279,7 @@ for (const name of [
   "N4-web 容器：index.html 有 #group-dir-picker（空容器）与 #group-manage-error",
   "N4-web 接线：dialogs.js 转出 openGroupManageDialog/openMoveGroupDialog 并调 bindGroupDirPicker()",
   "N4-web 目录浏览：endpointPath(\"workspace\") + list=1 + 只认 isDir + 过滤点开头 + 排序",
-  "N4-web 多选：aria-checked 勾选态 + 移除按钮 aria-label + 添加当前目录 + 已选计数",
+  "N4-web 多选：原生 input[type=checkbox] checked + 移除按钮 aria-label + 添加当前目录 + 已选计数",
   "N4-web 多选：目录空态/读取失败走冻结键（groupPickEmpty/groupPickLoadFailed）",
   "N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
   "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
@@ -369,7 +370,7 @@ if (SELFTEST) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wg-selftest-"));
     try {
       for (const f of [
-        "workspace-groups.js", "workspaces.js", "i18n.js", "i18n.zh-CN.js", "i18n.en.js",
+        "workspace-groups.js", "workspaces.js", "protocol.generated.js", "i18n.js", "i18n.zh-CN.js", "i18n.en.js",
         "platform.js", "platform-locale.js", "platform-share.js", "platform-observe.js", "platform-sw.js",
       ]) {
         fs.copyFileSync(path.join(WEB, f), path.join(tmp, f));

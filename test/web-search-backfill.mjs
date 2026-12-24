@@ -23,6 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SHARED } from "../../pi-hub-web/protocol.generated.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
@@ -77,6 +78,14 @@ function runAssertions(mod) {
   check("页上限 = 5", mod.SEARCH_BACKFILL_MAX_PAGES === 5, `=${mod.SEARCH_BACKFILL_MAX_PAGES}`);
   check("条数上限 = 400", mod.SEARCH_BACKFILL_MAX_ROWS === 400, `=${mod.SEARCH_BACKFILL_MAX_ROWS}`);
   check("零新增判据 = 连续 2 页", mod.SEARCH_BACKFILL_ZERO_STREAK_STOP === 2, `=${mod.SEARCH_BACKFILL_ZERO_STREAK_STOP}`);
+  check(
+    "补拉常量全部来自生成物 SHARED.search.backfill（不各自写死）",
+    mod.SEARCH_BACKFILL_DEBOUNCE_MS === SHARED.search.backfill.debounceMs &&
+      mod.SEARCH_BACKFILL_PAGE_SIZE === SHARED.search.backfill.pageSize &&
+      mod.SEARCH_BACKFILL_MAX_PAGES === SHARED.search.backfill.maxPages &&
+      mod.SEARCH_BACKFILL_MAX_ROWS === SHARED.search.backfill.maxRows &&
+      mod.SEARCH_BACKFILL_ZERO_STREAK_STOP === SHARED.search.backfill.zeroStreak,
+  );
 
   // ---- 命中判据（唯一一份，renderDrawer 与补拉计数共用） ----
   check("命中：名称子串（大小写不敏感）", mod.searchRowMatches(row(1, { name: "Netease 同步" }), "  nEtEaSe "));

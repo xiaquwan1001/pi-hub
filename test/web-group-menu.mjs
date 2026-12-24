@@ -56,6 +56,7 @@ function staticChecks(src) {
   const gd = stripComments(src.groupDialog);
   const sessions = stripComments(src.sessions);
   const dialogs = stripComments(src.dialogs);
+  const popup = stripComments(src.anchoredPopup);
   const modal = regionOf(src.html, '<section id="group-manage-modal"', "</section>");
 
   add(
@@ -96,31 +97,37 @@ function staticChecks(src) {
       gd.includes('if (save && String(input.value ?? "").trim())'),
   );
   add(
-    "已有分组气泡菜单：contextmenu + 长按 ROW_MENU_LONG_PRESS_MS 计时；项序固定 重命名/上移/下移/删除；边界禁用",
+    "已有分组气泡菜单：contextmenu + 长按走 anchored-popup.js#bindLongPress（ROW_MENU_LONG_PRESS_MS/400ms/10px）；项序固定 重命名/上移/下移/删除；边界禁用",
     gd.includes('host.addEventListener("contextmenu"') &&
-      gd.includes('host.addEventListener("pointerdown"') &&
-      gd.includes("ROW_MENU_LONG_PRESS_MS") &&
-      gd.includes('if (event.pointerType === "mouse" && event.button !== 0) return;') &&
+      gd.includes('bindLongPress(host, "[data-group-tab]"') &&
+      gd.includes('from "./anchored-popup.js"') &&
+      popup.includes("export function bindLongPress(") &&
+      popup.includes("ROW_MENU_LONG_PRESS_MS") &&
+      popup.includes("rowMenuTrigger(") &&
+      popup.includes('if (event.pointerType === "mouse") return;') &&
+      popup.includes("LONG_PRESS_MOVE_PX") &&
       /act: "rename"[\s\S]{0,120}act: "up"[\s\S]{0,120}act: "down"[\s\S]{0,120}act: "delete"/.test(gd) &&
       gd.includes("disabled: index === 0") &&
       gd.includes("disabled: index === groups.length - 1"),
   );
   add(
-    "锚定菜单 position:fixed（复用 .ctx-menu 样式）并在 Esc/外部 pointerdown/blur/scroll/resize 关闭；搜索态 hidden 不可触发",
+    "锚定菜单 position:fixed（复用 .ctx-menu 样式）+ anchored-popup 外部销毁（Esc/pointerdown/blur/scroll/resize）；搜索态 hidden 不可触发",
     gd.includes('menu.className = "ctx-menu group-tab-menu"') &&
-      gd.includes("menu.style.left =") &&
-      gd.includes("menu.style.top =") &&
+      gd.includes("openAnchoredPopup(menu, tab, {") &&
+      gd.includes('place: "below"') &&
+      gd.includes("closeAnchoredPopup(tabMenuEl)") &&
       gd.includes('if (host.hidden) return;') &&
-      gd.includes('if (event.key === "Escape") closeGroupTabMenu();') &&
-      gd.includes("if (!tabMenuEl || tabMenuEl.hidden) return;") &&
-      gd.includes('window.addEventListener("blur", closeGroupTabMenu)') &&
-      gd.includes('window.addEventListener("scroll", closeGroupTabMenu, true)') &&
-      gd.includes('window.addEventListener("resize", closeGroupTabMenu)'),
+      popup.includes('el.style.position = "fixed"') &&
+      popup.includes('document.addEventListener("pointerdown", closeOnOutsidePointer, true)') &&
+      popup.includes('window.addEventListener("blur", closeOnWindowChange)') &&
+      popup.includes('window.addEventListener("scroll", closeOnWindowChange, true)') &&
+      popup.includes('window.addEventListener("resize", closeOnWindowChange)') &&
+      popup.includes('event?.key === "Escape"'),
   );
   add(
-    "上移/下移走 moveWorkspaceGroup(±1) + saveWorkspaceGroups + renderDrawer；删除仍二次确认（window.confirm + dialogs.groupDeleteConfirm）",
+    "上移/下移走 moveWorkspaceGroup(±1) + saveWorkspaceGroups + renderDrawer；删除仍二次确认（confirmDialog + dialogs.groupDeleteConfirm）",
     gd.includes("moveWorkspaceGroup(state.workspaceGroups, id, act === \"up\" ? -1 : 1)") &&
-      gd.includes('if (!window.confirm(t("dialogs.groupDeleteConfirm", { name: current.name }))) return;') &&
+      gd.includes("await confirmDialog({ message: t(\"dialogs.groupDeleteConfirm\", { name: current.name })") &&
       gd.includes("saveWorkspaceGroups(deleteWorkspaceGroup(state.workspaceGroups, id));"),
   );
   add(
@@ -539,22 +546,34 @@ async function behaviorChecks() {
       `blurName=${blurName} afterEmpty=${state.workspaceGroups.find((g) => g.id === "g1")?.name}`,
     );
 
-    // 8) 删除仍二次确认：取消保留；确认后删除并落盘重画
+    // 8) 删除仍二次确认：confirmDialog（非 window.confirm）取消保留；确认后删除并落盘重画
+    const confirmRoot = () => doc.body.children.find((c) => c && c.id === "confirm-dialog") ?? null;
+    const confirmMessage = () => confirmRoot()?.querySelector(".confirm-message")?.textContent ?? "";
+    const clickConfirm = async (act) => {
+      const root = confirmRoot();
+      const btn = root?.querySelector(`[data-confirm-act="${act}"]`) ?? null;
+      root?.fire("click", { target: btn });
+      await wait(20);
+    };
     openCtx(tabById("g3"));
-    win.confirmResult = false;
     menu().fire("click", { target: itemAct("delete") });
-    const keptAfterCancel = state.workspaceGroups.some((g) => g.id === "g3");
+    await wait(20);
+    const dialogShown = Boolean(confirmRoot());
+    const confirmArg = confirmMessage();
+    const keptBeforeCancel = state.workspaceGroups.some((g) => g.id === "g3");
+    await clickConfirm("cancel");
+    const keptAfterCancel = state.workspaceGroups.some((g) => g.id === "g3") && confirmRoot() === null;
     openCtx(tabById("g3"));
-    win.confirmResult = true;
     menu().fire("click", { target: itemAct("delete") });
+    await wait(20);
+    await clickConfirm("ok");
     const removedAfterConfirm = !state.workspaceGroups.some((g) => g.id === "g3");
-    const confirmArg = win.confirmCalls[0]?.[0] ?? "";
     add(
-      "删除二次确认：取消保留；确认后删除（deleteWorkspaceGroup + saveWorkspaceGroups + renderDrawer），确认文案走 i18n",
-      keptAfterCancel && removedAfterConfirm && win.confirmCalls.length === 2 &&
+      "删除二次确认：confirmDialog 取消保留；确认后删除（deleteWorkspaceGroup + saveWorkspaceGroups + renderDrawer），确认文案走 i18n，不调 window.confirm",
+      dialogShown && keptBeforeCancel && keptAfterCancel && removedAfterConfirm && win.confirmCalls.length === 0 &&
         confirmArg === t("dialogs.groupDeleteConfirm", { name: "学习" }) &&
         !storedGroups().some((g) => g.id === "g3") && !tabById("g3"),
-      `kept=${keptAfterCancel} removed=${removedAfterConfirm} confirmArgs=${win.confirmCalls.length} text=${confirmArg}`,
+      `dialog=${dialogShown} kept=${keptAfterCancel} removed=${removedAfterConfirm} confirmCalls=${win.confirmCalls.length} text=${confirmArg}`,
     );
 
     // 9) 外部 pointerdown 关闭菜单
@@ -605,6 +624,7 @@ const src = {
   html: read("index.html"),
   css: read("style.css"),
   groupDialog: read("group-dialog.js"),
+  anchoredPopup: read("anchored-popup.js"),
   sessions: read("sessions.js"),
   dialogs: read("dialogs.js"),
   zh,

@@ -284,7 +284,8 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-24 client-audit P0-2（B-39 斜杠命令语义统一入表）：44 → 45（6 A + 39 B）；无新增交互入口锚点。
   // 2026-12-24 client-audit P1-1（B-40 扩展 UI 请求状态机统一入表）：45 → 46（6 A + 40 B）；无新增交互入口锚点。
   // 2026-12-24 client-audit P1-2/P1-3（B-41 steer / B-42 切换计划统一入表）：46 → 48（6 A + 42 B）；无新增交互入口锚点。
-  tableIds: 48,
+  // 2026-12-24 client-audit P0 draft-semantics（B-43 内容编辑草稿入表）：48 → 49（6 A + 43 B）；无新增交互入口锚点（回退选择器动态行动态委托，不增静态 click 监听）。
+  tableIds: 49,
 };
 
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
@@ -825,6 +826,75 @@ export function runCheck(root) {
   }
   info.push(`A18 子代理 steer/switch 静态面：命中 ${a18Hits}/${a18Total}（两端纯函数落点 + reason 词表 + 202-only 成功判据 + 判定顺序）`);
 
+  // ---- A19：内容编辑草稿静态防回归（client-audit P0 draft-semantics） ----
+  // 正控=真源码；阴控=--selftest 删保存/恢复/清理分支与 HostPrefs scope 必红。
+  const draftFiles = {
+    webPure: path.join(root, WEB_REL, "model-drafts.js"),
+    webInline: path.join(root, WEB_REL, "inline-edit.js"),
+    webRewind: path.join(root, WEB_REL, "rewind-picker.js"),
+    webStore: path.join(root, WEB_REL, "draft-edits.js"),
+    androidPure: path.join(root, ANDROID_REL, "Drafts.kt"),
+    androidVm: path.join(root, ANDROID_REL, "ViewModel.kt"),
+    androidUi: path.join(root, ANDROID_REL, "Ui.kt"),
+    androidHost: path.join(root, ANDROID_REL, "HostPrefs.kt"),
+    androidApi: path.join(root, ANDROID_REL, "Api.kt"),
+  };
+  const readDraft = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+  const draftNeedles = [
+    { key: "webPure", needle: "export function draftRecordKey(", why: "web model-drafts.js 必须定义 draftRecordKey" },
+    { key: "webPure", needle: "export function draftSourceHash(", why: "web model-drafts.js 必须定义 draftSourceHash" },
+    { key: "webPure", needle: "export function draftStatus(", why: "web model-drafts.js 必须定义 draftStatus" },
+    { key: "webPure", needle: "export function draftPayloadEncode(", why: "web model-drafts.js 必须定义 draftPayloadEncode" },
+    { key: "webPure", needle: "export function draftPayloadDecode(", why: "web model-drafts.js 必须定义 draftPayloadDecode" },
+    { key: "webPure", needle: "export function capDraftEditKeys(", why: "web model-drafts.js 必须定义 capDraftEditKeys" },
+    { key: "webPure", needle: "export function draftRetentionPlan(", why: "web model-drafts.js 必须定义 draftRetentionPlan" },
+    { key: "webInline", needle: "draftRecordKey(", why: "web inline-edit.js 必须按 recordKey 读写编辑草稿" },
+    { key: "webInline", needle: "loadDraftEdit(", why: "web inline-edit.js 必须恢复草稿（loadDraftEdit）" },
+    { key: "webInline", needle: "saveDraftEdit(", why: "web inline-edit.js 必须保存草稿（saveDraftEdit）" },
+    { key: "webInline", needle: "dropDraftEdit(", why: "web inline-edit.js 必须清理草稿（dropDraftEdit）" },
+    { key: "webInline", needle: "draftStatus(", why: "web inline-edit.js 必须走 draftStatus" },
+    { key: "webInline", needle: "draftSourceHash(", why: "web inline-edit.js 必须记 sourceHash" },
+    { key: "webRewind", needle: "startRewindEdit(", why: "web rewind-picker.js 必须有 rewind-edit 入口（startRewindEdit）" },
+    { key: "webRewind", needle: "listDraftEdits(", why: "web rewind-picker.js 必须能恢复 rewind-edit 草稿" },
+    { key: "webStore", needle: "capDraftEditKeys(", why: "web draft-edits.js 索引必须按 20 条独立配额裁剪" },
+    { key: "webStore", needle: "encodeDrafts([[recordKey, payloadJson]])", why: "web draft-edits.js 必须复用 encodeDrafts 存 payload" },
+    { key: "androidPure", needle: "internal fun draftRecordKey(", why: "android Drafts.kt 必须定义 draftRecordKey" },
+    { key: "androidPure", needle: "internal fun draftSourceHash(", why: "android Drafts.kt 必须定义 draftSourceHash" },
+    { key: "androidPure", needle: "internal fun draftStatus(", why: "android Drafts.kt 必须定义 draftStatus" },
+    { key: "androidPure", needle: "internal fun encodeDraftEditRecord(", why: "android Drafts.kt 必须定义 encodeDraftEditRecord" },
+    { key: "androidPure", needle: "internal fun parseDraftEditRecord(", why: "android Drafts.kt 必须定义 parseDraftEditRecord" },
+    { key: "androidPure", needle: "internal fun capDraftEditKeys(", why: "android Drafts.kt 必须定义 capDraftEditKeys" },
+    { key: "androidPure", needle: "internal fun draftRetentionPlan(", why: "android Drafts.kt 必须定义 draftRetentionPlan" },
+    { key: "androidPure", needle: "internal fun encodeDraftEdits(", why: "android Drafts.kt 必须定义 encodeDraftEdits" },
+    { key: "androidPure", needle: "internal fun decodeDraftEdits(", why: "android Drafts.kt 必须定义 decodeDraftEdits" },
+    { key: "androidVm", needle: "parseDraftEditRecord(", why: "android ViewModel 必须恢复草稿（parseDraftEditRecord）" },
+    { key: "androidVm", needle: "encodeDraftEditRecord(", why: "android ViewModel 必须保存草稿（encodeDraftEditRecord）" },
+    { key: "androidVm", needle: "dropEditDraftsForTarget(", why: "android ViewModel 必须在发送成功/失败清理草稿" },
+    { key: "androidVm", needle: "prefs.draftEdits =", why: "android ViewModel 必须落盘 prefs.draftEdits" },
+    { key: "androidUi", needle: "onEditDraftChange", why: "android Ui.kt 行内编辑必须回写草稿" },
+    { key: "androidUi", needle: "onRewindDraftChange", why: "android Ui.kt 回滚重编必须回写草稿" },
+    { key: "androidHost", needle: '"draftEdits" to PrefScope.HOST,', why: "android HostPrefs 必须登记 draftEdits 为 HOST scope" },
+    { key: "androidApi", needle: "var draftEdits: Map<String, String>", why: "android Api.kt 必须暴露 draftEdits prefs" },
+  ];
+  const draftText = Object.fromEntries(Object.entries(draftFiles).map(([key, file]) => [key, readDraft(file)]));
+  let a19Hits = 0;
+  let a19Total = 0;
+  for (const spec of draftNeedles) {
+    const text = draftText[spec.key];
+    if (text === null) {
+      const side = spec.key.startsWith("web") ? "web" : "android";
+      if (sideExists[side]) {
+        a19Total += 1;
+        addFail("A19-edit-draft-parity", `缺文件 ${relOf(root, draftFiles[spec.key])}（${spec.why}）`);
+      }
+      continue;
+    }
+    a19Total += 1;
+    if (text.includes(spec.needle)) a19Hits += 1;
+    else addFail("A19-edit-draft-parity", `${relOf(root, draftFiles[spec.key])} 缺「${spec.needle}」：${spec.why}`);
+  }
+  info.push(`A19 内容编辑草稿静态面：命中 ${a19Hits}/${a19Total}（两端纯函数 + web 保存/恢复/清理分支 + android draftEdits scope/接线）`);
+
   // ---- A14：渲染层不得定义与 A/B 表声明同名的 fun/function（只调用不红） ----
   const declaredNames = new Set([
     ...extractATablePureNames(aMd),
@@ -953,6 +1023,8 @@ const BASE_B_ROWS = [
 
 const A17_ANDROID_UI_SNIPPET = [
   "@Composable private fun UiRequestOverlay(req: UiRequest, vm: AppViewModel) {",
+  "    val editDraftChange = onEditDraftChange",
+  "    val rewindDraftChange = onRewindDraftChange",
   "    val left = uiRequestRemainingMs(req.receivedAt, req.timeoutMs, System.currentTimeMillis())",
   "    if (uiRequestExpired(req.receivedAt, req.timeoutMs, System.currentTimeMillis())) vm.expireUiRequest(req.uiId)",
   "    AlertDialog(",
@@ -1025,13 +1097,52 @@ const BASE_FILES = {
       "  return { ok: true, childRunId: row.runId, childSessionId: row.childSessionId, cancelPoll: true, bumpGeneration: true, scrollTop: 0, keepParentSession: true };",
       "}",
     ].join("\n") + "\n",
+    // A19 fixture stubs（内容编辑草稿：纯函数定义 + 保存/恢复/清理接线 stub）
+    "model-drafts.js": [
+      "export function draftRecordKey() { return null; }",
+      "export function draftSourceHash() { return \"00000000\"; }",
+      "export function draftStatus() { return {}; }",
+      "export function draftPayloadEncode() { return \"\"; }",
+      "export function draftPayloadDecode() { return null; }",
+      "export function capDraftEditKeys() { return { kept: [], dropped: [] }; }",
+      "export function draftRetentionPlan() { return { kept: [], dropped: [] }; }",
+    ].join("\n") + "\n",
+    "inline-edit.js": [
+      "const key = draftRecordKey(\"s\", \"message-edit\", \"e\");",
+      "const saved = loadDraftEdit(key);",
+      "const status = draftStatus(saved, null, 0);",
+      "const hash = draftSourceHash(\"x\");",
+      "saveDraftEdit(key, {});",
+      "dropDraftEdit(key);",
+    ].join("\n") + "\n",
+    "rewind-picker.js": [
+      "const drafts = listDraftEdits(\"s\", \"rewind-edit\");",
+      "startRewindEdit(null);",
+    ].join("\n") + "\n",
+    "draft-edits.js": [
+      "const cap = capDraftEditKeys(keys);",
+      "const raw = encodeDrafts([[recordKey, payloadJson]]);",
+    ].join("\n") + "\n",
     "i18n.zh-CN.js": "export const ZH_CN = { \"error.unknown_ui_request\": \"该请求已过期\" };\n",
     "i18n.en.js": "export const EN = { \"error.unknown_ui_request\": \"This request has expired\" };\n",
   },
   android: {
     "ProcessExpand.kt": "internal fun resolveGroupExpanded() = true\n",
-    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n}\n" + A17_ANDROID_UI_SNIPPET + "\n",
-    "Api.kt": "// fixture Api.kt\nval subcommands = c.optJSONArray(\"subcommands\")\n",
+    "Ui.kt": "import androidx.compose.runtime.Composable\n@Composable fun Screen() {\n    val e = resolveGroupExpanded()\n    val a = slashCompletionAt()\n    val b = slashArgumentCandidates()\n    val c = slashCandidates()\n    val edit = onEditDraftChange\n    val rewind = onRewindDraftChange\n}\n" + A17_ANDROID_UI_SNIPPET + "\n",
+    "Api.kt": "// fixture Api.kt\nval subcommands = c.optJSONArray(\"subcommands\")\nvar draftEdits: Map<String, String> = emptyMap()\n",
+    // A19 fixture stubs（内容编辑草稿纯函数/接线/HostPrefs scope）
+    "Drafts.kt": [
+      "internal fun draftRecordKey(a: String?, b: String?, c: String?): String? = null",
+      "internal fun draftSourceHash(text: String?): String = \"00000000\"",
+      "internal fun draftStatus(r: Any?, s: Any?, now: Long): Any? = null",
+      "internal fun encodeDraftEditRecord(r: Any?): String = \"\"",
+      "internal fun parseDraftEditRecord(raw: String?): Any? = null",
+      "internal fun capDraftEditKeys(keys: List<String>) = keys",
+      "internal fun draftRetentionPlan(records: List<String>) = records",
+      "internal fun encodeDraftEdits(m: Map<String, String>): String = \"\"",
+      "internal fun decodeDraftEdits(raw: String): Map<String, String> = emptyMap()",
+    ].join("\n") + "\n",
+    "HostPrefs.kt": "internal val PREF_SCOPE_TABLE = mapOf(\n    \"draftEdits\" to PrefScope.HOST,\n)\n",
     "NativeSlash.kt": "// fixture NativeSlash.kt\nfun slashArgumentCandidates() = cmd?.subcommands\nfun slashCompletionAt() = Unit\n",
     // A17 fixture stubs（队列/载荷/倒计时/错误键纯函数 + ViewModel 调用接线）
     "UiRequestState.kt": [
@@ -1099,6 +1210,12 @@ const BASE_FILES = {
       "    }",
       "val a = uiRequestApply(emptyList(), emptyList(), \"enqueue\", \"u1\")",
       "val b = uiRequestErrorKey(409, null)",
+      "val k = draftRecordKey(\"s\", \"message-edit\", \"e\")",
+      "val r = parseDraftEditRecord(\"\")",
+      "val p = encodeDraftEditRecord(null)",
+      "val st = draftStatus(null, null, 0L)",
+      "dropEditDraftsForTarget(k ?: \"\", \"e\")",
+      "prefs.draftEdits = emptyMap()",
     ].join("\n") + "\n",
   },
 };
@@ -1373,6 +1490,54 @@ export function selftestCases() {
       },
       expectRc: 1,
       expectCode: "A18-subagent-parity",
+    },
+    {
+      name: "bad-A19-web-missing-save-branch",
+      why: "web inline-edit.js 删掉保存分支（saveDraftEdit）⇒ A19-edit-draft-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "inline-edit.js": BASE_FILES.web["inline-edit.js"].replace("saveDraftEdit(key, {});\n", ""),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A19-edit-draft-parity",
+    },
+    {
+      name: "bad-A19-web-missing-restore-branch",
+      why: "web inline-edit.js 删掉恢复分支（loadDraftEdit）⇒ A19-edit-draft-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "inline-edit.js": BASE_FILES.web["inline-edit.js"].replace("const saved = loadDraftEdit(key);\n", ""),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A19-edit-draft-parity",
+    },
+    {
+      name: "bad-A19-web-missing-cleanup-branch",
+      why: "web inline-edit.js 删掉清理分支（dropDraftEdit）⇒ A19-edit-draft-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        web: {
+          "inline-edit.js": BASE_FILES.web["inline-edit.js"].replace("dropDraftEdit(key);\n", ""),
+        },
+      },
+      expectRc: 1,
+      expectCode: "A19-edit-draft-parity",
+    },
+    {
+      name: "bad-A19-android-missing-host-scope",
+      why: "android HostPrefs.kt 漏登 draftEdits=HOST scope ⇒ A19-edit-draft-parity 必红",
+      bRows: BASE_B_ROWS,
+      files: {
+        android: {
+          "HostPrefs.kt": "internal val PREF_SCOPE_TABLE = mapOf(\n)\n",
+        },
+      },
+      expectRc: 1,
+      expectCode: "A19-edit-draft-parity",
     },
     {
       name: "bad-A17-ui-request-model-missing",

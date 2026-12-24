@@ -3960,7 +3960,10 @@ const SCENARIO_SLASH_SUBCOMMAND = `(async () => {
     const oCandidates = slash.hidden ? [] : rowNames();
     type("/auto ");
     const firstRow = slash.querySelector(".slash-item");
-    if (firstRow) firstRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    if (firstRow) {
+      firstRow.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", button: 0 }));
+    }
     const completed = prompt.value;
     const slashHiddenAfterPick = slash.hidden === true;
     calls.length = 0;
@@ -4613,13 +4616,16 @@ const SCENARIO_LOCALE = `(async () => {
       settingsBtn: document.getElementById("btn-settings")?.textContent ?? "",
       liveMenuTitle: document.querySelector(".live-menu-head span")?.textContent ?? "",
     });
-    const chipList = () => [...document.querySelectorAll("#locale-chips button")].map((b) => ({ value: b.dataset.value, label: b.textContent, active: b.getAttribute("aria-pressed") === "true" }));
+    const chipList = () => [...document.querySelectorAll("#locale-chips input[type=radio]")].map((i) => {
+      const label = document.querySelector('#locale-chips label[data-value="' + i.value + '"]');
+      return { value: i.value, label: label?.textContent ?? "", active: i.checked === true };
+    });
     const before = read();
     window.__localeNoReload = "alive";
-    // 真实入口：打开设置弹层（renderSettings 建 chip）→ 点 zh-CN chip
+    // 真实入口：打开设置弹层（renderSettings 建 radio chip）→ 点 zh-CN radio
     document.getElementById("btn-settings").click();
     const chips = chipList();
-    document.querySelector('#locale-chips button[data-value="zh-CN"]')?.click();
+    document.querySelector('#locale-chips input[type=radio][value="zh-CN"]')?.click();
     await new Promise((r) => setTimeout(r, 80));
     const after = read();
     const afterChips = chipList();
@@ -4943,11 +4949,11 @@ const SCENARIO_N4 = `(async () => {
     const rowsFirst = [...document.querySelectorAll("#group-dir-list .group-dir-row")].map((r) => r.dataset.path);
 
     // 3) 勾选 n4-a 与 n4-b（多选）
-    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check").click();
-    rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check").click();
+    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check .group-dir-input").click();
+    rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check .group-dir-input").click();
     const checkedStates = [
-      rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check")?.getAttribute("aria-checked"),
-      rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check")?.getAttribute("aria-checked"),
+      rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check .group-dir-input")?.checked,
+      rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check .group-dir-input")?.checked,
     ];
     const pickedAfterTick = pickedPaths();
     const countAfterTick = $("group-dir-picked-count").textContent;
@@ -5042,7 +5048,7 @@ function n4RenderChecks(obs) {
     err(r) || `path=${r?.pathTitle} names=${JSON.stringify(r?.namesFirst)} rows=${JSON.stringify(r?.rowsFirst)}`,
   );
   add(
-    "场景 N4（R3）：勾选两个子目录 => aria-checked 均为 true，已选区=2 条，计数「已选 2 个目录」，确认钮带 ({n})",
+    "场景 N4（R3）：勾选两个子目录 => 原生 checkbox checked 均为 true，已选区=2 条，计数「已选 2 个目录」，确认钮带 ({n})",
     Array.isArray(r?.checkedStates) && r.checkedStates.join(",") === "true,true" &&
       Array.isArray(r?.pickedAfterTick) && r.pickedAfterTick.join(",") === [N4_A, N4_B].join(",") &&
       r?.countAfterTick === "已选 2 个目录" && r?.confirmAfterTick === "添加所选目录（2）",

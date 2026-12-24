@@ -59,6 +59,7 @@ const MODEL_LAYER_FILES = [
 const readModelLayer = () => MODEL_LAYER_FILES.map(read).join("\n");
 const css = read("web/style.css");
 const html = read("web/index.html");
+const anchoredPopupSrc = read("web/anchored-popup.js");
 /**
  * HTML 区域切片：`open` 到其后第一个 `close` 之间的内层标记。
  * 「某入口在不在某块里」一律在切片上判，不用跨全文的贪婪 `[\s\S]*`（那只要两个标记在文件里
@@ -339,19 +340,20 @@ check(
   "不再有常显操作行（JS 不建、CSS 无规则）",
   !app.includes('className = "msg-actions"') && !/\.msg-actions\s*\{/.test(css),
 );
-check("右键 contextmenu 在指针坐标打开菜单", app.includes('box.addEventListener("contextmenu"') && app.includes("event.clientX, event.clientY"));
-check("长按 400ms 触发（X1 与安卓同值）", /const LONG_PRESS_MS = 400;/.test(app) && app.includes("}, LONG_PRESS_MS);"));
-check("长按期间移动超阈值即取消", /LONG_PRESS_MOVE_PX/.test(app));
+check("右键 contextmenu 在指针坐标打开菜单", app.includes('box.addEventListener("contextmenu"') && app.includes("openCtxMenu(item, event.clientX, event.clientY"));
+check("长按 400ms 触发（X1 与安卓同值）", /const LONG_PRESS_MS = 400;/.test(app) && anchoredPopupSrc.includes("ROW_MENU_LONG_PRESS_MS") && anchoredPopupSrc.includes("const thresholdMs = Number(options.thresholdMs) > 0 ? Number(options.thresholdMs) : ROW_MENU_LONG_PRESS_MS;") && app.includes('bindLongPress(box, ".msg"'));
+check("长按期间移动超阈值即取消", anchoredPopupSrc.includes("LONG_PRESS_MOVE_PX = 10") && anchoredPopupSrc.includes("> movePx) cancel()"));
 check(
   "菜单 position:fixed 且按视口 clamp",
   /\.ctx-menu\s*\{[^}]*position:\s*fixed/.test(css) &&
-    app.includes("window.innerWidth - width") &&
-    app.includes("window.innerHeight - height"),
+    anchoredPopupSrc.includes('el.style.position = "fixed"') &&
+    anchoredPopupSrc.includes("vp.width - width - 4") &&
+    anchoredPopupSrc.includes("vp.height - height - 4"),
 );
-check("菜单销毁路径：外部 pointerdown", app.includes('document.addEventListener("pointerdown"') && app.includes("closeCtxMenu();"));
-check("菜单销毁路径：blur", app.includes('window.addEventListener("blur", closeCtxMenu)'));
-check("菜单销毁路径：Escape", /event\.key === "Escape"\) closeCtxMenu\(\)/.test(app));
-check("菜单销毁路径：滚动", app.includes('box.addEventListener("scroll", closeCtxMenu)'));
+check("菜单销毁路径：外部 pointerdown", anchoredPopupSrc.includes('document.addEventListener("pointerdown", closeOnOutsidePointer, true)') && app.includes("closeAnchoredPopup(ctxMenu.el)"));
+check("菜单销毁路径：blur", anchoredPopupSrc.includes('window.addEventListener("blur", closeOnWindowChange)') && !app.includes('window.addEventListener("blur", closeCtxMenu)'));
+check("菜单销毁路径：Escape", anchoredPopupSrc.includes('event?.key === "Escape"') && !read("web/msg-menu.js").includes('document.addEventListener("keydown"'));
+check("菜单销毁路径：滚动", anchoredPopupSrc.includes('window.addEventListener("scroll", closeOnWindowChange, true)') && !app.includes('box.addEventListener("scroll", closeCtxMenu)'));
 check(
   "菜单项文案对齐安卓 = 复制全文 / 分叉会话 / 用量统计（键表 dialogs.*）",
   app.includes('act: "copy", label: t("dialogs.copyAll")') &&
@@ -416,9 +418,9 @@ check("工具卡字段来自 pi（toolName + 参数 + 输出 + 错误态）", ap
 check("统一锚定定位器 openMenuAt(anchor)", /function openMenuAt\(menu, anchor\)/.test(app));
 check(
   "定位走 model.js 的 menuPlacement（fixed + clamp + 上翻可单测）",
-  app.includes("menuPlacement(anchor.getBoundingClientRect()") && /export function menuPlacement/.test(readModelLayer()),
+  anchoredPopupSrc.includes('from "./model.js"') && anchoredPopupSrc.includes("menuPlacement(rect, size, vp)") && /export function menuPlacement/.test(readModelLayer()),
 );
-check("定位前先量尺寸再摆位", app.includes('menu.style.left = "-9999px"') && app.includes("const size = menu.getBoundingClientRect()"));
+check("定位前先量尺寸再摆位", anchoredPopupSrc.includes('el.style.left = "-9999px"') && anchoredPopupSrc.includes("const size = el.getBoundingClientRect?.()"));
 check("终端 CSS 是 position:fixed（不再 absolute+top:48px）", /\.menu\s*\{[^}]*position:\s*fixed/.test(css) && !/\.menu\s*\{[^}]*top:\s*calc\(48px/.test(css));
 const menuZ = Number((css.match(/\.menu\s*\{[^}]*z-index:\s*(\d+)/) ?? [])[1]);
 const drawerZ = Number((/\.drawer\s*\{[^}]*z-index:\s*(\d+)/.exec(css) ?? [])[1]);
@@ -426,10 +428,10 @@ check("菜单层级高于抽屉（rail ⋯ 的菜单要盖在侧栏上）", menu
 check("rail ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-rail-more"))'));
 check("顶栏 ⋯ 走统一入口", app.includes('toggleMenuAt($("btn-menu"))'));
 check("不再有直接切 #menu.hidden 的入口", !/\$\("menu"\)\.hidden = !/.test(app));
-check("销毁路径：外部 pointerdown", app.includes("closeAnchoredMenu();") && /if \(anchoredMenu\.el\.contains\(event\.target\) \|\| anchoredMenu\.anchor\.contains\(event\.target\)\) return;/.test(app));
-check("销毁路径：失焦", /window.addEventListener\("blur", \(\) => closeAnchoredMenu\(\)\)/.test(app));
-check("销毁路径：任何滚动（捕获阶段）", /window.addEventListener\("scroll", \(\) => closeAnchoredMenu\(\), true\)/.test(app));
-check("销毁路径：Escape", /if \(closeAnchoredMenu\(\)\) return;/.test(app));
+check("销毁路径：外部 pointerdown", app.includes("openMenuAt(menu, anchor)") && anchoredPopupSrc.includes('document.addEventListener("pointerdown", closeOnOutsidePointer, true)') && anchoredPopupSrc.includes("el.contains?.(target)"));
+check("销毁路径：失焦", anchoredPopupSrc.includes('window.addEventListener("blur", closeOnWindowChange)'));
+check("销毁路径：任何滚动（捕获阶段）", anchoredPopupSrc.includes('window.addEventListener("scroll", closeOnWindowChange, true)'));
+check("销毁路径：Escape", anchoredPopupSrc.includes('event?.key === "Escape"') && /if \(closeAnchoredMenu\(\)\) return;/.test(app));
 check("折叠/展开侧栏时菜单跟着关", /function applySidebarCollapsed\(\) \{\n(?:\s*\/\/[^\n]*\n)?\s*closeAnchoredMenu\(\);/.test(app));
 
 // ---------- 13) 侧栏开关收敛成一个 ☰（v0.21：用户要求删掉 ‹ / ›） ----------
@@ -3621,9 +3623,10 @@ function w2Checks(src) {
       sessions.includes('$("btn-load-older").addEventListener("click", () => loadMoreWorkspaces())'),
   );
   check(
-    "W2 workspaceTier 照 Android WorkspaceTier.kt:10 口径（7/30 天阈值，未知/未来按 recent）",
-    workspaces.includes("export const TIER_WARM_DAYS = 7;") &&
-      workspaces.includes("export const TIER_COLD_DAYS = 30;") &&
+    "W2 workspaceTier 照 Android WorkspaceTier.kt:10 口径（7/30 天阈值，未知/未来按 recent；阈值来自生成物 SHARED）",
+    workspaces.includes('import { SHARED } from "./protocol.generated.js";') &&
+      workspaces.includes("export const TIER_WARM_DAYS = SHARED.workspace.tierDays[0];") &&
+      workspaces.includes("export const TIER_COLD_DAYS = SHARED.workspace.tierDays[1];") &&
       workspaces.includes("export function workspaceTier(lastUsedMs, nowMs") &&
       workspaces.includes("export function workspaceIsDormant("),
   );
@@ -5593,10 +5596,11 @@ function wmultiWiringChecks(src) {
   );
   // ⑧ 批量动作：全选=当前组（搜索态带过滤）；删除带确认 + ?delete=1；分享 /history limit=40
   add(
-    "W-MULTI 全选当前组 + 批量删除（window.confirm 确认 + ?delete=1）+ 批量分享（/history limit=40）",
+    "W-MULTI 全选当前组 + 批量删除（confirmDialog 确认 + ?delete=1）+ 批量分享（/history limit=40）",
     selectionSrc.includes("sessionIdsInGroup(rows, state.sessionSelectionCwd)") &&
       selectionSrc.includes("searchRowMatches(row, needle)") &&
-      selectionSrc.includes("window.confirm(") &&
+      selectionSrc.includes("confirmDialog({") &&
+      selectionSrc.includes('message: t("selection.deleteConfirm", { count: ids.length })') &&
       selectionSrc.includes("?delete=1`") &&
       selectionSrc.includes("historyPageQuery(row.id, null, 40)") &&
       selectionSrc.includes("shareSelectedSessions") &&
@@ -5723,9 +5727,9 @@ if (process.argv.includes("--selftest")) {
       mutate: (src) => ({ ...src, actions: src.actions.replace("    startSessionSelection(id);\n", "") }),
     },
     {
-      label: "批量删除缺二次确认（window.confirm 去掉）",
+      label: "批量删除缺二次确认（confirmDialog 去掉）",
       needle: "W-MULTI 全选当前组 + 批量删除",
-      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace('window.confirm(t("selection.deleteConfirm", { count: ids.length }))', "true") }),
+      mutate: (src) => ({ ...src, selectionSrc: src.selectionSrc.replace(/const ok = await confirmDialog\(\{[\s\S]*?\}\);\n  if \(!ok\) return;/, "const ok = true;\n  if (!ok) return;") }),
     },
     {
       label: "标题不清洗（header 保留前导 #）",
@@ -7362,6 +7366,7 @@ if (process.argv.includes("--selftest")) {
   const w1Src = {
     panels: read("web/panels.js"),
     pluginAdmin: read("web/plugin-admin.js"),
+    anchoredPopup: read("web/anchored-popup.js"),
     net: read("web/net.js"),
     actions: read("web/actions.js"),
     sessions: read("web/sessions.js"),
@@ -7381,12 +7386,13 @@ if (process.argv.includes("--selftest")) {
       /endpointPath\("plugins-search"\)/.test(src.pluginAdmin) &&
       /endpointPath\("plugins-install"\)/.test(src.pluginAdmin) &&
       /endpointPath\("plugins-remove"\)/.test(src.pluginAdmin) &&
-      /window\.confirm\(t\("pluginAdmin\.installConfirm"/.test(src.pluginAdmin) &&
-      /window\.confirm\(t\("pluginAdmin\.removeConfirm"/.test(src.pluginAdmin) &&
+      /await confirmDialog\(\{[\s\S]{0,160}t\("pluginAdmin\.installConfirm"/.test(src.pluginAdmin) &&
+      /await confirmDialog\(\{[\s\S]{0,160}t\("pluginAdmin\.removeConfirm"/.test(src.pluginAdmin) &&
+      !src.pluginAdmin.includes("window.confirm(") &&
       !/\/v1\//.test(src.pluginAdmin),
     b17: /mergeWorkspaceList\(/.test(src.sessions) && /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.actions) && /mergeWorkspaceList\(/.test(src.actions),
     b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
-    b20: /rowMenuTrigger\(Date\.now\(\) - rowPressAt, ROW_MENU_LONG_PRESS_MS\)/.test(src.drawer) && /addEventListener\("pointerdown", onListPointerDown\)/.test(src.drawer),
+    b20: /bindLongPress\(\$\("session-list"\), "\.session-item, \.group-title"/.test(src.drawer) && /rowMenuTrigger\(Math\.max\(elapsed, thresholdMs\), thresholdMs\)/.test(src.anchoredPopup) && /ROW_MENU_LONG_PRESS_MS/.test(src.anchoredPopup),
     b21: /updateDecision\(input\)\.due/.test(src.panels) && /normalizeUpdateInterval\(store\(SETTINGS_STORE_KEYS\.updateInterval\)\)/.test(src.panels),
     b22: /id="conn-detail"/.test(src.html) && /serverStatusView\(/.test(src.net) && /renderConnDetail\(panel, connStatusView\(\)/.test(src.panels) && /\$\("conn-dot"\)\.addEventListener\("click", toggleConnDetail\)/.test(src.panels),
     b23: /firstRunGuide\(reach\)/.test(src.panels) && /firstRunGuideView\(reach\)/.test(src.panels) && /import \{ firstRunGuide, firstRunGuideView \} from "\.\/model-firstrun\.js"/.test(src.panels),
@@ -7400,8 +7406,8 @@ if (process.argv.includes("--selftest")) {
       { key: "b14", field: "panels", from: "const slotView = liveSlotView(count, cap);", to: "const slotView = { text: `${count}/${cap}`, full: cap > 0 && count >= cap };", label: "B-14 删 liveSlotView 纯函数调用" },
       { key: "b15", field: "panels", from: "for (const row of settingsChoiceRows()) {", to: "for (const row of []) {", label: "B-15 删 settingsChoiceRows 使用" },
       { key: "b16", field: "pluginAdmin", from: 'await api(endpointPath("plugins-install")', to: 'await api("/v1/plugins/install"', label: "B-16 插件安装端点改回裸路径" },
-      { key: "b16", field: "pluginAdmin", from: 'if (!window.confirm(t("pluginAdmin.installConfirm"', to: 'if (true', label: "B-16 删安装二次确认" },
-      { key: "b20", field: "drawer", from: "!rowMenuTrigger(Date.now() - rowPressAt, ROW_MENU_LONG_PRESS_MS)", to: "false", label: "B-20 删 rowMenuTrigger 调用" },
+      { key: "b16", field: "pluginAdmin", from: 'await confirmDialog({\n    message: t("pluginAdmin.installConfirm"', to: 'await Promise.resolve(true); //', label: "B-16 删安装二次确认" },
+      { key: "b20", field: "drawer", from: 'bindLongPress($("session-list"), ".session-item, .group-title"', to: 'void ((...args) => args)', label: "B-20 删 bindLongPress 接线" },
       { key: "b21", field: "panels", from: "if (!updateDecision(input).due) return;", to: "if (!input.now) return;", label: "B-21 删 updateDecision 调用" },
       { key: "b22", field: "net", from: "return serverStatusView({", to: "return { status: \"green\", token: \"plain\", baseUrl: \"\", error: \"\" }) || ({", label: "B-22 删 serverStatusView 掩码调用" },
     ];
@@ -7455,9 +7461,10 @@ function n4UiChecks(src) {
       src.dialogs.includes('$("group-manage-new").addEventListener("submit", groupDialogHandlers.submitNewGroup)'),
   );
   add(
-    "N4 UI 多选：勾选=累积（selected 追加）+ role=checkbox/aria-checked + 移除 aria-label + 添加当前目录 + 已选计数",
-    dp.includes('setAttribute("role", "checkbox")') &&
-      dp.includes('setAttribute("aria-checked"') &&
+    "N4 UI 多选：勾选=累积（selected 追加）+ 原生 input[type=checkbox] checked + 移除 aria-label + 添加当前目录 + 已选计数",
+    dp.includes('input.type = "checkbox"') &&
+      dp.includes("input.checked = checked;") &&
+      !dp.includes('setAttribute("role", "checkbox")') &&
       dp.includes("selected = [...selected, normalized];") &&
       dp.includes('t("drawer.groupPickRemove", { path })') &&
       dp.includes('toolBtn("add-current", "drawer.groupAddCurrentDir")') &&

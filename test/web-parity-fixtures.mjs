@@ -68,7 +68,17 @@ import {
 } from "../../pi-hub-web/model-format.js";
 import { findFileRefs } from "../../pi-hub-web/model-filelinks.js";
 import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
-import { decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
+import {
+  capDraftEditKeys,
+  decodeDrafts,
+  draftPayloadDecode,
+  draftPayloadEncode,
+  draftRecordKey,
+  draftRetentionPlan,
+  draftSourceHash,
+  draftStatus,
+  encodeDrafts,
+} from "../../pi-hub-web/model-drafts.js";
 import { rewindPoints } from "../../pi-hub-web/rewind-points.js";
 import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
 import { buildGatewayRequest, piConfigSummary } from "../../pi-hub-web/model-pi-config.js";
@@ -237,6 +247,35 @@ const DISPATCH = {
   "drafts": (input) => {
     if (input?.op === "encoded") return encodeDrafts(input.entries);
     return Object.keys(decodeDrafts(encodeDrafts(input.entries)));
+  },
+  // B-43：内容编辑草稿（draftEdits / message-edit + rewind-edit）——与 android `Drafts.kt` 同一批纯函数同规则。
+  "draft-records": (input) => {
+    const op = input.op ?? "";
+    if (op === "key-cases") {
+      return (input.cases ?? []).map((c) => draftRecordKey(c.sessionKey, c.kind, c.targetRef));
+    }
+    if (op === "payload") {
+      // 复用 encodeDrafts/decodeDrafts 行式转义承载 JSON payload 串（B-32/X45 零改动兼容）。
+      return (input.cases ?? []).map((c) => {
+        const key = String(c.recordKey ?? "k");
+        const encoded = encodeDrafts([[key, draftPayloadEncode(c.record)]]);
+        const back = decodeDrafts(encoded);
+        return draftPayloadDecode(back[key] ?? "");
+      });
+    }
+    if (op === "hash") return (input.texts ?? []).map((text) => draftSourceHash(text));
+    if (op === "status") return draftStatus(input.record, input.source, input.now);
+    if (op === "cap") return (input.batches ?? []).map((keys) => capDraftEditKeys(keys));
+    if (op === "retention") {
+      return draftRetentionPlan(input.records, {
+        now: input.now,
+        max: input.max,
+        ttlMs: input.ttlMs,
+        orphanTtlMs: input.orphanTtlMs,
+        deletedSessions: input.deletedSessions,
+      });
+    }
+    throw new Error(`web draft-records 无 op ${op}`);
   },
   "usage-stats": (input) =>
     input?.op === "action-target" ? usageActionTarget() : usageStatRows(input.stats),

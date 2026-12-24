@@ -494,13 +494,22 @@ panels.renderSettings();
 await settle(40);
 const afterRenderUrls = serverInfoUrls();
 check("假 DOM：renderSettings() 不再发 /v1/update、/v1/health", afterRenderUrls.length === 0, afterRenderUrls.join(","));
-const themeChips = el("theme-chips").children.filter((child) => child instanceof FakeEl);
-for (let i = 0; i < 3; i += 1) await themeChips[i % themeChips.length].fire("click");
+const themeRadios = el("theme-chips").children.filter((child) => child instanceof FakeEl && child.type === "radio");
+let themePickCount = 0;
+for (let i = 0; i < 3; i += 1) {
+  const input = themeRadios[i % Math.max(1, themeRadios.length)];
+  if (!input) continue;
+  input.checked = true;
+  await input.fire("change");
+  themePickCount += 1;
+}
 await settle(40);
+const lastThemeValue = themeRadios.length ? themeRadios[(2) % themeRadios.length].value : "";
 check(
-  "假 DOM：连点主题 chip 3 次（本地重画）不发 /v1/update、/v1/health",
-  themeChips.length > 0 && serverInfoUrls().length === 0,
-  `chips=${themeChips.length} urls=${serverInfoUrls().join(",")}`,
+  "假 DOM：连切主题 radio chip 3 次（原生 radio + change 本地重画）不发 /v1/update、/v1/health",
+  themeRadios.length >= 3 && themePickCount === 3 && serverInfoUrls().length === 0 &&
+    documentStub.documentElement.dataset.theme === lastThemeValue,
+  `radios=${themeRadios.length} picks=${themePickCount} theme=${documentStub.documentElement.dataset.theme} urls=${serverInfoUrls().join(",")}`,
 );
 
 // ---------- 假 DOM：W-1 五个弹层打开聚焦 + Esc 关闭 + 还焦点 ----------

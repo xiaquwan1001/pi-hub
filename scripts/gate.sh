@@ -194,11 +194,14 @@ case "$MODE" in
     run_step "behavior-intents:selftest" 300 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
+    run_step "i18n-common:selftest" 240 node "$PROTOCOL_DIR/bin/check-i18n-common.mjs" --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
     run_step "web-render:selftest" 900 node "$HUB/test/web-render.mjs" --selftest
     run_step "web-reuse:selftest" 180 node "$HUB/test/web-reuse.mjs" --selftest
     run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
+    run_step "web-platform-cleanup:selftest" 240 node "$HUB/test/web-platform-cleanup.mjs" --selftest
     run_step "web-modal-history:selftest" 240 node "$HUB/test/web-modal-history.mjs" --selftest
+    run_step "web-draft-edits:selftest" 240 node "$HUB/test/web-draft-edits.mjs" --selftest
     ;;
   fast | all)
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
@@ -250,6 +253,8 @@ case "$MODE" in
     # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。
     # 之前只靠手工跑 `gen-protocol --check`，加夹具后安卓快照漂移无人发现（suite-triage-r1）。
     run_step "protocol-gen" 120 node "$HUB/scripts/gen-protocol.mjs" --check
+    # 生成器正/阴控：篡改契约/生成物的共享常量必红、缺共享常量 rc=2（client-audit 02 R2）
+    run_step "protocol-gen:selftest" 180 node "$HUB/scripts/gen-protocol.mjs" --selftest
     # 夹具覆盖与归属（decouple-r3 P / G5）：契约每条 errors[].code 必须有 errors/<code>.json 且
     # body.code/http 对得上；缺一条或改坏一条 ⇒ 这一行红。test/protocol.mjs 不跑它，所以单列。
     run_step "protocol-fixtures" 120 node "$PROTOCOL_DIR/fixtures.test.mjs"
@@ -271,9 +276,16 @@ case "$MODE" in
     # 框架优先适配（clipboard 兜底 / 无障碍 / URL 输入 / 设置 chip / 弹层 Esc 焦点）+ 阴控
     run_step "web-framework-adapt" 180 node "$HUB/test/web-framework-adapt.mjs"
     run_step "web-framework-adapt:selftest" 240 node "$HUB/test/web-framework-adapt.mjs" --selftest
+    # 平台惯例收尾（client-audit 02 R4 / 03 W7-W12）：pointerdown 统一、window.confirm/prompt 基线只减不增、
+    # anchored-popup 唯一长按/外部销毁出口、原生 radio/checkbox + WAI-ARIA 候选 + 阴控
+    run_step "web-platform-cleanup" 180 node "$HUB/test/web-platform-cleanup.mjs"
+    run_step "web-platform-cleanup:selftest" 240 node "$HUB/test/web-platform-cleanup.mjs" --selftest
     # 弹层生命周期 + History 返回键语义（client-audit 02 R3/R4、03 W1-W4）：14 弹层单入口接线 + Esc/popstate 行为 + 阴控
     run_step "web-modal-history" 180 node "$HUB/test/web-modal-history.mjs"
     run_step "web-modal-history:selftest" 240 node "$HUB/test/web-modal-history.mjs" --selftest
+    # 内容编辑草稿 P0（client-audit draft-semantics-p0）：message-edit/rewind-edit 跨刷新/跨会话恢复 + 独立 20 条配额 + 阴控
+    run_step "web-draft-edits" 180 node "$HUB/test/web-draft-edits.mjs"
+    run_step "web-draft-edits:selftest" 240 node "$HUB/test/web-draft-edits.mjs" --selftest
     run_step "web-attachments-cross" 240 node "$HUB/test/web-attachments-cross.mjs"
     run_step "web-attachments-cross:selftest" 240 node "$HUB/test/web-attachments-cross.mjs" --selftest
     # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）
@@ -281,6 +293,9 @@ case "$MODE" in
     # i18n 基础层（dispatch-r15 W-I18N）：web 键表完整性（K1..K4）+ 硬编码 CJK 棘轮（R1）+ 运行时单测，各带 --selftest 阴控
     run_step "i18n-web" 180 node "$HUB/scripts/check-i18n.mjs" --web
     run_step "i18n-web:selftest" 180 node "$HUB/scripts/check-i18n.mjs" --web --selftest
+    # 跨端 i18n 公共键目录（client-audit 02 R2 P2）：真源 fixtures/i18n ↔ web/android 键表逐字一致 + 阴控
+    run_step "i18n-common" 120 node "$PROTOCOL_DIR/bin/check-i18n-common.mjs" --check
+    run_step "i18n-common:selftest" 240 node "$PROTOCOL_DIR/bin/check-i18n-common.mjs" --selftest
     run_step "web-i18n" 180 node "$HUB/test/web-i18n.mjs"
     run_step "web-i18n:selftest" 180 node "$HUB/test/web-i18n.mjs" --selftest
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
