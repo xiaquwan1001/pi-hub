@@ -8083,7 +8083,8 @@ function shareCardUiChecks(src) {
       src.shareCard.includes('addEventListener("selectionchange"') &&
       src.shareCard.includes("openShareCard(") &&
       src.shareCard.includes("selectAllInOwner(") &&
-      src.shareCard.includes("navigator.clipboard.writeText("),
+      src.shareCard.includes('from "./clipboard.js"') &&
+      src.shareCard.includes("copyText("),
   );
   add(
     "B-37 图片预览/导出：Canvas 统一排版渲染 + PNG blob 下载/系统分享（不改 .md 分享预览）",

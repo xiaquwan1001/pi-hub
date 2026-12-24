@@ -361,6 +361,58 @@ try {
   await evaluate(`document.getElementById("cwd-picker-cancel").click()`);
   await sleep(100);
 
+  // B4f：共享选择器复用（multiplatform-adapt-r1）：开机名单面板「从文件夹添加项目」也用同一个 #cwd-picker-modal，
+  // 弹层要压在 #boot-list 之上（elementFromPoint 命中 picker 自己的按钮），选完目录后新增项目并收起。
+  await evaluate(`document.getElementById("btn-boot-list").click()`);
+  await sleep(700);
+  const b4fOpen = JSON.parse(
+    await evaluate(`(() => {
+      const list = document.getElementById("boot-list");
+      const add = document.querySelector('#boot-list-actions [data-boot-act="add-from-folder"]');
+      return JSON.stringify({ bootOpen: list.hidden === false, hasAdd: Boolean(add) });
+    })()`),
+  );
+  await evaluate(`document.querySelector('#boot-list-actions [data-boot-act="add-from-folder"]').click()`);
+  await sleep(900);
+  const b4fPicker = JSON.parse(
+    await evaluate(`(() => {
+      const modal = document.getElementById("cwd-picker-modal");
+      const sel = document.getElementById("cwd-picker-select");
+      const r = sel.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return JSON.stringify({
+        hidden: modal.hidden,
+        path: document.getElementById("cwd-picker-path").textContent,
+        onTop: Boolean(hit && modal.contains(hit)),
+      });
+    })()`),
+  );
+  line(
+    "B4f 开机名单「从文件夹添加项目」复用共享 #cwd-picker-modal，且弹层压在 #boot-list 之上",
+    b4fOpen.bootOpen && b4fOpen.hasAdd && b4fPicker.hidden === false && b4fPicker.path.length > 0 && b4fPicker.onTop,
+    JSON.stringify({ ...b4fOpen, ...b4fPicker }),
+  );
+  await evaluate(`document.getElementById("cwd-picker-select").click()`);
+  await sleep(200);
+  const b4fPicked = JSON.parse(
+    await evaluate(`JSON.stringify({
+      pickerHidden: document.getElementById("cwd-picker-modal").hidden,
+      projects: [...document.querySelectorAll("#boot-list-units .boot-project-name")].map((el) => el.textContent),
+      checked: [...document.querySelectorAll("#boot-list-units .boot-project-check")].map((el) => el.checked),
+    })`),
+  );
+  line(
+    "B4f 选完目录：共享选择器收起，开机名单项目区出现新项目并自动勾选（无别名输入框）",
+    b4fPicked.pickerHidden === true &&
+      b4fPicked.projects.length === 1 &&
+      b4fPicked.projects[0] === b4fPicker.path.split("/").filter(Boolean).pop() &&
+      b4fPicked.checked[0] === true &&
+      (await evaluate(`document.querySelectorAll("#boot-list-units input").length`)) === 1,
+    JSON.stringify(b4fPicked),
+  );
+  await evaluate(`document.getElementById("btn-boot-list-close").click()`);
+  await sleep(100);
+
   // C：焦点/点击移出「新建会话」自动折叠（表单内/选择器内不算移开）
   const c1 = JSON.parse(
     await evaluate(`(() => {
