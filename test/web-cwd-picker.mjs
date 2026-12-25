@@ -444,6 +444,7 @@ try {
     await evaluate(`(async () => {
       const search = document.getElementById("session-search");
       search.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      search.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
       await new Promise((r) => setTimeout(r, 60));
       return JSON.stringify({
         hidden: document.getElementById("new-session").hidden,
@@ -451,7 +452,7 @@ try {
       });
     })()`),
   );
-  line("C2 点击其他内容（搜索框）自动折叠新建会话并同步 aria-expanded", c2.hidden === true && c2.expanded === "false", JSON.stringify(c2));
+  line("C2 点击其他内容（搜索框）自动折叠新建会话（D1=A：无 aria-expanded 下拉语义）", c2.hidden === true && c2.expanded === null, JSON.stringify(c2));
   const c3 = JSON.parse(
     await evaluate(`(async () => {
       const toggle = document.getElementById("btn-new-session-toggle");
@@ -468,23 +469,32 @@ try {
       });
     })()`),
   );
-  line("C3 焦点移出到其他控件（focusout）自动折叠", c3.hidden === true && c3.expanded === "false", JSON.stringify(c3));
+  line("C3 焦点移出到其他控件（focusout）自动折叠（无 aria-expanded 下拉语义）", c3.hidden === true && c3.expanded === null, JSON.stringify(c3));
   const c4 = JSON.parse(
     await evaluate(`(async () => {
       const toggle = document.getElementById("btn-new-session-toggle");
-      toggle.click();
-      await new Promise((r) => setTimeout(r, 60));
       const form = document.getElementById("new-session");
       const input = document.getElementById("new-cwd");
+      const actions = await import("/actions.js");
+      const { state } = await import("/state.js");
+      actions.setNewSessionOpen(true);
+      await new Promise((r) => setTimeout(r, 60));
       input.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: document.getElementById("btn-cwd-browse") }));
       await new Promise((r) => setTimeout(r, 40));
       const kept = form.hidden === false;
+      // D1=A：有草稿 cwd（n:<cwd>）时点主按钮直接进入该工作区草稿，不再做展开/收起切换
       toggle.click();
-      await new Promise((r) => setTimeout(r, 40));
-      return JSON.stringify({ kept, closed: form.hidden === true });
+      for (let i = 0; i < 80 && form.hidden !== true; i += 1) await new Promise((r) => setTimeout(r, 25));
+      return JSON.stringify({
+        kept,
+        closed: form.hidden === true,
+        draftKey: state.draftKey,
+        expanded: toggle.getAttribute("aria-expanded"),
+        hasCaret: Boolean(toggle.querySelector(".caret")),
+      });
     })()`),
   );
-  line("C4 焦点在新建会话内部移动不折叠；再点开关可正常收起", c4.kept === true && c4.closed === true, JSON.stringify(c4));
+  line("C4 焦点在新建会话内部移动不折叠；有草稿 cwd 时点主按钮直接进入该工作区草稿（D1=A：无下拉/无 aria-expanded）", c4.kept === true && c4.closed === true && c4.draftKey === "n:" + WS_A && c4.expanded === null && c4.hasCaret === false, JSON.stringify(c4));
 
   const errs = JSON.parse(await evaluate(`JSON.stringify(window.__errs || [])`));
   line("B5 页面无脚本错误", errs.length === 0, JSON.stringify(errs));

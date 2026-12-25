@@ -197,9 +197,14 @@ check("不再有旧的单 pre 工具正文函数", !app.includes("function toolB
 check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && /id="btn-new"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) && ZH["drawer.newSession"] === "新建会话");
 check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[\s\S]*<\/header>/.test(html));
 check(
-  "新建会话（指定工作区）是顶部全局区工具栏里的展开/收起切换按钮（dispatch-r12 U3 + §1.2d）",
+  "新建会话是顶部全局区工具栏里的单按钮（D1=A：无下拉箭头/aria-expanded/aria-controls；aria=drawer.newSession）",
   globalSettingsHtml.includes('id="btn-new-session-toggle"') &&
-    /id="btn-new-session-toggle"[^>]*aria-expanded="false"/.test(html) &&
+    /id="btn-new-session-toggle"[^>]*class="new-session-btn"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) &&
+    !/id="btn-new-session-toggle"[^>]*aria-expanded/.test(html) &&
+    !/id="btn-new-session-toggle"[^>]*aria-controls/.test(html) &&
+    globalSettingsHtml.includes("new-session-plus") &&
+    !globalSettingsHtml.includes('class="caret"') &&
+    !globalSettingsHtml.includes("drawer.newSessionWorkspace") &&
     !regionOf(html, '<div class="drawer-foot">', "</aside>").includes('id="btn-new-session-toggle"'),
 );
 check("新建表单默认收起", /<form id="new-session"[^>]*hidden/.test(html));
@@ -440,12 +445,15 @@ check("旧的三处入口 DOM 清零", !html.includes("btn-drawer-close") && !ht
 check("☰ 的点击仍是 toggleSidebar（宽屏折叠 / 窄屏抽屉）", /\$\("btn-drawer"\)\.addEventListener\("click", toggleSidebar\)/.test(app));
 check("窄屏开/收抽屉也同步 ☰ 的 aria-expanded（宽屏不覆盖折叠态）", /function showDrawer\(\)[\s\S]{0,300}if \(!isWideScreen\(\)\)[^\n]*aria-expanded", "true"/.test(app) && /function closeDrawer\(\)[\s\S]{0,300}if \(!isWideScreen\(\)\)[^\n]*aria-expanded", "false"/.test(app));
 check(
-  "新建会话标题行有 ▸/▾ 两态（由 aria-expanded 驱动）",
-  /\.new-session-toggle \.caret::before\s*\{[^}]*content:\s*"▸"/.test(css) &&
-    /\.new-session-toggle\[aria-expanded="true"\] \.caret::before\s*\{[^}]*content:\s*"▾"/.test(css),
+  "新建会话主按钮无 caret/下拉样式，带主色按钮样式（D1=A）",
+  !/\.new-session-toggle/.test(css) && !/\.new-session-btn \.caret/.test(css) &&
+    /\.new-session-btn\s*\{[^}]*min-height:\s*32px/.test(css),
 );
-check("toggle 与表单关联（aria-controls）", /id="btn-new-session-toggle"[^>]*aria-controls="new-session"/.test(html));
-check("表单 hidden 由 JS 切、aria-expanded 同步", /toggle\.setAttribute\("aria-expanded", open \? "true" : "false"\)/.test(app));
+check(
+  "抽屉主按钮与顶栏 ＋ / rail ＋ 同语义（点击走 newSessionIn(newSessionCwd())）",
+  /\$\("btn-new-session-toggle"\)\.addEventListener\("click", \(\) => newSessionIn\(newSessionCwd\(\)\)\)/.test(app),
+);
+check("表单 hidden 只由 JS 切（无 aria-expanded 同步）", /form\.hidden = !open;/.test(app) && !/toggle\.setAttribute\("aria-expanded", open \? "true" : "false"\)/.test(app));
 check("窄屏同一套 DOM（抽屉无第二份副本）", (html.match(/id="btn-new-session-toggle"/g) ?? []).length === 1);
 
 // ---------- 14) 工作区分组可折叠（R8-F3） ----------
@@ -1095,7 +1103,11 @@ if (process.argv.includes("--selftest")) {
     );
     check("＋ 连点静默返回（不弹第二个错误）", /if \(creatingSession\) return;/.test(app));
   }
-  check("抽屉底部表单是低频「指定工作区」路径", html.includes('drawer.newSessionWorkspace') && ZH["drawer.newSessionWorkspace"] === "新建会话（指定工作区）");
+  check(
+    "新建会话表单是低频回退路径（保留 cwd + 选择文件夹；主按钮不再带指定工作区下拉语义）",
+    html.includes('id="new-session"') && html.includes('id="btn-cwd-browse"') &&
+      !globalSettingsHtml.includes("drawer.newSessionWorkspace") && ZH["drawer.newSession"] === "新建会话",
+  );
   // ③ 折叠组活跃标识
   check(
     "组头 .group-live 状态槽位（纯判据 groupIndicator：活性→蓝转圈 / 未读→绿点 / 空槽）",
@@ -1127,7 +1139,7 @@ if (process.argv.includes("--selftest")) {
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
-  check("删除工作区二次确认：数量 + 不可恢复 + 不删磁盘目录/文件", app.includes('t("dialogs.deleteWorkspaceConfirm", { cwd, count: ids.length })') && ZH["dialogs.deleteWorkspaceConfirm"] === "删除工作区「{cwd}」下的 {count} 个会话？\n\n会话文件会一并删除且不可恢复；不会删除磁盘上的目录/文件。");
+  check("删除工作区二次确认：数量 + 不可恢复 + 不删工作区目录/其它文件", app.includes('t("dialogs.deleteWorkspaceConfirm", { cwd, count: ids.length })') && ZH["dialogs.deleteWorkspaceConfirm"] === "删除工作区「{cwd}」下的 {count} 个会话？\n\n这些会话的记录文件会一并删除且不可恢复；工作区目录及其中的其它文件不会被删除。");
   check(
     "删除工作区逐个删会话（?delete=1）且失败不中断",
     (app.includes('`${endpointPath("session-delete", { id })}?delete=1`, { method: "DELETE", body: {} })')
@@ -1137,7 +1149,7 @@ if (process.argv.includes("--selftest")) {
   check("删除后清折叠/展开/上次 cwd 入口并复位被删的当前会话", app.includes("state.collapsedGroups = state.collapsedGroups.filter((path) => path !== cwd)") && app.includes("state.expandedGroups.delete(cwd)") && app.includes("resetSessionView()"));
   check("入口清理只在全部删成功时做（部分失败不藏会话）", /if \(!failed\) \{\s*state\.collapsedGroups = state\.collapsedGroups\.filter/.test(app));
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
-  check("部分失败提示写明「工作区未移除」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区未移除）");
+  check("部分失败提示写明「工作区入口未移除、目录/其它文件未动」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区入口未移除，工作区目录及其中的其它文件未动）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条只留会话级两项（分叉/回滚只在每轮末尾、导出分享只在 ⋯）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)) && !/id="act-(fork|rewind|export|share)"/.test(html));
   check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
@@ -2793,7 +2805,7 @@ if (process.argv.includes("--selftest")) {
       needle: "全局区 #global-settings = 新建会话",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-new-session-toggle" class="new-session-toggle" type="button"\n                  data-i18n-attr="aria-label:drawer.newSessionWorkspace;title:drawer.newSessionWorkspace"\n                  aria-expanded="false" aria-controls="new-session">\n            <span class="caret" aria-hidden="true"></span><span data-i18n="drawer.newSession"></span>\n          </button>\n',
+          '          <button id="btn-new-session-toggle" class="new-session-btn" type="button"\n                  data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">\n            <span class="new-session-plus" aria-hidden="true">＋</span><span data-i18n="drawer.newSession"></span>\n          </button>\n',
           "",
         ),
     },
@@ -5128,12 +5140,14 @@ function r12w2Checks(src) {
       /sessionBadgeText\(row,/.test(drawerSrc),
   );
   sink(
-    "§1.2c 徽标文案与安卓一致：生成中（active）/待唤醒（idle+parked）/不活跃 单一真源 sessionBadgeText",
+    "§1.2c 徽标文案与安卓一致：生成中（active）/待唤醒（idle+parked）/空闲（live idle）/不活跃 单一真源 sessionBadgeText",
     /if \(streaming\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
       /if \(liveness === "active"\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
       /if \(liveness === "parked"\) return t\("modelStatus\.parked"\);/.test(statusSrc) &&
+      /return t\("modelStatus\.idle"\);/.test(statusSrc) &&
       /if \(row\?\.inactive === true\) return t\("modelStatus\.inactive"\);/.test(statusSrc) &&
-      ZH["modelStatus.generating"] === "生成中" && ZH["modelStatus.parked"] === "待唤醒" && ZH["modelStatus.inactive"] === "不活跃" &&
+      ZH["modelStatus.generating"] === "生成中" && ZH["modelStatus.parked"] === "待唤醒" &&
+      ZH["modelStatus.idle"] === "空闲" && ZH["modelStatus.inactive"] === "不活跃" &&
       /sessionBadgeText\(row,/.test(drawerSrc) && /sessionBadgeText\(row,/.test(liveStatus),
   );
   sink(
@@ -5242,7 +5256,7 @@ if (process.argv.includes("--selftest")) {
       field: "modelStatus",
       needle: "§1.2c 徽标文案与安卓一致",
       label: "徽标文案漏掉待唤醒",
-      mutate: (text) => text.replace('if (liveness === "parked") return t("modelStatus.parked");', 'if (liveness === "parked") return t("modelStatus.running");'),
+      mutate: (text) => text.replace('if (liveness === "parked") return t("modelStatus.parked");', 'if (liveness === "parked") return t("modelStatus.idle");'),
     },
     {
       field: "messages",

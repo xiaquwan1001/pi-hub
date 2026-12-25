@@ -12,13 +12,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, "..", "..", "pi-hub-web");
 const mod = (name) => import(pathToFileURL(path.join(WEB, name)).href);
 const {
-  commitRecentActivity, greenReportIds, createRecentActivityState,
-  sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
+  cleanupSessionsByPaths, cleanupWorkspaceIndex, commitRecentActivity, greenReportIds, createRecentActivityState,
+  reconcileRefreshedSessions, sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
 } = await mod("model-status.js");
 const {
-  sortWorkspaceGroups, workspaceSortModeOf, initialWorkspaceOrder, parseRecentWorkspaces, parseWorkspaceOrder,
-  serializeWorkspaceOrder, RECENT_WORKSPACES_CAP,
+  collectMigratedWorkspaces, mergeWorkspaceList, sortWorkspaceGroups, workspaceSortModeOf, initialWorkspaceOrder,
+  parseRecentWorkspaces, parseWorkspaceOrder, serializeWorkspaceOrder, RECENT_WORKSPACES_CAP,
 } = await mod("workspaces.js");
+const { mergeSessionPages } = await mod("model-view.js");
 
 let fails = 0;
 let total = 0;
@@ -296,6 +297,167 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("接线：首屏缺上一版组序时用 initialWorkspaceOrder 预热（不退回 path 字典序）",
     /state\.workspaceOrder\.length > 0/.test(drawerSrc) &&
       /initialWorkspaceOrder\(state\.workspaces, state\.sessions\)/.test(drawerSrc));
+}
+
+// 刷新：已迁移 / 占位工作区收集、清理占位引用口径与刷新会话对账（refresh-migrated-placeholders-r1）
+{
+  const serverRows = [
+    { path: "/w/live", name: "live", sessions: 7, lastUsedAt: iso(5000) },
+    { path: "/w/gone", name: "gone", sessions: 3, lastUsedAt: iso(4000), exists: false },
+  ];
+  const localPaths = JSON.stringify(["/w/local-only", "/w/valid-local", "/w/live", "/w/gone"]);
+  const sessions = [
+    row("s1", "/w/valid-local", 3000),
+    row("s2", "/w/session-gone", 2000, { cwdExists: false }),
+    row("s3", "/w/active-gone", 1000, { cwdExists: false }),
+    row("s4", "/w/live", 6000),
+  ];
+  const collected = collectMigratedWorkspaces({ serverRows, localPaths, sessions, activePath: "/w/active-gone", trusted: true });
+  const byPath = new Map(collected.map((item) => [item.path, item]));
+  check("迁移收集：服务端 exists=false 进 migrated（名称/会话数/lastUsedAt 取服务端口径）",
+    byPath.get("/w/gone")?.kind === "migrated" && byPath.get("/w/gone")?.name === "gone" &&
+      byPath.get("/w/gone")?.sessions === 3 && byPath.get("/w/gone")?.lastUsedAt === iso(4000));
+  check("迁移收集：会话行 cwdExists=false 的 cwd 也进 migrated",
+    byPath.get("/w/session-gone")?.kind === "migrated" && byPath.get("/w/session-gone")?.sessions === 1 &&
+      byPath.get("/w/session-gone")?.lastUsedAt === iso(2000));
+  check("迁移收集：本地登记路径既不在可用服务端工作区也无有效会话 ⇒ placeholder",
+    byPath.get("/w/local-only")?.kind === "placeholder" && byPath.get("/w/local-only")?.sessions === 0 &&
+      byPath.get("/w/local-only")?.active === false);
+  check("迁移收集：active 工作区即使目录不存在也保留并标 active=true（排序置顶）",
+    byPath.get("/w/active-gone")?.active === true && collected[0]?.path === "/w/active-gone");
+  check("迁移收集：普通可用工作区与有有效会话的本地路径不进迁移段",
+    !byPath.has("/w/live") && !byPath.has("/w/valid-local"));
+  const untrustedCollected = collectMigratedWorkspaces({ serverRows, localPaths, sessions, activePath: "/w/active-gone", trusted: false });
+  check("迁移收集：trusted=false 时跳过 localPaths 占位判定（断网不把本地工作区全判占位），服务端/会话已迁移仍收口",
+    !untrustedCollected.some((item) => item.path === "/w/local-only") &&
+      untrustedCollected.some((item) => item.path === "/w/gone" && item.kind === "migrated") &&
+      untrustedCollected.some((item) => item.path === "/w/active-gone" && item.active === true));
+  check("迁移收集：无数据/坏入参返回空表",
+    collectMigratedWorkspaces().length === 0 && collectMigratedWorkspaces({ serverRows: null, localPaths: "[bad", sessions: null }).length === 0);
+
+  const mergedPaths = mergeWorkspaceList(serverRows, localPaths, [], "/w/live", sessions).map((item) => item.path);
+  check("合并列表：传 sessions 后排除已迁移与无有效会话的本地占位（普通可用工作区保留）",
+    mergedPaths.includes("/w/live") && mergedPaths.includes("/w/valid-local") &&
+      !mergedPaths.includes("/w/gone") && !mergedPaths.includes("/w/local-only"));
+  const mergedNoSessions = mergeWorkspaceList(serverRows, localPaths, [], "/w/live").map((item) => item.path);
+  check("合并列表：未提供 sessions（非会话列表调用）时不判本地占位（旧口径兼容），仍滤掉 exists=false",
+    mergedNoSessions.includes("/w/local-only") && !mergedNoSessions.includes("/w/gone"));
+
+  const cleaned = cleanupWorkspaceIndex({
+    dropPaths: ["/w/gone/", "/w/gone"],
+    localPaths: ["/w/gone", "/w/live", "/w/live", ""],
+    hiddenPaths: ["/w/gone", "/w/hidden-keep"],
+    pinnedPaths: ["/w/gone", "/w/pinned-keep"],
+    collapsedPaths: ["/w/gone"],
+    recentPaths: ["/w/gone", "/w/recent-keep"],
+    groupPaths: ["/w/gone", "/w/group-keep"],
+  });
+  check("占位清理索引：只剔除 dropPaths（归一/去重），各索引与 groups 保留其余正常路径",
+    cleaned.droppedPaths.join(",") === "/w/gone" &&
+      cleaned.localPaths.join(",") === "/w/live" &&
+      cleaned.hiddenPaths.join(",") === "/w/hidden-keep" &&
+      cleaned.pinnedPaths.join(",") === "/w/pinned-keep" &&
+      cleaned.collapsedPaths.length === 0 &&
+      cleaned.recentPaths.join(",") === "/w/recent-keep" &&
+      cleaned.groupPaths.join(",") === "/w/group-keep");
+  check("占位清理索引阴控：坏实现保留 /w/gone 会与判据相反",
+    ["/w/gone", "/w/live"].includes("/w/gone") && !cleaned.localPaths.includes("/w/gone"));
+
+  const cleanupRows = cleanupSessionsByPaths(
+    [
+      row("a", "/w/gone", 1000),
+      row("b", "/w/live", 2000),
+      row("c", "/w/active-gone", 3000),
+      row("d", "/w/gone", 4000),
+    ],
+    ["/w/gone"],
+    { activePath: "/w/active-gone", keepId: "d" },
+  );
+  const cleanupIds = cleanupRows.map((item) => item.id).join(",");
+  check("占位清理会话行：移除 dropPaths 下占位行，保留正常路径 + activePath + keepId（当前会话）",
+    cleanupIds === "b,c,d", cleanupIds);
+  check("占位清理会话行阴控：不保留 active/keepId 会把 c/d 一起误删", !cleanupIds.includes("a") && cleanupIds.includes("c"));
+
+  const incomingRow = { id: "s1", cwd: "/w/live", name: "new", updatedAt: iso(900) };
+  const oldDupRow = { id: "s1", cwd: "/w/live", name: "old", updatedAt: iso(100) };
+  const mergedSessions = mergeSessionPages(
+    [
+      { id: "old-valid", cwd: "/w/live", name: "old-valid", updatedAt: iso(100) },
+      { id: "old-cwd", cwd: "/w/session-gone", cwdExists: false, updatedAt: iso(200) },
+      { id: "old-missing", cwd: "/w/gone", updatedAt: iso(300) },
+      { id: "old-unknown", cwd: "/w/unknown", updatedAt: iso(400) },
+      { id: "old-active", cwd: "/w/active-gone", updatedAt: iso(500) },
+      oldDupRow,
+    ],
+    [incomingRow],
+    { preferIncoming: true },
+  );
+  const refreshed = reconcileRefreshedSessions(mergedSessions, [incomingRow], serverRows, { activePath: "/w/active-gone" });
+  const refreshedIds = refreshed.map((item) => item.id).join(",");
+  check("刷新会话对账：移除过期占位（cwdExists=false / 服务端 exists=false / 未知 cwd），保留有效旧页与 active",
+    refreshedIds === "s1,old-valid,old-active", refreshedIds);
+  check("刷新会话对账：incoming 行覆盖旧同 id 行（保留新 name/updatedAt，旧行不复活）",
+    refreshed.find((item) => item.id === "s1")?.name === "new" &&
+      refreshed.filter((item) => item.id === "s1").length === 1 &&
+      !refreshed.some((item) => item.name === "old"));
+  const incomingStale = [{ id: "x1", cwd: "/w/gone", cwdExists: false }];
+  check("刷新会话对账：本次 incoming 返回的行即使已迁移也保留（供迁移段展示），不当作旧占位删掉",
+    reconcileRefreshedSessions(incomingStale, incomingStale, serverRows, {}).map((item) => item.id).join(",") === "x1");
+}
+
+// 接线断言（refresh-migrated-placeholders-r1）：刷新 → 对账/收集 → state → 抽屉折叠段/清理回调注入
+{
+  const read = (rel) => fs.readFileSync(path.join(WEB, rel), "utf8");
+  const sessionsSrc = read("sessions.js");
+  const stateSrc = read("state.js");
+  const prefSrc = read("session-prefs.js");
+  const drawerSrc = read("drawer.js");
+  const appSrc = read("app.js");
+  const viewSrc = read("migrated-view.js");
+  const css = read("style.css");
+  check("接线：非翻页刷新先算 mergedSessions，再对账/收集/合并（保留既有静态锚点）",
+    /const mergedSessions = mergeSessionPages\(state\.sessions, incoming, \{ preferIncoming: true \}\);/.test(sessionsSrc) &&
+      /state\.sessions = workspacesTrusted \? reconcileRefreshedSessions\(mergedSessions, incoming, serverRows, \{ activePath \}\) : mergedSessions;/.test(sessionsSrc) &&
+      /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
+      /state\.workspaces = mergeWorkspaceList\(serverRows, localPaths, hiddenPaths, activePath, state\.sessions\);/.test(sessionsSrc) &&
+      /state\.migratedWorkspaces = collectMigratedWorkspaces\(\{ serverRows, localPaths, sessions: state\.sessions, activePath, trusted: workspacesTrusted \}\);/.test(sessionsSrc));
+  check("接线：state.js 初始化 migratedWorkspaces（首屏/无数据安全）",
+    /migratedWorkspaces: \[\],/.test(stateSrc));
+  check("接线：显式刷新 pruneIndex 后重新读取索引并重算 workspaces/migratedWorkspaces",
+    (() => {
+      const at = sessionsSrc.indexOf("pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(");
+      const migrateAt = sessionsSrc.indexOf("state.migratedWorkspaces = collectMigratedWorkspaces(");
+      const localAt = sessionsSrc.indexOf("const localPaths = parsePathList(", at);
+      return at > 0 && localAt > at && migrateAt > localAt;
+    })());
+  check("接线：cleanupPlaceholderReferences 走 cleanupWorkspaceIndex + writeWorkspaceIndexes + cleanupSessionsByPaths，保留 active、不调删除 API",
+    /export function cleanupPlaceholderReferences\(rawPaths\)/.test(prefSrc) &&
+      /const activePath = currentActiveWorkspacePath\(\);/.test(prefSrc) &&
+      /const dropPaths = requested\.filter\(\(p\) => p && p !== activePath\);/.test(prefSrc) &&
+      /cleanupWorkspaceIndex\(\{ dropPaths, \.\.\.workspaceIndexSnapshot\(groups\) \}\)/.test(prefSrc) &&
+      /writeWorkspaceIndexes\(rec, groups\);/.test(prefSrc) &&
+      /cleanupSessionsByPaths\(state\.sessions, \[\.\.\.drop\], \{ activePath, keepId: state\.sessionId \}\)/.test(prefSrc) &&
+      /state\.migratedWorkspaces = state\.migratedWorkspaces\.filter/.test(prefSrc) &&
+      /return \{ dropped: rec\.droppedPaths, keptActive \};/.test(prefSrc) &&
+      (() => {
+        const from = prefSrc.indexOf("export function cleanupPlaceholderReferences(");
+        const to = prefSrc.indexOf("\n}\n", from);
+        const body = from >= 0 && to > from ? prefSrc.slice(from, to) : "";
+        return body.length > 0 && !/\bapi\(|fetch\(|deleteSession|workspaces-delete/.test(body);
+      })());
+  check("接线：drawer.link 注入 cleanPlaceholders 并传给 renderMigratedSection（app.js 装配来源 sessions 转出）",
+    /let openSession, newSessionIn, toggleGroupMenu, toggleSessionMenu, toggleSessionSelection, cleanPlaceholders;/.test(drawerSrc) &&
+      /renderMigratedSection\(list, state\.migratedWorkspaces, cleanPlaceholders\)/.test(drawerSrc) &&
+      /cleanPlaceholders: sessions\.cleanupPlaceholderReferences/.test(appSrc) &&
+      /export \{[\s\S]{0,160}cleanupPlaceholderReferences[\s\S]{0,160}\};/.test(sessionsSrc));
+  check("接线：migrated-view 折叠段 DOM 结构与样式类齐全（复用 inactive 折叠风格）",
+    /migrated-section-head/.test(viewSrc) && /migrated-toggle/.test(viewSrc) && /migrated-clean-all/.test(viewSrc) &&
+      /migrated-item/.test(viewSrc) && /migrated-info/.test(viewSrc) && /migrated-name/.test(viewSrc) &&
+      /migrated-path/.test(viewSrc) && /migrated-line/.test(viewSrc) && /migrated-count/.test(viewSrc) &&
+      /migrated-clean/.test(viewSrc) && /badge migrated/.test(viewSrc) &&
+      /\.migrated-section-head\s*\{/.test(css) && /\.migrated-toggle\s*\{/.test(css) &&
+      /\.migrated-clean-all\s*,\s*\n\.migrated-clean\s*\{/.test(css) && /\.migrated-item\s*\{/.test(css) &&
+      /\.migrated-line\s*\{/.test(css) && /\.badge\.migrated\s*\{/.test(css));
 }
 
 console.log(`WEB-RECENT-ACTIVITY: ${fails === 0 ? "OK" : `FAIL (${fails}/${total})`}`);

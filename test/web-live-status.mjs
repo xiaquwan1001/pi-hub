@@ -64,8 +64,8 @@ if (SELFTEST) {
     "badge-ignores-liveness",
     (t) =>
       t.replace(
-        '  if (row?.live) {\n    const liveness = liveLivenessOf(row);\n    if (liveness === "active") return "生成中";\n    if (liveness === "parked") return "待唤醒";\n    return "运行中";\n  }',
-        '  if (row?.live) {\n    if (row.parked === true) return "待唤醒";\n    return "运行中";\n  }',
+        '  if (row?.live) {\n    const liveness = liveLivenessOf(row);\n    if (liveness === "active") return t("modelStatus.generating");\n    if (liveness === "parked") return t("modelStatus.parked");\n    return t("modelStatus.idle");\n  }',
+        '  if (row?.live) {\n    if (row.parked === true) return t("modelStatus.parked");\n    return t("modelStatus.idle");\n  }',
       ),
     "model-status.js",
   );
@@ -345,9 +345,9 @@ check(
       badge({ live: true, status: "idle", liveness: "active" }) === "生成中",
   );
   check(
-    "U4 徽标：idle + parked ⇒「待唤醒」；idle + inactive ⇒「运行中」",
+    "U4 徽标：idle + parked ⇒「待唤醒」；idle + inactive（live 空闲）⇒「空闲」（不再叫运行中）",
     badge({ live: true, status: "idle", lastStatus: "done", parked: true, liveness: "parked" }) === "待唤醒" &&
-      badge({ live: true, status: "idle", lastStatus: "done", parked: false, liveness: "inactive" }) === "运行中",
+      badge({ live: true, status: "idle", lastStatus: "done", parked: false, liveness: "inactive" }) === "空闲",
   );
   check(
     "U4 徽标：非 live 的 inactive 行 ⇒「不活跃」（U1），其余回落到时间",
@@ -421,9 +421,10 @@ check(
       /activeDot\.className =/.test(drawerSrc) && /"group-live"/.test(drawerSrc),
   );
   check(
-    "§1.2c 徽标文案单一真源与安卓一致：生成中 / 待唤醒 / 不活跃",
+    "§1.2c 徽标文案单一真源与安卓一致：生成中 / 待唤醒 / 空闲 / 不活跃",
     /if \(streaming\) return t\("modelStatus\.generating"\);/.test(statusSrc) &&
       /if \(liveness === "parked"\) return t\("modelStatus\.parked"\);/.test(statusSrc) &&
+      /return t\("modelStatus\.idle"\);/.test(statusSrc) &&
       /if \(row\?\.inactive === true\) return t\("modelStatus\.inactive"\);/.test(statusSrc) &&
       /sessionBadgeText\(row,/.test(drawerSrc) && /sessionBadgeText\(row,/.test(liveSrc),
   );

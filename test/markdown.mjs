@@ -132,6 +132,64 @@ check(
 );
 check("L2 表格不写内联宽度/max-width（列宽归 CSS）", !/\sstyle=/.test(wideTable) && !/max-width/.test(wideTable));
 
+// 12) 列表：嵌套子列表不打断父列表；有序列表保留源序数
+//     （用户截图：每个「1. 条目」下有缩进子项目符号，导致每个编号项都显示成 1.）。
+const LIST_CASES = [
+  {
+    name: "列表：编号项 + 缩进子列表 + 下一编号项仍是同一 <ol>（不各自从 1 重开）",
+    source: ["1. 第一项", "   - 子项 A", "   - 子项 B", "2. 第二项", "   - 子项 C", "3. 第三项"].join("\n"),
+    expect: (html) =>
+      (html.match(/<ol/g) ?? []).length === 1 &&
+      html.includes("<ol><li>第一项<ul><li>子项 A</li><li>子项 B</li></ul></li><li>第二项<ul><li>子项 C</li></ul></li><li>第三项</li></ol>") &&
+      !html.includes("<ol start=") &&
+      !html.includes("value="),
+  },
+  {
+    name: "列表：4 空格缩进子列表也归入父项（嵌套有序）",
+    source: ["1. 顶层", "    1. 子一", "    2. 子二", "2. 下一项"].join("\n"),
+    expect: (html) => html.includes("<ol><li>顶层<ol><li>子一</li><li>子二</li></ol></li><li>下一项</li></ol>"),
+  },
+  {
+    name: "列表：从 2. 开始写 <ol start=\"2\">（不把首项改回 1）",
+    source: ["2. 第二", "3. 第三"].join("\n"),
+    expect: (html) => html.includes('<ol start="2"><li>第二</li><li>第三</li></ol>'),
+  },
+  {
+    name: "列表：跳号（1. / 3.）用 <li value> 保留源序数",
+    source: ["1. 一", "3. 三", "4. 四"].join("\n"),
+    expect: (html) => html.includes('<ol><li>一</li><li value="3">三</li><li value="4">四</li></ol>'),
+  },
+  {
+    name: "列表：空行后同层继续编号仍是同一 <ol>",
+    source: ["1. 一", "", "2. 二", "", "3. 三"].join("\n"),
+    expect: (html) => (html.match(/<ol/g) ?? []).length === 1 && html.includes("<ol><li>一</li><li>二</li><li>三</li></ol>"),
+  },
+  {
+    name: "列表：被正文打断后的新有序列表保留起始序号（<ol start>）",
+    source: ["1. 一", "正文段落", "3. 三"].join("\n"),
+    expect: (html) => html.includes("<p>正文段落</p>") && html.includes('<ol start="3"><li>三</li></ol>'),
+  },
+  {
+    name: "列表：嵌套项仍走 escapeHtml + inlineMarkdown（不注入原始 HTML）",
+    source: ["1. <b>x</b> `code`", "   - <img src=x onerror=alert(1)>", "2. **粗体**"].join("\n"),
+    expect: (html) =>
+      !html.includes("<b>") &&
+      !html.includes("<img") &&
+      html.includes("&lt;b&gt;x&lt;/b&gt;") &&
+      html.includes("<code>code</code>") &&
+      html.includes("<strong>粗体</strong>"),
+  },
+  {
+    name: "列表：分隔线优先于列表项，不被当 ul",
+    source: ["- - -", "- 真列表项"].join("\n"),
+    expect: (html) => html.includes("<hr />") && html.includes("<ul><li>真列表项</li></ul>"),
+  },
+];
+
+for (const testCase of LIST_CASES) {
+  check(testCase.name, testCase.expect(renderMarkdown(testCase.source)));
+}
+
 // 11) 子代理 acceptance 模式的 ```acceptance-report 报告块是流水线元数据，不得暴露给用户：
 //     整块（语言标题/JSON/复制按钮）都不渲染；普通 ```json 代码块不受影响；未闭合围栏不得吞后文。
 //     2026-12-25 用户截图补充：真实会话里报告不一定带 ```acceptance-report 围栏——观测到
@@ -336,6 +394,9 @@ const allRed = (md) => {
   for (const testCase of ACCEPTANCE_CASES) {
     if (!testCase.expect(md.renderMarkdown(testCase.source))) red.push(testCase.name);
   }
+  for (const testCase of LIST_CASES) {
+    if (!testCase.expect(md.renderMarkdown(testCase.source))) red.push(testCase.name);
+  }
   return red;
 };
 
@@ -400,6 +461,24 @@ if (process.argv.includes("--selftest")) {
       to: 'if (first !== "{" && first !== "{{") return -1;\n  if (first === "{{") return lines.length;',
       mustFail: ["acceptance-report 正控：未闭合裸 `{{` 不吞后文（保持普通正文）"],
     },
+    {
+      name: "阴对⑧ 不写 <ol start>（从 2. 开始也变 1.）",
+      from: '  const startAttr = ordered && items.length && items[0].number !== 1 ? ` start="${items[0].number}"` : "";',
+      to: '  const startAttr = "";',
+      mustFail: ["列表：从 2. 开始写 <ol start=\"2\">（不把首项改回 1）", "列表：被正文打断后的新有序列表保留起始序号（<ol start>）"],
+    },
+    {
+      name: "阴对⑨ 不写 <li value>（跳号被顺延）",
+      from: '      const valueAttr = ordered && item.number !== items[0].number + index ? ` value="${item.number}"` : "";',
+      to: '      const valueAttr = "";',
+      mustFail: ["列表：跳号（1. / 3.）用 <li value> 保留源序数"],
+    },
+    {
+      name: "阴对⑩ 不解析嵌套子列表（旧行为：子列表打断父列表）",
+      from: "        const nested = parseList(lines, i, next.indent, next.ordered);",
+      to: "        break;",
+      mustFail: ["列表：编号项 + 缩进子列表 + 下一编号项仍是同一 <ol>（不各自从 1 重开）", "列表：4 空格缩进子列表也归入父项（嵌套有序）"],
+    },
   ];
 
   const realRed = allRed({ renderMarkdown });
@@ -407,7 +486,7 @@ if (process.argv.includes("--selftest")) {
     failures += 1;
     console.log(`[selftest] FAIL 真实实现已经是红的（阴对没意义）：${realRed.join(" / ")}`);
   } else {
-    console.log(`[selftest] 真实实现 ${L1_CASES.length} 条 L1 + ${ACCEPTANCE_CASES.length} 条 acceptance 全绿（阴对才有意义）`);
+    console.log(`[selftest] 真实实现 ${L1_CASES.length} 条 L1 + ${LIST_CASES.length} 条列表 + ${ACCEPTANCE_CASES.length} 条 acceptance 全绿（阴对才有意义）`);
   }
 
   const sourceText = fs.readFileSync(MD_FILE, "utf8");

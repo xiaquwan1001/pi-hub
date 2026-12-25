@@ -55,7 +55,7 @@ import {
   workspacePreviewLimit,
   workspaceTier,
 } from "../../pi-hub-web/workspaces.js";
-import { groupIndicator } from "../../pi-hub-web/model-indicator.js";
+import { groupIndicator, workspaceGroupTabIndicator } from "../../pi-hub-web/model-indicator.js";
 import {
   abortPlan,
   applyQueueSnapshot,
@@ -145,6 +145,7 @@ import {
   groupOfWorkspace,
   moveWorkspaceGroup,
   moveWorkspaceToGroup,
+  moveWorkspacesToGroup,
   normalizeWorkspaceGroups,
   parseWorkspaceGroups,
   renameWorkspaceGroup,
@@ -342,6 +343,9 @@ const DISPATCH = {
     if (op === "group-of") return groupOfWorkspace(groups, input.path ?? "");
     if (op === "in-tab") return workspaceInGroupTab(groups, input.tabId ?? "", input.path ?? "");
     if (op === "move-to-group") return moveWorkspaceToGroup(groups, input.path ?? "", input.targetGroupId ?? "");
+    if (op === "move-workspaces-to-group") {
+      return moveWorkspacesToGroup(groups, input.paths ?? [], input.targetGroupId ?? "");
+    }
     if (op === "create") return createWorkspaceGroup(groups, input.name ?? "");
     if (op === "create-with-paths") {
       return createWorkspaceGroupWithPaths(groups, input.name ?? "", input.paths ?? []);
@@ -352,6 +356,24 @@ const DISPATCH = {
     if (op === "move-group") return moveWorkspaceGroup(groups, input.id ?? "", input.delta ?? 0);
     if (op === "tabs") return workspaceGroupTabs(groups).map((tab) => tab.id);
     if (op === "resolve-tab") return resolveGroupTab(groups, input.tabId);
+    if (op === "tab-indicator") {
+      const rows = (input.sessions ?? []).map((s) => ({
+        id: s.id,
+        cwd: s.cwd,
+        live: s.live,
+        status: s.status,
+        lastStatus: s.lastStatus,
+        updatedAt: new Date(Number(s.updatedAtMs)).toISOString(),
+      }));
+      return workspaceGroupTabIndicator(groups, input.tabId ?? "", {
+        rows,
+        liveSessions: [],
+        streaming: false,
+        sessionId: input.currentId ?? null,
+        readAtMs: input.readAt ?? {},
+        currentId: input.currentId ?? null,
+      });
+    }
     throw new Error(`web workspace-groups 无 op ${op}`);
   },
   // B-46：排队改序/切 kind/快照合并（queue-reorder-r1 X22）——与 android `QueueOps.kt` 同口径。

@@ -415,8 +415,8 @@ check("完成 + 耗时有时间", toolStateText({ state: "done", durationMs: 12_
 check("完成但无耗时不编造时间", toolStateText({ state: "done", durationMs: null }) === "完成");
 check("失败带耗时", toolStateText({ state: "done", durationMs: 45, isError: true }) === "失败 · 45ms");
 check(
-  "运行中带已跑时长",
-  toolStateText({ state: "running", startedAt: 1_000_000 }, 1_002_500) === "运行中… 2.5s",
+  "工具卡执行中带已跑时长",
+  toolStateText({ state: "running", startedAt: 1_000_000 }, 1_002_500) === "执行中… 2.5s",
 );
 check("排队中", toolStateText({ state: "queued" }) === "排队中");
 

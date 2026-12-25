@@ -3760,11 +3760,14 @@ function u3RenderChecks(obs) {
     err(wide) || JSON.stringify({ settingsOpen: wide?.settingsOpen, settingsClosed: wide?.settingsClosed, liveMenuOpen: wide?.liveMenuOpen, anchor: wide?.liveMenuAnchor, liveMenuClosed: wide?.liveMenuClosed }),
   );
   add(
-    "U3 布局：点新建会话切换 ⇒ 表单在全局区里、工具栏下方展开（hidden=false/aria-expanded=true），再点收起",
-    wide?.before?.hidden === true && wide?.before?.expanded === "false" && wide?.before?.inGlobal === true
-      && wide?.opened?.hidden === false && wide?.opened?.expanded === "true" && wide?.openedBelow === true
-      && wide?.closed?.hidden === true && wide?.closed?.expanded === "false",
-    err(wide) || JSON.stringify({ before: wide?.before, opened: wide?.opened, below: wide?.openedBelow, closed: wide?.closed }),
+    "U3 布局（D1=A）：新建会话是单按钮（无 caret/aria-expanded；aria 与顶栏 ＋ / rail ＋ 同为新建会话），无 cwd 点击在工具栏下方展开回退表单；再点不收起、点外部收起",
+    wide?.before?.hidden === true && wide?.before?.expanded === null && wide?.before?.inGlobal === true
+      && wide?.before?.label === "新建会话" && wide?.before?.topbarLabel === "新建会话" && wide?.before?.railLabel === "新建会话"
+      && wide?.before?.hasCaret === false
+      && wide?.opened?.hidden === false && wide?.opened?.expanded === null && wide?.openedBelow === true
+      && wide?.afterSecondClick?.hidden === false
+      && wide?.closed?.hidden === true && wide?.closed?.expanded === null,
+    err(wide) || JSON.stringify({ before: wide?.before, opened: wide?.opened, below: wide?.openedBelow, second: wide?.afterSecondClick, closed: wide?.closed }),
   );
   add(
     "U3 布局：composer 右侧上下两行三列同列等宽/左右边对齐，输入框在左侧占余宽（宽/窄都成立）",
@@ -4173,14 +4176,28 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await raf();
     const liveMenuClosed = liveMenu ? liveMenu.hidden === true : false;
-    const before = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded"), inGlobal: Boolean(globalBox && form && globalBox.contains(form)) };
+    const before = {
+      hidden: form?.hidden === true,
+      expanded: toggleEl?.getAttribute("aria-expanded"),
+      inGlobal: Boolean(globalBox && form && globalBox.contains(form)),
+      label: toggleEl?.getAttribute("aria-label") ?? "",
+      topbarLabel: document.getElementById("btn-new")?.getAttribute("aria-label") ?? "",
+      railLabel: document.getElementById("btn-rail-new")?.getAttribute("aria-label") ?? "",
+      hasCaret: Boolean(toggleEl?.querySelector?.(".caret")),
+    };
     toggleEl?.click();
     await raf();
     const opened = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded") };
     const openedBelow = Boolean(form && toggle && form.getBoundingClientRect().height > 0 && form.getBoundingClientRect().top >= toggle.bottom - 1);
     toggleEl?.click();
     await raf();
+    const afterSecondClick = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded") };
+    document.getElementById("session-search")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.getElementById("session-search")?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    await raf();
     const closed = { hidden: form?.hidden === true, expanded: toggleEl?.getAttribute("aria-expanded") };
+    // 回退表单展开时 newSessionIn 会刷新列表；等它落定再继续本场景后续 state 夹具
+    await wait(300);
     // §1.2d composer：输入框左侧占余宽；右侧上下两行三列（同列等宽/左右边对齐）
     const labelOf = (id) => rectOf(document.getElementById(id)?.closest("label") || document.getElementById(id));
     const prompt = byId("prompt");
@@ -4331,7 +4348,7 @@ const SCENARIO_U3_LAYOUT = `(async () => {
       liveBox: live ? { top: Math.round(live.top), bottom: Math.round(live.bottom), left: Math.round(live.left), height: Math.round(live.height), width: Math.round(live.width) } : null,
       searchBox: searchBox ? { top: Math.round(searchBox.top), left: Math.round(searchBox.left), right: Math.round(searchBox.right), width: Math.round(searchBox.width) } : null,
       sortTop: sortRow ? Math.round(sortRow.top) : null,
-      before, opened, openedBelow, closed,
+      before, opened, openedBelow, afterSecondClick, closed,
       composer,
       status: { itemLefts, nameLefts, markCounts, groupDotClass, groupDotInfo, unreadClass, unreadInfo },
       pins,
@@ -4758,6 +4775,8 @@ const SCENARIO_WG_DRAWER = `(async () => {
   state.pinnedWorkspaces = [];
   state.collapsedGroups = [];
   state.expandedGroups = new Set();
+  state.streaming = false;
+  state.readAt = { "wg-s1": 9e15, "wg-s3": 9e15 };
   sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/wg/a", "/wg/b"] }]);
   state.activeWorkspaceGroupTab = "__all__";
   drawer.renderDrawer();
@@ -4766,6 +4785,20 @@ const SCENARIO_WG_DRAWER = `(async () => {
   const hasUngroupedTab = Boolean(document.querySelector('[data-group-tab="__ungrouped__"]'));
   const hasCreateBtn = Boolean(document.querySelector("#workspace-group-tabs .group-tab-create"));
   const dotOnGroup = Boolean(document.querySelector('[data-group-tab="g1"] .group-tab-dot'));
+  const dotClassUnread = document.querySelector('[data-group-tab="g1"] .group-tab-dot')?.className ?? "";
+  const dotOnDefault = Boolean(document.querySelector('[data-group-tab="__all__"] .group-tab-dot'));
+  // 活跃蓝点：wg-s1 在 g1 且 live running ⇒ g1 chip 蓝点；默认不显示（该工作区已归属 g1）
+  state.sessions[0].live = true;
+  state.sessions[0].status = "running";
+  state.readAt = { "wg-s1": 9e15, "wg-s2": 9e15, "wg-s3": 9e15 };
+  drawer.renderDrawer();
+  const dotClassActive = document.querySelector('[data-group-tab="g1"] .group-tab-dot')?.className ?? "";
+  const dotDefaultWhenGrouped = Boolean(document.querySelector('[data-group-tab="__all__"] .group-tab-dot'));
+
+  state.sessions[0].live = false;
+  state.sessions[0].status = "idle";
+  state.readAt = { "wg-s1": 9e15, "wg-s2": 9e15, "wg-s3": 9e15 };
+  drawer.renderDrawer();
   document.querySelector('[data-group-tab="g1"]').click();
   const groupCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
   // J3：tab 内仍走 pinnedFirst（固定 /wg/b 置顶）
@@ -4776,6 +4809,9 @@ const SCENARIO_WG_DRAWER = `(async () => {
   // R1（user-todo-20261222-r2）：再次点击当前已选中的自定义组只选中（不开中心管理弹窗）
   document.querySelector('[data-group-tab="g1"]').click();
   const manageOpened = document.getElementById("group-manage-modal").hidden === false;
+  // D3：选中态自定义组 chip 右侧出现 ⋯（aria=管理分组「工作」）
+  const selectedMore = document.querySelector("#workspace-group-tabs .group-tab-more");
+  const selectedMoreLabel = selectedMore?.getAttribute("aria-label") ?? "";
   // R1：右键已有分组气泡 = 锚定菜单（重命名/上移/下移/删除；首个上移禁用）；Esc 关闭
   const g1Tab = document.querySelector('[data-group-tab="g1"]');
   g1Tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
@@ -4796,7 +4832,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   document.getElementById("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   const createClosed = document.getElementById("group-manage-modal").hidden === true;
   const tabsAfterCreate = [...document.querySelectorAll("#workspace-group-tabs .group-tab")].map((b) => b.textContent);
-  // 回「全部」：未归属 /wg/c 仍在全部里（没有未分组 chip）
+  // 回「默认」：只留未归属 /wg/c；已归属 g1 的 /wg/a /wg/b 不再出现在默认列表
   document.querySelector('[data-group-tab="__all__"]').click();
   const allAgainCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
   // J4：搜索态隐藏 tab 且跨全部分组命中（g1 的 b 会话也命中）
@@ -4811,7 +4847,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
   const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
-  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, groupCwds, pinnedFirstCwd, manageOpened, ctxMenuVisible, ctxItems, ctxUpDisabled, ctxDownDisabled, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, dotClassUnread, dotOnDefault, dotClassActive, dotDefaultWhenGrouped, groupCwds, pinnedFirstCwd, manageOpened, selectedMoreLabel, ctxMenuVisible, ctxItems, ctxUpDisabled, ctxDownDisabled, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
 })()`;
 
 function wgRenderChecks(obs) {
@@ -4820,29 +4856,32 @@ function wgRenderChecks(obs) {
   const r = (obs.steps ?? []).find((step) => step && step.__wg === "drawer") ?? null;
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
-    "场景 WG（X19 G1）：切换条 = 全部 / 自定义组 / 新建分组（无未分组无管理分组）；活跃工作区所在组 chip 有指示点；全部下 3 个工作区",
-    Array.isArray(r?.tabTexts) && r.tabTexts[0] === "全部" && r.tabTexts[1] === "工作" && r.tabTexts.includes("新建分组") &&
-      !r.tabTexts.some((x) => x.includes("未分组") || x.includes("管理分组")) &&
-      r.hasUngroupedTab === false && r.hasCreateBtn === true && r.dotOnGroup === true && Array.isArray(r.allCwds) && r.allCwds.join(",") === "/wg/a,/wg/b,/wg/c",
-    err(r) || `tabs=${JSON.stringify(r?.tabTexts)} all=${r?.allCwds} dot=${r?.dotOnGroup}`,
+    "场景 WG（X19 G1 + D2/D6）：切换条 = 未分组 / 自定义组 / ＋ 新建分组（无旧未分组 chip、无管理分组）；未读组 chip 绿点、活跃组 chip 蓝点；未分组只含未归属工作区 /wg/c",
+    Array.isArray(r?.tabTexts) && r.tabTexts[0] === "未分组" && r.tabTexts[1] === "工作" && r.tabTexts.includes("＋ 新建分组") &&
+      !r.tabTexts.some((x) => x.includes("管理分组")) &&
+      r.hasUngroupedTab === false && r.hasCreateBtn === true && r.dotOnGroup === true &&
+      String(r.dotClassUnread).includes("unread") && r.dotOnDefault === false &&
+      String(r.dotClassActive).includes("active") && r.dotDefaultWhenGrouped === false &&
+      Array.isArray(r.allCwds) && r.allCwds.join(",") === "/wg/c",
+    err(r) || `tabs=${JSON.stringify(r?.tabTexts)} all=${r?.allCwds} dot=${r?.dotOnGroup}/${r?.dotClassUnread}/${r?.dotClassActive} defaultDot=${r?.dotOnDefault}/${r?.dotDefaultWhenGrouped}`,
   );
   add(
-    "场景 WG（X19 G2/G3）：点自定义组只显示该组工作区；组内 pinnedFirst 仍置顶；未归属工作区在全部",
+    "场景 WG（X19 G2/G3）：点自定义组只显示该组工作区；组内 pinnedFirst 仍置顶；默认只留未归属工作区 /wg/c",
     Array.isArray(r?.groupCwds) && r.groupCwds.join(",") === "/wg/a,/wg/b" && r.pinnedFirstCwd === "/wg/b" &&
-      Array.isArray(r?.allAgainCwds) && r.allAgainCwds.join(",") === "/wg/a,/wg/b,/wg/c",
+      Array.isArray(r?.allAgainCwds) && r.allAgainCwds.join(",") === "/wg/c",
     err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} allAgain=${r?.allAgainCwds}`,
   );
   add(
-    "场景 WG（R1 统一交互）：单击当前自定义组只选中（不开管理弹窗）；右键气泡弹锚定菜单（重命名/上移/下移/删除，首末项边界禁用，Esc 关闭）；新建按钮只开新建表单（无管理列表）并提交创建成功",
-    r?.manageOpened === false &&
-      r?.ctxMenuVisible === true && Array.isArray(r?.ctxItems) && r.ctxItems.join(",") === "重命名,上移,下移,删除" &&
+    "场景 WG（R1 + D3）：单击当前自定义组只选中（不开管理弹窗）；选中态 chip ⋯ aria=管理分组「工作」；右键气泡弹锚定菜单（重命名/上移/下移/添加工作区…/删除，首末项边界禁用，Esc 关闭）；新建按钮只开新建表单并提交创建成功",
+    r?.manageOpened === false && r?.selectedMoreLabel === "管理分组「工作」" &&
+      r?.ctxMenuVisible === true && Array.isArray(r?.ctxItems) && r.ctxItems.join(",") === "重命名,上移,下移,添加工作区,删除" &&
       r?.ctxUpDisabled === true && r?.ctxDownDisabled === true && r?.ctxMenuClosed === true &&
       r?.createOpened === true && r.createTitle === "新建分组" && r.createListAbsent === true && r.createClosed === true &&
       Array.isArray(r?.tabsAfterCreate) && r.tabsAfterCreate.includes("新组"),
-    err(r) || `manage=${r?.manageOpened} menu=${r?.ctxMenuVisible}/${JSON.stringify(r?.ctxItems)}/${r?.ctxUpDisabled}/${r?.ctxDownDisabled}/${r?.ctxMenuClosed} create=${r?.createOpened}/${r?.createTitle}/${r?.createListAbsent}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
+    err(r) || `manage=${r?.manageOpened} more=「${r?.selectedMoreLabel}」 menu=${r?.ctxMenuVisible}/${JSON.stringify(r?.ctxItems)}/${r?.ctxUpDisabled}/${r?.ctxDownDisabled}/${r?.ctxMenuClosed} create=${r?.createOpened}/${r?.createTitle}/${r?.createListAbsent}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
   );
   add(
-    "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落全部且工作区仍在",
+    "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落默认且工作区仍在",
     r?.tabsHiddenInSearch === true && Array.isArray(r?.searchCwds) && r.searchCwds.join(",") === "/wg/b" &&
       r.fallbackActive === "__all__" && Array.isArray(r?.cwdsAfterDelete) && r.cwdsAfterDelete.join(",") === "/wg/a,/wg/b,/wg/c",
     err(r) || `hidden=${r?.tabsHiddenInSearch} search=${r?.searchCwds} fallback=${r?.fallbackActive} afterDel=${r?.cwdsAfterDelete}`,
@@ -5056,7 +5095,7 @@ const SCENARIO_N4 = `(async () => {
     const activeChip = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
     const groupCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
 
-    // 8) 点「全部」仍能看到这两个工作区
+    // 8) 点「默认」：已归属新组的工作区从默认列表摘掉（默认不再显示这两个）
     document.querySelector('[data-group-tab="__all__"]').click();
     const allCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
 
@@ -5135,9 +5174,9 @@ function n4RenderChecks(obs) {
     err(r) || `closed=${r?.modalClosed} new=${JSON.stringify(newGroup)} old=${JSON.stringify(oldGroup)} local=${JSON.stringify(r?.localRaw)} hidden=${JSON.stringify(r?.hiddenRaw)} tab=${r?.activeTab}/${r?.activeChip}`,
   );
   add(
-    "场景 N4（R6）：切到新组 tab 后抽屉只渲染这 2 个工作区；点「全部」也仍可见",
+    "场景 N4（R6）：切到新组 tab 后抽屉只渲染这 2 个工作区；点「默认」后已归属分组的这两个工作区不再出现（默认空）",
     Array.isArray(r?.groupCwds) && r.groupCwds.join(",") === [N4_A, N4_B].join(",") &&
-      Array.isArray(r?.allCwds) && r.allCwds.join(",") === [N4_A, N4_B].join(","),
+      Array.isArray(r?.allCwds) && r.allCwds.length === 0,
     err(r) || `group=${JSON.stringify(r?.groupCwds)} all=${JSON.stringify(r?.allCwds)}`,
   );
   add(
@@ -5150,6 +5189,212 @@ function n4RenderChecks(obs) {
       Array.isArray(r?.localAfterBad) && !r.localAfterBad.includes(N4_MISSING) &&
       r?.closedAfterBad === true,
     err(r) || `dirErr=「${r?.dirErrorText}」 pickedBad=${JSON.stringify(r?.pickedBad)} open=${r?.modalStillOpen} manageErr=「${r?.manageErrorText}」 groups=${JSON.stringify(r?.groupsAfterBad)} local=${JSON.stringify(r?.localAfterBad)}`,
+  );
+  return results;
+}
+
+// ------------------------------------------------- 场景 GROUP-ADD（web-group-ux-r2：D3/D5/D6 + 添加工作区多选 + 新建分组已有工作区 + 空组引导）
+const SCENARIO_GROUP_ADD = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const drawer = await import(modUrl("drawer.js"));
+    const sessions = await import(modUrl("sessions.js"));
+    const dialogs = await import(modUrl("dialogs.js"));
+    const { state } = await import(modUrl("state.js"));
+    const $ = (id) => document.getElementById(id);
+    state.workspaces = [
+      { path: "/ga/a", name: "a", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+      { path: "/ga/b", name: "b", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+      { path: "/ga/c", name: "c", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
+    ];
+    state.sessions = [
+      { id: "ga-s1", cwd: "/ga/a", name: "a 会话", preview: "aa", updatedAt: "2026-12-15T00:00:00Z" },
+      { id: "ga-s2", cwd: "/ga/b", name: "b 会话", preview: "bb", updatedAt: "2026-12-14T00:00:00Z" },
+      { id: "ga-s3", cwd: "/ga/c", name: "c 会话", preview: "cc", updatedAt: "2026-12-13T00:00:00Z" },
+    ];
+    state.sessionId = "ga-s1";
+    state.search = "";
+    state.pinnedWorkspaces = [];
+    state.collapsedGroups = [];
+    state.expandedGroups = new Set();
+    state.streaming = false;
+    state.readAt = { "ga-s1": 9e15, "ga-s2": 9e15, "ga-s3": 9e15 };
+    sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/ga/a", "/ga/b"] }]);
+    state.activeWorkspaceGroupTab = "g1";
+    drawer.renderDrawer();
+
+    // D5：工作区 ⋮ 的「移出分组」——已分组显示、未分组隐藏；点击移出并 toast
+    const moreA = document.querySelector('#session-list .group-more[data-cwd="/ga/a"]');
+    moreA.click();
+    await wait(60);
+    const removeBtn = $("btn-group-remove");
+    const removeVisibleGrouped = Boolean(removeBtn && !removeBtn.hidden);
+    removeBtn.click();
+    await wait(60);
+    const groupsAfterRemove = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]").groups || [];
+    const g1AfterRemove = groupsAfterRemove.find((g) => g.id === "g1")?.paths ?? [];
+    const removeToast = $("toast").textContent;
+    state.activeWorkspaceGroupTab = "__all__";
+    drawer.renderDrawer();
+    const moreC = document.querySelector('#session-list .group-more[data-cwd="/ga/c"]');
+    moreC.click();
+    await wait(60);
+    const removeHiddenUngrouped = $("btn-group-remove").hidden === true;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await wait(30);
+
+    // D6：移动到分组弹层首项=未分组、末项=＋ 新建分组并移入…；点末项 → 新建分组弹层预选当前 cwd
+    sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/ga/a", "/ga/b"] }]);
+    state.activeWorkspaceGroupTab = "__all__";
+    drawer.renderDrawer();
+    dialogs.openMoveGroupDialog("/ga/a");
+    await wait(50);
+    const moveItems = [...document.querySelectorAll("#move-group-list .group-pick-item")];
+    const moveFirstText = moveItems[0]?.textContent ?? "";
+    const moveLastText = moveItems[moveItems.length - 1]?.textContent ?? "";
+    const moveLastIsNew = moveItems[moveItems.length - 1]?.dataset.moveGroupNew === "true";
+    moveItems[moveItems.length - 1].click();
+    await wait(60);
+    const prefillChecked = document.querySelector('#group-manage-existing input[data-group-pick-path="/ga/a"]')?.checked === true;
+    const moveClosed = $("move-group-modal").hidden === true;
+    const manageOpenFromMove = $("group-manage-modal").hidden === false;
+    $("group-manage-close").click();
+    await wait(40);
+
+    // D3：选中态自定义组 chip ⋯ 打开同一锚定菜单，不切 tab
+    state.activeWorkspaceGroupTab = "g1";
+    drawer.renderDrawer();
+    const moreChip = document.querySelector("#workspace-group-tabs .group-tab-more");
+    const moreChipLabel = moreChip?.getAttribute("aria-label") ?? "";
+    moreChip.click();
+    await wait(60);
+    const chipMenu = document.getElementById("group-tab-menu");
+    const chipMenuActs = chipMenu ? [...chipMenu.querySelectorAll("[data-group-tab-act]")].map((b) => b.dataset.groupTabAct) : [];
+    const activeAfterChipMore = state.activeWorkspaceGroupTab;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await wait(30);
+
+    // 从分组出发：⋯ -> 添加工作区… -> 多选弹层（已在目标组置灰）-> 勾选 /ga/c -> 确认批量移入 + toast
+    state.activeWorkspaceGroupTab = "g1";
+    drawer.renderDrawer();
+    document.querySelector("#workspace-group-tabs .group-tab-more").click();
+    await wait(60);
+    document.querySelector('#group-tab-menu [data-group-tab-act="add-workspaces"]').click();
+    await wait(60);
+    const addModalOpen = $("add-workspaces-modal").hidden === false;
+    const addTitle = $("add-workspaces-title").textContent;
+    const addRows = [...document.querySelectorAll("#add-workspaces-list .group-pick-check")];
+    const addRowA = addRows.find((r) => r.dataset.path === "/ga/a");
+    const addRowC = addRows.find((r) => r.dataset.path === "/ga/c");
+    const alreadyDisabled = addRowA?.querySelector("input")?.disabled === true;
+    const alreadyTag = addRowA?.querySelector(".group-pick-tag")?.textContent ?? "";
+    const ungroupedTag = addRowC?.querySelector(".group-pick-tag")?.textContent ?? "";
+    const confirmDisabledBefore = $("add-workspaces-confirm").disabled === true;
+    addRowC?.querySelector("input").click();
+    await wait(30);
+    const confirmTextAfterPick = $("add-workspaces-confirm").textContent;
+    $("add-workspaces-confirm").click();
+    await wait(80);
+    const groupsAfterAdd = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]").groups || [];
+    const g1AfterAdd = groupsAfterAdd.find((g) => g.id === "g1")?.paths ?? [];
+    const addToast = $("toast").textContent;
+    const addModalClosed = $("add-workspaces-modal").hidden === true;
+
+    // 新建分组弹层：名称 + 已有工作区多选；勾选已有工作区提交 → 新组含该路径并切新组 tab
+    sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/ga/a"] }]);
+    state.activeWorkspaceGroupTab = "__all__";
+    drawer.renderDrawer();
+    document.querySelector("#workspace-group-tabs .group-tab-create").click();
+    await wait(50);
+    const manageExistingRows = [...document.querySelectorAll("#group-manage-existing .group-pick-check")];
+    document.querySelector('#group-manage-existing input[data-group-pick-path="/ga/b"]').click();
+    await wait(20);
+    $("group-manage-new-name").value = "收集";
+    $("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await wait(80);
+    const groupsAfterNew = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]").groups || [];
+    const createdGroup = groupsAfterNew.find((g) => g.name === "收集");
+    const activeAfterNew = state.activeWorkspaceGroupTab;
+
+    // 空分组引导卡：有会话（全局非空）但选中空组 ⇒ 引导卡（不是空白）；CTA 打开添加工作区弹层
+    sessions.saveWorkspaceGroups([{ id: "gempty", name: "空组", paths: ["/ga/missing"] }]);
+    state.activeWorkspaceGroupTab = "gempty";
+    drawer.renderDrawer();
+    const emptyCard = document.querySelector("#session-list .empty-group-card");
+    const emptyCardTitle = emptyCard?.querySelector(".empty-group-title")?.textContent ?? "";
+    const emptyCardHint = emptyCard?.querySelector(".empty-group-hint")?.textContent ?? "";
+    const emptyCardBtn = emptyCard?.querySelector(".group-empty-add");
+    const globalEmptyShown = Boolean(document.querySelector("#session-list .empty"));
+    emptyCardBtn?.click();
+    await wait(60);
+    const emptyCtaModalOpen = $("add-workspaces-modal").hidden === false;
+    const emptyCtaTitle = $("add-workspaces-title").textContent;
+    $("add-workspaces-cancel").click();
+    await wait(40);
+    const emptyCtaClosed = $("add-workspaces-modal").hidden === true;
+    // 清理：后续场景（ALL-READ 等）依赖「未分组」tab 可见全部工作区
+    sessions.saveWorkspaceGroups([]);
+    state.activeWorkspaceGroupTab = "__all__";
+
+    return { __ga: true, removeVisibleGrouped, g1AfterRemove, removeToast, removeHiddenUngrouped,
+      moveFirstText, moveLastText, moveLastIsNew, prefillChecked, moveClosed, manageOpenFromMove,
+      moreChipLabel, chipMenuActs, activeAfterChipMore,
+      addModalOpen, addTitle, addRowCount: addRows.length, alreadyDisabled, alreadyTag, ungroupedTag, confirmDisabledBefore,
+      confirmTextAfterPick, g1AfterAdd, addToast, addModalClosed,
+      manageExistingRowCount: manageExistingRows.length, createdPaths: createdGroup?.paths ?? [], activeAfterNew, createdId: createdGroup?.id ?? "",
+      emptyCardTitle, emptyCardHint, emptyCardBtnText: emptyCardBtn?.textContent ?? "", globalEmptyShown, emptyCtaModalOpen, emptyCtaTitle, emptyCtaClosed };
+  } catch (err) {
+    return { __ga: true, __error: String((err && err.stack) || err) };
+  }
+})()`;
+
+function groupAddRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((step) => step && step.__ga) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 GA（D5）：工作区 ⋮「移出分组」仅已分组显示；点击移出（groupId=\"\"）并 toast「已移出分组」",
+    r?.removeVisibleGrouped === true && Array.isArray(r?.g1AfterRemove) && r.g1AfterRemove.join(",") === "/ga/b" &&
+      r?.removeToast === "已移出分组" && r?.removeHiddenUngrouped === true,
+    err(r) || `visible=${r?.removeVisibleGrouped} g1=${JSON.stringify(r?.g1AfterRemove)} toast=「${r?.removeToast}」 hiddenUngrouped=${r?.removeHiddenUngrouped}`,
+  );
+  add(
+    "场景 GA（D6）：移动到分组弹层首项=未分组、末项=＋ 新建分组并移入…；点末项关旧层开新建分组并预选当前 cwd",
+    r?.moveFirstText === "未分组" && r?.moveLastText === "＋ 新建分组并移入…" && r?.moveLastIsNew === true &&
+      r?.prefillChecked === true && r?.moveClosed === true && r?.manageOpenFromMove === true,
+    err(r) || `first=「${r?.moveFirstText}」 last=「${r?.moveLastText}/${r?.moveLastIsNew}」 prefill=${r?.prefillChecked} closed=${r?.moveClosed} manage=${r?.manageOpenFromMove}`,
+  );
+  add(
+    "场景 GA（D3）：选中态 chip ⋯ aria=管理分组「工作」，点开同一锚定菜单（重命名/上移/下移/添加工作区/删除）且不切 tab",
+    r?.moreChipLabel === "管理分组「工作」" &&
+      Array.isArray(r?.chipMenuActs) && r.chipMenuActs.join(",") === "rename,up,down,add-workspaces,delete" &&
+      r?.activeAfterChipMore === "g1",
+    err(r) || `label=「${r?.moreChipLabel}」 acts=${JSON.stringify(r?.chipMenuActs)} active=${r?.activeAfterChipMore}`,
+  );
+  add(
+    "场景 GA（添加工作区多选）：从分组 ⋯「添加工作区…」打开弹层；已在组项置灰标「已在「工作」」；勾选 1 项确认批量移入、更新分组、toast 数量、关层",
+    r?.addModalOpen === true && r?.addTitle === "添加工作区到「工作」" && r?.addRowCount === 3 &&
+      r?.alreadyDisabled === true && r?.alreadyTag === "已在「工作」" && r?.ungroupedTag === "未分组" &&
+      r?.confirmDisabledBefore === true && r?.confirmTextAfterPick === "添加到分组（1）" &&
+      Array.isArray(r?.g1AfterAdd) && r.g1AfterAdd.join(",") === "/ga/a,/ga/b,/ga/c" &&
+      r?.addToast === "已添加 1 个工作区" && r?.addModalClosed === true,
+    err(r) || `open=${r?.addModalOpen} title=「${r?.addTitle}」 rows=${r?.addRowCount} already=${r?.alreadyDisabled}/${r?.alreadyTag} ungrouped=「${r?.ungroupedTag}」 confirm=「${r?.confirmTextAfterPick}」 g1=${JSON.stringify(r?.g1AfterAdd)} toast=「${r?.addToast}」 closed=${r?.addModalClosed}`,
+  );
+  add(
+    "场景 GA（新建分组已有工作区）：弹层列出已有工作区多选；勾选 /ga/b 建组 → 新组含该路径并切新组 tab",
+    r?.manageExistingRowCount === 3 && Array.isArray(r?.createdPaths) && r.createdPaths.join(",") === "/ga/b" &&
+      Boolean(r?.createdId) && r?.activeAfterNew === r.createdId,
+    err(r) || `rows=${r?.manageExistingRowCount} created=${JSON.stringify(r?.createdPaths)} id=${r?.createdId} active=${r?.activeAfterNew}`,
+  );
+  add(
+    "场景 GA（空组引导卡）：有会话但选中空分组 ⇒ 引导卡（标题/提示/添加工作区 CTA），不是空白；CTA 打开同一多选弹层",
+    r?.emptyCardTitle === "这个分组还没有工作区" &&
+      r?.emptyCardHint === "添加工作区，或在工作区的 ⋮ 里选「移动到分组…」" &&
+      r?.emptyCardBtnText === "添加工作区" && r?.globalEmptyShown === false &&
+      r?.emptyCtaModalOpen === true && r?.emptyCtaTitle === "添加工作区到「空组」" && r?.emptyCtaClosed === true,
+    err(r) || `title=「${r?.emptyCardTitle}」 hint=「${r?.emptyCardHint}」 btn=「${r?.emptyCardBtnText}」 globalEmpty=${r?.globalEmptyShown} cta=${r?.emptyCtaModalOpen}/「${r?.emptyCtaTitle}」/${r?.emptyCtaClosed}`,
   );
   return results;
 }
@@ -6955,6 +7200,8 @@ const RUNTIME_STEPS = [
   SCENARIO_WG_DRAWER,
   // 场景 N4（user-todo-20261220-r2）：新建分组直接多选添加目录（真 DOM：浏览/多选/校验/落盘/切新组 tab）
   SCENARIO_N4,
+  // 场景 GROUP-ADD（web-group-ux-r2）：D3/D5/D6 + 添加工作区多选 + 新建分组已有工作区 + 空组引导
+  SCENARIO_GROUP_ADD,
   // 场景 QR（queue-reorder-r1 Stage 2）：排队条改序/切 kind/来源徽标/丢失面警告/409 回滚
   SCENARIO_QR_REORDER,
   // 场景 ALL-READ（web-mark-all-read-r1 B-9）：一键已读（未读绿点 → 点击 → ready/persist/toast）
@@ -7652,6 +7899,7 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-U6", /^U6 /),
   scenarioUnit("web-render/scenario-WG", /^场景 WG/),
   scenarioUnit("web-render/scenario-N4", /^场景 N4/),
+  scenarioUnit("web-render/scenario-GROUP-ADD", /^场景 GA/),
   scenarioUnit("web-render/scenario-N5", /^场景 N5/),
   scenarioUnit("web-render/scenario-RW", /^RW[1-7]：/),
   scenarioUnit("web-render/scenario-SIDEBAR", /^场景 SIDEBAR/),
@@ -9439,6 +9687,7 @@ if (ORCHESTRATE) {
       reportResults(r13AttRenderChecks(obs));
       reportResults(wgRenderChecks(obs));
       reportResults(n4RenderChecks(obs));
+      reportResults(groupAddRenderChecks(obs));
       reportResults(qrRenderChecks(obs));
       reportResults(allReadRenderChecks(obs));
       reportResults(opsPanelRenderChecks(obs));

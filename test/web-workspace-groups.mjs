@@ -24,6 +24,7 @@ const {
   groupOfWorkspace,
   workspaceInGroupTab,
   moveWorkspaceToGroup,
+  moveWorkspacesToGroup,
   createWorkspaceGroup,
   renameWorkspaceGroup,
   deleteWorkspaceGroup,
@@ -70,6 +71,14 @@ export function groupModelChecks(m) {
   ck("moveWorkspaceToGroup 幂等", JSON.stringify(m.moveWorkspaceToGroup(moved, "/a", "g2")) === JSON.stringify(moved));
   ck("moveWorkspaceToGroup 目标不存在=移出", m.groupOfWorkspace(m.moveWorkspaceToGroup(moved, "/a", "nx"), "/a") === "");
   ck("moveWorkspaceToGroup 空路径不改", JSON.stringify(m.moveWorkspaceToGroup(norm, "", "g1")) === JSON.stringify(norm));
+  // D9（web-group-ux-r2）：批量移动（幂等、批量剥旧组、去重、空 target=移出）
+  const batch = m.moveWorkspacesToGroup(norm, ["/a/", "/d", "/a", "", "/x"], "g2");
+  ck("D9 moveWorkspacesToGroup 批量剥旧组并加入目标（去重保序/空串忽略）",
+    batch.length === 2 && batch[0].paths.join(",") === "/b" && batch[1].paths.join(",") === "/a,/d,/x" && m.groupOfWorkspace(batch, "/a") === "g2" && m.groupOfWorkspace(batch, "/d") === "g2");
+  ck("D9 moveWorkspacesToGroup 幂等", JSON.stringify(m.moveWorkspacesToGroup(batch, ["/a", "/d", "/x"], "g2")) === JSON.stringify(batch));
+  ck("D9 moveWorkspacesToGroup 空 target=全部移出", m.moveWorkspacesToGroup(batch, ["/a", "/d"], "").every((g) => g.paths.every((p) => p !== "/a" && p !== "/d")));
+  ck("D9 moveWorkspacesToGroup 目标不存在=移出；空/坏 paths 不改", m.groupOfWorkspace(m.moveWorkspacesToGroup(batch, ["/a"], "nx"), "/a") === "" &&
+    JSON.stringify(m.moveWorkspacesToGroup(norm, [], "g1")) === JSON.stringify(norm) && JSON.stringify(m.moveWorkspacesToGroup(norm, null, "g1")) === JSON.stringify(norm));
   // CRUD
   const created = m.createWorkspaceGroup(norm, "  生活 ");
   ck("createWorkspaceGroup 追加且 id 不冲突", created.length === 3 && created[2].name === "生活" && created[2].id !== "g1" && created[2].id !== "g2");
@@ -78,12 +87,12 @@ export function groupModelChecks(m) {
   ck("renameWorkspaceGroup", renamed[0].name === "新名" && m.renameWorkspaceGroup(norm, "g1", " ")[0].name === "工作");
   ck("deleteWorkspaceGroup 路径回未分组", m.groupOfWorkspace(m.deleteWorkspaceGroup(norm, "g1"), "/a") === "" && m.deleteWorkspaceGroup(norm, "nx").length === norm.length);
   ck("moveWorkspaceGroup 上下移与边界", m.moveWorkspaceGroup(norm, "g1", 1)[1].id === "g1" && m.moveWorkspaceGroup(norm, "g1", -1)[0].id === "g1" && m.moveWorkspaceGroup(norm, "g2", 1)[1].id === "g2");
-  // tab 过滤（web-group-ux-r1：不显示「未分组」chip，未归属工作区只在「全部」）
-  ck("workspaceInGroupTab 全部/组/未归属只在全部", m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/a") && m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/x") && !m.workspaceInGroupTab(norm, "g2", "/a") && m.workspaceInGroupTab(norm, "g2", "/d") && !m.workspaceInGroupTab(norm, "g2", "/x"));
+  // tab 过滤（默认只收未归属分组的工作区：已归属分组的不再重复出现在默认）
+  ck("workspaceInGroupTab 默认只含未归属/自定义组", !m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/a") && m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/x") && m.workspaceInGroupTab(norm, m.UNGROUPED_GROUP_TAB, "/x") && !m.workspaceInGroupTab(norm, m.UNGROUPED_GROUP_TAB, "/a") && !m.workspaceInGroupTab(norm, "g2", "/a") && m.workspaceInGroupTab(norm, "g2", "/d") && !m.workspaceInGroupTab(norm, "g2", "/x"));
   const tabs = m.workspaceGroupTabs(norm, [{ path: "/a" }, { path: "/d" }, { path: "/x" }]);
   ck("workspaceGroupTabs 只有全部与自定义组（无未分组）", tabs.map((t) => t.id).join(",") === `${m.ALL_GROUP_TAB},g1,g2` && tabs.every((t) => t.kind !== "ungrouped"));
   const tabsNoGroups = m.workspaceGroupTabs([], [{ path: "/x" }]);
-  ck("workspaceGroupTabs 无分组时仅全部（未归属放全部）", tabsNoGroups.length === 1 && tabsNoGroups[0].id === m.ALL_GROUP_TAB);
+  ck("workspaceGroupTabs 无分组时仅默认", tabsNoGroups.length === 1 && tabsNoGroups[0].id === m.ALL_GROUP_TAB);
   ck("activeWorkspaceGroupTab 未归属不给 chip 指示", m.activeWorkspaceGroupTab(norm, "/d") === "g2" && m.activeWorkspaceGroupTab(norm, "/x") === "" && m.activeWorkspaceGroupTab(norm, "") === "");
   ck("resolveGroupTab 组被删/旧未分组值回落全部", m.resolveGroupTab(norm, "g1") === "g1" && m.resolveGroupTab(norm, "gone") === m.ALL_GROUP_TAB && m.resolveGroupTab(norm, m.UNGROUPED_GROUP_TAB) === m.ALL_GROUP_TAB);
   // N4（user-todo-20261220-r2）：新建分组直接带目录
@@ -117,7 +126,7 @@ export function localWorkspaceChecks(w) {
 
 const red = groupModelChecks({
   ALL_GROUP_TAB, UNGROUPED_GROUP_TAB, normalizeWorkspaceGroups, parseWorkspaceGroups,
-  serializeWorkspaceGroups, groupOfWorkspace, workspaceInGroupTab, moveWorkspaceToGroup,
+  serializeWorkspaceGroups, groupOfWorkspace, workspaceInGroupTab, moveWorkspaceToGroup, moveWorkspacesToGroup,
   createWorkspaceGroup, renameWorkspaceGroup, deleteWorkspaceGroup, moveWorkspaceGroup,
   workspaceGroupTabs, activeWorkspaceGroupTab, resolveGroupTab,
   createWorkspaceGroupWithPaths, nextActiveGroupTabAfterCreate,
@@ -125,10 +134,13 @@ const red = groupModelChecks({
 for (const name of [
   "坏值回空表", "分组形状坏值丢弃", "归一化 id 去重 + 路径跨组保首次 + 尾斜杠", "序列化往返", "groupOfWorkspace",
   "moveWorkspaceToGroup 剥离旧组", "moveWorkspaceToGroup 幂等", "moveWorkspaceToGroup 目标不存在=移出",
-  "moveWorkspaceToGroup 空路径不改", "createWorkspaceGroup 追加且 id 不冲突", "createWorkspaceGroup 空名忽略",
+  "moveWorkspaceToGroup 空路径不改",
+  "D9 moveWorkspacesToGroup 批量剥旧组并加入目标（去重保序/空串忽略）", "D9 moveWorkspacesToGroup 幂等",
+  "D9 moveWorkspacesToGroup 空 target=全部移出", "D9 moveWorkspacesToGroup 目标不存在=移出；空/坏 paths 不改",
+  "createWorkspaceGroup 追加且 id 不冲突", "createWorkspaceGroup 空名忽略",
   "renameWorkspaceGroup", "deleteWorkspaceGroup 路径回未分组", "moveWorkspaceGroup 上下移与边界",
-  "workspaceInGroupTab 全部/组/未归属只在全部", "workspaceGroupTabs 只有全部与自定义组（无未分组）",
-  "workspaceGroupTabs 无分组时仅全部（未归属放全部）", "activeWorkspaceGroupTab 未归属不给 chip 指示",
+  "workspaceInGroupTab 默认只含未归属/自定义组", "workspaceGroupTabs 只有全部与自定义组（无未分组）",
+  "workspaceGroupTabs 无分组时仅默认", "activeWorkspaceGroupTab 未归属不给 chip 指示",
   "resolveGroupTab 组被删/旧未分组值回落全部",
   // N4（user-todo-20261220-r2）
   "N4 createWorkspaceGroupWithPaths 空名忽略",
@@ -302,6 +314,14 @@ if (SELFTEST) {
       set: "group",
     },
     {
+      label: "D9 moveWorkspacesToGroup 只追加不剥旧组",
+      file: "workspace-groups.js",
+      find: "  const stripped = base.map((g) => ({ id: g.id, name: g.name, paths: g.paths.filter((p) => !moved.has(p)) }));",
+      replace: "  const stripped = base.map((g) => ({ id: g.id, name: g.name, paths: g.paths.slice() }));",
+      expect: "D9 moveWorkspacesToGroup 批量剥旧组并加入目标（去重保序/空串忽略）",
+      set: "group",
+    },
+    {
       label: "normalizeWorkspaceGroups 不去重跨组路径",
       file: "workspace-groups.js",
       find: "if (!path || claimed.has(path) || paths.includes(path)) continue;",
@@ -321,8 +341,8 @@ if (SELFTEST) {
     {
       label: "N4 createWorkspaceGroupWithPaths 忽略 paths（丢路径）",
       file: "workspace-groups.js",
-      find: "  const paths = normalizeSelectedPaths(rawPaths);",
-      replace: "  const paths = [];",
+      find: "  if (!clean) return base;\n  const paths = normalizeSelectedPaths(rawPaths);",
+      replace: "  if (!clean) return base;\n  const paths = [];",
       expect: "N4 createWorkspaceGroupWithPaths 路径按选择顺序归一/去重/坏值丢弃",
       set: "group",
     },

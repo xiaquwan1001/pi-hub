@@ -97,7 +97,7 @@ function staticChecks(src) {
       gd.includes('if (save && String(input.value ?? "").trim())'),
   );
   add(
-    "已有分组气泡菜单：contextmenu + 长按走 anchored-popup.js#bindLongPress（ROW_MENU_LONG_PRESS_MS/400ms/10px）；项序固定 重命名/上移/下移/删除；边界禁用",
+    "已有分组气泡菜单：contextmenu + 长按走 anchored-popup.js#bindLongPress（ROW_MENU_LONG_PRESS_MS/400ms/10px）；项序固定 重命名/上移/下移/添加工作区…/删除；边界禁用",
     gd.includes('host.addEventListener("contextmenu"') &&
       gd.includes('bindLongPress(host, "[data-group-tab]"') &&
       gd.includes('from "./anchored-popup.js"') &&
@@ -106,7 +106,7 @@ function staticChecks(src) {
       popup.includes("rowMenuTrigger(") &&
       popup.includes('if (event.pointerType === "mouse") return;') &&
       popup.includes("LONG_PRESS_MOVE_PX") &&
-      /act: "rename"[\s\S]{0,120}act: "up"[\s\S]{0,120}act: "down"[\s\S]{0,120}act: "delete"/.test(gd) &&
+      /act: "rename"[\s\S]{0,120}act: "up"[\s\S]{0,120}act: "down"[\s\S]{0,120}act: "add-workspaces"[\s\S]{0,120}act: "delete"/.test(gd) &&
       gd.includes("disabled: index === 0") &&
       gd.includes("disabled: index === groups.length - 1"),
   );
@@ -432,16 +432,17 @@ async function behaviorChecks() {
     };
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    add("假 DOM 前置：renderDrawer 画出 全部/工作/生活/学习/新建分组 气泡", tabs().length === 4 && tabs()[1].textContent === "工作" && host.children.some((c) => c.classList?.contains("group-tab-create")));
+    const createChip = host.children.find((c) => c.classList?.contains("group-tab-create"));
+    add("假 DOM 前置：renderDrawer 画出 未分组/工作/生活/学习/＋ 新建分组 气泡（D2/D6）", tabs().length === 4 && tabs()[0].textContent === "未分组" && tabs()[1].textContent === "工作" && Boolean(createChip) && createChip.textContent === "＋ 新建分组");
 
-    // 1) 右键已有分组气泡 → 锚定菜单 4 项、顺序固定、边界禁用
+    // 1) 右键已有分组气泡 → 锚定菜单 5 项、顺序固定、边界禁用
     const prevented = openCtx(tabById("g2"));
     const labels = items().map((b) => b.textContent);
     add(
-      "右键已有组气泡：preventDefault + 锚定菜单可见，4 项顺序=重命名/上移/下移/删除",
-      prevented && menuVisible() && items().length === 4 &&
-        labels.join(",") === [t("drawer.groupRename"), t("drawer.groupMoveUp"), t("drawer.groupMoveDown"), t("drawer.groupDelete")].join(",") &&
-        items().map((b) => b.dataset.groupTabAct).join(",") === "rename,up,down,delete",
+      "右键已有组气泡：preventDefault + 锚定菜单可见，5 项顺序=重命名/上移/下移/添加工作区…/删除",
+      prevented && menuVisible() && items().length === 5 &&
+        labels.join(",") === [t("drawer.groupRename"), t("drawer.groupMoveUp"), t("drawer.groupMoveDown"), t("drawer.groupAddWorkspaces"), t("drawer.groupDelete")].join(",") &&
+        items().map((b) => b.dataset.groupTabAct).join(",") === "rename,up,down,add-workspaces,delete",
       `prevented=${prevented} visible=${menuVisible()} labels=${labels.join(",")}`,
     );
     add(
@@ -453,6 +454,28 @@ async function behaviorChecks() {
     closeMenu();
     add("Esc 关闭锚定菜单", menu() !== null && menu().hidden === true);
 
+    // 1b) D3：选中态自定义组 chip 右侧出现 ⋯（aria-label=管理分组「name」），点开同一锚定菜单且不切换 tab
+    state.activeWorkspaceGroupTab = "g1";
+    drawer.renderDrawer();
+    const moreBtn = host.children.find((c) => c.classList?.contains("group-tab-more")) ?? null;
+    const moreLabel = moreBtn?.getAttribute("aria-label") ?? "";
+    host.fire("click", { target: moreBtn });
+    const moreMenuOpen = menuVisible() && items().map((b) => b.dataset.groupTabAct).join(",") === "rename,up,down,add-workspaces,delete";
+    const activeAfterMore = state.activeWorkspaceGroupTab;
+    closeMenu();
+    add(
+      "D3 选中态 chip ⋯：aria-label=管理分组「工作」，点击打开同一锚定菜单且不切换 tab",
+      Boolean(moreBtn) && moreLabel === t("drawer.groupManageNamed", { name: "工作" }) &&
+        moreBtn.getAttribute("aria-haspopup") === "menu" && moreMenuOpen && activeAfterMore === "g1",
+      `btn=${Boolean(moreBtn)} label=「${moreLabel}」 open=${moreMenuOpen} active=${activeAfterMore}`,
+    );
+    // 未选中组不常驻 ⋯（仅选中态显示）
+    state.activeWorkspaceGroupTab = "__all__";
+    drawer.renderDrawer();
+    add("D3 未选中态自定义组 chip 不带 ⋯（只在选中态显示）", !host.children.some((c) => c.classList?.contains("group-tab-more")));
+    state.activeWorkspaceGroupTab = "__all__";
+    drawer.renderDrawer();
+
     // 2) 非自定义组/新建按钮/搜索态 hidden 不触发
     closeMenu();
     const preventedAll = openCtx(tabById("__all__"));
@@ -461,7 +484,7 @@ async function behaviorChecks() {
     host.hidden = true;
     const preventedHidden = openCtx(tabById("g2"));
     host.hidden = false;
-    add("「全部」/「新建分组」/搜索态隐藏分组条时右键不弹菜单", !preventedAll && !preventedCreate && !preventedHidden && !menuVisible());
+    add("「未分组」/「新建分组」/搜索态隐藏分组条时右键不弹菜单", !preventedAll && !preventedCreate && !preventedHidden && !menuVisible());
 
     // 3) 长按（>=400ms）触发；短按不触发
     closeMenu();
@@ -476,7 +499,7 @@ async function behaviorChecks() {
     const longItems = items().length;
     host.fire("pointerup", {});
     closeMenu();
-    add("长按 >=400ms 弹菜单（4 项）；短按不触发", shortOpened === false && longOpened === true && longItems === 4, `short=${shortOpened} long=${longOpened} items=${longItems}`);
+    add("长按 >=400ms 弹菜单（5 项）；短按不触发", shortOpened === false && longOpened === true && longItems === 5, `short=${shortOpened} long=${longOpened} items=${longItems}`);
 
     // 4) 上移 / 下移改序（写回 localStorage + 重画）
     openCtx(tabById("g1"));
@@ -490,7 +513,7 @@ async function behaviorChecks() {
     const afterUp = state.workspaceGroups.map((g) => g.id).join(",");
     add(
       "菜单下移/上移：moveWorkspaceGroup 改序 + saveWorkspaceGroups 落盘 + renderDrawer 重画",
-      afterDown === "g2,g1,g3" && storedDown === "g2,g1,g3" && labelAfterDown === "全部,生活,工作,学习" && afterUp === "g1,g2,g3",
+      afterDown === "g2,g1,g3" && storedDown === "g2,g1,g3" && labelAfterDown === "未分组,生活,工作,学习" && afterUp === "g1,g2,g3",
       `down=${afterDown} stored=${storedDown} labels=${labelAfterDown} up=${afterUp}`,
     );
 

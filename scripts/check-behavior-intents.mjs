@@ -282,7 +282,9 @@ export const A12_ENTRY_BASELINE = {
   // 2026-12-24 sudo-bridge-r1 Lane3（web/android 掩码审批 UI）：android 299→304（+5：Ui.kt
   // `BridgeRequestDialog` 的 confirm allow/reject + password onValueChange/submit/cancel 交互入口）；
   // web 318→319（bridge-request.js 1 个动态按钮 click 监听；弹层动态创建不增 index.html 锚点）；表内 id 49 不变；见 A12-BASELINE.md §6。
-  androidEntries: 304,
+  // 2026-12-25 web-group-ux-r2（分组/新建入口重设计）：android 304→306（Ui.kt 177：AddWorkspacesDialog 取消/确认按钮与
+  // 已有工作区选择行 onValueChange/onClick 等真实交互入口；明细见 A12-BASELINE.md §6）。
+  androidEntries: 306,
   // 2026-12-20 同上复审：250 → 254（+4：w1 #conn-dot 点击详情弹层、w2 dialogs.js 组头菜单 [data-group-act] 委托监听、
   // n4-web group-dir-picker.js 唯一 click 委托 + N4 弹层接线；明细见 A12-BASELINE.md §6）。
   // 2026-12-21 rewind-any-point-r1（N6）复审：254 → 259（+5：index.html 新增 #btn-open-rewind-picker
@@ -292,7 +294,9 @@ export const A12_ENTRY_BASELINE = {
   // 设置入口 #btn-boot-list 2 + #boot-list 弹层 4 按钮 7 锚点 + #boot-inbox 弹层 3 按钮 5 锚点 +
   // 会话 ⋯ #btn-boot-inbox 2 + 组头 ⋮ #btn-boot-inbox-group 2；*.js 9 个 click 监听 = boot-panel.js 8
   // + dialogs.js #btn-boot-inbox 1；明细见 A12-BASELINE.md §6）。
-  webEntries: 319,
+  // 2026-12-25 web-group-ux-r2：web 319→329（index.html 新按钮 ../btn-group-remove、#add-workspaces-cancel/confirm、
+  // #workspace-group-tabs 选中态 ⋯ 等真实交互入口；明细见 A12-BASELINE.md §6）。
+  webEntries: 329,
   // 2026-12-20 dual-client-align-r2 g0 阶段 0：15（6 A + 9 B）→ 41（6 A + 35 B），随 INTENT-B 新增
   // B-10..B-35 行同步；阶段 2 保持 41。
   // 2026-12-21 user-todo-20261221-r3 spec-sync（B-36 附件多选入列计划入 INTENT-B）：41 → 42（6 A + 36 B）。
