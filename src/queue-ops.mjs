@@ -5,7 +5,7 @@
 // 按原顺序、原行为（steering→`steer` / followUp→`follow_up`）重新投回去。
 //
 // 这里只放**纯逻辑**（单测 test/queue-ops.mjs，不 spawn pi）：HTTP 路由只负责 clear / 重投 / 回滚。
-// 改序/切 kind 的语义冻结在 `.pi/plans/queue-reorder-r1/DESIGN.md` §4.2/§4.3：
+// 改序/切 kind 的语义冻结在 `plans/queue-reorder-r1/DESIGN.md` §4.2/§4.3：
 //   - 同 kind：先 splice 移除源项，再按目标下标插入（`to.index === 删除前长度` 视为末尾）；
 //   - 跨 kind：`to.index` 可省/为 null → `min(fromIndex, 目标组当前长度)`（保持原相对位置，用户 2026-12-19 裁定）；
 //   - `items[].index` 永远是「该 kind 内下标」，不是 items 扁平数组下标。

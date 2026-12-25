@@ -4408,10 +4408,10 @@ export function createHubServer({
       //   `session` 给了就用该会话 cwd 解析相对 path（绝对 path 也必须在 cwd 或 UPLOAD_DIR 内）；
       //   `Range` → 206/416，`HEAD` 只回头；成功下载写一行审计日志（不打印文件内容）。
       //   鉴权边界：**operator**（主令牌/设备令牌/已授权 web cookie/本机回环直连 cookie）开放会话 cwd 根
-      //   并可读取受控根内的普通文件（会话 cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与系统临时目录的
+      //   并可读取受控根内的普通文件（会话 cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、`AGENT_DIR/AGENTS.md`、HOME 与系统临时目录的
       //   agent 报告）；非 operator cookie 仍沿用旧边界（会话 cwd 根 403 `session_files_require_token`，
       //   `UPLOAD_DIR` 与 agent-handoff briefs 窄口照旧可用）。无论哪种身份，`CONFIG_DIR` 整棵、
-      //   `AGENT_DIR` 除 `state/**` 外整棵（auth.json / models* / mcp / settings / trust / agent-handoff.json /
+      //   `AGENT_DIR` 除 `state/**` 与根 `AGENTS.md`（全局工作说明，operator 单文件窄口）外整棵（auth.json / models* / mcp / settings / trust / agent-handoff.json /
       //   wechat-assistant / sessions / backups …）与 HOME 级凭据位置（`.ssh` / `.npmrc` 等）一律 403
       //   `path_not_allowed`；operator 读出允许根之外也 403 `path_not_allowed`（见 src/files.mjs）。
       //   根解析/Range/ETag 全在 src/files.mjs；错误码：400（缺 path）、404 `file_not_found` /

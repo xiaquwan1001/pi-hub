@@ -2,13 +2,13 @@
 # 单入口门（r13-tidy C2）：一个命令跑完本仓所有可机检的判据，退出码 0/1/77。
 #
 # 为什么需要：CHANGELOG 引用的 `decouple-r1/gate.sh`、`protocol-r2/gate.sh` 只活在 suite 根的
-# `.pi/plans/` 里 —— 产品仓（npm 包 / CI / 新同学 clone）里没有副本，等于不可复跑。这里把五步
+# `plans/` 里 —— 产品仓（npm 包 / CI / 新同学 clone）里没有副本，等于不可复跑。这里把五步
 # 判定收成仓内单入口，别人只需记 `bash scripts/gate.sh --fast`。
 #
 # 顺序（--fast，默认）：
 #   test/check-syntax.mjs → 契约计数门（套件根 tools/readme-counts.mjs --check）
 #   → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
-#   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明）
+#   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本）
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
 #   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
@@ -30,8 +30,8 @@
 # --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install / reuse 的 --selftest）。
 #
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
-#   - test/plugin-core-api.mjs：精确 pin 的 pi-session-integrity/core（CORE_API_VERSION=3）与
-#     pi-mailbox/contract（mailboxRoot 的 `~` 展开）导出面 —— 单仓 checkout 也能跑；
+#   - test/plugin-core-api.mjs：已装 pi-session-integrity/core（CORE_API_VERSION=3）与
+#     pi-mailbox/contract（mailboxRoot 的 `~` 展开）导出面；依赖声明不锁精确版本（latest/范围） —— 单仓 checkout 也能跑；
 #   - 插件仓级 contract-check.mjs：**只在本机有插件源码仓时**跑（它要读插件仓的
 #     兄弟仓与快照）。没有就 77 诚实 SKIP —— SKIP 不算绿（规则 30），CI 里也不跑它。
 #
@@ -202,11 +202,11 @@ case "$MODE" in
     step_readme_counts
     step_protocol
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
-    # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明 全部对齐
+    # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本 全部对齐
     run_step "compat" 180 node "$HUB/scripts/check-compat.mjs"
     # 发布形态（同 G1）：npm pack 的 server 包在无兄弟仓目录按 npm 布局安装后 /v1/health 200、静态面明确 404；PI_HUB_WEB_ROOT 指 dist 时静态面 200
     run_step "pack-install" 300 node "$HUB/scripts/check-pack-install.mjs"
-    # 意图抽象（client-intent-r1 L2）：真源 .pi/plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
+    # 意图抽象（client-intent-r1 L2）：真源 plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
@@ -300,7 +300,7 @@ case "$MODE" in
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
     run_step "protocol-diff-test" 120 node "$PROTOCOL_DIR/diff.test.mjs"
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
-    # 插件契约：装上的 core / mailbox 就是 pin 的那两版（单仓 checkout 也能跑）
+    # 插件契约：装上的 core / mailbox 契约版本仍匹配 hub 消费面（声明为 latest/范围，单仓 checkout 也能跑）
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
     # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"

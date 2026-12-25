@@ -10,3 +10,6 @@ web/dist/
 # 独立仓库（本地兼容挂载；历史已用 git subtree split 拆到各自仓库）
 /web
 /protocol
+
+# 不保留依赖锁：依赖声明一律 latest，安装取当刻最新
+package-lock.json

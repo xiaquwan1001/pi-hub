@@ -210,7 +210,7 @@ check("formatFirstRunLines：有手机地址就给地址，只有回环就给 US
   assert.match(loopOnly[2], /pi-hub token --pair/, "没码时要说怎么再要一个");
 });
 
-// ---- 公网 IPv6（E1 实测：手机走 4G 直连校园网 v6，见 .pi/plans/remote-access-r1/RESULT-E1-IPV6.md）
+// ---- 公网 IPv6（E1 实测：手机走 4G 直连校园网 v6，见 plans/remote-access-r1/RESULT-E1-IPV6.md）
 const IFACES6 = {
   ...IFACES,
   eno1: [

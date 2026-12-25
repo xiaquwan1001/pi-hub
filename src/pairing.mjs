@@ -1,5 +1,5 @@
 // 设备配对：SSH/TTY 一次性批准 + 设备令牌 + ECDSA 签名校验。
-// 协议与存储契约见 .pi/plans/pairing/PLAN.md §2/§3。只用 Node 内置模块。
+// 协议与存储契约见 plans/pairing/PLAN.md §2/§3。只用 Node 内置模块。
 import fs from "node:fs";
 import path from "node:path";
 import {

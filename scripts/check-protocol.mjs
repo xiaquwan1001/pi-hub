@@ -12,7 +12,7 @@
  *       b) `parts[0] === "v1"` 前缀路由族（含 `leaf === "..."`、`parts[N] === "..."`、
  *          `parts[N]` 真值 = 参数）。不解析注释——注释可以写谎。
  *   - 客户端消费从 `web/*.js`（除 `sw.js`）与 android `Api.kt` 抽取，归一化与
- *     `.pi/plans/cross-platform/api-parity.mjs` 同源（`:id`/`$id`/`${...}` 全是 `*`）。
+ *     `plans/cross-platform/api-parity.mjs` 同源（`:id`/`$id`/`${...}` 全是 `*`）。
  *   - FAIL：源码有路由、契约没有；契约有 stable 端点、源码没有；客户端调用了契约未声明的
  *     路径；契约 `clients` 标注的 web/android 与实测消费不一致。
  *   - WARN：契约里 `legacy` 端点源码已无；契约声明但无任何客户端消费（`admin`/`cli` 面正常）。
@@ -771,7 +771,7 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  *
  * 棘轮：条目只能活到「客户端真的可测到消费」那一刻 —— 那时本条 FAIL（`PENDING_CLIENT_EVENTS 过期`），
  * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
- * suite 级 `.pi/plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
+ * suite 级 `plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
 // 2026-12-24 sudo-bridge-r1 Lane3：`bridge_request` / `bridge_resolved` 已两端消费（web `app.js` +
 // android `ViewModel.kt`），两条例外删除，表回到空（机制保留给下一次跨 lane 合并窗口）。
@@ -2035,7 +2035,7 @@ function derivedFromConnection(text, name, ref) {
  *
  * 只核本仓能看见的面：运行时 `CONNECTION`、《config.mjs》心跳默认值、两个 session 的`RING_MAX`、
  * web **已存在**的静默阈值、`gap` 事件、`docs/PROTOCOL.md` 的「## 连接」节。web/android 三端常量对照
- * 统一在 suite 级 `.pi/plans/decouple-r2/check-conn.mjs`（单仓门看不到另一仓的落盘节奏，在这里核会误红）。
+ * 统一在 suite 级 `plans/decouple-r2/check-conn.mjs`（单仓门看不到另一仓的落盘节奏，在这里核会误红）。
  */
 function checkConnection({ connection, serverConn, configText, sessionFiles, webTexts: webFileTexts, docMd, events }) {
   if (!connection || typeof connection !== "object") {

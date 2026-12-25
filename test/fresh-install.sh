@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 全新机器复现：`npm pack` → `npm i -g --prefix <tmp>/prefix` → 只带临时 HOME 跑 `pi-hub status --doctor`。
-# 对应 PLAN「开箱即用」那一条；`.pi/plans/hub-hardening/gate.sh` 的 S0-S9 用的是同一套步骤，
+# 对应 PLAN「开箱即用」那一条；`plans/hub-hardening/gate.sh` 的 S0-S9 用的是同一套步骤，
 # 这里留一份可以直接手动跑的版本（不需要 gate、不需要 git）。
 #
 # 覆盖两种安装：

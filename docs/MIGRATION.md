@@ -42,7 +42,7 @@ hub 的状态不在一个目录里：配置、凭据、会话库、上传文件�
 ## 0. 先决条件（新机器）
 
 1. 装 Node ≥ 22.19 与 `pi`；`pi` 必须能登录、能列模型（见 README「运行前提」）。
-2. 装/启动 hub：`npm i -g pi-hub-server`（自动带上 `pi-hub-protocol` / `pi-hub-web` 依赖；或源码 `npm link`）。
+2. 装/启动 hub：`npm i -g pi-hub-server@latest`（自动带上 `pi-hub-protocol` / `pi-hub-web` 依赖；或源码 `npm link`）。
 3. `pi-hub status --doctor` 末行出现 `models: N available` 再继续。
 
 ## 1. 必须迁移的

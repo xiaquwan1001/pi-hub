@@ -2,7 +2,7 @@
 /**
  * `POST /v1/subagents/:runId/steer` + `GET /v1/subagents` 的 `caps` 位（dispatch-r6 S1）。
  *
- * 端点实现 = 通道 A（`.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md` §3）：
+ * 端点实现 = 通道 A（`plans/dispatch-r5/R1-STEER-FEASIBILITY.md` §3）：
  * 在 run 的**父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，
  * 由 pi-subagents 注册的斜杠命令消费（`disposition:"handled"`）。**不**写 run 目录控制文件。
  *

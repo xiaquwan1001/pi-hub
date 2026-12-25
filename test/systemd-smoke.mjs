@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 真 systemd 冒烟测试壳（.pi/plans/cli-r2/PLAN.md 契约 B）。
+ * 真 systemd 冒烟测试壳（plans/cli-r2/PLAN.md 契约 B）。
  *
  * 默认什么都不跑：真 systemd 语义只有在本机用户会话里才可信，CI/单测环境（GitHub runner
  * 没有可用的 user session bus）必须诚实地 SKIP，而不是把「装不上单元」记成 FAIL 或偷偷跑真的

@@ -53,7 +53,7 @@ check("表格后正文成段", mixed.includes("</table></div>") && mixed.include
 check("escapeHtml 转义四类字符", escapeHtml('<a href="x">&') === "&lt;a href=&quot;x&quot;&gt;&amp;");
 
 // 9) L1（生成侧列数一致）：任何表格源渲染后，每个 <tr> 的 <td> 数 === <thead> 的 <th> 数。
-//    真因见 .pi/plans/web-fix-r2/RESEARCH.md §3：`--lane lsa|all` 的竖线在行内代码里，
+//    真因见 plans/web-fix-r2/RESEARCH.md §3：`--lane lsa|all` 的竖线在行内代码里，
 //    旧 splitRow 照样切 ⇒ 该行 3 个 <td> 对 2 个 <th> ⇒ 浏览器摊出「无表头的第三列」。
 const columnCounts = (html) => {
   const head = /<thead>([\s\S]*?)<\/thead>/.exec(html);

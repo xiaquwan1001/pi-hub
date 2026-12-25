@@ -765,11 +765,11 @@ async function runScenario(webRoot) {
     JSON.stringify({ prevented: outsideClick.prevented, listeners: outsideClick.listenerCount }),
   );
   check(
-    "K3 file-chip 403（path_not_allowed）：已鉴权 HEAD 后读 error.code，面板提示受保护路径，URL 不拼令牌",
+    "K3 file-chip 403（path_not_allowed）：已鉴权 HEAD 后读 error.code，面板提示受保护路径且不给误导性的授权指引，URL 不拼令牌",
     outsideRed === true &&
       panel.hidden === false &&
       panelTextOf().includes(protectedPathText) &&
-      panelTextOf().includes(authGuidance) &&
+      !panelTextOf().includes(authGuidance) &&
       !panelTextOf().includes(needTokenText) &&
       !panelTextOf().includes("HTTP 403") &&
       outsideRequests.some((r) => r.method === "HEAD" && r.url.startsWith(`${fileHref(FIX_OUTSIDE)}`)) &&
@@ -961,15 +961,15 @@ async function selftest() {
         ),
     },
     {
-      name: "old-copy-protectedPath-no-guidance",
-      note: "protectedPath 退回旧文案（无 pi-hub web 授权指引）⇒ K3 必红",
+      name: "protectedPath-misleading-guidance",
+      note: "protectedPath 带上误导性的 `pi-hub web` 授权指引（敏感清单重跑授权也没用）⇒ K3 必红",
       expect: "K3 file-chip 403（path_not_allowed）",
       mutate: (web) =>
         patch(
           web,
           "i18n.en.js",
+          '"attachment.protectedPath": "This protected path (config/credential directory) can\'t be previewed or downloaded from the web."',
           '"attachment.protectedPath": "This protected path (config/credential directory) can\'t be previewed or downloaded from the web; to view other attachments, run `pi-hub web` on the host and reopen the browser to authorize (local loopback is authorized by default)."',
-          '"attachment.protectedPath": "This protected path can\'t be previewed or downloaded from the web."',
         ),
     },
   ];

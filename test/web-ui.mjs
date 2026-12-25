@@ -3910,7 +3910,7 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
       a.includes('"attachment.protectedPath"') &&
       a.includes('code === "path_not_allowed"') &&
       ZH["attachment.needToken"] === "这类路径需要运维授权（operator）：请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
-      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载；如需查看其它附件，请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。",
+      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载。",
   );
   add(
     "A6 零新依赖：attachments.js 只 import 同目录 state.js（无外部 URL/CDN/新字体）",
@@ -3924,15 +3924,23 @@ function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   for (const result of attachmentWiringChecks(sources)) check(result.name, result.ok, result.detail);
 }
 
-/** R2 文案门：403 提示必须自足给出 `pi-hub web` 可执行授权指引（zh/en 双表）。 */
+/**
+ * R2 文案门（403 分口径）：
+ * - `attachment.needToken`（需运维授权）必须自足给出 `pi-hub web` 可执行指引（zh/en）；
+ * - `attachment.protectedPath`（服务端敏感清单：CONFIG_DIR / AGENT_DIR 非 state / HOME 凭据）不得出现
+ *   `pi-hub web` 授权指引——重跑授权也不会放行，写上去只会让本机 operator 误以为「没权限」。
+ */
 function attachmentGuidanceChecks(zh, en) {
-  const keys = ["attachment.needToken", "attachment.protectedPath"];
   const bad = [];
-  for (const key of keys) {
+  for (const key of ["attachment.needToken"]) {
     if (typeof zh[key] !== "string" || !zh[key].includes("pi-hub web")) bad.push(`zh:${key}`);
     if (typeof en[key] !== "string" || !en[key].includes("pi-hub web")) bad.push(`en:${key}`);
   }
-  return [{ name: "R2 403 文案自足：zh/en needToken/protectedPath 均含 `pi-hub web` 授权指引", ok: bad.length === 0, detail: bad.join(",") }];
+  for (const key of ["attachment.protectedPath"]) {
+    if (typeof zh[key] !== "string" || zh[key].includes("pi-hub web")) bad.push(`zh:${key}`);
+    if (typeof en[key] !== "string" || en[key].includes("pi-hub web")) bad.push(`en:${key}`);
+  }
+  return [{ name: "R2 403 文案分口径：needToken 含 `pi-hub web` 授权指引，protectedPath 不含（敏感清单重跑授权也没用）", ok: bad.length === 0, detail: bad.join(",") }];
 }
 for (const result of attachmentGuidanceChecks(ZH, EN_TABLE)) check(result.name, result.ok, result.detail);
 
@@ -3991,6 +3999,11 @@ if (process.argv.includes("--selftest")) {
   const oldCopyRed = attachmentGuidanceChecks(oldZh, EN_TABLE).some((result) => !result.ok);
   if (!oldCopyRed) failures++;
   console.log(`${oldCopyRed ? "PASS" : "FAIL"} SELFTEST 旧形状必红：R2 403 文案退回旧值（无 pi-hub web 指引）`);
+  // R2 反向阴控：protectedPath 又写回 `pi-hub web` 授权指引 ⇒ 文案门必红（敏感清单重跑授权也没用）。
+  const misleadingZh = { ...ZH, "attachment.protectedPath": `${ZH["attachment.protectedPath"]}请在主机运行 \`pi-hub web\` 并重新打开浏览器完成一次授权。` };
+  const misleadingRed = attachmentGuidanceChecks(misleadingZh, EN_TABLE).some((result) => !result.ok);
+  if (!misleadingRed) failures++;
+  console.log(`${misleadingRed ? "PASS" : "FAIL"} SELFTEST 反向必红：protectedPath 带上 pi-hub web 授权指引`);
   // A1：把「只剥尾部」换成「全文逐行删除」⇒ 正文中间那条用例必红。
   const wholeFileStrip = (text) => {
     const kept = [];
@@ -4106,7 +4119,7 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, sessions:
       a.includes('"attachment.protectedPath"') &&
       a.includes('t("attachment.noPath")') &&
       ZH["attachment.needToken"] === "这类路径需要运维授权（operator）：请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
-      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载；如需查看其它附件，请在主机运行 `pi-hub web` 并重新打开浏览器完成一次授权（本机回环默认已授权）。" &&
+      ZH["attachment.protectedPath"] === "该路径受保护（配置/凭据目录），网页端无法预览或下载。" &&
       ZH["attachment.noPath"] === "这条附件只有文件名，没有可预览或下载的路径。" &&
       /if \(status === 401 \|\| status === 403\) \{[\s\S]{0,700}?syncPreviewActions\(previewPath, pathName, \{ canDownload: false \}\)/.test(a),
   );
@@ -7213,7 +7226,7 @@ if (process.argv.includes("--selftest")) {
 // ---------- w1（dual-client-align-r2）：web 入口/设置/抽屉面（B-10/11/14/15/16/17/18/19/20/21/22/23） ----------
 {
   // stage 2 晋升：正样本已迁到 fixtures/intents/ 顶层；坏样本仍留 pending/bad-samples.json 作阴控。
-  const w1PendingDir = path.resolve(ROOT, "..", ".pi/plans/cross-platform/fixtures/intents");
+  const w1PendingDir = path.resolve(ROOT, "..", "plans/cross-platform/fixtures/intents");
   const readPending = (file) => JSON.parse(fs.readFileSync(path.join(w1PendingDir, file), "utf8"));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const w1 = {

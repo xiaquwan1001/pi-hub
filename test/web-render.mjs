@@ -3110,8 +3110,8 @@ function r13AttRenderChecks(obs) {
     err() || JSON.stringify({ preview: a?.inputPreviewRead, afterRemoveDoc: a?.afterRemoveDoc, afterRemoveAll: a?.afterRemoveAll }),
   );
   add(
-    "R13-ATT：403 分支明确「该路径受保护」并给出 `pi-hub web` 授权指引，且不给假下载入口",
-    ok((x) => String(x.forbidden?.text ?? "").includes("该路径受保护（配置/凭据目录），网页端无法预览或下载") && String(x.forbidden?.text ?? "").includes("pi-hub web") && x.forbidden?.downloadLink === false),
+    "R13-ATT：403 分支明确「该路径受保护」且不给误导性的 `pi-hub web` 授权指引，且不给假下载入口",
+    ok((x) => String(x.forbidden?.text ?? "").includes("该路径受保护（配置/凭据目录），网页端无法预览或下载") && !String(x.forbidden?.text ?? "").includes("pi-hub web") && x.forbidden?.downloadLink === false),
     err() || JSON.stringify(a?.forbidden),
   );
   add(

@@ -3,8 +3,8 @@
  * 兼容矩阵门（suite-decouple-ui-i18n-r1 G1 / DEC1）：客户端-服务端解耦后，「谁跟谁的版本对得上」
  * 以前散在 check-protocol（server ↔ 契约）、gen-protocol --check（生成物逐字节）、test/protocol
  * （三仓版本读数字）三处，没有任何一条能把整张矩阵一次说清。拆仓后最容易出的就是「契约升了
- * 安卓/web 没重生成」「web 的 serverMin 高于服务端当前版本」「server pin 的 protocol 版本和包
- * 对不上」这类**跨仓错版**——单仓 CI 全绿、合起来装不上。
+ * 安卓/web 没重生成」「web 的 serverMin 高于服务端当前版本」「server 依赖声明（latest/范围）
+ * 不满足仓库当前版本」这类**跨仓错版**——单仓 CI 全绿、合起来装不上。
  *
  * 口径（逐行打印 PASS/FAIL/SKIP；每一行只读不写）：
  *   C1  契约 `pi-hub-protocol/endpoints.json` 合法：`protocolVersion` 正整数；sha256 契约字节。
@@ -15,11 +15,13 @@
  *       头部注释里的 `sha256 …` = C1 契约 sha256（手改/没重生成即红）。
  *   C5  web `package.json#piHub`：`protocolVersion` = C1 协议代；`serverMin` 合法 semver 且
  *       **不高于** server 包当前版本（serverMin 是「这份 web 要求的最低服务端版本」）。
- *   C6  server `package.json#dependencies["pi-hub-web"]`：存在且是**精确版本 pin**，= web 包 version
- *       （web 包只发 dist，产物耦合必须锁死；范围符会让「装到的 web 与验过的 dist 不是一份」）。
+ *   C6  server `package.json#dependencies["pi-hub-web"]`：存在且**不锁精确版本**（`latest`/`*`/范围），
+ *       声明满足 web 包 version（只核声明，不核本仓 node_modules 已装内容：干净 `npm install` 拉的是 registry 版，
+ *       可能与并排仓 HEAD 不同源，不构成可复现门禁依据）。
  *   C7  android lock `pi-hub-android/protocol.lock.json`：同 C3 四字段。
  *   C8  android 生成物 `ProtocolGenerated.kt`：`const val VERSION` = C1 协议代；头部 `sha256 …` = C1 sha256。
- *   C9  server `package.json#dependencies["pi-hub-protocol"]`：存在，且 pin（精确/^/~/>=）满足 C2 协议包版本。
+ *   C9  server `package.json#dependencies["pi-hub-protocol"]`：存在且**不锁精确版本**（`latest`/`*`/^/~/>=），
+ *       声明满足 C2 协议包版本（只核声明，不核本仓 node_modules 已装契约，理由同 C6）。
  *   C10 server `src/protocol.mjs` 的 `PROTOCOL_VERSION` = C1 协议代（/v1/health 回给客户端的那个数）。
  *
  * 仓路径解析与 `scripts/repo-paths.mjs` 同口径：env 覆盖（PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO /
@@ -31,8 +33,8 @@
  * `--selftest`：把整份脚本复制进 `.tmp-tests/` 夹具套件（四仓最小副本），坏样本逐个必须 exit 1：
  *   改 protocol 版本 / 改契约 protocolVersion / 改契约字节(sha) / 改 web serverMin / 改 web
  *   piHub.protocolVersion / 改 web lock / 改 web 生成物 / 改 android lock / 改 android 生成物 /
- *   删 server protocol pin / 改坏 server protocol pin / 改 server web pin / 改 server 声明版本 /
- *   删 android lock；另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
+ *   删 server protocol 依赖 / 改坏 server protocol 范围 / 改 server protocol 为精确 pin / 删/改 server web 依赖 /
+ *   改 server 声明版本 / 删 android lock；另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
  *
  * 用法：node scripts/check-compat.mjs [--selftest]
  */
@@ -62,7 +64,7 @@ const PROTOCOL_DIR = pickRepo("PI_HUB_PROTOCOL_REPO", "pi-hub-protocol", "protoc
 const WEB_DIR = pickRepo("PI_HUB_WEB_REPO", "pi-hub-web", "web", "app.js");
 const ANDROID_DIR = pickRepo("PI_HUB_ANDROID_REPO", "pi-hub-android", "pi-hub-android", path.join("app", "src", "main"));
 
-// ---------- 纯函数：semver 解析 / 比较 / 依赖 pin 满足 ----------
+// ---------- 纯函数：semver 解析 / 比较 / 依赖声明满足 ----------
 export function parseSemver(text) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(String(text ?? "").trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
@@ -73,15 +75,21 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+/** 依赖声明是否是精确版本 pin（无范围符的 `1.2.3`）—— 现行口径禁止 pin，由 C6/C9 直接判红。 */
+export function isExactPin(spec) {
+  return /^\d+\.\d+\.\d+$/.test(String(spec ?? "").trim());
+}
+
 /**
- * 依赖 pin 是否满足给定包版本。只认发布里真实会用到的几种写法：
- * 精确 `1.2.3`、`^1.2.3`、`~1.2.3`、`>=1.2.3`。其余（`*`、workspace:、file:、git URL、范围并集）
- * 一律 false —— 矩阵门不替模糊 pin 背书（要用就得把规则写进这里）。
+ * 依赖声明是否满足给定包版本。接受 `latest` / `*`（不锁版本，随安装解析）与
+ * `^1.2.3`、`~1.2.3`、`>=1.2.3`、精确 `1.2.3`。其余（workspace:、file:、git URL、范围并集）
+ * 一律 false —— 矩阵门不替模糊声明背书（要用就得把规则写进这里）。
  */
 export function rangeSatisfies(version, range) {
   const v = parseSemver(version);
   const spec = String(range ?? "").trim();
   if (!v || !spec) return false;
+  if (spec === "latest" || spec === "*") return true;
   if (spec.startsWith("^")) {
     const b = parseSemver(spec.slice(1));
     if (!b || compareSemver(v, b) < 0) return false;
@@ -210,7 +218,7 @@ function collect() {
     row("C3", "web lock 与协议包/契约对齐", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
     row("C4", "web 生成物 PROTOCOL_VERSION/契约 sha", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
     row("C5", "web package.json piHub（protocolVersion/serverMin）", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
-    row("C6", "server 依赖 pin pi-hub-web = web 包版本", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
+    row("C6", "server 依赖声明 pi-hub-web（不锁精确版本）满足 web 包版本", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
   } else {
     const webLock = readJson(path.join(WEB_DIR, "protocol.lock.json"));
     const lockFails = lockProblems("web protocol.lock.json", webLock, {
@@ -260,17 +268,17 @@ function collect() {
       `protocolVersion=${piHub.protocolVersion} serverMin=${piHub.serverMin} ≤ server ${serverVersion}`,
     ]);
 
-    const webPin = serverPkg?.dependencies?.["pi-hub-web"];
+    const webSpec = serverPkg?.dependencies?.["pi-hub-web"];
     const pinFails = [];
     if (!serverPkg) pinFails.push(`缺/坏 ${path.join(HUB, "package.json")}`);
-    else if (webPin === undefined) pinFails.push('server package.json dependencies 缺 "pi-hub-web" pin');
-    else if (!/^\d+\.\d+\.\d+$/.test(String(webPin))) {
-      pinFails.push(`server 对 pi-hub-web 的 pin 必须是精确版本（无范围符）：${JSON.stringify(webPin)}`);
-    } else if (webPin !== webPkg?.version) {
-      pinFails.push(`server pin pi-hub-web = ${webPin}，web 包 version = ${JSON.stringify(webPkg?.version)}`);
+    else if (webSpec === undefined) pinFails.push('server package.json dependencies 缺 "pi-hub-web" 声明');
+    else if (isExactPin(webSpec)) {
+      pinFails.push(`server 对 pi-hub-web 的依赖不得锁精确版本（用 latest 或范围）：${JSON.stringify(webSpec)}`);
+    } else if (!rangeSatisfies(webPkg?.version, webSpec)) {
+      pinFails.push(`server 对 pi-hub-web 的依赖 ${JSON.stringify(webSpec)} 不满足 web 包版本 ${JSON.stringify(webPkg?.version)}`);
     }
-    verdict("C6", "server 依赖 pin pi-hub-web = web 包版本", pinFails, [
-      `server pin pi-hub-web=${webPin} = web@${webPkg.version}`,
+    verdict("C6", "server 依赖声明 pi-hub-web（不锁精确版本）满足 web 包版本", pinFails, [
+      `server 声明 pi-hub-web=${webSpec} 满足 web@${webPkg.version}`,
     ]);
   }
 
@@ -311,23 +319,24 @@ function collect() {
   }
 
   // --- server 侧（C9/C10）---
-  const protoPin = serverPkg?.dependencies?.["pi-hub-protocol"];
-  if (!protoPin) {
-    row("C9", "server 依赖 pin pi-hub-protocol 满足协议包版本", "FAIL", [
-      'server package.json dependencies 缺 "pi-hub-protocol" pin',
+  const protoSpec = serverPkg?.dependencies?.["pi-hub-protocol"];
+  const C9_NAME = "server 依赖声明 pi-hub-protocol（不锁精确版本）满足协议包版本";
+  if (!protoSpec) {
+    row("C9", C9_NAME, "FAIL", ['server package.json dependencies 缺 "pi-hub-protocol" 声明']);
+  } else if (isExactPin(protoSpec)) {
+    row("C9", C9_NAME, "FAIL", [
+      `server 对 pi-hub-protocol 的依赖不得锁精确版本（用 latest 或范围）：${JSON.stringify(protoSpec)}`,
     ]);
   } else if (!hasProtocol) {
-    row("C9", "server 依赖 pin pi-hub-protocol 满足协议包版本", "SKIP", [
-      `pin=${protoPin}，但缺协议仓契约无从对照`,
-    ]);
+    row("C9", C9_NAME, "SKIP", [`声明=${protoSpec}，但缺协议仓契约无从对照`]);
   } else {
     const pinFails = [];
     if (!parseSemver(protoVersion)) pinFails.push(`协议包 version 不可读：${JSON.stringify(protoVersion)}`);
-    else if (!rangeSatisfies(protoVersion, protoPin)) {
-      pinFails.push(`server pin pi-hub-protocol = ${JSON.stringify(protoPin)} 不满足协议包版本 ${protoVersion}`);
+    else if (!rangeSatisfies(protoVersion, protoSpec)) {
+      pinFails.push(`server 对 pi-hub-protocol 的依赖 ${JSON.stringify(protoSpec)} 不满足协议包版本 ${protoVersion}`);
     }
-    verdict("C9", "server 依赖 pin pi-hub-protocol 满足协议包版本", pinFails, [
-      `server pin pi-hub-protocol=${protoPin} 满足 ${protoVersion}`,
+    verdict("C9", C9_NAME, pinFails, [
+      `server 声明 pi-hub-protocol=${protoSpec} 满足 ${protoVersion}`,
     ]);
   }
 
@@ -436,11 +445,15 @@ function selftest() {
     expect("基线夹具 rc=0", 0, run());
     if (bad) console.log(lastOutput.split("\n").slice(-8).join("\n"));
 
-    // 纯函数断言（不靠夹具）：pin 满足关系
+    // 纯函数断言（不靠夹具）：依赖声明满足关系
     ok("rangeSatisfies：^1.10.1 满足 1.10.1/1.11.0，不满足 2.0.0",
       rangeSatisfies("1.10.1", "^1.10.1") && rangeSatisfies("1.11.0", "^1.10.1") && !rangeSatisfies("2.0.0", "^1.10.1"));
-    ok("rangeSatisfies：精确 pin 只认相等",
+    ok("rangeSatisfies：精确版本只认相等",
       rangeSatisfies("0.61.2", "0.61.2") && !rangeSatisfies("0.61.3", "0.61.2"));
+    ok("rangeSatisfies：latest / * 不锁版本，接受任意发布版",
+      rangeSatisfies("1.19.0", "latest") && rangeSatisfies("0.79.0", "*"));
+    ok("isExactPin：只认无范围符的精确版本",
+      isExactPin("0.79.0") && !isExactPin("latest") && !isExactPin("^1.19.0") && !isExactPin("*"));
 
     const contractFile = path.join(protocolDir, "endpoints.json");
     const protoPkgFile = path.join(protocolDir, "package.json");
@@ -523,7 +536,7 @@ function selftest() {
       mutate(androidKtFile, (t) => t.replace(/const val VERSION = \d+/, "const val VERSION = 9")),
     );
     expect(
-      "删 server protocol pin → exit 1",
+      "删 server protocol 依赖 → exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
@@ -532,7 +545,7 @@ function selftest() {
       }),
     );
     expect(
-      "改 server protocol pin（^2.0.0）→ exit 1",
+      "改 server protocol 依赖范围（^2.0.0）→ exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
@@ -541,7 +554,25 @@ function selftest() {
       }),
     );
     expect(
-      "改 server web pin（0.99.0）→ exit 1",
+      "改 server protocol 依赖为精确 pin（1.19.0）→ exit 1",
+      1,
+      mutate(serverPkgFile, (t) => {
+        const pkg = JSON.parse(t);
+        pkg.dependencies["pi-hub-protocol"] = "1.19.0";
+        return `${JSON.stringify(pkg, null, 2)}\n`;
+      }),
+    );
+    expect(
+      "删 server web 依赖 → exit 1",
+      1,
+      mutate(serverPkgFile, (t) => {
+        const pkg = JSON.parse(t);
+        delete pkg.dependencies["pi-hub-web"];
+        return `${JSON.stringify(pkg, null, 2)}\n`;
+      }),
+    );
+    expect(
+      "改 server web 依赖为精确 pin（0.99.0）→ exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);

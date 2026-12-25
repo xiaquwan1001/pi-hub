@@ -80,7 +80,7 @@
 | `session_token_forbidden` | 403 | 会话窄令牌越权（不在白名单内） |
 | `csrf` | 403 | cookie 鉴权下非 GET/HEAD 缺 `x-pi-csrf` 或不匹配 |
 | `ip_not_allowed` | 403 | 来源地址不在 `PI_HUB_ALLOW_CIDRS` |
-| `path_not_allowed` | 403 | `/v1/files*` 越界/符号链接逃逸（非 operator）、operator 允许根之外，或命中敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等） |
+| `path_not_allowed` | 403 | `/v1/files*` 越界/符号链接逃逸（非 operator）、operator 允许根之外，或命中敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 与根下 `AGENTS.md`（operator 单文件窄口）外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等） |
 | `session_files_require_token` | 403 | 非 operator cookie（远端/带代理头）请求会话 cwd 根的文件 |
 | `session_files_disabled` | 403 | `PI_HUB_ALLOW_SESSION_FILES=0` 时会话 cwd 根不可用 |
 | `attached_read_only` | 409 | attach 模式下该写入口只读（无 relay / relay 断线中 / 插件未声明 `ops:["rewind"]` / owner `no_host_api` 时的 `/tree` 回滚也回它；hint 说明原因） |
@@ -222,7 +222,7 @@
 | POST | `/v1/sessions/:id/follow-up-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request`。**超时 fail-closed**：待答表 TTL = `ui_request.timeout + 5s`（`timeout` 缺省时 15 min）；到期 hub 自动向 pi 回 `extension_ui_response {id, cancelled:true}` 并移出待答表，之后回答一律 409。主兜底 = 扩展自带 timeout（pi 宿主到点返回 `confirm=false`/`select|input|editor=undefined`），hub 为二次兜底（见 `src/pi-session.mjs:374-395`） |
 | POST | `/v1/sessions/:id/bridge/:reqId` | device | web,android | stable | 回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 → `409 unknown_bridge_request`（首个答案胜出）；形态/kind 不匹配 → `400 invalid_bridge_answer`；password 答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）→ `403 insecure_bridge_transport` 且使 pending fail-closed（不把密码写回 pi）；confirm/cancelled 不受传输门限制 |
-| GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载文件：**operator**（主令牌/设备令牌/本机回环直连 web cookie 默认/配对授权 cookie）可读该会话 cwd、`PI_HUB_UPLOAD_DIR`、`AGENT_DIR/state/**` 与 HOME/系统临时目录下的普通文件（agent 附件与报告）；**非 operator cookie**仍只可用 `PI_HUB_UPLOAD_DIR` 与 handoff briefs 窄口，带 `session=<id>` 一律 `403 session_files_require_token`。**敏感 denylist**：无论哪种身份，`CONFIG_DIR` 整棵（`token`/`devices.json`…）、`AGENT_DIR` 除 `state/**` 外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等）**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`；operator 读出允许根之外也 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/命中敏感 denylist `403 path_not_allowed`、非 operator cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
+| GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载文件：**operator**（主令牌/设备令牌/本机回环直连 web cookie 默认/配对授权 cookie）可读该会话 cwd、`PI_HUB_UPLOAD_DIR`、`AGENT_DIR/state/**`、`AGENT_DIR/AGENTS.md`（全局工作说明，realpath 精确相等才放行）与 HOME/系统临时目录下的普通文件（agent 附件与报告）；**非 operator cookie**仍只可用 `PI_HUB_UPLOAD_DIR` 与 handoff briefs 窄口，带 `session=<id>` 一律 `403 session_files_require_token`。**敏感 denylist**：无论哪种身份，`CONFIG_DIR` 整棵（`token`/`devices.json`…）、`AGENT_DIR` 除 `state/**` 与根下 `AGENTS.md`（operator 单文件窄口）外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等）**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`；operator 读出允许根之外也 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/命中敏感 denylist `403 path_not_allowed`、非 operator cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
 | GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需 operator（非 operator cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | device | web | stable | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
 | GET | `/v1/subagents?session=<id>` | device | web,android | stable | **本会话的子代理计数**（客户端徽标「N 个（活跃 M）」的唯一真源）：`{session, total, active, states:{running,complete,failed,…,unknown}, degraded:{unversioned}}`。`total` = 本会话直接子代理的 run 数（父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId ∪ 本会话的 `.active-runs` marker，按 `status.json.sessionId` 复核归属——相对路径按 `status.json.cwd` 拼绝对；归属接受**当前会话及其祖先链**（pi 会话头 `parentSession` + hub `handoffs.json` 的 fork/handoff 记录，深度上限 20 防环），所以显式 fork 出的子会话仍看得到父会话的 run；孙代理不算）；`active` = 其中 marker 还在且未被判死的；`states` = 状态直方图，v3 形状的非终态只有 `pid`+`bootId`+`/proc` 核得上活才报 `running`，否则降级 `unknown`（stale marker / `status.json` 缺失或损坏，一律不 500）。`lifecycleArtifactVersion` **缺失/非数字/其它值**的 run：不解析任何版本相关字段（`pid`/`bootId` 不看，既不判活也不判死），只信跨版本稳定的 `state` 值域 `running|complete|failed|partial|paused|stopped|rejected`；值域外的 `state` 报 `unknown`，这批 run 的条数记在 `degraded.unversioned`（只增字段，客户端可忽略）。**只读、不 listdir run 根、不读 `events.jsonl`**，与 `/v1/sessions/:id/stats` 完全解耦（不塞进 stats、不进 SSE emit 路径）；同 session 1 s 内复用同一快照。缺 `session` → `400 invalid_session`，未知会话 → `404 unknown_session`。**V2 面板**：加 `&agents=1&limit=<n>`（limit 缺省 20、上限 100，非法值 `400 invalid_limit`）额外返回 `agents:[{runId,label,agent,state,toolCount,turnCount,durationMs,startedAt,lastActivityAt,failureReason,alive,steerable,ownerSessionId,childSessionId}]`（排序：活着的在前，同组按最近活动降序；缺字段一律 `null`、不填 0；`failureReason` 只在失败态给一行）与 `truncated`/`source`/`scannedAt`；仍与 V1 同一次快照派生、不额外读盘。**只增字段 `steerable`/`ownerSessionId`**（血缘可见 ≠ 可操作）：`ownerSessionId` = `status.json.sessionId` 解析出的归属会话 id（解析不出是 `null`）；`steerable` 只在归属会话 == 当前 `session` 时为 `true`。祖先/fork/handoff 继承来的 run 仍进 `agents[]` 供展示，但 `steerable:false`（跨进程 handoff 下 pi-subagents 不继承 ownership；hub 无从确认同进程 succession，按保守口径判）；终态/非 running 仍由 `alive`/`state` 门与 `POST .../steer` 的 `409 not_alive` 单独拦。**只增字段 `caps`**（dispatch-r6）：`["subagent-steer"]` = 该会话的 pi 命令表里有 `subagents-steer`（判据与 `POST /v1/subagents/:runId/steer` 的 `409 server_no_steer` 同一份，缓存沿用 `listCommands()` 的 5 min（冷缓存时最多每 5 min 一次 `get_commands` spawn；5 s 轮询本身不新增 spawn））；不置位时是**空数组**（旧服务端缺字段），客户端缺字段/空数组都当不可用 |
@@ -292,7 +292,7 @@
 
 ### 子代理插话（`/v1/subagents/:runId/steer`，dispatch-r6）
 
-通道只有一条（可行性依据见 `.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）：hub 在自己 spawn 的
+通道只有一条（可行性依据见 `plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）：hub 在自己 spawn 的
 **父 live 会话**上投一条 `/subagents-steer <runId>[ --child <childId>] <text>`，由 pi-subagents 注册的斜杠命令经
 pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮，也不往会话里塞用户消息）。
 **不**写 run 目录的 `control/steer-requests/*.json`：那是插件内部格式（`requestAsyncSteer` 未导出），
@@ -331,7 +331,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 为什么存在：hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new` 在 rpc 下一律
 `not-tui` 拒收（2026-12-10 的 `auto_switch handoff` 就是这样静默失败的）。所以「建新会话 + 投 kickoff +
 （可选）停旧会话」收成**一次可判定**的调用：逻辑在 `src/handoff.mjs`，路由在 `src/server.mjs`，
-契约与实现口径见 `.pi/plans/hub-handoff-r1/PLAN.md` §1（定稿）。
+契约与实现口径见 `plans/hub-handoff-r1/PLAN.md` §1（定稿）。
 
 请求字段：`from`（旧会话 id，可选；给了就据此取 cwd 与旧会话状态）、`cwd`（可选，`from` 没给时必须给，
 两者都有时 `cwd` 优先）、`brief`（必填，≥40 字符且 ≤32768 字节）、`goal`（可选，一行目标）、
@@ -432,10 +432,10 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
   `PI_HUB_UPLOAD_DIR` 根与 handoff briefs 窄口对非 operator cookie 照旧可用，所以网页的导出/分享下载不回归。
 - **`CONFIG_DIR` / `AGENT_DIR` 凭据永不外泄**：会话 cwd 可以是 `$HOME`，那里就有主令牌
   （`~/.config/pi-hub/token`）、设备台账（`devices.json`）与 provider key（`~/.pi/agent/auth.json`）。
-  因此无论哪种身份，`realpath` 命中 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵
+  因此无论哪种身份，`realpath` 命中 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 与根下 `AGENTS.md`（operator 单文件窄口）外整棵
   （`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …，
   含符号链接指向）或 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/
-  `.git-credentials` 等）一律 `403 path_not_allowed`；operator 也只在受控根（会话 cwd、`UPLOAD_DIR`、`AGENT_DIR/state/**`、
+  `.git-credentials` 等）一律 `403 path_not_allowed`；operator 也只在受控根（会话 cwd、`UPLOAD_DIR`、`AGENT_DIR/state/**`、`AGENT_DIR/AGENTS.md`、
   HOME 与系统临时目录）内可读。`/v1/files/list` 同样拒绝 `CONFIG_DIR`/`AGENT_DIR` 两棵树，且它们不会出现在上级目录列表里。
   两个根取自 `src/config.mjs`（`CONFIG_DIR`、`AGENT_DIR`，后者跟 `PI_HUB_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`）。
 
@@ -581,7 +581,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `type` | 关键字段 | 说明 |
 |---|---|---|
 | `ready` | `session` | 子进程就绪（`get_state` 已返回） |
-| `user_message` | `text, ts, entryId?, source?` | 用户输入回显。`source` 缺省 = spawn 模式：`message_start(role=user)` 只推进 `turnIndex`，对外事件在 `message_end(role=user)` 时发出（等 pi 把该 user 条目落盘并解析出正式 `entryId`；短重试/缓冲保证先于后续 assistant/tool 事件且同一 user 只发一次；超时降级为不带 `entryId` 的旧行为、不阻塞）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达；`entryId` = 该记录已有的 `rec.id`）。`entryId` 是会话树/`/tree <entryId>` 认可的正式锚点（只增、可空；旧服务端或旧数据缺省不伪造）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`.pi/plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
+| `user_message` | `text, ts, entryId?, source?` | 用户输入回显。`source` 缺省 = spawn 模式：`message_start(role=user)` 只推进 `turnIndex`，对外事件在 `message_end(role=user)` 时发出（等 pi 把该 user 条目落盘并解析出正式 `entryId`；短重试/缓冲保证先于后续 assistant/tool 事件且同一 user 只发一次；超时降级为不带 `entryId` 的旧行为、不阻塞）；`"attach"` = attach 模式的文件投影（桌面 TUI / pi-auto 插件队列 / 信箱落盘的那句，tail 轮询 ≤500 ms 后到达；`entryId` = 该记录已有的 `rec.id`）。`entryId` 是会话树/`/tree <entryId>` 认可的正式锚点（只增、可空；旧服务端或旧数据缺省不伪造）。**去重由客户端做**：带 `pending` 标记的本机乐观气泡按「文本 + 120 s 窗口」被回显认领（`plans/attach-echo-r1/PLAN.md` §3），不在服务端判重；旧客户端忽略新字段即退回今天的「只 append」行为 |
 | `assistant_start` | `ts` | 助手消息开始 |
 | `text_delta` | `index, delta` | **流式正文增量**（追加） |
 | `thinking_delta` | `index, delta` | 思考增量 |

@@ -61,7 +61,7 @@ jobs:
       - name: 契约 vs 上一发布 tag（破坏性变更必须升 protocolVersion，decouple-r4）
         run: node scripts/check-protocol-diff.mjs
 
-      # 兼容矩阵（suite-decouple-ui-i18n-r1 G1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server pin/声明。
+      # 兼容矩阵（suite-decouple-ui-i18n-r1 G1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本。
       # 只在 Linux runner 跑：它要读刚 checkout 的兄弟仓（protocol/web/android）；Windows 上路径/换行口径不同。
       - name: 兼容矩阵门（含自证）
         if: runner.os == 'Linux'
@@ -143,7 +143,7 @@ jobs:
           # web 端点路径消费（protocol-ui-unify-r1）：无契约端点路径字面量残留 + endpointPath id/占位齐全；--selftest 坏样本必红
           node test/web-protocol-paths.mjs
           node test/web-protocol-paths.mjs --selftest
-          # 插件契约：精确 pin 的 core（CORE_API_VERSION=3）与 mailbox contract 导出面
+          # 插件契约：已装 core（CORE_API_VERSION=3）与 mailbox contract 导出面（依赖声明为 latest/范围，不锁精确版本）
           node test/plugin-core-api.mjs
           # UI 请求超时 fail-closed：到期主动回 cancelled:true + 过期 409（不 spawn pi，纯单测）
           node test/ui-confirm-timeout.mjs

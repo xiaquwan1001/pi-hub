@@ -6,12 +6,12 @@
 #   switch.sh --colour blue            # 强制切到某个色
 #   switch.sh --drain 300              # 旧色在途连接最多等 300s（默认 180）
 #   switch.sh --dry-run                # 只打印将执行的命令，不做任何动作
-#   switch.sh --expect-version 0.23.4  # 显式指定「期望版本」（默认读 pi-hub/package.json）
+#   switch.sh --expect-version <ver>   # 显式指定「期望版本」（默认读 pi-hub/package.json）
 #
 # 为什么不会断流：`pi-hub-front` 在 **accept 时**读一次 `$BG_DIR/ACTIVE` 并把这条连接终生绑到那个
 # 后端（语义照抄 ~/litellm/bluegreen/proxy.py）⇒ 翻文件只影响新连接，在途 SSE 继续由旧色答完。
 # 旧色什么时候停：等在旧色端口上的 established 连接归零，或 `--drain` 到点（到点后仍然停——v1 的
-# 边界，见 .pi/plans/r8-hub-stability/HOTUPDATE-REPORT.md §3）。
+# 边界，见 plans/r8-hub-stability/HOTUPDATE-REPORT.md §3）。
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

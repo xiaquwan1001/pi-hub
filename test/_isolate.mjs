@@ -5,7 +5,7 @@
 // 为什么需要它：`test/smoke.mjs` / `test/ui-bridge.mjs` 会 spawn 真 pi。不设这里的环境变量时，
 // pi 会把会话写进**用户真实**的 `~/.pi/agent/sessions`，hub 会把 token 写进真实 `~/.config/pi-hub`。
 // 2026-12 实测：本机真实会话库被冒烟测试塞进 241 个会话 / 11 MB、174 个空 uibridge 目录，
-// 并把客户端的会话列表窗口挤满（见 .pi/reviews/SUMMARY.md §1）。
+// 并把客户端的会话列表窗口挤满（见 reviews/SUMMARY.md §1）。
 //
 // 刻意**不**覆盖 HOME / PI_CODING_AGENT_DIR：那两处是 `pi` 找模型配置/登录态的位置，
 // 覆盖后 spawn 出来的 pi 会因为「Model not found」让冒烟与 UI 桥测试失去意义。

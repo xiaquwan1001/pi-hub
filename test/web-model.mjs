@@ -4344,7 +4344,16 @@ function w2WiringChecks(src, sink) {
     clearAt >= 0 && planAt > clearAt && restoreAt > planAt && abortAt > restoreAt,
     `clear=${clearAt} plan=${planAt} restore=${restoreAt} abort=${abortAt}`,
   );
-  sink("B-35 接线：stop 走 abortPlan（声明纯函数被调用，不是散装分支）", /abortPlan\(state\.queue/.test(stopBody));
+  // 2026-12-25 用户报障回归（B-35）：排队快照必须在 await /queue/clear 之前拍 —— clear 的权威空队列帧
+  // （SSE，先于 HTTP 响应发出）会先把 state.queue 清空；await 后再读（旧 abortPlan(state.queue, …)）
+  // 让 abortPlan 看到空队列（count=0）⇒ 暂存排队文本不回填输入框（被「清空」）。
+  const snapAt = stopBody.indexOf("const queued = { steering:");
+  const awaitClearAt = stopBody.indexOf('await api(endpointPath("session-queue-clear"');
+  sink(
+    "B-35 接线：abortPlan 吃 await 前拍的排队快照（SSE 空队列帧先到也不丢暂存输入）",
+    snapAt >= 0 && awaitClearAt > snapAt && /abortPlan\(queued, \{ currentText:/.test(stopBody),
+    `snap=${snapAt} awaitClear=${awaitClearAt}`,
+  );
   sink("B-29 接线：markdown.js#renderMarkdown 用 findFileRefs 出 file-chips",
     String(src.markdown).includes("findFileRefs(source") && String(src.markdown).includes("file-chips"));
   sink("B-13 接线：messages.js#finalizeMessage 用 shouldAutoRead 触发自动朗读",
@@ -4399,6 +4408,80 @@ const w2WebSrc = {
   css: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "style.css"), "utf8"),
 };
 w2WiringChecks(w2WebSrc, check);
+
+// ---------- B-35 行为回归（2026-12-25 用户报障）：abort（停止）把暂存输入区（排队条）清空 ----------
+// 真 server 时序：`POST /queue/clear` 的权威空队列帧经 SSE 先发出（publishQueueFrame），HTTP 响应随后才回。
+// 旧 stop() 在 await 之后才读 `state.queue` ⇒ 帧先到时队列已空、abortPlan count=0，排队文本不回填输入框。
+// 这里跑生产 `composer.js#stop()`：stub fetch 复现两种时序，断言排队文本仍回到输入框、队列条清空。
+{
+  const { linkQueue, applyQueueFrame } = await import("../../pi-hub-web/state.js");
+  const composer = await import("../../pi-hub-web/composer.js");
+  const makePrompt = (value) => ({
+    value,
+    events: [],
+    dispatchEvent(event) { this.events.push(event?.type ?? ""); return true; },
+  });
+  const prevDocument = globalThis.document;
+  const prevFetch = globalThis.fetch;
+  const prevSessionId = stateMod.sessionId;
+  const prevDraftKey = stateMod.draftKey;
+  const prevQueue = stateMod.queue;
+  const clearFrame = { type: "queue", steering: [], followUp: [], items: [], version: 2 };
+  let currentPrompt = null;
+  let clearFrameHook = () => {};
+  let stopCalls = [];
+  linkQueue({ api: null, toast: () => {}, setSubText: () => {} });
+  globalThis.document = { getElementById: (id) => (id === "prompt" ? currentPrompt : null) };
+  globalThis.fetch = async (url, opts = {}) => {
+    const path = String(url);
+    stopCalls.push(`${opts.method ?? "GET"} ${path}`);
+    if (path.endsWith("/queue/clear")) {
+      clearFrameHook();
+      return new Response(JSON.stringify({ steering: ["排队一"], followUp: ["排队二"], items: [], version: 2 }), { status: 200 });
+    }
+    if (path.endsWith("/abort")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    throw new Error(`unexpected stop request: ${path}`);
+  };
+  try {
+    stateMod.sessionId = "s:stop-race";
+    stateMod.draftKey = "s:stop-race";
+    // ① 真 server 时序：publishQueueFrame（SSE 空队列帧）先于 /queue/clear 的 HTTP 响应落地
+    stateMod.queue = { steering: ["排队一"], followUp: ["排队二"], items: [], version: 1 };
+    currentPrompt = makePrompt("已有草稿");
+    clearFrameHook = () => applyQueueFrame(clearFrame);
+    await composer.stop();
+    check(
+      "B-35 回归：SSE 空队列帧先于 /queue/clear 响应到达，排队文本仍回填输入框（排在草稿前）",
+      currentPrompt.value === "排队一\n\n排队二\n\n已有草稿" && currentPrompt.events.includes("input"),
+      JSON.stringify({ value: currentPrompt.value, events: currentPrompt.events }),
+    );
+    check(
+      "B-35 回归：stop 请求顺序 = /queue/clear → /session-abort，且队列条清空",
+      stopCalls.length === 2 && stopCalls[0].includes("/queue/clear") && stopCalls[1].endsWith("/abort") &&
+        stateMod.queue.steering.length === 0 && stateMod.queue.followUp.length === 0,
+      JSON.stringify(stopCalls),
+    );
+    // ② 反向时序：HTTP 响应先回、SSE 空队列帧随后才到 ⇒ 回填结果不被后到的空帧抹掉
+    stateMod.queue = { steering: ["排队一"], followUp: ["排队二"], items: [], version: 1 };
+    currentPrompt = makePrompt("已有草稿");
+    stopCalls = [];
+    clearFrameHook = () => {};
+    await composer.stop();
+    const valueAfterResponse = currentPrompt.value;
+    applyQueueFrame(clearFrame);
+    check(
+      "B-35 回归：反向时序（响应先到、空队列帧后到）回填结果不被抹掉",
+      valueAfterResponse === "排队一\n\n排队二\n\n已有草稿" && currentPrompt.value === "排队一\n\n排队二\n\n已有草稿",
+      currentPrompt.value,
+    );
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.fetch = prevFetch;
+    stateMod.sessionId = prevSessionId;
+    stateMod.draftKey = prevDraftKey;
+    stateMod.queue = prevQueue;
+  }
+}
 
 // ---------- 阴控（--selftest）：坏改副本必红 ----------
 if (SELFTEST) {
@@ -4487,6 +4570,12 @@ if (SELFTEST) {
   const okStop = redComposer.some((name) => name.includes("B-35 接线"));
   if (!okStop) failures++;
   console.log(`${okStop ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-35 stop 不调 /queue/clear 直接 abort（红 ${redComposer.length} 条：${redComposer.join(" / ") || "无"}）`);
+  // 接线坏样本：abortPlan 改回直接读 state.queue（await 后已被 SSE 空帧清空）⇒ 新判据必红
+  const redStopSnap = [];
+  w2WiringChecks({ ...w2WebSrc, composer: w2WebSrc.composer.replace("abortPlan(queued,", "abortPlan(state.queue,") }, (name, ok) => { if (!ok) redStopSnap.push(name); });
+  const okStopSnap = redStopSnap.some((name) => name.includes("排队快照"));
+  if (!okStopSnap) failures++;
+  console.log(`${okStopSnap ? "PASS" : "FAIL"} SELFTEST 坏样本必红：B-35 abortPlan 改回读 await 后的 state.queue（红 ${redStopSnap.length} 条：${redStopSnap.join(" / ") || "无"}）`);
   const redComposer36 = [];
   w2WiringChecks({ ...w2WebSrc, composer: w2WebSrc.composer.replace(/planAttachmentAdds\(/g, "noPlan(") }, (name, ok) => { if (!ok) redComposer36.push(name); });
   const okPlanWire = redComposer36.some((name) => name.includes("B-36 接线"));

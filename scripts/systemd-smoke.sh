@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/systemd-smoke.sh —— 真 systemd 用户单元冒烟（.pi/plans/cli-r2/PLAN.md 契约 B）。
+# scripts/systemd-smoke.sh —— 真 systemd 用户单元冒烟（plans/cli-r2/PLAN.md 契约 B）。
 #
 # 为什么要有它：install/uninstall 的单测全用假 systemctl，真 systemd 语义（EnvironmentFile 是否
 # 真的进进程环境、cgroup 能不能一次停干净、uninstall 之后 unit 是否真的消失）从来没被验过。

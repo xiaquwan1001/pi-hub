@@ -3,7 +3,7 @@
  * web-fix-r2 lane L-CSS 的静态不变量（纯 CSS / HTML 结构修复，`web-fix-r2/RESEARCH.md` §1/§2/§3-D/§4/§6）。
  *
  * 为什么静态就够：本 lane 的四个用户项**全部是样式/结构规则**，真几何判据（空白 360→12、强度档 29→72、
- * 抽屉 300→264、附件 Δtop 42→0）由 lane 的一次性真 DOM 探针取证（`.pi/plans/web-fix-r2/L-CSS.md`），
+ * 抽屉 300→264、附件 Δtop 42→0）由 lane 的一次性真 DOM 探针取证（`plans/web-fix-r2/L-CSS.md`），
  * 不入库（`test/web-render.mjs` 属 L-SA/父会话域，three lanes 并发写会互相清掉）。
  * 这里钉的是「这些规则还在、且没有退回旧形状」——防止后续重构把修复悄悄删掉。
  *

@@ -3,7 +3,7 @@
 //
 // 纯单测：不 spawn pi、不起 HTTP。每条断言都配坏样本自证（同一个断言喂故意做坏的样本必须判红），
 // 证明断言不是恒真。HTTP 层的 clear/重投/回滚由 src/server.mjs 的 queue 路由负责，真机/接口验证见
-// .pi/plans/ui-r17/REPORT-T4.md。
+// plans/ui-r17/REPORT-T4.md。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -2,7 +2,7 @@
 /**
  * `/tree` 换叶后的 live 回放窗口与顺序三元组计数（dispatch-r12 S3 / U6 根治）。
  *
- * 根因（`.pi/plans/dispatch-r12/LANE-W1.md` §6.2）：
+ * 根因（`plans/dispatch-r12/LANE-W1.md` §6.2）：
  *   - `/tree` 只改 pi 内存 leaf、不 emit 事件 ⇒ live 会话的 ring 里仍留着旧分支的整段事件；
  *     页面刷新/重连（`since=0`）整段回放 ⇒ 旧分支消息重新出现在列表底部；
  *   - `turnIndex/messageIndex` 每次 spawn 从 0 起、换叶后也不重算 ⇒ live key（`L<turn>:<msg>`）

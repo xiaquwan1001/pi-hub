@@ -15,7 +15,7 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内
 | [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) | `pi-hub-web` | 网页 SPA 的 `dist/` 产物（本仓只消费，不含源码） |
 | [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端 |
 
-本仓对 `pi-hub-web` 精确 pin、对 `pi-hub-protocol` 用 `^` pin；解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
+本仓在 `package.json#dependencies` 声明 `pi-hub-web` 与 `pi-hub-protocol`（版本以 `package.json` 为准）；解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 五分钟快速开始（新手先读这篇）
 
@@ -94,7 +94,8 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 ## 安装 / 从源码构建
 
 需要 **Node ≥ 22.19**；运行时依赖 5 个纯 JS 包：`pi-hub-protocol` + `pi-hub-web`（必需）+ `pi-mailbox` / `pi-session-integrity` /
-`pi-auto-unattended`（缺了会分别退化 attach / 写保护 / 判活，fail-open）。
+`pi-auto-unattended`（缺了会分别退化 attach / 写保护 / 判活，fail-open）。这些依赖全部声明在 `package.json#dependencies`，
+随 `npm i -g pi-hub-server@latest` 自动安装/升级，**无需逐个手动安装**。
 
 ```bash
 git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
@@ -326,7 +327,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 - **插件加载**：hub 拉 `pi --mode rpc` 的默认口径是**允许加载插件**（不传 `--no-extensions`），手机上触发的会话因此能用扩展注册的 slash
   命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，冒号分隔路径 = 显式 `-e` 白名单；默认模式仍会把
   `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）。插件真源（`pi-session-integrity` /
-  `pi-mailbox` / `pi-auto-unattended`，都**精确 pin**）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
+  `pi-mailbox` / `pi-auto-unattended`）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
   `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **attach 模式**：桌面 `pi` 打开会话 S 时 S 的真正写者是那个 pi 进程，hub 再起一个就是**两个写者**。所以 spawn 前先读 **owner 指针**：
   有活主人且不是 hub 自己 → **attach**（不起子进程，手机只读跟随，`session.mode:"attached"`、`pid` 是桌面那个 pi）；无指针 / 指针已死 /

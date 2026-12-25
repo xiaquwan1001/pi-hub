@@ -431,7 +431,7 @@ async function checkD3() {
       mod = await import(pathToFileURL(path.join(HUB, "src/server.mjs")).href);
     } catch (err) {
       return isMissingPackage(err)
-        ? { status: "SKIP", details: [`读不到第三方依赖（先 npm ci）：${String(err.message).split("\n")[0]}`] }
+        ? { status: "SKIP", details: [`读不到第三方依赖（先 npm install）：${String(err.message).split("\n")[0]}`] }
         : { status: "FAIL", details: [`导入 src/server.mjs 失败：${err?.stack ?? err}`] };
     }
     let address;

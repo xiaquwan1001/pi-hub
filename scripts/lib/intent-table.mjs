@@ -1,8 +1,8 @@
 /**
  * 意图表共享解析器（platform-intent-r1）。
  *
- * 为什么单独成模块：A 级意图表（`.pi/plans/client-intent-r1/INTENT.md`）冻结不动、B 级意图表
- * （`.pi/plans/platform-intent-r1/INTENT-B.md`）另立文件但必须用同一套表结构/单元格语义。
+ * 为什么单独成模块：A 级意图表（`plans/client-intent-r1/INTENT.md`）冻结不动、B 级意图表
+ * （`plans/platform-intent-r1/INTENT-B.md`）另立文件但必须用同一套表结构/单元格语义。
  * 把解析与单元格判定放这里，后续 B 级门/第三端门直接复用，不在每个门里复制第二份口径
  * （「共享解析器，不共享同一张表」——用户 2026-12-18 裁定 1）。
  *

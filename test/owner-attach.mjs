@@ -414,9 +414,10 @@ await awaitTest("prompt → inbox/<ownerPid>/*.json（deliverAs=steer，0600）"
 
 // 漂移点（2026-12-08）：根解析曾在本文件自己实现、不展开 `~`，于是 `PI_MAILBOX_DIR=~/mbox` 时
 // hub 写 `<cwd>/~/mbox`、pi-mailbox 读 `$HOME/mbox` = 静默丢信。口径必须来自 `pi-mailbox/contract`。
+// 旧别名 `PI_AUTO_MAILBOX_DIR` 已随 pi-mailbox 0.15.0 移除；现行 latest 只认 `PI_MAILBOX_DIR`。
 test("mailboxRoot 展开 ~（与 pi-mailbox 同一口径）", () => {
   assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
-  assert.equal(mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/mbox" }), path.join(os.homedir(), "mbox"));
+  assert.equal(mailboxRoot({ PI_MAILBOX_DIR: "~/mbox", PI_AUTO_MAILBOX_DIR: "~/other" }), path.join(os.homedir(), "mbox"));
   assert.equal(mailboxRoot({}), path.join(os.homedir(), ".pi", "agent", "mailbox"));
 });
 

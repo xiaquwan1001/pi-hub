@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
  * 插件契约的「装上的到底是哪一版」门（peek-mode-r1）：`pi-session-integrity/core` 与
- * `pi-mailbox/contract` 都要能被 hub 按**精确 pin** 解析到，且导出面的语义没漂。
+ * `pi-mailbox/contract` 都要能被 hub 解析到，且导出面的语义没漂。
  *
  * 为什么要有这一条：hub 的 owner 判活 / 指针读取 / 信箱投递全部**委托**给这两个包
  * （`src/session-owner.mjs` 里没有第二份实现）。版本一漂，「活/死」与「投到哪」就悄悄换了口径，
  * 而单仓 checkout 里没人会去读 node_modules。
  *
  * 口径：
- *   - `package.json` 用精确版本（不带 `^`），且装上的版本与声明逐字相同；
+ *   - `package.json` 依赖声明不锁精确版本（`latest` / `*` / 范围符），装上（`node_modules`）的版本可解析；
  *   - `pi-session-integrity/core` 的 `CORE_API_VERSION` === `src/session-owner.mjs` 的 `REQUIRED_CORE_API`
- *     （= 3；插件 0.10.1 仍沿用这一版 peek-mode 契约）；
+ *     （= 3；当前发布版仍沿用这一版 peek-mode 契约）；
  *   - `pi-mailbox/contract` 导出 `mailboxRoot` / `writeMessage`，且 `PI_MAILBOX_DIR=~/x` 的 `~` 展开
  *     与 `$HOME` 同义（曾漏展开 ⇒ hub 写 `<cwd>/~/x`、插件读 `$HOME/x` = 静默丢信）；
  *   - 只用**子路径**导入：`pi-mailbox` 的根导出是 `index.ts`（ESM 直接 import 根会失败）。
@@ -46,17 +46,21 @@ const check = (name, ok, detail = "") => {
 };
 
 try {
-  // ---------- 1) 精确 pin（声明 = 装上）----------
+  // ---------- 1) 依赖声明不锁精确版本 + 装上的包可解析 ----------
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  const readInstalled = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules", name, "package.json"), "utf8")).version;
-  for (const [name, want] of [
-    ["pi-mailbox", "0.14.0"],
-    ["pi-session-integrity", "0.10.1"],
-    ["pi-auto-unattended", "7.4.0"],
-  ]) {
-    const spec = pkg.dependencies?.[name];
-    check(`${name}：package.json 是精确 pin（无 ^ ~ 通配）`, spec === want, String(spec));
-    check(`${name}：装上的版本 = 声明版本`, readInstalled(name) === want, `installed=${readInstalled(name)}`);
+  const readInstalled = (name) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules", name, "package.json"), "utf8")).version;
+    } catch {
+      return null;
+    }
+  };
+  const NON_PIN_SPEC = /^(?:latest|\*|>=|\^|~)/;
+  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
+    const spec = String(pkg.dependencies?.[name] ?? "");
+    check(`${name}：package.json 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
+    const installed = readInstalled(name);
+    check(`${name}：node_modules 可解析出版本（semver）`, /^\d+\.\d+\.\d+/.test(installed ?? ""), String(installed));
   }
 
   // ---------- 2) pi-session-integrity/core 契约版本 ----------
@@ -92,7 +96,7 @@ try {
   // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
   const contract = await import("pi-mailbox/contract");
   check("mailbox contract：mailboxRoot / writeMessage 都在", typeof contract.mailboxRoot === "function" && typeof contract.writeMessage === "function");
-  // hub 只消费这两个导出（`src/session-owner.mjs:31` 的 import）；0.14.0 的 MAILBOX_API_VERSION 仍为 2 ⇒ 抬 pin 不换口径。
+  // hub 只消费这两个导出（`src/session-owner.mjs:31` 的 import）；当前发布版（0.14.0 起）的 MAILBOX_API_VERSION 仍为 2 ⇒ 抬版本不换口径。
   check(
     "mailbox contract：MAILBOX_API_VERSION === 2（hub 消费面不变：mailboxRoot / writeMessage）",
     contract.MAILBOX_API_VERSION === 2 && contract.CONTRACT_VERSION === 2,
@@ -103,11 +107,11 @@ try {
     samePath(contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }), path.join(os.homedir(), "x")),
     contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x" }),
   );
-  // 注：pi-mailbox 0.12.2 起已把 PI_AUTO_MAILBOX_DIR 标为弃用（计划 1.0.0 移除，解析时打 warn），
-  // 但兼容口径未变（仍与 PI_MAILBOX_DIR 同义）；这条留作移除前的回归探针。
+  // 旧 env 别名 PI_AUTO_MAILBOX_DIR 已随 pi-mailbox 0.15.0 移除：现行 latest 只认 PI_MAILBOX_DIR，
+  // 其余落到缺省 ~/.pi/agent/mailbox。
   check(
-    "mailbox contract：PI_AUTO_MAILBOX_DIR 同一口径 + 缺省 ~/.pi/agent/mailbox",
-    samePath(contract.mailboxRoot({ PI_AUTO_MAILBOX_DIR: "~/x" }), path.join(os.homedir(), "x")) &&
+    "mailbox contract：PI_MAILBOX_DIR 优先，旧别名不再生效，缺省 ~/.pi/agent/mailbox",
+    samePath(contract.mailboxRoot({ PI_MAILBOX_DIR: "~/x", PI_AUTO_MAILBOX_DIR: "~/y" }), path.join(os.homedir(), "x")) &&
       samePath(contract.mailboxRoot({}), path.join(os.homedir(), ".pi", "agent", "mailbox")),
     contract.mailboxRoot({}),
   );

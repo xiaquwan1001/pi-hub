@@ -12,7 +12,7 @@
  *   - 两道纵深（FINAL-REVIEW P1-1）+ R2（user-todo-20261222）+ 复核修复（P1/P2-2）：`session` 根只给
  *     operator（非 operator cookie → 403 `session_files_require_token`，UPLOAD_DIR 根对 cookie 仍可用）；
  *     operator 可读受控根内普通文件（session cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与临时目录报告），
- *     但 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵（auth.json/models-* / mcp/settings/trust/
+ *     但 `CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 与根下 `AGENTS.md`（operator 单文件窄口）外整棵（auth.json/models-* / mcp/settings/trust/
  *     agent-handoff.json/wechat-assistant/sessions/backups …）与 HOME 级凭据位置（`.ssh`/`.npmrc` 等）
  *     无论哪种身份都 403 `path_not_allowed`（含符号链接）且不出现在列举里；operator 允许根之外也 403；
  *   - 坏样本自证：同一断言对越界样本必须红（断言不是恒绿）。
@@ -115,6 +115,10 @@ write(peer(AGENT_DIR, "backups", "auth.json.bak"), '{"key":"sk-backup"}');
 write(peer(AGENT_DIR, "settings.json"), '{"theme":"dark"}');
 write(peer(AGENT_DIR, "trust.json"), '{"trusted":true}');
 write(peer(AGENT_DIR, "agent-handoff.json"), '{"handoff":"x"}');
+// operator 窄口（user-todo-20261225）：AGENT_DIR 根的全局工作说明 `AGENTS.md` 可读，其余根文件仍拒。
+const AGENT_INSTRUCTIONS = write(peer(AGENT_DIR, "AGENTS.md"), "# Global agents\nhello-agents\n");
+write(peer(AGENT_DIR, "agents.md"), "# lowercase is not the instructions file\n");
+write(peer(AGENT_DIR, "AGENTS.md.bak"), "# backup is not the instructions file\n");
 const AGENT_STATE_REPORT = write(peer(AGENT_DIR, "state", "reports", "agent-report.md"), "# State report\nhello-state\n");
 // 复核修复 P2-2（HOME 级敏感位置）：假 HOME 夹具（不碰真实 ~/.ssh、~/.npmrc）。
 write(peer(CWD, ".ssh", "id_rsa"), "PRIVATE KEY");
@@ -342,6 +346,16 @@ try {
     check("operator：HOME 下普通 reports 可读（假 HOME 相对路径）", opReads("reports/agent-report.md") === "session");
     check("operator：UPLOAD_DIR 文件仍可读（kind=upload）", opReads(peer(UPLOADS, "hello.txt"), null) === "upload");
     const opDenied = (p) => errorCode(() => resolveOperatorDownload(p, null)) === "path_not_allowed";
+    // AGENT_DIR 根的 `AGENTS.md`（全局工作说明）单文件窄口：只认 realpath 精确相等的那个文件。
+    check(
+      "operator：AGENT_DIR/AGENTS.md 可读（real 精确等于该文件）",
+      errorCode(() => resolveOperatorDownload(AGENT_INSTRUCTIONS, null)) === null &&
+        resolveOperatorDownload(AGENT_INSTRUCTIONS, null).real === fs.realpathSync(AGENT_INSTRUCTIONS),
+      JSON.stringify(errorCode(() => resolveOperatorDownload(AGENT_INSTRUCTIONS, null))),
+    );
+    check("operator：AGENT_DIR/state/../AGENTS.md 仍可读（realpath 归一后命中同一文件）", errorCode(() => resolveOperatorDownload(peer(AGENT_DIR, "state", "..", "AGENTS.md"), null)) === null);
+    check("operator denylist：AGENT_DIR/agents.md（小写）→ 403 path_not_allowed", opDenied(peer(AGENT_DIR, "agents.md")));
+    check("operator denylist：AGENT_DIR/AGENTS.md.bak（备份）→ 403 path_not_allowed", opDenied(peer(AGENT_DIR, "AGENTS.md.bak")));
     check("operator denylist：CONFIG_DIR/token → 403 path_not_allowed", opDenied(peer(CONFIG_DIR, "token")));
     check("operator denylist：符号链接指向 CONFIG_DIR → 403 path_not_allowed", opDenied(peer(CWD, "cfg-link", "token")));
     // 复核修复 P1：AGENT_DIR 只白名单 state/**；其余整棵拒绝（含真实凭据文件名、会话、备份、设置）。
@@ -394,6 +408,10 @@ try {
     check("身份边界：cookie 身份 + session=<id> → 403 session_files_require_token", cookieDownload?.status === 403 && cookieDownload?.code === "session_files_require_token", JSON.stringify(cookieDownload?.code ?? cookieDownload));
     const cookieUploads = resolveDownloadRoot({ path: peer(UPLOADS, "hello.txt"), sessionId: null, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false });
     check("身份边界：cookie 身份仍可下载 UPLOAD_DIR 内的文件（Web 导出/分享不回归）", cookieUploads.kind === "upload", JSON.stringify(cookieUploads));
+    check(
+      "身份边界：非 operator 身份仍读不了 AGENT_DIR/AGENTS.md（旧边界不回归）",
+      errorCode(() => resolveDownloadRoot({ path: AGENT_INSTRUCTIONS, sessionId: null, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false })) === "path_not_allowed",
+    );
     const cookieUploadsList = resolveListRoot({ rootKind: "uploads", uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false });
     check("身份边界：cookie 身份仍可列举 root=uploads", cookieUploadsList.root === fs.realpathSync(UPLOADS) && cookieUploadsList.kind === "upload", JSON.stringify(cookieUploadsList));
     check("身份边界：cookie 身份列举 session 根 → 403 session_files_require_token", errorCode(() => resolveListRoot({ sessionId: SESSION_ID, uploadDir: UPLOAD_DIR, findSession: find, allowSessionRoot: false })) === "session_files_require_token");
@@ -608,7 +626,9 @@ try {
     check("HTTP operator cookie：AGENT_DIR/state/taskboard/briefs/*.md → 200 且读到正文", opTaskboard.status === 200 && (await opTaskboard.text()) === "# Taskboard brief\nhello-taskboard\n", `status=${opTaskboard.status}`);
     const opAgentOther = await cookieGet(`/v1/files?path=${q(peer(BRIEFS, "notes.txt"))}`);
     check("HTTP operator cookie：AGENT_DIR 普通文件（briefs/notes.txt）→ 200", opAgentOther.status === 200 && (await opAgentOther.text()) === "not markdown", `status=${opAgentOther.status}`);
-    // operator 的敏感 denylist 必须保留：CONFIG_DIR 整棵 + AGENT_DIR 非 state 整棵 + HOME 级凭据路径。
+    const opAgentInstructions = await cookieGet(`/v1/files?path=${q(AGENT_INSTRUCTIONS)}`);
+    check("HTTP operator cookie（本机回环）：AGENT_DIR/AGENTS.md → 200 且读到正文", opAgentInstructions.status === 200 && (await opAgentInstructions.text()) === "# Global agents\nhello-agents\n", `status=${opAgentInstructions.status}`);
+    // operator 的敏感 denylist 必须保留：CONFIG_DIR 整棵 + AGENT_DIR 除 state/** 与根 AGENTS.md 外整棵 + HOME 级凭据路径。
     for (const [label, sample] of [
       ["CONFIG_DIR/token", peer(CONFIG_DIR, "token")],
       ["符号链接 cfg-link/token", peer(CWD, "cfg-link", "token")],
@@ -622,6 +642,8 @@ try {
       ["AGENT_DIR/settings.json", peer(AGENT_DIR, "settings.json")],
       ["AGENT_DIR/trust.json", peer(AGENT_DIR, "trust.json")],
       ["AGENT_DIR/agent-handoff.json", peer(AGENT_DIR, "agent-handoff.json")],
+      ["AGENT_DIR/AGENTS.md.bak", peer(AGENT_DIR, "AGENTS.md.bak")],
+      ["AGENT_DIR/agents.md", peer(AGENT_DIR, "agents.md")],
       [".ssh/id_rsa", peer(CWD, ".ssh", "id_rsa")],
       [".npmrc", peer(CWD, ".npmrc")],
       [".config/gcloud/credentials.db", peer(CWD, ".config", "gcloud", "credentials.db")],
@@ -667,6 +689,8 @@ try {
     check("HTTP 主令牌（operator）敏感 denylist：AGENT_DIR/auth.json → 403 path_not_allowed", briefAuthBad.status === 403 && (await briefAuthBad.json()).error?.code === "path_not_allowed", `status=${briefAuthBad.status}`);
     const viewerAgentReport = await viewerGet(`/v1/files?path=${q(REPORT_FILE)}`);
     check("HTTP 非 operator cookie：/tmp 报告仍 403 path_not_allowed（旧边界不回归）", viewerAgentReport.status === 403 && (await viewerAgentReport.json()).error?.code === "path_not_allowed", `status=${viewerAgentReport.status}`);
+    const viewerAgents = await viewerGet(`/v1/files?path=${q(AGENT_INSTRUCTIONS)}`);
+    check("HTTP 非 operator cookie：AGENT_DIR/AGENTS.md 仍 403 path_not_allowed（旧边界不回归）", viewerAgents.status === 403 && (await viewerAgents.json()).error?.code === "path_not_allowed", `status=${viewerAgents.status}`);
   }
 } finally {
   await hub.close?.();
@@ -773,10 +797,17 @@ if (process.argv.includes("--selftest")) {
   for (const [label, needle, replacement, fixtureRel, expectOut] of [
     [
       "AGENT_DIR 白名单失效（非 state 凭据放行）",
-      "  return !insideRoot(agentStateRootOf(), real);\n",
+      "  return real !== agentInstructionsFileOf(agentRoot);\n",
       "  return false;\n",
       path.join("agent", "wechat-assistant", "credentials.json"),
       "allowed:",
+    ],
+    [
+      "AGENT_DIR 根 AGENTS.md 窄口去掉（连说明文件也拒）",
+      "  return real !== agentInstructionsFileOf(agentRoot);\n",
+      "  return true;\n",
+      path.join("agent", "AGENTS.md"),
+      "denied:",
     ],
     [
       "HOME 级敏感路径门失效（.ssh 放行）",
@@ -827,7 +858,7 @@ if (process.argv.includes("--selftest")) {
       });
       const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim();
       const red = out.includes(expectOut);
-      check(`selftest：${label} ⇒ 样本变 allowed（必红，证明该门非恒真）`, applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
+      check(`selftest：${label} ⇒ 样本结果反转（必红，证明该门非恒真）`, applied && red, `applied=${applied} out=${JSON.stringify(out.slice(0, 120))}`);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

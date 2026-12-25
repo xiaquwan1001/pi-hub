@@ -15,7 +15,8 @@
 //
 // operator 文件访问（user-todo-20261222 R2 + 复核修复 P1/P2-2）：operator（主令牌/设备令牌/本机回环或
 // OTP 已授权 cookie）可读**受控根内**的普通文件 —— 会话 cwd、UPLOAD_DIR、`AGENT_DIR/state/**`、HOME 与
-// 系统临时目录（agent 报告）—— 但保留敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 外整棵
+// 系统临时目录（agent 报告）—— 但保留敏感 denylist：`CONFIG_DIR` 整棵、`AGENT_DIR` 除 `state/**` 与
+// 根下 `AGENTS.md`（全局工作说明，realpath 精确相等才放行）外整棵
 // （auth.json / models-* / mcp / settings / trust / agent-handoff.json / wechat-assistant / sessions / backups …
 // 一律 403，不再按文件名枚举）与 HOME 级凭据位置（`.ssh` / `.npmrc` / `.netrc` / `.aws` / `.gnupg` /
 // `.kube` / `.docker` / `.config/gcloud` / `.config/gh` / `.git-credentials` 等）。全部按 realpath 判定，
@@ -142,21 +143,35 @@ function agentStateRootOf() {
   return realpathAllowingMissing(path.resolve(AGENT_DIR, AGENT_STATE_DIR));
 }
 
-/** operator 敏感 denylist：CONFIG_DIR 整棵 + HOME 级凭据路径 + AGENT_DIR 除 state/** 外整棵（按 realpath 判）。 */
+/**
+ * operator 在 AGENT_DIR 内额外可读的**根文件**：全局工作说明 `AGENTS.md`。
+ * 只认 realpath 精确相等的那一个文件（普通文件判定在调用方），AGENT_DIR 其余整棵仍走 denylist。
+ */
+const AGENT_INSTRUCTIONS_FILE = "AGENTS.md";
+
+function agentInstructionsFileOf(agentRoot) {
+  return realpathAllowingMissing(path.join(agentRoot, AGENT_INSTRUCTIONS_FILE));
+}
+
+/**
+ * operator 敏感 denylist：CONFIG_DIR 整棵 + HOME 级凭据路径 + AGENT_DIR 除 state/** 与根 `AGENTS.md` 外整棵（按 realpath 判）。
+ */
 function operatorDenied(real) {
   const configRoot = realpathAllowingMissing(path.resolve(CONFIG_DIR));
   if (insideRoot(configRoot, real)) return true;
   if (operatorSensitive(real)) return true;
   const agentRoot = realpathAllowingMissing(path.resolve(AGENT_DIR));
   if (!insideRoot(agentRoot, real)) return false;
-  return !insideRoot(agentStateRootOf(), real);
+  if (insideRoot(agentStateRootOf(), real)) return false;
+  return real !== agentInstructionsFileOf(agentRoot);
 }
 
-/** operator 可读根：UPLOAD_DIR、会话 cwd、AGENT_DIR/state、HOME、系统临时目录与 `/tmp`（realpath 后前缀判定）。 */
+/** operator 可读根：UPLOAD_DIR、会话 cwd、AGENT_DIR/state、AGENT_DIR 根 `AGENTS.md`、HOME、系统临时目录与 `/tmp`（realpath 后前缀判定）。 */
 function operatorAllowedRootsOf({ uploadRoot, sessionRoot = null }) {
   const roots = [
     uploadRoot,
     agentStateRootOf(),
+    agentInstructionsFileOf(realpathAllowingMissing(path.resolve(AGENT_DIR))),
     realpathAllowingMissing(path.resolve(HOME)),
     realpathAllowingMissing(path.resolve(os.tmpdir())),
     // `os.tmpdir()` 跟 `TMPDIR` 走（本机可能是 `~/.cache/pi-tmp`）；字面 `/tmp` 是 agent 报告/脚本的惯例落点。
@@ -333,8 +348,8 @@ function resolveOperatorDownload({ rawPath, sessionId, uploadDir, findSession, e
  * @param {{path: string, sessionId?: string|null, uploadDir: string, findSession?: Function, env?: object,
  *          allowSessionRoot?: boolean, operator?: boolean, denyRoots?: string[]}} opts
  *   `allowSessionRoot=false`（非 operator cookie 身份）时只要带了 `session=<id>` 就 403，不解析、不泄漏会话是否存在。
- *   `operator=true` 时走 operator 受控普通文件读取（允许根：UPLOAD_DIR/会话 cwd/AGENT_DIR/state/HOME/tmpdir；
- *   保留 CONFIG_DIR 整棵、AGENT_DIR 非 state 整棵与 HOME 级凭据 denylist）。
+ *   `operator=true` 时走 operator 受控普通文件读取（允许根：UPLOAD_DIR/会话 cwd/AGENT_DIR/state/AGENT_DIR 根 `AGENTS.md`/HOME/tmpdir；
+ *   保留 CONFIG_DIR 整棵、AGENT_DIR 非 state（除根 `AGENTS.md` 外）整棵与 HOME 级凭据 denylist）。
  *   `denyRoots` 默认 `defaultDenyRoots()`（CONFIG_DIR + AGENT_DIR）。
  * @returns {{real: string, root: string, kind: "upload"|"session"|"brief"|"file"}}
  */

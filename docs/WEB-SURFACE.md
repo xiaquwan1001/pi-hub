@@ -83,7 +83,8 @@ server {
 PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API，静态面整体 404
 ```
 
-升级顺序：先 `npm install pi-hub-web@<ver>`（或换 root 目录软链）→ Nginx `reload` 前 `curl` 抽查新
+升级顺序：先 `npm install pi-hub-web@latest`（或换 root 目录软链；仅外置 web root 部署需单独装/升级，
+随 server 安装的默认形态由 `npm i -g pi-hub-server@latest` 一并更新）→ Nginx `reload` 前 `curl` 抽查新
 `/index.html` → 再动 hub（web 与 server 版本解耦，可单独回滚 web）。
 
 ### 4c 独立发布契约
@@ -96,7 +97,8 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 - **兼容声明可机检**：`pi-hub-web/package.json#piHub` 的 `protocolVersion` 必须等于生成物
   `pi-hub-web/protocol.generated.js#PROTOCOL_VERSION`（`test/web-build.mjs`、`check-compat.mjs` C4/C5），
   `serverMin` ≤ 服务端 `version`（C5）—— 后者是「旧 hub 缺端点」的兜底声明，不是同发约束。
-  服务端 `package.json#dependencies["pi-hub-web"]` 必须是**精确版本 pin**（C6）。
+  服务端 `package.json#dependencies["pi-hub-web"]` 用 `latest`（或范围符）声明、不锁精确版本；
+  已装的 web 包 `piHub.protocolVersion` 必须等于当前契约代（C6）。
 - **vendoring 记录**：`pi-hub-web/protocol.lock.json` 写明 `package` / `packageVersion` / `protocolVersion` /
   `contractSha256`；升级 = 改 lock（由 `pi-hub-protocol` 生成器写）+ 重生成，一次 diff 可审。
 - **产物自包含**：`dist/` 内不得出现 `node:` import、不得引用逃出产物目录的相对路径，

@@ -2,7 +2,7 @@
 //
 // 为什么要有它：hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new`
 // 在 rpc 下一律 `not-tui` 拒收（2026-12-10 PiliPlus-apk 会话的 auto_switch handoff 就这样静默失败）。
-// 接口形状与 code 全集见 `.pi/plans/hub-handoff-r1/PLAN.md` §1（**定稿，不得改名/改语义**）。
+// 接口形状与 code 全集见 `plans/hub-handoff-r1/PLAN.md` §1（**定稿，不得改名/改语义**）。
 //
 // 本模块只做纯逻辑：会话子进程的边界操作（取索引、open、prompt、abort）全部走 `deps`，
 // 所以既能被 `src/server.mjs` 接线，也能被 `test/handoff.mjs` 用假 deps 单测（不 spawn pi）。

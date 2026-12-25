@@ -3,7 +3,7 @@
  * 「web 新建会话按一次没反应，必须按两次」的回归探针（dispatch-r3 lane WN 取证 → WN2 修复后的判据）。
  *
  * 用户原话：「web端的新建会话按钮有时候按一次没反应，必须按两次。检查一下」。
- * 三条成因（取证见 `.pi/plans/dispatch-r3/WN.md`）与修后的判据：
+ * 三条成因（取证见 `plans/dispatch-r3/WN.md`）与修后的判据：
  *
  *   H1 静默吞点击：`web/actions.js#newSessionIn` 在飞时 `if (creatingSession) return;` 之前没有
  *      **可见**的在飞态 ⇒ 首击到界面切换之间 0.7–2s 零反馈、第二击被静默丢掉。
