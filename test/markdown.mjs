@@ -5,7 +5,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { renderMarkdown, isTableSeparator, escapeHtml } from "../../pi-hub-web/markdown.js";
+import {
+  renderMarkdown,
+  isTableSeparator,
+  escapeHtml,
+  isAcceptanceReport,
+  parseAcceptanceReport,
+} from "../../pi-hub-web/markdown.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -128,7 +134,28 @@ check("L2 表格不写内联宽度/max-width（列宽归 CSS）", !/\sstyle=/.te
 
 // 11) 子代理 acceptance 模式的 ```acceptance-report 报告块是流水线元数据，不得暴露给用户：
 //     整块（语言标题/JSON/复制按钮）都不渲染；普通 ```json 代码块不受影响；未闭合围栏不得吞后文。
+//     2026-12-25 用户截图补充：真实会话里报告不一定带 ```acceptance-report 围栏——观测到
+//     无语言围栏（``` 后首行 `acceptance-report` / ```json）与完全无围栏的 `{{ ... }}` 裸 JSON；
+//     识别只认**整份报告**（criteriaSatisfied + 至少一个报告字段），普通 JSON/分隔线/提及词不得误伤。
 const REPORT_PAYLOAD = '{"acceptanceReport":{"passed":true,"note":"secret-json-payload"}}';
+const REPORT_FULL_TEXT = JSON.stringify(
+  {
+    criteriaSatisfied: [{ id: "criterion-1", status: "satisfied", evidence: "secret-evidence" }],
+    changedFiles: ["src/secret-file.ts"],
+    commandsRun: [{ command: "secret-command", result: "passed", summary: "secret-summary" }],
+    noStagedFiles: true,
+  },
+  null,
+  2,
+);
+// 截图里的真实写法是 `{{` 直接接 JSON 字段、`}}` 收尾（不是 `{{ {...} }}`）：取字段行拼裸块。
+const REPORT_INNER_LINES = REPORT_FULL_TEXT.slice(1, -1).trim().split("\n");
+const REPORT_WRAPPED_TEXT = JSON.stringify({ acceptanceReport: JSON.parse(REPORT_FULL_TEXT) }, null, 2);
+const REPORT_ONE_LINE = JSON.stringify({
+  criteriaSatisfied: [{ id: "criterion-1", status: "satisfied", evidence: "one-line-evidence" }],
+  changedFiles: ["src/one.ts"],
+  noStagedFiles: true,
+});
 const ACCEPTANCE_CASES = [
   {
     name: "acceptance-report 隐藏：普通 ```json 代码块照常显示",
@@ -170,7 +197,133 @@ const ACCEPTANCE_CASES = [
     source: ["```acceptance-report", REPORT_PAYLOAD, "", "后文不被吞"].join("\n"),
     expect: (html) => html.includes("后文不被吞") && html.includes("code-card"),
   },
+  {
+    name: "acceptance-report 隐藏：无围栏 `{{ ... }}` 裸报告块（用户截图形态）整块隐藏且正文前后保留",
+    source: ["调研结论正文。", "", "---", "", "{{", ...REPORT_INNER_LINES, "}}", "", "Implemented 汇报正文。"].join("\n"),
+    expect: (html) =>
+      html.includes("调研结论正文。") &&
+      html.includes("<hr />") &&
+      html.includes("Implemented 汇报正文。") &&
+      !html.includes("{{") &&
+      !html.includes("}}") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("secret-evidence") &&
+      !html.includes("secret-file.ts") &&
+      !html.includes("secret-command"),
+  },
+  {
+    name: "acceptance-report 隐藏：无语言围栏 + 首行 `acceptance-report` 同样隐藏",
+    source: ["前文保留", "", "```", "acceptance-report", REPORT_FULL_TEXT, "```", "", "后文保留"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>前文保留</p>") &&
+      html.includes("<p>后文保留</p>") &&
+      !html.includes("code-card") &&
+      !html.includes("acceptance-report") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("secret-evidence"),
+  },
+  {
+    name: "acceptance-report 隐藏：```json 围栏里整份报告也隐藏（不是任意 json 代码块）",
+    source: ["前文保留", "", "```json", REPORT_FULL_TEXT, "```", "", "后文保留"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>前文保留</p>") &&
+      html.includes("<p>后文保留</p>") &&
+      !html.includes("code-card") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("secret-evidence"),
+  },
+  {
+    name: "acceptance-report 隐藏：单行 `{...}` 裸报告也隐藏（真源解析判据）",
+    source: ["前文保留", "", REPORT_ONE_LINE, "", "后文保留"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>前文保留</p>") &&
+      html.includes("<p>后文保留</p>") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("one-line-evidence"),
+  },
+  {
+    name: "acceptance-report 隐藏：`acceptanceReport` 包装键的报告同样隐藏（无围栏）",
+    source: ["前文保留", "", ...REPORT_WRAPPED_TEXT.split("\n"), "", "后文保留"].join("\n"),
+    expect: (html) =>
+      html.includes("<p>前文保留</p>") &&
+      html.includes("<p>后文保留</p>") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("secret-evidence"),
+  },
+  {
+    name: "acceptance-report 隐藏：多段（围栏 + 裸块）都隐藏、中间正文保留",
+    source: [
+      "第一段保留",
+      "",
+      "```acceptance-report",
+      REPORT_PAYLOAD,
+      "```",
+      "",
+      "中间正文保留",
+      "",
+      "{{",
+      ...REPORT_INNER_LINES,
+      "}}",
+      "",
+      "结尾保留",
+    ].join("\n"),
+    expect: (html) =>
+      html.includes("<p>第一段保留</p>") &&
+      html.includes("<p>中间正文保留</p>") &&
+      html.includes("<p>结尾保留</p>") &&
+      !html.includes("criteriaSatisfied") &&
+      !html.includes("secret-json-payload") &&
+      !html.includes("secret-evidence"),
+  },
+  {
+    name: "acceptance-report 正控：正文提及 `criteriaSatisfied` 与普通 JSON 对象不隐藏",
+    source: [
+      "正文提到 `criteriaSatisfied` 这个词。",
+      "",
+      "{",
+      '  "criteriaSatisfied": [',
+      '    "not-a-report"',
+      "  ]",
+      "}",
+      "",
+      "---",
+      "",
+      "后文保留",
+    ].join("\n"),
+    expect: (html) =>
+      html.includes("criteriaSatisfied") &&
+      html.includes("not-a-report") &&
+      html.includes("<hr />") &&
+      html.includes("<p>后文保留</p>"),
+  },
+  {
+    name: "acceptance-report 正控：```json 里单个 criteriaSatisfied 字段不是报告、不得隐藏",
+    source: ["```json", '{"criteriaSatisfied": false, "note": "keep-me"}', "```"].join("\n"),
+    expect: (html) => html.includes("code-card") && html.includes("keep-me") && !html.includes("display-none"),
+  },
+  {
+    name: "acceptance-report 正控：未闭合裸 `{{` 不吞后文（保持普通正文）",
+    source: ["正文开头", "", "{{", '  "criteriaSatisfied": [', "", "后文不被吞"].join("\n"),
+    expect: (html) => html.includes("后文不被吞") && html.includes("criteriaSatisfied"),
+  },
 ];
+
+// 纯函数判据（跨端/下游复用的形状识别）：整份报告才 true，坏入参/单个字段不误判。
+check("isAcceptanceReport：整份报告 true", isAcceptanceReport(JSON.parse(REPORT_FULL_TEXT)) === true);
+check(
+  "isAcceptanceReport：acceptanceReport 包装键也 true",
+  isAcceptanceReport({ acceptanceReport: JSON.parse(REPORT_FULL_TEXT) }) === true,
+);
+check(
+  "isAcceptanceReport：只有 criteriaSatisfied 不算报告",
+  isAcceptanceReport({ criteriaSatisfied: [{ id: "c1" }] }) === false,
+);
+check("isAcceptanceReport：坏入参不抛且 false", isAcceptanceReport(null) === false && isAcceptanceReport("x") === false);
+check(
+  "parseAcceptanceReport：`{{ ... }}` 剥一层后可解析",
+  parseAcceptanceReport(`{{\n${REPORT_FULL_TEXT.slice(1, -1).trim()}\n}}`)?.criteriaSatisfied?.[0]?.id === "criterion-1",
+);
+check("parseAcceptanceReport：非报告 JSON 返回 null", parseAcceptanceReport('{"a":1}') === null);
 
 for (const testCase of ACCEPTANCE_CASES) {
   const html = renderMarkdown(testCase.source);
@@ -205,19 +358,47 @@ if (process.argv.includes("--selftest")) {
     },
     {
       name: "阴对③ 停用 acceptance-report 隐藏",
-      from: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
-      to: 'if (closed && lang.toLowerCase() === "acceptance-report" && false) continue;',
+      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n"))) && false) continue;',
       mustFail: [
         "acceptance-report 隐藏：小写围栏整块隐藏（标题/JSON/复制按钮都不出现）",
         "acceptance-report 隐藏：大写 + 首尾空白 info string 也隐藏",
         "acceptance-report 隐藏：~ 围栏同样隐藏，前后正文保留",
+        "acceptance-report 隐藏：无语言围栏 + 首行 `acceptance-report` 同样隐藏",
+        "acceptance-report 隐藏：```json 围栏里整份报告也隐藏（不是任意 json 代码块）",
       ],
     },
     {
       name: "阴对④ 未闭合围栏也隐藏（会吞掉后文）",
-      from: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
-      to: 'if (lang.toLowerCase() === "acceptance-report") continue;',
+      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n"))) continue;',
       mustFail: ["acceptance-report 隐藏：未闭合围栏不误吞后文"],
+    },
+    {
+      name: "阴对⑤ 围栏只认语言标记、不认块体（回到只躲 ```acceptance-report）",
+      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
+      mustFail: [
+        "acceptance-report 隐藏：无语言围栏 + 首行 `acceptance-report` 同样隐藏",
+        "acceptance-report 隐藏：```json 围栏里整份报告也隐藏（不是任意 json 代码块）",
+      ],
+    },
+    {
+      name: "阴对⑥ 停用无围栏裸报告块识别",
+      from: "const reportEnd = unfencedAcceptanceReportEnd(lines, i);",
+      to: "const reportEnd = -1;",
+      mustFail: [
+        "acceptance-report 隐藏：无围栏 `{{ ... }}` 裸报告块（用户截图形态）整块隐藏且正文前后保留",
+        "acceptance-report 隐藏：单行 `{...}` 裸报告也隐藏（真源解析判据）",
+        "acceptance-report 隐藏：`acceptanceReport` 包装键的报告同样隐藏（无围栏）",
+        "acceptance-report 隐藏：多段（围栏 + 裸块）都隐藏、中间正文保留",
+      ],
+    },
+    {
+      name: "阴对⑦ 无围栏只认 `{{` 开头就整段隐藏（会吞后文）",
+      from: 'if (first !== "{" && first !== "{{") return -1;',
+      to: 'if (first !== "{" && first !== "{{") return -1;\n  if (first === "{{") return lines.length;',
+      mustFail: ["acceptance-report 正控：未闭合裸 `{{` 不吞后文（保持普通正文）"],
     },
   ];
 

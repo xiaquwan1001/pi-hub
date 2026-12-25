@@ -15,7 +15,7 @@
 #   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
 #   → scripts/check-reuse.mjs --root <suite>（client-audit 02 §7 通用防重复门：已收口符号唯一性 + 跨文件 ≥8 行重复窗口棘轮 + web/android 平台旁路计数棘轮；+ --selftest 阴控）
-#   → scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
+#   → test/web-modules.mjs（模块行数/无环/无孤儿/不 import 服务端）→ scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
 #   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → test/web-modal-history.mjs（14 弹层单入口 + Esc/popstate 行为 + 阴控）
 #   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 ../pi-hub-web）
@@ -231,6 +231,8 @@ case "$MODE" in
     # 已清零保持 0；android 剪贴板平台 API 收口在 Clipboard.kt）+ --selftest 合成 suite 阴控
     run_step "reuse" 120 node "$HUB/scripts/check-reuse.mjs" --root "$ROOT"
     run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
+    # 模块结构门（decouple-r3 lane W）：app.js ≤400、每模块 ≤800 行、无环/无孤儿/不 import 服务端；存量不许加豁免
+    run_step "web-modules" 120 node "$HUB/test/web-modules.mjs"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     # B-37 摘录图片分享卡片（Node 假 Canvas 跑真实 share-card.js 渲染 + 阴控；不依赖浏览器）
     run_step "share-card-render" 120 node "$HUB/test/share-card-render.mjs"

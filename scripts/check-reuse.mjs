@@ -61,6 +61,7 @@ export const WEB_UNIQUE_SYMBOLS = [
   "normalizeWorkspacePath", // workspaces.js（路径归一，X1）
   "displayPathLabel", // model-view.js（路径展示，X2）
   "rowMenuTrigger", // model-menu.js（长按阈值判定，X33）
+  "queuedEchoIndex", // echo.js（W9 已收口：state.js 改为 import，不再逐字复制）
 ];
 
 /**
@@ -70,7 +71,6 @@ export const WEB_UNIQUE_SYMBOLS = [
 export const WEB_MULTI_WHITELIST = [
   { name: "downloadBlob", maxDefs: 2, files: ["actions.js", "share-card.js"], reason: "W4 收口剩 2 份（share-card.js 自建一份待合并）" },
   { name: "formatFileSize", maxDefs: 2, files: ["attachments.js", "locale-format.js"], reason: "W8：attachments.js 是委托 locale-format.js 的包装导出" },
-  { name: "queuedEchoIndex", maxDefs: 2, files: ["echo.js", "state.js"], reason: "W9 逐字复制待收口" },
   { name: "isFoldElement", maxDefs: 2, files: ["scroll-anchor.js", "message-bind.js"], reason: "W10 逐字复制待收口" },
   { name: "firstRunGuide", maxDefs: 2, files: ["model-firstrun.js", "model-update.js"], reason: "W11 同名分叉待收口" },
 ];
