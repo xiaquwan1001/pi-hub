@@ -32,7 +32,7 @@
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
 #   - test/plugin-core-api.mjs：精确 pin 的 pi-session-integrity/core（CORE_API_VERSION=3）与
 #     pi-mailbox/contract（mailboxRoot 的 `~` 展开）导出面 —— 单仓 checkout 也能跑；
-#   - pi-mailbox 的 contract-check.mjs：**只在本机有 `~/pi-plugins` 时**跑（它要读插件仓的
+#   - 插件仓级 contract-check.mjs：**只在本机有插件源码仓时**跑（它要读插件仓的
 #     兄弟仓与快照）。没有就 77 诚实 SKIP —— SKIP 不算绿（规则 30），CI 里也不跑它。
 #
 # 退出码：0=全部 PASS / 1=有 FAIL / 77=只有 SKIP（环境前提缺失：缺 android 源码、缺 slots、
@@ -124,27 +124,19 @@ step_readme_counts() {
 
 # 插件侧的对侧自检（插件仓级 tests/contracts/contract-check.mjs）：判据在插件仓里，单仓 checkout / CI 跑不了。
 # 本机有插件源码仓才跑；没有就 SKIP（77 = 灰，不算绿）。
-# 插件 0.14.0 起契约门迁到仓级 tests/contracts/contract-check.mjs（旧 pi-mailbox/bin/contract-check.mjs 已移出 tarball，保留兼容回退）。
-# 目录解析：PI_HUB_PLUGINS_ROOT > ~/pi-plugins（旧）> agent-utility 新布局 > agent-extras 旧布局。
+# 目录解析：PI_HUB_PLUGINS_ROOT > agent-utility 布局。
 step_contract_check() {
-  local script="" legacy="" root
-  for root in "${PI_HUB_PLUGINS_ROOT:-}" "$HOME/pi-plugins" "$HOME/agent-utility/pi-related/pi-plugins/self" "$HOME/agent-extras/agent-plugins/self/pi-plugins"; do
+  local script="" root script_root="$HOME/agent-utility/pi-related/pi-plugins/self"
+  for root in "${PI_HUB_PLUGINS_ROOT:-}" "$script_root"; do
     [ -n "$root" ] || continue
     if [ -f "$root/tests/contracts/contract-check.mjs" ]; then
       script="$root/tests/contracts/contract-check.mjs"
       break
     fi
-    if [ -z "$legacy" ] && [ -f "$root/pi-mailbox/bin/contract-check.mjs" ]; then
-      legacy="$root/pi-mailbox/bin/contract-check.mjs"
-    fi
   done
   if [ -z "$script" ]; then
-    if [ -n "$legacy" ]; then
-      script="$legacy"
-    else
-      skip "plugin-contract-check（本机没有插件源码仓 ~/pi-plugins 或 agent-utility 新布局：对侧判据不可复跑，SKIP 不算绿）"
-      return
-    fi
+    skip "plugin-contract-check（本机没有插件源码仓 $script_root：对侧判据不可复跑，SKIP 不算绿）"
+    return
   fi
   run_step "plugin-contract-check" 300 node "$script"
 }
