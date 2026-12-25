@@ -3540,8 +3540,8 @@ export function createHubServer({
       }
 
       // GET/PUT /v1/ops/boot-list —— 开机名单窄端点（boot-GUI hub 侧 R3）：CONFIG_DIR 固定三文件，
-      // boot-list.txt / boot-aliases.tsv 可写、boot-sessions.json 只读展示；试算/校验只调 plugin
-      // `taskboard boot --validate --json`（校验器不可用时诚实地 `available:false, ok:null`）。
+      // boot-list.txt / boot-aliases.tsv 可写、boot-sessions.json 只读展示；试算/校验默认走本地纯解析校验
+      // （env `PI_HUB_BOOT_VALIDATE_BIN` 非空时可换外部校验器；不可用时诚实地 `available:false, ok:null`）。
       // 鉴权：GET/PUT 都走 operator 门；cookie 写仍需 x-pi-csrf（authenticate 已强制）。
       if (method === "GET" && url.pathname === "/v1/ops/boot-list") {
         requireOperator(req, auth);

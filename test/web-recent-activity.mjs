@@ -265,6 +265,25 @@ const row = (id, cwd, ms, extra = {}) => ({
   }).map((g) => g.path);
   check("Bug2 升级后交互档：activePath → 持久化最近交互 → 上一版组序（测试工作区不跳前）",
     replayOrder.join(",") === "/home/x/pi-hub,/home/x/gopeed,/home/x/home,/home/x/.pi/agent/pi-2860-1", replayOrder.join(","));
+
+  // 显式刷新全量回放本地状态（bug1）：重读分组/折叠/排序档，并把自定义分组 tab 过滤复位到默认——
+  // 否则用户在自定义 tab 里刷新，别的分组/未分组里 TUI 新开的会话永远看不见（F5 才会复位）。
+  const { resyncDrawerLocalState } = await mod("session-prefs.js");
+  const { state: sharedState } = await mod("state.js");
+  mem.clear();
+  mem.set("pihub.workspaceGroups", JSON.stringify({ version: 1, groups: [{ id: "g-pi", name: "pi", paths: ["/home/x/pi-hub"] }] }));
+  mem.set("pihub.collapsedGroups", JSON.stringify(["/home/x/pi-hub"]));
+  mem.set("pihub.workspaceSort", "size");
+  sharedState.workspaceGroups = [];
+  sharedState.collapsedGroups = [];
+  sharedState.workspaceSortMode = "interaction";
+  sharedState.activeWorkspaceGroupTab = "g-pi";
+  resyncDrawerLocalState();
+  check("刷新全量回放：重读本地分组/折叠/排序档并复位分组 tab（自定义 tab → 默认）",
+    sharedState.workspaceGroups.length === 1 && sharedState.workspaceGroups[0].id === "g-pi" &&
+      sharedState.collapsedGroups.join(",") === "/home/x/pi-hub" &&
+      sharedState.workspaceSortMode === "size" && sharedState.activeWorkspaceGroupTab === "__all__",
+    JSON.stringify({ tab: sharedState.activeWorkspaceGroupTab, sort: sharedState.workspaceSortMode }));
 }
 
 // 接线断言（行为面已在上面验证；这里防刷新/实时/渲染入口被绕过）
@@ -277,6 +296,11 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("接线：refreshSessionList 触发刷新索引对账 + 当前排序状态更新",
     /pruneIndexRequested = true;/.test(sessionsSrc) && /pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
       /refreshWorkspaceSortStateForCurrentMode\(\)/.test(sessionsSrc) && /reconcileWorkspaceIndex\(/.test(prefSrc));
+  check("接线：显式刷新做全量同步（重读本地索引 + 复位分组 tab + 现会话统计/刻度 + 成功提示）",
+    /resyncDrawerLocalState\(\);/.test(sessionsSrc) && /export function resyncDrawerLocalState\(/.test(prefSrc) &&
+      /state\.activeWorkspaceGroupTab = resolveGroupTab\(state\.workspaceGroups, ALL_GROUP_TAB\)/.test(prefSrc) &&
+      /if \(state\.sessionId\) \{ refreshStats\(\); loadMarks\(state\.sessionId\)/.test(sessionsSrc) &&
+      /toast\(t\("sessions\.refreshed"\)/.test(sessionsSrc));
   check("接线：live 帧更新行 updatedAt 并在出现绿色汇报时提升重画",
     /row\.updatedAt = norm\.updatedAt/.test(liveSrc) && /syncRecentActivityAfterLive\(\)/.test(sessionsSrc) &&
       /commitRecentActivity\(/.test(prefSrc));

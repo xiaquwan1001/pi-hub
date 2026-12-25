@@ -668,7 +668,7 @@ const VALIDATION_UNAVAILABLE = {
   warnings: [],
   sessions: [],
   exitCode: null,
-  validator: { command: "taskboard", argv: ["boot", "--validate"], timedOut: false },
+  validator: { command: "local", argv: [], timedOut: false },
   error: { code: "boot_validator_unavailable", message: "validator missing" },
 };
 let bootGetDenied = false;

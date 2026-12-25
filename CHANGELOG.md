@@ -1,5 +1,13 @@
 # 变更记录（pi-hub）
 
+## v0.82.0 — 2026-12-25（boot 开机名单校验改为 hub 本地纯解析；消费 protocol 1.20.0 / web 0.82.0 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.82.0 | 0.82.0 | 0.67.0 |；protocolVersion 仍 1。
+
+- **boot 校验器 bug 修复（早上自动 boot 面板报“校验器不可用”）**：根因是本机 pi-taskboard 0.6+ 已删除 `boot` 子命令（0.7.0 的 `taskboard boot --validate --json` 会把 `--json` 当成 `--validate` 的值并报 `--validate needs a value`）。`src/boot-config.mjs` 默认改为 hub 内本地纯解析校验（按 pi-taskboard 0.4.3 的 `parseAliases`/`parseBootList`/`parseAtLocal` 语义复刻，返回同形 `{available,ok,errors,warnings,sessions,exitCode,validator}`，`validator.command="local"`）；env `PI_HUB_BOOT_VALIDATE_BIN` 非空时仍保留固定 argv 外部校验器覆盖，并保持找不到/旧版/超时/非 JSON/形状不合约的 `available:false + ok:null` 诚实降级（绝不伪造 `ok:true`）。
+- **文档/门禁同步**：`docs/PROTOCOL.md` 错误码与 `GET /v1/ops/boot-list` 说明、`scripts/platform-boundary-whitelist-server.txt` 白名单理由、`src/server.mjs` 路由注释同步为本地校验口径；`test/boot-gui.mjs` 默认改测本地校验并补外部覆盖正控与本地语义/伪造变异阴控；`test/web-boot-panel.mjs` 不可用 fixture 形状对齐。
+- **测试/门**：`TMPDIR=/tmp bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`boot-gui`（含 `--selftest`）/`web-boot-panel` 全绿；真实 `~/.config/pi-hub` 只读/validateOnly 试算验证本地校验 `available:true`。
+
 ## v0.81.0 — 2026-12-25（依赖统一 latest/去 lock + npm 单一入口 + AGENTS.md 回环窄口 + 跨端联动；消费 protocol 1.20.0 / web 0.80.0 / android 0.66.1）
 
 > 依赖声明：5 个纯 JS 依赖一律 `latest`（不锁精确版本，也不保留 `package-lock.json`）；矩阵行 | 1 | 0.81.0 | 0.80.0 | 0.66.1 |；protocolVersion 仍 1。

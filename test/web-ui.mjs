@@ -279,6 +279,12 @@ check(
 );
 check("刷新按钮接线到 refreshSessionList", /\$\("btn-refresh"\)\.addEventListener\("click", \(\) => refreshSessionList\(\)\)/.test(app));
 check(
+  "刷新=全量同步：重读本地索引/复位分组 tab + 现会话统计刻度 + 成功/失败提示键",
+  app.includes("resyncDrawerLocalState();") && app.includes("loadMarks(state.sessionId)") && app.includes("refreshStats()") &&
+    app.includes('t("sessions.refreshed")') && ZH["sessions.refreshed"] === "已同步会话与工作区" &&
+    EN_TABLE["sessions.refreshed"] === "Sessions and workspaces synced" && ZH["sessions.refreshFailed"] === "同步失败：{message}",
+);
+check(
   "刷新保留搜索词与列表滚动，并有加载态",
   /async function refreshSessionList\(\)/.test(app) &&
     app.includes("const scrollTop = list ? list.scrollTop : 0") &&
@@ -818,6 +824,68 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("横幅文案与条目由 API 字段驱动（不在前端写死 changelog）", app.includes("updateBannerView(") && app.includes("fillNotes($(\"update-banner-notes\")") && !/0\.13\.0|更新了什么[：:]/.test(app));
   check("设置面板有「关于 / 服务端」组（本版更新列表）", /id="settings-notes"/.test(html) && /id="settings-server"/.test(html) && app.includes("renderServerInfo(") && app.includes("releaseView("));
   check("运维只读：网页不调 /v1/admin 写路由", !/\/v1\/admin\/(restart|update|settings)/.test(app) && app.includes("/v1/health"));
+}
+
+// ---------- 25c) 设置面板宽度 + 分组折叠/缩进（bug 2） ----------
+{
+  const settingsRegion = regionOf(html, '<section id="settings"', "</section>");
+  check(
+    "设置面板容器放宽到桌面自适应（720px 上限）且保留小屏 calc(100vw - 24px) 约束",
+    /\.settings-card\s*\{[^}]*width:\s*min\(720px,\s*calc\(100vw - 24px\)\)/.test(css) &&
+      /\.settings-card\s*\{[^}]*max-width:\s*100%/.test(css) &&
+      !/\.settings-card\s*\{[^}]*460px/.test(css),
+  );
+  check(
+    "设置分组统一用原生 <details class=\"settings-section\">（summary 指示器 + 展开旋转 + 分组体缩进/引导线）",
+    /\.settings-section\s*\{[^}]*border:/.test(css) &&
+      /\.settings-section > summary\s*\{[^}]*min-height:\s*40px/.test(css) &&
+      /\.settings-section > summary::-webkit-details-marker\s*\{[^}]*display:\s*none/.test(css) &&
+      /\.settings-section > summary::before\s*\{[^}]*content:\s*"▸"/.test(css) &&
+      /\.settings-section\[open\] > summary::before\s*\{[^}]*transform:\s*rotate\(90deg\)/.test(css) &&
+      /\.settings-section-body\s*\{[^}]*margin:\s*0 12px 0 26px/.test(css) &&
+      /\.settings-section-body\s*\{[^}]*border-left:\s*2px solid var\(--line\)/.test(css),
+  );
+  const staticSections = [
+    'data-i18n="settings.font"',
+    'data-i18n="settings.theme"',
+    'data-i18n="settings.language"',
+    'data-i18n="settings.origin"',
+    'data-i18n="settings.maxLive"',
+    'data-i18n="settings.cache"',
+    'data-i18n="settings.plugins"',
+    'data-i18n="settings.update"',
+    'data-i18n="settings.about"',
+    'data-i18n="ops.entryLabel"',
+    'data-i18n="piConfig.entryLabel"',
+    'data-i18n="bootList.entryLabel"',
+  ];
+  check(
+    "设置面静态分组全部改用 <details class=\"settings-section\"> + <summary> + .settings-section-body（不再混用 .settings-group）",
+    settingsRegion.length > 0 &&
+      !/class="settings-group"/.test(settingsRegion) &&
+      staticSections.every((needle) => {
+        const at = settingsRegion.indexOf(needle);
+        if (at < 0) return false;
+        const before = settingsRegion.slice(Math.max(0, at - 220), at);
+        return /<details[^>]*class="settings-section"[^>]*>\s*<summary[^>]*$/.test(before);
+      }),
+  );
+  check(
+    "设置面嵌套分组：更新日志（#settings-notes）住在「关于」内的可折叠 details，标题 #settings-notes-title 仍是 summary",
+    /<details id="settings-notes-details" class="settings-section"[^>]*>\s*<summary id="settings-notes-title"[^>]*><\/summary>\s*<div class="settings-section-body">\s*<ul id="settings-notes"/.test(settingsRegion),
+  );
+  check(
+    "插件列表容器改为可折叠 details（#settings-plugins）+ 独立内容体 #settings-plugins-body",
+    /<details id="settings-plugins" class="settings-section"[^>]*>\s*<summary[^>]*data-i18n="settings\.plugins"[^>]*><\/summary>\s*<div id="settings-plugins-body" class="settings-section-body"><\/div>/.test(settingsRegion) &&
+      /\$\("settings-plugins-body"\)/.test(read("web/plugin-admin.js")) &&
+      !/\$\("settings-plugins"\)/.test(read("web/plugin-admin.js")),
+  );
+  check(
+    "动态设置项分组（panels.js#settingsGroup）复用同一 details/summary/settings-section-body 形态",
+    /const section = document\.createElement\("details"\); section\.className = "settings-section"/.test(app) &&
+      /const label = document\.createElement\("summary"\); label\.className = "settings-label"/.test(app) &&
+      /wrap\.className = "settings-section-body"/.test(app),
+  );
 }
 
 // ---------- 26) 朗读（TTS）与分享（对齐安卓） ----------

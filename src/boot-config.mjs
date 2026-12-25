@@ -1,9 +1,10 @@
 // 开机名单 / 开机指令（boot-GUI hub 侧 R3，user-todo-20261222）。
-// 定位：hub 只做「窄文件读写 + 路径闸 + 转调 plugin 校验」，**不**复制 pi-taskboard 的解析器：
+// 定位：hub 做「窄文件读写 + 路径闸 + 名单纯解析校验」（boot-list GUI 的唯一归属方）：
 //   - 名单/别名：CONFIG_DIR 下固定三文件（boot-list.txt / boot-aliases.tsv 可写；boot-sessions.json 只读展示）；
 //   - 开机指令：<cwd>/.pi/boot/INBOX.md 可写、pointers 只读；cwd 必须命中已知工作区（调用方给 knownCwds）；
-//   - 校验/试算：只调 `taskboard boot --validate --json`（execFile 固定 argv；env `PI_HUB_BOOT_VALIDATE_BIN` 可换命令/脚本）。
-//     找不到 / 旧版无 --validate / 超时 / 非 JSON / 形状不合约 ⇒ validation.available:false + ok:null（绝不伪造 ok:true）。
+//   - 校验/试算：默认走本文件内的纯解析校验（pi-taskboard 0.6.0 起已移除 `boot` 子命令）；
+//     env `PI_HUB_BOOT_VALIDATE_BIN` 非空时仍 execFile 固定 argv 调外部校验器（兼容/测试）。
+//     外部校验器找不到 / 旧版 / 超时 / 非 JSON / 形状不合约 ⇒ validation.available:false + ok:null（绝不伪造 ok:true）。
 // 写盘纪律：同目录 tmp + rename 原子写；覆盖前留 `.bak-<YYYYMMDD-HHmmss>`（0600）；大小上限 64 KiB / 256 KiB。
 // 鉴权与 CSRF 在路由层（server.mjs）：这些函数不做 auth 判定，只做文件/路径安全；失败抛 HttpError。
 import fs from "node:fs";
@@ -249,20 +250,31 @@ function writeAtomic(filePath, content) {
   }
 }
 
-// ---------- 校验器（只调 plugin CLI） ----------
+// ---------- 名单校验（本地纯解析；env 可换外部 CLI） ----------
+//
+// 历史：起初只转调 pi-taskboard 0.4.3 的 `taskboard boot --validate --json`；pi-taskboard 0.6.0
+// （提交 3d1a038）刻意移除了 `boot` 子命令，全机已无该入口。boot-list GUI 归 hub，故默认改为本地
+// 纯解析（按 0.4.3 的 errors/warnings/sessions 合约复刻）；env `PI_HUB_BOOT_VALIDATE_BIN` 非空时仍走
+// 原外部 CLI 路径（兼容/测试），不可用分支仍诚实降级 `available:false, ok:null`。
+
+const DEFAULT_BOOT_LIST_TIME = "09:00";
+const LIST_MAX_AGE_HOURS = 720;
+const LIST_KICKOFFS_PER_DAY = 20;
 
 function validateTimeoutMs() {
   const raw = Number(process.env.PI_HUB_BOOT_VALIDATE_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : VALIDATE_TIMEOUT_DEFAULT_MS;
 }
 
+/** 外部校验器覆盖：env `PI_HUB_BOOT_VALIDATE_BIN`（未设置/空白 ⇒ 走本地纯解析）。 */
+function externalValidatorBin() {
+  return typeof process.env.PI_HUB_BOOT_VALIDATE_BIN === "string" ? process.env.PI_HUB_BOOT_VALIDATE_BIN.trim() : "";
+}
+
 /**
- * 校验命令解析：env `PI_HUB_BOOT_VALIDATE_BIN`（默认 `taskboard`）。
- * `.mjs/.cjs/.js` 结尾按脚本走 `node <script>`（本机 0.4.3 源码入口），其余按可执行命令/PATH 查。
+ * 外部校验命令解析：`.mjs/.cjs/.js` 结尾按脚本走 `node <script>`，其余按可执行命令/PATH 查。
  */
-function validatorTarget() {
-  const raw = typeof process.env.PI_HUB_BOOT_VALIDATE_BIN === "string" ? process.env.PI_HUB_BOOT_VALIDATE_BIN.trim() : "";
-  const bin = raw || "taskboard";
+function validatorTarget(bin) {
   if (/\.(?:mjs|cjs|js)$/i.test(bin)) return { command: process.execPath, prefix: [bin] };
   return { command: bin, prefix: [] };
 }
@@ -323,12 +335,228 @@ function normalizeIssues(list) {
   });
 }
 
+function formatBootLocalAt(date) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
+}
+
+/** 缺省 `at`：`nowMs` 之后的「下一个」本地 HH:MM（今天还没到就今天，否则明天）。 */
+function nextBootLocalAtString(nowMs = Date.now(), time = DEFAULT_BOOT_LIST_TIME) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(time ?? "").trim());
+  if (!m) throw new Error(`缺省时间必须形如 HH:MM（读到 ${JSON.stringify(time)}）`);
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh > 23 || mm > 59) throw new Error(`缺省时间不合法：${JSON.stringify(time)}`);
+  const now = new Date(nowMs);
+  const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
+  if (candidate.getTime() <= nowMs) candidate.setDate(candidate.getDate() + 1);
+  return formatBootLocalAt(candidate);
+}
+
+/** `YYYY-MM-DDTHH:MM`（本地时区，无秒）合法性校验，返回毫秒时间戳；不合法抛错。 */
+function parseBootAtLocal(text, label = "at") {
+  if (typeof text !== "string") throw new Error(`${label} 必须是 "YYYY-MM-DDTHH:MM" 字符串`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(text.trim());
+  if (!m) throw new Error(`${label} 必须形如 YYYY-MM-DDTHH:MM（本地时区，无秒），读到 ${JSON.stringify(text)}`);
+  const [year, month, day, hour, minute] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])];
+  const date = new Date(year, month - 1, day, hour, minute, 0, 0);
+  const valid =
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute;
+  if (!valid) throw new Error(`${label} 不是合法日期时间：${JSON.stringify(text)}`);
+  return date.getTime();
+}
+
+/** 解析别名表：`<alias> <绝对路径>`；空行/`#` 注释跳过；坏行/重复别名进 errors。 */
+function parseBootAliases(text) {
+  const map = new Map();
+  const errors = [];
+  const lines = String(text ?? "").split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length !== 2) {
+      errors.push({ line: i + 1, message: "别名行必须形如 <alias> <绝对路径>" });
+      continue;
+    }
+    const [alias, cwd] = parts;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(alias)) {
+      errors.push({ line: i + 1, message: `别名不合法：${JSON.stringify(alias)}` });
+      continue;
+    }
+    if (!path.isAbsolute(cwd)) {
+      errors.push({ line: i + 1, alias, message: `别名 ${alias} 的路径必须是绝对路径（读到 ${JSON.stringify(cwd)}）` });
+      continue;
+    }
+    if (map.has(alias)) {
+      errors.push({ line: i + 1, alias, message: `别名重复：${alias}` });
+      continue;
+    }
+    map.set(alias, cwd);
+  }
+  return { map, errors };
+}
+
+/** 解析名单文本（纯函数）：@at 缺省时间 + 别名展开 + 重复 cwd warning。 */
+function parseBootListText(text, { aliases = new Map(), nowMs = Date.now(), homeDir = null } = {}) {
+  const sessions = [];
+  const errors = [];
+  const warnings = [];
+  let defaultAt = null;
+  const seen = new Set();
+  const lines = String(text ?? "").split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const lineNo = i + 1;
+    const tokens = raw.split(/\s+/);
+    if (tokens[0] === "@at") {
+      if (defaultAt !== null) {
+        errors.push({ line: lineNo, message: "@at 只能出现一次" });
+        continue;
+      }
+      if (tokens.length !== 2) {
+        errors.push({ line: lineNo, message: "@at 需要且只需要一个时间（YYYY-MM-DDTHH:MM）" });
+        continue;
+      }
+      try {
+        parseBootAtLocal(tokens[1], `boot-list@${lineNo}`);
+        defaultAt = tokens[1];
+      } catch (err) {
+        errors.push({ line: lineNo, message: String(err?.message ?? err) });
+      }
+      continue;
+    }
+    let lineAt = null;
+    let names = tokens;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(tokens[0])) {
+      try {
+        parseBootAtLocal(tokens[0], `boot-list@${lineNo}`);
+        lineAt = tokens[0];
+      } catch (err) {
+        errors.push({ line: lineNo, message: String(err?.message ?? err) });
+        continue;
+      }
+      names = tokens.slice(1);
+    }
+    if (names.length === 0) {
+      errors.push({ line: lineNo, message: "该行只有时间没有项目名" });
+      continue;
+    }
+    const at = lineAt ?? defaultAt ?? nextBootLocalAtString(nowMs);
+    for (const name of names) {
+      let cwd = null;
+      if (aliases instanceof Map && aliases.has(name)) cwd = aliases.get(name);
+      else if (homeDir) {
+        const candidate = path.join(homeDir, name);
+        const hasBootFile = (p) => {
+          try {
+            return fs.existsSync(p);
+          } catch {
+            return false;
+          }
+        };
+        if (hasBootFile(path.join(candidate, ".pi", "boot", "pointers")) || hasBootFile(path.join(candidate, ".pi", "boot", "INBOX.md"))) {
+          cwd = candidate;
+        }
+      }
+      if (!cwd) {
+        errors.push({ line: lineNo, alias: name, message: `未知别名 ${name}（不在 boot-aliases.tsv，也不是带 .pi/boot 的 ~/${name}）` });
+        continue;
+      }
+      if (seen.has(cwd)) {
+        warnings.push({ line: lineNo, alias: name, message: `重复项目 ${name}（cwd=${cwd}）已忽略` });
+        continue;
+      }
+      seen.add(cwd);
+      sessions.push({
+        cwd,
+        at,
+        name: null,
+        source: "list",
+        alias: name,
+        enabled: true,
+        maxAgeHours: LIST_MAX_AGE_HOURS,
+        limits: { kickoffsPerDay: LIST_KICKOFFS_PER_DAY },
+      });
+    }
+  }
+  return { sessions, errors, warnings };
+}
+
+function readBootSource(filePath) {
+  try {
+    return { text: fs.readFileSync(filePath, "utf8"), missing: false, error: null };
+  } catch (err) {
+    if (err?.code === "ENOENT") return { text: null, missing: true, error: null };
+    return { text: null, missing: false, error: err?.code ?? err?.message ?? String(err) };
+  }
+}
+
 /**
- * 调 plugin `taskboard boot --validate --json`（固定 argv，显式给三个路径，不依赖 cwd/env 默认）。
+ * 本地校验名单/别名（按 pi-taskboard 0.4.3 validateBootSources 的合约）：
+ * 不读 boot-sessions.json、不触网、不写状态；读盘失败/坏名单进 errors，空/缺失名单 ok:true（只 warning）。
+ */
+function validateBootSourcesLocal({ listPath, aliasesPath }) {
+  const errors = [];
+  const warnings = [];
+  let aliasMap = new Map();
+  if (aliasesPath) {
+    const aliases = readBootSource(aliasesPath);
+    if (aliases.error) {
+      errors.push({ file: aliasesPath, line: null, message: `读不了别名表 ${ALIASES_FILE}：${aliases.error}` });
+    } else if (!aliases.missing) {
+      const parsed = parseBootAliases(aliases.text);
+      for (const err of parsed.errors) errors.push({ file: aliasesPath, ...err });
+      aliasMap = parsed.map;
+    }
+  }
+  let sessions = [];
+  if (listPath) {
+    const list = readBootSource(listPath);
+    if (list.error) {
+      errors.push({ file: listPath, line: null, message: `读不了名单 ${LIST_FILE}：${list.error}` });
+    } else if (list.missing) {
+      warnings.push({ file: listPath, line: null, message: `名单文件 ${LIST_FILE} 不存在（按空名单处理）` });
+    } else {
+      const parsed = parseBootListText(list.text, {
+        aliases: aliasMap,
+        nowMs: Date.now(),
+        homeDir: os.homedir(),
+      });
+      for (const err of parsed.errors) errors.push({ file: listPath, ...err });
+      for (const w of parsed.warnings) warnings.push({ file: listPath, ...w });
+      sessions = parsed.sessions;
+    }
+  }
+  return { ok: errors.length === 0, errors, warnings, sessions };
+}
+
+/** 本地校验结果装配：与外部校验器同形（exitCode 0/2，validator.command=`local`）。 */
+function runLocalBootValidate({ listFile, aliasesFile }) {
+  const doc = validateBootSourcesLocal({ listPath: listFile, aliasesPath: aliasesFile });
+  return {
+    available: true,
+    ok: doc.ok,
+    errors: normalizeIssues(doc.errors),
+    warnings: normalizeIssues(doc.warnings),
+    sessions: doc.sessions,
+    exitCode: doc.ok ? 0 : 2,
+    validator: { command: "local", argv: [], timedOut: false },
+    error: null,
+  };
+}
+
+/**
+ * 调外部校验器（env `PI_HUB_BOOT_VALIDATE_BIN`，固定 argv `boot --validate --json`，显式给三个路径）。
  * rc=0/2 且 JSON 合约 → 原样透传；找不到/旧版（非 JSON）/超时/其它 rc/形状不合约 → available:false 且 ok:null。
  */
-async function runBootValidate({ configDir, listFile, aliasesFile }) {
-  const target = validatorTarget();
+async function runExternalBootValidate({ configDir, listFile, aliasesFile, bin }) {
+  const target = validatorTarget(bin);
   const cliArgs = [
     "boot",
     "--validate",
@@ -389,9 +617,16 @@ async function runBootValidate({ configDir, listFile, aliasesFile }) {
   };
 }
 
+/** 校验入口：默认本地纯解析；env `PI_HUB_BOOT_VALIDATE_BIN` 非空才走外部 CLI 覆盖。 */
+async function runBootValidate({ configDir, listFile, aliasesFile }) {
+  const bin = externalValidatorBin();
+  if (!bin) return runLocalBootValidate({ listFile, aliasesFile });
+  return runExternalBootValidate({ configDir, listFile, aliasesFile, bin });
+}
+
 // ---------- 名单端点（GET/PUT /v1/ops/boot-list） ----------
 
-/** GET /v1/ops/boot-list：固定三文件读数 + 当前名单/别名的 plugin 校验（不可用就诚实降级）。 */
+/** GET /v1/ops/boot-list：固定三文件读数 + 当前名单/别名的校验结果（外部校验器不可用就诚实降级）。 */
 export async function readBootList({ configDir = CONFIG_DIR } = {}) {
   const { root, files } = readBootFiles(configDir);
   const validation = await runBootValidate({

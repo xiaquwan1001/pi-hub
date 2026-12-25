@@ -5,16 +5,18 @@
  * 判据（全用临时 CONFIG_DIR / AGENT_DIR / 工作区夹具，不碰真实 ~/.config 或 ~/.pi/agent）：
  *   - GET/PUT `/v1/ops/boot-list`：固定三文件（boot-list.txt / boot-aliases.tsv 可写、boot-sessions.json 只读）；
  *     写盘 tmp+rename、覆盖前 `.bak-<ts>`、未变化不写不备份、64 KiB 上限；`validateOnly` 只在临时目录试算不写真实文件；
- *     校验 errors 不阻止保存；校验器只调 `PI_HUB_BOOT_VALIDATE_BIN` 指向的 stub/plugin（固定 argv）。
+ *     校验 errors 不阻止保存；校验默认走 hub 本地纯解析校验（pi-taskboard 0.6+ 已移除 `boot` 子命令），
+ *     env `PI_HUB_BOOT_VALIDATE_BIN` 非空时才按固定 argv 调外部校验器覆盖。
  *   - GET/PUT `/v1/workspaces/boot-inbox?cwd=...`：已知工作区校验、realpath 边界到 `<cwd>/.pi/boot`、
  *     INBOX.md 可写/pointers 只读、24h stale、保存刷新 mtime 重新 pending、消费归档只读展示。
  *   - 负控：路径越界/`..`/兄弟前缀 404/400、符号链接逃逸 403 `path_not_allowed`、非 operator（带代理头 cookie）
  *     403 `operator_required`、无凭据 401、cookie 写缺/错 CSRF 403 `csrf`、超大 413 `body_too_large`、
  *     字段形状坏 400 `invalid_boot_content`、非 JSON 400 `invalid_json`。
- *   - 校验器阴控：找不到 / 旧版 0.4.2（rc=2 非 JSON）/ 超时 / 非 JSON / 形状不合约 / rc=4 都必须是
+ *   - 外部校验器覆盖阴控：找不到 / 旧版 0.4.2（rc=2 非 JSON）/ 超时 / 非 JSON / 形状不合约 / rc=4 都必须是
  *     `validation.available:false, ok:null, error.code=boot_validator_unavailable`（绝不伪造 ok:true）。
- *   - `--selftest`：变异实现副本（requireOperator 放开 / 校验器不可用写死 ok:true / 去掉符号链接+realpath 闸 /
- *     去掉备份 / INBOX 同内容短路不写盘）⇒ 对应断言必红。
+ *   - 本地校验语义：未知别名/重复别名/坏 @at/重复 @at 进 errors（带行号）；重复 cwd 只 warning；空名单不假红。
+ *   - `--selftest`：变异实现副本（requireOperator 放开 / 外部校验器不可用写死 ok:true / 本地校验写死 ok:true /
+ *     去掉符号链接+realpath 闸 / 去掉备份 / INBOX 同内容短路不写盘）⇒ 对应断言必红。
  *
  * 用法：node test/boot-gui.mjs [--selftest]
  */
@@ -166,7 +168,7 @@ process.env.PI_AUTO_AGENT_STATE = AUTO;
 process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS_DIR;
 process.env.PI_HUB_UPLOAD_DIR = path.join(ROOT, "uploads");
 process.env.PI_HUB_PI_BIN = "/nonexistent/pi-missing";
-process.env.PI_HUB_BOOT_VALIDATE_BIN = GOOD_STUB;
+delete process.env.PI_HUB_BOOT_VALIDATE_BIN;
 delete process.env.PI_HUB_BOOT_VALIDATE_TIMEOUT_MS;
 delete process.env.PI_HUB_NO_AUTH;
 delete process.env.PI_HUB_ALLOW_SELF_UPDATE;
@@ -235,9 +237,16 @@ try {
     `status=${got.status} keys=${Object.keys(files).join(",")}`,
   );
   check(
-    "GET /v1/ops/boot-list：validation 由 plugin 校验器给出（available:true, ok:true, sessions 1）",
-    validation.available === true && validation.ok === true && validation.errors?.length === 0 && validation.sessions?.length === 1 && validation.exitCode === 0 && validation.validator?.argv?.includes("boot") && validation.validator?.argv?.includes("--validate") && validation.validator?.timedOut === false,
-    JSON.stringify({ available: validation.available, ok: validation.ok, exitCode: validation.exitCode }),
+    "GET /v1/ops/boot-list：默认走本地纯解析校验（available:true, ok:true, sessions 1, validator.command=local）",
+    validation.available === true &&
+      validation.ok === true &&
+      validation.errors?.length === 0 &&
+      validation.sessions?.length === 1 &&
+      validation.exitCode === 0 &&
+      validation.validator?.command === "local" &&
+      Array.isArray(validation.validator?.argv) &&
+      validation.validator?.timedOut === false,
+    JSON.stringify({ available: validation.available, ok: validation.ok, exitCode: validation.exitCode, validator: validation.validator }),
   );
 
   // ---------- 2) PUT 保存 + 备份 + 未变化不写 ----------
@@ -390,11 +399,24 @@ try {
   // ---------- 6) 校验器不可用阴控（找不到 / 旧版 / 超时 / 非 JSON / 形状坏 / rc=4） ----------
   const listFileBeforeUnavailable = fs.readFileSync(path.join(CONFIG, "boot-list.txt"), "utf8");
   const setBin = (value, timeoutMs = null) => {
-    process.env.PI_HUB_BOOT_VALIDATE_BIN = value;
+    if (value === null) delete process.env.PI_HUB_BOOT_VALIDATE_BIN;
+    else process.env.PI_HUB_BOOT_VALIDATE_BIN = value;
     if (timeoutMs === null) delete process.env.PI_HUB_BOOT_VALIDATE_TIMEOUT_MS;
     else process.env.PI_HUB_BOOT_VALIDATE_TIMEOUT_MS = String(timeoutMs);
   };
   try {
+    setBin(GOOD_STUB);
+    const externalOk = await call("GET", "/v1/ops/boot-list");
+    check(
+      "外部校验器覆盖（env PI_HUB_BOOT_VALIDATE_BIN 指向 stub）：仍按固定 argv 调用并透传结果",
+      externalOk.status === 200 &&
+        externalOk.body?.validation?.available === true &&
+        externalOk.body?.validation?.ok === true &&
+        externalOk.body?.validation?.validator?.argv?.includes("boot") &&
+        externalOk.body?.validation?.validator?.argv?.includes("--validate") &&
+        externalOk.body?.validation?.validator?.argv?.includes("--list-file"),
+      JSON.stringify(externalOk.body?.validation?.validator),
+    );
     setBin("/nonexistent/taskboard-boot-gui");
     const missing = await call("GET", "/v1/ops/boot-list");
     check(
@@ -419,7 +441,7 @@ try {
     setBin(OLD_STUB);
     const old = await call("GET", "/v1/ops/boot-list");
     check(
-      "旧版 0.4.2（rc=2 非 JSON，stderr `--validate needs a value`）：available:false, ok:null，message 带 stderr 首行",
+      "外部校验器旧版/错误签名（rc=2 非 JSON，stderr `--validate needs a value`）：available:false, ok:null，message 带 stderr 首行",
       old.status === 200 &&
         old.body?.validation?.available === false &&
         old.body?.validation?.ok === null &&
@@ -447,10 +469,15 @@ try {
       JSON.stringify(timedOut.body?.validation?.validator),
     );
   } finally {
-    setBin(GOOD_STUB);
+    setBin(null);
   }
   const afterRestore = await call("GET", "/v1/ops/boot-list");
-  check("恢复校验器后 GET validation.available:true, ok:true", afterRestore.body?.validation?.available === true && afterRestore.body?.validation?.ok === true);
+  check(
+    "清除 env 后恢复本地校验：GET validation.available:true, ok:true, validator.command=local",
+    afterRestore.body?.validation?.available === true &&
+      afterRestore.body?.validation?.ok === true &&
+      afterRestore.body?.validation?.validator?.command === "local",
+  );
 
   // ---------- 7) 符号链接 CONFIG 文件 → 403 path_not_allowed ----------
   const realList = path.join(CONFIG, "boot-list.txt");
@@ -731,38 +758,57 @@ try {
     `${symPtrGet.status}`,
   );
 
-  // ---------- 11) 真插件（本机存在时）作为额外正控 ----------
-  const realPluginCandidates = [
-    process.env.PI_HUB_BOOT_VALIDATE_BIN,
-    path.join(process.env.HOME ?? "", "pi-plugins", "pi-taskboard", "bin", "taskboard.mjs"),
-    path.join(process.env.HOME ?? "", "agent-utility", "pi-related", "pi-plugins", "self", "pi-taskboard", "bin", "taskboard.mjs"),
-    path.join(process.env.HOME ?? "", "agent-extras", "agent-plugins", "self", "pi-plugins", "pi-taskboard", "bin", "taskboard.mjs"),
-  ].filter(Boolean);
-  const realPlugin = realPluginCandidates.find((candidate) => fs.existsSync(candidate)) ?? "";
-  if (realPlugin) {
-    try {
-      process.env.PI_HUB_BOOT_VALIDATE_BIN = realPlugin;
-      const realGet = await call("GET", "/v1/ops/boot-list");
-      const realBad = await call("PUT", "/v1/ops/boot-list", { headers: cookieHeaders, body: { listContent: "plugin nope\n", validateOnly: true } });
-      check(
-        "真 plugin 0.4.3（env PI_HUB_BOOT_VALIDATE_BIN 指向源码 bin）：合法名单 ok:true，未知别名试算 ok:false + errors 带行号",
-        realGet.status === 200 &&
-          realGet.body?.validation?.available === true &&
-          realGet.body?.validation?.ok === true &&
-          realGet.body?.validation?.sessions?.length === 1 &&
-          realBad.status === 200 &&
-          realBad.body?.saved === false &&
-          realBad.body?.validation?.available === true &&
-          realBad.body?.validation?.ok === false &&
-          realBad.body?.validation?.errors?.some((e) => e.line === 1 && String(e.message).includes("未知别名 nope")),
-        JSON.stringify({ getOk: realGet.body?.validation?.ok, badOk: realBad.body?.validation?.ok, errs: realBad.body?.validation?.errors }),
-      );
-    } finally {
-      process.env.PI_HUB_BOOT_VALIDATE_BIN = GOOD_STUB;
-    }
-  } else {
-    console.log("INFO 真 plugin 源码不存在，跳过额外真插件正控（stub 已覆盖契约面）");
-  }
+  // ---------- 11) 本地校验语义：别名表/@at/重复 cwd 的 errors 与 warnings ----------
+  const badAt = await call("PUT", "/v1/ops/boot-list", {
+    headers: cookieHeaders,
+    body: { listContent: "@at 2026-13-99T99:99\nplugin\n", validateOnly: true },
+  });
+  check(
+    "本地校验：坏 @at → ok:false, errors 带行号与「不是合法日期时间」",
+    badAt.status === 200 &&
+      badAt.body?.validation?.available === true &&
+      badAt.body?.validation?.ok === false &&
+      badAt.body?.validation?.exitCode === 2 &&
+      badAt.body?.validation?.errors?.some((e) => e.line === 1 && String(e.message).includes("不是合法日期时间")),
+    JSON.stringify(badAt.body?.validation?.errors),
+  );
+  const dupAt = await call("PUT", "/v1/ops/boot-list", {
+    headers: cookieHeaders,
+    body: { listContent: "@at 2026-12-23T09:00\n@at 2026-12-24T09:00\nplugin\n", validateOnly: true },
+  });
+  check(
+    "本地校验：@at 出现两次 → ok:false，errors 含「@at 只能出现一次」",
+    dupAt.body?.validation?.ok === false &&
+      dupAt.body?.validation?.errors?.some((e) => e.line === 2 && String(e.message).includes("@at 只能出现一次")),
+    JSON.stringify(dupAt.body?.validation?.errors),
+  );
+  const dupAlias = await call("PUT", "/v1/ops/boot-list", {
+    headers: cookieHeaders,
+    body: {
+      listContent: "plugin\n",
+      aliasesContent: `plugin\t${pluginPath}\nplugin\t/tmp/other\n`,
+      validateOnly: true,
+    },
+  });
+  check(
+    "本地校验：重复别名 → ok:false，errors 指向别名表行 2 且带「别名重复」",
+    dupAlias.body?.validation?.ok === false &&
+      dupAlias.body?.validation?.errors?.some(
+        (e) => String(e.file).endsWith("boot-aliases.tsv") && e.line === 2 && String(e.message).includes("别名重复"),
+      ),
+    JSON.stringify(dupAlias.body?.validation?.errors),
+  );
+  const dupCwd = await call("PUT", "/v1/ops/boot-list", {
+    headers: cookieHeaders,
+    body: { listContent: "plugin plugin\n", validateOnly: true },
+  });
+  check(
+    "本地校验：同一 cwd 重复出现只 warning（ok:true, sessions 1）",
+    dupCwd.body?.validation?.ok === true &&
+      dupCwd.body?.validation?.sessions?.length === 1 &&
+      dupCwd.body?.validation?.warnings?.some((w) => w.line === 1 && String(w.message).includes("重复项目 plugin")),
+    JSON.stringify({ ok: dupCwd.body?.validation?.ok, warnings: dupCwd.body?.validation?.warnings }),
+  );
 } finally {
   await hub.close().catch(() => {});
 }
@@ -834,7 +880,32 @@ if (SELFTEST) {
           await h.hub.close().catch(() => {});
         }
       } finally {
-        process.env.PI_HUB_BOOT_VALIDATE_BIN = GOOD_STUB;
+        delete process.env.PI_HUB_BOOT_VALIDATE_BIN;
+      }
+    },
+  );
+
+  await mutateAndProbe(
+    "把本地校验写死 ok:true（本地校验不报错）",
+    (dir) =>
+      editFile(dir, "src/boot-config.mjs", (src) =>
+        src.includes("  return { ok: errors.length === 0, errors, warnings, sessions };")
+          ? src.replace("  return { ok: errors.length === 0, errors, warnings, sessions };", "  return { ok: true, errors, warnings, sessions };")
+          : src,
+      ),
+    async (mod) => {
+      const h = await bootHub(mod.createHubServer);
+      try {
+        const res = await h.call("PUT", "/v1/ops/boot-list", {
+          headers: h.cookieHeaders,
+          body: { listContent: "plugin nope\n", validateOnly: true },
+        });
+        return {
+          red: res.body?.validation?.ok !== false,
+          detail: `本地校验未知别名试算 ok=${JSON.stringify(res.body?.validation?.ok)} errors=${JSON.stringify(res.body?.validation?.errors)}`,
+        };
+      } finally {
+        await h.hub.close().catch(() => {});
       }
     },
   );
