@@ -1,5 +1,16 @@
 # 变更记录（pi-hub）
 
+## v0.81.0 — 2026-12-25（依赖统一 latest/去 lock + npm 单一入口 + AGENTS.md 回环窄口 + 跨端联动；消费 protocol 1.20.0 / web 0.80.0 / android 0.66.1）
+
+> 依赖声明：5 个纯 JS 依赖一律 `latest`（不锁精确版本，也不保留 `package-lock.json`）；矩阵行 | 1 | 0.81.0 | 0.80.0 | 0.66.1 |；protocolVersion 仍 1。
+
+- **依赖统一 latest 与去掉 package-lock**：`package.json#dependencies` 5 项全部 `latest`；删除 `package-lock.json` 并加入 `.gitignore`（不保留依赖锁，CI/本地都用 `npm install` 取当刻 latest）；`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 同步口径；`check-compat` C6/C9 改核「不锁精确版本且声明满足并排仓版本」（接受 `latest`/`*`/范围，精确 pin 判红，新增阴控）；`check-decouple` 提示改 `npm install`。
+- **npm 单一入口收敛**：`README.md` 明确 `pi-hub-server` 是唯一 npm 安装入口（`npm i -g pi-hub-server@latest` 自动带 `pi-hub-web` / `pi-hub-protocol` / `pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended`，不需逐个手动装）；`docs/PLUGIN-BRIDGE.md` 表同步本次实际安装解析（protocol 1.20.0 / web 0.80.0 / mailbox 0.16.1 / integrity 0.12.0 / auto-unattended 7.6.0）。
+- **本机回环窄口（AGENTS.md）**：operator 文件访问在 `AGENT_DIR` 根额外放行全局工作说明 `AGENTS.md`（real 路径精确相等才放行，小写/备份/其余根文件仍 `403 path_not_allowed`）；`src/files.mjs` + `test/files.mjs` 正/阴控覆盖（含符号链接归一与非 operator 仍拒）。
+- **测试/夹具联动**：`test/web-model.mjs` 新增 B-35 abort 暂存队列时序回归（await 前拍快照 + `--selftest` 阴控）；`test/web-ui.mjs` R2 403 文案分口径（`needToken` 含授权指引、`protectedPath` 不含并禁止误导）；`test/web-attachments-cross.mjs` / `test/web-crossalign.mjs` / `test/web-render.mjs` 等跟随 web 0.80.0 文案与协议 1.20.0；`scripts/check-protocol.mjs` 等门禁同步路径。
+- **文档/路径迁移**：内部计划路径 `.pi/plans/` → `plans/`（README / docs / 脚本 / 测试注释）；`docs/PROTOCOL-COMPAT.md` 契约计数补到 93 端点 / 40 事件 / 148 错误码，矩阵行更新到 0.81.0 / 0.80.0 / 0.66.1；`docs/PROTOCOL.md` / `docs/UI-INTENTS.md` / `docs/WEB-SURFACE.md` / `docs/MIGRATION.md` 同步。
+- **测试/门**：`TMPDIR=/tmp bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`plans/cross-platform/gate.sh --lane spec`/`--selftest` 与 `--lane parity` 全绿；`plans/mobile-r3/gate.sh --lane audit` 全绿；`taskboard index --check` 通过。
+
 ## v0.80.0 — 2026-12-24（审计批次服务端/门禁 + 自动更新 + 回退保真回归；消费 protocol 1.19.0 / web 0.79.0 / android 0.66.0）
 
 > 依赖 pin：pi-hub-protocol ^1.18.0、pi-hub-web 精确 0.79.0、pi-auto-unattended 7.4.0；矩阵行 | 1 | 0.80.0 | 0.79.0 | 0.66.0 |；protocolVersion 仍 1。
@@ -126,7 +137,7 @@
 
 - H-5 跨仓夹具对齐（keepalive-impl-r1）：test/fixtures/keepalive-r2 下全部夹具 镜像 plugin pi-auto-core/test/fixtures/keepalive-r2/manifest.json#mirrorForH5 全量 19 样本（waiting/by-session、waiting/pid、pending、outbox、mailbox-send），test/keepalive-crossrepo-fixtures.mjs 自动探测 plugin 实际路径并逐文件 sha256 对拍（19/19，不再 SKIP）；保留 hub 独有 8 case（20 cases/27 samples）。
 - P2 收尾：scripts/check-i18n.mjs 未知 flag（如 --android）rc=2 不再静默跑 web 门；test/bridge-endpoint.mjs Lane3 条件断言（扫 pi-hub-web/*.js）；test/fork-anchor.mjs F4d 接受 t("actions.forkHistoryIncomplete")；test/smoke.mjs B1b 出界 settingsPackages 改隔离夹具（不再依赖本机 settings）；test/web-render.mjs 新增 N4 坏 root 阴控；test/web-ui.mjs/web-i18n.mjs 同步 turn-actions.js 源拼接与未知 flag 阴控。
-- D-1 隔离演练脚本（.pi/plans/keepalive-impl-r1/drill.sh）已落地并纳入 keepalive gate --lane d1（不在本包）。
+- D-1 隔离演练脚本（plans/keepalive-impl-r1/drill.sh）已落地并纳入 keepalive gate --lane d1（不在本包）。
 
 ## v0.70.2 — 2026-12-21（Windows 单测路径分隔符修复；承载 0.70.0/0.70.1 全部内容）
 
@@ -151,7 +162,7 @@
 - **sudo-bridge-r1 Lane2（协议 1.13.0 additive + 服务端转发）**：`bridge_request`/`bridge_resolved` SSE 事件、`POST /v1/sessions/:id/bridge/:reqId` 端点与 3 新错误码；`src/bridge-server.mjs` codemode 嵌套放宽与 answer/fail 错误码；`src/pi-session.mjs` 转发且密码不进 ring/日志；`src/server.mjs` 路由与传输门（TLS/本机无代理头/逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1` 默认 off，403 fail-closed）；新增 `test/bridge-endpoint.mjs` 正/阴控并登记 `scripts/gate.sh --fast`。
 - **keepalive-impl-r1 h1-h6**：contract v3 waiting/expectWake/回收豁免与 handoff relation 幂等/错误体已在 0.69.0；本轮补齐跨仓夹具 `test/keepalive-crossrepo-fixtures.mjs`、观测字段测试、`docs/PROTOCOL.md` 与 `docs/PLUGIN-BRIDGE.md` 口径清理、`scripts/gate.sh` 改接仓级契约门（旧路径兼容回退）。
 - **N6 回退到任意点位（rewind-any-point-r1 srv-rewind-any）**：`POST /command {text:"/tree <entryId>"}` 接受会话树任意存在 entry（before/at 落点、幂等 `unchanged`、`warnings:["dangling_tool_call"]`、`/tree` 进 `withQueueLock`）；`GET /entries` 非 live 改为读会话文件原始树记录（不 spawn，形状不变）；`docs/PROTOCOL.md` 同步；`test/rewind-tree.mjs` 改判据 + 新增 `test/rewind-any-point.mjs`（正/阴控）。
-- **N4/N5 + dual-client-align-r2 测试与基线**：X49/X50/X51 规范与夹具（`.pi/plans/cross-platform/fixtures/intents/` 与 `fixtures/rewind/`）、`web-parity-fixtures.mjs` 读入、`check-behavior-intents.mjs` A11 行号与 A12 基线复审（android 269 / web 259 / tableIds 41）。
+- **N4/N5 + dual-client-align-r2 测试与基线**：X49/X50/X51 规范与夹具（`plans/cross-platform/fixtures/intents/` 与 `fixtures/rewind/`）、`web-parity-fixtures.mjs` 读入、`check-behavior-intents.mjs` A11 行号与 A12 基线复审（android 269 / web 259 / tableIds 41）。
 - **测试/门**：`bash pi-hub-server/scripts/gate.sh --fast` FAIL=0 SKIP=0；`cross-platform/gate.sh --lane all` rc=0（X1–X51，501 断言）；`keepalive-impl-r1/gate.sh --lane all` 28/0/0；`sudo-bridge-r1/gate.sh --lane lane2` rc=0（提交后复跑）；`dual-client-align-r2/gate.sh --lane all` 23/0/0。
 
 ## v0.69.0 — 2026-12-20（plugin-state-sync-r2：contract v3 waiting/回收口径 + handoff relation 分流；pin web 0.68.1 / auto-unattended 7.4.0）
@@ -162,7 +173,7 @@
 - **handoff 错误体 additive（Q8）**：`POST /v1/handoff` 错误响应增 `retryable`/`retryAfterMs`（429/5xx 可重试 + retryAfterMs，4xx 业务拒收 retryable=false），其余端点不变。
 - **contract v3 waiting 双读（Q1/Q4/Q7）**：`src/auto-status.mjs` 兼容 AUTO_API_VERSION 1/2/3，归一 `waiting`/`expectWake[]`（缺/坏 fail-open）；`parked = keepAlive || pendingWork || waiting`；`WAITING_GRACE_MS=30min` 独立于 `PARKED_GRACE_MS=5min`，有效 waiting 免回收、全部逾期可回收；pi-auto-lease 侧纳入 waiting 续租（plugin 7.4.0）。
 - **插件 pin**：`pi-auto-unattended` 6.1.1→7.4.0（传递 pi-auto-core 0.3.0）；`test/plugin-core-api.mjs` 支持表接受 v1/v2/v3；`docs/PLUGIN-BRIDGE.md` 同步。
-- **测试/门**：新增 `test/handoff-relation.mjs`（54 断言 + 源码变异阴控）、`test/auto-waiting.mjs`（v2/v3 双读 + 4 类 selftest 阴控）；`test/{hub-auto-liveness,liveness-reclaim}.mjs` 同步；`bash .pi/plans/plugin-state-sync-r2/gate.sh --lane all` rc=0；`scripts/gate.sh --fast` FAIL=0（仅既有 plugin-contract-check SKIP）。
+- **测试/门**：新增 `test/handoff-relation.mjs`（54 断言 + 源码变异阴控）、`test/auto-waiting.mjs`（v2/v3 双读 + 4 类 selftest 阴控）；`test/{hub-auto-liveness,liveness-reclaim}.mjs` 同步；`bash plans/plugin-state-sync-r2/gate.sh --lane all` rc=0；`scripts/gate.sh --fast` FAIL=0（仅既有 plugin-contract-check SKIP）。
 
 ## v0.68.4 — 2026-12-20（消费升级 pi-hub-web 0.68.0；含夜间接力 handoff kind=relay 保留）
 
@@ -170,7 +181,7 @@
 
 - **web 消费升级 0.68.0**：N1 abort 后 `/history` 对账补锚点可直接编辑；N2 顶栏四等份用量饼图；N3 排队消息撤回/编辑不回填图片（双端口径）；`package-lock.json`、`README.md`、`docs/PROTOCOL-COMPAT.md` 矩阵同步。
 - **夜间接力契约补齐（nightly-relay-hub-r1，master `ca078f7`）**：`handoff` kind=relay 保留与 lineage 修正，`test/nightly-relay-contract.mjs` 接入 `scripts/gate.sh --fast`。
-- **测试/门**：`test/{web-model,web-render,web-rewind,web-search-backfill,web-ui,web-workspace-groups}.mjs` 补 N1/N2/N3 正控+阴控；`bash .pi/plans/user-todo-20261220/gate.sh --lane all --fast` rc=0、`web-render` rc=0。
+- **测试/门**：`test/{web-model,web-render,web-rewind,web-search-backfill,web-ui,web-workspace-groups}.mjs` 补 N1/N2/N3 正控+阴控；`bash plans/user-todo-20261220/gate.sh --lane all --fast` rc=0、`web-render` rc=0。
 
 ## v0.68.3 — 2026-12-19（重启中断子代理盘点/交接：不假续跑，有界 continuePrompt）
 
@@ -178,7 +189,7 @@
 
 - **重启前采集（captureSubagentHandoff）**：`captureInterrupted` 写入 `interrupted.json` 每会话 additive 字段 `interruptedSubagents/Total/Truncated/CapHit/CapturedAt`；仅收 alive 且非终态（unknown 保留、不写 resumable），次数字段/单行白名单/IO 预算与截断，异常降级不抛。
 - **重启后二次判活（recheckSubagentHandoff）**：按 runId 直读 status.json、不过滤终态（stale reconciliation 改写 failed 的 run 保留并标 `terminal` + `resumable`）；verdict 闭合四值 `still_alive|terminal|interrupted|unknown`；`buildContinuePrompt` 无 handoff 时逐字等于冻结基文案，有 handoff 时拼有界清单（≤2400 码点/≤8 条/单行 JSON 转义/workflow 条目硬性「先查再派发」autoResume 指引），客户端自定义 prompt 逐字不动；新增 `subagentHandoff.phase` 状态机。
-- **测试/门**：新增 `test/restart-handoff.mjs`（正控 56 项 + `--selftest` 阴控 N1–N8/N10–N13，含 workflow child `parentWorkflowRunId` 端到端与 JSON 转义/长度封顶）；`test/{admin,restart-resume,subagents}.mjs` 隔离 `PI_SUBAGENT_RUNS_DIR`；四测试登记进 `scripts/gate.sh --fast`；`bash .pi/plans/restart-subagent-handoff-r1/gate.sh --lane review` rc=0（pass=11 fail=0），reviewer PASS-WITH-NOTES（P1 已关闭）；`scripts/gate.sh --fast` PASS=87 FAIL=0（仅本机 `plugin-contract-check` 既有环境 SKIP rc=77）。
+- **测试/门**：新增 `test/restart-handoff.mjs`（正控 56 项 + `--selftest` 阴控 N1–N8/N10–N13，含 workflow child `parentWorkflowRunId` 端到端与 JSON 转义/长度封顶）；`test/{admin,restart-resume,subagents}.mjs` 隔离 `PI_SUBAGENT_RUNS_DIR`；四测试登记进 `scripts/gate.sh --fast`；`bash plans/restart-subagent-handoff-r1/gate.sh --lane review` rc=0（pass=11 fail=0），reviewer PASS-WITH-NOTES（P1 已关闭）；`scripts/gate.sh --fast` PASS=87 FAIL=0（仅本机 `plugin-contract-check` 既有环境 SKIP rc=77）。
 
 ## v0.68.2 — 2026-12-19（消费升级：pi-hub-protocol ^1.12.1 + pi-hub-web 0.67.0；补发上批未保存的版本组合）
 
@@ -195,7 +206,7 @@
 - **web-render 选择器（acceptance-test-units-r1 阶段 1）**：`test/web-render.mjs` 新增 `--list [--json]`（单元含 id/kind）、`--only=<id[,id...]>`、`--selftest --only=<id[,id...]>`；默认全量行为/输出/退出码不变，断言谓词原文未动。
 - **单元清单**：新增 `test/units/manifest.json` 初版（113 条 = 30 scenario + 83 control，含 id/file/select/covers/controls/tier/timeoutSec）。
 - **selftest 预算热修**：`scripts/gate.sh` 的 `web-render:selftest` 单步预算 300→900 秒（当前实测约 668s，旧预算必超时）。
-- **实跑读数**：全量 normal 167 PASS 与 baseline diff=0；全量 selftest 130 PASS/0 FAIL（历史 128 + 2 OPS 断言）；3 个坏值注入目标单元红、其余单元绿；`bash .pi/plans/acceptance-test-units-r1/gate.sh --lane a` pass=7 fail=0 skip=0。
+- **实跑读数**：全量 normal 167 PASS 与 baseline diff=0；全量 selftest 130 PASS/0 FAIL（历史 128 + 2 OPS 断言）；3 个坏值注入目标单元红、其余单元绿；`bash plans/acceptance-test-units-r1/gate.sh --lane a` pass=7 fail=0 skip=0。
 
 ## v0.68.0 — 2026-12-19（重启控制台：活跃会话全量明细 + 逐会话重建选择 + CLI 不截断）
 
@@ -203,14 +214,14 @@
 
 - 服务端 src/admin.mjs / src/server.mjs：/v1/admin/status 的 liveSessions 全量明细（preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason，含空会话）+ interrupted 逐行 resumeSelected/prompt/continueNotified/reason；/v1/admin/restart|update 新增 resumeSessions（重建白名单，空数组=都不重建）与 resumePrompts（per-session 继续提示）并落进 restart-intent.json / interrupted.json；planResume 跳过 resumeSelected:false（reason=deselected）且候选可带 continuePrompt；坏入参 400 invalid_resume_selection。
 - CLI src/cli/*.mjs：liveSessionLines 默认不截断（11 个会话全部列出，仍带 pid + 新增 cwd；limit 仅显式传入时生效）；restart / update 新增 --resume-sessions <id,...> / --skip-sessions <id,...> / --resume-prompt <text>（支持唯一前缀），与手机端控制台同口径。
-- 判据/门（实跑）：test/admin.mjs（白名单/自定义提示/deselected/非法入参/status 明细，含阴控）、test/cli-restart-guard.mjs（默认不截断 + 选择器）、test/update-cli.mjs/test/sessions-live-pid.mjs 更新；bash scripts/gate.sh --fast FAIL=0 SKIP=0；契约 1.12.0 + gen --write 同步 web/android 生成物与锁；check-behavior-intents A12 基线经复审 247→251（安卓重启控制台 4 个入口，见 .pi/plans/platform-intent-r1/A12-BASELINE.md §6）。
+- 判据/门（实跑）：test/admin.mjs（白名单/自定义提示/deselected/非法入参/status 明细，含阴控）、test/cli-restart-guard.mjs（默认不截断 + 选择器）、test/update-cli.mjs/test/sessions-live-pid.mjs 更新；bash scripts/gate.sh --fast FAIL=0 SKIP=0；契约 1.12.0 + gen --write 同步 web/android 生成物与锁；check-behavior-intents A12 基线经复审 247→251（安卓重启控制台 4 个入口，见 plans/platform-intent-r1/A12-BASELINE.md §6）。
 
 ## v0.67.3 — 2026-12-19（web 消费升级 0.66.1 + web-group-ux-r1 判据）
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.66.1`；矩阵行 `| 1 | 0.67.3 | 0.66.1 | 0.56.1 |`；协议不变不重发。
 
 - **web 消费升级**：pin `pi-hub-web` 0.66.0 → **0.66.1**（分组切换条无未分组/新建分组按钮/新建表单去模型/选文件夹不弹自身候选），`package-lock.json`、README、`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 矩阵同步。
-- **web-group-ux-r1 判据**：`test/web-workspace-groups.mjs` 纯函数/接线更新（无未分组 tab、新建表单 createOnly、旧未分组值回落全部）；`test/web-render.mjs` 场景 WG 更新（无未分组 chip / 新建分组 / 再次点当前自定义组开管理）；`test/web-cwd-picker.mjs` 新增选文件夹后不冒同值气泡断言；`test/web-new-session.mjs`/`web-ui.mjs` 断言新建表单无重复模型选择；`INTERACTION-SPEC` X19 更新 + 新增 X20（意图真源 `.pi/plans/web-group-ux-r1/INTENT.md`）。
+- **web-group-ux-r1 判据**：`test/web-workspace-groups.mjs` 纯函数/接线更新（无未分组 tab、新建表单 createOnly、旧未分组值回落全部）；`test/web-render.mjs` 场景 WG 更新（无未分组 chip / 新建分组 / 再次点当前自定义组开管理）；`test/web-cwd-picker.mjs` 新增选文件夹后不冒同值气泡断言；`test/web-new-session.mjs`/`web-ui.mjs` 断言新建表单无重复模型选择；`INTERACTION-SPEC` X19 更新 + 新增 X20（意图真源 `plans/web-group-ux-r1/INTENT.md`）。
 - **门（实跑）**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`check-compat` PASS=10；`check-behavior-intents` FAIL=0 ACCOUNT=0（A12 棘轮 247/234 不变）；`check-i18n --web/--android --strict-zero` PASS；跨平台 spec gate `--lane spec`/`--selftest` PASS。
 
 ## v0.67.2 — 2026-12-19（web 消费升级 0.66.0 + workspace-groups-r1 判据/门）
@@ -219,7 +230,7 @@
 
 - **web 消费升级**：pin `pi-hub-web` 0.65.0 → **0.66.0**（工作区自定义分组 X19 / 固定标记 / 会话列表菜单精简 / 上翻滚动不回拉），`package-lock.json`、README、`docs/PLUGIN-BRIDGE.md` 与 `docs/PROTOCOL-COMPAT.md` 矩阵同步。
 - **workspace-groups-r1 判据**：新增 `test/web-workspace-groups.mjs`（纯函数 + 接线 + 3 条坏实现 `--selftest` 阴控），接入 `scripts/gate.sh --fast`；`test/web-render.mjs` 新增场景 WG（真 DOM：建组→切 tab→组内 `pinnedFirst`→未分组→搜索跨组→删组回落）；`test/web-ui.mjs` 模型层清单补齐 `workspace-groups.js`（模型层 19→20 文件，DOM-free 门同步）。
-- **A12 入口基线复审更新**：android 234→247、web 232→234（X19 新增分组切换条/移动/管理弹层入口），同步 `.pi/plans/platform-intent-r1/A12-BASELINE.md` §6；B 表落点行号随源码位移更新。
+- **A12 入口基线复审更新**：android 234→247、web 232→234（X19 新增分组切换条/移动/管理弹层入口），同步 `plans/platform-intent-r1/A12-BASELINE.md` §6；B 表落点行号随源码位移更新。
 - **门（实跑）**：`bash scripts/gate.sh --fast` FAIL=0 SKIP=0；`check-behavior-intents` PASS（ACCOUNT=0）；`check-web-model-layer` 20/20；web-render（含场景 WG）PASS。
 
 ## v0.67.1 — 2026-12-18（configDir 解析单一真源：trim / env.HOME，对齐 pi-hub-client#hubConfigDir）
@@ -244,7 +255,7 @@
 
 > 依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.64.0`；plugin 契约 pin `pi-mailbox 0.12.3` / `pi-session-integrity 0.10.1` / `pi-auto-unattended 6.1.1`；矩阵行 `| 1 | 0.66.0 | 0.64.0 | 0.54.0 |`。
 
-- **平台可移植性门（A2/A5/A6/A7/A8/A11–A15）**：新增 `check-web-model-layer.mjs`（模型层 19 文件 DOM-free + Node 无 DOM 导入）、`check-platform-boundary.mjs` + 两份白名单（server 20 文件 / android 20 文件，注释豁免/A5=A7 清单一致断言）、`check-behavior-intents.mjs`（B 级意图表 + 共享解析器 `scripts/lib/intent-table.mjs`：A11 声明定义/调用窗口、A12 入口基线、A14 渲染层同名禁定义存量归零、A15 不做登记）；跨端行为夹具 78 条（`.pi/plans/cross-platform/fixtures/intents/`）+ `parity-check.mjs` + `--lane parity`；A2 协议自足默认转绿（`../pi-hub-protocol`）；全部带 `--selftest` 阴性控制。
+- **平台可移植性门（A2/A5/A6/A7/A8/A11–A15）**：新增 `check-web-model-layer.mjs`（模型层 19 文件 DOM-free + Node 无 DOM 导入）、`check-platform-boundary.mjs` + 两份白名单（server 20 文件 / android 20 文件，注释豁免/A5=A7 清单一致断言）、`check-behavior-intents.mjs`（B 级意图表 + 共享解析器 `scripts/lib/intent-table.mjs`：A11 声明定义/调用窗口、A12 入口基线、A14 渲染层同名禁定义存量归零、A15 不做登记）；跨端行为夹具 78 条（`plans/cross-platform/fixtures/intents/`）+ `parity-check.mjs` + `--lane parity`；A2 协议自足默认转绿（`../pi-hub-protocol`）；全部带 `--selftest` 阴性控制。
 - **plugin 桥接层对接**：依赖精确 pin 升到 `pi-mailbox 0.12.2→0.12.3`（透传 `pi-session-inject`/`pi-session-registry 0.1.0`）、`pi-session-integrity 0.10.1`、`pi-auto-unattended 6.1.1`；新增 `docs/PLUGIN-BRIDGE.md`（桥接真源/版本表/plugin 侧重构与废置影响/未决待对接项）；契约面零变化，契约门实跑全绿。
 - **UI confirm 超时二次兜底**：`src/pi-session.mjs` 在 `ui_request.timeout` 到期（TTL `timeout+5s`/15min）主动回 `extension_ui_response {id,cancelled:true}`，扩展未自带超时也不会永久挂起；新增 `test/ui-confirm-timeout.mjs`（12 断言 + 阴控）并接入 `gate.sh --fast` 与 CI；`PROTOCOL.md`/README 同步。
 - **模型层/夹具/文档同步**：`check-web-model-layer` 清单随 web 模型层抽离更新到 19 文件；`test/web-model/web-ui/web-live-status/web-parity-fixtures/web-render` 同步新纯模块路径；`check-subagent-panel` 断言与 i18n/R5 真源同步。
@@ -275,7 +286,7 @@
 
 ## 未发布（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`）
 
-> 计划：套件根 `.pi/plans/boot-slim-b4/PLAN.md`。**不 bump `package.json` 版本**（发版另批）；
+> 计划：套件根 `plans/boot-slim-b4/PLAN.md`。**不 bump `package.json` 版本**（发版另批）；
 > 本版未动生产 systemd/配置。背景：boot 调度已于 2026-12-18 切流到 pi-taskboard（B3）。
 
 - **删除（历史面，约 1,200 行）**：`src/boot.mjs`（770）、`src/cli/boot.mjs`（331）、`src/desktop-gate.mjs`（102），
@@ -298,7 +309,7 @@
 
 ## v0.64.0 — 2026-12-18（解耦兼容门 + 发布形态门；双端 i18n 全量清零；X17/X18 交互统一；README/npm 元数据校订）
 
-> 计划：套件根 `.pi/plans/suite-decouple-ui-i18n-r1/`。依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.62.0`；
+> 计划：套件根 `plans/suite-decouple-ui-i18n-r1/`。依赖 pin：`pi-hub-protocol ^1.11.0`、`pi-hub-web` 精确 `0.62.0`；
 > 安卓 `0.53.0`（versionCode 82）；矩阵行 `| 1 | 0.64.0 | 0.62.0 | 0.53.0 |`。
 
 - **单一兼容矩阵门 `scripts/check-compat.mjs`（C1..C10 + `--selftest`）**：一份门核完全部解耦错版面——契约 `protocolVersion`/sha ↔
@@ -309,7 +320,7 @@
 - **双端 i18n 收口（web 硬编码 778 → 0、android 923 → 0）**：`scripts/check-i18n.mjs` web 侧新增 `--strict-zero` 与两条阴控，
   android 侧 `pi-hub-android/scripts/check-i18n.mjs --strict-zero` 同步；`web-i18n.mjs` 覆盖切语言即时生效/持久化/回退链/缺键告警，
   `test/web-*` 中文断言改键化后全绿。
-- **双端交互统一与 SPEC（X17/X18）**：`docs/UI-INTENTS.md` 与 `.pi/plans/cross-platform/INTERACTION-SPEC.md` 增 X17（i18n 二期/locale 格式化）与 X18
+- **双端交互统一与 SPEC（X17/X18）**：`docs/UI-INTENTS.md` 与 `plans/cross-platform/INTERACTION-SPEC.md` 增 X17（i18n 二期/locale 格式化）与 X18
   （悬浮 pill 方向 / 过程中部，web 已同步安卓），`test/web-ui.mjs` / `web-render.mjs` / `web-model.mjs` / `web-subagent.mjs` 补断言与阴控。
 - **文档与 npm 元数据**：根/四子仓 README 与 8 份 docs 按四仓解耦重写（旧单仓路径、旧默认值、旧截图说明清零）；
   `package.json` description/keywords 去「内置 web」并指向 GitHub homepage/bugs；npm `readme` 与仓库 README 同源。
@@ -331,7 +342,7 @@
 
 ## v0.63.0 — 2026-12-18（B4 hub 瘦身：退役 boot 判定/CLI/单元/`install --boot`；保留 `POST /v1/sessions {boot:true}`）
 
-> 计划：`.pi/plans/boot-slim-b4/PLAN.md`；复核：独立 reviewer **PASS-WITH-NOTES**（0 P0 / 1 P1 / 3 P2；P1+P2 已修）。
+> 计划：`plans/boot-slim-b4/PLAN.md`；复核：独立 reviewer **PASS-WITH-NOTES**（0 P0 / 1 P1 / 3 P2；P1+P2 已修）。
 > 依赖 pin：`pi-hub-protocol ^1.10.1` / `pi-hub-web 0.61.2`；矩阵行 `0.63.0 / 0.61.2 / 0.52.1`。
 
 - **删除**：`src/boot.mjs`、`src/cli/boot.mjs`、`src/desktop-gate.mjs`、`src/boot-cost.mjs`（`costFromSessionFile`/`costTodayByCwd` 并入 `src/usage.mjs`，行为逐行一致）、
@@ -343,7 +354,7 @@
 
 ## v0.62.0 — 2026-12-18（automation-boundaries-r1 + boot 注入单通道收敛；协议包 1.10.0）
 
-> 计划与复核：套件根 `.pi/plans/automation-boundaries-r1/`（HUB-REPORT）与 `.pi/plans/boot-inbox-converge/`（REVIEW）。
+> 计划与复核：套件根 `plans/automation-boundaries-r1/`（HUB-REPORT）与 `plans/boot-inbox-converge/`（REVIEW）。
 > 依赖 pin：`pi-hub-protocol ^1.10.0` / `pi-hub-web 0.61.0`；`docs/PROTOCOL-COMPAT.md` 矩阵行同步为 0.62.0 / 0.61.0 / 0.51.0。
 > 本版**未改** `systemd/**`、未重启生产 hub、未切 boot timer。
 
@@ -357,8 +368,8 @@
 
 ## v0.61.0 — 2026-12-18（dispatch-r17：重启/更新续接与远程自更新默认开 + 子代理重派提示；协议包 1.9.1）
 
-> 计划与复核：套件根 `.pi/plans/dispatch-r17/`（s-cont 实现，独立复核 REVIEW-server-web：源码层 OK、0 P0 / 0 P1）；
-> 本仓 lane 报告 `.pi/plans/dispatch-r17/LANE-release.md`。`protocolVersion` 仍 1；本版**未改** `systemd/**`、未重启生产 hub。
+> 计划与复核：套件根 `plans/dispatch-r17/`（s-cont 实现，独立复核 REVIEW-server-web：源码层 OK、0 P0 / 0 P1）；
+> 本仓 lane 报告 `plans/dispatch-r17/LANE-release.md`。`protocolVersion` 仍 1；本版**未改** `systemd/**`、未重启生产 hub。
 
 - **`resumeAfterRestart` 默认 true**（用户 2026-12-18 口径 A）：`src/settings.mjs` 的 `DEFAULT_RESUME_AFTER_RESTART` 改 true；
   `src/admin.mjs` 的 `resolveResumeFlag` 三源（请求 boolean > settings > env）都未给值时回落 true；显式 settings/env=0/请求 `resume:false` 仍生效。
@@ -384,8 +395,8 @@
 
 ## v0.60.0 — 2026-12-18（dispatch-r15 + dispatch-r16：协议门/错误码补齐 + 上限口径不限 + 客户端 i18n/子代理视图配套；协议包 1.9.0）
 
-> 计划/复核：容器仓 `.pi/plans/dispatch-r15/`（四子仓总门 50 PASS / 0 FAIL / rc=0，独立复核 PASS-WITH-NOTES）与
-> `.pi/plans/dispatch-r16/`（admin-stuck）；`protocolVersion` 仍 1（只增端点字段/错误码，不改既有语义）。
+> 计划/复核：容器仓 `plans/dispatch-r15/`（四子仓总门 50 PASS / 0 FAIL / rc=0，独立复核 PASS-WITH-NOTES）与
+> `plans/dispatch-r16/`（admin-stuck）；`protocolVersion` 仍 1（只增端点字段/错误码，不改既有语义）。
 > 本版**未改** update/admin-update 实现与 `systemd/**`（生产 hub 不重启）。
 
 - **协议包 1.9.0**：`pi-hub-protocol` 端点字段 schema 二期（17 条客户端高频端点补 `request`/`response.fields`，字段面端点 4 → 21）
@@ -405,7 +416,7 @@
 
 ## v0.59.0 — 2026-12-17（dispatch-r13/r14：全局 SSE 实时状态 + 附件交互 + 协议字段 schema + web 多选/固定/压缩前历史；协议包 1.8.0）
 
-> 计划/复核：容器仓 `.pi/plans/dispatch-r13/`、`.pi/plans/dispatch-r14/`（双批总门全绿，独立复核 PASS-WITH-NOTES）；`protocolVersion` 仍 1（只增端点/字段/schema）。
+> 计划/复核：容器仓 `plans/dispatch-r13/`、`plans/dispatch-r14/`（双批总门全绿，独立复核 PASS-WITH-NOTES）；`protocolVersion` 仍 1（只增端点/字段/schema）。
 
 - **协议包 1.8.0**：新增端点 `GET /v1/events` 全局 SSE（`global-events`）；`session-entries.clients` 补 `web`；字段 schema 二期（38 事件 `fields` + `sessions-list`/`workspaces`/`workspaces-inactive`/`session-inactive` 的 `request`/`response.fields`，`bin/schema.mjs` 单一口径，生成器产出 web `EVENT_FIELDS`/`ENDPOINT_FIELDS` 与 Android `ProtoField`/`EndpointFields`/`EVENT_FIELDS`/`ENDPOINT_FIELDS`）。
 - **服务端全局 SSE（U4 根因）**：`/v1/events` 连接即发 `live_sessions` 快照并广播 `session_live/live_sessions/session_added/session_deleted`，无 `id:`/seq 不占会话回放；兼容 per-session SSE；`test/global-events.mjs`（20 断言 + 3 类阴控）接入 `gate.sh --fast`。
@@ -416,7 +427,7 @@
 
 ## v0.58.0 — 2026-12-17（dispatch-r12：会话不活跃/判活三态回收 + U6 服务端根治 + web 细调与行内编辑；协议包 1.7.0）
 
-> 计划与复核：容器仓 `.pi/plans/dispatch-r12/`（S1/S2/S3/W1/W2/A1/A2/A3/C1；`gate.sh --lane all` PASS，复核 `REVIEW.md`）；`protocolVersion` 仍 1（契约只增端点/字段/事件 clients）。
+> 计划与复核：容器仓 `plans/dispatch-r12/`（S1/S2/S3/W1/W2/A1/A2/A3/C1；`gate.sh --lane all` PASS，复核 `REVIEW.md`）；`protocolVersion` 仍 1（契约只增端点/字段/事件 clients）。
 
 - **协议包 1.7.0**：新增端点 `POST /v1/sessions/:id/inactive`（body `{inactive:boolean}`，非布尔 400 `invalid_inactive`、未知会话 404 `session_not_found`）；`settings-get/set` 与 `live_sessions`/`session_live` clients 补 `android`；sessions 摘要行只增 `inactive`/`liveness`。
 - **会话级不活跃**：`sessions-inactive.json`（0600 原子写/坏文件降级空表）+ `inactive:true` 写标记并 stop live 进程（只 stop 不删文件/不发 `session_deleted`）+ `inactive:false` 幂等删标记不 spawn；显式打开/续会话与 `DELETE ?delete=1` 成功清标记；`planResume` 跳过已标记会话（reason=`inactive`）。
@@ -426,18 +437,18 @@
 
 ## v0.57.1 — 2026-12-16（客户端消费生成契约端点表 + android I-4 + 跨端门拆仓修复；协议包 1.6.0）
 
-> 计划与复核：容器仓 `.pi/plans/protocol-ui-unify-r1/`（W-P/W-A/W-U/W-G/W-F 五 lane + R-1 交互差异审计；独立 reviewer PASS，P1 已修）；`protocolVersion` 仍 1（仅生成器增 `ENDPOINT_PATHS`，契约字节未变）。
+> 计划与复核：容器仓 `plans/protocol-ui-unify-r1/`（W-P/W-A/W-U/W-G/W-F 五 lane + R-1 交互差异审计；独立 reviewer PASS，P1 已修）；`protocolVersion` 仍 1（仅生成器增 `ENDPOINT_PATHS`，契约字节未变）。
 
 - **协议包 1.6.0（生成器）**：`pi-hub-protocol/bin/gen.mjs` 给 `ProtocolGenerated.kt` 增生成物 `ENDPOINT_PATHS: Map<String, String>`（契约 77 条 id→path 模板，按契约顺序）；web 生成物与既有常量逐字节不变；两份 `protocol.lock.json` 的 packageVersion 随包版本更新为 1.6.0。
 - **web 端点拼装消费生成表**：新增手写 `protocol-path.js#endpointPath(id, params)`（与契约包同口径：`:name` 占位 `encodeURIComponent`，未知 id/缺参/多参抛 `RangeError`）；13 个模块 56 处调用点从 `/v1/...` 字面量改为契约 endpoint id（查询串与方法不变）；`app.js` 保持 ≤400 行，`composer.js`/`messages.js` 拆出 `ui-request.js`/`message-parts.js` 回落 ≤800 行。新门 `test/web-protocol-paths.mjs`（含 9 类 selftest 坏样本）接入 `scripts/gate.sh --fast` 与 CI。
 - **android 端点拼装**：新增 `ProtocolPaths.kt#path(id, ...)`（`URLEncoder` 编码，未知 id/缺参/多参/重复参抛 `IllegalArgumentException`）；`Api.kt` 54 处调用点改走契约 id；`protocol-check.mjs` 增「Api.kt 无契约端点路径字面量残留」判据与 selftest 坏样本；新增 `ProtocolPathsTest` 7 条。
-- **android I-4「收起全部过程 / 展开全部过程」**：按会话持久化 prefs `processFolded`；`ProcessExpand.kt` 的 `foldedAll` 为最高优先级（压过 auto 展开与单组态，流式新组继承折叠）；顶栏 ⋯ 菜单项 + `// intent:I-4` 标记；切换走既有回锚通道一次 `scrollToItem`；`ProcessFoldTest` 8 条、`check-ui.sh #102`；`.pi/plans/client-intent-r1/INTENT.md` 与 `docs/UI-INTENTS.md` 同步。
-- **跨端门修拆仓路径**：`.pi/plans/cross-platform` 的 `spec-check`/`api-parity`/`INTERACTION-SPEC.md` 迁到四子仓布局（旧路径兜底映射有 selftest）；`api-parity` 修未定义 `WEB` 并改从 `pi-hub-protocol/endpoints.json` 取 id→path；`check-protocol.mjs`/`api-parity` 均识别 `endpointPath("id")`/`ProtocolPaths.path("id")` 消费形态，未知 id 判红。
+- **android I-4「收起全部过程 / 展开全部过程」**：按会话持久化 prefs `processFolded`；`ProcessExpand.kt` 的 `foldedAll` 为最高优先级（压过 auto 展开与单组态，流式新组继承折叠）；顶栏 ⋯ 菜单项 + `// intent:I-4` 标记；切换走既有回锚通道一次 `scrollToItem`；`ProcessFoldTest` 8 条、`check-ui.sh #102`；`plans/client-intent-r1/INTENT.md` 与 `docs/UI-INTENTS.md` 同步。
+- **跨端门修拆仓路径**：`plans/cross-platform` 的 `spec-check`/`api-parity`/`INTERACTION-SPEC.md` 迁到四子仓布局（旧路径兜底映射有 selftest）；`api-parity` 修未定义 `WEB` 并改从 `pi-hub-protocol/endpoints.json` 取 id→path；`check-protocol.mjs`/`api-parity` 均识别 `endpointPath("id")`/`ProtocolPaths.path("id")` 消费形态，未知 id 判红。
 - **门/测试**：`web-ui.mjs`/`web-subagent.mjs` 断言升级为同时接受字面量与契约 id 形态；`check-ui-intents.mjs` 修拆仓后 selftest 扫描面回落；`scripts/gate.sh --fast`、跨端 spec/api/selftest、`check-ui.sh`、android 单测 896 tests 全绿。
 
 ## v0.57.0 — 2026-12-16（server `/tree` 错误码与 `/history` 树缓存 + web 折叠竞态/过程组稳定）
 
-> 计划与复核：容器仓 `.pi/plans/backlog-p2-r1/`（三条 lane：S1/W1/A1，reviewer 独立复核均 PASS）；零协议变更（protocol 1.5.0）；版本组合 server 0.57.0 / web 0.57.0 / android 0.45.0。
+> 计划与复核：容器仓 `plans/backlog-p2-r1/`（三条 lane：S1/W1/A1，reviewer 独立复核均 PASS）；零协议变更（protocol 1.5.0）；版本组合 server 0.57.0 / web 0.57.0 / android 0.45.0。
 
 - **server `/tree` 两条未生效 409 补稳定 code + hint**：`navigateSessionTree` 的「prompt 未被扩展处理」与「leafId 与目标 parentId 不一致」两分支改回契约已声明的 `busy` 并附中文 `hint`（含具体原因），`docs/PROTOCOL.md` 错误码表/`/command` 段同步；`test/rewind-tree.mjs` R7 断言与 `--selftest` 坏样本同步。
 - **server live `/history` 树缓存**：`get_entries`（无 since）1 s TTL 缓存 + 会话状态指纹（id/sessionFile/seq/lastActivity/status/isStreaming/isCompacting/messageCount/closed）失效 + `requireLive` 写入口与 `/tree` 前后显式失效 + generation 防并发旧回填；活动路径/分页/total/响应字段口径不变。新增 R11a–d 缓存断言与 3 个 selftest 坏样本。
@@ -453,7 +464,7 @@
 
 ## v0.56.0 — 2026-12-16（活跃工作区细粒度增量：additive SSE + web 就地 patch；协议包 1.5.0）
 
-> 计划与复核：容器仓 `.pi/plans/workspace-live-status-r1/`（与 pi-plugins 侧 agent 两轮 mailbox 协调：插件侧无改动面，只守 additive/降级边界）；协议包 1.4.1 → 1.5.0（只增事件，protocolVersion 仍 1）。
+> 计划与复核：容器仓 `plans/workspace-live-status-r1/`（与 pi-plugins 侧 agent 两轮 mailbox 协调：插件侧无改动面，只守 additive/降级边界）；协议包 1.4.1 → 1.5.0（只增事件，protocolVersion 仍 1）。
 
 - **服务端两条 additive 全局 SSE 帧**（无 `id:` 行、不占会话 `seq`，与 `session_added` 同层走 `newSessionClients`）：`live_sessions`（连上 `/events` 的 `live` 边界后补一帧全量快照，断线重连对账）、`session_live`（registry 里 live 会话 open / status 变化 / stop / idle reap / evict 时广播；字段 `id,cwd,live,status,lastStatus,isStreaming,isCompacting,updatedAt,reason?,ts`；`live:false` 的 `reason` 为 `stop|reap|evict` 且 `cwd` 仍取自会话）。registry 新增 `onLiveEvent` 观察口（按 status/isStreaming/isCompacting 去重，重复同状态不刷帧）；`/v1/health`、`/v1/workspaces`、既有帧形状零改动。
 - **web 细粒度增量更新**：新增 `web/live-status.js`（纯状态层 + 轻 DOM 层）——收到 `session_live`/`live_sessions` 只 patch 受影响会话行徽标/状态点与该工作区组头 `.group-live` 绿点（组头判据一律按组内行数据 + live 集合 recompute，不做 `±1` 增量计数；同帧重复到达幂等），当前会话自己的 `status`/`settled` 也走同一增量 path，不整表重拉/不整棵重画/不丢滚动与搜索态。`live_sessions` 语义 = 全量替换（快照外的旧 live 行置 `live:false,lastStatus:"done"`）。
@@ -464,7 +475,7 @@
 
 ## v0.55.2 — 2026-12-16（拆仓独立运行 / live turnIndex 对齐 / 回放去重 / 过程组只展开最近块）
 
-> 计划与复核：hi-hub 容器仓 `.pi/plans/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）；三仓各自独立版本（server 0.55.2 / web 0.55.3 / android 0.44.0）。
+> 计划与复核：hi-hub 容器仓 `plans/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）；三仓各自独立版本（server 0.55.2 / web 0.55.3 / android 0.44.0）。
 
 - **拆仓独立运行**：`pi-hub-protocol` / `pi-hub-web` / `pi-hub-android` 拆成并排独立仓；服务端按兄弟仓路径解析（`PI_HUB_*_REPO` 可覆盖），依赖 `pi-hub-web@0.55.3`，CI 并排 checkout；兼容矩阵同步为 server 0.55.2 / web 0.55.3 / android 0.44.0。
 - **live turnIndex 改按 user 消息推进**：`turn_start` 只表达思考状态，不再推进 `turnIndex`（pi 带工具的一轮会发多次）；`user` 的 `message_start` 才推进，与历史/attach 口径一致，避免 live key 漂移导致回放时旧消息被追加到末尾。`test/events-passthrough.mjs` / `test/web-render.mjs` 补断言。
@@ -475,7 +486,7 @@
 
 ## v0.55.1 — 2026-12-16（子代理只读提示对齐 / turnGroupAuto null 安全 / 升级中断信号转发 / 测试漂移）
 
-> 计划与复核：`.pi/plans/r14-fixups-r1/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）。
+> 计划与复核：`plans/r14-fixups-r1/`（零协议变更，协议包仍 1.4.1 / protocolVersion 1）。
 
 - **web 子代理只读提示对齐安卓**：`steerUiState` 增 `showReadOnlyNote = !enabled`，`renderSteerUi` 按它隐藏 `#subagent-view-note`——caps 含 `subagent-steer` 时不再显示「只读（续跑请在主机上用 subagent_resume）」旧文案（与安卓 `SubagentPanel.kt:177`/`SubagentUi.kt:245` 同口径）；旧服务端（caps 缺失）仍保留静态默认可见。`test/web-subagent.mjs` 补三态断言 + DOM 接线/静态默认断言 + 阴控，并修 `complete.meta` 漂移断言（toolCount null 不显示工具段）。
 - **`turnGroupAuto(null)` 不抛**：`web/model-view.js` 解构改 `input ?? {}`；`test/web-model.mjs` 加 null 样本与第二阴控（无兜底解构必红）。
@@ -485,7 +496,7 @@
 
 ## v0.55.0 — 2026-12-15（子代理热区/过程组标题/排队撤回回显/流式与排队编辑/斜杠子命令/更新重启续接）
 
-> 计划：`.pi/plans/{subagent-hotzone-fix-r1,process-stats-dividers-r1,queue-retract-echo-r1,web-stream-queue-edit-r1,slash-subcommand-r1,restart-update-resume-r1}/`（零协议破坏，协议包仍 1.4.1 / protocolVersion 1）。
+> 计划：`plans/{subagent-hotzone-fix-r1,process-stats-dividers-r1,queue-retract-echo-r1,web-stream-queue-edit-r1,slash-subcommand-r1,restart-update-resume-r1}/`（零协议破坏，协议包仍 1.4.1 / protocolVersion 1）。
 
 - **子代理热区与计数**：workflow 容器 run（`mode:"workflow"`）不再与子 run 双计/重复展示；web `turnCount/toolCount=null` 不显示 0；`workspaceHotZone` = 当前排序前 N ∪ live>0 ∪ 当日 lastUsedAt ∪ activePath。
 - **web 过程组标题/分隔线**：过程组标题统一 `过程 · 思考 N 轮、调用工具 M 次`（流式草稿实时计数）；`.thinking-body`/`.tool-body` 上下 `1px dashed` 分隔。
@@ -498,19 +509,19 @@
 
 ## v0.54.0 — 2026-12-15（attach 去重 + 过程组不反复折叠 + 回滚改原地换叶 + 搜索一键清空）
 
-> 计划：`.pi/plans/suite-followup-r1/PLAN.md`、`.pi/plans/process-group-fold-r1/PLAN.md`、`.pi/plans/hub-rewind-tree-r1/PLAN.md`、`.pi/plans/search-clear-r1/PLAN.md`（零协议变更，协议包仍 1.4.1）。
+> 计划：`plans/suite-followup-r1/PLAN.md`、`plans/process-group-fold-r1/PLAN.md`、`plans/hub-rewind-tree-r1/PLAN.md`、`plans/search-clear-r1/PLAN.md`（零协议变更，协议包仍 1.4.1）。
 
 - **attach 记录去重（R2）**：`src/attached-session.mjs#emitRecord` 按 `rec.id` 做有界 FIFO 记账（`ATTACH_EMITTED_MAX=4096`），重同步/重读不再重发同一 message（不 emit、不推进 turnIndex/messageIndex/messageCount/state）；无 `rec.id` 旧记录保持旧行为；`test/owner-attach.mjs` 新增 5 用例（52 passed）。
 - **web 过程组流式不再反复折叠/展开**：组级 auto 改 `turnGroupAuto({hasStreamingItem,isTailTurn,sessionStreaming})`（`web/model-view.js`）+ `hooks.turnRunning`，末轮跨 message/工具段保持展开、仅在 `settled` 收敛一次；块级思考/工具卡加 `latchAutoShown` 自动展开闩锁（跑完/定稿不再自动收）；`settled` 先 `setStreamingUi(false)` 再 `patchItem`；用户折叠/收起本轮/收起全部优先级不变。`test/web-render.mjs` 新场景 N + selftest 旧形状必红。
 - **回滚/回滚并编辑改回「同会话原地换叶」**：新增 hub 扩展 `extensions/hub-tree.js`（`/hub-rewind <entryId>` → `ctx.navigateTree(entryId,{summarize:false})`），builtin `/tree <entryId>` 落地（不换 session id/文件、不写 lineage、不广播 session_added；显式分叉仍走 `/fork`）；`/history` 对 live 会话按 `get_entries` 活动路径回溯（`activeHistoryMessages`，根回滚 leaf==null 返回空历史，attach 回 409 `attached_read_only`）；web 回滚刷新丢 `live:true` 旧项（`renderHistoryPreservingLive({keepLive:false})`）；`EditResend` 失败回填语义保留。
 - **fork 子代理血缘**：`src/subagent-runs.mjs` 归属接受当前会话及祖先链（`parentSession` + `hubParentOf`），`childSessionOf` 允许祖先 sessionRoot（越界仍拒）；`forkSession` 有活跃子代理时先返 409 `busy` + hint（避免 pi-subagents `session_before_fork` 确认框 30s 超时）；新增 `test/rewind-tree.mjs`/`test/history-tree.mjs`/`test/subagents-fork-lineage.mjs`。
 - **搜索一键清空（web）**：`#session-search` 旁增 `#btn-search-clear`（`aria-label/title="清空搜索"`，仅非空可见），点击清值 + `state.search=""` + `olderBannerDismissed=false` + `renderDrawer()` + `scheduleSearchBackfill()` + 回焦；隐藏 webkit 原生 cancel；`searchClearVisible` 纯函数 + 场景 SC。
-- **P2 清理**：删死状态 `searchTotal`；`sessionTruncated` D4 注释留痕；组尾计数未知显示「加载更早会话」；`workspaceOlderLabel(0)` 显示「加载更早工作区」；`package.json#files` 增 `extensions`；`.pi/plans/hub-gaps/gate.sh` A2 允许根依赖 `pi-hub-protocol`。
+- **P2 清理**：删死状态 `searchTotal`；`sessionTruncated` D4 注释留痕；组尾计数未知显示「加载更早会话」；`workspaceOlderLabel(0)` 显示「加载更早工作区」；`package.json#files` 增 `extensions`；`plans/hub-gaps/gate.sh` A2 允许根依赖 `pi-hub-protocol`。
 - **门**：hub `gate --fast`、`hub-gaps --all`、`rewind-tree --selftest`、`web-rewind --selftest`、各 lane 门与独立 reviewer 复核均 PASS（P0/P1=0）。
 
 ## v0.53.0 — 2026-12-15（web 抽屉分页下沉 + 缓存口径修复 + 排队撤回）
 
-> 计划：`.pi/plans/dispatch-r11/PLAN.md`（波 2 W2 + 波 3 W4）。
+> 计划：`plans/dispatch-r11/PLAN.md`（波 2 W2 + 波 3 W4）。
 
 - **抽屉缓存口径**：非翻页 `loadSessions` 改 upsert 合并（不再整块覆盖已翻窗口）；`olderBannerDismissed` 只在显式刷新/搜索词变化时清；`searchTotal` 与 `sessionTotal` 分离；读 `state.sessionTruncated` 接入横幅判据。
 - **会话翻页下沉到工作区组内**：组内「加载更早会话」走 `GET /v1/sessions?cwd=…&before=…&hide_empty=1`（三态 cursor/total/loading，幂等合并）；抽屉一级横幅改语义为「加载更早工作区（不活跃 N 个）」（不活跃口径同 Android `WorkspaceTier` DORMANT 档）。
@@ -520,7 +531,7 @@
 
 ## v0.52.0 — 2026-12-15（hub 空闲回收不杀活跃会话 + 等待件 lease 续活 + 协议夹具补齐与门接线）
 
-> 审计与修复：`.pi/plans/suite-triage-r1/PLAN.md`、`.pi/plans/decouple-g5-r1/PLAN.md`。
+> 审计与修复：`plans/suite-triage-r1/PLAN.md`、`plans/decouple-g5-r1/PLAN.md`。
 
 - **空闲回收只回收可回收空闲会话**（`src/registry.mjs#reap`）：改用 `onlyIdle: true`（复用 `#isEvictableIdle`，真实形状走 `state ?? session`），流式中/压缩中会话即使 `lastActivity` 陈旧也不再被 `stop("idle")`；`evictIdle` 口径不变。`docs/PROTOCOL.md` 补充「等待件持有者应周期性 `POST /v1/sessions/:id/lease` 续活」。新增 `test/registry-evict.mjs` 用例（陈旧 streaming/compacting reap=0、陈旧 idle 仍回收、`touch()` 后续活）含阴性控制。
 - **协议夹具补齐（G5）**：新增 `protocol/fixtures/errors/{fork_anchor_unresolved,invalid_inactive,invalid_path}.json`（errors 104/107 → 107/107）；`protocol/fixtures.test.mjs`、`protocol/test.mjs`、`test/web-fixtures.mjs`、`scripts/gen-protocol.mjs --check` 接入 `scripts/gate.sh --fast` 与 CI（此前未接门，漏补夹具无人发现）。
@@ -529,7 +540,7 @@
 
 ## v0.51.0 — 2026-12-15（工作区不活跃标记 + boot 定时竞态修复 + 协议包 1.3.0）
 
-> 用户 2026-12-15 09:1x 口述（计划：`.pi/plans/mobile-ux-r1/PLAN.md`、`.pi/plans/median-boot-forensics-r1/PLAN.md`）。
+> 用户 2026-12-15 09:1x 口述（计划：`plans/mobile-ux-r1/PLAN.md`、`plans/median-boot-forensics-r1/PLAN.md`）。
 
 - **工作区「不活跃」标记**（mobile-ux-r1 契约 A）：新模块 `src/workspace-inactive.mjs`（`~/.config/pi-hub/workspaces-inactive.json`，0600 原子写，读坏降级空表）；`GET /v1/workspaces` 每行只增 `inactive` 布尔；新路由 `POST /v1/workspaces/inactive {path,inactive}`（400 `invalid_path`/`invalid_inactive`，`true` 时停掉该工作区全部 live 会话——只 stop 不删文件、不发 `session_deleted`，回 `{ok,path,inactive,stopped,failed}`）；`pi-hub boot` 判定链在 `disabled` 后、`existsDir` 前 `skip reason=inactive`。
 - **web 侧**：抽屉新增「已标记不活跃（N）」折叠段 + 组菜单「标记为不活跃 / 取消不活跃标记」（切走当前会话、切回自动复活）；I-5「收起本轮」左缘居中浮动 pill（仅折当前轮、后续新块不重开、走 R4 补偿回锚）；意图真源 `INTENT.md`/`UI-INTENTS.md`/`check-ui-intents.mjs` 槽位同步为 `left × center`。
@@ -538,7 +549,7 @@
 
 ## v0.50.0 — 2026-12-15（web：跳转条真悬浮 + 折叠态记忆 + 阅读焦点锚定 + 六报项修复 + update 瘦身）
 
-用户 2026-12-14 报项（计划：`.pi/plans/{web-fix-r2,web-scroll-anchor-r1,cli-update-r1}/PLAN.md`）。
+用户 2026-12-14 报项（计划：`plans/{web-fix-r2,web-scroll-anchor-r1,cli-update-r1}/PLAN.md`）。
 
 - **跳转条真悬浮**（web-fix-r2 P7）：`↑ 最早` / `↓ 最新` 两条占位横条改 absolute 零高浮层（`pointer-events:none`，胶囊 `auto`，`#messages` 上下预留 44/48px 可达）；正文可视高度比 0.791 → **0.852**，常驻占位条 80px → **16.8px**；只读提示搬回 composer 流内行。
 - **折叠态记忆**（web-fix-r2 P7b）：新叶子 `web/fold-memory.js`（`rememberFold/recallFold/clearFoldMemory`，未命中 `null`），点「↑ 最早」/「加载更早」整屏重画后过程组与思考/工具子块展开态逐一回放，切会话清表。
@@ -555,7 +566,7 @@
 
 ## v0.49.0 — 2026-12-14（web：过程改轮级 + 附件卡片/预览 + 会话页固定框瘦身 + fork 锚点修复）
 
-用户 2026-12-14 14:2x–16:3x 四报项（计划：`.pi/plans/{web-process-turn-r1,web-attachments-r1,web-layout-r1,fork-anchor-r1}/PLAN.md`）。
+用户 2026-12-14 14:2x–16:3x 四报项（计划：`plans/{web-process-turn-r1,web-attachments-r1,web-layout-r1,fork-anchor-r1}/PLAN.md`）。
 
 - **「过程」组改轮级（对齐安卓）**：组边界改成 `user`（换轮）与「正文非空的 assistant」（收组）两处；
   组内容 = 本轮所有 thinking + 工具卡，组 key 冻结 `grp:<turnKey>:<ordinal>`（重贴复用同一节点）；
@@ -578,11 +589,11 @@
 ## v0.48.0 — 2026-12-14（意图抽象单一真源 + web `↑ 最早` 上提到顶边 + 协议包 1.1.0 重发）
 
 用户 2026-12-14 12:5x / 13:5x：`↑ 最早` 贴在左下与「收起过程」叠在一起；客户端需要「协议独立 + 意图抽象」。
-计划与真源：套件根 `.pi/plans/client-intent-r1/{INTENT.md,PLAN.md,gate.sh}`。
+计划与真源：套件根 `plans/client-intent-r1/{INTENT.md,PLAN.md,gate.sh}`。
 
 - **意图抽象（新增机检）**：`docs/UI-INTENTS.md`（人读转写）+ `scripts/check-ui-intents.mjs`（零依赖，T1 表解析 /
   T2 表↔两端代码标记双向核对 / T3 R1 方向一致 / T4 R2 槽位独占 / T4b 冻结槽位锁 / T5 R4 折叠必须回锚）。
-  真源仍是 `.pi/plans/client-intent-r1/INTENT.md`；新增 `I-5`「收起本轮」词条与 R4 规则（整块折叠必须自带落点判据）。
+  真源仍是 `plans/client-intent-r1/INTENT.md`；新增 `I-5`「收起本轮」词条与 R4 规则（整块折叠必须自带落点判据）。
   接入 `scripts/gate.sh --fast` 的 `ui-intents` 步（android 源码缺席 ⇒ 77 灰，不是绿）。
 - **web `I-1` 落点**：`↑ 最早` 从 `#jump-row`（消息区**之下**）上提到 `#messages` **之前**的整条 `#jump-oldest-row`
   （`top × 整条占位`，不浮动、不盖正文）；`#jump-row` 只留 `↓ 最新`（`I-2`）。
@@ -598,7 +609,7 @@
 
 ## v0.47.0 — 2026-12-14（`/v1/sessions?cwd=` 组内分页 + web「加载更早」不再卡在加载中）
 
-用户 11:30 截图（dispatch-r11 波 1，计划 `.pi/plans/dispatch-r11/PLAN.md`）。
+用户 11:30 截图（dispatch-r11 波 1，计划 `plans/dispatch-r11/PLAN.md`）。
 
 - **`GET /v1/sessions?cwd=<path>`（只增参数，`protocolVersion` 仍 1）**：先在服务端 trim（空/纯空白 ≡ 不带、不抛 400），
   再用 `/v1/workspaces` 的同一把尺子做 POSIX 归一化（去尾 `/`、合并 `//`、消 `.`/`..`）后**精确相等**筛选；
@@ -612,7 +623,7 @@
   因此真实路径以空格开头/结尾的工作区无法用 `cwd=` 精确命中）；契约 `sessions-list.summary` 同步。
 - 读数：`session-cwd-page` 34 PASS；`web-ui` 563 PASS（`--selftest` 3 条旧形状必红）；`web-render` PASS；
   `scripts/gate.sh --fast` `FAIL=0 SKIP=0`；`check-protocol --strict` `FAIL=0 WARN=1`（契约 76 / web 36 / android 48）。
-  独立 reviewer **PASS**（P0/P1=0，P2 见 `.pi/plans/dispatch-r11/S1W1-REVIEW.md`）。
+  独立 reviewer **PASS**（P0/P1=0，P2 见 `plans/dispatch-r11/S1W1-REVIEW.md`）。
 
 ## v0.46.0 — 2026-12-14（web「过程」收成一行，对齐安卓一键省略工作过程）
 
@@ -707,7 +718,7 @@
 ## v0.43.0 — 2026-12-13（子代理 steer 端点落地 + `caps` 能力位）
 
 用户 2026-12-13 18:5x：「为后续 subagent 的 steer 接口接线」——dispatch-r4 只留了客户端缝，
-dispatch-r5 的可行性报告（`.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）实测出「通道 A」可用，本版落地。
+dispatch-r5 的可行性报告（`plans/dispatch-r5/R1-STEER-FEASIBILITY.md`）实测出「通道 A」可用，本版落地。
 
 - **新端点** `POST /v1/subagents/:runId/steer {session, text, childId?}` → `202 {accepted:true, runId, channel:"prompt"}`。
   实现 = 通道 A：把 `/subagents-steer <runId>[ --child <id>] <text>` 当作 prompt 投给该 run 的父 live 会话，
@@ -736,7 +747,7 @@ dispatch-r5 的可行性报告（`.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`
 - 顶栏 `status` 事件的 busy 集合补 `starting`（与 `LIVE_RUNNING_STATES` / 安卓同表）。
 - 判据：`test/web-model.mjs` 361 → **365**（五态表 + `newestUnread` 正负样本 + `lastStatus==running` 规则），`--selftest` 368（**3 组**阴性控制：删 `starting`、漏 `lastStatus==running`、未读改回「所有未读」，各自必红）；`test/web-ui.mjs` 520 → **522**（§28b 样式**块体**取样：蓝点/蓝环/绿基底/关键帧/抽屉接线 + 两条规则断言），`--selftest` 578（**5 组**阴性控制，含新增两条）。
 - 体量：`web/model.js` 799 → 782 行（状态语义搬进新叶子模块 `web/model-status.js` 82 行），全模块回到 800 行门内，`web-modules` 无孤儿/无环。
-- 复核：独立 reviewer 用同一 gate 重跑 + 自造 5 组变异（`.dot.busy`→`--warn`、streaming→绿实心、抽屉改回 `marks.unread`、`isCompletedRow` 恒真、主机段塞回弹层面板）全部必红，verdict PASS（`.pi/plans/dispatch-r5/REVIEW.md`）。
+- 复核：独立 reviewer 用同一 gate 重跑 + 自造 5 组变异（`.dot.busy`→`--warn`、streaming→绿实心、抽屉改回 `marks.unread`、`isCompletedRow` 恒真、主机段塞回弹层面板）全部必红，verdict PASS（`plans/dispatch-r5/REVIEW.md`）。
 
 ## v0.41.1 — 2026-12-13（回滚不再「跳太多」：命名与确认）
 
@@ -761,7 +772,7 @@ dispatch-r5 的可行性报告（`.pi/plans/dispatch-r5/R1-STEER-FEASIBILITY.md`
   正文滚顶；父会话 `state.sessionId`/流/草稿一律不动。
 - 定时器收敛为单枚 `pollTimer` + `clearPoll()`（关层/Esc/换行三路都清），只读红线未动（不开 SSE、无写入口）。
 - steer 只留缝：`subagent.js#steerPlan()` 无能力位 ⇒ `server_no_steer`；UI 是 **disabled** 的「steer · 服务端未接线」，
-  **不发任何请求**；建议契约写在 `.pi/plans/dispatch-r4/W3.md` §4。
+  **不发任何请求**；建议契约写在 `plans/dispatch-r4/W3.md` §4。
 - 判据：`test/web-subagent.mjs` 27 → **63 条**，`--selftest` 4 类坏实现全红（不清旧轮询/去世代守卫/steer 不看能力位等）；
   `test/web-ui.mjs` 4 条旧形状谓词按新形状收口（意图不变，各配阴性控制）。
 - 协议门新增 `scripts/check-protocol.mjs#PLANNED_CLIENT_PATHS`（每條 `{path,reason,owner}`，总数上限 2，只出 WARN；
@@ -929,7 +940,7 @@ hub 进程的 cwd 是另一个目录。hub 原样存下它之后：
 
 **用户 2026-12-13 报**：在 hub Web 里只点进一个会话看一眼，该会话就被标记为活跃并进入写保护
 （手机端写命令 `409 attached_read_only`）；pi 原生 TUI 里 resume 进去看一眼，另一端也跟随成只读。
-与 pi-plugins 协商定稿的 A 契约见 `.pi/plans/peek-mode-r1/PLAN.md`（对方落点
+与 pi-plugins 协商定稿的 A 契约见 `plans/peek-mode-r1/PLAN.md`（对方落点
 `pi-plugins/.pi/plans/peek-semantics-20261213/`）。
 
 **为什么以前会这样**：`GET /v1/sessions/:id/events` 走 `requireLive()` ⇒ `registry.open()` ⇒ spawn pi
@@ -989,7 +1000,7 @@ hub 进程的 cwd 是另一个目录。hub 原样存下它之后：
 另外客户端没有很方便的回到最早会话开头的方式——用户只能不停地点击『加载更早』。进度滑块往上拖
 也会撞到『加载最早』。……活跃的会话应该提前加载本轮，web直接复用磁盘文件，安卓则拉取会话文件到本地，
 以便不需要频繁的加载，还需要提供一键回到顶部的服务」。调研读数与取舍见
-`pi-hub/.pi/plans/history-reach-r1/DRAFT.md`（新目录，含全部实测）。
+`pi-hub/plans/history-reach-r1/DRAFT.md`（新目录，含全部实测）。
 
 **进度滑块块高上限（web，纯视觉）**
 
@@ -1100,7 +1111,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 ## v0.35.0 — 2026-12-13（输入缓冲区按会话隔离 + 协议独立包 + web 独立发布 + 契约 diff 门）
 
 **用户 2026-12-13**：①网页版没做到安卓那种「每个会话各留一份输入缓冲区（文字 + 文件）」，切会话会丢输入；
-②继续做协议独立抽象 + web/服务端解耦（草案 `pi-hub/.pi/plans/decouple-r4/EVAL.md`）。
+②继续做协议独立抽象 + web/服务端解耦（草案 `pi-hub/plans/decouple-r4/EVAL.md`）。
 
 **输入缓冲区按会话隔离（web，对上安卓 ui-r16 R6）**
 
@@ -1148,7 +1159,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 - 修法：`preview` 只记**首条非空**用户消息（`if (trimmed && !meta.preview)`），后续轮次一律不覆盖；
   纯空白消息不算一句。`readFilePreview`（续会话语义）与客户端回退链（name → preview → 新会话）不变。
 - 测试：新增 `test/session-title.mjs`（索引层首条口径 / 追加第 4 轮后标题不变 / 命名会话 / 空首句 /
-  路由层透传 + 坏样本自证），并接进 `pi-hub/.pi/plans/hub-gaps/gate.sh` 的 webui 与 all 两条 lane。
+  路由层透传 + 坏样本自证），并接进 `pi-hub/plans/hub-gaps/gate.sh` 的 webui 与 all 两条 lane。
 
 ## v0.34.0 — 2026-12-12（工作区排序三档：最近活跃 / 客户端交互 / 工作区体积）
 
@@ -1166,7 +1177,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
   切会话 / 点工作区组头记一次客户端交互（`state.recentWorkspaces`），每次重画记 `state.workspaceOrder`。
 - `web/state.js` 新增 `STORE_KEYS.workspaceSort` 与 `workspaceSortMode` / `recentWorkspaces` / `workspaceOrder` 三个状态位。
 - 测试：`test/web-model.mjs` 新增 X7 段 11 条（循环/坏值/三档/未分类最后/确定性/LRU）；`test/web-ui.mjs`
-  钉住按钮/持久化/上下文；`.pi/plans/ui-r18/check-web-sort.mjs` 在真 Firefox 里点完三档（W1–W5）。
+  钉住按钮/持久化/上下文；`plans/ui-r18/check-web-sort.mjs` 在真 Firefox 里点完三档（W1–W5）。
 
 ## v0.33.0 — 2026-12-12（开机拉起配额 + 排队消息撤回/编辑）
 
@@ -1255,7 +1266,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 - **网页兼容元数据**：`web/package.json` 的 `piHub:{protocolVersion,serverMin}` 与契约/服务端版本对齐（门禁断言）。
 - 顺带修的上游门过期判据：`check-protocol` 认生成常量（映射由契约喂入）并给 web 静默阈值补「字面量或派生」判据；
   `cross-platform` 规范断言路径跟随拆模块；`hub-gaps` A3 白名单支持目录前缀（新增夹具不再逐条列）。
-- 门：`bash .pi/plans/decouple-r3/gate.sh --lane all` = 0（FAIL=0 SKIP=0），`--selftest` 7 类坏样本必红；
+- 门：`bash plans/decouple-r3/gate.sh --lane all` = 0（FAIL=0 SKIP=0），`--selftest` 7 类坏样本必红；
   `bash scripts/gate.sh --all` = 0（13 步含 smoke）；npm 包内含 `protocol/fixtures/`。
 
 ## v0.31.2 — 2026-12-12（依赖预检口径落地 + 文案与实测对齐）
@@ -1356,7 +1367,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 - **`/v1/health` 增 `protocolVersion`**：客户端据此判断对面 hub 的契约能力，不再拿产品版本号猜。
   真源是契约顶层 `protocolVersion`；服务端常量在 `src/protocol.mjs`，两者不一致由门禁红。
 - **契约随包发布**：`package.json` 的 `files` 补 `protocol`（此前 npm 包里 README 引用的「唯一真源」根本不存在）。
-- 门禁：`bash .pi/plans/protocol-r2/gate.sh --lane all`；`--selftest` 5 条坏样本（删事件/客户端标注不符/
+- 门禁：`bash plans/protocol-r2/gate.sh --lane all`；`--selftest` 5 条坏样本（删事件/客户端标注不符/
   客户端用未声明错误码/文档表删行/`files` 去掉 protocol）全部必红。
 
 ## v0.27.1 — 2026-12-11（CLI：老 hub 场景的版本错配读数）
@@ -1392,7 +1403,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
   > legacy `admin.json`）；`restart --resume/--no-resume` 写 `restart-intent.json`；只有**重启意图 + ≤10 min** 的
   `interrupted.json` 快照才会恢复，普通 `stop` → `start` 不恢复；恢复只 `registry.open`（不重发消息、不跑工具）。
   协议与边界：`docs/OPS-PROTOCOL.md`。
-- 门禁：`bash .pi/plans/decouple-r1/gate.sh --lane all`、`bash .pi/plans/ops-stability-r1/gate.sh --lane all`
+- 门禁：`bash plans/decouple-r1/gate.sh --lane all`、`bash plans/ops-stability-r1/gate.sh --lane all`
   均 PASS（含 `--selftest`）；`hub-gaps --lane core/server/web/webui` 与 `cross-platform --lane spec/api` 全绿。
 
 ## v0.26.2 — 2026-12-11（依赖声明对齐 + 锁文件）
@@ -1480,7 +1491,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 
 **公网 IPv6 直连进候选表（双栈监听 + 手机走流量也能连、不占 VPN）**
 
-- 实测前提（`.pi/plans/remote-access-r1/RESULT-E1-IPV6.md`）：手机电信 4G → CERNET IPv6 主机，
+- 实测前提（`plans/remote-access-r1/RESULT-E1-IPV6.md`）：手机电信 4G → CERNET IPv6 主机，
   `GET /v1/sessions` **200 @ 91 ms**、`ping6` avg **47.9 ms**、197 KB 静态资源 **728 KB/s**，全程零中继、零 VPN。
 - 根因：`classifyInterfaces()` 以前直接丢掉所有 IPv6（`family !== "IPv4"` → continue），于是「绑了具体公网地址」时
   `firstRunGuide` 的 `phoneUrls` 永远为空，首启 banner 误报「现在只监听回环」，用户照着走 USB/Tailscale 而不去试 v6。
@@ -1516,7 +1527,7 @@ reviewer 独立复核 PASS，且两条阴性控制都做红（刻度 0 改回 `a
 - 实测（本机）：取数 14.7 s → **0.68 s**；`pi-hub update --check` 13.6 s → **1.0–1.5 s**；
   整条 `update --yes --force --no-restart`（查版本 → 装 → 核 PATH）**1.08 s**。
 - 回归：`test/update-check.mjs` 新增 5 条 `curlArgs` 断言（`--retry 0` / 总时限 / 连接超时 / URL 收尾），
-  `node test/check-syntax.mjs` 110/110、`bash .pi/plans/hub-gaps/gate.sh --all` = PASS（0 fail 0 skip）。
+  `node test/check-syntax.mjs` 110/110、`bash plans/hub-gaps/gate.sh --all` = PASS（0 fail 0 skip）。
 
 ## v0.25.3 — 2026-12-10
 
@@ -1714,8 +1725,8 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - **`abort → idle`**：`stopOld:true` 只调 pi 的 `abort`，旧会话落 `idle`，**不会**被标成
   `lastStatus=error`（客户端把红点当交接失败），hub 也不 kill 子进程。
 - 验收：`test/handoff.mjs`（87 条：纯逻辑 + 隔离 hub 端到端 + 血缘落盘 0600 + 窄令牌白名单/403/revoke
-  + `liveSessionEnv` 注入，全程不 spawn 真 pi），并接入 `.pi/plans/hub-gaps/gate.sh` 的 server lane；
-  `bash .pi/plans/hub-handoff-r1/check.sh` 全 PASS。
+  + `liveSessionEnv` 注入，全程不 spawn 真 pi），并接入 `plans/hub-gaps/gate.sh` 的 server lane；
+  `bash plans/hub-handoff-r1/check.sh` 全 PASS。
 
 ## v0.22.3 — 2026-12-09
 
@@ -1838,7 +1849,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - 顺手清掉 `.rail` 的重复 CSS 块（同一文件里写了两份）。
 - 测试：`test/web-ui.mjs` 更新 ‹/› 相关旧断言，新增「☰ 唯一 + fixed 坐标 + 三类留白」「aria 同步」
   「删除工作区全链路（全量统计 / 确认文案 / 逐个 DELETE 容错 / 本地入口清理 / 未分类隐藏）」共 10 条；
-  `bash .pi/plans/hub-gaps/gate.sh --all` 与 suite master gate 归零；新增断言做过 6 处变异自证
+  `bash plans/hub-gaps/gate.sh --all` 与 suite master gate 归零；新增断言做过 6 处变异自证
   （删 `position:fixed` / 删窄屏 aria 守卫 / 删确认文案的「不删磁盘」/ 删入口清理 / 删除集合换回 `ids` /
   给 `.app` 加 `transform` 让 fixed 漂移，各自必红，恢复后绿）。
 
@@ -1858,7 +1869,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
   `.group-live` 阴影改用 `color-mix(in srgb, var(--ok) 20%, transparent)`，浅色主题跟随。
 - 测试加固（`test/web-ui.mjs`）：`#menu` 内按钮数必须正好 5（多一个重复入口即红）、绿点 `hidden = !groupHasActive(group)`、
   `showNewSessionForm(target)` 正向 + 旧 `openNewSession(target)` 负向、宽屏 ☰ 恒藏、清单落地后重定位；
-  `bash .pi/plans/hub-gaps/gate.sh --lane webui` 归零；守卫三条断言做过变异自证（删在飞抛错 / 删 `finally` 复位 /
+  `bash plans/hub-gaps/gate.sh --lane webui` 归零；守卫三条断言做过变异自证（删在飞抛错 / 删 `finally` 复位 /
 删 ＋ 连点静默，各自必红，恢复后绿）。
 
 ## v0.20.0 — 2026-12-09
@@ -1876,7 +1887,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - 入口去重（同一动作全屏只留一个入口，低频才进 `⋯`）：`⋯` 菜单删除与直达条重复的 分叉 / 导出 / 分享 / 压缩 /
   用量，只留 重命名 / 检查更新 / 设置 / 删除 / 退出登录；直达条 6 键成为高频会话动作的唯一入口。
 - 闸门：`test/web-ui.mjs` 更新 6 条旧断言并新增「入口去重 + 活跃标识」12 条（含防回归：`⋯` 里不得再出现那 5 个 id）；
-  `bash .pi/plans/hub-gaps/gate.sh --lane web|webui` 归零。
+  `bash plans/hub-gaps/gate.sh --lane web|webui` 归零。
 
 ## v0.19.0 — 2026-12-08
 
@@ -1898,7 +1909,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - 新增 `test/settings.mjs`（20 条：取值/优先级/坏文件/权限/registry 真按 settings 判定 + 改完即时生效）与
   `test/web-model.mjs` 的 `turnTails`/`sessionIndicator` 纯函数用例；`test/web-routes.mjs` 增 8 条
   `/v1/settings` 路由断言；`test/web-ui.mjs` 增 22 条静态不变量；`test/registry-evict.mjs` 加 `_isolate`
-  垫片（避免本机真实 settings.json 污染判定）。`bash .pi/plans/hub-gaps/gate.sh --all` 与 master gate 归零。
+  垫片（避免本机真实 settings.json 污染判定）。`bash plans/hub-gaps/gate.sh --all` 与 master gate 归零。
 
 ## v0.18.0 — 2026-12-08
 
@@ -1943,7 +1954,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - `test/changelog.mjs` 只检查**最新**版本段：v0.17.4 段本身只有 2 条，所以 `hub-gaps --all` 仍红；
   本版段按门槛写满 3 条（这条就是第 1 条）。
 - 代码零改动：v0.17.4 的 tag/资产保持不动；本版只为让本地 `hub-gaps --all` 与 master gate 的 `B1 server gate` 归零。
-- 复核命令：`node test/changelog.mjs`、`bash .pi/plans/hub-gaps/gate.sh --all` 均应为 0；CI tag run 仍只做语法+单测+pack。
+- 复核命令：`node test/changelog.mjs`、`bash plans/hub-gaps/gate.sh --all` 均应为 0；CI tag run 仍只做语法+单测+pack。
 
 ## v0.17.4 — 2026-12-08
 
@@ -2128,7 +2139,7 @@ hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff
 - **owner 掉线自动退出**：attach 会话每轮复查指针，主人消失/心跳过期就先发 `settled` 再 `stop("owner_gone")`，
   下一次写请求自然改走 spawn。重启 hub 仍是**人工步骤**（不自动重启）。
 - 新增 `test/owner-attach.mjs`（29 条断言：判活矩阵 / attach-vs-spawn / 只读投影 / 信箱字段与 0600 / 409 只读 /
-  tail 事件 / **坏样本自证**「判活改成恒 false ⇒ attach 断言必须红」），接入 `.pi/plans/owner-attach/gate.sh`；
+  tail 事件 / **坏样本自证**「判活改成恒 false ⇒ attach 断言必须红」），接入 `plans/owner-attach/gate.sh`；
   `test/lock-per-turn.mjs`、`test/smoke.mjs` 不回归。
 - README 新增「attach 模式」章节（202 契约、四条边界：无 token 流 / 不发 user_message / 写接口 409 / 重启是人工步骤）。
 

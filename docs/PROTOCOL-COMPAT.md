@@ -2,7 +2,7 @@
 
 > 机检（单一兼容门）：`node pi-hub-server/scripts/check-compat.mjs`（C1..C10，带 `--selftest` 阴控）。
 > 它一次核完整张矩阵：契约 ↔ `pi-hub-protocol` 包版本 ↔ `pi-hub-web` 的 `piHub`/生成物/lock ↔
-> `pi-hub-android` 的生成物/lock ↔ `pi-hub-server` 的依赖 pin 与 `PROTOCOL_VERSION`；
+> `pi-hub-android` 的生成物/lock ↔ `pi-hub-server` 的依赖声明（`latest`/范围，不锁精确版本）与 `PROTOCOL_VERSION`；
 > 任一处读不到/对不上就红（某个仓整体缺席 ⇒ 相关行 SKIP、整体 rc=77，**SKIP 不是通过**）。
 > `node pi-hub-server/test/protocol.mjs` 另读本表当前 `protocolVersion` 那一行，与 ① 契约
 > `pi-hub-protocol` 的 `endpoints.json` 的 `protocolVersion`、② `pi-hub-server/package.json` 的 `version`、
@@ -13,7 +13,7 @@
 
 | protocolVersion | 服务端 pi-hub-server | 网页 pi-hub-web | 安卓 versionName |
 |---|---|---|---|
-| 1 | 0.80.0 | 0.79.0 | 0.66.0 |
+| 1 | 0.81.0 | 0.80.0 | 0.66.1 |
 
 - 一列一仓一产品版本号；同一行 = 同一代协议下「这三份实现互为兼容」的发布组合。
 - `protocolVersion` 只描述**线缆形状**（端点/事件/错误码/字段 schema），与产品版本号是两件事。
@@ -38,16 +38,16 @@
 
 | 面 | 声明位置 | 机检 |
 |---|---|---|
-| 契约 | `pi-hub-protocol` 的 `endpoints.json` 的 `protocolVersion`（当前 1；82 端点 / 38 事件 / 125 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
+| 契约 | `pi-hub-protocol` 的 `endpoints.json` 的 `protocolVersion`（当前 1；93 端点 / 40 事件 / 148 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
 | 协议包 | `pi-hub-protocol/package.json` 的 `name` / `version` | `check-compat` C2；`node pi-hub-protocol/bin/gen.mjs --check` |
-| 服务端 | `package.json#dependencies["pi-hub-protocol"]` pin + `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
+| 服务端 | `package.json#dependencies["pi-hub-protocol"]` 声明（`latest`/范围，不锁精确版本）+ `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
 | 网页 | `pi-hub-web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `pi-hub-web/package.json#piHub.protocolVersion` 与 `serverMin` + `pi-hub-web/protocol.lock.json` | `check-compat` C3/C4/C5；`node pi-hub-protocol/bin/gen.mjs --check`；`test/web-build.mjs` |
-| 服务端 ↔ 网页 | `package.json#dependencies["pi-hub-web"]` **精确版本 pin** = web 包 `version` | `check-compat` C6 |
+| 服务端 ↔ 网页 | `package.json#dependencies["pi-hub-web"]` 声明为 `latest`/范围（**禁止精确 pin**），且声明满足 web 包版本 | `check-compat` C6 |
 | 安卓 | `app/src/main/java/dev/pi/hub/ProtocolGenerated.kt` 的 `VERSION`（生成物）+ `pi-hub-android/protocol.lock.json` | `check-compat` C7/C8；`node pi-hub-protocol/bin/gen.mjs --check`；`node pi-hub-android/scripts/protocol-check.mjs` |
 
 - `serverMin`（web 的 `piHub.serverMin`）是「这份 web 要求的最低服务端版本」（旧 hub 缺端点的兜底声明），
   必须 ≤ 服务端当前版本；**不是同发约束**——web 与 server 版本可独立演进而只靠 `protocolVersion` 兼容。
-- `pi-hub-web` 只发 `dist/`，产物耦合必须锁死，所以服务端对它是精确 pin（范围符会让装到的 web 与验过的 dist 不是一份）。
+- 依赖声明统一用 `@latest`（本仓 `package.json` 写 `"latest"`），不再锁精确版本；本仓也不保留 `package-lock.json`（无依赖锁，安装取当刻 `latest`，CI 用 `npm install`）。`check-compat` C6/C9 只核依赖声明（禁精确 pin、`latest`/范围满足并排仓版本），不核对已装 `node_modules` 内容（干净 `npm install` 会拉 registry 版，与并排仓 HEAD 未必同源）。跨版本产物同源由 `check-protocol.mjs`、`gen.mjs --check` 与各 `protocol.lock.json` 兜底；发布顺序固定为 protocol → web → server，发布后以 `npm install` 拉取刚发布的包。
 - 客户端拿 `/v1/health.protocolVersion` 判断「对面这支 hub 认不认我这批字段/事件」，**不要**用产品版本号判断。
 
 ## 兼容性靠什么兜住
