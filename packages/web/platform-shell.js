@@ -90,6 +90,26 @@ export function shellStopSpeak() {
   return invokeOk("stopSpeak", []);
 }
 
+/**
+ * 注册 TTS 播完回调（壳 `evaluateJavascript` → shim `_onSpeakDone` → 这里挂的 `shell.onSpeakDone`），
+ * 返回取消函数。无桥（无 `window.PiHubShell`）时是 no-op；shim 晚于 boot 注入，所以同时听
+ * `pihub:shell-ready`（同 `shellBindIncomingShare` 的竞态处理）。
+ */
+export function shellOnSpeakDone(handler) {
+  if (typeof handler !== "function" || typeof window === "undefined") return () => {};
+  const attach = () => {
+    const shell = shim();
+    if (shell) shell.onSpeakDone = handler;
+  };
+  attach();
+  if (typeof window.addEventListener === "function") window.addEventListener("pihub:shell-ready", attach);
+  return () => {
+    if (typeof window.removeEventListener === "function") window.removeEventListener("pihub:shell-ready", attach);
+    const shell = shim();
+    if (shell && shell.onSpeakDone === handler) shell.onSpeakDone = null;
+  };
+}
+
 /** 纯文本系统分享（`ACTION_SEND text/plain`）；无桥返回 false。 */
 export function shellShareText(text, title) {
   return invokeOk("shareText", [String(text ?? ""), String(title ?? "")]);

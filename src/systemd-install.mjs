@@ -29,6 +29,8 @@ export function serviceNameOf(unitName = DEFAULT_UNIT_NAME) {
 
 export const HUB_ENV_NAME = "hub.env";
 export const UPDATE_CACHE_NAME = "update-cache.json";
+/** `install --dry-run` 遮 TOTP secret 用的占位串（只遮 `PI_HUB_TOTP_SECRET` 的值）。 */
+export const REDACTED_SECRET = "<redacted>";
 /** systemctl 单次操作的上限：daemon-reload / enable 正常都是亚秒级，卡住就是真有东西拖着。 */
 export const SYSTEMCTL_TIMEOUT_MS = 4000;
 
@@ -158,6 +160,26 @@ export function removeHubEnvKey(content, key) {
 }
 
 /**
+ * 把 hub.env 全文里的 `PI_HUB_TOTP_SECRET` 的值换成 `<redacted>`（T10 / E-T10-3）。
+ * 只遮这一个键：注释行（`#PI_HUB_TOTP_SECRET=…`）与其余行原样保留，空值不算 secret。
+ * @returns {{content:string, redacted:boolean}}
+ */
+export function redactHubEnvSecret(content) {
+  let redacted = false;
+  const lines = String(content ?? "")
+    .split("\n")
+    .map((line) => {
+      const match = /^(\s*PI_HUB_TOTP_SECRET\s*=)(.*)$/.exec(line);
+      if (!match) return line;
+      const value = match[2].trim();
+      if (!value || value === REDACTED_SECRET) return line;
+      redacted = true;
+      return `${match[1]}${REDACTED_SECRET}`;
+    });
+  return { content: lines.join("\n"), redacted };
+}
+
+/**
  * 从 hub.env 全文里读一个键的生效值（注释行不算）。`--totp` 判断「已有 secret」用它。
  */
 export function readHubEnvValue(content, key) {
@@ -234,6 +256,124 @@ export function writePlan(plan, { fsImpl = fs } = {}) {
 }
 
 /**
+ * 逐行 unified diff（LCS；默认 3 行上下文）：`--write-unit` 遇到已存在且内容不同的 unit 时打印差异。
+ * 两份内容相同返回 ""。
+ */
+export function unifiedDiff(oldText, newText, { from = "a", to = "b", context = 3 } = {}) {
+  const oldStr = String(oldText ?? "");
+  const newStr = String(newText ?? "");
+  if (oldStr === newStr) return "";
+  const a = oldStr.split("\n");
+  const b = newStr.split("\n");
+  const n = a.length;
+  const m = b.length;
+  // dp[i][j] = a[i..] 与 b[j..] 的 LCS 长度
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  // ops: [" ", 行, 旧行号, 新行号]（行号是 0-based 的「已消耗行数」）
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      ops.push([" ", a[i], i, j]);
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push(["-", a[i], i, j]);
+      i += 1;
+    } else {
+      ops.push(["+", b[j], i, j]);
+      j += 1;
+    }
+  }
+  while (i < n) {
+    ops.push(["-", a[i], i, j]);
+    i += 1;
+  }
+  while (j < m) {
+    ops.push(["+", b[j], i, j]);
+    j += 1;
+  }
+  const changed = [];
+  for (let k = 0; k < ops.length; k += 1) if (ops[k][0] !== " ") changed.push(k);
+  const out = [`--- ${from}`, `+++ ${to}`];
+  let idx = 0;
+  while (idx < changed.length) {
+    const first = changed[idx];
+    const start = Math.max(0, first - context);
+    let last = first;
+    while (idx + 1 < changed.length && changed[idx + 1] - last <= context * 2 + 1) {
+      idx += 1;
+      last = changed[idx];
+    }
+    const end = Math.min(ops.length - 1, last + context);
+    const slice = ops.slice(start, end + 1);
+    const oldOps = slice.filter((op) => op[0] !== "+");
+    const newOps = slice.filter((op) => op[0] !== "-");
+    const oldStart = oldOps.length ? Math.min(...oldOps.map((op) => op[2])) + 1 : slice[0][2];
+    const newStart = newOps.length ? Math.min(...newOps.map((op) => op[3])) + 1 : slice[0][3];
+    out.push(`@@ -${oldStart},${oldOps.length} +${newStart},${newOps.length} @@`);
+    for (const [kind, line] of slice) out.push(`${kind}${line}`);
+    idx += 1;
+  }
+  return `${out.join("\n")}\n`;
+}
+
+/**
+ * T10/M2 最小化安装：只处理**单个** unit 文件（零 systemctl）。
+ *   - 不存在 ⇒ 写 unit（按 plan 的 0644）；
+ *   - 已存在且内容相同 ⇒ 不重写（权限不符只 CHMOD）；
+ *   - 已存在且内容不同 ⇒ **不覆盖**，改写 `<unit>.new`（内容相同则不重写，可重放）并给出 diff。
+ * @returns {{status:"WROTE"|"CHMOD"|"SKIP(unchanged)"|"WROTE_NEW"|"SKIP_NEW(unchanged)", path:string, newPath:string|null, mode:number, diff:string|null}}
+ */
+export function writeUnitFile({ path: unitPath, content, mode = 0o644, fsImpl = fs } = {}) {
+  let existing = null;
+  let existingMode = null;
+  try {
+    existing = fsImpl.readFileSync(unitPath, "utf8");
+    existingMode = fsImpl.statSync(unitPath).mode & 0o777;
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  if (existing === null) {
+    fsImpl.mkdirSync(path.dirname(unitPath), { recursive: true });
+    fsImpl.writeFileSync(unitPath, content, { mode });
+    fsImpl.chmodSync(unitPath, mode);
+    return { status: "WROTE", path: unitPath, newPath: null, mode, diff: null };
+  }
+  if (existing === content) {
+    if (existingMode !== mode) {
+      fsImpl.chmodSync(unitPath, mode);
+      return { status: "CHMOD", path: unitPath, newPath: null, mode, diff: null };
+    }
+    return { status: "SKIP(unchanged)", path: unitPath, newPath: null, mode, diff: null };
+  }
+  const newPath = `${unitPath}.new`;
+  const diff = unifiedDiff(existing, content, { from: unitPath, to: newPath });
+  let existingNew = null;
+  let existingNewMode = null;
+  try {
+    existingNew = fsImpl.readFileSync(newPath, "utf8");
+    existingNewMode = fsImpl.statSync(newPath).mode & 0o777;
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  if (existingNew === content) {
+    if (existingNewMode !== mode) fsImpl.chmodSync(newPath, mode);
+    return { status: "SKIP_NEW(unchanged)", path: unitPath, newPath, mode, diff };
+  }
+  fsImpl.mkdirSync(path.dirname(newPath), { recursive: true });
+  fsImpl.writeFileSync(newPath, content, { mode });
+  fsImpl.chmodSync(newPath, mode);
+  return { status: "WROTE_NEW", path: unitPath, newPath, mode, diff };
+}
+
+/**
  * 依次执行 systemctl --user 动作，每步 4 s 超时（系统级硬规则：外部命令不许无限等）。
  * @param {{runImpl?:Function, actions:{args:string[], label?:string}[]}} spec
  * @returns {Promise<{ok:boolean, results:{label:string,args:string[],ok:boolean,code:any,detail:string|null}[]}>}
@@ -294,11 +434,15 @@ export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, unitActive = f
 }
 
 /**
- * T5 冻结后的手工单元步骤（只打印，不执行）：`install` 不再写 unit、不再调 systemctl 变更共享 user 服务。
+ * T5 冻结后的手工单元步骤（只打印，不执行）：`install` 不再调 systemctl 变更共享 user 服务。
+ * T10/M2：`writeUnit` 时第一步换成「写入单个 unit（已存在且不同则写 .new 不覆盖）」——仍然零 systemctl。
  */
-export function manualInstallSteps({ dir, unitName = DEFAULT_UNIT_NAME } = {}) {
+export function manualInstallSteps({ dir, unitName = DEFAULT_UNIT_NAME, writeUnit = false } = {}) {
+  const unitPath = path.join(dir, serviceNameOf(unitName));
   return [
-    `把上面渲染好的 unit 正文手工写入 ${path.join(dir, serviceNameOf(unitName))}（0644）`,
+    writeUnit
+      ? `写入 ${unitPath}（0644；已存在且内容不同则写 ${unitPath}.new，不覆盖旧 unit）`
+      : `把上面渲染好的 unit 正文手工写入 ${unitPath}（0644）`,
     "systemctl --user daemon-reload",
     `systemctl --user enable --now ${serviceNameOf(unitName)}`,
     "开机无人登录也要起：sudo loginctl enable-linger $USER（手工步骤）",

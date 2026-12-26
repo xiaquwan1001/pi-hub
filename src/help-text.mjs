@@ -25,7 +25,7 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
   web            起（若没在跑）+ 一次性登录码 + 打开浏览器；--tutorial 看本地教程页
   token          凭据与设备：无参=主令牌；--pair 配对码；--devices 设备；--web 浏览器会话
   update         检查 / 升级到 npm 上的最新版（--check 只检查，--notes 看改了什么）
-  install        写部署配置 hub.env（0600）+ 打印手工 systemd unit 模板（T5 冻结：不再写 unit/不调 systemctl）
+  install        写部署配置 hub.env（0600）+ 打印手工 unit 模板；--write-unit 才写单个 unit 文件（仍零 systemctl）
   uninstall      打印手工卸载步骤；--purge 删 hub.env/update-cache（不删 unit/不调 systemctl）
 
   不带参数 = status（不会再一上来就抢端口起服务）。
@@ -187,22 +187,25 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   · web/protocol：npm 安装 pi-hub-server 自带 packages/web/dist 与 packages/protocol（均已并入服务端，
     不再有独立协议包依赖），更新成功会打印随附组件读数（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
 
-  "install": `pi-hub install — 写部署配置 hub.env（0600）+ 打印手工 systemd unit 模板
+  "install": `pi-hub install — 写部署配置 hub.env（0600）+ 打印手工 unit 模板（--write-unit 才写单个 unit）
 
-> maintenance-slim-r2 T5 冻结：install 不再写 ~/.config/systemd/user、不再调用 systemctl/loginctl 变更
-> 共享 user 服务（旧行为需显式 PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1）；blue/green 前门热更新默认停用
+> maintenance-slim-r2 T5 + T10/M2：install **不**调用任何 systemctl/loginctl 变更共享 user 服务
+> （daemon-reload/enable/start/stop/restart 默认全部冻结；旧行为需显式 PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1）；
+> 默认仍不写 ~/.config/systemd/user；加 --write-unit 才写**单个** pi-hub.service（0644），
+> 仍零 systemctl，已存在且内容不同只写 <unit>.new + diff 不覆盖。blue/green 前门热更新默认停用
 > （旧行为需 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1）。手工 unit 模板与步骤见 docs/DEPLOYMENT.md。
 
-用法: pi-hub install [--dry-run | --print] [--host H] [--port N] [--max-live N|reset]
+用法: pi-hub install [--dry-run | --print [--show-secret]] [--write-unit]
+                     [--host H] [--port N] [--max-live N|reset]
                      [--totp [--force] [--verify <code>]] [--restart]
                      [--tls-init [--force] | --tls-cert PEM --tls-key PEM | --tls-off]
                      [--front [--front-port N] [--blue-port N] [--green-port N]]
                      [--auto-update-boot on|off] [--auto-update-idle on|off]
                      [--auto-update-at HH:MM] [--auto-update-idle-minutes N]
 
-写 ~/.config/pi-hub/hub.env（0600），并打印渲染好的 systemd unit 正文供手工复制
-（模板 systemd/pi-hub.service.in，ExecStart 用绝对的 node + 入口路径，不依赖 PATH）：
-**不写** ~/.config/systemd/user/pi-hub.service（T5 冻结；手工写入见 docs/DEPLOYMENT.md）。
+写 ~/.config/pi-hub/hub.env（0600），并打印渲染好的 systemd unit 正文
+（模板 systemd/pi-hub.service.in，ExecStart 用绝对的 node + 入口路径，不依赖 PATH）；
+默认**不写** ~/.config/systemd/user/pi-hub.service（仍零 systemctl）。
   --host H / --port N   写进 hub.env 的 PI_HUB_HOST / PI_HUB_PORT
   --max-live N          同时存活会话上限的部署种子（0–1000000，0=不限；运行时可再改，读值看 pi-hub status）
   --max-live reset      删掉 settings.json 里的 maxLive，回到 hub.env 种子 / 默认 0（不限）
@@ -221,22 +224,30 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   --auto-update-idle on|off       空闲时段自动更新（默认 off）
   --auto-update-at HH:MM          空闲窗口开始时间（本地时间，默认 03:00）
   --auto-update-idle-minutes N    窗口内需连续空闲多久（默认 10 分钟）
+  --write-unit          显式写**单个**渲染好的 unit 到 ~/.config/systemd/user/pi-hub.service（0644）；
+                        仍不调任何 systemctl/loginctl；目标已存在且内容相同 ⇒ SKIP 不重写；
+                        内容不同 ⇒ **不覆盖**，写 pi-hub.service.new（0644）并打印 diff；可重放（幂等）
+  --force               只用于 --totp 轮换 / --tls-init 重生，**不**用于覆盖 unit（不能与 --write-unit 同用）
   --dry-run / --print   只打印要写的 hub.env 全文与渲染好的 unit 正文，不执行任何 systemctl、不落盘
+  --show-secret         与 --dry-run 连用才打印 hub.env 里真实的 PI_HUB_TOTP_SECRET（默认遮成 <redacted>）
   --restart             【T5 冻结跳过】装完不自动重启 hub（systemd 重启冻结；请手工操作）
   （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）
 
-幂等：内容相同就打 SKIP(unchanged)；不同则覆盖并打印 WROTE。绝不删用户手写的
-pi-hub.service.d/*.conf。开机自启还需要一句（不替你做 sudo）：
+幂等：hub.env 内容相同就打 SKIP(unchanged)，不同则覆盖并打印 WROTE；unit 只由 --write-unit 处理
+（同内容 SKIP、不同内容只写 .new + diff，永不默默覆盖）。绝不删用户手写的 pi-hub.service.d/*.conf。
+写/不写 unit 都仍需手工 \`systemctl --user daemon-reload\` 与 \`systemctl --user enable --now pi-hub.service\`；
+开机自启还需要一句（不替你做 sudo）：
   sudo loginctl enable-linger $USER
 
 职责划分：进程守护 / 崩溃重启 / 开机自启 / 启动环境 / 日志 = 你手工管理的 systemd 用户单元
 （模板见 docs/DEPLOYMENT.md）；需要读业务状态或要人确认的事（配对、会话、升级）= CLI 或 hub 进程。`,
 
-  "uninstall": `pi-hub uninstall — 打印手工卸载步骤（T5 冻结：不删 unit、不调 systemctl）
+  "uninstall": `pi-hub uninstall — 打印手工卸载步骤（T5 冻结：不删 unit、不调 systemctl；M2 不改变）
 
 用法: pi-hub uninstall [--dry-run] [--purge]
 
   默认      打印手工命令：systemctl --user disable --now pi-hub.service → 删 unit → daemon-reload
+            （即使 install --write-unit 写过 unit，uninstall 也**不删**它、不调 systemctl）
   --dry-run 只打印手工步骤，不执行任何 systemctl、不删文件
   --purge   额外删 own config：hub.env 与 update-cache.json
             （token / devices.json / settings.json / boot-sessions.json 一律保留）

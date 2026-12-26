@@ -564,6 +564,17 @@
             <p class="hint small" data-i18n="settings.originHint"></p>
           </div>
         </details>
+        <!-- 主机证书指纹（T7 E-T7-1，零新增 A12 入口锚点）：input + form submit / input change，不放按钮元素；
+             清空后回车/失焦即删 pin（防 pin 配错 fail-closed 自锁）。 -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="shell.tlsPinLabel"></summary>
+          <div class="settings-section-body">
+            <form id="settings-tlspin-form" class="settings-origin-form" autocomplete="off">
+              <input id="settings-tlspin-input" type="text" autocomplete="off" spellcheck="false" placeholder="sha256/…, sha256/…" data-i18n-attr="placeholder:shell.tlsPinPlaceholder" />
+            </form>
+            <p id="settings-tlspin-hint" class="hint small"></p>
+          </div>
+        </details>
         <details class="settings-section" open>
           <summary class="settings-label" data-i18n="settings.maxLive"></summary>
           <div class="settings-section-body">

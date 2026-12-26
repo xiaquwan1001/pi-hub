@@ -1,14 +1,17 @@
 // 主机 TLS pin 的 web 侧最小接线（T7 切换前置 / L3-2）：薄壳 WebView 没有证书固定 API，pin 唯一真源在
-// 壳侧（`PiHubNative.tlsPins/setTlsPins`，按 host 存 SharedPreferences）。web 端不另立 UI（新增设置控件会
-// 增加交互入口锚点，A12 基线冻结，见 T7 车道 B 报告），只按**现有设置存储**接消费路径：
+// 壳侧（`PiHubNative.tlsPins/setTlsPins`，按 host 存 SharedPreferences）。设置弹层只开一行零新增 A12 锚点的
+// 入口（`settings-tlspin-input` + form `submit` / `change`，不放 `<button>`；见 EVAL-2026-12-26 §E-T7-1）：
 //   - 存储：`state.js#STORE_KEYS.tlsPins`（localStorage `pihub.tlsPins`，host → pin 列表 JSON，与其它设置偏好同址）；
 //   - 消费：`syncTlsPinsToShell()`（boot 时调一次）把每个主机的 pin 推给薄壳 `setTlsPins`；
-//   - 写入：`setHostTlsPins(host, pins)` 写存储并立即同步给桥（供后续设置面/运维脚本调）。
+//   - 写入：`setHostTlsPins(host, pins)` 写存储并立即同步给桥；`bindTlsPinSettings()` 把设置行接到它；
+//     清空输入框后回车/失焦 = `setHostTlsPins(host, "")` 删 pin（防 pin 配错 fail-closed 自锁）。
 // 无桥（浏览器直连）时只是静默忽略（浏览器本来就没有证书固定能力，行为与改动前一致）。
 // pin 写法归一/校验权威在壳侧 `TlsPin.kt`；这里只做 trim/去空/去重，不复制一份归一逻辑。
 
-import { STORE_KEYS, store, unstore } from "./state.js";
+import { $, STORE_KEYS, store, unstore } from "./state.js";
 import { shellHasMethod, shellSetTlsPins, shellTlsPins } from "./platform-shell.js";
+import { t } from "./i18n.js";
+import { toast } from "./net.js";
 
 /** host → 小写 host（薄壳按小写 host 查 pin）；空串返回 ""。 */
 function normalizeHost(host) {
@@ -81,4 +84,36 @@ export function setHostTlsPins(host, pins) {
   const shellSynced = shellHasMethod("setTlsPins") ? shellSetTlsPins(key, list.join(",")) : false;
   const shellPins = shellHasMethod("tlsPins") ? shellTlsPins(key) : null;
   return { host: key, pins: list, shellSynced, shellPins };
+}
+
+/**
+ * 设置弹层那一行（E-T7-1）接线：form `submit` + input `change`/`focus`（不新增 click 监听 ⇒ A12 入口锚点不增）。
+ * host = 当前页面 `location.host`；保存空值即删除该主机 pin（清空入口）。
+ */
+export function bindTlsPinSettings() {
+  const form = $("settings-tlspin-form");
+  const input = $("settings-tlspin-input");
+  if (!form || !input) return;
+  const hint = $("settings-tlspin-hint");
+  const host = () => normalizeHost(typeof location !== "undefined" && location.host ? location.host : "");
+  const sync = () => {
+    const key = host();
+    input.value = key ? tlsPinsFor(key).join(", ") : "";
+    if (hint) hint.textContent = t("shell.tlsPinHint", { host: key || "?" });
+  };
+  const save = () => {
+    const key = host();
+    if (!key) return;
+    const res = setHostTlsPins(key, input.value);
+    if (!res) return;
+    sync();
+    toast(res.pins.length ? t("shell.tlsPinSaved", { host: res.host }) : t("shell.tlsPinCleared", { host: res.host }));
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    save();
+  });
+  input.addEventListener("change", save);
+  input.addEventListener("focus", sync);
+  sync();
 }

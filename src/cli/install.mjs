@@ -35,12 +35,14 @@ import {
   planInstall,
   readHubEnvValue,
   readTemplate,
+  redactHubEnvSecret,
   removeHubEnvKey,
   renderUnit,
   serviceNameOf,
   systemctlUsable,
   unitDir,
   writePlan,
+  writeUnitFile,
 } from "../systemd-install.mjs";
 
 /**
@@ -395,6 +397,15 @@ export async function run(ctx) {
   const dryRun = ctx.has("--dry-run") || ctx.has("--print");
   const force = ctx.has("--force");
   const restart = ctx.has("--restart");
+  // T10/M2：`--write-unit` 把单个 unit 写进单元目录（仍零 systemctl）；覆盖语义不走 `--force`。
+  const writeUnit = ctx.has("--write-unit");
+  // E-T10-3：`--dry-run` 默认遮 PI_HUB_TOTP_SECRET；只有显式 `--show-secret` 才打印明文。
+  const showSecret = ctx.has("--show-secret");
+  if (writeUnit && force) {
+    invalid(
+      "--write-unit 不能与 --force 同用：--force 只用于 --totp/--tls-init 轮换；已存在的 unit 内容不同时只写 <unit>.new，不覆盖",
+    );
+  }
   // `--front`：blue/green 热更新业务路径（T5 冻结）；只有显式 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1 才恢复旧行为。
   const front = ctx.has("--front");
   if (front && !frozenEnabled("hotupdate")) invalid(`${FROZEN_REASON.hotupdate}；手工部署见 docs/DEPLOYMENT.md`);
@@ -583,7 +594,17 @@ export async function run(ctx) {
     console.log(`# 单元目录 ${dir}`);
     for (const file of plan.files) {
       console.log(`\n──── ${file.path}（0${file.mode.toString(8)}）────`);
-      process.stdout.write(file.content);
+      let body = file.content;
+      let maskedHere = false;
+      if (!showSecret && file.label === HUB_ENV_NAME) {
+        const masked = redactHubEnvSecret(body);
+        if (masked.redacted) {
+          body = masked.content;
+          maskedHere = true;
+        }
+      }
+      process.stdout.write(body);
+      if (maskedHere) console.log("# 已遮住 PI_HUB_TOTP_SECRET 的值（加 --show-secret 查看明文）");
     }
     if (front) {
       console.log(`\n──── ${activeInit.path}（0644）────`);
@@ -610,12 +631,14 @@ export async function run(ctx) {
       ? frontInstallSteps({ dir, bgDir, ports: frontPorts, colour: activeInit.colour })
       : legacySystemd
         ? installSteps({ dir, unitName, restart })
-        : manualInstallSteps({ dir, unitName });
+        : manualInstallSteps({ dir, unitName, writeUnit });
     for (const step of steps) console.log(`  · ${step}`);
     console.log(
       legacySystemd
         ? "\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）"
-        : "\n（--dry-run：以上都没执行；真装只写 hub.env，unit 请按上面的手工步骤安装）",
+        : writeUnit
+          ? "\n（--dry-run：以上都没执行；真装写 hub.env 与这一个 unit 文件，不调用任何 systemctl）"
+          : "\n（--dry-run：以上都没执行；真装只写 hub.env，unit 请加 --write-unit 或按上面的手工步骤安装）",
     );
     return 0;
   }
@@ -656,17 +679,39 @@ export async function run(ctx) {
       return 1;
     }
     for (const file of written) console.log(`${file.status === "SKIP(unchanged)" ? "SKIP" : file.status} ${file.path}（0${file.mode.toString(8)}）`);
+    // T10/M2：只有显式 --write-unit 才写这单个 unit；仍不调任何 systemctl/loginctl/daemon-reload。
+    const unitPlanFile = plan.files.find((file) => file.label === serviceNameOf(unitName)) ?? null;
+    if (writeUnit && unitPlanFile) {
+      let unitResult;
+      try {
+        unitResult = writeUnitFile({ path: unitPlanFile.path, content: unitPlanFile.content, mode: unitPlanFile.mode });
+      } catch (err) {
+        console.error(`pi-hub install: 写 unit 文件失败：${err.message}`);
+        return 1;
+      }
+      printUnitWriteResult(unitResult);
+    }
     if (totpNote) console.log(`TOTP：${totpNote}`);
     if (tlsNote) console.log(`TLS：${tlsNote}`);
     if (totpSecret) printTotpSecret(totpSecret, account, envFile);
-    console.log(`systemd 用户单元安装已冻结（maintenance-slim-r2 T5）：没有写 ${dir} 下的 unit，也没有调用任何 systemctl/loginctl。`);
+    if (writeUnit) {
+      console.log(
+        `systemd 用户单元最小化安装（maintenance-slim-r2 T10/M2）：只写 hub.env 与这一个 unit 文件，没有调用任何 systemctl/loginctl/daemon-reload。`,
+      );
+      console.log(`unit 只是写进 ${dir}，仍需你手工：systemctl --user daemon-reload && systemctl --user enable --now ${serviceNameOf(unitName)}`);
+    } else {
+      console.log(`systemd 用户单元安装已冻结（maintenance-slim-r2 T5）：没有写 ${dir} 下的 unit，也没有调用任何 systemctl/loginctl。`);
+      console.log("（要自动写这一个 unit 文件：加 --write-unit；仍然零 systemctl，已存在且内容不同只写 <unit>.new）");
+    }
     if (restart) console.log("注意：--restart 已跳过（systemd 服务重启冻结）；升级/重启用下面的手工命令。");
-    for (const file of plan.files.filter((file) => file.label !== HUB_ENV_NAME)) {
+    for (const file of plan.files.filter(
+      (file) => file.label !== HUB_ENV_NAME && !(writeUnit && file.label === serviceNameOf(unitName)),
+    )) {
       console.log(`\n──── 手工写入 ${file.path}（0${file.mode.toString(8)}）────`);
       process.stdout.write(file.content);
     }
     console.log("\n手工命令（docs/DEPLOYMENT.md）：");
-    for (const step of manualInstallSteps({ dir, unitName })) console.log(`  · ${step}`);
+    for (const step of manualInstallSteps({ dir, unitName, writeUnit })) console.log(`  · ${step}`);
     printDeploymentConfig({ env: process.env, configDir });
     await ctx.noticeUpdate();
     return 0;
@@ -827,6 +872,30 @@ export function frontInstallSteps({ dir, bgDir, ports = FRONT_PORTS, colour = "b
     `systemctl --user enable --now ${watchdogTimerName()}（前门没接管前只 enable：看门狗会报「6768 被手工进程占着」）`,
     "loginctl show-user $USER -p Linger（no 时提示 sudo loginctl enable-linger $USER）",
   ];
+}
+
+/** `--write-unit` 的落盘结果：同内容不多写、不同内容不覆盖（写 .new + diff）。 */
+function printUnitWriteResult(result) {
+  const modeText = `0${result.mode.toString(8)}`;
+  if (result.status === "WROTE") {
+    console.log(`WROTE ${result.path}（${modeText}）`);
+    return;
+  }
+  if (result.status === "CHMOD") {
+    console.log(`CHMOD ${result.path}（${modeText}）`);
+    return;
+  }
+  if (result.status === "SKIP(unchanged)") {
+    console.log(`SKIP ${result.path}（已是同内容，未重写）`);
+    return;
+  }
+  console.log(
+    result.status === "WROTE_NEW"
+      ? `WROTE ${result.newPath}（${modeText}）`
+      : `SKIP ${result.newPath}（已是同内容草稿，未重写）`,
+  );
+  console.log(`保留既有 ${result.path}（内容不同，不覆盖；合并后自行替换，或删除旧 unit 后重跑 pi-hub install --write-unit）`);
+  if (result.diff) process.stdout.write(result.diff);
 }
 
 /** secret 只在生成时打印一次；已有 secret 时（--totp 重跑）绝不重复打印（PLAN 契约 C）。 */

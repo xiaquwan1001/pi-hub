@@ -309,7 +309,7 @@ if (SELFTEST) {
       {
         label: "actions.js 会话分享改回裸 navigator.canShare/navigator.share",
         file: "actions.js",
-        find: 'if (!(await shareFile(file, t("actions.shareTitle", { title })))) showError(t("actions.shareFailed", { message: t("shell.shareFailed") }));',
+        find: 'const shared = await shareFile(file, t("actions.shareTitle", { title })); if (!shared.ok) showError(t("actions.shareFailed", { message: t(shareFailureKey(shared.reason)) }));',
         replace: 'if (navigator.canShare?.({ files: [file] }) && navigator.share) await navigator.share({ files: [file], title: t("actions.shareTitle", { title }) });',
         expect: "C2 W12 actions.js 白名单已清零：0 处 window.confirm/prompt，且分享走 platform-share（不直调 navigator.canShare/share）",
       },

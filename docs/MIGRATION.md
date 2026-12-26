@@ -74,16 +74,18 @@ tar -C "$HOME" -czf pi-hub-backup.tgz .config/pi-hub .cache/pi-hub/uploads
 
 ## 3. systemd unit 必须改的地方
 
-出厂 `systemd/pi-hub.service` 是可移植模板，但**装之前**确认：
+唯一模板是 `systemd/pi-hub.service.in`（仓库里不再放渲染好的 unit 抄本），**装之前**确认：
 
 - 启动命令与绝对路径由 `pi-hub install` 渲染（`ExecStart=<node> <entry> serve`，不靠 PATH 找命令）；
-  手改过 unit 的，新机器上直接 `pi-hub install` 重生一份，再用 drop-in 放自己的东西；
+  手改过 unit 的，新机器上直接 `pi-hub install --dry-run` 看渲染结果（加 `--write-unit` 才落盘到
+  `~/.config/systemd/user/pi-hub.service`，已存在且不同只写 `.new`），再用 drop-in 放自己的东西；
 - `WorkingDirectory` 指向实际安装目录（若用源码运行）；
 - 环境变量进 `~/.config/pi-hub/hub.env`（`install` 写）或 drop-in：
   `~/.config/systemd/user/pi-hub.service.d/10-extra.conf`（`install` 绝不删这类文件）。
 
 ```bash
-pi-hub install                     # 幂等：单元 + hub.env，daemon-reload → enable --now
+pi-hub install --write-unit        # 写 hub.env + 单个 unit（0644）；仍零 systemctl
+systemctl --user daemon-reload && systemctl --user enable --now pi-hub.service   # 手工
 systemctl --user status pi-hub --no-pager
 ```
 

@@ -6,7 +6,7 @@ import { $, state } from "./state.js";
 import { showError, toast } from "./net.js";
 import { t } from "./i18n.js";
 import { copyText } from "./clipboard.js";
-import { canShareFiles, shareFile } from "./platform-share.js";
+import { canShareFiles, hasShellShareFile, shareFailureKey, shareFile } from "./platform-share.js";
 import { shareCardLayout, shareCardModel } from "./model-share-card.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 
@@ -229,7 +229,15 @@ async function saveShareCardImage() {
     const blob = shareCardBlob ?? (await canvasBlob(canvas));
     if (!blob) throw new Error(t("shareCard.saveFailed"));
     shareCardBlob = blob;
-    downloadBlob(blob, shareCardPngName());
+    const name = shareCardPngName();
+    // 薄壳（E-T7-5）：blob: 下载被 DownloadListener 拒（静默失效）⇒ 有 shareFile 桥走系统分享/保存面板
+    if (hasShellShareFile()) {
+      const shared = await shareFile(new File([blob], name, { type: "image/png" }), t("shareCard.title"));
+      if (!shared.ok) showError(t("shareCard.saveFailed", { message: t(shareFailureKey(shared.reason)) }));
+      else toast(t("shell.shareToSystem"));
+      return;
+    }
+    downloadBlob(blob, name);
     toast(t("shareCard.saved"));
   } catch (err) {
     showError(t("shareCard.saveFailed", { message: err?.message ?? "" }));
@@ -245,8 +253,9 @@ async function shareShareCardImage() {
     shareCardBlob = blob;
     const file = new File([blob], shareCardPngName(), { type: "image/png" });
     if (canShareFiles([file])) {
-      // 薄壳桥回 false（MIME/大小/落盘被拒）也要可见提示，不能静默失败
-      if (!(await shareFile(file, t("shareCard.title")))) showError(t("shareCard.shareFailed", { message: t("shell.shareFailed") }));
+      // 薄壳桥回 ok:false（MIME/大小/落盘被拒）也要可见提示，不能静默失败
+      const shared = await shareFile(file, t("shareCard.title"));
+      if (!shared.ok) showError(t("shareCard.shareFailed", { message: t(shareFailureKey(shared.reason)) }));
       return;
     }
     downloadBlob(blob, file.name);

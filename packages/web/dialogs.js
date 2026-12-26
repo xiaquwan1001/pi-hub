@@ -24,8 +24,10 @@ import { bindMsgContextMenu, linkMsgMenu } from "./msg-menu.js";
 import { confirmRewindEntry, openRewindPicker } from "./rewind-picker.js";
 import { shareFileMarkdownName, shareTurnMarkdown } from "./selection-model.js";
 // T7 切换前置：朗读优先走薄壳 TTS 桥（`speak/stopSpeak`），无桥保持 `window.speechSynthesis`；分享 markdown 走分享桥。
-import { shellHasMethod, shellSpeak, shellStopSpeak } from "./platform-shell.js";
+import { shellHasMethod, shellOnSpeakDone, shellSpeak, shellStopSpeak } from "./platform-shell.js";
 import { shareMarkdownText } from "./platform-share.js";
+// 朗读结束要复位每轮操作行按钮（图标/aria-pressed）：turn-actions 不反向依赖 dialogs，直接调它的同步出口。
+import { syncTurnActions } from "./turn-actions.js";
 import { workspaceMenuActions } from "./model-menu.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 // D11（dispatch-r14 W-MULTI）：消息菜单「选择此轮」→ 轮次多选态；工具条/预览面板绑定在这里接入（app.js 不动）。
@@ -128,7 +130,7 @@ export function rewindLastTurn() {
 
 /** 朗读/停止一条 assistant 消息（TTS；与安卓同一交互：进行中再点即停）。
  * 薄壳里有 `speak/stopSpeak` 桥就优先走壳（系统 TTS 引擎）；无桥保持 `window.speechSynthesis`。
- * `state.speakingItem` 语义不变：点中的那条记在这里，再点即停并清空（或播完 onend/onerror 清空）。 */
+ * `state.speakingItem` 语义不变：点中的那条记在这里，再点即停并清空（或播完 onend/onerror / 桥 _onSpeakDone 清空）。 */
 function toggleSpeak(item) {
   const bridged = shellHasMethod("speak") && shellHasMethod("stopSpeak");
   const synth = window.speechSynthesis;
@@ -148,8 +150,13 @@ function toggleSpeak(item) {
     return;
   }
   if (bridged) {
-    shellStopSpeak(); // 换句朗读先停旧句（每次都停，状态里记不记得旧条目都保证不叠音）
+    shellStopSpeak(); // 换句朗读先停旧句（每次都停，状态里记不记得旧条目都保证不叠音；stop() 已置 onDone=null，旧句不会补发 done）
     state.speakingItem = item;
+    shellOnSpeakDone(() => {
+      if (state.speakingItem !== item) return; // 换句/停止后旧回调不得误清
+      state.speakingItem = null;
+      syncTurnActions();
+    });
     shellSpeak(text);
     return;
   }

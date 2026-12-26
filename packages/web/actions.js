@@ -1,7 +1,7 @@
 // 会话动作：新建 / 分叉 / 回滚（同会话原地换叶）/ 导出 / 分享 / 改名 / 删除 / 压缩，以及由此产生的视图复位。
 import { $, HISTORY_PAGE_SIZE, state, store, STORE_KEYS, unstore } from "./state.js";
 import { isWideScreen } from "./platform-viewport.js";
-import { canShareFiles, shareFile } from "./platform-share.js";
+import { canShareFiles, hasShellShareFile, shareFailureKey, shareFile } from "./platform-share.js";
 import { confirmDialog } from "./confirm-dialog.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
@@ -269,13 +269,14 @@ export function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-/** 导出指定会话（缺省 = 当前会话）。服务端 `/export` 走 `requireLive()`：非 live 会话会 spawn pi 子进程。 */
+/** 导出指定会话（缺省 = 当前会话）；服务端 `/export` 走 `requireLive()`（非 live 会话会 spawn pi）。薄壳有 `shareFile` 桥走系统分享/保存面板（E-T7-5：`blob:` 下载被 DownloadListener 拒），无桥保持 blob 下载。 */
 export async function exportSession(id = state.sessionId) {
   if (!id) return;
   try {
-    const { blob, name } = await fetchExport(id);
-    downloadBlob(blob, name);
-    toast(t("composer.exported", { file: name }));
+    const { blob, name } = await fetchExport(id); const file = new File([blob], name, { type: blob.type || "text/html" });
+    if (!hasShellShareFile()) { downloadBlob(blob, name); toast(t("composer.exported", { file: name })); return; }
+    const title = name; const shared = await shareFile(file, t("actions.shareTitle", { title }));
+    if (shared.ok) toast(t("shell.shareToSystem")); else showError(t("actions.exportFailed", { message: t(shareFailureKey(shared.reason)) }));
   } catch (err) {
     showError(t("actions.exportFailed", { message: err.message }));
   }
@@ -290,8 +291,8 @@ export async function shareSession(id = state.sessionId) {
     const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
     const file = new File([blob], name, { type: blob.type || "text/html" });
     if (canShareFiles([file])) {
-      // 薄壳桥回 false 时给可见失败提示（同一次不重复弹两个错）
-      if (!(await shareFile(file, t("actions.shareTitle", { title })))) showError(t("actions.shareFailed", { message: t("shell.shareFailed") }));
+      // 薄壳桥回 ok:false 时按 reason 给可见失败提示（同一次不重复弹两个错）
+      const shared = await shareFile(file, t("actions.shareTitle", { title })); if (!shared.ok) showError(t("actions.shareFailed", { message: t(shareFailureKey(shared.reason)) }));
       return;
     }
     downloadBlob(blob, name);

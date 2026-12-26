@@ -224,40 +224,92 @@ check(
   installWindow({ native: null });
   delete globalThis.navigator;
   check(
-    "无桥无 Web Share：canShareFiles false / shareMarkdownText null / shareText false",
+    "无桥无 Web Share：canShareFiles false / hasShellShareFile false / shareMarkdownText null / shareText false",
     share.canShareFiles([{ name: "a.png", type: "image/png" }]) === false &&
+      share.hasShellShareFile() === false &&
       share.shareMarkdownText("a.md", "# a") === null &&
       share.shareText("hello", "t") === false,
+  );
+  check(
+    "E-T7-3 常量出口：MAX_SHARE_FILE_BYTES=8MiB、ALLOWED_SHARE_MIMES 七项",
+    share.MAX_SHARE_FILE_BYTES === 8 * 1024 * 1024 &&
+      JSON.stringify([...share.ALLOWED_SHARE_MIMES].sort()) ===
+        JSON.stringify(["application/pdf", "image/jpeg", "image/png", "image/webp", "text/html", "text/markdown", "text/plain"]),
   );
 
   installWindow({ native: makeNative({ shareFile: () => true, shareMarkdown: () => true, shareText: () => undefined }) });
   check(
-    "薄壳桥在：canShareFiles([file]) true（走桥不论 Web Share）",
-    share.canShareFiles([{ name: "a.png", type: "image/png" }]) === true,
+    "薄壳桥在：canShareFiles([file]) / hasShellShareFile true（走桥不论 Web Share）",
+    share.canShareFiles([{ name: "a.png", type: "image/png" }]) === true && share.hasShellShareFile() === true,
   );
   const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
   const blob = {
     name: "card.png",
     type: "image/png",
+    size: pngBytes.length,
     arrayBuffer: async () => pngBytes.buffer,
   };
   const expectedBase64 = Buffer.from(pngBytes).toString("base64");
   const okShared = await share.shareFile(blob, "分享图片");
   const fileCall = globalThis.window.PiHubNative.calls.filter((c) => c.name === "shareFile").pop();
   check(
-    "shareFile：Blob → base64 交桥（filename/mime/base64 全对）",
-    okShared === true && fileCall.args[0] === "card.png" && fileCall.args[1] === "image/png" && fileCall.args[2] === expectedBase64,
+    "shareFile：Blob → base64 交桥（filename/mime/base64 全对），成功回 {ok:true}",
+    okShared?.ok === true && fileCall.args[0] === "card.png" && fileCall.args[1] === "image/png" && fileCall.args[2] === expectedBase64,
   );
   check(
-    "shareMarkdownText 有桥回桥结果；shareText 有桥走 shareText",
-    share.shareMarkdownText("a.md", "# a") === true && share.shareText("hello", "t") === true,
+    "shareMarkdownText 有桥回桥结果；shareText 有桥走 shareText（保留桥 + 无 web 入口注释）",
+    share.shareMarkdownText("a.md", "# a") === true &&
+      share.shareText("hello", "t") === true &&
+      fs.readFileSync(path.join(WEB, "platform-share.js"), "utf8").includes("暂无业务调用方"),
+  );
+
+  // E-T7-3 前置预检：超 8MB / MIME 不在白名单 ⇒ 带 reason 失败，且不做 base64 / 不调桥
+  let arrayBufferCalled = 0;
+  const maybeBig = {
+    name: "big.html",
+    type: "text/html; charset=utf-8",
+    size: share.MAX_SHARE_FILE_BYTES + 1,
+    arrayBuffer: async () => {
+      arrayBufferCalled += 1;
+      return pngBytes.buffer;
+    },
+  };
+  const tooBig = await share.shareFile(maybeBig, "t");
+  const badMime = await share.shareFile({ name: "x.js", type: "application/javascript", size: 4, arrayBuffer: async () => pngBytes.buffer }, "t");
+  check(
+    "E-T7-3 预检：超 8MB → {ok:false,reason:'too_large'}（不读 blob 不调桥）；非白名单 MIME → 'unsupported_type'",
+    tooBig?.ok === false &&
+      tooBig.reason === "too_large" &&
+      badMime?.ok === false &&
+      badMime.reason === "unsupported_type" &&
+      arrayBufferCalled === 0 &&
+      !globalThis.window.PiHubNative.calls.some((c) => c.name === "shareFile" && c.args[0] === "big.html"),
+  );
+  const charsetBlob = { name: "s.html", type: "text/html; charset=utf-8", size: pngBytes.length, arrayBuffer: async () => pngBytes.buffer };
+  const charsetOk = await share.shareFile(charsetBlob, "t");
+  const charsetCall = globalThis.window.PiHubNative.calls.filter((c) => c.name === "shareFile").pop();
+  check(
+    "E-T7-3 MIME 归一：去 ;charset 并小写后命中白名单，桥收到归一 MIME",
+    charsetOk?.ok === true && charsetCall.args[1] === "text/html",
+  );
+  const unreadable = await share.shareFile(
+    { name: "r.png", type: "image/png", size: 4, arrayBuffer: async () => { throw new Error("boom"); } },
+    "t",
+  );
+  check("shareFile：blob 读不出回 {ok:false,reason:'read_failed'}", unreadable?.ok === false && unreadable.reason === "read_failed");
+  check(
+    "shareFailureKey：reason → i18n 键（调用方给可见报错）",
+    share.shareFailureKey("too_large") === "shell.shareTooLarge" &&
+      share.shareFailureKey("unsupported_type") === "shell.shareUnsupportedType" &&
+      share.shareFailureKey("bridge_rejected") === "shell.shareBridgeFailed" &&
+      share.shareFailureKey("read_failed") === "shell.shareBridgeFailed",
   );
 
   installWindow({ native: makeNative({ shareFile: () => false, shareMarkdown: () => false }) });
   const rejected = await share.shareFile(blob, "分享图片");
   check(
-    "桥返回 false（MIME 白名单/超限/落盘失败）：shareFile 回 false、shareMarkdownText 回 false（调用方给可见提示）",
-    rejected === false && share.shareMarkdownText("a.md", "# a") === false,
+    "桥返回 false（落盘失败等）：shareFile 回 {ok:false,reason:'bridge_rejected'}、shareMarkdownText 回 false",
+    rejected?.ok === false && rejected.reason === "bridge_rejected" && share.shareMarkdownText("a.md", "# a") === false,
   );
 
   installWindow({ native: null });
@@ -266,10 +318,34 @@ check(
     share: async () => undefined,
   };
   check(
-    "无桥回退 Web Share：canShareFiles / shareFile 走 navigator.share（浏览器行为不变）",
-    share.canShareFiles([blob]) === true && (await share.shareFile(blob, "t")) === true,
+    "无桥回退 Web Share：canShareFiles / shareFile 走 navigator.share（浏览器行为不变，不预检 size/MIME）",
+    share.canShareFiles([{ name: "any.bin", type: "application/octet-stream", size: 1 }]) === true &&
+      (await share.shareFile(blob, "t"))?.ok === true,
   );
   delete globalThis.navigator;
+}
+
+// ---------- E-T7-3 一致性：web 分享白名单/上限 vs 壳侧 ShareOut.kt（壳目录缺席 SKIP） ----------
+
+{
+  const shareOutPath = path.join(HERE, "..", "..", "pi-hub-shell", "app", "src", "main", "java", "dev", "pi", "hub", "shell", "ShareOut.kt");
+  if (!fs.existsSync(shareOutPath)) {
+    console.log("SKIP ShareOut.kt 缺席（跨仓一致性测试跳过，不阻断）");
+  } else {
+    const share = await load("platform-share.js");
+    const src = fs.readFileSync(shareOutPath, "utf8");
+    const bytesExpr = /MAX_SHARE_FILE_BYTES\s*:\s*Int\s*=\s*([0-9*\s]+)/.exec(src)?.[1] ?? "";
+    const ktBytes = bytesExpr.split("*").map((s) => Number(s.trim())).reduce((a, b) => a * b, 1);
+    const mimesBlock = /ALLOWED_SHARE_MIMES[^=]*=\s*setOf\(([\s\S]*?)\)/.exec(src)?.[1] ?? "";
+    const ktMimes = [...mimesBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    check(
+      "E-T7-3 一致性：web MAX_SHARE_FILE_BYTES / ALLOWED_SHARE_MIMES 与壳侧 ShareOut.kt 逐项一致",
+      Number.isFinite(ktBytes) &&
+        ktBytes === share.MAX_SHARE_FILE_BYTES &&
+        JSON.stringify(ktMimes) === JSON.stringify([...share.ALLOWED_SHARE_MIMES].sort()),
+      `kt=${ktBytes} web=${share.MAX_SHARE_FILE_BYTES} mimes=${ktMimes.join(",")}`,
+    );
+  }
 }
 
 // ---------- net.js：markAuthed / wasAuthed（Keystore 优先 + sessionStorage 回退）----------
@@ -455,6 +531,178 @@ check(
   );
 }
 
+// ---------- E-T7-1 TLS pin 设置行：零新增 A12 锚点（form submit / input change / focus），清空即删 pin ----------
+
+{
+  const ls = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => ls.set(k, v),
+    removeItem: (k) => ls.delete(k),
+  };
+  globalThis.location = { host: "Hub.Example.test:6768" };
+  const pinCalls = [];
+  const shellPinsStore = new Map();
+  installWindow({
+    native: makeNative({
+      setTlsPins: (host, csv) => {
+        pinCalls.push([host, csv]);
+        if (csv) shellPinsStore.set(host, csv);
+        else shellPinsStore.delete(host);
+      },
+      tlsPins: (host) => shellPinsStore.get(host) ?? "",
+    }),
+  });
+  const eventEl = (extra = {}) => {
+    const handlers = {};
+    return {
+      hidden: true,
+      textContent: "",
+      value: "",
+      style: {},
+      handlers,
+      addEventListener(type, fn) {
+        (handlers[type] ??= []).push(fn);
+      },
+      fire(type, ev = {}) {
+        for (const fn of handlers[type] ?? []) fn({ preventDefault() {}, ...ev });
+      },
+      ...extra,
+    };
+  };
+  const form = eventEl();
+  const input = eventEl();
+  const hint = eventEl();
+  const toastBox = eventEl();
+  installDocument({ "settings-tlspin-form": form, "settings-tlspin-input": input, "settings-tlspin-hint": hint, toast: toastBox });
+  const tlsPin = await load("shell-tls-pin.js");
+  tlsPin.bindTlsPinSettings();
+
+  const zh = await load("i18n.zh-CN.js");
+  const en = await load("i18n.en.js");
+  check(
+    "E-T7-1 文案双写：写清只对配了 pin 的 host 生效、系统 CA 无第二道钉子（D15，不写「等价」），hint 带当前 host",
+    zh.ZH_CN["shell.tlsPinHint"].includes("第二道钉子") &&
+      !zh.ZH_CN["shell.tlsPinHint"].includes("等价") &&
+      zh.ZH_CN["shell.tlsPinHint"].includes("{host}") &&
+      en.EN["shell.tlsPinHint"].includes("no second pin") &&
+      en.EN["shell.tlsPinHint"].includes("{host}") &&
+      hint.textContent.includes("hub.example.test:6768") &&
+      typeof zh.ZH_CN["shell.tlsPinCleared"] === "string" &&
+      typeof en.EN["shell.tlsPinCleared"] === "string",
+  );
+
+  input.value = "sha256/AAA, sha256/BBB";
+  form.fire("submit");
+  const stored = JSON.parse(ls.get("pihub.tlsPins") ?? "{}");
+  check(
+    "E-T7-1 form submit 保存 pin：host 归一 + 落存储 + 推壳 setTlsPins + 可见 toast",
+    JSON.stringify(stored["hub.example.test:6768"]) === JSON.stringify(["sha256/AAA", "sha256/BBB"]) &&
+      pinCalls.some(([h, csv]) => h === "hub.example.test:6768" && csv === "sha256/AAA,sha256/BBB") &&
+      toastBox.hidden === false &&
+      toastBox.textContent.length > 0 &&
+      input.value === "sha256/AAA, sha256/BBB",
+  );
+  input.value = "";
+  input.fire("focus");
+  check("E-T7-1 input focus 从存储回填当前 host 的 pin", input.value === "sha256/AAA, sha256/BBB");
+  input.value = "";
+  input.fire("change");
+  check(
+    "E-T7-1 清空入口：清空后 change 保存即删除 pin（存储删键 + 推空 CSV 给壳，防 pin 配错 fail-closed 自锁）",
+    !("hub.example.test:6768" in JSON.parse(ls.get("pihub.tlsPins") ?? "{}")) &&
+      pinCalls.some(([h, csv]) => h === "hub.example.test:6768" && csv === "") &&
+      tlsPin.tlsPinsFor("hub.example.test:6768").length === 0 &&
+      input.value === "",
+  );
+
+  const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
+  const start = html.indexOf('id="settings-tlspin-form"');
+  const block = start > 0 ? html.slice(start, html.indexOf("</details>", start)) : "";
+  const tlsSrc = fs.readFileSync(path.join(WEB, "shell-tls-pin.js"), "utf8");
+  check(
+    "E-T7-1 零新增 A12 锚点：设置行无 <button>/id=\"btn-\"，接线只用 submit/change/focus（无 click）",
+    start > 0 &&
+      !/<button\b/.test(block) &&
+      !block.includes('id="btn-') &&
+      tlsSrc.includes('form.addEventListener("submit"') &&
+      tlsSrc.includes('input.addEventListener("change"') &&
+      !/addEventListener\(\s*["']click["']/.test(tlsSrc),
+  );
+}
+
+// ---------- E-T7-2 TTS 播完回调：壳 evaluateJavascript → shim _onSpeakDone → platform-shell.shellOnSpeakDone → dialogs 复位 ----------
+
+{
+  installWindow({ native: null, shell: null });
+  const offNoBridge = shell.shellOnSpeakDone(() => {
+    throw new Error("should not run");
+  });
+  check("E-T7-2 shellOnSpeakDone 无桥是 no-op（返回取消函数，不抛）", typeof offNoBridge === "function");
+  offNoBridge();
+
+  let doneCalls = 0;
+  const offLate = shell.shellOnSpeakDone(() => {
+    doneCalls += 1;
+  });
+  globalThis.window.PiHubShell = { onSpeakDone: null };
+  fireShellReady();
+  check("E-T7-2 shellOnSpeakDone：shim 后到时经 pihub:shell-ready 挂上 onSpeakDone", typeof globalThis.window.PiHubShell.onSpeakDone === "function");
+  globalThis.window.PiHubShell.onSpeakDone();
+  check("E-T7-2 shellOnSpeakDone：播完回调触发", doneCalls === 1);
+  offLate();
+  check("E-T7-2 shellOnSpeakDone：取消函数解绑 onSpeakDone", globalThis.window.PiHubShell.onSpeakDone === null);
+
+  const shimPath = path.join(HERE, "..", "..", "pi-hub-shell", "app", "src", "main", "assets", "shell-shim.js");
+  if (!fs.existsSync(shimPath)) {
+    console.log("SKIP shell-shim.js 缺席（跨仓 TTS 回调测试跳过，不阻断）");
+  } else {
+    const events = [];
+    const fakeWin = {
+      addEventListener() {},
+      dispatchEvent(ev) {
+        events.push(ev?.type);
+        return true;
+      },
+      PiHubShell: null,
+    };
+    const fakeDoc = { getElementById: () => null, createElement: () => ({}), head: { appendChild() {} } };
+    class FakeCustomEvent {
+      constructor(type) {
+        this.type = type;
+      }
+    }
+    const shimSrc = fs.readFileSync(shimPath, "utf8");
+    new Function("window", "document", "CustomEvent", shimSrc)(fakeWin, fakeDoc, FakeCustomEvent);
+    let shimDone = 0;
+    fakeWin.PiHubShell.onSpeakDone = () => {
+      shimDone += 1;
+    };
+    fakeWin.PiHubShell._onSpeakDone();
+    check(
+      "E-T7-2 shell-shim.js（真实脚本）：_onSpeakDone 调 onSpeakDone 并派发 pihub:speak-done",
+      shimDone === 1 && events.includes("pihub:speak-done"),
+    );
+  }
+
+  const bridgePath = path.join(HERE, "..", "..", "pi-hub-shell", "app/src/main/java/dev/pi/hub/shell/ShellBridge.kt");
+  const mainPath = path.join(HERE, "..", "..", "pi-hub-shell", "app/src/main/java/dev/pi/hub/shell/MainActivity.kt");
+  if (fs.existsSync(bridgePath) && fs.existsSync(mainPath)) {
+    const bridgeSrc = fs.readFileSync(bridgePath, "utf8");
+    const mainSrc = fs.readFileSync(mainPath, "utf8");
+    const jsInterfaceCount = [...bridgeSrc.matchAll(/@JavascriptInterface\s+(?:public\s+)?fun\s+\w+/g)].length;
+    check(
+      "E-T7-2 ShellBridge.speak done 回调 → evaluateJavascript 调 _onSpeakDone；@JavascriptInterface 仍 16（S1 不变）",
+      /activity\.tts\.speak\(text\)\s*\{\s*activity\.runOnUiThread\s*\{\s*activity\.notifySpeakDone\(\)/.test(bridgeSrc) &&
+        mainSrc.includes("_onSpeakDone") &&
+        jsInterfaceCount === 16,
+      `jsInterface=${jsInterfaceCount}`,
+    );
+  } else {
+    console.log("SKIP 壳源码缺席（跨仓 TTS 壳侧锚点跳过）");
+  }
+}
+
 // ---------- style.css：env() 直写点只作 --safe-* 默认/兜底 ----------
 
 {
@@ -493,8 +741,28 @@ check(
   );
   const app = fs.readFileSync(path.join(WEB, "app.js"), "utf8");
   check(
-    "app.js：wire 挂外部分享入、登录页进出同步按页防截屏",
-    app.includes("bindShareIncoming();") && app.includes("refreshSecureScreen();"),
+    "app.js：wire 挂外部分享入、TLS pin 设置行、启动同步 pin、登录页进出同步按页防截屏",
+    app.includes("bindShareIncoming();") &&
+      app.includes("bindTlsPinSettings();") &&
+      app.includes("syncTlsPinsToShell();") &&
+      app.includes("refreshSecureScreen();"),
+  );
+  check(
+    "E-T7-2 toggleSpeak 桥路径注册 shellOnSpeakDone：done 清 speakingItem + 重渲染（换句先 stop，旧回调不误清）；浏览器 onend/onerror 不变",
+    dialogs.includes("shellOnSpeakDone(() =>") &&
+      dialogs.includes("if (state.speakingItem !== item) return;") &&
+      dialogs.includes("syncTurnActions();") &&
+      dialogs.includes("utterance.onend") &&
+      dialogs.includes("utterance.onerror"),
+  );
+  const actionsSrc = fs.readFileSync(path.join(WEB, "actions.js"), "utf8");
+  const shareCardSrc = fs.readFileSync(path.join(WEB, "share-card.js"), "utf8");
+  check(
+    "E-T7-5 blob 导出在薄壳走 shareFile：exportSession / saveShareCardImage 有桥改走系统分享（可见提示），无桥仍 downloadBlob",
+    /async function exportSession[\s\S]*?hasShellShareFile\(\)[\s\S]*?shareFile\(/.test(actionsSrc) &&
+      actionsSrc.includes("downloadBlob(blob, name)") &&
+      /async function saveShareCardImage[\s\S]*?hasShellShareFile\(\)[\s\S]*?shareFile\(/.test(shareCardSrc) &&
+      shareCardSrc.includes("downloadBlob(blob, name)"),
   );
 }
 

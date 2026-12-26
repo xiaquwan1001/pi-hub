@@ -2,7 +2,8 @@
 # scripts/systemd-smoke.sh —— 真 systemd 用户单元冒烟（archive/cli-r2/PLAN.md 契约 B）。
 #
 # 为什么要有它：install/uninstall 的单测全用假 systemctl，真 systemd 语义（EnvironmentFile 是否
-# 真的进进程环境、cgroup 能不能一次停干净、uninstall 之后 unit 是否真的消失）从来没被验过。
+# 真的进进程环境、cgroup 能不能一次停干净、uninstall 是否按冻结口径只打印不删 unit）从来没被验过。
+# T10/M2 起 install 用 --write-unit 写临时 unit，systemctl 动作（只针对临时单元名）仍由本脚本自己做。
 #
 # 它会**真的**安装 / 启用 / 启动 / 停止 / 卸载一个 systemd 用户单元，所以只在显式要求时跑：
 #   PI_HUB_REAL_SYSTEMD=1 bash scripts/systemd-smoke.sh [--keep]
@@ -21,9 +22,9 @@ usage() {
   cat <<'EOF'
 用法: PI_HUB_REAL_SYSTEMD=1 bash scripts/systemd-smoke.sh [--keep]
 
-真 systemd 用户单元冒烟：install → daemon-reload → start → /v1/health →
+真 systemd 用户单元冒烟：install --write-unit → daemon-reload → start → /v1/health →
 hub.env 生效（systemctl --user show -p Environment）→ stop（端口无应答 + inactive）→
-uninstall（unit 文件消失、token/settings 保留）。
+uninstall（T10 冻结口径：不删 unit、只打印手工步骤；token/settings 保留；临时 unit 由本脚本 trap 清理）。
 
   --keep   失败时保留现场（临时 unit 与配置目录不删），并打印怎么继续看
   -h|--help 打这段用法
@@ -143,7 +144,7 @@ port_answers() {
 
 # ---------- 1. install ----------
 echo "── 1. install（$UNIT.service，hub.env 写 PI_HUB_PORT=$PORT）"
-if timeout -k 5 120 node "$BIN" install --unit "$UNIT" --port "$PORT" --host 127.0.0.1 >"$WORK/install.log" 2>&1; then
+if timeout -k 5 120 node "$BIN" install --unit "$UNIT" --port "$PORT" --host 127.0.0.1 --write-unit >"$WORK/install.log" 2>&1; then
   pass "install 退出 0"
 else
   fail "install 失败：$(tail -4 "$WORK/install.log" | tr '\n' ' ')"
@@ -215,15 +216,23 @@ done
 ACTIVE=$(sctl is-active "$UNIT.service" 2>/dev/null || true)
 if [ "${ACTIVE:-}" = "inactive" ]; then pass "is-active=inactive"; else fail "is-active=${ACTIVE:-?}（期望 inactive）"; fi
 
-# ---------- 5. uninstall：unit 消失、token/settings 保留 ----------
-echo "── 5. uninstall"
+# ---------- 5. uninstall（T10 冻结口径）：不删 unit、只打印手工步骤；token/settings 保留 ----------
+echo "── 5. uninstall（冻结口径：不删 unit）"
 if timeout -k 5 90 node "$BIN" uninstall --unit "$UNIT" >"$WORK/uninstall.log" 2>&1; then
   pass "uninstall 退出 0"
 else
   fail "uninstall 失败：$(tail -4 "$WORK/uninstall.log" | tr '\n' ' ')"
 fi
-if [ -f "$UNIT_DIR/$UNIT.service" ]; then fail "uninstall 后 unit 文件仍在：$UNIT_DIR/$UNIT.service"; else
-  pass "uninstall 后 unit 文件消失"; fi
+if [ -f "$UNIT_DIR/$UNIT.service" ]; then
+  pass "uninstall 不删 unit（冻结口径：只打印手工步骤；临时 unit 由 trap 清理）"
+else
+  fail "uninstall 删了 unit 文件（冻结口径下不该删）：$UNIT_DIR/$UNIT.service"
+fi
+if grep -q "systemctl --user disable --now $UNIT.service" "$WORK/uninstall.log" 2>/dev/null; then
+  pass "uninstall 打印手工 disable 步骤"
+else
+  fail "uninstall 没打印手工 disable 步骤"
+fi
 if [ -f "$BASE/token" ]; then pass "token 保留"; else fail "token 被删了（uninstall 不该碰凭据）"; fi
 if [ -f "$BASE/settings.json" ]; then pass "settings.json 保留"; else fail "settings.json 被删了"; fi
 

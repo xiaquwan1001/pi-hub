@@ -782,6 +782,107 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("T5 冻结下 --totp 输出仍指路手工重启（不自动 systemctl）", /systemctl --user restart pi-hub/.test(res.out) && box.calls() === "");
 }
 
+// ---------- V. T10/M2：--write-unit 写单个 unit（0644 / 零 systemctl / 不覆盖 .new + diff） ----------
+{
+  const box = makeEnv("m2-write-unit", { legacy: false });
+  const unit = path.join(box.unitDir, "pi-hub.service");
+  const expected = renderUnit(readTemplate("pi-hub.service.in"), {
+    node: process.execPath,
+    entry: BIN,
+    home: box.home,
+    configDir: box.cfg,
+    unitName: "pi-hub",
+  });
+
+  // 1) 默认（不给 --write-unit）仍不写 unit；给了才写，且仍零 systemctl
+  const plain = await runCli(["install", "--host", "127.0.0.1", "--port", "6768"], box.env);
+  check("M2：默认 install 仍不写 unit（零 systemctl）", plain.code === 0 && !fs.existsSync(unit) && box.calls() === "", plain.all.trim().split("\n").pop());
+
+  const res = await runCli(["install", "--write-unit", "--host", "127.0.0.1", "--port", "6768"], box.env);
+  check("M2：--write-unit 退出 0", res.code === 0, res.all.trim().split("\n").slice(-2).join(" | "));
+  check("M2：--write-unit 写 pi-hub.service 且权限 0644", fs.existsSync(unit) && modeOf(unit) === 0o644, fs.existsSync(unit) ? modeOf(unit).toString(8) : "missing");
+  check("M2：写出的 unit 内容 = 渲染模板（绝对 node/entry/home/configDir）", fs.existsSync(unit) && read(unit) === expected);
+  check("M2：--write-unit 零 systemctl/loginctl 调用", box.calls() === "", box.calls());
+  check(
+    "M2：输出明说仍需手工 daemon-reload + enable --now",
+    /没有调用任何 systemctl\/loginctl\/daemon-reload/.test(res.out) && /systemctl --user daemon-reload && systemctl --user enable --now pi-hub\.service/.test(res.out),
+    res.out.trim().split("\n").slice(-3).join(" | "),
+  );
+
+  // 2) 同内容：不重写、不产生 .new
+  const again = await runCli(["install", "--write-unit", "--host", "127.0.0.1", "--port", "6768"], box.env);
+  check("M2：重复 --write-unit 同内容 SKIP 不重写", again.code === 0 && /SKIP .*pi-hub\.service（已是同内容，未重写）/.test(again.out), again.out.trim().split("\n").slice(-3).join(" | "));
+  check("M2：重复运行零 systemctl 且无 .new", box.calls() === "" && !fs.existsSync(`${unit}.new`));
+
+  // 3) --force 不用于 unit 覆盖；与 --write-unit 同用 exit 2
+  const forceOnly = await runCli(["install", "--force"], box.env);
+  check("M2：--force（未给 --write-unit）不写/不覆盖 unit、无 .new", forceOnly.code === 0 && read(unit) === expected && !fs.existsSync(`${unit}.new`), forceOnly.all.trim().split("\n").pop());
+  const mixed = await runCli(["install", "--write-unit", "--force"], box.env);
+  check("M2：--write-unit 与 --force 同用 exit 2", mixed.code === 2 && /不能与 --force 同用/.test(mixed.all), mixed.all.trim());
+
+  // 4) 已存在且内容不同：不覆盖原 unit，写 .new + 打印 diff（可幂等）
+  const handEdited = "# 我手改的 unit\nExecStart=/bin/false\n";
+  fs.writeFileSync(unit, handEdited, { mode: 0o644 });
+  const callsBefore = box.calls();
+  const different = await runCli(["install", "--write-unit"], box.env);
+  check("M2：已存在不同内容时不覆盖原 unit", different.code === 0 && read(unit) === handEdited, different.all.trim().split("\n").slice(-3).join(" | "));
+  check("M2：写出 pi-hub.service.new（0644，内容=渲染结果）", fs.existsSync(`${unit}.new`) && modeOf(`${unit}.new`) === 0o644 && read(`${unit}.new`) === expected);
+  check(
+    "M2：输出打印 unified diff 与「不覆盖」提示",
+    /保留既有 .*pi-hub\.service（内容不同，不覆盖/.test(different.out) &&
+      new RegExp(`^--- .*pi-hub\\.service$`, "m").test(different.out) &&
+      new RegExp(`^\\+\\+\\+ .*pi-hub\\.service\\.new$`, "m").test(different.out) &&
+      /^\+ExecStart=/m.test(different.out) &&
+      /^-ExecStart=\/bin\/false$/m.test(different.out),
+    different.out.trim().split("\n").slice(-6).join(" | "),
+  );
+  check("M2：不覆盖路径仍零 systemctl", box.calls() === callsBefore, box.calls().slice(callsBefore.length));
+
+  const newBefore = read(`${unit}.new`);
+  const diffAgain = await runCli(["install", "--write-unit"], box.env);
+  check(
+    "M2：重复运行幂等（原 unit 不动、.new 同内容不重写）",
+    diffAgain.code === 0 && read(unit) === handEdited && read(`${unit}.new`) === newBefore && /SKIP .*pi-hub\.service\.new（已是同内容草稿，未重写）/.test(diffAgain.out),
+    diffAgain.out.trim().split("\n").slice(-4).join(" | "),
+  );
+
+  // 5) --dry-run --write-unit 仍不落盘、零 systemctl
+  const dryBox = makeEnv("m2-write-unit-dry", { legacy: false });
+  const dry = await runCli(["install", "--dry-run", "--write-unit"], dryBox.env);
+  check(
+    "M2：--dry-run --write-unit 不写 unit/hub.env、零 systemctl",
+    dry.code === 0 &&
+      !fs.existsSync(path.join(dryBox.unitDir, "pi-hub.service")) &&
+      !fs.existsSync(dryBox.hubEnv) &&
+      dryBox.calls() === "" &&
+      /写入 .*pi-hub\.service（0644；已存在且内容不同则写/.test(dry.out),
+    dry.all.trim().split("\n").slice(-2).join(" | "),
+  );
+}
+
+// ---------- W. E-T10-3：--dry-run 默认遮 TOTP secret，--show-secret 才显示 ----------
+{
+  const box = makeEnv("dry-secret", { legacy: false });
+  const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const hubEnvText = ["PI_HUB_HOST=127.0.0.1", `PI_HUB_TOTP_SECRET=${secret}`, "#PI_HUB_TOTP_SECRET=commented-out"] .join("\n") + "\n";
+  fs.writeFileSync(box.hubEnv, hubEnvText, { mode: 0o600 });
+
+  const masked = await runCli(["install", "--dry-run"], box.env);
+  check("E-T10-3：--dry-run 退出 0", masked.code === 0, masked.all.trim().split("\n").slice(-2).join(" | "));
+  check(
+    "E-T10-3：--dry-run 默认把 PI_HUB_TOTP_SECRET 遮成 <redacted>",
+    masked.out.includes("PI_HUB_TOTP_SECRET=<redacted>") && !masked.out.includes(secret),
+    masked.out.split("\n").filter((l) => l.includes("PI_HUB_TOTP_SECRET")).join(" | "),
+  );
+  check("E-T10-3：默认遮时提示 --show-secret", /已遮住 PI_HUB_TOTP_SECRET 的值（加 --show-secret 查看明文）/.test(masked.out));
+  check("E-T10-3：遮 secret 只改打印，不改 hub.env 真文件", read(box.hubEnv) === hubEnvText && modeOf(box.hubEnv) === 0o600);
+  check("E-T10-3：--dry-run 仍零落盘/零 systemctl", box.calls() === "" && !fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
+
+  const shown = await runCli(["install", "--dry-run", "--show-secret"], box.env);
+  check("E-T10-3：--show-secret 才打印真 secret", shown.code === 0 && shown.out.includes(`PI_HUB_TOTP_SECRET=${secret}`) && !shown.out.includes("PI_HUB_TOTP_SECRET=<redacted>"), shown.out.split("\n").filter((l) => l.includes("PI_HUB_TOTP_SECRET")).join(" | "));
+  check("E-T10-3：--show-secret 同样零 systemctl/零落盘", box.calls() === "" && !fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
+}
+
 for (const box of BOXES) fs.rmSync(box.root, { recursive: true, force: true });
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -17,7 +17,7 @@ import { bindCwdPicker } from "./cwd-picker.js";
 import { endpointPath } from "./protocol-path.js";
 import { resetNegotiationState } from "./protocol-client.js";
 import { t, tError } from "./i18n.js";
-import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
+import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { bindTlsPinSettings, syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
 
 export function handleEvent(ev) {
   switch (ev.type) {
@@ -264,7 +264,7 @@ async function logout() {
 
 function wire() {
   linkModules(); // 必须最先（模块里的上行回调是 let，注入前调用会抛）
-  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell();
+  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell(); bindTlsPinSettings();
 }
 
 // ---------- 启动 ----------
