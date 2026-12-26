@@ -117,16 +117,17 @@ src/plugin-boundary/
 
 ## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
 
-T9 通过 mailbox / peer-session 唤起插件侧协同（插件侧回执会话 `426bb9be-9809-4fd1-b862-0d45a7bcf705`，
-mail id `t9-plugin-receipt-426bb9be`；明细与阻塞见 `docs/maintenance-slim-r2/T9-REPORT.md`）。
-本批**不动协议契约**（`packages/protocol/**` 与本仓 `check-*.mjs` 均由上层 lane 持有），
-所以 hub 侧只做「冻结 / 收薄 / legacy 标记」与不依赖契约的行为收拢：
+**2026-12-27 落地态**：插件侧已实际落盘、提交并推送（`pi-plugins-src` main `018efa4a`），且本轮用 keyring 凭据完成 npm 发版：
+`pi-auto-core@0.5.0`、`pi-auto-boot@0.2.0`、`pi-mailbox@0.18.0`、`pi-auto-unattended@7.7.0`、
+`pi-peer-agent@0.9.0`、`pi-agent-handoff@0.15.0`、`pi-sudo-gate@0.1.0`、`pi-plugins-ecosystem@0.3.44`；
+插件仓 `tools/verify.sh --tests` 11/11 全 PASS（各包实测：sudo-gate 9 / boot 29 / core 51 / auto 151 / peer 73 / handoff 160 / mailbox 165）。
+历史规划回执见 `docs/archive/maintenance-slim-r2/T9-REPORT.md`；本轮已完成的 hub 侧消费面与剩余项如下：
 
-| 能力 | hub 现状（冻结/收薄） | 插件侧承接（回执） | hub 侧下一协议批次动作 |
+| 能力 | hub 本轮落地（2026-12-27） | 插件侧已发版 | 剩余 / 下一协议批次 |
 |---|---|---|---|
-| sudo bridge | `sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `bridge_request` 事件 / `extensions/hub-sudo-gate.js` **冻结不动**；通用 `ui_request` 映射保持 | 新增 `pi-sudo-gate`（`ctx.ui.confirm`/`input` 走通用 `ui_request`）；密码 `input` 遮罩需 hub 下一批给 `ui_request` additive 标记 | 删 bridge 三文件 + 4 env + `/bridge/:reqId` + 两事件 + 三个 bridge 错误码（先 legacy 后删）；只留 `ui_request`/`ui_notify` 与 `POST /v1/sessions/:id/ui/:uiId` |
-| boot 面板/开机名单 | `boot-config.mjs` + 4 个 boot 端点**冻结**（不扩展；本批不改协议故不删端点） | `pi-auto-boot` 加 `./contract` 出口承接读写/校验语义（计划 `0.1.3 → 0.2.0`） | 插件发版后端点标 legacy → 下一协议版本只读化/删除 |
-| handoff/血缘 | `handoff.mjs` 与 `/v1/handoff` **冻结**；血缘**只读派生**（嵌套 `lineage` 与会话行平铺 `parentId` 同源：hub `handoffs.json` 优先，缺了按 pi 会话头 `parentSession`）；`handoffs.json` 视为 hub 自有补充状态 | `pi-peer-agent` / `pi-agent-handoff` 改走通用 `POST /v1/sessions` + prompt/abort/stop（`pi-peer-agent 0.7.4→0.8.0`、`pi-agent-handoff 0.14.7→0.15.0`） | 需先裁定窄令牌放行面（会话令牌现只放 `/v1/handoff*` + prompt/abort/lease），再谈 `/v1/handoff` legacy/删除 |
-| auto 判活策略 | `auto-status.mjs` 归一/阈值层**冻结**（现有变异阴控锚点不动）；缺包/版本不符 fail-open | `pi-auto-core/contract` additive 导出 `PARKED_GRACE_MS`/`WAITING_GRACE_MS`/`OFF_IDLE_MS` 与归一/判据函数（`AUTO_API_VERSION 3→4`） | 插件发版后 hub 改薄调用 + `SUPPORTED_AUTO_CONTRACT_VERSIONS` 加 4，并同步改锚点 |
-| mailbox 入口 | 唯一薄调用仍在 `contracts.mjs#sendMailboxMessage`（`from` 默认 `pi-hub`、`expiresAt=now+10min`）；无 hub 侧第二实现 | `mailbox-send` 增 `--expires-at` 等完整字段（`pi-mailbox 0.17.0→0.18.0`；契约 `contractVersion: 2` 不变） | 插件发版后 hub 改调插件 CLI/入口（不加回运行时依赖），fail-open/明确报错口径不变 |
+| auto 判活策略 | **已改薄调用**：`src/auto-status.mjs` 的归一/阈值/回收策略全部委托插件 `pi-auto-unattended/contract` v4（`SUPPORTED_AUTO_CONTRACT_VERSIONS=[1,2,3,4]`；缺失/版本<4/导出不全 fail-open）；阈值仍按 hub `config.mjs` env 覆盖；devDependencies 抬到 `>=7.7.0`；4 处变异阴控锚点改写为薄调用层回归注入（数量/语义未减，`auto-waiting` 9、`keepalive-crossrepo` 5、`liveness-reclaim` 5、`hub-auto-liveness` 5 阴控全绿） | `pi-auto-core@0.5.0`（contract v4 additive）+ `pi-auto-unattended@7.7.0` | v1-v3 旧 contract 安装态下策略层诚实 fail-open 回退旧布尔口径；后续可随插件最低版本抬升删兼容注释 |
+| mailbox 入口 | 维持 `contracts.mjs#sendMailboxMessage` 唯一薄调用（`writeMessage` 插件函数本体，`from` 默认 `pi-hub`、`expiresAt=now+10min`）；devDependencies `>=0.18.0`；插件 CLI 已可显式 `--expires-at`（`contractVersion:2` 未变） | `pi-mailbox@0.18.0` | hub 不新增运行时依赖、不改调用形态（继续走 `pi-mailbox/contract` 入口）；无需协议变更 |
+| boot 面板/开机名单 | `boot-config.mjs` + 4 个 boot 端点保持冻结；插件 `pi-auto-boot/contract` 已发版并逐语义对齐 hub 冻结实现 | `pi-auto-boot@0.2.0`（`./contract` 纯 Node 出口：readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList + BOOT_* 常量） | 下一协议批次：boot 端点标 legacy、hub 薄调用插件 contract / 写侧交接；需同步 `boot-gui.mjs` 变异阴控锚点与协议 additive 批次 |
+| handoff/血缘 | `/v1/handoff` 与 `handoff.mjs` 保持冻结；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | D17 裁定**会话窄令牌不放宽**到 `POST /v1/sessions` ⇒ 窄令牌下插件仍走旧 `/v1/handoff` 回退；`/v1/handoff` legacy/删除与 `handoffs.json` 写侧去留待后续专项（勿擅改 `session-token.mjs`） |
+| sudo bridge | `sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `bridge_request`/`bridge_resolved` 事件 / `extensions/hub-sudo-gate.js` **仍冻结开启**（安全断言不降级：关掉会隐藏 `sudo_exec`） | `pi-sudo-gate@0.1.0`：两步 `ctx.ui.confirm`→`ctx.ui.input`（additive 传 `masked/sensitive`，老宿主忽略）、不建 socket、拒绝/取消/空密码/超时/非 TLS 非本机 403 一律 fail-closed、密码仅内存+`sudo -S` stdin | 下一协议批次：hub `ui_request` input 加 additive `masked/sensitive` 标记 + web/android 渲染密码框；随后 bridge 端点/事件/错误码先 legacy 一周期再删并移除 `hub-sudo-gate.js`（安全断言需迁到 ui_request 路径，不得删） |
 

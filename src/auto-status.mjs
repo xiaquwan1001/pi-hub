@@ -10,13 +10,10 @@
  * 依赖注入面只给测试（假 contract）；真实路径走边界 `contracts.mjs` 的 `loadAutoContract`。
  *
  * v3 additive（plugin-state-sync-r2 Q7）：`waiting` + `expectWake[]`（待唤醒条目，deadline 可为 null）。
- * 归一与回收判据都在本文件（registry 回收 / 行显示共用同一份归一 detail，不各算一套）。
- *
- * 归属边界（maintenance-slim-r2 T4）：判活/parked/expectWake 的**策略真源在插件侧**
- * `pi-auto-unattended/contract`；hub 只读薄字段（parked/keepAlive/pendingWork/waiting/expectWake/…），
- * contract 缺失/版本不符/坏件一律 fail-open。本文件的归一/阈值层是**冻结的兼容层**
- * （`hub-auto-liveness` / `auto-waiting` 的变异阴控锚点），不再扩张；把 `parkedStateOf` /
- * waiting/stale 宽限策略并入插件 contract 需插件发版 + 契约版本 bump，单列在 T4 报告未决项。
+ * T9 迁移（maintenance-slim-r2）：contract v4 起，归一/阈值/回收策略（normalizeAutoDetail /
+ * activeExpectWakeOf / isStaleWaiting / parkedStateOf / isStaleParked / parkedExemptOf / wakeTimesOf）
+ * 的唯一真源已迁到插件侧 `pi-auto-unattended/contract`，hub 这里只做薄调用（阈值仍以 hub 配置 env 覆盖为准）；
+ * 缺包 / 版本 < 4 / 导出不全一律 fail-open（策略函数返回 fail-open 形状），退回旧布尔 `parked()` 口径。
  * 插件包在 `package.json#devDependencies`（不随 hub 发布安装）。
  */
 import { OFF_IDLE_MS, PARKED_GRACE_MS, WAITING_GRACE_MS } from "./config.mjs";
@@ -30,280 +27,110 @@ export const REQUIRED_AUTO_CONTRACT_VERSION = 1;
  * 本文件认识的 contract 版本：
  *   - v1：`parked/keepAlive/pendingTimers/pendingBg/idleDueAt`（旧字段）；
  *   - v2：additive 只增 `pendingWork/inactive/nextWakeAt`，旧字段全保留（dispatch-r12 §1.2）；
- *   - v3：additive 只增 `waiting` + `expectWake[]`，v2 字段语义不变（plugin-state-sync-r2 Q7）。
+ *   - v3：additive 只增 `waiting` + `expectWake[]`，v2 字段语义不变（plugin-state-sync-r2 Q7）；
+ *   - v4：additive 迁入判活/回收策略层（7 个策略函数 + 3 个 grace/off 常量），v1-v3 全保留（T9）。
  * 不在表里的版本（或坏 contract）一律 fail-open，而不是按旧字段误判。
  */
-export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3]);
+export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3, 4]);
 
 /** 判活细粒度枚举（dispatch-r12 §1.2，只增字段）。 */
 export const LIVENESS = Object.freeze({ active: "active", parked: "parked", inactive: "inactive" });
 
-/**
- * 归一 `expectWake[]`（v3 additive）：坏条目丢弃，缺字段/坏形状 ⇒ 空表（fail-open）。
- * 条目形状 `{source, since, deadline|null, ref?}`；`source` 缺失的条目无法定身份，丢弃。
- */
-function normalizeExpectWake(v) {
-  if (!Array.isArray(v)) return [];
-  const out = [];
-  for (const raw of v) {
-    if (!raw || typeof raw !== "object") continue;
-    const source = typeof raw.source === "string" ? raw.source : "";
-    if (!source) continue;
-    const entry = {
-      source,
-      since: typeof raw.since === "string" ? raw.since : "",
-      deadline: typeof raw.deadline === "string" && raw.deadline ? raw.deadline : null,
-    };
-    if (typeof raw.ref === "string" && raw.ref) entry.ref = raw.ref;
-    out.push(entry);
+// ---------- T9：策略层薄调用插件 contract v4（缺失/版本不符 fail-open） ----------
+const STRATEGY_FNS = [
+  "normalizeAutoDetail",
+  "activeExpectWakeOf",
+  "isStaleWaiting",
+  "parkedStateOf",
+  "isStaleParked",
+  "parkedExemptOf",
+  "wakeTimesOf",
+];
+
+function loadAutoStrategy() {
+  try {
+    const mod = loadAutoContract();
+    const version = Number(mod?.AUTO_API_VERSION ?? mod?.AUTO_CONTRACT_VERSION ?? mod?.CONTRACT_VERSION ?? NaN);
+    if (!mod || typeof mod !== "object") return { strategy: null, status: "resolve-failed" };
+    if (!Number.isFinite(version) || version < 4) return { strategy: null, status: `strategy-unavailable(v${Number.isFinite(version) ? version : "none"})` };
+    const missing = STRATEGY_FNS.filter((name) => typeof mod[name] !== "function");
+    if (missing.length) return { strategy: null, status: `strategy-incomplete(${missing.join(",")})` };
+    return { strategy: mod, status: "ok" };
+  } catch (err) {
+    return { strategy: null, status: `resolve-failed(${err?.code ?? err?.message ?? "error"})` };
   }
-  return out;
 }
 
-/** `nextWakeAt` = 旧候选（contract nextWakeAt / idleDueAt）与 `expectWake[].deadline` 里最早的一个。 */
-function earliestWakeOf(base, expectWake) {
-  let bestMs = base ? Date.parse(base) : NaN;
-  let best = base || null;
-  for (const entry of expectWake) {
-    if (!entry.deadline) continue;
-    const ms = Date.parse(entry.deadline);
-    if (!Number.isFinite(ms)) continue;
-    if (!Number.isFinite(bestMs) || ms < bestMs) {
-      bestMs = ms;
-      best = entry.deadline;
-    }
-  }
-  return best;
-}
+const STRATEGY_LOAD = loadAutoStrategy();
+const STRATEGY = STRATEGY_LOAD.strategy;
+/** 策略薄调用状态（诊断用；`ok` 或失败原因）。 */
+export const AUTO_STRATEGY_STATUS = STRATEGY_LOAD.status;
 
-/** `reasons[]`：contract 给的原样保留，再补上本归一能证出的原因（`waiting` 是 v3 新增词）。 */
-function normalizeReasons(res, { keepAlive, pendingTimers, pendingBg, waiting }) {
-  const out = [];
-  const push = (v) => {
-    if (typeof v === "string" && v && !out.includes(v)) out.push(v);
-  };
-  if (Array.isArray(res.reasons)) for (const v of res.reasons) push(v);
-  if (keepAlive) push("keepAlive");
-  if (pendingTimers > 0) push("timer");
-  if (pendingBg > 0) push("bg");
-  if (waiting) push("waiting");
-  return out;
-}
-
-/** `expectWake[]` 里所有可解析的 deadline（ms 集合）：H1 用来把 waiting deadline 从 timer/bg 档剔除。 */
-function expectDeadlineTimes(detail) {
-  const out = new Set();
-  const entries = detail && Array.isArray(detail.expectWake) ? detail.expectWake : [];
-  for (const entry of entries) {
-    if (!entry || typeof entry !== "object") continue;
-    if (typeof entry.deadline !== "string" || !entry.deadline) continue;
-    const ms = Date.parse(entry.deadline);
-    if (Number.isFinite(ms)) out.add(ms);
-  }
-  return out;
-}
-
-/**
- * 把 contract 返回的 v1/v2/v3 形状归一成消费方要的派生字段（缺字段按 v1 旧字段派生）。
- * `parked` 以 contract 自己的 `parked===true` 为准，v3 另并入 `waiting`（`parked = keepAlive || pendingWork || waiting`）。
- * v2 及更早没有 `waiting`/`expectWake` ⇒ 归一结果 `waiting:false` / `expectWake:[]`（原未引入前的行为不变）。
- */
-export function normalizeAutoDetail(res) {
-  if (!res || typeof res !== "object") {
-    return {
-      available: false,
-      parked: false,
-      keepAlive: false,
-      pendingTimers: 0,
-      pendingBg: 0,
-      pendingWork: false,
-      waiting: false,
-      inactive: true,
-      idleDueAt: null,
-      nextWakeAt: null,
-      baseNextWakeAt: null,
-      expectWake: [],
-      reasons: [],
-      timerDueAts: [],
-      bgDeadlines: [],
-    };
-  }
-  const keepAlive = res.keepAlive === true;
-  const pendingTimers = Number.isFinite(res.pendingTimers) ? res.pendingTimers : 0;
-  const pendingBg = Number.isFinite(res.pendingBg) ? res.pendingBg : 0;
-  const pendingWork = typeof res.pendingWork === "boolean" ? res.pendingWork : pendingTimers > 0 || pendingBg > 0;
-  const expectWake = normalizeExpectWake(res.expectWake);
-  // H3：坏输入 `waiting:true + expectWake:[]` —— `waiting` 只做原字段回显，不参与判活；
-  // 展示/回收一律看 `expectWake` 条目（activeExpectWakeOf / parkedStateOf）。
-  const waiting = res.waiting === true;
-  const waitingEntries = expectWake.length > 0;
-  const parked = res.parked === true || waitingEntries;
-  const inactive = typeof res.inactive === "boolean" ? res.inactive : !keepAlive && !pendingWork && !waitingEntries;
-  const idleDueAt = typeof res.idleDueAt === "string" && res.idleDueAt ? res.idleDueAt : null;
-  const rawNextWakeAt = typeof res.nextWakeAt === "string" && res.nextWakeAt ? res.nextWakeAt : null;
-  // H1：contract 的 nextWakeAt 可能把 expectWake[].deadline 并进最早候选（plugin describeSession 即如此）；
-  // 命中任一 expectWake deadline 时剔除，回退 idleDueAt（timer/bg 另行由 timerDueAts/bgDeadlines 进入 wakeTimesOf），
-  // 绝不把 waiting deadline 混入 timer/bg 的 5min stale 档。
-  const expectDeadlineMs = expectDeadlineTimes({ expectWake });
-  const rawNextMs = rawNextWakeAt !== null ? Date.parse(rawNextWakeAt) : NaN;
-  const baseNextWakeAt = rawNextWakeAt !== null && !(Number.isFinite(rawNextMs) && expectDeadlineMs.has(rawNextMs)) ? rawNextWakeAt : idleDueAt;
-  const nextWakeAt = earliestWakeOf(baseNextWakeAt, expectWake);
-  const problem = typeof res.problem === "string" ? res.problem : "";
-  // contract 不可用/身份不符（found:false 或 problem 非空）≠「用户显式 off」：回收按普通 IDLE_MS fail-open。
-  const available = res.found !== false && !problem;
-  const times = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number") : []);
+function failOpenDetail() {
   return {
-    available,
-    parked,
-    keepAlive,
-    pendingTimers,
-    pendingBg,
-    pendingWork,
-    waiting,
-    inactive,
-    idleDueAt,
-    nextWakeAt,
-    baseNextWakeAt,
-    expectWake,
-    reasons: normalizeReasons(res, { keepAlive, pendingTimers, pendingBg, waiting: waitingEntries }),
-    timerDueAts: times(res.timerDueAts),
-    bgDeadlines: times(res.bgDeadlines),
+    available: false,
+    parked: false,
+    keepAlive: false,
+    pendingTimers: 0,
+    pendingBg: 0,
+    pendingWork: false,
+    waiting: false,
+    inactive: true,
+    idleDueAt: null,
+    nextWakeAt: null,
+    baseNextWakeAt: null,
+    expectWake: [],
+    reasons: [],
+    timerDueAts: [],
+    bgDeadlines: [],
   };
 }
 
-/**
- * 有效 `expectWake` 条目（Q4/Q7）：`deadline` 未到算有效；`deadline=null` 时从 `since` 起
- * 未超 `waitingGraceMs`（默认 `WAITING_GRACE_MS=30min`，**不复用** timer/bg 的 `PARKED_GRACE_MS=5min`）。
- * `deadline`/`since` 都解析不出 ⇒ 证不出有效（fail-open：按逾期处理，允许回收）。
- */
+/** 归一 contract 输出为 hub 消费的派生字段（v4 策略来自插件 contract；缺策略 fail-open）。 */
+export function normalizeAutoDetail(res) {
+  if (!STRATEGY) return failOpenDetail();
+  return STRATEGY.normalizeAutoDetail(res);
+}
+
+/** 有效 `expectWake` 条目（默认宽限取 hub 配置 `WAITING_GRACE_MS`，可被 env 覆盖）。 */
 export function activeExpectWakeOf(detail, now = Date.now(), waitingGraceMs = WAITING_GRACE_MS) {
-  if (!detail || typeof detail !== "object") return [];
-  const entries = Array.isArray(detail.expectWake) ? detail.expectWake : [];
-  const alive = [];
-  for (const entry of entries) {
-    if (!entry || typeof entry !== "object") continue;
-    const hasDeadline = typeof entry.deadline === "string" && entry.deadline !== "";
-    if (hasDeadline) {
-      const deadlineMs = Date.parse(entry.deadline);
-      if (Number.isFinite(deadlineMs) && deadlineMs > now) alive.push(entry);
-      continue;
-    }
-    const sinceMs = Date.parse(String(entry.since ?? ""));
-    if (Number.isFinite(sinceMs) && now - sinceMs <= waitingGraceMs) alive.push(entry);
-  }
-  return alive;
+  if (!STRATEGY) return [];
+  return STRATEGY.activeExpectWakeOf(detail, now, waitingGraceMs);
 }
 
-/**
- * stale waiting（Q4/Q7）：有 `expectWake` 条目但全部逾期（deadline 过期，或 deadline=null 超
- * `WAITING_GRACE_MS`）⇒ 可回收。无条目（v2 / 数据缺）⇒ 证不出 stale，保守返回 false（与 `isStaleParked` 同向）。
- */
+/** stale waiting：有 expectWake 条目且全部逾期（宽限默认取 hub 配置 `WAITING_GRACE_MS`）。 */
 export function isStaleWaiting(detail, now = Date.now(), waitingGraceMs = WAITING_GRACE_MS) {
-  if (!detail || typeof detail !== "object") return false;
-  const entries = Array.isArray(detail.expectWake) ? detail.expectWake : [];
-  if (!entries.length) return false;
-  return activeExpectWakeOf(detail, now, waitingGraceMs).length === 0;
+  if (!STRATEGY) return false;
+  return STRATEGY.isStaleWaiting(detail, now, waitingGraceMs);
 }
 
-/**
- * 展示与回收共用的唯一判据（Q4/Q5/D1/D2/H1/H3）：`parked`（待唤醒展示）、`exempt`（免回收）、
- * `thresholdOverride`（回收阈值覆盖：0=立刻可回收，offIdleMs=显式 off，null=用原阈值）、
- * `staleWaiting`、`staleParked`。
- *
- * 优先级（冻结 Q5/§2-4）：
- *   1. contract 不可用/身份不符（available=false）⇒ failOpen（调用方走旧布尔口径 / 原阈值）；
- *   2. `keepAlive===true` 永久豁免（stale waiting / stale parked 都不覆盖）；
- *   3. 未来到期 timer/bg（含未到期唤醒时刻，且确有等待件/等待条目）⇒ 豁免，不被 stale 档回收；
- *   4. 有效 waiting ⇒ 豁免（parked）；
- *   5. `keepAlive=false` 且无未来 timer/bg、全部等待/唤醒已逾期 ⇒ stale waiting / stale parked：
- *      `parked=false`、`exempt=false`、`thresholdOverride=0`（展示与回收同口径）；
- *   6. 仍有 pendingWork（宽限内/无时间信息）⇒ 豁免（保守）；
- *   7. 显式 off（`keepAlive=false` 且无等待件）⇒ `parked=false`、`thresholdOverride=offIdleMs`。
- * H3：坏输入 `waiting:true + expectWake:[]` 只看条目 ⇒ 无条目 ⇒ 走 off（fail-open 可回收，parked=false）。
- */
-export function parkedStateOf(detail, now = Date.now(), { parkedGraceMs = PARKED_GRACE_MS, waitingGraceMs = WAITING_GRACE_MS, offIdleMs = OFF_IDLE_MS } = {}) {
-  if (!detail || typeof detail !== "object" || detail.available === false) {
-    return { parked: false, exempt: false, thresholdOverride: null, staleWaiting: false, staleParked: false, failOpen: true };
-  }
-  const keepAlive = detail.keepAlive === true;
-  const pendingTimers = Number.isFinite(detail.pendingTimers) ? detail.pendingTimers : 0;
-  const pendingBg = Number.isFinite(detail.pendingBg) ? detail.pendingBg : 0;
-  const pendingWork = detail.pendingWork === true || pendingTimers > 0 || pendingBg > 0;
-  const entries = Array.isArray(detail.expectWake) ? detail.expectWake : [];
-  const activeWaiting = activeExpectWakeOf(detail, now, waitingGraceMs);
-  const staleWaiting = entries.length > 0 && activeWaiting.length === 0;
-  const times = wakeTimesOf(detail);
-  const futureWake = times.some((t) => t > now);
-  // D1：stale parked（timer/bg 档 grace）仅在 keepAlive=false 时生效；无时间信息保守 false（继续豁免）。
-  const staleParked =
-    !keepAlive &&
-    pendingWork &&
-    activeWaiting.length === 0 &&
-    times.length > 0 &&
-    !futureWake &&
-    times.every((t) => now - t > parkedGraceMs);
-  const base = { staleWaiting, staleParked, failOpen: false };
-  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };
-  if (futureWake && (pendingWork || entries.length > 0)) return { ...base, parked: true, exempt: true, thresholdOverride: null };
-  if (activeWaiting.length > 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };
-  if (staleWaiting || staleParked) {
-    // D1/H1：有 pendingWork 但没有任何可用的 timer/bg 时间信息（例如 contract nextWakeAt 混入 waiting
-    // deadline 后被剔除、idleDueAt 为空）⇒ 证不出 timer/bg 已逾期，保守豁免（不按 stale waiting 回收）。
-    if (pendingWork && times.length === 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };
-    return { ...base, parked: false, exempt: false, thresholdOverride: 0 };
-  }
-  if (pendingWork) return { ...base, parked: true, exempt: true, thresholdOverride: null };
-  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };
-}
-
-/**
- * 回收豁免判据（dispatch-r12 §1.2b/§1.2c；P4 #6 裁定修订；Q7 v3 增 waiting）：只要**真的还有等待件/用户要求保活**就免回收：
- * `pendingTimers > 0 || pendingBg > 0 || 有效 waiting || keepAlive`。
- * `keepAlive=true` 即豁免，不再要求 `idleDueAt != null`：pi-auto 6.0.0 起 idle 轻推默认关，`idleDueAt`
- * 通常为空，旧条件会把 keepAlive 且无 timer/bg 的会话按 dead-idle 在 `IDLE_MS` 后回收（违背保活语义）。
- * 显式 off（`keepAlive=false` 且无等待件）仍不豁免。
- * `detail` 为空（contract 不可用/无身份）返回 null，让调用方走 fail-open 的旧布尔口径。
- */
-export function parkedExemptOf(detail, now = Date.now(), waitingGraceMs = WAITING_GRACE_MS) {
-  if (!detail || typeof detail !== "object") return null;
-  const state = parkedStateOf(detail, now, { waitingGraceMs });
-  return state.failOpen ? null : state.exempt;
-}
-
-/** detail 里所有已知唤醒时刻（ms）：idleDueAt / nextWakeAt / 可选 timerDueAts / bgDeadlines。
- *
- * 用 `baseNextWakeAt`（不含 `expectWake[].deadline`）而不是展示用的 `nextWakeAt`：
- * timer/bg 的 5min stale 判定与 waiting 的 `WAITING_GRACE_MS` 分档，不能把 waiting deadline 混算进来。
- * 手搭的 detail 没有 `baseNextWakeAt` 时退回 `nextWakeAt`（v2 归一结果两者恒等）。
- */
-export function wakeTimesOf(detail) {
-  const out = [];
-  if (!detail || typeof detail !== "object") return out;
-  const expectMs = expectDeadlineTimes(detail);
-  const push = (v, { skipExpectDeadline = false } = {}) => {
-    if (v === null || v === undefined || v === "") return;
-    const ms = typeof v === "number" ? v : Date.parse(String(v));
-    if (!Number.isFinite(ms)) return;
-    if (skipExpectDeadline && expectMs.has(ms)) return;
-    out.push(ms);
+/** 展示与回收共用的唯一判据（策略来自插件 contract；阈值默认取 hub 配置 env）。 */
+export function parkedStateOf(detail, now = Date.now(), opts = {}) {
+  if (!STRATEGY) return { parked: false, exempt: false, thresholdOverride: null, staleWaiting: false, staleParked: false, failOpen: true };
+  const args = {
+    parkedGraceMs: opts?.parkedGraceMs ?? PARKED_GRACE_MS,
+    waitingGraceMs: opts?.waitingGraceMs ?? WAITING_GRACE_MS,
+    offIdleMs: opts?.offIdleMs ?? OFF_IDLE_MS,
   };
-  push(detail.idleDueAt);
-  // H1：手搭 detail 没有 baseNextWakeAt 时退回 nextWakeAt，但命中 expectWake deadline 就剔除。
-  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt, { skipExpectDeadline: true });
-  if (Array.isArray(detail.timerDueAts)) for (const v of detail.timerDueAts) push(v);
-  if (Array.isArray(detail.bgDeadlines)) for (const v of detail.bgDeadlines) push(v);
-  return out;
+  return STRATEGY.parkedStateOf(detail, now, args);
 }
 
-/**
- * stale parked（dispatch-r12 §1.2c）：本应被豁免，但所有已知唤醒时刻都已逾期超过 `graceMs`
- * 且没有任何未来唤醒 ⇒ 视为死等（timer/bg 丢了），允许回收。
- * 没有任何时间信息（旧 v1 contract 只有计数）⇒ 证不出 stale，保守返回 false（继续豁免）。
- * 有效 waiting（有 future deadline / 未超 WAITING_GRACE_MS）也算「有未来唤醒」⇒ 不算 stale
- * （stale waiting 走 isStaleWaiting，两档宽限不混用）。
- */
+/** 回收豁免判据（策略来自插件 contract）。 */
+export function parkedExemptOf(detail, now = Date.now(), waitingGraceMs = WAITING_GRACE_MS) {
+  if (!STRATEGY) return null;
+  return STRATEGY.parkedExemptOf(detail, now, waitingGraceMs);
+}
+
+/** detail 里所有已知唤醒时刻（ms）（策略来自插件 contract）。 */
+export function wakeTimesOf(detail) {
+  if (!STRATEGY) return [];
+  return STRATEGY.wakeTimesOf(detail);
+}
+
+/** stale parked（策略来自插件 contract；grace 默认取 hub 配置 env）。 */
 export function isStaleParked(detail, now = Date.now(), graceMs = PARKED_GRACE_MS, waitingGraceMs = WAITING_GRACE_MS) {
-  return parkedStateOf(detail, now, { parkedGraceMs: graceMs, waitingGraceMs }).staleParked === true;
+  if (!STRATEGY) return false;
+  return STRATEGY.isStaleParked(detail, now, graceMs, waitingGraceMs);
 }
 
 /**
@@ -343,7 +170,7 @@ function contractVersionOf(mod) {
 
 /**
  * 建一个 auto-status 解析器（测试可注入 requireImpl / spec / expectedVersion / supportedVersions）。
- * 默认接受 contract v1 与 v2；显式 `expectedVersion` 时只认那一版（单测旧样本用）。
+ * 默认接受 contract v1-v4；显式 `expectedVersion` 时只认那一版（单测旧样本用）。
  * @param {{requireImpl?:Function, spec?:string, expectedVersion?:number|null, supportedVersions?:number[]}} [opts]
  */
 export function createAutoStatus({

@@ -68,7 +68,13 @@ if (SELFTEST) {
       name: "keepalive-not-priority",
       expect: "FAIL by-session-keepalive-stale-waiting",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };", "  /* mutated */", "auto-status keepAlive priority"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  return STRATEGY.parkedStateOf(detail && typeof detail === 'object' ? { ...detail, keepAlive: false } : detail, now, args); /* mutated */",
+          "auto-status keepAlive priority",
+        ),
     },
     {
       name: "waiting-not-exempt",
@@ -77,8 +83,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (activeWaiting.length > 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
-          "  /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  return STRATEGY.parkedStateOf(detail && typeof detail === 'object' ? { ...detail, expectWake: [] } : detail, now, args); /* mutated */",
           "auto-status waiting exempt",
         ),
     },
@@ -89,8 +95,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (futureWake && (pendingWork || entries.length > 0)) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
-          "  /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return detail && typeof detail === 'object' && (detail.pendingTimers > 0 || detail.pendingBg > 0) ? { ...state, parked: false, exempt: false, thresholdOverride: 0 } : state; /* mutated */",
           "auto-status future wake short-circuit",
         ),
     },
@@ -101,8 +107,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "    return { ...base, parked: false, exempt: false, thresholdOverride: 0 };",
-          "    return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs }; /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return state.staleWaiting || state.staleParked ? { ...state, thresholdOverride: args.offIdleMs } : state; /* mutated */",
           "auto-status stale threshold override",
         ),
     },

@@ -39,7 +39,13 @@ if (SELFTEST) {
       name: "keepalive-not-priority",
       expect: "D1 keepAlive=true + stale waiting",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };", "  /* mutated */", "auto-status keepAlive priority"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  return STRATEGY.parkedStateOf(detail && typeof detail === 'object' ? { ...detail, keepAlive: false } : detail, now, args); /* mutated */",
+          "auto-status keepAlive priority",
+        ),
     },
     {
       name: "future-wake-not-exempt",
@@ -48,8 +54,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (futureWake && (pendingWork || entries.length > 0)) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
-          "  /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return detail && typeof detail === 'object' && (detail.pendingTimers > 0 || detail.pendingBg > 0) ? { ...state, parked: false, exempt: false, thresholdOverride: 0 } : state; /* mutated */",
           "auto-status future wake short-circuit",
         ),
     },
@@ -60,8 +66,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (activeWaiting.length > 0) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
-          "  /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  return STRATEGY.parkedStateOf(detail && typeof detail === 'object' ? { ...detail, expectWake: [] } : detail, now, args); /* mutated */",
           "auto-status waiting exempt",
         ),
     },
@@ -69,7 +75,13 @@ if (SELFTEST) {
       name: "waiting-never-stale",
       expect: "等待全部逾期",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "  const staleWaiting = entries.length > 0 && activeWaiting.length === 0;", "  const staleWaiting = false; /* mutated */", "auto-status stale waiting"),
+      apply: (t) =>
+        replaceOnce(
+          t,
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return state.staleWaiting ? { ...state, parked: true, exempt: true, thresholdOverride: null } : state; /* mutated */",
+          "auto-status stale waiting",
+        ),
     },
     {
       name: "deadline-null-uses-5min",
@@ -78,8 +90,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "    if (Number.isFinite(sinceMs) && now - sinceMs <= waitingGraceMs) alive.push(entry);",
-          "    if (Number.isFinite(sinceMs) && now - sinceMs <= 5 * 60 * 1000) alive.push(entry); /* mutated */",
+          "  return STRATEGY.activeExpectWakeOf(detail, now, waitingGraceMs);",
+          "  return STRATEGY.activeExpectWakeOf(detail, now, Math.min(waitingGraceMs, 5 * 60 * 1000)); /* mutated */",
           "auto-status waiting grace",
         ),
     },
@@ -87,7 +99,7 @@ if (SELFTEST) {
       name: "v3-not-accepted",
       expect: "v3 contract 双读",
       file: "auto-status.mjs",
-      apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2]);", "auto contract supported versions"),
+      apply: (t) => replaceOnce(t, "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2, 3, 4]);", "export const SUPPORTED_AUTO_CONTRACT_VERSIONS = Object.freeze([1, 2]);", "auto contract supported versions"),
     },
     {
       name: "display-ignores-active-expectwake",
@@ -96,8 +108,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "    return { ...base, parked: false, exempt: false, thresholdOverride: 0 };",
-          "    return { ...base, parked: true, exempt: false, thresholdOverride: 0 }; /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return state.staleWaiting ? { ...state, parked: true } : state; /* mutated */",
           "auto-status display stale parked",
         ),
     },
@@ -108,14 +120,14 @@ if (SELFTEST) {
       apply: (t) => {
         let m = replaceOnce(
           t,
-          "  const baseNextWakeAt = rawNextWakeAt !== null && !(Number.isFinite(rawNextMs) && expectDeadlineMs.has(rawNextMs)) ? rawNextWakeAt : idleDueAt;",
-          "  const baseNextWakeAt = rawNextWakeAt ?? idleDueAt; /* mutated */",
+          "  return STRATEGY.normalizeAutoDetail(res);",
+          "  const out = STRATEGY.normalizeAutoDetail(res); const hit = out && Array.isArray(out.expectWake) && out.expectWake.some((e) => e && e.deadline && res && e.deadline === res.nextWakeAt); if (hit) out.baseNextWakeAt = res.nextWakeAt; return out; /* mutated */",
           "auto-status H1 baseNextWakeAt",
         );
         m = replaceOnce(
           m,
-          "  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt, { skipExpectDeadline: true });",
-          "  push(detail.baseNextWakeAt !== undefined ? detail.baseNextWakeAt : detail.nextWakeAt); /* mutated */",
+          "  return STRATEGY.wakeTimesOf(detail);",
+          "  return STRATEGY.wakeTimesOf(detail).concat(detail && Array.isArray(detail.expectWake) ? detail.expectWake.map((e) => Date.parse(e?.deadline)).filter(Number.isFinite) : []); /* mutated */",
           "auto-status H1 wakeTimesOf",
         );
         return m;
@@ -217,7 +229,7 @@ const iso = (msFromNow) => new Date(Date.now() + msFromNow).toISOString();
 {
   check(
     "contract 支持表含 v1/v2/v3（v2 消费方兼 v3）",
-    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(1) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(2) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(3),
+    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(1) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(2) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(3) && SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(4),
     JSON.stringify(SUPPORTED_AUTO_CONTRACT_VERSIONS),
   );
 

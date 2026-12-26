@@ -88,10 +88,10 @@ try {
   const autoContract = await import("pi-auto-unattended/contract");
   const { REQUIRED_AUTO_CONTRACT_VERSION, SUPPORTED_AUTO_CONTRACT_VERSIONS, AUTO_STATUS } = await import("../src/auto-status.mjs");
   check(
-    "auto contract：AUTO_API_VERSION ∈ hub 支持表（v1/v2/v3）且最小 REQUIRED 仍为 1",
+    "auto contract：AUTO_API_VERSION ∈ hub 支持表（v1/v2/v3/v4）且最小 REQUIRED 仍为 1",
     SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(autoContract.AUTO_API_VERSION) &&
       REQUIRED_AUTO_CONTRACT_VERSION === 1 &&
-      autoContract.AUTO_API_VERSION === 3,
+      autoContract.AUTO_API_VERSION === 4,
     String(autoContract.AUTO_API_VERSION),
   );
   check("auto contract：hub 侧解析成功（不是退化 fail-open）", AUTO_STATUS === "ok", AUTO_STATUS);

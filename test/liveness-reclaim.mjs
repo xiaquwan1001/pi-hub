@@ -43,8 +43,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };",
-          "  return { ...base, parked: false, exempt: false, thresholdOverride: null }; /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return state.thresholdOverride === args.offIdleMs ? { ...state, thresholdOverride: null } : state; /* mutated */",
           "auto-status explicit-off threshold",
         ),
     },
@@ -55,8 +55,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  if (keepAlive) return { ...base, parked: true, exempt: true, thresholdOverride: null };",
-          "  if (keepAlive && detail.idleDueAt != null) return { ...base, parked: true, exempt: true, thresholdOverride: null }; /* mutated */",
+          "  return STRATEGY.parkedExemptOf(detail, now, waitingGraceMs);",
+          "  return STRATEGY.parkedExemptOf(detail && detail.keepAlive === true && detail.idleDueAt == null ? { ...detail, keepAlive: false } : detail, now, waitingGraceMs); /* mutated */",
           "auto-status keepAlive requires idleDueAt",
         ),
     },
@@ -67,8 +67,8 @@ if (SELFTEST) {
       apply: (t) =>
         replaceOnce(
           t,
-          "  return { ...base, parked: false, exempt: false, thresholdOverride: offIdleMs };",
-          "  return { ...base, parked: true, exempt: true, thresholdOverride: null }; /* mutated */",
+          "  return STRATEGY.parkedStateOf(detail, now, args);",
+          "  const state = STRATEGY.parkedStateOf(detail, now, args); return state.thresholdOverride === args.offIdleMs ? { ...state, parked: true, exempt: true, thresholdOverride: null } : state; /* mutated */",
           "auto-status parkedStateOf off branch",
         ),
     },

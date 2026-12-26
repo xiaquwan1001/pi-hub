@@ -53,8 +53,8 @@
     "check": "node test/check-syntax.mjs"
   },
   "devDependencies": {
-    "pi-auto-unattended": ">=7.6.1",
-    "pi-mailbox": ">=0.16.1",
+    "pi-auto-unattended": ">=7.7.0",
+    "pi-mailbox": ">=0.18.0",
     "pi-session-integrity": ">=0.12.0"
   }
 }
