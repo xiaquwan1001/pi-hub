@@ -158,7 +158,7 @@ export function firstRunGuide(reach) {
 // **canonical 规则源**：android `pi-hub-android/.../NativeSlash.kt` 镜像本节的
 // `slashCommandName` / `slashNameMatches` / `parseNativeSlash` / `nativeSlashRoute` /
 // `slashCandidates` / `slashArgumentCandidates` / `slashCompletionAt`（同一输入同一结果，共享夹具
-// `plans/cross-platform/fixtures/intents/slash.json`）。改这里必须同步原生端。
+// `docs/archive/cross-platform/fixtures/intents/slash.json`）。改这里必须同步原生端。
 
 function slashCommandName(cmd) {
   return String(cmd?.name ?? "").replace(/^\/+/, "").toLowerCase();

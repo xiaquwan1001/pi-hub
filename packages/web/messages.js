@@ -740,7 +740,7 @@ export function relocateFor(reason, { grewByBlock = false } = {}) {
 
 // ---------- 会话右侧进度条（r5：全局刻度 + 按次数均分） ----------
 //
-// 口径 = PLAN `plans/r5-paging-focus/PLAN.md` §0.1，纯函数全在 `model.js`，这里只做测量 + 接线：
+// 口径 = PLAN `docs/archive/r5-paging-focus/PLAN.md` §0.1，纯函数全在 `model.js`，这里只做测量 + 接线：
 // - 刻度集合来自**服务端** `GET /v1/sessions/:id/marks`（`state.marks`），与已加载多少页无关；
 // - 位置 `markRatio(k, n) = (k + 0.5) / n`：按次数均分，像素长度完全不参与；
 // - 拖动/点按只决定序号（`markSeekIndex`），落点 = 该检查点条目上边缘贴视口顶；未加载则先 `around` 拉页；

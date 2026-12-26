@@ -60,7 +60,7 @@ export function turnTails(items, { streaming = false } = {}) {
 
 // ---------- 会话右侧进度条（chat-scroll-r2 lane W） ----------
 //
-// 刻度口径 = PLAN `plans/r5-paging-focus/PLAN.md` §0.1（r5 起，与安卓同一套）：
+// 刻度口径 = PLAN `docs/archive/r5-paging-focus/PLAN.md` §0.1（r5 起，与安卓同一套）：
 // - 刻度集合来自**服务端** `GET /v1/sessions/:id/marks`（会话全局检查点，与已加载多少页无关）；
 // - 位置按**序号**均分：`markRatio(k, n) = (k + 0.5) / n`（k 从 0 起、0 = 最旧）——
 //   短内容不会把触点挤在一起，像素长度完全不参与；
@@ -98,7 +98,7 @@ export const PROGRESS_HIT_WIDTH_PX = 18;
  * 再换算成顶部量的 `scrollTop = maxScroll - o`，等价于 `p * maxScroll`（PLAN §1.1）。
  * 分母是**可滚距离**、不是内容总高：整条轨道都是有效行程，不会在底部留一段拖了不动的死区。
  *
- * r5 起**落点不再走这条映射**（PLAN `plans/r5-paging-focus/PLAN.md` §0.1：`p` 只决定刻度序号，
+ * r5 起**落点不再走这条映射**（PLAN `docs/archive/r5-paging-focus/PLAN.md` §0.1：`p` 只决定刻度序号，
  * 由 `markSeekIndex` + 跳转到该检查点）。保留它是 chat-scroll-r2 门禁与单测钉住的线性映射口径。
  *
  * @param {{contentPx:number, viewportPx:number, railTopPx:number, railHeightPx:number, fingerY:number}} geo
@@ -137,7 +137,7 @@ export function shouldRelocate({ pinned = false, reason = "growth", grewByBlock 
 /**
  * 第 k 条刻度（0 = 最旧）在轨道上的 y 比例：`(k + 0.5) / n`，n = 服务端返回的刻度数。
  *
- * 按**次数**均分、不按像素长度（PLAN `plans/r5-paging-focus/PLAN.md` §0.1）：
+ * 按**次数**均分、不按像素长度（PLAN `docs/archive/r5-paging-focus/PLAN.md` §0.1）：
  * 一段只有一句话的轮次和一段满屏长文占同样一格，短内容不会把触点挤在一起。
  * `k` 越界一律夹到 `[0, n-1]`（拖动到轨底那一格给最后一条刻度）。
  *
@@ -347,7 +347,7 @@ export function progressHitTest(clientX, rightPx, hitWidthPx = PROGRESS_HIT_WIDT
 
 // ---------- 会话血缘展示（r6-compat lane C-W） ----------
 //
-// 契约真源：`plans/r6-compat/PLAN.md` §3（服务端 lane C2 落的会话行 `lineage`）。
+// 契约真源：`docs/archive/r6-compat/PLAN.md` §3（服务端 lane C2 落的会话行 `lineage`）。
 // 三层：抽屉行徽标（`lineageBadge`）/ 会话头部面包屑（`lineageCrumbs`）/ 新会话插入（`insertSessionRow`）。
 // 全部是纯函数（`test/web-model.mjs` 直接 import 夹子行），DOM 与点击在 `web/app.js`。
 

@@ -3,7 +3,7 @@
 //
 // 每条命令的实现都在 src/cli/<name>.mjs 并导出 `run(ctx)`；ctx 由这里构造
 // （argv / flag() / has() / CONFIG_DIR / PORT / HOST / HUB_VERSION / SELF_ENTRY / noticeUpdate）。
-// 这里**不放业务**，也不许再长出第二条大 if 链（命令面契约见 plans/cli-r1/PLAN.md §2）。
+// 这里**不放业务**，也不许再长出第二条大 if 链（命令面契约见 archive/cli-r1/PLAN.md §2）。
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 

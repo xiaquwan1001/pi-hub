@@ -1,6 +1,6 @@
 # keepalive-r2 跨仓夹具（hub 侧 H-5 ↔ plugin 侧 P-7 同份样本）
 
-> 真源：`plans/session-keepalive-align-r2/DECISIONS-R2.md` Q1/Q4/Q5/Q6/Q10 + `IMPL-PLAN.md` H-5。
+> 真源：`docs/archive/session-keepalive-align-r2/DECISIONS-R2.md` Q1/Q4/Q5/Q6/Q10 + `IMPL-PLAN.md` H-5。
 > 消费方：hub `pi-hub-server/test/keepalive-crossrepo-fixtures.mjs`（表驱动，`manifest.json#cases`）；
 > plugin 侧真源：`~/pi-plugins/pi-auto-core/test/fixtures/keepalive-r2/`（`fixtures.test.mjs` 消费）。
 

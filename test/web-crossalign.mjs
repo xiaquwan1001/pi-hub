@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 网页端 × 安卓端对齐 R1（`plans/crossalign-r1/PLAN.md` §3）的纯函数 + 静态锚点单测。
+ * 网页端 × 安卓端对齐 R1（`docs/archive/crossalign-r1/PLAN.md` §3）的纯函数 + 静态锚点单测。
  *
  * 覆盖：
  *   1) `workspacePreviewLimit`：与安卓 `Ui.kt:3939` 的**逐档表**（WEB-AUDIT §1）全扫比对（total 0..250 × active），
@@ -224,7 +224,7 @@ function expectedFromAuditTable(total, active) {
     cost: { input: 0.003477, output: 0.000162, cacheRead: 0.0004032, cacheWrite: 0, total: 0.0040422, totalFromProvider: false },
   };
   const line = turnUsageText(realUsage, { durationMs: 2600, contextWindow: 1_000_000 });
-  // R4 新口径（PLAN `plans/r4-web-update/PLAN.md` §3 W1）：一行到底，耗时在最前、上下文按窗口档位
+  // R4 新口径（PLAN `docs/archive/r4-web-update/PLAN.md` §3 W1）：一行到底，耗时在最前、上下文按窗口档位
   check("用量：真机 JSON → 耗时·命中·上下文·速率·成本 一行（R4 口径）",
     line === "2.6s · 缓存命中 53.7% · 本轮上下文 7.5k/1M · 速率 62.3 tok/s · $0.004", line);
   check("用量：字段顺序固定（耗时 → 缓存命中 → 本轮上下文 → 速率 → 费用）",

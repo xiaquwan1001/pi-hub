@@ -157,7 +157,7 @@ function activeWorkspacePath() {
   return normalizeWorkspacePath(row?.cwd ?? state.session?.cwd ?? "");
 }
 /**
- * 抽屉行的血缘徽标（r6-compat lane C-W；契约 `plans/r6-compat/PLAN.md` §3.1）。
+ * 抽屉行的血缘徽标（r6-compat lane C-W；契约 `docs/archive/r6-compat/PLAN.md` §3.1）。
  * 文案一律由 `model.js#lineageBadge` 定（单测在 test/web-model.mjs），这里只造 DOM + 点击：
  * - 父徽标（`⇄ 交棒自 <父>` / `⑂ 派生自 <父>`，pi 头的边带「（TUI）」）⇒ 点它切到父会话；
  * - 子徽标（`⇄ 交棒给 N` / `⑂ 派生出 N`）⇒ 点它就地展开子会话清单（≤5 条 + 「还有 N 个」）；

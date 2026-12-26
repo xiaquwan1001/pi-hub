@@ -3,7 +3,7 @@
 // 为什么需要（attach-echo-r1）：attach 模式（桌面 TUI 是写者、hub 只读跟随）下服务端现在也会发
 // `user_message`（带 `source:"attach"`），这样桌面自己敲的话、插件队列的 `【pi:auto:idle】` 不刷新就能看见。
 // 代价是「本机刚发的那句」会被服务端回显一次 —— 客户端必须把回显**收**进已有的乐观气泡，绝不能出两个气泡。
-// 判据（`plans/attach-echo-r1/PLAN.md` §3，安卓端同一套）：
+// 判据（`docs/archive/attach-echo-r1/PLAN.md` §3，安卓端同一套）：
 //   1. 只认**本机发送**的乐观气泡（`pending === true`）：历史/刷新进来的用户消息一律 `pending` 缺省，
 //      所以它们永远不会被回显「认领」，也不会互相吞掉；
 //   2. 文本按 `trim()` 比较（服务端回显同一段正文）；

@@ -2,11 +2,11 @@
   "name": "pi-hub-web",
   "version": "0.83.0",
   "type": "module",
-  "description": "Browser UI for pi-hub: standalone dist-only single-page app (native ES modules, follow/zh-CN/en i18n)",
+  "description": "Browser UI for pi-hub: static single-page app bundled with server (native ES modules, follow/zh-CN/en i18n)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaquwan1001/pi-hub-web.git"
+    "url": "git+https://github.com/xiaquwan1001/pi-hub.git"
   },
   "files": [
     "dist/"
@@ -22,9 +22,9 @@
     "protocolVersion": 1,
     "serverMin": "0.51.0"
   },
-  "homepage": "https://github.com/xiaquwan1001/pi-hub-web#readme",
+  "homepage": "https://github.com/xiaquwan1001/pi-hub#readme",
   "bugs": {
-    "url": "https://github.com/xiaquwan1001/pi-hub-web/issues"
+    "url": "https://github.com/xiaquwan1001/pi-hub/issues"
   },
   "keywords": [
     "pi",

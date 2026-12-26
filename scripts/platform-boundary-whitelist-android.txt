@@ -4,7 +4,7 @@
 # MediaPlayer / SpeechRecognizer / ContentResolver / CameraX）的文件必须在本表登记，且**每条带理由**。
 # 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side android`。
 # 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
-# 当前 20 个文件 / 712 行命中（2026-12-18 实测，基线见 plans/platform-intent-r1/A7-BASELINE.md）。
+# 当前 20 个文件 / 712 行命中（2026-12-18 实测，基线见 docs/archive/platform-intent-r1/A7-BASELINE.md）。
 pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt  # 网络与设备身份层：okhttp3 发请求 + SharedPreferences/Base64 存令牌与设备 id
 pi-hub-android/app/src/main/java/dev/pi/hub/Attachments.kt  # 附件选择与图片解码：ContentResolver/Bitmap/Exif + Compose 渲染附件卡片
 pi-hub-android/app/src/main/java/dev/pi/hub/ChatScrollBar.kt  # 自定义聊天滚动条：Compose Canvas/手势与动画

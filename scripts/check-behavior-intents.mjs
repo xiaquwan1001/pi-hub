@@ -4,7 +4,7 @@
  *
  * 为什么需要：A 级意图门（check-ui-intents.mjs）冻结管 `I-1..I-6` 的「控件在哪、方向/槽位对不对」，
  * 不管「交互面有没有把判据抽成纯函数、标记旁有没有真的接线、渲染层有没有复制同名公式、不做格是否
- * 登记了原因+日期」。本门读另立的 B 级表 `plans/platform-intent-r1/INTENT-B.md`（共享解析器
+ * 登记了原因+日期」。本门读另立的 B 级表 `docs/archive/platform-intent-r1/INTENT-B.md`（共享解析器
  * `scripts/lib/intent-table.mjs`，不与 A 共用同一张表），把防吹牛守则 G1/G2/G4/G5 落成可机检判据。
  *
  * 判据（对应 DRAFT-ACCEPTANCE A11/A12/A14/A15）：
@@ -79,8 +79,8 @@ import {
 const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
 
-const A_REL = path.join("plans", "client-intent-r1", "INTENT.md");
-const B_REL = path.join("plans", "platform-intent-r1", "INTENT-B.md");
+const A_REL = path.join("docs", "archive", "client-intent-r1", "INTENT.md");
+const B_REL = path.join("docs", "archive", "platform-intent-r1", "INTENT-B.md");
 const ANDROID_REL = path.join("pi-hub-android", "app", "src", "main", "java", "dev", "pi", "hub");
 const WEB_REL = "pi-hub-web";
 
@@ -281,7 +281,7 @@ function checkNotDo(tableName, row, side, markersBySide, addFail) {
 
 /**
  * A12 交互入口白名单冻结基线（2026-12-18 实测；只减不增，超基线即 `A12-ratchet` 必红）。
- * 口径与明细见 `plans/platform-intent-r1/A12-BASELINE.md`。
+ * 口径与明细见 `docs/archive/platform-intent-r1/A12-BASELINE.md`。
  */
 export const A12_ENTRY_BASELINE = {
   // 2026-12-20 dual-client-align-r2 阶段 2 + user-todo-20261220-r2 收口复审：256 → 263（+7：B-10/14/15/16/18/19/20/22/

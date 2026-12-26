@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `session_deleted` 全局广播（dispatch-r7 lane S1，契约见 `plans/dispatch-r7/PLAN.md` §2.1）。
+ * `session_deleted` 全局广播（dispatch-r7 lane S1，契约见 `docs/archive/dispatch-r7/PLAN.md` §2.1）。
  *
  * 口径：
  *   - 只有**真删除**（`DELETE /v1/sessions/:id?delete=1` 回 `{deleted:true}`）才向所有 SSE 全局订阅者

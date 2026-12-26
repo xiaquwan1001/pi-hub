@@ -3,7 +3,7 @@
  * 会话**全局**检查点（右侧进度条刻度）：`buildMarks` 纯函数 + `GET /v1/sessions/:id/marks`。
  *
  * 用户报的错是「进度条只显示已加载页里的轮首」——服务端这份刻度的口径是会话全文，与客户端
- * 已加载多少页无关（`plans/r5-paging-focus/PLAN.md` §0.1/§1.1）。覆盖：
+ * 已加载多少页无关（`docs/archive/r5-paging-focus/PLAN.md` §0.1/§1.1）。覆盖：
  *   1) 多轮：每轮一条 user 刻度 + 一条 ai 刻度，turnIndex 0 起；
  *   2) 同一轮多条 assistant：只出**最后一条**有正文的（不是第一条、不是全部）；
  *   3) 空回答（正文 trim 为空）不出 ai 刻度；

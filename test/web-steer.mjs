@@ -8,9 +8,9 @@
  *   2. 空闲发送不带 `streamingBehavior`（服务端只对执行中要这两个值）；
  *   3. 切换键 + 持久键（`pi-hub.streamingSendMode`，契约指定键名）与文案都在。
  *
- * 2026-12-18 拆仓后修正：web 源码已搬到并排兄弟仓 `../pi-hub-web`（`send`/`stop`/发送模式逻辑在
+ * 2026-12-18 拆仓后修正、repo-slim-r1 G1 再收口：web 源码已并入仓内 `packages/web`（`send`/`stop`/发送模式逻辑在
  * `composer.js`，文案在 `i18n.*.js`）；旧版还读仓内 `web/**`（已删，必 ENOENT）且从未接入任何门。
- * 本文件只**只读**引用 `PI_HUB_WEB_REPO`（默认 `<suite>/pi-hub-web`），不写 web 仓。
+ * 本文件只**只读**引用 `PI_HUB_WEB_REPO`（默认 `<server>/packages/web`），不写 web 源码。
  *
  * 跑法：`node test/web-steer.mjs`（已接入 `scripts/gate.sh --fast`）。
  */
@@ -25,7 +25,7 @@ const WEB = process.env.PI_HUB_WEB_REPO
   : path.resolve(HUB, "packages", "web");
 
 if (!fs.existsSync(WEB)) {
-  // 与仓内「缺兄弟仓诚实 77 SKIP」口径一致（不是红；CI 已 clone ../pi-hub-web）
+  // 与仓内「缺源码目录诚实 77 SKIP」口径一致（不是红；CI 单仓检出自带 packages/web）
   console.error(`SKIP: 缺并排兄弟仓 ${WEB}（用 PI_HUB_WEB_REPO 指定路径）`);
   process.exit(77);
 }

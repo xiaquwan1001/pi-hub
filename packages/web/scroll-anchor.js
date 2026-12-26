@@ -1,4 +1,4 @@
-// 阅读锚 + 跟随闸 + 折叠补偿 + 互斥（PLAN `plans/web-scroll-anchor-r1/PLAN.md` R1–R5）。
+// 阅读锚 + 跟随闸 + 折叠补偿 + 互斥（PLAN `docs/archive/web-scroll-anchor-r1/PLAN.md` R1–R5）。
 //
 // 语义照搬安卓（基准端只读对照，不改）：`ReadAnchor.kt`（锚 = 身份 + 视口偏移）/ `FollowGate.kt`
 // （自动贴底只在「用户想跟」且「真在底部」时发生）/ `ExpandAnchor.kt`（组体高度变化做期望补偿，

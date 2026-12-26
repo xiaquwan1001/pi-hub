@@ -2,7 +2,7 @@
 /**
  * 抽屉搜索「命中工作区的会话行」有界补拉（dispatch-r2 lane W1）的离线单测。
  *
- * 背景（`plans/dispatch-r2/PLAN.md` §2 L1-W1）：v0.38.2 只让**工作区汇总**参与搜索匹配
+ * 背景（`docs/archive/dispatch-r2/PLAN.md` §2 L1-W1）：v0.38.2 只让**工作区汇总**参与搜索匹配
  * （`web/workspaces.js#workspaceHitGroups`），会话行仍然只过滤首屏 `FIRST_PAGE_LIMIT=40` 条 ——
  * netease 那类工作区的会话排在 rank 71 开外，于是「组头命中了、一条会话行都没有」。
  * 修法是搜索态**有界**补拉：debounce ≥250 ms → 每次一页 → 连续两页对本次 query 零新增命中即停 →

@@ -7,7 +7,7 @@
  * 夹子全在 `REPO/.tmp-tests/` 下（`PI_SUBAGENT_RUNS_DIR` + `PI_CODING_AGENT_SESSION_DIR` 指过去），
  * **绝不读真实 run 目录**；服务端用 `_isolate.mjs` 的隔离配置根起，不碰生产 hub。
  *
- * 判据来源：`plans/subagent-visibility-r1/PLAN.md` §2（身份从真源取、越界视同没有、只读）。
+ * 判据来源：`docs/archive/subagent-visibility-r1/PLAN.md` §2（身份从真源取、越界视同没有、只读）。
  * 四条主线：① 正常子会话可解析 + history 可读 ② sessionFile 越出 sessionRoot ⇒ 拒绝（404/不泄漏）
  * ③ status.json 缺失/无 sessionFile ⇒ `childSessionId: null` 且不瞎猜 ④ 子会话 `readOnly` 且写路径 409。
  */

@@ -2,7 +2,7 @@
 /**
  * 意图抽象门（client-intent-r1 L2）：把「控件替用户表达什么」从一处一议变成可机检的不变量。
  *
- * 为什么需要：真源 `plans/client-intent-r1/INTENT.md` §1 是**意图词表**（每个替用户表达意图的控件
+ * 为什么需要：真源 `docs/archive/client-intent-r1/INTENT.md` §1 是**意图词表**（每个替用户表达意图的控件
  * 一行），§2 是四条布局规则。写散文时没人能保证「表里说做了 ⇒ 代码里真有那颗控件」，
  * 也没人能保证「上意图不会又被贴到底部」（用户 2026-12-14 12:5x 报的 `↑ 最早` 贴左下就是）。这个脚本
  * 只做四件可机械判定的事，判断语义一律以真源为准，本文件不另立口径。
@@ -34,7 +34,7 @@
  *   避免「红是红在别的地方」的假绿。
  *
  * 用法：node scripts/check-ui-intents.mjs [--root <suite 根>] [--selftest]
- *   `<suite 根>` 下需有 `plans/client-intent-r1/INTENT.md`、`pi-hub/web/`、`pi-hub-android/app/…`。
+ *   `<suite 根>` 下需有 `docs/archive/client-intent-r1/INTENT.md`、`pi-hub/web/`、`pi-hub-android/app/…`。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -44,7 +44,7 @@ const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
 
 /** 真源相对 suite 根的路径（INTENT.md §0：唯一真源，别再找第二份）。 */
-const INTENT_REL = path.join("plans", "client-intent-r1", "INTENT.md");
+const INTENT_REL = path.join("docs", "archive", "client-intent-r1", "INTENT.md");
 /** android 端扫描面：只扫这个目录下的 `*.kt`（Ui.kt / DrawerRows.kt 等）。 */
 const ANDROID_REL = path.join("pi-hub-android", "app", "src", "main", "java", "dev", "pi", "hub");
 /** 表头角色（按名字认列，不按位置 —— 加一列人读文案不该让门哑掉）。 */

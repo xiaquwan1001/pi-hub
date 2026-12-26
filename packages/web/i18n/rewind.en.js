@@ -1,6 +1,6 @@
 // 「回退到任意点位」（rewind-any-point-r1 N6）键表：**经典脚本**（仿 `i18n/tutorial.*.js`），
 // 由 ESM 侧 `i18n.en.js` 以副作用 import 消费（从 globalThis 取同一对象）；
-// 键表逐字来自 `plans/rewind-any-point-r1/PLAN.md §3`（与 android `StringsEn.kt` 同键同值）。
+// 键表逐字来自 `docs/archive/rewind-any-point-r1/PLAN.md §3`（与 android `StringsEn.kt` 同键同值）。
 globalThis.PIHUB_I18N_REWIND_EN = {
   "rewind.pickerTitle": "Rewind to any point",
   "rewind.pickerOpen": "Rewind to any point",

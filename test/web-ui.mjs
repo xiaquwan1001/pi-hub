@@ -7308,7 +7308,7 @@ if (process.argv.includes("--selftest")) {
 // ---------- w1（dual-client-align-r2）：web 入口/设置/抽屉面（B-10/11/14/15/16/17/18/19/20/21/22/23） ----------
 {
   // stage 2 晋升：正样本已迁到 fixtures/intents/ 顶层；坏样本仍留 pending/bad-samples.json 作阴控。
-  const w1PendingDir = path.resolve(ROOT, "..", "plans/cross-platform/fixtures/intents");
+  const w1PendingDir = path.resolve(ROOT, "..", "docs/archive/cross-platform/fixtures/intents");
   const readPending = (file) => JSON.parse(fs.readFileSync(path.join(w1PendingDir, file), "utf8"));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const w1 = {

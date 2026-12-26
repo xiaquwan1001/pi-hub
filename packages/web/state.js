@@ -87,7 +87,7 @@ export const COMMAND_TTL_MS = 5 * 60 * 1000;
 export const IMAGE_MAX_EDGE = SHARED.image.maxEdge;
 export const IMAGE_QUALITY = SHARED.image.quality / 100;
 
-// 跨端统一值（单一真源 plans/cross-platform/INTERACTION-SPEC.md X2/X3；与安卓同值）：
+// 跨端统一值（单一真源 docs/archive/cross-platform/INTERACTION-SPEC.md X2/X3；与安卓同值）：
 //   断线续租 30s、流式增量渲染节流 80ms。SSE 判死 75s / 探活 15s 与重连退避在
 //   `web/stream.js`（连接层单测钉住），这里不再抄一份。
 export const LEASE_INTERVAL_MS = 30_000;
