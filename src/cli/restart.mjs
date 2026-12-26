@@ -8,6 +8,7 @@
 //   · 重启失败时删掉意图文件，避免下一次 stop/start 误判成「重启」。
 import { ensureToken, readToken } from "../config.mjs";
 import { formatListenUrl } from "../listen.mjs";
+import { frozenEnabled } from "../frozen.mjs";
 import { restartHub, systemdState, unitNameOf } from "../cli-control.mjs";
 
 import {
@@ -53,11 +54,18 @@ export async function run(ctx) {
   }
 
   const svc = forceDetach ? { usable: false } : await systemdState({});
+  // T5 冻结：已装 systemd 用户单元时不代调 systemctl --user restart（只提示手工命令）。
+  const systemdFrozen = svc.usable && !frozenEnabled("systemdInstall");
+  const targetLabel = svc.usable
+    ?`systemd ${unitNameOf()}.service${systemdFrozen ? "（服务操作已冻结：请手工 systemctl --user restart）" : ""}`
+    : forceDetach
+      ? "临时实例（不走 systemctl）"
+      : "后台进程";
   if (dryRun) {
-    console.log(`（--dry-run）没有停/起任何进程：${svc.usable ? `systemd ${unitNameOf()}.service` : forceDetach ? "临时实例（不走 systemctl）" : "后台进程"}，端口 ${port}`);
+    console.log(`（--dry-run）没有停/起任何进程：${targetLabel}，端口 ${port}`);
     return 0;
   }
-  console.log(`重启中…（${svc.usable ? `systemd ${unitNameOf()}.service` : forceDetach ? "临时实例（不走 systemctl）" : "后台进程"}，端口 ${port}）`);
+  console.log(`重启中…（${targetLabel}，端口 ${port}）`);
   // 意图先落盘：hub 收到 SIGTERM 时据此判断「这是重启，不是普通停止」。
   writeRestartIntent(ctx.CONFIG_DIR, {
     source: "cli",

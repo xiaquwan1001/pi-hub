@@ -19,21 +19,21 @@ import { resolveConfigDir } from "./config-dir.mjs";
 
 export const SETTINGS_FILE_NAME = "settings.json";
 export const DEFAULT_MAX_LIVE = 0;
-/** 自更新开关默认值（dispatch-r17：客户端远程更新/重启默认开）。 */
-export const DEFAULT_ALLOW_SELF_UPDATE = true;
-/** 重启/更新后恢复中断会话的默认值（dispatch-r17：三源都未给值时也开）。 */
-export const DEFAULT_RESUME_AFTER_RESTART = true;
+/** 自更新开关默认值：maintenance-slim-r2 T5 冻结 → 默认关（显式 settings.allowSelfUpdate=true / PI_HUB_ALLOW_SELF_UPDATE=1 才开）。 */
+export const DEFAULT_ALLOW_SELF_UPDATE = false;
+/** 重启/更新后恢复中断会话的默认值：T5 冻结 → 默认关（显式 resumeAfterRestart=true / PI_HUB_RESUME_AFTER_RESTART=1 才恢复）。 */
+export const DEFAULT_RESUME_AFTER_RESTART = false;
 /** 上限取值范围：0 = 不限（默认）；1_000_000 只为防误填天文数字，不再是 32 的硬天花板。 */
 export const MIN_MAX_LIVE = 0;
 export const MAX_MAX_LIVE = 1_000_000;
 /**
  * 自动更新默认值：
- *   boot=true        —— systemd ExecStartPre 在每个 boot 首次拉起前检查并安装（同一 boot 只查一次）
+ *   boot=false       —— T5 冻结：默认关（旧行为 boot on 需显式 settings.autoUpdate.boot=true / PI_HUB_AUTO_UPDATE_BOOT=on）
  *   idle=false       —— 空闲时段自动更新默认关，由用户显式开启
  *   at="03:00"       —— 每日从这时起进入可更新窗口（本地时间）
  *   idleMinutes=10   —— 窗口内还需连续空闲这么久才触发，避免打断刚结束的会话
  */
-export const DEFAULT_AUTO_UPDATE = Object.freeze({ boot: true, idle: false, at: "03:00", idleMinutes: 10 });
+export const DEFAULT_AUTO_UPDATE = Object.freeze({ boot: false, idle: false, at: "03:00", idleMinutes: 10 });
 const AUTO_UPDATE_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const AUTO_UPDATE_MAX_IDLE_MINUTES = 1440;
 
@@ -248,7 +248,7 @@ export function resolveUpdateCommand({ env = process.env, configDir = defaultCon
 }
 
 /**
- * 自更新开关：settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE` > 默认 true（dispatch-r17）。
+ * 自更新开关：settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE` > 默认 false（T5 冻结；显式开才允许）。
  * env 只有 `1` 算显式开；其它非空值（`0` 等）算显式关（保持 `!= "1"` 即关闭的旧口径），未设回落默认。
  * @returns {{value:boolean, source:"settings"|"env"|"default", file:string}}
  */
@@ -262,7 +262,7 @@ export function resolveAllowSelfUpdate({ env = process.env, configDir = defaultC
 
 /**
  * 重启后是否恢复中断会话的开关，三源优先级：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART`(1/0) > legacy。
- * `value:null` = 这一层没给值（调用方回落到 legacy admin.json，再回落默认 true，见 DEFAULT_RESUME_AFTER_RESTART）。
+ * `value:null` = 这一层没给值（调用方回落到 legacy admin.json，再回落默认 false，见 DEFAULT_RESUME_AFTER_RESTART）。
  * @returns {{value:boolean|null, source:"settings"|"env"|"default", file:string}}
  */
 export function resolveResumeAfterRestart({ env = process.env, configDir = defaultConfigDir() } = {}) {

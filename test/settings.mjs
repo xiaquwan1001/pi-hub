@@ -180,7 +180,7 @@ check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE ===
   const dir = tmpDir();
   check("默认没有自定义命令", resolveUpdateCommand({ env: {}, configDir: dir }).source === "default" && resolveUpdateCommand({ env: {}, configDir: dir }).value === null);
   const allowDefault = resolveAllowSelfUpdate({ env: {}, configDir: dir });
-  check("三源都未给值时自更新默认开（dispatch-r17）", allowDefault.value === true && allowDefault.source === "default", JSON.stringify(allowDefault));
+  check("三源都未给值时自更新默认关（maintenance-slim-r2 T5 冻结）", allowDefault.value === false && allowDefault.source === "default", JSON.stringify(allowDefault));
   check("env 提供自定义命令时来源 env", resolveUpdateCommand({ env: { PI_HUB_UPDATE_CMD: "git -C /r pull" }, configDir: dir }).value === "git -C /r pull");
   check("env 打开自更新时来源 env", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, configDir: dir }).value === true);
   check("env=0 显式关闭自更新", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" }, configDir: dir }).value === false);

@@ -19,6 +19,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
 
+# maintenance-slim-r2 T5：blue/green 热更新业务路径冻结；未显式解冻时看门狗不做任何事（oneshot 恒 0）。
+case "${PI_HUB_ENABLE_FROZEN_HOTUPDATE:-}" in
+	1|true|on) ;;
+	*) exit 0 ;;
+esac
+
 STATE_DIR="${PI_HUB_WATCHDOG_STATE:-$HOME/.local/share/pi-hub-watchdog}"
 LOG="$STATE_DIR/watchdog.log"
 LOG_MAX=$((2 * 1024 * 1024))

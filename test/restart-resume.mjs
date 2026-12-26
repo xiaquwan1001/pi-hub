@@ -96,7 +96,7 @@ function writeSnapshot(configDir, snapshot) {
 // ---------- 2) 开关三源优先级 ----------
 {
   const dir = makeConfigDir();
-  check("三源都未给值 ⇒ 默认开（dispatch-r17）", resumeEnabled({ env: {}, configDir: dir }) === true);
+  check("三源都未给值 ⇒ 默认关（maintenance-slim-r2 T5 冻结）", resumeEnabled({ env: {}, configDir: dir }) === false);
   check("legacy admin.json true 生效", resumeEnabled({ env: {}, configDir: dir, settings: { resumeAfterRestart: true } }) === true);
   check("legacy admin.json false 仍生效", resumeEnabled({ env: {}, configDir: dir, settings: { resumeAfterRestart: false } }) === false);
   check("env=1 生效", resumeEnabled({ env: { PI_HUB_RESUME_AFTER_RESTART: "1" }, configDir: dir }) === true);
@@ -160,7 +160,7 @@ function writeSnapshot(configDir, snapshot) {
   writeRestartIntent(dir, { source: "cli", resume: true, now: fixedNow });
   control.captureInterrupted({ reason: "SIGTERM" });
   const ready = await control.markReady({});
-  check("意图 resume:true（默认开）→ 恢复", ready.resume === true && opened.length === 2);
+  check("意图显式 resume:true → 恢复", ready.resume === true && opened.length === 2);
 
   const dir2 = makeConfigDir();
   saveSettings({ resumeAfterRestart: true }, dir2);
@@ -177,7 +177,7 @@ function writeSnapshot(configDir, snapshot) {
   writeRestartIntent(dir3, { source: "cli", resume: false, now: fixedNow });
   third.control.captureInterrupted({ reason: "SIGTERM" });
   const ready3 = await third.control.markReady({});
-  check("意图 resume:false 压过默认开 → 不恢复", ready3.resume === false && third.opened.length === 0);
+  check("意图显式 resume:false → 不恢复", ready3.resume === false && third.opened.length === 0);
 }
 
 // ---------- 7) TTL：快照 > 10 min → 不恢复 ----------

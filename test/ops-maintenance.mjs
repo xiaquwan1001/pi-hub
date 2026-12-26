@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 运维回收（审计 E3）：hub.log 按大小轮转 + uploads/exports 按 TTL/总数/总量回收。
+ * 运维回收（审计 E3）：hub.log 按大小轮转 + uploads 显式 pruneFiles 纯函数（T5 起自动 TTL 冻结关闭）。
  * 纯文件操作，全部在 tmp 里跑，不碰真实配置/上传目录。
  */
 import fs from "node:fs";
@@ -9,7 +9,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 
 import { LOG_MAX_BYTES, logMaxBytesFromEnv, rotateLogFile } from "../src/log-rotate.mjs";
-import { pruneFiles, pruneOptionsFromEnv, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_TTL_MS } from "../src/prune-files.mjs";
+import { pruneFiles, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_TTL_MS } from "../src/prune-files.mjs";
 import { removeUploadFiles } from "../src/attachments.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-"));
@@ -90,10 +90,10 @@ try {
     mk(path.join(root4, "very-old-big"), 200, 30);
     mk(path.join(root4, "fresh-default"), 5, 1);
     const r4 = pruneFiles(root4, { now });
-    check("默认 TTL=7天：删 30 天旧文件、留 1 天新文件", r4.removed === 1 && !fs.existsSync(path.join(root4, "very-old-big")) && fs.existsSync(path.join(root4, "fresh-default")), JSON.stringify(r4));
-    check("默认参数常量（TTL 7天；个数/总量不限）", UPLOAD_TTL_MS === 7 * DAY && UPLOAD_MAX_FILES === 0 && UPLOAD_MAX_BYTES === 0);
-    const opt = pruneOptionsFromEnv({ PI_HUB_UPLOAD_TTL_MS: "1000", PI_HUB_UPLOAD_MAX_FILES: "3" });
-    check("env 覆盖回收参数", opt.maxAgeMs === 1000 && opt.maxFiles === 3 && opt.maxBytes === UPLOAD_MAX_BYTES, JSON.stringify(opt));
+    check("T5 冻结：默认 TTL=0（关闭）⇒ 不删旧文件", r4.removed === 0 && fs.existsSync(path.join(root4, "very-old-big")) && fs.existsSync(path.join(root4, "fresh-default")), JSON.stringify(r4));
+    check("默认参数常量（TTL 0=关闭；个数/总量不限）", UPLOAD_TTL_MS === 0 && UPLOAD_MAX_FILES === 0 && UPLOAD_MAX_BYTES === 0);
+    const disabledPrune = pruneFiles(root, { now });
+    check("不传 opts 的 pruneFiles 是 no-op（不再有独立 env 旋钮）", disabledPrune.removed === 0 && fs.existsSync(path.join(root, "fresh.bin")));
 
     // 撤回/编辑清理：只删 UPLOAD_DIR 子树内的文件，目录外路径必须拒绝（防误删）
     const root5 = path.join(tmp, "uploads5");

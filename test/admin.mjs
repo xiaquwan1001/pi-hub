@@ -133,7 +133,7 @@ check("unit 名可覆盖（PI_HUB_SYSTEMD_UNIT）", systemdUnitOf({}) === "pi-hu
 }
 
 // ---------- 3) 恢复开关与计划 ----------
-check("resume 三源都未给值 ⇒ 默认开（dispatch-r17）", resumeEnabled({ settings: {}, env: {} }) === true);
+check("resume 三源都未给值 ⇒ 默认关（T5 冻结）", resumeEnabled({ settings: {}, env: {} }) === false);
 check("legacy admin.json false 仍生效", resumeEnabled({ settings: { resumeAfterRestart: false }, env: {} }) === false);
 check("env PI_HUB_RESUME_AFTER_RESTART 优先于设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } }) === true);
 check("env =0 也能把设置里的 true 压下去", resumeEnabled({ settings: { resumeAfterRestart: true }, env: { PI_HUB_RESUME_AFTER_RESTART: "0" } }) === false);
@@ -367,11 +367,27 @@ function makeAdmin({
 }
 
 {
-  // systemd 路径：unit 真的指向本进程才走 systemctl（unit 名可覆盖，unit 文件语义不变）
+  // T5 冻结：即使 systemd env 齐、unit 真指向本进程，默认也不 systemctl --user restart（统一 reexec）。
+  const spawned = [];
+  const probes = [];
+  const { control } = makeAdmin({
+    env: { INVOCATION_ID: "x", PI_HUB_SYSTEMD_UNIT: "pi-hub-2" },
+    spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
+    runner: async (cmd, args, opts) => {
+      probes.push({ cmd, args, timeout: opts?.timeout });
+      return { ok: true, stdout: `MainPID=${process.pid}\nLoadState=loaded\nActiveState=active` };
+    },
+  });
+  const result = await control.scheduleRestart({ confirm: "restart" });
+  check("systemd 冻结默认：unit 归属成立也走 reexec（不 spawn systemctl）", result.mode === "reexec" && spawned[0]?.[0] === process.execPath && !spawned.some((c) => c[0] === "systemctl"), JSON.stringify(spawned[0]?.slice(0, 2)));
+  check("systemd 冻结默认：连只读归属探测都不打", probes.length === 0, String(probes.length));
+}
+{
+  // 旧路径（显式 PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1）：unit 真的指向本进程才走 systemctl（unit 名可覆盖）
   const spawned = [];
   const probes = [];
   const { control, configDir } = makeAdmin({
-    env: { INVOCATION_ID: "x", PI_HUB_SYSTEMD_UNIT: "pi-hub-2" },
+    env: { INVOCATION_ID: "x", PI_HUB_SYSTEMD_UNIT: "pi-hub-2", PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL: "1" },
     spawnImpl: (...args) => { spawned.push(args); return fakeChild(); },
     runner: async (cmd, args, opts) => {
       probes.push({ cmd, args, timeout: opts?.timeout });
@@ -520,9 +536,16 @@ function makeAdmin({
     check(`${method} confirm 不是字面量 ⇒ 400 invalid_confirm`, err?.status === 400 && err.code === "invalid_confirm", `${err?.status} ${err?.code}`);
   }
   check("confirm 校验失败不退出进程", calls.exit === 0);
-  // dispatch-r17：默认开（三源未给值），显式关闭（env=0 / settings=false）才 403。
-  const allowDefault = control.scheduleUpdate({ confirm: "update" });
-  check("update 默认开启（无 settings/env 关闭）⇒ 202", Boolean(allowDefault.updateId) && allowDefault.restart === false, JSON.stringify(allowDefault));
+  // T5 冻结：默认关（三源未给值）⇒ 403；显式 env=1 / settings=true 才放行。
+  let defaultGate = null;
+  try {
+    control.scheduleUpdate({ confirm: "update" });
+  } catch (err) {
+    defaultGate = err;
+  }
+  check("T5 冻结：update 默认关闭 ⇒ 403 self_update_disabled + hint", defaultGate?.status === 403 && defaultGate.code === "self_update_disabled" && String(defaultGate?.hint).includes("npm i -g"), `${defaultGate?.status} ${defaultGate?.code}`);
+  const allowDefault = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" } }).control.scheduleUpdate({ confirm: "update" });
+  check("显式打开自更新 ⇒ 202", Boolean(allowDefault.updateId) && allowDefault.restart === false, JSON.stringify(allowDefault));
   const disabledByEnv = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" } });
   let gate = null;
   try {
@@ -538,7 +561,7 @@ function makeAdmin({
     disabledStatus.canUpdate === false && /PI_HUB_ALLOW_SELF_UPDATE/.test(disabledStatus.updateDisabledReason ?? ""),
     disabledStatus.updateDisabledReason ?? "",
   );
-  const settingsOff = makeAdmin({ env: {} });
+  const settingsOff = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" } });
   fs.writeFileSync(path.join(settingsOff.configDir, "settings.json"), JSON.stringify({ allowSelfUpdate: false }));
   let settingsGate = null;
   try {
@@ -628,11 +651,11 @@ function makeAdmin({
   const spawned = [];
   const children = [];
   const { control, configDir } = makeAdmin({
-    env: { PI_HUB_UPDATE_CMD: gitCmd },
+    env: { PI_HUB_UPDATE_CMD: gitCmd, PI_HUB_ALLOW_SELF_UPDATE: "1" },
     spawnImpl: (...args) => { spawned.push(args); const c = fakeChild(); children.push(c); return c; },
   });
   const status = await control.status();
-  check("status.canUpdate=true（默认开，开关没关）", status.canUpdate === true, String(status.canUpdate));
+  check("status.canUpdate=true（显式打开自更新）", status.canUpdate === true, String(status.canUpdate));
   check("status.updateMethod 给客户端看真命令", status.updateMethod === gitCmd && status.updateHint === null, `${status.updateMethod} / ${status.updateHint}`);
   const result = control.scheduleUpdate({ confirm: "update" });
   checkEq("自定义命令 ⇒ /bin/sh -c <cmd>", spawned[0]?.slice(0, 2), ["/bin/sh", ["-c", gitCmd]]);
@@ -644,14 +667,19 @@ function makeAdmin({
   }
   check("自定义命令成功 ⇒ state=ok", control.updateState(result.updateId).state === "ok");
 }
-// dispatch-r17：scheduleUpdate 的 resume 未显式传时跟随开关（默认 true），显式 false 仍 false。
+// scheduleUpdate 的 resume 未显式传时跟随开关（T5 冻结默认 false；显式开关开才 true）；显式 false 仍 false。
 {
-  const { control, configDir } = makeAdmin({ env: {}, spawnImpl: () => fakeChild() });
+  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => fakeChild() });
   control.scheduleUpdate({ confirm: "update", restart: true });
-  check("scheduleUpdate 未传 resume ⇒ 跟随开关（默认 true）", readState(configDir, STATE_FILES.update)?.resume === true, JSON.stringify(readState(configDir, STATE_FILES.update)));
+  check("scheduleUpdate 未传 resume ⇒ 跟随开关（T5 默认 false）", readState(configDir, STATE_FILES.update)?.resume === false, JSON.stringify(readState(configDir, STATE_FILES.update)));
 }
 {
-  const { control, configDir } = makeAdmin({ env: {}, spawnImpl: () => fakeChild() });
+  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1", PI_HUB_RESUME_AFTER_RESTART: "1" }, spawnImpl: () => fakeChild() });
+  control.scheduleUpdate({ confirm: "update", restart: true });
+  check("scheduleUpdate 未传 resume + 显式开关开 ⇒ true", readState(configDir, STATE_FILES.update)?.resume === true, JSON.stringify(readState(configDir, STATE_FILES.update)));
+}
+{
+  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => fakeChild() });
   control.scheduleUpdate({ confirm: "update", restart: true, resume: false });
   check("scheduleUpdate 显式 resume:false 仍 false", readState(configDir, STATE_FILES.update)?.resume === false, JSON.stringify(readState(configDir, STATE_FILES.update)));
 }
@@ -758,13 +786,22 @@ function makeAdmin({
   );
 }
 {
-  // dispatch-r17：三源都未给值 ⇒ 重启默认恢复并投继续提示
+  // T5 冻结：三源都未给值 ⇒ 重启默认不恢复（resume=false，不 open、不投继续提示）
   const registry = fakeRegistry({ sessions: LIVE });
   const { control } = makeAdmin({ registry, env: {} });
   const scheduled = await control.scheduleRestart({ confirm: "restart" });
-  check("未传 resume 且无开关 ⇒ 默认 resume=true", scheduled.resume === true, JSON.stringify(scheduled));
+  check("未传 resume 且无开关 ⇒ T5 冻结默认 resume=false", scheduled.resume === false, JSON.stringify(scheduled));
   const ready = await control.markReady({});
-  check("默认开启 ⇒ 重建 live 会话（只 open）", ready.resume === true && ready.resumed === 1 && registry.opens.length === 1, JSON.stringify(ready));
+  check("冻结默认 ⇒ 不重建 live 会话", ready.resume === false && registry.opens.length === 0, JSON.stringify({ resume: ready.resume, opens: registry.opens.length }));
+}
+{
+  // 显式开关开：重启默认恢复并投继续提示（旧行为，保留可开）
+  const registry = fakeRegistry({ sessions: LIVE });
+  const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
+  const scheduled = await control.scheduleRestart({ confirm: "restart" });
+  check("显式开关开 + 未传 resume ⇒ resume=true", scheduled.resume === true, JSON.stringify(scheduled));
+  const ready = await control.markReady({});
+  check("开关开 ⇒ 重建 live 会话（只 open）", ready.resume === true && ready.resumed === 1 && registry.opens.length === 1, JSON.stringify(ready));
 }
 {
   // resume:false（或开关关）：只记 skipped，绝不 open、绝不投继续提示
@@ -797,8 +834,8 @@ function makeAdmin({
   for (const key of ["ok", "version", "startedAt", "pid", "mode", "canRestart", "canUpdate", "updateDisabledReason", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"]) {
     check(`status.${key} 存在`, Object.hasOwn(status, key), Object.keys(status).join(","));
   }
-  check("status.canRestart=true，默认 canUpdate=true（无 settings/env 关闭）", status.canRestart === true && status.canUpdate === true && status.updateDisabledReason === null, `${status.canUpdate} / ${status.updateDisabledReason}`);
-  check("status.resumeAfterRestart 默认 true（三源未给值）", status.resumeAfterRestart === true, String(status.resumeAfterRestart));
+  check("status.canRestart=true，T5 冻结：默认 canUpdate=false（自更新默认关）", status.canRestart === true && status.canUpdate === false && /自更新已被关闭/.test(status.updateDisabledReason ?? ""), `${status.canUpdate} / ${status.updateDisabledReason}`);
+  check("status.resumeAfterRestart 默认 false（T5 冻结）", status.resumeAfterRestart === false, String(status.resumeAfterRestart));
   check("status.restart/update 都是 {inProgress,last}", status.restart.inProgress === false && status.update.inProgress === false && status.restart.last === null);
   check("status.liveSessions 有 id/title/streaming", status.liveSessions.length === 2 && status.liveSessions[0].streaming === true && status.liveSessions[0].id === "s-live-1");
   checkEq("settings 校验：非 boolean ⇒ 400", (() => {

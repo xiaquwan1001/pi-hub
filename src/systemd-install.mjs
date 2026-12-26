@@ -293,6 +293,27 @@ export function installSteps({ dir, unitName = DEFAULT_UNIT_NAME, unitActive = f
   return steps;
 }
 
+/**
+ * T5 冻结后的手工单元步骤（只打印，不执行）：`install` 不再写 unit、不再调 systemctl 变更共享 user 服务。
+ */
+export function manualInstallSteps({ dir, unitName = DEFAULT_UNIT_NAME } = {}) {
+  return [
+    `把上面渲染好的 unit 正文手工写入 ${path.join(dir, serviceNameOf(unitName))}（0644）`,
+    "systemctl --user daemon-reload",
+    `systemctl --user enable --now ${serviceNameOf(unitName)}`,
+    "开机无人登录也要起：sudo loginctl enable-linger $USER（手工步骤）",
+  ];
+}
+
+/** T5 冻结后的手工卸载步骤（只打印，不执行）：hub 不再删 unit、不再调 systemctl。 */
+export function manualUninstallSteps({ dir, unitName = DEFAULT_UNIT_NAME } = {}) {
+  return [
+    `systemctl --user disable --now ${serviceNameOf(unitName)}`,
+    `手工删除 ${path.join(dir, serviceNameOf(unitName))}`,
+    "systemctl --user daemon-reload",
+  ];
+}
+
 /** uninstall 要删的单元。 */
 export const UNIT_FILES = [SERVICE_NAME];
 

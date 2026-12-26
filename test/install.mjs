@@ -63,8 +63,12 @@ printf '%s\\n' "loginctl $*" >> "$PI_HUB_FAKE_LOG"
 printf 'Linger=no\\n'
 `;
 
-/** 一套完全隔离的安装环境：HOME / XDG / config / systemd 目录 + 假 systemctl / loginctl。 */
-function makeEnv(label) {
+/**
+ * 一套完全隔离的安装环境：HOME / XDG / config / systemd 目录 + 假 systemctl / loginctl。
+ * 默认打开两个 T5 冻结开关（PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL / PI_HUB_ENABLE_FROZEN_HOTUPDATE=1），
+ * 让原有「旧路径」断言继续覆盖保留代码与安全断言；`{ legacy: false }` 用来验 T5 默认冻结形态。
+ */
+function makeEnv(label, { legacy = true } = {}) {
   // 夹具根必须在仓内 `.tmp-tests/`（已 gitignore），**不能**用 `/tmp`：/tmp 是 pi-file-write-guard
   // 的豁免根，权限/写入类断言落那里会假绿。
   fs.mkdirSync(TMP_BASE, { recursive: true });
@@ -92,6 +96,12 @@ function makeEnv(label) {
     PATH: `${bin}:${process.env.PATH}`,
     PI_HUB_NO_UPDATE_CHECK: "1",
   };
+  delete env.PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL;
+  delete env.PI_HUB_ENABLE_FROZEN_HOTUPDATE;
+  if (legacy) {
+    env.PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL = "1";
+    env.PI_HUB_ENABLE_FROZEN_HOTUPDATE = "1";
+  }
   delete env.PI_HUB_TOTP_SECRET;
   // 这三项现在会被 install 迁进 settings.json（r9）：宿主环境不许把断言带偏
   delete env.PI_HUB_EXTRA_SESSION_DIRS;
@@ -716,6 +726,60 @@ const read = (file) => fs.readFileSync(file, "utf8");
   const src = read(path.join(ROOT, "src", "cli", "uninstall.mjs"));
   check("uninstall 源码没有 enable/start/restart 的 systemctl 动作", !/args: \[\s*"(enable|start|restart)"/.test(src), src.split("\n").filter((l) => /args: \[/.test(l)).join(" | "));
   check("uninstall 里的 --front 开关与 install 同一个 unit 名单源（frontUnitFileNames）", /frontUnitFileNames/.test(src));
+}
+
+// ---------- U. T5 冻结默认形态：手工 unit 模板；不写 unit / 不调 systemctl；--front 冻结 ----------
+{
+  const box = makeEnv("frozen-default", { legacy: false });
+  // 1) --dry-run：仍打印渲染好的 unit + hub.env，零落盘 / 零 systemctl
+  const dry = await runCli(["install", "--dry-run", "--host", "0.0.0.0", "--port", "6768"], box.env);
+  check("T5 冻结：install --dry-run 退出 0", dry.code === 0, dry.all.trim().split("\n").slice(-2).join(" | "));
+  check("T5 冻结：--dry-run 打印渲染好的 unit 模板（手工复制用）", dry.out.includes("[Unit]") && dry.out.includes("ExecStart=") && dry.out.includes("pi-hub.service"));
+  check("T5 冻结：--dry-run 打印 hub.env 全文", dry.out.includes("PI_HUB_HOST=0.0.0.0") && dry.out.includes("PI_HUB_PORT=6768"));
+  check("T5 冻结：--dry-run 零 systemctl/loginctl、零落盘", box.calls() === "" && !fs.existsSync(box.unitDir) && !fs.existsSync(box.hubEnv));
+  // 2) 真装：只写 hub.env（0600），不写 unit，不调 systemctl；打印手工步骤
+  const real = await runCli(["install", "--host", "0.0.0.0", "--port", "6768"], box.env);
+  check("T5 冻结：install 退出 0 且只写 hub.env", real.code === 0 && fs.existsSync(box.hubEnv) && !fs.existsSync(path.join(box.unitDir, "pi-hub.service")), real.all.trim().split("\n").slice(-2).join(" | "));
+  check("T5 冻结：hub.env 仍 0600、含 host/port/uploadDir", modeOf(box.hubEnv) === 0o600 && read(box.hubEnv).includes("PI_HUB_HOST=0.0.0.0") && read(box.hubEnv).includes("PI_HUB_PORT=6768") && read(box.hubEnv).includes("PI_HUB_UPLOAD_DIR="));
+  check("T5 冻结：install 零 systemctl/loginctl 调用", box.calls() === "", box.calls());
+  check("T5 冻结：输出明说冻结 + 打印手工 unit + 指路 docs/DEPLOYMENT.md", /systemd 用户单元安装已冻结/.test(real.out) && real.out.includes("[Unit]") && /docs\/DEPLOYMENT\.md/.test(real.out), real.out.trim().split("\n").slice(-3).join(" | "));
+  // 3) --restart 冻结：跳过、不发信号/不 systemctl
+  const withRestart = await runCli(["install", "--restart"], box.env);
+  check("T5 冻结：install --restart 跳过并明说（不调 systemctl）", withRestart.code === 0 && /--restart 已跳过/.test(withRestart.out) && box.calls() === "", withRestart.all.trim().split("\n").slice(-2).join(" | "));
+  // 4) --front 冻结：exit 2 + 明确信息；不写盘、不调 systemctl
+  const front = await runCli(["install", "--front"], box.env);
+  check("T5 冻结：install --front 默认拒绝（exit 2 + 冻结原因 + 手工文档）", front.code === 2 && /热更新已冻结/.test(front.all) && /PI_HUB_ENABLE_FROZEN_HOTUPDATE=1/.test(front.all) && /docs\/DEPLOYMENT\.md/.test(front.all), front.all.trim());
+  check("T5 冻结：--front 拒绝时零落盘/零 systemctl", !fs.existsSync(path.join(box.home, ".pi-hub")) && box.calls() === "");
+  const frontDry = await runCli(["install", "--front", "--dry-run"], box.env);
+  check("T5 冻结：--front --dry-run 同样拒绝（不动手）", frontDry.code === 2 && /热更新已冻结/.test(frontDry.all));
+}
+{
+  // 5) uninstall 冻结：不删 unit、不调 systemctl；--purge 只删 own config
+  const box = makeEnv("frozen-uninstall", { legacy: false });
+  const unitFile = path.join(box.unitDir, "pi-hub.service");
+  fs.mkdirSync(box.unitDir, { recursive: true });
+  fs.writeFileSync(unitFile, "# manually installed unit\n", { mode: 0o644 });
+  fs.writeFileSync(box.hubEnv, "PI_HUB_HOST=127.0.0.1\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "token"), "tok\n", { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "devices.json"), '{"version":1,"devices":[]}\n', { mode: 0o600 });
+  fs.writeFileSync(path.join(box.cfg, "update-cache.json"), "{}\n", { mode: 0o600 });
+  const res = await runCli(["uninstall"], box.env);
+  check("T5 冻结：uninstall 退出 0 且不删 unit", res.code === 0 && fs.existsSync(unitFile), res.all.trim().split("\n").slice(-2).join(" | "));
+  check("T5 冻结：uninstall 不调用 systemctl（零变更）", box.calls() === "", box.calls());
+  check("T5 冻结：uninstall 打印手工 disable/delete/daemon-reload 步骤", /systemctl --user disable --now pi-hub\.service/.test(res.out) && /systemctl --user daemon-reload/.test(res.out));
+  check("T5 冻结：uninstall 保留 hub.env（未 --purge）与凭据", fs.existsSync(box.hubEnv) && fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "devices.json")));
+  const purge = await runCli(["uninstall", "--purge"], box.env);
+  check("T5 冻结：uninstall --purge 只删 hub.env/update-cache，不删 unit/凭据", purge.code === 0 && !fs.existsSync(box.hubEnv) && !fs.existsSync(path.join(box.cfg, "update-cache.json")) && fs.existsSync(unitFile) && fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "devices.json")));
+  const front = await runCli(["uninstall", "--front"], box.env);
+  check("T5 冻结：uninstall --front 默认拒绝（exit 2）", front.code === 2 && /热更新已冻结/.test(front.all), front.all.trim());
+}
+{
+  // 6) 冻结默认下 TOTP/TLS 配置仍可用（安全能力不降级）：只写 hub.env 0600
+  const box = makeEnv("frozen-totp", { legacy: false });
+  const res = await runCli(["install", "--totp"], box.env);
+  const secret = /TOTP secret[^：]*：([A-Z2-7]+)/.exec(res.out)?.[1] ?? "";
+  check("T5 冻结下 --totp 仍生成并写 hub.env（0600）", res.code === 0 && /^[A-Z2-7]{32}$/.test(secret) && read(box.hubEnv).includes(`PI_HUB_TOTP_SECRET=${secret}`) && modeOf(box.hubEnv) === 0o600, res.all.trim().slice(0, 120));
+  check("T5 冻结下 --totp 输出仍指路手工重启（不自动 systemctl）", /systemctl --user restart pi-hub/.test(res.out) && box.calls() === "");
 }
 
 for (const box of BOXES) fs.rmSync(box.root, { recursive: true, force: true });

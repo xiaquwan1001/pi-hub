@@ -93,7 +93,6 @@ import {
 } from "./queue-shadow.mjs";
 import { acquireQueueLock, withQueueLock } from "./queue-lock.mjs";
 import { piVersionSnapshot, startPiVersionRefresh } from "./pi-version.mjs";
-import { pruneFiles, pruneOptionsFromEnv } from "./prune-files.mjs";
 import {
   checkNativeCommand,
   mapCompactFailure,
@@ -2234,15 +2233,13 @@ function sseGlobal(req, res, globalClients, liveSnapshot = null) {
 }
 
 /**
- * @param {{fetchJson?:Function, pruneUploads?:boolean, admin?:{exit?:Function, spawnImpl?:Function, now?:Function, env?:object}}} [opts]
- *   `pruneUploads` 只在真正的 serve 入口（bin/pi-hub.mjs）打开：测试经常只隔离
- *   PI_HUB_CONFIG_DIR 不隔离 UPLOAD_DIR，默认清理会碰到真实上传目录（审计里的副作用教训）。
+ * @param {{fetchJson?:Function, admin?:{exit?:Function, spawnImpl?:Function, now?:Function, env?:object}}} [opts]
+ *   T5 起启动不再自动清理 UPLOAD_DIR（附件自动 TTL 已冻结关闭）。
  *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
- *   `plugins` 只给测试注入（agentDir/piBin/run/spawnImpl 等，见 plugin-ops.mjs#createPluginOps）。
+ *   `plugins` 只给测试注入（agentDir/piBin/run/spawnImpl 等，见 plugin-boundary/ops.mjs#createPluginOps）。
  */
 export function createHubServer({
   fetchJson,
-  pruneUploads = false,
   admin: adminOptions = {},
   plugins: pluginOptions = {},
   autoStatusImpl = autoStatus,
@@ -2570,16 +2567,7 @@ export function createHubServer({
     broadcastGlobalEvent("session_deleted", { id, reason: "delete" });
     log("session_deleted", id);
   };
-  // 上传/导出文件回收（审计 E3）：按 TTL + 总数/总量清一次，避免只写不删。
-  // 目录不存在或为空时是一次 readdir 的 no-op。
-  if (pruneUploads) {
-    try {
-      const pruned = pruneFiles(UPLOAD_DIR, pruneOptionsFromEnv(process.env));
-      if (pruned.removed) log("uploads pruned:", pruned.removed, "files,", pruned.freedBytes, "bytes freed");
-    } catch (err) {
-      log("uploads prune skipped:", err.message);
-    }
-  }
+  // maintenance-slim-r2 T5：附件/导出自动回收已冻结（默认关闭）；不再在启动时扫 UPLOAD_DIR 删文件。
   const token = AUTH_DISABLED ? null : (readToken() ?? ensureToken());
   const pairing = new PairingStore({ configDir: CONFIG_DIR, log });
   // 工作区「不活跃」标记（mobile-ux-r1 契约 A）：与 boot-sessions.json 同目录（configDir）。

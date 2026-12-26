@@ -22,13 +22,16 @@ import {
   readSettings,
   saveSettings,
 } from "../settings.mjs";
+import { FROZEN_REASON, frozenEnabled } from "../frozen.mjs";
 import { base32Decode, base32Encode, otpauthUri, verifyTotp } from "../totp.mjs";
 import { defaultTlsDir, fingerprintOf, initSelfSigned, readTlsConfig } from "../tls.mjs";
 import {
   applySystemctl,
+  HUB_ENV_NAME,
   hubEnvPath,
   installSteps,
   lingerState,
+  manualInstallSteps,
   planInstall,
   readHubEnvValue,
   readTemplate,
@@ -392,8 +395,11 @@ export async function run(ctx) {
   const dryRun = ctx.has("--dry-run") || ctx.has("--print");
   const force = ctx.has("--force");
   const restart = ctx.has("--restart");
-  // `--front`：装 blue/green 前门那套单元（而不是单实例 pi-hub.service）。不传 = 老行为一字不变。
+  // `--front`：blue/green 热更新业务路径（T5 冻结）；只有显式 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1 才恢复旧行为。
   const front = ctx.has("--front");
+  if (front && !frozenEnabled("hotupdate")) invalid(`${FROZEN_REASON.hotupdate}；手工部署见 docs/DEPLOYMENT.md`);
+  // `--front` 之外：systemd 用户单元安装/卸载默认冻结（只写 hub.env + 打印手工 unit 模板）。
+  const legacySystemd = frozenEnabled("systemdInstall") || front;
   // 隐藏 flag：只给测试/非标准部署把单元目录挪走用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
@@ -602,13 +608,71 @@ export async function run(ctx) {
     console.log("\n将执行：");
     const steps = front
       ? frontInstallSteps({ dir, bgDir, ports: frontPorts, colour: activeInit.colour })
-      : installSteps({ dir, unitName, restart });
+      : legacySystemd
+        ? installSteps({ dir, unitName, restart })
+        : manualInstallSteps({ dir, unitName });
     for (const step of steps) console.log(`  · ${step}`);
-    console.log("\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）");
+    console.log(
+      legacySystemd
+        ? "\n（--dry-run：以上都没执行；去掉 --dry-run 即安装）"
+        : "\n（--dry-run：以上都没执行；真装只写 hub.env，unit 请按上面的手工步骤安装）",
+    );
     return 0;
   }
 
-  // ---------- 5. 真装：先确认 systemd 用户态可用 ----------
+  // ---------- 5z. T5 冻结：systemd 单元安装/卸载与共享 user 服务操作默认停用 ----------
+  // 只写 own config（hub.env，0600）+ settings 迁移 + TOTP/TLS，不写 unit、不调 systemctl/loginctl；
+  // 渲染好的 unit 模板直接打印给用户手工安装（docs/DEPLOYMENT.md）。
+  if (!legacySystemd) {
+    if (maxLiveReset) {
+      try {
+        saveSettings({ maxLive: null }, configDir);
+        console.log(`--max-live reset：已删掉 ${path.join(configDir, "settings.json")} 里的 maxLive（回到 hub.env/默认）`);
+        console.log(
+          hadMaxLiveEnv
+            ? "--max-live reset：hub.env 的 PI_HUB_MAX_LIVE 已删除（回到默认）"
+            : "--max-live reset：hub.env 里本来就没有 PI_HUB_MAX_LIVE（无需改动）",
+        );
+      } catch (err) {
+        console.error(`pi-hub install: 重置 maxLive 失败：${err.message}`);
+        return 2;
+      }
+    }
+    applySettingsMigration(migration, { configDir, dryRun: false });
+    if (hasAutoUpdatePatch) {
+      try {
+        saveSettings({ autoUpdate: autoUpdatePatch }, configDir);
+        console.log(`已写 settings.autoUpdate：${JSON.stringify(autoUpdatePatch)} → ${path.join(configDir, "settings.json")}`);
+      } catch (err) {
+        console.error(`pi-hub install: 写 autoUpdate 设置失败：${err.message}`);
+        return 2;
+      }
+    }
+    let written;
+    try {
+      written = writePlan({ ...plan, files: plan.files.filter((file) => file.label === HUB_ENV_NAME) });
+    } catch (err) {
+      console.error(`pi-hub install: 写文件失败：${err.message}`);
+      return 1;
+    }
+    for (const file of written) console.log(`${file.status === "SKIP(unchanged)" ? "SKIP" : file.status} ${file.path}（0${file.mode.toString(8)}）`);
+    if (totpNote) console.log(`TOTP：${totpNote}`);
+    if (tlsNote) console.log(`TLS：${tlsNote}`);
+    if (totpSecret) printTotpSecret(totpSecret, account, envFile);
+    console.log(`systemd 用户单元安装已冻结（maintenance-slim-r2 T5）：没有写 ${dir} 下的 unit，也没有调用任何 systemctl/loginctl。`);
+    if (restart) console.log("注意：--restart 已跳过（systemd 服务重启冻结）；升级/重启用下面的手工命令。");
+    for (const file of plan.files.filter((file) => file.label !== HUB_ENV_NAME)) {
+      console.log(`\n──── 手工写入 ${file.path}（0${file.mode.toString(8)}）────`);
+      process.stdout.write(file.content);
+    }
+    console.log("\n手工命令（docs/DEPLOYMENT.md）：");
+    for (const step of manualInstallSteps({ dir, unitName })) console.log(`  · ${step}`);
+    printDeploymentConfig({ env: process.env, configDir });
+    await ctx.noticeUpdate();
+    return 0;
+  }
+
+  // ---------- 5. 真装（旧路径，PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1）：先确认 systemd 用户态可用 ----------
   const usable = await systemctlUsable({ env: process.env });
   if (!usable.usable) {
     console.error(`pi-hub install: systemd 用户态不可用：${usable.reason}`);

@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** 上传/导出文件默认 TTL 7 天（个数/总量默认 0=不限；都可用 env 覆盖）。 */
-export const UPLOAD_DEFAULT_TTL_DAYS = 7;
-export const UPLOAD_TTL_MS = UPLOAD_DEFAULT_TTL_DAYS * 24 * 60 * 60 * 1000;
+// maintenance-slim-r2 T5：附件 TTL 策略简化为「关闭」（固定 0 = 不按时间/个数/总量自动删）。
+// 原因：历史消息会引用 UPLOAD_DIR 里的附件，自动过期删会把旧对话的附件弄丢；
+// 且原来的 PI_HUB_UPLOAD_{TTL_MS,MAX_FILES,MAX_BYTES} 三旋钮 + 启动清理属独立运维平台逻辑，冻结不扩张。
+// pruneFiles 纯函数仍保留（显式传 maxAgeMs/maxFiles/maxBytes 才生效），供手工/测试调用；
+// 队列撤回/编辑的 removeUploadFiles 不动（协议行为）。
+export const UPLOAD_DEFAULT_TTL_DAYS = 0;
+export const UPLOAD_TTL_MS = 0;
 export const UPLOAD_MAX_FILES = 0;
 export const UPLOAD_MAX_BYTES = 0;
 
@@ -69,15 +73,3 @@ export function pruneFiles(root, opts = {}) {
   return { removed, kept: kept.length, freedBytes };
 }
 
-/** 从 env 读回收参数（坏值回落默认）。 */
-export function pruneOptionsFromEnv(env = process.env) {
-  const num = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  };
-  return {
-    maxAgeMs: num(env.PI_HUB_UPLOAD_TTL_MS) ?? UPLOAD_TTL_MS,
-    maxFiles: num(env.PI_HUB_UPLOAD_MAX_FILES) ?? UPLOAD_MAX_FILES,
-    maxBytes: num(env.PI_HUB_UPLOAD_MAX_BYTES) ?? UPLOAD_MAX_BYTES,
-  };
-}

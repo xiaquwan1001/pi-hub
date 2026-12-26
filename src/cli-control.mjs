@@ -13,6 +13,7 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { FROZEN_REASON, frozenEnabled } from "./frozen.mjs";
 import { logMaxBytesFromEnv, rotateLogFile } from "./log-rotate.mjs";
 
 export const UNIT = "pi-hub";
@@ -494,6 +495,14 @@ export async function startHub({
   onHealthProgress = null,
 }) {
   const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
+  // T5 冻结：不再由 hub 调 systemctl 启/停/重启共享 user 服务；手工 unit 由用户自己 systemctl 管理。
+  if (svc.usable && !frozenEnabled("systemdInstall", env)) {
+    return {
+      ok: false,
+      mode: "frozen",
+      error: `已装 systemd 用户单元（${unit}.service）：${FROZEN_REASON.systemdInstall}。请手工 systemctl --user start ${unit}，或用 --port/--host 起临时实例`,
+    };
+  }
   const mode = svc.usable ? "systemd" : "detached";
   let pid = null;
   let logFile = null;
@@ -537,6 +546,15 @@ export async function startHub({
 export async function stopHub({ port, configDir, token, env = process.env, unit = unitNameOf(env), timeoutMs = 8000, pidfileOnly = false }) {
   const procRoot = procRootOf(env);
   const svc = pidfileOnly ? { usable: false } : await systemdState({ unit, env });
+  if (svc.usable && !frozenEnabled("systemdInstall", env)) {
+    return {
+      ok: false,
+      mode: "frozen",
+      how: "none",
+      wasRunning: (await probeHealth({ port, token })).up,
+      error: `已装 systemd 用户单元（${unit}.service）：${FROZEN_REASON.systemdInstall}。请手工 systemctl --user stop ${unit}`,
+    };
+  }
   if (svc.usable) {
     const before = await probeHealth({ port, token });
     const res = await run("systemctl", ["--user", "stop", unit], { timeout: timeoutMs, env });
@@ -648,6 +666,12 @@ export async function restartHub({
     emit(`  … 等待 /v1/health（已 ${Math.round(p.elapsedMs / 1000)}s / 上限 ${Math.round(p.timeoutMs / 1000)}s）：${status}`);
   };
   const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
+  if (svc.usable && !frozenEnabled("systemdInstall", env)) {
+    const detail = `已装 systemd 用户单元（${unit}.service）：${FROZEN_REASON.systemdInstall}。请手工 systemctl --user restart ${unit}`;
+    steps.push({ name: "systemd restart", ok: false, ms: 0, detail });
+    emit(`  systemd restart FAIL（${detail}）`);
+    return { ok: false, mode: "frozen", steps, error: detail, totalMs: Date.now() - started };
+  }
   if (svc.usable) {
     emit(`systemctl --user restart ${unit}（上限 ${Math.round(SYSTEMCTL_TIMEOUT_MS / 1000)}s）…`);
     const res = await run("systemctl", ["--user", "restart", unit], { timeout: SYSTEMCTL_TIMEOUT_MS, env });

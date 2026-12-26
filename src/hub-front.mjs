@@ -11,7 +11,7 @@
  * 重启/升级一定断在途流（2026-12-10 事故）。有了前门，升级 = 起空闲色 → 断言版本 → 翻转 →
  * 排空 → 停旧色，客户端始终只认识 6768。
  *
- * 边界（v1，见 plans/r8-hub-stability/HOTUPDATE-REPORT.md）：这是**连接级**保护。
+ * 边界（v1，见 docs/archive/r8-hub-stability/HOTUPDATE-REPORT.md）：这是**连接级**保护。
  * 排空超时后旧色仍会被停，旧色自己的在途流与其 pi 子进程会随之结束；要做到「真无缝」还需
  * 会话跑在独立 scope 并支持被新色 attach。
  */
@@ -202,6 +202,12 @@ export function createFrontProxy(options = {}) {
 }
 
 async function main() {
+  // maintenance-slim-r2 T5：blue/green 热更新业务路径冻结（工厂仍可被 import/测试；起真进程默认拒绝）。
+  const { frozenEnabled, FROZEN_REASON } = await import("./frozen.mjs");
+  if (!frozenEnabled("hotupdate")) {
+    console.error(`${LOG_PREFIX} ${FROZEN_REASON.hotupdate}`);
+    process.exit(1);
+  }
   const ports = portsFromEnv();
   const activeFile = process.env.PI_HUB_ACTIVE_FILE ?? DEFAULT_ACTIVE_FILE;
   const host = process.env.PI_HUB_FRONT_HOST ?? "127.0.0.1";

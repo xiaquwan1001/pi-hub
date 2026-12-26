@@ -13,12 +13,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { FROZEN_REASON, frozenEnabled } from "../frozen.mjs";
 import { systemdState, unitNameOf } from "../cli-control.mjs";
 import { COLOURS, bluegreenDir, frontServiceName, frontUnitFileNames, readActiveColour, watchdogTimerName } from "./install.mjs";
 import {
   UPDATE_CACHE_NAME,
   applySystemctl,
   hubEnvPath,
+  manualUninstallSteps,
   systemctlUsable,
   unitDir,
   unitFilesOf,
@@ -61,7 +63,13 @@ function unitNameFrom(ctx) {
 export async function run(ctx) {
   const dryRun = ctx.has("--dry-run");
   const purge = ctx.has("--purge");
+  // 前门（blue/green）属 T5 冻结能力；systemd 卸载默认冻结（不删 unit/不调 systemctl，只打印手工步骤）。
   const front = ctx.has("--front");
+  if (front && !frozenEnabled("hotupdate")) {
+    console.error(`pi-hub uninstall: ${FROZEN_REASON.hotupdate}；手工步骤见 docs/DEPLOYMENT.md`);
+    process.exit(2);
+  }
+  const legacySystemd = frozenEnabled("systemdInstall") || front;
   // 隐藏 flag：与 install 对称，只给测试/非标准部署用（默认按 XDG）。
   const systemdDir = ctx.flag("--systemd-dir", null);
   if (systemdDir !== null) process.env.PI_HUB_SYSTEMD_DIR = path.resolve(systemdDir);
@@ -87,6 +95,36 @@ export async function run(ctx) {
   // 没说 `--front` 但单元目录里真有前门单元：只提醒一句（不进默认输出，除非真装了前门）。
   if (!front && frontUnitFileNames().some((name) => exists(path.join(dir, name)))) {
     console.log(`提示：${dir} 下还有前门单元（install --front 装的）；要一起卸用 pi-hub uninstall --front`);
+  }
+
+  // T5 冻结：不删共享 user 单元、不跑 systemctl；只打印手工步骤（--purge 仍可删 own config）。
+  if (!legacySystemd) {
+    console.log("# pi-hub uninstall（systemd 卸载已冻结：不删 unit、不调用 systemctl；手工步骤见 docs/DEPLOYMENT.md）");
+    console.log(`# 单元目录 ${dir}`);
+    console.log("手工命令：");
+    for (const unit of unitFiles) console.log(`  · systemctl --user disable --now ${unit.name}`);
+    for (const unit of unitFiles) console.log(`  · 手工删除 ${unit.path}`);
+    if (frontUnits.length) console.log(`  · 还有前门/两色单元（${frontUnits.map((u) => u.name).join(", ")}）；前门热更新已冻结，按 docs/DEPLOYMENT.md 手工清理`);
+    if (bgExists) console.log(`  · 手工清理 ${bgDir}/（blue.env / green.env / ACTIVE）`);
+    for (const step of manualUninstallSteps({ dir: unitDir(process.env), unitName })) console.log(`  · ${step}`);
+    if (purge) {
+      for (const file of purgeFiles) {
+        if (dryRun) {
+          console.log(`  · 删除 ${file}（--purge）`);
+          continue;
+        }
+        try {
+          fs.unlinkSync(file);
+          console.log(`删除 ${file}（--purge）`);
+        } catch (err) {
+          console.error(`pi-hub uninstall: 删不了 ${file}：${err.message}`);
+          return 1;
+        }
+      }
+    }
+    if (!dryRun) console.log("未删除任何 systemd 单元、未调用 systemctl；unit 仍由你手工移除。");
+    printKept(kept);
+    return 0;
   }
 
   if (!unitFiles.length && !frontUnits.length && !bgExists && !(purge && purgeFiles.length)) {

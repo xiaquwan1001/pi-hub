@@ -17,6 +17,7 @@ import { formatListenUrl } from "../listen.mjs";
 import { installedVersionAt } from "../update-install.mjs";
 import { printStatus, statusUpdateInfo, tokenFile } from "./shared.mjs";
 import { frontLine, frontMode, portOfColour } from "./install.mjs";
+import { frozenEnabled } from "../frozen.mjs";
 
 export async function run(ctx) {
   if (ctx.has("--doctor")) return doctor(ctx);
@@ -68,6 +69,7 @@ export async function run(ctx) {
             activeFile: front.activeFile,
             unitEnabled: front.enabled,
             ports: front.ports,
+            frozen: !frozenEnabled("hotupdate"),
           },
           config: Object.fromEntries(configRows.map((row) => [row.key, { value: row.value, source: row.source, file: row.file }])),
           update: { latest: updateInfo.latest, currentNotes: updateInfo.currentNotes?.version ?? null, error: updateInfo.error },
@@ -103,8 +105,9 @@ export async function run(ctx) {
  * 不在前门模式（老的单实例部署）时也打一行「off」，免得让人以为 status 漏了这一层。
  */
 function printFront(front, { port, colourHint = false } = {}) {
+  const frozen = !frozenEnabled("hotupdate");
   if (!front.on) {
-    if (colourHint) console.log(frontLine({ colour: null }) + `（off：单实例直连 ${port}；要 blue/green 热更新：pi-hub install --front）`);
+    if (colourHint) console.log(frontLine({ colour: null }) + `（off：单实例直连 ${port}${frozen ? "；blue/green 热更新已冻结" : ""}）`);
     return;
   }
   console.log(frontLine(front));
@@ -112,7 +115,8 @@ function printFront(front, { port, colourHint = false } = {}) {
     `          单元 ${front.enabled ? "enabled" : "未 enable（ACTIVE 文件在）"}，ACTIVE 文件 ${front.activeFile}` +
       (front.colour ? `；${front.colour} 监听 ${portOfColour(front.colour, front.ports)}` : "；ACTIVE 内容不是 blue|green，前门会拒掉所有新连接"),
   );
-  if (colourHint) console.log("          升级/切色用 scripts/hotupdate/switch.sh（不要 pi-hub restart：那会白断一次在途流）");
+  if (frozen) console.log("          ⚠ blue/green 热更新已冻结（maintenance-slim-r2 T5）：旧路径需 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1");
+  else if (colourHint) console.log("          升级/切色用 scripts/hotupdate/switch.sh（不要 pi-hub restart：那会白断一次在途流）");
 }
 
 /** 三项部署配置的生效值与来源（与 `pi-hub install` 同一套词）。 */
@@ -144,8 +148,9 @@ async function doctor(ctx) {
   if (front.on) {
     console.log(frontLine(front));
     if (!front.colour) console.log(`WARN ACTIVE 文件内容不是 blue|green（${front.activeFile}）：前门会拒掉所有新连接`);
+    if (!frozenEnabled("hotupdate")) console.log("注意：blue/green 热更新已冻结（maintenance-slim-r2 T5）；旧路径需 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1");
   } else {
-    console.log(frontLine({ colour: null }) + " （off：单实例部署）");
+    console.log(frontLine({ colour: null }) + " （off：单实例部署；blue/green 热更新已冻结）");
   }
   // r9：额外会话库根缺失是「看起来正常但少数据」的典型（Y700 的 378 个会话就是这么消失的）。
   printDeploymentConfig(deploymentConfigRows({ configDir: ctx.CONFIG_DIR }));

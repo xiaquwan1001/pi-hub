@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { HttpError } from "./registry.mjs";
+import { frozenEnabled } from "./frozen.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
 // 重启前子代理采集 / 重启后复核（口径全在 subagent-runs.mjs，这里只接线）。
@@ -1014,7 +1015,10 @@ export class AdminControl {
    */
   async restartMode() {
     if (this.systemdOwnership === null) {
-      if (this.env.PI_HUB_NO_SYSTEMD === "1" || !(this.env.INVOCATION_ID || this.env.SYSTEMD_EXEC_PID)) {
+      if (this.env.PI_HUB_NO_SYSTEMD === "1" || !frozenEnabled("systemdInstall", this.env)) {
+        // T5 冻结：绝不调 systemctl --user restart 共享 user 服务；统一回 reexec（旧行为需显式解冻）。
+        this.systemdOwnership = { owned: false, reason: "systemd_frozen" };
+      } else if (!(this.env.INVOCATION_ID || this.env.SYSTEMD_EXEC_PID)) {
         this.systemdOwnership = { owned: false, reason: "no_systemd_env" };
       } else {
         this.systemdOwnership = await detectSystemdOwnership({

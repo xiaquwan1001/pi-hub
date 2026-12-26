@@ -37,6 +37,7 @@ import {
   shouldRunBoot,
   writePromptState,
 } from "../auto-update.mjs";
+import { frozenEnabled } from "../frozen.mjs";
 import { HEALTH_TIMEOUT_MS, restartHub } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 import { resolveAllowSelfUpdate, resolveResumeAfterRestart } from "../settings.mjs";
@@ -695,6 +696,10 @@ async function upgrade(ctx) {
   const front = await frontMode({ env: process.env });
   if (front.on) {
     console.log(frontLine(front));
+    if (!frozenEnabled("hotupdate")) {
+      console.log("前门/blue-green 热更新已冻结（maintenance-slim-r2 T5）：不自动重启；请手工重启新进程（docs/DEPLOYMENT.md）。");
+      return 0;
+    }
     console.log("前门模式：不重启 hub（在途流不该被一次 restart 断掉）。让新版本生效：");
     console.log("  scripts/hotupdate/switch.sh --dry-run    # 先看会执行什么（零动作）");
     console.log("  scripts/hotupdate/switch.sh              # 起空闲色 → /v1/health 断言版本 → 翻 ACTIVE → 排空 → 停旧色");

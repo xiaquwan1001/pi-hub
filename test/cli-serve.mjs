@@ -329,6 +329,26 @@ exit 0
       const mutations = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable)\b/.test(line));
       check("stop --host 不调 systemctl stop（与 --port 同口径）", mutations.length === 0, mutations.join(" | "));
     }
+
+    // ---------- 4c3c. T5 冻结：已装 systemd unit 时 start/stop/restart 不再代调 systemctl ----------
+    {
+      fs.writeFileSync(fakeLog, "");
+      const frozenCfg = path.join(tmp, "cfg-systemd-frozen");
+      const frozenPort = await freePort();
+      const frozenEnv = { PATH: `${fakeBin}:${process.env.PATH}`, PI_HUB_CONFIG_DIR: frozenCfg, PI_HUB_PORT: String(frozenPort) };
+      const startRes = await runCli(["start"], { env: frozenEnv });
+      const startText = `${startRes.out}${startRes.err}`;
+      check("T5 冻结：已装 unit 时 start 拒绝代调 systemctl 并指路手工", startRes.code === 1 && /systemd 用户单元/.test(startText) && /已冻结/.test(startText) && /systemctl --user start/.test(startText), `${startRes.code} ${startText.trim().split("\n").slice(-2).join(" | ")}`);
+      const stopRes = await runCli(["stop"], { env: frozenEnv });
+      const stopText = `${stopRes.out}${stopRes.err}`;
+      check("T5 冻结：已装 unit 时 stop 拒绝代调 systemctl 并指路手工", stopRes.code === 1 && /systemd 用户单元/.test(stopText) && /systemctl --user stop/.test(stopText), `${stopRes.code} ${stopText.trim().split("\n").slice(-2).join(" | ")}`);
+      const restartRes = await runCli(["restart"], { env: frozenEnv });
+      const restartText = `${restartRes.out}${restartRes.err}`;
+      check("T5 冻结：已装 unit 时 restart 拒绝代调 systemctl 并指路手工", restartRes.code === 1 && /已冻结/.test(restartText) && /systemctl --user restart/.test(restartText), `${restartRes.code} ${restartText.trim().split("\n").slice(-2).join(" | ")}`);
+      const mutations = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable|daemon-reload)\b/.test(line));
+      check("T5 冻结：start/stop/restart 全程零变更类 systemctl 调用", mutations.length === 0, mutations.join(" | "));
+      check("T5 冻结：没有留下重启意图文件", !fs.existsSync(path.join(frozenCfg, "restart-intent.json")));
+    }
   }
 
   // ---------- 4c4. 旧 hub.json 兼容：只在 port 与目标端口一致时采用（不迁移、不删） ----------
