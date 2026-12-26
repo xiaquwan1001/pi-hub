@@ -1,0 +1,8 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "closed",
+    "reason": "process exited（code=0）"
+  }
+}

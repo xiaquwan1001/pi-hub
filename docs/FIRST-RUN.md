@@ -9,7 +9,7 @@
 ```bash
 npm i -g pi-hub-server@latest   # 或者从源码：git clone 后 npm link
 pi-hub status --doctor          # 确认 pi 可执行 + 至少有一个可用模型（models: N available）
-pi-hub install                  # 装开机服务与部署配置（Linux/systemd；不想开机自启可跳过）
+pi-hub install                  # 写部署配置 hub.env（0600）+ 打印手工 unit 模板；开机自启按 docs/DEPLOYMENT.md 手工装（T5 冻结：不再代写 unit）
 pi-hub start                    # 起 hub，并把 6 位配对码与可用地址打在屏幕上
 pi-hub token --pair             # 码过期/用掉后，再要一个 6 位配对码
 ```
@@ -67,8 +67,8 @@ pi-hub web          # 起（若没在跑）+ 一次性登录码 + 打开浏览�
 ## 3. ② 局域网（同一 WiFi / 手机热点）
 
 ```bash
-pi-hub install --host 0.0.0.0 --port 6768   # 长期生效（写单元环境 + ~/.config/pi-hub/hub.env）
-pi-hub restart
+pi-hub install --host 0.0.0.0 --port 6768   # 长期生效：写 ~/.config/pi-hub/hub.env（0600）
+pi-hub restart                             # 不自动调 systemctl；手工装的 unit 请 systemctl --user restart pi-hub
 pi-hub token --pair                         # 6 位配对码（地址用 start 打印的那几行）
 ```
 
@@ -91,7 +91,7 @@ pi-hub token --pair                         # 6 位配对码（地址用 start �
 ```bash
 tailscale ip -4                              # 100.126.217.90 这种
 pi-hub install --host 0.0.0.0 --port 6768    # 或更紧：--host 100.126.217.90
-pi-hub restart
+pi-hub restart                              # 手工装的 unit 请 systemctl --user restart pi-hub
 ```
 
 - 手机装 Tailscale、登录**同一个 tailnet**，地址填 `http://100.x.y.z:6768/`，配对用 6 位码。
@@ -111,7 +111,7 @@ pi-hub restart
 
 ```bash
 pi-hub install --host 127.0.0.1 --port 6768
-pi-hub start
+pi-hub start                                  # 后台 detach（systemd unit 手工管理；见 docs/DEPLOYMENT.md）
 adb -s <serial> reverse tcp:6768 tcp:6768    # 安卓：手机的 6768 → 电脑的 6768
 # 笔记本浏览器用 SSH 转发：ssh -N -L 6768:127.0.0.1:6768 user@host
 ```
@@ -126,6 +126,7 @@ adb -s <serial> reverse tcp:6768 tcp:6768    # 安卓：手机的 6768 → 电�
 
 ```bash
 pi-hub install --host 127.0.0.1 --port 6768
+# 写进 hub.env 后重启生效（手工装的 systemd unit：systemctl --user restart pi-hub）：
 PI_HUB_TRUST_FORWARDED_FOR=1 PI_HUB_PROXY_CIDRS=127.0.0.1/32 pi-hub restart
 
 # 任选一种反代（都指向 127.0.0.1:6768）
@@ -206,14 +207,15 @@ pi-hub restart
   `有新版：pi-hub 0.9.0 → 0.10.0  升级：pi-hub update`。
 - 网页端：登录后每 24 h 自动查一次 `/v1/update`，有新版在顶栏下方出一条可关闭的横幅；
   菜单里的「检查更新」随时手动查。
-- 安卓端：设置页/关于处的手动检查读同一个 `/v1/update`（手机不直连 GitHub）。
+- 安卓端（原生过渡保留/薄壳）：设置页/关于处的手动检查读同一个 `/v1/update`（手机不直连 GitHub）。
 - 上游失败（断网/代理坏）一律不提示 —— 新手第一眼最不需要的是「检查更新失败」。
 - **更新完想知道改了什么**：`pi-hub update --notes`（本版段 + 有新版时的段；`--since 0.12.0` 只看之后的，
   `--json` 给脚本）。网页横幅「展开改了什么」、手机「关于」页读的是同一份解析结果（安装目录的 `CHANGELOG.md`）。
 - **在手机上重启/更新服务端**：设置 → 服务器运维（`/v1/admin/*`，要设备令牌）。
-  自更新默认开启；不想让客户端远程更新就在 `settings.json` 写 `allowSelfUpdate: false`，或给 hub 设
-  `PI_HUB_ALLOW_SELF_UPDATE=0`（README「服务端运维」一节）；
+  T5 冻结后：自更新默认**关闭**（要开就 `settings.json` 写 `allowSelfUpdate: true`，或 `PI_HUB_ALLOW_SELF_UPDATE=1`；
+  否则 `POST /v1/admin/update` 回 403 并给主机侧命令）；重启只做进程内 reexec，**不再调 `systemctl --user restart`**
+  （手工装的 unit 请自己 `systemctl --user restart pi-hub`）；自动更新（boot/idle）默认关。
   从 git 检出跑（不是 `npm -g` 装的）再加 `PI_HUB_UPDATE_CMD="git -C <repo> pull --ff-only"`，
   否则默认的 `npm i -g` 装了也不会被当前 unit 用到。
-  重启后默认**会**重建被中断的 idle 会话并投一条「继续」提示（告知正在运行的子代理也被中断、未完成的子代理请重新派发）；
-  **不会重发那一轮没答完的 prompt**。不想重建：`settings.json` 的 `resumeAfterRestart: false` 或 `PI_HUB_RESUME_AFTER_RESTART=0`。
+  重启后的会话续接默认**关闭**（`resumeAfterRestart` 默认 `false`）；要旧行为显式 `settings.resumeAfterRestart: true`
+  或 `PI_HUB_RESUME_AFTER_RESTART=1`。即使开启也**不会重发那一轮没答完的 prompt**（只重建 idle 会话 + 一条「继续」提示）。

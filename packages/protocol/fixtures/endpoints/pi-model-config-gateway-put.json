@@ -1,0 +1,48 @@
+{
+  "why": "PUT /v1/pi/model-config/gateway 请求（rev/provider/baseUrl/apiKey/api/models）与成功响应：同 GET 摘要 + changed{provider,baseUrl,keyAction} + 新 rev",
+  "request": {
+    "rev": "sha256:0123456789abcdef",
+    "provider": "custom.gateway",
+    "baseUrl": "https://gateway.example/v1",
+    "apiKey": "sk-test-fixture",
+    "api": "openai-completions",
+    "models": [
+      {
+        "id": "demo-model"
+      }
+    ]
+  },
+  "response": {
+    "ok": true,
+    "rev": "sha256:fedcba9876543210",
+    "defaults": {
+      "provider": "deepseek",
+      "model": "deepseek-chat"
+    },
+    "providers": [
+      {
+        "id": "custom.gateway",
+        "name": "custom.gateway",
+        "kind": "custom",
+        "baseUrl": "https://gateway.example/v1",
+        "api": "openai-completions",
+        "modelsCount": 1,
+        "key": {
+          "configured": true,
+          "source": "auth"
+        },
+        "auth": {
+          "kind": "api_key",
+          "ready": true
+        },
+        "writable": true
+      }
+    ],
+    "warnings": [],
+    "changed": {
+      "provider": "custom.gateway",
+      "baseUrl": "https://gateway.example/v1",
+      "keyAction": "set"
+    }
+  }
+}

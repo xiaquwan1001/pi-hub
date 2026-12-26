@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "该配对请求已经拒绝过了",
+    "code": "already_denied"
+  }
+}

@@ -1,5 +1,5 @@
 // 契约端点路径拼装（手写，非生成物）。
-// 端点表来自同目录生成物 `protocol.generated.js`（真源 `pi-hub-protocol/endpoints.json`），
+// 端点表来自同目录生成物 `protocol.generated.js`（真源 `packages/protocol/endpoints.json`），
 // 调用点不再手写 `/v1/...` 字面量：`endpointPath("session-model", { id })`。
 // 查询串仍由调用点显式拼在路径后（`+ "?..."`）；本模块只管 path 模板与占位符。
 
@@ -17,7 +17,7 @@ function placeholdersOf(path) {
 /**
  * 端点 id + 占位参数 ⇒ `/v1/...` 路径。
  * 未知 id / 缺占位参数 / 多余参数一律 `throw RangeError`（消息带 id 或参数名，便于调用方定位）；
- * 占位值做 `encodeURIComponent`（与 `pi-hub-protocol/index.mjs#endpointPath` 同口径）。
+ * 占位值做 `encodeURIComponent`（与 `packages/protocol/index.mjs#endpointPath` 同口径）。
  */
 export function endpointPath(id, params = {}) {
   const ep = Object.prototype.hasOwnProperty.call(ENDPOINTS, id) ? ENDPOINTS[id] : null;

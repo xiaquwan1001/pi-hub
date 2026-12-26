@@ -3,7 +3,7 @@
 > 版本：r1（批次 `ops-stability-r1`，字段名冻结）· 实现：`src/server.mjs`（`/v1/health`）、
 > `src/admin.mjs`、`src/settings.mjs`、`src/cli/{restart,stop,status,update}.mjs`。
 > HTTP 端点全表见 [PROTOCOL.md](PROTOCOL.md)，鉴权模型见 [AUTH.md](AUTH.md)。
-> 本文是**运维语义**的唯一说明；端点字段的机检真源仍是 `pi-hub-protocol` 的 `endpoints.json`。
+> 本文是**运维语义**的唯一说明；端点字段的机检真源仍是 `packages/protocol/endpoints.json`（已并入 server）。
 
 ## 0 范围与边界
 
@@ -31,10 +31,10 @@
 | 新 CLI + 旧 hub API | 全局 CLI 已升级，进程是旧的 | CLI 调了不存在的路由 → `404 no_route`；字段缺失 → 客户端显示 `?` | `installedVersion` / `versionSkew`，`pi-hub status` 打印「进程 vX ≠ 磁盘 vY」 |
 | 旧 CLI + 新 API | 少见（PATH 里是旧 prefix） | 新字段被忽略（只增字段，老客户端安全） | 同上，方向相反也报 |
 
-蓝绿 / 前门（`scripts/hotupdate/switch.sh`，`pi-hub-front` 127.0.0.1:6768）是**例外**：
-切换时新色先起、断言 `/v1/health.version` 再翻 `ACTIVE`，所以版本错配在切换瞬间就被拦住；
-两色**同时**存在期间每个连接终生绑定一个后端，`versionSkew` 按各自进程判定，不会互相污染。
-前门模式下的续接不在 r1 范围（快照只由被 SIGTERM 的那一色写）。
+蓝绿 / 前门（`scripts/hotupdate/switch.sh`，`pi-hub-front`）与 systemd 用户单元安装/重启自
+maintenance-slim-r2 T5 起**冻结**（默认停用/不再由 hub 管理共享 user 服务；手工 unit 模板见
+[DEPLOYMENT.md](DEPLOYMENT.md)）。版本错配可见性仍是本层保留能力（`installedVersion` /
+`versionSkew` / `webAssetsVersion` / `webAssetsSkew` 字段与展示口径不变）。
 
 ### 1.1 `/v1/health` 新增字段（只增，老客户端忽略未知字段）
 
@@ -63,6 +63,10 @@
 
 ## 2 R2：restart / stop 的二次确认协议
 
+> T5 冻结边界：`pi-hub install/uninstall` 不再写 unit / 不再调 `systemctl --user`；已手工装的系统 user
+> 单元由你手工 `systemctl --user start|stop|restart`。`POST /v1/admin/restart` 只做进程内 reexec，
+> 不调 `systemctl --user restart`。本节的 live 闸门 / 退出码 / `--dry-run` 是安全断言，保留。
+
 判据：`GET /v1/sessions?live=1`（主令牌）或 `probeHealth().liveSessions`；**live > 0 才触发**。
 `live === 0` 时行为与以前完全一致（不提问、不额外打印）。
 
@@ -85,57 +89,20 @@
 - 脚本/CI 里**不要**写裸 `pi-hub restart`：要么 `--dry-run` 先看，要么显式 `--yes`，
   并按退出码 4 分支（4 的意思是「有人在用，请显式决定」，不是失败）。
 
-## 3 R3：重启续接契约（纯机械，不含语义）
+## 3 R3：重启续接（T5 冻结：默认关闭，旧路径可显式开启）
 
-### 3.1 开关（三源，优先级从高到低）
+> **冻结口径（maintenance-slim-r2 T5）**：重启后自动重建 idle 会话的续接行为默认关闭
+> （`resumeAfterRestart` 默认 `false`）。显式 `settings.resumeAfterRestart=true` /
+> `PI_HUB_RESUME_AFTER_RESTART=1` / `--resume` 才恢复旧行为（机制代码保留，不删安全断言）。
+> 快照 `interrupted.json` 仍会写（供 `/v1/admin/status`「中断了 N 个」与重启提示展示）。
 
-1. `settings.json` 的 `resumeAfterRestart`（bool，默认 `true`，网页设置面可写；`false` 显式关闭）；
-2. `PI_HUB_RESUME_AFTER_RESTART`（env，`1`/`0`，显式覆盖文件值）；
-3. `admin.json` 的 `resumeAfterRestart`（**legacy**，读兼容；写时与 `settings.json` 同步两份）。
+**保留的安全红线（不随冻结删除）**：
 
-`--resume/--no-resume` 只影响**这一次**重启，写进意图文件，不改持久化开关；两者同给 = 参数冲突（退出码 1）。
-显式 env 覆盖开关，但**不**绕过意图/TTL。
-
-### 3.2 意图文件 `restart-intent.json`（字段逐字冻结）
-
-```json
-{ "version": 1, "at": "2026-12-11T08:00:00.000Z", "pid": 12345, "source": "cli", "resume": true }
-```
-
-| 字段 | 类型 | 语义 |
-|---|---|---|
-| `version` | `1` | 文件格式版本；其它值视为无意图 |
-| `at` | ISO 8601 | 写意图的时刻，TTL 的起点 |
-| `pid` | number | 发起重启的进程 pid（诊断用，不参与判定） |
-| `source` | `"cli"` \| `"admin"` | `pi-hub restart` / `POST /v1/admin/restart|update(restart:true)` |
-| `resume` | `boolean?` | 本次是否恢复（`--resume/--no-resume` 或请求体 `resume`）；缺省 = 按开关 |
-
-写意图的入口只有两个：`pi-hub restart` 与 `POST /v1/admin/restart|update(restart:true)`。
-
-### 3.3 快照 `interrupted.json` 与 TTL
-
-**会话子进程是独立进程组（POSIX `detached`），hub 退出/重启时对整组同步 SIGKILL**（不等 3s 定时器，避免 Gradle/Firefox 类后代留在 service cgroup）；判据 `test/orphan-reap.mjs`。
-
-hub 收到 SIGTERM 时写 `interrupted.json`（含 `at`、`reason`、`sessions[]`；每条
-`sessionId`/`title`/`cwd`/`sessionFile`/`wasStreaming`）。
-其中 `intent` 字段仅在「意图文件存在且 `at` ≤ **10 min**」时写 `"restart"`；否则不写/写 `"stop"`。
-
-判定（新进程 `markReady`）：
-
-- `snapshot.intent === "restart"` 且 `snapshot.at` ≤ **10 min** 且（开关开 或 本次请求 `resume:true`）→ 执行恢复；
-- 否则全部 skipped，`reason` 为 `"not_a_restart"` / `"expired"` / `"resume_disabled"`；
-- 单条失败再细分：`no_cwd` / `no_session_file` / `invalid_snapshot` / `lock_conflict` / `file_missing` /
-  `permission_denied` / `too_many_live` / `open_failed`。
-
-恢复动作 = `registry.open({id, cwd, name, sessionFile})`（重建 idle 会话，与手动打开同一路径）；
-成功重建后（且仅 resumed、同一 sessionId 一次）投一条系统提示 `【pi:restart:resume】…继续…`
-（`session.command("prompt", {message})`，单条 5s 超时；失败/超时记 `continueSkipped` 不影响 resumed
-计数与其它会话，并在 `interrupted.json` 行标 `continueNotified`）。skipped/`resume:false` 不投。
-失败只记 skipped，不影响启动。
-
-**纯 `pi-hub stop` → `start` 不恢复**：快照照样写（供 UI 显示「上次中断了 N 个」），但没有重启意图，
-所以 `reason:"not_a_restart"`。TTL 上限（10 min）可用 `RESTART_RESUME_MAX_AGE_MS` 调整；
-测试可显式注入 snapshot/intent 来跑「过期」「开关关」的阴性对照。
+- 恢复只 `registry.open()` 重建 **idle** 会话，**绝不自动重发**被中断的那一轮用户请求、**不跑工具**；
+- 成功重建后至多投**一条**「继续」系统提示（失败/超时只记 skipped，不影响其它会话与启动）；
+- 意图/快照 TTL 上限 10 min；超时/非重启/开关关闭一律 fail-closed 不恢复；
+- 会话子进程是独立进程组，hub 退出/重启时整组 SIGKILL；判据 `test/orphan-reap.mjs`；
+- 锁冲突等单条失败只跳过该条（不阻断启动）。
 
 ## 4 退出码（CLI 稳定契约）
 
@@ -153,6 +120,7 @@ hub 收到 SIGTERM 时写 `interrupted.json`（含 `at`、`reason`、`sessions[]
    （live>0 会先列会话、要 `--yes`）；`webAssetsSkew:true` 先强刷，仍旧白屏就重启。
 2. **`pi-hub restart` 退出 4**：不是故障，是有活跃会话且当前非交互。看一眼 stderr 的清单，
    确认可以打断再 `pi-hub restart --yes`；拿不准就先 `--dry-run`。
-3. **重启后会话没回来**：看 `interrupted.json` 的 `intent` 与 `at`——
-   `intent !== "restart"` = 这次是 stop/start（设计如此）；`at` 超过 10 min = `expired`；
-   开关没开 = `resume_disabled`。都没问题还起不来，看该条 `reason`（多为 `lock_conflict`/`file_missing`）。
+3. **重启后会话没回来**：T5 冻结后默认不自动恢复（`resumeAfterRestart` 默认 `false`）。
+   想恢复旧行为：显式 `settings.resumeAfterRestart=true` / `PI_HUB_RESUME_AFTER_RESTART=1` /
+   `--resume`。开了仍不恢复就看 `interrupted.json` 的 `intent` 与 `at`（`expired` /
+   `not_a_restart` / 单条 `reason` 如 `lock_conflict`/`file_missing`）。

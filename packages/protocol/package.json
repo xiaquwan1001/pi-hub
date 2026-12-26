@@ -1,0 +1,11 @@
+{
+  "name": "pi-hub-protocol",
+  "version": "1.20.0",
+  "private": true,
+  "type": "module",
+  "description": "pi-hub 协议契约元数据（endpoints.json / 夹具 / 生成器已并入 pi-hub-server/packages/protocol，不再独立发布）",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19"
+  }
+}

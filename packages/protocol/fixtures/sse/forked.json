@@ -1,0 +1,25 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "forked",
+    "from": "sess_p",
+    "session": {
+      "id": "sess_01h",
+      "cwd": "/home/u/work",
+      "name": "协议解耦",
+      "firstUserText": "把协议抽成契约",
+      "model": "deepseek-chat",
+      "status": "idle",
+      "ready": true,
+      "isStreaming": false,
+      "isCompacting": false,
+      "sessionFile": "/home/u/.pi/agent/sessions/sess_01h.jsonl",
+      "pid": 4242,
+      "startedAt": "2026-12-12T10:00:00.000Z",
+      "lastActivity": "2026-12-12T10:00:00.000Z",
+      "mode": "attached",
+      "ownerPid": 4242
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "why": "POST /v1/workspaces/inactive 成功响应（dispatch-r14 X13 字段面）：标不活跃并停掉该工作区 live 会话",
+  "request": {
+    "path": "/home/u/proj",
+    "inactive": true
+  },
+  "response": {
+    "ok": true,
+    "path": "/home/u/proj",
+    "inactive": true,
+    "stopped": 1,
+    "failed": 0
+  }
+}

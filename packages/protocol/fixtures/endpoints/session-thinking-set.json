@@ -1,0 +1,9 @@
+{
+  "why": "POST /v1/sessions/:id/thinking 请求 {level} 与成功响应 {ok:true}",
+  "request": {
+    "level": "high"
+  },
+  "response": {
+    "ok": true
+  }
+}

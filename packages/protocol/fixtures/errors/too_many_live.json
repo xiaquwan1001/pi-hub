@@ -1,0 +1,7 @@
+{
+  "http": 429,
+  "body": {
+    "error": "同时存活的会话已达上限",
+    "code": "too_many_live"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "session_renamed",
+    "name": "协议解耦（改名）"
+  }
+}

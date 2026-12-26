@@ -1,0 +1,7 @@
+{
+  "http": 503,
+  "body": {
+    "error": "cannot list commands: upstream timeout",
+    "code": "commands_unavailable"
+  }
+}

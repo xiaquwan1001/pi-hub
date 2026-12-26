@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "get_entries failed: upstream closed",
+    "code": "entries_failed"
+  }
+}

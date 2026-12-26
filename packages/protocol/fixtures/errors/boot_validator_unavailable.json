@@ -1,0 +1,7 @@
+{
+  "http": null,
+  "body": {
+    "error": "validator unavailable: ENOENT",
+    "code": "boot_validator_unavailable"
+  }
+}

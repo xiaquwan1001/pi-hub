@@ -510,12 +510,12 @@ function selftest() {
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-decouple.mjs"));
     fs.copyFileSync(path.join(HUB, "scripts/repo-paths.mjs"), path.join(hubTmp, "scripts/repo-paths.mjs"));
     for (const rel of ["src", "docs", "bin", "systemd"]) copy(rel);
-    // 自测夹具按新布局（hubTmp/packages/web）拷入源（跳过 .git/dist/node_modules）；protocol 保留旧布局兜底。
+    // 自测夹具按新布局（hubTmp/packages/{web,protocol}）拷入源（跳过 .git/dist/node_modules）。
     fs.cpSync(WEB_REPO, path.join(hubTmp, "packages", "web"), {
       recursive: true,
       filter: (src) => !src.split(path.sep).some((part) => part === ".git" || part === "dist" || part === "node_modules"),
     });
-    fs.cpSync(PROTOCOL_REPO, path.join(hubTmp, "protocol"), {
+    fs.cpSync(PROTOCOL_REPO, path.join(hubTmp, "packages", "protocol"), {
       recursive: true,
       filter: (src) => !src.split(path.sep).includes(".git"),
     });

@@ -1,0 +1,18 @@
+{
+  "why": "GET /v1/plugins/search?q=... 成功响应：候选插件（npm 命中 version 可为 null；空结果 results:[] 合法）",
+  "request": {
+    "q": "pi-taskboard"
+  },
+  "response": {
+    "query": "pi-taskboard",
+    "results": [
+      {
+        "source": "npm:pi-taskboard",
+        "name": "pi-taskboard",
+        "kind": "npm",
+        "version": "0.4.3",
+        "description": "pi task board plugin"
+      }
+    ]
+  }
+}

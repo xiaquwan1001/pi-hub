@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 /**
- * 并排仓库路径解析（2026-12-16 拆仓后）：
+ * 并排仓库路径解析（2026-12-16 拆仓后；maintenance-slim-r2 T6：protocol 并入 server）：
  *   <suite>/
- *     pi-hub-server/     ← 本仓（web 源码/构建在 packages/web/）
- *     pi-hub-protocol/   ← 契约仓
+ *     pi-hub-server/     ← 本仓（web 源码/构建在 packages/web/；协议契约/夹具/生成器在 packages/protocol/）
  *     pi-hub-android/    ← 安卓仓
  *
- * protocol/android 默认取 `<server>/../<兄弟仓>`；web 默认取仓内 `<server>/packages/web`（repo-slim-r1 G1：
- * pi-hub-web 已并入 server，不再读兄弟仓/npm 包）。可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO /
- * PI_HUB_ANDROID_REPO 覆盖（PI_HUB_WEB_REPO 仅用于自测/临时验证与显式外置）。
- * protocol/android 同时兼容旧布局（仓内 protocol/ 等）用于自测夹具。
+ * protocol/web 默认取仓内 `<server>/packages/{protocol,web}`（D5：pi-hub-protocol 不再独立成仓/成包；
+ * repo-slim-r1 G1：pi-hub-web 已并入 server）；android 默认取 `<server>/../pi-hub-android`。
+ * PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 仅用于自测/临时验证与显式外置。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +25,9 @@ function pick(envName, siblingName, legacyRel, marker) {
   return sibling;
 }
 
-export const PROTOCOL_ROOT = pick("PI_HUB_PROTOCOL_REPO", "pi-hub-protocol", "protocol", "endpoints.json");
+export const PROTOCOL_ROOT = process.env.PI_HUB_PROTOCOL_REPO
+  ? path.resolve(process.env.PI_HUB_PROTOCOL_REPO)
+  : path.join(SERVER_ROOT, "packages", "protocol");
 export const WEB_ROOT = process.env.PI_HUB_WEB_REPO
   ? path.resolve(process.env.PI_HUB_WEB_REPO)
   : path.join(SERVER_ROOT, "packages", "web");

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "resumeSessions must be an array of session ids",
+    "code": "invalid_resume_selection"
+  }
+}

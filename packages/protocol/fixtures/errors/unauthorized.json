@@ -1,0 +1,7 @@
+{
+  "http": 401,
+  "body": {
+    "error": "未认证",
+    "code": "unauthorized"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "text_end",
+    "index": 0,
+    "text": "契约已经抽出来了。",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 0
+  }
+}

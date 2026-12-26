@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "设置项不合法",
+    "code": "invalid_setting"
+  }
+}

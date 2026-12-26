@@ -1,0 +1,15 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "tool_start",
+    "id": "call_1",
+    "name": "read",
+    "args": {
+      "path": "protocol/endpoints.json"
+    },
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 2
+  }
+}

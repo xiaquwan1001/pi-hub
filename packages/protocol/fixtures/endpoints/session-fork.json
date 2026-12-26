@@ -1,0 +1,33 @@
+{
+  "why": "POST /v1/sessions/:id/fork 请求（entryId 锚点）与 201 成功响应：新会话快照 + 实际使用的分叉锚点 + 被分叉 user 文本",
+  "request": {
+    "entryId": "u1",
+    "clone": false
+  },
+  "response": {
+    "cancelled": false,
+    "anchor": "entryId",
+    "text": "请从用户消息处继续",
+    "session": {
+      "id": "7a1e2d3c-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+      "cwd": "/home/u/proj",
+      "name": "协议三期 · 分支",
+      "firstUserText": "今天继续做协议字段 schema",
+      "model": null,
+      "status": "idle",
+      "ready": true,
+      "isStreaming": false,
+      "isCompacting": false,
+      "sessionFile": "/home/u/.pi/agent/sessions/proj/6f0d5b2c.jsonl",
+      "pid": 12345,
+      "startedAt": "2026-12-17T09:00:00.000Z",
+      "lastActivity": "2026-12-17T10:00:00.000Z",
+      "extensions": {
+        "requested": null,
+        "mode": "all",
+        "hubExtensions": true,
+        "controllable": true
+      }
+    }
+  }
+}

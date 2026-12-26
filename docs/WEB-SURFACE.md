@@ -55,7 +55,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:6768/v1/web/session # 
 自定义静态目录（CDN 前置 / 容器只挂产物）：
 
 ```bash
-PI_HUB_WEB_ROOT=/srv/pi-hub-web/dist pi-hub   # 该目录下任何白名单扩展名文件都可被托管
+PI_HUB_WEB_ROOT=/srv/pi-hub/dist pi-hub   # 该目录下任何白名单扩展名文件都可被托管
 ```
 
 `PI_HUB_WEB=off` 时 `PI_HUB_WEB_ROOT` 无意义（静态面整体 404）。
@@ -67,7 +67,7 @@ web 产物也可外置（旧独立仓/自建构建）：把 `packages/web/dist`�
 ```nginx
 server {
   listen 443 ssl;
-  root /srv/pi-hub-web/dist;   # packages/web/dist 或 PI_HUB_WEB_ROOT 指的目录
+  root /srv/pi-hub/dist;   # packages/web/dist 或 PI_HUB_WEB_ROOT 指的目录
   location / { try_files $uri =404; }     # 静态面：与 hub 同源（cookie/CSRF/CSP/PWA scope 都不变）
   location /v1/ {
     proxy_pass http://127.0.0.1:6768;
@@ -89,7 +89,7 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 ### 4c 独立发布契约
 
 - **载体**：web 源码/构建/包元数据唯一位置 `packages/web/`；`tag v*` 的 CI 构建 `packages/web/dist` 后随
-  `pi-hub-server` tarball 发布（`packages/web/dist` 在 server `package.json#files`）；`pi-hub-protocol` 仍独立 npm 包。
+  `pi-hub-server` tarball 发布（`packages/web/dist` 在 server `package.json#files`）；协议契约已并入 server 的 `packages/protocol/`（不再是独立 npm 包）。
 - **版本**：`packages/web/package.json#version` 与服务端 `version` 同仓对齐（`check-compat` C6）。
   与客户端只要求两边的 `protocolVersion` 兼容。
 - **兼容声明可机检**：`packages/web/package.json#piHub` 的 `protocolVersion` 必须等于生成物
@@ -97,7 +97,7 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
   `serverMin` ≤ 服务端 `version`（C5）。服务端 `package.json#dependencies` 不得再声明 `pi-hub-web`，
   `files` 必须含 `packages/web/dist`（C6）。
 - **vendoring 记录**：`packages/web/protocol.lock.json` 写明 `package` / `packageVersion` / `protocolVersion` /
-  `contractSha256`；升级 = 改 lock（由 `pi-hub-protocol` 生成器写）+ 重生成，一次 diff 可审。
+  `contractSha256`；升级 = 改 lock（由 `packages/protocol/bin/gen.mjs` 生成器写）+ 重生成，一次 diff 可审。
 - **产物自包含**：`dist/` 内不得出现 `node:` import、不得引用逃出产物目录的相对路径，
   `.build.json` 的文件清单必须等于实际文件集合（`test/web-build.mjs` 的 W2 段）。
 
@@ -115,4 +115,5 @@ PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API�
 - D4 白名单外扩展名 / `..` 穿越 / symlink 逃逸 / root 优先级（全量回归仍由 `test/web-routes.mjs` 覆盖）；
   D5 发布包 `files` 覆盖 `bin/extensions/src/systemd/LICENSE/docs/CHANGELOG.md/README.md`（不再打包旧协议/web 目录）。
 - 退出码 0/1/77：77 = 环境前提缺失（缺 android 源码、缺 slots、未 `npm i`），是灰不是绿（规则 30）。
-  依赖预检是集合探测：`pi-mailbox` / `pi-session-integrity` **任一**解析不到 ⇒ 开跑前就 77（2026-12-12 实测，r14 H-6）。
+  依赖预检是集合探测：`pi-mailbox` / `pi-session-integrity` **任一**解析不到 ⇒ 开跑前就 77（2026-12-12 实测，r14 H-6）；
+  两者自 T4 起是 `devDependencies`（开发/测试安装，不随发布包安装）。

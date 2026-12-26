@@ -1,0 +1,113 @@
+{
+  "why": "GET /v1/sessions/:id/history?limit=60&before=u1 成功响应（文件口径 source=file，含 toolCall 块与 usage）",
+  "request": {
+    "limit": "60",
+    "before": "u1"
+  },
+  "response": {
+    "source": "file",
+    "messages": [
+      {
+        "entryId": "u1",
+        "role": "user",
+        "text": "第一条用户消息",
+        "thinking": "",
+        "toolCallId": null,
+        "toolName": null,
+        "isError": false,
+        "toolCalls": [],
+        "blocks": [
+          {
+            "type": "text",
+            "index": 0,
+            "turnIndex": 0,
+            "messageIndex": 0,
+            "text": "第一条用户消息"
+          }
+        ],
+        "turnIndex": 0,
+        "messageIndex": 0,
+        "ts": "2026-12-17T09:59:00.000Z",
+        "usage": null,
+        "model": null,
+        "provider": null,
+        "durationMs": null,
+        "stopReason": null,
+        "errorMessage": null,
+        "attachments": [
+          {
+            "type": "image",
+            "name": "att-1a2b3c4d5e6f7a8b.png",
+            "path": "/home/xuqianhui/.cache/pi-hub/uploads/att-1a2b3c4d5e6f7a8b.png",
+            "mimeType": "image/png"
+          },
+          {
+            "type": "doc",
+            "name": "spec.pdf",
+            "path": "/home/xuqianhui/.cache/pi-hub/uploads/spec.pdf"
+          }
+        ]
+      },
+      {
+        "entryId": "a2",
+        "role": "assistant",
+        "text": "答复正文",
+        "thinking": "先读 README",
+        "toolCallId": null,
+        "toolName": null,
+        "isError": false,
+        "toolCalls": [
+          {
+            "id": "call-1",
+            "name": "read",
+            "args": {
+              "path": "README.md"
+            }
+          }
+        ],
+        "blocks": [
+          {
+            "type": "thinking",
+            "index": 0,
+            "turnIndex": 0,
+            "messageIndex": 1,
+            "text": "先读 README"
+          },
+          {
+            "type": "toolCall",
+            "index": 1,
+            "turnIndex": 0,
+            "messageIndex": 1,
+            "id": "call-1",
+            "name": "read",
+            "args": {
+              "path": "README.md"
+            }
+          },
+          {
+            "type": "text",
+            "index": 2,
+            "turnIndex": 0,
+            "messageIndex": 1,
+            "text": "答复正文"
+          }
+        ],
+        "turnIndex": 0,
+        "messageIndex": 1,
+        "ts": "2026-12-17T09:59:01.000Z",
+        "usage": {
+          "inputTokens": 120,
+          "outputTokens": 30
+        },
+        "model": "ustc-dsf",
+        "provider": "custom.ustc-pool",
+        "durationMs": 1200,
+        "stopReason": "end_turn",
+        "errorMessage": null
+      }
+    ],
+    "hasMore": true,
+    "total": 4,
+    "nextBefore": "u1"
+  }
+}

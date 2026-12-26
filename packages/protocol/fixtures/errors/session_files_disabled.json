@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "该会话未开启文件能力",
+    "code": "session_files_disabled"
+  }
+}

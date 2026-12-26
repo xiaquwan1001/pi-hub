@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "control_result",
+  "requestId": "req-fixture-1",
+  "ok": true,
+  "op": "rewind",
+  "entryId": "e-user-1",
+  "leafId": "m-assistant-1",
+  "text": "回退到这条消息",
+  "unchanged": false,
+  "pin": true
+}

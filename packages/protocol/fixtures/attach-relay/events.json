@@ -1,0 +1,129 @@
+{
+  "why": "冻结事件子集 8 种：turnIndex/messageIndex 从 0 起且 session 内持久，blockIndex=contentIndex=index，turn_end 不带索引",
+  "frames": [
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 0,
+      "ts": "2026-12-24T10:00:00.000Z",
+      "event": {
+        "type": "assistant_start",
+        "turnIndex": 1,
+        "messageIndex": 1,
+        "blockIndex": null
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 1,
+      "ts": "2026-12-24T10:00:00.100Z",
+      "event": {
+        "type": "thinking_delta",
+        "index": 0,
+        "blockIndex": 0,
+        "delta": "先看目录",
+        "turnIndex": 1,
+        "messageIndex": 1
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 2,
+      "ts": "2026-12-24T10:00:00.200Z",
+      "event": {
+        "type": "thinking_end",
+        "index": 0,
+        "blockIndex": 0,
+        "text": "先看目录",
+        "turnIndex": 1,
+        "messageIndex": 1
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 3,
+      "ts": "2026-12-24T10:00:00.300Z",
+      "event": {
+        "type": "text_delta",
+        "index": 1,
+        "blockIndex": 1,
+        "delta": "好",
+        "turnIndex": 1,
+        "messageIndex": 1
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 4,
+      "ts": "2026-12-24T10:00:00.400Z",
+      "event": {
+        "type": "text_end",
+        "index": 1,
+        "blockIndex": 1,
+        "text": "好",
+        "turnIndex": 1,
+        "messageIndex": 1
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 5,
+      "ts": "2026-12-24T10:00:00.500Z",
+      "event": {
+        "type": "tool_start",
+        "id": "call-fixture-1",
+        "name": "bash",
+        "args": {
+          "command": "ls"
+        },
+        "turnIndex": 1,
+        "messageIndex": 1,
+        "blockIndex": 2
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 6,
+      "ts": "2026-12-24T10:00:00.600Z",
+      "event": {
+        "type": "tool_end",
+        "id": "call-fixture-1",
+        "name": "bash",
+        "isError": false,
+        "durationMs": 12,
+        "preview": "ok",
+        "turnIndex": 1,
+        "messageIndex": 1,
+        "blockIndex": 2
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "sessionId": "sid-fixture-1",
+      "relaySeq": 7,
+      "ts": "2026-12-24T10:00:00.700Z",
+      "event": {
+        "type": "turn_end",
+        "usage": {
+          "input": 1,
+          "output": 2
+        },
+        "durationMs": 99
+      }
+    }
+  ]
+}

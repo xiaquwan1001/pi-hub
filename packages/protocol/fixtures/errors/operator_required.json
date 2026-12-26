@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "operator authorization required",
+    "code": "operator_required"
+  }
+}

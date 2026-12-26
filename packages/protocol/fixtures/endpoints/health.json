@@ -1,0 +1,58 @@
+{
+  "why": "GET /v1/health 成功响应（TLS 开启分支：tls 的 fingerprint256/subject/validTo/selfSigned 都在；capabilities = 服务端能力协商清单）",
+  "response": {
+    "ok": true,
+    "protocolVersion": 1,
+    "capabilities": [
+      "queue-rewrite",
+      "bridge-answer",
+      "session-inactive",
+      "global-sse",
+      "handoff",
+      "session-create-idempotency",
+      "prompt-idempotency",
+      "error-retry",
+      "attach-relay",
+      "attach-rewind"
+    ],
+    "version": "0.56.0",
+    "installedVersion": "0.56.0",
+    "versionSkew": false,
+    "webAssetsVersion": "0.56.0",
+    "webAssetsSkew": false,
+    "liveSessions": 1,
+    "parkedLive": 0,
+    "waitingLive": 1,
+    "liveByLiveness": {
+      "active": 1,
+      "parked": 0,
+      "inactive": 0
+    },
+    "autoStatus": "ok",
+    "liveLimit": {
+      "value": 8,
+      "source": "settings",
+      "file": "/home/u/.config/pi-hub/settings.json",
+      "error": null
+    },
+    "idleMs": 1800000,
+    "unknownEvents": 0,
+    "sessionLock": "owner",
+    "piVersion": "1.2.3",
+    "piVersionCheckedAt": "2026-12-17T10:00:00.000Z",
+    "startedAt": "2026-12-17T09:00:00.000Z",
+    "restartId": null,
+    "interrupted": 0,
+    "listen": {
+      "host": "127.0.0.1",
+      "port": 17850
+    },
+    "tls": {
+      "enabled": true,
+      "fingerprint256": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99",
+      "subject": "CN=pi-hub.local",
+      "validTo": "2027-12-17T00:00:00.000Z",
+      "selfSigned": true
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "why": "PUT /v1/ops/boot-list 请求（listContent/aliasesContent）与 validateOnly:true 响应：只试算不写盘（files 缺省、backups:[]）+ validator 不可用降级",
+  "request": {
+    "listContent": "proj /home/u/proj\n",
+    "aliasesContent": "p /home/u/proj\n",
+    "validateOnly": true
+  },
+  "response": {
+    "ok": true,
+    "saved": false,
+    "changed": false,
+    "validation": {
+      "available": false,
+      "ok": null,
+      "errors": [],
+      "warnings": [],
+      "sessions": [],
+      "exitCode": 1,
+      "validator": {
+        "command": "taskboard",
+        "argv": [
+          "boot",
+          "--validate",
+          "--json"
+        ],
+        "timedOut": false
+      },
+      "error": {
+        "code": "boot_validator_unavailable",
+        "message": "validator unavailable: ENOENT"
+      }
+    },
+    "backups": []
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "why": "POST /v1/sessions/:id/queue/remove 成功响应：撤回一条后重投的新队列（steering/followUp/items/version，无 known）",
+  "response": {
+    "steering": [
+      "先停一下"
+    ],
+    "followUp": [
+      "【pi:auto:notice】看门狗提醒"
+    ],
+    "items": [
+      {
+        "id": "q1",
+        "kind": "steering",
+        "index": 0,
+        "text": "先停一下",
+        "source": "user",
+        "sourceTag": null,
+        "locked": false
+      },
+      {
+        "id": "q2",
+        "kind": "followUp",
+        "index": 0,
+        "text": "【pi:auto:notice】看门狗提醒",
+        "source": "system",
+        "sourceTag": {
+          "source": "auto",
+          "kind": "notice"
+        },
+        "locked": false
+      }
+    ],
+    "version": 3
+  }
+}

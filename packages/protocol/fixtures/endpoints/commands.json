@@ -1,0 +1,32 @@
+{
+  "why": "GET /v1/commands 成功响应：一条 builtin（source=builtin） + 一条扩展命令（带静态 subcommands）",
+  "response": {
+    "commands": [
+      {
+        "name": "model",
+        "aliases": [],
+        "usage": "/model [provider/model]",
+        "description": "切换模型；不带参数时显示当前模型与可选模型",
+        "source": "builtin",
+        "supported": true,
+        "hint": null
+      },
+      {
+        "name": "auto",
+        "description": "本会话自动续轮（pi-auto）",
+        "source": "extension",
+        "sourceInfo": "/home/u/pi-plugins/pi-auto/index.mjs",
+        "subcommands": [
+          {
+            "value": "on",
+            "description": "开启本会话自动续轮（keepAlive=true）"
+          },
+          {
+            "value": "off",
+            "description": "收工：关闭自动续轮并清场"
+          }
+        ]
+      }
+    ]
+  }
+}

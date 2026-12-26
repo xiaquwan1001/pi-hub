@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "pi config rev mismatch",
+    "code": "pi_config_conflict"
+  }
+}

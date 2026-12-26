@@ -1,0 +1,20 @@
+{
+  "http": 409,
+  "body": {
+    "error": "queue version conflict: expected 7, current 8",
+    "code": "queue_conflict",
+    "data": {
+      "current": {
+        "steering": [
+          "先别改测试"
+        ],
+        "followUp": [
+          "跑一遍门"
+        ],
+        "items": [],
+        "version": 8,
+        "known": true
+      }
+    }
+  }
+}

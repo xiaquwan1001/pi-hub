@@ -1,0 +1,27 @@
+{
+  "why": "POST /v1/settings 成功响应（与 GET 同形，error 恒为 null）",
+  "request": {
+    "maxLive": 8
+  },
+  "response": {
+    "settings": {
+      "maxLive": 8
+    },
+    "effective": {
+      "value": 8,
+      "source": "settings",
+      "file": "/home/u/.config/pi-hub/settings.json",
+      "error": null
+    },
+    "limits": {
+      "min": 1,
+      "max": 32
+    },
+    "live": {
+      "count": 1,
+      "cap": 8
+    },
+    "file": "/home/u/.config/pi-hub/settings.json",
+    "error": null
+  }
+}

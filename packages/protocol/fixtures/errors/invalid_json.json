@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "invalid JSON body",
+    "code": "invalid_json"
+  }
+}

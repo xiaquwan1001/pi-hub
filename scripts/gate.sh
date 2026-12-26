@@ -2,7 +2,7 @@
 # 单入口门（r13-tidy C2）：一个命令跑完本仓所有可机检的判据，退出码 0/1/77。
 #
 # 为什么需要：CHANGELOG 引用的 `decouple-r1/gate.sh`、`protocol-r2/gate.sh` 只活在 suite 根的
-# `plans/` 里 —— 产品仓（npm 包 / CI / 新同学 clone）里没有副本，等于不可复跑。这里把五步
+# `docs/archive/` 里 —— 产品仓（npm 包 / CI / 新同学 clone）里没有副本，等于不可复跑。这里把五步
 # 判定收成仓内单入口，别人只需记 `bash scripts/gate.sh --fast`。
 #
 # 顺序（--fast，默认）：
@@ -15,13 +15,13 @@
 #   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
 #   → scripts/check-reuse.mjs --root <suite>（client-audit 02 §7 通用防重复门：已收口符号唯一性 + 跨文件 ≥8 行重复窗口棘轮 + web/android 平台旁路计数棘轮；+ --selftest 阴控）
-#   → test/web-modules.mjs（模块行数/无环/无孤儿/不 import 服务端）→ scripts/build-web.mjs --check → test/protocol.mjs → ../pi-hub-protocol/fixtures.test.mjs
-#   → ../pi-hub-protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
+#   → test/web-modules.mjs（模块行数/无环/无孤儿/不 import 服务端）→ scripts/build-web.mjs --check → test/protocol.mjs → packages/protocol/fixtures.test.mjs
+#   → packages/protocol/test.mjs → test/web-fixtures.mjs → test/web-protocol-paths.mjs（+ --selftest）→ test/web-compose.mjs
 #   → test/web-modal-history.mjs（14 弹层单入口 + Esc/popstate 行为 + 阴控）
-#   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 ../pi-hub-web）
-#   → ../pi-hub-protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 契约仓上一 tag；无 tag ⇒ 77）
+#   → test/web-steer.mjs（网页执行中发送语义：默认 steer / 空闲不带 streamingBehavior / 持久键与切换键；只读 packages/web）
+#   → packages/protocol/diff.test.mjs → scripts/check-protocol-diff.mjs（vs 最近含契约的发布 tag；无 tag ⇒ 77）
 #   → test/error-codes.mjs（+ --selftest，dispatch-r15：无 code 的 HttpError 必红）
-# 拆仓后协议/网页/安卓默认取 suite 根下兄弟仓：$ROOT/pi-hub-protocol、$ROOT/pi-hub-web、$ROOT/pi-hub-android。
+# T6 起协议/网页都在仓内 packages/{protocol,web}；安卓默认取 suite 根下兄弟仓 $ROOT/pi-hub-android。
 # 可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 覆盖。
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
@@ -43,7 +43,7 @@ set -uo pipefail
 
 HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${PI_HUB_SUITE_ROOT:-$(cd "$HUB/.." && pwd)}"
-PROTOCOL_DIR="${PI_HUB_PROTOCOL_REPO:-$ROOT/pi-hub-protocol}"
+PROTOCOL_DIR="${PI_HUB_PROTOCOL_REPO:-$HUB/packages/protocol}"
 ANDROID_API="$ROOT/pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt"
 cd "$HUB" || exit 1
 
@@ -111,7 +111,7 @@ step_protocol() {
   esac
 }
 
-# 契约计数门（README / pi-hub-protocol/README.md / docs/PROTOCOL.md 生成块 ↔ endpoints.json）：
+# 契约计数门（README / packages/protocol/README.md / docs/PROTOCOL.md 生成块 ↔ endpoints.json）：
 # 判据脚本只在套件容器仓（`$ROOT/tools/readme-counts.mjs`）；单仓 checkout / CI 没有它 ⇒ SKIP（77 不算绿）。
 step_readme_counts() {
   local script="$ROOT/tools/readme-counts.mjs"
@@ -207,10 +207,10 @@ case "$MODE" in
     run_step "compat" 180 node "$HUB/scripts/check-compat.mjs"
     # 发布形态（同 G1）：npm pack 的 server 包在无兄弟仓目录按 npm 布局安装后 /v1/health 200、静态面明确 404；PI_HUB_WEB_ROOT 指 dist 时静态面 200
     run_step "pack-install" 300 node "$HUB/scripts/check-pack-install.mjs"
-    # 意图抽象（client-intent-r1 L2）：真源 plans/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
+    # 意图抽象（client-intent-r1 L2）：真源 docs/archive/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
     run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
-    # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 pi-hub-web ⇒ 77
+    # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 packages/web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线棘轮（只减不增，超基线必红）+ A14 渲染层禁同名
@@ -222,7 +222,7 @@ case "$MODE" in
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
     # 必须在 platform-boundary-whitelist-server.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
     run_step "platform-boundary" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side server --root "$ROOT"
-    # A7-web（client-audit 03 L-W4..W7 / §4 规则 3）：web 侧平台 API 对称门 —— pi-hub-web/*.js 剥注释后命中
+    # A7-web（client-audit 03 L-W4..W7 / §4 规则 3）：web 侧平台 API 对称门 —— packages/web/*.js 剥注释后命中
     # navigator./window.matchMedia/ResizeObserver/MutationObserver/serviceWorker/history.* 的文件必须在
     # platform-boundary-whitelist-web.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
     run_step "platform-boundary-web" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side web --root "$ROOT"
@@ -260,7 +260,7 @@ case "$MODE" in
     # 夹具覆盖与归属（decouple-r3 P / G5）：契约每条 errors[].code 必须有 errors/<code>.json 且
     # body.code/http 对得上；缺一条或改坏一条 ⇒ 这一行红。test/protocol.mjs 不跑它，所以单列。
     run_step "protocol-fixtures" 120 node "$PROTOCOL_DIR/fixtures.test.mjs"
-    # 协议包形状自证（`pi-hub-protocol` 的 validate()/endpointPath() 坏样本）。它内部再 spawn 一次
+    # 协议形状自证（packages/protocol 的 validate()/endpointPath() 坏样本）。它内部再 spawn 一次
     # protocol/fixtures.test.mjs —— 这里仍单列上面那行，是为了「夹具坏了」在门里有自己的红灯行。
     run_step "protocol-package-test" 120 node "$PROTOCOL_DIR/test.mjs"
     # web 侧消费夹具（decouple-r3 W2）：生成物常量 = 契约、事件/错误样本 ∈ EVENT_TYPES/ERROR_CODES、
@@ -290,7 +290,7 @@ case "$MODE" in
     run_step "web-draft-edits:selftest" 240 node "$HUB/test/web-draft-edits.mjs" --selftest
     run_step "web-attachments-cross" 240 node "$HUB/test/web-attachments-cross.mjs"
     run_step "web-attachments-cross:selftest" 240 node "$HUB/test/web-attachments-cross.mjs" --selftest
-    # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web（拆仓后旧路径 web/** 已删）
+    # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读仓内 packages/web（旧兄弟仓 pi-hub-web 已移除）
     run_step "web-steer" 120 node "$HUB/test/web-steer.mjs"
     # i18n 基础层（dispatch-r15 W-I18N）：web 键表完整性（K1..K4）+ 硬编码 CJK 棘轮（R1）+ 运行时单测，各带 --selftest 阴控
     run_step "i18n-web" 180 node "$HUB/scripts/check-i18n.mjs" --web

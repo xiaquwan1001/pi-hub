@@ -1,0 +1,16 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "tool_progress",
+    "id": "call_1",
+    "name": "bash",
+    "args": {
+      "command": "node protocol/test.mjs"
+    },
+    "preview": "PASS 真契约 validate() ok",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 2
+  }
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 跨端行为夹具 web 侧 runner（A8）：读真源 `plans/cross-platform/fixtures/intents/*.json`，
+ * 跨端行为夹具 web 侧 runner（A8）：读真源 `docs/archive/cross-platform/fixtures/intents/*.json`，
  * 逐条喂给 `pi-hub-web` 的真实纯函数（model-view.js / fold-memory.js / workspaces.js /
  * model-indicator.js / model-queue.js / model-attachments.js / selection-model.js）并比对 `expected`。
  *
@@ -177,7 +177,7 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 const ROOT = path.resolve(opt("--root", DEFAULT_ROOT));
-const FIXTURES_DIR = path.resolve(opt("--fixtures-dir", path.join(ROOT, "plans/cross-platform/fixtures/intents")));
+const FIXTURES_DIR = path.resolve(opt("--fixtures-dir", path.join(ROOT, "docs/archive/cross-platform/fixtures/intents")));
 // N6（rewind-any-point-r1）：跨端回退点夹具独立于 intents 真源（A13 夹具集合等式不受影响），
 // 默认与 `fixtures/intents` 同级 `fixtures/rewind`，可用 `--rewind-fixtures-dir` 覆盖。
 const REWIND_FIXTURES_DIR = path.resolve(
@@ -755,7 +755,7 @@ const canonical = (value) => JSON.stringify(value, (_k, v) =>
 );
 
 /**
- * N6（rewind-any-point-r1）+ rewind-fidelity-r1：共享回退点夹具（`plans/cross-platform/fixtures/rewind/*.json`）。
+ * N6（rewind-any-point-r1）+ rewind-fidelity-r1：共享回退点夹具（`docs/archive/cross-platform/fixtures/rewind/*.json`）。
  * 每条 `{id, input:{entries, leafId, includeOffPath, includeAllEntries}, expected:{points, activeLeafId}}`；
  * 比两端纯函数共同口径 `entryId/kind/landing/onActivePath/warning/expectedLeaf`；当该 case 的 expected
  * 点带 `preview` 字段时再比预览文本（rewind-fidelity-r1 扩展夹具；截断上限仍属端渲染差异，向量保持短文）。

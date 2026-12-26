@@ -1,0 +1,101 @@
+{
+  "why": "GET /v1/admin/status 成功响应（operator 视角）：版本/模式/重启更新状态/中断会话/liveSessions/service 投影/counts/canOperate",
+  "response": {
+    "ok": true,
+    "version": "0.79.1",
+    "startedAt": "2026-12-17T08:00:00.000Z",
+    "pid": 12345,
+    "mode": "reexec",
+    "modeReason": null,
+    "canRestart": true,
+    "canUpdate": true,
+    "updateDisabledReason": null,
+    "updateMethod": "npm i -g pi-hub-server@latest",
+    "updateMethodSource": "default",
+    "updateHint": null,
+    "resumeAfterRestart": true,
+    "restart": {
+      "inProgress": false,
+      "last": {
+        "id": "r-1",
+        "state": "ready",
+        "at": "2026-12-17T08:30:00.000Z"
+      }
+    },
+    "update": {
+      "inProgress": false,
+      "last": null
+    },
+    "interrupted": [
+      {
+        "sessionId": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+        "title": "协议三期",
+        "cwd": "/home/u/proj",
+        "wasStreaming": true,
+        "at": "2026-12-17T08:29:00.000Z",
+        "resumed": true,
+        "continueNotified": false,
+        "resumeSelected": true,
+        "prompt": "继续",
+        "reason": "restart",
+        "interruptedSubagents": [],
+        "interruptedSubagentsTotal": 0,
+        "interruptedSubagentsTruncated": false,
+        "interruptedSubagentsCapHit": false,
+        "subagentHandoff": null
+      }
+    ],
+    "liveSessions": [
+      {
+        "id": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+        "title": "协议三期",
+        "preview": "今天继续做协议字段 schema",
+        "cwd": "/home/u/proj",
+        "pid": 12345,
+        "streaming": false,
+        "liveness": "inactive",
+        "inactive": false,
+        "meaningful": true,
+        "resumeEligible": true,
+        "resumeSkipReason": null,
+        "presence": "live",
+        "work": "idle",
+        "owner": "hub",
+        "externalOwnerAlive": false,
+        "handedOffTo": null,
+        "parked": false,
+        "revivable": false,
+        "revivableReason": null,
+        "waiting": false,
+        "expectWakeCount": 0
+      }
+    ],
+    "service": {
+      "running": true,
+      "pid": 12345,
+      "startedAt": "2026-12-17T08:00:00.000Z",
+      "version": "0.79.1",
+      "installedVersion": "0.79.1",
+      "versionSkew": false,
+      "webAssetsVersion": "0.79.1",
+      "webAssetsSkew": false,
+      "listen": {
+        "host": "127.0.0.1",
+        "port": 8787
+      },
+      "mode": "reexec",
+      "restartable": true,
+      "modeReason": null,
+      "systemd": null,
+      "systemdAt": null
+    },
+    "counts": {
+      "live": 1,
+      "working": 0,
+      "parked": 0,
+      "inactive": 0,
+      "revivable": 0
+    },
+    "canOperate": true
+  }
+}

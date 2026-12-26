@@ -1,0 +1,19 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "ui_notify",
+    "uiId": "ui_1",
+    "method": "notify",
+    "title": "门禁",
+    "message": "protocol/test.mjs 全绿",
+    "level": "info",
+    "notifyType": "info",
+    "statusKey": null,
+    "statusText": null,
+    "widgetKey": null,
+    "widgetLines": null,
+    "widgetPlacement": null,
+    "text": null
+  }
+}

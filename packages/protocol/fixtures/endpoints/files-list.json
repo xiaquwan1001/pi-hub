@@ -1,0 +1,25 @@
+{
+  "why": "GET /v1/files/list 成功响应：单层目录列举（root/dir/parent/entries/truncated）",
+  "response": {
+    "root": "/home/u/.config/pi-hub/uploads",
+    "dir": "",
+    "parent": null,
+    "entries": [
+      {
+        "name": "exports",
+        "rel": "exports",
+        "isDir": true,
+        "size": 4096,
+        "mtime": "2026-12-17T10:00:00.000Z"
+      },
+      {
+        "name": "shot.png",
+        "rel": "shot.png",
+        "isDir": false,
+        "size": 20480,
+        "mtime": "2026-12-17T09:30:00.000Z"
+      }
+    ],
+    "truncated": false
+  }
+}

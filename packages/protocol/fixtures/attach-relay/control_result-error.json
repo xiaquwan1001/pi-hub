@@ -1,0 +1,60 @@
+{
+  "why": "control_result 失败 5 个冻结错误码各一帧；未知码在 owner builder 侧降级 bad_request",
+  "frames": [
+    {
+      "v": 1,
+      "type": "control_result",
+      "requestId": "req-err-busy",
+      "ok": false,
+      "op": "rewind",
+      "error": {
+        "code": "busy",
+        "message": "session is still running after abort; retry when idle"
+      }
+    },
+    {
+      "v": 1,
+      "type": "control_result",
+      "requestId": "req-err-not_found",
+      "ok": false,
+      "op": "rewind",
+      "error": {
+        "code": "not_found",
+        "message": "entryId is not in the session tree"
+      }
+    },
+    {
+      "v": 1,
+      "type": "control_result",
+      "requestId": "req-err-cancelled",
+      "ok": false,
+      "op": "rewind",
+      "error": {
+        "code": "cancelled",
+        "message": "tree navigation was cancelled by a session_before_tree hook"
+      }
+    },
+    {
+      "v": 1,
+      "type": "control_result",
+      "requestId": "req-err-no_host_api",
+      "ok": false,
+      "op": "rewind",
+      "error": {
+        "code": "no_host_api",
+        "message": "owner pi host lacks navigateTree/sessionManager API"
+      }
+    },
+    {
+      "v": 1,
+      "type": "control_result",
+      "requestId": "req-err-bad_request",
+      "ok": false,
+      "op": "rewind",
+      "error": {
+        "code": "bad_request",
+        "message": "entryId must be a non-empty string"
+      }
+    }
+  ]
+}

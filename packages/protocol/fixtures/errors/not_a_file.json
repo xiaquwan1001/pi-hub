@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "该路径不是文件",
+    "code": "not_a_file"
+  }
+}

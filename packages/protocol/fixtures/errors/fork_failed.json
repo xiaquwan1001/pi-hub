@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "fork did not return a new session id",
+    "code": "fork_failed"
+  }
+}

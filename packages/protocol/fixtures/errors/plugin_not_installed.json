@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "plugin not installed: npm:pi-missing",
+    "code": "plugin_not_installed"
+  }
+}

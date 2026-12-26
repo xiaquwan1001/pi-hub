@@ -1,0 +1,7 @@
+{
+  "why": "POST /v1/sessions/:id/export 成功响应：导出 HTML 落在 UPLOAD_DIR/exports 的绝对路径与字节数",
+  "response": {
+    "path": "/home/u/.config/pi-hub/uploads/exports/6f0d5b2c-1790000000000.html",
+    "size": 4096
+  }
+}

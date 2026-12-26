@@ -1,0 +1,13 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "bridge_request",
+    "reqId": "bridge-1",
+    "kind": "password",
+    "command": "systemctl restart pi-hub",
+    "reason": "重启 hub 服务以应用配置",
+    "timeout": 120000,
+    "toolCallId": "call-1"
+  }
+}

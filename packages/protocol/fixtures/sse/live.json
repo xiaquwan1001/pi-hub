@@ -1,0 +1,11 @@
+{
+  "frame": "live",
+  "event": "",
+  "data": {
+    "type": "live",
+    "since": 2400,
+    "ts": 1765533600000,
+    "epoch": "abc-1",
+    "sessionsDigest": "3f2a9c1b7d4e6a8c0b1d3f5e7a9c1b3d5f7a9c1b3d5f7a9c1b3d5f7a9c1b3d5"
+  }
+}

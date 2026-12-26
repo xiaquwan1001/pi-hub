@@ -1,0 +1,22 @@
+{
+  "why": "GET /v1/models 成功响应（listModels 规整后的模型行）",
+  "response": {
+    "models": [
+      {
+        "provider": "custom.ustc-pool",
+        "id": "ustc-dsf",
+        "name": "ustc-dsf",
+        "contextWindow": 128000,
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0,
+          "output": 0
+        },
+        "maxTokens": 8192
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "workspace not in known workspaces: /tmp/ws-evil",
+    "code": "workspace_not_found"
+  }
+}

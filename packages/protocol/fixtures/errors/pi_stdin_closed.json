@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "pi 的标准输入已关闭",
+    "code": "pi_stdin_closed"
+  }
+}

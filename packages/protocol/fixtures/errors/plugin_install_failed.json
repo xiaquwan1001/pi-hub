@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "plugin install failed: exit 1",
+    "code": "plugin_install_failed"
+  }
+}

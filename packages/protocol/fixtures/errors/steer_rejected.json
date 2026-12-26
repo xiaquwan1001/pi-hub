@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "pi did not dispatch /subagents-steer (disposition != handled)",
+    "code": "steer_rejected"
+  }
+}

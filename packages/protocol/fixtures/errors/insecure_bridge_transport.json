@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "sudo 密码答案要求 TLS 或本机直连",
+    "code": "insecure_bridge_transport"
+  }
+}

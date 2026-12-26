@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "models.json is not valid JSON",
+    "code": "pi_config_corrupt"
+  }
+}

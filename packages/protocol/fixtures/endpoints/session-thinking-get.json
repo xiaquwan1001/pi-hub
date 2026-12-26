@@ -1,0 +1,13 @@
+{
+  "why": "GET /v1/sessions/:id/thinking 成功响应：当前档位 + 该模型支持的档位 + 模型 id",
+  "response": {
+    "level": "medium",
+    "levels": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "model": "ustc-dsf"
+  }
+}

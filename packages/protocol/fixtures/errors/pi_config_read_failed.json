@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "cannot read pi model config: EACCES",
+    "code": "pi_config_read_failed"
+  }
+}

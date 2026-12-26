@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "type": "error",
+  "code": "relay_busy",
+  "message": "relay already connected (pid=4242)"
+}

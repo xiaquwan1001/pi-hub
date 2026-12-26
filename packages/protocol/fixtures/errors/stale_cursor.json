@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "游标已过期",
+    "code": "stale_cursor"
+  }
+}

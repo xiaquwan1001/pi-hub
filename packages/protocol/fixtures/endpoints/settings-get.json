@@ -1,0 +1,24 @@
+{
+  "why": "GET /v1/settings 成功响应（settings.json 已显式写 maxLive=8，error 为 null）",
+  "response": {
+    "settings": {
+      "maxLive": 8
+    },
+    "effective": {
+      "value": 8,
+      "source": "settings",
+      "file": "/home/u/.config/pi-hub/settings.json",
+      "error": null
+    },
+    "limits": {
+      "min": 1,
+      "max": 32
+    },
+    "live": {
+      "count": 1,
+      "cap": 8
+    },
+    "file": "/home/u/.config/pi-hub/settings.json",
+    "error": null
+  }
+}

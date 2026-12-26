@@ -1,0 +1,12 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "thinking_end",
+    "index": 1,
+    "text": "先确认 events[] 有没有漏",
+    "turnIndex": 1,
+    "messageIndex": 2,
+    "blockIndex": 1
+  }
+}

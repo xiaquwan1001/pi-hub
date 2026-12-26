@@ -1,0 +1,48 @@
+{
+  "why": "GET /v1/pi/model-config 成功响应：脱敏摘要（rev/defaults/providers[warnings]，无 key 明文）",
+  "response": {
+    "ok": true,
+    "rev": "sha256:0123456789abcdef",
+    "defaults": {
+      "provider": "deepseek",
+      "model": "deepseek-chat"
+    },
+    "providers": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "kind": "builtin",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "api": "openai-completions",
+        "modelsCount": 2,
+        "key": {
+          "configured": true,
+          "source": "auth"
+        },
+        "auth": {
+          "kind": "api_key",
+          "ready": true
+        },
+        "writable": true
+      },
+      {
+        "id": "custom.gateway",
+        "name": "custom.gateway",
+        "kind": "custom",
+        "baseUrl": "https://gateway.example/v1",
+        "api": "openai-completions",
+        "modelsCount": 1,
+        "key": {
+          "configured": false,
+          "source": "none"
+        },
+        "auth": {
+          "kind": "none",
+          "ready": false
+        },
+        "writable": true
+      }
+    ],
+    "warnings": []
+  }
+}

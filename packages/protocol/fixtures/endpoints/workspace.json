@@ -1,0 +1,23 @@
+{
+  "why": "GET /v1/workspace?path=...&list=1 成功响应（目录 + 一级列举；不带 list=1 时没有 home/entries）",
+  "request": {
+    "path": "/home/u/proj",
+    "list": "1"
+  },
+  "response": {
+    "path": "/home/u/proj",
+    "exists": true,
+    "isDir": true,
+    "home": "/home/u",
+    "entries": [
+      {
+        "name": "src",
+        "isDir": true
+      },
+      {
+        "name": "README.md",
+        "isDir": false
+      }
+    ]
+  }
+}

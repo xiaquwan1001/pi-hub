@@ -1,0 +1,27 @@
+{
+  "why": "GET /v1/workspaces 成功响应（dispatch-r14 X13 字段面 + client-audit 04 D4）：按 POSIX 归一化 cwd 分组的工作区行（exists:false 负向样本）",
+  "response": {
+    "workspaces": [
+      {
+        "path": "/home/u/proj",
+        "name": "proj",
+        "sessions": 3,
+        "live": 1,
+        "lastUsedAt": "2026-12-17T10:00:00.000Z",
+        "inactive": false,
+        "exists": true
+      },
+      {
+        "path": "/home/u/other",
+        "name": "other",
+        "sessions": 1,
+        "live": 0,
+        "lastUsedAt": null,
+        "inactive": true,
+        "exists": false
+      }
+    ],
+    "total": 2,
+    "truncated": false
+  }
+}

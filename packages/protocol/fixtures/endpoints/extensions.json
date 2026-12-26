@@ -1,0 +1,21 @@
+{
+  "why": "GET /v1/extensions 成功响应：显式扩展列表 + 启动参数 + 来源 + 扩展模式",
+  "response": {
+    "extensions": [
+      {
+        "path": "/home/u/.pi/agent/extensions/hub-tree.js",
+        "ok": true
+      },
+      {
+        "path": "/home/u/.pi/agent/extensions/missing.js",
+        "ok": false,
+        "error": "not found"
+      }
+    ],
+    "extras": [
+      "--no-extensions"
+    ],
+    "source": "default",
+    "mode": "all"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "frame": "gap",
+  "data": {
+    "type": "gap",
+    "epoch": "abc-1",
+    "since": 1500,
+    "oldestSeq": 1801,
+    "latestSeq": 2400,
+    "ts": 1765533600000
+  },
+  "why": "since 落在环形缓冲已滚掉的区间（或超前已发 seq）时的缺口帧：先 gap 再 live，客户端须把游标置为 latestSeq 并全量重拉历史"
+}

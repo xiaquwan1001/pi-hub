@@ -1,0 +1,15 @@
+{
+  "why": "GET /v1/usage?since=...&cwd=... 成功响应：今日成本读数（空 byCwd 负向样本）",
+  "request": {
+    "since": "2026-12-17T00:00:00.000Z",
+    "cwd": "/home/u/proj"
+  },
+  "response": {
+    "since": "2026-12-17T00:00:00.000Z",
+    "date": "2026-12-17",
+    "costUsd": 0,
+    "sessions": 0,
+    "unreadable": 0,
+    "byCwd": {}
+  }
+}

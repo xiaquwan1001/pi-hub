@@ -6,7 +6,7 @@
  * 五个面：`POST /v1/handoff`、`GET /v1/settings`、`POST /v1/settings`、`GET /v1/sessions?live=1`、
  * `POST /v1/sessions/:id/lease`（另读 `~/.config/pi-hub/token` 与 `listen.json`）。
  * 这里用隔离 hub + 假子进程，按 pi-relay 的真实请求形状（含 `kind:"relay"`）走通并钉住契约；
- * 同时核对 `pi-hub-protocol/endpoints.json` 声明与 `docs/PROTOCOL.md` 的 `live.cap` 口径。
+ * 同时核对 `packages/protocol/endpoints.json` 声明与 `docs/PROTOCOL.md` 的 `live.cap` 口径。
  *
  * 不 spawn 真 pi、不碰本机 6768 生产实例；端到端用临时 CONFIG_DIR / 会话库（_isolate.mjs）。
  */
@@ -98,10 +98,10 @@ class FakeSession {
 
 // ---------- A. 契约声明（endpoints.json）与文档口径 ----------
 {
-  const protocolDir = [process.env.PI_HUB_PROTOCOL_REPO, path.join(SUITE, "pi-hub-protocol"), path.join(REPO, "protocol")]
+  const protocolDir = [process.env.PI_HUB_PROTOCOL_REPO, path.join(REPO, "packages/protocol"), path.join(SUITE, "pi-hub-protocol"), path.join(REPO, "protocol")]
     .filter(Boolean)
     .find((dir) => fs.existsSync(path.join(dir, "endpoints.json")));
-  check("找到 pi-hub-protocol/endpoints.json", Boolean(protocolDir), String(protocolDir));
+  check("找到 packages/protocol/endpoints.json", Boolean(protocolDir), String(protocolDir));
   if (protocolDir) {
     const contract = JSON.parse(fs.readFileSync(path.join(protocolDir, "endpoints.json"), "utf8"));
     const required = [

@@ -1,0 +1,7 @@
+{
+  "http": 502,
+  "body": {
+    "error": "plugin search failed: exit 1",
+    "code": "plugin_search_failed"
+  }
+}

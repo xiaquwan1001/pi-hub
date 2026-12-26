@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "该会话当前不支持压缩",
+    "code": "compact_unavailable"
+  }
+}

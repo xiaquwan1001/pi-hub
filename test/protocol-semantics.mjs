@@ -56,7 +56,7 @@ for (const status of [400, 401, 403, 404, 409]) {
 check("自定义 retryAfterMs 透传，Retry-After 向上取整", errorEnvelopeExtra(429, { retryAfterMs: 1200 }).retryAfterMs === 1200 && retryAfterHeaders({ retryAfterMs: 1200 })["retry-after"] === "2", JSON.stringify(retryAfterHeaders({ retryAfterMs: 1200 })));
 
 // ---------- B) 端到端 ----------
-const CONTRACT = path.join(SUITE, "pi-hub-protocol/endpoints.json");
+const CONTRACT = path.join(HUB, "packages/protocol/endpoints.json");
 const contract = fs.existsSync(CONTRACT) ? JSON.parse(fs.readFileSync(CONTRACT, "utf8")) : null;
 const { createHubServer } = await import(pathToFileURL(path.join(HUB, "src/server.mjs")).href);
 const CWD = fs.mkdtempSync(path.join(process.env.PI_HUB_UPLOAD_DIR, "..", "sem-cwd-"));

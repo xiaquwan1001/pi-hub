@@ -1,0 +1,37 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "queue",
+    "steering": [
+      "先别改测试"
+    ],
+    "followUp": [
+      "【pi:auto:timer】到点跑一遍门"
+    ],
+    "items": [
+      {
+        "id": "q1",
+        "kind": "steering",
+        "index": 0,
+        "text": "先别改测试",
+        "source": "user",
+        "sourceTag": null,
+        "locked": false
+      },
+      {
+        "id": "q2",
+        "kind": "followUp",
+        "index": 0,
+        "text": "【pi:auto:timer】到点跑一遍门",
+        "source": "system",
+        "sourceTag": {
+          "source": "auto",
+          "kind": "timer"
+        },
+        "locked": false
+      }
+    ],
+    "version": 3
+  }
+}

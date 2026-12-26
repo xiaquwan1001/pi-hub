@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "name is required",
+    "code": "invalid_session_name"
+  }
+}

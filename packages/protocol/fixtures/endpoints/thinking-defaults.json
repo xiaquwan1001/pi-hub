@@ -1,0 +1,13 @@
+{
+  "why": "GET /v1/thinking 成功响应：未开会话时的默认推理强度 + 可选档位 + 模型 id",
+  "response": {
+    "level": "medium",
+    "levels": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "model": "ustc-dsf"
+  }
+}

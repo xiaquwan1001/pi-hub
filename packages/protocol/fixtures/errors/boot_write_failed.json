@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "cannot write boot-list.txt: EACCES",
+    "code": "boot_write_failed"
+  }
+}

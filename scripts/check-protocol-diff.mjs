@@ -2,11 +2,13 @@
 /**
  * 契约 vs 上一发布 tag 的漂移门（decouple-r4 §4.2）：PR 级提前发现「改了契约忘了升协议代」。
  *
- * 拆仓后（2026-12-16）契约真源在兄弟仓库 `../pi-hub-protocol/`（可用 PI_HUB_PROTOCOL_REPO 覆盖）：
- * - old = 协议仓上一发布 tag（`git describe --tags --abbrev=0 --match 'v*'`）里的 `endpoints.json`
- *   （兼容旧布局 `protocol/endpoints.json`，`git show <tag>:...`，不 checkout、不动工作区）；
- * - new = 协议仓工作区的 `endpoints.json`；
- * - 判定口径与退出码走协议仓的 `bin/diff.mjs`（0=只增 / 1=破坏 / 2=坏输入）。
+ * maintenance-slim-r2 T6 起协议已并入 server，契约真源在仓内 `packages/protocol/endpoints.json`
+ * （可用 PI_HUB_PROTOCOL_REPO 覆盖）：
+ * - old = 本仓最近一个**含契约**的发布 tag（`v*`）里的 `endpoints.json`：优先
+ *   `packages/protocol/endpoints.json`，过渡期回退旧路径 `protocol/endpoints.json`（`git show <tag>:...`，
+ *   不 checkout、不动工作区）；
+ * - new = 仓内 `packages/protocol/endpoints.json`；
+ * - 判定口径与退出码走 `packages/protocol/bin/diff.mjs`（0=只增 / 1=破坏 / 2=坏输入）。
  *
  * 不代表真契约时的诚实 SKIP（77）：不是 git 仓、没有任何 `v*` tag、tag 里没有契约文件。
  * 文档矩阵行本身由 `test/protocol.mjs` 钉（破坏性变更加了 protocolVersion 却没加行 ⇒ 那里红）。
@@ -115,19 +117,40 @@ if (argv.includes("--selftest")) {
 }
 
 if (!git(["rev-parse", "--git-dir"]).ok) {
-  console.log(`[protocol-diff] SKIP 契约仓不是 git 仓：${PROTOCOL_DIR}（77 不是 PASS）`);
+  console.log(`[protocol-diff] SKIP 契约所在仓不是 git 仓：${PROTOCOL_DIR}（77 不是 PASS）`);
   process.exit(77);
 }
-const tag = opt("--tag", null) ?? git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).out;
+const CONTRACT_PATHS = ["packages/protocol/endpoints.json", "protocol/endpoints.json"];
+const tagList = (git(["tag", "--merged", "HEAD", "--sort=-creatordate", "--list", "v*"]).out || "")
+  .split("\n")
+  .map((s) => s.trim())
+  .filter(Boolean);
+let tag = opt("--tag", null);
+let show = { ok: false, out: "" };
+if (tag) {
+  for (const rel of CONTRACT_PATHS) {
+    show = git(["show", `${tag}:${rel}`]);
+    if (show.ok && show.out) break;
+  }
+} else {
+  for (const candidate of tagList) {
+    for (const rel of CONTRACT_PATHS) {
+      const res = git(["show", `${candidate}:${rel}`]);
+      if (res.ok && res.out) {
+        tag = candidate;
+        show = res;
+        break;
+      }
+    }
+    if (show.ok && show.out) break;
+  }
+}
 if (!tag) {
-  console.log("[protocol-diff] SKIP 契约仓没有任何 v* tag（首个发布前无基线；77 不是 PASS）");
+  console.log("[protocol-diff] SKIP 本仓没有任何 v* tag（首个发布前无基线；77 不是 PASS）");
   process.exit(77);
 }
-// 新布局契约在协议仓根；旧 tag（拆仓前）路径是 protocol/endpoints.json：两种都认。
-let show = git(["show", `${tag}:endpoints.json`]);
-if (!show.ok || !show.out) show = git(["show", `${tag}:protocol/endpoints.json`]);
 if (!show.ok || !show.out) {
-  console.log(`[protocol-diff] SKIP tag ${tag} 里没有 endpoints.json（77 不是 PASS）`);
+  console.log(`[protocol-diff] SKIP 最近 tag ${tag} 里没有含契约（packages/protocol 或 protocol/ 路径；77 不是 PASS）`);
   process.exit(77);
 }
 

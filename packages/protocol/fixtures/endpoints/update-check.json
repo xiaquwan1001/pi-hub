@@ -1,0 +1,47 @@
+{
+  "why": "GET /v1/update?android=1.2.3 成功响应：两端当前/最新版本 + 本机 CHANGELOG 说明 + Android release notes",
+  "request": {
+    "android": "1.2.3"
+  },
+  "response": {
+    "checkedAt": "2026-12-17T10:00:00.000Z",
+    "source": "github",
+    "error": null,
+    "server": {
+      "current": "0.56.0",
+      "latest": "0.57.0",
+      "url": "https://github.com/xiaquwan1001/pi-hub/releases/latest",
+      "currentNotes": {
+        "version": "0.56.0",
+        "date": "2026-12-16",
+        "title": "协议字段面补全",
+        "items": [
+          "补齐端到端字段 schema"
+        ]
+      },
+      "newer": [
+        {
+          "version": "0.57.0",
+          "date": "2026-12-18",
+          "title": "下一版",
+          "items": [
+            "修复示例"
+          ]
+        }
+      ]
+    },
+    "android": {
+      "current": "1.2.3",
+      "latest": "1.2.4",
+      "url": "https://github.com/xiaquwan1001/pi-hub-android/releases/latest",
+      "notes": {
+        "version": "1.2.4",
+        "date": "2026-12-18",
+        "title": "安卓修复",
+        "items": [
+          "修复示例"
+        ]
+      }
+    }
+  }
+}

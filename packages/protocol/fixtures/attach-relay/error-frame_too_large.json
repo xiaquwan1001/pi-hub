@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "type": "error",
+  "code": "frame_too_large",
+  "message": "frame exceeds 65536 bytes"
+}

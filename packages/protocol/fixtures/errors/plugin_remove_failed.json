@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "plugin remove failed: exit 1",
+    "code": "plugin_remove_failed"
+  }
+}

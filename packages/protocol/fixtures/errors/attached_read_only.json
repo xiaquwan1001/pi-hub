@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "attach 模式的会话只读",
+    "code": "attached_read_only"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "unsupported field for boot-inbox: pointers (pointers is read-only)",
+    "code": "invalid_boot_content"
+  }
+}

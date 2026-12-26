@@ -1,0 +1,18 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "usage",
+    "usage": {
+      "input": 1200,
+      "output": 340,
+      "cacheRead": 800,
+      "cacheWrite": 0,
+      "reasoning": 0,
+      "totalTokens": 2340,
+      "cost": {
+        "total": 0.0021
+      }
+    }
+  }
+}

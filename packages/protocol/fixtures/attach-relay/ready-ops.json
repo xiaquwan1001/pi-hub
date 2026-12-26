@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "ready",
+  "sessionId": "sid-fixture-1",
+  "epoch": 1,
+  "maxFrameBytes": 65536,
+  "replayWindow": 0,
+  "ops": ["rewind"]
+}

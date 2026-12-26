@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "拉起 pi 失败",
+    "code": "spawn_failed"
+  }
+}

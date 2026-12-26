@@ -1,0 +1,14 @@
+{
+  "why": "心跳面：插件 ping，hub ack 带 last relaySeq",
+  "frames": [
+    {
+      "v": 1,
+      "type": "ping"
+    },
+    {
+      "v": 1,
+      "type": "ack",
+      "relaySeq": 7
+    }
+  ]
+}

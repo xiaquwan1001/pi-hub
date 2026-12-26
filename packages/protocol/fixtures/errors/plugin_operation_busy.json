@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "another plugin operation is in progress",
+    "code": "plugin_operation_busy"
+  }
+}

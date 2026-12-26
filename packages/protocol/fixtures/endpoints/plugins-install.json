@@ -1,0 +1,70 @@
+{
+  "why": "POST /v1/plugins/install 请求 {source} 与成功响应（action=installed|already-installed + 插件全量快照）",
+  "request": {
+    "source": "npm:pi-taskboard"
+  },
+  "response": {
+    "ok": true,
+    "source": "npm:pi-taskboard",
+    "action": "installed",
+    "outputTail": "installed pi-taskboard@0.4.3",
+    "plugins": {
+      "host": {
+        "agentDir": "/home/u/.pi/agent",
+        "settingsPackages": [
+          {
+            "source": "npm:pi-plugins-demo",
+            "scope": "user",
+            "exists": true
+          }
+        ],
+        "extensions": [
+          {
+            "path": "/home/u/.pi/agent/extensions/hub-tree.js",
+            "name": "hub-tree",
+            "kind": "local",
+            "exists": true,
+            "ok": true,
+            "mtime": "2026-12-16T09:00:00.000Z",
+            "realPath": "/home/u/.pi/agent/extensions/hub-tree.js",
+            "outsideAgentDir": false
+          }
+        ],
+        "npmPackages": [],
+        "localPackages": [],
+        "counts": {
+          "skills": 1,
+          "prompts": 0,
+          "themes": 2,
+          "mcpServers": 0
+        },
+        "errors": [
+          {
+            "path": "/home/u/.pi/agent/settings.json",
+            "error": "bad packages entry"
+          }
+        ]
+      },
+      "hub": {
+        "loaded": [
+          {
+            "path": "/home/u/.pi/agent/extensions/hub-tree.js",
+            "ok": true
+          }
+        ],
+        "extras": [
+          "--no-extensions"
+        ],
+        "source": "default"
+      },
+      "clientIntegrationPoints": [
+        {
+          "id": "slash-commands",
+          "name": "斜杠命令",
+          "source": "/v1/commands",
+          "writable": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "root 参数不合法",
+    "code": "invalid_root"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 410,
+  "body": {
+    "error": "一次性码已过期",
+    "code": "code_expired"
+  }
+}

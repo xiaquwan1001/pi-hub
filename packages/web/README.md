@@ -1,14 +1,15 @@
 # pi-hub 网页端（packages/web）
 
-pi-hub 的浏览器端 SPA 源码与构建脚本；repo-slim-r1 G1 起并入 `pi-hub-server/packages/web/`，构建产物 `dist/` 随 server npm 包发布（旧独立仓 [xiaquwan1001/pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档）。
+pi-hub 的浏览器端 SPA 源码与构建脚本；repo-slim-r1 G1 起并入 `pi-hub-server/packages/web/`，构建产物 `dist/` 随 server npm 包发布。旧独立仓 [xiaquwan1001/pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 不再作为源码副本，仅保留历史。
 
-- **只发构建产物 `dist/`**（`files: ["dist/"]`）：包里没有源码、没有构建工具链；源码与构建器只在源码仓里。
+- **只随 server 发布构建产物 `dist/`**：`package.json#files` 仍是 `["dist/"]`（仅用于 `npm pack` 布局断言）；独立 npm 包 `pi-hub-web` 不再发布，包里没有源码、没有构建工具链。
 - 原生 ES module 单页应用：无框架、无 CDN、零运行时依赖。
 - i18n 三档语言：`follow`（跟随系统）/ `zh-CN` / `en`，默认 `follow`。
+- **T7 / D10（2026-12-27）**：本目录是**唯一第一方客户端业务实现**（状态机/SSE/渲染/i18n/会话交互全在此）；安卓退为薄壳 APK + L3 薄层，WebView 直接加载本目录产物（同源页面），薄壳不内嵌/不复制业务源码。L3 能力（Keystore token/TLS pin/外部分享入/分享出口/TTS/返回/安全区）清单见套件根 `docs/maintenance-slim-r2/T7-L3-INVENTORY.md`。
 
 ## 怎么用（服务端已带 / 显式挂载）
 
-**新用户不需要单独安装本包**：`pi-hub-server` 在 `package.json#dependencies` 声明本包依赖，`npm i -g pi-hub-server@latest` 会一并装上；
+**新用户不需要单独安装网页包**：`npm i -g pi-hub-server@latest` 已带上 `packages/web/dist`（server `package.json#dependencies` 不再声明 `pi-hub-web`）；
 服务端 `src/static.mjs` 按下列顺序解析 web root：
 
 ```
@@ -21,7 +22,7 @@ PI_HUB_WEB_ROOT（显式，最优先）
 **在 server 之外显式挂载**（容器 / 反代 / 多实例，指向另一份 C-DIST 产物目录即可）：
 
 ```bash
-PI_HUB_WEB_ROOT=/srv/pi-hub-web/dist pi-hub start
+PI_HUB_WEB_ROOT=/srv/pi-hub/dist pi-hub start
 ```
 
 - 无 web 形态也合法：服务端 `/v1/health` 照常 200，静态面明确 404（`pi-hub-server/scripts/check-pack-install.mjs` R2 实测）；
@@ -38,7 +39,7 @@ PI_HUB_WEB_ROOT=/srv/pi-hub-web/dist pi-hub start
 { "protocolVersion": 1, "serverMin": "0.51.0" }
 ```
 
-- `protocolVersion`：本包消费的契约代，必须等于 `pi-hub-protocol` 契约 `endpoints.json` 的 `protocolVersion`
+- `protocolVersion`：本包消费的契约代，必须等于 `packages/protocol/endpoints.json` 的 `protocolVersion`
   与 `protocol.generated.js#PROTOCOL_VERSION`。
 - `serverMin`：本包要求的最低服务端版本（旧 hub 缺端点时的兜底声明），必须 ≤ 服务端当前版本；不是同发约束。
 - `protocol.lock.json`：记录本份产物由哪一版契约生成（`package` / `packageVersion` / `protocolVersion` / `contractSha256`），
@@ -59,12 +60,12 @@ PI_HUB_WEB_ROOT=/srv/pi-hub-web/dist pi-hub start
 - 门：`node pi-hub-server/scripts/check-i18n.mjs --web --strict-zero`（用户可见面硬编码 CJK 为 0）、
   `node pi-hub-server/test/web-i18n.mjs --selftest`。
 
-## 从源码构建（构建需源码仓）
+## 从源码构建
 
-npm 包里**没有**源码；要构建/改代码请 clone 源码仓：
+源码只在 `pi-hub-server` 仓内；npm 包里**没有**源码。在 server 仓内改 `packages/web/` 后重建 `dist/`：
 
 ```bash
-# 在 pi-hub-server 仓内：cd packages/web
+cd packages/web
 node scripts/build.mjs             # 源码 → dist/（模块清单自动发现 + ?v= 哈希注入）
 node scripts/build.mjs --check     # 临时目录重建并与 dist/ 逐字节比对（漂移/缺失 exit 1）
 npm run pack:check                 # 构建 → npm pack（临时目录，不出网）→ 解 tar 断言布局与 .build.json sha256

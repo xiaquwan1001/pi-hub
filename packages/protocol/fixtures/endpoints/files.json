@@ -1,0 +1,8 @@
+{
+  "why": "GET|HEAD /v1/files?path=...&session=...&download=1：响应是二进制流（不是 JSON），契约只声明 request 查询参数；response 侧故意不建模（见 PROTOCOL.md）",
+  "request": {
+    "path": "exports/6f0d5b2c.html",
+    "session": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+    "download": "1"
+  }
+}

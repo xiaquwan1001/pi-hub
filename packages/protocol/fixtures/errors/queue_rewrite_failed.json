@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "重投排队消息失败（已尽力回滚原队列）",
+    "code": "queue_rewrite_failed"
+  }
+}

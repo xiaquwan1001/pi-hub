@@ -82,7 +82,7 @@ const fakeEntry = (dir, version) => {
 {
   const dir = tempDir("settings-default");
   const r = resolveAutoUpdate({ configDir: dir, env: {} });
-  checkEq("默认 autoUpdate = boot on / idle off / 03:00 / 10 分钟", r.value, { boot: true, idle: false, at: "03:00", idleMinutes: 10 });
+  checkEq("默认 autoUpdate = boot off（T5 冻结）/ idle off / 03:00 / 10 分钟", r.value, { boot: false, idle: false, at: "03:00", idleMinutes: 10 });
   check("默认来源都是 default", Object.values(r.sources).every((s) => s === "default"));
 
   const envR = resolveAutoUpdate({
@@ -112,7 +112,7 @@ const fakeEntry = (dir, version) => {
   fs.writeFileSync(path.join(badDir, "settings.json"), JSON.stringify({ autoUpdate: { boot: "yes", at: "25:00", idleMinutes: -1 }, other: 1 }));
   const bad = readSettings(badDir);
   check("坏 autoUpdate 字段进 warnings 且不抛", bad.warnings.length >= 3 && Object.keys(bad.autoUpdate ?? {}).length === 0, bad.warnings.join(" | "));
-  checkEq("坏字段回落默认", resolveAutoUpdate({ configDir: badDir, env: {} }).value, { boot: true, idle: false, at: "03:00", idleMinutes: 10 });
+  checkEq("坏字段回落默认", resolveAutoUpdate({ configDir: badDir, env: {} }).value, { boot: false, idle: false, at: "03:00", idleMinutes: 10 });
   check("未知顶层键保留", readSettings(badDir).raw.other === 1);
 
   const rows = deploymentConfigRows({ configDir: dir, env: {} });
@@ -126,11 +126,13 @@ const fakeEntry = (dir, version) => {
 // ---------- 2) boot 闸门 / 状态文件 ----------
 {
   const dir = tempDir("boot");
-  check("无状态时 boot 默认 due", shouldRunBoot({ configDir: dir, env: {}, bootId: "boot-1" }).run === true);
+  const BOOT_ON = { PI_HUB_AUTO_UPDATE_BOOT: "on" };
+  check("T5 冻结：boot 默认关闭（env 未设 ⇒ disabled）", shouldRunBoot({ configDir: dir, env: {}, bootId: "boot-0" }).run === false);
+  check("无状态时 boot 默认 due（显式打开）", shouldRunBoot({ configDir: dir, env: BOOT_ON, bootId: "boot-1" }).run === true);
   patchAutoUpdateState(dir, { lastBootId: "boot-1", lastBootStatus: "up_to_date" });
-  check("同一 boot_id 第二次不查", shouldRunBoot({ configDir: dir, env: {}, bootId: "boot-1" }).run === false);
-  check("force 可跳过同 boot 限制", shouldRunBoot({ configDir: dir, env: {}, bootId: "boot-1", force: true }).run === true);
-  check("换 boot_id 重新检查", shouldRunBoot({ configDir: dir, env: {}, bootId: "boot-2" }).run === true);
+  check("同一 boot_id 第二次不查", shouldRunBoot({ configDir: dir, env: BOOT_ON, bootId: "boot-1" }).run === false);
+  check("force 可跳过同 boot 限制", shouldRunBoot({ configDir: dir, env: BOOT_ON, bootId: "boot-1", force: true }).run === true);
+  check("换 boot_id 重新检查", shouldRunBoot({ configDir: dir, env: BOOT_ON, bootId: "boot-2" }).run === true);
   patchAutoUpdateState(dir, { lastIdleDate: "2026-06-01", status: "scheduled" });
   check("boot 状态写入保留 idle 字段", readAutoUpdateState(dir).lastIdleDate === "2026-06-01" && readAutoUpdateState(dir).lastBootId === "boot-1");
   check("boot 关闭时不查", shouldRunBoot({ configDir: dir, env: { PI_HUB_AUTO_UPDATE_BOOT: "off" }, bootId: "boot-3" }).run === false);
@@ -297,8 +299,9 @@ const fakeEntry = (dir, version) => {
   const out = { log: (s) => logs.push(String(s)), error: (s) => errs.push(String(s)) };
   let calls = 0;
   let runs = 0;
+  const AUTO_ON = { PI_HUB_AUTO_UPDATE_BOOT: "on", PI_HUB_ALLOW_SELF_UPDATE: "1" };
   const r = await autoBoot(ctx, {
-    env: {},
+    env: AUTO_ON,
     out,
     now: () => localMs(2026, 6, 1, 8, 0),
     bootId: "boot-abc",
@@ -315,7 +318,7 @@ const fakeEntry = (dir, version) => {
   check("autoBoot 记录 lastBootStatus=updated + 版本", readAutoUpdateState(dir).lastBootStatus === "updated" && readAutoUpdateState(dir).lastBootInstalled === "2.0.0");
   check("autoBoot 输出含随附组件行", logs.concat(errs).some((l) => l.includes("随附组件") && l.includes("packages/web/dist")), logs.concat(errs).join(" | "));
   const second = await autoBoot(ctx, {
-    env: {},
+    env: AUTO_ON,
     out,
     bootId: "boot-abc",
     checkVersionsImpl: async () => {
@@ -335,7 +338,7 @@ const fakeEntry = (dir, version) => {
   const ctx = { CONFIG_DIR: dir, SELF_ENTRY: entry };
   let runs = 0;
   const r = await autoBoot(ctx, {
-    env: {},
+    env: { PI_HUB_AUTO_UPDATE_BOOT: "on", PI_HUB_ALLOW_SELF_UPDATE: "1" },
     out: { log() {}, error() {} },
     bootId: "b1",
     checkVersionsImpl: async () => olderVersion,
@@ -352,7 +355,7 @@ const fakeEntry = (dir, version) => {
   const ctx = { CONFIG_DIR: dir, SELF_ENTRY: entry };
   let runs = 0;
   const r = await autoBoot(ctx, {
-    env: {},
+    env: { PI_HUB_AUTO_UPDATE_BOOT: "on", PI_HUB_ALLOW_SELF_UPDATE: "1" },
     out: { log() {}, error() {} },
     bootId: "b1",
     checkVersionsImpl: async () => newerVersion,
@@ -438,7 +441,7 @@ const fakeEntry = (dir, version) => {
     fs.mkdirSync(path.join(dir, "pkg"), { recursive: true });
     fs.writeFileSync(path.join(dir, "pkg", "package.json"), JSON.stringify({ version: "2.0.0" }));
     const r = await offerUpdateBeforeStart(ctx, {
-      env: {},
+      env: { PI_HUB_ALLOW_SELF_UPDATE: "1" },
       out,
       isTTY: true,
       ask: async () => "y",
@@ -471,7 +474,7 @@ const fakeEntry = (dir, version) => {
     let runs = 0;
     fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ allowSelfUpdate: false }));
     const r = await offerUpdateBeforeStart(makeCtx(dir), {
-      env: {},
+      env: { PI_HUB_ALLOW_SELF_UPDATE: "1" },
       out,
       isTTY: true,
       ask: async () => "y",
@@ -485,7 +488,7 @@ const fakeEntry = (dir, version) => {
   }
 }
 
-// ---------- 7) 内置 web / protocol 随附组件版本（repo-slim-r1 G1：web 并入 packages/web） ----------
+// ---------- 7) 内置 web / protocol 随附组件版本（repo-slim-r1 G1：web 并入 packages/web；T6 / D5：protocol 并入 packages/protocol） ----------
 {
   const root = tempDir("companions");
   const prefix = path.join(root, "lib", "node_modules", "pi-hub-server");
@@ -495,22 +498,23 @@ const fakeEntry = (dir, version) => {
   fs.writeFileSync(path.join(prefix, "packages", "web", "dist", "index.html"), "<!doctype html>\n");
   fs.writeFileSync(path.join(prefix, "packages", "web", "dist", ".build.json"), JSON.stringify({ version: "build-1", files: ["index.html"] }));
   fs.writeFileSync(path.join(prefix, "packages", "web", "package.json"), JSON.stringify({ version: "9.9.9" }));
-  // protocol 放包内 node_modules，覆盖两种落点
-  fs.mkdirSync(path.join(prefix, "node_modules", "pi-hub-protocol"), { recursive: true });
-  fs.writeFileSync(path.join(prefix, "node_modules", "pi-hub-protocol", "package.json"), JSON.stringify({ version: "1.18.5" }));
+  // protocol：仓内 packages/protocol（endpoints.json + package.json 版本；不再走 node_modules 依赖）
+  fs.mkdirSync(path.join(prefix, "packages", "protocol"), { recursive: true });
+  fs.writeFileSync(path.join(prefix, "packages", "protocol", "endpoints.json"), "{}\n");
+  fs.writeFileSync(path.join(prefix, "packages", "protocol", "package.json"), JSON.stringify({ version: "1.20.0" }));
   const info = companionVersionsOf(entry);
   check("随附版本：web 从仓内 packages/web 读", info.web.bundled === true && info.web.installed === "9.9.9", JSON.stringify(info.web));
-  check("随附版本：protocol 从包内 node_modules 读", info.protocol.installed === "1.18.5", JSON.stringify(info.protocol));
+  check("随附版本：protocol 从仓内 packages/protocol 读", info.protocol.bundled === true && info.protocol.installed === "1.20.0", JSON.stringify(info.protocol));
   const line = companionUpdateLine(entry, {});
-  check("随附组件行打印内置 web 与 protocol 版本", line[0].includes("packages/web/dist") && line[0].includes("web v9.9.9") && line[0].includes("pi-hub-protocol v1.18.5"), line.join(" | "));
+  check("随附组件行打印内置 web 与 protocol 版本", line[0].includes("packages/web/dist") && line[0].includes("web v9.9.9") && line[0].includes("packages/protocol") && line[0].includes("protocol v1.20.0"), line.join(" | "));
   const warned = companionUpdateLine(entry, { PI_HUB_WEB_ROOT: "/custom/web" });
   check("PI_HUB_WEB_ROOT 有显式告警", warned.some((l) => l.includes("PI_HUB_WEB_ROOT") && l.includes("不会替换")), warned.join(" | "));
-  // 发布形态：tarball 只带 packages/web/dist（含 .build.json），没有 packages/web/package.json → 仍判内置、版本为 null（不猜）
+  // 发布形态：tarball 的 packages/web 只带 dist（含 .build.json），没有 packages/web/package.json → 仍判内置、版本为 null（不猜）
   fs.rmSync(path.join(prefix, "packages", "web", "package.json"));
   const released = companionVersionsOf(entry);
   check("随附版本：发布形态仅 dist/.build.json ⇒ 内置且版本不猜", released.web.bundled === true && released.web.installed === null, JSON.stringify(released.web));
   const releasedLine = companionUpdateLine(entry, {});
-  check("随附组件行：发布形态显示内置 dist 不标缺", releasedLine[0].includes("packages/web/dist") && !releasedLine[0].includes("（缺）"), releasedLine.join(" | "));
+  check("随附组件行：发布形态显示内置 dist 不标缺", releasedLine[0].includes("packages/web/dist") && releasedLine[0].includes("packages/protocol") && !releasedLine[0].includes("（缺）"), releasedLine.join(" | "));
 }
 
 // ---------- 8) CLI install 参数 / 模板 / 接线 ----------

@@ -1,0 +1,24 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "live_sessions",
+    "sessions": [
+      {
+        "id": "sess_01h",
+        "cwd": "/home/u/work",
+        "live": true,
+        "status": "thinking",
+        "lastStatus": "running",
+        "isStreaming": true,
+        "isCompacting": false,
+        "updatedAt": "2026-12-16T10:00:00.000Z",
+        "parked": false,
+        "liveness": "active",
+        "inactive": false,
+        "waiting": true,
+        "expectWakeCount": 1
+      }
+    ]
+  }
+}

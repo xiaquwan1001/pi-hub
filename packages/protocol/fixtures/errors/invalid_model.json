@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "provider and modelId are required",
+    "code": "invalid_model"
+  }
+}

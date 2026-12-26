@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "来源 IP 不在允许列表",
+    "code": "ip_not_allowed"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "unknown subagent run 00000201-0000-4000-8000-0000000000ff for session 00000000-0000-4000-8000-0000000000aa",
+    "code": "unknown_run"
+  }
+}

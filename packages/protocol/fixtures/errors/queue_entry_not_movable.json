@@ -1,0 +1,7 @@
+{
+  "http": 409,
+  "body": {
+    "error": "queue item is locked and cannot be moved",
+    "code": "queue_entry_not_movable"
+  }
+}

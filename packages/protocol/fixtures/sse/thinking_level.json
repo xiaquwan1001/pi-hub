@@ -1,0 +1,8 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "thinking_level",
+    "level": "high"
+  }
+}

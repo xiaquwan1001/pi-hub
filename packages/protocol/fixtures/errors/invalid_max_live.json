@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "maxLive 不在允许范围",
+    "code": "invalid_max_live"
+  }
+}

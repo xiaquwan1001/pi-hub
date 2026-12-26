@@ -1,0 +1,10 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "extension_error",
+    "extensionPath": "/home/u/.pi/agent/extensions/demo.ts",
+    "event": "tool_call",
+    "error": "TypeError: cannot read properties of undefined"
+  }
+}

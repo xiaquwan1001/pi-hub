@@ -1,0 +1,36 @@
+{
+  "why": "GET /v1/sessions/:id/entries?since=u2&limit=200 成功响应（entries 是 pi 原始条目透传：内层键不建模，开放对象）",
+  "request": {
+    "since": "u2",
+    "limit": "200"
+  },
+  "response": {
+    "entries": [
+      {
+        "type": "message",
+        "id": "u2",
+        "parentId": "a1",
+        "timestamp": "2026-12-17T10:00:02.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "第二条用户消息"
+            }
+          ]
+        }
+      },
+      {
+        "type": "model_change",
+        "id": "m1",
+        "parentId": "u2",
+        "timestamp": "2026-12-17T10:00:02.500Z",
+        "provider": "custom.ustc-pool",
+        "modelId": "ustc-dsf"
+      }
+    ],
+    "leafId": "m1",
+    "nextSince": "m1"
+  }
+}

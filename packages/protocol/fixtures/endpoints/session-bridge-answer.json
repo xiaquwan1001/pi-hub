@@ -1,0 +1,9 @@
+{
+  "why": "POST /v1/sessions/:id/bridge/:reqId 成功响应（三选一请求体之一：confirm 回答；响应不回显密码）",
+  "request": {
+    "confirmed": true
+  },
+  "response": {
+    "ok": true
+  }
+}

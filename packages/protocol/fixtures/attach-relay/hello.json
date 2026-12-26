@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "hello",
+  "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sessionId": "sid-fixture-1",
+  "pid": 4242,
+  "cwd": "/tmp/pi-hub-relay-fixture",
+  "relayVersion": 1
+}

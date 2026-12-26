@@ -1,0 +1,7 @@
+{
+  "http": 503,
+  "body": {
+    "error": "cannot list models: upstream timeout",
+    "code": "models_unavailable"
+  }
+}

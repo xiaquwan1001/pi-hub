@@ -1,0 +1,7 @@
+{
+  "http": 403,
+  "body": {
+    "error": "该接口需要主令牌",
+    "code": "primary_token_required"
+  }
+}

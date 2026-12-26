@@ -126,10 +126,11 @@ if (SELFTEST) {
 
   // 5) 契约/夹具坏样本必红：attachments 标必填、夹具字段类型改坏、契约漂移 → gen --check 必红
   {
-    const contractFile = path.join(ROOT, "pi-hub-protocol/endpoints.json");
-    const fixturesDir = path.join(ROOT, "pi-hub-protocol/fixtures");
-    const gen = path.join(ROOT, "pi-hub-protocol/bin/gen.mjs");
-    const fixturesTest = path.join(ROOT, "pi-hub-protocol/fixtures.test.mjs");
+    const protocolDir = path.resolve(HERE, "..", "packages", "protocol");
+    const contractFile = path.join(protocolDir, "endpoints.json");
+    const fixturesDir = path.join(protocolDir, "fixtures");
+    const gen = path.join(protocolDir, "bin/gen.mjs");
+    const fixturesTest = path.join(protocolDir, "fixtures.test.mjs");
 
     const run = (cmd, args) => spawnSync(process.execPath, [cmd, ...args], { encoding: "utf8" });
     const good = run(fixturesTest, []);

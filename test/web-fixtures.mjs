@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
-const PROTOCOL = path.resolve(HUB, "..", "pi-hub-protocol");
+const PROTOCOL = path.join(HUB, "packages", "protocol");
 const WEB = path.resolve(HUB, "packages", "web");
 const FIX = path.join(PROTOCOL, "fixtures");
 const contract = JSON.parse(fs.readFileSync(path.join(PROTOCOL, "endpoints.json"), "utf8"));

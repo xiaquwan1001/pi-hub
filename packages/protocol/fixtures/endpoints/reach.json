@@ -1,0 +1,57 @@
+{
+  "why": "GET /v1/reach 成功响应：监听状态 + 可达候选（含回环监听时 usable:false 的负向候选）+ 接口分类 + publicEntry:null + firstRun",
+  "response": {
+    "listeningAll": false,
+    "listeningLoopbackOnly": true,
+    "listen": {
+      "host": "127.0.0.1",
+      "port": 6768,
+      "loopbackOnly": true,
+      "wildcard": false
+    },
+    "candidates": [
+      {
+        "mode": "loopback",
+        "label": "本机回环（同一台电脑，浏览器）",
+        "url": "http://127.0.0.1:6768",
+        "usable": true,
+        "hint": "同一台电脑上的浏览器直接打开；换机器连不上它",
+        "reason": null,
+        "requires": null,
+        "action": null,
+        "source": "listen"
+      },
+      {
+        "mode": "lan",
+        "label": "同一 WiFi / 局域网（手机填电脑的 192.168.x.x）",
+        "url": "http://192.168.1.10:6768",
+        "usable": false,
+        "hint": "hub 现在只监听回环，这个局域网地址还没人应答：改监听地址后它才生效",
+        "reason": "loopback_only",
+        "requires": "listen",
+        "action": "pi-hub install --host 0.0.0.0",
+        "source": "interface"
+      }
+    ],
+    "interfaces": {
+      "lan": [
+        "192.168.1.10"
+      ],
+      "tailscale": [],
+      "v6": [],
+      "v4public": [],
+      "all": [
+        {
+          "name": "eth0",
+          "address": "192.168.1.10",
+          "kind": "lan"
+        }
+      ]
+    },
+    "publicEntry": null,
+    "port": 6768,
+    "host": "127.0.0.1",
+    "firstRun": true,
+    "nextStep": "手机要连：走 USB（adb reverse）或 Tailscale serve（不用改监听地址）"
+  }
+}

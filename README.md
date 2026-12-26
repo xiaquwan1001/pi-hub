@@ -2,26 +2,26 @@
 
 [![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
 
-pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内置模块 + 4 个 npm 依赖；网页 SPA 源码/产物已内置在 `packages/web/`），一个会话一个 `pi --mode rpc` 子进程。
-它给手机客户端（Kotlin/Compose，[pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android)）和浏览器当后端，替代 paseo daemon。
+pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内置模块，运行期无 npm 依赖；网页 SPA 在 `packages/web/`，协议契约/夹具/生成器在 `packages/protocol/`），一个会话一个 `pi --mode rpc` 子进程。
+它给网页客户端（`packages/web/`，T7/D10 起为**唯一第一方客户端**）与安卓薄壳（承载 web + L3 平台适配；原生 [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) 过渡期保留）当后端，替代 paseo daemon。
 手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`）：手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
 
-## 四仓解耦
+## 组成（四仓已收薄为两端 + 内置包）
 
-| 仓 | npm 包 | 是什么 |
+| 仓 / 目录 | npm 包 | 是什么 |
 |---|---|---|
 | [pi-hub](https://github.com/xiaquwan1001/pi-hub)（本仓） | `pi-hub-server` | 服务端 + CLI `pi-hub` |
-| [pi-hub-protocol](https://github.com/xiaquwan1001/pi-hub-protocol) | `pi-hub-protocol` | 契约真源 `endpoints.json` + 夹具 + 生成器 |
-| ~~pi-hub-web~~（已并入本仓） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
-| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端 |
+| 内嵌 `packages/protocol/`（原 pi-hub-protocol 已并入） | —（不再是独立 npm 包） | 契约真源 `endpoints.json` + 夹具 + 生成器；旧仓 [pi-hub-protocol](https://github.com/xiaquwan1001/pi-hub-protocol) 归档/npm deprecate 待人工 |
+| 内嵌 `packages/web/`（原 pi-hub-web 已并入） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
+| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓原生客户端（过渡保留；T7/D10 目标退为薄壳 + L3，PoC 见套件根 `pi-hub-shell/`） |
 
-本仓在 `package.json#dependencies` 声明 `pi-hub-protocol`（版本以 `package.json` 为准）；网页 SPA 已并入 `packages/web/`（repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
+本仓运行期不再声明 `pi-hub-protocol` / `pi-hub-web` 依赖（两者均已并入 `packages/`；maintenance-slim-r2 T6 / D5 与 repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 五分钟快速开始（新手先读这篇）
 
 ```bash
 npm i -g pi-hub-server@latest
-pi-hub install      # 装开机服务与部署配置（Linux/systemd；跳过也行，直接 start）
+pi-hub install      # 写部署配置 hub.env（0600）+ 打印手工 unit 模板；开机自启按 docs/DEPLOYMENT.md 手工装
 pi-hub start        # 起 hub，并把 6 位配对码打在屏幕上
 ```
 
@@ -64,14 +64,14 @@ pi-hub status                  # 地址变 https://…，并多一行 TLS 指纹
 | 命令 | 干什么 |
 |---|---|
 | `status` | 只读状态：进程/单元、地址、live 会话、版本、令牌路径、生效 maxLive、安装位置（末尾一行升级提示） |
-| `start` | 起 hub 并确认 `/v1/health`（有 systemd 单元交给 systemd，否则后台 detach）；**打出 6 位配对码** |
-| `restart` | 停 → 起 → 等 health，逐步打印每步耗时 |
-| `stop` | 停，确认端口不再应答才返回 |
+| `start` | 起 hub 并确认 `/v1/health`（后台 detach；已手工装 systemd unit 请自己 `systemctl --user start`）；**打出 6 位配对码** |
+| `restart` | 停 → 起 → 等 health，逐步打印每步耗时（不自动动 systemd unit） |
+| `stop` | 停，确认端口不再应答才返回（不自动动 systemd unit） |
 | `web` | 一次性登录码 + 打开浏览器；`--tutorial` 打开本机教程页 |
 | `token` | 凭据与设备：无参 = 主令牌、`--pair`、`--devices [--revoke]`、`--web [--revoke]` |
 | `update` | 检查/升级（`--check` 只检查、`--notes` 看改了什么，见「升级」） |
-| `install` | 装/更新开机服务与部署配置（见「部署与开机自启」） |
-| `uninstall` | 关掉开机服务并删单元（`--purge` 才删 `hub.env`） |
+| `install` | 写部署配置 `hub.env` + 打印手工 systemd unit 模板（T5 冻结：不写 unit/不调 systemctl） |
+| `uninstall` | 打印手工卸载步骤；`--purge` 删 `hub.env`/`update-cache`（不删 unit/不调 systemctl） |
 | `help` / `version` | `-h/--help [cmd]`、`-v/--version`（version 带安装路径与 node 版本） |
 
 ```bash
@@ -93,9 +93,11 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 
 ## 安装 / 从源码构建
 
-需要 **Node ≥ 22.19**；运行时依赖 4 个纯 JS 包：`pi-hub-protocol` + `pi-mailbox` / `pi-session-integrity` /
-`pi-auto-unattended`（缺了会分别退化 attach / 写保护 / 判活，fail-open）；网页 SPA 自带在 `packages/web/dist`（不再依赖 npm `pi-hub-web`）。这些依赖全部声明在 `package.json#dependencies`，
-随 `npm i -g pi-hub-server@latest` 自动安装/升级，**无需逐个手动安装**。
+需要 **Node ≥ 22.19**；运行期无 npm 依赖（协议契约/夹具/生成器已并入仓内 `packages/protocol/`，网页在 `packages/web/`，随 server tarball 发布）。
+`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` 三份插件契约包自 T4 退回插件侧，只声明在
+`package.json#devDependencies`（开发/测试/契约对拍时安装），**不再随 hub 发布安装**；缺包时 hub fail-open
+（写保护退回 CLI/无指针判定、判活 `parked=false`、attach 投递信箱给出明确错误）。网页 SPA 自带在 `packages/web/dist`
+（不再依赖 npm `pi-hub-web`）。
 
 ```bash
 git clone git@github.com:xiaquwan1001/pi-hub.git && cd pi-hub
@@ -104,7 +106,7 @@ node bin/pi-hub.mjs install --dry-run    # 看它会写哪几个单元文件（�
 node bin/pi-hub.mjs start
 ```
 
-可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`；`pi-hub-protocol` 会一并装上，网页静态面随包自带 `packages/web/dist`）：
+可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`；网页静态面 `packages/web/dist` 与协议契约 `packages/protocol/` 随包自带）：
 
 ```bash
 npm i -g pi-hub-server@latest && pi-hub status --doctor
@@ -125,60 +127,47 @@ pi-hub start
   没有 / 已死 ⇒ spawn 接管。hub **不写指针**，没有自己的锁目录，也没有「回合结束让锁」。
   `pi-hub status --doctor` 与 `serve` banner 打 `write guard: owner pointer`，`/v1/health` 里是 `sessionLock: "owner"`。
 
-## 部署与开机自启（`install` / `uninstall`）
+## 部署与开机自启（手工 unit 模板，T5 冻结）
 
-职责判据只有一句：**声明式、无状态、崩溃后可安全重放 → systemd；需要读业务状态、要人确认或有交互 → CLI 或 hub 进程。**
-进程守护/崩溃重启/停超时/开机自启/启动环境/日志都归 systemd（每 boot 首次拉起前由 `ExecStartPre=-… update --auto-boot` 检查并安装新版，
-同一 boot 只查一次；不加 `pi-hub-update.timer`：放 timer 只会把网络失败变成 journal 噪声）；更新检查与装包归 CLI 与 hub 进程。
-
-### 自动更新（开机 / 首次 start / 空闲时段）
-
-- **开机**：`pi-hub.service` / `pi-hub-front.service` / `pi-hub@.service` 的 `ExecStartPre` 调 `pi-hub update --auto-boot`。
-  用 `/proc/sys/kernel/random/boot_id` 去重（同一 boot 只检查一次，失败由 systemd `-` 前缀忽略并继续启动旧版）。
-  默认开；`settings.autoUpdate.boot=false` 或 `PI_HUB_AUTO_UPDATE_BOOT=off` 关闭。
-- **首次 CLI start**：`pi-hub start` 在 hub 未运行时若发现可安装新版且是交互终端，会问「现在更新再启动？[y/N]」；
-  答 y 先装进磁盘再启动新版；拒绝后同一版本不再追问（`update-prompt.json`）；非 TTY / 临时实例（`--port/--host`）不问。
-- **空闲时段**：`settings.autoUpdate.idle=true` 时 hub 每分钟判断：每日 `at` 之后、没有活跃/parked 会话且连续空闲 `idleMinutes`
-  分钟才自动 `POST /v1/admin/update`（等同点「更新服务端」，装完重启）。当天只触发一次，状态落 `auto-update.json`。
-- **配置**：`pi-hub install --auto-update-boot on|off --auto-update-idle on|off --auto-update-at HH:MM --auto-update-idle-minutes N`
-  （写进 `settings.json` 的 `autoUpdate`；env 种子 `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}`）。
-- **web / protocol**：网页 SPA 已并入服务端（`packages/web/dist`），`npm i -g pi-hub-server@latest` 自带；`pi-hub-protocol` 按依赖一并安装/升级，
-  更新成功后会打印随附组件读数（`随附组件：…`）。若设了 `PI_HUB_WEB_ROOT` 指向外部 web 目录，服务端不会替换它（更新时会告警提示单独升级）。
+> maintenance-slim-r2 T5：**hub 不再写入/启用/重启共享 user 服务**。`pi-hub install` 只写
+> `~/.config/pi-hub/hub.env`（0600）并打印渲染好的 unit 模板；unit 由你手工安装、手工 `systemctl --user` 管理。
+> 完整步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。旧自动化路径冻结在显式开关
+> `PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1` 之后（保留代码与安全断言，不默认启用）。
 
 ```bash
-pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-reload → enable --now
-pi-hub install --dry-run          # 只把要写的文件全文打出来，不执行任何 systemctl（--print 同义）
-pi-hub install --host 0.0.0.0 --port 6768 --max-live 5
+pi-hub install --dry-run          # 打印渲染好的 unit + hub.env 全文（零落盘、零 systemctl）
+pi-hub install --host 0.0.0.0 --port 6768 --max-live 5   # 只写 hub.env（0600）+ settings 迁移
 pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--totp --verify <code> 校验）
-pi-hub install --front            # blue/green 前门：装 front + @.service + watchdog，不装单实例 unit
+# 手工：把 --dry-run 打印的 unit 写入 ~/.config/systemd/user/pi-hub.service，然后：
+#   systemctl --user daemon-reload && systemctl --user enable --now pi-hub.service
+# 开机无人登录也要起：sudo loginctl enable-linger $USER
 ```
 
-落盘三个地方：
+- `~/.config/systemd/user/pi-hub.service`（**手工安装**）—— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，不写 `/usr/bin/env pi-hub`；
+  `Restart=always`、`TimeoutStopSec=15`、`After/Wants=network-online.target`；必须显式给 `PATH`，模板已带）。
+- `~/.config/pi-hub/hub.env`（0600，`install` 写）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/TOTP/TLS/UPLOAD_DIR 等），
+  由手工 unit 以 `EnvironmentFile=-` 引入；优先级高于旧 `listen.json`。
+- `~/.config/pi-hub/settings.json`（0600）—— 用户级设置 + 部署配置（`install` 把 `hub.env` 里的
+  `extraSessionDirs` / `updateCommand` / `allowSelfUpdate` 迁进来，已有值不覆盖）。
 
-- `~/.config/systemd/user/pi-hub.service` —— 进程守护（`ExecStart=<node 绝对路径> <entry> serve`，**不写 `/usr/bin/env pi-hub`**：PATH 上那份可能是
-  旧版本；`Restart=on-failure`、`TimeoutStopSec=15`、`After/Wants=network-online.target`）。单元必须显式给 `PATH`（`install` 把
-  `%h/.pi/agent/bin` 放最前）：systemd 开机 PATH 不含 pi 的安装目录，缺了重启后报 `spawn pi ENOENT`。
-- `~/.config/pi-hub/hub.env`（0600）—— 启动环境（HOST/PORT/IDLE/MAX_LIVE 种子/ALLOW_SELF_UPDATE/TOTP/TLS/PATH/UPLOAD_DIR 等），由单元以
-  `EnvironmentFile=-` 引入；`hub.env` 的优先级**高于**旧的 `listen.json`。
-- `~/.config/pi-hub/settings.json`（0600）—— 用户级设置 + 部署配置（`install` 把 `hub.env` 里的 `extraSessionDirs` / `updateCommand` / `allowSelfUpdate` 迁进来，已有值不覆盖）。
+幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；绝不删你自己写的 drop-in。
+退出码：0 成功 / 1 写盘失败 / 2 参数或环境非法。
 
-幂等：写前读旧文件，内容相同打 `SKIP(unchanged)`，不同则覆盖并打印 `WROTE <path>`；**绝不删你自己写的 drop-in**（`pi-hub.service.d/*.conf`
-一律不动）。退出码：0 成功 / 1 systemctl 失败 / 2 参数或环境非法。`--front` 额外写 `pi-hub-front.service`、`pi-hub@.service`（两色模板）、
-`pi-hub-watchdog.service|.timer` 与 `~/.pi-hub/bluegreen/{blue,green}.env` + `ACTIVE`（已存在不覆盖）；它**不装单实例 `pi-hub.service`**。
+**卸载**：`pi-hub uninstall` 只打印手工步骤（`systemctl --user disable --now pi-hub.service` → 手工删 unit →
+`systemctl --user daemon-reload`），不删 unit、不调 systemctl；`--purge` 只删 own config（`hub.env` / `update-cache.json`），
+`token` / `devices.json` / `settings.json` / `boot-sessions.json` 一律保留。
 
-**人工步骤 linger**：用户单元默认「登录才开」，要重启后没人登录也自己起来就执行一次（`install` 只提示，不代跑 sudo）：
+### 自动更新（T5 冻结默认关）
 
-```bash
-sudo loginctl enable-linger $USER   # 人工步骤：不代跑 sudo
-pi-hub uninstall            # disable --now pi-hub.service（存在才做）→ 删单元 → daemon-reload
-pi-hub uninstall --purge    # 额外删 ~/.config/pi-hub/hub.env 与 update-cache.json
-pi-hub uninstall --front    # 前门模式：再删 front / @.service / watchdog 与 ~/.pi-hub/bluegreen/（删前报 ACTIVE）
-```
+- 自动更新（`boot` / `idle`）**默认关**：`settings.autoUpdate.boot` 默认 `false`（旧行为显式 `true` 或
+  `PI_HUB_AUTO_UPDATE_BOOT=on`）；`idle` 仍默认 `false`。手工 unit 模板中的 `ExecStartPre=-… update --auto-boot`
+  在默认关时立即返回 0（0 网络 / 0 安装）。
+- 首次 `pi-hub start` 的交互提示、空闲调度与 `POST /v1/admin/update` 复用同一条安装链路；
+  自更新默认关闭（`allowSelfUpdate` 默认 `false`，显式 `true` / `PI_HUB_ALLOW_SELF_UPDATE=1` 才允许）。
+- **web / protocol**：网页 SPA（`packages/web/dist`）与协议契约（`packages/protocol/`）均已并入服务端，
+  `npm i -g pi-hub-server@latest` 自带，无独立 `pi-hub-protocol` 依赖；更新成功后会打印随附组件读数（`随附组件：…`）。
 
-`--purge` 也**不会**删 `token` / `devices.json` / `settings.json` —— 凭据与业务状态不属 systemd 那半边。
-`--front` 只删文件、不跑 `systemctl --user enable/start/restart`，跑着的进程要自己停（命令在输出末尾）。
-
-## 升级（`pi-hub update`）/ 自更新 / 前门模式
+## 升级（`pi-hub update`）/ 自更新 / 前门模式（冻结）
 
 ```bash
 pi-hub update --check     # 只打印判据：0=已最新 / 1=有可安装新版 / 2=检查失败（网络）
@@ -191,13 +180,11 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 - 显式 `update` 不吃热缓存（每次现查一次 registry）；1 h 的 `update-cache.json` 只给后台提示条与 `serve` 启动公告用。网络失败时回退旧缓存并明说
   「用的是 x 分钟前的缓存」，不会把「查不到」当成「已是最新」。非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1。升级后默认询问要不要 `pi-hub restart`
   （`--no-restart` 跳过）；从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
-- **自更新**（手机端「更新服务端」）：`POST /v1/admin/update`，默认开，`settings.allowSelfUpdate=false` 或 `PI_HUB_ALLOW_SELF_UPDATE=0`
-  关掉（403 并给出主机侧命令）；日志 `CONFIG_DIR/update.log`，2 min 硬超时。服务端自动更新（开机 / 首次 start / 空闲时段）复用
-  同一条安装链路，`web` 与 `protocol` 作为服务端 npm 依赖随同更新并在成功后打印版本。
-- **前门（blue/green）模式不要用 `pi-hub restart` 升级**：用 `pi-hub update --yes --no-restart` + `pi-hub/scripts/hotupdate/switch.sh`
-  （`--dry-run` / `--status`）：起空闲色 → 断言 `version == package.json` → 翻 `ACTIVE` → 排空 → 停旧色。翻转只影响新连接（在途 SSE 不断）；
-  已知限制：旧色停下时它拉起的 pi 子会话会被一起终止 —— v1 语义是「在途流不断 + 客户端无感重连 + replay 补帧」，不是「会话不断」。
-- 重启续接协议（`/v1/health` 新字段、二次确认、退出码、`interrupted.json` / `restart-intent.json`）见 [docs/OPS-PROTOCOL.md](docs/OPS-PROTOCOL.md)。
+- **自更新**（手机端「更新服务端」）：`POST /v1/admin/update`，T5 冻结**默认关**（403 `self_update_disabled` + 主机侧命令 hint）；
+  显式 `settings.allowSelfUpdate=true` 或 `PI_HUB_ALLOW_SELF_UPDATE=1` 才开。日志 `CONFIG_DIR/update.log`，2 min 硬超时。
+- **前门（blue/green）热更新已冻结**（T5）：`pi-hub install --front` 默认拒绝、`src/hub-front.mjs` 起进程默认拒绝、
+  `scripts/hotupdate/{switch,watchdog}.sh` 默认不执行（旧部署需显式 `PI_HUB_ENABLE_FROZEN_HOTUPDATE=1`；代码与安全断言保留）。
+- 重启/停止的二次确认、live 闸门、退出码 4、版本错配可见性见 [docs/OPS-PROTOCOL.md](docs/OPS-PROTOCOL.md)（重启续接默认冻结关闭）。
 
 ## 鉴权：四种入口
 
@@ -242,16 +229,16 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 
 | 路由 | 说明 |
 |---|---|
-| `GET /v1/admin/status` | 版本 / 运行时长 / 重启模式（`systemd` / `reexec`）/ `canUpdate` / live 会话 / `updateMethod` |
+| `GET /v1/admin/status` | 版本 / 运行时长 / 重启模式（T5 起一律 `reexec`；不再调 `systemctl --user restart`）/ `canUpdate` / live 会话 / `updateMethod` |
 | `POST /v1/admin/restart` | `{"confirm":"restart"}` → 202 `{restartId, mode, etaMs, resume}`；live 会话写进 `interrupted.json` 再退出 |
 | `GET /v1/admin/restart/:id` | `{state, mode, resume, resumed, skipped}`；新进程监听成功后 `ready` |
 | `POST /v1/admin/update` | `{"confirm":"update"}` → 后台跑 `updateCommand`（10 min 超时），`restart:true` 走同一条重启路径 |
 | `GET /v1/admin/update/:id` | `{state: running\|ok\|failed, exitCode, error, logTail}` |
 | `POST /v1/admin/settings` | `{"resumeAfterRestart":bool}` → `settings.json` |
 
-重启/更新**互斥**且都要 `confirm` 字面量（写错 400 `invalid_confirm`，并发 409 `busy`）。重启实现自动判定：`PI_HUB_NO_SYSTEMD=1` 一律 reexec；
-有 `INVOCATION_ID` 也只算「可能」，还要 `systemctl --user show <unit> -p MainPID,…` 确认 unit `active` 且 MainPID 是当前进程，否则回退 reexec
-（**绝不调用 `pi-hub restart` CLI**）。`/v1/health` 增 `startedAt` / `restartId` / `interrupted`。
+重启/更新**互斥**且都要 `confirm` 字面量（写错 400 `invalid_confirm`，并发 409 `busy`）。T5 冻结后重启一律进程内 reexec
+（**绝不调 `systemctl --user restart`，也绝不调用 `pi-hub restart` CLI**；旧 systemd 路径需显式 `PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1`）。
+`/v1/health` 增 `startedAt` / `restartId` / `interrupted`。
 
 ## settings.json（用户级设置 + 部署配置）
 
@@ -262,9 +249,9 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 | `maxLive` | 同时存活会话上限（`0` = 不限；到上限先淘汰最久空闲的，淘汰不动回 `429 too_many_live`） | `PI_HUB_MAX_LIVE`（部署种子） |
 | `extraSessionDirs` | 额外会话库根（数组；`~` 展开、绝对路径、自动去重），**取并集**、运行时现读 | `PI_HUB_EXTRA_SESSION_DIRS` |
 | `updateCommand` | 手机端「更新服务端」实际执行的命令（默认 `npm i -g pi-hub-server@latest`） | `PI_HUB_UPDATE_CMD` |
-| `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（默认 `true`） | `PI_HUB_ALLOW_SELF_UPDATE` |
-| `resumeAfterRestart` | 重启后是否重建中断的 idle 会话（默认 `true`） | `PI_HUB_RESUME_AFTER_RESTART` |
-| `autoUpdate` | 自动更新：`{boot:true, idle:false, at:"03:00", idleMinutes:10}`（见「升级」节的自动更新） | `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}` |
+| `allowSelfUpdate` | 是否允许 `POST /v1/admin/update`（T5 冻结默认 `false`；显式 `true` 才开） | `PI_HUB_ALLOW_SELF_UPDATE` |
+| `resumeAfterRestart` | 重启后是否重建中断的 idle 会话（T5 冻结默认 `false`；显式 `true` 才恢复旧行为） | `PI_HUB_RESUME_AFTER_RESTART` |
+| `autoUpdate` | 自动更新：`{boot:false, idle:false, at:"03:00", idleMinutes:10}`（T5 冻结默认全关） | `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}` |
 
 优先级：**settings > env > 默认**；`install` 会把 `hub.env` 里的部署项迁进 settings（已有值不覆盖），`pi-hub status [--doctor]` 逐项打配置来源
 （`from settings` / `from env` / `默认`）。对应 API（cookie 也能写，非 GET 强制 `x-pi-csrf`；不能重启也不能删数据）：
@@ -294,13 +281,13 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_EXTENSIONS` | 空 = 允许 pi 发现的全部扩展 | `off`/`none` = `--no-extensions`；冒号分隔路径 = 显式 `-e` 白名单（真源 `src/pi-args.mjs`） |
 | `PI_HUB_ATTACH` | on | `off` = 关掉 attach 模式（退回「两个写者」，只排障用） |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径；默认只验设备 token 的 `sha256`） |
-| `PI_HUB_ALLOW_SELF_UPDATE` / `PI_HUB_RESUME_AFTER_RESTART` | 开 / 开 | `0` = 关自更新 / 不重建中断会话（对应 `settings.*` 优先） |
+| `PI_HUB_ALLOW_SELF_UPDATE` / `PI_HUB_RESUME_AFTER_RESTART` | 关 / 关（T5 冻结） | `1` = 显式打开自更新 / 重启后续接（对应 `settings.*` 优先） |
 | `PI_HUB_CONFIG_DIR` | `~/.config/pi-hub` | 配置根（`token` / `devices.json` / `settings.json` / pidfile / `hub.env`）；多实例与测试隔离靠它 |
 | `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent` / `<AGENT_DIR>/sessions` | pi 的 agent 根与会话库根（owner 指针、扩展发现、只读扫描都从这派生） |
 | `PI_HUB_EXTRA_SESSION_DIRS` | 空（冒号分隔） | 额外会话库根；推荐写 `settings.extraSessionDirs`（两者取并集） |
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 附件落盘目录与 `GET /v1/files` 默认允许根（`install` 写进 hub.env，pi 子进程继承）；`PI_HUB_ALLOW_SESSION_FILES=0` 只留上传目录（403 `session_files_disabled`） |
 | `PI_HUB_NO_AUTH` / `PI_HUB_NO_SYSTEMD` | off | `NO_AUTH=1` 关认证（只本机调试）；`NO_SYSTEMD=1` 强制 detached + reexec 路线（容器/无 systemd） |
-| `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` / `PI_HUB_UPLOAD_{TTL_MS,MAX_FILES,MAX_BYTES}` | off / `0` / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）、`uploads/` 回收（`0` = 不限）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表 |
+| `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` | off / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表。附件自动 TTL 回收 T5 已冻结关闭（无 env 旋钮） |
 | `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行 `GET\|POST /v1/handoff` 与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`；**不是** hub 的配置项 |
 
 ## 设备配对（6 位码，默认）
@@ -353,9 +340,12 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
   此时把 hub 改回 `PI_HUB_HOST=127.0.0.1` + `PI_HUB_ALLOW_CIDRS=127.0.0.0/8,::1/128`（Serve 从回环转发，LAN/校园网彻底不监听，`adb reverse`
   也是回环不受影响）。没用 Tailscale 的反代另需 `PI_HUB_TRUST_FORWARDED_FOR=1` + `PI_HUB_PROXY_CIDRS=127.0.0.1/32`，见 [docs/AUTH.md](docs/AUTH.md)。
 - 无推送：手机端要么前台服务保 SSE/轮询，要么另接 ntfy / UnifiedPush。只驱动 pi：没有多 provider adapter，要 claude-code / codex 就在 pi 里配。
+- **T5 冻结、当前不扩张**：零配置远程可达（内建 relay/tunnel/QR）不内建，交给外部网络层（Tailscale/SSH/反代）；
+  多 agent/多机聚合、语音输入 STT、内嵌终端/git diff/worktree 冻结不作当前扩张（详见 `docs/maintenance-slim-r2/DECISIONS.md` D7/D8）。
+  附件自动 TTL 回收关闭（固定不自动删；仅队列撤回/编辑仍清自己上传的临时文件）。
   图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径；`/v1/sessions/:id/export`
   只写 `PI_HUB_UPLOAD_DIR/exports`（目录 0700、文件 0600），不接受客户端给的路径。
-- 协议真源是 `pi-hub-protocol` 的 `endpoints.json`（当前 **93 个端点、40 个 SSE 事件、147 个错误码**，计数以该文件为准；`protocolVersion` 当前 1，
+- 协议真源是 `packages/protocol/endpoints.json`（已并入 server，不再是独立仓/独立 npm 包；计数以该文件为准、见 `docs/PROTOCOL.md`；`protocolVersion` 当前 1，
   `GET /v1/health` 回给客户端）。端点表、SSE 事件表、错误码与版本/弃用策略见 [docs/PROTOCOL.md](docs/PROTOCOL.md)；改端点时同一轮改 `src/` 路由、
   契约与 PROTOCOL.md，`node scripts/check-protocol.mjs --strict` 与 `node scripts/check-compat.mjs`（C1..C10）核矩阵。
 - Windows：纯 Node 直接可用（无 systemd → `start` 走 detached 模式；`pi` 是 `pi.cmd`，由 `src/pi-spawn.mjs` 走 `cmd.exe` 并逐参数加引号；没有 `/proc`

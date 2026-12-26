@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "type": "control",
+  "requestId": "req-fixture-1",
+  "op": "rewind",
+  "entryId": "e-user-1"
+}

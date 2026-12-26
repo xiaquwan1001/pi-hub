@@ -1,0 +1,45 @@
+{
+  "why": "GET /v1/subagents?session=<id>&agents=1&limit=20 成功响应（V2 面板：agents[] + truncated/source/scannedAt 都在）",
+  "request": {
+    "session": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+    "agents": "1",
+    "limit": "20"
+  },
+  "response": {
+    "session": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+    "total": 2,
+    "active": 1,
+    "states": {
+      "complete": 1,
+      "running": 1
+    },
+    "degraded": {
+      "unversioned": 0
+    },
+    "caps": [
+      "subagent-steer"
+    ],
+    "agents": [
+      {
+        "runId": "8a1f0c3e-2b55-4d0a-9f61-1c2d3e4f5a6b",
+        "stepCount": 1,
+        "label": "协议三期审计",
+        "agent": "researcher",
+        "state": "running",
+        "toolCount": 3,
+        "turnCount": 2,
+        "durationMs": 4200,
+        "startedAt": "2026-12-17T10:00:00.000Z",
+        "lastActivityAt": "2026-12-17T10:00:04.200Z",
+        "failureReason": null,
+        "alive": true,
+        "steerable": true,
+        "ownerSessionId": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+        "childSessionId": "9b2e1d4f-3c66-4e1b-8a72-2d3e4f5a6b7c"
+      }
+    ],
+    "truncated": false,
+    "source": "index",
+    "scannedAt": "2026-12-17T10:00:05.000Z"
+  }
+}

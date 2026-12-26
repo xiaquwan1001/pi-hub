@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "control_result",
+  "requestId": "req-fixture-truncated",
+  "ok": true,
+  "op": "rewind",
+  "entryId": "e-user-long",
+  "leafId": "m-assistant-0",
+  "text": "这是一条很长的被撤回用户消息，用于演示超过 64KiB 帧上限时按字节截断并附加截断标记的形态；真实实现（relay-client.mjs#fitControlResult）按 UTF-8 字节二分裁剪，再追加后缀，保证整帧序列化不超过 maxFrameBytes=65536。\n…[truncated]",
+  "unchanged": false,
+  "pin": true
+}

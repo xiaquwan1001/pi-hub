@@ -6,20 +6,20 @@
  * Api.kt 三份手写实现之间没有任何机检。任何一端新增/改名端点，其余两端只能靠人看表。
  *
  * 口径：
- *   - 契约 = `protocol/endpoints.json`；文档在 `docs/PROTOCOL.md`（README 只留入口）。
+ *   - 契约 = `packages/protocol/endpoints.json`（T6 起协议并入 server）；文档在 `docs/PROTOCOL.md`（README 只留入口）。
  *   - 服务端路由从 `src/*.mjs` 静态抽取：
  *       a) `method === "X" && url.pathname === "/v1/..."`（两种先后顺序都认）；
  *       b) `parts[0] === "v1"` 前缀路由族（含 `leaf === "..."`、`parts[N] === "..."`、
  *          `parts[N]` 真值 = 参数）。不解析注释——注释可以写谎。
  *   - 客户端消费从 `web/*.js`（除 `sw.js`）与 android `Api.kt` 抽取，归一化与
- *     `plans/cross-platform/api-parity.mjs` 同源（`:id`/`$id`/`${...}` 全是 `*`）。
+ *     `docs/archive/cross-platform/api-parity.mjs` 同源（`:id`/`$id`/`${...}` 全是 `*`）。
  *   - FAIL：源码有路由、契约没有；契约有 stable 端点、源码没有；客户端调用了契约未声明的
  *     路径；契约 `clients` 标注的 web/android 与实测消费不一致。
  *   - WARN：契约里 `legacy` 端点源码已无；契约声明但无任何客户端消费（`admin`/`cli` 面正常）。
  *   - 例外（写死在下面并注明理由）：客户端用 `"/v1/admin"` 当拼接前缀，不是独立端点。
  *
  * 退出码：0=无 FAIL / 1=有 FAIL / 2=用法错误 / 77=`--strict` 且 android 源码缺席（不是 PASS）。
- * 契约取数：`node_modules/pi-hub-protocol/endpoints.json`（包）优先，缺则回落 `./protocol/endpoints.json`（目录）；
+ * 契约取数：仓内 `packages/protocol/endpoints.json`（D5：不再有独立 npm 包 `pi-hub-protocol`）；`--contract` 可显式覆盖；
  * 实际来源会打印成 `source=package|dir`，`--contract <json>` 可显式指定。
  *
  * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>]
@@ -781,7 +781,7 @@ const setMinus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
  *
  * 棘轮：条目只能活到「客户端真的可测到消费」那一刻 —— 那时本条 FAIL（`PENDING_CLIENT_EVENTS 过期`），
  * 逼人删行，不会变成永久后门。所以一条 `gap` 条目在 K/A 合入后必须由 L0 删除；跨端牙齿仍在
- * suite 级 `plans/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
+ * suite 级 `docs/archive/decouple-r2/check-conn.mjs` K5/K6（web/android 必须有 `gap` 分支）。
  */
 // 2026-12-24 sudo-bridge-r1 Lane3：`bridge_request` / `bridge_resolved` 已两端消费（web `app.js` +
 // android `ViewModel.kt`），两条例外删除，表回到空（机制保留给下一次跨 lane 合并窗口）。
@@ -997,7 +997,7 @@ function selftest() {
     const hubTmp = path.join(tmp, "pi-hub");
     fs.mkdirSync(path.join(hubTmp, "packages", "web"), { recursive: true });
     fs.mkdirSync(path.join(hubTmp, "src"), { recursive: true });
-    fs.mkdirSync(path.join(hubTmp, "protocol"), { recursive: true });
+    fs.mkdirSync(path.join(hubTmp, "packages", "protocol"), { recursive: true });
     fs.mkdirSync(path.join(hubTmp, "scripts"), { recursive: true });
     // 副本要跑**副本里的**脚本：HUB 由脚本位置推出，跑原脚本会读回原仓的契约（自测就假绿）。
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-protocol.mjs"));
@@ -1007,13 +1007,12 @@ function selftest() {
     for (const f of fs.readdirSync(WEB_DIR)) {
       if (f.endsWith(".js")) fs.copyFileSync(path.join(WEB_DIR, f), path.join(hubTmp, "packages", "web", f));
     }
-    copy(PROTOCOL_DIR, path.join(hubTmp, "protocol"));
+    copy(PROTOCOL_DIR, path.join(hubTmp, "packages", "protocol"));
     for (const f of ["package.json", "CHANGELOG.md"]) {
       const srcFile = path.join(HUB, f);
       if (fs.existsSync(srcFile)) fs.copyFileSync(srcFile, path.join(hubTmp, f));
     }
-    // 运行时字段 witness 会 import src 模块（依赖 pi-mailbox / pi-session-integrity）；副本里给最小只读符号链接，
-    // 其余依赖不必带（pi-hub-protocol 留给后面「包优先」测试自己创建目录）。
+    // 运行时字段 witness 会 import src 模块（依赖 pi-mailbox / pi-session-integrity）；副本里给最小只读符号链接。
     fs.mkdirSync(path.join(hubTmp, "node_modules"), { recursive: true });
     for (const dep of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
       const depSrc = path.join(HUB, "node_modules", dep);
@@ -1037,7 +1036,7 @@ function selftest() {
         return capture ? { status: err.status ?? 1, out } : err.status ?? 1;
       }
     };
-    const contractFile = path.join(hubTmp, "protocol/endpoints.json");
+    const contractFile = path.join(hubTmp, "packages", "protocol", "endpoints.json");
     const read = () => JSON.parse(fs.readFileSync(contractFile, "utf8"));
     const write = (d) => fs.writeFileSync(contractFile, JSON.stringify(d, null, 2) + "\n");
 
@@ -1226,7 +1225,7 @@ function selftest() {
       `${pendingAnchor}\n  [\n    "GET /v1/events",\n    { pending: ["web", "android"], why: "selftest 合成条目（合并窗口）", owner: "check-protocol --selftest" },\n  ],`,
     );
     ok("PENDING_CLIENT_ENDPOINTS 锚点命中（空表形状变了就没法造合成样本）", withSyntheticPending !== pendingEpSrc);
-    const netCopy = path.join(hubTmp, "web/net.js");
+    const netCopy = path.join(hubTmp, "packages/web/net.js");
     const netOrig = fs.existsSync(netCopy) ? fs.readFileSync(netCopy, "utf8") : null;
     const andApiFile = path.join(andDir, "Api.kt");
     const andApiOrig = fs.existsSync(andApiFile) ? fs.readFileSync(andApiFile, "utf8") : null;
@@ -1291,7 +1290,7 @@ function selftest() {
       }
     };
     // ① web 用未知 endpoint id ⇒ 硬 FAIL（拼错 / 契约已删，不能静默算成「没调用」）
-    const webIdProbe = path.join(hubTmp, "web/zz-endpoint-id-probe.js");
+    const webIdProbe = path.join(hubTmp, "packages/web/zz-endpoint-id-probe.js");
     fs.writeFileSync(webIdProbe, 'export const bad = endpointPath("no-such-endpoint", { id: "x" });\n');
     const unknownWeb = run(true);
     ok(
@@ -1658,7 +1657,7 @@ function selftest() {
     //    只用 endpointPath(id) 从 web 调它 ⇒ counts.web +1 且 clients 对照能测到（契约 [android]
     //    实测 [web] → FAIL）。证明 id → 契约路径真的进了消费集，不是只被认成字符串。
     const copyEndpoints = read().endpoints;
-    const webTmpDir = path.join(hubTmp, "web");
+    const webTmpDir = path.join(hubTmp, "packages/web");
     const webTmpTexts = fs
       .readdirSync(webTmpDir)
       .filter((f) => f.endsWith(".js") && f !== "sw.js" && !GENERATED_CLIENT_FILES.has(f))
@@ -1686,18 +1685,17 @@ function selftest() {
       fs.rmSync(webIdProbe);
       ok("恢复后 rc=0（九次）", run() === 0);
     }
-    // --- decouple-r4：包优先于目录（装了 pi-hub-protocol 后读数来源换成包） ---
-    const pkgDir = path.join(hubTmp, "node_modules/pi-hub-protocol");
-    fs.mkdirSync(pkgDir, { recursive: true });
-    const pkgContract = JSON.parse(fs.readFileSync(contractFile, "utf8"));
-    fs.writeFileSync(path.join(pkgDir, "endpoints.json"), JSON.stringify(base, null, 2) + "\n");
-    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "pi-hub-protocol", version: "1.0.0" }));
-    ok("装包后基线 rc=0（包里的契约与目录一致）", run() === 0);
+    // --- maintenance-slim-r2 T6（D5）：协议并入 packages/protocol（不再有独立 npm 包 pi-hub-protocol）---
+    // 契约唯一真源 = 仓内 packages/protocol/endpoints.json；旧 node_modules/pi-hub-protocol 残留不得掩盖它。
+    const stalePkgDir = path.join(hubTmp, "node_modules", "pi-hub-protocol");
+    fs.mkdirSync(stalePkgDir, { recursive: true });
+    const staleContract = JSON.parse(fs.readFileSync(contractFile, "utf8"));
     fs.writeFileSync(
-      path.join(pkgDir, "endpoints.json"),
-      JSON.stringify({ ...pkgContract, endpoints: pkgContract.endpoints.filter((e) => e.id !== "health") }, null, 2) + "\n",
+      path.join(stalePkgDir, "endpoints.json"),
+      JSON.stringify({ ...staleContract, endpoints: staleContract.endpoints.filter((e) => e.id !== "health") }, null, 2) + "\n",
     );
-    ok("包里的契约少一个端点 ⇒ exit 1（包优先，不会被目录那份掩盖）", run() === 1);
+    fs.writeFileSync(path.join(stalePkgDir, "package.json"), JSON.stringify({ name: "pi-hub-protocol", version: "0.0.1" }));
+    ok("旧 node_modules/pi-hub-protocol 残留不掩盖仓内 packages/protocol 契约（仍 rc=0）", run() === 0);
 
     console.log(`SELFTEST ${bad === 0 ? "OK" : "FAIL"}`);
     process.exit(bad === 0 ? 0 : 1);
@@ -1768,19 +1766,12 @@ function androidFieldSchemaFails(ktGen, schemaLib, entries) {
 
 // ---------- 5) 主流程 ----------
 /**
- * 契约取数来源（decouple-r4 §3.2-2）：**包优先、目录回落**。
- * 装了 `pi-hub-protocol` 的仓（web 仓 / 安卓仓 / 只解包本包）应当读包里的契约，而不是依赖
- * 「协议目录恰好在 hub 仓里」。本仓尚未声明该依赖时自动回落到 `./protocol/`，并打印实际来源，
- * 免得「以为在验包，其实在验目录」。
+ * 契约取数来源（T6 / D5）：协议已并入 server，唯一真源 = 仓内 `packages/protocol/endpoints.json`
+ * （`--contract` 显式覆盖；不再读 node_modules 里的独立 npm 包）。
  */
 function resolveContractFile() {
   const explicit = opt("--contract", null);
   if (explicit) return { file: path.resolve(explicit), source: "flag" };
-  const fromPackage = [
-    path.join(HUB, "node_modules/pi-hub-protocol/endpoints.json"),
-    path.join(ROOT, "node_modules/pi-hub-protocol/endpoints.json"),
-  ].find((file) => fs.existsSync(file));
-  if (fromPackage) return { file: fromPackage, source: "package" };
   return { file: path.join(PROTOCOL_DIR, "endpoints.json"), source: "dir" };
 }
 const { file: contractFile, source: contractSource } = resolveContractFile();
@@ -2043,7 +2034,7 @@ function derivedFromConnection(text, name, ref) {
  *
  * 只核本仓能看见的面：运行时 `CONNECTION`、《config.mjs》心跳默认值、两个 session 的`RING_MAX`、
  * web **已存在**的静默阈值、`gap` 事件、`docs/PROTOCOL.md` 的「## 连接」节。web/android 三端常量对照
- * 统一在 suite 级 `plans/decouple-r2/check-conn.mjs`（单仓门看不到另一仓的落盘节奏，在这里核会误红）。
+ * 统一在 suite 级 `docs/archive/decouple-r2/check-conn.mjs`（单仓门看不到另一仓的落盘节奏，在这里核会误红）。
  */
 function checkConnection({ connection, serverConn, configText, sessionFiles, webTexts: webFileTexts, docMd, events }) {
   if (!connection || typeof connection !== "object") {
@@ -2691,7 +2682,7 @@ async function runtimeSchemaWitnesses(HUB) {
     }
     // plugins-search / install / remove：真实 createPluginOps（注入假执行器与插件快照）
     {
-      const ops = await importSrc("plugin-ops.mjs");
+      const ops = await importSrc("plugin-boundary/ops.mjs");
       const agentDir = path.join(tmpRoot, "plugins-agent");
       fs.mkdirSync(agentDir, { recursive: true });
       const describePlugins = () => ({

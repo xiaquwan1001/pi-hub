@@ -1,0 +1,27 @@
+{
+  "why": "GET /v1/sessions/:id/state 成功响应：live 快照（state）+ live:true；非 live 分支回 fileSessionSnapshot 形状（同字段子集，firstUserText/extensions 可缺）",
+  "response": {
+    "state": {
+      "id": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+      "cwd": "/home/u/proj",
+      "name": "协议三期",
+      "firstUserText": "今天继续做协议字段 schema",
+      "model": null,
+      "status": "idle",
+      "ready": true,
+      "isStreaming": false,
+      "isCompacting": false,
+      "sessionFile": "/home/u/.pi/agent/sessions/proj/6f0d5b2c.jsonl",
+      "pid": 12345,
+      "startedAt": "2026-12-17T09:00:00.000Z",
+      "lastActivity": "2026-12-17T10:00:00.000Z",
+      "extensions": {
+        "requested": null,
+        "mode": "all",
+        "hubExtensions": true,
+        "controllable": true
+      }
+    },
+    "live": true
+  }
+}

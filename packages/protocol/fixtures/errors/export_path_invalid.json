@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "export wrote outside exports dir: /tmp/evil.html",
+    "code": "export_path_invalid"
+  }
+}

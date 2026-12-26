@@ -1,0 +1,12 @@
+{
+  "why": "POST /v1/sessions/:id/inactive 成功响应（dispatch-r14 X13 字段面）：会话级不活跃标记 + stop",
+  "request": {
+    "inactive": true
+  },
+  "response": {
+    "ok": true,
+    "id": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+    "inactive": true,
+    "stopped": 1
+  }
+}

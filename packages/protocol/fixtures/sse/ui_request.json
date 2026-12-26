@@ -1,0 +1,18 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "ui_request",
+    "uiId": "ui_2",
+    "method": "confirm",
+    "title": "允许执行？",
+    "message": "node scripts/gen-protocol.mjs --write",
+    "options": [
+      "允许",
+      "拒绝"
+    ],
+    "placeholder": null,
+    "prefill": null,
+    "timeout": 60000
+  }
+}

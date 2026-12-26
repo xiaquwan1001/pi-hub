@@ -1,0 +1,22 @@
+{
+  "why": "GET /v1/sessions/:id/marks 成功响应：会话全局检查点（user/ai 刻度 + turnIndex）",
+  "response": {
+    "sessionId": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+    "total": 2,
+    "truncated": false,
+    "marks": [
+      {
+        "entryId": "u1",
+        "kind": "user",
+        "preview": "第一条用户消息",
+        "turnIndex": 0
+      },
+      {
+        "entryId": "a2",
+        "kind": "ai",
+        "preview": "答复正文",
+        "turnIndex": 0
+      }
+    ]
+  }
+}

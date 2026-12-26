@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "empty body",
+    "code": "empty_body"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "一次性码不合法",
+    "code": "invalid_code"
+  }
+}

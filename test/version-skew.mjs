@@ -96,7 +96,7 @@ const k1Detail = (h, a) =>
 try {
   const first = await health();
   // protocol-r2：/v1/health 回协议版本（真源 protocol/endpoints.json），客户端据此判断契约能力。
-  const contractVersion = JSON.parse(fs.readFileSync(new URL("../../pi-hub-protocol/endpoints.json", import.meta.url), "utf8"))
+  const contractVersion = JSON.parse(fs.readFileSync(new URL("../packages/protocol/endpoints.json", import.meta.url), "utf8"))
     .protocolVersion;
   check(
     "health.protocolVersion = 契约 protocolVersion",

@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "cannot write models.json: EACCES",
+    "code": "pi_config_write_failed"
+  }
+}

@@ -35,28 +35,28 @@ jobs:
       # deprecation 警告就是旧 major 引起的。
       - uses: actions/checkout@v7
         with:
-          # 契约 diff 要读上一发布 tag 里的 protocol/endpoints.json（git show <tag>:...）
+          # 契约 diff 要读上一发布 tag 里的 packages/protocol/endpoints.json（过渡期回退 protocol/...；git show <tag>:...）
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
-      # 2026-12-16 拆仓：协议/安卓是并排独立仓库，按 suite 布局 checkout 到父目录。
       # 2026-12-25 repo-slim-r1 G1：网页已并入本仓 packages/web（不再 clone 兄弟 pi-hub-web）。
-      - name: Checkout sibling repos (protocol/android)
+      # maintenance-slim-r2 T6（D5）：协议/夹具/生成器已并入本仓 packages/protocol（不再 clone 兄弟 pi-hub-protocol）。
+      # 只剩安卓客户端仍按 suite 布局 checkout 到父目录。
+      - name: Checkout sibling repo (android)
         shell: bash
         run: |
           set -euo pipefail
-          git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
           git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-android.git ../pi-hub-android
 
       # 网页构建产物：packages/web/dist 由仓内构建器产出（check-compat/pack 门要读它）。
       - name: Build web bundle
         run: node scripts/build-web.mjs
 
-      # 运行时依赖是两个协议真源（pi-session-integrity/core + pi-mailbox/contract），
-      # 以前零依赖所以 CI 不装；现在不装就 ERR_MODULE_NOT_FOUND（v0.17.0 tag run 的失败原因）。
-      - name: Install runtime deps (two protocol sources)
+      # 运行期 npm 依赖已清空（协议并入 packages/protocol、插件契约包降 devDependencies）；
+      # 测试仍需 devDependencies（pi-session-integrity/core + pi-mailbox/contract + pi-auto-unattended）。
+      - name: Install dev deps (plugin contracts)
         run: npm install --no-audit --no-fund
 
       - name: Syntax check (node --check, cross-platform)
@@ -66,7 +66,7 @@ jobs:
         run: node scripts/check-protocol-diff.mjs
 
       # 兼容矩阵（suite-decouple-ui-i18n-r1 G1 + repo-slim-r1 G1）：契约 ↔ protocol 包 ↔ web(packages/web)/android lock+生成物 ↔ server 依赖声明/版本。
-      # 只在 Linux runner 跑：它要读刚 checkout 的兄弟仓（protocol/android）与仓内 packages/web；Windows 上路径/换行口径不同。
+      # 只在 Linux runner 跑：它要读刚 checkout 的安卓兄弟仓与仓内 packages/{protocol,web}；Windows 上路径/换行口径不同。
       - name: 兼容矩阵门（含自证）
         if: runner.os == 'Linux'
         run: |
@@ -88,8 +88,8 @@ jobs:
       # A12 入口基线已从 warn-only 收紧为棘轮（只减不增）：超硬基线 234/232/14 即 `A12-ratchet` rc=1；
       # 本作业仍 continue-on-error（记账期），但脚本自身已会红。
       # 只在 Linux runner 跑：web-model-layer 读本仓 packages/web（--root . 单仓检出即可真正运行，
-      # 不再因 --root .. 落到不存在的 ../pi-hub-web 而 SKIP）；behavior-intents 仍需容器仓 plans/ 意图表
-      # 与并排 ../pi-hub-android（server 单仓检出缺 plans → 记账期红，非 SKIP；见 plans/repo-slim-r1/REPORT.md）。
+      # 不再因 --root .. 落到不存在的 ../pi-hub-web 而 SKIP）；behavior-intents 仍需容器仓 docs/archive/ 意图表
+      # 与并排 ../pi-hub-android（server 单仓检出缺 plans → 记账期红，非 SKIP；见 docs/archive/repo-slim-r1/REPORT.md）。
       - name: 平台可移植性门（A6 + B 级，记账期）
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -134,9 +134,9 @@ jobs:
             rc=0; node scripts/gen-protocol.mjs --check || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || exit "$rc"
           fi
           # 协议夹具（G5）：契约 errors[].code 一条一夹具 + 覆盖/归属机检；缺/坏一条必红
-          node ../pi-hub-protocol/fixtures.test.mjs
-          # 协议包形状自证（validate/endpointPath 坏样本）；内部也 spawn 一次 fixtures.test.mjs
-          node ../pi-hub-protocol/test.mjs
+          node packages/protocol/fixtures.test.mjs
+          # 协议形状自证（validate/endpointPath 坏样本）；内部也 spawn 一次 fixtures.test.mjs
+          node packages/protocol/test.mjs
           # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
           node test/web-fixtures.mjs
           # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读仓内 packages/web
@@ -179,19 +179,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Checkout sibling repos (protocol)
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
-
-      - name: npm pack（根包（内置 packages/web/dist）+ 协议包，两件都随 Release 发）
+      - name: npm pack（根包，内置 packages/web/dist 与 packages/protocol；随 Release 发）
         run: |
           set -euo pipefail
           # 网页已并入本仓：先由仓内构建器产出 packages/web/dist（自包含、可重复，见 scripts/build-web.mjs）
           node scripts/build-web.mjs
           npm pack
-          npm pack ../pi-hub-protocol
           ls -l ./*.tgz
 
       - uses: actions/upload-artifact@v7

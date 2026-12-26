@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "inactive 不是布尔",
+    "code": "invalid_inactive"
+  }
+}

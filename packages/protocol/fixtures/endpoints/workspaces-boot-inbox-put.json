@@ -1,0 +1,48 @@
+{
+  "why": "PUT /v1/workspaces/boot-inbox?cwd=... 请求 {content} 与成功响应：保存后刷新 mtime（state=pending）+ saved/changed/backup",
+  "request": {
+    "cwd": "/home/u/proj",
+    "content": "- 开机后先跑测试\n"
+  },
+  "response": {
+    "ok": true,
+    "cwd": "/home/u/proj",
+    "bootDir": "/home/u/proj/.pi/boot",
+    "inbox": {
+      "path": "/home/u/proj/.pi/boot/INBOX.md",
+      "exists": true,
+      "content": "- 开机后先跑测试\n",
+      "bytes": 27,
+      "mtime": "2026-12-17T10:00:00.000Z",
+      "mtimeMs": 1765965600000,
+      "state": "pending",
+      "stale": false,
+      "ageMs": 0,
+      "willInject": true,
+      "reason": null,
+      "tooLarge": false,
+      "readError": null
+    },
+    "pointers": {
+      "path": "/home/u/proj/.pi/boot/pointers",
+      "exists": true,
+      "content": "- 先看 README",
+      "bytes": 14,
+      "mtime": "2026-12-16T09:00:00.000Z",
+      "readOnly": true,
+      "tooLarge": false,
+      "readError": null
+    },
+    "consumption": {
+      "mapped": true,
+      "dir": "/home/u/.pi/agent/state/auto/boot-consumed/home_u_proj-0123abcd",
+      "archiveCount": 1,
+      "latestArchive": "2026-12-16T09-00-00-000Z-INBOX.md",
+      "latestConsumedAt": "2026-12-16T09:00:00.000Z",
+      "reason": null
+    },
+    "saved": true,
+    "changed": true,
+    "backup": "/home/u/proj/.pi/boot/INBOX.md.bak-20261217-100000"
+  }
+}

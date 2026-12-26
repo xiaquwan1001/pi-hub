@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "重启任务不存在",
+    "code": "unknown_restart_id"
+  }
+}

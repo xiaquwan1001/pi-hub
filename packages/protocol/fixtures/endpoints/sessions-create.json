@@ -1,0 +1,41 @@
+{
+  "why": "POST /v1/sessions 请求体样本（cwd + 可选 name/model/boot/clientRequestId/extensions）与 201 成功响应：session 快照 + boot 回显 + 实际生效的 extensions 口径",
+  "request": {
+    "cwd": "/home/u/proj",
+    "name": "协议三期",
+    "model": "deepseek/deepseek-chat",
+    "boot": false,
+    "clientRequestId": "create-7f3a2b1c",
+    "extensions": "none"
+  },
+  "response": {
+    "session": {
+      "id": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+      "cwd": "/home/u/proj",
+      "name": "协议三期",
+      "firstUserText": "今天继续做协议字段 schema",
+      "model": null,
+      "status": "starting",
+      "ready": false,
+      "isStreaming": false,
+      "isCompacting": false,
+      "sessionFile": "/home/u/.pi/agent/sessions/proj/6f0d5b2c.jsonl",
+      "pid": 12345,
+      "startedAt": "2026-12-17T11:00:00.000Z",
+      "lastActivity": "2026-12-17T11:00:00.000Z",
+      "extensions": {
+        "requested": "none",
+        "mode": "none",
+        "hubExtensions": true,
+        "controllable": true
+      }
+    },
+    "boot": false,
+    "extensions": {
+      "requested": "none",
+      "mode": "none",
+      "hubExtensions": true,
+      "controllable": true
+    }
+  }
+}

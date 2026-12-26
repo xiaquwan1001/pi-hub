@@ -1,0 +1,9 @@
+{
+  "frame": "event",
+  "event": "message",
+  "data": {
+    "type": "bridge_resolved",
+    "reqId": "bridge-1",
+    "outcome": "confirmed"
+  }
+}

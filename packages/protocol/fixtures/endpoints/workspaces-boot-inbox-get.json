@@ -1,0 +1,44 @@
+{
+  "why": "GET /v1/workspaces/boot-inbox?cwd=... 成功响应：INBOX.md 不存在（exists:false，state=none）+ pointers 只读 + consumption 归档计数",
+  "request": {
+    "cwd": "/home/u/proj"
+  },
+  "response": {
+    "ok": true,
+    "cwd": "/home/u/proj",
+    "bootDir": "/home/u/proj/.pi/boot",
+    "inbox": {
+      "path": "/home/u/proj/.pi/boot/INBOX.md",
+      "exists": false,
+      "content": null,
+      "bytes": null,
+      "mtime": null,
+      "mtimeMs": null,
+      "state": "none",
+      "stale": false,
+      "ageMs": null,
+      "willInject": false,
+      "reason": null,
+      "tooLarge": false,
+      "readError": null
+    },
+    "pointers": {
+      "path": "/home/u/proj/.pi/boot/pointers",
+      "exists": true,
+      "content": "- 先看 README",
+      "bytes": 14,
+      "mtime": "2026-12-16T09:00:00.000Z",
+      "readOnly": true,
+      "tooLarge": false,
+      "readError": null
+    },
+    "consumption": {
+      "mapped": true,
+      "dir": "/home/u/.pi/agent/state/auto/boot-consumed/home_u_proj-0123abcd",
+      "archiveCount": 0,
+      "latestArchive": null,
+      "latestConsumedAt": null,
+      "reason": null
+    }
+  }
+}

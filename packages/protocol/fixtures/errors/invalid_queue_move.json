@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "queue move requires id or from{kind,index}",
+    "code": "invalid_queue_move"
+  }
+}

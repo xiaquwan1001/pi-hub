@@ -1,0 +1,7 @@
+{
+  "http": 404,
+  "body": {
+    "error": "unknown pi provider: notcustom (only custom.* providers can be created)",
+    "code": "pi_provider_not_found"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "why": "GET /v1/sessions 成功响应（dispatch-r14 X13 字段面 + client-audit 04 D3）：一行 live（cwdExists:true，带 pid/parked/liveness/waiting/expectWakeCount 与嵌套 lineage）+ 一行纯磁盘行（cwdExists:false 负向样本，没有 pid/parked/liveness）",
+  "response": {
+    "sessions": [
+      {
+        "id": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+        "name": "协议三期",
+        "preview": "今天继续做协议字段 schema",
+        "cwd": "/home/u/proj",
+        "model": "ustc-dsf",
+        "updatedAt": "2026-12-17T10:00:00.000Z",
+        "createdAt": "2026-12-17T09:00:00.000Z",
+        "live": true,
+        "status": "thinking",
+        "inactive": false,
+        "pid": 12345,
+        "parked": false,
+        "liveness": "active",
+        "waiting": true,
+        "expectWakeCount": 1,
+        "lastStatus": "running",
+        "lineage": {
+          "parentId": "2c1d0a9e-7f88-4b3c-9d21-3e4f5a6b7c8d",
+          "childIds": [],
+          "relation": "fork",
+          "source": "hub",
+          "at": "2026-12-17T09:00:00.000Z",
+          "depth": 1,
+          "kind": null
+        },
+        "empty": false,
+        "cwdExists": true
+      },
+      {
+        "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": null,
+        "preview": null,
+        "cwd": "/home/u/other",
+        "model": null,
+        "updatedAt": "2026-12-16T08:00:00.000Z",
+        "createdAt": "2026-12-16T07:00:00.000Z",
+        "live": false,
+        "status": null,
+        "inactive": true,
+        "lastStatus": "done",
+        "lineage": {
+          "parentId": null,
+          "childIds": [],
+          "relation": null,
+          "source": null,
+          "at": null,
+          "depth": 0,
+          "kind": null
+        },
+        "empty": true,
+        "cwdExists": false
+      }
+    ],
+    "total": 2,
+    "truncated": false
+  }
+}

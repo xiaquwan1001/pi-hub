@@ -1,0 +1,7 @@
+{
+  "http": 429,
+  "body": {
+    "error": "尝试次数过多",
+    "code": "too_many_attempts"
+  }
+}

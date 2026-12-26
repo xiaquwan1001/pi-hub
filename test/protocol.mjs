@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SUITE = path.resolve(HUB, "..");
-const PROTOCOL = process.env.PI_HUB_PROTOCOL_REPO ? path.resolve(process.env.PI_HUB_PROTOCOL_REPO) : path.join(SUITE, "pi-hub-protocol");
+const PROTOCOL = process.env.PI_HUB_PROTOCOL_REPO ? path.resolve(process.env.PI_HUB_PROTOCOL_REPO) : path.join(HUB, "packages", "protocol");
 const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(HUB, "packages", "web");
 const ANDROID = process.env.PI_HUB_ANDROID_REPO ? path.resolve(process.env.PI_HUB_ANDROID_REPO) : path.join(SUITE, "pi-hub-android");
 let failures = 0;
@@ -234,11 +234,11 @@ for (const e of errors) {
 }
 check("全部错误码字段合法", badErr === 0, `${badErr} 条有问题`);
 
-// ---- 发布面：拆仓后契约由独立依赖 pi-hub-protocol 提供（server 不再 files 带 protocol/） ----
+// ---- 发布面：maintenance-slim-r2 T6（D5）协议并入 server/packages/protocol，不再有独立 npm 包 pi-hub-protocol ----
 const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
 check(
-  "package.json dependencies 包含 pi-hub-protocol（契约随依赖安装）",
-  Boolean(pkg.dependencies?.["pi-hub-protocol"]),
+  "package.json 不再声明 pi-hub-protocol 依赖（协议已内置 packages/protocol）",
+  pkg.dependencies?.["pi-hub-protocol"] === undefined,
   `dependencies=${JSON.stringify(pkg.dependencies ?? {})}`,
 );
 check(
@@ -251,22 +251,27 @@ check(
   (pkg.files ?? []).includes("packages/web/dist") && fs.existsSync(path.join(WEB, "package.json")),
   `files=${JSON.stringify(pkg.files ?? [])} web=${WEB}`,
 );
-check("契约文件存在于协议仓", fs.existsSync(path.join(PROTOCOL, "endpoints.json")));
+check("契约文件存在于仓内 packages/protocol", fs.existsSync(path.join(PROTOCOL, "endpoints.json")));
+check(
+  "协议目录在 server 仓内 packages/protocol",
+  path.resolve(PROTOCOL) === path.join(HUB, "packages", "protocol"),
+  String(PROTOCOL),
+);
 
-// ---- 独立版本化包（decouple-r4 §3）：包元数据、生成器入口、客户端 lock ----
+// ---- 协议元数据（private；不再独立发布）与客户端 lock（三端对拍保留） ----
 const protoPkgFile = path.join(PROTOCOL, "package.json");
 const protoPkg = fs.existsSync(protoPkgFile) ? JSON.parse(fs.readFileSync(protoPkgFile, "utf8")) : null;
-check("protocol/package.json 是 pi-hub-protocol", protoPkg?.name === "pi-hub-protocol", String(protoPkg?.name));
 check(
-  "协议包 files 含 index/契约/bin/fixtures（生成器与夹具随包发布）",
-  ["index.mjs", "endpoints.json", "bin", "fixtures"].every((f) => (protoPkg?.files ?? []).includes(f)),
-  `files=[${(protoPkg?.files ?? []).join(",")}]`,
+  "packages/protocol/package.json 是 private 协议元数据（name=pi-hub-protocol 仅作 lock 标识）",
+  protoPkg?.name === "pi-hub-protocol" && protoPkg?.private === true,
+  `${protoPkg?.name} private=${protoPkg?.private}`,
 );
 check(
-  "协议包暴露生成器入口（exports ./gen + bin）",
-  protoPkg?.exports?.["./gen"] === "./bin/gen.mjs" && Boolean(protoPkg?.bin?.["pi-hub-protocol-gen"]),
+  "协议元数据不再含独立发布字段（无 publishConfig/bin/exports/files）",
+  !protoPkg?.publishConfig && !protoPkg?.bin && !protoPkg?.exports && !protoPkg?.files,
+  JSON.stringify({ publishConfig: Boolean(protoPkg?.publishConfig), bin: Boolean(protoPkg?.bin), exports: Boolean(protoPkg?.exports), files: Boolean(protoPkg?.files) }),
 );
-check("协议包版本是 semver", /^\d+\.\d+\.\d+$/.test(protoPkg?.version ?? ""), String(protoPkg?.version));
+check("协议元数据版本是 semver", /^\d+\.\d+\.\d+$/.test(protoPkg?.version ?? ""), String(protoPkg?.version));
 
 const contractSha = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 /** lock 只在这两个客户端侧出现；缺一份就红（客户端说不清自己从哪版契约长出来的）。 */
@@ -295,11 +300,13 @@ for (const [label, lockFile] of lockFiles) {
   );
 }
 
-// ---- 独立发布载体（decouple-r4 §2.2 W6 / §3.2-1）：CI 得把三个 tarball 都挂上 Release ----
+// ---- 发布载体（T6 / D5）：协议并入 server，CI 不再 clone/打包独立 pi-hub-protocol ----
 const ciFile = path.join(HUB, ".github/workflows/ci.yml");
 const ci = fs.existsSync(ciFile) ? fs.readFileSync(ciFile, "utf8") : "";
 check("CI pack job 仍打包 server 根包（web 已随 packages/web/dist 并入，不再要求独立 web 仓）", /npm pack\b/.test(ci));
-check("CI pack job 打包协议包（npm pack ../pi-hub-protocol）", /npm pack \.\.\/pi-hub-protocol/.test(ci));
+check("CI 不再 clone 独立 pi-hub-protocol 仓", !/clone\s+\S*pi-hub-protocol\.git/.test(ci));
+check("CI 不再打包独立协议包（无 npm pack ../pi-hub-protocol）", !/npm pack \.\.\/pi-hub-protocol/.test(ci));
+check("CI 跑仓内 packages/protocol 夹具/自证", /node packages\/protocol\/fixtures\.test\.mjs/.test(ci) && /node packages\/protocol\/test\.mjs/.test(ci));
 check("CI 装全历史（契约 diff 要读上一 tag 的契约）", /fetch-depth:\s*0/.test(ci));
 
 // ---- 源码里的协议版本常量与契约顶层对齐（/v1/health 回给客户端的就是它） ----

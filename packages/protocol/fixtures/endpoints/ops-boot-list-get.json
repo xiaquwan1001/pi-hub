@@ -1,0 +1,58 @@
+{
+  "why": "GET /v1/ops/boot-list 成功响应：三文件读数（list/aliases 可写、sessions 只读）+ validator 不可用时的诚实降级 validation（available:false / ok:null / error.code）",
+  "response": {
+    "ok": true,
+    "dir": "/home/u/.config/pi-hub",
+    "files": {
+      "list": {
+        "path": "/home/u/.config/pi-hub/boot-list.txt",
+        "exists": false,
+        "content": null,
+        "bytes": null,
+        "mtime": null,
+        "tooLarge": false,
+        "readError": null
+      },
+      "aliases": {
+        "path": "/home/u/.config/pi-hub/boot-aliases.tsv",
+        "exists": false,
+        "content": null,
+        "bytes": null,
+        "mtime": null,
+        "tooLarge": false,
+        "readError": null
+      },
+      "sessions": {
+        "path": "/home/u/.config/pi-hub/boot-sessions.json",
+        "exists": true,
+        "content": "{\"sessions\":[]}",
+        "bytes": 15,
+        "mtime": "2026-12-17T09:00:00.000Z",
+        "tooLarge": false,
+        "readError": null,
+        "readOnly": true
+      }
+    },
+    "validation": {
+      "available": false,
+      "ok": null,
+      "errors": [],
+      "warnings": [],
+      "sessions": [],
+      "exitCode": 1,
+      "validator": {
+        "command": "taskboard",
+        "argv": [
+          "boot",
+          "--validate",
+          "--json"
+        ],
+        "timedOut": false
+      },
+      "error": {
+        "code": "boot_validator_unavailable",
+        "message": "validator unavailable: ENOENT"
+      }
+    }
+  }
+}

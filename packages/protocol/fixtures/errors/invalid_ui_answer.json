@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "value, confirmed or cancelled is required",
+    "code": "invalid_ui_answer"
+  }
+}

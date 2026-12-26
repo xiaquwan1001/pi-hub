@@ -7,8 +7,8 @@
  * 不满足仓库当前版本」这类**跨仓错版**——单仓 CI 全绿、合起来装不上。
  *
  * 口径（逐行打印 PASS/FAIL/SKIP；每一行只读不写）：
- *   C1  契约 `pi-hub-protocol/endpoints.json` 合法：`protocolVersion` 正整数；sha256 契约字节。
- *   C2  协议包 `package.json`：name=pi-hub-protocol、version 是合法 semver。
+ *   C1  契约 `packages/protocol/endpoints.json` 合法：`protocolVersion` 正整数；sha256 契约字节。
+ *   C2  协议元数据 `packages/protocol/package.json`（private，不再是独立发布包）：name=pi-hub-protocol、version 是合法 semver。
  *   C3  web lock `packages/web/protocol.lock.json`：package/packageVersion/protocolVersion/contractSha256
  *       四字段分别 = 协议包名 / C2 版本 / C1 协议代 / C1 契约 sha256。
  *   C4  web 生成物 `packages/web/protocol.generated.js`：`PROTOCOL_VERSION` = C1 协议代；
@@ -21,12 +21,12 @@
  *       `packages/web` 也必须同步 bump server 版本（见 docs/PROTOCOL-COMPAT.md）。
  *   C7  android lock `pi-hub-android/protocol.lock.json`：同 C3 四字段。
  *   C8  android 生成物 `ProtocolGenerated.kt`：`const val VERSION` = C1 协议代；头部 `sha256 …` = C1 sha256。
- *   C9  server `package.json#dependencies["pi-hub-protocol"]`：存在且**不锁精确版本**（`latest`/`*`/^/~/>=），
- *       声明满足 C2 协议包版本（只核声明，不核本仓 node_modules 已装契约，理由同 C6）。
+ *   C9  server 内置协议（D5/T6）：协议目录必须在 server 仓内 `packages/protocol/`，且 server `package.json`
+ *       **不得再声明独立依赖 `pi-hub-protocol`**（协议随 server 同仓发布，不再从 npm 拉包）。
  *   C10 server `src/protocol.mjs` 的 `PROTOCOL_VERSION` = C1 协议代（/v1/health 回给客户端的那个数）。
  *
- * 仓路径解析统一经 `scripts/repo-paths.mjs`：protocol/android 走 env 覆盖 > 兄弟仓 > 旧布局兜底；
- * web 默认仓内 `<server>/packages/web`（env `PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）。
+ * 仓路径解析统一经 `scripts/repo-paths.mjs`：protocol/web 默认取仓内 `<server>/packages/{protocol,web}`
+ * （env `PI_HUB_PROTOCOL_REPO` / `PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）；android 默认取兄弟仓。
  * 某个仓整个不在（只拿单仓 checkout / npm 解包）⇒ 相关行 SKIP（整体 77 灰，不是绿）；仓在场但
  * 缺文件 ⇒ FAIL（不算缺席）。
  *
@@ -34,8 +34,8 @@
  * `--selftest`：把整份脚本复制进 `.tmp-tests/` 夹具套件（四仓最小副本），坏样本逐个必须 exit 1：
  *   改 protocol 版本 / 改契约 protocolVersion / 改契约字节(sha) / 改 web serverMin / 改 web
  *   piHub.protocolVersion / 改 web lock / 改 web 生成物 / 改 android lock / 改 android 生成物 /
- *   删 server protocol 依赖 / 改坏 server protocol 范围 / 改 server protocol 为精确 pin /
- *   删 files 的 packages/web/dist / 重新声明 pi-hub-web 依赖 / 改坏 packages/web 元数据（版本/piHub）/
+ *   删 files 的 packages/web/dist / 重新声明 pi-hub-web 依赖 / server 重新声明 pi-hub-protocol 依赖 /
+ *   改坏 packages/web 元数据（版本/piHub）/
  *   改坏 lock 或生成物 / 改 server 声明版本 / 删 android lock；
  *   另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
  *
@@ -327,23 +327,22 @@ function collect() {
 
   // --- server 侧（C9/C10）---
   const protoSpec = serverPkg?.dependencies?.["pi-hub-protocol"];
-  const C9_NAME = "server 依赖声明 pi-hub-protocol（不锁精确版本）满足协议包版本";
-  if (!protoSpec) {
-    row("C9", C9_NAME, "FAIL", ['server package.json dependencies 缺 "pi-hub-protocol" 声明']);
-  } else if (isExactPin(protoSpec)) {
+  const C9_NAME = "server 内置协议（packages/protocol，不声明独立 pi-hub-protocol 依赖）";
+  const inRepoProtoDir = path.resolve(HUB, "packages", "protocol");
+  if (protoSpec !== undefined) {
     row("C9", C9_NAME, "FAIL", [
-      `server 对 pi-hub-protocol 的依赖不得锁精确版本（用 latest 或范围）：${JSON.stringify(protoSpec)}`,
+      `server package.json 不得再声明独立依赖 "pi-hub-protocol"（协议已并入 packages/protocol）：${JSON.stringify(protoSpec)}`,
     ]);
   } else if (!hasProtocol) {
-    row("C9", C9_NAME, "SKIP", [`声明=${protoSpec}，但缺协议仓契约无从对照`]);
+    row("C9", C9_NAME, "SKIP", [`未声明依赖，但缺协议契约无从对照`]);
   } else {
-    const pinFails = [];
-    if (!parseSemver(protoVersion)) pinFails.push(`协议包 version 不可读：${JSON.stringify(protoVersion)}`);
-    else if (!rangeSatisfies(protoVersion, protoSpec)) {
-      pinFails.push(`server 对 pi-hub-protocol 的依赖 ${JSON.stringify(protoSpec)} 不满足协议包版本 ${protoVersion}`);
+    const localFails = [];
+    if (path.resolve(PROTOCOL_DIR) !== inRepoProtoDir) {
+      localFails.push(`协议目录 ${PROTOCOL_DIR} 不是仓内 ${inRepoProtoDir}（协议必须随 server 同仓）`);
     }
-    verdict("C9", C9_NAME, pinFails, [
-      `server 声明 pi-hub-protocol=${protoSpec} 满足 ${protoVersion}`,
+    if (!parseSemver(protoVersion)) localFails.push(`协议元数据 version 不可读：${JSON.stringify(protoVersion)}`);
+    verdict("C9", C9_NAME, localFails, [
+      `packages/protocol@${protoVersion} 内置；server 无独立 pi-hub-protocol 依赖`,
     ]);
   }
 
@@ -389,7 +388,7 @@ function selftest() {
   const tmp = fs.mkdtempSync(path.join(fixtures, "check-compat-"));
   const suite = path.join(tmp, "suite");
   const serverDir = path.join(suite, "pi-hub-server");
-  const protocolDir = path.join(suite, "pi-hub-protocol");
+  const protocolDir = path.join(serverDir, "packages", "protocol");
   const webDir = path.join(serverDir, "packages", "web");
   const androidDir = path.join(suite, "pi-hub-android");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_HUB_")));
@@ -544,29 +543,11 @@ function selftest() {
       mutate(androidKtFile, (t) => t.replace(/const val VERSION = \d+/, "const val VERSION = 9")),
     );
     expect(
-      "删 server protocol 依赖 → exit 1",
+      "server 重新声明独立 pi-hub-protocol 依赖 → exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
-        delete pkg.dependencies["pi-hub-protocol"];
-        return `${JSON.stringify(pkg, null, 2)}\n`;
-      }),
-    );
-    expect(
-      "改 server protocol 依赖范围（^2.0.0）→ exit 1",
-      1,
-      mutate(serverPkgFile, (t) => {
-        const pkg = JSON.parse(t);
-        pkg.dependencies["pi-hub-protocol"] = "^2.0.0";
-        return `${JSON.stringify(pkg, null, 2)}\n`;
-      }),
-    );
-    expect(
-      "改 server protocol 依赖为精确 pin（1.19.0）→ exit 1",
-      1,
-      mutate(serverPkgFile, (t) => {
-        const pkg = JSON.parse(t);
-        pkg.dependencies["pi-hub-protocol"] = "1.19.0";
+        pkg.dependencies = { ...(pkg.dependencies ?? {}), "pi-hub-protocol": "latest" };
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );
@@ -584,7 +565,7 @@ function selftest() {
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
-        pkg.dependencies["pi-hub-web"] = "latest";
+        pkg.dependencies = { ...(pkg.dependencies ?? {}), "pi-hub-web": "latest" };
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );

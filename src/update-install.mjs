@@ -325,41 +325,24 @@ function packageVersionAtDir(dir) {
 }
 
 /**
- * 服务端随附组件读数（repo-slim-r1 G1：web 已并入 server，不再依赖 npm `pi-hub-web`）。
+ * 服务端随附组件读数（repo-slim-r1 G1：web 已并入 server；maintenance-slim-r2 T6 / D5：protocol 也并入
+ * `packages/protocol`，不再有独立 npm 依赖）。
  * - web：读安装前缀里的仓内 `packages/web/`（源码安装有 package.json 版本；发布包只带 `packages/web/dist`，
  *   以 `dist/.build.json` 在场判「内置」）。读不到只报 null/false，不猜。
- * - protocol：仍按 `package.json` 依赖随 npm 安装，按 `prefix/node_modules/<name>` 与 hoisted 落点找。
+ * - protocol：读安装前缀里的仓内 `packages/protocol/`（发布包随 `packages/protocol` 一起带；
+ *   以 `endpoints.json` 在场判「内置」）。读不到只报 null/false，不猜。
  */
 export function companionVersionsOf(entry, { readPackage = (file) => JSON.parse(fs.readFileSync(file, "utf8")) } = {}) {
   const prefix = entry ? installPrefixOf(entry) : null;
-  const declared = {};
-  if (prefix) {
-    try {
-      const pkg = readPackage(path.join(prefix, "package.json"));
-      if (typeof pkg?.dependencies?.["pi-hub-protocol"] === "string") declared["pi-hub-protocol"] = pkg.dependencies["pi-hub-protocol"];
-    } catch {
-      // package.json 读不到就不报 declared
-    }
-  }
-  const installed = (name) => {
-    if (!prefix) return null;
-    const candidates = [
-      path.join(prefix, "node_modules", name),
-      path.join(prefix, "..", name),
-      path.join(prefix, "..", "node_modules", name),
-    ];
-    for (const dir of candidates) {
-      const version = packageVersionAtDir(dir);
-      if (version) return version;
-    }
-    return null;
-  };
   const webDir = prefix ? path.join(prefix, "packages", "web") : null;
   const webBundled = Boolean(webDir && fs.existsSync(path.join(webDir, "dist", ".build.json")));
   const webVersion = webDir ? packageVersionAtDir(webDir) : null;
+  const protoDir = prefix ? path.join(prefix, "packages", "protocol") : null;
+  const protoBundled = Boolean(protoDir && fs.existsSync(path.join(protoDir, "endpoints.json")));
+  const protoVersion = protoDir ? packageVersionAtDir(protoDir) : null;
   return {
     web: { name: "packages/web/dist", bundled: webBundled, installed: webVersion, declared: null },
-    protocol: { name: "pi-hub-protocol", declared: declared["pi-hub-protocol"] ?? null, installed: installed("pi-hub-protocol") },
+    protocol: { name: "packages/protocol", bundled: protoBundled, installed: protoVersion, declared: null },
     prefix,
   };
 }
@@ -370,13 +353,17 @@ export function companionVersionsOf(entry, { readPackage = (file) => JSON.parse(
  */
 export function companionUpdateLine(entry, env = process.env) {
   const info = companionVersionsOf(entry);
-  const fmt = (row) => (row.installed ? `v${row.installed}` : row.declared ? `未安装（声明 ${row.declared}）` : "未声明");
   const webState = info.web.installed
     ? `packages/web/dist（web v${info.web.installed}）`
     : info.web.bundled
       ? "packages/web/dist"
       : "packages/web/dist（缺）";
-  const lines = [`随附组件：内置 ${webState}，pi-hub-protocol ${fmt(info.protocol)}（protocol 随服务端 npm 依赖一同更新）`];
+  const protoState = info.protocol.installed
+    ? `packages/protocol（protocol v${info.protocol.installed}）`
+    : info.protocol.bundled
+      ? "packages/protocol"
+      : "packages/protocol（缺）";
+  const lines = [`随附组件：内置 ${webState}、${protoState}（web 与 protocol 均随服务端包一同更新）`];
   const explicitWeb = String(env.PI_HUB_WEB_ROOT ?? "").trim();
   if (explicitWeb) {
     lines.push(`⚠ 已设置 PI_HUB_WEB_ROOT=${explicitWeb}：服务端会继续托管这个外部目录，自动更新不会替换它（升级 web 需单独更新该目录）`);

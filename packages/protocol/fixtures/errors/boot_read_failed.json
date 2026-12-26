@@ -1,0 +1,7 @@
+{
+  "http": 500,
+  "body": {
+    "error": "cannot resolve config dir: EACCES",
+    "code": "boot_read_failed"
+  }
+}

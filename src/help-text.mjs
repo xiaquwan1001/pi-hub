@@ -18,15 +18,15 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
   pi-hub <command> [options]
 
 命令
-  status         现在在跑吗：地址/端口、systemd 状态、版本、live 会话、生效上限（只读）
-  start          起 hub（有 systemd 用户单元就交给 systemd，否则后台起一个），并打印 6 位配对码
-  restart        重启：停 → 起 → 等到 /v1/health 应答，每步耗时都打出来
-  stop           停 hub（确认端口不再应答才返回）
+  status         现在在跑吗：地址/端口、systemd 状态（只读探测）、版本、live 会话、生效上限（只读）
+  start          起 hub（后台 detach；已手工装 systemd unit 时请自己 systemctl --user start），并打印 6 位配对码
+  restart        重启：停 → 起 → 等到 /v1/health 应答，每步耗时都打出来（不自动动 systemd unit）
+  stop           停 hub（确认端口不再应答才返回；不自动动 systemd unit）
   web            起（若没在跑）+ 一次性登录码 + 打开浏览器；--tutorial 看本地教程页
   token          凭据与设备：无参=主令牌；--pair 配对码；--devices 设备；--web 浏览器会话
   update         检查 / 升级到 npm 上的最新版（--check 只检查，--notes 看改了什么）
-  install        安装/更新开机服务与部署配置（systemd 用户单元 + hub.env）
-  uninstall      关掉开机服务并删单元（--purge 连 hub.env 一起删）
+  install        写部署配置 hub.env（0600）+ 打印手工 systemd unit 模板（T5 冻结：不再写 unit/不调 systemctl）
+  uninstall      打印手工卸载步骤；--purge 删 hub.env/update-cache（不删 unit/不调 systemctl）
 
   不带参数 = status（不会再一上来就抢端口起服务）。
 
@@ -43,9 +43,9 @@ const GENERAL = `pi-hub __VERSION__ — 用手机/浏览器遥控本机 pi 的 H
      → 后台起 hub（若没在跑）+ 一次性码 + 打开浏览器：http://127.0.0.1:6768/
 
   2) 局域网手机连（手机与电脑同一个 WiFi）
-       pi-hub install --host 0.0.0.0 --port 6768   # 写进部署配置（systemd 单元 + hub.env）
+       pi-hub install --host 0.0.0.0 --port 6768   # 写进 hub.env（0600）；systemd unit 按 docs/DEPLOYMENT.md 手工装
        pi-hub install --host :: --port 6768        # 或双栈：同时听 IPv4/IPv6（公网 v6 要先收 PI_HUB_ALLOW_CIDRS + 开 TOTP）
-       pi-hub restart                             # 让新地址生效
+       pi-hub restart                             # 让新地址生效（不自动调 systemctl；unit 请手工重启）
        pi-hub token --pair                        # 手机 App 里输入这 6 位码
      → 手机填 http://<电脑局域网 IP>:6768/（IP 用 ip -4 addr 或 hostname -I 查）
      ⚠ 明文 HTTP：同网段可嗅探（抓到 Authorization 头 ≈ 拿到你的 shell），只在自己信任的网络里这样做
@@ -81,8 +81,9 @@ const COMMANDS = {
 
 用法: pi-hub start [--port N] [--host H] [--no-open]
 
-有 systemd 用户单元（pi-hub.service）就 systemctl --user start；没有就后台 detach 一个 serve，
-pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/hub.log。
+后台 detach 一个 serve（pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/hub.log）。
+已手工安装 systemd 用户单元（pi-hub.service）时，hub 不再代你 systemctl --user start/restart（T5 冻结）：
+请手工 systemctl --user start pi-hub，或用 --port/--host 起临时实例。
 已在跑（health 通）→ 只提醒一句，仍然打印配对码，退出码 0（幂等）。
 
 收尾那行「配对码 NNNNNN」就是手机 App 设置页要的 6 位数字（5 分钟有效、一次性），
@@ -96,8 +97,8 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
 
 用法: pi-hub restart [--port N] [--host H] [--resume|--no-resume] [--resume-sessions <id,...>] [--skip-sessions <id,...>] [--resume-prompt <text>] [--yes] [--dry-run]
 
-以前只能手敲 systemctl --user restart：卡 30 s 也不知道成没成。现在：
-  1) stop：systemd 走 stop（整 cgroup），否则 pidfile → SIGTERM（5 s 不退就 SIGKILL）
+以前只能手敲 systemctl --user restart：卡 30 s 也不知道成没成。现在（T5 冻结：不自动动共享 user 服务）：
+  1) stop：pidfile → SIGTERM（5 s 不退就 SIGKILL）；已手工装 systemd unit 时请自己 systemctl --user restart pi-hub
   2) start：同 pi-hub start
   3) 等 /v1/health 应答（最多 15 s），成功才打 ✓ 并退出 0；否则退出 1 并给出看日志的命令
 --port/--host：显式给了 = 只重启这个端口的临时实例（pidfile 缺失 = 没在跑，直接起），
@@ -106,7 +107,7 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
          --dry-run 只打印计划、绝不发信号。
 --resume / --no-resume：重启后是否重建中断的会话并投一条「继续」提示（只 open 重建 idle 会话，
          不重发被中断的那一轮请求、不跑工具；未完成的子代理会被告知重新派发）；
-         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关（默认开）。
+         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关（T5 冻结默认关）。
 --resume-sessions / --skip-sessions：只重建白名单 / 排除黑名单（id 或唯一前缀，逗号分隔）；默认全部可重建。
 --resume-prompt：覆盖投给选中会话的「继续」提示（默认用内置冻结文案）。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,
@@ -115,11 +116,11 @@ pid 记在 ~/.config/pi-hub/hub-<port>.json，日志追加到 ~/.config/pi-hub/h
 
 用法: pi-hub stop [--port N] [--host H] [--yes] [--dry-run]
 
-有 systemd 单元走 systemctl --user stop（一次停干净整个 cgroup）；否则按 pidfile SIGTERM。
+按 pidfile SIGTERM（5 s 不退则 SIGKILL）；不自动调用 systemctl（T5 冻结，已手工装 unit 请自己 systemctl --user stop）。
 本来就没在跑 = 退出码 0（幂等）。
 --port N / --host H：只停这个端口的临时实例（只认 pidfile，绝不碰 systemd）；没有 pidfile、或查到该端口
           其实是 systemd 管的实例（MainPID 与 pidfile 相同）→ 退出码 1，并指路：用不带 --port（也不带 --host）的
-          \`pi-hub stop\` 走 systemctl，停干净整个 cgroup。
+          \`pi-hub stop\` / systemctl --user stop 手工停 unit。
 活跃会话：live>0 时先列出会打断哪些会话并要求确认（非交互终端加 --yes；退出码 4 = 需要确认）。
 普通 stop 不写重启意图：下一次 start 不会自动恢复这些会话（要重启后恢复请用 pi-hub restart）。
 --dry-run 只打印计划，绝不发信号。
@@ -183,10 +184,14 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
     settings.autoUpdate.boot=false 或 PI_HUB_AUTO_UPDATE_BOOT=off 关闭。
   · 首次 cli start：交互终端里有新版会问「现在更新再启动？[y/N]」（拒绝后同一版本不再追问）。
   · 空闲时段：settings.autoUpdate.idle=true 时，每日 at 之后且连续空闲 idleMinutes 分钟自动安装并重启。
-  · web/protocol：npm 安装 pi-hub-server 自带 packages/web/dist（web 已并入服务端）；
-    pi-hub-protocol 按依赖一起装/升级，更新成功会打印随附组件读数（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
+  · web/protocol：npm 安装 pi-hub-server 自带 packages/web/dist 与 packages/protocol（均已并入服务端，
+    不再有独立 pi-hub-protocol 依赖），更新成功会打印随附组件读数（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
 
-  "install": `pi-hub install — 安装/更新开机服务与部署配置（systemd 用户单元 + hub.env）
+  "install": `pi-hub install — 写部署配置 hub.env（0600）+ 打印手工 systemd unit 模板
+
+> maintenance-slim-r2 T5 冻结：install 不再写 ~/.config/systemd/user、不再调用 systemctl/loginctl 变更
+> 共享 user 服务（旧行为需显式 PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1）；blue/green 前门热更新默认停用
+> （旧行为需 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1）。手工 unit 模板与步骤见 docs/DEPLOYMENT.md。
 
 用法: pi-hub install [--dry-run | --print] [--host H] [--port N] [--max-live N|reset]
                      [--totp [--force] [--verify <code>]] [--restart]
@@ -207,38 +212,36 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
                         并把 PI_HUB_TLS_CERT/KEY 写进 hub.env → 重启后 hub 走 HTTPS；已存在不覆盖（--force 才重生）
   --tls-cert/--tls-key  用你自己的证书（例：Let's Encrypt DNS-01）；两必须同时给，路径写进 hub.env
   --tls-off             从 hub.env 删掉 TLS 两行（重启后回到明文 HTTP，只在可信网络里用）
-  --front               blue/green 前门模式：装 pi-hub-front.service（前门，6768）+ pi-hub@.service
-                        （blue/green 两个颜色、同一模板）+ pi-hub-watchdog.service/.timer；
-                        不装单实例 pi-hub.service；升级/切色用 scripts/hotupdate/switch.sh，不用 restart
+  --front               【T5 冻结：默认拒绝】blue/green 前门模式（旧路径需 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1）
   --front-port N        前门端口（默认 6768；只在 --front 下生效）
   --blue-port N         蓝色后端端口（默认 6770；写进 ~/.pi-hub/bluegreen/blue.env）
   --green-port N        绿色后端端口（默认 6771；写进 ~/.pi-hub/bluegreen/green.env）
-  --auto-update-boot on|off       开机前自动检查并更新（默认 on；同一 boot 只查一次）
+  --auto-update-boot on|off       开机前自动检查并更新（T5 冻结默认 off；同一 boot 只查一次）
   --auto-update-idle on|off       空闲时段自动更新（默认 off）
   --auto-update-at HH:MM          空闲窗口开始时间（本地时间，默认 03:00）
   --auto-update-idle-minutes N    窗口内需连续空闲多久（默认 10 分钟）
-  --dry-run / --print   只打印要写的文件全文，不执行任何 systemctl、不落盘
-  --restart             装完直接重启 hub（走 pi-hub restart）
+  --dry-run / --print   只打印要写的文件全文（含渲染好的 unit 模板），不执行任何 systemctl、不落盘
+  --restart             【T5 冻结跳过】装完不自动重启 hub（systemd 重启冻结；请手工操作）
   （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）
 
 幂等：内容相同就打 SKIP(unchanged)；不同则覆盖并打印 WROTE。绝不删用户手写的
 pi-hub.service.d/*.conf。开机自启还需要一句（不替你做 sudo）：
   sudo loginctl enable-linger $USER
 
-职责划分：进程守护 / 崩溃重启 / 开机自启 / 启动环境 / 日志 = systemd（声明式、无状态、可重放）；
-需要读业务状态或要人确认的事（配对、会话、升级）= CLI 或 hub 进程。`,
+职责划分：进程守护 / 崩溃重启 / 开机自启 / 启动环境 / 日志 = 你手工管理的 systemd 用户单元
+（模板见 docs/DEPLOYMENT.md）；需要读业务状态或要人确认的事（配对、会话、升级）= CLI 或 hub 进程。`,
 
-  "uninstall": `pi-hub uninstall — 关掉开机服务并删单元
+  "uninstall": `pi-hub uninstall — 打印手工卸载步骤（T5 冻结：不删 unit、不调 systemctl）
 
 用法: pi-hub uninstall [--dry-run] [--purge]
 
-  默认      disable --now pi-hub.service → 删单元 → daemon-reload
-  --dry-run 只打印将要执行的动作，不执行任何 systemctl、不删文件
-  --purge   额外删 hub.env 与 update-cache.json
+  默认      打印手工命令：systemctl --user disable --now pi-hub.service → 删 unit → daemon-reload
+  --dry-run 只打印手工步骤，不执行任何 systemctl、不删文件
+  --purge   额外删 own config：hub.env 与 update-cache.json
             （token / devices.json / settings.json / boot-sessions.json 一律保留）
-  （隐藏）--unit <name> 只卸这个单元名（只给冒烟脚本用；默认 pi-hub）
+  （隐藏）--unit <name> 只针对这个单元名（只给冒烟脚本用；默认 pi-hub）
 
-退出码：0 成功；1 systemctl 失败；2 参数/环境非法。`,
+退出码：0 成功；1 删文件失败；2 参数/环境非法。`,
 };
 
 /** __VERSION__ 代入后的通用帮助。 */

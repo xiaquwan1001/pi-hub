@@ -2,7 +2,7 @@
 
 pi-hub 是单用户、自托管、**无 TLS** 的 HTTP+SSE 后端。默认只监听 `127.0.0.1`；对外必须走
 Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 `PI_HUB_HOST/PORT`
-（用 `pi-hub install --host/--port` 写进 `hub.env` 与 unit，0600）> `~/.config/pi-hub/listen.json` > 默认决定，`pi-hub status` 可查看。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
+（用 `pi-hub install --host/--port` 写进 `hub.env`，0600；systemd unit 自 T5 起改手工模板，见 [DEPLOYMENT.md](DEPLOYMENT.md)）> `~/.config/pi-hub/listen.json` > 默认决定，`pi-hub status` 可查看。本文件是各鉴权方式的选型、失败码、吊销/轮换与边界说明；
 实现见 `src/web-auth.mjs`（cookie/CSRF）、`src/pairing.mjs`（6 位码配对 / 设备 token / legacy 签名）、`src/otp.mjs`（一次性码）、
 `src/totp.mjs`（TOTP）、`src/proxy-auth.mjs`（反代身份）与 `src/server.mjs` 的接线。
 
@@ -107,7 +107,8 @@ pi-hub install --totp --verify 123456         # 用当前 env 里的 PI_HUB_TOTP
 ```
 
 `pi-hub install --totp` 会把 secret 写进 `~/.config/pi-hub/hub.env`（0600）的
-`PI_HUB_TOTP_SECRET=<base32>`，重启后生效；手输也行：`systemctl --user edit pi-hub` 加 `Environment=`。设了 `PI_HUB_TOTP_SECRET` 后，
+`PI_HUB_TOTP_SECRET=<base32>`，重启后生效（T5 起 install 不自动调 systemctl：手工装的 unit 请自己
+`systemctl --user restart pi-hub`）；手输也行：`systemctl --user edit pi-hub` 加 `Environment=`。设了 `PI_HUB_TOTP_SECRET` 后，
 `POST /v1/web/login` 与 `/v1/web/otp/redeem` **都必须带 `totp` 字段**，缺失/错误 → `401 bad_totp`。
 未设 env 时完全跳过（向后兼容）。校验用 ±1 步（30 s）窗口 + 进程内已用步号去重（60 s 清理），
 所以同一 6 位码不能在同一窗口内用两次。secret 写坏（非 base32）时只停用 TOTP，不会把登录挡死。
@@ -131,6 +132,10 @@ hub 启动时读一次 env，请求入口在常规鉴权**之前**尝试解析�
 
 Tailscale 装不了、tailnet 掉了、或者只是想把 hub 分享给一个临时浏览器 —— 这时只能把 hub 暴露到公网。
 安全前提只有一条：**TLS 必须在某个终止点结束，hub 自己永远只听回环**。
+
+> 结构约束（DECISIONS D7）：**hub 不内建零配置远程可达/relay/tunnel**；远程可达交给外部网络层
+> （Tailscale Serve/Funnel、SSH、反代/隧道）或自有 IPv6 + CIDR 白名单 + TLS。下面给出的是外部网络层的
+> 安全接线与鉴权边界，不是 hub 内置穿透能力。
 
 ### 拓扑
 

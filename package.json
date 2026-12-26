@@ -29,6 +29,7 @@
     "extensions",
     "src",
     "packages/web/dist",
+    "packages/protocol",
     "systemd",
     "LICENSE",
     "docs",
@@ -37,12 +38,6 @@
   ],
   "engines": {
     "node": ">=22.19"
-  },
-  "dependencies": {
-    "pi-auto-unattended": ">=7.6.1",
-    "pi-hub-protocol": "latest",
-    "pi-mailbox": ">=0.16.1",
-    "pi-session-integrity": ">=0.12.0"
   },
   "bin": {
     "pi-hub": "./bin/pi-hub.mjs"
@@ -56,5 +51,10 @@
     "pack:web": "node scripts/pack-web.mjs --check",
     "prepublishOnly": "node test/check-syntax.mjs && node scripts/build-web.mjs",
     "check": "node test/check-syntax.mjs"
+  },
+  "devDependencies": {
+    "pi-auto-unattended": ">=7.6.1",
+    "pi-mailbox": ">=0.16.1",
+    "pi-session-integrity": ">=0.12.0"
   }
 }

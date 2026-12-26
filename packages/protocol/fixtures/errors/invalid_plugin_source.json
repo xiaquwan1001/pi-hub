@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "invalid plugin source",
+    "code": "invalid_plugin_source"
+  }
+}
