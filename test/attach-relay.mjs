@@ -164,7 +164,7 @@ const {
   ensureRelayTokenFile,
   ensureRelayDir,
   ATTACH_RELAY_MAX_FRAME_BYTES,
-} = await import("../src/attach-relay-server.mjs");
+} = await import("../src/plugin-boundary/attach-relay.mjs");
 const { AttachedSession, effectiveLeafIdFromRecords } = await import("../src/attached-session.mjs");
 const { createHubServer } = await import("../src/server.mjs");
 const { HttpError } = await import("../src/registry.mjs");

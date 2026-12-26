@@ -1151,7 +1151,7 @@ function markPreview(text) {
 /**
  * 会话全局检查点（右侧进度条刻度）——纯函数，输入就是 `readHistory` 的规整历史。
  *
- * 口径（两端逐字一致，见 `plans/r5-paging-focus/PLAN.md` §0.1/§1.1）：
+ * 口径（两端逐字一致，见 `docs/archive/r5-paging-focus/PLAN.md` §0.1/§1.1）：
  * - 一轮 = 一条 user 消息开头；`user` 刻度 = 该轮的 user 消息。
  * - `ai` 刻度 = 该轮**最后一条有正文**的 assistant（同一轮多条 assistant 取最后一条，
  *   流式中那条不落盘所以不在集合里）；空回答（正文 trim 为空）不出 ai 刻度。

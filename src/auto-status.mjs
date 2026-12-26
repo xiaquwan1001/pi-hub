@@ -11,6 +11,13 @@
  *
  * v3 additive（plugin-state-sync-r2 Q7）：`waiting` + `expectWake[]`（待唤醒条目，deadline 可为 null）。
  * 归一与回收判据都在本文件（registry 回收 / 行显示共用同一份归一 detail，不各算一套）。
+ *
+ * 归属边界（maintenance-slim-r2 T4）：判活/parked/expectWake 的**策略真源在插件侧**
+ * `pi-auto-unattended/contract`；hub 只读薄字段（parked/keepAlive/pendingWork/waiting/expectWake/…），
+ * contract 缺失/版本不符/坏件一律 fail-open。本文件的归一/阈值层是**冻结的兼容层**
+ * （`hub-auto-liveness` / `auto-waiting` 的变异阴控锚点），不再扩张；把 `parkedStateOf` /
+ * waiting/stale 宽限策略并入插件 contract 需插件发版 + 契约版本 bump，单列在 T4 报告未决项。
+ * 插件包在 `package.json#devDependencies`（不随 hub 发布安装）。
  */
 import { OFF_IDLE_MS, PARKED_GRACE_MS, WAITING_GRACE_MS } from "./config.mjs";
 import { AUTO_CONTRACT_SPEC, loadAutoContract } from "./plugin-boundary/contracts.mjs";

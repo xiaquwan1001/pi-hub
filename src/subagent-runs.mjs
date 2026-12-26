@@ -7,7 +7,7 @@ import { MAX_LINEAGE_DEPTH, hubParentOf } from "./handoff-lineage.mjs";
 /**
  * 子代理 run 的只读计数（V1 徽标「N 个（活跃 M）」的唯一服务端真源）。
  *
- * 真源与取舍（读数见 `plans/r7-subagent-panel/DESIGN.md` §1 Q1/Q2）：
+ * 真源与取舍（读数见 `docs/archive/r7-subagent-panel/DESIGN.md` §1 Q1/Q2）：
  *   - 累计 N：父会话 `.jsonl` 里 `subagent` toolResult 提到的 runId（1.08 MB / 1.7 ms），
  *     再用 `<runDir>/status.json.sessionId` 复核归属。**不 listdir `async-subagent-runs` 根**
  *     （本机 2700+ 兄弟目录 / 71 MB status.json），也不碰单条 4 MB 的事件流文件（里面也没有状态）。

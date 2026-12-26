@@ -1,20 +1,13 @@
 /**
- * 插件管理（搜索 / 安装 / 卸载）的子进程边界。
- *
- * 定位：`GET /v1/plugins` 仍是只读清单；本模块只服务三个 operator 写/搜端点：
- *   - search：`npm view` / `npm search` / `git ls-remote` 候选探测（只查不装）；
- *   - install / remove：主机串行执行 `pi install|remove <source>`（固定 argv，不拼 shell）。
- *
- * 纪律：
- *   - 唯一子进程出口：spawn/execFile 固定 argv、`shell:false`、stdin ignore、硬超时 kill、
- *     非交互 env（`GIT_TERMINAL_PROMPT=0` / `npm_config_yes=true` / `CI=1` + `PI_CODING_AGENT_DIR`）；
- *   - 入参先归一化/白名单：query 1..200 字禁控制字符/换行/`-` 开头；source 仅 npm: 或 GitHub 源；
- *   - install / remove 互斥（busy → 409 plugin_operation_busy）；
- *   - 失败如实映射稳定错误码（400/404/409/500/502），不伪造成功。
+ * 插件管理（搜索 / 安装 / 卸载）边界（已冻结：maintenance-slim-r2 T4）。
+ * 归属退回：插件管理交还 pi 插件生态，**hub 不再 spawn 管理子进程**（无 child_process import，
+ * 已从平台边界白名单移除）。`createPluginOps` 只在显式注入 `run` / `spawnImpl` 时执行命令；
+ * 生产组合根不注入 ⇒ 三个管理端点回 503 `plugins_unavailable`（`GET /v1/plugins` 只读清单保留）。
+ * 注入执行器时纪律仍成立：固定 argv、shell:false、stdin ignore、硬超时 kill、非交互 env、
+ * 入参先归一化白名单、install/remove 互斥（409 busy）、失败如实映射错误码。
  */
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { HttpError } from "./http-error.mjs";
 
 export const PLUGIN_QUERY_MAX = 200;
@@ -342,21 +335,25 @@ function spawnRun(spawnImpl, command, args, { cwd, env, timeoutMs }) {
  * @param {string} [opts.piBin]  pi 可执行文件（config.PI_BIN）
  * @param {Function} [opts.describePlugins] 成功后取 `GET /v1/plugins` 全量快照（依赖注入避免循环 import）
  * @param {Function} [opts.run]  命令执行器 `(cmd, args, {cwd, env, timeoutMs}) => Promise<{code,stdout,stderr,timedOut}>`
- * @param {Function} [opts.spawnImpl] 默认执行器用的 spawn（测试可注入）
+ * @param {Function} [opts.spawnImpl] 注入的 spawn 实现（无默认值：hub 自己不 spawn 管理子进程）
  */
 export function createPluginOps({
   agentDir,
   piBin = "pi",
   describePlugins = () => ({}),
   run = null,
-  spawnImpl = spawn,
+  spawnImpl = null,
   searchTimeoutMs = PLUGIN_SEARCH_TIMEOUT_MS,
   viewTimeoutMs = PLUGIN_VIEW_TIMEOUT_MS,
   installTimeoutMs = PLUGIN_INSTALL_TIMEOUT_MS,
   removeTimeoutMs = PLUGIN_REMOVE_TIMEOUT_MS,
 } = {}) {
   if (typeof agentDir !== "string" || !agentDir) throw new Error("createPluginOps requires agentDir");
-  const invoke = run ?? ((command, args, opts) => spawnRun(spawnImpl, command, args, opts));
+  const invoke = typeof run === "function" ? run : typeof spawnImpl === "function" ? (command, args, opts) => spawnRun(spawnImpl, command, args, opts) : null;
+  const requireInvoke = () => {
+    if (!invoke) throw pluginHttpError(503, "plugin management is not available in hub (belongs to the pi plugin ecosystem)", "plugins_unavailable");
+    return invoke;
+  };
   const execOpts = (timeoutMs) => ({
     cwd: agentDir,
     env: {
@@ -384,8 +381,9 @@ export function createPluginOps({
   async function search(rawQuery) {
     const plan = planPluginSearch(rawQuery);
     if (plan.kind === "github") {
+      const runSearch = requireInvoke();
       const url = `https://github.com/${plan.repo}.git`;
-      const res = await invoke("git", ["ls-remote", "--heads", url], execOpts(searchTimeoutMs));
+      const res = await runSearch("git", ["ls-remote", "--heads", url], execOpts(searchTimeoutMs));
       if (res.timedOut || res.code !== 0) {
         throw new HttpError(502, `plugin search failed: ${failureReason(res, searchTimeoutMs)}`, "plugin_search_failed");
       }
@@ -403,10 +401,11 @@ export function createPluginOps({
       };
     }
 
+    const runSearch = requireInvoke();
     const problems = [];
     let exactRows = null;
     if (plan.npmSpec) {
-      const res = await invoke(
+      const res = await runSearch(
         "npm",
         ["view", plan.npmSpec, "name", "version", "description", "--json"],
         execOpts(viewTimeoutMs),
@@ -419,7 +418,7 @@ export function createPluginOps({
       }
     }
     let searchRows = null;
-    const searchRes = await invoke(
+    const searchRes = await runSearch(
       "npm",
       ["search", plan.query, "--json", "--searchlimit=10"],
       execOpts(searchTimeoutMs),
@@ -451,7 +450,8 @@ export function createPluginOps({
       if (isRemovablePluginSource(source, packages)) {
         return { ok: true, source, action: "already-installed", outputTail: "", plugins: describePlugins() };
       }
-      const res = await invoke(piBin, ["install", source], execOpts(installTimeoutMs));
+      const runInstall = requireInvoke();
+      const res = await runInstall(piBin, ["install", source], execOpts(installTimeoutMs));
       if (res.timedOut || res.code !== 0) {
         throw new HttpError(500, `plugin install failed: ${failureReason(res, installTimeoutMs)}`, "plugin_install_failed");
       }
@@ -474,7 +474,8 @@ export function createPluginOps({
         throw new HttpError(404, `plugin not installed: ${source}`, "plugin_not_installed");
       }
       const target = matchConfiguredSource(source, packages) ?? source;
-      const res = await invoke(piBin, ["remove", target], execOpts(removeTimeoutMs));
+      const runRemove = requireInvoke();
+      const res = await runRemove(piBin, ["remove", target], execOpts(removeTimeoutMs));
       if (res.timedOut || res.code !== 0) {
         throw new HttpError(500, `plugin remove failed: ${failureReason(res, removeTimeoutMs)}`, "plugin_remove_failed");
       }

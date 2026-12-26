@@ -1,8 +1,16 @@
+/**
+ * hub 侧交接服务（**已冻结**：maintenance-slim-r2 T4）。
+ *
+ * 归属：handoff 属 peer-session 插件能力（`pi-agent-handoff` / `pi-peer-agent`）；
+ * `POST /v1/handoff` / `GET /v1/handoff` 仍留在 `protocolVersion=1` 契约（删除属破坏性变更），
+ * 本轮冻结、不再扩展；迁移需同步协议 legacy 标记与 web/android 消费端（见 T4 报告）。
+ * 会话血缘只读展示仍派生自 pi 会话头 `parentSession` + hub 交接记录（handoffs.json，待收薄）。
+ */
 // hub 侧交接服务（hub-handoff-r1）：一次调用完成「建新会话 → 投 kickoff →（可选）停旧会话」。
 //
 // 为什么要有它：hub 固定 `--mode rpc`，会话内没有 TUI，`pi-agent-handoff` 的 `/handoff-new`
 // 在 rpc 下一律 `not-tui` 拒收（2026-12-10 PiliPlus-apk 会话的 auto_switch handoff 就这样静默失败）。
-// 接口形状与 code 全集见 `plans/hub-handoff-r1/PLAN.md` §1（**定稿，不得改名/改语义**）。
+// 接口形状与 code 全集见 `docs/archive/hub-handoff-r1/PLAN.md` §1（**定稿，不得改名/改语义**）。
 //
 // 本模块只做纯逻辑：会话子进程的边界操作（取索引、open、prompt、abort）全部走 `deps`，
 // 所以既能被 `src/server.mjs` 接线，也能被 `test/handoff.mjs` 用假 deps 单测（不 spawn pi）。

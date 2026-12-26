@@ -1,3 +1,10 @@
+/**
+ * 交接血缘读取/写入（**已冻结**：maintenance-slim-r2 T4）。
+ *
+ * `handoffs.json` 是 hub 自有的持久状态（0600，CONFIG_DIR 下）——属 T4「handoff/血缘移回
+ * peer-session」的退回对象；本轮冻结现状、不新增字段/触发面。保留的只读血缘展示仍以
+ * pi 会话头 `parentSession`（pi 原生）为另一真源。收薄/退回方案见 T4 报告未决项。
+ */
 // 交接血缘（`parentId` / `handedOffTo`）的唯一真源：内存表 + `handoffs.json`（0600）。
 //
 // 为什么要落盘：会话行上的 `parentId`/`handedOffTo` 是给客户端串「谁交棒给谁」用的；

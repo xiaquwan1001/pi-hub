@@ -9,8 +9,8 @@
  *   2) 边界厚度门：`src/plugin-boundary/*.mjs` 只依赖 node 内置、边界内模块与纯工具
  *      （`../config-dir.mjs`）；不得 import 业务核心（`../server.mjs`/`../registry.mjs` 等）；
  *      行数预算：普通文件 ≤500，`index.mjs`/`http.mjs` ≤700。
- *   3) 旧入口薄壳：`bridge-server.mjs` / `attach-relay-server.mjs` / `plugin-ops.mjs` 若存在只能是
- *      re-export（不得含实现）。
+ *   3) 旧入口薄壳清零（T6 收紧）：`bridge-server.mjs` / `attach-relay-server.mjs` / `plugin-ops.mjs`
+ *      已删除，不得再出现在 `src/`（出现即 FAIL；直接从 `src/plugin-boundary/` 取）。
  *   4) `--selftest`：临时副本注入三类坏样本（核心直连插件包 / wire 字面量泄漏 / 边界 import 核心）
  *      必须 rc=1，恢复后 rc=0。
  *
@@ -121,17 +121,7 @@ function checkBoundary(srcDir, fails) {
   for (const shell of LEGACY_SHELLS) {
     const file = path.join(srcDir, shell);
     if (!fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, "utf8");
-    const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-    if (lines > 20) fails.push(`src/${shell}: 旧入口薄壳 ${lines} 行（预算 ≤20，只允许 re-export）`);
-    const stripped = stripBlockComments(text);
-    for (const [i, line] of stripped.split("\n").entries()) {
-      const t = line.trim();
-      if (!t || t.startsWith("//")) continue;
-      if (/^export\s+(?:\*|\{[^}]*\})\s+from\s+["'][^"']+["'];?$/.test(t)) continue;
-      if (/^import\s+/.test(t)) continue;
-      fails.push(`src/${shell}:${i + 1}: 旧入口只能 re-export，不得含实现（${t.slice(0, 80)}）`);
-    }
+    fails.push(`src/${shell}: 旧入口薄壳已删除（T6），不得恢复；请直接从 src/plugin-boundary/ 导出`);
   }
 }
 
@@ -245,5 +235,5 @@ if (fails.length) {
   console.log(`[plugin-boundary] FAIL（${fails.length} 条）`);
   process.exit(1);
 }
-console.log("[plugin-boundary] PASS（核心零直连 / 边界厚度 / 旧入口薄壳）");
+console.log("[plugin-boundary] PASS（核心零直连 / 边界厚度 / 旧入口薄壳清零）");
 process.exit(0);

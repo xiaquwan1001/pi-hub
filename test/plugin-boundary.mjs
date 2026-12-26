@@ -7,7 +7,8 @@
  *   2) env 组装：bridge env 剥离/注入、boot/url/token 注入、sudo off gate；
  *   3) socket 入口生命周期：BridgeServer / AttachRelayServer create→listen→close（临时目录）；
  *   4) HTTP 适配错误映射：/v1/handoff 201/200、/v1/plugins* 体校验/错误透传、health 插件字段；
- *   5) 旧导出名兼容：旧桥接/relay/plugin-ops/session-owner/auto-status 入口仍可取到同一实现。
+ *   5) 导出 identity：plugin-boundary 子模块与 barrel（index.mjs）是同一实现；旧桥接/relay/plugin-ops
+ *      薄壳已按 T6 删除（不再提供 ~/src/<薄壳> 入口），session-owner/auto-status 旧导出名仍取同一实现。
  */
 import "./_isolate.mjs";
 import fs from "node:fs";
@@ -43,9 +44,10 @@ const contracts = await import("../src/plugin-boundary/contracts.mjs");
 const autoStatusMod = await import("../src/auto-status.mjs");
 const registry = await import("../src/registry.mjs");
 const mailboxContract = await import("pi-mailbox/contract");
-const oldBridge = await import("../src/bridge-server.mjs");
-const oldRelay = await import("../src/attach-relay-server.mjs");
-const oldOps = await import("../src/plugin-ops.mjs");
+const sudoBridgeMod = await import("../src/plugin-boundary/sudo-bridge.mjs");
+const envMod = await import("../src/plugin-boundary/env.mjs");
+const attachRelayMod = await import("../src/plugin-boundary/attach-relay.mjs");
+const opsMod = await import("../src/plugin-boundary/ops.mjs");
 const oldOwner = await import("../src/session-owner.mjs");
 const oldPiSession = await import("../src/pi-session.mjs");
 
@@ -304,18 +306,18 @@ try {
     });
   });
 
-  // ---------------------------------------------------------------- 5) 旧导出名兼容
-  await test("兼容旧入口：薄壳导出与边界同一实现（identity）", () => {
-    assert.equal(oldBridge.BridgeServer, boundary.BridgeServer);
-    assert.equal(oldBridge.normalizeBridgeAnswer, boundary.normalizeBridgeAnswer);
-    assert.equal(oldBridge.stripBridgeEnv, boundary.stripBridgeEnv);
-    assert.equal(oldBridge.bridgeEnvFor, boundary.bridgeEnvFor);
-    assert.equal(oldBridge.defaultBridgeDir, boundary.defaultBridgeDir);
-    assert.equal(oldRelay.createAttachRelayServer, boundary.createAttachRelayServer);
-    assert.equal(oldRelay.relaySummaryOf, boundary.relaySummaryOf);
-    assert.equal(oldRelay.resolveAttachRelayConfig, boundary.resolveAttachRelayConfig);
-    assert.equal(oldOps.createPluginOps, boundary.createPluginOps);
-    assert.equal(oldOps.normalizePluginSource, boundary.normalizePluginSource);
+  // ---------------------------------------------------------------- 5) 导出 identity（旧薄壳 T6 已删除）
+  await test("边界子模块与 barrel 同一实现（identity）", () => {
+    assert.equal(sudoBridgeMod.BridgeServer, boundary.BridgeServer);
+    assert.equal(sudoBridgeMod.normalizeBridgeAnswer, boundary.normalizeBridgeAnswer);
+    assert.equal(envMod.stripBridgeEnv, boundary.stripBridgeEnv);
+    assert.equal(envMod.bridgeEnvFor, boundary.bridgeEnvFor);
+    assert.equal(sudoBridgeMod.defaultBridgeDir, boundary.defaultBridgeDir);
+    assert.equal(attachRelayMod.createAttachRelayServer, boundary.createAttachRelayServer);
+    assert.equal(attachRelayMod.relaySummaryOf, boundary.relaySummaryOf);
+    assert.equal(attachRelayMod.resolveAttachRelayConfig, boundary.resolveAttachRelayConfig);
+    assert.equal(opsMod.createPluginOps, boundary.createPluginOps);
+    assert.equal(opsMod.normalizePluginSource, boundary.normalizePluginSource);
     assert.equal(oldPiSession.liveSessionEnv, boundary.liveSessionEnv);
     assert.equal(oldOwner.CORE_STATUS, boundary.CORE_STATUS);
     assert.equal(oldOwner.OWNER_TTL_MS, boundary.OWNER_TTL_MS);

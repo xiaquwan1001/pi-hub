@@ -1,3 +1,11 @@
+/**
+ * 开机名单/开机收件箱配置（**已冻结**：maintenance-slim-r2 T4）。
+ *
+ * 归属：boot 面板/开机名单属 pi-auto-boot 插件功能；hub 侧只保留当前窄端点/只读展示形态，
+ * 不再扩展。相关协议端点（`ops-boot-list-get/put`、`workspaces-boot-inbox-get/put`）仍留在
+ * `protocolVersion=1` 契约里（删除属破坏性变更）；退回插件侧的最小可行方案见
+ * `docs/maintenance-slim-r2/T4-REPORT.md`。
+ */
 // 开机名单 / 开机指令（boot-GUI hub 侧 R3，user-todo-20261222）。
 // 定位：hub 做「窄文件读写 + 路径闸 + 名单纯解析校验」（boot-list GUI 的唯一归属方）：
 //   - 名单/别名：CONFIG_DIR 下固定三文件（boot-list.txt / boot-aliases.tsv 可写；boot-sessions.json 只读展示）；

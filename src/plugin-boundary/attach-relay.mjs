@@ -1,4 +1,11 @@
 /**
+ * attach live-relay Unix socket 服务端（**已冻结**：maintenance-slim-r2 T4）。
+ *
+ * 归属：live-relay 是插件生态能力（pi-hub-live-relay）；hub 核心不扩张、不再默认启动它
+ * （生产入口仅 `PI_HUB_ATTACH_RELAY=1` 显式启用旧入口）。hub 保留的是「读外部会话文件 +
+ * 单写者接管」（`attached-session.mjs` / `registry.open`），与 relay 无关。
+ */
+/**
  * attach live-relay ingress 服务端（本机 Unix socket JSONL 服务端，供桌面 pi 的 relay 插件连回环）。
  * 配置/目录/帧解析口径在 `attach-relay-config.mjs`；本文件只管连接生命周期与 control 平面。
  */

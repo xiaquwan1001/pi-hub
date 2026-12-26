@@ -54,7 +54,8 @@ process.env.XDG_RUNTIME_DIR = TMP_XDG;
 delete process.env.PI_HUB_SUDO_BRIDGE;
 delete process.env.PI_HUB_BRIDGE_TTL_MS;
 
-const { BridgeServer, stripBridgeEnv, bridgeEnvFor, defaultBridgeDir } = await import("../src/bridge-server.mjs");
+const { BridgeServer, defaultBridgeDir } = await import("../src/plugin-boundary/sudo-bridge.mjs");
+const { stripBridgeEnv, bridgeEnvFor } = await import("../src/plugin-boundary/env.mjs");
 const { liveSessionEnv, LiveSession } = await import("../src/pi-session.mjs");
 const { rpcOnce } = await import("../src/rpc-once.mjs");
 

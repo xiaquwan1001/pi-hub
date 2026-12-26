@@ -49,7 +49,7 @@ const {
   parseNpmSearchOutput,
   parseNpmViewOutput,
   planPluginSearch,
-} = await import("../src/plugin-ops.mjs");
+} = await import("../src/plugin-boundary/ops.mjs");
 const { createHubServer } = await import("../src/server.mjs");
 
 let failures = 0;

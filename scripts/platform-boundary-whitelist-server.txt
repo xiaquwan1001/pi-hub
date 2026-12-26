@@ -3,7 +3,7 @@
 # 或 `process.platform` 的文件必须在本表登记，且**每条带理由**；新增平台调用要先在这里写清「为什么必须绑 OS/进程」再进 PR。
 # 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side server`。
 # 白名单外命中 ⇒ FAIL（打印 file:line）；缺理由/条目指向的文件不存在 ⇒ FAIL；多留条目只 NOTE 不误红。
-# 当前 22 个文件（2026-12-22 插件管理新增 plugin-ops.mjs；历史基线见 plans/platform-intent-r1/A7-BASELINE.md）。
+# 当前 21 个文件（2026-12-26 T4：plugin-boundary/ops.mjs 不再 spawn 管理子进程，已从白名单移除；历史基线见 docs/archive/platform-intent-r1/A7-BASELINE.md）。
 pi-hub-server/src/admin.mjs  # 运维入口：spawn 重启/更新子进程 + POSIX 进程组判活（process.platform 分支）
 pi-hub-server/src/boot-config.mjs  # 开机名单校验：默认本地纯解析；env PI_HUB_BOOT_VALIDATE_BIN 非空时 execFile 固定 argv 调外部校验器覆盖
 pi-hub-server/src/cli-control.mjs  # CLI 进程控制面：execFile/spawn 调 systemctl + Linux 平台守卫（process.platform）
@@ -16,7 +16,6 @@ pi-hub-server/src/open-browser.mjs  # 打开系统默认浏览器：openerFor/op
 pi-hub-server/src/pi-session.mjs  # pi 会话快照子进程：spawn 一次性 pi 取 sessionFile/状态
 pi-hub-server/src/pi-spawn.mjs  # 跨平台启动/终止 pi 子进程：execFile + Windows 特判（platform 参数）
 pi-hub-server/src/pi-version.mjs  # 实测 `pi --version`：spawn pi 子进程 + timeout 二进制平台分支
-pi-hub-server/src/plugin-boundary/ops.mjs  # 插件管理唯一子进程边界（repo-slim-r1 G2 迁入 plugin-boundary）：spawn 固定 argv 跑 npm view/search、git ls-remote、pi install/remove（无 shell、硬超时、非交互 env）
 pi-hub-server/src/public-url.mjs  # 公网入口发现：execFileSync 调系统命令行（tailscale/serve 等）
 pi-hub-server/src/rpc-once.mjs  # 一次性 pi RPC 调用：spawn pi 子进程
 pi-hub-server/src/server.mjs  # hub 服务：路径比较按平台大小写（process.platform === win32）

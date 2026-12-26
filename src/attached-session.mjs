@@ -12,7 +12,7 @@
  *   1. **没有 token 流**：attach 只到「完整消息」粒度，`assistant_message` 是落盘后的整条消息；
  *   2. **`user_message` 带 `source:"attach"`**：桌面 TUI / 插件队列（`【pi:auto:*】`）/ 信箱落盘的用户消息
  *      也走 SSE 回显（以前不发，网页端只能 F5 刷新历史才看见）。事件带来源标记，与「本机发送的乐观气泡」
- *      去重由**客户端**按「文本 + 120 s 窗口 + pending」做（见 `plans/attach-echo-r1/PLAN.md` §3），
+ *      去重由**客户端**按「文本 + 120 s 窗口 + pending」做（见 `docs/archive/attach-echo-r1/PLAN.md` §3），
  *      不在服务端猜哪句是它自己发过的；
  *   3. 工具调用细节从 `.jsonl` 的 toolCall/toolResult 投影（没有 `tool_progress` 增量）；
  *   4. owner 掉线（指针消失/过期/心跳停）⇒ 自查到就 `stop("owner_gone")`，下一次写请求自然接管；
@@ -523,7 +523,7 @@ export class AttachedSession {
    * `user` 记录**要**发 `user_message`（attach = 桌面写者、hub 只读跟随，任何在桌面侧落盘的用户消息
    * ——TUI 手敲 / pi-auto 轻推 / 信箱投递 / handoff kickoff——都必须进 SSE，否则不刷新就看不见）。
    * 带 `source:"attach"`：与「本机发送的乐观气泡」去重由客户端做（它才知道哪个气泡是自己的），
-   * 算法见 `plans/attach-echo-r1/PLAN.md` §3。
+   * 算法见 `docs/archive/attach-echo-r1/PLAN.md` §3。
    */
   #emitRecord(rec) {
     if (!rec || rec.type !== "message" || !rec.message) return;

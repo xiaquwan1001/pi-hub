@@ -1,4 +1,12 @@
 /**
+ * sudo bridge Unix socket 服务端（**已冻结，待按 T4 迁回插件/独立入口**）。
+ *
+ * 归属：sudo 审批桥是平台层插件能力（`extensions/hub-sudo-gate.js` 退化为 gate 兜底）；
+ * 目标形态是插件侧走通用扩展 UI 对话桥（`ui_request` → `POST /v1/sessions/:id/ui/:uiId`），
+ * hub 只保留通用对话桥映射。本轮不扩展本模块、不新增 wire 字段；迁移需同步协议
+ * （`bridge_request`/`bridge_resolved`/`session-bridge-answer` 的 legacy 标记）与 web/android 消费端。
+ */
+/**
  * sudo-bridge 服务端：本机 Unix socket JSONL 服务端（hub 是 server，pi 侧 bridge Client 连回环）。
  * 协议/目录/答案校验在 `sudo-bridge-protocol.mjs`；本文件只管连接/绑定/超时/结算生命周期。
  * 零依赖；不 spawn pi，便于纯单测。

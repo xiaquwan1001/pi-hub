@@ -1,5 +1,5 @@
 // TOTP 2FA：RFC 6238（HOTP 见 RFC 4226）+ RFC 4648 base32。只用 node 内置模块。
-// 用途边界见 plans/auth-multi/PLAN.md M5：cookie/密码类登录的第二因子。
+// 用途边界见 docs/archive/auth-multi/PLAN.md M5：cookie/密码类登录的第二因子。
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /** 默认时间步长与位数（RFC 6238 推荐的 SHA1 口径）。 */

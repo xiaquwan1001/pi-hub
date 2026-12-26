@@ -1,8 +1,8 @@
 /**
  * 插件面 HTTP 入口薄适配：`/v1/handoff`、`/v1/plugins*` 与 `/v1/health` 的插件相关字段。
  *
- * 只做「请求字段 → 核心调用 → 响应/错误映射」；业务规则仍在核心（`handoff.mjs`、`plugin-ops.mjs`
- * 迁入边界后的 `ops.mjs`、`server.mjs#describePlugins` 等），路由注册与鉴权/CSRF 仍由 `server.mjs` 负责。
+ * 只做「请求字段 → 核心调用 → 响应/错误映射」；业务规则仍在核心（`handoff.mjs`、边界内 `ops.mjs`、
+ * `server.mjs#describePlugins` 等），路由注册与鉴权/CSRF 仍由 `server.mjs` 负责。
  * 依赖通过 `deps` 注入，边界不反向 import 业务核心。
  */
 import { pluginHttpError } from "./ops.mjs";

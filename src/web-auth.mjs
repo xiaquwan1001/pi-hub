@@ -1,5 +1,5 @@
 // Web 会话：同源 SPA 用 cookie 注入鉴权（Bearer / 设备签名继续有效）。
-// 契约见 plans/mobile-r4/PLAN.md C5 与 plans/auth-multi/PLAN.md M3：只存 sha256(session)，CSRF 与 cookie 绑定（double-submit）。
+// 契约见 docs/archive/mobile-r4/PLAN.md C5 与 docs/archive/auth-multi/PLAN.md M3：只存 sha256(session)，CSRF 与 cookie 绑定（double-submit）。
 //
 // 路由助手的形式（W1 接线口径，二选一取「纯函数」）：
 //   handleWebLogin / handleWebSession / handleWebLogout / handleWebCsrf / handleWebSessionsList / handleWebSessionRevoke

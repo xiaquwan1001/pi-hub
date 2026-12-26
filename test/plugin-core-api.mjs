@@ -8,7 +8,10 @@
  * 而单仓 checkout 里没人会去读 node_modules。
  *
  * 口径：
- *   - `package.json` 依赖声明不锁精确版本（`latest` / `*` / 范围符），装上（`node_modules`）的版本可解析；
+ *   - 三份插件契约包在 `package.json#devDependencies` 声明（T4 退回：不再是 hub 运行时依赖，不随发布安装），
+ *     且声明不锁精确版本（`latest` / `*` / 范围符）；`dependencies` 不声明独立协议包/插件契约包
+ *     （T6 / D5：`pi-hub-protocol` 已并入 `packages/protocol`，运行期零 npm 依赖）；
+ *     装上（`node_modules`）的版本可解析；
  *   - `pi-session-integrity/core` 的 `CORE_API_VERSION` === `src/session-owner.mjs` 的 `REQUIRED_CORE_API`
  *     （= 3；当前发布版仍沿用这一版 peek-mode 契约）；
  *   - `pi-mailbox/contract` 导出 `mailboxRoot` / `writeMessage`，且 `PI_MAILBOX_DIR=~/x` 的 `~` 展开
@@ -56,9 +59,16 @@ try {
     }
   };
   const NON_PIN_SPEC = /^(?:latest|\*|>=|\^|~)/;
+  const runtimeDeps = Object.keys(pkg.dependencies ?? {});
+  check(
+    "运行期 dependencies 不再声明 pi-hub-protocol/三插件契约包（协议并入 packages/protocol，插件契约包降 devDependencies）",
+    !runtimeDeps.includes("pi-hub-protocol") &&
+      runtimeDeps.every((name) => !["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"].includes(name)),
+    JSON.stringify(runtimeDeps),
+  );
   for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
-    const spec = String(pkg.dependencies?.[name] ?? "");
-    check(`${name}：package.json 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
+    const spec = String(pkg.devDependencies?.[name] ?? "");
+    check(`${name}：package.json devDependencies 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
     const installed = readInstalled(name);
     check(`${name}：node_modules 可解析出版本（semver）`, /^\d+\.\d+\.\d+/.test(installed ?? ""), String(installed));
   }

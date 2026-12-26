@@ -9,17 +9,17 @@
  *   1) 把 core 的「活/死」翻译成 hub 的诊断 reason（attach 日志、`peek` 告警要可读）；
  *   2) 把指针的 `mode`（`owner` / `viewer`）翻译成 hub 的动作（`ownerMode` / `livePlan`）——
  *      `owner` 活 ⇒ attach，`viewer` 活 ⇒ 有人只是打开着（只读路径不 spawn）；
- *   3) 按会话 id 定位 jsonl（`findSessionFileById`）；
- *   4) 往主人 pid 的信箱投递（`sendMailboxMessage`）—— 实现委托给 `pi-mailbox/contract`（同 D4 的做法）。
+ *   3) 按会话 id 定位 jsonl（`findSessionFileById`）。
  *
- * 信箱（根解析 / 投递件字段表 / 原子写）的真源是 `pi-mailbox/contract`（`package.json` 的 dependencies
- * 声明同一个包），本文件**不复制**任何一条：以前这里自己拼 `inbox/<pid>/<ms>-<rand>.json`，于是漏了
- * `~` 展开（`PI_MAILBOX_DIR=~/mbox` 两侧落点不同 ⇒ 静默丢信）与 `expiresAt`（pid 复用后旧指令像新消息）。
+ * **归属边界（maintenance-slim-r2 T4，TODO 的 `pi-session-lock` 现由 `pi-session-integrity` 实现）**：
+ *   锁实现 / 抢锁 / 写 owner 指针（含 `owners/<key>.lock/` 临界区与心跳）**全部在插件侧**；
+ *   hub 只读指针判活、做 peek/conflict→409 `session_locked`、只读/接管动作判定与退回桥接
+ *   （CLI `pi-session-integrity owner --json` 兜底 + `CORE_API_VERSION` 契约版本校验）。
+ *   **本文件一个字节都不写指针**（`grep` 无 write/mkdir 到 owners）；写指针的是 pi 子进程里的插件，
+ *   于是「hub 自己那个 pid」天然出现在指针里 —— 那个情形不算 attach（见 `registry.open`）。
+ *   信箱投递已收薄到 `plugin-boundary/contracts.mjs#sendMailboxMessage`（只留薄调用，语义归 `pi-mailbox/contract`）。
  *
- * **一个字节都不写指针**：写指针是 pi 子进程里的插件的事。hub 起的子进程会自己抢指针成为 owner，
- * 于是「hub 自己那个 pid」天然出现在指针里 —— 那个情形不算 attach（见 `registry.open`）。
- *
- * 两条退化路径，方向都是 fail-open 到 spawn（= 接管），绝不静默进只读 attach：
+ * 插件契约包是 `devDependencies`（不随 hub 发布安装）：缺包时 fail-open 方向不变，绝不静默进只读 attach——
  *   - core 解析不到 ⇒ 先用 CLI `pi-session-integrity owner <session> --json` 兜底（同一份判定）；
  *     CLI 也不在 PATH ⇒ 判「无指针」。
  *   - core 在但 `CORE_API_VERSION !== 3` ⇒ 不按旧假设猜协议，判「无指针」。
@@ -40,13 +40,12 @@ import {
   corePidAlive,
   coreProcStartTime,
   hasIntegrityCore,
-  mailboxRoot,
   sessionKey,
-  writeMessage,
 } from "./plugin-boundary/contracts.mjs";
 
-/** 信箱根的唯一解析口径在 `pi-mailbox/contract`（`PI_MAILBOX_DIR` 优先，`~` 前缀展开）。 */
-export { mailboxRoot, REQUIRED_CORE_API, CORE_STATUS, OWNER_TTL_MS, STATE_DIRNAME };
+/** 信箱投递的唯一薄调用点在 `plugin-boundary/contracts.mjs`（本文件只沿旧导出名转出，不再自己实现）。 */
+export { mailboxRoot, sendMailboxMessage } from "./plugin-boundary/contracts.mjs";
+export { REQUIRED_CORE_API, CORE_STATUS, OWNER_TTL_MS, STATE_DIRNAME };
 /** 导出的 key 函数/规范路径就是插件函数本身（不是副本，identity 断言锁死）。 */
 export { canonicalSessionPath, sessionKey };
 
@@ -344,41 +343,4 @@ export function findSessionFileById(id, opts = {}) {
     if (hit) return hit;
   }
   return null;
-}
-
-/**
- * 投递件的有效期：10 分钟。
- *
- * 为什么写死这个值：读方（`pi-mailbox/index.ts` 的 drain）每 4s 扫一次 `inbox/<pid>/`，10 分钟 ≈ 150 次
- * 扫盘都没投出去，只可能是「主人 pid 已死、新会话复用了这个 pid」——那时这条指令是给上一个会话的，
- * 必须被扣下（`delivery.ts` 的 `isExpired()`）而不是当新消息执行。手机端在 hub 上发的 prompt 是「现在就说」，
- * 不排队过夜，所以这个窗口给得足够宽（远大于 150 次轮询），不做成配置项。
- */
-const HUB_MAILBOX_TTL_MS = 10 * 60_000;
-
-/**
- * 往某个 pi 进程的信箱投一条消息：`<root>/inbox/<pid>/<ms>-<rand>.json`。
- *
- * 实现是 `pi-mailbox/contract.writeMessage()`（原子写 + 字段表都由它定，本函数只补 hub 的两个口径）：
- * `from` 默认 `"pi-hub"`、`expiresAt` 固定写（见 `HUB_MAILBOX_TTL_MS`）。
- *
- * @param {{pid:number, text:string, from?:string, deliverAs?:"steer"|"followUp", root?:string, now?:number}} message
- * @returns {string} 落盘路径
- */
-export function sendMailboxMessage(message) {
-  const pid = message?.pid;
-  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`sendMailboxMessage: bad pid ${pid}`);
-  if (typeof message.text !== "string" || !message.text.trim()) {
-    throw new Error("sendMailboxMessage: text is required");
-  }
-  const now = message.now ?? Date.now();
-  return writeMessage({
-    pid,
-    text: message.text,
-    from: message.from ?? "pi-hub",
-    deliverAs: message.deliverAs,
-    expiresAt: new Date(now + HUB_MAILBOX_TTL_MS).toISOString(),
-    root: message.root ?? mailboxRoot(),
-    now,
-  });
 }

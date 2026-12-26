@@ -244,7 +244,7 @@ export class LiveSession {
     this.uiPending = new Map();
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
-    /** 会话级 sudo bridge（`src/bridge-server.mjs`，DESIGN sudo-bridge-r1 §3.2）：仅 LiveSession spawn 时创建。 */
+    /** 会话级 sudo bridge（`src/plugin-boundary/sudo-bridge.mjs`，DESIGN sudo-bridge-r1 §3.2）：仅 LiveSession spawn 时创建。 */
     this.bridge = null;
     this.child = null;
     /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
@@ -801,7 +801,7 @@ export class LiveSession {
    * 换叶前旧分支的事件已堆在 ring 里 —— 页面刷新/重连（`since=0`）整段回放 = 旧分支消息重新出现在底部。
    * 这里丢掉旧窗口（换叶前的帧永不再回放），并按调用方给的活动路径读数重算顺序三元组计数；
    * `seq` 不重置（客户端游标/去重语义不变；空窗口下 `since=0` 回放为空，游标落后于空窗口时走既有 gap 帧）。
-   * 不新增 SSE 帧类型：新事件类型需先在 `pi-hub-protocol` 的 events 声明（协议门），不在本次范围内。
+   * 不新增 SSE 帧类型：新事件类型需先在 `packages/protocol/endpoints.json` 的 events 声明（协议门），不在本次范围内。
    * @param {{turnIndex?:number, messageIndex?:number}} [counters] 活动路径重算后的计数（缺就不改）
    */
   resetRing({ turnIndex, messageIndex } = {}) {

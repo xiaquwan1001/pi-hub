@@ -1,5 +1,5 @@
 // 反向代理可信身份头（Tailscale Serve / Cloudflare Access / nginx）。
-// 设计口径见 plans/auth-multi/PLAN.md M6 与威胁模型「代理头伪造」：
+// 设计口径见 docs/archive/auth-multi/PLAN.md M6 与威胁模型「代理头伪造」：
 // 只有 PI_HUB_TRUST_PROXY=1 + 共享 secret 命中 + 来源在可信网段里，才认身份头。只用 node 内置模块。
 import { createHash, timingSafeEqual } from "node:crypto";
 
