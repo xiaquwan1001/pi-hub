@@ -44,7 +44,7 @@ export async function run(ctx) {
       ? "重启后会重建中断的会话并投一条「继续」提示（只 open，不重发被中断的那一轮请求、不跑工具）。"
       : resume.value === false
         ? "重启后不会重建中断的会话（--no-resume）。"
-        : "重启后是否重建会话：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 的开关（默认开）。";
+        : "重启后是否重建会话：按 settings.json / PI_HUB_RESUME_AFTER_RESTART 的开关（T5 冻结默认关；要开加 --resume，或在 settings.json 写 resumeAfterRestart=true / 设 PI_HUB_RESUME_AFTER_RESTART=1）。";
   const guard = await confirmLiveGuard(ctx, { action: "重启", port, token, resumeText });
   if (!guard.proceed) return guard.code;
   const selection = resolveResumeSelection(ctx.argv ?? [], guard.live?.rows ?? []);

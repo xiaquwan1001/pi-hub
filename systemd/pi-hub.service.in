@@ -14,7 +14,7 @@ Type=simple
 # PATH 上的 pi-hub 未必是这份代码（0.17.6 / 0.21.0 事故就是这么来的）。
 ExecStart=__NODE__ __ENTRY__ serve
 # 开机首次拉起前检查并安装新版（同一 boot 只查一次；失败由 `-` 忽略，照常启动旧版）。
-# 可用 settings.autoUpdate.boot=false 或 PI_HUB_AUTO_UPDATE_BOOT=off 关闭。
+# 默认关（T5 冻结）；要开就设 settings.autoUpdate.boot=true 或 PI_HUB_AUTO_UPDATE_BOOT=on。
 ExecStartPre=-__NODE__ __ENTRY__ update --auto-boot
 # ExecStartPre 的更新安装最多 60s（cli 内部还有硬超时），给 systemd 留充足余量。
 TimeoutStartSec=120

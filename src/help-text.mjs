@@ -180,8 +180,8 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 成功装完默认重启 hub 让新版生效（--no-restart 跳过）。
 
 自动更新（另一条入口，不需要人工确认）：
-  · 开机：systemd ExecStartPre 调 \`update --auto-boot\`，同一 boot 只检查一次（默认开）；
-    settings.autoUpdate.boot=false 或 PI_HUB_AUTO_UPDATE_BOOT=off 关闭。
+  · 开机：systemd ExecStartPre 调 \`update --auto-boot\`，同一 boot 只检查一次（T5 冻结默认关）；
+    要开就设 settings.autoUpdate.boot=true 或 PI_HUB_AUTO_UPDATE_BOOT=on（off/false 关）。
   · 首次 cli start：交互终端里有新版会问「现在更新再启动？[y/N]」（拒绝后同一版本不再追问）。
   · 空闲时段：settings.autoUpdate.idle=true 时，每日 at 之后且连续空闲 idleMinutes 分钟自动安装并重启。
   · web/protocol：npm 安装 pi-hub-server 自带 packages/web/dist 与 packages/protocol（均已并入服务端，
@@ -200,8 +200,9 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
                      [--auto-update-boot on|off] [--auto-update-idle on|off]
                      [--auto-update-at HH:MM] [--auto-update-idle-minutes N]
 
-写 ~/.config/systemd/user/pi-hub.service（模板 systemd/pi-hub.service.in 渲染，
-ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-hub/hub.env（0600）：
+写 ~/.config/pi-hub/hub.env（0600），并打印渲染好的 systemd unit 正文供手工复制
+（模板 systemd/pi-hub.service.in，ExecStart 用绝对的 node + 入口路径，不依赖 PATH）：
+**不写** ~/.config/systemd/user/pi-hub.service（T5 冻结；手工写入见 docs/DEPLOYMENT.md）。
   --host H / --port N   写进 hub.env 的 PI_HUB_HOST / PI_HUB_PORT
   --max-live N          同时存活会话上限的部署种子（0–1000000，0=不限；运行时可再改，读值看 pi-hub status）
   --max-live reset      删掉 settings.json 里的 maxLive，回到 hub.env 种子 / 默认 0（不限）
@@ -220,7 +221,7 @@ ExecStart 用绝对的 node + 入口路径，不依赖 PATH）与 ~/.config/pi-h
   --auto-update-idle on|off       空闲时段自动更新（默认 off）
   --auto-update-at HH:MM          空闲窗口开始时间（本地时间，默认 03:00）
   --auto-update-idle-minutes N    窗口内需连续空闲多久（默认 10 分钟）
-  --dry-run / --print   只打印要写的文件全文（含渲染好的 unit 模板），不执行任何 systemctl、不落盘
+  --dry-run / --print   只打印要写的 hub.env 全文与渲染好的 unit 正文，不执行任何 systemctl、不落盘
   --restart             【T5 冻结跳过】装完不自动重启 hub（systemd 重启冻结；请手工操作）
   （隐藏）--unit <name>  用临时单元名（只给冒烟脚本用；默认 pi-hub）
 

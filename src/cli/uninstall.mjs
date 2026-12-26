@@ -102,10 +102,10 @@ export async function run(ctx) {
     console.log("# pi-hub uninstall（systemd 卸载已冻结：不删 unit、不调用 systemctl；手工步骤见 docs/DEPLOYMENT.md）");
     console.log(`# 单元目录 ${dir}`);
     console.log("手工命令：");
-    for (const unit of unitFiles) console.log(`  · systemctl --user disable --now ${unit.name}`);
-    for (const unit of unitFiles) console.log(`  · 手工删除 ${unit.path}`);
     if (frontUnits.length) console.log(`  · 还有前门/两色单元（${frontUnits.map((u) => u.name).join(", ")}）；前门热更新已冻结，按 docs/DEPLOYMENT.md 手工清理`);
     if (bgExists) console.log(`  · 手工清理 ${bgDir}/（blue.env / green.env / ACTIVE）`);
+    // disable → 删 unit → daemon-reload 的完整顺序只在一处打（`manualUninstallSteps`），
+    // 以前这里又打了一遍 disable/手工删除，输出里同一组步骤重复两遍。
     for (const step of manualUninstallSteps({ dir: unitDir(process.env), unitName })) console.log(`  · ${step}`);
     if (purge) {
       for (const file of purgeFiles) {
