@@ -4,6 +4,10 @@
  * `handoffs.json` 是 hub 自有的持久状态（0600，CONFIG_DIR 下）——属 T4「handoff/血缘移回
  * peer-session」的退回对象；本轮冻结现状、不新增字段/触发面。保留的只读血缘展示仍以
  * pi 会话头 `parentSession`（pi 原生）为另一真源。收薄/退回方案见 T4 报告未决项。
+ *
+ * T9 口径：会话血缘（嵌套 `lineage` 与会话行的平铺 `parentId`）**只读派生** —— hub 记录优先，
+ * 缺了按 pi 会话头 `parentSession`（`server.mjs#lineageForRow`）；`handoffs.json` 只是 hub 自有
+ * 补充状态（relation/kind/goal/at 这些 pi 头没有的语义），写侧等 peer-session 插件承接后再定去留。
  */
 // 交接血缘（`parentId` / `handedOffTo`）的唯一真源：内存表 + `handoffs.json`（0600）。
 //

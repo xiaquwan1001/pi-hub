@@ -314,6 +314,8 @@ try {
     check("路由：hub 后补的父边让 P 的 lineage 指 G（source=hub）+ pi 子会话入 childIds",
       p?.lineage?.parentId === G && p.lineage.source === "hub" && p.lineage.childIds.includes(C), JSON.stringify(p?.lineage ?? null));
     check("路由：平铺 parentId/handedOffTo 仍保留（老字段不删）", p?.parentId === G && p?.handedOffTo === undefined, JSON.stringify({ parentId: p?.parentId, handedOffTo: p?.handedOffTo }));
+    // maintenance-slim-r2 T9：平铺 parentId 与嵌套 lineage 同一份只读派生（缺 hub 记录时按 pi 会话头）。
+    check("路由：平铺 parentId 也按 pi 头派生（只读，无 handoffs.json 记录）", c?.parentId === P && c?.handedOffTo === undefined, JSON.stringify({ parentId: c?.parentId, handedOffTo: c?.handedOffTo }));
     check("路由：混合链 depth=2（C 的父边 pi、祖边 hub）", c?.lineage?.depth === 2, JSON.stringify(c?.lineage ?? null));
     const detail = await api("GET", `/v1/sessions/${C}`);
     check("GET /v1/sessions/:id 也带 lineage", detail.body?.lineage?.parentId === P && detail.body.lineage.source === "pi", JSON.stringify(detail.body?.lineage ?? null));

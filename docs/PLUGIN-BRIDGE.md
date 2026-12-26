@@ -64,7 +64,7 @@ src/plugin-boundary/
 
 - **依赖声明（T4 收薄）**：三份插件契约包在 `package.json#devDependencies` 声明（不锁精确版本：当前下限
   `pi-auto-unattended >=7.6.1`、`pi-mailbox >=0.16.1`、`pi-session-integrity >=0.12.0`），
-  **不再是 hub 运行时依赖**，不随 `npm i -g pi-hub-server` 安装；`dependencies` 已清空（T6 / D5：`pi-hub-protocol`
+  **不再是 hub 运行时依赖**，不随 `npm i -g pi-hub-server` 安装；`dependencies` 已清空（T6 / D5：协议
   也并入 `packages/protocol/`，不再是 npm 依赖）。
   实际装上版本从 `node_modules` 实测，由 `test/plugin-core-api.mjs` 核对（不在此写死版本号）。
 - **缺包 fail-open**：`contracts.mjs` 对三份契约全部走 `createRequire` + try/catch。缺 `pi-session-integrity/core`
@@ -114,3 +114,19 @@ src/plugin-boundary/
 `sudo-bridge.mjs` 由 `sudo-bridge-protocol.mjs` / `sudo-bridge-request.mjs` 拆分、`attach-relay.mjs` 由
 `attach-relay-config.mjs` 拆分，以满足单文件 ≤500 行预算；`contracts.mjs` 是三份插件契约的唯一加载点，
 勿再在核心就地补实现。
+
+## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
+
+T9 通过 mailbox / peer-session 唤起插件侧协同（插件侧回执会话 `426bb9be-9809-4fd1-b862-0d45a7bcf705`，
+mail id `t9-plugin-receipt-426bb9be`；明细与阻塞见 `docs/maintenance-slim-r2/T9-REPORT.md`）。
+本批**不动协议契约**（`packages/protocol/**` 与本仓 `check-*.mjs` 均由上层 lane 持有），
+所以 hub 侧只做「冻结 / 收薄 / legacy 标记」与不依赖契约的行为收拢：
+
+| 能力 | hub 现状（冻结/收薄） | 插件侧承接（回执） | hub 侧下一协议批次动作 |
+|---|---|---|---|
+| sudo bridge | `sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `bridge_request` 事件 / `extensions/hub-sudo-gate.js` **冻结不动**；通用 `ui_request` 映射保持 | 新增 `pi-sudo-gate`（`ctx.ui.confirm`/`input` 走通用 `ui_request`）；密码 `input` 遮罩需 hub 下一批给 `ui_request` additive 标记 | 删 bridge 三文件 + 4 env + `/bridge/:reqId` + 两事件 + 三个 bridge 错误码（先 legacy 后删）；只留 `ui_request`/`ui_notify` 与 `POST /v1/sessions/:id/ui/:uiId` |
+| boot 面板/开机名单 | `boot-config.mjs` + 4 个 boot 端点**冻结**（不扩展；本批不改协议故不删端点） | `pi-auto-boot` 加 `./contract` 出口承接读写/校验语义（计划 `0.1.3 → 0.2.0`） | 插件发版后端点标 legacy → 下一协议版本只读化/删除 |
+| handoff/血缘 | `handoff.mjs` 与 `/v1/handoff` **冻结**；血缘**只读派生**（嵌套 `lineage` 与会话行平铺 `parentId` 同源：hub `handoffs.json` 优先，缺了按 pi 会话头 `parentSession`）；`handoffs.json` 视为 hub 自有补充状态 | `pi-peer-agent` / `pi-agent-handoff` 改走通用 `POST /v1/sessions` + prompt/abort/stop（`pi-peer-agent 0.7.4→0.8.0`、`pi-agent-handoff 0.14.7→0.15.0`） | 需先裁定窄令牌放行面（会话令牌现只放 `/v1/handoff*` + prompt/abort/lease），再谈 `/v1/handoff` legacy/删除 |
+| auto 判活策略 | `auto-status.mjs` 归一/阈值层**冻结**（现有变异阴控锚点不动）；缺包/版本不符 fail-open | `pi-auto-core/contract` additive 导出 `PARKED_GRACE_MS`/`WAITING_GRACE_MS`/`OFF_IDLE_MS` 与归一/判据函数（`AUTO_API_VERSION 3→4`） | 插件发版后 hub 改薄调用 + `SUPPORTED_AUTO_CONTRACT_VERSIONS` 加 4，并同步改锚点 |
+| mailbox 入口 | 唯一薄调用仍在 `contracts.mjs#sendMailboxMessage`（`from` 默认 `pi-hub`、`expiresAt=now+10min`）；无 hub 侧第二实现 | `mailbox-send` 增 `--expires-at` 等完整字段（`pi-mailbox 0.17.0→0.18.0`；契约 `contractVersion: 2` 不变） | 插件发版后 hub 改调插件 CLI/入口（不加回运行时依赖），fail-open/明确报错口径不变 |
+

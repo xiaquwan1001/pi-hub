@@ -110,7 +110,7 @@ import { errorEnvelopeExtra, retryAfterHeaders } from "./error-envelope.mjs";
 import { sessionsDigest } from "./global-cursor.mjs";
 import { createPromptIdempotency } from "./prompt-idem.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
-import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
+import { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
 
@@ -969,6 +969,23 @@ const LINEAGE_CTX = {
 const lineageFor = (id) => sessionLineage(id, LINEAGE_CTX);
 
 /**
+ * 会话行的平铺血缘字段（老客户端用；只增字段，没有血缘时不出现这两个键）：
+ * 与嵌套 `lineage` 同一份只读派生 —— hub 的 `handoffs.json` 记录优先，缺了按 pi 会话头
+ * `parentSession` 派生（maintenance-slim-r2 T9：血缘只读派生自 pi 文件）；`handedOffTo` 仍只有
+ * hub 的 relation=handoff 记录能给（pi 会话头没有交棒语义）。
+ * @param {string} id
+ * @returns {{lineage: object, parentId?: string, handedOffTo?: string}}
+ */
+const lineageForRow = (id) => {
+  const lineage = lineageFor(id);
+  const out = { lineage };
+  if (lineage.parentId) out.parentId = lineage.parentId;
+  const child = handedOffTo(id);
+  if (child) out.handedOffTo = child;
+  return out;
+};
+
+/**
  * 子会话索引（**进程内**，不塞 registry）：`childId -> {file, parentId, runId, mtimeMs}`。
  *
  * 为什么不进全局会话扫描面：`sessions-index` 只列一级会话文件（数千文件的目录扫描是热点），
@@ -1116,10 +1133,9 @@ function mergedSessions(
       // parked（pi-auto 联动，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
       ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting } : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
-      // 交接血缘（只增字段，没有血缘的行不出现这两个键）
-      ...lineageFields(entry.id),
-      // 只增字段：嵌套血缘（pi 的 parentSession 与 hub 的 handoffs.json 聚合成一条）
-      lineage: lineageFor(entry.id),
+      // 交接血缘（只增字段，没有血缘的行不出现这两个键）：平铺 + 嵌套同一份只读派生
+      // （pi 的 parentSession 与 hub 的 handoffs.json 聚合）
+      ...lineageForRow(entry.id),
       // 只增字段：`empty` = 这条会话没真的聊过（磁盘没有 message 记录、live 也没首条提问、没命名）
       empty: Boolean(entry.empty) && !entry.preview && !session?.name && !livePreview(session),
     };
@@ -1135,7 +1151,7 @@ function mergedSessions(
     const waiting = resolveWaiting(rowInput, liveObj);
     const contentMs = contentUpdatedAtMs(session.sessionFile ?? liveObj?.sessionFile, liveObj?.lastContentAt);
     const liveUpdatedAt = contentMs > 0 ? new Date(contentMs).toISOString() : (typeof session.startedAt === "string" ? session.startedAt : null);
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageFields(id), lineage: lineageFor(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageForRow(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -3723,8 +3739,7 @@ export function createHubServer({
               index: { id: sessionId, name: null, cwd: null, file: undefined },
               live: false,
               readOnly: true,
-              ...lineageFields(sessionId),
-              lineage: lineageFor(sessionId),
+              ...lineageForRow(sessionId),
             });
           }
           const { live, entry } = await resolveTarget(registry, sessionId);
@@ -3741,7 +3756,7 @@ export function createHubServer({
               : null;
           // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
           // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...(coldRelay ? { relay: coldRelay } : {}), ...lineageFields(sessionId), lineage: lineageFor(sessionId) });
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...(coldRelay ? { relay: coldRelay } : {}), ...lineageForRow(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
