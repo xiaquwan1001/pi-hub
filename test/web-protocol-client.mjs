@@ -17,10 +17,10 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
-const WEB = path.resolve(HUB, "..", "pi-hub-web");
+const WEB = path.resolve(HUB, "packages", "web");
 
-const generated = await import("../../pi-hub-web/protocol.generated.js");
-const pc = await import("../../pi-hub-web/protocol-client.js");
+const generated = await import("../packages/web/protocol.generated.js");
+const pc = await import("../packages/web/protocol-client.js");
 const {
   DEFAULT_RETRY_AFTER_MS,
   capabilitiesOf,

@@ -1,28 +1,27 @@
 #!/usr/bin/env node
 /**
- * 发布形态门（suite-decouple-ui-i18n-r1 G1 / DEC1）：`npm pack` 出来的 pi-hub-server 包，
- * 在**没有兄弟仓**的临时目录按 npm 安装布局解开后，必须能独立活。解耦之后「源码目录里能跑」
- * 不等于「npm 装完能跑」：静态面找 web 的候选路径、旧 monorepo 路径兜底、依赖解析都可能只在
- * 套件目录里成立。本门把发布形态实测成判据：
+ * 发布形态门（suite-decouple-ui-i18n-r1 G1 / DEC1；repo-slim-r1 G1 改为 server 自带 web）：
+ * `npm pack` 出来的 pi-hub-server 包，在**没有兄弟仓**的临时目录按 npm 安装布局解开后，必须能独立活。
+ * web 已并入 server：默认包自带 `packages/web/dist`，静态面默认即可用；旧 `web/`、`protocol/`
+ * 兜底目录不进发布包。
  *
- *   R1 `npm pack` 出 tarball，且包形状正确：含 package/src/server.mjs、package/package.json，
- *      **不含** package/web/、package/protocol/（旧 monorepo 兜底目录不进发布包 ⇒ 不是发布必需）；
+ *   R1 `npm pack` 出 tarball，且包形状正确：含 package/package.json、package/src/server.mjs、
+ *      package/packages/web/dist/{index.html,app.js,.build.json}；不含 package/web/、package/protocol/。
  *      解到 `<tmp>/install/node_modules/pi-hub-server`（npm 安装布局），第三方依赖按 npm 布局
  *      链接自本仓 node_modules（**不出网**；本门验的是 server 包自身在发布形态里的行为，
- *      不是依赖解析），**不装** pi-hub-web。
- *   R2 无 web 形态（无兄弟仓、无 node_modules/pi-hub-web、无 PI_HUB_WEB_ROOT）：
- *      `/v1/health` 200 ok=true；`/`、`/index.html`、`/app.js` 明确 404（或 503）且进程不崩
- *      （再问一次 `/v1/health` 仍 200）。
- *   R3 显式 `PI_HUB_WEB_ROOT=<pi-hub-web/dist>`：`/`、`/index.html`、`/app.js` 200
- *      （index.html 是 text/html；静态面随显式根恢复）。
+ *      不是依赖解析）。
+ *   R2 默认形态（自带 packages/web/dist，无 PI_HUB_WEB_ROOT）：`/v1/health` 200 ok=true；
+ *      `/`、`/index.html`、`/app.js` 200（index 是 text/html、app.js 是 javascript）。
+ *   R3 显式 `PI_HUB_WEB_ROOT=<另一目录的 dist>`：覆盖默认自带 dist，`/`、`/index.html`、`/app.js` 200。
+ *   R4 `PI_HUB_WEB=off` 纯 API 形态：`/v1/health` 200 ok=true；`/`、`/index.html`、`/app.js` 404/503。
  *
  * 隔离：探针每次在临时 config/upload/session 目录 + 端口 0 + 127.0.0.1 起实例，结束必 close；
  *      探针自带 AbortSignal 超时，父进程 execFileSync 再套 120 s 兜底。
- * 退出码：0=全 PASS / 1=FAIL / 77=只有 SKIP（缺 npm/tar、缺本仓依赖未 `npm i`、缺 web 源码无从
+ * 退出码：0=全 PASS / 1=FAIL / 77=只有 SKIP（缺 npm/tar、缺本仓依赖未 `npm i`、缺 web 源无从
  *      造 R3 的 dist —— 环境前提缺失，SKIP 不算绿）。
- * `--selftest`：阴性控制 —— ① 把解包后的 `/v1/health` 路由改坏，R2 判定必须翻红；
- *      ② 把 PI_HUB_WEB_ROOT 指到空目录，R3 判定必须翻红；③ 把 tarball 解出的包塞进 package/web/
- *      目录后，R1 包形状判定必须翻红。基线必须全绿，恢复后必须回绿。
+ * `--selftest`：阴性控制 —— ① tarball 改坏/去掉 packages/web/dist 或塞进 package/web/ ⇒ R1 翻红；
+ *      ② 把解包后的 `/v1/health` 路由改坏 ⇒ R2 翻红；③ PI_HUB_WEB_ROOT 指空目录 ⇒ R3 翻红（证覆盖生效）；
+ *      ④ 删掉解包后的自带 packages/web/dist ⇒ R2 默认形态翻红（证不自带 web 就不绿）。基线全绿，恢复后回绿。
  *
  * 用法：node scripts/check-pack-install.mjs [--selftest]
  */
@@ -32,15 +31,14 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { WEB_ROOT } from "./repo-paths.mjs";
+
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const HUB = path.resolve(path.dirname(SELF), "..");
-const SUITE = path.resolve(HUB, "..");
-/** web 仓：env 覆盖 > 兄弟仓 > 旧布局兜底；只用于 R3 的 `dist`（没有就 SKIP）。 */
-const WEB_REPO = [process.env.PI_HUB_WEB_REPO, path.join(SUITE, "pi-hub-web"), path.join(HUB, "web")]
-  .filter(Boolean)
-  .find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? path.join(SUITE, "pi-hub-web");
+/** web 源目录（repo-slim-r1 G1：仓内 packages/web；只用于 R3 的 `dist`，没有就 SKIP）。 */
+const WEB_REPO = WEB_ROOT;
 
 const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 /** R2 接受的「没有静态面」状态码：404 是哑托管的裁决；503 只留给显式宣告不可用。 */
@@ -88,55 +86,86 @@ process.exit(0);
 `;
 
 // ---------- 判定（纯函数：main 与 --selftest 共用同一份） ----------
-/** R2：无 web 形态 —— health 200 ok，静态面 3 条明确 404/503，之后再问 health 仍 200。 */
-export function noWebProblems(probe) {
-  if (!probe) return ["探针没有产出结果（实例起不来/超时）"];
-  if (probe.error) return [`探针异常：${String(probe.error).split("\n")[0]}`];
+/** 通用健康判定：health 前后各一次 200 ok=true。 */
+function healthProblems(probe, label) {
+  if (!probe) return [`${label}：探针没有产出结果（实例起不来/超时）`];
+  if (probe.error) return [`${label}：探针异常：${String(probe.error).split("\n")[0]}`];
   const problems = [];
-  for (const [label, health] of [["首问", probe.healthBefore], ["再问", probe.healthAfter]]) {
-    if (!health) problems.push(`无 web 形态：${label} /v1/health 没有读数`);
+  for (const [when, health] of [["首问", probe.healthBefore], ["再问", probe.healthAfter]]) {
+    if (!health) problems.push(`${label}：${when} /v1/health 没有读数`);
     else if (health.status !== 200 || health.healthy !== true) {
-      problems.push(`无 web 形态：${label} /v1/health → ${health.status}（应 200 ok=true）`);
+      problems.push(`${label}：${when} /v1/health → ${health.status}（应 200 ok=true）`);
     }
   }
-  for (const s of probe.statics ?? []) {
-    if (!ABSENT_STATUS.has(s.status)) {
-      problems.push(`无 web 形态：${s.pathname} → ${s.status}（应 404 或 503，不能 200/500）`);
-    }
-  }
-  if ((probe.statics ?? []).length !== 3) problems.push("无 web 形态：静态面探针条数不是 3");
+  if ((probe.statics ?? []).length !== 3) problems.push(`${label}：静态面探针条数不是 3`);
   return problems;
 }
 
-/** R3：显式 PI_HUB_WEB_ROOT 指向 dist —— 3 条静态面 200，index 是 text/html。 */
-export function withWebProblems(probe) {
-  if (!probe) return ["探针没有产出结果（实例起不来/超时）"];
-  if (probe.error) return [`探针异常：${String(probe.error).split("\n")[0]}`];
-  const problems = [];
-  if (probe.healthBefore?.status !== 200 || probe.healthBefore?.healthy !== true) {
-    problems.push(`显式 web 根：/v1/health → ${probe.healthBefore?.status}（应 200 ok=true）`);
-  }
-  const byPath = new Map((probe.statics ?? []).map((s) => [s.pathname, s]));
+/** R2：默认形态 —— 自带 packages/web/dist：health 200 ok，静态面 3 条 200 且类型正确。 */
+export function bundledWebProblems(probe) {
+  const label = "默认自带 web";
+  const problems = healthProblems(probe, label);
+  const byPath = new Map((probe?.statics ?? []).map((s) => [s.pathname, s]));
   for (const p of ["/", "/index.html", "/app.js"]) {
     const s = byPath.get(p);
-    if (!s) problems.push(`显式 web 根：没有 ${p} 的读数`);
-    else if (s.status !== 200) problems.push(`显式 web 根：${p} → ${s.status}（应 200）`);
+    if (!s) problems.push(`${label}：没有 ${p} 的读数`);
+    else if (s.status !== 200) problems.push(`${label}：${p} → ${s.status}（应 200）`);
   }
   const index = byPath.get("/index.html");
   if (index && index.status === 200 && !/text\/html/.test(index.contentType)) {
-    problems.push(`显式 web 根：/index.html content-type = ${JSON.stringify(index.contentType)}（应 text/html）`);
+    problems.push(`${label}：/index.html content-type = ${JSON.stringify(index.contentType)}（应 text/html）`);
   }
   const app = byPath.get("/app.js");
   if (app && app.status === 200 && !/javascript/.test(app.contentType)) {
-    problems.push(`显式 web 根：/app.js content-type = ${JSON.stringify(app.contentType)}（应 javascript）`);
+    problems.push(`${label}：/app.js content-type = ${JSON.stringify(app.contentType)}（应 javascript）`);
   }
   return problems;
 }
 
-/** R1：发布包形状 —— 必需文件在场，旧 monorepo 兜底目录不在包里。 */
+/** R3：显式 PI_HUB_WEB_ROOT 指向另一目录的 dist —— 3 条静态面 200，index 是 text/html。 */
+export function withWebProblems(probe) {
+  const label = "显式 web 根";
+  const problems = healthProblems(probe, label);
+  const byPath = new Map((probe?.statics ?? []).map((s) => [s.pathname, s]));
+  for (const p of ["/", "/index.html", "/app.js"]) {
+    const s = byPath.get(p);
+    if (!s) problems.push(`${label}：没有 ${p} 的读数`);
+    else if (s.status !== 200) problems.push(`${label}：${p} → ${s.status}（应 200）`);
+  }
+  const index = byPath.get("/index.html");
+  if (index && index.status === 200 && !/text\/html/.test(index.contentType)) {
+    problems.push(`${label}：/index.html content-type = ${JSON.stringify(index.contentType)}（应 text/html）`);
+  }
+  const app = byPath.get("/app.js");
+  if (app && app.status === 200 && !/javascript/.test(app.contentType)) {
+    problems.push(`${label}：/app.js content-type = ${JSON.stringify(app.contentType)}（应 javascript）`);
+  }
+  return problems;
+}
+
+/** R4：PI_HUB_WEB=off 纯 API 形态 —— health 200 ok，静态面 3 条明确 404/503。 */
+export function offWebProblems(probe) {
+  const label = "纯 API（PI_HUB_WEB=off）";
+  const problems = healthProblems(probe, label);
+  for (const s of probe?.statics ?? []) {
+    if (!ABSENT_STATUS.has(s.status)) {
+      problems.push(`${label}：${s.pathname} → ${s.status}（应 404 或 503，不能 200/500）`);
+    }
+  }
+  return problems;
+}
+
+/** R1：发布包形状 —— 必需文件在场（含 packages/web/dist），旧 monorepo 兜底目录不在包里。 */
 export function tarballProblems(entries) {
   const problems = [];
-  for (const need of ["package/package.json", "package/src/server.mjs", "package/bin/pi-hub.mjs"]) {
+  for (const need of [
+    "package/package.json",
+    "package/src/server.mjs",
+    "package/bin/pi-hub.mjs",
+    "package/packages/web/dist/index.html",
+    "package/packages/web/dist/app.js",
+    "package/packages/web/dist/.build.json",
+  ]) {
     if (!entries.includes(need)) problems.push(`tarball 缺 ${need}`);
   }
   for (const legacy of ["package/web/", "package/protocol/"]) {
@@ -176,11 +205,10 @@ function setup() {
 
   const entries = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8", timeout: 180000 }).split(/\r?\n/).filter(Boolean);
 
-  // 第三方依赖按 npm 布局链接自本仓 node_modules（不出网）；刻意不装 pi-hub-web（R2 = 无 web 形态）。
+  // 第三方依赖按 npm 布局链接自本仓 node_modules（不出网）；server 已不再依赖 npm pi-hub-web（web 仓内自带）。
   const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")).dependencies ?? {});
   const missing = [];
   for (const dep of deps) {
-    if (dep === "pi-hub-web") continue;
     const src = path.join(HUB, "node_modules", dep);
     if (!fs.existsSync(src)) {
       missing.push(dep);
@@ -233,13 +261,20 @@ function runProbe(setup, runDir, extraEnv = {}) {
   }
 }
 
-/** R3 的 web dist：优先用 web 仓现成 dist；没有就用 web 仓 build.mjs 构建到临时目录（不写仓）。 */
+/**
+ * R3 的 web dist：必须落在**另一目录**（证 PI_HUB_WEB_ROOT 显式覆盖生效，不是又命中了包内自带 dist）。
+ * 优先把仓内 `packages/web/dist` 拷到临时目录；没有就调用 web 构建器构建到临时目录（不写仓）。
+ */
 function resolveWebDist(tmp) {
-  if (!fs.existsSync(path.join(WEB_REPO, "app.js"))) return { dist: null, why: `缺 web 仓（${WEB_REPO}）` };
+  if (!fs.existsSync(path.join(WEB_REPO, "app.js"))) return { dist: null, why: `缺 web 源目录（${WEB_REPO}）` };
   const dist = path.join(WEB_REPO, "dist");
-  if (fs.existsSync(path.join(dist, "index.html"))) return { dist, why: null };
+  if (fs.existsSync(path.join(dist, "index.html"))) {
+    const copy = path.join(tmp, "web-override-dist");
+    fs.cpSync(dist, copy, { recursive: true });
+    return { dist: copy, why: null };
+  }
   const build = path.join(WEB_REPO, "scripts", "build.mjs");
-  if (!fs.existsSync(build)) return { dist: null, why: `web 仓无 dist 且无 scripts/build.mjs（${WEB_REPO}）` };
+  if (!fs.existsSync(build)) return { dist: null, why: `web 无 dist 且无 scripts/build.mjs（${WEB_REPO}）` };
   const out = path.join(tmp, "web-dist");
   try {
     execFileSync(process.execPath, [build, "--out", out], { stdio: "pipe", encoding: "utf8", timeout: 180000 });
@@ -284,7 +319,7 @@ async function main() {
   let rc = 0;
   try {
     const rows = [];
-    const r1Details = [`tarball 条目 ${entries.length} 条；解到 ${path.relative(tmp, setupResult.pkgDir)}（无 pi-hub-web）`];
+    const r1Details = [`tarball 条目 ${entries.length} 条；解到 ${path.relative(tmp, setupResult.pkgDir)}（自带 packages/web/dist）`];
     const r1Problems = tarballProblems(entries);
     if (missing.length) r1Details.push(`依赖未链接（本仓 node_modules 缺）：${missing.join(", ")}`);
     if (missing.length && r1Problems.length === 0) {
@@ -294,33 +329,33 @@ async function main() {
         id: "R1",
         name: "npm pack + 解包成 npm 安装布局",
         status: r1Problems.length ? "FAIL" : "PASS",
-        details: r1Problems.length ? r1Problems : [...r1Details, "含 src/server.mjs、不含 package/web/ 与 package/protocol/"],
+        details: r1Problems.length ? r1Problems : [...r1Details, "含 src/server.mjs 与 packages/web/dist；不含 package/web/ 与 package/protocol/"],
       });
 
-      // R2：无 web 形态
-      const noWebProbe = runProbe(setupResult, path.join(tmp, "run-noweb"));
-      const r2Problems = noWebProblems(noWebProbe);
+      // R2：默认发布形态（包自带 web dist）
+      const bundledProbe = runProbe(setupResult, path.join(tmp, "run-bundled"));
+      const r2Problems = bundledWebProblems(bundledProbe);
       rows.push({
         id: "R2",
-        name: "无 web 形态：/v1/health 200 + 静态面明确 404/503（不崩）",
+        name: "默认形态：自带 packages/web/dist，/v1/health 200 + 静态面 200",
         status: r2Problems.length ? "FAIL" : "PASS",
         details: r2Problems.length
           ? r2Problems
           : [
-              `health 200 ok（端口 ${noWebProbe.port}）；静态面 ${noWebProbe.statics.map((s) => `${s.pathname}=${s.status}`).join(" ")}；再问 health 200`,
+              `health 200 ok（端口 ${bundledProbe.port}）；静态面 ${bundledProbe.statics.map((s) => `${s.pathname}=${s.status}`).join(" ")}；index=${bundledProbe.statics[1]?.contentType}`,
             ],
       });
 
-      // R3：显式 PI_HUB_WEB_ROOT = web dist
+      // R3：显式 PI_HUB_WEB_ROOT = 另一目录的 dist（覆盖自带 dist）
       const { dist, why } = resolveWebDist(tmp);
       if (!dist) {
-        rows.push({ id: "R3", name: "显式 PI_HUB_WEB_ROOT 指向 dist：静态面 200", status: "SKIP", details: [why] });
+        rows.push({ id: "R3", name: "显式 PI_HUB_WEB_ROOT 指向另一目录 dist：静态面 200", status: "SKIP", details: [why] });
       } else {
         const withWebProbe = runProbe(setupResult, path.join(tmp, "run-webroot"), { PI_HUB_WEB_ROOT: dist });
         const r3Problems = withWebProblems(withWebProbe);
         rows.push({
           id: "R3",
-          name: "显式 PI_HUB_WEB_ROOT 指向 dist：静态面 200",
+          name: "显式 PI_HUB_WEB_ROOT 指向另一目录 dist：静态面 200",
           status: r3Problems.length ? "FAIL" : "PASS",
           details: r3Problems.length
             ? r3Problems
@@ -330,6 +365,18 @@ async function main() {
               ],
         });
       }
+
+      // R4：PI_HUB_WEB=off 纯 API
+      const offProbe = runProbe(setupResult, path.join(tmp, "run-off"), { PI_HUB_WEB: "off" });
+      const r4Problems = offWebProblems(offProbe);
+      rows.push({
+        id: "R4",
+        name: "PI_HUB_WEB=off 纯 API：/v1/health 200 + 静态面 404/503",
+        status: r4Problems.length ? "FAIL" : "PASS",
+        details: r4Problems.length
+          ? r4Problems
+          : [`health 200 ok；静态面 ${offProbe.statics.map((s) => `${s.pathname}=${s.status}`).join(" ")}`],
+      });
 
       if (flag("--selftest")) rc = selftest({ setupResult, tmp, dist, rows }) ? 0 : 1;
     }
@@ -347,16 +394,21 @@ function selftest({ setupResult, tmp, dist, rows }) {
     console.log(`${cond ? "SELFTEST OK" : "SELFTEST FAIL"} ${name}`);
     if (!cond) bad++;
   };
-  // 基线：已跑完的三行必须全绿（R3 可能是 SKIP，但绝不能是 FAIL）
+  // 基线：已跑完的四行必须全绿（R3 缺 web 源时 SKIP，但绝不能是 FAIL）
   ok(
-    "基线：R1/R2 PASS（R3 PASS 或 SKIP）",
+    "基线：R1/R2/R4 PASS（R3 PASS 或 SKIP）",
     rows.every((r) => r.status === "PASS" || (r.id === "R3" && r.status === "SKIP")),
   );
 
-  // 坏样本 ①：tarball 塞进旧 monorepo 兜底目录 package/web/ ⇒ R1 判定必须翻红
+  // 坏样本 ①：tarball 塞进旧 monorepo 兜底目录 package/web/ 或缺 packages/web/dist ⇒ R1 判定必须翻红
   ok(
     "R1 坏样本：tarball 含 package/web/ → 判定翻红",
     tarballProblems([...setupResult.entries, "package/web/app.js"]).some((p) => p.includes("package/web/")),
+  );
+  ok(
+    "R1 坏样本：tarball 去掉 packages/web/dist → 判定翻红",
+    tarballProblems(setupResult.entries.filter((e) => !e.startsWith("package/packages/web/dist/")))
+      .some((p) => p.includes("package/packages/web/dist/")),
   );
 
   // 坏样本 ②：把解包后的 /v1/health 路由改坏 ⇒ R2 判定必须翻红（且恢复后回绿）
@@ -368,15 +420,15 @@ function selftest({ setupResult, tmp, dist, rows }) {
     try {
       fs.writeFileSync(serverFile, broken);
       const brokenProbe = runProbe(setupResult, path.join(tmp, "run-bad-health"));
-      ok("R2 坏样本：/v1/health 路由改坏 → 判定翻红", noWebProblems(brokenProbe).length > 0);
+      ok("R2 坏样本：/v1/health 路由改坏 → 判定翻红", bundledWebProblems(brokenProbe).length > 0);
     } finally {
       fs.writeFileSync(serverFile, original);
     }
     const recovered = runProbe(setupResult, path.join(tmp, "run-recovered"));
-    ok("R2 恢复后回绿", noWebProblems(recovered).length === 0);
+    ok("R2 恢复后回绿", bundledWebProblems(recovered).length === 0);
   }
 
-  // 坏样本 ③：PI_HUB_WEB_ROOT 指到空目录 ⇒ R3 判定必须翻红
+  // 坏样本 ③：PI_HUB_WEB_ROOT 指到空目录 ⇒ R3 判定必须翻红（覆盖自带 dist 仍然生效）
   const emptyRoot = path.join(tmp, "empty-web-root");
   fs.mkdirSync(emptyRoot, { recursive: true });
   const emptyProbe = runProbe(setupResult, path.join(tmp, "run-empty-root"), { PI_HUB_WEB_ROOT: emptyRoot });
@@ -385,6 +437,24 @@ function selftest({ setupResult, tmp, dist, rows }) {
     const goodProbe = runProbe(setupResult, path.join(tmp, "run-good-root"), { PI_HUB_WEB_ROOT: dist });
     ok("R3 阳性：PI_HUB_WEB_ROOT 指真 dist → 判定回绿", withWebProblems(goodProbe).length === 0);
   }
+
+  // 坏样本 ④：删掉解包后的自带 packages/web/dist ⇒ 默认形态 R2 必须翻红（包不自带 web 就不绿）
+  const distDir = path.join(setupResult.pkgDir, "packages", "web", "dist");
+  const distStash = path.join(tmp, "bundled-dist-stash");
+  if (fs.existsSync(distDir)) {
+    fs.renameSync(distDir, distStash);
+    try {
+      const noDistProbe = runProbe(setupResult, path.join(tmp, "run-no-bundled-dist"));
+      ok("R2 坏样本：删掉自带 packages/web/dist → 默认形态判定翻红", bundledWebProblems(noDistProbe).length > 0);
+    } finally {
+      fs.renameSync(distStash, distDir);
+    }
+    const restoredProbe = runProbe(setupResult, path.join(tmp, "run-restored-dist"));
+    ok("R2 自带 dist 恢复后回绿", bundledWebProblems(restoredProbe).length === 0);
+  } else {
+    ok("R2 坏样本锚点：解包目录含 packages/web/dist", false);
+  }
+
   console.log(`SELFTEST ${bad === 0 ? "OK" : "FAIL"}`);
   return bad === 0;
 }

@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SELF = fileURLToPath(import.meta.url);
 const HERE = path.dirname(SELF);
 const HUB = path.resolve(HERE, "..");
-const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.resolve(HUB, "..", "pi-hub-web");
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.resolve(HUB, "packages", "web");
 const CHILD = process.env.WEB_GROUP_MENU_CHILD === "1";
 
 let failures = 0;

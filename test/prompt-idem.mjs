@@ -44,6 +44,7 @@ if (SELFTEST) {
     }
     fs.writeFileSync(path.join(copy, file), text);
   }
+  fs.cpSync(path.join(REPO, "src", "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
   try {
     fs.copyFileSync(path.join(REPO, "package.json"), path.join(base, "package.json"));
   } catch {}

@@ -1,8 +1,8 @@
 {
   "name": "pi-hub-server",
-  "version": "0.82.0",
+  "version": "0.83.0",
   "type": "module",
-  "description": "HTTP+SSE hub over pi RPC mode: one writer per session, many readers; API-first, web UI served from the pi-hub-web package dist or PI_HUB_WEB_ROOT",
+  "description": "HTTP+SSE hub over pi RPC mode: one writer per session, many readers; API-first, web UI bundled in packages/web/dist (override via PI_HUB_WEB_ROOT)",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,6 +28,7 @@
     "bin",
     "extensions",
     "src",
+    "packages/web/dist",
     "systemd",
     "LICENSE",
     "docs",
@@ -40,7 +41,6 @@
   "dependencies": {
     "pi-auto-unattended": "latest",
     "pi-hub-protocol": "latest",
-    "pi-hub-web": "latest",
     "pi-mailbox": "latest",
     "pi-session-integrity": "latest"
   },

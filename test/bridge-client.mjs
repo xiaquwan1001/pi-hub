@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
 const SUITE = path.resolve(HUB, "..");
-const WEB = path.join(SUITE, "pi-hub-web");
+const WEB = path.join(HUB, "packages", "web");
 const ANDROID = path.join(SUITE, "pi-hub-android/app/src/main/java/dev/pi/hub");
 
 let failures = 0;
@@ -329,8 +329,8 @@ globalThis.fetch = async (url, opts = {}) => {
   };
 };
 
-const { state } = await import(new URL("../../pi-hub-web/state.js", import.meta.url).href);
-const bridge = await import(new URL("../../pi-hub-web/bridge-request.js", import.meta.url).href);
+const { state } = await import(new URL("../packages/web/state.js", import.meta.url).href);
+const bridge = await import(new URL("../packages/web/bridge-request.js", import.meta.url).href);
 
 const allText = (node) => {
   if (node == null) return "";

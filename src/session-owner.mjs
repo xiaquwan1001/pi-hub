@@ -26,22 +26,30 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
-import { mailboxRoot, writeMessage } from "pi-mailbox/contract";
 import { AGENT_DIR, EXTRA_SESSION_DIRS, SESSIONS_DIR } from "./config.mjs";
+import {
+  CORE_STATUS,
+  OWNER_TTL_MS,
+  REQUIRED_CORE_API,
+  STATE_DIRNAME,
+  canonicalSessionPath,
+  coreOwnerAlive,
+  coreOwnerPath,
+  coreOwnersDir,
+  corePidAlive,
+  coreProcStartTime,
+  hasIntegrityCore,
+  mailboxRoot,
+  sessionKey,
+  writeMessage,
+} from "./plugin-boundary/contracts.mjs";
 
 /** 信箱根的唯一解析口径在 `pi-mailbox/contract`（`PI_MAILBOX_DIR` 优先，`~` 前缀展开）。 */
-export { mailboxRoot };
+export { mailboxRoot, REQUIRED_CORE_API, CORE_STATUS, OWNER_TTL_MS, STATE_DIRNAME };
+/** 导出的 key 函数/规范路径就是插件函数本身（不是副本，identity 断言锁死）。 */
+export { canonicalSessionPath, sessionKey };
 
-/** 协议真源（`pi-hub/package.json` 的 dependencies 里声明同一个包）。 */
-const CORE_SPEC = "pi-session-integrity/core";
-/**
- * 本文件认识的 core 契约版本；插件侧改了语义就 fail-open，而不是按旧字段判活。
- * 导出给 `test/plugin-core-api.mjs` 断言「装上的 core 就是这一版」（`CORE_API_VERSION === 3`，
- * 与插件侧 0.6.0 的 peek-mode 契约同版）。
- */
-export const REQUIRED_CORE_API = 3;
 /**
  * 指针 `mode` 的两个合法字面值（peek-mode-r1 契约，**只增字段**）：
  *   `owner`  —— 这个 pid 在写这份会话（0.5.x 指针没有这个字段，按它处理）；
@@ -49,61 +57,13 @@ export const REQUIRED_CORE_API = 3;
  */
 const OWNER_MODES = new Set(["owner", "viewer"]);
 
-const requireCore = createRequire(import.meta.url);
-
-/**
- * 解析 `pi-session-integrity/core`：`require()` 直接同步拿 ESM（core 无顶层 await）。
- * @returns {{mod: object|null, problem: string}}
- */
-function resolveCore() {
-  try {
-    return { mod: requireCore(CORE_SPEC), problem: "" };
-  } catch (error) {
-    return { mod: null, problem: `${error.code ?? "resolve-failed"}: ${error.message}` };
-  }
-}
-
-const resolved = resolveCore();
-const core = resolved.mod && resolved.mod.CORE_API_VERSION === REQUIRED_CORE_API ? resolved.mod : null;
-
-/**
- * core 的可用性（`ok` / `api-mismatch(N)` / 解析错误码）：`doctor` 与测试用它一眼分清
- * 「协议没变」和「根本没装上」。
- */
-export const CORE_STATUS = core
-  ? "ok"
-  : resolved.mod
-    ? `api-mismatch(${resolved.mod.CORE_API_VERSION ?? "none"}, want ${REQUIRED_CORE_API})`
-    : resolved.problem;
-
-/** 指针有效期（= core 的 `DEFAULT_TTL_MS`，3 个心跳周期）；core 不可用时为 0（本进程不判活）。 */
-export const OWNER_TTL_MS = core ? core.DEFAULT_TTL_MS : 0;
-/** 指针所在的状态目录名（来自 core 的 `STATE_DIRNAME`）；core 不可用时为 null。 */
-export const STATE_DIRNAME = core ? core.STATE_DIRNAME : null;
-
-/** core 不可用时的替身：算这类东西本来就要协议知识，明确报错比返回一个猜的路径好。 */
-function unavailable(name) {
-  return () => {
-    throw new Error(`pi-session-integrity/core 不可用（${CORE_STATUS}）：算不出 ${name}`);
-  };
-}
-
-// 导出面**就是插件的函数本身**（不是「算得一样」的副本）：谁在 hub 里内联一份等价实现，
-// `test/owner-attach.mjs` 的 identity 断言立刻红。
-/** 规范绝对路径：指针 key、锁协议、定位三处都按它算，两种写法必须同一个 key。 */
-export const canonicalSessionPath = core ? core.canonicalSessionPath : unavailable("canonicalSessionPath");
-/** 会话文件 → 指针文件名的 key。 */
-export const sessionKey = core ? core.sessionKey : unavailable("sessionKey");
-
 /** 这两个要带 hub 的 `AGENT_DIR` 默认值，所以是薄包装（协议本身仍在 core）。 */
 export function ownersDir(agentDir = AGENT_DIR) {
-  if (!core) return unavailable("ownersDir")();
-  return core.ownersDir({ agentDir });
+  return coreOwnersDir({ agentDir });
 }
 
 export function ownerPath(file, agentDir = AGENT_DIR) {
-  if (!core) return unavailable("ownerPath")();
-  return core.ownerPath(file, { agentDir });
+  return coreOwnerPath(file, { agentDir });
 }
 
 /**
@@ -117,7 +77,7 @@ export function ownerPath(file, agentDir = AGENT_DIR) {
  * @returns {boolean}
  */
 export function ownerLockHeld(file, { agentDir = AGENT_DIR } = {}) {
-  if (!core) return false;
+  if (!hasIntegrityCore()) return false;
   const lock = ownerPath(file, agentDir).replace(/\.owner\.json$/, ".lock");
   try {
     return fs.statSync(lock).isDirectory() && !ownerLockStale(lock);
@@ -157,8 +117,9 @@ export function ownerLockStale(lock) {
   }
   if (ageMs > OWNER_LOCK_STALE_MS) return true;
   const holder = lockHolderOf(lock);
-  if (holder && typeof holder.pid === "number" && core && typeof core.pidAlive === "function") {
-    return !core.pidAlive(holder.pid, holder.startTime ?? null);
+  if (holder && typeof holder.pid === "number" && hasIntegrityCore()) {
+    const alive = corePidAlive(holder.pid, holder.startTime ?? null);
+    if (alive !== null) return !alive;
   }
   return false;
 }
@@ -260,7 +221,7 @@ function readOwnerViaCli(file, agentDir) {
 export function readOwner(file, opts = {}) {
   const agentDir = opts.agentDir ?? AGENT_DIR;
   const selfPid = opts.selfPid ?? process.pid;
-  if (!core) {
+  if (!hasIntegrityCore()) {
     return verdict(
       readOwnerViaCli(file, agentDir) ?? {
         owner: null,
@@ -270,7 +231,7 @@ export function readOwner(file, opts = {}) {
       },
     );
   }
-  const pointer = core.ownerPath(file, { agentDir });
+  const pointer = coreOwnerPath(file, { agentDir });
   let raw;
   try {
     raw = fs.readFileSync(pointer, "utf8");
@@ -291,14 +252,14 @@ export function readOwner(file, opts = {}) {
   }
   // 判活只有一处：`core.ownerAlive`（pid + starttime + 心跳 TTL 全在插件里）。这里只把
   // 「为什么死」翻译成 hub 的 reason —— 少了它，attach 日志与 peek 告警就只剩「不活」两个字。
-  const startTime = core.procStartTime(owner.pid);
+  const startTime = coreProcStartTime(owner.pid);
   if (startTime === null) {
     return verdict({ owner, alive: false, stalePointer: true, reason: "pid-gone" });
   }
   if (!owner.startTime || String(owner.startTime) !== startTime) {
     return verdict({ owner, alive: false, stalePointer: true, reason: "starttime-mismatch" });
   }
-  if (!core.ownerAlive(owner, { agentDir, selfPid })) {
+  if (!coreOwnerAlive(owner, { agentDir, selfPid })) {
     return verdict({ owner, alive: false, stalePointer: true, reason: "stale-heartbeat" });
   }
   return verdict({ owner, alive: true, stalePointer: false, reason: "alive" });
@@ -338,7 +299,7 @@ export function findSessionFileById(id, opts = {}) {
   const agentDir = opts.agentDir ?? AGENT_DIR;
   // core 不可用时 owners/ 的路径都不知道 ⇒ 跳过这一段，直接按会话目录找。
   try {
-    const dir = core ? core.ownersDir({ agentDir }) : "";
+    const dir = hasIntegrityCore() ? coreOwnersDir({ agentDir }) : "";
     for (const name of dir ? fs.readdirSync(dir) : []) {
       if (!name.endsWith(".owner.json")) continue;
       let rec;
@@ -350,7 +311,7 @@ export function findSessionFileById(id, opts = {}) {
       const file = typeof rec?.sessionFile === "string" ? rec.sessionFile : "";
       if (!file || !path.basename(file).includes(wanted)) continue;
       try {
-        if (fs.statSync(file).isFile()) return core.canonicalSessionPath(file);
+        if (fs.statSync(file).isFile()) return canonicalSessionPath(file);
       } catch {
         // 指针里的路径已经不在了：继续找
       }

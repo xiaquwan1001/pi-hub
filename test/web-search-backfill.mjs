@@ -23,11 +23,11 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { SHARED } from "../../pi-hub-web/protocol.generated.js";
+import { SHARED } from "../packages/web/protocol.generated.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(HERE);
-const WEB = fs.realpathSync(path.join(REPO, "..", "pi-hub-web"));
+const WEB = fs.realpathSync(path.join(REPO, "packages", "web"));
 const DRAWER = path.join(WEB, "drawer.js");
 const DRAWER_SEARCH = path.join(WEB, "drawer-search.js");
 const SESSIONS = path.join(WEB, "sessions.js");

@@ -8,9 +8,19 @@
  */
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { PROTOCOL_ROOT } from "./repo-paths.mjs";
+import { PROTOCOL_ROOT, WEB_ROOT } from "./repo-paths.mjs";
 
 const GEN = path.join(PROTOCOL_ROOT, "bin/gen.mjs");
 
-const res = spawnSync(process.execPath, [GEN, ...process.argv.slice(2)], { stdio: "inherit" });
+// repo-slim-r1 G1：web 已在 server 仓内（`packages/web`），协议包自动发现只认并排旧布局；
+// 未显式给 `--web-out`/`--web-lock` 时由本壳补齐仓内落点，生成器本体（契约包）保持不动。
+const argv = [...process.argv.slice(2)];
+if (!argv.some((a) => a === "--web-out" || a.startsWith("--web-out="))) {
+  argv.push("--web-out", path.join(WEB_ROOT, "protocol.generated.js"));
+}
+if (!argv.some((a) => a === "--web-lock" || a.startsWith("--web-lock="))) {
+  argv.push("--web-lock", path.join(WEB_ROOT, "protocol.lock.json"));
+}
+
+const res = spawnSync(process.execPath, [GEN, ...argv], { stdio: "inherit" });
 process.exit(res.status ?? 1);

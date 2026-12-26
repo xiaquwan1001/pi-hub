@@ -27,7 +27,7 @@
 
 | 形态 | 触发 | 症状 | 本层给的可见性 |
 |---|---|---|---|
-| 旧进程 + 新 `pi-hub-web` dist | 升级后没重启；`dist/` 已被新包覆盖 | 「白屏」：HTML/CSS 是新的，`app.js?v=` 与旧进程内存里的资产对不上；或新 JS 调旧进程没有的字段/路由 | `webAssetsVersion` / `webAssetsSkew` |
+| 旧进程 + 新 `packages/web` dist | 升级后没重启；`dist/` 已被新包覆盖 | 「白屏」：HTML/CSS 是新的，`app.js?v=` 与旧进程内存里的资产对不上；或新 JS 调旧进程没有的字段/路由 | `webAssetsVersion` / `webAssetsSkew` |
 | 新 CLI + 旧 hub API | 全局 CLI 已升级，进程是旧的 | CLI 调了不存在的路由 → `404 no_route`；字段缺失 → 客户端显示 `?` | `installedVersion` / `versionSkew`，`pi-hub status` 打印「进程 vX ≠ 磁盘 vY」 |
 | 旧 CLI + 新 API | 少见（PATH 里是旧 prefix） | 新字段被忽略（只增字段，老客户端安全） | 同上，方向相反也报 |
 
@@ -47,7 +47,7 @@
 |---|---|---|
 | `installedVersion` | `string \| null` | 本进程自己安装前缀里 `<prefix>/package.json` 的 `version`（`update-install.mjs#installedVersionAt(SELF_ENTRY)`）；读不到/坏 JSON → `null` |
 | `versionSkew` | `boolean` | `installedVersion` 与 `version` 都存在且不等才 `true`；任一无 → `false`（不制造假警） |
-| `webAssetsVersion` | `string \| null` | **启动时**读 web root（`PI_HUB_WEB_ROOT` / `node_modules/pi-hub-web/dist` / 兄弟仓 `../pi-hub-web/dist`）下 `.build.json` 的 `version`；无 dist → `null` |
+| `webAssetsVersion` | `string \| null` | **启动时**读 web root（`PI_HUB_WEB_ROOT` / `<server>/packages/web/dist` / 源码兜底 `<server>/packages/web`）下 `.build.json` 的 `version`；无 dist → `null` |
 | `webAssetsSkew` | `boolean` | **当前** dist 的 `version` ≠ 启动时读到的值（老进程供新资产 = 白屏风险）；无 dist → `false` |
 
 - `webAssetsVersion` 是启动快照；`webAssetsSkew` 每次请求比对当前 dist，当前值最多 **5 s** 缓存

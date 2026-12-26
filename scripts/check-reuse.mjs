@@ -169,11 +169,22 @@ function listAndroidKt(dir) {
     .sort();
 }
 
-/** 解析 suite 布局：`<root>/pi-hub-web/*.js` 与 `<root>/pi-hub-android/app/src/main/java/dev/pi/hub/*.kt`。 */
+/**
+ * 解析 suite 布局：web 优先仓内 `<root>/pi-hub-server/packages/web`（repo-slim-r1 G1，支持
+ * `PI_HUB_WEB_REPO` 显式覆盖），兼容旧并排 `<root>/pi-hub-web`（自测夹具/历史套件）；
+ * android = `<root>/pi-hub-android/app/src/main/java/dev/pi/hub/*.kt`。
+ */
 function resolveRepos(root) {
-  const webDir = path.join(root, "pi-hub-web");
+  // 真 suite 根禁用旧并排回落（只读归档兄弟仓不得冒充仓内 web）；合成夹具根（--selftest）仍可回落。
+  const isRealSuiteRoot = path.resolve(root) === path.dirname(SCRIPT_REPO);
+  const webCandidates = [
+    process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : null,
+    path.join(root, "pi-hub-server", "packages", "web"),
+    ...(isRealSuiteRoot ? [] : [path.join(root, "pi-hub-web")]),
+  ].filter(Boolean);
+  const webDir = webCandidates.find((dir) => fs.existsSync(dir) && fs.statSync(dir).isDirectory());
   const androidDir = path.join(root, "pi-hub-android", ANDROID_SRC_REL);
-  const web = fs.existsSync(webDir) && fs.statSync(webDir).isDirectory() ? webDir : null;
+  const web = webDir ?? null;
   const android = fs.existsSync(androidDir) && fs.statSync(androidDir).isDirectory() ? androidDir : null;
   return { web, android };
 }
@@ -258,7 +269,7 @@ export function runCheck({ root, baseline = DEFAULT_BASELINE }) {
   const { web: webDir, android: androidDir } = resolveRepos(root);
 
   if (!webDir) {
-    skips.push(`web 侧缺源码（找不到 pi-hub-web/*.js）：没跑不是 PASS（--root ${root}）`);
+    skips.push(`web 侧缺源码（找不到 packages/web/*.js）：没跑不是 PASS（--root ${root}）`);
   }
   if (!androidDir) {
     skips.push(`android 侧缺源码（找不到 pi-hub-android/${ANDROID_SRC_REL}/*.kt）：没跑不是 PASS（--root ${root}）`);

@@ -39,10 +39,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { subagentChildItems, subagentRunHeader } from "../../pi-hub-web/model.js";
+import { subagentChildItems, subagentRunHeader } from "../packages/web/model.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const WEB = path.resolve(ROOT, "packages", "web");
 const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
 const SELFTEST = process.argv.includes("--selftest");
 

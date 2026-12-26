@@ -187,7 +187,8 @@ try {
     c = resolveAttachRelayConfig({ configDir: dir, env: { XDG_RUNTIME_DIR: "/tmp/xdg" }, listenInfo: null, uid: 1000 });
     assert.equal(c.socketPath, "/tmp/xdg/pi-hub-relay/relay.sock");
     c = resolveAttachRelayConfig({ configDir: dir, env: {}, listenInfo: null, uid: 4242 });
-    assert.equal(c.socketPath, "/tmp/pi-hub-relay-4242/relay.sock");
+    // 兜底目录走 os.tmpdir()（受 TMPDIR 影响），断言同口径而不是硬编码 /tmp。
+    assert.equal(c.socketPath, path.join(os.tmpdir(), "pi-hub-relay-4242", "relay.sock"));
   });
 
   await testCase("config: listen.json relay 坏字段/坏 JSON 忽略（不影响 host/port 读取）", () => {
@@ -634,7 +635,7 @@ try {
       assert.equal(detail.body.viewer?.mode, "owner");
       assert.equal(hub.registry.get(HUB_SESSION_ID) ?? null, null, "冷读 GET detail 不得 open/spawn AttachedSession");
       // 客户端同口径确认（web model.js#peekState）：真实冷 hub detail 直接判 attachRewind=true；去掉顶层 relay 则判只读。
-      const { peekState } = await import("../../pi-hub-web/model.js");
+      const { peekState } = await import("../packages/web/model.js");
       const peek = peekState(detail.body);
       assert.equal(peek.attachRewind, true, "冷 hub detail 必须直接让客户端判 attachRewind");
       assert.equal(peek.attachReadOnly, false);

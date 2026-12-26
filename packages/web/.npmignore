@@ -1,0 +1,7 @@
+# repo-slim-r1 G1：server `npm pack` 的 files 白名单已含 packages/web/dist；npm-packlist 会读取
+# 子目录的 .gitignore 并因此把 dist/ 排除在 server tarball 之外 —— 本 .npmignore 覆写该行为
+# （只忽略依赖/日志，不忽略 dist；git 侧仍由同目录 .gitignore 忽略 dist/）。
+node_modules/
+*.log
+*.tgz
+.tmp-tests/

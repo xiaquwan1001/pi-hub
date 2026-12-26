@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
 const SUITE = path.resolve(HUB, "..");
-const WEB = process.env.PI_HUB_WEB_REPO || path.join(SUITE, "pi-hub-web");
+const WEB = process.env.PI_HUB_WEB_REPO || path.join(HUB, "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 
 let failures = 0;

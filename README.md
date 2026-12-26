@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
 
-pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内置模块 + 5 个 npm 依赖），一个会话一个 `pi --mode rpc` 子进程。
+pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内置模块 + 4 个 npm 依赖；网页 SPA 源码/产物已内置在 `packages/web/`），一个会话一个 `pi --mode rpc` 子进程。
 它给手机客户端（Kotlin/Compose，[pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android)）和浏览器当后端，替代 paseo daemon。
 手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`）：手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
 
@@ -12,10 +12,10 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内
 |---|---|---|
 | [pi-hub](https://github.com/xiaquwan1001/pi-hub)（本仓） | `pi-hub-server` | 服务端 + CLI `pi-hub` |
 | [pi-hub-protocol](https://github.com/xiaquwan1001/pi-hub-protocol) | `pi-hub-protocol` | 契约真源 `endpoints.json` + 夹具 + 生成器 |
-| [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) | `pi-hub-web` | 网页 SPA 的 `dist/` 产物（本仓只消费，不含源码） |
+| ~~pi-hub-web~~（已并入本仓） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
 | [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端 |
 
-本仓在 `package.json#dependencies` 声明 `pi-hub-web` 与 `pi-hub-protocol`（版本以 `package.json` 为准）；解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
+本仓在 `package.json#dependencies` 声明 `pi-hub-protocol`（版本以 `package.json` 为准）；网页 SPA 已并入 `packages/web/`（repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 五分钟快速开始（新手先读这篇）
 
@@ -93,8 +93,8 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 
 ## 安装 / 从源码构建
 
-需要 **Node ≥ 22.19**；运行时依赖 5 个纯 JS 包：`pi-hub-protocol` + `pi-hub-web`（必需）+ `pi-mailbox` / `pi-session-integrity` /
-`pi-auto-unattended`（缺了会分别退化 attach / 写保护 / 判活，fail-open）。这些依赖全部声明在 `package.json#dependencies`，
+需要 **Node ≥ 22.19**；运行时依赖 4 个纯 JS 包：`pi-hub-protocol` + `pi-mailbox` / `pi-session-integrity` /
+`pi-auto-unattended`（缺了会分别退化 attach / 写保护 / 判活，fail-open）；网页 SPA 自带在 `packages/web/dist`（不再依赖 npm `pi-hub-web`）。这些依赖全部声明在 `package.json#dependencies`，
 随 `npm i -g pi-hub-server@latest` 自动安装/升级，**无需逐个手动安装**。
 
 ```bash
@@ -104,7 +104,7 @@ node bin/pi-hub.mjs install --dry-run    # 看它会写哪几个单元文件（�
 node bin/pi-hub.mjs start
 ```
 
-可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`；`pi-hub-protocol` 与 `pi-hub-web` 会一并装上）：
+可以从 npm 装（包名 `pi-hub-server`，CLI 叫 `pi-hub`；`pi-hub-protocol` 会一并装上，网页静态面随包自带 `packages/web/dist`）：
 
 ```bash
 npm i -g pi-hub-server@latest && pi-hub status --doctor
@@ -142,8 +142,8 @@ pi-hub start
   分钟才自动 `POST /v1/admin/update`（等同点「更新服务端」，装完重启）。当天只触发一次，状态落 `auto-update.json`。
 - **配置**：`pi-hub install --auto-update-boot on|off --auto-update-idle on|off --auto-update-at HH:MM --auto-update-idle-minutes N`
   （写进 `settings.json` 的 `autoUpdate`；env 种子 `PI_HUB_AUTO_UPDATE_{BOOT,IDLE,AT,IDLE_MINUTES}`）。
-- **web / protocol**：`npm i -g pi-hub-server@latest` 会按服务端 `package.json` 依赖一并安装/升级 `pi-hub-web` 与 `pi-hub-protocol`，
-  更新成功后会打印两者版本（`随附组件：…`）。若设了 `PI_HUB_WEB_ROOT` 指向外部 web 目录，服务端不会替换它（更新时会告警提示单独升级）。
+- **web / protocol**：网页 SPA 已并入服务端（`packages/web/dist`），`npm i -g pi-hub-server@latest` 自带；`pi-hub-protocol` 按依赖一并安装/升级，
+  更新成功后会打印随附组件读数（`随附组件：…`）。若设了 `PI_HUB_WEB_ROOT` 指向外部 web 目录，服务端不会替换它（更新时会告警提示单独升级）。
 
 ```bash
 pi-hub install                    # 装/更新单元 + hub.env，然后 daemon-reload → enable --now
@@ -218,7 +218,7 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 
 ## 网页界面
 
-hub 同源哑托管 `pi-hub-web` 包发布的网页 SPA（原生 ES module、无框架、无 CDN；源码与构建在独立仓）：
+hub 同源哑托管内置的网页 SPA（原生 ES module、无框架、无 CDN；源码与构建在 `packages/web/`）：
 
 ```bash
 pi-hub web                       # 确保回环 hub 在跑 + 一次性码 + 开浏览器：http://127.0.0.1:6768/#code=XXXX-XXXX
@@ -230,7 +230,7 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 - 登录：页面粘贴主令牌（`pi-hub token`），成功后浏览器拿到 `HttpOnly; SameSite=Strict` 的 `pihub_session` cookie（内存只存 `sha256(session)`，
   hub 重启 = 重新登录，令牌本身不进 localStorage）。非 GET 必须带 `x-pi-csrf`（`GET /v1/web/csrf` 下发），不匹配回 `403 {code:"csrf"}`；
   cookie 与 bearer 同时存在时 bearer 优先。PWA：菜单「添加到主屏幕」（`manifest.webmanifest` + `/sw.js`，只缓存静态壳）。
-- 静态面：白名单路由 + `realpath` 出界即 404，`ETag`/`304`，HTML/JS 带 `content-security-policy`；web root 解析顺序 `PI_HUB_WEB_ROOT` > `node_modules/pi-hub-web/dist` > `../pi-hub-web/dist`。外置反代 / 纯 API（`PI_HUB_WEB=off`）见 [docs/WEB-SURFACE.md](docs/WEB-SURFACE.md)。`http://` 下 cookie 没有 `Secure` 也是同网段可嗅探的，出门请走 Tailscale/WireGuard。
+- 静态面：白名单路由 + `realpath` 出界即 404，`ETag`/`304`，HTML/JS 带 `content-security-policy`；web root 解析顺序 `PI_HUB_WEB_ROOT` > `<server>/packages/web/dist` > `<server>/packages/web`（源码 dev 兜底）。外置反代 / 纯 API（`PI_HUB_WEB=off`）见 [docs/WEB-SURFACE.md](docs/WEB-SURFACE.md)。`http://` 下 cookie 没有 `Secure` 也是同网段可嗅探的，出门请走 Tailscale/WireGuard。
 
 ## 更新检查（`GET /v1/update`）与服务端运维（`/v1/admin/*`）
 

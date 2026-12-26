@@ -22,7 +22,7 @@ import test from "node:test";
 const HUB = path.resolve(import.meta.dirname, "..");
 const WEB = process.env.PI_HUB_WEB_REPO
   ? path.resolve(process.env.PI_HUB_WEB_REPO)
-  : path.resolve(HUB, "..", "pi-hub-web");
+  : path.resolve(HUB, "packages", "web");
 
 if (!fs.existsSync(WEB)) {
   // 与仓内「缺兄弟仓诚实 77 SKIP」口径一致（不是红；CI 已 clone ../pi-hub-web）

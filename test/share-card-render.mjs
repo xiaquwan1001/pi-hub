@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WEB = path.resolve(HERE, "..", "..", "pi-hub-web");
+const WEB = path.resolve(HERE, "..", "packages", "web");
 
 // 给 share-card.js 的 i18n 运行时提供 zh-CN 字典（Node 无 DOM/document：share-card.js 顶层不访问 document）。
 const zh = await import(pathToFileURL(path.join(WEB, "i18n.zh-CN.js")).href);

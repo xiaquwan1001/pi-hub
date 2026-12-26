@@ -13,7 +13,7 @@ import {
   optimisticUserItem,
   planUserEcho,
   queuedEchoIndex,
-} from "../../pi-hub-web/echo.js";
+} from "../packages/web/echo.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

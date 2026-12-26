@@ -34,11 +34,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { WEB_ROOT, ANDROID_ROOT as ANDROID_REPO_ROOT } from "./repo-paths.mjs";
+
 const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
 const SUITE = path.resolve(HUB, "..");
-const WEB_ROOT = process.env.PI_HUB_WEB_REPO || path.join(SUITE, "pi-hub-web");
-const ANDROID_ROOT = process.env.PI_HUB_ANDROID_REPO || path.join(SUITE, "pi-hub-android");
+const ANDROID_ROOT = ANDROID_REPO_ROOT;
 
 /** 扫描面排除：键表（值就是 CJK，含 `i18n.tutorial.*.js` 两个教程数据叶子）、生成物（P-PROTO 拥有）、dist/scripts 产物。 */
 const SCAN_EXCLUDE = new Set([

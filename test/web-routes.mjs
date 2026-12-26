@@ -15,7 +15,7 @@ process.env.PI_HUB_CONFIG_DIR = tmp;
 delete process.env.PI_HUB_NO_AUTH;
 
 const { createHubServer } = await import("../src/server.mjs");
-const { BUNDLED_WEB_ROOT, DIST_ROOT, HOISTED_WEB_DIST, INSTALLED_WEB_DIST, pickWebRoot, resolveStaticPath, webRoot } = await import("../src/static.mjs");
+const { BUNDLED_WEB_ROOT, DIST_ROOT, pickWebRoot, resolveStaticPath, webRoot } = await import("../src/static.mjs");
 const { HUB_VERSION } = await import("../src/update-check.mjs");
 
 const fakeFetchJson = async (url) =>
@@ -149,11 +149,10 @@ try {
     const distTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-dist-"));
     fs.writeFileSync(path.join(distTmp, "index.html"), "<!doctype html><title>dist</title>");
     const absent = path.join(distTmp, "missing");
-    const search = { installedDist: absent, hoistedDist: absent };
-    check("无 dist → root 回落 web/ 源目录", pickWebRoot({ env: {}, distRoot: absent, sourceRoot, ...search }) === sourceRoot);
-    check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot, ...search }) === distTmp);
-    check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: absent, sourceRoot, ...search }) === distTmp);
-    const expectedRoot = [INSTALLED_WEB_DIST, HOISTED_WEB_DIST, DIST_ROOT, sourceRoot].find((p) => fs.existsSync(p));
+    check("无 dist → root 回落 packages/web 源目录", pickWebRoot({ env: {}, distRoot: absent, sourceRoot }) === sourceRoot);
+    check("有 dist → root 优先 dist", pickWebRoot({ env: {}, distRoot: distTmp, sourceRoot }) === distTmp);
+    check("PI_HUB_WEB_ROOT 显式优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: distTmp }, distRoot: absent, sourceRoot }) === distTmp);
+    const expectedRoot = [DIST_ROOT, sourceRoot].find((p) => fs.existsSync(p));
     check("实际 root 与存在候选一致", fs.realpathSync(webRoot()) === fs.realpathSync(expectedRoot));
     fs.rmSync(distTmp, { recursive: true, force: true });
     // dev 形态直接从 web/ 取四个入口文件（不查 ?v=，原样下发）

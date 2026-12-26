@@ -129,7 +129,10 @@ await check("PI_HUB_URL 只在显式给了 http(s) URL 时注入", () => {
 });
 
 await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，且不进 snapshot()", () => {
-  assert.equal((read("src/pi-session.mjs").match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length, 1);
+  // repo-slim-r1 G2：liveSessionEnv 唯一实现已迁入 plugin-boundary/env.mjs；pi-session 只 re-export。
+  const ownerText = read("src/plugin-boundary/env.mjs");
+  assert.equal((ownerText.match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length, 1);
+  assert.equal((read("src/pi-session.mjs").match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length, 0);
   for (const rel of ["src/admin.mjs", "src/registry.mjs", "src/attached-session.mjs"]) {
     assert.equal(read(rel).includes("PI_HUB_BOOT"), false, rel);
   }
@@ -137,7 +140,7 @@ await check("PI_HUB_BOOT 只有 liveSessionEnv 一处赋值，且不进 snapshot
   assert.equal(/snapshot\(\)[\s\S]{0,400}PI_HUB_BOOT/.test(envText), false, "PI_HUB_BOOT 不应出现在 snapshot()");
   // 阴性控制：换掉唯一赋值行必须判红
   assert.equal(
-    (envText.replace(/env\.PI_HUB_BOOT\s*=\s*"1"/, "/* mutant */").match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length,
+    (ownerText.replace(/env\.PI_HUB_BOOT\s*=\s*"1"/, "/* mutant */").match(/env\.PI_HUB_BOOT\s*=\s*"1"/g) || []).length,
     0,
     "阴性控制：唯一赋值点变异后仍能匹配",
   );

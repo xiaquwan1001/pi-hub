@@ -7,16 +7,16 @@
  *
  * 降级（fail-open，方向 = 现状）：contract 解析不到 / 版本不符 / 坏 JSON / pid 复用或会话身份不符
  * ⇒ `parked=false`（照旧允许空闲回收），绝不因插件没装或读坏而误免回收；`AUTO_STATUS` 暴露诊断。
- * 依赖注入面只给测试（假 contract）；真实路径是 require("pi-auto-unattended/contract")。
+ * 依赖注入面只给测试（假 contract）；真实路径走边界 `contracts.mjs` 的 `loadAutoContract`。
  *
  * v3 additive（plugin-state-sync-r2 Q7）：`waiting` + `expectWake[]`（待唤醒条目，deadline 可为 null）。
  * 归一与回收判据都在本文件（registry 回收 / 行显示共用同一份归一 detail，不各算一套）。
  */
-import { createRequire } from "node:module";
 import { OFF_IDLE_MS, PARKED_GRACE_MS, WAITING_GRACE_MS } from "./config.mjs";
+import { AUTO_CONTRACT_SPEC, loadAutoContract } from "./plugin-boundary/contracts.mjs";
 
-/** 契约子路径（与 pi-mailbox/contract 同类：纯 Node 可 require 的 .mjs）。 */
-export const AUTO_CONTRACT_SPEC = "pi-auto-unattended/contract";
+/** 契约子路径（纯 Node 可 require 的 .mjs）；唯一解析入口在 contracts.mjs。 */
+export { AUTO_CONTRACT_SPEC };
 /** 兼容旧引用的最小契约版本（`plugin-core-api` 仍按它核对装上的依赖）。 */
 export const REQUIRED_AUTO_CONTRACT_VERSION = 1;
 /**
@@ -340,7 +340,7 @@ function contractVersionOf(mod) {
  * @param {{requireImpl?:Function, spec?:string, expectedVersion?:number|null, supportedVersions?:number[]}} [opts]
  */
 export function createAutoStatus({
-  requireImpl = createRequire(import.meta.url),
+  requireImpl = loadAutoContract,
   spec = AUTO_CONTRACT_SPEC,
   expectedVersion = null,
   supportedVersions = SUPPORTED_AUTO_CONTRACT_VERSIONS,

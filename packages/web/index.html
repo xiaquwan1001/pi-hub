@@ -1,0 +1,946 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1115" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>pi hub</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <!-- 构建时（web/scripts/build.mjs）把入口 app.js 的静态 import 展开成 modulepreload，
+         并给 /style.css、/app.js 打 ?v=<内容哈希前 10 位>；直出源目录时不注入，服务端走 no-cache。 -->
+    <!--__PRELOADS__-->
+  </head>
+  <body>
+    <!--
+      首帧骨架：两屏都带 hidden，控制权在 JS 手里。这块是纯静态 HTML+CSS，
+      保证「首次访问」的第一帧不是一片纯背景（此前要等 /v1/web/session 往返才有内容）。
+      JS 决定画哪屏后把它移除；sessionStorage 记得上次登录态时通常来不及被绘制。
+    -->
+    <div id="boot" class="boot" aria-hidden="true"><span class="boot-mark">π</span></div>
+
+    <!-- 登录页：一块令牌输入 + 「保持登录」说明 -->
+    <section id="login" class="screen login" hidden>
+      <form id="login-form" class="login-card" autocomplete="off">
+        <h1>pi hub</h1>
+        <p class="hint"><span data-i18n="login.hintLead"></span><code>pi-hub token</code><span data-i18n="login.hintAfterToken"></span> <code>pi-hub web</code><span data-i18n="login.hintTail"></span></p>
+        <p class="hint small"><span data-i18n="login.tutorialLead"></span><a href="/tutorial.html" target="_blank" rel="noopener" data-i18n="login.tutorialLink"></a><span data-i18n="login.tutorialMid"></span> <code>pi-hub web --tutorial</code> <span data-i18n="login.tutorialTail"></span></p>
+        <label class="field">
+          <span data-i18n="login.tokenLabel"></span>
+          <input id="login-token" type="password" inputmode="text" autocomplete="off" spellcheck="false" placeholder="bearer token" required />
+        </label>
+        <label class="field" id="login-totp-wrap" hidden>
+          <span data-i18n="login.totpLabel"></span>
+          <input id="login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" data-i18n-attr="placeholder:login.totpPlaceholder" />
+        </label>
+        <button id="login-submit" class="btn primary" type="submit" data-i18n="login.submit"></button>
+        <p id="login-error" class="error" hidden></p>
+        <p class="hint small">
+          <span data-i18n="login.cookieLead"></span> <code>HttpOnly</code> <span data-i18n="login.cookieMid"></span> <strong data-i18n="login.cookieDays"></strong> <span data-i18n="login.cookieAfterDays"></span> <code>PI_HUB_WEB_TTL_MS</code> <span data-i18n="login.cookieTail"></span>
+        </p>
+      </form>
+    </section>
+
+    <!-- 聊天页 -->
+    <!-- 唯一的侧栏开关：必须在 #app **外面**（#app 是 .screen=position:fixed ⇒ 自成层叠上下文，
+         里面的 fixed 子元素 z-index:42 压不过兄弟 #drawer(40)；窄屏抽屉一开就把 ☰ 盖住，
+         2026-12-10 Firefox 实测命中 div.drawer-head 而不是按钮）。放在这里 = #drawer 的兄弟，
+         层级才能生效；登录页显示时由 `#login:not([hidden]) ~ #btn-drawer` 藏起来。 -->
+    <button id="btn-drawer" class="icon-btn drawer-toggle" type="button" data-i18n-attr="aria-label:drawer.toggle;title:drawer.toggle" aria-controls="drawer" aria-expanded="true">☰</button>
+    <section id="app" class="screen app" hidden>
+      <header class="topbar">
+        <div class="title-block">
+          <span id="session-title" class="title">pi hub</span>
+          <!-- `#session-sub` = 一行状态文字；会话有父链时在同一行前置一行血缘面包屑
+               （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
+          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span></span>
+        </div>
+        <!-- 会话操作（压缩 / 用量 + 子代理徽标）：**只放本会话级**的键。
+             分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
+             导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。
+             活跃会话数/上限与设置是**全局**的 ⇒ 在侧边栏（设置 = 搜索行右侧、活跃数气泡 = 工具栏行右端，见下方抽屉）；
+             检查更新再低一层（dispatch-r9 R3）⇒ 在 `#settings` 弹层里。都不在这里。
+             web-layout-r1 §2 A（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：从独立一行并进顶栏
+             右侧图标区 ⇒ 不再单占一条纵向空间；三颗按钮 id 不变，窄屏只留图标（文案在 title/aria-label）。 -->
+        <div id="session-actions" class="session-actions" role="toolbar" data-i18n-attr="aria-label:topbar.sessionActions" hidden>
+          <button id="act-compact" class="act" type="button" data-i18n-attr="aria-label:topbar.compact;title:topbar.compactTitle">◱</button>
+          <!-- 用量入口（user-todo-20261220 N2）：四等份饼图（4×90° 扇区，中心细缝分隔），data-seg=0..3 固定点亮顺序；
+               未点亮扇区弱化（style 的 opacity），点亮 = .lit；条数由 stats.contextUsage.percent 按 25/50/75/100 基线算。
+               currentColor 跟随 .act 的主题色；SVG aria-hidden 避免重复朗读，无障碍名仍在 button 的 aria-label/title。 -->
+          <button id="act-usage" class="act" type="button" data-i18n-attr="aria-label:topbar.usage;title:topbar.usage"><svg class="usage-pie" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path class="usage-pie-seg" d="M 8 8 L 8.593 1.226 A 6.8 6.8 0 0 1 14.774 7.407 Z" data-seg="0"/><path class="usage-pie-seg" d="M 8 8 L 14.774 8.593 A 6.8 6.8 0 0 1 8.593 14.774 Z" data-seg="1"/><path class="usage-pie-seg" d="M 8 8 L 7.407 14.774 A 6.8 6.8 0 0 1 1.226 8.593 Z" data-seg="2"/><path class="usage-pie-seg" d="M 8 8 L 1.226 7.407 A 6.8 6.8 0 0 1 7.407 1.226 Z" data-seg="3"/></svg></button>
+          <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
+          <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
+        </div>
+        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
+        <button id="btn-new" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
+        <button id="btn-menu" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
+      </header>
+
+      <!-- 轮次多选工具条（D11，dispatch-r14 W-MULTI）：无选中项时整条隐藏（selection.js#syncSelectionUi）。
+           已选 N 轮 / 全选（当前会话全部轮）/ 取消 / 生成分享内容；按钮都有文案（非纯图标）。 -->
+      <div id="turn-selection-bar" class="selection-bar turn-selection-bar" role="toolbar" data-i18n-attr="aria-label:selection.turnBarAria" hidden>
+        <span id="turn-selection-count" class="selection-count" data-i18n="selection.selectedTurnsZero"></span>
+        <button id="btn-turn-select-all" class="btn selection-btn" type="button" data-i18n="selection.selectAll"></button>
+        <button id="btn-turn-select-cancel" class="btn selection-btn" type="button" data-i18n="common.cancel"></button>
+        <button id="btn-turn-share-selected" class="btn primary selection-btn" type="button" disabled data-i18n="selection.buildShare"></button>
+      </div>
+
+      <!-- 顶栏 ⋯ 只放**本会话级**的低频入口：压缩/用量已经在顶栏右侧图标区（`#session-actions`），
+           分叉/回滚在每轮回答末尾，菜单里不再重复一份（同一动作全屏只留一个入口）。
+           导出与分享是同一件事（导出 HTML → 支持系统分享就分享、否则下载）：只留这一条「导出 / 分享 HTML」。
+           web-pin-menu-r1 U2：内容级操作（复制为新分支 / 导出分享 / 压缩（顶栏 `act-compact`）/
+           压缩前历史）从会话列表 ⋮ 移入本会话入口（对齐安卓 ChatTopBar 的会话内菜单）。
+           「设置」是全局的 ⇒ 在侧边栏搜索行右侧 `#btn-settings`（dispatch-r13 U6 从 `#global-settings` 搬来）；
+           「检查更新」在 `#settings` 弹层（dispatch-r9 R3）——⋮ 里不再有全局项。 -->
+      <div id="menu" class="menu" hidden>
+        <button id="btn-rename" type="button" data-i18n="menu.renameSession"></button>
+        <!-- 复制会话索引信息（resume 命令 + 会话文件/标题/消息数/年龄，供粘给 TUI 或排障）。 -->
+        <button id="btn-copy-session-info" type="button" data-i18n="menu.copySessionInfo"></button>
+        <!-- 复制当前会话为新分支（clone）：原列表 ⋮ 的 btn-session-fork（U2 移入会话内）。 -->
+        <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>
+        <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>
+        <!-- 压缩前历史只读视图（GET /v1/sessions/:id/entries，含压缩前与被放弃分支）：原列表 ⋮ 移入。 -->
+        <button id="btn-open-entries" type="button" data-i18n="entries.title"></button>
+        <!-- N6（rewind-any-point-r1）：回退到任意点位选择器（GET /entries → 确认 → /tree <entryId>）。 -->
+        <button id="btn-open-rewind-picker" type="button" data-i18n="rewind.menuOpenPicker"></button>
+        <!-- 「收起全部过程」：思考块 + 工具卡一次性收成一行行标题，再次点是「展开全部过程」。
+             文案由 processFoldLabel(folded) 给，状态落 localStorage（pihub.processFolded，按会话记）。 -->
+        <!-- intent:I-4 -->
+        <button id="btn-process-fold" type="button" data-i18n="model.foldAll"></button>
+        <!-- 开机指令（boot-GUI hub 侧 R3）：编辑当前会话 cwd 的 <cwd>/.pi/boot/INBOX.md；
+             保存刷新 mtime 重新激活一次性 prompt；接线在 dialogs.js（openBootInbox）。 -->
+        <button id="btn-boot-inbox" type="button" data-i18n="bootInbox.menuEntry"></button>
+        <button id="btn-delete-session" type="button" class="danger" data-i18n="menu.deleteSession"></button>
+        <button id="btn-logout" type="button" class="danger" data-i18n="menu.logout"></button>
+      </div>
+
+      <!-- 「更早」条（client-intent-r1 I-1 的宿主槽位，top × 整条；web-fix-r2 P7 真悬浮）：宿主位置仍在
+           `#messages` 之前（槽位不动），行容器零高、pointer-events:none、position:absolute 相对内容列
+           （**不是 fixed**），胶囊自身 pointer-events:auto 并浮在消息区上沿；非激活态不可见。
+           web-layout-r1 §2 B：「↑ 最早」与「加载更早（N/M）」同一行两件。
+           两件各自按自己的判据 hidden（`jumpOldestVisibility` 与 `historyHasMore`，判据一字未改）。 -->
+      <div id="jump-oldest-row" class="jump-row jump-oldest-row">
+        <!-- intent:I-1 -->
+        <button id="btn-jump-oldest" class="jump jump-oldest" type="button" data-i18n="jump.oldest" data-i18n-attr="title:jump.oldestTitle" hidden></button>
+        <div id="history-more" class="history-more" hidden>
+          <button id="btn-load-history" class="jump" type="button" data-i18n="jump.loadOlder"></button>
+        </div>
+      </div>
+
+      <main id="messages" class="messages" tabindex="0"></main>
+
+      <!-- 「收起本轮」（client-intent-r1 I-5；mobile-ux-r1 F2 落点搬到侧边）：消息区**左缘垂直居中**的
+           浮动 pill（槽位 left × center，独占）。宿主在 #messages 之后；行容器零高 + pointer-events:none
+           + position:absolute（相对 .app 内容列，不 fixed），pill 自身 pointer-events:auto；不占纵向空间，
+           避开右侧进度条与顶部 I-1 / 底部 I-2 槽。非激活态（当前轮无展开过程组）hidden。 -->
+      <div id="run-fold-row" class="run-fold-row">
+        <!-- intent:I-5 -->
+        <button id="btn-fold-run" class="jump run-fold" type="button" data-i18n="jump.foldRun" data-i18n-attr="aria-label:jump.foldRunAria;title:jump.foldRunAria" hidden></button>
+      </div>
+
+      <!--
+        会话右侧进度条（chat-scroll-r2 lane W）：纯视觉辅助（aria-hidden），可读性不依赖它。
+        容器本身就是右缘 18px 宽的透明命中区，只有在这条竖条内起手才接管手势；
+        窗口块 = 当前可见范围，2px 刻度 = 每轮对话的开头（只做标记，拖拽线性不吸附）。
+      -->
+      <div id="scroll-progress" class="scroll-progress" aria-hidden="true">
+        <div id="scroll-progress-track" class="scroll-progress-track">
+          <div id="scroll-progress-window" class="scroll-progress-window"></div>
+          <div id="scroll-progress-ticks" class="scroll-progress-ticks"></div>
+        </div>
+        <div id="scroll-progress-preview" class="scroll-progress-preview" hidden></div>
+      </div>
+
+      <!-- 底部条（client-intent-r1 I-2 的宿主槽位，bottom × 整条；web-fix-r2 P7 真悬浮）：宿主位置仍在
+           `#messages` 与 composer 之间（槽位不动），行容器零高、pointer-events:none、position:absolute
+           相对内容列（**不是 fixed**），胶囊自身 pointer-events:auto 并浮在消息区下沿（composer 之上）；
+           贴底时「↓ 最新」不可见（`pinned` 判据一字未改）。
+           web-layout-r1 §2 D 的只读提示已搬出本行（长文案不能跟着浮，见 footer.composer 内的 `#peek-note`）。 -->
+      <div id="jump-row" class="jump-row">
+        <!-- intent:I-2 -->
+        <button id="btn-jump" class="jump" type="button" data-i18n="jump.latest" hidden></button>
+      </div>
+
+      <footer class="composer">
+        <!-- 排队消息条（dispatch-r11 W4）：输入框上方一行，每条 × 撤该条（POST /queue/remove），
+             「撤回并编辑」/ Alt+↑ 取回全部（POST /queue/clear，按 steering+followUp 空行连接排在草稿前）。 -->
+        <div id="queue-bar" class="queue-bar" hidden></div>
+        <div id="attachments" class="attachments" hidden></div>
+        <div id="ui-requests" class="ui-requests" hidden></div>
+        <div id="slash" class="slash" hidden role="listbox" data-i18n-attr="aria-label:composer.slashAria"></div>
+        <!-- 只读提示（peek-mode-r1）：会话不 live 时出现，说清「为什么没有实时 / 发送会怎样」。
+             web-fix-r2 P7：长文案不能跟着浮 ⇒ 从 `#jump-row` 搬回本区一条流内行（空串 hidden、高度 0）。
+             文案由 model.js#peekState 给（sessions.js#applyPeek 落地）。 -->
+        <p id="peek-note" class="peek-note" hidden></p>
+        <!-- dispatch-r12 §1.2d：输入框在左侧占剩余宽度；右侧控件改**上下两行**（三列对齐）：
+             上栏：模型 #model-select、附件 📎 #doc-input、发送方式 #btn-send-mode；
+             下栏：思考强度 #thinking-select、图片 🖼 #image-input、发送/停止 #btn-send/#btn-stop。 -->
+        <div class="composer-row">
+          <textarea id="prompt" rows="1" role="combobox" aria-autocomplete="list" aria-controls="slash" aria-expanded="false" data-i18n-attr="placeholder:composer.promptPlaceholder" spellcheck="false"></textarea>
+          <div class="composer-controls">
+            <label class="select" data-i18n-attr="title:composer.model">
+              <span class="sr" data-i18n="composer.model"></span>
+              <select id="model-select"><option value="" data-i18n="composer.modelPlaceholder"></option></select>
+            </label>
+            <label class="icon-btn file" data-i18n-attr="title:composer.docUpload">
+              <input id="doc-input" type="file" multiple hidden />
+              <span>📎</span>
+            </label>
+            <!-- 执行中发送方式（r11 契约 B）：默认「⇥ 插队」= steer（立即生效），点一下切「⏳ 排队」= followUp -->
+            <button id="btn-send-mode" class="btn sendmode" type="button"
+                    data-i18n="composer.sendModeSteer"
+                    data-i18n-attr="aria-label:composer.sendModeAriaSteer;title:composer.sendModeTitleSteer"></button>
+            <label class="select" data-i18n-attr="title:composer.thinking">
+              <span class="sr" data-i18n="composer.thinking"></span>
+              <select id="thinking-select"><option value="" data-i18n="composer.thinkingPlaceholder"></option></select>
+            </label>
+            <label class="icon-btn file" data-i18n-attr="title:composer.imageUpload">
+              <input id="image-input" type="file" accept="image/*" multiple hidden />
+              <span>🖼</span>
+            </label>
+            <span class="composer-send-cell">
+              <!-- 发送键永远在（F9）：执行中也照样发；停止键只在执行中出现 -->
+              <button id="btn-send" class="btn primary send" type="button" data-i18n="composer.send"></button>
+              <button id="btn-stop" class="btn danger send" type="button" data-i18n="composer.stop" hidden></button>
+            </span>
+          </div>
+        </div>
+      </footer>
+    </section>
+
+    <!-- 子代理只读会话页（subagent-visibility-r1 lane W；dispatch-r4 W3 加同级切换）：点子代理面板的一行
+         从子会话 `GET /v1/sessions/<childId>/history` 现拉，画在这层覆盖面上（正文容器是独立的
+         `#subagent-view-body`，不是 `#messages`：父会话的流不能被这套渲染打断）。
+         W3 起是「列表栏 + 正文栏」两级同屏：列表 = 本会话的 `agents[]`（行形状照侧边栏会话列表），
+         点另一行**就地换正文**（不关层、不重进、不动父会话）。
+         只读靠结构落地：这里没有 composer/模型选择，子会话在服务端也是 `readOnly`。
+         dispatch-r6 W2：页头 steer 区是唯一的写入口，且受服务端能力位控制——`GET /v1/subagents`
+         回来的 `caps[]` 含 `subagent-steer` 才可用（单行输入框 + 「发送」），不含就是下面这个
+         `disabled` 的静态默认（旧服务端没有该字段 ⇒ 永远这条外观）。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
+    <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
+      <header class="subagent-head">
+        <div class="title-block">
+          <span id="subagent-view-title" class="title" data-i18n="subagent.title"></span>
+          <span id="subagent-view-sub" class="sub"></span>
+        </div>
+        <input id="subagent-steer-input" class="subagent-steer-input" type="text" disabled
+               autocomplete="off" spellcheck="false"
+               data-i18n-attr="placeholder:subagent.steer.disabled;aria-label:subagent.steer.inputAria" />
+        <button id="subagent-steer" class="btn subagent-steer" type="button" disabled
+                data-i18n="subagent.steer.button" data-i18n-attr="title:subagent.steer.titleStatic"></button>
+        <!-- dispatch-r15 W-SUB：只读页自己的「复制全文」（正文文本不入剪贴板就不写任何状态；文案由 JS 走键表） -->
+        <button id="subagent-copy-all" class="btn subagent-copy-all" type="button"></button>
+        <button id="subagent-view-back" class="btn subagent-back" type="button"
+                data-i18n="subagent.back" data-i18n-attr="title:subagent.backTitle"></button>
+      </header>
+      <!-- role=status + aria-live：steer 结果与顶部错误横幅都要被读屏器播报（审计 A1）；
+           错误改横幅后不再清正文（E3）。 -->
+      <p id="subagent-steer-result" class="subagent-steer-result hint small" role="status" aria-live="polite" hidden></p>
+      <div id="subagent-error" class="subagent-error-banner" role="status" aria-live="polite" hidden></div>
+      <p id="subagent-view-note" class="subagent-note hint small" data-i18n="subagent.note.readOnly"></p>
+      <div id="subagent-view-failure" class="agent-row-failure subagent-failure" hidden></div>
+      <!-- 两级同屏（W3）：宽屏左列表右正文；窄屏列表是页头下面一行（可横滑），不遮挡标题/状态。 -->
+      <div class="subagent-split">
+        <nav id="subagent-view-list" class="subagent-list" role="listbox" data-i18n-attr="aria-label:subagent.list.aria"></nav>
+        <main id="subagent-view-body" class="messages subagent-body" tabindex="0"></main>
+        <!-- 「↓ 最新」回底键（审计 S1/S2）：不贴底才显；文案由 JS 走键表（不抬高 index.html 的 CJK 基线） -->
+        <button id="subagent-jump-latest" class="jump subagent-jump-latest" type="button" hidden></button>
+      </div>
+    </section>
+
+    <!-- 会话抽屉：搜索 / 分组 / 新建 -->
+    <aside id="drawer" class="drawer" hidden>
+      <!-- 桌面折叠态（W1-c）：56px 图标栏，展开态的抽屉内容整体收起。
+           窄屏永远看不到它（抽屉语义不变）。 -->
+      <div class="rail">
+        <span class="rail-logo" aria-label="pi hub" title="pi hub">π</span>
+        <button id="btn-rail-new" class="rail-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
+        <button id="btn-rail-more" class="rail-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
+        <!-- 折叠态下的全局设置入口（WG）：展开态走 #global-settings 里的「设置」，折叠态 56px
+             放不下文字，就留这一颗 ⚙（否则 ⋯ 菜单瘦身后折叠态没有设置入口了）。 -->
+        <button id="btn-rail-settings" class="rail-btn" type="button" data-i18n-attr="aria-label:drawer.globalSettings;title:drawer.globalSettings">⚙</button>
+      </div>
+      <div class="drawer-head">
+        <!-- search-clear-r1（PLAN §1）：搜索框 + 右侧「一键清空」×（只在搜索词非空时显示；
+             显隐由 sessions.js#syncSearchClear 按 model-view.js#searchClearVisible 同步）。
+             dispatch-r13 U6（用户 2026-12-17 12:39 截图）：搜索框右侧与工具栏右端的两个位置对调 ——
+             「设置」#btn-settings 移到搜索行右侧（原活跃数气泡位置），活跃数气泡 #live-slot 移到工具栏行右端
+             （原设置位置）。id/aria/title/接线一字不改（panels.js 的 live-menu 锚点 = 元素本身）。 -->
+        <div class="search-box">
+          <input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" spellcheck="false" />
+          <button id="btn-search-clear" class="search-clear" type="button" data-i18n-attr="aria-label:drawer.searchClear;title:drawer.searchClear" hidden>×</button>
+        </div>
+        <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle"></button>
+      </div>
+      <!-- 全局设置（WG）+ 工具栏（dispatch-r12 §1.2d）：[新建会话▸][排序][刷新][设置] 合并为一行；
+           展开的表单落在这一行下面。id/接线一字不改（actions.js / sessions.js / drawer.js 零改动）。
+           折叠 rail 里仍有 `#btn-rail-new`（＋）与 `#btn-rail-settings`（⚙）。 -->
+      <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings">
+        <div id="workspace-sort-row" class="workspace-sort-row">
+          <button id="btn-new-session-toggle" class="new-session-btn" type="button"
+                  data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">
+            <span class="new-session-plus" aria-hidden="true">＋</span><span data-i18n="drawer.newSession"></span>
+          </button>
+          <!-- 工作区排序三档（ui-r18 T3，X7 / dispatch-r9 R4；§1.2d 去掉常驻长文案，仅图标；
+               切换时短暂气泡提示当前档位）。文案单一真源仍是 model.js#workspaceSortLabel（aria/title）。 -->
+          <button id="btn-sort-workspaces" class="sort-btn" type="button"
+                  data-i18n-attr="aria-label:workspaces.sortLabelDefault;title:drawer.sortTitleDefault">
+            <span class="sort-icon" aria-hidden="true">⇅</span>
+          </button>
+          <!-- 一键已读（platform-intent-r1 B-9）：把当前列表所有会话标成本地已读（对齐安卓工作区管理行 DoneAll）。
+               接入在 sessions.js#bindSessions → markAllRead（纯函数 model-status.js#allReadAt）。 -->
+          <button id="btn-mark-all-read" class="icon-btn drawer-mark-read" type="button"
+                  data-i18n-attr="aria-label:drawer.markAllRead;title:drawer.markAllRead">✓✓</button>
+          <!-- 会话/工作区刷新：网页没有列表轮询，TUI 里新建的会话要等下一次拉取才出现（见 PLAN F6/F7）。
+               这是唯一的手动入口，刷新后保留搜索词与列表滚动位置（app.js refreshSessionList）。 -->
+          <button id="btn-refresh" class="icon-btn drawer-refresh" type="button"
+                  data-i18n-attr="aria-label:drawer.refresh;title:drawer.refresh">⟳</button>
+          <!-- dispatch-r13 U6：活跃会话统计气泡搬到本工具栏行右端（原「设置」位置；设置已在上方搜索行右侧）。
+               点开仍是活跃会话清单（panels.js#toggleLiveMenu，锚点 = 本元素）。 -->
+          <span id="live-slot" class="live-slot" hidden data-i18n-attr="title:drawer.liveSlotTitle"></span>
+        </div>
+        <!-- 这里只留「选一个还没开过的工作区」这条低频路径：顶栏 ＋ / 分组 ＋ 在目标工作区
+             已知时直接建会话，不再弹这张表单让人二次确认路径（早期遗留）。 -->
+        <form id="new-session" class="new-session" autocomplete="off" hidden>
+          <div class="field">
+            <div class="cwd-label-row">
+              <label for="new-cwd" data-i18n="drawer.cwdLabel"></label>
+              <button id="btn-cwd-browse" class="btn cwd-browse" type="button"
+                      data-i18n="cwdPicker.browse" data-i18n-attr="aria-label:cwdPicker.browse;title:cwdPicker.browse"></button>
+            </div>
+            <input id="new-cwd" placeholder="/home/me/project" spellcheck="false" autocomplete="off"
+                   role="combobox" aria-autocomplete="list" aria-controls="cwd-suggestions" aria-expanded="false" required />
+            <div id="cwd-suggestions" class="cwd-suggestions" role="listbox" hidden></div>
+          </div>
+          <button class="btn primary" type="submit" data-i18n="drawer.start"></button>
+          <p id="new-error" class="error" hidden></p>
+        </form>
+      </div>
+      <!-- 工作区自定义分组切换条（workspace-groups-r1 / web-group-ux-r1）：全部 / 自定义组 / 新建分组；
+           未归属工作区只出现在「全部」，不显示「未分组」chip；内容由 drawer.js#renderGroupTabs 重画，
+           点击由 sessions.js 委托（新建 = 只开新建表单；再次点当前组 = 打开管理）。搜索态整体隐藏（G4）。 -->
+      <div id="workspace-group-tabs" class="group-tabs" role="tablist" data-i18n-attr="aria-label:drawer.groupTabsAria"></div>
+      <div id="session-list" class="session-list"></div>
+      <!-- 会话多选工具条（D11，dispatch-r14 W-MULTI）：无选中项时整条隐藏（selection.js#syncSelectionUi）。
+           已选 N / 全选（当前组）/ 取消 / 生成分享内容 / 删除选中（弹确认）；按钮都有文案（非纯图标）。
+           放在 #session-list 之后：#global-settings..#session-list 的区域切片不受影响（web-ui 断言口径）。 -->
+      <div id="session-selection-bar" class="selection-bar session-selection-bar" role="toolbar" data-i18n-attr="aria-label:selection.sessionBarAria" hidden>
+        <span id="session-selection-count" class="selection-count" data-i18n="selection.selectedSessionsZero"></span>
+        <button id="btn-session-select-all" class="btn selection-btn" type="button" data-i18n="selection.selectAll"></button>
+        <button id="btn-session-select-cancel" class="btn selection-btn" type="button" data-i18n="common.cancel"></button>
+        <button id="btn-session-share-selected" class="btn primary selection-btn" type="button" disabled data-i18n="selection.buildShare"></button>
+        <button id="btn-session-delete-selected" class="btn danger selection-btn" type="button" disabled data-i18n="selection.deleteSelected"></button>
+      </div>
+      <!-- 抽屉底部只剩一级工作区分页入口（dispatch-r12 U3：新建会话表单已搬到顶部 `#global-settings`）。 -->
+      <div class="drawer-foot">
+        <!-- 一级工作区分页入口（dispatch-r11 D2/W2）：文案由 drawer.js 写 `加载更早工作区（不活跃 N 个）`，
+             会话翻页已下沉到每个工作区组内（组尾「加载更早会话（x/y）」）。
+             dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行。 -->
+        <!-- intent:I-6 -->
+        <div id="load-older-row" class="load-older-row" hidden>
+          <button id="btn-load-older" class="load-older" type="button" data-i18n="drawer.loadOlder"></button>
+          <button id="btn-load-older-close" class="load-older-close" type="button"
+                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose">×</button>
+        </div>
+      </div>
+    </aside>
+    <div id="scrim" class="scrim" hidden></div>
+    <!-- 拖拽文件提示层（user-todo-20261221-r3 web-ui）：全页面拖入文件时显示高亮 +「松开添加附件」；
+         必须在 .app 外（.app 是 position:fixed 栈上下文，放里面覆盖不了抽屉/顶栏）；
+         显隐由 drop-zone.js 写 hidden（`[hidden] { display:none !important }` 全局规则收口）。 -->
+    <div id="drop-overlay" class="drop-overlay" role="status" aria-live="polite" hidden>
+      <div class="drop-overlay-card">
+        <span class="drop-overlay-glyph" aria-hidden="true">📎</span>
+        <span class="drop-overlay-text" data-i18n="composer.dropHint"></span>
+        <span class="drop-overlay-sub" data-i18n="composer.dropSub"></span>
+      </div>
+    </div>
+
+    <!-- 常驻错误横幅（P1-9）：不自动消失、可手动关闭；贴在顶栏下方，不遮输入框。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面时 z-index:44 只在 #app 内部
+         比较，根上下文里抽屉（z-index:40）会把整棵 #app 连同横幅一起盖住（与 #update-banner 同根因）。 -->
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-banner-text"></span>
+      <button id="error-banner-close" type="button" data-i18n-attr="aria-label:errorBanner.closeAria;title:common.close">✕</button>
+    </div>
+
+    <!-- 自动更新提示：只在「库里有更新版」时出现（服务端 /v1/update，24 h 一次），可关闭。
+         更新内容（少则 3 条 / 展开全部）全部来自 API 的 server.newer，不在前端硬编码 changelog。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面时 z-index:45 只在 #app 内部
+         比较，根上下文里抽屉（z-index:40）会把整棵 #app 连同横幅一起盖住（F7）。 -->
+    <div id="update-banner" class="notice-banner" role="status" hidden>
+      <div class="notice-banner-row">
+        <span id="update-banner-text"></span>
+        <a id="update-banner-link" href="https://github.com/xiaquwan1001/pi-hub/releases/latest" target="_blank" rel="noopener" data-i18n="updateBanner.releasePage"></a>
+        <button id="update-banner-close" type="button" data-i18n-attr="aria-label:updateBanner.closeAria;title:common.close">✕</button>
+      </div>
+      <ul id="update-banner-notes" class="update-notes" hidden></ul>
+      <button id="update-banner-more" class="update-more" type="button" data-i18n="panels.expandChanges" hidden></button>
+      <ul id="update-banner-all" class="update-notes" hidden></ul>
+    </div>
+
+    <!-- 工作区组头 ⋮ 的菜单（P1-11）：同一套 .menu 样式 + 同一个 openMenuAt(anchor) 定位器。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面会被抽屉（z-index:40）盖住。 -->
+    <div id="group-menu" class="menu" hidden>
+      <button id="btn-group-toggle" type="button" data-i18n="dialogs.collapseGroup"></button>
+      <!-- 工作区「不活跃」标记（mobile-ux-r1 契约 A）：文案由 dialogs.js#toggleGroupMenu 按服务端
+           `/v1/workspaces.inactive` 写成「标记为不活跃 / 取消不活跃标记」；未分类组没有真实 cwd ⇒ hidden。 -->
+      <button id="btn-group-inactive" type="button" data-i18n="workspaces.markInactive"></button>
+      <!-- 固定工作区（dispatch-r14 W-PIN）：本地 prefs 有序列表；文案由 dialogs.js#toggleGroupMenu
+           按 state.pinnedWorkspaces 写成「固定工作区 / 取消固定工作区」；未分类组没有真实 cwd ⇒ hidden。 -->
+      <button id="btn-pin-workspace" type="button" data-i18n="pins.pinWorkspace"></button>
+      <!-- 工作区自定义分组（workspace-groups-r1 G5）：打开「移动到分组」弹层，选一个分组即改归属。 -->
+      <button id="btn-group-move" type="button" data-i18n="drawer.groupMoveTo"></button>
+      <!-- 移出分组直达项（web-group-ux-r2 D5）：仅当该工作区已属于某个自定义分组时显示。 -->
+      <button id="btn-group-remove" type="button" data-i18n="drawer.groupRemoveAction"></button>
+      <!-- 开机指令（boot-GUI hub 侧 R3）：按当前组 cwd 打开 <cwd>/.pi/boot/INBOX.md 编辑弹层
+           （无 live 会话的工作区也能用；由 dialogs.js#runGroupMenuAction 分派）。 -->
+      <button id="btn-boot-inbox-group" type="button" data-group-act="boot-inbox" data-i18n="bootInbox.menuEntry"></button>
+      <!-- 删除工作区 = 删该 cwd 下全部会话的记录文件（`?delete=1`）+ 移出入口，不删工作区目录及其中其它文件（对齐安卓 mobile-r14 #4）；
+           红字 + 二次确认（数量与「只删记录文件、目录/其它文件未动」写进确认文案）。 -->
+      <button id="btn-group-delete" type="button" class="danger" data-i18n="groupMenu.deleteWorkspace"></button>
+    </div>
+
+    <!-- 活跃会话清单（侧边栏全局区的 N/M 徽标，2026-12-13 WG 从顶栏搬来）：点开看「哪几个活着」，不只是数字。
+         内容每次点开时从 /v1/sessions?live=1 现取（registry 快照），行可点直接跳过去。 -->
+    <div id="live-menu" class="menu live-menu" hidden>
+      <div class="live-menu-head"><span data-i18n="settings.liveMenuTitle"></span><span id="live-menu-count"></span></div>
+      <div id="live-menu-list" class="live-menu-list"></div>
+      <button id="btn-live-settings" type="button" data-i18n="settings.liveMenuAdjust"></button>
+    </div>
+
+    <!-- 连接状态详情弹层（dual-client-align-r2 B-22，R-6）：点 #conn-dot 打开，panels.js#toggleConnDetail
+         用 openMenuAt 定位、net.js#renderConnDetail 逐行 textContent 写入（地址/掩码 token/最后错误/状态）。 -->
+    <div id="conn-detail" class="menu conn-detail" hidden></div>
+
+    <!-- 子代理面板（r7 V2）：点徽标从 /v1/subagents?agents=1 现取，逐条显示 label / agent /
+         状态 / 时长 / 工具次数 / 失败原因。旧服务端没有 agents 字段 ⇒ 「无法枚举」，不报错不空面板。 -->
+    <div id="agent-panel" class="menu agent-panel" hidden>
+      <div class="live-menu-head"><span data-i18n="subagent.title"></span><span id="agent-panel-count"></span></div>
+      <div id="agent-panel-list" class="live-menu-list agent-panel-list"></div>
+    </div>
+
+    <!-- 会话行 ⋮ 的菜单（W3；web-pin-menu-r1 U2 精简）：与顶栏 ⋯ / 组头 ⋮ 共用同一个 openMenuAt(anchor) 定位器。
+         只保留**列表级**操作，顺序固定：重命名 / 删除 / 回收槽位（标记不活跃）/ 多选（选择会话）/ 固定会话
+         （与安卓 ActionSheetTarget.SessionTarget 菜单同序）。
+         内容级操作（复制为新分支、导出/分享、压缩上下文、压缩前历史）已移到会话内入口：
+         顶栏 `#session-actions`（压缩）与顶栏 ⋯ `#menu`（分叉/导出分享/压缩前历史）。
+         「回收槽位（标记不活跃）」= dispatch-r12 U1：POST /v1/sessions/:id/inactive {inactive:true}
+         （停掉 live 进程 + 写不活跃标记、只换槽不删文件）；只对 live 会话可见/可用。 -->
+    <div id="session-menu" class="menu" hidden>
+      <button id="btn-session-rename" type="button" data-i18n="sessionMenu.rename"></button>
+      <button id="btn-session-delete" type="button" class="danger" data-i18n="sessionMenu.delete"></button>
+      <button id="btn-session-inactive" type="button" hidden disabled data-i18n="sessionMenu.reclaim" data-i18n-attr="title:sessionMenu.reclaimTitle"></button>
+      <!-- D11（dispatch-r14 W-MULTI）：进入会话多选态（对齐安卓会话行菜单「多选（选择会话）」）。
+           id 不叫 btn-session-*：web-crossalign 按 `btn-session-[a-z-]+` 扫 #session-menu 的既有项顺序。 -->
+      <button id="btn-select-sessions" type="button" data-i18n="sessionMenu.multiSelect"></button>
+      <!-- dispatch-r14 W-PIN：固定会话（本地 prefs 有序列表，文案按 state.pinnedSessions 切
+           「固定会话 / 取消固定会话」）；id 不叫 btn-session-*：web-crossalign 按该前缀扫既有项顺序。 -->
+      <button id="btn-pin-session" type="button" data-i18n="pins.pinSession"></button>
+      <!-- 复制会话索引信息（该行会话，非当前会话也能复制）：复用顶栏 ⋯ 的拷贝文本口径
+           （resume 命令 + 会话文件/标题/消息数/年龄）。id 不叫 btn-session-*：同上有序断言只扫该前缀。 -->
+      <button id="btn-row-copy-session-info" type="button" data-i18n="menu.copySessionInfo"></button>
+    </div>
+
+    <!-- 工作区文件夹选择器（`#new-cwd` 右侧「选择文件夹」按钮打开）：逐级浏览服务端一级目录，确认写回输入框。
+         路径列举走 `GET /v1/workspace?path=<dir>&list=1`；默认隐藏点目录，选择器在抽屉(z-index:40)之上。 -->
+    <!-- 工作区「移动到分组」弹层（workspace-groups-r1 G5）：列出未分组 + 各自定义分组，点选即移动。 -->
+    <section id="move-group-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="move-group-title" hidden>
+      <div class="modal-card">
+        <h2 id="move-group-title" data-i18n="drawer.groupMoveTo"></h2>
+        <p class="hint small" data-i18n="drawer.groupMoveHint"></p>
+        <div id="move-group-list" class="group-pick-list" role="listbox" data-i18n-attr="aria-label:drawer.groupMoveTo"></div>
+        <div class="modal-actions">
+          <button id="move-group-cancel" class="btn" type="button" data-i18n="common.cancel"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 新建分组弹层（R1）：只含新建表单（名称 + 目录多选 + 提交/关闭）；已有分组的改名/排序/删除
+         走气泡右键/长按锚定菜单 + 气泡内联重命名，不再在这里渲染已有组管理列表。 -->
+    <section id="group-manage-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="group-manage-title" hidden>
+      <div class="modal-card">
+        <h2 id="group-manage-title" data-i18n="drawer.groupCreate"></h2>
+        <form id="group-manage-new" class="settings-origin-form" autocomplete="off">
+          <input id="group-manage-new-name" type="text" data-i18n-attr="placeholder:drawer.groupNamePlaceholder" spellcheck="false" />
+          <button class="btn primary" type="submit" data-i18n="drawer.groupCreate"></button>
+        </form>
+        <!-- web-group-ux-r2：已有工作区多选（默认展开；与下方磁盘目录浏览并列可叠加）。 -->
+        <h3 class="group-manage-subtitle" data-i18n="drawer.groupPickExisting"></h3>
+        <div id="group-manage-existing" class="group-pick-list group-pick-checks" role="listbox" aria-multiselectable="true" data-i18n-attr="aria-label:drawer.groupPickExisting"></div>
+        <p id="group-manage-error" class="error" role="alert" hidden></p>
+        <!-- N4（user-todo-20261220-r2）：新建分组时的目录多选区。只留容器：内部按钮由 group-dir-picker.js
+             动态生成（静态 <button> 会推高 A12 交互入口计数）。 -->
+        <h3 class="group-manage-subtitle" data-i18n="drawer.groupPickFromDisk"></h3>
+        <div id="group-dir-picker" class="group-dir-picker" hidden></div>
+        <div class="modal-actions">
+          <button id="group-manage-close" class="btn" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 「添加工作区到分组」多选弹层（web-group-ux-r2）：勾选已有工作区，确认后批量归入本组。 -->
+    <section id="add-workspaces-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="add-workspaces-title" hidden>
+      <div class="modal-card">
+        <h2 id="add-workspaces-title"></h2>
+        <p class="hint small" data-i18n="drawer.groupAddWorkspacesHint"></p>
+        <form id="add-workspaces-form" class="group-pick-form" autocomplete="off">
+          <div id="add-workspaces-list" class="group-pick-list group-pick-checks" role="listbox" aria-multiselectable="true" data-i18n-attr="aria-label:drawer.groupAddWorkspaces"></div>
+          <div class="modal-actions">
+            <button id="add-workspaces-cancel" class="btn" type="button" data-i18n="common.cancel"></button>
+            <button id="add-workspaces-confirm" class="btn primary" type="submit"></button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="cwd-picker-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="cwd-picker-title" hidden>
+      <div class="modal-card cwd-picker-card">
+        <h2 id="cwd-picker-title" data-i18n="cwdPicker.title"></h2>
+        <div class="cwd-picker-toolbar">
+          <button id="cwd-picker-up" class="btn" type="button" data-i18n="cwdPicker.up"></button>
+          <button id="cwd-picker-home" class="btn" type="button" data-i18n="cwdPicker.home"></button>
+        </div>
+        <div id="cwd-picker-path" class="cwd-picker-path"></div>
+        <div id="cwd-picker-list" class="cwd-picker-list" role="listbox"></div>
+        <p id="cwd-picker-error" class="error" hidden></p>
+        <div class="modal-actions">
+          <button id="cwd-picker-cancel" class="btn" type="button" data-i18n="common.cancel"></button>
+          <button id="cwd-picker-select" class="btn primary" type="button" data-i18n="cwdPicker.select"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 首次运行向导（新手友好）：还没配对过设备时自动弹出，讲清「从易到难」怎么连。
+         内容由 app.js 用 /v1/reach 的真实地址填充，关一次就不再自动弹（localStorage）。 -->
+    <section id="first-run" class="modal" role="dialog" aria-modal="true" aria-labelledby="first-run-title" hidden>
+      <div class="modal-card">
+        <h2 id="first-run-title" data-i18n="app.firstRunTitle"></h2>
+        <ul id="first-run-lines" class="first-run-lines"></ul>
+        <p class="hint small">
+          <span data-i18n="app.firstRunHintLead"></span><a id="first-run-tutorial" href="/tutorial.html" target="_blank" rel="noopener" data-i18n="app.firstRunTutorialLink"></a><span data-i18n="app.firstRunHintAfter"></span> <code>pi-hub web --tutorial</code><span data-i18n="app.firstRunHintEnd"></span>
+        </p>
+        <div class="modal-actions">
+          <button id="first-run-close" class="btn primary" type="button" data-i18n="app.firstRunClose"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置面（X4，最小集）：字号 / 主题 / 服务端地址 / 本地缓存清理 -->
+    <section id="settings" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+      <div class="modal-card settings-card">
+        <h2 id="settings-title" data-i18n="settings.title"></h2>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.font"></summary>
+          <div class="settings-section-body">
+            <div id="font-scale-chips" class="chip-row" role="radiogroup" data-i18n-attr="aria-label:settings.font"></div>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.theme"></summary>
+          <div class="settings-section-body">
+            <div id="theme-chips" class="chip-row" role="radiogroup" data-i18n-attr="aria-label:settings.theme"></div>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.language"></summary>
+          <div class="settings-section-body">
+            <div id="locale-chips" class="chip-row" role="radiogroup" data-i18n-attr="aria-label:settings.language"></div>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.origin"></summary>
+          <div class="settings-section-body">
+            <p id="settings-origin" class="hint small"></p>
+            <form id="settings-origin-form" class="settings-origin-form" autocomplete="off" novalidate>
+              <input id="settings-origin-input" type="url" inputmode="url" autocomplete="url" placeholder="http://host:6768" spellcheck="false" />
+              <button class="btn" type="submit" data-i18n="settings.originSwitch"></button>
+            </form>
+            <p class="hint small" data-i18n="settings.originHint"></p>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.maxLive"></summary>
+          <div class="settings-section-body">
+            <p id="settings-maxlive-status" class="hint small" data-i18n="common.reading"></p>
+            <form id="settings-maxlive-form" class="settings-origin-form" autocomplete="off">
+              <input id="settings-maxlive-input" type="number" min="0" max="1000000" step="1" inputmode="numeric" placeholder="0" />
+              <button class="btn" type="submit" data-i18n="settings.maxLiveSave"></button>
+            </form>
+            <p id="settings-maxlive-op-hint" class="hint small" hidden></p>
+            <p class="hint small">
+              <span data-i18n="settings.maxLiveHintA"></span>
+              <code>~/.config/pi-hub/settings.json</code><span data-i18n="settings.maxLiveHintB"></span> <code>PI_HUB_MAX_LIVE</code><span data-i18n="settings.maxLiveHintC"></span>
+            </p>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.cache"></summary>
+          <div class="settings-section-body">
+            <p id="settings-cache" class="hint small"></p>
+            <button id="btn-clear-cache" class="btn" type="button" data-i18n="settings.cacheClear"></button>
+          </div>
+        </details>
+        <!-- 双端对齐（dual-client-align-r2 w1）：B-15 设置项注册表（发送模式默认/缓存开关+保留天数/未读清理/
+             隐藏工作区恢复）与 B-21 更新 off/interval 由 panels.js#renderSettingsExtras 填充；
+             B-16 插件总览三段 + 搜索/安装/删除由 plugin-admin.js#renderSettingsPlugins 填充（文案走 key）。 -->
+        <div id="settings-extra"></div>
+        <details id="settings-plugins" class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.plugins"></summary>
+          <div id="settings-plugins-body" class="settings-section-body"></div>
+        </details>
+        <!-- 更新（dispatch-r9 R3）：用户 2026-12-14「检查更新按钮放进设置里面」——从抽屉
+             全局区搬进本弹层，id 与 panels.js 的接线（checkUpdate()）零变化。 -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.update"></summary>
+          <div class="settings-section-body">
+            <p class="hint small" data-i18n="settings.updateHint"></p>
+            <button id="btn-update" class="btn" type="button" data-i18n="settings.updateCheck" data-i18n-attr="title:settings.updateCheckTitle"></button>
+          </div>
+        </details>
+        <!-- 关于 / 服务端运维（只读）：字段全部来自 /v1/update 与 /v1/health，网页不提供写操作 -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.about"></summary>
+          <div class="settings-section-body">
+            <p id="settings-server" class="hint small"></p>
+            <details id="settings-notes-details" class="settings-section" open>
+              <summary id="settings-notes-title" class="settings-label small"></summary>
+              <div class="settings-section-body">
+                <ul id="settings-notes" class="update-notes"></ul>
+              </div>
+            </details>
+            <p class="hint small" data-i18n="settings.aboutHint"></p>
+            <p class="hint small"><a id="settings-repo" href="https://github.com/xiaquwan1001/pi-hub" target="_blank" rel="noopener" data-i18n="settings.aboutRepo"></a> · <a href="/tutorial.html" target="_blank" rel="noopener" data-i18n="settings.aboutTutorial"></a></p>
+          </div>
+        </details>
+        <!-- 服务器与运维（只读运维面板入口，session-ops-panel-r1 Phase 1）：概览/会话/诊断折叠区 -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="ops.entryLabel"></summary>
+          <div class="settings-section-body">
+            <p class="hint small" data-i18n="ops.entryHint"></p>
+            <button id="btn-ops-panel" class="btn" type="button" data-i18n="ops.open"></button>
+          </div>
+        </details>
+        <!-- Model & gateway config (client-pi-config-r1): native pi gateway URL/API key summary + write-back; panel in pi-config-panel.js + #pi-config-panel. -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="piConfig.entryLabel"></summary>
+          <div class="settings-section-body">
+            <p class="hint small" data-i18n="piConfig.entryHint"></p>
+            <button id="btn-pi-config" class="btn" type="button" data-i18n="piConfig.open"></button>
+          </div>
+        </details>
+        <!-- 开机名单（boot-GUI hub 侧 R3；multiplatform-adapt-r1 R5 改版）：编辑 CONFIG_DIR 下 boot-list.txt /
+             boot-aliases.tsv。界面无别名输入、无试算/dry-run 按钮：保存后直接展示服务端 validation（面板在 boot-panel.js + #boot-list 弹层）。 -->
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="bootList.entryLabel"></summary>
+          <div class="settings-section-body">
+            <p class="hint small" data-i18n="bootList.entryHint"></p>
+            <button id="btn-boot-list" class="btn" type="button" data-i18n="bootList.open"></button>
+          </div>
+        </details>
+        <div class="modal-actions">
+          <button id="settings-close" class="btn primary" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 服务器与运维（只读面板，session-ops-panel-r1 Phase 1）：只读概览/会话列表/诊断折叠区；
+         字段来自 /v1/health、/v1/settings、/v1/admin/status、/v1/admin/diagnostics；不提供任何写操作，
+         全部 textContent 渲染（不做 innerHTML 拼接），不展示主令牌。 -->
+    <section id="ops-panel" class="modal" role="dialog" aria-modal="true" aria-labelledby="ops-title" hidden>
+      <div class="modal-card ops-card">
+        <h2 id="ops-title" data-i18n="ops.title"></h2>
+        <p id="ops-degrade" class="hint small ops-degrade" hidden></p>
+        <div class="ops-actions">
+          <button id="btn-ops-refresh" class="btn" type="button" data-i18n="ops.refresh"></button>
+        </div>
+        <div class="ops-section">
+          <div class="settings-label" data-i18n="ops.overview"></div>
+          <div id="ops-overview" class="ops-kv"></div>
+        </div>
+        <div class="ops-section">
+          <div class="settings-label" data-i18n="ops.counts"></div>
+          <p id="ops-counts" class="hint small"></p>
+        </div>
+        <div class="ops-section">
+          <div class="settings-label" data-i18n="ops.sessions"></div>
+          <div id="ops-sessions-list" class="ops-sessions-list"></div>
+        </div>
+        <details id="ops-diagnostics" class="ops-diagnostics">
+          <summary data-i18n="ops.diagnostics"></summary>
+          <div id="ops-diagnostics-body" class="ops-diagnostics-body"></div>
+        </details>
+        <div class="modal-actions">
+          <button id="btn-ops-close" class="btn primary" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Model & gateway config panel (client-pi-config-r1): operator-only GET/PUT via pi-model-config-* endpoints;
+         OAuth/account row is informational only (no login button, no login endpoint call). All rendering uses textContent/value. -->
+    <dialog id="pi-config-panel" class="modal" aria-labelledby="pi-config-title">
+      <div class="modal-card ops-card pi-config-card">
+        <h2 id="pi-config-title" data-i18n="piConfig.title"></h2>
+        <p id="pi-config-degrade" class="hint small ops-degrade" hidden></p>
+        <div class="ops-actions">
+          <button id="btn-pi-config-refresh" class="btn" type="button" data-i18n="piConfig.refresh"></button>
+        </div>
+        <div class="ops-section">
+          <div class="settings-label" data-i18n="piConfig.providers"></div>
+          <p class="hint small" data-i18n="piConfig.providerHint"></p>
+          <p id="pi-config-defaults" class="hint small"></p>
+          <div id="pi-config-providers" class="ops-kv"></div>
+          <div id="pi-config-warnings"></div>
+        </div>
+        <form id="pi-config-form" class="ops-section" autocomplete="off" novalidate hidden>
+          <div class="settings-label" data-i18n="piConfig.gatewaySection"></div>
+          <div class="settings-group">
+            <label class="settings-label" for="pi-config-provider" data-i18n="piConfig.provider"></label>
+            <input id="pi-config-provider" type="text" spellcheck="false" autocomplete="off" />
+            <p id="pi-config-kind" class="hint small"></p>
+          </div>
+          <div class="settings-group">
+            <label class="settings-label" for="pi-config-baseurl" data-i18n="piConfig.baseUrl"></label>
+            <input id="pi-config-baseurl" type="url" inputmode="url" autocomplete="url" spellcheck="false" />
+            <p class="hint small" data-i18n="piConfig.baseUrlHint"></p>
+          </div>
+          <div class="settings-group">
+            <label class="settings-label" for="pi-config-apikey" data-i18n="piConfig.apiKey"></label>
+            <input id="pi-config-apikey" type="password" autocomplete="off" spellcheck="false" />
+            <p id="pi-config-key-hint" class="hint small"></p>
+            <label class="pi-config-check"><input id="pi-config-clearkey" type="checkbox" /> <span data-i18n="piConfig.clearKey"></span></label>
+          </div>
+          <div id="pi-config-api-group" class="settings-group">
+            <label class="settings-label" for="pi-config-api" data-i18n="piConfig.api"></label>
+            <input id="pi-config-api" type="text" spellcheck="false" autocomplete="off" />
+            <p class="hint small" data-i18n="piConfig.apiHint"></p>
+          </div>
+          <div id="pi-config-models-group" class="settings-group">
+            <label class="settings-label" for="pi-config-models" data-i18n="piConfig.models"></label>
+            <textarea id="pi-config-models" class="boot-textarea" spellcheck="false" rows="3"></textarea>
+            <p class="hint small" data-i18n="piConfig.modelsHint"></p>
+          </div>
+          <p id="pi-config-errors" class="error" hidden></p>
+          <p id="pi-config-readonly" class="hint small" data-i18n="piConfig.readOnlyHint" hidden></p>
+          <p id="pi-config-status" class="hint small"></p>
+          <div class="modal-actions">
+            <button id="btn-pi-config-save" class="btn primary" type="submit" data-i18n="piConfig.save"></button>
+          </div>
+        </form>
+        <div class="ops-section">
+          <div class="settings-label" data-i18n="piConfig.accountSection"></div>
+          <p id="pi-config-account" class="hint small" data-i18n="piConfig.accountDisabled"></p>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-pi-config-close" class="btn primary" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 开机名单（boot-GUI hub 侧 R3 / R5 框架优先）：编辑 CONFIG_DIR 固定文件 boot-list.txt / boot-aliases.tsv（可写），
+         展示 boot-sessions.json（只读）；保存后由 hub 本地纯解析校验（`PI_HUB_BOOT_VALIDATE_BIN` 可换外部校验器），
+         errors/warnings 带行号如实展示（外部校验器不可用则如实显示不可用）。全部 textContent/value 写入。
+         R5：@at 时间 = 浏览器原生 datetime-local；项目 = 原生 checkbox 勾选（别名由目录名自动派生并去重，不在界面输入）；
+         文件夹选择复用新建工作区的共享 `#cwd-picker-modal`（cwd-picker.js）；项目行/按钮由 boot-panel.js 动态搭
+         （空容器，不增静态入口）。 -->
+    <section id="boot-list" class="modal" role="dialog" aria-modal="true" aria-labelledby="boot-list-title" hidden>
+      <div class="modal-card boot-card">
+        <h2 id="boot-list-title" data-i18n="bootList.title"></h2>
+        <p id="boot-list-status" class="hint small"></p>
+        <form id="boot-list-form" autocomplete="off">
+          <div class="settings-group">
+            <div class="settings-label" data-i18n="bootList.listLabel"></div>
+            <label class="boot-field-label" for="boot-list-at" data-i18n="bootList.atLabel"></label>
+            <input id="boot-list-at" class="boot-input boot-at-input" type="datetime-local" autocomplete="off" data-boot-act="at" data-i18n-attr="aria-label:bootList.atLabel" />
+            <p class="hint small" data-i18n="bootList.atHint"></p>
+            <div class="settings-label" data-i18n="bootList.unitsLabel"></div>
+            <p class="hint small" data-i18n="bootList.unitsHint"></p>
+            <div id="boot-list-units" class="boot-units"></div>
+            <div id="boot-list-preserved" class="boot-preserved" hidden></div>
+            <div id="boot-list-actions" class="boot-units-actions"></div>
+          </div>
+          <div class="settings-group">
+            <div class="settings-label" data-i18n="bootList.aliasesLabel"></div>
+            <p class="hint small" data-i18n="bootList.aliasesHint"></p>
+            <div id="boot-aliases-preserved" class="boot-preserved" hidden></div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-boot-list-reload" class="btn" type="button" data-i18n="bootList.reload"></button>
+            <button class="btn primary" type="submit" data-i18n="bootList.save"></button>
+            <button id="btn-boot-list-close" class="btn" type="button" data-i18n="common.close"></button>
+          </div>
+        </form>
+        <div class="settings-group">
+          <div class="settings-label" data-i18n="bootList.errorsTitle"></div>
+          <div id="boot-validation" class="boot-validation"></div>
+        </div>
+        <details id="boot-sessions-details" class="ops-diagnostics">
+          <summary data-i18n="bootList.sessionsLabel"></summary>
+          <div id="boot-sessions-body" class="ops-diagnostics-body"></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 开机指令（boot-GUI hub 侧 R3）：编辑 <cwd>/.pi/boot/INBOX.md（保存刷新 mtime → pending）；
+         展示 mtime/状态/消费归档（诚实口径）与只读 pointers。textContent/value 写入，不拼 HTML。 -->
+    <section id="boot-inbox" class="modal" role="dialog" aria-modal="true" aria-labelledby="boot-inbox-title" hidden>
+      <div class="modal-card boot-card">
+        <h2 id="boot-inbox-title" data-i18n="bootInbox.title"></h2>
+        <p id="boot-inbox-path" class="hint small"></p>
+        <p id="boot-inbox-status" class="hint small"></p>
+        <form id="boot-inbox-form" autocomplete="off">
+          <div class="settings-group">
+            <div class="settings-label" data-i18n="bootInbox.inboxLabel"></div>
+            <p class="hint small" data-i18n="bootInbox.inboxHint"></p>
+            <p class="hint small" data-i18n="bootInbox.emptyHint"></p>
+            <textarea id="boot-inbox-text" class="boot-textarea" spellcheck="false" rows="6"></textarea>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-boot-inbox-reload" class="btn" type="button" data-i18n="bootInbox.reload"></button>
+            <button class="btn primary" type="submit" data-i18n="bootInbox.save"></button>
+            <button id="btn-boot-inbox-close" class="btn" type="button" data-i18n="common.close"></button>
+          </div>
+        </form>
+        <details id="boot-inbox-consumption" class="ops-diagnostics">
+          <summary data-i18n="bootInbox.consumedLabel"></summary>
+          <div id="boot-inbox-consumption-body" class="ops-diagnostics-body"></div>
+        </details>
+        <div class="settings-group">
+          <div class="settings-label" data-i18n="bootInbox.pointersLabel"></div>
+          <p class="hint small" data-i18n="bootInbox.pointersHint"></p>
+          <pre id="boot-inbox-pointers" class="boot-pointers"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 用量统计弹层（W4）：顶栏直达条 饼图 用量入口，字段全部来自 /v1/sessions/:id/stats（state.stats）。
+         会话累计口径；每轮的数字在每条 assistant 消息末尾的 .turn-usage 行里。 -->
+    <dialog id="usage-stats" class="modal" aria-labelledby="usage-stats-title">
+      <div class="modal-card">
+        <h2 id="usage-stats-title" data-i18n="usageStats.title"></h2>
+        <div id="usage-stats-grid" class="usage-stats-grid"></div>
+        <div class="modal-actions">
+          <button id="usage-stats-close" class="btn primary" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 分享内容预览（D11 批量分享 / 轮次分享，对齐安卓 SharePreviewDialog）：正文 textContent 写入，
+         Esc / 点背景 / 关闭键关；「复制」写剪贴板，「下载 .md」落盘 pi-hub-<时间戳>.md。 -->
+    <dialog id="share-preview" class="modal" aria-labelledby="share-preview-title">
+      <div class="modal-card share-card">
+        <h2 id="share-preview-title" data-i18n="sharePreview.title"></h2>
+        <pre id="share-preview-text" class="share-preview-text"></pre>
+        <div class="modal-actions">
+          <button id="share-preview-copy" class="btn primary" type="button" data-i18n="sharePreview.copy"></button>
+          <button id="share-preview-download" class="btn" type="button" data-i18n="sharePreview.download"></button>
+          <button id="share-preview-close" class="btn" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 摘录图片分享卡片（B-37，对齐 DeepSeek 分享页）：会话内选中文本 → 浮条「分享」打开；
+         Canvas 按 model-share-card.js 统一排版绘制预览，分享 / 保存 PNG（文件名 pi-hub-share-*.png）。 -->
+    <section id="share-card" class="modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title" hidden>
+      <div class="share-image-card">
+        <h2 id="share-card-title" class="share-image-title" data-i18n="shareCard.title"></h2>
+        <canvas id="share-card-canvas" class="share-card-canvas" role="img" data-i18n-attr="aria-label:shareCard.title"></canvas>
+        <div class="share-card-actions">
+          <button id="share-card-share" class="share-card-btn" type="button" data-share-card-act="share">
+            <span data-i18n="shareCard.share"></span>
+          </button>
+          <button id="share-card-save" class="share-card-btn primary" type="button" data-share-card-act="save">
+            <span data-i18n="shareCard.saveImage"></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 文本选择浮条（B-37）：会话内选中文本后出现，复制 / 全选 / 分享（后者打开上面的摘录图片卡片）。 -->
+    <div id="text-selection-bar" class="text-selection-bar" role="toolbar" data-i18n-attr="aria-label:shareCard.barAria" hidden>
+      <button type="button" data-sel-act="copy" data-i18n="shareCard.copy"></button>
+      <button type="button" data-sel-act="all" data-i18n="shareCard.selectAll"></button>
+      <button type="button" data-sel-act="share" data-i18n="shareCard.share"></button>
+    </div>
+
+    <!-- 「压缩前历史」只读视图（dispatch-r14 W-PIN；INTERACTION-AUDIT §1.2 #10，对齐安卓
+         SessionEntriesDialog）：GET /v1/sessions/:id/entries 原始条目（含压缩前与被放弃分支），
+         只读、不轮询；nextSince 续页、关闭/Esc/点背景关。全部 textContent 写入。 -->
+    <dialog id="session-entries" class="modal" aria-labelledby="session-entries-title">
+      <div class="modal-card entries-card">
+        <div class="entries-head">
+          <div>
+            <h2 id="session-entries-title" data-i18n="entries.title"></h2>
+            <p id="session-entries-sub" class="hint small" data-i18n="entries.subtitleZero"></p>
+          </div>
+          <button id="session-entries-close" class="btn" type="button" data-i18n="common.close"></button>
+        </div>
+        <p id="session-entries-error" class="error" hidden></p>
+        <p id="session-entries-empty" class="hint small" data-i18n="entries.empty" hidden></p>
+        <div id="session-entries-list" class="entries-list"></div>
+        <div class="modal-actions">
+          <button id="btn-entries-more" class="btn primary" type="button" data-i18n="entries.loadMore" hidden></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- N6（rewind-any-point-r1）：「回退到任意点位」选择器弹层（GET /entries → rewindPoints → 二次确认 →
+         POST /command {text:"/tree <entryId>"}）。列表/确认区由 rewind-picker.js 动态生成（textContent）。 -->
+    <section id="rewind-picker" class="modal" role="dialog" aria-modal="true" aria-labelledby="rewind-picker-title" hidden>
+      <div class="modal-card rewind-picker-card">
+        <div class="rewind-picker-head">
+          <div>
+            <h2 id="rewind-picker-title" data-i18n="rewind.pickerTitle"></h2>
+            <p id="rewind-picker-sub" class="hint small" data-i18n="rewind.pickerSubtitle"></p>
+          </div>
+          <button id="rewind-picker-close" class="btn" type="button" data-rewind-close="1" data-i18n="common.close"></button>
+        </div>
+        <label class="rewind-branches">
+          <input id="rewind-picker-branches" type="checkbox" />
+          <span data-i18n="rewind.pickerIncludeBranches"></span>
+        </label>
+        <label class="rewind-branches">
+          <input id="rewind-picker-all" type="checkbox" />
+          <span data-i18n="rewind.pickerIncludeAll"></span>
+        </label>
+        <p id="rewind-picker-error" class="error" hidden></p>
+        <p id="rewind-picker-empty" class="hint small" hidden></p>
+        <div id="rewind-picker-list" class="rewind-list" role="list" data-i18n-attr="aria-label:rewind.pickerAria"></div>
+        <div id="rewind-picker-confirm" class="rewind-confirm" hidden></div>
+      </div>
+    </section>
+
+    <!-- 附件预览面板（PLAN web-attachments-r1 §1-4）：点非图片的附件卡片后在右侧展开。
+         `aria-modal="false"`：它是可并存的侧栏，不是挡住正文的模态层（`Esc` / 右上 × 关）。
+         宽度由 CSS 定 `min(520px, 42vw)`；文本类内容一律 `textContent` 写入，不渲染 HTML。 -->
+    <aside id="attach-preview" class="attach-preview" role="dialog" aria-modal="false" aria-labelledby="attach-preview-title" tabindex="-1" hidden>
+      <header class="attach-preview-head">
+        <span id="attach-preview-title" class="attach-preview-title"></span>
+        <div class="attach-preview-actions">
+          <button id="attach-preview-copy-path" class="btn attach-preview-action" type="button" data-i18n="attachment.copyPath" hidden></button>
+          <button id="attach-preview-copy-content" class="btn attach-preview-action" type="button" data-i18n="attachment.copyContent" hidden></button>
+          <a id="attach-preview-download" class="btn attach-preview-action" href="#" download hidden data-i18n="attachment.saveLocal"></a>
+          <button id="attach-preview-close" class="icon-btn" type="button" data-i18n-attr="aria-label:attachPreview.closeAria;title:attachPreview.closeTitle">×</button>
+        </div>
+      </header>
+      <div id="attach-preview-path" class="attach-preview-path" hidden></div>
+      <div id="attach-preview-body" class="attach-preview-body"></div>
+    </aside>
+
+    <!-- 全屏图片查看器（同一判据 §1-3）：点图片附件的缩略图后看原图；`Esc` / × / 点背景关闭。 -->
+    <div id="image-viewer" class="image-viewer" role="dialog" aria-modal="true" data-i18n-attr="aria-label:imageViewer.aria" hidden>
+      <!-- dispatch-r13 U2：查看器补下载/保存入口（`/v1/files?path=…&download=1`；输入区本地图片用 data URL）。 -->
+      <a id="image-viewer-download" class="image-viewer-download" href="#" download hidden data-i18n="attachment.download"></a>
+      <button id="image-viewer-close" class="icon-btn image-viewer-close" type="button" data-i18n-attr="aria-label:imageViewer.closeAria;title:imageViewer.closeTitle">×</button>
+      <img id="image-viewer-img" class="image-viewer-img" alt="" />
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

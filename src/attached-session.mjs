@@ -32,7 +32,7 @@ import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { CONTENT_EVENT_TYPES } from "./pi-session.mjs";
 import { isSessionExtensions } from "./pi-args.mjs";
-import { relaySummaryOf } from "./attach-relay-server.mjs";
+import { relaySummaryOf } from "./plugin-boundary/index.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;

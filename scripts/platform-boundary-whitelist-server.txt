@@ -16,7 +16,7 @@ pi-hub-server/src/open-browser.mjs  # 打开系统默认浏览器：openerFor/op
 pi-hub-server/src/pi-session.mjs  # pi 会话快照子进程：spawn 一次性 pi 取 sessionFile/状态
 pi-hub-server/src/pi-spawn.mjs  # 跨平台启动/终止 pi 子进程：execFile + Windows 特判（platform 参数）
 pi-hub-server/src/pi-version.mjs  # 实测 `pi --version`：spawn pi 子进程 + timeout 二进制平台分支
-pi-hub-server/src/plugin-ops.mjs  # 插件管理唯一子进程边界：spawn 固定 argv 跑 npm view/search、git ls-remote、pi install/remove（无 shell、硬超时、非交互 env）
+pi-hub-server/src/plugin-boundary/ops.mjs  # 插件管理唯一子进程边界（repo-slim-r1 G2 迁入 plugin-boundary）：spawn 固定 argv 跑 npm view/search、git ls-remote、pi install/remove（无 shell、硬超时、非交互 env）
 pi-hub-server/src/public-url.mjs  # 公网入口发现：execFileSync 调系统命令行（tailscale/serve 等）
 pi-hub-server/src/rpc-once.mjs  # 一次性 pi RPC 调用：spawn pi 子进程
 pi-hub-server/src/server.mjs  # hub 服务：路径比较按平台大小写（process.platform === win32）

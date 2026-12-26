@@ -1,7 +1,7 @@
 # 迁移到另一台机器（checklist）
 
 > 状态：现行（最后核实 2026-12-18）。适用：换主机 / 重建容器 / 备份恢复。
-> 四仓解耦后的发布形态：npm 三包 `pi-hub-server` / `pi-hub-protocol` / `pi-hub-web` + 安卓 GitHub Release。
+> 现行发布形态：npm 两包 `pi-hub-server`（内置 `packages/web/dist`） / `pi-hub-protocol` + 安卓 GitHub Release；旧 `pi-hub-web` 仓已并入 server、只读归档。
 
 hub 的状态不在一个目录里：配置、凭据、会话库、上传文件、owner 指针分属不同位置。
 **只拷 `~/.config/pi-hub` 不够**，缺一项就会出现「连上了但列表空」「设备要全部重配」这类问题。
@@ -42,7 +42,7 @@ hub 的状态不在一个目录里：配置、凭据、会话库、上传文件�
 ## 0. 先决条件（新机器）
 
 1. 装 Node ≥ 22.19 与 `pi`；`pi` 必须能登录、能列模型（见 README「运行前提」）。
-2. 装/启动 hub：`npm i -g pi-hub-server@latest`（自动带上 `pi-hub-protocol` / `pi-hub-web` 依赖；或源码 `npm link`）。
+2. 装/启动 hub：`npm i -g pi-hub-server@latest`（自动带上 `pi-hub-protocol` 依赖；网页静态面随包内置 `packages/web/dist`；或源码 `npm link`）。
 3. `pi-hub status --doctor` 末行出现 `models: N available` 再继续。
 
 ## 1. 必须迁移的

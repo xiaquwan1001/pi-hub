@@ -256,6 +256,7 @@ if (!CHILD) {
         if (f === mutant.file) text = mutant.apply(text);
         fs.writeFileSync(path.join(copy, f), text);
       }
+      fs.cpSync(path.join(SRC_DIR, "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
       const res = spawnSync(process.execPath, [SELF], {
         env: { ...process.env, PI_HUB_WAITING_GRACE_SRC: copy, PI_HUB_WAITING_GRACE_CHILD: "1" },
         encoding: "utf8",

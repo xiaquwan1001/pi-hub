@@ -56,6 +56,7 @@ if (SELFTEST) {
       }
       fs.writeFileSync(path.join(copy, f), text);
     }
+    fs.cpSync(path.join(SRC_DIR, "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
     if (!applied) {
       console.log(`FAIL selftest:${name}（坏实现改动没命中，锚点失效）`);
       return 1;

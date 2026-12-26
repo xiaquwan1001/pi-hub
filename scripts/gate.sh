@@ -187,6 +187,7 @@ case "$MODE" in
     run_step "behavior-intents:selftest" 300 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
+    run_step "plugin-boundary:selftest" 240 node "$HUB/scripts/check-plugin-boundary.mjs" --selftest
     run_step "i18n-web:selftest" 300 node "$HUB/scripts/check-i18n.mjs" --web --selftest
     run_step "i18n-common:selftest" 240 node "$PROTOCOL_DIR/bin/check-i18n-common.mjs" --selftest
     run_step "web-i18n:selftest" 300 node "$HUB/test/web-i18n.mjs" --selftest
@@ -302,6 +303,10 @@ case "$MODE" in
     # 契约 diff 的判别力 + 相对上一发布 tag 的漂移（没有 tag ⇒ 77，不是 PASS）
     run_step "protocol-diff-test" 120 node "$PROTOCOL_DIR/diff.test.mjs"
     run_step "protocol-diff" 120 node "$HUB/scripts/check-protocol-diff.mjs"
+    # 插件边界（repo-slim-r1 G2）：核心零直连 + 边界厚度/预算 + 旧入口薄壳（+ --selftest 三类坏样本）
+    run_step "plugin-boundary" 120 node "$HUB/scripts/check-plugin-boundary.mjs"
+    run_step "plugin-boundary:selftest" 240 node "$HUB/scripts/check-plugin-boundary.mjs" --selftest
+    run_step "plugin-boundary-test" 180 node "$HUB/test/plugin-boundary.mjs"
     # 插件契约：装上的 core / mailbox 契约版本仍匹配 hub 消费面（声明为 latest/范围，单仓 checkout 也能跑）
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
     # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测

@@ -23,14 +23,14 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
 const PROTOCOL = path.resolve(HUB, "..", "pi-hub-protocol");
-const WEB = path.resolve(HUB, "..", "pi-hub-web");
+const WEB = path.resolve(HUB, "packages", "web");
 const FIX = path.join(PROTOCOL, "fixtures");
 const contract = JSON.parse(fs.readFileSync(path.join(PROTOCOL, "endpoints.json"), "utf8"));
-const generated = await import("../../pi-hub-web/protocol.generated.js");
+const generated = await import("../packages/web/protocol.generated.js");
 /** 生成物导出的是冻结**数组**（JSON 顺序稳定）；这里只做集合查询。 */
 const EVENT_TYPES = new Set(generated.EVENT_TYPES);
 const ERROR_CODES = new Set(generated.ERROR_CODES);
-const { createStream } = await import("../../pi-hub-web/stream.js");
+const { createStream } = await import("../packages/web/stream.js");
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

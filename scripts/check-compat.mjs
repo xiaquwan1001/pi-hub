@@ -9,23 +9,24 @@
  * 口径（逐行打印 PASS/FAIL/SKIP；每一行只读不写）：
  *   C1  契约 `pi-hub-protocol/endpoints.json` 合法：`protocolVersion` 正整数；sha256 契约字节。
  *   C2  协议包 `package.json`：name=pi-hub-protocol、version 是合法 semver。
- *   C3  web lock `pi-hub-web/protocol.lock.json`：package/packageVersion/protocolVersion/contractSha256
+ *   C3  web lock `packages/web/protocol.lock.json`：package/packageVersion/protocolVersion/contractSha256
  *       四字段分别 = 协议包名 / C2 版本 / C1 协议代 / C1 契约 sha256。
- *   C4  web 生成物 `pi-hub-web/protocol.generated.js`：`PROTOCOL_VERSION` = C1 协议代；
+ *   C4  web 生成物 `packages/web/protocol.generated.js`：`PROTOCOL_VERSION` = C1 协议代；
  *       头部注释里的 `sha256 …` = C1 契约 sha256（手改/没重生成即红）。
  *   C5  web `package.json#piHub`：`protocolVersion` = C1 协议代；`serverMin` 合法 semver 且
  *       **不高于** server 包当前版本（serverMin 是「这份 web 要求的最低服务端版本」）。
- *   C6  server `package.json#dependencies["pi-hub-web"]`：存在且**不锁精确版本**（`latest`/`*`/范围），
- *       声明满足 web 包 version（只核声明，不核本仓 node_modules 已装内容：干净 `npm install` 拉的是 registry 版，
- *       可能与并排仓 HEAD 不同源，不构成可复现门禁依据）。
+ *   C6  server 自带 web（repo-slim-r1 G1）：`package.json#files` 含 `packages/web/dist`、不再声明
+ *       `dependencies["pi-hub-web"]`；仓内 `packages/web` 的 package.json / lock / 生成物齐全且 web 版本
+ *       与服务端版本对齐（不再从 npm 拉 pi-hub-web）。运维含义：web 与 server 同仓同版本号发布，改
+ *       `packages/web` 也必须同步 bump server 版本（见 docs/PROTOCOL-COMPAT.md）。
  *   C7  android lock `pi-hub-android/protocol.lock.json`：同 C3 四字段。
  *   C8  android 生成物 `ProtocolGenerated.kt`：`const val VERSION` = C1 协议代；头部 `sha256 …` = C1 sha256。
  *   C9  server `package.json#dependencies["pi-hub-protocol"]`：存在且**不锁精确版本**（`latest`/`*`/^/~/>=），
  *       声明满足 C2 协议包版本（只核声明，不核本仓 node_modules 已装契约，理由同 C6）。
  *   C10 server `src/protocol.mjs` 的 `PROTOCOL_VERSION` = C1 协议代（/v1/health 回给客户端的那个数）。
  *
- * 仓路径解析与 `scripts/repo-paths.mjs` 同口径：env 覆盖（PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO /
- * PI_HUB_ANDROID_REPO）> 兄弟仓（<suite>/pi-hub-*）> 旧布局兜底（<server>/protocol、<server>/web）。
+ * 仓路径解析统一经 `scripts/repo-paths.mjs`：protocol/android 走 env 覆盖 > 兄弟仓 > 旧布局兜底；
+ * web 默认仓内 `<server>/packages/web`（env `PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）。
  * 某个仓整个不在（只拿单仓 checkout / npm 解包）⇒ 相关行 SKIP（整体 77 灰，不是绿）；仓在场但
  * 缺文件 ⇒ FAIL（不算缺席）。
  *
@@ -33,8 +34,10 @@
  * `--selftest`：把整份脚本复制进 `.tmp-tests/` 夹具套件（四仓最小副本），坏样本逐个必须 exit 1：
  *   改 protocol 版本 / 改契约 protocolVersion / 改契约字节(sha) / 改 web serverMin / 改 web
  *   piHub.protocolVersion / 改 web lock / 改 web 生成物 / 改 android lock / 改 android 生成物 /
- *   删 server protocol 依赖 / 改坏 server protocol 范围 / 改 server protocol 为精确 pin / 删/改 server web 依赖 /
- *   改 server 声明版本 / 删 android lock；另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
+ *   删 server protocol 依赖 / 改坏 server protocol 范围 / 改 server protocol 为精确 pin /
+ *   删 files 的 packages/web/dist / 重新声明 pi-hub-web 依赖 / 改坏 packages/web 元数据（版本/piHub）/
+ *   改坏 lock 或生成物 / 改 server 声明版本 / 删 android lock；
+ *   另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
  *
  * 用法：node scripts/check-compat.mjs [--selftest]
  */
@@ -44,25 +47,18 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { PROTOCOL_ROOT, WEB_ROOT, ANDROID_ROOT } from "./repo-paths.mjs";
+
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const HUB = path.resolve(path.dirname(SELF), "..");
 const SUITE = path.resolve(HUB, "..");
 
-/** env 覆盖 > 兄弟仓（marker 在场）> 旧布局兜底；都不在时返回兄弟仓路径（由调用方判缺席）。 */
-function pickRepo(envName, siblingName, legacyRel, marker) {
-  if (process.env[envName]) return path.resolve(process.env[envName]);
-  const sibling = path.resolve(SUITE, siblingName);
-  if (fs.existsSync(path.join(sibling, marker))) return sibling;
-  const legacy = path.resolve(HUB, legacyRel);
-  if (fs.existsSync(path.join(legacy, marker))) return legacy;
-  return sibling;
-}
-
-const PROTOCOL_DIR = pickRepo("PI_HUB_PROTOCOL_REPO", "pi-hub-protocol", "protocol", "endpoints.json");
-const WEB_DIR = pickRepo("PI_HUB_WEB_REPO", "pi-hub-web", "web", "app.js");
-const ANDROID_DIR = pickRepo("PI_HUB_ANDROID_REPO", "pi-hub-android", "pi-hub-android", path.join("app", "src", "main"));
+const PROTOCOL_DIR = PROTOCOL_ROOT;
+const WEB_DIR = WEB_ROOT;
+const ANDROID_DIR = ANDROID_ROOT;
+const IN_REPO_WEB_DIR = path.join(HUB, "packages", "web");
 
 // ---------- 纯函数：semver 解析 / 比较 / 依赖声明满足 ----------
 export function parseSemver(text) {
@@ -218,7 +214,6 @@ function collect() {
     row("C3", "web lock 与协议包/契约对齐", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
     row("C4", "web 生成物 PROTOCOL_VERSION/契约 sha", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
     row("C5", "web package.json piHub（protocolVersion/serverMin）", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
-    row("C6", "server 依赖声明 pi-hub-web（不锁精确版本）满足 web 包版本", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
   } else {
     const webLock = readJson(path.join(WEB_DIR, "protocol.lock.json"));
     const lockFails = lockProblems("web protocol.lock.json", webLock, {
@@ -268,17 +263,29 @@ function collect() {
       `protocolVersion=${piHub.protocolVersion} serverMin=${piHub.serverMin} ≤ server ${serverVersion}`,
     ]);
 
-    const webSpec = serverPkg?.dependencies?.["pi-hub-web"];
-    const pinFails = [];
-    if (!serverPkg) pinFails.push(`缺/坏 ${path.join(HUB, "package.json")}`);
-    else if (webSpec === undefined) pinFails.push('server package.json dependencies 缺 "pi-hub-web" 声明');
-    else if (isExactPin(webSpec)) {
-      pinFails.push(`server 对 pi-hub-web 的依赖不得锁精确版本（用 latest 或范围）：${JSON.stringify(webSpec)}`);
-    } else if (!rangeSatisfies(webPkg?.version, webSpec)) {
-      pinFails.push(`server 对 pi-hub-web 的依赖 ${JSON.stringify(webSpec)} 不满足 web 包版本 ${JSON.stringify(webPkg?.version)}`);
+  }
+
+  // --- C6：server 自带 web（repo-slim-r1 G1）---
+  {
+    const C6_NAME = "server 自带 web（files 含 packages/web/dist + 仓内元数据/lock/生成物齐全且版本对齐）";
+    const bundledFails = [];
+    const inRepoPkg = readJson(path.join(IN_REPO_WEB_DIR, "package.json"));
+    const files = Array.isArray(serverPkg?.files) ? serverPkg.files : [];
+    if (!serverPkg) bundledFails.push(`缺/坏 ${path.join(HUB, "package.json")}`);
+    else {
+      if (!files.includes("packages/web/dist")) bundledFails.push('server package.json files 缺 "packages/web/dist"（发布包不带 web）');
+      if (serverPkg.dependencies?.["pi-hub-web"] !== undefined) {
+        bundledFails.push('server package.json dependencies 不得再声明 "pi-hub-web"（已并入 packages/web）');
+      }
     }
-    verdict("C6", "server 依赖声明 pi-hub-web（不锁精确版本）满足 web 包版本", pinFails, [
-      `server 声明 pi-hub-web=${webSpec} 满足 web@${webPkg.version}`,
+    if (!inRepoPkg) bundledFails.push(`仓内缺/坏 ${path.join(IN_REPO_WEB_DIR, "package.json")}`);
+    else if (inRepoPkg.version !== serverVersion) {
+      bundledFails.push(`仓内 web 版本 ${JSON.stringify(inRepoPkg.version)} ≠ 服务端版本 ${JSON.stringify(serverVersion)}（同仓发布应对齐）`);
+    }
+    if (!fs.existsSync(path.join(IN_REPO_WEB_DIR, "protocol.lock.json"))) bundledFails.push("仓内缺 packages/web/protocol.lock.json");
+    if (!fs.existsSync(path.join(IN_REPO_WEB_DIR, "protocol.generated.js"))) bundledFails.push("仓内缺 packages/web/protocol.generated.js");
+    verdict("C6", C6_NAME, bundledFails, [
+      `files 含 packages/web/dist；无 pi-hub-web 依赖；packages/web@${inRepoPkg?.version} 与 server@${serverVersion} 对齐，lock/生成物在仓内`,
     ]);
   }
 
@@ -383,7 +390,7 @@ function selftest() {
   const suite = path.join(tmp, "suite");
   const serverDir = path.join(suite, "pi-hub-server");
   const protocolDir = path.join(suite, "pi-hub-protocol");
-  const webDir = path.join(suite, "pi-hub-web");
+  const webDir = path.join(serverDir, "packages", "web");
   const androidDir = path.join(suite, "pi-hub-android");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_HUB_")));
   let lastOutput = "";
@@ -402,6 +409,7 @@ function selftest() {
   try {
     // 夹具四仓最小副本：只拷本门读的文件（脚本自己也要拷，HUB 由脚本位置推出）。
     copyFile(SELF, path.join(serverDir, "scripts/check-compat.mjs"));
+    copyFile(path.join(HUB, "scripts/repo-paths.mjs"), path.join(serverDir, "scripts/repo-paths.mjs"));
     copyFile(path.join(HUB, "package.json"), path.join(serverDir, "package.json"));
     copyFile(path.join(HUB, "src/protocol.mjs"), path.join(serverDir, "src/protocol.mjs"));
     copyFile(path.join(PROTOCOL_DIR, "endpoints.json"), path.join(protocolDir, "endpoints.json"));
@@ -563,20 +571,29 @@ function selftest() {
       }),
     );
     expect(
-      "删 server web 依赖 → exit 1",
+      "删 server files 的 packages/web/dist → exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
-        delete pkg.dependencies["pi-hub-web"];
+        pkg.files = pkg.files.filter((f) => f !== "packages/web/dist");
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );
     expect(
-      "改 server web 依赖为精确 pin（0.99.0）→ exit 1",
+      "server 重新声明 pi-hub-web 依赖 → exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
-        pkg.dependencies["pi-hub-web"] = "0.99.0";
+        pkg.dependencies["pi-hub-web"] = "latest";
+        return `${JSON.stringify(pkg, null, 2)}\n`;
+      }),
+    );
+    expect(
+      "改坏 packages/web/package.json 版本（与服务端不对齐）→ exit 1",
+      1,
+      mutate(webPkgFile, (t) => {
+        const pkg = JSON.parse(t);
+        pkg.version = "0.0.0";
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );

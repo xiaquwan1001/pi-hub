@@ -28,8 +28,7 @@ import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachm
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
-import { normalizeBridgeAnswer } from "./bridge-server.mjs";
-import { createAttachRelayServer, relaySummaryOf } from "./attach-relay-server.mjs";
+import { createAttachRelayServer, createPluginBoundary, normalizeBridgeAnswer, relaySummaryOf } from "./plugin-boundary/index.mjs";
 import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { AUTO_STATUS, LIVENESS, activeExpectWakeOf, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
@@ -115,7 +114,6 @@ import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-cr
 import { handedOffTo, hubChildIds, hubParentOf, lineageFields, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
-import { createPluginOps } from "./plugin-ops.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -2265,13 +2263,6 @@ export function createHubServer({
   const attachRelayEnabled = Boolean(attachRelayOptions && attachRelayOptions.enabled !== false);
   const attachRelayRewindTimeoutMs = Number.isFinite(attachRelayOptions?.timeoutMs) && attachRelayOptions.timeoutMs > 0 ? attachRelayOptions.timeoutMs : 5000;
   const adminDeps = { exit: (code) => process.exit(code), ...adminOptions };
-  // 插件管理（搜索/安装/卸载）：唯一子进程边界的实例；默认 agentDir/piBin 取本实例 host 配置。
-  const pluginOps = createPluginOps({
-    agentDir: AGENT_DIR,
-    piBin: PI_BIN,
-    describePlugins,
-    ...pluginOptions,
-  });
   /** 会话不活跃标记文件（与 workspaces-inactive.json 同目录；dispatch-r12 §1.1）。 */
   const sessionInactiveStateFile = path.join(CONFIG_DIR, SESSIONS_INACTIVE_FILE);
   const readSessionInactiveIds = () => new Set(readSessionInactiveState(sessionInactiveStateFile).inactive.keys());
@@ -2946,6 +2937,18 @@ export function createHubServer({
     // 血缘落盘（`handoffs.json`）：会话行据此回 `parentId`/`handedOffTo`
     linkHandoff,
   };
+  // 插件边界唯一边界组合根：插件管理子进程 + 插件面 HTTP 适配（handoff / plugins* / health 插件字段）。
+  const pluginBoundary = createPluginBoundary({
+    agentDir: AGENT_DIR,
+    piBin: PI_BIN,
+    describePlugins,
+    pluginOptions,
+    handoffCapability,
+    submitHandoff,
+    handoffDeps,
+    log,
+    onHandoffCreated: (id) => broadcastSessionAdded(id, "handoff"),
+  });
 
   const requestListener = async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -3195,20 +3198,18 @@ export function createHubServer({
           webAssetsVersion: versionInfo.webAssetsVersion,
           webAssetsSkew: versionInfo.webAssetsSkew,
           liveSessions: registry.list().length,
-          // 只增（pi-auto 联动诊断）：parked 会话数 + contract 可用性（ok / resolve-failed / api-mismatch）
-          parkedLive: liveByLiveness.parked,
-          // 只增（Q10/H-4）：有效等待（waiting:true）的 live 会话数；不改 liveByLiveness 键集合。
-          waitingLive,
-          // 只增（dispatch-r12 §1.2）：三态判活计数（active 干活中 / parked 待唤醒 / inactive 可回收）。
-          liveByLiveness,
-          autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
+          // 插件面状态（边界 http.mjs 适配）：parked/waiting/liveByLiveness/autoStatus/sessionLock。
+          ...pluginBoundary.http.health.fields({
+            autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
+            parkedLive: liveByLiveness.parked,
+            waitingLive,
+            liveByLiveness,
+          }),
           // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
           liveLimit: resolveMaxLive(),
           idleMs,
           // 升级后第一眼看见契约漂移：不认识的事件数（进程级累计）。
           unknownEvents: registry.unknownEvents(),
-          // 写保护 = owner 指针（`pi-session-integrity`）；键名与字符串值域保留，老客户端不受影响。
-          sessionLock: "owner",
           // pi 实测版本（后台探测）；未探到时为 null。
           piVersion: piVersion.version,
           piVersionCheckedAt: piVersion.checkedAt,
@@ -3328,39 +3329,27 @@ export function createHubServer({
 
       // GET /v1/plugins  (主机已安装的 pi 资源只读清单 + hub 已加载扩展 + 客户端接入点)
       if (method === "GET" && url.pathname === "/v1/plugins") {
-        return json(res, 200, describePlugins());
+        return json(res, 200, pluginBoundary.http.plugins.manifest());
       }
 
       // GET /v1/plugins/search?q=… —— 主机侧可安装插件候选搜索（operator 门；只读不安装）
       if (method === "GET" && url.pathname === "/v1/plugins/search") {
         requireOperator(req, auth);
-        const result = await pluginOps.search(url.searchParams.get("q"));
-        log("plugin search", JSON.stringify(result.query), `results=${result.results.length}`);
-        return json(res, 200, result);
+        return json(res, 200, await pluginBoundary.http.plugins.search(url.searchParams.get("q")));
       }
 
       // POST /v1/plugins/install —— {source} 安装 pi 插件/扩展（operator 门 + 主机串行 + 固定 argv）
       if (method === "POST" && url.pathname === "/v1/plugins/install") {
         requireOperator(req, auth);
         const body = readJsonBody(req);
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw new HttpError(400, "body must be a JSON object", "invalid_plugin_source");
-        }
-        const result = await pluginOps.install(body.source);
-        log("plugin install", result.source, result.action);
-        return json(res, 200, result);
+        return json(res, 200, await pluginBoundary.http.plugins.install(body));
       }
 
       // POST /v1/plugins/remove —— {source} 卸载已配置插件（operator 门 + 主机串行 + 固定 argv）
       if (method === "POST" && url.pathname === "/v1/plugins/remove") {
         requireOperator(req, auth);
         const body = readJsonBody(req);
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          throw new HttpError(400, "body must be a JSON object", "invalid_plugin_source");
-        }
-        const result = await pluginOps.remove(body.source);
-        log("plugin remove", result.source, result.action);
-        return json(res, 200, result);
+        return json(res, 200, await pluginBoundary.http.plugins.remove(body));
       }
 
       // GET /v1/events  全局 SSE（dispatch-r13 U4）：不依附会话，连接即 live_sessions 快照 + 全局增量
@@ -3720,7 +3709,7 @@ export function createHubServer({
 
       // GET /v1/handoff   交接能力（hub-handoff-r1 定稿：available 恒 true；插件据此把 capability 翻转）
       if (method === "GET" && url.pathname === "/v1/handoff") {
-        return json(res, 200, handoffCapability());
+        return json(res, 200, pluginBoundary.http.handoff.capability());
       }
 
       // POST /v1/handoff  {from?, cwd?, brief, goal?, kind?, stopOld?, relation?} → 201 新会话 / 200 命中幂等
@@ -3728,10 +3717,8 @@ export function createHubServer({
       // relation 缺省按 stopOld 推断（true→handoff，false→spawn）；只有 handoff 写 handedOffTo 并强制 inactive。
       if (method === "POST" && url.pathname === "/v1/handoff") {
         const body = readJsonBody(req);
-        const result = await submitHandoff(handoffDeps, body);
-        // 只 201（首次）广播；200 是幂等重放，重复广播会让抽屉插出重复行。
-        if (!result.dedupe) broadcastSessionAdded(result.id, "handoff");
-        return json(res, result.dedupe ? 200 : 201, result);
+        const { status, body: result } = await pluginBoundary.http.handoff.submit(body);
+        return json(res, status, result);
       }
 
       if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {

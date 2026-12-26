@@ -172,7 +172,7 @@ function deletedFrameChecks(appSrc, implSrc) {
 }
 
 {
-  const { removeSessionRow } = await import("../../pi-hub-web/model.js");
+  const { removeSessionRow } = await import("../packages/web/model.js");
   const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
   const address = await hub.listen({ port: 0, host: "127.0.0.1" });
   const base = `http://127.0.0.1:${address.port}`;
@@ -222,8 +222,8 @@ function deletedFrameChecks(appSrc, implSrc) {
 }
 
 {
-  const APP_SRC = fs.readFileSync(path.join(ROOT, "..", "pi-hub-web", "app.js"), "utf8");
-  const IMPL_SRC = fs.readFileSync(path.join(ROOT, "..", "pi-hub-web", "session-delete.js"), "utf8");
+  const APP_SRC = fs.readFileSync(path.join(ROOT, "packages", "web", "app.js"), "utf8");
+  const IMPL_SRC = fs.readFileSync(path.join(ROOT, "packages", "web", "session-delete.js"), "utf8");
   for (const r of deletedFrameChecks(APP_SRC, IMPL_SRC)) check(r.name, r.ok);
 
   // 阴性控制（恒开，不靠 --selftest）：去掉 `case "session_deleted"` = 帧被静默丢弃的旧形状

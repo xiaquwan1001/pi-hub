@@ -1,8 +1,8 @@
 # Web 面部署契约
 
 服务端**不认识任何 web 文件名**：静态托管是「目录子树 + 扩展名白名单 + 哑托管」，`/v1/web/*`
-的 8 条路由收在 `src/web-surface.mjs`。换构建工具链（Vite/Vue/任意）只改 `pi-hub-web` 仓的产物，不改 `src/`。
-网页资产来自独立 npm 包 `pi-hub-web`（只发 `dist/`）或同仓源目录的显式/兼容挂载。
+的 8 条路由收在 `src/web-surface.mjs`。换构建工具链（Vite/Vue/任意）只改 `packages/web/` 的产物，不改 `src/`。
+网页资产已并入本仓 `packages/web/`（源码 + `scripts/build.mjs` → `packages/web/dist/`；repo-slim-r1 G1），不再来自 npm `pi-hub-web` 或兄弟仓。
 
 ## 1 两个环境变量
 
@@ -13,8 +13,7 @@
 | `PI_HUB_WEB_ROOT` | 目录路径 | 静态 root。显式给出时最优先（相对路径按进程 cwd 解析） |
 
 root 优先级（`src/static.mjs#pickWebRoot`）：
-`PI_HUB_WEB_ROOT` > `<pkg>/node_modules/pi-hub-web/dist`（直接依赖）> `<pkg>/../pi-hub-web/dist`（hoisted）>
-旧单仓布局兜底（仅历史兼容，`check-pack-install.mjs` 证明不是发布必需）。
+`PI_HUB_WEB_ROOT`（显式覆盖）> `<server>/packages/web/dist`（发布形态）> `<server>/packages/web`（源码 dev 兜底）。
 每次请求现读 env，进程内切换/多实例验证不需要重启。
 
 ## 2 静态托管规则（C-ROOT）
@@ -26,20 +25,21 @@ root 优先级（`src/static.mjs#pickWebRoot`）：
   不列目录、不兜底 index、错误不回绝对路径。`/v1` 前缀交给 API 路由，其余 GET/HEAD 全归静态面。
 - 缓存/CSP 不变：HTML 与 `sw.js` 恒 `no-cache`；文本类裸 URL 走 ETag/304；`?v=` 命中当前内容哈希
   → `public, max-age=31536000, immutable`；`vary: accept-encoding` + br/gzip 预压缩协商保留。
-  **服务端不注入 `?v=`**：版本串由构建产物自己写死（见 `pi-hub-web` 仓 README 的 C-DIST 契约）。
+  **服务端不注入 `?v=`**：版本串由构建产物自己写死（见 `packages/web/README.md` 的 C-DIST 契约）。
 
 ## 3 dist / 源目录回落
 
-- 发布：在独立仓 `pi-hub-web` 跑 `node scripts/build.mjs` 产出 `dist/`（`prepublishOnly` 构建），
-  npm 包只含 `dist/`；本仓 `scripts/build-web.mjs` / `scripts/pack-web.mjs` 只是转发到兄弟仓实现的薄壳。
+- 发布：在 `packages/web/` 跑 `node scripts/build.mjs` 产出 `dist/`（server `prepublishOnly` 构建；server
+  `package.json#files` 含 `packages/web/dist`）；本仓 `scripts/build-web.mjs` / `scripts/pack-web.mjs` 是转发到
+  `packages/web/scripts/` 的薄壳。
   `dist/index.html` 引用写成 `/style.css?v=<sha10>`、`/app.js?v=<sha10>`，`sw.js` 与
   `manifest.webmanifest` 必须在 dist 根（PWA scope / CSP 无内联脚本）。
-- 开发：不构建时可用 `PI_HUB_WEB_ROOT` 指向 `pi-hub-web` 源码目录，`/index.html /app.js /style.css /tutorial.html`
-  直接可用（旧单仓布局兜底只作兼容）。
+- 开发：不构建时 `pickWebRoot` 回落 `<server>/packages/web` 源码目录，`/index.html /app.js /style.css /tutorial.html`
+  直接可用；也可用 `PI_HUB_WEB_ROOT` 显式指向任意目录。
 - 想换 Vue/Vite：把工具链输出对齐 C-DIST（`dist/index.html` + 根作用域 `sw.js`/`manifest` + 子路径资产），
   服务端零改动。
 - 模块结构由 `test/web-modules.mjs` 机检（入口 ≤400 行、模块 ≤800 行且存量按冻结基线只许缩、import 图无环、
-  无孤儿、`pi-hub-web/**` 不 import `../src`）：拆模块不是为了好看，是为了让这条门能钉住「耦合长回来」。
+  无孤儿、`packages/web/**` 不 import `../src`）：拆模块不是为了好看，是为了让这条门能钉住「耦合长回来」。
 
 ## 4 纯 API 部署示例
 
@@ -55,19 +55,19 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:6768/v1/web/session # 
 自定义静态目录（CDN 前置 / 容器只挂产物）：
 
 ```bash
-PI_HUB_WEB_ROOT=/srv/pi-hub-web/node_modules/pi-hub-web/dist pi-hub   # 该目录下任何白名单扩展名文件都可被托管
+PI_HUB_WEB_ROOT=/srv/pi-hub-web/dist pi-hub   # 该目录下任何白名单扩展名文件都可被托管
 ```
 
 `PI_HUB_WEB=off` 时 `PI_HUB_WEB_ROOT` 无意义（静态面整体 404）。
 
 ## 4b 外置部署（同源反代）
 
-web 可以单独发版：`pi-hub-web` 包只含 `dist/`，装到任意位置后把 hub 的静态面整体关掉，静态与 API 同域拼装：
+web 产物也可外置（旧独立仓/自建构建）：把 `packages/web/dist`（或任意 C-DIST 产物）放到反代目录，把 hub 的静态面整体关掉，静态与 API 同域拼装：
 
 ```nginx
 server {
   listen 443 ssl;
-  root /srv/pi-hub-web/node_modules/pi-hub-web/dist;   # npm install pi-hub-web 的 dist，或 PI_HUB_WEB_ROOT 指的目录
+  root /srv/pi-hub-web/dist;   # packages/web/dist 或 PI_HUB_WEB_ROOT 指的目录
   location / { try_files $uri =404; }     # 静态面：与 hub 同源（cookie/CSRF/CSP/PWA scope 都不变）
   location /v1/ {
     proxy_pass http://127.0.0.1:6768;
@@ -83,23 +83,20 @@ server {
 PI_HUB_WEB=off PI_HUB_HOST=127.0.0.1 PI_HUB_PORT=6768 pi-hub   # hub 只出 API，静态面整体 404
 ```
 
-升级顺序：先 `npm install pi-hub-web@latest`（或换 root 目录软链；仅外置 web root 部署需单独装/升级，
-随 server 安装的默认形态由 `npm i -g pi-hub-server@latest` 一并更新）→ Nginx `reload` 前 `curl` 抽查新
-`/index.html` → 再动 hub（web 与 server 版本解耦，可单独回滚 web）。
+升级顺序：默认形态随 `npm i -g pi-hub-server@latest` 一起更新（`packages/web/dist` 内置）；仅外置 web root 部署需单独替换该目录 → Nginx `reload` 前 `curl` 抽查新
+`/index.html` → 再动 hub（外置 web root 可与 server 独立回滚）。
 
 ### 4c 独立发布契约
 
-- **载体**：`pi-hub-web@<ver>` 只含 `dist/`；`tag v*` 的 CI 在 `pi-hub-web` 仓构建后 `npm pack`，把
-  `pi-hub-web-<ver>.tgz` 与 `pi-hub-server`、`pi-hub-protocol` 包一起挂到 GitHub Release
-  （npm 正式发布仍走人工 `npm-pub`，token 不进 CI）。
-- **版本**：web 包版本 = `pi-hub-web/package.json#version`，与服务端 `version` **不必相同**；
-  服务端升级不得要求 web 同版本，只要求两边的 `protocolVersion` 兼容。
-- **兼容声明可机检**：`pi-hub-web/package.json#piHub` 的 `protocolVersion` 必须等于生成物
-  `pi-hub-web/protocol.generated.js#PROTOCOL_VERSION`（`test/web-build.mjs`、`check-compat.mjs` C4/C5），
-  `serverMin` ≤ 服务端 `version`（C5）—— 后者是「旧 hub 缺端点」的兜底声明，不是同发约束。
-  服务端 `package.json#dependencies["pi-hub-web"]` 用 `latest`（或范围符）声明、不锁精确版本；
-  已装的 web 包 `piHub.protocolVersion` 必须等于当前契约代（C6）。
-- **vendoring 记录**：`pi-hub-web/protocol.lock.json` 写明 `package` / `packageVersion` / `protocolVersion` /
+- **载体**：web 源码/构建/包元数据唯一位置 `packages/web/`；`tag v*` 的 CI 构建 `packages/web/dist` 后随
+  `pi-hub-server` tarball 发布（`packages/web/dist` 在 server `package.json#files`）；`pi-hub-protocol` 仍独立 npm 包。
+- **版本**：`packages/web/package.json#version` 与服务端 `version` 同仓对齐（`check-compat` C6）。
+  与客户端只要求两边的 `protocolVersion` 兼容。
+- **兼容声明可机检**：`packages/web/package.json#piHub` 的 `protocolVersion` 必须等于生成物
+  `packages/web/protocol.generated.js#PROTOCOL_VERSION`（`test/web-build.mjs`、`check-compat.mjs` C4/C5），
+  `serverMin` ≤ 服务端 `version`（C5）。服务端 `package.json#dependencies` 不得再声明 `pi-hub-web`，
+  `files` 必须含 `packages/web/dist`（C6）。
+- **vendoring 记录**：`packages/web/protocol.lock.json` 写明 `package` / `packageVersion` / `protocolVersion` /
   `contractSha256`；升级 = 改 lock（由 `pi-hub-protocol` 生成器写）+ 重生成，一次 diff 可审。
 - **产物自包含**：`dist/` 内不得出现 `node:` import、不得引用逃出产物目录的相对路径，
   `.build.json` 的文件清单必须等于实际文件集合（`test/web-build.mjs` 的 W2 段）。

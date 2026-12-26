@@ -31,7 +31,7 @@ import { normalizeEvent } from "../src/pi-session.mjs";
 import { readHistory } from "../src/sessions-index.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WEB = path.resolve(HERE, "..", "..", "pi-hub-web");
+const WEB = path.resolve(HERE, "..", "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 
 // ---------- 最小 DOM / 存储 / 网络打桩（口径同 test/web-attachments-cross.mjs / web-rewind.mjs） ----------

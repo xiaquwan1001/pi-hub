@@ -10,7 +10,7 @@ import {
   parseNativeSlash,
   slashCandidates,
   slashSourceLabel,
-} from "../../pi-hub-web/model.js";
+} from "../packages/web/model.js";
 import { readFileSync } from "node:fs";
 
 let failures = 0;
@@ -154,7 +154,7 @@ check("来源文案：其它 source 原样", slashSourceLabel("skill") === "skil
   check("老服务端（无 message）→ 可读兜底", nativeModelListText(null, MODELS).startsWith("当前会话还没选模型；可用 8 个："));
   // app.js 必须真的走这条渲染（不是只把函数摆在 model.js 里）
   // 拆模块后 send()/refreshAfterNativeStateChange() 住在 web/composer.js（decouple-r3 §2.3）。
-  const appSrc = readFileSync(new URL("../../pi-hub-web/composer.js", import.meta.url), "utf8");
+  const appSrc = readFileSync(new URL("../packages/web/composer.js", import.meta.url), "utf8");
   const refreshBody = appSrc.slice(
     appSrc.indexOf("async function refreshAfterNativeStateChange("),
     appSrc.indexOf("async function stop("),

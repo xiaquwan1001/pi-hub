@@ -30,6 +30,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 
+import { PROTOCOL_ROOT, WEB_ROOT } from "./repo-paths.mjs";
+
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
@@ -40,13 +42,9 @@ const opt = (name, dflt) => {
 const HUB = path.resolve(path.dirname(SELF), "..");
 const ROOT = path.resolve(opt("--root", path.resolve(HUB, "..")));
 const SUITE = path.resolve(HUB, "..");
-/** 拆仓后契约/网页/安卓是兄弟仓；保留旧布局（HUB/protocol、HUB/web）与自测夹具兼容。 */
-const PROTOCOL_DIR = [process.env.PI_HUB_PROTOCOL_REPO, path.join(SUITE, "pi-hub-protocol"), path.join(HUB, "protocol")]
-  .filter(Boolean)
-  .find((dir) => fs.existsSync(path.join(dir, "endpoints.json"))) ?? path.join(SUITE, "pi-hub-protocol");
-const WEB_DIR = [process.env.PI_HUB_WEB_REPO, path.join(SUITE, "pi-hub-web"), path.join(HUB, "web")]
-  .filter(Boolean)
-  .find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? path.join(SUITE, "pi-hub-web");
+/** repo-slim-r1 G1：web 唯一位置 = 仓内 `packages/web`（`PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）。 */
+const PROTOCOL_DIR = PROTOCOL_ROOT;
+const WEB_DIR = WEB_ROOT;
 const ANDROID_API = path.join(ROOT, "pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt");
 const ANDROID_DIR = path.dirname(ANDROID_API);
 
@@ -191,11 +189,23 @@ export function extractSourceRoutes(text) {
   return routes;
 }
 
+/** 递归列 src 目录下的 .mjs（repo-slim-r1 G2 后插件面实现落在 src/plugin-boundary/ 子目录）。 */
+function listSrcMjs(dir, prefix = "") {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listSrcMjs(full, rel));
+    else if (entry.isFile() && entry.name.endsWith(".mjs")) out.push({ file: rel, full });
+  }
+  return out;
+}
+
 function sourceRoutes(dir) {
   const seen = new Map();
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".mjs"))) {
-    const text = fs.readFileSync(path.join(dir, f), "utf8");
-    for (const r of extractSourceRoutes(text)) seen.set(`${r.method} ${r.path}`, { ...r, file: f });
+  for (const { file, full } of listSrcMjs(dir)) {
+    const text = fs.readFileSync(full, "utf8");
+    for (const r of extractSourceRoutes(text)) seen.set(`${r.method} ${r.path}`, { ...r, file });
   }
   return [...seen.values()];
 }
@@ -985,16 +995,17 @@ function selftest() {
   const copy = (src, dst) => fs.cpSync(src, dst, { recursive: true });
   try {
     const hubTmp = path.join(tmp, "pi-hub");
-    fs.mkdirSync(path.join(hubTmp, "web"), { recursive: true });
+    fs.mkdirSync(path.join(hubTmp, "packages", "web"), { recursive: true });
     fs.mkdirSync(path.join(hubTmp, "src"), { recursive: true });
     fs.mkdirSync(path.join(hubTmp, "protocol"), { recursive: true });
     fs.mkdirSync(path.join(hubTmp, "scripts"), { recursive: true });
     // 副本要跑**副本里的**脚本：HUB 由脚本位置推出，跑原脚本会读回原仓的契约（自测就假绿）。
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-protocol.mjs"));
+    fs.copyFileSync(path.join(HUB, "scripts/repo-paths.mjs"), path.join(hubTmp, "scripts/repo-paths.mjs"));
     const scriptCopy = path.join(hubTmp, "scripts/check-protocol.mjs");
     copy(path.join(HUB, "src"), path.join(hubTmp, "src"));
     for (const f of fs.readdirSync(WEB_DIR)) {
-      if (f.endsWith(".js")) fs.copyFileSync(path.join(WEB_DIR, f), path.join(hubTmp, "web", f));
+      if (f.endsWith(".js")) fs.copyFileSync(path.join(WEB_DIR, f), path.join(hubTmp, "packages", "web", f));
     }
     copy(PROTOCOL_DIR, path.join(hubTmp, "protocol"));
     for (const f of ["package.json", "CHANGELOG.md"]) {
@@ -1082,7 +1093,7 @@ function selftest() {
     ok("事件 clients 抹掉 web → exit 1", run() === 1);
 
     write(base);
-    const webFile = path.join(hubTmp, "web/app.js");
+    const webFile = path.join(hubTmp, "packages/web/app.js");
     const webOrig = fs.readFileSync(webFile, "utf8");
     fs.writeFileSync(webFile, webOrig + '\nswitch (1) {\n  case "not_an_event":\n    break;\n}\n');
     ok("客户端用未声明事件 → exit 1", run() === 1);
@@ -1105,7 +1116,7 @@ function selftest() {
     ok("恢复后 rc=0（二次）", run() === 0);
 
     // --- decouple-r3 P：生成物（protocol.generated.js）的坏样本必红 ---
-    const genWeb = path.join(hubTmp, "web/protocol.generated.js");
+    const genWeb = path.join(hubTmp, "packages/web/protocol.generated.js");
     if (!fs.existsSync(genWeb)) {
       ok("生成物坏样本（副本里没有 web/protocol.generated.js，门的生成物检查已无牙）", false);
     } else {
@@ -1127,7 +1138,7 @@ function selftest() {
     ok("删 gap 事件 → exit 1", run() === 1);
 
     write(base);
-    const webDirCopy = path.join(hubTmp, "web");
+    const webDirCopy = path.join(hubTmp, "packages", "web");
     const silenceFile = fs
       .readdirSync(webDirCopy)
       .filter((f) => f.endsWith(".js"))
@@ -1177,7 +1188,7 @@ function selftest() {
       'const PLANNED_CLIENT_PATHS = new Map([\n  [\n    "/v1/synthetic-planned/x",\n    { reason: "selftest 合成 planned 条目", owner: "check-protocol --selftest" },\n  ],\n]);',
     );
     ok("计划表锚点命中（形状变了就没法造合成 planned 样本）", withSynthetic !== plannedSrc);
-    const plannedWeb = path.join(hubTmp, "web/app.js");
+    const plannedWeb = path.join(hubTmp, "packages/web/app.js");
     const plannedWebOrig = fs.readFileSync(plannedWeb, "utf8");
     fs.writeFileSync(scriptCopy, withSynthetic);
     fs.writeFileSync(plannedWeb, `${plannedWebOrig}\nconst syntheticPlannedCall = "/v1/synthetic-planned/x";\n`);
@@ -1313,7 +1324,7 @@ function selftest() {
     fs.writeFileSync(constCopy, constOrig);
     ok("恢复 ProtocolConst 后 rc=0", run() === 0);
 
-    const genWebCopy = path.join(hubTmp, "web/protocol.generated.js");
+    const genWebCopy = path.join(hubTmp, "packages/web/protocol.generated.js");
     if (!fs.existsSync(genWebCopy)) {
       ok("web 生成物消费面坏样本（副本里没有 web/protocol.generated.js，门已无牙）", false);
     } else {
@@ -1595,7 +1606,7 @@ function selftest() {
     ok("恢复字段 schema 后 rc=0（十次）", run() === 0);
 
     // 生成物漂移：web EVENT_FIELDS / ENDPOINT_FIELDS 与 android ProtoField 文本
-    const genWebCopy2 = path.join(hubTmp, "web/protocol.generated.js");
+    const genWebCopy2 = path.join(hubTmp, "packages/web/protocol.generated.js");
     const genWebBefore = fs.readFileSync(genWebCopy2, "utf8");
     const driftedWeb = genWebBefore.replace('name: "inactive", type: "boolean"', 'name: "inactive", type: "number"');
     if (driftedWeb === genWebBefore) {
@@ -1824,10 +1835,7 @@ fails.push(...generatedWebProblems, ...unknownEndpointIdFails);
 
 // 事件 / 错误码（protocol-r2）：服务端字面 ↔ 契约 ↔ 文档表 ↔ 两端消费
 const srcDir = path.join(HUB, "src");
-const srcFiles = fs
-  .readdirSync(srcDir)
-  .filter((f) => f.endsWith(".mjs"))
-  .map((file) => ({ file, text: fs.readFileSync(path.join(srcDir, file), "utf8") }));
+const srcFiles = listSrcMjs(srcDir).map(({ file, full }) => ({ file, text: fs.readFileSync(full, "utf8") }));
 const srcTexts = srcFiles.map((x) => x.text);
 const ktTexts = ktFiles(ANDROID_DIR).map((f) => fs.readFileSync(f, "utf8"));
 const docFile = path.join(HUB, "docs/PROTOCOL.md");

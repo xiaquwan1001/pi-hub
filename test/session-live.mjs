@@ -34,6 +34,7 @@ if (SELFTEST) {
       if (f === "server.mjs") text = mutate(text);
       fs.writeFileSync(path.join(copy, f), text);
     }
+    fs.cpSync(path.join(SRC_DIR, "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
     const res = spawnSync(process.execPath, [SELF], { env: { ...process.env, PI_HUB_SESSION_LIVE_SRC: copy }, encoding: "utf8" });
     const red = res.status !== 0;
     console.log(`${red ? "PASS" : "FAIL"} selftest:${name}（坏实现必须判红） rc=${res.status}`);

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
-import { stripBridgeEnv } from "./bridge-server.mjs";
+import { stripBridgeEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
 
 /**
@@ -18,7 +18,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
     const child = spawn(spec.file, spec.args, {
       ...spec.options,
       cwd: opts.cwd ?? process.cwd(),
-      // sudo bridge env 卫生：剥离继承的 bridge env / PI_SUBAGENT_SOCKET，一次性子进程不注入 bridge。
+      // sudo bridge env 卫生：剥离继承的 bridge env 与子代理标记，一次性子进程不注入 bridge。
       env: { ...stripBridgeEnv(process.env), PI_HUB: "1" },
       stdio: ["pipe", "pipe", "ignore"],
     });

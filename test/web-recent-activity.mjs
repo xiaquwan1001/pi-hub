@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WEB = path.resolve(HERE, "..", "..", "pi-hub-web");
+const WEB = path.resolve(HERE, "..", "packages", "web");
 const mod = (name) => import(pathToFileURL(path.join(WEB, name)).href);
 const {
   cleanupSessionsByPaths, cleanupWorkspaceIndex, commitRecentActivity, greenReportIds, createRecentActivityState,

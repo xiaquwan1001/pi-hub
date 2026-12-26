@@ -39,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
-const WEB = path.resolve(HUB, "..", "pi-hub-web");
+const WEB = path.resolve(HUB, "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 
 let failures = 0;

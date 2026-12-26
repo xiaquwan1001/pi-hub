@@ -49,6 +49,7 @@ if (SELFTEST) {
       text = mutate(f, text);
       fs.writeFileSync(path.join(dir, f), text);
     }
+    fs.cpSync(path.join(REPO, "src", "plugin-boundary"), path.join(dir, "plugin-boundary"), { recursive: true });
     return dir;
   };
   const replaceIn = (target, from, to) => (f, text) => {

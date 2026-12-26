@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SRC = path.join(HERE, "..", "..", "pi-hub-web", "stream.js");
+const SRC = path.join(HERE, "..", "packages", "web", "stream.js");
 const SELFTEST = process.argv.includes("--selftest");
 
 const realDateNow = Date.now;

@@ -1,0 +1,29 @@
+# repo-slim-r1 G1：网页已并入 pi-hub-server（本目录 packages/web）。
+# 说明：GitHub 只读取仓库根 .github/workflows/**，本文件位于嵌套目录、在本仓不会被触发；
+# 保留为「只跑 web 包」的工作流参照（命令从仓根用 packages/web/... 路径），
+# 权威 CI 是 pi-hub-server/.github/workflows/ci.yml（其中已有 Build web bundle + 兼容矩阵/发布形态门）。
+name: CI (packages/web bundle)
+
+on:
+  push:
+    branches: [master]
+    paths: ["packages/web/**"]
+  pull_request:
+    paths: ["packages/web/**"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Build web bundle (deterministic)
+        run: node packages/web/scripts/build.mjs
+      - name: Check bundle is in sync
+        run: node packages/web/scripts/build.mjs --check
+      - name: Pack layout + manifest check
+        run: node packages/web/scripts/pack-check.mjs --check

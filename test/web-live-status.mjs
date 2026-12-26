@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO = path.resolve(path.dirname(SELF), "..");
-const WEB_DIR = process.env.PI_HUB_WEB_LIVE_DIR ? path.resolve(process.env.PI_HUB_WEB_LIVE_DIR) : path.resolve(REPO, "..", "pi-hub-web");
+const WEB_DIR = process.env.PI_HUB_WEB_LIVE_DIR ? path.resolve(process.env.PI_HUB_WEB_LIVE_DIR) : path.resolve(REPO, "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 
 if (SELFTEST) {

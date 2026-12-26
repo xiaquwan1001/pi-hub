@@ -32,6 +32,24 @@ const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
 
 /**
+ * web 源码目录：`PI_HUB_WEB_REPO` 显式覆盖 > 仓内 `<root>/pi-hub-server/packages/web`（repo-slim-r1 G1）
+ * > 单仓 `<root>/packages/web`（CI 单仓检出，`--root .`）> 旧并排 `<root>/pi-hub-web`（仅合成夹具根）。
+ * 真 suite 根禁用 legacy 回落：仓内 `packages/web` 缺席时返回仓内预期路径 ⇒ 诚实 SKIP(77)，不读归档兄弟仓假绿。
+ */
+function resolveWebDir(root) {
+  if (process.env.PI_HUB_WEB_REPO) return path.resolve(process.env.PI_HUB_WEB_REPO);
+  const candidates = [
+    path.join(root, "pi-hub-server", "packages", "web"),
+    path.join(root, "packages", "web"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "model.js"))) return dir;
+  }
+  if (path.resolve(root) === path.resolve(HUB, "..")) return candidates[0];
+  return path.join(root, "pi-hub-web");
+}
+
+/**
  * 模型层文件清单（与 `test/web-ui.mjs:17-28` 的 `MODEL_LAYER_FILES` 8 个保持一致 +
  * 12 个叶子模块 = 20）。新增模型层文件必须同时改这里与 `test/web-ui.mjs`。
  */
@@ -130,9 +148,9 @@ export function runCheck(root) {
   const skips = [];
   const info = [];
   const addFail = (code, detail) => fails.push({ code, detail });
-  const webDir = path.join(root, "pi-hub-web");
+  const webDir = resolveWebDir(root);
   if (!fs.existsSync(webDir)) {
-    skips.push(`pi-hub-web 缺席（${webDir}）：模型层扫描没跑，SKIP 不是 PASS`);
+    skips.push(`web 源码缺席（${webDir}）：模型层扫描没跑，SKIP 不是 PASS`);
     return { fails, skips, info };
   }
 

@@ -366,10 +366,17 @@ export function runCheck(root) {
   ];
   const hubWeb = path.join(root, "pi-hub-web");
   const legacyHubWeb = path.join(root, "pi-hub", "web");
-  const siblingWeb = path.resolve(HUB, "..", "pi-hub-web");
-  // 兄弟仓回落只对真实 suite 根（HUB 的上一级）启用：临时夹具根（--selftest）不得回落到真仓，
-  // 否则夹具没写 app.js 时会扫到真实 pi-hub-web 的 intent 标记而误报 code-extra。
-  const webCandidates = root === path.resolve(HUB, "..") ? [hubWeb, legacyHubWeb, siblingWeb] : [hubWeb, legacyHubWeb];
+  const inRepoWeb = path.join(root, "pi-hub-server", "packages", "web");
+  const singleRepoWeb = path.join(root, "packages", "web");
+  const explicitWeb = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : null;
+  // repo-slim-r1 G1：web 唯一位置 = 仓内 packages/web（env PI_HUB_WEB_REPO 可覆盖供自测/阴性验证）；
+  // 并排旧仓 `pi-hub-web/` 只作历史套件/夹具兼容，且只对真实 suite 根（HUB 的上一级）启用 —— 临时夹具根
+  // （--selftest）不得回落到真仓（夹具没写 app.js 时会扫到真仓 intent 标记而误报 code-extra）。
+  const webCandidates = explicitWeb
+    ? [explicitWeb]
+    : root === path.resolve(HUB, "..")
+      ? [inRepoWeb, singleRepoWeb, hubWeb, legacyHubWeb]
+      : [inRepoWeb, singleRepoWeb, hubWeb, legacyHubWeb];
   sides[1].dir = webCandidates.find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? hubWeb;
   if (sides[1].dir !== hubWeb) info.push(`web 扫描面：${sides[1].dir}`);
 

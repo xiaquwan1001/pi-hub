@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(HERE, "..");
 const ROOT = path.resolve(SERVER, "..");
-const WEB = path.join(ROOT, "pi-hub-web");
+const WEB = path.join(SERVER, "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 
 const {

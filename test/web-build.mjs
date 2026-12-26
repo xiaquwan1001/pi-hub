@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(REPO, "scripts", "build-web.mjs");
-const WEB = fs.realpathSync(path.join(REPO, "..", "pi-hub-web"));
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(REPO, "packages", "web");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-build-test-"));
 /**
  * 入口静态 import 集合（模块清单不再手写：拆模块后从源文件推导，decouple-r3 §1 G3）。

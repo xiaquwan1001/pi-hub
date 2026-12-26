@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const WEB = path.resolve(ROOT, "packages", "web");
 const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
 // user-todo-20261220 lane a（N1）：web-modules S2 拆出的 session-prefs.js / msg-menu.js 与源文件同属「应用源码」，
 // 凡是对会话偏好 / 消息菜单做静态断言的基座都按同一份拼接口径读（内部断言与阴控仍命中同一份文本）。
@@ -3506,7 +3506,7 @@ const handoffWorkspaceChecks = ({ appSrc, modelSrc, toastVisible }) => {
   add("纯函数：缺 cwd / 未观察任何工作区不弹", toastVisible({ id: "c1" }, "/w/a") === false && toastVisible({ id: "c1", cwd: "/w/a" }, "") === false);
   return results;
 };
-const handoffToastVisibleFn = (await import("../../pi-hub-web/model.js")).handoffToastVisible;
+const handoffToastVisibleFn = (await import("../packages/web/model.js")).handoffToastVisible;
 {
   check("model.js 导出 handoffToastVisible 纯函数", typeof handoffToastVisibleFn === "function");
   for (const r of handoffWorkspaceChecks({ appSrc: read("web/app.js"), modelSrc: read("web/model.js"), toastVisible: handoffToastVisibleFn })) {
@@ -3839,7 +3839,7 @@ if (process.argv.includes("--selftest")) {
 // 这里钉两件事：① `splitAttachments` 是纯函数且**只剥尾部**（矩阵见 [attachmentMatrixCases]）；
 // ② 接线（卡片在正文之上、`<img>` 缩略图、`#attach-preview` / `#image-viewer` 面板）真的存在。
 // 行为面（真 DOM 点击 + 真加载的图片 + 面板里的文件内容）在 test/web-render.mjs 场景 F。
-const attachMod = await import("../../pi-hub-web/attachments.js");
+const attachMod = await import("../packages/web/attachments.js");
 const attachmentSource = read("web/attachments.js");
 
 /** A1 矩阵：输入 → 期望的正文与附件（只剥尾部；正文中间的同样文案不动）。 */
@@ -5444,7 +5444,7 @@ if (process.argv.includes("--selftest")) {
 // 这里钉两件事：① 分享/轮次/全选纯函数（selection-model.js）与安卓逐字同口径（真导入真跑）；
 // ② 接线真的存在（菜单项 / 工具条 / 多选时单击语义 / 无选中项隐藏 / 按钮有文案非纯图标）。
 // 阴性控制见下（--selftest 把旧形状换回来 ⇒ 同一份断言必红；替换未命中源码也计 FAIL，不假绿）。
-const selModel = await import("../../pi-hub-web/selection-model.js");
+const selModel = await import("../packages/web/selection-model.js");
 
 function wmultiPureChecks(mod) {
   const results = [];
@@ -5924,8 +5924,8 @@ if (process.argv.includes("--selftest")) {
 // ② 「压缩前历史」走契约 `session-entries`（net/endpointPath），只读展示原始条目（含压缩前与被放弃分支），
 //    能区分条目类型/角色/文本摘要，绑定 nextSince 续页与关闭；错误有明确文案。
 // 阴性控制见下（--selftest 把旧形状/缺能力/坏 pins 换回来 ⇒ 同一份断言必红；替换未命中源码也计 FAIL）。
-const pinMod = await import("../../pi-hub-web/pins.js");
-const entriesMod = await import("../../pi-hub-web/session-entries.js");
+const pinMod = await import("../packages/web/pins.js");
+const entriesMod = await import("../packages/web/session-entries.js");
 
 async function wpinPureChecks(pins, entries) {
   const results = [];

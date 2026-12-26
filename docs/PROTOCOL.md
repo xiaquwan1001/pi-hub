@@ -575,7 +575,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 边界帧不占 `seq`、不进环形缓冲，老客户端按未知类型忽略（向后兼容）。
 
 > 网页端**不用** `EventSource` 的内置重连：它会把 URL 里的 `since` 原样重发，而服务端
-> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`pi-hub-web/app.js` 自己管游标：
+> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`packages/web/app.js` 自己管游标：
 > 断开后关掉连接、按 `since=lastSeq` 重开，并按 `seq` 单调去重。
 
 | `type` | 关键字段 | 说明 |
@@ -640,7 +640,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 发送时点紧接着 `invalidateSessionScan()`，因此客户端收到帧后立刻发的 `GET /v1/sessions` 已读到真相。
 客户端行为（两端一致）：`state.sessions` 摘掉该行 + 刷新抽屉；若正好打开着它 ⇒ 提示「这个会话已被删除」
 并回到空会话视图（不弹重试/错误横幅、不自动重连）。不认识这个类型的老客户端按未知框架丢弃即可。
-`session_deleted` 的消费方：web（`pi-hub-web/session-delete.js`）与安卓（`ViewModel.kt` 的 `when(type)` 分支，dispatch-r8 A2）；
+`session_deleted` 的消费方：web（`packages/web/session-delete.js`）与安卓（`ViewModel.kt` 的 `when(type)` 分支，dispatch-r8 A2）；
 契约 `clients` 已标 `["web","android"]`。
 
 ### 会话血缘（`lineage`）
@@ -741,7 +741,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 **生成物**（`node pi-hub-protocol/bin/gen.mjs --write`，勿手改）：
 
-- `pi-hub-web/protocol.generated.js`：`EVENT_FIELDS`（事件 type → 冻结字段数组）、
+- `packages/web/protocol.generated.js`：`EVENT_FIELDS`（事件 type → 冻结字段数组）、
   `ENDPOINT_FIELDS`（端点 id → `{request, response}` 冻结字段数组）。
 - `pi-hub-android/.../ProtocolGenerated.kt`：`data class ProtoField` / `EndpointFields` +
   `EVENT_FIELDS: Map<String, List<ProtoField>>` / `ENDPOINT_FIELDS: Map<String, EndpointFields>`。
@@ -779,7 +779,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   覆盖 = 契约（`events[]` 里 `clients` 非空的每条 + `errors[]` 每条 + 声明了 `request`/`response` 字段面的端点每条），
   缺一条或多一条都由 `node pi-hub-protocol/fixtures.test.mjs` 判红。
 - **生成物**（`node pi-hub-protocol/bin/gen.mjs --write`，`--check` 逐字节比对；本仓 `scripts/gen-protocol.mjs` 只是转发壳；**勿手改**）：
-  - `pi-hub-web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /
+  - `packages/web/protocol.generated.js`：`PROTOCOL_VERSION` / `CONNECTION` / `EVENT_TYPES` / `ERROR_CODES` /
     `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINTS`（纯 ESM）；
   - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set + 字段 schema
     `ProtoField` / `EVENT_FIELDS` / `ENDPOINT_FIELDS`）；

@@ -1,113 +1,102 @@
-# PLUGIN-BRIDGE —— hub ↔ plugin 桥接面（2026-12-18）
+# 插件桥接边界（PLUGIN BRIDGE）
 
-**口径**：hub 与 `~/pi-plugins` 的插件之间只有两类接缝：① hub **消费**插件发布的契约子路径（真源在插件侧，hub 不复制）；
-② 插件（及外部脚本）**消费** hub 的 HTTP 面。本文列出这两类接缝的现状、插件侧 2026-12-18 重构/废置批对本桥接面的影响，以及未决待对接项。
-机器检查：`node test/plugin-core-api.mjs`、`node test/pi-auto-contract.mjs`、`node test/auto-waiting.mjs`、`node ~/pi-plugins/tests/contracts/contract-check.mjs`（插件仓级契约门；历史路径 `pi-mailbox/bin/contract-check.mjs` 已随 0.14.0 移出，gate 脚本只保留兼容回退；均在 `bash scripts/gate.sh --fast` 里）。
+**状态**：repo-slim-r1 G2 起，所有 hub ↔ 插件接缝统一从 `pi-hub-server/src/plugin-boundary/` 进出。
+本文件只描述边界模块、核心禁入规则、允许债与机检门；不再维护「哪个核心文件散落 import 了哪个插件包」的旧表。
 
-## 1. 依赖声明（`latest`，不锁精确版本）
+## 1 边界图
 
-`pi-hub-server/package.json` 的 5 个纯 JS 依赖一律声明为 `latest`（不锁精确版本；前两者是解耦发布包，后三者是插件侧协议真源）：
+```
+核心（src/server.mjs / pi-session.mjs / attached-session.mjs / session-owner.mjs / auto-status.mjs …）
+    │  只通过 ./plugin-boundary/index.mjs（或业务包装层直连 boundary/contracts.mjs）
+    ▼
+src/plugin-boundary/
+    ├─ index.mjs                唯一 barrel：语义导出 + createPluginBoundary(deps)
+    ├─ contracts.mjs            插件契约唯一加载/版本门/诊断（mailbox / integrity core / auto contract）
+    ├─ env.mjs                  子进程插件 env 组装与 bridge env 卫生（PI_HUB* / bridge / sudo gate）
+    ├─ sudo-bridge.mjs          sudo bridge Unix socket 服务端（原 bridge-server.mjs 协议面）
+    │   ├─ sudo-bridge-protocol.mjs  帧常量/回答校验/目录与 socket 卫生
+    │   └─ sudo-bridge-request.mjs   request 帧参数/绑定/顺序校验（纯逻辑）
+    ├─ attach-relay.mjs         attach live-relay Unix socket 服务端（原 attach-relay-server.mjs）
+    │   └─ attach-relay-config.mjs   发现/鉴权/目录/token/帧解析
+    ├─ ops.mjs                  插件管理子进程边界（npm/git/pi CLI argv/超时/串行/分类）
+    ├─ http.mjs                 插件面 HTTP 薄适配（/v1/handoff、/v1/plugins*、health 插件字段）
+    └─ http-error.mjs           共享 HttpError 纯类型（registry.mjs re-export 保持身份）
+```
 
-| 包 | 声明 | 本次安装解析 | hub 消费的子路径 | 真源内容（hub 不复制） |
-|---|---|---|---|---|
-| `pi-mailbox` | `latest` | 0.16.1 | `pi-mailbox/contract` | 信箱根解析（`PI_MAILBOX_DIR` > …、`~` 展开）、投递件字段表、原子写 |
-| `pi-session-integrity` | `latest` | 0.12.0 | `pi-session-integrity/core` | owner 指针协议：状态目录名、key 算法、TTL（45 s）、字段表、`/proc` 判活、临界区锁 |
-| `pi-auto-unattended` | `latest` | 7.6.0 | `pi-auto-unattended/contract` | 判活视图 `describeSession`/`sessionParked`、auto 状态件形状（`session-<pid>.json` / `timers` / `bg`） |
-| `pi-hub-protocol` | `latest` | 1.20.0 | 契约包（端点/错误码/事件/生成物） | 协议契约 |
-| `pi-hub-web` | `latest` | 0.80.0 | 网页 `dist/` 资产 | 网页 SPA |
+### 边界模块职责（薄适配，不放业务规则）
 
-`pi-plugin-kit` 不是 hub 的直接依赖：当前解析树统一为顶层 `node_modules/pi-plugin-kit@0.6.17`；hub 不直接 import kit。
-**未加入直接 deps（已被传递引入）**：`pi-session-registry@0.2.2`（顶层）、`pi-session-inject@0.1.1`（顶层去重）、
-`pi-auto-core@0.4.1` / `pi-auto-boot@0.1.2` / `pi-auto-lease@0.2.2`（均由 mailbox/auto 传递引入）；
-hub 代码**不直接消费**它们（既无 import 也不写进 `package.json`），只经 mailbox/auto 传递。
-
-`test/plugin-core-api.mjs` 核对上表声明不是精确 pin（`latest`/范围）、装上的版本可解析，并逐条断言契约常量/导出面未漂。
-
-> 口径：`package.json` 不再写死版本号，本仓也不保留 `package-lock.json`（无依赖锁；CI 与本地都用 `npm install`，
-> 安装取当刻 `latest` 解析到的版本，上表「本次安装解析」只是记录最近一次实测值）。`pi-hub-protocol` 的契约同源由 `check-compat` C1/C3（契约 sha）核；C9 只核依赖声明（禁精确 pin、`latest`/范围满足并排仓版本）。
-
-## 2. 消费侧桥接面（hub → plugin 真源）
-
-| hub 文件 | 导入 | 用途 / 口径 |
+| 模块 | 职责 | 主要消费方 |
 |---|---|---|
-| `src/session-owner.mjs` | `pi-mailbox/contract` → `mailboxRoot`、`writeMessage` | attached 模式下把 `prompt`/`steer` 投进主人 pid 的信箱（`sendMailboxMessage`）；`export { mailboxRoot }` 就是契约本体（不是副本）。`test/plugin-core-api.mjs` 断言 `mailboxRoot === contract.mailboxRoot`；当前发布版（0.16.1）的 `MAILBOX_API_VERSION` 仍为 2（抬版本不换口径）；0.15.0 起旧 env 别名 `PI_AUTO_MAILBOX_DIR` 已移除，只认 `PI_MAILBOX_DIR` |
-| `src/session-owner.mjs` | `pi-session-integrity/core`（`createRequire` 解析） | 读 owner 指针判「谁在写这份会话」：`REQUIRED_CORE_API = 3`（当前 0.12.0 的 `CORE_API_VERSION` 仍为 3）；用 `ownerPath`/`ownersDir`/`sessionKey`/`canonicalSessionPath`/`procStartTime`/`ownerAlive`/`DEFAULT_TTL_MS`/`STATE_DIRNAME`/`pidAlive`。core 解析不到 ⇒ 退回 CLI `pi-session-integrity owner <session> --json`；版本不符 ⇒ fail-open 判「无指针」 |
-| `src/auto-status.mjs` | `pi-auto-unattended/contract`（`createRequire`） | 判活/回收：`SUPPORTED_AUTO_CONTRACT_VERSIONS = [1, 2, 3]`、`REQUIRED_AUTO_CONTRACT_VERSION = 1`（当前 latest 7.6.0 的 `AUTO_API_VERSION` 为 3，v2 仍兼容）；只读 `parked`/`keepAlive`/`pendingTimers`/`pendingBg`/`pendingWork`/`inactive`/`idleDueAt`/`nextWakeAt`，v3 additive `waiting`/`expectWake[]`（缺/坏 fail-open `parked=false` / `waiting:false` / `expectWake:[]`） |
-| `src/handoff.mjs` | （无 import） | kickoff 信封（`【pi:handoff:kickoff】`）+ `minBriefChars: 40` / `maxBriefBytes: 32768`；与插件侧 `pi-agent-handoff`/`pi-peer-agent` 的常量由插件仓 `contract-check.mjs` C33 对拍 |
-| `src/pi-session.mjs` | （无 import） | 给子进程注入 `PI_HUB`/`PI_HUB_URL`/`PI_HUB_TOKEN`（窄令牌）/`PI_HUB_BOOT=1`（仅 `boot:true` spawn）；转发扩展 UI 对话框 |
+| `contracts.mjs` | `pi-mailbox/contract` 静态 import 与身份透出；`pi-session-integrity/core` / `pi-auto-unattended/contract` 的 `createRequire` 解析、版本门、`CORE_STATUS`/`CONTRACT_STATUSES`；core 原语薄包装 | `session-owner.mjs`、`auto-status.mjs`、`index.mjs` |
+| `env.mjs` | `stripBridgeEnv`/`bridgeEnvFor`/`sudoBridgeDisabled`/`liveSessionEnv`：无条件剥离继承 bridge env，仅 active 时注入 4 个 bridge env；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入与 `PI_HUB_SUDO_BRIDGE` 三态（active/gate/off） | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
+| `sudo-bridge.mjs` | 连接/帧/绑定/超时/结算生命周期；回答校验与目录卫生在 protocol/request 子模块；日志与 onResolved 永不含密码答案 | `pi-session.mjs`（经 `index.mjs`） |
+| `attach-relay.mjs` | per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
+| `ops.mjs` | `GET /v1/plugins/search` 与 `POST /v1/plugins/install|remove` 的唯一子进程出口：固定 argv、`shell:false`、硬超时、非交互 env、主机串行、错误码映射 | `http.mjs`、`index.mjs#createPluginBoundary` |
+| `http.mjs` | 请求字段 → 核心调用 → 响应/错误映射；`/v1/handoff` 201/200、`/v1/plugins*` 体校验、`/v1/health` 插件字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
+| `index.mjs` | 唯一 barrel；`createPluginBoundary(deps)` 绑定核心注入（`describePlugins`/`handoff*`/`onHandoffCreated`）后返回 `{ pluginOps, http }` | `server.mjs`、`pi-session.mjs`、`attached-session.mjs` |
 
-hub **不读** mailbox 的 `presence/<pid>.json` 名册（在线/可回收视图来自 hub 自己的 registry + pi RPC 快照），所以 presence 写方在插件侧怎么迁，对 hub 当前代码零影响。
+**旧入口薄壳**（只 re-export，不含实现；新代码请从 `plugin-boundary/index.mjs` 取）：
+`src/bridge-server.mjs` → `sudo-bridge.mjs` + `env.mjs`；`src/attach-relay-server.mjs` → `attach-relay.mjs`；
+`src/plugin-ops.mjs` → `ops.mjs`。
 
-降级语义（都是方向一致的 fail-open，不是静默绿）：
-- `CORE_STATUS` / `AUTO_STATUS`（`/v1/health`、`pi-hub status --doctor` 可诊断）；
-- `pi-mailbox/contract` 解析失败 ⇒ attached 投递报错而非改走自造路径（`session-owner.mjs` 顶层直接 import，装不上就是启动失败）。
+**薄层边界口径**：边界 = hub↔插件唯一入口 + 两个本机 Unix socket 协议实现（sudo bridge / attach live-relay）
+与插件管理子进程、契约加载、env 组装、HTTP 字段映射；**业务规则仍在核心**（会话归属/回收、handoff 能力与
+提交、路由/鉴权/CSRF 等由 `server.mjs`/`pi-session.mjs` 等注入或直接实现），边界不得反向 import 业务核心。
 
-### 2.1 contract v3 的 waiting 契约（plugin-state-sync-r2 Q1/Q4/Q7，additive）
+## 2 核心禁入规则（机检）
 
-- **版本双读**：hub 接受 `AUTO_API_VERSION ∈ {1,2,3}`（`SUPPORTED_AUTO_CONTRACT_VERSIONS`）；contract 版本 <3 或没有 `waiting`/`expectWake` 字段 ⇒ 行为同 v2（fail-open `waiting:false` / `expectWake:[]`，旧字段语义不变）。
-- **v3 字段**（`pi-auto-unattended/contract#describeSession`）：
-  `waiting:boolean`（有效 `expectWake` 条数 > 0）、`expectWake:Array<{source:"mailbox"|"taskboard"|"subagent", since:ISO, deadline:ISO|null, ref?:string}>`；
-  `parked = keepAlive || pendingWork || waiting`、`inactive = !keepAlive && !pendingWork && !waiting`、`reasons[]` 增 `"waiting"`、`nextWakeAt` 最早候选追加 `expectWake[].deadline`。
-  hub 只在 `src/auto-status.mjs#normalizeAutoDetail` 归一（丢弃无 `source` 的坏条目，`parked` 并入 `waiting`，
-  `nextWakeAt` 取旧候选与 `expectWake[].deadline` 最早者；`baseNextWakeAt` 保留旧候选供 timer/bg stale 判定），
-  **展示与回收共用同一份归一 detail**（不再各算一套）。
-- **宽限分两档（Q4）**：
-  - timer/bg：`PARKED_GRACE_MS=5min`（`PI_HUB_PARKED_GRACE_MS` 可配），仅看 timer/bg/idleDueAt（不含 `expectWake[].deadline`）；
-  - waiting：`WAITING_GRACE_MS=30min`（`PI_HUB_WAITING_GRACE_MS` 可配，`src/config.mjs`，**不复用** 5min）。
-    有效 `expectWake`（`deadline` 未到；`deadline=null` 时 `since` 起未超 `WAITING_GRACE_MS`）⇒ `parkedExemptOf` 豁免（`keepAlive=false` 也免回收）；
-    全部条目逾期 ⇒ `isStaleWaiting` ⇒ stale 可回收（阈值 0，不等 `IDLE_MS`）；无条目 ⇒ 保守不判 stale。
-  - 阴控：非 waiting 的 `keepAlive=false && !pendingWork` 会话仍按 `OFF_IDLE_MS=30s` 回收。
-- **实现与回归**：`src/{auto-status,registry,config}.mjs`；`test/auto-waiting.mjs`（+ `--selftest` 4 类坏样本）+ `test/liveness-reclaim.mjs`；`bash scripts/gate.sh --fast`。
-  hub **不**直接解析插件侧 waiting 落盘文件（`<autoRoot>/waiting/<pid>.json` 归 `pi-auto-core` 写），只经 contract 读。
+`src/**` 除 `src/plugin-boundary/**` 外：
 
-## 3. 插件侧 2026-12-18 重构/废置现状与本桥接面的影响
+1. 不得加载插件契约包：`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` /
+   `pi-session-registry` / `pi-session-inject` 的 import / require / `createRequire` 一律违例；
+   核心不得出现 `createRequire`（契约解析统一在 `contracts.mjs`）。
+2. 不得出现插件 wire 字面量（注释也扫）：`PI_ARCHIMEDES_BRIDGE*`、`PI_SUBAGENT_SOCKET`、
+   `PI_HUB_RELAY_SOCKET`、`PI_HUB_SUDO_BRIDGE`、`relay.sock`、`pi-hub-live-relay`、
+   `pi-hub-bridge`、`pi-hub-relay`。
+3. `src/plugin-boundary/*.mjs` 只依赖 node 内置、边界内模块与纯工具（目前仅 `../config-dir.mjs`）；
+   不得 import `../server.mjs` / `../registry.mjs` 等业务核心；单文件行数预算：普通 ≤500，
+   `index.mjs` / `http.mjs` ≤700（超预算须拆分并在本文件登记理由）。
+4. 旧入口薄壳（`bridge-server.mjs` / `attach-relay-server.mjs` / `plugin-ops.mjs`）存在时只能
+   `export … from`，不得含实现。
 
-来源：`~/pi-plugins` commits `6cde7a5`（能力归属口径 + kit L0 收 6 基元）、`0f4fa6d`（在线名册独立为 `pi-session-registry`）、
-`3c10c92`（注入唯一服务面 `pi-session-inject`）、`a39d86f`/`a84d53e`（降载/废置）、
-`e7742df`（发布：`pi-plugin-kit 0.6.3` + `pi-session-registry/inject 0.1.0` 首发 + 8 包依赖迁移补发）、
-`b20d124`（公开文档去内部计划路径，不改包面），以及 `plans/plugin-trim-20261218/{REPORT,RESEARCH}.md`、
-`docs/{capabilities,ownership}.md`。
+## 3 契约口径与降级
 
-| 插件侧变化 | 对本桥接面的影响 |
+- **依赖声明**：`package.json` 对三份插件契约包不锁精确版本（`latest`/范围）；实际装上版本从
+  `node_modules` 实测，由 `test/plugin-core-api.mjs` 核对契约常量（不在此写死版本号）。
+- **mailbox**：`mailboxRoot` / `writeMessage` 直接是 `pi-mailbox/contract` 的函数本体（identity 断言）；
+  解析失败即启动失败，不退回自造路径。旧 env 别名已移除，只认 `PI_MAILBOX_DIR`。
+- **integrity core**：`CORE_API_VERSION` 必须等于 `contracts.mjs#REQUIRED_CORE_API` 才启用；
+  解析不到先退回 CLI `pi-session-integrity owner <session> --json`，CLI 也不可用 ⇒ 判「无指针」
+  （fail-open 到 spawn）；版本不符 ⇒ 不按旧假设猜协议，同样判「无指针」。
+- **auto contract**：`auto-status.mjs` 接受旧版兼容表（`SUPPORTED_AUTO_CONTRACT_VERSIONS`），
+  新字段 additive（`waiting`/`expectWake[]`）；坏 contract / 解析失败 / 身份不符 / 坏 JSON
+  一律 fail-open（`parked=false`、`exempt=false` 方向回到现状，不因插件没装而误免回收）。
+- **owner 指针只读**：`session-owner.mjs` 只读不写；`mode` 只认小写 `owner`/`viewer`，其余未知值
+  按 `owner` 并在 `reason` 标记；锁目录残骸（锁龄 >5 s 或 holder pid 已死）只读判定，不改锁本身。
+
+## 4 允许债 / 允许例外
+
+| 项 | 位置 | 理由与边界 |
+|---|---|---|
+| `OWNER_LOCK_STALE_MS = 5000` / 等待上限 `2000ms` 镜像 | `src/session-owner.mjs` | 插件 core 未导出这两个常量；仅用于只读判残骸/限时等待，抢锁/强夺仍是插件的事；插件改值须同步 |
+| CLI 兜底命令字面量 `pi-session-integrity owner --json` | `src/session-owner.mjs` | 仅在 core 模块解析不到时用外部 CLI 拿同一份判定；不是模块加载，不绕过 `contracts.mjs` |
+| auto 版本表/最小版本常量留在 `auto-status.mjs` | `src/auto-status.mjs` | 与 `contracts.mjs#loadAutoContract` 分离：版本接受表参与现有变异测试锚点，加载仍在边界 |
+| `plugin-boundary/ops.mjs` 使用 `node:child_process#spawn` | `src/plugin-boundary/ops.mjs` | 插件管理 CLI 边界必需；已按 A7 登记在 `scripts/platform-boundary-whitelist-server.txt` |
+| `attach-relay-config.mjs` import `../config-dir.mjs` | `src/plugin-boundary/attach-relay-config.mjs` | 唯一允许的相对外部依赖：纯配置目录解析（无业务规则/无平台分支） |
+| `http-error.mjs` 由核心 `registry.mjs` re-export | `src/registry.mjs` | core→boundary 单向纯类型依赖（无环），保持 `new HttpError` 的 `instanceof` 身份与既有导出名；边界不反向 import 业务核心 |
+| wire 字面量白名单为空 | `scripts/check-plugin-boundary.mjs` | 当前核心零命中；确需豁免时必须在脚本白名单条目写原因并在本节登记 |
+
+## 5 机检门与测试
+
+| 命令 | 判据 |
 |---|---|
-| **`pi-session-registry@0.1.0` / `pi-session-inject@0.1.0` 已发 npm（commit `e7742df` 首发）** | hub **仍不加这两个直接依赖**：它们作为 `pi-mailbox` / `pi-auto-unattended` 的传递依赖装到顶层 `node_modules`（2026-12-18 当时为 `pi-mailbox 0.12.3`；2026-12-20 抬到 `0.14.0` 后为 `pi-session-registry 0.1.7` / `pi-session-inject 0.1.1`，现行 `latest` 解析见 §1）。presence 写方从 pi-mailbox 迁到 `pi-session-registry` 的 writer 扩展（磁盘布局仍是 `<mailboxRoot>/presence/<pid>.json`）；hub 不读 presence ⇒ 无需改动。`pi-session-registry/lib` 的读面登记为「可选后续」（§5.2） |
-| **presence 写方迁出 mailbox**（历史：`pi-mailbox 0.12.3` 起名册读写收敛到 `pi-session-registry`，mailbox 不再写 presence/心跳/labels） | 名册仍归 mailbox 根下的 `presence/` 子目录；hub 只经 `pi-mailbox/contract` 用 `mailboxRoot()`，根解析不变（历史：2026-12-18 当时为 `0.12.3`；2026-12-20 已抬到 `0.14.0` 并复跑 `plugin-core-api`/`contract-check` 绿，见 §1） |
-| **trim 批：`taskboard` / `reload_runtime` 改 `exposure:"deferred"`** | 只影响 pi 宿主工具暴露面；hub 不调用这两个工具 ⇒ 无影响（hub 仍用 `/v1/sessions`、`boot:true` 与 `pi-auto` 契约） |
-| **peer join 通报默认关闭**（`PI_SESSION_SPAWN_PEER_NOTICE` 需显式 `on`） | 只减少注入噪声；hub 不改 |
-| **auto 6.1.1（2026-12-18 历史版本；当时 hub 依赖 7.4.0，现行 `latest` 见 §1）：消息注入改走 `pi-session-inject.injectUserMessage`、kit 版本 0.6.1→0.6.3** | 仅插件侧内部注入路径与依赖版本；`pi-auto-unattended/contract` 导出面与常量零变化（当时 `AUTO_API_VERSION` 为 2，6.1.1 实测；7.4.0 为 v3），hub 当时依赖 6.1.1 且 `plugin-core-api`/`pi-auto-contract` 均绿 |
-| **auto idle 轻推废弃**（历史：6.1.0 `IDLE_NUDGE_DEFAULT_MS = 0`，deprecated opt-in） | 现行（latest 7.6.0，`AUTO_API_VERSION` 为 3）`parked` 布尔 = `keepAlive || pendingWork || waiting`，**不依赖 idle**；且 keepalive-impl-r1（h1 / D1）起 `keepAlive===true` 对 stale waiting 与 stale parked 均**永久豁免**（展示与回收共用 `parkedStateOf`，见 `docs/PROTOCOL.md`「空闲回收与 lease 口径」），2026-12-18 记录中「keepAlive-only 仍看 `idleDueAt`、按 dead-idle 在 `IDLE_MS` 后可回收」的旧口径已废止 |
-| **auto 交接线提醒每条阈值线只触发一次、错误轻推收敛（仅 gateway、默认 max=1）、删 wait-discipline 死代码、boot brief 只发指针** | 同批 6.1.0 降载：`evaluateHandoff` 去 stage2 升级重复提醒（默认模式仍 `remind`，`pi-auto/CHANGELOG.md` 6.1.0）；contract 导出面与版本常量零变化；hub 侧 `auto-status.mjs` 无缺口 |
-| **`pi-file-write-guard` 档位 B**（`sed/perl -i`/`redirect`/`tee` 首次阻断、之后模型可见 warn） | 插件侧工具拦截面，hub 不参与 |
-| **`pi-agent-handoff` 默认 kickoff 仍为 `pointer` 模式；`PI_AUTO_HANDOFF` 默认 `remind`（每条阈值线一次性）** | hub `POST /v1/handoff` 能力面不变（`available:true, provider:"hub", mode:"rpc", minBriefChars:40, maxBriefBytes:32768`）；hub `docs/PROTOCOL.md` 无过时表述（本轮已核 `pi-auto/src/policy/handoff-policy.ts:21-24`） |
+| `node scripts/check-plugin-boundary.mjs` | 核心零直连 + 边界厚度/预算 + 旧薄壳；违例列 `文件:行` |
+| `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本注入三类坏样本（核心直连插件包 / wire 字面量泄漏 / 边界 import 核心）必 rc=1；恢复后 rc=0 |
+| `node test/plugin-boundary.mjs` | 契约归一/降级、env 剥离/注入、两个 socket 入口 create/close、HTTP 适配错误映射、旧导出名 identity；不 spawn 真 pi |
+| `node test/plugin-core-api.mjs` / `pi-auto-contract.mjs` / `owner-attach.mjs` / `auto-waiting.mjs` / `ui-confirm-timeout.mjs` / `ui-bridge.mjs` | 插件契约与桥接行为真集成（缺依赖/真 pi 按原口径 77，SKIP 不算绿） |
+| `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单：`plugin-boundary/ops.mjs` 登记在册 |
+| `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门 |
 
-## 4. 要求 hub 侧配合的接口约定
-
-- **`pi-project-rules` 设计稿**（`~/pi-plugins/.pi/plans/project-rules-20261218/PLAN.md` §5/§6）要求：`confirm` / `read_doc_then_confirm` 动作走
-  既有扩展 UI confirm 通道（`POST /v1/sessions/:id/ui/:uiId` + `ui_request.timeout`），**扩展侧必带 timeout**，
-  「hub rpc 无客户端/断连/超时 ⇒ 扩展 timeout 后拒绝，不悬挂」；v1 **不改 hub 协议**，端点数不变。
-- hub 当前实现在 `src/pi-session.mjs`：`extension_ui_request`（`select`/`confirm`/`input`/`editor`）转 `ui_request` 事件（带 `timeout` 字段，缺省 `null`），
-  `uiPending` 保留 `timeout + 5000 ms`（扩展没给 timeout 时 15 min）。**两级 fail-closed**：
-  ① 主兜底 = 扩展自带 `timeout`（project-rules 默认 `120000`）：pi RPC 宿主 `createDialogPromise` 到点 resolve 默认值
-  （`confirm`→`false`，`select`/`input`/`editor`→`undefined`；`editor` 本身不收 timeout，只能靠 ②）；
-  ② 二次兜底 = hub 到期（`src/pi-session.mjs:380-391`）从 pending 删除并**主动向 pi 写 `extension_ui_response {id, cancelled:true}`**
-  （pi 侧已解决时幂等忽略），随后回答回 `409 unknown_ui_request`。
-  回归：`test/ui-confirm-timeout.mjs`（单测：阴性控制未到期/已回答不补 cancelled、阳性到期 4 种对话框全 cancelled、stdin 关闭坏样本）、`test/ui-bridge.mjs`（e2e）。
-
-## 5. 未决待对接项（Wave 2 / 后续）
-
-1. **UI confirm 超时 fail-closed（已收口 2026-12-18 BRIDGE-AUD）**：hub 到期已主动回 `cancelled:true` 作二次兜底；
-   120 s 默认值归扩展侧（`ctx.ui.confirm(...,{timeout:120000})`），hub 协议不变（`src/pi-session.mjs:374-395`、`test/ui-confirm-timeout.mjs`）。
-   遗留：`README.md`「扩展 UI 桥的实测边界」仍只写 pi 侧自行兜底，待下次改 README 时同步（本轮文件边界未含 README）。
-2. **`pi-session-registry` / `pi-session-inject` 已发布并由传递依赖引入**：现行版本以 §1 为准（`pi-mailbox`/`pi-auto-unattended` 均为 `latest`；当前解析为 `pi-session-registry 0.2.2` / `pi-session-inject 0.1.1`，仍只作传递依赖；hub 代码仍**不直接消费**它们，不 import、不进 `package.json`）。
-   （2026-12-18 历史记录：`~/pi-plugins` commits `e7742df`（首发 `pi-plugin-kit 0.6.3` +
-   `pi-session-registry/inject 0.1.0` + 8 包依赖迁移补发）与 `b20d124`（公开文档去内部计划路径，不改包面）；npm 实测当时
-   （历史值 2026-12-18：npm 实测
-   `pi-mailbox 0.12.3`（历史） / `pi-auto-unattended 7.4.0`（`pi-auto-core 0.3.0`） / `pi-plugin-kit 0.6.11` / `pi-session-registry 0.1.0` / `pi-session-inject 0.1.0` 当时均可安装；
-   hub 当时（历史）依赖 `pi-mailbox 0.12.3` + `pi-auto-unattended 6.1.1`（`pi-session-integrity` 仍 0.10.1）。）
-   **可选后续**：`pi-session-registry/lib` 已导出在线名册读面（`listPresence`/`listLivePresence`/`readPresence`/`presenceDir`/`peersInCwd`/
-   `collectPresenceGarbage`/`DEAD_PRESENCE_AGE_MS` 等）；hub 当前在线视图来自自己的 registry + pi RPC 快照，需求明确时再评估是否改用该库作真源（本轮到文档登记为止）。
-3. **`pi-plugin-kit` 版本**：历史曾出现 0.6.1 / 0.6.11 并存；当前 `latest` 解析树统一为顶层 `0.6.17`（同版去重）。hub 不直接依赖 kit，装上的版本由消费包的依赖声明决定。
-4. **`pi-mailbox` 旧 env 别名已移除**：`PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX` 已随 pi-mailbox 0.15.0 删除（不再转发/警告，只认 `PI_MAILBOX_DIR`）；`test/plugin-core-api.mjs` 与 `test/owner-attach.mjs` 已按现行 contract 更新回归探针。
-5. **`session-owner.mjs` 的锁残骸常量**：`OWNER_LOCK_STALE_MS = 5000` 是对插件侧 `staleLock` 的同值镜像（core 未导出该常量），
-   插件若改值需同步；属于「未复制协议本体但镜像了一个常量」的既有桥接债。
-6. **`src/session-owner.mjs:42` / `src/server.mjs:1092` 的注释仍写「插件 0.6.0」**：只是注释，行为不变；下次改 `src` 时顺手对齐。
+`sudo-bridge.mjs` 由 `sudo-bridge-protocol.mjs` / `sudo-bridge-request.mjs` 拆分、`attach-relay.mjs` 由
+`attach-relay-config.mjs` 拆分，以满足单文件 ≤500 行预算；`contracts.mjs` 是三份插件契约的唯一加载点，
+勿再在核心就地补实现。

@@ -23,7 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WEB = path.join(HERE, "..", "..", "pi-hub-web");
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(HERE, "..", "packages", "web");
 const ENTRY = "app.js";
 const ENTRY_MAX_LINES = 400;
 const MODULE_MAX_LINES = 800;

@@ -1,5 +1,15 @@
 # 变更记录（pi-hub）
 
+## v0.83.0 — 2026-12-26（repo-slim-r1：web 并入 packages/web + 插件侧入口统一 plugin-boundary 薄层；消费 protocol 1.20.0 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.83.0 | 0.83.0 | 0.67.0 |；protocolVersion 仍 1。web 与 server 同仓同版本号发布。
+
+- **G1 网页并入 server**：原独立仓 `pi-hub-web` 源码/构建器/元数据迁入 `packages/web/`（`packages/web/dist` 打进 server tarball；`packages/web/.npmignore` 覆写子目录 `.gitignore` 保 `dist/` 进包）；`package.json#dependencies` 删除 `pi-hub-web`、`files` 含 `packages/web/dist`、`prepublishOnly` 先构建；`src/static.mjs` web root 解析收敛为 `PI_HUB_WEB_ROOT` > `packages/web/dist` > `packages/web`（`PI_HUB_WEB=off` 仍纯 API 404）。旧兄弟仓 `pi-hub-web/` 只读归档、不再被门/脚本读取；`check-compat` C6 重写为仓内 web 元数据/lock/生成物齐全且与 server 版本对齐。
+- **G2 插件侧入口统一边界薄层**：新增 `src/plugin-boundary/`（`contracts` 契约归一 / `env` 子进程 env 组装 / `sudo-bridge` 与 `attach-relay` 两个本机 Unix socket 入口 / `ops` 插件管理子进程 / `http` 插件面 HTTP 字段映射 / `http-error` / 唯一 barrel `index.mjs`）；核心 `src/` 下其他文件不得直接加载插件契约包或出现插件 wire 字面量；旧入口 `bridge-server.mjs`/`attach-relay-server.mjs`/`plugin-ops.mjs` 只留薄 re-export；新门 `scripts/check-plugin-boundary.mjs`（+ `--selftest` 三类阴控）与 `test/plugin-boundary.mjs` 接入 `scripts/gate.sh --fast`；边界表/允许债见 `docs/PLUGIN-BRIDGE.md`。
+- **门禁/CI/路径收口**：`scripts/repo-paths.mjs#WEB_ROOT` 默认 `packages/web`（`PI_HUB_WEB_REPO` 仅显式覆盖）；跨端 spec/api-parity 把逻辑前缀 `pi-hub-web/` 映射到 `pi-hub-server/packages/web/`；`check-web-model-layer` 支持 `<root>/packages/web`（CI 单仓检出 `--root .` 真正运行，不再静默 SKIP），四个门（web-model-layer/reuse/platform-boundary/behavior-intents）真 suite 根禁用只读归档兄弟仓 legacy 回落（缺失诚实 SKIP 77 而非假绿）；mobile-r3 白名单收窄为 `packages/web/`；`rpc-once.mjs` 改经 `plugin-boundary/index.mjs` 取 `stripBridgeEnv`。
+- **文档**：`docs/PROTOCOL-COMPAT.md` 写明 web 与 server 同仓同版本号发布（改 `packages/web` 必须同步 bump server 版本）；`docs/PLUGIN-BRIDGE.md` 重写为边界表 + 允许债；README/migration/ops 路径改 `packages/web`；`pi-hub-protocol@1.20.0`（契约计数 93 端点 / 40 事件 / 148 错误码）不变。
+- **验收读数（本机，cwd=套件根）**：`bash plans/repo-slim-r1/gate.sh --lane all` → rc=0 FAIL=0 SKIP=0；`check-plugin-boundary`/`--selftest`、`check-compat`/`--selftest`、`build-web --check`、`check-web-model-layer`/`check-reuse`/`check-platform-boundary`/`check-behavior-intents` 各自 `--selftest` 全绿；`check-pack-install` 证明 tarball 含 `packages/web/dist` 且 `PI_HUB_WEB_ROOT` 覆盖 / `PI_HUB_WEB=off` 形态成立。
+
 ## v0.82.0 — 2026-12-25（boot 开机名单校验改为 hub 本地纯解析；消费 protocol 1.20.0 / web 0.82.0 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.82.0 | 0.82.0 | 0.67.0 |；protocolVersion 仍 1。

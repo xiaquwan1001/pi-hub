@@ -11,7 +11,7 @@ import {
   escapeHtml,
   isAcceptanceReport,
   parseAcceptanceReport,
-} from "../../pi-hub-web/markdown.js";
+} from "../packages/web/markdown.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -403,7 +403,7 @@ const allRed = (md) => {
 // --selftest：四组阴对，把 web/markdown.js 拷到临时目录打坏，对应用例必须各自变红。
 if (process.argv.includes("--selftest")) {
   const HUB = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const MD_FILE = path.join(HUB, "..", "pi-hub-web", "markdown.js");
+  const MD_FILE = path.join(HUB, "packages", "web", "markdown.js");
   const MUTANTS = [
     {
       name: "阴对① 删掉行内代码保护（回到 split(/(?<!\\\\)\\|/)）",

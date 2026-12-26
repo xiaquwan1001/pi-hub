@@ -31,7 +31,7 @@ import {
   planGlobalLiveSync,
   resolveIdempotencyAttempt,
   retryAfterSeconds,
-} from "../../pi-hub-web/protocol-client.js";
+} from "../packages/web/protocol-client.js";
 import {
   collapseRunVisibility,
   displayPathLabel,
@@ -46,16 +46,16 @@ import {
   touchTargetMin,
   userBubbleCollapsed,
   viewportInExpandedProcessMiddle,
-} from "../../pi-hub-web/model-view.js";
-import { resolveFoldOpen } from "../../pi-hub-web/fold-memory.js";
+} from "../packages/web/model-view.js";
+import { resolveFoldOpen } from "../packages/web/fold-memory.js";
 import {
   mergeWorkspaces,
   normalizeWorkspacePath,
   sortWorkspaceGroups,
   workspacePreviewLimit,
   workspaceTier,
-} from "../../pi-hub-web/workspaces.js";
-import { groupIndicator, workspaceGroupTabIndicator } from "../../pi-hub-web/model-indicator.js";
+} from "../packages/web/workspaces.js";
+import { groupIndicator, workspaceGroupTabIndicator } from "../packages/web/model-indicator.js";
 import {
   abortPlan,
   applyQueueSnapshot,
@@ -72,18 +72,18 @@ import {
   stripQueuedAttachments,
   toggleKindPlan,
   toggleKindTarget,
-} from "../../pi-hub-web/model-queue.js";
-import { attachmentQuota, attachmentTapAction, planAttachmentAdds } from "../../pi-hub-web/model-attachments.js";
-import { sessionIdsInGroup, shareTurnMarkdown } from "../../pi-hub-web/selection-model.js";
-import { allReadAt } from "../../pi-hub-web/model-status.js";
-import { sessionActionIds } from "../../pi-hub-web/model-actions.js";
-import { composerPanelItems, composerPanelLabelKey } from "../../pi-hub-web/model-composer-panel.js";
-import { shouldAutoRead } from "../../pi-hub-web/model-speech.js";
-import { liveSlotView } from "../../pi-hub-web/model-live.js";
-import { settingsItemRegistry, settingsSections } from "../../pi-hub-web/model-settings.js";
-import { pluginsView } from "../../pi-hub-web/model-plugins.js";
-import { drawerSearchState } from "../../pi-hub-web/model-search.js";
-import { rowMenuTrigger, workspaceMenuActions } from "../../pi-hub-web/model-menu.js";
+} from "../packages/web/model-queue.js";
+import { attachmentQuota, attachmentTapAction, planAttachmentAdds } from "../packages/web/model-attachments.js";
+import { sessionIdsInGroup, shareTurnMarkdown } from "../packages/web/selection-model.js";
+import { allReadAt } from "../packages/web/model-status.js";
+import { sessionActionIds } from "../packages/web/model-actions.js";
+import { composerPanelItems, composerPanelLabelKey } from "../packages/web/model-composer-panel.js";
+import { shouldAutoRead } from "../packages/web/model-speech.js";
+import { liveSlotView } from "../packages/web/model-live.js";
+import { settingsItemRegistry, settingsSections } from "../packages/web/model-settings.js";
+import { pluginsView } from "../packages/web/model-plugins.js";
+import { drawerSearchState } from "../packages/web/model-search.js";
+import { rowMenuTrigger, workspaceMenuActions } from "../packages/web/model-menu.js";
 import {
   nativeSlashRoute,
   parseNativeSlash,
@@ -91,18 +91,18 @@ import {
   slashCandidates,
   slashCompletionAt,
   updateDecision,
-} from "../../pi-hub-web/model-update.js";
-import { serverStatusView } from "../../pi-hub-web/model-status-view.js";
-import { firstRunGuide } from "../../pi-hub-web/model-firstrun.js";
+} from "../packages/web/model-update.js";
+import { serverStatusView } from "../packages/web/model-status-view.js";
+import { firstRunGuide } from "../packages/web/model-firstrun.js";
 import {
   formatContextWindow,
   formatTokens,
   turnUsageLine,
   usageActionTarget,
   usageStatRows,
-} from "../../pi-hub-web/model-format.js";
-import { findFileRefs } from "../../pi-hub-web/model-filelinks.js";
-import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
+} from "../packages/web/model-format.js";
+import { findFileRefs } from "../packages/web/model-filelinks.js";
+import { codeBlockCopy } from "../packages/web/markdown.js";
 import {
   capDraftEditKeys,
   decodeDrafts,
@@ -113,30 +113,30 @@ import {
   draftSourceHash,
   draftStatus,
   encodeDrafts,
-} from "../../pi-hub-web/model-drafts.js";
-import { rewindPoints } from "../../pi-hub-web/rewind-points.js";
-import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
-import { buildGatewayRequest, piConfigSummary } from "../../pi-hub-web/model-pi-config.js";
+} from "../packages/web/model-drafts.js";
+import { rewindPoints } from "../packages/web/rewind-points.js";
+import { shareCardExcerpt, shareCardLayout, shareCardModel } from "../packages/web/model-share-card.js";
+import { buildGatewayRequest, piConfigSummary } from "../packages/web/model-pi-config.js";
 import {
   uiRequestApply,
   uiRequestErrorKey,
   uiRequestExpired,
   uiRequestPayload,
   uiRequestRemainingMs,
-} from "../../pi-hub-web/model-ui-request.js";
+} from "../packages/web/model-ui-request.js";
 import {
   nextSubagentToken,
   steerPlan,
   steerResultText,
   subagentSwitchPlan,
-} from "../../pi-hub-web/subagent.js";
+} from "../packages/web/subagent.js";
 import {
   movePinned,
   parsePinned,
   pinnedFirst,
   serializePinned,
   togglePinned,
-} from "../../pi-hub-web/pins.js";
+} from "../packages/web/pins.js";
 import {
   activeWorkspaceGroupTab,
   createWorkspaceGroup,
@@ -153,9 +153,9 @@ import {
   serializeWorkspaceGroups,
   workspaceGroupTabs,
   workspaceInGroupTab,
-} from "../../pi-hub-web/workspace-groups.js";
-import { entryTypeLabel, mergeEntries, staleCursorPlan } from "../../pi-hub-web/session-entries.js";
-import { removeSessionRow } from "../../pi-hub-web/model-delete.js";
+} from "../packages/web/workspace-groups.js";
+import { entryTypeLabel, mergeEntries, staleCursorPlan } from "../packages/web/session-entries.js";
+import { removeSessionRow } from "../packages/web/model-delete.js";
 import {
   formatCost,
   formatDateParts,
@@ -165,8 +165,8 @@ import {
   formatPercent,
   localeTagOf,
   relativeTimeSlot,
-} from "../../pi-hub-web/locale-format.js";
-import { searchRowMatches, searchablePreview } from "../../pi-hub-web/drawer-search.js";
+} from "../packages/web/locale-format.js";
+import { searchRowMatches, searchablePreview } from "../packages/web/drawer-search.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, "../..");

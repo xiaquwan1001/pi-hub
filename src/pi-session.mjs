@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { PI_BIN } from "./config.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
-import { BridgeServer, bridgeEnvFor, stripBridgeEnv, BRIDGE_UNKNOWN_REQUEST_CODE } from "./bridge-server.mjs";
+import { BridgeServer, BRIDGE_UNKNOWN_REQUEST_CODE, liveSessionEnv, sudoBridgeDisabled } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
@@ -147,15 +147,13 @@ export function unknownEventStats() {
 }
 
 /**
- * 子进程环境：在父环境之上叠 hub 的标记（只有这两项，别把别的配置塞进来）。
- *
- * `PI_HUB_BOOT` 只在「这次 spawn 由开机拉起」时出现（插件调度器 → `POST /v1/sessions {boot:true}`）。
- * 它是给**会话内插件**的判据（区分「开机拉起」与「手机/桌面手开」）；hub 自己不读它、不落盘、
- * 不进 `admin.json` 的恢复路径 —— 所以断电/重启后不会「带过去」，跨天重投的幂等由插件侧保证。
- * 抽成纯函数是为了能在不起真 pi 的前提下单测（`test/usage.mjs` 等接线用例）。
+ * 子进程插件 env（`liveSessionEnv`）的唯一实现已迁入 `./plugin-boundary/env.mjs`，
+ * 这里只保留旧导出名防断链（`test/boot-flag.mjs` / `test/handoff.mjs` / `test/bridge-server.mjs` 仍从本模块取）。
  */
+export { liveSessionEnv };
+
 /**
- * hub 的 base URL（`PI_HUB_URL` 的值）：server 真正 listen 之后用 [setHubBaseUrl] 设一次，
+ * hub 的 base URL：server 真正 listen 之后用 [setHubBaseUrl] 设一次，
  * 此后所有 spawn 出来的会话都带这个 env。放模块级是因为 `requireLive()` 等 spawn 点是模块级函数，
  * 拿不到 createServer() 作用域里的闭包。
  */
@@ -164,38 +162,6 @@ let hubBaseUrl = null;
 /** server 绑定端口后调用（`http://<host>:<port>`，通配监听已归一成回环）。 */
 export function setHubBaseUrl(url) {
   hubBaseUrl = typeof url === "string" && /^https?:\/\//.test(url) ? url : null;
-}
-
-export function liveSessionEnv({ boot, token, url, bridge } = {}, base = process.env) {
-  // sudo bridge env 卫生（P1-2）：无条件剥离继承的 `PI_ARCHIMEDES_BRIDGE*` / `PI_SUBAGENT_SOCKET`，
-  // 仅当本会话 bridge active 时叠加自己的 4 个 env；不改入参 base 与 process.env。
-  const env = stripBridgeEnv(base);
-  delete env.PI_HUB_SUDO_BRIDGE;
-  env.PI_HUB = "1";
-  if (boot === true) env.PI_HUB_BOOT = "1";
-  // hub 自己的 base URL：插件（pi-agent-handoff 等）靠它找 `/v1/handoff`，不用去猜 listen.json。
-  // 只认显式传入的值（serve 用真实绑定地址算好再传），不在这里读配置猜。
-  if (typeof url === "string" && /^https?:\/\//.test(url)) env.PI_HUB_URL = url;
-  // 窄令牌（`src/session-token.mjs`）：只够调 `/v1/handoff*` 与 prompt/abort/lease。
-  // 主令牌不注入：插件要更高的权限得显式读 `~/.config/pi-hub/token`（那是它自己的选择）。
-  if (typeof token === "string" && token) env.PI_HUB_TOKEN = token;
-  const bridgeRequested = bridge !== undefined && bridge !== null;
-  const sudoOff = String(base?.PI_HUB_SUDO_BRIDGE ?? "").trim().toLowerCase() === "off";
-  const bridgeActive =
-    !sudoOff &&
-    bridge?.active === true &&
-    typeof bridge.socketPath === "string" &&
-    bridge.socketPath.length > 0 &&
-    typeof bridge.token === "string" &&
-    bridge.token.length > 0;
-  if (bridgeActive) {
-    Object.assign(env, bridgeEnvFor({ socketPath: bridge.socketPath, token: bridge.token, pid: process.pid }));
-    env.PI_HUB_SUDO_BRIDGE = "active";
-  } else if (bridgeRequested || sudoOff) {
-    // 显式传了 bridge 但非 active / PI_HUB_SUDO_BRIDGE=off：gate 降级，且一个 bridge env 都没有。
-    env.PI_HUB_SUDO_BRIDGE = "gate";
-  }
-  return env;
 }
 
 /**
@@ -350,11 +316,11 @@ export class LiveSession {
 
   /**
    * 创建并启动会话级 sudo bridge（spawn 前）。
-   * `PI_HUB_SUDO_BRIDGE=off` / Windows / 不支持 / listen 失败一律返回 null，由 liveSessionEnv 走 gate 降级，
+   * sudo bridge 显式关闭（`env off`）/ Windows / 不支持 / listen 失败一律返回 null，由 liveSessionEnv 走 gate 降级，
    * 不阻止会话启动。
    */
   async #startBridge() {
-    if (String(process.env.PI_HUB_SUDO_BRIDGE ?? "").trim().toLowerCase() === "off") return null;
+    if (sudoBridgeDisabled(process.env)) return null;
     let candidate = null;
     try {
       candidate = new BridgeServer({

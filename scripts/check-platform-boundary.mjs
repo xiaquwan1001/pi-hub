@@ -396,10 +396,25 @@ function resolveAndroidRepo(root) {
   return null;
 }
 
-/** 解析 web 仓（suite 布局 `pi-hub-web/` 或单仓根含 app.js+index.html 的 CI 布局）。 */
+/**
+ * 解析 web 源目录：`PI_HUB_WEB_REPO` 显式覆盖 > 仓内 `<root>/pi-hub-server/packages/web`（repo-slim-r1 G1）
+ * > 单仓 `<root>/packages/web` / CI 检出仓 `SCRIPT_REPO/packages/web` > 单仓根含 app.js+index.html 的布局
+ * > 旧并排 `pi-hub-web/`（仅合成夹具根；真 suite 根禁用 legacy 回落，避免读只读归档兄弟仓假绿）。
+ */
 function resolveWebRepo(root) {
-  const suiteCandidate = path.join(root, "pi-hub-web");
-  if (fs.existsSync(suiteCandidate) && fs.statSync(suiteCandidate).isDirectory()) return suiteCandidate;
+  if (process.env.PI_HUB_WEB_REPO) {
+    const explicit = path.resolve(process.env.PI_HUB_WEB_REPO);
+    return fs.existsSync(explicit) && fs.statSync(explicit).isDirectory() ? explicit : null;
+  }
+  const isRealSuiteRoot = path.resolve(root) === path.dirname(SCRIPT_REPO);
+  const candidates = [
+    path.join(root, "pi-hub-server", "packages", "web"),
+    path.join(root, "packages", "web"),
+    ...(isRealSuiteRoot ? [path.join(SCRIPT_REPO, "packages", "web")] : [path.join(root, "pi-hub-web")]),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+  }
   if (fs.existsSync(path.join(root, "app.js")) && fs.existsSync(path.join(root, "index.html"))) return root;
   return null;
 }
@@ -556,7 +571,7 @@ export function runCheck({ root, side = "both" }) {
     // web 侧（client-audit 03 L-W4..W7 / §4 规则 3 对称门）
     const webRepo = resolveWebRepo(root);
     if (!webRepo) {
-      say(skips, "web 侧缺源码（找不到 pi-hub-web/*.js 或单仓 app.js+index.html）：没跑不是 PASS");
+      say(skips, "web 侧缺源码（找不到 packages/web/*.js 或单仓 app.js+index.html）：没跑不是 PASS");
       continue;
     }
     const webWhitelistFile = resolveWhitelistFile(root, WHITELIST_WEB);

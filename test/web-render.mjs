@@ -8058,7 +8058,7 @@ delete process.env.PI_HUB_TLS_KEY;
 
 const { DIST_ROOT } = await import("../src/static.mjs");
 // 本门测的是**本仓当前 web 构建**（与 web-drafts 钉根同口径）：不钉时 pickWebRoot 会优先选
-// `pi-hub-server/node_modules/pi-hub-web/dist`（npm 装的已发布版本），测到旧版 web 就假红/假绿。
+// 旧 npm 包/兄弟仓目录，测到旧版 web 就假红/假绿；固定用仓内 packages/web/dist。
 if (!process.env.PI_HUB_WEB_ROOT) process.env.PI_HUB_WEB_ROOT = DIST_ROOT;
 
 /** 拷一份 dist 到临时目录再做一处注入。返回注入后的 root（`内联替换` 敢不命中就报错）。 */

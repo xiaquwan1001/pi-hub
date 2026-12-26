@@ -29,8 +29,8 @@
  *   D4 静态面安全抽样：白名单外扩展名（.sh）/ `..` 穿越 / symlink 逃逸 / root 优先级，直接断言
  *      `src/static.mjs` 的 `resolveStaticPath` / `pickWebRoot`。全量回归在 `test/web-routes.mjs`
  *      （`bash scripts/gate.sh --all` 跑）；这里不重复端到端。
- *   D5 `package.json` 的 `files` 覆盖 protocol/web/docs/bin/src/systemd，且这些路径真实存在
- *      （发布包不残缺：契约、静态面、文档、CLI、服务端、unit 缺一个都装不起来）。
+ *   D5 `package.json` 的 `files` 覆盖 packages/web/dist（仓内 web 构建产物）与 docs/bin/src/systemd，
+ *      且仓内路径真实存在（发布包不残缺：静态面、文档、CLI、服务端、unit 缺一个都装不起来）。
  *   `--selftest`：把**整份脚本**复制进夹具仓（`.tmp-tests/` 下 —— 父目录同源，第三方依赖按同样的
  *      目录链解析），11 类坏样本（6 条原有 + 5 条拼接/跨行绕过）必须让检查器变红，恢复后必须再次
  *      变绿；另外直接断言 `normalizeForScan` 的归一结果（纯函数，不靠夹具）。判定逻辑只有一份。
@@ -47,17 +47,14 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { BUNDLED_WEB_ROOT, pickWebRoot, resolveStaticPath } from "../src/static.mjs";
+import { WEB_ROOT, PROTOCOL_ROOT } from "./repo-paths.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const HUB = path.resolve(path.dirname(SELF), "..");
 const SUITE = path.resolve(HUB, "..");
-/** 拆仓后 web/协议在兄弟仓；保留旧布局与自测夹具兼容。 */
-const WEB_REPO = [process.env.PI_HUB_WEB_REPO, path.join(SUITE, "pi-hub-web"), path.join(HUB, "web")]
-  .filter(Boolean)
-  .find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? path.join(SUITE, "pi-hub-web");
-const PROTOCOL_REPO = [process.env.PI_HUB_PROTOCOL_REPO, path.join(SUITE, "pi-hub-protocol"), path.join(HUB, "protocol")]
-  .filter(Boolean)
-  .find((dir) => fs.existsSync(path.join(dir, "endpoints.json"))) ?? path.join(SUITE, "pi-hub-protocol");
+/** repo-slim-r1 G1：web 唯一位置 = 仓内 `packages/web`（`PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）。 */
+const WEB_REPO = WEB_ROOT;
+const PROTOCOL_REPO = PROTOCOL_ROOT;
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 
@@ -76,10 +73,12 @@ const WEB_DIR_REFS = [
   /["'`]web["'`]/,
   // `"web" + "/x"` 归一成 `"web/x"`：原两条都不认这种写法，必须单独收（PLAN §1.3 点名的绕过口）。
   /["'`]web\/[^"'`]*["'`]/,
+  /["'`](?:\.\.?\/)*packages\/web\/[^"'`]*["'`]/,
 ];
 const FS_READ = /\bfs\.(?:readFileSync|readFile|createReadStream|statSync|lstatSync|readdirSync|realpathSync|existsSync|openSync)\s*\(/;
-/** D5：npm 包必须带上的顶层路径。 */
+/** D5：npm 包必须带上的顶层路径；另外单独核 `packages/web/dist`（仓内 web 构建产物）。 */
 const D5_REQUIRED = ["docs", "bin", "src", "systemd"];
+const D5_WEB_DIST = "packages/web/dist";
 
 const relOf = (file) => path.relative(HUB, file).split(path.sep).join("/");
 
@@ -368,12 +367,12 @@ function checkD4() {
     if (resolveStaticPath("/sub/nested.js", root) === null) details.push("root 子目录内白名单文件应放行：/sub/nested.js");
 
     const absent = path.join(dist, "missing");
-    if (pickWebRoot({ env: {}, distRoot: dist, sourceRoot, installedDist: absent, hoistedDist: absent }) !== dist) details.push("root 优先级：dist 存在时应优先 dist");
-    if (pickWebRoot({ env: {}, distRoot: absent, sourceRoot, installedDist: absent, hoistedDist: absent }) !== sourceRoot) {
-      details.push("root 优先级：无 dist 时应回落源目录 web/");
+    if (pickWebRoot({ env: {}, distRoot: dist, sourceRoot }) !== dist) details.push("root 优先级：dist 存在时应优先 dist");
+    if (pickWebRoot({ env: {}, distRoot: absent, sourceRoot }) !== sourceRoot) {
+      details.push("root 优先级：无 dist 时应回落源目录 packages/web");
     }
     const explicit = path.resolve(outside);
-    if (pickWebRoot({ env: { PI_HUB_WEB_ROOT: explicit }, distRoot: dist, sourceRoot, installedDist: absent, hoistedDist: absent }) !== explicit) {
+    if (pickWebRoot({ env: { PI_HUB_WEB_ROOT: explicit }, distRoot: dist, sourceRoot }) !== explicit) {
       details.push("root 优先级：PI_HUB_WEB_ROOT 应最优先");
     }
 
@@ -398,7 +397,11 @@ function checkD5() {
     if (!files.includes(entry)) details.push(`package.json files 缺 "${entry}"（发布包会少这一层）`);
     if (!fs.existsSync(path.join(HUB, entry))) details.push(`package.json files 声明了 ${entry}，但仓库里没有这个路径`);
   }
-  return details.length ? { status: "FAIL", details } : { status: "PASS", details: [`files 覆盖 ${D5_REQUIRED.join("/")}`] };
+  if (!files.includes(D5_WEB_DIST)) details.push(`package.json files 缺 "${D5_WEB_DIST}"（仓内 web 构建产物不进发布包）`);
+  if (!fs.existsSync(path.join(HUB, "packages", "web"))) details.push("仓内缺 packages/web（web 源目录唯一位置）");
+  return details.length
+    ? { status: "FAIL", details }
+    : { status: "PASS", details: [`files 覆盖 ${D5_REQUIRED.join("/")} + ${D5_WEB_DIST}`] };
 }
 
 /** 第三方包没装（npm 解包目录未 npm i）是环境前提，不是耦合回归：只有它算 SKIP。 */
@@ -505,11 +508,12 @@ function selftest() {
     fs.mkdirSync(path.join(hubTmp, "scripts"), { recursive: true });
     // 副本要跑**副本里的**脚本：HUB 由脚本位置推出，跑原脚本会读回原仓（自测就假绿）。
     fs.copyFileSync(SELF, path.join(hubTmp, "scripts/check-decouple.mjs"));
+    fs.copyFileSync(path.join(HUB, "scripts/repo-paths.mjs"), path.join(hubTmp, "scripts/repo-paths.mjs"));
     for (const rel of ["src", "docs", "bin", "systemd"]) copy(rel);
-    // 自测夹具保持旧布局形态（hubTmp/web、hubTmp/protocol），从真实兄弟仓拷入（跳过 .git/dist）。
-    fs.cpSync(WEB_REPO, path.join(hubTmp, "web"), {
+    // 自测夹具按新布局（hubTmp/packages/web）拷入源（跳过 .git/dist/node_modules）；protocol 保留旧布局兜底。
+    fs.cpSync(WEB_REPO, path.join(hubTmp, "packages", "web"), {
       recursive: true,
-      filter: (src) => !src.split(path.sep).includes(".git") && !src.split(path.sep).includes("dist"),
+      filter: (src) => !src.split(path.sep).some((part) => part === ".git" || part === "dist" || part === "node_modules"),
     });
     fs.cpSync(PROTOCOL_REPO, path.join(hubTmp, "protocol"), {
       recursive: true,
@@ -605,6 +609,14 @@ function selftest() {
       mutate("package.json", (text) => {
         const pkg = JSON.parse(text);
         pkg.files = pkg.files.filter((f) => f !== "docs");
+        return `${JSON.stringify(pkg, null, 2)}\n`;
+      }),
+    );
+    expectRed(
+      "D5 files 去 packages/web/dist → exit 1",
+      mutate("package.json", (text) => {
+        const pkg = JSON.parse(text);
+        pkg.files = pkg.files.filter((f) => f !== "packages/web/dist");
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );

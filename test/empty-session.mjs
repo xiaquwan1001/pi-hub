@@ -29,6 +29,7 @@ if (SELFTEST) {
       if (f === target) text = mutate(text);
       fs.writeFileSync(path.join(copy, f), text);
     }
+    fs.cpSync(path.join(REPO, "src", "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
     const res = spawnSync(process.execPath, [SELF], { env: { ...process.env, PI_HUB_EMPTY_SESSION_SRC: copy }, encoding: "utf8" });
     const red = res.status !== 0;
     console.log(`${red ? "PASS" : "FAIL"} selftest:${name}（坏实现必须判红） rc=${res.status}`);

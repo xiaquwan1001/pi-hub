@@ -5,16 +5,8 @@ import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { contentUpdatedAtMs } from "./sessions-index.mjs";
 import { AttachedSession } from "./attached-session.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
-
-export class HttpError extends Error {
-  constructor(status, message, code = undefined, data = undefined) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    // 只增：可选的错误体结构化附加信息（如 queue_conflict 的 `data.current` 当前权威快照）。
-    if (data !== undefined) this.data = data;
-  }
-}
+import { HttpError } from "./plugin-boundary/http-error.mjs";
+export { HttpError };
 
 /**
  * attach 分支的运维回退开关：`PI_HUB_ATTACH=off` ⇒ 永远 spawn（等于退回「两个写者」的老行为）。

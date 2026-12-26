@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
-const WEB = path.resolve(REPO, "..", "pi-hub-web");
+const WEB = path.resolve(REPO, "packages", "web");
 const FIREFOX = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
 const EVAL_TIMEOUT_MS = Number(process.env.PI_HUB_CWD_TIMEOUT_MS || 20000) || 20000;
 

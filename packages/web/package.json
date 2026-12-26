@@ -1,0 +1,38 @@
+{
+  "name": "pi-hub-web",
+  "version": "0.83.0",
+  "type": "module",
+  "description": "Browser UI for pi-hub: standalone dist-only single-page app (native ES modules, follow/zh-CN/en i18n)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-hub-web.git"
+  },
+  "files": [
+    "dist/"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack:check": "node scripts/pack-check.mjs --check"
+  },
+  "piHub": {
+    "protocolVersion": 1,
+    "serverMin": "0.51.0"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-hub-web#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-hub-web/issues"
+  },
+  "keywords": [
+    "pi",
+    "pi-hub",
+    "web-ui",
+    "spa",
+    "es-modules",
+    "i18n",
+    "sse"
+  ]
+}

@@ -41,14 +41,18 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
-      # 2026-12-16 拆仓：协议/web/安卓是并排独立仓库，按 suite 布局 checkout 到父目录。
-      - name: Checkout sibling repos (protocol/web/android)
+      # 2026-12-16 拆仓：协议/安卓是并排独立仓库，按 suite 布局 checkout 到父目录。
+      # 2026-12-25 repo-slim-r1 G1：网页已并入本仓 packages/web（不再 clone 兄弟 pi-hub-web）。
+      - name: Checkout sibling repos (protocol/android)
         shell: bash
         run: |
           set -euo pipefail
           git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
-          git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-web.git ../pi-hub-web
           git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-android.git ../pi-hub-android
+
+      # 网页构建产物：packages/web/dist 由仓内构建器产出（check-compat/pack 门要读它）。
+      - name: Build web bundle
+        run: node scripts/build-web.mjs
 
       # 运行时依赖是两个协议真源（pi-session-integrity/core + pi-mailbox/contract），
       # 以前零依赖所以 CI 不装；现在不装就 ERR_MODULE_NOT_FOUND（v0.17.0 tag run 的失败原因）。
@@ -61,8 +65,8 @@ jobs:
       - name: 契约 vs 上一发布 tag（破坏性变更必须升 protocolVersion，decouple-r4）
         run: node scripts/check-protocol-diff.mjs
 
-      # 兼容矩阵（suite-decouple-ui-i18n-r1 G1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本。
-      # 只在 Linux runner 跑：它要读刚 checkout 的兄弟仓（protocol/web/android）；Windows 上路径/换行口径不同。
+      # 兼容矩阵（suite-decouple-ui-i18n-r1 G1 + repo-slim-r1 G1）：契约 ↔ protocol 包 ↔ web(packages/web)/android lock+生成物 ↔ server 依赖声明/版本。
+      # 只在 Linux runner 跑：它要读刚 checkout 的兄弟仓（protocol/android）与仓内 packages/web；Windows 上路径/换行口径不同。
       - name: 兼容矩阵门（含自证）
         if: runner.os == 'Linux'
         run: |
@@ -83,13 +87,15 @@ jobs:
       # ⇒ behavior-intents 默认无参运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
       # A12 入口基线已从 warn-only 收紧为棘轮（只减不增）：超硬基线 234/232/14 即 `A12-ratchet` rc=1；
       # 本作业仍 continue-on-error（记账期），但脚本自身已会红。
-      # 只在 Linux runner 跑：要读并排 checkout 的 ../pi-hub-web 与 ../pi-hub-android。
+      # 只在 Linux runner 跑：web-model-layer 读本仓 packages/web（--root . 单仓检出即可真正运行，
+      # 不再因 --root .. 落到不存在的 ../pi-hub-web 而 SKIP）；behavior-intents 仍需容器仓 plans/ 意图表
+      # 与并排 ../pi-hub-android（server 单仓检出缺 plans → 记账期红，非 SKIP；见 plans/repo-slim-r1/REPORT.md）。
       - name: 平台可移植性门（A6 + B 级，记账期）
         if: runner.os == 'Linux'
         continue-on-error: true
         run: |
           set -euo pipefail
-          node scripts/check-web-model-layer.mjs --root ..
+          node scripts/check-web-model-layer.mjs --root .
           node scripts/check-web-model-layer.mjs --selftest
           node scripts/check-behavior-intents.mjs --root ..
           node scripts/check-behavior-intents.mjs --selftest
@@ -133,7 +139,7 @@ jobs:
           node ../pi-hub-protocol/test.mjs
           # web 侧消费夹具：生成物常量 = 契约、事件/错误样本与连接样本过真控制器
           node test/web-fixtures.mjs
-          # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读并排兄弟仓 ../pi-hub-web
+          # 网页「执行中发送」语义（r11-boot-steer 契约 B）：只读仓内 packages/web
           node test/web-steer.mjs
           # 会话子进程孤儿回收（P1 orphan-reap）：POSIX 进程组 detached/kill(-pid)；win32 下测试诚实 skip（不跑）
           if [ "$RUNNER_OS" = "Linux" ]; then
@@ -173,20 +179,18 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Checkout sibling repos (protocol/web)
+      - name: Checkout sibling repos (protocol)
         shell: bash
         run: |
           set -euo pipefail
           git clone https://github.com/xiaquwan1001/pi-hub-protocol.git ../pi-hub-protocol
-          git clone --depth 1 https://github.com/xiaquwan1001/pi-hub-web.git ../pi-hub-web
 
-      - name: npm pack（根包 + web 静态面 + 协议包，三件都随 Release 发）
+      - name: npm pack（根包（内置 packages/web/dist）+ 协议包，两件都随 Release 发）
         run: |
           set -euo pipefail
-          # web 包只发 dist/：先构建（产物自包含、可重复，见 ../pi-hub-web/scripts/build.mjs）
-          node ../pi-hub-web/scripts/build.mjs
+          # 网页已并入本仓：先由仓内构建器产出 packages/web/dist（自包含、可重复，见 scripts/build-web.mjs）
+          node scripts/build-web.mjs
           npm pack
-          npm pack ../pi-hub-web
           npm pack ../pi-hub-protocol
           ls -l ./*.tgz
 

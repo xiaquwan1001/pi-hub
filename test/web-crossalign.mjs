@@ -24,11 +24,11 @@ import {
   statsUsageRows,
   turnUsageText,
   workspacePreviewLimit,
-} from "../../pi-hub-web/model.js";
+} from "../packages/web/model.js";
 import { normalizeWorkspacePath as serverNormalizeWorkspacePath } from "../src/workspaces.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const WEB = path.resolve(ROOT, "packages", "web");
 const read = (rel) => fs.readFileSync(path.join(rel.startsWith("web/") ? WEB : ROOT, rel.replace(/^web\//, "")), "utf8");
 
 let failures = 0;

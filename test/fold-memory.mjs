@@ -13,7 +13,7 @@ import {
   rememberFold,
   resolveFoldOpen,
   setDetailsOpen,
-} from "../../pi-hub-web/fold-memory.js";
+} from "../packages/web/fold-memory.js";
 
 const SELFTEST = process.argv.includes("--selftest");
 
@@ -176,7 +176,7 @@ function autoWiringChecks(src, sink) {
   );
 }
 
-const messagesSrc = fs.readFileSync(new URL("../../pi-hub-web/messages.js", import.meta.url), "utf8");
+const messagesSrc = fs.readFileSync(new URL("../packages/web/messages.js", import.meta.url), "utf8");
 autoWiringChecks(messagesSrc, check);
 
 // 阴性控制（`--selftest`）：两条旧形状都要把**核心断言**真判红。

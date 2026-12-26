@@ -558,7 +558,7 @@ const SABOTAGE = {
 /** 拷一份 web 源码并按 sabotage 改名/改写；返回临时 web 根目录。 */
 function doctoredWebRoot(sabotage) {
   const root = tempDir("pi-hub-drafts-doctored-");
-  fs.cpSync(fs.realpathSync(path.join(REPO, "..", "pi-hub-web")), root, { recursive: true });
+  fs.cpSync(fs.realpathSync(path.join(REPO, "packages", "web")), root, { recursive: true });
   const file = sabotage.file || "composer.js";
   const targetPath = path.join(root, file);
   let src = fs.readFileSync(targetPath, "utf8");
@@ -581,7 +581,7 @@ function doctoredWebRoot(sabotage) {
  * @param {{sabotage?: object|null}} options
  */
 async function runScenario({ sabotage = null } = {}) {
-  process.env.PI_HUB_WEB_ROOT = sabotage ? doctoredWebRoot(sabotage) : path.resolve(REPO, "..", "pi-hub-web");
+  process.env.PI_HUB_WEB_ROOT = sabotage ? doctoredWebRoot(sabotage) : path.resolve(REPO, "packages", "web");
   const { createHubServer } = await import("../src/server.mjs");
   const hub = createHubServer({});
   const address = await hub.listen({ port: 0, host: "127.0.0.1" });

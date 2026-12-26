@@ -40,6 +40,7 @@ if (SELFTEST) {
       if (next !== text) text = next;
       fs.writeFileSync(path.join(copy, file), text);
     }
+    fs.cpSync(path.join(REPO, "src", "plugin-boundary"), path.join(copy, "plugin-boundary"), { recursive: true });
     // server.mjs 可能读到 ../package.json（版本回显）；带一份免 ENOENT。
     try {
       fs.copyFileSync(path.join(REPO, "package.json"), path.join(copy, "package.json"));

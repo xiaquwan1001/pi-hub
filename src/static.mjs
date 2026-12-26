@@ -9,20 +9,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
-/** pi-hub-server 自己的包根，外置 `pi-hub-web` 相对它解析。 */
+/** pi-hub-server 自己的包根（web 源码/产物都在包内 `packages/web/`）。 */
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-/** 旧布局（web/ 在 server 仓内）兜底路径。 */
-const LEGACY_WEB_SOURCE = path.join(PACKAGE_ROOT, "web");
-/** 新布局：兄弟仓库 `../pi-hub-web/`（源目录）。 */
-const SIBLING_WEB_SOURCE = path.resolve(PACKAGE_ROOT, "..", "pi-hub-web");
-/** web 源目录：优先兄弟仓源码（拆仓后），旧布局兜底。 */
-export const BUNDLED_WEB_ROOT = fs.existsSync(path.join(LEGACY_WEB_SOURCE, "app.js")) ? LEGACY_WEB_SOURCE : SIBLING_WEB_SOURCE;
+/** web 源目录：唯一位置 `<server>/packages/web/`（并入 server 后不再读兄弟仓/npm 包）。 */
+export const BUNDLED_WEB_ROOT = path.join(PACKAGE_ROOT, "packages", "web");
 /** 构建产物目录：存在时优先于源目录（发布包只带 dist 的语义，dev 直接跑源目录）。 */
 export const DIST_ROOT = path.join(BUNDLED_WEB_ROOT, "dist");
-/** 外置安装形态一：`<pkg>/node_modules/pi-hub-web/dist`（pi-hub-web 是 server 的直接依赖）。 */
-export const INSTALLED_WEB_DIST = path.join(PACKAGE_ROOT, "node_modules", "pi-hub-web", "dist");
-/** 外置安装形态二（hoisted）：`<pkg>/../pi-hub-web/dist`（同层 node_modules 摊平后的兄弟包）。 */
-export const HOISTED_WEB_DIST = path.resolve(PACKAGE_ROOT, "..", "pi-hub-web", "dist");
 
 /** 静态托管放行的扩展名（白名单，收窄面）：不在表里的一律 404，不按 MIME 猜。 */
 export const STATIC_EXTENSIONS = new Set([
@@ -83,25 +75,21 @@ export function webEnabled(env = process.env) {
 }
 
 /**
- * root 优先级（decouple-r2 C-WEBPKG）：
- *   `PI_HUB_WEB_ROOT`（显式、绝对路径优先）
- *   > `<pkg>/node_modules/pi-hub-web/dist`（外置安装，直接依赖）
- *   > `<pkg>/../pi-hub-web/dist`（外置安装，hoisted 兄弟包）
- *   > `<repo>/web/dist`（本包构建产物，存在时）
- *   > `<repo>/web`（本包源目录，dev 形态兜底）。
+ * root 优先级（repo-slim-r1 G1）：
+ *   `PI_HUB_WEB_ROOT`（显式覆盖、最优先）
+ *   > `<server>/packages/web/dist`（本包构建产物，发布形态）
+ *   > `<server>/packages/web`（仓内源目录，dev 兜底）。
  * 候选不存在或不是目录（含指向文件的 symlink）就跳过；每请求/每调用现读 env，
- * 测试与多实例验证不需要重启进程。四个候选路径都可通过参数注入，测试不用搭真 node_modules。
+ * 测试与多实例验证不需要重启进程。候选路径都可通过参数注入，测试不用搭真目录。
  */
 export function pickWebRoot({
   env = process.env,
   distRoot = DIST_ROOT,
   sourceRoot = BUNDLED_WEB_ROOT,
-  installedDist = INSTALLED_WEB_DIST,
-  hoistedDist = HOISTED_WEB_DIST,
 } = {}) {
   const explicit = String(env.PI_HUB_WEB_ROOT ?? "").trim();
   if (explicit) return path.resolve(explicit);
-  for (const candidate of [installedDist, hoistedDist, distRoot, sourceRoot]) {
+  for (const candidate of [distRoot, sourceRoot]) {
     try {
       if (fs.statSync(candidate).isDirectory()) return candidate;
     } catch {

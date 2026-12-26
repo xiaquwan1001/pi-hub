@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 服务端自动更新单测（src/auto-update.mjs / settings.autoUpdate / `update --auto-boot` / start 提醒 /
- * install 参数 / systemd ExecStartPre 接线 / web+protocol 随附组件读数）。
+ * install 参数 / systemd ExecStartPre 接线 / 内置 web+protocol 随附组件读数）。
  *
  * 不联网、不 spawn 真 npm/systemctl、不碰真实 ~/.config：
  *   · checkVersions / runUpdateCommand 全部注入；
@@ -74,7 +74,7 @@ const fakeEntry = (dir, version) => {
   const bin = path.join(dir, "bin", "pi-hub.mjs");
   fs.mkdirSync(path.dirname(bin), { recursive: true });
   fs.writeFileSync(bin, "// entry\n");
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-hub-server", version, dependencies: { "pi-hub-web": "9.9.9", "pi-hub-protocol": "^1.18.0" } }));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-hub-server", version, dependencies: { "pi-hub-protocol": "^1.18.0" } }));
   return bin;
 };
 
@@ -313,7 +313,7 @@ const fakeEntry = (dir, version) => {
   });
   check("autoBoot 有新版本 ⇒ 安装成功 exit 0", r === 0 && runs === 1 && calls === 1, `rc=${r} runs=${runs} calls=${calls}`);
   check("autoBoot 记录 lastBootStatus=updated + 版本", readAutoUpdateState(dir).lastBootStatus === "updated" && readAutoUpdateState(dir).lastBootInstalled === "2.0.0");
-  check("autoBoot 输出含随附组件行", logs.concat(errs).some((l) => l.includes("随附组件") && l.includes("pi-hub-web")), logs.concat(errs).join(" | "));
+  check("autoBoot 输出含随附组件行", logs.concat(errs).some((l) => l.includes("随附组件") && l.includes("packages/web/dist")), logs.concat(errs).join(" | "));
   const second = await autoBoot(ctx, {
     env: {},
     out,
@@ -485,23 +485,32 @@ const fakeEntry = (dir, version) => {
   }
 }
 
-// ---------- 7) web / protocol 随附组件版本 ----------
+// ---------- 7) 内置 web / protocol 随附组件版本（repo-slim-r1 G1：web 并入 packages/web） ----------
 {
   const root = tempDir("companions");
   const prefix = path.join(root, "lib", "node_modules", "pi-hub-server");
   const entry = fakeEntry(prefix, "1.2.3");
-  fs.mkdirSync(path.join(root, "lib", "node_modules", "pi-hub-web"), { recursive: true });
-  fs.writeFileSync(path.join(root, "lib", "node_modules", "pi-hub-web", "package.json"), JSON.stringify({ version: "9.9.9" }));
+  // web：仓内 packages/web（真实构建产物带 dist/.build.json + package.json 版本）
+  fs.mkdirSync(path.join(prefix, "packages", "web", "dist"), { recursive: true });
+  fs.writeFileSync(path.join(prefix, "packages", "web", "dist", "index.html"), "<!doctype html>\n");
+  fs.writeFileSync(path.join(prefix, "packages", "web", "dist", ".build.json"), JSON.stringify({ version: "build-1", files: ["index.html"] }));
+  fs.writeFileSync(path.join(prefix, "packages", "web", "package.json"), JSON.stringify({ version: "9.9.9" }));
   // protocol 放包内 node_modules，覆盖两种落点
   fs.mkdirSync(path.join(prefix, "node_modules", "pi-hub-protocol"), { recursive: true });
   fs.writeFileSync(path.join(prefix, "node_modules", "pi-hub-protocol", "package.json"), JSON.stringify({ version: "1.18.5" }));
   const info = companionVersionsOf(entry);
-  check("随附版本：web 从 hoisted 兄弟包读", info.web.installed === "9.9.9", JSON.stringify(info.web));
+  check("随附版本：web 从仓内 packages/web 读", info.web.bundled === true && info.web.installed === "9.9.9", JSON.stringify(info.web));
   check("随附版本：protocol 从包内 node_modules 读", info.protocol.installed === "1.18.5", JSON.stringify(info.protocol));
   const line = companionUpdateLine(entry, {});
-  check("随附组件行打印两者版本", line[0].includes("pi-hub-web v9.9.9") && line[0].includes("pi-hub-protocol v1.18.5"), line.join(" | "));
+  check("随附组件行打印内置 web 与 protocol 版本", line[0].includes("packages/web/dist") && line[0].includes("web v9.9.9") && line[0].includes("pi-hub-protocol v1.18.5"), line.join(" | "));
   const warned = companionUpdateLine(entry, { PI_HUB_WEB_ROOT: "/custom/web" });
   check("PI_HUB_WEB_ROOT 有显式告警", warned.some((l) => l.includes("PI_HUB_WEB_ROOT") && l.includes("不会替换")), warned.join(" | "));
+  // 发布形态：tarball 只带 packages/web/dist（含 .build.json），没有 packages/web/package.json → 仍判内置、版本为 null（不猜）
+  fs.rmSync(path.join(prefix, "packages", "web", "package.json"));
+  const released = companionVersionsOf(entry);
+  check("随附版本：发布形态仅 dist/.build.json ⇒ 内置且版本不猜", released.web.bundled === true && released.web.installed === null, JSON.stringify(released.web));
+  const releasedLine = companionUpdateLine(entry, {});
+  check("随附组件行：发布形态显示内置 dist 不标缺", releasedLine[0].includes("packages/web/dist") && !releasedLine[0].includes("（缺）"), releasedLine.join(" | "));
 }
 
 // ---------- 8) CLI install 参数 / 模板 / 接线 ----------

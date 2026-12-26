@@ -131,9 +131,9 @@ import {
   slashArgumentCandidates,
   slashCompletionAt,
   slashSourceLabel,
-} from "../../pi-hub-web/model.js";
-import { sessionAgeLabel, sessionResumeInfoText } from "../../pi-hub-web/model-format.js";
-import { isRecoveredTermination } from "../../pi-hub-web/model-blocks.js";
+} from "../packages/web/model.js";
+import { sessionAgeLabel, sessionResumeInfoText } from "../packages/web/model-format.js";
+import { isRecoveredTermination } from "../packages/web/model-blocks.js";
 import {
   AUTO_LOAD_COOLDOWN_MS,
   AUTO_LOAD_TOP_PX,
@@ -155,8 +155,8 @@ import {
   turnGroupAuto,
   jumpDirectionAfter,
   viewportInExpandedProcessMiddle,
-} from "../../pi-hub-web/model-view.js";
-import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../../pi-hub-web/scroll-anchor.js";
+} from "../packages/web/model-view.js";
+import { compensationFor, foldGrowthTrusted, followGateTransition, readAnchorAction } from "../packages/web/scroll-anchor.js";
 import {
   dequeuePlan,
   normalizeQueueFrame,
@@ -169,7 +169,7 @@ import {
   state as stateMod,
   IMAGE_MAX_EDGE,
   IMAGE_QUALITY,
-} from "../../pi-hub-web/state.js";
+} from "../packages/web/state.js";
 import {
   abortPlan,
   applyQueueSnapshot,
@@ -182,7 +182,7 @@ import {
   sourceBadgeOf,
   toggleKindPlan,
   toggleKindTarget,
-} from "../../pi-hub-web/model-queue.js";
+} from "../packages/web/model-queue.js";
 import {
   TIER_COLD_DAYS,
   TIER_WARM_DAYS,
@@ -198,7 +198,7 @@ import {
   workspacePageSlice,
   workspaceHotZone,
   workspaceTier,
-} from "../../pi-hub-web/workspaces.js";
+} from "../packages/web/workspaces.js";
 // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的模型层纯函数（叶子模块，不转出 model.js：800 行门）。
 import {
   attachmentTapAction,
@@ -208,13 +208,13 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
   MAX_IMAGE_ATTACHMENTS,
-} from "../../pi-hub-web/model-attachments.js";
-import { SHARED } from "../../pi-hub-web/protocol.generated.js";
-import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../../pi-hub-web/model-speech.js";
-import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../../pi-hub-web/model-drafts.js";
-import { findFileRefs, fileKindOf } from "../../pi-hub-web/model-filelinks.js";
-import { codeBlockCopy } from "../../pi-hub-web/markdown.js";
-import { SHARE_CARD_MAX_CHARS, shareCardExcerpt, shareCardLayout, shareCardModel } from "../../pi-hub-web/model-share-card.js";
+} from "../packages/web/model-attachments.js";
+import { SHARED } from "../packages/web/protocol.generated.js";
+import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "../packages/web/model-speech.js";
+import { DRAFT_MAX_ENTRIES, DRAFTS_INDEX_STORE_KEY, capDraftKeys, decodeDrafts, encodeDrafts } from "../packages/web/model-drafts.js";
+import { findFileRefs, fileKindOf } from "../packages/web/model-filelinks.js";
+import { codeBlockCopy } from "../packages/web/markdown.js";
+import { SHARE_CARD_MAX_CHARS, shareCardExcerpt, shareCardLayout, shareCardModel } from "../packages/web/model-share-card.js";
 import {
   buildTurnShareMarkdown,
   shareHeadingTitle,
@@ -223,10 +223,10 @@ import {
   shareLinesForRawMessage,
   shareToolSummary,
   shareTurnMarkdown,
-} from "../../pi-hub-web/selection-model.js";
-import { allReadAt } from "../../pi-hub-web/model-status.js";
-import { hotkeyAction, HOTKEY_ACTIONS } from "../../pi-hub-web/model-hotkeys.js";
-import { planInlineEdit, planInlineSubmit } from "../../pi-hub-web/rewind-pending.js";
+} from "../packages/web/selection-model.js";
+import { allReadAt } from "../packages/web/model-status.js";
+import { hotkeyAction, HOTKEY_ACTIONS } from "../packages/web/model-hotkeys.js";
+import { planInlineEdit, planInlineSubmit } from "../packages/web/rewind-pending.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -260,12 +260,12 @@ const stageEndpointDeps = (dir) => {
     "model-filelinks.js",
   ];
   for (const dep of deps) {
-    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
+    fs.copyFileSync(path.join(HERE, "..", "packages", "web", dep), path.join(dir, dep));
   }
   fs.mkdirSync(path.join(dir, "i18n"), { recursive: true });
   // 复制全部 i18n 片段（新增片段无需再手改本清单；peer 并发新增片段也不会让 selftest 找不到模块）。
-  for (const dep of fs.readdirSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n")).filter((name) => name.endsWith(".js"))) {
-    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", "i18n", dep), path.join(dir, "i18n", dep));
+  for (const dep of fs.readdirSync(path.join(HERE, "..", "packages", "web", "i18n")).filter((name) => name.endsWith(".js"))) {
+    fs.copyFileSync(path.join(HERE, "..", "packages", "web", "i18n", dep), path.join(dir, "i18n", dep));
   }
 };
 /**
@@ -275,7 +275,7 @@ const stageEndpointDeps = (dir) => {
 const stageSelectionModelDeps = (dir) => {
   stageEndpointDeps(dir);
   for (const dep of ["model.js", "model-select.js", "model-blocks.js", "model-view.js", "model-update.js", "model-delete.js", "model-status.js", "workspaces.js"]) {
-    fs.copyFileSync(path.join(HERE, "..", "..", "pi-hub-web", dep), path.join(dir, dep));
+    fs.copyFileSync(path.join(HERE, "..", "packages", "web", dep), path.join(dir, dep));
   }
 };
 
@@ -1740,7 +1740,7 @@ turnGroupAutoChecks(turnGroupAuto, check);
 
 // 阴性控制（`--selftest`）：把 `turnGroupAuto` 改回旧形状 `Boolean(hasStreamingItem)` ⇒ 第 2 行必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js"), "utf8");
   const needle = "  return Boolean(hasStreamingItem) || (Boolean(isTailTurn) && Boolean(sessionStreaming));";
   const mutated = src.replace(needle, "  return Boolean(hasStreamingItem);");
   if (mutated === src) {
@@ -1768,7 +1768,7 @@ if (SELFTEST) {
 
 // 阴性控制 2（`--selftest`）：解构改回 `= {}`（null 入参抛 TypeError）⇒ null 样本必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js"), "utf8");
   const needle = "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input ?? {};";
   const throwSrc = src.replace(needle, "  const { hasStreamingItem = false, isTailTurn = false, sessionStreaming = false } = input;");
   if (throwSrc === src) {
@@ -2003,7 +2003,7 @@ if (SELFTEST) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wj-peek-"));
   try {
     stageSelectionModelDeps(dir);
-    const modelSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model.js"), "utf8");
+    const modelSrc = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model.js"), "utf8");
     const cases = [
       {
         label: "旧形状必红：attachReadOnly 误用 !live（idle/viewer 也预拦）",
@@ -2156,7 +2156,7 @@ function uxRunFoldChecks(impl, sink) {
   sink("markRunCollapsed / isRunCollapsed：记本轮 key，clearFoldMemory 清空", marked && is("u1") === false);
 }
 {
-  const fold = await import("../../pi-hub-web/fold-memory.js");
+  const fold = await import("../packages/web/fold-memory.js");
   uxRunFoldChecks(
     { resolve: fold.resolveFoldOpen, mark: fold.markRunCollapsed, is: fold.isRunCollapsed, clear: fold.clearFoldMemory, remember: fold.rememberFold },
     check,
@@ -2257,7 +2257,7 @@ function uxRunFoldChecks(impl, sink) {
 // `viewportInExpandedProcessMiddle` 不看视野是否在组中部（只看有展开组）。拷一份 `web/model-view.js`
 // 换成旧实现再跑**同一份**断言。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js"), "utf8");
   const controls = [
     {
       label: "jumpControlsVisibility 改回旧形状（不看方向，离开贴底就两键都弹）",
@@ -2496,7 +2496,7 @@ if (SELFTEST) {
 
 // ---------- 复核 P2-3（登记债）：live 轮的身份键不随 prepend 平移 ----------
 {
-  const { turnKeyOf } = await import("../../pi-hub-web/process-group.js");
+  const { turnKeyOf } = await import("../packages/web/process-group.js");
   const liveUser = { role: "user", key: "u:live:7:1734000000000", text: "在流式那一轮的提问", live: true };
   const liveAssistant = { role: "assistant", key: "m:1", blocks: [], streaming: true, live: true };
   const older = [
@@ -2519,7 +2519,7 @@ if (SELFTEST) {
     check("turnKeyOf：历史项仍用 entryId；无 key 无 entryId 才退回 idx（老数据兜底）",
       turnKeyOf([hUser, hAssistant], hAssistant) === "h-u0" && turnKeyOf([nUser, nAssistant], nAssistant) === "idx:0");
   }
-  const echo = await import("../../pi-hub-web/echo.js");
+  const echo = await import("../packages/web/echo.js");
   const a = echo.optimisticUserItem("一"), b = echo.optimisticUserItem("二");
   check("optimisticUserItem 带稳定 key（两次发送不同）", Boolean(a.key) && Boolean(b.key) && a.key !== b.key, `${a.key} vs ${b.key}`);
   check("live user key 不依赖下标（key 里不出现 idx:）", !String(a.key).includes("idx:"));
@@ -2847,7 +2847,7 @@ w4DequeueChecks(dequeuePlan, normalizeQueueFrame, queueRows, queueCount, check);
 
 // 阴性控制（`--selftest`）：把 `dequeuePlan` 改回「草稿被覆盖」的旧形状（拷一份 web/model-queue.js 改完再跑同一份断言）⇒ 必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-queue.js"), "utf8");
   const needle = 'const text = [queued, draft].filter((part) => part.trim()).join("\\n\\n");';
   const mutated = src.replace(needle, "const text = draft || queued;");
   if (mutated === src) {
@@ -2886,7 +2886,7 @@ searchClearVisibleChecks(searchClearVisible, check);
 
 // 阴性控制（`--selftest`）：把 `searchClearVisible` 改回裸 `value !== ""`（旧形状：null/undefined 误显）⇒ 必红。
 if (SELFTEST) {
-  const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js"), "utf8");
   const OLD_IMPL = "export function searchClearVisible(value) {\n  return value !== \"\";\n}\n";
   const mutated = src.replace(/export function searchClearVisible\(value\) \{[\s\S]*?\n\}\n/, OLD_IMPL);
   if (mutated === src) {
@@ -3049,8 +3049,8 @@ if (SELFTEST) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wsqe-t-"));
   try {
     stageEndpointDeps(dir);
-    fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js")));
-    const src = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-blocks.js"), "utf8");
+    fs.writeFileSync(path.join(dir, "model-view.js"), fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js")));
+    const src = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-blocks.js"), "utf8");
     const mutated = src.replace(/export function mergeStreamText\(historyText, replayText\) \{[\s\S]*?\n\}\n/, 'export function mergeStreamText(historyText, replayText) {\n  return String(replayText ?? "");\n}\n');
     if (mutated === src) {
       failures++;
@@ -3069,7 +3069,7 @@ if (SELFTEST) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const queueSrc = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
+  const queueSrc = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-queue.js"), "utf8");
   const mutQueue = queueSrc.replace("const parsed = stripQueuedAttachments(row.text);", "const parsed = { text: row.text, docs: [] };");
   if (mutQueue === queueSrc) {
     failures++;
@@ -3272,7 +3272,7 @@ slashSubcommandChecks(
 
 // 阴性控制（`--selftest`）：三条旧形状各写进 model-update.js 临时副本 ⇒ 同一套矩阵必须判红。
 if (SELFTEST) {
-  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-update.js"), "utf8");
+  const source = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-update.js"), "utf8");
   const controls = [
     {
       label: "parseNativeSlash 改回只认 builtin（扩展命令 → null）",
@@ -3654,7 +3654,7 @@ queueReorderModelChecks(
 
 // 阴性控制（`--selftest`）：5 类坏实现必红。
 if (SELFTEST) {
-  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-queue.js"), "utf8");
+  const source = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-queue.js"), "utf8");
   const makeImpl = (mod) => ({
     queueItemsOf: mod.queueItemsOf,
     queueSupportsReorder: mod.queueSupportsReorder,
@@ -3846,7 +3846,7 @@ function autoLoadOlderChecks(impl, sink) {
 }
 
 if (SELFTEST) {
-  const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-view.js"), "utf8");
+  const source = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-view.js"), "utf8");
   const controls = [
     {
       label: "去掉向上滚方向判断（if (!(t < p - 1)) return false;）",
@@ -3907,7 +3907,7 @@ function usagePieChecks(impl, sink) {
 usagePieChecks({ usagePieLitCount }, (name, ok) => check(name, ok));
 
 if (SELFTEST) {
-  const formatSource = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-format.js"), "utf8");
+  const formatSource = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-format.js"), "utf8");
   const controls = [
     {
       label: "恒亮 4 格（旧常亮）",
@@ -4198,7 +4198,7 @@ w2SpeechChecks({ speechText, generatingLabel, userBubbleCollapsed, messageMenuAc
 w2FileChecks({ findFileRefs }, check);
 w2AttachChecks({ attachmentQuota, planAttachmentAdds }, check);
 w2DraftsChecks({ encodeDrafts, decodeDrafts, capDraftKeys }, check);
-w2MarkdownChecks({ codeBlockCopy, renderMarkdown: (await import("../../pi-hub-web/markdown.js")).renderMarkdown }, check);
+w2MarkdownChecks({ codeBlockCopy, renderMarkdown: (await import("../packages/web/markdown.js")).renderMarkdown }, check);
 w2SpeechAutoChecks({ shouldAutoRead, encodeAutoReadPref, AUTO_READ_STORE_KEY }, check);
 check("B-32 常量：DRAFT_MAX_ENTRIES=40 + 索引键", DRAFT_MAX_ENTRIES === 40 && DRAFTS_INDEX_STORE_KEY === "pihub.drafts.index");
 check("B-29 fileKindOf：image/text/archive/media/other", fileKindOf("a.png") === "image" && fileKindOf("a.md") === "text" && fileKindOf("a.zip") === "archive" && fileKindOf("a.mp3") === "media" && fileKindOf("a.exe") === "other");
@@ -4326,8 +4326,8 @@ function w2ShareCardChecks(impl, sink) {
   );
 }
 const SHARE_CARD_WEB_SRC = {
-  shareCardSrc: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "share-card.js"), "utf8"),
-  selectionSrc: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "selection.js"), "utf8"),
+  shareCardSrc: fs.readFileSync(path.join(HERE, "..", "packages", "web", "share-card.js"), "utf8"),
+  selectionSrc: fs.readFileSync(path.join(HERE, "..", "packages", "web", "selection.js"), "utf8"),
 };
 w2ShareCardChecks({ shareCardExcerpt, shareCardModel, shareCardLayout, ...SHARE_CARD_WEB_SRC }, check);
 
@@ -4398,14 +4398,14 @@ function w2WiringChecks(src, sink) {
     String(src.composer).includes("capDraftKeys(") && String(src.composer).includes("DRAFTS_INDEX_STORE_KEY"));
 }
 const w2WebSrc = {
-  composer: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "composer.js"), "utf8"),
-  dialogs: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "dialogs.js"), "utf8"),
-  messages: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "messages.js"), "utf8"),
-  messageBind: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "message-bind.js"), "utf8"),
-  msgMenu: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "msg-menu.js"), "utf8"),
-  messageIcons: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "message-icons.js"), "utf8"),
-  markdown: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "markdown.js"), "utf8"),
-  css: fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "style.css"), "utf8"),
+  composer: fs.readFileSync(path.join(HERE, "..", "packages", "web", "composer.js"), "utf8"),
+  dialogs: fs.readFileSync(path.join(HERE, "..", "packages", "web", "dialogs.js"), "utf8"),
+  messages: fs.readFileSync(path.join(HERE, "..", "packages", "web", "messages.js"), "utf8"),
+  messageBind: fs.readFileSync(path.join(HERE, "..", "packages", "web", "message-bind.js"), "utf8"),
+  msgMenu: fs.readFileSync(path.join(HERE, "..", "packages", "web", "msg-menu.js"), "utf8"),
+  messageIcons: fs.readFileSync(path.join(HERE, "..", "packages", "web", "message-icons.js"), "utf8"),
+  markdown: fs.readFileSync(path.join(HERE, "..", "packages", "web", "markdown.js"), "utf8"),
+  css: fs.readFileSync(path.join(HERE, "..", "packages", "web", "style.css"), "utf8"),
 };
 w2WiringChecks(w2WebSrc, check);
 
@@ -4414,8 +4414,8 @@ w2WiringChecks(w2WebSrc, check);
 // 旧 stop() 在 await 之后才读 `state.queue` ⇒ 帧先到时队列已空、abortPlan count=0，排队文本不回填输入框。
 // 这里跑生产 `composer.js#stop()`：stub fetch 复现两种时序，断言排队文本仍回到输入框、队列条清空。
 {
-  const { linkQueue, applyQueueFrame } = await import("../../pi-hub-web/state.js");
-  const composer = await import("../../pi-hub-web/composer.js");
+  const { linkQueue, applyQueueFrame } = await import("../packages/web/state.js");
+  const composer = await import("../packages/web/composer.js");
   const makePrompt = (value) => ({
     value,
     events: [],
@@ -4485,7 +4485,7 @@ w2WiringChecks(w2WebSrc, check);
 
 // ---------- 阴控（--selftest）：坏改副本必红 ----------
 if (SELFTEST) {
-  const webFile = (name) => fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", name), "utf8");
+  const webFile = (name) => fs.readFileSync(path.join(HERE, "..", "packages", "web", name), "utf8");
   const runMutated = async (file, find, replace, checksFn, label, hit, stage = stageEndpointDeps) => {
     const source = webFile(file);
     if (!source.includes(find)) {
@@ -4633,7 +4633,7 @@ if (SELFTEST) {
 // ---------- B-37 阴控：坏样本必红 ----------
 if (SELFTEST) {
   const shareCardMut = async (find, replace, label, hit) => {
-    const source = fs.readFileSync(path.join(HERE, "..", "..", "pi-hub-web", "model-share-card.js"), "utf8");
+    const source = fs.readFileSync(path.join(HERE, "..", "packages", "web", "model-share-card.js"), "utf8");
     if (!source.includes(find)) {
       failures++;
       console.log(`FAIL SELFTEST 未能替换 ${label}`);

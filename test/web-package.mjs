@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * pi-hub-web 独立交付契约测试（decouple-r2 lane W，契约 C-WEBPKG）。
+ * 仓内网页包交付契约测试（decouple-r2 lane W，契约 C-WEBPKG；repo-slim-r1 G1 改为 packages/web）。
  *
  * 覆盖三类断言：
  *   1. 打包：真构建 → 真 `npm pack`（产物只落临时目录，不出网）→ 解 tar：只含 package/dist/** +
  *      元数据、三件必需文件在、.build.json sha256 与内容一致；篡改 dist 文件后检查器必红。
- *   2. pickWebRoot 五种形态逐一断言（env > 包内 node_modules > 兄弟 node_modules > 仓库 dist > 源目录），
- *      不存在/非目录（指向文件的 symlink）时正确回退。
+ *   2. pickWebRoot 三种形态逐一断言（env > 仓内 packages/web/dist > 仓内 packages/web 源目录），
+ *      不存在/非目录（指向文件的 symlink）时正确回退；不再有 node_modules/兄弟包候选。
  *   3. `--selftest`：3 类坏样本（包里多一个源文件 / 篡改哈希 / 优先级写反）必红。
  *
  * 只用 Node 内置模块 + 系统 npm（无网络访问）。
@@ -37,37 +37,33 @@ try {
 
   // ---------- 2. 篡改 dist 文件 → 检查器必红 ----------
   const tamperRoot = path.join(tmp, "dist-tampered");
-  buildWeb(path.resolve(REPO, "..", "pi-hub-web"), tamperRoot);
+  buildWeb(path.resolve(REPO, "packages", "web"), tamperRoot);
   fs.writeFileSync(path.join(tamperRoot, "style.css"), "/* tampered */\nbody{color:red}\n");
   const tampered = manifestProblems(tamperRoot);
   check("篡改 dist 文件后 .build.json 断言必红", tampered.length > 0, tampered[0] ?? "");
 
-  // ---------- 3. pickWebRoot 五种形态（候选路径全部注入，不搭真 node_modules） ----------
+  // ---------- 3. pickWebRoot 三种形态（候选路径全部注入，不搭真 node_modules） ----------
   const sourceRoot = path.join(tmp, "web-src");
   const distRoot = path.join(tmp, "web-dist");
-  const installedDist = path.join(tmp, "nm", "pi-hub-web", "dist");
-  const hoistedDist = path.join(tmp, "hoisted", "pi-hub-web", "dist");
-  for (const dir of [sourceRoot, distRoot, installedDist, hoistedDist]) {
+  for (const dir of [sourceRoot, distRoot]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "index.html"), `<html>${path.basename(dir)}</html>`);
   }
-  const opts = { distRoot, sourceRoot, installedDist, hoistedDist };
+  const opts = { distRoot, sourceRoot };
 
-  check("优先级 1：PI_HUB_WEB_ROOT 显式最优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: hoistedDist }, ...opts }) === path.resolve(hoistedDist));
-  check("优先级 2：包内 node_modules/pi-hub-web/dist 高于仓库 dist", pickWebRoot({ env: {}, ...opts }) === installedDist);
-  check("优先级 3：包内缺位时兄弟 hoisted 兜住", pickWebRoot({ env: {}, ...opts, installedDist: path.join(tmp, "nm", "missing") }) === hoistedDist);
-  check("优先级 4：两个外置位都缺位 → 仓库 dist", pickWebRoot({ env: {}, ...opts, installedDist: path.join(tmp, "nm", "missing"), hoistedDist: path.join(tmp, "hoisted", "missing") }) === distRoot);
-  check("优先级 5：连外置位与 dist 都没有 → 源目录兜底", pickWebRoot({ env: {}, ...opts, installedDist: path.join(tmp, "nm", "missing"), hoistedDist: path.join(tmp, "hoisted", "missing"), distRoot: path.join(tmp, "missing-dist") }) === sourceRoot);
+  check("优先级 1：PI_HUB_WEB_ROOT 显式最优先", pickWebRoot({ env: { PI_HUB_WEB_ROOT: sourceRoot }, ...opts }) === path.resolve(sourceRoot));
+  check("优先级 2：仓内 packages/web/dist 高于源目录", pickWebRoot({ env: {}, ...opts }) === distRoot);
+  check("优先级 3：无 dist → 仓内 packages/web 源目录兜底", pickWebRoot({ env: {}, ...opts, distRoot: path.join(tmp, "missing-dist") }) === sourceRoot);
   check("候选存在但是文件（非目录）→ 跳过回退", (() => {
     const fileCandidate = path.join(tmp, "not-a-dir");
     fs.writeFileSync(fileCandidate, "x");
-    return pickWebRoot({ env: {}, ...opts, installedDist: fileCandidate }) === hoistedDist;
+    return pickWebRoot({ env: {}, distRoot: fileCandidate, sourceRoot }) === sourceRoot;
   })());
   check("候选是指向文件的 symlink → 跳过回退", (() => {
     const link = path.join(tmp, "link-to-file");
     try { fs.symlinkSync(fileCandidateGuard(opts, tmp), link); } catch { /* 平台不支持就算了 */ }
     if (!fs.existsSync(link)) return true;
-    return pickWebRoot({ env: {}, ...opts, installedDist: link }) === hoistedDist;
+    return pickWebRoot({ env: {}, distRoot: link, sourceRoot }) === sourceRoot;
   })());
 
   // ---------- 4. --selftest：3 类坏样本必红 ----------
@@ -83,15 +79,15 @@ try {
     if (badManifest.length === 0) failures++;
 
     // 坏样本 3：优先级写反的实现（源目录盖过 env 与 dist）必须过不了优先级断言
-    const reversed = ({ env = {}, distRoot, sourceRoot, installedDist, hoistedDist }) => {
+    const reversed = ({ env = {}, distRoot, sourceRoot }) => {
       const explicit = String(env.PI_HUB_WEB_ROOT ?? "").trim();
       if (explicit && fs.existsSync(path.join(sourceRoot, "index.html"))) return sourceRoot; // 故意无视显式 env
       return fs.statSync(sourceRoot).isDirectory() ? sourceRoot : distRoot;
     };
     let reversedCaught = false;
     try {
-      const got = reversed({ env: { PI_HUB_WEB_ROOT: hoistedDist }, ...opts });
-      reversedCaught = got !== path.resolve(hoistedDist); // 正确答案是 hoistedDist，写反的实现给不出
+      const got = reversed({ env: { PI_HUB_WEB_ROOT: distRoot }, ...opts });
+      reversedCaught = got !== path.resolve(distRoot); // 正确答案是 distRoot，写反的实现给不出
     } catch {
       reversedCaught = true;
     }

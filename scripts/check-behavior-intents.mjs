@@ -85,6 +85,32 @@ const ANDROID_REL = path.join("pi-hub-android", "app", "src", "main", "java", "d
 const WEB_REL = "pi-hub-web";
 
 /**
+ * web 源码目录（repo-slim-r1 G1）：`PI_HUB_WEB_REPO` 显式覆盖 > 仓内
+ * `<root>/pi-hub-server/packages/web` > 单仓 `<root>/packages/web` > 旧并排 `<root>/pi-hub-web`（自测夹具/历史套件）。
+ * 意图表落点仍用逻辑前缀 `pi-hub-web/...`（suite 相对历史路径），由 [resolveRooted] 映射到真实 web 目录。
+ */
+function resolveWebDir(root) {
+  if (process.env.PI_HUB_WEB_REPO) return path.resolve(process.env.PI_HUB_WEB_REPO);
+  const candidates = [path.join(root, "pi-hub-server", "packages", "web"), path.join(root, "packages", "web")];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "package.json"))) return dir;
+  }
+  // 真 suite 根禁用 legacy 回落（只读归档兄弟仓不得冒充仓内 web）：返回仓内预期路径 ⇒ 该端诚实 SKIP(77)。
+  if (path.resolve(root) === path.resolve(HUB, "..")) return candidates[0];
+  return path.join(root, WEB_REL);
+}
+
+/** root 相对路径解析：逻辑 web 前缀 `pi-hub-web/…` 映射到 [resolveWebDir]，其余按 root 拼接。 */
+function resolveRooted(root, rel) {
+  const norm = String(rel).split(path.sep).join("/");
+  if (norm === WEB_REL || norm.startsWith(`${WEB_REL}/`)) {
+    const rest = norm.slice(WEB_REL.length).replace(/^\/+/, "");
+    return rest ? path.join(resolveWebDir(root), rest) : resolveWebDir(root);
+  }
+  return path.join(root, rel);
+}
+
+/**
  * A14 存量基线（2026-12-18 实测；只减不增，新增同名定义即红）。
  * PLAN-IMPL4 EXTRACT lane（2026-12-18）把原 6 条全部抽到 L1 纯模块后清空：再出现任何渲染层同名定义
  * 都由 A14-render-defines-pure 直接判红，没有存量豁免。
@@ -314,7 +340,7 @@ export const A12_ENTRY_BASELINE = {
  * 已覆盖 = 被 web 跨端夹具 runner import 或 INTENT-B.md 反引号登记。
  */
 export function intentCoverageReport(root) {
-  const webDir = path.join(root, WEB_REL);
+  const webDir = resolveWebDir(root);
   const androidDir = path.join(root, ANDROID_REL);
   const androidFuns = new Set();
   for (const file of listFiles(androidDir, [".kt"])) {
@@ -357,7 +383,7 @@ export function intentCoverageReport(root) {
 /** A12：交互入口白名单基线计数报告（不含判定；判定在 runCheck 里按 A12_ENTRY_BASELINE 棘轮比对）。 */
 export function a12Report(root) {
   const androidDir = path.join(root, ANDROID_REL);
-  const webDir = path.join(root, WEB_REL);
+  const webDir = resolveWebDir(root);
   const androidPresent = fs.existsSync(androidDir);
   const webPresent = fs.existsSync(path.join(webDir, "index.html"));
   let androidEntries = 0;
@@ -433,7 +459,7 @@ export function runCheck(root) {
 
   // ---- 源码扫描面 + 标记 ----
   const androidDir = path.join(root, ANDROID_REL);
-  const webDir = path.join(root, WEB_REL);
+  const webDir = resolveWebDir(root);
   const sides = [
     { name: "android", dir: androidDir, exts: [".kt"] },
     { name: "web", dir: webDir, exts: [".js", ".html"] },
@@ -533,7 +559,7 @@ export function runCheck(root) {
       const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
       const windows = [];
       for (const ref of refs) {
-        const full = path.join(root, ref.file);
+        const full = resolveRooted(root, ref.file);
         if (!fs.existsSync(full)) {
           addFail("A11-landing-missing-file", `${row.id} ${side} 落点文件不存在：${ref.file}`);
           continue;
@@ -567,7 +593,7 @@ export function runCheck(root) {
       if (!declaresImpl(row[side])) continue; // 不做端标记由 A15-marker 判
       const declared = declaredBySideOf(rawCell(row, "pure"))[side];
       if (!declared.length) continue;
-      const window = windowAround(fs.readFileSync(path.join(root, mark.file), "utf8"), mark.line, 25);
+      const window = windowAround(fs.readFileSync(resolveRooted(root, mark.file), "utf8"), mark.line, 25);
       const callRe = new RegExp(`\\b(${declared.map(escapeRe).join("|")})\\s*\\(`);
       if (!callRe.test(window)) {
         addFail("A11-marker-window", `${side} ${mark.file}:${mark.line} 的 intent:${mark.id} 标记 ±25 行内没有声明函数调用（${declared.join("/")}）`);
@@ -635,7 +661,7 @@ export function runCheck(root) {
   let a16Hits = 0;
   for (const check of SLASH_GATE_CHECKS) {
     if (!sideExists[check.side]) continue;
-    const full = path.join(root, check.file);
+    const full = resolveRooted(root, check.file);
     if (!fs.existsSync(full)) {
       addFail("A16-slash-parity", `斜杠补全落点缺文件 ${check.file}（${check.why}）`);
       continue;
@@ -651,8 +677,8 @@ export function runCheck(root) {
   // ---- A17：扩展 UI 请求状态机/载荷语义/框架对话框静态防回归（client-audit P1-1） ----
   // 正控=真源码；阴控=--selftest 分别删 model 导出、让 confirm 拒绝写 cancelled、复现自绘全屏遮罩、删 web 倒计时接线。
   const uiReqFiles = {
-    webModel: path.join(root, WEB_REL, "model-ui-request.js"),
-    webView: path.join(root, WEB_REL, "ui-request.js"),
+    webModel: path.join(resolveWebDir(root), "model-ui-request.js"),
+    webView: path.join(resolveWebDir(root), "ui-request.js"),
     androidModel: path.join(root, ANDROID_REL, "UiRequestState.kt"),
     androidVm: path.join(root, ANDROID_REL, "ViewModel.kt"),
     androidUi: path.join(root, ANDROID_REL, "Ui.kt"),
@@ -784,7 +810,7 @@ export function runCheck(root) {
   // 409 专用错误键 i18n 两端键表都存在（web 本轮补键；android 既有）。
   if (sideExists.web) {
     for (const rel of ["pi-hub-web/i18n.zh-CN.js", "pi-hub-web/i18n.en.js"]) {
-      const text = readUiReq(path.join(root, rel));
+      const text = readUiReq(resolveRooted(root, rel));
       if (text === null || !text.includes('"error.unknown_ui_request"')) {
         addFail("A17-ui-request-parity", `${rel} 缺 error.unknown_ui_request 键（409 专用错误键两端统一）`);
       }
@@ -800,7 +826,7 @@ export function runCheck(root) {
   const subagentText = {
     // web 渲染层 `subagent.js` + L1 纯模块 `model-subagent.js`（A14：B 表声明的纯函数定义在纯模块里）
     web: sideExists.web
-      ? [path.join(root, subagentRel.web), path.join(root, "pi-hub-web/model-subagent.js")]
+      ? [resolveRooted(root, subagentRel.web), resolveRooted(root, "pi-hub-web/model-subagent.js")]
           .map(readSubagent)
           .filter((text) => text !== null)
           .join("\n") || null
@@ -895,10 +921,10 @@ export function runCheck(root) {
   // ---- A19：内容编辑草稿静态防回归（client-audit P0 draft-semantics） ----
   // 正控=真源码；阴控=--selftest 删保存/恢复/清理分支与 HostPrefs scope 必红。
   const draftFiles = {
-    webPure: path.join(root, WEB_REL, "model-drafts.js"),
-    webInline: path.join(root, WEB_REL, "inline-edit.js"),
-    webRewind: path.join(root, WEB_REL, "rewind-picker.js"),
-    webStore: path.join(root, WEB_REL, "draft-edits.js"),
+    webPure: path.join(resolveWebDir(root), "model-drafts.js"),
+    webInline: path.join(resolveWebDir(root), "inline-edit.js"),
+    webRewind: path.join(resolveWebDir(root), "rewind-picker.js"),
+    webStore: path.join(resolveWebDir(root), "draft-edits.js"),
     androidPure: path.join(root, ANDROID_REL, "Drafts.kt"),
     androidVm: path.join(root, ANDROID_REL, "ViewModel.kt"),
     androidUi: path.join(root, ANDROID_REL, "Ui.kt"),
@@ -1313,7 +1339,7 @@ function writeFixture(root, { bRows = BASE_B_ROWS, files = {} }) {
   fs.writeFileSync(path.join(root, B_REL), fixtureBMd(bRows));
   const webFiles = { ...BASE_FILES.web, ...(files.web ?? {}) };
   const androidFiles = { ...BASE_FILES.android, ...(files.android ?? {}) };
-  const webDir = path.join(root, WEB_REL);
+  const webDir = resolveWebDir(root);
   fs.mkdirSync(webDir, { recursive: true });
   fs.writeFileSync(path.join(webDir, "package.json"), '{"type":"module"}\n');
   for (const [name, text] of Object.entries(webFiles)) fs.writeFileSync(path.join(webDir, name), text);

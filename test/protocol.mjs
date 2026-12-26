@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SUITE = path.resolve(HUB, "..");
 const PROTOCOL = process.env.PI_HUB_PROTOCOL_REPO ? path.resolve(process.env.PI_HUB_PROTOCOL_REPO) : path.join(SUITE, "pi-hub-protocol");
-const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(SUITE, "pi-hub-web");
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(HUB, "packages", "web");
 const ANDROID = process.env.PI_HUB_ANDROID_REPO ? path.resolve(process.env.PI_HUB_ANDROID_REPO) : path.join(SUITE, "pi-hub-android");
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -242,9 +242,14 @@ check(
   `dependencies=${JSON.stringify(pkg.dependencies ?? {})}`,
 );
 check(
-  "package.json dependencies 包含 pi-hub-web（前端随依赖安装）",
-  Boolean(pkg.dependencies?.["pi-hub-web"]),
+  "package.json dependencies 不再声明 pi-hub-web（web 已并入 packages/web）",
+  pkg.dependencies?.["pi-hub-web"] === undefined,
   `dependencies=${JSON.stringify(pkg.dependencies ?? {})}`,
+);
+check(
+  "package.json files 含 packages/web/dist 且仓内 packages/web 在场",
+  (pkg.files ?? []).includes("packages/web/dist") && fs.existsSync(path.join(WEB, "package.json")),
+  `files=${JSON.stringify(pkg.files ?? [])} web=${WEB}`,
 );
 check("契约文件存在于协议仓", fs.existsSync(path.join(PROTOCOL, "endpoints.json")));
 
@@ -266,7 +271,7 @@ check("协议包版本是 semver", /^\d+\.\d+\.\d+$/.test(protoPkg?.version ?? "
 const contractSha = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 /** lock 只在这两个客户端侧出现；缺一份就红（客户端说不清自己从哪版契约长出来的）。 */
 const lockFiles = [
-  ["pi-hub-web/protocol.lock.json", path.join(WEB, "protocol.lock.json")],
+  ["packages/web/protocol.lock.json", path.join(WEB, "protocol.lock.json")],
   ["pi-hub-android/protocol.lock.json", path.join(ANDROID, "protocol.lock.json")],
 ];
 for (const [label, lockFile] of lockFiles) {
@@ -293,7 +298,7 @@ for (const [label, lockFile] of lockFiles) {
 // ---- 独立发布载体（decouple-r4 §2.2 W6 / §3.2-1）：CI 得把三个 tarball 都挂上 Release ----
 const ciFile = path.join(HUB, ".github/workflows/ci.yml");
 const ci = fs.existsSync(ciFile) ? fs.readFileSync(ciFile, "utf8") : "";
-check("CI pack job 打包 web 独立产物（npm pack ../pi-hub-web）", /npm pack \.\.\/pi-hub-web/.test(ci));
+check("CI pack job 仍打包 server 根包（web 已随 packages/web/dist 并入，不再要求独立 web 仓）", /npm pack\b/.test(ci));
 check("CI pack job 打包协议包（npm pack ../pi-hub-protocol）", /npm pack \.\.\/pi-hub-protocol/.test(ci));
 check("CI 装全历史（契约 diff 要读上一 tag 的契约）", /fetch-depth:\s*0/.test(ci));
 
@@ -318,7 +323,7 @@ check("docs/PROTOCOL-COMPAT.md 存在（版本兼容矩阵的散文入口）", f
 const compat = fs.existsSync(COMPAT) ? fs.readFileSync(COMPAT, "utf8") : "";
 check("兼容矩阵说明了「只增字段不算破坏」", /只增字段不算破坏/.test(compat));
 
-/** 解析 `| protocolVersion | 服务端 pi-hub | 网页 pi-hub-web | 安卓 versionName |` 那张表。 */
+/** 解析 `| protocolVersion | 服务端 pi-hub | 网页 pi-hub-web（packages/web） | 安卓 versionName |` 那张表。 */
 function parseCompatTable(md) {
   const lines = md.split(/\r?\n/);
   const head = lines.findIndex((l) => /^\|\s*protocolVersion\s*\|/.test(l));
@@ -354,7 +359,7 @@ check(
 const webPkgFile = path.join(WEB, "package.json");
 const webPkg = fs.existsSync(webPkgFile) ? JSON.parse(fs.readFileSync(webPkgFile, "utf8")) : null;
 check(
-  "兼容矩阵「网页 pi-hub-web」= web/package.json 的 version",
+  "兼容矩阵「网页 pi-hub-web」= packages/web/package.json 的 version",
   webPkg !== null && row?.web === webPkg.version,
   `表=${row?.web} 包=${webPkg?.version ?? "(缺 web/package.json)"}`,
 );

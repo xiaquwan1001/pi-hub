@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, "..", "src");
 const HUB_ROOT = path.resolve(HERE, "..");
-const WEB_ROOT = path.resolve(HUB_ROOT, "..", "pi-hub-web");
+const WEB_ROOT = path.resolve(HUB_ROOT, "packages", "web");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ops-panel-"));
 process.env.PI_HUB_CONFIG_DIR = tmp;
 process.env.PI_HUB_PI_BIN = "/nonexistent/pi-missing";

@@ -41,7 +41,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WEB = path.resolve(ROOT, "..", "pi-hub-web");
+const WEB = path.resolve(ROOT, "packages", "web");
 const SELFTEST = process.argv.includes("--selftest");
 const read = (rel, base = ROOT) =>
   fs.readFileSync(

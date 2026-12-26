@@ -232,12 +232,12 @@ try {
   await sleep(100);
 
   // 旧客户端（未升级 web）对未知 SSE 事件走 default: break，不渲染任何输入框。
-  const webAppPath = path.resolve(here, "../../pi-hub-web/app.js");
-  const webDir = path.resolve(here, "../../pi-hub-web");
+  const webAppPath = path.resolve(here, "../packages/web/app.js");
+  const webDir = path.resolve(here, "../packages/web");
   if (fs.existsSync(webAppPath)) {
-    // Lane3 落地必改（sudo-bridge REVIEW-lane2 P2）：扫描范围扩到 pi-hub-web/*.js，判据改为
+    // Lane3 落地必改（sudo-bridge REVIEW-lane2 P2）：扫描范围扩到 packages/web/*.js（repo-slim-r1 G1 并入后），判据改为
     // 「桥分支内不得创建 input/ui-request 作答框，或必须 type=password」并同步 web 门。
-    // 扫描面已按此扩到 pi-hub-web/*.js；Lane3 尚未落地时仍走旧客户端断言（无桥分支 = legacy client shape），
+    // 扫描面已按此扩到 packages/web/*.js；Lane3 尚未落地时仍走旧客户端断言（无桥分支 = legacy client shape），
     // 不把「尚未落地」写成永久断言。
     const webSources = fs.readdirSync(webDir)
       .filter((f) => f.endsWith(".js") && !f.startsWith(".") && f !== "protocol.generated.js")

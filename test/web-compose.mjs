@@ -12,7 +12,7 @@ import {
   hasAttachments,
   isPinned,
   withAttachments,
-} from "../../pi-hub-web/compose.js";
+} from "../packages/web/compose.js";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

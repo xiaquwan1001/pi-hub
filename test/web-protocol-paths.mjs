@@ -28,12 +28,12 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
 const PROTOCOL = path.resolve(HUB, "..", "pi-hub-protocol");
-const WEB = path.resolve(HUB, "..", "pi-hub-web");
+const WEB = path.resolve(HUB, "packages", "web");
 
 const SELFTEST = process.argv.includes("--selftest");
 
 const contract = JSON.parse(fs.readFileSync(path.join(PROTOCOL, "endpoints.json"), "utf8"));
-const generated = await import("../../pi-hub-web/protocol.generated.js");
+const generated = await import("../packages/web/protocol.generated.js");
 const ENDPOINTS = generated.ENDPOINTS;
 
 /** 契约端点：id → path 模板（按契约顺序）。 */
@@ -569,7 +569,7 @@ check(
 );
 
 // ---------- D 运行时行为：protocol-path.js#endpointPath 的契约（C-W1） ----------
-const { endpointPath } = await import("../../pi-hub-web/protocol-path.js");
+const { endpointPath } = await import("../packages/web/protocol-path.js");
 const rangeErr = (fn) => {
   try {
     fn();
