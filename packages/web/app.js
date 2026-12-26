@@ -254,7 +254,7 @@ async function logout() {
   // 即使 csrf 过期也要清本地状态
   await net.api(endpointPath("web-logout"), { method: "POST", body: {} }).catch(() => {});
   net.stopStream(); net.stopGlobalStream();
-  state.sessionId = null; state.csrf = null;
+  state.sessionId = null; state.csrf = null; net.markAuthed(false); // 登出即时清 Keystore/sessionStorage 标记
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
   $("session-actions").hidden = true; $("live-slot").hidden = true;

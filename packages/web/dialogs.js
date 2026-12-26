@@ -142,6 +142,7 @@ function toggleSpeak(item) {
     if (bridged) shellStopSpeak();
     else synth.cancel();
     state.speakingItem = null;
+    syncTurnActions();
     return;
   }
   const text = speechText(item.text);
@@ -158,6 +159,7 @@ function toggleSpeak(item) {
       syncTurnActions();
     });
     shellSpeak(text);
+    syncTurnActions(); // 立即切「停止朗读」态，不等播完回调
     return;
   }
   synth.cancel();
@@ -170,6 +172,7 @@ function toggleSpeak(item) {
     if (state.speakingItem === item) state.speakingItem = null;
   };
   state.speakingItem = item;
+  syncTurnActions();
   synth.speak(utterance);
 }
 
