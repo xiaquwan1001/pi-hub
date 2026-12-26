@@ -53,11 +53,12 @@ const oldPiSession = await import("../src/pi-session.mjs");
 
 try {
   // ---------------------------------------------------------------- 1) 契约归一/降级
-  await test("contracts：三份契约状态可用，mailboxRoot 就是插件函数本身（identity）", () => {
+  await test("contracts：四份契约状态可用，mailboxRoot 就是插件函数本身（identity）", () => {
     assert.equal(contracts.CORE_STATUS, "ok");
     assert.equal(contracts.CONTRACT_STATUSES.integrityCore, "ok");
     assert.match(contracts.CONTRACT_STATUSES.mailbox, /^ok/);
     assert.match(contracts.CONTRACT_STATUSES.auto, /^ok/);
+    assert.equal(contracts.CONTRACT_STATUSES.boot, "ok");
     assert.equal(contracts.mailboxRoot, mailboxContract.mailboxRoot);
     assert.equal(contracts.writeMessage, mailboxContract.writeMessage);
     assert.equal(oldOwner.mailboxRoot, mailboxContract.mailboxRoot);

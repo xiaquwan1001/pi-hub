@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 d5f4a2cd9c8a85bd74155c1cd3fbc22286f7b9ca1c6d5c702c305bbbfc9cf72e）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 17f6ae974067b67fe89f1f5f040a03eb4470e36dfd63dbe62a4b13aaed3d70d8）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -2383,7 +2383,9 @@ export const ENDPOINT_FIELDS = Object.freeze({
     ])
   }),
   "session-export": Object.freeze({
-    request: Object.freeze([]),
+    request: Object.freeze([
+      Object.freeze({ name: "format", type: "string", required: false, nullable: false }),
+    ]),
     response: Object.freeze([
       Object.freeze({ name: "path", type: "string", required: true, nullable: false }),
       Object.freeze({ name: "size", type: "integer", required: true, nullable: false }),

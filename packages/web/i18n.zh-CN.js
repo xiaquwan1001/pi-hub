@@ -677,7 +677,7 @@ export const ZH_CN = {
   "topbar.disconnected": "未连接",
   "menu.renameSession": "重命名会话",
   "menu.copySessionInfo": "复制会话索引信息",
-  "menu.exportShare": "导出 / 分享 HTML",
+  "menu.exportShare": "导出 / 分享…", "menu.exportHtml": "HTML 网页", "menu.exportMd": "Markdown（含工具）", "menu.exportTxt": "纯文本（不含工具）",
   "menu.deleteSession": "删除会话",
   "menu.logout": "退出登录",
   "jump.oldest": "↑ 最早",

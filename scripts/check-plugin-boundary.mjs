@@ -28,7 +28,7 @@ const REAL_SRC = path.join(REPO, "src");
 const SRC_DIR = process.env.PI_HUB_PLUGIN_BOUNDARY_SRC ? path.resolve(process.env.PI_HUB_PLUGIN_BOUNDARY_SRC) : REAL_SRC;
 const SELFTEST = process.argv.includes("--selftest");
 
-const PLUGIN_PACKAGES = ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-session-registry", "pi-session-inject"];
+const PLUGIN_PACKAGES = ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot", "pi-session-registry", "pi-session-inject"];
 const PKG_SPEC_RE = new RegExp(
   `(?:from\\s+|import\\s*\\(\\s*|require\\s*\\(\\s*|createRequire\\s*\\([^)]*\\)\\s*\\(\\s*)["'](${PLUGIN_PACKAGES.join("|")})(?:\\/[^"']*)?["']`,
 );

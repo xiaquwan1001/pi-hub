@@ -1,7 +1,7 @@
 # 插件桥接边界（PLUGIN BRIDGE）
 
 **状态**：repo-slim-r1 G2 起，所有 hub ↔ 插件接缝统一从 `pi-hub-server/src/plugin-boundary/` 进出；
-maintenance-slim-r2 T4 起插件依赖收薄（三份契约包降 `devDependencies`，插件管理不再 spawn）。
+maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，插件管理不再 spawn）；T9 起共四份契约（+`pi-auto-boot/contract`）。
 本文件只描述边界模块、核心禁入规则、允许债与机检门；不再维护「哪个核心文件散落 import 了哪个插件包」的旧表。
 
 ## 1 边界图
@@ -12,7 +12,7 @@ maintenance-slim-r2 T4 起插件依赖收薄（三份契约包降 `devDependenci
     ▼
 src/plugin-boundary/
     ├─ index.mjs                唯一 barrel：语义导出 + createPluginBoundary(deps)
-    ├─ contracts.mjs            插件契约唯一加载/版本门/诊断（mailbox / integrity core / auto contract）
+    ├─ contracts.mjs            插件契约唯一加载/版本门/诊断（mailbox / integrity core / auto contract / boot contract）
     │                           + 信箱投递薄调用 sendMailboxMessage（T4 从 session-owner 收薄到此）
     ├─ env.mjs                  子进程插件 env 组装与 bridge env 卫生（PI_HUB* / bridge / sudo gate）
     ├─ sudo-bridge.mjs          sudo bridge Unix socket 服务端（**已冻结**；目标迁回插件/独立入口）
@@ -29,7 +29,7 @@ src/plugin-boundary/
 
 | 模块 | 职责 | 主要消费方 |
 |---|---|---|
-| `contracts.mjs` | 三份契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` / `pi-auto-unattended/contract` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`；core 原语薄包装 | `session-owner.mjs`、`auto-status.mjs`、`index.mjs` |
+| `contracts.mjs` | 四份契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` / `pi-auto-unattended/contract` / `pi-auto-boot/contract` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`（含 `boot`）与 `requireBootContract`；core 原语薄包装 | `session-owner.mjs`、`auto-status.mjs`、`boot-config.mjs`、`index.mjs` |
 | `env.mjs` | `stripBridgeEnv`/`bridgeEnvFor`/`sudoBridgeDisabled`/`liveSessionEnv`：无条件剥离继承 bridge env，仅 active 时注入 4 个 bridge env；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入与 `PI_HUB_SUDO_BRIDGE` 三态（active/gate/off） | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
 | `sudo-bridge.mjs` | **冻结**：连接/帧/绑定/超时/结算生命周期；回答校验与目录卫生在 protocol/request 子模块；日志与 onResolved 永不含密码答案。目标：迁回插件/独立入口，hub 只留通用扩展 UI 对话桥 `ui_request` | `pi-session.mjs`（经 `index.mjs`） |
 | `attach-relay.mjs` | **冻结**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。生产入口仅 `PI_HUB_ATTACH_RELAY=1` 显式启用 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
@@ -49,7 +49,7 @@ src/plugin-boundary/
 `src/**` 除 `src/plugin-boundary/**` 外：
 
 1. 不得加载插件契约包：`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` /
-   `pi-session-registry` / `pi-session-inject` 的 import / require / `createRequire` 一律违例；
+   `pi-auto-boot` / `pi-session-registry` / `pi-session-inject` 的 import / require / `createRequire` 一律违例；
    核心不得出现 `createRequire`（契约解析统一在 `contracts.mjs`）。
 2. 不得出现插件 wire 字面量（注释也扫）：`PI_ARCHIMEDES_BRIDGE*`、`PI_SUBAGENT_SOCKET`、
    `PI_HUB_RELAY_SOCKET`、`PI_HUB_SUDO_BRIDGE`、`relay.sock`、`pi-hub-live-relay`、
@@ -62,14 +62,15 @@ src/plugin-boundary/
 
 ## 3 契约口径与降级
 
-- **依赖声明（T4 收薄）**：三份插件契约包在 `package.json#devDependencies` 声明（不锁精确版本：当前下限
-  `pi-auto-unattended >=7.6.1`、`pi-mailbox >=0.16.1`、`pi-session-integrity >=0.12.0`），
+- **依赖声明（T4/T9 收薄）**：四份插件契约包在 `package.json#devDependencies` 声明（不锁精确版本：当前下限
+  `pi-auto-unattended >=7.7.0`、`pi-mailbox >=0.18.0`、`pi-auto-boot >=0.2.0`、`pi-session-integrity >=0.12.0`），
   **不再是 hub 运行时依赖**，不随 `npm i -g pi-hub-server` 安装；`dependencies` 已清空（T6 / D5：协议
   也并入 `packages/protocol/`，不再是 npm 依赖）。
   实际装上版本从 `node_modules` 实测，由 `test/plugin-core-api.mjs` 核对（不在此写死版本号）。
-- **缺包 fail-open**：`contracts.mjs` 对三份契约全部走 `createRequire` + try/catch。缺 `pi-session-integrity/core`
+- **缺包 fail-open / 明确报错**：`contracts.mjs` 对四份契约全部走 `createRequire` + try/catch。缺 `pi-session-integrity/core`
   ⇒ 退回 CLI `pi-session-integrity owner --json`，CLI 也不可用判「无指针」；缺 `pi-auto-unattended/contract`
-  ⇒ `parked=false`（照旧允许空闲回收）；缺 `pi-mailbox/contract` ⇒ 只有 inbox 投递调用抛明确错误，启动不受影响。
+  ⇒ `parked=false`（照旧允许空闲回收）；缺 `pi-mailbox/contract` ⇒ 只有 inbox 投递调用抛明确错误，启动不受影响；
+  缺 `pi-auto-boot/contract` ⇒ `boot-config.mjs` 薄调用明确报错（映射既有 `boot_read_failed`/`boot_write_failed`，不静默伪造成功）。
 - **宿主 peer 不随 hub 安装**：hub 闭包内插件包的 `@earendil-works/pi-coding-agent` peer 均标 `optional`
   （插件仓 C38 门锁定）；T4 后插件包连 `dependencies` 都不再进入发布安装树。
 - **mailbox**：`mailboxRoot` / `writeMessage` 直接是 `pi-mailbox/contract` 的函数本体（identity 断言）；
@@ -77,10 +78,12 @@ src/plugin-boundary/
 - **integrity core**：`CORE_API_VERSION` 必须等于 `contracts.mjs#REQUIRED_CORE_API` 才启用；
   解析不到先退回 CLI `pi-session-integrity owner <session> --json`，CLI 也不可用 ⇒ 判「无指针」
   （fail-open 到 spawn）；版本不符 ⇒ 不按旧假设猜协议，同样判「无指针」。
-- **auto contract**：`auto-status.mjs` 接受旧版兼容表（`SUPPORTED_AUTO_CONTRACT_VERSIONS`），
-  新字段 additive（`waiting`/`expectWake[]`）；坏 contract / 解析失败 / 身份不符 / 坏 JSON
+- **auto contract**：`auto-status.mjs` 接受旧版兼容表（`SUPPORTED_AUTO_CONTRACT_VERSIONS=[1,2,3,4]`），
+  新字段 additive（`waiting`/`expectWake[]`）；T9 起归一/阈值/回收策略已改薄调用 `pi-auto-unattended/contract` v4
+  （缺失/版本<4/导出不全 fail-open）；坏 contract / 解析失败 / 身份不符 / 坏 JSON
   一律 fail-open（`parked=false`、`exempt=false` 方向回到现状，不因插件没装而误免回收）。
-  归一/阈值层为冻结兼容层（policy 真源在插件 contract；迁移见 T4 报告未决项）。
+- **boot contract**：`pi-auto-boot/contract`（`pi-auto-boot@0.2.0` 起，纯 Node 子路径）是 boot 名单/别名/INBOX
+  读写、路径闸、校验语义的唯一真源；hub `boot-config.mjs` 仅做边界加载 + `HttpError` 映射，4 个 boot 端点已标 `legacy`。
 - **owner 指针只读**：`session-owner.mjs` 只读不写；锁实现/抢锁/写 owner 归插件侧 `pi-session-integrity`
   （TODO 旧名 `pi-session-lock`）；`mode` 只认小写 `owner`/`viewer`，其余未知值按 `owner` 并在 `reason` 标记；
   锁目录残骸（锁龄 >5 s 或 holder pid 已死）只读判定，不改锁本身。
@@ -112,7 +115,7 @@ src/plugin-boundary/
 | `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门 |
 
 `sudo-bridge.mjs` 由 `sudo-bridge-protocol.mjs` / `sudo-bridge-request.mjs` 拆分、`attach-relay.mjs` 由
-`attach-relay-config.mjs` 拆分，以满足单文件 ≤500 行预算；`contracts.mjs` 是三份插件契约的唯一加载点，
+`attach-relay-config.mjs` 拆分，以满足单文件 ≤500 行预算；`contracts.mjs` 是四份插件契约的唯一加载点，
 勿再在核心就地补实现。
 
 ## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
@@ -127,7 +130,7 @@ src/plugin-boundary/
 |---|---|---|---|
 | auto 判活策略 | **已改薄调用**：`src/auto-status.mjs` 的归一/阈值/回收策略全部委托插件 `pi-auto-unattended/contract` v4（`SUPPORTED_AUTO_CONTRACT_VERSIONS=[1,2,3,4]`；缺失/版本<4/导出不全 fail-open）；阈值仍按 hub `config.mjs` env 覆盖；devDependencies 抬到 `>=7.7.0`；4 处变异阴控锚点改写为薄调用层回归注入（数量/语义未减，`auto-waiting` 9、`keepalive-crossrepo` 5、`liveness-reclaim` 5、`hub-auto-liveness` 5 阴控全绿） | `pi-auto-core@0.5.0`（contract v4 additive）+ `pi-auto-unattended@7.7.0` | v1-v3 旧 contract 安装态下策略层诚实 fail-open 回退旧布尔口径；后续可随插件最低版本抬升删兼容注释 |
 | mailbox 入口 | 维持 `contracts.mjs#sendMailboxMessage` 唯一薄调用（`writeMessage` 插件函数本体，`from` 默认 `pi-hub`、`expiresAt=now+10min`）；devDependencies `>=0.18.0`；插件 CLI 已可显式 `--expires-at`（`contractVersion:2` 未变） | `pi-mailbox@0.18.0` | hub 不新增运行时依赖、不改调用形态（继续走 `pi-mailbox/contract` 入口）；无需协议变更 |
-| boot 面板/开机名单 | `boot-config.mjs` + 4 个 boot 端点保持冻结；插件 `pi-auto-boot/contract` 已发版并逐语义对齐 hub 冻结实现 | `pi-auto-boot@0.2.0`（`./contract` 纯 Node 出口：readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList + BOOT_* 常量） | 下一协议批次：boot 端点标 legacy、hub 薄调用插件 contract / 写侧交接；需同步 `boot-gui.mjs` 变异阴控锚点与协议 additive 批次 |
-| handoff/血缘 | `/v1/handoff` 与 `handoff.mjs` 保持冻结；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | D17 裁定**会话窄令牌不放宽**到 `POST /v1/sessions` ⇒ 窄令牌下插件仍走旧 `/v1/handoff` 回退；`/v1/handoff` legacy/删除与 `handoffs.json` 写侧去留待后续专项（勿擅改 `session-token.mjs`） |
+| boot 面板/开机名单 | **已改薄调用 + 端点标 legacy（2026-12-27 续作）**：`src/boot-config.mjs` 不再内嵌 1100 行实现，改为经 `contracts.mjs#requireBootContract` 薄调用插件 `pi-auto-boot/contract`，插件 `HttpError` 映射回 hub `HttpError`；4 个 boot 端点在 `packages/protocol/endpoints.json` 标 `status:"legacy"`（`protocol` 1.21.0；`protocolVersion=1` 不变）；`boot-gui.mjs` 6 个阴控锚点改指向临时复制的插件 contract（语义未减，均红）；`pi-auto-boot` 加入插件边界禁直连面与 devDependencies | `pi-auto-boot@0.2.0`（`./contract` 纯 Node 出口：readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList + BOOT_* 常量） | 下一协议版本再决定 boot 端点只读化/删除；web 侧 boot 面板消费面随后续客户端版本迁移（当前 legacy 仍可用） |
+| handoff/血缘 | **`/v1/handoff` 两端点标 legacy（2026-12-27 续作）**：`GET/POST /v1/handoff` 在 `endpoints.json` 标 `status:"legacy"`（保留一个发布周期）；`handoff.mjs` / `handoff-lineage.mjs` 冻结不动；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | D17 裁定**会话窄令牌不放宽**到 `POST /v1/sessions` ⇒ 窄令牌下插件仍走旧 `/v1/handoff` 回退（勿擅改 `session-token.mjs`）；`handoffs.json` 写侧暂留（仅 legacy `/v1/handoff` 与 fork 路由写，字段面冻结；hub 交接 spawn 不写 pi 头 `parentSession`，停写会丢 `handedOffTo`/`kind`/`goal` 血缘），待 pi 支持 parentSession 或窄令牌专项后再定收薄/随端点删除 |
 | sudo bridge | `sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `bridge_request`/`bridge_resolved` 事件 / `extensions/hub-sudo-gate.js` **仍冻结开启**（安全断言不降级：关掉会隐藏 `sudo_exec`） | `pi-sudo-gate@0.1.0`：两步 `ctx.ui.confirm`→`ctx.ui.input`（additive 传 `masked/sensitive`，老宿主忽略）、不建 socket、拒绝/取消/空密码/超时/非 TLS 非本机 403 一律 fail-closed、密码仅内存+`sudo -S` stdin | 下一协议批次：hub `ui_request` input 加 additive `masked/sensitive` 标记 + web/android 渲染密码框；随后 bridge 端点/事件/错误码先 legacy 一周期再删并移除 `hub-sudo-gate.js`（安全断言需迁到 ui_request 路径，不得删） |
 

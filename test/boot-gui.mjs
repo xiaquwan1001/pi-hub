@@ -829,7 +829,23 @@ if (SELFTEST) {
       fs.cpSync(SRC, path.join(dir, "src"), { recursive: true });
       fs.copyFileSync(path.join(HUB, "package.json"), path.join(dir, "package.json"));
       const modules = path.join(HUB, "node_modules");
-      if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+      // T9：boot 语义已迁到插件 `pi-auto-boot/contract`；阴控要变异契约实现，所以把该包复制进临时
+      // node_modules（其余依赖照旧软链共享），否则改不到真契约。
+      if (fs.existsSync(modules)) {
+        const tempModules = path.join(dir, "node_modules");
+        fs.mkdirSync(tempModules, { recursive: true });
+        for (const ent of fs.readdirSync(modules)) {
+          if (ent === "pi-auto-boot") continue;
+          fs.symlinkSync(path.join(modules, ent), path.join(tempModules, ent));
+        }
+        const bootPkg = path.join(modules, "pi-auto-boot");
+        if (fs.existsSync(bootPkg)) {
+          fs.cpSync(bootPkg, path.join(tempModules, "pi-auto-boot"), {
+            recursive: true,
+            filter: (src) => !path.relative(bootPkg, src).split(path.sep).includes("node_modules"),
+          });
+        }
+      }
       if (!mutate(dir)) throw new Error(`${label}：变异锚点不命中`);
       const mod = await import(pathToFileURL(path.join(dir, "src", "server.mjs")).href);
       const out = await probe(mod);
@@ -861,7 +877,7 @@ if (SELFTEST) {
   await mutateAndProbe(
     "把校验器不可用写死 ok:true（伪造 ok:true）",
     (dir) =>
-      editFile(dir, "src/boot-config.mjs", (src) =>
+      editFile(dir, "node_modules/pi-auto-boot/src/contract.mjs", (src) =>
         src.includes("    available: false,\n    ok: null,")
           ? src.replace("    available: false,\n    ok: null,", "    available: false,\n    ok: true,")
           : src,
@@ -888,7 +904,7 @@ if (SELFTEST) {
   await mutateAndProbe(
     "把本地校验写死 ok:true（本地校验不报错）",
     (dir) =>
-      editFile(dir, "src/boot-config.mjs", (src) =>
+      editFile(dir, "node_modules/pi-auto-boot/src/contract.mjs", (src) =>
         src.includes("  return { ok: errors.length === 0, errors, warnings, sessions };")
           ? src.replace("  return { ok: errors.length === 0, errors, warnings, sessions };", "  return { ok: true, errors, warnings, sessions };")
           : src,
@@ -913,7 +929,7 @@ if (SELFTEST) {
   await mutateAndProbe(
     "去掉符号链接与 realpath 边界闸（INBOX symlink 逃逸不再 403）",
     (dir) =>
-      editFile(dir, "src/boot-config.mjs", (src) => {
+      editFile(dir, "node_modules/pi-auto-boot/src/contract.mjs", (src) => {
         let next = src.split("if (lst.isSymbolicLink()) {").join("if (false) {");
         next = next.split("if (path.dirname(real) !== bootInfo.bootDir || path.basename(real) !== name) {").join("if (false) {");
         return next;
@@ -933,7 +949,7 @@ if (SELFTEST) {
   await mutateAndProbe(
     "把 INBOX 内容相同短路回旧形状（未变内容不写盘，mtime 不刷新）",
     (dir) =>
-      editFile(dir, "src/boot-config.mjs", (src) =>
+      editFile(dir, "node_modules/pi-auto-boot/src/contract.mjs", (src) =>
         src.includes("  writeAtomic(target.filePath, body.content);\n  const view = inspectBootInbox")
           ? src.replace(
               "  writeAtomic(target.filePath, body.content);\n  const view = inspectBootInbox",
@@ -975,7 +991,7 @@ if (SELFTEST) {
   await mutateAndProbe(
     "去掉保存前备份（boot-list 覆盖不再生成 .bak）",
     (dir) =>
-      editFile(dir, "src/boot-config.mjs", (src) =>
+      editFile(dir, "node_modules/pi-auto-boot/src/contract.mjs", (src) =>
         src.includes("      const backup = backupExisting(target.filePath, item.maxKeep);\n      if (backup) backups.push(backup);")
           ? src.replace(
               "      const backup = backupExisting(target.filePath, item.maxKeep);\n      if (backup) backups.push(backup);",

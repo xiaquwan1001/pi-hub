@@ -66,7 +66,7 @@ try {
       runtimeDeps.every((name) => !["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"].includes(name)),
     JSON.stringify(runtimeDeps),
   );
-  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
+  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot"]) {
     const spec = String(pkg.devDependencies?.[name] ?? "");
     check(`${name}：package.json devDependencies 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
     const installed = readInstalled(name);
@@ -102,6 +102,15 @@ try {
       autoContract.describeSession({ pid: null }).parked === false &&
       autoContract.describeSession({ pid: 1, sessionId: "x", cwd: "/no/such" }).parked === false,
   );
+
+  // ---------- 2c) pi-auto-boot/contract：boot 读写/校验出口（T9 薄调用） ----------
+  const bootContract = await import("pi-auto-boot/contract");
+  const { CONTRACT_STATUSES: bootContractStatuses } = await import("../src/plugin-boundary/contracts.mjs");
+  check(
+    "boot contract：导出 readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList",
+    ["readBootList", "saveBootList", "readBootInbox", "saveBootInbox", "validateBootList"].every((fn) => typeof bootContract[fn] === "function"),
+  );
+  check("boot contract：hub 边界解析成功（CONTRACT_STATUSES.boot=ok）", bootContractStatuses.boot === "ok", bootContractStatuses.boot);
 
   // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
   const contract = await import("pi-mailbox/contract");

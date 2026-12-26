@@ -17,6 +17,7 @@ import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPrese
 import { clearFoldMemory } from "./fold-memory.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import { endpointPath } from "./protocol-path.js";
+import { exportFallbackName, exportMime, openExportFormatMenu } from "./export-menu.js";
 // D11（dispatch-r14 W-MULTI）：会话行 ⋮ 菜单「多选（选择会话）」进入会话多选态。
 import { startSessionSelection } from "./selection.js";
 // dispatch-r14 W-PIN：固定会话（本地 prefs 有序列表）+「压缩前历史」只读视图入口。
@@ -248,14 +249,18 @@ async function refreshHistoryAfterRewind(id) {
 }
 
 /** 生成导出文件并取回 blob + 文件名（导出与分享共用同一条链路）。`id` 缺省 = 当前会话。 */
-async function fetchExport(id = state.sessionId) {
+async function fetchExport(id = state.sessionId, format = "html") {
   if (!id) throw new Error(t("actions.noSession"));
-  const data = await api(endpointPath("session-export", { id }), { method: "POST", body: {} });
+  const data = await api(endpointPath("session-export", { id }), { method: "POST", body: { format } });
   const res = await fetch(`${endpointPath("files")}?path=${encodeURIComponent(data.path)}`, { credentials: "same-origin" });
   if (!res.ok) throw new Error(t("composer.downloadFailed", { status: res.status }));
   const blob = await res.blob();
-  const name = data.path.split("/").pop() || "session.html";
-  return { blob, name };
+  const name = data.path.split("/").pop() || exportFallbackName(format);
+  return { blob, name, format };
+}
+
+function exportFileType(blob, format) {
+  return blob.type || exportMime(format);
 }
 
 export function downloadBlob(blob, name) {
@@ -269,11 +274,11 @@ export function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-/** 导出指定会话（缺省 = 当前会话）；服务端 `/export` 走 `requireLive()`（非 live 会话会 spawn pi）。薄壳有 `shareFile` 桥走系统分享/保存面板（E-T7-5：`blob:` 下载被 DownloadListener 拒），无桥保持 blob 下载。 */
-export async function exportSession(id = state.sessionId) {
+/** 导出指定会话（缺省 = 当前会话；format = html|md|txt）；服务端 `/export` 走 `requireLive()`（非 live 会话会 spawn pi）。薄壳有 `shareFile` 桥走系统分享/保存面板（E-T7-5：`blob:` 下载被 DownloadListener 拒），无桥保持 blob 下载。 */
+export async function exportSession(id = state.sessionId, format = "html") {
   if (!id) return;
   try {
-    const { blob, name } = await fetchExport(id); const file = new File([blob], name, { type: blob.type || "text/html" });
+    const { blob, name } = await fetchExport(id, format); const file = new File([blob], name, { type: exportFileType(blob, format) });
     if (!hasShellShareFile()) { downloadBlob(blob, name); toast(t("composer.exported", { file: name })); return; }
     const title = name; const shared = await shareFile(file, t("actions.shareTitle", { title }));
     if (shared.ok) toast(t("shell.shareToSystem")); else showError(t("actions.exportFailed", { message: t(shareFailureKey(shared.reason)) }));
@@ -282,14 +287,14 @@ export async function exportSession(id = state.sessionId) {
   }
 }
 
-/** 分享指定会话（缺省当前会话）：导出 HTML → 系统分享（platform-share.js）；不支持 Web Share 就下载。 */
-export async function shareSession(id = state.sessionId) {
+/** 分享指定会话（缺省当前会话；format = html|md|txt）：导出文件 → 系统分享（platform-share.js）；不支持 Web Share 就下载。 */
+export async function shareSession(id = state.sessionId, format = "html") {
   if (!id) return;
   try {
-    const { blob, name } = await fetchExport(id);
+    const { blob, name } = await fetchExport(id, format);
     const row = state.sessions.find((s) => s.id === id);
     const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
-    const file = new File([blob], name, { type: blob.type || "text/html" });
+    const file = new File([blob], name, { type: exportFileType(blob, format) });
     if (canShareFiles([file])) {
       // 薄壳桥回 ok:false 时按 reason 给可见失败提示（同一次不重复弹两个错）
       const shared = await shareFile(file, t("actions.shareTitle", { title })); if (!shared.ok) showError(t("actions.shareFailed", { message: t(shareFailureKey(shared.reason)) }));
@@ -674,35 +679,24 @@ export function togglePinSession(id = state.sessionId) {
 
 /** 会话动作：新建表单提交、顶栏直达条、会话行 ⋮ 菜单项、删除会话（由 app.js#wire 调用）。 */
 /**
- * 复制会话的索引信息（顶栏 ⋯ 对当前会话；会话行 ⋮ 对该行 id）：原版 TUI 的 resume 命令 + resume 面板行信息。
- * 现拉 `/state`（非 live 会话也带 sessionFile）与 `/stats`（消息数），失败退回页面已有快照。
+ * 复制会话的索引信息（顶栏 ⋯ 对当前会话；会话行 ⋮ 对该行 id）：原版 TUI 的 resume 命令 + 标题/工作目录。
+ * 只拉 `/state` 补缺字段（任意会话 id 也可取标题/cwd），失败退回页面已有快照。
  */
 export async function copySessionInfo(id = state.sessionId) {
   if (!id) {
     toast(t("actions.copySessionInfoFailed"));
     return;
   }
-  const [stateData, statsData] = await Promise.all([
-    api(endpointPath("session-state", { id })).catch(() => null),
-    api(endpointPath("session-stats", { id })).catch(() => null),
-  ]);
+  const stateData = await api(endpointPath("session-state", { id })).catch(() => null);
   const same = state.sessionId === id;
   const snap = stateData?.state ?? (same ? state.session : null) ?? null;
   const row = state.sessions.find((r) => r?.id === id) ?? null;
   const title = [row?.name, row?.preview, snap?.name, snap?.firstUserText]
     .find((v) => typeof v === "string" && v.trim()) ?? "";
-  const messages = statsData?.stats?.totalMessages
-    ?? (same && state.stats?.totalMessages !== undefined ? state.stats.totalMessages : same ? state.historyTotal : undefined);
   const text = sessionResumeInfoText({
     id,
     title,
     cwd: snap?.cwd ?? row?.cwd ?? "",
-    file: snap?.sessionFile ?? "",
-    messages,
-    model: snap?.model ?? row?.model ?? "",
-    // 年龄权威 = 文件 mtime（列表行 row.updatedAt），与 pi TUI 会话列表同口径；
-    // live 的 snap.lastActivity 是进程活动时间，只在行缺失时回落（非 live 两者相同）。
-    updatedAt: row?.updatedAt ?? snap?.lastActivity ?? "",
   });
   if (await copyText(text)) toast(t("actions.copySessionInfoDone"));
   else toast(t("actions.copySessionInfoFailed"));
@@ -781,13 +775,13 @@ export function bindSessionActions() {
     await compactSession();
     refreshLiveSettings({ force: true });
   });
-  // ⋯ 菜单的「导出 / 分享 HTML」：一条入口承担两个语义（导出 HTML → 支持系统分享就分享、
-  // 否则下载），与安卓 H2 同口径；顶栏不再另有「导出」或「分享」两颗重复按钮。
-  $("btn-export").addEventListener("click", async () => {
+  // ⋯ 菜单的「导出 / 分享」：先选格式（HTML / Markdown / 纯文本），再走同一条
+  // 导出 → 支持系统分享就分享、否则下载；顶栏不再另有「导出」或「分享」两颗重复按钮。
+  $("btn-export").addEventListener("click", () => {
     closeAnchoredMenu();
-    await shareSession();
+    openExportFormatMenu($("btn-export"), (format) => shareSession(state.sessionId, format));
   });
-  // 顶栏 ⋯「复制会话索引信息」：原版 TUI 的 resume 命令 + resume 面板行信息（标题/路径/消息数/年龄）。
+  // 顶栏 ⋯「复制会话索引信息」：原版 TUI 的 resume 命令 + 标题/工作目录。
   $("btn-copy-session-info").addEventListener("click", async () => {
     closeAnchoredMenu();
     await copySessionInfo();

@@ -72,7 +72,7 @@ export const REQUIRED_ENDPOINT_SCHEMA = Object.freeze([
   { id: "devices-list", request: false, response: true, why: "client-audit 04 E1：已配对设备列表（devices[]）" },
   { id: "thinking-defaults", request: false, response: true, why: "client-audit 04 E1：默认推理档位（level/levels/model）" },
   { id: "files-list", request: false, response: true, why: "client-audit 04 E1：单层目录列举（entries[]）" },
-  { id: "session-export", request: false, response: true, why: "client-audit 04 E1：导出 HTML（path/size）" },
+  { id: "session-export", request: true, response: true, why: "client-audit 04 E1：导出会话（format=html|md|txt；path/size）" },
   { id: "session-fork", request: true, response: true, why: "client-audit 04 E1/E1-2：分叉/克隆请求（entryId/userIndex/clone）与响应（cancelled/anchor/text/session）" },
   // client-audit 04 E1 二期：剩余高价值端点（会话命令/租约/刻度/思考档位、插件面、扩展、可达性、更新、原生配置、设备吊销、开机名单/指令、用量）。
   { id: "session-command", request: true, response: true, why: "client-audit 04 E1 二期：斜杠命令 {text} 与各命令并集响应" },

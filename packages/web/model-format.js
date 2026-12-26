@@ -64,58 +64,20 @@ export function sessionTitle(session, fallbackId = "") {
   return id ? id.slice(0, 8) : "pi hub";
 }
 
-/** 会话年龄（与 pi TUI resume 面板 `formatSessionDate` 同一档位）：now / 5m / 13h / 3d / 2w / 2mo / 1y。 */
-export function sessionAgeLabel(iso, now = Date.now()) {
-  const ms = Date.parse(iso ?? "");
-  if (!Number.isFinite(ms)) return "";
-  const diff = Math.max(0, Number(now) - ms);
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(diff / 3600000);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(diff / 86400000);
-  if (days < 7) return `${days}d`;
-  if (days < 30) return `${Math.floor(days / 7)}w`;
-  if (days < 365) return `${Math.floor(days / 30)}mo`;
-  return `${Math.floor(days / 365)}y`;
-}
-
 /**
  * 顶栏 ⋯「复制会话索引信息」的正文（纯函数，Node 可单测）。
- * 第一段与原版 pi TUI 退出提示同形（`To resume this session:` + `pi --session <id>`），
- * 其后是 resume 面板一行的信息（标题/路径/消息数/年龄）与稳定机器字段。
+ * 只保留恢复会话需要的三项：原版 pi TUI 同形的 resume 命令 + 标题 + 工作目录；
+ * 不含重复的 session id、完整文件路径、消息数/模型/更新时间等冗余字段。
  */
-export function sessionResumeInfoText(info = {}, now = Date.now()) {
+export function sessionResumeInfoText(info = {}) {
   const id = String(info?.id ?? info?.sessionId ?? "").trim();
   const title = String(info?.title ?? "").replace(/\s+/g, " ").trim();
   const cwd = String(info?.cwd ?? "").trim();
-  const file = String(info?.file ?? "").trim();
-  const modelRaw = info?.model;
-  const model = typeof modelRaw === "string"
-    ? modelRaw.trim()
-    : modelRaw && typeof modelRaw === "object"
-      ? [modelRaw.provider, modelRaw.id].filter(Boolean).join("/").trim()
-      : "";
-  const countRaw = info?.messages;
-  const messages = countRaw !== null && countRaw !== undefined && countRaw !== "" && Number.isFinite(Number(countRaw))
-    ? String(Math.max(0, Math.trunc(Number(countRaw))))
-    : "";
-  const updatedAt = String(info?.updatedAt ?? "").trim();
-  const age = updatedAt ? sessionAgeLabel(updatedAt, now) : "";
   const lines = ["To resume this session:"];
   if (id) lines.push(`pi --session ${id}`);
-  lines.push("");
-  const rows = [];
-  if (id) rows.push(`session: ${id}`);
-  if (title) rows.push(`title: ${title}`);
-  if (cwd) rows.push(`cwd: ${cwd}`);
-  if (file) rows.push(`file: ${file}`);
-  if (messages) rows.push(`messages: ${messages}`);
-  if (model) rows.push(`model: ${model}`);
-  if (updatedAt) rows.push(`updated: ${updatedAt}${age ? ` (${age})` : ""}`);
-  lines.push(...rows);
-  return lines.join("\n").replace(/\n+$/, "");
+  if (title) lines.push(`title: ${title}`);
+  if (cwd) lines.push(`cwd: ${cwd}`);
+  return lines.join("\n");
 }
 
 /**

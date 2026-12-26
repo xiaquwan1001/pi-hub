@@ -30,11 +30,19 @@ export const REQUIRED_CORE_API = 3;
 /** `pi-auto-unattended/contract` 子路径规格（纯 Node 可 require 的 .mjs）。 */
 export const AUTO_CONTRACT_SPEC = "pi-auto-unattended/contract";
 
+/** `pi-auto-boot/contract` 子路径规格（纯 Node 可 require 的 .mjs；T9 起 boot 读写/校验语义真源）。 */
+export const BOOT_CONTRACT_SPEC = "pi-auto-boot/contract";
+
 /** 信箱契约子路径规格（纯 Node 可 require 的 .mjs）。 */
 export const MAILBOX_CONTRACT_SPEC = "pi-mailbox/contract";
 
 /** 解析插件契约（供 `auto-status.mjs` 与诊断统一走这条 require）。 */
 export function loadAutoContract(spec = AUTO_CONTRACT_SPEC) {
+  return boundaryRequire(spec);
+}
+
+/** 解析 `pi-auto-boot/contract`（boot 配置读写/校验唯一入口；缺失时抛明确错误，调用方映射既有 boot_* 错误码）。 */
+export function requireBootContract(spec = BOOT_CONTRACT_SPEC) {
   return boundaryRequire(spec);
 }
 
@@ -172,9 +180,19 @@ function autoModuleStatus() {
   }
 }
 
-/** 三份契约的诊断状态（`/v1/health`、doctor、测试一眼看全）。 */
+function bootModuleStatus() {
+  try {
+    const mod = boundaryRequire(BOOT_CONTRACT_SPEC);
+    return typeof mod?.readBootList === "function" ? "ok" : "invalid-contract";
+  } catch (error) {
+    return `${error.code ?? "resolve-failed"}: ${error.message}`;
+  }
+}
+
+/** 四份契约的诊断状态（`/v1/health`、doctor、测试一眼看全）。 */
 export const CONTRACT_STATUSES = Object.freeze({
   mailbox: MAILBOX_STATUS,
   integrityCore: CORE_STATUS,
   auto: autoModuleStatus(),
+  boot: bootModuleStatus(),
 });

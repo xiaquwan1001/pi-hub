@@ -677,7 +677,7 @@ export const EN = {
   "topbar.disconnected": "Not connected",
   "menu.renameSession": "Rename session",
   "menu.copySessionInfo": "Copy session index info",
-  "menu.exportShare": "Export / share HTML",
+  "menu.exportShare": "Export / share…", "menu.exportHtml": "HTML page", "menu.exportMd": "Markdown (with tools)", "menu.exportTxt": "Plain text (no tools)",
   "menu.deleteSession": "Delete session",
   "menu.logout": "Log out",
   "jump.oldest": "↑ Oldest",

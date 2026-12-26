@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-protocol）
 
+## v1.21.0 — 2026-12-27（T9 插件侧迁移：boot 4 端点 + `/v1/handoff` 2 端点标 `status:"legacy"`；会话导出新增可选 `request.format`；`protocolVersion` 仍 1）
+
+> T9 部分为状态标注；会话导出为 additive 请求字段（`html`/`md`/`txt`，缺省 `html`）；契约计数不变（**93 端点 / 40 事件 / 148 错误码**）；生成物与两份 `protocol.lock.json` 同步 `packageVersion` 1.21.0。
+
+- **boot 4 端点标 legacy**：`GET/PUT /v1/ops/boot-list`、`GET/PUT /v1/workspaces/boot-inbox` 的读写/校验语义已迁回插件 `pi-auto-boot/contract`（hub `src/boot-config.mjs` 改薄调用；契约测试/阴控同步）。端点在 `protocolVersion=1` 内保留一个发布周期，新客户端不要用；下一协议版本再决定只读化/删除。
+- **handoff 2 端点标 legacy**：`GET/POST /v1/handoff` 主消费方插件（`pi-peer-agent@0.9.0` / `pi-agent-handoff@0.15.0`）已改走通用 `GET/POST /v1/sessions` + `prompt`；按 D17 会话窄令牌不放宽，窄令牌下插件仍作冻结回退，端点保留一个发布周期，新客户端不要用。
+- **会话导出 additive `request.format`**：`POST /v1/sessions/:id/export` 请求只增可选 `format`（`html|md|txt`，缺省 `html`）；`html` 仍走 pi `export_html`，`md`/`txt` 由 hub 生成；夹具/生成物/文档同步。
+- **文档**：`docs/PROTOCOL.md` 端点表同步 `legacy` 状态与导出格式口径；`docs/PLUGIN-BRIDGE.md` §6 记录 boot 薄调用落地。
+
 ## v1.20.0 — 2026-12-25（attach-relay control 平面夹具与 attach-relay/attach-rewind capabilities；protocolVersion 仍 1）
 
 > 计划与验收：套件根 `plans/attach-rewind-impl-r1/`、`plans/attach-live-stream-r1/`。全部 additive，`protocolVersion` 仍 **1**；契约计数不变（**93 端点 / 40 事件 / 148 错误码**）；生成物与两份 `protocol.lock.json` 同步 `packageVersion` 1.20.0。

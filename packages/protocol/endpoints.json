@@ -2759,7 +2759,7 @@
       "clients": [
         "web"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "读取 CONFIG_DIR 固定三文件（boot-list.txt / boot-aliases.tsv 可写展示、boot-sessions.json 只读）+ plugin `taskboard boot --validate --json` 校验结果；operator 门（未授权/远端带有代理头 cookie → 403 operator_required）；校验器不可用（找不到/旧版无 --validate/超时/非 JSON/形状不合约）时 validation.available:false 且 ok:null、error.code=boot_validator_unavailable，绝不伪造 ok:true",
       "response": {
         "fields": [
@@ -3024,7 +3024,7 @@
       "clients": [
         "web"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "写 boot-list.txt / boot-aliases.tsv（各 ≤64 KiB；同目录 tmp+rename 原子写；覆盖前留 .bak-<YYYYMMDD-HHmmss>，0600）；validateOnly:true 只在临时目录试算不写真实文件（缺的字段复制当前真实内容）；校验 errors 不阻止保存；校验器不可用诚实降级；operator 门 + cookie 写需 x-pi-csrf；写盘/读盘失败 500 boot_write_failed/boot_read_failed；形状/大小 400 invalid_boot_content / 413 body_too_large",
       "request": {
         "fields": [
@@ -3320,7 +3320,7 @@
       "clients": [
         "web"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "读取已知工作区的 <cwd>/.pi/boot/INBOX.md（可写展示）与 pointers（只读）；返回 mtime/mtimeMs/state（pending|stale|consumed|none|unknown）/stale/ageMs/willInject 与 boot-consumed 归档计数（口径诚实：只报归档存在/数量/最新时间，不声称一定已注入）；cwd 必须是已知工作区（磁盘会话行 ∪ live registry ∪ boot-sessions.json sessions[].cwd），否则 404 workspace_not_found；.pi/.pi/boot/文件符号链接与越界 403 path_not_allowed；operator 门",
       "request": {
         "fields": [
@@ -3499,7 +3499,7 @@
       "clients": [
         "web"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "写已知工作区的 <cwd>/.pi/boot/INBOX.md（{content:string}，≤256 KiB；同目录 tmp+rename 原子写；旧文件留 .bak-<YYYYMMDD-HHmmss>；保存刷新 mtime 重新激活一次性指令）；pointers 只读（带 pointers/pointersContent 等未知字段 → 400 invalid_boot_content）；空白内容也允许但会被消费且不注入；operator 门 + cookie 写需 x-pi-csrf",
       "request": {
         "fields": [
@@ -4302,7 +4302,7 @@
       "clients": [
         "admin"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "交接能力（会话内插件读它翻 capability）"
     },
     {
@@ -4315,7 +4315,7 @@
       "clients": [
         "admin"
       ],
-      "status": "stable",
+      "status": "legacy",
       "summary": "一次调用完成交接（建新会话 + 投 kickoff + 可选 abort 旧会话）"
     },
     {
@@ -6749,7 +6749,16 @@
         "android"
       ],
       "status": "stable",
-      "summary": "导出 HTML 到 PI_HUB_UPLOAD_DIR/exports/",
+      "summary": "导出会话到 PI_HUB_UPLOAD_DIR/exports/（request.format: html | md | txt，缺省 html；md 保留正文+工具行，txt 只保留用户/助手正文不含工具）",
+      "request": {
+        "fields": [
+          {
+            "name": "format",
+            "type": "string",
+            "required": false
+          }
+        ]
+      },
       "response": {
         "fields": [
           {

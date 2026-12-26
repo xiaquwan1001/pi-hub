@@ -104,18 +104,19 @@ class FakeSession {
   check("找到 packages/protocol/endpoints.json", Boolean(protocolDir), String(protocolDir));
   if (protocolDir) {
     const contract = JSON.parse(fs.readFileSync(path.join(protocolDir, "endpoints.json"), "utf8"));
+    // T9 起 /v1/handoff 两端点标 legacy（保留一个发布周期作窄令牌回退），其余 relay 依赖面仍须 stable。
     const required = [
-      ["GET", "/v1/sessions"],
-      ["POST", "/v1/sessions"],
-      ["GET", "/v1/settings"],
-      ["POST", "/v1/settings"],
-      ["GET", "/v1/handoff"],
-      ["POST", "/v1/handoff"],
-      ["POST", "/v1/sessions/:id/lease"],
+      ["GET", "/v1/sessions", "stable"],
+      ["POST", "/v1/sessions", "stable"],
+      ["GET", "/v1/settings", "stable"],
+      ["POST", "/v1/settings", "stable"],
+      ["GET", "/v1/handoff", "legacy"],
+      ["POST", "/v1/handoff", "legacy"],
+      ["POST", "/v1/sessions/:id/lease", "stable"],
     ];
-    for (const [method, p] of required) {
+    for (const [method, p, status] of required) {
       const entry = (contract.endpoints ?? []).find((e) => e.method === method && e.path === p);
-      check(`契约声明 ${method} ${p}（stable, auth=device）`, Boolean(entry) && entry.status === "stable" && entry.auth === "device", entry ? `${entry.id} ${entry.auth}/${entry.status}` : "缺失");
+      check(`契约声明 ${method} ${p}（${status}, auth=device）`, Boolean(entry) && entry.status === status && entry.auth === "device", entry ? `${entry.id} ${entry.auth}/${entry.status}` : "缺失");
     }
   }
   const doc = fs.readFileSync(path.join(REPO, "docs/PROTOCOL.md"), "utf8");

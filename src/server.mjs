@@ -113,6 +113,7 @@ import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-cr
 import { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
+import { buildSessionExportText, exportExtension, normalizeExportFormat } from "./session-export.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024; // prompt 里带 base64 图片
 // /v1/workspace?list=1 一级列举上限：目录可能有几万条（node_modules），联想只需要前几百。
@@ -1705,27 +1706,43 @@ async function liveSessionStats(live) {
   };
 }
 
-/** 导出 HTML 到 `UPLOAD_DIR/exports`（`POST /export` 与 `/export` 命令共用一份逻辑）。 */
-async function exportSessionFile(session, sessionId) {
+/**
+ * 导出会话到 `UPLOAD_DIR/exports`（`POST /export` 与 `/export` 命令共用一份逻辑）。
+ * `format = "html"` 走 pi 内置 `export_html`；`md` / `txt` 由 hub 从活动会话历史生成轻量文本。
+ */
+async function exportSessionFile(session, sessionId, formatRaw = "html") {
+  const format = normalizeExportFormat(formatRaw);
+  if (!format) throw new HttpError(400, `unsupported export format: ${JSON.stringify(formatRaw)}`, "invalid_text");
   const dir = path.resolve(UPLOAD_DIR, "exports");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  const file = path.join(dir, `${path.basename(sessionId)}-${Date.now()}.html`);
-  const data = await session.command("export_html", { outputPath: file }).catch((err) => {
-    // pi 对空会话回 success:false "Nothing to export yet"（无 data），别当 500
-    if (err.command === "export_html" && /nothing to export/i.test(err.message)) {
-      throw new HttpError(409, err.message, "nothing_to_export");
-    }
-    throw err;
-  });
-  const exported = path.resolve(data?.path ?? file);
-  // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
-  if (!samePath(path.dirname(exported), dir)) throw new HttpError(500, `export wrote outside exports dir: ${exported}`, "export_path_invalid");
-  // pi 按默认 umask 落盘（0644），统一收紧到 0600
-  fs.chmodSync(exported, 0o600);
-  const stat = fs.statSync(exported);
-  log("export", exported, stat.size);
-  return { path: exported, size: stat.size };
+  const file = path.join(dir, `${path.basename(sessionId)}-${Date.now()}.${exportExtension(format)}`);
+  if (format === "html") {
+    const data = await session.command("export_html", { outputPath: file }).catch((err) => {
+      // pi 对空会话回 success:false "Nothing to export yet"（无 data），别当 500
+      if (err.command === "export_html" && /nothing to export/i.test(err.message)) {
+        throw new HttpError(409, err.message, "nothing_to_export");
+      }
+      throw err;
+    });
+    const exported = path.resolve(data?.path ?? file);
+    // pi 回给我们的路径可能是不同大小写（Windows 文件系统不敏感），别用 !== 直接判。
+    if (!samePath(path.dirname(exported), dir)) throw new HttpError(500, `export wrote outside exports dir: ${exported}`, "export_path_invalid");
+    // pi 按默认 umask 落盘（0644），统一收紧到 0600
+    fs.chmodSync(exported, 0o600);
+    const stat = fs.statSync(exported);
+    log("export", exported, stat.size);
+    return { path: exported, size: stat.size };
+  }
+  const snap = session.snapshot();
+  const messages = snap?.sessionFile ? readHistory(snap.sessionFile) : [];
+  if (!messages.length) throw new HttpError(409, "Nothing to export yet", "nothing_to_export");
+  const text = buildSessionExportText(format, { snap, sessionId, messages });
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  const stat = fs.statSync(file);
+  log("export", file, stat.size);
+  return { path: file, size: stat.size };
 }
 
 /**
@@ -3971,10 +3988,11 @@ export function createHubServer({
           return json(res, 200, { ok: true });
         }
 
-        // POST /v1/sessions/:id/export  (忽略客户端 outputPath，只写 UPLOAD_DIR/exports)
+        // POST /v1/sessions/:id/export  {format?: "html"|"md"|"txt"} (忽略客户端 outputPath，只写 UPLOAD_DIR/exports)
         if (method === "POST" && leaf === "export") {
+          const body = await readJsonBody(req);
           const session = await requireLive(registry, sessionId);
-          return json(res, 200, await exportSessionFile(session, sessionId));
+          return json(res, 200, await exportSessionFile(session, sessionId, body.format));
         }
 
         // GET /v1/sessions/:id/events (SSE)

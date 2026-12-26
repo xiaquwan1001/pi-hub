@@ -1,6 +1,6 @@
 {
   "name": "pi-hub-web",
-  "version": "0.83.0",
+  "version": "0.84.0",
   "type": "module",
   "description": "Browser UI for pi-hub: static single-page app bundled with server (native ES modules, follow/zh-CN/en i18n)",
   "license": "MIT",

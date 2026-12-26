@@ -1,5 +1,15 @@
 # 变更记录（pi-hub-web）
 
+## v0.84.0 — 2026-12-27（T14 移动端仿原生排版细化 + 会话导出格式选择 + 会话索引复制瘦身；契约锁 protocol 1.21.0）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- **T14 薄壳移动端排版**：`html.pihub-shell` 作用域顶栏（居中标题/状态、压缩/连接点/⋯/自动朗读/＋）、抽屉顶栏（π+Pi+状态点、⋮设置、滚动收起/上滑唤回）、圆角输入条 + ＋面板（用量/子代理/插件/自动朗读，点外收起）；交互在 `shell-mobile.js`，浏览器窄屏旧布局不变。
+- **会话导出格式选择**：`actions.js` ⋮「导出 / 分享…」改为先弹格式菜单（`export-menu.js`：HTML 网页 / Markdown（含工具）/ 纯文本（不含工具）），按所选格式调 `POST /v1/sessions/:id/export` 后分享或下载。
+- **会话索引复制瘦身**：`actions.js#copySessionInfo` 只拉 `/state` 补标题/cwd，不再拉 `/stats`；`model-format.js#sessionResumeInfoText` 只输出 `To resume this session:` + `pi --session <id>` + `title` + `cwd`（去掉重复 id、file、messages、model、updated 等冗余字段）；删除 `sessionAgeLabel`。
+- **协议生成物**：`protocol.generated.js`/`protocol.lock.json` 同步 `@pi-hub/protocol` 1.21.0（boot/handoff 端点 legacy 标注 + `session-export` 可选 `format` 字段）。
+- **测试**：`test/web-model.mjs` / `test/web-ui.mjs` 同步简化后的文本与调用断言及阴控。
+
 ## v0.83.0 — 2026-12-26（并入 server 同仓同版本号发布；无功能性 web 源码改动）
 
 > 契约锁不变（protocol 1.20.0，protocolVersion 仍 1）；`dist/` 沿用 v0.82.0 源码构建产物。

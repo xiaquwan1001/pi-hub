@@ -947,7 +947,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /\.workspace-sort-row \.sort-btn\s*\{[^}]*border-radius:\s*8px/.test(css) && /\.workspace-sort-row \.sort-btn:hover/.test(css));
   // W3：会话行 ⋮ + 菜单顺序（dispatch-r3 WN2：行上不再挂监听，改成 data-id + #session-list 上的委托）
   check("W3 每个会话行右侧有 ⋮", /rowMore\.className = "session-more"/.test(app) && /rowMore\.dataset\.id = row\.id;/.test(app) && /toggleSessionMenu\(more, more\.dataset\.id\)/.test(app));
-  check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId\)/.test(app) && /async function shareSession\(id = state\.sessionId\)/.test(app));
+  check("W3 操作函数都能接受目标 id", /async function renameSession\(id = state\.sessionId\)/.test(app) && /async function compactSession\(id = state\.sessionId\)/.test(app) && /async function deleteSession\(target = state\.sessionId\)/.test(app) && /async function fetchExport\(id = state\.sessionId[^)]*\)/.test(app) && /async function shareSession\(id = state\.sessionId[^)]*\)/.test(app));
   check("W3 删非当前会话只刷新列表", /if \(id !== state\.sessionId\) \{[\s\S]{0,160}renderDrawer\(\);\s*\n\s*return;/.test(app));
   check("W3 删除二次确认带会话名", /confirmDialog\(\{\s*message: t\("actions\.deleteConfirm", \{ label \}\)/.test(app) && ZH["actions.deleteConfirm"].includes("「{label}」"));
   // W5：折叠才显示会话数（回归：禁改反）
@@ -2255,12 +2255,12 @@ function wtChecks({ html, css, actions, messages }) {
   const exportEntries = menuIds.filter((id) => /export|share/.test(id));
   check(
     "导出/分享收敛为 ⋮ 里一条入口（不重复两颗）",
-    exportEntries.length === 1 && exportEntries[0] === "btn-export" && menuHtml.includes('data-i18n="menu.exportShare"') && ZH["menu.exportShare"] === "导出 / 分享 HTML",
+    exportEntries.length === 1 && exportEntries[0] === "btn-export" && menuHtml.includes('data-i18n="menu.exportShare"') && ZH["menu.exportShare"] === "导出 / 分享…" && ZH["menu.exportMd"].includes("含工具") && ZH["menu.exportTxt"].includes("不含工具"),
     `menu export entries=[${exportEntries.join(",")}]`,
   );
   check(
     "这条入口接在 shareSession（HTML → Web Share → 降级下载）",
-    /\$\("btn-export"\)\.addEventListener/.test(actions) && actions.includes("await shareSession();"),
+    /\$\("btn-export"\)\.addEventListener/.test(actions) && actions.includes("openExportFormatMenu($(\"btn-export\"), (format) => shareSession(state.sessionId, format))"),
   );
 
   // ③ 每轮回答末尾的操作条：五键齐全，键序与安卓 ReplyQuickActions 同表
@@ -8340,7 +8340,7 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
-// ---------- 32) 会话行 ⋮「复制会话索引信息」（复用顶栏文案口径 + 年龄取文件 mtime） ----------
+// ---------- 32) 会话行 ⋮「复制会话索引信息」（复用顶栏文案口径 + 只传 id/title/cwd） ----------
 const ROW_COPY_SESSION_SRC = { html, actions: read("web/actions.js"), ZH };
 function rowCopySessionChecks(src) {
   const results = [];
@@ -8369,9 +8369,10 @@ function rowCopySessionChecks(src) {
       /\$\("btn-copy-session-info"\)\.addEventListener\("click", async \(\) => \{\s*closeAnchoredMenu\(\);\s*await copySessionInfo\(\);\s*\}\);/.test(src.actions),
   );
   add(
-    "年龄权威 = 文件 mtime（row.updatedAt 优先），缺失才回落 snap.lastActivity",
-    src.actions.includes('updatedAt: row?.updatedAt ?? snap?.lastActivity ?? ""') &&
-      !src.actions.includes('updatedAt: snap?.lastActivity ?? row?.updatedAt'),
+    "copySessionInfo 只传 id/title/cwd（不拉 /stats、不带 file/messages/model/updatedAt 冗余字段）",
+    src.actions.includes("sessionResumeInfoText({\n    id,\n    title,\n    cwd: snap?.cwd ?? row?.cwd ?? \"\",\n  })") &&
+      !src.actions.includes("session-stats") &&
+      !src.actions.includes("updatedAt"),
   );
   add(
     "copySessionInfo 仍支持任意 id（无 id 直接失败 toast）且失败不静默（复制走 clipboard.js 的 copyText）",
@@ -8391,7 +8392,7 @@ if (process.argv.includes("--selftest")) {
     { label: "删掉行级复制按钮", needle: "行级复制会话索引信息", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-row-copy-session-info"[^>]*><\/button>/, "") }) },
     { label: "行级监听改成不带 id（拷当前会话而不是该行）", needle: "行级绑定", mut: (s) => ({ ...s, actions: s.actions.replace("await copySessionInfo(id);", "await copySessionInfo();") }) },
     { label: "删掉顶栏 ⋯ 复制入口", needle: "顶栏 ⋯ 入口保留", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-copy-session-info"[^>]*><\/button>/, "") }) },
-    { label: "年龄优先级倒回 snap.lastActivity", needle: "年龄权威", mut: (s) => ({ ...s, actions: s.actions.replace('updatedAt: row?.updatedAt ?? snap?.lastActivity ?? ""', 'updatedAt: snap?.lastActivity ?? row?.updatedAt ?? ""') }) },
+    { label: "拷贝流程回退为拉 /stats 带 messages 冗余字段", needle: "copySessionInfo 只传", mut: (s) => ({ ...s, actions: s.actions.replace("cwd: snap?.cwd ?? row?.cwd ?? \"\",", "cwd: snap?.cwd ?? row?.cwd ?? \"\",\n    file: snap?.sessionFile ?? \"\",\n    messages: statsData?.stats?.totalMessages,") }) },
     { label: "拷贝流程改成静默失败（去掉失败 toast）", needle: "copySessionInfo 仍支持任意 id", mut: (s) => ({ ...s, actions: s.actions.replace('toast(t("actions.copySessionInfoFailed"))', "") }) },
   ];
   for (const control of rowCopyControls) {

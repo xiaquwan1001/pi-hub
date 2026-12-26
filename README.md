@@ -344,7 +344,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
   多 agent/多机聚合、语音输入 STT、内嵌终端/git diff/worktree 冻结不作当前扩张（详见 `docs/maintenance-slim-r2/DECISIONS.md` D7/D8）。
   附件自动 TTL 回收关闭（固定不自动删；仅队列撤回/编辑仍清自己上传的临时文件）。
   图片走 `prompt.images` base64（客户端压到长边 1568px / JPEG 82）；文档走 `/v1/upload` 落盘后在 prompt 里给绝对路径；`/v1/sessions/:id/export`
-  只写 `PI_HUB_UPLOAD_DIR/exports`（目录 0700、文件 0600），不接受客户端给的路径。
+  只写 `PI_HUB_UPLOAD_DIR/exports`（目录 0700、文件 0600），不接受客户端给的路径；`format` 默认 html，可显式要 `md`（含工具摘要）或 `txt`（纯文本、不含工具）。
 - 协议真源是 `packages/protocol/endpoints.json`（已并入 server，不再是独立仓/独立 npm 包；计数以该文件为准、见 `docs/PROTOCOL.md`；`protocolVersion` 当前 1，
   `GET /v1/health` 回给客户端）。端点表、SSE 事件表、错误码与版本/弃用策略见 [docs/PROTOCOL.md](docs/PROTOCOL.md)；改端点时同一轮改 `src/` 路由、
   契约与 PROTOCOL.md，`node scripts/check-protocol.mjs --strict` 与 `node scripts/check-compat.mjs`（C1..C10）核矩阵。

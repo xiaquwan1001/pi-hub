@@ -1,5 +1,16 @@
 # 变更记录（pi-hub）
 
+## v0.84.0 — 2026-12-27（T9 续作：boot 薄调用插件 contract + 6 端点标 legacy；会话导出格式选择 html/md/txt；会话索引复制瘦身；T14 移动端排版；消费 protocol 1.21.0 / web 0.84.0 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.84.0 | 0.84.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 148 错误码。
+
+- **T9 boot 收薄**：`src/boot-config.mjs` 从内嵌 1100 行实现改为经 `plugin-boundary/contracts.mjs#requireBootContract` 薄调用插件 `pi-auto-boot/contract`（插件 `HttpError` 映射回 hub `HttpError`，缺契约明确报错不伪造成功）；4 个 boot 端点在契约与 `docs/PROTOCOL.md` 标 `status:"legacy"`；devDependencies 增 `pi-auto-boot >=0.2.0`；`boot-gui.mjs` 6 个变异阴控锚点改指临时复制的插件 contract（语义未减，全红）。
+- **T9 handoff 标 legacy**：`GET/POST /v1/handoff` 在契约与文档标 `legacy`（保留一个发布周期；D17 窄令牌不放宽，窄令牌下插件仍回退旧端点）；`test/nightly-relay-contract.mjs` 期望同步；协议包 `@pi-hub/protocol` 升至 `1.21.0`（仅状态标注，无字段/路径/错误码变化）。
+- **会话导出格式选择**：`POST /v1/sessions/:id/export` 支持可选 `request.format`（`html` 缺省走 pi `export_html`；`md` 正文+工具行；`txt` 仅用户/助手正文不含工具，新增 `src/session-export.mjs`）；web ⋮「导出 / 分享…」先弹格式选择（`export-menu.js` + `actions.js`）再分享/下载；协议契约/夹具/生成物与锁文件同步 1.21.0（additive）。
+- **会话索引复制瘦身**：`actions.js#copySessionInfo` / `model-format.js#sessionResumeInfoText` 只保留 `To resume this session:` + `pi --session <id>` + `title` + `cwd`，去掉重复 session id、file 路径、messages/model/updated 等冗余字段与 `/stats` 请求；安卓 `SessionIndex.kt`/`ViewModel.kt`/`Api.kt` 同步口径与测试。
+- **web**：包含 T14 薄壳移动端仿原生排版细化（`html.pihub-shell` 顶栏/抽屉/＋面板，`shell-mobile.js`）与本轮生成物 `protocol.generated.js` 同步 1.21.0。
+- **验收**：`bash scripts/gate.sh --fast` FAIL=0；`web-model`/`web-ui`/`nightly-relay-contract`/`boot-gui`（含 `--selftest`）/`plugin-boundary`/`plugin-core-api` 全绿。
+
 ## v0.83.0 — 2026-12-26（repo-slim-r1：web 并入 packages/web + 插件侧入口统一 plugin-boundary 薄层；消费 protocol 1.20.0 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.83.0 | 0.83.0 | 0.67.0 |；protocolVersion 仍 1。web 与 server 同仓同版本号发布。
