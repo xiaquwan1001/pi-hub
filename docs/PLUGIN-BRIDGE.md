@@ -61,8 +61,12 @@ src/plugin-boundary/
 
 ## 3 契约口径与降级
 
-- **依赖声明**：`package.json` 对三份插件契约包不锁精确版本（`latest`/范围）；实际装上版本从
+- **依赖声明**：`package.json` 对三份插件契约包不锁精确版本（`latest`/范围；当前下限
+  `pi-auto-unattended >=7.6.1`、`pi-mailbox >=0.16.1`、`pi-session-integrity >=0.12.0`）；实际装上版本从
   `node_modules` 实测，由 `test/plugin-core-api.mjs` 核对契约常量（不在此写死版本号）。
+- **宿主 peer 不随 hub 安装**：hub 闭包内插件包的 `@earendil-works/pi-coding-agent` peer 均标
+  `optional`（插件仓 C38 门锁定），`npm install pi-hub-server` 不再拉入 pi-coding-agent 与整套 LLM SDK
+  （安装树从 ~178 MB 降到 MB 级）；真实 pi 宿主加载插件不受影响。
 - **mailbox**：`mailboxRoot` / `writeMessage` 直接是 `pi-mailbox/contract` 的函数本体（identity 断言）；
   解析失败即启动失败，不退回自造路径。旧 env 别名已移除，只认 `PI_MAILBOX_DIR`。
 - **integrity core**：`CORE_API_VERSION` 必须等于 `contracts.mjs#REQUIRED_CORE_API` 才启用；
