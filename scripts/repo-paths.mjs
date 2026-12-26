@@ -5,7 +5,7 @@
  *     pi-hub-server/     ← 本仓（web 源码/构建在 packages/web/；协议契约/夹具/生成器在 packages/protocol/）
  *     pi-hub-android/    ← 安卓仓
  *
- * protocol/web 默认取仓内 `<server>/packages/{protocol,web}`（D5：pi-hub-protocol 不再独立成仓/成包；
+ * protocol/web 默认取仓内 `<server>/packages/{protocol,web}`（D5：协议不再独立成仓/成包；
  * repo-slim-r1 G1：pi-hub-web 已并入 server）；android 默认取 `<server>/../pi-hub-android`。
  * PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 仅用于自测/临时验证与显式外置。
  */

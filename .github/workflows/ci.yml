@@ -42,7 +42,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       # 2026-12-25 repo-slim-r1 G1：网页已并入本仓 packages/web（不再 clone 兄弟 pi-hub-web）。
-      # maintenance-slim-r2 T6（D5）：协议/夹具/生成器已并入本仓 packages/protocol（不再 clone 兄弟 pi-hub-protocol）。
+      # maintenance-slim-r2 T6（D5）：协议/夹具/生成器已并入本仓 packages/protocol（不再 clone 独立协议仓）。
       # 只剩安卓客户端仍按 suite 布局 checkout 到父目录。
       - name: Checkout sibling repo (android)
         shell: bash

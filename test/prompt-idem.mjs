@@ -2,7 +2,7 @@
 /**
  * `POST /v1/sessions/:id/prompt` 短窗幂等键 `clientMessageId`（client-audit 04 E9）验收。
  *
- * 契约口径（`pi-hub-protocol/endpoints.json` session-prompt.summary）：同
+ * 契约口径（`packages/protocol/endpoints.json` session-prompt.summary）：同
  * `(鉴权主体, sessionId, sha256(clientMessageId))` 在 10 min 内顺序/并发重复只投递一次，
  * 返回首次的同一响应（同 status/body，不重复投递/入队/记首条标题）；不同 id 各自生效；
  * 失败不缓存可重试；不带该字段行为与旧版一致。

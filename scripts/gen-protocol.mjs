@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 仓内转发壳：生成器主体在 `packages/protocol/bin/gen.mjs`（T6 / D5 起协议已并入 server，
- * 不再有独立 npm 包 `pi-hub-protocol` / `pi-hub-protocol/gen`）。保留本文件只为仓内既有入口不断链。
+ * 不再有独立 npm 协议包）。保留本文件只为仓内既有入口不断链。
  *
  * 逻辑只有一份：`packages/protocol/bin/gen.mjs`。这里只是把 argv 转发过去并透传退出码
  * （0=同步 · 1=漂移 · 2=用法错误 · 77=安卓仓缺席）。

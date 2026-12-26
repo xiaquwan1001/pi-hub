@@ -8,7 +8,7 @@
  *
  * 口径（逐行打印 PASS/FAIL/SKIP；每一行只读不写）：
  *   C1  契约 `packages/protocol/endpoints.json` 合法：`protocolVersion` 正整数；sha256 契约字节。
- *   C2  协议元数据 `packages/protocol/package.json`（private，不再是独立发布包）：name=pi-hub-protocol、version 是合法 semver。
+ *   C2  协议元数据 `packages/protocol/package.json`（private，不再是独立发布包）：name=@pi-hub/protocol、version 是合法 semver。
  *   C3  web lock `packages/web/protocol.lock.json`：package/packageVersion/protocolVersion/contractSha256
  *       四字段分别 = 协议包名 / C2 版本 / C1 协议代 / C1 契约 sha256。
  *   C4  web 生成物 `packages/web/protocol.generated.js`：`PROTOCOL_VERSION` = C1 协议代；
@@ -22,7 +22,7 @@
  *   C7  android lock `pi-hub-android/protocol.lock.json`：同 C3 四字段。
  *   C8  android 生成物 `ProtocolGenerated.kt`：`const val VERSION` = C1 协议代；头部 `sha256 …` = C1 sha256。
  *   C9  server 内置协议（D5/T6）：协议目录必须在 server 仓内 `packages/protocol/`，且 server `package.json`
- *       **不得再声明独立依赖 `pi-hub-protocol`**（协议随 server 同仓发布，不再从 npm 拉包）。
+ *       **不得再声明任何独立协议依赖**（协议随 server 同仓发布，不再从 npm 拉包）。
  *   C10 server `src/protocol.mjs` 的 `PROTOCOL_VERSION` = C1 协议代（/v1/health 回给客户端的那个数）。
  *
  * 仓路径解析统一经 `scripts/repo-paths.mjs`：protocol/web 默认取仓内 `<server>/packages/{protocol,web}`
@@ -34,7 +34,7 @@
  * `--selftest`：把整份脚本复制进 `.tmp-tests/` 夹具套件（四仓最小副本），坏样本逐个必须 exit 1：
  *   改 protocol 版本 / 改契约 protocolVersion / 改契约字节(sha) / 改 web serverMin / 改 web
  *   piHub.protocolVersion / 改 web lock / 改 web 生成物 / 改 android lock / 改 android 生成物 /
- *   删 files 的 packages/web/dist / 重新声明 pi-hub-web 依赖 / server 重新声明 pi-hub-protocol 依赖 /
+ *   删 files 的 packages/web/dist / 重新声明 pi-hub-web 依赖 / server 重新声明独立协议依赖 /
  *   改坏 packages/web 元数据（版本/piHub）/
  *   改坏 lock 或生成物 / 改 server 声明版本 / 删 android lock；
  *   另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
@@ -129,6 +129,8 @@ function readJson(file) {
 const headerSha = (text) => text?.match(/sha256\s+([0-9a-f]{64})/)?.[1] ?? null;
 
 const LOCK_FIELDS = ["package", "packageVersion", "protocolVersion", "contractSha256"];
+/** 协议元数据的中性包标识（private 元数据，不发布；客户端 lock 的 package 字段与之一致）。 */
+const PROTO_PACKAGE = "@pi-hub/protocol";
 
 /** lock ↔ 契约/协议包的通用四字段对照（web/android 共用一份判定）。 */
 function lockProblems(label, lock, { contractVersion, contractSha, protoName, protoVersion }) {
@@ -197,10 +199,10 @@ function collect() {
     const problems = [];
     if (!protoPkg) problems.push(`缺/坏 ${path.join(PROTOCOL_DIR, "package.json")}`);
     else {
-      if (protoPkg.name !== "pi-hub-protocol") problems.push(`协议包 name = ${JSON.stringify(protoPkg.name)}`);
+      if (protoPkg.name !== PROTO_PACKAGE) problems.push(`协议包 name = ${JSON.stringify(protoPkg.name)}，应 ${JSON.stringify(PROTO_PACKAGE)}`);
       if (!parseSemver(protoVersion)) problems.push(`协议包 version 不是合法 semver：${JSON.stringify(protoVersion)}`);
     }
-    verdict("C2", "协议包 package.json 版本", problems, [`pi-hub-protocol@${protoVersion}`]);
+    verdict("C2", "协议包 package.json 版本", problems, [`${PROTO_PACKAGE}@${protoVersion}`]);
   }
 
   // --- server 自身（C10 用；C6/C9 需要它的 dependencies）---
@@ -219,7 +221,7 @@ function collect() {
     const lockFails = lockProblems("web protocol.lock.json", webLock, {
       contractVersion,
       contractSha,
-      protoName: "pi-hub-protocol",
+      protoName: PROTO_PACKAGE,
       protoVersion,
     });
     verdict("C3", "web lock 与协议包/契约对齐", lockFails, [
@@ -299,7 +301,7 @@ function collect() {
     const lockFails = lockProblems("android protocol.lock.json", androidLock, {
       contractVersion,
       contractSha,
-      protoName: "pi-hub-protocol",
+      protoName: PROTO_PACKAGE,
       protoVersion,
     });
     verdict("C7", "android lock 与协议包/契约对齐", lockFails, [
@@ -326,12 +328,12 @@ function collect() {
   }
 
   // --- server 侧（C9/C10）---
-  const protoSpec = serverPkg?.dependencies?.["pi-hub-protocol"];
-  const C9_NAME = "server 内置协议（packages/protocol，不声明独立 pi-hub-protocol 依赖）";
+  const protoDeps = Object.entries(serverPkg?.dependencies ?? {}).filter(([name]) => /protocol/i.test(name));
+  const C9_NAME = "server 内置协议（packages/protocol，不声明独立协议依赖）";
   const inRepoProtoDir = path.resolve(HUB, "packages", "protocol");
-  if (protoSpec !== undefined) {
+  if (protoDeps.length) {
     row("C9", C9_NAME, "FAIL", [
-      `server package.json 不得再声明独立依赖 "pi-hub-protocol"（协议已并入 packages/protocol）：${JSON.stringify(protoSpec)}`,
+      `server package.json 不得再声明独立协议依赖（协议已并入 packages/protocol）：${JSON.stringify(Object.fromEntries(protoDeps))}`,
     ]);
   } else if (!hasProtocol) {
     row("C9", C9_NAME, "SKIP", [`未声明依赖，但缺协议契约无从对照`]);
@@ -342,7 +344,7 @@ function collect() {
     }
     if (!parseSemver(protoVersion)) localFails.push(`协议元数据 version 不可读：${JSON.stringify(protoVersion)}`);
     verdict("C9", C9_NAME, localFails, [
-      `packages/protocol@${protoVersion} 内置；server 无独立 pi-hub-protocol 依赖`,
+      `packages/protocol@${protoVersion} 内置；server 无独立协议依赖`,
     ]);
   }
 
@@ -543,11 +545,11 @@ function selftest() {
       mutate(androidKtFile, (t) => t.replace(/const val VERSION = \d+/, "const val VERSION = 9")),
     );
     expect(
-      "server 重新声明独立 pi-hub-protocol 依赖 → exit 1",
+      "server 重新声明独立协议依赖（@pi-hub/protocol）→ exit 1",
       1,
       mutate(serverPkgFile, (t) => {
         const pkg = JSON.parse(t);
-        pkg.dependencies = { ...(pkg.dependencies ?? {}), "pi-hub-protocol": "latest" };
+        pkg.dependencies = { ...(pkg.dependencies ?? {}), "@pi-hub/protocol": "latest" };
         return `${JSON.stringify(pkg, null, 2)}\n`;
       }),
     );

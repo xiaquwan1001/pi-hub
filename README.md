@@ -11,11 +11,11 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内
 | 仓 / 目录 | npm 包 | 是什么 |
 |---|---|---|
 | [pi-hub](https://github.com/xiaquwan1001/pi-hub)（本仓） | `pi-hub-server` | 服务端 + CLI `pi-hub` |
-| 内嵌 `packages/protocol/`（原 pi-hub-protocol 已并入） | —（不再是独立 npm 包） | 契约真源 `endpoints.json` + 夹具 + 生成器；旧仓 [pi-hub-protocol](https://github.com/xiaquwan1001/pi-hub-protocol) 归档/npm deprecate 待人工 |
+| 内嵌 `packages/protocol/`（原独立协议仓已并入） | —（不再是独立 npm 包） | 契约真源 `endpoints.json` + 夹具 + 生成器；旧独立协议仓归档/npm 旧包 deprecate 待人工 |
 | 内嵌 `packages/web/`（原 pi-hub-web 已并入） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
 | [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓原生客户端（过渡保留；T7/D10 目标退为薄壳 + L3，PoC 见套件根 `pi-hub-shell/`） |
 
-本仓运行期不再声明 `pi-hub-protocol` / `pi-hub-web` 依赖（两者均已并入 `packages/`；maintenance-slim-r2 T6 / D5 与 repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
+本仓运行期不再声明独立协议 / 网页包依赖（协议与网页均已并入 `packages/`；maintenance-slim-r2 T6 / D5 与 repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
 ## 五分钟快速开始（新手先读这篇）
 
@@ -165,7 +165,7 @@ pi-hub install --totp             # 生成 TOTP secret 并写进 hub.env（--tot
 - 首次 `pi-hub start` 的交互提示、空闲调度与 `POST /v1/admin/update` 复用同一条安装链路；
   自更新默认关闭（`allowSelfUpdate` 默认 `false`，显式 `true` / `PI_HUB_ALLOW_SELF_UPDATE=1` 才允许）。
 - **web / protocol**：网页 SPA（`packages/web/dist`）与协议契约（`packages/protocol/`）均已并入服务端，
-  `npm i -g pi-hub-server@latest` 自带，无独立 `pi-hub-protocol` 依赖；更新成功后会打印随附组件读数（`随附组件：…`）。
+  `npm i -g pi-hub-server@latest` 自带，无独立协议包依赖；更新成功后会打印随附组件读数（`随附组件：…`）。
 
 ## 升级（`pi-hub update`）/ 自更新 / 前门模式（冻结）
 

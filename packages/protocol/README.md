@@ -1,7 +1,7 @@
-# pi-hub-protocol（已并入 server）
+# 协议契约（packages/protocol，已并入 server）
 
 pi-hub 的**协议契约目录**，位于 `pi-hub-server/packages/protocol/`（maintenance-slim-r2 T6 / D5：
-原独立仓/独立 npm 包 `pi-hub-protocol` 已并入 server，不再单独发布；旧仓归档与 npm deprecate 待人工）：
+协议已并入 server，不再独立成仓/成 npm 包；旧仓归档与 npm deprecate 待人工）：
 `endpoints.json`（端点 / SSE 事件 / 错误码 / 字段 schema 的单一真源）+ 零依赖 Node 消费入口 + 共享夹具 + 生成器。
 `import` 时从同目录读 `endpoints.json`，契约改一处，消费方自动跟到。
 
@@ -16,11 +16,11 @@ pi-hub 的**协议契约目录**，位于 `pi-hub-server/packages/protocol/`（m
 ## 消费方式（同仓 Node）
 
 本目录是 `pi-hub-server` 仓内的协议真源，**不再有独立 npm 包/依赖声明**；`package.json` 仅保留
-`private: true` 的元数据（`version` 供生成器与客户端 `protocol.lock.json` 对拍，沿用 `pi-hub-protocol` 作契约谱系标识）。
+`private: true` 的元数据（`name: "@pi-hub/protocol"` 与 `version` 供生成器与客户端 `protocol.lock.json` 对拍作契约谱系标识）。
 服务端运行时由 `src/protocol.mjs` 持有常量副本（协议门对齐），不读这里的 JSON；同仓工具/测试直接按路径取：
 
 ```js
-// pi-hub-server 仓内（按相对路径 import，不再有 "pi-hub-protocol" 包名）
+// pi-hub-server 仓内（按相对路径 import，不再有独立包名）
 import {
   PROTOCOL_VERSION, contract, endpoints, endpointsByClient, endpoint,
   endpointPath, events, eventTypes, errors, errorCodes, validate, ENDPOINTS_BY_ID,
@@ -33,7 +33,7 @@ endpointsByClient("android");                      // android 面声明会调的
 const { ok, fail } = validate();                   // 契约自检，不抛
 ```
 
-- 不用 `npm install pi-hub-protocol`（该包不再发布）；CI 里直接从本仓路径运行夹具与生成器。
+- 不用 `npm install` 独立协议包（不再发布）；CI 里直接从本仓路径运行夹具与生成器。
 - 原始 JSON 真源 = `packages/protocol/endpoints.json`。
 - 参数值会做 `encodeURIComponent`；占位符缺参 / 多余参数 / 未知 id 都是 `RangeError` 且消息带名字。
 - `contract` 深冻结；`ENDPOINTS_BY_ID` 是冻结 `Map`；契约文件缺失或非法 JSON 时加载即抛（消息带绝对路径）。
@@ -120,13 +120,13 @@ node scripts/check-compat.mjs                      # 兼容矩阵 C1..C10（+ --
 
 ## 并入 server 后的形态（非独立发布包）
 
-- 不再有独立 npm 包 `pi-hub-protocol`：`package.json` 是 `private: true` 元数据（无 `publishConfig` / `bin` / `exports` / `files`），
-  旧仓 [pi-hub-protocol](https://github.com/xiaquwan1001/pi-hub-protocol) 归档与 npm deprecate 待人工。
+- 不再有独立 npm 协议包：`package.json` 是 `private: true` 元数据（`name: "@pi-hub/protocol"`，无 `publishConfig` / `bin` / `exports` / `files`），
+  旧独立协议仓归档与 npm deprecate 待人工。
 - 随 `pi-hub-server` 包一起发布在 `packages/protocol/`（server `package.json#files` 含 `packages/protocol`）。
 - 生成器默认落点按目录位置推：协议在 `<server>/packages/protocol` 时，web 落 `<server>/packages/web/`、安卓落 `<suite>/pi-hub-android/`；
   显式 `--web-out` / `--android <dir>` 可指定，缺席的侧报 SKIP（77），不是假绿。
 - 客户端 vendoring：各客户端仓的 `protocol.lock.json`（`packageVersion` / `protocolVersion` / `contractSha256`），
-  与生成物一起由 `--write` 写出、`--check` 逐字节核对；`package` 字段沿用 `pi-hub-protocol` 作契约谱系标识。
+  与生成物一起由 `--write` 写出、`--check` 逐字节核对；`package` 字段 = `"@pi-hub/protocol"`（中性契约谱系标识）。
 
 ## 许可
 

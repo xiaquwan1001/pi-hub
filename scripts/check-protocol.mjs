@@ -19,7 +19,7 @@
  *   - 例外（写死在下面并注明理由）：客户端用 `"/v1/admin"` 当拼接前缀，不是独立端点。
  *
  * 退出码：0=无 FAIL / 1=有 FAIL / 2=用法错误 / 77=`--strict` 且 android 源码缺席（不是 PASS）。
- * 契约取数：仓内 `packages/protocol/endpoints.json`（D5：不再有独立 npm 包 `pi-hub-protocol`）；`--contract` 可显式覆盖；
+ * 契约取数：仓内 `packages/protocol/endpoints.json`（D5：不再有独立 npm 协议包）；`--contract` 可显式覆盖；
  * 实际来源会打印成 `source=package|dir`，`--contract <json>` 可显式指定。
  *
  * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>]
@@ -216,7 +216,7 @@ function sourceRoutes(dir) {
  * 排除它的同时要求它带生成头：谁把产物手改掉（或把别的代码塞进这个文件）即刻红。
  */
 const GENERATED_CLIENT_FILES = new Map([
-  ["protocol.generated.js", "由 pi-hub-protocol 生成器（protocol/bin/gen.mjs）生成，勿手改"],
+  ["protocol.generated.js", "由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改"],
 ]);
 
 function checkGeneratedWebText(webDir, names) {
@@ -1685,8 +1685,8 @@ function selftest() {
       fs.rmSync(webIdProbe);
       ok("恢复后 rc=0（九次）", run() === 0);
     }
-    // --- maintenance-slim-r2 T6（D5）：协议并入 packages/protocol（不再有独立 npm 包 pi-hub-protocol）---
-    // 契约唯一真源 = 仓内 packages/protocol/endpoints.json；旧 node_modules/pi-hub-protocol 残留不得掩盖它。
+    // --- maintenance-slim-r2 T6（D5）：协议并入 packages/protocol（不再有独立 npm 协议包）---
+    // 契约唯一真源 = 仓内 packages/protocol/endpoints.json；旧 legacy node_modules/pi-hub-protocol 残留不得掩盖它。
     const stalePkgDir = path.join(hubTmp, "node_modules", "pi-hub-protocol");
     fs.mkdirSync(stalePkgDir, { recursive: true });
     const staleContract = JSON.parse(fs.readFileSync(contractFile, "utf8"));

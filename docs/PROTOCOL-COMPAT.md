@@ -21,7 +21,7 @@
   否则 `check-compat` C6 必红。
 - `protocolVersion` 只描述**线缆形状**（端点/事件/错误码/字段 schema），与产品版本号是两件事。
 - 新增一行只在 `protocolVersion` 真的递增时发生（当前还没有第 2 行）。
-- 发布形态：npm 单包 `pi-hub-server`（内置 `packages/web/dist` 与 `packages/protocol/`，运行期无 npm 依赖）+ 安卓 GitHub Release（签名 APK）；旧 `pi-hub-web` / `pi-hub-protocol` 仓只读归档、npm 包待 deprecate。
+- 发布形态：npm 单包 `pi-hub-server`（内置 `packages/web/dist` 与 `packages/protocol/`，运行期无 npm 依赖）+ 安卓 GitHub Release（签名 APK）；旧独立 web / protocol 仓只读归档、npm 旧包待 deprecate。
 
 ## 为什么只有一行 / 什么算破坏
 
@@ -42,15 +42,15 @@
 | 面 | 声明位置 | 机检 |
 |---|---|---|
 | 契约 | `packages/protocol/endpoints.json` 的 `protocolVersion`（当前 1；93 端点 / 40 事件 / 148 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
-| 协议元数据 | `packages/protocol/package.json`（private）的 `name` / `version` | `check-compat` C2；`node packages/protocol/bin/gen.mjs --check` |
-| 服务端 | 内置 `packages/protocol/`（`dependencies` 不得再声明独立 `pi-hub-protocol`）+ `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
+| 协议元数据 | `packages/protocol/package.json`（private，`name="@pi-hub/protocol"`）/ `version` | `check-compat` C2；`node packages/protocol/bin/gen.mjs --check` |
+| 服务端 | 内置 `packages/protocol/`（`dependencies` 不得再声明独立协议依赖）+ `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
 | 网页 | `packages/web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `packages/web/package.json#piHub.protocolVersion` 与 `serverMin` + `packages/web/protocol.lock.json` | `check-compat` C3/C4/C5；`node packages/protocol/bin/gen.mjs --check`（经 `scripts/gen-protocol.mjs` 补仓内落点）；`test/web-build.mjs` |
-| 服务端 ↔ 网页 | server `package.json#files` 含 `packages/web/dist`（与 `packages/protocol`）、`dependencies` 不得声明 `pi-hub-web`/`pi-hub-protocol`、仓内 `packages/web` 元数据/lock/生成物齐全且版本对齐 | `check-compat` C6/C9 |
+| 服务端 ↔ 网页 | server `package.json#files` 含 `packages/web/dist`（与 `packages/protocol`）、`dependencies` 不得声明独立网页/协议包、仓内 `packages/web` 元数据/lock/生成物齐全且版本对齐 | `check-compat` C6/C9 |
 | 安卓 | `app/src/main/java/dev/pi/hub/ProtocolGenerated.kt` 的 `VERSION`（生成物）+ `pi-hub-android/protocol.lock.json` | `check-compat` C7/C8；`node packages/protocol/bin/gen.mjs --check`；`node pi-hub-android/scripts/protocol-check.mjs` |
 
 - `serverMin`（web 的 `piHub.serverMin`）是「这份 web 要求的最低服务端版本」（旧 hub 缺端点的兜底声明），
   必须 ≤ 服务端当前版本；web 已并入 server，发布时同仓对齐（C6）。
-- **运行期零 npm 依赖**（T6 / D5）：协议已并入 `packages/protocol/`，`package.json#dependencies` 清空，不再锁任何版本（本仓不保留 `package-lock.json`；CI 用 `npm install` 装 devDependencies 跑测试）。`check-compat` C9 核「协议目录在仓内 `packages/protocol/` 且不得重新声明独立 `pi-hub-protocol` 依赖」；跨版本产物同源由 `check-protocol.mjs`、`gen.mjs --check` 与各 `protocol.lock.json` 兜底。协议与 web 随 server 同仓同版提交，发布只有 `pi-hub-server` 单包。
+- **运行期零 npm 依赖**（T6 / D5）：协议已并入 `packages/protocol/`，`package.json#dependencies` 清空，不再锁任何版本（本仓不保留 `package-lock.json`；CI 用 `npm install` 装 devDependencies 跑测试）。`check-compat` C9 核「协议目录在仓内 `packages/protocol/` 且不得重新声明独立协议依赖」；跨版本产物同源由 `check-protocol.mjs`、`gen.mjs --check` 与各 `protocol.lock.json` 兜底。协议与 web 随 server 同仓同版提交，发布只有 `pi-hub-server` 单包。
 - 客户端拿 `/v1/health.protocolVersion` 判断「对面这支 hub 认不认我这批字段/事件」，**不要**用产品版本号判断。
 
 ## 兼容性靠什么兜住
@@ -67,12 +67,12 @@
 ## 内置协议与破坏性变更机检
 
 - **单包**：只发布 `pi-hub-server@0.x`（运行时 + `packages/web/dist` + `packages/protocol/`）；`packages/protocol/package.json`
-  是 private 元数据（version 供生成器/lock 对拍），**不再有独立 npm 包 `pi-hub-protocol`**；旧 `pi-hub-web`/`pi-hub-protocol`
+  是 private 元数据（`name="@pi-hub/protocol"`、version 供生成器/lock 对拍），**不再有独立 npm 协议包**；旧独立 web/protocol 仓
   仓只读归档、npm 包 deprecate 待人工。服务端运行时**不读**契约 JSON（`src/protocol.mjs` 是常量副本，靠本文件的兼容门对齐）。
 - **取数来源**：`pi-hub-server/scripts/check-protocol.mjs` 的契约解析是仓内 `packages/protocol/endpoints.json`
   （`--contract` 显式覆盖），并打印 `source=flag|dir`；不再读 node_modules 里的旧独立包。
 - **客户端 vendoring**：`packages/web` 与 `pi-hub-android` 各有一份 `protocol.lock.json`
-  （`package` / `packageVersion` / `protocolVersion` / `contractSha256`；`package` 沿用 `pi-hub-protocol` 作契约谱系标识）。
+  （`package` / `packageVersion` / `protocolVersion` / `contractSha256`；`package` = `"@pi-hub/protocol"` 作中性契约谱系标识）。
   升级 = 重跑 `node packages/protocol/bin/gen.mjs --write`，lock 与产物一起进 diff。
 - **破坏性变更门**：`node packages/protocol/bin/diff.mjs <old.json> <new.json>` 按本文件口径判
   `additive`（0）/ `breaking`（1，含「有破坏但 `protocolVersion` 没 +1」）/ `unknown`（2）；

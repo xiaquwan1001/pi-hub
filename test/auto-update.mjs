@@ -74,7 +74,7 @@ const fakeEntry = (dir, version) => {
   const bin = path.join(dir, "bin", "pi-hub.mjs");
   fs.mkdirSync(path.dirname(bin), { recursive: true });
   fs.writeFileSync(bin, "// entry\n");
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-hub-server", version, dependencies: { "pi-hub-protocol": "^1.18.0" } }));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-hub-server", version }));
   return bin;
 };
 

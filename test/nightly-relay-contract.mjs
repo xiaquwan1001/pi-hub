@@ -98,7 +98,7 @@ class FakeSession {
 
 // ---------- A. 契约声明（endpoints.json）与文档口径 ----------
 {
-  const protocolDir = [process.env.PI_HUB_PROTOCOL_REPO, path.join(REPO, "packages/protocol"), path.join(SUITE, "pi-hub-protocol"), path.join(REPO, "protocol")]
+  const protocolDir = [process.env.PI_HUB_PROTOCOL_REPO, path.join(REPO, "packages/protocol"), path.join(REPO, "protocol")]
     .filter(Boolean)
     .find((dir) => fs.existsSync(path.join(dir, "endpoints.json")));
   check("找到 packages/protocol/endpoints.json", Boolean(protocolDir), String(protocolDir));

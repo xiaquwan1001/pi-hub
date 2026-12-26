@@ -87,7 +87,7 @@ const serverImports = (code) => [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s
 const files = jsFiles(WEB);
 const sources = new Map(files.map((name) => [name, fs.readFileSync(path.join(WEB, name), "utf8")]));
 /**
- * S2 行数豁免：协议生成物 `protocol.generated.js` 由 `pi-hub-protocol/bin/gen.mjs` 整文件重写
+ * S2 行数豁免：协议生成物 `protocol.generated.js` 由 `packages/protocol/bin/gen.mjs` 整文件重写
  * （dispatch-r15 P-PROTO 给端点补 request/response.fields 与稳定错误码后到 1161 行），
  * 不是手写模块、不能「就地拆域」；它仍受 S3/S4/S5/S6 管。手写模块仍统一 800 上限。
  */

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 协议生成器（`packages/protocol/bin/gen.mjs`；maintenance-slim-r2 T6 起协议已并入 server，
- * 不再有独立 npm 包 `pi-hub-protocol`）。hub 仓的 `scripts/gen-protocol.mjs` 是仓内转发壳。
+ * 不再有独立 npm 协议包）。hub 仓的 `scripts/gen-protocol.mjs` 是仓内转发壳。
  *
  * 为什么要有：客户端各自手抄协议常量（web 的心跳/退避数字、安卓的事件名 when 分支、
  * 测试里喂的假帧），契约一改，抄的那份没有人替你发现。这里把「契约 → 客户端常量 + 夹具快照」
@@ -61,7 +61,7 @@ const DEFAULT_ANDROID =
   ].find((dir) => fs.existsSync(path.join(dir, "app", "src", "main"))) ?? null;
 
 /** 三件产物与夹具快照共用的「勿手改」头标记（`scripts/check-protocol.mjs` 也认它）。 */
-export const GENERATED_MARKER = "由 pi-hub-protocol 生成器（protocol/bin/gen.mjs）生成，勿手改";
+export const GENERATED_MARKER = "由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改";
 
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
@@ -494,12 +494,12 @@ const fixturesText = fixturesJson(fixtures);
 // ---------- 客户端 vendoring 记录（decouple-r4 §3.2-4）：`protocol.lock.json` ----------
 // 升级 = 改 lock + 重生成，一次 diff 可审：包版本 / 协议代 / 契约 sha256 三个数就能回答
 // 「这份客户端产物是从哪一版契约长出来的」。
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")).version;
+const PKG_META = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8"));
 const lockText =
   JSON.stringify(
     {
-      package: "pi-hub-protocol",
-      packageVersion: PKG_VERSION,
+      package: PKG_META.name,
+      packageVersion: PKG_META.version,
       protocolVersion: contract.protocolVersion,
       contractSha256: SHA256,
     },

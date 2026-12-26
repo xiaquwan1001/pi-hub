@@ -185,7 +185,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   · 首次 cli start：交互终端里有新版会问「现在更新再启动？[y/N]」（拒绝后同一版本不再追问）。
   · 空闲时段：settings.autoUpdate.idle=true 时，每日 at 之后且连续空闲 idleMinutes 分钟自动安装并重启。
   · web/protocol：npm 安装 pi-hub-server 自带 packages/web/dist 与 packages/protocol（均已并入服务端，
-    不再有独立 pi-hub-protocol 依赖），更新成功会打印随附组件读数（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
+    不再有独立协议包依赖），更新成功会打印随附组件读数（显式 PI_HUB_WEB_ROOT 覆盖的外部 web 不会被替换）。`,
 
   "install": `pi-hub install — 写部署配置 hub.env（0600）+ 打印手工 systemd unit 模板
 

@@ -17,12 +17,12 @@
  *   S2b android 两份清单集合一致性（P2-4）：A5 `pi-hub-android/scripts/platform-whitelist.txt` 与 A7
  *       `platform-boundary-whitelist-android.txt` 解析第一列（A5 `文件名 | 理由` / A7 `套件相对路径 # 理由`）
  *       归一到 android 源码相对路径后集合必须相等；不等 ⇒ FAIL 并打印差集；任一清单缺席 ⇒ SKIP（77）。
- *   S3 web 侧（client-audit 20261224 03-platform-adapt L-W4..W7 / §4 规则 3 对称门）：`pi-hub-web/*.js`
+ *   S3 web 侧（client-audit 20261224 03-platform-adapt L-W4..W7 / §4 规则 3 对称门）：`pi-hub-server/packages/web/*.js`
  *       剥注释后，命中 `navigator.` / `window.matchMedia` / `ResizeObserver` / `MutationObserver` /
  *       `serviceWorker` / `history.<History API>` 的文件必须在 `platform-boundary-whitelist-web.txt` 登记；
- *       命中 `pi-hub-web/...` 相对套件根路径。视觉/语言/分享/观察器/SW 适配模块是合法白名单（L3）。
+ *       命中 `pi-hub-server/packages/web/...` 相对套件根路径。视觉/语言/分享/观察器/SW 适配模块是合法白名单（L3）。
  *
- * 白名单格式：`<相对路径>  # <理由>`（相对 suite 根，如 `pi-hub-server/src/admin.mjs`；`#` 开头为注释行）。
+ * 白名单格式：`<相对路径>  # <理由>`（相对 suite 根，如 `pi-hub-server/src/admin.mjs` / `pi-hub-server/packages/web/app.js`；`#` 开头为注释行）。
  *   - 白名单外命中 ⇒ FAIL，打印 `file:line` 与命中 token；
  *   - 条目缺理由 / 条目指向的文件不存在 ⇒ FAIL（无效条目）；
  *   - 多留条目（文件存在但没有命中）只 NOTE，不误红（同 platform-layer-check 口径）；
@@ -398,8 +398,8 @@ function resolveAndroidRepo(root) {
 
 /**
  * 解析 web 源目录：`PI_HUB_WEB_REPO` 显式覆盖 > 仓内 `<root>/pi-hub-server/packages/web`（repo-slim-r1 G1）
- * > 单仓 `<root>/packages/web` / CI 检出仓 `SCRIPT_REPO/packages/web` > 单仓根含 app.js+index.html 的布局
- * > 旧并排 `pi-hub-web/`（仅合成夹具根；真 suite 根禁用 legacy 回落，避免读只读归档兄弟仓假绿）。
+ * > 单仓 `<root>/packages/web` / CI 检出仓 `SCRIPT_REPO/packages/web` > 单仓根含 app.js+index.html 的布局。
+ * （旧并排 `pi-hub-web/` 已物理移除，不再作回落。）
  */
 function resolveWebRepo(root) {
   if (process.env.PI_HUB_WEB_REPO) {
@@ -410,7 +410,7 @@ function resolveWebRepo(root) {
   const candidates = [
     path.join(root, "pi-hub-server", "packages", "web"),
     path.join(root, "packages", "web"),
-    ...(isRealSuiteRoot ? [path.join(SCRIPT_REPO, "packages", "web")] : [path.join(root, "pi-hub-web")]),
+    ...(isRealSuiteRoot ? [path.join(SCRIPT_REPO, "packages", "web")] : []),
   ];
   for (const dir of candidates) {
     if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
@@ -585,8 +585,8 @@ export function runCheck({ root, side = "both" }) {
     }
     const webWhitelist = new Map();
     for (const [entry, reason] of webParsed.entries) {
-      const key = canonicalKey(entry, "pi-hub-web");
-      const target = entryPathToRepoFile(entry, webRepo, "pi-hub-web");
+      const key = canonicalKey(entry, "pi-hub-server/packages/web");
+      const target = entryPathToRepoFile(entry, webRepo, "pi-hub-server/packages/web");
       if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
         say(fails, `web 白名单无效条目（文件不存在）：${entry} —— ${reason}`);
         continue;
@@ -603,7 +603,7 @@ export function runCheck({ root, side = "both" }) {
     const webSeen = new Set();
     for (const file of webFiles) {
       const rel = path.relative(webRepo, file).split(path.sep).join("/");
-      const key = `pi-hub-web/${rel}`;
+      const key = `pi-hub-server/packages/web/${rel}`;
       const hits = scanWebText(fs.readFileSync(file, "utf8"));
       if (!hits.length) continue;
       webHitFiles += 1;
@@ -637,7 +637,7 @@ function a5FromAndroidWhitelist(androidWhitelist) {
 function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, webFiles = {}, serverWhitelist, androidWhitelist, webWhitelist, a5Whitelist }) {
   const serverDir = path.join(root, "pi-hub-server");
   const androidDir = path.join(root, "pi-hub-android");
-  const webDir = path.join(root, "pi-hub-web");
+  const webDir = path.join(serverDir, "packages", "web");
   fs.mkdirSync(path.join(serverDir, "src"), { recursive: true });
   fs.mkdirSync(path.join(serverDir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(androidDir, ANDROID_SRC_REL), { recursive: true });
@@ -815,7 +815,7 @@ export function selftest() {
           why: "web 非白名单文件命中 navigator. ⇒ 必红并打印 file:line（临时注入违规文件阴控）",
           args: (root) => ["--side", "web", "--root", root],
           expectRc: 1,
-          expectText: "pi-hub-web/leak.js:1",
+          expectText: "pi-hub-server/packages/web/leak.js:1",
         },
       ),
     );
@@ -825,7 +825,7 @@ export function selftest() {
         "good-web-whitelisted",
         {
           webFiles: { "leak.js": "export const read = () => navigator.languages;\n" },
-          webWhitelist: "# web 白名单（合成）\npi-hub-web/leak.js  # 合成平台适配：已登记后不报红\n",
+          webWhitelist: "# web 白名单（合成）\npi-hub-server/packages/web/leak.js  # 合成平台适配：已登记后不报红\n",
         },
         {
           why: "同一违规文件登记进 platform-boundary-whitelist-web.txt 后 ⇒ 必绿（白名单正控）",
@@ -846,7 +846,7 @@ export function selftest() {
           why: "web 非白名单文件命中 window.matchMedia（L-W1 视口断点渗漏）⇒ 必红并打印 file:line",
           args: (root) => ["--side", "web", "--root", root],
           expectRc: 1,
-          expectText: "pi-hub-web/viewport-leak.js:1",
+          expectText: "pi-hub-server/packages/web/viewport-leak.js:1",
         },
       ),
     );
@@ -856,7 +856,7 @@ export function selftest() {
         "good-web-matchmedia-whitelisted",
         {
           webFiles: { "platform-viewport-leak.js": "export const wide = () => window.matchMedia(\"(min-width: 900px)\").matches;\n" },
-          webWhitelist: "# web 白名单（合成）\npi-hub-web/platform-viewport-leak.js  # 合成 L3 视口适配：已登记后不报红\n",
+          webWhitelist: "# web 白名单（合成）\npi-hub-server/packages/web/platform-viewport-leak.js  # 合成 L3 视口适配：已登记后不报红\n",
         },
         {
           why: "window.matchMedia 命中文件登记进 web 白名单（platform-viewport 语义）后 ⇒ 必绿（新边界门正控）",

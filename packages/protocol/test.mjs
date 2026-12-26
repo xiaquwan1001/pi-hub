@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `pi-hub-protocol` 形状自证（零依赖，退出码 0=全绿 / 1=有红）。
+ * `@pi-hub/protocol` 形状自证（零依赖，退出码 0=全绿 / 1=有红）。
  *
  * 跑什么：
  *   a) 真契约 `validate()` 必绿，且 id/type/code 唯一、枚举合法；

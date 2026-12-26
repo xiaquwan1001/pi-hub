@@ -1,5 +1,5 @@
 # Web 平台 API 边界白名单（A7 对称门 / client-audit 20261224 03-platform-adapt §4 规则 3）。
-# 口径：`pi-hub-web/*.js` 剥注释后命中 `navigator.` / `window.matchMedia` / `ResizeObserver` /
+# 口径：`pi-hub-server/packages/web/*.js` 剥注释后命中 `navigator.` / `window.matchMedia` / `ResizeObserver` /
 # `MutationObserver` / `serviceWorker` / `history.<History API>` 的文件必须在本表登记，且**每条带理由**；
 # 新增平台调用要先在这里写清「为什么必须绑浏览器能力」再进 PR。
 # 格式：`<相对 suite 根的路径>  # <理由>`（每行一条；`#` 开头为注释行）。门：`node scripts/check-platform-boundary.mjs --side web`。
@@ -11,12 +11,12 @@
 #   - 本轮未改的既有命中：selection.js（MutationObserver）
 #   - actions.js / state.js 已清零：分享走 platform-share.js、confirm/prompt 走共享弹层、视口断点走 platform-viewport.js
 #   net.js / stream.js / sw.js 在当前 token 口径下 0 命中，故不列入（多留条目只 NOTE）。
-pi-hub-web/app.js  # 启动入口：Service Worker 注册（navigator.serviceWorker）+ 兑换登录码后 history.replaceState
-pi-hub-web/clipboard.js  # L3 剪贴板适配：安全上下文 navigator.clipboard.writeText + 非安全上下文 execCommand 兜底
-pi-hub-web/modal-focus.js  # 自绘弹层生命周期单入口：打开栈 + History API 返回键（pushState/back/popstate，client-audit 03 W4）
-pi-hub-web/platform-locale.js  # L3 语言适配：navigator.languages/language 读取与 zh* 归一（SPA 与教程页唯一出口）
-pi-hub-web/platform-observe.js  # L3 尺寸观察适配：ResizeObserver 能力探测与 no-op 降级
-pi-hub-web/platform-share.js  # L3 分享适配：Web Share 能力探测 canShareFiles + shareFile 调用（share-card/actions 唯一出口）
-pi-hub-web/platform-sw.js  # L3 Service Worker 适配：navigator.serviceWorker.register 封装（app.js 调用点留待下一批接线）
-pi-hub-web/platform-viewport.js  # L3 视口形态适配：window.matchMedia 宽屏断点唯一出口（layoutMode/isWideScreen，含一次 resize 监听）
-pi-hub-web/selection.js  # 选区重画 MutationObserver（渲染层 DOM 变更观察，属既有平台 API 调用）
+pi-hub-server/packages/web/app.js  # 启动入口：Service Worker 注册（navigator.serviceWorker）+ 兑换登录码后 history.replaceState
+pi-hub-server/packages/web/clipboard.js  # L3 剪贴板适配：安全上下文 navigator.clipboard.writeText + 非安全上下文 execCommand 兜底
+pi-hub-server/packages/web/modal-focus.js  # 自绘弹层生命周期单入口：打开栈 + History API 返回键（pushState/back/popstate，client-audit 03 W4）
+pi-hub-server/packages/web/platform-locale.js  # L3 语言适配：navigator.languages/language 读取与 zh* 归一（SPA 与教程页唯一出口）
+pi-hub-server/packages/web/platform-observe.js  # L3 尺寸观察适配：ResizeObserver 能力探测与 no-op 降级
+pi-hub-server/packages/web/platform-share.js  # L3 分享适配：Web Share 能力探测 canShareFiles + shareFile 调用（share-card/actions 唯一出口）
+pi-hub-server/packages/web/platform-sw.js  # L3 Service Worker 适配：navigator.serviceWorker.register 封装（app.js 调用点留待下一批接线）
+pi-hub-server/packages/web/platform-viewport.js  # L3 视口形态适配：window.matchMedia 宽屏断点唯一出口（layoutMode/isWideScreen，含一次 resize 监听）
+pi-hub-server/packages/web/selection.js  # 选区重画 MutationObserver（渲染层 DOM 变更观察，属既有平台 API 调用）

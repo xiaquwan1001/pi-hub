@@ -44,7 +44,7 @@ if (argv.includes("--selftest")) {
   const contractFile = path.join(PROTOCOL_DIR, "endpoints.json");
   const diffBin = path.join(PROTOCOL_DIR, "bin/diff.mjs");
   const baseDoc = JSON.parse(fs.readFileSync(contractFile, "utf8"));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-protocol-diff-selftest-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-protodiff-selftest-"));
   let bad = 0;
   const check = (name, ok, detail = "") => {
     if (!ok) bad++;
@@ -154,7 +154,7 @@ if (!show.ok || !show.out) {
   process.exit(77);
 }
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-protocol-diff-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-protodiff-"));
 try {
   const oldFile = path.join(tmp, "old.json");
   fs.writeFileSync(oldFile, `${show.out}\n`);

@@ -10,7 +10,7 @@
  * 口径：
  *   - 三份插件契约包在 `package.json#devDependencies` 声明（T4 退回：不再是 hub 运行时依赖，不随发布安装），
  *     且声明不锁精确版本（`latest` / `*` / 范围符）；`dependencies` 不声明独立协议包/插件契约包
- *     （T6 / D5：`pi-hub-protocol` 已并入 `packages/protocol`，运行期零 npm 依赖）；
+ *     （T6 / D5：协议已并入 `packages/protocol`，运行期零 npm 依赖）；
  *     装上（`node_modules`）的版本可解析；
  *   - `pi-session-integrity/core` 的 `CORE_API_VERSION` === `src/session-owner.mjs` 的 `REQUIRED_CORE_API`
  *     （= 3；当前发布版仍沿用这一版 peek-mode 契约）；
@@ -61,8 +61,8 @@ try {
   const NON_PIN_SPEC = /^(?:latest|\*|>=|\^|~)/;
   const runtimeDeps = Object.keys(pkg.dependencies ?? {});
   check(
-    "运行期 dependencies 不再声明 pi-hub-protocol/三插件契约包（协议并入 packages/protocol，插件契约包降 devDependencies）",
-    !runtimeDeps.includes("pi-hub-protocol") &&
+    "运行期 dependencies 不再声明独立协议包/三插件契约包（协议并入 packages/protocol，插件契约包降 devDependencies）",
+    !runtimeDeps.some((name) => /protocol/i.test(name)) &&
       runtimeDeps.every((name) => !["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"].includes(name)),
     JSON.stringify(runtimeDeps),
   );

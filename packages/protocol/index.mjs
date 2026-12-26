@@ -1,5 +1,5 @@
 /**
- * `pi-hub-protocol`：`protocol/endpoints.json` 的零依赖消费入口。
+ * `@pi-hub/protocol`：`packages/protocol/endpoints.json` 的零依赖消费入口。
  *
  * 契约只有一个真源——同目录的 `endpoints.json`（由 `scripts/check-protocol.mjs` 与服务端路由、
  * 文档表、web/android 消费四向对照钉死）。这里**不做快照**：加载时从磁盘读，契约改一处，
@@ -26,12 +26,12 @@ function loadContract() {
   try {
     text = readFileSync(CONTRACT_URL, "utf8");
   } catch (err) {
-    throw new Error(`[pi-hub-protocol] 读不到契约文件 ${CONTRACT_URL.href}：${err.message}`);
+    throw new Error(`[@pi-hub/protocol] 读不到契约文件 ${CONTRACT_URL.href}：${err.message}`);
   }
   try {
     return JSON.parse(text);
   } catch (err) {
-    throw new Error(`[pi-hub-protocol] 契约文件不是合法 JSON ${CONTRACT_URL.href}：${err.message}`);
+    throw new Error(`[@pi-hub/protocol] 契约文件不是合法 JSON ${CONTRACT_URL.href}：${err.message}`);
   }
 }
 
@@ -102,21 +102,21 @@ function placeholdersOf(path) {
  */
 export function endpointPath(id, params = {}) {
   const ep = endpoint(id);
-  if (!ep) throw new RangeError(`[pi-hub-protocol] 未知端点 id：${JSON.stringify(id)}`);
+  if (!ep) throw new RangeError(`[@pi-hub/protocol] 未知端点 id：${JSON.stringify(id)}`);
   if (params === null || typeof params !== "object" || Array.isArray(params)) {
-    throw new RangeError(`[pi-hub-protocol] endpointPath(${JSON.stringify(id)}) 的 params 必须是对象`);
+    throw new RangeError(`[@pi-hub/protocol] endpointPath(${JSON.stringify(id)}) 的 params 必须是对象`);
   }
   const names = placeholdersOf(ep.path);
   const missing = names.filter((n) => params[n] === undefined || params[n] === null || params[n] === "");
   if (missing.length) {
     throw new RangeError(
-      `[pi-hub-protocol] 端点 ${id} 缺占位参数：${missing.join(", ")}（path ${ep.path}，需要 ${names.join(", ")}）`,
+      `[@pi-hub/protocol] 端点 ${id} 缺占位参数：${missing.join(", ")}（path ${ep.path}，需要 ${names.join(", ")}）`,
     );
   }
   const extra = Object.keys(params).filter((k) => !names.includes(k));
   if (extra.length) {
     throw new RangeError(
-      `[pi-hub-protocol] 端点 ${id} 多余参数：${extra.join(", ")}（path ${ep.path} 的占位符是 ${names.join(", ") || "无"}）`,
+      `[@pi-hub/protocol] 端点 ${id} 多余参数：${extra.join(", ")}（path ${ep.path} 的占位符是 ${names.join(", ") || "无"}）`,
     );
   }
   return ep.path

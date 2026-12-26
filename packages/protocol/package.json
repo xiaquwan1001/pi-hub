@@ -1,5 +1,5 @@
 {
-  "name": "pi-hub-protocol",
+  "name": "@pi-hub/protocol",
   "version": "1.20.0",
   "private": true,
   "type": "module",

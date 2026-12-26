@@ -29,6 +29,14 @@
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
 # --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install / reuse 的 --selftest）。
 #
+# 门禁分级（maintenance-slim-r2 T8 / D12，冻结解冻第一阶段，非 web-only）：
+#   H1 硬门（默认 --fast，FAIL=0/SKIP=0 才 PASS）：安全、协议对拍（含三端锁）、插件边界、构建/打包、
+#      会话/锁、i18n、web 模型/结构/平台边界；断言不弱化，本阶段不改协议 web-only 判定。
+#   H2 旧形态回归/仪式性门（降级为 ADVISORY）：仍执行并打印，但 rc!=0 记 WARN 不阻断硬门
+#      （当前：ui-intents / behavior-intents —— 绑定已归档 intent 表与原生安卓 UI）；
+#      CI 侧 behavior-intents 早已 continue-on-error，口径对齐。
+#   H3 自证/扩展：`--selftest`（各门坏样本）与 `--all`（端到端 web/冒烟）；保持可单独复跑。
+#
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
 #   - test/plugin-core-api.mjs：已装 pi-session-integrity/core（CORE_API_VERSION=3）与
 #     pi-mailbox/contract（mailboxRoot 的 `~` 展开）导出面；依赖声明不锁精确版本（latest/范围） —— 单仓 checkout 也能跑；
@@ -65,6 +73,7 @@ esac
 
 FAILS=0
 SKIPS=0
+ADVISORY=0
 TAIL_LINES=10
 
 pass() { echo "[gate] PASS $*"; }
@@ -86,6 +95,21 @@ run_step() {
     77) skip "$name（rc=77）" ;;
     124 | 137) fail "$name（超时 ${secs}s）"; tail_of "$out" ;;
     *) fail "$name（rc=$rc）"; tail_of "$out" ;;
+  esac
+}
+
+# 降级门（H2 ADVISORY）：仍跑并回放尾部；非 0 只记 WARN，不阻断硬门（D12 第一阶段）。
+run_advisory_step() {
+  local name="$1" secs="$2"
+  shift 2
+  local out rc
+  out="$(timeout -k 10 "$secs" "$@" 2>&1)"
+  rc=$?
+  case "$rc" in
+    0) echo "[gate] ADVISORY-PASS $name" ;;
+    77) echo "[gate] ADVISORY-WARN $name（rc=77：环境前提缺失，不阻断硬门）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
+    124 | 137) echo "[gate] ADVISORY-WARN $name（超时 ${secs}s）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
+    *) echo "[gate] ADVISORY-WARN $name（rc=$rc）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
   esac
 }
 
@@ -209,14 +233,14 @@ case "$MODE" in
     run_step "pack-install" 300 node "$HUB/scripts/check-pack-install.mjs"
     # 意图抽象（client-intent-r1 L2）：真源 docs/archive/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
     # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
-    run_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
+    run_advisory_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 packages/web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线棘轮（只减不增，超基线必红）+ A14 渲染层禁同名
     # 纯函数 + A15 不做格原因/日期与反向标记；A 级冻结表只读不改。原 4 处未抽象（B-5 web/B-6 android/
     # B-7 android/B-8 web）已抽离 ⇒ 默认运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
-    run_step "behavior-intents" 180 node "$HUB/scripts/check-behavior-intents.mjs" --root "$ROOT"
+    run_advisory_step "behavior-intents" 180 node "$HUB/scripts/check-behavior-intents.mjs" --root "$ROOT"
     run_step "behavior-intents:selftest" 180 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     # A7（platform-intent-r1 / PLAN-IMPL2）：server 侧平台 API 白名单隔离 —— src/**/*.mjs 剥注释后命中
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
@@ -489,12 +513,12 @@ if [ "$MODE" = "all" ]; then
 fi
 
 if [ "$FAILS" -gt 0 ]; then
-  echo "[gate] FAIL（mode=$MODE FAIL=$FAILS SKIP=$SKIPS）"
+  echo "[gate] FAIL（mode=$MODE FAIL=$FAILS SKIP=$SKIPS ADVISORY=$ADVISORY）"
   exit 1
 fi
 if [ "$SKIPS" -gt 0 ]; then
-  echo "[gate] SKIP（mode=$MODE FAIL=0 SKIP=$SKIPS；环境前提缺失，rc=77 不是通过）"
+  echo "[gate] SKIP（mode=$MODE FAIL=0 SKIP=$SKIPS ADVISORY=$ADVISORY；环境前提缺失，rc=77 不是通过）"
   exit 77
 fi
-echo "[gate] PASS（mode=$MODE FAIL=0 SKIP=0）"
+echo "[gate] PASS（mode=$MODE FAIL=0 SKIP=0 ADVISORY=$ADVISORY）"
 exit 0
