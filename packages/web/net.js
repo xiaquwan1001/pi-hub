@@ -202,6 +202,9 @@ export function setConn(cls, title) {
   const dot = $("conn-dot");
   dot.className = `dot ${cls}`;
   dot.title = title;
+  // T14：薄壳抽屉顶栏的状态点跟随同一连接状态（无该元素/浏览器直连时 display:none，无副作用）。
+  const drawerDot = $("drawer-conn-dot");
+  if (drawerDot) drawerDot.className = `dot ${cls}`;
 }
 
 /** B-22：连接状态详情视图（状态色由 #conn-dot 当前 class 推导；web 令牌走 HttpOnly Cookie，不暴露明文）。 */

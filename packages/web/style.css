@@ -5671,3 +5671,150 @@ html.pihub-shell .composer-panel-items .sendmode {
   min-height: 38px;
   padding: 8px 10px;
 }
+
+/* T14 细化：仿原生顶栏/抽屉/＋面板（仍全部限定 html.pihub-shell；浏览器窄屏旧布局不变）。 */
+/* 浏览器直连：新增的薄壳专用节点一律隐藏，不参与旧几何。 */
+.drawer-top {
+  display: none;
+}
+.auto-read-toggle,
+.auto-read-btn,
+.panel-trigger,
+.panel-row {
+  display: none;
+}
+
+/* 顶栏：左☰ / 居中标题+状态 / 右侧 [压缩][状态点][⋯][自动朗读][＋]（对齐旧端 ChatTopBar 取舍：
+   用量/子代理入口已搬进 ＋ 面板；压缩仍留一键可达；自动朗读用 checkbox+label 无新 A12 锚点）。 */
+html.pihub-shell .topbar {
+  padding: calc(4px + var(--safe-top)) 4px 4px 50px;
+  gap: 0;
+}
+html.pihub-shell .topbar .title-block {
+  order: 1;
+}
+html.pihub-shell .topbar #session-actions {
+  order: 2;
+}
+html.pihub-shell .topbar #session-actions #act-usage,
+html.pihub-shell .topbar #session-actions #agent-slot {
+  display: none;
+}
+html.pihub-shell .topbar #conn-dot {
+  order: 3;
+  margin: 0 4px;
+}
+html.pihub-shell .topbar #btn-menu {
+  order: 4;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 20px;
+}
+html.pihub-shell .topbar .auto-read-btn {
+  order: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 0;
+}
+html.pihub-shell .topbar .auto-read-btn::before {
+  content: "🔇";
+  font-size: 17px;
+  line-height: 1;
+  opacity: 0.75;
+}
+html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn {
+  color: var(--accent);
+}
+html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn::before {
+  content: "🔊";
+  opacity: 1;
+}
+html.pihub-shell .topbar #btn-new {
+  order: 6;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 20px;
+}
+
+/* 抽屉顶栏：π 圆标 + Pi + 状态点；⋮ 设置复用 #btn-settings 定位到本行右端（无新增 button 锚点）。
+   滚动收起/上滑唤回：\.drawer-top-collapsed 由 shell-mobile.js 按滚动位移切换。 */
+html.pihub-shell .drawer-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  /* 左侧 56px 让位给固定的 ☰（#btn-drawer 压 z-index 42 在抽屉之上，避免盖住 π 圆标）。 */
+  padding: 10px 56px 4px 56px;
+  min-height: 52px;
+}
+html.pihub-shell .drawer-logo {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--bg-raise);
+  color: var(--accent);
+  font-size: 18px;
+  line-height: 1;
+}
+html.pihub-shell .drawer-brand {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg);
+}
+html.pihub-shell .drawer-top .dot {
+  flex: none;
+}
+html.pihub-shell .drawer-head {
+  position: static;
+  padding: 4px 10px 10px;
+}
+html.pihub-shell .drawer-head .global-settings-btn {
+  position: absolute;
+  top: calc(8px + var(--safe-top));
+  right: 8px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 0;
+}
+html.pihub-shell .drawer-head .global-settings-btn::before {
+  content: "⋮";
+  font-size: 20px;
+  line-height: 1;
+}
+html.pihub-shell .drawer.drawer-top-collapsed .drawer-top,
+html.pihub-shell .drawer.drawer-top-collapsed .drawer-head .global-settings-btn {
+  display: none;
+}
+
+/* ＋ 面板三行入口（用量 / 子代理 / 插件，复用既有动作入口）。 */
+html.pihub-shell .composer-panel-items .panel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  color: var(--fg);
+  font-size: 13px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+html.pihub-shell .composer-panel-items .panel-row:active {
+  background: var(--bg-raise);
+}

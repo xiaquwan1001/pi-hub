@@ -798,6 +798,61 @@ check(
       rawCss.includes("html.pihub-shell .composer-plus") &&
       rawCss.includes("html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items"),
   );
+
+  // T14 细化：顶栏对齐（自动朗读 checkbox+label）/ 抽屉顶栏（π + Pi + 状态点）/ ＋ 面板三行入口。
+  const topbar = html.slice(html.indexOf('<header class="topbar">'), html.indexOf("</header>"));
+  check(
+    "T14 细化 index.html：顶栏自动朗读用 checkbox+label（无新增 button/btn-id/click），抽屉顶栏含 π/Pi/状态点",
+    topbar.includes('id="auto-read-toggle"') &&
+      topbar.includes('class="icon-btn auto-read-btn"') &&
+      !/<button[^>]*(auto-read|panel-)/.test(topbar) &&
+      html.includes('<div class="drawer-top" aria-hidden="true">') &&
+      html.includes('class="drawer-logo">π</span>') &&
+      html.includes('class="drawer-brand">Pi</span>') &&
+      html.includes('id="drawer-conn-dot"'),
+  );
+  check(
+    "T14 细化 index.html：＋ 面板补齐 用量/子代理/插件 三行（checkbox+label，i18n 键复用 composer.panel.*；仍无新增 button）",
+    composerRow.includes('id="panel-usage-trigger"') &&
+      composerRow.includes('id="panel-subagent-trigger"') &&
+      composerRow.includes('id="panel-plugins-trigger"') &&
+      composerRow.includes('data-i18n="composer.panel.usage"') &&
+      composerRow.includes('data-i18n="composer.panel.subagent"') &&
+      composerRow.includes('data-i18n="composer.panel.plugins"') &&
+      !/<button[^>]*panel-/.test(composerRow),
+  );
+  const shellMobile = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
+  const shareIn = fs.readFileSync(path.join(WEB, "shell-share-in.js"), "utf8");
+  const netSrc = fs.readFileSync(path.join(WEB, "net.js"), "utf8");
+  check(
+    "T14 细化 shell-mobile.js：自动朗读 change / 面板外部 pointerdown 收起 / 三行入口 / 抽屉顶栏滚动收起，接入 bindShareIncoming；无 click 监听",
+    shareIn.includes('from "./shell-mobile.js"') &&
+      shareIn.includes("bindShellMobile();") &&
+      shellMobile.includes('addEventListener("change"') &&
+      shellMobile.includes('"pointerdown"') &&
+      shellMobile.includes("stepDrawerTopBar") &&
+      shellMobile.includes("drawer-top-collapsed") &&
+      !/addEventListener\(\s*["']click["']/.test(shellMobile) &&
+      netSrc.includes('drawer-conn-dot'),
+  );
+  check(
+    "T14 细化 style.css：顶栏顺序/抽屉顶栏/面板行/折叠样式仍限定 html.pihub-shell，且浏览器基绒隐藏新节点",
+    rawCss.includes("html.pihub-shell .topbar .auto-read-btn") &&
+      rawCss.includes("html.pihub-shell .drawer-top") &&
+      rawCss.includes("html.pihub-shell .drawer.drawer-top-collapsed .drawer-top") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items .panel-row") &&
+      /\.drawer-top \{\n  display: none;\n\}/.test(rawCss) &&
+      /\.auto-read-toggle,\n\.auto-read-btn,\n\.panel-trigger,\n\.panel-row \{\n  display: none;\n\}/.test(rawCss),
+  );
+  const mobile = await import(pathToFileURL(path.join(WEB, "shell-mobile.js")).href);
+  check(
+    "T14 细化 stepDrawerTopBar：回顶展开 / 下滚超阈值收起 / 上滑唤回 / 近底部余量不足不收起",
+    mobile.stepDrawerTopBar({ collapsed: false, anchor: 0 }, 100, 1000, 500).collapsed === true &&
+      mobile.stepDrawerTopBar({ collapsed: true, anchor: 100 }, 40, 1000, 500).collapsed === false &&
+      mobile.stepDrawerTopBar({ collapsed: true, anchor: 100 }, 10, 1000, 500).collapsed === false &&
+      mobile.stepDrawerTopBar({ collapsed: false, anchor: 0 }, 100, 600, 500).collapsed === false &&
+      mobile.stepDrawerTopBar({ collapsed: true, anchor: 50 }, 130, 1000, 500).collapsed === true,
+  );
 }
 
 console.log(failures ? `FAIL ${failures} 项` : "ALL PASS");

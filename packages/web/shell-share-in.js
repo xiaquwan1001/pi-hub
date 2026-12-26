@@ -8,6 +8,8 @@ import { autosize, saveDraft } from "./composer.js";
 import { toast } from "./net.js";
 import { t } from "./i18n.js";
 import { shellBindIncomingShare } from "./platform-shell.js";
+// T14：薄壳移动端仿原生交互接线（自动朗读 / ＋面板外部收起与三行入口 / 抽屉顶栏滚动收起）。
+import { bindShellMobile } from "./shell-mobile.js";
 
 /** 同一条分享的去重窗口：shim 回调与 pendingShare 兜底理论上互斥，重复到达只可能是同一次投递。 */
 const SHARE_DEDUPE_MS = 2000;
@@ -37,4 +39,5 @@ function consumeIncomingShare(payload) {
 /** 启动接线（app.js#wire 调一次）：注册薄壳外部分享入回调并消费已经排队的分享。 */
 export function bindShareIncoming() {
   shellBindIncomingShare(consumeIncomingShare);
+  bindShellMobile();
 }

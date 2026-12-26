@@ -13,4 +13,5 @@ globalThis.PIHUB_I18N_SHELL_ZH_CN = {
   "shell.tlsPinHint": "只对这里配了 pin 的主机生效；系统 CA 主机走 Android 信任库，没有第二道钉子（D15）。填当前主机（{host}）的 sha256/… 指纹，多个用逗号分隔；回车或失焦保存。清空后回车或失焦即删除 pin（配错会拦截连接，须在此清空恢复）。",
   "shell.tlsPinSaved": "已保存 {host} 的证书指纹",
   "shell.tlsPinCleared": "已清空 {host} 的证书指纹",
+  "topbar.autoRead": "自动朗读",
 };
