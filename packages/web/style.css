@@ -5484,7 +5484,190 @@ dialog.modal:not([open]) {
 .bridge-request-actions {
   align-items: center;
 }
-.bridge-request-password {
-  flex: 1 1 160px;
+/* T14：移动端仿原生排版的基础兼容规则（桌面保持原 grid 布局，不改变功能）。 */
+.composer-panel-toggle {
+  display: none;
+}
+.composer-plus {
+  display: none;
+}
+.composer-panel-items {
+  display: contents;
+}
+.composer-panel-items > * {
   min-width: 0;
+}
+
+/* T14（D18）：薄壳 WebView 内仿旧原生 pi-hub-android Compose 排版。
+   参考旧端：312dp 抽屉、52dp 居中标题顶栏、圆角单行输入条 + ＋ 面板 + 右侧发送列。
+   只作用在薄壳（shell-shim 给 html 加 .pihub-shell）；浏览器窄屏旧布局与既有几何门不变。
+   不新增 button/btn-id/click 监听（A12 基线不动）。 */
+html.pihub-shell {
+  --topbar-h: 52px;
+}
+
+html.pihub-shell .drawer-toggle {
+  top: calc(5px + var(--safe-top));
+  left: 5px;
+  width: 42px;
+  height: 42px;
+  font-size: 20px;
+}
+html.pihub-shell .topbar {
+  padding: calc(4px + var(--safe-top)) 4px 4px 50px;
+  gap: 2px;
+  min-height: calc(var(--topbar-h) + var(--safe-top));
+  background: var(--bg-soft);
+}
+html.pihub-shell .topbar .title-block {
+  align-items: center;
+  text-align: center;
+}
+html.pihub-shell .topbar .title {
+  width: 100%;
+  font-size: 16px;
+  font-weight: 500;
+  text-align: center;
+}
+html.pihub-shell .topbar .sub {
+  width: 100%;
+  font-size: 10px;
+  text-align: center;
+}
+html.pihub-shell .topbar #session-actions .act {
+  padding: 4px 3px;
+}
+
+html.pihub-shell .drawer {
+  width: min(312px, calc(100vw - 48px));
+  background: var(--bg-soft);
+}
+html.pihub-shell .drawer-head {
+  padding: 10px 10px 10px 50px;
+}
+
+html.pihub-shell .messages {
+  padding: 44px 12px 32px;
+  gap: 10px;
+}
+html.pihub-shell .bubble {
+  padding: 10px 12px;
+  border-radius: 18px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+html.pihub-shell .msg.user .bubble {
+  max-width: 88%;
+}
+
+html.pihub-shell .composer {
+  padding: 8px 12px calc(8px + var(--safe-bottom));
+  background: var(--bg);
+  border-top: none;
+}
+html.pihub-shell .composer-row {
+  position: relative;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 4px 6px 4px 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+}
+html.pihub-shell .composer-row textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 30dvh;
+  padding: 9px 4px 9px 2px;
+  background: transparent;
+  border: none;
+  border-radius: 18px;
+  font-size: 16px;
+  line-height: 1.45;
+}
+html.pihub-shell .composer-row textarea:focus {
+  border: none;
+}
+
+html.pihub-shell .composer-controls {
+  display: contents;
+}
+html.pihub-shell .composer-send-cell {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 34px;
+}
+html.pihub-shell .composer-send-cell .btn {
+  width: 34px;
+  min-width: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 17px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+html.pihub-shell .composer-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--fg-dim);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+html.pihub-shell #composer-panel-toggle:checked + .composer-plus {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+html.pihub-shell .composer-panel-items {
+  display: none;
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: calc(100% + 8px);
+  z-index: 35;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-raise);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items {
+  display: grid;
+}
+html.pihub-shell .composer-panel-items .select {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+html.pihub-shell .composer-panel-items .select select {
+  min-height: 38px;
+}
+html.pihub-shell .composer-panel-items .icon-btn.file {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+html.pihub-shell .composer-panel-items .sendmode {
+  grid-column: 1 / -1;
+  min-height: 38px;
+  padding: 8px 10px;
 }

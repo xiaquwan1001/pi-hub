@@ -181,27 +181,32 @@
              下栏：思考强度 #thinking-select、图片 🖼 #image-input、发送/停止 #btn-send/#btn-stop。 -->
         <div class="composer-row">
           <textarea id="prompt" rows="1" role="combobox" aria-autocomplete="list" aria-controls="slash" aria-expanded="false" data-i18n-attr="placeholder:composer.promptPlaceholder" spellcheck="false"></textarea>
+          <!-- T14：移动端仿原生单行输入条——左侧/右侧保留发送列，「＋」用 label 切换面板（不新增 button/click 监听，不破 A12 基线）。 -->
+          <input id="composer-panel-toggle" class="composer-panel-toggle" type="checkbox" aria-label="+" />
+          <label class="composer-plus" for="composer-panel-toggle" aria-label="+" title="+">+</label>
           <div class="composer-controls">
-            <label class="select" data-i18n-attr="title:composer.model">
-              <span class="sr" data-i18n="composer.model"></span>
-              <select id="model-select"><option value="" data-i18n="composer.modelPlaceholder"></option></select>
-            </label>
-            <label class="icon-btn file" data-i18n-attr="title:composer.docUpload">
-              <input id="doc-input" type="file" multiple hidden />
-              <span>📎</span>
-            </label>
-            <!-- 执行中发送方式（r11 契约 B）：默认「⇥ 插队」= steer（立即生效），点一下切「⏳ 排队」= followUp -->
-            <button id="btn-send-mode" class="btn sendmode" type="button"
-                    data-i18n="composer.sendModeSteer"
-                    data-i18n-attr="aria-label:composer.sendModeAriaSteer;title:composer.sendModeTitleSteer"></button>
-            <label class="select" data-i18n-attr="title:composer.thinking">
-              <span class="sr" data-i18n="composer.thinking"></span>
-              <select id="thinking-select"><option value="" data-i18n="composer.thinkingPlaceholder"></option></select>
-            </label>
-            <label class="icon-btn file" data-i18n-attr="title:composer.imageUpload">
-              <input id="image-input" type="file" accept="image/*" multiple hidden />
-              <span>🖼</span>
-            </label>
+            <div class="composer-panel-items">
+              <label class="select" data-i18n-attr="title:composer.model">
+                <span class="sr" data-i18n="composer.model"></span>
+                <select id="model-select"><option value="" data-i18n="composer.modelPlaceholder"></option></select>
+              </label>
+              <label class="icon-btn file" data-i18n-attr="title:composer.docUpload">
+                <input id="doc-input" type="file" multiple hidden />
+                <span>📎</span>
+              </label>
+              <!-- 执行中发送方式（r11 契约 B）：默认「⇥ 插队」= steer（立即生效），点一下切「⏳ 排队」= followUp -->
+              <button id="btn-send-mode" class="btn sendmode" type="button"
+                      data-i18n="composer.sendModeSteer"
+                      data-i18n-attr="aria-label:composer.sendModeAriaSteer;title:composer.sendModeTitleSteer"></button>
+              <label class="select" data-i18n-attr="title:composer.thinking">
+                <span class="sr" data-i18n="composer.thinking"></span>
+                <select id="thinking-select"><option value="" data-i18n="composer.thinkingPlaceholder"></option></select>
+              </label>
+              <label class="icon-btn file" data-i18n-attr="title:composer.imageUpload">
+                <input id="image-input" type="file" accept="image/*" multiple hidden />
+                <span>🖼</span>
+              </label>
+            </div>
             <span class="composer-send-cell">
               <!-- 发送键永远在（F9）：执行中也照样发；停止键只在执行中出现 -->
               <button id="btn-send" class="btn primary send" type="button" data-i18n="composer.send"></button>

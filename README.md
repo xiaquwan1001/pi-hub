@@ -13,7 +13,7 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内
 | [pi-hub](https://github.com/xiaquwan1001/pi-hub)（本仓） | `pi-hub-server` | 服务端 + CLI `pi-hub` |
 | 内嵌 `packages/protocol/`（原独立协议仓已并入） | —（不再是独立 npm 包） | 契约真源 `endpoints.json` + 夹具 + 生成器；旧独立协议仓归档/npm 旧包 deprecate 待人工 |
 | 内嵌 `packages/web/`（原 pi-hub-web 已并入） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
-| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓原生客户端（过渡保留；T7/D10 目标退为薄壳 + L3，PoC 见套件根 `pi-hub-shell/`） |
+| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端发布仓：薄壳工程在 `shell/`（D18：复用公开仓，v2+ 发布薄壳；原生实现过渡保留） |
 
 本仓运行期不再声明独立协议 / 网页包依赖（协议与网页均已并入 `packages/`；maintenance-slim-r2 T6 / D5 与 repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 

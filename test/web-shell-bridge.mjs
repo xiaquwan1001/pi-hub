@@ -328,7 +328,7 @@ check(
 // ---------- E-T7-3 一致性：web 分享白名单/上限 vs 壳侧 ShareOut.kt（壳目录缺席 SKIP） ----------
 
 {
-  const shareOutPath = path.join(HERE, "..", "..", "pi-hub-shell", "app", "src", "main", "java", "dev", "pi", "hub", "shell", "ShareOut.kt");
+  const shareOutPath = path.join(HERE, "..", "..", "pi-hub-android", "shell", "app", "src", "main", "java", "dev", "pi", "hub", "shell", "ShareOut.kt");
   if (!fs.existsSync(shareOutPath)) {
     console.log("SKIP ShareOut.kt 缺席（跨仓一致性测试跳过，不阻断）");
   } else {
@@ -653,7 +653,7 @@ check(
   offLate();
   check("E-T7-2 shellOnSpeakDone：取消函数解绑 onSpeakDone", globalThis.window.PiHubShell.onSpeakDone === null);
 
-  const shimPath = path.join(HERE, "..", "..", "pi-hub-shell", "app", "src", "main", "assets", "shell-shim.js");
+  const shimPath = path.join(HERE, "..", "..", "pi-hub-android", "shell", "app", "src", "main", "assets", "shell-shim.js");
   if (!fs.existsSync(shimPath)) {
     console.log("SKIP shell-shim.js 缺席（跨仓 TTS 回调测试跳过，不阻断）");
   } else {
@@ -666,7 +666,13 @@ check(
       },
       PiHubShell: null,
     };
-    const fakeDoc = { getElementById: () => null, createElement: () => ({}), head: { appendChild() {} } };
+    const htmlClasses = [];
+    const fakeDoc = {
+      documentElement: { classList: { add: (c) => htmlClasses.push(c) } },
+      getElementById: () => null,
+      createElement: () => ({}),
+      head: { appendChild() {} },
+    };
     class FakeCustomEvent {
       constructor(type) {
         this.type = type;
@@ -683,10 +689,11 @@ check(
       "E-T7-2 shell-shim.js（真实脚本）：_onSpeakDone 调 onSpeakDone 并派发 pihub:speak-done",
       shimDone === 1 && events.includes("pihub:speak-done"),
     );
+    check("T14/D18 shell-shim.js：薄壳注入 html.pihub-shell（仅壳内启用仿原生排版）", htmlClasses.includes("pihub-shell"));
   }
 
-  const bridgePath = path.join(HERE, "..", "..", "pi-hub-shell", "app/src/main/java/dev/pi/hub/shell/ShellBridge.kt");
-  const mainPath = path.join(HERE, "..", "..", "pi-hub-shell", "app/src/main/java/dev/pi/hub/shell/MainActivity.kt");
+  const bridgePath = path.join(HERE, "..", "..", "pi-hub-android", "shell", "app/src/main/java/dev/pi/hub/shell/ShellBridge.kt");
+  const mainPath = path.join(HERE, "..", "..", "pi-hub-android", "shell", "app/src/main/java/dev/pi/hub/shell/MainActivity.kt");
   if (fs.existsSync(bridgePath) && fs.existsSync(mainPath)) {
     const bridgeSrc = fs.readFileSync(bridgePath, "utf8");
     const mainSrc = fs.readFileSync(mainPath, "utf8");
@@ -763,6 +770,33 @@ check(
       actionsSrc.includes("downloadBlob(blob, name)") &&
       /async function saveShareCardImage[\s\S]*?hasShellShareFile\(\)[\s\S]*?shareFile\(/.test(shareCardSrc) &&
       shareCardSrc.includes("downloadBlob(blob, name)"),
+  );
+}
+
+// ---------- T14：薄壳移动端仿原生排版（作用域 html.pihub-shell，浏览器窄屏旧布局不变） ----------
+
+{
+  const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
+  const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
+  const composerRow = html.slice(html.indexOf('<div class="composer-row">'), html.indexOf("</footer>"));
+  check(
+    "T14 index.html：输入条含 ＋ 开关（checkbox+label，无新增 button/btn-id）与移动面板包裹，原控件顺序不变",
+    composerRow.includes('id="composer-panel-toggle"') &&
+      composerRow.includes('class="composer-plus"') &&
+      composerRow.includes('<div class="composer-panel-items">') &&
+      !/<button[^>]*composer-plus|id="btn-composer/.test(composerRow) &&
+      composerRow.indexOf('id="model-select"') < composerRow.indexOf('id="doc-input"') &&
+      composerRow.indexOf('id="doc-input"') < composerRow.indexOf('id="btn-send-mode"') &&
+      composerRow.indexOf('id="btn-send-mode"') < composerRow.indexOf('id="thinking-select"') &&
+      composerRow.indexOf('id="thinking-select"') < composerRow.indexOf('id="image-input"') &&
+      composerRow.indexOf('id="image-input"') < composerRow.indexOf('id="btn-send"'),
+  );
+  check(
+    "T14 style.css：仿原生样式全部限定 html.pihub-shell（窄屏浏览器旧几何门不受影响）",
+    rawCss.includes("html.pihub-shell .topbar") &&
+      rawCss.includes("html.pihub-shell .composer-row") &&
+      rawCss.includes("html.pihub-shell .composer-plus") &&
+      rawCss.includes("html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items"),
   );
 }
 

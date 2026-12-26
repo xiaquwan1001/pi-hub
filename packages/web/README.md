@@ -5,7 +5,7 @@ pi-hub 的浏览器端 SPA 源码与构建脚本；repo-slim-r1 G1 起并入 `pi
 - **只随 server 发布构建产物 `dist/`**：`package.json#files` 仍是 `["dist/"]`（仅用于 `npm pack` 布局断言）；独立 npm 包 `pi-hub-web` 不再发布，包里没有源码、没有构建工具链。
 - 原生 ES module 单页应用：无框架、无 CDN、零运行时依赖。
 - i18n 三档语言：`follow`（跟随系统）/ `zh-CN` / `en`，默认 `follow`。
-- **T7 / D10（2026-12-27）**：本目录是**唯一第一方客户端业务实现**（状态机/SSE/渲染/i18n/会话交互全在此）；安卓退为薄壳 APK + L3 薄层，WebView 直接加载本目录产物（同源页面），薄壳不内嵌/不复制业务源码。L3 能力（Keystore token/TLS pin/外部分享入/分享出口/TTS/返回/安全区）清单见套件根 `docs/maintenance-slim-r2/T7-L3-INVENTORY.md`。
+- **T7 / D10（2026-12-27）**：本目录是**唯一第一方客户端业务实现**（状态机/SSE/渲染/i18n/会话交互全在此）；安卓退为薄壳 APK + L3 薄层，WebView 直接加载本目录产物（同源页面），薄壳不内嵌/不复制业务源码。L3 能力（Keystore token/TLS pin/外部分享入/分享出口/TTS/返回/安全区）清单见套件根 `docs/archive/maintenance-slim-r2/T7-L3-INVENTORY.md`。
 
 ## 怎么用（服务端已带 / 显式挂载）
 
