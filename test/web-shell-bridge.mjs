@@ -1,0 +1,502 @@
+#!/usr/bin/env node
+/**
+ * 薄壳桥 web 侧消费（maintenance-slim-r2 T7 切换前置 / D10 车道 B）纯 Node 单测（无浏览器）：
+ *   - `platform-shell.js`：无桥（浏览器直连）全部入口回 null/false 且不抛；有桥按 `PiHubNative` 转发
+ *     （secretRead/Write、tlsPins/setTlsPins、speak/stopSpeak、shareText/shareMarkdown/shareFile、
+ *     setSecureScreen、takePendingShare）；老壳缺方法（typeof 能力探测）按无桥回退；桥抛异常不冒泡；
+ *   - `shellBindIncomingShare`：shim 后到（`pihub:shell-ready` 事件）挂 `onShareIncoming`；
+ *     未挂上前排队的 pendingShare 经 `takePendingShare()` 排空；
+ *   - `platform-share.js`：薄壳桥在 `canShareFiles` 为 true；`shareFile` 把 Blob 转 base64 交桥、
+ *     桥回 false 时返回 false；`shareMarkdownText` 无桥 null / 有桥 true|false；`shareText`；
+ *   - `net.js#markAuthed/wasAuthed`：薄壳里登录态标记走 Keystore（键 `pihub.<host>.authed`，空串=删），
+ *     无桥回退 sessionStorage（原行为）；
+ *   - `shell-secure.js#refreshSecureScreen`：登录页 / 设置弹层 / 密码审批弹层可见 ⇒ true，否则 false；
+ *   - `shell-share-in.js`：外部分享入落当前 composer 草稿（追加不覆盖、不自动发送）、同一次投递去重；
+ *   - `style.css` 不变量：`env(safe-area-inset-*)` 只出现在 `--safe-*` 默认定义或 `var(--safe-*, env(...))` 兜底里。
+ *
+ * 用法：node test/web-shell-bridge.mjs
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB = process.env.PI_HUB_WEB_REPO ? path.resolve(process.env.PI_HUB_WEB_REPO) : path.join(HERE, "..", "packages", "web");
+const load = (name) => import(pathToFileURL(path.join(WEB, name)).href);
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+// ---------- 假 window / document / location 装配（模块均在调用期读全局，不动模块缓存）----------
+
+const listeners = new Map();
+/** 装一个假 window：`native` = 假 PiHubNative（null = 浏览器直连无桥），`shell` = 假 PiHubShell 垫片。 */
+function installWindow({ native = null, shell = null } = {}) {
+  listeners.clear();
+  globalThis.window = {
+    PiHubNative: native,
+    PiHubShell: shell,
+    innerHeight: 800,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of [...(listeners.get(ev?.type ?? "") ?? [])]) fn(ev);
+      return true;
+    },
+  };
+}
+
+/** 触发 `pihub:shell-ready`（shell-shim 注入完派发）。 */
+function fireShellReady() {
+  globalThis.window.dispatchEvent({ type: "pihub:shell-ready" });
+}
+
+function installDocument(elements = {}) {
+  globalThis.document = {
+    getElementById: (id) => elements[id] ?? null,
+  };
+}
+
+function fakeElement(extra = {}) {
+  return { hidden: true, textContent: "", value: "", disabled: false, style: {}, scrollHeight: 40, ...extra };
+}
+
+function makeNative(overrides = {}) {
+  const calls = [];
+  const record = (value) => (...args) => {
+    calls.push({ name: record.name, args });
+    return typeof value === "function" ? value(...args) : value;
+  };
+  const methods = [
+    "platformTag",
+    "sdkInt",
+    "languageTags",
+    "secretRead",
+    "secretWrite",
+    "tlsPins",
+    "setTlsPins",
+    "insets",
+    "shareText",
+    "shareMarkdown",
+    "shareFile",
+    "speak",
+    "stopSpeak",
+    "takePendingShare",
+    "setFullscreen",
+    "setSecureScreen",
+  ];
+  const native = {};
+  for (const name of methods) {
+    const impl = overrides[name];
+    native[name] = (...args) => {
+      calls.push({ name, args });
+      return typeof impl === "function" ? impl(...args) : undefined;
+    };
+  }
+  native.calls = calls;
+  native.drop = (name) => delete native[name];
+  return native;
+}
+
+// ---------- platform-shell.js ----------
+
+const shell = await load("platform-shell.js");
+
+installWindow({ native: null });
+check(
+  "无桥（浏览器直连）：全部入口回 null/false 且不抛",
+  shell.shellHasBridge() === false &&
+    shell.shellHasMethod("secretRead") === false &&
+    shell.shellSecretRead("k") === null &&
+    shell.shellSecretWrite("k", "v") === false &&
+    shell.shellTlsPins("h") === null &&
+    shell.shellSetTlsPins("h", "x") === false &&
+    shell.shellSpeak("hi") === false &&
+    shell.shellStopSpeak() === false &&
+    shell.shellShareText("t", "title") === false &&
+    shell.shellShareMarkdown("a.md", "# a") === false &&
+    shell.shellShareFile("a.png", "image/png", "AAAA") === false &&
+    shell.shellSetSecureScreen(true) === false &&
+    shell.shellTakePendingShare() === null &&
+    typeof shell.shellBindIncomingShare(() => {}) === "function",
+);
+
+const native = makeNative({
+  secretRead: (key) => (key === "pihub.h.authed" ? "1" : ""),
+  tlsPins: () => "sha256/AAAA",
+  shareMarkdown: () => true,
+  shareFile: () => true,
+  setTlsPins: () => undefined,
+  takePendingShare: () => JSON.stringify({ text: "from-native", subject: "" }),
+});
+installWindow({ native });
+check(
+  "有桥：secret/tls/speak/share/secure 全部转发到 PiHubNative",
+  shell.shellHasBridge() === true &&
+    shell.shellSecretRead("pihub.h.authed") === "1" &&
+    shell.shellSecretRead("missing") === "" &&
+    shell.shellSecretWrite("pihub.h.authed", "") === true &&
+    shell.shellTlsPins("h") === "sha256/AAAA" &&
+    shell.shellSetTlsPins("h", "sha256/AAAA") === true &&
+    shell.shellSpeak("hi") === true &&
+    shell.shellStopSpeak() === true &&
+    shell.shellShareText("t", "title") === true &&
+    shell.shellShareMarkdown("a.md", "# a") === true &&
+    shell.shellShareFile("a.png", "image/png", "AAAA") === true &&
+    shell.shellSetSecureScreen(true) === true,
+);
+check(
+  "桥调用参数原样透传（含 setSecureScreen 布尔）",
+  native.calls.some((c) => c.name === "secretWrite" && c.args[0] === "pihub.h.authed" && c.args[1] === "") &&
+    native.calls.some((c) => c.name === "setTlsPins" && c.args[0] === "h" && c.args[1] === "sha256/AAAA") &&
+    native.calls.some((c) => c.name === "shareFile" && c.args[0] === "a.png" && c.args[1] === "image/png" && c.args[2] === "AAAA") &&
+    native.calls.some((c) => c.name === "setSecureScreen" && c.args[0] === true),
+);
+check("原生 takePendingShare() 兜底返回解析后的对象", shell.shellTakePendingShare()?.text === "from-native");
+
+const oldShellNative = makeNative({ secretRead: () => "v" });
+oldShellNative.drop("shareFile");
+oldShellNative.drop("setSecureScreen");
+installWindow({ native: oldShellNative });
+check(
+  "老壳缺方法（typeof 能力探测）：缺 shareFile/setSecureScreen 按无桥回退，其余照常",
+  shell.shellHasMethod("shareFile") === false &&
+    shell.shellShareFile("a.png", "image/png", "AAAA") === false &&
+    shell.shellSetSecureScreen(true) === false &&
+    shell.shellSecretRead("k") === "v",
+);
+
+const throwing = makeNative({
+  secretRead: () => {
+    throw new Error("bridge boom");
+  },
+  tlsPins: () => {
+    throw new Error("bridge boom");
+  },
+});
+installWindow({ native: throwing });
+check(
+  "桥抛异常不冒泡：读类回 null / 写类回 false",
+  shell.shellSecretRead("k") === null && shell.shellTlsPins("h") === null && shell.shellSecretWrite("k", "1") === true,
+);
+
+// ---------- shellBindIncomingShare：shell-ready 竞态 + pending 排空 ----------
+
+{
+  const delivered = [];
+  // shim 后到：注册时 window 上还没有 PiHubShell，事件到了才挂上并排空 pendingShares。
+  installWindow({ native: null, shell: null });
+  const off = shell.shellBindIncomingShare((payload) => delivered.push(payload));
+  check("shim 未就绪时注册不抛且尚未收到分享", delivered.length === 0);
+  const pending = [{ text: "queued-before-ready", subject: "s" }];
+  globalThis.window.PiHubShell = {
+    onShareIncoming: null,
+    takePendingShare() {
+      return pending.length ? pending.shift() : null;
+    },
+  };
+  fireShellReady();
+  check(
+    "pihub:shell-ready 到达后挂上 onShareIncoming 并排空 pendingShare",
+    typeof globalThis.window.PiHubShell.onShareIncoming === "function" &&
+      delivered.length === 1 &&
+      delivered[0].text === "queued-before-ready" &&
+      pending.length === 0,
+  );
+  globalThis.window.PiHubShell.onShareIncoming({ text: "live-push", subject: "" });
+  check("回调挂上后 shim 的实时推送直达 handler", delivered.length === 2 && delivered[1].text === "live-push");
+  off();
+}
+
+// ---------- platform-share.js ----------
+
+{
+  const share = await load("platform-share.js");
+  // 无桥 + 无 navigator.share：canShareFiles false、markdown 无桥返回 null
+  installWindow({ native: null });
+  delete globalThis.navigator;
+  check(
+    "无桥无 Web Share：canShareFiles false / shareMarkdownText null / shareText false",
+    share.canShareFiles([{ name: "a.png", type: "image/png" }]) === false &&
+      share.shareMarkdownText("a.md", "# a") === null &&
+      share.shareText("hello", "t") === false,
+  );
+
+  installWindow({ native: makeNative({ shareFile: () => true, shareMarkdown: () => true, shareText: () => undefined }) });
+  check(
+    "薄壳桥在：canShareFiles([file]) true（走桥不论 Web Share）",
+    share.canShareFiles([{ name: "a.png", type: "image/png" }]) === true,
+  );
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const blob = {
+    name: "card.png",
+    type: "image/png",
+    arrayBuffer: async () => pngBytes.buffer,
+  };
+  const expectedBase64 = Buffer.from(pngBytes).toString("base64");
+  const okShared = await share.shareFile(blob, "分享图片");
+  const fileCall = globalThis.window.PiHubNative.calls.filter((c) => c.name === "shareFile").pop();
+  check(
+    "shareFile：Blob → base64 交桥（filename/mime/base64 全对）",
+    okShared === true && fileCall.args[0] === "card.png" && fileCall.args[1] === "image/png" && fileCall.args[2] === expectedBase64,
+  );
+  check(
+    "shareMarkdownText 有桥回桥结果；shareText 有桥走 shareText",
+    share.shareMarkdownText("a.md", "# a") === true && share.shareText("hello", "t") === true,
+  );
+
+  installWindow({ native: makeNative({ shareFile: () => false, shareMarkdown: () => false }) });
+  const rejected = await share.shareFile(blob, "分享图片");
+  check(
+    "桥返回 false（MIME 白名单/超限/落盘失败）：shareFile 回 false、shareMarkdownText 回 false（调用方给可见提示）",
+    rejected === false && share.shareMarkdownText("a.md", "# a") === false,
+  );
+
+  installWindow({ native: null });
+  globalThis.navigator = {
+    canShare: () => true,
+    share: async () => undefined,
+  };
+  check(
+    "无桥回退 Web Share：canShareFiles / shareFile 走 navigator.share（浏览器行为不变）",
+    share.canShareFiles([blob]) === true && (await share.shareFile(blob, "t")) === true,
+  );
+  delete globalThis.navigator;
+}
+
+// ---------- net.js：markAuthed / wasAuthed（Keystore 优先 + sessionStorage 回退）----------
+
+{
+  globalThis.location = { host: "hub.example.test:6768" };
+  const secrets = new Map();
+  const nativeNet = makeNative({
+    secretRead: (key) => secrets.get(key) ?? "",
+    secretWrite: (key, value) => {
+      if (value === "") secrets.delete(key);
+      else secrets.set(key, value);
+    },
+  });
+  installWindow({ native: nativeNet });
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, v),
+    removeItem: (k) => store.delete(k),
+  };
+  const net = await load("net.js");
+  net.markAuthed(true);
+  const markedInKeystore = secrets.get("pihub.hub.example.test:6768.authed") === "1" && net.wasAuthed() === true;
+  net.markAuthed(false);
+  check(
+    "薄壳：登录态标记写 Keystore（键 pihub.<host>.authed）→ 空串删键；sessionStorage 不落第二份",
+    markedInKeystore && !secrets.has("pihub.hub.example.test:6768.authed") && net.wasAuthed() === false && store.size === 0,
+  );
+
+  installWindow({ native: null });
+  store.clear();
+  net.markAuthed(true);
+  check(
+    "无桥回退 sessionStorage：pihub.authed=1，wasAuthed true",
+    store.get("pihub.authed") === "1" && net.wasAuthed() === true,
+  );
+  net.markAuthed(false);
+  check("无桥 markAuthed(false) 清 sessionStorage", !store.has("pihub.authed") && net.wasAuthed() === false);
+}
+
+// ---------- shell-secure.js：按页防截屏判定 ----------
+
+{
+  const secureCalls = [];
+  installWindow({
+    native: makeNative({
+      setSecureScreen: (enabled) => {
+        secureCalls.push(enabled);
+      },
+    }),
+  });
+  const secure = await load("shell-secure.js");
+  const elements = { login: fakeElement({ hidden: true }), settings: fakeElement({ hidden: true }), "bridge-request-modal": fakeElement({ hidden: true }) };
+  installDocument(elements);
+
+  secure.refreshSecureScreen();
+  elements.login.hidden = false;
+  secure.refreshSecureScreen();
+  elements.login.hidden = true;
+  secure.refreshSecureScreen();
+  elements.settings.hidden = false;
+  secure.refreshSecureScreen();
+  elements.settings.hidden = true;
+  secure.refreshSecureScreen();
+  elements["bridge-request-modal"].hidden = false;
+  secure.refreshSecureScreen();
+  elements["bridge-request-modal"].hidden = true;
+  secure.refreshSecureScreen();
+  check(
+    "refreshSecureScreen：会话页 false / 登录页 true / 设置弹层 true / 密码审批弹层 true / 关闭后 false",
+    JSON.stringify(secureCalls) === JSON.stringify([false, true, false, true, false, true, false]),
+    JSON.stringify(secureCalls),
+  );
+
+  installWindow({ native: null });
+  installDocument(elements);
+  const threw = (() => {
+    try {
+      secure.refreshSecureScreen();
+      return false;
+    } catch {
+      return true;
+    }
+  })();
+  check("无桥时 refreshSecureScreen 是 no-op（不抛）", threw === false);
+}
+
+// ---------- shell-share-in.js：外部分享入落当前草稿 ----------
+
+{
+  const prompt = fakeElement({ hidden: false });
+  const toastBox = fakeElement({ hidden: true });
+  installDocument({ prompt, toast: toastBox });
+  const delivered = [];
+  const pending = [];
+  installWindow({
+    native: makeNative({ takePendingShare: () => "" }),
+    shell: {
+      onShareIncoming: null,
+      takePendingShare: () => (pending.length ? pending.shift() : null),
+    },
+  });
+  const state = await load("state.js");
+  const shareIn = await load("shell-share-in.js");
+  state.state.draftKey = "s1";
+  prompt.value = "already typed";
+  shareIn.bindShareIncoming();
+  check("bindShareIncoming 挂上 shim 的 onShareIncoming", typeof globalThis.window.PiHubShell.onShareIncoming === "function");
+  globalThis.window.PiHubShell.onShareIncoming({ text: "  shared text  ", subject: "sub" });
+  check(
+    "分享文本追加进当前草稿（保留已有文字、不覆盖、不自动发送）并提示",
+    prompt.value === "already typed\nshared text" &&
+      state.state.draftsByKey.get("s1") === "already typed\nshared text" &&
+      toastBox.hidden === false &&
+      toastBox.textContent.length > 0,
+  );
+  const afterFirst = prompt.value;
+  globalThis.window.PiHubShell.onShareIncoming({ text: "shared text", subject: "sub" });
+  check("同一次投递去重（去重窗口内不重复追加）", prompt.value === afterFirst);
+  globalThis.window.PiHubShell.onShareIncoming({ text: "   ", subject: "" });
+  check("空文本分享直接忽略", prompt.value === afterFirst);
+  delivered.length = 0;
+  shareIn.bindShareIncoming(); // 绑定幂等（重复调用不炸、不重复落字）
+  check("重复 bindShareIncoming 幂等", prompt.value === afterFirst && delivered.length === 0);
+}
+
+// ---------- shell-tls-pin.js：按现有设置存储（localStorage pihub.tlsPins）+ 启动同步给薄壳 ----------
+
+{
+  const ls = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => ls.set(k, v),
+    removeItem: (k) => ls.delete(k),
+  };
+  const pinCalls = [];
+  const shellPinsStore = new Map();
+  installWindow({
+    native: makeNative({
+      setTlsPins: (host, csv) => {
+        pinCalls.push([host, csv]);
+        if (csv) shellPinsStore.set(host, csv);
+        else shellPinsStore.delete(host);
+      },
+      tlsPins: (host) => shellPinsStore.get(host) ?? "",
+    }),
+  });
+  const tlsPin = await load("shell-tls-pin.js");
+
+  check("normalizePinList：trim / 去空 / 去重", JSON.stringify(tlsPin.normalizePinList(" a , ,b,a ")) === JSON.stringify(["a", "b"]));
+
+  const saved = tlsPin.setHostTlsPins("Hub.Example.test:6768", "sha256/AAA, sha256/BBB");
+  const storedMap = JSON.parse(ls.get("pihub.tlsPins") ?? "{}");
+  check(
+    "setHostTlsPins：落现有设置存储（host 归一化）+ 推送薄壳 setTlsPins + 读回壳侧现值",
+    saved?.host === "hub.example.test:6768" &&
+      saved.shellSynced === true &&
+      saved.shellPins === "sha256/AAA,sha256/BBB" &&
+      JSON.stringify(storedMap["hub.example.test:6768"]) === JSON.stringify(["sha256/AAA", "sha256/BBB"]) &&
+      pinCalls.some(([h, csv]) => h === "hub.example.test:6768" && csv === "sha256/AAA,sha256/BBB"),
+  );
+  check(
+    "tlsPinsFor / syncTlsPinsToShell：读存储列表 + boot 时把已登记主机的 pin 推给薄壳",
+    JSON.stringify(tlsPin.tlsPinsFor("HUB.example.test:6768")) === JSON.stringify(["sha256/AAA", "sha256/BBB"]) &&
+      tlsPin.syncTlsPinsToShell() === true &&
+      pinCalls.some(([h, csv]) => h === "hub.example.test:6768" && csv === "sha256/AAA,sha256/BBB"),
+  );
+  const cleared = tlsPin.setHostTlsPins("hub.example.test:6768", "");
+  check(
+    "setHostTlsPins 空列表 = 清空（存储键删掉 + 推空 CSV 给壳）",
+    cleared.shellSynced === true && !(ls.get("pihub.tlsPins") ?? "").includes("hub.example.test:6768") && tlsPin.tlsPinsFor("hub.example.test:6768").length === 0,
+  );
+
+  installWindow({ native: null });
+  const browserOnly = tlsPin.setHostTlsPins("h2", "sha256/CCC");
+  check(
+    "无桥（浏览器直连）：pin 只落设置存储、shellSynced=false / shellPins=null，sync 静默忽略",
+    browserOnly?.shellSynced === false &&
+      browserOnly?.shellPins === null &&
+      JSON.stringify(tlsPin.tlsPinsFor("h2")) === JSON.stringify(["sha256/CCC"]) &&
+      tlsPin.syncTlsPinsToShell() === false,
+  );
+}
+
+// ---------- style.css：env() 直写点只作 --safe-* 默认/兜底 ----------
+
+{
+  const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
+  // 注释里的 env() 说明不算直写点（按行数对齐地抹掉块注释）
+  const cssText = rawCss.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, " "));
+  const css = cssText.split("\n");
+  const envLines = css.map((line, i) => ({ line, no: i + 1 })).filter(({ line }) => /env\(/.test(line));
+  const bad = envLines.filter(({ line }) => {
+    if (/--safe-top:\s*env\(|--safe-bottom:\s*env\(/.test(line)) return false; // 变量默认值
+    if (/var\(--safe-(top|bottom),\s*env\(/.test(line)) return false; // 变量兜底
+    return true;
+  });
+  check(
+    "style.css：env() 只出现在 --safe-* 默认定义或 var(--safe-*, env(...)) 兜底，无直写点",
+    envLines.length >= 3 && bad.length === 0,
+    bad.map(({ no, line }) => `${no}:${line.trim()}`).join(" | "),
+  );
+  check(
+    "style.css：分享卡片底栏内边距走 var(--safe-bottom, ...)（薄壳注入的 --safe-bottom 生效）",
+    /padding: 12px 16px calc\(16px \+ var\(--safe-bottom, env\(safe-area-inset-bottom, 0px\)\)\);/.test(rawCss),
+  );
+}
+
+// ---------- dialogs.js 静态：朗读优先走薄壳桥、无桥保持 speechSynthesis ----------
+
+{
+  const dialogs = fs.readFileSync(path.join(WEB, "dialogs.js"), "utf8");
+  check(
+    "dialogs.js toggleSpeak：有 speak/stopSpeak 桥优先走壳，无桥保持 window.speechSynthesis（state.speakingItem 语义不变）",
+    /shellHasMethod\("speak"\) && shellHasMethod\("stopSpeak"\)/.test(dialogs) &&
+      /if \(bridged\) shellStopSpeak\(\);/.test(dialogs) &&
+      /shellSpeak\(text\);/.test(dialogs) &&
+      dialogs.includes("new SpeechSynthesisUtterance(text)") &&
+      dialogs.includes("synth.cancel();"),
+  );
+  const app = fs.readFileSync(path.join(WEB, "app.js"), "utf8");
+  check(
+    "app.js：wire 挂外部分享入、登录页进出同步按页防截屏",
+    app.includes("bindShareIncoming();") && app.includes("refreshSecureScreen();"),
+  );
+}
+
+console.log(failures ? `FAIL ${failures} 项` : "ALL PASS");
+process.exit(failures ? 1 : 0);

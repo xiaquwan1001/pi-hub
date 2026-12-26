@@ -3,8 +3,8 @@
 // 键命名空间：common / app / drawer / composer / settings / time / error.<code>（i18n-r1 RESEARCH §6.2）。
 // 占位符统一 `{name}`；值里不得含 HTML 标签（DOM 写入一律走 textContent）。
 // 排版压缩（user-todo-20261220-r2 n4-web）：为守住 web-modules S2 的 800 行/模块上限，去空行并两键一行；键名与值一字未改。
-import "./i18n/tutorial.zh-CN.js"; import "./i18n/rewind.zh-CN.js"; import "./i18n/attach-drop.zh-CN.js"; import "./i18n/boot-gui.zh-CN.js"; import "./i18n/share-card.zh-CN.js"; import "./i18n/termination.zh-CN.js"; import "./i18n/pi-config.zh-CN.js"; import "./i18n/plugin-admin.zh-CN.js"; import "./i18n/net-stream.zh-CN.js"; import "./i18n/migrated.zh-CN.js"; import "./i18n/group-ux.zh-CN.js";
-const TUTORIAL_ZH_CN = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN, REWIND_ZH_CN = globalThis.PIHUB_I18N_REWIND_ZH_CN, ATTACH_DROP_ZH_CN = globalThis.PIHUB_I18N_ATTACH_DROP_ZH_CN, BOOT_GUI_ZH_CN = globalThis.PIHUB_I18N_BOOT_GUI_ZH_CN, SHARE_CARD_ZH_CN = globalThis.PIHUB_I18N_SHARE_CARD_ZH_CN, TERMINATION_ZH_CN = globalThis.PIHUB_I18N_TERMINATION_ZH_CN, PI_CONFIG_ZH_CN = globalThis.PIHUB_I18N_PI_CONFIG_ZH_CN, PLUGIN_ADMIN_ZH_CN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_ZH_CN; const NET_STREAM_ZH_CN = globalThis.PIHUB_I18N_NET_STREAM_ZH_CN; const MIGRATED_ZH_CN = globalThis.PIHUB_I18N_MIGRATED_ZH_CN; const GROUP_UX_ZH_CN = globalThis.PIHUB_I18N_GROUP_UX_ZH_CN;
+import "./i18n/tutorial.zh-CN.js"; import "./i18n/rewind.zh-CN.js"; import "./i18n/attach-drop.zh-CN.js"; import "./i18n/boot-gui.zh-CN.js"; import "./i18n/share-card.zh-CN.js"; import "./i18n/termination.zh-CN.js"; import "./i18n/pi-config.zh-CN.js"; import "./i18n/plugin-admin.zh-CN.js"; import "./i18n/net-stream.zh-CN.js"; import "./i18n/migrated.zh-CN.js"; import "./i18n/group-ux.zh-CN.js"; import "./i18n/shell.zh-CN.js";
+const TUTORIAL_ZH_CN = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN, REWIND_ZH_CN = globalThis.PIHUB_I18N_REWIND_ZH_CN, ATTACH_DROP_ZH_CN = globalThis.PIHUB_I18N_ATTACH_DROP_ZH_CN, BOOT_GUI_ZH_CN = globalThis.PIHUB_I18N_BOOT_GUI_ZH_CN, SHARE_CARD_ZH_CN = globalThis.PIHUB_I18N_SHARE_CARD_ZH_CN, TERMINATION_ZH_CN = globalThis.PIHUB_I18N_TERMINATION_ZH_CN, PI_CONFIG_ZH_CN = globalThis.PIHUB_I18N_PI_CONFIG_ZH_CN, PLUGIN_ADMIN_ZH_CN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_ZH_CN; const NET_STREAM_ZH_CN = globalThis.PIHUB_I18N_NET_STREAM_ZH_CN; const MIGRATED_ZH_CN = globalThis.PIHUB_I18N_MIGRATED_ZH_CN; const GROUP_UX_ZH_CN = globalThis.PIHUB_I18N_GROUP_UX_ZH_CN, SHELL_ZH_CN = globalThis.PIHUB_I18N_SHELL_ZH_CN;
 export const ZH_CN = {
   // ---------- common ----------
   "common.close": "关闭",
@@ -796,5 +796,5 @@ export const ZH_CN = {
   "ops.diagEmpty": "暂无诊断数据",
   "ops.doctorLine": "pi {pi} · models {models} · 会话目录 {sessions}",
   "error.operator_required": "该操作需要运维授权（operator）；未授权的网页会话保持只读，请在主机运行 `pi-hub web` 重新打开浏览器完成授权",
-  ...TUTORIAL_ZH_CN, ...REWIND_ZH_CN, ...ATTACH_DROP_ZH_CN, ...BOOT_GUI_ZH_CN, ...SHARE_CARD_ZH_CN, ...TERMINATION_ZH_CN, ...PI_CONFIG_ZH_CN, ...PLUGIN_ADMIN_ZH_CN, ...NET_STREAM_ZH_CN, ...MIGRATED_ZH_CN, ...GROUP_UX_ZH_CN,
+  ...TUTORIAL_ZH_CN, ...REWIND_ZH_CN, ...ATTACH_DROP_ZH_CN, ...BOOT_GUI_ZH_CN, ...SHARE_CARD_ZH_CN, ...TERMINATION_ZH_CN, ...PI_CONFIG_ZH_CN, ...PLUGIN_ADMIN_ZH_CN, ...NET_STREAM_ZH_CN, ...MIGRATED_ZH_CN, ...GROUP_UX_ZH_CN, ...SHELL_ZH_CN,
 };

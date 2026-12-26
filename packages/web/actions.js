@@ -290,7 +290,8 @@ export async function shareSession(id = state.sessionId) {
     const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
     const file = new File([blob], name, { type: blob.type || "text/html" });
     if (canShareFiles([file])) {
-      await shareFile(file, t("actions.shareTitle", { title }));
+      // 薄壳桥回 false 时给可见失败提示（同一次不重复弹两个错）
+      if (!(await shareFile(file, t("actions.shareTitle", { title })))) showError(t("actions.shareFailed", { message: t("shell.shareFailed") }));
       return;
     }
     downloadBlob(blob, name);

@@ -78,6 +78,8 @@ export const STORE_KEYS = {
   workspaceGroups: "pihub.workspaceGroups",
   /** 排队改序/切 kind 的丢失面警告已确认「不再提示」（queue-reorder-r1 Stage 2）。 */
   queueReorderWarned: "pihub.queueReorderWarned",
+  /** 主机证书指纹（T7/L3-2，shell-tls-pin.js）：host → pin 列表 JSON；启动时推给薄壳 `setTlsPins`（无桥忽略）。 */
+  tlsPins: "pihub.tlsPins",
 };
 
 /** sessionStorage：上次是否已登录（只为决定首帧画哪屏）。 */

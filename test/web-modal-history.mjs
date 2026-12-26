@@ -836,6 +836,10 @@ if (SELFTEST) {
   // 行为阴控：临时副本删 openModal 的 pushState ⇒ 打开后历史不入栈
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-modal-history-"));
   try {
+    // modal-focus.js 的副作用依赖（T7 按页防截屏）：临时副本目录里也要有，否则行为阴控 import 会 ERR_MODULE_NOT_FOUND
+    for (const dep of ["shell-secure.js", "platform-shell.js"]) {
+      fs.copyFileSync(path.join(WEB, dep), path.join(tmpDir, dep));
+    }
     const noPushPath = path.join(tmpDir, "modal-focus-nopush.js");
     fs.writeFileSync(
       noPushPath,

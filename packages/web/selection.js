@@ -20,6 +20,7 @@ import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
 import { confirmDialog } from "./confirm-dialog.js";
 import { bindShareCard } from "./share-card.js";
+import { shareMarkdownText } from "./platform-share.js";
 import { copyText } from "./clipboard.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import {
@@ -283,14 +284,23 @@ export function closeSharePreview() {
 
 registerModalCloser("share-preview", closeSharePreview);
 
-/** 下载分享 markdown（与安卓 `writeShareMarkdown` 的文件名口径一致）。 */
+/** 分享/下载分享 markdown（与安卓 `writeShareMarkdown` 的文件名口径一致）。
+ * 薄壳里有 `shareMarkdown` 桥 ⇒ 直接交系统分享面板（壳落盘 cache/share + FileProvider）；
+ * 无桥或浏览器直连 ⇒ 保持原下载行为（`shared === null`）。 */
 export function downloadShareMarkdown() {
   if (!sharePreviewText) return;
+  const filename = shareFileMarkdownName();
+  const shared = shareMarkdownText(filename, sharePreviewText);
+  if (shared === true) return;
+  if (shared === false) {
+    toast(t("shell.shareFailed"));
+    return;
+  }
   const blob = new Blob([sharePreviewText], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = shareFileMarkdownName();
+  a.download = filename;
   document.body.append(a);
   a.click();
   a.remove();

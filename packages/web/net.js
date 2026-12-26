@@ -20,6 +20,7 @@ import {
 } from "./protocol-client.js";
 import { t } from "./i18n.js";
 import { serverStatusView } from "./model-status-view.js";
+import { shellSecretRead, shellSecretWrite } from "./platform-shell.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -626,8 +627,21 @@ export function hideError() {
   $("error-banner").hidden = true;
 }
 
-/** 记住「上次是已登录」：首帧据此直接给 App 骨架，不用先闪一下登录页。 */
+/**
+ * 登录态标记的 Keystore 键（T7/L3-1）：`pihub.<host>.authed`。web 的真实凭据是服务端 HttpOnly Cookie
+ * （JS 拿不到、也不该落盘），所以走 Keystore 的只有这枚「上次已登录」标记；按 host 隔离避免多主机串号。
+ */
+function authedSecretKey() {
+  const host = typeof location !== "undefined" && location.host ? location.host : "local";
+  return `pihub.${host}.authed`;
+}
+
+/**
+ * 记住「上次是已登录」：首帧据此直接给 App 骨架，不用先闪一下登录页。
+ * 薄壳里走 Keystore（`PiHubNative.secretWrite`，空串=删键）；无桥/写失败回退原来的 sessionStorage。
+ */
 export function markAuthed(on) {
+  if (shellSecretWrite(authedSecretKey(), on ? "1" : "")) return;
   try {
     if (on) sessionStorage.setItem(AUTHED_KEY, "1");
     else sessionStorage.removeItem(AUTHED_KEY);
@@ -637,6 +651,9 @@ export function markAuthed(on) {
 }
 
 export function wasAuthed() {
+  // 薄壳里读 Keystore（null = 没有桥）；无桥保持原 sessionStorage 口径。
+  const stored = shellSecretRead(authedSecretKey());
+  if (stored !== null) return stored === "1";
   try {
     return sessionStorage.getItem(AUTHED_KEY) === "1";
   } catch {

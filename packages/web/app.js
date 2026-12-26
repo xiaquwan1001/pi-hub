@@ -17,6 +17,7 @@ import { bindCwdPicker } from "./cwd-picker.js";
 import { endpointPath } from "./protocol-path.js";
 import { resetNegotiationState } from "./protocol-client.js";
 import { t, tError } from "./i18n.js";
+import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
 
 export function handleEvent(ev) {
   switch (ev.type) {
@@ -209,12 +210,12 @@ export function handleEvent(ev) {
   }
 }
 export function showLogin(message) {
-  $("boot")?.remove();
-  $("app").hidden = true;
+  $("boot")?.remove(); $("app").hidden = true;
   // 更新横幅现在是 `<body>` 直接子节点（不再继承 `#app` 的 hidden）：退出登录时得自己收起来，
   // 否则登录页上方会挂着一条「有新版本」提示
   $("update-banner").hidden = true;
   $("login").hidden = false;
+  refreshSecureScreen(); // T7/L3-7：登录页含令牌输入 ⇒ 薄壳按页 FLAG_SECURE 开（无桥 no-op）
   if (message) {
     $("login-error").textContent = message;
     $("login-error").hidden = false;
@@ -223,9 +224,8 @@ export function showLogin(message) {
 }
 
 function showApp() {
-  $("boot")?.remove();
-  $("login").hidden = true;
-  $("app").hidden = false;
+  $("boot")?.remove(); $("login").hidden = true; $("app").hidden = false;
+  refreshSecureScreen(); // T7/L3-7：离开登录页 ⇒ 收起 FLAG_SECURE（设置/密码弹层进出时各自再刷新）
   // 折叠态跨刷新保持：先回放上次的选择，再让 CSS 根据 body class 收缩布局。
   state.sidebarCollapsed = store(STORE_KEYS.sidebarCollapsed) === "1";
   dialogs.applySidebarCollapsed();
@@ -264,7 +264,7 @@ async function logout() {
 
 function wire() {
   linkModules(); // 必须最先（模块里的上行回调是 let，注入前调用会抛）
-  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker();
+  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell();
 }
 
 // ---------- 启动 ----------

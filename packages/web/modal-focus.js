@@ -17,6 +17,9 @@
 // 兼容（multiplatform-adapt-r1 W-1）：modalOpened(modal) / modalClosed(modal) 仍保留，
 // 只做旧调用点的焦点进入/还回，不碰栈与历史。
 
+// T7 切换前置：敏感弹层开关后同步薄壳按页防截屏（无桥 no-op；只看 DOM，不重入本模块）。
+import { refreshSecureScreen } from "./shell-secure.js";
+
 const FOCUSABLE = [
   "a[href]",
   "button:not([disabled])",
@@ -321,6 +324,7 @@ export function openModal(idOrEl, options = {}) {
   bindNativeDialog(el);
   showModalElement(el);
   focusFirstIn(el, opener);
+  refreshSecureScreen(); // T7/L3-7：敏感弹层（设置/密码审批）打开 ⇒ 薄壳按页 FLAG_SECURE（无桥 no-op）
   return true;
 }
 
@@ -334,6 +338,7 @@ export function closeModal(idOrEl, options = {}) {
   const index = modalStack.findIndex((entry) => entry.id === id);
   if (index < 0) {
     hideModalElement(el);
+    refreshSecureScreen();
     return false;
   }
   const [entry] = modalStack.splice(index, 1);
@@ -341,6 +346,7 @@ export function closeModal(idOrEl, options = {}) {
   hideModalElement(entry.el);
   if (modalStack.length === 0) restoreBackgroundInert();
   restoreOpener(entry.el, entry.opener);
+  refreshSecureScreen(); // T7/L3-7：敏感弹层关闭 ⇒ 收起薄壳 FLAG_SECURE（其余敏感弹层还开着则保持）
   const fromHistory = options.fromHistory === true || closingFromHistory;
   if (entry.pushed) {
     if (fromHistory) {

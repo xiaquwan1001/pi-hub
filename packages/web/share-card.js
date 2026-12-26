@@ -245,7 +245,8 @@ async function shareShareCardImage() {
     shareCardBlob = blob;
     const file = new File([blob], shareCardPngName(), { type: "image/png" });
     if (canShareFiles([file])) {
-      await shareFile(file, t("shareCard.title"));
+      // 薄壳桥回 false（MIME/大小/落盘被拒）也要可见提示，不能静默失败
+      if (!(await shareFile(file, t("shareCard.title")))) showError(t("shareCard.shareFailed", { message: t("shell.shareFailed") }));
       return;
     }
     downloadBlob(blob, file.name);

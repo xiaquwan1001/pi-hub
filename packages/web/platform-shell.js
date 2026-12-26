@@ -1,0 +1,160 @@
+// web 端 L3 薄壳桥适配（maintenance-slim-r2 T7/D10 切换前置）：`window.PiHubNative`（ShellBridge 的
+// `@JavascriptInterface`）与 `window.PiHubShell`（shell-shim.js 语义垫片）访问**只在这里写一份**；
+// 业务/渲染层只问语义（能不能写 Keystore / 分享 / 朗读 / 防截屏），不直接碰桥对象。
+//
+// 无桥（普通浏览器直连）时每个入口都返回 `null`/`false` 并保持原 web 行为；每个桥方法都先做
+// `typeof ... === "function"` 能力探测（老薄壳缺方法按无桥回退），调用异常一律吞掉返回失败
+// （桥调用失败不能把聊天页打崩）。
+"use strict";
+
+/** 薄壳桥对象（`window.PiHubNative`）：无 `window` / 无桥返回 null。 */
+function bridge() {
+  if (typeof window === "undefined") return null;
+  const native = window.PiHubNative;
+  return native && typeof native === "object" ? native : null;
+}
+
+/** 薄壳语义垫片（`window.PiHubShell`，`onPageFinished` 注入）：未就绪返回 null。 */
+function shim() {
+  if (typeof window === "undefined") return null;
+  const shell = window.PiHubShell;
+  return shell && typeof shell === "object" ? shell : null;
+}
+
+/** 桥是否在场（检测到 `window.PiHubNative`）。 */
+export function shellHasBridge() {
+  return bridge() !== null;
+}
+
+/** 桥是否提供某个方法（`typeof` 能力探测；缺方法 = 老壳/浏览器，调用方走原路径）。 */
+export function shellHasMethod(name) {
+  const native = bridge();
+  if (!native || typeof name !== "string") return false;
+  try {
+    return typeof native[name] === "function";
+  } catch {
+    return false;
+  }
+}
+
+/** 调桥方法拿返回值；无桥/无方法/抛异常一律 undefined。 */
+function invoke(name, args) {
+  if (!shellHasMethod(name)) return undefined;
+  try {
+    return bridge()[name](...args);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 调桥的 void 方法：无异常即成功；无桥/无方法/抛异常返回 false。 */
+function invokeOk(name, args) {
+  if (!shellHasMethod(name)) return false;
+  try {
+    bridge()[name](...args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Keystore 读键：有桥返回字符串（空串=无值）；无桥/读失败返回 null（调用方回退原存储）。 */
+export function shellSecretRead(key) {
+  const value = invoke("secretRead", [String(key ?? "")]);
+  return typeof value === "string" ? value : null;
+}
+
+/** Keystore 写键（空串=删键）。返回是否走成了桥（false ⇒ 调用方回退原存储）。 */
+export function shellSecretWrite(key, value) {
+  return invokeOk("secretWrite", [String(key ?? ""), String(value ?? "")]);
+}
+
+/** 主机 TLS pin（CSV）：有桥返回字符串（空串=无 pin）；无桥返回 null。 */
+export function shellTlsPins(host) {
+  const value = invoke("tlsPins", [String(host ?? "")]);
+  return typeof value === "string" ? value : null;
+}
+
+/** 注册/清空主机 TLS pin（CSV，空=清空）；归一与校验由壳侧 TlsPin 做。返回是否走成了桥。 */
+export function shellSetTlsPins(host, pinsCsv) {
+  return invokeOk("setTlsPins", [String(host ?? ""), String(pinsCsv ?? "")]);
+}
+
+/** 薄壳 TTS 朗读（一次性整段文本，壳内自行分句）；无桥返回 false。 */
+export function shellSpeak(text) {
+  return invokeOk("speak", [String(text ?? "")]);
+}
+
+/** 停止薄壳 TTS 朗读；无桥返回 false。 */
+export function shellStopSpeak() {
+  return invokeOk("stopSpeak", []);
+}
+
+/** 纯文本系统分享（`ACTION_SEND text/plain`）；无桥返回 false。 */
+export function shellShareText(text, title) {
+  return invokeOk("shareText", [String(text ?? ""), String(title ?? "")]);
+}
+
+/** markdown 文件系统分享（壳落盘 cache/share + FileProvider chooser）；返回值 false = 失败。 */
+export function shellShareMarkdown(filename, text) {
+  return invoke("shareMarkdown", [String(filename ?? ""), String(text ?? "")]) === true;
+}
+
+/** 二进制文件系统分享（PNG 卡片 / HTML 导出等；base64 正文，MIME 白名单在壳侧）；false = 失败/不支持。 */
+export function shellShareFile(filename, mime, base64Data) {
+  return invoke("shareFile", [String(filename ?? ""), String(mime ?? ""), String(base64Data ?? "")]) === true;
+}
+
+/** 按页防截屏（FLAG_SECURE）：含令牌/凭据页面进入开、离开关；无桥 no-op。 */
+export function shellSetSecureScreen(enabled) {
+  return invokeOk("setSecureScreen", [enabled === true]);
+}
+
+/** 取一条待处理的外部分享：shim 的 pendingShares 优先，原生 `takePendingShare()` 兜底。无则 null。 */
+export function shellTakePendingShare() {
+  const shell = shim();
+  if (shell && typeof shell.takePendingShare === "function") {
+    try {
+      const payload = shell.takePendingShare();
+      if (payload) return payload;
+    } catch {
+      // 落到原生兜底
+    }
+  }
+  const raw = invoke("takePendingShare", []);
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** 一次排空上限：防止壳侧异常返回无穷多 pending 把页面卡死。 */
+const SHARE_DRAIN_MAX = 8;
+
+/**
+ * 注册外部分享入回调（`PiHubShell.onShareIncoming`），返回取消函数。
+ * 竞态：薄壳在 `onPageFinished` 才注入 shell-shim（此时 web app.js 已跑完 boot）⇒ 这里同时听
+ * `pihub:shell-ready`，事件到就挂回调；若回调挂上前已有排队/待取的分享，用 `takePendingShare()` 排空。
+ */
+export function shellBindIncomingShare(handler) {
+  if (typeof handler !== "function" || typeof window === "undefined") return () => {};
+  const drain = () => {
+    for (let i = 0; i < SHARE_DRAIN_MAX; i += 1) {
+      const payload = shellTakePendingShare();
+      if (!payload) return;
+      handler(payload);
+    }
+  };
+  const attach = () => {
+    const shell = shim();
+    if (shell) shell.onShareIncoming = handler;
+    drain();
+  };
+  attach();
+  if (typeof window.addEventListener === "function") window.addEventListener("pihub:shell-ready", attach);
+  return () => {
+    if (typeof window.removeEventListener === "function") window.removeEventListener("pihub:shell-ready", attach);
+  };
+}

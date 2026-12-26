@@ -23,6 +23,9 @@ import { bindMsgContextMenu, linkMsgMenu } from "./msg-menu.js";
 // rewind-any-point-r1（N6）：任意点位回退弹层 + 直达二次确认（走既有 rewindSessionAt → /tree，不 /fork）。
 import { confirmRewindEntry, openRewindPicker } from "./rewind-picker.js";
 import { shareFileMarkdownName, shareTurnMarkdown } from "./selection-model.js";
+// T7 切换前置：朗读优先走薄壳 TTS 桥（`speak/stopSpeak`），无桥保持 `window.speechSynthesis`；分享 markdown 走分享桥。
+import { shellHasMethod, shellSpeak, shellStopSpeak } from "./platform-shell.js";
+import { shareMarkdownText } from "./platform-share.js";
 import { workspaceMenuActions } from "./model-menu.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 // D11（dispatch-r14 W-MULTI）：消息菜单「选择此轮」→ 轮次多选态；工具条/预览面板绑定在这里接入（app.js 不动）。
@@ -123,21 +126,31 @@ export function rewindLastTurn() {
   toast(t("dialogs.nothingToRewind"));
 }
 
-/** 朗读/停止一条 assistant 消息（TTS；与安卓同一交互：进行中再点即停）。 */
+/** 朗读/停止一条 assistant 消息（TTS；与安卓同一交互：进行中再点即停）。
+ * 薄壳里有 `speak/stopSpeak` 桥就优先走壳（系统 TTS 引擎）；无桥保持 `window.speechSynthesis`。
+ * `state.speakingItem` 语义不变：点中的那条记在这里，再点即停并清空（或播完 onend/onerror 清空）。 */
 function toggleSpeak(item) {
+  const bridged = shellHasMethod("speak") && shellHasMethod("stopSpeak");
   const synth = window.speechSynthesis;
-  if (!synth || typeof window.SpeechSynthesisUtterance !== "function") {
+  if (!bridged && (!synth || typeof window.SpeechSynthesisUtterance !== "function")) {
     toast(t("dialogs.speakUnsupported"));
     return;
   }
   if (state.speakingItem === item) {
-    synth.cancel();
+    if (bridged) shellStopSpeak();
+    else synth.cancel();
     state.speakingItem = null;
     return;
   }
   const text = speechText(item.text);
   if (!text) {
     toast(t("dialogs.speakNoText"));
+    return;
+  }
+  if (bridged) {
+    shellStopSpeak(); // 换句朗读先停旧句（每次都停，状态里记不记得旧条目都保证不叠音）
+    state.speakingItem = item;
+    shellSpeak(text);
     return;
   }
   synth.cancel();
@@ -205,7 +218,10 @@ export async function runMsgAction(act, item) {
       toast(t("dialogs.shareEmpty"));
       return;
     }
-    downloadMarkdownText(markdown, shareFileMarkdownName());
+    const filename = shareFileMarkdownName();
+    const shared = shareMarkdownText(filename, markdown);
+    if (shared === false) toast(t("shell.shareFailed"));
+    else if (shared !== true) downloadMarkdownText(markdown, filename);
     return;
   }
   if (act === "editAndSend") {

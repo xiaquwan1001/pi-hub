@@ -1,8 +1,8 @@
 // pi hub 网页端英文（en）键表：键集合必须与 `i18n.zh-CN.js` 逐键相等（`check-i18n.mjs --web` 机检）。
 // 纯数据叶子（副作用 import 经典脚本化的教程/回退键表 `i18n/*.en.js`）；占位符集合必须与中文表一致；值里不得含 HTML 标签。
 // 排版压缩（user-todo-20261220-r2 n4-web）：为守住 web-modules S2 的 800 行/模块上限，去空行并两键一行；键名与值一字未改。
-import "./i18n/tutorial.en.js"; import "./i18n/rewind.en.js"; import "./i18n/attach-drop.en.js"; import "./i18n/boot-gui.en.js"; import "./i18n/share-card.en.js"; import "./i18n/termination.en.js"; import "./i18n/pi-config.en.js"; import "./i18n/plugin-admin.en.js"; import "./i18n/net-stream.en.js"; import "./i18n/migrated.en.js"; import "./i18n/group-ux.en.js";
-const TUTORIAL_EN = globalThis.PIHUB_I18N_TUTORIAL_EN, REWIND_EN = globalThis.PIHUB_I18N_REWIND_EN, ATTACH_DROP_EN = globalThis.PIHUB_I18N_ATTACH_DROP_EN, BOOT_GUI_EN = globalThis.PIHUB_I18N_BOOT_GUI_EN, SHARE_CARD_EN = globalThis.PIHUB_I18N_SHARE_CARD_EN, TERMINATION_EN = globalThis.PIHUB_I18N_TERMINATION_EN, PI_CONFIG_EN = globalThis.PIHUB_I18N_PI_CONFIG_EN, PLUGIN_ADMIN_EN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_EN; const NET_STREAM_EN = globalThis.PIHUB_I18N_NET_STREAM_EN; const MIGRATED_EN = globalThis.PIHUB_I18N_MIGRATED_EN; const GROUP_UX_EN = globalThis.PIHUB_I18N_GROUP_UX_EN;
+import "./i18n/tutorial.en.js"; import "./i18n/rewind.en.js"; import "./i18n/attach-drop.en.js"; import "./i18n/boot-gui.en.js"; import "./i18n/share-card.en.js"; import "./i18n/termination.en.js"; import "./i18n/pi-config.en.js"; import "./i18n/plugin-admin.en.js"; import "./i18n/net-stream.en.js"; import "./i18n/migrated.en.js"; import "./i18n/group-ux.en.js"; import "./i18n/shell.en.js";
+const TUTORIAL_EN = globalThis.PIHUB_I18N_TUTORIAL_EN, REWIND_EN = globalThis.PIHUB_I18N_REWIND_EN, ATTACH_DROP_EN = globalThis.PIHUB_I18N_ATTACH_DROP_EN, BOOT_GUI_EN = globalThis.PIHUB_I18N_BOOT_GUI_EN, SHARE_CARD_EN = globalThis.PIHUB_I18N_SHARE_CARD_EN, TERMINATION_EN = globalThis.PIHUB_I18N_TERMINATION_EN, PI_CONFIG_EN = globalThis.PIHUB_I18N_PI_CONFIG_EN, PLUGIN_ADMIN_EN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_EN; const NET_STREAM_EN = globalThis.PIHUB_I18N_NET_STREAM_EN; const MIGRATED_EN = globalThis.PIHUB_I18N_MIGRATED_EN; const GROUP_UX_EN = globalThis.PIHUB_I18N_GROUP_UX_EN, SHELL_EN = globalThis.PIHUB_I18N_SHELL_EN;
 export const EN = {
   // ---------- common ----------
   "common.close": "Close",
@@ -796,5 +796,5 @@ export const EN = {
   "ops.diagEmpty": "No diagnostics data",
   "ops.doctorLine": "pi {pi} · models {models} · sessions dir {sessions}",
   "error.operator_required": "This action requires operator authorization; unauthorized web sessions stay read-only. Run `pi-hub web` on the host and reopen the browser to authorize.",
-  ...TUTORIAL_EN, ...REWIND_EN, ...ATTACH_DROP_EN, ...BOOT_GUI_EN, ...SHARE_CARD_EN, ...TERMINATION_EN, ...PI_CONFIG_EN, ...PLUGIN_ADMIN_EN, ...NET_STREAM_EN, ...MIGRATED_EN, ...GROUP_UX_EN,
+  ...TUTORIAL_EN, ...REWIND_EN, ...ATTACH_DROP_EN, ...BOOT_GUI_EN, ...SHARE_CARD_EN, ...TERMINATION_EN, ...PI_CONFIG_EN, ...PLUGIN_ADMIN_EN, ...NET_STREAM_EN, ...MIGRATED_EN, ...GROUP_UX_EN, ...SHELL_EN,
 };

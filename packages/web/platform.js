@@ -8,6 +8,7 @@ const platformLocale = globalThis.PIHUB_PLATFORM_LOCALE;
 
 export const systemLanguages = platformLocale.systemLanguages;
 export const resolveLocale = platformLocale.resolveLocale;
-export { canShareFiles, shareFile } from "./platform-share.js";
+export { canShareFiles, shareFile, shareText, shareMarkdownText } from "./platform-share.js";
+export { shellHasBridge, shellHasMethod, shellSecretRead, shellSecretWrite, shellTlsPins, shellSetTlsPins, shellSpeak, shellStopSpeak, shellShareText, shellShareMarkdown, shellShareFile, shellSetSecureScreen, shellTakePendingShare, shellBindIncomingShare } from "./platform-shell.js";
 export { observeResize } from "./platform-observe.js";
 export { registerServiceWorker } from "./platform-sw.js";
