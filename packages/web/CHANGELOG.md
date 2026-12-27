@@ -1,5 +1,11 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.2 — 2026-12-27（点锚定浮层定位/ApiError 导入/用户气泡对比度）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- `anchored-popup.js#positionPopup` 修复点锚点提前返回未写回 `left/top`（消息长按/右键菜单恒 `-9999px`）；`composer.js` 导入 `ApiError`（`net.js` 导出）；薄壳 Light 用户气泡显式浅色正文。
+
 ## v0.85.1 — 2026-12-27（T14 真机第三轮修复：返回逐级/消息长按/Light 掩码卡）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。

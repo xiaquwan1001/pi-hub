@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.85.2 — 2026-12-27（T14 真机 R4 根因修复：点锚定浮层定位/ composer ApiError 导入/用户气泡对比度；消费 protocol 1.22.0 / web 0.85.2 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.85.2 | 0.85.2 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **点锚定浮层定位修复（真机 R4 根因）**：`anchored-popup.js#positionPopup` 的指针点锚点分支提前 `return` 导致 `#ctx-menu`（消息长按/右键）恒留在 `left:-9999px`；改为点锚点与元素锚点统一写回 `left/top`，并补 `test/web-render.mjs` RW6 断言。
+- **`composer.js` 导入 `ApiError`**（`net.js` 导出）：修复「无会话且无 cwd」路径 `ReferenceError: ApiError is not defined` 导致 toast 报错。
+- **用户气泡 Light 主题对比度**：`html.pihub-shell .msg.user .bubble` 固定深底显式浅色正文。
+- **验收**：`web-render`/`web-ui`/`web-shell-bridge`/`web-modal-history` 与 `gate.sh --fast` FAIL=0；P40 Pro R4 真机证据已落盘（返回逐级/掩盖卡/发送停止排队 PASS；消息长按定位已修待 R5 复验）。
+
 ## v0.85.1 — 2026-12-27（T14 真机第三轮缺陷修复：返回逐级/消息长按/Light 掩码卡对比度；T9 ui_request 安全断言迁移；消费 protocol 1.22.0 / web 0.85.1 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.85.1 | 0.85.1 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
