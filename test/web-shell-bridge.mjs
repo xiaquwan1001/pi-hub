@@ -963,8 +963,8 @@ check(
   const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
   const msgMenuSrc = fs.readFileSync(path.join(WEB, "msg-menu.js"), "utf8");
   check(
-    "T14 R3 长按菜单：pihub-shell 作用域对 .msg / .session-item 禁系统选词（-webkit-touch-callout:none + user-select:none），输入框保留可选字；msg-menu 长按/右键双入口仍在",
-    /html\.pihub-shell \.msg,\s*\nhtml\.pihub-shell \.msg \*,\s*\nhtml\.pihub-shell \.session-item,\s*\nhtml\.pihub-shell \.session-item \* \{[^}]*-webkit-user-select:\s*none;[^}]*user-select:\s*none;[^}]*-webkit-touch-callout:\s*none;[^}]*\}/.test(rawCss) &&
+    "T14 R3/R5 长按菜单：pihub-shell 作用域对 .msg / .session-item / .ctx-menu 禁系统选词（-webkit-touch-callout:none + user-select:none），输入框保留可选字；msg-menu 长按/右键双入口仍在",
+    /html\.pihub-shell \.msg,\s*\nhtml\.pihub-shell \.msg \*,\s*\nhtml\.pihub-shell \.session-item,\s*\nhtml\.pihub-shell \.session-item \*,\s*\nhtml\.pihub-shell \.ctx-menu,\s*\nhtml\.pihub-shell \.ctx-menu \* \{[^}]*-webkit-user-select:\s*none;[^}]*user-select:\s*none;[^}]*-webkit-touch-callout:\s*none;[^}]*\}/.test(rawCss) &&
       /html\.pihub-shell \.msg input,\s*\nhtml\.pihub-shell \.msg textarea \{[^}]*-webkit-user-select:\s*text;[^}]*user-select:\s*text;[^}]*\}/.test(rawCss) &&
       msgMenuSrc.includes('box.addEventListener("contextmenu"') &&
       msgMenuSrc.includes('bindLongPress(box, ".msg"'),

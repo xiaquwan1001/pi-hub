@@ -5813,7 +5813,9 @@ html.pihub-shell .composer-panel-items .panel-row:active {
 html.pihub-shell .msg,
 html.pihub-shell .msg *,
 html.pihub-shell .session-item,
-html.pihub-shell .session-item * {
+html.pihub-shell .session-item *,
+html.pihub-shell .ctx-menu,
+html.pihub-shell .ctx-menu * {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
