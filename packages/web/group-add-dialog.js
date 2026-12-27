@@ -66,15 +66,7 @@ function setAddWorkspacesError(message) {
 }
 
 function selectedAddPaths() {
-  const seen = new Set();
-  const out = [];
-  for (const raw of [...addSelected, ...selectedGroupDirPaths()]) {
-    const path = normalizeWorkspacePath(raw);
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    out.push(path);
-  }
-  return out;
+  return parsePathList([...addSelected, ...selectedGroupDirPaths()]);
 }
 
 /**
@@ -204,15 +196,7 @@ registerModalCloser("add-workspaces-modal", closeAddWorkspacesDialog);
 
 /** 新建分组弹层里的「已有工作区」区：重置并渲染（预选路径来自「移动到分组 → 新建分组并移入」）。 */
 export function resetManageExistingPicker(rawPaths = []) {
-  const seen = new Set();
-  const out = [];
-  for (const raw of Array.isArray(rawPaths) ? rawPaths : []) {
-    const path = normalizeWorkspacePath(raw);
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    out.push(path);
-  }
-  manageSelected = new Set(out);
+  manageSelected = new Set(parsePathList(rawPaths));
   renderExistingList($("group-manage-existing"), { targetGroupId: "", selected: manageSelected });
 }
 
@@ -247,14 +231,7 @@ function confirmAddWorkspaces() {
   validateWorkspaceDirs(picked)
     .then((validated) => {
       if (!addTargetGroupId) return;
-      const merged = [];
-      const seen = new Set();
-      for (const raw of [...existing, ...validated]) {
-        const path = normalizeWorkspacePath(raw);
-        if (!path || seen.has(path)) continue;
-        seen.add(path);
-        merged.push(path);
-      }
+      const merged = parsePathList([...existing, ...validated]);
       if (!merged.length) return;
       applyAddWorkspaces(group, merged, validated);
     })

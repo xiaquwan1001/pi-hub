@@ -6,7 +6,7 @@
 //   - 不单独列出已选路径清单（避免重复路径占空间）；提交时由调用方读 selectedGroupDirPaths() 逐条校验。
 import { $ } from "./state.js";
 import { applyI18nDom, onLocaleChange, t } from "./i18n.js";
-import { normalizeWorkspacePath } from "./workspaces.js";
+import { normalizeWorkspacePath, parsePathList } from "./workspaces.js";
 import { openCwdPickerFor } from "./cwd-picker.js";
 
 const PICKER_ROOT_ID = "group-dir-picker";
@@ -23,18 +23,6 @@ let pickerOnChange = null;
 
 function specOf(rootId) {
   return PICKER_ROOTS.find((item) => item.rootId === rootId) ?? null;
-}
-
-function uniquePaths(rawPaths) {
-  const seen = new Set();
-  const out = [];
-  for (const raw of Array.isArray(rawPaths) ? rawPaths : []) {
-    const path = normalizeWorkspacePath(raw);
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    out.push(path);
-  }
-  return out;
 }
 
 /** 已选目录（归一去重、保选择顺序）：提交时由新建分组 / 添加工作区弹层读取。 */
@@ -89,7 +77,7 @@ function openGroupFolderPicker(opener) {
     multi: true,
     initialPaths: selected,
     onPickMany: (paths) => {
-      selected = uniquePaths(paths);
+      selected = parsePathList(paths);
       renderAll();
       if (typeof pickerOnChange === "function") pickerOnChange(selected.slice());
     },
@@ -118,7 +106,7 @@ export function openGroupDirPicker(options = {}) {
   if (!spec || !$(spec.rootId)) return;
   activeRootId = rootId;
   pickerOnChange = typeof options?.onChange === "function" ? options.onChange : null;
-  selected = uniquePaths(options?.initialPaths ?? []);
+  selected = parsePathList(options?.initialPaths ?? []);
   startDir = normalizeWorkspacePath(options?.start || "");
   for (const item of PICKER_ROOTS) {
     const root = $(item.rootId);
