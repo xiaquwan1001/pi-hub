@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.85.1 — 2026-12-27（T14 真机第三轮缺陷修复：返回逐级/消息长按/Light 掩码卡对比度；T9 ui_request 安全断言迁移；消费 protocol 1.22.0 / web 0.85.1 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.85.1 | 0.85.1 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **T14 真机缺陷修复（web/薄壳）**：`platform-shell.js` 新增 `shellBindBack`（`PiHubShell.onBack` 绑定 + `pihub:shell-ready` 晚注入竞态），`shell-mobile.js#handleShellBack` 按「锚定浮层 → ＋面板 → 子代理只读层 → 多选条 → 窄屏抽屉」逐级关闭并返回 `"handled"`，弹层交回既有 history/popstate 链；`html.pihub-shell` 作用域对 `.msg`/`.session-item` 禁原生选词（恢复行内输入可选字，桌面划词/右键不变），修复消息长按被原生文本选择接管；Light 主题 `.ui-request` 标题/倒计时显式浅色，修复 masked 卡片不可读。
+- **T9 第二阶段安全断言迁移**：新增 `test/ui-answer-endpoint.mjs`（`ui_request` 回答端点鉴权/CSRF/非法体/未知或过期或重放 409/答案只写回发起方/日志-ring-snapshot 不含密码哨兵），并接入 `gate.sh --fast`；`docs/PLUGIN-BRIDGE.md §6` 记录 C-1 方案 A（legacy 契约条目保留）、C-2 未决（bridge 实现与降级门保留，不擅删）、bridge→ui_request 安全断言映射表与退场前置条件。
+- **测试**：`test/web-shell-bridge.mjs` 新增 R3 返回逐级/长按禁选词/对比度锚点；`test/web-render.mjs` 新增用户气泡触屏长按出 `#ctx-menu` 回归。
+- **验收**：`bash scripts/gate.sh --fast` FAIL=0；`web-shell-bridge`/`web-ui`/`web-render`/`web-group-menu`/`ui-request-masked`/`ui-answer-endpoint`/`check-protocol`/`check-protocol-diff` 全绿。
+
 ## v0.85.0 — 2026-12-27（T9 协议批次：`ui_request` 掩码 additive + `plugins_unavailable` + sudo bridge 标 legacy；T10 后续：doctor unit 漂移只读提示 + gate `--all` 补测；web 分组 chip 去 ⋯；消费 protocol 1.22.0 / web 0.85.0 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.85.0 | 0.85.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码（+1）。

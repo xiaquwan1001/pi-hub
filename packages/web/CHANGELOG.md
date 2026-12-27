@@ -1,5 +1,13 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.1 — 2026-12-27（T14 真机第三轮修复：返回逐级/消息长按/Light 掩码卡）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- **返回逐级**：`platform-shell.js#shellBindBack` 绑定 `PiHubShell.onBack`（含 shim 晚注入竞态）；`shell-mobile.js#handleShellBack` 按锚定浮层 → ＋面板 → 子代理层 → 多选 → 窄屏抽屉逐级关闭，弹层层交回既有 history/popstate。
+- **消息长按**：`html.pihub-shell` 作用域禁 `.msg`/`.session-item` 原生选词与 touch-callout，避免 WebView 系统选词接管自定义长按菜单（行内编辑输入框保留可选字；桌面划词/右键不变）。
+- **Light 主题 masked 卡片**：`.ui-request` 标题/倒计时显式浅色，修复深色卡片上不可读。
+
 ## v0.85.0 — 2026-12-27（T9 `ui_request` 掩码输入框 + 分组 chip 去 ⋯；契约锁 protocol 1.22.0）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。
