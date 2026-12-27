@@ -152,7 +152,7 @@ step_readme_counts() {
 # 本机有插件源码仓才跑；没有就 SKIP（77 = 灰，不算绿）。
 # 目录解析：PI_HUB_PLUGINS_ROOT > agent-utility 布局。
 step_contract_check() {
-  local script="" root script_root="$HOME/agent-utility/pi-related/pi-plugins/self"
+  local script="" root script_root="$HOME/agent-utility/pi-plugins/self"
   for root in "${PI_HUB_PLUGINS_ROOT:-}" "$script_root"; do
     [ -n "$root" ] || continue
     if [ -f "$root/tests/contracts/contract-check.mjs" ]; then
