@@ -42,7 +42,7 @@ const dirBrowserPath = path.join(WEB, "dir-browser.js");
 const dirBrowserSrc = fs.existsSync(dirBrowserPath) ? fs.readFileSync(dirBrowserPath, "utf8") : "";
 
 line("S1 新建会话 cwd 不再依赖 datalist（`list=\"cwd-options\"` 与 `<datalist>` 已移除）", !html.includes("list=\"cwd-options\"") && !html.includes("<datalist"));
-line("S2 表单有选择文件夹按钮与自定义候选容器", /id="btn-cwd-browse"/.test(html) && /id="cwd-suggestions"/.test(html) && /id="new-cwd"[^>]*aria-controls="cwd-suggestions"/.test(html));
+line("S2 表单有选择文件夹按钮，路径候选已全部迁入共享选择弹层（不再有内联联想容器）", /id="btn-cwd-browse"/.test(html) && !html.includes("cwd-suggestions"));
 const labelRowMatch = html.match(/<div class="cwd-label-row">[\s\S]*?<\/div>/);
 line(
   "S2b 选择文件夹按钮与工作区 cwd 标签同横栏（输入框独占下一行）",
@@ -265,61 +265,17 @@ try {
   );
   line("B0 选择文件夹按钮与 cwd 标签同栏右对齐、输入框整行", b0.sameRow && b0.btnRight && b0.btnAfterLabel && b0.inputBelow && b0.inputFull, JSON.stringify(b0));
 
-  // B1：输入 `<tmp>/w` → 候选应含 ws-a / ws-b（文件系统一级目录 + 已知工作区），且不含 file notes.txt
+  // B1：内联路径联想去掉（选择统一走系统级共享文件夹弹层），手输路径仍在输入框
   const b1 = JSON.parse(
     await evaluate(`(async () => {
       const i = document.getElementById("new-cwd");
       i.value = ${JSON.stringify(tmp + "/w")};
       i.dispatchEvent(new Event("input", { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 600));
-      const box = document.getElementById("cwd-suggestions");
-      return JSON.stringify({ hidden: box.hidden, items: [...box.querySelectorAll(".cwd-suggestion")].map((b) => ({ text: b.querySelector(".cwd-suggestion-path").textContent, tag: b.querySelector(".cwd-suggestion-tag")?.textContent || null })) });
+      await new Promise((r) => setTimeout(r, 350));
+      return JSON.stringify({ suggestionsAbsent: document.getElementById("cwd-suggestions") === null, value: i.value });
     })()`),
   );
-  const b1Texts = b1.items.map((x) => x.text);
-  line("B1 文件系统前缀联想：`<tmp>/w` 出 ws-a / ws-b（相对当前目录展示，不带根前缀）", !b1.hidden && b1Texts.includes("ws-a") && b1Texts.includes("ws-b") && !b1Texts.some((x) => String(x).startsWith(tmp)), JSON.stringify(b1Texts));
-  line("B1 不列普通文件（notes.txt 不在候选）", !b1Texts.some((x) => String(x).includes("notes.txt")), JSON.stringify(b1Texts));
-  const b1Known = b1.items.filter((x) => x.text === "ws-b");
-  line(
-    "B2 已有工作区（会话 cwd=WS_B）与目录候选去重归并，只留一条带 cwdPicker.knownTag",
-    b1Known.length === 1 && b1Known[0].tag === "已有工作区",
-    JSON.stringify(b1Known),
-  );
-
-  // B3：点击候选 ws-a → 写回完整路径、候选收起
-  const b3 = JSON.parse(
-    await evaluate(`(async () => {
-      const btn = [...document.querySelectorAll(".cwd-suggestion")].find((b) => b.querySelector(".cwd-suggestion-path").textContent === "ws-a");
-      btn.click();
-      await new Promise((r) => setTimeout(r, 120));
-      return JSON.stringify({ value: document.getElementById("new-cwd").value, hidden: document.getElementById("cwd-suggestions").hidden });
-    })()`),
-  );
-  line("B3 点候选补全完整路径并收起候选", b3.value === WS_A && b3.hidden === true, JSON.stringify(b3));
-  // B3b：补全/选中完整目录后不因聚焦再弹同值自身候选（web-group-ux-r1）
-  await sleep(450);
-  const b3b = JSON.parse(
-    await evaluate(`JSON.stringify({
-      hidden: document.getElementById("cwd-suggestions").hidden,
-      items: [...document.querySelectorAll("#cwd-suggestions .cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
-    })`),
-  );
-  line("B3b 选中完整目录后不弹同值候选气泡", b3b.hidden === true && b3b.items.length === 0, JSON.stringify(b3b));
-  // 手输完整目录（等于已有工作区 WS_B）也不应把自身作为候选
-  const b3c = JSON.parse(
-    await evaluate(`(async () => {
-      const i = document.getElementById("new-cwd");
-      i.value = ${JSON.stringify(WS_B)};
-      i.dispatchEvent(new Event("input", { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 450));
-      const box = document.getElementById("cwd-suggestions");
-      return JSON.stringify({
-        hidden: box.hidden,
-        items: [...box.querySelectorAll(".cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
-      });
-    })()`),
-  );
-  line("B3c 输入完整目录路径时自身不出现在候选里", !b3c.items.includes(WS_B) && !b3c.items.some((x) => x === "ws-b"), JSON.stringify(b3c));
+  line("B1 新建会话表单无内联联想候选容器（不再单独占空间列路径）", b1.suggestionsAbsent === true && b1.value === tmp + "/w", JSON.stringify(b1));
   // 复位输入，B4 选择器仍从 WS_A 起步
   await evaluate(`document.getElementById("new-cwd").value = ${JSON.stringify(WS_A)}; true`);
 
@@ -348,15 +304,12 @@ try {
     await evaluate(`JSON.stringify({ hidden: document.getElementById("cwd-picker-modal").hidden, value: document.getElementById("new-cwd").value })`),
   );
   line("B4 选择此文件夹写回输入框并关闭模态", b4d.hidden === true && b4d.value === WS_A, JSON.stringify(b4d));
-  // B4d2：选择文件夹后等 focus 触发的联想跑完，不再冒出一行同目录名气泡
-  await sleep(450);
+  // B4d2：选择文件夹后无内联联想气泡
+  await sleep(250);
   const b4d2 = JSON.parse(
-    await evaluate(`JSON.stringify({
-      hidden: document.getElementById("cwd-suggestions").hidden,
-      items: [...document.querySelectorAll("#cwd-suggestions .cwd-suggestion")].map((b) => b.querySelector(".cwd-suggestion-path").textContent),
-    })`),
+    await evaluate(`JSON.stringify({ suggestionsAbsent: document.getElementById("cwd-suggestions") === null })`),
   );
-  line("B4d 选文件夹后不冒出一行同目录名气泡", b4d2.hidden === true && b4d2.items.length === 0, JSON.stringify(b4d2));
+  line("B4d 选文件夹后不冒出内联候选气泡", b4d2.suggestionsAbsent === true, JSON.stringify(b4d2));
   await evaluate(`document.getElementById("btn-cwd-browse").click()`);
   await sleep(400);
   await evaluate(`document.getElementById("cwd-picker-home").click()`);

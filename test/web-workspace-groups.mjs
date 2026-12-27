@@ -167,7 +167,7 @@ const sessions = read(path.join(WEB, "sessions.js")) + "\n" + read(path.join(WEB
 // （dialogs.js 撞 800 行门），目录多选区的 DOM 在 group-dir-picker.js、列目录/过滤在 dir-browser.js；
 // 断言按「承载实现的那组文件」拼接读。
 const dialogs = read(path.join(WEB, "dialogs.js")) + "\n" + read(path.join(WEB, "group-dialog.js"));
-const dirPicker = read(path.join(WEB, "group-dir-picker.js")) + "\n" + read(path.join(WEB, "dir-browser.js"));
+const dirPicker = read(path.join(WEB, "group-dir-picker.js")) + "\n" + read(path.join(WEB, "cwd-picker.js")) + "\n" + read(path.join(WEB, "dir-browser.js"));
 const html = read(path.join(WEB, "index.html"));
 const css = read(path.join(WEB, "style.css"));
 const state = read(path.join(WEB, "state.js"));
@@ -226,12 +226,13 @@ export function n4WebChecks(src) {
     dp.includes('endpointPath("workspace")') && dp.includes("&list=1") && dp.includes("entry?.isDir") &&
     dp.includes('startsWith(".")') && dp.includes("localeCompare"));
   // 多选语义：切换目录不丢已选（selected 模块级、勾选 aria-checked、移除 aria-label、添加当前目录）
-  ck("N4-web 多选：原生 input[type=checkbox] checked + 移除按钮 aria-label + 添加当前目录 + 已选计数",
+  ck("N4-web 多选：共享弹层原生 input[type=checkbox] 打钩即选 + 已选计数 + 不再单独列重复路径清单",
     dp.includes('input.type = "checkbox"') && dp.includes("input.checked = checked;") && !dp.includes('setAttribute("role", "checkbox")') &&
-    dp.includes('t("drawer.groupPickRemove", { path })') && dp.includes('toolBtn("add-current", "drawer.groupAddCurrentDir")') &&
-    dp.includes('t("drawer.groupPickPicked", { n: selected.length })') && dp.includes('t("drawer.groupPickConfirm", { n: selected.length })'));
-  ck("N4-web 多选：目录空态/读取失败走冻结键（groupPickEmpty/groupPickLoadFailed）",
-    dp.includes('t("drawer.groupPickEmpty")') && dp.includes('t("drawer.groupPickLoadFailed"'));
+    dp.includes("openCwdPickerFor") && dp.includes("multi: true") && dp.includes("onPickMany") &&
+    dp.includes('t("drawer.groupPickPicked", { n: selected.length })') &&
+    !dp.includes('row.className = "group-dir-picked-row"') && !dp.includes("group-dir-picked-path"));
+  ck("N4-web 多选：目录空态/读取失败走共享选择器键（cwdPicker.empty/loadFailed）",
+    dp.includes('t("cwdPicker.empty")') && dp.includes('t("cwdPicker.loadFailed"'));
   // 提交：先逐条校验（存在 + isDir），任一无效抛 drawer.groupBadDir 并中止；通过后才建组/登记 local/清 hidden/切新组 tab
   const vAt = gd.indexOf("async function validateGroupDirs(");
   const cAt = gd.indexOf("createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths)");
@@ -291,8 +292,8 @@ for (const name of [
   "N4-web 容器：index.html 有 #group-dir-picker（空容器）与 #group-manage-error",
   "N4-web 接线：dialogs.js 转出 openGroupManageDialog/openMoveGroupDialog 并调 bindGroupDirPicker()",
   "N4-web 目录浏览：endpointPath(\"workspace\") + list=1 + 只认 isDir + 过滤点开头 + 排序",
-  "N4-web 多选：原生 input[type=checkbox] checked + 移除按钮 aria-label + 添加当前目录 + 已选计数",
-  "N4-web 多选：目录空态/读取失败走冻结键（groupPickEmpty/groupPickLoadFailed）",
+  "N4-web 多选：共享弹层原生 input[type=checkbox] 打钩即选 + 已选计数 + 不再单独列重复路径清单",
+  "N4-web 多选：目录空态/读取失败走共享选择器键（cwdPicker.empty/loadFailed）",
   "N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
   "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
   "N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",

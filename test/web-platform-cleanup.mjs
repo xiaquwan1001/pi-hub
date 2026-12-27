@@ -87,9 +87,8 @@ export function runGate(webDir) {
     mousedownHits.join(", ") || "clean",
   );
   add(
-    "C1 W7 两处改用 pointerdown + preventDefault 保焦点（#slash 候选 / #cwd-suggestions）",
-    /row\.addEventListener\("pointerdown"[\s\S]{0,120}event\.preventDefault\(\);[\s\S]{0,80}applySlash\(index\);/.test(codeOf("composer.js")) &&
-      /box\.addEventListener\("pointerdown", \(event\) => event\.preventDefault\(\)\);/.test(codeOf("cwd-picker.js")),
+    "C1 W7 composer slash 候选用 pointerdown + preventDefault 保焦点（cwd 联想候选已迁入共享选择弹层）",
+    /row\.addEventListener\("pointerdown"[\s\S]{0,120}event\.preventDefault\(\);[\s\S]{0,80}applySlash\(index\);/.test(codeOf("composer.js")),
   );
 
   // ---------- C2 W12：window.confirm / prompt 基线只减不增（冻结基线 0） ----------
@@ -206,12 +205,14 @@ export function runGate(webDir) {
       /\.chip-row input\.chip-input:checked \+ \.chip\s*\{/.test(css),
   );
   const gdpCode = codeOf("group-dir-picker.js");
+  const cwdCode = codeOf("cwd-picker.js");
   add(
-    "C4 W9 group-dir-picker 手绘 checkbox 改原生 input[type=checkbox]（checked 属性，不再 role=checkbox/aria-checked）",
-    gdpCode.includes('input.type = "checkbox"') &&
-      gdpCode.includes("input.checked = checked;") &&
-      !gdpCode.includes('setAttribute("role", "checkbox")') &&
-      !gdpCode.includes('setAttribute("aria-checked"'),
+    "C4 W9 共享 folder picker 多选行用原生 input[type=checkbox]（checked 属性，不再 role=checkbox/aria-checked）",
+    cwdCode.includes('input.type = "checkbox"') &&
+      cwdCode.includes("input.checked = checked;") &&
+      !cwdCode.includes('setAttribute("role", "checkbox")') &&
+      !cwdCode.includes('setAttribute("aria-checked"') &&
+      gdpCode.includes("openCwdPickerFor"),
   );
 
   // ---------- C5 W10：WAI-ARIA 候选/列表补 aria-activedescendant + aria-selected ----------
@@ -222,11 +223,11 @@ export function runGate(webDir) {
       codeOf("composer.js").includes("slash-item-${"),
   );
   add(
-    "C5 W10 #new-cwd/#cwd-suggestions 与 #cwd-picker-list（cwd-picker.js）带 aria-activedescendant + aria-selected",
-    codeOf("cwd-picker.js").includes("aria-activedescendant") &&
-      codeOf("cwd-picker.js").includes('btn.setAttribute("aria-selected"') &&
-      codeOf("cwd-picker.js").includes("cwd-suggestion-${") &&
-      codeOf("cwd-picker.js").includes("cwd-picker-option-"),
+    "C5 W10 #cwd-picker-list（cwd-picker.js）带 aria-activedescendant + aria-selected",
+    cwdCode.includes("aria-activedescendant") &&
+      cwdCode.includes('btn.setAttribute("aria-selected"') &&
+      cwdCode.includes('row.setAttribute("aria-selected"') &&
+      cwdCode.includes("cwd-picker-option-"),
   );
   add(
     "C5 W10 #move-group-list（group-dialog.js）带 aria-activedescendant + option id + aria-selected",
@@ -235,10 +236,9 @@ export function runGate(webDir) {
       codeOf("group-dialog.js").includes('btn.setAttribute("aria-selected"'),
   );
   add(
-    "C5 W10 group-dir-picker 列表带 aria-activedescendant + row aria-selected",
-    gdpCode.includes("aria-activedescendant") &&
-      gdpCode.includes("group-dir-option-") &&
-      gdpCode.includes('row.setAttribute("aria-selected"'),
+    "C5 W10 group-dir-picker 只保留入口按钮/计数（已选路径不再单独列清单）",
+    !gdpCode.includes("group-dir-picked-row") && !gdpCode.includes("group-dir-list") &&
+      gdpCode.includes('t("drawer.groupPickPicked", { n: selected.length })'),
   );
 
   return results;
@@ -274,10 +274,9 @@ if (SELFTEST) {
         expect: "C1 W7 composer.js / cwd-picker.js 无 mousedown 监听（统一 Pointer Events）",
       },
       {
-        label: "cwd-picker.js 回退 mousedown + preventDefault",
+        label: "cwd-picker.js 回退 mousedown 监听",
         file: "cwd-picker.js",
-        find: 'box.addEventListener("pointerdown", (event) => event.preventDefault());',
-        replace: 'box.addEventListener("mousedown", (event) => event.preventDefault());',
+        inject: '\ndocument.addEventListener("mousedown", () => {});\n',
         expect: "C1 W7 composer.js / cwd-picker.js 无 mousedown 监听（统一 Pointer Events）",
       },
       {
@@ -339,11 +338,11 @@ if (SELFTEST) {
         expect: "C4 W8 设置 chips 走原生 input[type=radio] + name + checked + change 事件（panels.js）",
       },
       {
-        label: "group-dir-picker.js 回退手绘 checkbox",
-        file: "group-dir-picker.js",
+        label: "cwd-picker.js 回退手绘 checkbox",
+        file: "cwd-picker.js",
         find: 'input.type = "checkbox";',
         replace: 'input.type = "button";',
-        expect: "C4 W9 group-dir-picker 手绘 checkbox 改原生 input[type=checkbox]（checked 属性，不再 role=checkbox/aria-checked）",
+        expect: "C4 W9 共享 folder picker 多选行用原生 input[type=checkbox]（checked 属性，不再 role=checkbox/aria-checked）",
       },
       {
         label: "composer.js 删掉 aria-activedescendant",
