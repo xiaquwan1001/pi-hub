@@ -61,12 +61,17 @@ try {
   const NON_PIN_SPEC = /^(?:latest|\*|>=|\^|~)/;
   const runtimeDeps = Object.keys(pkg.dependencies ?? {});
   check(
-    "运行期 dependencies 不再声明独立协议包/三插件契约包（协议并入 packages/protocol，插件契约包降 devDependencies）",
+    "运行期 dependencies 不再声明独立协议包/插件契约包（协议并入 packages/protocol，插件契约包降 devDependencies）",
     !runtimeDeps.some((name) => /protocol/i.test(name)) &&
-      runtimeDeps.every((name) => !["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"].includes(name)),
+      runtimeDeps.every((name) => !["pi-mailbox", "pi-session-integrity", "pi-auto-boot"].includes(name)),
     JSON.stringify(runtimeDeps),
   );
-  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot"]) {
+  check(
+    "pi-auto-unattended 判活契约已退役：devDependencies 不再声明（hub 不依赖插件侧保活）",
+    pkg.devDependencies?.["pi-auto-unattended"] === undefined,
+    String(pkg.devDependencies?.["pi-auto-unattended"] ?? ""),
+  );
+  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-boot"]) {
     const spec = String(pkg.devDependencies?.[name] ?? "");
     check(`${name}：package.json devDependencies 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
     const installed = readInstalled(name);
@@ -84,23 +89,15 @@ try {
     check(`core：导出 ${fn}()` , typeof core[fn] === "function");
   }
 
-  // ---------- 2b) pi-auto-unattended/contract：判活契约（parked） ----------
-  const autoContract = await import("pi-auto-unattended/contract");
-  const { REQUIRED_AUTO_CONTRACT_VERSION, SUPPORTED_AUTO_CONTRACT_VERSIONS, AUTO_STATUS } = await import("../src/auto-status.mjs");
+  // ---------- 2b) 插件侧判活契约已退役（hub 本地判活） ----------
+  const autoStatusMod = await import("../src/auto-status.mjs");
   check(
-    "auto contract：AUTO_API_VERSION ∈ hub 支持表（v1/v2/v3/v4）且最小 REQUIRED 仍为 1",
-    SUPPORTED_AUTO_CONTRACT_VERSIONS.includes(autoContract.AUTO_API_VERSION) &&
-      REQUIRED_AUTO_CONTRACT_VERSION === 1 &&
-      autoContract.AUTO_API_VERSION === 4,
-    String(autoContract.AUTO_API_VERSION),
-  );
-  check("auto contract：hub 侧解析成功（不是退化 fail-open）", AUTO_STATUS === "ok", AUTO_STATUS);
-  check(
-    "auto contract：导出 describeSession/sessionParked 且无 pid fail-open",
-    typeof autoContract.describeSession === "function" &&
-      typeof autoContract.sessionParked === "function" &&
-      autoContract.describeSession({ pid: null }).parked === false &&
-      autoContract.describeSession({ pid: 1, sessionId: "x", cwd: "/no/such" }).parked === false,
+    "auto 判活已退役：hub 不再加载 pi-auto-unattended/contract（AUTO_STATUS=retired，无契约解析面）",
+    autoStatusMod.AUTO_STATUS === "retired" &&
+      typeof autoStatusMod.createAutoStatus === "undefined" &&
+      typeof autoStatusMod.normalizeAutoDetail === "undefined" &&
+      pkg.devDependencies?.["pi-auto-unattended"] === undefined,
+    String(autoStatusMod.AUTO_STATUS),
   );
 
   // ---------- 2c) pi-auto-boot/contract：boot 读写/校验出口（T9 薄调用） ----------

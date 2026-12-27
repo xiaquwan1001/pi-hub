@@ -44,6 +44,11 @@ export const PORT = LISTEN.port;
 export const HOST = LISTEN.host;
 /** 生效来源：flag（模块层不参与）/ env / file / default，broadcast 到 banner 与 `pi-hub install`（写 unit 的 host/port）。 */
 export const LISTEN_SOURCE = LISTEN.source;
+/**
+ * 空闲回退回收阈值（env `PI_HUB_IDLE_MS`，默认 10 min）：主路径是会话本轮 `settled`
+ * （最终正文汇报完成）即释放（`registry` 的 settled 释放钩子）；只在没有 settled 事件的空闲会话上
+ * 走这个兜底。**活跃（streaming/compacting/工具在跑）永不被它回收**。
+ */
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 /**
  * 存活会话上限的**默认种子**（env > 0 = 不限）。真正判定在 `settings.mjs#resolveMaxLive()`：
@@ -54,27 +59,6 @@ export const MAX_LIVE = Number(process.env.PI_HUB_MAX_LIVE || 0);
 /** SSE 心跳间隔（注释帧 + data 帧各一条）：默认值 = 契约 `connection.stream.heartbeat.intervalMs`。 */
 export const HEARTBEAT_MS = Number(process.env.PI_HUB_HEARTBEAT_MS || CONNECTION.heartbeatMs);
 export const EVICT_IDLE_MS = Number(process.env.PI_HUB_EVICT_IDLE_MS || 30000);
-/**
- * 显式 off（pi-auto `keepAlive=false && !pendingWork`）的空闲回收阈值（dispatch-r12 §1.2c）：
- * 比普通过期短（默认 30s），用户主动关掉 auto 后槽位不必等满 `IDLE_MS`。
- */
-export const OFF_IDLE_MS = Number(process.env.PI_HUB_OFF_IDLE_MS || 30000);
-/**
- * 待唤醒超时宽限（dispatch-r12 §1.2c）：timer / bg deadline / idleDueAt 已逾期超过它、
- * 且没有任何未来唤醒时刻 ⇒ 视为 stale parked，可回收（默认 5 min）。
- */
-export const PARKED_GRACE_MS = Number(process.env.PI_HUB_PARKED_GRACE_MS || 5 * 60 * 1000);
-/**
- * 等待态宽限（plugin-state-sync-r2 Q4）：contract v3 `expectWake[]` 的 `deadline` 未知（null）时，
- * 从条目 `since` 起超过它才算 stale waiting 可回收（默认 30 min，可配）。
- * **不复用** `PARKED_GRACE_MS`（5 min 只属 timer/bg）。
- */
-export const WAITING_GRACE_MS = Number(process.env.PI_HUB_WAITING_GRACE_MS || 30 * 60 * 1000);
-/**
- * 生成中超时（dispatch-r12 §1.2c）：runtime 仍 active（running/thinking/compacting/流式/压缩/工具在跑）
- * 但 `lastActivity` 超过它 ⇒ 强制 stop（reason=`stale`）并移出 live（默认 2 h）。
- */
-export const STALE_ACTIVE_MS = Number(process.env.PI_HUB_STALE_ACTIVE_MS || 2 * 60 * 60 * 1000);
 export const AUTH_DISABLED = process.env.PI_HUB_NO_AUTH === "1";
 
 export function ensureDirs() {

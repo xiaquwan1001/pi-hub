@@ -94,9 +94,10 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 ## 安装 / 从源码构建
 
 需要 **Node ≥ 22.19**；运行期无 npm 依赖（协议契约/夹具/生成器已并入仓内 `packages/protocol/`，网页在 `packages/web/`，随 server tarball 发布）。
-`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` 三份插件契约包自 T4 退回插件侧，只声明在
+`pi-mailbox` / `pi-session-integrity` / `pi-auto-boot` 三份在役插件契约包自 T4 退回插件侧，只声明在
 `package.json#devDependencies`（开发/测试/契约对拍时安装），**不再随 hub 发布安装**；缺包时 hub fail-open
-（写保护退回 CLI/无指针判定、判活 `parked=false`、attach 投递信箱给出明确错误）。网页 SPA 自带在 `packages/web/dist`
+（写保护退回 CLI/无指针判定、attach 投递信箱给出明确错误）。插件侧判活契约 `pi-auto-unattended` 已退役
+（hub 自己判 active/inactive：活跃不杀、本轮 `settled` 最终正文汇报完成即释放），不再声明依赖。网页 SPA 自带在 `packages/web/dist`
 （不再依赖 npm `pi-hub-web`）。
 
 ```bash
@@ -314,7 +315,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 - **插件加载**：hub 拉 `pi --mode rpc` 的默认口径是**允许加载插件**（不传 `--no-extensions`），手机上触发的会话因此能用扩展注册的 slash
   命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，冒号分隔路径 = 显式 `-e` 白名单；默认模式仍会把
   `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）。插件真源（`pi-session-integrity` /
-  `pi-mailbox` / `pi-auto-unattended`）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
+  `pi-mailbox` / `pi-auto-boot`；`pi-auto-unattended` 判活已退役）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
   `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **attach 模式**：桌面 `pi` 打开会话 S 时 S 的真正写者是那个 pi 进程，hub 再起一个就是**两个写者**。所以 spawn 前先读 **owner 指针**：
   有活主人且不是 hub 自己 → **attach**（不起子进程，手机只读跟随，`session.mode:"attached"`、`pid` 是桌面那个 pi）；无指针 / 指针已死 /

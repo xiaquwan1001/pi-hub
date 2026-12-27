@@ -3,7 +3,8 @@
  * 插件边界薄层单测（repo-slim-r1 G2）：不 spawn 真 pi、不联网。
  *
  * 覆盖：
- *   1) 契约归一/降级：三份契约状态、core/mailbox identity、auto contract 坏样本 fail-open；
+ *   1) 契约归一/降级：mailbox / integrity core / boot 契约状态、core/mailbox identity、
+ *      auto 判活插件契约已退役（不再加载/不再声明）；
  *   2) env 组装：bridge env 剥离/注入、boot/url/token 注入、sudo off gate；
  *   3) socket 入口生命周期：BridgeServer / AttachRelayServer create→listen→close（临时目录）；
  *   4) HTTP 适配错误映射：/v1/handoff 201/200、/v1/plugins* 体校验/错误透传、health 插件字段；
@@ -53,61 +54,26 @@ const oldPiSession = await import("../src/pi-session.mjs");
 
 try {
   // ---------------------------------------------------------------- 1) 契约归一/降级
-  await test("contracts：四份契约状态可用，mailboxRoot 就是插件函数本身（identity）", () => {
+  await test("contracts：三份在役契约状态可用（auto 判活契约已退役），mailboxRoot 就是插件函数本身（identity）", () => {
     assert.equal(contracts.CORE_STATUS, "ok");
     assert.equal(contracts.CONTRACT_STATUSES.integrityCore, "ok");
     assert.match(contracts.CONTRACT_STATUSES.mailbox, /^ok/);
-    assert.match(contracts.CONTRACT_STATUSES.auto, /^ok/);
     assert.equal(contracts.CONTRACT_STATUSES.boot, "ok");
+    assert.equal(Object.hasOwn(contracts.CONTRACT_STATUSES, "auto"), false);
+    assert.equal(typeof contracts.loadAutoContract, "undefined");
+    assert.equal(typeof contracts.AUTO_CONTRACT_SPEC, "undefined");
     assert.equal(contracts.mailboxRoot, mailboxContract.mailboxRoot);
     assert.equal(contracts.writeMessage, mailboxContract.writeMessage);
     assert.equal(oldOwner.mailboxRoot, mailboxContract.mailboxRoot);
   });
 
-  await test("contracts：auto contract 解析失败/版本不符/坏形状 ⇒ fail-open（parked=false，不抛）", () => {
-    const missing = autoStatusMod.createAutoStatus({
-      requireImpl: () => {
-        const err = new Error("missing contract");
-        err.code = "MODULE_NOT_FOUND";
-        throw err;
-      },
-    });
-    assert.equal(missing.available, false);
-    assert.match(missing.status, /^resolve-failed/);
-    assert.equal(missing.parked({ pid: 4321, sessionId: "s", cwd: "/w" }), false);
-    assert.equal(missing.detail({ pid: 4321, sessionId: "s", cwd: "/w" }).parked, false);
-
-    const mismatch = autoStatusMod.createAutoStatus({
-      requireImpl: () => ({ AUTO_CONTRACT_VERSION: 999, describeSession: () => ({ parked: true }) }),
-    });
-    assert.equal(mismatch.available, false);
-    assert.match(mismatch.status, /^api-mismatch/);
-    assert.equal(mismatch.parked({ pid: 4321, sessionId: "s", cwd: "/w" }), false);
-
-    const invalid = autoStatusMod.createAutoStatus({ requireImpl: () => ({ AUTO_CONTRACT_VERSION: 1 }) });
-    assert.equal(invalid.status, "invalid-contract");
-    assert.equal(invalid.parked({ pid: 4321, sessionId: "s", cwd: "/w" }), false);
-
-    const good = autoStatusMod.createAutoStatus({
-      requireImpl: () => ({
-        AUTO_CONTRACT_VERSION: 1,
-        describeSession: ({ pid }) => ({ parked: pid === 4321, pendingTimers: pid === 4321 ? 1 : 0 }),
-      }),
-    });
-    assert.equal(good.available, true);
-    assert.equal(good.status, "ok");
-    assert.equal(good.parked({ pid: 4321, sessionId: "s", cwd: "/w" }), true);
-    assert.equal(good.parked({ pid: 1, sessionId: "s", cwd: "/w" }), false);
-  });
-
-  await test("auto-status：坏 contract 归一 detail 恒 fail-open（不动回收口径）", () => {
-    const detail = autoStatusMod.normalizeAutoDetail({ problem: "bad", waiting: true, expectWake: [] });
-    assert.equal(detail.available, false);
-    assert.equal(detail.parked, false);
-    assert.deepEqual(detail.expectWake, []);
-    const state = autoStatusMod.parkedStateOf(detail);
-    assert.equal(state.failOpen, true);
-    assert.equal(state.exempt, false);
+  await test("auto-status：hub 本地判活（只产 active/inactive，插件契约面已移除）", () => {
+    assert.equal(autoStatusMod.AUTO_STATUS, "retired");
+    assert.equal(typeof autoStatusMod.createAutoStatus, "undefined");
+    assert.equal(autoStatusMod.workingStateOf({ status: "running" }), true);
+    assert.equal(autoStatusMod.workingStateOf({ status: "idle", isStreaming: false, isCompacting: false }), false);
+    assert.equal(autoStatusMod.livenessOf({ active: true }), "active");
+    assert.equal(autoStatusMod.livenessOf({ active: false, parked: true }), "inactive");
   });
 
   // ---------------------------------------------------------------- 2) env 组装
@@ -322,7 +288,7 @@ try {
     assert.equal(oldPiSession.liveSessionEnv, boundary.liveSessionEnv);
     assert.equal(oldOwner.CORE_STATUS, boundary.CORE_STATUS);
     assert.equal(oldOwner.OWNER_TTL_MS, boundary.OWNER_TTL_MS);
-    assert.equal(autoStatusMod.AUTO_STATUS, "ok");
+    assert.equal(autoStatusMod.AUTO_STATUS, "retired");
   });
 } finally {
   try {

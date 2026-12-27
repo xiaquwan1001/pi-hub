@@ -183,12 +183,7 @@ class FakeSession {
   }
 }
 
-// 假 auto contract：恒不 parked（idle ⇒ liveness=inactive；跑起来 ⇒ active），不依赖本机 pi-auto 文件。
-const fakeAuto = {
-  status: "ok",
-  parked: () => false,
-};
-const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: fakeAuto, livenessScanMs: 0 });
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), livenessScanMs: 0 });
 hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name });
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
