@@ -376,6 +376,15 @@ async function runAssertions(module) {
       );
     });
 
+    await withSession({ entries: TOOL_DANGLING, leafId: "a2" }, async (id) => {
+      const r = await command(id, "/tree u2");
+      ok(
+        "悬挂 toolCall 路径上的 before 落点（user u2 → parent ta）→ 无 warnings（只对 at 落点告警）",
+        r.status === 200 && r.body.landing === "before" && r.body.leafId === "ta" && r.body.warnings === undefined,
+        `status=${r.status} body=${JSON.stringify(r.body)}`,
+      );
+    });
+
     // ---------- C 幂等：重复 user / 已在 assistant ----------
     await withSession({}, async (id, session) => {
       const first = await command(id, "/tree u2");

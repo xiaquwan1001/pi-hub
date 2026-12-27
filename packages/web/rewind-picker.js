@@ -12,7 +12,8 @@ import { t } from "./i18n.js";
 import { toast } from "./net.js";
 import { confirmDialog } from "./confirm-dialog.js";
 import { REWIND_LANDING, rewindConfirmPlan, rewindLandingOfKind } from "./rewind-points.js";
-import { rewindSessionAt } from "./actions.js";
+import { REWIND_BUSY_HINT } from "./rewind-pending.js";
+import { abortRunAndWait, lastRewindOutcome, rewindSessionAt } from "./actions.js";
 import { listDraftEdits } from "./draft-edits.js";
 import { startRewindEdit } from "./inline-edit.js";
 
@@ -21,12 +22,14 @@ const isReadOnly = () => state.attachReadOnly === true;
 
 /**
  * 直达「回退到此处」（长按/右键菜单）：不拉全量 entries；判据通过后弹 confirmDialog 二次确认，
- * 确认才发 `/tree <entryId>`（不进入行内编辑、不自动发送）。
+ * 确认才发 `/tree <entryId>`（不进入行内编辑、不自动发送）。流式中与 pi TUI 等价：确认后先
+ * abort + 等 settled 再 /tree（attach relay rewind 可用时跳过前置 abort，owner handler 自己 abort+waitIdle）；
+ * abort 失败/等待超时给 busy hint 不谎报成功。
  * @param {string} entryId
- * @param {{itemKind?:string|null, landing?:string|null}} [opts]
- * @returns {{action:"blocked"|"disabled"|"confirm", message?:string}}
+ * @param {{itemKind?:string|null, landing?:string|null, warning?:string|null}} [opts]
+ * @returns {{action:"disabled"|"confirm", message?:string, needsAbort?:boolean}}
  */
-export function confirmRewindEntry(entryId, { itemKind = null, landing = null } = {}) {
+export function confirmRewindEntry(entryId, { itemKind = null, landing = null, warning = null } = {}) {
   const anchor = String(entryId ?? "").trim();
   // 落点语义 1:1 对照 pi resolveTreeNavigationTarget：user/系统通知/custom_message ⇒ before；其余 ⇒ at。
   const resolvedLanding = landing === REWIND_LANDING.BEFORE || landing === REWIND_LANDING.AT ? landing : rewindLandingOfKind(itemKind);
@@ -35,7 +38,7 @@ export function confirmRewindEntry(entryId, { itemKind = null, landing = null } 
     readOnly: isReadOnly(),
     hasEntry: Boolean(anchor),
     landing: resolvedLanding,
-    warning: null,
+    warning,
     kind: itemKind,
     attachRewind: state.attachRewind === true,
   });
@@ -55,10 +58,17 @@ export function confirmRewindEntry(entryId, { itemKind = null, landing = null } 
     cancelLabel: t("rewind.confirmCancel"),
   }).then(async (ok) => {
     if (!ok) return;
-    const id = await rewindSessionAt({ id: sessionId, entryId: anchor });
-    if (id) toast(t("rewind.done"));
+    if (state.streaming === true && state.attachRewind !== true) {
+      const idle = await abortRunAndWait({ id: sessionId });
+      if (!idle) { toast(REWIND_BUSY_HINT); return; }
+    }
+    if (state.sessionId !== sessionId) return;
+    const id = await rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor: true });
+    if (!id) return;
+    const outcome = lastRewindOutcome();
+    toast(outcome?.unchanged === true ? t("rewind.alreadyAt") : t("rewind.done"));
   });
-  return { action: "confirm" };
+  return plan.needsAbort === true ? { action: "confirm", needsAbort: true } : { action: "confirm" };
 }
 
 /**

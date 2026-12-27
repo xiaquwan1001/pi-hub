@@ -2184,7 +2184,9 @@ if (process.argv.includes("--selftest")) {
   check("attach-rewind 接线：rewind-picker/rewind-entry 把 attachRewind 传进 rewindConfirmPlan；inline-edit/dialogs 按 attachRewind 跳过前置 abort 且非 attach 仍 abort",
     (read("web/rewind-picker.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 1 &&
       read("web/rewind-entry.js").includes("attachRewind,") &&
-      read("web/rewind-points.js").includes("if (streaming && !attachRewind) return { action: \"blocked\", messageKey: \"rewind.confirmBusy\" };") &&
+      read("web/rewind-points.js").includes("return streaming && !attachRewind ? { ...base, needsAbort: true } : base;") &&
+      read("web/rewind-picker.js").includes("await abortRunAndWait({ id: sessionId })") &&
+      read("web/rewind-picker.js").includes("fillEditor: true") &&
       (read("web/inline-edit.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
       read("web/dialogs.js").includes("if (state.streaming === true && state.attachRewind !== true) {"));
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
@@ -7836,7 +7838,7 @@ const N6_REWIND_KEYS = [
   "rewind.pickerLandingBefore", "rewind.pickerLandingAt",
   "rewind.pickerWarnDangling", "rewind.pickerWarnUnsafe", "rewind.confirmTitle",
   "rewind.confirmBody", "rewind.confirmWarnBody", "rewind.confirmOk", "rewind.confirmCancel",
-  "rewind.confirmBusy", "rewind.confirmReadOnly", "rewind.confirmNoEntry", "rewind.done",
+  "rewind.confirmBusy", "rewind.confirmReadOnly", "rewind.confirmNoEntry", "rewind.done", "rewind.alreadyAt",
   "rewind.failed", "rewind.menuHere", "rewind.menuOpenPicker", "rewind.menuEditBefore",
 ];
 /** 去注释后的源码（判「无硬编码中文」只看字符串/代码，中文注释不算）。 */
@@ -7897,7 +7899,7 @@ function n6UiChecks(src) {
     add(
       "N6 回退确认走 /tree：rewind-picker.js confirmDialog 确认后调 rewindSessionAt（不 /fork）；actions 发 `/tree <entryId>` + 刷新历史",
       /import \{[^}]*rewindSessionAt[^}]*\} from "\.\/actions\.js"/.test(src.picker) &&
-        /rewindSessionAt\(\{ id: sessionId, entryId: anchor \}\)/.test(src.picker) &&
+        /rewindSessionAt\(\{ id: sessionId, entryId: anchor, fillEditor: true \}\)/.test(src.picker) &&
         src.picker.includes("confirmDialog({") &&
         src.picker.includes(".then(async (ok) =>") &&
         !/\/fork/.test(n6StripComments(src.picker)) &&
@@ -7965,7 +7967,7 @@ function n6UiChecks(src) {
     const zhPh = n6Placeholders(src.zhFrag);
     const enPh = n6Placeholders(src.enFrag);
     add(
-      "N6 i18n 冻结 46 键：zh/en 片段键集相同且逐字齐全；占位符集合一致；两表引入并 spread 片段",
+      "N6 i18n 冻结 47 键：zh/en 片段键集相同且逐字齐全；占位符集合一致；两表引入并 spread 片段",
       JSON.stringify(zhKeys) === JSON.stringify(N6_REWIND_KEYS) &&
         JSON.stringify(enKeys) === JSON.stringify(N6_REWIND_KEYS) &&
         JSON.stringify([...zhPh].sort()) === JSON.stringify([...enPh].sort()) &&
@@ -7984,7 +7986,9 @@ function n6UiChecks(src) {
         src.zhFrag.includes('"rewind.confirmBusy": "正在生成或压缩中，不能回退；请先等待结束或停止生成"') &&
         src.enFrag.includes("\"rewind.confirmBusy\": \"Can't rewind while generating or compacting; wait or stop first\"") &&
         src.zhFrag.includes('"rewind.failed": "回退失败：{message}"') &&
-        src.enFrag.includes('"rewind.failed": "Rewind failed: {message}"'),
+        src.enFrag.includes('"rewind.failed": "Rewind failed: {message}"') &&
+        src.zhFrag.includes('"rewind.alreadyAt": "已在该点位"') &&
+        src.enFrag.includes('"rewind.alreadyAt": "Already at this point"'),
     );
   }
   add(
@@ -8027,7 +8031,7 @@ if (process.argv.includes("--selftest")) {
     { field: "points", label: "漏 warning（悬空检测恒 false）", needle: "N6 纯模块 rewind-points.js", mut: (t) => t.replace("classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)", "false") },
     { field: "html", label: "旧入口回归：回填 btn-open-rewind-picker", needle: "N6/mobile-menu-r1 UI", mut: (t) => t.replace('<button id="btn-export" type="button" data-i18n="menu.exportShare"></button>', '<button id="btn-export" type="button" data-i18n="menu.exportShare"></button><button id="btn-open-rewind-picker" type="button"></button>') },
     { field: "html", label: "旧弹层回归：回填 #rewind-picker", needle: "N6/mobile-menu-r1 UI", mut: (t) => t.replace('<div id="toast"', '<section id="rewind-picker"></section><div id="toast"') },
-    { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 46 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
+    { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 47 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
     { field: "picker", label: "只读判据退回 state.peeking（idle 被误拦）", needle: "N6 只读判据", mut: (t) => t.replace("const isReadOnly = () => state.attachReadOnly === true;", "const isReadOnly = () => state.peeking === true;") },
     { field: "actions", label: "压缩缺二次确认（直接 compact）", needle: "mobile-menu-r1 顶栏 ⋯", mut: (t) => t.replace(/if \(!ok\) return;\s*\n\s*await compactSession\(\);/, "await compactSession();") },
     { field: "dialogs", label: "删 rewindHere 直达接线", needle: "mobile-menu-r1 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },

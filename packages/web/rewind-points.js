@@ -355,25 +355,42 @@ export function rewindPoints(entriesOrMessages, leafId, opts = {}) {
 }
 
 /**
- * 确认判据（纯函数）：选择器与直达（长按/菜单）共用同一份。
- * - 流式中 ⇒ `blocked`（`rewind.confirmBusy`，不抢同一会话）；
- * - 只读（peek/attach）⇒ `disabled`（`rewind.confirmReadOnly`）；
+ * 确认判据（纯函数）：选择器与直达（长按/菜单）共用同一份（mobile-menu-r1 B 对齐 pi TUI `/tree`）。
+ * - 只读（peek/attach 无 relay rewind）⇒ `disabled`（`rewind.confirmReadOnly`）；
  * - 没有 entryId（老会话缺锚点）⇒ `disabled`（`rewind.confirmNoEntry`）；
- * - 其余一律 `confirm`（含 user 点：选择器里是**纯回退**，不进入编辑、不自动发送）；
+ * - 其余（含流式中）一律 `confirm`（含 user 点：纯回退，不进入编辑、不自动发送）；流式中且
+ *   attach relay rewind 不可用时标 `needsAbort:true` —— 确认后先 abort + 等 settled 再 `/tree`（TUI 同序）；
+ *   attach relay rewind 可用时由 owner handler 自己 abort+waitIdle，客户端跳过前置 abort。
  *   `warning` 只在 `confirm` 上进一步标明 `warn:true`（二次确认时拼接 `rewind.confirmWarnBody`）。
- * @param {{streaming?:boolean, readOnly?:boolean, hasEntry?:boolean, warning?:string|null, kind?:string|null, landing?:string|null}} [input]
- * @returns {{action:"blocked"|"disabled"|"confirm", messageKey?:string, warn?:boolean, warningKey?:string|null}}
+ * @param {{streaming?:boolean, readOnly?:boolean, hasEntry?:boolean, warning?:string|null, kind?:string|null, landing?:string|null, attachRewind?:boolean}} [input]
+ * @returns {{action:"disabled"|"confirm", messageKey?:string, warn?:boolean, warningKey?:string|null, needsAbort?:boolean}}
  */
 export function rewindConfirmPlan(input = {}) {
   const { streaming = false, readOnly = false, hasEntry = false, warning = null, attachRewind = false } = input ?? {};
-  if (streaming && !attachRewind) return { action: "blocked", messageKey: "rewind.confirmBusy" };
   if (readOnly) return { action: "disabled", messageKey: "rewind.confirmReadOnly" };
   if (!hasEntry) return { action: "disabled", messageKey: "rewind.confirmNoEntry" };
-  return {
+  const base = {
     action: "confirm",
     warn: Boolean(warning),
     warningKey: warning ? "rewind.pickerWarnDangling" : null,
   };
+  return streaming && !attachRewind ? { ...base, needsAbort: true } : base;
+}
+
+/**
+ * 纯回退成功后的输入框回填判据（pi TUI `navigateTree` 返回 editorText，且只在 editor 为空时填入）：
+ * - 服务端 `text` 为空（assistant/at 落点）⇒ 不填；
+ * - 当前 composer 草稿非空白 ⇒ 不覆盖用户草稿；
+ * - 行内编辑态进行中 ⇒ 不抢同一屏输入区（与行内编辑不冲突）；
+ * - 否则回填被回退的 user/custom_message 原文；**只回填不自动发送**。
+ * @param {{currentText?:string, serverText?:string|null, inlineEditing?:boolean}} [input]
+ * @returns {{apply:boolean, text:string}}
+ */
+export function planRewindEditorFill({ currentText = "", serverText = "", inlineEditing = false } = {}) {
+  const text = typeof serverText === "string" ? serverText : "";
+  if (!text || inlineEditing === true) return { apply: false, text: "" };
+  if (String(currentText ?? "").trim() !== "") return { apply: false, text: "" };
+  return { apply: true, text };
 }
 
 /**

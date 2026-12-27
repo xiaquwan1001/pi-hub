@@ -1995,10 +1995,13 @@ async function navigateAttachedSessionTree(session, entryId, { timeoutMs } = {})
   const landing = treeLandingOf(target);
   const expectedLeaf = landing === "before" ? (target.parentId ?? null) : target.id;
   const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
-  const warnings = danglingToolCallWarnings(entries, expectedLeaf);
+  const warnings = landing === "at" ? danglingToolCallWarnings(entries, expectedLeaf) : [];
   if (expectedLeaf === leafIdBefore) {
     // 幂等早退：当前 leaf 已是目标落点（读侧 overlay/pin 已反映），不发 control、不谎报成功。
     invalidateHistoryTreeCache(session);
+    if (typeof session.resetRing === "function") {
+      session.resetRing(countersFromMessages(activeHistoryMessages(entries, leafIdBefore)));
+    }
     return {
       entryId,
       text,
@@ -2076,10 +2079,14 @@ async function navigateSessionTree(session, entryId, opts = {}) {
   const landing = treeLandingOf(target);
   const expectedLeaf = landing === "before" ? target.parentId ?? null : target.id;
   const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
-  const warnings = danglingToolCallWarnings(entries, expectedLeaf);
+  const warnings = landing === "at" ? danglingToolCallWarnings(entries, expectedLeaf) : [];
   if (leafIdBefore === expectedLeaf) {
-    // 幂等早退：当前 leaf 已是目标落点（重复点击/超时重试/「已在 parent」），不发 prompt、不重排帧。
+    // 幂等早退：当前 leaf 已是目标落点（重复点击/超时重试/「已在 parent」），不发 prompt、不重排帧；
+    // 仍按活动路径同步 ring/计数（与 TUI 无操作后的回放口径一致，幂等不残留旧窗）。
     invalidateHistoryTreeCache(session);
+    if (typeof session.resetRing === "function") {
+      session.resetRing(countersFromMessages(activeHistoryMessages(entries, leafIdBefore)));
+    }
     return {
       entryId,
       text,

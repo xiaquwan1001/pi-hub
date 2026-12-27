@@ -44,6 +44,7 @@ globalThis.PIHUB_I18N_REWIND_EN = {
   "rewind.confirmReadOnly": "Read-only session can't be rewound",
   "rewind.confirmNoEntry": "This item has no rewind anchor (older session without entryId)",
   "rewind.done": "Rewound to the selected point",
+  "rewind.alreadyAt": "Already at this point",
   "rewind.failed": "Rewind failed: {message}",
   "rewind.menuHere": "Rewind to here",
   "rewind.menuOpenPicker": "Rewind to any point…",

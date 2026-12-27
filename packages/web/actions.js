@@ -12,6 +12,7 @@ import { draftCwdOfKey, draftKeyOf, draftStorageKey } from "./compose.js";
 import { historyPageQuery, oldestEntryId, sessionTitle } from "./model.js";
 import { sessionResumeInfoText } from "./model-format.js";
 import { planLiveEntryIds } from "./rewind-pending.js";
+import { planRewindEditorFill } from "./rewind-points.js";
 import { historyTsFloor, workspaceHeader } from "./model-view.js";
 import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, renderUsagePie, saveHistoryCache } from "./timeline.js";
 import { clearFoldMemory } from "./fold-memory.js";
@@ -189,35 +190,43 @@ export async function reconcileLiveEntryIds({ id = state.sessionId } = {}) {
   }
 }
 
-/** 最近一次 `rewindSessionAt` 失败原因（`hint || message`；仅供选择器的 `rewind.failed` 文案复用，不改返回值）。 */
 let lastRewindFailure = "";
+let lastRewindOutcomeState = null;
 /** 上一次回退失败的服务端原因（空串 = 成功或尚未调用）。 */
-export function lastRewindError() {
-  return lastRewindFailure;
-}
+export function lastRewindError() { return lastRewindFailure; }
+/** 上一次 rewindSessionAt 的响应摘要（unchanged/text/warnings）。 */
+export function lastRewindOutcome() { return lastRewindOutcomeState; }
 
 /**
- * 同会话原地回滚到某条 user 提问之前（`POST /command {text:"/tree <entryId>"}`）：不新建会话、旧分支保留。
+ * 同会话原地回滚到指定点位（`POST /command {text:"/tree <entryId>"}`）：不新建会话、旧分支保留。
+ * 幂等 `unchanged:true` 不重复刷新历史；`fillEditor` 时按 TUI 口径给空 composer 回填被回退原文（不自动发送）。
  * @returns {Promise<string|null>} 成功 = 当前会话 id；`null` = 失败（已 `showError`）。
  */
-export async function rewindSessionAt({ id = state.sessionId, entryId = "" } = {}) {
+export async function rewindSessionAt({ id = state.sessionId, entryId = "", fillEditor = false } = {}) {
   if (!id) return null;
   const anchor = String(entryId ?? "");
-  if (!anchor) {
-    showError(t("actions.rewindNoEntryId"));
-    return null;
-  }
+  if (!anchor) { showError(t("actions.rewindNoEntryId")); return null; }
+  let data = null;
   try {
-    await api(endpointPath("session-command", { id }), {
-      method: "POST",
-      body: { text: `/tree ${anchor}` },
-    });
+    data = await api(endpointPath("session-command", { id }), { method: "POST", body: { text: `/tree ${anchor}` } });
     lastRewindFailure = "";
   } catch (err) {
+    lastRewindOutcomeState = null;
     lastRewindFailure = err.hint || err.message || "";
     showError(t("actions.rewindFailed", { message: lastRewindFailure }));
     return null;
   }
+  const outcome = { unchanged: data?.unchanged === true, text: typeof data?.text === "string" ? data.text : null, warnings: Array.isArray(data?.warnings) ? data.warnings : [] };
+  lastRewindOutcomeState = outcome;
+  if (fillEditor) {
+    const fill = planRewindEditorFill({
+      currentText: $("prompt")?.value ?? "",
+      serverText: outcome.text,
+      inlineEditing: (state.items ?? []).some((it) => it?.editing === true),
+    });
+    if (fill.apply) { $("prompt").value = fill.text; saveDraft(state.draftKey, fill.text); autosize(); }
+  }
+  if (outcome.unchanged) return id;
   try {
     await refreshHistoryAfterRewind(id);
   } catch (err) {
