@@ -7,7 +7,7 @@ import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
 import { applyPeek, closeAttachmentOverlays, loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
 import { autosize, dropDraftAttachments, hideSlash, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
-import { clearAgentBadge, reclaimSessionSlot, refreshLiveSettings } from "./panels.js";
+import { reclaimSessionSlot, refreshLiveSettings } from "./panels.js";
 import { draftCwdOfKey, draftKeyOf, draftStorageKey } from "./compose.js";
 import { historyPageQuery, oldestEntryId, sessionTitle } from "./model.js";
 import { sessionResumeInfoText } from "./model-format.js";
@@ -445,7 +445,6 @@ export function resetNewDraft(cwd) {
   applyPeek(null);
   state.peeking = false;
   drawProgress();
-  clearAgentBadge();
   refreshRunFoldRow();
   $("session-actions").hidden = true;
   renderHistoryMore();

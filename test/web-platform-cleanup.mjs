@@ -110,8 +110,8 @@ export function runGate(webDir) {
     `total=${totalDialogs}; hits=${dialogHits.map((hit) => `${hit.file}:${hit.confirm}/${hit.prompt}`).join(",") || "none"}`,
   );
   add(
-    "C2 W12 六处确认/输入已收敛到共享弹层（selection/dialogs/group-dialog/plugin-admin/actions 调 confirmDialog + actions promptDialog）",
-    ["selection.js", "dialogs.js", "group-dialog.js", "plugin-admin.js", "actions.js"].every(
+    "C2 W12 确认/输入已收敛到共享弹层（selection/dialogs/group-dialog/actions 调 confirmDialog + actions promptDialog；plugin-admin 写操作已移除）",
+    ["selection.js", "dialogs.js", "group-dialog.js", "actions.js"].every(
       (file) => codeOf(file).includes('from "./confirm-dialog.js"') && codeOf(file).includes("confirmDialog("),
     ) &&
       codeOf("actions.js").includes("function promptDialog(") &&

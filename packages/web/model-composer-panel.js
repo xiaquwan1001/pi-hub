@@ -2,8 +2,8 @@
 // 纯叶：node 可直接 import；渲染层只调用（A14）。
 "use strict";
 
-/** 唯一有序面板项表（7 项；与安卓 ComposerPanel.composerPanelItems 同序）。 */
-export const COMPOSER_PANEL_IDS = Object.freeze(["image", "file", "usage", "reasoning", "model", "subagent", "plugins"]);
+/** 唯一有序面板项表（6 项；web 薄壳不承载 per-plugin 面板项）。 */
+export const COMPOSER_PANEL_IDS = Object.freeze(["image", "file", "usage", "reasoning", "model", "plugins"]);
 
 /** 面板项 id 列表（拷贝，防调用方改常量）。 */
 export function composerPanelItems() {

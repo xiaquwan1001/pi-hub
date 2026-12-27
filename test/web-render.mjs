@@ -1235,7 +1235,6 @@ const SCENARIO_G_MEASURE = `(async () => {
   // 四个条件一次性摆出来：有会话（动作条）/ 还有更早（加载更早 + ↑ 最早）/ 不在底部（↓ 最新）/ 只读（peek 文案）。
   // 固定条的**存在性**不在本场景里判（D5 判 DOM+可点）；这里量的是它们都在场时的纵向占位。
   show("session-actions");
-  show("agent-slot", "2/0");
   show("history-more");
   show("btn-load-history", "加载更早（40/1200）");
   show("jump-oldest-row");
@@ -1297,7 +1296,7 @@ const SCENARIO_G_MEASURE = `(async () => {
 
   // D5：本批涉及的每个入口都还在 DOM 里且可点（可见 + 未禁用）。在滚动可达性之前量（滚到底会先隐藏胶囊）。
   const clickable = {};
-  for (const id of ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
+  for (const id of ["act-compact", "act-usage", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
     const el = document.getElementById(id);
     clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
   }
@@ -6240,7 +6239,6 @@ const SCENARIO_RW_SETUP = `(async () => {
       if (url.indexOf("/marks") >= 0) return jsonRes(200, { marks: [], truncated: false });
       if (url.indexOf("/v1/sessions") >= 0) return jsonRes(200, { sessions: [], total: 0 });
       if (url.indexOf("/v1/workspaces") >= 0) return jsonRes(200, { workspaces: [], total: 0 });
-      if (url.indexOf("/v1/subagents") >= 0) return jsonRes(200, { agents: [], caps: [] });
       return jsonRes(200, {});
     };
     await wait(60);
@@ -7565,7 +7563,7 @@ function layoutChecks(obs) {
   const paddingOk = (g) =>
     typeof g?.paddingBottom === "number" && typeof g?.pillHeight === "number"
     && g.paddingBottom >= g.pillHeight + 8 && reachOk(g) && topReachOk(g);
-  const D5_IDS = ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
+  const D5_IDS = ["act-compact", "act-usage", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
   const d5 = (g) => D5_IDS.filter((id) => g?.clickable?.[id] !== true);
 
   add(

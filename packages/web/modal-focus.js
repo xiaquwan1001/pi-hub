@@ -30,7 +30,7 @@ const FOCUSABLE = [
 ].join(",");
 
 /** 背景主容器：首个弹层打开时加 inert（栈空时还原到打开前的值）。 */
-const BACKGROUND_IDS = ["app", "drawer", "btn-drawer", "login", "subagent-view"];
+const BACKGROUND_IDS = ["app", "drawer", "btn-drawer", "login"];
 
 const openerByModal = new WeakMap();
 /** 打开栈（LIFO）：{ id, el, opener, token, pushed }。 */

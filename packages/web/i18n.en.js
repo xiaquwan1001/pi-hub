@@ -1,8 +1,8 @@
 // pi hub 网页端英文（en）键表：键集合必须与 `i18n.zh-CN.js` 逐键相等（`check-i18n.mjs --web` 机检）。
 // 纯数据叶子（副作用 import 经典脚本化的教程/回退键表 `i18n/*.en.js`）；占位符集合必须与中文表一致；值里不得含 HTML 标签。
 // 排版压缩（user-todo-20261220-r2 n4-web）：为守住 web-modules S2 的 800 行/模块上限，去空行并两键一行；键名与值一字未改。
-import "./i18n/tutorial.en.js"; import "./i18n/rewind.en.js"; import "./i18n/attach-drop.en.js"; import "./i18n/boot-gui.en.js"; import "./i18n/share-card.en.js"; import "./i18n/termination.en.js"; import "./i18n/pi-config.en.js"; import "./i18n/plugin-admin.en.js"; import "./i18n/net-stream.en.js"; import "./i18n/migrated.en.js"; import "./i18n/group-ux.en.js"; import "./i18n/shell.en.js"; import "./i18n/search.en.js";
-const TUTORIAL_EN = globalThis.PIHUB_I18N_TUTORIAL_EN, REWIND_EN = globalThis.PIHUB_I18N_REWIND_EN, ATTACH_DROP_EN = globalThis.PIHUB_I18N_ATTACH_DROP_EN, BOOT_GUI_EN = globalThis.PIHUB_I18N_BOOT_GUI_EN, SHARE_CARD_EN = globalThis.PIHUB_I18N_SHARE_CARD_EN, TERMINATION_EN = globalThis.PIHUB_I18N_TERMINATION_EN, PI_CONFIG_EN = globalThis.PIHUB_I18N_PI_CONFIG_EN, PLUGIN_ADMIN_EN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_EN; const NET_STREAM_EN = globalThis.PIHUB_I18N_NET_STREAM_EN; const MIGRATED_EN = globalThis.PIHUB_I18N_MIGRATED_EN; const GROUP_UX_EN = globalThis.PIHUB_I18N_GROUP_UX_EN, SHELL_EN = globalThis.PIHUB_I18N_SHELL_EN; const SEARCH_EN = globalThis.PIHUB_I18N_SEARCH_EN;
+import "./i18n/tutorial.en.js"; import "./i18n/rewind.en.js"; import "./i18n/attach-drop.en.js"; import "./i18n/share-card.en.js"; import "./i18n/termination.en.js"; import "./i18n/pi-config.en.js"; import "./i18n/plugin-admin.en.js"; import "./i18n/net-stream.en.js"; import "./i18n/migrated.en.js"; import "./i18n/group-ux.en.js"; import "./i18n/shell.en.js"; import "./i18n/search.en.js";
+const TUTORIAL_EN = globalThis.PIHUB_I18N_TUTORIAL_EN, REWIND_EN = globalThis.PIHUB_I18N_REWIND_EN, ATTACH_DROP_EN = globalThis.PIHUB_I18N_ATTACH_DROP_EN, SHARE_CARD_EN = globalThis.PIHUB_I18N_SHARE_CARD_EN, TERMINATION_EN = globalThis.PIHUB_I18N_TERMINATION_EN, PI_CONFIG_EN = globalThis.PIHUB_I18N_PI_CONFIG_EN, PLUGIN_ADMIN_EN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_EN; const NET_STREAM_EN = globalThis.PIHUB_I18N_NET_STREAM_EN; const MIGRATED_EN = globalThis.PIHUB_I18N_MIGRATED_EN; const GROUP_UX_EN = globalThis.PIHUB_I18N_GROUP_UX_EN, SHELL_EN = globalThis.PIHUB_I18N_SHELL_EN; const SEARCH_EN = globalThis.PIHUB_I18N_SEARCH_EN;
 export const EN = {
   // ---------- common ----------
   "common.close": "Close",
@@ -124,7 +124,6 @@ export const EN = {
   "composer.panel.usage": "Usage",
   "composer.panel.reasoning": "Reasoning effort",
   "composer.panel.model": "Model",
-  "composer.panel.subagent": "Subagent",
   "composer.panel.plugins": "Plugins",
   // ---------- settings ----------
   "settings.title": "Settings",
@@ -232,55 +231,6 @@ export const EN = {
   "settings.plugins.hostInstalled": "Installed on the host (read-only)",
   "settings.plugins.hubLoaded": "Loaded by the local hub",
   "settings.plugins.clientPoints": "Client integration points",
-  // ---------- subagent ----------
-  "subagent.title": "Subagent",
-  "subagent.header.titleWithState": "Subagent · {agent} · {state}",
-  "subagent.badge": "Subagents: {total} ({active} active)",
-  "subagent.badgeTitleWithDetail": "Subagents: {total} ({active} active): {detail}; click to open the list",
-  "subagent.badgeTitle": "Subagents: {total} ({active} active); click to open the list",
-  "subagent.badgeAria": "Subagents: {total} ({active} active), click to open the list",
-  "subagent.row.tools": "{n} tool calls",
-  "subagent.row.turns": "{n} turns",
-  "subagent.failure": "Failed: {reason}",
-  "subagent.panel.unavailable": "This server cannot enumerate subagents (older hub; upgrade to see them)",
-  "subagent.panel.empty": "No subagent runs recorded in this session yet (the session file may not be written right after a subagent starts).",
-  "subagent.panel.reading": "Reading…",
-  "subagent.panel.loadFailed": "Read failed: {message}",
-  "subagent.panel.rowOpen": "{label}: open read-only sub-session {id}",
-  "subagent.row.unopenable": "{run}: sub-session file not written yet; cannot open for now",
-  "subagent.list.aria": "Subagents in this session",
-  "subagent.list.empty": "No switchable subagents (old server has no agents[], or none was dispatched in this session).",
-  "subagent.list.switchTitle": "Switch to this sub-session ({id}) without leaving the parent",
-  "subagent.child.loading": "Loading…",
-  "subagent.child.empty": "No persisted conversation in this child session yet (the subagent's session file may still be empty right after launch).",
-  "subagent.child.notPersisted": "This child session is not persisted yet (the subagent hasn't written its session file); wait until it starts, then open again.",
-  "subagent.child.loadFailed": "Failed to load child session: {message}",
-  "subagent.child.unknownError": "Unknown error",
-  "subagent.note.readOnly": "Read-only (to continue, use subagent_resume on the host)",
-  "subagent.back": "← Back to parent",
-  "subagent.backTitle": "Back to parent session (Esc)",
-  "subagent.steer.placeholder": "Add a line for this subagent (live steer)",
-  "subagent.steer.send": "Send",
-  "subagent.steer.disabled": "Server not wired up",
-  "subagent.steer.button": "steer · server not wired",
-  "subagent.steer.sent": "Sent (accepted by server)",
-  "subagent.steer.notAlive": "This subagent has finished (cannot steer)",
-  "subagent.steer.notSteerable": "This subagent belongs to a handed-off old session; this session cannot steer it",
-  "subagent.steer.invalidText": "Text cannot be empty",
-  "subagent.steer.unknownRun": "Subagent run not found",
-  "subagent.steer.network": "Send failed (network error)",
-  "subagent.steer.httpError": "Send failed (HTTP {status})",
-  "subagent.steer.httpErrorCode": "Send failed (HTTP {status} {code})",
-  "subagent.steer.reason": "Send failed ({reason})",
-  "subagent.steer.inputAria": "Steer input",
-  "subagent.steer.titleEnabled": "Inject this line into the running subagent (server accepted ≠ delivered)",
-  "subagent.steer.titleDisabled": "Steer subagent: {text} (server has no POST /v1/subagents/:runId/steer)",
-  "subagent.steer.titleStatic": "Steer subagent: server not wired (no caps:[subagent-steer] means this look)",
-  "subagent.copyAll": "Copy all",
-  "subagent.copy": "Copy",
-  "subagent.copied": "Copied",
-  "subagent.copyFailed": "Copy failed (browser blocked it)",
-  "subagent.jumpLatest": "↓ Latest",
   // ---------- attachment ----------
   // `attachment.tag` 与 `composer.attachmentRef` 是线上协议标记（server attached-session.mjs / android QueueOps.kt
   // 同字面量）：翻译会弄丢队列剥尾注与附件识别，两表故意同值。
@@ -562,7 +512,7 @@ export const EN = {
   "uiRequest.submit": "Submit",
   "uiRequest.allow": "Allow",
   "uiRequest.reject": "Reject",
-  "uiRequest.queued": "{count} more request(s) queued", "bridge.confirmTitle": "Confirm sudo command", "bridge.passwordTitle": "Enter sudo password", "bridge.commandLabel": "Command", "bridge.reasonLabel": "Reason", "bridge.passwordPlaceholder": "sudo password", "bridge.allow": "Allow", "bridge.reject": "Reject", "bridge.submit": "Submit", "bridge.cancel": "Cancel", "bridge.queued": "{count} more sudo request(s) queued", "bridge.expired": "sudo request timed out", "bridge.answerFailed": "Sending the sudo answer failed: {message}",
+  "uiRequest.queued": "{count} more request(s) queued",
   // ---------- net ----------
   "net.gapReloading": "Stream gap; reloading history",
   "net.connected": "Connected",
@@ -724,7 +674,12 @@ export const EN = {
   "error.session_locked": "Session is locked by another process; close it before deleting",
   "error.bad_totp": "Authenticator 6-digit code (TOTP) required",
   "error.unknown_entry": "That checkpoint no longer exists; refreshing marks",
-  "error.unknown_ui_request": "This request has expired", "error.unknown_bridge_request": "This sudo request has expired or was already handled", "error.invalid_bridge_answer": "Invalid sudo answer format", "error.insecure_bridge_transport": "Insecure connection: sudo password requires HTTPS or local access",
+  "error.invalid_boot_content": "Invalid boot list / boot inbox content (missing field or read-only field)",
+  "error.workspace_not_found": "Workspace not found or not in the known workspaces",
+  "error.boot_read_failed": "Failed to read boot list / boot inbox",
+  "error.boot_write_failed": "Failed to write boot list / boot inbox",
+  "error.boot_validator_unavailable": "Boot list external validator unavailable (`PI_HUB_BOOT_VALIDATE_BIN` missing or output invalid)",
+  "error.unknown_ui_request": "This request has expired",
   "error.stale_history_cursor": "History cursor expired; reloading",
   "error.csrf": "Login state refreshed; please retry",
   // ---------- workspace groups (workspace-groups-r1, X19) ----------
@@ -793,5 +748,5 @@ export const EN = {
   "ops.diagEmpty": "No diagnostics data",
   "ops.doctorLine": "pi {pi} · models {models} · sessions dir {sessions}",
   "error.operator_required": "This action requires operator authorization; unauthorized web sessions stay read-only. Run `pi-hub web` on the host and reopen the browser to authorize.",
-  ...TUTORIAL_EN, ...REWIND_EN, ...ATTACH_DROP_EN, ...BOOT_GUI_EN, ...SHARE_CARD_EN, ...TERMINATION_EN, ...PI_CONFIG_EN, ...PLUGIN_ADMIN_EN, ...NET_STREAM_EN, ...MIGRATED_EN, ...GROUP_UX_EN, ...SHELL_EN, ...SEARCH_EN,
+  ...TUTORIAL_EN, ...REWIND_EN, ...ATTACH_DROP_EN, ...SHARE_CARD_EN, ...TERMINATION_EN, ...PI_CONFIG_EN, ...PLUGIN_ADMIN_EN, ...NET_STREAM_EN, ...MIGRATED_EN, ...GROUP_UX_EN, ...SHELL_EN, ...SEARCH_EN,
 };

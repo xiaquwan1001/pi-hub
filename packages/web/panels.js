@@ -1,11 +1,9 @@
-// 面板与外围：设置面、存活上限、更新提示、首次运行向导、子代理面板、主题与字号。
+// 面板与外围：设置面、存活上限、更新提示、首次运行向导、主题与字号。
 
 import { $, state, store, STORE_KEYS } from "./state.js";
 import { api, connStatusView, renderConnDetail, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
-// 开机名单 / 开机指令面板（boot-GUI hub 侧 R3）：独立模块承载 DOM/逻辑（panels.js 已 793/800 行），这里只接线。
-import { bindBootPanel } from "./boot-panel.js";
 import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { applySession, loadSessions, openSession, postSessionInactive } from "./sessions.js";
@@ -31,8 +29,6 @@ import { parsePathList, serializePathList } from "./workspaces.js";
 import { updateDecision } from "./model-update.js";
 import { applyI18nDom, LOCALE_MODES, normalizeLocaleMode, setLocale, t, tError } from "./i18n.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
-// 子代理只读页（lane W）：panels 只判断这一行能不能点，打开/轮询/关闭在 subagent.js（单向防环）。
-import { closeChildSession, openChildSession, syncChildSession } from "./subagent.js";
 import {
   FONT_SCALE_CHOICES,
   fontScaleZoom,
@@ -43,9 +39,6 @@ import {
   normalizeOrigin,
   normalizeTheme,
   releaseView,
-  subagentBadgeText,
-  subagentPanelView,
-  subagentStatusView,
   THEME_CHOICES,
   thinkingLevelLabel,
   updateBannerView,
@@ -420,174 +413,6 @@ export async function refreshLiveSettings({ force = false } = {}) {
   }
 }
 
-// ---------- 子代理徽标 / 面板（r7-subagent-panel V1+V2） ----------
-
-/** 同一个会话的 `GET /v1/subagents` 最短间隔（多端同时刷新不去掉 RPC；与 live 徽标同口径）。 */
-const SUBAGENT_POLL_MS = 5000;
-
-/** 面板一次最多列多少条（服务端默认 20、上限 100；面板要能一眼看到一屏之上，取 50）。 */
-const SUBAGENT_PANEL_LIMIT = 50;
-
-/** 上次问 `/v1/subagents` 的时间（毫秒）：徽标不跟着每条事件抖。 */
-let subagentAt = 0;
-
-/** 把 `/v1/subagents`（V1 字段）落到会话栏徽标；`total` 为 0 / 旧服务端缺字段 ⇒ 隐藏。 */
-function applyAgentBadge(view) {
-  const slot = $("agent-slot");
-  if (!slot) return;
-  const text = subagentBadgeText(view);
-  slot.hidden = !state.sessionId || !text;
-  slot.textContent = text;
-  if (!text) return;
-  const total = Number(view.total);
-  const active = Number(view.active) || 0;
-  const states = view.states && typeof view.states === "object" ? view.states : {};
-  const detail = Object.entries(states)
-    .filter(([, n]) => Number(n) > 0)
-    .map(([name, n]) => `${name} ${n}`)
-    .join(" · ");
-  slot.title = detail
-    ? t("subagent.badgeTitleWithDetail", { total, active, detail })
-    : t("subagent.badgeTitle", { total, active });
-  slot.setAttribute("aria-label", t("subagent.badgeAria", { total, active }));
-}
-
-/** 切会话 / 退出登录时清徽标（旧会话计数不带进新会话）。 */
-export function clearAgentBadge() {
-  // 会话一换人，上一个会话的子代理只读页也收掉（syncChildSession 按父会话 id 比，不误关）。
-  syncChildSession(state.sessionId);
-  const slot = $("agent-slot");
-  if (!slot) return;
-  slot.hidden = true;
-  slot.textContent = "";
-  slot.removeAttribute("title");
-  slot.removeAttribute("aria-label");
-}
-
-/** 徽标数据：GET /v1/subagents?session=（5 s 节流 + 旧服务端静默降级；切会话丢回包）。 */
-export async function refreshSubagents({ force = false } = {}) {
-  const id = state.sessionId;
-  if (!id) return null;
-  if (!force && Date.now() - subagentAt < SUBAGENT_POLL_MS) return null;
-  subagentAt = Date.now();
-  try {
-    const view = await api(`${endpointPath("subagents")}?session=${encodeURIComponent(id)}`);
-    if (state.sessionId !== id) return null;
-    applyAgentBadge(view);
-    return view;
-  } catch {
-    // 旧服务端没有这条路由（404）/ 响应缺字段：徽标保持隐藏，不影响聊天
-    if (state.sessionId === id) clearAgentBadge();
-    return null;
-  }
-}
-
-/** 面板里的提示行（无清单 / 无法枚举）：不用空面板。 */
-function renderAgentPanelEmpty(text) {
-  const list = $("agent-panel-list");
-  list.textContent = "";
-  const empty = document.createElement("div");
-  empty.className = "live-menu-empty";
-  empty.textContent = text;
-  list.append(empty);
-}
-
-/** 把 /v1/subagents?agents=1 画进 #agent-panel（行文案 model.js#subagentPanelView；caps 透传给子代理页）。 */
-function renderAgentPanel(data) {
-  const view = subagentPanelView(data);
-  // agents[] 原始项与 view.rows 一一对应（只逐条映射不筛不排），按下标取。
-  const rawAgents = Array.isArray(data?.agents) ? data.agents : [];
-  const caps = Array.isArray(data?.caps) ? data.caps : [];
-  $("agent-panel-count").textContent =
-    view.unavailable || view.empty ? "" : `（${view.rows.length}${view.truncated ? "+" : ""}）`;
-  if (view.unavailable) {
-    renderAgentPanelEmpty(t("subagent.panel.unavailable"));
-    return;
-  }
-  if (view.empty) {
-    renderAgentPanelEmpty(t("subagent.panel.empty"));
-    return;
-  }
-  const list = $("agent-panel-list");
-  list.textContent = "";
-  view.rows.forEach((row, index) => {
-    const raw = rawAgents[index] ?? null;
-    const childSessionId = typeof raw?.childSessionId === "string" && raw.childSessionId ? raw.childSessionId : null;
-    const item = document.createElement("div");
-    item.className = "agent-row" + (childSessionId ? " clickable" : " unopenable");
-    item.title = childSessionId
-      ? t("subagent.panel.rowOpen", { label: row.label, id: childSessionId.slice(0, 8) })
-      : t("subagent.row.unopenable", { run: row.runId || row.label });
-    if (childSessionId) {
-      // 先关锚定菜单再开层；完整 agents[] 与 caps 透传到子代理页（不另算一套）。
-      const open = () => {
-        closeAnchoredMenu();
-        openChildSession(raw, rawAgents, caps);
-      };
-      item.tabIndex = 0;
-      item.setAttribute("role", "button");
-      item.addEventListener("click", open);
-      item.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        open();
-      });
-    } else {
-      item.setAttribute("aria-disabled", "true");
-    }
-    const top = document.createElement("div");
-    top.className = "agent-row-top";
-    const label = document.createElement("span");
-    label.className = "agent-row-label";
-    label.textContent = row.label;
-    const state = document.createElement("span");
-    // 状态标识复用主会话口径（running ⇒ 生成中；终态保留服务端 state 原文），不再单独造样式/绿点。
-    const status = subagentStatusView(row);
-    state.className = status.className;
-    state.textContent = status.text;
-    top.append(label, state);
-    const meta = document.createElement("div");
-    meta.className = "agent-row-meta";
-    meta.textContent = [row.agent, row.durationText, row.toolsText, row.turnsText].filter(Boolean).join(" · ");
-    item.append(top, meta);
-    // 失败原因只在 failed 时出现（model.js 已把其它状态的原因滤成空串）
-    if (row.failure) {
-      const failure = document.createElement("div");
-      failure.className = "agent-row-failure";
-      failure.textContent = t("subagent.failure", { reason: row.failure });
-      item.append(failure);
-    }
-    list.append(item);
-  });
-}
-
-/** 点徽标 = 展开/收起面板；每次打开现取（复用 openMenuAt(anchor) 定位，小屏自动 clamp 在视口内）。 */
-export async function toggleAgentPanel(anchor) {
-  const panel = $("agent-panel");
-  if (anchoredMenu.anchor === anchor && !panel.hidden) {
-    closeAnchoredMenu();
-    return;
-  }
-  if (!state.sessionId) return;
-  const id = state.sessionId;
-  $("agent-panel-count").textContent = "";
-  $("agent-panel-list").textContent = t("subagent.panel.reading");
-  openMenuAt(panel, anchor);
-  try {
-    const data = await api(
-      `${endpointPath("subagents")}?session=${encodeURIComponent(id)}&agents=1&limit=${SUBAGENT_PANEL_LIMIT}`,
-    );
-    // 请求途中菜单可能被关掉/改挂/切了会话：只在还挂在同一锚点上时落内容
-    if (anchoredMenu.el === panel && anchoredMenu.anchor === anchor && state.sessionId === id) {
-      renderAgentPanel(data);
-      // 落点是在「读取中…」的尺寸上算的：内容真填进来后重量一次，避免长清单溢出视口
-      openMenuAt(panel, anchor);
-    }
-  } catch (err) {
-    if (anchoredMenu.el === panel) $("agent-panel-list").textContent = t("subagent.panel.loadFailed", { message: err.message });
-  }
-}
-
 export function openSettings() {
   renderSettings();
   // W-8：服务端只读信息（/v1/update + /v1/health）只在打开设置时拉一次，chip 点击只做本地重画。
@@ -717,7 +542,6 @@ export function dismissFirstRun() {
 registerModalCloser("first-run", dismissFirstRun);
 
 export function bindPanels() {
-  bindBootPanel();
   bindPiConfigPanel();
   $("btn-ops-panel").addEventListener("click", () => openOpsPanel());
   $("btn-ops-refresh").addEventListener("click", () => loadOpsPanel());
@@ -739,10 +563,6 @@ export function bindPanels() {
   $("conn-dot").addEventListener("click", toggleConnDetail);
   // 槽位徽标 = 活跃会话清单（哪几个活着），清单底部再给「调整上限」一个低频入口
   $("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")));
-  // 子代理徽标 = 本会话子代理面板（V2）：点开现取，不做后台轮询
-  $("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")));
-  // 子代理只读页的「返回父会话」与 Esc 都收层（Esc 的监听由 subagent.js 开关时自己登记）
-  $("subagent-view-back").addEventListener("click", closeChildSession);
   // WG：折叠态图标栏的全局设置入口与展开态 #btn-settings 都走 openSettings()。
   $("btn-rail-settings").addEventListener("click", () => openSettings());
   $("btn-live-settings").addEventListener("click", () => {

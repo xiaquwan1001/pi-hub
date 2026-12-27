@@ -99,9 +99,6 @@ const WEB_MODULES = [
   "turn-actions.js",
   "panels.js",
   "dialogs.js",
-  // subagent-visibility-r1：子代理只读会话页（面板行点开的哪一层）。追加在末尾：
-  // 前面所有声明都按 indexOf 切片，插在中间会把别人的区间带走。
-  "subagent.js",
   // jump-reach-r2：timeline.js 加完跳转按钮显隐后 826 行撞 800 上限，副作用+合帧拆到 jump-row.js。
   // 仍然追加在末尾（同上：插中间会带走别人的 indexOf 区间）。
   "jump-row.js",
@@ -544,7 +541,7 @@ check("HTML 有组头菜单两项（折叠/展开 + 删除工作区）", html.in
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
 check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('t("dialogs.collapseGroup")') && /id="btn-group-delete"[^>]*class="danger"[^>]*data-i18n="groupMenu\.deleteWorkspace"/.test(html) && ZH["dialogs.collapseGroup"] === "折叠该组" && ZH["groupMenu.deleteWorkspace"] === "删除工作区" && !/查看全部会话（/.test(app));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
-check("锚定菜单（顶栏/组头/会话行/活跃清单/子代理）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")])'));
+check("锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 // ---------- 19) web-login 并入 web（2026-12-06）；0.22 起它不再是命令 ----------
@@ -875,7 +872,6 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     'data-i18n="settings.about"',
     'data-i18n="ops.entryLabel"',
     'data-i18n="piConfig.entryLabel"',
-    'data-i18n="bootList.entryLabel"',
   ];
   check(
     "设置面静态分组全部改用 <details class=\"settings-section\"> + <summary> + .settings-section-body（不再混用 .settings-group）",
@@ -1214,14 +1210,14 @@ if (process.argv.includes("--selftest")) {
   check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   check("⋯ 菜单保留低频入口（重命名/复制会话索引信息/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-copy-session-info", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 10 个 button，多/少都红
-    // （WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
+    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 9 个 button，多/少都红
+    // WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
     // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7；rewind-any-point-r1 N6 在「压缩前历史」
-    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8；boot-GUI hub 侧 R3 在会话内 ⋯
-    // 菜单加「开机指令…」`btn-boot-inbox` ⇒ 8 + 1 = 9；会话索引复制 `btn-copy-session-info` ⇒ 9 + 1 = 10）。
+    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8；会话索引复制 `btn-copy-session-info` ⇒ 9。
+    // boot-GUI 开机指令入口已随 per-plugin GUI 移除。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 10 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + boot-GUI 开机指令入口 + 会话索引复制入口）", menuButtons === 10, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 9 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + 会话索引复制入口）", menuButtons === 9, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -1238,7 +1234,7 @@ if (process.argv.includes("--selftest")) {
   check("部分失败提示写明「工作区入口未移除、目录/其它文件未动」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区入口未移除，工作区目录及其中的其它文件未动）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条只留会话级两项（分叉/回滚只在每轮末尾、导出分享只在 ⋯）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)) && !/id="act-(fork|rewind|export|share)"/.test(html));
-  check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
+  check("活跃清单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
 }
 
 // ---------- 31) 网页「思考/工具」块顺序（mobile-r15 #3） ----------
@@ -1763,377 +1759,6 @@ if (process.argv.includes("--selftest")) {
   check("标签消息隐藏普通用户气泡与图钉", app.includes("refs.bubble.hidden = true") && app.includes("refs.tools.hidden = true"));
   // web-attachments-r1：正文先剥掉附件尾注（`[附件] <path>` 行）再走 md —— 断言同样钉住新形状。
   check("无标签消息照旧走 md 气泡（正文先剥附件尾注）", app.includes("refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item))"));
-}
-
-// ---------- r7-subagent-panel：V1 徽标 + V2 面板（静态接线；行为面在 test/web-model.mjs） ----------
-{
-  const model = readModelLayer();
-  const actions = html.slice(html.indexOf('id="session-actions"'), html.indexOf('id="menu"'));
-  const badge = app.slice(app.indexOf("function applyAgentBadge("), app.indexOf("function clearAgentBadge("));
-  const refresh = app.slice(app.indexOf("async function refreshSubagents("), app.indexOf("function renderAgentPanelEmpty("));
-  const panel = app.slice(app.indexOf("function renderAgentPanel("), app.indexOf("async function toggleAgentPanel("));
-  const toggle = app.slice(app.indexOf("async function toggleAgentPanel("), app.indexOf("function openSettings("));
-  const openFn = app.slice(app.indexOf("async function openSession("), app.indexOf("// ---------- 历史分页"));
-  const logoutFn = app.slice(app.indexOf("async function logout("), app.indexOf("async function checkUpdate("));
-
-  // 1) 徽标位置与元素
-  check(
-    "index.html：#agent-slot 在 #session-actions 内；#btn-settings 与搜索框同一行、#live-slot 在工具栏行右端（dispatch-r13 U6）",
-    actions.includes('id="agent-slot"') &&
-      !actions.includes('id="live-slot"') &&
-      drawerHeadHtml.includes('class="search-box"') &&
-      drawerHeadHtml.includes('id="btn-settings"') &&
-      drawerHeadHtml.indexOf('class="search-box"') < drawerHeadHtml.indexOf('id="btn-settings"') &&
-      sortRowHtml.includes('id="live-slot"') &&
-      !drawerHeadHtml.includes('id="live-slot"'),
-  );
-  check("index.html：#agent-panel 是 .menu（复用 openMenuAt 定位，并在 .app 外）", /<div id="agent-panel" class="menu agent-panel" hidden>/.test(html) && html.indexOf('id="agent-panel"') > html.indexOf('id="live-menu"'));
-  check("index.html：面板清单用 live-menu-list（小屏内部滚动）", html.includes('id="agent-panel-list" class="live-menu-list agent-panel-list"'));
-
-  // 2) 数据面：徽标走 V1，面板才带 agents=1&limit=
-  check(
-    "refreshSubagents 调 /v1/subagents?session=",
-    refresh.includes("/v1/subagents?session=") || refresh.includes('`${endpointPath("subagents")}?session='),
-  );
-  check("徽标请求不带 agents=1（V1 轻量口径）", !refresh.includes("agents=1"));
-  check("面板现取 agents=1&limit=", toggle.includes("agents=1&limit=") && app.includes("SUBAGENT_PANEL_LIMIT"));
-  check("refreshSubagents 5s 节流（同 refreshLiveSettings 口径）", /SUBAGENT_POLL_MS = 5000/.test(app) && refresh.includes("Date.now() - subagentAt < SUBAGENT_POLL_MS"));
-  check("请求途中切会话就不落回包", refresh.includes("state.sessionId !== id") && toggle.includes("state.sessionId === id"));
-
-  // 3) 降级：旧服务端 404/缺字段 ⇒ 静默隐藏，不报错
-  check("旧服务端 404/缺字段静默降级（catch ⇒ clearAgentBadge）", /\} catch \{[\s\S]*?clearAgentBadge\(\);[\s\S]*?return null;/.test(refresh));
-  check("降级路径不弹错（不是 toast/showError）", !refresh.includes("toast(") && !refresh.includes("showError("));
-  check("0 个时隐藏徽标（文案空 ⇒ hidden）", badge.includes("subagentBadgeText(view)") && badge.includes("slot.hidden = !state.sessionId || !text"));
-  check("徽标文案/降级判定在 model.js 纯函数（应用层不另算）", model.includes("export function subagentBadgeText(") && model.includes("export function subagentPanelView(") && badge.includes("subagentBadgeText(view)"));
-
-  // 4) 面板渲染：状态原样 / 失败一行 / 空与无法枚举两种提示
-  check("面板用 model.js#subagentPanelView", panel.includes("subagentPanelView(data)"));
-  check("无法枚举与暂无子代理两种提示（不画空面板；文案走 subagent.* 键）", panel.includes('t("subagent.panel.unavailable")') && panel.includes('t("subagent.panel.empty")') && panel.includes("renderAgentPanelEmpty("));
-  check(
-    "状态标识复用主会话 badge（subagentStatusView；不再单独造 agent-row-state/绿点）",
-    panel.includes("subagentStatusView(row)") && panel.includes("state.className = status.className") && panel.includes("state.textContent = status.text") &&
-      !panel.includes("agent-row-state") && !css.includes(".agent-row-state"),
-  );
-  check("失败原因只在 failed 时出一行（文案走键表）", panel.includes("if (row.failure)") && panel.includes('t("subagent.failure", { reason: row.failure })'));
-  check("字段全覆盖：agent / 时长 / 工具 / 轮次", panel.includes("row.agent") && panel.includes("row.durationText") && panel.includes("row.toolsText") && panel.includes("row.turnsText"));
-  check("内容填进来后重新量一次位置", toggle.includes("renderAgentPanel(data)") && toggle.lastIndexOf("openMenuAt(panel, anchor)") > toggle.indexOf("renderAgentPanel(data)"));
-
-  // 5) 会话切换 / 退出登录时清空；点徽标开面板
-  check("openSession 先清徽标再拉本会话的", openFn.includes("clearAgentBadge();") && openFn.includes("refreshSubagents({ force: true });"));
-  check("logout 清掉徽标", logoutFn.includes("clearAgentBadge();"));
-  check("点 #agent-slot 开/收面板", app.includes('$("agent-slot").addEventListener("click", () => toggleAgentPanel($("agent-slot")))'));
-  check("#agent-panel 参与锚定菜单的 pointerdown 隔离", app.includes('$("live-menu"), $("agent-panel")'));
-
-  // 6) 样式：徽标与 live-slot 同族、面板小屏不溢出
-  check("css 有 .agent-slot 规则", /\.agent-slot\s*\{/.test(css));
-  check("css 面板 max-width 用 100vw（小屏不溢出）", /\.agent-panel\s*\{[^}]*max-width:\s*min\([^}]*100vw/.test(css));
-  check("css 有 .agent-row-failure 一行规则", /\.agent-row-failure\s*\{[^}]*white-space:\s*nowrap/.test(css));
-}
-
-// ---------- subagent-visibility-r1：子代理面板行点开只读子代理页（静态接线；行为面在 test/web-model.mjs / test/web-subagent.mjs） ----------
-// dispatch-r4 W3：子代理页加了「列表栏 + 就地换正文」与 steer 缝，本节四条谓词随之收口到新形状
-// （意图不变：①面板行点开时把本会话 agents[] 带进层 ②晚到响应按世代号丢弃
-//   ③只有一枚轮询定时器、换行与关层都清 ④只读：不发任何 POST 请求）。四条各配旧形状阴性控制（`--selftest`）。
-const SUBAGENT_BASE = {
-  panels: read("web/panels.js"),
-  sub: read("web/subagent.js"),
-  html,
-  css,
-  messages: read("web/messages.js"),
-  messageBind: read("web/message-bind.js"),
-  scrollAnchor: read("web/scroll-anchor.js"),
-};
-
-/**
- * 本节断言对「传入的那份源文本」成立（`--selftest` 里换成旧形状的副本再跑同一套）。
- * @param {{panels:string, sub:string, html:string, css:string, messages:string, messageBind:string, scrollAnchor:string}} src
- * @returns {Array<{name:string, ok:boolean, detail?:string}>}
- */
-function subagentChecks(src) {
-  const {
-    panels: panelsSrc,
-    sub: subSrc,
-    html: htmlSrc,
-    css: cssSrc,
-    messages: messagesSrc,
-    messageBind: messageBindSrc,
-    scrollAnchor: scrollAnchorSrc,
-  } = src;
-  const results = [];
-  const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  // 子代理页里所有 `api(...)` 调用（只读判据要逐条看它们带没带 method）。
-  // dispatch-r6 W2 起首参也可能是标识符（steer 发送是 `api(plan.path, …)`）：旧正则只认字面量，
-  // 会把那条写请求整条漏掉 ⇒ 只读判据变成无牙 —— 所以把标识符也收进来（见下面「唯一的写请求」）。
-  // 复核 P2-2：`await` 前缀**可选**，否则 `void api(…)` / `.then` 链的写请求同样会被静默漏过
-  // （下面的 selftest 用一条非 await 的写请求做阴性控制）。
-  const subApiCalls =
-    subSrc.match(/(?:\bawait\s+)?\bapi\(\s*(?:`[^`]*`|"[^"]*"|'[^']*'|[A-Za-z_$][\w$.]*)[^;]*?\)/gs) ?? [];
-  const closeBody = subSrc.slice(subSrc.indexOf("export function closeChildSession("));
-
-  // 1) 行可点：只有解析到子会话文件（childSessionId）的行才可点，null 保持不可点并给 title
-  check(
-    "面板行有 childSessionId 才可点，且点开时把本会话 agents[] 一起带进层（列表栏要在同层切换）",
-    panelsSrc.includes('childSessionId ? " clickable" : " unopenable"') && panelsSrc.includes("openChildSession(raw, rawAgents, caps)"),
-  );
-  check("不可点子代理行给 title 说明（不静默）", panelsSrc.includes('t("subagent.row.unopenable", { run: row.runId || row.label })') && panelsSrc.includes('setAttribute("aria-disabled", "true")'));
-  check("键盘 Enter/Space 与点击走同一条路", panelsSrc.includes("toggleAgentPanel") && /key !== "Enter" && event\.key !== " "/.test(panelsSrc));
-
-  // 2) 只读：页头文案 + 覆盖层结构里没有输入区 + 正文用独立容器
-  check("页头写「子代理 · <agent> · <state>」（文案走 subagent.header.titleWithState 键）", subSrc.includes('t("subagent.header.titleWithState", {') && subSrc.includes("agent: header.agent || header.title || t(\"subagent.title\")"));
-  check("页头写明只读与续跑途径", htmlSrc.includes('data-i18n="subagent.note.readOnly"') && ZH["subagent.note.readOnly"] === "只读（续跑请在主机上用 subagent_resume）");
-  check("覆盖层正文容器独立（不是 #messages）", /id="subagent-view-body"[^>]*class="messages subagent-body"/.test(htmlSrc) && subSrc.includes('$("subagent-view-body")'));
-  check("覆盖层里没有 composer / 发送键", !/id="prompt"|id="btn-send"/.test(htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"))));
-
-  // 3) 边界：不 import sessions.js / stream.js（不切会话、不为子会话开 SSE），入口名固定
-  check("subagent.js 不 import sessions.js（只读旁路，不切会话）", !/from\s+["']\.\/sessions\.js["']/.test(subSrc));
-  check("subagent.js 不 import stream.js（只为子会话轮询 history）", !/from\s+["']\.\/stream\.js["']/.test(subSrc));
-  check("入口函数名是 openChildSession（gate.sh --lane web 按名判存在）", /export function openChildSession\(/.test(subSrc));
-  check("alive 才轮询、间隔 2 s，晚到响应按世代号丢弃", /CHILD_POLL_MS = 2000/.test(subSrc) && subSrc.includes("if (!token.alive || !stillCurrent(token)) return;"));
-  check(
-    "关闭即停 / 只有一枚轮询定时器（换行与关层都走 clearPoll）",
-    subSrc.includes("let pollTimer = 0;") &&
-      subSrc.includes("clearTimeout(pollTimer)") &&
-      subSrc.includes("if (plan.cancelPoll) clearPoll();") &&
-      closeBody.includes("clearPoll();"),
-  );
-  check("Esc 与「返回父会话」都能关层", subSrc.includes('event.key !== "Escape"') && panelsSrc.includes('$("subagent-view-back").addEventListener("click", closeChildSession)'));
-  check("切会话就收掉子代理页（父会话 id 变了）", subSrc.includes("syncChildSession") && panelsSrc.includes("syncChildSession(state.sessionId)"));
-
-  // 4) 样式：覆盖层满屏、可点行/不可点行两态
-  check("css 有 .subagent-view 覆盖层", /\.subagent-view\s*\{[^}]*position:\s*fixed/.test(cssSrc));
-  check("css 有可点行 hover 与不可点行禁用态", /\.agent-row\.clickable\s*\{[^}]*cursor:\s*pointer/.test(cssSrc) && /\.agent-row\.unopenable\s*\{/.test(cssSrc));
-
-  // 5) 旁路口径不串台：子代理的每轮 meta 不能拿父会话的模型/窗口
-  check(
-    "renderItemsInto 支持本轮口径覆盖（旁路渲染不认 state.session/state.stats）",
-    messagesSrc.includes("let renderOverride = null") &&
-      /export function renderItemsInto\(box, items, opts\)/.test(messagesSrc) &&
-      messagesSrc.includes("renderOverride ? renderOverride.contextWindow"),
-  );
-  // 默认路径必须是父会话口径（reviewer 实测过：写成 opts = {} 会让主聊天丢窗口分母 + 首轮多出模型名）。
-  check(
-    "不传 opts = 父会话口径（主聊天零变化：renderMessages 透传 undefined）",
-    /renderOverride = opts\s*\n?\s*\?\s*\{/.test(messagesSrc) &&
-      /renderItemsInto\(box, state\.items\);/.test(messagesSrc) &&
-      !/export function renderItemsInto\(box, items, opts = \{\}\)/.test(messagesSrc),
-  );
-  // 只读不变量：子会话历史永远只读（GET、不带 method），唯一的写请求是 dispatch-r6 的 steer，
-  // 且它必须走 `steerPlan` 给的 `plan.path`（不在发送处另拼路径）。W3 期这条是「写请求 = 0」，
-  // dispatch-r6 W2 收窄成「写请求恰好一条 = steer」，两侧都配阴性控制（`--selftest`）。
-  const subWriteCalls = subApiCalls.filter((call) => /method\s*:/.test(call) || /POST/.test(call));
-  check(
-    "只读：子会话历史仍是 GET，唯一的写请求是 steer（POST 走 steerPlan.path，不另拼路径）",
-    subApiCalls.length > 0 &&
-      subWriteCalls.length === 1 &&
-      subWriteCalls[0].includes("plan.path") &&
-      !/history|\/v1\/sessions/.test(subWriteCalls[0]),
-    `${subApiCalls.length} 个 api() 调用：${subApiCalls.map((call) => call.slice(0, 40).replace(/\s+/g, " ")).join(" | ")}`,
-  );
-  check(
-    "子代理页传自己的口径（窗口 null + 模型空串 + readOnly），不套父会话",
-    subSrc.includes("renderItemsInto(box, items, subagentRenderOpts(")
-      && /export function subagentRenderOpts\(input\)/.test(subSrc)
-      && subSrc.includes("contextWindow: null,") && subSrc.includes('sessionModel: "",'),
-  );
-  check("旁路渲染不重建父会话刻度轨道", messagesSrc.includes("if (!renderOverride) progressInvalidate();"));
-
-  // 6) dispatch-r15 W-SUB：只读交互对齐（审计 O1/R1-R5/S1-S4/E2-E4/A1/T3）静态门 + 反向门（审计 §2.2）
-  const subViewHtml = htmlSrc.slice(htmlSrc.indexOf('id="subagent-view"'), htmlSrc.indexOf("<!-- 会话抽屉"));
-  const bannerBody = subSrc.slice(subSrc.indexOf("function renderErrorBanner("), subSrc.indexOf("function clearErrorBanner("));
-  check(
-    "O1：userToolDefs 的 rewind 受 readOnly 守卫，只读渲染传 readOnly: true（✎ 写入口不进子代理视图）",
-    /export function userToolDefs\(\{ readOnly = false \} = \{\}\)/.test(messagesSrc)
-      && /if \(!readOnly\) defs\.push\(\{ act: "rewind"/.test(messagesSrc)
-      && messagesSrc.includes("userToolDefs({ readOnly })")
-      && messagesSrc.includes("renderOverride?.readOnly === true")
-      && /readOnly: true,/.test(subSrc),
-  );
-  check(
-    "R1：子代理容器与主会话共用 bindMessageInteractions（同一条 [data-copy] 代理 + 折叠记忆）",
-    /export function bindMessageInteractions\(box,/.test(messageBindSrc)
-      && /closest\?\.\("\[data-copy\]"\)/.test(messageBindSrc)
-      && messagesSrc.includes('bindMessageInteractions($("messages"),')
-      && subSrc.includes('$("subagent-view-body")')
-      && subSrc.includes("bindMessageInteractions(box, {"),
-  );
-  check(
-    "R2/R3：子代理折叠记忆在 child:<id>: 键空间，foldedAll 恒 false（不读父会话 processFolded）",
-    subSrc.includes("foldKeyPrefix: () => childFoldPrefix(view?.token?.childSessionId)")
-      && subSrc.includes("foldedAll: () => false")
-      && subSrc.includes("export function childFoldPrefix(childSessionId)")
-      && subSrc.includes("return `child:${id}:`")
-      && subSrc.includes("foldedAll: false,")
-      && !/state\.processFolded\[|\bprocessFoldedNow\b/.test(subSrc),
-  );
-  check(
-    "S3：旁路渲染不进父会话锚通道（patchItem/批闸守卫 + scroll-anchor 只认 #messages）",
-    messagesSrc.includes("if (!renderOverride) beginAnchorWrite();")
-      && messagesSrc.includes("const batch = !opts;")
-      && messagesSrc.includes("if (batch) beginAnchorBatch();")
-      && scrollAnchorSrc.includes('const isAnchorBox = (box) => Boolean(box) && box.id === "messages";')
-      && scrollAnchorSrc.includes("if (!isAnchorBox(box)) return 0;"),
-  );
-  check(
-    "A1：steer 结果与顶部错误横幅都可播报（role=status + aria-live=polite）",
-    /id="subagent-steer-result"[^>]*role="status"[^>]*aria-live="polite"/.test(htmlSrc)
-      && /id="subagent-error"[^>]*role="status"[^>]*aria-live="polite"/.test(htmlSrc),
-  );
-  check(
-    "E3：错误落顶部横幅（#subagent-error）不清正文",
-    bannerBody.length > 0
-      && bannerBody.includes('$("subagent-error")')
-      && bannerBody.includes("banner.hidden = false")
-      && !bannerBody.includes("subagent-view-body")
-      && !subSrc.includes("function renderError(box, err)"),
-  );
-  check(
-    "E4：Esc 只关最内层（capture 监听 + 内层查看器/预览开着时不关子代理层）",
-    subSrc.includes("if (innerOverlayOpen()) return;")
-      && subSrc.includes('for (const id of ["image-viewer", "attach-preview"])')
-      && subSrc.includes('document.addEventListener("keydown", onKeydown, true);'),
-  );
-  check(
-    "R4/S1：页头只读「复制全文」与「↓ 最新」回底键在 #subagent-view 内",
-    subViewHtml.includes('id="subagent-copy-all"')
-      && subViewHtml.includes('id="subagent-jump-latest"')
-      && /class="jump subagent-jump-latest"/.test(subViewHtml),
-  );
-  check(
-    "T3：子代理页文案走 t() 键表（import i18n + 复制全文/错误/下落盘键）",
-    subSrc.includes('import { t } from "./i18n.js";')
-      && subSrc.includes('t("subagent.copyAll")')
-      && subSrc.includes('t("subagent.jumpLatest")')
-      && subSrc.includes('t("subagent.child.notPersisted")'),
-  );
-  check(
-    "反向门：子代理页与 #subagent-view 片段不含主会话写入口字面量（审计 §2.2）",
-    [
-      "startInlineEdit",
-      "rewindSessionAt",
-      "forkSession",
-      "session-prompt",
-      "session-abort",
-      "/tree ",
-      "session-compact",
-      "session-name",
-      "session-delete",
-      'data-act="rewind"',
-    ].every((needle) => !subSrc.includes(needle) && !subViewHtml.includes(needle)),
-  );
-  return results;
-}
-
-for (const result of subagentChecks(SUBAGENT_BASE)) check(result.name, result.ok, result.detail);
-
-// W3 阴性控制：四条谓词各自把实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
-if (process.argv.includes("--selftest")) {
-  const controls = [
-    {
-      field: "panels",
-      needle: "面板行有 childSessionId 才可点",
-      mutate: (text) => text.replace("openChildSession(raw, rawAgents, caps)", "openChildSession(raw)"),
-    },
-    {
-      field: "sub",
-      needle: "晚到响应按世代号丢弃",
-      mutate: (text) =>
-        text.replace(
-          "if (!token.alive || !stillCurrent(token)) return;",
-          "if (!token.alive || opened !== token) return;",
-        ),
-    },
-    {
-      field: "sub",
-      needle: "只有一枚轮询定时器",
-      mutate: (text) =>
-        text
-          .replace("  if (plan.cancelPoll) clearPoll();", "  // 旧形状：换行不清旧轮询")
-          .replace("export function closeChildSession() {\n  clearPoll();", "export function closeChildSession() {"),
-    },
-    {
-      field: "sub",
-      needle: "唯一的写请求是 steer",
-      mutate: (text) =>
-        text.replace(
-          "?limit=${CHILD_HISTORY_LIMIT}`,\n",
-          "?limit=${CHILD_HISTORY_LIMIT}`, { method: \"POST\", body: {} },\n",
-        ),
-    },
-    {
-      // 复核 P2-2：正则把 `await` 当前缀时，非 await 写法的旁路写请求会静默漏过（"""谓词无牙"""）。
-      // 往文件尾巴塞一条 `void api(...{method:"POST"}...)`：正则放宽后才数到 2 条写请求 ⇒ 必红；
-      // 旧正则只会数到 1 条 ⇒ 这条控制就是「放宽有效」的证明（替换未命中不计绿）。
-      field: "sub",
-      needle: "唯一的写请求是 steer",
-      label: "唯一的写请求是 steer（非 await 写法也抓得住）",
-      mutate: (text) => `${text}\nvoid api("/v1/sessions/zzz/steer", { method: "POST", body: {} });\n`,
-    },
-    // dispatch-r15 W-SUB：只读交互对齐 + 反向门各配一条旧形状阴性控制（每条都必须变红）
-    {
-      field: "sub",
-      needle: "O1：userToolDefs 的 rewind 受 readOnly 守卫",
-      label: "O1：子代理不再传 readOnly（✎ 写入口回归）",
-      mutate: (text) => text.replace("    readOnly: true,", "    readOnly: false,"),
-    },
-    {
-      field: "sub",
-      needle: "R1：子代理容器与主会话共用 bindMessageInteractions",
-      label: "R1：子代理容器不绑共用复制代理",
-      mutate: (text) => text.replace("    bindMessageInteractions(box, {", "    // 旧形状：不绑代理\n    void ({"),
-    },
-    {
-      field: "messages",
-      needle: "S3：旁路渲染不进父会话锚通道",
-      label: "S3：删 beginAnchorWrite 守卫",
-      mutate: (text) => text.replace("  if (!renderOverride) beginAnchorWrite();", "  beginAnchorWrite();"),
-    },
-    {
-      field: "html",
-      needle: "A1：steer 结果与顶部错误横幅都可播报",
-      label: "A1：去掉 steer 结果的 aria-live",
-      mutate: (text) =>
-        text.replace(
-          'id="subagent-steer-result" class="subagent-steer-result hint small" role="status" aria-live="polite" hidden',
-          'id="subagent-steer-result" class="subagent-steer-result hint small" hidden',
-        ),
-    },
-    {
-      field: "sub",
-      needle: "E3：错误落顶部横幅（#subagent-error）不清正文",
-      label: "E3：错误横幅改回清空正文",
-      mutate: (text) =>
-        text.replace(
-          'function renderErrorBanner(err) {\n  const banner = $("subagent-error");',
-          'function renderErrorBanner(err) {\n  $("subagent-view-body").textContent = "";\n  const banner = $("subagent-error");',
-        ),
-    },
-    {
-      field: "sub",
-      needle: "E4：Esc 只关最内层",
-      label: "E4：Esc 不再先让内层消费",
-      mutate: (text) => text.replace("  if (innerOverlayOpen()) return;", "  // 旧形状：不看内层"),
-    },
-    {
-      field: "sub",
-      needle: "反向门：子代理页与 #subagent-view 片段不含主会话写入口",
-      label: "反向门：往子代理页塞 rewindSessionAt",
-      mutate: (text) => `${text}\nconst __bad = "rewindSessionAt";\n`,
-    },
-  ];
-  for (const control of controls) {
-    const mutated = control.mutate(SUBAGENT_BASE[control.field]);
-    const applied = mutated !== SUBAGENT_BASE[control.field];
-    const results = subagentChecks({ ...SUBAGENT_BASE, [control.field]: mutated });
-    const target = results.find((result) => result.name.includes(control.needle));
-    const red = Boolean(target && !target.ok);
-    const ok = applied && red;
-    if (!ok) failures++;
-    console.log(
-      `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：W3 子代理页 ${control.label ?? control.needle}`
-        + (applied ? "" : "（替换未命中源码）")
-        + (red ? "" : "（断言仍绿）"),
-    );
-  }
 }
 
 // ---------- peek-mode-r1：非 live 不连 SSE / 只读提示行 / 发送即接管（静态接线；行为面在 test/web-model.mjs） ----------
@@ -7407,8 +7032,10 @@ if (process.argv.includes("--selftest")) {
   };
 
   // 正样本：pending 夹具逐值相等（B-15 zh/en 标题等 w0 落键后转绿，先核键冻结）
+  // 跨端夹具 `composer-panel.json` 仍含已移除的 per-plugin `subagent` 面板项（B-11）；
+  // 薄壳不再承载 per-plugin 面板项，夹具与 android ComposerPanel.kt 需主管同步后删掉本条 INFO/本地断言。
   const pendingFiles = [
-    "session-actions.json", "composer-panel.json", "live-slot.json", "plugins-view.json",
+    "session-actions.json", "live-slot.json", "plugins-view.json",
     "workspace-merge.json", "drawer-search.json", "workspace-menu.json", "row-menu-trigger.json",
     "update-decision.json", "server-status.json", "first-run-guide.json",
   ];
@@ -7421,6 +7048,12 @@ if (process.argv.includes("--selftest")) {
       w1Pos += 1;
     }
   }
+  check(
+    "w1 B-11 composerPanelItems（web 薄壳：移除 per-plugin subagent 面板项）",
+    same(w1.composerPanel.composerPanelItems(), ["image", "file", "usage", "reasoning", "model", "plugins"]) &&
+      w1.composerPanel.composerPanelLabelKey("subagent") === "composer.panel.subagent",
+  );
+  console.log("[w1] INFO composer-panel.json（B-11）跨端夹具仍含 subagent 项，待主管同步夹具/安卓后恢复逐值对拍");
   // B-15 设置分类：顺序/注册表严格；标题走 i18n 键（键未落时按 titleKey 回退，w0 落键后与夹具逐字相等）
   for (const c of readPending("settings-sections.json")) {
     if (c.id === "settings-sections-zh" || c.id === "settings-sections-en") continue;
@@ -7450,47 +7083,16 @@ if (process.argv.includes("--selftest")) {
       );
     }
   }
-  // 插件管理纯逻辑（model-plugins.js DOM-free）：来源判定/错误码映射/降级判定/主机行/搜索结果归一。
+  // 插件总览纯逻辑（model-plugins.js DOM-free）：主机资源只读分组/计数/降级；web 不再含搜索/安装/删除写操作。
   {
     const mp = w1.plugins;
     check(
-      "w1 插件管理：可删来源只认 npm:/git:github.com/https://github.com，本地路径/其他 git 主机不可删",
-      mp.pluginRemovableSource("npm:pi-mailbox") === true &&
-        mp.pluginRemovableSource("git:github.com/owner/repo") === true &&
-        mp.pluginRemovableSource("git:https://example.com/x.git") === false &&
-        mp.pluginRemovableSource("git:gitlab.com/owner/repo") === false &&
-        mp.pluginRemovableSource("https://github.com/owner/repo") === true &&
-        mp.pluginRemovableSource("./local-plugin") === false &&
-        mp.pluginRemovableSource("/abs/plugin") === false &&
-        mp.pluginRemovableSource("") === false,
-    );
-    const codes = {
-      invalid_plugin_query: "pluginAdmin.errInvalidQuery",
-      invalid_plugin_source: "pluginAdmin.errInvalidSource",
-      plugin_not_installed: "pluginAdmin.errNotInstalled",
-      plugin_operation_busy: "pluginAdmin.errBusy",
-      plugin_search_failed: "pluginAdmin.searchFailed",
-      plugin_install_failed: "pluginAdmin.installFailed",
-      plugin_remove_failed: "pluginAdmin.removeFailed",
-      operator_required: "pluginAdmin.needOperator",
-    };
-    check(
-      "w1 插件管理：8 个服务端错误码映射文案键，未知码返回 null",
-      Object.entries(codes).every(([code, key]) => mp.pluginAdminErrorKey(code) === key) &&
-        typeof ZH[codes.invalid_plugin_query] === "string" &&
-        typeof EN_TABLE[codes.operator_required] === "string" &&
-        mp.pluginAdminErrorKey("some_unknown_code") === null,
-    );
-    check(
-      "w1 插件管理：403/operator_required 判未授权；404/405 判旧服务端降级",
-      mp.pluginAdminDenied({ status: 403 }) === true &&
-        mp.pluginAdminDenied({ code: "operator_required" }) === true &&
-        mp.pluginAdminDenied({ status: 500 }) === false &&
-        mp.pluginAdminUnsupported({ status: 404 }) === true &&
-        mp.pluginAdminUnsupported({ status: 405 }) === true &&
-        mp.pluginAdminUnsupported({ status: 404, code: "no_route" }) === true &&
-        mp.pluginAdminUnsupported({ status: 404, code: "plugin_not_installed" }) === false &&
-        mp.pluginAdminUnsupported({ status: 500 }) === false,
+      "w1 插件总览：写操作 helper 已移除（无 pluginSearchResults / pluginAdminErrorKey / pluginAdminDenied / pluginAdminUnsupported / pluginRemovableSource）",
+      !("pluginSearchResults" in mp) &&
+        !("pluginAdminErrorKey" in mp) &&
+        !("pluginAdminDenied" in mp) &&
+        !("pluginAdminUnsupported" in mp) &&
+        !("pluginRemovableSource" in mp),
     );
     const hostSample = {
       host: {
@@ -7505,25 +7107,24 @@ if (process.argv.includes("--selftest")) {
     };
     const rows = mp.pluginsHostRows(hostSample);
     check(
-      "w1 插件管理：主机插件行保留 source，仅可删来源带 removable；npm 直接装包不算插件行",
+      "w1 插件总览：主机插件行保留 source 只读展示，无 removable 写操作标记；npm 直接装包不算插件行",
       rows.length === 4 &&
         rows[0].name === "npm:pi-mailbox" &&
         rows[0].source === "npm:pi-mailbox" &&
-        rows[0].removable === true &&
+        !("removable" in rows[0]) &&
         rows[1].source === "./local-plugin" &&
-        rows[1].removable === false &&
-        rows.some((r) => r.name === "local-pkg" && r.removable === false) &&
-        rows.some((r) => r.name === "/agent/extensions/a.js" && r.removable === false) &&
+        rows.some((r) => r.name === "local-pkg") &&
+        rows.some((r) => r.name === "/agent/extensions/a.js") &&
         rows.every((r) => r.name !== "pi-hub-client" && r.name !== "@scope/core"),
     );
     const groups = mp.pluginsHostGroups(hostSample);
     const hostCounts = mp.pluginsHostCounts(hostSample);
     check(
-      "w1 插件管理：主机分组区分 pi install 插件 / 本地扩展 / npm 直接装包（只读、不计入插件数）",
+      "w1 插件总览：主机分组区分 pi install 插件 / 本地扩展 / npm 直接装包（只读、不计入插件数）",
       groups.plugins.length === 3 &&
         groups.extensions.length === 1 &&
         groups.npmPackages.length === 2 &&
-        groups.npmPackages.every((r) => r.removable === false) &&
+        groups.npmPackages.every((r) => !("removable" in r)) &&
         groups.npmPackages[0].hasPiManifest === false &&
         groups.npmPackages[1].hasPiManifest === true &&
         hostCounts.plugins === 3 &&
@@ -7532,45 +7133,23 @@ if (process.argv.includes("--selftest")) {
         mp.pluginsNpmRows(hostSample).map((r) => r.name).join(",") === "pi-hub-client,@scope/core" &&
         mp.pluginsInfoFromApi({ host: hostSample.host, hub: { loaded: [] }, clientIntegrationPoints: [] }, null).host.total === 6,
     );
-    // 阴控：即使原始 host 行被伪造带 removable/source，npm 直接装包也不得进入插件分组或可删按钮。
-    const badNpmHost = {
-      host: {
-        ...hostSample.host,
-        settingsPackages: [],
-        localPackages: [],
-        npmPackages: [{ name: "pi-hub-client", version: "0.1.7", hasPiManifest: false, source: "npm:pi-hub-client", removable: true }],
-      },
-    };
+    const legacy = mp.pluginsInfoFromApi(null, { extensions: [{ name: "hub-ext" }] });
     check(
-      "w1 插件管理 阴控：伪造可删的 npm 直接装包仍不算插件/不可删",
-      mp.pluginsHostRows(badNpmHost).length === 1 &&
-        mp.pluginsHostRows(badNpmHost)[0].removable === false &&
-        mp.pluginsHostGroups(badNpmHost).npmPackages.every((r) => r.removable === false && r.source === undefined),
-    );
-    const search = mp.pluginSearchResults({
-      query: "mailbox",
-      results: [
-        { source: "npm:pi-mailbox", name: "pi-mailbox", kind: "pi", version: "1.0.0", description: "mail" },
-        { name: "missing-source" },
-      ],
-    });
-    check(
-      "w1 插件管理：搜索结果归一化（name/kind/version/description/source）并丢弃缺 source 项",
-      search.length === 1 &&
-        search[0].source === "npm:pi-mailbox" &&
-        search[0].name === "pi-mailbox" &&
-        search[0].kind === "pi" &&
-        search[0].version === "1.0.0" &&
-        search[0].description === "mail",
+      "w1 插件总览：旧服务端缺 /v1/plugins 降级 legacy（保留 hub 已加载只读清单，不假装空）",
+      legacy.legacy === true && mp.pluginsSectionItems(legacy, "hub").includes("hub-ext") && mp.pluginsView(legacy).warningKey === "settings.plugins.oldServer",
     );
   }
   // 阴控：pending/bad-samples.json 的 B-10..B-23 output 坏样本必须让好实现判红（好实现输出 ≠ wrongExpected）
-  const w1Bad = readPending("pending/bad-samples.json").filter((b) => b.kind === "output" && webIntent[b.intent]);
+  // B-11 坏样本 `bad-composer-panel-missing-subagent` 以「缺 subagent 项」为坏实现；
+  // 薄壳已移除 per-plugin subagent 项，该坏样本与跨端夹具一起待主管同步（其余 11 条照跑）。
+  const w1Bad = readPending("pending/bad-samples.json").filter(
+    (b) => b.kind === "output" && webIntent[b.intent] && b.id !== "bad-composer-panel-missing-subagent",
+  );
   for (const bad of w1Bad) {
     const got = webIntent[bad.intent](bad.input);
     check(`w1 阴控 ${bad.id}（好实现输出 ≠ wrongExpected，坏样本必红）`, !same(got, bad.wrongExpected), `got=${JSON.stringify(got)}`);
   }
-  check("w1 阴控覆盖 w1 12 条意图各 1 条 output 坏样本（B-12/B-13 归 w2）", w1Bad.length === 12, `count=${w1Bad.length}`);
+  check("w1 阴控覆盖其余 11 条 output 坏样本（B-11 随跨端夹具待同步；B-12/B-13 归 w2）", w1Bad.length === 11, `count=${w1Bad.length}`);
 
   // wiring 静态锚点（B-10/14/15/16/17/18/19/20/21/22/23）
   const w1Src = {
@@ -7593,12 +7172,12 @@ if (process.argv.includes("--selftest")) {
       /pluginsInfoFromApi\(/.test(src.pluginAdmin) &&
       /api\(endpointPath\("plugins"\)\)/.test(src.pluginAdmin) &&
       /api\(endpointPath\("extensions"\)\)/.test(src.pluginAdmin) &&
-      /endpointPath\("plugins-search"\)/.test(src.pluginAdmin) &&
-      /endpointPath\("plugins-install"\)/.test(src.pluginAdmin) &&
-      /endpointPath\("plugins-remove"\)/.test(src.pluginAdmin) &&
-      /await confirmDialog\(\{[\s\S]{0,160}t\("pluginAdmin\.installConfirm"/.test(src.pluginAdmin) &&
-      /await confirmDialog\(\{[\s\S]{0,160}t\("pluginAdmin\.removeConfirm"/.test(src.pluginAdmin) &&
-      !src.pluginAdmin.includes("window.confirm(") &&
+      /pluginsHostGroups\(/.test(src.pluginAdmin) &&
+      /t\("settings\.plugins\.manageHint"\)/.test(src.pluginAdmin) &&
+      !/plugins-search|plugins-install|plugins-remove/.test(src.pluginAdmin) &&
+      !/pluginSearchResults|pluginAdminErrorKey/.test(src.pluginAdmin) &&
+      !/confirmDialog|window\.confirm\(/.test(src.pluginAdmin) &&
+      !/innerHTML|insertAdjacentHTML|outerHTML/.test(src.pluginAdmin) &&
       !/\/v1\//.test(src.pluginAdmin),
     b17: /mergeWorkspaceList\(/.test(src.sessions) && /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.actions) && /mergeWorkspaceList\(/.test(src.actions),
     b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
@@ -7615,8 +7194,8 @@ if (process.argv.includes("--selftest")) {
     const controls = [
       { key: "b14", field: "panels", from: "const slotView = liveSlotView(count, cap);", to: "const slotView = { text: `${count}/${cap}`, full: cap > 0 && count >= cap };", label: "B-14 删 liveSlotView 纯函数调用" },
       { key: "b15", field: "panels", from: "for (const row of settingsChoiceRows()) {", to: "for (const row of []) {", label: "B-15 删 settingsChoiceRows 使用" },
-      { key: "b16", field: "pluginAdmin", from: 'await api(endpointPath("plugins-install")', to: 'await api("/v1/plugins/install"', label: "B-16 插件安装端点改回裸路径" },
-      { key: "b16", field: "pluginAdmin", from: 'await confirmDialog({\n    message: t("pluginAdmin.installConfirm"', to: 'await Promise.resolve(true); //', label: "B-16 删安装二次确认" },
+      { key: "b16", field: "pluginAdmin", from: 'api(endpointPath("extensions"))', to: 'api(endpointPath("plugins-install"))', label: "B-16 插件面板加回写操作端点" },
+      { key: "b16", field: "pluginAdmin", from: 'host.append(el("p", "hint small plugin-admin-hint", t("settings.plugins.manageHint")));', to: 'host.innerHTML = "<p>raw</p>";', label: "B-16 插件面板改回 innerHTML" },
       { key: "b20", field: "drawer", from: 'bindLongPress($("session-list"), ".session-item, .group-title"', to: 'void ((...args) => args)', label: "B-20 删 bindLongPress 接线" },
       { key: "b21", field: "panels", from: "if (!updateDecision(input).due) return;", to: "if (!input.now) return;", label: "B-21 删 updateDecision 调用" },
       { key: "b22", field: "net", from: "return serverStatusView({", to: "return { status: \"green\", token: \"plain\", baseUrl: \"\", error: \"\" }) || ({", label: "B-22 删 serverStatusView 掩码调用" },
@@ -7968,8 +7547,8 @@ function n6UiChecks(src) {
     const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
     add(
-      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 10 个按钮 = 既有 9 + 会话索引复制入口）+ dialogs.js 接线 openRewindPicker",
-      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 10 &&
+      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 9 个按钮 = 既有 8 + 会话索引复制入口）+ dialogs.js 接线 openRewindPicker",
+      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 9 &&
         /\$\("btn-open-rewind-picker"\)\.addEventListener\("click",[\s\S]*?openRewindPicker\(/.test(src.dialogs),
       `#menu buttons=${menuButtons}`,
     );

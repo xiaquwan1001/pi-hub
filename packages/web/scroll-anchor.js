@@ -351,7 +351,7 @@ function forgetFoldBatch() {
   anchorGate.compensating = false;
 }
 
-/** 锚 + 折叠补偿通道只对父会话 `#messages` 定义：旁路容器（子代理只读页 `#subagent-view-body`）直接跳过。 */
+/** 锚 + 折叠补偿通道只对父会话 `#messages` 定义：旁路只读容器直接跳过。 */
 const isAnchorBox = (box) => Boolean(box) && box.id === "messages";
 
 /**

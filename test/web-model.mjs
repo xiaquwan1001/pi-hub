@@ -100,10 +100,6 @@ import {
   progressPreviewText,
   insertSessionRow,
   lineageBadge,
-  subagentBadgeText,
-  subagentPanelView,
-  subagentRow,
-  subagentStatusView,
   lineageChildRestText,
   lineageCrumbText,
   lineageCrumbs,
@@ -2214,74 +2210,6 @@ function uxRunFoldChecks(impl, sink) {
       `${okRun ? "PASS" : "FAIL"} SELFTEST 旧形状必红：resolveFoldOpen 忽略 runCollapsed（新流式组自动重开；红 ${redRun.length} 条）`,
     );
   }
-}
-
-// ---------- r7-subagent-panel V1 徽标 / V2 面板（纯函数：文案与降级判定） ----------
-{
-  // V1 徽标：口径只用服务端的 total/active，0 个 / 旧服务端 / 坏入参都要"隐藏"（空串）
-  check("subagentBadgeText：有子代理时给 N/M 文案", subagentBadgeText({ total: 15, active: 5 }) === "子代理 15 个（活跃 5）");
-  check("subagentBadgeText：0 个 ⇒ 空串（徽标隐藏）", subagentBadgeText({ total: 0, active: 0 }) === "");
-  check("subagentBadgeText：缺字段 / null / 非数字 ⇒ 空串（不造假数字）", subagentBadgeText(null) === "" && subagentBadgeText({}) === "" && subagentBadgeText({ total: "x", active: 1 }) === "");
-  check("subagentBadgeText：total 有值但 active 缺失 ⇒ 活跃算 0", subagentBadgeText({ total: 3 }) === "子代理 3 个（活跃 0）");
-
-  // V2 面板：旧服务端只回 V1 字段（没有 agents）⇒「无法枚举」而不是空面板
-  const v1 = subagentPanelView({ session: "s1", total: 5, active: 2, states: { running: 2 } });
-  check("subagentPanelView：缺 agents ⇒ unavailable（旧服务端降级）", v1.unavailable === true && v1.empty === false && v1.rows.length === 0);
-  const bogus = subagentPanelView({ agents: "nope" });
-  check("subagentPanelView：agents 不是数组也按 unavailable 处理（不抛）", bogus.unavailable === true && bogus.rows.length === 0);
-  const blank = subagentPanelView({ total: 0, active: 0, agents: [] });
-  check("subagentPanelView：空会话 ⇒ empty（面板显示「暂无子代理」）", blank.unavailable === false && blank.empty === true && blank.rows.length === 0);
-  const full = subagentPanelView({
-    total: 2,
-    active: 1,
-    truncated: true,
-    agents: [
-      { runId: "aaaa1111-2222", label: "r7 M4", agent: "worker", state: "running", toolCount: 38, turnCount: 23, durationMs: 65_000 },
-      { runId: "bbbb3333-4444", label: "", agent: "researcher", state: "failed", toolCount: 2, turnCount: 1, durationMs: 320, failureReason: "model 429" },
-    ],
-  });
-  check("subagentPanelView：有清单 ⇒ 逐条映射 + truncated 透传", full.unavailable === false && full.empty === false && full.rows.length === 2 && full.truncated === true);
-  check("subagentRow：label / agent / 时长 / 工具 / 轮次文案",
-    full.rows[0].label === "r7 M4" && full.rows[0].agent === "worker" && full.rows[0].state === "running"
-    && full.rows[0].durationText === "1m05s" && full.rows[0].toolsText === "工具 38 次" && full.rows[0].turnsText === "23 轮" && full.rows[0].failure === "");
-  check("subagentRow：label 为空退 agent 名，再退短 runId",
-    full.rows[1].label === "researcher"
-    && subagentRow({ runId: "9ba396b8-aaaa", state: "queued" }).label === "9ba396b8");
-  check("subagentRow：failed 才带失败原因",
-    full.rows[1].failure === "model 429"
-    && subagentRow({ state: "complete", failureReason: "旧残留" }).failure === ""
-    && subagentRow({ state: "stopped", failureReason: "stop" }).failure === ""
-    && subagentRow({ state: "failed" }).failure === "");
-  check("subagentRow：state 缺失 ⇒ unknown；工具/轮次缺字段不编造", (() => {
-    const r = subagentRow({ label: "x" });
-    return r.state === "unknown" && r.toolsText === "" && r.turnsText === "" && r.durationText === "";
-  })());
-  check("subagentRow：坏入参不抛", subagentRow(null).state === "unknown" && subagentRow(undefined).label === "");
-  check("subagentRow：null turnCount/toolCount 不冒充 0（显示空串）", (() => {
-    const r = subagentRow({ label: "x", turnCount: null, toolCount: null, state: "running" });
-    const z = subagentRow({ label: "x", turnCount: 0, toolCount: 0, state: "running" });
-    return r.turnsText === "" && r.toolsText === "" && z.turnsText === "0 轮" && z.toolsText === "工具 0 次";
-  })());
-  const statusRunning = subagentStatusView({ state: "running", alive: true });
-  const statusQueued = subagentStatusView({ state: "queued", alive: true });
-  const statusCompleteAlive = subagentStatusView({ state: "complete", alive: true });
-  const statusFailed = subagentStatusView({ state: "failed", alive: false });
-  check(
-    "subagentStatusView：复用主会话状态徽标（running ⇒ 生成中 badge live；queued ⇒ 待唤醒 badge live）",
-    statusRunning.text === "生成中" && statusRunning.className === "badge live" && statusRunning.live === true &&
-      statusQueued.text === "待唤醒" && statusQueued.className === "badge live",
-    `${statusRunning.text}|${statusQueued.text}`,
-  );
-  check(
-    "subagentStatusView：alive 不再决定展示（complete+alive ⇒ complete、非 live；无绿点/active 类）",
-    statusCompleteAlive.text === "complete" && statusCompleteAlive.className === "badge" && statusCompleteAlive.live === false,
-    `${statusCompleteAlive.text}|${statusCompleteAlive.className}`,
-  );
-  check(
-    "subagentStatusView：failed ⇒ badge failed；未知/坏入参不抛",
-    statusFailed.text === "failed" && statusFailed.className === "badge failed" && statusFailed.failed === true &&
-      subagentStatusView(null).text === "unknown" && subagentStatusView({ state: "  " }).state === "unknown",
-  );
 }
 
 // ---------- 阴性控制（`--selftest`）：把实现改回旧形状 ⇒ 核心断言必红 ----------

@@ -397,7 +397,7 @@ body.creating-session .group-new {
 
 /* 会话操作（align 安卓会话页顶部动作）：web-layout-r1 §2 A 起并进 `.topbar` 右侧图标区
    （原来自己一条夹在顶栏与「更早」条之间 ⇒ 正文白少吃一行）。只放**本会话级**的键
-   （压缩 / 用量 / 子代理徽标）；分叉、回滚在每轮回答末尾，导出/分享在 ⋯ 里。
+   （压缩 / 用量）；分叉、回滚在每轮回答末尾，导出/分享在 ⋯ 里。
    窄屏只留图标（文案在 `title` / `aria-label`），三颗按钮的 id 与点击行为不变。 */
 .session-actions {
   display: flex;
@@ -480,25 +480,6 @@ body.creating-session .group-new {
 .live-slot.full {
   color: var(--warn);
   border-color: var(--warn);
-}
-
-/* 子代理徽标（r7 V1）：与 live 徽标同一视觉族，紧贴其右；0 个时不渲染（JS 置 hidden）。 */
-.agent-slot {
-  flex: none;
-  font-size: 11px;
-  color: var(--fg-dim);
-  border: 1px dashed var(--line);
-  border-radius: 999px;
-  padding: 4px 9px;
-  cursor: pointer;
-  white-space: nowrap;
-  touch-action: manipulation;
-}
-
-.agent-slot:hover,
-.agent-slot:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
 /* 每轮回答末尾的快捷操作行（对齐安卓 TurnActions）：落定后常显，图标+短文案；触摸目标 ≥ 40px（B-34/U7=A）。 */
@@ -695,310 +676,6 @@ body.creating-session .group-new {
   padding: 8px 10px;
   font-size: 12px;
   color: var(--fg-dim);
-}
-
-/* 子代理面板（r7 V2）：复用 live-menu 的清单样式与同一套 openMenuAt 定位；
-   小屏靠 max-width: calc(100vw - 24px) 与清单内部滚动，不让面板顶出视口。 */
-.agent-panel {
-  min-width: 280px;
-  max-width: min(420px, calc(100vw - 24px));
-}
-
-.agent-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 7px 10px;
-  border-radius: 8px;
-}
-
-.agent-row-top {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.agent-row-label {
-  flex: 1 1 auto;
-  font-size: 13px;
-  color: var(--fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-row-meta {
-  font-size: 10px;
-  color: var(--fg-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-row-failure {
-  font-size: 11px;
-  color: var(--danger);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 行可点 / 不可点（subagent-visibility-r1 lane W）：只有服务端解析到子会话文件的行能打开只读页。 */
-.agent-row.clickable {
-  cursor: pointer;
-}
-
-.agent-row.clickable:hover,
-.agent-row.clickable:focus-visible {
-  background: var(--bg-soft);
-  outline: none;
-}
-
-.agent-row.unopenable {
-  cursor: default;
-  opacity: 0.68;
-}
-
-/* ---------- 子代理只读会话页（lane W） ----------
-   结构照 `.app`（顶栏 + 正文）但不含输入区：只读靠「结构里没有 composer」落地，
-   而不是靠 JS 去 disable 一堆控件。`z-index` 与 `.modal` 同级：要在抽屉(40)/菜单(45)之上。 */
-.subagent-view {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  z-index: 60;
-}
-
-.subagent-view[hidden] {
-  display: none;
-}
-
-.subagent-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: calc(8px + var(--safe-top)) 10px 8px;
-  background: var(--bg-soft);
-  border-bottom: 1px solid var(--line);
-}
-
-/* 失败状态只上色不到字：标题就是「子代理 · <agent> · <state>」，state 已经是 failed */
-.subagent-view .title.failed {
-  color: var(--danger);
-}
-
-.subagent-back {
-  flex: none;
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-.subagent-note {
-  flex: none;
-  margin: 0;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-/* steer 入口（dispatch-r6 W2）：能力位未置位时就是 `disabled` + 「服务端未接线」的旧外观；
-   置位后才可输入、才可点。样式两态按 `:disabled` 分，不靠 JS 加类。 */
-.subagent-steer {
-  flex: none;
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-.subagent-steer:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-/* 单行输入（占满页头剩下的宽度，但小屏别把按钮挤出去：页头 `flex-wrap: wrap`） */
-.subagent-steer-input {
-  flex: 1 1 220px;
-  min-width: 0;
-  max-width: 420px;
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
-.subagent-steer-input:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-/* 行内结果（成功/失败都落这一行，不 toast） */
-.subagent-steer-result {
-  flex: none;
-  margin: 0;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.subagent-steer-result.ok {
-  color: var(--ok);
-}
-
-/* 顶部错误横幅（dispatch-r15 W-SUB，审计 E3）：只报错、不清正文；关掉/换行/下一页成功时由 JS 隐藏。 */
-.subagent-error-banner {
-  flex: none;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-soft);
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.subagent-error-banner[hidden] {
-  display: none;
-}
-
-/* 只读页的「复制全文」：同 .btn 家族，页头 flex-wrap 时允许换行。 */
-.subagent-copy-all {
-  flex: none;
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-/* 「↓ 最新」回底键：尺寸/配色全走 `.jump`，这里只管浮在正文栏右下（与主会话 #btn-jump 同形）。 */
-.subagent-jump-latest {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 2;
-}
-
-.subagent-jump-latest[hidden] {
-  display: none;
-}
-
-.subagent-failure {
-  flex: none;
-  padding: 6px 12px;
-}
-
-/* 两级同屏（W3）：列表栏 + 正文栏。宽屏左右两栏；窄屏列表改到页头下面一行（可横滑），
-   两者都在正常流里（`position` 不飞出），所以标题/状态永远不被遮住。 */
-.subagent-split {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: row;
-  /* 「↓ 最新」回底键的定位参系（dispatch-r15 W-SUB：浮在正文栏右下，不占纵向空间） */
-  position: relative;
-}
-
-.subagent-list {
-  flex: none;
-  width: 264px;
-  min-width: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  border-right: 1px solid var(--line);
-  background: var(--bg-soft);
-  scrollbar-width: thin;
-}
-
-.subagent-list-empty {
-  padding: 8px 4px;
-}
-
-/* 行形状照侧边栏会话列表（`.session-item`）：上行 label + 状态，下行「状态 · agent · N 轮」。 */
-.subagent-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  cursor: pointer;
-}
-
-.subagent-item:hover,
-.subagent-item:focus-visible {
-  background: var(--bg-raise);
-  outline: none;
-}
-
-.subagent-item.active {
-  background: #1c2a44;
-}
-
-.subagent-item.unopenable {
-  cursor: default;
-  opacity: 0.68;
-}
-
-.subagent-item-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.subagent-item-label {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.subagent-item-detail {
-  font-size: 11px;
-  color: var(--fg-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.subagent-body {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-}
-
-/* 窄屏（与抽屉的 899px 断点同一档）：列表变成正文之上的一行，横向滑，不遮标题。 */
-@media (max-width: 899px) {
-  .subagent-split {
-    flex-direction: column;
-  }
-
-  .subagent-list {
-    width: auto;
-    flex: none;
-    max-height: 76px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    flex-direction: row;
-    align-items: stretch;
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .subagent-item {
-    flex: none;
-    width: 208px;
-    justify-content: center;
-  }
-}
-
-.subagent-error {
-  color: var(--danger);
 }
 
 /* ---------- 消息 ---------- */
@@ -3149,11 +2826,6 @@ body.creating-session .group-new {
   color: var(--danger);
 }
 
-.agent-row-top .badge,
-.subagent-item-top .badge {
-  flex: none;
-}
-
 /* `session_added` 刚插进来的行（r6-compat C-W）：30s 的 new 徽标，过时由 app.js 摘掉 */
 .badge.new {
   border-color: #3d5a8c;
@@ -3449,8 +3121,7 @@ body.creating-session .group-new {
 }
 
 /* 工作区文件夹选择器（模态）：路径条 + 上一级/主目录 + 可滚动目录清单。
-   z-index 抬到 70：它会在 #boot-list 弹层（同为 .modal z-index 60、DOM 在后）之上打开，
-   不抬高就会压在 boot-list 底板/卡片下面点不到。 */
+   z-index 抬到 70：保证它始终开在其他 .modal（z-index 60）之上。 */
 #cwd-picker-modal {
   z-index: 70;
 }
@@ -4329,7 +4000,7 @@ dialog.modal:not([open]) {
   font-size: 13px;
 }
 
-/* 插件管理（#settings-plugins）：搜索结果与主机已安装清单行，删除/安装按钮靠右。 */
+/* 插件总览（#settings-plugins）：主机已安装/已加载资源只读清单行。 */
 .plugin-list {
   list-style: none;
   margin: 8px 0 0;
@@ -4364,12 +4035,6 @@ dialog.modal:not([open]) {
   color: var(--fg-dim);
   overflow-wrap: anywhere;
 }
-.plugin-row .btn {
-  flex: none;
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
 /* ---------- 用户消息的附件卡片 / 预览面板 / 图片查看器（PLAN web-attachments-r1） ----------
    用户口径（截图 `mxn0gdpz…`）：正文里那条 `[附件] /home/…png` 不该原样显示，要像安卓客户端
    与 DeepSeek 网页版那样变成**可点击的卡片**；图片卡直接显示缩略图，点开是侧栏预览 / 全屏原图。
@@ -5375,11 +5040,7 @@ dialog.modal:not([open]) {
   color: var(--fg-dim);
 }
 
-/* 开机名单 / 开机指令面板（boot-GUI hub 侧 R3 / R5 框架优先）：宽弹层 + 项目勾选行 + 校验行 + 只读 pointers。 */
-.boot-card {
-  width: min(720px, 100%);
-}
-.boot-textarea {
+.settings-textarea {
   width: 100%;
   min-height: 96px;
   resize: vertical;
@@ -5392,199 +5053,7 @@ dialog.modal:not([open]) {
   background: var(--bg-soft);
   color: var(--fg);
 }
-/* R5 框架优先开机名单：@at 用原生 datetime-local；项目行 = 原生 checkbox + 名称/等宽路径；无别名表、无自绘选择器。 */
-.boot-field-label {
-  display: block;
-  font-size: 12px;
-  color: var(--fg-dim);
-  margin-bottom: 4px;
-}
-.boot-input {
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg-soft);
-  color: var(--fg);
-  font-size: 13px;
-}
-.boot-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.boot-at-input {
-  max-width: 260px;
-  font-variant-numeric: tabular-nums;
-}
-.boot-units,
-.boot-preserved {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.boot-project-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-soft);
-}
-.boot-project-row {
-  flex: 1;
-  min-width: 0;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.boot-project-check {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  accent-color: var(--accent);
-}
-.boot-project-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.boot-project-name {
-  font-size: 13px;
-  color: var(--fg);
-  overflow-wrap: anywhere;
-}
-.boot-project-path {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  font-size: 11px;
-  color: var(--fg-dim);
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
-.boot-project-remove {
-  flex: none;
-  min-height: 40px;
-}
-.boot-unit-unknown {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: #e0b45e;
-  overflow-wrap: anywhere;
-}
-.boot-units-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.boot-units-actions .btn {
-  min-height: 40px;
-}
-.boot-preserved-line {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  font-size: 11px;
-  color: var(--fg-dim);
-  overflow-wrap: anywhere;
-}
-.boot-validation {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.boot-ok {
-  color: #5ec88a;
-  font-size: 12px;
-  font-weight: 600;
-}
-.boot-err {
-  color: #e0716f;
-  font-size: 12px;
-  font-weight: 600;
-}
-.boot-issue {
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.boot-issue-error {
-  color: #e0716f;
-}
-.boot-issue-warning {
-  color: #e0b45e;
-}
-.boot-degrade {
-  color: #e0b45e;
-}
-.boot-pointers {
-  margin: 0;
-  max-height: 200px;
-  overflow: auto;
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg-soft);
-  color: var(--fg);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
 
-/* sudo bridge 确认/掩码密码弹层（sudo-bridge-r1 Lane3）：复用 .modal/.modal-card，只补命令/原因排版 */
-.bridge-request-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.bridge-request-head h2 {
-  margin: 0;
-}
-.bridge-request-countdown {
-  font-size: 12px;
-  color: var(--fg-dim);
-  white-space: nowrap;
-}
-.bridge-request-queued {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--fg-dim);
-}
-.bridge-request-label {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--fg-dim);
-}
-.bridge-request-command {
-  display: block;
-  margin-top: 4px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg-soft);
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  font-size: 13px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.bridge-request-reason {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.bridge-request-actions {
-  align-items: center;
-}
 /* T14：移动端仿原生排版的基础兼容规则（桌面保持原 grid 布局，不改变功能）。 */
 .composer-panel-toggle {
   display: none;
@@ -5793,7 +5262,7 @@ html.pihub-shell .composer-panel-items .sendmode {
 }
 
 /* 顶栏：左☰ / 居中标题+状态 / 右侧 [压缩][状态点][⋯][自动朗读][＋]（对齐旧端 ChatTopBar 取舍：
-   用量/子代理入口已搬进 ＋ 面板；压缩仍留一键可达；自动朗读用 checkbox+label 无新 A12 锚点）。 */
+   用量入口已搬进 ＋ 面板；压缩仍留一键可达；自动朗读用 checkbox+label 无新 A12 锚点）。 */
 html.pihub-shell .topbar {
   padding: calc(4px + var(--safe-top)) 4px 4px 50px;
   gap: 0;
@@ -5804,8 +5273,7 @@ html.pihub-shell .topbar .title-block {
 html.pihub-shell .topbar #session-actions {
   order: 2;
 }
-html.pihub-shell .topbar #session-actions #act-usage,
-html.pihub-shell .topbar #session-actions #agent-slot {
+html.pihub-shell .topbar #session-actions #act-usage {
   display: none;
 }
 html.pihub-shell .topbar .title-row #conn-dot {
@@ -5907,7 +5375,7 @@ html.pihub-shell .drawer.drawer-top-collapsed .drawer-head .global-settings-btn 
   display: none;
 }
 
-/* ＋ 面板三行入口（用量 / 子代理 / 插件，复用既有动作入口）。 */
+/* ＋ 面板两行入口（用量 / 插件，复用既有动作入口）。 */
 html.pihub-shell .composer-panel-items .panel-row {
   display: flex;
   align-items: center;

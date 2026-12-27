@@ -8,7 +8,7 @@ import * as composer from "./composer.js";
 import * as panels from "./panels.js";
 import * as actions from "./actions.js";
 import * as dialogs from "./dialogs.js";
-import * as bridgeRequest from "./bridge-request.js"; import * as searchAdvanced from "./search-advanced.js";
+import * as searchAdvanced from "./search-advanced.js";
 import { draftKeyOf } from "./compose.js";
 import { nextLiveUserKey, planUserEcho } from "./echo.js";
 import { applyUiNotify, handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
@@ -82,8 +82,6 @@ export function handleEvent(ev) {
     case "tool_end": {
       // 四类工具事件落到同一张卡（按 tool_use.id / blockIndex 归位），不按到达顺序叠卡
       messages.upsertToolBlock(ev);
-      // 子代理经 subagent 工具启动/收尾：徽标跟着工具事件走（5 s 节流，不会多打请求）
-      panels.refreshSubagents();
       break;
     }
     case "assistant_message": {
@@ -121,7 +119,6 @@ export function handleEvent(ev) {
       // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
       messages.syncTurnActions();
       actions.notifyStreamSettled(); net.refreshStats(); actions.reconcileLiveEntryIds().catch(() => {}); // N1：轮收口后补 live 气泡 entryId
-      panels.refreshSubagents();
       break;
     }
     case "status": {
@@ -152,8 +149,6 @@ export function handleEvent(ev) {
       composer.renderUiRequest(ev);
       break;
     }
-    case "bridge_request": bridgeRequest.renderBridgeRequest(ev); break;
-    case "bridge_resolved": bridgeRequest.resolveBridgeRequest(ev); break;
     case "ui_notify": {
       applyUiNotify(ev, net.toast); // fire-and-forget 五类通用处理/忽略：任意/缺字段/未知 method 不抛不阻断后续事件
       break;
@@ -258,7 +253,6 @@ async function logout() {
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
   $("session-actions").hidden = true; $("live-slot").hidden = true;
-  panels.clearAgentBadge();
   showLogin();
 }
 
@@ -359,10 +353,8 @@ function linkModules() {
     setModelPlaceholder: composer.setModelPlaceholder,
     setStreamingUi: composer.setStreamingUi,
     switchDraft: composer.switchDraft,
-    clearAgentBadge: panels.clearAgentBadge,
     loadThinking: panels.loadThinking,
     refreshLiveSettings: panels.refreshLiveSettings,
-    refreshSubagents: panels.refreshSubagents,
     newSessionIn: actions.newSessionIn,
     setNewSessionOpen: actions.setNewSessionOpen,
     closeDrawer: dialogs.closeDrawer,

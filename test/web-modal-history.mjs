@@ -2,7 +2,7 @@
 /**
  * web 弹层生命周期与返回键语义门（client-audit 20261224 02 R3/R4、03 W1-W4）。
  *
- * 为什么需要：14 个弹层各自写 hidden，焦点管理只覆盖 5 个，Esc 是 dialogs.js 的串行 if 白名单，
+ * 为什么需要：12 个弹层各自写 hidden，焦点管理只覆盖 5 个，Esc 是 dialogs.js 的串行 if 白名单，
  * 浏览器/安卓返回键在 web 端无对应语义（只认 Esc）。本轮统一到 modal-focus.js 单入口：
  *   openModal(id) / closeModal(id) / closeTopModal() / isModalOpen(id) / registerModalCloser(id, closer)；
  *   open 压 history.pushState({modal, modalToken})，popstate 关栈顶（{fromHistory:true}），
@@ -13,8 +13,8 @@
  *
  * 判据：
  *   S1 dialogs.js Esc 统一先落 closeTopModal（旧 if 链只作栈外兜底）；
- *   S2 14 个弹层 id 在 index.html 存在（4 个原生 <dialog> + 10 个 section.modal），且全部经单入口接线；
- *   S3 14 个弹层根元素的 hidden 不再由业务模块直接切（只在 modal-focus.js 内）；
+ *   S2 12 个弹层 id 在 index.html 存在（4 个原生 <dialog> + 8 个 section.modal），且全部经单入口接线；
+ *   S3 12 个弹层根元素的 hidden 不再由业务模块直接切（只在 modal-focus.js 内）；
  *   S4 modal-focus.js 导出全部契约 + 兼容 modalOpened/modalClosed；
  *   S5 openModal 走 historyPushState（内部 history.pushState）；S6 closeTopModal 经注册 closer 分派；
  *   S7 popstate 监听与 closeTopModal({fromHistory:true})；S8 app.js 登录 hash 清理 replaceState 未破坏；
@@ -45,8 +45,6 @@ const MODAL_IDS = [
   "settings",
   "ops-panel",
   "pi-config-panel",
-  "boot-list",
-  "boot-inbox",
   "usage-stats",
   "share-preview",
   "share-card",
@@ -129,7 +127,7 @@ function staticChecks(src) {
     `topIdx=${topIdx} legacyIdx=${legacyIdx}`,
   );
 
-  // S2 14 个弹层 id 全部经 modal 单入口接线（4 个原生 dialog + 10 个 section.modal）
+  // S2 12 个弹层 id 全部经 modal 单入口接线（4 个原生 dialog + 8 个 section.modal）
   const sourceCode = [...src.all.entries()]
     .filter(([name]) => name !== "modal-focus.js")
     .map(([, code]) => stripComments(code))
@@ -140,8 +138,8 @@ function staticChecks(src) {
   const missingClose = MODAL_IDS.filter((id) => !sourceCode.includes(`closeModal("${id}"`));
   const missingRegister = MODAL_IDS.filter((id) => !sourceCode.includes(`registerModalCloser("${id}"`));
   add(
-    "S2 14 个弹层 id 均在 index.html（4 个原生 <dialog> + 10 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
-    MODAL_IDS.length === 14 &&
+    "S2 12 个弹层 id 均在 index.html（4 个原生 <dialog> + 8 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
+    MODAL_IDS.length === 12 &&
       NATIVE_DIALOG_IDS.length >= 3 &&
       missingInHtml.length === 0 &&
       missingOpen.length === 0 &&
@@ -161,7 +159,7 @@ function staticChecks(src) {
     }
   }
   add(
-    "S3 14 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
+    "S3 12 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
     directHidden.length === 0,
     directHidden.join(","),
   );
@@ -504,17 +502,17 @@ documentStub.activeElement = baseOpener;
 const settingsFirst = makeButton();
 const bootFirst = makeButton();
 el("settings").focusables = [settingsFirst];
-el("boot-list").focusables = [bootFirst];
+el("rewind-picker").focusables = [bootFirst];
 modal.openModal("settings");
 const settingsOpened = !el("settings").hidden && documentStub.activeElement === settingsFirst && modal.isModalOpen("settings");
-modal.openModal("boot-list");
-const bootOpened = !el("boot-list").hidden && documentStub.activeElement === bootFirst && modal.isModalOpen("boot-list");
+modal.openModal("rewind-picker");
+const bootOpened = !el("rewind-picker").hidden && documentStub.activeElement === bootFirst && modal.isModalOpen("rewind-picker");
 // 重复 open 幂等（不重复入栈/压历史）
-modal.openModal("boot-list");
-const idempotent = modal.isModalOpen("settings") && modal.isModalOpen("boot-list") && historyIndex === 2;
+modal.openModal("rewind-picker");
+const idempotent = modal.isModalOpen("settings") && modal.isModalOpen("rewind-picker") && historyIndex === 2;
 await fireEsc();
 const afterEscBoot = {
-  bootClosed: el("boot-list").hidden === true,
+  bootClosed: el("rewind-picker").hidden === true,
   settingsStillOpen: el("settings").hidden === false,
   focusBack: documentStub.activeElement === settingsFirst,
   index: historyIndex,
@@ -534,21 +532,21 @@ check(
   `settingsOpened=${settingsOpened} bootOpened=${bootOpened} idem=${idempotent} escBoot=${JSON.stringify(afterEscBoot)} escSettings=${JSON.stringify(afterEscSettings)}`,
 );
 
-// 2) Esc 分派顺序由栈决定（后开先关；旧串行 if 顺序是 boot-list 先于 settings，这里反序开也应按栈）
+// 2) Esc 分派顺序由栈决定（后开先关；旧串行 if 顺序是 rewind-picker 先于 settings，这里反序开也应按栈）
 resetModals();
 const a1 = makeButton();
 const b1 = makeButton();
-el("boot-list").focusables = [a1];
+el("rewind-picker").focusables = [a1];
 el("settings").focusables = [b1];
 documentStub.activeElement = makeButton();
-modal.openModal("boot-list");
+modal.openModal("rewind-picker");
 modal.openModal("settings");
 await fireEsc();
-const reverseEsc = el("settings").hidden === true && el("boot-list").hidden === false;
+const reverseEsc = el("settings").hidden === true && el("rewind-picker").hidden === false;
 await fireEsc();
-const reverseEsc2 = el("boot-list").hidden === true;
+const reverseEsc2 = el("rewind-picker").hidden === true;
 check(
-  "假 DOM：Esc 分派按打开栈 LIFO（先开 boot-list 再开 settings ⇒ Esc 先关 settings）",
+  "假 DOM：Esc 分派按打开栈 LIFO（先开 rewind-picker 再开 settings ⇒ Esc 先关 settings）",
   reverseEsc && reverseEsc2,
   `settingsClosed=${reverseEsc} bootThenClosed=${reverseEsc2}`,
 );
@@ -558,16 +556,16 @@ resetModals();
 const p1 = makeButton();
 const p2 = makeButton();
 el("settings").focusables = [p1];
-el("boot-list").focusables = [p2];
+el("rewind-picker").focusables = [p2];
 const userOpener = makeButton();
 documentStub.activeElement = userOpener;
 modal.openModal("settings");
-modal.openModal("boot-list");
-// 用户按一次返回：history 指针回到 settings 那条，popstate 应关 boot-list
+modal.openModal("rewind-picker");
+// 用户按一次返回：history 指针回到 settings 那条，popstate 应关 rewind-picker
 if (historyIndex > 0) historyIndex -= 1;
 dispatchWindow("popstate", { state: historyStub.state });
 const pop1 = {
-  bootClosed: el("boot-list").hidden === true,
+  bootClosed: el("rewind-picker").hidden === true,
   settingsOpen: el("settings").hidden === false,
   focusBack: documentStub.activeElement === p1,
   index: historyIndex,
@@ -592,12 +590,12 @@ check(
 // 4) UI 关闭（Esc）回收历史条目：不会残留导致「返回多次才退页」
 resetModals();
 el("settings").focusables = [makeButton()];
-el("boot-list").focusables = [makeButton()];
+el("rewind-picker").focusables = [makeButton()];
 el("usage-stats").focusables = [makeButton()];
 documentStub.activeElement = makeButton();
 modal.openModal("settings");
 modal.openModal("usage-stats");
-modal.openModal("boot-list");
+modal.openModal("rewind-picker");
 const depthBefore = historyIndex;
 await fireEsc();
 await fireEsc();
@@ -619,21 +617,21 @@ const ns1 = makeButton();
 const nb1 = makeButton();
 const nc1 = makeButton();
 el("settings").focusables = [ns1];
-el("boot-list").focusables = [nb1];
+el("rewind-picker").focusables = [nb1];
 el("cwd-picker-modal").focusables = [nc1];
 documentStub.activeElement = no1;
 modal.openModal("settings");
-modal.openModal("boot-list");
+modal.openModal("rewind-picker");
 modal.openModal("cwd-picker-modal");
-const nestedOpened = historyIndex === 3 && modal.isModalOpen("settings") && modal.isModalOpen("boot-list") && modal.isModalOpen("cwd-picker-modal");
+const nestedOpened = historyIndex === 3 && modal.isModalOpen("settings") && modal.isModalOpen("rewind-picker") && modal.isModalOpen("cwd-picker-modal");
 await fireEsc();
-const nested1 = el("cwd-picker-modal").hidden === true && el("boot-list").hidden === false && documentStub.activeElement === nb1 && historyIndex === 2;
-// 非栈顶关闭：只关底层 settings，不应把栈顶 boot-list 带走
+const nested1 = el("cwd-picker-modal").hidden === true && el("rewind-picker").hidden === false && documentStub.activeElement === nb1 && historyIndex === 2;
+// 非栈顶关闭：只关底层 settings，不应把栈顶 rewind-picker 带走
 modal.closeModal("settings");
-const nonTopClosed = el("settings").hidden === true && el("boot-list").hidden === false && modal.isModalOpen("boot-list") === true;
-// 再关栈顶 boot-list：历史条目（含被先关的 settings）一并退干净
+const nonTopClosed = el("settings").hidden === true && el("rewind-picker").hidden === false && modal.isModalOpen("rewind-picker") === true;
+// 再关栈顶 rewind-picker：历史条目（含被先关的 settings）一并退干净
 await fireEsc();
-const nestedFinal = el("boot-list").hidden === true && modal.isModalOpen("boot-list") === false && historyIndex === 0 && historyStub.state === null;
+const nestedFinal = el("rewind-picker").hidden === true && modal.isModalOpen("rewind-picker") === false && historyIndex === 0 && historyStub.state === null;
 check(
   "假 DOM：三层嵌套按 LIFO 关闭；非栈顶 closeModal 不误伤栈顶，随后关闭栈顶把历史指针退到基准",
   nestedOpened && nested1 && nonTopClosed && nestedFinal,
@@ -679,12 +677,12 @@ resetModals();
   loginBg.inert = false;
   loginBg.setAttribute("aria-hidden", "true");
   el("settings").focusables = [makeButton()];
-  el("boot-list").focusables = [makeButton()];
+  el("rewind-picker").focusables = [makeButton()];
   documentStub.activeElement = makeButton();
   modal.openModal("settings", { history: false });
   const applied = appBg.inert === true && appBg.getAttribute("aria-hidden") === "true" && drawerBg.inert === true && drawerBg.getAttribute("aria-hidden") === "true" && loginBg.inert === true && loginBg.getAttribute("aria-hidden") === "true";
-  modal.openModal("boot-list", { history: false });
-  modal.closeModal("boot-list");
+  modal.openModal("rewind-picker", { history: false });
+  modal.closeModal("rewind-picker");
   const heldWhileStacked = appBg.inert === true && appBg.getAttribute("aria-hidden") === "true";
   modal.closeModal("settings");
   const restored = appBg.inert === false && appBg.getAttribute("aria-hidden") === null && drawerBg.inert === false && drawerBg.getAttribute("aria-hidden") === null && loginBg.inert === false && loginBg.getAttribute("aria-hidden") === "true";
@@ -701,11 +699,11 @@ resetModals();
   const t1 = makeButton();
   const t2 = makeButton();
   el("settings").focusables = [t1, t2];
-  el("boot-list").focusables = [makeButton()];
+  el("rewind-picker").focusables = [makeButton()];
   documentStub.activeElement = t1;
   modal.openModal("settings", { history: false });
-  modal.openModal("boot-list", { history: false });
-  modal.closeModal("boot-list");
+  modal.openModal("rewind-picker", { history: false });
+  modal.closeModal("rewind-picker");
   const fireTab = (target, shiftKey) => {
     const event = { key: "Tab", shiftKey, target: documentStub.body, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
     documentStub.activeElement = target;
@@ -830,7 +828,7 @@ if (SELFTEST) {
     m.dialogs = m.dialogs.replace("if (closeTopModal()) return;", "/* removed */");
     m.all.set("dialogs.js", m.dialogs);
   });
-  mutateAndCheck("删 14 弹层之一（settings）的 openModal 接线", (m) => {
+  mutateAndCheck("删 12 弹层之一（settings）的 openModal 接线", (m) => {
     m.panels = m.panels.replace('  openModal("settings");\n', "");
     m.all.set("panels.js", m.panels);
   });

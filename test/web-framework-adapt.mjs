@@ -73,7 +73,6 @@ function loadSources() {
     messageBind: read("message-bind.js"),
     selection: read("selection.js"),
     shareCard: read("share-card.js"),
-    subagent: read("subagent.js"),
     opsPanel: read("ops-panel.js"),
     piConfigPanel: read("pi-config-panel.js"),
     timeline: read("timeline.js"),
@@ -98,7 +97,7 @@ function staticChecks(src) {
   const clip = stripComments(src.clipboard);
   const focusCode = stripComments(src.modalFocus);
   const dialogsCode = stripComments(src.dialogs);
-  const copyCallers = [src.composer, src.dialogs, src.messageBind, src.selection, src.shareCard, src.subagent, src.attachments, src.actions].map(stripComments);
+  const copyCallers = [src.composer, src.dialogs, src.messageBind, src.selection, src.shareCard, src.attachments, src.actions].map(stripComments);
   const copyCallCount = copyCallers.reduce((n, code) => n + (code.match(/await copyText\(/g) ?? []).length, 0);
 
   // ---------- W-2 剪贴板统一入口 + 非安全上下文 fallback ----------
@@ -115,8 +114,8 @@ function staticChecks(src) {
       clip.includes("return false;"),
   );
   add(
-    "W-2 9 处复制调用全部走 copyText（8 个调用方都 import ./clipboard.js，无裸 navigator.clipboard）",
-    copyCallCount === 9 &&
+    "W-2 8 处复制调用全部走 copyText（7 个调用方都 import ./clipboard.js，无裸 navigator.clipboard）",
+    copyCallCount === 8 &&
       copyCallers.every((code) => code.includes('from "./clipboard.js"') && code.includes("copyText(")) &&
       copyCallers.every((code) => !code.includes("navigator.clipboard")) &&
       stripComments(src.dialogs).includes('copyText(item.text ?? "")') &&
@@ -204,15 +203,6 @@ function staticChecks(src) {
       dialogsCode.includes("closeUsageStats") &&
       escCloses.every((call) => escRegion.indexOf(call) >= 0) &&
       escRegion.indexOf("closePiConfigPanel()") < escRegion.indexOf("closeSettings()"),
-  );
-  add(
-    "W-1 Esc 叠层：boot-list / boot-inbox 先于 settings 关闭（P2-1，Esc 不连带关掉背后的设置）",
-    escRegion.includes("closeBootList()") &&
-      escRegion.includes("closeBootInbox()") &&
-      escRegion.indexOf("closeBootList()") >= 0 &&
-      escRegion.indexOf("closeBootList()") < escRegion.indexOf("closeSettings()") &&
-      dialogsCode.includes("closeBootList") &&
-      dialogsCode.includes("closeBootInbox"),
   );
   const migratedDialogs = ["usage-stats", "session-entries", "pi-config-panel", "share-preview"];
   const migratedOk = migratedDialogs.every((id) =>
@@ -307,12 +297,6 @@ function staticChecks(src) {
     );
   }
 
-  // ---------- 顺手：过期注释 ----------
-  add(
-    "index.html 启动名单注释不再声称「试算/校验只调 plugin taskboard boot --validate --json」",
-    !src.html.includes("试算/校验只调 plugin") && src.html.includes("boot-aliases.tsv"),
-  );
-
   return results;
 }
 
@@ -372,7 +356,7 @@ const el = (id) => {
   if (!elements.has(id)) elements.set(id, new FakeEl("div"));
   return elements.get(id);
 };
-for (const id of ["move-group-modal", "group-manage-modal", "ops-panel", "pi-config-panel", "usage-stats", "first-run", "drawer", "settings", "share-preview", "image-viewer", "subagent-view", "boot-list", "boot-inbox"]) {
+for (const id of ["move-group-modal", "group-manage-modal", "ops-panel", "pi-config-panel", "usage-stats", "first-run", "drawer", "settings", "share-preview", "image-viewer"]) {
   el(id).hidden = true;
 }
 
@@ -603,22 +587,21 @@ for (const testCase of modalEscCases) {
     `opened=${openedOk} closed=${closedOk}`,
   );
 }
-// ---------- 假 DOM：P2-1 Esc 叠层（boot-list 在 settings 之上先关，不连带关 settings） ----------
-el("boot-list").hidden = false;
+// ---------- 假 DOM：P2-1 Esc 叠层（ops-panel 在 settings 之上先关，不连带关 settings） ----------
+el("ops-panel").hidden = false;
 el("settings").hidden = false;
-el("ops-panel").hidden = true;
 el("pi-config-panel").hidden = true;
 el("usage-stats").hidden = true;
 el("first-run").hidden = true;
 documentStub.activeElement = new FakeEl("button");
 await fireEsc();
-const escBootClosed = el("boot-list").hidden === true && el("settings").hidden === false;
+const escOverlayClosed = el("ops-panel").hidden === true && el("settings").hidden === false;
 await fireEsc();
 const escSettingsThenClosed = el("settings").hidden === true;
 check(
-  "假 DOM：settings 开着时打开 boot-list，Esc 先关 boot-list（settings 仍在），再 Esc 才关 settings",
-  escBootClosed && escSettingsThenClosed,
-  `bootClosed=${escBootClosed} settingsClosed=${escSettingsThenClosed}`,
+  "假 DOM：settings 开着时打开 ops-panel，Esc 先关 ops-panel（settings 仍在），再 Esc 才关 settings",
+  escOverlayClosed && escSettingsThenClosed,
+  `overlayClosed=${escOverlayClosed} settingsClosed=${escSettingsThenClosed}`,
 );
 responder = () => ({ status: 200, body: {} });
 
@@ -683,9 +666,6 @@ if (SELFTEST) {
   mutateAndCheck("dialogs 删掉 Esc 关 usage-stats 分支", (m) => {
     m.dialogs = m.dialogs.replace('      if ($("usage-stats") && !$("usage-stats").hidden) { closeUsageStats(); return; }\n', "");
   });
-  mutateAndCheck("dialogs 删掉 Esc 先关 boot-list 分支（P2-1 回退）", (m) => {
-    m.dialogs = m.dialogs.replace('      if ($("boot-list") && !$("boot-list").hidden) { closeBootList(); return; }\n', "");
-  });
   mutateAndCheck("closeSettings 删掉还焦点（modalClosed）", (m) => {
     m.panels = m.panels.replace('  closeModal("settings");\n', "");
   });
@@ -726,9 +706,6 @@ if (SELFTEST) {
   });
   mutateAndCheck("platform-sw 删掉 registerServiceWorker 导出", (m) => {
     m.platformSw = m.platformSw.replace("export async function registerServiceWorker(", "async function registerServiceWorker(");
-  });
-  mutateAndCheck("启动名单过期注释改回去", (m) => {
-    m.html = m.html.replace("界面无别名输入、无试算/dry-run 按钮：保存后直接展示服务端 validation", "试算/校验只调 plugin `taskboard boot --validate --json`");
   });
 
   // 行为阴控：把删掉 fallback 的 clipboard.js 副本放进临时目录真跑（非安全上下文必失败）。
