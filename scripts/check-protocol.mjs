@@ -323,6 +323,7 @@ const NON_EVENT_LITERALS = new Map([
   ["message", "sessions-index.mjs / web / android：会话树 entry.type（user/assistant/toolResult 承载条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
   ["custom_message", "sessions-index.mjs / web / android：会话树 entry.type（注入/自定义消息条），不是 SSE 帧（rewind-any-point-r1 回退点解析）"],
   ["image", "attachments.mjs / web attachments.js：user 消息附件 `attachments[].type` 枚举值（不是 SSE 事件；attachment-cross-client-visibility-r1 方案 A）"],
+  ["scroll", "packages/web/anchored-popup.js：DOM 滚动事件 `event.type`（不是 SSE 帧）"],
 ]);
 const SHAPE = /^[a-z][a-z0-9_]*$/;
 /** 这些单字在构造器参数里是同名对象/枚举/编码，不是错误码。 */
@@ -1470,6 +1471,13 @@ function selftest() {
       },
       "sessionToken 契约与 session-token.mjs 白名单不一致",
     );
+    schemaCase(
+      "Q4 回归：session-command 必须维持 sessionToken:false（改成 true 必红）",
+      (doc) => {
+        doc.endpoints.find((e) => e.id === "session-command").sessionToken = true;
+      },
+      "Q4 回归：session-command 必须维持 sessionToken:false",
+    );
     // --- client-audit 04 E1 二期：schema witness 防漂移（响应键超集 / 客户端请求键超集）正/阴控 ---
     schemaCase(
       "防漂移：删掉 extensions.response 的 mode 字段（服务端 describeExtensions 真发 mode）",
@@ -1975,6 +1983,13 @@ if (!schemaLib) {
 generatedFails.push(...checkEventScopes({ events, srcFiles }));
 // 会话窄令牌（client-audit 04 E6）：契约 sessionToken ↔ src/session-token.mjs 的 SESSION_TOKEN_ROUTES 白名单对照。
 {
+  // D22 Phase 3 / D23 Q4：POST /v1/sessions/:id/command 暂维持 sessionToken:false（不放宽、不新增能力权限清单）。
+  const sessionCommandEndpoint = contract.find((e) => e.id === "session-command");
+  if (!sessionCommandEndpoint || sessionCommandEndpoint.sessionToken !== false) {
+    generatedFails.push(
+      `Q4 回归：session-command 必须维持 sessionToken:false（实际 ${JSON.stringify(sessionCommandEndpoint?.sessionToken ?? null)}）`,
+    );
+  }
   const sessionTokenSrc = path.join(HUB, "src/session-token.mjs");
   if (!fs.existsSync(sessionTokenSrc)) {
     generatedFails.push(`缺 src/session-token.mjs（sessionToken 契约无从对照会话窄令牌白名单）`);

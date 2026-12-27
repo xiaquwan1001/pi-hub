@@ -518,8 +518,8 @@ const MUTANTS = [
     edits: [
       {
         file: "server.mjs",
-        find: '          if (parsed.cmd.action === "tree") {\n            return json(res, 200, await withQueueLock(session, runCommand));\n          }',
-        replace: '          if (parsed.cmd.action === "tree") {\n            return json(res, 200, await runCommand());\n          }',
+        find: '            if (parsed.cmd.action === "tree") {\n              return json(res, 200, await withQueueLock(session, runCommand));\n            }',
+        replace: '            if (parsed.cmd.action === "tree") {\n              return json(res, 200, await runCommand());\n            }',
       },
     ],
   },

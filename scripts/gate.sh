@@ -397,6 +397,8 @@ case "$MODE" in
     run_step "termination:selftest" 300 node "$HUB/test/termination.mjs" --selftest
     # hub 侧交接服务（hub-handoff-r1）：POST/GET /v1/handoff 契约（code 全集/kickoff/dedupe/stopOld/血缘）
     run_step "handoff" 240 node "$HUB/test/handoff.mjs"
+    # D22 Phase 3（D23 Q7/Q4）：POST /v1/sessions/:id/command 审计元数据（仅元数据、无参数原文/秘密）+ 窄令牌 sessionToken:false 回归
+    run_step "command-audit" 240 node "$HUB/test/command-audit.mjs"
     # 夜间接力调用链（pi-relay take/close/status 用到的 hub 面）：handoff(kind=relay)/settings/sessions/lease/boot + 契约声明
     run_step "nightly-relay-contract" 240 node "$HUB/test/nightly-relay-contract.mjs"
     # `POST /v1/sessions` 幂等键（dup-session-send-r1）：同 auth+clientRequestId 短窗口去重，
