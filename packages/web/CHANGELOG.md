@@ -1,5 +1,13 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.5 — 2026-12-27（子代理状态口径 / 交互抽屉排序冻结 / 文件夹统一选择弹层）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- 子代理状态徽标复用主会话 `sessionBadgeText` 口径（`subagentStatusView`），去掉 alive 绿点。
+- 新增 `drawer-order.js` 冻结交互档抽屉排序，仅在分组/展开/排序档切换时重排。
+- 文件夹选择统一为共享弹层（`cwd-picker.js`/`group-dir-picker.js`），打钩即选、去重路径。
+
 ## v0.85.4 — 2026-12-27（斜杠发送计划 `planSlashSend` + `ui_notify` 通用处理）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。

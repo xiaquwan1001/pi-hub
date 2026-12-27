@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## v0.85.5 — 2026-12-27（合并三条 web 修复工作树：子代理状态口径 / 交互抽屉排序冻结 / 文件夹统一选择弹层）
+
+> 矩阵行 | 1 | 0.85.5 | 0.85.5 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **子代理状态徽标复用主会话口径**：`model-status.js#subagentStatusView` 统一走 `sessionBadgeText`（`running`→生成中、`queued`→待唤醒），去掉 alive 绿点误导；`model-subagent.js`/`panels.js`/`subagent.js`/`style.css` 与 `test/web-model.mjs`/`test/web-subagent.mjs` 同步。
+- **交互抽屉顺序冻结**：新增 `drawer-order.js`，`interaction` 档组内会话排序冻结到分组切换/工作区展开折叠/排序档切换触发；`rowIsActive`/`orderInteractionGroupRows` 入 `model-status.js`，`drawer.js`/`workspaces.js`/`sessions.js` 接线，测试补 `test/web-model.mjs`/`test/web-recent-activity.mjs`。
+- **文件夹选择统一共享弹层**：`cwd-picker.js` 与 `group-dir-picker.js` 合并为同一共享选择弹层，打钩即选且不重复列路径；`group-add-dialog.js`/`index.html`/`style.css` 与 `test/web-cwd-picker.mjs` 等同步。
+- **验收**：`bash scripts/gate.sh --fast` FAIL=0（SKIP=1 为本机插件源码仓缺失，ADVISORY=1 既有 behavior-intents 告警）。
+
 ## v0.85.4 — 2026-12-27（D22 Phase 1/2A：`/v1/commands` 纯透传 + web 斜杠分流/`ui_notify` 通用处理 + 内置命令 supported 面；消费 protocol 1.22.0 / web 0.85.4 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.85.4 | 0.85.4 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
