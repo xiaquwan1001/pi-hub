@@ -737,11 +737,10 @@ export const EN = {
   "drawer.groupMoveHint": "Choose a group for this workspace",
   "drawer.groupCurrent": "Current",
   "drawer.groupRename": "Rename",
-  "drawer.groupMoveUp": "Move up",
-  "drawer.groupMoveDown": "Move down",
   "drawer.groupDelete": "Delete",
   "drawer.groupEmpty": "No groups yet; create one below",
   "drawer.groupNamePlaceholder": "Group name",
+  "drawer.groupCreateSubmit": "Create",
   "drawer.groupCreate": "New group",
   // N4 (user-todo-20261220-r2 §3 frozen key table): pick folders for a new group (same key/value on both clients)
   "drawer.groupPickTitle": "Choose folders for the group",

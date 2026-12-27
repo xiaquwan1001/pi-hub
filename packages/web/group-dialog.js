@@ -3,39 +3,34 @@
 //   - 新建分组弹层（名称 + 已有工作区多选 + 目录多选）；N4：提交时逐条校验目录
 //     （`GET /v1/workspace?path=`），任一无效就中止并提示 `drawer.groupBadDir`（不半成功）；通过后建组（剥旧组）
 //     + 登记本地工作区（清 hidden）+ 切新组 tab（PLAN D-N4-1）；提交路径 = 已有勾选 ∪ 校验通过的新目录；
-//   - R2：已有分组气泡右键 / 长按 弹锚定菜单（重命名/上移/下移/添加工作区…/删除）；
-//     重命名在气泡内联输入（Enter/失焦提交、Esc 取消，不弹浏览器提示框）。
-// 纯逻辑在 workspace-groups.js / workspaces.js，这里只做 DOM 与 IO。
+//   - R2：已有分组气泡右键 / 长按 弹锚定菜单（重命名/添加工作区…/删除）；
+//     重命名在气泡内联输入（Enter/失焦提交、Esc 取消，不弹浏览器提示框）；
+//   - 分组排序改为拖拽标签（pointer 事件，touch/鼠标均可用；点击选中语义不变）。
+// 纯逻辑在 workspace-groups.js / workspaces.js，目录校验/登记复用 group-add-dialog.js 的共享出口。
 // 从 dialogs.js 搬出（dialogs.js 撞 800 行模块门）：dialogs.js 只保留转出与 bindDialogs 接线。
-import { $, state, store } from "./state.js";
-import { api, toast } from "./net.js";
-import { endpointPath } from "./protocol-path.js";
+import { $, state } from "./state.js";
+import { toast } from "./net.js";
 import { t } from "./i18n.js";
 import { normalizeWorkspacePath } from "./model.js";
-import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import {
+  ALL_GROUP_TAB,
   createWorkspaceGroupWithPaths,
   deleteWorkspaceGroup,
   groupOfWorkspace,
-  moveWorkspaceGroup,
+  moveWorkspaceGroupToIndex,
   moveWorkspaceToGroup,
   nextActiveGroupTabAfterCreate,
   renameWorkspaceGroup,
 } from "./workspace-groups.js";
-import {
-  addLocalWorkspacePaths,
-  mergeWorkspaceList,
-  parsePathList,
-  removeHiddenWorkspacePaths,
-  serializePathList,
-} from "./workspaces.js";
 import { renderDrawer, saveWorkspaceGroups } from "./sessions.js";
 import { invalidateInteractionOrder } from "./drawer-order.js";
 import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
 import {
   openAddWorkspacesDialog,
+  registerLocalWorkspacePaths,
   resetManageExistingPicker,
   selectedManageExistingPaths,
+  validateWorkspaceDirs,
 } from "./group-add-dialog.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { bindLongPress, closeAnchoredPopup, openAnchoredPopup } from "./anchored-popup.js";
@@ -170,15 +165,12 @@ function ensureTabMenu() {
   return menu;
 }
 
-/** 菜单项表（顺序固定：重命名 / 上移 / 下移 / 添加工作区… / 删除；首个上移禁用、末个下移禁用）。 */
+/** 菜单项表（顺序固定：重命名 / 添加工作区… / 删除；排序改走拖拽标签，不再放上移/下移）。 */
 function tabMenuItems(groupId) {
   const groups = state.workspaceGroups;
-  const index = groups.findIndex((g) => g.id === groupId);
-  if (index < 0) return [];
+  if (!groups.some((g) => g.id === groupId)) return [];
   return [
     { act: "rename", label: t("drawer.groupRename") },
-    { act: "up", label: t("drawer.groupMoveUp"), disabled: index === 0 },
-    { act: "down", label: t("drawer.groupMoveDown"), disabled: index === groups.length - 1 },
     { act: "add-workspaces", label: t("drawer.groupAddWorkspaces") },
     { act: "delete", label: t("drawer.groupDelete") },
   ];
@@ -239,11 +231,6 @@ async function handleGroupTabAction(act, id, tab) {
     startGroupRename(tab, id);
     return;
   }
-  if (act === "up" || act === "down") {
-    saveWorkspaceGroups(moveWorkspaceGroup(state.workspaceGroups, id, act === "up" ? -1 : 1));
-    renderDrawer();
-    return;
-  }
   if (act === "add-workspaces") {
     openAddWorkspacesDialog(id);
     return;
@@ -294,7 +281,139 @@ function startGroupRename(tabEl, groupId) {
   input.select?.();
 }
 
-/** 已有分组气泡的右键 / 长按锚定菜单接线（dialogs.js#bindDialogs 调一次）；长按与销毁统一走 anchored-popup.js。 */
+const GROUP_DRAG_THRESHOLD_PX = 6;
+let tabDrag = null;
+let suppressTabClick = false;
+
+function groupTabsOf(host) {
+  return [...(host.children ?? [])].filter((el) => el && el.dataset?.groupTab && el.dataset.groupTab !== ALL_GROUP_TAB);
+}
+
+function clearDropMarks(host) {
+  for (const el of groupTabsOf(host)) {
+    el.classList?.remove?.("group-tab-drop-before");
+    el.classList?.remove?.("group-tab-drop-after");
+  }
+}
+
+/** 拖拽落点 = 移除源组后的剩余组列表里的插入下标（0..n-1）；按指针 x 与各 chip 中心比较。 */
+function computeGroupDropIndex(host, clientX, draggedId) {
+  const remaining = state.workspaceGroups.filter((g) => g.id !== draggedId);
+  if (!remaining.length) return 0;
+  for (let i = 0; i < remaining.length; i += 1) {
+    const tab = groupTabsOf(host).find((el) => el.dataset?.groupTab === remaining[i].id);
+    const rect = tab?.getBoundingClientRect?.();
+    if (!rect) continue;
+    const center = ((rect.left ?? 0) + (rect.right ?? 0)) / 2;
+    if (clientX < center) return i;
+  }
+  return remaining.length;
+}
+
+function markDropTarget(host, draggedId, dropIndex) {
+  clearDropMarks(host);
+  if (dropIndex == null) return;
+  const remaining = state.workspaceGroups.filter((g) => g.id !== draggedId);
+  const target = remaining[dropIndex];
+  if (target) {
+    const tab = groupTabsOf(host).find((el) => el.dataset?.groupTab === target.id);
+    tab?.classList?.add?.("group-tab-drop-before");
+    return;
+  }
+  const last = remaining[remaining.length - 1];
+  if (!last) return;
+  const lastTab = groupTabsOf(host).find((el) => el.dataset?.groupTab === last.id);
+  lastTab?.classList?.add?.("group-tab-drop-after");
+}
+
+function finishTabDrag(host, commit) {
+  if (!tabDrag) return;
+  const current = tabDrag;
+  tabDrag = null;
+  current.tab?.classList?.remove?.("group-tab-dragging");
+  clearDropMarks(host);
+  host.classList?.remove?.("group-tabs-reordering");
+  if (current.pointerId != null) {
+    try { host.releasePointerCapture?.(current.pointerId); } catch { /* no active capture */ }
+  }
+  if (!current.active) return;
+  suppressTabClick = true;
+  if (!commit || current.dropIndex == null) return;
+  const next = moveWorkspaceGroupToIndex(state.workspaceGroups, current.id, current.dropIndex);
+  if (JSON.stringify(next) === JSON.stringify(state.workspaceGroups)) return;
+  saveWorkspaceGroups(next);
+  renderDrawer();
+}
+
+/**
+ * 分组标签拖拽排序（touch/鼠标均可用）：
+ *   - 按下后位移超过阈值才进入拖拽，不抢单击选中；拖动期间阻止默认行为（配合 CSS touch-action: pan-y
+ *     只放行纵向滚动，不破坏页面滚动/锚定浮层）；
+ *   - 松手时按落点下标改序并写回分组偏好（不动工作区排序档与组内会话顺序）；
+ *   - 拖拽结束后吞掉紧随的那一次 click，避免误切 tab。
+ */
+function bindGroupTabDrag(host) {
+  host.addEventListener("pointerdown", (event) => {
+    if (host.hidden) return;
+    suppressTabClick = false;
+    if (event.button != null && event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target.closest?.(".group-tab-rename-input")) return;
+    const tab = target.closest?.("[data-group-tab]");
+    if (!tab) return;
+    const id = tab.dataset?.groupTab ?? "";
+    if (!state.workspaceGroups.some((g) => g.id === id)) return;
+    tabDrag = {
+      pointerId: event.pointerId ?? null,
+      id,
+      tab,
+      startX: event.clientX ?? 0,
+      startY: event.clientY ?? 0,
+      active: false,
+      dropIndex: null,
+    };
+    if (event.pointerId != null) {
+      try { host.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
+    }
+  });
+  host.addEventListener("pointermove", (event) => {
+    if (!tabDrag) return;
+    if (tabDrag.pointerId != null && event.pointerId != null && event.pointerId !== tabDrag.pointerId) return;
+    const x = event.clientX ?? 0;
+    const y = event.clientY ?? 0;
+    if (!tabDrag.active) {
+      if (Math.hypot(x - tabDrag.startX, y - tabDrag.startY) < GROUP_DRAG_THRESHOLD_PX) return;
+      tabDrag.active = true;
+      tabDrag.tab?.classList?.add?.("group-tab-dragging");
+      host.classList?.add?.("group-tabs-reordering");
+      closeGroupTabMenu();
+    }
+    event.preventDefault?.();
+    const dropIndex = computeGroupDropIndex(host, x, tabDrag.id);
+    if (dropIndex !== tabDrag.dropIndex) {
+      tabDrag.dropIndex = dropIndex;
+      markDropTarget(host, tabDrag.id, dropIndex);
+    }
+  });
+  const end = (event, commit) => {
+    if (!tabDrag) return;
+    if (tabDrag.pointerId != null && event?.pointerId != null && event.pointerId !== tabDrag.pointerId) return;
+    if (commit && tabDrag.active && typeof event?.clientX === "number") {
+      tabDrag.dropIndex = computeGroupDropIndex(host, event.clientX, tabDrag.id);
+    }
+    finishTabDrag(host, commit);
+  };
+  host.addEventListener("pointerup", (event) => end(event, true));
+  host.addEventListener("pointercancel", (event) => end(event, false));
+  host.addEventListener("click", (event) => {
+    if (!suppressTabClick) return;
+    suppressTabClick = false;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+  }, true);
+}
+
+/** 已有分组气泡的右键 / 长按锚定菜单 + 拖拽排序接线（dialogs.js#bindDialogs 调一次）；长按与销毁统一走 anchored-popup.js。 */
 export function bindGroupTabMenu() {
   if (tabMenuBound) return;
   const host = $("workspace-group-tabs");
@@ -313,40 +432,13 @@ export function bindGroupTabMenu() {
     if (!hit) return;
     openTabMenu(hit.tab, hit.group.id);
   });
-}
-
-/** 逐条校验所选目录（必须是存在且 isDir 的目录）；任一无效 ⇒ 抛 `drawer.groupBadDir`（含 path），不建组。 */
-async function validateGroupDirs(rawPaths) {
-  const checked = [];
-  for (const raw of rawPaths) {
-    const path = normalizeWorkspacePath(raw);
-    if (!path) throw new Error(t("drawer.groupBadDir", { path: String(raw ?? "") }));
-    let payload = null;
-    try {
-      payload = await api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`);
-    } catch {
-      throw new Error(t("drawer.groupBadDir", { path }));
-    }
-    if (!payload?.exists || !payload?.isDir) throw new Error(t("drawer.groupBadDir", { path }));
-    const canonical = normalizeWorkspacePath(payload.path || path) || path;
-    if (!checked.includes(canonical)) checked.push(canonical);
-  }
-  return checked;
-}
-
-/** 把所选目录登记为本地工作区并清掉同路径的 hidden（口径同 actions.js#prepareNewSession）。 */
-function registerLocalWorkspaces(paths) {
-  const local = addLocalWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), paths);
-  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));
-  const hidden = removeHiddenWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), paths);
-  store(SETTINGS_STORE_KEYS.hiddenWorkspaces, serializePathList(hidden));
-  state.workspaces = mergeWorkspaceList(state.workspaces, local, hidden);
+  bindGroupTabDrag(host);
 }
 
 /** 建组收尾：写分组（唯一入口）→ 登记本地工作区 → 切新组 tab（D-N4-1）→ 重画抽屉 / 关层 / 清表单。 */
 function applyCreatedGroup(nextGroups, paths, input) {
   saveWorkspaceGroups(nextGroups);
-  if (paths.length) registerLocalWorkspaces(paths);
+  if (paths.length) registerLocalWorkspacePaths(paths);
   state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);
   invalidateInteractionOrder({ workspace: true, sessions: true });
   if (input) input.value = "";
@@ -359,7 +451,7 @@ function applyCreatedGroup(nextGroups, paths, input) {
 async function submitNewGroupWithDirs(name, existing, picked, input) {
   let validated = [];
   try {
-    validated = await validateGroupDirs(picked);
+    validated = await validateWorkspaceDirs(picked);
   } catch (err) {
     setGroupManageError(err?.message || t("drawer.groupBadDir", { path: "" }));
     return false;

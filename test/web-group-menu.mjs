@@ -2,7 +2,8 @@
 /**
  * web 分组交互（user-todo-20261222-r2 R1，lane web-group-menu）：
  *   - 新建分组弹层只含新建表单（无已有组管理列表）；
- *   - 已有分组气泡：右键 / 长按（>= ROW_MENU_LONG_PRESS_MS=400ms）弹锚定菜单（重命名/上移/下移/删除）；
+ *   - 已有分组气泡：右键 / 长按（>= ROW_MENU_LONG_PRESS_MS=400ms）弹锚定菜单（重命名/添加工作区/删除）；
+ *   - 分组排序 = 拖拽标签（pointer 事件，鼠标/触控均可；拖拽结束吞 click）；
  *   - 重命名在气泡内联输入（Enter/失焦提交、Esc 取消、空名不提交；不弹 window.prompt/中心弹窗）；
  *   - 当前组单击只选中（sessions.js 点击委托不再开中心管理弹层）。
  *
@@ -10,7 +11,7 @@
  *   1) 静态接线：index.html 新建弹层结构 / group-dialog.js 菜单与内联重命名接线 / sessions.js 点击语义 /
  *      dialogs.js bindGroupTabMenu 接线 / style.css 内联输入样式 / i18n 键齐（zh/en 占位符一致）。
  *   2) 假 DOM 行为：直接 import 生产 group-dialog.js / drawer.js / state.js 驱动真实 renderDrawer 与
- *      bindGroupTabMenu，模拟 contextmenu / 长按计时 / 菜单项点击 / 内联 Enter/Esc/blur / 上移下移 / 删除确认 /
+ *      bindGroupTabMenu，模拟 contextmenu / 长按计时 / 菜单项点击 / 内联 Enter/Esc/blur / 拖拽排序 / 删除确认 /
  *      新建弹层打开，断言 DOM 与 localStorage 真实状态。
  *   - 阴控（默认每跑必做，注入坏源码到临时副本后跑同一套判据必须翻红）：
  *     ① 点当前组改回开中心管理弹窗；② 重命名改回 window.prompt；③ 新建弹层又渲染已有组列表。
@@ -97,7 +98,7 @@ function staticChecks(src) {
       gd.includes('if (save && String(input.value ?? "").trim())'),
   );
   add(
-    "已有分组气泡菜单：contextmenu + 长按走 anchored-popup.js#bindLongPress（ROW_MENU_LONG_PRESS_MS/400ms/10px）；项序固定 重命名/上移/下移/添加工作区…/删除；边界禁用",
+    "已有分组气泡菜单：contextmenu + 长按走 anchored-popup.js#bindLongPress（ROW_MENU_LONG_PRESS_MS/400ms/10px）；项序固定 重命名/添加工作区…/删除（无上移/下移）",
     gd.includes('host.addEventListener("contextmenu"') &&
       gd.includes('bindLongPress(host, "[data-group-tab]"') &&
       gd.includes('from "./anchored-popup.js"') &&
@@ -106,9 +107,9 @@ function staticChecks(src) {
       popup.includes("rowMenuTrigger(") &&
       popup.includes('if (event.pointerType === "mouse") return;') &&
       popup.includes("LONG_PRESS_MOVE_PX") &&
-      /act: "rename"[\s\S]{0,120}act: "up"[\s\S]{0,120}act: "down"[\s\S]{0,120}act: "add-workspaces"[\s\S]{0,120}act: "delete"/.test(gd) &&
-      gd.includes("disabled: index === 0") &&
-      gd.includes("disabled: index === groups.length - 1"),
+      /act: "rename"[\s\S]{0,80}act: "add-workspaces"[\s\S]{0,80}act: "delete"/.test(gd) &&
+      !gd.includes("groupMoveUp") && !gd.includes("groupMoveDown") &&
+      !/act: "up"/.test(gd) && !/act: "down"/.test(gd),
   );
   add(
     "锚定菜单 position:fixed（复用 .ctx-menu 样式）+ anchored-popup 外部销毁（Esc/pointerdown/blur/scroll/resize）；搜索态 hidden 不可触发",
@@ -125,8 +126,16 @@ function staticChecks(src) {
       popup.includes('event?.key === "Escape"'),
   );
   add(
-    "上移/下移走 moveWorkspaceGroup(±1) + saveWorkspaceGroups + renderDrawer；删除仍二次确认（confirmDialog + dialogs.groupDeleteConfirm）",
-    gd.includes("moveWorkspaceGroup(state.workspaceGroups, id, act === \"up\" ? -1 : 1)") &&
+    "分组排序改为拖拽标签：pointerdown/move/up + moveWorkspaceGroupToIndex + saveWorkspaceGroups + renderDrawer（拖拽后吞 click）；删除仍二次确认",
+    gd.includes("function bindGroupTabDrag(host)") &&
+      gd.includes('host.addEventListener("pointerdown"') &&
+      gd.includes('host.addEventListener("pointermove"') &&
+      gd.includes('host.addEventListener("pointerup"') &&
+      gd.includes("moveWorkspaceGroupToIndex(state.workspaceGroups, current.id, current.dropIndex)") &&
+      gd.includes("saveWorkspaceGroups(next);") &&
+      gd.includes("renderDrawer();") &&
+      gd.includes("suppressTabClick = true;") &&
+      gd.includes('host.addEventListener("click", (event) => {') &&
       gd.includes("await confirmDialog({ message: t(\"dialogs.groupDeleteConfirm\", { name: current.name })") &&
       gd.includes("saveWorkspaceGroups(deleteWorkspaceGroup(state.workspaceGroups, id));"),
   );
@@ -287,7 +296,7 @@ class FakeEl {
     return out;
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
-  getBoundingClientRect() { return { left: 12, top: 24, right: 120, bottom: 56, width: 108, height: 32 }; }
+  getBoundingClientRect() { return this._rect ?? { left: 12, top: 24, right: 120, bottom: 56, width: 108, height: 32 }; }
   focus() { this.focused = true; }
   select() { this.selected = true; }
   fire(type, event = {}) {
@@ -433,23 +442,22 @@ async function behaviorChecks() {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
     const createChip = host.children.find((c) => c.classList?.contains("group-tab-create"));
-    add("假 DOM 前置：renderDrawer 画出 未分组/工作/生活/学习/＋ 新建分组 气泡（D2/D6）", tabs().length === 4 && tabs()[0].textContent === "未分组" && tabs()[1].textContent === "工作" && Boolean(createChip) && createChip.textContent === "＋ 新建分组");
+    add("假 DOM 前置：renderDrawer 画出 未分组/工作/生活/学习/＋ 气泡（D2/D6）", tabs().length === 4 && tabs()[0].textContent === "未分组" && tabs()[1].textContent === "工作" && Boolean(createChip) && createChip.textContent === "＋");
 
-    // 1) 右键已有分组气泡 → 锚定菜单 5 项、顺序固定、边界禁用
+    // 1) 右键已有分组气泡 → 锚定菜单 3 项、顺序固定（排序改拖拽，无上移/下移）
     const prevented = openCtx(tabById("g2"));
     const labels = items().map((b) => b.textContent);
     add(
-      "右键已有组气泡：preventDefault + 锚定菜单可见，5 项顺序=重命名/上移/下移/添加工作区…/删除",
-      prevented && menuVisible() && items().length === 5 &&
-        labels.join(",") === [t("drawer.groupRename"), t("drawer.groupMoveUp"), t("drawer.groupMoveDown"), t("drawer.groupAddWorkspaces"), t("drawer.groupDelete")].join(",") &&
-        items().map((b) => b.dataset.groupTabAct).join(",") === "rename,up,down,add-workspaces,delete",
+      "右键已有组气泡：preventDefault + 锚定菜单可见，3 项顺序=重命名/添加工作区…/删除",
+      prevented && menuVisible() && items().length === 3 &&
+        labels.join(",") === [t("drawer.groupRename"), t("drawer.groupAddWorkspaces"), t("drawer.groupDelete")].join(",") &&
+        items().map((b) => b.dataset.groupTabAct).join(",") === "rename,add-workspaces,delete",
       `prevented=${prevented} visible=${menuVisible()} labels=${labels.join(",")}`,
     );
     add(
-      "菜单边界禁用：中间组上移/下移皆可用；首组上移禁用；末组下移禁用",
-      itemAct("up").disabled === false && itemAct("down").disabled === false &&
-        (openCtx(tabById("g1")), itemAct("up").disabled === true && itemAct("down").disabled === false) &&
-        (openCtx(tabById("g3")), itemAct("up").disabled === false && itemAct("down").disabled === true),
+      "菜单不再有上移/下移项（排序只走拖拽标签）",
+      itemAct("up") === null && itemAct("down") === null &&
+        (openCtx(tabById("g1")), itemAct("up") === null && itemAct("down") === null),
     );
     closeMenu();
     add("Esc 关闭锚定菜单", menu() !== null && menu().hidden === true);
@@ -487,22 +495,36 @@ async function behaviorChecks() {
     const longItems = items().length;
     host.fire("pointerup", {});
     closeMenu();
-    add("长按 >=400ms 弹菜单（5 项）；短按不触发", shortOpened === false && longOpened === true && longItems === 5, `short=${shortOpened} long=${longOpened} items=${longItems}`);
+    add("长按 >=400ms 弹菜单（3 项）；短按不触发", shortOpened === false && longOpened === true && longItems === 3, `short=${shortOpened} long=${longOpened} items=${longItems}`);
 
-    // 4) 上移 / 下移改序（写回 localStorage + 重画）
-    openCtx(tabById("g1"));
-    const downBtn = itemAct("down");
-    menu().fire("click", { target: downBtn });
-    const afterDown = state.workspaceGroups.map((g) => g.id).join(",");
-    const storedDown = storedGroups().map((g) => g.id).join(",");
-    const labelAfterDown = tabLabels().join(",");
-    openCtx(tabById("g1"));
-    menu().fire("click", { target: itemAct("up") });
-    const afterUp = state.workspaceGroups.map((g) => g.id).join(",");
+    // 4) 拖拽标签排序（鼠标 + 触控）：改序 + 写回 localStorage + 重画 + 清拖拽态
+    const setRect = (tab, left, right) => { tab._rect = { left, right, top: 24, bottom: 56, width: right - left, height: 32 }; };
+    const dragOne = (fromTab, toX, pointerType = "mouse", pointerId = 7) => {
+      const tabsNow = tabs().filter((c) => c.dataset.groupTab !== "__all__");
+      tabsNow.forEach((tab, i) => setRect(tab, 12 + i * 50, 50 + i * 50));
+      host.fire("pointerdown", { target: fromTab, pointerId, pointerType, button: 0, clientX: (fromTab._rect.left + fromTab._rect.right) / 2, clientY: 30 });
+      host.fire("pointermove", { pointerId, pointerType, clientX: toX, clientY: 30 });
+      const dragging = fromTab.classList.contains("group-tab-dragging");
+      const dropMarked = tabsNow.some((tab) => tab.classList.contains("group-tab-drop-before") || tab.classList.contains("group-tab-drop-after"));
+      host.fire("pointerup", { pointerId, pointerType, clientX: toX, clientY: 30 });
+      return { dragging, dropMarked };
+    };
+    const mouseDrag = dragOne(tabById("g1"), 200, "mouse", 7);
+    const afterMouse = state.workspaceGroups.map((g) => g.id).join(",");
+    const storedMouse = storedGroups().map((g) => g.id).join(",");
+    const labelsAfterMouse = tabLabels().join(",");
+    // 触控指针把现在的末组拖到最前
+    const lastId = state.workspaceGroups[state.workspaceGroups.length - 1].id;
+    const touchDrag = dragOne(tabById(lastId), 2, "touch", 9);
+    const afterTouch = state.workspaceGroups.map((g) => g.id).join(",");
     add(
-      "菜单下移/上移：moveWorkspaceGroup 改序 + saveWorkspaceGroups 落盘 + renderDrawer 重画",
-      afterDown === "g2,g1,g3" && storedDown === "g2,g1,g3" && labelAfterDown === "未分组,生活,工作,学习" && afterUp === "g1,g2,g3",
-      `down=${afterDown} stored=${storedDown} labels=${labelAfterDown} up=${afterUp}`,
+      "拖拽标签排序（鼠标/触控）：拖动超过阈值才改序 + saveWorkspaceGroups 落盘 + renderDrawer 重画；拖拽态/落点标记可见并清理",
+      mouseDrag.dragging && mouseDrag.dropMarked && afterMouse === "g2,g3,g1" &&
+        storedMouse === "g2,g3,g1" && labelsAfterMouse === "未分组,生活,学习,工作" &&
+        touchDrag.dragging && afterTouch === "g1,g2,g3" &&
+        !host.children.some((c) => c.classList?.contains("group-tab-dragging")) &&
+        !host.classList.contains("group-tabs-reordering"),
+      `mouse=${JSON.stringify(mouseDrag)} after=${afterMouse}/${storedMouse}/${labelsAfterMouse} touch=${JSON.stringify(touchDrag)} afterTouch=${afterTouch}`,
     );
 
     // 5) 重命名：气泡内联 input，Enter 提交；不调 window.prompt

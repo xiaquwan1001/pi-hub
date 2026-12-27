@@ -215,6 +215,25 @@ export function deleteWorkspaceGroup(groups, id) {
   return base.filter((g) => g.id !== target);
 }
 
+/**
+ * 把分组拖到目标位置：`insertIndex` 是「移除该组后的剩余列表」里的插入下标（0..n-1；
+ * 拖到末尾传剩余长度也夹到 n-1）；不存在 / 非数 / 原位原样返回。
+ */
+export function moveWorkspaceGroupToIndex(groups, id, insertIndex) {
+  const base = normalizeWorkspaceGroups(groups);
+  const target = cleanId(id);
+  const from = base.findIndex((g) => g.id === target);
+  if (from < 0) return base;
+  const raw = Number(insertIndex);
+  if (!Number.isFinite(raw)) return base;
+  const to = Math.max(0, Math.min(base.length - 1, Math.trunc(raw)));
+  if (to === from) return base;
+  const out = base.slice();
+  const [item] = out.splice(from, 1);
+  out.splice(to, 0, item);
+  return out;
+}
+
 /** 调整分组顺序：`delta` = -1 上移 / +1 下移（越界 / 不存在原样返回）。 */
 export function moveWorkspaceGroup(groups, id, delta) {
   const base = normalizeWorkspaceGroups(groups);

@@ -197,6 +197,22 @@ check("不再有旧的单 pre 工具正文函数", !app.includes("function toolB
 // ---------- 5) 新建会话入口 ----------
 check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && /id="btn-new"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) && ZH["drawer.newSession"] === "新建会话");
 check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[\s\S]*<\/header>/.test(html));
+// 活跃/连接状态点 🟢 移到左侧、本会话标题旁（原在右侧控制区）；语义/class/点击接线不变。
+{
+  const topbarHtml = html.slice(html.indexOf('<header class="topbar">'), html.indexOf("</header>"));
+  const titleBlock = topbarHtml.slice(topbarHtml.indexOf('<div class="title-block">'), topbarHtml.indexOf('<div id="session-actions"'));
+  const dotAt = titleBlock.indexOf('id="conn-dot"');
+  const titleAt = titleBlock.indexOf('id="session-title"');
+  const actions = topbarHtml.slice(topbarHtml.indexOf('<div id="session-actions"'), topbarHtml.indexOf('id="btn-new"'));
+  const dotBeforeTitle = dotAt >= 0 && titleAt > dotAt && titleBlock.includes('class="title-row"');
+  check(
+    "顶栏状态点 #conn-dot 在左侧标题行内、本会话标题左边（不在右侧控制区）",
+    dotBeforeTitle && !actions.includes('id="conn-dot"') &&
+      read("web/net.js").includes('const dot = $("conn-dot")') &&
+      read("web/panels.js").includes('$("conn-dot").addEventListener("click", toggleConnDetail)'),
+    `dot=${dotBeforeTitle} actionsHasDot=${actions.includes('id="conn-dot"')}`,
+  );
+}
 check(
   "新建会话是顶部全局区工具栏里的单按钮（D1=A：无下拉箭头/aria-expanded/aria-controls；aria=drawer.newSession）",
   globalSettingsHtml.includes('id="btn-new-session-toggle"') &&
@@ -204,6 +220,7 @@ check(
     !/id="btn-new-session-toggle"[^>]*aria-expanded/.test(html) &&
     !/id="btn-new-session-toggle"[^>]*aria-controls/.test(html) &&
     globalSettingsHtml.includes("new-session-plus") &&
+    !/id="btn-new-session-toggle"[^>]*>[\s\S]*?data-i18n="drawer\.newSession"/.test(html) &&
     !globalSettingsHtml.includes('class="caret"') &&
     !globalSettingsHtml.includes("drawer.newSessionWorkspace") &&
     !regionOf(html, '<div class="drawer-foot">', "</aside>").includes('id="btn-new-session-toggle"'),
@@ -2878,7 +2895,7 @@ if (process.argv.includes("--selftest")) {
       needle: "全局区 #global-settings = 新建会话",
       mutate: (text) =>
         text.replace(
-          '          <button id="btn-new-session-toggle" class="new-session-btn" type="button"\n                  data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">\n            <span class="new-session-plus" aria-hidden="true">＋</span><span data-i18n="drawer.newSession"></span>\n          </button>\n',
+          '          <button id="btn-new-session-toggle" class="new-session-btn" type="button"\n                  data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">\n            <span class="new-session-plus" aria-hidden="true">＋</span>\n          </button>\n',
           "",
         ),
     },
@@ -7589,7 +7606,7 @@ const N4_UI_SRC = {
   html,
   css,
   dialogs: read("web/dialogs.js"),
-  groupDialog: read("web/group-dialog.js"),
+  groupDialog: read("web/group-dialog.js") + "\n" + read("web/group-add-dialog.js"),
   // client-audit R1：列目录/过滤/路径拆分落在共用叶子 dir-browser.js，静态断言按承载文件拼接读。
   groupDirPicker: read("web/group-dir-picker.js") + "\n" + read("web/cwd-picker.js") + "\n" + read("web/dir-browser.js"),
   groupDirPickerOwn: read("web/group-dir-picker.js"),
@@ -7603,7 +7620,7 @@ function n4UiChecks(src) {
   const dp = src.groupDirPicker;
   const n4Modal = regionOf(src.html, '<section id="group-manage-modal"', "</section>");
   const clickListeners = ((src.groupDirPickerOwn ?? dp).match(/addEventListener\(\s*["']click["']/g) || []).length;
-  const validateCallAt = gd.indexOf("await validateGroupDirs(picked)");
+  const validateCallAt = gd.indexOf("await validateWorkspaceDirs(picked)");
   const createCallAt = gd.indexOf("createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths)");
   add(
     "N4 UI 容器：分组弹层内有空容器 #group-dir-picker 与错误行 #group-manage-error（role=alert）",
@@ -7614,7 +7631,7 @@ function n4UiChecks(src) {
   add(
     "N4 UI 单一 click 委托：group-dir-picker.js 恰 1 个 click 监听 + dialogs.js 接线 bindGroupDirPicker 与 submitNewGroup",
     clickListeners === 1 &&
-      dp.includes('root.addEventListener("click", onPickerClick)') &&
+      dp.includes('document.addEventListener("click", onPickerClick)') &&
       src.dialogs.includes("bindGroupDirPicker();") &&
       src.dialogs.includes("from \"./group-dir-picker.js\"") &&
       src.dialogs.includes('$("group-manage-new").addEventListener("submit", groupDialogHandlers.submitNewGroup)'),
@@ -7648,7 +7665,7 @@ function n4UiChecks(src) {
   );
   add(
     "N4 UI 提交写 localWorkspaces + 清 hidden + 唯一入口 saveWorkspaceGroups + 切新组 tab",
-    gd.includes("if (paths.length) registerLocalWorkspaces(paths);") &&
+    gd.includes("if (paths.length) registerLocalWorkspacePaths(paths);") &&
       gd.includes("addLocalWorkspacePaths(") &&
       gd.includes("SETTINGS_STORE_KEYS.localWorkspaces") &&
       gd.includes("removeHiddenWorkspacePaths(") &&
@@ -7703,7 +7720,7 @@ if (process.argv.includes("--selftest")) {
       mut: (t) => t.replace("async function submitNewGroupWithDirs(name, existing, picked, input) {\n  let validated = [];", "async function submitNewGroupWithDirs(name, existing, picked, input) {\n  let validated = [];\n  applyCreatedGroup(createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths), [], null);"),
       label: "先建组后校验（顺序倒置）",
     },
-    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  if (paths.length) registerLocalWorkspaces(paths);\n", ""), label: "删登记本地工作区" },
+    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  if (paths.length) registerLocalWorkspacePaths(paths);\n", ""), label: "删登记本地工作区" },
     { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);\n", ""), label: "删切新组 tab（D-N4-1）" },
     { field: "groupDialog", needle: "N4 UI 空名不建组", mut: (t) => t.replace("if (!name.trim()) return;", "if (!name) return;"), label: "空名守卫只判 null 不 trim" },
     { field: "zh", needle: "N4 UI 冻结 10 键", mut: (t) => t.replace('"drawer.groupBadDir": "不是有效目录：{path}"', '"drawer.groupBadDir": "坏路径：{path}"'), label: "zh 冻键值被改字" },

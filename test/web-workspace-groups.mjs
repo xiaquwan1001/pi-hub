@@ -29,6 +29,7 @@ const {
   renameWorkspaceGroup,
   deleteWorkspaceGroup,
   moveWorkspaceGroup,
+  moveWorkspaceGroupToIndex,
   workspaceGroupTabs,
   activeWorkspaceGroupTab,
   resolveGroupTab,
@@ -88,6 +89,11 @@ export function groupModelChecks(m) {
   ck("renameWorkspaceGroup", renamed[0].name === "新名" && m.renameWorkspaceGroup(norm, "g1", " ")[0].name === "工作");
   ck("deleteWorkspaceGroup 路径回未分组", m.groupOfWorkspace(m.deleteWorkspaceGroup(norm, "g1"), "/a") === "" && m.deleteWorkspaceGroup(norm, "nx").length === norm.length);
   ck("moveWorkspaceGroup 上下移与边界", m.moveWorkspaceGroup(norm, "g1", 1)[1].id === "g1" && m.moveWorkspaceGroup(norm, "g1", -1)[0].id === "g1" && m.moveWorkspaceGroup(norm, "g2", 1)[1].id === "g2");
+  // 拖拽排序：insertIndex 为「移除该组后的剩余列表」插入下标（越界夹到末端；原位/不存在原样返回）
+  ck("moveWorkspaceGroupToIndex 拖拽落点与边界", m.moveWorkspaceGroupToIndex(norm, "g1", 1)[0].id === "g2" && m.moveWorkspaceGroupToIndex(norm, "g1", 1)[1].id === "g1" &&
+    m.moveWorkspaceGroupToIndex(norm, "g2", 0)[0].id === "g2" && m.moveWorkspaceGroupToIndex(norm, "g2", 0)[1].id === "g1" &&
+    m.moveWorkspaceGroupToIndex(norm, "g1", 99)[1].id === "g1" && JSON.stringify(m.moveWorkspaceGroupToIndex(norm, "nx", 0)) === JSON.stringify(norm) &&
+    JSON.stringify(m.moveWorkspaceGroupToIndex(norm, "g1", "bad")) === JSON.stringify(norm));
   // tab 过滤（默认只收未归属分组的工作区：已归属分组的不再重复出现在默认）
   ck("workspaceInGroupTab 默认只含未归属/自定义组", !m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/a") && m.workspaceInGroupTab(norm, m.ALL_GROUP_TAB, "/x") && m.workspaceInGroupTab(norm, m.UNGROUPED_GROUP_TAB, "/x") && !m.workspaceInGroupTab(norm, m.UNGROUPED_GROUP_TAB, "/a") && !m.workspaceInGroupTab(norm, "g2", "/a") && m.workspaceInGroupTab(norm, "g2", "/d") && !m.workspaceInGroupTab(norm, "g2", "/x"));
   const tabs = m.workspaceGroupTabs(norm, [{ path: "/a" }, { path: "/d" }, { path: "/x" }]);
@@ -132,7 +138,7 @@ export function localWorkspaceChecks(w) {
 const red = groupModelChecks({
   ALL_GROUP_TAB, UNGROUPED_GROUP_TAB, normalizeWorkspaceGroups, parseWorkspaceGroups,
   serializeWorkspaceGroups, groupOfWorkspace, workspaceInGroupTab, moveWorkspaceToGroup, moveWorkspacesToGroup,
-  createWorkspaceGroup, renameWorkspaceGroup, deleteWorkspaceGroup, moveWorkspaceGroup,
+  createWorkspaceGroup, renameWorkspaceGroup, deleteWorkspaceGroup, moveWorkspaceGroup, moveWorkspaceGroupToIndex,
   workspaceGroupTabs, activeWorkspaceGroupTab, resolveGroupTab,
   createWorkspaceGroupWithPaths, nextActiveGroupTabAfterCreate, workspaceGroupPaths,
 });
@@ -144,6 +150,7 @@ for (const name of [
   "D9 moveWorkspacesToGroup 空 target=全部移出", "D9 moveWorkspacesToGroup 目标不存在=移出；空/坏 paths 不改",
   "createWorkspaceGroup 追加且 id 不冲突", "createWorkspaceGroup 空名忽略",
   "renameWorkspaceGroup", "deleteWorkspaceGroup 路径回未分组", "moveWorkspaceGroup 上下移与边界",
+  "moveWorkspaceGroupToIndex 拖拽落点与边界",
   "workspaceInGroupTab 默认只含未归属/自定义组", "workspaceGroupTabs 只有全部与自定义组（无未分组）",
   "workspaceGroupTabs 无分组时仅默认", "activeWorkspaceGroupTab 未归属不给 chip 指示",
   "resolveGroupTab 组被删/旧未分组值回落全部",
@@ -173,6 +180,7 @@ const sessions = read(path.join(WEB, "sessions.js")) + "\n" + read(path.join(WEB
 // （dialogs.js 撞 800 行门），目录多选区的 DOM 在 group-dir-picker.js、列目录/过滤在 dir-browser.js；
 // 断言按「承载实现的那组文件」拼接读。
 const dialogs = read(path.join(WEB, "dialogs.js")) + "\n" + read(path.join(WEB, "group-dialog.js"));
+const groupOps = read(path.join(WEB, "group-add-dialog.js"));
 const dirPicker = read(path.join(WEB, "group-dir-picker.js")) + "\n" + read(path.join(WEB, "cwd-picker.js")) + "\n" + read(path.join(WEB, "dir-browser.js"));
 const html = read(path.join(WEB, "index.html"));
 const css = read(path.join(WEB, "style.css"));
@@ -218,6 +226,7 @@ export function n4WebChecks(src) {
   const red = [];
   const ck = (name, ok) => { if (!ok) red.push(name); };
   const gd = src.groupDialog;
+  const ops = src.groupOps ?? "";
   const dp = src.dirPicker;
   // 入口/容器：index.html 只留容器（静态 <button> 会推高 A12 入口计数）；错误行 role=alert
   ck("N4-web 容器：index.html 有 #group-dir-picker（空容器）与 #group-manage-error",
@@ -239,19 +248,30 @@ export function n4WebChecks(src) {
     !dp.includes('row.className = "group-dir-picked-row"') && !dp.includes("group-dir-picked-path"));
   ck("N4-web 多选：目录空态/读取失败走共享选择器键（cwdPicker.empty/loadFailed）",
     dp.includes('t("cwdPicker.empty")') && dp.includes('t("cwdPicker.loadFailed"'));
+  ck("N4-web 统一选择面板：新建分组与添加工作区弹层共用目录入口容器 + 单一 click 委托",
+    src.html.includes('id="add-workspaces-dir"') && src.html.includes('id="add-workspaces-error"') &&
+    src.dirPicker.includes("add-workspaces-dir") && src.dirPicker.includes("document.addEventListener(\"click\", onPickerClick)") &&
+    src.groupAdd.includes('openGroupDirPicker({ rootId: "add-workspaces-dir"') &&
+    src.groupAdd.includes("validateWorkspaceDirs(picked)") &&
+    src.groupAdd.includes("registerLocalWorkspacePaths(picked)"));
+  ck("N4-web 添加工作区确认：已有勾选 ∪ 目录选择（validateWorkspaceDirs → moveWorkspacesToGroup → save/render/toast）",
+    src.groupAdd.includes("selectedGroupDirPaths()") && src.groupAdd.includes("moveWorkspacesToGroup(state.workspaceGroups, paths, group.id)") &&
+    src.groupAdd.includes("saveWorkspaceGroups(next);") && src.groupAdd.includes("toast(t(\"drawer.groupAddedCount\"") &&
+    src.groupAdd.includes("if (picked.length) registerLocalWorkspacePaths(picked);"));
   // 提交：先逐条校验（存在 + isDir），任一无效抛 drawer.groupBadDir 并中止；通过后才建组/登记 local/清 hidden/切新组 tab
-  const vAt = gd.indexOf("async function validateGroupDirs(");
+  const vAt = gd.indexOf("await validateWorkspaceDirs(picked)");
   const cAt = gd.indexOf("createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths)");
-  ck("N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
-    vAt >= 0 && cAt > vAt &&
-    gd.includes('t("drawer.groupBadDir", { path })') && gd.includes("!payload?.exists || !payload?.isDir") &&
-    gd.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)'));
+  ck("N4-web 提交：先校验目录后建组（validateWorkspaceDirs 在 createWorkspaceGroupWithPaths 之前）",
+    vAt >= 0 && cAt > vAt && ops.includes("async function validateWorkspaceDirs(") &&
+    ops.includes('t("drawer.groupBadDir", { path })') && ops.includes("!payload?.exists || !payload?.isDir") &&
+    ops.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)'));
   ck("N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
-    gd.includes("createWorkspaceGroupWithPaths") && gd.includes("addLocalWorkspacePaths(") &&
-    gd.includes("SETTINGS_STORE_KEYS.localWorkspaces") && gd.includes("removeHiddenWorkspacePaths(") &&
-    gd.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
+    gd.includes("createWorkspaceGroupWithPaths") && gd.includes("registerLocalWorkspacePaths(paths)") &&
+    ops.includes("addLocalWorkspacePaths(") &&
+    ops.includes("SETTINGS_STORE_KEYS.localWorkspaces") && ops.includes("removeHiddenWorkspacePaths(") &&
+    ops.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
     gd.includes("nextActiveGroupTabAfterCreate(state.workspaceGroups)") &&
-    gd.includes("mergeWorkspaceList(state.workspaces, local, hidden)"));
+    ops.includes("mergeWorkspaceList(state.workspaces, local, hidden)"));
   ck("N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",
     gd.includes("  openGroupDirPicker();") && gd.includes("closeGroupDirPicker()") &&
     gd.includes("setGroupManageError(") && gd.includes('$("group-manage-error")'));
@@ -289,6 +309,8 @@ const n4Red = n4WebChecks({
   html,
   css,
   groupDialog: read(path.join(WEB, "group-dialog.js")),
+  groupOps,
+  groupAdd: read(path.join(WEB, "group-add-dialog.js")),
   dirPicker,
   dialogs: read(path.join(WEB, "dialogs.js")),
   zh: ZH_CN,
@@ -300,6 +322,8 @@ for (const name of [
   "N4-web 目录浏览：endpointPath(\"workspace\") + list=1 + 只认 isDir + 过滤点开头 + 排序",
   "N4-web 多选：共享弹层原生 input[type=checkbox] 打钩即选 + 已选计数 + 不再单独列重复路径清单",
   "N4-web 多选：目录空态/读取失败走共享选择器键（cwdPicker.empty/loadFailed）",
+  "N4-web 统一选择面板：新建分组与添加工作区弹层共用目录入口容器 + 单一 click 委托",
+  "N4-web 添加工作区确认：已有勾选 ∪ 目录选择（validateWorkspaceDirs → moveWorkspacesToGroup → save/render/toast）",
   "N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
   "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
   "N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",
@@ -426,6 +450,8 @@ if (SELFTEST) {
     html,
     css,
     groupDialog: read(path.join(WEB, "group-dialog.js")),
+    groupOps,
+    groupAdd: read(path.join(WEB, "group-add-dialog.js")),
     dirPicker,
     dialogs: read(path.join(WEB, "dialogs.js")),
     zh: ZH_CN,
@@ -448,21 +474,21 @@ if (SELFTEST) {
     },
     {
       label: "N4-web 提交：不校验 isDir（只看 exists）",
-      field: "groupDialog",
+      field: "groupOps",
       find: "if (!payload?.exists || !payload?.isDir) throw",
       replace: "if (!payload?.exists) throw",
-      expect: "N4-web 提交：先校验目录后建组（validateGroupDirs 在 createWorkspaceGroupWithPaths 之前）",
+      expect: "N4-web 提交：先校验目录后建组（validateWorkspaceDirs 在 createWorkspaceGroupWithPaths 之前）",
     },
     {
       label: "N4-web 提交：不登记本地工作区（addLocalWorkspacePaths 调用被删）",
-      field: "groupDialog",
+      field: "groupOps",
       find: "  const local = addLocalWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), paths);",
       replace: "  const local = [];",
       expect: "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
     },
     {
       label: "N4-web 提交：不清 hidden",
-      field: "groupDialog",
+      field: "groupOps",
       find: "  const hidden = removeHiddenWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), paths);",
       replace: "  const hidden = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces));",
       expect: "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",

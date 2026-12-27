@@ -54,7 +54,11 @@
     <section id="app" class="screen app" hidden>
       <header class="topbar">
         <div class="title-block">
-          <span id="session-title" class="title">pi hub</span>
+          <div class="title-row">
+            <!-- 连接/活跃状态点（原在右侧控制区）：点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动不变。 -->
+            <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
+            <span id="session-title" class="title">pi hub</span>
+          </div>
           <!-- `#session-sub` = 一行状态文字；会话有父链时在同一行前置一行血缘面包屑
                （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
           <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span></span>
@@ -75,7 +79,6 @@
           <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
           <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
         </div>
-        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
         <button id="btn-new" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
         <button id="btn-menu" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
         <!-- T14：薄壳内仿原生 ChatTopBar 的自动朗读开关（checkbox+label，无 button/click 监听，不破 A12 基线；浏览器直连隐藏）。 -->
@@ -306,7 +309,7 @@
         <div id="workspace-sort-row" class="workspace-sort-row">
           <button id="btn-new-session-toggle" class="new-session-btn" type="button"
                   data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">
-            <span class="new-session-plus" aria-hidden="true">＋</span><span data-i18n="drawer.newSession"></span>
+            <span class="new-session-plus" aria-hidden="true">＋</span>
           </button>
           <!-- 工作区排序三档（ui-r18 T3，X7 / dispatch-r9 R4；§1.2d 去掉常驻长文案，仅图标；
                切换时短暂气泡提示当前档位）。文案单一真源仍是 model.js#workspaceSortLabel（aria/title）。 -->
@@ -488,18 +491,17 @@
         <h2 id="group-manage-title" data-i18n="drawer.groupCreate"></h2>
         <form id="group-manage-new" class="settings-origin-form" autocomplete="off">
           <input id="group-manage-new-name" type="text" data-i18n-attr="placeholder:drawer.groupNamePlaceholder" spellcheck="false" />
-          <button class="btn primary" type="submit" data-i18n="drawer.groupCreate"></button>
+          <button class="btn primary" type="submit" data-i18n="drawer.groupCreateSubmit"></button>
         </form>
-        <!-- web-group-ux-r2：已有工作区多选（默认展开；与下方磁盘目录浏览并列可叠加）。 -->
+        <!-- 共享选择面板：已有工作区多选 + 磁盘目录入口（与「添加工作区」弹层同一套结构与交互）。 -->
         <h3 class="group-manage-subtitle" data-i18n="drawer.groupPickExisting"></h3>
         <div id="group-manage-existing" class="group-pick-list group-pick-checks" role="listbox" aria-multiselectable="true" data-i18n-attr="aria-label:drawer.groupPickExisting"></div>
         <p id="group-manage-error" class="error" role="alert" hidden></p>
-        <!-- N4（user-todo-20261220-r2）：新建分组时的目录多选区。只留容器：内部按钮由 group-dir-picker.js
-             动态生成（静态 <button> 会推高 A12 交互入口计数）。 -->
-        <h3 class="group-manage-subtitle" data-i18n="drawer.groupPickFromDisk"></h3>
+        <!-- N4（user-todo-20261220-r2）：目录多选区。只留容器：内部按钮由 group-dir-picker.js 动态生成
+             （静态 <button> 会推高 A12 交互入口计数）。 -->
         <div id="group-dir-picker" class="group-dir-picker" hidden></div>
         <div class="modal-actions">
-          <button id="group-manage-close" class="btn" type="button" data-i18n="common.close"></button>
+          <button id="group-manage-close" class="btn" type="button" data-i18n="common.cancel"></button>
         </div>
       </div>
     </section>
@@ -510,7 +512,10 @@
         <h2 id="add-workspaces-title"></h2>
         <p class="hint small" data-i18n="drawer.groupAddWorkspacesHint"></p>
         <form id="add-workspaces-form" class="group-pick-form" autocomplete="off">
+          <h3 class="group-manage-subtitle" data-i18n="drawer.groupPickExisting"></h3>
           <div id="add-workspaces-list" class="group-pick-list group-pick-checks" role="listbox" aria-multiselectable="true" data-i18n-attr="aria-label:drawer.groupAddWorkspaces"></div>
+          <div id="add-workspaces-dir" class="group-dir-picker" hidden></div>
+          <p id="add-workspaces-error" class="error" role="alert" hidden></p>
           <div class="modal-actions">
             <button id="add-workspaces-cancel" class="btn" type="button" data-i18n="common.cancel"></button>
             <button id="add-workspaces-confirm" class="btn primary" type="submit"></button>

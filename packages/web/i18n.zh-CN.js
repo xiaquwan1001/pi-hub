@@ -737,11 +737,10 @@ export const ZH_CN = {
   "drawer.groupMoveHint": "选择这个工作区要归入的分组",
   "drawer.groupCurrent": "当前",
   "drawer.groupRename": "重命名",
-  "drawer.groupMoveUp": "上移",
-  "drawer.groupMoveDown": "下移",
   "drawer.groupDelete": "删除",
   "drawer.groupEmpty": "还没有分组，在下方新建一个",
   "drawer.groupNamePlaceholder": "分组名称",
+  "drawer.groupCreateSubmit": "创建",
   "drawer.groupCreate": "新建分组",
   // N4（user-todo-20261220-r2 §3 冻结键表）：新建分组时多选目录为分组工作区（两端同名同值）
   "drawer.groupPickTitle": "选择分组工作区目录",
