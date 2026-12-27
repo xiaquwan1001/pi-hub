@@ -1098,6 +1098,70 @@ function parseHistoryTextWithAttachOptions(text, attachOpts) {
   return messagesFromRecords(activeHistoryRecords(parseRecords(text)), attachOpts);
 }
 
+/** toolCall 块的可搜文本：工具名 + 参数字符串（对象参数按 JSON 原文）。 */
+function toolCallSearchText(name, args) {
+  let argsText = "";
+  if (typeof args === "string") argsText = args;
+  else if (args !== null && args !== undefined) {
+    try {
+      argsText = JSON.stringify(args);
+    } catch {
+      argsText = "";
+    }
+  }
+  return [name ?? "", argsText].filter((s) => typeof s === "string" && s).join(" ").trim();
+}
+
+/**
+ * 会话文件正文 → 可搜文本段（会话正文搜索专用）。
+ *
+ * 口径与 `/history` 同源（`activeHistoryRecords` 活动路径 + `messagesFromRecords` 规整），
+ * 但只投影可搜字段（不挂附件、不 materialize 图片、不写盘）并把 text/thinking/toolCall/toolResult
+ * 分成段，供 `src/session-search.mjs` 按 scope 白名单筛选：
+ *   - `user` 文本：剥掉尾部 hub 附件尾注（`stripAttachmentTail`）；`【pi:…】` 系统通知不算正文；
+ *   - `assistant` text / thinking / toolCall（工具名 + 参数）；
+ *   - `toolResult` 文本。
+ * 空段直接跳过（不编空段）；`entryId` 保留 `rec.id`（客户端命中跳转 `history?around=` 用）。
+ * @param {string} text 会话文件全文
+ * @returns {Array<{entryId:string|null, role:string, blockType:"text"|"thinking"|"toolCall"|"toolResult", turnIndex:number, messageIndex:number, text:string}>}
+ */
+export function parseSearchSegments(text) {
+  const messages = messagesFromRecords(activeHistoryRecords(parseRecords(text)), { materialize: null });
+  const segments = [];
+  const push = (m, blockType, body) => {
+    if (typeof body !== "string" || !body.trim()) return;
+    segments.push({
+      entryId: typeof m.entryId === "string" && m.entryId ? m.entryId : null,
+      role: m.role,
+      blockType,
+      turnIndex: m.turnIndex,
+      messageIndex: m.messageIndex,
+      text: body,
+    });
+  };
+  for (const m of messages) {
+    if (m.role === "user") {
+      const body = stripAttachmentTail(m.text ?? "");
+      const trimmed = body.trim();
+      if (!trimmed || isSystemNotifyText(trimmed)) continue;
+      push(m, "text", body);
+      continue;
+    }
+    if (m.role === "toolResult") {
+      push(m, "toolResult", m.text ?? "");
+      continue;
+    }
+    if (m.role !== "assistant") continue;
+    const blocks = Array.isArray(m.blocks) ? m.blocks : [];
+    for (const block of blocks) {
+      if (block?.type === "text") push(m, "text", block.text ?? "");
+      else if (block?.type === "thinking") push(m, "thinking", block.text ?? "");
+      else if (block?.type === "toolCall") push(m, "toolCall", toolCallSearchText(block.name, block.args));
+    }
+  }
+  return segments;
+}
+
 /**
  * 会话文件 → 历史消息 + 「是否只读到窗口」。
  *

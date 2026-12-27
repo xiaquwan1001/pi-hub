@@ -108,6 +108,20 @@ const SHARED_SECTION_KEYS = Object.freeze({
   attachments: Object.freeze(["max", "maxImages", "maxBytes"]),
   search: Object.freeze(["backfill"]),
   workspace: Object.freeze(["tierDays"]),
+  sessionSearch: Object.freeze([
+    "minQuery",
+    "maxQuery",
+    "limit",
+    "limitMax",
+    "snippetRadius",
+    "snippetMax",
+    "maxSnippets",
+    "maxFilesPerRequest",
+    "maxBytesPerRequest",
+    "maxFileBytes",
+    "ratePerMinute",
+    "schemaVersion",
+  ]),
 });
 const SEARCH_BACKFILL_KEYS = Object.freeze(["maxPages", "maxRows", "zeroStreak", "pageSize", "debounceMs"]);
 
@@ -180,6 +194,34 @@ export function validateSharedConstants(doc) {
       days[0] < days[1];
     if (!okDays) {
       problems.push(`契约 shared.workspace.tierDays 必须是两个递增正整数（如 [7,30]），实际 ${JSON.stringify(days)}`);
+    }
+  }
+  const sessionSearch = section("sessionSearch");
+  if (sessionSearch) {
+    for (const key of [
+      ["minQuery", 1],
+      ["maxQuery", 1],
+      ["limit", 1],
+      ["limitMax", 1],
+      ["snippetRadius", 0],
+      ["snippetMax", 1],
+      ["maxSnippets", 1],
+      ["maxFilesPerRequest", 1],
+      ["maxBytesPerRequest", 1],
+      ["maxFileBytes", 1],
+      ["ratePerMinute", 1],
+      ["schemaVersion", 1],
+    ]) {
+      checkInt(sessionSearch[key[0]], `契约 shared.sessionSearch.${key[0]}`, key[1]);
+    }
+    if (sessionSearch.maxQuery < sessionSearch.minQuery) {
+      problems.push("契约 shared.sessionSearch.maxQuery 不得小于 minQuery");
+    }
+    if (sessionSearch.limitMax < sessionSearch.limit) {
+      problems.push("契约 shared.sessionSearch.limitMax 不得小于 limit");
+    }
+    if (sessionSearch.maxBytesPerRequest > sessionSearch.maxFileBytes * 1024) {
+      problems.push("契约 shared.sessionSearch.maxBytesPerRequest 明显越界（与 maxFileBytes 不同量级）");
     }
   }
   return problems;

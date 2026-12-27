@@ -25,6 +25,20 @@
         7,
         30
       ]
+    },
+    "sessionSearch": {
+      "minQuery": 2,
+      "maxQuery": 200,
+      "limit": 20,
+      "limitMax": 50,
+      "snippetRadius": 40,
+      "snippetMax": 140,
+      "maxSnippets": 3,
+      "maxFilesPerRequest": 200,
+      "maxBytesPerRequest": 33554432,
+      "maxFileBytes": 67108864,
+      "ratePerMinute": 30,
+      "schemaVersion": 1
     }
   },
   "connection": {
@@ -2445,6 +2459,175 @@
             "name": "live",
             "type": "boolean",
             "required": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "sessions-search",
+      "method": "GET",
+      "path": "/v1/sessions/search",
+      "auth": "device",
+      "operator": false,
+      "sessionToken": false,
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "会话正文搜索（只增端点，protocolVersion 仍 1；不改 /v1/sessions?q=）：q 大小写不敏感子串（整串，不拆词/正则/模糊），trim 后 2..200 字、禁控制字符/换行（非法 400 invalid_q）；scope 逗号分隔白名单 title,text,thinking,tool，缺省 title,text（空/重复/未知 token 400 invalid_q）：title=会话名+剥附件尾注的首条用户摘要+工作区路径（与 /v1/sessions?q= 同口径，cwdExists:false 不算）；text=user+assistant 正文（默认含；附件尾注剥离、【pi:…】系统通知不算正文）；thinking=assistant thinking；tool=toolResult 文本+toolCall 参数/工具名（后两者默认关，仅 scope 显式含才搜）；只搜活动路径（旁支不算）、不搜 subagent 嵌套目录；空会话不命中；limit 默认 20/上限 50（越界夹到 50，非正整数 400 invalid_limit）；cursor 为 base64url({u,i}) 不透明游标（updatedAt 倒序/id 升序严格续翻，坏游标 400 invalid_before）；cwd 按 POSIX 归一化精确相等过滤；每身份 30 次/分（超限 429 rate_limited + Retry-After），全局单飞 1 个正文搜索（同查询复用，异查询 429）；每请求受 200 文件/32MB 字节预算约束，触顶 truncated:true + nextCursor 且 total 只是本次窗口命中的会话数（下界，客户端不得当全量计数）；单文件 >64MB 跳过并计入 budget.skippedLarge；每会话最多 3 条片段（超出 truncated:true）；排序 bestRole(user>assistant>toolResult>title)→updatedAt 倒序→sessionId 升序；响应片段 matchStart/matchLen 为相对 snippet 的高亮偏移；仅服务端内存 LRU、不落盘不写浏览器存储",
+      "request": {
+        "fields": [
+          {
+            "name": "q",
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "scope",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "cwd",
+            "type": "string",
+            "required": false
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "hits",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": [
+                {
+                  "name": "sessionId",
+                  "type": "string"
+                },
+                {
+                  "name": "name",
+                  "type": "string",
+                  "nullable": true
+                },
+                {
+                  "name": "cwd",
+                  "type": "string",
+                  "nullable": true
+                },
+                {
+                  "name": "cwdExists",
+                  "type": "boolean"
+                },
+                {
+                  "name": "updatedAt",
+                  "type": "string",
+                  "nullable": true
+                },
+                {
+                  "name": "live",
+                  "type": "boolean"
+                },
+                {
+                  "name": "lastStatus",
+                  "type": "string"
+                },
+                {
+                  "name": "hitCount",
+                  "type": "integer"
+                },
+                {
+                  "name": "bestRole",
+                  "type": "string"
+                },
+                {
+                  "name": "matches",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "fields": [
+                      {
+                        "name": "entryId",
+                        "type": "string",
+                        "nullable": true
+                      },
+                      {
+                        "name": "role",
+                        "type": "string",
+                        "nullable": true
+                      },
+                      {
+                        "name": "blockType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "turnIndex",
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      {
+                        "name": "messageIndex",
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      {
+                        "name": "snippet",
+                        "type": "string"
+                      },
+                      {
+                        "name": "matchStart",
+                        "type": "integer"
+                      },
+                      {
+                        "name": "matchLen",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "total",
+            "type": "integer"
+          },
+          {
+            "name": "truncated",
+            "type": "boolean"
+          },
+          {
+            "name": "nextCursor",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "budget",
+            "type": "object",
+            "fields": [
+              {
+                "name": "filesScanned",
+                "type": "integer"
+              },
+              {
+                "name": "bytesRead",
+                "type": "integer"
+              },
+              {
+                "name": "skippedLarge",
+                "type": "integer"
+              }
+            ]
           }
         ]
       }
@@ -9727,6 +9910,12 @@
       "http": 400,
       "status": "stable",
       "summary": "配对入参不合法"
+    },
+    {
+      "code": "invalid_q",
+      "http": 400,
+      "status": "stable",
+      "summary": "会话正文搜索参数不合法（q 缺失/空/长度或控制字符不符、scope token 非法/空/重复）"
     },
     {
       "code": "invalid_queue_index",

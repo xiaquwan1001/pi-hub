@@ -2881,6 +2881,27 @@ else if (contractDoc.protocolVersion !== declaredVersion) {
 // 连接层契约（decouple-r2 C-CONN）：运行时 import，不解析文本（导出形状本身也要对）。
 const protocolMod = await import(pathToFileURL(protocolSrc).href).catch(() => null);
 const serverConn = protocolMod?.CONNECTION ?? null;
+// 会话正文搜索共享常量（契约 shared.sessionSearch ↔ src/session-search.mjs 的 SESSION_SEARCH 副本）。
+{
+  const searchSrc = path.join(HUB, "src/session-search.mjs");
+  const searchMod = fs.existsSync(searchSrc) ? await import(pathToFileURL(searchSrc).href).catch(() => null) : null;
+  const serverSearch = searchMod?.SESSION_SEARCH ?? null;
+  const declaredSearch = contractDoc.shared?.sessionSearch ?? null;
+  if (!serverSearch || typeof serverSearch !== "object") {
+    fails.push("src/session-search.mjs 缺导出 SESSION_SEARCH（会话正文搜索共享常量失去服务端副本）");
+  } else if (!declaredSearch || typeof declaredSearch !== "object") {
+    fails.push("契约缺 shared.sessionSearch（会话正文搜索共享常量没有单一真源）");
+  } else {
+    const keys = new Set([...Object.keys(serverSearch), ...Object.keys(declaredSearch)]);
+    for (const key of keys) {
+      if (serverSearch[key] !== declaredSearch[key]) {
+        fails.push(
+          `shared.sessionSearch.${key} 契约与 src/session-search.mjs SESSION_SEARCH 不一致（契约 ${JSON.stringify(declaredSearch[key])}，源码 ${JSON.stringify(serverSearch[key])}）`,
+        );
+      }
+    }
+  }
+}
 fails.push(
   ...checkConnection({
     connection: contractDoc.connection,

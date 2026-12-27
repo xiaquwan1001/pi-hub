@@ -41,7 +41,7 @@
 
 | 面 | 声明位置 | 机检 |
 |---|---|---|
-| 契约 | `packages/protocol/endpoints.json` 的 `protocolVersion`（当前 1；93 端点 / 40 事件 / 149 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
+| 契约 | `packages/protocol/endpoints.json` 的 `protocolVersion`（当前 1；94 端点 / 40 事件 / 150 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
 | 协议元数据 | `packages/protocol/package.json`（private，`name="@pi-hub/protocol"`）/ `version` | `check-compat` C2；`node packages/protocol/bin/gen.mjs --check` |
 | 服务端 | 内置 `packages/protocol/`（`dependencies` 不得再声明独立协议依赖）+ `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
 | 网页 | `packages/web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `packages/web/package.json#piHub.protocolVersion` 与 `serverMin` + `packages/web/protocol.lock.json` | `check-compat` C3/C4/C5；`node packages/protocol/bin/gen.mjs --check`（经 `scripts/gen-protocol.mjs` 补仓内落点）；`test/web-build.mjs` |

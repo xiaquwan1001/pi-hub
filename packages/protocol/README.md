@@ -8,7 +8,7 @@ pi-hub 的**协议契约目录**，位于 `pi-hub-server/packages/protocol/`（m
 当前契约（计数随契约变动，**以 `endpoints.json` 为准**；套件容器仓 `tools/readme-counts.mjs --check` 校验）：
 
 <!-- BEGIN generated:protocol-counts -->
-契约计数（以 `endpoints.json` 为准）：**93 个端点、40 个 SSE 事件、149 个错误码**，`protocolVersion = 1`。
+契约计数（以 `endpoints.json` 为准）：**94 个端点、40 个 SSE 事件、150 个错误码**，`protocolVersion = 1`。
 <!-- END generated:protocol-counts -->
 目录里还有 `fixtures/`：契约里每条事件 / 每个错误码 / 每个声明了字段面的端点的**共享负载样本**，
 三端单测直接喂它，不用各自编假帧。
@@ -72,7 +72,8 @@ const { ok, fail } = validate();                   // 契约自检，不抛
 
 - **共享常量**：`endpoints.json#shared` 是两端同口径业务常量的单一真源（值域由 `bin/schema.mjs#validateSharedConstants` 校验）：
   `image.maxEdge=1568` / `image.quality=82`；`attachments.max=5` / `maxImages=4` / `maxBytes=32MiB`；
-  `search.backfill.{maxPages:5,maxRows:400,zeroStreak:2,pageSize:100,debounceMs:250}`；`workspace.tierDays=[7,30]`。
+  `search.backfill.{maxPages:5,maxRows:400,zeroStreak:2,pageSize:100,debounceMs:250}`；`workspace.tierDays=[7,30]`；
+  `sessionSearch.{minQuery:2,maxQuery:200,limit:20,limitMax:50,snippetRadius:40,snippetMax:140,maxSnippets:3,maxFilesPerRequest:200,maxBytesPerRequest:33554432,maxFileBytes:67108864,ratePerMinute:30,schemaVersion:1}`。
   生成器把它落到 web `SHARED` 与安卓 `ProtocolGenerated.Shared`，两端业务模块只引用生成常量，不再各自写死数字。
   `node packages/protocol/bin/gen.mjs --check` 守漂移；`--selftest` 是正/阴控（篡改契约或生成物里的共享常量必红、缺常量 rc=2）。
 - **i18n 公共键目录**：`fixtures/i18n/common.zh-CN.json` / `common.en.json` 收两端同名同值且语义相同的公共键
