@@ -1,5 +1,15 @@
 # 变更记录（pi-hub）
 
+## v0.85.0 — 2026-12-27（T9 协议批次：`ui_request` 掩码 additive + `plugins_unavailable` + sudo bridge 标 legacy；T10 后续：doctor unit 漂移只读提示 + gate `--all` 补测；web 分组 chip 去 ⋯；消费 protocol 1.22.0 / web 0.85.0 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.85.0 | 0.85.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码（+1）。
+
+- **T9 协议批次（additive）**：`ui_request` 事件的 `input` 字段面增可选 `masked`/`sensitive`（boolean，缺省 false；`src/pi-session.mjs#uiRequestEvent` 只透传标志、答案不经事件/日志/ring）；web `packages/web/ui-request.js` 在 `masked:true`/`sensitive:true` 时渲染密码框（`type=password` + `autocomplete=new-password`，缺省明文不变）；新增错误码 `plugins_unavailable`（503，插件管理面未注入执行器）；sudo bridge 端点/事件/错误码标 `status:"legacy"`（保留一个发布周期，实现与 `hub-sudo-gate.js` 未删，安全断言不降级）；协议包 `@pi-hub/protocol` 升至 `1.22.0`，夹具/生成物/两份 lock 同步。
+- **T10 M2 后续**：`src/cli/status.mjs` 的 `--doctor` 增只读提示：已装 systemd user unit 与当前渲染模板不一致 → WARN、存在 `<unit>.new` → WARN（不写文件/不调变更类 systemctl/不改退出码）；`scripts/gate.sh --all` 补入稳定的 `help-surface`/`cli-serve`/`settings`/`ops-maintenance` 测试（`--fast` 不拉长）。
+- **web**：选中分组 chip 右侧不再渲染 `⋯`（分组管理只走右键/长按，`drawer.js`/`group-dialog.js`/`style.css` 与测试同步）；协议生成物/锁同步 1.22.0。
+- **门禁/测试**：`test/ui-request-masked.mjs`（新）、`test/ui-confirm-timeout.mjs`/`test/events-passthrough.mjs` 掩码正控与密码不落日志/ring/snapshot 断言；`test/install.mjs` 增 doctor 只读断言；`scripts/check-protocol.mjs --selftest` 临时副本依赖补 `pi-auto-boot`（既有 T9 boot contract 引入，仅修夹具，无断言放宽）。
+- **验收**：`bash scripts/gate.sh --fast` FAIL=0；协议 `gen --check`/`check-protocol`/`check-compat`（含 `--selftest`）、`protocol-check`（android）、`build-web --check`、`readme-counts --check` 全绿；Android 协议生成物/夹具/锁已同步。
+
 ## v0.84.0 — 2026-12-27（T9 续作：boot 薄调用插件 contract + 6 端点标 legacy；会话导出格式选择 html/md/txt；会话索引复制瘦身；T14 移动端排版；消费 protocol 1.21.0 / web 0.84.0 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.84.0 | 0.84.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 148 错误码。

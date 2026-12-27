@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.0 — 2026-12-27（T9 `ui_request` 掩码输入框 + 分组 chip 去 ⋯；契约锁 protocol 1.22.0）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- **`ui_request` 掩码输入**：`packages/web/ui-request.js` 在 `input` 且 `masked:true`/`sensitive:true` 时渲染 `type=password` 密码框（`autocomplete=new-password`、不回显），缺省仍 `type=text`；事件字段仅透传标志。
+- **去除分组 chip `⋯`**：`drawer.js` 不再渲染选中分组 chip 的 `⋯`，`group-dialog.js` 移除对应点击处理，`style.css` 清理 `.group-tab-more`；分组管理仍走右键/长按。
+- **协议生成物**：`protocol.generated.js`/`protocol.lock.json` 同步 `@pi-hub/protocol` 1.22.0（`ui_request` masked/sensitive + `plugins_unavailable` 错误码 + sudo bridge legacy 标注）。
+- **测试**：新增 `test/ui-request-masked.mjs`；`test/web-group-menu.mjs`/`test/web-render.mjs` 断言同步去 `⋯`。
+
 ## v0.84.0 — 2026-12-27（T14 移动端仿原生排版细化 + 会话导出格式选择 + 会话索引复制瘦身；契约锁 protocol 1.21.0）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。
