@@ -751,14 +751,16 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
-export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, sessionBadgeText, sessionIndicator, newestUnreadIdsByWorkspace,
-  greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
+export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionIndicator, newestUnreadIdsByWorkspace,
+  greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, orderInteractionGroupRows,
+  reconcileWorkspaceIndex, refreshWorkspaceSortState,
   PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";
 // dispatch-r7 W1：`session_deleted` 帧的摘行口径（`model.js` 已顶 800 行门，实现搬进叶子模块）。
 export { SESSION_DELETED_NOTE, removeSessionRow } from "./model-delete.js";
 export {
   workspacePreviewLimit, normalizeWorkspacePath, WORKSPACE_SORT_MODES, DEFAULT_WORKSPACE_SORT, workspaceSortModeOf,
-  nextWorkspaceSortMode, workspaceSortLabel, workspaceSortShortLabel, touchRecentWorkspace, compareWorkspaceGroupsBy,
-  compareWorkspaceGroups, sortWorkspaceGroups, workspaceIsInactive, inactiveSectionTitle, inactiveMenuLabel, inactiveWorkspaceGroups,
-  RECENT_WORKSPACES_CAP, parseRecentWorkspaces, parseWorkspaceOrder, serializeWorkspaceOrder, initialWorkspaceOrder,
+  nextWorkspaceSortMode, workspaceSortLabel, workspaceSortShortLabel, touchRecentWorkspace, touchRecentSession,
+  compareWorkspaceGroupsBy, compareWorkspaceGroups, sortWorkspaceGroups, applyFrozenWorkspaceOrder,
+  workspaceIsInactive, inactiveSectionTitle, inactiveMenuLabel, inactiveWorkspaceGroups,
+  RECENT_WORKSPACES_CAP, RECENT_SESSIONS_CAP, parseRecentWorkspaces, parseWorkspaceOrder, serializeWorkspaceOrder, initialWorkspaceOrder,
 } from "./workspaces.js";

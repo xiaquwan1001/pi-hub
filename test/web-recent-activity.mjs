@@ -13,11 +13,13 @@ const WEB = path.resolve(HERE, "..", "packages", "web");
 const mod = (name) => import(pathToFileURL(path.join(WEB, name)).href);
 const {
   cleanupSessionsByPaths, cleanupWorkspaceIndex, commitRecentActivity, greenReportIds, createRecentActivityState,
-  reconcileRefreshedSessions, sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
+  orderInteractionGroupRows, reconcileRefreshedSessions, rowIsActive, sortGroupRows, reconcileWorkspaceIndex,
+  refreshWorkspaceSortState,
 } = await mod("model-status.js");
 const {
-  collectMigratedWorkspaces, mergeWorkspaceList, sortWorkspaceGroups, workspaceSortModeOf, initialWorkspaceOrder,
-  parseRecentWorkspaces, parseWorkspaceOrder, serializeWorkspaceOrder, RECENT_WORKSPACES_CAP,
+  applyFrozenWorkspaceOrder, collectMigratedWorkspaces, mergeWorkspaceList, sortWorkspaceGroups, touchRecentSession,
+  workspaceSortModeOf, initialWorkspaceOrder, parseRecentWorkspaces, parseWorkspaceOrder, serializeWorkspaceOrder,
+  RECENT_WORKSPACES_CAP, RECENT_SESSIONS_CAP,
 } = await mod("workspaces.js");
 const { mergeSessionPages } = await mod("model-view.js");
 
@@ -109,6 +111,48 @@ const row = (id, cwd, ms, extra = {}) => ({
   const rowsSorted = sortGroupRows([row("a", "/w/a", 1000), row("b", "/w/b", 5000)], { mode: "size" }).map((r) => r.id).join(",");
   check("d) 非 recent 档组内行序仍按 updatedAt（原口径不变）", rowsSorted === "b,a");
   check("d) 坏/缺失排序档仍回落 interaction", workspaceSortModeOf("bogus") === "interaction" && workspaceSortModeOf("recent") === "recent");
+
+  // d2) interaction 档工作区内固定调度：活跃先于完成、活跃按客户端交互顺序（LRU），冻结快照内不移动已有行
+  const activeSlow = row("active-slow", "/w/a", 3000, { live: true, status: "running", lastStatus: "running", isStreaming: true });
+  const activeFast = row("active-fast", "/w/a", 2000, { live: true, status: "thinking", lastStatus: "running" });
+  const doneNew = row("done-new", "/w/a", 9000);
+  const doneOld = row("done-old", "/w/a", 1000);
+  const interRows = [doneOld, activeSlow, doneNew, activeFast];
+  const ctxInter = { interactionSessionOrder: ["active-fast", "active-slow"], sessionId: null, streaming: false };
+  const sortedInter = orderInteractionGroupRows(interRows, [], ctxInter);
+  check("interaction 组内排序：活跃先于完成；活跃按交互 LRU；完成按 updatedAt",
+    rowIsActive(activeSlow) && rowIsActive(activeFast) && !rowIsActive(doneNew) &&
+      sortedInter.rows.map((r) => r.id).join(",") === "active-fast,active-slow,done-new,done-old" &&
+      sortedInter.order.join(",") === "active-fast,active-slow,done-new,done-old");
+  const frozenInter = orderInteractionGroupRows(
+    [activeSlow, activeFast, doneNew, doneOld].map((r) => ({ ...r, updatedAt: iso(99_000) })),
+    sortedInter.order,
+    ctxInter,
+  );
+  check("interaction 冻结顺序：两次触发之间 updatedAt 全变也不移动已有行",
+    frozenInter.order.join(",") === "active-fast,active-slow,done-new,done-old");
+  const withNew = orderInteractionGroupRows(
+    [doneOld, activeSlow, doneNew, activeFast, row("fresh-active", "/w/a", 50_000, { live: true, status: "running", lastStatus: "running" })],
+    sortedInter.order,
+    ctxInter,
+  );
+  check("interaction 冻结顺序：新活跃行按比较器插到完成行之前、已有行相对顺序不变",
+    withNew.order.join(",") === "active-fast,active-slow,fresh-active,done-new,done-old");
+  check("interaction 固定调度阴控：旧 updatedAt 实时排序会把 done-new 顶到最前（与判据相反）",
+    [doneOld, activeSlow, doneNew, activeFast].slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0].id === "done-new");
+
+  // d3) interaction 档工作区冻结展示顺序：快照内有交集则复用，新组不插队，未分类固定最后
+  const frozenWs = applyFrozenWorkspaceOrder(
+    [{ path: "/a", sessions: 1 }, { path: "/new", sessions: 9 }, { path: "/b", sessions: 1 }, { path: "", sessions: 9 }],
+    ["/b", "/a"],
+  ).map((item) => item.path);
+  check("interaction 工作区冻结顺序：快照内保序、新组追加不插队、未分类固定最后",
+    frozenWs.join(",") === "/b,/a,/new,");
+  check("touchRecentSession：LRU 提到最前/去重/按上限裁剪，空 id 不写入",
+    touchRecentSession(["a", "b"], "b").join(",") === "b,a" &&
+      touchRecentSession(["a", "b"], "c", 2).join(",") === "c,a" &&
+      touchRecentSession(["a"], "") .join(",") === "a" &&
+      RECENT_SESSIONS_CAP > 12);
 
   // e) 刷新：失效目录/他主机目录立刻删除；工作区按当前排序状态重算
   const allCwds = ["/w/a", "/w/b", "/stale/gone", "/host-b/only"];
@@ -292,6 +336,7 @@ const row = (id, cwd, ms, extra = {}) => ({
   const sessionsSrc = read("sessions.js");
   const prefSrc = read("session-prefs.js");
   const drawerSrc = read("drawer.js");
+  const drawerOrderSrc = read("drawer-order.js");
   const liveSrc = read("live-status.js");
   check("接线：refreshSessionList 触发刷新索引对账 + 当前排序状态更新",
     /pruneIndexRequested = true;/.test(sessionsSrc) && /pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
@@ -305,8 +350,17 @@ const row = (id, cwd, ms, extra = {}) => ({
     /row\.updatedAt = norm\.updatedAt/.test(liveSrc) && /syncRecentActivityAfterLive\(\)/.test(sessionsSrc) &&
       /commitRecentActivity\(/.test(prefSrc));
   check("接线：抽屉渲染使用提交式 recentActivity（recent 档行/组排序）",
-    /commitRecentActivity\(state\.recentActivity/.test(drawerSrc) && /sortGroupRows\(rows, ctx\)/.test(drawerSrc) &&
+    /commitRecentActivity\(state\.recentActivity/.test(drawerSrc) && /sortGroupRows\(rows, ctx\)/.test(drawerOrderSrc) &&
       /recentWorkspaceRanks: recent\.state\.workspaceRanks/.test(drawerSrc));
+  const selectionSrc = read("selection.js");
+  check("接线：interaction 档展示顺序快照只在分组切换/工作区展开折叠/刷新提交点失效",
+    /syncInteractionOrder\(\{ mode: state\.workspaceSortMode, tab: groupTab, searching \}\)/.test(drawerSrc) &&
+      /invalidateInteractionOrder\(\{ sessionPath: group\.cwd \}\)/.test(drawerSrc) &&
+      /invalidateInteractionOrder\(\{ sessionPath: cwd \}\)/.test(drawerSrc) &&
+      /invalidateInteractionOrder\(\{ workspace: true, sessions: true \}\)/.test(sessionsSrc) &&
+      /invalidateInteractionOrder\(\{ workspace: true, sessions: true \}\)/.test(prefSrc) &&
+      /rememberRecentSession\(id\)/.test(sessionsSrc) && /rememberRecentSession\(id\)/.test(selectionSrc) &&
+      !/\.workspaceDisplayOrder\s*=/.test(sessionsSrc));
   check("接线：刷新裁剪受「服务端工作区表可信」守卫（不可信不调 pruneWorkspaceIndexes）",
     /workspaceData !== null && workspaceData\.supported !== false/.test(sessionsSrc) &&
       /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc));

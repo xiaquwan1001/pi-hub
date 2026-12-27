@@ -60,6 +60,15 @@ export function rowIsBusy(row) {
 }
 
 /**
+ * 单行是否「正在活跃」（与组头活跃判据同口径：rowIsBusy 或 liveness=active；当前会话 streaming 也算）。
+ * 用于 interaction 档组内「活跃先于完成」排序；待唤醒/不活跃不算。
+ */
+export function rowIsActive(row, ctx = {}) {
+  if (row?.id && ctx?.sessionId && row.id === ctx.sessionId && ctx.streaming === true) return true;
+  return rowIsBusy(row) || liveLivenessOf(row) === "active";
+}
+
+/**
  * 行的 liveness（`active` | `parked` | `inactive`；非 live 行返回 null）：
  * 1) 正在干活（rowIsBusy）一律 `active` —— 陈旧 `parked:true` 绝不让运行中会话显示「待唤醒」（U4 的 bug）；
  * 2) 反之用服务端给的 `liveness`（只认三个合法值）；
@@ -376,6 +385,59 @@ export function sortGroupRows(rows, ctx = {}) {
     return Number.isFinite(ms) ? ms : 0;
   };
   return list.sort((a, b) => (pos(a) - pos(b)) || (rank(b) - rank(a)) || (String(a?.id ?? "") < String(b?.id ?? "") ? -1 : 1));
+}
+
+/**
+ * `interaction` 档工作区内会话行的固定排序（纯函数，不改入参）：
+ * - 活跃（rowIsActive / 当前会话 streaming）先于已完成；
+ * - 活跃行按客户端交互顺序（`ctx.interactionSessionOrder` LRU，最近在前），未记录再按 updatedAt 降序；
+ * - 已完成行按 updatedAt 降序；同档按 id 升序确定性兜底。
+ *
+ * [frozenOrder] 非空时复用上一条快照：已存在的行相对顺序不变，新行按比较器插入（不动已有行）；
+ * 只有快照被清空（分组切换 / 工作区展开折叠 / 排序档切换）才全量重排。
+ * @returns {{rows:Array<any>, order:string[]}}
+ */
+export function orderInteractionGroupRows(rows, frozenOrder = [], ctx = {}) {
+  const list = Array.isArray(rows) ? rows.slice() : [];
+  const interactionOrder = Array.isArray(ctx?.interactionSessionOrder) ? ctx.interactionSessionOrder : [];
+  const interIndex = new Map(interactionOrder.map((id, i) => [id, i]));
+  const updatedMs = (row) => Date.parse(row?.updatedAt ?? "") || 0;
+  const compare = (a, b) => {
+    const aa = rowIsActive(a, ctx);
+    const ba = rowIsActive(b, ctx);
+    if (aa !== ba) return aa ? -1 : 1;
+    if (aa) {
+      const ai = interIndex.has(a?.id) ? interIndex.get(a.id) : Number.POSITIVE_INFINITY;
+      const bi = interIndex.has(b?.id) ? interIndex.get(b.id) : Number.POSITIVE_INFINITY;
+      if (ai !== bi) return ai - bi;
+    }
+    const timeDiff = updatedMs(b) - updatedMs(a);
+    if (timeDiff !== 0) return timeDiff;
+    const aid = String(a?.id ?? "");
+    const bid = String(b?.id ?? "");
+    return aid < bid ? -1 : aid > bid ? 1 : 0;
+  };
+  const prior = Array.isArray(frozenOrder) ? frozenOrder : [];
+  if (!prior.length) {
+    const sorted = list.sort(compare);
+    return { rows: sorted, order: sorted.map((row) => row.id) };
+  }
+  const byId = new Map(list.filter((row) => row && row.id).map((row) => [row.id, row]));
+  const out = [];
+  const seen = new Set();
+  for (const id of prior) {
+    const row = byId.get(id);
+    if (!row || seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  const fresh = list.filter((row) => row && row.id && !seen.has(row.id)).sort(compare);
+  for (const row of fresh) {
+    let at = out.findIndex((existing) => compare(row, existing) < 0);
+    if (at < 0) at = out.length;
+    out.splice(at, 0, row);
+  }
+  return { rows: out, order: out.map((row) => row.id) };
 }
 
 /** 索引路径列表归一/去重/按 keep 过滤（prune 与占位清理共用同一口径）。 */

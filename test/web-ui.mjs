@@ -91,6 +91,7 @@ const WEB_MODULES = [
   // decouple-r5：抽屉渲染（分组/排序/行与组头/breadcrumb）从 sessions.js 搬到 drawer.js，
   // 断言对象仍是「承载该实现的那组文件」，语句与判据不变。
   "drawer.js",
+  "drawer-order.js",
   "timeline.js",
   "messages.js",
   // user-todo-20261220-r2 P2-4（2026-12-21）：messages.js 799/800 余量耗尽，每轮操作行拆到 turn-actions.js；
@@ -6147,9 +6148,9 @@ function wpinWiringChecks(src) {
   add(
     "W-PIN 抽屉按 pins 置顶（组内会话 pinnedFirst；工作区在 sortWorkspaceGroups 之后 pinnedFirst，且非搜索态不破三档）",
     drawer.includes('import { pinnedFirst } from "./pins.js";') &&
-      drawer.includes("pinnedFirst(rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.pinnedSessions, (row) => row.id)") &&
-      drawer.includes("if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);") &&
-      drawer.includes("...pinnedFirst(sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path)") &&
+      drawer.includes("pinnedFirst(orderedRows, (ctx.pinnedSessions ?? []), (row) => row.id)") &&
+      drawer.includes("activeGroups = pinnedFirst(orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), frozenState), state.pinnedWorkspaces, (g) => g.path);") &&
+      drawer.includes("...pinnedFirst(sortedInactive, state.pinnedWorkspaces, (g) => g.path)") &&
       !/let [^;]*drag|pointerdown[\s\S]{0,80}movePinned/.test(actions + dialogs + drawer),
   );
   // ④ 只读视图：接线契约 session-entries + 只读渲染 + 错误/关闭/nextSince 闭合
@@ -6205,7 +6206,7 @@ const WPIN_BASE = {
   html: read("web/index.html"),
   css: read("web/style.css"),
   stateSrc: read("web/state.js"),
-  drawer: read("web/drawer.js"),
+  drawer: read("web/drawer.js") + "\n" + read("web/drawer-order.js"),
   sessions: readSessions(),
   dialogs: readDialogs(),
   actions: read("web/actions.js"),
@@ -6319,7 +6320,7 @@ if (process.argv.includes("--selftest")) {
       mutate: (src) => ({
         ...src,
         drawer: src.drawer.replaceAll(
-          "state.pinnedSessions, (row) => row.id)",
+          "(ctx.pinnedSessions ?? []), (row) => row.id)",
           "[], (row) => row.id)",
         ),
       }),
@@ -6330,8 +6331,8 @@ if (process.argv.includes("--selftest")) {
       mutate: (src) => ({
         ...src,
         drawer: src.drawer.replace(
-          "if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);",
-          "if (!searching) activeGroups = sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx);",
+          "activeGroups = pinnedFirst(orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), frozenState), state.pinnedWorkspaces, (g) => g.path);",
+          "activeGroups = orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), frozenState);",
         ),
       }),
     },
@@ -6474,13 +6475,13 @@ function pinMarkerChecks(src) {
     "U1 工作区组头行尾有图钉标记（pinnedWorkspaces 命中 ⇒ pinnedFirst 不变 + head.append(pinMark(group-pin)））",
     dr.includes('const groupPinned = Boolean(group.path) && state.pinnedWorkspaces.includes(group.path);') &&
       dr.includes('if (groupPinned) head.append(pinMark("group-pin"));') &&
-      dr.includes("if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);"),
+      dr.includes("activeGroups = pinnedFirst(orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), frozenState), state.pinnedWorkspaces, (g) => g.path);"),
   );
   add(
     "U1 会话行行尾有图钉标记（pinnedSessions 命中 ⇒ rowMore.before(pinMark(row-pin))，排序 pinnedFirst 不变）",
     dr.includes('if (state.pinnedSessions.includes(row.id)) rowMore.before(pinMark("row-pin"));') &&
       dr.includes("item.append(body, rowMore);") &&
-      dr.includes("pinnedFirst(rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.pinnedSessions, (row) => row.id)"),
+      dr.includes("pinnedFirst(orderedRows, (ctx.pinnedSessions ?? []), (row) => row.id)"),
   );
   add(
     "U1 标记样式（.pin-mark primary 色 flex:none；组头 13px / 行 12px；标题仍 min-width:0 + ellipsis 不挤压）",
@@ -6494,7 +6495,7 @@ function pinMarkerChecks(src) {
   return results;
 }
 const PINMARK_BASE = {
-  drawer: read("web/drawer.js"),
+  drawer: read("web/drawer.js") + "\n" + read("web/drawer-order.js"),
   css,
   zh: ZH,
   en: EN_TABLE,
