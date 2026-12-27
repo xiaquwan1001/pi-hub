@@ -783,6 +783,22 @@ resetModals();
     innerScrollKeepsOpen && outerScrollCloses && blurCloses,
     `inner=${innerScrollKeepsOpen} outer=${outerScrollCloses} blur=${blurCloses}`,
   );
+  // 锚点在旧浮层内部（⋯ 菜单项 → 导出格式子菜单）：先量锚点 rect 再关旧浮层，子菜单不落左上角
+  const outerMenu = makePopupEl();
+  const itemInMenu = new FakeEl("button");
+  itemInMenu.getBoundingClientRect = () => outerMenu.hidden
+    ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
+    : { left: 900, top: 200, right: 1040, bottom: 228, width: 140, height: 28 };
+  popupMod.openAnchoredPopup(outerMenu, anchorEl, { place: "below" });
+  const subMenu = makePopupEl();
+  popupMod.openAnchoredPopup(subMenu, itemInMenu, { place: "below" });
+  const subMenuAnchored = outerMenu.hidden === true && subMenu.style.left === "900px" && subMenu.style.top === "232px";
+  popupMod.closeAnchoredPopup();
+  check(
+    "假 DOM：锚点在旧浮层内部时先量 rect 再关旧浮层（子菜单不落左上角）",
+    subMenuAnchored,
+    `left=${subMenu.style.left} top=${subMenu.style.top} outerHidden=${outerMenu.hidden}`,
+  );
 }
 
 // ======================================================================================

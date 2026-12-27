@@ -778,8 +778,9 @@ export function bindSessionActions() {
   // ⋯ 菜单的「导出 / 分享」：先选格式（HTML / Markdown / 纯文本），再走同一条
   // 导出 → 支持系统分享就分享、否则下载；顶栏不再另有「导出」或「分享」两颗重复按钮。
   $("btn-export").addEventListener("click", () => {
-    closeAnchoredMenu();
+    // 先开格式子菜单（openAnchoredPopup 会先量锚点 rect 再关旧 ⋯ 菜单），避免关菜单后锚点隐藏、子菜单跑到左上角。
     openExportFormatMenu($("btn-export"), (format) => shareSession(state.sessionId, format));
+    closeAnchoredMenu();
   });
   // 顶栏 ⋯「复制会话索引信息」：原版 TUI 的 resume 命令 + 标题/工作目录。
   $("btn-copy-session-info").addEventListener("click", async () => {

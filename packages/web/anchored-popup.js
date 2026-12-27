@@ -57,7 +57,7 @@ function viewportSize() {
   return { width: win?.innerWidth ?? 1024, height: win?.innerHeight ?? 768 };
 }
 
-function positionPopup(el, anchor, options) {
+function positionPopup(el, anchor, options, capturedRect = null) {
   el.style.position = "fixed";
   el.style.left = "-9999px";
   el.style.top = "0px";
@@ -72,7 +72,7 @@ function positionPopup(el, anchor, options) {
     top = Math.max(4, Math.min(anchor.y ?? 0, vp.height - height - 4));
     if (el.dataset) delete el.dataset.anchor;
   } else {
-    const rect = anchor?.getBoundingClientRect?.() ?? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const rect = capturedRect ?? anchor?.getBoundingClientRect?.() ?? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     if (options.place === "below") {
       left = Math.max(4, Math.min(rect.left ?? 0, vp.width - width - 4));
       top = Math.max(4, Math.min((rect.bottom ?? 0) + 4, vp.height - height - 4));
@@ -135,12 +135,15 @@ function bindGlobalListeners() {
  */
 export function openAnchoredPopup(el, anchor, options = {}) {
   if (!el) return null;
+  // 锚点可能就在当前浮层内部（如 ⋯ 菜单里的「导出 / 分享」条目）：先量 rect 再关旧浮层，
+  // 否则旧浮层 hidden 后锚点 rect 归零，新浮层会被放到视口左上角。
+  const capturedRect = isPointAnchor(anchor) ? null : anchor?.getBoundingClientRect?.() ?? null;
   const previous = active;
   if (active && active.el !== el) closeAnchoredPopup();
   bindGlobalListeners();
   el.hidden = false;
   const usedPopover = previous && previous.el === el && previous.usedPopover ? true : showPopupLayer(el);
-  positionPopup(el, anchor, options);
+  positionPopup(el, anchor, options, capturedRect);
   active = { el, anchor, onClose: typeof options.onClose === "function" ? options.onClose : null, usedPopover };
   return el;
 }
