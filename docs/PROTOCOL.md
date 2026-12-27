@@ -5,7 +5,7 @@
 > `README.md` 的「API」段只留入口链接。
 
 <!-- BEGIN generated:protocol-counts -->
-契约计数（以 `endpoints.json` 为准）：**93 个端点、40 个 SSE 事件、148 个错误码**，`protocolVersion = 1`。
+契约计数（以 `endpoints.json` 为准）：**93 个端点、40 个 SSE 事件、149 个错误码**，`protocolVersion = 1`。
 <!-- END generated:protocol-counts -->
 
 > `protocolVersion`：**1** · 契约生成自 `pi-hub-server/src` + `README@6ad8d0b`。
@@ -61,7 +61,7 @@
 
 > **本表是 `packages/protocol/endpoints.json` 的 `errors[]` 副本**：code 集合与 `status`（stable/legacy）
 > 由 `node scripts/check-protocol.mjs` 四向对照（源码字面 ↔ 契约 ↔ 本表 ↔ web 与 android 分支）。
-> 契约 `errors[].clients` 是**未启用的死字段**（当前 148 条错误码 0 条填写；`check-protocol` 只在该字段被填写时才做「标注 ↔ 实测分支」比对，故 0 条填写时等于不核，当前不产生归属要求），不要依赖它。
+> 契约 `errors[].clients` 是**未启用的死字段**（当前 149 条错误码 0 条填写；`check-protocol` 只在该字段被填写时才做「标注 ↔ 实测分支」比对，故 0 条填写时等于不核，当前不产生归属要求），不要依赖它。
 > 加/改/删错误码必须同批改 ① `src/` 抛出处 ② 契约 `errors[]` ③ 本表；只改一处必红。
 > 契约里的 `http` 是人工核对过的展示值（本表「HTTP」列同源），机检只负责 code 集合与 status。
 > `—` = 不在 HTTP 响应体里直接出现（CLI/admin 内部错误对象，或已被上层重新映射）。
@@ -75,7 +75,7 @@
 | `primary_token_required` | 403 | 该路由只收主令牌（`/v1/devices`、本机管理面） |
 | `local_only` | 403 | 该路由只接受 loopback 请求 |
 | `admin_requires_token` | 403 | `/v1/admin/*` 需要主令牌、设备令牌或 operator cookie（本机回环直连 cookie 默认 operator；远端/带代理头的普通 cookie 默认不行；Q6 主机侧只读开关开启后仅只读 GET 放行） |
-| `insecure_bridge_transport` | 403 | sudo 密码答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）；fail-closed 不写回 pi |
+| `insecure_bridge_transport` | 403 | **legacy（T9：sudo bridge 保留一个发布周期）** sudo 密码答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）；fail-closed 不写回 pi |
 | `operator_required` | 403 | 运维写操作需要 operator 授权（主令牌/设备令牌/本机回环直连 web cookie 默认/已完成配对式一次授权的 web 客户端；远端授权入口 = 主机运行 `pi-hub web` 重新打开浏览器）：Q7 三例（`POST /v1/sessions/:id/inactive`、`DELETE /v1/sessions/:id`、`POST /v1/settings`）+ `POST /v1/workspaces/inactive`（同类会话级批量停止/持久偏好写入，复核 P1-1 同门）与 `POST /v1/doctor`、`/v1/admin/*` 写；带代理头/非回环的未授权 cookie 保持只读 |
 | `session_token_forbidden` | 403 | 会话窄令牌越权（不在白名单内） |
 | `csrf` | 403 | cookie 鉴权下非 GET/HEAD 缺 `x-pi-csrf` 或不匹配 |
@@ -88,7 +88,7 @@
 | `unknown_session` | 404 | 会话 id/文件都不存在 |
 | `unknown_entry` | 404 | `?around=` 的检查点已不存在 |
 | `unknown_ui_request` | 409 | 扩展 UI 请求未知或已过期 |
-| `unknown_bridge_request` | 409 | sudo bridge 请求未知或已过期或已答（首个答案胜出；重复答同样 409） |
+| `unknown_bridge_request` | 409 | **legacy（T9）** sudo bridge 请求未知或已过期或已答（首个答案胜出；重复答同样 409） |
 | `unknown_restart_id` / `unknown_update_id` | 404 | 运维卡的轮询 id 不认识 |
 | `file_not_found` / `not_a_file` / `not_a_dir` | 404 | 文件下载/浏览目标不存在或类型不对 |
 | `session_not_found` | 404 | 未知会话 id（网页会话吊销 / `POST /v1/sessions/:id/inactive`） |
@@ -127,7 +127,7 @@
 | `empty_body` | 400 | `POST /v1/upload` 的原始二进制体为空 |
 | `invalid_json` | 400 | 请求体不是合法 JSON |
 | `invalid_enabled` / `invalid_level` / `invalid_model` / `invalid_session_name` / `invalid_ui_answer` | 400 | 会话开关 `enabled` / 推理档位 `level` / 模型 `provider`+`modelId` / 会话名 `name` / 扩展 UI 回答入参不合法 |
-| `invalid_bridge_answer` | 400 | sudo bridge 回答须为 `{confirmed:boolean}` / `{password:string(1..1024)}` / `{cancelled:true}` 之一且与请求 kind 匹配 |
+| `invalid_bridge_answer` | 400 | **legacy（T9）** sudo bridge 回答须为 `{confirmed:boolean}` / `{password:string(1..1024)}` / `{cancelled:true}` 之一且与请求 kind 匹配 |
 | `models_unavailable` / `commands_unavailable` | 503 | 读不到可选模型表（`get_available_models`）/ 可发现命令表（`get_commands`） |
 | `entries_failed` / `export_path_invalid` / `fork_failed` | 500 | `/entries` 读条目失败（非游标失效）/ 导出落盘逃出 exports 目录 / fork 没回新会话 id |
 | `brief_too_short` / `brief_too_large` / `cwd_missing` | 400 | 交接 brief/cwd 边界（`cwd_missing` 也用于 `POST /v1/sessions` 的 cwd 缺失/不存在） |
@@ -162,6 +162,7 @@
 | `plugin_search_failed` | 502 | 插件搜索探测失败：npm view 与 npm search 均失败，或 GitHub `git ls-remote` 失败/超时/输出不可解析 |
 | `plugin_install_failed` | 500 | `pi install <source>` 失败（非零退出/超时/spawn 失败；错误信息截断进 message） |
 | `plugin_remove_failed` | 500 | `pi remove <source>` 失败（非零退出/超时/spawn 失败；错误信息截断进 message） |
+| `plugins_unavailable` | 503 | 插件管理面不可用：hub 生产组合根未注入插件管理执行器（`POST /v1/plugins/search\|install\|remove` 诚实回 503；`GET /v1/plugins` 只读清单保留） |
 | `unknown_anchor` | — | 历史锚点 entry id 不存在；HTTP 层重新映射为 `unknown_entry` |
 
 ## 端点表
@@ -220,8 +221,8 @@
 | POST | `/v1/sessions/:id/auto-retry` | device | admin | stable | `{enabled:boolean}` 开关自动重试 |
 | POST | `/v1/sessions/:id/steering-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
 | POST | `/v1/sessions/:id/follow-up-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
-| POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request`。**超时 fail-closed**：待答表 TTL = `ui_request.timeout + 5s`（`timeout` 缺省时 15 min）；到期 hub 自动向 pi 回 `extension_ui_response {id, cancelled:true}` 并移出待答表，之后回答一律 409。主兜底 = 扩展自带 timeout（pi 宿主到点返回 `confirm=false`/`select|input|editor=undefined`），hub 为二次兜底（见 `src/pi-session.mjs:374-395`） |
-| POST | `/v1/sessions/:id/bridge/:reqId` | device | web,android | stable | 回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 → `409 unknown_bridge_request`（首个答案胜出）；形态/kind 不匹配 → `400 invalid_bridge_answer`；password 答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）→ `403 insecure_bridge_transport` 且使 pending fail-closed（不把密码写回 pi）；confirm/cancelled 不受传输门限制 |
+| POST | `/v1/sessions/:id/ui/:uiId` | device | web,android | stable | 回答扩展 UI 对话框：`{value}` / `{confirmed}` / `{cancelled:true}`；未知或过期 id 回 `409 unknown_ui_request`。`ui_request` 的 `input` 只增 `masked`/`sensitive`（boolean，缺省 `false`）：`masked:true` 时客户端渲染密码框（`type=password`、不回显、禁自动填充），答案仍只经本端点回 pi，不落日志/不进事件负载。**超时 fail-closed**：待答表 TTL = `ui_request.timeout + 5s`（`timeout` 缺省时 15 min）；到期 hub 自动向 pi 回 `extension_ui_response {id, cancelled:true}` 并移出待答表，之后回答一律 409。主兜底 = 扩展自带 timeout（pi 宿主到点返回 `confirm=false`/`select|input|editor=undefined`），hub 为二次兜底（见 `src/pi-session.mjs:374-395`） |
+| POST | `/v1/sessions/:id/bridge/:reqId` | device | web,android | legacy | **legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用；密码输入改走 `ui_request` `masked:true` + `POST /v1/sessions/:id/ui/:uiId`）** 回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 → `409 unknown_bridge_request`（首个答案胜出）；形态/kind 不匹配 → `400 invalid_bridge_answer`；password 答案不满足传输门（`req.socket.encrypted` 或本机直连 `isLocalRequest`，或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`）→ `403 insecure_bridge_transport` 且使 pending fail-closed（不把密码写回 pi）；confirm/cancelled 不受传输门限制 |
 | GET\|HEAD | `/v1/files?path=/abs/file[&session=<id>][&download=1]` | device | web,android | stable | 下载文件：**operator**（主令牌/设备令牌/本机回环直连 web cookie 默认/配对授权 cookie）可读该会话 cwd、`PI_HUB_UPLOAD_DIR`、`AGENT_DIR/state/**`、`AGENT_DIR/AGENTS.md`（全局工作说明，realpath 精确相等才放行）与 HOME/系统临时目录下的普通文件（agent 附件与报告）；**非 operator cookie**仍只可用 `PI_HUB_UPLOAD_DIR` 与 handoff briefs 窄口，带 `session=<id>` 一律 `403 session_files_require_token`。**敏感 denylist**：无论哪种身份，`CONFIG_DIR` 整棵（`token`/`devices.json`…）、`AGENT_DIR` 除 `state/**` 与根下 `AGENTS.md`（operator 单文件窄口）外整棵（`auth.json`/`models-*`/`mcp.json`/`settings.json`/`trust.json`/`agent-handoff.json`/`wechat-assistant`/`sessions`/`backups` …）与 HOME 级凭据位置（`.ssh`/`.npmrc`/`.netrc`/`.aws`/`.gnupg`/`.kube`/`.docker`/`.config/gcloud`/`.config/gh`/`.git-credentials` 等）**永不外泄**（含符号链接指向），命中即 `403 path_not_allowed`；operator 读出允许根之外也 `403 path_not_allowed`。支持 `Range`（`206` + `content-range`，语法坏/越界 `416` + `bytes */<size>`）与 `HEAD`；回 `accept-ranges: bytes`、`etag: "<size>-<mtimeMs>"`、`last-modified`、`content-disposition`（ASCII 回落 + `filename*=UTF-8''`）。错误：缺 `path` `400`、越界/命中敏感 denylist `403 path_not_allowed`、非 operator cookie 请求 cwd 根 `403 session_files_require_token`、只命中 cwd 而开关关掉 `403 session_files_disabled`、不存在 `404 file_not_found`、目录 `404 not_a_file`；每次成功下载写一行审计日志 `download <path> <size> <ip> <device:ID\|primary\|cookie>`（不打印文件内容） |
 | GET | `/v1/files/list?session=<id>\|root=uploads[&dir=<相对>][&limit=200][&includeHidden=1]` | device | android | stable | 文件浏览：**只列一层**，`{root,dir,parent,entries:[{name,rel,isDir,size,mtime}],truncated}`；排序目录先 → `mtime` 降序 → 名字升序；默认跳过点文件与 `.git`（`includeHidden=1` 放开点文件，`.git` 永远不列）；`limit` 默认 200 / 上限 500；`..` 或绝对 `dir` → `400 invalid_dir`，越界 → `403 path_not_allowed`。**安全边界同上**：`session=<id>` 需 operator（非 operator cookie → `403 session_files_require_token`），`root=uploads` 对 cookie 可用；`CONFIG_DIR`/`AGENT_DIR` 子树 `403 path_not_allowed` 且**不出现在列举里**（目录自身与指向它的符号链接都会被跳过） |
 | GET | `/v1/sessions/:id/state` | device | web | stable | `{state, live}`：live 时是子进程快照；**非 live 读会话文件/索引（不 spawn）**，`live:false`，`status:"idle"`、`pid:null` |
@@ -610,9 +611,9 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 | `summarization_retry` | `phase:"scheduled"\|"attempt_start"\|"finished",attempt,maxAttempts,delayMs,error,source,reason` | 压缩/分支摘要重试 |
 | `entry_appended` | `entry` | 扩展追加的自定义条目；序列化超 8 KB 时降级 `{type,id,truncated:true}` |
 | `extension_error` | `extensionPath,event,error` | 扩展抛错（不阻断对话） |
-| `bridge_request` | `reqId,kind,command,reason,timeout?,toolCallId?` | sudo bridge 请求（`kind` = `confirm` / `password`）：客户端据此显示确认/掩码密码对话框，用 `POST /v1/sessions/:id/bridge/:reqId` 回答。**绝不含密码/秘密**；进环形缓冲可回放 |
-| `bridge_resolved` | `reqId,outcome` | sudo bridge 请求已结算（多端 dismiss / 重连一致）：`outcome` ∈ `confirmed`/`declined`/`password_provided`/`cancelled`/`timeout`/`peer_closed`/`error`；无秘密 |
-| `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。`timeout?` = 扩展传入的毫秒超时（number\|null，缺省 `null`）；超时语义见该端点：扩展自带 timeout 由 pi 宿主先兜底，hub 在 `timeout+5s`（无 timeout 时 15 min）到期后主动回 `extension_ui_response {id, cancelled:true}`（fail-closed 二次兜底）。进环形缓冲可回放 |
+| `bridge_request` | `reqId,kind,command,reason,timeout?,toolCallId?` | **legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用）** sudo bridge 请求（`kind` = `confirm` / `password`）：客户端据此显示确认/掩码密码对话框，用 `POST /v1/sessions/:id/bridge/:reqId` 回答。**绝不含密码/秘密**；进环形缓冲可回放 |
+| `bridge_resolved` | `reqId,outcome` | **legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用）** sudo bridge 请求已结算（多端 dismiss / 重连一致）：`outcome` ∈ `confirmed`/`declined`/`password_provided`/`cancelled`/`timeout`/`peer_closed`/`error`；无秘密 |
+| `ui_request` | `uiId,method,title,message?,options?,placeholder?,prefill?,timeout?,masked?,sensitive?` | 扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。**只增** `masked`/`sensitive`（boolean，缺省 `false`；服务端总会带，旧服务端缺省按 `false`；`input` 上为 true 时客户端渲染密码框不回显，老客户端忽略即可）。`timeout?` = 扩展传入的毫秒超时（number\|null，缺省 `null`）；超时语义见该端点：扩展自带 timeout 由 pi 宿主先兜底，hub 在 `timeout+5s`（无 timeout 时 15 min）到期后主动回 `extension_ui_response {id, cancelled:true}`（fail-closed 二次兜底）。进环形缓冲可回放 |
 | `ui_notify` | `uiId,method,title?,message?,level?,notifyType?,statusKey?,statusText?,widgetKey?,widgetLines?,text?` | 扩展的 fire-and-forget 通知（`notify`/`setStatus`/`setWidget`/`setTitle`/`set_editor_text`），无需回答 |
 | `gap` | `epoch, since, oldestSeq, latestSeq, ts` | **无 `id:` 行**的回放缺口帧：请求的 `since` 落在环形缓冲已滚掉的区间或超前已发 seq 时，先发它再发 `live`；此时**不回放**缓冲（`decouple-r2`） |
 | `heartbeat` | `ts` | **无 `id:` 行**的 data 心跳（每 15 s，与 `: ping` 注释帧并存）；不占 `seq`，可据此做静默判死 |
@@ -767,7 +768,8 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 - **状态三档**：`stable`（对外契约）、`legacy`（保留一个版本，源码已删也允许在契约里留一段，
   机检门只 WARN）、`internal`（运维/诊断面，源码必须存在）。
 - **弃用流程**：先标 `legacy` 并保持一个发布周期 → 两端都无消费 → 才从契约删除（删除那一步机检门会红，
-  必须与源码一起改）。`legacy` 配对入口（`/v1/pair/{request,status,pending,approve,deny}`）当前即按此口径保留。
+  必须与源码一起改）。`legacy` 配对入口（`/v1/pair/{request,status,pending,approve,deny}`）、T9 标 `legacy` 的 boot/handoff 端点与
+  sudo bridge 端点/事件/错误码（`session-bridge-answer`、`bridge_request`/`bridge_resolved`、`unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport`）当前即按此口径保留。
 - 改端点/加端点时**同一轮**必须改：`src/` 路由、`packages/protocol/endpoints.json`、`docs/PROTOCOL.md`
   （`scripts/check-protocol.mjs` 会同时断言 `clients` 与源码路由）。
 - 逐代兼容矩阵（哪一代协议 ↔ 服务端/网页/安卓哪几个版本号互为兼容）在

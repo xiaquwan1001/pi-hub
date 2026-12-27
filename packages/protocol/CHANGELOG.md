@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-protocol）
 
+## v1.22.0 — 2026-12-27（T9 剩余协议批次：`ui_request` input 只增 `masked`/`sensitive`；`plugins_unavailable` 错误码；sudo bridge 端点/事件/错误码标 `legacy` + web 密码框；`protocolVersion` 仍 1）
+
+> 全部 additive / 状态标注，`protocolVersion` 仍 **1**；契约计数 **93 端点 / 40 事件 / 149 错误码**（+1）；生成物与两份 `protocol.lock.json` 同步 `packageVersion` 1.22.0。
+
+- **`ui_request` 只增 `masked`/`sensitive`**（E-T9-2）：契约 `events[ui_request].fields` 增可选 boolean `masked`/`sensitive`（缺省 `false`，旧服务端缺省按 false）；`src/pi-session.mjs#uiRequestEvent` 只透传标志、不携带答案；web `packages/web/ui-request.js` 在 `input` 且 `masked:true`（或 `sensitive:true`）时渲染 `type=password`（`autocomplete=new-password`、无 name/id、不回显）；夹具 `fixtures/sse/ui_request.json` 同步。
+- **新错误码 `plugins_unavailable`**（E-T4-6，+1）：503，插件管理面（`/v1/plugins/search|install|remove`）在 hub 生产组合根未注入执行器时诚实返回；`fixtures/errors/plugins_unavailable.json` + `docs/PROTOCOL.md` 错误表同步。
+- **sudo bridge 标 legacy**（T9 第一阶段，随 `pi-sudo-gate@0.1.0` 落地）：`session-bridge-answer` 端点、`bridge_request`/`bridge_resolved` 事件、`unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport` 错误码在契约与 `docs/PROTOCOL.md` 标 `status:"legacy"`（保留一个发布周期，不删实现、不删 `extensions/hub-sudo-gate.js`，安全断言不降级）；记录于 `docs/PROTOCOL.md` 与 `docs/PLUGIN-BRIDGE.md` §6。
+- **测试/门**：`test/events-passthrough.mjs` / `test/ui-confirm-timeout.mjs` 补 ui_request 掩码正控与「密码不落日志/不进 ring/snapshot/事件负载」断言；新增 `test/ui-request-masked.mjs`（假 DOM：`masked:true` 渲染密码框、缺省仍 `type=text`、回答只发 `{value}`）；`docs/PROTOCOL.md` / `packages/protocol/README.md` / 根 `README.md` 契约计数块与 `docs/PROTOCOL-COMPAT.md` 同步 149。
+
 ## v1.21.0 — 2026-12-27（T9 插件侧迁移：boot 4 端点 + `/v1/handoff` 2 端点标 `status:"legacy"`；会话导出新增可选 `request.format`；`protocolVersion` 仍 1）
 
 > T9 部分为状态标注；会话导出为 additive 请求字段（`html`/`md`/`txt`，缺省 `html`）；契约计数不变（**93 端点 / 40 事件 / 148 错误码**）；生成物与两份 `protocol.lock.json` 同步 `packageVersion` 1.21.0。

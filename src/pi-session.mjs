@@ -1145,6 +1145,10 @@ export function uiRequestEvent(rec) {
       // editor 的预填文本（漏了它手机会把原文本清空）
       prefill: typeof rec.prefill === "string" ? rec.prefill : null,
       timeout: Number.isFinite(rec.timeout) ? rec.timeout : null,
+      // additive（T9 / 协议 1.22.0）：扩展可在 input 上声明掩码/敏感（缺省 false）；
+      // 客户端只见标志、不见答案，答案仍只经 POST /v1/sessions/:id/ui/:uiId 回 pi。
+      masked: rec.masked === true,
+      sensitive: rec.sensitive === true,
     },
   };
 }

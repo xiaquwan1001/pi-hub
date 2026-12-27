@@ -55,6 +55,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("带 timeout：TTL=timeout+5s（扩展 timeout 为主兜底，hub 留 5s 宽限）", withT.ttlMs === 125000 && withT.event.timeout === 120000, JSON.stringify({ timeout: withT.event.timeout, ttlMs: withT.ttlMs }));
 }
 
+// ---- 0b. masked/sensitive（协议 1.22.0）：标志透传 + 密码答案只进 pi stdin，不落日志/ring/snapshot ----
+{
+  const SENTINEL = "S3NTINEL-UI-MASKED-PW";
+  const { session, writes, logs } = makeSession();
+  feed(session, { type: "extension_ui_request", id: "u-mask", method: "input", title: "sudo 密码", masked: true, sensitive: true });
+  const uiEvents = session.ring.filter((e) => e.type === "ui_request");
+  check(
+    "masked input：事件带 masked/sensitive=true 且负载不含答案/密码字段",
+    uiEvents.length === 1 && uiEvents[0].masked === true && uiEvents[0].sensitive === true &&
+      !("value" in uiEvents[0]) && !("password" in uiEvents[0]) && !("secret" in uiEvents[0]),
+    JSON.stringify(uiEvents[0]),
+  );
+  const plain = uiRequestEvent({ id: "u-mask0", method: "input" });
+  check("缺省 masked/sensitive=false（老客户端行为不变）", plain.event.masked === false && plain.event.sensitive === false, JSON.stringify(plain.event));
+  session.answerUi("u-mask", { value: SENTINEL });
+  check("掩码答案只写回 pi stdin", records(writes).some((r) => r.type === "extension_ui_response" && r.value === SENTINEL), JSON.stringify(records(writes)));
+  check("ring 不含密码哨兵（重连回放不外泄）", !JSON.stringify(session.ring).includes(SENTINEL));
+  check("snapshot 不含密码哨兵", !JSON.stringify(session.snapshot()).includes(SENTINEL));
+  check("会话日志不含密码哨兵（不落日志）", logs.every((l) => !l.includes(SENTINEL)), logs.slice(-2).join(" | "));
+}
+
 // ---- 1. 阴性控制：未到期不提前 cancelled；已回答只写答案且清掉定时器 ----
 {
   const { session, writes } = makeSession();

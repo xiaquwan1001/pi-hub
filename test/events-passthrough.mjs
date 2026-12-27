@@ -461,6 +461,21 @@ test("uiRequestEvent：editor 也是对话框", () => {
   assert.equal(out.ttlMs, 6000);
 });
 
+test("uiRequestEvent：masked/sensitive additive（协议 1.22.0）缺省 false，传 true 原样透传", () => {
+  const plain = uiRequestEvent({ id: "u-m0", method: "input", placeholder: "pw?" });
+  assert.equal(plain.event.masked, false);
+  assert.equal(plain.event.sensitive, false);
+  const flags = uiRequestEvent({ id: "u-m1", method: "input", masked: true, sensitive: true });
+  assert.equal(flags.event.masked, true);
+  assert.equal(flags.event.sensitive, true);
+  // 非布尔真值不冒充掩码（避免 "false"/1 这类上游脏值被当 true）
+  const weird = uiRequestEvent({ id: "u-m2", method: "input", masked: "true", sensitive: 1 });
+  assert.equal(weird.event.masked, false);
+  assert.equal(weird.event.sensitive, false);
+  // 事件负载只带标志，绝不带答案字段
+  for (const key of ["value", "password", "secret"]) assert.equal(key in flags.event, false, key);
+});
+
 // ---------- 六、answerUi 真的把 extension_ui_response 写进子进程 ----------
 test("answerUi：未知 id 抛 409 unknown_ui_request", () => {
   const session = new LiveSession({ id: "s", cwd: "/tmp" });

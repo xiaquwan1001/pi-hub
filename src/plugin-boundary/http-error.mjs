@@ -14,3 +14,8 @@ export class HttpError extends Error {
     if (data !== undefined) this.data = data;
   }
 }
+
+/** 插件管理面/清单不可用的统一 503（错误码字面量留此，check-protocol 源码错误码抽取可见）。 */
+export function pluginsUnavailableError(message = "plugin management is not available in hub (belongs to the pi plugin ecosystem)") {
+  return new HttpError(503, message, "plugins_unavailable");
+}

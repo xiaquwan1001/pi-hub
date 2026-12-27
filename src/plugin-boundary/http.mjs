@@ -6,6 +6,7 @@
  * 依赖通过 `deps` 注入，边界不反向 import 业务核心。
  */
 import { pluginHttpError } from "./ops.mjs";
+import { pluginsUnavailableError } from "./http-error.mjs";
 
 /** 插件管理请求体的统一字段校验：必须是 JSON 对象，否则 400 invalid_plugin_source。 */
 function requireObjectBody(body) {
@@ -56,26 +57,26 @@ export function createPluginHttp({
     plugins: {
       /** `GET /v1/plugins`：主机已安装 pi 资源只读清单（核心 `describePlugins()` 注入）。 */
       manifest() {
-        if (typeof describePlugins !== "function") throw pluginHttpError(503, "plugin manifest unavailable", "plugins_unavailable");
+        if (typeof describePlugins !== "function") throw pluginsUnavailableError("plugin manifest unavailable");
         return describePlugins();
       },
       /** `GET /v1/plugins/search?q=`：query 归一/候选探测由 `pluginOps.search` 负责。 */
       async search(rawQuery) {
-        if (!pluginOps) throw pluginHttpError(503, "plugin ops unavailable", "plugins_unavailable");
+        if (!pluginOps) throw pluginsUnavailableError("plugin ops unavailable");
         const result = await pluginOps.search(rawQuery);
         log("plugin search", JSON.stringify(result.query), `results=${result.results.length}`);
         return result;
       },
       /** `POST /v1/plugins/install {source}`：先做请求体映射（非对象 → 400 invalid_plugin_source）。 */
       async install(body) {
-        if (!pluginOps) throw pluginHttpError(503, "plugin ops unavailable", "plugins_unavailable");
+        if (!pluginOps) throw pluginsUnavailableError("plugin ops unavailable");
         const result = await pluginOps.install(requireObjectBody(body).source);
         log("plugin install", result.source, result.action);
         return result;
       },
       /** `POST /v1/plugins/remove {source}`：同上（未安装 404 / 坏源 400 由 ops 映射）。 */
       async remove(body) {
-        if (!pluginOps) throw pluginHttpError(503, "plugin ops unavailable", "plugins_unavailable");
+        if (!pluginOps) throw pluginsUnavailableError("plugin ops unavailable");
         const result = await pluginOps.remove(requireObjectBody(body).source);
         log("plugin remove", result.source, result.action);
         return result;

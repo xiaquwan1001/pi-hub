@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { HttpError } from "./http-error.mjs";
+import { HttpError, pluginsUnavailableError } from "./http-error.mjs";
 
 export const PLUGIN_QUERY_MAX = 200;
 export const PLUGIN_SEARCH_LIMIT = 10;
@@ -351,7 +351,7 @@ export function createPluginOps({
   if (typeof agentDir !== "string" || !agentDir) throw new Error("createPluginOps requires agentDir");
   const invoke = typeof run === "function" ? run : typeof spawnImpl === "function" ? (command, args, opts) => spawnRun(spawnImpl, command, args, opts) : null;
   const requireInvoke = () => {
-    if (!invoke) throw pluginHttpError(503, "plugin management is not available in hub (belongs to the pi plugin ecosystem)", "plugins_unavailable");
+    if (!invoke) throw pluginsUnavailableError();
     return invoke;
   };
   const execOpts = (timeoutMs) => ({

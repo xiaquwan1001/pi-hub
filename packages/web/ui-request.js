@@ -140,9 +140,15 @@ function renderHead() {
     // `editor` 是多行语义（pi 的 editor 请求），必须用 textarea；`input` 仍是单行。
     // 两者都优先用服务端给的 placeholder / prefill，只有 placeholder 缺省时才回退到统一文案。
     const multiline = req.method === "editor";
+    // T9 / 协议 1.22.0 additive：`input` 上 masked/sensitive 为 true 时渲染密码框（不回显，禁自动填充）；
+    // 缺省 false 保持原明文行为不变（`editor` 永远是多行明文）。
+    const secret = !multiline && (req.masked === true || req.sensitive === true);
     const input = document.createElement(multiline ? "textarea" : "input");
     if (multiline) input.rows = 8;
-    else input.type = "text";
+    else if (secret) {
+      input.type = "password";
+      input.setAttribute("autocomplete", "new-password");
+    } else input.type = "text";
     input.placeholder = req.placeholder || uiPlaceholderDefault(multiline ? "editor" : "input");
     input.value = req.prefill ?? "";
     row.append(input);
@@ -175,6 +181,8 @@ export function renderUiRequest(ev) {
     options: Array.isArray(ev?.options) ? ev.options : [],
     placeholder: ev?.placeholder,
     prefill: ev?.prefill,
+    masked: ev?.masked === true,
+    sensitive: ev?.sensitive === true,
     timeoutMs,
     receivedAt: Date.now(),
   });

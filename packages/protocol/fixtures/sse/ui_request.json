@@ -13,6 +13,8 @@
     ],
     "placeholder": null,
     "prefill": null,
-    "timeout": 60000
+    "timeout": 60000,
+    "masked": false,
+    "sensitive": false
   }
 }

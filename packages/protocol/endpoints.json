@@ -6337,8 +6337,8 @@
         "web",
         "android"
       ],
-      "status": "stable",
-      "summary": "回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024 字）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 `409 unknown_bridge_request`；形态/kind 不匹配 `400 invalid_bridge_answer`；password 答案不满足 TLS 或本机直连（`isLocalRequest`）且未显式开逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1` → `403 insecure_bridge_transport` 且 fail-closed（不写回 pi）",
+      "status": "legacy",
+      "summary": "**legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用；密码输入改走 `ui_request` input `masked:true` + `POST /v1/sessions/:id/ui/:uiId`）** 回答 sudo bridge 请求（三选一）：`{confirmed:boolean}`（仅 confirm）| `{password:string}`（仅 password，1..1024 字）| `{cancelled:true}`；成功 `{ok:true}` 不回显密码。未知/过期/已答 `409 unknown_bridge_request`；形态/kind 不匹配 `400 invalid_bridge_answer`；password 答案不满足 TLS 或本机直连（`isLocalRequest`）且未显式开逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1` → `403 insecure_bridge_transport` 且 fail-closed（不写回 pi）",
       "request": {
         "fields": [
           {
@@ -9222,8 +9222,8 @@
         "web",
         "android"
       ],
-      "status": "stable",
-      "summary": "sudo bridge 请求（confirm/password）：客户端据此显示确认/掩码密码对话框，用 `POST /v1/sessions/:id/bridge/:reqId` 回答。**绝不含密码/秘密**；进环形缓冲可回放",
+      "status": "legacy",
+      "summary": "**legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用）** sudo bridge 请求（confirm/password）：客户端据此显示确认/掩码密码对话框，用 `POST /v1/sessions/:id/bridge/:reqId` 回答。**绝不含密码/秘密**；进环形缓冲可回放",
       "fields": [
         {
           "name": "type",
@@ -9265,8 +9265,8 @@
         "web",
         "android"
       ],
-      "status": "stable",
-      "summary": "sudo bridge 请求已结算（多端 dismiss / 重连一致）：`outcome` ∈ confirmed/declined/password_provided/cancelled/timeout/peer_closed/error；无秘密",
+      "status": "legacy",
+      "summary": "**legacy（T9：sudo bridge 保留一个发布周期，新客户端不要用）** sudo bridge 请求已结算（多端 dismiss / 重连一致）：`outcome` ∈ confirmed/declined/password_provided/cancelled/timeout/peer_closed/error；无秘密",
       "fields": [
         {
           "name": "type",
@@ -9291,7 +9291,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。进环形缓冲可回放",
+      "summary": "扩展要用户回答（`select`/`confirm`/`input`/`editor`）；用 `POST /v1/sessions/:id/ui/:uiId` 回答。**只增** `masked`/`sensitive`（boolean，缺省 `false`；`input` 上 `masked:true` 时客户端渲染密码框、不回显；旧客户端忽略）。进环形缓冲可回放",
       "fields": [
         {
           "name": "type",
@@ -9337,6 +9337,16 @@
           "name": "timeout",
           "type": "integer",
           "nullable": true
+        },
+        {
+          "name": "masked",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "sensitive",
+          "type": "boolean",
+          "required": false
         }
       ]
     },
@@ -10237,19 +10247,19 @@
     {
       "code": "unknown_bridge_request",
       "http": 409,
-      "status": "stable",
+      "status": "legacy",
       "summary": "sudo bridge 请求未知、已过期或已答复（首个答案胜出；重复答同样 409）"
     },
     {
       "code": "invalid_bridge_answer",
       "http": 400,
-      "status": "stable",
+      "status": "legacy",
       "summary": "sudo bridge 回答必须是 `{confirmed:boolean}` / `{password:string(1..1024)}` / `{cancelled:true}` 之一且与请求 kind 匹配"
     },
     {
       "code": "insecure_bridge_transport",
       "http": 403,
-      "status": "stable",
+      "status": "legacy",
       "summary": "sudo 密码答案不满足安全传输门（要求 TLS 或本机直连，或显式开通 PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1）；fail-closed 不写回 pi"
     },
     {
@@ -10359,6 +10369,12 @@
       "http": 500,
       "status": "stable",
       "summary": "`pi remove <source>` 失败（非零退出/超时/spawn 失败；错误信息截断进 message）"
+    },
+    {
+      "code": "plugins_unavailable",
+      "http": 503,
+      "status": "stable",
+      "summary": "插件管理面不可用：hub 生产组合根未注入插件管理执行器（`/v1/plugins/search|install|remove` 诚实回 503；`GET /v1/plugins` 只读清单保留）"
     }
   ]
 }

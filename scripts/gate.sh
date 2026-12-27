@@ -25,7 +25,9 @@
 # 可用 PI_HUB_PROTOCOL_REPO / PI_HUB_WEB_REPO / PI_HUB_ANDROID_REPO 覆盖。
 # --all：以上 + check-decouple --selftest + test/web-routes.mjs + test/web-surface.mjs +
 #   test/web-build.mjs + test/web-auth.mjs + test/web-render.mjs（无头 Firefox 真渲染）+
-#   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+ 冒烟
+#   test/web-drafts.mjs（输入缓冲区按会话隔离，含 --selftest 阴性控制）+
+#   test/help-surface.mjs / test/cli-serve.mjs / test/settings.mjs / test/ops-maintenance.mjs
+#   （maintenance-slim-r2 E-T10-6：稳定测试补进 --all，不拉长 --fast）+ 冒烟
 #   （`slots run pi-hub:r13-smoke --mb 1500 -- …`）。
 # --selftest：只跑各门自己的坏样本自证（check-protocol / check-decouple / check-compat / check-pack-install / reuse 的 --selftest）。
 #
@@ -335,6 +337,8 @@ case "$MODE" in
     run_step "plugin-core-api" 180 node "$HUB/test/plugin-core-api.mjs"
     # UI 请求超时 fail-closed（BRIDGE-AUD）：到期主动回 cancelled:true + 过期 409，不 spawn，纯单测
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
+    # ui_request masked/sensitive（T9 / 协议 1.22.0 additive）：web 假 DOM 渲染密码框 + 缺省明文 + 哨兵红线
+    run_step "ui-request-masked" 120 node "$HUB/test/ui-request-masked.mjs"
     # sudo-bridge-r1 Lane1：bridge socket server 帧/绑定/超时/env 卫生/密码哨兵红线（全 tmp 夹具，不 spawn 真 pi）
     run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
     # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
@@ -509,6 +513,11 @@ if [ "$MODE" = "all" ]; then
   # 工作区 cwd 文件系统联想 + 文件夹选择器：真 Firefox + 真 server，缺 Firefox ⇒ 77
   run_step "web-cwd-picker" 180 node "$HUB/test/web-cwd-picker.mjs"
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
+  # maintenance-slim-r2 E-T10-6：稳定 CLI/配置/运维测试补进 --all（不放 --fast，避免拉长硬门）
+  run_step "help-surface" 120 node "$HUB/test/help-surface.mjs"
+  run_step "cli-serve" 300 node "$HUB/test/cli-serve.mjs"
+  run_step "settings" 180 node "$HUB/test/settings.mjs"
+  run_step "ops-maintenance" 60 node "$HUB/test/ops-maintenance.mjs"
   step_smoke
 fi
 

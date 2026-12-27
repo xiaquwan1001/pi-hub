@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 17f6ae974067b67fe89f1f5f040a03eb4470e36dfd63dbe62a4b13aaed3d70d8）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 4b2cfa0c2eca47c4deb0799ba859d0a94b2c67fad50321bf4fda72f331668d00）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -237,6 +237,7 @@ export const ERROR_CODES = Object.freeze([
   "plugin_search_failed",
   "plugin_install_failed",
   "plugin_remove_failed",
+  "plugins_unavailable",
 ]);
 
 /** 契约 events[].fields（事件负载字段 schema；required/nullable 显式给出，嵌套用 items/fields）。 */
@@ -654,6 +655,8 @@ export const EVENT_FIELDS = Object.freeze({
     Object.freeze({ name: "placeholder", type: "string", required: true, nullable: true }),
     Object.freeze({ name: "prefill", type: "string", required: true, nullable: true }),
     Object.freeze({ name: "timeout", type: "integer", required: true, nullable: true }),
+    Object.freeze({ name: "masked", type: "boolean", required: false, nullable: false }),
+    Object.freeze({ name: "sensitive", type: "boolean", required: false, nullable: false }),
   ]),
   "usage": Object.freeze([
     Object.freeze({ name: "type", type: "string", required: true, nullable: false }),

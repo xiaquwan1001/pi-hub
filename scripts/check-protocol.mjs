@@ -1014,7 +1014,7 @@ function selftest() {
     }
     // 运行时字段 witness 会 import src 模块（依赖 pi-mailbox / pi-session-integrity）；副本里给最小只读符号链接。
     fs.mkdirSync(path.join(hubTmp, "node_modules"), { recursive: true });
-    for (const dep of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended"]) {
+    for (const dep of ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot"]) {
       const depSrc = path.join(HUB, "node_modules", dep);
       if (fs.existsSync(depSrc)) fs.symlinkSync(depSrc, path.join(hubTmp, "node_modules", dep), "dir");
     }
