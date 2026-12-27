@@ -299,6 +299,7 @@
         <div class="search-box">
           <input id="session-search" type="search" data-i18n-attr="placeholder:drawer.searchPlaceholder" spellcheck="false" />
           <button id="btn-search-clear" class="search-clear" type="button" data-i18n-attr="aria-label:drawer.searchClear;title:drawer.searchClear" hidden>×</button>
+          <button id="btn-search-advanced" class="search-advanced-btn" type="button" data-i18n="drawer.searchAdvanced" data-i18n-attr="aria-label:drawer.searchAdvancedAria;title:drawer.searchAdvancedAria"></button>
         </div>
         <button id="btn-settings" class="global-settings-btn" type="button" data-i18n="drawer.settingsBtn" data-i18n-attr="title:drawer.settingsBtnTitle"></button>
       </div>
@@ -948,6 +949,32 @@
         <p id="rewind-picker-empty" class="hint small" hidden></p>
         <div id="rewind-picker-list" class="rewind-list" role="list" data-i18n-attr="aria-label:rewind.pickerAria"></div>
         <div id="rewind-picker-confirm" class="rewind-confirm" hidden></div>
+      </div>
+    </section>
+
+    <!-- 高级会话搜索面板（GET /v1/sessions/search）：顶部搜索框 + scope 表单（原生 checkbox）+ 命中列表
+         （标题/日期/高亮片段）+ 加载更多；全部文本节点/<mark> 安全渲染，禁止 innerHTML。 -->
+    <section id="search-advanced-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="search-advanced-title" hidden>
+      <div class="modal-card advanced-search-card">
+        <h2 id="search-advanced-title" data-i18n="searchAdvanced.title"></h2>
+        <div class="advanced-search-inputrow">
+          <span class="advanced-search-glyph" aria-hidden="true">⌕</span>
+          <input id="search-advanced-input" type="search" data-i18n-attr="placeholder:searchAdvanced.placeholder" autocomplete="off" spellcheck="false" />
+          <button id="search-advanced-close" class="icon-btn" type="button" data-i18n-attr="aria-label:searchAdvanced.close;title:searchAdvanced.close">×</button>
+        </div>
+        <fieldset id="search-advanced-scopes" class="advanced-search-scopes">
+          <legend data-i18n="searchAdvanced.scopeLegend"></legend>
+          <label class="advanced-search-scope"><input type="checkbox" data-scope="title" checked /><span data-i18n="searchAdvanced.scope.title"></span></label>
+          <label class="advanced-search-scope"><input type="checkbox" data-scope="text" checked /><span data-i18n="searchAdvanced.scope.text"></span></label>
+          <label class="advanced-search-scope"><input type="checkbox" data-scope="thinking" /><span data-i18n="searchAdvanced.scope.thinking"></span></label>
+          <label class="advanced-search-scope"><input type="checkbox" data-scope="tool" /><span data-i18n="searchAdvanced.scope.tool"></span></label>
+        </fieldset>
+        <p id="search-advanced-status" class="hint small advanced-search-status" role="status" aria-live="polite" hidden></p>
+        <p id="search-advanced-error" class="error" role="alert" hidden></p>
+        <div id="search-advanced-results" class="advanced-search-results" role="list"></div>
+        <div class="modal-actions">
+          <button id="search-advanced-more" class="btn primary" type="button" data-i18n="searchAdvanced.loadMore" hidden></button>
+        </div>
       </div>
     </section>
 

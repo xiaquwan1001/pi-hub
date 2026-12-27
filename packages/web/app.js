@@ -8,7 +8,7 @@ import * as composer from "./composer.js";
 import * as panels from "./panels.js";
 import * as actions from "./actions.js";
 import * as dialogs from "./dialogs.js";
-import * as bridgeRequest from "./bridge-request.js";
+import * as bridgeRequest from "./bridge-request.js"; import * as searchAdvanced from "./search-advanced.js";
 import { draftKeyOf } from "./compose.js";
 import { nextLiveUserKey, planUserEcho } from "./echo.js";
 import { applyUiNotify, handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
@@ -264,7 +264,7 @@ async function logout() {
 
 function wire() {
   linkModules(); // 必须最先（模块里的上行回调是 let，注入前调用会抛）
-  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell(); bindTlsPinSettings();
+  bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell(); bindTlsPinSettings(); searchAdvanced.bindSearchAdvanced();
 }
 
 // ---------- 启动 ----------

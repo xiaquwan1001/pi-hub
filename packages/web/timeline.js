@@ -293,6 +293,31 @@ async function loadMarkNeighborhood(entryId) {
 }
 
 /**
+ * 定位到指定 entryId（高级搜索命中片段跳转）：已加载 ⇒ 贴顶；未加载 ⇒ `history?around=<entryId>` 取邻域后再贴顶。
+ * 返回是否真的定位到位；缺 entryId / 取邻域失败（404 unknown_entry 由 loadMarkNeighborhood 提示）返回 false。
+ * @param {unknown} entryId
+ * @returns {Promise<boolean>}
+ */
+export async function locateEntry(entryId) {
+  const id = String(entryId ?? "").trim();
+  if (!id || !state.sessionId) return false;
+  state.pinned = false;
+  state.jumpDirection = "none";
+  refreshJumpRow();
+  const loaded = state.items[progress.entryIndex.get(id)] ?? null;
+  if (loaded) {
+    scrollItemTop(loaded);
+    return true;
+  }
+  const ok = await loadMarkNeighborhood(id);
+  if (!ok) return false;
+  const landed = state.items[progress.entryIndex.get(id)] ?? null;
+  if (!landed) return false;
+  scrollItemTop(landed);
+  return true;
+}
+
+/**
  * 一键到最早：一次 `?limit=0` 拉全会话（协议零改动），保留流式 live 项后落到顶部。
  * 体积门：`oldestJumpPlan`（`FULL_MAX_ENTRIES=1200`）超门就不拉；回包 `total` 超门也不落地。
  * **绝不**写 `state.items = historyToItems(...)`（会覆盖正在流式生成的尾部项）。

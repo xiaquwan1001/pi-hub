@@ -810,11 +810,9 @@ const PENDING_CLIENT_EVENTS = new Map([
 // Stage 3 已消费 android（Api.queueMove / Api.queueGet）⇒ 两条例外整条删除（表回到空）。
 // 2026-12-24 sudo-bridge-r1 Lane3：`session-bridge-answer` 已两端消费（web `bridge-request.js` +
 // android `Api.kt#answerBridge`），bridge 例外删除，表回到空。
+// 2026-12-27 body-search web 接线：`GET /v1/sessions/search` 已由 web 高级搜索面板（search-advanced.js）
+// 消费，合并窗口例外过期删除，表回到空。
 const PENDING_CLIENT_ENDPOINTS = new Map([
-  [
-    "GET /v1/sessions/search",
-    { pending: ["web"], why: "会话正文搜索后端先落地，web 高级搜索面板接线属后续任务（合并窗口例外）", owner: "body-search web 接线任务" },
-  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。

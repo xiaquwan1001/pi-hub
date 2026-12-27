@@ -68,9 +68,10 @@ export class ApiError extends Error {
   }
 }
 
-async function requestOnce(path, { method = "GET", body, raw = false, contentType } = {}) {
+async function requestOnce(path, { method = "GET", body, raw = false, contentType, signal } = {}) {
   const headers = {};
   const opts = { method, credentials: "same-origin", headers };
+  if (signal) opts.signal = signal;
   if (body !== undefined && body !== null) {
     if (raw) {
       opts.body = body;
@@ -134,7 +135,7 @@ async function request(path, options = {}) {
         retryAfterMs: err.retryAfterMs,
         attempt,
       });
-      if (!plan.retry) throw finalizeApiError(err);
+      if (!plan.retry || options.noRetry === true) throw finalizeApiError(err);
       attempt += 1;
       if (plan.delayMs > 0) await sleep(plan.delayMs);
     }
