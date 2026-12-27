@@ -11,7 +11,7 @@ import * as dialogs from "./dialogs.js";
 import * as bridgeRequest from "./bridge-request.js";
 import { draftKeyOf } from "./compose.js";
 import { nextLiveUserKey, planUserEcho } from "./echo.js";
-import { handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
+import { applyUiNotify, handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
 import { applySessionDeleted } from "./session-delete.js";
 import { bindCwdPicker } from "./cwd-picker.js";
 import { endpointPath } from "./protocol-path.js";
@@ -155,7 +155,7 @@ export function handleEvent(ev) {
     case "bridge_request": bridgeRequest.renderBridgeRequest(ev); break;
     case "bridge_resolved": bridgeRequest.resolveBridgeRequest(ev); break;
     case "ui_notify": {
-      if (ev.message || ev.text) net.toast(ev.message ?? ev.text);
+      applyUiNotify(ev, net.toast); // fire-and-forget 五类通用处理/忽略：任意/缺字段/未知 method 不抛不阻断后续事件
       break;
     }
     case "error": {

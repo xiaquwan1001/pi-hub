@@ -4,12 +4,17 @@
 // 纯函数单测（不碰 DOM）：app.js 的 `send()`、`updateSlash()`、`toast()` 都直接调用这些函数，
 // 所以这里覆盖的就是真实分流逻辑。每条断言配坏样本自证（坏样本必须判红）。
 import {
+  applyUiNotify,
   nativeHelpText,
   nativeModelListText,
   nativeSlashRoute,
   parseNativeSlash,
+  planSlashSend,
+  slashArgumentCandidates,
   slashCandidates,
+  slashCompletionAt,
   slashSourceLabel,
+  uiNotifyToastText,
 } from "../packages/web/model.js";
 import { readFileSync } from "node:fs";
 
@@ -68,6 +73,178 @@ checkWithBadSample(
   routeOf("/compact"),
   routeOf("/compact", COMMANDS.map((c) => (c.name === "compact" ? { ...c, supported: false } : c))),
 );
+
+// ---------- D22 Phase 1B：四类输入发送分流矩阵（表驱动 + 正/阴控） ----------
+const D22_COMMANDS = [
+  ...COMMANDS,
+  {
+    name: "auto",
+    description: "pi-auto 开关",
+    source: "extension",
+    subcommands: [{ value: "on", description: "开启" }, { value: "off", description: "关闭" }],
+  },
+  { name: "any-plugin", description: "任意后端插件命令", source: "extension", subcommands: ["alpha", "beta"] },
+];
+
+const SEND_MATRIX = [
+  { name: "builtin supported → /command", text: "/compact 只保留 结论", expect: { action: "command", endpoint: "command", text: "/compact 只保留 结论" } },
+  { name: "builtin alias → /command", text: "/m gpt/x", expect: { action: "command", endpoint: "command", text: "/m gpt/x" } },
+  { name: "builtin 大小写 → /command", text: "/MODEL gpt/x", expect: { action: "command", endpoint: "command", text: "/MODEL gpt/x" } },
+  { name: "builtin supported:false → 本地 hint 不发请求", text: "/share", expect: { action: "hint", endpoint: null, text: "/share" } },
+  { name: "extension 原文含空格/引号不拆不改 → /command", text: '/auto  "a  b" \'c\'', expect: { action: "command", endpoint: "command", text: '/auto  "a  b" \'c\'' } },
+  { name: "extension 多 token 参数原样 → /command", text: "/auto on  --flag \"x y\"", expect: { action: "command", endpoint: "command", text: "/auto on  --flag \"x y\"" } },
+  { name: "extension 任意名字不硬编码 → /command", text: "/any-plugin alpha", expect: { action: "command", endpoint: "command", text: "/any-plugin alpha" } },
+  { name: "首尾空白只 trim，内部原文不动", text: '  /auto  "x  y"  ', expect: { action: "command", endpoint: "command", text: '/auto  "x  y"' } },
+  { name: "prompt 模板不拦截 → /prompt", text: "/my-template 参数", expect: { action: "prompt", endpoint: "prompt", text: "/my-template 参数" } },
+  { name: "skill 不拦截 → /prompt", text: "/skill:review src/a.js", expect: { action: "prompt", endpoint: "prompt", text: "/skill:review src/a.js" } },
+  { name: "未知 /xxx 不拦截 → /prompt", text: "/nope x y", expect: { action: "prompt", endpoint: "prompt", text: "/nope x y" } },
+  { name: "普通文本里的 / 不误判 → /prompt", text: "hello /auto on", expect: { action: "prompt", endpoint: "prompt", text: "hello /auto on" } },
+  { name: "bare / → /prompt", text: "/", expect: { action: "prompt", endpoint: "prompt", text: "/" } },
+  { name: "带图/附件：builtin 不走命令 → /prompt", text: "/model gpt/x", attachments: true, expect: { action: "prompt", endpoint: "prompt", text: "/model gpt/x" } },
+  { name: "带图/附件：extension 不走命令 → /prompt", text: "/auto on", attachments: true, expect: { action: "prompt", endpoint: "prompt", text: "/auto on" } },
+  { name: "带图/附件：unsupported 也不弹 hint → /prompt", text: "/share", attachments: true, expect: { action: "prompt", endpoint: "prompt", text: "/share" } },
+  { name: "空命令表 → /prompt 降级", text: "/auto on", commands: [], expect: { action: "prompt", endpoint: "prompt", text: "/auto on" } },
+];
+for (const row of SEND_MATRIX) {
+  const got = planSlashSend(row.text, row.commands ?? D22_COMMANDS, { hasAttachments: row.attachments === true });
+  const ok = got.action === row.expect.action && got.endpoint === row.expect.endpoint && got.text === row.expect.text;
+  check(`D22 分流：${row.name}`, ok, JSON.stringify(got));
+}
+check(
+  "D22 分流阴控：extension 行改成 prompt 后同一输入必须退回 /prompt（非恒真）",
+  planSlashSend("/auto on", D22_COMMANDS.map((c) => (c.name === "auto" ? { ...c, source: "prompt" } : c))).action === "prompt",
+);
+check(
+  "D22 分流阴控：不支持项绝不能判成 command（hint 与 command 互斥）",
+  planSlashSend("/share", D22_COMMANDS).action === "hint" && planSlashSend("/share", D22_COMMANDS).endpoint === null,
+);
+
+// ---------- D22 Phase 1B：候选只消费后端字段 / 原样透传 subcommands / 坏元数据不抛 ----------
+{
+  const backendCmd = {
+    name: "any-plugin",
+    source: "extension",
+    aliases: ["ap"],
+    usage: "/any-plugin <sub>",
+    description: "后端描述",
+    subcommands: [{ value: "alpha", description: "阿" }, { value: "beta", description: "贝" }],
+  };
+  const cands = slashCandidates([backendCmd], "");
+  check(
+    "候选原样透传后端字段（name/source/description/aliases/usage/subcommands）",
+    cands.length === 1 && cands[0] === backendCmd && cands[0].aliases === backendCmd.aliases &&
+      cands[0].usage === backendCmd.usage && cands[0].subcommands === backendCmd.subcommands,
+  );
+  const args = slashArgumentCandidates(backendCmd, "");
+  check(
+    "子命令候选来自任意后端插件字段（不硬编码 auto/timer）",
+    args.map((x) => x.value).join(",") === "alpha,beta" &&
+      args.every((x) => x.command === "any-plugin" && x.source === "extension") &&
+      args[0].description === "阿",
+  );
+  check(
+    "坏 subcommands 元数据降级为空表不抛错",
+    (() => {
+      try {
+        const dirty = [
+          null, 42, "a b", "   ", {}, { value: "" }, { value: "a b" }, { value: 9 },
+        ];
+        return (
+          slashArgumentCandidates({ name: "any-plugin", source: "extension", subcommands: dirty }, "").length === 0 &&
+          slashArgumentCandidates({ name: "x", subcommands: "alpha|beta" }, "").length === 0 &&
+          slashArgumentCandidates(null, "").length === 0
+        );
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const BAD_TABLES = [
+    null, undefined, "x", 42, {},
+    [null, undefined, 42, "x", {}, { name: null }, { name: "ok", aliases: "oops", subcommands: "bad" }],
+  ];
+  check(
+    "坏命令表：slashCandidates / slashCompletionAt / slashArgumentCandidates 一律不抛错",
+    (() => {
+      try {
+        return BAD_TABLES.every((table) => {
+          const candidates = slashCandidates(table, "");
+          const args = slashArgumentCandidates({ name: "x", subcommands: table }, "");
+          return Array.isArray(candidates) && Array.isArray(args) &&
+            candidates.every((c) => c && typeof c === "object" && c.name === "ok") &&
+            args.every((a) => typeof a.value === "string" && a.value.trim() && !/\s/.test(a.value)) &&
+            slashCompletionAt("/any-plugin ", 12, table) === null &&
+            slashCompletionAt("/anything x", 11, table) === null;
+        });
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const comp = slashCompletionAt("/any-plugin al", 14, [backendCmd]);
+  check(
+    "slashCompletionAt 后端候选上下文：任意插件名 + 参数前缀",
+    comp?.kind === "argument" && comp.command === "any-plugin" && comp.prefix === "al" && comp.from === 12 && comp.to === 14,
+  );
+}
+
+// ---------- D22 Phase 1B：ui_notify 五类通用处理/忽略，不抛不阻断 ----------
+const UI_NOTIFY_CASES = [
+  { name: "notify message → toast", ev: { type: "ui_notify", method: "notify", message: "命令完成", level: "info" }, handled: true, toast: "命令完成" },
+  { name: "notify text 兜底 → toast", ev: { type: "ui_notify", method: "notify", text: "仅 text" }, handled: true, toast: "仅 text" },
+  { name: "notify 缺字段 → 忽略不抛", ev: { type: "ui_notify", method: "notify" }, handled: false, toast: null },
+  { name: "setStatus 忽略不阻断", ev: { type: "ui_notify", method: "setStatus", statusKey: "k", statusText: "运行中" }, handled: false, toast: null },
+  { name: "setWidget 忽略不阻断", ev: { type: "ui_notify", method: "setWidget", widgetKey: "w", widgetLines: ["a", "b"] }, handled: false, toast: null },
+  { name: "setTitle 忽略不阻断", ev: { type: "ui_notify", method: "setTitle", title: "新标题" }, handled: false, toast: null },
+  { name: "set_editor_text 忽略不阻断", ev: { type: "ui_notify", method: "set_editor_text", text: "编辑器文本" }, handled: false, toast: null },
+  { name: "未知 method 忽略不抛", ev: { type: "ui_notify", method: "futureMethod", message: "x" }, handled: false, toast: null },
+  { name: "旧服务端缺 method → 有文案仍 toast", ev: { type: "ui_notify", message: "旧通知" }, handled: true, toast: "旧通知" },
+  { name: "非字符串 message/text 不抛", ev: { type: "ui_notify", method: "notify", message: { bad: 1 }, text: 9 }, handled: false, toast: null },
+  { name: "null / 非对象事件不抛", ev: null, handled: false, toast: null },
+];
+for (const row of UI_NOTIFY_CASES) {
+  let captured = [];
+  let result = null;
+  let threw = false;
+  try {
+    result = applyUiNotify(row.ev, (msg) => captured.push(msg));
+  } catch {
+    threw = true;
+  }
+  const ok = !threw && result?.handled === row.handled && result?.toast === row.toast &&
+    captured.length === (row.toast === null ? 0 : 1) &&
+    (row.toast === null || captured[0] === row.toast) &&
+    uiNotifyToastText(row.ev) === row.toast;
+  check(`ui_notify：${row.name}`, ok, threw ? "threw" : JSON.stringify({ result, captured }));
+}
+{
+  let afterOk = false;
+  let swallowed = false;
+  try {
+    const r = applyUiNotify({ type: "ui_notify", method: "notify", message: "boom" }, () => { throw new Error("dom-toast-failed"); });
+    swallowed = r.handled === true && r.toast === "boom";
+    const next = applyUiNotify({ type: "ui_notify", method: "setTitle", title: "不会抛" }, () => { throw new Error("should-not-run"); });
+    afterOk = next.handled === false;
+  } catch {
+    swallowed = false;
+  }
+  check("ui_notify：toast 本身抛错被吞，后续通知/事件/发送不受影响", swallowed && afterOk);
+}
+{
+  const appSrc = readFileSync(new URL("../packages/web/app.js", import.meta.url), "utf8");
+  const composerSrc = readFileSync(new URL("../packages/web/composer.js", import.meta.url), "utf8");
+  check(
+    "接线：app.js ui_notify 走 applyUiNotify 通用处理（不直接裸 toast）",
+    /case "ui_notify":\s*\{[\s\S]{0,220}applyUiNotify\(ev, net\.toast\)/.test(appSrc) &&
+      !/case "ui_notify":[\s\S]{0,120}net\.toast\(ev\./.test(appSrc),
+  );
+  check(
+    "接线：composer.js send 走 planSlashSend 并原样把 slashPlan.text 交给 /command",
+    composerSrc.includes("planSlashSend(text") &&
+      composerSrc.includes("runNativeSlash(slashPlan.route, input, slashPlan.text)") &&
+      !composerSrc.includes("nativeSlashRoute(text, await loadCommands())"),
+  );
+}
 
 // ---------- 候选过滤 ----------
 const names = (list) => list.map((c) => c.name).join(",");

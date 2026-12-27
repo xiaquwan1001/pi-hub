@@ -32,11 +32,10 @@ import {
   matchModelValue,
   nativeHelpText,
   nativeModelListText,
-  nativeSlashRoute,
   slashArgumentCandidates,
   slashCandidates,
   slashCompletionAt,
-  slashSourceLabel,
+  slashSourceLabel, planSlashSend,
   statsUsageRows,
 } from "./model.js";
 
@@ -344,14 +343,12 @@ export async function send() {
   if (sendInFlight) return;
   sendInFlight = true;
   try {
-    // 斜杠命令（内置 + 插件，slash-subcommand-r1）：在「建会话 / 加乐观气泡」**之前**分流，
-    // 因为命令不是发给模型的用户消息。带图/附件时不当命令（/model 之类没法携带附件）。
-    if (text && !state.images.length && !state.docs.length) {
-      const route = nativeSlashRoute(text, await loadCommands());
-      if (route) {
-        await runNativeSlash(route, input);
-        return;
-      }
+    // 斜杠命令（D22 §3.2）：在「建会话 / 加乐观气泡」之前按命令表分流；带图/附件不当命令（不发命令请求）。
+    const hasAttachments = state.images.length > 0 || state.docs.length > 0;
+    const slashPlan = text && !hasAttachments ? planSlashSend(text, await loadCommands()) : planSlashSend(text, [], { hasAttachments });
+    if (slashPlan.action !== "prompt") {
+      await runNativeSlash(slashPlan.route, input, slashPlan.text);
+      return;
     }
     // 发送成功后要清的草稿键：ensureSession 新建会话时 state.draftKey 会换成新会话 id，
     // 所以这里先把「写字时那个键」记下来，两边都清。
@@ -453,7 +450,7 @@ export async function send() {
 }
 
 /** 执行内置命令（native-slash-r1 §1.3）：unsupported 只 toast / 无会话提示先新建 / supported 走 `/command`。 */
-async function runNativeSlash(route, input) {
+async function runNativeSlash(route, input, rawText = input.value.trim()) {
   const parsed = route.parsed;
   const name = parsed.cmd.name;
   if (route.kind === "unsupported") {
@@ -469,7 +466,7 @@ async function runNativeSlash(route, input) {
     toast(t("composer.nativeNeedSession", { name }));
     return;
   }
-  const text = input.value.trim();
+  const text = rawText;
   const sentDraftKey = state.draftKey;
   try {
     const result = await api(endpointPath("session-command", { id: state.sessionId }), { method: "POST", body: { text } });

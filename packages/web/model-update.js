@@ -195,11 +195,28 @@ export function nativeSlashRoute(text, commands = []) {
   return { kind: parsed.cmd.supported === false ? "unsupported" : "command", parsed };
 }
 
+/**
+ * 输入框发送分流（D22 §3.2；composer.js#send 只消费本纯函数）：
+ * - builtin/extension 命中且可执行 → `action:"command"` / `endpoint:"command"`；
+ * - builtin `supported:false` → `action:"hint"` / `endpoint:null`（本地 toast hint，不发请求）；
+ * - prompt/skill/未知 `/xxx`/普通文本/带图或附件 → `action:"prompt"` / `endpoint:"prompt"`。
+ * `text` 仅 trim 首尾，内部空格、引号、参数原文一律不改不拆；带附件时不走命令路径。
+ */
+export function planSlashSend(text, commands = [], { hasAttachments = false } = {}) {
+  const rawText = String(text ?? "").trim();
+  if (!rawText || hasAttachments) return { action: "prompt", endpoint: "prompt", text: rawText, route: null };
+  const route = nativeSlashRoute(rawText, commands);
+  if (!route) return { action: "prompt", endpoint: "prompt", text: rawText, route: null };
+  if (route.kind === "unsupported") return { action: "hint", endpoint: null, text: rawText, route };
+  return { action: "command", endpoint: "command", text: rawText, route };
+}
+
 /** 输入框候选过滤：只列可执行的命令（unsupported 的 builtin 不占候选位）；子串匹配、缺 supported 视为可用。 */
 export function slashCandidates(commands = [], needle = "", limit = 8) {
   const q = String(needle ?? "").toLowerCase();
-  return (commands ?? [])
+  return (Array.isArray(commands) ? commands : [])
     .filter((c) => c && typeof c === "object")
+    .filter((c) => slashCommandName(c).length > 0)
     .filter((c) => c.supported !== false)
     .filter((c) => slashCommandName(c).includes(q))
     .slice(0, limit);
@@ -278,7 +295,7 @@ export function slashSourceLabel(source) {
 
 /** `/help` 的本地渲染（命令表来自 localStorage 缓存，不发请求）。 */
 export function nativeHelpText(commands = []) {
-  const rows = (commands ?? []).filter((c) => c?.source === "builtin" && c.supported !== false);
+  const rows = (Array.isArray(commands) ? commands : []).filter((c) => c?.source === "builtin" && c.supported !== false);
   if (!rows.length) return t("modelUpdate.helpMissing");
   return [
     t("modelUpdate.helpHeader"),
@@ -301,4 +318,32 @@ export function nativeModelListText(message, list, { maxItems = 4 } = {}) {
   const shown = items.slice(0, cap).join(t("modelUpdate.listSeparator"));
   const more = items.length > cap ? "…" : "";
   return t("modelUpdate.modelList", { head, count: items.length, shown, more });
+}
+
+// ---------- 扩展 UI fire-and-forget 通知（D22 §3.4；ui_notify 五类）----------
+// notify/setStatus/setWidget/setTitle/set_editor_text 字段原样透传；客户端可渲染可忽略，
+// 不得因任意/缺字段/未知 method 抛错，也不得阻断后续事件或输入发送。
+/** 该 ui_notify 是否要弹 toast（只有 notify / 旧服务端缺 method 时取 message/text，其余四类忽略）。 */
+export function uiNotifyToastText(ev) {
+  if (!ev || typeof ev !== "object") return null;
+  const method = typeof ev.method === "string" ? ev.method : null;
+  if (method !== null && method !== "notify") return null;
+  const message = typeof ev.message === "string" && ev.message ? ev.message : null;
+  const text = typeof ev.text === "string" && ev.text ? ev.text : null;
+  return message ?? text;
+}
+
+/**
+ * 通用 ui_notify 处理：只对可提示文案调用 toastFn，并吞掉 toast 自身异常，
+ * 保证一条 fire-and-forget 通知永远不会打断 SSE 事件循环或命令后的后续发送。
+ */
+export function applyUiNotify(ev, toastFn = () => {}) {
+  const text = uiNotifyToastText(ev);
+  if (!text) return { handled: false, toast: null };
+  try {
+    if (typeof toastFn === "function") toastFn(text);
+  } catch {
+    // 通知渲染失败只忽略本通知，不向上抛
+  }
+  return { handled: true, toast: text };
 }

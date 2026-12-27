@@ -747,7 +747,7 @@ export {
   slashCandidates,
   slashArgumentCandidates,
   slashCompletionAt,
-  slashSourceLabel,
+  slashSourceLabel, planSlashSend, uiNotifyToastText, applyUiNotify,
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";

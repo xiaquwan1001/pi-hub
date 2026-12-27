@@ -131,6 +131,9 @@ import {
   slashArgumentCandidates,
   slashCompletionAt,
   slashSourceLabel,
+  planSlashSend,
+  uiNotifyToastText,
+  applyUiNotify,
 } from "../packages/web/model.js";
 import { sessionResumeInfoText } from "../packages/web/model-format.js";
 import { isRecoveredTermination } from "../packages/web/model-blocks.js";
@@ -3252,6 +3255,54 @@ slashSubcommandChecks(
   },
   check,
 );
+
+// ---------- D22 Phase 1B：发送分流 + ui_notify 五类（表驱动；纯函数优先） ----------
+{
+  const table = [
+    { name: "any-plugin", source: "extension", subcommands: ["alpha"] },
+    { name: "model", source: "builtin", supported: true },
+    { name: "share", source: "builtin", supported: false },
+    { name: "skill:review", source: "skill" },
+    { name: "my-template", source: "prompt" },
+  ];
+  const rows = [
+    { text: '/any-plugin  "a b" \'c\'', hasAttachments: false, action: "command", endpoint: "command", textOut: '/any-plugin  "a b" \'c\'' },
+    { text: "/model m", hasAttachments: false, action: "command", endpoint: "command", textOut: "/model m" },
+    { text: "/share", hasAttachments: false, action: "hint", endpoint: null, textOut: "/share" },
+    { text: "/skill:review x", hasAttachments: false, action: "prompt", endpoint: "prompt", textOut: "/skill:review x" },
+    { text: "/my-template", hasAttachments: false, action: "prompt", endpoint: "prompt", textOut: "/my-template" },
+    { text: "/unknown x", hasAttachments: false, action: "prompt", endpoint: "prompt", textOut: "/unknown x" },
+    { text: "/model m", hasAttachments: true, action: "prompt", endpoint: "prompt", textOut: "/model m" },
+    { text: "/any-plugin alpha", hasAttachments: true, action: "prompt", endpoint: "prompt", textOut: "/any-plugin alpha" },
+  ];
+  for (const row of rows) {
+    const got = planSlashSend(row.text, table, { hasAttachments: row.hasAttachments });
+    check(`D22 planSlashSend：${row.text}（attachments=${row.hasAttachments}）→ ${row.action}`,
+      got.action === row.action && got.endpoint === row.endpoint && got.text === row.textOut, JSON.stringify(got));
+  }
+  check("D22 planSlashSend 阴控：去掉 extension 行后同输入退回 prompt",
+    planSlashSend("/any-plugin alpha", table.filter((c) => c.source !== "extension")).action === "prompt");
+  const notifyCases = [
+    { method: "notify", message: "hi" },
+    { method: "setStatus", statusKey: "k", statusText: "s" },
+    { method: "setWidget", widgetKey: "w", widgetLines: ["l1"] },
+    { method: "setTitle", title: "t" },
+    { method: "set_editor_text", text: "ed" },
+    { method: "unknown", message: "ignored" },
+  ];
+  check("D22 ui_notify：五类 + 未知 method 均不抛，只有 notify 有 toast",
+    (() => {
+      try {
+        const texts = notifyCases.map((ev) => uiNotifyToastText({ type: "ui_notify", ...ev }));
+        const results = notifyCases.map((ev) => applyUiNotify({ type: "ui_notify", ...ev }, () => { throw new Error("toast-fail"); }));
+        return texts[0] === "hi" && texts.slice(1).every((v) => v === null) &&
+          results[0].handled === true && results.slice(1).every((r) => r.handled === false) &&
+          applyUiNotify(null).handled === false && applyUiNotify({ type: "ui_notify", method: "notify" }).handled === false;
+      } catch {
+        return false;
+      }
+    })());
+}
 
 // 阴性控制（`--selftest`）：三条旧形状各写进 model-update.js 临时副本 ⇒ 同一套矩阵必须判红。
 if (SELFTEST) {
