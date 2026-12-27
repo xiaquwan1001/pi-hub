@@ -883,6 +883,64 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check("E-T10-3：--show-secret 同样零 systemctl/零落盘", box.calls() === "" && !fs.existsSync(path.join(box.unitDir, "pi-hub.service")));
 }
 
+// ---------- X. E-T10-5：status --doctor 的 unit 漂移 / .new 只读提示 ----------
+{
+  const box = makeEnv("doctor-unit-drift", { legacy: false });
+  // 假 pi：只为 --version 回版本，其余 RPC 立即失败（doctor 不 spawn 真 pi、不卡 10s）
+  fs.writeFileSync(
+    path.join(box.root, "bin", "pi"),
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "9.9.9"; exit 0; fi\nexit 1\n`,
+    { mode: 0o755 },
+  );
+  const unit = path.join(box.unitDir, "pi-hub.service");
+  const newUnit = `${unit}.new`;
+  const mutatingCall = /\s(daemon-reload|enable|disable|start|stop|restart)(\s|$)/;
+
+  // 1) 未装 unit：不提示、退出码 0
+  const missing = await runCli(["status", "--doctor"], box.env);
+  check(
+    "E-T10-5：未装 unit 时 doctor 不报漂移（退出码仍 0）",
+    missing.code === 0 && !/已装 unit 与当前模板不一致/.test(missing.out) && !/\.new/.test(missing.out),
+    `${missing.code} ${missing.out.trim().split("\n").slice(-2).join(" | ")}`,
+  );
+
+  // 2) --write-unit 写出与模板一致的 unit：不提示漂移
+  const installed = await runCli(["install", "--write-unit", "--host", "127.0.0.1", "--port", "6768"], box.env);
+  check("E-T10-5：夹具 install --write-unit 成功", installed.code === 0 && fs.existsSync(unit), installed.all.trim().split("\n").pop());
+  const same = await runCli(["status", "--doctor"], box.env);
+  check(
+    "E-T10-5：unit 与模板一致时 doctor 不报漂移/无 .new（退出码 0）",
+    same.code === 0 && !/已装 unit 与当前模板不一致/.test(same.out) && !/发现 .*pi-hub\.service\.new/.test(same.out),
+    `${same.code} ${same.out.trim().split("\n").slice(-2).join(" | ")}`,
+  );
+
+  // 3) 手改 unit + 再跑 --write-unit 生成 .new：doctor 报两条 WARN，仍退出 0、只读不变更
+  const handEdited = "# 我手改的 unit\nExecStart=/bin/false\n";
+  fs.writeFileSync(unit, handEdited, { mode: 0o644 });
+  const wroteNew = await runCli(["install", "--write-unit"], box.env);
+  check("E-T10-5：夹具生成 pi-hub.service.new", wroteNew.code === 0 && fs.existsSync(newUnit), wroteNew.all.trim().split("\n").slice(-3).join(" | "));
+  const newContentBefore = read(newUnit);
+  const callsBefore = box.calls();
+  const drifted = await runCli(["status", "--doctor"], box.env);
+  check(
+    "E-T10-5：已装 unit 与模板不一致 → WARN 且点名路径（退出码仍 0）",
+    drifted.code === 0 && /WARN 已装 unit 与当前模板不一致/.test(drifted.out) && drifted.out.includes(unit),
+    `${drifted.code} ${drifted.out.split("\n").filter((l) => l.includes("WARN")).join(" | ")}`,
+  );
+  check(
+    "E-T10-5：发现 <unit>.new → WARN 且点名路径（退出码仍 0）",
+    drifted.code === 0 && /WARN 发现 .*pi-hub\.service\.new/.test(drifted.out) && drifted.out.includes(newUnit),
+    drifted.out.split("\n").filter((l) => l.includes(".new")).join(" | "),
+  );
+  check("E-T10-5：doctor 只读（不改 unit / .new 内容）", read(unit) === handEdited && read(newUnit) === newContentBefore);
+  const doctorCalls = box.calls().slice(callsBefore.length).split("\n").filter(Boolean);
+  check(
+    "E-T10-5：doctor 不调变更类 systemctl/loginctl",
+    doctorCalls.every((line) => !mutatingCall.test(line) && !line.startsWith("loginctl")),
+    doctorCalls.join(" | "),
+  );
+}
+
 for (const box of BOXES) fs.rmSync(box.root, { recursive: true, force: true });
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

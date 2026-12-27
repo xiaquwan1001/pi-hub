@@ -3,9 +3,12 @@
 // 口径（PLAN §5 裁定 2）：退出码 0=在跑 / 1=没在跑（脚本兼容）。
 // `--doctor` 时 pi 不可用 → 1，其余 WARN 不影响退出码。
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { PI_BIN, SESSIONS_DIR, readToken } from "../config.mjs";
-import { statusSnapshot } from "../cli-control.mjs";
+import { statusSnapshot, unitNameOf } from "../cli-control.mjs";
+import { readTemplate, renderUnit, serviceNameOf, unitDir } from "../systemd-install.mjs";
 import { deploymentConfigRows, describeConfigSource, formatConfigValue, resolveMaxLive } from "../settings.mjs";
 import { PairingStore } from "../pairing.mjs";
 import { CORE_STATUS } from "../session-owner.mjs";
@@ -154,6 +157,16 @@ async function doctor(ctx) {
   }
   // r9：额外会话库根缺失是「看起来正常但少数据」的典型（Y700 的 378 个会话就是这么消失的）。
   printDeploymentConfig(deploymentConfigRows({ configDir: ctx.CONFIG_DIR }));
+  // E-T10-5：只读比较已装 unit 与当前模板（不写文件、不调 systemctl；WARN 不改退出码）。
+  const drift = unitDriftState({ entry: ctx.SELF_ENTRY, configDir: ctx.CONFIG_DIR });
+  if (drift.state === "drifted") {
+    console.log(`WARN 已装 unit 与当前模板不一致（若你手改过属正常）：${drift.unitPath}；跑 pi-hub install --dry-run 比对，确认更新加 --write-unit（不覆盖旧 unit，只写 .new）`);
+  } else if (drift.state === "unknown") {
+    console.log(`WARN 无法只读比较已装 unit 与当前模板：${drift.reason}（不算失败）`);
+  }
+  if (drift.pendingNew) {
+    console.log(`WARN 发现 ${drift.newPath}：旧 unit 被保护未覆盖，确认 diff 后手工替换（不算失败）`);
+  }
   const token = readToken();
   console.log(`token: ${token ? "present" : "will be created on first start"}`);
   console.log(`devices: ${new PairingStore().listDevices().length} paired`);
@@ -178,4 +191,51 @@ async function doctor(ctx) {
     return 1;
   }
   return 0;
+}
+
+/**
+ * E-T10-5：只读 unit 漂移判定（不写文件、不调任何 systemctl）。
+ * 比较「按当前入口/node/configDir 渲染出的 unit」与已安装的 systemd 用户单元：
+ *   - `missing`：已装 unit 不存在（从未装过 / 冻结默认）⇒ 不提示；
+ *   - `same` / `drifted`：存在且一致 / 存在但内容不同（WARN）；
+ *   - `unknown`：已装 unit 读不了或模板渲染失败（只提示原因，不算失败）；
+ *   - `pendingNew`：`<unit>.new` 存在（WARN；旧 unit 被保护未覆盖）。
+ */
+export function unitDriftState({ entry, configDir, env = process.env, fsImpl = fs } = {}) {
+  const unitName = unitNameOf(env);
+  const unitPath = path.join(unitDir(env), serviceNameOf(unitName));
+  const newPath = `${unitPath}.new`;
+  let pendingNew = false;
+  try {
+    pendingNew = fsImpl.existsSync(newPath);
+  } catch {
+    pendingNew = false;
+  }
+  let installed = null;
+  try {
+    installed = fsImpl.readFileSync(unitPath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return { unitName, unitPath, newPath, pendingNew, state: "missing", reason: null };
+    return { unitName, unitPath, newPath, pendingNew, state: "unknown", reason: err.message };
+  }
+  try {
+    const template = readTemplate("pi-hub.service.in", { fsImpl });
+    const rendered = renderUnit(template, {
+      node: process.execPath,
+      entry,
+      home: env.HOME || os.homedir(),
+      configDir,
+      unitName,
+    });
+    return {
+      unitName,
+      unitPath,
+      newPath,
+      pendingNew,
+      state: installed === rendered ? "same" : "drifted",
+      reason: null,
+    };
+  } catch (err) {
+    return { unitName, unitPath, newPath, pendingNew, state: "unknown", reason: err.message };
+  }
 }
