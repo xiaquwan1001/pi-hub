@@ -1,6 +1,6 @@
 // `POST /v1/sessions/:id/prompt` 的短窗口幂等（客户端 `clientMessageId`，client-audit 04 E9）。
 //
-// 口径参照 `POST /v1/handoff` 的 `(from, sha256(brief))` 10 min 幂等表（`src/handoff.mjs`）：
+// 口径参照短窗幂等表（原 `POST /v1/handoff` 的 10 min 口径，路由已退场；实现见本文件）：
 //   - 键 = `(鉴权主体, sessionId, sha256(clientMessageId))`，TTL 10 min（只放内存，重启即失效）；
 //   - 同键顺序/并发重复只真正投递一次，重复请求返回首次的同一响应（同 status/body），
 //     不重复投递 pi、不重复入队、不重复记首条标题；并发共享同一 in-flight Promise；
@@ -13,7 +13,7 @@ import { createSessionCreateIdempotency } from "./session-create-idem.mjs";
 /** 幂等窗口：同一 `(auth, sessionId, sha256(clientMessageId))` 在 10 min 内重复提交只投递一次。 */
 export const PROMPT_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 
-/** `clientMessageId` 归一成固定长度摘要（与 handoff 的 briefHash 同口径；日志/表键不落原文）。 */
+/** `clientMessageId` 归一成固定长度摘要（短窗幂等摘要口径；日志/表键不落原文）。 */
 export function promptMessageDigest(clientMessageId) {
   return createHash("sha256").update(String(clientMessageId), "utf8").digest("hex");
 }

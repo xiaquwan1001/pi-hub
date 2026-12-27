@@ -94,10 +94,11 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 ## 安装 / 从源码构建
 
 需要 **Node ≥ 22.19**；运行期无 npm 依赖（协议契约/夹具/生成器已并入仓内 `packages/protocol/`，网页在 `packages/web/`，随 server tarball 发布）。
-`pi-mailbox` / `pi-session-integrity` / `pi-auto-boot` 三份在役插件契约包自 T4 退回插件侧，只声明在
+`pi-mailbox` / `pi-session-integrity` 两份在役插件契约包自 T4 退回插件侧，只声明在
 `package.json#devDependencies`（开发/测试/契约对拍时安装），**不再随 hub 发布安装**；缺包时 hub fail-open
 （写保护退回 CLI/无指针判定、attach 投递信箱给出明确错误）。插件侧判活契约 `pi-auto-unattended` 已退役
-（hub 自己判 active/inactive：活跃不杀、本轮 `settled` 最终正文汇报完成即释放），不再声明依赖。网页 SPA 自带在 `packages/web/dist`
+（hub 自己判 active/inactive：活跃不杀、本轮 `settled` 最终正文汇报完成即释放），`pi-auto-boot` 契约随服务端去插件化退场
+（boot 4 legacy 端点路由删除），均不再声明依赖。网页 SPA 自带在 `packages/web/dist`
 （不再依赖 npm `pi-hub-web`）。
 
 ```bash
@@ -289,7 +290,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 附件落盘目录与 `GET /v1/files` 默认允许根（`install` 写进 hub.env，pi 子进程继承）；`PI_HUB_ALLOW_SESSION_FILES=0` 只留上传目录（403 `session_files_disabled`） |
 | `PI_HUB_NO_AUTH` / `PI_HUB_NO_SYSTEMD` | off | `NO_AUTH=1` 关认证（只本机调试）；`NO_SYSTEMD=1` 强制 detached + reexec 路线（容器/无 systemd） |
 | `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` | off / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表。附件自动 TTL 回收 T5 已冻结关闭（无 env 旋钮） |
-| `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行 `GET\|POST /v1/handoff` 与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`；**不是** hub 的配置项 |
+| `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行 `GET\|POST /v1/handoff`（服务端路由已退场，白名单冻结保留）与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`；**不是** hub 的配置项 |
 
 ## 设备配对（6 位码，默认）
 
@@ -315,8 +316,10 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 - **插件加载**：hub 拉 `pi --mode rpc` 的默认口径是**允许加载插件**（不传 `--no-extensions`），手机上触发的会话因此能用扩展注册的 slash
   命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，冒号分隔路径 = 显式 `-e` 白名单；默认模式仍会把
   `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）。插件真源（`pi-session-integrity` /
-  `pi-mailbox` / `pi-auto-boot`；`pi-auto-unattended` 判活已退役）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
-  `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+  `pi-mailbox`；`pi-auto-unattended` 判活与 `pi-auto-boot` 契约已退场）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
+  `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。服务端去插件化后不再提供
+  per-plugin 管理端点（`/v1/plugins/search|install|remove`）、boot 面板端点、`/v1/handoff`、`/v1/subagents*` 与 sudo bridge；通用
+  `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request`/`ui_notify`、会话运维面照旧。
 - **attach 模式**：桌面 `pi` 打开会话 S 时 S 的真正写者是那个 pi 进程，hub 再起一个就是**两个写者**。所以 spawn 前先读 **owner 指针**：
   有活主人且不是 hub 自己 → **attach**（不起子进程，手机只读跟随，`session.mode:"attached"`、`pid` 是桌面那个 pi）；无指针 / 指针已死 /
   指针是 hub 自己 → 正常 spawn 接管。attach 下读接口从 `.jsonl` 投影，`POST /prompt` 回 `202 {mode:"attached", forwarded:true}`（文本投进

@@ -25,7 +25,7 @@ import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachm
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
-import { createAttachRelayServer, createPluginBoundary, normalizeBridgeAnswer, relaySummaryOf } from "./plugin-boundary/index.mjs";
+import { createAttachRelayServer, createPluginBoundary, relaySummaryOf } from "./plugin-boundary/index.mjs";
 import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { AUTO_STATUS, LIVENESS, livenessOf, workingStateOf } from "./auto-status.mjs";
@@ -37,7 +37,6 @@ import {
   setInactive as setSessionInactiveState,
   writeInactiveState as writeSessionInactiveState,
 } from "./session-inactive.mjs";
-import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -46,7 +45,6 @@ import { mimeForFile, serveStatic, webEnabled, webRoot } from "./static.mjs";
 import { PROTOCOL_CAPABILITIES, PROTOCOL_VERSION } from "./protocol.mjs";
 import { createWebSurface } from "./web-surface.mjs";
 import { contentDisposition, etagFor, listFiles, rangeFor, resolveDownloadRoot, resolveListRoot } from "./files.mjs";
-import { readBootInbox, readBootList, readBootSessionsCwds, saveBootInbox, saveBootList } from "./boot-config.mjs";
 import { WebAuth, clearSessionCookie, handleWebSessionRevoke, handleWebSessionsList, isSecureRequest, sessionCookie } from "./web-auth.mjs";
 import { createOtpStore } from "./otp.mjs";
 import { base32Decode, verifyTotp } from "./totp.mjs";
@@ -102,12 +100,11 @@ import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxL
 import { readPiModelConfig, writePiGateway } from "./pi-config.mjs";
 import { deriveSessionState } from "./session-state.mjs";
 import { grantOpsClient, isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
-import { handoffCapability, submitHandoff } from "./handoff.mjs";
 import { errorEnvelopeExtra, retryAfterHeaders } from "./error-envelope.mjs";
 import { sessionsDigest } from "./global-cursor.mjs";
 import { createPromptIdempotency } from "./prompt-idem.mjs";
 import { authIdempotencyKey, createSessionCreateIdempotency } from "./session-create-idem.mjs";
-import { handedOffTo, hubChildIds, hubParentOf, linkFork, linkHandoff, sessionLineage } from "./handoff-lineage.mjs";
+import { handedOffTo, hubChildIds, hubParentOf, linkFork, sessionLineage } from "./handoff-lineage.mjs";
 import { sessionTokenAllows, verifySessionToken } from "./session-token.mjs";
 import { commandAuditRecord, writeCommandAudit } from "./command-audit.mjs";
 import { localDayStartMs, realpathSafe as usageRealpathSafe, usageToday } from "./usage.mjs";
@@ -130,11 +127,11 @@ function auditCommandCall(input) {
 }
 
 /**
- * sudo-bridge-r1 密码答案传输门（DESIGN §3.6）：TLS（`req.socket.encrypted`）或本机直连
+ * 掩码/敏感 UI 答案传输门（承接原 sudo bridge 传输门口径）：TLS（`req.socket.encrypted`）或本机直连
  * （`isLocalRequest(req)`：回环地址且不带任何代理头）或显式逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1`
- * （默认 off）。不满足即 fail-closed：不把答案写回 pi，并让 pending 以 error 结算。
+ * （默认 off）。不满足即 fail-closed：不把答案写回 pi，并让 pending 以 cancelled 结算。
  */
-export function bridgePasswordTransportAllowed(req) {
+export function maskedUiAnswerTransportAllowed(req) {
   if (req?.socket?.encrypted === true) return true;
   if (isLocalRequest(req)) return true;
   return String(process.env.PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD ?? "") === "1";
@@ -367,30 +364,6 @@ async function listCommands() {
   const commands = (data?.commands ?? []).map((c) => (c && typeof c === "object" ? { ...c } : c));
   commandsCache = { at: Date.now(), value: commands };
   return commands;
-}
-
-/**
- * pi-subagents 注册的斜杠命令名（子代理 steer 的唯一通道：通道 A）。
- * 报文 = `/subagents-steer <runId>[ --child <childId>] <text>`；`--child` 只认 workflow key /
- * child run id / `step:<i>`（插件侧 `resolveAsyncStatusChild` 解析）。
- */
-const SUBAGENTS_STEER_COMMAND = "subagents-steer";
-/** `GET /v1/subagents` 的能力位（与两端 `SUBAGENT_STEER_CAPABILITY` 同字，客户端按它开关 steer 输入框）。 */
-const SUBAGENT_STEER_CAPABILITY = "subagent-steer";
-/** steer 文本上限：与插件的 steer 请求校验同值（128 KiB）。 */
-const MAX_STEER_TEXT_BYTES = 128 * 1024;
-
-/**
- * 子代理 steer 的通道前提（判据只有一份，`caps` 位与 `409 server_no_steer` 共用）：
- * `listCommands()` 的命令表里有 `subagents-steer`。缓存沿用 `listCommands()` 的 5 min，
- * 所以 5 s 轮询路径不会因此新增 spawn；取不到命令表（pi 缺席 / `PI_HUB_EXTENSIONS=off`）一律当「没有」。
- * @returns {Promise<boolean>}
- */
-async function hasSubagentSteerCommand() {
-  const commands = await listCommands().catch(() => null);
-  if (!Array.isArray(commands)) return false;
-  // pi 的命令名既可能带前导 `/` 也可能不带：只比名字本身，别让两种写法变成两个概念。
-  return commands.some((c) => String(c?.name ?? "").replace(/^\/+/, "") === SUBAGENTS_STEER_COMMAND);
 }
 
 let thinkingCache = { at: 0, value: null };
@@ -988,60 +961,6 @@ const lineageForRow = (id) => {
 };
 
 /**
- * 子会话索引（**进程内**，不塞 registry）：`childId -> {file, parentId, runId, mtimeMs}`。
- *
- * 为什么不进全局会话扫描面：`sessions-index` 只列一级会话文件（数千文件的目录扫描是热点），
- * 子会话 `<父会话>.jsonl/<childRunId>/run-0/session.jsonl` 不该被扫进来。子会话身份只能从
- * 真源（`status.json.steps[].sessionFile`）按需解析，登记在这里，`/v1/sessions/:id/{detail,history,marks}`
- * 在这一处 fallback。
- * 维护规则：`GET /v1/subagents?...&agents=1` 响应时把本次解析到的登记进来（文件 mtime 变了就更新），
- * 文件消失/越界（解析返回 null）或 run 不再出现就删除。`runId` 不对外，只用于同一次登记里
- * 把「本次没解析到」的旧条目清掉（否则越界后旧文件还在时会在索引里留幽灵）。
- * @type {Map<string,{file:string, parentId:string|null, runId:string, mtimeMs:number}>}
- */
-const childSessions = new Map();
-
-/** 子会话一律只读：任何写路径按 409 `read_only_session` 拒绝（不 spawn、不 attach、不落盘）。 */
-function assertWritableSession(sessionId) {
-  if (childSessions.has(String(sessionId))) {
-    throw new HttpError(409, `session ${sessionId} is a read-only subagent session`, "read_only_session");
-  }
-}
-
-function fileMtimeMs(file) {
-  try {
-    return fs.statSync(file).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 把一次 `agents[]` 解析结果登记进 `childSessions`：只登记**本次解析到**的（`childSessionId` 非空）；
- * 解析不到（status.json 没 sessionFile / 越界 / 文件没了）的子会话 id 从索引里删掉，不留幽灵。
- */
-function syncChildSessions(parentFile, parentId, agents) {
-  /** 本次解析到的 runId：同一父会话里没出现在这里的旧登记一律删。 */
-  const resolvedRuns = new Set();
-  for (const entry of Array.isArray(agents) ? agents : []) {
-    const childId = entry?.childSessionId;
-    if (!childId) continue;
-    const resolved = childSessionOf(parentFile, entry.runId);
-    const mtimeMs = resolved ? fileMtimeMs(resolved.file) : null;
-    if (!resolved || mtimeMs === null) {
-      childSessions.delete(childId);
-      continue;
-    }
-    childSessions.set(childId, { file: resolved.file, parentId, runId: entry.runId, mtimeMs });
-    resolvedRuns.add(entry.runId);
-  }
-  // 文件消失/越界/run 被清掉：旧条目不能留在索引里（否则客户端会点开一个不存在的只读会话）。
-  for (const [childId, info] of childSessions) {
-    if (info.parentId === parentId && !resolvedRuns.has(info.runId)) childSessions.delete(childId);
-  }
-}
-
-/**
  * `GET /v1/sessions?cwd=` 的过滤值：先 trim（空/纯空白 ⇒ 空串 ⇒ 等价于不带，与 `q` 先例一致，不抛 400），
  * 再用 `/v1/workspaces` 的同一把尺子做 POSIX 归一化（去尾 `/`、合并 `//`、消 `.`/`..`），
  * 否则 `/w/` 与 `/w` 会分家、客户端组内翻页会翻到另一组。
@@ -1218,9 +1137,6 @@ function peekHolder(live, entry) {
 }
 
 async function requireLive(registry, sessionId, { readOnly = false } = {}) {
-  // 写路径的统一闸门：子会话一律只读（见 `childSessions`）。必须在校验之前：
-  // 否则 `resolveTarget` 会尝试 attach 一个不属于 hub 的会话文件。
-  assertWritableSession(sessionId);
   const live = registry.get(sessionId);
   // 写入口（非 readOnly）一进来就让 /history 的 get_entries 树缓存失效（prompt/command/queue/compact 等）；
   // GET 只读路径（events/thinking）不动缓存，保证连续翻页/刷新能命中短 TTL 缓存。
@@ -1741,16 +1657,6 @@ async function exportSessionFile(session, sessionId, formatRaw = "html") {
  */
 async function forkSession(registry, session, body = {}, onForked = null) {
   const snap = session.snapshot();
-  // 有活跃子代理时先拒绝：pi-subagents 把 `session_before_fork` 接到「switch sessions?」确认框，
-  // RPC 下没人回答 ⇒ 卡到 hub 的 30 s 命令超时。回滚（`/tree`）是原地换叶、不触发它，所以让用户改走回滚。
-  if (snap.sessionFile) {
-    const active = subagentSummary(snap.sessionFile, { force: true }).active;
-    if (active > 0) {
-      const err = new HttpError(409, `会话还有 ${active} 个子代理在运行，先不要分叉`, "busy");
-      err.hint = "有子代理在运行：等它们结束，或用回滚（同会话原地换叶）";
-      throw err;
-    }
-  }
   const clone = body.clone === true;
   const history = snap.sessionFile ? readHistory(snap.sessionFile) : [];
   const firstUserText = history.find((m) => m.role === "user")?.text ?? null;
@@ -2254,12 +2160,10 @@ function sseGlobal(req, res, globalClients, liveSnapshot = null) {
  * @param {{fetchJson?:Function, admin?:{exit?:Function, spawnImpl?:Function, now?:Function, env?:object}}} [opts]
  *   T5 起启动不再自动清理 UPLOAD_DIR（附件自动 TTL 已冻结关闭）。
  *   `admin` 只给测试注入（`exit` 换成空函数，否则一次重启路由就把测试进程退了）。
- *   `plugins` 只给测试注入（agentDir/piBin/run/spawnImpl 等，见 plugin-boundary/ops.mjs#createPluginOps）。
  */
 export function createHubServer({
   fetchJson,
   admin: adminOptions = {},
-  plugins: pluginOptions = {},
   livenessScanMs = 2000,
   idleMs = IDLE_MS,
   reaperIntervalMs = 60000,
@@ -2528,7 +2432,7 @@ export function createHubServer({
 
   /**
    * 广播一条新会话（`{type:"session_added", session, reason}`）。
-   * `reason`：`create`（`POST /v1/sessions`）/ `fork`（fork/clone 路由）/ `handoff`（`POST /v1/handoff` 首次 201）。
+   * `reason`：`create`（`POST /v1/sessions`）/ `fork`（fork/clone 路由）/ `handoff`（历史 `/v1/handoff`，路由已退场）。
    * `session` 行与 `/v1/sessions` 同一形状（含嵌套 `lineage`）；在枚举后构建，避免连接在手变时抛。
    * @param {string} id
    * @param {"create"|"fork"|"handoff"} reason
@@ -2578,22 +2482,6 @@ export function createHubServer({
     isOpsOperator({ configDir: CONFIG_DIR, auth, cookieValue: cookieForOps(req, auth), localRequest: isLocalRequest(req) });
   const requireOperator = (req, auth) => {
     if (!isOperator(req, auth)) throw new HttpError(403, "operator authorization required", "operator_required");
-  };
-  /** boot-inbox 的已知工作区来源：磁盘会话行 cwd ∪ live registry cwd ∪ boot-sessions.json 的 sessions[].cwd。 */
-  const knownWorkspaceCwds = () => {
-    const cwds = [];
-    try {
-      for (const row of listSessions({ limit: Number.MAX_SAFE_INTEGER })) if (row?.cwd) cwds.push(row.cwd);
-    } catch {
-      // 会话索引临时扫描失败不影响已配置工作区来源
-    }
-    for (const row of registry.list()) if (row?.cwd) cwds.push(row.cwd);
-    try {
-      cwds.push(...readBootSessionsCwds({ configDir: CONFIG_DIR }));
-    } catch {
-      // 只读配置读取失败不阻断 boot-inbox 请求
-    }
-    return cwds;
   };
   /**
    * `/v1/admin/*` 只读 GET 的鉴权（Q6）：operator（主令牌/设备令牌/已授权 cookie）恒放行（true）；
@@ -2876,10 +2764,6 @@ export function createHubServer({
    */
   const sessionForFiles = (id) => findSession(id) ?? registry.get(id) ?? null;
 
-  /**
-   * `/v1/handoff` 的会话边界（逻辑全在 src/handoff.mjs，这里只提供「怎么碰 registry / 索引」）：
-   * 取旧会话（live 优先，其次会话库索引 / 按 id 找文件，与 resolveTarget 同口径）、开新会话、remap cwd。
-   */
   // 公网入口（尤其公网 IPv6）不能拿明文 HTTP 跑：配了指纹/证书就走 https。
   // 配错（只给半张、文件不存在）一律**快速失败**：静默退回明文比起不来危险得多。
   const tlsConfig = readTlsConfig(process.env);
@@ -2890,7 +2774,7 @@ export function createHubServer({
   }
   const childScheme = tlsConfig.enabled ? "https" : "http";
 
-  /** 给 hub 拉起的 pi 子进程注入的 `PI_HUB_URL`：插件（pi-agent-handoff 的 hub provider）靠它找端点，
+  /** 给 hub 拉起的 pi 子进程注入的 `PI_HUB_URL`：插件靠它找 hub 的通用 HTTP 面，
    * 不用去猜 `listen.json`（那个文件只在 install 时写，`serve --port N` 只留 `hub-<port>.json`）。
    * 用**真实绑定地址**（`server.address()`），通配监听（0.0.0.0/::）归一成回环。
    */
@@ -2903,34 +2787,8 @@ export function createHubServer({
     return `${childScheme}://${shown}:${port}`;
   };
 
-  const handoffDeps = {
-    resolveSession: (id) => {
-      const live = registry.get(id);
-      if (live) return { live, cwd: live.snapshot().cwd ?? null };
-      const entry = findSession(id);
-      if (entry) return { live: null, cwd: entry.cwd ?? null };
-      // 0 消息的桌面会话：pi 还没建 jsonl ⇒ findSession 扫不到，按 id 找文件判「存在但 cwd 未知」（交给 body.cwd）。
-      return findSessionFileById(id) ? { live: null, cwd: null } : null;
-    },
-    // 与 `POST /v1/sessions` 建新会话同一条路（同一 registry.open；不续会话，所以不带 sessionFile）。
-    openSession: ({ id, cwd }) => registry.open({ id, cwd, name: null, model: null, sessionFile: null }),
-    liveSession: (id) => registry.get(id),
-    log,
-    // 血缘落盘（`handoffs.json`）：会话行据此回 `parentId`/`handedOffTo`
-    linkHandoff,
-  };
-  // 插件边界唯一边界组合根：插件管理子进程 + 插件面 HTTP 适配（handoff / plugins* / health 插件字段）。
-  const pluginBoundary = createPluginBoundary({
-    agentDir: AGENT_DIR,
-    piBin: PI_BIN,
-    describePlugins,
-    pluginOptions,
-    handoffCapability,
-    submitHandoff,
-    handoffDeps,
-    log,
-    onHandoffCreated: (id) => broadcastSessionAdded(id, "handoff"),
-  });
+  // 插件边界唯一边界组合根：插件面只读清单 + health 插件字段（per-plugin 运行时能力已退场）。
+  const pluginBoundary = createPluginBoundary({ describePlugins });
 
   const requestListener = async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -3311,26 +3169,6 @@ export function createHubServer({
         return json(res, 200, pluginBoundary.http.plugins.manifest());
       }
 
-      // GET /v1/plugins/search?q=… —— 主机侧可安装插件候选搜索（operator 门；只读不安装）
-      if (method === "GET" && url.pathname === "/v1/plugins/search") {
-        requireOperator(req, auth);
-        return json(res, 200, await pluginBoundary.http.plugins.search(url.searchParams.get("q")));
-      }
-
-      // POST /v1/plugins/install —— {source} 安装 pi 插件/扩展（operator 门 + 主机串行 + 固定 argv）
-      if (method === "POST" && url.pathname === "/v1/plugins/install") {
-        requireOperator(req, auth);
-        const body = readJsonBody(req);
-        return json(res, 200, await pluginBoundary.http.plugins.install(body));
-      }
-
-      // POST /v1/plugins/remove —— {source} 卸载已配置插件（operator 门 + 主机串行 + 固定 argv）
-      if (method === "POST" && url.pathname === "/v1/plugins/remove") {
-        requireOperator(req, auth);
-        const body = readJsonBody(req);
-        return json(res, 200, await pluginBoundary.http.plugins.remove(body));
-      }
-
       // GET /v1/events  全局 SSE（dispatch-r13 U4）：不依附会话，连接即 live_sessions 快照 + 全局增量
       if (method === "GET" && url.pathname === "/v1/events") {
         return sseGlobal(req, res, globalEventClients, liveRowsSnapshot);
@@ -3563,128 +3401,6 @@ export function createHubServer({
         return json(res, 200, { ok: true, ...result.summary, changed: result.changed });
       }
 
-      // GET/PUT /v1/ops/boot-list —— 开机名单窄端点（boot-GUI hub 侧 R3）：CONFIG_DIR 固定三文件，
-      // boot-list.txt / boot-aliases.tsv 可写、boot-sessions.json 只读展示；试算/校验默认走本地纯解析校验
-      // （env `PI_HUB_BOOT_VALIDATE_BIN` 非空时可换外部校验器；不可用时诚实地 `available:false, ok:null`）。
-      // 鉴权：GET/PUT 都走 operator 门；cookie 写仍需 x-pi-csrf（authenticate 已强制）。
-      if (method === "GET" && url.pathname === "/v1/ops/boot-list") {
-        requireOperator(req, auth);
-        return json(res, 200, await readBootList({ configDir: CONFIG_DIR }));
-      }
-      if (method === "PUT" && url.pathname === "/v1/ops/boot-list") {
-        requireOperator(req, auth);
-        const body = await readJsonBody(req);
-        return json(res, 200, await saveBootList({ configDir: CONFIG_DIR, body }));
-      }
-
-      // GET/PUT /v1/workspaces/boot-inbox?cwd=<abs> —— 工作区一次性开机指令（<cwd>/.pi/boot/INBOX.md 可写、
-      // pointers 只读）：cwd 必须命中已知工作区；`.pi`/`.pi/boot` 与目标文件走 realpath 边界 + 符号链接拒绝；
-      // 写盘 tmp+rename、旧文件备份 `.bak-<ts>`；保存刷新 mtime 重新激活一次性指令。
-      if (method === "GET" && url.pathname === "/v1/workspaces/boot-inbox") {
-        requireOperator(req, auth);
-        return json(res, 200, await readBootInbox({ rawCwd: url.searchParams.get("cwd"), knownCwds: knownWorkspaceCwds() }));
-      }
-      if (method === "PUT" && url.pathname === "/v1/workspaces/boot-inbox") {
-        requireOperator(req, auth);
-        const body = await readJsonBody(req);
-        return json(res, 200, await saveBootInbox({ rawCwd: url.searchParams.get("cwd"), knownCwds: knownWorkspaceCwds(), body }));
-      }
-
-      // GET /v1/subagents?session=<id> —— 本会话的子代理计数（客户端徽标「N 个（活跃 M）」）。
-      // 只读、不 spawn、不进 SSE emit 路径：真源是插件落的 `<runDir>/status.json` 与
-      // `<runsRoot>/.active-runs/` marker（口径全在 src/subagent-runs.mjs）。鉴权同其他 `/v1/*`。
-      // 与 `/v1/sessions/:id/stats` 完全解耦：stats 的 live 分支是一次 RPC 往返，徽标 5 s 轮询不许挂上去。
-      if (method === "GET" && url.pathname === "/v1/subagents") {
-        const sessionId = (url.searchParams.get("session") ?? "").trim();
-        if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
-        const live = registry.get(sessionId);
-        let file = live?.sessionFile ?? null;
-        if (!file) {
-          const entry = findSession(sessionId);
-          if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
-          file = entry.file;
-        }
-        // V2 面板：`&agents=1&limit=<n>` 额外返回 `agents[]`（同一次快照派生，不额外读盘）。
-        // limit 缺省 20、上限 100；非法值 400（与其它 `/v1/*` 的参数风格一致）。
-        const wantAgents = isTruthyParam(url.searchParams.get("agents"));
-        let limit = DEFAULT_AGENT_LIMIT;
-        const limitParam = url.searchParams.get("limit");
-        if (limitParam !== null) {
-          const parsed = /^\d+$/.test(limitParam.trim()) ? Number(limitParam.trim()) : NaN;
-          if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_AGENT_LIMIT) {
-            throw new HttpError(400, `limit must be an integer in 1..${MAX_AGENT_LIMIT}`, "invalid_limit");
-          }
-          limit = parsed;
-        }
-        const summary = subagentSummary(file, wantAgents ? { agents: true, limit } : undefined);
-        // 子会话登记与响应同一拍：本次解析到的进索引（文件 mtime 变了就更新），解析不到的就删。
-        if (wantAgents) syncChildSessions(file, summary.session ?? sessionId, summary.agents);
-        // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有 `/subagents-steer` 命令
-        // ⇒ `POST /v1/subagents/:runId/steer` 可用；不可用时给空数组（客户端缺字段/空数组都当不可用）。
-        // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerCommand()`），走 listCommands 的 5 min 缓存。
-        summary.caps = (await hasSubagentSteerCommand()) ? [SUBAGENT_STEER_CAPABILITY] : [];
-        return json(res, 200, summary);
-      }
-
-      // 子代理族：`/v1/subagents/:runId/...`（GET `/v1/subagents` 是另一条独立路由）
-      if (parts[0] === "v1" && parts[1] === "subagents" && parts[2]) {
-        const runId = parts[2];
-        const leaf = parts[3];
-
-        // POST /v1/subagents/:runId/steer  {session, text, childId?} → 202 {accepted, runId, channel:"prompt"}
-        // 实现 = 通道 A：在**父会话**（hub 自己 spawn 的 live 会话）上投一条 `/subagents-steer …`，
-        // 由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）。
-        // **不**写 run 目录的 `control/steer-requests/`（那是插件私有格式，本批不用）⇒ 也不需要有写权限。
-        // 已声明局限（docs/PROTOCOL.md 同文）：① 斜杠命令把多行压成一行；② 只承诺 202 accepted，不承诺 delivered。
-        if (method === "POST" && leaf === "steer") {
-          const body = await readJsonBody(req);
-          const sessionId = typeof body.session === "string" ? body.session.trim() : "";
-          if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
-          const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text || Buffer.byteLength(text, "utf8") > MAX_STEER_TEXT_BYTES) {
-            throw new HttpError(400, `text must be non-empty and at most ${MAX_STEER_TEXT_BYTES} bytes`, "invalid_text");
-          }
-          const childId = typeof body.childId === "string" ? body.childId.trim() : "";
-          // 作用域校验（run 归属的唯一判据）：runId 必须在**这个会话**的 `agents[]` 里。
-          // 取 limit=MAX_AGENT_LIMIT（100）：超出该上限的 run 一律 404（见 PROTOCOL.md 端点说明）。
-          const file = registry.get(sessionId)?.sessionFile ?? findSession(sessionId)?.file ?? null;
-          const agents = file ? subagentSummary(file, { agents: true, limit: MAX_AGENT_LIMIT }).agents : [];
-          const agent = agents.find((entry) => entry.runId === runId) ?? null;
-          if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
-          // 归属闸（与 agents[].steerable 同一判定）：只有**当前会话直接拥有**的 run 才允许投
-          // `/subagents-steer`。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但 pi-subagents
-          // 的 run ownership 只在同进程 succession 链里继承；hub handoff 新 spawn pi 并停旧进程 ⇒
-          // 跨进程不继承 ownership，插件会 ownsRun 拒收并落 isError，hub 若照旧回 202 就是谎报。
-          // 无权时直接 409 not_steerable，绝不向当前 pi 注入 `/subagents-steer`。
-          if (agent.steerable !== true) {
-            throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");
-          }
-          // 插件侧门限：只有 running/queued 能 steer，终态要 `subagent_resume`。
-          if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
-            throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
-          }
-          // 通道前提两项，同一错误码：命令表里没有 `subagents-steer`，或父会话不是本 hub 的写者
-          // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
-          if (!(await hasSubagentSteerCommand())) {
-            throw new HttpError(409, "hub cannot steer subagents (subagents-steer command is unavailable)", "server_no_steer");
-          }
-          const session = registry.get(sessionId) ?? null;
-          if (!session || session.mode === "attached") {
-            throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
-          }
-          const message = `/subagents-steer ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
-          // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
-          const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
-            throw new HttpError(409, err.message, "steer_rejected");
-          });
-          // 只认 `handled`：其它 disposition 意味着命令没被派发（例如被当成普通消息排队）。
-          if (data?.disposition !== "handled") {
-            throw new HttpError(409, `pi did not handle the steer command (disposition: ${data?.disposition ?? "none"})`, "steer_rejected");
-          }
-          return json(res, 202, { accepted: true, runId, channel: "prompt" });
-        }
-      }
-
       // POST /v1/sessions
       if (method === "POST" && url.pathname === "/v1/sessions") {
         const body = await readJsonBody(req);
@@ -3692,8 +3408,6 @@ export function createHubServer({
         if (!cwd) throw new HttpError(400, "cwd is required", "cwd_missing");
         if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
-        // 续跑（resume）也是写：子会话只能由 pi-subagents 的 `subagent_resume` 处理。
-        if (resumeId) assertWritableSession(resumeId);
         let entry = resumeId ? findSession(resumeId) : null;
         if (resumeId && !entry) {
           // 同 resolveTarget：0 消息桌面会话还没有可被 findSession 扫到的 jsonl，按 id 找文件后再判 owner。
@@ -3742,37 +3456,12 @@ export function createHubServer({
         return json(res, 201, outcome.value);
       }
 
-      // GET /v1/handoff   交接能力（hub-handoff-r1 定稿：available 恒 true；插件据此把 capability 翻转）
-      if (method === "GET" && url.pathname === "/v1/handoff") {
-        return json(res, 200, pluginBoundary.http.handoff.capability());
-      }
-
-      // POST /v1/handoff  {from?, cwd?, brief, goal?, kind?, stopOld?, relation?} → 201 新会话 / 200 命中幂等
-      // 建新会话 + 投 kickoff（同一个 prompt 路径）；（可选）abort 旧会话。code 全集见 src/handoff.mjs。
-      // relation 缺省按 stopOld 推断（true→handoff，false→spawn）；只有 handoff 写 handedOffTo 并强制 inactive。
-      if (method === "POST" && url.pathname === "/v1/handoff") {
-        const body = readJsonBody(req);
-        const { status, body: result } = await pluginBoundary.http.handoff.submit(body);
-        return json(res, status, result);
-      }
-
       if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {
         const sessionId = parts[2];
         const leaf = parts[3];
 
         // GET /v1/sessions/:id
         if (method === "GET" && !leaf) {
-          // 子会话：只能从进程内索引认（不做目录扫描），一律回只读（只增字段 `readOnly`）。
-          const child = !registry.get(sessionId) && !findSession(sessionId) ? childSessions.get(sessionId) ?? null : null;
-          if (child) {
-            return json(res, 200, {
-              session: null,
-              index: { id: sessionId, name: null, cwd: null, file: undefined },
-              live: false,
-              readOnly: true,
-              ...lineageForRow(sessionId),
-            });
-          }
           const { live, entry } = await resolveTarget(registry, sessionId);
           // peek-mode-r1（只增字段）：有人活生生地拿着这份会话（`mode` = owner 或 viewer）时
           // 告诉客户端它打开了 —— 没有指针 / 不活 / 就是本 hub 的子进程 ⇒ 不给这个字段。
@@ -3851,8 +3540,7 @@ export function createHubServer({
               }
             }
           } else {
-            // 非 live：一级会话找不到时回退到子会话索引（只查索引，不做目录扫描，见 `childSessions`）。
-            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
+            const entry = findSession(sessionId);
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             source = "file";
             all = readHistory(entry.file);
@@ -3890,8 +3578,7 @@ export function createHubServer({
           const live = registry.get(sessionId);
           let file = live?.sessionFile ?? null;
           if (!file) {
-            // 同 history：子会话回退到进程内索引（只查索引）
-            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
+            const entry = findSession(sessionId);
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             file = entry.file;
           }
@@ -3919,7 +3606,7 @@ export function createHubServer({
           const live = registry.get(sessionId);
           if (!live) {
             // 非 live 不 spawn：直接读会话文件原始记录（过滤 session 头行），形状与 live 一致（D-N6-1=A）。
-            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
+            const entry = findSession(sessionId);
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             const file = entry.file;
             const records = file ? readSessionRecords(file) : [];
@@ -4212,8 +3899,6 @@ export function createHubServer({
         if (method === "DELETE" && !leaf) {
           // Q7 方案 A（统一门）：写路径归 operator（未授权 cookie → 403 operator_required）。
           requireOperator(req, auth);
-          // 子会话的 jsonl 属 pi-subagents（父会话目录下）：停/删都算写，一律 409。
-          assertWritableSession(sessionId);
           const live = registry.get(sessionId);
           const isDelete = url.searchParams.get("delete") === "1";
           // `closed` 的 reason 必须分清两条路径：真删除发 `deleted`（会话没了），只 stop 发 `stopped`
@@ -4327,7 +4012,6 @@ export function createHubServer({
                     return { session: created.snapshot(), message: "已新建会话" };
                   },
                   resume: async ({ sessionId: targetId }) => {
-                    assertWritableSession(targetId);
                     const live = registry.get(targetId);
                     if (live) {
                       writeSessionInactive(targetId, false);
@@ -4454,6 +4138,16 @@ export function createHubServer({
           const hasAnswer =
             body.cancelled === true || typeof body.value === "string" || typeof body.confirmed === "boolean";
           if (!hasAnswer) throw new HttpError(400, "value, confirmed or cancelled is required", "invalid_ui_answer");
+          const pendingUi = typeof session.uiPending?.get === "function" ? session.uiPending.get(parts[4]) : null;
+          const maskedInput = pendingUi?.method === "input" && (pendingUi.masked === true || pendingUi.sensitive === true);
+          if (maskedInput && typeof body.value === "string" && !maskedUiAnswerTransportAllowed(req)) {
+            try {
+              session.answerUi(parts[4], { cancelled: true });
+            } catch {
+              // fail-closed：结算失败也不写回答案
+            }
+            throw new HttpError(403, "masked ui answer requires TLS or local request", "insecure_bridge_transport");
+          }
           try {
             session.answerUi(parts[4], body);
           } catch (err) {
@@ -4462,33 +4156,6 @@ export function createHubServer({
           return json(res, 200, { ok: true });
         }
 
-        // POST /v1/sessions/:id/bridge/:reqId  回答 sudo bridge 请求（confirm/password）
-        // body 严格三选一：{confirmed:boolean}（仅 confirm）| {password:string(1..1024)}（仅 password）| {cancelled:true}
-        // 未知/过期/已答 → 409 unknown_bridge_request（首个答案胜出）；形态/kind 不符 → 400 invalid_bridge_answer；
-        // password 答案不满足传输门 → 403 insecure_bridge_transport（fail-closed：不写回 pi，pending 以 error 结算）。
-        if (method === "POST" && leaf === "bridge" && parts[4]) {
-          const body = await readJsonBody(req);
-          const session = registry.get(sessionId);
-          if (!session) throw new HttpError(404, `session ${sessionId} is not live`, "not_live");
-          let answer;
-          try {
-            answer = normalizeBridgeAnswer(body);
-          } catch (err) {
-            throw new HttpError(err.statusCode ?? 400, err.message, err.code ?? "invalid_bridge_answer");
-          }
-          if (answer.mode === "password" && !bridgePasswordTransportAllowed(req)) {
-            if (typeof session.failBridge === "function") {
-              session.failBridge(parts[4], { error: "bridge password requires secure transport", outcome: "error" });
-            }
-            throw new HttpError(403, "bridge password requires TLS or local request", "insecure_bridge_transport");
-          }
-          try {
-            session.answerBridge(parts[4], body);
-          } catch (err) {
-            throw new HttpError(err.statusCode ?? 409, err.message, err.code ?? "unknown_bridge_request");
-          }
-          return json(res, 200, { ok: true });
-        }
       }
 
       // GET /v1/commands  (builtin 斜杠命令 + 扩展命令 / prompt 模板 / skill；缓存 5 min)

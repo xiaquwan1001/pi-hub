@@ -7,7 +7,7 @@
  * - `editor` 仍是 textarea（即使带 masked，不把多行文本改成密码框）；
  * - 阴控：删掉 masked 分支后同一判据必红。
  *
- * 纯 Node 假 DOM（与 test/bridge-client.mjs 同口径），不启浏览器、不联网。
+ * 纯 Node 假 DOM，不启浏览器、不联网。
  * 用法：node test/ui-request-masked.mjs
  */
 const SENTINEL = "S3NTINEL-UI-MASKED-pw-ui-request";

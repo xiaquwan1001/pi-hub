@@ -589,6 +589,7 @@ export function checkEventScopes({ events, srcFiles }) {
         ? "session"
         : null;
     if (!want) {
+      if (ev.status === "legacy") continue; // 契约 legacy 事件源码已无：由 analyzeWire 记 WARN
       fails.push(`事件 ${ev.type} 在服务端源码里找不到 emit/broadcast 落点（scope=${ev.scope} 无从核对）`);
     } else if (ev.scope !== want) {
       fails.push(`事件 ${ev.type} 的 scope 契约与投递路径不一致（契约 ${ev.scope}，源码 ${want}）`);
@@ -814,6 +815,45 @@ const PENDING_CLIENT_EVENTS = new Map([
 // 消费，合并窗口例外过期删除，表回到空。
 const PENDING_CLIENT_ENDPOINTS = new Map([
 ]);
+/**
+ * 服务端去插件化（unbind-plugin-server）退场的端点：契约条目按 T9 C-1/D19 冻结保留
+ * （`endpoints.json` 字节与 `protocolVersion=1` 不变，web/android 旧客户端仍可解析），
+ * 但服务端路由已物理删除。与 `legacy` 同口径：契约在、源码无 ⇒ WARN（不是 FAIL）。
+ * 仅按完整 key（`METHOD /path`）精确登记；新退场端点须在此写清理由。
+ */
+const SERVER_UNBOUND_ENDPOINTS = new Map([
+  ["GET /v1/plugins/search", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
+  ["POST /v1/plugins/install", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
+  ["POST /v1/plugins/remove", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
+  ["GET /v1/subagents", "去插件化：子代理面板端点退场（契约冻结保留）"],
+  ["POST /v1/subagents/*/steer", "去插件化：子代理插话端点退场（契约冻结保留）"],
+]);
+/** 服务端去插件化退场端点附属的错误码（契约冻结保留；源码已无 ⇒ WARN 而非 FAIL，与 legacy 同口径）。 */
+const SERVER_UNBOUND_ERROR_CODES = new Set([
+  "brief_too_large",
+  "brief_too_short",
+  "from_not_found",
+  "old_busy",
+  "same_session",
+  "not_alive",
+  "not_steerable",
+  "read_only_session",
+  "server_no_steer",
+  "steer_rejected",
+  "unknown_run",
+  "invalid_boot_content",
+  "workspace_not_found",
+  "boot_read_failed",
+  "boot_write_failed",
+  "boot_validator_unavailable",
+  "invalid_plugin_query",
+  "invalid_plugin_source",
+  "plugin_not_installed",
+  "plugin_operation_busy",
+  "plugin_search_failed",
+  "plugin_install_failed",
+  "plugin_remove_failed",
+]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
 
@@ -880,6 +920,7 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
   for (const e of errors) {
     if (srcCodes.has(e.code)) continue;
     if (e.status === "legacy") warns.push(`契约声明 legacy 错误码、源码已无：${e.code}`);
+    else if (SERVER_UNBOUND_ERROR_CODES.has(e.code)) warns.push(`契约错误码服务端已退场：${e.code}（去插件化，契约冻结保留）`);
     else fails.push(`契约有错误码、源码没有：${e.code}`);
   }
   // 错误码：客户端
@@ -929,6 +970,7 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
   for (const [k, e] of contractKeys) {
     if (sourceKeys.has(k)) continue;
     if (e.status === "legacy") warns.push(`契约声明 legacy 端点、源码已无：${k}`);
+    else if (SERVER_UNBOUND_ENDPOINTS.has(k)) warns.push(`契约端点服务端已退场：${k}（${SERVER_UNBOUND_ENDPOINTS.get(k)}）`);
     else fails.push(`契约有端点、源码没有：${k}（${e.id}${e.status === "internal" ? "，internal 也须存在" : ""}）`);
   }
 
@@ -2238,7 +2280,6 @@ function checkProtocolSemantics({ contractDoc, healthEndpoint, events, serverCap
 // 抽取顶层键（真实源码文本，不是手抄期望）。锚点缺失 = FAIL（迫使源码形状变化时同步契约）。
 const SCHEMA_WITNESSES_SOURCE = Object.freeze([
   { id: "session-detail", file: "server.mjs", needle: "session: live ? live.snapshot() : null", path: "" },
-  { id: "session-detail", file: "server.mjs", needle: "session: null,", path: "", label: "child" },
   { id: "session-detail", file: "server.mjs", needle: "alive: true, mode: plan.mode", path: "viewer", label: "viewer" },
   { id: "session-detail", file: "pi-session.mjs", needle: "extensions: this.extensionsSnapshot(),", path: "session", label: "live snapshot" },
   { id: "session-detail", file: "attached-session.mjs", needle: "ownerPid: this.owner?.pid ?? null,", path: "session", label: "attached snapshot" },
@@ -2478,7 +2519,6 @@ async function runtimeSchemaWitnesses(HUB) {
   const add = (id, label, value) => samples.push({ id, label, value });
   const importSrc = (file) => import(pathToFileURL(path.join(HUB, "src", file)).href);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "check-protocol-witness-"));
-  const savedValidatorEnv = process.env.PI_HUB_BOOT_VALIDATE_BIN;
   try {
     // session-marks：真实 buildMarks
     {
@@ -2674,64 +2714,7 @@ async function runtimeSchemaWitnesses(HUB) {
       });
       add("devices-revoke", "revoked", { ok: true, device });
     }
-    // ops-boot-list / workspaces-boot-inbox：真实 boot-config 读写（validator 故意指向不存在路径 → 诚实降级）
-    {
-      const boot = await importSrc("boot-config.mjs");
-      process.env.PI_HUB_BOOT_VALIDATE_BIN = path.join(tmpRoot, "no-such-validator");
-      const configDir = path.join(tmpRoot, "config");
-      fs.mkdirSync(configDir, { recursive: true });
-      add("ops-boot-list-get", "validator-unavailable", await boot.readBootList({ configDir }));
-      add(
-        "ops-boot-list-put",
-        "validateOnly",
-        await boot.saveBootList({
-          configDir,
-          body: { listContent: "proj /home/u/proj\n", aliasesContent: "p /home/u/proj\n", validateOnly: true },
-        }),
-      );
-      const workspace = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, "ws-")));
-      const autoStateRoot = path.join(tmpRoot, "auto");
-      add("workspaces-boot-inbox-get", "absent", await boot.readBootInbox({ rawCwd: workspace, knownCwds: [workspace], autoStateRoot }));
-      add(
-        "workspaces-boot-inbox-put",
-        "saved",
-        await boot.saveBootInbox({
-          rawCwd: workspace,
-          knownCwds: [workspace],
-          body: { content: "- 开机后先跑测试\n" },
-          autoStateRoot,
-        }),
-      );
-    }
-    // plugins-search / install / remove：真实 createPluginOps（注入假执行器与插件快照）
-    {
-      const ops = await importSrc("plugin-boundary/ops.mjs");
-      const agentDir = path.join(tmpRoot, "plugins-agent");
-      fs.mkdirSync(agentDir, { recursive: true });
-      const describePlugins = () => ({
-        host: {
-          agentDir,
-          settingsPackages: [],
-          extensions: [],
-          npmPackages: [],
-          localPackages: [],
-          counts: { skills: 0, prompts: 0, themes: 0, mcpServers: 0 },
-          errors: [],
-        },
-        hub: { loaded: [], extras: [], source: "default" },
-        clientIntegrationPoints: [],
-      });
-      const run = async () => ({ code: 0, stdout: "", stderr: "", timedOut: false });
-      const pluginOps = ops.createPluginOps({ agentDir, piBin: "pi", describePlugins, run });
-      add("plugins-search", "github", await pluginOps.search("owner/repo"));
-      add("plugins-install", "installed", await pluginOps.install("npm:demo-pkg"));
-      fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:demo-pkg"] }));
-      add("plugins-install", "already-installed", await pluginOps.install("npm:demo-pkg"));
-      add("plugins-remove", "removed", await pluginOps.remove("npm:demo-pkg"));
-    }
   } finally {
-    if (savedValidatorEnv === undefined) delete process.env.PI_HUB_BOOT_VALIDATE_BIN;
-    else process.env.PI_HUB_BOOT_VALIDATE_BIN = savedValidatorEnv;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
   return samples;
