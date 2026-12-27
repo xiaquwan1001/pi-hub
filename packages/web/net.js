@@ -53,7 +53,7 @@ function headerOf(headers, name) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(status, code, message, hint, data, { retryable = null, retryAfterMs = null } = {}) {
     super(message || `HTTP ${status}`);
     this.status = status;

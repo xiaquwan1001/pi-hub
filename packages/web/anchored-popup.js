@@ -71,21 +71,22 @@ function positionPopup(el, anchor, options) {
     left = Math.max(4, Math.min(anchor.x ?? 0, vp.width - width - 4));
     top = Math.max(4, Math.min(anchor.y ?? 0, vp.height - height - 4));
     if (el.dataset) delete el.dataset.anchor;
-    return;
-  }
-  const rect = anchor?.getBoundingClientRect?.() ?? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-  if (options.place === "below") {
-    left = Math.max(4, Math.min(rect.left ?? 0, vp.width - width - 4));
-    top = Math.max(4, Math.min((rect.bottom ?? 0) + 4, vp.height - height - 4));
   } else {
-    const pos = menuPlacement(rect, size, vp);
-    left = pos.left;
-    top = pos.top;
-    if (el.dataset) el.dataset.placement = pos.placement;
+    const rect = anchor?.getBoundingClientRect?.() ?? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    if (options.place === "below") {
+      left = Math.max(4, Math.min(rect.left ?? 0, vp.width - width - 4));
+      top = Math.max(4, Math.min((rect.bottom ?? 0) + 4, vp.height - height - 4));
+    } else {
+      const pos = menuPlacement(rect, size, vp);
+      left = pos.left;
+      top = pos.top;
+      if (el.dataset) el.dataset.placement = pos.placement;
+    }
+    if (el.dataset) el.dataset.anchor = anchor?.id ?? "";
   }
+  // 点锚点（消息长按/右键 #ctx-menu）与元素锚点都必须写回定位；此前点锚点提前 return 导致 left 恒 -9999px。
   el.style.left = `${Math.round(left)}px`;
   el.style.top = `${Math.round(top)}px`;
-  if (el.dataset) el.dataset.anchor = anchor?.id ?? "";
 }
 
 function closeOnOutsidePointer(event) {

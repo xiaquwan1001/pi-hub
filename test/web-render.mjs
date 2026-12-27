@@ -6532,6 +6532,8 @@ const SCENARIO_RW6 = `(async () => {
       userBubble.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
       await wait(430);
       rUser.menu = menuState();
+      const um = $("ctx-menu");
+      rUser.pos = um ? { left: um.style.left, top: um.style.top } : null;
       userBubble.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 }));
       await wait(40);
@@ -6942,9 +6944,10 @@ function rwRenderChecks(obs) {
     err(r6) || JSON.stringify(r6?.rTool),
   );
   add(
-    "RW6：触屏长按用户气泡（400ms）→ 自定义消息菜单出现（含复制全部）并点外关闭",
+    "RW6：触屏长按用户气泡（400ms）→ 自定义消息菜单出现（含复制全部，点锚点定位到视口内而非 -9999px）并点外关闭",
     r6?.rUser?.found === true && r6?.rUser?.menu?.open === true &&
       Array.isArray(r6?.rUser?.menu?.acts) && r6.rUser.menu.acts.includes("copy") &&
+      r6?.rUser?.pos?.left !== "-9999px" && Number.parseFloat(r6?.rUser?.pos?.left) >= 0 &&
       r6?.rUser?.closed === true,
     err(r6) || JSON.stringify(r6?.rUser),
   );

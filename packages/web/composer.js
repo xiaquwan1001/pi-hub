@@ -4,7 +4,7 @@ import {
   $, COMMAND_TTL_MS, IMAGE_MAX_EDGE, IMAGE_QUALITY, clearQueue, dequeueAll, dropQueuedAttachments,
   queuedAttachmentSnapshot, recordQueuedAttachments, restoreRestoredAttachments, state, store, STORE_KEYS, unstore,
 } from "./state.js";
-import { api, refreshStats, toast } from "./net.js";
+import { ApiError, api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { applyLocalLiveStatus, becomeLive, loadSessions, openSession, setSubText } from "./sessions.js";

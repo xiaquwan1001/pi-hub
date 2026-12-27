@@ -5544,6 +5544,8 @@ html.pihub-shell .bubble {
 }
 html.pihub-shell .msg.user .bubble {
   max-width: 88%;
+  /* 用户气泡固定深底 #1c2a44；薄壳 Light 主题下 --fg 为深色，显式浅色保证可读。 */
+  color: #eef2f8;
 }
 
 html.pihub-shell .composer {
