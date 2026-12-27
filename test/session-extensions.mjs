@@ -4,8 +4,8 @@
  *
  * 语义（唯一真源 `src/pi-args.mjs#extensionPlan`）：
  *   - 字段缺省 ⇒ 保持进程 env `PI_HUB_EXTENSIONS` 旧行为（all / explicit / none）；
- *   - `"none"` ⇒ `--no-extensions` + hub 自带 `hub-tree`/`hub-sudo-gate`（不加载用户/自动发现扩展，
- *     也不加载 better-custom-provider）；`/tree <entryId>` 与 sudo gate 在 none 下仍可用；
+ *   - `"none"` ⇒ `--no-extensions` + hub 自带 `hub-tree`（不加载用户/自动发现扩展，
+ *     也不加载 better-custom-provider）；`/tree <entryId>` 在 none 下仍可用；
  *   - `"all"` ⇒ 与 env 默认 all 同口径（不加 `--no-extensions`）；
  *   - 非法值（含 null / 大小写变体 / 非字符串）⇒ `400 invalid_session`；
  *   - 只影响新 spawn；已 live 复用回实际 mode；attached 诚实回 `controllable:false`（不可控）。
@@ -115,7 +115,6 @@ const SRC_DIR = process.env.PI_HUB_EXT_SRC ? path.resolve(process.env.PI_HUB_EXT
 
 const {
   HUB_TREE_EXTENSION,
-  HUB_SUDO_GATE_EXTENSION,
   extensionPlan,
   isSessionExtensions,
   piArgs,
@@ -148,20 +147,20 @@ try {
       !isSessionExtensions(true),
   );
 
-  // 正控：per-session none ⇒ --no-extensions 且仍含 hub-tree + hub-sudo-gate
+  // 正控：per-session none ⇒ --no-extensions 且仍含 hub-tree（sudo gate 已随去插件化删除）
   {
     const args = piArgs({ extensions: "none" });
     const e = extValues(args);
     const plan = extensionPlan({ session: "none" });
     check("none：piArgs 含 --no-extensions", args.includes("--no-extensions"), args.join(" "));
     check(
-      "none：piArgs 的 -e 恰为 hub-tree + hub-sudo-gate（不加载 better-custom-provider/用户扩展）",
-      e.length === 2 && e.includes(HUB_TREE_EXTENSION) && e.includes(HUB_SUDO_GATE_EXTENSION) && !e.some((p) => p.includes("better-custom-provider")),
+      "none：piArgs 的 -e 恰为 hub-tree（不加载 better-custom-provider/用户扩展/hub-sudo-gate）",
+      e.length === 1 && e.includes(HUB_TREE_EXTENSION) && !e.some((p) => p.includes("better-custom-provider") || p.includes("hub-sudo-gate")),
       JSON.stringify(e),
     );
     check(
       "none：extensionPlan mode=none 且 hubExtensions=true",
-      plan.mode === "none" && plan.hubExtensions === true && plan.extensions.includes(HUB_TREE_EXTENSION) && plan.extensions.includes(HUB_SUDO_GATE_EXTENSION),
+      plan.mode === "none" && plan.hubExtensions === true && plan.extensions.length === 1 && plan.extensions.includes(HUB_TREE_EXTENSION),
       JSON.stringify(plan),
     );
   }
@@ -171,8 +170,8 @@ try {
     process.env.PI_HUB_EXTENSIONS = "/tmp/user-ext-a.ts:/tmp/user-ext-b.ts";
     const e = extValues(piArgs({ extensions: "none" }));
     check(
-      "none：覆盖 env explicit，不加载用户扩展路径，仍加载 hub 两个扩展",
-      e.length === 2 && e.includes(HUB_TREE_EXTENSION) && e.includes(HUB_SUDO_GATE_EXTENSION) && !e.includes("/tmp/user-ext-a.ts"),
+      "none：覆盖 env explicit，不加载用户扩展路径，仍加载 hub-tree 扩展",
+      e.length === 1 && e.includes(HUB_TREE_EXTENSION) && !e.includes("/tmp/user-ext-a.ts"),
       JSON.stringify(e),
     );
   }
@@ -184,7 +183,7 @@ try {
     const def = piArgs({});
     const all = piArgs({ extensions: "all" });
     check("all：与缺省（env 默认 all）参数逐字一致", JSON.stringify(all) === JSON.stringify(def), `${all.join(" ")} vs ${def.join(" ")}`);
-    check("all：不含 --no-extensions 且含 hub 两个扩展", !all.includes("--no-extensions") && extValues(all).includes(HUB_TREE_EXTENSION) && extValues(all).includes(HUB_SUDO_GATE_EXTENSION));
+    check("all：不含 --no-extensions 且含 hub-tree 扩展", !all.includes("--no-extensions") && extValues(all).includes(HUB_TREE_EXTENSION));
 
     process.env.PI_HUB_EXTENSIONS = "off";
     const forced = piArgs({ extensions: "all" });
@@ -206,7 +205,7 @@ try {
     const args = piArgs({});
     check(
       "缺省 env=explicit：旧行为不回归（配置路径 + 补 hub 扩展）",
-      JSON.stringify(extValues(args)) === JSON.stringify(["/tmp/a.ts", HUB_TREE_EXTENSION, HUB_SUDO_GATE_EXTENSION]),
+      JSON.stringify(extValues(args)) === JSON.stringify(["/tmp/a.ts", HUB_TREE_EXTENSION]),
       JSON.stringify(extValues(args)),
     );
   }

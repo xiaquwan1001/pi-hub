@@ -1203,67 +1203,6 @@ const callsText = (s) => s.calls.map((c) => `${c.name}:${c.message ?? ""}`);
     `${r.status} ${pick(r.body)} held=${queueStateOf(s).held}`,
   );
 }
-{
-  // 子会话只读：登记一个子会话（最小夹具），queue/move 必须 409 read_only_session
-  const P = "aaaaaaaa-0000-4000-8000-000000000001";
-  const CHILD = "aaaaaaaa-0000-4000-8000-000000000002";
-  const RUN = "aaaaaaaa-0000-4000-8000-000000000011";
-  const NOW = Date.UTC(2026, 11, 19, 4, 0, 0);
-  const parentFile = path.join(PROJECT, `${new Date(NOW).toISOString().replace(/[:.]/g, "-")}_${P}.jsonl`);
-  const childRoot = parentFile.replace(/\.jsonl$/, "");
-  const childFile = path.join(childRoot, RUN, "run-0", "session.jsonl");
-  fs.mkdirSync(path.dirname(childFile), { recursive: true });
-  fs.writeFileSync(
-    parentFile,
-    [
-      { type: "session", id: P, cwd: "/tmp/proj", timestamp: new Date(NOW).toISOString() },
-      {
-        type: "message",
-        id: "p1",
-        timestamp: new Date(NOW + 1000).toISOString(),
-        message: {
-          role: "toolResult",
-          toolCallId: "call_0",
-          toolName: "subagent",
-          isError: false,
-          content: [{ type: "text", text: `Status target: active runs\n\n- ${RUN}\n complete` }],
-        },
-      },
-    ].map((r) => JSON.stringify(r)).join("\n") + "\n",
-  );
-  fs.writeFileSync(
-    childFile,
-    [
-      { type: "session", id: CHILD, cwd: "/tmp/proj", parentSession: parentFile, timestamp: new Date(NOW).toISOString() },
-      { type: "message", id: "m1", timestamp: new Date(NOW + 1000).toISOString(), message: { role: "user", content: [{ type: "text", text: "子会话问题" }] } },
-    ].map((r) => JSON.stringify(r)).join("\n") + "\n",
-  );
-  const runDir = path.join(RUNS, RUN);
-  fs.mkdirSync(runDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(runDir, "status.json"),
-    JSON.stringify({
-      lifecycleArtifactVersion: 3,
-      runId: RUN,
-      sessionId: parentFile,
-      mode: "single",
-      state: "complete",
-      cwd: "/tmp/proj",
-      startedAt: NOW,
-      lastUpdate: NOW,
-      steps: [{ agent: "worker", label: "lane", status: "complete", sessionFile: childFile }],
-    }),
-  );
-  const reg = await api("GET", `/v1/subagents?session=${encodeURIComponent(P)}&agents=1`);
-  check("K5 子会话夹具登记成功（agents=1 带 childSessionId）", reg.status === 200 && reg.body.agents?.some((a) => a.childSessionId === CHILD), `${reg.status} ${pick(reg.body)}`);
-  const r = await move(CHILD, { from: { kind: "steering", index: 0 }, to: { kind: "steering", index: 1 } });
-  check(
-    "K6 子会话只读：POST queue/move → 409 read_only_session",
-    r.status === 409 && r.body?.error?.code === "read_only_session",
-    `${r.status} ${pick(r.body)}`,
-  );
-}
-
 // ============================================================
 // L. user_message 到达即对账清队列影子（pi 漏发/滞后 queue_update 的兜底）
 // ============================================================

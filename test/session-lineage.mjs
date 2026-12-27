@@ -6,9 +6,10 @@
  *   1) `parentSessionIdOf`：pi 会话头 `parentSession`（父会话文件绝对路径）→ 父 id 的解析口径（正常/坏/无）；
  *   2) `sessionLineage`（纯函数）：仅 pi / 仅 hub / 两者 / 混合链 / 环 / depth 上限 / kind / goal 截断+缺省；
  *   3) 索引 + 路由：夹具 JSONL 里的 `parentSession` 出现在 `/v1/sessions` 行的 `lineage`，平铺字段仍在；
- *   4) 广播：`POST /v1/sessions`、`POST /v1/handoff` 201 发 `session_added`；200 幂等重放不发。
+ *   4) 广播：`POST /v1/sessions` 发 `session_added`；`/v1/handoff` 路由已随服务端去插件化退场
+ *      （契约 legacy 条目保留，路由回 404 no_route）。
  *
- * 隔离：`PI_HUB_CONFIG_DIR` / 会话库都指到 tmp（同 `test/handoff.mjs` 的口径），不碰 6768 主实例。
+ * 隔离：`PI_HUB_CONFIG_DIR` / 会话库都指到 tmp，不碰 6768 主实例。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -336,22 +337,11 @@ try {
   const listed = await api("GET", "/v1/sessions?hide_empty=1&limit=50");
   check("GET /v1/sessions?hide_empty=1 能列到刚建的会话", (listed.body?.sessions ?? []).some((r) => r.id === B), String(B));
 
-  // 广播：handoff 201 ⇒ session_added(handoff)，lineage 带 kind/goal
-  const handoffBody = { from: A, brief: "把剩余 CRC 校验与重试上限接着做完，旧会话已改好 ranged request。", goal: "接手 CRC", kind: "tool" };
-  const first = await api("POST", "/v1/handoff", handoffBody);
-  check("POST /v1/handoff ⇒ 201", first.status === 201, `${first.status} ${JSON.stringify(first.body?.error ?? null)}`);
-  const addedHandoff = await sse.next((e) => e.type === "session_added");
-  check("handoff 201 ⇒ session_added(handoff)", addedHandoff?.reason === "handoff" && addedHandoff.session?.id === first.body?.id, JSON.stringify(addedHandoff ?? null));
-  check("handoff 的 lineage：parentId/relation/source/kind/goal 齐全",
-    addedHandoff?.lineage?.parentId === A && addedHandoff.lineage.relation === "handoff" && addedHandoff.lineage.source === "hub" &&
-      addedHandoff.lineage.kind === "tool" && addedHandoff.lineage.goal === "接手 CRC",
-    JSON.stringify(addedHandoff?.lineage ?? null));
-
-  // 200 幂等重放：不重复广播
-  const again = await api("POST", "/v1/handoff", handoffBody);
-  check("同一 body 重放 ⇒ 200 dedupe", again.status === 200 && again.body?.dedupe === true, String(again.status));
-  const noDup = await sse.next((e) => e.type === "session_added", 400);
-  check("200 幂等重放不广播 session_added", noDup === null, JSON.stringify(noDup));
+  // 去插件化：/v1/handoff 路由已退场（契约 legacy 条目按冻结保留，但服务端不再提供）
+  const handoffGone = await api("POST", "/v1/handoff", { from: A, brief: "legacy route removed" });
+  check("POST /v1/handoff 已退场 ⇒ 404 no_route（不广播 session_added）", handoffGone.status === 404 && handoffGone.body?.error?.code === "no_route", `${handoffGone.status} ${JSON.stringify(handoffGone.body?.error ?? null)}`);
+  const noDup = await sse.next((e) => e.type === "session_added", 300);
+  check("退场路由不广播 session_added", noDup === null, JSON.stringify(noDup));
 
   await sse.close();
 } finally {

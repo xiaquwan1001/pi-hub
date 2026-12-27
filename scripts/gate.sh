@@ -274,8 +274,6 @@ case "$MODE" in
     # per-session 锁/帧合并/回滚/disposition 校验，各自带 --selftest 坏样本（坏实现必红）。
     run_step "queue-ops" 120 node "$HUB/test/queue-ops.mjs"
     run_step "queue-ops:selftest" 120 node "$HUB/test/queue-ops.mjs" --selftest
-    # 插件管理（服务端 lane）：query/source 归一化 + npm/git/pi 命令 argv 断言（假 run）+ search→install→remove 端到端
-    run_step "plugin-ops" 180 node "$HUB/test/plugin-ops.mjs"
     run_step "queue-move" 180 node "$HUB/test/queue-move.mjs"
     run_step "queue-move:selftest" 180 node "$HUB/test/queue-move.mjs" --selftest
     # 生成物漂移（decouple-r3 G6）：web 常量/lock、安卓常量/夹具快照/lock 必须与契约逐字节同步。
@@ -341,16 +339,6 @@ case "$MODE" in
     run_step "ui-request-masked" 120 node "$HUB/test/ui-request-masked.mjs"
     # T9 第二阶段：ui_request 回答端点 HTTP 安全断言（401/CSRF 403/非法体 400/未知 409/掩码哨兵/post-answer 不可重放）
     run_step "ui-answer-endpoint" 180 node "$HUB/test/ui-answer-endpoint.mjs"
-    # sudo-bridge-r1 Lane1：bridge socket server 帧/绑定/超时/env 卫生/密码哨兵红线（全 tmp 夹具，不 spawn 真 pi）
-    run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
-    # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
-    run_step "bridge-endpoint" 300 node "$HUB/test/bridge-endpoint.mjs"
-    # sudo-bridge-r1 Lane3：web/android 掩码审批 UI 静/动态门（type=password / PasswordVisualTransformation / 哨兵红线 / 阴控）
-    run_step "bridge-client" 180 node "$HUB/test/bridge-client.mjs"
-    # sudo-bridge-r1 Lane4：降级扩展 hide+block（mock pi 单测 + 真 pi RPC 冒烟，不调模型）
-    run_step "sudo-gate" 180 node "$HUB/test/sudo-gate.mjs"
-    # sudo-bridge-r1 Lane4：真 pi 端到端（本地 mock provider；bridge 正控+阴控/哨兵红线）
-    run_step "bridge-e2e" 300 node "$HUB/test/bridge-e2e.mjs"
     # attachment-cross-client-visibility-r1：图片材料化 + history/SSE attachments 投影 + 阴控
     run_step "attachments-cross" 180 node "$HUB/test/attachments-cross.mjs"
     run_step "attachments-cross:selftest" 180 node "$HUB/test/attachments-cross.mjs" --selftest
@@ -384,10 +372,6 @@ case "$MODE" in
     # 非法值 400 invalid_session、attached 诚实不可控 + 4 类坏样本自证
     run_step "session-extensions" 180 node "$HUB/test/session-extensions.mjs"
     run_step "session-extensions:selftest" 300 node "$HUB/test/session-extensions.mjs" --selftest
-    # boot-GUI hub 侧 R3（user-todo-20261222）：boot-list / boot-inbox 窄端点（operator 门+CSRF、路径/符号链接 403、
-    # 原子写+`.bak`、validateOnly 不落盘、plugin 校验器不可用/旧版/超时/非 JSON 诚实降级）+ web 面板（接线+假 DOM）
-    run_step "boot-gui" 300 node "$HUB/test/boot-gui.mjs"
-    run_step "boot-gui:selftest" 420 node "$HUB/test/boot-gui.mjs" --selftest
     run_step "web-boot-panel" 180 node "$HUB/test/web-boot-panel.mjs"
     run_step "web-boot-panel:selftest" 240 node "$HUB/test/web-boot-panel.mjs" --selftest
     # 原生 pi 模型/网关配置读写（client-pi-config-r1）：脱敏摘要 + 网关 URL/key 写回（operator 门+CSRF+rev 乐观锁、
@@ -397,12 +381,8 @@ case "$MODE" in
     # 消息意外终止/错误收尾投影（user-todo-20261222 R5）：四条投影透传 errorMessage + 空 content error 行不丢 + 删透传阴控必红
     run_step "termination" 240 node "$HUB/test/termination.mjs"
     run_step "termination:selftest" 300 node "$HUB/test/termination.mjs" --selftest
-    # hub 侧交接服务（hub-handoff-r1）：POST/GET /v1/handoff 契约（code 全集/kickoff/dedupe/stopOld/血缘）
-    run_step "handoff" 240 node "$HUB/test/handoff.mjs"
     # D22 Phase 3（D23 Q7/Q4）：POST /v1/sessions/:id/command 审计元数据（仅元数据、无参数原文/秘密）+ 窄令牌 sessionToken:false 回归
     run_step "command-audit" 240 node "$HUB/test/command-audit.mjs"
-    # 夜间接力调用链（pi-relay take/close/status 用到的 hub 面）：handoff(kind=relay)/settings/sessions/lease/boot + 契约声明
-    run_step "nightly-relay-contract" 240 node "$HUB/test/nightly-relay-contract.mjs"
     # `POST /v1/sessions` 幂等键（dup-session-send-r1）：同 auth+clientRequestId 短窗口去重，
     # 顺序/并发重复只建一次、不同 key 各自建、失败可重试；+ selftest 三组坏样本必红。
     run_step "session-create-idem" 120 node "$HUB/test/session-create-idem.mjs"
@@ -424,7 +404,7 @@ case "$MODE" in
     # hub 本地判活（插件侧保活已退役）：active 永不回收 + settled 即时释放 + 协议字段形状兼容 + 5 类阴控
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
     run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
-    # 判活回收 × handoff 联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handoff + 4 类阴控
+    # 判活回收 × 交棒血缘联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handedOffTo + 阴控
     run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
     run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
     # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
@@ -456,10 +436,9 @@ case "$MODE" in
     # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
     run_step "session-deleted" 300 node "$HUB/test/session-deleted.mjs"
     run_step "session-deleted:selftest" 420 node "$HUB/test/session-deleted.mjs" --selftest
-    # 回滚/树历史/子代理血缘（hub-rewind-tree-r1 server lane）：
+    # 回滚/树历史（hub-rewind-tree-r1 server lane）：
     #   `/tree <entryId>` 同会话原地换叶（假 live session，不 spawn pi；selftest 坏样本「改回 fork」）；
-    #   历史按树活动路径（纯文件；selftest 坏样本「改回线性 / leaf 取错」）；
-    #   fork 子代理祖先归属 + 活跃子代理 fork 409（夹具 run 根；selftest 坏样本「exact-id / 只认当前 root / 删越界检查」）。
+    #   历史按树活动路径（纯文件；selftest 坏样本「改回线性 / leaf 取错」）。
     run_step "rewind-tree" 180 node "$HUB/test/rewind-tree.mjs"
     run_step "rewind-tree:selftest" 300 node "$HUB/test/rewind-tree.mjs" --selftest
     # rewind-any-point-r1：`/tree <entryId>` 放开任意 entry（before/at 落点语义、幂等 unchanged、悬挂 toolCall
@@ -479,20 +458,9 @@ case "$MODE" in
     run_step "rewind-live-ring:selftest" 480 node "$HUB/test/rewind-live-ring.mjs" --selftest
     run_step "history-tree" 120 node "$HUB/test/history-tree.mjs"
     run_step "history-tree:selftest" 180 node "$HUB/test/history-tree.mjs" --selftest
-    run_step "subagents-fork-lineage" 180 node "$HUB/test/subagents-fork-lineage.mjs"
-    run_step "subagents-fork-lineage:selftest" 300 node "$HUB/test/subagents-fork-lineage.mjs" --selftest
-    # 子代理 steer 端点（dispatch-r6 S1）：临时 hub + 夹具 run 根，自带 --selftest 三组坏样本；
-    # 跑法必须 `env -u PI_SUBAGENT_CHILD`（否则 pi-subagents 自禁用，命令表里没 `subagents-steer`）。
-    run_step "subagent-steer" 420 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs"
-    run_step "subagent-steer:selftest" 900 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs" --selftest
-    # 子代理只读计数/面板口径（V1/V2：归属/判活/容器展开/坏样本自证）；夹具全在 .tmp-tests
-    run_step "subagents" 300 node "$HUB/test/subagents.mjs"
     # 管理面（重启/自更新/中断恢复）单测 + 路由端到端 + 阴控 —— 重启交接链同源
     run_step "admin" 420 node "$HUB/test/admin.mjs"
     run_step "restart-resume" 240 node "$HUB/test/restart-resume.mjs"
-    # restart-subagent-handoff-r1：采集/复核/prompt 注入/状态机 + --selftest 坏样本必红
-    run_step "restart-handoff" 240 node "$HUB/test/restart-handoff.mjs"
-    run_step "restart-handoff:selftest" 420 node "$HUB/test/restart-handoff.mjs" --selftest
     step_contract_check
     ;;
 esac

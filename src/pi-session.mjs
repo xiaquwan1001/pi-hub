@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
-import { BridgeServer, BRIDGE_UNKNOWN_REQUEST_CODE, liveSessionEnv, sudoBridgeDisabled } from "./plugin-boundary/index.mjs";
+import { liveSessionEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
@@ -149,7 +149,7 @@ export function unknownEventStats() {
 
 /**
  * 子进程插件 env（`liveSessionEnv`）的唯一实现已迁入 `./plugin-boundary/env.mjs`，
- * 这里只保留旧导出名防断链（`test/boot-flag.mjs` / `test/handoff.mjs` / `test/bridge-server.mjs` 仍从本模块取）。
+ * 这里只保留旧导出名防断链（`test/boot-flag.mjs` / `test/plugin-boundary.mjs` 仍从本模块取）。
  */
 export { liveSessionEnv };
 
@@ -163,24 +163,6 @@ let hubBaseUrl = null;
 /** server 绑定端口后调用（`http://<host>:<port>`，通配监听已归一成回环）。 */
 export function setHubBaseUrl(url) {
   hubBaseUrl = typeof url === "string" && /^https?:\/\//.test(url) ? url : null;
-}
-
-/**
- * BridgeServer 结算 info → 契约 `bridge_resolved.outcome` 枚举：
- * confirmed / declined / password_provided / cancelled / timeout / peer_closed / error。
- * BridgeServer 对“成功答复”统一记 `answered`，这里按 method 区分 confirm / password（不含密码）。
- */
-function bridgeResolvedOutcome(res) {
-  const outcome = String(res?.outcome ?? "");
-  if (outcome === "answered") {
-    if (res?.method === "password") return "password_provided";
-    if (res?.method === "confirm") return "confirmed";
-    return "error";
-  }
-  if (outcome === "declined" || outcome === "cancelled" || outcome === "timeout" || outcome === "peer_closed" || outcome === "error") {
-    return outcome;
-  }
-  return "error";
 }
 
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
@@ -208,7 +190,7 @@ export class LiveSession {
      * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
      */
     this.hubToken = opts.token ?? (opts.noToken === true ? null : mintSessionToken(this.id));
-    /** hub 的 base URL（`PI_HUB_URL`，只进子进程 env）：插件据此调 `/v1/handoff`。 */
+    /** hub 的 base URL（`PI_HUB_URL`，只进子进程 env）：插件据此找 hub 的通用 HTTP 面（原 `/v1/handoff` 路由已退场）。 */
     this.hubUrl = typeof opts.url === "string" ? opts.url : hubBaseUrl;
     /**
      * 会话首条用户消息（截断 `PREVIEW_MAX`）。会话列表里「未命名会话」的标题来源：
@@ -245,8 +227,6 @@ export class LiveSession {
     this.uiPending = new Map();
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
-    /** 会话级 sudo bridge（`src/plugin-boundary/sudo-bridge.mjs`，DESIGN sudo-bridge-r1 §3.2）：仅 LiveSession spawn 时创建。 */
-    this.bridge = null;
     this.child = null;
     /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
     this.childExited = false;
@@ -317,48 +297,9 @@ export class LiveSession {
     throw err;
   }
 
-  /**
-   * 创建并启动会话级 sudo bridge（spawn 前）。
-   * sudo bridge 显式关闭（`env off`）/ Windows / 不支持 / listen 失败一律返回 null，由 liveSessionEnv 走 gate 降级，
-   * 不阻止会话启动。
-   */
-  async #startBridge() {
-    if (sudoBridgeDisabled(process.env)) return null;
-    let candidate = null;
-    try {
-      candidate = new BridgeServer({
-        // token 启动时随机且不随 rekey 变化（不用可变的 session.id）。
-        token: randomBytes(16).toString("hex"),
-        sessionId: this.id,
-        getActiveTools: () => this.activeTools,
-        // bridge 请求/结算转发为 SSE 事件（字段严格按契约，绝不含密码）。
-        onRequest: (req) => this.#emitBridgeRequest(req),
-        onResolved: (res) => this.#emitBridgeResolved(res),
-        log: (...args) => this.log("bridge", ...args),
-      });
-      if (!candidate.supported) {
-        candidate.close();
-        return null;
-      }
-      await candidate.listen();
-      this.log("bridge listening", this.id);
-      return candidate;
-    } catch (err) {
-      this.log("bridge unavailable", this.id, err?.code ?? err?.message ?? "error");
-      try {
-        candidate?.close();
-      } catch {
-        // ignore
-      }
-      return null;
-    }
-  }
-
   async start() {
     // spawn 前先问一次指针：桌面 TUI 正开着这份会话时提前 409，而不是起一个写者去写坏文件。
     this.#assertOwnerFree();
-    // sudo bridge 必须在 spawn 前就绪，子进程 `session_start` 才看得到 4 个 env（§1.1 评估时机）。
-    this.bridge = await this.#startBridge();
     // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
     const extensionPlanNow = extensionPlan({ session: this.extensionsRequested });
     this.extensionsPlan = { mode: extensionPlanNow.mode, hubExtensions: extensionPlanNow.hubExtensions };
@@ -377,9 +318,6 @@ export class LiveSession {
           boot: this.boot,
           token: this.hubToken,
           url: this.hubUrl,
-          bridge: this.bridge
-            ? { active: true, socketPath: this.bridge.path, token: this.bridge.token }
-            : { active: false },
         },
         process.env,
       ),
@@ -619,7 +557,13 @@ export class LiveSession {
       }
     }, ttlMs);
     timer.unref?.();
-    this.uiPending.set(rec.id, { method: rec.method, at: Date.now(), timer });
+    this.uiPending.set(rec.id, {
+      method: rec.method,
+      at: Date.now(),
+      timer,
+      masked: event.masked === true,
+      sensitive: event.sensitive === true,
+    });
     this.emit(event);
   }
 
@@ -643,41 +587,6 @@ export class LiveSession {
     }
     this.#write(res);
     return true;
-  }
-
-  /** 回答一个 sudo bridge 请求（Lane 2 端点调用）；无 bridge 或未知 reqId 抛 `unknown_bridge_request`。 */
-  answerBridge(reqId, payload = {}) {
-    if (!this.bridge) {
-      const err = new Error(`unknown or expired bridge request: ${reqId}`);
-      err.code = BRIDGE_UNKNOWN_REQUEST_CODE;
-      err.statusCode = 409;
-      throw err;
-    }
-    return this.bridge.answer(reqId, payload);
-  }
-
-  /** 让一个挂起的 bridge 请求 fail-closed（如传输门拒收密码）；无 bridge/未知 reqId 返回 false。 */
-  failBridge(reqId, opts = {}) {
-    if (!this.bridge) return false;
-    return this.bridge.fail(reqId, opts);
-  }
-
-  /** `bridge_request` SSE 事件：字段严格按契约，绝不含密码/秘密。 */
-  #emitBridgeRequest(req) {
-    this.emit({
-      type: "bridge_request",
-      reqId: req.reqId,
-      kind: req.kind,
-      command: req.command,
-      reason: req.reason,
-      timeout: Number.isFinite(req.timeout) ? req.timeout : null,
-      toolCallId: typeof req.toolCallId === "string" && req.toolCallId ? req.toolCallId : null,
-    });
-  }
-
-  /** `bridge_resolved` SSE 事件：outcome 映射到契约枚举，不含任何秘密。 */
-  #emitBridgeResolved(res) {
-    this.emit({ type: "bridge_resolved", reqId: res.reqId, outcome: bridgeResolvedOutcome(res) });
   }
 
   #trackTools(ev) {
@@ -917,14 +826,6 @@ export class LiveSession {
   #shutdown(reason, { force = false } = {}) {
     if (this.closed) return;
     this.closed = true;
-    // sudo bridge：先关 socket/拒绝 pending（子进程侧收到 error 帧而不是 transport 错误），再回收子进程树。
-    if (this.bridge) {
-      try {
-        this.bridge.close();
-      } catch {
-        // bridge.close 幂等；失败不阻塞会话关闭
-      }
-    }
     // 子进程没了，窄令牌立即失效（会话重新 open 时会 mint 新的）
     revokeSessionToken(this.id);
     this.state.status = "closed";

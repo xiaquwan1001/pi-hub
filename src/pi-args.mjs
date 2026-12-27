@@ -9,10 +9,6 @@ import { AGENT_DIR, PI_BIN } from "./config.mjs";
  * 路径按本模块位置解析（不依赖 cwd / npm 安装形态的 AGENT_DIR）。
  */
 export const HUB_TREE_EXTENSION = fileURLToPath(new URL("../extensions/hub-tree.js", import.meta.url));
-/**
- * hub 自带的 sudo 降级扩展（sudo-bridge-r1 Lane4）：bridge 不可用时 hide+block `sudo_exec`。
- */
-export const HUB_SUDO_GATE_EXTENSION = fileURLToPath(new URL("../extensions/hub-sudo-gate.js", import.meta.url));
 
 /**
  * hub 启动 pi 时的扩展加载口径（PLAN auth-simple §3 / C3）。
@@ -29,7 +25,7 @@ export const HUB_SUDO_GATE_EXTENSION = fileURLToPath(new URL("../extensions/hub-
  * - `none`（`PI_HUB_EXTENSIONS=off` / `none` / 空串）：只传 `--no-extensions`，不加载任何扩展（旧行为一行回退）。
  *
  * per-session（`POST /v1/sessions {extensions:"all"|"none"}`）只覆盖本次 spawn：`"none"` = `--no-extensions`
- * 但仍加载 hub 自带 `hub-tree`/`hub-sudo-gate`（见 `extensionPlan({session})`）；缺省不传保持上面的 env 口径。
+ * 但仍加载 hub 自带 `hub-tree`（见 `extensionPlan({session})`）；缺省不传保持上面的 env 口径。
  */
 export const OFF_VALUES = Object.freeze(["off", "none"]);
 /** `POST /v1/sessions` 可按会话请求的扩展模式（additive；省略 = 走进程 env `PI_HUB_EXTENSIONS`）。 */
@@ -45,25 +41,24 @@ export function isSessionExtensions(value) {
  *
  * `session` = per-session 请求（`"all"` / `"none"`，其余/缺省 = 走 env）：
  * - `"none"`：不加载用户/自动发现扩展（`--no-extensions`），但**仍加载 hub 自带**的
- *   `hub-tree` 与 `hub-sudo-gate`（`/tree <entryId>` 与 sudo 降级门在 none 下仍可用）；
+ *   `hub-tree`（`/tree <entryId>` 在 none 下仍可用）；
  * - `"all"`：与 env 默认 `all` 同口径（不加 `--no-extensions`，显式 `-e` 命中项作补充）。
  *
  * env 口径（`PI_HUB_EXTENSIONS` 未传 per-session 时保持旧行为）：
- * - `all`（默认）：不加 `--no-extensions`，`-e` 列出 `better-custom-provider` + hub 两个自带扩展；
+ * - `all`（默认）：不加 `--no-extensions`，`-e` 列出 `better-custom-provider` + hub 自带扩展；
  * - `explicit`：`--no-extensions` + 配置路径逐个 `-e`（末尾补缺的 hub 自带扩展）；
  * - `none`（`off`/`none`/空串）：只传 `--no-extensions`，不加载任何扩展（含 hub 自带；旧行为一行回退）。
  * @param {{session?: "all"|"none"|null, env?: Record<string,string|undefined>}} [opts]
  * @returns {{mode: "all"|"explicit"|"none", extensions: string[], hubExtensions: boolean}}
  */
 export function extensionPlan({ session = null, env = process.env } = {}) {
-  const hubExtensions = [HUB_TREE_EXTENSION, HUB_SUDO_GATE_EXTENSION].filter(existsFile);
+  const hubExtensions = [HUB_TREE_EXTENSION].filter(existsFile);
   const loadsHubExtensions = (extensions) => hubExtensions.length > 0 && hubExtensions.every((p) => extensions.includes(p));
   const appendHub = (extensions) => [...extensions, ...hubExtensions.filter((p) => !extensions.includes(p))];
   const allCandidates = () =>
     [
       path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
       HUB_TREE_EXTENSION,
-      HUB_SUDO_GATE_EXTENSION,
     ].filter(existsFile);
 
   if (session === "none") {

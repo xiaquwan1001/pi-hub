@@ -1,4 +1,4 @@
-// 通用错误封装重试语义（client-audit 04 E8）：把 Q8 曾只在 `/v1/handoff` 注入的
+// 通用错误封装重试语义（client-audit 04 E8）：把 Q8 曾只在 handoff 端点注入的
 // `retryable` / `retryAfterMs` 提升为所有 JSON 错误响应的公共入口，并配 `Retry-After` 响应头。
 //
 // 口径（契约顶层 `errorEnvelope.retry`，`scripts/check-protocol.mjs` 对齐）：

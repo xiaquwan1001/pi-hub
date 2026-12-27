@@ -114,8 +114,8 @@ await check("server 的 POST /v1/sessions 透传 boot、只认布尔 true、并�
   const src = read("src/server.mjs");
   const start = src.indexOf('if (method === "POST" && url.pathname === "/v1/sessions")');
   assert.notEqual(start, -1, "找不到该路由");
-  const end = src.indexOf('if (method === "GET" && url.pathname === "/v1/handoff")', start);
-  const body = src.slice(start, end === -1 ? start + 4000 : end);
+  const nextRoute = src.indexOf("if (parts[0] === \"v1\" && parts[1] === \"sessions\" && parts[2])", start);
+  const body = src.slice(start, nextRoute === -1 ? start + 4000 : nextRoute);
   assert.match(body, /const wantBoot = body\.boot === true;/);
   assert.match(body, /boot: wantBoot,/);
   assert.match(body, /boot: session\.boot === true/);

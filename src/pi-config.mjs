@@ -2,7 +2,7 @@
 // 真源 = <AGENT_DIR>/models.json + <AGENT_DIR>/auth.json（settings.json 只取默认 provider/model）；
 // 不另建 hub 配置库。读面只回脱敏摘要（永不返回 key/token 明文、掩码尾号或 auth.json 原文）；
 // 写面保留未知键、0600、同目录 tmp+rename 原子替换、覆盖前 `.bak-<YYYYMMDD-HHmmss>`；
-// 文件纪律同 boot-config.mjs：符号链接/越界 403 path_not_allowed、单文件 1 MiB 上限、坏 JSON 409
+// 文件纪律：符号链接/越界 403 path_not_allowed、单文件 1 MiB 上限、坏 JSON 409
 // pi_config_corrupt 且绝不覆盖坏文件。全部 fs 操作同步，单进程请求天然串行。
 import fs from "node:fs";
 import path from "node:path";

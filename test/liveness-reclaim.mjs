@@ -9,10 +9,10 @@
  *   ③ 周期 reaper：没有 settled 的空闲会话按 IDLE_MS 自动回收并广播 session_live live:false
  *      reason=reap；active 即便超阈值也不被周期器杀（无 stale active 强制停止）；
  *   ④ settled（本轮最终正文汇报完成）立即释放（同一 stop("idle") 通道，不等 IDLE_MS）；
- *   ⑤ handoff 联动：handedOffTo 旧会话非 active 强制 liveness=inactive；relation=spawn 不写
- *      handedOffTo；stopOld:true 在 kickoff 后真正 stop 旧 live 并移出 live。
+ *   ⑤ 交棒血缘联动（直写 handoff-lineage，不依赖已退场的 /v1/handoff 路由）：handedOffTo 旧会话非
+ *      active 强制 liveness=inactive；relation=spawn/fork 不写 handedOffTo。
  *
- * `--selftest`（阴性控制）：active 忽略 / settled 不释放 / handoff 不 stop / 周期器不跑 ⇒ 必红。
+ * `--selftest`（阴性控制）：active 忽略 / settled 不释放 / 周期器不跑 ⇒ 必红。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -57,12 +57,6 @@ if (SELFTEST) {
       expect: "settled 释放",
       file: "registry.mjs",
       apply: (t) => replaceOnce(t, `      if (ev?.type === "settled") this.#releaseOnSettled(session);`, `      /* mutated: settled release disabled */`, "registry settled release"),
-    },
-    {
-      name: "handoff-not-stop",
-      expect: "handoff stopOld",
-      file: "handoff.mjs",
-      apply: (t) => replaceOnce(t, '      live.stop("stopped");\n      return true;', "      return aborted; /* mutated */", "handoff stopOldSession stop"),
     },
     {
       name: "reaper-not-running",
@@ -123,8 +117,7 @@ const check = (name, ok, detail = "") => {
 const config = await import(pathToFileURL(path.join(SRC_DIR, "config.mjs")).href);
 const { Registry } = await import(pathToFileURL(path.join(SRC_DIR, "registry.mjs")).href);
 const { createHubServer } = await import(pathToFileURL(path.join(SRC_DIR, "server.mjs")).href);
-const { resetHandoffLineage } = await import(pathToFileURL(path.join(SRC_DIR, "handoff-lineage.mjs")).href);
-const { writeSessionFixture } = await import("./_isolate.mjs");
+const { linkHandoff, resetHandoffLineage } = await import(pathToFileURL(path.join(SRC_DIR, "handoff-lineage.mjs")).href);
 resetHandoffLineage();
 
 // ---------- ① 配置：兜底空闲阈值 env 可注入；插件侧阈值常量已移除 ----------
@@ -421,7 +414,7 @@ function fakeApi(base, auth) {
   }
 }
 
-// ---------- ④ handoff 联动 ----------
+// ---------- ④ 交棒血缘联动（handedOffTo ⇒ 非 active 强制 inactive） ----------
 {
   const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), livenessScanMs: 0, idleMs: IDLE_MS, reaperIntervalMs: 0 });
   let pidSeq = 9100;
@@ -432,11 +425,7 @@ function fakeApi(base, auth) {
   const api = fakeApi(base, auth);
   try {
     const CWD_H = path.join(tmp, "w-handoff");
-    const CWD_H2 = path.join(tmp, "w-handoff2");
     fs.mkdirSync(CWD_H, { recursive: true });
-    fs.mkdirSync(CWD_H2, { recursive: true });
-    writeSessionFixture("ho-stop", CWD_H2);
-
     await hub.registry.open({ id: "ho-old", cwd: CWD_H });
     const beforeRes = await api("GET", "/v1/sessions?live=1");
     const beforeRow = beforeRes.body.sessions.find((r) => r.id === "ho-old");
@@ -445,45 +434,25 @@ function fakeApi(base, auth) {
       beforeRow?.liveness === "inactive" && beforeRow?.parked === false && beforeRow?.waiting === false,
       JSON.stringify(beforeRow ?? null),
     );
-    const BRIEF_A = "交接联动判活测试：缺 relation 且 stopOld:false 时默认推断为 spawn，不写 handedOffTo，旧会话仍按 inactive 展示（插件保活已退役）。这段简报必须超过四十个字符以便通过 least 校验。";
-    const spawnHo = await api("POST", "/v1/handoff", { from: "ho-old", brief: BRIEF_A, goal: "spawn 联动", stopOld: false });
+    // relation=spawn：不写 handedOffTo
+    linkHandoff("ho-old", "ho-spawn-child", { relation: "spawn", kind: "tool" });
     const afterSpawnRes = await api("GET", "/v1/sessions?live=1");
     const oldAfterSpawn = afterSpawnRes.body.sessions.find((r) => r.id === "ho-old");
+    const oldSpawnDetail = await api("GET", "/v1/sessions/ho-old");
     check(
-      "缺 relation + stopOld:false ⇒ relation=spawn：不写 handedOffTo，旧会话仍在 live（非 active 即 inactive）",
-      spawnHo.status === 201 && spawnHo.body?.relation === "spawn" && hub.registry.live.has("ho-old") && oldAfterSpawn?.liveness === "inactive" && oldAfterSpawn?.parked === false && !oldAfterSpawn?.handedOffTo,
-      JSON.stringify({ status: spawnHo.status, relation: spawnHo.body?.relation, oldAfter: oldAfterSpawn ? { live: oldAfterSpawn.live, liveness: oldAfterSpawn.liveness, handedOffTo: oldAfterSpawn.handedOffTo ?? null } : null }),
+      "relation=spawn：不写 handedOffTo，旧会话仍在 live（非 active 即 inactive）",
+      hub.registry.live.has("ho-old") && oldAfterSpawn?.liveness === "inactive" && oldAfterSpawn?.parked === false && oldSpawnDetail.body?.handedOffTo == null,
+      JSON.stringify({ liveness: oldAfterSpawn?.liveness, handedOffTo: oldSpawnDetail.body?.handedOffTo ?? null }),
     );
-    const BRIEF_A2 = "交接联动判活测试：显式 relation=handoff 时旧会话已交棒出去之后，liveness 必须强制为 inactive（不得显示为活跃/待唤醒），并记录 handedOffTo 血缘。这段简报必须超过四十个字符以便通过校验。";
-    const ho = await api("POST", "/v1/handoff", { from: "ho-old", brief: BRIEF_A2, goal: "handoff 联动", relation: "handoff" });
+    // relation=handoff：写 handedOffTo，旧会话非 active ⇒ liveness 强制 inactive
+    linkHandoff("ho-old", "ho-child", { relation: "handoff", goal: "handoff 联动", kind: "tool" });
     const afterRes = await api("GET", "/v1/sessions?live=1");
     const oldAfter = afterRes.body.sessions.find((r) => r.id === "ho-old");
     const oldDetail = await api("GET", "/v1/sessions/ho-old");
     check(
       "relation=handoff：写 handedOffTo 且旧会话非 active ⇒ liveness 强制 inactive",
-      ho.status === 201 && ho.body?.relation === "handoff" && oldAfter?.liveness === "inactive" && oldAfter?.parked === false && oldDetail.body?.handedOffTo === ho.body?.id,
-      JSON.stringify({ status: ho.status, relation: ho.body?.relation, oldAfter: oldAfter ? { live: oldAfter.live, liveness: oldAfter.liveness, parked: oldAfter.parked } : null, handedOffTo: oldDetail.body?.handedOffTo ?? null }),
-    );
-
-    const oldStop = await hub.registry.open({ id: "ho-stop", cwd: CWD_H2 });
-    const BRIEF_B = "交接停机测试：stopOld:true 必须在 kickoff 投递成功之后真正停掉旧 live 会话并把它移出 live（不只 abort），旧行保留 live:false 与 handedOffTo 血缘。这段简报必须超过四十个字符以便通过校验。";
-    const hoStop = await api("POST", "/v1/handoff", { from: "ho-stop", brief: BRIEF_B, kind: "tool", stopOld: true });
-    const liveAfterStop = await api("GET", "/v1/sessions?live=1");
-    check(
-      "handoff stopOld:true 真正 stop 旧 live 并移出 live（不只 abort）",
-      hoStop.status === 201 &&
-        hoStop.body?.stoppedOld === true &&
-        oldStop.closed === true &&
-        oldStop.stops.includes("stopped") &&
-        hub.registry.get("ho-stop") === null &&
-        !liveAfterStop.body.sessions.some((r) => r.id === "ho-stop"),
-      JSON.stringify({ status: hoStop.status, stoppedOld: hoStop.body?.stoppedOld, closed: oldStop.closed, stops: oldStop.stops, live: Boolean(hub.registry.get("ho-stop")) }),
-    );
-    const oldRowAfter = (await api("GET", "/v1/sessions?limit=50")).body?.sessions?.find((r) => r.id === "ho-stop");
-    check(
-      "handoff stopOld:true ⇒ 旧行保持 live:false + handedOffTo 血缘",
-      oldRowAfter?.live === false && oldRowAfter?.handedOffTo === hoStop.body?.id && (await api("GET", "/v1/sessions/ho-stop")).body?.handedOffTo === hoStop.body?.id,
-      JSON.stringify({ live: oldRowAfter?.live, handedOffTo: oldRowAfter?.handedOffTo ?? null }),
+      oldAfter?.liveness === "inactive" && oldAfter?.parked === false && oldDetail.body?.handedOffTo === "ho-child",
+      JSON.stringify({ liveness: oldAfter?.liveness, handedOffTo: oldDetail.body?.handedOffTo ?? null }),
     );
   } finally {
     await hub.close?.();

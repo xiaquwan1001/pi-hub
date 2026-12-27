@@ -8,7 +8,7 @@
  * 而单仓 checkout 里没人会去读 node_modules。
  *
  * 口径：
- *   - 三份插件契约包在 `package.json#devDependencies` 声明（T4 退回：不再是 hub 运行时依赖，不随发布安装），
+ *   - 两份在役插件契约包（mailbox / integrity core）在 `package.json#devDependencies` 声明（T4 退回：不再是 hub 运行时依赖，不随发布安装；boot 契约随去插件化退场），
  *     且声明不锁精确版本（`latest` / `*` / 范围符）；`dependencies` 不声明独立协议包/插件契约包
  *     （T6 / D5：协议已并入 `packages/protocol`，运行期零 npm 依赖）；
  *     装上（`node_modules`）的版本可解析；
@@ -71,7 +71,12 @@ try {
     pkg.devDependencies?.["pi-auto-unattended"] === undefined,
     String(pkg.devDependencies?.["pi-auto-unattended"] ?? ""),
   );
-  for (const name of ["pi-mailbox", "pi-session-integrity", "pi-auto-boot"]) {
+  check(
+    "pi-auto-boot 契约随去插件化退场：devDependencies 不再声明",
+    pkg.devDependencies?.["pi-auto-boot"] === undefined,
+    String(pkg.devDependencies?.["pi-auto-boot"] ?? ""),
+  );
+  for (const name of ["pi-mailbox", "pi-session-integrity"]) {
     const spec = String(pkg.devDependencies?.[name] ?? "");
     check(`${name}：package.json devDependencies 声明不锁精确版本（latest 或范围）`, NON_PIN_SPEC.test(spec), spec);
     const installed = readInstalled(name);
@@ -100,14 +105,13 @@ try {
     String(autoStatusMod.AUTO_STATUS),
   );
 
-  // ---------- 2c) pi-auto-boot/contract：boot 读写/校验出口（T9 薄调用） ----------
-  const bootContract = await import("pi-auto-boot/contract");
-  const { CONTRACT_STATUSES: bootContractStatuses } = await import("../src/plugin-boundary/contracts.mjs");
+  // ---------- 2c) boot 契约随去插件化退场 ----------
+  const { CONTRACT_STATUSES: contractStatuses } = await import("../src/plugin-boundary/contracts.mjs");
   check(
-    "boot contract：导出 readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList",
-    ["readBootList", "saveBootList", "readBootInbox", "saveBootInbox", "validateBootList"].every((fn) => typeof bootContract[fn] === "function"),
+    "boot 契约已退场：CONTRACT_STATUSES 不再有 boot 键、requireBootContract 不再导出",
+    !Object.hasOwn(contractStatuses, "boot") && typeof (await import("../src/plugin-boundary/contracts.mjs")).requireBootContract === "undefined",
+    JSON.stringify(contractStatuses),
   );
-  check("boot contract：hub 边界解析成功（CONTRACT_STATUSES.boot=ok）", bootContractStatuses.boot === "ok", bootContractStatuses.boot);
 
   // ---------- 3) pi-mailbox/contract：导出面 + `~` 展开 ----------
   const contract = await import("pi-mailbox/contract");

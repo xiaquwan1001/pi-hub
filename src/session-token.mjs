@@ -54,7 +54,7 @@ export function verifySessionToken(given) {
 /** 窄令牌能不能调这个端点（false ⇒ 403，且不泄漏「这个端点存在但你不许」以外的信息）。 */
 export function sessionTokenAllows(method, pathname) {
   const m = String(method ?? "GET").toUpperCase();
-  // `/v1/handoff` 与 `/v1/sessions/:id/{prompt,abort,lease}` 之外一律不放行（含 GET 列表、设置、登录面）
+  // `/v1/handoff`（路由已退场，白名单冻结保留）与 `/v1/sessions/:id/{prompt,abort,lease}` 之外一律不放行（含 GET 列表、设置、登录面）
   return SESSION_TOKEN_ROUTES.some((route) => route.method === m && route.re.test(pathname));
 }
 

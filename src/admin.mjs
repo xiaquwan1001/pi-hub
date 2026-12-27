@@ -21,8 +21,6 @@ import { HttpError } from "./registry.mjs";
 import { frozenEnabled } from "./frozen.mjs";
 // systemctl 的调用口径（带 timeout + SIGKILL）与 cli-control 共用一份，不各写一套。
 import { run as runCommand } from "./cli-control.mjs";
-// 重启前子代理采集 / 重启后复核（口径全在 subagent-runs.mjs，这里只接线）。
-import { CAPTURE_IO_BUDGET_MS, captureSubagentHandoff, recheckSubagentHandoff, runsRoot as subagentRunsRoot } from "./subagent-runs.mjs";
 // 自更新的命令与开关：settings.json > env > 默认（与 sessions/scan 同一口径，非 systemd 启动不再丢）。
 import { defaultConfigDir, DEFAULT_RESUME_AFTER_RESTART, resolveAllowSelfUpdate, resolveResumeAfterRestart, resolveUpdateCommand, saveSettings as saveSettingsFile } from "./settings.mjs";
 import {
@@ -1081,39 +1079,21 @@ export class AdminControl {
     const fresh = restartIntentFresh(intent, { now: this.now() });
     const selection = fresh && Array.isArray(intent.resumeSessions) ? new Set(intent.resumeSessions) : null;
     const prompts = fresh && intent.resumePrompts && typeof intent.resumePrompts === "object" ? intent.resumePrompts : {};
-    const budgetStartedAt = Date.now();
-    let budgetHit = false;
-    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => {
-      let handoff = { items: [], total: 0, truncated: false, capHit: false };
-      try {
-        if (Date.now() - budgetStartedAt >= CAPTURE_IO_BUDGET_MS) {
-          budgetHit = true;
-          handoff = { ...handoff, capHit: true };
-        } else {
-          const captured = captureSubagentHandoff(row.sessionFile, { root: subagentRunsRoot() });
-          if (captured && typeof captured === "object") handoff = captured;
-          if (handoff.capHit === true) budgetHit = true;
-        }
-      } catch {
-        // 采集失败绝不抛（与 captureInterrupted 既有「写失败只返回 false」同一精神）。
-        handoff = { items: [], total: 0, truncated: false, capHit: false };
-      }
-      return {
-        ...row,
-        // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
-        resumeSelected: selection ? selection.has(row.sessionId) : true,
-        ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
-        // 只增：杀前子代理清单（采集期不写 resumable，复核期才算）。
-        interruptedSubagents: Array.isArray(handoff.items) ? handoff.items : [],
-        interruptedSubagentsTotal: Number.isInteger(handoff.total) ? handoff.total : 0,
-        interruptedSubagentsTruncated: handoff.truncated === true,
-        interruptedSubagentsCapHit: handoff.capHit === true || budgetHit,
-        interruptedSubagentsCapturedAt: at,
-        subagentHandoff: { phase: "captured" },
-        resumed: false,
-        reason: null,
-      };
-    });
+    const sessions = snapshotLiveSessions(this.registry, { at }).map((row) => ({
+      ...row,
+      // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
+      resumeSelected: selection ? selection.has(row.sessionId) : true,
+      ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
+      // 去插件化后不再采集子代理清单：字段保留为空默认值以维持 admin-status 契约形状。
+      interruptedSubagents: [],
+      interruptedSubagentsTotal: 0,
+      interruptedSubagentsTruncated: false,
+      interruptedSubagentsCapHit: false,
+      interruptedSubagentsCapturedAt: at,
+      subagentHandoff: null,
+      resumed: false,
+      reason: null,
+    }));
     const payload = { at, reason, intent: fresh ? "restart" : "stop", sessions };
     if (fresh && typeof intent.resume === "boolean") payload.resume = intent.resume;
     if (fresh && Array.isArray(intent.resumeSessions)) payload.resumeSessions = intent.resumeSessions;
@@ -1274,29 +1254,7 @@ export class AdminControl {
     if (isRestart || intent) clearRestartIntent(this.configDir);
     const plan = planResume({ interrupted: rows, enabled, configDir: this.configDir });
     const alreadyNotified = new Set(rows.filter((row) => row?.continueNotified === true && row?.sessionId).map((row) => row.sessionId));
-    // 重启后二次判活：只对有采集清单的候选行做（按 runId 直读 status.json，不过滤终态）。
-    const verifiedById = new Map();
     let candidates = plan.candidates;
-    if (plan.enabled) {
-      candidates = plan.candidates.map((candidate) => {
-        const captured = Array.isArray(candidate.interruptedSubagents) ? candidate.interruptedSubagents : [];
-        if (!captured.length) return candidate;
-        try {
-          const rechecked = recheckSubagentHandoff(captured, { root: subagentRunsRoot() });
-          const handoff = {
-            phase: "verified",
-            capturedAt: typeof candidate.interruptedSubagentsCapturedAt === "string" ? candidate.interruptedSubagentsCapturedAt : null,
-            items: rechecked.items,
-            total: rechecked.total,
-            truncated: rechecked.truncated,
-          };
-          verifiedById.set(candidate.id, handoff);
-          return { ...candidate, subagentHandoff: handoff };
-        } catch {
-          return candidate;
-        }
-      });
-    }
     const applied = plan.enabled
       ? await applyResume({ candidates, registry: this.registry, log: this.log, alreadyNotified })
       : { resumed: [], skipped: [], continued: [], continueSkipped: [] };
@@ -1325,7 +1283,6 @@ export class AdminControl {
             const skipReasonForContinue = continueFailReasons.get(row.sessionId);
             if (continuedIds.has(row.sessionId) || row?.continueNotified === true) phase = "delivered";
             else if (["prompt_failed", "prompt_timeout", "no_command"].includes(skipReasonForContinue) || appliedSkipIds.has(row.sessionId)) phase = "failed";
-            else if (verifiedById.has(row.sessionId)) phase = "verified";
             updated.subagentHandoff = { ...row.subagentHandoff, phase };
           }
           return updated;
