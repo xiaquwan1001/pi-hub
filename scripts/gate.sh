@@ -417,18 +417,12 @@ case "$MODE" in
     # 分组交互统一（user-todo-20261222-r2 R1）：气泡右键/长按锚定菜单 + 内联重命名 + 新建弹层只留表单
     run_step "web-group-menu" 180 node "$HUB/test/web-group-menu.mjs"
     run_step "web-group-menu:selftest" 240 node "$HUB/test/web-group-menu.mjs" --selftest
-    # hub 判活 × pi-auto 联动（parked ≠ 可回收空闲；dispatch-r12 细粒度 liveness + 对账广播）：
-    # contract fail-open + v1/v2 兼容 + registry reap/evict + 真契约集成
+    # hub 本地判活（插件侧保活已退役）：active 永不回收 + settled 即时释放 + 协议字段形状兼容 + 5 类阴控
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
     run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
-    # 判活回收细化 × handoff 联动（dispatch-r12 S2 §1.2b/§1.2c）：显式 off / dead-idle / stale parked /
-    # 生成中超时四类阈值 + 周期 reaper 真定时 + handedOffTo 强制 inactive / stopOld 真 stop + 4 类坏样本
+    # 判活回收 × handoff 联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handoff + 4 类阴控
     run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
     run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
-    # 待唤醒 waiting × contract v2/v3 双读（plugin-state-sync-r2 H2 Q4/Q7）：归一 waiting/expectWake、
-    # 有效 waiting 免回收、deadline 过期 / deadline=null 超 WAITING_GRACE_MS(30min) 可回收 + 阴控 + 4 类坏样本
-    run_step "auto-waiting" 180 node "$HUB/test/auto-waiting.mjs"
-    run_step "auto-waiting:selftest" 420 node "$HUB/test/auto-waiting.mjs" --selftest
     # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
     run_step "empty-session" 180 node "$HUB/test/empty-session.mjs"
     run_step "empty-session:selftest" 300 node "$HUB/test/empty-session.mjs" --selftest
@@ -454,7 +448,6 @@ case "$MODE" in
     run_step "web-live-status:selftest" 300 node "$HUB/test/web-live-status.mjs" --selftest
     # 最近活跃排序（绿色正式汇报才提升）+ 刷新按钮三排序/主机隔离索引对账（2026-12-23）
     run_step "web-recent-activity" 180 node "$HUB/test/web-recent-activity.mjs"
-    run_step "pi-auto-contract" 180 node "$HUB/test/pi-auto-contract.mjs"
     # 会话删除广播（dispatch-r7 S1）：`DELETE ?delete=1` 成功后全局广播、`stop` 不广播；
     # 临时 hub + FakeSession（不 spawn pi），自带 --selftest 两类坏样本。
     run_step "session-deleted" 300 node "$HUB/test/session-deleted.mjs"

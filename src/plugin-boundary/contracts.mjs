@@ -1,11 +1,11 @@
 /**
  * 插件契约唯一加载/归一出口（hub↔插件接缝：契约包解析与状态诊断）。
  *
- * 这里只做「加载 + 版本门 + 状态」薄适配，不放业务规则（owner 判活/mode 翻译、auto 归一与
+ * 这里只做「加载 + 版本门 + 状态」薄适配，不放业务规则（owner 判活/mode 翻译、会话判活与
  * 回收判据仍在核心 `session-owner.mjs` / `auto-status.mjs`）。
  *
  * 归属退回（maintenance-slim-r2 T4）：
- *   - 三份插件契约包（`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended`）不再是 hub
+ *   - 插件契约包（`pi-mailbox` / `pi-session-integrity` / `pi-auto-boot`）不再是 hub
  *     的运行时依赖（`package.json` 降 `devDependencies`，仅开发/测试/契约对拍安装）；
  *   - 因此加载全部走 `createRequire` + try/catch（**无静态 import**），缺包不拖垮启动，
  *     统一 fail-open 并保留诊断状态；装得上时导出面仍是插件函数本体（identity 断言不弱化）；
@@ -16,8 +16,8 @@
  *   - `pi-mailbox/contract`：根解析 `mailboxRoot` / 投递 `writeMessage`；缺包时调用抛明确错误；
  *   - `pi-session-integrity/core`：`CORE_API_VERSION` 必须等于 `REQUIRED_CORE_API`，否则 fail-open
  *     （core 不可用，核心退回 CLI/no-pointer 口径）；
- *   - `pi-auto-unattended/contract`：版本接受表与归一在 `auto-status.mjs`（它调用本模块的
- *     `loadAutoContract`），坏 contract 一律 fail-open。
+ *   - 插件侧保活/判活策略（原 `pi-auto-unattended/contract`）已退役：hub 的会话判活只看
+ *     自身 active/inactive（`auto-status.mjs`），不再加载该契约，也不再声明其 devDependency。
  */
 import { createRequire } from "node:module";
 
@@ -27,19 +27,11 @@ const boundaryRequire = createRequire(import.meta.url);
 const CORE_SPEC = "pi-session-integrity/core";
 export const REQUIRED_CORE_API = 3;
 
-/** `pi-auto-unattended/contract` 子路径规格（纯 Node 可 require 的 .mjs）。 */
-export const AUTO_CONTRACT_SPEC = "pi-auto-unattended/contract";
-
 /** `pi-auto-boot/contract` 子路径规格（纯 Node 可 require 的 .mjs；T9 起 boot 读写/校验语义真源）。 */
 export const BOOT_CONTRACT_SPEC = "pi-auto-boot/contract";
 
 /** 信箱契约子路径规格（纯 Node 可 require 的 .mjs）。 */
 export const MAILBOX_CONTRACT_SPEC = "pi-mailbox/contract";
-
-/** 解析插件契约（供 `auto-status.mjs` 与诊断统一走这条 require）。 */
-export function loadAutoContract(spec = AUTO_CONTRACT_SPEC) {
-  return boundaryRequire(spec);
-}
 
 /** 解析 `pi-auto-boot/contract`（boot 配置读写/校验唯一入口；缺失时抛明确错误，调用方映射既有 boot_* 错误码）。 */
 export function requireBootContract(spec = BOOT_CONTRACT_SPEC) {
@@ -170,16 +162,6 @@ export function corePidAlive(pid, startTime) {
   return core.pidAlive(pid, startTime);
 }
 
-function autoModuleStatus() {
-  try {
-    const mod = boundaryRequire(AUTO_CONTRACT_SPEC);
-    const version = mod?.AUTO_API_VERSION ?? mod?.AUTO_CONTRACT_VERSION ?? mod?.CONTRACT_VERSION ?? "none";
-    return `ok(v${version})`;
-  } catch (error) {
-    return `${error.code ?? "resolve-failed"}: ${error.message}`;
-  }
-}
-
 function bootModuleStatus() {
   try {
     const mod = boundaryRequire(BOOT_CONTRACT_SPEC);
@@ -189,10 +171,9 @@ function bootModuleStatus() {
   }
 }
 
-/** 四份契约的诊断状态（`/v1/health`、doctor、测试一眼看全）。 */
+/** 契约诊断状态（`/v1/health`、doctor、测试一眼看全；auto 判活契约已退役）。 */
 export const CONTRACT_STATUSES = Object.freeze({
   mailbox: MAILBOX_STATUS,
   integrityCore: CORE_STATUS,
-  auto: autoModuleStatus(),
   boot: bootModuleStatus(),
 });

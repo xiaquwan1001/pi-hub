@@ -1,5 +1,5 @@
-import { EVICT_IDLE_MS, OFF_IDLE_MS, PARKED_GRACE_MS, STALE_ACTIVE_MS, WAITING_GRACE_MS } from "./config.mjs";
-import { parkedStateOf, workingStateOf } from "./auto-status.mjs";
+import { EVICT_IDLE_MS } from "./config.mjs";
+import { workingStateOf } from "./auto-status.mjs";
 import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { contentUpdatedAtMs } from "./sessions-index.mjs";
@@ -17,18 +17,12 @@ function attachEnabled(env = process.env) {
 }
 
 export class Registry {
-  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, onSession?:(session:any)=>void, isParked?:(row:any)=>boolean, autoDetail?:(row:any)=>object|null, offIdleMs?:number, parkedGraceMs?:number, waitingGraceMs?:number, staleActiveMs?:number}} [deps] */
+  /** @param {{log?:(...a:any[])=>void, createSession?:(opts:any)=>any, onLiveEvent?:(ev:any)=>void, onSession?:(session:any)=>void}} [deps] */
   constructor({
     log = () => {},
     createSession = (opts) => new LiveSession(opts),
     onLiveEvent = null,
     onSession = null,
-    isParked = null,
-    autoDetail = null,
-    offIdleMs = OFF_IDLE_MS,
-    parkedGraceMs = PARKED_GRACE_MS,
-    waitingGraceMs = WAITING_GRACE_MS,
-    staleActiveMs = STALE_ACTIVE_MS,
   } = {}) {
     this.log = log;
     this.createSession = createSession;
@@ -36,15 +30,6 @@ export class Registry {
     this.onSession = onSession;
     /** 存活会话状态变化回调（server 用它广播 additive 全局 SSE 帧）；缺省 = 不通知（单测/CLI）。 */
     this.onLiveEvent = onLiveEvent;
-    /** pi-auto 联动（判活）：`(row) => boolean`，缺省 null = 不联动（parked 恒 false）。 */
-    this.isParked = isParked;
-    /** pi-auto 明细（dispatch-r12 §1.2c）：`(row) => detail|null`；缺省 = 退回 isParked 布尔口径。 */
-    this.autoDetail = autoDetail;
-    /** 可注入阈值（测试/服务选项）：显式 off 空闲 / stale parked 宽限 / stale waiting 宽限 / 生成中超时。 */
-    this.offIdleMs = offIdleMs;
-    this.parkedGraceMs = parkedGraceMs;
-    this.waitingGraceMs = waitingGraceMs;
-    this.staleActiveMs = staleActiveMs;
     /** @type {Map<string, LiveSession>} */
     this.live = new Map();
   }
@@ -117,103 +102,57 @@ export class Registry {
         return;
       }
       if (ev?.type === "status" || ev?.type === "settled" || ev?.type === "ready") push(true);
+      if (ev?.type === "settled") this.#releaseOnSettled(session);
     }, Number.MAX_SAFE_INTEGER);
   }
 
   /**
-   * 空闲即可淘汰：不在跑、不在压缩、且已 settled。
-   * 注意真实 `LiveSession` 把这三项放在 `this.state` 里（`pi-session.mjs:42`），
-   * 没有同名实例属性；这里必须走 `state ?? session`，否则生产路径 evict 恒为空操作。
+   * 本轮最终正文汇报完成（`settled`：pi `agent_settled` / attach 终态）后的主要释放路径：
+   * 进入 idle 且无进行中工具/流式/压缩 ⇒ 立刻走既有回收通道 stop("idle") 并移出 live
+   * （SSE 仍用既有 `reap` reason 词）。用 microtask 延后到当前 emit 的后代全部收完后执行，
+   * 并在执行前重查状态（防止同 tick 又开新轮）与是否已被其他路径关闭。
+   * attach 会话不在此停止（它没有 hub 侧 pi 子进程，跟随外部主人，owner_gone 自行收口）。
+   */
+  #releaseOnSettled(session) {
+    if (!session || session.mode === "attached" || session.closed) return;
+    queueMicrotask(() => {
+      if (session.closed) return;
+      if (this.live.get(session.id) !== session) return;
+      if (workingStateOf(session) || workingStateOf(session.state)) return;
+      const snap = typeof session.snapshot === "function" ? session.snapshot() : null;
+      if (workingStateOf(snap)) return;
+      this.log("release", session.id, "settled");
+      try {
+        session.stop("idle");
+      } catch (err) {
+        this.log("release error", session.id, err.message);
+      }
+      if (this.live.get(session.id) === session) this.live.delete(session.id);
+    });
+  }
+
+  /**
+   * 空闲即可淘汰：不在跑、不在压缩、无进行中工具。
+   * 注意真实 `LiveSession` 把状态放在 `this.state` 里（`pi-session.mjs`），没有同名实例属性；
+   * 这里走 `workingStateOf` 同一口径，避免漏判 activeTools 等活跃信号。
    */
   #isEvictableIdle(session) {
     const st = session.state ?? session;
-    if (!(st.status === "idle" && !st.isStreaming && !st.isCompacting)) return false;
-    // dispatch-r12 §1.2：activeTools 非空也算 active（干活中永不判可回收），即便 status 还没翻成 running。
-    const tools = session.activeTools ?? st.activeTools;
-    if ((tools && typeof tools.size === "number" && tools.size > 0) || (Array.isArray(tools) && tools.length > 0)) return false;
-    // pi-auto 联动（判活）：真 parked（pendingTimers / pendingBg / keepAlive）不是「可回收空闲」，
-    // 与 evictIdle/reap 同一口径（阈值细化见 #effectiveThresholdMs；keepAlive 永久豁免，仅 stale parked 不豁免）。
-    return !this.#sessionParked(session);
-  }
-
-  /** 给 pi-auto 明细回调组装行输入（抛错/缺省 ⇒ null = fail-open 走旧布尔口径）。 */
-  #autoDetailFor(session) {
-    if (typeof this.autoDetail !== "function") return null;
-    try {
-      const snap = typeof session.snapshot === "function" ? session.snapshot() : session;
-      const detail = this.autoDetail({
-        id: snap?.id ?? session.id,
-        pid: snap?.pid ?? session.pid ?? null,
-        cwd: snap?.cwd ?? session.cwd ?? "",
-      });
-      return detail && typeof detail === "object" ? detail : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * 会话是否「免回收 parked」（Q5/D1；与展示同一 helper `parkedStateOf`）：
-   * - keepAlive=true 永久豁免（stale waiting / stale parked 都不覆盖）；
-   * - 有未来 timer/bg 或有效 waiting 豁免；keepAlive=false 且无未来 timer/bg、全部等待/唤醒已逾期
-   *   ⇒ stale waiting/stale parked 不豁免（展示同口径 parked=false）；
-   * - 无明细/不可用（contract 不可用/注入抛错/只有旧布尔回调）：按 `isParked` 布尔 fail-open（旧行为）。
-   */
-  #sessionParked(session) {
-    const detail = this.#autoDetailFor(session);
-    if (detail) {
-      const state = parkedStateOf(detail, Date.now(), {
-        parkedGraceMs: this.parkedGraceMs,
-        waitingGraceMs: this.waitingGraceMs,
-        offIdleMs: this.offIdleMs,
-      });
-      if (!state.failOpen) return state.exempt === true;
-    }
-    if (typeof this.isParked !== "function") return false;
-    try {
-      const snap = typeof session.snapshot === "function" ? session.snapshot() : session;
-      return (
-        this.isParked({
-          id: snap?.id ?? session.id,
-          pid: snap?.pid ?? session.pid ?? null,
-          cwd: snap?.cwd ?? session.cwd ?? "",
-        }) === true
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * 该会话回收用的有效阈值（Q4/Q5/D1；与 `#sessionParked` 共用 `parkedStateOf`）：
-   * - stale waiting/stale parked（keepAlive=false 且无未来 timer/bg、全部逾期）⇒ 0（立刻可回收）；
-   * - 显式 off（`keepAlive=false` 且无等待件）⇒ `min(thresholdMs, offIdleMs)`；
-   * - 其余（keepAlive / 未来 timer-bg / 有效 waiting）⇒ 原 `thresholdMs`；
-   * contract 不可用/身份不符（failOpen）⇒ 按原阈值 fail-open，不当成显式 off。
-   */
-  #effectiveThresholdMs(session, thresholdMs, now = Date.now()) {
-    const detail = this.#autoDetailFor(session);
-    if (!detail) return thresholdMs;
-    const state = parkedStateOf(detail, now, {
-      parkedGraceMs: this.parkedGraceMs,
-      waitingGraceMs: this.waitingGraceMs,
-      offIdleMs: this.offIdleMs,
-    });
-    if (state.failOpen || state.thresholdOverride === null) return thresholdMs;
-    return Math.min(thresholdMs, state.thresholdOverride);
+    if (workingStateOf(session) || workingStateOf(st)) return false;
+    if (typeof session.snapshot === "function" && workingStateOf(session.snapshot())) return false;
+    return true;
   }
 
   /**
    * 唯一一份阈值逻辑：按 lastActivity 升序返回超过 thresholdMs 未活动的会话。
-   * onlyIdle=true 时只算「可回收空闲」会话（reap 与 evictIdle 同一口径）；
+   * onlyIdle=true 时只算「可回收空闲」会话（reap 与 evictIdle 同一口径，活跃永不入选）；
    * false 时全部超时项（当前无调用方，保留给「按时间清场」的显式场景）。
    */
   #expired(thresholdMs, now = Date.now(), { onlyIdle = false } = {}) {
     const out = [];
     for (const [id, session] of this.live) {
       if (onlyIdle && !this.#isEvictableIdle(session)) continue;
-      const effective = this.#effectiveThresholdMs(session, thresholdMs, now);
-      if (now - session.lastActivity < effective) continue;
+      if (now - session.lastActivity < thresholdMs) continue;
       out.push({ id, session });
     }
     out.sort((a, b) => a.session.lastActivity - b.session.lastActivity);
@@ -279,10 +218,9 @@ export class Registry {
     if (cap > 0 && this.live.size >= cap) {
       const evictable = this.#expired(EVICT_IDLE_MS, Date.now(), { onlyIdle: true }).length;
       const idle = [...this.live.values()].filter((s) => this.#isEvictableIdle(s)).length;
-      const parked = [...this.live.values()].filter((s) => this.#sessionParked(s)).length;
       throw new HttpError(
         429,
-        `too many live sessions (max ${cap}); evictable ${evictable}, idle ${idle}, parked ${parked} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
+        `too many live sessions (max ${cap}); evictable ${evictable}, idle ${idle} (eviction needs ${EVICT_IDLE_MS}ms idle); close a session or wait for idle eviction`,
         "too_many_live",
       );
     }
@@ -342,10 +280,9 @@ export class Registry {
   }
 
   /**
-   * 空闲回收：长时间无活动的**可回收空闲**会话子进程退出，历史留在会话文件里。返回淘汰数量。
-   * 与 evictIdle 同一口径（`#isEvictableIdle`）：流式中 / 压缩中即使 lastActivity 陈旧也不停，
-   * 否则后台等待件（如 pi-auto bg job）依附的会话会在干活时被误杀。等待件持有者用
-   * `POST /v1/sessions/:id/lease`（`touch()`）续活。
+   * 空闲回退回收：长时间无活动的**可回收空闲**会话子进程退出，历史留在会话文件里。返回淘汰数量。
+   * 与 evictIdle 同一口径（`#isEvictableIdle`）：活跃（流式中 / 压缩中 / 工具在跑）即使
+   * lastActivity 陈旧也永不回收；本轮 settled 的即时释放走 `#releaseOnSettled`（同一 stop("idle")）。
    */
   reap(idleMs) {
     let reaped = 0;
@@ -363,35 +300,6 @@ export class Registry {
       reaped++;
     }
     return reaped;
-  }
-
-  /**
-   * 生成中超时（dispatch-r12 §1.2c）：runtime 仍 active（running/thinking/compacting/流式/压缩/工具在跑）
-   * 但 `lastActivity` 超过 `staleActiveMs` ⇒ 强制 stop（reason=`stale`，SSE reason 只增稳定词）并移出 live。
-   * active 永不因 idle 阈值被回收；只有这条兜底清掉卡死的生成中会话。返回强制停止数量。
-   * @param {{now?:number, staleActiveMs?:number}} [opts]
-   */
-  reapStaleActive({ now = Date.now(), staleActiveMs = this.staleActiveMs } = {}) {
-    let stopped = 0;
-    for (const [id, session] of [...this.live]) {
-      const snap = typeof session.snapshot === "function" ? session.snapshot() : session;
-      const active = workingStateOf(snap) || workingStateOf(session) || workingStateOf(session.state);
-      if (!active) continue;
-      const raw = session.lastActivity ?? snap?.lastActivity;
-      const last = typeof raw === "number" ? raw : Date.parse(String(raw ?? ""));
-      if (!Number.isFinite(last)) continue;
-      const idle = now - last;
-      if (idle < staleActiveMs) continue;
-      this.log("reap stale-active", id, `active ${Math.round(idle / 1000)}s`);
-      try {
-        session.stop("stale");
-      } catch (err) {
-        this.log("reap stale-active error", id, err.message);
-      }
-      this.live.delete(id);
-      stopped++;
-    }
-    return stopped;
   }
 
   closeAll(opts = {}) {

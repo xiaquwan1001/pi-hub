@@ -96,6 +96,7 @@ class FakeSession {
   stop(reason = "stop") {
     if (this.closed) return;
     this.closed = true;
+    this.stopReason = reason;
     this.emit({ type: "closed", reason });
     this.onClose?.();
   }
@@ -143,12 +144,7 @@ class FakeSession {
   }
 }
 
-// 假 auto contract：只把 s1 判 parked（独立于真实 pi-auto 状态，测 hub 接线与 fail-open 无关）。
-const fakeAuto = {
-  status: "ok",
-  parked: (input) => input.sessionId === "s1",
-};
-const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), autoStatusImpl: fakeAuto });
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
 hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name });
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
@@ -213,9 +209,11 @@ const snap = await sse.next((e) => e.type === "live_sessions");
 check("连上后收到 live_sessions 快照", Boolean(snap));
 check("快照不是带 id: 帧（全局帧不占 seq）", Boolean(snap) && !/^id:/m.test(snap.raw), snap?.raw?.slice(0, 80) ?? "");
 check(
-  "快照含 s1/s2 且字段齐",
-  Boolean(snap) && snap.event.sessions.some((r) => r.id === "s1" && r.cwd === "/w/proj" && r.live === true && r.isStreaming === false && r.isCompacting === false && r.parked === true) && snap.event.sessions.some((r) => r.id === "s2" && r.parked === false),
-  JSON.stringify(snap?.event?.sessions ?? null).slice(0, 200),
+  "快照含 s1/s2 且字段齐（插件保活已退役 ⇒ parked=false/liveness=inactive/waiting=false）",
+  Boolean(snap) &&
+    snap.event.sessions.some((r) => r.id === "s1" && r.cwd === "/w/proj" && r.live === true && r.isStreaming === false && r.isCompacting === false && r.parked === false && r.liveness === "inactive" && r.waiting === false && r.expectWakeCount === 0) &&
+    snap.event.sessions.some((r) => r.id === "s2" && r.parked === false && r.liveness === "inactive"),
+  JSON.stringify(snap?.event?.sessions ?? null).slice(0, 240),
 );
 
 // ② status 变化：所有 SSE 收到全局 delta
@@ -244,13 +242,19 @@ s1.emit({ type: "status", status: "compacting" });
 const comp = await sse.next((e) => e.type === "session_live" && e.id === "s1" && e.status === "compacting");
 check("compacting 状态帧带 isCompacting=true", Boolean(comp) && comp.event.isCompacting === true && comp.event.lastStatus === "running");
 
-// settled → idle, lastStatus=done
+// settled（本轮最终正文汇报完成）→ idle，且立即释放（live:false reason=reap）
 s1.state.status = "idle";
 s1.state.isStreaming = false;
 s1.state.isCompacting = false;
 s1.emit({ type: "settled", aborted: false, status: "idle" });
 const settled = await sse.next((e) => e.type === "session_live" && e.id === "s1" && e.status === "idle");
 check("settled → status=idle / lastStatus=done / isStreaming=false", Boolean(settled) && settled.event.lastStatus === "done" && settled.event.isStreaming === false);
+const settledRelease = await sse.next((e) => e.type === "session_live" && e.id === "s1" && e.live === false, 2500);
+check(
+  "settled 立即释放：live:false reason=reap 且移出 live / stop 子进程",
+  Boolean(settledRelease) && settledRelease.event.reason === "reap" && settledRelease.event.cwd === "/w/proj" && !hub.registry.live.has("s1") && s1.closed === true && s1.stopReason === "idle",
+  JSON.stringify({ frame: settledRelease?.event ?? null, closed: s1.closed, stopReason: s1.stopReason }),
+);
 
 // ③ stop/reap/evict reason + cwd 保留
 s2.lastActivity = Date.now() - 10 * 60_000;
@@ -278,20 +282,29 @@ await hub.registry.open({ id: "s5", cwd: "/w/seqtest" });
 await sse.collect((e) => e.type === "session_live", 100);
 check("全局 live 帧不推进当前会话 seq", s1.seq === beforeSeq, `before=${beforeSeq} after=${s1.seq}`);
 
-// parked 字段：/v1/sessions?live=1、/v1/health.parkedLive、live:false 帧归 false
+// 协议只增字段形状兼容：parked 恒 false / waiting 恒 false / expectWakeCount 恒 0 / autoStatus=retired
+const s7 = await hub.registry.open({ id: "s7", cwd: "/w/fields" });
 const liveRes = await (await fetch(`${base}/v1/sessions?live=1`, { headers: auth })).json();
-const s1LiveRow = (liveRes.sessions ?? []).find((r) => r.id === "s1");
-check("/v1/sessions?live=1 live 行带 parked", Boolean(s1LiveRow) && s1LiveRow.parked === true, JSON.stringify(s1LiveRow ?? null).slice(0, 120));
+const s7LiveRow = (liveRes.sessions ?? []).find((r) => r.id === "s7");
+check(
+  "/v1/sessions?live=1 live 行带 parked/liveness/waiting/expectWakeCount（兼容形状）",
+  Boolean(s7LiveRow) && s7LiveRow.parked === false && s7LiveRow.liveness === "inactive" && s7LiveRow.waiting === false && s7LiveRow.expectWakeCount === 0,
+  JSON.stringify(s7LiveRow ?? null).slice(0, 160),
+);
 const health = await (await fetch(`${base}/v1/health`, { headers: auth })).json();
-check("/v1/health 只增 parkedLive 与 autoStatus", health.parkedLive === 1 && health.autoStatus === "ok", `parkedLive=${health.parkedLive} autoStatus=${health.autoStatus}`);
+check(
+  "/v1/health 只增 parkedLive/waitingLive/liveByLiveness/autoStatus（插件判活退役）",
+  health.parkedLive === 0 && health.waitingLive === 0 && health.autoStatus === "retired" && JSON.stringify(Object.keys(health.liveByLiveness ?? {}).sort()) === JSON.stringify(["active", "inactive", "parked"]) && health.liveByLiveness.parked === 0,
+  JSON.stringify({ parkedLive: health.parkedLive, waitingLive: health.waitingLive, autoStatus: health.autoStatus, liveByLiveness: health.liveByLiveness }),
+);
 
 // dispatch-r13 §1.4：只增字段 —— `live=1` 行带 name（string|null），live_sessions/session_live 行带 inactive（缺省 false）
 const s6 = await hub.registry.open({ id: "s6", cwd: "/w/named", name: "Debug 会话" });
 const liveRes2 = await (await fetch(`${base}/v1/sessions?live=1`, { headers: auth })).json();
 const s6LiveRow = (liveRes2.sessions ?? []).find((r) => r.id === "s6");
 check("/v1/sessions?live=1 live 行带 name（可为空）", Boolean(s6LiveRow) && s6LiveRow.name === "Debug 会话", JSON.stringify(s6LiveRow ?? null).slice(0, 160));
-const s1LiveRow2 = (liveRes2.sessions ?? []).find((r) => r.id === "s1");
-check("/v1/sessions?live=1 live 行 inactive 布尔（缺省 false）", Boolean(s1LiveRow2) && s1LiveRow2.inactive === false, JSON.stringify(s1LiveRow2 ?? null).slice(0, 160));
+const s7LiveRow2 = (liveRes2.sessions ?? []).find((r) => r.id === "s7");
+check("/v1/sessions?live=1 live 行 inactive 布尔（缺省 false）", Boolean(s7LiveRow2) && s7LiveRow2.inactive === false, JSON.stringify(s7LiveRow2 ?? null).slice(0, 160));
 
 const sse2 = await openSse("s6");
 await sse2.next((e) => e.type === "live");
