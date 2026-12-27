@@ -48,6 +48,26 @@ export function normalizeWorkspaceGroups(raw) {
   return out;
 }
 
+/**
+ * 所有自定义分组成员路径（归一化去重，按分组与组内顺序）。
+ * 这些路径是用户显式选定的目录：即使还没有会话（服务端 `/v1/workspaces` 只聚合有会话/live 的目录），
+ * 也应作为有效工作区保留，不能被本地占位/刷新裁剪误判为「已迁移/不存在」。
+ * @param {any} groups 分组表（`{version,groups}` 或数组）
+ * @returns {string[]}
+ */
+export function workspaceGroupPaths(groups) {
+  const seen = new Set();
+  const out = [];
+  for (const group of normalizeWorkspaceGroups(groups)) {
+    for (const path of group.paths) {
+      if (!path || seen.has(path)) continue;
+      seen.add(path);
+      out.push(path);
+    }
+  }
+  return out;
+}
+
 /** 解析 localStorage 里的 JSON 串：坏值/缺失 → 空表（不清别人的数据、不崩）。 */
 export function parseWorkspaceGroups(text) {
   if (typeof text !== "string") return [];

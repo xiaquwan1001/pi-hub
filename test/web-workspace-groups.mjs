@@ -34,6 +34,7 @@ const {
   resolveGroupTab,
   createWorkspaceGroupWithPaths,
   nextActiveGroupTabAfterCreate,
+  workspaceGroupPaths,
 } = await import(pathToFileURL(path.join(WEB, "workspace-groups.js")).href);
 // N4（user-todo-20261220-r2）：本地工作区登记/清 hidden 的纯函数（workspaces.js）。
 const { addLocalWorkspacePaths, removeHiddenWorkspacePaths } = await import(pathToFileURL(path.join(WEB, "workspaces.js")).href);
@@ -109,6 +110,10 @@ export function groupModelChecks(m) {
     m.createWorkspaceGroup(norm, "生活2")[2].paths.length === 0);
   ck("N4 nextActiveGroupTabAfterCreate 返回新组 id；空表/坏值回落全部",
     m.nextActiveGroupTabAfterCreate(n4) === n4[2].id && m.nextActiveGroupTabAfterCreate([]) === m.ALL_GROUP_TAB && m.nextActiveGroupTabAfterCreate("bad") === m.ALL_GROUP_TAB);
+  ck("workspaceGroupPaths 汇总分组成员路径（归一去重保序，坏值安全）",
+    m.workspaceGroupPaths(norm).join(",") === "/a,/b,/d" &&
+    m.workspaceGroupPaths(n4).join(",") === "/b,/d,/a,/c,/e2" &&
+    m.workspaceGroupPaths(null).length === 0);
   return red;
 }
 
@@ -129,7 +134,7 @@ const red = groupModelChecks({
   serializeWorkspaceGroups, groupOfWorkspace, workspaceInGroupTab, moveWorkspaceToGroup, moveWorkspacesToGroup,
   createWorkspaceGroup, renameWorkspaceGroup, deleteWorkspaceGroup, moveWorkspaceGroup,
   workspaceGroupTabs, activeWorkspaceGroupTab, resolveGroupTab,
-  createWorkspaceGroupWithPaths, nextActiveGroupTabAfterCreate,
+  createWorkspaceGroupWithPaths, nextActiveGroupTabAfterCreate, workspaceGroupPaths,
 });
 for (const name of [
   "坏值回空表", "分组形状坏值丢弃", "归一化 id 去重 + 路径跨组保首次 + 尾斜杠", "序列化往返", "groupOfWorkspace",
@@ -149,6 +154,7 @@ for (const name of [
   "N4 createWorkspaceGroupWithPaths 非数组 rawPaths 不崩（空 paths）",
   "N4 createWorkspaceGroup 旧签名（无 paths）行为不变",
   "N4 nextActiveGroupTabAfterCreate 返回新组 id；空表/坏值回落全部",
+  "workspaceGroupPaths 汇总分组成员路径（归一去重保序，坏值安全）",
 ]) check(`J1 ${name}`, !red.includes(name));
 
 const localRed = localWorkspaceChecks({ addLocalWorkspacePaths, removeHiddenWorkspacePaths });

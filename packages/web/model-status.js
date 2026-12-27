@@ -482,8 +482,10 @@ function filterWorkspaceIndexPaths(list, keep = () => true) {
 }
 
 /**
- * 刷新时的工作区目录索引对账（纯函数）：只保留「当前主机/服务端工作区表 + 当前会话 cwd + active」
+ * 刷新时的工作区目录索引对账（纯函数）：只保留「当前主机/服务端工作区表 + 当前会话 cwd + active + 自定义分组成员」
  * 里仍存在的路径；不存在的目录与其他主机的旧索引一律剔除（local/hidden/pinned/collapsed/recent/groups）。
+ * 自定义分组成员路径算已知：`/v1/workspaces` 只聚合有会话/live 的目录，新建分组选了目录但还没发言时
+ * 服务端表里没有它；若不豁免，刷新会把成员路径连同分组一起剪掉（用户报的「分组回来不见了」）。
  * `trusted=false`（服务端工作区表没拿到 / 旧服务端 `supported:false`）时跳过破坏性裁剪：
  * 只归一化去重，一条索引都不删（否则一次断网/旧服务端会永久抹掉用户的置顶/分组/本地目录）。
  */
@@ -495,6 +497,7 @@ export function reconcileWorkspaceIndex({
   for (const row of Array.isArray(serverRows) ? serverRows : []) add(row?.path);
   for (const row of Array.isArray(sessions) ? sessions : []) add(row?.cwd);
   add(activePath);
+  for (const p of filterWorkspaceIndexPaths(groupPaths)) known.add(p);
   const filter = (list) => filterWorkspaceIndexPaths(list, (p) => !trusted || known.has(p));
   return {
     knownPaths: [...known],

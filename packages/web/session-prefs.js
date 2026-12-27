@@ -126,8 +126,7 @@ function writeWorkspaceIndexes(rec, groups) {
   store(STORE_KEYS.recentWorkspaces, serializeWorkspaceOrder(rec.recentPaths));
   const kept = new Set(rec.groupPaths);
   const nextGroups = groups
-    .map((g) => ({ ...g, paths: (Array.isArray(g?.paths) ? g.paths : []).map(normalizeWorkspacePath).filter((p) => p && kept.has(p)) }))
-    .filter((g) => g.paths.length > 0);
+    .map((g) => ({ ...g, paths: (Array.isArray(g?.paths) ? g.paths : []).map(normalizeWorkspacePath).filter((p) => p && kept.has(p)) }));
   state.workspaceGroups = nextGroups;
   store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(nextGroups));
   state.activeWorkspaceGroupTab = resolveGroupTab(nextGroups, state.activeWorkspaceGroupTab);

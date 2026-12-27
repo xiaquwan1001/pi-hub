@@ -33,7 +33,7 @@ import {
 import { refreshRunFoldRow } from "./run-fold.js";
 import { closeAttachmentPreview, closeImageViewer } from "./attachments.js";
 import { parsePinned } from "./pins.js";
-import { parseWorkspaceGroups, resolveGroupTab, serializeWorkspaceGroups } from "./workspace-groups.js";
+import { parseWorkspaceGroups, resolveGroupTab, serializeWorkspaceGroups, workspaceGroupPaths } from "./workspace-groups.js";
 import { applyLiveEvent, applyLiveSnapshot, applyLocalSessionStatus, patchDrawerLive } from "./live-status.js";
 import {
   applyWorkspaceSortButton,
@@ -236,9 +236,9 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
       const mergedSessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
       state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath }) : mergedSessions;
       if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(serverRows, state.sessions, true);
-      const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces));
-      state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions);
-      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted });
+      const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), groupPaths = workspaceGroupPaths(state.workspaceGroups);
+      state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
+      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
       if (Number.isFinite(Number(workspaceData?.total))) state.workspaceTotal = Number(workspaceData.total);
       if (typeof workspaceData?.truncated === "boolean") state.workspaceTruncated = workspaceData.truncated;
       state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
