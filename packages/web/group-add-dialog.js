@@ -1,22 +1,81 @@
-// 已有工作区多选器（web-group-ux-r2）：
-//   - 「添加工作区到分组」弹层（从分组 chip ⋯ / 空组引导卡进入）：多选已有工作区 → 批量 moveWorkspacesToGroup；
+// 分组选择面板的「已有工作区」区 + 「添加工作区到分组」弹层（web-group-ux-r2）：
+//   - 「添加工作区到分组」弹层（从分组 chip 菜单 / 空组引导卡进入）：多选已有工作区 + 浏览磁盘目录
+//     → 确认后批量 moveWorkspacesToGroup（新目录先校验/登记本地工作区）；
 //   - 新建分组弹层里的「已有工作区」区：勾选路径随新建分组一并归入新组；
-//   - 与 group-dir-picker.js（磁盘目录浏览器）并列，互不替代；提交去重由 createWorkspaceGroupWithPaths 负责。
-// 纯逻辑在 workspace-groups.js，这里只做 DOM 与 IO。语言键表在 i18n/group-ux.*.js。
-import { $, state } from "./state.js";
-import { toast } from "./net.js";
+//   - 两个弹层共用同一套已有工作区行渲染与 group-dir-picker.js 磁盘目录入口；提交去重由
+//     createWorkspaceGroupWithPaths / moveWorkspacesToGroup 负责。语言键表在 i18n/group-ux.*.js。
+import { $, state, store } from "./state.js";
+import { api, toast } from "./net.js";
+import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
-import { normalizeWorkspacePath } from "./workspaces.js";
+import { SETTINGS_STORE_KEYS } from "./model-settings.js";
+import {
+  addLocalWorkspacePaths,
+  mergeWorkspaceList,
+  normalizeWorkspacePath,
+  parsePathList,
+  removeHiddenWorkspacePaths,
+  serializePathList,
+} from "./workspaces.js";
 import { guessHome, workspaceHeader } from "./model-view.js";
 import { groupOfWorkspace, moveWorkspacesToGroup } from "./workspace-groups.js";
 import { saveWorkspaceGroups } from "./session-prefs.js";
 import { renderDrawer } from "./drawer.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
+import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
+
+/** 逐条校验所选目录（必须存在且 isDir）；任一无效 ⇒ 抛 drawer.groupBadDir（含 path），不半成功。 */
+export async function validateWorkspaceDirs(rawPaths) {
+  const checked = [];
+  for (const raw of rawPaths) {
+    const path = normalizeWorkspacePath(raw);
+    if (!path) throw new Error(t("drawer.groupBadDir", { path: String(raw ?? "") }));
+    let payload = null;
+    try {
+      payload = await api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`);
+    } catch {
+      throw new Error(t("drawer.groupBadDir", { path }));
+    }
+    if (!payload?.exists || !payload?.isDir) throw new Error(t("drawer.groupBadDir", { path }));
+    const canonical = normalizeWorkspacePath(payload.path || path) || path;
+    if (!checked.includes(canonical)) checked.push(canonical);
+  }
+  return checked;
+}
+
+/** 把所选目录登记为本地工作区并清掉同路径的 hidden（口径同 actions.js#prepareNewSession）。 */
+export function registerLocalWorkspacePaths(paths) {
+  const local = addLocalWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), paths);
+  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));
+  const hidden = removeHiddenWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), paths);
+  store(SETTINGS_STORE_KEYS.hiddenWorkspaces, serializePathList(hidden));
+  state.workspaces = mergeWorkspaceList(state.workspaces, local, hidden);
+}
 
 let bound = false;
 let addTargetGroupId = "";
 let addSelected = new Set();
 let manageSelected = new Set();
+let adding = false;
+
+function setAddWorkspacesError(message) {
+  const el = $("add-workspaces-error");
+  if (!el) return;
+  el.textContent = message || "";
+  el.hidden = !message;
+}
+
+function selectedAddPaths() {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...addSelected, ...selectedGroupDirPaths()]) {
+    const path = normalizeWorkspacePath(raw);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    out.push(path);
+  }
+  return out;
+}
 
 /**
  * 当前可用工作区（`state.workspaces` ∪ 会话 cwd；归一化去重，保首次出现顺序）。
@@ -103,8 +162,9 @@ function syncRowSelection(input, selected) {
 function syncAddConfirm() {
   const btn = $("add-workspaces-confirm");
   if (!btn) return;
-  btn.textContent = t("drawer.groupAddConfirm", { n: addSelected.size });
-  btn.disabled = addSelected.size === 0;
+  const count = selectedAddPaths().length;
+  btn.textContent = t("drawer.groupAddConfirm", { n: count });
+  btn.disabled = count === 0 || adding;
 }
 
 function renderAddList() {
@@ -121,6 +181,9 @@ export function openAddWorkspacesDialog(groupId = "") {
   if (!group) return false;
   addTargetGroupId = group.id;
   addSelected = new Set();
+  adding = false;
+  setAddWorkspacesError("");
+  openGroupDirPicker({ rootId: "add-workspaces-dir", onChange: () => syncAddConfirm() });
   renderAddList();
   openModal("add-workspaces-modal");
   return true;
@@ -131,6 +194,9 @@ export function closeAddWorkspacesDialog() {
   closeModal("add-workspaces-modal");
   addTargetGroupId = "";
   addSelected = new Set();
+  adding = false;
+  setAddWorkspacesError("");
+  closeGroupDirPicker();
   return true;
 }
 
@@ -155,16 +221,50 @@ export function selectedManageExistingPaths() {
   return [...manageSelected];
 }
 
-function confirmAddWorkspaces() {
-  if (!addTargetGroupId) return;
-  const group = state.workspaceGroups.find((g) => g.id === addTargetGroupId);
-  const paths = [...addSelected];
-  if (!group || !paths.length) return;
+function applyAddWorkspaces(group, paths, picked) {
+  if (picked.length) registerLocalWorkspacePaths(picked);
   const next = moveWorkspacesToGroup(state.workspaceGroups, paths, group.id);
   saveWorkspaceGroups(next);
   closeAddWorkspacesDialog();
   renderDrawer();
   toast(t("drawer.groupAddedCount", { n: paths.length }));
+}
+
+function confirmAddWorkspaces() {
+  if (!addTargetGroupId || adding) return;
+  const group = state.workspaceGroups.find((g) => g.id === addTargetGroupId);
+  const existing = [...addSelected];
+  const picked = selectedGroupDirPaths();
+  const paths = selectedAddPaths();
+  if (!group || !paths.length) return;
+  setAddWorkspacesError("");
+  if (!picked.length) {
+    applyAddWorkspaces(group, paths, []);
+    return;
+  }
+  adding = true;
+  syncAddConfirm();
+  validateWorkspaceDirs(picked)
+    .then((validated) => {
+      if (!addTargetGroupId) return;
+      const merged = [];
+      const seen = new Set();
+      for (const raw of [...existing, ...validated]) {
+        const path = normalizeWorkspacePath(raw);
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        merged.push(path);
+      }
+      if (!merged.length) return;
+      applyAddWorkspaces(group, merged, validated);
+    })
+    .catch((err) => {
+      setAddWorkspacesError(err?.message || t("drawer.groupBadDir", { path: picked[0] ?? "" }));
+    })
+    .finally(() => {
+      adding = false;
+      if (addTargetGroupId) syncAddConfirm();
+    });
 }
 
 function onAddListChange(event) {

@@ -316,7 +316,8 @@ function expectedFromAuditTable(total, active) {
     block.includes('id="btn-select-sessions"') && block.includes('id="btn-pin-session"'));
   const mainMenuStart = html.indexOf('id="menu"');
   const mainMenu = html.slice(mainMenuStart, html.indexOf("</div>", mainMenuStart));
-  const actionsBar = html.slice(html.indexOf('id="session-actions"'), html.indexOf('id="conn-dot"'));
+  const actionsStart = html.indexOf('id="session-actions"');
+  const actionsBar = html.slice(actionsStart, html.indexOf('</div>', actionsStart));
   // 会话内入口承接内容级操作：顶栏 ⋯ = 复制为新分支 / 导出分享 / 压缩前历史；顶栏会话条 = 压缩上下文。
   check("会话内入口承接内容级操作（#menu: 复制为新分支/导出分享/压缩前历史；#session-actions: 压缩上下文）",
     mainMenu.includes('id="btn-session-fork"') && mainMenu.includes('id="btn-export"') &&
