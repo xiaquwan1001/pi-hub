@@ -110,6 +110,30 @@ export function shellOnSpeakDone(handler) {
   };
 }
 
+/** 返回键已被 web 消费的约定返回值（薄壳 MainActivity.onBackPressed 只认这个字符串）。 */
+export const SHELL_BACK_HANDLED = "handled";
+
+/**
+ * 注册返回键处理器（`PiHubShell.onBack`），返回取消函数。
+ * 约定：handler 返回 `"handled"`（SHELL_BACK_HANDLED）⇒ 薄壳认为返回键已消费（关掉最上层、停留当前页）；
+ * 其他任何返回 ⇒ 薄壳照旧走 WebView `history.back()` 或 `finish()`（现有弹层靠 history/popstate 关闭的链路不变）。
+ * 竞态同 share/speak：shim 在 `onPageFinished` 才注入，这里同时听 `pihub:shell-ready`。
+ */
+export function shellBindBack(handler) {
+  if (typeof handler !== "function" || typeof window === "undefined") return () => {};
+  const attach = () => {
+    const shell = shim();
+    if (shell) shell.onBack = handler;
+  };
+  attach();
+  if (typeof window.addEventListener === "function") window.addEventListener("pihub:shell-ready", attach);
+  return () => {
+    if (typeof window.removeEventListener === "function") window.removeEventListener("pihub:shell-ready", attach);
+    const shell = shim();
+    if (shell && shell.onBack === handler) shell.onBack = null;
+  };
+}
+
 /** 纯文本系统分享（`ACTION_SEND text/plain`）；无桥返回 false。 */
 export function shellShareText(text, title) {
   return invokeOk("shareText", [String(text ?? ""), String(title ?? "")]);

@@ -288,6 +288,14 @@ export function registerModalCloser(id, closer) {
   if (typeof id === "string" && typeof closer === "function") modalClosers.set(id, closer);
 }
 
+/**
+ * 当前是否有任意弹层打开（返回键逐级处理用）：弹层已有 history/popstate 链路，
+ * 薄壳返回键处理器看到 true 就不抢返回键，交回壳走 history.back() 关栈顶，保持既有行为。
+ */
+export function hasOpenModal() {
+  return modalStack.length > 0;
+}
+
 /** 当前是否打开（以打开栈为准；closeModal 后立刻为 false）。 */
 export function isModalOpen(idOrEl) {
   const el = modalElement(idOrEl);

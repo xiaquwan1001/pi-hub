@@ -2437,6 +2437,12 @@ body.creating-session .group-new {
   flex-wrap: wrap;
 }
 
+/* 卡片固定深底（#16202f）：标题/排队提示/倒计时显式浅色，避免 Light 主题下继承深色正文几乎不可读；
+   `.row` 里的输入框/按钮保持各自的主题配色不变（深色主题下 #e6e9ef 与原 --fg 同值，观感不变）。 */
+.ui-request > div:not(.row) {
+  color: #e6e9ef;
+}
+
 /* ---------- 抽屉 ---------- */
 .drawer {
   position: fixed;
@@ -5797,4 +5803,23 @@ html.pihub-shell .composer-panel-items .panel-row {
 }
 html.pihub-shell .composer-panel-items .panel-row:active {
   background: var(--bg-raise);
+}
+
+/* T14 细化（真机第三轮）：薄壳 WebView 里消息气泡与会话行的长按必须落到自定义菜单，
+   不能被系统文本选择/选择条抢走（安卓 WebView 长按选词会 pointercancel 掉自定义长按计时）。
+   只限薄壳作用域（浏览器仍可自由选字）；可复制文本的替代路径 = 消息长按菜单「复制全部」。 */
+html.pihub-shell .msg,
+html.pihub-shell .msg *,
+html.pihub-shell .session-item,
+html.pihub-shell .session-item * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* 行内编辑的输入框仍要能选字/放光标 */
+html.pihub-shell .msg input,
+html.pihub-shell .msg textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }

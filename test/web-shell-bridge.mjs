@@ -855,5 +855,125 @@ check(
   );
 }
 
+// ---------- T14 真机第三轮（R3）：返回逐级（PiHubShell.onBack）+ 长按菜单 CSS + ui_request 对比度 ----------
+
+{
+  // platform-shell.shellBindBack：无桥 no-op / shim 后到经 pihub:shell-ready 挂 onBack / 取消解绑
+  installWindow({ native: null, shell: null });
+  const offNoBridge = shell.shellBindBack(() => "handled");
+  check("T14 R3 shellBindBack 无桥是 no-op（返回取消函数，不抛）", typeof offNoBridge === "function");
+  offNoBridge();
+
+  let backCalls = 0;
+  const handler = () => {
+    backCalls += 1;
+    return shell.SHELL_BACK_HANDLED;
+  };
+  const offLate = shell.shellBindBack(handler);
+  globalThis.window.PiHubShell = { onBack: null };
+  fireShellReady();
+  check(
+    "T14 R3 shellBindBack：shim 后到经 pihub:shell-ready 挂上 onBack，返回 handled（与 MainActivity 判定同口径）",
+    typeof globalThis.window.PiHubShell.onBack === "function" &&
+      globalThis.window.PiHubShell.onBack() === "handled" &&
+      backCalls === 1,
+  );
+  offLate();
+  check("T14 R3 shellBindBack：取消函数解绑 onBack", globalThis.window.PiHubShell.onBack === null);
+
+  const mainPath = path.join(HERE, "..", "..", "pi-hub-android", "shell", "app/src/main/java/dev/pi/hub/shell/MainActivity.kt");
+  if (fs.existsSync(mainPath)) {
+    const mainSrc = fs.readFileSync(mainPath, "utf8");
+    check(
+      "T14 R3 壳侧契约仍为 PiHubShell.onBack() === \"handled\"（否则 history.back()/finish()）；本轮未改壳侧",
+      mainSrc.includes("window.PiHubShell&&window.PiHubShell.onBack?String(window.PiHubShell.onBack())") &&
+        mainSrc.includes('result?.trim(\'"\') == "handled"'),
+    );
+  } else {
+    console.log("SKIP MainActivity.kt 缺席（跨仓 R3 返回键契约跳过）");
+  }
+}
+
+{
+  // shell-mobile：返回逐级纯判定 + 真 handleShellBack 假 DOM 行为（抽屉 / 锚定菜单 / ＋面板 / 根页）
+  const mobile = await import(pathToFileURL(path.join(WEB, "shell-mobile.js")).href);
+  check(
+    "T14 R3 pickShellBackLayer：弹层让回 history 链（空串）；锚定浮层 > ＋面板 > 子代理层 > 多选条 > 抽屉",
+    mobile.pickShellBackLayer({}) === "" &&
+      mobile.pickShellBackLayer({ modal: true, anchored: true, composerPanel: true, drawer: true }) === "" &&
+      mobile.pickShellBackLayer({ anchored: true, composerPanel: true, subagent: true, drawer: true }) === "anchored" &&
+      mobile.pickShellBackLayer({ composerPanel: true, subagent: true, drawer: true }) === "composerPanel" &&
+      mobile.pickShellBackLayer({ subagent: true, sessionSelection: true, drawer: true }) === "subagent" &&
+      mobile.pickShellBackLayer({ sessionSelection: true, drawer: true }) === "sessionSelection" &&
+      mobile.pickShellBackLayer({ turnSelection: true, drawer: true }) === "turnSelection" &&
+      mobile.pickShellBackLayer({ drawer: true }) === "drawer",
+  );
+
+  const makeEl = (extra = {}) => ({
+    hidden: true,
+    checked: false,
+    style: {},
+    dataset: {},
+    setAttribute() {},
+    removeAttribute() {},
+    contains() {
+      return false;
+    },
+    ...extra,
+  });
+  const elements = {
+    drawer: makeEl({ hidden: false }),
+    scrim: makeEl({ hidden: false }),
+    "btn-drawer": makeEl(),
+    "composer-panel-toggle": makeEl({ checked: false }),
+    "subagent-view": makeEl({ hidden: true }),
+  };
+  installWindow({ native: null, shell: null });
+  installDocument(elements);
+  globalThis.document.addEventListener = () => {};
+
+  const popup = await load("anchored-popup.js");
+  const menuEl = makeEl();
+  popup.openAnchoredPopup(menuEl, { x: 12, y: 24 });
+  const rAnchored = mobile.handleShellBack();
+  const anchoredClosed = rAnchored === "handled" && menuEl.hidden === true && popup.currentAnchoredPopup() === null;
+
+  elements["composer-panel-toggle"].checked = true;
+  const rPanel = mobile.handleShellBack();
+  const panelClosed = rPanel === "handled" && elements["composer-panel-toggle"].checked === false;
+
+  const rDrawer = mobile.handleShellBack();
+  const drawerClosed = rDrawer === "handled" && elements.drawer.hidden === true && elements.scrim.hidden === true;
+
+  const rRoot = mobile.handleShellBack();
+  check(
+    "T14 R3 handleShellBack：锚定菜单/＋面板/抽屉逐级关闭并回 handled；根页回空串交回壳（不误关弹层）",
+    anchoredClosed && panelClosed && drawerClosed && rRoot === "" && elements["subagent-view"].hidden === true,
+  );
+
+  check(
+    "T14 R3 shell-mobile 接线：bindShellMobile 调 shellBindBack(handleShellBack)、无新增 click 监听 / button / btn-id",
+    /shellBindBack\(handleShellBack\)/.test(fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8")) &&
+      !/addEventListener\(\s*["']click["']/.test(fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8")) &&
+      !/<button\b|id="btn-/.test(fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8")),
+  );
+}
+
+{
+  const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
+  const msgMenuSrc = fs.readFileSync(path.join(WEB, "msg-menu.js"), "utf8");
+  check(
+    "T14 R3 长按菜单：pihub-shell 作用域对 .msg / .session-item 禁系统选词（-webkit-touch-callout:none + user-select:none），输入框保留可选字；msg-menu 长按/右键双入口仍在",
+    /html\.pihub-shell \.msg,\s*\nhtml\.pihub-shell \.msg \*,\s*\nhtml\.pihub-shell \.session-item,\s*\nhtml\.pihub-shell \.session-item \* \{[^}]*-webkit-user-select:\s*none;[^}]*user-select:\s*none;[^}]*-webkit-touch-callout:\s*none;[^}]*\}/.test(rawCss) &&
+      /html\.pihub-shell \.msg input,\s*\nhtml\.pihub-shell \.msg textarea \{[^}]*-webkit-user-select:\s*text;[^}]*user-select:\s*text;[^}]*\}/.test(rawCss) &&
+      msgMenuSrc.includes('box.addEventListener("contextmenu"') &&
+      msgMenuSrc.includes('bindLongPress(box, ".msg"'),
+  );
+  check(
+    "T14 R3 ui_request 深底卡片：标题/排队提示/倒计时显式浅色（Light 主题可读；.row 输入/按钮配色不变）",
+    /\.ui-request > div:not\(\.row\)\s*\{[^}]*color:\s*#e6e9ef/.test(rawCss),
+  );
+}
+
 console.log(failures ? `FAIL ${failures} 项` : "ALL PASS");
 process.exit(failures ? 1 : 0);

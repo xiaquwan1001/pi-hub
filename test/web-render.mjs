@@ -6523,6 +6523,21 @@ const SCENARIO_RW6 = `(async () => {
       rTool.closed = Boolean($("ctx-menu") && $("ctx-menu").hidden === true);
     }
 
+    // ②b 触屏长按用户气泡（400ms）→ 自定义消息菜单出现（真机第三轮根因是 WebView 原生选词抢占；
+    //     这里用合成 touch pointer 长按做行为锚点，CSS 禁选词由 web-shell-bridge 静态锚点守住）
+    const rUser = { found: false };
+    const userBubble = document.querySelector("#messages .msg.user .bubble");
+    if (userBubble) {
+      rUser.found = true;
+      userBubble.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
+      await wait(430);
+      rUser.menu = menuState();
+      userBubble.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 }));
+      await wait(40);
+      rUser.closed = Boolean($("ctx-menu") && $("ctx-menu").hidden === true);
+    }
+
     // ③ 右键系统通知条（【pi:…】注入 user，entryId=sys）→ 菜单含回到此处 → 确认 landing=before
     const rSys = { found: Boolean(sysBar) };
     if (sysBar) {
@@ -6570,6 +6585,7 @@ const SCENARIO_RW6 = `(async () => {
       __rw: "rw6",
       rThink,
       rTool,
+      rUser,
       rSys,
       rCustom,
       rMissing,
@@ -6924,6 +6940,13 @@ function rwRenderChecks(obs) {
       r6?.rTool?.menu?.open === true && r6?.rTool?.menu?.here === true &&
       String(r6?.rTool?.menu?.label).includes("回退到此处") && r6?.rTool?.closed === true,
     err(r6) || JSON.stringify(r6?.rTool),
+  );
+  add(
+    "RW6：触屏长按用户气泡（400ms）→ 自定义消息菜单出现（含复制全部）并点外关闭",
+    r6?.rUser?.found === true && r6?.rUser?.menu?.open === true &&
+      Array.isArray(r6?.rUser?.menu?.acts) && r6.rUser.menu.acts.includes("copy") &&
+      r6?.rUser?.closed === true,
+    err(r6) || JSON.stringify(r6?.rUser),
   );
   add(
     "RW6：系统通知（【pi:…】注入 user，sys）右键 → 菜单含「回退到此处」→ 确认 entry=sys landing=before",
