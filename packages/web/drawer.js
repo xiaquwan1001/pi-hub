@@ -352,7 +352,7 @@ function renderGroupTabs({ searching }) {
   const create = document.createElement("button");
   create.type = "button";
   create.className = "group-tab group-tab-create";
-  create.textContent = t("drawer.groupCreateChip");
+  create.textContent = "＋";
   create.title = t("drawer.groupCreate");
   create.setAttribute("aria-label", t("drawer.groupCreate"));
   host.append(create);

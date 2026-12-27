@@ -314,6 +314,23 @@ body.creating-session .group-new {
   flex-direction: column;
 }
 
+/* 标题行：连接/活跃状态点贴在本会话标题左侧（原右侧控制区）；状态点本身语义/class 不变。 */
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.title-row .dot {
+  flex: none;
+  cursor: pointer;
+}
+
+.title-row .title {
+  min-width: 0;
+}
+
 .title {
   font-size: 15px;
   font-weight: 600;
@@ -2628,6 +2645,11 @@ body.creating-session .group-new {
   border-bottom: none;
 }
 
+/* 新建按钮收成图标后，用行内 margin-left:auto 把活跃数气泡继续推到工具栏右端。 */
+.workspace-sort-row .live-slot {
+  margin-left: auto;
+}
+
 /* 排序键：§1.2d 去掉常驻「排序：…」长文案，仅图标（切换时短暂气泡提示当前档位）。 */
 .workspace-sort-row .sort-btn {
   display: flex;
@@ -3279,33 +3301,27 @@ body.creating-session .group-new {
 
 /* dispatch-r12 U3 / web-group-ux-r2 D1：抽屉一级主操作 = 单按钮「＋ 新建会话」（无下拉箭头/下拉语义）。 */
 .new-session-btn {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: none;
+  width: 32px;
+  min-width: 32px;
   min-height: 32px;
   height: 32px;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  width: auto;
   border: 1px solid var(--accent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  padding: 0 8px;
+  padding: 0;
   font-size: 12px;
   font-weight: 600;
-  text-align: left;
+  text-align: center;
   white-space: nowrap;
   cursor: pointer;
   font-family: inherit;
   touch-action: manipulation;
-}
-
-/* 长文案在很窄的抽屉里省略号收口，不把「设置」挤到下一行 */
-.new-session-btn > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .new-session-btn:hover,
@@ -3696,7 +3712,8 @@ body.creating-session .group-new {
   background: var(--bg-soft);
 }
 .group-dir-picker .error,
-#group-manage-error {
+#group-manage-error,
+#add-workspaces-error {
   margin: 0;
   color: var(--danger);
   font-size: 12px;
@@ -4993,6 +5010,10 @@ dialog.modal:not([open]) {
   color: var(--fg-dim);
   font-size: 12px;
   cursor: pointer;
+  /* 拖拽排序：横向拖动交给 pointer 事件，纵向仍可滚动页面；不破坏页面/抽屉滚动。 */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .group-tab:hover,
 .group-tab:focus-visible {
@@ -5005,6 +5026,34 @@ dialog.modal:not([open]) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   font-weight: 600;
+}
+.group-tabs-reordering {
+  cursor: grabbing;
+}
+.group-tab-dragging {
+  opacity: 0.6;
+  border-color: var(--accent);
+}
+.group-tab-drop-before::before,
+.group-tab-drop-after::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.group-tab-drop-before::before {
+  left: -4px;
+}
+.group-tab-drop-after::after {
+  right: -4px;
+}
+.group-tab-create {
+  min-width: 32px;
+  padding: 0 8px;
+  text-align: center;
 }
 .group-tab-manage {
   margin-left: auto;
@@ -5549,8 +5598,13 @@ html.pihub-shell .topbar .title-block {
   align-items: center;
   text-align: center;
 }
+html.pihub-shell .topbar .title-row {
+  max-width: 100%;
+  justify-content: center;
+}
 html.pihub-shell .topbar .title {
-  width: 100%;
+  width: auto;
+  min-width: 0;
   font-size: 16px;
   font-weight: 500;
   text-align: center;
@@ -5728,9 +5782,8 @@ html.pihub-shell .topbar #session-actions #act-usage,
 html.pihub-shell .topbar #session-actions #agent-slot {
   display: none;
 }
-html.pihub-shell .topbar #conn-dot {
-  order: 3;
-  margin: 0 4px;
+html.pihub-shell .topbar .title-row #conn-dot {
+  margin: 0;
 }
 html.pihub-shell .topbar #btn-menu {
   order: 4;
