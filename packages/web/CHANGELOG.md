@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.6 — 2026-12-27（UI 精简/分组拖拽/状态点左移 + 简单搜索收窄 + 高级正文搜索面板）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- 新建会话/新建分组图标化，选择面板统一为共享弹层（已有工作区 + 磁盘目录去重合并）；分组标签支持拖拽排序，右键菜单移除上移/下移；顶栏连接/活跃状态点移到左侧会话标题旁。
+- 侧边栏简单搜索只搜工作区名称 + 会话标题，命中文本加粗，搜索态收起副行预览。
+- 新增高级正文搜索面板（`search-advanced.js`/`search-hits.js`/`search-highlight.js`）：scope 表单（title/text/thinking/tool，默认 title+text）、正文/标题片段高亮、加载更多、`truncated`/`skippedLarge` 诚实提示、点击结果经 `history?around=` 定位。
+- i18n 新增 `i18n/search.{zh-CN,en}.js`（两表同键）；新增 `test/web-search-hits.mjs` 并接入 gate。
+
 ## v0.85.5 — 2026-12-27（子代理状态口径 / 交互抽屉排序冻结 / 文件夹统一选择弹层）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。

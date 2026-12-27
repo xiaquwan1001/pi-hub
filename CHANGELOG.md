@@ -1,8 +1,8 @@
 # 变更记录（pi-hub）
 
-## v0.85.6 — 2026-12-27（冷启动竞态：prompt 被 session_start 注入抢跑时自动带 `streamingBehavior=steer` 重投一次）
+## v0.85.6 — 2026-12-27（冷启动 prompt 重投 + Web UI 精简/分组拖拽/状态点 + 会话正文搜索 + 会话保活简化）
 
-> 矩阵行 | 1 | 0.85.6 | 0.85.6 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+> 矩阵行 | 1 | 0.85.6 | 0.85.6 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码。
 
 - **`POST /v1/sessions/:id/prompt`**：不活跃会话被发言唤醒时，扩展会在 `session_start` 先注入离线消息
   （mailbox pending 认领 / auto_bg 收货），pi 可能已进入 streaming；网页客户端以为空闲未带 `streamingBehavior`，
@@ -10,6 +10,10 @@
   语义补 `streamingBehavior:"steer"` 重投一次并记 `recordQueueUserText(kind=steering)`；其它拒绝仍 409 `prompt_rejected`。
 - **测试**：`test/queue-move.mjs` 新增 L10b（busy 拒 → 200 + 重投带 steer）与 L10c（非 busy 拒绝不重投仍 409）。
 - **验收**：`node test/queue-move.mjs` QUEUE-MOVE: OK。
+- **Web UI 精简与交互**：新建会话/新建分组收成图标按钮与共享选择面板（已有工作区 + 磁盘目录统一，去重合并）；分组排序改标签拖拽（菜单移除上移/下移）；顶栏连接/活跃状态点移到左侧会话标题旁。
+- **会话正文搜索**：新增只增端点 `GET /v1/sessions/search`（`scope` 逗号白名单 `title,text,thinking,tool`，缺省 `title,text`；`limit 20/50`；每请求 200 文件/32MB 预算；>64MB 跳过并诚实计数；30 次/分限流 + 全局单飞；服务端内存 LRU 64MB/256 条；游标分页；`truncated` 时 `total` 为下界；三层去重；片段 UTF-16 高亮偏移）；协议计数 94 端点 / 150 错误码，`shared.sessionSearch` 与 `invalid_q`；安卓生成物/夹具/lock 同步。Web 简单搜索只匹配工作区名称 + 会话标题并高亮；新增高级正文搜索面板（scope 表单、片段高亮、`nextCursor` 加载更多、`history?around=` 跳转）。
+- **会话保活简化**：退役 `pi-auto-unattended/contract` 判活依赖，改为 hub 本地口径——活跃会话（streaming/compacting/running/thinking/工具执行中）永不回收；收到 `settled`（最终正文完成、idle 且无进行中工具）即 `stop("idle")` 释放并移出 live；无 `settled` 时按 `IDLE_MS` 兜底。协议兼容字段 `parked:false`/`waiting:false`/`expectWakeCount:0`/`autoStatus:"retired"` 保留形状。
+- **验收**：`sessions-body-search`、`hub-auto-liveness`、`liveness-reclaim`、`web-search-hits`、`web-search-backfill`、`web-ui`、`web-render`、`protocol`/`check-protocol --selftest`、`gen --check`、`build-web --check` 通过。
 
 ## v0.85.5 — 2026-12-27（合并三条 web 修复工作树：子代理状态口径 / 交互抽屉排序冻结 / 文件夹统一选择弹层）
 
