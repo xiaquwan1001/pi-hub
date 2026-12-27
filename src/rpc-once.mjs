@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { stripBridgeEnv } from "./plugin-boundary/index.mjs";
@@ -23,6 +24,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
       stdio: ["pipe", "pipe", "ignore"],
     });
     let buf = "";
+    const decoder = new StringDecoder("utf8");
     let settled = false;
     const done = (err, value) => {
       if (settled) return;
@@ -57,7 +59,8 @@ export function rpcOnce(type, payload = {}, opts = {}) {
       if (!settled) done(new Error(`pi exited (${code}) before answering ${type}`));
     });
     child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      // 多字节 UTF-8 字符可能跨 chunk 边界：按字节流累积解码，逐 chunk toString 会撕成 U+FFFD。
+      buf += decoder.write(chunk);
       let idx;
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).replace(/\r$/, "");

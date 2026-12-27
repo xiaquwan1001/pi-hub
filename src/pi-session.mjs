@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { BridgeServer, BRIDGE_UNKNOWN_REQUEST_CODE, liveSessionEnv, sudoBridgeDisabled } from "./plugin-boundary/index.mjs";
@@ -250,6 +251,8 @@ export class LiveSession {
     /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
     this.childExited = false;
     this.stdoutBuf = "";
+    /** stdout 字节流解码器：多字节 UTF-8 字符可能跨 chunk 边界，必须按字节流累积解码（逐 chunk toString 会撕成 U+FFFD）。 */
+    this.stdoutDecoder = new StringDecoder("utf8");
     /** @type {string[]} */
     this.stderrTail = [];
     this.closed = false;
@@ -444,7 +447,8 @@ export class LiveSession {
    * 公开只为可测：单测用假 child 直接喂 RPC 行（test/events-passthrough.mjs），不必真的 spawn pi。
    */
   onStdout(chunk) {
-    this.stdoutBuf += chunk.toString("utf8");
+    // 字符串（单测直接喂 JSON 行）原样拼；Buffer 必须经 StringDecoder（保留跨 chunk 的半个字符）。
+    this.stdoutBuf += typeof chunk === "string" ? chunk : this.stdoutDecoder.write(chunk);
     let idx;
     while ((idx = this.stdoutBuf.indexOf("\n")) >= 0) {
       const line = this.stdoutBuf.slice(0, idx).replace(/\r$/, "");

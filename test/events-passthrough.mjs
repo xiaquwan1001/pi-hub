@@ -525,6 +525,40 @@ test("#write：stdin 已不可写（子进程早退/ spawn 失败）时只抛 50
   assert.equal(attempted, false, "不可写时不该真的去写");
 });
 
+// ---------- 六点五、stdout 字节流跨 chunk 解码（中文不被撕成 U+FFFD） ----------
+test("onStdout：多字节 UTF-8 字符跨 chunk 边界仍完整解码（不产生方块问号 U+FFFD）", () => {
+  const session = new LiveSession({ id: "s", cwd: "/tmp" });
+  const events = [];
+  session.emit = (ev) => events.push(ev);
+  const delta = "phosh 进程 `1`，divert `0`，hold=中文";
+  const rec = {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
+  };
+  const buf = Buffer.from(JSON.stringify(rec) + "\n", "utf8");
+  // 阴控：在中文逗号（3 字节）中间切一刀，旧写法逐 chunk toString 必坏。
+  const commaAt = buf.indexOf(Buffer.from("，", "utf8"));
+  assert.ok(commaAt > 0 && buf[commaAt] >= 0xc2, "样本应含多字节中文逗号");
+  const legacy = buf.subarray(0, commaAt + 1).toString("utf8") + buf.subarray(commaAt + 1).toString("utf8");
+  assert.ok(legacy.includes("\uFFFD"), "阴控：旧逐 chunk toString 拼接在此分片下必含 U+FFFD");
+  // 正控：多段分片（同一行跨多个 chunk，边界都落在多字节字符中间）
+  const cut1 = commaAt + 1;
+  const cut2 = buf.indexOf(Buffer.from("中", "utf8")) + 2;
+  session.onStdout(buf.subarray(0, cut1));
+  session.onStdout(buf.subarray(cut1, cut2));
+  session.onStdout(buf.subarray(cut2));
+  const deltaEv = events.find((e) => e.type === "text_delta");
+  assert.ok(deltaEv, "应解出 text_delta 事件");
+  assert.equal(deltaEv.delta, delta);
+  assert.equal(deltaEv.delta.includes("\uFFFD"), false);
+  // 字符串 chunk 仍兼容（既有单测喂字符串）
+  const session2 = new LiveSession({ id: "s2", cwd: "/tmp" });
+  const events2 = [];
+  session2.emit = (ev) => events2.push(ev);
+  session2.onStdout(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "中文" } }) + "\n");
+  assert.equal(events2.find((e) => e.type === "text_delta")?.delta, "中文");
+});
+
 // ---------- 七、重连补工具状态 ----------
 test("activeToolEvents：只有仍在跑的工具，带 replay 与 elapsedMs", () => {
   const session = new LiveSession({ id: "s", cwd: "/tmp" });
