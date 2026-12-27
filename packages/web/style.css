@@ -2530,7 +2530,33 @@ body.creating-session .group-new {
 
 /* 输入框右侧给 × 留位，文字不压在按钮下；× 相对 .search-box 定位（气泡并列后不再贴抽屉右端） */
 .drawer-head .search-box input {
-  padding-right: 40px;
+  padding-right: 78px;
+}
+
+/* 搜索区「高级」入口（GET /v1/sessions/search 面板）：绝对定位在搜索框右端，不挤 #session-search 宽度 */
+.search-advanced-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.search-advanced-btn:hover,
+.search-advanced-btn:focus-visible {
+  color: var(--fg);
+  border-color: var(--accent);
+  outline: none;
 }
 
 /* 隐藏浏览器原生 cancel（Chromium 会画原生 × ⇒ 避免双 ×；Firefox/WebView 本来就没有） */
@@ -2543,7 +2569,7 @@ body.creating-session .group-new {
 /* 一键清空 ×：28×28 点击区（≥24px 触控下限），绝对定位在搜索框右端 */
 .search-clear {
   position: absolute;
-  right: 4px;
+  right: 46px;
   top: 50%;
   transform: translateY(-50%);
   width: 28px;
@@ -5919,4 +5945,160 @@ html.pihub-shell .msg textarea {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
+}
+
+/* 搜索命中高亮（抽屉简单搜索 + 高级搜索面板共用）：只加粗，不换底色（对齐参考截图） */
+.search-hit {
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+}
+
+/* 高级会话搜索面板（GET /v1/sessions/search）：顶部大搜索框 + scope 表单 + 结果列表 */
+.advanced-search-card {
+  width: min(680px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.advanced-search-card h2 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--fg-dim);
+}
+
+.advanced-search-inputrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 6px 8px;
+  background: var(--bg-soft);
+}
+
+.advanced-search-glyph {
+  color: var(--fg-dim);
+  font-size: 16px;
+  flex: none;
+}
+
+.advanced-search-inputrow input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 16px;
+  font-family: inherit;
+  padding: 6px 2px;
+  outline: none;
+}
+
+.advanced-search-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.advanced-search-scopes legend {
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.advanced-search-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.advanced-search-scope input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.advanced-search-status {
+  margin: 0;
+}
+
+.advanced-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.advanced-search-hit {
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+
+.advanced-search-hit-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.advanced-search-hit-main:hover,
+.advanced-search-hit-main:focus-visible {
+  background: var(--bg-soft);
+  border-color: var(--line);
+  outline: none;
+}
+
+.advanced-search-hit-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.advanced-search-hit-title {
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.advanced-search-hit-date {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.advanced-search-hit-snippets {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.advanced-search-hit-snippet {
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }

@@ -50,6 +50,7 @@ import { renderMigratedSection } from "./migrated-view.js";
 import { buildEmptyGroupCard } from "./group-empty-card.js";
 import { bindLongPress } from "./anchored-popup.js";
 import { formatDateParts, relativeTimeSlot } from "./locale-format.js";
+import { appendHighlightedText } from "./search-highlight.js";
 // B-3（platform-intent-r1）：组头指示器判据在模型层叶子 model-indicator.js（A6 DOM-free）；
 // 这里只调用，并 re-export 保留既有导入方（live-status.js / 单测）兼容。
 import { groupIndicator, workspaceGroupTabIndicator } from "./model-indicator.js";
@@ -70,6 +71,7 @@ import {
   recordSearchBackfillPage,
   searchRowMatches,
   searchablePreview,
+  workspaceNameOf,
   SEARCH_BACKFILL_DEBOUNCE_MS,
   SEARCH_BACKFILL_MAX_PAGES,
   SEARCH_BACKFILL_MAX_ROWS,
@@ -86,6 +88,7 @@ export {
   recordSearchBackfillPage,
   searchRowMatches,
   searchablePreview,
+  workspaceNameOf,
   SEARCH_BACKFILL_DEBOUNCE_MS,
   SEARCH_BACKFILL_MAX_PAGES,
   SEARCH_BACKFILL_MAX_ROWS,
@@ -512,11 +515,11 @@ export function renderDrawer() {
     const cwd = document.createElement("span");
     cwd.className = "cwd";
     // 组头文案 = 名称 + `~` 缩写路径（对齐安卓 WorkspaceHeader）；以前是整条绝对路径大写
-    cwd.textContent = groupName;
+    if (searching) appendHighlightedText(cwd, groupName, needle); else cwd.textContent = groupName;
     cwd.title = groupLabel;
     const path = document.createElement("span");
     path.className = "cwd-path";
-    path.textContent = groupPath;
+    if (searching) appendHighlightedText(path, groupPath, needle); else path.textContent = groupPath;
     path.title = groupLabel;
     const count = document.createElement("span");
     count.className = "count";
@@ -611,7 +614,7 @@ export function renderDrawer() {
       body.className = "session-body";
       const name = document.createElement("div");
       name.className = "name";
-      name.textContent = rowTitle(row);
+      if (searching) appendHighlightedText(name, rowTitle(row), needle); else name.textContent = rowTitle(row);
       const line = document.createElement("div");
       line.className = "line";
       const badge = document.createElement("span");
@@ -627,9 +630,9 @@ export function renderDrawer() {
         fresh.title = t("drawer.newBadgeTitle");
         line.append(document.createTextNode(" "), fresh);
       }
-      body.append(name, line);
+      body.append(...(searching ? [name] : [name, line]));
       const lineageLine = buildLineageLine(row);
-      if (lineageLine) body.append(lineageLine);
+      if (lineageLine && !searching) body.append(lineageLine);
       // 会话行 ⋮（W3）：stopPropagation，点它不触发打开会话（同样交给 bindDrawerList 的委托）
       const rowMore = document.createElement("button");
       rowMore.type = "button";

@@ -1,0 +1,28 @@
+// "Advanced session search" key table (GET /v1/sessions/search): classic script, consumed by
+// `i18n.en.js` via side-effect import (same object read from globalThis); symmetric with zh-CN.
+globalThis.PIHUB_I18N_SEARCH_EN = {
+  "drawer.searchAdvanced": "Advanced",
+  "drawer.searchAdvancedAria": "Advanced search (title/text/thinking/tool)",
+  "searchAdvanced.title": "Advanced search",
+  "searchAdvanced.placeholder": "Search session titles and messages… (min {min} chars)",
+  "searchAdvanced.close": "Close advanced search",
+  "searchAdvanced.scopeLegend": "Search in",
+  "searchAdvanced.scope.title": "Title",
+  "searchAdvanced.scope.text": "Text",
+  "searchAdvanced.scope.thinking": "Thinking",
+  "searchAdvanced.scope.tool": "Tool calls & results",
+  "searchAdvanced.loadMore": "Load more matches",
+  "searchAdvanced.loadingMore": "Loading more…",
+  "searchAdvanced.loading": "Searching…",
+  "searchAdvanced.hint": "Type at least {min} characters to search",
+  "searchAdvanced.queryTooShort": "Search query needs at least {min} characters",
+  "searchAdvanced.queryTooLong": "Search query can have at most {max} characters",
+  "searchAdvanced.invalidQuery": "Search query contains invalid control characters or newlines",
+  "searchAdvanced.empty": "No matching sessions",
+  "searchAdvanced.resultCount": "{count} matching sessions",
+  "searchAdvanced.resultTruncated": "Showing {count} sessions (total={total} is a lower bound for this pass; more may exist)",
+  "searchAdvanced.budgetSkipped": "Skipped {n} oversized files",
+  "searchAdvanced.failed": "Search failed: {message}",
+  "searchAdvanced.rateLimited": "Search rate limited: {message}",
+  "searchAdvanced.untitled": "(untitled session)",
+};

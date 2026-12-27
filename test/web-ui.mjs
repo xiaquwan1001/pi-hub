@@ -4844,6 +4844,41 @@ const SC_BASE = {
 };
 for (const result of searchClearUiChecks(SC_BASE)) check(result.name, result.ok, result.detail);
 
+// ---------- 会话搜索（简单入口 scope 收窄 + 高级正文搜索面板）静态锚点 ----------
+{
+  const drawerSrc = read("web/drawer.js");
+  const searchHits = read("web/search-hits.js");
+  const searchAdvanced = read("web/search-advanced.js");
+  check(
+    "简单搜索：搜索态只展示工作区名/会话标题（副行与血缘分线收起，标题/组头命中加粗）",
+    drawerSrc.includes("appendHighlightedText(name, rowTitle(row), needle)") &&
+      drawerSrc.includes("body.append(...(searching ? [name] : [name, line]))") &&
+      drawerSrc.includes("if (lineageLine && !searching) body.append(lineageLine);") &&
+      drawerSrc.includes("appendHighlightedText(cwd, groupName, needle)") &&
+      !drawerSrc.includes("innerHTML"),
+  );
+  check(
+    "高级搜索入口：搜索区 #btn-search-advanced + 弹层 #search-advanced-modal（scope checkbox 默认 title+text）",
+    drawerHeadHtml.includes('id="btn-search-advanced"') &&
+      html.includes('id="search-advanced-modal"') &&
+      html.includes('data-scope="title" checked') && html.includes('data-scope="text" checked') &&
+      html.includes('data-scope="thinking" />') && html.includes('data-scope="tool" />') &&
+      ZH["drawer.searchAdvanced"] === "高级" && ZH["searchAdvanced.title"] === "高级搜索" &&
+      EN_TABLE["drawer.searchAdvanced"] === "Advanced" && EN_TABLE["searchAdvanced.title"] === "Advanced search",
+  );
+  check(
+    "高级搜索接线：endpointPath(\"sessions-search\") + search-hits 纯模块 + Abort/链号 + 无 innerHTML",
+    searchAdvanced.includes('endpointPath("sessions-search")') &&
+      searchAdvanced.includes("sessionsSearchQuery(params)") &&
+      searchAdvanced.includes("AbortController") &&
+      searchAdvanced.includes("runChain !== chain") &&
+      searchHits.includes("export function mergeSearchHits(") &&
+      searchHits.includes("export function snippetParts(") &&
+      !searchAdvanced.replace(/\/\/.*$/gm, "").includes("innerHTML") &&
+      !searchHits.replace(/\/\/.*$/gm, "").includes("innerHTML"),
+  );
+}
+
 // SC 阴性控制（`--selftest`）：旧形状（没有按钮 / 点击不清空 / input 不同步 / 不隐藏原生 cancel）各自必红。
 if (process.argv.includes("--selftest")) {
   const controls = [

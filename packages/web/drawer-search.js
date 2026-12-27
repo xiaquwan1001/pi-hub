@@ -67,7 +67,22 @@ export function searchablePreview(preview) {
 }
 
 /**
- * 一行的搜索命中判据（**唯一**一份）：名称 / 预览（去附件尾注）/ cwd 的大小写不敏感子串匹配。
+ * 工作区名称（cwd 末段，与 drawer.js 组头 `workspaceHeader` 的 name 同口径；根目录返回 `/`）。
+ * @param {unknown} cwd
+ * @returns {string}
+ */
+export function workspaceNameOf(cwd) {
+  const raw = String(cwd ?? "").trim();
+  if (!raw) return "";
+  if (raw === "/") return "/";
+  const trimmed = raw.replace(/[/\\]+$/, "");
+  if (!trimmed) return "/";
+  return trimmed.split(/[/\\]/).pop() || "";
+}
+
+/**
+ * 一行的搜索命中判据（**唯一**一份；简单入口 scope = 会话标题 + 工作区名称）：
+ * 只匹配 `row.name` 与 cwd 末段（工作区名称），**不搜正文/preview**（正文搜索走高级搜索面板 /v1/sessions/search）。
  * `renderDrawer` 的过滤与补拉页的「新增命中」计数都走它，否则两边口径一漂，
  * 就会出现「补拉说命中了、列表却不显示」（或反过来无限补拉）。
  * `cwdExists === false`（已移动/已删除的旧工作区会话）不当作搜索命中；旧服务端缺字段 = 仍按原口径。
@@ -78,7 +93,7 @@ export function searchRowMatches(row, needle) {
   const n = String(needle ?? "").trim().toLowerCase();
   if (!n) return false;
   if (row?.cwdExists === false) return false;
-  return [row?.name, searchablePreview(row?.preview), row?.cwd].filter(Boolean).some((v) => String(v).toLowerCase().includes(n));
+  return [row?.name, workspaceNameOf(row?.cwd)].filter(Boolean).some((v) => String(v).toLowerCase().includes(n));
 }
 
 /**

@@ -87,24 +87,24 @@ function runAssertions(mod) {
       mod.SEARCH_BACKFILL_ZERO_STREAK_STOP === SHARED.search.backfill.zeroStreak,
   );
 
-  // ---- 命中判据（唯一一份，renderDrawer 与补拉计数共用） ----
-  check("命中：名称子串（大小写不敏感）", mod.searchRowMatches(row(1, { name: "Netease 同步" }), "  nEtEaSe "));
-  check("命中：预览子串", mod.searchRowMatches(row(1, { preview: "修 netease 的抽屉" }), "netease"));
-  check("命中：cwd 子串（工作区路径也算命中）", mod.searchRowMatches(row(1, { cwd: "/home/u/work/netease-music" }), "netease"));
-  check("不命中：三个字段都不含", !mod.searchRowMatches(row(1, { name: "别的会话", preview: "别的预览", cwd: "/w/a" }), "netease"));
-  // 2026-12-24 Bug 1：摘要尾部的 `[附件] <path>` / `📎 <name>` 尾注（hub 元数据）不算命中；正文仍命中。
-  check("不命中：摘要尾部附件尾注路径（[附件] .../pi-hub/uploads/...）不算命中",
+  // ---- 命中判据（唯一一份，renderDrawer 与补拉计数共用；简单入口 scope = 会话标题 + 工作区名称） ----
+  check("命中：会话标题子串（大小写不敏感）", mod.searchRowMatches(row(1, { name: "Netease 同步" }), "  nEtEaSe "));
+  check("不命中：正文 preview 子串不算（简单搜索不做正文搜索）", !mod.searchRowMatches(row(1, { preview: "修 netease 的抽屉" }), "netease"));
+  check("命中：工作区名称（cwd 末段）子串", mod.searchRowMatches(row(1, { cwd: "/home/u/work/netease-music" }), "netease"));
+  check("命中：工作区名称完整末段", mod.searchRowMatches(row(1, { cwd: "/home/u/work/netease-music" }), "Netease-Music"));
+  check("不命中：仅父目录路径含词（工作区名称口径只看末段）", !mod.searchRowMatches(row(1, { name: "别的会话", cwd: "/home/u/netease/other" }), "netease"));
+  check("不命中：标题与工作区名都不含", !mod.searchRowMatches(row(1, { name: "别的会话", preview: "别的预览", cwd: "/w/a" }), "netease"));
+  check("不命中：正文里的附件尾注路径不再参与简单搜索",
     !mod.searchRowMatches(row(1, { preview: "这个按钮是什么\n\n[附件] /home/u/.cache/pi-hub/uploads/x.png" }), "pi-hub"));
-  check("不命中：摘要尾部 📎 尾注路径不算命中",
-    !mod.searchRowMatches(row(1, { preview: "看下这个\n📎 /home/u/.cache/pi-hub/uploads/y.png" }), "pi-hub"));
-  check("命中：剥尾注后正文仍按原词命中",
-    mod.searchRowMatches(row(1, { preview: "这个按钮是什么\n\n[附件] /home/u/.cache/pi-hub/uploads/x.png" }), "按钮"));
-  check("不命中：正文中间的 [附件] 字样不被误剥（仍按原文匹配）",
-    mod.searchRowMatches(row(1, { preview: "讨论 [附件] 这个标记的写法" }), "[附件]"));
-  // 2026-12-24 Bug 1：已移动/已删除工作区的旧会话（cwdExists=false）不算命中；旧服务端缺字段 = 仍按原口径。
-  check("不命中：cwdExists=false 的旧工作区会话不算搜索命中（即使名称/预览/cwd 都含词）",
+  check("工作区名称辅助：尾斜杠/反斜杠/根目录归一",
+    mod.workspaceNameOf("/home/u/work/netease/") === "netease" &&
+      mod.workspaceNameOf("C:\\\\work\\\\demo") === "demo" &&
+      mod.workspaceNameOf("/") === "/" &&
+      mod.workspaceNameOf(null) === "");
+  // 已移动/已删除工作区的旧会话（cwdExists=false）不算命中；旧服务端缺字段 = 仍按原口径。
+  check("不命中：cwdExists=false 的旧工作区会话不算搜索命中（即使标题/工作区名都含词）",
     !mod.searchRowMatches(row(1, { name: "pi-hub", preview: "pi-hub", cwd: "/old/pi-hub", cwdExists: false }), "pi-hub"));
-  check("兼容：缺 cwdExists 字段（旧服务端）仍按三字段命中",
+  check("兼容：缺 cwdExists 字段（旧服务端）仍按标题/工作区名命中",
     mod.searchRowMatches(row(1, { name: "pi-hub" }), "pi-hub"));
   check("空搜索词不算命中（不补拉、不过滤）", !mod.searchRowMatches(row(1, { name: "netease" }), "   "));
   check("坏行降级：null / 无字段都不抛", mod.searchRowMatches(null, "x") === false && mod.searchRowMatches({}, "x") === false);

@@ -1,0 +1,28 @@
+// 高级会话搜索（GET /v1/sessions/search）键表：经典脚本，由 ESM 侧 i18n.zh-CN.js 以副作用 import 消费
+// （从 globalThis 取同一对象）；与 en 表键集合对称。
+globalThis.PIHUB_I18N_SEARCH_ZH_CN = {
+  "drawer.searchAdvanced": "高级",
+  "drawer.searchAdvancedAria": "高级搜索（标题/正文/思考/工具）",
+  "searchAdvanced.title": "高级搜索",
+  "searchAdvanced.placeholder": "搜索会话标题与正文…（至少 {min} 字）",
+  "searchAdvanced.close": "关闭高级搜索",
+  "searchAdvanced.scopeLegend": "搜索范围",
+  "searchAdvanced.scope.title": "标题",
+  "searchAdvanced.scope.text": "正文",
+  "searchAdvanced.scope.thinking": "思考",
+  "searchAdvanced.scope.tool": "工具调用与结果",
+  "searchAdvanced.loadMore": "加载更多命中",
+  "searchAdvanced.loadingMore": "加载更多中…",
+  "searchAdvanced.loading": "搜索中…",
+  "searchAdvanced.hint": "输入至少 {min} 个字后自动搜索",
+  "searchAdvanced.queryTooShort": "搜索词至少 {min} 个字",
+  "searchAdvanced.queryTooLong": "搜索词最多 {max} 个字",
+  "searchAdvanced.invalidQuery": "搜索词含非法控制字符或换行",
+  "searchAdvanced.empty": "没有匹配的会话",
+  "searchAdvanced.resultCount": "命中 {count} 个会话",
+  "searchAdvanced.resultTruncated": "已显示 {count} 个会话（total={total} 为本次窗口下界，可能还有更多）",
+  "searchAdvanced.budgetSkipped": "跳过 {n} 个超大文件",
+  "searchAdvanced.failed": "搜索失败：{message}",
+  "searchAdvanced.rateLimited": "搜索被限流：{message}",
+  "searchAdvanced.untitled": "（无标题会话）",
+};
