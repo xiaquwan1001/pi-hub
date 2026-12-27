@@ -262,7 +262,7 @@ function staticChecks(src) {
       !bootListSection.includes('id="boot-dir-picker"'),
   );
   add(
-    "index.html：#boot-inbox 弹层（INBOX 文本域/保存/刷新/关闭/消费归档/只读 pointers）+ 会话 ⋯ 与组头 ⋮ 入口",
+    "index.html：#boot-inbox 弹层（INBOX 文本域/保存/刷新/关闭/消费归档/只读 pointers）+ 仅保留组头 ⋮ 入口（会话 ⋯ 入口按 mobile-menu-r1 已删）",
     /<section id="boot-inbox"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden/.test(src.html) &&
       bootInboxSection.includes('id="boot-inbox-text"') &&
       bootInboxSection.includes('id="boot-inbox-form"') &&
@@ -270,17 +270,17 @@ function staticChecks(src) {
       bootInboxSection.includes('id="btn-boot-inbox-close"') &&
       bootInboxSection.includes('id="boot-inbox-consumption-body"') &&
       bootInboxSection.includes('id="boot-inbox-pointers"') &&
-      menuRegion.includes('id="btn-boot-inbox"') &&
+      !menuRegion.includes('id="btn-boot-inbox"') &&
       groupMenuRegion.includes('id="btn-boot-inbox-group"') &&
       groupMenuRegion.includes('data-group-act="boot-inbox"'),
   );
   add(
-    "接线：panels.js import+bindBootPanel；dialogs.js openBootInbox（会话菜单关闭锚定 + 组菜单 act 分派）",
+    "接线：panels.js import+bindBootPanel；dialogs.js openBootInbox（仅组菜单 act 分派；会话菜单旧监听已删）",
     src.panels.includes('from "./boot-panel.js"') &&
       src.panels.includes("bindBootPanel();") &&
       src.dialogs.includes('from "./boot-panel.js"') &&
       /import \{[^}]*openBootInbox[^}]*\} from "\.\/boot-panel\.js"/.test(src.dialogs) &&
-      /\$\("btn-boot-inbox"\)\.addEventListener\("click",[\s\S]{0,120}openBootInbox\(\)/.test(src.dialogs) &&
+      !/\$\("btn-boot-inbox"\)\.addEventListener\("click"/.test(src.dialogs) &&
       /act === "boot-inbox"[\s\S]{0,80}openBootInbox\(cwd\)/.test(src.dialogs),
   );
 

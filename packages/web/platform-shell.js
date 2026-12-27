@@ -21,6 +21,11 @@ function shim() {
   return shell && typeof shell === "object" ? shell : null;
 }
 
+/** 当前薄壳是否激活（html.pihub-shell 由 shell-shim 在薄壳内注入）。 */
+export function shellMobileActive() {
+  return typeof document !== "undefined" && document.documentElement?.classList?.contains("pihub-shell") === true;
+}
+
 /** 桥是否在场（检测到 `window.PiHubNative`）。 */
 export function shellHasBridge() {
   return bridge() !== null;

@@ -22,7 +22,6 @@ import { exportFallbackName, exportMime, openExportFormatMenu } from "./export-m
 import { startSessionSelection } from "./selection.js";
 // dispatch-r14 W-PIN：固定会话（本地 prefs 有序列表）+「压缩前历史」只读视图入口。
 import { serializePinned, togglePinned } from "./pins.js";
-import { bindEntriesView, openSessionEntries } from "./entries-view.js";
 import { sessionActionIds } from "./model-actions.js";
 import { composerPanelItems } from "./model-composer-panel.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
@@ -735,11 +734,6 @@ export function bindSessionActions() {
     closeAnchoredMenu();
     await deleteSession(id);
   });
-  // 内容级操作（U2 移入会话内入口）：顶栏 ⋯ 的「复制为新分支」= clone 当前会话（不再对非当前会话 spawn pi）。
-  $("btn-session-fork").addEventListener("click", async () => {
-    closeAnchoredMenu();
-    await forkSession({ clone: true });
-  });
   // 回收槽位（dispatch-r12 U1）：POST session-inactive {inactive:true}（停 live 进程 + 写不活跃标记）
   $("btn-session-inactive").addEventListener("click", async () => {
     const id = sessionMenuTarget();
@@ -764,14 +758,14 @@ export function bindSessionActions() {
     closeAnchoredMenu();
     await copySessionInfo(id);
   });
-  // 压缩前历史（U2 移入会话内入口）：只读当前会话。
-  $("btn-open-entries").addEventListener("click", () => {
+  // 顶栏 ⋯「压缩上下文」（mobile-menu-r1）：单入口 + confirmDialog 二次确认，确认后才 POST compact。
+  $("btn-compact").addEventListener("click", async () => {
     closeAnchoredMenu();
-    openSessionEntries(state.sessionId);
-  });
-  // 会话操作直达条（顶栏下方）：**只留本会话级**的键 —— 分叉/回滚是「某一轮」的动作，
-  // 在每轮回答末尾（messages.js#TURN_ACTION_DEFS）；导出/分享收在 ⋯ 里（btn-export）。
-  $("act-compact").addEventListener("click", async () => {
+    const ok = await confirmDialog({
+      message: t("actions.compactConfirm"),
+      confirmLabel: t("topbar.compact"),
+    });
+    if (!ok) return;
     await compactSession();
     refreshLiveSettings({ force: true });
   });
@@ -791,5 +785,4 @@ export function bindSessionActions() {
     closeAnchoredMenu();
     await deleteSession();
   });
-  bindEntriesView();
 }

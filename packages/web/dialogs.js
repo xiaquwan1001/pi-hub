@@ -21,11 +21,10 @@ import { REWIND_BUSY_HINT } from "./rewind-pending.js";
 import { cancelInlineEdit, startInlineEdit } from "./inline-edit.js";
 import { bindMsgContextMenu, linkMsgMenu } from "./msg-menu.js";
 // rewind-any-point-r1（N6）：任意点位回退弹层 + 直达二次确认（走既有 rewindSessionAt → /tree，不 /fork）。
-import { confirmRewindEntry, openRewindPicker } from "./rewind-picker.js";
-import { shareFileMarkdownName, shareTurnMarkdown } from "./selection-model.js";
+import { confirmRewindEntry } from "./rewind-picker.js";
+import { bindSelectTextModal, openSelectTextModal } from "./select-text.js";
 // T7 切换前置：朗读优先走薄壳 TTS 桥（`speak/stopSpeak`），无桥保持 `window.speechSynthesis`；分享 markdown 走分享桥。
 import { shellHasMethod, shellOnSpeakDone, shellSpeak, shellStopSpeak } from "./platform-shell.js";
-import { shareMarkdownText } from "./platform-share.js";
 // 朗读结束要复位每轮操作行按钮（图标/aria-pressed）：turn-actions 不反向依赖 dialogs，直接调它的同步出口。
 import { syncTurnActions } from "./turn-actions.js";
 import { workspaceMenuActions } from "./model-menu.js";
@@ -73,16 +72,6 @@ import {
   workspaceIsInactive,
 } from "./model.js";
 import { parsePathList, serializePathList } from "./workspaces.js";
-
-/** 下载分享 markdown 文本（B-26 单轮分享出口；文件名与多选分享同口径）。 */
-function downloadMarkdownText(text, filename) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
 
 /** 这条消息所在那一轮的 user 消息（assistant 往前找最近一条 user；user 自带）。 */
 function turnUserFor(item) {
@@ -194,17 +183,17 @@ export async function runMsgAction(act, item) {
     await rewindTo(item);
     return;
   }
-  // N6：任意点位回退 —— 直达（"rewindHere"，落该 assistant/中断条目的 entryId）与选择器（"rewindPicker"）。
+  // mobile-menu-r1：任意可定位 entry 的「回退到此处」——confirmDialog 二次确认后 /tree（含 user before）。
   if (act === "rewindHere") {
-    confirmRewindEntry(item?.entryId ?? "", { itemKind: item?.role ?? null });
+    confirmRewindEntry(item?.entryId ?? "", {
+      itemKind: item?.rewindKind ?? item?.role ?? null,
+      landing: item?.rewindLanding ?? null,
+    });
     return;
   }
-  if (act === "rewindPicker") {
-    await openRewindPicker({ sessionId: state.sessionId });
-    return;
-  }
-  if (act === "selectTurn") {
-    startTurnSelection(item);
+  // 安卓薄壳专属：弹原始 Markdown 二次窗口（桌面浏览器不显示该菜单项）。
+  if (act === "selectText") {
+    openSelectTextModal(item?.text ?? "");
     return;
   }
   if (act === "usage") {
@@ -222,16 +211,8 @@ export async function runMsgAction(act, item) {
     return;
   }
   if (act === "share") {
-    // B-26/U12=A：单轮分享 = 与多选分享同格式的 markdown（`**你**: …`/`**pi**: …`），走下载出口
-    const markdown = shareTurnMarkdown(item);
-    if (!markdown) {
-      toast(t("dialogs.shareEmpty"));
-      return;
-    }
-    const filename = shareFileMarkdownName();
-    const shared = shareMarkdownText(filename, markdown);
-    if (shared === false) toast(t("shell.shareFailed"));
-    else if (shared !== true) downloadMarkdownText(markdown, filename);
+    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。
+    startTurnSelection(item);
     return;
   }
   if (act === "editAndSend") {
@@ -714,16 +695,7 @@ export function bindDialogs() {
     closeAnchoredMenu();
     await renameSession();
   });
-  // 开机指令（boot-GUI hub 侧 R3）：顶栏 ⋯ 打开当前会话 cwd 的 INBOX.md 弹层。
-  $("btn-boot-inbox").addEventListener("click", () => {
-    closeAnchoredMenu();
-    openBootInbox();
-  });
-  // N6（rewind-any-point-r1）：顶栏 ⋯「回退到任意点位…」→ 选择器弹层（与「压缩前历史」跳栏入口并列）。
-  $("btn-open-rewind-picker").addEventListener("click", () => {
-    closeAnchoredMenu();
-    openRewindPicker({ sessionId: state.sessionId });
-  });
   // D11（dispatch-r14 W-MULTI）：多选工具条按钮 + 分享预览面板 + 轮次多选单击捕获（app.js 的 wire 不改）
   bindSelection();
+  bindSelectTextModal();
 }

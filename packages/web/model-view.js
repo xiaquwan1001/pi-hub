@@ -631,9 +631,10 @@ export function generatingLabel(totalTokens) {
 
 /**
  * 消息菜单的唯一有序动作表（跨端夹具 `message-menu-*`）：
- * 顺序 `copy → speak → rewind → fork → usage → share → editAndSend → selectTurn`；按 role/能力裁剪：
- * copy 需 hasText；speak 仅 assistant 且 hasText；rewind 对 assistant/user 均出；fork/usage/share/selectTurn
- * 按 canFork/hasUsage/canShare/canSelectTurn；editAndSend 仅 user 且 canEditResend。
+ * 顺序 `copy → speak → rewind → fork → usage → share → editAndSend`；按 role/能力裁剪：
+ * copy 需 hasText；speak 仅 assistant 且 hasText；rewind 对 assistant/user 均出；fork/usage/share
+ * 按 canFork/hasUsage/canShare|canSelectTurn（mobile-menu-r1：「分享」合并原分享此轮与选择此轮，
+ * 点击进入轮次多选态，不再有独立 selectTurn 项）；editAndSend 仅 user 且 canEditResend。
  * 纯函数（无 DOM）；渲染层（msg-menu.js）只按返回的 act 列表映射文案与执行。
  * @param {{role?:string, hasText?:boolean, hasUsage?:boolean, canFork?:boolean, canShare?:boolean,
  *          canEditResend?:boolean, canSelectTurn?:boolean}} [item]
@@ -648,9 +649,8 @@ export function messageMenuActions(item = {}) {
   if (role === "assistant" || role === "user") out.push("rewind");
   if (item?.canFork === true) out.push("fork");
   if (item?.hasUsage === true) out.push("usage");
-  if (item?.canShare === true) out.push("share");
+  if (item?.canShare === true || item?.canSelectTurn === true) out.push("share");
   if (role === "user" && item?.canEditResend === true) out.push("editAndSend");
-  if (item?.canSelectTurn === true) out.push("selectTurn");
   return out;
 }
 

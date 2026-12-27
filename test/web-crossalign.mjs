@@ -318,10 +318,13 @@ function expectedFromAuditTable(total, active) {
   const mainMenu = html.slice(mainMenuStart, html.indexOf("</div>", mainMenuStart));
   const actionsStart = html.indexOf('id="session-actions"');
   const actionsBar = html.slice(actionsStart, html.indexOf('</div>', actionsStart));
-  // 会话内入口承接内容级操作：顶栏 ⋯ = 复制为新分支 / 导出分享 / 压缩前历史；顶栏会话条 = 压缩上下文。
-  check("会话内入口承接内容级操作（#menu: 复制为新分支/导出分享/压缩前历史；#session-actions: 压缩上下文）",
-    mainMenu.includes('id="btn-session-fork"') && mainMenu.includes('id="btn-export"') &&
-      mainMenu.includes('id="btn-open-entries"') && actionsBar.includes('id="act-compact"'));
+  // mobile-menu-r1：顶栏 ⋯ = 导出分享 / 压缩上下文（单入口，顶栏会话条只留用量/子代理徽标）；
+  // 复制为新分支/回退到此处交还消息右键菜单，压缩前历史/开机指令/回退选择器菜单项已删除。
+  check("会话内入口承接内容级操作（#menu: 导出分享/压缩上下文；#session-actions 不再有 act-compact；旧菜单项已删）",
+    mainMenu.includes('id="btn-export"') && mainMenu.includes('id="btn-compact"') &&
+      !mainMenu.includes('id="btn-session-fork"') && !mainMenu.includes('id="btn-open-entries"') &&
+      !mainMenu.includes('id="btn-boot-inbox"') && !mainMenu.includes('id="btn-open-rewind-picker"') &&
+      !actionsBar.includes('id="act-compact"') && actionsBar.includes('id="act-usage"'));
   check("会话行菜单不含全局项（检查更新/设置/退出登录）",
     !block.includes("检查更新") && !block.includes(">设置<") && !block.includes("退出登录"));
   check("会话行 ⋮ 走统一 openMenuAt 定位器", /function toggleSessionMenu\(anchor, id\)[\s\S]{0,400}openMenuAt\(menu, anchor\)/.test(app));

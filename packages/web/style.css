@@ -1314,6 +1314,38 @@ body.creating-session .group-new {
   cursor: progress;
 }
 
+/* 安卓薄壳「选择文本」二次窗口：展示原始 Markdown，弹窗内恢复原生选择/复制片段（避开薄壳 .msg 禁选词）。 */
+.select-text-card {
+  width: min(680px, 100%);
+}
+
+.select-text-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 52vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+html.pihub-shell .select-text-body,
+html.pihub-shell #select-text-modal,
+html.pihub-shell #select-text-modal * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 /* 消息操作不再常显：复制/分叉/用量走气泡上的右键 / 长按上下文菜单（见 .ctx-menu）。
  * 以前常显的 `.msg-actions` 行即使 hover 才提亮也永久占一行高度（W1-a/W1-b）。 */
 

@@ -54,15 +54,14 @@ export function rewindTargetOfBlock(blockKind, entryId) {
 }
 
 /**
- * 该目标是否提供「回到此处」菜单入口：assistant / 中断 / 系统通知 / custom_message（toolResult 亦可）。
- * 普通 user 提问走既有「修改 / 回滚」，不重复加。
+ * 该目标是否提供「回退到此处」菜单入口：assistant / 中断 / 系统通知 / custom_message / toolResult，
+ * 以及 user（mobile-menu-r1：messageMenu 提供纯回退到该条之前，与「回滚并编辑/编辑并发送」行内编辑分开）。
  * @param {{kind?: string}|null} target
  */
 export function rewindHereMenuTarget(target) {
   if (!target) return null;
   const kind = target.kind;
-  if (kind === REWIND_KINDS.USER) return null;
-  return kind === REWIND_KINDS.ASSISTANT || kind === REWIND_KINDS.INTERRUPTED ||
+  return kind === REWIND_KINDS.USER || kind === REWIND_KINDS.ASSISTANT || kind === REWIND_KINDS.INTERRUPTED ||
     kind === REWIND_KINDS.SYSTEM || kind === REWIND_KINDS.CUSTOM_MESSAGE || kind === REWIND_KINDS.TOOL_RESULT
     ? target
     : null;

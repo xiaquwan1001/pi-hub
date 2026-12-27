@@ -259,6 +259,7 @@ const stageEndpointDeps = (dir) => {
     "platform.js",
     "platform-locale.js",
     "platform-share.js",
+    "platform-shell.js",
     "platform-observe.js",
     "platform-sw.js",
     "platform-viewport.js",
@@ -4178,11 +4179,12 @@ function w2SpeechChecks(impl, sink) {
     impl.userBubbleCollapsed("u1", ["u1"], false, true) === true);
   sink("B-28 userBubbleCollapsed：多选态禁用 ⇒ false",
     impl.userBubbleCollapsed("u1", ["u1"], true, true) === false);
-  sink("B-27 messageMenuActions：项表/顺序与夹具逐值同序（4 组）",
+  sink("B-27 messageMenuActions：项表/顺序与夹具逐值同序（4 组；mobile-menu-r1 合并 share/去掉 selectTurn，user 可 fork）",
     JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: false, canFork: true, canShare: false, canEditResend: false, canSelectTurn: false })) === JSON.stringify(["copy", "speak", "rewind", "fork"]) &&
-      JSON.stringify(impl.messageMenuActions({ role: "user", hasText: true, hasUsage: false, canFork: false, canShare: false, canEditResend: true, canSelectTurn: false })) === JSON.stringify(["copy", "rewind", "editAndSend"]) &&
-      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: true, canFork: true, canShare: true, canEditResend: false, canSelectTurn: true })) === JSON.stringify(["copy", "speak", "rewind", "fork", "usage", "share", "selectTurn"]) &&
-      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: false, canFork: false, canShare: true, canEditResend: false, canSelectTurn: false })) === JSON.stringify(["copy", "speak", "rewind", "share"]));
+      JSON.stringify(impl.messageMenuActions({ role: "user", hasText: true, hasUsage: false, canFork: true, canShare: false, canEditResend: true, canSelectTurn: false })) === JSON.stringify(["copy", "rewind", "fork", "editAndSend"]) &&
+      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: true, canFork: true, canShare: true, canEditResend: false, canSelectTurn: true })) === JSON.stringify(["copy", "speak", "rewind", "fork", "usage", "share"]) &&
+      JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, hasUsage: false, canFork: false, canShare: true, canEditResend: false, canSelectTurn: false })) === JSON.stringify(["copy", "speak", "rewind", "share"]) &&
+      !JSON.stringify(impl.messageMenuActions({ role: "assistant", hasText: true, canSelectTurn: true })).includes("selectTurn"));
   sink("B-34 touchTargetMin：quickkey/turn-actions ⇒ {minPx:40, minDp:40}",
     JSON.stringify(impl.touchTargetMin("quickkey")) === JSON.stringify({ minPx: 40, minDp: 40 }) &&
       JSON.stringify(impl.touchTargetMin("turn-actions")) === JSON.stringify({ minPx: 40, minDp: 40 }) &&
@@ -4440,7 +4442,7 @@ function w2WiringChecks(src, sink) {
     /finalizeMessage[\s\S]{0,500}shouldAutoRead\(store\(AUTO_READ_STORE_KEY\)\)/.test(String(src.messages)));
   sink("B-33 接线：dialogs.js#runMsgAction usage 打开统计弹层并定位（usageActionTarget/openUsageStats）",
     String(src.dialogs).includes("usageActionTarget()") && String(src.dialogs).includes("openUsageStats()") && String(src.dialogs).includes('row?.scrollIntoView'));
-  sink("B-26 接线：dialogs.js share 走 shareTurnMarkdown + 下载", String(src.dialogs).includes("shareTurnMarkdown(item)") && String(src.dialogs).includes("downloadMarkdownText("));
+  sink("B-26 接线：dialogs.js share 合并为轮次多选（startTurnSelection；不再单轮直下/分享分支）", String(src.dialogs).includes('if (act === "share") {\n    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。\n    startTurnSelection(item);') && !String(src.dialogs).includes("shareTurnMarkdown(") && !String(src.dialogs).includes("downloadMarkdownText("));
   sink("B-19 接线：dialogs.js 用 w1 冻结 workspaceMenuActions 同步组头菜单 + copy-path/hide 动作",
     String(src.dialogs).includes("workspaceMenuActions(groupMenuCtx())") && String(src.dialogs).includes('act === "copy-path"'));
   sink("B-27 接线：msg-menu.js 用 messageMenuActions 项表（不在渲染层定义同名纯函数）",
@@ -4597,7 +4599,7 @@ if (SELFTEST) {
   await runMutated("model-view.js", "if (multiselect === true || longText !== true) return false;", "if (longText !== true) return false;", (m, s) => w2SpeechChecks(m, s), "B-28 userBubbleCollapsed 多选态仍折叠", "多选态禁用");
   await runMutated("model-view.js", 'return { key: "ui.generating" };', 'return totalTokens ? { key: "ui.generating" } : { key: "ui.generatingWaiting" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 旧等待态（0/null 返 ui.generatingWaiting）", "0 / null");
   await runMutated("model-view.js", 'return { key: "ui.generating" };', 'const n = Number(totalTokens); return Number.isFinite(n) && n > 0 ? { key: "ui.generatingTokens", tokens: "5.0k" } : { key: "ui.generating" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 仍按 totalTokens 分支（>0 返 tokens）", "恒为单一");
-  await runMutated("model-view.js", 'if (item?.canShare === true) out.push("share");', '', (m, s) => w2SpeechChecks(m, s), "B-27 messageMenuActions 缺 share", "项表/顺序");
+  await runMutated("model-view.js", 'if (item?.canShare === true || item?.canSelectTurn === true) out.push("share");', '', (m, s) => w2SpeechChecks(m, s), "B-27 messageMenuActions 缺 share", "项表/顺序");
   await runMutated("model-filelinks.js", 'if (before !== null && (/\\p{L}|\\p{N}/u.test(before) || BEFORE_BLOCKER.includes(before))) continue;', '/* 坏样本：不挡前缀 */', (m, s) => w2FileChecks(m, s), "B-29 findFileRefs 认得 ~/（前缀挡板被拆）", "~/");
   await runMutated("model-attachments.js", "if (total >= MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", "if (total > MAX_ATTACHMENTS) return \"attach.reject.totalLimit\";", (m, s) => w2AttachChecks(m, s), "B-31 第 5 件不拒", "第 5 件");
   // B-36 阴控（每个新判据至少 1 个坏样本必红）

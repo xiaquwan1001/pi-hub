@@ -1297,7 +1297,7 @@ const SCENARIO_G_MEASURE = `(async () => {
 
   // D5：本批涉及的每个入口都还在 DOM 里且可点（可见 + 未禁用）。在滚动可达性之前量（滚到底会先隐藏胶囊）。
   const clickable = {};
-  for (const id of ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
+  for (const id of ["act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"]) {
     const el = document.getElementById(id);
     clickable[id] = Boolean(el) && el.getClientRects().length > 0 && el.disabled !== true;
   }
@@ -6174,18 +6174,16 @@ const SCENARIO_RW_SETUP = `(async () => {
       { id: "u1", parentId: null, type: "message", message: { role: "user", content: [{ type: "text", text: "第一问" }] } },
       { id: "sys", parentId: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: "【pi:subagent:done】子代理完成" }] } },
       { id: "a2", parentId: "sys", type: "message", message: { role: "assistant", content: [{ type: "text", text: "回答一" }] } },
-      { id: "u3", parentId: "a2", type: "message", message: { role: "user", content: [{ type: "text", text: "第二问" }] } },
+      { id: "u3", parentId: "a2", type: "message", message: { role: "user", content: [{ type: "text", text: "第二问 **粗体**" }] } },
       { id: "a3", parentId: "u3", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash" }] } },
       { id: "tr1", parentId: "a3", type: "message", message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "ok" }] } },
       { id: "a4", parentId: "tr1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "完成" }] } },
-      { id: "b1", parentId: "u3", type: "message", message: { role: "user", content: [{ type: "text", text: "旧分支问题" }] } },
-      { id: "b2", parentId: "b1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "旧分支回答" }] } },
     ];
     const history = [
       { role: "user", entryId: "u1", text: "第一问", ts: 1 },
       { role: "user", entryId: "sys", text: "【pi:subagent:done】子代理完成", ts: 1.5 },
       { role: "assistant", entryId: "a2", model: "rw-model", ts: 2, blocks: [{ type: "thinking", index: 0, text: "思考一" }, { type: "text", index: 1, text: "回答一" }] },
-      { role: "user", entryId: "u3", text: "第二问", ts: 3 },
+      { role: "user", entryId: "u3", text: "第二问 **粗体**", ts: 3 },
       { role: "assistant", entryId: "a3", model: "rw-model", ts: 4, blocks: [{ type: "thinking", index: 0, text: "思考二" }, { type: "toolCall", index: 1, id: "call-1", name: "bash", args: { command: "ls" } }] },
       { role: "toolResult", entryId: "tr1", toolCallId: "call-1", toolName: "bash", text: "ok", ts: 4.5 },
       { role: "assistant", entryId: "a4", model: "rw-model", ts: 5, blocks: [{ type: "thinking", index: 0, text: "思考三" }, { type: "text", index: 1, text: "完成" }] },
@@ -6194,18 +6192,10 @@ const SCENARIO_RW_SETUP = `(async () => {
       { role: "assistant", ts: 7, blocks: [{ type: "thinking", index: 0, text: "未落盘思考" }, { type: "text", index: 1, text: "旧会话回答" }] },
     ];
     const prev = {
-      fetch: window.fetch,
-      sessionId: state.sessionId,
-      draftKey: state.draftKey,
-      session: state.session,
-      sessions: state.sessions,
-      liveSessions: state.liveSessions,
-      streaming: state.streaming,
-      peeking: state.peeking,
-      attachReadOnly: state.attachReadOnly,
-      items: state.items.slice(),
-      historyRaw: state.historyRaw,
-      historyTotal: state.historyTotal,
+      fetch: window.fetch, sessionId: state.sessionId, draftKey: state.draftKey, session: state.session,
+      sessions: state.sessions, liveSessions: state.liveSessions, streaming: state.streaming,
+      peeking: state.peeking, attachReadOnly: state.attachReadOnly, attachRewind: state.attachRewind,
+      items: state.items.slice(), historyRaw: state.historyRaw, historyTotal: state.historyTotal,
       replayFloorMs: state.replayFloorMs,
     };
     const calls = [];
@@ -6215,12 +6205,8 @@ const SCENARIO_RW_SETUP = `(async () => {
     state.session = { id: "rw-s", cwd: "/work" };
     state.sessions = [{ id: "rw-s", cwd: "/work", live: true }];
     state.liveSessions = [{ id: "rw-s", cwd: "/work" }];
-    state.streaming = false;
-    state.peeking = false;
-    state.attachReadOnly = false;
-    state.historyRaw = history;
-    state.historyTotal = history.length;
-    state.replayFloorMs = 0;
+    state.streaming = false; state.peeking = false; state.attachReadOnly = false; state.attachRewind = false;
+    state.historyRaw = history; state.historyTotal = history.length; state.replayFloorMs = 0;
     state.items = mb.historyToItems(history);
     messages.renderMessages({ keepScroll: false });
     const jsonRes = (status, payload) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) });
@@ -6230,12 +6216,12 @@ const SCENARIO_RW_SETUP = `(async () => {
       let body = null;
       if (init && init.body) { try { body = JSON.parse(String(init.body)); } catch { body = null; } }
       calls.push({ url, method, body });
-      if (url.indexOf("/v1/sessions/rw-s/entries") >= 0) return jsonRes(200, { entries, leafId: "a4", nextSince: null });
       if (url.indexOf("/v1/sessions/rw-s/command") >= 0) {
         if (window.__rw.failCommand) return jsonRes(500, { error: { code: "boom", message: "mock rewind failed", hint: "回滚被拒" } });
         return jsonRes(200, { ok: true, command: "tree", entryId: body && body.text ? String(body.text).replace("/tree ", "") : "", text: null, leafId: null, message: "已回退" });
       }
       if (url.indexOf("/v1/sessions/rw-s/history") >= 0) return jsonRes(200, { messages: history, total: history.length, nextBefore: null });
+      if (url.indexOf("/v1/sessions/rw-s/compact") >= 0) return jsonRes(200, { ok: true });
       if (url.indexOf("/stats") >= 0) return jsonRes(200, { stats: null });
       if (url.indexOf("/marks") >= 0) return jsonRes(200, { marks: [], truncated: false });
       if (url.indexOf("/v1/sessions") >= 0) return jsonRes(200, { sessions: [], total: 0 });
@@ -6243,167 +6229,143 @@ const SCENARIO_RW_SETUP = `(async () => {
       if (url.indexOf("/v1/subagents") >= 0) return jsonRes(200, { agents: [], caps: [] });
       return jsonRes(200, {});
     };
-    await wait(60);
-    return { __rw: "setup", entries: entries.length, items: state.items.length, modalHidden: document.getElementById("rewind-picker").hidden === true };
+    await wait(80);
+    return { __rw: "setup", entries: entries.length, items: state.items.length, oldPickerAbsent: document.getElementById("rewind-picker") === null };
   } catch (e) { return { __rw: "setup", __error: String((e && e.stack) || e) }; }
 })()`;
 
-const SCENARIO_RW1 = `(async () => {
-  try {
+const RW_HELPERS = `
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const calls = window.__rw.calls;
     const $ = (id) => document.getElementById(id);
-    $("menu").hidden = false;
-    $("btn-open-rewind-picker").click();
-    const rowsReady = await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
-    const modalOpen = $("rewind-picker").hidden === false;
-    const rows = [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
-      id: r.dataset.rewindEntry, kind: r.dataset.kind, landing: r.dataset.landing, cls: r.className, text: r.textContent,
-    }));
-    const groupHeads = [...document.querySelectorAll("#rewind-picker-list .rewind-group-head")].map((el) => el.textContent);
-    const currentRows = rows.filter((r) => r.cls.includes("is-current")).map((r) => r.id);
-    const warningNote = document.querySelector("#rewind-picker-list .rewind-warning-note")?.textContent ?? "";
-    const a3Warning = document.querySelector('[data-rewind-entry="a3"] .rewind-warning');
-    const a3WarningTitle = a3Warning ? a3Warning.getAttribute("title") || "" : "";
-    const base1 = calls.length;
-    document.querySelector('[data-rewind-entry="a2"]').click();
-    const confirm1 = {
-      shown: $("rewind-picker-confirm").hidden === false,
-      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
-      title: document.querySelector(".rewind-confirm-title")?.textContent ?? "",
-      body: document.querySelector(".rewind-confirm-body")?.textContent ?? "",
-      warnBody: document.querySelector(".rewind-confirm-body")?.textContent?.includes("仍要回退到此处吗") === true,
+    const { state } = await import(modUrl("state.js"));
+    const calls = window.__rw.calls;
+    const itemBy = (id) => state.items.find((it) => it.entryId === id);
+    const openMenuOnEl = async (el) => {
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 220 }));
+      await wait(40);
+      const menu = $("ctx-menu");
+      return {
+        open: Boolean(menu && !menu.hidden),
+        acts: menu ? [...menu.querySelectorAll("[data-act]")].map((b) => b.dataset.act) : [],
+        here: Boolean(menu && menu.querySelector('[data-act="rewindHere"]')),
+        label: menu?.querySelector('[data-act="rewindHere"]')?.textContent ?? "",
+        missing: menu?.querySelector('[data-act="rewindHere"]')?.dataset.missingEntry === "1",
+        title: menu?.querySelector('[data-act="rewindHere"]')?.title ?? "",
+      };
     };
-    document.querySelector("[data-rewind-confirm]")?.click();
-    await waitFor(() => calls.slice(base1).some((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0));
-    await waitFor(() => calls.slice(base1).some((c) => c.url.indexOf("/history") >= 0));
-    await waitFor(() => $("rewind-picker").hidden === true);
+    const closeMenu = async () => {
+      document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+      await wait(20);
+    };
+    const confirmState = () => {
+      const dlg = $("confirm-dialog");
+      return { open: Boolean(dlg), text: dlg?.textContent ?? "", ok: Boolean(dlg?.querySelector('[data-confirm-act="ok"]')), cancel: Boolean(dlg?.querySelector('[data-confirm-act="cancel"]')) };
+    };
+    const clickConfirm = (act) => {
+      const btn = $("confirm-dialog")?.querySelector('[data-confirm-act="' + act + '"]');
+      if (btn) btn.click();
+    };
+`;
+
+const SCENARIO_RW1 = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    ${RW_HELPERS}
+    const RP = await import(modUrl("rewind-points.js"));
+    const pts = RP.rewindPoints(window.__rw.entries, "a4").points;
+    const a3 = pts.find((p) => p.entryId === "a3");
+    const item = itemBy("a2");
+    const menu = await openMenuOnEl(item.el);
+    const base = calls.length;
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(60);
+    const confirm = confirmState();
+    clickConfirm("ok");
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0));
+    await waitFor(() => $("confirm-dialog") === null);
     await wait(80);
-    const step1 = calls.slice(base1);
-    const cmd1 = step1.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
-    const after1 = {
-      cmdUrl: cmd1 ? cmd1.url : "",
-      cmdBody: cmd1 ? cmd1.body : null,
-      historyCalls: step1.filter((c) => c.url.indexOf("/v1/sessions/rw-s/history") >= 0).length,
-      forkCalls: step1.filter((c) => c.url.indexOf("/fork") >= 0).length,
-      promptCalls: step1.filter((c) => c.url.indexOf("/prompt") >= 0).length,
-      modalClosed: $("rewind-picker").hidden === true,
-      toast: $("toast").textContent,
+    const cmd = calls.slice(base).find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    const out = {
+      __rw: "rw1", warning: a3?.warning ?? "", menuActs: menu.acts, menuHere: menu.here, confirm,
+      cmdBody: cmd ? cmd.body : null,
+      forkCalls: calls.slice(base).filter((c) => c.url.indexOf("/fork") >= 0).length,
+      historyCalls: calls.slice(base).filter((c) => c.url.indexOf("/history") >= 0).length,
+      toast: $("toast").textContent, confirmClosed: $("confirm-dialog") === null,
     };
-    // 坏网络样本：/command 500 ⇒ 弹层保留 + 行内/横幅错误，可关闭
-    window.__rw.failCommand = true;
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
     const base2 = calls.length;
-    document.querySelector('[data-rewind-entry="a2"]').click();
-    document.querySelector("[data-rewind-confirm]")?.click();
-    await waitFor(() => calls.slice(base2).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
-    await wait(180);
-    const badErr = {
-      errShown: $("rewind-picker-error").hidden === false,
-      errText: $("rewind-picker-error").hidden ? "" : $("rewind-picker-error").textContent,
-      modalStillOpen: $("rewind-picker").hidden === false,
-      confirmGone: !document.querySelector("[data-rewind-confirm]"),
-      bannerShown: $("error-banner").hidden === false,
+    await openMenuOnEl(itemBy("a4").el);
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(40);
+    const cancelShown = Boolean($("confirm-dialog"));
+    clickConfirm("cancel");
+    await wait(60);
+    out.cancel = { shown: cancelShown, newCmds: calls.slice(base2).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length };
+    window.__rw.failCommand = true;
+    const base3 = calls.length;
+    await openMenuOnEl(itemBy("a2").el);
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(40);
+    clickConfirm("ok");
+    await waitFor(() => $("error-banner")?.hidden === false);
+    await wait(40);
+    out.badErr = {
+      bannerShown: $("error-banner")?.hidden === false, bannerText: $("error-banner")?.textContent ?? "",
+      confirmClosed: $("confirm-dialog") === null,
+      cmds: calls.slice(base3).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
     };
     window.__rw.failCommand = false;
-    $("rewind-picker-close").click();
-    await wait(80);
-    badErr.closedByButton = $("rewind-picker").hidden === true;
-    return { __rw: "rw1", rowsReady, modalOpen, rows, groupHeads, currentRows, warningNote, a3WarningTitle, confirm1, after1, badErr };
+    return out;
   } catch (e) { return { __rw: "rw1", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW2 = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const { state } = await import(modUrl("state.js"));
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
-    const item = state.items.find((it) => it && it.role === "assistant" && it.entryId === "a4") || state.items.find((it) => it && it.role === "assistant");
-    const el = item?.el ?? null;
-    let menuActs = [];
-    let hereLabel = "";
-    let hereFound = false;
-    if (el) {
-      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }));
-      await wait(60);
-      const menu = $("ctx-menu");
-      menuActs = menu ? [...menu.querySelectorAll("button[data-act]")].map((b) => b.dataset.act) : [];
-      const here = menu ? menu.querySelector('[data-act="rewindHere"]') : null;
-      hereFound = Boolean(here);
-      hereLabel = here ? here.textContent : "";
-      if (here) here.click();
-    }
-    await wait(80);
-    const confirmShown = $("rewind-picker-confirm").hidden === false;
-    const confirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
-    const confirmBody = document.querySelector(".rewind-confirm-body")?.textContent ?? "";
-    const inlineEditorBefore = Boolean(document.querySelector(".msg-inline-edit"));
+    ${RW_HELPERS}
+    const item = itemBy("a4");
+    const inlineBefore = Boolean(item.el.querySelector(".msg-inline-edit"));
+    const menu = await openMenuOnEl(item.el);
     const base = calls.length;
-    document.querySelector("[data-rewind-confirm]")?.click();
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(50);
+    const confirm = confirmState();
+    clickConfirm("ok");
     await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
-    await waitFor(() => $("rewind-picker").hidden === true);
+    await waitFor(() => $("confirm-dialog") === null);
     await wait(80);
-    const step = calls.slice(base);
-    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    const cmd = calls.slice(base).find((c) => c.method === "POST" && c.url.indexOf("/command") >= 0) ?? null;
     return {
-      __rw: "rw2",
-      itemEntryId: item?.entryId ?? "",
-      hasEl: Boolean(el),
-      menuActs,
-      hereFound,
-      hereLabel,
-      confirmShown,
-      confirmEntry,
-      confirmBody,
-      inlineEditorBefore,
-      cmdUrl: cmd ? cmd.url : "",
+      __rw: "rw2", hasEl: Boolean(item.el), itemEntryId: item.entryId, menuActs: menu.acts, hereFound: menu.here, hereLabel: menu.label,
+      confirmShown: confirm.open, confirmEntryOk: confirm.ok, inlineEditorBefore: inlineBefore,
       cmdBody: cmd ? cmd.body : null,
-      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
-      promptCalls: step.filter((c) => c.url.indexOf("/prompt") >= 0).length,
-      historyCalls: step.filter((c) => c.url.indexOf("/history") >= 0).length,
-      modalClosed: $("rewind-picker").hidden === true,
-      inlineEditorAfter: Boolean(document.querySelector(".msg-inline-edit")),
+      forkCalls: calls.slice(base).filter((c) => c.url.indexOf("/fork") >= 0).length,
+      promptCalls: calls.slice(base).filter((c) => c.url.indexOf("/prompt") >= 0).length,
+      inlineEditorAfter: Boolean(item.el.querySelector(".msg-inline-edit")), confirmClosed: $("confirm-dialog") === null,
     };
   } catch (e) { return { __rw: "rw2", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW3 = `(async () => {
   try {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
-    const sysRow = document.querySelector('[data-rewind-entry="sys"]');
-    const sysInfo = {
-      kind: sysRow?.dataset.kind ?? "",
-      landing: sysRow?.dataset.landing ?? "",
-      text: sysRow?.textContent ?? "",
-    };
+    ${MODULE_URL_HELPER}
+    ${RW_HELPERS}
+    const RE = await import(modUrl("rewind-entry.js"));
+    const sysItem = itemBy("sys");
+    const sysInfo = RE.rewindTargetOfItem(sysItem);
+    const menu = await openMenuOnEl(sysItem.el);
     const base = calls.length;
-    if (sysRow) sysRow.click();
-    const confirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
-    const confirmBody = document.querySelector(".rewind-confirm-body")?.textContent ?? "";
-    document.querySelector("[data-rewind-confirm]")?.click();
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(50);
+    const confirm = confirmState();
+    clickConfirm("ok");
     await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
-    await waitFor(() => $("rewind-picker").hidden === true);
-    await wait(60);
-    const step = calls.slice(base);
-    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    await waitFor(() => $("confirm-dialog") === null);
+    await wait(80);
+    const cmd = calls.slice(base).find((c) => c.method === "POST" && c.url.indexOf("/command") >= 0) ?? null;
     return {
-      __rw: "rw3",
-      sysInfo,
-      confirmEntry,
-      confirmBody,
-      cmdBody: cmd ? cmd.body : null,
-      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
-      modalClosed: $("rewind-picker").hidden === true,
+      __rw: "rw3", sysInfo, menuHere: menu.here, confirmText: confirm.text, cmdBody: cmd ? cmd.body : null,
+      forkCalls: calls.slice(base).filter((c) => c.url.indexOf("/fork") >= 0).length, confirmClosed: $("confirm-dialog") === null,
     };
   } catch (e) { return { __rw: "rw3", __error: String((e && e.stack) || e) }; }
 })()`;
@@ -6411,78 +6373,42 @@ const SCENARIO_RW3 = `(async () => {
 const SCENARIO_RW4 = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const { state } = await import(modUrl("state.js"));
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
+    ${RW_HELPERS}
     state.streaming = true;
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
     const base = calls.length;
-    document.querySelector('[data-rewind-entry="u1"]')?.click();
-    await wait(140);
-    const confirmBox = $("rewind-picker-confirm");
-    const out = {
-      __rw: "rw4",
-      confirmButtonShown: Boolean(confirmBox && confirmBox.querySelector("[data-rewind-confirm]")),
-      hintText: confirmBox ? confirmBox.textContent : "",
-      toast: $("toast").textContent,
-      cmdFetches: calls.slice(base).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
-      modalOpen: $("rewind-picker").hidden === false,
-    };
-    $("rewind-picker-close").click();
+    await openMenuOnEl(itemBy("a2").el);
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
     await wait(60);
+    const out = {
+      __rw: "rw4", confirmShown: Boolean($("confirm-dialog")), toast: $("toast").textContent,
+      cmdFetches: calls.slice(base).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+    };
     state.streaming = false;
-    out.closed = $("rewind-picker").hidden === true;
     return out;
   } catch (e) { return { __rw: "rw4", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW5 = `(async () => {
   try {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
-    const idsOf = () => [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => r.dataset.rewindEntry);
-    const beforeOff = idsOf();
-    const entriesBefore = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
-    const branches = $("rewind-picker-branches");
-    branches.checked = true;
-    branches.dispatchEvent(new Event("change", { bubbles: true }));
-    await wait(100);
-    const entriesAfter = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
-    const afterRows = [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
-      id: r.dataset.rewindEntry, off: r.classList.contains("is-offpath"), landing: r.dataset.landing, kind: r.dataset.kind,
-    }));
+    ${MODULE_URL_HELPER}
+    ${RW_HELPERS}
+    const item = itemBy("u3");
+    const menu = await openMenuOnEl(item.el);
+    const beforeInline = Boolean(item.el.querySelector(".msg-inline-edit"));
     const base = calls.length;
-    document.querySelector('[data-rewind-entry="b2"]')?.click();
-    const confirmB2 = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
-    document.querySelector("[data-rewind-cancel]")?.click();
-    const confirmGoneAfterCancel = !document.querySelector("[data-rewind-confirm]");
-    document.querySelector('[data-rewind-entry="b1"]')?.click();
-    const confirmB1 = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
-    document.querySelector("[data-rewind-confirm]")?.click();
+    $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(50);
+    const confirm = confirmState();
+    clickConfirm("ok");
     await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0));
-    await waitFor(() => $("rewind-picker").hidden === true);
-    await wait(60);
-    const step = calls.slice(base);
-    const cmd = step.find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
+    await waitFor(() => $("confirm-dialog") === null);
+    await wait(80);
+    const cmd = calls.slice(base).find((c) => c.method === "POST" && c.url.indexOf("/command") >= 0) ?? null;
     return {
-      __rw: "rw5",
-      beforeOff,
-      afterRows,
-      entriesBefore,
-      entriesAfter,
-      confirmB2,
-      confirmGoneAfterCancel,
-      confirmB1,
-      cmdBody: cmd ? cmd.body : null,
-      forkCalls: step.filter((c) => c.url.indexOf("/fork") >= 0).length,
-      modalClosed: $("rewind-picker").hidden === true,
+      __rw: "rw5", menuActs: menu.acts, menuHere: menu.here, confirmText: confirm.text, cmdBody: cmd ? cmd.body : null,
+      noInlineBefore: !beforeInline, noInlineAfter: !item.el.querySelector(".msg-inline-edit"),
+      hasSelectTurn: menu.acts.includes("selectTurn"), hasSelectTextBrowser: menu.acts.includes("selectText"),
+      forkCalls: calls.slice(base).filter((c) => c.url.indexOf("/fork") >= 0).length,
     };
   } catch (e) { return { __rw: "rw5", __error: String((e && e.stack) || e) }; }
 })()`;
@@ -6490,542 +6416,213 @@ const SCENARIO_RW5 = `(async () => {
 const SCENARIO_RW6 = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const { state } = await import(modUrl("state.js"));
-    const picker = await import(modUrl("rewind-picker.js"));
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
-    const menuState = () => {
-      const menu = $("ctx-menu");
-      const open = Boolean(menu && !menu.hidden);
-      const here = open ? menu.querySelector('[data-act="rewindHere"]') : null;
-      return {
-        open,
-        here: Boolean(here),
-        label: here ? here.textContent : "",
-        missing: here ? here.dataset.missingEntry === "1" : false,
-        ariaDisabled: here ? here.getAttribute("aria-disabled") || "" : "",
-        title: here ? here.title || "" : "",
-        acts: open ? [...menu.querySelectorAll("button[data-act]")].map((b) => b.dataset.act) : [],
-      };
-    };
-    const thinkBlocks = [...document.querySelectorAll("#messages .thinking-block")];
-    const toolCards = [...document.querySelectorAll("#messages .tool-card")];
-    const think4 = thinkBlocks.find((el) => el.dataset.rewindOwner === "a4") || null;
-    const thinkNoEntry = thinkBlocks.find((el) => el.dataset.rewindOwner === "") || null;
-    const tool3 = toolCards.find((el) => el.dataset.rewindOwner === "a3") || null;
-    const sysBars = [...document.querySelectorAll("#messages .sys-tag")];
-    const sysBar = sysBars.find((el) => el.textContent.includes("子代理完成")) || null;
-    const customBar = sysBars.find((el) => el.textContent.includes("注入上下文")) || null;
-    const hostEntryOf = (el) => state.items.find((it) => it && it.el === el.closest(".msg"))?.entryId ?? "";
-
-    // ① 右键思考块（a4；跨 message 过程组里宿主是 a3 的 msg）→ 菜单含回到此处 → 确认 entry=a4 / landing=at
-    const rThink = { found: Boolean(think4), dataset: think4 ? think4.dataset.rewindOwner : "", hostEntry: think4 ? hostEntryOf(think4) : "" };
+    ${RW_HELPERS}
+    const thinkBlocks = [...document.querySelectorAll(".thinking-block")];
+    const toolCards = [...document.querySelectorAll(".tool-card")];
+    const think4 = thinkBlocks.find((el) => el.dataset.rewindOwner === "a4");
+    const thinkNoEntry = thinkBlocks.find((el) => el.dataset.rewindOwner === "");
+    const tool1 = toolCards.find((el) => el.dataset.rewindOwner === "a3");
+    const userEl = itemBy("u3")?.el;
+    const sysEl = itemBy("sys")?.el;
+    const customEl = itemBy("cm1")?.el;
+    const out = { __rw: "rw6", thinkDatasets: thinkBlocks.map((el) => el.dataset.rewindOwner), toolDatasets: toolCards.map((el) => el.dataset.rewindOwner) };
+    const rThink = { found: Boolean(think4), dataset: think4?.dataset.rewindOwner ?? "", hostEntry: think4?.closest(".msg") ? (state.items.find((it) => it.el === think4.closest(".msg"))?.entryId ?? "") : "" };
     if (think4) {
-      think4.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 140, clientY: 160 }));
+      rThink.menu = await openMenuOnEl(think4);
+      $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
       await wait(50);
-      rThink.menu = menuState();
-      if (rThink.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
-      await wait(60);
-      rThink.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
-      rThink.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
-      rThink.modalOpen = $("rewind-picker").hidden === false;
-      document.querySelector("[data-rewind-cancel]")?.click();
-      picker.closeRewindPicker();
-      await wait(30);
-    }
-
-    // ② 触屏长按工具卡（a3，400ms）→ 菜单含回到此处；松开/点外关闭
-    const rTool = { found: Boolean(tool3), dataset: tool3 ? tool3.dataset.rewindOwner : "" };
-    if (tool3) {
-      tool3.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0, clientX: 150, clientY: 180 }));
-      await wait(430);
-      rTool.menu = menuState();
-      tool3.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", button: 0, clientX: 150, clientY: 180 }));
-      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 }));
+      const c = confirmState();
+      rThink.confirmShown = c.open; rThink.confirmText = c.text;
+      clickConfirm("cancel");
       await wait(40);
-      rTool.closed = Boolean($("ctx-menu") && $("ctx-menu").hidden === true);
     }
-
-    // ②b 触屏长按用户气泡（400ms）→ 自定义消息菜单出现（真机第三轮根因是 WebView 原生选词抢占；
-    //     这里用合成 touch pointer 长按做行为锚点，CSS 禁选词由 web-shell-bridge 静态锚点守住）
-    const rUser = { found: false };
-    const userBubble = document.querySelector("#messages .msg.user .bubble");
-    if (userBubble) {
-      rUser.found = true;
-      userBubble.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
-      await wait(430);
-      rUser.menu = menuState();
-      const um = $("ctx-menu");
-      rUser.pos = um ? { left: um.style.left, top: um.style.top } : null;
-      userBubble.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", button: 0, clientX: 160, clientY: 260 }));
-      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 }));
-      await wait(40);
-      rUser.closed = Boolean($("ctx-menu") && $("ctx-menu").hidden === true);
+    out.rThink = rThink;
+    const rTool = { found: Boolean(tool1), dataset: tool1?.dataset.rewindOwner ?? "" };
+    if (tool1) { rTool.menu = await openMenuOnEl(tool1); await closeMenu(); rTool.closed = $("ctx-menu")?.hidden !== false; }
+    out.rTool = rTool;
+    const rUser = { found: Boolean(userEl) };
+    if (userEl) { rUser.menu = await openMenuOnEl(userEl); await closeMenu(); }
+    out.rUser = rUser;
+    const rSys = { found: Boolean(sysEl) };
+    if (sysEl) {
+      rSys.menu = await openMenuOnEl(sysEl);
+      $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+      await wait(40); rSys.confirmText = confirmState().text;
+      clickConfirm("cancel"); await wait(30);
     }
-
-    // ③ 右键系统通知条（【pi:…】注入 user，entryId=sys）→ 菜单含回到此处 → 确认 landing=before
-    const rSys = { found: Boolean(sysBar) };
-    if (sysBar) {
-      sysBar.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 200 }));
-      await wait(50);
-      rSys.menu = menuState();
-      if (rSys.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
-      await wait(60);
-      rSys.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
-      rSys.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
-      document.querySelector("[data-rewind-cancel]")?.click();
-      picker.closeRewindPicker();
-      await wait(30);
+    out.rSys = rSys;
+    const rCustom = { found: Boolean(customEl) };
+    if (customEl) {
+      rCustom.menu = await openMenuOnEl(customEl);
+      $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+      await wait(40); rCustom.confirmText = confirmState().text;
+      clickConfirm("cancel"); await wait(30);
     }
-
-    // ④ 右键 custom_message 注入条（entryId=cm1）→ 菜单含回到此处 → 确认 landing=before
-    const rCustom = { found: Boolean(customBar) };
-    if (customBar) {
-      customBar.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 220 }));
-      await wait(50);
-      rCustom.menu = menuState();
-      if (rCustom.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
-      await wait(60);
-      rCustom.confirmEntry = document.querySelector("[data-rewind-confirm]") ? document.querySelector("[data-rewind-confirm]").dataset.rewindConfirm : "";
-      rCustom.confirmLanding = picker.currentRewindPicker() ? (picker.currentRewindPicker().confirm || {}).landing || "" : "";
-      document.querySelector("[data-rewind-cancel]")?.click();
-      picker.closeRewindPicker();
-      await wait(30);
-    }
-
-    // ⑤ 缺 entryId（旧会话/未落盘）思考块：入口诚实在（标 missing + title=confirmNoEntry），点击只 toast，不弹确认、不发 /tree
+    out.rCustom = rCustom;
     const rMissing = { found: Boolean(thinkNoEntry) };
     const cmdBefore = calls.filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length;
     if (thinkNoEntry) {
-      thinkNoEntry.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 130, clientY: 240 }));
+      rMissing.menu = await openMenuOnEl(thinkNoEntry);
+      $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
       await wait(50);
-      rMissing.menu = menuState();
-      if (rMissing.menu.here) $("ctx-menu").querySelector('[data-act="rewindHere"]').click();
-      await wait(60);
       rMissing.toast = $("toast").textContent;
-      rMissing.modalOpen = $("rewind-picker").hidden === false;
+      rMissing.confirmOpen = Boolean($("confirm-dialog"));
       rMissing.newCommands = calls.filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length - cmdBefore;
     }
-    return {
-      __rw: "rw6",
-      rThink,
-      rTool,
-      rUser,
-      rSys,
-      rCustom,
-      rMissing,
-      thinkDatasets: thinkBlocks.map((el) => el.dataset.rewindOwner),
-      toolDatasets: toolCards.map((el) => el.dataset.rewindOwner),
-    };
+    out.rMissing = rMissing;
+    return out;
   } catch (e) { return { __rw: "rw6", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW7 = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
-    const { state } = await import(modUrl("state.js"));
+    ${RW_HELPERS}
     const picker = await import(modUrl("rewind-picker.js"));
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
-    const rowsOf = () => [...document.querySelectorAll("#rewind-picker-list .rewind-point")].map((r) => ({
-      id: r.dataset.rewindEntry, kind: r.dataset.kind, text: r.textContent,
-    }));
-    // 追加新类型/设置条目（离主路径，需要 branches + all 才可见）
-    window.__rw.entries.push(
-      { id: "be1", parentId: "u3", type: "message", message: { role: "bashExecution", command: "ls -la", content: [] } },
-      { id: "cp1", parentId: "u3", type: "compaction", summary: "compacted summary" },
-      { id: "bs1", parentId: "u3", type: "branch_summary", summary: "branch summary text" },
-      { id: "lbl", parentId: "u3", type: "label", label: "checkpoint" },
-    );
-    // 1) idle（未运行·发送即启动）：peeking=true 但 attachReadOnly=false ⇒ 允许进入确认（不被误拦只读）
-    state.peeking = true;
-    state.attachReadOnly = false;
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    state.peeking = true; state.attachReadOnly = false;
     const baseIdle = calls.length;
-    document.querySelector('[data-rewind-entry="a2"]').click();
-    const idleConfirm = {
-      shown: $("rewind-picker-confirm").hidden === false,
-      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
-      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
-      toast: $("toast").textContent,
-    };
-    document.querySelector("[data-rewind-cancel]")?.click();
+    const idle = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    await wait(40);
+    const idleConfirm = confirmState();
+    clickConfirm("cancel"); await wait(40);
     const idleNoCmd = calls.slice(baseIdle).filter((c) => c.method === "POST").length;
-    // 2) 真正 attach owner（attachReadOnly=true）⇒ 预拦 只读会话不能回退，零命令
     state.attachReadOnly = true;
-    document.querySelector('[data-rewind-entry="a2"]').click();
-    const attachBlocked = {
-      confirmButtonShown: Boolean(document.querySelector("[data-rewind-confirm]")),
-      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
-      toast: $("toast").textContent,
-      cmds: calls.slice(baseIdle).filter((c) => c.method === "POST").length,
-    };
-    // 3) 新类型/all：显示旧分支后 cp1/be1/bs1 默认即出，lbl 需勾 #rewind-picker-all；切开关不重拉 entries
+    const attach = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    await wait(40);
+    const attachBlocked = { confirmButtonShown: Boolean($("confirm-dialog")), toast: $("toast").textContent, cmds: calls.slice(baseIdle).filter((c) => c.method === "POST").length };
     state.attachReadOnly = false;
-    const entriesBase = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
-    const branches = $("rewind-picker-branches");
-    branches.checked = true;
-    branches.dispatchEvent(new Event("change", { bubbles: true }));
-    await wait(80);
-    const rowsDefault = rowsOf();
-    const allBox = $("rewind-picker-all");
-    allBox.checked = true;
-    allBox.dispatchEvent(new Event("change", { bubbles: true }));
-    await wait(80);
-    const rowsAll = rowsOf();
-    const entriesAfter = calls.filter((c) => c.url.indexOf("/entries") >= 0).length;
-    document.querySelector('[data-rewind-entry="lbl"]')?.click();
-    const allConfirmEntry = document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "";
-    document.querySelector("[data-rewind-cancel]")?.click();
-    picker.closeRewindPicker();
-    state.peeking = window.__rw.prev.peeking;
-    state.attachReadOnly = window.__rw.prev.attachReadOnly;
-    return {
-      __rw: "rw7",
-      idleConfirm,
-      idleNoCmd,
-      attachBlocked,
-      rowsDefault,
-      rowsAll,
-      entriesBase,
-      entriesAfter,
-      allConfirmEntry,
-      modalClosed: $("rewind-picker").hidden === true,
-    };
+    return { __rw: "rw7", idle, idleConfirm, idleNoCmd, attach, attachBlocked, oldPickerAbsent: $("rewind-picker") === null };
   } catch (e) { return { __rw: "rw7", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW8 = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (cond, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await wait(20); } return false; };
+    ${RW_HELPERS}
     const model = await import(modUrl("model.js"));
     const picker = await import(modUrl("rewind-picker.js"));
-    const { state } = await import(modUrl("state.js"));
-    const calls = window.__rw.calls;
-    const $ = (id) => document.getElementById(id);
     const owner = { pid: 9, alive: true, mode: "owner" };
-    // 正控：桌面 owner attach + session.relay connected + ops 含 rewind ⇒ 放行确认并能发 /tree
-    const okPeek = model.peekState({
-      live: false,
-      viewer: owner,
-      session: { id: "rw-s", relay: { connected: true, ops: ["rewind"] } },
-    });
-    state.peeking = !okPeek.follow;
-    state.attachReadOnly = okPeek.attachReadOnly;
-    state.attachRewind = okPeek.attachRewind;
-    state.streaming = false;
-    $("btn-open-rewind-picker").click();
-    await waitFor(() => document.querySelectorAll("#rewind-picker-list .rewind-point").length > 0);
+    const okPeek = model.peekState({ live: false, viewer: owner, session: { id: "rw-s", relay: { connected: true, ops: ["rewind"] } } });
+    state.peeking = !okPeek.follow; state.attachReadOnly = okPeek.attachReadOnly; state.attachRewind = okPeek.attachRewind; state.streaming = false;
     const baseOk = calls.length;
-    document.querySelector('[data-rewind-entry="a2"]').click();
-    const okConfirm = {
-      shown: $("rewind-picker-confirm").hidden === false,
-      entry: document.querySelector("[data-rewind-confirm]")?.dataset.rewindConfirm ?? "",
-      hint: document.querySelector(".rewind-hint")?.textContent ?? "",
-      toast: $("toast").textContent,
-    };
-    document.querySelector("[data-rewind-confirm]")?.click();
+    const okAction = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
+    await wait(40);
+    const okConfirm = confirmState();
+    clickConfirm("ok");
     await waitFor(() => calls.slice(baseOk).some((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0));
-    await waitFor(() => $("rewind-picker").hidden === true);
-    await wait(80);
+    await waitFor(() => $("confirm-dialog") === null);
+    await wait(60);
     const okCmd = calls.slice(baseOk).find((c) => c.method === "POST" && c.url.indexOf("/v1/sessions/rw-s/command") >= 0) ?? null;
     const okResult = {
-      peek: {
-        attachReadOnly: okPeek.attachReadOnly,
-        attachRewind: okPeek.attachRewind,
-        relayConnected: okPeek.attachRelay?.connected,
-        relayOps: okPeek.attachRelay?.ops,
-        relayRewind: okPeek.attachRelay?.rewind,
-        note: okPeek.note,
-      },
-      confirm: okConfirm,
-      cmdBody: okCmd ? okCmd.body : null,
-      modalClosed: $("rewind-picker").hidden === true,
+      peek: { attachReadOnly: okPeek.attachReadOnly, attachRewind: okPeek.attachRewind, relayRewind: okPeek.attachRelay?.rewind, note: okPeek.note },
+      action: okAction.action, confirmShown: okConfirm.open, cmdBody: okCmd ? okCmd.body : null, confirmClosed: $("confirm-dialog") === null,
     };
-    // 阴控：旧服务端无 relay ⇒ attachReadOnly=true 预拦（confirmRewindEntry disabled + 只读文案 + 零新命令）
     const oldPeek = model.peekState({ live: false, viewer: owner });
-    state.attachReadOnly = oldPeek.attachReadOnly;
-    state.attachRewind = oldPeek.attachRewind;
+    state.attachReadOnly = oldPeek.attachReadOnly; state.attachRewind = oldPeek.attachRewind;
     const baseOld = calls.length;
     const oldBlocked = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
     await wait(40);
     const oldResult = {
-      attachReadOnly: oldPeek.attachReadOnly,
-      attachRewind: oldPeek.attachRewind,
-      action: oldBlocked.action,
-      message: oldBlocked.message ?? "",
-      toast: $("toast").textContent,
+      attachReadOnly: oldPeek.attachReadOnly, attachRewind: oldPeek.attachRewind, action: oldBlocked.action,
+      message: oldBlocked.message ?? "", toast: $("toast").textContent,
       newCmds: calls.slice(baseOld).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+      confirmOpen: Boolean($("confirm-dialog")),
     };
-    // 阴控：relay connected 但 ops=["other"]（无 rewind）/ 坏值 ⇒ 仍只读预拦
-    const otherPeek = model.peekState({
-      live: false,
-      viewer: owner,
-      session: { relay: { connected: true, ops: ["other"] } },
-    });
-    state.attachReadOnly = otherPeek.attachReadOnly;
-    state.attachRewind = otherPeek.attachRewind;
+    const otherPeek = model.peekState({ live: false, viewer: owner, session: { relay: { connected: true, ops: ["other"] } } });
+    state.attachReadOnly = otherPeek.attachReadOnly; state.attachRewind = otherPeek.attachRewind;
     const otherBlocked = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
-    const badPeek = model.peekState({
-      live: false,
-      viewer: owner,
-      session: { relay: { connected: "true", ops: "rewind" } },
-    });
+    const badPeek = model.peekState({ live: false, viewer: owner, session: { relay: { connected: "true", ops: "rewind" } } });
     const otherResult = {
-      attachReadOnly: otherPeek.attachReadOnly,
-      attachRewind: otherPeek.attachRewind,
-      action: otherBlocked.action,
-      message: otherBlocked.message ?? "",
-      toast: $("toast").textContent,
-      badAttachReadOnly: badPeek.attachReadOnly,
-      badAttachRewind: badPeek.attachRewind,
-      badRelay: badPeek.attachRelay,
+      attachReadOnly: otherPeek.attachReadOnly, attachRewind: otherPeek.attachRewind, action: otherBlocked.action,
+      message: otherBlocked.message ?? "", badAttachReadOnly: badPeek.attachReadOnly, badAttachRewind: badPeek.attachRewind, badRelay: badPeek.attachRelay,
     };
-    // 正控：streaming + attachRewind ⇒ 不预拦（可进入确认；不在此确认发命令）
-    state.streaming = true;
-    state.attachReadOnly = okPeek.attachReadOnly;
-    state.attachRewind = okPeek.attachRewind;
+    state.streaming = true; state.attachReadOnly = okPeek.attachReadOnly; state.attachRewind = okPeek.attachRewind;
     const streamed = picker.confirmRewindEntry("a2", { itemKind: "assistant" });
-    picker.closeRewindPicker();
-    state.streaming = false;
-    state.peeking = window.__rw.prev.peeking;
-    state.attachReadOnly = window.__rw.prev.attachReadOnly;
-    state.attachRewind = false;
-    return { __rw: "rw8", okResult, oldResult, otherResult, streamAction: streamed.action, streamMessage: streamed.message ?? "" };
+    await wait(40);
+    const streamConfirmOpen = Boolean($("confirm-dialog"));
+    if (streamConfirmOpen) clickConfirm("cancel");
+    await wait(30);
+    state.streaming = false; state.peeking = window.__rw.prev.peeking; state.attachReadOnly = window.__rw.prev.attachReadOnly; state.attachRewind = false;
+    return { __rw: "rw8", okResult, oldResult, otherResult, streamAction: streamed.action, streamMessage: streamed.message ?? "", streamConfirmOpen };
   } catch (e) { return { __rw: "rw8", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_MM = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    ${RW_HELPERS}
+    const html = document.documentElement;
+    html.classList.remove("pihub-shell");
+    const browserMenu = await openMenuOnEl(itemBy("u3").el);
+    await closeMenu();
+    html.classList.add("pihub-shell");
+    await wait(100);
+    const shellMenu = await openMenuOnEl(itemBy("u3").el);
+    const rawText = itemBy("u3")?.text ?? "";
+    $("ctx-menu")?.querySelector('[data-act="selectText"]')?.click();
+    await wait(60);
+    const modal = $("select-text-modal");
+    const body = $("select-text-body");
+    const style = body ? getComputedStyle(body) : null;
+    const select = {
+      menuActs: shellMenu.acts,
+      modalOpen: Boolean(modal && !modal.hidden),
+      modalTag: modal?.tagName ?? "",
+      bodyText: body?.textContent ?? "", rawText,
+      hasRenderedStrong: Boolean(body?.querySelector && body.querySelector("strong")),
+      userSelect: style ? (style.userSelect || style.webkitUserSelect || "") : "",
+      touchCallout: style ? (style.webkitTouchCallout || "") : "",
+      copyBtn: Boolean($("select-text-copy")), closeBtn: Boolean($("select-text-close")),
+    };
+    $("select-text-close")?.click();
+    await wait(40);
+    select.closed = modal?.hidden === true;
+    const base = calls.length;
+    $("btn-menu")?.click();
+    await wait(30);
+    $("btn-compact")?.click();
+    await wait(40);
+    const compactConfirm = confirmState();
+    clickConfirm("cancel");
+    await wait(40);
+    const afterCancel = calls.slice(base).filter((c) => c.url.indexOf("/compact") >= 0).length;
+    $("btn-menu")?.click();
+    await wait(30);
+    $("btn-compact")?.click();
+    await wait(40);
+    clickConfirm("ok");
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/compact") >= 0));
+    await wait(40);
+    const afterOk = calls.slice(base).filter((c) => c.method === "POST" && c.url.indexOf("/compact") >= 0).length;
+    html.classList.remove("pihub-shell");
+    return {
+      __rw: "mm", browserMenuActs: browserMenu.acts, browserHasSelectText: browserMenu.acts.includes("selectText"), select,
+      compact: { confirmOpen: compactConfirm.open, confirmText: compactConfirm.text, afterCancel, afterOk },
+    };
+  } catch (e) { return { __rw: "mm", __error: String((e && e.stack) || e) }; }
 })()`;
 
 const SCENARIO_RW_CLEANUP = `(async () => {
   try {
     ${MODULE_URL_HELPER}
-    const picker = await import(modUrl("rewind-picker.js"));
     const net = await import(modUrl("net.js"));
     const messages = await import(modUrl("messages.js"));
     const { state } = await import(modUrl("state.js"));
     const prev = window.__rw.prev;
-    picker.closeRewindPicker();
+    const cancel = document.querySelector('#confirm-dialog [data-confirm-act="cancel"]');
+    if (cancel) cancel.click();
     net.hideError();
     window.fetch = prev.fetch;
-    state.sessionId = prev.sessionId;
-    state.draftKey = prev.draftKey;
-    state.session = prev.session;
-    state.sessions = prev.sessions;
-    state.liveSessions = prev.liveSessions;
-    state.streaming = prev.streaming;
-    state.peeking = prev.peeking;
-    state.attachReadOnly = prev.attachReadOnly;
-    state.items = prev.items;
-    state.historyRaw = prev.historyRaw;
-    state.historyTotal = prev.historyTotal;
-    state.replayFloorMs = prev.replayFloorMs;
+    document.documentElement.classList.remove("pihub-shell");
+    state.sessionId = prev.sessionId; state.draftKey = prev.draftKey; state.session = prev.session;
+    state.sessions = prev.sessions; state.liveSessions = prev.liveSessions; state.streaming = prev.streaming;
+    state.peeking = prev.peeking; state.attachReadOnly = prev.attachReadOnly; state.attachRewind = prev.attachRewind ?? false;
+    state.items = prev.items; state.historyRaw = prev.historyRaw; state.historyTotal = prev.historyTotal; state.replayFloorMs = prev.replayFloorMs;
     messages.renderMessages({ keepScroll: true });
     return { __rw: "cleanup", restored: true };
   } catch (e) { return { __rw: "cleanup", __error: String((e && e.stack) || e) }; }
 })()`;
 
-/** 场景 R9（user-todo-20261222）：user_message.additive entryId 落渲染项（正/负样本）。 */
-function r9RenderChecks(obs) {
-  const results = [];
-  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const r = (obs.steps ?? []).find((s) => s?.__r9 === "entryid");
-  add(
-    "场景 R9：app.handleEvent(user_message) 带 entryId ⇒ append 新项与 confirm 乐观气泡都写入 entryId（未响应也可回退/编辑）",
-    Boolean(r) && !r.__error && r.appendedEntryId === "u-r9-1" && r.appendedCount === 1 && r.confirmedEntryId === "u-r9-2" && r.confirmedPending === false,
-    r?.__error ?? JSON.stringify(r),
-  );
-  add(
-    "场景 R9：旧服务端不带 entryId / 排队乐观项 ⇒ 不伪造 entryId（缺省保留）",
-    Boolean(r) && !r.__error && r.legacyHasEntryId === false && r.queuedHasEntryId === false,
-    r?.__error ?? JSON.stringify(r),
-  );
-  return results;
-}
-
-function rwRenderChecks(obs) {
-  const results = [];
-  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const step = (marker) => (obs.steps ?? []).find((st) => st && st.__rw === marker) ?? null;
-  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
-  const r1 = step("rw1");
-  const rows = Array.isArray(r1?.rows) ? r1.rows : [];
-  const rowById = Object.fromEntries(rows.map((r) => [r.id, r]));
-  add(
-    "RW1：打开选择器（弹层可见 + 活动路径 7 点 + 分组 3 轮 + 当前 leaf=a4 + warning 标记/文案）",
-    r1?.modalOpen === true && r1?.rowsReady === true &&
-      JSON.stringify(rows.map((r) => r.id)) === JSON.stringify(["u1", "sys", "a2", "u3", "a3", "tr1", "a4"]) &&
-      Array.isArray(r1?.groupHeads) && r1.groupHeads.length === 3 &&
-      JSON.stringify(r1?.currentRows) === JSON.stringify(["a4"]) &&
-      String(r1?.warningNote).includes("工具调用没有对应结果") &&
-      String(r1?.a3WarningTitle).includes("工具调用没有对应结果") &&
-      rowById.u1?.kind === "user" && rowById.sys?.kind === "system" && rowById.a3?.kind === "assistant" &&
-      rowById.tr1?.kind === "toolResult" && rowById.u1?.landing === "before" && rowById.a4?.landing === "at" &&
-      String(rowById.sys?.text).includes("系统消息") && String(rowById.tr1?.text).includes("工具结果：bash"),
-    err(r1) || JSON.stringify({ ready: r1?.rowsReady, ids: rows.map((r) => r.id), groups: r1?.groupHeads, cur: r1?.currentRows, warn: r1?.warningNote, a3w: r1?.a3WarningTitle }),
-  );
-  add(
-    "RW1：点 assistant 点→确认 → POST /command {text:\"/tree a2\"}（不是 /fork/不 /prompt）+ /history 重拉 + 弹层关闭",
-    r1?.confirm1?.shown === true && r1?.confirm1?.entry === "a2" &&
-      String(r1?.confirm1?.title).includes("回退到此处") && String(r1?.confirm1?.body).includes("旧分支保留") &&
-      r1?.confirm1?.warnBody === false &&
-      r1?.after1?.cmdUrl.includes("/v1/sessions/rw-s/command") === true &&
-      r1?.after1?.cmdBody?.text === "/tree a2" &&
-      r1?.after1?.historyCalls === 1 && r1?.after1?.forkCalls === 0 && r1?.after1?.promptCalls === 0 &&
-      r1?.after1?.modalClosed === true && String(r1?.after1?.toast).includes("已回退"),
-    err(r1) || JSON.stringify({ confirm: r1?.confirm1, after: r1?.after1 }),
-  );
-  add(
-    "RW1：坏网络样本（/command 500）⇒ 弹层保留 + 错误文案 + 无确认按钮 + 错误横幅，按钮可关",
-    r1?.badErr?.modalStillOpen === true && r1?.badErr?.errShown === true &&
-      String(r1?.badErr?.errText).includes("回退失败") && r1?.badErr?.confirmGone === true &&
-      r1?.badErr?.bannerShown === true && r1?.badErr?.closedByButton === true,
-    err(r1) || JSON.stringify(r1?.badErr),
-  );
-  const r2 = step("rw2");
-  add(
-    "RW2：右键 assistant → 菜单有「回退到此处」→确认→ POST /command /tree a4（不编辑/不 /prompt/不 /fork）",
-    r2?.hasEl === true && r2?.itemEntryId === "a4" &&
-      Array.isArray(r2?.menuActs) && r2.menuActs.includes("rewindHere") &&
-      r2?.hereFound === true && String(r2?.hereLabel).includes("回退到此处") &&
-      r2?.confirmShown === true && r2?.confirmEntry === "a4" && r2?.inlineEditorBefore === false &&
-      r2?.cmdUrl.includes("/v1/sessions/rw-s/command") === true && r2?.cmdBody?.text === "/tree a4" &&
-      r2?.forkCalls === 0 && r2?.promptCalls === 0 && r2?.inlineEditorAfter === false &&
-      r2?.modalClosed === true,
-    err(r2) || JSON.stringify(r2),
-  );
-  const r3 = step("rw3");
-  add(
-    "RW3：系统条（【pi:…】）在选择器显示「系统消息」+「回到这条之前」→确认发 /tree sys",
-    r3?.sysInfo?.kind === "system" && r3?.sysInfo?.landing === "before" &&
-      String(r3?.sysInfo?.text).includes("系统消息") && String(r3?.sysInfo?.text).includes("回到这条之前") &&
-      String(r3?.sysInfo?.text).includes("子代理完成") &&
-      r3?.confirmEntry === "sys" && String(r3?.confirmBody).includes("旧分支保留") &&
-      r3?.cmdBody?.text === "/tree sys" && r3?.forkCalls === 0 && r3?.modalClosed === true,
-    err(r3) || JSON.stringify(r3),
-  );
-  const r4 = step("rw4");
-  add(
-    "RW4：流式中点选被拦（确认区无按钮 + hint=繁忙提示 + 零 /command + 弹层仍开）",
-    r4?.confirmButtonShown === false && String(r4?.hintText).includes("正在生成或压缩中") &&
-      String(r4?.toast).includes("正在生成或压缩中") && r4?.cmdFetches === 0 &&
-      r4?.modalOpen === true && r4?.closed === true,
-    err(r4) || JSON.stringify(r4),
-  );
-  const r5 = step("rw5");
-  const afterRows = Array.isArray(r5?.afterRows) ? r5.afterRows : [];
-  const offRow = (id) => afterRows.find((r) => r.id === id);
-  add(
-    "RW5：「显示旧分支」切换后旧支节点可见可选（b1/b2 is-offpath；切开关不重拉 entries；选 b1 确认 /tree b1；取消可收起确认）",
-    Array.isArray(r5?.beforeOff) && !r5.beforeOff.includes("b1") && !r5.beforeOff.includes("b2") &&
-      offRow("b1")?.off === true && offRow("b2")?.off === true &&
-      offRow("b1")?.kind === "user" && offRow("b2")?.kind === "assistant" &&
-      r5?.entriesBefore === r5?.entriesAfter &&
-      r5?.confirmB2 === "b2" && r5?.confirmGoneAfterCancel === true && r5?.confirmB1 === "b1" &&
-      r5?.cmdBody?.text === "/tree b1" && r5?.forkCalls === 0 && r5?.modalClosed === true,
-    err(r5) || JSON.stringify({ before: r5?.beforeOff, after: afterRows, entries: [r5?.entriesBefore, r5?.entriesAfter], b2: r5?.confirmB2, b1: r5?.confirmB1, cmd: r5?.cmdBody }),
-  );
-  const r6 = step("rw6");
-  add(
-    "RW6：右键思考块（跨 message 过程组：宿主 a3 / 块锚 a4）→ 菜单含「回退到此处」→ 确认 entry=a4 landing=at",
-    r6?.rThink?.found === true && r6?.rThink?.dataset === "a4" && r6?.rThink?.hostEntry === "a3" &&
-      r6?.rThink?.menu?.open === true && r6?.rThink?.menu?.here === true &&
-      String(r6?.rThink?.menu?.label).includes("回退到此处") && r6?.rThink?.menu?.missing === false &&
-      r6?.rThink?.confirmEntry === "a4" && r6?.rThink?.confirmLanding === "at" && r6?.rThink?.modalOpen === true,
-    err(r6) || JSON.stringify(r6?.rThink),
-  );
-  const r7 = step("rw7");
-  const r7All = Array.isArray(r7?.rowsAll) ? r7.rowsAll : [];
-  const r7DefaultIds = Array.isArray(r7?.rowsDefault) ? r7.rowsDefault.map((r) => r.id) : [];
-  const r7AllById = Object.fromEntries(r7All.map((r) => [r.id, r]));
-  add(
-    "RW7：idle（peeking=true/attachReadOnly=false）允许进入确认（不被误拦只读）；真正 attachReadOnly 才预拦且零命令",
-    r7?.idleConfirm?.shown === true && r7?.idleConfirm?.entry === "a2" &&
-      !String(r7?.idleConfirm?.hint).includes("只读会话不能回退") && r7?.idleNoCmd === 0 &&
-      r7?.attachBlocked?.confirmButtonShown === false &&
-      (String(r7?.attachBlocked?.hint).includes("只读会话不能回退") || String(r7?.attachBlocked?.toast).includes("只读会话不能回退")) &&
-      r7?.attachBlocked?.cmds === 0 && r7?.modalClosed === true,
-    err(r7) || JSON.stringify({ idle: r7?.idleConfirm, idleNoCmd: r7?.idleNoCmd, attach: r7?.attachBlocked }),
-  );
-  add(
-    "RW7：新类型默认可见 + #rewind-picker-all 才列 settings（lbl）；切开关不重拉 entries；自定义条目可确认",
-    r7DefaultIds.includes("be1") && r7DefaultIds.includes("cp1") && r7DefaultIds.includes("bs1") && !r7DefaultIds.includes("lbl") &&
-      r7AllById.be1?.kind === "bashExecution" && r7AllById.cp1?.kind === "compaction" &&
-      r7AllById.bs1?.kind === "branchSummary" && r7AllById.lbl?.kind === "label" &&
-      String(r7AllById.cp1?.text).includes("上下文压缩") && String(r7AllById.lbl?.text).includes("标签") &&
-      r7?.entriesBase === r7?.entriesAfter && r7?.allConfirmEntry === "lbl",
-    err(r7) || JSON.stringify({ def: r7DefaultIds, all: r7All.map((r) => [r.id, r.kind]), entries: [r7?.entriesBase, r7?.entriesAfter], confirm: r7?.allConfirmEntry }),
-  );
-  add(
-    "RW6：触屏长按工具卡（400ms，a3）→ 菜单含「回退到此处」；点外关闭",
-    r6?.rTool?.found === true && r6?.rTool?.dataset === "a3" &&
-      r6?.rTool?.menu?.open === true && r6?.rTool?.menu?.here === true &&
-      String(r6?.rTool?.menu?.label).includes("回退到此处") && r6?.rTool?.closed === true,
-    err(r6) || JSON.stringify(r6?.rTool),
-  );
-  add(
-    "RW6：触屏长按用户气泡（400ms）→ 自定义消息菜单出现（含复制全部，点锚点定位到视口内而非 -9999px）并点外关闭",
-    r6?.rUser?.found === true && r6?.rUser?.menu?.open === true &&
-      Array.isArray(r6?.rUser?.menu?.acts) && r6.rUser.menu.acts.includes("copy") &&
-      r6?.rUser?.pos?.left !== "-9999px" && Number.parseFloat(r6?.rUser?.pos?.left) >= 0 &&
-      r6?.rUser?.closed === true,
-    err(r6) || JSON.stringify(r6?.rUser),
-  );
-  add(
-    "RW6：系统通知（【pi:…】注入 user，sys）右键 → 菜单含「回退到此处」→ 确认 entry=sys landing=before",
-    r6?.rSys?.found === true && r6?.rSys?.menu?.open === true && r6?.rSys?.menu?.here === true &&
-      String(r6?.rSys?.menu?.label).includes("回退到此处") &&
-      r6?.rSys?.confirmEntry === "sys" && r6?.rSys?.confirmLanding === "before",
-    err(r6) || JSON.stringify(r6?.rSys),
-  );
-  add(
-    "RW6：custom_message 注入条（cm1）右键 → 菜单含「回退到此处」→ 确认 entry=cm1 landing=before",
-    r6?.rCustom?.found === true && r6?.rCustom?.menu?.open === true && r6?.rCustom?.menu?.here === true &&
-      String(r6?.rCustom?.menu?.label).includes("回退到此处") &&
-      r6?.rCustom?.confirmEntry === "cm1" && r6?.rCustom?.confirmLanding === "before",
-    err(r6) || JSON.stringify(r6?.rCustom),
-  );
-  add(
-    "RW6：缺 entryId（旧会话/流式未落盘）思考块入口诚实（missing+aria-disabled+confirmNoEntry），点击只 toast 不弹确认、零 /command",
-    r6?.rMissing?.found === true && r6?.rMissing?.menu?.here === true && r6?.rMissing?.menu?.missing === true &&
-      r6?.rMissing?.menu?.ariaDisabled === "true" && String(r6?.rMissing?.menu?.title).includes("entryId") &&
-      String(r6?.rMissing?.toast).includes("entryId") && r6?.rMissing?.modalOpen === false && r6?.rMissing?.newCommands === 0,
-    err(r6) || JSON.stringify(r6?.rMissing),
-  );
-  const r8 = step("rw8");
-  add(
-    "RW8：desktop owner attach + session.relay connected+ops 含 rewind ⇒ attachReadOnly=false/attachRewind=true、文案仍「实时跟随」、放行确认并发 /tree a2",
-    r8?.okResult?.peek?.attachReadOnly === false && r8?.okResult?.peek?.attachRewind === true &&
-      r8?.okResult?.peek?.relayConnected === true && r8?.okResult?.peek?.relayRewind === true &&
-      r8?.okResult?.peek?.relayOps?.includes("rewind") === true &&
-      String(r8?.okResult?.peek?.note).includes("实时跟随") && !String(r8?.okResult?.peek?.note).includes("接管") &&
-      r8?.okResult?.confirm?.shown === true && r8?.okResult?.confirm?.entry === "a2" &&
-      r8?.okResult?.cmdBody?.text === "/tree a2" && r8?.okResult?.modalClosed === true,
-    err(r8) || JSON.stringify(r8?.okResult),
-  );
-  add(
-    "RW8：阴控 旧服务端无 relay / ops=[other] / relay 坏值 ⇒ attachReadOnly=true/attachRewind=false + confirmRewindEntry disabled(只读会话不能回退) + 零命令",
-    r8?.oldResult?.attachReadOnly === true && r8?.oldResult?.attachRewind === false &&
-      r8?.oldResult?.action === "disabled" && String(r8?.oldResult?.message).includes("只读会话不能回退") &&
-      String(r8?.oldResult?.toast).includes("只读会话不能回退") && r8?.oldResult?.newCmds === 0 &&
-      r8?.otherResult?.attachReadOnly === true && r8?.otherResult?.attachRewind === false &&
-      r8?.otherResult?.action === "disabled" && String(r8?.otherResult?.message).includes("只读会话不能回退") &&
-      r8?.otherResult?.badAttachReadOnly === true && r8?.otherResult?.badAttachRewind === false,
-    err(r8) || JSON.stringify({ old: r8?.oldResult, other: r8?.otherResult }),
-  );
-  add(
-    "RW8：streaming + attachRewind ⇒ confirmRewindEntry 放行进入确认（不因流式 blocked）",
-    r8?.streamAction === "confirm",
-    err(r8) || JSON.stringify({ action: r8?.streamAction, msg: r8?.streamMessage }),
-  );
-  return results;
-}
-
-/** 场景 TERM（user-todo-20261222 R5）：消息意外终止 / 错误收尾条（空正文历史重进 + live 空正文 + XSS 阴控 + settled 不清除）。 */
 const SCENARIO_TERM = `(async () => {
   ${MODULE_URL_HELPER}
   try {
@@ -7121,6 +6718,181 @@ function termRenderChecks(obs) {
     term?.recoveredInGroup === true && term?.recoveredNoStandalone === true
       && String(term?.recoveredLabel).includes("思考 1 轮") && String(term?.recoveredLabel).includes("调用工具 0 次"),
     err || `inGroup=${term?.recoveredInGroup} noStandalone=${term?.recoveredNoStandalone} label=${term?.recoveredLabel}`,
+  );
+  return results;
+}
+
+function r9RenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const r = (obs.steps ?? []).find((s) => s?.__r9 === "entryid");
+  add(
+    "场景 R9：app.handleEvent(user_message) 带 entryId ⇒ append 新项与 confirm 乐观气泡都写入 entryId（未响应也可回退/编辑）",
+    Boolean(r) && !r.__error && r.appendedEntryId === "u-r9-1" && r.appendedCount === 1 && r.confirmedEntryId === "u-r9-2" && r.confirmedPending === false,
+    r?.__error ?? JSON.stringify(r),
+  );
+  add(
+    "场景 R9：旧服务端不带 entryId / 排队乐观项 ⇒ 不伪造 entryId（缺省保留）",
+    Boolean(r) && !r.__error && r.legacyHasEntryId === false && r.queuedHasEntryId === false,
+    r?.__error ?? JSON.stringify(r),
+  );
+  return results;
+}
+
+function rwRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const step = (marker) => (obs.steps ?? []).find((st) => st && st.__rw === marker) ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  const setup = step("setup");
+  add(
+    "RW0：加载完成且旧独立选择器/压缩前历史弹层不存在",
+    setup?.oldPickerAbsent === true,
+    err(setup),
+  );
+  const r1 = step("rw1");
+  add(
+    "RW1：rewindPoints 悬空 toolCall warning + 点「回退到此处」→确认 /tree a2（不 /fork/不 /prompt）+ 取消不发命令",
+    String(r1?.warning ?? "").includes("dangling") &&
+      Array.isArray(r1?.menuActs) && r1.menuActs.includes("rewindHere") && r1.menuHere === true &&
+      r1?.confirm?.open === true && r1.confirm.ok === true && r1.confirm.cancel === true &&
+      String(r1?.confirm?.text).includes("回退到此处") && String(r1?.confirm?.text).includes("旧分支保留") &&
+      r1?.cmdBody?.text === "/tree a2" && r1?.forkCalls === 0 && r1?.historyCalls >= 1 &&
+      String(r1?.toast).includes("已回退") && r1?.confirmClosed === true &&
+      r1?.cancel?.shown === true && r1?.cancel?.newCmds === 0,
+    err(r1) || JSON.stringify({ warning: r1?.warning, confirm: r1?.confirm, cmd: r1?.cmdBody, cancel: r1?.cancel }),
+  );
+  add(
+    "RW1：坏网络样本（/command 500）⇒ 错误横幅 + 确认框关闭 + 仅一次命令（不循环重试）",
+    r1?.badErr?.bannerShown === true && String(r1?.badErr?.bannerText).includes("回滚失败") &&
+      r1?.badErr?.confirmClosed === true && r1?.badErr?.cmds === 1,
+    err(r1) || JSON.stringify(r1?.badErr),
+  );
+  const r2 = step("rw2");
+  add(
+    "RW2：右键 assistant → 菜单有「回退到此处」→ 确认 /tree a4（不编辑/不 /prompt/不 /fork）",
+    r2?.hasEl === true && r2?.itemEntryId === "a4" &&
+      Array.isArray(r2?.menuActs) && r2.menuActs.includes("rewindHere") &&
+      r2?.hereFound === true && String(r2?.hereLabel).includes("回退到此处") &&
+      r2?.confirmShown === true && r2?.inlineEditorBefore === false &&
+      r2?.cmdBody?.text === "/tree a4" && r2?.forkCalls === 0 && r2?.promptCalls === 0 &&
+      r2?.inlineEditorAfter === false && r2?.confirmClosed === true,
+    err(r2) || JSON.stringify(r2),
+  );
+  const r3 = step("rw3");
+  add(
+    "RW3：系统通知条（【pi:…】）菜单回退到此处 → 确认 /tree sys（landing=before）",
+    r3?.sysInfo?.kind === "system" && r3?.sysInfo?.landing === "before" &&
+      r3?.menuHere === true && String(r3?.confirmText).includes("旧分支保留") &&
+      r3?.cmdBody?.text === "/tree sys" && r3?.forkCalls === 0 && r3?.confirmClosed === true,
+    err(r3) || JSON.stringify(r3),
+  );
+  const r4 = step("rw4");
+  add(
+    "RW4：流式中点选被拦（确认框不弹 + toast 繁忙提示 + 零 /command）",
+    r4?.confirmShown === false && String(r4?.toast).includes("正在生成或压缩中") && r4?.cmdFetches === 0,
+    err(r4) || JSON.stringify(r4),
+  );
+  const r5 = step("rw5");
+  add(
+    "RW5：user 消息菜单：回退到此处纯回退 /tree u3（不进行内编辑）+ 复制为新分支/分享合并项；无旧 selectTurn/浏览器无选择文本",
+    Array.isArray(r5?.menuActs) && r5.menuActs.includes("rewindHere") && r5.menuHere === true &&
+      r5.menuActs.includes("fork") && r5.menuActs.includes("share") && r5.menuActs.includes("editAndSend") &&
+      r5?.hasSelectTurn === false && r5?.hasSelectTextBrowser === false &&
+      r5?.noInlineBefore === true && r5?.noInlineAfter === true &&
+      r5?.cmdBody?.text === "/tree u3" && r5?.forkCalls === 0,
+    err(r5) || JSON.stringify(r5),
+  );
+  const r6 = step("rw6");
+  add(
+    "RW6：右键思考块（跨 message 过程组：宿主 a3 / 块锚 a4）→ 菜单含「回退到此处」→ 确认框打开",
+    r6?.rThink?.found === true && r6?.rThink?.dataset === "a4" &&
+      r6?.rThink?.menu?.open === true && r6?.rThink?.menu?.here === true &&
+      String(r6?.rThink?.menu?.label).includes("回退到此处") && r6?.rThink?.menu?.missing === false &&
+      r6?.rThink?.confirmShown === true && String(r6?.rThink?.confirmText).includes("回退到此处"),
+    err(r6) || JSON.stringify(r6?.rThink),
+  );
+  add(
+    "RW6：右键工具卡（a3）菜单含「回退到此处」；点外关闭",
+    r6?.rTool?.found === true && r6?.rTool?.dataset === "a3" &&
+      r6?.rTool?.menu?.open === true && r6?.rTool?.menu?.here === true && r6?.rTool?.closed === true,
+    err(r6) || JSON.stringify(r6?.rTool),
+  );
+  add(
+    "RW6：用户气泡菜单含「回退到此处」+ 复制/编辑/分叉/分享（无旧 selectTurn）",
+    r6?.rUser?.found === true && r6?.rUser?.menu?.open === true && r6?.rUser?.menu?.here === true &&
+      r6.rUser.menu.acts.includes("fork") && r6.rUser.menu.acts.includes("share") &&
+      r6.rUser.menu.acts.includes("editAndSend") && !r6.rUser.menu.acts.includes("selectTurn"),
+    err(r6) || JSON.stringify(r6?.rUser),
+  );
+  add(
+    "RW6：系统通知与 custom_message 右键菜单含「回退到此处」→ 确认框打开",
+    r6?.rSys?.found === true && r6?.rSys?.menu?.here === true && String(r6?.rSys?.confirmText).includes("回退到此处") &&
+      r6?.rCustom?.found === true && r6?.rCustom?.menu?.here === true && String(r6?.rCustom?.confirmText).includes("回退到此处"),
+    err(r6) || JSON.stringify({ sys: r6?.rSys, custom: r6?.rCustom }),
+  );
+  add(
+    "RW6：缺 entryId（旧会话/流式未落盘）思考块入口诚实（missing+title=confirmNoEntry），点击只 toast 不弹确认、零 /command",
+    r6?.rMissing?.found === true && r6?.rMissing?.menu?.here === true && r6?.rMissing?.menu?.missing === true &&
+      String(r6?.rMissing?.menu?.title).includes("没有可定位") &&
+      String(r6?.rMissing?.toast).includes("没有可定位") && r6?.rMissing?.confirmOpen === false && r6?.rMissing?.newCommands === 0,
+    err(r6) || JSON.stringify(r6?.rMissing),
+  );
+  const r7 = step("rw7");
+  add(
+    "RW7：idle（peeking=true/attachReadOnly=false）允许弹确认（取消零命令）；attachReadOnly=true 预拦只读且零命令；旧选择器不存在",
+    r7?.idle?.action === "confirm" && r7?.idleConfirm?.open === true && r7?.idleNoCmd === 0 &&
+      r7?.attach?.action === "disabled" && String(r7?.attach?.message).includes("只读会话不能回退") &&
+      r7?.attachBlocked?.confirmButtonShown === false && r7?.attachBlocked?.cmds === 0 && r7?.oldPickerAbsent === true,
+    err(r7) || JSON.stringify(r7),
+  );
+  const r8 = step("rw8");
+  add(
+    "RW8：desktop owner attach + relay connected+ops 含 rewind ⇒ attachReadOnly=false/attachRewind=true、放行确认并发 /tree a2",
+    r8?.okResult?.peek?.attachReadOnly === false && r8?.okResult?.peek?.attachRewind === true &&
+      r8?.okResult?.peek?.relayRewind === true && r8?.okResult?.action === "confirm" &&
+      r8?.okResult?.confirmShown === true && r8?.okResult?.cmdBody?.text === "/tree a2" && r8?.okResult?.confirmClosed === true,
+    err(r8) || JSON.stringify(r8?.okResult),
+  );
+  add(
+    "RW8：阴控 旧服务端无 relay / ops=[other] / relay 坏值 ⇒ 只读预拦 disabled + 零命令不弹框",
+    r8?.oldResult?.action === "disabled" && String(r8?.oldResult?.message).includes("只读会话不能回退") &&
+      r8?.oldResult?.newCmds === 0 && r8?.oldResult?.confirmOpen === false &&
+      r8?.otherResult?.action === "disabled" && r8?.otherResult?.badAttachReadOnly === true && r8?.otherResult?.badAttachRewind === false,
+    err(r8) || JSON.stringify({ old: r8?.oldResult, other: r8?.otherResult }),
+  );
+  add(
+    "RW8：streaming + attachRewind ⇒ confirmRewindEntry 放行进入确认（不因流式 blocked）",
+    r8?.streamAction === "confirm" && r8?.streamConfirmOpen === true,
+    err(r8) || JSON.stringify({ action: r8?.streamAction, open: r8?.streamConfirmOpen }),
+  );
+  return results;
+}
+
+function mmRenderChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const step = (obs.steps ?? []).find((st) => st && st.__rw === "mm") ?? null;
+  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "MM（选择文本）：浏览器直连菜单不出项；html.pihub-shell 薄壳菜单出现项",
+    step?.browserHasSelectText === false && Array.isArray(step?.select?.menuActs) && step.select.menuActs.includes("selectText"),
+    err(step) || JSON.stringify({ browser: step?.browserMenuActs, shell: step?.select?.menuActs }),
+  );
+  add(
+    "MM（选择文本）：点击弹二次 modal 展示原始 Markdown（textContent 不渲染 HTML）+ 弹窗内 user-select:text/callout + 复制全文/关闭",
+    step?.select?.modalOpen === true && step?.select?.modalTag === "SECTION" &&
+      step?.select?.bodyText === step?.select?.rawText && String(step?.select?.bodyText).includes("**粗体**") &&
+      step?.select?.hasRenderedStrong === false &&
+      String(step?.select?.userSelect).includes("text") && String(step?.select?.touchCallout) !== "none" &&
+      step?.select?.copyBtn === true && step?.select?.closeBtn === true && step?.select?.closed === true,
+    err(step) || JSON.stringify(step?.select),
+  );
+  add(
+    "MM（顶栏 ⋯ 压缩）：二次确认取消不发请求；确认后才 POST /compact",
+    step?.compact?.confirmOpen === true && String(step?.compact?.confirmText).includes("压缩上下文") &&
+      step?.compact?.afterCancel === 0 && step?.compact?.afterOk === 1,
+    err(step) || JSON.stringify(step?.compact),
   );
   return results;
 }
@@ -7262,6 +7034,7 @@ const RUNTIME_STEPS = [
   SCENARIO_RW6,
   SCENARIO_RW7,
   SCENARIO_RW8,
+  SCENARIO_MM,
   SCENARIO_RW_CLEANUP,
   // 场景 SIDEBAR / DROP（user-todo-20261221-r3 web-ui）：折叠侧栏气泡栏不漏 + 全页面拖拽附件
   { viewport: { width: 1400, height: 900 } },
@@ -7565,7 +7338,7 @@ function layoutChecks(obs) {
   const paddingOk = (g) =>
     typeof g?.paddingBottom === "number" && typeof g?.pillHeight === "number"
     && g.paddingBottom >= g.pillHeight + 8 && reachOk(g) && topReachOk(g);
-  const D5_IDS = ["act-compact", "act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
+  const D5_IDS = ["act-usage", "agent-slot", "btn-load-history", "btn-jump-oldest", "btn-jump", "peek-note"];
   const d5 = (g) => D5_IDS.filter((id) => g?.clickable?.[id] !== true);
 
   add(
@@ -7689,12 +7462,12 @@ function layoutChecks(obs) {
       + `横溢控件=[${(narrow?.composerOverflowIds ?? []).join(",")}]`,
   );
   add(
-    "场景 G（D5）：压缩/用量/子代理徽标/加载更早/↑ 最早/↓ 最新/只读提示 全在 DOM 且可点（宽屏）",
+    "场景 G（D5）：用量/子代理徽标/加载更早/↑ 最早/↓ 最新/只读提示 全在 DOM 且可点（宽屏；压缩在 ⋯ 菜单）",
     d5(wide).length === 0,
     err(wide) || `不可点/缺失=[${d5(wide).join(",")}]`,
   );
   add(
-    "场景 G（D5）：窄屏同样七件全在且可点（功能不减）",
+    "场景 G（D5）：窄屏同样六件全在且可点（功能不减；压缩在 ⋯ 菜单）",
     d5(narrow).length === 0,
     err(narrow) || `不可点/缺失=[${d5(narrow).join(",")}]`,
   );
@@ -9634,9 +9407,9 @@ if (ORCHESTRATE) {
   // ---- 阴性控制（rewind-any-point-r1 场景 RW）：确认改走 fork / 流式不拦 / 漏 warning ⇒ 必红 ----
   const RW_STEPS_FOR_TEST = [SCENARIO_RW_SETUP, SCENARIO_RW1, SCENARIO_RW2, SCENARIO_RW3, SCENARIO_RW4, SCENARIO_RW5, SCENARIO_RW6, SCENARIO_RW_CLEANUP];
   const rwControls = [
-    { unit: CONTROL_ROOT_ID.RW_FORK_BUG_ROOT, root: RW_FORK_BUG_ROOT, label: "确认后改走 fork（/tree 变 /fork）", hit: "RW1：点 assistant 点→确认" },
+    { unit: CONTROL_ROOT_ID.RW_FORK_BUG_ROOT, root: RW_FORK_BUG_ROOT, label: "确认后改走 fork（/tree 变 /fork）", hit: "RW1：rewindPoints" },
     { unit: CONTROL_ROOT_ID.RW_NO_STREAM_GUARD_ROOT, root: RW_NO_STREAM_GUARD_ROOT, label: "流式中不拦（去掉 streaming 拦截）", hit: "RW4：流式中点选被拦" },
-    { unit: CONTROL_ROOT_ID.RW_NO_WARNING_ROOT, root: RW_NO_WARNING_ROOT, label: "漏 warning（悬空检测恒 false）", hit: "RW1：打开选择器" },
+    { unit: CONTROL_ROOT_ID.RW_NO_WARNING_ROOT, root: RW_NO_WARNING_ROOT, label: "漏 warning（悬空检测恒 false）", hit: "RW1：rewindPoints" },
     { unit: CONTROL_ROOT_ID.RW_NO_BLOCK_ANCHOR_ROOT, root: RW_NO_BLOCK_ANCHOR_ROOT, label: "思考块漏写所属 entryId 锚点", hit: "RW6：右键思考块" },
   ];
   for (const c of rwControls) {
@@ -9734,6 +9507,7 @@ if (ORCHESTRATE) {
       reportResults(prependRenderChecks(obs));
       reportResults(n5RenderChecks(obs));
       reportResults(rwRenderChecks(obs));
+      reportResults(mmRenderChecks(obs));
       reportResults(sidebarCollapseChecks(obs));
       reportResults(dropAttachChecks(obs));
       reportResults(termRenderChecks(obs));
