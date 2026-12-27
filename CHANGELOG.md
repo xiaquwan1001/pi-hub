@@ -1,5 +1,13 @@
 # 变更记录（pi-hub）
 
+## v0.85.3 — 2026-12-27（T14 真机 R5 残留修复：薄壳作用域 #ctx-menu 禁原生选词；消费 protocol 1.22.0 / web 0.85.3 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.85.3 | 0.85.3 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **`#ctx-menu` 原生选词修复（真机 R5 根因）**：`html.pihub-shell .ctx-menu, .ctx-menu *` 补 `-webkit-user-select:none; user-select:none; -webkit-touch-callout:none`，修复长按持续 ≥500ms 时 WebView 原生选词命中菜单项文本弹出系统操作条；`web-shell-bridge` 静态锚点同步。
+- **测试**：`test/web-shell-bridge.mjs` T14 R3/R5 静态锚点同步检查 `.ctx-menu, .ctx-menu *` 禁选词；`web-render` 点锚点定位断言继续覆盖。
+- **验收**：`web-shell-bridge`/`web-render` 与 `gate.sh --fast` FAIL=0；P40 Pro R5 证据落盘（返回逐级/发送停止排队/masked 卡/用户气泡对比度 PASS；消息长按定位已修，选词残留已修待 R6 复验）。
+
 ## v0.85.2 — 2026-12-27（T14 真机 R4 根因修复：点锚定浮层定位/ composer ApiError 导入/用户气泡对比度；消费 protocol 1.22.0 / web 0.85.2 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.85.2 | 0.85.2 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。

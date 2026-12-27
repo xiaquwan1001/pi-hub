@@ -1,5 +1,11 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.3 — 2026-12-27（薄壳作用域 #ctx-menu 禁原生选词）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- `style.css`：`html.pihub-shell .ctx-menu, .ctx-menu *` 禁系统选词与 touch-callout，避免消息长按菜单项被 WebView 原生选词条覆盖。
+
 ## v0.85.2 — 2026-12-27（点锚定浮层定位/ApiError 导入/用户气泡对比度）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。
