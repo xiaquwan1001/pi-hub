@@ -284,6 +284,12 @@ const sameShape = (a, b) => {
   const B = segs(b);
   return A.length === B.length && A.every((x, i) => x === "*" || B[i] === "*" || x === B[i]);
 };
+/** clients 标注实测：契约静态段不能被客户端参数占位 `*` 误命中（如 `/v1/sessions/${id}` 不应算消费 `/v1/sessions/search`）。 */
+const sameMeasuredShape = (declared, consumed) => {
+  const A = segs(declared);
+  const B = segs(consumed);
+  return A.length === B.length && A.every((x, i) => x === "*" || x === B[i]);
+};
 /** 允许客户端停在参数前（api-parity 的 matches）：缺的段必须全是参数。 */
 function matchesDeclared(declared, consumed) {
   if (sameShape(declared, consumed)) return true;
@@ -805,6 +811,10 @@ const PENDING_CLIENT_EVENTS = new Map([
 // 2026-12-24 sudo-bridge-r1 Lane3：`session-bridge-answer` 已两端消费（web `bridge-request.js` +
 // android `Api.kt#answerBridge`），bridge 例外删除，表回到空。
 const PENDING_CLIENT_ENDPOINTS = new Map([
+  [
+    "GET /v1/sessions/search",
+    { pending: ["web"], why: "会话正文搜索后端先落地，web 高级搜索面板接线属后续任务（合并窗口例外）", owner: "body-search web 接线任务" },
+  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
@@ -957,8 +967,8 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
   }
   for (const e of contract) {
     const measured = [];
-    if (webPaths?.some((p) => sameShape(norm(e.path), p))) measured.push("web");
-    if (androidPaths?.some((p) => sameShape(norm(e.path), p))) measured.push("android");
+    if (webPaths?.some((p) => sameMeasuredShape(norm(e.path), p))) measured.push("web");
+    if (androidPaths?.some((p) => sameMeasuredShape(norm(e.path), p))) measured.push("android");
     const checked = ["web", "android"].filter((c) => (c === "web" ? webPaths : androidPaths) !== null);
     const declared = checked.filter((c) => (e.clients ?? []).includes(c));
     const missing = measured.filter((c) => !declared.includes(c));
