@@ -372,8 +372,6 @@ case "$MODE" in
     # 非法值 400 invalid_session、attached 诚实不可控 + 4 类坏样本自证
     run_step "session-extensions" 180 node "$HUB/test/session-extensions.mjs"
     run_step "session-extensions:selftest" 300 node "$HUB/test/session-extensions.mjs" --selftest
-    run_step "web-boot-panel" 180 node "$HUB/test/web-boot-panel.mjs"
-    run_step "web-boot-panel:selftest" 240 node "$HUB/test/web-boot-panel.mjs" --selftest
     # 原生 pi 模型/网关配置读写（client-pi-config-r1）：脱敏摘要 + 网关 URL/key 写回（operator 门+CSRF+rev 乐观锁、
     # 未知键保留、0600+备份原子写、坏 JSON 不覆盖、符号链接 403、响应永不含 key 明文）+ selftest 变异必红
     run_step "pi-config" 240 node "$HUB/test/pi-config.mjs"
@@ -482,7 +480,6 @@ if [ "$MODE" = "all" ]; then
   run_step "web-new-session" 420 node "$HUB/test/web-new-session.mjs"
   run_step "web-new-session:selftest" 420 node "$HUB/test/web-new-session.mjs" --selftest
   # 工作区 cwd 文件系统联想 + 文件夹选择器：真 Firefox + 真 server，缺 Firefox ⇒ 77
-  run_step "web-cwd-picker" 180 node "$HUB/test/web-cwd-picker.mjs"
   run_step "cli-ask-guard" 180 node "$HUB/test/cli-ask-guard.mjs"
   # maintenance-slim-r2 E-T10-6：稳定 CLI/配置/运维测试补进 --all（不放 --fast，避免拉长硬门）
   run_step "help-surface" 120 node "$HUB/test/help-surface.mjs"

@@ -106,32 +106,7 @@ const CJK_BASELINE = {
  * `--shared` 按此表逐条对照：实际差异不在表内 ⇒ FAIL（防止新的同键漂移静默溜过）。
  */
 export const SHARED_COPY_WHITELIST = [
-  { key: "time.justNow", lang: "en", decision: "align", reason: '同一时间档位文案，统一为 android 现值 "Just now"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "drawer.refresh", lang: "en", decision: "align", reason: '同一刷新入口文案，统一为 android 现值 "Refresh sessions"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "settings.about", lang: "zh-CN", decision: "align", reason: '同一设置段标题，统一为 android 现值「关于」（w0 改 web 表）', date: "2026-12-20" },
-  { key: "settings.about", lang: "en", decision: "align", reason: '同一设置段标题，统一为 android 现值 "About"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "settings.maxLiveUnlimited", lang: "en", decision: "align", reason: '同一取值文案，统一为 android 现值 "Unlimited"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.badge", lang: "zh-CN", decision: "exempt", reason: "端适配：占位符名不同（web {active} 由 model.js 传参 / android {running}），对齐需改调用方，不在 w0 写面", date: "2026-12-20" },
-  { key: "subagent.badge", lang: "en", decision: "exempt", reason: "端适配：占位符名不同（web {active} / android {running}），对齐需改调用方，不在 w0 写面", date: "2026-12-20" },
-  { key: "subagent.panel.empty", lang: "zh-CN", decision: "align", reason: "同一空态文案，统一为 android 现值（含刚启动未落盘说明；w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.panel.empty", lang: "en", decision: "align", reason: "同一空态文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.list.empty", lang: "zh-CN", decision: "align", reason: "同一空态文案，统一为 android 现值（含旧服务端 agents[] 说明；w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.list.empty", lang: "en", decision: "align", reason: "同一空态文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.child.loading", lang: "en", decision: "align", reason: '同一加载态文案，统一为 android 现值 "Loading…"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.child.empty", lang: "en", decision: "align", reason: "同一空态长句，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.child.notPersisted", lang: "en", decision: "align", reason: "同一未落盘提示，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
-  { key: "subagent.child.loadFailed", lang: "en", decision: "align", reason: '同一失败文案，统一为 android 现值 "Failed to load child session: {message}"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.child.unknownError", lang: "en", decision: "align", reason: '同一未知错误文案，统一为 android 现值 "Unknown error"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.back", lang: "zh-CN", decision: "exempt", reason: "端适配：web 文案内嵌返回箭头「← 返回父会话」，android 用返回图标 +「返回父会话」", date: "2026-12-20" },
-  { key: "subagent.back", lang: "en", decision: "exempt", reason: '端适配：web 文案内嵌返回箭头 "← Back to parent"，android 用返回图标 + "Back to parent session"', date: "2026-12-20" },
-  { key: "subagent.steer.placeholder", lang: "en", decision: "align", reason: '同一输入占位符，统一为 android 现值 "Add a line for this subagent (live steer)"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.steer.disabled", lang: "en", decision: "align", reason: '同一禁用提示，统一为 android 现值 "Server not wired up"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.steer.sent", lang: "en", decision: "align", reason: '同一已发送提示，统一为 android 现值 "Sent (accepted by server)"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.steer.notAlive", lang: "en", decision: "align", reason: '同一不可插话提示，统一为 android 现值 "This subagent has finished (cannot steer)"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.steer.inputAria", lang: "zh-CN", decision: "align", reason: '同一 aria 文案，统一为 android 现值「steer 输入框」（w0 改 web 表）', date: "2026-12-20" },
-  { key: "subagent.steer.inputAria", lang: "en", decision: "align", reason: '同一 aria 文案，统一为 android 现值 "Steer input"（w0 改 web 表）', date: "2026-12-20" },
-  { key: "error.unknown_entry", lang: "zh-CN", decision: "align", reason: "同一错误码文案，统一为 android 现值（含正在刷新刻度；w0 改 web 表）", date: "2026-12-20" },
-  { key: "error.unknown_entry", lang: "en", decision: "align", reason: "同一错误码文案，统一为 android 现值（w0 改 web 表）", date: "2026-12-20" },
+  // dual-client-align-r2 g0 历史 26 条已在 web 精简后全部对齐/随 per-plugin GUI 退场清理（2026-12-27）。
 ];
 
 /**
@@ -668,9 +643,9 @@ async function runSelftest() {
     const realAlign = realRes.listed.filter((d) => d.decision === "align").length;
     const realExempt = realRes.listed.filter((d) => d.decision === "exempt").length;
     check(
-      "真实仓库：--shared 实际差异与 SHARED_COPY_WHITELIST 一致（align=0 / listed=4 / exempt=4 / stale=22）",
-      realRes.failures.length === 0 && realRes.unlisted.length === 0 && realAlign === 0 && realExempt === 4
-        && realRes.listed.length === 4 && realRes.stale.length === 22 && SHARED_COPY_WHITELIST.length === 26,
+      "真实仓库：--shared 实际差异与 SHARED_COPY_WHITELIST 一致（白名单已清空：listed=0 / stale=0）",
+      realRes.failures.length === 0 && realRes.unlisted.length === 0 && realRes.listed.length === 0
+        && realRes.stale.length === 0 && SHARED_COPY_WHITELIST.length === 0,
       realRes.failures.join(" | ") || `align=${realAlign} exempt=${realExempt} listed=${realRes.listed.length} stale=${realRes.stale.length}`,
     );
   }

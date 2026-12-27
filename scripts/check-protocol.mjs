@@ -829,6 +829,21 @@ const SERVER_UNBOUND_ENDPOINTS = new Map([
   ["POST /v1/subagents/*/steer", "去插件化：子代理插话端点退场（契约冻结保留）"],
 ]);
 /** 服务端去插件化退场端点附属的错误码（契约冻结保留；源码已无 ⇒ WARN 而非 FAIL，与 legacy 同口径）。 */
+/** web 薄壳去 per-plugin GUI 退场（契约冻结保留，android 旧原生仍标注消费；web 不再消费 ⇒ WARN 非 FAIL）。 */
+const WEB_UNBOUND_EVENTS = new Set(["bridge_request", "bridge_resolved"]);
+/** web 薄壳去 per-plugin GUI 退场的端点（契约 legacy/冻结保留；web 不再消费 ⇒ WARN 非 FAIL）。 */
+const WEB_UNBOUND_ENDPOINTS = new Map([
+  ["GET /v1/ops/boot-list", "web 移除 boot 专属面板（去插件 GUI）"],
+  ["PUT /v1/ops/boot-list", "web 移除 boot 专属面板（去插件 GUI）"],
+  ["GET /v1/workspaces/boot-inbox", "web 移除 boot 专属面板（去插件 GUI）"],
+  ["PUT /v1/workspaces/boot-inbox", "web 移除 boot 专属面板（去插件 GUI）"],
+  ["GET /v1/subagents", "web 移除子代理专属面板（去插件 GUI）"],
+  ["POST /v1/subagents/*/steer", "web 移除子代理专属 steer UI（改走通用 /command）"],
+  ["POST /v1/sessions/*/bridge/*", "web 移除 sudo bridge 专属弹窗（改走通用 ui_request masked）"],
+  ["GET /v1/plugins/search", "web 移除 per-plugin 管理 GUI（去插件化）"],
+  ["POST /v1/plugins/install", "web 移除 per-plugin 管理 GUI（去插件化）"],
+  ["POST /v1/plugins/remove", "web 移除 per-plugin 管理 GUI（去插件化）"],
+]);
 const SERVER_UNBOUND_ERROR_CODES = new Set([
   "brief_too_large",
   "brief_too_short",
@@ -903,7 +918,8 @@ export function analyzeWire({ events, errors, srcEvents, srcCodes, webEvents, an
       const measured = consumed.has(e.type);
       if (declared && !measured) {
         const pending = PENDING_CLIENT_EVENTS.get(e.type);
-        if (pending?.pending.includes(label)) warns.push(`${label} 尚未消费 ${e.type}（PENDING_CLIENT_EVENTS：${pending.why}）`);
+        if (label === "web" && WEB_UNBOUND_EVENTS.has(e.type)) warns.push(`契约事件 ${e.type} 的 web 薄壳已退场（契约冻结保留）`);
+        else if (pending?.pending.includes(label)) warns.push(`${label} 尚未消费 ${e.type}（PENDING_CLIENT_EVENTS：${pending.why}）`);
         else fails.push(`clients 标注 ${label} 但实测未消费：${e.type}`);
       }
       if (!declared && measured) fails.push(`实测 ${label} 消费但 clients 未标：${e.type}`);
@@ -1015,7 +1031,9 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
     const extra = declared.filter((c) => !measured.includes(c));
     const pending = PENDING_CLIENT_ENDPOINTS.get(key(e));
     const stillPending = extra.filter((c) => pending?.pending?.includes(c));
-    const hardExtra = extra.filter((c) => !stillPending.includes(c));
+    const webUnbound = WEB_UNBOUND_ENDPOINTS.has(key(e)) ? extra.filter((c) => c === "web" && !stillPending.includes(c)) : [];
+    for (const c of webUnbound) warns.push(`${c} 薄壳已退场 ${key(e)}（${WEB_UNBOUND_ENDPOINTS.get(key(e))}；契约冻结保留）`);
+    const hardExtra = extra.filter((c) => !stillPending.includes(c) && !webUnbound.includes(c));
     if (missing.length || hardExtra.length) {
       fails.push(
         `clients 标注与实测不一致：${key(e)}（契约 [${(e.clients ?? []).join(",")}]，实测 [${measured.join(",")}]）`,
