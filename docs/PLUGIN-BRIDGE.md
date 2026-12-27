@@ -134,3 +134,56 @@ src/plugin-boundary/
 | handoff/血缘 | **`/v1/handoff` 两端点标 legacy（2026-12-27 续作）**：`GET/POST /v1/handoff` 在 `endpoints.json` 标 `status:"legacy"`（保留一个发布周期）；`handoff.mjs` / `handoff-lineage.mjs` 冻结不动；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | D17 裁定**会话窄令牌不放宽**到 `POST /v1/sessions` ⇒ 窄令牌下插件仍走旧 `/v1/handoff` 回退（勿擅改 `session-token.mjs`）；`handoffs.json` 写侧暂留（仅 legacy `/v1/handoff` 与 fork 路由写，字段面冻结；hub 交接 spawn 不写 pi 头 `parentSession`，停写会丢 `handedOffTo`/`kind`/`goal` 血缘），待 pi 支持 parentSession 或窄令牌专项后再定收薄/随端点删除 |
 | sudo bridge | **第一阶段已落（2026-12-27，协议 1.22.0）**：`ui_request` 的 `input` 加 additive `masked`/`sensitive`（boolean，缺省 false；`src/pi-session.mjs#uiRequestEvent` 只透传标志不碰答案，web `ui-request.js` 在 `masked:true` 渲染 `type=password` 密码框、不回显/禁自动填充）；bridge 端点 `session-bridge-answer`、事件 `bridge_request`/`bridge_resolved`、错误码 `unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport` 在契约与 `docs/PROTOCOL.md` 标 `status:"legacy"`（保留一个发布周期，`protocolVersion=1` 不变）；`sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `extensions/hub-sudo-gate.js` **仍冻结开启**（安全断言不降级：关掉会隐藏 `sudo_exec`；`test/ui-confirm-timeout.mjs` 补 ui_request 掩码密码不落日志/不进 ring/snapshot 断言，原 bridge 5 套安全回归全保留） | `pi-sudo-gate@0.1.0`：两步 `ctx.ui.confirm`→`ctx.ui.input`（additive 传 `masked/sensitive`，老宿主忽略）、不建 socket、拒绝/取消/空密码/超时/非 TLS 非本机 403 一律 fail-closed、密码仅内存+`sudo -S` stdin | 第二阶段（下一协议批次）：android 消费端补密码框渲染；再删端点/事件/错误码 + `sudo-bridge*.mjs` 三文件 + 4 env + `hub-sudo-gate.js`（安全断言迁到 `ui_request` 路径，不得删；D17 窄令牌不擅改） |
 
+
+### T9 第二阶段：安全断言迁移与退场准备（2026-12-27）
+
+#### 裁定结论（本批边界）
+
+- **C-1 = 方案 A（已定）**：契约里的 bridge legacy 条目**保留不删**——端点 `session-bridge-answer`
+  （`POST /v1/sessions/:id/bridge/:reqId`）、事件 `bridge_request`/`bridge_resolved`、错误码
+  `unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport` 继续以 `status:"legacy"`
+  留在 `packages/protocol/` 与 `docs/PROTOCOL.md`；`protocolVersion=1` 不变，`endpoints.json`/锁文件本轮不动。
+- **C-2 未决（本批不得删）**：`src/plugin-boundary/sudo-bridge*.mjs` 三文件、`PI_HUB_SUDO_BRIDGE`、
+  4 个 bridge env（`PI_ARCHIMEDES_BRIDGE*`）、`extensions/hub-sudo-gate.js`、`/bridge/:reqId` 路由与
+  `bridge-*.mjs`/`sudo-gate.mjs` 五套测试**全部保留运行**；`PI_HUB_SUDO_BRIDGE=gate` 的
+  hide+block **fail-closed 降级门不得关闭**（关掉等于隐藏/放开 `sudo_exec`）。删桥与否留待 C-2 决定。
+
+#### 安全断言映射表（bridge → ui_request 路径）
+
+| bridge 断言（原测试） | ui_request 路径落点 | 状态 |
+|---|---|---|
+| 端点鉴权：无凭据/错凭据拒绝且不消费 pending（`bridge-endpoint` 走 Bearer，其余路由鉴权由通用中间件保证） | `test/ui-answer-endpoint.mjs`：`POST /v1/sessions/:id/ui/:uiId` 无凭据/错 Bearer → 401 `unauthorized`，不消费 pending、不写回 pi | 已覆盖（本轮新增） |
+| CSRF：cookie 登录态写缺/错 `x-pi-csrf` → 403 `csrf`（`web-auth` 通用中间件） | `test/ui-answer-endpoint.mjs`：cookie 缺/错 CSRF → 403 `csrf`，不消费 pending；cookie+CSRF 合法回答 → 200 | 已覆盖（本轮新增） |
+| 非法体 400 `invalid_bridge_answer`（形态/kind 不符）且不消费 pending（`bridge-endpoint`） | `test/ui-answer-endpoint.mjs`：空对象/非布尔 confirmed/非字符串 value/`cancelled:false` → 400 `invalid_ui_answer`，非 JSON → 400 `invalid_json`，均不消费 pending | 已覆盖（本轮新增） |
+| 未知/过期/已答 → 409 `unknown_bridge_request`，首个答案胜出（`bridge-server`/`bridge-endpoint`） | 未知：`test/ui-answer-endpoint.mjs` + `test/smoke.mjs` HTTP 409 `unknown_ui_request`；过期：`test/ui-confirm-timeout.mjs` + `test/ui-bridge.mjs`（真 timeout+5s 后 409）；post-answer 不可重放：`test/ui-answer-endpoint.mjs` + `test/ui-bridge.mjs`（再答 409 + 不产第二帧） | 已覆盖 |
+| 超时 fail-closed：到期主动回 cancelled/默认值（`bridge-server` TTL） | `test/ui-confirm-timeout.mjs`：`timeout+5s` 后 hub 主动回 `cancelled:true`（confirm/select/input/editor 全覆盖），无 timeout 默认 15min，stdin 关闭只记日志 | 已覆盖 |
+| 密码答案红线：日志/响应体/ring/snapshot/SSE 回放均不含哨兵（`bridge-server`/`bridge-endpoint`/`bridge-e2e`） | `test/ui-confirm-timeout.mjs`（ring/snapshot/日志/ui_request 事件负载）；`test/ui-answer-endpoint.mjs`（HTTP 回答后日志/ring/snapshot 红线）；`test/ui-request-masked.mjs`（web DOM/storage/console 红线） | 已覆盖（本轮补端点面） |
+| 答案只写回发起方（不串流） | `test/ui-answer-endpoint.mjs`：确认 pi stdin 仅收到一帧 `extension_ui_response{id,value}`，重放不产第二帧 | 已覆盖（本轮新增） |
+| 客户端掩码渲染：`type=password` + `autocomplete=new-password`、无 name/id/form、不落 storage/console/DOM（`bridge-client` W2/W4） | `test/ui-request-masked.mjs`：`masked:true`/`sensitive:true` 渲染密码框；缺省 `type=text`；editor 仍 textarea；源文件阴控锚点 | 已覆盖 |
+| 会话非 live/旧 id → 404 `not_live`（`bridge-endpoint` H/I） | `test/ui-answer-endpoint.mjs`：非 live 会话 → 404 `not_live`；fork/rekey 后旧 id 走同一 `registry.get` 判定（未重复单测） | 已覆盖（rekey 未重复） |
+| 传输门：密码答案要求 TLS 或本机（`x-forwarded-for` 回环必 403），逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD` 默认 off（`bridge-endpoint`） | **无直接对应**：`ui_request` 掩码答案当前只受通用 HTTP 鉴权/TLS 部署口径约束，未复刻 bridge 专用 `bridgePasswordTransportAllowed` 门 | 未迁移（待 C-2 决定，见下） |
+
+#### 第二阶段剩余清单（待 C-2 裁定，不擅动）
+
+1. **C-2 决定删桥范围**：是否删除 `sudo-bridge.mjs` / `sudo-bridge-protocol.mjs` / `sudo-bridge-request.mjs`、
+   `PI_HUB_SUDO_BRIDGE`（active/gate/off 三态语义）、4 个 bridge env、`extensions/hub-sudo-gate.js`、
+   `POST /v1/sessions/:id/bridge/:reqId` 路由与 `bridge-server/endpoint/client/e2e` + `sudo-gate` 测试。
+2. **C-2 决定降级门去留**：`PI_HUB_SUDO_BRIDGE=gate` hide+block 是当前唯一的 fail-closed 降级门；
+   删桥前必须给出替代（例如依赖 `pi-sudo-gate` 插件统一 gate），否则不得删。
+3. **传输门口径**（本轮映射表标「未迁移」项）：若删 bridge，需明确 `ui_request` 掩码答案是否要求
+   TLS/本机或沿用通用鉴权，不得静默放宽。
+4. **android 消费端**：补 `ui_request` `masked:true` 密码框渲染（另一 lane/子仓），关闭前不得删 `ui_request` 路径。
+5. **契约清理（下一协议批次）**：仅在 C-2 决定删桥后，才按方案 A 的 legacy 生命周期删
+   `session-bridge-answer`/`bridge_request`/`bridge_resolved`/3 个 bridge 错误码；本轮保留不动。
+
+#### 未来删桥前置条件（全部满足才可动手）
+
+1. **C-2 已裁定**（删桥范围 + 降级门替代方案）并落盘记录；
+2. android + web 双端均已不依赖 `bridge_request`/`bridge_resolved`/`session-bridge-answer`
+   （android 消费面按 T7/D10 口径另有复验）；
+3. 安全断言全部迁移并在 fast 门跑绿：`test/ui-answer-endpoint.mjs`、`test/ui-confirm-timeout.mjs`、
+   `test/ui-request-masked.mjs`、`test/events-passthrough.mjs` + 原 bridge 断言在删桥前仍全绿；
+4. **`node scripts/check-protocol-diff.mjs` 不得报 breaking**：删除契约 legacy 条目必须走下一协议批次评审
+   （`protocolVersion=1` 不变口径下，不得在 diff 上出现 breaking；否则先按 additive/兼容方案处理）；
+5. `node scripts/check-protocol.mjs`、`bash scripts/gate.sh --fast` 全绿（FAIL=0）；
+6. D17 会话窄令牌范围不擅改（`session-token.mjs` 不动）。

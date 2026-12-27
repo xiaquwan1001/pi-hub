@@ -339,6 +339,8 @@ case "$MODE" in
     run_step "ui-confirm-timeout" 180 node "$HUB/test/ui-confirm-timeout.mjs"
     # ui_request masked/sensitive（T9 / 协议 1.22.0 additive）：web 假 DOM 渲染密码框 + 缺省明文 + 哨兵红线
     run_step "ui-request-masked" 120 node "$HUB/test/ui-request-masked.mjs"
+    # T9 第二阶段：ui_request 回答端点 HTTP 安全断言（401/CSRF 403/非法体 400/未知 409/掩码哨兵/post-answer 不可重放）
+    run_step "ui-answer-endpoint" 180 node "$HUB/test/ui-answer-endpoint.mjs"
     # sudo-bridge-r1 Lane1：bridge socket server 帧/绑定/超时/env 卫生/密码哨兵红线（全 tmp 夹具，不 spawn 真 pi）
     run_step "bridge-server" 180 node "$HUB/test/bridge-server.mjs"
     # sudo-bridge-r1 Lane2：HTTP 端点/SSE 转发/传输门/codemode 放宽/密码哨兵红线（fake pi，纯本地）
