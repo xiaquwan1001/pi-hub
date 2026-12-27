@@ -1,5 +1,12 @@
 # 变更记录（pi-hub-web）
 
+## v0.85.4 — 2026-12-27（斜杠发送计划 `planSlashSend` + `ui_notify` 通用处理）
+
+> `protocolVersion` 仍 1；`dist/` 已重建。
+
+- `composer.js`/`model-update.js`/`model.js`/`app.js`：新增 `planSlashSend` 统一四类斜杠分流 + 候选降级/透传；`applyUiNotify` 五类通知通用处理不阻断。
+- 新增 `test/web-slash.mjs` 与 `test/web-model.mjs` 表驱动正阴控断言。
+
 ## v0.85.3 — 2026-12-27（薄壳作用域 #ctx-menu 禁原生选词）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。

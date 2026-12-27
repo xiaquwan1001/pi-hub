@@ -1,5 +1,15 @@
 # 变更记录（pi-hub）
 
+## v0.85.4 — 2026-12-27（D22 Phase 1/2A：`/v1/commands` 纯透传 + web 斜杠分流/`ui_notify` 通用处理 + 内置命令 supported 面；消费 protocol 1.22.0 / web 0.85.4 / android 0.67.0）
+
+> 矩阵行 | 1 | 0.85.4 | 0.85.4 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **服务端斜杠命令透传（D22 Phase 1）**：删除 `EXTENSION_SUBCOMMANDS` 硬编码；`/v1/commands` 纯透传宿主命令行（不再自行拼扩展子命令），`docs/slash-commands.md`/`test/native-slash.mjs` 同步。
+- **内置命令 supported 面（D22 Phase 2A）**：`/new` `/resume` `/settings` `/changelog` `/share` 映射既有能力转 supported，其余 11 条保持 unsupported + 中文 hint；`src/native-commands.mjs`/`src/server.mjs`/`test/native-slash.mjs` 覆盖。
+- **web 斜杠发送计划与通知通用化（D22 Phase 1）**：新增 `planSlashSend` 统一四类分流 + 候选降级/透传；`applyUiNotify` 五类 `ui_notify` 通用处理不阻断；新增 `test/web-slash.mjs` 与 `test/web-model.mjs` 表驱动正阴控。
+- **文档（T9 收口）**：`docs/PLUGIN-BRIDGE.md` 记录 android 消费端 masked 密码框由 web `ui-request.js` 承载的收口结论（薄壳零旁路）。
+- **验收**：`bash scripts/gate.sh --fast` FAIL=0（SKIP=1 为本机插件源码仓缺失）。
+
 ## v0.85.3 — 2026-12-27（T14 真机 R5 残留修复：薄壳作用域 #ctx-menu 禁原生选词；消费 protocol 1.22.0 / web 0.85.3 / android 0.67.0）
 
 > 矩阵行 | 1 | 0.85.3 | 0.85.3 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
