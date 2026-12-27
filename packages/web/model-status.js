@@ -112,34 +112,6 @@ export function sessionBadgeText(row, { streaming = false, time = "" } = {}) {
   return time ?? "";
 }
 
-/**
- * 子代理 run 的状态标识（复用主会话状态口径，仅在 `running`/`queued` 这种与主会话同义的状态上映射；
- * 终态保留服务端 state 原文）。`alive` 只用于轮询/steer/过程组自动展开，不参与状态展示——
- * 终态 run 的 marker 可能还在（alive:true），不能因此再亮一个「活跃」标记。
- * @param {{state?: unknown}} agent 服务端 `agents[]` 的一项或 `subagentRow` 产物
- * @returns {{state:string, text:string, className:string, live:boolean, failed:boolean}}
- */
-export function subagentStatusView(agent) {
-  const raw = typeof agent?.state === "string" ? agent.state.trim() : "";
-  const state = raw || "unknown";
-  const lower = state.toLowerCase();
-  const live = lower === "running" || lower === "queued";
-  const row =
-    lower === "running"
-      ? { live: true, status: "running", isStreaming: true }
-      : lower === "queued"
-        ? { live: true, status: "idle", liveness: "parked" }
-        : { live: false, status: state };
-  const streaming = live && rowIsBusy(row);
-  return {
-    state,
-    text: live ? sessionBadgeText(row, { streaming }) : state,
-    className: "badge" + (live ? " live" : "") + (lower === "failed" ? " failed" : ""),
-    live,
-    failed: lower === "failed",
-  };
-}
-
 export function sessionIndicator(row, { readAtMs = 0, isCurrent = false } = {}) {
   const status = String(row?.status ?? "").trim().toLowerCase();
   const last = String(row?.lastStatus ?? "").trim().toLowerCase();

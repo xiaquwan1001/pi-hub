@@ -87,49 +87,11 @@ export function pluginsSectionItems(info, id) {
   return [];
 }
 
-/** 可删除插件来源前缀（客户端只对远程/包管理源给删除按钮；本地路径不可删除）。 */
-const REMOVABLE_SOURCE_PREFIXES = Object.freeze(["npm:", "git:github.com/", "https://github.com/"]);
-
-/** 插件 source 是否可删除（npm: / git:github.com/ / https://github.com/ 形态，与服务端 normalizePluginSource 白名单同口径）。 */
-export function pluginRemovableSource(source) {
-  const text = typeof source === "string" ? source.trim() : "";
-  return REMOVABLE_SOURCE_PREFIXES.some((prefix) => text.startsWith(prefix));
-}
-
-/** 插件操作错误码 → 客户端文案键（未登记错误码返回 null，由调用方走 tError 兜底）。 */
-const PLUGIN_ERROR_KEYS = Object.freeze({
-  invalid_plugin_query: "pluginAdmin.errInvalidQuery",
-  invalid_plugin_source: "pluginAdmin.errInvalidSource",
-  plugin_not_installed: "pluginAdmin.errNotInstalled",
-  plugin_operation_busy: "pluginAdmin.errBusy",
-  plugin_search_failed: "pluginAdmin.searchFailed",
-  plugin_install_failed: "pluginAdmin.installFailed",
-  plugin_remove_failed: "pluginAdmin.removeFailed",
-  operator_required: "pluginAdmin.needOperator",
-});
-
-export function pluginAdminErrorKey(errCode) {
-  return typeof errCode === "string" && Object.prototype.hasOwnProperty.call(PLUGIN_ERROR_KEYS, errCode)
-    ? PLUGIN_ERROR_KEYS[errCode]
-    : null;
-}
-
-/** 403 / operator_required：需要运维授权提示。 */
-export function pluginAdminDenied(err) {
-  return err?.status === 403 || err?.code === "operator_required";
-}
-
-/** 404/405 / 端点未知：旧服务端无插件管理端点，降级为只读。 */
-export function pluginAdminUnsupported(err) {
-  if (err?.code === "plugin_not_installed") return false;
-  return err?.status === 404 || err?.status === 405 || ["not_found", "no_route"].includes(err?.code);
-}
-
 /**
- * 主机侧分组：
- * - plugins：pi install 插件（settingsPackages 保留 source/可删判定 + localPackages 只读）；
- * - extensions：本地扩展（agentDir/extensions，只读）；
- * - npmPackages：npm 直接装包/依赖（只读，不是 pi install 插件，不计入插件数，无删除按钮）。
+ * 主机侧分组（只读）：
+ * - plugins：pi install 插件（settingsPackages + localPackages）；
+ * - extensions：本地扩展（agentDir/extensions）；
+ * - npmPackages：npm 直接装包/依赖（不是 pi install 插件，不计入插件数）。
  * @returns {{plugins:Array<object>, extensions:Array<object>, npmPackages:Array<object>}}
  */
 export function pluginsHostGroups(info) {
@@ -139,16 +101,16 @@ export function pluginsHostGroups(info) {
   for (const row of Array.isArray(host.settingsPackages) ? host.settingsPackages : []) {
     const source = typeof row === "string" ? row : typeof row?.source === "string" ? row.source : "";
     if (!source) continue;
-    plugins.push({ name: labelOf(row) || source, source, removable: pluginRemovableSource(source) });
+    plugins.push({ name: labelOf(row) || source, source, path: "" });
   }
   for (const row of Array.isArray(host.localPackages) ? host.localPackages : []) {
     const name = labelOf(row);
-    if (name) plugins.push({ name, source: "", removable: false, path: typeof row?.path === "string" ? row.path : "" });
+    if (name) plugins.push({ name, source: "", path: typeof row?.path === "string" ? row.path : "" });
   }
   const extensions = [];
   for (const row of Array.isArray(host.extensions) ? host.extensions : []) {
     const name = labelOf(row);
-    if (name) extensions.push({ name, source: "", removable: false, path: typeof row?.path === "string" ? row.path : "" });
+    if (name) extensions.push({ name, source: "", path: typeof row?.path === "string" ? row.path : "" });
   }
   const npmPackages = [];
   for (const row of Array.isArray(host.npmPackages) ? host.npmPackages : []) {
@@ -158,7 +120,6 @@ export function pluginsHostGroups(info) {
       name,
       version: typeof row?.version === "string" ? row.version : "",
       hasPiManifest: row?.hasPiManifest === true,
-      removable: false,
     });
   }
   return { plugins, extensions, npmPackages };
@@ -173,18 +134,4 @@ export function pluginsHostRows(info) {
 /** npm 直接装包行（只读；不是 pi install 插件，不计入插件数）。 */
 export function pluginsNpmRows(info) {
   return pluginsHostGroups(info).npmPackages;
-}
-
-/** `/v1/plugins/search` 响应 → 搜索结果行（缺 source 的脏项丢弃；字段归一为字符串）。 */
-export function pluginSearchResults(data) {
-  return (Array.isArray(data?.results) ? data.results : [])
-    .filter((row) => row && typeof row === "object")
-    .map((row) => ({
-      source: String(row.source ?? ""),
-      name: String(row.name ?? row.source ?? ""),
-      kind: String(row.kind ?? ""),
-      version: String(row.version ?? ""),
-      description: String(row.description ?? ""),
-    }))
-    .filter((row) => row.source);
 }

@@ -306,7 +306,7 @@ function createBlockEl(block) {
 }
 
 /**
- * 用户气泡旁的图钉定义（纯函数，单测 `test/web-subagent.mjs` 直接断言）：复制原文 + 回到此处编辑。
+ * 用户气泡旁的图钉定义（纯函数）：复制原文 + 回到此处编辑。
  * **只读渲染（子代理只读页）不得出现 ✎「修改」**：那一条走 `dialogs.js#rewindTo → inline-edit.js`，
  * 提交后会在**父会话**上发 `POST /v1/sessions/<parent>/command {text:"/tree <子会话 entryId>"}`
  * ⇒ 只读旁路里带出一个跨会话写入口（dispatch-r15 审计 O1/P0）。
@@ -639,7 +639,7 @@ function previousTurnModel(item) {
 
 /**
  * 把一批渲染项画进**任意**容器（离线拼好再一次性插入，理由同 `renderMessages`）。
- * 只建 DOM，不认 `state.items`：子代理只读页（`web/subagent.js`）用它在自己的容器里复用
+ * 只建 DOM，不认 `state.items`：旁路只读渲染（`renderItemsInto`）用它在自己的容器里复用
  * 同一套背景/气泡/工具卡样式，父会话的 `#messages` 与渲染顺序一点不动。
  * @param {HTMLElement} box 目标容器（调用方负责先清空）
  * @param {Array<any>} items `blocksToItems` / `historyToItems` 的产物

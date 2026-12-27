@@ -10,7 +10,7 @@
  *     桥回 false 时返回 false；`shareMarkdownText` 无桥 null / 有桥 true|false；`shareText`；
  *   - `net.js#markAuthed/wasAuthed`：薄壳里登录态标记走 Keystore（键 `pihub.<host>.authed`，空串=删），
  *     无桥回退 sessionStorage（原行为）；
- *   - `shell-secure.js#refreshSecureScreen`：登录页 / 设置弹层 / 密码审批弹层可见 ⇒ true，否则 false；
+ *   - `shell-secure.js#refreshSecureScreen`：登录页 / 设置弹层可见 ⇒ true，否则 false；
  *   - `shell-share-in.js`：外部分享入落当前 composer 草稿（追加不覆盖、不自动发送）、同一次投递去重；
  *   - `style.css` 不变量：`env(safe-area-inset-*)` 只出现在 `--safe-*` 默认定义或 `var(--safe-*, env(...))` 兜底里。
  *
@@ -399,7 +399,7 @@ check(
     }),
   });
   const secure = await load("shell-secure.js");
-  const elements = { login: fakeElement({ hidden: true }), settings: fakeElement({ hidden: true }), "bridge-request-modal": fakeElement({ hidden: true }) };
+  const elements = { login: fakeElement({ hidden: true }), settings: fakeElement({ hidden: true }) };
   installDocument(elements);
 
   secure.refreshSecureScreen();
@@ -411,13 +411,9 @@ check(
   secure.refreshSecureScreen();
   elements.settings.hidden = true;
   secure.refreshSecureScreen();
-  elements["bridge-request-modal"].hidden = false;
-  secure.refreshSecureScreen();
-  elements["bridge-request-modal"].hidden = true;
-  secure.refreshSecureScreen();
   check(
-    "refreshSecureScreen：会话页 false / 登录页 true / 设置弹层 true / 密码审批弹层 true / 关闭后 false",
-    JSON.stringify(secureCalls) === JSON.stringify([false, true, false, true, false, true, false]),
+    "refreshSecureScreen：会话页 false / 登录页 true / 设置弹层 true / 关闭后 false",
+    JSON.stringify(secureCalls) === JSON.stringify([false, true, false, true, false]),
     JSON.stringify(secureCalls),
   );
 
@@ -799,7 +795,7 @@ check(
       rawCss.includes("html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items"),
   );
 
-  // T14 细化：顶栏对齐（自动朗读 checkbox+label）/ 抽屉顶栏（π + Pi + 状态点）/ ＋ 面板三行入口。
+  // T14 细化：顶栏对齐（自动朗读 checkbox+label）/ 抽屉顶栏（π + Pi + 状态点）/ ＋ 面板两行入口。
   const topbar = html.slice(html.indexOf('<header class="topbar">'), html.indexOf("</header>"));
   check(
     "T14 细化 index.html：顶栏自动朗读用 checkbox+label（无新增 button/btn-id/click），抽屉顶栏含 π/Pi/状态点",
@@ -812,20 +808,19 @@ check(
       html.includes('id="drawer-conn-dot"'),
   );
   check(
-    "T14 细化 index.html：＋ 面板补齐 用量/子代理/插件 三行（checkbox+label，i18n 键复用 composer.panel.*；仍无新增 button）",
+    "T14 细化 index.html：＋ 面板补齐 用量/插件 两行（checkbox+label，i18n 键复用 composer.panel.*；仍无新增 button）",
     composerRow.includes('id="panel-usage-trigger"') &&
-      composerRow.includes('id="panel-subagent-trigger"') &&
       composerRow.includes('id="panel-plugins-trigger"') &&
       composerRow.includes('data-i18n="composer.panel.usage"') &&
-      composerRow.includes('data-i18n="composer.panel.subagent"') &&
       composerRow.includes('data-i18n="composer.panel.plugins"') &&
+      !composerRow.includes('id="panel-subagent-trigger"') &&
       !/<button[^>]*panel-/.test(composerRow),
   );
   const shellMobile = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
   const shareIn = fs.readFileSync(path.join(WEB, "shell-share-in.js"), "utf8");
   const netSrc = fs.readFileSync(path.join(WEB, "net.js"), "utf8");
   check(
-    "T14 细化 shell-mobile.js：自动朗读 change / 面板外部 pointerdown 收起 / 三行入口 / 抽屉顶栏滚动收起，接入 bindShareIncoming；无 click 监听",
+    "T14 细化 shell-mobile.js：自动朗读 change / 面板外部 pointerdown 收起 / 两行入口 / 抽屉顶栏滚动收起，接入 bindShareIncoming；无 click 监听",
     shareIn.includes('from "./shell-mobile.js"') &&
       shareIn.includes("bindShellMobile();") &&
       shellMobile.includes('addEventListener("change"') &&
@@ -898,13 +893,12 @@ check(
   // shell-mobile：返回逐级纯判定 + 真 handleShellBack 假 DOM 行为（抽屉 / 锚定菜单 / ＋面板 / 根页）
   const mobile = await import(pathToFileURL(path.join(WEB, "shell-mobile.js")).href);
   check(
-    "T14 R3 pickShellBackLayer：弹层让回 history 链（空串）；锚定浮层 > ＋面板 > 子代理层 > 多选条 > 抽屉",
+    "T14 R3 pickShellBackLayer：弹层让回 history 链（空串）；锚定浮层 > ＋面板 > 多选条 > 抽屉",
     mobile.pickShellBackLayer({}) === "" &&
       mobile.pickShellBackLayer({ modal: true, anchored: true, composerPanel: true, drawer: true }) === "" &&
-      mobile.pickShellBackLayer({ anchored: true, composerPanel: true, subagent: true, drawer: true }) === "anchored" &&
-      mobile.pickShellBackLayer({ composerPanel: true, subagent: true, drawer: true }) === "composerPanel" &&
-      mobile.pickShellBackLayer({ subagent: true, sessionSelection: true, drawer: true }) === "subagent" &&
-      mobile.pickShellBackLayer({ sessionSelection: true, drawer: true }) === "sessionSelection" &&
+      mobile.pickShellBackLayer({ anchored: true, composerPanel: true, drawer: true }) === "anchored" &&
+      mobile.pickShellBackLayer({ composerPanel: true, sessionSelection: true, drawer: true }) === "composerPanel" &&
+      mobile.pickShellBackLayer({ sessionSelection: true, turnSelection: true, drawer: true }) === "sessionSelection" &&
       mobile.pickShellBackLayer({ turnSelection: true, drawer: true }) === "turnSelection" &&
       mobile.pickShellBackLayer({ drawer: true }) === "drawer",
   );
@@ -926,7 +920,6 @@ check(
     scrim: makeEl({ hidden: false }),
     "btn-drawer": makeEl(),
     "composer-panel-toggle": makeEl({ checked: false }),
-    "subagent-view": makeEl({ hidden: true }),
   };
   installWindow({ native: null, shell: null });
   installDocument(elements);
@@ -948,7 +941,7 @@ check(
   const rRoot = mobile.handleShellBack();
   check(
     "T14 R3 handleShellBack：锚定菜单/＋面板/抽屉逐级关闭并回 handled；根页回空串交回壳（不误关弹层）",
-    anchoredClosed && panelClosed && drawerClosed && rRoot === "" && elements["subagent-view"].hidden === true,
+    anchoredClosed && panelClosed && drawerClosed && rRoot === "",
   );
 
   check(

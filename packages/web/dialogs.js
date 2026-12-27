@@ -42,8 +42,6 @@ import { closeOpsPanel, markOpsOperatorDenied, opsIsOperatorKnown, probeOpsOpera
 import { closePiConfigPanel } from "./pi-config-panel.js";
 import { closeSettings, dismissFirstRun } from "./panels.js";
 import { copyText } from "./clipboard.js";
-// 开机指令弹层（boot-GUI hub 侧 R3）：会话 ⋯ 菜单与工作区组头 ⋮ 菜单两类入口都在 dialogs 分派（弹层本体在 boot-panel.js）。
-import { closeBootInbox, closeBootList, openBootInbox } from "./boot-panel.js";
 // 工作区自定义分组弹层（移动到分组 / 管理 / 新建 + N4 目录多选）住在 group-dialog.js（dialogs.js 撞 800 行门）。
 import {
   bindGroupTabMenu,
@@ -305,10 +303,6 @@ export async function runGroupMenuAction(act) {
     toast(t(ok ? "dialogs.copiedPath" : "dialogs.copyFailed"));
     return;
   }
-  if (act === "boot-inbox") {
-    openBootInbox(cwd);
-    return;
-  }
   if (act === "hide" || act === "remove") {
     const hidden = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces));
     const path = normalizeWorkspacePath(cwd);
@@ -550,7 +544,7 @@ export function toggleGroupCollapsed() {
 // dialogs.js 798 行撞 800 行模块门（test/web-modules.mjs S2）。这里只转出入口、保留事件接线。
 /** 菜单内容区 pointerdown 隔离（外部销毁由 anchored-popup.js 统一：pointerdown/blur/scroll/resize/Esc）。 */
 export function bindAnchoredMenu() {
-  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]) {
+  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]) {
     menu.addEventListener("pointerdown", (event) => event.stopPropagation());
   }
 }
@@ -673,9 +667,6 @@ export function bindDialogs() {
         closeGroupModals();
         return;
       }
-      // 开机名单/指令弹层可叠在设置弹层之上：Esc 先关最上层，不连带把背后的设置关掉。
-      if ($("boot-list") && !$("boot-list").hidden) { closeBootList(); return; }
-      if ($("boot-inbox") && !$("boot-inbox").hidden) { closeBootInbox(); return; }
       // W-1 部分修复（multiplatform-adapt-r1）：这五个自绘弹层补 Esc 关闭；叠层时上层（子面板）先关。
       if ($("pi-config-panel") && !$("pi-config-panel").hidden) { closePiConfigPanel(); return; }
       if ($("ops-panel") && !$("ops-panel").hidden) { closeOpsPanel(); return; }
@@ -713,11 +704,6 @@ export function bindDialogs() {
   $("btn-rename").addEventListener("click", async () => {
     closeAnchoredMenu();
     await renameSession();
-  });
-  // 开机指令（boot-GUI hub 侧 R3）：顶栏 ⋯ 打开当前会话 cwd 的 INBOX.md 弹层。
-  $("btn-boot-inbox").addEventListener("click", () => {
-    closeAnchoredMenu();
-    openBootInbox();
   });
   // N6（rewind-any-point-r1）：顶栏 ⋯「回退到任意点位…」→ 选择器弹层（与「压缩前历史」跳栏入口并列）。
   $("btn-open-rewind-picker").addEventListener("click", () => {

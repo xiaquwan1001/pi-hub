@@ -3,8 +3,8 @@
 // 键命名空间：common / app / drawer / composer / settings / time / error.<code>（i18n-r1 RESEARCH §6.2）。
 // 占位符统一 `{name}`；值里不得含 HTML 标签（DOM 写入一律走 textContent）。
 // 排版压缩（user-todo-20261220-r2 n4-web）：为守住 web-modules S2 的 800 行/模块上限，去空行并两键一行；键名与值一字未改。
-import "./i18n/tutorial.zh-CN.js"; import "./i18n/rewind.zh-CN.js"; import "./i18n/attach-drop.zh-CN.js"; import "./i18n/boot-gui.zh-CN.js"; import "./i18n/share-card.zh-CN.js"; import "./i18n/termination.zh-CN.js"; import "./i18n/pi-config.zh-CN.js"; import "./i18n/plugin-admin.zh-CN.js"; import "./i18n/net-stream.zh-CN.js"; import "./i18n/migrated.zh-CN.js"; import "./i18n/group-ux.zh-CN.js"; import "./i18n/shell.zh-CN.js"; import "./i18n/search.zh-CN.js";
-const TUTORIAL_ZH_CN = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN, REWIND_ZH_CN = globalThis.PIHUB_I18N_REWIND_ZH_CN, ATTACH_DROP_ZH_CN = globalThis.PIHUB_I18N_ATTACH_DROP_ZH_CN, BOOT_GUI_ZH_CN = globalThis.PIHUB_I18N_BOOT_GUI_ZH_CN, SHARE_CARD_ZH_CN = globalThis.PIHUB_I18N_SHARE_CARD_ZH_CN, TERMINATION_ZH_CN = globalThis.PIHUB_I18N_TERMINATION_ZH_CN, PI_CONFIG_ZH_CN = globalThis.PIHUB_I18N_PI_CONFIG_ZH_CN, PLUGIN_ADMIN_ZH_CN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_ZH_CN; const NET_STREAM_ZH_CN = globalThis.PIHUB_I18N_NET_STREAM_ZH_CN; const MIGRATED_ZH_CN = globalThis.PIHUB_I18N_MIGRATED_ZH_CN; const GROUP_UX_ZH_CN = globalThis.PIHUB_I18N_GROUP_UX_ZH_CN, SHELL_ZH_CN = globalThis.PIHUB_I18N_SHELL_ZH_CN; const SEARCH_ZH_CN = globalThis.PIHUB_I18N_SEARCH_ZH_CN;
+import "./i18n/tutorial.zh-CN.js"; import "./i18n/rewind.zh-CN.js"; import "./i18n/attach-drop.zh-CN.js"; import "./i18n/share-card.zh-CN.js"; import "./i18n/termination.zh-CN.js"; import "./i18n/pi-config.zh-CN.js"; import "./i18n/plugin-admin.zh-CN.js"; import "./i18n/net-stream.zh-CN.js"; import "./i18n/migrated.zh-CN.js"; import "./i18n/group-ux.zh-CN.js"; import "./i18n/shell.zh-CN.js"; import "./i18n/search.zh-CN.js";
+const TUTORIAL_ZH_CN = globalThis.PIHUB_I18N_TUTORIAL_ZH_CN, REWIND_ZH_CN = globalThis.PIHUB_I18N_REWIND_ZH_CN, ATTACH_DROP_ZH_CN = globalThis.PIHUB_I18N_ATTACH_DROP_ZH_CN, SHARE_CARD_ZH_CN = globalThis.PIHUB_I18N_SHARE_CARD_ZH_CN, TERMINATION_ZH_CN = globalThis.PIHUB_I18N_TERMINATION_ZH_CN, PI_CONFIG_ZH_CN = globalThis.PIHUB_I18N_PI_CONFIG_ZH_CN, PLUGIN_ADMIN_ZH_CN = globalThis.PIHUB_I18N_PLUGIN_ADMIN_ZH_CN; const NET_STREAM_ZH_CN = globalThis.PIHUB_I18N_NET_STREAM_ZH_CN; const MIGRATED_ZH_CN = globalThis.PIHUB_I18N_MIGRATED_ZH_CN; const GROUP_UX_ZH_CN = globalThis.PIHUB_I18N_GROUP_UX_ZH_CN, SHELL_ZH_CN = globalThis.PIHUB_I18N_SHELL_ZH_CN; const SEARCH_ZH_CN = globalThis.PIHUB_I18N_SEARCH_ZH_CN;
 export const ZH_CN = {
   // ---------- common ----------
   "common.close": "关闭",
@@ -125,7 +125,6 @@ export const ZH_CN = {
   "composer.panel.usage": "用量",
   "composer.panel.reasoning": "推理强度",
   "composer.panel.model": "模型",
-  "composer.panel.subagent": "子代理",
   "composer.panel.plugins": "插件",
   // ---------- settings（设置弹层 + 活跃会话清单 + 服务端关于） ----------
   "settings.title": "设置",
@@ -233,55 +232,6 @@ export const ZH_CN = {
   "settings.plugins.hostInstalled": "主机已安装（只读）",
   "settings.plugins.hubLoaded": "本机 hub 已加载",
   "settings.plugins.clientPoints": "客户端接入点",
-  // ---------- subagent（子代理只读视图 / 面板；dispatch-r15 W-SUB 落键，zh-CN 逐字 = 迁移前文案） ----------
-  "subagent.title": "子代理",
-  "subagent.header.titleWithState": "子代理 · {agent} · {state}",
-  "subagent.badge": "子代理 {total} 个（活跃 {active}）",
-  "subagent.badgeTitleWithDetail": "子代理 {total} 个（活跃 {active}）：{detail}；点开看清单",
-  "subagent.badgeTitle": "子代理 {total} 个（活跃 {active}）；点开看清单",
-  "subagent.badgeAria": "子代理 {total} 个（活跃 {active}），点开看清单",
-  "subagent.row.tools": "工具 {n} 次",
-  "subagent.row.turns": "{n} 轮",
-  "subagent.failure": "失败：{reason}",
-  "subagent.panel.unavailable": "当前服务端无法枚举子代理（旧版 hub，升级后可见）",
-  "subagent.panel.empty": "这个会话还没有子代理记录（子代理刚启动时会话文件可能还没落盘）。",
-  "subagent.panel.reading": "读取中…",
-  "subagent.panel.loadFailed": "读取失败：{message}",
-  "subagent.panel.rowOpen": "{label}：点开只读子会话 {id}",
-  "subagent.row.unopenable": "{run}：子会话文件还没落盘，暂时点不开",
-  "subagent.list.aria": "本会话的子代理",
-  "subagent.list.empty": "没有可切换的子代理（旧服务端没有 agents[]，或这个会话还没派出子代理）。",
-  "subagent.list.switchTitle": "切到这个子会话（{id}），不用回父会话",
-  "subagent.child.loading": "读取中…",
-  "subagent.child.empty": "子会话还没有落盘的对话（子代理刚启动时会话文件可能还是空的）。",
-  "subagent.child.notPersisted": "这个子会话还没有落盘（子代理还没写出会话文件）；等它跑起来再点一次。",
-  "subagent.child.loadFailed": "读取子会话失败：{message}",
-  "subagent.child.unknownError": "未知错误",
-  "subagent.note.readOnly": "只读（续跑请在主机上用 subagent_resume）",
-  "subagent.back": "← 返回父会话",
-  "subagent.backTitle": "返回父会话（Esc）",
-  "subagent.steer.placeholder": "给这个子代理补一句（本轮插话）",
-  "subagent.steer.send": "发送",
-  "subagent.steer.disabled": "服务端未接线",
-  "subagent.steer.button": "steer · 服务端未接线",
-  "subagent.steer.sent": "已发送（服务端已接受）",
-  "subagent.steer.notAlive": "这个子代理已经结束了（不能插话）",
-  "subagent.steer.notSteerable": "该子代理属于已交接的旧会话，当前会话不能继续指挥",
-  "subagent.steer.invalidText": "内容不能为空",
-  "subagent.steer.unknownRun": "找不到这个子代理 run",
-  "subagent.steer.network": "发送失败（网络错误）",
-  "subagent.steer.httpError": "发送失败（HTTP {status}）",
-  "subagent.steer.httpErrorCode": "发送失败（HTTP {status} {code}）",
-  "subagent.steer.reason": "发送失败（{reason}）",
-  "subagent.steer.inputAria": "steer 输入框",
-  "subagent.steer.titleEnabled": "把这句插进正在跑的子代理（服务端已接受 ≠ 已送达）",
-  "subagent.steer.titleDisabled": "steer 子代理：{text}（服务端没有 POST /v1/subagents/:runId/steer）",
-  "subagent.steer.titleStatic": "steer 子代理：服务端未接线（没有 caps:[subagent-steer] 就是这条外观）",
-  "subagent.copyAll": "复制全文",
-  "subagent.copy": "复制",
-  "subagent.copied": "已复制",
-  "subagent.copyFailed": "复制失败（浏览器不允许）",
-  "subagent.jumpLatest": "↓ 最新",
   // ---------- attachment（附件卡片 / 预览面板；`attachment.tag` 是线上协议标记，两表同值不翻译） ----------
   "attachment.tag": "[附件]",
   "attachment.defaultName": "附件",
@@ -562,7 +512,7 @@ export const ZH_CN = {
   "uiRequest.submit": "提交",
   "uiRequest.allow": "允许",
   "uiRequest.reject": "拒绝",
-  "uiRequest.queued": "还有 {count} 条请求排队", "bridge.confirmTitle": "确认执行 sudo 命令", "bridge.passwordTitle": "输入 sudo 密码", "bridge.commandLabel": "命令", "bridge.reasonLabel": "原因", "bridge.passwordPlaceholder": "sudo 密码", "bridge.allow": "允许", "bridge.reject": "拒绝", "bridge.submit": "提交", "bridge.cancel": "取消", "bridge.queued": "还有 {count} 条 sudo 请求排队", "bridge.expired": "sudo 请求已超时", "bridge.answerFailed": "提交 sudo 回答失败：{message}",
+  "uiRequest.queued": "还有 {count} 条请求排队",
   // ---------- net（连接态 / 登录 / 断档重载） ----------
   "net.gapReloading": "连接断档，正在重新加载历史",
   "net.connected": "已连接",
@@ -724,7 +674,12 @@ export const ZH_CN = {
   "error.session_locked": "会话被其它进程占用，先关闭它再删除",
   "error.bad_totp": "需要验证器 6 位码（TOTP）",
   "error.unknown_entry": "该检查点已不存在，正在刷新刻度",
-  "error.unknown_ui_request": "该请求已过期", "error.unknown_bridge_request": "该 sudo 请求已过期或已处理", "error.invalid_bridge_answer": "sudo 回答格式无效", "error.insecure_bridge_transport": "当前连接不安全，不能提交 sudo 密码（需要 HTTPS 或本机直连）",
+  "error.invalid_boot_content": "开机名单 / 开机指令内容不合法（字段缺失或含只读字段）",
+  "error.workspace_not_found": "工作区不存在或不在已知工作区列表",
+  "error.boot_read_failed": "读取开机名单 / 开机指令失败",
+  "error.boot_write_failed": "写入开机名单 / 开机指令失败",
+  "error.boot_validator_unavailable": "开机名单外部校验器不可用（`PI_HUB_BOOT_VALIDATE_BIN` 找不到或输出不合约定）",
+  "error.unknown_ui_request": "该请求已过期",
   "error.stale_history_cursor": "历史游标已失效，正在重新加载",
   "error.csrf": "登录状态已刷新，请重试",
   // ---------- 工作区自定义分组（workspace-groups-r1，X19） ----------
@@ -793,5 +748,5 @@ export const ZH_CN = {
   "ops.diagEmpty": "暂无诊断数据",
   "ops.doctorLine": "pi {pi} · models {models} · 会话目录 {sessions}",
   "error.operator_required": "该操作需要运维授权（operator）；未授权的网页会话保持只读，请在主机运行 `pi-hub web` 重新打开浏览器完成授权",
-  ...TUTORIAL_ZH_CN, ...REWIND_ZH_CN, ...ATTACH_DROP_ZH_CN, ...BOOT_GUI_ZH_CN, ...SHARE_CARD_ZH_CN, ...TERMINATION_ZH_CN, ...PI_CONFIG_ZH_CN, ...PLUGIN_ADMIN_ZH_CN, ...NET_STREAM_ZH_CN, ...MIGRATED_ZH_CN, ...GROUP_UX_ZH_CN, ...SHELL_ZH_CN, ...SEARCH_ZH_CN,
+  ...TUTORIAL_ZH_CN, ...REWIND_ZH_CN, ...ATTACH_DROP_ZH_CN, ...SHARE_CARD_ZH_CN, ...TERMINATION_ZH_CN, ...PI_CONFIG_ZH_CN, ...PLUGIN_ADMIN_ZH_CN, ...NET_STREAM_ZH_CN, ...MIGRATED_ZH_CN, ...GROUP_UX_ZH_CN, ...SHELL_ZH_CN, ...SEARCH_ZH_CN,
 };

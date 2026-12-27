@@ -1,5 +1,5 @@
 // 消息容器共用交互绑定（dispatch-r15 W-SUB）：主会话 `#messages` 与子代理只读页
-// `#subagent-view-body` 共用同一条「`[data-copy]` 复制代理 + 折叠意图/记忆」实现。
+// 同一条「`[data-copy]` 复制代理 + 折叠意图/记忆」实现。
 //
 // 为什么抽出来：子代理只读页此前只有渲染没有交互绑定 ⇒ 代码块复制键是死链（点了没反应）、
 // 用户展开的思考/工具/过程组每 2 s 轮询重画就被还原。两处各写一份绑定必然会跑偏，所以只有这一份。
@@ -31,7 +31,7 @@ function isFoldElement(el) {
  * - `click` 捕获：真实点击 `summary` 时标 `dataset.userToggle = "1"`（用户意图的唯一来源）；
  * - `toggle` 捕获：程序化回声（`dataset.auto` / `autoPending`）不记用户意图；真实点击记
  *   `rememberFold`（键 = `foldKeyPrefix + dataset.foldKey|key`）、折叠补偿、过程组头刷新。
- * @param {HTMLElement} box 消息容器（`#messages` 或 `#subagent-view-body`）
+ * @param {HTMLElement} box 消息容器（`#messages`）
  * @param {{foldKeyPrefix?: string|(()=>string), foldedAll?: ()=>boolean, runFold?: Function}} [opts]
  *   `foldKeyPrefix`：折叠记忆键前缀（字符串或取值函数）。子代理页用 `child:<childSessionId>:`
  *   把只读页的折叠态与父会话隔开；`foldedAll` 由调用方给（父会话读 `state.processFolded`，
@@ -119,12 +119,12 @@ export function bindMessageInteractions(box, { foldKeyPrefix = "", foldedAll = (
     const code = copy.closest?.(".code-card")?.querySelector?.("code");
     if (!code) return;
     if (await copyText(codeBlockCopy({ code: code.textContent ?? "" }))) {
-      copy.textContent = t("subagent.copied");
+      copy.textContent = t("selection.copied");
       setTimeout(() => {
-        copy.textContent = t("subagent.copy");
+        copy.textContent = t("markdown.copy");
       }, 1500);
     } else {
-      toast(t("subagent.copyFailed"));
+      toast(t("dialogs.copyFailed"));
     }
   });
 

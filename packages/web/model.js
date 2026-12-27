@@ -595,94 +595,6 @@ export function notifyTagOf(text) {
   return { tag: `【pi:${source}${kind ? `:${kind}` : ""}】`, source, kind, body: raw.slice(m[0].length).trim() };
 }
 
-// ---------- 子代理徽标 / 面板（r7-subagent-panel V1+V2） ----------
-
-/**
- * 徽标文案（`子代理 15 个（活跃 5）`）。空会话 / 缺字段 / 旧服务端 ⇒ 空串，调用方据此隐藏徽标。
- * 口径与服务端 `GET /v1/subagents` 的 `total`/`active` 一致（前端不另算）。
- */
-export function subagentBadgeText(view) {
-  const total = Number(view?.total);
-  if (!Number.isFinite(total) || total <= 0) return "";
-  const active = Number(view?.active);
-  return t("subagent.badge", { total, active: Number.isFinite(active) ? Math.max(0, active) : 0 });
-}
-
-/** 失败原因是 failed 专属行：其它状态（含 complete/stopped）即使带了字段也不显示。 */
-export const SUBAGENT_FAILURE_STATE = "failed";
-
-/** `status.json.steps[]` 的 label 可能为空：退回 agent 名，再退回短 runId。 */
-function subagentRowLabel(raw) {
-  const label = typeof raw.label === "string" ? raw.label.trim() : "";
-  if (label) return label;
-  const agent = typeof raw.agent === "string" ? raw.agent.trim() : "";
-  if (agent) return agent;
-  return shortSessionId(String(raw.runId ?? ""));
-}
-
-/** 轮次/工具数只认有限数字或纯数字字符串；null/缺失/坏值 ⇒ null（不冒充 0）。 */
-function subagentCount(value) {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
-  return null;
-}
-
-/**
- * 面板一行（展示文案全部在这里定，app.js 只负责画 DOM）。
- * @param {Record<string, unknown>} raw 服务端 `agents[]` 的一项
- */
-export function subagentRow(raw) {
-  const state = typeof raw?.state === "string" && raw.state ? raw.state : "unknown";
-  const tools = subagentCount(raw?.toolCount);
-  const turns = subagentCount(raw?.turnCount);
-  const reason = typeof raw?.failureReason === "string" ? raw.failureReason.trim() : "";
-  return {
-    runId: typeof raw?.runId === "string" ? raw.runId : "",
-    label: subagentRowLabel(raw ?? {}),
-    agent: typeof raw?.agent === "string" ? raw.agent : "",
-    state,
-    durationText: formatDuration(raw?.durationMs),
-    toolsText: Number.isFinite(tools) ? t("subagent.row.tools", { n: Math.max(0, tools) }) : "",
-    turnsText: Number.isFinite(turns) ? t("subagent.row.turns", { n: Math.max(0, turns) }) : "",
-    failure: state === SUBAGENT_FAILURE_STATE ? reason : "",
-  };
-}
-
-/**
- * 子代理只读会话页的页头（`web/subagent.js` 的唯一文案来源）。行文案全部走 [subagentRow]
- * （与面板行同一口径），这里只多两件面板不需要的事：①「这一行能不能点开」（`childSessionId`）
- * ②「还活着吗」（`alive`，决定只读页要不要 2 s 轮询 history）。
- * `childSessionId` 只认非空字符串（服务端解析不到就是 `null`，客户端不猜）。
- * @param {Record<string, unknown>} agent 服务端 `agents[]` 的一项
- * @returns {{title:string, agent:string, meta:string, state:string, failed:boolean,
- *            failure:string, childSessionId:string|null, alive:boolean}}
- */
-export function subagentRunHeader(agent) {
-  const row = subagentRow(agent ?? {});
-  return {
-    title: row.label,
-    agent: row.agent,
-    // 与面板行的 meta 行同源同序：agent · 时长 · 工具 · 轮次
-    meta: [row.agent, row.durationText, row.toolsText, row.turnsText].filter(Boolean).join(" · "),
-    state: row.state,
-    failed: row.state === SUBAGENT_FAILURE_STATE,
-    failure: row.failure,
-    childSessionId: typeof agent?.childSessionId === "string" && agent.childSessionId ? agent.childSessionId : null,
-    alive: agent?.alive === true,
-  };
-}
-
-/**
- * 面板视图：区分「旧服务端没有 agents 字段（无法枚举）」「空会话（暂无子代理）」「有清单」。
- * 旧服务端只回 V1 字段 ⇒ `agents` 缺失，`unavailable` 为 true，**不抛错、不把面板画空**。
- */
-export function subagentPanelView(data) {
-  const agents = Array.isArray(data?.agents) ? data.agents : null;
-  if (!agents) return { unavailable: true, empty: false, truncated: false, rows: [] };
-  const rows = agents.map(subagentRow);
-  return { unavailable: false, empty: rows.length === 0, truncated: data?.truncated === true, rows };
-}
-
 // ---------- 兼容转出（消费者零改动；按名列出，便于以后逐个收口） ----------
 export {
   formatDuration,
@@ -697,7 +609,7 @@ export {
   turnUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, usageActionTarget,
 } from "./model-format.js";
 export { modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel } from "./model-select.js";
-export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems, liveMessageKey, mergeStreamText, planReplayText, blockIndexFromEvent, terminationNotice } from "./model-blocks.js";
+export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, liveMessageKey, mergeStreamText, planReplayText, blockIndexFromEvent, terminationNotice } from "./model-blocks.js";
 export {
   menuPlacement,
   guessHome,
@@ -751,7 +663,7 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
-export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
+export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionIndicator, newestUnreadIdsByWorkspace,
   greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, orderInteractionGroupRows,
   reconcileWorkspaceIndex, refreshWorkspaceSortState,
   PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";

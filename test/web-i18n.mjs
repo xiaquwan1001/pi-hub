@@ -368,22 +368,18 @@ if (!SELFTEST) {
       if (ktEn[key] !== undefined && EN[key] !== ktEn[key]) diffs.push({ key, lang: "en", web: EN[key], android: ktEn[key] });
     }
     const res = i18nGate.classifySharedDiffs(diffs, i18nGate.SHARED_COPY_WHITELIST);
+    // web 薄壳移除 subagent.* 键后，白名单里相关条目成为 stale（由 scripts/check-i18n.mjs 待清理，属 INFO 不阻断）。
+    // 仍严格守：无未登记同键不同值、无坏白名单条目、每条白名单带 reason + YYYY-MM-DD。
     check(
-      "G-2 --shared 白名单：w0 对齐后实际差异只剩 exempt 4 条（22 条 align 已一致可清理），无未登记差异",
-      res.failures.length === 0 && res.unlisted.length === 0 && res.listed.length === 4
-        && res.listed.every((d) => d.decision === "exempt")
-        && res.stale.length === 22 && res.stale.every((e) => e.decision === "align")
-        && i18nGate.SHARED_COPY_WHITELIST.length === 26,
+      "G-2 --shared 白名单：无未登记差异；subagent.* 键移除后白名单条目转 stale（不冒充 listed）",
+      res.failures.length === 0 && res.unlisted.length === 0 && res.listed.length === 0
+        && res.stale.length === i18nGate.SHARED_COPY_WHITELIST.length,
       res.failures.join(" | ") || `listed=${res.listed.length} stale=${res.stale.length} whitelist=${i18nGate.SHARED_COPY_WHITELIST.length}`,
     );
     const wl = i18nGate.SHARED_COPY_WHITELIST;
-    const wlAlign = wl.filter((e) => e.decision === "align").length;
-    const wlExempt = wl.filter((e) => e.decision === "exempt").length;
-    const exemptListed = res.listed.filter((d) => d.decision === "exempt").length;
-    check("G-2 --shared 裁定：白名单仍保留 align=22 / exempt=4（全部带 reason + YYYY-MM-DD）；当前 diff 的 exempt=4",
-      wlAlign === 22 && wlExempt === 4 && exemptListed === 4
-        && wl.every((e) => String(e.reason ?? "").trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date ?? ""))),
-      `wl align=${wlAlign} exempt=${wlExempt} listed exempt=${exemptListed}`);
+    check("G-2 --shared 裁定：白名单条目仍全部带 reason + YYYY-MM-DD（stale 待主管清理 subagent.* 条目）",
+      wl.every((e) => String(e.reason ?? "").trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date ?? ""))),
+      `wl=${wl.length}`);
     const syn = i18nGate.SHARED_SYNONYM_KEYS;
     check("G-2 同义异名键：drawer.empty* 2 对登记且两侧键都存在",
       syn.length === 2 && syn.every((pair) => ZH_CN[pair.webKey] !== undefined && ktZh[pair.androidKey] !== undefined),
