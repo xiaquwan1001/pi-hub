@@ -374,6 +374,8 @@ case "$MODE" in
     run_step "peek-mode" 300 node "$HUB/test/peek-mode.mjs"
     # `GET /v1/sessions?q=`（dispatch-r3 S1）：临时 config/session 目录 + 临时 hub，不碰生产，自带阴性控制
     run_step "sessions-query" 420 node "$HUB/test/sessions-query.mjs"
+    # `GET /v1/sessions/search`（会话正文搜索，只增端点）：阳性/阴性控制/去重/排序/游标/预算/超大文件/输入卫生/限流/鉴权/旧 ?q= 不回归/冷热读数
+    run_step "sessions-body-search" 420 node "$HUB/test/sessions-body-search.mjs"
     # `GET /v1/usage` 薄用量读数（automation-boundaries-r1）：纯函数 + 临时 hub + 夹具，成本配额给插件调度器消费
     run_step "usage" 180 node "$HUB/test/usage.mjs"
     # `boot:true` 保留位（B4 hub 瘦身后仍给 pi-taskboard 启动器用）：registry 透传 + env 只认布尔 true + 静态接线

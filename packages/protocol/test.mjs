@@ -388,8 +388,8 @@ ok(
     .join(", ")}`,
 );
 ok(
-  "字段面补全后 55/93 端点有 schema（会话命令/插件/扩展/更新/原生配置/开机/用量等 20 条新增）",
-  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 55,
+  "字段面补全后 56/94 端点有 schema（会话命令/插件/扩展/更新/原生配置/开机/用量/正文搜索等 20+ 条新增）",
+  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 56,
 );
 ok(
   "坏样本：删掉 E1 二期端点的 response.fields（extensions）→ schema 校验红",
@@ -489,6 +489,18 @@ ok(
     shared?.search?.backfill?.zeroStreak === 2 &&
     shared?.search?.backfill?.pageSize === 100 &&
     shared?.search?.backfill?.debounceMs === 250 &&
+    shared?.sessionSearch?.minQuery === 2 &&
+    shared?.sessionSearch?.maxQuery === 200 &&
+    shared?.sessionSearch?.limit === 20 &&
+    shared?.sessionSearch?.limitMax === 50 &&
+    shared?.sessionSearch?.snippetRadius === 40 &&
+    shared?.sessionSearch?.snippetMax === 140 &&
+    shared?.sessionSearch?.maxSnippets === 3 &&
+    shared?.sessionSearch?.maxFilesPerRequest === 200 &&
+    shared?.sessionSearch?.maxBytesPerRequest === 32 * 1024 * 1024 &&
+    shared?.sessionSearch?.maxFileBytes === 64 * 1024 * 1024 &&
+    shared?.sessionSearch?.ratePerMinute === 30 &&
+    shared?.sessionSearch?.schemaVersion === 1 &&
     JSON.stringify(shared?.workspace?.tierDays) === JSON.stringify([7, 30]),
   JSON.stringify(shared ?? null),
 );
@@ -508,6 +520,10 @@ mustSharedFail("shared.image.quality 越界", (d) => { d.shared.image.quality = 
 mustSharedFail("shared.attachments.maxBytes 缺失", (d) => { delete d.shared.attachments.maxBytes; }, "shared.attachments.maxBytes");
 mustSharedFail("shared.attachments.maxImages 大于 max", (d) => { d.shared.attachments.maxImages = 9; }, "maxImages 不得大于 max");
 mustSharedFail("shared.search.backfill.debounceMs 负数", (d) => { d.shared.search.backfill.debounceMs = -1; }, "debounceMs");
+mustSharedFail("shared.sessionSearch.minQuery 越界", (d) => { d.shared.sessionSearch.minQuery = 0; }, "shared.sessionSearch.minQuery");
+mustSharedFail("shared.sessionSearch.maxQuery 小于 minQuery", (d) => { d.shared.sessionSearch.maxQuery = 1; }, "maxQuery 不得小于 minQuery");
+mustSharedFail("shared.sessionSearch.limitMax 小于 limit", (d) => { d.shared.sessionSearch.limitMax = 10; }, "limitMax 不得小于 limit");
+mustSharedFail("shared.sessionSearch 缺键", (d) => { delete d.shared.sessionSearch.ratePerMinute; }, "shared.sessionSearch.ratePerMinute");
 mustSharedFail("shared.workspace.tierDays 非递增", (d) => { d.shared.workspace.tierDays = [30, 7]; }, "tierDays");
 mustSharedFail("shared 未知段", (d) => { d.shared.theme = { accent: "#fff" }; }, "未知段 theme");
 mustSharedFail("shared.image 未知键", (d) => { d.shared.image.width = 1; }, "未知键 width");

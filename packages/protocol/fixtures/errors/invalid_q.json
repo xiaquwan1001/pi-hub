@@ -1,0 +1,7 @@
+{
+  "http": 400,
+  "body": {
+    "error": "q must be 2..200 chars without control characters",
+    "code": "invalid_q"
+  }
+}

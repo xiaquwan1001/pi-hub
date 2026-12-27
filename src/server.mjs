@@ -24,6 +24,7 @@ import {
   readToken,
 } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -1093,9 +1094,10 @@ function waitingInfoOf(snap, sessionObj = null, now = Date.now(), impl = autoSta
  */
 function mergedSessions(
   registry,
-  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, liveWaiting = null } = {},
+  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, liveWaiting = null, uncapped = false } = {},
 ) {
-  const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
+  // `uncapped`（只给 /v1/sessions/search 用）：返回全量去重行，不受 MAX_SESSIONS_LIMIT 切片限制。
+  const cap = uncapped ? Number.MAX_SAFE_INTEGER : limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
@@ -2670,6 +2672,8 @@ export function createHubServer({
     if (auth.user) return `proxy:${auth.user}`;
     return `ip:${peerIp(req)}`;
   };
+  // 会话正文搜索限速（每身份 30 次/分，契约 shared.sessionSearch.ratePerMinute）：与网关写限速分桶。
+  const sessionSearchLimited = slidingWindowLimiter({ limit: SESSION_SEARCH.ratePerMinute, windowMs: 60 * 1000 });
   // 反代可信身份（M6）与 TOTP（M5）在进程启动时各读一次 env：
   // PI_HUB_TRUST_PROXY / PI_HUB_PROXY_SECRET / PI_HUB_PROXY_CIDRS / PI_HUB_PROXY_USER_HEADER、PI_HUB_TOTP_SECRET
   const proxyTrust = parseTrustProxyEnv(process.env);
@@ -3449,6 +3453,64 @@ export function createHubServer({
           liveWaiting: (snap, obj) => rowWaiting(snap, obj),
         });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
+      }
+
+      // GET /v1/sessions/search?q=&scope=&limit=&cursor=&cwd= —— 会话正文搜索（只增端点）
+      // 路由必须在 `/v1/sessions/:id` 路由族之前（否则被 :id 当 sessionId="search" 吃掉）。
+      // 口径与预算/游标/去重/排序见 src/session-search.mjs 文件头与 docs/PROTOCOL.md「会话正文搜索」。
+      if (method === "GET" && url.pathname === "/v1/sessions/search") {
+        const needle = normalizeSearchQuery(url.searchParams.get("q"));
+        if (!needle) {
+          throw new HttpError(400, "q must be 2..200 chars without control characters", "invalid_q");
+        }
+        const scope = parseSearchScope(url.searchParams.get("scope"));
+        if (!scope) {
+          throw new HttpError(400, "scope must be comma-separated tokens from title,text,thinking,tool", "invalid_q");
+        }
+        const limitParam = url.searchParams.get("limit");
+        let limit = SESSION_SEARCH.limit;
+        if (limitParam !== null) {
+          const parsed = Number(limitParam);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
+          }
+          limit = Math.min(parsed, SESSION_SEARCH.limitMax);
+        }
+        const cursorParam = url.searchParams.get("cursor");
+        const cursor = cursorParam ? decodeSearchCursor(cursorParam) : null;
+        if (cursorParam && !cursor) {
+          throw new HttpError(400, "cursor is not a valid search cursor", "invalid_before");
+        }
+        const cwd = normalizeSessionCwd(url.searchParams.get("cwd"));
+        if (sessionSearchLimited(piGatewayIdentity(req, auth))) {
+          throw new HttpError(429, `too many session searches (limit ${SESSION_SEARCH.ratePerMinute}/min)`, "rate_limited");
+        }
+        const singleFlightKey = JSON.stringify([needle, scope.join(","), limit, cursor, cwd]);
+        let result;
+        try {
+          result = await runSessionSearchSingleFlight(singleFlightKey, async () => {
+            // 复用 /v1/sessions 的合并行（含 live 行与去重）；hide_empty=1 同口径剔除空会话，cwd 精确相等过滤。
+            const page = mergedSessions(registry, {
+              hideEmpty: true,
+              cwd,
+              uncapped: true,
+              inactiveIds: readSessionInactiveIds(),
+              liveLiveness: (snap, obj) => livenessFor(snap, obj),
+              liveWaiting: (snap, obj) => rowWaiting(snap, obj),
+            });
+            const filesById = new Map();
+            for (const entry of listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
+              if (!filesById.has(entry.id)) filesById.set(entry.id, entry);
+            }
+            return searchSessions({ rows: page.sessions, filesById, needle, scope, limit, cursor });
+          });
+        } catch (err) {
+          if (err?.code === "rate_limited" && err?.status === 429) {
+            throw new HttpError(429, err.message, "rate_limited");
+          }
+          throw err;
+        }
+        return json(res, 200, result);
       }
 
       // GET /v1/workspaces?limit=  工作区汇总（客户端抽屉 / 新建工作区候选的数据源）
