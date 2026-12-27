@@ -4,6 +4,7 @@
 import { $, state } from "./state.js";
 import { t } from "./i18n.js";
 import { turnKeyOfItem } from "./selection-model.js";
+import { shellMobileActive } from "./platform-shell.js";
 import { bindLongPress, closeAnchoredPopup, openAnchoredPopup } from "./anchored-popup.js";
 // B-27：消息菜单唯一项表在纯模型层（A14：渲染层不得定义与意图表声明同名的纯函数）。
 import { messageMenuActions } from "./model-view.js";
@@ -45,7 +46,7 @@ function ensureCtxMenu() {
     // 思考/工具块的锚点是块所属 message 的 entryId（不是过程组宿主）；系统通知取条目自身 entryId。
     const target = act === "rewindHere" ? ctxMenu.rewindTarget ?? null : null;
     const item = target
-      ? { ...ctxMenu.forItem, entryId: target.entryId || "", role: target.kind === "system" || target.kind === "customMessage" || target.kind === "user" ? "user" : "assistant" }
+      ? { ...ctxMenu.forItem, entryId: target.entryId || "", rewindKind: target.kind || null, rewindLanding: target.landing || null }
       : ctxMenu.forItem;
     runMsgActionImpl?.(act, item);
     closeCtxMenu();
@@ -57,14 +58,16 @@ function ensureCtxMenu() {
 
 function msgMenuItems(item, rewindTarget = null) {
   // 项表/顺序由纯函数 `messageMenuActions` 定（B-27，与安卓 MessageMenu.kt 同源）；这里只映射文案与 speaking 态。
+  const hasText = Boolean(String(item.text ?? "").trim());
+  const hasTurn = Boolean(turnKeyOfItem(item, state.items));
   const acts = messageMenuActions({
     role: item.role,
-    hasText: Boolean(String(item.text ?? "").trim()),
+    hasText,
     hasUsage: Boolean(item.usage),
-    canFork: item.role === "assistant",
-    canShare: Boolean(String(item.text ?? "").trim()),
+    canFork: item.role === "assistant" || item.role === "user",
+    canShare: hasTurn,
     canEditResend: item.role === "user",
-    canSelectTurn: Boolean(turnKeyOfItem(item, state.items)),
+    canSelectTurn: hasTurn,
   });
   const table = [
     { act: "copy", label: t("dialogs.copyAll") },
@@ -72,32 +75,25 @@ function msgMenuItems(item, rewindTarget = null) {
     { act: "rewind", label: item.role === "assistant" ? t("dialogs.rewindEditPrev") : t("dialogs.rewindEditThis") },
     { act: "fork", label: t("dialogs.fork") },
     { act: "usage", label: t("dialogs.usageStats") },
-    { act: "share", label: t("dialogs.shareTurn") },
+    { act: "share", label: t("dialogs.share") },
     { act: "editAndSend", label: t("dialogs.editAndSend") },
-    { act: "selectTurn", label: t("dialogs.selectTurn") },
   ];
   const items = acts.map((act) => table.find((entry) => entry.act === act)).filter(Boolean);
-  // N6（rewind-any-point-r1）：assistant/中断 条目的「回退到此处」直达（落该条 entryId）。
-  // B-27 项表（`model-view.js#messageMenuActions`）本轮不动 ⇒ 只在本渲染层菜单额外插入；
-  // 旧「回滚」（rewind，落本轮 user）保留原位。
-  if (item?.entryId && item.role === "assistant") {
+  // mobile-menu-r1：「回退到此处」对任何可定位 entry（含 user 纯回退到该条之前）都在菜单中；
+  // 旧「回滚/编辑并发送」原地编辑入口保留，不与纯回退混淆。
+  const here = rewindHereMenuTarget(rewindTarget ?? rewindTargetOfItem(item));
+  if (here) {
     const at = items.findIndex((entry) => entry.act === "rewind");
     items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });
-  }
-  // 思考/工具块（锚点为块所属 message entryId）、系统通知与 custom_message：同一「回到此处」入口；
-  // 缺 entryId（旧会话/流式未落盘）也照常给出诚实入口（点击走 confirmNoEntry，不伪造锚点）。
-  const here = rewindHereMenuTarget(rewindTarget ?? rewindTargetOfItem(item));
-  if (here && !items.some((entry) => entry.act === "rewindHere")) {
-    const at = items.findIndex((entry) => entry.act === "rewind");
-    const hereLabel = t("rewind.menuHere");
-    items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: hereLabel });
-  }
-  if (here) {
     const hit = items.find((entry) => entry.act === "rewindHere");
     if (hit && !here.entryId) {
       hit.title = t("rewind.confirmNoEntry");
       hit.missing = true;
     }
+  }
+  // 安卓薄壳专属端适配：展示原始 Markdown 的二次窗口（桌面浏览器直连不显示）。
+  if (shellMobileActive()) {
+    items.push({ act: "selectText", label: t("dialogs.selectText") });
   }
   return items;
 }

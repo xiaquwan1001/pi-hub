@@ -13,7 +13,8 @@ import { closeAnchoredPopup, currentAnchoredPopup } from "./anchored-popup.js";
 import { hasOpenModal } from "./modal-focus.js";
 import { cancelSessionSelection, cancelTurnSelection } from "./selection.js";
 import { isWideScreen } from "./platform-viewport.js";
-import { SHELL_BACK_HANDLED, shellBindBack } from "./platform-shell.js";
+import { SHELL_BACK_HANDLED, shellBindBack, shellMobileActive } from "./platform-shell.js";
+export { shellMobileActive };
 
 /** 抽屉顶栏收起/唤回的位移阈值（px）：对齐旧端 DRAWER_TOP_BAR_COLLAPSE_THRESHOLD_PX。 */
 export const DRAWER_TOP_COLLAPSE_PX = 48;
@@ -35,11 +36,6 @@ export function stepDrawerTopBar(state, scrollTop, scrollHeight, clientHeight) {
   }
   if (delta <= -DRAWER_TOP_COLLAPSE_PX) return { collapsed: false, anchor: top };
   return { collapsed: Boolean(state?.collapsed), anchor };
-}
-
-/** 当前薄壳是否激活（html.pihub-shell 由 shell-shim 在薄壳内注入）。 */
-export function shellMobileActive() {
-  return typeof document !== "undefined" && document.documentElement?.classList?.contains("pihub-shell") === true;
 }
 
 /** 触发式 checkbox：用户点 label → checked=true → change → 复位并执行动作（面板随之收起）。 */

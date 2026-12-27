@@ -977,8 +977,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 {
   const modelSrc = readModelLayer();
   // 会话操作直达条：只剩**本会话级**的 2 个键 + 槽位徽标（WT 起分叉/回滚在每轮末尾，导出/分享在 ⋯）
-  check("会话操作条只留本会话级的两个键（压缩 / 用量）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)));
-  check("两个会话级键都接线到动作函数", ["act-compact", "act-usage"].every((id) => app.includes(`$("${id}").addEventListener`)));
+  check("会话操作条只留本会话级用量键（压缩移入 ⋯ 单入口）", html.includes('id="act-usage"') && !html.includes('id="act-compact"'));
+  check("用量键接线 + ⋯ 压缩入口点击 confirmDialog 二次确认后才 compact", app.includes('$("act-usage").addEventListener') && app.includes('$("btn-compact").addEventListener') && /confirmDialog\(\{[\s\S]{0,160}?actions\.compactConfirm/.test(app) && /if \(!ok\) return;\s*\n\s*await compactSession\(\);/.test(app));
   check("操作条默认 hidden、开会话后显示（B-10 sessionActionIds 项表驱动）", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && (/\$\("session-actions"\)\.hidden = false/.test(app) || /\$\("session-actions"\)\.hidden = sessionActionIds\(Boolean\(id\)\)\.length === 0/.test(app)));
   // 每轮末尾操作行
   check("每轮操作行落点用 model.js 的 turnTails（与安卓同口径）", app.includes("turnTails(state.items") && /export function turnTails\(/.test(modelSrc));
@@ -1207,17 +1207,11 @@ if (process.argv.includes("--selftest")) {
       read("web/model-indicator.js").includes("liveSessions.some("),
   );
   // ④ 菜单去重：会话级高频动作只在直达条，轮级动作只在每轮末尾
-  check("⋯ 菜单不再重复分叉/回滚/导出分享双入口/压缩/用量", !["btn-fork-clone", "btn-share", "act-export", "btn-compact", "btn-usage-stats"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
-  check("⋯ 菜单保留低频入口（重命名/复制会话索引信息/复制为新分支/导出分享/压缩前历史/收起全部过程/删除/退出）", ["btn-rename", "btn-copy-session-info", "btn-session-fork", "btn-export", "btn-open-entries", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)));
+  check("⋯ 菜单保留低频入口（重命名/复制会话索引信息/导出分享/压缩上下文/收起全部过程/删除/退出）并删除旧项", ["btn-rename", "btn-copy-session-info", "btn-export", "btn-compact", "btn-process-fold", "btn-delete-session", "btn-logout"].every((id) => html.includes(`id="${id}"`)) && !["btn-session-fork", "btn-open-entries", "btn-boot-inbox", "btn-open-rewind-picker"].some((id) => html.includes(`id="${id}"`) || app.includes(`$("${id}")`)));
   {
-    // 语义闸（不只是「这些 id 不复现」）：#menu 切片里必须正好 9 个 button，多/少都红
-    // WG 把全局项「检查更新 / 设置」搬去侧边栏后 5 个；web-pin-menu-r1 U2 把「复制为新分支 /
-    // 压缩前历史」从会话列表 ⋮ 移入会话内入口 ⇒ 5 + 2 = 7；rewind-any-point-r1 N6 在「压缩前历史」
-    // 旁加「回退到任意点位…」`btn-open-rewind-picker` ⇒ 7 + 1 = 8；会话索引复制 `btn-copy-session-info` ⇒ 9。
-    // boot-GUI 开机指令入口已随 per-plugin GUI 移除。
     const menuHtml = html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"')));
     const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    check("⋯ 菜单正好 9 个按钮（多一个重复入口就红；N6 回退到任意点位入口 + 会话索引复制入口）", menuButtons === 9, `#menu buttons=${menuButtons}`);
+    check("⋯ 菜单正好 7 个按钮（mobile-menu-r1：删旧四入口 + 压缩单入口）", menuButtons === 7, `#menu buttons=${menuButtons}`);
   }
   // 删除工作区（对齐安卓 mobile-r14 #4）：删会话 + 移入口，不动磁盘
   check("删除工作区先补拉全量会话再统计", app.includes("async function fetchAllSessions()") && /olderSessionsQuery\(before, 1000\)/.test(app) && /rows\.filter\(\(row\) => normalizeWorkspacePath\(row\.cwd\) === cwd\)/.test(app));
@@ -1233,7 +1227,7 @@ if (process.argv.includes("--selftest")) {
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
   check("部分失败提示写明「工作区入口未移除、目录/其它文件未动」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区入口未移除，工作区目录及其中的其它文件未动）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
-  check("直达条只留会话级两项（分叉/回滚只在每轮末尾、导出分享只在 ⋯）", ["act-compact", "act-usage"].every((id) => html.includes(`id="${id}"`)) && !/id="act-(fork|rewind|export|share)"/.test(html));
+  check("直达条只留会话级用量键（压缩在 ⋯；分叉/回滚只在每轮末尾）", html.includes('id="act-usage"') && !/id="act-(compact|fork|rewind|export|share)"/.test(html));
   check("活跃清单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
 }
 
@@ -1813,7 +1807,7 @@ if (process.argv.includes("--selftest")) {
       read("web/state.js").includes("attachRewind: false") &&
       /applyPeek\(\{ live: true,[^}]*attachRewind: false/.test(sessionsSrc));
   check("attach-rewind 接线：rewind-picker/rewind-entry 把 attachRewind 传进 rewindConfirmPlan；inline-edit/dialogs 按 attachRewind 跳过前置 abort 且非 attach 仍 abort",
-    (read("web/rewind-picker.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
+    (read("web/rewind-picker.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 1 &&
       read("web/rewind-entry.js").includes("attachRewind,") &&
       read("web/rewind-points.js").includes("if (streaming && !attachRewind) return { action: \"blocked\", messageKey: \"rewind.confirmBusy\" };") &&
       (read("web/inline-edit.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
@@ -1888,8 +1882,8 @@ function wtChecks({ html, css, actions, messages }) {
 
   // ① 顶栏会话条：只剩本会话级两键；分叉/回滚/导出/分享都不再常驻
   check(
-    "顶栏会话条只剩本会话级两键（压缩 / 用量）",
-    barIds.length === 2 && barIds.every((id) => id === "act-compact" || id === "act-usage"),
+    "顶栏会话条只剩本会话级用量键（压缩移入 ⋯ 单入口）",
+    barIds.length === 1 && barIds[0] === "act-usage" && !barHtml.includes("act-compact"),
     `bar=[${barIds.join(",")}]`,
   );
   check(
@@ -1931,11 +1925,12 @@ function wtChecks({ html, css, actions, messages }) {
   // ④ 能力没丢（web-pin-menu-r1 U2）：内容级操作移到会话内入口（顶栏 ⋯ + 顶栏会话条），列表 ⋮ 只留列表级
   const listMenuHtml = slice(html, '<div id="session-menu"');
   check(
-    "内容级操作在会话内入口（⋯：复制为新分支/导出分享/压缩前历史；会话条：压缩上下文）",
-    ["btn-session-fork", "btn-export", "btn-open-entries"].every((id) => menuHtml.includes(`id="${id}"`)) &&
-      ["btn-session-fork", "btn-export", "btn-open-entries"].every((id) => actions.includes(`$("${id}").addEventListener`)) &&
-      menuHtml.includes('data-i18n="sessionMenu.fork"') && menuHtml.includes('data-i18n="entries.title"') &&
-      barHtml.includes('id="act-compact"'),
+    "内容级操作在会话内入口（⋯：导出分享/压缩上下文；旧复制为新分支/压缩前历史/开机指令/回退选择器已删）",
+    ["btn-export", "btn-compact"].every((id) => menuHtml.includes(`id="${id}"`)) &&
+      ["btn-export", "btn-compact"].every((id) => actions.includes(`$("${id}").addEventListener`)) &&
+      menuHtml.includes('data-i18n="menu.exportShare"') && menuHtml.includes('data-i18n="topbar.compact"') &&
+      !["btn-session-fork", "btn-open-entries", "btn-boot-inbox", "btn-open-rewind-picker"].some((id) => menuHtml.includes(`id="${id}"`)) &&
+      !barHtml.includes("act-compact"),
   );
   check(
     "列表 ⋮ 不再有内容级操作（只留重命名/删除/回收槽位/多选/固定）",
@@ -2249,27 +2244,27 @@ if (process.argv.includes("--selftest")) {
   const controls = [
     {
       field: "html",
-      needle: "顶栏会话条只剩本会话级两键",
+      needle: "顶栏会话条只剩本会话级用量键",
       mutate: (text) =>
         text.replace(
-          '<button id="act-compact" class="act"',
-          '<button id="act-fork" class="act" type="button" title="复制当前分支为新会话">⑂ 分叉</button>\n        <button id="act-compact" class="act"',
+          '<button id="act-usage" class="act"',
+          '<button id="act-fork" class="act" type="button" title="复制当前分支为新会话">⑂ 分叉</button>\n        <button id="act-usage" class="act"',
         ),
     },
     {
       field: "html",
-      needle: "不再常驻分叉/回滚",
+      needle: "顶栏会话条只剩本会话级用量键",
       mutate: (text) =>
         text.replace(
-          '<button id="act-compact" class="act"',
-          '<button id="act-rewind" class="act" type="button" title="回滚上一条提问">↺ 回滚</button>\n        <button id="act-compact" class="act"',
+          '<button id="act-usage" class="act"',
+          '<button id="act-rewind" class="act" type="button" title="回滚上一条提问">↺ 回滚</button>\n        <button id="act-usage" class="act"',
         ),
     },
     {
       field: "actions",
-      needle: "不再常驻分叉/回滚",
+      needle: "顶栏会话条不再常驻分叉/回滚",
       mutate: (text) =>
-        text.replace('  $("act-compact").addEventListener', '  $("act-fork").addEventListener("click", async () => {});\n  $("act-compact").addEventListener'),
+        text.replace('export function bindSessionActions() {', 'export function bindSessionActions() {\n  $("act-fork").addEventListener("click", async () => {});'),
     },
     {
       field: "html",
@@ -2322,7 +2317,7 @@ if (process.argv.includes("--selftest")) {
     {
       field: "html",
       needle: "内容级操作在会话内入口",
-      mutate: (text) => text.replace('        <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>\n', ""),
+      mutate: (text) => text.replace('        <button id="btn-compact" type="button" data-i18n="topbar.compact"></button>\n', ""),
     },
     {
       field: "html",
@@ -5357,14 +5352,15 @@ function wmultiWiringChecks(src) {
       shareModal.includes('id="share-preview-close"') &&
       selectionSrc.includes("pre.textContent = sharePreviewText"),
   );
-  // ⑤ 入口：会话行 ⋮ 菜单「多选（选择会话）」；消息菜单「选择此轮」
+  // ⑤ 入口：会话行 ⋮ 菜单「多选（选择会话）」；消息菜单「分享」合并进入轮次多选（mobile-menu-r1）
   add(
-    "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「选择此轮」",
+    "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「分享」进入轮次多选",
     sessionMenu.includes('id="btn-select-sessions"') &&
       sessionMenu.includes('data-i18n="sessionMenu.multiSelect"') && ZH["sessionMenu.multiSelect"] === "多选（选择会话）" &&
-      dialogs.includes('act: "selectTurn", label: t("dialogs.selectTurn")') && ZH["dialogs.selectTurn"] === "选择此轮" &&
+      dialogs.includes('{ act: "share", label: t("dialogs.share") }') && ZH["dialogs.share"] === "分享" &&
+      !dialogs.includes("selectTurn") && !dialogs.includes('act: "selectTurn"') &&
       /\$\("btn-select-sessions"\)\.addEventListener\("click",[\s\S]{0,200}?startSessionSelection\(id\)/.test(actions) &&
-      /if \(act === "selectTurn"\) \{\n    startTurnSelection\(item\);/.test(dialogs),
+      /if \(act === "share"\) \{[\s\S]{0,200}?startTurnSelection\(item\);/.test(dialogs),
   );
   // ⑥ 多选态下单击只选中：会话行不打开会话；消息单击捕获阶段拦掉折叠/操作行
   add(
@@ -5515,9 +5511,9 @@ if (process.argv.includes("--selftest")) {
       }),
     },
     {
-      label: "消息菜单缺「选择此轮」",
+      label: "消息菜单缺「分享」合并项",
       needle: "W-MULTI 入口：会话行菜单",
-      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('{ act: "selectTurn", label: t("dialogs.selectTurn") },', '') }),
+      mutate: (src) => ({ ...src, dialogs: src.dialogs.replace('{ act: "share", label: t("dialogs.share") },', '') }),
     },
     {
       label: "会话行菜单缺「多选（选择会话）」接线",
@@ -5782,23 +5778,21 @@ async function wpinPureChecks(pins, entries) {
 }
 
 function wpinWiringChecks(src) {
-  const { html: h, css: c, stateSrc, drawer, sessions, dialogs, actions, entriesView } = src;
+  const { html: h, css: c, stateSrc, drawer, sessions, dialogs, actions } = src;
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const region = regionOf;
   const groupMenu = region(h, '<div id="group-menu"', "</div>");
   const sessionMenu = region(h, '<div id="session-menu"', "</div>");
-  // web-pin-menu-r1 U2：「压缩前历史」入口从列表 ⋮ 移到顶栏 ⋯（会话内入口）。
   const mainMenu = region(h, '<div id="menu"', "</div>");
-  const entriesModal = region(h, '<dialog id="session-entries"', "</dialog>");
   // ① 状态与本地 prefs 键
   add(
-    "W-PIN 状态与本地 prefs 键（pinnedSessions/pinnedWorkspaces 键 + state 字段 + sessionEntries）",
+    "W-PIN 状态与本地 prefs 键（pinnedSessions/pinnedWorkspaces 键 + state 字段；sessionEntries 读视图状态已清理）",
     stateSrc.includes('pinnedSessions: "pihub.pinnedSessions"') &&
       stateSrc.includes('pinnedWorkspaces: "pihub.pinnedWorkspaces"') &&
       stateSrc.includes("pinnedSessions: [],") &&
       stateSrc.includes("pinnedWorkspaces: [],") &&
-      stateSrc.includes("sessionEntries: null,"),
+      !stateSrc.includes("sessionEntries: null,"),
   );
   add(
     "W-PIN 固定项本地持久化（启动回放 parsePinned 吃坏值；toggle 写 serializePinned 到 STORE_KEYS）",
@@ -5810,19 +5804,19 @@ function wpinWiringChecks(src) {
       actions.includes("store(STORE_KEYS.pinnedSessions, serializePinned(next));") &&
       dialogs.includes("store(STORE_KEYS.pinnedWorkspaces, serializePinned(next));"),
   );
-  // ② 菜单入口（固定会话/工作区 + 压缩前历史）
+  // ② 菜单入口（固定会话/工作区；压缩前历史入口按 mobile-menu-r1 已删除）
   add(
-    "W-PIN 菜单入口：会话行「固定会话」+「压缩前历史」；工作区组头「固定工作区」",
+    "W-PIN 菜单入口：会话行「固定会话」+ 工作区组头「固定工作区」；压缩前历史入口/弹层/接线已删",
     groupMenu.includes('id="btn-pin-workspace"') && groupMenu.includes('data-i18n="pins.pinWorkspace"') &&
       sessionMenu.includes('id="btn-pin-session"') && sessionMenu.includes('data-i18n="pins.pinSession"') &&
-      mainMenu.includes('id="btn-open-entries"') && mainMenu.includes('data-i18n="entries.title"') &&
-      !sessionMenu.includes('id="btn-open-entries"') &&
-      ZH["pins.pinWorkspace"] === "固定工作区" && ZH["pins.pinSession"] === "固定会话" && ZH["entries.title"] === "压缩前历史" &&
+      !mainMenu.includes('id="btn-open-entries"') && !sessionMenu.includes('id="btn-open-entries"') &&
+      !h.includes('id="session-entries"') && !h.includes('id="rewind-picker"') &&
+      !actions.includes('$("btn-open-entries")') && !dialogs.includes("openRewindPicker") &&
+      ZH["pins.pinWorkspace"] === "固定工作区" && ZH["pins.pinSession"] === "固定会话" &&
       dialogs.includes("textContent = pinSessionMenuLabel(") &&
       dialogs.includes("function syncGroupMenuPin()") &&
       dialogs.includes("pinWorkspaceMenuLabel(Boolean(path && state.pinnedWorkspaces.includes(path)))") &&
       actions.includes('$("btn-pin-session").addEventListener("click"') &&
-      actions.includes('$("btn-open-entries").addEventListener("click"') &&
       dialogs.includes('$("btn-pin-workspace").addEventListener("click", () => toggleWorkspacePin());'),
   );
   // ③ 抽屉按 pins 顺序稳定置顶（组内会话 + 工作区；搜索态不破搜索语义/三档排序）
@@ -5834,49 +5828,13 @@ function wpinWiringChecks(src) {
       drawer.includes("...pinnedFirst(sortedInactive, state.pinnedWorkspaces, (g) => g.path)") &&
       !/let [^;]*drag|pointerdown[\s\S]{0,80}movePinned/.test(actions + dialogs + drawer),
   );
-  // ④ 只读视图：接线契约 session-entries + 只读渲染 + 错误/关闭/nextSince 闭合
+  // ④ 无孤儿：只读弹层/选择器入口与接线清理完毕（纯 session-entries.js 契约模块保留给跨端夹具/rewind 语义引用）
   add(
-    "W-PIN 只读视图接线：GET /v1/sessions/:id/entries 走 endpointPath(\"session-entries\") + withStaleCursorRetry",
-    entriesView.includes('import { endpointPath } from "./protocol-path.js";') &&
-      entriesView.includes('endpointPath("session-entries", { id })') &&
-      entriesView.includes("entriesQuerySuffix(cursor)") &&
-      entriesView.includes("withStaleCursorRetry(since,") &&
-      !entriesView.includes("setInterval") &&
-      entriesView.includes("normalizeEntriesPage(payload)") &&
-      entriesView.includes("mergeEntries(view, page)") &&
-      entriesView.includes("entriesErrorText(err)") &&
-      actions.includes("openSessionEntries(state.sessionId)") &&
-      actions.includes("bindEntriesView();"),
-  );
-  add(
-    "W-PIN 只读视图 UI：原生 <dialog>（模态语义由 showModal 提供，aria-labelledby 可访问名）+ 默认 hidden + 类型/角色/摘要 textContent 渲染 + 关闭/Esc/背景 + nextSince 耗尽隐藏续页",
-    /<dialog id="session-entries" class="modal" aria-labelledby="session-entries-title">/.test(h) &&
-      entriesModal.includes('data-i18n="entries.title"') && ZH["entries.title"] === "压缩前历史" &&
-      entriesModal.includes('data-i18n="entries.subtitleZero"') && ZH["entries.subtitleZero"] === "原始条目 0 条 · 只读（含压缩前与被放弃分支）" &&
-      entriesModal.includes('id="session-entries-close"') && entriesModal.includes('data-i18n="common.close"') && ZH["common.close"] === "关闭" &&
-      entriesModal.includes('id="btn-entries-more"') && entriesModal.includes('data-i18n="entries.loadMore"') && ZH["entries.loadMore"] === "加载后续条目" &&
-      entriesModal.includes('id="session-entries-error"') &&
-      entriesModal.includes('id="session-entries-empty"') &&
-      entriesView.includes("type.textContent = entryTypeLabel(entry.type)") &&
-      entriesView.includes("role.textContent = entry.role") &&
-      entriesView.includes("text.textContent = entry.preview || entry.id") &&
-      !entriesView.includes("innerHTML") &&
-      entriesView.includes("more.hidden = !view.nextSince || view.loading;") &&
-      entriesView.includes("more.textContent = view.loadingMore ? t(\"common.loading\") : t(\"entries.loadMore\");") &&
-      entriesView.includes("export function closeSessionEntries()") &&
-      entriesView.includes("state.sessionEntries = null;") &&
-      entriesView.includes("event.key === \"Escape\" && state.sessionEntries") &&
-      entriesView.includes("if (event.target === modal) closeSessionEntries();"),
-  );
-  // ⑤ 样式齐
-  add(
-    "W-PIN 样式齐（.entries-card / .entries-list / .entry-item / .entry-type / .entry-role / .entry-preview）",
-    /(?:^|\n)\.entries-card\s*\{/.test(c) &&
-      /(?:^|\n)\.entries-list\s*\{/.test(c) &&
-      /(?:^|\n)\.entry-item\s*\{/.test(c) &&
-      /(?:^|\n)\.entry-type\s*\{/.test(c) &&
-      /(?:^|\n)\.entry-role\s*\{/.test(c) &&
-      /(?:^|\n)\.entry-preview\s*\{/.test(c),
+    "W-PIN 清理：无 entries-view.js / #session-entries / #rewind-picker / 旧接线；entries-view 模块文件已删",
+    src.entriesViewGone === true &&
+      !h.includes('id="session-entries"') && !h.includes('id="rewind-picker"') &&
+      !actions.includes("bindEntriesView") && !actions.includes("openSessionEntries") &&
+      !dialogs.includes("openRewindPicker") && !actions.includes("openSessionEntries"),
   );
   return results;
 }
@@ -5891,7 +5849,7 @@ const WPIN_BASE = {
   sessions: readSessions(),
   dialogs: readDialogs(),
   actions: read("web/actions.js"),
-  entriesView: read("web/entries-view.js"),
+  entriesViewGone: !fs.existsSync(path.join(WEB, "entries-view.js")),
 };
 const wpinChecks = async (src) => [...(await wpinPureChecks(src.pins, src.entries)), ...wpinWiringChecks(src)];
 for (const result of await wpinChecks(WPIN_BASE)) check(result.name, result.ok, result.detail);
@@ -6031,73 +5989,26 @@ if (process.argv.includes("--selftest")) {
       }),
     },
     {
-      label: "缺能力：会话菜单缺「压缩前历史」",
+      label: "旧入口回归：⋯ 菜单又出现压缩前历史 btn-open-entries",
       needle: "W-PIN 菜单入口",
       mutate: (src) => ({
         ...src,
-        html: src.html.replace('<button id="btn-open-entries" type="button" data-i18n="entries.title"></button>', ""),
+        html: src.html.replace('        <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>', '        <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>\n        <button id="btn-open-entries" type="button" data-i18n="entries.title"></button>'),
       }),
     },
     {
-      label: "旧形状：压缩前历史不走契约 endpointPath(session-entries)（手写 /v1 路径）",
-      needle: 'W-PIN 只读视图接线',
+      label: "旧弹层回归：index.html 又出现 #session-entries",
+      needle: "W-PIN 清理",
       mutate: (src) => ({
         ...src,
-        entriesView: src.entriesView.replace(
-          'endpointPath("session-entries", { id })',
-          "`/v1/sessions/${id}/entries`",
-        ),
-      }),
-    },
-    {
-      label: "缺能力：entries 不归零重拉游标（去掉 withStaleCursorRetry）",
-      needle: 'W-PIN 只读视图接线',
-      mutate: (src) => ({
-        ...src,
-        entriesView: src.entriesView.replace(
-          "withStaleCursorRetry(since, async (cursor) => {",
-          "(async (cursor) => {",
-        ),
-      }),
-    },
-    {
-      label: "缺能力：nextSince 耗尽仍显示续页按钮（more.hidden 恒 false）",
-      needle: "W-PIN 只读视图 UI",
-      mutate: (src) => ({
-        ...src,
-        entriesView: src.entriesView.replace(
-          "more.hidden = !view.nextSince || view.loading;",
-          "more.hidden = false;",
-        ),
-      }),
-    },
-    {
-      label: "旧形状：只读列表退化成 innerHTML 写入（不 textContent）",
-      needle: "W-PIN 只读视图 UI",
-      mutate: (src) => ({
-        ...src,
-        entriesView: src.entriesView.replace(
-          "text.textContent = entry.preview || entry.id;",
-          "text.innerHTML = entry.preview || entry.id;",
-        ),
-      }),
-    },
-    {
-      label: "旧形状：续页按钮文案退回硬编码中文（不走 t(common.loading/entries.loadMore)）",
-      needle: "W-PIN 只读视图 UI",
-      mutate: (src) => ({
-        ...src,
-        entriesView: src.entriesView.replace(
-          'more.textContent = view.loadingMore ? t("common.loading") : t("entries.loadMore");',
-          'more.textContent = view.loadingMore ? "加载中…" : "加载后续条目";',
-        ),
+        html: src.html.replace('    <div id="toast"', '    <dialog id="session-entries" class="modal"></dialog>\n    <div id="toast"'),
       }),
     },
   ];
   for (const control of controls) {
     const mutated = control.mutate(WPIN_BASE);
     let applied = false;
-    for (const key of ["html", "css", "stateSrc", "drawer", "sessions", "dialogs", "actions", "entriesView"]) {
+    for (const key of ["html", "css", "stateSrc", "drawer", "sessions", "dialogs", "actions"]) {
       if (mutated[key] !== WPIN_BASE[key]) applied = true;
     }
     if (mutated.pins !== WPIN_BASE.pins || mutated.entries !== WPIN_BASE.entries) applied = true;
@@ -7507,22 +7418,6 @@ const N6_REWIND_KEYS = [
   "rewind.confirmBusy", "rewind.confirmReadOnly", "rewind.confirmNoEntry", "rewind.done",
   "rewind.failed", "rewind.menuHere", "rewind.menuOpenPicker", "rewind.menuEditBefore",
 ];
-const N6_UI_SRC = {
-  html,
-  css,
-  dialogs: read("web/dialogs.js"),
-  msgMenu: read("web/msg-menu.js"),
-  modelView: read("web/model-view.js"),
-  actions: read("web/actions.js"),
-  picker: read("web/rewind-picker.js"),
-  points: read("web/rewind-points.js"),
-  zh: read("web/i18n.zh-CN.js"),
-  en: read("web/i18n.en.js"),
-  zhFrag: read("web/i18n/rewind.zh-CN.js"),
-  enFrag: read("web/i18n/rewind.en.js"),
-  sessions: read("web/sessions.js"),
-  state: read("web/state.js"),
-};
 /** 去注释后的源码（判「无硬编码中文」只看字符串/代码，中文注释不算）。 */
 const n6StripComments = (text) =>
   text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
@@ -7531,28 +7426,30 @@ const n6Placeholders = (text) => new Set([...text.matchAll(/\{([A-Za-z]+)\}/g)].
 function n6UiChecks(src) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const modal = regionOf(src.html, '<section id="rewind-picker"', "</section>");
+  const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
+  const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
   add(
-    "N6 UI 容器：index.html #rewind-picker role=dialog aria-modal=true aria-labelledby hidden + 列表/确认区/旧分支开关",
-    /<section id="rewind-picker"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="rewind-picker-title"[^>]*hidden/.test(src.html) &&
-      modal.includes('id="rewind-picker-list"') &&
-      modal.includes('id="rewind-picker-confirm"') &&
-      modal.includes('id="rewind-picker-branches"') &&
-      modal.includes('id="rewind-picker-error"') &&
-      modal.includes('id="rewind-picker-empty"') &&
-      modal.includes('data-i18n="rewind.pickerTitle"'),
-    modal.slice(0, 200),
+    "N6/mobile-menu-r1 UI：独立 #rewind-picker 选择器与 #session-entries 弹层/⋯旧入口已删；#menu 7 按钮（含压缩单入口）",
+    !src.html.includes('id="rewind-picker"') &&
+      !src.html.includes('id="btn-open-rewind-picker"') &&
+      !src.html.includes('id="session-entries"') &&
+      !src.html.includes('id="btn-open-entries"') &&
+      !src.html.includes('id="btn-boot-inbox"') &&
+      !src.html.includes('id="btn-session-fork"') &&
+      !src.html.includes('id="act-compact"') &&
+      menuHtml.includes('id="btn-compact"') && menuButtons === 7,
+    `#menu buttons=${menuButtons}`,
   );
-  {
-    const menuHtml = regionOf(src.html, '<div id="menu"', "</div>");
-    const menuButtons = (menuHtml.match(/<button /g) ?? []).length;
-    add(
-      "N6 UI 入口：⋯ 菜单新增 btn-open-rewind-picker（#menu 9 个按钮 = 既有 8 + 会话索引复制入口）+ dialogs.js 接线 openRewindPicker",
-      menuHtml.includes('id="btn-open-rewind-picker"') && menuButtons === 9 &&
-        /\$\("btn-open-rewind-picker"\)\.addEventListener\("click",[\s\S]*?openRewindPicker\(/.test(src.dialogs),
-      `#menu buttons=${menuButtons}`,
-    );
-  }
+  add(
+    "mobile-menu-r1 顶栏 ⋯：压缩二次确认（confirmDialog→compactSession）+ 移除旧压缩前历史/开机指令/复制为新分支/回退任意点位入口",
+    /\$\("btn-compact"\)\.addEventListener\("click",[\s\S]{0,240}?confirmDialog\(\{[\s\S]{0,160}?actions\.compactConfirm[\s\S]{0,160}?if \(!ok\) return;[\s\S]{0,80}?await compactSession\(\);/.test(src.actions) &&
+      !src.actions.includes('$("btn-open-entries")') &&
+      !src.actions.includes('$("btn-session-fork")') &&
+      !src.actions.includes('$("act-compact")') &&
+      !src.dialogs.includes('$("btn-boot-inbox")') &&
+      !src.dialogs.includes('$("btn-open-rewind-picker")') &&
+      !src.dialogs.includes("openRewindPicker"),
+  );
   add(
     "N6 纯模块 rewind-points.js：导出 rewindPoints/rewindConfirmPlan/rewindCommandText/messagesToEntries/isInjectedSystemText + 常量",
     ["rewindPoints", "rewindConfirmPlan", "rewindCommandText", "messagesToEntries", "isInjectedSystemText"].every((name) =>
@@ -7563,66 +7460,83 @@ function n6UiChecks(src) {
       /classified\.landing === REWIND_LANDING\.AT && danglingToolCallOnPath\(list, entry\.id\)/.test(src.points),
   );
   add(
-    "N6 纯模块约束：rewind-points.js 不碰 DOM/网络/服务端（无 document/window/fetch/server import，无硬编码中文）",
+    "N6 纯模块约束：rewind-points.js/rewind-picker.js 不碰 DOM 网络或硬编码中文（确认框走 confirmDialog）",
     !/\b(document|window|localStorage|navigator|fetch)\b/.test(n6StripComments(src.points)) &&
       !/from ["']\.\.\//.test(src.points) &&
       !/[\u4e00-\u9fff]/.test(n6StripComments(src.points)) &&
-      !/[\u4e00-\u9fff]/.test(n6StripComments(src.picker)),
+      !/[\u4e00-\u9fff]/.test(n6StripComments(src.picker)) &&
+      src.picker.includes("confirmDialog({") &&
+      !src.picker.includes("openRewindPicker") &&
+      !src.picker.includes("#rewind-picker"),
   );
   {
-    const picker = src.picker;
     const cmdAt = src.actions.indexOf("export async function rewindSessionAt");
     const cmdEnd = src.actions.indexOf("/** 生成导出文件并取回", cmdAt);
     const cmdBody = cmdAt >= 0 && cmdEnd > cmdAt ? src.actions.slice(cmdAt, cmdEnd) : "";
     add(
-      "N6 picker 走 /tree：rewind-picker.js 调 rewindSessionAt（不 /fork）；actions rewindSessionAt 发 `/tree <entryId>` + 刷新历史",
-      /import \{[^}]*rewindSessionAt[^}]*\} from "\.\/actions\.js"/.test(picker) &&
-        picker.includes("await rewindSessionAt({ id: view.sessionId, entryId })") &&
-        !/\/fork/.test(n6StripComments(picker)) &&
-        !/forkSession/.test(n6StripComments(picker)) &&
+      "N6 回退确认走 /tree：rewind-picker.js confirmDialog 确认后调 rewindSessionAt（不 /fork）；actions 发 `/tree <entryId>` + 刷新历史",
+      /import \{[^}]*rewindSessionAt[^}]*\} from "\.\/actions\.js"/.test(src.picker) &&
+        /rewindSessionAt\(\{ id: sessionId, entryId: anchor \}\)/.test(src.picker) &&
+        src.picker.includes("confirmDialog({") &&
+        src.picker.includes(".then(async (ok) =>") &&
+        !/\/fork/.test(n6StripComments(src.picker)) &&
+        !/forkSession/.test(n6StripComments(src.picker)) &&
         cmdBody.includes("`/tree ${anchor}`") && cmdBody.includes("refreshHistoryAfterRewind(") && !cmdBody.includes("/fork"),
     );
   }
   add(
-    "N6 picker 网络/判据接线：endpointPath(\"session-entries\") + withStaleCursorRetry + rewindPoints/rewindConfirmPlan + 旧分支开关",
-    src.picker.includes('endpointPath("session-entries", { id })') &&
-      src.picker.includes("withStaleCursorRetry(") &&
-      src.picker.includes("rewindPoints(view.entries, view.leafId") &&
-      src.picker.includes("rewindConfirmPlan({") &&
-      src.html.includes('data-i18n="rewind.pickerIncludeBranches"') &&
-      src.picker.includes("data-rewind-entry") &&
-      src.picker.includes("data-rewind-confirm"),
-  );
-  add(
     "N6 只读判据：rewind-picker isReadOnly 只读 state.attachReadOnly（不读 state.peeking）；idle/viewer 可回退",
     src.picker.includes("const isReadOnly = () => state.attachReadOnly === true;") &&
       !/isReadOnly\s*=\s*\(\)\s*=>\s*state\.peeking/.test(src.picker) &&
+      src.picker.includes("rewindConfirmPlan({") &&
+      src.picker.includes("attachRewind: state.attachRewind === true") &&
       src.sessions.includes("state.attachReadOnly = peek?.attachReadOnly === true") &&
       src.state.includes("attachReadOnly: false"),
   );
   add(
-    "N6 全部条目开关：index.html #rewind-picker-all + picker includeAllEntries 透传 + 切换重算",
-    src.html.includes('id="rewind-picker-all"') &&
-      src.html.includes('data-i18n="rewind.pickerIncludeAll"') &&
-      src.picker.includes("rewind-picker-all") &&
-      src.picker.includes("onAllEntriesChange") &&
-      src.picker.includes("includeAllEntries: view.includeAll === true"),
-  );
-  add(
-    "N6 直达接线：dialogs.js rewindHere→confirmRewindEntry；msg-menu.js assistant+entryId 插入 rewindHere（旧 rewind 保留）",
-    /if \(act === "rewindHere"\)[\s\S]*?confirmRewindEntry\(item\?\.entryId \?\? "", \{ itemKind: item\?\.role \?\? null \}\);/.test(src.dialogs) &&
-      /if \(act === "rewindPicker"\)[\s\S]*?openRewindPicker\(\{ sessionId: state\.sessionId \}\)/.test(src.dialogs) &&
+    "mobile-menu-r1 消息右键：复制为新分支（user/assistant 均可）、回退到此处（含 user）、分享合并轮次多选（无旧 selectTurn）",
+    src.msgMenu.includes('canFork: item.role === "assistant" || item.role === "user"') &&
+      src.msgMenu.includes('{ act: "fork", label: t("dialogs.fork") }') &&
+      src.msgMenu.includes('{ act: "share", label: t("dialogs.share") }') &&
+      !src.msgMenu.includes("selectTurn") &&
+      !src.msgMenu.includes("dialogs.shareTurn") &&
       src.msgMenu.includes('{ act: "rewindHere", label: t("rewind.menuHere") }') &&
-      src.msgMenu.includes('if (item?.entryId && item.role === "assistant")') &&
-      src.msgMenu.includes('{ act: "rewind", label: item.role === "assistant"') &&
-      src.modelView.includes("export function messageMenuActions("),
+      !src.msgMenu.includes('item?.entryId && item.role === "assistant"') &&
+      src.entry.includes("kind === REWIND_KINDS.USER") &&
+      src.modelView.includes("export function messageMenuActions(") &&
+      !src.modelView.slice(src.modelView.indexOf("export function messageMenuActions"), src.modelView.indexOf("export function rewindTurnInfo")).includes("selectTurn") &&
+      src.dialogs.includes('if (act === "share") {\n    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。\n    startTurnSelection(item);') &&
+      !src.dialogs.includes("shareTurnMarkdown") && !src.dialogs.includes("downloadMarkdownText"),
   );
   add(
-    "N6 编辑/分叉语义不变：user ✎ 仍 rewind（startInlineEdit）、显式分叉仍有 /fork 路径、messageMenuActions 项表未混入 rewindHere",
-    /if \(act === "rewind"\) \{\s*\n\s*await rewindTo\(item\);/.test(src.dialogs) &&
+    "mobile-menu-r1 直达接线：dialogs.js rewindHere→confirmRewindEntry（带 rewindKind/landing）；旧 rewind 行内编辑与 editAndSend 语义保留",
+    /if \(act === "rewindHere"\)[\s\S]{0,260}?confirmRewindEntry\(item\?\.entryId \?\? "", \{[\s\S]{0,160}?itemKind: item\?\.rewindKind \?\? item\?\.role \?\? null,[\s\S]{0,120}?landing: item\?\.rewindLanding \?\? null,/.test(src.dialogs) &&
+      !src.dialogs.includes("rewindPicker") &&
+      /if \(act === "rewind"\) \{\s*\n\s*await rewindTo\(item\);/.test(src.dialogs) &&
       /if \(act === "editAndSend"\)/.test(src.dialogs) &&
       src.actions.includes("endpointPath(\"session-fork\"") &&
+      src.msgMenu.includes('{ act: "rewind", label: item.role === "assistant"') &&
       !src.modelView.slice(src.modelView.indexOf("export function messageMenuActions"), src.modelView.indexOf("export function rewindTurnInfo")).includes("rewindHere"),
+  );
+  add(
+    "mobile-menu-r1 薄壳「选择文本」：仅 html.pihub-shell 追加菜单项；点击弹 modal 展示原始 Markdown（textContent）+ 可选片段/复制全文/关闭",
+    src.platformShell.includes("export function shellMobileActive()") &&
+      src.platformShell.includes('classList?.contains("pihub-shell")') &&
+      src.msgMenu.includes('from "./platform-shell.js"') &&
+      src.msgMenu.includes("shellMobileActive()") &&
+      src.msgMenu.includes('{ act: "selectText", label: t("dialogs.selectText") }') &&
+      src.dialogs.includes('if (act === "selectText") {') &&
+      src.dialogs.includes("openSelectTextModal(item?.text ?? \"\")") &&
+      src.selectText.includes("body.textContent = String(text ?? \"\")") &&
+      src.selectText.includes('openModal("select-text-modal")') &&
+      src.selectText.includes("copyText(") &&
+      src.selectText.includes("closeModal(\"select-text-modal\")") &&
+      /<section id="select-text-modal"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="select-text-title"[^>]*hidden/.test(src.html) &&
+      src.html.includes('id="select-text-body"') &&
+      src.css.includes("html.pihub-shell .select-text-body") &&
+      src.css.includes("-webkit-user-select: text;") &&
+      src.css.includes("-webkit-touch-callout: default;") &&
+      src.dialogs.includes("bindSelectTextModal()"),
   );
   {
     const zhKeys = n6KeySet(src.zhFrag);
@@ -7653,27 +7567,56 @@ function n6UiChecks(src) {
     );
   }
   add(
-    "N6 CSS：选择器卡片/列表行高 ≥40px（触控下限）+ 当前 leaf/warning 标记样式",
-    /\.rewind-point\s*\{[^}]*min-height:\s*40px/s.test(src.css) &&
-      /\.rewind-point\.is-current\s*\{/.test(src.css) &&
-      /\.rewind-point\.has-warning\s+\.rewind-kind\s*\{/.test(src.css) &&
-      /\.rewind-warning-note\s*\{/.test(src.css),
+    "mobile-menu-r1 i18n：dialogs.share / dialogs.selectText / actions.compactConfirm / selectText.* zh-CN+en 两表齐全同占位符",
+    ["dialogs.share", "dialogs.selectText", "actions.compactConfirm", "selectText.title", "selectText.hint", "selectText.copyAll"].every((k) => typeof ZH[k] === "string" && typeof EN_TABLE[k] === "string" && ZH[k].trim() && EN_TABLE[k].trim()) &&
+      ZH["dialogs.share"] === "分享" && ZH["dialogs.selectText"] === "选择文本" &&
+      EN_TABLE["selectText.copyAll"] === "Copy all",
+  );
+  add(
+    "mobile-menu-r1 CSS：选择文本弹窗可选中文本 + 原始 md 等宽换行；薄壳 .msg 禁选词规则仍保留",
+    /\.select-text-body\s*\{[^}]*user-select:\s*text/s.test(src.css) &&
+      /\.select-text-body\s*\{[^}]*white-space:\s*pre-wrap/s.test(src.css) &&
+      /html\.pihub-shell \.msg\b[\s\S]{0,160}-webkit-user-select:\s*none/.test(src.css),
   );
   return results;
 }
+const N6_UI_SRC = {
+  html,
+  css,
+  dialogs: read("web/dialogs.js"),
+  msgMenu: read("web/msg-menu.js"),
+  modelView: read("web/model-view.js"),
+  actions: read("web/actions.js"),
+  picker: read("web/rewind-picker.js"),
+  points: read("web/rewind-points.js"),
+  entry: read("web/rewind-entry.js"),
+  platformShell: read("web/platform-shell.js"),
+  selectText: read("web/select-text.js"),
+  zh: read("web/i18n.zh-CN.js"),
+  en: read("web/i18n.en.js"),
+  zhFrag: read("web/i18n/rewind.zh-CN.js"),
+  enFrag: read("web/i18n/rewind.en.js"),
+  sessions: read("web/sessions.js"),
+  state: read("web/state.js"),
+};
 for (const result of n6UiChecks(N6_UI_SRC)) check(result.name, result.ok, result.detail);
 if (process.argv.includes("--selftest")) {
   const controls = [
-    { field: "picker", label: "改走 fork（rewindSessionAt→forkSession）", needle: "N6 picker 走 /tree", mut: (t) => t.replace(/rewindSessionAt/g, "forkSession") },
+    { field: "picker", label: "改走 fork（rewindSessionAt→forkSession）", needle: "N6 回退确认走 /tree", mut: (t) => t.replace(/rewindSessionAt/g, "forkSession") },
     { field: "points", label: "漏 warning（悬空检测恒 false）", needle: "N6 纯模块 rewind-points.js", mut: (t) => t.replace("classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)", "false") },
-    { field: "html", label: "删掉 btn-open-rewind-picker 入口", needle: "N6 UI 入口", mut: (t) => t.replace(/\s*<button id="btn-open-rewind-picker"[^>]*><\/button>/, "") },
-    { field: "html", label: "去掉 aria-modal=true", needle: "N6 UI 容器", mut: (t) => t.replace('role="dialog" aria-modal="true" aria-labelledby="rewind-picker-title"', 'role="dialog" aria-labelledby="rewind-picker-title"') },
+    { field: "html", label: "旧入口回归：回填 btn-open-rewind-picker", needle: "N6/mobile-menu-r1 UI", mut: (t) => t.replace('<button id="btn-export" type="button" data-i18n="menu.exportShare"></button>', '<button id="btn-export" type="button" data-i18n="menu.exportShare"></button><button id="btn-open-rewind-picker" type="button"></button>') },
+    { field: "html", label: "旧弹层回归：回填 #rewind-picker", needle: "N6/mobile-menu-r1 UI", mut: (t) => t.replace('<div id="toast"', '<section id="rewind-picker"></section><div id="toast"') },
     { field: "zhFrag", label: "zh 片段少一冻结键（menuHere）", needle: "N6 i18n 冻结 46 键", mut: (t) => t.replace(/\s*"rewind\.menuHere": "回退到此处",/, "") },
     { field: "picker", label: "只读判据退回 state.peeking（idle 被误拦）", needle: "N6 只读判据", mut: (t) => t.replace("const isReadOnly = () => state.attachReadOnly === true;", "const isReadOnly = () => state.peeking === true;") },
-    { field: "picker", label: "includeAll 不传给 rewindPoints", needle: "N6 全部条目开关", mut: (t) => t.replace("includeAllEntries: view.includeAll === true,", "includeAllEntries: false,") },
-    { field: "picker", label: "picker 硬编码中文（不走 t()）", needle: "N6 纯模块约束", mut: (t) => t.replace('user: "rewind.pickerKindUser",', 'user: "用户提问",') },
-    { field: "dialogs", label: "删 rewindHere 直达接线", needle: "N6 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
-    { field: "msgMenu", label: "menu 只留旧 rewind（去掉 rewindHere 插入）", needle: "N6 直达接线", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
+    { field: "actions", label: "压缩缺二次确认（直接 compact）", needle: "mobile-menu-r1 顶栏 ⋯", mut: (t) => t.replace(/if \(!ok\) return;\s*\n\s*await compactSession\(\);/, "await compactSession();") },
+    { field: "dialogs", label: "删 rewindHere 直达接线", needle: "mobile-menu-r1 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
+    { field: "msgMenu", label: "menu 去掉 rewindHere 插入", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
+    { field: "msgMenu", label: "旧 selectTurn 回归", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('{ act: "share", label: t("dialogs.share") },', '{ act: "share", label: t("dialogs.share") }, { act: "selectTurn", label: t("dialogs.selectTurn") },') },
+    { field: "msgMenu", label: "选择文本不看薄壳（浏览器也出）", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace("if (shellMobileActive()) {", "if (true) {") },
+    { field: "selectText", label: "选择文本弹窗渲染 HTML 而非原始 md textContent", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('body.textContent = String(text ?? "");', 'body.innerHTML = String(text ?? "");') },
+    { field: "entry", label: "user 不显示回退到此处（旧 rewindHereMenuTarget 排除 user）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('kind === REWIND_KINDS.USER || ', '') },
+    { field: "msgMenu", label: "fork 只给 assistant（user 无复制为新分支）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('canFork: item.role === "assistant" || item.role === "user",', 'canFork: item.role === "assistant",') },
+    { field: "css", label: "选择文本弹窗丢可选中样式", needle: "mobile-menu-r1 CSS", mut: (t) => t.replace("-webkit-user-select: text;\n  user-select: text;\n  -webkit-touch-callout: default;\n}\n\nhtml.pihub-shell .select-text-body", "}\n\nhtml.pihub-shell .select-text-body") },
   ];
   for (const control of controls) {
     const mutated = { ...N6_UI_SRC, [control.field]: control.mut(N6_UI_SRC[control.field]) };

@@ -225,8 +225,6 @@ export const state = {
   workspaceGroups: [],
   /** 当前抽屉选中的分组 tab（内存态，不持久化；刷新回 `__all__`）。 */
   activeWorkspaceGroupTab: "__all__",
-  /** 「压缩前历史」只读视图状态（dispatch-r14 W-PIN；entries-view.js）：null = 关闭。 */
-  sessionEntries: null,
   /**
    * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
    * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。

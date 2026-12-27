@@ -1163,10 +1163,11 @@ function rewindEntryChecks(h) {
       E.rewindTargetOfBlock("text", "a2") === null,
   );
   check(
-    "RE-pure：菜单目标集合（assistant/中断/系统通知/custom_message/toolResult 有入口；普通 user 走既有编辑不加）",
+    "RE-pure：菜单目标集合（assistant/中断/系统通知/custom_message/toolResult/user 均有入口；null 无）",
     Boolean(E.rewindHereMenuTarget(tAsst)) && Boolean(E.rewindHereMenuTarget(tAbort)) &&
       Boolean(E.rewindHereMenuTarget(tSys)) && Boolean(E.rewindHereMenuTarget(tCustom)) &&
-      Boolean(E.rewindHereMenuTarget(tToolRes)) && E.rewindHereMenuTarget(tUser) === null &&
+      Boolean(E.rewindHereMenuTarget(tToolRes)) && Boolean(E.rewindHereMenuTarget(tUser)) &&
+      E.rewindHereMenuTarget(tUser)?.landing === "before" &&
       E.rewindHereMenuTarget(null) === null,
   );
   check(
@@ -1211,10 +1212,12 @@ function rewindEntryChecks(h) {
       dialogsSrc.includes('if (act === "rewindHere")') && dialogsSrc.includes("confirmRewindEntry("),
   );
   check(
-    "RE-static：rewind-picker.js 直达确认按 itemKind/landing 计算 before/at（user/系统/custom_message ⇒ before）并记录 landing",
+    "RE-static：rewind-picker.js 直达确认走 confirmDialog 二次确认，按 itemKind/landing 计算 before/at（user/系统/custom_message ⇒ before）",
     /import \{[^}]*rewindLandingOfKind[^}]*\} from "\.\/rewind-points\.js"/.test(picker) &&
-      picker.includes("rewindLandingOfKind(itemKind)") && picker.includes("landing: resolvedLanding") &&
-      /confirm: \{[^}]*landing: resolvedLanding/.test(picker),
+      picker.includes("rewindLandingOfKind(itemKind)") &&
+      picker.includes("const resolvedLanding = landing === REWIND_LANDING.BEFORE || landing === REWIND_LANDING.AT ? landing : rewindLandingOfKind(itemKind);") &&
+      picker.includes("confirmDialog({") && !picker.includes("openRewindPicker") &&
+      picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor })"),
   );
   check(
     "RE-static：messages.js 系统通知/custom_message 渲染为注入条（用 rewind.pickerKindCustomMessage 键，custom 键留给自定义条目）",

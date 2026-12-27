@@ -48,12 +48,11 @@ const MODAL_IDS = [
   "usage-stats",
   "share-preview",
   "share-card",
-  "session-entries",
-  "rewind-picker",
+  "select-text-modal",
 ];
 
 /** 已渐进迁移到原生 <dialog> 的弹层（W1）：仍由 modal-focus.js 单入口控制 showModal/close/cancel。 */
-const NATIVE_DIALOG_IDS = ["usage-stats", "session-entries", "pi-config-panel", "share-preview"];
+const NATIVE_DIALOG_IDS = ["usage-stats", "pi-config-panel", "share-preview"];
 const DIALOG_TITLE_IDS = { "pi-config-panel": "pi-config-title" };
 
 let failures = 0;
@@ -138,8 +137,8 @@ function staticChecks(src) {
   const missingClose = MODAL_IDS.filter((id) => !sourceCode.includes(`closeModal("${id}"`));
   const missingRegister = MODAL_IDS.filter((id) => !sourceCode.includes(`registerModalCloser("${id}"`));
   add(
-    "S2 12 个弹层 id 均在 index.html（4 个原生 <dialog> + 8 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
-    MODAL_IDS.length === 12 &&
+    "S2 11 个弹层 id 均在 index.html（3 个原生 <dialog> + 8 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
+    MODAL_IDS.length === 11 &&
       NATIVE_DIALOG_IDS.length >= 3 &&
       missingInHtml.length === 0 &&
       missingOpen.length === 0 &&
@@ -159,7 +158,7 @@ function staticChecks(src) {
     }
   }
   add(
-    "S3 12 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
+    "S3 11 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
     directHidden.length === 0,
     directHidden.join(","),
   );
@@ -238,7 +237,7 @@ function staticChecks(src) {
     .filter(([, code]) => stripComments(code).includes(".showModal(") || stripComments(code).includes('createElement("dialog")'))
     .map(([name]) => name);
   add(
-    "S9 原生 <dialog>：4 个迁移弹层带 aria-labelledby/aria-label + showModal/close/cancel 接线；无裸 <dialog>/showModal 绕过 modal-focus；section.modal 均有可访问名",
+    "S9 原生 <dialog>：3 个迁移弹层带 aria-labelledby/aria-label + showModal/close/cancel 接线；无裸 <dialog>/showModal 绕过 modal-focus；section.modal 均有可访问名",
     dialogHtmlOk &&
       nativeClosedOk &&
       dialogStyleOk &&

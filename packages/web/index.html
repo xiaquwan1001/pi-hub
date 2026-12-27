@@ -71,7 +71,6 @@
              web-layout-r1 §2 A（用户 2026-12-14 14:2x「正文被太多固定框挤压」）：从独立一行并进顶栏
              右侧图标区 ⇒ 不再单占一条纵向空间；三颗按钮 id 不变，窄屏只留图标（文案在 title/aria-label）。 -->
         <div id="session-actions" class="session-actions" role="toolbar" data-i18n-attr="aria-label:topbar.sessionActions" hidden>
-          <button id="act-compact" class="act" type="button" data-i18n-attr="aria-label:topbar.compact;title:topbar.compactTitle">◱</button>
           <!-- 用量入口（user-todo-20261220 N2）：四等份饼图（4×90° 扇区，中心细缝分隔），data-seg=0..3 固定点亮顺序；
                未点亮扇区弱化（style 的 opacity），点亮 = .lit；条数由 stats.contextUsage.percent 按 25/50/75/100 基线算。
                currentColor 跟随 .act 的主题色；SVG aria-hidden 避免重复朗读，无障碍名仍在 button 的 aria-label/title。 -->
@@ -104,13 +103,9 @@
         <button id="btn-rename" type="button" data-i18n="menu.renameSession"></button>
         <!-- 复制会话索引信息（resume 命令 + 会话文件/标题/消息数/年龄，供粘给 TUI 或排障）。 -->
         <button id="btn-copy-session-info" type="button" data-i18n="menu.copySessionInfo"></button>
-        <!-- 复制当前会话为新分支（clone）：原列表 ⋮ 的 btn-session-fork（U2 移入会话内）。 -->
-        <button id="btn-session-fork" type="button" data-i18n="sessionMenu.fork"></button>
         <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>
-        <!-- 压缩前历史只读视图（GET /v1/sessions/:id/entries，含压缩前与被放弃分支）：原列表 ⋮ 移入。 -->
-        <button id="btn-open-entries" type="button" data-i18n="entries.title"></button>
-        <!-- N6（rewind-any-point-r1）：回退到任意点位选择器（GET /entries → 确认 → /tree <entryId>）。 -->
-        <button id="btn-open-rewind-picker" type="button" data-i18n="rewind.menuOpenPicker"></button>
+        <!-- 压缩上下文（mobile-menu-r1）：与顶栏旧 #act-compact 合并为单一入口，点击先 confirmDialog 二次确认。 -->
+        <button id="btn-compact" type="button" data-i18n="topbar.compact"></button>
         <!-- 「收起全部过程」：思考块 + 工具卡一次性收成一行行标题，再次点是「展开全部过程」。
              文案由 processFoldLabel(folded) 给，状态落 localStorage（pihub.processFolded，按会话记）。 -->
         <!-- intent:I-4 -->
@@ -765,53 +760,6 @@
       <button type="button" data-sel-act="share" data-i18n="shareCard.share"></button>
     </div>
 
-    <!-- 「压缩前历史」只读视图（dispatch-r14 W-PIN；INTERACTION-AUDIT §1.2 #10，对齐安卓
-         SessionEntriesDialog）：GET /v1/sessions/:id/entries 原始条目（含压缩前与被放弃分支），
-         只读、不轮询；nextSince 续页、关闭/Esc/点背景关。全部 textContent 写入。 -->
-    <dialog id="session-entries" class="modal" aria-labelledby="session-entries-title">
-      <div class="modal-card entries-card">
-        <div class="entries-head">
-          <div>
-            <h2 id="session-entries-title" data-i18n="entries.title"></h2>
-            <p id="session-entries-sub" class="hint small" data-i18n="entries.subtitleZero"></p>
-          </div>
-          <button id="session-entries-close" class="btn" type="button" data-i18n="common.close"></button>
-        </div>
-        <p id="session-entries-error" class="error" hidden></p>
-        <p id="session-entries-empty" class="hint small" data-i18n="entries.empty" hidden></p>
-        <div id="session-entries-list" class="entries-list"></div>
-        <div class="modal-actions">
-          <button id="btn-entries-more" class="btn primary" type="button" data-i18n="entries.loadMore" hidden></button>
-        </div>
-      </div>
-    </dialog>
-
-    <!-- N6（rewind-any-point-r1）：「回退到任意点位」选择器弹层（GET /entries → rewindPoints → 二次确认 →
-         POST /command {text:"/tree <entryId>"}）。列表/确认区由 rewind-picker.js 动态生成（textContent）。 -->
-    <section id="rewind-picker" class="modal" role="dialog" aria-modal="true" aria-labelledby="rewind-picker-title" hidden>
-      <div class="modal-card rewind-picker-card">
-        <div class="rewind-picker-head">
-          <div>
-            <h2 id="rewind-picker-title" data-i18n="rewind.pickerTitle"></h2>
-            <p id="rewind-picker-sub" class="hint small" data-i18n="rewind.pickerSubtitle"></p>
-          </div>
-          <button id="rewind-picker-close" class="btn" type="button" data-rewind-close="1" data-i18n="common.close"></button>
-        </div>
-        <label class="rewind-branches">
-          <input id="rewind-picker-branches" type="checkbox" />
-          <span data-i18n="rewind.pickerIncludeBranches"></span>
-        </label>
-        <label class="rewind-branches">
-          <input id="rewind-picker-all" type="checkbox" />
-          <span data-i18n="rewind.pickerIncludeAll"></span>
-        </label>
-        <p id="rewind-picker-error" class="error" hidden></p>
-        <p id="rewind-picker-empty" class="hint small" hidden></p>
-        <div id="rewind-picker-list" class="rewind-list" role="list" data-i18n-attr="aria-label:rewind.pickerAria"></div>
-        <div id="rewind-picker-confirm" class="rewind-confirm" hidden></div>
-      </div>
-    </section>
-
     <!-- 高级会话搜索面板（GET /v1/sessions/search）：顶部搜索框 + scope 表单（原生 checkbox）+ 命中列表
          （标题/日期/高亮片段）+ 加载更多；全部文本节点/<mark> 安全渲染，禁止 innerHTML。 -->
     <section id="search-advanced-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="search-advanced-title" hidden>
@@ -862,6 +810,20 @@
       <button id="image-viewer-close" class="icon-btn image-viewer-close" type="button" data-i18n-attr="aria-label:imageViewer.closeAria;title:imageViewer.closeTitle">×</button>
       <img id="image-viewer-img" class="image-viewer-img" alt="" />
     </div>
+
+    <!-- 安卓薄壳专属「选择文本」二次窗口（mobile-menu-r1）：展示消息原始 Markdown（textContent，不渲染 HTML），
+         弹窗内恢复可选中/复制片段；仅 html.pihub-shell 由消息右键菜单进入。 -->
+    <section id="select-text-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="select-text-title" hidden>
+      <div class="modal-card select-text-card">
+        <h2 id="select-text-title" data-i18n="selectText.title"></h2>
+        <p id="select-text-hint" class="hint small" data-i18n="selectText.hint"></p>
+        <pre id="select-text-body" class="select-text-body" tabindex="0"></pre>
+        <div class="modal-actions">
+          <button id="select-text-copy" class="btn" type="button" data-i18n="selectText.copyAll"></button>
+          <button id="select-text-close" class="btn primary" type="button" data-i18n="common.close"></button>
+        </div>
+      </div>
+    </section>
 
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
     <script type="module" src="/app.js"></script>
