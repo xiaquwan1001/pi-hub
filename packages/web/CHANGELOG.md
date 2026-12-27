@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-web）
 
+## v0.87.0 — 2026-12-27（随 server 同版：移除 per-plugin GUI + mobile-menu-r1 A）
+
+> `protocolVersion` 仍 1；与 `pi-hub-server@0.87.0` 同仓同版发布（C6 对齐）。
+
+- 移除 per-plugin GUI：boot 面板、sudo bridge 弹窗、子代理面板、plugin-admin 写 UI 与对应 i18n 键；通用 `ui_request`（含 masked/sensitive 密码框与薄壳 FLAG_SECURE）/`ui_notify`/斜杠命令面保留。
+- mobile-menu-r1 A：会话 ⋯ 菜单收敛（压缩二次确认单入口）、消息右键复制为新分支/回退到此处/分享选择此轮等、删除独立 rewind-picker/entries-view、薄壳选择文本弹窗。
+- `check-i18n` 共享白名单清空，公共键夹具瘦身；`scripts/check-protocol.mjs` 增 web 退场端点 WARN 白名单。
+- `dist/` 已重建。
+
 ## v0.86.0 — 2026-12-27（随 server 同版：live-relay 吸收进 hub；web 业务无变更）
 
 > `protocolVersion` 仍 1；与 `pi-hub-server@0.86.0` 同仓同版发布（C6 对齐）。

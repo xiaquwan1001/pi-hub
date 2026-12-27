@@ -1,5 +1,16 @@
 # 变更记录（pi-hub）
 
+## v0.87.0 — 2026-12-27（去插件化：web 移除 per-plugin GUI + 服务端解绑 per-plugin 能力 + mobile-menu-r1 A）
+
+> 矩阵行 | 1 | 0.87.0 | 0.87.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码（`endpoints.json` 冻结未改）。
+
+- **架构边界解绑（common-layer-boundary）**：hub 只做通用 TUI 等价能力面（`GET /v1/commands` 发现、`POST /v1/sessions/:id/command` 原文透传、`ui_request`（含 `masked`/`sensitive`）/`ui_notify` 事件与回答、事件流），不再定义/承载 per-plugin 能力/权限/形状或 per-plugin GUI；插件能力与失败语义归插件自身。
+- **服务端退场**：删除 `sudo-bridge*.mjs` / `bridge/:reqId` / 4 个 bridge env / `extensions/hub-sudo-gate.js`、`boot-config.mjs`（4 个 boot 路由）、`handoff.mjs`（`/v1/handoff`）、`subagent-runs.mjs`（`/v1/subagents*`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）及对应测试；`plugin-boundary` 只余 mailbox/integrity core 契约、env 卫生、attach-relay、只读插件清单。保留通用命令透传、`ui_request(masked/sensitive)` + 掩码答案 TLS/本机传输门（`403 insecure_bridge_transport` fail-closed）、`command-audit`、owner/mailbox、attach-relay、`handoff-lineage`/`handoffs.json` 冻结口径。契约 legacy/stable 条目按冻结保留，`check-protocol` 以 `SERVER_UNBOUND_*`/`WEB_UNBOUND_*` 精确记 WARN，不改 `protocolVersion=1`。
+- **web 薄壳退场 per-plugin GUI**：删除 `boot-panel.js`、`bridge-request.js`、`subagent.js`、`model-subagent.js`、`i18n/boot-gui.*.js`、plugin-admin 写 UI；boot/subagent/bridge 事件与面板入口移除；i18n 公共键夹具同步瘦身，`check-i18n` 共享白名单清空。掩码 `ui_request` 密码框保留并继续纳入薄壳 `FLAG_SECURE` 按页防截屏（`shell-secure.js` + `ui-request.js`）；`web-cwd-picker` 门恢复。
+- **mobile-menu-r1 A（peer 包）**：会话 ⋯ 菜单收敛为 7 按钮（压缩上下文单入口 + 二次确认，移除压缩前历史/开机指令/复制为新分支/独立回退任意点位入口）；消息/轮次右键菜单改造（复制为新分支、回退到此处、分享合并选择此轮等）；删除 `entries-view.js` 与独立 rewind-picker 弹层（保留 `session-entries.js` 纯契约与 `rewind-points.js`）；安卓薄壳「选择文本」原始 Markdown 弹窗（`select-text.js` + `select-text-modal`）；`mobile-menu.*` i18n 双表。
+- **文档/门**：`docs/PLUGIN-BRIDGE.md`、`docs/PROTOCOL.md`、`README.md`、`packages/protocol/fixtures/i18n/common.*.json`、`scripts/platform-boundary-whitelist-server.txt`（20 条）同步；`docs/archive/cross-platform/INTERACTION-SPEC.md` X16/X57/boot 行标注退场并去掉已删文件锚点。
+- **验收**：`bash scripts/gate.sh --fast` PASS（FAIL=0 SKIP=0 ADVISORY=1 存量 behavior-intents）；`gate.sh --all` FAIL=0 SKIP=1（smoke 缺 slots 环境前提）；`check-protocol --root .. --strict` PASS（FAIL=0 WARN=53）；`docs/archive/cross-platform/gate.sh --lane spec` PASS（fails=0）。
+
 ## v0.86.0 — 2026-12-27（`pi-hub-live-relay` 吸收进 hub + attach relay 默认启用 + 搜索口径统一）
 
 > 矩阵行 | 1 | 0.86.0 | 0.86.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码。
