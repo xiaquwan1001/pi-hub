@@ -516,6 +516,8 @@ export function renderDrawer() {
     cwd.className = "cwd";
     // 组头文案 = 名称 + `~` 缩写路径（对齐安卓 WorkspaceHeader）；以前是整条绝对路径大写
     if (searching) appendHighlightedText(cwd, groupName, needle); else cwd.textContent = groupName;
+    cwd.dataset.avatar = groupName.trim().slice(0, 1).toUpperCase() || "?";
+    cwd.style.setProperty("--avatar-hue", String([...groupLabel].reduce((h, ch) => (h * 31 + ch.codePointAt(0)) % 360, 7)));
     cwd.title = groupLabel;
     const path = document.createElement("span");
     path.className = "cwd-path";
@@ -621,7 +623,8 @@ export function renderDrawer() {
       // inactive && !live 行（dispatch-r12 U1）：挂「不活跃」徽标（文案单一真源在 model-status.js）
       badge.className = "badge" + (row.live ? " live" : row.inactive === true ? " inactive" : "");
       badge.textContent = sessionBadgeText(row, { streaming: marks.streaming, time: formatTime(row.updatedAt) });
-      line.append(badge, document.createTextNode(` ${row.preview || ""}`));
+      const preview = Object.assign(document.createElement("span"), { className: "preview", textContent: row.preview || "" });
+      line.append(badge, document.createTextNode(" "), preview);
       // `session_added` 刚插进来的行：挂 `new` 徽标 30s（`NEW_BADGE_MS`，过期由定时器重画）
       if (newRowBadge(state.newRows.get(row.id))) {
         const fresh = document.createElement("span");

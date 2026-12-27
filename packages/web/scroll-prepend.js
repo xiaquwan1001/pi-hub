@@ -32,6 +32,7 @@ export function prependHistoryItems({ box = $("messages"), older, keepLive = tru
   state.items = items.concat(kept);
   const holder = document.createDocumentFragment();
   renderItemsInto(holder, items);
+  box.querySelectorAll(".empty, .welcome").forEach((el) => el.remove());
   box.prepend(holder);
   rebuildSessionIndex({ items: state.items, byKey: state.byKey, cardByCallId: state.cardByCallId, progress });
   syncTurnActions();

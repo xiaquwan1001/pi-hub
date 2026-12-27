@@ -26,6 +26,17 @@ export function shellHasBridge() {
   return bridge() !== null;
 }
 
+/** 薄壳 WebView 是否激活（shell-shim 在 `<html>` 上加 `.pihub-shell`；浏览器直连无）。 */
+export function shellUiActive() {
+  if (typeof document === "undefined") return false;
+  return document.documentElement?.classList?.contains("pihub-shell") === true;
+}
+
+/** 薄壳空会话标题显示「Pi」（旧端口径）；浏览器保持「pi hub」不变。 */
+export function shellDisplayTitle(text) {
+  return shellUiActive() && text === "pi hub" ? "Pi" : text;
+}
+
 /** 桥是否提供某个方法（`typeof` 能力探测；缺方法 = 老壳/浏览器，调用方走原路径）。 */
 export function shellHasMethod(name) {
   const native = bridge();

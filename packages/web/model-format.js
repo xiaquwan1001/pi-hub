@@ -188,10 +188,11 @@ export function usagePieLitCount(percent) {
  * @param {{durationMs?:number|null, contextWindow?:number|null}} [opts]
  * @returns {string} `3.7s · 缓存命中 99.9% · 本轮上下文 216.2k/1M · 速率 62.8 tok/s · $0.022` 或 `""`
  */
-export function turnUsageText(usage, { durationMs = null, contextWindow = null } = {}) {
+export function turnUsageText(usage, { durationMs = null, contextWindow = null, durationPrefix = false } = {}) {
   const parts = [];
   const took = formatTurnSeconds(durationMs);
-  if (took) parts.push(took);
+  // durationPrefix（薄壳对齐旧原生 P1-3）：耗时段带「耗时」前缀；浏览器默认 false 保持原「3.7s · …」口径。
+  if (took) parts.push(durationPrefix ? t("modelFormat.turnDuration", { duration: took }) : took);
   if (!usage || typeof usage !== "object") return parts.join(" · ");
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const prompt = num(usage.input) + num(usage.cacheRead) + num(usage.cacheWrite);

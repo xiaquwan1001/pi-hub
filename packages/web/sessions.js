@@ -12,7 +12,7 @@ import {
   saveHistoryCache,
 } from "./timeline.js";
 import { draftCwdOfKey, draftKeyOf } from "./compose.js";
-import { t } from "./i18n.js";
+import { t } from "./i18n.js"; import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
 // web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
 import { clearFoldMemory } from "./fold-memory.js";
 import { endpointPath } from "./protocol-path.js";
@@ -439,15 +439,11 @@ export function noteCurrentRead() {
 export function applySession(session) {
   state.session = session;
   const title = sessionTitle(session, state.sessionId);
-  $("session-title").textContent = title;
+  $("session-title").textContent = shellDisplayTitle(title);
   // 完整值放 title 属性（标题只显示人读的那段，hover 才能看到全路径/全 id）
   $("session-title").title = session?.name || session?.cwd || session?.id || session?.sessionId || state.sessionId || "";
-  const parts = [];
-  if (session?.cwd) parts.push(session.cwd);
-  // live 快照的 model 是 `{provider,id}` 对象：直接拼字符串会渲染成 `[object Object]`（实测）
-  const modelLabel = modelValueCandidates(session?.model)[0];
-  if (modelLabel) parts.push(modelLabel);
-  if (session?.status) parts.push(session.status);
+  // 薄壳顶栏常态不显示 cwd/model/idle 副行（旧原生口径）；live model 对象先取候选首项避免 [object Object]
+  const parts = shellUiActive() ? [session?.status].filter((s) => s && s !== "idle") : [session?.cwd, modelValueCandidates(session?.model)[0], session?.status].filter(Boolean);
   setSubText(parts.join(" · "));
   // 顶栏状态文字变了就顺手重算面包屑：父会话行可能刚随后台列表刷新到（crumbs 只读 `state.sessions`）
   renderSessionCrumbs();

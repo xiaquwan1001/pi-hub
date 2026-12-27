@@ -14,6 +14,7 @@ import { sessionResumeInfoText } from "./model-format.js";
 import { planLiveEntryIds } from "./rewind-pending.js";
 import { historyTsFloor, workspaceHeader } from "./model-view.js";
 import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, renderUsagePie, saveHistoryCache } from "./timeline.js";
+import { renderMessages } from "./messages.js";
 import { clearFoldMemory } from "./fold-memory.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import { endpointPath } from "./protocol-path.js";
@@ -28,6 +29,7 @@ import { composerPanelItems } from "./model-composer-panel.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { mergeWorkspaceList, parsePathList, serializePathList } from "./workspaces.js";
 import { t } from "./i18n.js";
+import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -436,7 +438,9 @@ export function resetNewDraft(cwd) {
   progressInvalidate();
   store(STORE_KEYS.session, "");
   store(STORE_KEYS.cwd, cwd);
-  $("messages").textContent = "";
+  // 薄壳新会话草稿也是「无消息」：重画以落到欢迎态（旧原生 EmptyState 口径）；浏览器维持原空区。
+  if (shellUiActive()) renderMessages();
+  else $("messages").textContent = "";
   $("session-title").textContent = workspaceHeader(cwd, null).name;
   $("session-title").title = cwd;
   setSubText("");
@@ -618,7 +622,7 @@ export async function resetSessionView() {
   state.usage = null;
   store(STORE_KEYS.session, "");
   $("messages").textContent = "";
-  $("session-title").textContent = "pi hub";
+  $("session-title").textContent = shellDisplayTitle("pi hub");
   $("session-title").title = "";
   setSubText("");
   renderSessionCrumbs();

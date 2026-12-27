@@ -8,7 +8,10 @@ import { $, state, store } from "./state.js";
 import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "./model-speech.js";
 import { openUsageStats } from "./timeline.js";
 import { openSettings, toggleAgentPanel } from "./panels.js";
-import { closeDrawer } from "./dialogs.js";
+import { closeAnchoredMenu, closeDrawer } from "./dialogs.js";
+import { compactSession } from "./actions.js";
+import { onLocaleChange, t } from "./i18n.js";
+import { applyShellLocaleOverrides } from "./shell-locale.js";
 import { closeAnchoredPopup, currentAnchoredPopup } from "./anchored-popup.js";
 import { hasOpenModal } from "./modal-focus.js";
 import { cancelSessionSelection, cancelTurnSelection } from "./selection.js";
@@ -109,10 +112,47 @@ export function handleShellBack() {
   return SHELL_BACK_HANDLED;
 }
 
+/** 顶栏 ⋯ 菜单补回「压缩上下文」（薄壳隐藏了顶栏 #act-compact；浏览器仍走原按钮）。
+ * 动态节点 + pointerdown：不新增 index.html 的 button 锚点 / btn id 与 click 监听（A12 基线不动）。 */
+function ensureShellMenuCompact() {
+  if (!shellMobileActive()) return;
+  const menu = $("menu");
+  if (!menu) return;
+  let btn = menu.querySelector("#btn-shell-compact");
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.id = "btn-shell-compact";
+    btn.type = "button";
+    btn.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAnchoredMenu();
+      compactSession();
+    });
+    const anchor = menu.querySelector("#btn-open-entries");
+    if (anchor) menu.insertBefore(btn, anchor);
+    else menu.append(btn);
+  }
+  btn.textContent = t("topbar.compact");
+  btn.title = t("topbar.compactTitle");
+  btn.setAttribute("aria-label", t("topbar.compact"));
+}
+
 /** 启动接线（app.js#wire 经 shell-share-in.js 同批调用一次）：幂等、无桥/无 shell class 时不报错。 */
 export function bindShellMobile() {
   // 薄壳返回键：只在薄壳（shell-shim 注入 PiHubShell 后）由壳的 onBackPressed 调用；浏览器无副作用。
   shellBindBack(handleShellBack);
+  // 薄壳文案覆盖（短占位 + 空标题 Pi）与 ⋯ 菜单压缩项；shim 后到时再落一次。
+  applyShellLocaleOverrides();
+  ensureShellMenuCompact();
+  window.addEventListener("pihub:shell-ready", () => {
+    applyShellLocaleOverrides();
+    ensureShellMenuCompact();
+  });
+  onLocaleChange(() => {
+    applyShellLocaleOverrides();
+    ensureShellMenuCompact();
+  });
   const autoRead = $("auto-read-toggle");
   if (autoRead) {
     autoRead.checked = shouldAutoRead(store(AUTO_READ_STORE_KEY));

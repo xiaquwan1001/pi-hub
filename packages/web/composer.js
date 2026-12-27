@@ -26,7 +26,7 @@ import { abortPlan } from "./model-queue.js";
 import { DRAFTS_INDEX_STORE_KEY, capDraftKeys } from "./model-drafts.js";
 import { endpointPath } from "./protocol-path.js";
 import { clearPromptMessageId, newIdempotencyKey, promptMessageId } from "./protocol-client.js";
-import { t, tError } from "./i18n.js";
+import { t, tError } from "./i18n.js"; import { shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
 import {
   matchModelValue,
@@ -191,7 +191,7 @@ export function renderSendMode() {
   const steer = state.streamingSendMode !== "followUp";
   const mode = steer ? t("composer.steer") : t("composer.queue");
   const other = steer ? t("composer.queue") : t("composer.steer");
-  const btn = $("btn-send-mode");
+  const btn = $("btn-send-mode"); btn.dataset.mode = steer ? "steer" : "followUp";
   btn.textContent = steer ? t("composer.sendModeSteer") : t("composer.sendModeQueue");
   btn.setAttribute("aria-label", t("composer.sendModeAria", { mode }));
   btn.title = t("composer.sendModeTitle", { mode, other });
@@ -781,7 +781,7 @@ export function bindComposer() {
     }
     try {
       await api(endpointPath("session-model", { id: state.sessionId }), { method: "POST", body: { provider, modelId } });
-      setSubText([state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · "));
+      setSubText(shellUiActive() ? "" : [state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · "));
     } catch (err) {
       toast(t("composer.switchModelFailed", { message: tError(err) }));
     }

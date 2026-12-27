@@ -6,6 +6,7 @@ import { turnTails } from "./model.js";
 import { turnActionRewindLabel } from "./model-view.js";
 import { t } from "./i18n.js";
 import { iconSvg } from "./message-icons.js";
+import { shellUiActive } from "./platform-shell.js";
 
 let runMsgAction;
 
@@ -53,6 +54,17 @@ export function syncTurnActions() {
         btn.title = def.title;
         btn.setAttribute("aria-label", def.label);
         btn.addEventListener("click", () => runMsgAction(def.act, item));
+        row.append(btn);
+      }
+      // P1-2：薄壳补回旧端第 6 键「转发」（复用既有 share 能力；只读子代理页不跑 syncTurnActions，不会露出写入口）。
+      if (shellUiActive()) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.act = "share";
+        btn.innerHTML = iconSvg("share");
+        btn.title = t("messages.turnShareTitle");
+        btn.setAttribute("aria-label", t("messages.turnShare"));
+        btn.addEventListener("pointerdown", (event) => { event.preventDefault(); runMsgAction("share", item); });
         row.append(btn);
       }
       refs.actions = row;
