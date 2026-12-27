@@ -685,7 +685,12 @@ export function renderDrawer() {
     list.append(sectionBody);
     for (const group of inactiveGroups) renderGroup(group, sectionBody);
   }
-  if (!searching) renderMigratedSection(list, state.migratedWorkspaces, cleanPlaceholders);
+  // 已迁移 / 占位段同样受当前分组 tab 过滤：切组后只展示属于该组（未分组 tab = 未归属任何组）的失效引用，
+  // 避免全量占位噪音在每个分组视图里反复出现。
+  const migratedForTab = searching
+    ? []
+    : (state.migratedWorkspaces ?? []).filter((item) => workspaceInGroupTab(state.workspaceGroups, groupTab, item?.path));
+  if (!searching) renderMigratedSection(list, migratedForTab, cleanPlaceholders);
   // ui-r18 T3：记下本次组序，下次渲染作为三档的「上一版相对位置」（新组不插队）。
   // 搜索态不记：否则搜索一次就把「上一版组序」压成命中子集，清空搜索后组序会抖。
   if (!searching) state.workspaceOrder = visiblePaths;

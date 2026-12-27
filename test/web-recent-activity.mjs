@@ -471,7 +471,8 @@ const row = (id, cwd, ms, extra = {}) => ({
       })());
   check("接线：drawer.link 注入 cleanPlaceholders 并传给 renderMigratedSection（app.js 装配来源 sessions 转出）",
     /let openSession, newSessionIn, toggleGroupMenu, toggleSessionMenu, toggleSessionSelection, cleanPlaceholders;/.test(drawerSrc) &&
-      /renderMigratedSection\(list, state\.migratedWorkspaces, cleanPlaceholders\)/.test(drawerSrc) &&
+      /renderMigratedSection\(list, migratedForTab, cleanPlaceholders\)/.test(drawerSrc) &&
+      /workspaceInGroupTab\(state\.workspaceGroups, groupTab, item\?\.path\)/.test(drawerSrc) &&
       /cleanPlaceholders: sessions\.cleanupPlaceholderReferences/.test(appSrc) &&
       /export \{[\s\S]{0,160}cleanupPlaceholderReferences[\s\S]{0,160}\};/.test(sessionsSrc));
   check("接线：migrated-view 折叠段 DOM 结构与样式类齐全（复用 inactive 折叠风格）",
