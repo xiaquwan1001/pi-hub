@@ -3,7 +3,7 @@
 //   - 新建分组弹层（名称 + 已有工作区多选 + 目录多选）；N4：提交时逐条校验目录
 //     （`GET /v1/workspace?path=`），任一无效就中止并提示 `drawer.groupBadDir`（不半成功）；通过后建组（剥旧组）
 //     + 登记本地工作区（清 hidden）+ 切新组 tab（PLAN D-N4-1）；提交路径 = 已有勾选 ∪ 校验通过的新目录；
-//   - R2：已有分组气泡右键 / 长按 / 选中态 ⋯ 弹锚定菜单（重命名/上移/下移/添加工作区…/删除）；
+//   - R2：已有分组气泡右键 / 长按 弹锚定菜单（重命名/上移/下移/添加工作区…/删除）；
 //     重命名在气泡内联输入（Enter/失焦提交、Esc 取消，不弹浏览器提示框）。
 // 纯逻辑在 workspace-groups.js / workspaces.js，这里只做 DOM 与 IO。
 // 从 dialogs.js 搬出（dialogs.js 撞 800 行模块门）：dialogs.js 只保留转出与 bindDialogs 接线。
@@ -207,7 +207,7 @@ function openTabMenu(tab, groupId) {
   });
 }
 
-/** 外部（选中态 chip ⋯ 按钮）打开锚定菜单的统一入口。 */
+/** 右键 / 长按分组 chip 打开锚定菜单的统一入口。 */
 export function openGroupTabMenu(anchor, groupId) {
   openTabMenu(anchor, groupId);
 }
@@ -311,14 +311,6 @@ export function bindGroupTabMenu() {
     const hit = groupTabHit({ target: info.target });
     if (!hit) return;
     openTabMenu(hit.tab, hit.group.id);
-  });
-  host.addEventListener("click", (event) => {
-    const raw = event?.target;
-    const more = raw && typeof raw.closest === "function" ? raw.closest(".group-tab-more") : null;
-    if (!more || host.hidden) return;
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    openTabMenu(more, more.dataset?.groupTabMore ?? "");
   });
 }
 

@@ -4809,9 +4809,8 @@ const SCENARIO_WG_DRAWER = `(async () => {
   // R1（user-todo-20261222-r2）：再次点击当前已选中的自定义组只选中（不开中心管理弹窗）
   document.querySelector('[data-group-tab="g1"]').click();
   const manageOpened = document.getElementById("group-manage-modal").hidden === false;
-  // D3：选中态自定义组 chip 右侧出现 ⋯（aria=管理分组「工作」）
-  const selectedMore = document.querySelector("#workspace-group-tabs .group-tab-more");
-  const selectedMoreLabel = selectedMore?.getAttribute("aria-label") ?? "";
+  // 选中态自定义组 chip 不再渲染 ⋯（管理入口只走右键 / 长按）
+  const hasSelectedMore = Boolean(document.querySelector("#workspace-group-tabs .group-tab-more"));
   // R1：右键已有分组气泡 = 锚定菜单（重命名/上移/下移/删除；首个上移禁用）；Esc 关闭
   const g1Tab = document.querySelector('[data-group-tab="g1"]');
   g1Tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
@@ -4847,7 +4846,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
   const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
-  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, dotClassUnread, dotOnDefault, dotClassActive, dotDefaultWhenGrouped, groupCwds, pinnedFirstCwd, manageOpened, selectedMoreLabel, ctxMenuVisible, ctxItems, ctxUpDisabled, ctxDownDisabled, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, dotClassUnread, dotOnDefault, dotClassActive, dotDefaultWhenGrouped, groupCwds, pinnedFirstCwd, manageOpened, hasSelectedMore, ctxMenuVisible, ctxItems, ctxUpDisabled, ctxDownDisabled, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
 })()`;
 
 function wgRenderChecks(obs) {
@@ -4872,13 +4871,13 @@ function wgRenderChecks(obs) {
     err(r) || `group=${r?.groupCwds} pinnedFirst=${r?.pinnedFirstCwd} allAgain=${r?.allAgainCwds}`,
   );
   add(
-    "场景 WG（R1 + D3）：单击当前自定义组只选中（不开管理弹窗）；选中态 chip ⋯ aria=管理分组「工作」；右键气泡弹锚定菜单（重命名/上移/下移/添加工作区…/删除，首末项边界禁用，Esc 关闭）；新建按钮只开新建表单并提交创建成功",
-    r?.manageOpened === false && r?.selectedMoreLabel === "管理分组「工作」" &&
+    "场景 WG（R1 + 无 ⋯）：单击当前自定义组只选中（不开管理弹窗）；选中态 chip 不渲染 ⋯；右键气泡弹锚定菜单（重命名/上移/下移/添加工作区…/删除，首末项边界禁用，Esc 关闭）；新建按钮只开新建表单并提交创建成功",
+    r?.manageOpened === false && r?.hasSelectedMore === false &&
       r?.ctxMenuVisible === true && Array.isArray(r?.ctxItems) && r.ctxItems.join(",") === "重命名,上移,下移,添加工作区,删除" &&
       r?.ctxUpDisabled === true && r?.ctxDownDisabled === true && r?.ctxMenuClosed === true &&
       r?.createOpened === true && r.createTitle === "新建分组" && r.createListAbsent === true && r.createClosed === true &&
       Array.isArray(r?.tabsAfterCreate) && r.tabsAfterCreate.includes("新组"),
-    err(r) || `manage=${r?.manageOpened} more=「${r?.selectedMoreLabel}」 menu=${r?.ctxMenuVisible}/${JSON.stringify(r?.ctxItems)}/${r?.ctxUpDisabled}/${r?.ctxDownDisabled}/${r?.ctxMenuClosed} create=${r?.createOpened}/${r?.createTitle}/${r?.createListAbsent}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
+    err(r) || `manage=${r?.manageOpened} more=${r?.hasSelectedMore} menu=${r?.ctxMenuVisible}/${JSON.stringify(r?.ctxItems)}/${r?.ctxUpDisabled}/${r?.ctxDownDisabled}/${r?.ctxMenuClosed} create=${r?.createOpened}/${r?.createTitle}/${r?.createListAbsent}/${r?.createClosed} tabs=${JSON.stringify(r?.tabsAfterCreate)}`,
   );
   add(
     "场景 WG（X19 G4/G5）：搜索态隐藏 tab 并跨全部分组命中；删组后 tab 回落默认且工作区仍在",
@@ -5262,23 +5261,16 @@ const SCENARIO_GROUP_ADD = `(async () => {
     $("group-manage-close").click();
     await wait(40);
 
-    // D3：选中态自定义组 chip ⋯ 打开同一锚定菜单，不切 tab
+    // 选中态自定义组 chip 不渲染 ⋯
     state.activeWorkspaceGroupTab = "g1";
     drawer.renderDrawer();
-    const moreChip = document.querySelector("#workspace-group-tabs .group-tab-more");
-    const moreChipLabel = moreChip?.getAttribute("aria-label") ?? "";
-    moreChip.click();
-    await wait(60);
-    const chipMenu = document.getElementById("group-tab-menu");
-    const chipMenuActs = chipMenu ? [...chipMenu.querySelectorAll("[data-group-tab-act]")].map((b) => b.dataset.groupTabAct) : [];
-    const activeAfterChipMore = state.activeWorkspaceGroupTab;
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await wait(30);
+    const hasMoreChip = Boolean(document.querySelector("#workspace-group-tabs .group-tab-more"));
 
-    // 从分组出发：⋯ -> 添加工作区… -> 多选弹层（已在目标组置灰）-> 勾选 /ga/c -> 确认批量移入 + toast
+    // 从分组出发：右键 -> 添加工作区… -> 多选弹层（已在目标组置灰）-> 勾选 /ga/c -> 确认批量移入 + toast
     state.activeWorkspaceGroupTab = "g1";
     drawer.renderDrawer();
-    document.querySelector("#workspace-group-tabs .group-tab-more").click();
+    const g1Chip = document.querySelector('[data-group-tab="g1"]');
+    g1Chip.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
     await wait(60);
     document.querySelector('#group-tab-menu [data-group-tab-act="add-workspaces"]').click();
     await wait(60);
@@ -5339,7 +5331,7 @@ const SCENARIO_GROUP_ADD = `(async () => {
 
     return { __ga: true, removeVisibleGrouped, g1AfterRemove, removeToast, removeHiddenUngrouped,
       moveFirstText, moveLastText, moveLastIsNew, prefillChecked, moveClosed, manageOpenFromMove,
-      moreChipLabel, chipMenuActs, activeAfterChipMore,
+      hasMoreChip,
       addModalOpen, addTitle, addRowCount: addRows.length, alreadyDisabled, alreadyTag, ungroupedTag, confirmDisabledBefore,
       confirmTextAfterPick, g1AfterAdd, addToast, addModalClosed,
       manageExistingRowCount: manageExistingRows.length, createdPaths: createdGroup?.paths ?? [], activeAfterNew, createdId: createdGroup?.id ?? "",
@@ -5367,14 +5359,12 @@ function groupAddRenderChecks(obs) {
     err(r) || `first=「${r?.moveFirstText}」 last=「${r?.moveLastText}/${r?.moveLastIsNew}」 prefill=${r?.prefillChecked} closed=${r?.moveClosed} manage=${r?.manageOpenFromMove}`,
   );
   add(
-    "场景 GA（D3）：选中态 chip ⋯ aria=管理分组「工作」，点开同一锚定菜单（重命名/上移/下移/添加工作区/删除）且不切 tab",
-    r?.moreChipLabel === "管理分组「工作」" &&
-      Array.isArray(r?.chipMenuActs) && r.chipMenuActs.join(",") === "rename,up,down,add-workspaces,delete" &&
-      r?.activeAfterChipMore === "g1",
-    err(r) || `label=「${r?.moreChipLabel}」 acts=${JSON.stringify(r?.chipMenuActs)} active=${r?.activeAfterChipMore}`,
+    "场景 GA（无 ⋯）：选中态 chip 不渲染 ⋯（管理入口只走右键/长按）",
+    r?.hasMoreChip === false,
+    err(r) || `hasMore=${r?.hasMoreChip}`,
   );
   add(
-    "场景 GA（添加工作区多选）：从分组 ⋯「添加工作区…」打开弹层；已在组项置灰标「已在「工作」」；勾选 1 项确认批量移入、更新分组、toast 数量、关层",
+    "场景 GA（添加工作区多选）：从分组右键「添加工作区…」打开弹层；已在组项置灰标「已在「工作」」；勾选 1 项确认批量移入、更新分组、toast 数量、关层",
     r?.addModalOpen === true && r?.addTitle === "添加工作区到「工作」" && r?.addRowCount === 3 &&
       r?.alreadyDisabled === true && r?.alreadyTag === "已在「工作」" && r?.ungroupedTag === "未分组" &&
       r?.confirmDisabledBefore === true && r?.confirmTextAfterPick === "添加到分组（1）" &&

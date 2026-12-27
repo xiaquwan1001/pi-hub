@@ -454,25 +454,13 @@ async function behaviorChecks() {
     closeMenu();
     add("Esc 关闭锚定菜单", menu() !== null && menu().hidden === true);
 
-    // 1b) D3：选中态自定义组 chip 右侧出现 ⋯（aria-label=管理分组「name」），点开同一锚定菜单且不切换 tab
+    // 1b) 分组 chip 不再渲染 ⋯（管理入口只走右键 / 长按）
     state.activeWorkspaceGroupTab = "g1";
     drawer.renderDrawer();
-    const moreBtn = host.children.find((c) => c.classList?.contains("group-tab-more")) ?? null;
-    const moreLabel = moreBtn?.getAttribute("aria-label") ?? "";
-    host.fire("click", { target: moreBtn });
-    const moreMenuOpen = menuVisible() && items().map((b) => b.dataset.groupTabAct).join(",") === "rename,up,down,add-workspaces,delete";
-    const activeAfterMore = state.activeWorkspaceGroupTab;
-    closeMenu();
     add(
-      "D3 选中态 chip ⋯：aria-label=管理分组「工作」，点击打开同一锚定菜单且不切换 tab",
-      Boolean(moreBtn) && moreLabel === t("drawer.groupManageNamed", { name: "工作" }) &&
-        moreBtn.getAttribute("aria-haspopup") === "menu" && moreMenuOpen && activeAfterMore === "g1",
-      `btn=${Boolean(moreBtn)} label=「${moreLabel}」 open=${moreMenuOpen} active=${activeAfterMore}`,
+      "选中态自定义组 chip 不渲染 ⋯（管理入口只走右键/长按）",
+      !host.children.some((c) => c.classList?.contains("group-tab-more")),
     );
-    // 未选中组不常驻 ⋯（仅选中态显示）
-    state.activeWorkspaceGroupTab = "__all__";
-    drawer.renderDrawer();
-    add("D3 未选中态自定义组 chip 不带 ⋯（只在选中态显示）", !host.children.some((c) => c.classList?.contains("group-tab-more")));
     state.activeWorkspaceGroupTab = "__all__";
     drawer.renderDrawer();
 

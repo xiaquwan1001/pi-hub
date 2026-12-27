@@ -5014,26 +5014,6 @@ dialog.modal:not([open]) {
 .group-tab-rename-input:focus {
   outline: none;
 }
-/* web-group-ux-r2 D3：选中态自定义分组 chip 右侧的 ⋯（同锚定菜单，点击区 ≥32px）。 */
-.group-tab-more {
-  flex: 0 0 auto;
-  min-width: 32px;
-  min-height: 32px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-dim);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-.group-tab-more:hover,
-.group-tab-more:focus-visible {
-  color: var(--fg);
-  border-color: var(--accent);
-}
-
 /* 已有工作区多选器（添加工作区弹层 + 新建分组弹层「已有工作区」段） */
 .group-pick-checks {
   gap: 4px;

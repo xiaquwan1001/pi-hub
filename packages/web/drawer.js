@@ -323,8 +323,8 @@ let inactiveSectionExpanded = false;
 /**
  * 分组切换条（workspace-groups-r1 + web-group-ux-r1 + web-group-ux-r2）：`未分组` + 自定义组（按序）+ 末尾「＋ 新建分组」按钮。
  * 「未分组」只列未归属任何自定义分组的工作区（已归属分组的不再重复出现在它里面），不画旧的未分组 chip。
- * 选中态自定义组 chip 右侧带 ⋯（D3，aria-label=管理分组「name」，点开同一锚定菜单，不切换 tab）。
- * 只造 DOM；点击由 sessions.js#bindSessions 在稳定容器上委托；⋯ / 右键 / 长按由 group-dialog.js 接线。
+ * 选中态自定义组 chip 不渲染 ⋯（管理入口只走右键 / 长按）。
+ * 只造 DOM；点击由 sessions.js#bindSessions 在稳定容器上委托；右键 / 长按由 group-dialog.js 接线。
  * 每个 chip 可挂状态指示点（与组头同一把尺子，不自动切 tab）：组内有活跃会话 → 蓝点；
  * 否则有已完成未读 → 绿点（活跃压过未读）。
  */
@@ -365,18 +365,6 @@ function renderGroupTabs({ searching }) {
       btn.append(dot);
     }
     host.append(btn);
-    if (group && tab.id === current) {
-      const more = document.createElement("button");
-      more.type = "button";
-      more.className = "group-tab-more";
-      more.dataset.groupTabMore = tab.id;
-      more.textContent = "⋯";
-      const moreLabel = t("drawer.groupManageNamed", { name: group.name });
-      more.title = moreLabel;
-      more.setAttribute("aria-label", moreLabel);
-      more.setAttribute("aria-haspopup", "menu");
-      host.append(more);
-    }
   }
   const create = document.createElement("button");
   create.type = "button";
