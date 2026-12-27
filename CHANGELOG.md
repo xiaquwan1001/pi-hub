@@ -1,5 +1,16 @@
 # 变更记录（pi-hub）
 
+## v0.85.6 — 2026-12-27（冷启动竞态：prompt 被 session_start 注入抢跑时自动带 `streamingBehavior=steer` 重投一次）
+
+> 矩阵行 | 1 | 0.85.6 | 0.85.6 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。
+
+- **`POST /v1/sessions/:id/prompt`**：不活跃会话被发言唤醒时，扩展会在 `session_start` 先注入离线消息
+  （mailbox pending 认领 / auto_bg 收货），pi 可能已进入 streaming；网页客户端以为空闲未带 `streamingBehavior`，
+  pi 以 `Agent is already processing...` 拒绝（发生在入队前、无副作用）。服务端识别该拒绝后按默认 `steer`
+  语义补 `streamingBehavior:"steer"` 重投一次并记 `recordQueueUserText(kind=steering)`；其它拒绝仍 409 `prompt_rejected`。
+- **测试**：`test/queue-move.mjs` 新增 L10b（busy 拒 → 200 + 重投带 steer）与 L10c（非 busy 拒绝不重投仍 409）。
+- **验收**：`node test/queue-move.mjs` QUEUE-MOVE: OK。
+
 ## v0.85.5 — 2026-12-27（合并三条 web 修复工作树：子代理状态口径 / 交互抽屉排序冻结 / 文件夹统一选择弹层）
 
 > 矩阵行 | 1 | 0.85.5 | 0.85.5 | 0.67.0 |；protocolVersion 仍 1；契约计数 93 端点 / 40 事件 / 149 错误码。

@@ -4048,11 +4048,32 @@ export function createHubServer({
             // 所以这里不能用默认 30s（否则客户端还没看到 ui_request 就收到 409 prompt_rejected）。
             // session_locked 要原样透出：写前会问一次 owner 指针；桌面这时已经占着就不能闷成 prompt_rejected。
             // 带 streamingBehavior = 会往队列写 ⇒ 持 per-session 队列锁（短窗口，DESIGN §4.4）。
-            const runPrompt = () => session.command("prompt", payload, { timeoutMs: 5 * 60 * 1000 });
-            const data = await (streamingBehavior ? runQueueWriteWindow(session, runPrompt) : runPrompt()).catch((err) => {
-              if (err.code === "session_locked") throw new HttpError(409, err.message, "session_locked");
-              throw new HttpError(409, err.message, "prompt_rejected");
-            });
+            const runPrompt = (override) =>
+              session.command("prompt", override ?? payload, { timeoutMs: 5 * 60 * 1000 });
+            const mapPromptError = (err) => {
+              if (err.code === "session_locked") return new HttpError(409, err.message, "session_locked");
+              return new HttpError(409, err.message, "prompt_rejected");
+            };
+            let data;
+            try {
+              data = await (streamingBehavior ? runQueueWriteWindow(session, () => runPrompt()) : runPrompt());
+            } catch (err) {
+              // 冷启动竞态：会话刚被这条 prompt 唤醒时，扩展会在 session_start 里先注入离线消息
+              // （mailbox pending 认领 / auto_bg 收货等），pi 可能已进入 streaming；客户端此刻以为
+              // 会话空闲，没带 streamingBehavior，pi 的 prompt 会以 "Agent is already processing" 拒绝。
+              // 该拒绝发生在入队前（无副作用），按网页默认的 steer 语义重投一次，别把用户发言丢掉。
+              const busyRejection =
+                !streamingBehavior && /already processing/i.test(String(err?.message ?? ""));
+              if (!busyRejection) throw mapPromptError(err);
+              if (streamingBehavior === undefined) {
+                recordQueueUserText(ensureQueueState(session), payload.message, "steering", images);
+              }
+              try {
+                data = await runQueueWriteWindow(session, () => runPrompt({ ...payload, streamingBehavior: "steer" }));
+              } catch (retryErr) {
+                throw mapPromptError(retryErr);
+              }
+            }
             // 列表标题：未命名会话显示首条用户消息（只在还没有首条时写入）。
             session.noteUserText(text);
             // 只增字段（peek-mode-r1）：走到这里说明写权在本 hub（可能刚 auto-upgrade 掉一个

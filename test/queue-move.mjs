@@ -1433,6 +1433,49 @@ const callsText = (s) => s.calls.map((c) => `${c.name}:${c.message ?? ""}`);
     );
   }
 
+  // L10b 冷启动竞态：首次 prompt 因「Agent is already processing」被拒 ⇒ 自动带 streamingBehavior=steer 重投一次
+  {
+    const id = `s-prompt-busy-race-${++seq}`;
+    const s = await openLive(id);
+    s.commandOverride = async (_s, name, payload) => {
+      if (name !== "prompt") return undefined;
+      if (!payload.streamingBehavior) {
+        throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+      }
+      return { disposition: "queued" };
+    };
+    const r = await api("POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text: "冷启动时用户发言" });
+    const prompts = s.calls.filter((c) => c.name === "prompt").map((c) => ({ ...c.payload }));
+    const entry = queueStateOf(s).userTexts.find((e) => e.text === "冷启动时用户发言");
+    check(
+      "L10b 冷启动竞态 prompt 被 busy 拒后自动带 streamingBehavior=steer 重投（200 不丢发言）",
+      r.status === 200 &&
+        prompts.length === 2 &&
+        !prompts[0].streamingBehavior &&
+        prompts[1].streamingBehavior === "steer" &&
+        prompts[1].message === "冷启动时用户发言" &&
+        entry?.kind === "steering",
+      `${r.status} ${pick(prompts)} entry=${pick(entry)}`,
+    );
+  }
+
+  // L10c 阴控：非 busy 的 prompt 拒绝仍按 409 prompt_rejected 返回，不重投
+  {
+    const id = `s-prompt-busy-neg-${++seq}`;
+    const s = await openLive(id);
+    s.commandOverride = async (_s, name) => {
+      if (name === "prompt") throw new Error("model auth missing");
+      return undefined;
+    };
+    const r = await api("POST", `/v1/sessions/${encodeURIComponent(id)}/prompt`, { text: "别重投我" });
+    const prompts = s.calls.filter((c) => c.name === "prompt");
+    check(
+      "L10c 阴控：非 busy 拒绝不重投，仍 409 prompt_rejected",
+      r.status === 409 && r.body?.error?.code === "prompt_rejected" && prompts.length === 1,
+      `${r.status} ${pick(r.body)} calls=${prompts.length}`,
+    );
+  }
+
   // L11 pi-session #holdUserMessage 重入时先释放冲刷旧 hold，不得清空 heldRecs 丢缓冲
   {
     const src = fs.readFileSync(path.join(SRC_DIR, "pi-session.mjs"), "utf8");
