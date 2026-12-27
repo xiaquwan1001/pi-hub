@@ -103,7 +103,13 @@ function closeOnEscape(event) {
   if (event?.key === "Escape") closeAnchoredPopup();
 }
 
-function closeOnWindowChange() {
+function closeOnWindowChange(event) {
+  // 浮层自身内部滚动（长清单/拖滚动条）不应被当成页面滚动而关掉；
+  // scroll 捕获阶段会收到所有后代滚动元素的事件，只忽略落在当前浮层内的。
+  if (event?.type === "scroll" && active?.el) {
+    const target = event.target;
+    if (target === active.el || active.el.contains?.(target)) return;
+  }
   closeAnchoredPopup();
 }
 

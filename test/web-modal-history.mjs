@@ -348,6 +348,9 @@ class FakeEl {
     globalThis.document.activeElement = this;
   }
   closest() { return null; }
+  contains(node) {
+    return node === this || this.children.some((child) => child === node || child.contains?.(node));
+  }
   querySelector() { return null; }
   querySelectorAll() { return this.focusables; }
   async fire(type, event = { preventDefault() {}, stopPropagation() {} }) {
@@ -761,6 +764,24 @@ resetModals();
     "假 DOM：F2 Popover 能力存在走 popover=manual + showPopover/hidePopover；能力缺失回退手动定位/hidden（关闭清属性）",
     popoverOpen && popoverClose && fallbackOpen && fallbackClose,
     `open=${popoverOpen} close=${popoverClose} fbOpen=${fallbackOpen} fbClose=${fallbackClose}`,
+  );
+  // 浮层内部滚动（长清单/拖滚动条）不关；浮层外滚动仍关（回归：子代理面板无法滚动）
+  const scrollPopup = makePopupEl();
+  const innerList = new FakeEl("div");
+  scrollPopup.append(innerList);
+  popupMod.openAnchoredPopup(scrollPopup, anchorEl, { place: "below" });
+  dispatchWindow("scroll", { type: "scroll", target: innerList });
+  const innerScrollKeepsOpen = scrollPopup.hidden === false && popupMod.currentAnchoredPopup() === scrollPopup;
+  dispatchWindow("scroll", { type: "scroll", target: documentStub.body });
+  const outerScrollCloses = scrollPopup.hidden === true && popupMod.currentAnchoredPopup() === null;
+  const blurPopup = makePopupEl();
+  popupMod.openAnchoredPopup(blurPopup, anchorEl, { place: "below" });
+  dispatchWindow("blur", { type: "blur", target: window });
+  const blurCloses = blurPopup.hidden === true && popupMod.currentAnchoredPopup() === null;
+  check(
+    "假 DOM：浮层内部滚动保持打开、外部滚动与窗口 blur 仍关闭",
+    innerScrollKeepsOpen && outerScrollCloses && blurCloses,
+    `inner=${innerScrollKeepsOpen} outer=${outerScrollCloses} blur=${blurCloses}`,
   );
 }
 
