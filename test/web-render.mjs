@@ -7911,7 +7911,7 @@ const LOCALE_EMPTY_EN_ROOT = SELFTEST
 // `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
 // 阴性控制（user-todo-20261220-r2 N4，P2-3）：提交成功路径不写 localWorkspaces ⇒ 场景 N4 必红。
 const N4_NO_LOCAL_SAVE_ROOT = SELFTEST
-  ? doctoredWebRoot("group-dialog.js", "  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));\n", "")
+  ? doctoredWebRoot("group-add-dialog.js", "  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));\n", "")
   : null;
 // 阴性控制（user-todo-20261220-r2 N5）：每轮操作按钮改回文字 label / 朗读不切 Stop / 撤回本轮 aria 不更新 ⇒ 场景 N5 必红。
 const N5_TEXT_LABEL_BUG_ROOT = SELFTEST
@@ -7938,7 +7938,7 @@ const RW_FORK_BUG_ROOT = SELFTEST
 const RW_NO_STREAM_GUARD_ROOT = SELFTEST
   ? doctoredWebRoot(
     "rewind-points.js",
-    '  if (streaming) return { action: "blocked", messageKey: "rewind.confirmBusy" };\n',
+    '  if (streaming && !attachRewind) return { action: "blocked", messageKey: "rewind.confirmBusy" };\n',
     "",
   )
   : null;
