@@ -8,7 +8,6 @@ import path from "node:path";
 
 import {
   BUILTIN_COMMANDS,
-  EXTENSION_SUBCOMMANDS,
   NativeCommandError,
   builtinCommandRows,
   checkNativeCommand,
@@ -478,7 +477,7 @@ check(
   check("反向样本复原：clone 恢复后 /clone 又能执行", again.ok === true && again.command === "clone");
 }
 
-// ---------- ⑧ slash-subcommand-r1：扩展命令解析 / subcommands 只增字段 / 路由透传 ----------
+// ---------- ⑧ D22 Phase 1A：扩展命令解析 / /v1/commands 纯透传（不造插件子命令） ----------
 {
   const ext = [
     { name: "auto", description: "pi-auto 开关：/auto on|off|status", source: "extension", sourceInfo: { path: "/p" } },
@@ -506,35 +505,60 @@ check(
   );
 
   const merged = mergeCommands(ext);
+  const builtinCount = builtinCommandRows().length;
+  check(
+    "mergeCommands：builtin 行在前 + get_commands 行原样返回（整行深等）",
+    merged.length === builtinCount + ext.length &&
+      merged.slice(0, builtinCount).every((c) => c.source === "builtin") &&
+      ext.every((row, i) => JSON.stringify(merged[builtinCount + i]) === JSON.stringify(row)),
+    JSON.stringify(merged.slice(builtinCount)),
+  );
   const autoRow = merged.find((c) => c.name === "auto" && c.source === "extension");
   const fooRow = merged.find((c) => c.name === "foo" && c.source === "extension");
   const skillRow = merged.find((c) => c.name === "skill:review");
   check(
-    "mergeCommands：/auto 只增 subcommands（on/off/status），原字段不动",
-    Array.isArray(autoRow?.subcommands) &&
-      autoRow.subcommands.map((x) => x.value).join(",") === "on,off,status" &&
-      autoRow.description === "pi-auto 开关：/auto on|off|status" &&
-      autoRow.source === "extension" &&
-      JSON.stringify(autoRow.sourceInfo) === JSON.stringify(ext[0].sourceInfo),
-    JSON.stringify(autoRow),
+    "mergeCommands：不附加任何插件子命令（宿主未给则无 subcommands 字段）",
+    autoRow && autoRow.subcommands === undefined && fooRow && fooRow.subcommands === undefined,
+    JSON.stringify({ auto: autoRow, foo: fooRow }),
+  );
+  checkWithBadSample(
+    "坏样本：若实现给 /auto 附加了 subcommands 必须判红",
+    (out) => out.find((c) => c.name === "auto")?.subcommands === undefined,
+    merged,
+    merged.map((c) => (c.name === "auto" ? { ...c, subcommands: [{ value: "on" }] } : c)),
   );
   check(
-    "mergeCommands：未登记扩展项 / skill / prompt 不加 subcommands、形状原样",
-    fooRow && fooRow.subcommands === undefined && skillRow && JSON.stringify(skillRow) === JSON.stringify(ext[2]),
+    "mergeCommands：未受影响行（skill/prompt）形状原样",
+    skillRow && JSON.stringify(skillRow) === JSON.stringify(ext[2]),
   );
+
+  const hostRows = [
+    { name: "auto", source: "extension", subcommands: [{ value: "custom", description: "来自宿主" }], additiveField: 42 },
+  ];
+  const hostMerged = mergeCommands(hostRows);
+  const hostAuto = hostMerged.find((c) => c.name === "auto" && c.source === "extension");
   check(
-    "mergeCommands：扩展行自带合法 subcommands 时原样保留（未来 pi 透出不覆盖）",
-    JSON.stringify(
-      mergeCommands([{ name: "auto", source: "extension", subcommands: [{ value: "custom" }] }]).slice(-1)[0].subcommands,
-    ) === JSON.stringify([{ value: "custom" }]),
+    "mergeCommands：宿主行自带 subcommands 或其它 additive 字段原样保留、不覆盖",
+    JSON.stringify(hostAuto) === JSON.stringify(hostRows[0]),
+    JSON.stringify(hostAuto),
   );
-  check("EXTENSION_SUBCOMMANDS 静态表含 auto on/off/status 与 timer list/cancel", EXTENSION_SUBCOMMANDS.auto.map((x) => x.value).join(",") === "on,off,status" && EXTENSION_SUBCOMMANDS.timer.map((x) => x.value).join(",") === "list,cancel");
+  checkWithBadSample(
+    "坏样本：若实现覆盖宿主 subcommands 必须判红",
+    (out) => JSON.stringify(out.find((c) => c.name === "auto")?.subcommands) === JSON.stringify([{ value: "custom", description: "来自宿主" }]),
+    hostMerged,
+    hostMerged.map((c) => (c.name === "auto" ? { ...c, subcommands: [{ value: "on" }] } : c)),
+  );
+
   const serverSrcNow = fs.readFileSync(path.resolve(import.meta.dirname, "../src/server.mjs"), "utf8");
   check(
-    "server 路由接线：/command 走 parseExtensionCommand 且把完整文本作为 prompt.message 透传",
+    "server 路由接线：/command 走 parseExtensionCommand 且把 trimmed 整段文本作为 prompt.message 透传",
     /parseExtensionCommand\(/.test(serverSrcNow) &&
       /session\.command\("prompt", \{ message: trimmed \}/.test(serverSrcNow) &&
       /source: "extension"/.test(serverSrcNow),
+  );
+  check(
+    "server listCommands 不再裁剪宿主行字段（subcommands 等 additive 字段可透传）",
+    !/description: c\.description \?\? null/.test(serverSrcNow),
   );
   checkWithBadSample(
     "坏样本：server 去掉 parseExtensionCommand 调用必须不满足接线断言",
@@ -555,9 +579,10 @@ check(
 import readline from "node:readline";
 if (process.argv.includes("--version")) { process.stdout.write("9.9.9\\n"); process.exit(0); }
 const COMMANDS = [
-  { name: "auto", description: "pi-auto 开关：/auto on|off|status", source: "extension", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
+  { name: "auto", description: "pi-auto 开关：/auto on|off|status", source: "extension", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" }, subcommands: [{ value: "on", description: "开启" }, { value: "off" }], hostAdditive: "kept" },
   { name: "foo", description: "foo cmd", source: "extension", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
   { name: "skill:review", description: "审代码", source: "skill", sourceInfo: { path: "/tmp/fake", source: "test", scope: "user", origin: "top-level" } },
+  { name: "my-template", description: null, source: "prompt", sourceInfo: null },
 ];
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -665,10 +690,22 @@ rl.on("close", () => process.exit(0));
       JSON.stringify({ body: autoBare.body, prompts: prompts() }),
     );
 
+    const rawArgsText = '  /foo  on   "a b"  --x  ';
+    const rawArgs = await api("POST", `/v1/sessions/${sid}/command`, { text: rawArgsText });
+    check(
+      "⑨ 扩展命令参数原文透传（多空格/引号/子命令不被改写，trimmed 整段交 pi prompt）",
+      rawArgs.status === 200 &&
+        rawArgs.body?.command === "foo" &&
+        prompts().slice(-1)[0] === rawArgsText.trim(),
+      JSON.stringify({ status: rawArgs.status, body: rawArgs.body, last: prompts().slice(-1)[0] }),
+    );
+
     const unknown = await api("POST", `/v1/sessions/${sid}/command`, { text: "/nope x" });
     check("⑨ 未知 /nope x → 400 unknown_native_command（不误转发）", unknown.status === 400 && unknown.body?.error?.code === "unknown_native_command", JSON.stringify(unknown.body));
     const skill = await api("POST", `/v1/sessions/${sid}/command`, { text: "/skill:review x" });
     check("⑨ skill 行不是扩展命令 → 400 unknown_native_command", skill.status === 400 && skill.body?.error?.code === "unknown_native_command", JSON.stringify(skill.body));
+    const promptRow = await api("POST", `/v1/sessions/${sid}/command`, { text: "/my-template x" });
+    check("⑨ prompt 模板行不是扩展命令 → 400 unknown_native_command", promptRow.status === 400 && promptRow.body?.error?.code === "unknown_native_command", JSON.stringify(promptRow.body));
     const notSlash = await api("POST", `/v1/sessions/${sid}/command`, { text: "hello /auto on" });
     check("⑨ 不以 / 开头 → 400 invalid_command_text", notSlash.status === 400 && notSlash.body?.error?.code === "invalid_command_text", JSON.stringify(notSlash.body));
     const unsupported = await api("POST", `/v1/sessions/${sid}/command`, { text: "/share" });
@@ -690,15 +727,17 @@ rl.on("close", () => process.exit(0));
     const cmds = await api("GET", "/v1/commands");
     const autoRow = cmds.body?.commands?.find((c) => c.name === "auto");
     check(
-      "⑨ GET /v1/commands → /auto 扩展行只增 subcommands（on/off/status）",
+      "⑨ GET /v1/commands → 宿主行自带 subcommands/additive 字段原样透传",
       cmds.status === 200 &&
         cmds.body.commands[0]?.source === "builtin" &&
-        Array.isArray(autoRow?.subcommands) &&
-        autoRow.subcommands.map((x) => x.value).join(",") === "on,off,status",
+        JSON.stringify(autoRow?.subcommands) === JSON.stringify([{ value: "on", description: "开启" }, { value: "off" }]) &&
+        autoRow?.hostAdditive === "kept",
       JSON.stringify(autoRow),
     );
     const fooRow = cmds.body?.commands?.find((c) => c.name === "foo");
-    check("⑨ GET /v1/commands → 未登记扩展命令不加 subcommands", Boolean(fooRow) && fooRow.subcommands === undefined, JSON.stringify(fooRow));
+    check("⑨ GET /v1/commands → 宿主未给 subcommands 则不带字段（hub 不附加）", Boolean(fooRow) && fooRow.subcommands === undefined, JSON.stringify(fooRow));
+    const templateRow = cmds.body?.commands?.find((c) => c.name === "my-template");
+    check("⑨ GET /v1/commands → prompt 行原样透传（source/description/sourceInfo）", JSON.stringify(templateRow) === JSON.stringify({ name: "my-template", description: null, source: "prompt", sourceInfo: null }), JSON.stringify(templateRow));
   } finally {
     await hub.close();
     fs.rmSync(tmp, { recursive: true, force: true });

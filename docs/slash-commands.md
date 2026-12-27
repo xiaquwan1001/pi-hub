@@ -1,6 +1,6 @@
 # 斜杠命令（网页 / 手机端）
 
-口径真源：`packages/web/model-update.js`（客户端路由与补全）、`src/native-commands.mjs`（内置命令表 + 插件子命令表）、
+口径真源：`packages/web/model-update.js`（客户端路由与补全）、`src/native-commands.mjs`（内置命令表；`/v1/commands` 纯透传 `get_commands`）、
 `src/server.mjs`（`/v1/commands` / `/v1/sessions/:id/command`）。协议字段见 `docs/PROTOCOL.md`。
 
 ## 路由（什么走命令、什么走普通消息）
@@ -19,13 +19,13 @@
 
 ## 子命令补全
 
-- 输入 `/auto ` 或 `/auto o`：弹出该命令的子命令候选（来自 `/v1/commands` 的只增字段 `subcommands`），
-  前缀过滤、去重、坏元数据（缺字段/非数组/空串/含空白 value）一律降级为空表不抛错。
-- 选中后补全为 `/auto <子命令> `（尾随空格，可继续输入参数），不立即发送；再按 Enter/发送才执行。
+- 子命令元数据只来自 pi 宿主 `get_commands` 透传：`/v1/commands` 的 `subcommands` 是 additive 透传字段，
+  宿主行自带 `subcommands` 时原样保留；宿主不返回时不带该字段。**hub 不再维护任何插件子命令表**
+  （不附加、不覆盖、不改写任何插件行字段）。
+- 宿主通用补全 RPC 落地前，客户端只展示命令名/描述，宁缺勿造：收到 `subcommands` 时按既有口径做
+  前缀过滤、去重，坏元数据（缺字段/非数组/空串/含空白 value）一律降级为空表不抛错；没有 `subcommands`
+  （老服务端或命令表拉取失败）时就只剩命令名/描述，行为不回归。
+- 输入 `/auto ` 或 `/auto o` 若服务端给了 `subcommands`：弹出该命令的子命令候选；选中后补全为
+  `/auto <子命令> `（尾随空格，可继续输入参数），不立即发送；再按 Enter/发送才执行。
 - 已有后续参数（如 `/auto on more`）不再弹子命令候选。内置命令的既有命令名补全（`/` 开头、行首或空白后）
   与 `unsupported` 不占候选位的口径不回归。
-- 元数据来源：pi RPC `get_commands` 对扩展命令只回 `{name, description, source, sourceInfo}`，不暴露
-  `getArgumentCompletions`（pi-auto 本身也未注册）；子命令只写在 description 文案里。因此 hub 在
-  `src/native-commands.mjs` 维护静态表 `EXTENSION_SUBCOMMANDS`，由 `mergeCommands` 附加到对应扩展行；
-  若 pi 将来在 `get_commands` 行里自带合法 `subcommands`，`mergeCommands` 原样保留不覆盖。
-- 老服务端（无 `subcommands`）或命令表拉取失败：只剩命令名候选，`/auto ` 不弹子命令候选，行为不回归。

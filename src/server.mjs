@@ -358,12 +358,8 @@ let commandsCache = { at: 0, value: null };
 async function listCommands() {
   if (Date.now() - commandsCache.at < 5 * 60 * 1000 && commandsCache.value) return commandsCache.value;
   const data = await rpcOnce("get_commands", {}, { timeoutMs: 30000 });
-  const commands = (data?.commands ?? []).map((c) => ({
-    name: c.name,
-    description: c.description ?? null,
-    source: c.source ?? null,
-    sourceInfo: c.sourceInfo ?? null,
-  }));
+  // 原样保留宿主行字段（含 additive 字段如 subcommands）：/v1/commands 只做纯透传。
+  const commands = (data?.commands ?? []).map((c) => (c && typeof c === "object" ? { ...c } : c));
   commandsCache = { at: Date.now(), value: commands };
   return commands;
 }
