@@ -71,6 +71,10 @@ import {
   workspaceSortLabel,
   workspaceSortShortLabel,
   touchRecentWorkspace,
+  touchRecentSession,
+  applyFrozenWorkspaceOrder,
+  orderInteractionGroupRows,
+  rowIsActive,
   compareWorkspaceGroupsBy,
   statsUsageRows,
   thinkingLevelLabel,
@@ -862,6 +866,27 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
       return JSON.stringify(order(rows, mode)) === JSON.stringify(order([...rows].reverse(), mode));
     }));
   check("X7 compareWorkspaceGroupsBy 同组返回 0", compareWorkspaceGroupsBy("size", g("/a", 1), g("/a", 1), {}) === 0);
+
+  // ---------- interaction 档固定排序（按分组/展开折叠提交，不随选择/实时帧抖动） ----------
+  const rowA = { id: "a", updatedAt: "2026-01-01T00:00:00.000Z", live: true, status: "running", lastStatus: "running" };
+  const rowB = { id: "b", updatedAt: "2026-02-01T00:00:00.000Z", live: false, lastStatus: "done" };
+  const rowC = { id: "c", updatedAt: "2026-03-01T00:00:00.000Z", live: false, lastStatus: "done" };
+  check("interaction 排序固定在纯函数：活跃先于完成 + 活跃按交互 LRU",
+    rowIsActive(rowA) && !rowIsActive(rowB) &&
+      orderInteractionGroupRows([rowC, rowB, rowA], [], { interactionSessionOrder: ["a"] }).rows.map((r) => r.id).join(",") === "a,c,b");
+  check("interaction 冻结行序不移动已有行（新行按比较器插入）",
+    orderInteractionGroupRows(
+      [rowC, rowA, { ...rowA, id: "new", updatedAt: "2026-04-01T00:00:00.000Z" }, rowB],
+      ["b", "c", "a"],
+      {},
+    ).order.join(",") === "new,b,c,a");
+  check("applyFrozenWorkspaceOrder：快照内保序、新组追加、未分类最后",
+    applyFrozenWorkspaceOrder(
+      [{ path: "/a" }, { path: "/z" }, { path: "/b" }, { path: "" }],
+      ["/b", "/a"],
+    ).map((x) => x.path).join(",") === "/b,/a,/z,");
+  check("touchRecentSession：LRU 去重与空值忽略",
+    touchRecentSession(["a", "b"], "b").join(",") === "b,a" && touchRecentSession(["a"], "").join(",") === "a");
   // R4 新口径（PLAN §3 W1）：`[模型] · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`；
   // 没有 stopReason 段，上下文写「tokens/窗口档位」而不是百分比
   check("turnUsageText 取真实字段且按 R4 字段序（耗时·缓存命中·上下文·速率·费用）",

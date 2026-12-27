@@ -10,6 +10,7 @@
 import { $, state, unstore } from "./state.js";
 import { api, showError, toast } from "./net.js";
 import { renderDrawer, searchRowMatches } from "./drawer.js";
+import { rememberRecentSession } from "./drawer-order.js";
 import { loadSessions } from "./sessions.js";
 import { resetToEmptyView } from "./session-delete.js";
 import { historyPageQuery } from "./model-view.js";
@@ -43,6 +44,7 @@ export function startSessionSelection(id) {
   state.sessionSelection = true;
   state.sessionSelectionCwd = normalizeWorkspacePath(row?.cwd ?? "");
   state.selectedSessionIds = new Set([...state.selectedSessionIds, id]);
+  rememberRecentSession(id);
   renderDrawer();
   syncSelectionUi();
 }
@@ -58,6 +60,7 @@ export function toggleSessionSelection(id) {
     return;
   }
   state.selectedSessionIds = next;
+  rememberRecentSession(id);
   renderDrawer();
   syncSelectionUi();
 }

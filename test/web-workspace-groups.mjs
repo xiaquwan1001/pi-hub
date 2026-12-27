@@ -181,7 +181,7 @@ check("J2 分组 tab 条接线：容器 + renderGroupTabs + 过滤接入 renderD
   drawer.includes("inactiveGroups.filter(inGroupTab)") &&
   drawer.includes("const tabs = workspaceGroupTabs(state.workspaceGroups);"));
 check("J3 排序与固定不回归：分组过滤在 pinnedFirst(sortWorkspaceGroups(...)) 之前",
-  drawer.indexOf("activeGroups = activeGroups.filter(inGroupTab);") < drawer.indexOf("activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups"));
+  drawer.indexOf("activeGroups = activeGroups.filter(inGroupTab);") < drawer.indexOf("activeGroups = pinnedFirst(orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups"));
 check("J4 搜索态忽略/隐藏分组 tab",
   drawer.includes('const groupTab = searching ? ALL_GROUP_TAB : resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);') &&
   drawer.includes("host.hidden = Boolean(searching);"));

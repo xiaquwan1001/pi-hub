@@ -13,6 +13,7 @@ import {
 import { ALL_GROUP_TAB, parseWorkspaceGroups, resolveGroupTab, serializeWorkspaceGroups } from "./workspace-groups.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { applyWorkspaceSortButton, renderDrawer } from "./drawer.js";
+import { invalidateInteractionOrder } from "./drawer-order.js";
 
 /**
  * 工作区排序三档的当前态（ui-r18 T3，X7）：从 localStorage 读一次，坏值回落 interaction。
@@ -71,6 +72,8 @@ export function resyncDrawerLocalState() {
   loadPinnedPrefsImpl();
   loadWorkspaceGroupPrefs();
   state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, ALL_GROUP_TAB);
+  // 显式刷新 = 展示顺序快照重建提交点。
+  invalidateInteractionOrder({ workspace: true, sessions: true });
 }
 
 /** 写回工作区自定义分组（唯一写入口：归一化 → state → localStorage）。 */
@@ -87,6 +90,7 @@ export function cycleWorkspaceSortMode() {
   state.workspaceSortMode = next;
   store(STORE_KEYS.workspaceSort, next);
   applyWorkspaceSortButton();
+  invalidateInteractionOrder({ workspace: true, sessions: true });
   renderDrawer();
   // dispatch-r12 §1.2d：排序键常驻长文案已去掉 ⇒ 切换时短暂气泡提示当前档位（约 1.5s 自动消失）。
   toast(workspaceSortLabel(next), 1500);

@@ -3,11 +3,23 @@
 // 与「会话怎么加载/切换/已读」是两件事，渲染搬出来，sessions.js 只剩会话生命周期。
 import { $, STORE_KEYS, state, store } from "./state.js";
 import {
-  DEFAULT_WORKSPACE_SORT, groupCollapsedText, guessHome, hasOlderSessions, LINEAGE_CHILD_SHOW_MAX, lineageBadge,
+  groupCollapsedText, guessHome, hasOlderSessions, LINEAGE_CHILD_SHOW_MAX, lineageBadge,
   lineageChildRestText, lineageCrumbs, newRowBadge, normalizeWorkspacePath, newestUnreadIdsByWorkspace, commitRecentActivity,
-  sortGroupRows, notifyTagOf, sessionBadgeText, sessionIndicator, shortSessionId, sortWorkspaceGroups, toggleCollapsedGroup,
+  notifyTagOf, sessionBadgeText, sessionIndicator, shortSessionId,
+  sortWorkspaceGroups, toggleCollapsedGroup,
   touchRecentWorkspace, workspaceHeader, workspacePreviewLimit, workspaceSortLabel, workspaceSortModeOf,
 } from "./model.js";
+import {
+  commitWorkspaceDisplayOrder,
+  groupSessions,
+  interactionSessionOrder,
+  interactionWorkspaceFrozen,
+  invalidateInteractionOrder,
+  orderWorkspaceGroupsForDisplay,
+  sessionDisplayOrderMap,
+  syncInteractionOrder,
+  workspaceDisplayOrderTab,
+} from "./drawer-order.js";
 import {
   hasOlderWorkspaces,
   inactiveSectionTitle,
@@ -65,6 +77,10 @@ import {
   SEARCH_BACKFILL_ZERO_STREAK_STOP,
 } from "./drawer-search.js";
 export {
+  invalidateInteractionOrder,
+  rememberRecentSession,
+} from "./drawer-order.js";
+export {
   initialSearchBackfill,
   nextSearchBackfill,
   recordSearchBackfillPage,
@@ -102,42 +118,6 @@ function rowTitle(row) {
 export function rowLabel(id, row = null) {
   const found = row ?? state.sessions.find((r) => r.id === id) ?? null;
   return rowTitle(found ?? { id }).slice(0, 20);
-}
-/**
- * 会话 → 工作区分组（W2）：分组键是**归一化 cwd**（与服务端 `normalizeWorkspacePath` 同一套 POSIX 折叠），
- * 组序交给 model.js 的 `sortWorkspaceGroups(groups, mode, ctx)`（ui-r18 T3 / 跨端 X7）：
- * 最近活跃 / 客户端交互 / 工作区体积三档，未分类固定最后。
- * 组头数字只用服务端 `/v1/workspaces.sessions`（磁盘行数口径）；接口不可达时 `sessions: null`，
- * 渲染端退回本地行数，**绝不**把 `sessions + live` 相加（同一 live 会话在两个计数器里各算一次，WEB-AUDIT P1-1）。
- * @param {Array<any>} sessions `/v1/sessions` 的行
- * @param {Array<any>} [workspaces] `/v1/workspaces.workspaces`（不可达时为空数组）
- * @param {{activePath?:string, recentWorkspaces?:string[], previousOrder?:string[]}} [ctx]
- */
-function groupSessions(sessions, workspaces = [], ctx = {}) {
-  const byPath = new Map();
-  for (const s of sessions) {
-    // 「未分类」组用空串当键：没有 cwd 的会话不知道属于哪个工作区（与服务端 `normalizeWorkspacePath` 的丢弃口径同源）
-    const path = normalizeWorkspacePath(s.cwd);
-    if (!byPath.has(path)) byPath.set(path, []);
-    byPath.get(path).push(s);
-  }
-  const server = new Map((workspaces ?? []).map((w) => [normalizeWorkspacePath(w?.path), w]));
-  const groups = [...byPath.entries()].map(([path, rows]) => {
-    const stat = server.get(path) ?? null;
-    const newest = rows.reduce((max, row) => Math.max(max, Date.parse(row.updatedAt) || 0), 0);
-    return {
-      path,
-      // 组头/新建会话用的 cwd：未分类组是空串，`workspaceHeader("")` 会给占位文案
-      cwd: path,
-      rows: workspaceSortModeOf(ctx.mode) === "recent"
-        ? pinnedFirst(sortGroupRows(rows, ctx), state.pinnedSessions, (row) => row.id)
-        : pinnedFirst(rows.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.pinnedSessions, (row) => row.id),
-      sessions: stat && Number.isFinite(Number(stat.sessions)) ? Number(stat.sessions) : null,
-      live: stat && Number.isFinite(Number(stat.live)) ? Number(stat.live) : null,
-      lastUsedAt: stat?.lastUsedAt ?? (newest ? new Date(newest).toISOString() : null),
-    };
-  });
-  return sortWorkspaceGroups(groups, ctx.mode ?? DEFAULT_WORKSPACE_SORT, ctx);
 }
 /** 排序键文案：无障碍名 = `排序：<label>`，tooltip 写清三档与当前档。
  * dispatch-r12 §1.2d：按钮本身只留图标（去掉常驻长文案），文案单一真源仍是 `workspaceSortLabel(mode)`；
@@ -290,7 +270,10 @@ function onSessionListClick(event) {
   if (all) {
     // dispatch-r11 W2：组内「加载更早会话」由 sessions.js#bindSessions 的组内委托发 cwd 分页请求
     if (all.classList.contains("group-older")) return;
-    state.expandedGroups.add(all.dataset.cwd ?? "");
+    const cwd = all.dataset.cwd ?? "";
+    state.expandedGroups.add(cwd);
+    // 工作区展开（显示全部）也属于展开折叠触发点：只重排该组会话。
+    invalidateInteractionOrder({ sessionPath: cwd });
     renderDrawer();
     return;
   }
@@ -395,6 +378,8 @@ export function renderDrawer() {
   const activePath = activeWorkspacePath();
   // workspace-groups-r1：搜索态忽略/隐藏分组 tab（搜索跨全部分组，G4）；非搜索态把选中 tab 归一化。
   const groupTab = searching ? ALL_GROUP_TAB : resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
+  // interaction 档展示顺序快照失效判据：排序档 / 分组视图切换（含直接赋 tab）⇒ 下次渲染重排。
+  syncInteractionOrder({ mode: state.workspaceSortMode, tab: groupTab, searching });
   // 最近活跃：只在绿色正式汇报出现/更新时提升（工作/工具调用不跳）；其余两档不入此状态。
   const recent = commitRecentActivity(state.recentActivity, state.sessions, { readAtMs: state.readAt, currentId: state.sessionId });
   state.recentActivity = recent.state;
@@ -409,6 +394,12 @@ export function renderDrawer() {
     previousOrder,
     recentSessionOrder: recent.state.order, recentSessionRanks: recent.state.ranks,
     recentWorkspaceRanks: recent.state.workspaceRanks,
+    // interaction 档组内固定调度输入：会话交互 LRU + 每组冻结顺序 + 当前 streaming/会话 id。
+    interactionSessionOrder: interactionSessionOrder(),
+    sessionDisplayOrder: sessionDisplayOrderMap(),
+    sessionId: state.sessionId,
+    streaming: Boolean(state.streaming),
+    pinnedSessions: state.pinnedSessions,
   };
   applyWorkspaceSortButton();
   renderGroupTabs({ searching });
@@ -441,17 +432,23 @@ export function renderDrawer() {
   let activeGroups = [...splitSessions.active, ...splitHits.active, ...splitWorkspaceOnly.active];
   // workspace-groups-r1 G3：先按分组 tab 过滤，再排序与固定置顶。
   activeGroups = activeGroups.filter(inGroupTab);
-  // 非搜索态把「/v1/workspaces 补出来的组头」并进同一套排序（三档 + 上一版组序兜底）；
-  // 搜索态维持既有顺序（会话命中在前、工作区命中在后）。
-  if (!searching) activeGroups = pinnedFirst(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path);
   const inactiveGroups = [...splitSessions.inactive, ...splitHits.inactive];
-  // 非搜索态：首屏还没载入会话的 inactive 工作区也要在折叠段露面（组头数字取服务端 /v1/workspaces 口径）。
   if (!searching) {
     for (const group of inactiveWorkspaceGroups(state.workspaces, sessionGroups.map((g) => g.path))) {
       inactiveGroups.push(group);
     }
     inactiveGroups.splice(0, inactiveGroups.length, ...inactiveGroups.filter(inGroupTab));
-    inactiveGroups.splice(0, inactiveGroups.length, ...pinnedFirst(sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx), state.pinnedWorkspaces, (g) => g.path));
+  }
+  const frozenState = interactionWorkspaceFrozen(sortCtx.mode, searching, [...activeGroups, ...inactiveGroups]);
+  // 非搜索态把「/v1/workspaces 补出来的组头」并进同一套排序（三档 + 上一版组序兜底）；
+  // 搜索态维持既有顺序（会话命中在前、工作区命中在后）。interaction 档优先复用展示顺序快照。
+  if (!searching) {
+    activeGroups = pinnedFirst(orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(activeGroups, sortCtx.mode, sortCtx), frozenState), state.pinnedWorkspaces, (g) => g.path);
+    const sortedInactive = orderWorkspaceGroupsForDisplay(sortWorkspaceGroups(inactiveGroups, sortCtx.mode, sortCtx), frozenState);
+    inactiveGroups.splice(0, inactiveGroups.length, ...pinnedFirst(sortedInactive, state.pinnedWorkspaces, (g) => g.path));
+  }
+  if (frozenState.eligible && (!frozenState.usable || workspaceDisplayOrderTab() !== groupTab)) {
+    commitWorkspaceDisplayOrder([...activeGroups, ...inactiveGroups].map((g) => g.path), groupTab);
   }
   const inactiveTotal = inactiveGroups.length;
   // web-group-ux-r2 §3⑤：自定义组 tab 内的可见集合（active + inactive，热区截断前）为 0 ⇒ 空组引导卡。
@@ -575,7 +572,9 @@ export function renderDrawer() {
       }
       state.collapsedGroups = toggleCollapsedGroup(state.collapsedGroups, group.cwd);
       store(STORE_KEYS.collapsedGroups, JSON.stringify(state.collapsedGroups));
-      applyCollapsed(state.collapsedGroups.includes(group.cwd));
+      // 工作区展开/折叠 = 该组会话重排触发点（工作区顺序快照保持不动）。
+      invalidateInteractionOrder({ sessionPath: group.cwd });
+      renderDrawer();
     });
     host.append(rows);
     // 预览分档（W1）：`total` 用本地 rows.length（本组实际能显示的行），与服务端的组头总数不是一个口径；
@@ -675,7 +674,10 @@ export function renderDrawer() {
     sectionHead.textContent = inactiveSectionTitle(inactiveTotal);
     sectionHead.addEventListener("click", () => {
       // 搜索态强制展开（与安卓 Ui.kt 搜索守卫同口径）：点段头不改显示，不做无效重画。
-      if (!searching) inactiveSectionExpanded = !inactiveSectionExpanded;
+      if (!searching) {
+        inactiveSectionExpanded = !inactiveSectionExpanded;
+        invalidateInteractionOrder({ sessions: true });
+      }
       renderDrawer();
     });
     list.append(sectionHead);

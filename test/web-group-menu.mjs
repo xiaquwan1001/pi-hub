@@ -658,8 +658,8 @@ if (!CHILD) {
     {
       label: "点当前组改回开中心管理弹窗（旧形状）",
       file: "sessions.js",
-      find: '    state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    renderDrawer();',
-      replace: '    const next = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    const current = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);\n    if (next !== "__all__" && next === current) {\n      openGroupManageDialog();\n      return;\n    }\n    state.activeWorkspaceGroupTab = next;\n    renderDrawer();',
+      find: '    state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    invalidateInteractionOrder({ workspace: true, sessions: true });\n    renderDrawer();',
+      replace: '    const next = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    const current = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);\n    if (next !== "__all__" && next === current) {\n      openGroupManageDialog();\n      return;\n    }\n    state.activeWorkspaceGroupTab = next;\n    invalidateInteractionOrder({ workspace: true, sessions: true });\n    renderDrawer();',
     },
     {
       label: "重命名改回 window.prompt（旧形状）",

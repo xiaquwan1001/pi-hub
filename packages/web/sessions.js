@@ -19,8 +19,8 @@ import { endpointPath } from "./protocol-path.js";
 import {
   FIRST_PAGE_LIMIT, hasOlderSessions, historyPageQuery, historyToItems, lastSessionCursor, mergeNewestPage,
   mergeSessionPages, modelValueCandidates, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
-  oldestEntryId, peekState, pickSessionModel, processFoldLabel, sessionTitle, setProcessFolded, touchRecentWorkspace,
-  workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
+  oldestEntryId, peekState, pickSessionModel, processFoldLabel, sessionTitle, setProcessFolded,
+  touchRecentWorkspace, workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
 } from "./model.js";
 import { groupPageOf, historyTsFloor, setGroupPage } from "./model-view.js";
 import { allReadAt, pruneReadAt, reconcileRefreshedSessions } from "./model-status.js";
@@ -37,7 +37,7 @@ import { parseWorkspaceGroups, resolveGroupTab, serializeWorkspaceGroups } from 
 import { applyLiveEvent, applyLiveSnapshot, applyLocalSessionStatus, patchDrawerLive } from "./live-status.js";
 import {
   applyWorkspaceSortButton,
-  bindDrawerList,
+  bindDrawerList, invalidateInteractionOrder, rememberRecentSession,
   initialSearchBackfill,
   nextSearchBackfill,
   recordSearchBackfillPage,
@@ -506,9 +506,9 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   const row = state.sessions.find((r) => r.id === id);
   if (row?.cwd) {
     state.recentWorkspaces = touchRecentWorkspace(state.recentWorkspaces, normalizeWorkspacePath(row.cwd));
-    // 交互顺序落盘（对齐安卓 prefs `recentCwds`）：升级/刷新后不重置回 path 字典序。
     store(STORE_KEYS.recentWorkspaces, serializeWorkspaceOrder(state.recentWorkspaces));
   }
+  if (id) rememberRecentSession(id);
   // 契约 A：打开/切换到被标记不活跃的工作区会话 = 原生「切换会话 = 重新活跃」：
   // 先 POST inactive:false 再按原路径打开（失败不阻断打开；刷新列表随后台回来把该组放回普通分组）。
   const revivePath = normalizeWorkspacePath(row?.cwd ?? "");
@@ -720,6 +720,7 @@ export function bindSessions() {
     if (!tab) return;
     event.stopPropagation();
     state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");
+    invalidateInteractionOrder({ workspace: true, sessions: true });
     renderDrawer();
   });
   // ui-r18 T3（X7）：工作区排序三档（最近活跃 / 客户端交互 / 工作区体积）循环切换。
@@ -743,6 +744,7 @@ export function bindSessions() {
     if (!cwd) return;
     // 首次翻页同时放开本地预览截断，否则拉回来的行仍被 workspacePreviewLimit 挡着看不见
     state.expandedGroups.add(cwd);
+    invalidateInteractionOrder({ sessionPath: cwd });
     loadSessions({ older: true, cwd }).catch((err) => toast(t("sessions.loadFailed", { message: err.message })));
   });
   // dispatch-r9 R1：× = 关掉本次页面的一级横幅（不取消数据、不阻止后续加载）；

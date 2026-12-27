@@ -30,6 +30,7 @@ import {
   serializePathList,
 } from "./workspaces.js";
 import { renderDrawer, saveWorkspaceGroups } from "./sessions.js";
+import { invalidateInteractionOrder } from "./drawer-order.js";
 import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
 import {
   openAddWorkspacesDialog,
@@ -347,6 +348,7 @@ function applyCreatedGroup(nextGroups, paths, input) {
   saveWorkspaceGroups(nextGroups);
   if (paths.length) registerLocalWorkspaces(paths);
   state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);
+  invalidateInteractionOrder({ workspace: true, sessions: true });
   if (input) input.value = "";
   clearGroupManageError();
   renderDrawer();

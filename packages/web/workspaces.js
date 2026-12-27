@@ -316,17 +316,29 @@ export function workspaceSortShortLabel(mode) {
 
 /** 客户端交互 LRU 上限（与 `touchRecentWorkspace` 缺省一致；对齐安卓 prefs `recentCwds` 语义）。 */
 export const RECENT_WORKSPACES_CAP = 12;
+/** 会话交互 LRU 上限（按工作区组内活跃会话排序输入，足够覆盖常用会话）。 */
+export const RECENT_SESSIONS_CAP = 64;
+
+/** 交互 LRU 公共实现：把 [key] 提到最前、去重、按上限裁剪（不改入参）。 */
+function touchRecentKey(list, key, cap) {
+  const current = Array.isArray(list) ? list : [];
+  const p = String(key ?? "").trim();
+  if (!p) return current.slice();
+  const limit = Math.max(1, Math.trunc(Number(cap) || 12));
+  return [p, ...current.filter((x) => x !== p)].slice(0, limit);
+}
 
 /**
  * 客户端最近交互顺序（LRU）：把 [path] 提到最前，去重，上限 [cap]。
  * 「按客户端最近交互排序」的唯一输入（与服务端时间戳无关）。纯函数（不改入参）。
  */
 export function touchRecentWorkspace(list, path, cap = 12) {
-  const current = Array.isArray(list) ? list : [];
-  const p = String(path ?? "").trim();
-  if (!p) return current.slice();
-  const limit = Math.max(1, Math.trunc(Number(cap) || 12));
-  return [p, ...current.filter((x) => x !== p)].slice(0, limit);
+  return touchRecentKey(list, path, cap);
+}
+
+/** 会话最近交互顺序（LRU，最近在前）：interaction 档组内活跃会话排序输入，纯函数（不改入参）。 */
+export function touchRecentSession(list, id, cap = RECENT_SESSIONS_CAP) {
+  return touchRecentKey(list, id, cap);
 }
 
 /**
@@ -487,6 +499,32 @@ export function compareWorkspaceGroups(a, b) {
  */
 export function sortWorkspaceGroups(groups, mode = DEFAULT_WORKSPACE_SORT, ctx = {}) {
   return [...(groups ?? [])].sort((a, b) => compareWorkspaceGroupsBy(mode, a, b, ctx));
+}
+
+/**
+ * 按冻结的展示顺序排列工作区分组（interaction 档快照，纯函数、不改入参）：
+ * - 快照里出现的组按快照下标排列；
+ * - 快照外的新组不插队（排在有快照的组之后，彼此按 path 升序）；未分类固定最后。
+ * 这样「只在分组视图切换/刷新时重排工作区」不因新会话、live 时间戳或选择会话而抖动。
+ */
+export function applyFrozenWorkspaceOrder(groups, frozenOrder = []) {
+  const rank = new Map();
+  (Array.isArray(frozenOrder) ? frozenOrder : []).forEach((raw, index) => {
+    const p = normalizeWorkspacePath(raw);
+    if (p && !rank.has(p)) rank.set(p, index);
+  });
+  return [...(Array.isArray(groups) ? groups : [])].sort((a, b) => {
+    const ap = normalizeWorkspacePath(a?.path);
+    const bp = normalizeWorkspacePath(b?.path);
+    const aUncategorized = !ap;
+    const bUncategorized = !bp;
+    if (aUncategorized !== bUncategorized) return aUncategorized ? 1 : -1;
+    const ar = rank.has(ap) ? rank.get(ap) : Number.POSITIVE_INFINITY;
+    const br = rank.has(bp) ? rank.get(bp) : Number.POSITIVE_INFINITY;
+    if (ar !== br) return ar - br;
+    if (ap === bp) return 0;
+    return ap < bp ? -1 : 1;
+  });
 }
 
 // ---------- 工作区「不活跃」标记（mobile-ux-r1 契约 A，服务端 `/v1/workspaces.inactive`） ----------
