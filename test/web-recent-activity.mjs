@@ -154,8 +154,8 @@ const row = (id, cwd, ms, extra = {}) => ({
       touchRecentSession(["a"], "") .join(",") === "a" &&
       RECENT_SESSIONS_CAP > 12);
 
-  // e) 刷新：失效目录/他主机目录立刻删除；工作区按当前排序状态重算
-  const allCwds = ["/w/a", "/w/b", "/stale/gone", "/host-b/only"];
+  // e) 刷新：失效目录/他主机目录立刻删除；自定义分组成员路径豁免（无会话新组目录不能被剪掉）；工作区按当前排序状态重算
+  const allCwds = ["/w/a", "/w/b", "/stale/gone", "/host-b/only", "/w/group-only"];
   const sessions = [row("a", "/w/a", 1000), row("b", "/w/b", 2000)];
   const rec = reconcileWorkspaceIndex({
     serverRows: [{ path: "/w/a" }, { path: "/w/b" }],
@@ -166,12 +166,12 @@ const row = (id, cwd, ms, extra = {}) => ({
     pinnedPaths: ["/host-b/only", "/w/a"],
     collapsedPaths: ["/stale/gone"],
     recentPaths: ["/stale/gone", "/w/b"],
-    groupPaths: ["/stale/gone", "/w/a", "/host-b/only"],
+    groupPaths: ["/w/group-only", "/w/a"],
   });
-  check("e) 刷新剔除不存在/他主机目录（local/hidden/pinned/collapsed/recent/group）",
-    rec.localPaths.join(",") === "/w/a,/w/b" && rec.hiddenPaths.join(",") === "/w/a" &&
+  check("e) 刷新剔除不存在/他主机目录，但自定义分组成员（即使无服务端行/会话）豁免保留",
+    rec.localPaths.join(",") === "/w/a,/w/b,/w/group-only" && rec.hiddenPaths.join(",") === "/w/a" &&
       rec.pinnedPaths.join(",") === "/w/a" && rec.collapsedPaths.length === 0 &&
-      rec.recentPaths.join(",") === "/w/b" && rec.groupPaths.join(",") === "/w/a");
+      rec.recentPaths.join(",") === "/w/b" && rec.groupPaths.join(",") === "/w/group-only,/w/a");
   const badKeepAll = allCwds.filter(Boolean);
   check("e) 阴控：不过滤的坏实现会保留 /stale/gone（与判据相反）", badKeepAll.includes("/stale/gone") && !rec.localPaths.includes("/stale/gone"));
 
@@ -198,11 +198,11 @@ const row = (id, cwd, ms, extra = {}) => ({
     localPaths: ["/host-a/proj", "/host-b/other"],
     pinnedPaths: ["/host-b/other"],
     recentPaths: ["/host-b/other", "/host-a/proj"],
-    groupPaths: ["/host-b/other"],
+    groupPaths: ["/host-a/proj"],
   });
   check("f) 主机隔离：本机空列表/他主机路径不串（只保留当前主机目录）",
     hostB.localPaths.join(",") === "/host-a/proj" && hostB.pinnedPaths.length === 0 &&
-      hostB.recentPaths.join(",") === "/host-a/proj" && hostB.groupPaths.length === 0);
+      hostB.recentPaths.join(",") === "/host-a/proj" && hostB.groupPaths.join(",") === "/host-a/proj");
 
   // g) 服务端工作区表不可信（workspaceData===null / supported===false）⇒ 一条索引都不删
   const untrusted = reconcileWorkspaceIndex({
@@ -420,6 +420,16 @@ const row = (id, cwd, ms, extra = {}) => ({
   const mergedNoSessions = mergeWorkspaceList(serverRows, localPaths, [], "/w/live").map((item) => item.path);
   check("合并列表：未提供 sessions（非会话列表调用）时不判本地占位（旧口径兼容），仍滤掉 exists=false",
     mergedNoSessions.includes("/w/local-only") && !mergedNoSessions.includes("/w/gone"));
+  // 回归（新建分组选了目录但未发言）：分组成员路径无服务端行/会话也保留，且不判 placeholder、刷新不剪掉。
+  const groupOnly = JSON.stringify(["/w/group-only", "/w/live"]);
+  const mergedGroup = mergeWorkspaceList(serverRows, groupOnly, [], "/w/live", sessions, ["/w/group-only"]).map((item) => item.path);
+  check("回归：分组成员路径即使无服务端行/无会话也进普通列表（不被当本地占位过滤）",
+    mergedGroup.includes("/w/group-only") && !mergedGroup.includes("/w/gone"));
+  const collectedGroup = collectMigratedWorkspaces({
+    serverRows, localPaths: groupOnly, sessions, activePath: "/w/live", trusted: true, groupPaths: ["/w/group-only"],
+  });
+  check("回归：分组成员路径不进已迁移/占位收集（不显示成「不存在的工作区」）",
+    !collectedGroup.some((item) => item.path === "/w/group-only"));
 
   const cleaned = cleanupWorkspaceIndex({
     dropPaths: ["/w/gone/", "/w/gone"],
@@ -497,8 +507,9 @@ const row = (id, cwd, ms, extra = {}) => ({
     /const mergedSessions = mergeSessionPages\(state\.sessions, incoming, \{ preferIncoming: true \}\);/.test(sessionsSrc) &&
       /state\.sessions = workspacesTrusted \? reconcileRefreshedSessions\(mergedSessions, incoming, serverRows, \{ activePath \}\) : mergedSessions;/.test(sessionsSrc) &&
       /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
-      /state\.workspaces = mergeWorkspaceList\(serverRows, localPaths, hiddenPaths, activePath, state\.sessions\);/.test(sessionsSrc) &&
-      /state\.migratedWorkspaces = collectMigratedWorkspaces\(\{ serverRows, localPaths, sessions: state\.sessions, activePath, trusted: workspacesTrusted \}\);/.test(sessionsSrc));
+      /groupPaths = workspaceGroupPaths\(state\.workspaceGroups\)/.test(sessionsSrc) &&
+      /state\.workspaces = mergeWorkspaceList\(serverRows, localPaths, hiddenPaths, activePath, state\.sessions, groupPaths\);/.test(sessionsSrc) &&
+      /state\.migratedWorkspaces = collectMigratedWorkspaces\(\{ serverRows, localPaths, sessions: state\.sessions, activePath, trusted: workspacesTrusted, groupPaths \}\);/.test(sessionsSrc));
   check("接线：state.js 初始化 migratedWorkspaces（首屏/无数据安全）",
     /migratedWorkspaces: \[\],/.test(stateSrc));
   check("接线：显式刷新 pruneIndex 后重新读取索引并重算 workspaces/migratedWorkspaces",
