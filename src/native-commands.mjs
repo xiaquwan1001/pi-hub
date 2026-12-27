@@ -128,11 +128,43 @@ export const BUILTIN_COMMANDS = [
     supported: true,
     action: "help",
   },
+  {
+    name: "new",
+    usage: "/new",
+    description: "在当前工作区新建一个会话",
+    supported: true,
+    action: "new",
+  },
+  {
+    name: "resume",
+    usage: "/resume <sessionId>",
+    description: "恢复/打开指定会话（不知道 id 时用会话列表）",
+    supported: true,
+    action: "resume",
+  },
+  {
+    name: "settings",
+    usage: "/settings",
+    description: "显示当前 hub 设置（只读；修改请用设置页）",
+    supported: true,
+    action: "settings",
+  },
+  {
+    name: "changelog",
+    usage: "/changelog",
+    description: "查看最近更新内容",
+    supported: true,
+    action: "changelog",
+  },
+  {
+    name: "share",
+    usage: "/share",
+    description: "导出当前会话为可分享文件（下载后转发/分享，无云端链接）",
+    supported: true,
+    action: "share",
+  },
 
-  // ---- 只能在 pi 终端里执行（不许静默当成普通消息）----
-  { name: "new", usage: "/new", description: "新建会话", supported: false, hint: "用界面上的「新建会话」" },
-  { name: "resume", usage: "/resume", description: "恢复其它会话", supported: false, hint: "在会话列表里打开要恢复的会话" },
-  { name: "settings", usage: "/settings", description: "打开设置", supported: false, hint: "用网页/手机的设置页" },
+  // ---- 只能在 pi 终端里执行或 hub 无对应能力（不许静默当成普通消息）----
   { name: "hotkeys", usage: "/hotkeys", description: "查看快捷键", supported: false, hint: "只在 pi 终端可用（键盘快捷键）" },
   {
     name: "reload",
@@ -144,13 +176,6 @@ export const BUILTIN_COMMANDS = [
   { name: "login", usage: "/login [provider]", description: "登录服务商", supported: false, hint: "只在 pi 终端可用（请在电脑上执行 /login）" },
   { name: "logout", usage: "/logout", description: "登出服务商", supported: false, hint: "只在 pi 终端可用（请在电脑上执行 /logout）" },
   { name: "quit", usage: "/quit", description: "退出 pi", supported: false, hint: "只在 pi 终端可用（关掉电脑上的 pi 即可）" },
-  {
-    name: "changelog",
-    usage: "/changelog",
-    description: "查看更新内容",
-    supported: false,
-    hint: "在网页/手机的「关于」里查看更新内容",
-  },
   { name: "mcp", usage: "/mcp", description: "管理 MCP 服务端", supported: false, hint: "只在 pi 终端可用（MCP 服务端管理）" },
   { name: "trust", usage: "/trust", description: "保存项目信任决策", supported: false, hint: "只在 pi 终端可用（项目信任决策）" },
   { name: "llama", usage: "/llama", description: "管理 llama.cpp 路由上的模型", supported: false, hint: "只在 pi 终端可用（llama.cpp 路由管理）" },
@@ -166,9 +191,8 @@ export const BUILTIN_COMMANDS = [
     usage: "/import <path>",
     description: "导入 JSONL 会话",
     supported: false,
-    hint: "只在 pi 终端可用（导入 JSONL 会话）",
+    hint: "只在 pi 终端可用（导入 JSONL 会话；可先用桌面 pi 导入后再从会话列表打开）",
   },
-  { name: "share", usage: "/share", description: "上传会话并返回查看链接", supported: false, hint: "用导出/分享（会话菜单里的「分享」）" },
   {
     name: "bug",
     usage: "/bug [description]",
@@ -492,6 +516,104 @@ export async function runNativeCommand({ session, text, hooks = {} }) {
       if (args) throw invalidArgs("/abort 不接受参数");
       await session.command("abort", {});
       return { ok: true, command: "abort", message: "已发送停止" };
+    }
+
+    case "new": {
+      if (args) throw invalidArgs("/new 不接受参数");
+      if (typeof hooks.newSession !== "function") {
+        const err = new NativeCommandError(409, "服务端没有提供新建会话能力（/new 不可用）", "unsupported_native_command");
+        err.hint = "请用界面上的「新建会话」";
+        throw err;
+      }
+      const data = await hooks.newSession();
+      return { ok: true, command: "new", session: data?.session ?? null, message: data?.message ?? "已新建会话" };
+    }
+
+    case "resume": {
+      if (!args) throw invalidArgs("/resume 需要 <sessionId>；不知道 id 时请在会话列表里选择要恢复的会话");
+      if (/\s/.test(args)) throw invalidArgs("/resume 只接受一个 sessionId");
+      if (typeof hooks.resume !== "function") {
+        const err = new NativeCommandError(409, "服务端没有提供恢复会话能力（/resume 不可用）", "unsupported_native_command");
+        err.hint = "请在会话列表里打开要恢复的会话";
+        throw err;
+      }
+      const data = await hooks.resume({ sessionId: args });
+      if (data?.cancelled) return { ok: true, command: "resume", message: "已取消恢复" };
+      return {
+        ok: true,
+        command: "resume",
+        session: data?.session ?? null,
+        message: data?.message ?? `已打开会话 ${args}`,
+      };
+    }
+
+    case "settings": {
+      if (args) throw invalidArgs("/settings 不接受参数；修改设置请用网页/手机的设置页");
+      if (typeof hooks.settings !== "function") {
+        const err = new NativeCommandError(409, "服务端没有提供设置读取能力（/settings 不可用）", "unsupported_native_command");
+        err.hint = "用网页/手机的设置页";
+        throw err;
+      }
+      const data = await hooks.settings();
+      const maxLive = data?.settings?.maxLive;
+      const effective = data?.effective;
+      const maxLiveText = maxLive === null || maxLive === undefined ? "未单独设置" : String(maxLive);
+      const effectiveText = effective ? `，生效值 ${effective.value}（来源 ${effective.source}）` : "";
+      return {
+        ok: true,
+        command: "settings",
+        message: `当前 hub 设置：maxLive=${maxLiveText}${effectiveText}；修改请用网页/手机的设置页`,
+      };
+    }
+
+    case "changelog": {
+      if (args) throw invalidArgs("/changelog 不接受参数");
+      if (typeof hooks.changelog !== "function") {
+        const err = new NativeCommandError(409, "服务端没有提供更新内容能力（/changelog 不可用）", "unsupported_native_command");
+        err.hint = "在网页/手机的「关于」里查看更新内容";
+        throw err;
+      }
+      const entries = await hooks.changelog();
+      const rows = Array.isArray(entries) ? entries.slice(0, 3) : [];
+      if (!rows.length) return { ok: true, command: "changelog", message: "还没有可显示的更新内容" };
+      const lines = rows.map((entry) => {
+        const version = entry?.version ? `v${entry.version}` : "未命名版本";
+        const title = entry?.title ? ` ${entry.title}` : "";
+        const items = Array.isArray(entry?.items)
+          ? entry.items
+              .slice(0, 3)
+              .map((item) => {
+                const text = String(item ?? "").trim();
+                return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+              })
+              .filter(Boolean)
+              .join("；")
+          : "";
+        return items ? `${version}${title}：${items}` : `${version}${title}`;
+      });
+      return {
+        ok: true,
+        command: "changelog",
+        message: `最近更新：${lines.join(" | ")}；完整内容见网页/手机「关于」`,
+      };
+    }
+
+    case "share": {
+      if (args) throw invalidArgs("/share 不接受参数");
+      if (typeof hooks.export !== "function") {
+        const err = new NativeCommandError(409, "服务端没有提供导出能力（/share 不可用）", "unsupported_native_command");
+        err.hint = "用导出/分享（会话菜单里的「分享」）";
+        throw err;
+      }
+      const data = await hooks.export();
+      const name = basename(data?.path ?? "session.html");
+      return {
+        ok: true,
+        command: "share",
+        path: data?.path ?? null,
+        size: data?.size ?? 0,
+        message: `已生成可分享文件 ${name}，下载后即可转发/分享`,
+      };
     }
 
     default:

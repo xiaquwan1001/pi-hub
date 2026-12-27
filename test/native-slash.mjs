@@ -74,7 +74,7 @@ function fakeSession(overrides = {}) {
 }
 
 function fakeHooks(overrides = {}) {
-  const calls = { fork: [], tree: [], export: 0, stats: 0 };
+  const calls = { fork: [], tree: [], resume: [], export: 0, stats: 0, settings: 0, changelog: 0, newSession: 0 };
   return {
     calls,
     fork: async (payload) => {
@@ -92,6 +92,22 @@ function fakeHooks(overrides = {}) {
     stats: async () => {
       calls.stats += 1;
       return { userMessages: 2, assistantMessages: 3, toolCalls: 1, contextUsage: { percent: 12.6 } };
+    },
+    newSession: async () => {
+      calls.newSession += 1;
+      return { session: { id: "sid-created", cwd: "/tmp/proj" }, message: "已新建会话" };
+    },
+    resume: async (payload) => {
+      calls.resume.push(payload);
+      return { session: { id: payload.sessionId }, message: `已打开会话 ${payload.sessionId}` };
+    },
+    settings: async () => {
+      calls.settings += 1;
+      return { settings: { maxLive: 4 }, effective: { value: 4, source: "settings" } };
+    },
+    changelog: async () => {
+      calls.changelog += 1;
+      return [{ version: "0.85.4", date: "2026-12-27", title: "测试更新", items: ["改动一", "改动二", "改动三", "改动四"] }];
     },
     ...overrides,
   };
@@ -123,34 +139,34 @@ const EXPECTED_SUPPORTED = [
   "clear",
   "abort",
   "help",
-];
-const EXPECTED_UNSUPPORTED = [
   "new",
   "resume",
   "settings",
+  "changelog",
+  "share",
+];
+const EXPECTED_UNSUPPORTED = [
   "hotkeys",
   "reload",
   "login",
   "logout",
   "quit",
-  "changelog",
   "mcp",
   "trust",
   "llama",
   "scoped-models",
   "import",
-  "share",
   "bug",
 ];
 
 const names = BUILTIN_COMMANDS.map((c) => c.name);
 check(
-  "表覆盖 13 条 supported",
+  "表覆盖 18 条 supported",
   BUILTIN_COMMANDS.filter((c) => c.supported !== false).map((c) => c.name).join(",") === EXPECTED_SUPPORTED.join(","),
   names.join(","),
 );
 check(
-  "表覆盖 16 条 unsupported",
+  "表覆盖 11 条 unsupported",
   BUILTIN_COMMANDS.filter((c) => c.supported === false).map((c) => c.name).join(",") === EXPECTED_UNSUPPORTED.join(","),
 );
 check(
@@ -356,6 +372,113 @@ check(
   check("/abort → abort {}", session.calls[0]?.name === "abort" && JSON.stringify(session.calls[0].payload) === "{}");
 }
 {
+  const hooks = fakeHooks();
+  const result = await run("/new", { hooks });
+  check(
+    "/new → hooks.newSession() 回新会话（不碰 pi prompt）",
+    hooks.calls.newSession === 1 &&
+      result.ok === true &&
+      result.command === "new" &&
+      result.session?.id === "sid-created" &&
+      result.message === "已新建会话",
+    JSON.stringify(result),
+  );
+  const missing = fakeHooks({ newSession: undefined });
+  const err = await run("/new", { hooks: missing }).catch((e) => e);
+  check(
+    "/new 缺少 hooks.newSession → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && typeof err.hint === "string" && err.hint.length > 0,
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+}
+{
+  const hooks = fakeHooks();
+  const result = await run("/resume sid-other", { hooks });
+  check(
+    "/resume <sessionId> → hooks.resume({sessionId}) 回目标会话",
+    hooks.calls.resume.length === 1 &&
+      hooks.calls.resume[0].sessionId === "sid-other" &&
+      result.ok === true &&
+      result.command === "resume" &&
+      result.session?.id === "sid-other",
+    JSON.stringify(result),
+  );
+  const cancelled = await run("/resume sid-other", { hooks: fakeHooks({ resume: async () => ({ cancelled: true }) }) });
+  check("/resume 被取消 → ok + 已取消恢复", cancelled.ok === true && cancelled.message === "已取消恢复", JSON.stringify(cancelled));
+  const missing = fakeHooks({ resume: undefined });
+  const err = await run("/resume sid-other", { hooks: missing }).catch((e) => e);
+  check(
+    "/resume 缺少 hooks.resume → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && typeof err.hint === "string",
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+}
+{
+  const hooks = fakeHooks();
+  const result = await run("/settings", { hooks });
+  check(
+    "/settings → hooks.settings() 只读显示 hub 设置（maxLive + 生效来源 + 设置页提示）",
+    hooks.calls.settings === 1 &&
+      result.ok === true &&
+      result.command === "settings" &&
+      /maxLive=4/.test(result.message) &&
+      /生效值 4（来源 settings）/.test(result.message) &&
+      /设置页/.test(result.message),
+    JSON.stringify(result),
+  );
+  const missing = fakeHooks({ settings: undefined });
+  const err = await run("/settings", { hooks: missing }).catch((e) => e);
+  check(
+    "/settings 缺少 hooks.settings → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && err.hint.includes("设置页"),
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+}
+{
+  const hooks = fakeHooks();
+  const result = await run("/changelog", { hooks });
+  check(
+    "/changelog → hooks.changelog() 格式化为最近更新（最多 3 条/版）",
+    hooks.calls.changelog === 1 &&
+      result.ok === true &&
+      result.command === "changelog" &&
+      /v0\.85\.4 测试更新：改动一；改动二；改动三/.test(result.message) &&
+      !/改动四/.test(result.message) &&
+      /关于/.test(result.message),
+    JSON.stringify(result),
+  );
+  const empty = await run("/changelog", { hooks: fakeHooks({ changelog: async () => [] }) });
+  check("/changelog 空列表 → ok + 空提示", empty.ok === true && /还没有可显示的更新内容/.test(empty.message), JSON.stringify(empty));
+  const missing = fakeHooks({ changelog: undefined });
+  const err = await run("/changelog", { hooks: missing }).catch((e) => e);
+  check(
+    "/changelog 缺少 hooks.changelog → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && err.hint.includes("关于"),
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+}
+{
+  const hooks = fakeHooks();
+  const result = await run("/share", { hooks });
+  check(
+    "/share → 复用 hooks.export() 生成可分享文件回 path/size",
+    hooks.calls.export === 1 &&
+      result.ok === true &&
+      result.command === "share" &&
+      result.path.endsWith("sid-old-1.html") &&
+      result.size === 42 &&
+      /可分享文件/.test(result.message),
+    JSON.stringify(result),
+  );
+  const missing = fakeHooks({ export: undefined });
+  const err = await run("/share", { hooks: missing }).catch((e) => e);
+  check(
+    "/share 缺少 hooks.export → 409 unsupported_native_command + hint",
+    err instanceof NativeCommandError && err.status === 409 && err.code === "unsupported_native_command" && err.hint.includes("分享"),
+    JSON.stringify({ status: err.status, code: err.code, hint: err.hint }),
+  );
+}
+{
   const result = await runNativeCommand({ text: "/help" }); // 不传 session：/help 不需要会话
   check(
     "/help → 返回命令表（不需要会话）",
@@ -370,7 +493,7 @@ check(
     const err = await expectError(`/${cmd.name}`, "unsupported_native_command");
     if (!err || err.wrongError || err.hint !== cmd.hint) bad.push(`${cmd.name}:${err?.code ?? err?.wrongError?.message}`);
   }
-  check(`16 条 unsupported 全部 400+unsupported_native_command+hint`, bad.length === 0, bad.join(","));
+  check(`11 条 unsupported 全部 400+unsupported_native_command+hint`, bad.length === 0, bad.join(","));
 }
 
 // ---------- ④/⑤ 未知命令与参数校验 ----------
@@ -393,6 +516,12 @@ check(
     ["/tree", "invalid_command_args"],
     ["/tree a b", "invalid_command_args"],
     ["/copy x", "invalid_command_args"],
+    ["/new x", "invalid_command_args"],
+    ["/resume", "invalid_command_args"],
+    ["/resume a b", "invalid_command_args"],
+    ["/settings x", "invalid_command_args"],
+    ["/changelog x", "invalid_command_args"],
+    ["/share x", "invalid_command_args"],
   ];
   const bad = [];
   for (const [text, code] of cases) {
@@ -640,6 +769,11 @@ rl.on("close", () => process.exit(0));
       this.calls.push({ type, payload });
       if (type === "prompt") return { disposition: "handled" };
       if (type === "get_state") return { model: null, thinkingLevel: null, sessionName: null };
+      if (type === "export_html") {
+        fs.mkdirSync(path.dirname(payload.outputPath), { recursive: true });
+        fs.writeFileSync(payload.outputPath, "<html>ok</html>");
+        return { path: payload.outputPath };
+      }
       return {};
     }
   }
@@ -708,8 +842,15 @@ rl.on("close", () => process.exit(0));
     check("⑨ prompt 模板行不是扩展命令 → 400 unknown_native_command", promptRow.status === 400 && promptRow.body?.error?.code === "unknown_native_command", JSON.stringify(promptRow.body));
     const notSlash = await api("POST", `/v1/sessions/${sid}/command`, { text: "hello /auto on" });
     check("⑨ 不以 / 开头 → 400 invalid_command_text", notSlash.status === 400 && notSlash.body?.error?.code === "invalid_command_text", JSON.stringify(notSlash.body));
-    const unsupported = await api("POST", `/v1/sessions/${sid}/command`, { text: "/share" });
-    check("⑨ builtin unsupported 不回归 → 400 unsupported_native_command", unsupported.status === 400 && unsupported.body?.error?.code === "unsupported_native_command", JSON.stringify(unsupported.body));
+    const unsupported = await api("POST", `/v1/sessions/${sid}/command`, { text: "/login" });
+    check(
+      "⑨ builtin unsupported 不回归 → 400 unsupported_native_command + hint",
+      unsupported.status === 400 &&
+        unsupported.body?.error?.code === "unsupported_native_command" &&
+        typeof unsupported.body?.error?.hint === "string" &&
+        unsupported.body.error.hint.includes("pi 终端"),
+      JSON.stringify(unsupported.body),
+    );
     const before = prompts().length;
     const builtinName = await api("POST", `/v1/sessions/${sid}/command`, { text: "/name 新标题" });
     check(
@@ -721,10 +862,85 @@ rl.on("close", () => process.exit(0));
         session.calls.some((c) => c.type === "set_session_name" && c.payload.name === "新标题"),
       JSON.stringify(builtinName.body),
     );
+    const promptsBeforeNew = prompts().length;
+    const settingsRes = await api("POST", `/v1/sessions/${sid}/command`, { text: "/settings" });
+    check(
+      "⑨ builtin /settings 走内置命令路径（只读 hub 设置，不转发 pi prompt）",
+      settingsRes.status === 200 &&
+        settingsRes.body?.command === "settings" &&
+        /maxLive=/.test(settingsRes.body?.message ?? "") &&
+        /设置页/.test(settingsRes.body?.message ?? "") &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(settingsRes.body),
+    );
+    const changelogRes = await api("POST", `/v1/sessions/${sid}/command`, { text: "/changelog" });
+    check(
+      "⑨ builtin /changelog 走内置命令路径（读本机 CHANGELOG，不转发 pi prompt）",
+      changelogRes.status === 200 &&
+        changelogRes.body?.command === "changelog" &&
+        typeof changelogRes.body?.message === "string" &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(changelogRes.body),
+    );
+    const shareResUnsupportedArgs = await api("POST", `/v1/sessions/${sid}/command`, { text: "/share x" });
+    check(
+      "⑨ builtin /share 带参 → 400 invalid_command_args（不转发 pi prompt）",
+      shareResUnsupportedArgs.status === 400 &&
+        shareResUnsupportedArgs.body?.error?.code === "invalid_command_args" &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(shareResUnsupportedArgs.body),
+    );
+    const resumeMissing = await api("POST", `/v1/sessions/${sid}/command`, { text: "/resume no-such-session" });
+    check(
+      "⑨ builtin /resume 未知 id → 404 unknown_session（不转发 pi prompt）",
+      resumeMissing.status === 404 &&
+        resumeMissing.body?.error?.code === "unknown_session" &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(resumeMissing.body),
+    );
+    const newRes = await api("POST", `/v1/sessions/${sid}/command`, { text: "/new" });
+    check(
+      "⑨ builtin /new → 200 回新会话快照（走 registry 新建，不转发 pi prompt）",
+      newRes.status === 200 &&
+        newRes.body?.command === "new" &&
+        typeof newRes.body?.session?.id === "string" &&
+        newRes.body.session.id !== sid &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(newRes.body),
+    );
+    const createdId = newRes.body?.session?.id;
+    const resumeHit = await api("POST", `/v1/sessions/${sid}/command`, { text: `/resume ${createdId}` });
+    check(
+      "⑨ builtin /resume <id> → 200 打开已有会话（不转发 pi prompt）",
+      resumeHit.status === 200 &&
+        resumeHit.body?.command === "resume" &&
+        resumeHit.body?.session?.id === createdId &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(resumeHit.body),
+    );
+    const shareRes = await api("POST", `/v1/sessions/${sid}/command`, { text: "/share" });
+    check(
+      "⑨ builtin /share → 200 复用导出生成文件回 path/size（不转发 pi prompt）",
+      shareRes.status === 200 &&
+        shareRes.body?.command === "share" &&
+        typeof shareRes.body?.path === "string" &&
+        shareRes.body.path.endsWith(".html") &&
+        shareRes.body?.size > 0 &&
+        prompts().length === promptsBeforeNew,
+      JSON.stringify(shareRes.body),
+    );
     const help = await api("POST", `/v1/sessions/missing/command`, { text: "/help" });
     check("⑨ builtin /help 不需要 live 会话（不回归）", help.status === 200 && help.body?.command === "help" && Array.isArray(help.body?.list), JSON.stringify(help.body));
 
     const cmds = await api("GET", "/v1/commands");
+    const builtinFromCommands = (cmds.body?.commands ?? []).filter((c) => c.source === "builtin");
+    check(
+      "⑨ /help 列表与 GET /v1/commands 的 builtin 行完全同步",
+      help.status === 200 &&
+        Array.isArray(help.body?.list) &&
+        JSON.stringify(help.body.list) === JSON.stringify(builtinFromCommands),
+      JSON.stringify({ helpCount: help.body?.list?.length, commandsCount: builtinFromCommands.length }),
+    );
     const autoRow = cmds.body?.commands?.find((c) => c.name === "auto");
     check(
       "⑨ GET /v1/commands → 宿主行自带 subcommands/additive 字段原样透传",

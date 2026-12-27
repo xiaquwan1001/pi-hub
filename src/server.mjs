@@ -4264,6 +4264,54 @@ export function createHubServer({
                 tree: (payload) => navigateSessionTree(session, payload.entryId),
                 export: () => exportSessionFile(session, sessionId),
                 stats: () => liveSessionStats(session),
+                newSession: async () => {
+                  const snap = session.snapshot();
+                  const cwd = snap?.cwd;
+                  if (!cwd) throw new HttpError(400, "当前会话没有工作区路径，无法新建会话", "cwd_missing");
+                  if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
+                  const created = await registry.open({ id: randomUUID(), cwd, name: null, model: null, sessionFile: null });
+                  invalidateSessionScan();
+                  broadcastSessionAdded(created.snapshot().id, "create");
+                  return { session: created.snapshot(), message: "已新建会话" };
+                },
+                resume: async ({ sessionId: targetId }) => {
+                  assertWritableSession(targetId);
+                  const live = registry.get(targetId);
+                  if (live) {
+                    writeSessionInactive(targetId, false);
+                    return { session: live.snapshot(), message: `已打开会话 ${targetId}` };
+                  }
+                  let entry = findSession(targetId);
+                  if (!entry) {
+                    const file = findSessionFileById(targetId);
+                    if (file) entry = { id: targetId, cwd: null, name: null, file };
+                  }
+                  if (!entry) throw new HttpError(404, `unknown session ${targetId}`, "unknown_session");
+                  if (!entry.cwd) throw new HttpError(400, `session ${targetId} 缺少 cwd，无法恢复`, "cwd_missing");
+                  if (!fs.existsSync(entry.cwd)) throw new HttpError(400, `cwd does not exist: ${entry.cwd}`, "cwd_missing");
+                  const opened = await registry.open({
+                    id: entry.id,
+                    cwd: entry.cwd,
+                    name: entry.name ?? null,
+                    model: null,
+                    sessionFile: entry.file ?? null,
+                  });
+                  writeSessionInactive(entry.id, false);
+                  return { session: opened.snapshot(), message: `已打开会话 ${targetId}` };
+                },
+                settings: () => {
+                  const effective = resolveMaxLive();
+                  const file = readSettings();
+                  return {
+                    settings: { maxLive: file.maxLive },
+                    effective,
+                    limits: { min: MIN_MAX_LIVE, max: MAX_MAX_LIVE },
+                    live: { count: registry.list().length, cap: effective.value },
+                    file: file.file,
+                    error: file.error,
+                  };
+                },
+                changelog: () => updates.changelogEntries(),
               },
             });
           // 原生 `/tree` 会换叶：与 queue/*、`/clear` 持同一把 per-session 锁（DESIGN §4.4）。
