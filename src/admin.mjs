@@ -785,7 +785,7 @@ export class AdminControl {
     this.liveSessionProvider = null;
     /** 最近一次 `POST /v1/doctor` 的重跑结果（诊断屏只读走缓存，DESIGN §3.2.2）。 */
     this.lastDoctor = null;
-    /** 注入诊断只读字段（server 有 autoStatusImpl/registry；测试缺省为 null）。 */
+    /** 注入诊断只读字段（server 有 registry / autoStatus 退役常量；测试缺省为 null）。 */
     this.autoStatusProvider = null;
     this.unknownEventsProvider = null;
     /** systemd 归属探测时刻（service.systemdAt 的新鲜度提示）：只在实际探测时更新（复核 P2-2）。 */

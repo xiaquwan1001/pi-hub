@@ -284,6 +284,12 @@ const sameShape = (a, b) => {
   const B = segs(b);
   return A.length === B.length && A.every((x, i) => x === "*" || B[i] === "*" || x === B[i]);
 };
+/** clients 标注实测：契约静态段不能被客户端参数占位 `*` 误命中（如 `/v1/sessions/${id}` 不应算消费 `/v1/sessions/search`）。 */
+const sameMeasuredShape = (declared, consumed) => {
+  const A = segs(declared);
+  const B = segs(consumed);
+  return A.length === B.length && A.every((x, i) => x === "*" || x === B[i]);
+};
 /** 允许客户端停在参数前（api-parity 的 matches）：缺的段必须全是参数。 */
 function matchesDeclared(declared, consumed) {
   if (sameShape(declared, consumed)) return true;
@@ -805,6 +811,10 @@ const PENDING_CLIENT_EVENTS = new Map([
 // 2026-12-24 sudo-bridge-r1 Lane3：`session-bridge-answer` 已两端消费（web `bridge-request.js` +
 // android `Api.kt#answerBridge`），bridge 例外删除，表回到空。
 const PENDING_CLIENT_ENDPOINTS = new Map([
+  [
+    "GET /v1/sessions/search",
+    { pending: ["web"], why: "会话正文搜索后端先落地，web 高级搜索面板接线属后续任务（合并窗口例外）", owner: "body-search web 接线任务" },
+  ],
 ]);
 // 2026-12-12 decouple-r2：`gap` 的例外已删除（K/A 均合入，两端实测可消费）。机制保留给下一次
 // 跨 lane 合并窗口用；条目必须带 `pending:[client]`，且该维全部可测到消费即「过期」FAIL。
@@ -957,8 +967,8 @@ export function analyze({ contract, source, webPaths, androidPaths }) {
   }
   for (const e of contract) {
     const measured = [];
-    if (webPaths?.some((p) => sameShape(norm(e.path), p))) measured.push("web");
-    if (androidPaths?.some((p) => sameShape(norm(e.path), p))) measured.push("android");
+    if (webPaths?.some((p) => sameMeasuredShape(norm(e.path), p))) measured.push("web");
+    if (androidPaths?.some((p) => sameMeasuredShape(norm(e.path), p))) measured.push("android");
     const checked = ["web", "android"].filter((c) => (c === "web" ? webPaths : androidPaths) !== null);
     const declared = checked.filter((c) => (e.clients ?? []).includes(c));
     const missing = measured.filter((c) => !declared.includes(c));
@@ -2881,6 +2891,27 @@ else if (contractDoc.protocolVersion !== declaredVersion) {
 // 连接层契约（decouple-r2 C-CONN）：运行时 import，不解析文本（导出形状本身也要对）。
 const protocolMod = await import(pathToFileURL(protocolSrc).href).catch(() => null);
 const serverConn = protocolMod?.CONNECTION ?? null;
+// 会话正文搜索共享常量（契约 shared.sessionSearch ↔ src/session-search.mjs 的 SESSION_SEARCH 副本）。
+{
+  const searchSrc = path.join(HUB, "src/session-search.mjs");
+  const searchMod = fs.existsSync(searchSrc) ? await import(pathToFileURL(searchSrc).href).catch(() => null) : null;
+  const serverSearch = searchMod?.SESSION_SEARCH ?? null;
+  const declaredSearch = contractDoc.shared?.sessionSearch ?? null;
+  if (!serverSearch || typeof serverSearch !== "object") {
+    fails.push("src/session-search.mjs 缺导出 SESSION_SEARCH（会话正文搜索共享常量失去服务端副本）");
+  } else if (!declaredSearch || typeof declaredSearch !== "object") {
+    fails.push("契约缺 shared.sessionSearch（会话正文搜索共享常量没有单一真源）");
+  } else {
+    const keys = new Set([...Object.keys(serverSearch), ...Object.keys(declaredSearch)]);
+    for (const key of keys) {
+      if (serverSearch[key] !== declaredSearch[key]) {
+        fails.push(
+          `shared.sessionSearch.${key} 契约与 src/session-search.mjs SESSION_SEARCH 不一致（契约 ${JSON.stringify(declaredSearch[key])}，源码 ${JSON.stringify(serverSearch[key])}）`,
+        );
+      }
+    }
+  }
+}
 fails.push(
   ...checkConnection({
     connection: contractDoc.connection,

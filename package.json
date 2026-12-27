@@ -54,7 +54,6 @@
   },
   "devDependencies": {
     "pi-auto-boot": ">=0.2.0",
-    "pi-auto-unattended": ">=7.7.0",
     "pi-mailbox": ">=0.18.0",
     "pi-session-integrity": ">=0.12.0"
   }

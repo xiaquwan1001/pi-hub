@@ -306,6 +306,24 @@ function webSource() {
   lines.push("  workspace: Object.freeze({");
   lines.push(`    tierDays: Object.freeze([${shared.workspace.tierDays.join(", ")}]),`);
   lines.push("  }),");
+  lines.push("  sessionSearch: Object.freeze({");
+  for (const key of [
+    "minQuery",
+    "maxQuery",
+    "limit",
+    "limitMax",
+    "snippetRadius",
+    "snippetMax",
+    "maxSnippets",
+    "maxFilesPerRequest",
+    "maxBytesPerRequest",
+    "maxFileBytes",
+    "ratePerMinute",
+    "schemaVersion",
+  ]) {
+    lines.push(`    ${key}: ${shared.sessionSearch[key]},`);
+  }
+  lines.push("  }),");
   lines.push("});");
   lines.push("");
   lines.push("/** 契约 events[].type（含 `clients` 为空的内部事件，客户端按未知类型忽略即可）。 */");
@@ -377,6 +395,19 @@ function kotlinSource() {
   lines.push(`        val WORKSPACE_TIER_DAYS: List<Int> = listOf(${shared.workspace.tierDays.join(", ")})`);
   lines.push(`        const val WORKSPACE_TIER_WARM_DAYS: Int = ${shared.workspace.tierDays[0]}`);
   lines.push(`        const val WORKSPACE_TIER_COLD_DAYS: Int = ${shared.workspace.tierDays[1]}`);
+  const ss = shared.sessionSearch;
+  lines.push(`        const val SESSION_SEARCH_MIN_QUERY: Int = ${ss.minQuery}`);
+  lines.push(`        const val SESSION_SEARCH_MAX_QUERY: Int = ${ss.maxQuery}`);
+  lines.push(`        const val SESSION_SEARCH_LIMIT: Int = ${ss.limit}`);
+  lines.push(`        const val SESSION_SEARCH_LIMIT_MAX: Int = ${ss.limitMax}`);
+  lines.push(`        const val SESSION_SEARCH_SNIPPET_RADIUS: Int = ${ss.snippetRadius}`);
+  lines.push(`        const val SESSION_SEARCH_SNIPPET_MAX: Int = ${ss.snippetMax}`);
+  lines.push(`        const val SESSION_SEARCH_MAX_SNIPPETS: Int = ${ss.maxSnippets}`);
+  lines.push(`        const val SESSION_SEARCH_MAX_FILES_PER_REQUEST: Int = ${ss.maxFilesPerRequest}`);
+  lines.push(`        const val SESSION_SEARCH_MAX_BYTES_PER_REQUEST: Long = ${ss.maxBytesPerRequest}L`);
+  lines.push(`        const val SESSION_SEARCH_MAX_FILE_BYTES: Long = ${ss.maxFileBytes}L`);
+  lines.push(`        const val SESSION_SEARCH_RATE_PER_MINUTE: Int = ${ss.ratePerMinute}`);
+  lines.push(`        const val SESSION_SEARCH_SCHEMA_VERSION: Int = ${ss.schemaVersion}`);
   lines.push("    }");
   lines.push("");
   lines.push("    /** 字段 schema 节点（由契约 events[].fields / endpoints[].request|response.fields 派生）。 */");

@@ -12,18 +12,15 @@ import {
   HOME,
   HOST,
   IDLE_MS,
-  OFF_IDLE_MS,
-  PARKED_GRACE_MS,
   PI_BIN,
   PORT,
   SESSIONS_DIR,
-  STALE_ACTIVE_MS,
   UPLOAD_DIR,
-  WAITING_GRACE_MS,
   ensureToken,
   readToken,
 } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -31,7 +28,7 @@ import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { createAttachRelayServer, createPluginBoundary, normalizeBridgeAnswer, relaySummaryOf } from "./plugin-boundary/index.mjs";
 import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
-import { AUTO_STATUS, LIVENESS, activeExpectWakeOf, autoStatus, isRowParked, livenessOf, rowAutoDetail, workingStateOf } from "./auto-status.mjs";
+import { AUTO_STATUS, LIVENESS, livenessOf, workingStateOf } from "./auto-status.mjs";
 import { INACTIVE_FILE, readInactiveState, setInactive, writeInactiveState } from "./workspace-inactive.mjs";
 import {
   INACTIVE_FILE as SESSIONS_INACTIVE_FILE,
@@ -1058,24 +1055,10 @@ function normalizeSessionCwd(raw) {
 }
 
 /**
- * 行级等待观测（Q10/H-4）：`waiting:boolean` + `expectWakeCount:number`（有效 `expectWake` 条目数，
- * 走 auto-status 的过期 helper `activeExpectWakeOf`：stale waiting 一律 `waiting:false` / count 0）。
- * 只回布尔/计数，**不暴露** `ref`/`deadline` 字段名或原文。
+ * 行级等待观测（Q10/H-4 只增字段兼容）：插件侧等待/保活已退役，`waiting` 恒 false、
+ * `expectWakeCount` 恒 0（形状保留，客户端解析不破坏）。
  */
-function waitingInfoOf(snap, sessionObj = null, now = Date.now(), impl = autoStatus, waitingGraceMsArg = WAITING_GRACE_MS) {
-  const detail = rowAutoDetail(
-    {
-      id: snap?.id ?? sessionObj?.id ?? null,
-      pid: snap?.pid ?? sessionObj?.pid ?? null,
-      cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
-      live: true,
-    },
-    now,
-    impl,
-  );
-  const active = detail ? activeExpectWakeOf(detail, now, waitingGraceMsArg) : [];
-  return { waiting: active.length > 0, expectWakeCount: active.length };
-}
+const WAITING_NONE = Object.freeze({ waiting: false, expectWakeCount: 0 });
 
 /**
  * 会话库 + 存活状态合并。
@@ -1093,20 +1076,18 @@ function waitingInfoOf(snap, sessionObj = null, now = Date.now(), impl = autoSta
  */
 function mergedSessions(
   registry,
-  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, liveWaiting = null } = {},
+  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, uncapped = false } = {},
 ) {
-  const cap = limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
+  // `uncapped`（只给 /v1/sessions/search 用）：返回全量去重行，不受 MAX_SESSIONS_LIMIT 切片限制。
+  const cap = uncapped ? Number.MAX_SAFE_INTEGER : limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
-  /** live 行的判活状态：优先用 server 注入的同一口径（含 autoStatusImpl），缺省按本模块口径算。 */
+  /** live 行的判活状态：优先用 server 注入的同一口径（含 sessionStateOfLive）；缺省按 active/inactive 算。 */
   const resolveLiveness = (snap, sessionObj = null) =>
     typeof liveLiveness === "function"
       ? liveLiveness(snap, sessionObj)
-      : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj), parked: isRowParked({ ...snap, live: true }) });
-  /** live 行的等待观测：优先用 server 注入的同一口径（含 autoStatusImpl/waitingGraceMs）。 */
-  const resolveWaiting = (snap, sessionObj = null) =>
-    typeof liveWaiting === "function" ? liveWaiting(snap, sessionObj) : waitingInfoOf(snap, sessionObj);
+      : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj) });
   // 全量扫描：total/truncated 需要全局计数，且 `before` 游标翻到底时不能被 MAX_SESSIONS_LIMIT 卡住
   // （验收夹具就是 1200 条会话，翻到第 1 条必须能扫过 1000）。limit 只在最后切片时生效。
   const diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
@@ -1117,7 +1098,7 @@ function mergedSessions(
       ? { id: entry.id, pid: session.pid ?? null, cwd: entry.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting }
       : null;
     const liveness = rowInput ? resolveLiveness(rowInput, liveObj) : null;
-    const waiting = rowInput ? resolveWaiting(rowInput, liveObj) : null;
+    const waiting = WAITING_NONE;
     return {
       id: entry.id,
       name: session?.name ?? entry.name,
@@ -1153,7 +1134,7 @@ function mergedSessions(
     const liveObj = registry.live?.get?.(id) ?? null;
     const rowInput = { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting };
     const liveness = resolveLiveness(rowInput, liveObj);
-    const waiting = resolveWaiting(rowInput, liveObj);
+    const waiting = WAITING_NONE;
     const contentMs = contentUpdatedAtMs(session.sessionFile ?? liveObj?.sessionFile, liveObj?.lastContentAt);
     const liveUpdatedAt = contentMs > 0 ? new Date(contentMs).toISOString() : (typeof session.startedAt === "string" ? session.startedAt : null);
     rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageForRow(id) });
@@ -2279,13 +2260,8 @@ export function createHubServer({
   fetchJson,
   admin: adminOptions = {},
   plugins: pluginOptions = {},
-  autoStatusImpl = autoStatus,
   livenessScanMs = 2000,
   idleMs = IDLE_MS,
-  offIdleMs = OFF_IDLE_MS,
-  parkedGraceMs = PARKED_GRACE_MS,
-  waitingGraceMs = WAITING_GRACE_MS,
-  staleActiveMs = STALE_ACTIVE_MS,
   reaperIntervalMs = 60000,
   autoUpdateIntervalMs = 60000,
   autoUpdate: autoUpdateOptions = {},
@@ -2306,36 +2282,24 @@ export function createHubServer({
     if (inactive === false && !isSessionInactive(state, id)) return;
     writeSessionInactiveState(sessionInactiveStateFile, setSessionInactiveState(state, id, inactive, Date.now()));
   };
-  /** 本实例统一的 parked 判据（pi-auto 联动；测试可注入假 contract，缺省走真实 autoStatus）。 */
-  const rowParked = (row, now = Date.now()) =>
-    isRowParked({ ...row, live: row?.live !== false }, now, autoStatusImpl, { parkedGraceMs, waitingGraceMs });
-  /** Q10/H-4 等待观测：与 rowParked 同一份 auto-status 明细 + 同一等待宽限；stale waiting ⇒ waiting:false。 */
-  const rowWaiting = (snap, sessionObj = null, now = Date.now()) =>
-    waitingInfoOf(snap, sessionObj, now, autoStatusImpl, waitingGraceMs);
+  /** Q10/H-4 等待观测（只增兼容）：插件侧等待已退役，恒 false / 0。 */
+  const rowWaiting = () => WAITING_NONE;
   /**
    * live 会话的唯一投影（DESIGN §2.2）：`deriveSessionState()` 是唯一计算点。
-   * 旧 `livenessFor` 的 active → handedOffTo 例外 → parked 顺序在投影内保持逐例等价。
+   * 插件侧 parked 已退役：hub 只产 active/inactive（`parked` 恒 false）。
    */
   const sessionStateOfLive = (snap, sessionObj = null, inactiveIds = null) => {
     const id = snap?.id ?? sessionObj?.id ?? null;
     const active = workingStateOf(snap) || workingStateOf(sessionObj);
     // 已交棒出去（handedOffTo 只对 relation=handoff 有值）的旧会话非 active ⇒ 强制 inactive
-    // （不得显示待唤醒；DESIGN §2.2 P1-3 #1；spawn/relay/fork 不写 handedOffTo，父会话保持原判据）。
+    // （DESIGN §2.2 P1-3 #1；spawn/relay/fork 不写 handedOffTo，父会话保持原判据）。
     const handoff = id ? handedOffTo(id) : null;
-    const parked =
-      active || handoff
-        ? false
-        : rowParked({
-            id,
-            pid: snap?.pid ?? sessionObj?.pid ?? null,
-            cwd: snap?.cwd ?? sessionObj?.cwd ?? "",
-          });
     return deriveSessionState({
       id,
       live: true,
       attached: sessionObj?.mode === "attached",
       working: active,
-      parked,
+      parked: false,
       inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false,
       handedOffTo: handoff,
       cwd: snap?.cwd ?? sessionObj?.cwd ?? null,
@@ -2486,14 +2450,6 @@ export function createHubServer({
         return true;
       };
     },
-    // pi-auto 联动（判活）：contract 不可用/身份不符 ⇒ isRowParked 恒 false（fail-open 回到现状）。
-    isParked: (row) => rowParked(row),
-    // dispatch-r12 §1.2c：回收判据要读 pi-auto 明细（keepAlive / pendingTimers / pendingBg / idleDueAt / nextWakeAt）。
-    autoDetail: (row) => rowAutoDetail(row, Date.now(), autoStatusImpl),
-    offIdleMs,
-    parkedGraceMs,
-    waitingGraceMs,
-    staleActiveMs,
   });
   /** attach-eligible 判据（relay hello 校验与冷 hub `GET /v1/sessions/:id` 顶层 relay 同口径）：
    *  已 open 的会话必须是 AttachedSession；否则文件存在且 `readOwner`→`livePlan` 为 attach（不是 hub spawn live）；未知一律 false。 */
@@ -2580,7 +2536,7 @@ export function createHubServer({
   const broadcastSessionAdded = (id, reason) => {
     if (!id) return;
     const row =
-      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj), liveWaiting: (snap, obj) => rowWaiting(snap, obj) }).sessions.find((r) => r.id === id) ??
+      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj) }).sessions.find((r) => r.id === id) ??
       { id, inactive: false, lineage: lineageFor(id) };
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
     broadcastGlobalEvent("session_added", {
@@ -2670,6 +2626,8 @@ export function createHubServer({
     if (auth.user) return `proxy:${auth.user}`;
     return `ip:${peerIp(req)}`;
   };
+  // 会话正文搜索限速（每身份 30 次/分，契约 shared.sessionSearch.ratePerMinute）：与网关写限速分桶。
+  const sessionSearchLimited = slidingWindowLimiter({ limit: SESSION_SEARCH.ratePerMinute, windowMs: 60 * 1000 });
   // 反代可信身份（M6）与 TOTP（M5）在进程启动时各读一次 env：
   // PI_HUB_TRUST_PROXY / PI_HUB_PROXY_SECRET / PI_HUB_PROXY_CIDRS / PI_HUB_PROXY_USER_HEADER、PI_HUB_TOTP_SECRET
   const proxyTrust = parseTrustProxyEnv(process.env);
@@ -2781,11 +2739,10 @@ export function createHubServer({
   // pi 版本可见性（PLAN 约束 5）：后台探测一次并每 10 min 刷新，`/v1/health` 读快照。
   // 不 await：pi 挂死时 health 不能跟着挂；拿不到版本就只是字段为 null。
   startPiVersionRefresh(PI_BIN);
-  // 周期回收（dispatch-r12 §1.2c：保留 60s 周期器，并覆盖显式 off / stale parked / 生成中超时；keepAlive 自 2026-12-18 起永久豁免）。
+  // 周期回收兜底（60s）：活跃永不回收；本轮 settled 已在 registry 即时释放，这里只清没有 settled 的空闲会话。
   const reaper = setInterval(() => {
     try {
       registry.reap(idleMs);
-      registry.reapStaleActive({ staleActiveMs });
     } catch (err) {
       log("reaper error", err?.message ?? String(err));
     }
@@ -2873,12 +2830,12 @@ export function createHubServer({
     intervalMs: autoUpdateIntervalMs,
     hubStartedAt: autoUpdateNow(),
     checkVersionsImpl: autoUpdateOptions.checkVersions,
-    isBusyRow: (row, nowMs) => workingStateOf(row) || rowParked(row, nowMs),
+    isBusyRow: (row) => workingStateOf(row),
   });
   autoUpdateScheduler.start();
 
   // 诊断只读字段（GET /v1/admin/diagnostics 用；与 /v1/health 同一口径）。
-  admin.autoStatusProvider = () => autoStatusImpl?.status ?? AUTO_STATUS;
+  admin.autoStatusProvider = () => AUTO_STATUS;
   admin.unknownEventsProvider = () => registry.unknownEvents();
   // 重启控制台的数据源：带 liveness / inactive / preview 的 live 行（admin.mjs 只做判定与形状）。
   admin.liveSessionProvider = () => {
@@ -3136,11 +3093,10 @@ export function createHubServer({
       if (url.pathname === '/v1/admin/status' && method === "GET") {
         const operator = requireAdminRead(req, auth);
         const body = await admin.status();
-        // Q10/H-4：liveSessions 只增 waiting/expectWakeCount（形状由 admin.mjs 固定，这里按同一 helper 补齐）。
-        const waitingById = new Map(registry.list().map((row) => [row.id, rowWaiting(row, sessionObjectFor(row.id))]));
+        // Q10/H-4：liveSessions 只增 waiting/expectWakeCount（形状由 admin.mjs 固定，退化为常量）。
         body.liveSessions = (Array.isArray(body.liveSessions) ? body.liveSessions : []).map((row) => ({
           ...row,
-          ...(waitingById.get(row.id) ?? { waiting: false, expectWakeCount: 0 }),
+          ...WAITING_NONE,
         }));
         if (!operator) {
           // Q6：只读开放给 cookie 时也不吐主机命令/运维提示（updateHint 恒限 operator）。
@@ -3201,12 +3157,10 @@ export function createHubServer({
         const versionInfo = currentVersionSkew();
         const liveByLiveness = { active: 0, parked: 0, inactive: 0 };
         const liveRows = registry.list();
-        let waitingLive = 0;
         for (const row of liveRows) {
           const sessionObj = sessionObjectFor(row.id);
           const lv = livenessFor(row, sessionObj);
           if (Object.prototype.hasOwnProperty.call(liveByLiveness, lv)) liveByLiveness[lv] += 1;
-          if (rowWaiting(row, sessionObj).waiting) waitingLive += 1;
         }
         return json(res, 200, {
           ok: true,
@@ -3225,9 +3179,9 @@ export function createHubServer({
           liveSessions: registry.list().length,
           // 插件面状态（边界 http.mjs 适配）：parked/waiting/liveByLiveness/autoStatus/sessionLock。
           ...pluginBoundary.http.health.fields({
-            autoStatus: autoStatusImpl?.status ?? AUTO_STATUS,
+            autoStatus: AUTO_STATUS,
             parkedLive: liveByLiveness.parked,
-            waitingLive,
+            waitingLive: 0,
             liveByLiveness,
           }),
           // 存活会话上限的生效值与来源（settings/env/default）：网页设置面与 `pi-hub status` 共用。
@@ -3412,7 +3366,7 @@ export function createHubServer({
         const live = registry.list().map((row) => {
           const sessionObj = sessionObjectFor(row.id);
           const liveness = livenessFor(row, sessionObj);
-          const waiting = rowWaiting(row, sessionObj);
+          const waiting = WAITING_NONE;
           // `updatedAt` 给内容时间（与 live_sessions 帧同口径）：客户端 `?live=1` 对账也不得把
           // lastActivity（被只读 RPC/lease 刷新）当成行更新时间。
           return { ...row, updatedAt: liveContentUpdatedAt(row.id, row), parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds.has(row.id) };
@@ -3446,9 +3400,65 @@ export function createHubServer({
           cwd,
           inactiveIds: readSessionInactiveIds(),
           liveLiveness: (snap, obj) => livenessFor(snap, obj),
-          liveWaiting: (snap, obj) => rowWaiting(snap, obj),
         });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
+      }
+
+      // GET /v1/sessions/search?q=&scope=&limit=&cursor=&cwd= —— 会话正文搜索（只增端点）
+      // 路由必须在 `/v1/sessions/:id` 路由族之前（否则被 :id 当 sessionId="search" 吃掉）。
+      // 口径与预算/游标/去重/排序见 src/session-search.mjs 文件头与 docs/PROTOCOL.md「会话正文搜索」。
+      if (method === "GET" && url.pathname === "/v1/sessions/search") {
+        const needle = normalizeSearchQuery(url.searchParams.get("q"));
+        if (!needle) {
+          throw new HttpError(400, "q must be 2..200 chars without control characters", "invalid_q");
+        }
+        const scope = parseSearchScope(url.searchParams.get("scope"));
+        if (!scope) {
+          throw new HttpError(400, "scope must be comma-separated tokens from title,text,thinking,tool", "invalid_q");
+        }
+        const limitParam = url.searchParams.get("limit");
+        let limit = SESSION_SEARCH.limit;
+        if (limitParam !== null) {
+          const parsed = Number(limitParam);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new HttpError(400, "limit must be a positive integer", "invalid_limit");
+          }
+          limit = Math.min(parsed, SESSION_SEARCH.limitMax);
+        }
+        const cursorParam = url.searchParams.get("cursor");
+        const cursor = cursorParam ? decodeSearchCursor(cursorParam) : null;
+        if (cursorParam && !cursor) {
+          throw new HttpError(400, "cursor is not a valid search cursor", "invalid_before");
+        }
+        const cwd = normalizeSessionCwd(url.searchParams.get("cwd"));
+        if (sessionSearchLimited(piGatewayIdentity(req, auth))) {
+          throw new HttpError(429, `too many session searches (limit ${SESSION_SEARCH.ratePerMinute}/min)`, "rate_limited");
+        }
+        const singleFlightKey = JSON.stringify([needle, scope.join(","), limit, cursor, cwd]);
+        let result;
+        try {
+          result = await runSessionSearchSingleFlight(singleFlightKey, async () => {
+            // 复用 /v1/sessions 的合并行（含 live 行与去重）；hide_empty=1 同口径剔除空会话，cwd 精确相等过滤。
+            const page = mergedSessions(registry, {
+              hideEmpty: true,
+              cwd,
+              uncapped: true,
+              inactiveIds: readSessionInactiveIds(),
+              liveLiveness: (snap, obj) => livenessFor(snap, obj),
+            });
+            const filesById = new Map();
+            for (const entry of listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
+              if (!filesById.has(entry.id)) filesById.set(entry.id, entry);
+            }
+            return searchSessions({ rows: page.sessions, filesById, needle, scope, limit, cursor });
+          });
+        } catch (err) {
+          if (err?.code === "rate_limited" && err?.status === 429) {
+            throw new HttpError(429, err.message, "rate_limited");
+          }
+          throw err;
+        }
+        return json(res, 200, result);
       }
 
       // GET /v1/workspaces?limit=  工作区汇总（客户端抽屉 / 新建工作区候选的数据源）

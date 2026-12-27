@@ -1,0 +1,68 @@
+{
+  "why": "GET /v1/sessions/search 成功响应（只增端点）：一条正文命中（user 文本 + 片段/高亮偏移）+ 一条 title 命中（entryId/turnIndex/messageIndex 为 null）+ 预算诚实计数；nextCursor 是 base64url({u,i}) 不透明游标",
+  "request": {
+    "q": "deepneedle",
+    "limit": "20",
+    "cursor": "eyJ1IjoxODAwMDAwMDAwMDAwLCJpIjoiNmYwZDViMmMtMWE0NC00ZjdlLTlhNTEtOWFkNmYwYzFiMmQzIn0",
+    "scope": "title,text",
+    "cwd": "/home/u/proj"
+  },
+  "response": {
+    "hits": [
+      {
+        "sessionId": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
+        "name": "协议三期",
+        "cwd": "/home/u/proj",
+        "cwdExists": true,
+        "updatedAt": "2026-12-17T10:00:00.000Z",
+        "live": false,
+        "lastStatus": "done",
+        "hitCount": 2,
+        "bestRole": "user",
+        "matches": [
+          {
+            "entryId": "u-entry-1",
+            "role": "user",
+            "blockType": "text",
+            "turnIndex": 3,
+            "messageIndex": 0,
+            "snippet": "…前文很长的一段用户正文，里面刚好包含 deepneedle 这个词，后面还有一点尾巴…",
+            "matchStart": 24,
+            "matchLen": 10
+          }
+        ]
+      },
+      {
+        "sessionId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": null,
+        "cwd": "/home/u/other",
+        "cwdExists": true,
+        "updatedAt": "2026-12-16T08:00:00.000Z",
+        "live": false,
+        "lastStatus": "done",
+        "hitCount": 1,
+        "bestRole": "title",
+        "matches": [
+          {
+            "entryId": null,
+            "role": "title",
+            "blockType": "title",
+            "turnIndex": null,
+            "messageIndex": null,
+            "snippet": "…deepneedle 标题…",
+            "matchStart": 1,
+            "matchLen": 10
+          }
+        ]
+      }
+    ],
+    "total": 2,
+    "truncated": true,
+    "nextCursor": "eyJ1IjoxODAwMDAwMDAwMDAwLCJpIjoiNmYwZDViMmMtMWE0NC00ZjdlLTlhNTEtOWFkNmYwYzFiMmQzIn0",
+    "budget": {
+      "filesScanned": 84,
+      "bytesRead": 12582912,
+      "skippedLarge": 0
+    }
+  }
+}

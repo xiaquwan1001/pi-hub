@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 4b2cfa0c2eca47c4deb0799ba859d0a94b2c67fad50321bf4fda72f331668d00）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 61dd8972f20f791a240ff81aae5728fd2a282a3cd8ddacff7f21152a60bd46ea）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -40,6 +40,20 @@ export const SHARED = Object.freeze({
   }),
   workspace: Object.freeze({
     tierDays: Object.freeze([7, 30]),
+  }),
+  sessionSearch: Object.freeze({
+    minQuery: 2,
+    maxQuery: 200,
+    limit: 20,
+    limitMax: 50,
+    snippetRadius: 40,
+    snippetMax: 140,
+    maxSnippets: 3,
+    maxFilesPerRequest: 200,
+    maxBytesPerRequest: 33554432,
+    maxFileBytes: 67108864,
+    ratePerMinute: 30,
+    schemaVersion: 1,
   }),
 });
 
@@ -130,6 +144,7 @@ export const ERROR_CODES = Object.freeze([
   "invalid_pair_id",
   "invalid_platform",
   "invalid_public_key",
+  "invalid_q",
   "invalid_queue_index",
   "invalid_queue_kind",
   "invalid_queue_move",
@@ -1305,6 +1320,51 @@ export const ENDPOINT_FIELDS = Object.freeze({
       Object.freeze({ name: "total", type: "integer", required: true, nullable: false }),
       Object.freeze({ name: "truncated", type: "boolean", required: true, nullable: false }),
       Object.freeze({ name: "live", type: "boolean", required: false, nullable: false }),
+    ])
+  }),
+  "sessions-search": Object.freeze({
+    request: Object.freeze([
+      Object.freeze({ name: "q", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "limit", type: "string", required: false, nullable: false }),
+      Object.freeze({ name: "cursor", type: "string", required: false, nullable: false }),
+      Object.freeze({ name: "scope", type: "string", required: false, nullable: false }),
+      Object.freeze({ name: "cwd", type: "string", required: false, nullable: false }),
+    ]),
+    response: Object.freeze([
+      Object.freeze({ name: "hits", type: "array", required: true, nullable: false,
+        items: Object.freeze({ type: "object", nullable: false,
+          fields: Object.freeze([
+            Object.freeze({ name: "sessionId", type: "string", required: true, nullable: false }),
+            Object.freeze({ name: "name", type: "string", required: true, nullable: true }),
+            Object.freeze({ name: "cwd", type: "string", required: true, nullable: true }),
+            Object.freeze({ name: "cwdExists", type: "boolean", required: true, nullable: false }),
+            Object.freeze({ name: "updatedAt", type: "string", required: true, nullable: true }),
+            Object.freeze({ name: "live", type: "boolean", required: true, nullable: false }),
+            Object.freeze({ name: "lastStatus", type: "string", required: true, nullable: false }),
+            Object.freeze({ name: "hitCount", type: "integer", required: true, nullable: false }),
+            Object.freeze({ name: "bestRole", type: "string", required: true, nullable: false }),
+            Object.freeze({ name: "matches", type: "array", required: true, nullable: false,
+              items: Object.freeze({ type: "object", nullable: false,
+                fields: Object.freeze([
+                  Object.freeze({ name: "entryId", type: "string", required: true, nullable: true }),
+                  Object.freeze({ name: "role", type: "string", required: true, nullable: true }),
+                  Object.freeze({ name: "blockType", type: "string", required: true, nullable: false }),
+                  Object.freeze({ name: "turnIndex", type: "integer", required: true, nullable: true }),
+                  Object.freeze({ name: "messageIndex", type: "integer", required: true, nullable: true }),
+                  Object.freeze({ name: "snippet", type: "string", required: true, nullable: false }),
+                  Object.freeze({ name: "matchStart", type: "integer", required: true, nullable: false }),
+                  Object.freeze({ name: "matchLen", type: "integer", required: true, nullable: false }),
+                ]) }) }),
+          ]) }) }),
+      Object.freeze({ name: "total", type: "integer", required: true, nullable: false }),
+      Object.freeze({ name: "truncated", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "nextCursor", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "budget", type: "object", required: true, nullable: false,
+        fields: Object.freeze([
+          Object.freeze({ name: "filesScanned", type: "integer", required: true, nullable: false }),
+          Object.freeze({ name: "bytesRead", type: "integer", required: true, nullable: false }),
+          Object.freeze({ name: "skippedLarge", type: "integer", required: true, nullable: false }),
+        ]) }),
     ])
   }),
   "sessions-create": Object.freeze({
@@ -2583,6 +2643,7 @@ export const ENDPOINTS = Object.freeze({
   "plugins-install": Object.freeze({ method: "POST", path: "/v1/plugins/install", auth: "device" }),
   "plugins-remove": Object.freeze({ method: "POST", path: "/v1/plugins/remove", auth: "device" }),
   "sessions-list": Object.freeze({ method: "GET", path: "/v1/sessions", auth: "device" }),
+  "sessions-search": Object.freeze({ method: "GET", path: "/v1/sessions/search", auth: "device" }),
   "sessions-create": Object.freeze({ method: "POST", path: "/v1/sessions", auth: "device" }),
   "workspaces": Object.freeze({ method: "GET", path: "/v1/workspaces", auth: "device" }),
   "workspaces-inactive": Object.freeze({ method: "POST", path: "/v1/workspaces/inactive", auth: "device" }),

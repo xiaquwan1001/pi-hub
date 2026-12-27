@@ -296,6 +296,18 @@ fs.utimesSync(SESSION_FILE, new Date(newContentMs), new Date(newContentMs));
 session.onStdout(
   `${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "本轮已完成" }], timestamp: newContentMs, stopReason: "stop" } })}\n`,
 );
+// settled 之前新内容已推进内容钟：此时会话仍 live（running），重连快照 updatedAt 已前进。
+const sse3 = await openGlobalSse();
+await sse3.next((e) => e.type === "live");
+const snap3 = await sse3.next((e) => e.type === "live_sessions");
+const row3 = snap3?.event?.sessions?.find((r) => r.id === "s-clock");
+check(
+  "⑤ 新内容后重连快照 updatedAt 也前进（> readAt）",
+  Boolean(row3) && Date.parse(row3.updatedAt) > readAt && Date.parse(row3.updatedAt) >= newContentMs,
+  `snap=${row3?.updatedAt} readAt=${new Date(readAt).toISOString()} newContentMs=${new Date(newContentMs).toISOString()}`,
+);
+sse3.close();
+// settled = 本轮最终正文汇报完成 ⇒ idle 状态帧（内容时间前进）+ 立即释放（live:false reason=reap）
 session.onStdout(`${JSON.stringify({ type: "agent_settled", aborted: false })}\n`);
 const deltaDone = await sse1.next((e) => e.type === "session_live" && e.id === "s-clock" && e.status === "idle", 2500);
 check(
@@ -306,16 +318,12 @@ check(
     Date.parse(deltaDone.event.updatedAt) >= newContentMs,
   `updatedAt=${deltaDone?.event?.updatedAt} readAt=${new Date(readAt).toISOString()} newContentMs=${new Date(newContentMs).toISOString()}`,
 );
-const sse3 = await openGlobalSse();
-await sse3.next((e) => e.type === "live");
-const snap3 = await sse3.next((e) => e.type === "live_sessions");
-const row3 = snap3?.event?.sessions?.find((r) => r.id === "s-clock");
+const releaseDone = await sse1.next((e) => e.type === "session_live" && e.id === "s-clock" && e.live === false, 2500);
 check(
-  "⑤ 新内容后重连快照 updatedAt 也前进（> readAt）",
-  Boolean(row3) && Date.parse(row3.updatedAt) > readAt && row3.updatedAt === deltaDone?.event?.updatedAt,
-  `snap=${row3?.updatedAt} delta=${deltaDone?.event?.updatedAt}`,
+  "⑤ settled 后立即释放：session_live live:false reason=reap 且移出 live",
+  Boolean(releaseDone) && releaseDone.event.reason === "reap" && !hub.registry.live.has("s-clock") && session.closed === true,
+  JSON.stringify({ frame: releaseDone?.event ?? null, closed: session.closed }),
 );
-sse3.close();
 
 sse1.close();
 await hub.close?.();
