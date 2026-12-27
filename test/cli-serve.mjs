@@ -71,7 +71,13 @@ function runCli(args, { env = {}, until = null } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       cwd: tmp,
-      env: { ...process.env, PI_HUB_CONFIG_DIR: path.join(tmp, "cfg"), ...env },
+      env: {
+        ...process.env,
+        PI_HUB_CONFIG_DIR: path.join(tmp, "cfg"),
+        XDG_RUNTIME_DIR: path.join(tmp, "xdg"),
+        PI_HUB_RELAY_SOCKET: path.join(tmp, "xdg", "relay.sock"),
+        ...env,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -489,6 +495,25 @@ exit 0
     const file = path.join(dir, "listen.json");
     check("启动失败不写 listen.json", res.code === 1 && !fs.existsSync(file), `exit=${res.code} exists=${fs.existsSync(file)}`);
     await holder.close();
+  }
+
+  // ---------- 8. attach relay ingress 默认启用（D24）；显式 PI_HUB_ATTACH_RELAY=0 可关 ----------
+  {
+    const port = await freePort();
+    const relaySock = path.join(tmp, "xdg", "relay.sock");
+    const on = await runCli(["serve", "--port", String(port), "--host", "127.0.0.1"], { until: "pi-hub listening on" });
+    check("serve 默认启用 attach relay（创建 relay socket）", on.out.includes("pi-hub listening on") && fs.existsSync(relaySock), `sock=${fs.existsSync(relaySock)}`);
+    const offDir = path.join(tmp, "xdg-off");
+    const port2 = await freePort();
+    const off = await runCli(["serve", "--port", String(port2), "--host", "127.0.0.1"], {
+      env: { XDG_RUNTIME_DIR: offDir, PI_HUB_RELAY_SOCKET: path.join(offDir, "relay.sock"), PI_HUB_ATTACH_RELAY: "0" },
+      until: "pi-hub listening on",
+    });
+    check(
+      "PI_HUB_ATTACH_RELAY=0 关闭 attach relay（不创建 relay socket）",
+      off.out.includes("pi-hub listening on") && !fs.existsSync(path.join(offDir, "relay.sock")),
+      off.out.trim().split("\n")[0],
+    );
   }
 } catch (err) {
   failures += 1;

@@ -1,5 +1,10 @@
 # 变更记录（pi-hub-web）
 
+## v0.86.0 — 2026-12-27（随 server 同版：live-relay 吸收进 hub；web 业务无变更）
+
+> `protocolVersion` 仍 1；与 `pi-hub-server@0.86.0` 同仓同版发布（C6 对齐）。
+
+- 本版 web 业务代码无变化；简单搜索口径沿用 0.85.6（仅会话名 + 工作区名称），仅同步跨端夹具 `search-path.json` 的 3 条旧期望。
 ## v0.85.6 — 2026-12-27（UI 精简/分组拖拽/状态点左移 + 简单搜索收窄 + 高级正文搜索面板）
 
 > `protocolVersion` 仍 1；`dist/` 已重建。

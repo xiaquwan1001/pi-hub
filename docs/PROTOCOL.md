@@ -546,7 +546,7 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 - **ingress**：hub 在本机 Unix socket 监听 relay（POSIX only；win32 不启动）：`PI_HUB_RELAY_SOCKET` >
   `listen.json.relay.socket` > `$XDG_RUNTIME_DIR/pi-hub-relay/relay.sock` > `/tmp/pi-hub-relay-<uid>/relay.sock`；
   token 文件 `listen.json.relay.tokenFile` > `$CONFIG_DIR/relay-token` > `$CONFIG_DIR/token`（缺失时首次生成 32 随机字节 hex，0600 原子写）。
-  目录 0700 / socket 0600 / 同 uid / 拒符号链接。生产入口 `pi-hub serve` 启动它；`createHubServer()` 默认不启动（测试/历史调用不 bind）。
+  目录 0700 / socket 0600 / 同 uid / 拒符号链接。生产入口 `pi-hub serve` 默认启动它（POSIX only；`PI_HUB_ATTACH_RELAY=0/off/false` 关闭）；`createHubServer()` 默认不启动（测试/历史调用不 bind）。owner 侧扩展已吸收进本仓 `packages/live-relay/`（根 `pi.extensions` 暴露），`pi install npm:pi-hub-server` 或本地路径即可加载。
 - **连接/握手**：每行一个 JSON 帧（≤64KiB，超限回 `error{code:"frame_too_large"}` 后断）；连接后 5s 内必须 `hello`
   （`v:1,token,sessionId,pid?,cwd?,relayVersion:1,ops?:["rewind"]`）；校验顺序 `bad_version` → `bad_token` → `unknown_session`
   （会话须已知、可 attach 且不是 hub spawn 的 live 会话）→ `relay_busy`（每 session 单连接，拒绝不顶替；旧连接断开后可重连）。

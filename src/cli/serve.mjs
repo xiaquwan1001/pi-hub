@@ -30,9 +30,11 @@ export async function run(ctx) {
   const port = listen.port;
   const host = listen.host;
 
-  // attach live-relay 属插件生态能力（maintenance-slim-r2 T4 冻结）：hub 核心不再默认启动它，
-  // 保留“读外部会话文件 + 单写者接管”（AttachedSession）本身；显式 PI_HUB_ATTACH_RELAY=1 才启用旧入口。
-  const attachRelayEnabled = ["1", "on", "true"].includes(String(process.env.PI_HUB_ATTACH_RELAY ?? "").trim().toLowerCase());
+  // attach live-relay 已吸收进 hub（客户端在 packages/live-relay/，ingress 在 plugin-boundary）：
+  // POSIX 上默认启动 relay socket（win32 由 AttachRelayServer 内部拒绝，不监听）；显式
+  // PI_HUB_ATTACH_RELAY=0/off/false 可关闭，保留“读外部会话文件 + 单写者接管”（AttachedSession）。
+  const relayFlag = String(process.env.PI_HUB_ATTACH_RELAY ?? "").trim().toLowerCase();
+  const attachRelayEnabled = !["0", "off", "false"].includes(relayFlag);
   const hub = createHubServer({ attachRelay: attachRelayEnabled ? true : null });
 
   let address;

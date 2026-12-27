@@ -1,5 +1,15 @@
 # 变更记录（pi-hub）
 
+## v0.86.0 — 2026-12-27（`pi-hub-live-relay` 吸收进 hub + attach relay 默认启用 + 搜索口径统一）
+
+> 矩阵行 | 1 | 0.86.0 | 0.86.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码。
+
+- **live-relay 吸收（D24）**：`pi-hub-live-relay` 从 `pi-plugins-src` 并入 `packages/live-relay/`（协议/发现/索引/客户端/rewind/扩展/42 例测试随迁）；根 `package.json#pi.extensions` 暴露扩展入口、`files` 随包发行，包内去掉 `pi-plugin-kit` 依赖（本地 `homeDir`/`readJson` 等价实现）。
+- **attach relay ingress 默认启用**：`pi-hub serve` 在 POSIX 上默认启动 relay socket（`PI_HUB_ATTACH_RELAY=0/off/false` 可关）；`createHubServer()` 不传 `attachRelay` 仍不 bind（旧测试/调用口径不变）。`docs/PLUGIN-BRIDGE.md` / `docs/PROTOCOL.md` / `README.md` 同步。
+- **测试/发布形态**：`gate.sh --fast` 增 `live-relay`（`node --test packages/live-relay/test`，42 例）；`check-pack-install` R1 增 `packages/live-relay` 必需文件断言。
+- **旧遗留对齐**：跨端夹具 `search-path.json` 3 条 preview/cwd 简单搜索期望与安卓旧原生 `SessionOrder.searchRowMatches`/`searchRelevance`、夹具快照统一到新 web 简单搜索口径（仅会话名+工作区名称）。
+- **验收**：`bash scripts/gate.sh --fast` PASS（FAIL=0 SKIP=0 ADVISORY=1）；`node test/web-parity-fixtures.mjs` PASS。
+
 ## v0.85.6 — 2026-12-27（冷启动 prompt 重投 + Web UI 精简/分组拖拽/状态点 + 会话正文搜索 + 会话保活简化）
 
 > 矩阵行 | 1 | 0.85.6 | 0.85.6 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码。

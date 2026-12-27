@@ -1,6 +1,7 @@
 # 插件桥接边界（PLUGIN BRIDGE）
 
 **状态**：repo-slim-r1 G2 起，所有 hub ↔ 插件接缝统一从 `pi-hub-server/src/plugin-boundary/` 进出；
+2026-12-27 起 `pi-hub-live-relay` 从 `pi-plugins-src` 吸收并入 `packages/live-relay/`（与 ingress 同仓；`pi-hub-server` 根 `pi.extensions` 暴露扩展入口），`serve` 默认启用 relay ingress；
 maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，插件管理不再 spawn）；T9 起共四份契约（+`pi-auto-boot/contract`）；
 2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（hub 自己判 active/inactive，不再加载/不再声明 devDependency）。
 本文件只描述边界模块、核心禁入规则、允许债与机检门；不再维护「哪个核心文件散落 import 了哪个插件包」的旧表。
@@ -19,7 +20,7 @@ src/plugin-boundary/
     ├─ sudo-bridge.mjs          sudo bridge Unix socket 服务端（**已冻结**；目标迁回插件/独立入口）
     │   ├─ sudo-bridge-protocol.mjs  帧常量/回答校验/目录与 socket 卫生
     │   └─ sudo-bridge-request.mjs   request 帧参数/绑定/顺序校验（纯逻辑）
-    ├─ attach-relay.mjs         attach live-relay Unix socket 服务端（**已冻结**；默认不启动）
+    ├─ attach-relay.mjs         attach live-relay Unix socket 服务端（hub 吸收后默认启动，POSIX only；客户端扩展在 packages/live-relay/）
     │   └─ attach-relay-config.mjs   发现/鉴权/目录/token/帧解析
     ├─ ops.mjs                  插件管理边界：入参归一/argv 计划（**不再 spawn**；无注入执行器 ⇒ 503）
     ├─ http.mjs                 插件面 HTTP 薄适配（/v1/handoff、/v1/plugins*、health 插件字段）
@@ -33,7 +34,7 @@ src/plugin-boundary/
 | `contracts.mjs` | 三份在役契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` / `pi-auto-boot/contract` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`（仅 mailbox/integrityCore/boot）与 `requireBootContract`；core 原语薄包装 | `session-owner.mjs`、`boot-config.mjs`、`index.mjs` |
 | `env.mjs` | `stripBridgeEnv`/`bridgeEnvFor`/`sudoBridgeDisabled`/`liveSessionEnv`：无条件剥离继承 bridge env，仅 active 时注入 4 个 bridge env；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入与 `PI_HUB_SUDO_BRIDGE` 三态（active/gate/off） | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
 | `sudo-bridge.mjs` | **冻结**：连接/帧/绑定/超时/结算生命周期；回答校验与目录卫生在 protocol/request 子模块；日志与 onResolved 永不含密码答案。目标：迁回插件/独立入口，hub 只留通用扩展 UI 对话桥 `ui_request` | `pi-session.mjs`（经 `index.mjs`） |
-| `attach-relay.mjs` | **冻结**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。生产入口仅 `PI_HUB_ATTACH_RELAY=1` 显式启用 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
+| `attach-relay.mjs` | **hub 吸收后默认启用**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。`pi-hub serve` 默认启动（POSIX only），`PI_HUB_ATTACH_RELAY=0/off/false` 关闭；owner 侧扩展在 `packages/live-relay/` 同仓发行 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
 | `ops.mjs` | 入参归一/白名单与固定 argv 计划；**hub 不再 spawn 管理子进程**（无 `child_process`）：只有调用方注入 `run`/`spawnImpl`（测试或插件侧入口）才执行，生产组合根不注入 ⇒ `search/install/remove` 诚实 503 `plugins_unavailable`；`GET /v1/plugins` 只读清单保留 | `http.mjs`、`index.mjs#createPluginBoundary` |
 | `http.mjs` | 请求字段 → 核心调用 → 响应/错误映射；`/v1/handoff` 201/200、`/v1/plugins*` 体校验、`/v1/health` 插件字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
 | `index.mjs` | 唯一 barrel；`createPluginBoundary(deps)` 绑定核心注入（`describePlugins`/`handoff*`/`onHandoffCreated`）后返回 `{ pluginOps, http }` | `server.mjs`、`pi-session.mjs`、`attached-session.mjs` |

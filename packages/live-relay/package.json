@@ -1,0 +1,60 @@
+{
+  "name": "pi-hub-live-relay",
+  "version": "0.2.1",
+  "description": "Owner-side live relay for pi-hub attach sessions (bundled inside pi-hub-server/packages/live-relay): a thin desktop TUI extension that forwards a frozen event subset plus rewind control frames over a local Unix socket JSONL ingress with fail-open reconnect backoff and no local queue. JSONL tail stays authoritative; no replay/arbitration.",
+  "keywords": [
+    "pi",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "hub",
+    "attach",
+    "relay",
+    "streaming"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": "Qianhui Xu",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-hub-live-relay.ts"
+    ]
+  },
+  "exports": {
+    ".": "./extensions/pi-hub-live-relay.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node --input-type=module -e \"await import('./extensions/pi-hub-live-relay.ts'); console.log('pi-hub-live-relay: import ok')\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "validate": "npm test && npm run check && npm run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaquwan1001/pi-hub.git",
+    "directory": "packages/live-relay"
+  },
+  "homepage": "https://github.com/xiaquwan1001/pi-hub/tree/master/packages/live-relay#readme",
+  "bugs": {
+    "url": "https://github.com/xiaquwan1001/pi-hub/issues"
+  }
+}

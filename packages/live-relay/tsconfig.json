@@ -1,0 +1,18 @@
+{
+  // 本包 TS 面：迁入 pi-hub-server 后不再继承 pi-plugins 根 tsconfig，保持自包含。
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": false,
+    "types": []
+  },
+  "include": [
+    "extensions/**/*.ts",
+    "src/**/*.mts"
+  ]
+}

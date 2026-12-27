@@ -321,7 +321,9 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
   有活主人且不是 hub 自己 → **attach**（不起子进程，手机只读跟随，`session.mode:"attached"`、`pid` 是桌面那个 pi）；无指针 / 指针已死 /
   指针是 hub 自己 → 正常 spawn 接管。attach 下读接口从 `.jsonl` 投影，`POST /prompt` 回 `202 {mode:"attached", forwarded:true}`（文本投进
   主人信箱，`deliverAs:"steer"`），其余写接口回 `409 attached_read_only`。边界：没有 token 流（只到完整消息粒度，tail 每 500 ms 读 `.jsonl`）；
-  `images` 先落盘成 `[附件] <绝对路径>` 再投递；owner 掉线 ⇒ 自动退出 attach。
+  `images` 先落盘成 `[附件] <绝对路径>` 再投递；owner 掉线 ⇒ 自动退出 attach。桌面侧实时增量/回退控制由随 hub 发行的
+  `packages/live-relay/` 扩展（`pi install npm:pi-hub-server` 或指向该目录）经本机 Unix socket relay 提供；hub 服务默认监听该 socket
+  （POSIX only，`PI_HUB_ATTACH_RELAY=0` 可关）。
 - **单写者语义**：pi 的 SessionManager 没有并发保护，所以 hub 做两件事 —— hub 内同一 `sessionId` 只允许一个 `LiveSession`（`PI_HUB_MAX_LIVE`
   限总量、空闲回收）；跨进程以 `pi-session-integrity` 的 **owner 指针**为唯一真源。spawn 前与写命令前做同一次判定：有活主人 ⇒ `409 session_locked`
   且不 spawn；只读命令（`get_state`/`get_messages`/`export_html`…）永远不查（手机轮询不会被桌面挡住）；**hub 不持锁、不抢锁、不释放**，没有
