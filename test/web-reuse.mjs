@@ -8,7 +8,7 @@
  * `dir-browser.js`、把两处旁路改走 `clipboard.js`，本门钉住收口成果不再长回来：
  *   G1 `function joinDir(` / `function parentDir(` / `function ensureHome(` 全仓定义各恰 1 处，且在 dir-browser.js；
  *   G2 `navigator.clipboard.writeText(` 只允许出现在 clipboard.js（其余源文件剥注释后 0 处）；
- *   G3 列目录端点 `&list=1` 只在 dir-browser.js，且 cwd-picker.js / group-dir-picker.js 都 import 它（真正共用）。
+ *   G3 列目录端点 `&list=1` 只在 dir-browser.js，且共享选择器 cwd-picker.js import 它（group-dir-picker.js 只调共享弹层）。
  *
  * 判据只看源码文本（剥注释；排除 dist/scripts/node_modules），不启浏览器/服务。
  * `--selftest`：把 pi-hub-web 源码复制到临时目录，逐条注入坏样本（重复 joinDir/parentDir/ensureHome、
@@ -28,7 +28,7 @@ const SELFTEST = process.argv.includes("--selftest");
 
 const UNIQUE_FUNCS = ["joinDir", "parentDir", "ensureHome"];
 const DIR_BROWSER = "dir-browser.js";
-const PICKERS = ["cwd-picker.js", "group-dir-picker.js"];
+const PICKERS = ["cwd-picker.js"];
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -120,12 +120,17 @@ export function runGate(webDir) {
   );
   const pickerImports = PICKERS.filter((file) => /from\s*["']\.\/dir-browser\.js["']/.test(sources.get(file) ?? ""));
   add(
-    "G3 cwd-picker.js 与 group-dir-picker.js 都 import ./dir-browser.js 共用底层",
+    "G3 cwd-picker.js import ./dir-browser.js 共用底层",
     pickerImports.length === PICKERS.length,
     PICKERS.filter((file) => !pickerImports.includes(file)).join(", "),
   );
   const pickerLines = PICKERS.every((file) => !(sources.get(file) ?? "").includes("&list=1"));
-  add("G3 两个 picker 不再自带列目录端点请求", pickerLines);
+  add("G3 共享 picker 不再自带列目录端点请求", pickerLines);
+  add(
+    "G3 group-dir-picker.js 只委托共享弹层（openCwdPickerFor），不再自建目录浏览器",
+    (sources.get("group-dir-picker.js") ?? "").includes("openCwdPickerFor") &&
+      !(sources.get("group-dir-picker.js") ?? "").includes("listHostDir"),
+  );
 
   return results;
 }

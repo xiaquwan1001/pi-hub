@@ -51,7 +51,7 @@ export const EN = {
   "cwdPicker.select": "Use this folder",
   "cwdPicker.empty": "No subfolders",
   "cwdPicker.loadFailed": "Cannot read folder: {message}",
-  "cwdPicker.knownTag": "Existing workspace",
+  "cwdPicker.knownTag": "Existing workspace", "cwdPicker.titleMulti": "Choose folders (multi-select)", "cwdPicker.selectCurrent": "Select current folder", "cwdPicker.done": "Done ({n})",
   "drawer.loadOlder": "Load older workspaces",
   "drawer.loadOlderClose": "Dismiss load-older notice",
   // dual-client-align-r2 R2-15（G-2 同义键）：键名/文案向 android 看齐，旧键保留别名（drawer.js 暂仍引用旧键）。

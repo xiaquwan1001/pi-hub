@@ -5011,9 +5011,11 @@ const SCENARIO_N4 = `(async () => {
     const { state } = await import(modUrl("state.js"));
     const $ = (id) => document.getElementById(id);
     const byAct = (act) => document.querySelector('#group-dir-picker [data-group-dir-act="' + act + '"]');
-    const rowOf = (p) => document.querySelector('#group-dir-list .group-dir-row[data-path="' + p + '"]');
-    const pickedPaths = () => [...document.querySelectorAll("#group-dir-picked .group-dir-picked-row")].map((r) => r.dataset.path);
-    const listNames = () => [...document.querySelectorAll("#group-dir-list .group-dir-row .group-dir-name")].map((b) => b.textContent);
+    const pickerRow = (p) => document.querySelector('#cwd-picker-list .cwd-picker-row[data-path="' + p + '"]');
+    const pickerCheck = (p) => pickerRow(p)?.querySelector('input[type="checkbox"]');
+    const pickerNames = () => [...document.querySelectorAll("#cwd-picker-list .cwd-picker-row .cwd-picker-name-text")].map((x) => x.textContent);
+    const pickerPaths = () => [...document.querySelectorAll("#cwd-picker-list .cwd-picker-row")].map((r) => r.dataset.path);
+    const footerText = () => $("cwd-picker-select").textContent;
     const submitForm = () => $("group-manage-new").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     state.workspaces = [];
     state.sessions = [];
@@ -5028,58 +5030,62 @@ const SCENARIO_N4 = `(async () => {
     localStorage.setItem("pihub.hiddenWorkspaces", JSON.stringify([${JSON.stringify(N4_B)}, ${JSON.stringify(N4_OLD_OTHER)}]));
     drawer.renderDrawer();
 
-    // 1) 新建分组 -> 目录多选区可见（浏览器默认收起）
+    // 1) 新建分组 -> 目录多选区只有一个入口按钮 + 计数，没有单独重复的已选路径清单
     document.querySelector(".group-tab-create").click();
     const modalOpened = $("group-manage-modal").hidden === false;
     const pickerVisible = $("group-dir-picker").hidden === false;
-    const browserHiddenFirst = $("group-dir-browser").hidden === true;
-    const toggleLabel = byAct("toggle")?.textContent ?? "";
+    const toggleLabel = byAct("open")?.textContent ?? "";
+    const countInitial = $("group-dir-picked-count").textContent;
+    const noPickedList = document.getElementById("group-dir-picked") === null && !document.querySelector(".group-dir-picked-row");
 
-    // 2) 展开浏览器 -> 列子目录（只看得到 n4-a / n4-b，且按名排序；note.txt 不得列出）
-    byAct("toggle").click();
-    await wait(500);
-    await gdp.loadGroupDir(${JSON.stringify(n4Root)});
-    await wait(120);
-    const pathTitle = $("group-dir-path").title;
-    const namesFirst = listNames();
-    const rowsFirst = [...document.querySelectorAll("#group-dir-list .group-dir-row")].map((r) => r.dataset.path);
+    // 2) 从 n4Root 打开系统级共享选择弹层：只列子目录（n4-a / n4-b 按名排序；note.txt 不列）
+    gdp.openGroupDirPicker({ start: ${JSON.stringify(n4Root)} });
+    byAct("open").click();
+    await wait(700);
+    const pickerModalOpen = $("cwd-picker-modal").hidden === false;
+    const pathTitle = $("cwd-picker-path").textContent;
+    const namesFirst = pickerNames();
+    const rowsFirst = pickerPaths();
 
-    // 3) 勾选 n4-a 与 n4-b（多选）
-    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check .group-dir-input").click();
-    rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check .group-dir-input").click();
+    // 3) 原生长钩打钩即选（多选跨目录累积不丢）：勾选 n4-a 与 n4-b
+    pickerCheck(${JSON.stringify(N4_A)})?.click();
+    pickerCheck(${JSON.stringify(N4_B)})?.click();
+    await wait(80);
     const checkedStates = [
-      rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-check .group-dir-input")?.checked,
-      rowOf(${JSON.stringify(N4_B)})?.querySelector(".group-dir-check .group-dir-input")?.checked,
+      pickerCheck(${JSON.stringify(N4_A)})?.checked,
+      pickerCheck(${JSON.stringify(N4_B)})?.checked,
     ];
-    const pickedAfterTick = pickedPaths();
-    const countAfterTick = $("group-dir-picked-count").textContent;
-    const confirmAfterTick = byAct("confirm").textContent;
+    const footerAfterTick = footerText();
 
-    // 4) 跳进 n4-a -> 列 deep；已选跨目录不丢
-    rowOf(${JSON.stringify(N4_A)})?.querySelector(".group-dir-name").click();
-    await wait(400);
-    const namesInA = listNames();
-    const pickedAfterEnter = pickedPaths();
+    // 4) 进入 n4-a -> 列 deep；已选不丢
+    pickerRow(${JSON.stringify(N4_A)})?.querySelector("button[data-enter]")?.click();
+    await wait(450);
+    const namesInA = pickerNames();
+    const footerAfterEnter = footerText();
 
-    // 5) 跳进 deep -> 添加当前目录（第 3 个）-> 移除 deep -> 回 2 个
-    rowOf(${JSON.stringify(N4_DEEP)})?.querySelector(".group-dir-name").click();
-    await wait(400);
-    byAct("add-current").click();
-    const pickedAfterAddCurrent = pickedPaths();
-    const countAfterAddCurrent = $("group-dir-picked-count").textContent;
-    document.querySelector('#group-dir-picked .group-dir-picked-row[data-path="' + ${JSON.stringify(N4_DEEP)} + '"] [data-group-dir-act="remove"]')?.click();
-    const pickedAfterRemove = pickedPaths();
+    // 5) 进入 deep -> 勾选当前目录（+1）-> 取消当前目录（-1）
+    pickerRow(${JSON.stringify(N4_DEEP)})?.querySelector("button[data-enter]")?.click();
+    await wait(450);
+    $("cwd-picker-current-input").click();
+    await wait(300);
+    const footerAfterAddCurrent = footerText();
+    $("cwd-picker-current-input").click();
+    await wait(300);
+    const footerAfterRemove = footerText();
 
-    // 6) 上一级两次回到 n4Root -> 确认收起浏览器（已选仍 2 个）
-    byAct("up").click();
+    // 6) 上一级两次回 n4Root -> 已勾选状态保留 -> 点「完成」收起共享弹层，分组弹层计数更新
+    $("cwd-picker-up").click();
     await wait(400);
-    const pathAfterUp1 = $("group-dir-path").title;
-    byAct("up").click();
+    const pathAfterUp1 = $("cwd-picker-path").textContent;
+    $("cwd-picker-up").click();
     await wait(400);
-    const pathAfterUp2 = $("group-dir-path").title;
-    byAct("confirm").click();
-    const browserHiddenAfterConfirm = $("group-dir-browser").hidden === true;
-    const pickedAfterConfirm = pickedPaths();
+    const pathAfterUp2 = $("cwd-picker-path").textContent;
+    const checkedBackAtRoot = [pickerCheck(${JSON.stringify(N4_A)})?.checked, pickerCheck(${JSON.stringify(N4_B)})?.checked];
+    $("cwd-picker-select").click();
+    await wait(120);
+    const pickerModalClosed = $("cwd-picker-modal").hidden === true;
+    const countAfterConfirm = $("group-dir-picked-count").textContent;
+    const pickedAfterConfirm = gdp.selectedGroupDirPaths();
 
     // 7) 填名提交（异步：逐条校验目录）
     $("group-manage-new-name").value = "N4组";
@@ -5098,30 +5104,24 @@ const SCENARIO_N4 = `(async () => {
     document.querySelector('[data-group-tab="__all__"]').click();
     const allCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
 
-    // 9) 反例：选中不存在目录（列表读失败 -> 添加当前目录 -> 提交）=> 提示 groupBadDir，不建组不登记
+    // 9) 起始路径不存在：共享弹层自动上溯到最近存在的父目录（不再能选中不存在目录）
     document.querySelector(".group-tab-create").click();
     gdp.openGroupDirPicker({ start: ${JSON.stringify(N4_MISSING)} });
-    byAct("toggle").click();
-    await wait(600);
-    const dirErrorText = $("group-dir-error").hidden ? "" : $("group-dir-error").textContent;
-    byAct("add-current").click();
-    const pickedBad = pickedPaths();
-    $("group-manage-new-name").value = "坏组";
-    submitForm();
-    await wait(900);
-    const modalStillOpen = $("group-manage-modal").hidden === false;
-    const manageErrorText = $("group-manage-error").hidden ? "" : $("group-manage-error").textContent;
-    const groupsAfterBadRaw = JSON.parse(localStorage.getItem("pihub.workspaceGroups") || "[]");
-    const groupsAfterBad = Array.isArray(groupsAfterBadRaw?.groups) ? groupsAfterBadRaw.groups : [];
-    const localAfterBad = JSON.parse(localStorage.getItem("pihub.localWorkspaces") || "[]");
+    byAct("open").click();
+    await wait(700);
+    const fallbackPath = $("cwd-picker-path").textContent;
+    const pickerErrorShown = $("cwd-picker-error").hidden === false;
+    $("cwd-picker-cancel").click();
+    await wait(80);
     $("group-manage-close").click();
     const closedAfterBad = $("group-manage-modal").hidden === true;
 
-    return { __n4: true, modalOpened, pickerVisible, browserHiddenFirst, toggleLabel, pathTitle, namesFirst, rowsFirst,
-      checkedStates, pickedAfterTick, countAfterTick, confirmAfterTick, namesInA, pickedAfterEnter, pickedAfterAddCurrent,
-      countAfterAddCurrent, pickedAfterRemove, pathAfterUp1, pathAfterUp2, browserHiddenAfterConfirm, pickedAfterConfirm,
-      modalClosed, groups, localRaw, hiddenRaw, activeTab, activeChip, groupCwds, allCwds, dirErrorText, pickedBad,
-      modalStillOpen, manageErrorText, groupsAfterBad, localAfterBad, closedAfterBad };
+    return { __n4: true, modalOpened, pickerVisible, toggleLabel, countInitial, noPickedList,
+      pickerModalOpen, pathTitle, namesFirst, rowsFirst, checkedStates, footerAfterTick,
+      namesInA, footerAfterEnter, footerAfterAddCurrent, footerAfterRemove,
+      pathAfterUp1, pathAfterUp2, checkedBackAtRoot, pickerModalClosed, countAfterConfirm, pickedAfterConfirm,
+      modalClosed, groups, localRaw, hiddenRaw, activeTab, activeChip, groupCwds, allCwds,
+      fallbackPath, pickerErrorShown, closedAfterBad };
   } catch (err) {
     return { __error: String(err && err.stack ? err.stack : err) };
   }
@@ -5130,42 +5130,40 @@ const SCENARIO_N4 = `(async () => {
 function n4RenderChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const r = (obs.steps ?? []).find((step) => step && step.__n4) ?? null;
+  const r = (obs.steps ?? []).find((step) => step && (step.__n4 || step.__error)) ?? null;
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
-    "场景 N4（R1）：新建分组弹层有目录多选区（默认收起；按钮文案=选择目录（可多选））",
-    r?.modalOpened === true && r?.pickerVisible === true && r?.browserHiddenFirst === true && r?.toggleLabel === "选择目录（可多选）",
-    err(r) || `modal=${r?.modalOpened} picker=${r?.pickerVisible} browserHidden=${r?.browserHiddenFirst} toggle=「${r?.toggleLabel}」`,
+    "场景 N4（R1）：新建分组弹层目录入口=选择目录（可多选）+ 计数，不单独列已选路径清单",
+    r?.modalOpened === true && r?.pickerVisible === true && r?.toggleLabel === "选择目录（可多选）" &&
+      r?.countInitial === "已选 0 个目录" && r?.noPickedList === true,
+    err(r) || `modal=${r?.modalOpened} picker=${r?.pickerVisible} toggle=「${r?.toggleLabel}」 count=「${r?.countInitial}」 noPickedList=${r?.noPickedList}`,
   );
   add(
-    "场景 N4（R2）：目录浏览器只列子目录（n4-a/n4-b 按名排序，note.txt 不在内）且路径栏显示当前目录",
-    r?.pathTitle === n4Root && Array.isArray(r?.namesFirst) && r.namesFirst.join(",") === "n4-a,n4-b" &&
+    "场景 N4（R2）：系统级共享选择弹层只列子目录（n4-a/n4-b 按名排序，note.txt 不在内）且路径栏显示当前目录",
+    r?.pickerModalOpen === true && r?.pathTitle === n4Root && Array.isArray(r?.namesFirst) && r.namesFirst.join(",") === "n4-a,n4-b" &&
       Array.isArray(r?.rowsFirst) && r.rowsFirst.join(",") === [N4_A, N4_B].join(",") && !r.namesFirst.includes("note.txt"),
-    err(r) || `path=${r?.pathTitle} names=${JSON.stringify(r?.namesFirst)} rows=${JSON.stringify(r?.rowsFirst)}`,
+    err(r) || `pickerOpen=${r?.pickerModalOpen} path=${r?.pathTitle} names=${JSON.stringify(r?.namesFirst)} rows=${JSON.stringify(r?.rowsFirst)}`,
   );
   add(
-    "场景 N4（R3）：勾选两个子目录 => 原生 checkbox checked 均为 true，已选区=2 条，计数「已选 2 个目录」，确认钮带 ({n})",
-    Array.isArray(r?.checkedStates) && r.checkedStates.join(",") === "true,true" &&
-      Array.isArray(r?.pickedAfterTick) && r.pickedAfterTick.join(",") === [N4_A, N4_B].join(",") &&
-      r?.countAfterTick === "已选 2 个目录" && r?.confirmAfterTick === "添加所选目录（2）",
-    err(r) || `checked=${JSON.stringify(r?.checkedStates)} picked=${JSON.stringify(r?.pickedAfterTick)} count=「${r?.countAfterTick}」 confirm=「${r?.confirmAfterTick}」`,
+    "场景 N4（R3）：原生长钩打钩即选两个子目录 => checked 均 true，「完成」钮带 ({n})",
+    Array.isArray(r?.checkedStates) && r.checkedStates.join(",") === "true,true" && r?.footerAfterTick === "完成（2）",
+    err(r) || `checked=${JSON.stringify(r?.checkedStates)} footer=「${r?.footerAfterTick}」`,
   );
   add(
-    "场景 N4（R4）：跳进子目录已选不丢；添加当前目录 +1；移除 -1；上一级两级回根",
-    Array.isArray(r?.namesInA) && r.namesInA.join(",") === "deep" &&
-      Array.isArray(r?.pickedAfterEnter) && r.pickedAfterEnter.join(",") === [N4_A, N4_B].join(",") &&
-      Array.isArray(r?.pickedAfterAddCurrent) && r.pickedAfterAddCurrent.join(",") === [N4_A, N4_B, N4_DEEP].join(",") &&
-      r?.countAfterAddCurrent === "已选 3 个目录" &&
-      Array.isArray(r?.pickedAfterRemove) && r.pickedAfterRemove.join(",") === [N4_A, N4_B].join(",") &&
-      r?.pathAfterUp1 === N4_A && r?.pathAfterUp2 === n4Root,
-    err(r) || `inA=${JSON.stringify(r?.namesInA)} enter=${JSON.stringify(r?.pickedAfterEnter)} addCur=${JSON.stringify(r?.pickedAfterAddCurrent)} remove=${JSON.stringify(r?.pickedAfterRemove)} up=${r?.pathAfterUp1}/${r?.pathAfterUp2}`,
+    "场景 N4（R4）：进入子目录已选不丢；勾选当前目录 +1；取消 -1；上一级两级回根后仍勾选，「完成」后分组计数更新",
+    Array.isArray(r?.namesInA) && r.namesInA.join(",") === "deep" && r?.footerAfterEnter === "完成（2）" &&
+      r?.footerAfterAddCurrent === "完成（3）" && r?.footerAfterRemove === "完成（2）" &&
+      r?.pathAfterUp1 === N4_A && r?.pathAfterUp2 === n4Root &&
+      Array.isArray(r?.checkedBackAtRoot) && r.checkedBackAtRoot.join(",") === "true,true" &&
+      r?.pickerModalClosed === true && r?.countAfterConfirm === "已选 2 个目录" &&
+      Array.isArray(r?.pickedAfterConfirm) && r.pickedAfterConfirm.join(",") === [N4_A, N4_B].join(","),
+    err(r) || `inA=${JSON.stringify(r?.namesInA)} enter=「${r?.footerAfterEnter}」 add=「${r?.footerAfterAddCurrent}」 rm=「${r?.footerAfterRemove}」 up=${r?.pathAfterUp1}/${r?.pathAfterUp2} back=${JSON.stringify(r?.checkedBackAtRoot)} closed=${r?.pickerModalClosed} count=「${r?.countAfterConfirm}」 picked=${JSON.stringify(r?.pickedAfterConfirm)}`,
   );
   const newGroup = Array.isArray(r?.groups) ? r.groups.find((g) => g.name === "N4组") : null;
   const oldGroup = Array.isArray(r?.groups) ? r.groups.find((g) => g.id === "g1") : null;
   add(
     "场景 N4（R5）：提交成功关层；新组含 2 目录（按选择序）；旧组被剥除；local 登记两目录；hidden 清同路径；切新组 tab",
-    r?.browserHiddenAfterConfirm === true && Array.isArray(r?.pickedAfterConfirm) && r.pickedAfterConfirm.length === 2 &&
-      r?.modalClosed === true && Boolean(newGroup) && Array.isArray(newGroup.paths) && newGroup.paths.join(",") === [N4_A, N4_B].join(",") &&
+    r?.modalClosed === true && Boolean(newGroup) && Array.isArray(newGroup.paths) && newGroup.paths.join(",") === [N4_A, N4_B].join(",") &&
       Boolean(oldGroup) && Array.isArray(oldGroup.paths) && oldGroup.paths.length === 0 &&
       Array.isArray(r?.localRaw) && r.localRaw.join(",") === [N4_A, N4_B].join(",") &&
       Array.isArray(r?.hiddenRaw) && r.hiddenRaw.join(",") === N4_OLD_OTHER &&
@@ -5179,15 +5177,9 @@ function n4RenderChecks(obs) {
     err(r) || `group=${JSON.stringify(r?.groupCwds)} all=${JSON.stringify(r?.allCwds)}`,
   );
   add(
-    "场景 N4（R7 反例）：选中不存在目录 -> 目录读取失败提示 + 提交提示不是有效目录，弹层不关、不建组、不登记",
-    typeof r?.dirErrorText === "string" && r.dirErrorText.includes("目录读取失败") && r.dirErrorText.includes(N4_MISSING) &&
-      Array.isArray(r?.pickedBad) && r.pickedBad.join(",") === N4_MISSING &&
-      r?.modalStillOpen === true &&
-      typeof r?.manageErrorText === "string" && r.manageErrorText.includes("不是有效目录") && r.manageErrorText.includes(N4_MISSING) &&
-      Array.isArray(r?.groupsAfterBad) && r.groupsAfterBad.length === 2 && !r.groupsAfterBad.some((g) => g.name === "坏组") &&
-      Array.isArray(r?.localAfterBad) && !r.localAfterBad.includes(N4_MISSING) &&
-      r?.closedAfterBad === true,
-    err(r) || `dirErr=「${r?.dirErrorText}」 pickedBad=${JSON.stringify(r?.pickedBad)} open=${r?.modalStillOpen} manageErr=「${r?.manageErrorText}」 groups=${JSON.stringify(r?.groupsAfterBad)} local=${JSON.stringify(r?.localAfterBad)}`,
+    "场景 N4（R7）：不存在的起始路径自动上溯到最近存在父目录（无错误、不选中坏目录），关闭流程干净",
+    r?.fallbackPath === n4Root && r?.pickerErrorShown === false && r?.closedAfterBad === true,
+    err(r) || `fallback=${r?.fallbackPath} errShown=${r?.pickerErrorShown} closed=${r?.closedAfterBad}`,
   );
   return results;
 }

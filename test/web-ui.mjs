@@ -7586,7 +7586,8 @@ const N4_UI_SRC = {
   dialogs: read("web/dialogs.js"),
   groupDialog: read("web/group-dialog.js"),
   // client-audit R1：列目录/过滤/路径拆分落在共用叶子 dir-browser.js，静态断言按承载文件拼接读。
-  groupDirPicker: read("web/group-dir-picker.js") + "\n" + read("web/dir-browser.js"),
+  groupDirPicker: read("web/group-dir-picker.js") + "\n" + read("web/cwd-picker.js") + "\n" + read("web/dir-browser.js"),
+  groupDirPickerOwn: read("web/group-dir-picker.js"),
   zh: read("web/i18n.zh-CN.js"),
   en: read("web/i18n.en.js"),
 };
@@ -7596,7 +7597,7 @@ function n4UiChecks(src) {
   const gd = src.groupDialog;
   const dp = src.groupDirPicker;
   const n4Modal = regionOf(src.html, '<section id="group-manage-modal"', "</section>");
-  const clickListeners = (dp.match(/addEventListener\(\s*["']click["']/g) || []).length;
+  const clickListeners = ((src.groupDirPickerOwn ?? dp).match(/addEventListener\(\s*["']click["']/g) || []).length;
   const validateCallAt = gd.indexOf("await validateGroupDirs(picked)");
   const createCallAt = gd.indexOf("createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths)");
   add(
@@ -7614,15 +7615,16 @@ function n4UiChecks(src) {
       src.dialogs.includes('$("group-manage-new").addEventListener("submit", groupDialogHandlers.submitNewGroup)'),
   );
   add(
-    "N4 UI 多选：勾选=累积（selected 追加）+ 原生 input[type=checkbox] checked + 移除 aria-label + 添加当前目录 + 已选计数",
+    "N4 UI 多选：共享弹层原生 input[type=checkbox] 打钩即选 + 已选计数 + 不再单独列重复路径清单",
     dp.includes('input.type = "checkbox"') &&
       dp.includes("input.checked = checked;") &&
       !dp.includes('setAttribute("role", "checkbox")') &&
-      dp.includes("selected = [...selected, normalized];") &&
-      dp.includes('t("drawer.groupPickRemove", { path })') &&
-      dp.includes('toolBtn("add-current", "drawer.groupAddCurrentDir")') &&
+      dp.includes("openCwdPickerFor") &&
+      dp.includes("multi: true,") &&
+      dp.includes("onPickMany") &&
       dp.includes('t("drawer.groupPickPicked", { n: selected.length })') &&
-      dp.includes('t("drawer.groupPickConfirm", { n: selected.length })'),
+      !dp.includes('row.className = "group-dir-picked-row"') &&
+      !dp.includes("group-dir-picked-path"),
   );
   add(
     "N4 UI 目录浏览：endpointPath(\"workspace\") + &list=1 + 只认 isDir + 隐藏点开头 + 按名排序",
@@ -7688,12 +7690,12 @@ if (process.argv.includes("--selftest")) {
   const controls = [
     { field: "html", needle: "N4 UI 容器", mut: (t) => t.replace(' id="group-manage-error" class="error" role="alert"', ' id="group-manage-error" class="error"'), label: "去掉错误行 role=alert" },
     { field: "dialogs", needle: "N4 UI 单一 click 委托", mut: (t) => t.replace("  bindGroupDirPicker();\n", ""), label: "删 dialogs.js 的 bindGroupDirPicker() 接线" },
-    { field: "groupDirPicker", needle: "N4 UI 多选", mut: (t) => t.replace("  selected = [...selected, normalized];", "  selected = [normalized];"), label: "多选改回只保留最后一个" },
+    { field: "groupDirPicker", needle: "N4 UI 多选", mut: (t) => t.replace("multi: true,", "multi: false,"), label: "多选改回单选" },
     { field: "groupDirPicker", needle: "N4 UI 目录浏览", mut: (t) => t.replaceAll("&list=1", ""), label: "删目录浏览 list=1" },
     {
       field: "groupDialog",
       needle: "N4 UI 提交先校验后保存",
-      mut: (t) => t.replace("async function submitNewGroupWithDirs(name, picked, input) {\n  let paths = [];", "async function submitNewGroupWithDirs(name, picked, input) {\n  let paths = [];\n  applyCreatedGroup(createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths), [], null);"),
+      mut: (t) => t.replace("async function submitNewGroupWithDirs(name, existing, picked, input) {\n  let validated = [];", "async function submitNewGroupWithDirs(name, existing, picked, input) {\n  let validated = [];\n  applyCreatedGroup(createWorkspaceGroupWithPaths(state.workspaceGroups, name, paths), [], null);"),
       label: "先建组后校验（顺序倒置）",
     },
     { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  if (paths.length) registerLocalWorkspaces(paths);\n", ""), label: "删登记本地工作区" },

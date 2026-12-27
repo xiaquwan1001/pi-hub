@@ -3507,6 +3507,67 @@ body.creating-session .group-new {
   white-space: nowrap;
 }
 
+/* 多选模式：每行原生 checkbox 打钩即选（对齐系统级选择文件夹弹层），不另列重复路径清单 */
+.cwd-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cwd-picker-check,
+.cwd-picker-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  cursor: pointer;
+  touch-action: manipulation;
+  font-size: 13px;
+  color: var(--fg-dim);
+}
+.cwd-picker-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  border: 0;
+}
+.cwd-picker-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1;
+}
+.cwd-picker-input:checked + .cwd-picker-box {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.cwd-picker-input:focus-visible + .cwd-picker-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.cwd-picker-check:hover,
+.cwd-picker-check:focus-within,
+.cwd-picker-current:hover,
+.cwd-picker-current:focus-within {
+  background: var(--bg-soft);
+  border-radius: 7px;
+}
+.cwd-picker-row .cwd-picker-item {
+  flex: 1;
+  min-width: 0;
+}
+
 .cwd-picker-empty {
   padding: 10px 8px;
   font-size: 13px;

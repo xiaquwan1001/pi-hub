@@ -52,7 +52,7 @@ export const ZH_CN = {
   "cwdPicker.select": "选择此文件夹",
   "cwdPicker.empty": "没有子文件夹",
   "cwdPicker.loadFailed": "无法读取目录：{message}",
-  "cwdPicker.knownTag": "已有工作区",
+  "cwdPicker.knownTag": "已有工作区", "cwdPicker.titleMulti": "选择文件夹（可多选）", "cwdPicker.selectCurrent": "选择当前文件夹", "cwdPicker.done": "完成（{n}）",
   "drawer.loadOlder": "加载更早工作区",
   "drawer.loadOlderClose": "关闭加载更早提示",
   // dual-client-align-r2 R2-15（G-2 同义键）：键名/文案向 android 看齐，旧键保留别名（drawer.js 暂仍引用旧键）。

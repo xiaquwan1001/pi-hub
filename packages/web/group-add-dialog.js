@@ -70,11 +70,8 @@ function buildOptionRow(opt, { targetGroupId, selected }) {
   const name = document.createElement("span");
   name.className = "group-pick-name";
   name.textContent = opt.name;
-  const path = document.createElement("span");
-  path.className = "group-pick-path";
-  path.textContent = opt.path;
-  path.title = opt.path;
-  body.append(name, path);
+  row.title = opt.path;
+  body.append(name);
   const tag = document.createElement("span");
   tag.className = "group-pick-tag";
   tag.textContent = inTarget
