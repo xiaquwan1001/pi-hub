@@ -751,7 +751,7 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
-export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, sessionBadgeText, sessionIndicator, newestUnreadIdsByWorkspace,
+export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, sessionBadgeText, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
   greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, reconcileWorkspaceIndex, refreshWorkspaceSortState,
   PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";
 // dispatch-r7 W1：`session_deleted` 帧的摘行口径（`model.js` 已顶 800 行门，实现搬进叶子模块）。

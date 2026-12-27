@@ -251,8 +251,6 @@ export const ZH_CN = {
   "subagent.row.unopenable": "{run}：子会话文件还没落盘，暂时点不开",
   "subagent.list.aria": "本会话的子代理",
   "subagent.list.empty": "没有可切换的子代理（旧服务端没有 agents[]，或这个会话还没派出子代理）。",
-  "subagent.list.live": "在跑",
-  "subagent.list.liveTitle": "在跑（2 s 轮询子会话历史）",
   "subagent.list.switchTitle": "切到这个子会话（{id}），不用回父会话",
   "subagent.child.loading": "读取中…",
   "subagent.child.empty": "子会话还没有落盘的对话（子代理刚启动时会话文件可能还是空的）。",

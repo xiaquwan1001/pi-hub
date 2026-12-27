@@ -250,8 +250,6 @@ export const EN = {
   "subagent.row.unopenable": "{run}: sub-session file not written yet; cannot open for now",
   "subagent.list.aria": "Subagents in this session",
   "subagent.list.empty": "No switchable subagents (old server has no agents[], or none was dispatched in this session).",
-  "subagent.list.live": "running",
-  "subagent.list.liveTitle": "Running (polls sub-session history every 2 s)",
   "subagent.list.switchTitle": "Switch to this sub-session ({id}) without leaving the parent",
   "subagent.child.loading": "Loading…",
   "subagent.child.empty": "No persisted conversation in this child session yet (the subagent's session file may still be empty right after launch).",

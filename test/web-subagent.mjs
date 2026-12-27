@@ -583,11 +583,13 @@ function pureAssertions(sub) {
   const rows = sub.subagentSwitchRows(SESSION_AGENTS);
   check("列表行数 = agents[] 条数", rows.length === 4, String(rows.length));
   check(
-    "行文案 = label + 「状态 · agent · N 轮」（与面板/页头同源）",
-    rows[0].label === "子代理 A" && rows[0].detail === "running · worker · 7 轮",
-    rows[0].detail,
+    "行文案 = label + 状态徽标（复用主会话）+ 「agent · N 轮」（不再重复状态原文）",
+    rows[0].label === "子代理 A" && rows[0].detail === "worker · 7 轮" &&
+      rows[0].statusText === "生成中" && rows[0].statusClass === "badge live" &&
+      rows[3].statusText === "complete" && rows[3].statusClass === "badge",
+    `${rows[0].detail}|${rows[0].statusText}|${rows[3].statusText}`,
   );
-  check("alive 行带在跑标记（alive 字段透传）", rows[0].alive === true && rows[3].alive === false);
+  check("alive 字段仍透传（只用于轮询/steer，不再参与状态展示）", rows[0].alive === true && rows[3].alive === false);
   check("childSessionId 为空 ⇒ 该行不可点（置灰依据）", rows[2].openable === false && rows[0].openable === true);
   check("列表行空/坏入参安全（不抛、给空数组）", sub.subagentSwitchRows(null).length === 0 && sub.subagentSwitchRows("nope").length === 0);
 
@@ -685,6 +687,11 @@ function sourceAssertions(src) {
   );
   check("CSS：列表栏不飞出文档流（没有 position:absolute/fixed）", !/\.subagent-list\s*\{[^}]*position:\s*(absolute|fixed)/.test(css));
   check("CSS：当前行高亮 + 不可点行置灰", /\.subagent-item\.active\s*\{[^}]*background/.test(css) && /\.subagent-item\.unopenable\s*\{[^}]*opacity/.test(css));
+  check(
+    "状态标识复用主会话 badge：不再有子代理专用状态胶囊/绿点样式或节点",
+    !/\.subagent-item-state\s*\{/.test(css) && !/\.subagent-item-live\s*\{/.test(css) &&
+      !js.includes("subagent-item-live") && js.includes("subagentStatusView(row)") && js.includes("state.className = status.className"),
+  );
 
   check("JS：切换入口 = switchChildSession（就地换正文）", /export function switchChildSession\(/.test(js));
   const switchBody = js.slice(js.indexOf("export function switchChildSession("), js.indexOf("export function openChildSession("));
@@ -1159,7 +1166,7 @@ async function parityAssertions(webDir) {
     errBox.hidden === false && errBox.textContent === "这个子会话还没有落盘（子代理还没写出会话文件）；等它跑起来再点一次。",
     errBox.textContent,
   );
-  respond = () => ({ status: 500, body: { error: { code: "boom", message: "服务器炸了" } } });
+  respond = () => ({ status: 500, body: { error: { code: "boom", message: "服务器炸了", retryable: false } } });
   await ([...timers].find((handle) => handle.ms === 2000)).fn();
   await flush();
   check(

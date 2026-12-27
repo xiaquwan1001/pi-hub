@@ -99,6 +99,7 @@ import {
   subagentBadgeText,
   subagentPanelView,
   subagentRow,
+  subagentStatusView,
   lineageChildRestText,
   lineageCrumbText,
   lineageCrumbs,
@@ -2236,6 +2237,26 @@ function uxRunFoldChecks(impl, sink) {
     const z = subagentRow({ label: "x", turnCount: 0, toolCount: 0, state: "running" });
     return r.turnsText === "" && r.toolsText === "" && z.turnsText === "0 轮" && z.toolsText === "工具 0 次";
   })());
+  const statusRunning = subagentStatusView({ state: "running", alive: true });
+  const statusQueued = subagentStatusView({ state: "queued", alive: true });
+  const statusCompleteAlive = subagentStatusView({ state: "complete", alive: true });
+  const statusFailed = subagentStatusView({ state: "failed", alive: false });
+  check(
+    "subagentStatusView：复用主会话状态徽标（running ⇒ 生成中 badge live；queued ⇒ 待唤醒 badge live）",
+    statusRunning.text === "生成中" && statusRunning.className === "badge live" && statusRunning.live === true &&
+      statusQueued.text === "待唤醒" && statusQueued.className === "badge live",
+    `${statusRunning.text}|${statusQueued.text}`,
+  );
+  check(
+    "subagentStatusView：alive 不再决定展示（complete+alive ⇒ complete、非 live；无绿点/active 类）",
+    statusCompleteAlive.text === "complete" && statusCompleteAlive.className === "badge" && statusCompleteAlive.live === false,
+    `${statusCompleteAlive.text}|${statusCompleteAlive.className}`,
+  );
+  check(
+    "subagentStatusView：failed ⇒ badge failed；未知/坏入参不抛",
+    statusFailed.text === "failed" && statusFailed.className === "badge failed" && statusFailed.failed === true &&
+      subagentStatusView(null).text === "unknown" && subagentStatusView({ state: "  " }).state === "unknown",
+  );
 }
 
 // ---------- 阴性控制（`--selftest`）：把实现改回旧形状 ⇒ 核心断言必红 ----------

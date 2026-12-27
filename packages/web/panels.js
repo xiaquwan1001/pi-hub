@@ -43,9 +43,9 @@ import {
   normalizeOrigin,
   normalizeTheme,
   releaseView,
-  SUBAGENT_FAILURE_STATE,
   subagentBadgeText,
   subagentPanelView,
+  subagentStatusView,
   THEME_CHOICES,
   thinkingLevelLabel,
   updateBannerView,
@@ -541,9 +541,10 @@ function renderAgentPanel(data) {
     label.className = "agent-row-label";
     label.textContent = row.label;
     const state = document.createElement("span");
-    // 状态值原样显示（running/queued/complete/failed…）：不翻译，免得与服务端对不上号
-    state.className = "agent-row-state" + (row.state === SUBAGENT_FAILURE_STATE ? " failed" : "");
-    state.textContent = row.state;
+    // 状态标识复用主会话口径（running ⇒ 生成中；终态保留服务端 state 原文），不再单独造样式/绿点。
+    const status = subagentStatusView(row);
+    state.className = status.className;
+    state.textContent = status.text;
     top.append(label, state);
     const meta = document.createElement("div");
     meta.className = "agent-row-meta";
