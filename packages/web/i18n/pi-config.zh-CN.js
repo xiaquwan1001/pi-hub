@@ -1,4 +1,4 @@
-// 「模型与网关配置」键表（client-pi-config-r1）：经典脚本（仿 `i18n/boot-gui.zh-CN.js`），
+// 「模型与网关配置」键表（client-pi-config-r1）：经典脚本（仿 `i18n/common.zh-CN.js` 等经典键表），
 // 由 ESM 侧 `i18n.zh-CN.js` 副作用 import 消费（`globalThis` 取同一对象）；键集与 `pi-config.en.js` 逐键相等。
 // 放新片段是因为主表已 799/800 行封顶（web-modules S2 800 行/模块），不往主表塞行。
 globalThis.PIHUB_I18N_PI_CONFIG_ZH_CN = {

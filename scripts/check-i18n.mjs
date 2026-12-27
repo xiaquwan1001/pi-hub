@@ -92,7 +92,6 @@ const CJK_BASELINE = {
   "sessions.js": 0,
   "state.js": 0,
   "stream.js": 0,
-  "subagent.js": 0,
   "timeline.js": 0,
   "tutorial.html": 0,
   "ui-request.js": 0,

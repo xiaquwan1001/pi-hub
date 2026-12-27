@@ -568,81 +568,6 @@ export const RESTART_RESUME_PROMPT =
   "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发（若已收口则简述结论后 auto_switch off）。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
-/** 子代理交接清单拼进 prompt 的总长上限（码点，与 CONTINUE_PROMPT_MAX=4000 独立）。 */
-export const RESTART_HANDOFF_PROMPT_MAX = 2400;
-/** prompt 里默认最多列几条（完整清单只在 interrupted.json）。 */
-export const RESTART_HANDOFF_PROMPT_MAX_ITEMS = 8;
-/** workflow 条目的固定指引：autoResume 已由静态证据判定会触发，要求先查再派发。 */
-const WORKFLOW_AUTO_RESUME_HINT =
-  "可能已被 pi-subagents autoResume 自动续跑（新 runId），先 subagent_status/subagent_agents 查，勿重复派发；若已出现新 runId，以新 id 为准";
-const HANDOFF_PROMPT_TRAILER =
-  "处理规则：先 subagent_status/subagent_agents 查最新状态；verdict=still_alive 勿重复派发；resumable=true 用 subagent_resume({id,message})（返回新 runId，之后用新 id）；resumable=false 或确认已无保存会话再重新派发；verdict 取值仅 still_alive|terminal|interrupted|unknown 四值。";
-
-/** 单行安全文本：剥控制/零宽字符、压空白、去首 `/`、按码点截断（≤max）。 */
-function handoffText(value, max) {
-  if (typeof value !== "string") return null;
-  const cleaned = value
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\/+/, "")
-    .trim();
-  if (!cleaned) return null;
-  const chars = Array.from(cleaned);
-  return chars.length > max ? chars.slice(0, max).join("") : cleaned;
-}
-
-/** prompt 里的单条清单：白名单字段 + 单行 JSON（由 JSON.stringify 转义）。 */
-function handoffPromptEntry(entry) {
-  return {
-    runId: typeof entry?.runId === "string" ? entry.runId : null,
-    state: typeof entry?.state === "string" ? entry.state : "unknown",
-    agent: handoffText(entry?.agent ?? null, 60),
-    label: handoffText(entry?.label ?? null, 120),
-    mode: typeof entry?.mode === "string" && entry.mode ? entry.mode : null,
-    verdict: typeof entry?.verdict === "string" ? entry.verdict : "unknown",
-    resumable: typeof entry?.resumable === "boolean" ? entry.resumable : null,
-  };
-}
-
-/**
- * 默认继续提示 = 冻结基文案 + （有 handoff 时）有界转义安全的子代理清单块。
- * - 无 handoff/空 items ⇒ **逐字节**返回 `base`（零回归）；
- * - 总长 ≤ `RESTART_HANDOFF_PROMPT_MAX` 码点，默认最多 8 条 + `…(+k more)`；
- * - `mode === "workflow"` 条目后必带固定 autoResume 先查再派发指引（非 workflow 不带）；
- * - 第一行仍是 `【pi:restart:resume】`（子块用不同标签，不伪造/重复主标签）。
- */
-export function buildContinuePrompt({ base = RESTART_RESUME_PROMPT, handoff } = {}) {
-  const items = Array.isArray(handoff?.items) ? handoff.items : [];
-  if (!items.length) return base;
-  const total = Number.isInteger(handoff?.total) && handoff.total >= items.length ? handoff.total : items.length;
-  const capturedAt = typeof handoff?.capturedAt === "string" && handoff.capturedAt ? handoff.capturedAt : null;
-  const head =
-    `【pi:restart:resume:subagents】hub 重启前本会话有 ${total} 个未收尾子代理` +
-    `${capturedAt ? `（记录于 ${capturedAt}；下面按重启后复核结果标注，不代表仍在运行）` : "（下面按重启后复核结果标注，不代表仍在运行）"}：`;
-  const tail = `\n${HANDOFF_PROMPT_TRAILER}`;
-  const prefix = `${base}\n\n${head}`;
-  const maxItems = Math.min(items.length, RESTART_HANDOFF_PROMPT_MAX_ITEMS);
-  let body = "";
-  let included = 0;
-  for (let i = 0; i < maxItems; i += 1) {
-    const entry = handoffPromptEntry(items[i]);
-    let block = `\n- ${JSON.stringify(entry)}`;
-    if (entry.mode === "workflow") block += `\n  ↳ ${WORKFLOW_AUTO_RESUME_HINT}`;
-    const more = total - (included + 1);
-    const moreLine = more > 0 ? `\n…(+${more} more，见 interrupted.json)` : "";
-    const candidate = `${prefix}${body}${block}${moreLine}${tail}`;
-    if (Array.from(candidate).length > RESTART_HANDOFF_PROMPT_MAX) break;
-    body += block;
-    included += 1;
-  }
-  const remaining = total - included;
-  const moreLine = remaining > 0 ? `\n…(+${remaining} more，见 interrupted.json)` : "";
-  const prompt = `${prefix}${body}${moreLine}${tail}`;
-  const chars = Array.from(prompt);
-  return chars.length > RESTART_HANDOFF_PROMPT_MAX ? chars.slice(0, RESTART_HANDOFF_PROMPT_MAX).join("") : prompt;
-}
-
 function withTimeout(promise, ms) {
   let timer = null;
   const timeout = new Promise((_, reject) => {
@@ -700,13 +625,8 @@ export async function applyResume({
     }
     try {
       const custom = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : null;
-      const handoff = item.subagentHandoff && Array.isArray(item.subagentHandoff.items)
-        ? item.subagentHandoff
-        : Array.isArray(item.interruptedSubagents)
-          ? { items: item.interruptedSubagents, total: item.interruptedSubagents.length, truncated: false }
-          : null;
-      // 自定义 prompt 逐字不动（Q2 裁定：不追加清单）；默认文案走 buildContinuePrompt。
-      const message = custom ?? buildContinuePrompt({ base: RESTART_RESUME_PROMPT, handoff });
+      // 去插件化后不再采集/拼接子代理清单：自定义 prompt 逐字不动，默认文案直接用冻结基文案。
+      const message = custom ?? RESTART_RESUME_PROMPT;
       await withTimeout(
         Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),
         continueTimeoutMs,

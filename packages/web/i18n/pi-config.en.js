@@ -1,4 +1,4 @@
-// "Model & gateway config" keys (client-pi-config-r1): classic script (same pattern as `i18n/boot-gui.en.js`),
+// "Model & gateway config" keys (client-pi-config-r1): classic script (same pattern as `i18n/common.en.js` 等经典键表),
 // consumed by `i18n.en.js` side-effect import via `globalThis`; keys must exactly match `pi-config.zh-CN.js`.
 globalThis.PIHUB_I18N_PI_CONFIG_EN = {
   "piConfig.entryLabel": "Model & gateway",

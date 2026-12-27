@@ -399,7 +399,11 @@ check(
     }),
   });
   const secure = await load("shell-secure.js");
-  const elements = { login: fakeElement({ hidden: true }), settings: fakeElement({ hidden: true }) };
+  const elements = {
+    login: fakeElement({ hidden: true }),
+    settings: fakeElement({ hidden: true }),
+    "ui-requests": fakeElement({ hidden: true, dataset: { sensitive: "0" } }),
+  };
   installDocument(elements);
 
   secure.refreshSecureScreen();
@@ -411,9 +415,16 @@ check(
   secure.refreshSecureScreen();
   elements.settings.hidden = true;
   secure.refreshSecureScreen();
+  elements["ui-requests"].hidden = false;
+  elements["ui-requests"].dataset.sensitive = "1";
+  secure.refreshSecureScreen();
+  elements["ui-requests"].dataset.sensitive = "0";
+  secure.refreshSecureScreen();
+  elements["ui-requests"].hidden = true;
+  secure.refreshSecureScreen();
   check(
-    "refreshSecureScreen：会话页 false / 登录页 true / 设置弹层 true / 关闭后 false",
-    JSON.stringify(secureCalls) === JSON.stringify([false, true, false, true, false]),
+    "refreshSecureScreen：会话页 false / 登录页 true / 设置弹层 true / ui_request 掩码密码框 true / 关闭后 false",
+    JSON.stringify(secureCalls) === JSON.stringify([false, true, false, true, false, true, false, false]),
     JSON.stringify(secureCalls),
   );
 

@@ -937,7 +937,7 @@ async function resumeContinueNegativeControl() {
     const target = path.join(dir, "src", "admin.mjs");
     const source = fs.readFileSync(target, "utf8");
     const anchor =
-      '      const message = custom ?? buildContinuePrompt({ base: RESTART_RESUME_PROMPT, handoff });\n      await withTimeout(\n        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
+      '      const message = custom ?? RESTART_RESUME_PROMPT;\n      await withTimeout(\n        Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),\n        continueTimeoutMs,\n      );';
     if (source.split(anchor).length !== 2) throw new Error("阴控锚点不唯一/不存在（admin.mjs 的 continue prompt 调用被改了）");
     fs.writeFileSync(target, source.replace(anchor, '      throw new Error("negative-control: prompt call removed");'));
     const mutant = await import(pathToFileURL(target).href);

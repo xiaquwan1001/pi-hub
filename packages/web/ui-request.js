@@ -5,6 +5,7 @@ import { $, state } from "./state.js";
 import { api, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
+import { refreshSecureScreen } from "./shell-secure.js";
 import {
   uiRequestApply,
   uiRequestErrorKey,
@@ -16,6 +17,11 @@ import {
 /** 扩展对话框的兜底占位符：服务端（扩展）给了 ev.placeholder 就用它的；没给才用统一默认文案。 */
 function uiPlaceholderDefault(kind) {
   return t(kind === "editor" ? "uiRequest.placeholderEditor" : "uiRequest.placeholderInput");
+}
+
+function markSensitive(box, on) {
+  if (box.dataset) box.dataset.sensitive = on ? "1" : "0";
+  box.setAttribute?.("data-sensitive", on ? "1" : "0");
 }
 
 let activeSessionId = null;
@@ -58,6 +64,8 @@ function renderHead() {
   box.textContent = "";
   if (!queue.length) {
     box.hidden = true;
+    markSensitive(box, false);
+    refreshSecureScreen();
     return;
   }
   const req = queue[0];
@@ -162,7 +170,9 @@ function renderHead() {
   }
   wrap.append(row);
   box.hidden = false;
+  markSensitive(box, req.masked === true || req.sensitive === true);
   box.append(wrap);
+  refreshSecureScreen(); // T7/L3-7：掩码/敏感密码框打开 ⇒ 薄壳按页 FLAG_SECURE（无桥 no-op）
 }
 
 export function renderUiRequest(ev) {

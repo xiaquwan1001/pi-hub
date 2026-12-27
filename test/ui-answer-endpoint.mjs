@@ -204,6 +204,49 @@ try {
   await sleep(80);
   check("重放不产生第二帧 extension_ui_response", readPiFrames().filter((f) => f.type === "extension_ui_response").length === 1);
 
+  // ---------- 7) 掩码答案传输门：非本机明文（带代理头）→ 403 insecure_bridge_transport 且 fail-closed cancelled ----------
+  const UI_ID_2 = "u-mask-transport";
+  session.onStdout(`${JSON.stringify({ type: "extension_ui_request", id: UI_ID_2, method: "input", title: "远端 sudo 密码", masked: true })}\n`);
+  const SENTINEL2 = `${SENTINEL}-remote`;
+  const denied = await call("POST", `/v1/sessions/${sessionId}/ui/${UI_ID_2}`, {
+    headers: { ...auth, "x-forwarded-for": "203.0.113.9" },
+    body: { value: SENTINEL2 },
+  });
+  check(
+    "非本机明文 masked 答案 → 403 insecure_bridge_transport",
+    denied.status === 403 && denied.body?.error?.code === "insecure_bridge_transport",
+    `${denied.status}/${denied.body?.error?.code}`,
+  );
+  check("传输门拒绝后 pending 已结算（失败即取消，不保留待答）", !session.uiPending.has(UI_ID_2));
+  await sleep(100);
+  const deniedReply = readPiFrames().filter((f) => f.type === "extension_ui_response" && f.id === UI_ID_2);
+  check(
+    "传输门拒绝只回 cancelled:true，不把答案写回 pi",
+    deniedReply.length === 1 && deniedReply[0].cancelled === true && !("value" in deniedReply[0]),
+    JSON.stringify(deniedReply),
+  );
+  check("传输门拒绝答案哨兵不进 ring/snapshot/日志", !JSON.stringify(session.ring).includes(SENTINEL2) && !JSON.stringify(session.snapshot()).includes(SENTINEL2) && capturedLogs.every((l) => !l.includes(SENTINEL2)));
+
+  // 逃生阀 PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD=1 放行同一非本机明文请求
+  const UI_ID_3 = "u-mask-transport-allow";
+  session.onStdout(`${JSON.stringify({ type: "extension_ui_request", id: UI_ID_3, method: "input", title: "逃生阀", sensitive: true })}\n`);
+  const SENTINEL3 = `${SENTINEL}-escape`;
+  process.env.PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD = "1";
+  let allowed;
+  try {
+    allowed = await call("POST", `/v1/sessions/${sessionId}/ui/${UI_ID_3}`, {
+      headers: { ...auth, "x-forwarded-for": "203.0.113.9" },
+      body: { value: SENTINEL3 },
+    });
+  } finally {
+    delete process.env.PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD;
+  }
+  check("逃生阀开启后非本机明文 masked 答案 → 200", allowed.status === 200 && allowed.body?.ok === true, `${allowed.status}`);
+  await sleep(100);
+  const allowedReply = readPiFrames().filter((f) => f.type === "extension_ui_response" && f.id === UI_ID_3);
+  check("逃生阀放行后答案只写回 pi stdin", allowedReply.length === 1 && allowedReply[0].value === SENTINEL3);
+  check("逃生阀放行后哨兵仍不进 ring/snapshot/日志", !JSON.stringify(session.ring).includes(SENTINEL3) && !JSON.stringify(session.snapshot()).includes(SENTINEL3) && capturedLogs.every((l) => !l.includes(SENTINEL3)));
+
   await call("DELETE", `/v1/sessions/${sessionId}`);
 } catch (err) {
   failures++;
