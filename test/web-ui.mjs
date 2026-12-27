@@ -1791,7 +1791,11 @@ if (process.argv.includes("--selftest")) {
   // 4) 面板渲染：状态原样 / 失败一行 / 空与无法枚举两种提示
   check("面板用 model.js#subagentPanelView", panel.includes("subagentPanelView(data)"));
   check("无法枚举与暂无子代理两种提示（不画空面板；文案走 subagent.* 键）", panel.includes('t("subagent.panel.unavailable")') && panel.includes('t("subagent.panel.empty")') && panel.includes("renderAgentPanelEmpty("));
-  check("状态值原样显示（不翻译）", panel.includes("state.textContent = row.state"));
+  check(
+    "状态标识复用主会话 badge（subagentStatusView；不再单独造 agent-row-state/绿点）",
+    panel.includes("subagentStatusView(row)") && panel.includes("state.className = status.className") && panel.includes("state.textContent = status.text") &&
+      !panel.includes("agent-row-state") && !css.includes(".agent-row-state"),
+  );
   check("失败原因只在 failed 时出一行（文案走键表）", panel.includes("if (row.failure)") && panel.includes('t("subagent.failure", { reason: row.failure })'));
   check("字段全覆盖：agent / 时长 / 工具 / 轮次", panel.includes("row.agent") && panel.includes("row.durationText") && panel.includes("row.toolsText") && panel.includes("row.turnsText"));
   check("内容填进来后重新量一次位置", toggle.includes("renderAgentPanel(data)") && toggle.lastIndexOf("openMenuAt(panel, anchor)") > toggle.indexOf("renderAgentPanel(data)"));

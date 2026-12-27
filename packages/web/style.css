@@ -710,20 +710,6 @@ body.creating-session .group-new {
   white-space: nowrap;
 }
 
-.agent-row-state {
-  flex: none;
-  font-size: 11px;
-  color: var(--fg-dim);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 1px 6px;
-}
-
-.agent-row-state.failed {
-  color: var(--danger);
-  border-color: var(--danger);
-}
-
 .agent-row-meta {
   font-size: 10px;
   color: var(--fg-dim);
@@ -953,23 +939,6 @@ body.creating-session .group-new {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.subagent-item-state {
-  flex: none;
-  font-size: 10px;
-  color: var(--fg-dim);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 1px 6px;
-}
-
-/* 在跑标记：与徽标同一套绿点语义（`alive` ⇒ 正在 2 s 轮询子会话历史）。 */
-.subagent-item-live {
-  flex: none;
-  font-size: 9px;
-  line-height: 1;
-  color: var(--ok);
 }
 
 .subagent-item-detail {
@@ -3125,6 +3094,16 @@ body.creating-session .group-new {
 .badge.live {
   border-color: #2f6b3f;
   color: var(--ok);
+}
+
+.badge.failed {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.agent-row-top .badge,
+.subagent-item-top .badge {
+  flex: none;
 }
 
 /* `session_added` 刚插进来的行（r6-compat C-W）：30s 的 new 徽标，过时由 app.js 摘掉 */

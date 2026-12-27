@@ -5,7 +5,7 @@
 
 import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
-import { subagentRow, subagentRunHeader } from "./model.js";
+import { subagentRow, subagentRunHeader, subagentStatusView } from "./model.js";
 
 /** 服务端能力位名：`GET /v1/subagents` 响应的 `caps[]` 含这位才说明 `POST /v1/subagents/:runId/steer` 已接线。 */
 export const SUBAGENT_STEER_CAPABILITY = "subagent-steer";
@@ -145,12 +145,15 @@ export function subagentSwitchRows(agents) {
   return list.map((agent) => {
     const header = subagentRunHeader(agent);
     const row = subagentRow(agent ?? {});
+    const status = subagentStatusView(agent);
     return {
       runId: row.runId,
       label: header.title,
       state: header.state,
+      statusText: status.text,
+      statusClass: status.className,
       agent: header.agent,
-      detail: [header.state, header.agent, row.turnsText].filter(Boolean).join(" · "),
+      detail: [header.agent, row.turnsText].filter(Boolean).join(" · "),
       alive: header.alive,
       childSessionId: header.childSessionId,
       openable: Boolean(header.childSessionId),

@@ -17,7 +17,7 @@
 import { $, state } from "./state.js";
 import { api } from "./net.js";
 import { renderItemsInto } from "./messages.js";
-import { subagentChildItems, subagentRow, subagentRunHeader } from "./model.js";
+import { subagentChildItems, subagentRow, subagentRunHeader, subagentStatusView } from "./model.js";
 import { endpointPath } from "./protocol-path.js";
 // dispatch-r15 W-SUB：与主会话 `#messages` 共用的「复制代理 + 折叠记忆」绑定（同一条实现，不另写一份）。
 import { bindMessageInteractions } from "./message-bind.js";
@@ -146,7 +146,7 @@ function renderHeader(header) {
   failure.textContent = header.failure ? t("subagent.failure", { reason: header.failure }) : "";
 }
 
-/** 列表栏：本会话的 `agents[]`，当前行高亮、`alive` 行给在跑标记、无子会话文件的行置灰。 */
+/** 列表栏：本会话的 `agents[]`，当前行高亮、状态徽标复用主会话口径（不按 alive 另画绿点）、无子会话文件的行置灰。 */
 function renderList() {
   const list = $("subagent-view-list");
   if (!list) return;
@@ -165,7 +165,6 @@ function renderList() {
     item.className =
       "subagent-item" +
       (current ? " active" : "") +
-      (row.alive ? " alive" : "") +
       (row.openable ? "" : " unopenable");
     item.dataset.runId = row.runId;
     item.setAttribute("role", "option");
@@ -175,18 +174,11 @@ function renderList() {
     const label = document.createElement("span");
     label.className = "subagent-item-label";
     label.textContent = row.label;
+    const status = subagentStatusView(row);
     const state = document.createElement("span");
-    state.className = "subagent-item-state";
-    state.textContent = row.state;
+    state.className = status.className;
+    state.textContent = status.text;
     top.append(label, state);
-    if (row.alive) {
-      const live = document.createElement("span");
-      live.className = "subagent-item-live";
-      live.textContent = "●";
-      live.title = t("subagent.list.liveTitle");
-      live.setAttribute("aria-label", t("subagent.list.live"));
-      top.append(live);
-    }
     const detail = document.createElement("div");
     detail.className = "subagent-item-detail";
     detail.textContent = row.detail;
