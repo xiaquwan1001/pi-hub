@@ -258,6 +258,23 @@ async function runAssertions(mod) {
         `turn=${session.turnIndex} msg=${session.messageIndex}`,
       );
 
+      // R1b 幂等 unchanged：再点 /tree u2（leaf 已是 parent a1）也要清掉残留 ring 并按活动路径重算计数
+      feed(session, [...userStart("残留旧帧")]);
+      const ringBeforeIdem = session.ring.length;
+      const resecond = await fetch(`${base}/v1/sessions/${id}/command`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "/tree u2" }),
+      });
+      const bodySecond = await resecond.json();
+      ok(
+        "R1b 幂等 unchanged：当前 leaf 已在落点 ⇒ 200 unchanged:true 且仍 resetRing/计数对齐活动路径（1/1）",
+        ringBeforeIdem > 0 && resecond.status === 200 && bodySecond?.unchanged === true &&
+          session.ring.length === 0 && session.turnIndex === 1 && session.messageIndex === 1,
+        `ringBefore=${ringBeforeIdem} status=${resecond.status} unchanged=${bodySecond?.unchanged} ring=${session.ring.length} counters=${session.turnIndex}/${session.messageIndex}`,
+      );
+
+      const seqAfterIdem = session.seq;
       const replay = await readReplay(`${base}/v1/sessions/${id}/events?since=0`, headers.authorization);
       ok(
         "R1 since=0 重连：回放段为空（旧分支一个字都不回放）且无 gap 帧",
@@ -273,8 +290,8 @@ async function runAssertions(mod) {
         "R1 换叶后新帧接着换叶后 seq 递增（第一帧 = 新分支 user_message，seq = 换叶前 + 1；ring 里无旧分支帧）",
         first?.type === "user_message" &&
           first?.text === "新分支问" &&
-          first?.seq === seqBefore + 1 &&
-          session.ring.every((e) => e.seq > seqBefore) &&
+          first?.seq === seqAfterIdem + 1 &&
+          session.ring.every((e) => e.seq > seqAfterIdem) &&
           !session.ring.some((e) => e.text === "第二问" || e.text === "答二"),
         session.ring.map((e) => `${e.seq}:${e.type}`).join(","),
       );
@@ -427,6 +444,14 @@ async function runAssertions(mod) {
         gotAssistant && expect.turnIndex === 2 && expect.messageIndex === 2 && a?.turnIndex === 2 && a?.messageIndex === 2,
         `history=${JSON.stringify(expect)} frame=${JSON.stringify(a && { t: a.turnIndex, m: a.messageIndex })}`,
       );
+      session.emit({ type: "user_message", text: "旧分支残留", source: "attach" });
+      const beforeOverlay = session.ring.length;
+      const overlayOk = session.applyLeafOverlay("u2", "a1");
+      ok(
+        "R3 attach applyLeafOverlay（relay rewind 落盘前 overlay）也 resetRing + 按活动路径重算计数（u1,a1 ⇒ 1/1）",
+        overlayOk && beforeOverlay > 0 && session.ring.length === 0 && session.turnIndex === 1 && session.messageIndex === 1,
+        `overlay=${overlayOk} ringBefore=${beforeOverlay} ring=${session.ring.length} counters=${session.turnIndex}/${session.messageIndex}`,
+      );
     } finally {
       try {
         session.stop("test");
@@ -519,6 +544,16 @@ const MUTANTS = [
         file: "attached-session.mjs",
         find: "      this.#noteTreeRecord(rec);\n      this.#emitRecord(rec);",
         replace: "      this.#emitRecord(rec);",
+      },
+    ],
+  },
+  {
+    name: "attach applyLeafOverlay 不 resetRing（relay rewind 窗口残留旧分支）",
+    edits: [
+      {
+        file: "attached-session.mjs",
+        find: "    if (nextLeaf !== currentOverlayLeaf) {\n      this.resetRing(countersFromMessages(activeHistoryMessages(records, nextLeaf)));\n    }",
+        replace: "    void nextLeaf;",
       },
     ],
   },

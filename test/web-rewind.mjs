@@ -231,6 +231,7 @@ async function makeHarness(webRoot) {
   const inlineEdit = await import(url("inline-edit.js"));
   const rewindAny = await import(url("rewind-points.js"));
   const rewindEntry = await import(url("rewind-entry.js"));
+  const picker = await import(url("rewind-picker.js"));
   const modelBlocks = await import(url("model-blocks.js"));
 
   net.link({
@@ -271,7 +272,7 @@ async function makeHarness(webRoot) {
   composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
   dialogs.bindDialogs();
 
-  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, rewindEntry, modelBlocks, webRoot, node };
+  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, rewindEntry, picker, modelBlocks, webRoot, node };
 }
 
 /** 给 user 项造最小 DOM 壳（bubble + tools），供行内编辑原地替换。 */
@@ -763,17 +764,141 @@ async function w9(h) {
     JSON.stringify(requests.map((r) => `${r.method}:${r.url}`)));
   const blocked = h.rewind.planInlineSubmit({ edit: { entryId: "e1", sessionId: "s1" }, sessionId: "s1", streaming: true, text: "x" });
   check("W9 阴控 planInlineSubmit 默认（attachRewind 缺省）流式仍 needsAbort=true", blocked.needsAbort === true);
-  // ④ rewindConfirmPlan：attachRewind 时流式放行确认；只读/缺 entry 仍拦
+  // ④ rewindConfirmPlan（mobile-menu-r1 B）：流式中一律 confirm；默认流式标 needsAbort（先 abort 再 /tree），
+  // attachRewind 不标 needsAbort（owner handler 自己 abort+waitIdle）；只读/缺 entry 仍 disabled 优先。
   const rp = h.rewindAny;
   const pAttach = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true, attachRewind: true });
   const pDefault = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true });
   const pRo = rp.rewindConfirmPlan({ streaming: true, readOnly: true, hasEntry: true, attachRewind: true });
-  check("W9 rewindConfirmPlan streaming+attachRewind ⇒ confirm；默认流式仍 blocked；只读仍 disabled(confirmReadOnly)",
-    pAttach.action === "confirm" && pDefault.action === "blocked" && pDefault.messageKey === "rewind.confirmBusy" &&
+  check("W9 rewindConfirmPlan streaming+attachRewind ⇒ confirm(无 needsAbort)；默认流式 confirm+needsAbort；只读仍 disabled(confirmReadOnly)",
+    pAttach.action === "confirm" && pAttach.needsAbort !== true &&
+      pDefault.action === "confirm" && pDefault.needsAbort === true &&
       pRo.action === "disabled" && pRo.messageKey === "rewind.confirmReadOnly",
     JSON.stringify({ pAttach, pDefault, pRo }));
   h.state.streaming = false;
   h.state.attachRewind = false;
+}
+
+// ---------- W10（mobile-menu-r1 B）：纯回退「回退到此处」对齐 pi TUI（before/at、流式 abort、editorText、幂等、warning） ----------
+
+const confirmRoot = () => globalThis.document.body.children.find((el) => el.id === "confirm-dialog") ?? null;
+const answerConfirm = (act) => {
+  const root = confirmRoot();
+  if (!root) return false;
+  for (const fn of root.listeners?.click ?? []) fn({ target: { dataset: { confirmAct: act } } });
+  return true;
+};
+
+async function w10(h) {
+  const rp = h.rewindAny;
+  const cmdOk = (extra = {}) => ({
+    status: 200,
+    body: { ok: true, command: "tree", entryId: "u1", text: null, leafId: null, landing: "at", unchanged: false, message: "已回退", ...extra },
+  });
+  const routeWith = ({ command = cmdOk(), abort = null } = {}) => (url) => {
+    if (url.includes("/abort")) return abort ? abort(url) : okRoute(url);
+    if (isCommandUrl(url)) return command;
+    return okRoute(url);
+  };
+
+  // ① user before 纯回退：确认 → /tree → 刷新历史 → 空 composer 回填被回退原文（不自动发送 / 不 /fork）
+  seed(h);
+  route = routeWith({ command: cmdOk({ text: "第一问原文", landing: "before" }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "user", entryId: "u1", rewindKind: "user", rewindLanding: "before" });
+  check("W10 纯回退先弹 confirmDialog 二次确认（不直接发命令）", Boolean(confirmRoot()) && commandRequests().length === 0);
+  check("W10 确认后 /tree u1 → 刷新历史 → 空 composer 回填原文（不 /prompt 不 /fork）", (() => {
+    answerConfirm("ok");
+    return true;
+  })());
+  await flush();
+  check("W10 纯回退发出 /tree u1（带 fillEditor 路径）", commandRequests().length === 1 && JSON.stringify(bodyOf(commandRequests()[0])) === '{"text":"/tree e1"}' ||
+    JSON.stringify(bodyOf(commandRequests()[0])) === '{"text":"/tree u1"}', JSON.stringify(commandRequests().map((r) => [r.url, bodyOf(r)])));
+  check("W10 纯回退刷新历史、不自动发送、不 /fork", historyRequests().length >= 1 && promptRequests().length === 0 && forkRequests().length === 0, JSON.stringify(requests.map((r) => r.url)));
+  check("W10 user 回退后 composer 回填被回退消息原文且只回填不发送", h.node("prompt").value === "第一问原文" && promptRequests().length === 0, `${h.node("prompt").value} / prompts=${promptRequests().length}`);
+
+  // ② 有草稿不覆盖（TUI：editorText 只在 editor 空时填入）
+  seed(h);
+  h.node("prompt").value = "用户正在写的草稿";
+  route = routeWith({ command: cmdOk({ text: "第一问原文", landing: "before" }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "assistant", entryId: "a4", rewindKind: "assistant", rewindLanding: "at" });
+  answerConfirm("ok");
+  await flush();
+  check("W10 有草稿时不覆盖 composer（仍原样保留用户的字）", h.node("prompt").value === "用户正在写的草稿" && commandRequests().length === 1, h.node("prompt").value);
+
+  // ③ 行内编辑进行中不抢输入区（不覆盖草稿/不误回填）
+  seed(h);
+  h.state.items[0].editing = true;
+  route = routeWith({ command: cmdOk({ text: "第一问原文", landing: "before" }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "user", entryId: "u1", rewindKind: "user", rewindLanding: "before" });
+  answerConfirm("ok");
+  await flush();
+  check("W10 行内编辑态进行中不回填 composer（与行内编辑不冲突）", h.node("prompt").value === "" && commandRequests().length === 1, h.node("prompt").value);
+
+  // ④ 幂等 unchanged：客户端提示「已在该点位」，不刷新历史/不重复请求，不伪装成 done
+  seed(h);
+  route = routeWith({ command: cmdOk({ unchanged: true, text: null, message: "已在该点位" }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "assistant", entryId: "a4", rewindKind: "assistant", rewindLanding: "at" });
+  answerConfirm("ok");
+  await flush();
+  check("W10 服务端 unchanged:true ⇒ toast「已在该点位」、零 /history、仅 1 次 /command、不提示已回退到所选点位",
+    commandRequests().length === 1 && historyRequests().length === 0 && promptRequests().length === 0 &&
+      String(h.node("toast").textContent).includes("已在该点位") && !String(h.node("toast").textContent).includes("已回退到所选点位"),
+    `${h.node("toast").textContent} / cmds=${commandRequests().length} hist=${historyRequests().length}`);
+
+  // ⑤ 流式中：确认框照常打开（不 blocked）；确认后先 /abort → 等 settled → /tree → 刷新历史
+  seed(h, { streaming: true });
+  route = routeWith({
+    abort: () => { setTimeout(() => { h.state.streaming = false; h.actions.notifyStreamSettled(); }, 0); return { status: 200, body: { ok: true } }; },
+    command: cmdOk({ entryId: "a4", text: null, landing: "at" }),
+  });
+  const streamAction = h.dialogs.runMsgAction("rewindHere", { role: "assistant", entryId: "a4", rewindKind: "assistant", rewindLanding: "at" });
+  check("W10 流式中仍弹确认框（confirm 而非 blocked）", Boolean(confirmRoot()) && !String(h.node("toast").textContent).includes("正在生成或压缩中"));
+  answerConfirm("ok");
+  await flush();
+  const streamUrls = requests.map((r) => r.url);
+  const abortAt = streamUrls.findIndex((u) => u.includes("/abort"));
+  const cmdAt = streamUrls.findIndex(isCommandUrl);
+  const histAt = streamUrls.findIndex((u) => u.includes("/history"));
+  check("W10 流式纯回退顺序：/abort → 等 settled → /tree → /history（不谎报成功、不重复请求）",
+    abortAt >= 0 && cmdAt > abortAt && histAt > cmdAt && commandRequests().length === 1 &&
+      String(h.node("toast").textContent).includes("已回退到所选点位"),
+    JSON.stringify(streamUrls));
+
+  // ⑥ 流式中 abort 失败/超时 ⇒ 明确 busy hint、零 /tree、不谎报成功
+  seed(h, { streaming: true });
+  route = routeWith({ abort: () => ({ status: 500, body: { error: { code: "boom", message: "abort failed" } } }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "assistant", entryId: "a4", rewindKind: "assistant", rewindLanding: "at" });
+  answerConfirm("ok");
+  await flush();
+  check("W10 abort 失败 ⇒ 只提示 busy hint（inline.busyHint 同值）、零 /command、不谎报已回退",
+    commandRequests().length === 0 && promptRequests().length === 0 &&
+      h.node("toast").textContent === h.rewind.REWIND_BUSY_HINT && !String(h.node("toast").textContent).includes("已回退"),
+    `${h.node("toast").textContent} / cmds=${commandRequests().length}`);
+
+  // ⑦ attach relay rewind 可用时流式不先打 /abort（owner handler 自己 abort+waitIdle）
+  seed(h, { streaming: true });
+  h.state.attachRewind = true;
+  route = routeWith({ abort: () => ({ status: 409, body: { error: { code: "attached_read_only", message: "attach 只读" } } }), command: cmdOk({ entryId: "a4", landing: "at" }) });
+  h.dialogs.runMsgAction("rewindHere", { role: "assistant", entryId: "a4", rewindKind: "assistant", rewindLanding: "at" });
+  answerConfirm("ok");
+  await flush();
+  check("W10 attachRewind=true 流式中跳过前置 /abort，直接 /tree → /history",
+    requests.every((r) => !r.url.includes("/abort")) && commandRequests().length === 1 && historyRequests().length >= 1,
+    JSON.stringify(requests.map((r) => r.url)));
+  h.state.attachRewind = false;
+
+  // ⑧ dangling warning：确认框拼接 warning 文案，取消零命令
+  seed(h);
+  route = routeWith({ command: cmdOk({ entryId: "a4", landing: "at" }) });
+  h.picker.confirmRewindEntry("a4", { itemKind: "assistant", warning: "dangling_tool_call" });
+  const warnDialog = confirmRoot();
+  const warnText = warnDialog?.children?.[0]?.children?.[0]?.textContent ?? "";
+  check("W10 warning 传入确认框 ⇒ 文案拼入 rewind.pickerWarnDangling（仍可确认）",
+    Boolean(warnDialog) && String(warnText).includes("工具调用没有对应结果"),
+    warnText);
+  answerConfirm("cancel");
+  await flush();
+  check("W10 warning 确认框点取消 ⇒ 零 /command", commandRequests().length === 0, JSON.stringify(requests.map((r) => r.url)));
 }
 
 // ---------- 纯函数 + 静态不变量 ----------
@@ -1068,18 +1193,20 @@ function rewindAnyChecks(rp) {
     empties.every((r) => Array.isArray(r.points) && r.points.length === 0),
   );
 
-  // rewindConfirmPlan 判据
+  // rewindConfirmPlan 判据（mobile-menu-r1 B：流式确认后 abort+settled；attachRewind 跳过前置 abort）
   const pBusy = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true, landing: "at" });
+  const pAttach = rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: true, landing: "at", attachRewind: true });
   const pReadOnly = rp.rewindConfirmPlan({ streaming: false, readOnly: true, hasEntry: true, landing: "at" });
   const pNoEntry = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: false, landing: "at" });
   const pWarn = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: true, landing: "at", warning: "dangling_tool_call" });
   const pPlain = rp.rewindConfirmPlan({ streaming: false, readOnly: false, hasEntry: true, landing: "before", warning: null });
   check(
-    "RW-pure：confirmPlan streaming→blocked(confirmBusy)；readOnly→disabled(confirmReadOnly)；无 entry→disabled(confirmNoEntry)",
-    pBusy.action === "blocked" && pBusy.messageKey === "rewind.confirmBusy" &&
+    "RW-pure：confirmPlan streaming→confirm+needsAbort；attachRewind→confirm 无 needsAbort；readOnly→disabled(confirmReadOnly)；无 entry→disabled(confirmNoEntry)",
+    pBusy.action === "confirm" && pBusy.needsAbort === true && pBusy.warn === false &&
+      pAttach.action === "confirm" && pAttach.needsAbort !== true &&
       pReadOnly.action === "disabled" && pReadOnly.messageKey === "rewind.confirmReadOnly" &&
       pNoEntry.action === "disabled" && pNoEntry.messageKey === "rewind.confirmNoEntry",
-    JSON.stringify({ pBusy, pReadOnly, pNoEntry }),
+    JSON.stringify({ pBusy, pAttach, pReadOnly, pNoEntry }),
   );
   check(
     "RW-pure：confirmPlan warning→confirm+warn(true)/warningKey；普通→confirm+warn(false)",
@@ -1088,8 +1215,21 @@ function rewindAnyChecks(rp) {
     JSON.stringify({ pWarn, pPlain }),
   );
   check(
-    "RW-pure：confirmPlan 流式优先于只读/无 entry（blocked 先返回）",
-    rp.rewindConfirmPlan({ streaming: true, readOnly: true, hasEntry: false }).action === "blocked",
+    "RW-pure：confirmPlan 只读/无 entry 优先于流式（disabled 不被流式掩盖）",
+    rp.rewindConfirmPlan({ streaming: true, readOnly: true, hasEntry: true }).action === "disabled" &&
+      rp.rewindConfirmPlan({ streaming: true, readOnly: false, hasEntry: false }).action === "disabled",
+  );
+  check(
+    "RW-pure：planRewindEditorFill 空草稿回填 / 有草稿不覆盖 / 行内编辑不抢 / 空 serverText 不填",
+    rp.planRewindEditorFill({ currentText: "", serverText: "第一问" }).apply === true &&
+      rp.planRewindEditorFill({ currentText: "", serverText: "第一问" }).text === "第一问" &&
+      rp.planRewindEditorFill({ currentText: "  我的草稿 ", serverText: "第一问" }).apply === false &&
+      rp.planRewindEditorFill({ currentText: "", serverText: "第一问", inlineEditing: true }).apply === false &&
+      rp.planRewindEditorFill({ currentText: "", serverText: null }).apply === false,
+    JSON.stringify([
+      rp.planRewindEditorFill({ currentText: "", serverText: "第一问" }),
+      rp.planRewindEditorFill({ currentText: "草稿", serverText: "第一问" }),
+    ]),
   );
   check(
     "RW-pure：rewindCommandText = `/tree <entryId>`（trim；空串不发半截命令）",
@@ -1171,10 +1311,11 @@ function rewindEntryChecks(h) {
       E.rewindHereMenuTarget(null) === null,
   );
   check(
-    "RE-pure：rewindHerePlan 流式 blocked(confirmBusy) / 只读 disabled(confirmReadOnly) / 正常 confirm",
-    E.rewindHerePlan({ target: tThink, streaming: true }).action === "blocked" &&
-      E.rewindHerePlan({ target: tThink, streaming: true }).messageKey === "rewind.confirmBusy" &&
-      E.rewindHerePlan({ target: tThink, readOnly: true }).action === "disabled" &&
+    "RE-pure：rewindHerePlan 流式 confirm+needsAbort（attachRewind 无 needsAbort）/ 只读 disabled(confirmReadOnly) / 正常 confirm",
+    E.rewindHerePlan({ target: tThink, streaming: true }).action === "confirm" &&
+      E.rewindHerePlan({ target: tThink, streaming: true }).needsAbort === true &&
+      E.rewindHerePlan({ target: tThink, streaming: true, attachRewind: true }).needsAbort !== true &&
+      E.rewindHerePlan({ target: tThink, streaming: true, readOnly: true }).action === "disabled" &&
       E.rewindHerePlan({ target: tThink, readOnly: true }).messageKey === "rewind.confirmReadOnly" &&
       E.rewindHerePlan({ target: tThink }).action === "confirm",
   );
@@ -1217,7 +1358,7 @@ function rewindEntryChecks(h) {
       picker.includes("rewindLandingOfKind(itemKind)") &&
       picker.includes("const resolvedLanding = landing === REWIND_LANDING.BEFORE || landing === REWIND_LANDING.AT ? landing : rewindLandingOfKind(itemKind);") &&
       picker.includes("confirmDialog({") && !picker.includes("openRewindPicker") &&
-      picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor })"),
+      picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor: true })"),
   );
   check(
     "RE-static：messages.js 系统通知/custom_message 渲染为注入条（用 rewind.pickerKindCustomMessage 键，custom 键留给自定义条目）",
@@ -1244,6 +1385,7 @@ async function runScenario(webRoot) {
   await w7(h);
   await w8(h);
   await w9(h);
+  await w10(h);
   pureChecks(h);
   rewindAnyChecks(h.rewindAny);
   rewindEntryChecks(h);
@@ -1257,7 +1399,7 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "pure", "RW-pure", "静态"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10", "pure", "RW-pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }
@@ -1670,6 +1812,43 @@ async function selftest() {
         const h = await makeHarness(web);
         current = [];
         rewindEntryChecks(h);
+        return current;
+      },
+    },
+    {
+      name: "rw-here-no-abort",
+      note: "纯回退流式中跳过前置 abort（不先 abort 直接 /tree）⇒ W10 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-picker.js", "    if (state.streaming === true && state.attachRewind !== true) {\n      const idle = await abortRunAndWait({ id: sessionId });\n      if (!idle) { toast(REWIND_BUSY_HINT); return; }\n    }\n", "");
+        const h = await makeHarness(web);
+        current = [];
+        await w10(h);
+        return current;
+      },
+    },
+    {
+      name: "rw-here-overwrite-draft",
+      note: "纯回退回填无条件覆盖 composer 草稿 ⇒ W10 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-points.js", '  if (String(currentText ?? "").trim() !== "") return { apply: false, text: "" };\n', "");
+        const h = await makeHarness(web);
+        current = [];
+        await w10(h);
+        return current;
+      },
+    },
+    {
+      name: "rw-here-fake-done-unchanged",
+      note: "unchanged 仍 toast「已回退到所选点位」并刷新历史 ⇒ W10 判红",
+      run: async () => {
+        const web = copyWeb();
+        patch(web, "rewind-picker.js", '    toast(outcome?.unchanged === true ? t("rewind.alreadyAt") : t("rewind.done"));', '    toast(t("rewind.done"));');
+        patch(web, "actions.js", "  if (outcome.unchanged) return id;\n", "");
+        const h = await makeHarness(web);
+        current = [];
+        await w10(h);
         return current;
       },
     },

@@ -44,6 +44,7 @@ globalThis.PIHUB_I18N_REWIND_ZH_CN = {
   "rewind.confirmReadOnly": "只读会话不能回退",
   "rewind.confirmNoEntry": "这一条没有可定位的会话点位（旧会话缺 entryId）",
   "rewind.done": "已回退到所选点位",
+  "rewind.alreadyAt": "已在该点位",
   "rewind.failed": "回退失败：{message}",
   "rewind.menuHere": "回退到此处",
   "rewind.menuOpenPicker": "回退到任意点位…",

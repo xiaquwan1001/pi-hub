@@ -6161,13 +6161,14 @@ function n5RenderChecks(obs) {
 // ------------------------------------------------- 场景 RW（rewind-any-point-r1 N6：回退到任意点位选择器 + 直达）
 // 真 DOM：mock /entries → 打开选择器（分组/当前 leaf/warning/旧分支开关）→ 点选 → 二次确认 →
 // POST /command {text:"/tree <entryId>"}（不是 /fork）+ /history 重拉；坏网络保留弹层；右键 assistant
-// 「回退到此处」直达；系统条显示「系统消息」；流式中被拦（零 /command）；旧分支开关可见可选。
+// 「回退到此处」直达；系统条显示「系统消息」；流式中先 abort+settled 再 /tree；旧分支开关可见可选。
 const SCENARIO_RW_SETUP = `(async () => {
   try {
     ${MODULE_URL_HELPER}
     const mb = await import(modUrl("model-blocks.js"));
     const messages = await import(modUrl("messages.js"));
     const { state } = await import(modUrl("state.js"));
+    const actions = await import(modUrl("actions.js"));
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const entries = [
       { id: "u1", parentId: null, type: "message", message: { role: "user", content: [{ type: "text", text: "第一问" }] } },
@@ -6198,7 +6199,7 @@ const SCENARIO_RW_SETUP = `(async () => {
       replayFloorMs: state.replayFloorMs,
     };
     const calls = [];
-    window.__rw = { entries, history, calls, failCommand: false, prev };
+    window.__rw = { entries, history, calls, failCommand: false, prev, actions };
     state.sessionId = "rw-s";
     state.draftKey = "rw-s";
     state.session = { id: "rw-s", cwd: "/work" };
@@ -6215,6 +6216,10 @@ const SCENARIO_RW_SETUP = `(async () => {
       let body = null;
       if (init && init.body) { try { body = JSON.parse(String(init.body)); } catch { body = null; } }
       calls.push({ url, method, body });
+      if (url.indexOf("/v1/sessions/rw-s/abort") >= 0) {
+        setTimeout(() => { state.streaming = false; window.__rw.actions?.notifyStreamSettled?.(); }, 0);
+        return jsonRes(200, { ok: true });
+      }
       if (url.indexOf("/v1/sessions/rw-s/command") >= 0) {
         if (window.__rw.failCommand) return jsonRes(500, { error: { code: "boom", message: "mock rewind failed", hint: "回滚被拒" } });
         return jsonRes(200, { ok: true, command: "tree", entryId: body && body.text ? String(body.text).replace("/tree ", "") : "", text: null, leafId: null, message: "已回退" });
@@ -6376,10 +6381,24 @@ const SCENARIO_RW4 = `(async () => {
     const base = calls.length;
     await openMenuOnEl(itemBy("a2").el);
     $("ctx-menu")?.querySelector('[data-act="rewindHere"]')?.click();
+    await wait(50);
+    const confirmShown = Boolean($("confirm-dialog"));
+    const beforeConfirm = calls.slice(base).filter((c) => c.method === "POST").length;
+    clickConfirm("ok");
+    await waitFor(() => calls.slice(base).some((c) => c.method === "POST" && c.url.indexOf("/command") >= 0), 2500);
+    await waitFor(() => $("confirm-dialog") === null);
     await wait(60);
+    const slice = calls.slice(base);
+    const abortIdx = slice.findIndex((c) => c.method === "POST" && c.url.indexOf("/abort") >= 0);
+    const cmdIdx = slice.findIndex((c) => c.method === "POST" && c.url.indexOf("/command") >= 0);
+    const histIdx = slice.findIndex((c) => c.url.indexOf("/history") >= 0);
     const out = {
-      __rw: "rw4", confirmShown: Boolean($("confirm-dialog")), toast: $("toast").textContent,
-      cmdFetches: calls.slice(base).filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+      __rw: "rw4", confirmShown, beforeConfirm, toast: $("toast").textContent,
+      abortFetches: slice.filter((c) => c.method === "POST" && c.url.indexOf("/abort") >= 0).length,
+      cmdFetches: slice.filter((c) => c.method === "POST" && c.url.indexOf("/command") >= 0).length,
+      histFetches: slice.filter((c) => c.url.indexOf("/history") >= 0).length,
+      orderOk: abortIdx >= 0 && cmdIdx > abortIdx && histIdx > cmdIdx,
+      confirmClosed: $("confirm-dialog") === null,
     };
     state.streaming = false;
     return out;
@@ -6787,8 +6806,10 @@ function rwRenderChecks(obs) {
   );
   const r4 = step("rw4");
   add(
-    "RW4：流式中点选被拦（确认框不弹 + toast 繁忙提示 + 零 /command）",
-    r4?.confirmShown === false && String(r4?.toast).includes("正在生成或压缩中") && r4?.cmdFetches === 0,
+    "RW4：流式中确认后先 /abort 等 settled 再 /tree 刷新历史（TUI 等价，不 blocked 不谎报）",
+    r4?.confirmShown === true && r4?.beforeConfirm === 0 && r4?.abortFetches === 1 &&
+      r4?.cmdFetches === 1 && r4?.histFetches >= 1 && r4?.orderOk === true &&
+      r4?.confirmClosed === true && String(r4?.toast).includes("已回退"),
     err(r4) || JSON.stringify(r4),
   );
   const r5 = step("rw5");
@@ -7937,8 +7958,8 @@ const RW_FORK_BUG_ROOT = SELFTEST
   : null;
 const RW_NO_STREAM_GUARD_ROOT = SELFTEST
   ? doctoredWebRoot(
-    "rewind-points.js",
-    '  if (streaming && !attachRewind) return { action: "blocked", messageKey: "rewind.confirmBusy" };\n',
+    "rewind-picker.js",
+    '    if (state.streaming === true && state.attachRewind !== true) {\n      const idle = await abortRunAndWait({ id: sessionId });\n      if (!idle) { toast(REWIND_BUSY_HINT); return; }\n    }\n',
     "",
   )
   : null;
@@ -9406,7 +9427,7 @@ if (ORCHESTRATE) {
   const RW_STEPS_FOR_TEST = [SCENARIO_RW_SETUP, SCENARIO_RW1, SCENARIO_RW2, SCENARIO_RW3, SCENARIO_RW4, SCENARIO_RW5, SCENARIO_RW6, SCENARIO_RW_CLEANUP];
   const rwControls = [
     { unit: CONTROL_ROOT_ID.RW_FORK_BUG_ROOT, root: RW_FORK_BUG_ROOT, label: "确认后改走 fork（/tree 变 /fork）", hit: "RW1：rewindPoints" },
-    { unit: CONTROL_ROOT_ID.RW_NO_STREAM_GUARD_ROOT, root: RW_NO_STREAM_GUARD_ROOT, label: "流式中不拦（去掉 streaming 拦截）", hit: "RW4：流式中点选被拦" },
+    { unit: CONTROL_ROOT_ID.RW_NO_STREAM_GUARD_ROOT, root: RW_NO_STREAM_GUARD_ROOT, label: "流式中跳过前置 abort（不先停止生成）", hit: "RW4：流式中确认后先 /abort" },
     { unit: CONTROL_ROOT_ID.RW_NO_WARNING_ROOT, root: RW_NO_WARNING_ROOT, label: "漏 warning（悬空检测恒 false）", hit: "RW1：rewindPoints" },
     { unit: CONTROL_ROOT_ID.RW_NO_BLOCK_ANCHOR_ROOT, root: RW_NO_BLOCK_ANCHOR_ROOT, label: "思考块漏写所属 entryId 锚点", hit: "RW6：右键思考块" },
   ];

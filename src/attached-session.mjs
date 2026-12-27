@@ -715,7 +715,19 @@ export class AttachedSession {
       entryId = null;
     }
     if (leafId !== null && (typeof leafId !== "string" || !leafId)) return false;
+    const records = readSessionRecords(this.sessionFile).filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
+    const ids = new Set(records.filter((rec) => typeof rec?.id === "string" && rec.id).map((rec) => rec.id));
+    const baseLeaf = effectiveLeafIdFromRecords(records);
+    const currentOverlayLeaf = this.leafOverlay
+      ? this.leafOverlay.leafId === null || (typeof this.leafOverlay.leafId === "string" && ids.has(this.leafOverlay.leafId))
+        ? this.leafOverlay.leafId
+        : baseLeaf
+      : baseLeaf;
     this.leafOverlay = { leafId, entryId: typeof entryId === "string" && entryId ? entryId : null, at: Date.now() };
+    const nextLeaf = leafId === null || ids.has(leafId) ? leafId : baseLeaf;
+    if (nextLeaf !== currentOverlayLeaf) {
+      this.resetRing(countersFromMessages(activeHistoryMessages(records, nextLeaf)));
+    }
     return true;
   }
 

@@ -390,6 +390,25 @@ async function runAssertions(module) {
         { ...toolEntries[2], parentId: "tr1" },
         { ...toolEntries[3], parentId: "u2" },
       ];
+      const beforeDanglingEntries = [
+        toolEntries[0],
+        toolEntries[1],
+        msg("u2b", "ta", "user", "继续"),
+      ];
+      await withSession({ entries: beforeDanglingEntries, leafId: "u2b" }, async (id, session) => {
+        const r = await command(id, "/tree u2b");
+        ok(
+          "before 落点（user u2b，父路径上有悬空 toolCall）→ 200 landing=before leafId=ta 且无 warnings（warning 只对 at 落点）",
+          r.status === 200 && r.body.landing === "before" && r.body.leafId === "ta" && r.body.warnings === undefined && r.body.text === "继续",
+          `status=${r.status} body=${JSON.stringify(r.body)}`,
+        );
+        const again = await command(id, "/tree u2b");
+        ok(
+          "幂等 unchanged：再点同一 user（leaf 已是 parent ta）→ 200 unchanged:true、无 warnings、不再发 prompt",
+          again.status === 200 && again.body.unchanged === true && again.body.landing === "before" && again.body.leafId === "ta" && again.body.warnings === undefined && named(session.calls, "prompt").length === 1,
+          `again=${JSON.stringify(again.body)} prompts=${named(session.calls, "prompt").length}`,
+        );
+      });
       await withSession({ entries: pairedEntries, leafId: "a2" }, async (id, session) => {
         const atTr = await command(id, "/tree tr1");
         ok(
