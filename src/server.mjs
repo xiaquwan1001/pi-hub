@@ -3439,7 +3439,7 @@ export function createHubServer({
             id,
             cwd: entry?.cwd ?? cwd,
             name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
-            model: typeof body.model === "string" ? body.model : null,
+            model: !entry && typeof body.model === "string" ? body.model : null,
             sessionFile: entry?.file ?? null,
             boot: wantBoot,
             extensions: sessionExtensions,

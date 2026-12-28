@@ -9,13 +9,9 @@ import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { applyLocalLiveStatus, becomeLive, loadSessions, openSession, setSubText } from "./sessions.js";
 import {
-  attachmentsFor,
-  draftCwdOfKey, draftKeyOf,
-  draftStorageKey,
-  dropAttachmentsKey,
-  EMPTY_ATTACHMENTS,
-  withAttachments,
+  attachmentsFor, draftCwdOfKey, draftKeyOf, draftStorageKey, dropAttachmentsKey, EMPTY_ATTACHMENTS, withAttachments,
 } from "./compose.js";
+import { modelChangeFor, switchDraftModel, switchLiveModel } from "./session-model-choice.js";
 import { optimisticUserItem } from "./echo.js";
 import { renderDraftAttachments } from "./attachments.js";
 // 拖拽/多选附件入口接线（高亮层 + 批量 addDoc 汇总 + 目录拒绝提示）；纯判据在 attach-intake.js。
@@ -29,14 +25,8 @@ import { clearPromptMessageId, newIdempotencyKey, promptMessageId } from "./prot
 import { t, tError } from "./i18n.js";
 import { copyText } from "./clipboard.js";
 import {
-  matchModelValue,
-  nativeHelpText,
-  nativeModelListText,
-  slashArgumentCandidates,
-  slashCandidates,
-  slashCompletionAt,
-  slashSourceLabel, planSlashSend,
-  statsUsageRows,
+  matchModelValue, nativeHelpText, nativeModelListText, slashArgumentCandidates,
+  slashCandidates, slashCompletionAt, slashSourceLabel, planSlashSend, statsUsageRows,
 } from "./model.js";
 
 // 上行回调（打破 import 环）：上层模块函数由 app.js 在 boot() 前用 link() 注入，调用写法不变。
@@ -135,6 +125,7 @@ export function switchDraft(nextKey) {
     saveDraft(previous, text);
     saveAttachments(previous);
   }
+  switchDraftModel(previous, nextKey);
   state.draftKey = nextKey;
   // 切会话/换草稿键：旧会话的排队条不得带进新会话（dispatch-r11 W4）。
   if (previous !== nextKey) clearQueue();
@@ -345,9 +336,15 @@ export async function send() {
   try {
     // 加载命令表前记住发送来源。未建会话的工作区都没有 id，要靠草稿键区分。
     const { sessionId: sourceId, draftKey: sentDraftKey } = state;
+    let switching = modelChangeFor(sourceId);
     // 斜杠命令（D22 §3.2）：在「建会话 / 加乐观气泡」之前按命令表分流；带图/附件不当命令（不发命令请求）。
     const hasAttachments = state.images.length > 0 || state.docs.length > 0;
     const slashPlan = text && !hasAttachments ? planSlashSend(text, await loadCommands()) : planSlashSend(text, [], { hasAttachments });
+    switching = modelChangeFor(sourceId) ?? switching;
+    while (switching) {
+      if (!(await switching)) return;
+      switching = modelChangeFor(sourceId);
+    }
     if (state.sessionId !== sourceId || state.draftKey !== sentDraftKey) return;
     if (slashPlan.action !== "prompt") {
       await runNativeSlash(slashPlan.route, input, slashPlan.text);
@@ -585,6 +582,7 @@ export function setModelPlaceholder(select, text) {
  * @param {string|{provider?:string,id?:string}} model
  */
 export function selectSessionModel(select, model) {
+  if (!state.sessionId || modelChangeFor(state.sessionId)) return;
   select.querySelector('option[data-current="1"]')?.remove();
   const values = [...select.options].map((option) => option.value).filter((value) => value !== "");
   const matched = matchModelValue(values, model);
@@ -617,6 +615,7 @@ export async function loadModels() {
       const value = `${model.provider}/${model.id}`;
       select.append(new Option(model.name || model.id, value));
     }
+    if (!state.sessionId) select.value = state.pendingModel;
   }
 }
 
@@ -771,21 +770,19 @@ export function bindComposer() {
   renderSendMode();
   // 附件入口（图片/文档多选 + 全页面拖拽）总装在 drop-zone.js：本模块只提供 addImages/addDoc 两个入口。
   bindAttachInputs({ addImages, addDoc });
-  $("model-select").addEventListener("change", async (event) => {
+  $("model-select").addEventListener("change", (event) => {
     const [provider, ...rest] = event.target.value.split("/");
     const modelId = rest.join("/");
-    if (!provider || !modelId) return;
-    // 无当前会话（新会话草稿）：先记下来，首次发送建会话时作为 body.model 带上（对齐安卓 r13 C3）
+    if (!provider || !modelId) {
+      if (!state.sessionId) state.pendingModel = "";
+      return;
+    }
     if (!state.sessionId) {
       state.pendingModel = `${provider}/${modelId}`;
       return;
     }
-    try {
-      await api(endpointPath("session-model", { id: state.sessionId }), { method: "POST", body: { provider, modelId } });
-      setSubText([state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · "));
-    } catch (err) {
-      toast(t("composer.switchModelFailed", { message: tError(err) }));
-    }
+    return switchLiveModel(state.sessionId, provider, modelId, () =>
+      setSubText([state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · ")));
   });
   $("thinking-select").addEventListener("change", async (event) => {
     if (!state.sessionId) return;

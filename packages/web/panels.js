@@ -56,6 +56,7 @@ export function link(deps) {
 export async function loadThinking(id) {
   // 必须先问 /state：/thinking 走 requireLive 会 spawn 非 live 会话（为读档位起进程不划算），保持串行。
   const info = await api(endpointPath("session-state", { id })).catch(() => null);
+  if (state.sessionId !== id) return; // 旧快照不能覆盖新草稿的选择
   // 非 live 会话不会收到 SSE ready 帧，模型/工作区展示靠这里补（已打开会话幂等）。
   if (info?.state) applySession(info.state);
   const live = info?.live === true;

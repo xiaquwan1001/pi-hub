@@ -20,10 +20,20 @@ const spawnLog = process.env.FAKE_PI_SPAWN_LOG;
 if (spawnLog) fs.appendFileSync(spawnLog, `${process.pid}\n`);
 
 /** 各命令的假响应：形状与 pi 的最小可用子集一致（`LiveSession.start()` 只读这几个字段）。 */
-function respond(type) {
+let model = process.env.FAKE_PI_MODEL_LOG ? { provider: "default", id: "group/model" } : null;
+function respond({ type, provider, modelId }) {
+  if (process.env.FAKE_PI_MODEL_LOG) {
+    if (type === "get_available_models") return { models: [model, { provider: "chosen", id: "group/model" }] };
+    fs.appendFileSync(process.env.FAKE_PI_MODEL_LOG, JSON.stringify({ type, model }) + "\n");
+    if (type === "set_model") {
+      const requested = { provider, id: modelId };
+      if (!process.env.FAKE_PI_IGNORE_MODEL) model = requested;
+      return requested;
+    }
+  }
   // `get_state().sessionFile` 的真实形状：**相对 pi 自己的 cwd**（`cwd/.pi/sessions/x.jsonl`）。
   // 需要覆盖「hub 把它当绝对路径用」的回归时用 `FAKE_PI_SESSION_FILE` 注入一个相对路径。
-  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model: null, messageCount: 0, isStreaming: false };
+  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model, messageCount: 0, isStreaming: false };
   if (type === "prompt" || type === "follow_up") return { disposition: "steer" };
   return {};
 }
@@ -37,7 +47,7 @@ rl.on("line", (line) => {
   } catch {
     return;
   }
-  process.stdout.write(`${JSON.stringify({ type: "response", id: rec.id, success: true, data: respond(rec.type) })}\n`);
+  process.stdout.write(`${JSON.stringify({ type: "response", id: rec.id, command: rec.type, success: true, data: respond(rec) })}\n`);
 });
 // hub 关了 stdin（会话被 stop/evict）就退出，不留孤儿。
 rl.on("close", () => process.exit(0));
