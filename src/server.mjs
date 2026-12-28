@@ -1261,6 +1261,39 @@ function peekHolder(live, entry) {
   return { pid: plan.owner.pid, alive: true, mode: plan.mode };
 }
 
+// pi 的 abort RPC 要等当前工具退出才会回包。工具自己调 /abort 时，HTTP 只能等到写入，
+// 不能再等 RPC；保留 command 的 owner/写入检查、超时和错误处理，不伪造空闲或强杀子进程。
+function dispatchSelfAbort(session) {
+  const sessionId = session.id;
+  const start = performance.now();
+  const audit = (resultCode) => auditCommandCall({
+    command: "abort", source: "self-abort", sessionId, resultCode, durationMs: performance.now() - start,
+  });
+  let pending;
+  try {
+    pending = session.command("abort", {});
+  } catch (err) {
+    audit("dispatch_failed");
+    throw err;
+  }
+  audit("accepted");
+  // settled 可能先于 RPC 回包触发 registry 回收；只认本次派发后的帧，终态只记一次。
+  let finished = false;
+  const finish = (resultCode) => {
+    if (finished) return;
+    finished = true;
+    unsubscribe();
+    audit(resultCode);
+  };
+  const unsubscribe = session.subscribe((ev) => {
+    if (ev.type === "settled") finish("settled");
+  }, Number.MAX_SAFE_INTEGER);
+  pending.then(
+    () => finish("confirmed"),
+    (err) => finish(err?.timedOut ? "timeout" : session.closed ? "closed" : "failed"),
+  );
+}
+
 async function requireLive(registry, sessionId, { readOnly = false } = {}) {
   // 写路径的统一闸门：子会话一律只读（见 `childSessions`）。必须在校验之前：
   // 否则 `resolveTarget` 会尝试 attach 一个不属于 hub 的会话文件。
@@ -4117,6 +4150,10 @@ export function createHubServer({
         // POST /v1/sessions/:id/abort
         if (method === "POST" && leaf === "abort") {
           const session = await requireLive(registry, sessionId);
+          if (auth.scope === "session" && auth.sessionId === sessionId && session.mode !== "attached") {
+            dispatchSelfAbort(session);
+            return json(res, 202, { ok: true });
+          }
           await session.command("abort", {});
           return json(res, 200, { ok: true });
         }

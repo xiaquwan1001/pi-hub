@@ -218,7 +218,7 @@
 | POST | `/v1/sessions/:id/follow-up` | device | admin | stable | `{text, images?}` → 转发 pi `follow_up`（等 agent 说完再处理）→ `{disposition:"queued"\|"handled"}`；**attach → `202 {ok:true,mode:"attached",forwarded:true}`**；非法 `streamingBehavior` → 400 |
 | POST | `/v1/upload?name=foo.pdf` | device | web,android | stable | 原始二进制上传（≤32 MB），落盘到 `PI_HUB_UPLOAD_DIR`（默认 `~/.cache/pi-hub/uploads`），返回 `{path,name,size}`；把 path 写进 prompt 让 agent 用 `read` 工具读 |
 | POST | `/v1/sessions/:id/steer` | device | admin | stable | `{text}` 流中插话；**attach → `200 {ok:true,mode:"attached",forwarded:true}`**（转信箱） |
-| POST | `/v1/sessions/:id/abort` | device | web,android | stable | 停止当前 run |
+| POST | `/v1/sessions/:id/abort` | device | web,android | stable | 停止当前 run。通常等 pi 确认后回 `200 {ok:true}`；仅会话窄令牌停止自身时回 `202 {ok:true}`（已受理，未确认停止） |
 | POST | `/v1/sessions/:id/model` | device | web,android | stable | `{provider, modelId}` |
 | POST | `/v1/sessions/:id/thinking` | device | web,android | stable | `{level}` |
 | POST | `/v1/sessions/:id/name` | device | web,android | stable | `{name}` |
@@ -346,6 +346,17 @@ pi 的命令派发消费（回 `disposition:"handled"`，**不**触发模型轮�
   `actions`。验收：`test/subagent-steer.mjs`
 （202 形状 / 七个失败码 / caps 置位与不置位 / 跨会话作用域 / handoffs.json A→B 删除归属闸与
 steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-fork-lineage.mjs`。
+
+### 会话停止（`POST /v1/sessions/:id/abort`）
+
+会话内工具用自己的窄令牌请求停止本轮时，pi 的 abort RPC 要等工具退出才会完成。
+因此 Hub 在通过写保护检查并写出 RPC 后即回 `202 {ok:true}`，写入前的错误仍按原状态码返回。
+其他会话的窄令牌、主令牌、设备和网页仍等待 RPC 确认。中止本轮不等于关闭进程。
+
+自停的两阶段结果写入 `command-audit.log`（`source:"self-abort"`，按 `sessionId` 查）：
+`dispatch_failed` 表示未派发；`accepted` 后以 `confirmed`（RPC 确认）或 `settled`（先观察到本轮结束）为准。
+`failed`、`timeout`、`closed`（确认前关闭）均不能认定中止成功。交接时，新会话创建、首条消息投递和
+旧会话停止是独立结果；不能凭 `202` 推断旧会话已经停止，也不应据此重投首条消息。
 
 ### 交接服务（`/v1/handoff`，hub-handoff-r1；T9 起 `status: legacy`；**服务端路由已退场**）
 

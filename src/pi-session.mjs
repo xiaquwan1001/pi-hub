@@ -8,7 +8,7 @@ import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv } from "./plugin-
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
-import { mintSessionToken, revokeSessionToken } from "./session-token.mjs";
+import { mintSessionToken, rekeySessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 
@@ -724,7 +724,9 @@ export class LiveSession {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`timeout waiting for ${type}`));
+        const err = new Error(`timeout waiting for ${type}`);
+        err.timedOut = true;
+        reject(err);
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
     });
@@ -881,7 +883,10 @@ export class LiveSession {
   /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
-    if (oldId !== id) this.backgroundUntil = 0;
+    if (oldId !== id) {
+      this.backgroundUntil = 0;
+      rekeySessionToken(this.hubToken, oldId, id);
+    }
     this.id = id;
     // fork/clone 之后 pi 报的**还是它自己 cwd 下的相对路径**：同样按（新的）cwd 归一。
     this.sessionFile = resolveSessionFile(cwd ?? this.cwd, sessionFile) ?? this.sessionFile;

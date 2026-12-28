@@ -12,7 +12,7 @@
 // settings / files / export / login / pairing / plugins / commands / sessions/:id/command 等宽面。
 // `GET /v1/sessions` 的窄令牌响应在 `src/server.mjs` 进一步收成只读探活最小形状（不回任何会话行）。
 //
-// 生命周期：`LiveSession` 构造时 mint，子进程退出 / 会话被淘汰 / rekey 时 revoke；
+// 生命周期：`LiveSession` 构造时 mint，fork/clone 时跟随子进程换 id，退出 / 淘汰时 revoke；
 // attach 的会话不 spawn（没有子进程），所以不 mint（插件读不到 `PI_HUB_TOKEN` 就退回主令牌）。
 import { randomBytes } from "node:crypto";
 
@@ -38,6 +38,12 @@ export function mintSessionToken(sessionId) {
   const token = randomBytes(24).toString("hex");
   registry.set(token, { sessionId, createdAt: Date.now() });
   return token;
+}
+
+/** fork/clone 复用原子进程，env 不变；只移动它自己的在册令牌，不复活已撤销的令牌。 */
+export function rekeySessionToken(token, oldId, newId) {
+  const rec = registry.get(token);
+  if (rec && rec.sessionId === oldId) rec.sessionId = newId;
 }
 
 /** 撤销这条会话的令牌（stop / 淘汰 / 子进程退出时调；找不到是幂等 no-op）。 */

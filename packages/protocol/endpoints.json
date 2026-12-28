@@ -5970,7 +5970,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "停止当前 run",
+      "summary": "停止当前 run；仅会话窄令牌停止自身时，写出 RPC 后返回 202 {ok:true} 表示受理，其他调用仍等确认后返回 200 {ok:true}",
       "response": {
         "fields": [
           {
