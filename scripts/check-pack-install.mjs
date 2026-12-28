@@ -8,12 +8,12 @@
  *   R1 `npm pack` 出 tarball，且包形状正确：含 package/package.json、package/src/server.mjs、
  *      package/packages/web/dist/{index.html,app.js,.build.json}；不含 package/web/、package/protocol/。
  *      解到 `<tmp>/install/node_modules/pi-hub-server`（npm 安装布局），第三方依赖按 npm 布局
- *      链接自本仓 node_modules（**不出网**；本门验的是 server 包自身在发布形态里的行为，
- *      不是依赖解析）。
+ *      链接自本仓 node_modules（**不出网**）。
  *   R2 默认形态（自带 packages/web/dist，无 PI_HUB_WEB_ROOT）：`/v1/health` 200 ok=true；
  *      `/`、`/index.html`、`/app.js` 200（index 是 text/html、app.js 是 javascript）。
  *   R3 显式 `PI_HUB_WEB_ROOT=<另一目录的 dist>`：覆盖默认自带 dist，`/`、`/index.html`、`/app.js` 200。
  *   R4 `PI_HUB_WEB=off` 纯 API 形态：`/v1/health` 200 ok=true；`/`、`/index.html`、`/app.js` 404/503。
+ *   R5 Hub 不带开发依赖，契约只装在临时 Pi 个人 npm 树：attach 投递、doctor 与缺包降级。
  *
  * 隔离：探针每次在临时 config/upload/session 目录 + 端口 0 + 127.0.0.1 起实例，结束必 close；
  *      探针自带 AbortSignal 超时，父进程 execFileSync 再套 120 s 兜底。
@@ -237,6 +237,8 @@ function probeEnv(runDir, extra = {}) {
   const sessions = path.join(runDir, "sessions");
   for (const dir of [config, uploads, sessions]) fs.mkdirSync(dir, { recursive: true });
   env.PI_HUB_CONFIG_DIR = config;
+  env.PI_HUB_AGENT_DIR = path.join(runDir, "agent");
+  env.PI_MAILBOX_DIR = path.join(runDir, "mailbox");
   env.PI_HUB_UPLOAD_DIR = uploads;
   env.PI_CODING_AGENT_SESSION_DIR = sessions;
   return { ...env, ...extra };
@@ -380,6 +382,21 @@ async function main() {
           : [`health 200 ok；静态面 ${offProbe.statics.map((s) => `${s.pathname}=${s.status}`).join(" ")}`],
       });
 
+      const runDir = path.join(tmp, "run-contracts");
+      const env = probeEnv(runDir, { HOME: runDir, USERPROFILE: runDir });
+      delete env.PI_HUB_AGENT_DIR;
+      delete env.PI_CODING_AGENT_DIR;
+      const row = { id: "R5", name: "全局安装：从 Pi 个人 npm 树加载契约并向隔离信箱投递", status: "PASS", details: [] };
+      try {
+        execFileSync(process.execPath, ["--no-global-search-paths", path.join(HUB, "test/pack-plugin-contracts.mjs"), setupResult.pkgDir], {
+          cwd: runDir, env, stdio: "pipe", timeout: 90_000,
+        });
+      } catch (err) {
+        row.status = "FAIL";
+        row.details.push(String(err.stderr || err.message));
+      }
+      rows.push(row);
+
       if (flag("--selftest")) rc = selftest({ setupResult, tmp, dist, rows }) ? 0 : 1;
     }
     rc = report(rows) || rc;
@@ -396,9 +413,9 @@ function selftest({ setupResult, tmp, dist, rows }) {
     console.log(`${cond ? "SELFTEST OK" : "SELFTEST FAIL"} ${name}`);
     if (!cond) bad++;
   };
-  // 基线：已跑完的四行必须全绿（R3 缺 web 源时 SKIP，但绝不能是 FAIL）
+  // 基线：已跑完的各项必须全绿（R3 缺 web 源时 SKIP，但绝不能是 FAIL）
   ok(
-    "基线：R1/R2/R4 PASS（R3 PASS 或 SKIP）",
+    "基线：R1/R2/R4/R5 PASS（R3 PASS 或 SKIP）",
     rows.every((r) => r.status === "PASS" || (r.id === "R3" && r.status === "SKIP")),
   );
 

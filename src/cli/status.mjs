@@ -11,7 +11,7 @@ import { statusSnapshot, unitNameOf } from "../cli-control.mjs";
 import { readTemplate, renderUnit, serviceNameOf, unitDir } from "../systemd-install.mjs";
 import { deploymentConfigRows, describeConfigSource, formatConfigValue, resolveMaxLive } from "../settings.mjs";
 import { PairingStore } from "../pairing.mjs";
-import { CORE_STATUS } from "../session-owner.mjs";
+import { CORE_STATUS, MAILBOX_STATUS, hasMailboxContract } from "../plugin-boundary/contracts.mjs";
 import { probePiVersion } from "../pi-version.mjs";
 import { listModels } from "../rpc-once.mjs";
 import { listSessions } from "../sessions-index.mjs";
@@ -130,7 +130,7 @@ function printDeploymentConfig(rows) {
 /**
  * 自检（原 `pi-hub doctor`）：
  *   - pi 不可用 ⇒ 退出码非 0，并且输出里点名**那个坏路径**（假自检正是要治的病）
- *   - 会话目录缺失 / 没 token / `pi-session-integrity` core 不可解析 ⇒ 只是 WARN，退出码仍 0
+ *   - 会话目录缺失 / 没 token / owner 或 mailbox 契约不可用 ⇒ 只是 WARN，退出码仍 0
  *     （全新机器第一次跑时这些都还没生成，报错退出等于把开箱即用又堵死）
  */
 async function doctor(ctx) {
@@ -143,6 +143,10 @@ async function doctor(ctx) {
   console.log(`session-integrity core: ${CORE_STATUS}`);
   if (CORE_STATUS !== "ok") {
     console.log("WARN 读不到 `pi-session-integrity/core`：写保护退化为 fail-open（无指针 ⇒ 接管 spawn，与桌面可能双写）");
+  }
+  console.log(`mailbox contract: ${MAILBOX_STATUS}`);
+  if (!hasMailboxContract()) {
+    console.log("WARN pi-mailbox/contract 不可用：无法向桌面会话转发消息，请检查 Pi 个人目录中的插件安装。");
   }
   const sessionsPresent = fs.existsSync(SESSIONS_DIR);
   console.log(`sessions dir: ${SESSIONS_DIR} ${sessionsPresent ? "ok" : "MISSING"}`);

@@ -19,7 +19,10 @@
  *   - `pi-auto-unattended/contract` 已退役，不再加载或声明依赖；通用宿主后台租约走 `session-liveness.mjs`；
  *   - `pi-auto-boot/contract` 薄调用（boot 路由）已随去插件化退场，不再加载该契约。
  */
+import fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
+import { resolveAgentDir } from "../config-dir.mjs";
 
 const boundaryRequire = createRequire(import.meta.url);
 
@@ -30,32 +33,56 @@ export const REQUIRED_CORE_API = 3;
 /** 信箱契约子路径规格（纯 Node 可 require 的 .mjs）。 */
 export const MAILBOX_CONTRACT_SPEC = "pi-mailbox/contract";
 
-function tryRequire(spec) {
+// 全局安装的 Hub 不带 devDependencies。只在自身解析不到入口时查 Pi 个人 npm 树；
+// 加载已解析的入口时若插件缺传递依赖，不能再换另一份实现掩盖故障。
+function contractEntry(spec) {
   try {
-    return { mod: boundaryRequire(spec), problem: "" };
+    return boundaryRequire.resolve(spec);
   } catch (error) {
-    return { mod: null, problem: `${error.code ?? "resolve-failed"}: ${error.message}` };
+    const agent = resolveAgentDir();
+    if (error.code !== "MODULE_NOT_FOUND" || error.path || !path.isAbsolute(agent)) throw error;
+    const npm = path.join(agent, "npm");
+    const root = path.join(npm, "node_modules", spec.split("/")[0]);
+    if (!fs.existsSync(path.join(root, "package.json"))) throw error;
+    // 保留 exports 子路径语义。createRequire 会向上查找，加载前验证实际命中的是指定包。
+    const entry = createRequire(path.join(npm, "package.json")).resolve(spec);
+    if (!fs.realpathSync(entry).startsWith(fs.realpathSync(root) + path.sep)) throw error;
+    return entry;
+  }
+}
+
+function tryRequire(spec) {
+  let entry;
+  try {
+    entry = contractEntry(spec);
+    return { mod: boundaryRequire(entry), problem: "" };
+  } catch (error) {
+    return { mod: null, problem: `${error?.code ?? "unknown"} (${entry ? "load" : "resolve"})` };
   }
 }
 
 // ---------- 信箱契约（可选；缺包 fail-open，调用时才明确报错） ----------
 const resolvedMailbox = tryRequire(MAILBOX_CONTRACT_SPEC);
-const mailbox = resolvedMailbox.mod;
+const mailbox = typeof resolvedMailbox.mod?.mailboxRoot === "function" && typeof resolvedMailbox.mod?.writeMessage === "function"
+  ? resolvedMailbox.mod : null;
 
-/** 信箱契约状态（`/v1/health`、doctor、测试一眼看全）。 */
-export const MAILBOX_STATUS = mailbox
-  ? `ok(v${mailbox.MAILBOX_API_VERSION ?? mailbox.CONTRACT_VERSION ?? "none"})`
-  : resolvedMailbox.problem;
-
-function unavailableMailbox(name) {
-  return () => {
-    throw new Error(`pi-mailbox/contract 不可用（${MAILBOX_STATUS}）：算不出 ${name}`);
-  };
+export function hasMailboxContract() {
+  return mailbox !== null;
 }
 
-/** 信箱契约原样透出（identity：`mailboxRoot === contract.mailboxRoot`；缺包时为明确报错的替身）。 */
-export const mailboxRoot = typeof mailbox?.mailboxRoot === "function" ? mailbox.mailboxRoot : unavailableMailbox("mailboxRoot");
-export const writeMessage = typeof mailbox?.writeMessage === "function" ? mailbox.writeMessage : unavailableMailbox("writeMessage");
+/** 信箱契约状态（doctor 与测试）。 */
+export const MAILBOX_STATUS = mailbox
+  ? `ok(v${mailbox.MAILBOX_API_VERSION ?? mailbox.CONTRACT_VERSION ?? "none"})`
+  : resolvedMailbox.problem || "invalid-exports";
+
+function unavailableMailbox() {
+  // 错误消息会原样返回客户端，不带本机路径或 Node 的 require stack。
+  throw new Error("无法转发到桌面会话：信箱插件不可用，请在主机运行 pi-hub status --doctor。");
+}
+
+/** 信箱契约原样透出（identity；缺包时为明确报错的替身）。 */
+export const mailboxRoot = mailbox ? mailbox.mailboxRoot : unavailableMailbox;
+export const writeMessage = mailbox ? mailbox.writeMessage : unavailableMailbox;
 export const MAILBOX_API_VERSION = mailbox?.MAILBOX_API_VERSION ?? null;
 
 /**
@@ -154,7 +181,7 @@ export function corePidAlive(pid, startTime) {
   return core.pidAlive(pid, startTime);
 }
 
-/** 契约诊断状态（`/v1/health`、doctor、测试一眼看全；auto 判活与 boot 契约已退场）。 */
+/** 契约诊断状态（doctor、测试；auto 判活与 boot 契约已退场）。 */
 export const CONTRACT_STATUSES = Object.freeze({
   mailbox: MAILBOX_STATUS,
   integrityCore: CORE_STATUS,
