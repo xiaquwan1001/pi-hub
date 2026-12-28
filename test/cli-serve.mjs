@@ -498,11 +498,21 @@ exit 0
   }
 
   // ---------- 8. attach relay ingress 默认启用（D24）；显式 PI_HUB_ATTACH_RELAY=0 可关 ----------
+  // attach relay 是 POSIX-only（win32 下 AttachRelayServer.listen 拒绝、hub fail-open 只记日志）：
+  // Windows 上验「不创建 socket 且 HTTP 照常起来」，不验 socket 存在。
   {
     const port = await freePort();
     const relaySock = path.join(tmp, "xdg", "relay.sock");
     const on = await runCli(["serve", "--port", String(port), "--host", "127.0.0.1"], { until: "pi-hub listening on" });
-    check("serve 默认启用 attach relay（创建 relay socket）", on.out.includes("pi-hub listening on") && fs.existsSync(relaySock), `sock=${fs.existsSync(relaySock)}`);
+    if (process.platform === "win32") {
+      check(
+        "serve 在 win32 正常监听（attach relay POSIX-only，不创建 relay socket）",
+        on.out.includes("pi-hub listening on") && !fs.existsSync(relaySock),
+        `sock=${fs.existsSync(relaySock)}`,
+      );
+    } else {
+      check("serve 默认启用 attach relay（创建 relay socket）", on.out.includes("pi-hub listening on") && fs.existsSync(relaySock), `sock=${fs.existsSync(relaySock)}`);
+    }
     const offDir = path.join(tmp, "xdg-off");
     const port2 = await freePort();
     const off = await runCli(["serve", "--port", String(port2), "--host", "127.0.0.1"], {
