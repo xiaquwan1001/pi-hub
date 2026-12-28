@@ -21,8 +21,8 @@
  *   - `caps:["subagent-steer"]` 只在命令表里有 `subagents-steer` 时出现（`--scenario no-steer` 子进程反证）；
  *   - 作用域：runId 必须在这个 `session` 的 `agents[]` 里（别的会话的 run ⇒ 404）。
  *
- * `--selftest`（阴性控制，规则 30）：把三处实现改回旧形状 —— ① 删运行作用域校验 ② `caps` 恒真
- * ③ 命令名写成 `subagents_steer` —— 同一套断言必须判红（改的是 `src/` 副本，不碰仓库文件）。
+ * `--selftest`：在 `src/` 临时副本逐个注入 MUTANTS（含终态动作、作用域、命令名、能力位、归属）；
+ * 每个坏样本都应命中对应的失败断言。
  *
  * 用法：node test/subagent-steer.mjs [--selftest]
  * 内部参数：`--scenario no-steer`（子进程模式）、`PI_HUB_STEER_SRC=<dir>`（selftest 的 src 副本）。
@@ -61,6 +61,9 @@ const RUN_OWNED_B = uuid(206); // 归属 HANDOFF_B 的活 run（直接 owned 正
 const NOW = Date.UTC(2026, 11, 12, 4, 0, 0);
 const IS_NO_STEER = SCENARIO === "no-steer";
 const IS_HANDOFF = SCENARIO === "handoff";
+const IS_NON_EXTENSION = SCENARIO === "non-extension";
+const IS_LEGACY_SOURCE = SCENARIO === "legacy-source";
+const IS_EXT_NONE = SCENARIO === "extensions-none";
 
 /**
  * 假 `pi --mode rpc`：只回本测试要用的三类命令。
@@ -159,12 +162,19 @@ delete process.env.PI_SUBAGENT_RUNNER_PID;
 fs.writeFileSync(
   path.join(CTRL, "commands.json"),
   JSON.stringify(
-    !IS_NO_STEER
-      ? [
-          { name: "help", description: "内置帮助", source: "builtin" },
-          { name: "subagents-steer", description: "给运行中的子代理补一句话", source: "extension" },
-        ]
-      : [{ name: "help", description: "内置帮助", source: "builtin" }],
+    IS_NO_STEER
+      ? [{ name: "help", description: "内置帮助", source: "builtin" }]
+      : IS_NON_EXTENSION
+        ? [
+            { name: "help", description: "内置帮助", source: "builtin" },
+            ...["builtin", "prompt", "skill", null].map((source) => ({ name: "subagents-steer", source })),
+          ]
+        : IS_LEGACY_SOURCE
+          ? [{ name: "subagents-steer", description: "旧宿主无 source 字段" }]
+          : [
+              { name: "help", description: "内置帮助", source: "builtin" },
+              { name: "subagents-steer", description: "给运行中的子代理补一句话", source: "extension" },
+            ],
   ),
 );
 fs.writeFileSync(path.join(CTRL, "disposition.txt"), "handled");
@@ -246,7 +256,7 @@ if (IS_HANDOFF) {
 // main 场景只 live 一个 `PARENT`；no-steer 场景只 live 一个 `PARENT_IDLE`；handoff 场景只 live 一个 `HANDOFF_B`。
 fs.writeFileSync(
   path.join(CTRL, "session-file.txt"),
-  IS_HANDOFF ? FILE_B : IS_NO_STEER ? FILE_IDLE : FILE_PARENT,
+  IS_HANDOFF ? FILE_B : IS_NO_STEER || IS_NON_EXTENSION || IS_LEGACY_SOURCE ? FILE_IDLE : FILE_PARENT,
 );
 
 // ---------- 起临时 hub（真 HTTP、随机端口、假 pi，不碰生产 hub） ----------
@@ -301,31 +311,80 @@ const prompts = () => {
 };
 
 // ---------- caps 位 ----------
+if (SCENARIO === "main") {
+  const live = await call("POST", "/v1/sessions", { id: PARENT, cwd: PROJECT });
+  check("父会话 spawn 成 live（假 pi）：201", live.status === 201, `${live.status} ${JSON.stringify(live.body).slice(0, 120)}`);
+}
 const listing = await subagents(`session=${PARENT}&agents=1&limit=100`);
 check(
   `GET /v1/subagents → 200，agents[] 里能看到目标 run（夹具：${RUN_HOT}）`,
   listing.status === 200 && Array.isArray(listing.body?.agents) && listing.body.agents.some((a) => a.runId === RUN_HOT),
   `${listing.status} ${JSON.stringify(listing.body?.agents?.map((a) => [a.runId, a.state, a.alive]))}`,
 );
-if (!IS_NO_STEER) {
+const listingAgent = (runId) => listing.body?.agents?.find((a) => a.runId === runId) ?? null;
+const actionsOf = (agent) => (Array.isArray(agent?.actions) ? agent.actions : null);
+const actionConsistent = (agent) =>
+  Array.isArray(agent?.actions) &&
+  typeof agent?.actionsReason === "string" &&
+  (agent.actions.includes("steer") === (agent.actionsReason === "ok"));
+if (!IS_NO_STEER && !IS_NON_EXTENSION) {
   check(
-    `caps 含位：命令表里有 subagents-steer ⇒ caps=["subagent-steer"]`,
+    `caps 含位：命令表里有 source=extension 的 subagents-steer ⇒ caps=["subagent-steer"]`,
     Array.isArray(listing.body?.caps) && listing.body.caps.includes("subagent-steer"),
     JSON.stringify(listing.body?.caps),
   );
 } else {
   check(
-    `caps 不置位：命令表里没有 subagents-steer ⇒ caps 缺席或空数组`,
-    listing.body?.caps === undefined || (Array.isArray(listing.body.caps) && listing.body.caps.length === 0),
+    `caps 不置位：命令表里没有 source=extension 的 subagents-steer ⇒ caps 缺席或空数组`,
+    listing.body?.caps === undefined || (Array.isArray(listing.body?.caps) && listing.body.caps.length === 0),
     JSON.stringify(listing.body?.caps),
   );
 }
-
-// ---------- 成功路径（只有 main 场景有条��） ----------
 if (SCENARIO === "main") {
-  const live = await call("POST", "/v1/sessions", { id: PARENT, cwd: PROJECT });
-  check("父会话 spawn 成 live（假 pi）：201", live.status === 201, `${live.status} ${JSON.stringify(live.body).slice(0, 120)}`);
+  const hot = listingAgent(RUN_HOT);
+  const done = listingAgent(RUN_DONE);
+  const noMark = listingAgent(RUN_NOMARK);
+  check(
+    "actions 过渡字段：alive+running+自有 run ⇒ actions=['steer'] / actionsReason=ok（且 caps/steerable 保留）",
+    JSON.stringify(actionsOf(hot)) === JSON.stringify(["steer"]) &&
+      hot?.actionsReason === "ok" &&
+      hot?.steerable === true &&
+      Array.isArray(listing.body?.caps) &&
+      listing.body.caps.includes("subagent-steer"),
+    JSON.stringify(hot),
+  );
+  check(
+    "actions 过渡字段：终态 run（complete）⇒ actions 不含 steer / actionsReason=not_alive",
+    Array.isArray(actionsOf(done)) && actionsOf(done).length === 0 && done?.actionsReason === "not_alive" && actionConsistent(done),
+    JSON.stringify(done),
+  );
+  check(
+    "actions 过渡字段：alive=false（running 无 marker）⇒ actions 不含 steer / actionsReason=not_alive",
+    Array.isArray(actionsOf(noMark)) && actionsOf(noMark).length === 0 && noMark?.actionsReason === "not_alive" && actionConsistent(noMark),
+    JSON.stringify(noMark),
+  );
+}
+if (IS_NO_STEER || IS_NON_EXTENSION || IS_LEGACY_SOURCE) {
+  const listingIdle = await subagents(`session=${PARENT_IDLE}&agents=1&limit=100`);
+  const idleAgent = listingIdle.body?.agents?.find((a) => a.runId === RUN_IDLE) ?? null;
+  if (IS_LEGACY_SOURCE) {
+    check(
+      "旧宿主命令表仍按名字命中，但非 live 父会话无写权 ⇒ caps 置位、actions 为空",
+      listingIdle.body?.caps?.includes("subagent-steer") &&
+        actionsOf(idleAgent)?.length === 0 && idleAgent?.actionsReason === "server_no_steer",
+      JSON.stringify({ caps: listingIdle.body?.caps, agent: idleAgent }),
+    );
+  } else if (idleAgent) {
+    check(
+      "actions 过渡字段：无 steer 通道 ⇒ actions 不含 steer / actionsReason=server_no_steer（与 caps 空一致）",
+      Array.isArray(actionsOf(idleAgent)) && actionsOf(idleAgent).length === 0 && idleAgent?.actionsReason === "server_no_steer" && actionConsistent(idleAgent),
+      JSON.stringify(idleAgent),
+    );
+  }
+}
 
+// ---------- 成功路径 ----------
+if (SCENARIO === "main") {
   const before = prompts().length;
   const okText = "请看日志第 3 行";
   const accepted = await steer(RUN_HOT, { session: PARENT, text: okText });
@@ -513,6 +572,14 @@ if (IS_HANDOFF) {
     Array.isArray(listB.body?.caps) && listB.body.caps.includes("subagent-steer"),
     JSON.stringify(listB.body?.caps),
   );
+  check(
+    "handoff：actions 与归属一致 —— 祖先 run actions=[] / not_steerable；B 自有 run actions=[\"steer\"] / ok",
+    JSON.stringify(actionsOf(ancestorAgent)) === JSON.stringify([]) &&
+      ancestorAgent?.actionsReason === "not_steerable" &&
+      JSON.stringify(actionsOf(ownedAgent)) === JSON.stringify(["steer"]) &&
+      ownedAgent?.actionsReason === "ok",
+    JSON.stringify({ ancestor: ancestorAgent, owned: ownedAgent }),
+  );
 
   const before = prompts().length;
   const rejected = await steer(RUN_HOT, { session: HANDOFF_B, text: "旧会话的子代理也指挥一下" });
@@ -570,6 +637,61 @@ if (IS_NO_STEER) {
   );
 }
 
+// ---------- non-extension：同名非扩展命令不算 steer 通道 ----------
+if (IS_NON_EXTENSION) {
+  const liveIdle = await call("POST", "/v1/sessions", { id: PARENT_IDLE, cwd: PROJECT });
+  check("non-extension 场景：父会话 spawn 成 live", liveIdle.status === 201, `${liveIdle.status}`);
+  const liveList = await subagents(`session=${PARENT_IDLE}&agents=1&limit=100`);
+  const run = liveList.body?.agents?.find((row) => row.runId === RUN_IDLE);
+  check("同名 builtin/prompt/skill 或显式 null 不算扩展，live 父会话也不开放引导",
+    liveList.body?.caps?.length === 0 && actionsOf(run)?.length === 0 && run.actionsReason === "server_no_steer");
+  const noCmd = await steer(RUN_IDLE, { session: PARENT_IDLE, text: "x" });
+  check(
+    "non-extension 场景：不向非扩展命令转发 ⇒ 409 server_no_steer",
+    noCmd.status === 409 && noCmd.body?.error?.code === "server_no_steer",
+    `${noCmd.status} ${JSON.stringify(noCmd.body)}`,
+  );
+}
+
+// ---------- legacy-source：旧宿主行无 source 字段保留兼容回退 ----------
+if (IS_LEGACY_SOURCE) {
+  const liveIdle = await call("POST", "/v1/sessions", { id: PARENT_IDLE, cwd: PROJECT });
+  check("legacy-source 场景：父会话 spawn 成 live", liveIdle.status === 201, String(liveIdle.status));
+  const liveList = await subagents(`session=${PARENT_IDLE}&agents=1&limit=100`);
+  const writable = liveList.body?.agents?.find((row) => row.runId === RUN_IDLE);
+  check("旧宿主行无 source + 父会话 live ⇒ actions 含 steer", actionsOf(writable)?.includes("steer") && writable.actionsReason === "ok");
+  const accepted = await steer(RUN_IDLE, { session: PARENT_IDLE, text: "继续" });
+  check(
+    "legacy-source 场景：无 source 字段旧宿主行仍放行 steer（202）",
+    accepted.status === 202 && accepted.body?.accepted === true && accepted.body?.runId === RUN_IDLE,
+    `${accepted.status} ${JSON.stringify(accepted.body)}`,
+  );
+}
+
+// ---------- extensions-none：per-session 关闭扩展 ⇒ caps=[] / actions 不含 steer / 409 server_no_steer ----------
+if (IS_EXT_NONE) {
+  const liveNone = await call("POST", "/v1/sessions", { id: PARENT, cwd: PROJECT, extensions: "none" });
+  check("extensions-none 场景：父会话以 extensions:none spawn 成 live", liveNone.status === 201, `${liveNone.status}`);
+  const listingNone = await subagents(`session=${PARENT}&agents=1&limit=100`);
+  const hotNone = listingNone.body?.agents?.find((a) => a.runId === RUN_HOT) ?? null;
+  check(
+    "extensions-none：即使全局命令表有扩展 steer，目标会话扩展模式=none ⇒ caps=[] 且 actions=[]/server_no_steer",
+    Array.isArray(listingNone.body?.caps) &&
+      listingNone.body.caps.length === 0 &&
+      Array.isArray(actionsOf(hotNone)) &&
+      actionsOf(hotNone).length === 0 &&
+      hotNone?.actionsReason === "server_no_steer" &&
+      actionConsistent(hotNone),
+    JSON.stringify({ caps: listingNone.body?.caps, agent: hotNone }),
+  );
+  const rejectedNone = await steer(RUN_HOT, { session: PARENT, text: "x" });
+  check(
+    "extensions-none：POST steer ⇒ 409 server_no_steer（与 caps/actions 同一判据）",
+    rejectedNone.status === 409 && rejectedNone.body?.error?.code === "server_no_steer",
+    `${rejectedNone.status} ${JSON.stringify(rejectedNone.body)}`,
+  );
+}
+
 // ---------- 清理 + no-steer 反证 ----------
 await hub.close?.();
 if (SCENARIO === "main") {
@@ -583,6 +705,18 @@ if (SCENARIO === "main") {
       scenario: "handoff",
       label:
         "handoff 子场景（handoffs.json A→B）：祖先 run 可见但 steerable=false、POST 409 not_steerable 且不注入；B 自有 run 仍 202",
+    },
+    {
+      scenario: "non-extension",
+      label: "non-extension 子场景（同名 builtin/prompt/skill/null）：不算 steer 通道，caps=[] + 409 server_no_steer 全绿",
+    },
+    {
+      scenario: "legacy-source",
+      label: "legacy-source 子场景（旧宿主命令表行无 source 字段）：兼容回退仍命中，caps 置位 + 202",
+    },
+    {
+      scenario: "extensions-none",
+      label: "extensions-none 子场景（per-session extensions:none）：caps=[] / actions 无 steer / 409 server_no_steer",
     },
   ]) {
     const child = runSelf({ scenario: childCase.scenario, src: SRC_DIR });
@@ -602,19 +736,27 @@ if (!SELFTEST) process.exit(failures === 0 ? 0 : 1);
 
 // ---------- 阴性控制：改 src/ 副本，同一套断言必须判红 ----------
 /**
- * 三处实现各一份坏样本（锚点在真实源码里必须唯一，否则算失败——锚点漂了这条自测就是恒真）。
+ * 各处实现各一份坏样本（锚点在真实源码里必须唯一，否则算失败——锚点漂了这条自测就是恒真）。
  * `expect` 是必须出现的那条 FAIL 断言名（防止「红了但不是因为这个」）。
  */
 const MUTANTS = [
   {
+    name: "动作计算忽略终态，错误开放 steer",
+    file: "subagent-runs.mjs",
+    find: '    return { actions: [], actionsReason: "not_alive" };',
+    replace: '    return { actions: ["steer"], actionsReason: "ok" };',
+    expect: "actions 过渡字段：终态 run",
+  },
+  {
     name: "删运行作用域校验（不查 agents[] 直接往下走）",
     find: '            const agent = agents.find((entry) => entry.runId === runId) ?? null;\n            if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");',
     replace: "            const agent = agents.find((entry) => entry.runId === runId) ?? agents[0] ?? null;",
-    expect: "作用域：别的会话的 run ⇒ 404 unknown_run",  },
+    expect: "作用域：别的会话的 run ⇒ 404 unknown_run",
+  },
   {
     name: "caps 恒真（不看命令表）",
-    find: '    summary.caps = (await hasSubagentSteerCommand()) ? [SUBAGENT_STEER_CAPABILITY] : [];',
-    replace: "    summary.caps = [SUBAGENT_STEER_CAPABILITY];",
+    find: "        const steerCapability = await hasSubagentSteerChannel(live);",
+    replace: "        const steerCapability = true; // 坏实现：不看命令表/会话扩展模式",
     expect: "caps 不置位",
   },
   {

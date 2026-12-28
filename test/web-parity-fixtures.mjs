@@ -124,6 +124,7 @@ import {
   uiRequestPayload,
   uiRequestRemainingMs,
 } from "../packages/web/model-ui-request.js";
+import { nextSubagentToken, steerPlan, steerResultText, subagentSwitchPlan } from "../packages/web/model-subagent.js";
 import {
   movePinned,
   parsePinned,
@@ -613,6 +614,18 @@ const DISPATCH = {
     if (op === "errorKey") return uiRequestErrorKey(input.status ?? 0, input.errorCode ?? null);
     throw new Error(`web ui-request 无 op ${op}`);
   },
+  // B-41 / B-42：旧字段的跨端夹具仍有效；新动作字段另由 web-subagent 覆盖。
+  "subagent-steer": (input) => {
+    if ((input.op ?? "plan") === "plan") return steerPlan(input);
+    if (input.op !== "reply") throw new Error(`web subagent-steer 无 op ${input.op}`);
+    const { ok, clear, disable, code, key } = steerResultText(input.status, { error: { code: input.code } });
+    return { ok, clear, disable, code, key }; // 只比较文案键，不比较本地化文本。
+  },
+  "subagent-switch": (input) => {
+    if (input.op === "generation") return { token: nextSubagentToken(input.previousToken) };
+    if ((input.op ?? "switch") === "switch") return subagentSwitchPlan(input);
+    throw new Error(`web subagent-switch 无 op ${input.op}`);
+  },
 };
 
 /**
@@ -903,10 +916,6 @@ function loadFixtures() {
   return { rows, errors };
 }
 
-// 薄壳移除 per-plugin GUI 后，跨端夹具里这三域仍按旧 web 模块（subagent.js + 7 项面板表）对拍：
-// 夹具文件与 android 侧需主管同步删除/更新 subagent 项；同步前按域显式 skip（计数不冒充 pass）。
-const PER_PLUGIN_REMOVED_DOMAINS = new Set(["composer-panel", "subagent-steer", "subagent-switch"]);
-
 const { rows, errors } = loadFixtures();
 let cases = 0;
 let pass = 0;
@@ -921,11 +930,6 @@ for (const err of errors) {
 for (const row of rows) {
   const sides = Array.isArray(row.sides) ? row.sides : ["web", "android"];
   if (!sides.includes("web")) {
-    skip += 1;
-    continue;
-  }
-  if (PER_PLUGIN_REMOVED_DOMAINS.has(row.domain)) {
-    console.log(`[parity-web] INFO skip removed per-plugin domain ${row.domain} (${row.id})`);
     skip += 1;
     continue;
   }

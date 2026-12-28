@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 a95060fdeb78e10e9e59d75f8d3466ad61756b2549ae292458cc9a39ae1bbc06）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 ccf6efe59414d4db30c14445c94beacaf1d823f609ac5b4da71fe71f9e23f93b）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -1845,6 +1845,9 @@ export const ENDPOINT_FIELDS = Object.freeze({
             Object.freeze({ name: "failureReason", type: "string", required: true, nullable: true }),
             Object.freeze({ name: "alive", type: "boolean", required: true, nullable: false }),
             Object.freeze({ name: "steerable", type: "boolean", required: false, nullable: false }),
+            Object.freeze({ name: "actions", type: "array", required: false, nullable: false,
+              items: Object.freeze({ type: "string", nullable: false }) }),
+            Object.freeze({ name: "actionsReason", type: "string", required: false, nullable: true }),
             Object.freeze({ name: "ownerSessionId", type: "string", required: false, nullable: true }),
             Object.freeze({ name: "childSessionId", type: "string", required: true, nullable: true }),
           ]) }) }),

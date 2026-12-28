@@ -631,6 +631,24 @@ function agentEntry(runId, status, state, alive, ownership = {}) {
   };
 }
 
+/**
+ * 单条 run 的动作面（D27 第 4 条 additive 过渡形状）：服务端统一算出 `actions` + `actionsReason`，
+ * 客户端不再自己拼 alive/state/steerable/caps 规则（旧字段 `steerable`/`caps` 仍原样保留）。
+ * 拒绝码复用 `POST /v1/subagents/:runId/steer` 的 409 集合，判定顺序与路由一致：
+ * `not_steerable`（归属）→ `not_alive`（alive/终态）→ `server_no_steer`（通道能力）→ `ok`。
+ * @param {any} agent `agentEntry` 的形状（读 alive/state/steerable）
+ * @param {boolean} steerCapability 通道可用且父会话持有写权（与 409 server_no_steer 同一判据）
+ * @returns {{actions: string[], actionsReason: string}}
+ */
+export function agentActions(agent, steerCapability) {
+  if (agent?.steerable !== true) return { actions: [], actionsReason: "not_steerable" };
+  if (agent?.alive !== true || !STEERABLE_RUN_STATES.has(String(agent?.state))) {
+    return { actions: [], actionsReason: "not_alive" };
+  }
+  if (steerCapability !== true) return { actions: [], actionsReason: "server_no_steer" };
+  return { actions: ["steer"], actionsReason: "ok" };
+}
+
 /** 排序：活着的在前；同组按最近活动降序（没有时间戳的排后），最后按 runId 稳定定序。 */
 function compareAgents(a, b) {
   if (a.alive !== b.alive) return a.alive ? -1 : 1;

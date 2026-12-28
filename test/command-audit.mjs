@@ -72,7 +72,7 @@ const { mintSessionToken, revokeSessionToken, sessionTokenAllows } = await impor
 
 /** 假 live 会话：只提供 /command 需要的极小面，ring/snapshot 用于哨兵红线。 */
 function makeSession(id, opts = {}) {
-  const { promptError = null } = opts;
+  const { promptError = null, disposition = "handled" } = opts;
   const calls = [];
   const listeners = [];
   const session = {
@@ -116,7 +116,7 @@ function makeSession(id, opts = {}) {
       if (name === "compact") return { tokensBefore: 100, estimatedTokensAfter: 20 };
       if (name === "prompt") {
         if (promptError) throw promptError;
-        return { disposition: "handled" };
+        return { disposition };
       }
       return {};
     },
@@ -223,7 +223,28 @@ try {
         row.durationMs >= 0,
       JSON.stringify(row),
     );
+    check(
+      "extension 正控：仅 disposition=handled 时 message 称「已执行 /auto」",
+      r.body?.message === "已执行 /auto",
+      JSON.stringify(r.body),
+    );
     check("extension 正控：参数原文不进响应/审计/ring/snapshot", !r.text.includes(SECRET) && !JSON.stringify(row).includes(SECRET) && !JSON.stringify(session.ring).includes(SECRET) && !JSON.stringify(session.snapshot()).includes(SECRET));
+  });
+
+  // ---------- 正控 2b：extension 转发但 disposition!=handled ⇒ 文案不称已执行（disposition 字段保留） ----------
+  await withSession({ disposition: "started" }, async (id) => {
+    const r = await commandApi(id, { text: "/auto on" });
+    check(
+      "extension disposition=started：200 保留 disposition 字段，message 称「已转发」不称已执行",
+      r.status === 200 &&
+        r.body?.ok === true &&
+        r.body?.command === "auto" &&
+        r.body?.source === "extension" &&
+        r.body?.disposition === "started" &&
+        r.body?.message === "已转发 /auto（未确认执行）" &&
+        !String(r.body?.message).includes("已执行"),
+      `${r.status} ${r.text}`,
+    );
   });
 
   // ---------- 失败/拒绝路径：有结果码，无参数原文 ----------

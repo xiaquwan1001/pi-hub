@@ -6961,11 +6961,9 @@ if (process.argv.includes("--selftest")) {
     "B-23": (input) => w1.firstrun.firstRunGuide(input.reach),
   };
 
-  // 正样本：pending 夹具逐值相等（B-15 zh/en 标题等 w0 落键后转绿，先核键冻结）
-  // 跨端夹具 `composer-panel.json` 仍含已移除的 per-plugin `subagent` 面板项（B-11）；
-  // 薄壳不再承载 per-plugin 面板项，夹具与 android ComposerPanel.kt 需主管同步后删掉本条 INFO/本地断言。
+  // B-11 子代理入口已恢复，与其他面板项一起按共享夹具逐值检查。
   const pendingFiles = [
-    "session-actions.json", "live-slot.json", "plugins-view.json",
+    "session-actions.json", "composer-panel.json", "live-slot.json", "plugins-view.json",
     "workspace-merge.json", "drawer-search.json", "workspace-menu.json", "row-menu-trigger.json",
     "update-decision.json", "server-status.json", "first-run-guide.json",
   ];
@@ -6978,12 +6976,6 @@ if (process.argv.includes("--selftest")) {
       w1Pos += 1;
     }
   }
-  check(
-    "w1 B-11 composerPanelItems（web 薄壳：移除 per-plugin subagent 面板项）",
-    same(w1.composerPanel.composerPanelItems(), ["image", "file", "usage", "reasoning", "model", "plugins"]) &&
-      w1.composerPanel.composerPanelLabelKey("subagent") === "composer.panel.subagent",
-  );
-  console.log("[w1] INFO composer-panel.json（B-11）跨端夹具仍含 subagent 项，待主管同步夹具/安卓后恢复逐值对拍");
   // B-15 设置分类：顺序/注册表严格；标题走 i18n 键（键未落时按 titleKey 回退，w0 落键后与夹具逐字相等）
   for (const c of readPending("settings-sections.json")) {
     if (c.id === "settings-sections-zh" || c.id === "settings-sections-en") continue;
@@ -7070,16 +7062,15 @@ if (process.argv.includes("--selftest")) {
     );
   }
   // 阴控：pending/bad-samples.json 的 B-10..B-23 output 坏样本必须让好实现判红（好实现输出 ≠ wrongExpected）
-  // B-11 坏样本 `bad-composer-panel-missing-subagent` 以「缺 subagent 项」为坏实现；
-  // 薄壳已移除 per-plugin subagent 项，该坏样本与跨端夹具一起待主管同步（其余 11 条照跑）。
   const w1Bad = readPending("pending/bad-samples.json").filter(
-    (b) => b.kind === "output" && webIntent[b.intent] && b.id !== "bad-composer-panel-missing-subagent",
+    (b) => b.kind === "output" && webIntent[b.intent],
   );
   for (const bad of w1Bad) {
     const got = webIntent[bad.intent](bad.input);
     check(`w1 阴控 ${bad.id}（好实现输出 ≠ wrongExpected，坏样本必红）`, !same(got, bad.wrongExpected), `got=${JSON.stringify(got)}`);
   }
-  check("w1 阴控覆盖其余 11 条 output 坏样本（B-11 随跨端夹具待同步；B-12/B-13 归 w2）", w1Bad.length === 11, `count=${w1Bad.length}`);
+  check("w1 阴控覆盖 12 条 output 坏样本（含 B-11 缺子代理项）", w1Bad.length === 12 &&
+    w1Bad.some((b) => b.id === "bad-composer-panel-missing-subagent"), `count=${w1Bad.length}`);
 
   // wiring 静态锚点（B-10/14/15/16/17/18/19/20/21/22/23）
   const w1Src = {
@@ -7139,7 +7130,7 @@ if (process.argv.includes("--selftest")) {
       console.log(`${ok ? "PASS" : "FAIL"} SELFTEST w1 旧形状必红：${c.label}${applied ? "" : "（替换未命中）"}${red ? "" : "（断言仍绿）"}`);
     }
   }
-  console.log(`[w1] INFO pending 夹具正样本通过 ${w1Pos} 条（B-15 zh/en 标题待 w0 落键），wiring 锚点 ${Object.keys(w1Good).length} 组`);
+  console.log(`[w1] INFO 共享夹具正样本通过 ${w1Pos} 条，wiring 锚点 ${Object.keys(w1Good).length} 组`);
 }
 
 // ---------- N4（user-todo-20261220-r2）：新建分组弹层直选多目录为分组工作区 ----------
@@ -7314,12 +7305,13 @@ function n5UiChecks(src) {
     defPairs.length === 5 && JSON.stringify(defPairs) === JSON.stringify(tablePairs),
     JSON.stringify(defPairs),
   );
+  const iconTags = src.icons.match(/<svg\b[^>]*>/g) ?? [];
   add(
-    "N5 用户气泡 icon 表：USER_TOOL_ICONS copy=content-copy / rewind=edit + ICON_SVGS 6 个（含 stop）",
+    "N5 用户气泡 icon 表：USER_TOOL_ICONS copy=content-copy / rewind=edit，所有 SVG 都隐藏于辅助技术且不可聚焦",
     /export const USER_TOOL_ICONS = \{ copy: "content-copy", rewind: "edit" \}/.test(src.icons) &&
-      ["content-copy", "volume-up", "stop", "query-stats", "call-split", "edit"].every((name) =>
+      ["content-copy", "volume-up", "stop", "query-stats", "call-split", "edit", "share"].every((name) =>
         src.icons.includes(`"${name}":\n    '<svg`) || src.icons.includes(`  ${name}:\n    '<svg`)) &&
-      (src.icons.match(/aria-hidden="true" focusable="false"/g) ?? []).length >= 6,
+      iconTags.length >= 7 && iconTags.every((tag) => tag.includes('aria-hidden="true"') && tag.includes('focusable="false"')),
   );
   add(
     "N5 纯模块约束：message-icons.js 零 DOM / 零 CJK；iconSvg 只回固定常量（未知回空串）",

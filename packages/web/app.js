@@ -170,6 +170,7 @@ export function handleEvent(ev) {
       // 只**插入/置顶抽屉行**：不切会话、不碰 `#messages`（用户在读的位置必须原地不动）。
       const evRow = ev.session && typeof ev.session === "object" ? ev.session : null;
       if (!evRow?.id) break;
+      composer.invalidateCommands();
       const lineage = ev.lineage ?? evRow.lineage ?? null;
       const isNew = !state.sessions.some((r) => r.id === evRow.id);
       // 置顶能否真的排在组头由 groupSessions 的 updatedAt 降序决定：缺时间戳就补「现在」

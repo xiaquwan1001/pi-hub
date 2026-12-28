@@ -313,6 +313,7 @@ export const state = {
   leaseTimer: null,
   leaseSessionId: null,
   commands: null,
+  commandsAt: 0,
   slash: { open: false, items: [], active: 0, from: -1, to: -1 },
   /**
    * 当前会话的排队消息（dispatch-r11 W4）：SSE `queue` 帧的 `{steering, followUp}` 两列表原样落这里；

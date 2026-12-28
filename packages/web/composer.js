@@ -126,6 +126,7 @@ export function switchDraft(nextKey) {
   if (previous && previous !== nextKey) {
     saveDraft(previous, text);
     saveAttachments(previous);
+    invalidateCommands();
   }
   switchDraftModel(previous, nextKey);
   if (!state.sessionId) renderSessionModelMeta();
@@ -587,29 +588,46 @@ export async function stop() {
 
 // ---------- slash 命令补全（GET /v1/commands）----------
 
+// 同一个命令表只拉一次；切换目标后，旧请求既不能回填缓存，也不能清掉新请求。
+let pendingCommands = null;
+export function invalidateCommands() {
+  pendingCommands = null;
+  state.commands = null;
+  state.commandsAt = 0;
+  unstore(STORE_KEYS.commands);
+  hideSlash();
+}
+
+function commandsFresh(at) {
+  const age = Date.now() - at;
+  return Number.isFinite(at) && at > 0 && age >= 0 && age < COMMAND_TTL_MS;
+}
+
 export async function loadCommands() {
-  if (state.commands) return state.commands;
-  // 客户端缓存 5 min（与 hub 自己的服务端缓存同量级），存在 localStorage 跨刷新复用
+  if (state.commands && commandsFresh(state.commandsAt)) return state.commands;
+  if (pendingCommands) return pendingCommands;
   try {
-    const raw = store(STORE_KEYS.commands);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.at && Date.now() - parsed.at < COMMAND_TTL_MS && Array.isArray(parsed.items)) {
-        state.commands = parsed.items;
-        return state.commands;
-      }
+    const cached = JSON.parse(store(STORE_KEYS.commands));
+    if (commandsFresh(cached?.at) && Array.isArray(cached.items)) {
+      state.commandsAt = cached.at;
+      state.commands = cached.items;
+      return state.commands;
     }
-  } catch {
-    // 坏缓存当作没有
-  }
-  try {
-    const data = await api(endpointPath("commands"));
-    state.commands = data?.commands ?? [];
-    store(STORE_KEYS.commands, JSON.stringify({ at: Date.now(), items: state.commands }));
-  } catch {
-    state.commands = [];
-  }
-  return state.commands;
+  } catch { /* 坏缓存当作没有 */ }
+  state.commands = null;
+  const request = api(endpointPath("commands")).then((data) => {
+    if (!Array.isArray(data?.commands)) return [];
+    if (pendingCommands === request) {
+      state.commands = data.commands;
+      state.commandsAt = Date.now();
+      store(STORE_KEYS.commands, JSON.stringify({ at: state.commandsAt, items: state.commands }));
+    }
+    return data.commands;
+  }).catch(() => []).finally(() => {
+    if (pendingCommands === request) pendingCommands = null;
+  });
+  pendingCommands = request;
+  return request;
 }
 
 export function hideSlash() {
@@ -626,6 +644,14 @@ export function hideSlash() {
 export function updateSlash() {
   const ta = $("prompt");
   const pos = ta.selectionStart ?? ta.value.length;
+  if ((!state.commands || !commandsFresh(state.commandsAt)) && ta.value.includes("/")) {
+    hideSlash();
+    const pendingSlash = state.slash;
+    loadCommands().then((rows) => {
+      if (rows.length && rows === state.commands && state.slash === pendingSlash && document.activeElement === ta) updateSlash();
+    });
+    return;
+  }
   const all = state.commands ?? [];
   if (!all.length) return hideSlash();
   const ctx = slashCompletionAt(ta.value, pos, all);

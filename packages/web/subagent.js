@@ -4,15 +4,10 @@
 // 为什么单独拆：这是父会话之外的第二条**只读旁路**——它必须画在 `state.items` 之外的独立容器里，
 // 不碰 `#messages` / `state.sessionId` / SSE / composer，父会话的流才不会被打断。单列一个模块，
 // import 图本身就把这条边界说清了：本模块不 import `sessions.js` / `stream.js` / `composer.js`。
-// 只读有三层保证：① 覆盖层结构里没有输入区（index.html 只有页头 + 列表 + 正文）② 这里只发 GET `/history`
-// （子会话的写路径一律 409 read_only_session，客户端连试都不试）③ 页头写明续跑要用 `subagent_resume`。
-//
-// r4 W3：层内是「列表栏 + 正文栏」两级同屏。点列表另一行 = **就地换正文**（`switchChildSession`）：
-// 不关层、不重进，只换这一行的 token（清旧轮询 + 世代号 +1 + 正文回顶）。
-// dispatch-r6 W2：页头 steer 入口按服务端能力位（`GET /v1/subagents` 响应的 `caps[]`）开门——
-// 含 `subagent-steer` 才可输入并发送（每次点击**只发一次** `POST /v1/subagents/<runId>/steer`）；
-// 不含（旧服务端没有该字段）就保持原来的 `disabled` + 「服务端未接线」。写请求只此一条，
-// 子会话历史仍是只读 GET、仍不开 SSE、仍不碰父会话 `state.sessionId`/草稿/`#messages`。
+// 子会话只读：历史与列表只走 GET，不开子会话 SSE，不复用父会话编辑器。
+// 同级切换只换正文，清轮询并更新世代号；旧历史、列表和写入回执不能影响新视图。
+// 唯一写入口是经父会话引导：优先读所选行的 actions，旧服务端回退 caps + steerable。
+// 只有明确允许时才发一次 POST /v1/subagents/<runId>/steer，不修改父会话草稿。
 
 import { $, state } from "./state.js";
 import { api } from "./net.js";
@@ -49,6 +44,10 @@ import { copyText } from "./clipboard.js";
 const CHILD_HISTORY_LIMIT = 100;
 /** `alive` 为真时的轮询间隔（PLAN §2.4 冻结值 2 s；**不**为子会话开 SSE）。 */
 const CHILD_POLL_MS = 2000;
+/** 详情层刷新 roster（`GET /v1/subagents?agents=1`）的最短间隔：与 panels.js#SUBAGENT_POLL_MS 同口径。 */
+const SUBAGENT_ROSTER_REFRESH_MS = 5000;
+/** 详情层重拉 roster 的 limit（服务端上限 100，保证选中行在列时能刷到）。 */
+const SUBAGENT_ROSTER_LIMIT = 100;
 /** 只读页自己的「算贴底」容差（px）：父会话那套 `isPinned` 算的是 `#messages`，不适用这里。 */
 const CHILD_BOTTOM_SLACK_PX = 32;
 /** 子代理页底文字前缀：折叠记忆键 = 前缀 + 块/组自己的键（`child:<childSessionId>:`，与父会话隔开）。 */
@@ -108,6 +107,8 @@ export function subagentCopyAllText(items) {
 let view = null;
 /** 唯一在跑的轮询定时器（任何时刻最多 1 个：换行/关层都必须先清）。 */
 let pollTimer = 0;
+/** 上次重拉 roster 的时间（毫秒）：详情层 alive 轮询时按 >=5 s 节流，避免放大磁盘 stat。 */
+let rosterRefreshAt = 0;
 /** 世代号：每次「换正文」「关层」都 +1。晚到的旧响应按 `token.gen` 丢弃，绝不会画进新行。 */
 let generation = 0;
 
@@ -123,6 +124,21 @@ function selectedSteerable() {
   const row = view?.rows?.find((item) => item.runId === view.selectedRunId);
   const raw = row?.raw;
   return raw && typeof raw === "object" && typeof raw.steerable === "boolean" ? raw.steerable : undefined;
+}
+
+/** 当前选中行的服务端动作面（additive `actions`/`actionsReason`；旧服务端缺字段返回空对象走回退）。 */
+function selectedActions() {
+  // 写侧刚拒绝了通道，不能让旧列表的 actions:["steer"] 再次放行。
+  if (view?.channelRejected) return { actions: [], actionsReason: "server_no_steer" };
+  const rejected = view?.rejectedActions.get(view.selectedRunId);
+  if (rejected) return { actions: [], actionsReason: rejected };
+  const row = view?.rows?.find((item) => item.runId === view.selectedRunId);
+  const raw = row?.raw;
+  if (!raw || typeof raw !== "object") return {};
+  return {
+    actions: Array.isArray(raw.actions) ? raw.actions : undefined,
+    actionsReason: typeof raw.actionsReason === "string" ? raw.actionsReason : undefined,
+  };
 }
 
 // ---------- 渲染 ----------
@@ -303,9 +319,48 @@ function schedulePoll(token) {
       closeChildSession();
       return;
     }
-    await loadHistory(token);
+    await Promise.all([loadHistory(token), refreshRoster(token)]);
     schedulePoll(token);
   }, CHILD_POLL_MS);
+}
+
+/**
+ * 详情层 roster 刷新（≥5 s 节流）：只重拉现有 `GET /v1/subagents?agents=1`，刷新选中行状态与
+ * `actions`（不新增端点/SSE；服务端快照缓存 1 s 去抖）。失败/旧服务端静默忽略，不打断历史轮询。
+ */
+async function refreshRoster(token) {
+  if (!view || !stillCurrent(token)) return;
+  if (state.sessionId !== view.parentSessionId) return;
+  const now = Date.now();
+  if (now - rosterRefreshAt < SUBAGENT_ROSTER_REFRESH_MS) return;
+  rosterRefreshAt = now;
+  const id = view.parentSessionId;
+  const wasRejected = view.channelRejected;
+  try {
+    const data = await api(
+      `${endpointPath("subagents")}?session=${encodeURIComponent(id)}&agents=1&limit=${SUBAGENT_ROSTER_LIMIT}`,
+    );
+    if (!stillCurrent(token) || state.sessionId !== id || view.parentSessionId !== id) return;
+    const agents = Array.isArray(data?.agents) ? data.agents : null;
+    if (!agents) return;
+    const selected = agents.find((agent) => agent && agent.runId === view.selectedRunId);
+    // 选中行仍在本会话清单里才替换（否则保留旧行，不拿别人的行顶替）
+    if (!selected) return;
+    view.agents = agents;
+    view.rows = withRaw(agents);
+    if (Array.isArray(data?.caps)) view.caps = data.caps.slice();
+    if (wasRejected && Array.isArray(selected.actions)) view.channelRejected = false;
+    token.alive = selected.alive === true;
+    if (token.childSessionId !== (selected.childSessionId ?? token.childSessionId)) {
+      token.childSessionId = selected.childSessionId ?? token.childSessionId;
+    }
+    const row = view.rows.find((item) => item.runId === view.selectedRunId);
+    if (row) renderHeader(subagentRunHeader(row.raw));
+    renderList();
+    renderSteerUi();
+  } catch {
+    // 旧服务端/网络失败：保持旧行与轮询，不弹错误横幅
+  }
 }
 
 /** Esc 只关最内层（审计 E4）：图片查看器/附件预览开着时先让内层消费（`attachments.js` 的 document 监听），
@@ -339,6 +394,7 @@ function renderSteerUi() {
     runId: view?.selectedRunId,
     text: typeof input?.value === "string" ? input.value : "",
     steerable: selectedSteerable(),
+    ...selectedActions(),
   });
   if (input) {
     input.disabled = !ui.enabled;
@@ -382,7 +438,10 @@ function showSteerResult(result) {
   if (!view) return;
   view.steer.result = result;
   // 409 server_no_steer = 服务端当场承认没接线（命令表变了/扩展被关）：入口退回 disabled，不让人反复点
-  if (result.disable) view.caps = [];
+  if (result.disable) {
+    view.caps = [];
+    view.channelRejected = true;
+  }
 }
 
 /**
@@ -401,6 +460,7 @@ export async function sendSteer() {
     session: view.parentSessionId,
     text: input?.value,
     steerable: selectedSteerable(),
+    ...selectedActions(),
   });
   if (!plan.ok) {
     // 前置检查失败（按钮本该已禁用）：不发明第六套文案，给理由码本身
@@ -414,7 +474,7 @@ export async function sendSteer() {
     renderSteerUi();
     return plan;
   }
-  const runId = view.selectedRunId;
+  const token = view.token;
   view.steer.busy = true;
   renderSteerUi();
   let result;
@@ -424,9 +484,13 @@ export async function sendSteer() {
     result = steerResultText(202, body);
   } catch (err) {
     result = steerResultText(err?.status ?? 0, { error: { code: err?.code ?? null } });
+    // 终态和归属拒绝只对这一行生效。旧列表可能仍在缓存中，切回来也不能放行。
+    if (stillCurrent(token) && err?.status === 409 && ["not_alive", "not_steerable"].includes(result.code)) {
+      view.rejectedActions.set(view.selectedRunId, result.code);
+    }
   }
-  // 回包期间层被关掉 / 换了行：这一行提示不属于别人，丢掉（换行时 clearSteerUi 已把 busy 复位）
-  if (!view || view.selectedRunId !== runId) return result;
+  // 即使重新选中同一 run，也不能用上一代写请求的回执清掉新输入。
+  if (!stillCurrent(token)) return result;
   view.steer.busy = false;
   view.steer.sent += 1;
   if (result.clear && input) input.value = "";
@@ -582,8 +646,12 @@ export function openChildSession(agent, agents = null, caps = null) {
     token: null,
     lastItems: [],
     caps: Array.isArray(caps) ? caps.slice() : [],
+    channelRejected: false,
+    rejectedActions: new Map(),
     steer: { busy: false, result: null, sent: 0 },
   };
+  // 打开时重置节流时间：第一次 roster 刷新至少在 >=5 s 后（不额外打请求）。
+  rosterRefreshAt = Date.now();
   $("subagent-view").hidden = false;
   document.addEventListener("keydown", onKeydown, true);
   bindSteer();
@@ -638,7 +706,7 @@ export function subagentViewStats() {
     rows: view?.rows.length ?? 0,
     childSessionId: view?.token?.childSessionId ?? "",
     pollPending: pollTimer ? 1 : 0,
-    steerEnabled: steerUiState({ caps: view?.caps, runId: view?.selectedRunId, text: "", steerable: selectedSteerable() }).enabled,
+    steerEnabled: steerUiState({ caps: view?.caps, runId: view?.selectedRunId, text: "", steerable: selectedSteerable(), ...selectedActions() }).enabled,
     steerCaps: Array.isArray(view?.caps) ? view.caps.length : 0,
     steerBusy: Boolean(view?.steer.busy),
     steerResult: view?.steer.result?.text ?? "",

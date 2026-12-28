@@ -4038,6 +4038,7 @@ const SCENARIO_SLASH_SUBCOMMAND = `(async () => {
       sessionId: stateMod.state.sessionId,
       draftKey: stateMod.state.draftKey,
       commands: stateMod.state.commands,
+      commandsAt: stateMod.state.commandsAt,
       items: stateMod.state.items.slice(),
       images: stateMod.state.images.slice(),
       docs: stateMod.state.docs.slice(),
@@ -4065,6 +4066,7 @@ const SCENARIO_SLASH_SUBCOMMAND = `(async () => {
     stateMod.state.sessionId = "sess-slash";
     stateMod.state.draftKey = "sess-slash";
     stateMod.state.commands = commands;
+    stateMod.state.commandsAt = Date.now();
     stateMod.state.items.length = 0;
     stateMod.state.images = [];
     stateMod.state.docs = [];
@@ -4131,6 +4133,7 @@ const SCENARIO_SLASH_SUBCOMMAND = `(async () => {
     stateMod.state.sessionId = prev.sessionId;
     stateMod.state.draftKey = prev.draftKey;
     stateMod.state.commands = prev.commands;
+    stateMod.state.commandsAt = prev.commandsAt;
     stateMod.state.images = prev.images;
     stateMod.state.docs = prev.docs;
     stateMod.state.streaming = prev.streaming;

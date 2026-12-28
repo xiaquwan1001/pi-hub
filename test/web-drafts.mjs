@@ -19,7 +19,8 @@
  *   8. **存储不可用**（`dom.storage.enabled=false`，`localStorage` 是 null）那一页：文字必须和附件一样
  *      靠内存表活下来 —— 这正是用户报障的形状（附件留、文字丢）；
  *   9. 加载命令表时换会话或新草稿：不发到新目标，两份草稿都保留，切回可重发；
- *  10. 两页都无脚本错误（window.__errs 为空）。
+ *  10. 薄壳模式下打开子代理、同级切换、引导单发再返回，不改父会话草稿；
+ *  11. 两页都无脚本错误（window.__errs 为空）。
  *
  * `--selftest`（阴性控制，规则 30）：每种坏实现单独跑一个场景，都必须判红（见 SABOTAGE）。
  *
@@ -82,7 +83,7 @@ const FETCH_STUB = `
   window.fetch = (input, init) => {
     const url = typeof input === "string" ? input : String(input && input.url);
     const method = (init && init.method) || "GET";
-    if (url === "/v1/commands" && delayedCommands) return delayedCommands.promise;
+    if (url === "/v1/commands") return delayedCommands?.promise ?? Promise.resolve(new Response(JSON.stringify({ commands: [{ name: "fixture", source: "extension" }] })));
     if (method === "POST" && url.startsWith("/v1/sessions")) sessionPosts.push(decodeURIComponent(url));
     if (method === "POST" && url.endsWith("/model") && delayedModel) {
       delayedModel.started?.();
@@ -322,6 +323,7 @@ const PAGE_CHECK = `(async () => {
   for (const status of [200, 400]) {
     await sess.openSession("s:A");
     state.commands = [];
+    state.commandsAt = Date.now();
     sessionPosts.length = 0;
     delayedModel = Promise.withResolvers();
     pick("prov/m1");
@@ -419,6 +421,21 @@ const PAGE_CHECK = `(async () => {
     }
   }
 
+  await sess.openSession("s:A");
+  await composer.loadCommands();
+  await sess.openSession("s:B");
+  check("切换会话清空命令缓存", state.commands === null && !localStorage.getItem(STORE_KEYS.commands));
+  await composer.loadCommands();
+  const { handleEvent } = await import("/app.js");
+  handleEvent({ type: "session_added", session: { id: "s:C", cwd: "/tmp/proj" } });
+  check("新增会话事件清空命令缓存", state.commands === null && !localStorage.getItem(STORE_KEYS.commands));
+  if (!document.getElementById("first-run").hidden) document.getElementById("first-run-close").click();
+  input.focus();
+  type("/fi");
+  for (let i = 0; i < 50 && !state.slash.open; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  check("失效后输入斜杠重新取表并展示候选",
+    state.slash.open && state.slash.items[0]?.name === "fixture");
+
   // 6e) 确认输入法候选不等于发送、选命令或撤回队列。部分浏览器此时只留下 229。
   await sess.openSession("s:C");
   const press = (key, options = {}) => {
@@ -428,6 +445,7 @@ const PAGE_CHECK = `(async () => {
   };
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
   state.commands = ["fixture", "find"].map((name) => ({ name, source: "extension", supported: true }));
+  state.commandsAt = Date.now();
   for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
     const label = ime.isComposing ? "isComposing" : "229";
     sessionPosts.length = 0;
@@ -451,6 +469,63 @@ const PAGE_CHECK = `(async () => {
   const sent = press("Enter");
   await tick();
   check("非组合态：Enter 只发送一次", sent && sessionPosts.join() === "/v1/sessions/s:C/prompt" && input.value === "");
+
+  // 子代理详情是父会话之外的只读视图。模拟薄壳就绪和两行服务端数据，保留真实 DOM 与事件接线。
+  await sess.openSession("s:A");
+  type("parent draft");
+  const parentKey = state.draftKey;
+  const byId = (id) => document.getElementById(id);
+  const until = async (ready) => {
+    for (let n = 0; n < 100 && !ready(); n++) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  const agents = ["a", "b"].map((id) => ({
+    runId: "run-" + id, label: id, childSessionId: "child-" + id, state: "running", alive: true,
+    actions: ["steer"], actionsReason: "ok",
+  }));
+  const writes = [];
+  const previousFetch = window.fetch;
+  const json = (data, status = 200) => Promise.resolve(Response.json(data, { status }));
+  window.fetch = (url, opts = {}) => {
+    if (opts.method === "POST") {
+      writes.push([url, JSON.parse(opts.body)]);
+      return json({ accepted: true }, 202);
+    }
+    if (url.startsWith("/v1/subagents?")) return json({ agents, total: 2, active: 2 });
+    if (url.startsWith("/v1/sessions/child-")) {
+      const id = url.split("/")[3];
+      return json({ messages: [{ entryId: id, role: "user", text: "history " + id }] });
+    }
+    return previousFetch(url, opts);
+  };
+  document.documentElement.classList.add("pihub-shell");
+  window.PiHubShell = {};
+  window.dispatchEvent(new Event("pihub:shell-ready"));
+  document.querySelector(".composer-plus").click();
+  check("薄壳：＋ 面板子代理入口可见", byId("panel-subagent-label").getClientRects().length > 0);
+  byId("panel-subagent-label").click();
+  await until(() => document.querySelector("#agent-panel-list .clickable"));
+  check("薄壳：子代理面板列出两行", !byId("agent-panel").hidden && document.querySelectorAll("#agent-panel-list .clickable").length === 2);
+  document.querySelector("#agent-panel-list .clickable")?.click();
+  const detail = byId("subagent-view");
+  const history = byId("subagent-view-body");
+  await until(() => history.textContent.includes("history child-a"));
+  check("薄壳：首行夹具历史与只读详情", !detail.hidden && history.textContent.includes("history child-a") && !history.querySelector("textarea"));
+  detail.querySelector('[data-run-id="run-b"]')?.click();
+  await until(() => history.textContent.includes("history child-b"));
+  check("薄壳：同级切换只换正文", history.textContent.includes("history child-b") && !history.textContent.includes("history child-a"));
+  const steer = byId("subagent-steer-input");
+  steer.value = "next";
+  steer.dispatchEvent(new Event("input"));
+  byId("subagent-steer").click();
+  byId("subagent-steer").click();
+  await until(() => !steer.value);
+  check("薄壳：引导连点只写一次且目标为所选子代理的父会话", writes.length === 1 &&
+    writes[0][0] === "/v1/subagents/run-b/steer" && writes[0][1].session === "s:A" && writes[0][1].text === "next" && !steer.value);
+  check("薄壳：返回关闭详情，父会话与草稿保持原样", !detail.hidden && window.PiHubShell.onBack?.() === "handled" && detail.hidden &&
+    state.sessionId === "s:A" && state.draftKey === parentKey && input.value === "parent draft");
+  window.fetch = previousFetch;
+  document.documentElement.classList.remove("pihub-shell");
+  delete window.PiHubShell;
 
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
   composer.switchDraft("n:");

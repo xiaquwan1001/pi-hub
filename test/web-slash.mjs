@@ -343,5 +343,98 @@ check("来源文案：其它 source 原样", slashSourceLabel("skill") === "skil
   );
 }
 
+// ---------- composer.loadCommands：内存 TTL 复查 + 失败不缓存空表（按报告最小实现） ----------
+{
+  const ls = new Map();
+  globalThis.document = {
+    getElementById: () => null,
+    createElement: () => ({
+      style: {},
+      dataset: {},
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      addEventListener() {},
+      append() {},
+      querySelector: () => null,
+    }),
+    querySelector: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+    body: { append() {} },
+  };
+  globalThis.window = { addEventListener() {}, matchMedia: () => ({ matches: false }), innerHeight: 800 };
+  globalThis.localStorage = {
+    getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+    setItem: (k, v) => ls.set(k, String(v)),
+    removeItem: (k) => ls.delete(k),
+  };
+  const { loadCommands, invalidateCommands } = await import("../packages/web/composer.js");
+  const { state, STORE_KEYS, COMMAND_TTL_MS } = await import("../packages/web/state.js");
+  state.commands = null;
+  state.commandsAt = 0;
+  localStorage.removeItem(STORE_KEYS.commands);
+  let fetched = 0;
+  globalThis.fetch = async () => {
+    fetched += 1;
+    throw new Error("offline");
+  };
+  const first = await loadCommands();
+  check(
+    "loadCommands 失败不缓存空表（state.commands 保持 null，本次调用降级返回 []）",
+    first.length === 0 && state.commands === null && fetched === 1,
+    `fetched=${fetched} state=${JSON.stringify(state.commands)}`,
+  );
+  globalThis.fetch = async () => {
+    fetched += 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ commands: [{ name: "auto", source: "extension" }] }) };
+  };
+  const second = await loadCommands();
+  check(
+    "loadCommands 失败后下次重试成功并落地命令表 + 内存 at 时间戳",
+    fetched === 2 && state.commands?.length === 1 && state.commandsAt > 0 && second[0]?.name === "auto",
+    `fetched=${fetched} state=${JSON.stringify(state.commands)} at=${state.commandsAt}`,
+  );
+  const realNow = Date.now;
+  try {
+    Date.now = () => state.commandsAt + 1000;
+    const hit = await loadCommands();
+    check("loadCommands 内存命中且未过期不发请求", fetched === 2 && hit.length === 1 && hit[0]?.name === "auto", `fetched=${fetched}`);
+    const beforeAt = state.commandsAt;
+    Date.now = () => beforeAt + COMMAND_TTL_MS + 1;
+    globalThis.fetch = async () => {
+      fetched += 1;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ commands: [{ name: "fresh", source: "extension" }] }) };
+    };
+    const refreshed = await loadCommands();
+    check(
+      "loadCommands 内存命中过期后复查 TTL 并重拉（不永远吃旧命令表）",
+      fetched === 3 && refreshed[0]?.name === "fresh" && state.commandsAt > beforeAt,
+      `fetched=${fetched} decoded=${JSON.stringify(refreshed.map((c) => c.name))} at=${beforeAt}→${state.commandsAt}`,
+    );
+    invalidateCommands();
+    check("换会话/收到新增事件时内存与持久缓存一起失效", !state.commands && !localStorage.getItem(STORE_KEYS.commands));
+    // 非法/丢失的时间戳不能让旧命令永久有效，包括浏览器时钟回拨。
+    state.commands = [{ name: "undated" }];
+    state.commandsAt = 0;
+    localStorage.setItem(STORE_KEYS.commands, JSON.stringify({ at: Date.now() + 60000, items: [{ name: "future" }] }));
+    const recovered = await loadCommands();
+    check("内存缺时间戳、持久缓存来自未来均重新取表", fetched === 4 && recovered[0]?.name === "fresh");
+    invalidateCommands();
+    const previous = Promise.withResolvers();
+    globalThis.fetch = () => previous.promise;
+    const stale = loadCommands();
+    invalidateCommands();
+    const reply = (name) => ({ ok: true, status: 200, text: async () => JSON.stringify({ commands: [{ name }] }) });
+    let count = 0;
+    globalThis.fetch = async () => { count++; return reply("current"); };
+    await Promise.all([loadCommands(), loadCommands()]);
+    previous.resolve(reply("old"));
+    await stale;
+    check("同批只拉一次，失效前的旧响应不得覆盖新命令表", count === 1 && state.commands?.[0]?.name === "current" &&
+      JSON.parse(localStorage.getItem(STORE_KEYS.commands))?.items[0].name === "current");
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"} web-slash: ${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

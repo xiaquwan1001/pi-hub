@@ -37,7 +37,7 @@ import {
   setInactive as setSessionInactiveState,
   writeInactiveState as writeSessionInactiveState,
 } from "./session-inactive.mjs";
-import { subagentChildIndex, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
+import { agentActions, subagentChildIndex, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -387,7 +387,41 @@ async function hasSubagentSteerCommand() {
   const commands = await listCommands().catch(() => null);
   if (!Array.isArray(commands)) return false;
   // pi 的命令名既可能带前导 `/` 也可能不带：只比名字本身，别让两种写法变成两个概念。
-  return commands.some((c) => String(c?.name ?? "").replace(/^\/+/, "") === SUBAGENTS_STEER_COMMAND);
+  // 命令来源：只认 plugin extension；同名 builtin/prompt/skill 不算（避免通用发现误报）。
+  // 旧宿主命令表行可能没有 `source` 字段：缺失时保留兼容回退（仍按名字命中）。
+  return commands.some((c) => {
+    if (String(c?.name ?? "").replace(/^\/+/, "") !== SUBAGENTS_STEER_COMMAND) return false;
+    return !Object.hasOwn(c, "source") || c.source === "extension";
+  });
+}
+
+/** 目标会话的扩展口径快照（live/attach 同形；取不到返回 null）。 */
+function sessionExtensionsSnapshot(session) {
+  if (!session) return null;
+  try {
+    if (typeof session.extensionsSnapshot === "function") return session.extensionsSnapshot();
+    return session.snapshot?.()?.extensions ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 目标会话是否显式禁用了扩展（per-session `extensions:"none"`）：禁用时 steer 命令不可能被加载。 */
+function sessionExtensionsDisabled(session) {
+  const ext = sessionExtensionsSnapshot(session);
+  if (!ext || typeof ext !== "object") return false;
+  return ext.mode === "none" || ext.requested === "none";
+}
+
+/**
+ * 子代理 steer 通道可用性（判据只有一份：`caps`/`actions` 与 `409 server_no_steer` 共用）：
+ * 命令表里有 extension 来源的 steer 命令，且目标会话没有 per-session 关闭扩展。
+ * 缓存沿用 `listCommands()` 的 5 min（5 s 轮询不新增 spawn）；取不到命令表一律当「没有」。
+ * @returns {Promise<boolean>}
+ */
+async function hasSubagentSteerChannel(session) {
+  if (sessionExtensionsDisabled(session)) return false;
+  return hasSubagentSteerCommand();
 }
 
 let thinkingCache = { at: 0, value: null };
@@ -3551,9 +3585,18 @@ export function createHubServer({
         // 把截断线外的子会话登记删掉；逐条重解析失败（status.json 缺失/无效/文件没了）仍逐条失效。
         if (wantAgents) syncChildSessions(summary.session ?? sessionId, subagentChildIndex(file));
         // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有子代理 steer 命令
-        // ⇒ `POST /v1/subagents/:runId/steer` 可用；不可用时给空数组（客户端缺字段/空数组都当不可用）。
-        // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerCommand()`），走 listCommands 的 5 min 缓存。
-        summary.caps = (await hasSubagentSteerCommand()) ? [SUBAGENT_STEER_CAPABILITY] : [];
+        // 只表示通道发现，不代表父会话有写权或所选 run 仍可引导；具体见每行的 actions。
+        // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerChannel()`：命令表 + 目标会话扩展模式），
+        // 走 listCommands 的 5 min 缓存。
+        const steerCapability = await hasSubagentSteerChannel(live);
+        summary.caps = steerCapability ? [SUBAGENT_STEER_CAPABILITY] : [];
+        // 只增字段 `actions`/`actionsReason`（D27 第 4 条）：每条 run 由服务端统一算出可用动作与原因码；
+        // 旧字段 `steerable` 与顶层 `caps` 照旧保留（等价来源落地前的过渡形状）。
+        if (Array.isArray(summary.agents)) {
+          // caps 保留旧的发现语义；动作还要求父会话持有写权，与 POST 的非 live / attach 拒绝对齐。
+          const canSteer = steerCapability && !!live && live.mode !== "attached";
+          summary.agents = summary.agents.map((agent) => ({ ...agent, ...agentActions(agent, canSteer) }));
+        }
         return json(res, 200, summary);
       }
 
@@ -3598,12 +3641,12 @@ export function createHubServer({
             if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
               throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
             }
-            // 通道前提两项，同一错误码：命令表里没有该 steer 命令，或父会话不是本 hub 的写者
-            // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
-            if (!(await hasSubagentSteerCommand())) {
+            // 通道前提两项，同一错误码：命令表里没有该 steer 命令（或目标会话关闭了扩展），
+            // 或父会话不是本 hub 的写者（attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
+            const session = registry.get(sessionId) ?? null;
+            if (!(await hasSubagentSteerChannel(session))) {
               throw new HttpError(409, `hub cannot steer subagents (${SUBAGENTS_STEER_COMMAND} command is unavailable)`, "server_no_steer");
             }
-            const session = registry.get(sessionId) ?? null;
             if (!session || session.mode === "attached") {
               throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
             }
@@ -4226,12 +4269,14 @@ export function createHubServer({
                 // Q7 阴控：扩展命令被拒时响应不回显 pi 原始 error 文本（可能带参数原文/秘密）。
                 throw new HttpError(409, "扩展命令被 pi 拒绝（会话已关闭或正忙）", "prompt_rejected");
               });
+              const disposition = forwarded?.disposition ?? null;
               return json(res, 200, {
                 ok: true,
                 command: ext.name,
                 source: "extension",
-                disposition: forwarded?.disposition ?? null,
-                message: `已执行 /${ext.name}`,
+                disposition,
+                // 只有 `handled` 才算扩展真正执行了命令；其它 disposition 只承诺已转发给 pi。
+                message: disposition === "handled" ? `已执行 /${ext.name}` : `已转发 /${ext.name}（未确认执行）`,
               });
             }
             const parsed = checkNativeCommand(text);

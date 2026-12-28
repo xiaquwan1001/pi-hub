@@ -4273,7 +4273,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "本会话子代理计数与状态直方图（V2 面板 &agents=1）",
+      "summary": "本会话子代理计数与状态直方图（V2 面板 &agents=1）；只增 agents[].actions/actionsReason（服务端按 alive/state/steerable/caps 推断的可用动作与拒绝码，过渡形状）",
       "request": {
         "fields": [
           {
@@ -4395,6 +4395,20 @@
                   "name": "steerable",
                   "type": "boolean",
                   "required": false
+                },
+                {
+                  "name": "actions",
+                  "type": "array",
+                  "required": false,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "name": "actionsReason",
+                  "type": "string",
+                  "required": false,
+                  "nullable": true
                 },
                 {
                   "name": "ownerSessionId",
@@ -6094,7 +6108,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "执行 pi 内置斜杠命令（/model /fork /export …）；attach 会话的 /tree 经 relay control 平面转发 rewind（无 relay/ops 时 409 attached_read_only）",
+      "summary": "执行 pi 内置斜杠命令（/model /fork /export …）；扩展命令仅在 disposition:handled 时文案称已执行，其它 disposition 称已转发（保留 disposition 字段）；attach 会话的 /tree 经 relay control 平面转发 rewind（无 relay/ops 时 409 attached_read_only）",
       "request": {
         "fields": [
           {

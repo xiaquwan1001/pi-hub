@@ -21,20 +21,27 @@ function hasSteerCapability(caps) {
 
 /**
  * steer 计划（dispatch-r4 §3 的客户端缝 + dispatch-r6 W2 真发送；client-audit P1-2 canonical）：
- * **只有**服务端在能力位里声明了 `subagent-steer` 才给出一条带 path 的请求计划；否则一律 `server_no_steer`。
- * 判定顺序与安卓 `SubagentRuns.kt#subagentSteerPlan` 逐条一致：能力位 → steerable → runId → session → text。
+ * 优先用选中行的 `actions`；旧服务端回退能力位 + steerable，再统一检查 runId、session 和 text。
  * body 就是 PLAN §2.1 的线格式 `{session, text}`（`session` = 子代理的父会话 id）。
  * 本函数只算计划，不发请求——`sendSteer` 照单只发一次。
- * @param {{capabilities?: unknown, runId?: unknown, session?: unknown, text?: unknown, steerable?: unknown}} [input]
+ * @param {{capabilities?: unknown, runId?: unknown, session?: unknown, text?: unknown, steerable?: unknown, actions?: unknown, actionsReason?: unknown}} [input]
  * @returns {{ok:true, method:string, path:string, body:{session:string, text:string}}|{ok:false, reason:string}}
  */
 export function steerPlan(input) {
   // 坏入参（null/字符串/…）当「什么都没声明」：能力位缺失 ⇒ server_no_steer，不抛
-  const { capabilities, runId, session, text, steerable } = input && typeof input === "object" ? input : {};
-  if (!hasSteerCapability(capabilities)) return { ok: false, reason: "server_no_steer" };
-  // 归属可操作门：服务端显式标 `steerable:false`（祖先/交接前旧会话的 run）就不发请求；
-  // 旧服务端缺这个字段（undefined）⇒ 保持旧行为，不靠客户端猜归属。
-  if (steerable === false) return { ok: false, reason: "not_steerable" };
+  const { capabilities, runId, session, text, steerable, actions, actionsReason } = input && typeof input === "object" ? input : {};
+  // additive 过渡形状（D27 第 4 条）：新服务端在 agents[] 行里直接给 actions（+actionsReason），
+  // 有 actions 就只信服务端算出的动作（含终态不亮按钮）；缺字段的老服务端回退旧判据 caps+steerable。
+  if (Array.isArray(actions)) {
+    if (!actions.some((action) => action === "steer")) {
+      return { ok: false, reason: typeof actionsReason === "string" && actionsReason ? actionsReason : "server_no_steer" };
+    }
+  } else {
+    if (!hasSteerCapability(capabilities)) return { ok: false, reason: "server_no_steer" };
+    // 归属可操作门：服务端显式标 `steerable:false`（祖先/交接前旧会话的 run）就不发请求；
+    // 旧服务端缺这个字段（undefined）⇒ 保持旧行为，不靠客户端猜归属。
+    if (steerable === false) return { ok: false, reason: "not_steerable" };
+  }
   const id = typeof runId === "string" ? runId.trim() : "";
   if (!id) return { ok: false, reason: "unknown_run" };
   const parent = typeof session === "string" ? session.trim() : "";
@@ -50,27 +57,38 @@ export function steerPlan(input) {
 }
 
 /**
- * steer 入口的可用性（纯函数，DOM 只照着开关）：`caps` 含位 ⇒ 输入框与「发送」可用，
- * 不含（或缺字段/坏值）⇒ 保持原来的 disabled 外观与「服务端未接线」。
+ * steer 入口与发送计划同口径：先读 `actions`，旧服务端回退 `caps` + `steerable`。
  * `canSend` 另要求「有选中的 run」+「文本非空白」：发送按钮按下之前就得挡住空文本（服务端会 400）。
- * @param {{caps?: unknown, runId?: unknown, text?: unknown}} [input]
- * `showReadOnlyNote`：页头「只读（续跑请在主机上用 subagent_resume）」文案只在 steer 不可用时显示——
- * 与安卓 `SubagentPanel.kt:177`/`SubagentUi.kt:245` 同口径（caps 含 `subagent-steer` ⇒ 不挂只读提示）。
+ * @param {{caps?: unknown, runId?: unknown, text?: unknown, steerable?: unknown, actions?: unknown, actionsReason?: unknown}} [input]
+ * `showReadOnlyNote` 只提示缺少引导通道；已结束或不属于本会话的 run 另给行内原因。
  * @returns {{enabled:boolean, canSend:boolean, showReadOnlyNote:boolean, placeholder:string, sendLabel:string, disabledText:string}}
  */
 export function steerUiState(input) {
-  const { caps, runId, text, steerable } = input && typeof input === "object" ? input : {};
+  const { caps, runId, text, steerable, actions, actionsReason } = input && typeof input === "object" ? input : {};
+  const actionList = Array.isArray(actions) ? actions : null;
   const capability = hasSteerCapability(caps);
   // 服务端显式 `steerable:false`（祖先/交接前旧会话的 run）⇒ 不可操作；缺字段（旧服务端）= undefined 保持旧行为。
   const owned = steerable !== false;
-  const enabled = capability && owned;
+  // 有 actions（新服务端）就用服务端动作，不自己拼 alive/state/steerable/caps；缺字段回退旧判据。
+  const enabled = actionList ? actionList.some((action) => action === "steer") : capability && owned;
   const run = typeof runId === "string" && runId.trim() !== "";
   const typed = typeof text === "string" && text.trim() !== "";
-  const disabledKey = capability && !owned ? "subagent.steer.notSteerable" : STEER_DISABLED_KEY;
+  const actionDisabledKey =
+    actionsReason === "not_steerable"
+      ? "subagent.steer.notSteerable"
+      : actionsReason === "not_alive"
+        ? "subagent.steer.notAlive"
+        : STEER_DISABLED_KEY;
+  const disabledKey = actionList
+    ? actionDisabledKey
+    : capability && !owned
+      ? "subagent.steer.notSteerable"
+      : STEER_DISABLED_KEY;
+  const showReadOnlyNote = actionList ? actionsReason === "server_no_steer" : !capability;
   return {
     enabled,
     canSend: enabled && run && typed,
-    showReadOnlyNote: !capability,
+    showReadOnlyNote,
     placeholder: t(enabled ? STEER_PLACEHOLDER_KEY : disabledKey),
     sendLabel: t(enabled ? "subagent.steer.send" : "subagent.steer.button"),
     disabledText: t(disabledKey),

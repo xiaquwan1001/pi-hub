@@ -240,9 +240,8 @@
          W3 起是「列表栏 + 正文栏」两级同屏：列表 = 本会话的 `agents[]`（行形状照侧边栏会话列表），
          点另一行**就地换正文**（不关层、不重进、不动父会话）。
          只读靠结构落地：这里没有 composer/模型选择，子会话在服务端也是 `readOnly`。
-         dispatch-r6 W2：页头 steer 区是唯一的写入口，且受服务端能力位控制——`GET /v1/subagents`
-         回来的 `caps[]` 含 `subagent-steer` 才可用（单行输入框 + 「发送」），不含就是下面这个
-         `disabled` 的静态默认（旧服务端没有该字段 ⇒ 永远这条外观）。
+         页头 steer 是唯一写入口，默认 disabled。优先检查所选行 actions；旧服务端
+         未提供 actions 时按 caps + steerable 判断。写入经父会话，不向子会话发送。
          必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
     <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
       <header class="subagent-head">
