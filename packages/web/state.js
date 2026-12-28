@@ -18,12 +18,10 @@ import {
   queueCount,
   queueItemsOf,
   queueMoveRequestBody,
-  queueRows,
   queueSupportsReorder,
   queueWithRows,
   removedQueueTexts,
   sourceBadgeOf,
-  stripQueuedAttachments,
   toggleKindPlan,
 } from "./model-queue.js";
 export { dequeuePlan, normalizeQueueFrame, queueCount, queueRows, stripQueuedAttachments } from "./model-queue.js";
@@ -694,58 +692,35 @@ export function toggleQueuedItemKind(id) {
   return runQueueMove(toggleKindPlan(queueItemsOf(state.queue), id));
 }
 
-/** 单条 ×：`POST /queue/remove {kind, index}`，用回包（剩余队列）重画。 */
-export async function removeQueuedItem(kind, index) {
-  if (!state.sessionId) return;
-  try {
-    const data = await queueDeps.api(endpointPath("session-queue-remove", { id: state.sessionId }), {
-      method: "POST",
-      body: { kind, index },
-    });
-    const prev = state.queue;
-    const removed = queueRows(prev).find((row) => row.kind === kind && row.index === index);
-    const merged = applyQueueSnapshot(prev, data, { sessionId: state.sessionId, queuedAttachments: state.queuedAttachments });
-    state.queue = merged.stale ? prev : merged.queue;
-    if (removed) {
-      dropQueuedEchoesForText(removed.text);
-    } else {
-      for (const text of removedQueueTexts(prev, state.queue)) dropQueuedEchoesForText(text);
-    }
-    renderQueueBar();
-    syncQueueSubText();
-  } catch (err) {
-    queueDeps.toast?.(t("state.queueRemoveFailed", { message: err.message }));
-  }
+/** 单条 ×：撤回并刷新队列，不动输入区。 */
+export function removeQueuedItem(kind, index) {
+  return retractQueuedItem(kind, index, false);
 }
 
-/**
- * 单条编辑：`POST /queue/remove {kind,index}` 撤回这一条 → 原文（剥掉 `[附件]` 尾注）排在草稿前回填输入框，
- * 该条的文档附件（登记文档 + 尾注路径）放回输入区附件列表，图片不回填（N3 分支 B）；失败不动队列/输入区。
- */
-export async function editQueuedItem(kind, index) {
-  if (!state.sessionId) return;
-  const input = $("prompt");
-  const sessionId = state.sessionId;
-  const row = queueRows(state.queue).find((r) => r.kind === kind && r.index === index);
-  const records = queuedAttachmentSnapshot(sessionId).filter((record) => !row || record.text === row.text);
+/** 单条编辑：撤回后把原文放在草稿前，只回填文档，不回填图片（N3）。 */
+export function editQueuedItem(kind, index) {
+  return retractQueuedItem(kind, index, true);
+}
+
+async function retractQueuedItem(kind, index, edit) {
+  const { sessionId, draftKey } = state;
+  if (!sessionId) return;
+  // SSE 可能先于 HTTP 移除目标，原下标此时已经指向下一条。只用点击时的行和附件。
+  const row = queueItemsOf(state.queue).find((r) => r.kind === kind && r.index === index);
+  if (!row) return;
+  const records = edit ? queuedAttachmentSnapshot(sessionId).filter((record) =>
+    record.text === row.text && (!row.id || !record.id || record.id === row.id)) : null;
   try {
-    const data = await queueDeps.api(endpointPath("session-queue-remove", { id: state.sessionId }), {
+    const data = await queueDeps.api(endpointPath("session-queue-remove", { id: sessionId }), {
       method: "POST",
-      body: { kind, index },
+      // 有 id 时不附旧下标，避免目标已消失时服务端回退到同位置的另一条。
+      body: row.id ? { id: row.id } : { kind, index },
     });
-    const prev = state.queue;
-    const removed = queueRows(prev).find((r) => r.kind === kind && r.index === index);
-    const merged = applyQueueSnapshot(prev, data, { sessionId, queuedAttachments: state.queuedAttachments });
-    state.queue = merged.stale ? prev : merged.queue;
-    if (removed) {
-      dropQueuedEchoesForText(removed.text);
-    } else {
-      for (const text of removedQueueTexts(prev, state.queue)) dropQueuedEchoesForText(text);
-    }
-    renderQueueBar();
-    syncQueueSubText();
-    if (!removed) return;
-    const plan = dequeuePlan({ steering: [removed.text], followUp: [] }, input?.value ?? "", records);
+    if (state.sessionId !== sessionId || state.draftKey !== draftKey) return;
+    applyQueueFrame(data);
+    if (!edit) return;
+    const input = $("prompt");
+    const plan = dequeuePlan({ [row.kind]: [row.text] }, input?.value ?? "", records);
     if (input) {
       input.value = plan.text;
       restoreRestoredAttachments(plan);
@@ -754,6 +729,7 @@ export async function editQueuedItem(kind, index) {
     }
     queueDeps.toast?.(t("state.queueRestoredOne"));
   } catch (err) {
+    if (state.sessionId !== sessionId || state.draftKey !== draftKey) return;
     queueDeps.toast?.(t("state.queueRemoveFailed", { message: err.message }));
   }
 }
