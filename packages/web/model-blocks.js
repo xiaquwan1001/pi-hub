@@ -394,7 +394,8 @@ export function blocksToItems(messages) {
       toolOrder,
       streaming: false,
       usage: m.usage ?? null,
-      model: m.model ?? null,
+      // 历史消息里 provider 与 model 分列：合成 provider/id，回退选模型时不会按裸 id 选到别家后端。
+      model: m.model ? (m.provider ? `${m.provider}/${m.model}` : m.model) : null,
       durationMs: m.durationMs ?? null,
       stopReason: m.stopReason ?? null,
       errorMessage: m.errorMessage ?? null,

@@ -12,16 +12,19 @@ import {
   saveHistoryCache,
 } from "./timeline.js";
 import { draftCwdOfKey, draftKeyOf } from "./compose.js";
-import { t } from "./i18n.js"; import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
+import { t } from "./i18n.js";
 // web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
 import { clearFoldMemory } from "./fold-memory.js";
 import { endpointPath } from "./protocol-path.js";
 import {
   FIRST_PAGE_LIMIT, hasOlderSessions, historyPageQuery, historyToItems, lastSessionCursor, mergeNewestPage,
-  mergeSessionPages, modelValueCandidates, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
-  oldestEntryId, peekState, pickSessionModel, processFoldLabel, sessionTitle, setProcessFolded,
+  mergeSessionPages, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
+  oldestEntryId, peekState, pickSessionModel, processFoldLabel, setProcessFolded,
   touchRecentWorkspace, workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
 } from "./model.js";
+import { applyThinkingLevel, renderSessionModelMeta, resetSessionModelUi, setModelSelectorsExpanded } from "./session-model-meta.js";
+import { applySession, linkSessionApply } from "./session-apply.js";
+export { applyThinkingLevel, renderSessionModelMeta, applySession };
 import { groupPageOf, historyTsFloor, setGroupPage } from "./model-view.js";
 import { allReadAt, pruneReadAt, reconcileRefreshedSessions } from "./model-status.js";
 import { SETTINGS_STORE_KEYS, normalizeUnreadCleanupDays } from "./model-settings.js";
@@ -174,6 +177,7 @@ export function link(deps) {
     hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge,
     loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog,
   } = deps);
+  linkSessionApply({ setSubText, renderSessionCrumbs, selectSessionModel, setModelPlaceholder });
 }
 
 // ---------- markdown（渲染器在 web/markdown.js，node 可直接单测） ----------
@@ -436,23 +440,6 @@ export function noteCurrentRead() {
 
 // ---------- 会话切换 ----------
 
-export function applySession(session) {
-  state.session = session;
-  const title = sessionTitle(session, state.sessionId);
-  $("session-title").textContent = shellDisplayTitle(title);
-  // 完整值放 title 属性（标题只显示人读的那段，hover 才能看到全路径/全 id）
-  $("session-title").title = session?.name || session?.cwd || session?.id || session?.sessionId || state.sessionId || "";
-  // 薄壳顶栏常态不显示 cwd/model/idle 副行（旧原生口径）；live model 对象先取候选首项避免 [object Object]
-  const parts = shellUiActive() ? [session?.status].filter((s) => s && s !== "idle") : [session?.cwd, modelValueCandidates(session?.model)[0], session?.status].filter(Boolean);
-  setSubText(parts.join(" · "));
-  // 顶栏状态文字变了就顺手重算面包屑：父会话行可能刚随后台列表刷新到（crumbs 只读 `state.sessions`）
-  renderSessionCrumbs();
-  // 快照没有 model 时（`starting` 的新会话）再从历史消息里拿；都没有就显示「默认」，不停在「模型…」
-  const model = pickSessionModel(session?.model, state.items);
-  if (model) selectSessionModel($("model-select"), model);
-  setModelPlaceholder($("model-select"), t("composer.modelDefault"));
-}
-
 /**
  * 把 `peekState` 的结论落到界面与链路（peek-mode-r1）：提示行 + SSE 一起定。
  *
@@ -498,6 +485,9 @@ export function becomeLive() {
 
 export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   state.sessionId = id;
+  // 切换会话先清空上一会话的模型/强度快照：否则历史先回来时会拿旧 state.session.model 回填
+  // 选择器与顶栏（用户 2026-12-28 报的「跨会话模型后端串台」）。
+  resetSessionModelUi({ expanded: true });
   // ui-r18 T3（X7）：切会话 = 一次客户端交互 ⇒ 把该会话的工作区提到交互顺序最前。
   const row = state.sessions.find((r) => r.id === id);
   if (row?.cwd) {
@@ -554,6 +544,10 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   renderSessionCrumbs();
   // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
   // 等状态/历史到了再由 applySession / 历史回填成真模型。
+  const modelSelect = $("model-select");
+  if (modelSelect) modelSelect.value = "";
+  const thinkingSelect = $("thinking-select");
+  if (thinkingSelect) thinkingSelect.value = "";
   setModelPlaceholder($("model-select"), t("composer.modelDefault"));
   $("session-actions").hidden = sessionActionIds(Boolean(id)).length === 0;
   refreshLiveSettings();
@@ -590,6 +584,8 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
 
   try {
     const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
+    // 响应晚到：用户已切到别的会话 ⇒ 整包丢弃（否则旧历史/旧模型覆盖当前会话）。
+    if (state.sessionId !== id) return;
     const fresh = hist?.messages ?? [];
     if (!state.historyRaw.length) {
       state.historyRaw = fresh;
@@ -608,14 +604,20 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
     saveHistoryCache(id, state.historyRaw);
     // 历史里最后一条 assistant 带 model 就选上（/state 拿不到时的补路，F4）
     const model = pickSessionModel(state.session?.model, state.items);
-    if (model) selectSessionModel($("model-select"), model);
+    if (model) {
+      selectSessionModel($("model-select"), model);
+      renderSessionModelMeta();
+    }
+    // 已经聊过的会话默认收起模型/强度选择器（新草稿空会话保留展开）
+    setModelSelectorsExpanded(state.items.length === 0);
   } catch (err) {
     // 有缓存就继续用缓存，只是提示拿不到最新（不让整屏变空）。
-    toast(t("sessions.historyFailed", { message: err.message }));
+    if (state.sessionId === id) toast(t("sessions.historyFailed", { message: err.message }));
   }
   // 历史回来后再落 peek 结论：切走了就不落（state.sessionId 已是别人的）；
   // 期间已经「发送即接管」过（state.claimedFor === id）也不落：peek 只是打开那一刻的快照。
   const peek = await peekPromise;
+  if (state.sessionId !== id) return;
   if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);
   refreshStats();
   loadThinking(id).catch(() => {});

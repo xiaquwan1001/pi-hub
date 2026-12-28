@@ -262,7 +262,7 @@ export class LiveSession {
     this.ready = false;
     /** @type {Promise<LiveSession>|null} */
     this.readiness = null;
-    this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, messageCount: 0 };
+    this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, thinkingLevel: null, messageCount: 0 };
     this.onClose = null;
     /**
      * 队列帧保持/合并钩子（server 的 queue-shadow 注入，DESIGN §4.4）：
@@ -377,6 +377,7 @@ export class LiveSession {
       sessionFile: resolveSessionFile(this.cwd, state.sessionFile ?? null),
       sessionName: state.sessionName ?? this.name,
       model: state.model ?? null,
+      thinkingLevel: state.thinkingLevel ?? null,
       messageCount: state.messageCount ?? 0,
       isStreaming: Boolean(state.isStreaming),
     };
@@ -399,7 +400,7 @@ export class LiveSession {
     if (matches(state?.model)) return state;
 
     this.sessionFile = resolveSessionFile(this.cwd, state?.sessionFile);
-    await this.command("set_model", { provider, modelId });
+    await this.#rpc("set_model", { provider, modelId }, CMD_TIMEOUT_MS);
     const confirmed = await this.command("get_state");
     if (!matches(confirmed?.model)) throw new Error(`pi did not activate requested model: ${requested}`);
     return confirmed;
@@ -491,6 +492,9 @@ export class LiveSession {
         if (out.emit.type === "session_renamed") {
           this.name = out.emit.name ?? null;
           this.state.sessionName = this.name;
+        }
+        if (out.emit.type === "thinking_level" && typeof out.emit.level === "string") {
+          this.state.thinkingLevel = out.emit.level;
         }
         this.#trackTools(out.emit);
         this.emit(out.emit);
@@ -680,9 +684,40 @@ export class LiveSession {
   /** 发命令并等对应 response（写会话的命令先做一次 owner 冲突检查，活着的主人 ⇒ 409 session_locked）。 */
   command(type, payload = {}, { timeoutMs = CMD_TIMEOUT_MS } = {}) {
     // registry 在 start 完成前就登记了会话；并发请求也不能绕过上面的模型确认。
-    if (type === "prompt" && !this.ready && this.readiness) {
+    if ((type === "prompt" || type === "set_model" || type === "set_thinking_level") && !this.ready && this.readiness) {
       return this.readiness.then(() => this.command(type, payload, { timeoutMs }));
     }
+    if (type === "set_model") return this.#selectModel(payload, timeoutMs);
+    const pending = this.#rpc(type, payload, timeoutMs);
+    if (type !== "set_thinking_level") return pending;
+    return pending.then((data) => {
+      this.state.thinkingLevel = payload.level;
+      return data;
+    });
+  }
+
+  // /tree 后客户端可重申尚未发送的选择。若仍生效，不重复 set_model（会重置推理档位）。
+  async #selectModel({ provider, modelId }, timeoutMs) {
+    this.#assertOwnerFree();
+    const matches = (model) => model === provider + "/" + modelId || (model?.provider === provider && model?.id === modelId);
+    let current = matches(this.state.model) ? await this.command("get_state") : null;
+    if (!matches(current?.model)) {
+      await this.#rpc("set_model", { provider, modelId }, timeoutMs);
+      current = await this.command("get_state");
+    }
+    // set_model 回包可能只是请求的目标。以后端实际选择为准，不能把旧模型伪装为新模型。
+    this.state.model = current?.model ?? null;
+    this.state.thinkingLevel = current?.thinkingLevel ?? null;
+    if (!matches(this.state.model)) {
+      const error = new Error("pi did not activate requested model");
+      error.statusCode = 400;
+      error.code = "invalid_model";
+      throw error;
+    }
+    return this.state.model;
+  }
+
+  #rpc(type, payload, timeoutMs) {
     if (!READ_ONLY_COMMANDS.has(type)) this.#assertOwnerFree();
     const id = `c${++this.cmdSeq}`;
     this.#write({ id, type, ...payload });
@@ -782,6 +817,7 @@ export class LiveSession {
       // 列表标题的实时来源（未落盘/刚建会话拿不到文件 preview 时用）。
       firstUserText: this.firstUserText,
       model: this.state.model,
+      thinkingLevel: this.state.thinkingLevel ?? null,
       status: this.state.status,
       ready: this.ready,
       isStreaming: this.state.isStreaming,

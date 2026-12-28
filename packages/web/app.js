@@ -124,6 +124,9 @@ export function handleEvent(ev) {
       panels.refreshSubagents();
       break;
     }
+    case "thinking_level":
+      if (typeof ev.level === "string" && ev.level) sessions.applyThinkingLevel(ev.level);
+      break;
     case "status": {
       const busy = ev.status === "starting" || ev.status === "running" || ev.status === "thinking" || ev.status === "compacting" || ev.isStreaming === true || ev.isCompacting === true;
       net.setConn(busy ? "busy" : "", busy ? t("app.statusBusy", { status: ev.status }) : t("app.statusIdle"));
@@ -272,12 +275,9 @@ async function boot() {
   panels.applyTheme();
   panels.applyFontScale();
   panels.applyLocale();
-  // 抽屉分组折叠态跨刷新保持（F3）：坏数据由 parseCollapsedGroups 吃掉
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
-  // 已读时间戳（未读蓝点）与「收起全部过程」开关也从 localStorage 回放：坏值由 loadReadAt / parseProcessFolded 吃掉
   state.readAt = sessions.loadReadAt();
   state.processFolded = parseProcessFolded(store(STORE_KEYS.processFolded));
-  // 执行中发送方式（r11 契约 B）：默认插队，用户切换过就跨刷新保持（坏值归一成 steer）
   state.streamingSendMode = composer.normalizeStreamingSendMode(store(STORE_KEYS.streamingSendMode));
   // 切回前台算「看到了」：后台期间攒下的更新在回来那一刻清掉未读
   document.addEventListener("visibilitychange", () => {
@@ -366,13 +366,13 @@ function linkModules() {
     closeDrawer: dialogs.closeDrawer,
     openGroupManageDialog: dialogs.openGroupManageDialog, openAddWorkspacesDialog: dialogs.openAddWorkspacesDialog,
   });
-  // drawer.js 的回调：切会话来自 sessions，组头/行 ⋮ 菜单来自 dialogs（它不能 import sessions.js：反向就是环）。
   drawer.link({
     openSession: sessions.openSession,
     newSessionIn: actions.newSessionIn,
     toggleGroupMenu: dialogs.toggleGroupMenu,
     toggleSessionMenu: dialogs.toggleSessionMenu,
     toggleSessionSelection: dialogs.toggleSessionSelection, cleanPlaceholders: sessions.cleanupPlaceholderReferences,
+    copySessionInfo: actions.copySessionInfo,
   });
   composer.link({
     loadThinking: panels.loadThinking,

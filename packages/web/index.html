@@ -61,7 +61,7 @@
           </div>
           <!-- `#session-sub` = 一行状态文字；会话有父链时在同一行前置一行血缘面包屑
                （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
-          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span></span>
+          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span><label id="session-model-meta" class="session-model-meta" for="composer-model-toggle" hidden></label></span>
         </div>
         <!-- 会话操作（压缩 / 用量 + 子代理徽标）：**只放本会话级**的键。
              分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
@@ -182,6 +182,7 @@
           <!-- T14：移动端仿原生单行输入条——左侧/右侧保留发送列，「＋」用 label 切换面板（不新增 button/click 监听，不破 A12 基线）。 -->
           <input id="composer-panel-toggle" class="composer-panel-toggle" type="checkbox" aria-label="+" />
           <label class="composer-plus" for="composer-panel-toggle" aria-label="+" title="+">+</label>
+          <input id="composer-model-toggle" class="composer-model-toggle" type="checkbox" checked aria-label="model" />
           <div class="composer-controls">
             <div class="composer-panel-items">
               <!-- UI-PARITY-R1 P1-4：薄壳单列 7 行（图片/文件/用量/推理强度/模型/子代理/插件），每行图标+文案；

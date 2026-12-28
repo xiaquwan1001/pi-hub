@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 1a5f477c9b8401316d1cbab747b8b7a40dd9f935a5a67d6e087fab728bcec8d0）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 a95060fdeb78e10e9e59d75f8d3466ad61756b2549ae292458cc9a39ae1bbc06）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -1952,6 +1952,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "name", type: "string", required: true, nullable: true }),
           Object.freeze({ name: "firstUserText", type: "string", required: true, nullable: true }),
           Object.freeze({ name: "model", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "thinkingLevel", type: "string", required: false, nullable: true }),
           Object.freeze({ name: "status", type: "string", required: true, nullable: false }),
           Object.freeze({ name: "ready", type: "boolean", required: true, nullable: false }),
           Object.freeze({ name: "isStreaming", type: "boolean", required: true, nullable: false }),
@@ -2155,6 +2156,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "name", type: "string", required: true, nullable: true }),
           Object.freeze({ name: "firstUserText", type: "string", required: false, nullable: true }),
           Object.freeze({ name: "model", type: "any", required: true, nullable: true }),
+          Object.freeze({ name: "thinkingLevel", type: "string", required: false, nullable: true }),
           Object.freeze({ name: "status", type: "string", required: true, nullable: false }),
           Object.freeze({ name: "ready", type: "boolean", required: true, nullable: false }),
           Object.freeze({ name: "isStreaming", type: "boolean", required: true, nullable: false }),

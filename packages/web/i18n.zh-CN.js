@@ -69,6 +69,7 @@ export const ZH_CN = {
   "drawer.groupCollapse": "折叠 {group}",
   "drawer.newBadgeTitle": "刚刚出现的新会话",
   "drawer.rowMore": "{name} 更多操作",
+  "drawer.copySessionIndex": "复制会话索引",
   "drawer.showAll": "显示全部 {count} 个会话",
   "drawer.jumpTo": "跳到 {id}",
   "drawer.openParent": "打开父会话 {id}",

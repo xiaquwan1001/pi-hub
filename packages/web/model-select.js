@@ -2,10 +2,10 @@
 // 拆自 web/model.js：模型选型的归一与匹配判据只在这一处，单独成叶子模块避免和文案/渲染混在一份文件里。
 "use strict";
 
-/** option value 里的模型 id：`provider/id` 取最后一个 `/` 之后（provider 本身带点，不能按第一个切）。 */
+/** option value 里的模型 id：`provider/id` 只去掉 provider 前缀（id 自身可含 `/`）。 */
 export function modelIdPart(value) {
   const s = String(value ?? "");
-  const slash = s.lastIndexOf("/");
+  const slash = s.indexOf("/");
   return slash === -1 ? s : s.slice(slash + 1);
 }
 
@@ -35,9 +35,10 @@ export function matchModelValue(values, model) {
   if (!candidates.length) return null;
   const list = [...(values ?? [])];
   for (const candidate of candidates) if (list.includes(candidate)) return candidate;
-  const wanted = candidates.map(modelIdPart);
-  for (const value of list) if (wanted.includes(modelIdPart(value))) return value;
-  return null;
+  // 明确的 provider 不允许降级匹配到另一家；旧裸 id 也不能在同名后端间猜测。
+  if (model?.provider || candidates[0].includes("/")) return null;
+  const matches = list.filter((value) => modelIdPart(value) === candidates[0]);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /**

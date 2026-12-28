@@ -451,6 +451,9 @@ check(
   matchModelValue(OPTIONS, { provider: "custom.ustc-pool", id: "ustc-glm" }) === "custom.ustc-pool/ustc-glm",
 );
 check("列表外的裸 id 返回 null（调用方画「不在列表」项）", matchModelValue(OPTIONS, "gpt-9") === null);
+check("同名异后端不回填成原来的模型", matchModelValue(["old/group/m"], { provider: "new", id: "group/m" }) === null);
+check("裸 id 有歧义不猜 provider", matchModelValue(["p/m", "q/m"], "m") === null);
+check("完整 provider 和含斜线的 id 精确匹配", matchModelValue(["p/m", "q/group/m"], "q/group/m") === "q/group/m");
 check("空模型不误命中", matchModelValue(OPTIONS, null) === null && matchModelValue(OPTIONS, "") === null);
 
 // ---------- 历史 → 渲染项 ----------

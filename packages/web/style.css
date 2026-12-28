@@ -355,6 +355,29 @@ body.creating-session .group-new {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+#session-sub-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 顶栏唯一模型/思考强度展示位（点它展开/收起输入栏的选择器，不新增按钮锚点）。 */
+.session-model-meta {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-left: 6px;
+  color: var(--fg);
+  opacity: 0.88;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-model-meta:hover {
+  text-decoration: underline;
 }
 
 /* 顶栏血缘面包屑（r6-compat C-W）：`祖先 › 父 › 当前`，比状态文字更轻微（不抢标题）。
@@ -1247,22 +1270,35 @@ body.creating-session .group-new {
   background: rgba(255, 107, 107, 0.08);
 }
 
-/* 行内编辑框（dispatch-r12 §1.2e）：用户气泡原地变编辑框（预填原文），右侧 📎 / 取消 / 发送。 */
+/* 行内编辑框（dispatch-r12 §1.2e）：用户气泡原地变编辑框（预填原文），输入区左侧自增高，右侧 📎 / 取消 / 发送。
+   grid 两列：输入框与操作行并排（📎 不再单占一行），有附件卡片时附件行独占底部一行（空时 hidden）。 */
 .msg.user .msg-inline-edit {
   width: min(88%, 720px);
   max-width: 88%;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "banner banner"
+    "input actions"
+    "attach attach";
+  align-items: center;
+  gap: 6px 10px;
   padding: 10px 12px;
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   background: var(--bg-soft);
 }
 
+.msg-inline-edit .inline-edit-draft-banner {
+  grid-area: banner;
+}
+
 .msg-inline-edit .inline-edit-input {
+  grid-area: input;
   width: 100%;
-  min-height: 44px;
+  min-height: 72px;
+  max-height: 60vh;
+  overflow-y: auto;
   resize: vertical;
   border: none;
   outline: none;
@@ -1275,10 +1311,12 @@ body.creating-session .group-new {
 
 /* dispatch-r13 U2：编辑框输入区里的附件卡片行（与底部输入区 `#attachments` 共用 `.attachments`/`.chip`）。 */
 .msg-inline-edit .inline-edit-attachments {
+  grid-area: attach;
   flex: none;
 }
 
 .msg-inline-edit .inline-edit-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -1291,7 +1329,7 @@ body.creating-session .group-new {
   justify-content: center;
   width: 30px;
   height: 30px;
-  margin-right: auto;
+  margin-right: 0;
   border-radius: 8px;
   color: var(--fg-dim);
   cursor: pointer;
@@ -2206,6 +2244,19 @@ html.pihub-shell #select-text-modal * {
   .composer-controls .sendmode {
     padding: 8px 4px;
     font-size: 12px;
+  }
+
+  .msg.user .msg-inline-edit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "banner"
+      "input"
+      "attach"
+      "actions";
+  }
+
+  .msg-inline-edit .inline-edit-attach {
+    margin-right: auto;
   }
 }
 
@@ -3134,6 +3185,32 @@ html.pihub-shell #select-text-modal * {
 }
 
 .session-item .session-more:hover {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--bg-raise);
+}
+
+/* 会话行「复制会话索引」按钮：常显（与 ⋮ 同槽位，触屏/薄壳也可直接点；⋮ 在薄壳里可能只靠长按可达）。 */
+.session-item .session-copy {
+  flex: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.session-item:hover .session-copy,
+.session-item.active .session-copy,
+.session-item .session-copy:focus-visible {
+  opacity: 1;
+}
+
+.session-item .session-copy:hover {
   color: var(--fg);
   border-color: var(--line);
   background: var(--bg-raise);
@@ -5468,6 +5545,25 @@ dialog.modal:not([open]) {
 .panel-icon,
 .panel-label {
   display: none;
+}
+
+/* 模型/思考强度选择器：默认展开（新会话草稿）；首次发出后收起（顶栏模型标签可点开）。
+   收起时把两列控件压回 2 列，为输入框腾出宽度，也避免误触。 */
+.composer-model-toggle {
+  display: none;
+}
+/* 薄壳的两项始终在 ＋ 面板里，不能再由第二个开关隐藏。 */
+html:not(.pihub-shell) #composer-model-toggle:not(:checked) ~ .composer-controls .panel-model,
+html:not(.pihub-shell) #composer-model-toggle:not(:checked) ~ .composer-controls .panel-thinking {
+  display: none;
+}
+html:not(.pihub-shell) #composer-model-toggle:not(:checked) ~ .composer-controls {
+  grid-template-columns: 34px minmax(0, 112px);
+}
+@media (max-width: 520px) {
+  html:not(.pihub-shell) #composer-model-toggle:not(:checked) ~ .composer-controls {
+    grid-template-columns: 30px minmax(0, 88px);
+  }
 }
 
 /* T14（D18）：薄壳 WebView 内仿旧原生 pi-hub-android Compose 排版。

@@ -1,6 +1,4 @@
 // 抽屉渲染：工作区分组 / 会话行 + 血缘徽标 / 顶栏状态文字与面包屑（只造 DOM，不碰会话生命周期）。
-// 为什么单独一个文件：拆前 sessions.js 829 行已顶到 800 行模块门（decouple-r4）——「怎么把抽屉画出来」
-// 与「会话怎么加载/切换/已读」是两件事，渲染搬出来，sessions.js 只剩会话生命周期。
 import { $, STORE_KEYS, state, store } from "./state.js";
 import {
   groupCollapsedText, guessHome, hasOlderSessions, LINEAGE_CHILD_SHOW_MAX, lineageBadge,
@@ -32,13 +30,9 @@ import {
   workspaceOnlyGroups,
   workspaceHotZone,
 } from "./workspaces.js";
-// dispatch-r9 R1 / dispatch-r11 W2：`olderBannerVisible` 是一级提示行显隐判据；组内三态判据 `groupPageOf/groupHasOlderSessions` 同属分页纯函数面。直连叶子模块而不是经 model.js 转出（model.js 已顶 800 行模块门，见 web-modules S2）。
 import { groupHasOlderSessions, groupOlderLabel, groupPageOf, olderBannerVisible } from "./model-view.js";
-// D11（dispatch-r14 W-MULTI）：会话行多选态的视觉挂载（独立叶子模块，避免 drawer↔selection 成环）。
 import { decorateSessionRow } from "./selection-view.js";
-// dispatch-r14 W-PIN：固定会话/工作区在抽屉内稳定置顶（纯逻辑在 pins.js，对齐安卓 Pins.kt）。
 import { pinnedFirst } from "./pins.js";
-// workspace-groups-r1：工作区自定义分组（本地偏好，纯逻辑在 workspace-groups.js，对齐安卓 WorkspaceGroups.kt）。
 import {
   ALL_GROUP_TAB,
   resolveGroupTab,
@@ -51,16 +45,15 @@ import { buildEmptyGroupCard } from "./group-empty-card.js";
 import { bindLongPress } from "./anchored-popup.js";
 import { formatDateParts, relativeTimeSlot } from "./locale-format.js";
 import { appendHighlightedText } from "./search-highlight.js";
-// B-3（platform-intent-r1）：组头指示器判据在模型层叶子 model-indicator.js（A6 DOM-free）；
-// 这里只调用，并 re-export 保留既有导入方（live-status.js / 单测）兼容。
 import { groupIndicator, workspaceGroupTabIndicator } from "./model-indicator.js";
 export { groupHasActive, groupHasUnread, groupIndicator, workspaceGroupTabIndicator } from "./model-indicator.js";
 // 上行回调（打破 import 环）：这些函数住在更上层（会话生命周期 / 动作 / 弹层）的模块里，
 // 静态 import 会成环，改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
 let openSession, newSessionIn, toggleGroupMenu, toggleSessionMenu, toggleSessionSelection, cleanPlaceholders;
+let copySessionInfo;
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
-  ({ openSession, newSessionIn, toggleGroupMenu, toggleSessionMenu, toggleSessionSelection, cleanPlaceholders } = deps);
+  ({ openSession, newSessionIn, toggleGroupMenu, toggleSessionMenu, toggleSessionSelection, cleanPlaceholders, copySessionInfo } = deps);
 }
 // ---------- 抽屉搜索 ----------
 // 搜索命中判据与有界补拉纯函数在 drawer-search.js（叶子模块，node 可单测）；
@@ -263,6 +256,8 @@ function onSessionListClick(event) {
     toggleGroupMenu(groupMore);
     return;
   }
+  const copy = target.closest(".session-copy");
+  if (copy) { event.stopPropagation(); copySessionInfo(copy.dataset.id); return; }
   const more = target.closest(".session-more");
   if (more) {
     event.stopPropagation();
@@ -649,6 +644,10 @@ export function renderDrawer() {
       item.append(body, rowMore);
       // 固定会话：行尾小图钉（android SessionRow 同语义；放在 ⋮ 之前，不改变状态槽位/标题起点）。
       if (state.pinnedSessions.includes(row.id)) rowMore.before(pinMark("row-pin"));
+      const rowCopy = Object.assign(document.createElement("button"), { type: "button", className: "session-copy", textContent: "⧉", title: t("drawer.copySessionIndex") });
+      rowCopy.dataset.id = row.id;
+      rowCopy.setAttribute("aria-label", rowCopy.title);
+      rowMore.before(rowCopy);
       rows.append(item);
     }
 

@@ -25,6 +25,27 @@ export function switchDraftModel(previous, next) {
 const changes = new Map();
 export const modelChangeFor = (id) => changes.get(id);
 
+// 只记本视图中用户主动切换且尚未用于发送的模型。历史、ready 帧及工作区草稿都不能创建这个意图。
+let choice = null;
+export const explicitModel = (id) => choice?.id === id ? choice : null;
+export function rememberModel(id, provider, modelId) {
+  choice = { id, provider, modelId };
+}
+export function clearModelChoice(previous = choice) {
+  if (choice === previous) choice = null;
+}
+
+/** 普通发送和回退都等待同一个串行队列。等待中有新选择时，最后一次确认才算数。 */
+export async function waitForModel(id, initial) {
+  let pending = changes.get(id) ?? initial;
+  while (pending) {
+    const ok = await pending;
+    pending = changes.get(id);
+    if (!ok && !pending) return false;
+  }
+  return state.sessionId === id;
+}
+
 export function switchLiveModel(id, provider, modelId, onChanged) {
   const previous = changes.get(id);
   const change = (async () => {
@@ -32,6 +53,7 @@ export function switchLiveModel(id, provider, modelId, onChanged) {
     try {
       await api(endpointPath("session-model", { id }), { method: "POST", body: { provider, modelId } });
       if (state.sessionId === id) {
+        rememberModel(id, provider, modelId);
         state.session = { ...state.session, model: { provider, id: modelId } };
         if (changes.get(id) === change) {
           $("model-select").value = provider + "/" + modelId;

@@ -198,6 +198,7 @@ check(
 {
   const session = fakeSession();
   const result = await run("/model", { session });
+  check("/model 保留 id 内的斜线", (await run("/model a/b/c")).model === "a/b/c");
   const called = session.calls.map((c) => c.name).sort().join(",");
   check(
     "/model 无参 → 只读 get_state + get_available_models",
@@ -508,7 +509,7 @@ check(
 {
   const cases = [
     ["/export 参数", "invalid_command_args"],
-    ["/model a/b/c", "invalid_command_args"],
+    ["/model a//c", "invalid_command_args"],
     ["/model a b/c", "invalid_command_args"],
     ["/thinking 极高", "invalid_command_args"],
     ["/fork", "invalid_command_args"],

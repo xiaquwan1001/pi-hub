@@ -314,9 +314,9 @@ async function runModel(session, args) {
     };
   }
   if (/\s/.test(args)) throw invalidArgs("/model 只接受一个 provider/model 参数");
-  const parts = args.split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) throw invalidArgs("/model 的格式是 provider/model");
-  const [provider, modelId] = parts;
+  const [provider, ...parts] = args.split("/");
+  if (!provider || !parts.length || parts.some((part) => !part)) throw invalidArgs("/model 的格式是 provider/model");
+  const modelId = parts.join("/");
   const data = await session.command("set_model", { provider, modelId }).catch((err) => {
     throw invalidArgs(`切换模型失败：${err.message}`);
   });

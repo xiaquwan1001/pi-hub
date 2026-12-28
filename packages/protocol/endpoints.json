@@ -4873,6 +4873,12 @@
                 "nullable": true
               },
               {
+                "name": "thinkingLevel",
+                "type": "string",
+                "nullable": true,
+                "required": false
+              },
+              {
                 "name": "status",
                 "type": "string"
               },
@@ -5676,6 +5682,12 @@
                 "name": "model",
                 "type": "any",
                 "nullable": true
+              },
+              {
+                "name": "thinkingLevel",
+                "type": "string",
+                "nullable": true,
+                "required": false
               },
               {
                 "name": "status",
@@ -9046,10 +9058,11 @@
       "type": "thinking_level",
       "scope": "session",
       "clients": [
+        "web",
         "android"
       ],
       "status": "stable",
-      "summary": "pi 思考等级变化（扩展 `set_thinking_level`）；只增事件，网页端按未知类型忽略",
+      "summary": "pi 思考等级变化（扩展 `set_thinking_level` 与设置档位后广播）；两端同步会话顶栏/选择器",
       "fields": [
         {
           "name": "type",

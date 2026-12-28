@@ -19,7 +19,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
@@ -791,11 +791,13 @@ function describePlugins() {
 
 /** 非 live 会话的状态快照：形状与 live `snapshot()` 一致的最小集，全部来自会话文件/索引。 */
 function fileSessionSnapshot(entry) {
+  const selection = sessionSelection(entry.file);
   return {
     id: entry.id,
     cwd: entry.cwd,
     name: entry.name,
-    model: entry.model,
+    model: selection.model ?? entry.model,
+    thinkingLevel: selection.thinkingLevel,
     status: "idle",
     ready: false,
     isStreaming: false,
@@ -4057,8 +4059,10 @@ export function createHubServer({
             throw new HttpError(400, "provider and modelId are required", "invalid_model");
           }
           const session = await requireLive(registry, sessionId);
-          const data = await session.command("set_model", { provider: body.provider, modelId: body.modelId });
-          return json(res, 200, { model: data?.id ?? body.modelId });
+          await session.command("set_model", { provider: body.provider, modelId: body.modelId });
+          // 回完整别名（provider/id），客户端顶栏/提示才不回退成裸 id 或旧后端。
+          const model = `${body.provider}/${body.modelId}`;
+          return json(res, 200, { model });
         }
 
         // POST /v1/sessions/:id/thinking  {level}

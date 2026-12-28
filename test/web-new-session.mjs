@@ -75,7 +75,7 @@ process.on("exit", () => {
  * 断言对象 = 一份源文本集合（`--selftest` 里换成注入过旧形状的副本再跑同一套），
  * 所以这里只吃文本、不读盘。返回 `[{ name, ok, detail }]`。
  */
-function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css }) {
+function sourceChecks({ actions, sessions, composer, sessionModelMeta, drawer, dialogs, html, css }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   // 只取 newSessionIn 的函数体（`bindSessionActions` 里也有 setCreateBusy(true)，跨函数切片会假绿）
@@ -159,7 +159,8 @@ function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css 
   );
   check(
     "L2 无会话时 #model-select change 记 pendingModel（不再直接 return 丢掉选择）",
-    /if \(!state\.sessionId\) \{\s*\n\s*state\.pendingModel = `\$\{provider\}\/\$\{modelId\}`;\s*\n\s*return;\s*\n\s*\}/.test(composer),
+    composer.includes("changeSessionModel") &&
+      /if \(!state\.sessionId\) \{[\s\S]{0,160}state\.pendingModel = provider && modelId \? `\$\{provider\}\/\$\{modelId\}` : "";[\s\S]{0,160}return/.test(sessionModelMeta),
   );
 
   // H2 事件委托：行元素只写数据，监听只挂在稳定的 #session-list 上
@@ -233,9 +234,9 @@ function sourceChecks({ actions, sessions, composer, drawer, dialogs, html, css 
     /^export async function openSession\(id(?:, draftKey = draftKeyOf\(id, null\))?\) \{\n  state\.sessionId = id;/.test(openBody),
   );
   check(
-    "H4 只有 peek 段有 `state.sessionId === id` 守卫；history 段没有（残留风险，非本 bug）",
+    "H4 history 段与 peek 段都有 `state.sessionId === id` 守卫（切走后过期回包不落）",
     openBody.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);") &&
-      !/state\.items = historyToItems[\s\S]{0,200}state\.sessionId === id/.test(openBody),
+      /if \(state\.sessionId !== id\) return;\s*\n\s*const fresh = hist\?\.messages/.test(openBody),
   );
   return results;
 }
@@ -355,6 +356,7 @@ const WEB_SRC = {
   actions: fs.readFileSync(path.join(webRoot, "actions.js"), "utf8"),
   sessions: fs.readFileSync(path.join(webRoot, "sessions.js"), "utf8"),
   composer: fs.readFileSync(path.join(webRoot, "composer.js"), "utf8"),
+  sessionModelMeta: fs.readFileSync(path.join(webRoot, "session-model-meta.js"), "utf8"),
   drawer: fs.readFileSync(path.join(webRoot, "drawer.js"), "utf8"),
   dialogs: fs.readFileSync(path.join(webRoot, "dialogs.js"), "utf8"),
   html: fs.readFileSync(path.join(webRoot, "index.html"), "utf8"),

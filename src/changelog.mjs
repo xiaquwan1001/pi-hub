@@ -47,7 +47,8 @@ export function plainText(text) {
 function clip(text, max) {
   const value = String(text ?? "").trim();
   if (value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1))}…`;
+  const prefix = value.slice(0, Math.max(0, max - 1)).replace(/[\uD800-\uDBFF]$/, "");
+  return `${prefix}…`;
 }
 
 /** 段标题：第一个既不是项目符号也不是小标题的正文行（`**粗体组标题**` 就是它）。 */
@@ -147,10 +148,9 @@ export function releaseNotesFromBody(body, version) {
   const wanted = normalizeVersion(version);
   const lines = text.split(/\r?\n/);
   const entries = parseChangelog(text);
-  const hit = (wanted ? entries.find((entry) => normalizeVersion(entry.version) === wanted) : null) ?? entries[0] ?? null;
-  if (hit) {
-    return { version: wanted ?? normalizeVersion(hit.version) ?? null, date: hit.date, title: hit.title, items: hit.items };
-  }
+  // 有版本头就必须按版本匹配；不能把另一版的说明贴上当前版本号。
+  if (entries.length) return wanted ? notesForVersion(entries, wanted) : entries[0];
+  if (lines.some((line) => /^##\s+(?:未发布|unreleased)(?:\s|$)/i.test(line.trim()))) return null;
   const items = itemsOf(lines);
   const title = titleOf(lines);
   if (!items.length && !title) return null;

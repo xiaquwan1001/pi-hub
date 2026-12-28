@@ -7,11 +7,12 @@ import {
 import { ApiError, api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
-import { applyLocalLiveStatus, becomeLive, loadSessions, openSession, setSubText } from "./sessions.js";
+import { applyLocalLiveStatus, becomeLive, loadSessions, openSession } from "./sessions.js";
+import { changeSessionModel, changeSessionThinking, renderSessionModelMeta, setModelSelectorsExpanded } from "./session-model-meta.js";
 import {
   attachmentsFor, draftCwdOfKey, draftKeyOf, draftStorageKey, dropAttachmentsKey, EMPTY_ATTACHMENTS, withAttachments,
 } from "./compose.js";
-import { modelChangeFor, switchDraftModel, switchLiveModel } from "./session-model-choice.js";
+import { clearModelChoice, explicitModel, modelChangeFor, rememberModel, switchDraftModel, waitForModel } from "./session-model-choice.js";
 import { optimisticUserItem } from "./echo.js";
 import { renderDraftAttachments } from "./attachments.js";
 // 拖拽/多选附件入口接线（高亮层 + 批量 addDoc 汇总 + 目录拒绝提示）；纯判据在 attach-intake.js。
@@ -22,7 +23,7 @@ import { abortPlan } from "./model-queue.js";
 import { DRAFTS_INDEX_STORE_KEY, capDraftKeys } from "./model-drafts.js";
 import { endpointPath } from "./protocol-path.js";
 import { clearPromptMessageId, newIdempotencyKey, promptMessageId } from "./protocol-client.js";
-import { t, tError } from "./i18n.js"; import { shellUiActive } from "./platform-shell.js";
+import { t, tError } from "./i18n.js";
 import { copyText } from "./clipboard.js";
 import {
   matchModelValue, nativeHelpText, nativeModelListText, slashArgumentCandidates,
@@ -126,6 +127,7 @@ export function switchDraft(nextKey) {
     saveAttachments(previous);
   }
   switchDraftModel(previous, nextKey);
+  if (!state.sessionId) renderSessionModelMeta();
   state.draftKey = nextKey;
   // 切会话/换草稿键：旧会话的排队条不得带进新会话（dispatch-r11 W4）。
   if (previous !== nextKey) clearQueue();
@@ -336,15 +338,11 @@ export async function send() {
   try {
     // 加载命令表前记住发送来源。未建会话的工作区都没有 id，要靠草稿键区分。
     const { sessionId: sourceId, draftKey: sentDraftKey } = state;
-    let switching = modelChangeFor(sourceId);
+    const switching = modelChangeFor(sourceId);
     // 斜杠命令（D22 §3.2）：在「建会话 / 加乐观气泡」之前按命令表分流；带图/附件不当命令（不发命令请求）。
     const hasAttachments = state.images.length > 0 || state.docs.length > 0;
     const slashPlan = text && !hasAttachments ? planSlashSend(text, await loadCommands()) : planSlashSend(text, [], { hasAttachments });
-    switching = modelChangeFor(sourceId) ?? switching;
-    while (switching) {
-      if (!(await switching)) return;
-      switching = modelChangeFor(sourceId);
-    }
+    if (!(await waitForModel(sourceId, switching))) return;
     if (state.sessionId !== sourceId || state.draftKey !== sentDraftKey) return;
     if (slashPlan.action !== "prompt") {
       await runNativeSlash(slashPlan.route, input, slashPlan.text);
@@ -392,8 +390,12 @@ export async function send() {
       // E9：每条新消息一个 clientMessageId；失败重试复用同 id，成功清除（服务端短窗幂等）。
       const promptKey = promptMessageId(promptAttempt, `${id}\n${finalText}\n${body.streamingBehavior ?? ""}`);
       body.clientMessageId = promptKey;
+      const selected = explicitModel(id);
       const data = await api(endpointPath("session-prompt", { id }), { method: "POST", body });
+      clearModelChoice(selected);
       clearPromptMessageId(promptAttempt, promptKey);
+      // 首次发出后收起模型/强度选择器，为输入腾空间并防误触（顶栏模型标签可再展开）。
+      if (state.sessionId === id) setModelSelectorsExpanded(false);
       // 真的发出去才清附件（失败路径要原样还回去）：写字时那个键 + 现在这个键都清，
       // 因为 ensureSession 新建会话时键会从 `n:<cwd>` 换成新会话 id（两边都不能残留）。
       state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, sentDraftKey);
@@ -525,6 +527,8 @@ async function refreshAfterNativeStateChange(command, result) {
   }
   // 无参 `/model`：服务端回当前模型 + `list`（可选清单）；只 toast「当前模型 X」等于把清单丢了（V-2）。
   if (command === "model" && result.model) {
+    const [provider, ...parts] = result.model.split("/");
+    if (provider && parts.length) rememberModel(state.sessionId, provider, parts.join("/"));
     const select = $("model-select");
     if (![...select.options].some((o) => o.value === result.model)) {
       select.append(new Option(result.model, result.model));
@@ -773,23 +777,7 @@ export function bindComposer() {
   $("model-select").addEventListener("change", (event) => {
     const [provider, ...rest] = event.target.value.split("/");
     const modelId = rest.join("/");
-    if (!provider || !modelId) {
-      if (!state.sessionId) state.pendingModel = "";
-      return;
-    }
-    if (!state.sessionId) {
-      state.pendingModel = `${provider}/${modelId}`;
-      return;
-    }
-    return switchLiveModel(state.sessionId, provider, modelId, () =>
-      setSubText(shellUiActive() ? "" : [state.session?.cwd, `${provider}/${modelId}`].filter(Boolean).join(" · ")));
+    return changeSessionModel({ provider, modelId, onChanged: (id) => loadThinking?.(id).catch(() => {}) });
   });
-  $("thinking-select").addEventListener("change", async (event) => {
-    if (!state.sessionId) return;
-    try {
-      await api(endpointPath("session-thinking-set", { id: state.sessionId }), { method: "POST", body: { level: event.target.value } });
-    } catch (err) {
-      toast(t("composer.switchThinkingFailed", { message: tError(err) }));
-    }
-  });
+  $("thinking-select").addEventListener("change", (event) => changeSessionThinking(event.target.value));
 }

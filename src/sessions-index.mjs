@@ -162,8 +162,17 @@ export function isMeaningfulLiveSession(row) {
  * 空会话（刚建、还没发过一句话）只有 `session`/`model_change` 之类的元数据行，
  * 客户端据此隐藏「没真的聊过」的会话行。
  */
+/** `model_change` 记录里的模型 → 客户端统一的字符串别名（provider/id；缺 provider 时退化为 id）。 */
+export function modelChangeAlias(rec) {
+  const obj = rec?.model && typeof rec.model === "object" ? rec.model : null;
+  const provider = (typeof rec?.provider === "string" ? rec.provider : null) ?? obj?.provider ?? null;
+  const id = obj?.id ?? rec?.modelId ?? (typeof rec?.model === "string" ? rec.model : null);
+  if (!id) return null;
+  return provider ? `${provider}/${id}` : String(id);
+}
+
 function parseHead(text) {
-  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null };
+  const meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, thinkingLevel: null, hasMessage: false, parentSessionId: null };
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let rec;
@@ -179,7 +188,10 @@ function parseHead(text) {
       // pi 原生派生关系（TUI 的 fork/handoff 写父会话文件绝对路径）；hub spawn 的会话没有这个键。
       meta.parentSessionId = parentSessionIdOf(rec.parentSession);
     } else if (rec.type === "model_change") {
-      meta.model = rec.model?.id ?? rec.modelId ?? meta.model;
+      const alias = modelChangeAlias(rec);
+      if (alias) meta.model = alias;
+    } else if (rec.type === "thinking_level_change") {
+      if (typeof rec.thinkingLevel === "string" && rec.thinkingLevel) meta.thinkingLevel = rec.thinkingLevel;
     } else if (rec.type === "session_info") {
       if (rec.name) meta.name = rec.name;
     } else if (rec.type === "message") {
@@ -203,7 +215,6 @@ function parseHead(text) {
       // 标题只用**首条**非空用户消息（用户 2026-12-12 报障：未命名会话的标题变成了每轮最新那句话的开头，
       // 列表标题每轮都在变）。头部窗口里后续 user 消息一律不覆盖已记下的首条；纯空白不算一句。
       if (trimmed && !meta.preview) meta.preview = trimmed.slice(0, PREVIEW_MAX);
-      if (meta.name && meta.id) break;
     }
   }
   return meta;
@@ -281,7 +292,7 @@ function parseTailStatus(tail) {
 function readFileMeta(file, stat) {
   const cached = fileCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.meta;
-  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, hasMessage: false, parentSessionId: null, lastStatus: "done" };
+  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, thinkingLevel: null, hasMessage: false, parentSessionId: null, lastStatus: "done" };
   try {
     meta = parseHead(readHead(file));
     // preview 是客户端「未命名会话」的标题（**首条**用户消息，见 parseHead）：小窗口没见到用户消息时
@@ -293,6 +304,7 @@ function readFileMeta(file, stat) {
       if (!meta.id && big.id) meta.id = big.id;
       if (!meta.cwd && big.cwd) meta.cwd = big.cwd;
       if (!meta.model && big.model) meta.model = big.model;
+      if (!meta.thinkingLevel && big.thinkingLevel) meta.thinkingLevel = big.thinkingLevel;
       if (!meta.parentSessionId && big.parentSessionId) meta.parentSessionId = big.parentSessionId;
       // 大窗口里见到过 message 记录就不能再判「空会话」（首条用户消息落得很晚的文件）
       if (big.hasMessage) meta.hasMessage = true;
@@ -306,6 +318,27 @@ function readFileMeta(file, stat) {
   }
   fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
   return meta;
+}
+
+/** 仅详情读取活动分支，绝不为列表扫描整份日志。大文件与窗口历史一样限制尾窗。
+ * 不能只看文件头：回退后 model_change 可能留在旁支，新叶的 assistant 才是实际应答模型。 */
+export function sessionSelection(file) {
+  const result = { model: null, thinkingLevel: null };
+  if (!file) return result;
+  try {
+    const stat = fs.statSync(file);
+    const meta = readFileMeta(file, stat);
+    if (meta.selection) return meta.selection;
+    const records = parseRecords(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
+    for (const entry of activeHistoryRecords(records)) {
+      if (entry.type === "model_change") result.model = modelChangeAlias(entry) ?? result.model;
+      if (entry.type === "message" && entry.message?.role === "assistant") result.model = modelChangeAlias(entry.message) ?? result.model;
+      if (entry.type === "thinking_level_change" && entry.thinkingLevel) result.thinkingLevel = entry.thinkingLevel;
+    }
+    if (stat.size > TAIL_RETRY_BYTES) result.thinkingLevel ??= meta.thinkingLevel;
+    meta.selection = result;
+  } catch { /* 文件已被删除或重写 */ }
+  return result;
 }
 
 /**

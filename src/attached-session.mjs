@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -212,13 +212,15 @@ export class AttachedSession {
     this.messageIndex = 0;
     /** toolCallId -> 声明它的 assistant 块位置（toolResult 记录 → tool_end 靠它归位，前端不按到达序猜）。 */
     this.toolBlocks = new Map();
+    const selection = sessionSelection(this.sessionFile);
     this.state = {
       status: "idle",
       isStreaming: false,
       isCompacting: false,
       sessionFile: this.sessionFile,
       sessionName: this.name,
-      model: this.model,
+      model: selection.model ?? this.model,
+      thinkingLevel: selection.thinkingLevel,
       messageCount: 0,
     };
     /** 最后一条树记录（肉眼可见的 leaf）：下一记录的 `parentId` 不等于它就说明桌面端换叶了（见 `#noteTreeRecord`）。 */
@@ -526,6 +528,13 @@ export class AttachedSession {
    * 算法见 `docs/archive/attach-echo-r1/PLAN.md` §3。
    */
   #emitRecord(rec) {
+    if (rec?.type === "thinking_level_change" && rec.thinkingLevel) {
+      this.state.thinkingLevel = rec.thinkingLevel;
+      this.emit({ type: "thinking_level", level: rec.thinkingLevel });
+    }
+    if (rec?.type === "model_change" || rec?.message?.role === "assistant") {
+      this.state.model = modelChangeAlias(rec.message ?? rec) ?? this.state.model;
+    }
     if (!rec || rec.type !== "message" || !rec.message) return;
     // 同一条落盘记录只发一次：重复的 rec.id 直接丢弃（不 emit、不动 turnIndex/messageIndex/
     // messageCount/state）。缺 rec.id 的旧格式保持旧行为 —— 不编造键，否则会把消息静默吞掉。
@@ -739,6 +748,7 @@ export class AttachedSession {
       cwd: this.cwd,
       sessionName: this.name,
       model: this.state.model,
+      thinkingLevel: this.state.thinkingLevel,
       messageCount: this.state.messageCount,
       isStreaming: this.state.isStreaming,
     };
@@ -825,6 +835,7 @@ export class AttachedSession {
       name: this.name,
       firstUserText: this.firstUserText,
       model: this.state.model,
+      thinkingLevel: this.state.thinkingLevel,
       status: this.state.status,
       ready: this.ready,
       isStreaming: this.state.isStreaming,

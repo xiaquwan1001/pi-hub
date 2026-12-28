@@ -129,6 +129,9 @@ const WEB_MODULES = [
   "scroll-prepend.js",
   "progress-view.js",
   "session-index.js",
+  // 会话模型展示/变更拆出的叶子模块（sessions/composer/actions 门 800 行上限）。
+  "session-model-meta.js",
+  "session-apply.js",
 ];
 const app = WEB_MODULES.map((name) => read(`web/${name}`)).join("\n");
 /** 中文键表（suite-decouple-ui-i18n-r1 I18NW1）：源码里的文案全在键表里，断言同时核「键被引用」与「zh 值逐字」。
@@ -997,7 +1000,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check(
     "行内编辑点发送才同会话 rewindSessionAt（/tree <entryId>），随后同会话 prompt",
     /export async function submitInlineEdit\(\)/.test(app) &&
-      /rewindSessionAt\(\{ id: edit\.sessionId \?\? state\.sessionId, entryId: plan\.entryId \}\)/.test(app) &&
+      app.includes("const id = edit.sessionId ?? state.sessionId;") && app.includes("rewindSessionAt({ id, entryId: plan.entryId })") &&
       /endpointPath\("session-prompt", \{ id \}\)/.test(app),
   );
   check(
@@ -3831,11 +3834,11 @@ function r13AttWiringChecks({ attach: a, composer: co, inlineEdit: ie, sessions:
     ie.slice(ie.indexOf("const bodyText = split.text.trim();"), ie.indexOf("edit.sendBtn.disabled = true;")),
   );
   add(
-    "U2 行内编辑失败语义：回滚失败保留编辑框/文本/附件（先 if (!done) return，成功后才 restoreAndClear）",
-    ie.includes("if (!done) {") &&
+    "U2 行内编辑失败语义：回滚失败保留编辑框/文本/附件（先 if (!done || !(await waitForModel(id))) return，成功后才 restoreAndClear）",
+    ie.includes("if (!done || !(await waitForModel(id))) {") &&
       ie.includes("edit.sendBtn.disabled = false;") &&
       ie.includes("edit.cancelBtn.disabled = false;") &&
-      ie.indexOf("if (!done) {") < ie.indexOf("restoreAndClear(item);"),
+      ie.indexOf("if (!done || !(await waitForModel(id))) {") < ie.indexOf("restoreAndClear(item);"),
   );
   add(
     "U2 401/403 / 无路径分支文案确定：运维授权/受保护路径/老 📎 只有文件名各给确定文案",
@@ -4921,7 +4924,7 @@ function r12w2Checks(src) {
   );
   sink(
     "§1.2e 行内编辑发送才同会话 /tree <entryId> 回滚并发送编辑后文本（当前会话不变、旧内容视图消失）",
-    /rewindSessionAt\(\{ id: edit\.sessionId \?\? state\.sessionId, entryId: plan\.entryId \}\)/.test(inlineEdit) &&
+    inlineEdit.includes("const id = edit.sessionId ?? state.sessionId;") && inlineEdit.includes("rewindSessionAt({ id, entryId: plan.entryId })") &&
       /endpointPath\("session-prompt", \{ id \}\)/.test(inlineEdit) &&
       /restoreAndClear\(item\)/.test(inlineEdit) &&
       /\.refs\.bubble\.hidden = true;/.test(inlineEdit) &&

@@ -68,6 +68,7 @@ export const EN = {
   "drawer.groupCollapse": "Collapse {group}",
   "drawer.newBadgeTitle": "Newly appeared session",
   "drawer.rowMore": "{name} more actions",
+  "drawer.copySessionIndex": "Copy session index",
   "drawer.showAll": "Show all {count} sessions",
   "drawer.jumpTo": "Jump to {id}",
   "drawer.openParent": "Open parent session {id}",

@@ -823,12 +823,12 @@ check(
       html.includes('id="drawer-conn-dot"'),
   );
   check(
-    "T14 细化 index.html：＋ 面板补齐 用量/插件 两行（checkbox+label，i18n 键复用 composer.panel.*；仍无新增 button）",
+    "T14 细化 index.html：＋ 面板补齐 用量/子代理/插件 三行（checkbox+label，i18n 键复用 composer.panel.*；仍无新增 button）",
     composerRow.includes('id="panel-usage-trigger"') &&
       composerRow.includes('id="panel-plugins-trigger"') &&
       composerRow.includes('data-i18n="composer.panel.usage"') &&
       composerRow.includes('data-i18n="composer.panel.plugins"') &&
-      !composerRow.includes('id="panel-subagent-trigger"') &&
+      composerRow.includes('id="panel-subagent-trigger"') &&
       !/<button[^>]*panel-/.test(composerRow),
   );
   const shellMobile = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
@@ -1061,7 +1061,7 @@ check(
       fs.readFileSync(path.join(WEB, "platform-shell.js"), "utf8").includes('return shellUiActive() && text === "pi hub" ? "Pi" : text;') &&
       shellMobileSrc.includes('#btn-shell-compact') && shellMobileSrc.includes('t("topbar.compact")') &&
       shellMobileSrc.includes('addEventListener("pointerdown"') &&
-      fs.readFileSync(path.join(WEB, "sessions.js"), "utf8").includes("shellDisplayTitle(title)"),
+      fs.readFileSync(path.join(WEB, "session-apply.js"), "utf8").includes("shellDisplayTitle(title)"),
   );
   check(
     "P1-2/P1-3：隐藏用户气泡常驻 .msg-tools；助手操作行薄壳补「转发」（pointerdown 不破 A12）；回复 meta 补「模型 <name>」「耗时」前缀",

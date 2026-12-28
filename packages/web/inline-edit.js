@@ -12,6 +12,8 @@ import { optimisticUserItem } from "./echo.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { mergeUserAttachments, renderDraftAttachments, splitAttachments } from "./attachments.js";
 import { abortRunAndWait, rewindSessionAt } from "./actions.js";
+import { clearModelChoice, explicitModel, waitForModel } from "./session-model-choice.js";
+import { setModelSelectorsExpanded } from "./session-model-meta.js";
 import { saveDraft, setStreamingUi } from "./composer.js";
 import { REWIND_BUSY_HINT, planInlineEdit, planInlineSubmit } from "./rewind-pending.js";
 import { draftRecordKey, draftSourceHash, draftStatus } from "./model-drafts.js";
@@ -20,6 +22,25 @@ import { t } from "./i18n.js";
 
 /** 内容编辑草稿的写入去抖（与安卓 300ms 同值；停止打字 300ms 后崩溃最多丢 300ms 的输入）。 */
 const DRAFT_SAVE_DEBOUNCE_MS = 300;
+
+/** 行内编辑框最大高度占视口比例（超出后内部滚动，长文本默认全展开）。 */
+const INLINE_MAX_VIEWPORT_RATIO = 0.6;
+
+/** 行内编辑 textarea 随内容自增高（到视口上限后内部滚动）；jsdom 量不到 scrollHeight 时交回 CSS min-height。 */
+function autosizeInlineInput(textarea) {
+  if (!textarea?.style) return;
+  textarea.style.height = "auto";
+  const viewportHeight = Number(globalThis.innerHeight) || 800;
+  const maxHeight = Math.max(140, Math.floor(viewportHeight * INLINE_MAX_VIEWPORT_RATIO));
+  const contentHeight = Number(textarea.scrollHeight) || 0;
+  if (!contentHeight) {
+    textarea.style.height = "";
+    textarea.style.overflowY = "";
+    return;
+  }
+  textarea.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+  textarea.style.overflowY = contentHeight > maxHeight ? "auto" : "hidden";
+}
 
 /** 当前行内编辑态：`{ item, kind, recordKey, entryId, sessionId, editor, textarea, sendBtn, cancelBtn, attachments, ... }` 或 null。 */
 let active = null;
@@ -197,6 +218,7 @@ function startInlineEditWithKind(item, kind) {
   const restored = restoreEditDraft(recordKey, kind, sessionId, plan.entryId, split.text, sourceAtts);
   const attachments = restored.attachments;
 
+  setModelSelectorsExpanded(true);
   target.editing = true;
   target.refs.bubble.hidden = true;
   if (target.refs.tools) target.refs.tools.hidden = true;
@@ -297,7 +319,10 @@ function startInlineEditWithKind(item, kind) {
   renderEditAttachments();
   active = edit;
 
-  textarea.addEventListener("input", () => schedulePersist());
+  textarea.addEventListener("input", () => {
+    autosizeInlineInput(textarea);
+    schedulePersist();
+  });
   cancelBtn.addEventListener("click", () => cancelInlineEdit());
   sendBtn.addEventListener("click", () => submitInlineEdit());
   textarea.addEventListener("keydown", (event) => {
@@ -336,6 +361,7 @@ function startInlineEditWithKind(item, kind) {
 
   if (target.refs.tools?.parentElement === target.el) target.el.insertBefore(editor, target.refs.tools);
   else target.el.append(editor);
+  autosizeInlineInput(textarea);
   textarea.focus?.();
   return true;
 }
@@ -346,7 +372,7 @@ function startInlineEditWithKind(item, kind) {
  */
 export async function submitInlineEdit() {
   const edit = activeEdit();
-  if (!edit) return false;
+  if (!edit || edit.sendBtn.disabled) return false;
   const raw = edit.textarea.value;
   const split = splitAttachments(raw);
   // 提交时的附件 = 编辑区剩下的卡片 + 正文里手打的 `[附件]` 尾注（同路径去重：卡片先、尾注后）。
@@ -401,8 +427,10 @@ export async function submitInlineEdit() {
       return false;
     }
   }
-  const done = await rewindSessionAt({ id: edit.sessionId ?? state.sessionId, entryId: plan.entryId });
-  if (!done) {
+  const id = edit.sessionId ?? state.sessionId;
+  edit.persistNow?.();
+  const done = await rewindSessionAt({ id, entryId: plan.entryId });
+  if (!done || !(await waitForModel(id))) {
     // 回滚失败：编辑框与文本原样保留（可再试/取消），不发 prompt
     edit.sendBtn.disabled = false;
     edit.cancelBtn.disabled = false;
@@ -411,8 +439,7 @@ export async function submitInlineEdit() {
   // 回滚成功：历史已按活动路径重画，旧内容从视图消失；清掉编辑态（DOM 已随重画消失）
   const item = edit.item;
   restoreAndClear(item);
-  const id = state.sessionId ?? done;
-  if (!id) return false;
+  const selected = explicitModel(id);
   const echoItem = optimisticUserItem(finalText);
   state.items.push(echoItem);
   appendItemEl(echoItem);
@@ -420,6 +447,7 @@ export async function submitInlineEdit() {
   scrollToBottom();
   try {
     const data = await api(endpointPath("session-prompt", { id }), { method: "POST", body: { text: finalText } });
+    clearModelChoice(selected);
     if (data?.disposition === "queued") {
       if (echoItem.pending !== false) removeItem(echoItem);
       toast(t("composer.queued"));
@@ -429,7 +457,7 @@ export async function submitInlineEdit() {
   } catch (err) {
     // /tree 成功但 prompt 失败：文本写回 composer 草稿 + 删 edit record（避免同一段字两份）
     if (edit.recordKey) dropDraftEdit(edit.recordKey);
-    if (state.draftKey) saveDraft(state.draftKey, finalText);
+    if (state.sessionId === id && state.draftKey) saveDraft(state.draftKey, finalText);
     removeItem(echoItem);
     showError(t("composer.sendFailed", { message: err.message }));
     return false;

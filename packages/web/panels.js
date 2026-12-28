@@ -6,7 +6,7 @@ import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
 import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
-import { applySession, loadSessions, openSession, postSessionInactive } from "./sessions.js";
+import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
 import { renderAttachments, renderSendMode } from "./composer.js";
 import { firstRunGuide, firstRunGuideView } from "./model-firstrun.js";
@@ -45,7 +45,6 @@ import {
   subagentPanelView,
   subagentStatusView,
   THEME_CHOICES,
-  thinkingLevelLabel,
   updateBannerView,
 } from "./model.js";
 
@@ -58,27 +57,7 @@ export function link(deps) {
   ({ anchoredMenu, closeAnchoredMenu, openMenuAt } = deps);
 }
 
-export async function loadThinking(id) {
-  // 必须先问 /state：/thinking 走 requireLive 会 spawn 非 live 会话（为读档位起进程不划算），保持串行。
-  const info = await api(endpointPath("session-state", { id })).catch(() => null);
-  if (state.sessionId !== id) return; // 旧快照不能覆盖新草稿的选择
-  // 非 live 会话不会收到 SSE ready 帧，模型/工作区展示靠这里补（已打开会话幂等）。
-  if (info?.state) applySession(info.state);
-  const live = info?.live === true;
-  const data = live ? await api(endpointPath("session-thinking-get", { id })) : await api(endpointPath("thinking-defaults"));
-  state.levels = data?.levels ?? [];
-  state.level = data?.level ?? null;
-  const select = $("thinking-select");
-  select.textContent = "";
-  for (const level of state.levels) {
-    const option = document.createElement("option");
-    // value 保持原始 level（POST /thinking 认它）；只把 label 本地化成 关/极简/低/中/高
-    option.value = level;
-    option.textContent = thinkingLevelLabel(level);
-    select.append(option);
-  }
-  if (state.level) select.value = state.level;
-}
+export { loadThinking } from "./session-apply.js";
 
 // ---------- 设置面（X4：字号 / 主题 / 本地缓存 / 服务端地址） ----------
 

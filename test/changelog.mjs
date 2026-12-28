@@ -92,6 +92,10 @@ check("normalizeVersion 去 v、拒绝非 semver", normalizeVersion("v1.2.3") ==
 {
   const withHeader = releaseNotesFromBody("## v0.14.0 — 2026-12-07\n\n**主题**\n- 条目一\n- 条目二", "0.14.0");
   check("release body 带 ## vX 头 → 按段解析", withHeader?.version === "0.14.0" && withHeader.items.length === 2 && withHeader.title === "主题", JSON.stringify(withHeader));
+  check("有版本头但缺指定版本时不冒用其他版条目", releaseNotesFromBody(FIXTURE, "0.3.0") === null);
+  check("指定版本不在首段时选对版本", releaseNotesFromBody(FIXTURE, "v0.1.0")?.items[0] === "老版本条目");
+  check("仅有未发布段时不把草稿当发布正文", releaseNotesFromBody("## 未发布\n- 草稿", "0.3.0") === null);
+
   const plain = releaseNotesFromBody("### What's Changed\n\n- 修了 A\n- 修了 B\n", "0.14.0");
   check("release body 只是普通正文 → 整篇一段", plain?.version === "0.14.0" && plain.items.length === 2, JSON.stringify(plain));
   check("空 body → null（契约 null = 没取到）", releaseNotesFromBody("", "0.14.0") === null && releaseNotesFromBody(null, "0.14.0") === null);
@@ -105,6 +109,9 @@ check("normalizeVersion 去 v、拒绝非 semver", normalizeVersion("v1.2.3") ==
   check("行内带项目符号前缀", formatChangelogLines(notes)[0] === "  · 一", formatChangelogLines(notes)[0]);
   check("maxItems 可调", formatChangelogLines(notes, { maxItems: 2 }).length === 2);
   check("没有 notes 时为空数组", formatChangelogLines(null).length === 0 && formatChangelogLines({ items: [] }).length === 0);
+  const clipped = formatChangelogLines({ items: ["a🎉bc"] }, { maxChars: 3 })[0];
+  check("截断不能留下半个 UTF-16 代理对", clipped === "  · a…");
+
   const longLine = formatChangelogLines({ items: ["很长".repeat(100)] }, { maxChars: 20 })[0];
   check("maxChars 只影响终端显示宽度（≤20 + 省略号）", longLine.length <= 24 && longLine.endsWith("…"), String(longLine.length));
 }

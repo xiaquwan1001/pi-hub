@@ -48,7 +48,25 @@ try {
   assert.equal(resumed.status, 201);
   assert.equal(hub.registry.get(resumeId).model, null);
   assert.equal(trace().some((c) => c.type === "set_model"), false);
+  // 已有会话主动切换与回退后重新确认共用一个入口，不能被初始模型/同名后端覆盖。
+  const activate = () => post(`/${resumeId}/model`, { provider: selected.provider, modelId: selected.id });
+  assert.equal((await activate()).status, 200);
+  assert.equal((await activate()).status, 200);
+  assert.deepEqual(hub.registry.get(resumeId).snapshot().model, selected);
+  assert.equal((await post(`/${resumeId}/prompt`, { text: "edited" })).status, 200);
+  assert.deepEqual(trace().find((c) => c.type === "prompt").model, selected);
+  assert.equal(trace().filter((c) => c.type === "set_model").length, 1);
   hub.registry.get(resumeId).stop();
+  const { sessionSelection } = await import("../src/sessions-index.mjs");
+  const file = path.join(cwd, "tree.jsonl");
+  fs.writeFileSync(file, [
+    { type: "model_change", id: "a", parentId: null, provider: "original", modelId: "group/model" },
+    { type: "thinking_level_change", id: "b", parentId: "a", thinkingLevel: "low" },
+    { type: "thinking_level_change", id: "c", parentId: "b", thinkingLevel: "high" },
+    { type: "message", id: "d", parentId: "c", message: { role: "user", content: "x".repeat(80000) } },
+    { type: "message", id: "e", parentId: "b", message: { role: "assistant", provider: "chosen", model: "group/model" } },
+  ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  assert.deepEqual(sessionSelection(file), { model: "chosen/group/model", thinkingLevel: "low" });
   // registry 在 start 完成前就可见；直接并发投递也不能越过模型确认。
   fs.writeFileSync(log, "");
   const { LiveSession } = await import("../src/pi-session.mjs");

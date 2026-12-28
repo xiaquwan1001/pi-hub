@@ -20,7 +20,8 @@
         "mode": "all",
         "hubExtensions": true,
         "controllable": true
-      }
+      },
+      "thinkingLevel": "medium"
     },
     "live": true
   }

@@ -487,6 +487,7 @@ if [ "$MODE" = "all" ]; then
   # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
   run_step "web-render" 300 node "$HUB/test/web-render.mjs"
   # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
+  run_step "web-rewind" 120 node "$HUB/test/web-rewind.mjs"
   run_step "web-drafts" 300 node "$HUB/test/web-drafts.mjs"
   run_step "web-drafts:selftest" 300 node "$HUB/test/web-drafts.mjs" --selftest
   # 新建会话「按一次没反应/必须按两次」（dispatch-r3 WN2）：真 Firefox + 真抽屉，缺 Firefox ⇒ 77

@@ -6,6 +6,8 @@ import { confirmDialog } from "./confirm-dialog.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
 import { applyPeek, closeAttachmentOverlays, loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
+import { explicitModel, waitForModel } from "./session-model-choice.js";
+import { resetSessionModelUi, restoreRewindModel, setModelSelectorsExpanded } from "./session-model-meta.js";
 import { autosize, dropDraftAttachments, hideSlash, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
 import { clearAgentBadge, reclaimSessionSlot, refreshLiveSettings } from "./panels.js";
 import { draftCwdOfKey, draftKeyOf, draftStorageKey } from "./compose.js";
@@ -20,9 +22,7 @@ import { clearFoldMemory } from "./fold-memory.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import { endpointPath } from "./protocol-path.js";
 import { exportFallbackName, exportMime, openExportFormatMenu } from "./export-menu.js";
-// D11（dispatch-r14 W-MULTI）：会话行 ⋮ 菜单「多选（选择会话）」进入会话多选态。
 import { startSessionSelection } from "./selection.js";
-// dispatch-r14 W-PIN：固定会话（本地 prefs 有序列表）+「压缩前历史」只读视图入口。
 import { serializePinned, togglePinned } from "./pins.js";
 import { sessionActionIds } from "./model-actions.js";
 import { composerPanelItems } from "./model-composer-panel.js";
@@ -31,8 +31,6 @@ import { mergeWorkspaceList, parsePathList, serializePathList } from "./workspac
 import { t } from "./i18n.js";
 import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
-// 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
-// 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
 let closeAnchoredMenu, sessionMenuTarget, setSidebarCollapsed, showDrawer, closeDrawer;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
@@ -45,10 +43,8 @@ export function link(deps) {
   closeDrawer,
 } = deps);
 }
-/** B-11（U1=B）：输入区「＋」面板项表快照；web 本轮不补面板 UI，项表留作跨端契约（见 model-composer-panel.js）。 */
 export const COMPOSER_PANEL_ITEM_IDS = Object.freeze(composerPanelItems());
 
-// ---------- 分叉 / 导出 ----------
 /**
  * 这条消息之前最后一个 user 消息的序号（0 基，即 fork 的 `userIndex`）。
  * **窗口内下标**：`state.items` 只是分页已载入的那一段（`historyRaw`/`historyTotal`），历史没翻全时会比会话内全局下标小；只有 `forkAnchorFor` 在历史完整守卫后才敢调它。
@@ -196,7 +192,6 @@ let lastRewindFailure = "";
 let lastRewindOutcomeState = null;
 /** 上一次回退失败的服务端原因（空串 = 成功或尚未调用）。 */
 export function lastRewindError() { return lastRewindFailure; }
-/** 上一次 rewindSessionAt 的响应摘要（unchanged/text/warnings）。 */
 export function lastRewindOutcome() { return lastRewindOutcomeState; }
 
 /**
@@ -208,6 +203,8 @@ export async function rewindSessionAt({ id = state.sessionId, entryId = "", fill
   if (!id) return null;
   const anchor = String(entryId ?? "");
   if (!anchor) { showError(t("actions.rewindNoEntryId")); return null; }
+  if (!(await waitForModel(id))) return null;
+  const selected = explicitModel(id);
   let data = null;
   try {
     data = await api(endpointPath("session-command", { id }), { method: "POST", body: { text: `/tree ${anchor}` } });
@@ -219,7 +216,10 @@ export async function rewindSessionAt({ id = state.sessionId, entryId = "", fill
     return null;
   }
   const outcome = { unchanged: data?.unchanged === true, text: typeof data?.text === "string" ? data.text : null, warnings: Array.isArray(data?.warnings) ? data.warnings : [] };
+  if (state.sessionId !== id) return null;
   lastRewindOutcomeState = outcome;
+  setModelSelectorsExpanded(true);
+  if (selected && !outcome.unchanged && !(await restoreRewindModel(id, selected))) return null;
   if (fillEditor) {
     const fill = planRewindEditorFill({
       currentText: $("prompt")?.value ?? "",
@@ -235,7 +235,7 @@ export async function rewindSessionAt({ id = state.sessionId, entryId = "", fill
     // 换叶已在服务端生效：历史刷新失败只提示，不让用户重试（重试同一锚点会因已不在活动分支而 400）
     toast(t("actions.rewindRefreshFailed", { message: err.message }));
   }
-  return id;
+  return state.sessionId === id ? id : null;
 }
 
 /** 回滚后按活动路径重拉历史并重画（不换会话）；`keepLive: false` 丢弃本页 SSE 旧分支 live 项。 */
@@ -422,7 +422,7 @@ export function resetNewDraft(cwd) {
   stopStream();
   stopLease();
   state.sessionId = null;
-  state.session = null;
+  resetSessionModelUi({ expanded: true });
   state.items = [];
   state.byKey.clear();
   state.cardByCallId.clear();
@@ -620,7 +620,7 @@ export async function resetSessionView() {
   stopLease();
   state.sessionId = null; closeAttachmentOverlays();
   $("session-actions").hidden = sessionActionIds(false).length === 0;
-  state.session = null;
+  resetSessionModelUi({ expanded: true });
   state.items = [];
   state.byKey.clear();
   state.cardByCallId.clear();
@@ -690,10 +690,7 @@ export function togglePinSession(id = state.sessionId) {
 }
 
 /** 会话动作：新建表单提交、顶栏直达条、会话行 ⋮ 菜单项、删除会话（由 app.js#wire 调用）。 */
-/**
- * 复制会话的索引信息（顶栏 ⋯ 对当前会话；会话行 ⋮ 对该行 id）：原版 TUI 的 resume 命令 + 标题/工作目录。
- * 只拉 `/state` 补缺字段（任意会话 id 也可取标题/cwd），失败退回页面已有快照。
- */
+/** 复制指定行或当前会话的 resume 命令、标题与工作目录。 */
 export async function copySessionInfo(id = state.sessionId) {
   if (!id) {
     toast(t("actions.copySessionInfoFailed"));

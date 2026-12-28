@@ -13,6 +13,7 @@
 import { $, STORE_KEYS, state, store } from "./state.js";
 import { SESSION_DELETED_NOTE, removeSessionRow } from "./model-delete.js";
 import { setStreamingUi } from "./composer.js";
+import { resetSessionModelUi } from "./session-model-meta.js";
 import { renderMessages } from "./messages.js";
 import { stopLease, stopStream } from "./net.js";
 import { renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
@@ -25,7 +26,7 @@ export function resetToEmptyView() {
   stopStream();
   stopLease();
   state.sessionId = null;
-  state.session = null;
+  resetSessionModelUi({ expanded: true });
   state.items = [];
   state.byKey.clear();
   state.cardByCallId.clear();

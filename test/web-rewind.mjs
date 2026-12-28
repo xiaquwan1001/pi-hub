@@ -180,10 +180,10 @@ globalThis.window = {
   location: { href: "http://127.0.0.1/", origin: "http://127.0.0.1" },
   localStorage: localStorageStub,
 };
-globalThis.fetch = (urlPath, opts = {}) => {
+globalThis.fetch = async (urlPath, opts = {}) => {
   const url = String(urlPath);
   requests.push({ url, method: opts.method ?? "GET", body: opts.body ?? null });
-  const { status, body } = route(url, opts);
+  const { status, body } = await route(url, opts);
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
@@ -227,6 +227,7 @@ async function makeHarness(webRoot) {
   const composer = await import(url("composer.js"));
   const actions = await import(url("actions.js"));
   const dialogs = await import(url("dialogs.js"));
+  const modelUi = await import(url("session-model-meta.js"));
   const rewind = await import(url("rewind-pending.js"));
   const inlineEdit = await import(url("inline-edit.js"));
   const rewindAny = await import(url("rewind-points.js"));
@@ -272,7 +273,7 @@ async function makeHarness(webRoot) {
   composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
   dialogs.bindDialogs();
 
-  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, rewind, inlineEdit, rewindAny, rewindEntry, picker, modelBlocks, webRoot, node };
+  return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, modelUi, rewind, inlineEdit, rewindAny, rewindEntry, picker, modelBlocks, webRoot, node };
 }
 
 /** 给 user 项造最小 DOM 壳（bubble + tools），供行内编辑原地替换。 */
@@ -434,6 +435,49 @@ async function w2(h) {
   h.node("prompt").value = "第三条";
   await h.composer.send();
   check("W2 之后的普通发送不再 /command", commandRequests().length === 1 && forkRequests().length === 0, `command=${commandRequests().length} fork=${forkRequests().length}`);
+}
+
+async function w2Model(h) {
+  const select = h.node("model-select");
+  select.options = [{ value: "old/group/m" }, { value: "new/group/m" }];
+  for (const mode of ["ok", "switch-failed", "restore-failed", "leave"]) {
+    seed(h);
+    h.modelUi.resetSessionModelUi({ expanded: false });
+    h.state.session = { id: "s1", model: "old/group/m" };
+    let backend = "old", calls = 0, sent = null;
+    const pending = Promise.withResolvers();
+    route = async (url, opts) => {
+      if (url.endsWith("/model")) {
+        if (++calls === 1) await pending.promise;
+        if (mode === "switch-failed" || (calls === 2 && mode === "restore-failed")) return { status: 400, body: { error: "invalid_model" } };
+        const { provider, modelId } = JSON.parse(opts.body);
+        backend = provider + "/" + modelId;
+        return { status: 200, body: { model: backend } };
+      }
+      if (isCommandUrl(url)) {
+        backend = "old/group/m"; // 模拟宿主换叶重载旧选择
+        if (mode === "leave") h.state.sessionId = "s2";
+      }
+      if (url.endsWith("/prompt")) sent = backend;
+      return okRoute(url);
+    };
+    const user = h.state.items[0];
+    await h.dialogs.runMsgAction("rewind", user);
+    check("W2 编辑时展开选择器 " + mode, h.node("composer-model-toggle").checked);
+    const parts = partsOf(editorOf(user));
+    parts.textarea.value = "改过的提问";
+    const switching = h.modelUi.changeSessionModel({ provider: "new", modelId: "group/m" });
+    const sending = h.inlineEdit.submitInlineEdit();
+    await flush();
+    check("W2 选模型后立即发送不能抢跑 " + mode, !commandRequests().length && !promptRequests().length);
+    pending.resolve();
+    await switching;
+    const done = await sending;
+    if (mode === "ok") check("W2 换叶恢复用户明确选择，同名不同 provider 以新选择真正发送一次", done && sent === "new/group/m" && promptRequests().length === 1 && select.value === sent);
+    else check("W2 失败/切走不向旧模型或其它会话发送 " + mode, !done && !sent && (mode !== "switch-failed" || (commandRequests().length === 0 && parts.textarea.value === "改过的提问" && !parts.send.disabled)));
+    h.inlineEdit.cancelInlineEdit();
+    h.modelUi.resetSessionModelUi();
+  }
 }
 
 async function w2Live(h) {
@@ -978,10 +1022,10 @@ function pureChecks(h) {
   );
   check(
     "静态：提交路径 = 同会话 rewindSessionAt（/tree entryId）→ 同会话 prompt，保持当前会话",
-    /const done = await rewindSessionAt\(\{ id: edit\.sessionId \?\? state\.sessionId, entryId: plan\.entryId \}\)/.test(inlineSrc) &&
-      /endpointPath\("session-prompt", \{ id \}\)/.test(inlineSrc) &&
-      /if \(!done\)/.test(inlineSrc) &&
-      /const id = state\.sessionId \?\? done;/.test(inlineSrc),
+    inlineSrc.includes("const id = edit.sessionId ?? state.sessionId;") &&
+      inlineSrc.includes("const done = await rewindSessionAt({ id, entryId: plan.entryId });") &&
+      inlineSrc.includes('endpointPath("session-prompt", { id })') &&
+      inlineSrc.includes("if (!done || !(await waitForModel(id)))"),
   );
   check(
     "静态：rewindSessionAt 走 /command {text:`/tree <entryId>`} 且不 openSession、不 /fork",
@@ -1377,6 +1421,7 @@ async function runScenario(webRoot) {
   current = [];
   await w1(h);
   await w2(h);
+  await w2Model(h);
   await w2Live(h);
   await w3(h);
   await w4(h);
@@ -1549,7 +1594,7 @@ async function selftest() {
       note: "提交跳过 /tree ⇒ W2 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "inline-edit.js", "  const done = await rewindSessionAt({ id: edit.sessionId ?? state.sessionId, entryId: plan.entryId });", "  const done = state.sessionId;");
+        patch(web, "inline-edit.js", "  const done = await rewindSessionAt({ id, entryId: plan.entryId });", "  const done = state.sessionId;");
         const h = await makeHarness(web);
         current = [];
         await w2(h);

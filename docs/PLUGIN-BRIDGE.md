@@ -6,6 +6,8 @@ maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，
 2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（不再加载或声明该依赖）；**2026-12-28 宿主保活轮**新增通用 `session-liveness.mjs` 桥：由 hub 自带扩展在 pi 内安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` registry，经私有 RPC 位向 hub 报后台工作租约（`parked`），不恢复任何插件的业务面/契约；
 **2026-12-27 去插件化收口（unbind-plugin-server）**：服务端删除 per-plugin 运行时能力，边界只余 `contracts.mjs`（mailbox / integrity core 两份契约）/ `env.mjs`（历史 wire env 卫生 + `PI_HUB*` 注入）/ `attach-relay*.mjs` / `http.mjs`（`GET /v1/plugins` 只读清单 + health 插件字段）/ `http-error.mjs`：
 `sudo-bridge*.mjs`、`/bridge/:reqId`、4 个 bridge env 注入、`extensions/hub-sudo-gate.js`、`boot-config.mjs`（boot 4 路由）、`handoff.mjs`（`/v1/handoff`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）与对应测试全部物理删除；**例外（2026-12-28 用户要求恢复）**：`src/subagent-runs.mjs` 与 `/v1/subagents*`（子代理徽标/面板/只读页/steer）及 `test/subagents*.mjs`/`test/subagent-steer.mjs` 已恢复；其余这些端点/事件/错误码在 `packages/protocol/endpoints.json` 与 `docs/PROTOCOL.md` 按冻结保留（`protocolVersion=1` 不变，`check-protocol` 按 `SERVER_UNBOUND_ENDPOINTS` / `SERVER_UNBOUND_ERROR_CODES` 记 WARN）；通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request(masked/sensitive)`/`ui_notify`/回答与 `command-audit` 不退化。
+
+**现行边界（0.87.5 起）**：上面的退场清单是 0.87.0 的历史记录。`src/subagent-runs.mjs` 与 `packages/web/subagent.js` 等已恢复。子代理徽标、面板、只读详情、切换、引导是 TUI 等价体验，不能删除；需要审查的是 Hub 对特定插件落盘格式、命令名及参数的依赖，而不是这些界面。
 **`GET /v1/plugins` 是通用 pi 资源只读清单（不是自研插件能力/权限注册表）**：`host` 段只列主机 pi 资源
 （`settingsPackages`/`extensions`/`npmPackages`/`localPackages` + `counts`），`hub` 段只列 hub 自己的扩展加载状态，
 `clientIntegrationPoints` 只列 hub 通用接缝；hub 不定义、不存储、不暴露任何 per-plugin 能力/权限/失败语义（per-plugin 能力与失败语义归插件自身）；
