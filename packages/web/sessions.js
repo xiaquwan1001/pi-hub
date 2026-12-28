@@ -574,6 +574,8 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
     state.items = historyToItems(state.historyRaw);
     renderMessages();
   }
+  // 状态/历史与 peek 并行：/state 一到就落模型与强度，别等历史/peek 回来还停在默认第一行。
+  loadThinking(id).catch(() => {});
 
   // 「能不能实时」与历史并行拿（peek-mode-r1）：`/v1/sessions/:id` 给 `live` + 只增字段
   // `viewer`，判定必须先于 `connectStream()`（见 applyPeek）。取不到就当「不连」，不报错。
@@ -620,7 +622,6 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   if (state.sessionId !== id) return;
   if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);
   refreshStats();
-  loadThinking(id).catch(() => {});
   // 全局检查点（刻度）：与历史分页并行拉，晚到也不影响首屏
   loadMarks(id).catch(() => {});
   // 会话列表不在这里重拉：start() 已经拉过，改名/新建走 session_renamed 事件与对应入口。

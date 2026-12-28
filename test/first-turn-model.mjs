@@ -48,6 +48,7 @@ try {
   assert.equal(resumed.status, 201);
   assert.equal(hub.registry.get(resumeId).model, null);
   assert.equal(trace().some((c) => c.type === "set_model"), false);
+  assert.equal(trace().some((c) => c.type === "set_thinking_level"), false);
   // 已有会话主动切换与回退后重新确认共用一个入口，不能被初始模型/同名后端覆盖。
   const activate = () => post(`/${resumeId}/model`, { provider: selected.provider, modelId: selected.id });
   assert.equal((await activate()).status, 200);
@@ -67,6 +68,27 @@ try {
     { type: "message", id: "e", parentId: "b", message: { role: "assistant", provider: "chosen", model: "group/model" } },
   ].map((r) => JSON.stringify(r)).join("\n") + "\n");
   assert.deepEqual(sessionSelection(file), { model: "chosen/group/model", thinkingLevel: "low" });
+  // 非 live 会话的 /state 快照必须带会话文件里上一轮真实模型与档位（网页恢复展示的真源）。
+  const stateId = "8f0e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+  const stateFile = writeSessionFixture(stateId, cwd, "state");
+  const ts = new Date().toISOString();
+  fs.writeFileSync(stateFile, [
+    { type: "session", id: stateId, cwd, timestamp: ts },
+    { type: "model_change", id: "s-a", parentId: null, timestamp: ts, provider: "chosen", modelId: "group/model" },
+    { type: "thinking_level_change", id: "s-b", parentId: "s-a", timestamp: ts, thinkingLevel: "high" },
+    { type: "message", id: "s-c", parentId: "s-b", timestamp: ts, message: { role: "user", content: [{ type: "text", text: "state" }] } },
+    { type: "message", id: "s-d", parentId: "s-c", timestamp: ts, message: { role: "assistant", provider: "chosen", model: "group/model", content: [{ type: "text", text: "ok" }] } },
+  ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const { invalidateSessionScan } = await import("../src/sessions-index.mjs");
+  invalidateSessionScan();
+  const stateRes = await fetch(`http://127.0.0.1:${port}/v1/sessions/${stateId}/state`, {
+    headers: { authorization: `Bearer ${hub.token}` },
+  });
+  assert.equal(stateRes.status, 200);
+  const stateBody = await stateRes.json();
+  assert.equal(stateBody.live, false);
+  assert.equal(stateBody.state.model, "chosen/group/model");
+  assert.equal(stateBody.state.thinkingLevel, "high");
   // registry 在 start 完成前就可见；直接并发投递也不能越过模型确认。
   fs.writeFileSync(log, "");
   const { LiveSession } = await import("../src/pi-session.mjs");

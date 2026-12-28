@@ -260,6 +260,7 @@ case "$MODE" in
     run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
     # 模块结构门（decouple-r3 lane W）：app.js ≤400、每模块 ≤800 行、无环/无孤儿/不 import 服务端；存量不许加豁免
     run_step "web-modules" 120 node "$HUB/test/web-modules.mjs"
+    run_step "web-model-selection" 120 node "$HUB/test/web-model-selection.mjs"
     run_step "web-build" 180 node "$HUB/scripts/build-web.mjs" --check
     # B-37 摘录图片分享卡片（Node 假 Canvas 跑真实 share-card.js 渲染 + 阴控；不依赖浏览器）
     run_step "share-card-render" 120 node "$HUB/test/share-card-render.mjs"
