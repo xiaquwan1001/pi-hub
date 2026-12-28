@@ -82,17 +82,35 @@ export function clearHistoryCaches() {
   return removed;
 }
 
+// 上翻和「跳最早」共用一把锁。切会话会重置锁；A → B → A 后还要区分两次 A 的请求。
+let historyLoadSeq = 0;
+export function beginHistoryLoad(id) {
+  const seq = ++historyLoadSeq;
+  state.historyLoadingOlder = true;
+  renderHistoryMore();
+  const isCurrent = () => state.sessionId === id && state.historyLoadingOlder && seq === historyLoadSeq;
+  return {
+    isCurrent,
+    finish({ cooldown = false } = {}) {
+      if (!isCurrent()) return;
+      state.historyLoadingOlder = false;
+      if (cooldown) historyLoadCooldownUntil = Date.now() + AUTO_LOAD_COOLDOWN_MS;
+      renderHistoryMore();
+    },
+  };
+}
+
 /** 「加载更早」：按最旧一条的 entryId 拉上一页，增量 prepend 后锚定当前阅读位置。 */
 export async function loadOlderHistory() {
   const id = state.sessionId;
   if (!id || state.historyLoadingOlder || !state.historyHasMore) return;
-  state.historyLoadingOlder = true;
-  renderHistoryMore();
+  const load = beginHistoryLoad(id);
   try {
     const before = state.historyNextBefore || oldestEntryId(state.historyRaw);
     const hist = before
       ? await api(historyPageQuery(id, before, HISTORY_PAGE_SIZE))
       : await api(historyPageQuery(id, null, 0)); // 老消息没 entryId：退回全量，诚实降级
+    if (!load.isCurrent()) return;
     // P1（R-A）：锚点必须在 await 返回后、DOM 变更前一刻采 —— 网络等待期间用户继续上滑的落点才算数。
     const anchor = captureScrollAnchor();
     const older = hist?.messages ?? [];
@@ -112,6 +130,7 @@ export async function loadOlderHistory() {
     });
     saveHistoryCache(id, state.historyRaw);
   } catch (err) {
+    if (!load.isCurrent()) return;
     if (err.code === "stale_history_cursor") {
       // 会话被压缩/分叉后游标失效：清空重拉最新一页（不装作「没有更早」）。
       toast(t("error.stale_history_cursor"));
@@ -123,9 +142,7 @@ export async function loadOlderHistory() {
     }
     showError(t("timeline.loadOlderFailed", { message: err.message }));
   } finally {
-    state.historyLoadingOlder = false;
-    historyLoadCooldownUntil = Date.now() + AUTO_LOAD_COOLDOWN_MS;
-    renderHistoryMore();
+    load.finish({ cooldown: true });
   }
 }
 

@@ -3602,7 +3602,51 @@ const SCENARIO_Q_QUEUE_EDIT = `(async () => {
       textUnchanged: prompt.value === promptBeforeZero,
     };
     stateMod.state.queuedAttachments.clear();
-    return { __q: "edit", editButtons: editBtns.filter(Boolean).length, afterEdit, afterAll, afterRemove, afterZero, calls, toasts };
+    // 先到的 SSE 已把第二条移到 index 0；HTTP 只返回剩余队列，不能再按 index 找原文。
+    const races = [];
+    for (const edit of [true, false]) {
+      const first = { kind: "followUp", index: 0, id: "q1", text: "第一条" };
+      const second = { kind: "followUp", index: 1, id: "q2", text: "第二条" };
+      stateMod.clearQueue();
+      stateMod.recordQueuedAttachments("sess-q", { id: first.id, text: first.text, docs: [{ path: "/tmp/first.txt" }] });
+      stateMod.applyQueueFrame({ steering: [], followUp: [first.text, second.text], items: [first, second], version: 1 });
+      prompt.value = "草稿";
+      stateMod.state.docs = [];
+      const echo = { role: "user", pending: true, queued: true, text: second.text };
+      stateMod.state.items.push(echo);
+      const reply = { steering: [], followUp: [second.text], items: [{ ...second, index: 0 }], version: 2 };
+      let body;
+      stateMod.linkQueue({ api: async (_, opts) => { body = opts.body; return reply; } });
+      const pending = (edit ? stateMod.editQueuedItem : stateMod.removeQueuedItem)(first.kind, first.index);
+      stateMod.applyQueueFrame({ ...reply, version: edit ? 2 : 3 });
+      await pending;
+      races.push({ body, text: prompt.value, docs: stateMod.state.docs.map((d) => d.path),
+        echo: stateMod.state.items.includes(echo), version: stateMod.state.queue.version });
+    }
+    // 旧服务端只有文本数组：SSE 清空后也应能取回最后一条。失败则保留原队列、草稿。
+    stateMod.clearQueue();
+    stateMod.applyQueueFrame({ steering: ["最后一条"], followUp: [] });
+    stateMod.linkQueue({ api: async () => { throw new Error("conflict"); } });
+    await stateMod.editQueuedItem("steering", 0);
+    const failed = { text: prompt.value, queue: stateMod.state.queue.steering };
+    const empty = { steering: [], followUp: [] };
+    stateMod.linkQueue({ api: async () => empty });
+    const legacyEdit = stateMod.editQueuedItem("steering", 0);
+    stateMod.applyQueueFrame(empty);
+    await legacyEdit;
+    const legacy = prompt.value;
+    stateMod.applyQueueFrame({ steering: [], followUp: ["原会话"] });
+    const lateEdit = stateMod.editQueuedItem("followUp", 0);
+    stateMod.state.sessionId = "sess-other";
+    stateMod.clearQueue();
+    prompt.value = "其他会话";
+    stateMod.applyQueueFrame({ steering: [], followUp: ["另一条"] });
+    await lateEdit;
+    const other = { text: prompt.value, queue: stateMod.state.queue.followUp };
+    stateMod.clearQueue();
+    stateMod.state.sessionId = "sess-q";
+    prompt.value = "";
+    return { __q: "edit", editButtons: editBtns.filter(Boolean).length, afterEdit, afterAll, afterRemove, afterZero, calls, toasts, races, failed, legacy, other };
   } catch (e) { return { __q: "edit", thrown: String((e && e.stack) || e) }; }
 })()`;
 
@@ -3712,6 +3756,28 @@ function qRenderChecks(obs) {
       && q?.afterZero?.images?.length === 0 && q?.afterZero?.docs?.length === 0
       && q?.afterZero?.textUnchanged === true,
     err(q) || JSON.stringify(q?.afterZero),
+  );
+  const [edit, remove] = q?.races ?? [];
+  add(
+    "Q2 场景：SSE 先到，编辑按原始快照回填第一条及其文档，撤回不动草稿",
+    edit?.text === "第一条\n\n草稿" && edit.docs.join() === "/tmp/first.txt" && remove?.text === "草稿" && !remove.docs.length,
+    err(q) || JSON.stringify(q?.races),
+  );
+  add(
+    "Q2 场景：单条编辑/撤回只传目标 id，不误删第二条气泡或回退队列版本",
+    [edit, remove].every((r) => r?.body?.id === "q1" && !("index" in r.body) && !("kind" in r.body) && r.echo)
+      && edit.version === 2 && remove.version === 3,
+    err(q) || JSON.stringify(q?.races),
+  );
+  add(
+    "Q2 场景：旧帧编辑失败不动草稿和队列，重试时 SSE 先清空仍能取回最后一条",
+    q?.failed?.text === "草稿" && q.failed.queue.join() === "最后一条" && q.legacy === "最后一条\n\n草稿",
+    err(q) || JSON.stringify({ failed: q?.failed, legacy: q?.legacy }),
+  );
+  add(
+    "Q2 场景：单条编辑迟到回包不动其他会话的队列或草稿",
+    q?.other?.text === "其他会话" && q.other.queue.join() === "另一条",
+    err(q) || JSON.stringify(q?.other),
   );
   return results;
 }

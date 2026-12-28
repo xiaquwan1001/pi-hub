@@ -343,16 +343,16 @@ export async function send() {
   if (sendInFlight) return;
   sendInFlight = true;
   try {
+    // 加载命令表前记住发送来源。未建会话的工作区都没有 id，要靠草稿键区分。
+    const { sessionId: sourceId, draftKey: sentDraftKey } = state;
     // 斜杠命令（D22 §3.2）：在「建会话 / 加乐观气泡」之前按命令表分流；带图/附件不当命令（不发命令请求）。
     const hasAttachments = state.images.length > 0 || state.docs.length > 0;
     const slashPlan = text && !hasAttachments ? planSlashSend(text, await loadCommands()) : planSlashSend(text, [], { hasAttachments });
+    if (state.sessionId !== sourceId || state.draftKey !== sentDraftKey) return;
     if (slashPlan.action !== "prompt") {
       await runNativeSlash(slashPlan.route, input, slashPlan.text);
       return;
     }
-    // 发送成功后要清的草稿键：ensureSession 新建会话时 state.draftKey 会换成新会话 id，
-    // 所以这里先把「写字时那个键」记下来，两边都清。
-    const sentDraftKey = state.draftKey;
     // 附件先抓一份快照：`ensureSession()` 新建会话时会 `switchDraft`（视图换成新键那份），
     // 之后 body 与失败回滚都要用「写字/挂文件时那份」，不能读已经被换掉的视图。
     const images = state.images.slice();
@@ -734,6 +734,8 @@ export function bindComposer() {
   });
   $("prompt").addEventListener("blur", hideSlash);
   $("prompt").addEventListener("keydown", (event) => {
+    // 选词时按键交给输入法；部分浏览器确认候选时 isComposing 已复位，只剩 229。
+    if (event.isComposing || event.keyCode === 229) return;
     // Alt+↑（TUI `alt+up`）：取回全部排队消息并拼在草稿之前（dispatch-r11 W4）。
     if (event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
@@ -758,8 +760,7 @@ export function bindComposer() {
         return;
       }
     }
-    if (event.key === "Escape" && state.slash.open) hideSlash();
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       send();
     }

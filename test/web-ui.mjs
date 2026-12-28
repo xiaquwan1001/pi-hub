@@ -4280,7 +4280,7 @@ function w4Checks(src) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const dequeueBody = w4Between(stateSrc, "export async function dequeueAll()", "\n}\n");
-  const removeBody = w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n");
+  const retractBody = w4Between(stateSrc, "async function retractQueuedItem", "\n}\n");
   const renderBody = w4Between(stateSrc, "export function renderQueueBar()", "\n}\n");
   const keydown = w4Between(composerSrc, '$("prompt").addEventListener("keydown"', "  });");
   const appQueue = w4Between(appSrc, 'case "queue": {', "break;");
@@ -4299,11 +4299,10 @@ function w4Checks(src) {
       /\.queue-item\s*\{/.test(cssSrc),
   );
   check(
-    "W4 每条 ×：走 POST /queue/remove {kind,index}，回包重画排队条",
-    (removeBody.includes("/v1/sessions/${state.sessionId}/queue/remove")
-      || removeBody.includes('endpointPath("session-queue-remove", { id: state.sessionId })')) &&
-      removeBody.includes("body: { kind, index }") &&
-      removeBody.includes("state.queue = merged.stale ? prev : merged.queue;") &&
+    "W4 每条 ×：POST /queue/remove 优先只传 id，旧帧回退 {kind,index}，回包重画排队条",
+    retractBody.includes('endpointPath("session-queue-remove", { id: sessionId })') &&
+      retractBody.includes("body: row.id ? { id: row.id } : { kind, index }") &&
+      retractBody.includes("applyQueueFrame(data);") &&
       renderBody.includes('remove.addEventListener("click", () => removeQueuedItem(row.kind, row.index))'),
   );
   check(
@@ -6236,8 +6235,7 @@ function queueReorderUiChecks(src) {
   const applyBody = w4Between(stateSrc, "export function applyQueueFrame(ev)", "\n}\n");
   const renderBody = w4Between(stateSrc, "export function renderQueueBar()", "\n}\n");
   const clearBody = w4Between(stateSrc, "export function clearQueue()", "\n}\n");
-  const removeBody = w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n");
-  const editBody = w4Between(stateSrc, "export async function editQueuedItem", "\n}\n");
+  const retractBody = w4Between(stateSrc, "async function retractQueuedItem", "\n}\n");
   const dequeueBody = w4Between(stateSrc, "export async function dequeueAll()", "\n}\n");
   check(
     "QR 模型层纯函数齐全（queueItemsOf/movePlan/toggleKindPlan/toggleKindTarget/sourceBadgeOf/applyQueueSnapshot/dragPlan/reconcileQueuedAttachments）",
@@ -6284,11 +6282,11 @@ function queueReorderUiChecks(src) {
       && renderBody.includes("edit.disabled = queueMoveInFlight;"),
   );
   check(
-    "QR remove/edit 在 stale 帧分支保留 prev（不回退旧形状帧/不抹 items）",
-    removeBody.includes("state.queue = merged.stale ? prev : merged.queue;")
-      && editBody.includes("state.queue = merged.stale ? prev : merged.queue;")
-      && !removeBody.includes("state.queue = normalizeQueueFrame(data);")
-      && !editBody.includes("normalizeQueueFrame(data)"),
+    "QR remove/edit 在 stale 帧分支保留 prev（共用 applyQueueFrame，不抹 items）",
+    w4Between(stateSrc, "export function removeQueuedItem", "\n}\n").includes("return retractQueuedItem(kind, index, false);")
+      && w4Between(stateSrc, "export function editQueuedItem", "\n}\n").includes("return retractQueuedItem(kind, index, true);")
+      && retractBody.includes("applyQueueFrame(data);") && !retractBody.includes("state.queue =")
+      && applyBody.includes("if (snapshot.stale) return queueCount(prev);"),
   );
   check(
     "QR 新交互入口走 addEventListener('click')（计入 A12 棘轮，不用 onclick 绕过）",
@@ -6355,7 +6353,7 @@ function queueReorderUiChecks(src) {
       && applyBody.includes("dropQueuedEchoesForText(row.text)")
       && modelQueue.includes("reconcileQueuedAttachments")
       && modelQueue.includes("const row = byId.get(record.id);")
-      && !w4Between(stateSrc, "export async function removeQueuedItem", "\n}\n").includes("dropQueuedAttachments"),
+      && !retractBody.includes("dropQueuedAttachments"),
   );
   check(
     "QR 新样式（分组头/切换/来源/↑↓/警告框）与双表 i18n 键齐全",
@@ -6422,8 +6420,8 @@ if (process.argv.includes("--selftest")) {
       label: "remove/edit stale 分支回退旧形状帧",
       needle: "remove/edit 在 stale 帧分支保留 prev",
       mutate: (text) => text.replace(
-        "state.queue = merged.stale ? prev : merged.queue;",
-        "state.queue = merged.stale ? normalizeQueueFrame(data) : merged.queue;",
+        "applyQueueFrame(data);",
+        "state.queue = normalizeQueueFrame(data);",
       ),
     },
     {
