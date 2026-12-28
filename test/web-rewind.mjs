@@ -465,15 +465,16 @@ async function rewindStats(h) {
   await other;
   check("切走并重开同一会话后丢弃旧统计回包", h.state.stats === null);
   seed(h);
-  const oldCommands = h.state.commands;
+  const { commands, commandsAt } = h.state;
   h.state.commands = [{ name: "tree", source: "builtin", supported: true }];
+  h.state.commandsAt = Date.now();
   h.node("prompt").value = "/tree e1";
   h.state.stats = stats(98000).body.stats;
   route = url => url.endsWith("/stats") ? { status: 404, body: {} } : okRoute(url);
   await h.composer.send();
   check("手输 /tree 也只换叶一次，重拉历史；统计失败不残留旧值", commandRequests().length === 1 && historyRequests().length === 1 &&
     requests.some(r => r.url.endsWith("/stats")) && !promptRequests().length && h.state.stats === null);
-  h.state.commands = oldCommands;
+  Object.assign(h.state, { commands, commandsAt });
 }
 
 async function w2Model(h) {
